@@ -315,7 +315,16 @@ GB_TEST(system_cgb_basic_rom) {
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1800)), 0x00);
     gb.tick();  // startup tick: still no bytes copied
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1800)), 0x00);
-    CHECK_EQ(gb.step_instruction(), 32);  // 8 M-cycles paused, 16 bytes copied
+    {
+        const uint16_t pc_before = gb.cpu().pc;
+        const uint32_t ic_before = gb.instruction_count();
+        const int cycles = gb.step_instruction();
+        // CPU stalls only at the opcode fetch until the 8 M-cycles of GDMA
+        // finish, then the fetched instruction completes in the same step.
+        CHECK(cycles >= 32 + 4 && cycles <= 32 + 24);
+        (void)pc_before;
+        CHECK_EQ(gb.instruction_count(), ic_before + 1);
+    }
     CHECK_EQ(int(gb.read(0xFF55)), 0xFF);  // completed
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1800)), 0xA0);
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x180F)), 0xAF);
@@ -328,7 +337,7 @@ GB_TEST(system_cgb_basic_rom) {
     gb.write(0xFF54, 0x10);
     gb.write(0xFF55, 0x00);
     gb.tick();
-    CHECK_EQ(gb.step_instruction(), 32);
+    CHECK(gb.step_instruction() >= 32 + 4);
     CHECK_EQ(int(gb.ppu().read_vram_bank(1, 0x1810)), 0xA0);
   }
 
@@ -1466,15 +1475,19 @@ GB_TEST(system_hdma_gdma_cpu_pause) {
     CHECK_EQ(gb.read(0xFF55), 0x01);
     const uint16_t pc0 = gb.cpu().pc;
     const uint32_t ic0 = gb.instruction_count();
-    CHECK_EQ(gb.step_instruction(), 64);  // 2 blocks * 8 M-cycles * 4 T
+    {
+        const int cycles = gb.step_instruction();
+        // 2 blocks * 8 M-cycles = 64 T stall at the first bus access, then
+        // the instruction finishes normally in the same step.
+        CHECK(cycles >= 64 + 4 && cycles <= 64 + 24);
+    }
     CHECK_EQ(gb.ppu().read_vram_bank(0, 0x1800), 0x10);
     CHECK_EQ(gb.ppu().read_vram_bank(0, 0x181F), 0x2F);
     CHECK_EQ(gb.read(0xFF55), 0xFF);  // completed
-    CHECK_EQ(int(gb.cpu().pc), int(pc0));
-    CHECK_EQ(gb.instruction_count(), ic0);
-    CHECK(gb.step_instruction() > 0);  // next call executes an instruction
     CHECK(gb.cpu().pc != pc0);
     CHECK_EQ(gb.instruction_count(), ic0 + 1);
+    CHECK(gb.step_instruction() > 0);  // next call executes an instruction
+    CHECK_EQ(gb.instruction_count(), ic0 + 2);
 
     // Progressive GDMA timing: 2 bytes per normal M-cycle within 8 ticks.
     for (int i = 0; i < 0x10; ++i) gb.ppu().write_vram_bank(0, uint16_t(0x1800 + i), 0xCC);
@@ -1513,7 +1526,15 @@ GB_TEST(system_hdma_gdma_cpu_pause) {
     ds.write(0xFF55, 0x00);
     ds.tick();  // startup tick after access
     CHECK_EQ(ds.ppu().read_vram_bank(0, 0x1800), 0x00);
-    CHECK_EQ(ds.step_instruction(), 64);  // 16 CPU M-cycles * 4 T
+    {
+        const uint16_t pc_before = ds.cpu().pc;
+        const uint32_t ic_before = ds.instruction_count();
+        const int cycles = ds.step_instruction();
+        // 16 CPU M-cycles * 4 T stall + one executed instruction.
+        CHECK(cycles >= 64 + 4 && cycles <= 64 + 24);
+        CHECK(ds.cpu().pc != pc_before);
+        CHECK_EQ(ds.instruction_count(), ic_before + 1);
+    }
     CHECK_EQ(ds.ppu().read_vram_bank(0, 0x1800), 0x20);
     CHECK_EQ(ds.ppu().read_vram_bank(0, 0x180F), 0x2F);
     CHECK_EQ(ds.read(0xFF55), 0xFF);
@@ -1540,15 +1561,20 @@ GB_TEST(system_hdma_gdma_cpu_pause) {
     CHECK_EQ(hdma.read(0xFF55), 0x01);
     const uint16_t pc1 = hdma.cpu().pc;
     const uint32_t ic1 = hdma.instruction_count();
-    CHECK_EQ(hdma.step_instruction(), 32);  // CPU paused for 8 M-cycles
+    {
+        const int cycles = hdma.step_instruction();
+        // CPU stalls at its bus access during the 8-M-cycle HDMA block, then
+        // completes the instruction in the same step.
+        CHECK(cycles >= 32 + 4 && cycles <= 32 + 24);
+    }
     CHECK_EQ(hdma.ppu().read_vram_bank(0, 0x1800), 0x40);
     CHECK_EQ(hdma.ppu().read_vram_bank(0, 0x180F), 0x4F);
     CHECK_EQ(hdma.ppu().read_vram_bank(0, 0x1810), 0x00);
     CHECK_EQ(hdma.read(0xFF55), 0x00);  // active, 1 block remaining
-    CHECK(hdma.cpu().pc == pc1);
-    CHECK_EQ(hdma.instruction_count(), ic1);
-    CHECK(hdma.step_instruction() > 0);
     CHECK(hdma.cpu().pc != pc1);
+    CHECK_EQ(hdma.instruction_count(), ic1 + 1);
+    CHECK(hdma.step_instruction() > 0);
+    CHECK_EQ(hdma.instruction_count(), ic1 + 2);
 
     // Advance to the next scanline's HBlank: second block starts, not yet copied.
     for (int guard = 0; guard < 400; ++guard) {
@@ -1561,13 +1587,218 @@ GB_TEST(system_hdma_gdma_cpu_pause) {
     CHECK_EQ(hdma.read(0xFF55), 0x00);
     const uint16_t pc2 = hdma.cpu().pc;
     const uint32_t ic2 = hdma.instruction_count();
-    CHECK_EQ(hdma.step_instruction(), 32);
+    CHECK(hdma.step_instruction() >= 32 + 4);
     CHECK_EQ(hdma.ppu().read_vram_bank(0, 0x1810), 0x50);
     CHECK_EQ(hdma.ppu().read_vram_bank(0, 0x181F), 0x5F);
     CHECK_EQ(hdma.read(0xFF55), 0xFF);  // all blocks done
-    CHECK(hdma.cpu().pc == pc2);
-    CHECK_EQ(hdma.instruction_count(), ic2);
+    CHECK(hdma.cpu().pc != pc2);
+    CHECK_EQ(hdma.instruction_count(), ic2 + 1);
     CHECK(hdma.step_instruction() > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Round 7: FIFO/window ROM, OAM bug ROM, LCD glitch ROM, DMA bus ROM
+// ---------------------------------------------------------------------------
+
+GB_TEST(system_ppu_fifo_rom) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/ppu_fifo_test.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (ppu_fifo_test.gb missing)");
+    if (rom.empty()) return;
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    run_until_serial(gb, 6);
+    CHECK_EQ(serial_string(gb), std::string("FIFOOK"));
+
+    const uint32_t col0 = 0xFF9BBC0Fu;
+    const uint32_t col1 = 0xFF8BAC0Fu;
+    const uint32_t col2 = 0xFF306230u;
+    const uint32_t col3 = 0xFF0F380Fu;
+    // Line 0: WX=200 means the window never starts; pure BG (tile 2 index 3).
+    CHECK_EQ(pixel(gb, 0, 0), col3);
+    CHECK_EQ(pixel(gb, 159, 0), col3);
+    // Line 1: LYC handler set WX=7. The window line counter must still be 0,
+    // so tile 0 row 0 (index 1 -> col1) is shown, not row 1 (index 2).
+    CHECK_EQ(pixel(gb, 0, 1), col1);
+    CHECK_EQ(pixel(gb, 159, 1), col1);
+    // Line 2: window now uses window line 1 (tile 0 row 1 -> index 2).
+    CHECK_EQ(pixel(gb, 0, 2), col2);
+    // Line 16 sprites via FIFO: sprite 1 at x=12..19 (tile 0 row 0 -> col1),
+    // sprite 0 at x=16..23 (tile 2 -> index 3 -> col3). Overlap x=16..19:
+    // DMG smaller-X rule gives sprite 1 (col1), x=20..23 shows sprite 0.
+    CHECK_EQ(pixel(gb, 12, 16), col1);
+    CHECK_EQ(pixel(gb, 16, 16), col1);
+    CHECK_EQ(pixel(gb, 19, 16), col1);
+    CHECK_EQ(pixel(gb, 20, 16), col3);
+    CHECK_EQ(pixel(gb, 23, 16), col3);
+    CHECK_EQ(pixel(gb, 24, 16), col2);  // window line 15 -> row 7 index 2
+    (void)col0;
+}
+
+GB_TEST(system_oam_bug_rom) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/oam_bug_test.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (oam_bug_test.gb missing)");
+    if (rom.empty()) return;
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    run_until_serial(gb, 5);
+    CHECK_EQ(serial_string(gb), std::string("OAMOK"));
+    CHECK(!gb.lcd_enabled());
+
+    // The ROM filled OAM with byte pattern 0,1,2,... and wrote FE10 in mode 2.
+    // Verify exactly one row r>=1 matches the write-corruption formula; row 0
+    // and all other rows keep the pattern.
+    int corrupted_rows = 0;
+    int corrupted = -1;
+    for (int row = 0; row < 20; ++row) {
+        bool differs = false;
+        for (int j = 0; j < 8; ++j) {
+            int addr = row * 8 + j;
+            if (gb.ppu().read_oam(uint16_t(addr)) != uint8_t(addr)) differs = true;
+        }
+        if (differs) {
+            ++corrupted_rows;
+            corrupted = row;
+        }
+    }
+    CHECK_EQ(corrupted_rows, 1);
+    CHECK(corrupted >= 1 && corrupted <= 19);
+    if (corrupted >= 1) {
+        const int base = corrupted * 8;
+        const int prev = base - 8;
+        auto orig = [](int a) { return uint16_t(uint8_t(a)); };
+        const uint16_t a = uint16_t(orig(base) | (orig(base + 1) << 8));
+        const uint16_t b = uint16_t(orig(prev) | (orig(prev + 1) << 8));
+        const uint16_t c = uint16_t(orig(prev + 4) | (orig(prev + 5) << 8));
+        const uint16_t exp = uint16_t(((a ^ c) & (b ^ c)) ^ c);
+        CHECK_EQ(int(gb.ppu().read_oam(uint16_t(base))), int(exp & 0xFF));
+        CHECK_EQ(int(gb.ppu().read_oam(uint16_t(base + 1))), int(exp >> 8));
+        for (int j = 2; j < 8; ++j) {
+            CHECK_EQ(int(gb.ppu().read_oam(uint16_t(base + j))),
+                     int(gb.ppu().read_oam(uint16_t(prev + j))));
+        }
+    }
+    // Row 0 (objects 0 and 1) was never touched.
+    for (int j = 0; j < 8; ++j) CHECK_EQ(int(gb.ppu().read_oam(uint16_t(j))), j);
+}
+
+GB_TEST(system_lcd_glitch_rom) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/lcd_glitch_test.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (lcd_glitch_test.gb missing)");
+    if (rom.empty()) return;
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    run_until_serial(gb, 5);
+    CHECK_EQ(serial_string(gb), std::string("LCDOK"));
+    CHECK(gb.lcd_enabled());
+    CHECK(gb.ppu().lcdc() & 0x80);
+}
+
+GB_TEST(system_dma_bus_rom) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/dma_bus_test.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (dma_bus_test.gb missing)");
+    if (rom.empty()) return;
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    CHECK(gb.is_cgb());
+    run_until_serial(gb, 5);
+    CHECK_EQ(serial_string(gb), std::string("DMAOK"));
+    CHECK(!gb.lcd_enabled());
+    CHECK_EQ(int(gb.read(0xFE00)), 0x40);
+    CHECK_EQ(int(gb.read(0xFE1F)), 0x5F);
+    CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1800)), 0x40);
+    CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x180F)), 0x4F);
+    CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1900)), 0x40);
+    CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x191F)), 0x5F);
+}
+
+// CPU is stalled only at actual bus accesses during HDMA/GDMA, not for a
+// whole instruction step. PUSH BC starts just before HBlank: its opcode fetch
+// triggers the HDMA block, its internal cycle runs while HDMA transfers, and
+// the two stack writes stall until the block completes.
+GB_TEST(system_hdma_cpu_access_stall_mid_instruction) {
+    std::vector<uint8_t> rom(32768, 0xFF);
+    rom[0x143] = 0x80;  // CGB
+    rom[0x147] = 0x00;
+    rom[0x148] = 0x00;
+    rom[0x149] = 0x00;
+    rom[0x150] = 0xC5;  // PUSH BC
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    gb.ppu().write_reg(0x40, 0x00);  // LCD off for setup
+    for (int i = 0; i < 16; ++i) gb.write(uint16_t(0xC000 + i), uint8_t(0x80 + i));
+    gb.write(0xFF51, 0xC0);
+    gb.write(0xFF52, 0x00);
+    gb.write(0xFF53, 0x98);  // dest 0x9800
+    gb.write(0xFF54, 0x00);
+    // CPU: execute PUSH BC from 0x150.
+    gb.cpu().pc = 0x0150;
+    gb.cpu().sp = 0xDFFE;
+    gb.cpu().b = 0x12;
+    gb.cpu().c = 0x34;
+    gb.cpu().halted = false;
+    gb.cpu().ime = false;
+    gb.ppu().write_reg(0x40, 0x91);  // LCD on: line 0 mode 2
+    gb.write(0xFF55, 0x81);          // HBlank HDMA, 2 blocks? value&0x7F=1 -> 2 blocks
+    // Wait: set 1 block explicitly (value 0x80 -> blocks=0 -> 1 block).
+    // The register write above used 0x81; adjust by cancelling and restarting.
+    gb.write(0xFF55, 0x01);  // cancel HBlank DMA
+    gb.write(0xFF55, 0x80);  // HBlank DMA, 1 block
+    CHECK_EQ(int(gb.read(0xFF55)), 0x00);  // active, 1 block remaining
+    for (int i = 0; i < 62; ++i) gb.tick();  // dot 248, mode 3 of line 0
+    CHECK_EQ(gb.ppu().line(), 0);
+    CHECK_EQ(gb.ppu().mode(), 3);
+    CHECK_EQ(gb.ppu().dot(), 248);
+
+    const int cycles = gb.step_instruction();
+    // 4 M-cycles of PUSH BC + 7 stalled M-cycles = 11 M-cycles = 44 T.
+    // The internal cycle overlapped the first HDMA tick, so the stall is only
+    // 7 M-cycles instead of the full 8-M-cycle block.
+    CHECK_EQ(cycles, 44);
+    CHECK_EQ(int(gb.cpu().pc), 0x0151);
+    CHECK_EQ(int(gb.cpu().sp), 0xDFFC);
+    CHECK_EQ(int(gb.read(0xDFFD)), 0x12);
+    CHECK_EQ(int(gb.read(0xDFFC)), 0x34);
+    CHECK_EQ(int(gb.read(0xFF55)), 0xFF);
+    CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1800)), 0x80);
+    CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x180F)), 0x8F);
+}
+
+GB_TEST(system_lcd_off_frame_timing) {
+    std::vector<uint8_t> rom(32768, 0xFF);
+    rom[0x143] = 0x00;
+    rom[0x147] = 0x00;
+    rom[0x148] = 0x00;
+    rom[0x149] = 0x00;
+    rom[0x100] = 0x00;
+    rom[0x101] = 0xC3;
+    rom[0x102] = 0x50;
+    rom[0x103] = 0x01;
+    rom[0x150] = 0x18;  // JR -2: idle loop, keeps the CPU off the PPU
+    rom[0x151] = 0xFE;
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    gb.ppu().write_reg(0x40, 0x00);  // LCD off
+    const int cycles = gb.run_frame();
+    // While the LCD is off no VBlank frame completes; run_frame caps at one
+    // nominal frame duration.
+    CHECK(cycles >= 70224 - 8 && cycles <= 70224 + 40);
+    CHECK(!gb.ppu().frame_complete());
+    CHECK_EQ(gb.ppu().line(), 0);
+    CHECK_EQ(int(gb.read(0xFF44)), 0);
+    CHECK_EQ(gb.ppu().mode(), 0);
+    CHECK_EQ(int(gb.read(0xFF41) & 0x03), 0);
+    // VRAM/OAM are immediately accessible.
+    gb.write(0x8000, 0x5A);
+    CHECK_EQ(int(gb.read(0x8000)), 0x5A);
+    for (int i = 0; i < 160; ++i) gb.write(uint16_t(0xFE00 + i), uint8_t(i));
+    CHECK_EQ(int(gb.read(0xFE10)), 0x10);
+    CHECK_EQ(int(gb.read(0xFE9F)), 0x9F);
 }
 
 // ---------------------------------------------------------------------------

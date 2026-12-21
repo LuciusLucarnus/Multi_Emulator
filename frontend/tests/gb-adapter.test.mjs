@@ -29,6 +29,10 @@ const ROMS = {
   oamDma: new Uint8Array(readFileSync(romUrl('oam_dma_test.gb'))),
   hdmaGdma: new Uint8Array(readFileSync(romUrl('hdma_gdma_test.gb'))),
   bootState: new Uint8Array(readFileSync(romUrl('boot_state_test.gb'))),
+  ppuFifo: new Uint8Array(readFileSync(romUrl('ppu_fifo_test.gb'))),
+  oamBug: new Uint8Array(readFileSync(romUrl('oam_bug_test.gb'))),
+  lcdGlitch: new Uint8Array(readFileSync(romUrl('lcd_glitch_test.gb'))),
+  dmaBus: new Uint8Array(readFileSync(romUrl('dma_bus_test.gb'))),
 };
 
 // Original test boot ROMs (same byte sequences as systems/gb/tests/test_system.cpp).
@@ -229,8 +233,7 @@ test('dmg_basic renders background, window and sprite pixels', () => {
   assert.ok(result.instructions > 1000, `instructions ${result.instructions}`);
   assert.equal(result.ticks, core.getDebugSnapshot().ticks);
 
-  core.runFrame(0);
-  core.runFrame(0);
+  for (let i = 0; i < 4; i++) core.runFrame(0);
   const fb = core.getFramebuffer();
   assert.equal(fb, core.getFramebuffer(), 'framebuffer array is reused');
   assert.ok(fb instanceof Uint8ClampedArray);
@@ -250,7 +253,7 @@ test('dmg_basic renders background, window and sprite pixels', () => {
 
 test('cgb_basic renders CGB palette colours', () => {
   const core = boot('cgb');
-  for (let i = 0; i < 3; i++) core.runFrame(0);
+  for (let i = 0; i < 5; i++) core.runFrame(0);
   assert.deepEqual(pixel(core, 0, 0), RED);
   assert.deepEqual(pixel(core, 7, 7), RED);
   assert.deepEqual(pixel(core, 16, 0), RED);
@@ -263,8 +266,7 @@ test('cgb_basic renders CGB palette colours', () => {
 
 test('input: A and B toggle the palette, X/Y/L/R are ignored', () => {
   const core = boot('dmg');
-  core.runFrame(0);
-  core.runFrame(0);
+  for (let i = 0; i < 5; i++) core.runFrame(0);
   assert.deepEqual(pixel(core, 0, 0), COLOR2);
   assert.deepEqual(pixel(core, 8, 0), COLOR1);
 
@@ -593,7 +595,7 @@ test('loadROM switches cartridges and rejects empty or invalid images', () => {
   assert.equal(snap.romSize, ROMS.cgb.length);
   assert.equal(snap.romHash, hashHex(fnv1a32(ROMS.cgb)));
   assert.equal(snap.registers.A, 0x11);
-  for (let i = 0; i < 3; i++) core.runFrame(0);
+  for (let i = 0; i < 5; i++) core.runFrame(0);
   assert.deepEqual(pixel(core, 0, 0), RED);
   assert.deepEqual(pixel(core, 8, 0), GREEN);
 
@@ -1265,10 +1267,85 @@ test('round 6 boot ROM: 256-byte scroll boot run with boot_state_test cartridge'
   assert.equal(core.readMemory(0xff43, 1)[0], 0x08);
   assert.equal(core.readMemory(0xff47, 1)[0], 0xe4);
   assert.equal(core.readMemory(0x0000, 1)[0], ROMS.bootState[0x0000]);
+  for (let i = 0; i < 4; i++) core.runFrame(0);
   assert.deepEqual(pixel(core, 0, 0), COLOR2);
   assert.deepEqual(pixel(core, 8, 0), COLOR1);
   assert.deepEqual(pixel(core, 0, 1), COLOR2);
   assert.deepEqual(pixel(core, 8, 1), COLOR1);
+  core.destroy();
+});
+
+// ------------------------------------------------------------------ round 7 accuracy ROMs
+
+test('round 7 PPU FIFO ROM: data latch, window line count, OBJ FIFO overlap', () => {
+  const { core, serial } = serialBoot('ppuFifo');
+  assert.equal(runUntilSerial(core, serial, 'FIFOOK'), 'FIFOOK');
+  // The ROM switches the LCD off mid-frame at startup, so after the serial
+  // marker come the blank LCD-on frame, the DMG glitch frame and then steady
+  // frames with WX=7: window line 0 on scanline 0, line 1 on scanline 1.
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR1);
+  assert.deepEqual(pixel(core, 159, 0), COLOR1);
+  assert.deepEqual(pixel(core, 0, 1), COLOR2);
+  assert.deepEqual(pixel(core, 159, 1), COLOR2);
+  assert.deepEqual(pixel(core, 0, 2), COLOR2);
+  assert.deepEqual(pixel(core, 12, 16), COLOR1);
+  assert.deepEqual(pixel(core, 16, 16), COLOR1);
+  assert.deepEqual(pixel(core, 19, 16), COLOR1);
+  assert.deepEqual(pixel(core, 20, 16), COLOR3);
+  assert.deepEqual(pixel(core, 24, 16), COLOR1);
+  core.destroy();
+});
+
+test('round 7 OAM bug ROM: mode-2 write corrupts one DMG row with the formula', () => {
+  const { core, serial } = serialBoot('oamBug');
+  assert.equal(runUntilSerial(core, serial, 'OAMOK'), 'OAMOK');
+  assert.equal(core.getDebugSnapshot().ppu.lcdOn, false);
+  const oam = core.readMemory(0xfe00, 160);
+  const corrupted = [];
+  for (let row = 0; row < 20; row++) {
+    let differs = false;
+    for (let j = 0; j < 8; j++) {
+      if (oam[row * 8 + j] !== row * 8 + j) differs = true;
+    }
+    if (differs) corrupted.push(row);
+  }
+  assert.equal(corrupted.length, 1);
+  const row = corrupted[0];
+  assert.ok(row >= 1 && row <= 19, `row ${row}`);
+  const base = row * 8;
+  const prev = base - 8;
+  const a = base | ((base + 1) << 8);
+  const b = prev | ((prev + 1) << 8);
+  const c = (prev + 4) | ((prev + 5) << 8);
+  const expected = (((a ^ c) & (b ^ c)) ^ c) & 0xffff;
+  assert.equal(oam[base], expected & 0xff);
+  assert.equal(oam[base + 1], expected >> 8);
+  for (let j = 2; j < 8; j++) assert.equal(oam[base + j], prev + j);
+  for (let j = 0; j < 8; j++) assert.equal(oam[j], j);
+  core.destroy();
+});
+
+test('round 7 LCD glitch ROM: mid-frame off/on recovers and reports LCDOK', () => {
+  const { core, serial } = serialBoot('lcdGlitch');
+  assert.equal(runUntilSerial(core, serial, 'LCDOK'), 'LCDOK');
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.ppu.lcdOn, true);
+  assert.equal(core.readMemory(0xff40, 1)[0] & 0x80, 0x80);
+  core.destroy();
+});
+
+test('round 7 DMA bus ROM: CGB OAM DMA and GDMA/HDMA byte placement', () => {
+  const { core, serial } = serialBoot('dmaBus');
+  assert.equal(runUntilSerial(core, serial, 'DMAOK'), 'DMAOK');
+  assert.equal(core.getDebugSnapshot().cgb, true);
+  assert.equal(core.getDebugSnapshot().ppu.lcdOn, false);
+  assert.equal(core.readMemory(0xfe00, 1)[0], 0x40);
+  assert.equal(core.readMemory(0xfe1f, 1)[0], 0x5f);
+  assert.equal(core.readMemory(0x9800, 1)[0], 0x40);
+  assert.equal(core.readMemory(0x980f, 1)[0], 0x4f);
+  assert.equal(core.readMemory(0x9900, 1)[0], 0x40);
+  assert.equal(core.readMemory(0x991f, 1)[0], 0x5f);
   core.destroy();
 });
 

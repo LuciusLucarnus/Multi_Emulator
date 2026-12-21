@@ -168,9 +168,13 @@ private:
     uint8_t hdma_busy_ = 0;       // a 16-byte block is being transferred
     uint8_t hdma_start_delay_ = 0;  // transfer starts after the current access
     uint8_t hdma_block_pos_ = 0;  // bytes transferred in the current block
-    uint16_t hdma_pause_ = 0;     // CPU M-cycles still paused by HDMA/GDMA
+    uint16_t hdma_pause_ = 0;     // legacy pause counter (kept at 0)
+    uint8_t hdma_dot_accum_ = 0;  // base-clock dots into the current byte
 
     uint32_t instruction_count_ = 0;
+    uint64_t tick_count_ = 0;
+    bool cpu_step_active_ = false;
+    bool stalling_cpu_ = false;
 
     // APU frame-sequencer edge detector
     uint8_t fs_prev_ = 0;
@@ -192,6 +196,12 @@ private:
     uint8_t read_io(uint8_t reg);
     void write_io(uint8_t reg, uint8_t value);
     void tick_dma();
+    bool hdma_bus_owned() const {
+        return hdma_active_ != 0 && hdma_busy_ != 0 && hdma_start_delay_ == 0;
+    }
+    void stall_cpu_bus();
+    void tick_hdma_dot();
+    void transfer_hdma_byte();
     void start_hdma_block();
     void tick_hdma(int base_cycles);
     void finish_hdma_block();

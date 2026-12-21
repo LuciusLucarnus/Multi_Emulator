@@ -6,9 +6,10 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`, Runde 6 (Genauigkeit: PPU-Fetch-/Sprite-/
-STAT-Timing, Mid-Scanline-Registerwechsel, APU-Hochpass/VIN/Wave-Fenster und
-Quirks, OAM-DMA- und HDMA/GDMA-Mikrotiming, real ausgeführte Boot-ROM). Der
+Stand: Branch `freebuff/gb-core`, Runde 7 (Genauigkeit: 8-Pixel-BG-/OBJ-FIFO
+mit Datenlatch, Window-Zeilenzähler, DMG-OAM-Korruption, VRAM-/OAM-Sperren,
+LCD-Ein/Aus-Verhalten inkl. DMG-Glitches, Per-Dot-HDMA/GDMA mit CPU-Bus-Stall
+nur an Zugriffen). Der
 Branch wurde von `main` abgezweigt, als dort nur die README lag; der
 gemeinsame Kern auf `main` ist inzwischen in JavaScript entstanden (`core/`,
 `frontend/`). Dieser Core ist eigenständig und lässt sich über den Adapter
@@ -61,9 +62,11 @@ systems/gb/
 
 ### Speicher und IO
 - Vollständige Speicherkarte: ROM, VRAM (2 Bänke im CGB), externe RAM,
-  WRAM (8 Bänke im CGB über SVBK, Echo-RAM), OAM, IO, HRAM, IE.
+  WRAM (8 Bänke im CGB über SVBK, Echo-RAM), OAM, IO, HRAM, IE; OAM-Reads
+  laufen im DMG-Mode-2-Quirk über den Korruptionspfad.
 - OAM-DMA (FF46): Die DMA startet nach dem aktuellen Buszugriff (1 M-Cycle
-  Startup-Verzögerung), danach 160 Bytes im Takt von 1 Byte pro M-Cycle.
+  Startup-Verzögerung), danach 160 Bytes im Takt von 1 Byte pro M-Cycle an
+  der M-Cycle-Grenze (am Ende des jeweiligen CPU-Ticks).
   Während der Übertragung (Delay vorbei, Bytes offen) besteht der
   Buskonflikt nur für VRAM (0x8000–0x9FFF) und OAM (0xFE00–0xFEA0): CPU-
   Lesezugriffe dorthin liefern 0xFF, Schreibzugriffe werden verworfen. ROM,
@@ -74,16 +77,20 @@ systems/gb/
   CGB-Doppeltempo; PPU/APU laufen weiter im Basistakt), KEY0 (FF4C,
   Schreibzugriff akzeptiert; Kompatibilitätsmodus wird beim Reset aus
   Hardware + Cartridge bestimmt), SVBK (FF70), VBK (FF4F), HDMA/GDMA
-  (FF51–FF55). GDMA/HDMA kopieren progressiv: 1 Byte pro 2 Basis-Clocks
-  (2 Bytes pro normalem M-Cycle, 1 Byte pro M-Cycle im Doppeltempo). Jeder
-  16-Byte-Block pausiert die CPU 8 M-Cycles (32 Dots; im Doppeltempo 16
-  CPU-M-Cycles = 64 T-Cycles); `step_instruction()` tickt die Maschine dann
-  ohne Befehl (PC und Instruction-Count bleiben). Der erste Block startet
-  nach einem Startup-Tick; GDMA läuft blockweise bis zur letzten angefragten
-  Blockzahl, HDMA startet je Block an der Mode-0-Kante des HBlanks und
-  wartet danach auf den nächsten HBlank. Ein Schreibzugriff mit Bit 7 = 0
-  bricht HDMA ab (inkl. laufender Pause), ein Zielüberlauf über 0x9FFF
-  beendet den Transfer.
+  (FF51–FF55). GDMA/HDMA kopieren per Dot: 1 Byte alle 2 Basis-Dots
+  (2 Bytes pro normalem M-Cycle, 1 Byte pro M-Cycle im Doppeltempo), jeweils
+  auf der Dot-Grenze, sodass die PPU einen HDMA-Schreibzugriff sofort beim
+  nächsten Fetch sieht. Der Besitz der VRAM-Busleitung ist an den
+  16-Byte-Blöcken und dem laufenden Block ausgerichtet: Die CPU wird nur
+  dann blockiert, wenn sie währenddessen tatsächlich auf den Bus zugreift
+  (`GameBoy::read/write` rufen den Bus-Stall auf); interne CPU-Zyklen und
+  bereits begonnene Instruktionen laufen weiter, bis der nächste Speicher-
+  zugriff ansteht (`step_instruction()` misst die echten Ticks inklusive
+  Stall). Der erste Block startet nach einem Startup-Tick; GDMA läuft
+  blockweise bis zur letzten angefragten Blockzahl, HDMA startet je Block
+  an der Mode-0-Kante des HBlanks und wartet danach auf den nächsten HBlank.
+  Ein Schreibzugriff mit Bit 7 = 0 bricht HDMA ab (inkl. laufendem Block),
+  ein Zielüberlauf über 0x9FFF beendet den Transfer.
 - Boot-ROM: `GameBoy::set_boot_rom()` nimmt 256 Bytes (DMG) oder 2304 Bytes
   (CGB) an. Passend zur Hardware (CGB-Hardware → CGB-Boot-ROM, DMG-Hardware →
   DMG-Boot-ROM) wird sie beim Reset gemappt: DMG 0x0000–0x00FF, CGB zusätzlich
@@ -142,34 +149,64 @@ systems/gb/
   (Zeilen 144–153) ist Mode 1. LY/LYC-Koinzidenz und STAT-IRQ laufen über eine
   flankengetriggerte Stat-Line mit Mode-0/1/2-, LYC- und VBlank-Quellen;
   Frame-Abschluss beim VBlank-Start.
-- BG-Fetcher als 4-Schritt-Pipeline (Get Tile → Get Data Low → Get Data High →
-  Sleep/Push), jeder Schritt 2 Dots. Der erste Pixel wird bei Dot
-  `80 + 12 + (SCX & 7) + 1` emittiert, danach 1 Pixel pro Dot. Die
+- BG-Fetcher und Datenlatch: Der BG-/Window-Fetcher hat fünf Zustände
+  (Get Tile → Get Data Low → Get Data High → Sleep/Push → Push-Wait), 2 Dots
+  pro Zustand, und lädt Tile-ID, Attribute, Low- und High-Byte in einen
+  Datenlatch. Ein 16-Eintrag-Ringpuffer (2 Tiles à 8 Pixel) wird nur in
+  8-Pixel-Blöcken gefüllt, wenn mindestens 8 Plätze frei sind; ein Pixel
+  wird pro Dot gepoppt und liest seine Farbdaten direkt aus den beim Fetch
+  gelatchten Bytes. Spätere Register-/VRAM-Änderungen wirken daher nur auf
+  neu gefetchte Tiles, nicht mehr auf bereits im FIFO liegende Pixel. Der
+  erste Pixel wird bei Dot `80 + 12 + (SCX & 7) + 1` emittiert; die
   Mode-3-Länge ist `172 + (SCX & 7) + 6 pro Window + 6 pro sichtbarem Sprite
-  (X < 168)`; die Länge und der Sprite-Fetch-Zähler sind als Getter abfragbar.
-- Sprites: 8x8 und 8x16, X-/Y-Flip, max. 10 pro Zeile. Das Sprite-Fetching
-  ist nach X sortiert (bei gleichem X früherer OAM-Eintrag), jeder
-  sichtbare Sprite kostet 6 Dots Stall; `fetch_order`, letzter Fetch und
-  Anzahl sind abfragbar. Pixel-Priorität: DMG kleineres X, bei Gleichstand
-  früherer OAM-Eintrag; CGB OAM-Reihenfolge. OBJ-hinter-BG-Bit, Palette 0/1
-  (DMG) bzw. 8 Paletten (CGB), Farbindex 0 ist transparent.
-- Mid-Scanline: Die Pipeline emittiert Pixel dotgenau nacheinander; es gibt
-  kein Neu-Rendern bereits gezeichneter Pixel. Schreibzugriffe auf SCX, SCY,
-  WX, WY, LCDC, BGP/OBP, CGB-Paletten/OPRI und VRAM wirken auf alle noch
-  nicht emittierten Pixel der laufenden Zeile (Register werden pro Pixel
-  gelesen). Ein LY-Write setzt Scan/Window/Mode 2 zurück; LYC-Writes wirken
-  sofort auf Koinzidenz und STAT-IRQ. Der Window-Start kostet einmal pro
-  Zeile 6 Dots und erhöht den Window-Zeilenzähler nur beim tatsächlichen
-  Window-Start; `render_win_line` wird beim Zeilenstart gelatcht.
+  (X < 168)` (Getter für Länge und Fetcher-Zustand vorhanden).
+- OBJ-FIFO: Sprites werden getrennt von BG/Window gefetcht: 8 Pixel werden
+  über einen Pending-Latch mit 6-Dot-Fetch geladen und dann screen-x-bündig
+  in den OBJ-FIFO gemergt (getrennte `bg_fifo_count`/`obj_fifo_count`).
+  Priorität und Overlap laufen über die FIFO-Reihenfolge: DMG kleineres X,
+  bei Gleichstand früherer OAM-Eintrag; CGB OAM-Reihenfolge. Transparente
+  OBJ-Pixel (Farbindex 0) werden übersprungen. 8x8/8x16, X-/Y-Flip, max. 10
+  Sprites pro Zeile, OBJ-hinter-BG-Bit, Palette 0/1 (DMG) bzw. 8 Paletten
+  (CGB); Fetch-Reihenfolge und -Zähler bleiben abfragbar.
+- Window: Start bei `pixel_x + 7 >= WX`, leert den BG-FIFO und kostet 6 Dots
+  Stall; WX ≥ 167 startet nie. Der Window-Zeilenzähler wird erst beim ersten
+  tatsächlich emittierten Window-Pixel erhöht, nicht schon beim Start.
+- Mid-Scanline: Die FIFO-Pipeline emittiert Pixel dotgenau nacheinander;
+  bereits gezeichnete Pixel werden nie neu gerendert. Wegen des Datenlatch
+  wirken Schreibzugriffe auf SCX/SCY/WX/WY/LCDC/BGP/OBP/Paletten/OPRI/VRAM
+  nur auf Pixel, deren Tiles noch nicht gefetcht wurden (der laufende
+  Fetcher liest beim Fetch); Register werden nicht mehr pro emittiertem
+  Pixel live neu gelesen. Ein LY-Write setzt Scan/Window/Mode 2 zurück;
+  LYC-Writes wirken sofort auf Koinzidenz und STAT-IRQ.
+- OAM-Korruption (DMG): Bei aktiviertem PPU in Mode 2 korrumpiert ein
+  Schreibzugriff auf OAM die gerade gescannte Zeile `clamp(dot/4, 0, 19)`,
+  Zeile 0 ist ausgenommen. Der Write-Fall kombiniert die ersten beiden
+  16-Bit-Wörter der Zielzeile und das dritte Wort der Vorzeile per
+  `((a ^ c) & (b ^ c)) ^ c` und kopiert Bytes 2..7 der Vorzeile, statt den
+  Schreibwert zu speichern; der CPU-Lesezugriff liefert 0xFF und kombiniert
+  die Wörter per `b | (a & c)`. CGB-Hardware und CGB-Kompatibilität sind
+  ausgenommen; in Mode 3 werden OAM-Writes verworfen, ohne zu korrumpieren.
 - STAT-Quirk (DMG): Ein STAT-Write in Mode 0/1/2 oder bei LY = LYC verhält
   sich für 4 Dots wie 0x78 (alle Quellen aktiv) und fällt danach auf den
   geschriebenen Wert zurück; das kann einen STAT-IRQ auslösen und blockt
   danach wieder. CGB-Hardware und CGB im DMG-Kompatibilitätsmodus haben
   diesen Quirk nicht. LYC-Writes auf denselben Wert erzeugen keine neue
-  Flanke; Mode-2-Kante und Stat-Line-Logik werden abgebildet.
-- Zugriffssperren: VRAM in Modus 3, OAM in Modus 2/3, Paletten-RAM in
-  Modus 3 (Schreiben ignoriert, Auto-Inkrement läuft trotzdem), OAM-DMA
-  schreibt vorbei an den Sperren; LCD aus = frei.
+  Flanke, ein LYC-Write mit geänderter Koinzidenz reevaluiert das Flag sofort;
+  Mode-2-Kante und Stat-Line-Logik werden abgebildet.
+- LCD ein/aus: LCDC-Bit 7 mitten im Frame gestartet, beginnt ein neuer Frame
+  bei Zeile 0/Mode 2; der erste Frame nach dem Einschalten wird beim VBlank
+  weiß geschrieben (LCD-On-Blanking). Beim Ausschalten werden Mode 0/1 und STAT
+  zurückgesetzt, LY/Mode sind 0, VRAM/OAM sind frei, und die Frame-Länge ist
+  weiterhin ein Nominal-Frame (70224 Dots). DMG: Ein Ausschalten mitten im
+  Frame führt zu einem Glitch-Frame mit abwechselnden schwarzen Zeilen
+  (`dmg_glitch_frame`); CGB/Compat halten das letzte Bild für 70224 Dots
+  (`lcd_off_held`), danach wird der Framebuffer weiß. LY liest ab Zeile 153
+  Dot 4 als 0 (effektives LY für STAT/LYC).
+- Zugriffssperren: VRAM in Modus 3 (Lesen 0xFF, Schreiben ignoriert), OAM in
+  Modus 2/3 (Lesen 0xFF, Schreiben ignoriert bzw. im DMG-Mode-2-Quirk
+  korrumpierend), Paletten-RAM in Modus 3 (Schreiben ignoriert,
+  Auto-Inkrement läuft trotzdem), OAM-DMA schreibt vorbei an den Sperren;
+  LCD aus = frei.
 - Background mit SCX/SCY, Window mit WY/WX und eigenem Zeilenzähler,
   Tile-Daten 0x8000/0x8800, BG-/Window-Maps 0x9800/0x9C00. CGB: BG-
   Attributkarte (Palette, VRAM-Bank, H-Flip, V-Flip, BG-Priorität),
@@ -345,7 +382,7 @@ systems/gb/
   Paletten-RAM, Framebuffer, Kompatibilitätsmodus, APU inkl. Wave-RAM und
   ausstehender Audio-Samples, Timer, Serial-Zustand (SB, SC, Bit-Zähler,
   Schieberegister, Takt-Timer, externer/interne Transfer), Joypad,
-  WRAM/HRAM/IO, DMA/HDMA-Zustand inkl. HDMA-CPU-Pause/Blockposition,
+  WRAM/HRAM/IO, DMA/HDMA-Zustand inkl. HDMA-Busbesitz/Blockposition,
   PPU-Streamingzustand inkl. OAM-Scan, Fetcher-Phase, Sprite-Fetch-Reihenfolge
   und STAT-Write-Quirk-Timer, APU inkl. Wave-Zugriffsfenster, VIN-Pegel und
   HPF-Kondensatorwerten, CGB-/Hardware-Modus, Boot-ROM-Mapping-Flags,
@@ -443,12 +480,13 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
   X=A, Z=B, Enter=Start, ShiftSelect), ROM-Auswahl (inkl. MBC2, MBC3-RTC,
-  Serial-Master/-Slave, Wave-Audio sowie PPU-Timing/STAT, APU-Quirks,
-  OAM-DMA, HDMA/GDMA und Boot-State), Boot-ROM-Dateiauswahl/Clear, Hardware-
+  Serial-Master/-Slave, Wave-Audio sowie PPU-Timing/STAT/FIFO, APU-Quirks,
+  OAM-DMA, OAM-Bug, LCD-Glitch, DMA-Bus, HDMA/GDMA und Boot-State),
+  Boot-ROM-Dateiauswahl/Clear, Hardware-
   Umschalter (Auto/DMG/CGB), Debug-Snapshot und Disassembler-Ausgabe werden
   live angezeigt.
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die neunzehn ROMs nach
-  `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die dreiundzwanzig ROMs
+  nach `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
 
@@ -476,11 +514,11 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make test`): **129 Tests, 7435 Checks,
+Aktueller Teststand (frischer Build, `make test`): **138 Tests, 7963 Checks,
 0 Fehler**, keine Compiler-Warnungen mit `-Wall -Wextra -Wpedantic`;
-`npm test --prefix frontend`: **148 Tests, 0 Fehler**; `npm test` im Root:
-**255 Tests, 0 Fehler** (enthält die Frontend-Tests); `npm run build`:
-**133 Dateien** in `dist/`.
+`npm test --prefix frontend`: **152 Tests, 0 Fehler**; `npm test` im Root:
+**259 Tests, 0 Fehler** (enthält die Frontend-Tests); `npm run build`:
+**141 Dateien** in `dist/`.
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -503,7 +541,12 @@ Testabdeckung:
   Mode-2-OAM-Scan/Fetcher-Schritte/Sprite-Fetch-Reihenfolge/Mode-3-Länge
   (`ppu_mode3_fetch_and_timing`), STAT-Write-Quirk in Mode 0/1/2 und LY=LYC
   inkl. 4-Dot-Fenster, Stat-Line/Flanken und CGB/Compat-Ausnahme
-  (`ppu_stat_quirks`), Serialisierung.
+  (`ppu_stat_quirks`), Serialisierung. Runde 7: `ppu_fifo_data_latch_and_window_edge`
+  (Datenlatch, BG-/OBJ-FIFO, Mixed BG/OBJ, Window-Trigger ab WX-Pixel),
+  `ppu_oam_corruption_and_stat_quirks` (DMG-OAM-Write-/Read-Formel,
+  Zeile 0, Mode-3-Sperre, CGB/Compat-Ausnahme, LYC-/STAT-Quirks) und
+  `ppu_lcd_on_off_and_glitches` (LCD-On-Blanking, DMG-Glitch-Frame,
+  CGB-Hold 70224 Dots, LY ab Zeile 153 Dot 4).
 - `test_apu.cpp`: Lesemasken, Power-Off/On, Trigger/Length-Ecken auf allen
   vier Kanälen inkl. Extra-Length-Clock, Trigger-Length-Quirk, Envelope-
   Timer-Quirk und Frame-Sequencer-Delay (DMG/CGB), Zombie-Modus (CH1/CH2/CH4;
@@ -543,12 +586,18 @@ Testabdeckung:
   Kompatibilitätsfarben/Save-State/Fehlerfällen, MBC2-/RTC-ROMs, Serial-Host-
   `sendByte` + Callback mit Slave-ROM, zwei gekoppelte Serien-ROMs
   (Vollduplex volle Bytes, Callbacks, Serial-IRQ), Interrupt-/HALT-ROM mit
-  Replay-Vergleich, C-API komplett inkl. Serial-Funktionen.
+  Replay-Vergleich, C-API komplett inkl. Serial-Funktionen. Runde 7:
+  ROM-Tests für `ppu_fifo_test.gb`, `oam_bug_test.gb` (dynamische
+  Korruptionszeile + Formel + Zeile 0), `lcd_glitch_test.gb` und
+  `dma_bus_test.gb`, HDMA-Bus-Stall mitten in `PUSH BC`
+  (`system_hdma_cpu_access_stall_mid_instruction`: 44 T-Cycles, interner
+  Zyklus überlappt HDMA, Stack-Writes stallen) sowie Frame-Timing bei LCD
+  aus (`system_lcd_off_frame_timing`).
 
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-neunzehn winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
+dreiundzwanzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
 JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -575,6 +624,10 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `oam_dma_test.gb` | DMG: OAM-DMA nur mit VRAM/OAM-Konflikt, ROM/WRAM/IO bleiben zugänglich, Quell-WRAM live geändert (0xC250 → OAM 0x50 = 0x5A), verworfener VRAM-/OAM-Write, nach Ende alle Bytes kopiert; `DMAOK`/`DMANO` |
 | `hdma_gdma_test.gb` | CGB: GDMA 2 Blöcke plus 1 Block in VRAM-Bank 1 (VBK-Isolation), HBlank-HDMA 2 Blöcke über zwei HBlanks (FF55 aktiv 0x01, dann 0xFF), Ziel 0x9900/0x9900+kopiert; `HDMAOK`/`HDMANO` |
 | `boot_state_test.gb` | Cartridge für den 256-Byte-Scroll-Boot: prüft HRAM-Marker 0x5A, LY≥2, SCX=SCY=8, LCDC=0x91, BGP=0xE4; `BOOTOK`/`BOOTNO` (Boot-ROM selbst wird nur inline im Testcode erzeugt, nicht im Repo) |
+| `ppu_fifo_test.gb` | DMG: testet das 8-Pixel-FIFO mit Datenlatch (VRAM-Änderung nach dem Fetch verändert bereits gepufferte Pixel nicht), Window-Zeilenzähler (WX per LYC-Handler erst ab Zeile 1, Zeile 0 bleibt BG) und OBJ-FIFO-Overlap mit DMG-X-Priorität; `FIFOOK` |
+| `oam_bug_test.gb` | DMG: löst mit aktiviertem PPU einen OAM-Schreibzugriff in Mode 2 aus und prüft die Korruptionsformel sowie die unberührte Zeile 0 in der OAM; `OAMOK` |
+| `lcd_glitch_test.gb` | DMG: schaltet das LCD mitten im Frame aus und wieder ein, prüft STAT/LY/Frame-Verhalten und den Glitch-Frame; `LCDOK` |
+| `dma_bus_test.gb` | CGB: prüft OAM-DMA (Byte-Takt, OAM/VRAM-Ziel) und GDMA/HDMA (Per-Dot-Kopien, Bank 0/1, HBlank-Start, FF55-Status) mit CPU-Zugriffen; `DMAOK` |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM; `boot_state_test.gb` wird im Test mit
@@ -620,9 +673,8 @@ ROMs vermessen; das ist eine Einschätzung nach Mapper- und Feature-Klassen:
 - **Wahrscheinlich mit Einschränkungen:** MBC3+RTC-Titel (Uhr läuft über
   Host-Zeit, `.sav`-Trailer ist ein eigenes Format), Rumble-Titel
   (Motorzustand nur als Register, keine Haptik), SGB-enhanced Titel (laufen
-  als DMG/CGB-Titel ohne SGB-Rahmen/Paletten/Sound) und Titel, die exaktes
-  BG-/OBJ-FIFO-Datenlatch-Verhalten oder nicht modellierte Hardwarefehler
-  (z.B. OAM-Korruption) ausnutzen.
+  als DMG/CGB-Titel ohne SGB-Rahmen/Paletten/Sound) und Titel, die exakte
+  FIFO-/Busphasen oder weitere nicht modellierte Hardwarefehler ausnutzen.
 - **Bedingt / mit Glitches:** Titel, die exakte FIFO-/Busphasen oder
   undocumented Quirks außerhalb der oben modellierten Punkte benötigen,
   sowie ROMs mit Nicht-Standard-Größen über dem Mapper-Limit (werden
@@ -633,11 +685,12 @@ ROMs vermessen; das ist eine Einschätzung nach Mapper- und Feature-Klassen:
   Game-Boy-Printer, Link-Kabel-Protokolle auf höherer Ebene, SGB-Funktionen
   und Rumble-Haptik sind nicht emuliert.
 
-Kurz, was fehlt: BG-/OBJ-FIFO-Datenlatch und undocumented PPU-/OAM-Fehler,
-OAM-Korruption, die Mapper MBC6/MBC7/HuC1/HuC3/TAMA5/MMM01/Camera, SGB,
-IR/Rumble-Haptik (nur Register), eine sichere MBC1M-Erkennung, die
-STOP-Wartezeit beim Speed-Switch, MBC3-RTC ohne Host-Zeitbasis sowie
-Link-Kabel jenseits zweier gekoppelter Instanzen.
+Kurz, was fehlt: einige seltene undocumented PPU-/OAM-Feinheiten (z.B.
+Pixel-FIFO-Push-Timing in Randfällen, vollständige LCD-Off-Glitch-Muster),
+die Mapper MBC6/MBC7/HuC1/HuC3/TAMA5/MMM01/Camera, SGB, IR/Rumble-Haptik
+(nur Register), eine sichere MBC1M-Erkennung, die STOP-Wartezeit beim
+Speed-Switch, MBC3-RTC ohne Host-Zeitbasis sowie Link-Kabel jenseits zweier
+gekoppelter Instanzen.
 
 ## Bekannte Grenzen / offene Punkte
 
@@ -650,30 +703,37 @@ Link-Kabel jenseits zweier gekoppelter Instanzen.
   aus Hardware + Cartridge bestimmt; ein KEY0-Write zur Laufzeit schaltet
   die CPU nicht um, und das Verhalten des CGB-Boot-ROMs beim Umschalten ist
   nachgebildet, nicht Zyklus für Zyklus vermessen.
-- **Rendering (Streaming-Pipeline)**: Mode 2 scannt OAM mit 2 Dots/Eintrag,
-  der BG-Fetcher läuft in 4 Zwei-Dot-Schritten, Pixel werden dotgenau ab
-  `80 + 12 + (SCX & 7) + 1` emittiert, Mode 3 verlängert sich um `SCX & 7`,
-  Window-Start (6 Dots) und jeden sichtbaren Sprite (6 Dots, nach X
-  sortiert). Register- und VRAM-Writes wirken pixelgenau auf alle noch nicht
-  emittierten Pixel. Grenzen: kein echtes 8-Pixel-BG-/OBJ-FIFO mit
-  Datenlatch (die Pixelausgabe liest die aktuellen Register/VRAM-Daten bei
-  der Emission; Hardware würde bereits gefetchte FIFO-Bytes noch mit dem
-  alten Zustand ausgeben), keine OAM-Korruption und keine undokumentierten
-  LCD-Glitches. Ein LY-Write setzt Scanline/Window/Mode 2 zurück.
+- **Rendering (FIFO-Pipeline)**: Mode 2 scannt OAM mit 2 Dots/Eintrag,
+  getrennte 16-Eintrag-BG-/Window- und OBJ-FIFOs, 5-Zustands-BG-Fetcher mit
+  Datenlatch, Push in 8-Pixel-Blöcken, OBJ-Pending-Latch mit 6-Dot-Fetch und
+  screen-x-bündigem Merge. Pixel werden dotgenau ab `80 + 12 + (SCX & 7) + 1`
+  emittiert; Mode 3 verlängert sich um `SCX & 7`, Window-Start (6 Dots, erst
+  ab erstem sichtbarem WX-Pixel wird die Window-Zeile erhöht) und jeden
+  sichtbaren Sprite (6 Dots, nach X sortiert). Wegen des Datenlatch wirken
+  Register-/VRAM-Änderungen nur auf noch nicht gefetchte Tiles. OAM-Korruption
+  (DMG Mode 2, Write-/Read-Formel, Zeile 0 ausgenommen), VRAM-/OAM-Sperren,
+  DMG-STAT-Quirk, LYC-/STAT-Schreibquirks, LCD-On-Blanking, DMG-Glitch-Frame
+  und CGB-Hold-Verhalten sind modelliert. Grenzen: Einige exotische
+  FIFO-/Push-Randfälle und die vollständige zyklusgenaue LCD-Off-Glitch-
+  Sequenz (nur alternierende schwarze Zeilen im Folgeframe) sind Näherungen;
+  ein LY-Write setzt Scanline/Window/Mode 2 zurück.
 - **OAM-DMA**: 1 M-Cycle Startup nach dem aktuellen Zugriff, danach 1 Byte
-  pro M-Cycle. Buskonflikt nur für VRAM/OAM (Lesen 0xFF, Schreiben
-  verworfen); ROM, WRAM, IO, HRAM und IE bleiben zugänglich, die DMA liest
-  ihre Quelle pro Byte live. Grenzen: keine Sub-M-Cycle-Phase zwischen
-  CPU-Zugriff und DMA-Byte, keine OAM-Korruption bei Kollision mit
-  PPU-OAM-Zugriffen.
-- **HDMA/GDMA**: Progressiv 1 Byte pro 2 Basis-Clocks (2 Bytes/Normal-
-  M-Cycle, 1 Byte/Doppeltempo-M-Cycle), Startup-Tick nach dem Start-Write,
-  CPU-Pause 8 M-Cycles pro 16-Byte-Block (16 CPU-M-Cycles im Doppeltempo),
-  HBlank-Start an der Mode-0-Kante mit eigenem Startup-Tick, Abbruch per
-  HDMA5-Bit 7 = 0 (löscht auch die laufende Pause), Zielüberlauf > 0x9FFF
-  bricht ab, VBK wird beim Kopieren gelesen. Grenzen: Die Pause wird an
-  M-Cycle-/`step_instruction()`-Grenzen abgezogen (ein bereits begonnener
-  CPU-Befehl läuft zu Ende); kein Per-Dot-Buszugriff der HDMA.
+  pro M-Cycle an der M-Cycle-Grenze. Buskonflikt nur für VRAM/OAM (Lesen
+  0xFF, Schreiben verworfen); ROM, WRAM, IO, HRAM und IE bleiben zugänglich,
+  die DMA liest ihre Quelle pro Byte live. Grenzen: Der DMA-Zugriff liegt am
+  M-Cycle-Ende des CPU-Ticks (keine feinere Sub-M-Cycle-Phase zwischen
+  CPU-Zugriff und DMA-Byte); OAM-Korruption durch gleichzeitige PPU-OAM-
+  Zugriffe ist über den Mode-2-Quirk abgedeckt, nicht als eigene Kollisions-
+  simulation.
+- **HDMA/GDMA**: Per-Dot 1 Byte pro 2 Basis-Dots (2 Bytes/Normal-M-Cycle,
+  1 Byte/Doppeltempo-M-Cycle) auf der Dot-Grenze, Startup-Tick nach dem
+  Start-Write, HBlank-Start an der Mode-0-Kante mit eigenem Startup-Tick,
+  Abbruch per HDMA5-Bit 7 = 0, Zielüberlauf > 0x9FFF bricht ab, VBK wird
+  beim Kopieren gelesen. Die CPU wird nur an tatsächlichen Buszugriffen
+  gestallt (`stall_cpu_bus()` in `GameBoy::read/write`); interne Zyklen und
+  laufende Instruktionen bis zum nächsten Zugriff laufen weiter. Grenzen:
+  Der Bus-Stall ist an Zugriffsgrenzen der SM83-Instruktionen ausgerichtet,
+  nicht an einer separaten CPU-Busphase innerhalb eines M-Cycles.
 - **APU**: Implementiert sind Hochpassfilter pro Basis-Cycle (Q24-Fixpunkt,
   Overshoot/DC-Abfall, DAC-Gate), VIN (Pegel 15 bzw. `set_vin_level`),
   Wellen-RAM-Zugriffsfenster (DMG 2 Basis-Cycles, CGB Umleitung), DMG-

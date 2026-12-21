@@ -923,6 +923,7 @@ GB_TEST(ppu_mid_scanline_register_changes) {
     s.fill_tile(0, 0x0010, 0x00, 0xFF);  // index 2
     for (int i = 0; i < 0x400; ++i) s.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
     s.ppu.write_vram_bank(0, 0x1801, 1);  // cell 1 = tile 1
+    s.ppu.write_vram_bank(0, 0x1805, 1);  // cell 5 = tile 1 (for SCX=8 later)
     s.ppu.write_reg(0x47, 0xE4);
     s.ppu.write_reg(0x43, 0x00);          // SCX = 0
     s.ppu.write_reg(0x40, 0x00);
@@ -931,11 +932,16 @@ GB_TEST(ppu_mid_scanline_register_changes) {
     s.ppu.tick(24);  // dot 104 -> pixels 0..11 emitted
     CHECK_EQ(s.ppu.pixel_cursor(), 12);
     CHECK_EQ(s.ppu.pixel(11, 0), kCol2);  // already emitted cell 1
-    s.ppu.write_reg(0x43, 0x08);  // SCX = 8: x 12..15 now sample map cell 2 (tile 0)
+    s.ppu.write_reg(0x43, 0x08);  // SCX = 8 mid-line
     s.ppu.tick(160);  // finish line
     CHECK_EQ(s.ppu.pixel(11, 0), kCol2);
-    CHECK_EQ(s.ppu.pixel(12, 0), kCol1);
-    CHECK_EQ(s.ppu.pixel(15, 0), kCol1);
+    // The tile around x=12..15 was already fetched into the FIFO before the
+    // write, so it keeps the old SCX=0 content (map cell 1 -> tile 1).
+    CHECK_EQ(s.ppu.pixel(12, 0), kCol2);
+    CHECK_EQ(s.ppu.pixel(15, 0), kCol2);
+    // The next tile fetch after the write uses SCX=8 and lands on cell 5.
+    CHECK_EQ(s.ppu.pixel(32, 0), kCol2);
+    CHECK_EQ(s.ppu.pixel(39, 0), kCol2);
 
     // Window starts once per scanline with a 6-dot fetch penalty and its
     // line counter increments once when it actually starts.
@@ -994,7 +1000,11 @@ GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
     s.ppu.write_reg(0x42, 0x01);  // SCY = 1 -> row 1 of the tile (index 2)
     s.ppu.tick(160);  // finish line
     CHECK_EQ(s.ppu.pixel(19, 0), kCol1);
-    CHECK_EQ(s.ppu.pixel(20, 0), kCol2);
+    // Pixels fetched into the 16-entry FIFO before the write keep the old
+    // row; the next fetched tile (x=40 onward) uses SCY=1.
+    CHECK_EQ(s.ppu.pixel(20, 0), kCol1);
+    CHECK_EQ(s.ppu.pixel(39, 0), kCol1);
+    CHECK_EQ(s.ppu.pixel(40, 0), kCol2);
     CHECK_EQ(s.ppu.pixel(159, 0), kCol2);
 
     // --- LCDC BG-map select change mid-line (0x9800 -> 0x9C00) ---
@@ -1016,7 +1026,9 @@ GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
     CHECK_EQ(m.ppu.read_reg(0x40), 0x99);
     m.ppu.tick(160);  // finish line
     CHECK_EQ(m.ppu.pixel(19, 0), kCol1);
-    CHECK_EQ(m.ppu.pixel(20, 0), kCol2);
+    CHECK_EQ(m.ppu.pixel(20, 0), kCol1);  // prefetched from the old map
+    CHECK_EQ(m.ppu.pixel(39, 0), kCol1);
+    CHECK_EQ(m.ppu.pixel(40, 0), kCol2);  // next fetch uses 0x9C00
     CHECK_EQ(m.ppu.pixel(159, 0), kCol2);
 
     // --- LCDC window enable change mid-line ---
@@ -1098,9 +1110,10 @@ GB_TEST(ppu_mode3_fetch_and_timing) {
     f.ppu.tick(2);
     CHECK_EQ(f.ppu.fetcher_step(), 2);  // Get Data High
     f.ppu.tick(2);
-    CHECK_EQ(f.ppu.fetcher_step(), 3);  // Sleep/Push
+    CHECK_EQ(f.ppu.fetcher_step(), 0);  // Sleep/Push pushed the first tile
+    CHECK_EQ(f.ppu.bg_fifo_count(), 3);  // 8-pixel tile minus the 5 discarded SCX pixels
     f.ppu.tick(2);
-    CHECK_EQ(f.ppu.fetcher_step(), 0);  // next tile fetch
+    CHECK_EQ(f.ppu.fetcher_step(), 1);  // next tile: Get Data Low
 
     // First pixel is emitted at dot 80 + 12 + SCX%8 + 1 = 98.
     // We are at dot 88 now; tick to dot 97 -> still no pixel.
@@ -1366,4 +1379,344 @@ GB_TEST(ppu_dmg_compat_mode_rendering) {
     seed.render_line(0, 0x91);
     CHECK_EQ(seed.ppu.pixel(0, 0), 0xFF8CAD08u);  // index 1 -> RGB555 shade 1
     CHECK_EQ(seed.ppu.pixel(8, 0), 0xFF316331u);  // index 2 -> RGB555 shade 2
+}
+
+// ---------------------------------------------------------------------------
+// Round 7: pixel FIFO latches, OAM bug, STAT/LCD quirks
+// ---------------------------------------------------------------------------
+
+GB_TEST(ppu_fifo_data_latch_and_window_edge) {
+    // --- 8-pixel tile push with a data latch: after the first tile has been
+    // fetched and pushed, changing VRAM only affects later fetches. ---
+    PpuFixture f;
+    f.lcd_off();
+    f.fill_tile(0, 0x0000, 0xFF, 0x00);  // tile 0: index 1
+    for (int i = 0; i < 0x400; ++i) f.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    f.ppu.write_reg(0x47, 0xE4);
+    f.ppu.write_reg(0x40, 0x91);
+    f.ppu.tick(80);
+    CHECK_EQ(f.ppu.mode(), 3);
+    CHECK_EQ(f.ppu.bg_fifo_count(), 0);
+    f.ppu.tick(6);  // dot 86: first tile fetched and pushed into the FIFO
+    CHECK_EQ(f.ppu.bg_fifo_count(), 8);
+    f.fill_tile(0, 0x0000, 0xFF, 0xFF);  // tile 0 now index 3
+    f.ppu.tick(180);
+    CHECK_EQ(f.ppu.mode(), 0);
+    CHECK_EQ(f.ppu.pixel(0, 0), kCol1);   // already latched in the FIFO
+    CHECK_EQ(f.ppu.pixel(7, 0), kCol1);
+    CHECK_EQ(f.ppu.pixel(8, 0), kCol3);   // fetched after the change
+    CHECK_EQ(f.ppu.pixel(15, 0), kCol3);
+    CHECK_EQ(f.ppu.pixel(159, 0), kCol3);
+
+    // --- Mixed BG/OBJ FIFO and per-dot mixing: sprite at x=3..10 over BG. ---
+    PpuFixture m;
+    m.lcd_off();
+    m.fill_tile(0, 0x0000, 0xFF, 0x00);  // tile 0 index 1
+    m.fill_tile(0, 0x0010, 0x00, 0xFF);  // tile 1 index 2
+    m.fill_tile(0, 0x0020, 0xFF, 0xFF);  // tile 2 index 3
+    for (int i = 0; i < 0x400; ++i) m.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    for (int i = 0; i < 40; ++i) {
+        m.ppu.write_oam(uint16_t(i * 4), 0);
+        m.ppu.write_oam(uint16_t(i * 4 + 1), 0);
+        m.ppu.write_oam(uint16_t(i * 4 + 2), 0);
+        m.ppu.write_oam(uint16_t(i * 4 + 3), 0);
+    }
+    // Left sprite at screen x=0 (OAM X=8), right sprite at x=4 (X=12):
+    // overlap x=4..7 -> DMG smaller X (left) wins; right shows at x=8..11.
+    m.ppu.write_oam(0, 16); m.ppu.write_oam(1, 8);  m.ppu.write_oam(2, 2); m.ppu.write_oam(3, 0);
+    m.ppu.write_oam(4, 16); m.ppu.write_oam(5, 12); m.ppu.write_oam(6, 1); m.ppu.write_oam(7, 0);
+    m.ppu.write_reg(0x47, 0xE4);
+    m.ppu.write_reg(0x48, 0xE4);
+    m.ppu.write_reg(0x40, 0x93);
+    m.ppu.tick(80);
+    m.ppu.tick(300);
+    CHECK_EQ(m.ppu.mode(), 0);
+    CHECK_EQ(m.ppu.pixel(0, 0), kCol3);   // left sprite tile 2
+    CHECK_EQ(m.ppu.pixel(3, 0), kCol3);
+    CHECK_EQ(m.ppu.pixel(4, 0), kCol3);   // overlap: smaller X wins
+    CHECK_EQ(m.ppu.pixel(7, 0), kCol3);
+    CHECK_EQ(m.ppu.pixel(8, 0), kCol2);   // right sprite tile 1
+    CHECK_EQ(m.ppu.pixel(11, 0), kCol2);
+    CHECK_EQ(m.ppu.pixel(12, 0), kCol1);  // BG again
+
+    // --- Window line only increments after a visible window pixel. ---
+    PpuFixture w;
+    w.lcd_off();
+    w.fill_tile(0, 0x0000, 0xFF, 0x00);
+    for (int i = 0; i < 0x400; ++i) w.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    w.ppu.write_reg(0x47, 0xE4);
+    w.ppu.write_reg(0x4A, 0x00);  // WY=0
+    w.ppu.write_reg(0x4B, 200);   // WX=200: never visible
+    w.ppu.write_reg(0x40, 0x00);
+    w.ppu.write_reg(0x40, 0xB1);  // LCD on, window on
+    w.ppu.tick(80 + 300);  // line 0 finished, window never started
+    CHECK_EQ(w.ppu.line(), 0);
+    CHECK(!w.ppu.window_started());
+    CHECK_EQ(w.ppu.window_line(), 0);
+    w.ppu.tick(456 - 380 + 80 + 300);  // line 1 finished with WX=200
+    CHECK_EQ(w.ppu.window_line(), 0);
+
+    // WX=167 is off-screen for x=159 (159+7 < 167): never starts.
+    PpuFixture off;
+    off.lcd_off();
+    off.fill_tile(0, 0x0000, 0xFF, 0x00);
+    for (int i = 0; i < 0x400; ++i) off.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    off.ppu.write_reg(0x47, 0xE4);
+    off.ppu.write_reg(0x4A, 0x00);
+    off.ppu.write_reg(0x4B, 167);
+    off.ppu.write_reg(0x40, 0x00);
+    off.ppu.write_reg(0x40, 0xB1);
+    off.ppu.tick(80 + 300);
+    CHECK(!off.ppu.window_started());
+    CHECK_EQ(off.ppu.window_line(), 0);
+
+    // WX=166 becomes visible only at x=159: the line counter stays 0 until
+    // that pixel is actually emitted, then increments once.
+    PpuFixture edge;
+    edge.lcd_off();
+    edge.fill_tile(0, 0x0000, 0xFF, 0x00);
+    for (int i = 0; i < 0x400; ++i) edge.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    edge.ppu.write_reg(0x47, 0xE4);
+    edge.ppu.write_reg(0x4A, 0x00);
+    edge.ppu.write_reg(0x4B, 166);
+    edge.ppu.write_reg(0x40, 0x00);
+    edge.ppu.write_reg(0x40, 0xB1);
+    edge.ppu.tick(80);
+    for (int guard = 0; guard < 400 && edge.ppu.pixel_cursor() < 159; ++guard) edge.ppu.tick(1);
+    CHECK_EQ(edge.ppu.pixel_cursor(), 159);
+    CHECK_EQ(edge.ppu.window_line(), 0);
+    int guard = 0;
+    while (edge.ppu.pixel_cursor() < 160 && guard++ < 100) edge.ppu.tick(1);
+    CHECK_EQ(edge.ppu.pixel_cursor(), 160);
+    CHECK_EQ(edge.ppu.window_line(), 1);
+    CHECK_EQ(edge.ppu.mode3_length(), 178);  // 172 + 6-dot window penalty
+}
+
+GB_TEST(ppu_oam_corruption_and_stat_quirks) {
+    // --- DMG write corruption: row is 8 bytes (4 words), one row per
+    // M-cycle (4 dots). Row 0 (objects 0 and 1) is exempt. ---
+    auto fill_oam = [](PpuFixture& f) {
+        for (int i = 0; i < 160; ++i) f.ppu.write_oam(uint16_t(i), uint8_t(i));
+    };
+    PpuFixture f;
+    f.lcd_off();
+    fill_oam(f);
+    f.ppu.write_reg(0x40, 0x91);  // LCD on: line 0 mode 2 starts at dot 0
+    f.ppu.write_oam(0x0000, 0xAA);  // row 0 write: ignored and not corrupting
+    f.ppu.tick(4);  // dot 4: PPU scans row 1
+    // OAM is locked in mode 2; the write corrupts row 1 instead of storing.
+    f.ppu.write_oam(0x0010, 0xAA);
+    f.lcd_off();  // inspect OAM with the LCD off
+    const uint16_t a = uint16_t(0x10 | (0x11 << 8));  // row 1 first word
+    const uint16_t b = uint16_t(0x08 | (0x09 << 8));  // row 0 first word
+    const uint16_t c = uint16_t(0x04 | (0x05 << 8));  // row 0 third word
+    const uint16_t expected = uint16_t(((a ^ c) & (b ^ c)) ^ c);
+    CHECK_EQ(int(f.ppu.read_oam(0x0000)), 0x00);  // row 0 untouched
+    CHECK_EQ(int(f.ppu.read_oam(0x0007)), 0x07);
+    CHECK_EQ(int(f.ppu.read_oam(0x0008)), int(expected & 0xFF));
+    CHECK_EQ(int(f.ppu.read_oam(0x0009)), int(expected >> 8));
+    for (int i = 2; i < 8; ++i) CHECK_EQ(int(f.ppu.read_oam(uint16_t(0x08 + i))), i);
+    CHECK_EQ(int(f.ppu.read_oam(0x0010)), 0x10);  // write value was not stored
+    CHECK_EQ(int(f.ppu.read_oam(0x0011)), 0x11);
+
+    // Mode 3 write is ignored without corrupting OAM.
+    PpuFixture m3;
+    m3.lcd_off();
+    fill_oam(m3);
+    m3.ppu.write_reg(0x40, 0x91);
+    m3.ppu.tick(80 + 1);  // mode 3
+    CHECK_EQ(m3.ppu.mode(), 3);
+    m3.ppu.write_oam(0x0018, 0xBB);
+    m3.lcd_off();
+    CHECK_EQ(int(m3.ppu.read_oam(0x0018)), 0x18);
+
+    // --- DMG read corruption uses b | (a & c). ---
+    PpuFixture r;
+    r.lcd_off();
+    for (int i = 0; i < 160; ++i) r.ppu.write_oam(uint16_t(i), uint8_t(i));
+    r.ppu.write_reg(0x40, 0x91);
+    r.ppu.tick(8);  // dot 8: row 2
+    CHECK_EQ(int(r.ppu.cpu_read_oam(0x0010)), 0xFF);  // read is still blocked
+    r.lcd_off();
+    const uint16_t ra = uint16_t(0x10 | (0x11 << 8));  // row 2 first word
+    const uint16_t rb = uint16_t(0x08 | (0x09 << 8));  // row 1 first word
+    const uint16_t rc = uint16_t(0x0C | (0x0D << 8));  // row 1 third word
+    const uint16_t rexp = uint16_t(rb | (ra & rc));
+    CHECK_EQ(int(r.ppu.read_oam(0x0000)), 0x00);
+    CHECK_EQ(int(r.ppu.read_oam(0x0008)), 0x08);  // row 1 untouched
+    CHECK_EQ(int(r.ppu.read_oam(0x0010)), int(rexp & 0xFF));
+    CHECK_EQ(int(r.ppu.read_oam(0x0011)), int(rexp >> 8));
+    for (int i = 2; i < 8; ++i) CHECK_EQ(int(r.ppu.read_oam(uint16_t(0x10 + i))), int(r.ppu.read_oam(uint16_t(0x08 + i))));
+
+    // --- CGB and CGB DMG-compat hardware: no OAM corruption. ---
+    for (int mode = 0; mode < 2; ++mode) {
+        PpuFixture c(mode == 0, mode == 1);
+        c.lcd_off();
+        for (int i = 0; i < 160; ++i) c.ppu.write_oam(uint16_t(i), uint8_t(i));
+        c.ppu.write_reg(0x40, 0x91);
+        c.ppu.tick(8);
+        c.ppu.write_oam(0x0010, 0xAA);
+        CHECK_EQ(int(c.ppu.cpu_read_oam(0x0010)), 0xFF);
+        c.lcd_off();
+        for (int i = 0; i < 160; ++i) CHECK_EQ(int(c.ppu.read_oam(uint16_t(i))), i);
+    }
+
+    // --- VRAM blocked in mode 3 (reads 0xFF, writes dropped); OAM free in
+    // mode 0/off and blocked in modes 2/3. ---
+    PpuFixture v;
+    v.lcd_off();
+    v.ppu.write_vram(0x8000, 0x12);
+    v.ppu.write_reg(0x40, 0x91);
+    v.ppu.tick(8);  // mode 2: VRAM accessible
+    CHECK_EQ(int(v.ppu.read_vram(0x8000)), 0x12);
+    v.ppu.write_vram(0x8000, 0x34);
+    CHECK_EQ(int(v.ppu.read_vram(0x8000)), 0x34);
+    v.ppu.tick(80 - 8);  // mode 3
+    CHECK_EQ(int(v.ppu.read_vram(0x8000)), 0xFF);
+    v.ppu.write_vram(0x8000, 0x56);
+    v.lcd_off();
+    CHECK_EQ(int(v.ppu.read_vram(0x8000)), 0x34);
+
+    // --- STAT write quirk also applies while the OAM STAT source is
+    // enabled: it behaves as 0x78 for four dots, then restores the value. ---
+    PpuFixture q;
+    q.lcd_off();
+    q.ppu.write_reg(0x40, 0x91);  // line 0 mode 2
+    q.ppu.write_reg(0x41, 0x20);  // enable OAM interrupt
+    q.ppu.tick(4);
+    q.irq.clear();
+    CHECK_EQ(int(q.ppu.read_reg(0x41) & 0x78), 0x20);
+    q.ppu.write_reg(0x41, 0x00);  // line is already high from mode 2
+    CHECK(q.ppu.stat_write_pending());
+    CHECK_EQ(q.irq.count, 0);  // no new edge while line stays high
+    CHECK_EQ(int(q.ppu.read_reg(0x41) & 0x78), 0x78);
+    q.ppu.tick(3);
+    CHECK(q.ppu.stat_write_pending());
+    CHECK_EQ(int(q.ppu.read_reg(0x41) & 0x78), 0x78);
+    q.ppu.tick(1);
+    CHECK(!q.ppu.stat_write_pending());
+    CHECK_EQ(int(q.ppu.read_reg(0x41) & 0x78), 0x00);
+    CHECK_EQ(q.irq.count, 0);
+
+    // LYC write reevaluates coincidence immediately (edge only once).
+    PpuFixture l;
+    l.ppu.write_reg(0x45, 5);
+    l.ppu.write_reg(0x41, 0x40);
+    l.ppu.tick(4);
+    l.ppu.write_reg(0x41, 0x40);
+    l.ppu.tick(4);
+    l.irq.clear();
+    CHECK_EQ(int(l.ppu.read_reg(0x41) & 0x04), 0x00);
+    l.ppu.write_reg(0x45, 0);  // LY=0 -> coincidence true now
+    CHECK_EQ(int(l.ppu.read_reg(0x41) & 0x04), 0x04);
+    CHECK_EQ(l.irq.count, 1);
+    l.ppu.write_reg(0x45, 0);  // same value: no new edge
+    CHECK_EQ(l.irq.count, 1);
+}
+
+GB_TEST(ppu_lcd_on_off_and_glitches) {
+    // --- First frame after LCD enable stays blank; the next frame draws. ---
+    PpuFixture f;
+    f.lcd_off();
+    f.fill_tile(0, 0x0000, 0xFF, 0x00);
+    for (int i = 0; i < 0x400; ++i) f.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    f.ppu.write_reg(0x47, 0xE4);
+    f.ppu.write_reg(0x40, 0x91);
+    CHECK(f.ppu.lcd_first_frame());
+    CHECK_EQ(f.ppu.mode(), 2);
+    CHECK_EQ(f.ppu.line(), 0);
+    f.ppu.tick(456 * 144);  // first frame enters VBlank
+    CHECK(f.ppu.frame_complete());
+    CHECK(!f.ppu.lcd_first_frame());
+    CHECK_EQ(f.ppu.pixel(0, 0), kWhite);
+    CHECK_EQ(f.ppu.pixel(159, 143), kWhite);
+    f.ppu.clear_frame_complete();
+    f.ppu.tick(456 * 10 + 80 + 176);  // line 0 of the second frame
+    CHECK_EQ(f.ppu.mode(), 0);
+    CHECK_EQ(f.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(f.ppu.pixel(159, 0), kCol1);
+
+    // --- DMG mid-frame LCD off: mode 0, LY 0, STAT reset, VRAM/OAM free, a
+    // one-frame glitch picture (70224 dots), then white. ---
+    PpuFixture d;
+    d.lcd_off();
+    d.fill_tile(0, 0x0000, 0xFF, 0x00);
+    for (int i = 0; i < 0x400; ++i) d.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    d.ppu.write_reg(0x47, 0xE4);
+    d.ppu.write_reg(0x40, 0x91);
+    d.ppu.tick(456 + 80 + 20);  // line 1, mode 3, partially drawn
+    CHECK_EQ(d.ppu.line(), 1);
+    CHECK_EQ(d.ppu.mode(), 3);
+    d.ppu.write_reg(0x40, 0x00);
+    CHECK_EQ(d.ppu.line(), 0);
+    CHECK_EQ(d.ppu.dot(), 0);
+    CHECK_EQ(d.ppu.mode(), 0);
+    CHECK_EQ(int(d.ppu.read_reg(0x41) & 0x03), 0);
+    CHECK_EQ(int(d.ppu.read_reg(0x44)), 0);
+    CHECK(d.ppu.lcd_off_glitch_active());
+    CHECK(d.ppu.lcd_off_held());
+    CHECK_EQ(d.ppu.pixel(159, 143), kWhite);  // undrawn lines blanked
+    d.ppu.tick(50000);
+    CHECK_EQ(d.ppu.line(), 0);  // no PPU timing while off
+    CHECK_EQ(d.ppu.mode(), 0);
+    CHECK(!d.ppu.frame_complete());
+    CHECK(d.ppu.lcd_off_glitch_active());  // still within the one-frame window
+    // VRAM and OAM are free while the LCD is off.
+    d.ppu.write_vram(0x8100, 0x77);
+    CHECK_EQ(int(d.ppu.read_vram(0x8100)), 0x77);
+    d.ppu.write_oam(0x0003, 0x42);
+    CHECK_EQ(int(d.ppu.read_oam(0x0003)), 0x42);
+    d.ppu.tick(70224 - 50000);
+    CHECK(!d.ppu.lcd_off_glitch_active());
+    CHECK(!d.ppu.lcd_off_held());
+    CHECK_EQ(d.ppu.pixel(0, 0), kWhite);
+    CHECK_EQ(d.ppu.pixel(159, 143), kWhite);
+
+    // Re-enabling: first frame blank again, DMG glitch state armed for the
+    // next rendered frame.
+    d.ppu.write_reg(0x40, 0x91);
+    CHECK(d.ppu.lcd_first_frame());
+    CHECK(d.ppu.dmg_glitch_frame());
+    d.ppu.tick(456 * 144);
+    CHECK(!d.ppu.lcd_first_frame());
+    CHECK(d.ppu.dmg_glitch_frame());
+    CHECK_EQ(d.ppu.pixel(0, 0), kWhite);
+    d.ppu.clear_frame_complete();
+    d.ppu.tick(456 * 10 + 80 + 176);  // second frame line 0
+    CHECK_EQ(d.ppu.pixel(0, 0), kCol1);
+    d.ppu.tick(200 + 80 + 176);  // line 1 of the glitch frame: blacked out
+    CHECK_EQ(d.ppu.pixel(0, 1), 0xFF000000u);
+
+    // --- CGB (and compat) have no DMG glitch flag, hold the last picture for
+    // one frame while off, then blank. ---
+    for (int mode = 0; mode < 2; ++mode) {
+        PpuFixture c(mode == 0, mode == 1);
+        c.lcd_off();
+        c.fill_tile(0, 0x0000, 0xFF, 0x00);
+        for (int i = 0; i < 0x400; ++i) c.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+        c.ppu.write_reg(0x47, 0xE4);
+        c.ppu.write_reg(0x40, 0x91);
+        c.ppu.tick(456 + 80 + 20);  // line 1 partially drawn
+        c.ppu.write_reg(0x40, 0x00);
+        CHECK(!c.ppu.lcd_off_glitch_active());
+        CHECK(c.ppu.lcd_off_held());
+        c.ppu.tick(70223);
+        CHECK(c.ppu.lcd_off_held());
+        c.ppu.tick(1);
+        CHECK(!c.ppu.lcd_off_held());
+        CHECK_EQ(c.ppu.pixel(0, 0), kWhite);
+    }
+
+    // --- LY reads 0 from dot 4 of line 153; LYC=0 coincidence is set there. ---
+    PpuFixture v;
+    v.ppu.write_reg(0x45, 0);
+    v.ppu.write_reg(0x41, 0x40);
+    v.ppu.tick(4);  // settle the STAT write quirk
+    v.ppu.tick(456 * 153 - 4);
+    CHECK_EQ(v.ppu.line(), 153);
+    CHECK_EQ(int(v.ppu.read_reg(0x44)), 153);
+    CHECK_EQ(int(v.ppu.read_reg(0x41) & 0x04), 0x00);
+    v.ppu.tick(4);
+    CHECK_EQ(int(v.ppu.read_reg(0x44)), 0);
+    CHECK_EQ(int(v.ppu.read_reg(0x41) & 0x04), 0x04);
 }

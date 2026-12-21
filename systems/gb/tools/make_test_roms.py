@@ -1552,6 +1552,232 @@ def make_boot_state_test():
                      ram_size_code=0x00, cgb_flag=0x00, code=code)
 
 
+def make_ppu_fifo_test():
+    """Round 7 DMG ROM: FIFO-rendered sprites with X ordering and OAM tie,
+    plus a window that stays off on line 0 (WX=200) and starts on line 1
+    (WX=7 via LYC interrupt) with the window line counter still at 0."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+
+    # Tile 0: row 0 index 1, rows 1..7 index 2 (distinguishes window lines).
+    a.ld_hl_nn(0x8000)
+    a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.xor_a(); a.ld_hl_inc_a()
+    a.ld_b_n(7)
+    a.label("t0rest")
+    a.xor_a(); a.ld_hl_inc_a(); a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("t0rest")
+
+    # Tile 1 at 0x8010: index 2 everywhere.
+    a.ld_hl_nn(0x8010); a.ld_b_n(8)
+    a.label("t1")
+    a.xor_a(); a.ld_hl_inc_a(); a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("t1")
+
+    # Tile 2 at 0x8020: index 3 everywhere.
+    a.ld_hl_nn(0x8020); a.ld_b_n(8)
+    a.label("t2")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("t2")
+
+    # BG map 0x9800 = tile 2, window map 0x9C00 = tile 0.
+    a.ld_hl_nn(0x9800); a.ld_bc_nn(1024)
+    a.label("bgmap")
+    a.ld_a_n(2); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("bgmap")
+    a.ld_hl_nn(0x9C00); a.ld_bc_nn(1024)
+    a.label("winmap")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("winmap")
+
+    # Hide all 40 sprites, then place two overlapping sprites on line 16:
+    # sprite 0 at screen x=16 (tile 2, index 3), sprite 1 at x=12 (tile 0).
+    a.ld_hl_nn(0xFE00); a.ld_b_n(160); a.xor_a()
+    a.label("hide")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("hide")
+    a.ld_hl_nn(0xFE00)
+    a.ld_a_n(32); a.ld_hl_inc_a()
+    a.ld_a_n(24); a.ld_hl_inc_a()
+    a.ld_a_n(2); a.ld_hl_inc_a()
+    a.xor_a(); a.ld_hl_inc_a()
+    a.ld_a_n(32); a.ld_hl_inc_a()
+    a.ld_a_n(20); a.ld_hl_inc_a()
+    a.xor_a(); a.ld_hl_inc_a()  # tile 0
+    a.ld_hl_inc_a()             # attr 0
+
+    a.ld_a_n(0xE4)
+    a.ldh_to(0x47); a.ldh_to(0x48); a.ldh_to(0x49)
+    a.xor_a()
+    a.ldh_to(0x42); a.ldh_to(0x43); a.ldh_to(0x4A)
+    a.ld_nn_a(0xC000)         # interrupt counter
+    a.ldh_to(0x0F)            # clear IF
+    a.ld_a_n(200); a.ldh_to(0x4B)  # WX=200: window invisible on line 0
+    a.ld_a_n(1); a.ldh_to(0x45)    # LYC=1
+    a.ld_a_n(0x40); a.ldh_to(0x41)  # STAT LYC interrupt
+    a.ld_a_n(0x02); a.ldh_to(0xFF)  # IE = STAT
+    a.ld_a_n(0xF3); a.ldh_to(0x40)  # LCD on, window on, map 0x9C00, OBJ on
+    a.ei()
+    a.label("wait")
+    a.halt()
+    a.ld_a_nn(0xC000); a.or_a(); a.jr_z("wait")
+    a.di()
+    for ch in "FIFOOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+
+    h = Asm(org=0x48)
+    h.ld_a_nn(0xC000); h.inc_a(); h.ld_nn_a(0xC000)
+    h.ld_a_n(7); h.ldh_to(0x4B)  # window starts at x=0 from line 1 onward
+    h.reti()
+    return build_rom(32768, title="POLYCORE FIFO", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code,
+                     extra={0x48: h.link()})
+
+
+def make_oam_bug_test():
+    """Round 7 DMG ROM: fills OAM with a known pattern, performs a CPU write
+    to OAM during mode 2 on line 1, switches the LCD off and prints OAMOK.
+    The C++ test checks the resulting row corruption formula."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ld_hl_nn(0xFE00); a.ld_b_n(160); a.xor_a()
+    a.label("pattern")
+    a.ld_hl_inc_a(); a.inc_a(); a.dec_b(); a.jr_nz("pattern")
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on (line 0 starts in mode 2)
+    a.label("wait_m2")
+    a.ldh_from(0x41); a.and_n(3); a.cp_n(2); a.jr_nz("wait_m2")
+    a.ld_hl_nn(0xFE10)
+    a.ld_a_n(0xAA)
+    a.ld_hl_a()              # OAM write while the PPU scans OAM
+    a.xor_a(); a.ldh_to(0x40)  # LCD off
+    for ch in "OAMOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE OAMBUG", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_lcd_glitch_test():
+    """Round 7 DMG ROM: turns the LCD off mid-frame, verifies LY/mode reset,
+    free VRAM/OAM access and no VBlank while off for more than one frame,
+    then re-enables the LCD and waits for the first VBlank."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ld_hl_nn(0x8000); a.ld_b_n(8)
+    a.label("tile")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.xor_a(); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("tile")
+    a.ld_hl_nn(0x9800); a.ld_b_n(32); a.xor_a()
+    a.label("map")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("map")
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on
+    a.label("wait_ly5")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("wait_ly5")
+    a.xor_a(); a.ldh_to(0x40)  # LCD off mid-frame
+    a.ldh_from(0x44); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x41); a.and_n(3); a.jp_nz("fail")
+    a.ld_a_n(0xAA); a.ld_nn_a(0x8000); a.ld_a_nn(0x8000); a.cp_n(0xAA); a.jp_nz("fail")
+    a.ld_a_n(0x55); a.ld_nn_a(0xFE00); a.ld_a_nn(0xFE00); a.cp_n(0x55); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_bc_nn(3000)          # > 70224 dots (one whole frame) with LCD off
+    a.label("off_wait")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("off_wait")
+    a.ldh_from(0x44); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x41); a.and_n(3); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(1); a.jp_nz("fail")
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on again
+    a.label("wait_vblank")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_c("wait_vblank")
+    for ch in "LCDOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    for ch in "LCDNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE LCD", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_dma_bus_test():
+    """Round 7 CGB ROM: OAM DMA timing, GDMA to VRAM and HBlank HDMA of two
+    blocks; prints DMAOK after checking the copied bytes."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ld_hl_nn(0xC000); a.ld_b_n(32); a.ld_a_n(0x40)
+    a.label("fill")
+    a.ld_hl_inc_a(); a.inc_a(); a.dec_b(); a.jr_nz("fill")
+
+    # OAM DMA from 0xC000 (160 bytes), wait >161 M-cycles.
+    a.ld_a_n(0xC0); a.ldh_to(0x46)
+    a.ld_bc_nn(40)
+    a.label("dma_wait")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("dma_wait")
+    a.ld_a_nn(0xFE00); a.cp_n(0x40); a.jp_nz("fail")
+    a.ld_a_nn(0xFE1F); a.cp_n(0x5F); a.jp_nz("fail")
+
+    # GDMA one block to VRAM 0x9800.
+    a.ld_a_n(0xC0); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52); a.ldh_to(0x54)
+    a.ld_a_n(0x98); a.ldh_to(0x53)
+    a.xor_a(); a.ldh_to(0x55)
+    a.label("gdma_wait")
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jr_nz("gdma_wait")
+    a.ld_a_nn(0x9800); a.cp_n(0x40); a.jp_nz("fail")
+    a.ld_a_nn(0x980F); a.cp_n(0x4F); a.jp_nz("fail")
+
+    # HBlank HDMA two blocks to VRAM 0x9900.
+    a.ld_a_n(0xC0); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52); a.ldh_to(0x54)
+    a.ld_a_n(0x99); a.ldh_to(0x53)
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on
+    a.ld_a_n(0x81); a.ldh_to(0x55)
+    a.label("hdma_wait")
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jr_nz("hdma_wait")
+    a.xor_a(); a.ldh_to(0x40)       # LCD off for VRAM readback
+    a.ld_a_nn(0x9900); a.cp_n(0x40); a.jp_nz("fail")
+    a.ld_a_nn(0x991F); a.cp_n(0x5F); a.jp_nz("fail")
+    for ch in "DMAOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    for ch in "DMANO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE DMA", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
@@ -1575,6 +1801,10 @@ def main():
         "oam_dma_test.gb": make_oam_dma_test(),
         "hdma_gdma_test.gb": make_hdma_gdma_test(),
         "boot_state_test.gb": make_boot_state_test(),
+        "ppu_fifo_test.gb": make_ppu_fifo_test(),
+        "oam_bug_test.gb": make_oam_bug_test(),
+        "lcd_glitch_test.gb": make_lcd_glitch_test(),
+        "dma_bus_test.gb": make_dma_bus_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)
