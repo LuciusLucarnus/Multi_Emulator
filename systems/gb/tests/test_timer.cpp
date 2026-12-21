@@ -32,6 +32,26 @@ GB_TEST(timer_div_increments) {
     CHECK_EQ(irq.count, 0);
 }
 
+GB_TEST(timer_div_reset_falling_edge) {
+    TestIrqSink irq;
+    Timer timer(&irq);
+    timer.write(0, 0);
+    timer.write(1, 0);
+    timer.write(3, 0x07);  // enable, bit 7 (divider 256)
+    timer.tick(128);       // counter = 0x80: selected bit rises to 1
+    CHECK_EQ(timer.read(1), 0x00);
+    timer.write(0, 0x42);  // DIV reset creates the falling edge 1 -> 0
+    CHECK_EQ(timer.read(1), 0x01);
+    CHECK_EQ(timer.system_counter(), 0);
+
+    // With TAC disabled a DIV reset does not touch TIMA.
+    timer.write(3, 0x00);
+    timer.write(0, 0);
+    timer.tick(128);
+    timer.write(0, 0);
+    CHECK_EQ(timer.read(1), 0x01);
+}
+
 GB_TEST(timer_tima_frequencies) {
     TestIrqSink irq;
     Timer timer(&irq);

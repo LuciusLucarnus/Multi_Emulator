@@ -149,8 +149,9 @@ int GameBoy::run_frame() {
         if (cpu_.locked) break;
         // The frame ends at the start of VBlank. If the LCD is off, no frame
         // completes, so cap the frame length at one nominal frame duration
-        // (4x that in CGB double speed, where one M-cycle is 2 dots).
-        const int limit = ppu_.lcd_enabled() ? kCyclesPerFrame * 4 : kCyclesPerFrame;
+        // in real time: kCyclesPerFrame CPU T-cycles at normal speed, twice
+        // that in CGB double speed (one M-cycle is 2 dots instead of 4).
+        const int limit = kCyclesPerFrame * (double_speed_ ? 2 : 1);
         if (total >= limit) break;
         total += step_instruction();
     }
@@ -438,7 +439,7 @@ void GameBoy::tick() {
     // running at base clock speed.
     const int base_cycles = double_speed_ ? 2 : 4;
 
-    serial_.tick(4);
+    if (serial_.transferring()) serial_.tick(4);
 
     timer_.tick(4);
     const int fs_bit = double_speed_ ? 13 : 12;
@@ -454,7 +455,7 @@ void GameBoy::tick() {
     }
     apu_.tick(base_cycles);
 
-    tick_dma();
+    if (dma_remaining_ != 0) tick_dma();
 }
 
 // ---------------------------------------------------------------------------

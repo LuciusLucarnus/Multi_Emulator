@@ -353,6 +353,159 @@ GB_TEST(system_mbc5_rom) {
     CHECK_EQ(int(gb.cartridge().ram()[3 * 0x2000]), 0x88);
 }
 
+GB_TEST(system_mbc5_large_rom) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/mbc5_large_test.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (mbc5_large_test.gb missing)");
+    if (rom.empty()) return;
+
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    CHECK(gb.mapper() == Mapper::MBC5);
+    CHECK(gb.header().has_battery);
+    CHECK_EQ(gb.cartridge().rom_banks(), size_t(512));
+    CHECK_EQ(gb.cartridge().rom().size(), size_t(8) * 1024 * 1024);
+    CHECK_EQ(gb.cartridge().ram().size(), size_t(128 * 1024));
+    CHECK_EQ(gb.cartridge().ram_banks(), size_t(16));
+
+    run_until_serial(gb, 7);
+    CHECK_EQ(serial_string(gb), std::string("MBC5LOK"));
+    CHECK_EQ(int(gb.read(0xC010)), 0x5A);
+    CHECK_EQ(int(gb.cartridge().ram()[0]), 0x11);
+    CHECK_EQ(int(gb.cartridge().ram()[5 * 0x2000]), 0x55);
+    CHECK_EQ(int(gb.cartridge().ram()[15 * 0x2000]), 0x15);
+}
+
+GB_TEST(system_double_speed_rom) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/double_speed_test.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (double_speed_test.gb missing)");
+    if (rom.empty()) return;
+
+    GameBoy gb;
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    CHECK(gb.is_cgb());
+    CHECK(gb.header().cgb_support);
+    CHECK(gb.mapper() == Mapper::RomOnly);
+
+    run_until_serial(gb, 7, 15);
+    CHECK_EQ(serial_string(gb), std::string("SPEEDOK"));
+    CHECK(gb.double_speed());
+    CHECK_EQ(int(gb.read(0xC010)), 0x5A);
+    const uint32_t normal = uint32_t(gb.read(0xC000)) | (uint32_t(gb.read(0xC001)) << 8);
+    const uint32_t dual = uint32_t(gb.read(0xC002)) | (uint32_t(gb.read(0xC003)) << 8);
+    CHECK(normal > 1200 && normal < 2200);
+    CHECK(dual > normal * 17 / 10 && dual < normal * 23 / 10);
+    CHECK_EQ(int(gb.read(0xC004) & 0x81), 0x80);
+    CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);
+}
+
+GB_TEST(system_double_speed_timing) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/cgb_basic.gb");
+    CHECK(!rom.empty());
+    if (rom.empty()) return;
+
+    // Timer/DIV run on the CPU clock: per CPU M-cycle the counter advances 4,
+    // but in double speed the PPU only advances 2 dots per M-cycle, so the
+    // timer rate per PPU dot doubles.
+    GameBoy probe;
+    std::string error;
+    CHECK(probe.load_rom(rom, &error));
+    probe.reset();  // PPU line 0 dot 0, normal speed, DIV post-boot value
+    const uint16_t t0 = probe.timer().system_counter();
+    for (int i = 0; i < 10; ++i) probe.tick();
+    CHECK_EQ(probe.ppu().dot(), 40);
+    CHECK_EQ(int(uint16_t(probe.timer().system_counter() - t0)), 40);
+
+    probe.write(0xFF4D, 0x01);
+    probe.write(0xFF04, 0x42);  // arbitrary DIV; speed switch resets it
+    probe.cpu_stop();
+    CHECK(probe.double_speed());
+    CHECK_EQ(probe.timer().system_counter(), 0);
+    CHECK_EQ(int(probe.read(0xFF04)), 0);
+    const uint16_t t1 = probe.timer().system_counter();
+    for (int i = 0; i < 10; ++i) probe.tick();
+    CHECK_EQ(probe.ppu().dot(), 60);  // +20 dots instead of +40
+    CHECK_EQ(int(uint16_t(probe.timer().system_counter() - t1)), 40);
+
+    // Full frames on a tight "JR -2" loop: CPU cycles and instruction count
+    // roughly double, while APU sample count (base-clock time) and the PPU
+    // frame length stay the same.
+    std::vector<uint8_t> spin = rom;
+    spin[0x100] = 0xC3;  // JP 0x0150
+    spin[0x101] = 0x50;
+    spin[0x102] = 0x01;
+    spin[0x150] = 0x18;  // JR -2 (busy loop)
+    spin[0x151] = 0xFE;
+    GameBoy gb;
+    CHECK(gb.load_rom(spin, &error));
+    gb.run_frame();  // warm up to the VBlank boundary
+    gb.clear_audio_samples();
+    const uint16_t c0 = gb.timer().system_counter();
+    const uint32_t ins_before = gb.instruction_count();
+    const int cycles_normal = gb.run_frame();
+    const uint16_t c1 = gb.timer().system_counter();
+    const uint32_t ins_normal = gb.instruction_count() - ins_before;
+    const size_t audio_normal = gb.audio_samples().size() / 2;
+    CHECK(cycles_normal > 70000 && cycles_normal < 70600);
+    CHECK_EQ(int(uint16_t(c1 - c0)), cycles_normal & 0xFFFF);
+    CHECK(audio_normal > 700 && audio_normal < 780);
+
+    gb.write(0xFF4D, 0x01);
+    gb.cpu_stop();
+    CHECK(gb.double_speed());
+    CHECK(gb.read(0xFF4D) & 0x80);
+    CHECK(!(gb.read(0xFF4D) & 0x01));
+    gb.run_frame();  // warm up to the VBlank boundary in double speed
+    gb.clear_audio_samples();
+    const uint32_t ins0 = gb.instruction_count();
+    const uint16_t c2 = gb.timer().system_counter();
+    const int cycles_double = gb.run_frame();
+    const uint16_t c3 = gb.timer().system_counter();
+    const uint32_t ins_double = gb.instruction_count() - ins0;
+    const size_t audio_double = gb.audio_samples().size() / 2;
+    CHECK(cycles_double > cycles_normal * 19 / 10 && cycles_double < cycles_normal * 21 / 10);
+    CHECK(ins_double > ins_normal * 19 / 10 && ins_double < ins_normal * 21 / 10);
+    CHECK_EQ(int(uint16_t(c3 - c2)), cycles_double & 0xFFFF);
+    CHECK(audio_double > audio_normal * 95 / 100 && audio_double < audio_normal * 105 / 100);
+
+    // Serial internal clock (8192 Hz): one byte takes 4096 base clocks
+    // (4096 PPU dots) at normal speed and 2048 dots in double speed, so the
+    // same PPU-dot interval transfers twice as many bytes.
+    auto count_transfers = [](GameBoy& m, int dots_to_run) {
+        int done = 0;
+        int dots = 0;
+        const int dots_per_tick = m.double_speed() ? 2 : 4;
+        m.write(0xFF01, 0x55);
+        m.write(0xFF02, 0x81);
+        while (dots < dots_to_run) {
+            m.tick();
+            dots += dots_per_tick;
+            if (!m.serial().transferring()) {
+                ++done;
+                if (dots < dots_to_run) {
+                    m.write(0xFF01, 0x55);
+                    m.write(0xFF02, 0x81);
+                }
+            }
+        }
+        return done;
+    };
+    GameBoy serial_normal;
+    CHECK(serial_normal.load_rom(rom, &error));
+    serial_normal.reset();
+    const int normal_transfers = count_transfers(serial_normal, 32768);
+    CHECK_EQ(normal_transfers, 8);
+    GameBoy serial_double;
+    CHECK(serial_double.load_rom(rom, &error));
+    serial_double.reset();
+    serial_double.write(0xFF4D, 0x01);
+    serial_double.cpu_stop();
+    CHECK(serial_double.double_speed());
+    const int double_transfers = count_transfers(serial_double, 32768);
+    CHECK_EQ(double_transfers, 16);
+}
+
 // ---------------------------------------------------------------------------
 // Save-states
 // ---------------------------------------------------------------------------

@@ -42,7 +42,11 @@ class Asm:
     def dec_b(self): self.db(0x05)
     def dec_bc(self): self.db(0x0B)
     def ld_a_b(self): self.db(0x78)
+    def ld_a_c(self): self.db(0x79)
+    def ld_b_a(self): self.db(0x47)
     def or_c(self): self.db(0xB1)
+    def inc_bc(self): self.db(0x03)
+    def cp_b(self): self.db(0xB8)
     def ld_hl_a(self): self.db(0x77)
     def ld_hl_inc_a(self): self.db(0x22)
     def ld_a_hl_inc(self): self.db(0x2A)
@@ -80,6 +84,21 @@ class Asm:
 
     def call(self, target):
         self.db(0xCD)
+        self.fixups.append((len(self.buf), "abs", target))
+        self.dw(0)
+
+    def jp(self, target):
+        self.db(0xC3)
+        self.fixups.append((len(self.buf), "abs", target))
+        self.dw(0)
+
+    def jp_nz(self, target):
+        self.db(0xC2)
+        self.fixups.append((len(self.buf), "abs", target))
+        self.dw(0)
+
+    def jp_c(self, target):
+        self.db(0xDA)
         self.fixups.append((len(self.buf), "abs", target))
         self.dw(0)
 
@@ -364,7 +383,7 @@ def make_cgb_basic():
     a.ld_a_n(0x91)            # LCD on
     a.ldh_to(0x40)
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     emit_serial_putc(a)
     code = a.link()
@@ -384,19 +403,19 @@ def make_mbc1_test():
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0xA2)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     # Bank 3 marker
     a.ld_a_n(3)
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0xA3)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     # Bank 0 written to the 5-bit register -> mapped to bank 1
     a.xor_a()
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0xA1)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     # RAM enable, write/read, disable, enable again
     a.ld_a_n(0x0A)
     a.ld_nn_a(0x0000)
@@ -404,28 +423,28 @@ def make_mbc1_test():
     a.ld_nn_a(0xA000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x5A)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.xor_a()
     a.ld_nn_a(0x0000)
     a.ld_a_nn(0xA000)
     a.cp_n(0xFF)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x0A)
     a.ld_nn_a(0x0000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x5A)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     for ch in "MBC1OK":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
-    a.jr("done")
+    a.jp("done")
     a.label("fail")
     for ch in "MBC1NO":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     emit_serial_putc(a)
     code = a.link()
@@ -445,12 +464,12 @@ def make_mbc3_test():
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0xA5)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.xor_a()
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0xA1)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     # RAM banking: enable, bank 1 = 0x11, bank 2 = 0x22, verify both
     a.ld_a_n(0x0A)
@@ -467,23 +486,23 @@ def make_mbc3_test():
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x11)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(2)
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x22)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     for ch in "MBC3OK":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
-    a.jr("done")
+    a.jp("done")
     a.label("fail")
     for ch in "MBC3NO":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     emit_serial_putc(a)
     code = a.link()
@@ -504,17 +523,17 @@ def make_mbc5_test():
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0x80)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(5)
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0x85)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x1F)
     a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4300)
     a.cp_n(0x9F)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     # RAM banking: enable, bank 2 = 0x77, bank 3 = 0x88, verify
     a.ld_a_n(0x0A)
@@ -531,29 +550,238 @@ def make_mbc5_test():
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x77)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(3)
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x88)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     for ch in "MBC5OK":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
-    a.jr("done")
+    a.jp("done")
     a.label("fail")
     for ch in "MBC5NO":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     emit_serial_putc(a)
     code = a.link()
     markers = {n: (0x300, 0x80 + n) for n in range(0, 32)}
     return build_rom(524288, title="POLYCORE MBC5", cart_type=0x1B, rom_size_code=0x04,
                      ram_size_code=0x03, cgb_flag=0x00, code=code, markers=markers)
+
+
+def make_mbc5_large_test():
+    """MBC5 large ROM: 8 MiB (512 banks, 9-bit ROM banking), 128 KiB RAM
+    (16 RAM banks, 4-bit register), and bank-0 mapping at 0x4000."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    # 9-bit ROM bank 0x105 = low 0x05 + high bit 0x01.
+    a.ld_a_n(0x05)
+    a.ld_nn_a(0x2000)
+    a.ld_a_n(0x01)
+    a.ld_nn_a(0x3000)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xB5)
+    a.jp_nz("fail")
+
+    # Writing the low register keeps bit 8 (bank 0x100).
+    a.xor_a()
+    a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xB0)
+    a.jp_nz("fail")
+
+    # Highest 9-bit bank 0x1FF.
+    a.ld_a_n(0xFF)
+    a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xBF)
+    a.jp_nz("fail")
+
+    # Only bit 0 of the high register exists.
+    a.xor_a()
+    a.ld_nn_a(0x2000)
+    a.ld_a_n(0xFF)
+    a.ld_nn_a(0x3000)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xB0)
+    a.jp_nz("fail")
+
+    # Bank 0 maps to 0x4000 on MBC5; bank 0xFF is the last 8-bit bank.
+    a.xor_a()
+    a.ld_nn_a(0x2000)
+    a.ld_nn_a(0x3000)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xA0)
+    a.jp_nz("fail")
+    a.ld_a_n(0xFF)
+    a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xAF)
+    a.jp_nz("fail")
+
+    # 4-bit RAM bank register: 0, 5 and 15 are distinct.
+    a.ld_a_n(0x0A)
+    a.ld_nn_a(0x0000)
+    a.xor_a()
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x11)
+    a.ld_nn_a(0xA000)
+    a.ld_a_n(5)
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x55)
+    a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0F)
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x15)
+    a.ld_nn_a(0xA000)
+    a.ld_a_n(5)
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x55)
+    a.jp_nz("fail")
+    a.ld_a_n(0x0F)
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x15)
+    a.jp_nz("fail")
+    a.xor_a()
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x11)
+    a.jp_nz("fail")
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    for ch in "MBC5LOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    for ch in "MBC5LNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {}
+    for bank in range(512):
+        sig = (0xB0 if bank >= 0x100 else 0xA0) | (bank & 0x0F)
+        markers[bank] = (0x300, sig)
+    return build_rom(8 * 1024 * 1024, title="POLYCORE MBC5L", cart_type=0x1B,
+                     rom_size_code=0x08, ram_size_code=0x04, cgb_flag=0x00,
+                     code=code, markers=markers)
+
+
+def make_double_speed_test():
+    """CGB ROM: switches to double speed via KEY1 + STOP, checks KEY1 and DIV,
+    and compares fixed-loop iteration counts over one PPU frame before/after.
+    Stores the 16-bit loop counts at 0xC000 (normal) and 0xC002 (double)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    # Wait for the start of a frame (LY = 0), count a tight loop until VBlank.
+    a.label("wait0")
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jr_nz("wait0")
+    a.ld_bc_nn(0)
+    a.label("count0")
+    a.inc_bc()
+    a.ldh_from(0x44)
+    a.cp_n(144)
+    a.jr_nz("count0")
+    a.ld_a_c()
+    a.ld_nn_a(0xC000)
+    a.ld_a_b()
+    a.ld_nn_a(0xC001)
+
+    # KEY1 before: speed bit clear, prepare bit clear.
+    a.ldh_from(0x4D)
+    a.and_n(0x81)
+    a.cp_n(0x00)
+    a.jp_nz("fail")
+    # Arm the speed switch, then STOP (with padding byte).
+    a.ld_a_n(0x01)
+    a.ldh_to(0x4D)
+    a.ldh_from(0x4D)
+    a.and_n(0x01)
+    a.cp_n(0x01)
+    a.jp_nz("fail")
+    a.ld_a_n(0x42)
+    a.ldh_to(0x04)            # DIV = arbitrary; STOP resets it
+    a.db(0x10, 0x00)          # STOP + padding
+
+    # KEY1 after: speed bit set, prepare bit cleared.
+    a.ldh_from(0x4D)
+    a.and_n(0x81)
+    a.cp_n(0x80)
+    a.jp_nz("fail")
+    a.ldh_from(0x4D)
+    a.ld_nn_a(0xC004)
+    # DIV was reset by the speed switch.
+    a.ldh_from(0x04)
+    a.cp_n(0x10)
+    a.jr_nc("fail")
+
+    # Count the same loop over one frame in double speed.
+    a.label("wait1")
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jr_nz("wait1")
+    a.ld_bc_nn(0)
+    a.label("count1")
+    a.inc_bc()
+    a.ldh_from(0x44)
+    a.cp_n(144)
+    a.jr_nz("count1")
+    a.ld_a_c()
+    a.ld_nn_a(0xC002)
+    a.ld_a_b()
+    a.ld_nn_a(0xC003)
+
+    # The double-speed loop count must be at least normal_high + 2 (roughly
+    # twice as many iterations per PPU frame).
+    a.ld_a_nn(0xC001)
+    a.add_a_n(0x02)
+    a.ld_b_a()
+    a.ld_a_nn(0xC003)
+    a.cp_b()
+    a.jp_c("fail")
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    for ch in "SPEEDOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    for ch in "SPEEDNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="DOUBLE SPEED", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code)
 
 
 def make_mbc2_test():
@@ -568,13 +796,13 @@ def make_mbc2_test():
     a.ld_nn_a(0x2100)
     a.ld_a_nn(0x4300)
     a.cp_n(0xA2)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     # Bank 0 maps to bank 1
     a.xor_a()
     a.ld_nn_a(0x2100)
     a.ld_a_nn(0x4300)
     a.cp_n(0xA1)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     # RAM enable via write to 0x0000 (A8 = 0)
     a.ld_a_n(0x0A)
@@ -584,42 +812,42 @@ def make_mbc2_test():
     a.ld_nn_a(0xA000)
     a.ld_a_nn(0xA000)
     a.cp_n(0xFA)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     # 512-byte mirror: 0xA200 aliases 0xA000
     a.ld_a_n(0xAB)
     a.ld_nn_a(0xA200)
     a.ld_a_nn(0xA000)
     a.cp_n(0xFB)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     # Upper nibble of writes is ignored
     a.ld_a_n(0xF5)
     a.ld_nn_a(0xA001)
     a.ld_a_nn(0xA001)
     a.cp_n(0xF5)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     # RAM disable; enable again through another A8 = 0 address (0x0200)
     a.xor_a()
     a.ld_nn_a(0x0000)
     a.ld_a_nn(0xA000)
     a.cp_n(0xFF)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x0A)
     a.ld_nn_a(0x0200)
     a.ld_a_nn(0xA000)
     a.cp_n(0xFB)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     for ch in "MBC2OK":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
-    a.jr("done")
+    a.jp("done")
     a.label("fail")
     for ch in "MBC2NO":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     emit_serial_putc(a)
     code = a.link()
@@ -672,27 +900,27 @@ def make_mbc3_rtc_test():
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x05)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x09)
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x02)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x0A)
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x03)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x0B)
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x10)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x0C)
     a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x00)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     # RAM bank 0 marker 0x42
     a.xor_a()
@@ -701,18 +929,18 @@ def make_mbc3_rtc_test():
     a.ld_nn_a(0xA000)
     a.ld_a_nn(0xA000)
     a.cp_n(0x42)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
 
     for ch in "RTCOK":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
-    a.jr("done")
+    a.jp("done")
     a.label("fail")
     for ch in "RTCNO":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     emit_serial_putc(a)
     code = a.link()
@@ -765,16 +993,16 @@ def make_serial_link_master():
 
     a.ld_a_nn(0xC000)
     a.cp_n(0xA1)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_nn(0xC001)
     a.cp_n(0xA2)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x5A)
     a.ld_nn_a(0xC010)
     for ch in "LINKOK":
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
-    a.jr("done")
+    a.jp("done")
     a.label("fail")
     a.ld_a_n(0xEE)
     a.ld_nn_a(0xC010)
@@ -782,7 +1010,7 @@ def make_serial_link_master():
         a.ld_a_n(ord(ch))
         a.call("serial_putc")
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     emit_serial_putc(a)
     code = a.link()
@@ -823,18 +1051,18 @@ def make_serial_link_slave():
 
     a.ld_a_nn(0xC000)
     a.cp_n(0x31)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_nn(0xC001)
     a.cp_n(0x32)
-    a.jr_nz("fail")
+    a.jp_nz("fail")
     a.ld_a_n(0x5A)
     a.ld_nn_a(0xC010)
-    a.jr("done")
+    a.jp("done")
     a.label("fail")
     a.ld_a_n(0xEE)
     a.ld_nn_a(0xC010)
     a.label("done")
-    a.jr("done")
+    a.jp("done")
 
     code = a.link()
     return build_rom(32768, title="LINK SLAVE", cart_type=0x00, rom_size_code=0x00,
@@ -920,6 +1148,8 @@ def main():
         "mbc3_test.gb": make_mbc3_test(),
         "mbc3_rtc_test.gb": make_mbc3_rtc_test(),
         "mbc5_test.gb": make_mbc5_test(),
+        "mbc5_large_test.gb": make_mbc5_large_test(),
+        "double_speed_test.gb": make_double_speed_test(),
         "serial_link_master.gb": make_serial_link_master(),
         "serial_link_slave.gb": make_serial_link_slave(),
         "audio_wave_test.gb": make_audio_wave_test(),

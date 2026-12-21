@@ -53,7 +53,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const char* mapper_names[] = {"ROM-only", "MBC1", "MBC3", "MBC5", "Unsupported"};
+    const char* mapper_names[] = {"ROM-only", "MBC1", "MBC2", "MBC3", "MBC5", "Unsupported"};
     std::printf("PolyCore GB | title=\"%s\" | mapper=%s | mode=%s\n", gb.header().title.c_str(),
                 mapper_names[static_cast<int>(gb.mapper())], gb.is_cgb() ? "CGB" : "DMG");
 

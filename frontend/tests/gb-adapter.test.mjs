@@ -18,6 +18,8 @@ const ROMS = {
   mbc3: new Uint8Array(readFileSync(romUrl('mbc3_test.gb'))),
   rtc: new Uint8Array(readFileSync(romUrl('mbc3_rtc_test.gb'))),
   mbc5: new Uint8Array(readFileSync(romUrl('mbc5_test.gb'))),
+  mbc5Large: new Uint8Array(readFileSync(romUrl('mbc5_large_test.gb'))),
+  doubleSpeed: new Uint8Array(readFileSync(romUrl('double_speed_test.gb'))),
   serialMaster: new Uint8Array(readFileSync(romUrl('serial_link_master.gb'))),
   serialSlave: new Uint8Array(readFileSync(romUrl('serial_link_slave.gb'))),
   audioWave: new Uint8Array(readFileSync(romUrl('audio_wave_test.gb'))),
@@ -299,6 +301,53 @@ test('MBC cartridges map ROM banks and expose battery save RAM', () => {
     assert.deepEqual(core.getSaveRam(), original, name);
     assert.notDeepEqual(core.getSaveRam(), ram, name);
   }
+});
+
+test('MBC5 large ROM: 9-bit ROM banks, 4-bit RAM banks and 128 KiB save RAM', () => {
+  const core = boot('mbc5Large');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.mapper, { id: 'mbc5', name: 'MBC5' });
+  assert.equal(snap.header.cartType, 0x1b);
+  assert.equal(snap.header.battery, true);
+  assert.equal(snap.header.rumble, false);
+  assert.equal(snap.header.romBanks, 512);
+  assert.equal(snap.header.ramSize, 128 * 1024);
+  assert.equal(snap.romSize, 8 * 1024 * 1024);
+  assert.equal(core.readMemory(0xc010, 1)[0], 0x5a);
+
+  const ram = core.getSaveRam();
+  assert.equal(ram.length, 128 * 1024);
+  assert.equal(ram[0], 0x11);
+  assert.equal(ram[5 * 0x2000], 0x55);
+  assert.equal(ram[15 * 0x2000], 0x15);
+  const nonZero = [];
+  for (let i = 0; i < ram.length; i++) if (ram[i] !== 0) nonZero.push(i);
+  assert.deepEqual(nonZero, [0, 5 * 0x2000, 15 * 0x2000]);
+});
+
+test('double speed ROM switches via KEY1/STOP, measures ~2x CPU rate and reports doubleSpeed', () => {
+  const core = boot('doubleSpeed');
+  for (let i = 0; i < 6; i++) core.runFrame(0);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.mapper, { id: 'rom-only', name: 'ROM-only' });
+  assert.equal(snap.header.cgbFlag, 0x80);
+  assert.equal(snap.doubleSpeed, true);
+  assert.equal(core.readMemory(0xc010, 1)[0], 0x5a);
+  assert.equal(core.readMemory(0xc004, 1)[0] & 0x81, 0x80);
+  assert.equal(core.readMemory(0xff4d, 1)[0] & 0x81, 0x80);
+  const normal = core.readMemory(0xc000, 1)[0] | (core.readMemory(0xc001, 1)[0] << 8);
+  const dual = core.readMemory(0xc002, 1)[0] | (core.readMemory(0xc003, 1)[0] << 8);
+  assert.ok(normal > 1200 && normal < 2200, `normal loop count ${normal}`);
+  assert.ok(dual > normal * 1.7 && dual < normal * 2.3, `double loop count ${dual} vs ${normal}`);
+
+  // Double speed is part of the save-state blob (still PGB1 version 3).
+  const state = core.saveState();
+  const blob = base64ToBytes(state.state);
+  assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
+  assert.equal(blob[4], 3);
+  core.loadState(state);
+  assert.equal(core.getDebugSnapshot().doubleSpeed, true);
 });
 
 test('loadSaveRam replaces the cartridge RAM and validates the size', () => {

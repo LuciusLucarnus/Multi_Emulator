@@ -357,7 +357,30 @@ void PPU::advance_line() {
 }
 
 void PPU::tick(int dots) {
-    if (!lcd_enabled()) return;
+    if (!lcd_enabled() || dots <= 0) return;
+    // Fast path: advance within the current mode when no boundary (mode 2/3/
+    // HBlank edge or end of scanline) is reached. Most calls from the CPU hit
+    // this path, so the general dot-by-mode loop below runs rarely.
+    const int next_dot = int(dot_) + dots;
+    if (line_ < kHeight) {
+        if (dot_ < kMode2End) {
+            if (next_dot < kMode2End) {
+                dot_ = int16_t(next_dot);
+                return;
+            }
+        } else if (dot_ < kMode3End) {
+            if (next_dot < kMode3End) {
+                dot_ = int16_t(next_dot);
+                return;
+            }
+        } else if (next_dot < kCyclesPerLine) {
+            dot_ = int16_t(next_dot);
+            return;
+        }
+    } else if (next_dot < kCyclesPerLine) {
+        dot_ = int16_t(next_dot);
+        return;
+    }
     int remaining = dots;
     while (remaining > 0) {
         int limit;

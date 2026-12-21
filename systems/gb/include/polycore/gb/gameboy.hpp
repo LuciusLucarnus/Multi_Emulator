@@ -56,6 +56,8 @@ public:
 
     const CartridgeHeader& header() const { return cart_.header(); }
     Mapper mapper() const { return cart_.mapper(); }
+    bool mbc1_multicart() const { return cart_.mbc1_multicart(); }
+    bool rumble_active() const { return cart_.rumble_active(); }
     bool is_cgb() const { return cgb_; }
     bool double_speed() const { return double_speed_; }
     Cartridge& cartridge() { return cart_; }

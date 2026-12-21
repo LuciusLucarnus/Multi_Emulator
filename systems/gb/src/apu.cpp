@@ -581,8 +581,20 @@ void APU::mix_cycle(int32_t& left, int32_t& right) const {
 
 void APU::tick(int base_cycles) {
     if (base_cycles <= 0) return;
+    // All register and power state is fixed for the duration of this call
+    // (writes happen at M-cycle boundaries), so the pan/volume controls and
+    // duty tables can be loaded once instead of once per T-cycle.
+    const bool powered = powered_;
+    const uint8_t pan = nr_[0x15];
+    const int vol_l = ((nr_[0x14] >> 4) & 7) + 1;
+    const int vol_r = (nr_[0x14] & 7) + 1;
+    const uint8_t* duty1 = kDutyPattern[(nr_[0x01] >> 6) & 3];
+    const uint8_t* duty2 = kDutyPattern[(nr_[0x06] >> 6) & 3];
+    const uint8_t wave_code = uint8_t((nr_[0x0C] >> 5) & 3);
+    constexpr int32_t kDenom = 4 * 15 * 8;
+
     for (int i = 0; i < base_cycles; ++i) {
-        if (powered_) {
+        if (powered) {
             clock_square(ch1_);
             clock_square(ch2_);
             clock_wave();
@@ -590,7 +602,35 @@ void APU::tick(int base_cycles) {
         }
         int32_t l = 0;
         int32_t r = 0;
-        mix_cycle(l, r);
+        if (powered) {
+            // Inline linear-DAC mix for the four channels (same math as
+            // mix_cycle/add_channel: digital 0..15 -> analog +15..-15).
+            if (ch1_.on) {
+                const int32_t analog = 15 - 2 * int32_t(duty1[ch1_.duty_pos] ? ch1_.volume : 0);
+                if (pan & 0x10) l += analog;
+                if (pan & 0x01) r += analog;
+            }
+            if (ch2_.on) {
+                const int32_t analog = 15 - 2 * int32_t(duty2[ch2_.duty_pos] ? ch2_.volume : 0);
+                if (pan & 0x20) l += analog;
+                if (pan & 0x02) r += analog;
+            }
+            if (ch3_.on) {
+                const int digital = wave_code == 1 ? ch3_.sample
+                                    : wave_code == 2 ? (ch3_.sample >> 1)
+                                    : wave_code == 3 ? (ch3_.sample >> 2) : 0;
+                const int32_t analog = 15 - 2 * digital;
+                if (pan & 0x40) l += analog;
+                if (pan & 0x04) r += analog;
+            }
+            if (ch4_.on) {
+                const int32_t analog = 15 - 2 * int32_t((ch4_.lfsr & 1) ? 0 : ch4_.volume);
+                if (pan & 0x80) l += analog;
+                if (pan & 0x08) r += analog;
+            }
+            l *= vol_l;
+            r *= vol_r;
+        }
         sum_left_ += l;
         sum_right_ += r;
         ++sum_cycles_;
@@ -606,11 +646,10 @@ void APU::tick(int base_cycles) {
                 // to int16 with round-to-nearest.
                 const int32_t avg_l = sum_left_ / int32_t(sum_cycles_);
                 const int32_t avg_r = sum_right_ / int32_t(sum_cycles_);
-                const int32_t denom = 4 * 15 * 8;
-                out_l = avg_l >= 0 ? (avg_l * 32767 + denom / 2) / denom
-                                   : (avg_l * 32767 - denom / 2) / denom;
-                out_r = avg_r >= 0 ? (avg_r * 32767 + denom / 2) / denom
-                                   : (avg_r * 32767 - denom / 2) / denom;
+                out_l = avg_l >= 0 ? (avg_l * 32767 + kDenom / 2) / kDenom
+                                   : (avg_l * 32767 - kDenom / 2) / kDenom;
+                out_r = avg_r >= 0 ? (avg_r * 32767 + kDenom / 2) / kDenom
+                                   : (avg_r * 32767 - kDenom / 2) / kDenom;
             }
             if (out_l > 32767) out_l = 32767;
             if (out_l < -32768) out_l = -32768;

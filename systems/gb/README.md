@@ -6,10 +6,13 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`. Der Branch wurde von `main` abgezweigt, als
-dort nur die README lag; der gemeinsame Kern auf `main` ist inzwischen in
-JavaScript entstanden (`core/`, `frontend/`). Dieser Core ist eigenständig und
-lässt sich über den Adapter (C-API) bzw. einen WASM-/FFI-Wrapper anbinden.
+Stand: Branch `freebuff/gb-core`, Runde 5 (Mapper vollständig inkl.
+Header-Validierung, MBC1-4-MBit/Multicart und MBC5-9-Bit/Rumble,
+CGB-Doppeltempo, Performance-Optimierung, Reifegrad-Check). Der Branch wurde
+von `main` abgezweigt, als dort nur die README lag; der gemeinsame Kern auf
+`main` ist inzwischen in JavaScript entstanden (`core/`, `frontend/`). Dieser
+Core ist eigenständig und lässt sich über den Adapter (C-API) bzw. einen
+WASM-/FFI-Wrapper anbinden.
 
 ## Aufbau
 
@@ -64,10 +67,11 @@ systems/gb/
   (Delay vorbei, Bytes offen) hält die DMA den Bus: CPU-Zugriffe außerhalb
   von HRAM/IE (FF80–FFFF) lesen 0xFF, Schreibzugriffe werden verworfen;
   DMA- und HDMA-Lesezugriffe umgehen den Konflikt.
-- CGB: KEY1 (FF4D) + STOP für den doppelten CPU-Takt (PPU/APU laufen weiter
-  im Basistakt), KEY0 (FF4C, Schreibzugriff akzeptiert; Kompatibilitätsmodus
-  wird beim Reset aus Hardware + Cartridge bestimmt), SVBK (FF70), VBK
-  (FF4F), HDMA/GDMA (FF51–FF55). Jeder kopierte 16-Byte-Block pausiert die
+- CGB: KEY1 (FF4D) + STOP für den doppelten CPU-Takt (Details siehe
+  CGB-Doppeltempo; PPU/APU laufen weiter im Basistakt), KEY0 (FF4C,
+  Schreibzugriff akzeptiert; Kompatibilitätsmodus wird beim Reset aus
+  Hardware + Cartridge bestimmt), SVBK (FF70), VBK (FF4F), HDMA/GDMA
+  (FF51–FF55). Jeder kopierte 16-Byte-Block pausiert die
   CPU 8 M-Cycles (32 Dots; im Doppeltempo 16 CPU-M-Cycles): `step_instruction()`
   tickt die Maschine dann ohne Befehl (PC und Instruction-Count bleiben).
 - Boot-ROM: `GameBoy::set_boot_rom()` nimmt 256 Bytes (DMG) oder 2304 Bytes
@@ -83,6 +87,36 @@ systems/gb/
   Frequenzen (4096/262144/65536/16384 Hz), Überlauf mit 4-Cycle-Verzögerung,
   Reload aus TMA und Timer-Interrupt, Schreiben von TIMA während der
   Reload-Phase bricht den Reload ab.
+- DIV-Reset erzeugt wie auf Hardware eine fallende Flanke: War das von TAC
+  selektierte Teiler-Bit vor dem Reset 1 (und TAC aktiv), steigt TIMA beim
+  Schreiben von DIV um 1 (inkl. Überlauf/Reload/IRQ); `cpu_stop()` im
+  Doppeltempo nutzt denselben Reset-Pfad.
+
+### CGB-Doppeltempo
+- KEY1 (FF4D): Bit 7 = aktueller Takt (1 = doppelt), Bit 0 = Prepare;
+  lesbar mit 0x7E-Maske, Writes auf Bit 0 werden akzeptiert. Auf DMG liefert
+  KEY1 0xFF, Writes werden ignoriert; im DMG-Kompatibilitätsmodus ebenso.
+- Umschalten zur Laufzeit: KEY1 Bit 0 = 1 schreiben, dann `STOP` (0x10 plus
+  Padding-Byte) ausführen. Nur mit gesetztem Prepare-Bit wechselt der Takt;
+  danach ist das Speed-Bit gesetzt und Prepare gelöscht. Ein zweites STOP
+  ohne Prepare ändert nichts; der Zustand bleibt bis zum Reset und steckt im
+  Save-State (Version 3, `double_speed`).
+- CPU doppelt: pro PPU-Frame werden rund doppelt so viele Befehle ausgeführt
+  (CPU-Cycles pro Frame ~140448 statt ~70224, LCD an). PPU und APU bleiben
+  im Basistakt: pro CPU-M-Cycle laufen 2 Dots bzw. 2 APU-Basis-Ticks statt 4;
+  Frame-Abschluss und Audio-Samplezahl pro Frame bleiben gleich (~738 bei
+  44,1 kHz und LCD an).
+- DIV/Timer/Serial doppelt pro PPU-Zeit: Timer- und Serial-Ticks laufen mit
+  dem CPU-Takt (4 pro M-Cycle), also 2× so schnell pro PPU-Dot. DIV damit
+  32768 Hz, TIMA-Frequenzen 8192/524288/131072/32768 Hz, Serial-Innentakt
+  16384 Hz (Schnelltakt 524288 Hz) statt 8192/262144 Hz. Messbar: 8 vs. 16
+  abgeschlossene Bytes pro 32768 PPU-Dots im 8192-Hz-Modus.
+- `STOP` setzt den Systemzähler/DIV auf 0 zurück; war das TAC-selektierte
+  Bit vorher 1, gibt es dabei den TIMA-Increment (siehe Timer).
+- LCD aus: Das `run_frame`-Limit verdoppelt sich im Doppeltempo auf 140448
+  CPU-Cycles, damit ein Frame in Echtzeit gleich lang bleibt.
+- Nicht modelliert: die STOP-Wartezeit (CPU-Halt/2050-Cycle-Verzögerung) vor
+  dem Umschalten; der Wechsel passiert sofort. Kein Speed-Switch auf DMG.
 
 ### PPU (DMG + CGB)
 - Register LCDC, STAT, SCY, SCX, LY, LYC, BGP, OBP0/1, WY, WX sowie
@@ -206,22 +240,56 @@ systems/gb/
   mit/ohne Rumble (0x19–0x1E). Bewusst nicht unterstützt und mit
   Fehlermeldung (inkl. Cart-Typ in Hex) abgelehnt: MBC6, MBC7, HuC1, HuC3,
   TAMA5, MMM01 und sonstige unbekannte Typen.
-- ROM-Größen: 32 KiB bis 8 MiB (Padding auf Zweierpotenz an 16-KiB-Bänken),
-  RAM 2/8/32/64/128 KiB; MBC2 hat fest 512 Byte RAM.
+- Header-Validierung beim Laden: ROM-Größen aus dem Header-Code 0x00–0x08
+  (32 KiB–8 MiB) und 0x52/0x53/0x54 (72/80/96 Bänke = 1,125/1,25/1,5 MiB,
+  nicht auf Zweierpotenz gerundet); RAM-Codes 0x00–0x05 (0/2/8/32/64/128 KiB).
+  Ungültige Codes, ROM- oder RAM-Größen über dem Mapper-Limit und RAM-Codes
+  außerhalb 0x00–0x05 werden mit klarer Fehlermeldung abgelehnt (Laden
+  schlägt fehl, der Core bleibt entladen); die Meldung nennt Code, Größe
+  und Mapper.
+- Mapper-Limits: ROM-only max. 32 KiB ROM/8 KiB RAM; MBC1 max. 2 MiB
+  (128 Bänke)/32 KiB RAM, ab 1 MiB ROM nur 8 KiB RAM; MBC2 max. 256 KiB
+  (16 Bänke) + fest 512 Byte RAM; MBC3 max. 2 MiB/32 KiB RAM; MBC5 max.
+  8 MiB (512 Bänke)/128 KiB RAM, Rumble-Typen max. 64 KiB RAM. Kürzere
+  Dateien werden auf die deklarierte Bankzahl mit 0xFF gepaddet; größere
+  Dateien werden angenommen, solange sie ins Mapper-Limit passen, sonst
+  abgelehnt. RAM wird nur bei RAM-Cart-Typen angelegt (MBC2 immer 512 B);
+  bei RAM-Typen mit Code 0x00 fallen 8 KiB an.
+- Bank-Maskierung: Zweierpotenz-Bankzahlen per Bitmaske, die
+  Sondergrößen 0x52–0x54 (72/80/96 Bänke) per Modulo.
 - MBC2: RAM-Enable (A8=0, Wert 0x0A) und 4-Bit-ROM-Bank (A8=1, 0 → 1)
   über Schreibzugriffe auf 0x0000–0x3FFF; RAM ist 512 × 4 Bit (Adressen
   gespiegelt auf 0x1FF), Schreiben speichert das niedrige Nibble, Lesen
   liefert `0xF0 | Nibble`.
-- MBC1: 5-Bit-Bank + 2 Bit obere Bank, Bank-0-zu-1-Regel, Banking-Modes
-  0/1 (obere Bank für 0x0000-Bereich bzw. RAM-Bank), RAM-Enable (0x0A),
-  RAM-Größen-Maskierung.
+- MBC1: 5-Bit-BANK1 + 2-Bit-BANK2, Bank-0-zu-1-Regel (nutzt volle 5 Bit),
+  Banking-Modes 0/1, RAM-Enable (0x0A), RAM-Größen-Maskierung.
+  Klassischer 4-MBit-Modus (512 KiB ROM + 32 KiB RAM): Mode 1 setzt das
+  Low-Fenster auf Bank 0, das High-Fenster nutzt nur BANK1 (BANK2-Bits
+  werden auf dem ROM maskiert), die RAM-Bank kommt aus BANK2 (4 Bänke);
+  Mode 0 hält RAM auf Bank 0. Bei 1–2-MiB-MBC1-Carts liegen die
+  BANK2-Bits 5–6 am High-Fenster an und im Mode 1 mappt das Low-Fenster
+  BANK2-Bänke; dafür sind nur 8 KiB RAM zulässig (mehr wird abgelehnt).
+- MBC1-Multicart (MBC1M): 1-MiB-Bild (64 Bänke); Erkennung per Heuristik
+  (Header-/Logo-Bereich 0x104–0x133 wiederholt in Bank 0x10 und nicht nur
+  0x00/0xFF; Slots Bank 0x20/0x30 wiederholt oder 0xFF). BANK1 nur 4 Bit,
+  BANK2 auf Bits 4–5; die 00→01-Prüfung nutzt weiter die vollen 5 Bit;
+  Low-Fenster im Mode 1 nutzt BANK2<<4; max. 8 KiB RAM.
+- MBC1-Multicart und 4-MBit-Modus sind nicht Teil des Save-States-Flags:
+  die Erkennung läuft beim Laden deterministisch aus dem ROM.
 - MBC3: 7-Bit-ROM-Bank (0 → 1), RAM-Bank 0–7 (maskiert) oder RTC-Register
   0x08–0x0C, RAM/RTC-Enable, Latch über 0x00→0x01. RTC mit injizierbarer
   Zeitquelle (Tests), Sekunden/Minuten/Stunden, 9-Bit-Tageszähler,
   Halt-Bit, Carry-Bit und 512-Tage-Überlauf; Latch kopiert die Zeit in die
   Leseregister, Schreiben setzt die Uhr.
-- MBC5: 9-Bit-ROM-Bank (0x2000–0x2FFF + Bit 8 in 0x3000–0x3FFF), Bank 0
-  im oberen Bereich erlaubt, 4-Bit-RAM-Bank.
+- MBC5: 9-Bit-ROM-Bank (0x2000–0x2FFF = Low 8 Bit, 0x3000–0x3FFF nur
+  Bit 0 = Bit 8), Bank 0 im oberen Bereich erlaubt; Low-Fenster bleibt fest
+  auf Bank 0; 4-Bit-RAM-Bank (0x4000–0x5FFF, maskiert auf vorhandene Bänke).
+  Rumble-Register: Bei Rumble-Typen (0x1C–0x1E) ist Bit 3 des RAM-Bank-
+  Registers das Motor-Bit; `ram_bank_` speichert weiterhin die rohen 4 Bit,
+  `ram_bank_selected()` maskiert auf 7 Bit (8 RAM-Bänke = max. 64 KiB),
+  bei Nicht-Rumble-Typen auf 15 (16 Bänke = 128 KiB). `rumble_active()`
+  (Cartridge/GameBoy) liefert den Motorzustand; Haptik wird nicht ausgegeben.
+  Save-State-Layout bleibt Version 3 (roher 4-Bit-Wert enthalten).
 - Save-Datei (`.sav`): `save_ram()` liefert das Batterie-Image; bei
   MBC3-Cartridges mit RTC hängt ein 16-Byte-Trailer an: `"RTC1"` (4 Byte),
   Version 1 (1 Byte), Flags (Bit 0 = Halt, Bit 1 = Carry), RTC-Sekunden
@@ -338,7 +406,7 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   Serial-Master/-Slave und Wave-Audio), Boot-ROM-Dateiauswahl/Clear, Hardware-
   Umschalter (Auto/DMG/CGB), Debug-Snapshot und Disassembler-Ausgabe werden
   live angezeigt.
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die elf ROMs nach
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die dreizehn ROMs nach
   `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
@@ -367,9 +435,10 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make test`): **110 Tests, 6695 Checks,
+Aktueller Teststand (frischer Build, `make test`): **117 Tests, 6930 Checks,
 0 Fehler**, keine Compiler-Warnungen mit `-Wall -Wextra -Wpedantic`;
-`npm test --prefix frontend`: **140 Tests, 0 Fehler**.
+`npm test --prefix frontend`: **142 Tests, 0 Fehler**; `npm test` im Root:
+**249 Tests, 0 Fehler** (enthält die Frontend-Tests).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -377,7 +446,8 @@ Testabdeckung:
   Vektoren, 20 T-Cycles), EI-Verzögerung, HALT/Aufwachen/HALT-Bug, Lock
   bei undefinierten Opcodes, Zyklenzahlen.
 - `test_timer.cpp`: DIV, alle TAC-Frequenzen, Überlauf/Reload/IRQ,
-  Schreibkonflikte, Serialisierung.
+  DIV-Reset-Fallflanke mit TIMA-Increment (TAC an/aus), Schreibkonflikte,
+  Serialisierung.
 - `test_serial_joypad.cpp`: SB/SC, 8-Bit-Transfer, Serial-IRQ, Abbrechen,
   CGB-Schnelltakt, Extern-Takt wartend, Host-`send_byte`/Callback, Bit-für-Bit-
   Kopplung zweier Ports (Vollduplex, Teilbytes, Disconnect, kein Partner
@@ -397,14 +467,20 @@ Testabdeckung:
   Trigger-Korruption), Sweep inkl. Overflow/Negate-Quirk, Noise (LFSR-Reset),
   lineare Mischer-Referenzwerte pro Kanal (Amplitude, Frequenz, Duty, NR50-
   Skalierung, Stereo), Serialisierung inkl. ausstehender Samples.
-- `test_cartridge.cpp`: Header/CGB-Flag, Typ-/Größenzuordnung, ROM-only,
-  MBC1 (Banking, Mode 0/1, RAM), MBC2 (4-Bit-RAM, Spiegelung, Bank/Enable
-  über A8), MBC3 (ROM, RAM, RTC mit Fake-Uhr, Halt, Carry, Serialisierung,
-  `.sav`-Trailer inkl. Host-Zeit-Abgleich/Überlauf/Fehlerfälle), MBC5
-  (9-Bit-Bank, RAM, Rumble-Typ), Serialisierung.
+- `test_cartridge.cpp`: Header/CGB-Flag, Typ-/Größenzuordnung,
+  Header-Größenvalidierung (Codes, Padding, Mapper-Limits, Fehlerfälle),
+  ROM-only, MBC1 (Banking, Mode 0/1, RAM, 4-MBit-Modus mit 512 KiB/32 KiB,
+  ≥1 MiB nur 8 KiB RAM, MBC1M-Erkennung und -Mapping), MBC2 (4-Bit-RAM,
+  Spiegelung, Bank/Enable über A8), MBC3 (ROM, RAM, RTC mit Fake-Uhr, Halt,
+  Carry, Serialisierung, `.sav`-Trailer inkl. Host-Zeit-Abgleich/Überlauf/
+  Fehlerfälle), MBC5 (9-Bit-Bank, 4-Bit-RAM, 128 KiB, Rumble-Maske/Getter,
+  abgelehnte Typen), Serialisierung.
 - `test_system.cpp`: komplette Maschine mit den unten beschriebenen
-  Test-ROMs, Post-Boot-Zustand, Joypad-Eingaben, Doppeltempo, GDMA/HDMA
-  inkl. CPU-Pause, WRAM-Bänke, OAM-DMA inkl. Buskonflikt, Save-State v3
+  Test-ROMs, Post-Boot-Zustand, Joypad-Eingaben, Doppeltempo (ROM-Test,
+  CPU-Cycles/Befehle pro Frame ~2×, Timer/DIV pro PPU-Dot 2×, Serial-Transfers
+  pro PPU-Zeit 2×, APU-Samples/Frame gleich, DIV-Reset durch STOP, KEY1 auf
+  DMG ignoriert), MBC5-8-MiB-ROM/128-KiB-RAM-Test, GDMA/HDMA inkl. CPU-Pause, WRAM-Bänke,
+  OAM-DMA inkl. Buskonflikt, Save-State v3
   (Bild/PPU/Audio-Samples sofort, Serial-Transfer mitten im Transfer,
   Ablehnung von v1/v2 mit klarer Meldung), Boot-ROM-Pfad DMG/CGB inkl.
   Kompatibilitätsfarben/Save-State/Fehlerfällen, MBC2-/RTC-ROMs, Serial-Host-
@@ -415,7 +491,7 @@ Testabdeckung:
 ### Eigene Test-ROMs
 
 `tests/roms/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-elf winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
+dreizehn winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
 JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -431,12 +507,71 @@ Byte-Arrays im Testcode):
 | `mbc3_test.gb` | MBC3: Bänke 5/1, RAM-Bänke 1/2, `MBC3OK` (ohne RTC) |
 | `mbc3_rtc_test.gb` | MBC3+RTC: RTC-Register setzen/latchen/lesen, RAM-Marker 0x42, `RTCOK` |
 | `mbc5_test.gb` | MBC5: Bank 0/5/31, RAM-Bänke 2/3, `MBC5OK` |
+| `mbc5_large_test.gb` | MBC5 8 MiB (512 Bänke, 9-Bit-Bank inkl. Bit 8, Bank 0 im High-Fenster) und 128 KiB RAM (4-Bit-Bank 0/5/15, Maske), Marker 0xC010=0x5A/0xEE, `MBC5LOK`/`MBC5LNO` |
+| `double_speed_test.gb` | CGB-Doppeltempo: KEY1/STOP, DIV-Reset, KEY1 danach, fester Zähl-Loop pro PPU-Frame normal vs. doppelt (~2×), Zähler in 0xC000–0xC003, KEY1 in 0xC004, Marker 0xC010, `SPEEDOK`/`SPEEDNO` |
 | `serial_link_master.gb` | Serial-Master (interner Takt): sendet 0x31/0x32, erwartet 0xA1/0xA2, schreibt Empfang nach 0xC000/0xC001 und Marker 0x5A/0xEE nach 0xC010, druckt `LINKOK`/`LINKNO` |
 | `serial_link_slave.gb` | Serial-Slave (externer Takt): wartet auf 8-Bit-Transfers, antwortet 0xA1/0xA2, erwartet 0x31/0x32, Marker 0xC010 |
 | `audio_wave_test.gb` | DMG ohne LCD: CH3 mit Wellen-RAM 0xF0…, 100%-Pegel, 2048 Hz, NR51 0x44 (Mono-Links/Rechts), für Wave-/Mixer-Referenzwerte |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM.
+
+## Leistung
+
+Messung mit `./build/gb_runner <rom> 3000` (3000 Frames, `g++ -O2`, Wanduhr
+inkl. Prozessstart, gleiche VM; 3 Läufe, Median). Vorher = Stand Runde 4
+(`11f7de1`), nachher = Runde 5:
+
+| ROM | vorher | nachher | Änderung |
+| --- | --- | --- | --- |
+| `dmg_basic.gb` | 5533 ms (1,84 ms/Frame) | 3397 ms (1,13 ms/Frame) | −39 %, 1,63× |
+| `cgb_basic.gb` | 5479 ms (1,83 ms/Frame)* | 2922 ms (0,97 ms/Frame) | −47 %, 1,88× |
+| `apu_test.gb` | 5602 ms (1,87 ms/Frame)* | 2361 ms (0,79 ms/Frame) | −58 %, 2,37× |
+
+\* Vorher-Werte für `cgb_basic`/`apu_test` aus je einem Lauf, `dmg_basic`
+Median aus drei Läufen (5533/5434/5665 ms); Nachher-Werte Median aus drei
+Läufen (dmg 3598/3397/3166, cgb 3036/2897/2922, apu 2266/2408/2361 ms).
+Die VM-Zeit ist verrauscht; die Größenordnung (≈1 ms/Frame, deutlich unter
+16 ms) ist stabil.
+
+Änderungen ohne Verhaltensänderung (alle APU-/PPU-Tests grün): `APU::tick`
+mischt die vier Kanäle direkt inline (Pan/Volume/Duty/Wave-Zustand einmal
+pro Aufruf statt `mix_cycle`/`channel_digital` pro T-Cycle), der PPU-Tick hat
+einen Fast-Path ohne Grenzübertritt, Serial-/DMA-Aufrufe laufen nur bei
+Bedarf.
+
+## Reifegrad-Check (kommerzielle Titel, nur Klassifizierung)
+
+Es sind keine kommerziellen ROMs im Repo und es wurden keine kommerziellen
+ROMs vermessen; das ist eine Einschätzung nach Mapper- und Feature-Klassen:
+
+- **Sehr wahrscheinlich spielbar:** DMG-/CGB-Titel mit ROM-only, MBC1 (inkl.
+  4-MBit-Modus und MBC1M-Multicarts), MBC2, MBC3 ohne RTC und MBC5, sofern
+  sie keine Hardware-Tricks oder Spezialhardware nutzen – also die große
+  Masse der klassischen Puzzle-, Plattform-, Action- und Rollenspiel-Titel,
+  auch CGB-Titel mit Doppeltempo. Batterie-RAM und Save-States funktionieren.
+- **Wahrscheinlich mit Einschränkungen:** MBC3+RTC-Titel (Uhr läuft über
+  Host-Zeit, `.sav`-Trailer ist ein eigenes Format), CGB-Titel mit
+  Mid-Scanline-/Raster-/HDMA-Timing-Effekten, Rumble-Titel (Motorzustand nur
+  als Register, keine Haptik), SGB-enhanced Titel (laufen als DMG/CGB-Titel
+  ohne SGB-Rahmen/Paletten/Sound), Titel mit exzessiven APU-Wellen-
+  Retriggern (HPF/VIN und exakte Wave-Korruption fehlen).
+- **Bedingt / mit Glitches:** Titel, die exaktes PPU-Fetch-/Sprite-Timing,
+  OAM-DMA-Interleaving oder exakte HDMA-Mikrozüge brauchen (Racing- und
+  Raster-Effekte, einige Demos/Homebrew), sowie ROMs mit Nicht-Standard-
+  Größen über dem Mapper-Limit (werden abgelehnt).
+- **Nicht unterstützt (Laden wird abgelehnt):** MBC6, MBC7, HuC1, HuC3,
+  TAMA5, MMM01, Game-Boy-Camera-Cart-Typen und sonstige unbekannte Typen.
+  Sensoren (Tilt/Gyro/Licht), IR (z.B. Pokémon Gold/Silver/Crystal),
+  Game-Boy-Printer, Link-Kabel-Protokolle auf höherer Ebene, SGB-Funktionen
+  und Rumble-Haptik sind nicht emuliert.
+
+Kurz, was fehlt: exaktes PPU-Fetch-/Sprite-Timing und Mid-Scanline-Raster,
+APU-Hochpass/VIN/exakte Wave-Korruption, Boot-ROM-Timing, OAM-/HDMA-
+Mikrotiming, die Mapper MBC6/MBC7/HuC1/HuC3/TAMA5/MMM01/Camera, SGB,
+IR/Rumble-Haptik (nur Register), eine sichere MBC1M-Erkennung, die
+STOP-Wartezeit beim Speed-Switch, MBC3-RTC ohne Host-Zeitbasis sowie
+Link-Kabel jenseits zweier gekoppelter Instanzen.
 
 ## Bekannte Grenzen / offene Punkte
 
@@ -482,12 +617,18 @@ in IF) und laufen daher ohne Boot-ROM.
   elektrische Kabelverzögerung, Multiplayer mit mehr als zwei Teilnehmern,
   Game-Boy-Link-Protokoll auf höherer Ebene (das machen die ROMs), CGB-
   Schnelltakt-Kompatibilitätsregeln mit DMG-Partnern.
-- **CGB-Doppeltempo**: CPU läuft doppelt, PPU/APU im Basistakt; DIV-Reset
-  beim Umschalten ist vorhanden, exaktes Timing des Umschaltvorgangs nicht.
-- **Mapper**: MBC6, MBC7, HuC1, HuC3, TAMA5, MMM01 usw. werden bewusst nicht
-  unterstützt und beim Laden mit Hex-Typ abgelehnt. Unterstützt: ROM-only,
-  MBC1, MBC2, MBC3 (+RTC), MBC5 (+Rumble-Bit im Header). RTC-Zustand steckt
-  für MBC3 im `.sav`-Trailer und im Save-State; andere RTC-Formen nicht.
+- **CGB-Doppeltempo**: Umschalten, KEY1/Prepare, DIV-Reset (inkl.
+  TIMA-Fallflanke), doppelte CPU-, Timer- und Serial-Rate pro PPU-Zeit sowie
+  unveränderte PPU/APU sind getestet. Nicht modelliert: STOP-Wartezeit vor
+  dem Wechsel, exaktes Prepare-/Interrupt-Timing, Speed-Switch auf DMG.
+- **Mapper**: MBC6, MBC7, HuC1, HuC3, TAMA5, MMM01, Game-Boy-Camera-Typen
+  usw. werden bewusst nicht unterstützt und beim Laden mit Hex-Typ
+  abgelehnt. Unterstützt: ROM-only, MBC1 (inkl. 4-MBit-Modus und MBC1M-
+  Heuristik), MBC2, MBC3 (+RTC), MBC5 (9-Bit-ROM-Bank, 4-Bit-RAM-Bank,
+  Rumble-Register; Haptik nur als Registerzustand). RTC-Zustand steckt für
+  MBC3 im `.sav`-Trailer (eigenes Format, kein Standard-Emulator-Save) und
+  im Save-State; andere RTC-Formen nicht. Die MBC1M-Erkennung ist eine
+  Heuristik und kann bei ungewöhnlichen 1-MiB-Images falsch liegen.
 - **Save-States** sind versionsgebunden (Magic `PGB1`, Version 3) und nicht
   zwischen Core-Versionen portabel; Version 1 und 2 werden mit klarer
   Fehlermeldung abgelehnt. Nicht Teil des States: Serial-Log (wird beim
@@ -499,9 +640,10 @@ in IF) und laufen daher ohne Boot-ROM.
   Frontend-Chat). Audio wird im Adapter mono gemischt; feste 44,1 kHz (kein
   abweichender `sampleRate`-Parameter).
 - **Browser-Test**: Geprüft wird die Testseite `frontend/gb-test.html`
-  (Bild, Eingabe, ROM-/Boot-ROM-Auswahl, Hardware-Umschalter, Audio-Zähler),
-  nicht die vollständige App mit Debugger-Panel, Save-State-Slots und
-  Web-Audio-Ausgabe (dafür fehlt die Registrierung in `core-registry.js`).
+  (Bild, Eingabe, ROM-/Boot-ROM-Auswahl inkl. MBC5-large und Doppeltempo,
+  Hardware-Umschalter, Audio-Zähler), nicht die vollständige App mit
+  Debugger-Panel, Save-State-Slots und Web-Audio-Ausgabe (dafür fehlt die
+  Registrierung in `core-registry.js`).
 
 ## Rechtliches
 

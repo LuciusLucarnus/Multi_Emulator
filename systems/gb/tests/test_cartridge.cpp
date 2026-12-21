@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -149,30 +151,49 @@ GB_TEST(cart_type_and_size_mapping) {
         CHECK_EQ(cart.header().has_rumble, c.rumble);
     }
 
-    // Unsupported cartridge types (MBC6, HuC, ...) are rejected with a message
-    CHECK(!cart.load(make_rom(32768, 0x20, 0x00, 0x00, 0x00), &err));  // MBC6
-    CHECK(err.find("unsupported") != std::string::npos);
-    CHECK(err.find("0x20") != std::string::npos);
-    CHECK(!cart.loaded());
-    CHECK(!cart.load(make_rom(32768, 0xFF, 0x00, 0x00, 0x00), &err));
-    CHECK(err.find("unsupported") != std::string::npos);
+    // Unsupported cartridge types (MBC6, MBC7, HuC, TAMA5, MMM01, Camera)
+    const uint8_t unsupported[] = {0x0B, 0x0C, 0x0D, 0x20, 0x22, 0xFC, 0xFD, 0xFE, 0xFF};
+    for (uint8_t type : unsupported) {
+        CHECK(!cart.load(make_rom(32768, type, 0x00, 0x00, 0x00), &err));
+        CHECK(err.find("unsupported") != std::string::npos);
+        char hex[8];
+        std::snprintf(hex, sizeof(hex), "0x%02X", type);
+        CHECK(err.find(hex) != std::string::npos);
+        CHECK(!cart.loaded());
+        CHECK(cart.rom().empty());
+        CHECK(cart.ram().empty());
+    }
 
     // ROMs that are too small for a header are rejected
     err.clear();
     CHECK(!cart.load(std::vector<uint8_t>(0x100, 0x00), &err));
     CHECK(!err.empty());
 
-    // RAM size codes; MBC1+RAM with size code 0 falls back to 8 KiB
+    // RAM size codes on MBC5 (all valid: none, 2, 8, 32, 128, 64 KiB);
+    // code 0 with a RAM-capable type falls back to 8 KiB.
     const size_t expected_ram[] = {8192, 2048, 8192, 32768, 131072, 65536};
     for (int code = 0; code <= 5; ++code) {
-        std::vector<uint8_t> rom = make_rom(32768, 0x03, 0x00, 0x00, uint8_t(code), "RAMTEST");
+        std::vector<uint8_t> rom = make_rom(32768, 0x1B, 0x00, 0x00, uint8_t(code), "RAMTEST");
         CHECK(cart.load(rom, &err));
         CHECK_EQ(cart.ram().size(), expected_ram[code]);
     }
 
-    // ROM padding: header says 64 KiB (code 1) but the file is only 32 KiB
+    // MBC1 supports at most 32 KiB RAM; codes 4/5 are rejected cleanly.
+    for (int code = 0; code <= 3; ++code) {
+        std::vector<uint8_t> rom = make_rom(32768, 0x03, 0x00, 0x00, uint8_t(code), "RAMTEST");
+        CHECK(cart.load(rom, &err));
+        CHECK_EQ(cart.ram().size(), expected_ram[code]);
+    }
+    for (int code = 4; code <= 5; ++code) {
+        CHECK(!cart.load(make_rom(32768, 0x03, 0x00, 0x00, uint8_t(code), "BIGRAM"), &err));
+        CHECK(err.find("RAM size") != std::string::npos);
+        CHECK(err.find("MBC1") != std::string::npos);
+    }
+
+    // ROM padding: header says 64 KiB (code 1) but the file is only 32 KiB.
+    // MBC1 (which can address 64 KiB) pads the image with 0xFF.
     {
-        std::vector<uint8_t> rom = make_rom(32768, 0x00, 0x00, 0x01, 0x00, "PADDED");
+        std::vector<uint8_t> rom = make_rom(32768, 0x01, 0x00, 0x01, 0x00, "PADDED");
         CHECK(cart.load(rom, &err));
         CHECK_EQ(cart.rom_banks(), size_t(4));
         CHECK_EQ(cart.rom().size(), size_t(65536));
@@ -186,6 +207,58 @@ GB_TEST(cart_type_and_size_mapping) {
         CHECK(cart.load(rom, &err));
         CHECK_EQ(cart.rom_banks(), size_t(4));
         CHECK_EQ(read_bank_marker(cart), uint16_t(1));
+    }
+}
+
+GB_TEST(cart_header_size_validation) {
+    Cartridge cart;
+    std::string err;
+
+    // Invalid ROM size codes
+    for (uint8_t code : {uint8_t(0x09), uint8_t(0x0A), uint8_t(0x51), uint8_t(0x55), uint8_t(0xFF)}) {
+        CHECK(!cart.load(make_rom(32768, 0x01, 0x00, code, 0x00, "BADROM"), &err));
+        CHECK(err.find("invalid ROM size code") != std::string::npos);
+        CHECK(!cart.loaded());
+    }
+
+    // Invalid RAM size codes
+    for (uint8_t code : {uint8_t(0x06), uint8_t(0x07), uint8_t(0xFF)}) {
+        CHECK(!cart.load(make_rom(32768, 0x03, 0x00, 0x00, code, "BADRAM"), &err));
+        CHECK(err.find("invalid RAM size code") != std::string::npos);
+        CHECK(!cart.loaded());
+    }
+
+    // Header sizes beyond each mapper's address range
+    CHECK(!cart.load(make_rom(32768, 0x00, 0x00, 0x01, 0x00, "BIGRO"), &err));
+    CHECK(err.find("ROM size") != std::string::npos && err.find("ROM-only") != std::string::npos);
+    CHECK(!cart.load(make_rom(65536, 0x01, 0x00, 0x07, 0x00, "BIG1"), &err));  // 4 MiB > 2 MiB
+    CHECK(err.find("ROM size") != std::string::npos && err.find("MBC1") != std::string::npos);
+    CHECK(!cart.load(make_rom(65536, 0x06, 0x00, 0x04, 0x00, "BIG2"), &err));  // 512 KiB > 256 KiB
+    CHECK(err.find("MBC2") != std::string::npos);
+    CHECK(!cart.load(make_rom(65536, 0x13, 0x00, 0x07, 0x00, "BIG3"), &err));  // 4 MiB > 2 MiB
+    CHECK(err.find("MBC3") != std::string::npos);
+
+    // A file larger than the 32 KiB ROM-only maximum is rejected too.
+    CHECK(!cart.load(make_rom(65536, 0x00, 0x00, 0x00, 0x00, "BIGROFILE"), &err));
+    CHECK(err.find("ROM file") != std::string::npos && err.find("ROM-only") != std::string::npos);
+
+    // RAM capacity per mapper
+    CHECK(!cart.load(make_rom(32768, 0x09, 0x00, 0x00, 0x04, "RORAM"), &err));
+    CHECK(err.find("RAM size") != std::string::npos && err.find("ROM-only") != std::string::npos);
+    CHECK(!cart.load(make_rom(32768, 0x13, 0x00, 0x00, 0x04, "MBC3RAM"), &err));
+    CHECK(err.find("MBC3") != std::string::npos);
+    CHECK(!cart.load(make_rom(32768, 0x1E, 0x00, 0x00, 0x04, "RUMBLERAM"), &err));
+    CHECK(err.find("MBC5") != std::string::npos);
+
+    // Pan-Docs weird ROM sizes 0x52..0x54 (72/80/96 banks) are accepted when
+    // the mapper can address them and are not rounded to a power of two.
+    const size_t weird_banks[] = {72, 80, 96};
+    const uint8_t weird_codes[] = {0x52, 0x53, 0x54};
+    for (int i = 0; i < 3; ++i) {
+        std::vector<uint8_t> rom = make_rom(32768, 0x1B, 0x00, weird_codes[i], 0x00, "WEIRD");
+        CHECK(cart.load(rom, &err));
+        CHECK_EQ(cart.rom_banks(), weird_banks[i]);
+        CHECK_EQ(cart.rom().size(), weird_banks[i] * 0x4000u);
     }
 }
 
@@ -238,12 +311,12 @@ GB_TEST(cart_rom_only) {
 GB_TEST(cart_mbc1_rom_banking) {
     Cartridge cart;
     std::string err;
-    // 4 MiB = 256 banks so bank2 can select banks up to 0x63.
-    std::vector<uint8_t> rom = make_rom(4u * 1024u * 1024u, 0x01, 0x00, 0x07, 0x00, "MBC1ROM");
-    mark_banks(rom, 256);
+    // 2 MiB = 128 banks (the MBC1 maximum) so bank2 can select up to 0x7F.
+    std::vector<uint8_t> rom = make_rom(2u * 1024u * 1024u, 0x01, 0x00, 0x06, 0x00, "MBC1ROM");
+    mark_banks(rom, 128);
     CHECK(cart.load(rom, &err));
     CHECK(cart.mapper() == Mapper::MBC1);
-    CHECK_EQ(cart.rom_banks(), size_t(256));
+    CHECK_EQ(cart.rom_banks(), size_t(128));
 
     // Default: 0x0000 = bank 0, 0x4000 = bank 1
     CHECK_EQ(cart.rom_bank_low(), uint16_t(0));
@@ -318,6 +391,127 @@ GB_TEST(cart_mbc1_rom_banking) {
     CHECK_EQ(read_bank_marker(cart), uint16_t(3));
     cart.write_control(0x2000, 0x04);  // 4 & 3 = 0 (the 5-bit zero check runs before masking)
     CHECK_EQ(cart.rom_bank_high(), uint16_t(0));
+}
+
+GB_TEST(cart_mbc1_4mbit_mode) {
+    Cartridge cart;
+    std::string err;
+    // Classic 4-MBit mode: 512 KiB ROM (32 banks) + 32 KiB RAM (4 banks).
+    std::vector<uint8_t> rom = make_rom(512u * 1024u, 0x03, 0x00, 0x04, 0x03, "MBC14MBIT");
+    mark_banks(rom, 32);
+    CHECK(cart.load(rom, &err));
+    CHECK_EQ(cart.rom_banks(), size_t(32));
+    CHECK_EQ(cart.ram().size(), size_t(32768));
+
+    // In the 4-MBit layout (512 KiB ROM / 32 KiB RAM) the secondary register
+    // only selects RAM banks; ROM banking uses the 5-bit BANK1 register and
+    // the lower window stays on bank 0 even in mode 1.
+    cart.write_control(0x2000, 0x05);
+    cart.write_control(0x4000, 0x01);
+    cart.write_control(0x6000, 0x01);
+    CHECK_EQ(cart.rom_bank_low(), uint16_t(0));
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(5));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(5));
+    cart.write_control(0x4000, 0x03);
+    CHECK_EQ(cart.rom_bank_low(), uint16_t(0));
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(5));
+    CHECK_EQ(cart.ram_bank_selected(), 3);
+
+    // Mode 0 keeps RAM on bank 0; ROM banking is unchanged.
+    cart.write_control(0x6000, 0x00);
+    CHECK_EQ(cart.rom_bank_low(), uint16_t(0));
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(5));
+    CHECK_EQ(cart.ram_bank_selected(), 0);
+
+    // RAM banking only in mode 1.
+    cart.write_control(0x0000, 0x0A);
+    cart.write_ram(0xA000, 0x10);
+    cart.write_control(0x6000, 0x01);
+    cart.write_control(0x4000, 0x02);
+    CHECK_EQ(cart.ram_bank_selected(), 2);
+    cart.write_ram(0xA000, 0x20);
+    CHECK_EQ(cart.ram()[2 * 0x2000], 0x20);
+    cart.write_control(0x4000, 0x00);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0x10);
+
+    // A classic 2 MiB MBC1 cart with >=1 MiB ROM only has one 8 KiB RAM bank.
+    std::vector<uint8_t> two_mib = make_rom(2u * 1024u * 1024u, 0x03, 0x00, 0x06, 0x02, "MBC1LARGE");
+    CHECK(cart.load(two_mib, &err));
+    CHECK_EQ(cart.rom_banks(), size_t(128));
+    CHECK_EQ(cart.ram().size(), size_t(8192));
+    CHECK(!cart.load(make_rom(2u * 1024u * 1024u, 0x03, 0x00, 0x06, 0x03, "MBC1LARGE32"), &err));
+    CHECK(err.find("RAM size") != std::string::npos && err.find("MBC1") != std::string::npos);
+}
+
+GB_TEST(cart_mbc1_multicart) {
+    Cartridge cart;
+    std::string err;
+    // 1 MiB MBC1 multicart: logo/header repeated in bank 0x10, slots 0x20/0x30 erased.
+    std::vector<uint8_t> rom = make_rom(1024u * 1024u, 0x03, 0x00, 0x05, 0x02, "MBC1M");
+    for (size_t i = 0; i < 0x30; ++i) rom[0x104 + i] = static_cast<uint8_t>(0x10 + i);
+    std::copy(rom.begin() + 0x100, rom.begin() + 0x150, rom.begin() + 0x40100);
+    mark_banks(rom, 64);
+    CHECK(cart.load(rom, &err));
+    CHECK(cart.mapper() == Mapper::MBC1);
+    CHECK(cart.mbc1_multicart());
+    CHECK_EQ(cart.rom_banks(), size_t(64));
+    CHECK_EQ(cart.ram().size(), size_t(8192));
+
+    // Mode 0: bank1 low 4 bits, bank2 contributes bits 4-5.
+    cart.write_control(0x2000, 0x05);
+    cart.write_control(0x4000, 0x01);
+    CHECK_EQ(cart.rom_bank_low(), uint16_t(0));
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x15));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(0x15));
+
+    // Mode 1: lower window maps bank2 << 4 (games at 0x00/0x10/0x20/0x30).
+    cart.write_control(0x6000, 0x01);
+    CHECK_EQ(cart.rom_bank_low(), uint16_t(0x10));
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x15));
+    CHECK_EQ(int(cart.read(0x0000)), int(rom[0]));
+    CHECK_EQ(int(cart.read(0x1000)), 0x10);   // lower window: bank 0x10
+    CHECK_EQ(read_bank_marker(cart), uint16_t(0x15));  // upper window: bank 0x15
+
+    // Bit 4 of BANK1 is not connected; only low 4 bits select the bank.
+    cart.write_control(0x2000, 0x10);
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x10));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(0x10));
+
+    // 00 -> 01 translation still checks the full 5-bit register.
+    cart.write_control(0x2000, 0x00);
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x11));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(0x11));
+    cart.write_control(0x4000, 0x03);
+    CHECK_EQ(cart.rom_bank_low(), uint16_t(0x30));
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x31));
+    cart.write_control(0x2000, 0x0F);
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x3F));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(0x3F));
+
+    // 8 KiB RAM is mirrored across the secondary register (single RAM bank).
+    cart.write_control(0x0000, 0x0A);
+    cart.write_control(0x2000, 0x01);
+    cart.write_ram(0xA000, 0x5A);
+    cart.write_control(0x4000, 0x02);
+    CHECK_EQ(cart.ram_bank_selected(), 2);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0x5A);
+    cart.write_ram(0xA123, 0x77);
+    CHECK_EQ(int(cart.ram()[0x123]), 0x77);
+
+    // MBC1M with more than 8 KiB RAM (and >2 MiB ROM) is rejected cleanly.
+    std::vector<uint8_t> big_ram = make_rom(1024u * 1024u, 0x03, 0x00, 0x05, 0x03, "MBC1MRAM");
+    for (size_t i = 0; i < 0x30; ++i) big_ram[0x104 + i] = static_cast<uint8_t>(0x10 + i);
+    std::copy(big_ram.begin() + 0x100, big_ram.begin() + 0x150, big_ram.begin() + 0x40100);
+    CHECK(!cart.load(big_ram, &err));
+    CHECK(err.find("MBC1 multicart") != std::string::npos);
+
+    // A normal 1 MiB MBC1 ROM without the repeated header is not detected.
+    std::vector<uint8_t> normal = make_rom(1024u * 1024u, 0x03, 0x00, 0x05, 0x02, "NORMAL1M");
+    CHECK(cart.load(normal, &err));
+    CHECK(!cart.mbc1_multicart());
+    cart.write_control(0x2000, 0x05);
+    cart.write_control(0x4000, 0x01);
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x25));
 }
 
 GB_TEST(cart_mbc1_ram) {
@@ -681,19 +875,57 @@ GB_TEST(cart_mbc5) {
     cart.write_control(0x4000, 0x07);
     CHECK_EQ(cart.read_ram(0xA000), 0x77);
 
-    // MBC5 + RUMBLE + RAM + BATTERY (type 0x1E) with 32 KiB RAM
-    std::vector<uint8_t> rumble = make_rom(131072, 0x1E, 0x00, 0x02, 0x03, "MBC5RUMBLE");
+    // MBC5 + RUMBLE + RAM + BATTERY (type 0x1E) with 64 KiB RAM (8 banks).
+    // Bit 3 of the RAM bank register drives the motor instead of A15 of RAM.
+    std::vector<uint8_t> rumble = make_rom(131072, 0x1E, 0x00, 0x02, 0x05, "MBC5RUMBLE");
     mark_banks(rumble, 8);
     CHECK(cart.load(rumble, &err));
     CHECK(cart.header().has_rumble);
     CHECK(cart.has_ram());
     CHECK(cart.has_battery());
+    CHECK_EQ(cart.ram().size(), size_t(65536));
+    CHECK_EQ(cart.ram_banks(), size_t(8));
+    CHECK(!cart.rumble_active());
     cart.write_control(0x0000, 0x0A);
     cart.write_control(0x4000, 0x03);
+    CHECK_EQ(cart.ram_bank_selected(), 3);
+    CHECK(!cart.rumble_active());
     cart.write_ram(0xA000, 0x3C);
-    cart.write_control(0x4000, 0x02);
-    CHECK_EQ(cart.ram()[3 * 0x2000], 0x3C);
+    cart.write_control(0x4000, 0x0B);  // motor on, same RAM bank 3
+    CHECK(cart.rumble_active());
+    CHECK_EQ(cart.ram_bank_selected(), 3);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0x3C);
+    cart.write_control(0x4000, 0x08);  // motor on, RAM bank 0
+    CHECK(cart.rumble_active());
+    CHECK_EQ(cart.ram_bank_selected(), 0);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0);
+    cart.write_ram(0xA000, 0x44);
+    cart.write_control(0x4000, 0x02);  // motor off, RAM bank 2
+    CHECK(!cart.rumble_active());
+    CHECK_EQ(cart.ram_bank_selected(), 2);
+    cart.write_ram(0xA000, 0x22);
+    cart.write_control(0x4000, 0x0F);  // motor on, RAM bank 7
+    CHECK(cart.rumble_active());
+    CHECK_EQ(cart.ram_bank_selected(), 7);
+    cart.write_ram(0xA000, 0x77);
+    CHECK_EQ(int(cart.ram()[7 * 0x2000]), 0x77);
+    CHECK_EQ(int(cart.ram()[3 * 0x2000]), 0x3C);
+    cart.write_control(0x4000, 0x03);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0x3C);
+    // The motor bit is part of the mapper state and survives serialization.
+    cart.write_control(0x4000, 0x0B);
+    StateIO rout;
+    cart.serialize(rout);
+    cart.write_control(0x4000, 0x00);
+    CHECK(!cart.rumble_active());
+    StateIO rin = StateIO::reader(rout.take());
+    cart.serialize(rin);
+    CHECK(rin.ok());
+    CHECK(cart.rumble_active());
+    CHECK_EQ(cart.ram_bank_selected(), 3);
+
+    // Non-rumble MBC5 ignores bit 3 for RAM banking? No: it is RAM bank bit 3.
+    CHECK_EQ(cart.mapper(), Mapper::MBC5);
 }
 
 // ---------------------------------------------------------------------------

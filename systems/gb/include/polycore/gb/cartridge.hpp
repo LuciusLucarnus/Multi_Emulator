@@ -90,6 +90,12 @@ public:
     bool has_battery() const { return header_.has_battery; }
     bool has_rtc() const { return header_.has_rtc; }
     bool has_ram() const { return !ram_.empty(); }
+    // Detected 1 MiB MBC1 multicart wiring (bank1 bit 4 ignored, bank2 bits 4-5).
+    bool mbc1_multicart() const { return mbc1_multicart_; }
+    // MBC5 rumble motor state (RAM bank register bit 3 on rumble carts).
+    bool rumble_active() const {
+        return header_.has_rumble && mapper_ == Mapper::MBC5 && (ram_bank_ & 0x08) != 0;
+    }
 
     uint8_t read(uint16_t addr) const;                  // 0x0000-0x7FFF
     uint8_t read_ram(uint16_t addr) const;              // 0xA000-0xBFFF
@@ -119,6 +125,7 @@ public:
 
 private:
     bool loaded_ = false;
+    bool mbc1_multicart_ = false;
     Mapper mapper_ = Mapper::RomOnly;
     CartridgeHeader header_;
     std::vector<uint8_t> rom_;
@@ -139,6 +146,7 @@ private:
     void parse_header();
     uint16_t map_low_bank() const;
     uint16_t map_high_bank() const;
+    uint16_t mask_rom_bank(uint16_t bank) const;
     uint8_t read_ram_byte(uint8_t bank, uint16_t offset) const;
     void write_ram_byte(uint8_t bank, uint16_t offset, uint8_t value);
 };

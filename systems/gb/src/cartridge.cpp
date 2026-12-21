@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 
 namespace polycore::gb {
@@ -151,10 +152,56 @@ void Rtc::serialize(StateIO& s) {
 // Cartridge
 // ---------------------------------------------------------------------------
 
+namespace {
+
+size_t header_rom_size(uint8_t code) {
+    if (code <= 8) return size_t(32768) << code;
+    if (code == 0x52) return 72u * 0x4000u;  // 1.125 MiB
+    if (code == 0x53) return 80u * 0x4000u;  // 1.25 MiB
+    if (code == 0x54) return 96u * 0x4000u;  // 1.5 MiB
+    return 0;
+}
+
+size_t mapper_max_rom_banks(Mapper mapper) {
+    switch (mapper) {
+        case Mapper::RomOnly: return 2;    // 32 KiB
+        case Mapper::MBC1: return 128;     // 2 MiB
+        case Mapper::MBC2: return 16;      // 256 KiB
+        case Mapper::MBC3: return 128;     // 2 MiB
+        case Mapper::MBC5: return 512;     // 8 MiB
+        default: return 0;
+    }
+}
+
+size_t mapper_max_ram_bytes(Mapper mapper) {
+    switch (mapper) {
+        case Mapper::RomOnly: return 8192;
+        case Mapper::MBC1: return 32768;
+        case Mapper::MBC2: return 512;
+        case Mapper::MBC3: return 32768;
+        case Mapper::MBC5: return 131072;
+        default: return 0;
+    }
+}
+
+const char* mapper_name(Mapper mapper) {
+    switch (mapper) {
+        case Mapper::RomOnly: return "ROM-only";
+        case Mapper::MBC1: return "MBC1";
+        case Mapper::MBC2: return "MBC2";
+        case Mapper::MBC3: return "MBC3";
+        case Mapper::MBC5: return "MBC5";
+        default: return "unsupported";
+    }
+}
+
+}  // namespace
+
 Cartridge::Cartridge() = default;
 
 void Cartridge::unload() {
     loaded_ = false;
+    mbc1_multicart_ = false;
     mapper_ = Mapper::RomOnly;
     header_ = CartridgeHeader();
     rom_.clear();
@@ -262,50 +309,116 @@ void Cartridge::parse_header() {
 
 bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     unload();
-    if (rom.size() < 0x150) {
-        if (error) *error = "ROM is too small to contain a cartridge header";
+    auto fail = [&](const std::string& message) {
+        if (error) *error = message;
+        unload();
         return false;
-    }
+    };
+    if (rom.size() < 0x150) return fail("ROM is too small to contain a cartridge header");
     rom_ = std::move(rom);
     parse_header();
 
     if (mapper_ == Mapper::Unsupported) {
-        if (error) {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "unsupported cartridge type 0x%02X", header_.cart_type);
-            *error = buf;
-        }
-        rom_.clear();
-        return false;
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "unsupported cartridge type 0x%02X", header_.cart_type);
+        return fail(buf);
     }
 
-    // ROM size: header size code (32 KiB << code) or the real file size,
-    // rounded up to a power-of-two number of 16 KiB banks.
-    size_t target = rom_.size();
-    if (header_.rom_size_code <= 8) {
-        const size_t header_size = size_t(32768) << header_.rom_size_code;
-        target = std::max(target, header_size);
+    // ROM size: validate the header size code and the mapper's addressing
+    // limit. The larger of the header size and the real file size is used;
+    // short dumps are padded with 0xFF and oversized dumps must still fit.
+    const size_t declared_bytes = header_rom_size(header_.rom_size_code);
+    if (declared_bytes == 0) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "invalid ROM size code 0x%02X", header_.rom_size_code);
+        return fail(buf);
     }
-    size_t banks = 2;
-    while (banks * 0x4000u < target) banks <<= 1;
+    const size_t max_banks = mapper_max_rom_banks(mapper_);
+    const size_t declared_banks = declared_bytes / 0x4000u;
+    if (declared_banks > max_banks) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf),
+                      "ROM size code 0x%02X declares %zu KiB, exceeds %s maximum of %zu KiB",
+                      header_.rom_size_code, declared_bytes / 1024u, mapper_name(mapper_),
+                      max_banks * 16u);
+        return fail(buf);
+    }
+    const size_t actual_banks = (rom_.size() + 0x3FFFu) / 0x4000u;
+    const size_t banks = std::max(declared_banks, actual_banks);
+    if (banks > max_banks) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "ROM file (%zu KiB) exceeds %s maximum of %zu KiB",
+                      rom_.size() / 1024u, mapper_name(mapper_), max_banks * 16u);
+        return fail(buf);
+    }
     rom_banks_ = banks;
     rom_.resize(rom_banks_ * 0x4000u, 0xFF);
 
-    // External RAM size.
-    size_t ram_bytes = 0;
-    switch (header_.ram_size_code) {
-        case 0x01: ram_bytes = 2 * 1024; break;
-        case 0x02: ram_bytes = 8 * 1024; break;
-        case 0x03: ram_bytes = 32 * 1024; break;
-        case 0x04: ram_bytes = 128 * 1024; break;
-        case 0x05: ram_bytes = 64 * 1024; break;
-        default: ram_bytes = 0; break;
+    // MBC1 multicart detection (BGB/SameBoy heuristic): 1 MiB MBC1 image with
+    // the header logo repeated in bank 0x10 and either a repeated header or
+    // erased 0xFF header area in banks 0x20/0x30.
+    mbc1_multicart_ = false;
+    if (mapper_ == Mapper::MBC1 && rom_banks_ == 64) {
+        const uint8_t* base = rom_.data();
+        bool has_logo_data = false;
+        for (size_t i = 0; i < 0x30; ++i) {
+            if (base[0x104 + i] != 0x00 && base[0x104 + i] != 0xFF) {
+                has_logo_data = true;
+                break;
+            }
+        }
+        if (has_logo_data && std::memcmp(base + 0x104, base + 0x40104, 0x30) == 0) {
+            auto slot_ok = [&](size_t off) {
+                if (std::memcmp(base + 0x104, base + off, 0x30) == 0) return true;
+                for (size_t i = 0; i < 0x30; ++i) {
+                    if (base[off + i] != 0xFF) return false;
+                }
+                return true;
+            };
+            if (slot_ok(0x80104) && slot_ok(0xC0104)) mbc1_multicart_ = true;
+        }
     }
-    if (mapper_ == Mapper::MBC2) ram_bytes = 512;
-    if (header_.has_ram && ram_bytes == 0) ram_bytes = 8 * 1024;
-    if (!header_.has_ram) ram_bytes = 0;
+
+    // External RAM size: validate RAM size code, apply MBC2's fixed 512-byte
+    // RAM, and reject sizes beyond what the mapper can address.
+    size_t declared_ram = 0;
+    switch (header_.ram_size_code) {
+        case 0x00: declared_ram = 0; break;
+        case 0x01: declared_ram = 2 * 1024; break;
+        case 0x02: declared_ram = 8 * 1024; break;
+        case 0x03: declared_ram = 32 * 1024; break;
+        case 0x04: declared_ram = 128 * 1024; break;
+        case 0x05: declared_ram = 64 * 1024; break;
+        default: {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "invalid RAM size code 0x%02X", header_.ram_size_code);
+            return fail(buf);
+        }
+    }
+    size_t ram_bytes = 0;
+    if (mapper_ == Mapper::MBC2) {
+        ram_bytes = 512;
+    } else if (header_.has_ram) {
+        ram_bytes = declared_ram ? declared_ram : 8 * 1024;
+    }
+    if (ram_bytes > 0) {
+        size_t max_ram = mapper_max_ram_bytes(mapper_);
+        if (mapper_ == Mapper::MBC5 && header_.has_rumble) max_ram = 64 * 1024;
+        // MBC1 carts with 1 MiB or more wire the secondary register to the ROM
+        // (or use the MBC1M layout), leaving only a fixed 8 KiB RAM bank.
+        if (mapper_ == Mapper::MBC1 && rom_banks_ >= 64) max_ram = 8 * 1024;
+        if (ram_bytes > max_ram) {
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "RAM size %zu KiB exceeds %s maximum of %zu KiB",
+                          ram_bytes / 1024u,
+                          mapper_ == Mapper::MBC1 && mbc1_multicart_ ? "MBC1 multicart"
+                                                                     : mapper_name(mapper_),
+                          max_ram / 1024u);
+            return fail(buf);
+        }
+    }
     ram_.assign(ram_bytes, 0x00);
-    ram_banks_ = ram_bytes / 8192;
+    ram_banks_ = (ram_bytes + 0x1FFFu) / 0x2000u;
     if (ram_banks_ == 0 && ram_bytes > 0) ram_banks_ = 1;
 
     ram_enable_ = false;
@@ -323,11 +436,21 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     return true;
 }
 
+uint16_t Cartridge::mask_rom_bank(uint16_t bank) const {
+    if (rom_banks_ == 0) return 0;
+    if ((rom_banks_ & (rom_banks_ - 1)) == 0) return uint16_t(bank & (rom_banks_ - 1));
+    return uint16_t(bank % rom_banks_);
+}
+
 uint16_t Cartridge::map_low_bank() const {
     switch (mapper_) {
         case Mapper::MBC1: {
-            const uint16_t bank = banking_mode_ ? uint16_t(uint16_t(bank2_) << 5) : uint16_t(0);
-            return uint16_t(bank & (rom_banks_ - 1));
+            uint16_t bank = 0;
+            if (banking_mode_) {
+                bank = mbc1_multicart_ ? uint16_t(uint16_t(bank2_) << 4)
+                                       : uint16_t(uint16_t(bank2_) << 5);
+            }
+            return mask_rom_bank(bank);
         }
         case Mapper::RomOnly:
         case Mapper::MBC3:
@@ -345,8 +468,12 @@ uint16_t Cartridge::map_high_bank() const {
             bank = 1;
             break;
         case Mapper::MBC1: {
-            uint16_t b = uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
-            if ((b & 0x1F) == 0) b |= 0x01;
+            uint16_t b = mbc1_multicart_
+                             ? uint16_t((uint16_t(bank2_) << 4) | (bank1_ & 0x0F))
+                             : uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
+            // 00 -> 01 translation still uses the full 5-bit BANK1 register,
+            // even on MBC1 multicarts (where bit 4 is not wired to the ROM).
+            if ((bank1_ & 0x1F) == 0) b |= 0x01;
             bank = b;
             break;
         }
@@ -366,7 +493,7 @@ uint16_t Cartridge::map_high_bank() const {
             bank = 1;
             break;
     }
-    return uint16_t(bank & (rom_banks_ - 1));
+    return mask_rom_bank(bank);
 }
 
 uint16_t Cartridge::rom_bank_low() const { return map_low_bank(); }
@@ -379,7 +506,8 @@ uint8_t Cartridge::ram_bank_selected() const {
         case Mapper::MBC3:
             return ram_bank_;
         case Mapper::MBC5:
-            return uint8_t(ram_bank_ & 0x0F);
+            // On rumble carts bit 3 drives the motor, not the RAM chip.
+            return header_.has_rumble ? uint8_t(ram_bank_ & 0x07) : uint8_t(ram_bank_ & 0x0F);
         case Mapper::RomOnly:
         default:
             return 0;
@@ -426,7 +554,7 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
             }
             return 0xFF;
         case Mapper::MBC5:
-            return read_ram_byte(uint8_t(ram_bank_ & 0x0F), offset);
+            return read_ram_byte(ram_bank_selected(), offset);
         default:
             return 0xFF;
     }
@@ -453,7 +581,7 @@ void Cartridge::write_ram(uint16_t addr, uint8_t value) {
             }
             break;
         case Mapper::MBC5:
-            write_ram_byte(uint8_t(ram_bank_ & 0x0F), offset, value);
+            write_ram_byte(ram_bank_selected(), offset, value);
             break;
         default:
             break;
@@ -509,6 +637,8 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             } else if (a < 0x4000) {
                 rom_bank_ = uint16_t((rom_bank_ & 0x00FF) | ((value & 0x01) << 8));
             } else if (a < 0x6000) {
+                // Bit 3 is the rumble motor on rumble carts; ram_bank_selected()
+                // masks it out for those carts (and keeps all 4 bits otherwise).
                 ram_bank_ = uint8_t(value & 0x0F);
             }
             // 0x6000-0x7FFF: unused on MBC5
