@@ -1,5 +1,6 @@
 #include "polycore/gb/apu.hpp"
 
+#include <cmath>
 #include <cstring>
 
 namespace polycore::gb {
@@ -85,6 +86,9 @@ void APU::reset() {
     ch4_ = NoiseChannel();
     samples_.clear();
     sample_acc_ = 0;
+    wave_window_ = 0;
+    hpf_cap_l_ = 0;
+    hpf_cap_r_ = 0;
     sum_left_ = 0;
     sum_right_ = 0;
     sum_cycles_ = 0;
@@ -93,10 +97,23 @@ void APU::reset() {
 void APU::power_off() {
     powered_ = false;
     std::memset(nr_, 0, sizeof(nr_));
+    // DMG: length counters survive power-off and can be written while off.
+    // CGB: power-off/on clears the length counters as well.
+    const int len1 = ch1_.length;
+    const int len2 = ch2_.length;
+    const int len3 = ch3_.length;
+    const int len4 = ch4_.length;
     ch1_ = SquareChannel();
     ch2_ = SquareChannel();
     ch3_ = WaveChannel();
     ch4_ = NoiseChannel();
+    if (!cgb_) {
+        ch1_.length = len1;
+        ch2_.length = len2;
+        ch3_.length = len3;
+        ch4_.length = len4;
+    }
+    wave_window_ = 0;
 }
 
 void APU::power_on() {
@@ -109,6 +126,12 @@ void APU::power_on() {
         if (cgb_) fs_step_ = 7;
         else fs_skip_ = 1;
     }
+    if (cgb_) {
+        ch1_.length = 0;
+        ch2_.length = 0;
+        ch3_.length = 0;
+        ch4_.length = 0;
+    }
     ch1_.duty_pos = 0;
     ch2_.duty_pos = 0;
     ch3_.sample = 0;
@@ -118,8 +141,12 @@ uint8_t APU::read(uint8_t reg) const {
     if (reg >= 0x30 && reg <= 0x3F) {
         const uint8_t index = uint8_t(reg - 0x30);
         if (ch3_.on) {
-            // DMG: wave RAM blocked while CH3 runs. CGB: read current byte.
-            return cgb_ ? wave_ram_[ch3_.pos >> 1] : 0xFF;
+            // CGB: any access maps to the byte CH3 is currently fetching.
+            // DMG: access only works in the single-cycle fetch window after a
+            // CH3 wave read; otherwise reads return 0xFF.
+            if (cgb_) return wave_ram_[ch3_.pos >> 1];
+            if (wave_window_ != 0) return wave_ram_[ch3_.pos >> 1];
+            return 0xFF;
         }
         return wave_ram_[index];
     }
@@ -142,8 +169,8 @@ void APU::write(uint8_t reg, uint8_t value) {
     if (reg >= 0x30 && reg <= 0x3F) {
         const uint8_t index = uint8_t(reg - 0x30);
         if (ch3_.on) {
-            if (cgb_) wave_ram_[ch3_.pos >> 1] = value;
-            return;  // DMG: writes ignored while CH3 is active
+            if (cgb_ || wave_window_ != 0) wave_ram_[ch3_.pos >> 1] = value;
+            return;  // DMG outside the fetch window: writes ignored
         }
         wave_ram_[index] = value;
         return;
@@ -335,8 +362,9 @@ void APU::zombie_write(uint8_t& volume, uint8_t& env_period, uint8_t& env_raise,
 void APU::trigger_square(SquareChannel& ch, bool is_ch1) {
     const uint8_t env = nr_[is_ch1 ? 0x02 : 0x07];
     trigger_length(ch.length, 64, is_ch1 ? 0x04 : 0x09);
-    ch.timer = (2048 - ch.freq) * 4;
-    ch.duty_pos = 0;
+    // Hardware quirk: triggering CH1/CH2 does not modify the low two bits
+    // of the frequency timer and does not reset the duty step position.
+    ch.timer = ((2048 - ch.freq) * 4) | (ch.timer & 3);
     ch.volume = uint8_t((env >> 4) & 0x0F);
     ch.env_timer = (env & 0x07) ? (env & 0x07) : 8;
     // If the next frame-sequencer step clocks the envelope, the timer is
@@ -403,6 +431,7 @@ void APU::trigger_wave() {
     ch3_.timer = (2048 - ch3_.freq) * 2;
     ch3_.pos = 0;
     ch3_.on = ch3_.dac;
+    wave_window_ = 0;
     // The sample buffer is NOT refreshed on trigger: the last sample ever
     // read keeps playing until the next timer expiry (cleared on power-on).
 }
@@ -423,13 +452,17 @@ void APU::trigger_noise() {
 }
 
 void APU::clock_frame_sequencer() {
-    if (!powered_) return;
+    // The 512 Hz DIV-APU clock keeps feeding the frame sequencer while the
+    // APU is powered off; the sequencer phase advances, but no channel unit
+    // is clocked (DMG length counters are not clocked while off). Powering
+    // on resets the sequencer phase as documented (with the DIV-APU bit quirk).
     if (fs_skip_) {
         fs_skip_ = 0;
         return;
     }
     const int step = fs_step_;
     fs_step_ = uint8_t((fs_step_ + 1) & 7);
+    if (!powered_) return;
     if ((step & 1) == 0) clock_lengths();       // steps 0, 2, 4, 6
     if (step == 2 || step == 6) clock_sweep();  // steps 2, 6
     if (step == 7) clock_envelopes();           // step 7
@@ -460,11 +493,16 @@ void APU::clock_sweep() {
 
 void APU::clock_envelope(uint8_t& volume, int& env_timer, uint8_t env_period,
                          uint8_t env_raise, uint8_t& env_stopped) {
-    // Envelope period 0 disables automatic envelope changes. Reaching 0 when
-    // decreasing or 15 when increasing stops the envelope until the next
-    // trigger (the channel itself stays enabled).
-    if (env_period == 0 || env_stopped) return;
-    if (--env_timer > 0) return;
+    // Envelope timers treat period 0 as 8 (they keep counting) but never
+    // change the volume. Reaching 0 when decreasing or 15 when increasing
+    // stops the envelope until the next trigger (the channel stays enabled).
+    if (env_stopped) return;
+    if (env_timer > 0) --env_timer;
+    if (env_timer > 0) return;
+    if (env_period == 0) {
+        env_timer = 8;
+        return;
+    }
     env_timer = env_period;
     if (env_raise) {
         if (volume < 15) volume = uint8_t(volume + 1);
@@ -499,6 +537,7 @@ void APU::clock_wave() {
     ch3_.pos = uint8_t((ch3_.pos + 1) & 31);
     const uint8_t byte = wave_ram_[ch3_.pos >> 1];
     ch3_.sample = uint8_t((ch3_.pos & 1) == 0 ? (byte >> 4) : (byte & 0x0F));
+    if (!cgb_) wave_window_ = 2;  // open the DMG wave RAM access window
 }
 
 void APU::clock_noise() {
@@ -581,8 +620,26 @@ void APU::mix_cycle(int32_t& left, int32_t& right) const {
 
 void APU::tick(int base_cycles) {
     if (base_cycles <= 0) return;
+    // All register and power state is fixed for the duration of this call
+    // (writes happen at M-cycle boundaries), so the pan/volume controls and
+    // duty tables can be loaded once instead of once per T-cycle.
+    const bool powered = powered_;
+    const uint8_t pan = nr_[0x15];
+    const uint8_t nr50 = nr_[0x14];
+    const int vol_l = ((nr50 >> 4) & 7) + 1;
+    const int vol_r = (nr50 & 7) + 1;
+    const bool vin_l = (nr50 & 0x80) != 0;
+    const bool vin_r = (nr50 & 0x08) != 0;
+    const uint8_t* duty1 = kDutyPattern[(nr_[0x01] >> 6) & 3];
+    const uint8_t* duty2 = kDutyPattern[(nr_[0x06] >> 6) & 3];
+    const uint8_t wave_code = uint8_t((nr_[0x0C] >> 5) & 3);
+    constexpr double kFullScale = 32767.0;
+    constexpr double kDenom = 4.0 * 15.0 * 8.0;
+    // High-pass coefficient per 4.194304 MHz base cycle: 0.999958 in Q24.
+    constexpr int64_t kHpfCoeff = 16776511;
+
     for (int i = 0; i < base_cycles; ++i) {
-        if (powered_) {
+        if (powered) {
             clock_square(ch1_);
             clock_square(ch2_);
             clock_wave();
@@ -590,10 +647,59 @@ void APU::tick(int base_cycles) {
         }
         int32_t l = 0;
         int32_t r = 0;
-        mix_cycle(l, r);
-        sum_left_ += l;
-        sum_right_ += r;
+        bool dac_on = false;
+        if (powered) {
+            dac_on = ch1_.dac || ch2_.dac || ch3_.dac || ch4_.dac;
+            // Inline linear-DAC mix for the four channels (same math as
+            // mix_cycle/add_channel: digital 0..15 -> analog +15..-15).
+            if (ch1_.on) {
+                const int32_t analog = 15 - 2 * int32_t(duty1[ch1_.duty_pos] ? ch1_.volume : 0);
+                if (pan & 0x10) l += analog;
+                if (pan & 0x01) r += analog;
+            }
+            if (ch2_.on) {
+                const int32_t analog = 15 - 2 * int32_t(duty2[ch2_.duty_pos] ? ch2_.volume : 0);
+                if (pan & 0x20) l += analog;
+                if (pan & 0x02) r += analog;
+            }
+            if (ch3_.on) {
+                const int digital = wave_code == 1 ? ch3_.sample
+                                    : wave_code == 2 ? (ch3_.sample >> 1)
+                                    : wave_code == 3 ? (ch3_.sample >> 2) : 0;
+                const int32_t analog = 15 - 2 * digital;
+                if (pan & 0x40) l += analog;
+                if (pan & 0x04) r += analog;
+            }
+            if (ch4_.on) {
+                const int32_t analog = 15 - 2 * int32_t((ch4_.lfsr & 1) ? 0 : ch4_.volume);
+                if (pan & 0x80) l += analog;
+                if (pan & 0x08) r += analog;
+            }
+            // VIN is mixed in before the master volume control.
+            if (vin_l) l += vin_level_;
+            if (vin_r) r += vin_level_;
+            l *= vol_l;
+            r *= vol_r;
+        }
+        int64_t out_l_q = 0;
+        int64_t out_r_q = 0;
+        if (dac_on) {
+            // Pan Docs high-pass filter, once per base cycle:
+            //   out = in - capacitor; capacitor = in - out * 0.999958
+            // The capacitor and output are kept in Q16 mixer units.
+            const int64_t in_l = int64_t(l) << 16;
+            const int64_t in_r = int64_t(r) << 16;
+            out_l_q = in_l - hpf_cap_l_;
+            out_r_q = in_r - hpf_cap_r_;
+            hpf_cap_l_ = in_l - ((out_l_q * kHpfCoeff) >> 24);
+            hpf_cap_r_ = in_r - ((out_r_q * kHpfCoeff) >> 24);
+        }
+        // When all DACs are off the master is disconnected: output is 0 and
+        // the high-pass capacitor is not charged.
+        sum_left_ += out_l_q;
+        sum_right_ += out_r_q;
         ++sum_cycles_;
+        if (wave_window_ != 0 && powered) --wave_window_;
 
         sample_acc_ += uint32_t(kSampleRate);
         while (sample_acc_ >= uint32_t(kBaseClock)) {
@@ -601,16 +707,12 @@ void APU::tick(int base_cycles) {
             int32_t out_l = 0;
             int32_t out_r = 0;
             if (sum_cycles_ > 0) {
-                // Average over the cycles since the last sample (box filter),
-                // then scale the linear mixer's full range (+-4*15*8 = 480)
-                // to int16 with round-to-nearest.
-                const int32_t avg_l = sum_left_ / int32_t(sum_cycles_);
-                const int32_t avg_r = sum_right_ / int32_t(sum_cycles_);
-                const int32_t denom = 4 * 15 * 8;
-                out_l = avg_l >= 0 ? (avg_l * 32767 + denom / 2) / denom
-                                   : (avg_l * 32767 - denom / 2) / denom;
-                out_r = avg_r >= 0 ? (avg_r * 32767 + denom / 2) / denom
-                                   : (avg_r * 32767 - denom / 2) / denom;
+                // Box-filter the high-passed output over the cycles since the
+                // last sample, then scale to int16 with round-to-nearest.
+                const double avg_l = double(sum_left_) / double(sum_cycles_) / 65536.0;
+                const double avg_r = double(sum_right_) / double(sum_cycles_) / 65536.0;
+                out_l = int32_t(std::llround(avg_l * kFullScale / kDenom));
+                out_r = int32_t(std::llround(avg_r * kFullScale / kDenom));
             }
             if (out_l > 32767) out_l = 32767;
             if (out_l < -32768) out_l = -32768;
@@ -631,6 +733,10 @@ void APU::serialize(StateIO& s) {
     s.value(fs_skip_);
     s.array(nr_);
     s.array(wave_ram_);
+    s.value(wave_window_);
+    s.value(vin_level_);
+    s.value(hpf_cap_l_);
+    s.value(hpf_cap_r_);
     ch1_.io(s);
     ch2_.io(s);
     ch3_.io(s);

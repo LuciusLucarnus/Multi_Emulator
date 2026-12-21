@@ -44,6 +44,8 @@ import {
   gbPaletteColors,
   gbSerialRows,
   gbAudioRows,
+  gbPpuTimingRows,
+  gbSystemRows,
   GB_TILEMAP_WIDTH,
   GB_TILEMAP_HEIGHT,
   GB_PATTERN_SIZE,
@@ -186,6 +188,7 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="lcd" aria-selected="false">LCD</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="serial" aria-selected="false">Serial</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="audio" aria-selected="false">Audio</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="system" aria-selected="false">System</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gb-pane="tilemap" role="tabpanel">
         <div class="dbg-gfx-nt-bar">
@@ -234,6 +237,10 @@ const TEMPLATE = `
       <div class="dbg-gfx-pane" data-dbg-gb-pane="audio" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-gb-audio role="table" aria-label="Game Boy audio status"></div>
         <p class="dbg-hint">NR52, active channels, NR50 master volume and NR51 panning, read from the APU state without side effects.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="system" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-gb-system role="table" aria-label="Game Boy ROM info, KEY1, DMA and boot ROM status"></div>
+        <p class="dbg-hint">ROM info (mapper, rumble), KEY1 double speed, boot ROM (FF50) and OAM/HDMA/GDMA registers, parsed read-only from the core state.</p>
       </div>
     </section>
 
@@ -380,6 +387,7 @@ export class DebuggerPanel {
       gbLcd: q('[data-dbg-gb-lcd]'),
       gbSerial: q('[data-dbg-gb-serial]'),
       gbAudio: q('[data-dbg-gb-audio]'),
+      gbSystem: q('[data-dbg-gb-system]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
@@ -676,6 +684,7 @@ export class DebuggerPanel {
       this._renderGbLcd(gfx);
       this._renderGbSerial(gfx);
       this._renderGbAudio(gfx);
+      this._renderGbSystem(gfx);
       this._applyGbTab();
       return;
     }
@@ -910,6 +919,7 @@ export class DebuggerPanel {
       rows.push(['VBK / OPRI', `$0${r.vbk & 1} / $${hex(r.opri, 2)}`, `VRAM bank ${r.vbk & 1} · OBJ priority ${r.opri & 1 ? 'CGB' : 'DMG'}`]);
       rows.push(['BCPS / OCPS', `$${hex(r.bcps, 2)} / $${hex(r.ocps, 2)}`, `BG idx ${r.bcps & 0x3f}${r.bcps & 0x80 ? ' auto' : ''} · OBJ idx ${r.ocps & 0x3f}${r.ocps & 0x80 ? ' auto' : ''}`]);
     }
+    rows.push(...gbPpuTimingRows(gfx));
     this.els.gbLcd.innerHTML = rows.map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
   }
 
@@ -921,6 +931,11 @@ export class DebuggerPanel {
   _renderGbAudio(gfx) {
     if (!this.els.gbAudio) return;
     this.els.gbAudio.innerHTML = gbAudioRows(gfx.audio).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
+  }
+
+  _renderGbSystem(gfx) {
+    if (!this.els.gbSystem) return;
+    this.els.gbSystem.innerHTML = gbSystemRows(gfx).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
   }
 
   _renderPatterns(gfx) {

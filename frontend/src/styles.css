@@ -1009,6 +1009,22 @@ body.is-muted #volume-slider::-moz-range-progress {
   min-width: 0;
 }
 
+.link-test-grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.link-test-btn {
+  overflow: hidden;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .link-foot {
   display: flex;
   align-items: center;

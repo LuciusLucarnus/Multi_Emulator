@@ -36,10 +36,15 @@ uint8_t Timer::read(uint8_t reg) const {
 
 void Timer::write(uint8_t reg, uint8_t value) {
     switch (reg) {
-        case 0:
+        case 0: {
+            // Resetting DIV can create a falling edge on the TAC-selected bit
+            // and clock TIMA once (same effect as a normal counter edge).
+            const bool was_high = (tac_ & 0x04) != 0 && selected_bit() != 0;
             counter_ = 0;
+            if (was_high) increment_tima();
             prev_signal_ = 0;
             break;
+        }
         case 1:
             // Writing TIMA during the reload window cancels the reload and IRQ.
             tima_ = value;

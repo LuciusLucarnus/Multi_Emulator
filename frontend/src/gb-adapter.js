@@ -825,39 +825,66 @@ export class GbAdapter {
     // The PPU state is authoritative: a CGB ROM loaded under the 'gb' descriptor is still CGB.
     gfx.system = gfx.cgb ? 'gbc' : 'gb';
     gfx.serial.linked = this._serialPeer !== null;
+    const snap = this.getDebugSnapshot();
+    gfx.rom = {
+      mapper: snap.mapper,
+      cartType: snap.header.cartType,
+      cgbFlag: snap.header.cgbFlag,
+      battery: snap.header.battery,
+      rtc: snap.header.rtc,
+      rumble: snap.header.rumble,
+      romBanks: snap.header.romBanks,
+      ramSize: snap.header.ramSize,
+      // MBC5 RAM-bank register bit 3 drives the rumble motor on rumble carts.
+      rumbleActive: !!snap.header.rumble && snap.mapper.id === 'mbc5' && ((gfx.cart?.ramBank ?? 0) & 0x08) !== 0,
+    };
     return gfx;
   }
 }
 
-// PGB3 layout (systems/gb/src/gameboy.cpp): 16-byte header, cartridge block
-// (8 bytes + RAM vector + 11 bytes RTC), 17-byte CPU block, PPU block
-// (PPU::serialize), APU block (fixed part + pending samples vector), 7-byte
-// timer, 6-byte serial block, 3-byte joypad, then WRAM/HRAM/system state.
+// PGB3 layout (systems/gb/src/gameboy.cpp, version 3): 16-byte header,
+// cartridge block (8 bytes + RAM vector + 11 bytes RTC), 17-byte CPU block,
+// PPU block (PPU::serialize, incl. round-7 FIFO/fetcher state), APU block
+// (fixed part + pending samples vector), 7-byte timer, 6-byte serial block,
+// 3-byte joypad, then WRAM/HRAM/system/DMA state and the checksum.
 const PGB_MAGIC = 0x31424750; // "PGB1"
 const GB_STATE_VERSION = 3;
 const PGB3_PPU_BASE = 56; // 16 header + 23 cart + 17 CPU; + cartridge RAM size
-const PGB3_PPU_VRAM = 25; // cgb, compat, 14 regs, line, dot(2), 7 timing bytes
+const PGB3_PPU_SIZE = 109186; // serialized PPU fields + VRAM/OAM/palette/framebuffer/DMG colours
+// PPU block offsets (relative to PPU base): 16 header bytes (cgb, compat,
+// 14 registers), timing words, OAM scan/latches, round-5 mode 3 state and the
+// round-7 pixel FIFOs, fetcher latches and LCD quirk counters.
+const PGB3_PPU_VRAM = 338;
 const PGB3_PPU_OAM = PGB3_PPU_VRAM + 0x4000;
 const PGB3_PPU_BG_CRAM = PGB3_PPU_OAM + 0xa0;
 const PGB3_PPU_OBJ_CRAM = PGB3_PPU_BG_CRAM + 0x40;
 const PGB3_PPU_DMG_COLORS = PGB3_PPU_OBJ_CRAM + 0x40 + 160 * 144 * 4;
-const PGB3_PPU_SIZE = PGB3_PPU_DMG_COLORS + 16;
-const PGB3_APU_SIZE = 173; // fixed part before the pending-sample vector
-const PGB3_APU_SAMPLES = 169; // offset of the u32 sample count inside the APU block
+const PGB3_APU_SIZE = 202; // fixed part before the pending samples
+const PGB3_APU_SAMPLES = 198; // offset of the u32 sample count inside the APU block
 const PGB3_APU_NR = 3; // offset of nr_[0x20] (FF10..FF2F)
+const PGB3_APU_CH_ON = [72, 105, 138, 154]; // CH1..CH4 .on offsets (round 6 APU layout)
 const PGB3_TIMER_SIZE = 7; // counter u16, tima, tma, tac, overflow_delay, prev_signal
 const PGB3_SERIAL_SIZE = 6; // sb, sc, bits_left, shift_out, timer i16
+const PGB3_JOYPAD_SIZE = 3; // select, buttons, line_low
+
+function pgbU16(bytes, offset) {
+  return (bytes[offset] | (bytes[offset + 1] << 8)) & 0xffff;
+}
 
 function pgbU32(bytes, offset) {
   return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
 }
 
 function pgbI16(bytes, offset) {
-  const value = bytes[offset] | (bytes[offset + 1] << 8);
+  const value = pgbU16(bytes, offset);
   return value & 0x8000 ? value - 0x10000 : value;
 }
 
-/** Parse the PPU, APU/audio and serial blocks of a PGB3 blob for the debugger. */
+function pgbI32(bytes, offset) {
+  return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) | 0;
+}
+
+/** Parse the PPU, APU/audio, serial and DMA/boot blocks of a PGB3 blob. */
 export function parsePgb3Graphics(bytes) {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('PGB3 state must be a Uint8Array');
   if (bytes.length < 24) throw new Error('PGB3 state is too small');
@@ -910,18 +937,57 @@ export function parsePgb3Graphics(bytes) {
     dmgColors.push([(value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
   }
 
-  // APU block: powered, fs_step, fs_skip, nr[0x20], wave_ram[16], CH1 (33),
-  // CH2 (33), CH3 (16), CH4 (20), accumulators, then the pending samples.
+  // PPU pipeline: pixel FIFOs, OAM scan/fetch latches, mode 3 timing and the
+  // LCD off/on quirk state appended by the round-5/7 PPU serializer.
+  const ppuTiming = {
+    bgFifoCount: pgbI16(bytes, base + 117),
+    objFifoCount: pgbI16(bytes, base + 168),
+    bgFifoHead: pgbI16(bytes, base + 115),
+    bgDiscard: bytes[base + 119],
+    bgFetcherStep: bytes[base + 102],
+    bgFetcherTimer: bytes[base + 316],
+    fetchTile: bytes[base + 322],
+    fetchAttr: bytes[base + 323],
+    fetchBank: bytes[base + 324],
+    fetchOffset: pgbU16(bytes, base + 318),
+    winFetchOffset: pgbU16(bytes, base + 320),
+    pixelX: pgbI16(bytes, base + 105),
+    firstPixelDot: pgbI16(bytes, base + 107),
+    stallDots: pgbI16(bytes, base + 109),
+    mode3Length: pgbI16(bytes, base + 111),
+    windowStarted: bytes[base + 103] !== 0,
+    windowLineCounted: bytes[base + 104] !== 0,
+    spriteFetchCount: bytes[base + 100],
+    lastSpriteFetchOam: bytes[base + 101],
+    lineSpriteCount: bytes[base + 37],
+    spritePendingValid: bytes[base + 266],
+    lcdFirstFrame: bytes[base + 329] !== 0,
+    lcdOffGlitch: bytes[base + 330] !== 0,
+    lcdOffHeld: bytes[base + 331] !== 0,
+    dmgGlitchFrame: bytes[base + 332] !== 0,
+    dmgOffMidframe: bytes[base + 333] !== 0,
+    lcdOffDots: pgbI32(bytes, base + 334),
+  };
+
+  // Salvage-able cartridge registers (the RAM bank register also carries the
+  // MBC5 rumble bit 3; the header bit is added by the adapter).
+  const cart = {
+    ramEnabled: bytes[16] !== 0,
+    bank1: bytes[17],
+    bank2: bytes[18],
+    bankingMode: bytes[19],
+    romBank: pgbU16(bytes, 20),
+    ramBank: bytes[22],
+  };
+
+  // APU block: powered, fs_step, fs_skip, nr[0x20], wave_ram[16],
+  // wave_window, vin_level, high-pass caps, CH1 (33), CH2 (33), CH3 (16),
+  // CH4 (20), accumulators, then the pending samples.
   const apu = ppuEnd;
   if (bytes.length < apu + PGB3_APU_SIZE) throw new Error('PGB3 state is truncated');
   const powered = bytes[apu] !== 0;
   const nr = apu + PGB3_APU_NR;
-  const active = [
-    powered && bytes[apu + 51] !== 0, // CH1.on
-    powered && bytes[apu + 84] !== 0, // CH2.on
-    powered && bytes[apu + 117] !== 0, // CH3.on
-    powered && bytes[apu + 133] !== 0, // CH4.on
-  ];
+  const active = PGB3_APU_CH_ON.map((offset) => powered && bytes[apu + offset] !== 0);
   const nr52 = (0x70 | (powered ? 0x80 : 0) | (active[0] ? 1 : 0) | (active[1] ? 2 : 0) | (active[2] ? 4 : 0) | (active[3] ? 8 : 0)) & 0xff;
   const audio = {
     powered,
@@ -935,7 +1001,7 @@ export function parsePgb3Graphics(bytes) {
   const sampleCount = pgbU32(bytes, apu + PGB3_APU_SAMPLES);
   if (sampleCount > (1 << 20)) throw new Error('PGB3 state is corrupt');
   const serial = apu + PGB3_APU_SIZE + sampleCount * 2 + PGB3_TIMER_SIZE;
-  if (serial + PGB3_SERIAL_SIZE > bytes.length) throw new Error('PGB3 state is truncated');
+  if (serial + PGB3_SERIAL_SIZE + PGB3_JOYPAD_SIZE + 4 > bytes.length) throw new Error('PGB3 state is truncated');
   const scStored = bytes[serial + 1];
   const bitsLeft = bytes[serial + 2];
   const transferring = (scStored & 0x80) !== 0 && bitsLeft > 0;
@@ -952,6 +1018,40 @@ export function parsePgb3Graphics(bytes) {
     linked: false,
   };
 
+  // Machine block after joypad: WRAM vector, HRAM, system flags, OAM/HDMA DMA
+  // state and the frame-sequencer edge. Parse forward so a layout change fails
+  // loudly instead of returning shifted values.
+  let cursor = serial + PGB3_SERIAL_SIZE + PGB3_JOYPAD_SIZE;
+  const wramSize = pgbU32(bytes, cursor);
+  if (wramSize > (1 << 20)) throw new Error('PGB3 state is corrupt');
+  cursor += 4 + wramSize + 127; // wram vector, HRAM
+  // wram_bank, if, ie, cgb, hardware_cgb, dmg_compat, requested_hardware,
+  // boot_enabled, boot_cgb_active, double_speed, key1_prepare
+  const machineEnd = cursor + 11 + 4 + 13 + 1 + 4;
+  if (machineEnd > bytes.length) throw new Error('PGB3 state is truncated');
+  const m = cursor;
+  const bootMapped = bytes[m + 7] !== 0;
+  const bootCgbActive = bytes[m + 8] !== 0;
+  const doubleSpeed = bytes[m + 9] !== 0;
+  const key1Prepare = bytes[m + 10] & 1;
+  const dmaOff = m + 11;
+  const oamSource = bytes[dmaOff];
+  const oamIndex = bytes[dmaOff + 1];
+  const oamRemaining = bytes[dmaOff + 2];
+  const oamDelay = bytes[dmaOff + 3];
+  const h = dmaOff + 4;
+  const hdmaSource = pgbU16(bytes, h);
+  const hdmaDest = pgbU16(bytes, h + 2);
+  const hdmaBlocks = bytes[h + 4];
+  const hdmaActive = bytes[h + 5] !== 0;
+  const hdmaGdma = bytes[h + 6] !== 0;
+  const hdmaBusy = bytes[h + 7] !== 0;
+  const hdmaStartDelay = bytes[h + 8];
+  const hdmaBlockPos = bytes[h + 9];
+  const hdmaPause = pgbU16(bytes, h + 10);
+  const hdmaDotAccum = bytes[h + 12];
+  const key1Value = cgb ? (0x7e | key1Prepare | (doubleSpeed ? 0x80 : 0)) & 0xff : 0xff;
+
   return {
     kind: 'gb',
     format: 'pgb3',
@@ -964,6 +1064,41 @@ export function parsePgb3Graphics(bytes) {
     bgCram: bytes.slice(base + PGB3_PPU_BG_CRAM, base + PGB3_PPU_BG_CRAM + 0x40),
     objCram: bytes.slice(base + PGB3_PPU_OBJ_CRAM, base + PGB3_PPU_OBJ_CRAM + 0x40),
     dmgColors,
+    ppuTiming,
+    cart,
+    key1: {
+      value: key1Value,
+      currentSpeed: doubleSpeed,
+      prepare: key1Prepare !== 0,
+      cgb,
+    },
+    dma: {
+      oamSource,
+      oamIndex,
+      oamRemaining,
+      oamDelay,
+      oamActive: oamRemaining > 0,
+      hdmaSource,
+      hdmaDest,
+      hdmaBlocks,
+      hdmaActive,
+      hdmaGdma,
+      hdmaBusy,
+      hdmaStartDelay,
+      hdmaBlockPos,
+      hdmaPause,
+      hdmaDotAccum,
+      hdma1: (hdmaSource >>> 8) & 0xff,
+      hdma2: hdmaSource & 0xf0,
+      hdma3: (hdmaDest >>> 8) & 0x1f,
+      hdma4: hdmaDest & 0xf0,
+      hdma5: hdmaActive ? (hdmaBlocks & 0x7f) : (0x80 | (hdmaBlocks & 0x7f)),
+    },
+    boot: {
+      mapped: bootMapped,
+      cgbActive: bootCgbActive,
+      ff50: bootMapped ? 0x00 : 0x01,
+    },
     serial: serialState,
     audio,
   };

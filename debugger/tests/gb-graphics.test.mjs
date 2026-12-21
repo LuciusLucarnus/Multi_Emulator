@@ -11,6 +11,8 @@ import {
   gbPaletteColors,
   gbSerialRows,
   gbAudioRows,
+  gbPpuTimingRows,
+  gbSystemRows,
   rgb555ToRgb,
   gbTileDataOffset,
   gbMapBase,
@@ -427,4 +429,164 @@ test('gbAudioRows formats NR52, active channels, NR50 and NR51', () => {
   assert.equal(off[1][1], '—');
   assert.match(off[1][2], /no channel active/);
   assert.deepEqual(gbAudioRows(null), [['Audio', '—', 'no APU state']]);
+});
+
+// ------------------------------------------------------------------ round 7: PPU pipeline / system rows
+
+test('gbPpuTimingRows formats FIFO counts, fetcher step, mode 3 timing and LCD quirks', () => {
+  const rows = gbPpuTimingRows({
+    ppuTiming: {
+      bgFifoCount: 16,
+      objFifoCount: 2,
+      bgFifoHead: 3,
+      bgDiscard: 1,
+      bgFetcherStep: 2,
+      bgFetcherTimer: 1,
+      fetchTile: 0x2a,
+      fetchAttr: 0x08,
+      fetchBank: 1,
+      fetchOffset: 24,
+      winFetchOffset: 8,
+      pixelX: 40,
+      firstPixelDot: 92,
+      stallDots: 6,
+      mode3Length: 180,
+      windowStarted: true,
+      windowLineCounted: false,
+      spriteFetchCount: 3,
+      lastSpriteFetchOam: 7,
+      lineSpriteCount: 4,
+      spritePendingValid: 1,
+      lcdFirstFrame: false,
+      lcdOffGlitch: false,
+      lcdOffHeld: false,
+      dmgGlitchFrame: false,
+      dmgOffMidframe: false,
+      lcdOffDots: 0,
+    },
+  });
+  assert.deepEqual(rows.map((r) => r[0]), ['PPU FIFO', 'Fetcher', 'Mode 3', 'Quirks']);
+  assert.equal(rows[0][1], '16 / 2');
+  assert.match(rows[0][2], /BG FIFO 16\/16 \(head 3, discard 1\)/);
+  assert.match(rows[0][2], /OBJ FIFO 2\/16/);
+  assert.match(rows[0][2], /1 sprite\(s\) pending/);
+  assert.equal(rows[1][1], 'step 2');
+  assert.match(rows[1][2], /step 2 \(high\) · timer 1 dots · tile \$2A · attr \$08 · bank 1/);
+  assert.match(rows[1][2], /window started \(pixel 8\)/);
+  assert.equal(rows[2][1], '180 dots');
+  assert.match(rows[2][2], /pixel x 40 · first dot 92 · stall 6 dots/);
+  assert.match(rows[2][2], /4 sprite\(s\) this line · 3 fetched \(last OAM #7\)/);
+  assert.equal(rows[3][1], 'none');
+  assert.deepEqual(gbPpuTimingRows(null), [['PPU pipeline', '—', 'no PPU pipeline state']]);
+});
+
+test('gbSystemRows shows ROM info mapper/rumble, KEY1, boot ROM FF50 and DMA registers', () => {
+  const active = gbSystemRows({
+    cgb: true,
+    rom: {
+      mapper: { id: 'mbc5', name: 'MBC5' },
+      cartType: 0x1e,
+      cgbFlag: 0x80,
+      battery: true,
+      rtc: false,
+      rumble: true,
+      romBanks: 512,
+      ramSize: 128 * 1024,
+      rumbleActive: true,
+    },
+    key1: { value: 0xfe, currentSpeed: true, prepare: false, cgb: true },
+    boot: { mapped: true, cgbActive: false, ff50: 0x00 },
+    dma: {
+      oamSource: 0xc0,
+      oamIndex: 16,
+      oamRemaining: 144,
+      oamDelay: 0,
+      oamActive: true,
+      hdmaSource: 0xc020,
+      hdmaDest: 0x1920,
+      hdmaBlocks: 3,
+      hdmaActive: true,
+      hdmaGdma: true,
+      hdmaBusy: true,
+      hdmaStartDelay: 0,
+      hdmaBlockPos: 5,
+      hdmaPause: 0,
+      hdmaDotAccum: 3,
+      hdma1: 0xc0,
+      hdma2: 0x20,
+      hdma3: 0x19,
+      hdma4: 0x20,
+      hdma5: 0x03,
+    },
+  });
+  assert.deepEqual(active.map((r) => r[0]), ['Mapper', 'Rumble', 'KEY1', 'Boot ROM', 'OAM DMA', 'HDMA1-2', 'HDMA3-4', 'HDMA5', 'GDMA']);
+  assert.equal(active[0][1], 'MBC5');
+  assert.match(active[0][2], /id mbc5 · cart \$1E · CGB flag \$80 · 512 ROM banks · 128 KiB RAM · battery/);
+  assert.doesNotMatch(active[0][2], /RTC/);
+  assert.equal(active[1][1], 'on');
+  assert.match(active[1][2], /header rumble bit set · motor on \(MBC5 RAM bank bit 3 set\)/);
+  assert.equal(active[2][1], '$FE');
+  assert.match(active[2][2], /double speed \(KEY1\.7 = 1\) · prepare clear/);
+  assert.equal(active[3][1], 'mapped');
+  assert.match(active[3][2], /FF50 \$00 · DMG boot ROM visible/);
+  assert.equal(active[4][1], 'running');
+  assert.match(active[4][2], /FF46 source \$C000 · index 16\/160 · 144 bytes left/);
+  assert.equal(active[5][1], '$C0 $20');
+  assert.match(active[5][2], /source \$C020/);
+  assert.equal(active[6][1], '$19 $20');
+  assert.match(active[6][2], /dest \$1920/);
+  assert.equal(active[7][1], '$03');
+  assert.match(active[7][2], /GDMA active · 4 block\(s\) left/);
+  assert.equal(active[8][1], 'active');
+  assert.match(active[8][2], /block byte 5\/16/);
+
+  const idle = gbSystemRows({
+    cgb: false,
+    rom: {
+      mapper: { id: 'rom-only', name: 'ROM-only' },
+      cartType: 0,
+      cgbFlag: 0,
+      battery: false,
+      rtc: false,
+      rumble: false,
+      romBanks: 2,
+      ramSize: 0,
+      rumbleActive: false,
+    },
+    key1: { value: 0xff, currentSpeed: false, prepare: false, cgb: false },
+    boot: { mapped: false, cgbActive: false, ff50: 0x01 },
+    dma: {
+      oamSource: 0,
+      oamIndex: 0,
+      oamRemaining: 0,
+      oamDelay: 0,
+      oamActive: false,
+      hdmaSource: 0,
+      hdmaDest: 0,
+      hdmaBlocks: 0x7f,
+      hdmaActive: false,
+      hdmaGdma: false,
+      hdmaBusy: false,
+      hdmaStartDelay: 0,
+      hdmaBlockPos: 0,
+      hdmaPause: 0,
+      hdmaDotAccum: 0,
+      hdma1: 0,
+      hdma2: 0,
+      hdma3: 0,
+      hdma4: 0,
+      hdma5: 0xff,
+    },
+  });
+  assert.equal(idle[1][1], 'n/a');
+  assert.match(idle[1][2], /header rumble bit clear · cartridge has no rumble motor/);
+  assert.equal(idle[2][1], '$FF');
+  assert.match(idle[2][2], /DMG: KEY1 reads \$FF/);
+  assert.equal(idle[3][1], 'unmapped');
+  assert.match(idle[3][2], /FF50 \$01 · boot ROM unmapped/);
+  assert.equal(idle[4][1], 'idle');
+  assert.equal(idle[7][1], '$FF');
+  assert.match(idle[7][2], /inactive · bit 7 = 1 \(ready\)/);
+  assert.equal(idle[8][1], 'idle');
+  assert.deepEqual(gbSystemRows(null), [['System', '—', 'no state']]);
 });

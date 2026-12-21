@@ -39,8 +39,10 @@ side-effect-free `readMemory` for `$2000-$401F`, breakpoints, BRK/JAM halt
 handling, graphics snapshot including the four-screen nametable bank, compact
 save states with palette-index RLE plus legacy base64 states, reset/loadROM,
 Mock-8 fallback for systems without a real core), the real GB/GBC adapter
-(WASM core, DMG/CGB detection, MBC1/MBC2/MBC3 (+RTC)/MBC5, audio, PGB3
-graphics/audio/serial snapshots, version-3 save states and the clear
+(WASM core, DMG/CGB detection, MBC1/MBC2/MBC3 (+RTC)/MBC5 incl. 9-bit MBC5
+ROM banks and 128 KiB save RAM, double speed, audio, PGB3
+graphics/audio/serial snapshots, KEY1, PPU FIFO/fetcher/timing, DMA/HDMA,
+boot ROM/FF50 and ROM-info snapshots, version-3 save states and the clear
 rejection of old v1/v2 states, serial host `sendByte`/`onSerialByte`, two
 coupled adapters, SM83 registers and disassembler, registry entries), the
 link cable (`LinkCable`: coupling, lockstep frames, partner input mask,
@@ -48,7 +50,8 @@ transfer stats), the Mock-8 CPU/audio/renderer/save
 states/disassembler, the demo ROM assembler and program, display sizing, input
 mapping, save-state storage, settings, the audio engine wrapper and the
 debugger format, NES graphics helpers (including tilemap rendering) and
-GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD, serial and audio rows).
+GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD incl. PPU pipeline, serial,
+audio and system/ROM-info rows).
 Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
@@ -90,13 +93,17 @@ headless browser; see "Verified" below.
   offers Overwrite/Delete, and a rejected load leaves slot and core intact.
 - Link cable (GB/GBC): the "Link" transport button opens a panel with quick
   test-ROM buttons (`serial_link_master.gb`, `serial_link_slave.gb`,
-  `audio_wave_test.gb`), a second GB/GBC core on a 160×144 partner screen
-  with its own on-screen pad and ROM picker (file or test ROM), a
-  Connect/Disconnect button and live transfer stats. Coupled cores run in
-  lockstep (256-cycle slices, partner first, framebuffer sync per frame) over
-  the serial port; Connect resets both cores so serial ROMs start together
-  and the partner runs while the main game runs. The other two test ROMs
-  (and the existing GB tests) are also available as buttons on
+  `audio_wave_test.gb`) and a "Round 7 ROMs" grid with all twelve new test
+  ROMs (`mbc5_large_test.gb`, `double_speed_test.gb`, `ppu_timing_test.gb`,
+  `ppu_stat_test.gb`, `apu_quirks_test.gb`, `oam_dma_test.gb`,
+  `hdma_gdma_test.gb`, `boot_state_test.gb`, `ppu_fifo_test.gb`,
+  `oam_bug_test.gb`, `lcd_glitch_test.gb`, `dma_bus_test.gb`), a second
+  GB/GBC core on a 160×144 partner screen with its own on-screen pad and ROM
+  picker (file or test ROM), a Connect/Disconnect button and live transfer
+  stats. Coupled cores run in lockstep (256-cycle slices, partner first,
+  framebuffer sync per frame) over the serial port; Connect resets both cores
+  so serial ROMs start together and the partner runs while the main game
+  runs. All new and existing GB test ROMs are also available as buttons on
   `gb-test.html`.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
@@ -124,10 +131,14 @@ headless browser; see "Verified" below.
     signed, 128×128 tiles with palette colours), OAM (40 sprites with Y, X,
     tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 shade mapping or CGB BG
     and OBJ palettes 0–7 with RGB555 hex), LCD (LCDC, STAT, LY, LYC,
-    SCX/SCY, WX/WY), Serial (SB, SC with clock/fast-clock note, running
-    transfer or idle, linked yes/no) and Audio (NR52, active channels,
-    NR50, NR51). The data comes from a side-effect-free `PGB3` peek of the
-    live WASM core via `getGraphicsSnapshot()`; `PGB1` magic, version 3.
+    SCX/SCY, WX/WY plus PPU FIFO counts, fetcher step/timer/tile, Mode 3
+    length/pixel position, sprite fetches and LCD quirk state), Serial (SB, SC
+    with clock/fast-clock note, running transfer or idle, linked yes/no),
+    Audio (NR52, active channels, NR50, NR51) and System (ROM info with mapper
+    type and rumble bit, KEY1 double-speed state, boot ROM/FF50, OAM DMA and
+    HDMA1–2, HDMA3–4, HDMA5 and GDMA registers). The data comes from a
+    side-effect-free `PGB3` peek of the live WASM core via
+    `getGraphicsSnapshot()`; `PGB1` magic, version 3.
   BRK is shown as a transient status/toast while the CPU keeps running; a
   JAM/KIL halt freezes the CPU and shows Halted.
 
@@ -183,7 +194,7 @@ debugger/
     debugger.css        panel styles (scoped under .dbg)
     format.js           hex/address/hex-dump helpers
     nes-graphics.js     DOM-free NES graphics helpers (OAM decode, pattern preview, tilemap render, palette swatches)
-    gb-graphics.js      DOM-free GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD, serial/audio rows)
+    gb-graphics.js      DOM-free GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD/PPU, serial/audio/system rows)
   tests/format.test.mjs
   tests/nes-graphics.test.mjs
   tests/gb-graphics.test.mjs
@@ -203,6 +214,38 @@ debugger/
 
 ## Verified
 
+- Round 7: `npm test --prefix frontend`: 184 tests, all passing (Node 24, no
+  packages). Root `npm test`: 344 tests, all passing (NES core, shared core,
+  frontend and debugger). `npm run build` succeeds (104 files, 10759.6 KiB,
+  incl. the 8 MiB `mbc5_large_test.gb`). Browser check
+  with real Chromium screenshots (saved under `out/`):
+  - **Main page** (`out/round7-main.png`): the app loaded the GB demo on the
+    real WASM core, debugger open with the new `System` tab next to
+    Tilemap/Patterns/OAM/Palettes/LCD/Serial/Audio.
+  - **Test-ROM buttons** (`out/round7-testroms.png`): the Link panel showed the
+    existing Master/Slave/Wave audio buttons and the new "Round 7 ROMs" grid
+    with all twelve filenames, each loading the matching ROM under
+    `tests/roms/gb/`.
+  - **System tab** (`out/round7-debugger-system.png`): after loading
+    `double_speed_test.gb` the app switched to GBC, the CPU Mode counter read
+    `CGB 2×`, and the System tab showed Mapper `ROM-only`, Rumble `n/a`,
+    KEY1 `$FE` (`double speed (KEY1.7 = 1) · prepare clear`), Boot ROM
+    `unmapped` (`FF50 $01`) and idle OAM/HDMA/GDMA rows; the live snapshot
+    had `key1: {value: 254, currentSpeed: true, prepare: false, cgb: true}`.
+  - **HDMA registers** (`out/round7-debugger-hdma.png`): after
+    `hdma_gdma_test.gb` the System tab showed HDMA1–2 `$C0 $20` (source
+    `$C020`), HDMA3–4 `$19 $20` (dest `$1920`), HDMA5 `$FF` (inactive,
+    bit 7 = 1) and GDMA `idle`; the live `dma` block carried
+    `hdmaSource: 49184`, `hdmaDest: 6432`, `hdma1..4: 192, 32, 25, 32`.
+  - **PPU pipeline** (`out/round7-debugger-ppu.png`): with `ppu_fifo_test.gb`
+    paused in mode 3 (LY 0, dot 92), the LCD tab showed PPU FIFO `16 / 0`
+    (`BG FIFO 16/16`, `OBJ FIFO 0/16`), Fetcher `step 0` (tile, timer 2,
+    tile `$02`, pixel 16), Mode 3 `172 dots` and Quirks `none`.
+  - **GB test page** (`out/round7-gbtest-mbc5large.png`,
+    `out/round7-gbtest-doublespeed.png`): the two new buttons loaded on
+    `gb-test.html`; status read `ROM: mbc5_large_test.gb (8388608 bytes,
+    9AA1683D)`, `mapper: MBC5`, `save RAM: 131072 B` (getSaveRam 131072) for
+    one, and `mode: CGB double speed`, `KEY1` `$FE` for the other.
 - Round 6: `npm test --prefix frontend`: 169 tests, all passing (Node 24, no
   packages). Root `npm test`: 329 tests, all passing (NES core, shared core,
   frontend and debugger). `npm run build` succeeds (91 files).

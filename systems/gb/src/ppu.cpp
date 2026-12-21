@@ -1,22 +1,11 @@
 #include "polycore/gb/ppu.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace polycore::gb {
 
 namespace {
-
-// Precomputed sprite pixel for the current scanline.
-struct SpritePixel {
-    uint8_t valid = 0;
-    uint8_t index = 0xFF;  // OAM index of the winning sprite
-    int x = 0;             // sprite X (may be negative)
-    uint32_t color = 0;
-    uint8_t priority = 0;  // OBJ attribute bit 7
-};
-
-// First pixel is drawn 12 dots after mode 3 starts (fixed startup delay).
-constexpr int kPixelStartDot = PPU::kMode2End + 12;
 
 // RGB555 approximations of the four DMG palette colors, used to seed CGB
 // palette RAM for DMG compatibility mode without a boot ROM.
@@ -38,6 +27,10 @@ void PPU::set_dmg_palette(uint32_t color0, uint32_t color1, uint32_t color2, uin
     dmg_colors_[1] = color1 | 0xFF000000u;
     dmg_colors_[2] = color2 | 0xFF000000u;
     dmg_colors_[3] = color3 | 0xFF000000u;
+}
+
+void PPU::blank_framebuffer() {
+    for (int i = 0; i < kWidth * kHeight; ++i) framebuffer_[i] = 0xFFFFFFFFu;
 }
 
 void PPU::reset(bool cgb, bool compat, bool post_boot) {
@@ -75,6 +68,51 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     render_win_line_ = 0;
     frame_complete_ = 0;
     mode0_event_ = 0;
+    scan_count_ = 0;
+    scan_index_ = 0;
+    line_count_ = 0;
+    fetch_count_ = 0;
+    fetch_pos_ = 0;
+    sprite_fetch_count_ = 0;
+    last_sprite_fetch_oam_ = 0xFF;
+    bg_fetcher_step_ = 0;
+    bg_fetcher_timer_ = 2;
+    bg_fetch_window_ = 0;
+    bg_fetch_offset_ = 0;
+    win_fetch_offset_ = 0;
+    bg_fetch_tile_ = 0;
+    bg_fetch_attr_ = 0;
+    bg_fetch_bank_ = 0;
+    bg_fetch_lo_ = 0;
+    bg_fetch_hi_ = 0;
+    bg_fetch_row_addr_ = 0;
+    window_started_ = 0;
+    window_line_counted_ = 0;
+    pixel_x_ = 0;
+    first_pixel_dot_ = int16_t(kMode2End + 12);
+    stall_dots_ = 0;
+    mode3_length_ = 172;
+    lcd_first_frame_ = 0;
+    lcd_off_glitch_ = 0;
+    lcd_off_held_ = 0;
+    dmg_render_glitch_ = 0;
+    dmg_off_midframe_ = 0;
+    lcd_off_dots_ = 0;
+    bg_fifo_head_ = 0;
+    bg_fifo_count_ = 0;
+    bg_discard_ = 0;
+    obj_fifo_count_ = 0;
+    sprite_pending_valid_ = 0;
+    sprite_pending_sx_ = 0;
+    stat_write_value_ = 0;
+    stat_write_ticks_ = 0;
+    for (auto& p : bg_fifo_) p = BgPixel{};
+    for (auto& p : obj_fifo_) p = ObjPixel{};
+    for (auto& p : sprite_pending_) p = ObjPixel{};
+    std::memset(scan_sprites_, 0, sizeof(scan_sprites_));
+    std::memset(line_oam_, 0, sizeof(line_oam_));
+    std::memset(line_oam_index_, 0, sizeof(line_oam_index_));
+    std::memset(fetch_order_, 0, sizeof(fetch_order_));
 
     std::memset(vram_, 0, sizeof(vram_));
     std::memset(oam_, 0, sizeof(oam_));
@@ -111,13 +149,20 @@ bool PPU::owns_register(uint8_t reg) const {
     return false;
 }
 
+int PPU::effective_ly() const {
+    if (!lcd_enabled()) return 0;
+    // LY reports 0 a few dots into line 153 on DMG-family PPUs.
+    if (line_ == 153 && dot_ >= 4) return 0;
+    return line_;
+}
+
 uint8_t PPU::read_reg(uint8_t reg) {
     switch (reg) {
         case 0x40:
             return lcdc_;
         case 0x41: {
             const uint8_t mode_bits = lcd_enabled() ? uint8_t(mode_ & 0x03) : uint8_t(0);
-            const uint8_t coincide = (line_ == lyc_) ? 0x04 : 0x00;
+            const uint8_t coincide = (effective_ly() == lyc_) ? 0x04 : 0x00;
             return uint8_t(0x80 | (stat_ & 0x78) | coincide | mode_bits);
         }
         case 0x42:
@@ -125,7 +170,7 @@ uint8_t PPU::read_reg(uint8_t reg) {
         case 0x43:
             return scx_;
         case 0x44:
-            return lcd_enabled() ? line_ : 0;
+            return uint8_t(effective_ly() & 0xFF);
         case 0x45:
             return lyc_;
         case 0x47:
@@ -160,34 +205,78 @@ uint8_t PPU::read_reg(uint8_t reg) {
 }
 
 void PPU::write_reg(uint8_t reg, uint8_t value) {
-    bool affects_pixels = false;
     switch (reg) {
         case 0x40: {
             const bool was_on = lcd_enabled();
             lcdc_ = value;
             const bool now_on = lcd_enabled();
-            if (!was_on && now_on) start_lcd();
-            else if (was_on && !now_on) stop_lcd();
-            affects_pixels = true;
+            if (!was_on && now_on) {
+                start_lcd();
+            } else if (was_on && !now_on) {
+                const bool dmg_hardware = !cgb_ && !compat_;
+                const bool mid_frame = line_ < kHeight;
+                // On DMG, disabling the LCD mid-frame leaves the visible
+                // partial/glitched picture on screen for one frame (70224
+                // dots); the rest of the screen is blank. CGB holds the last
+                // picture for one frame as well, but the missing scanlines
+                // are white and there is no DMG glitch state.
+                if (mid_frame) {
+                    for (int y = line_ + 1; y < kHeight; ++y) {
+                        for (int x = 0; x < kWidth; ++x) {
+                            framebuffer_[size_t(y) * kWidth + x] = 0xFFFFFFFFu;
+                        }
+                    }
+                } else {
+                    blank_framebuffer();
+                }
+                stop_lcd();
+                lcd_off_held_ = 1;
+                lcd_off_glitch_ = (mid_frame && dmg_hardware) ? 1 : 0;
+                dmg_off_midframe_ = (mid_frame && dmg_hardware) ? 1 : 0;
+                lcd_off_dots_ = 0;
+            }
             break;
         }
-        case 0x41:
-            stat_ = uint8_t(value & 0x78);
-            update_stat_irq();
+        case 0x41: {
+            // Finish a pending spurious-write cycle first.
+            if (stat_write_ticks_ != 0) {
+                stat_write_ticks_ = 0;
+                stat_ = stat_write_value_;
+            }
+            const uint8_t new_val = uint8_t(value & 0x78);
+            // DMG (monochrome hardware): writing STAT during OAM scan,
+            // HBlank, VBlank or LY=LYC behaves as if $FF was written for
+            // one M-cycle (all sources enabled), then the real value.
+            // CGB hardware in DMG compatibility mode lacks this quirk.
+            const bool dmg_hardware = !cgb_ && !compat_;
+            const bool quirk = dmg_hardware && lcd_enabled() &&
+                               (mode_ == 2 || mode_ == 0 || mode_ == 1 ||
+                                effective_ly() == lyc_);
+            if (quirk && new_val != 0x78) {
+                stat_ = 0x78;
+                stat_write_value_ = new_val;
+                stat_write_ticks_ = 4;
+                update_stat_irq();
+            } else {
+                stat_ = new_val;
+                update_stat_irq();
+            }
             break;
+        }
         case 0x42:
             scy_ = value;
-            affects_pixels = true;
             break;
         case 0x43:
             scx_ = value;
-            affects_pixels = true;
             break;
         case 0x44:
-            // Writing LY resets the internal line counter.
+            // Writing LY resets the internal line counter and returns to mode 2.
             if (lcd_enabled()) {
                 line_ = 0;
                 dot_ = 0;
+                window_line_ = 0;
+                render_win_line_ = 0;
+                reset_oam_scan();
                 mode_ = 2;
                 update_stat_irq();
             }
@@ -198,23 +287,18 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             break;
         case 0x47:
             bgp_ = value;
-            affects_pixels = true;
             break;
         case 0x48:
             obp0_ = value;
-            affects_pixels = true;
             break;
         case 0x49:
             obp1_ = value;
-            affects_pixels = true;
             break;
         case 0x4A:
             wy_ = value;
-            affects_pixels = true;
             break;
         case 0x4B:
             wx_ = value;
-            affects_pixels = true;
             break;
         case 0x4F:
             if (cgb_) vbk_ = uint8_t(value & 1);
@@ -230,7 +314,6 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             if ((cgb_ || compat_) && (bcps_ & 0x80)) {
                 bcps_ = uint8_t((bcps_ & 0x80) | ((bcps_ + 1) & 0x3F));
             }
-            affects_pixels = true;
             break;
         }
         case 0x6A:
@@ -242,7 +325,6 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             if ((cgb_ || compat_) && (ocps_ & 0x80)) {
                 ocps_ = uint8_t((ocps_ & 0x80) | ((ocps_ + 1) & 0x3F));
             }
-            affects_pixels = true;
             break;
         }
         case 0x6C:
@@ -251,7 +333,6 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
         default:
             break;
     }
-    if (affects_pixels) maybe_rerender_midline();
 }
 
 uint8_t PPU::read_vram_bank(uint8_t bank, uint16_t offset) const {
@@ -274,6 +355,30 @@ void PPU::write_vram(uint16_t addr, uint8_t value) {
     vram_[bank][addr & 0x1FFF] = value;
 }
 
+void PPU::corrupt_oam_row(bool read) {
+    if (cgb_ || compat_ || !lcd_enabled() || mode_ != 2) return;
+    // The PPU reads one 8-byte row (two sprites) per M-cycle (4 dots).
+    int row = int(dot_) / 4;
+    row = std::max(0, std::min(19, row));
+    if (row == 0) return;  // objects 0 and 1 are never corrupted
+    const int base = row * 8;
+    const int prev = base - 8;
+    auto rd16 = [&](int off) {
+        return uint16_t(uint16_t(oam_[off]) | (uint16_t(oam_[off + 1]) << 8));
+    };
+    auto wr16 = [&](int off, uint16_t v) {
+        oam_[off] = uint8_t(v & 0xFF);
+        oam_[off + 1] = uint8_t(v >> 8);
+    };
+    const uint16_t a = rd16(base);
+    const uint16_t b = rd16(prev);
+    const uint16_t c = rd16(prev + 4);
+    const uint16_t value = read ? uint16_t(b | (a & c))
+                                : uint16_t(((a ^ c) & (b ^ c)) ^ c);
+    wr16(base, value);
+    for (int i = 2; i < 8; ++i) oam_[base + i] = oam_[prev + i];
+}
+
 uint8_t PPU::read_oam(uint16_t addr) {
     const uint16_t offset = uint16_t(addr & 0xFF);
     if (offset >= 0xA0) return 0x00;
@@ -281,10 +386,24 @@ uint8_t PPU::read_oam(uint16_t addr) {
     return oam_[offset];
 }
 
+uint8_t PPU::cpu_read_oam(uint16_t addr) {
+    const uint16_t offset = uint16_t(addr & 0xFF);
+    if (lcd_enabled() && mode_ == 2) {
+        if (!cgb_ && !compat_) corrupt_oam_row(true);
+        return 0xFF;
+    }
+    if (lcd_enabled() && mode_ == 3) return 0xFF;
+    if (offset >= 0xA0) return 0x00;
+    return oam_[offset];
+}
+
 void PPU::write_oam(uint16_t addr, uint8_t value) {
     const uint16_t offset = uint16_t(addr & 0xFF);
     if (offset >= 0xA0) return;
-    if (lcd_enabled() && (mode_ == 2 || mode_ == 3)) return;
+    if (lcd_enabled() && (mode_ == 2 || mode_ == 3)) {
+        if (mode_ == 2 && !cgb_ && !compat_) corrupt_oam_row(false);
+        return;
+    }
     oam_[offset] = value;
 }
 
@@ -293,12 +412,48 @@ void PPU::dma_write_oam(uint16_t addr, uint8_t value) {
     if (offset < 0xA0) oam_[offset] = value;
 }
 
+void PPU::reset_oam_scan() {
+    scan_count_ = 0;
+    scan_index_ = 0;
+    line_count_ = 0;
+    fetch_count_ = 0;
+    fetch_pos_ = 0;
+    sprite_fetch_count_ = 0;
+    last_sprite_fetch_oam_ = 0xFF;
+    bg_fetcher_step_ = 0;
+    bg_fetcher_timer_ = 2;
+    bg_fetch_window_ = 0;
+    bg_fetch_offset_ = 0;
+    win_fetch_offset_ = 0;
+    window_started_ = 0;
+    window_line_counted_ = 0;
+    pixel_x_ = 0;
+    first_pixel_dot_ = int16_t(kMode2End + 12);
+    stall_dots_ = 0;
+    mode3_length_ = 172;
+    bg_fifo_head_ = 0;
+    bg_fifo_count_ = 0;
+    bg_discard_ = 0;
+    obj_fifo_count_ = 0;
+    sprite_pending_valid_ = 0;
+    std::memset(line_oam_, 0, sizeof(line_oam_));
+    std::memset(line_oam_index_, 0, sizeof(line_oam_index_));
+    for (auto& p : obj_fifo_) p = ObjPixel{};
+}
+
 void PPU::start_lcd() {
     line_ = 0;
     dot_ = 0;
     window_line_ = 0;
     render_win_line_ = 0;
+    reset_oam_scan();
     mode_ = 2;
+    lcd_first_frame_ = 1;
+    lcd_off_held_ = 0;
+    lcd_off_glitch_ = 0;
+    lcd_off_dots_ = 0;
+    dmg_render_glitch_ = dmg_off_midframe_;
+    dmg_off_midframe_ = 0;
     update_stat_irq();
 }
 
@@ -307,9 +462,12 @@ void PPU::stop_lcd() {
     dot_ = 0;
     window_line_ = 0;
     render_win_line_ = 0;
+    reset_oam_scan();
     mode_ = 0;
     stat_line_ = 0;
     mode0_event_ = 0;
+    stat_write_ticks_ = 0;
+    update_stat_irq();
 }
 
 bool PPU::stat_irq_line() const {
@@ -317,7 +475,7 @@ bool PPU::stat_irq_line() const {
     if (mode_ == 0 && (stat_ & 0x08)) return true;   // HBlank
     if (mode_ == 1 && (stat_ & 0x10)) return true;   // VBlank
     if (mode_ == 2 && (stat_ & 0x20)) return true;   // OAM scan
-    if ((stat_ & 0x40) && line_ == lyc_) return true;  // LYC=LY
+    if ((stat_ & 0x40) && effective_ly() == lyc_) return true;  // LYC=LY
     return false;
 }
 
@@ -327,6 +485,17 @@ void PPU::update_stat_irq() {
         if (irq_) irq_->request_irq(kIrqStat);
     }
     stat_line_ = now ? 1 : 0;
+}
+
+void PPU::advance_stat_write(int dots) {
+    if (stat_write_ticks_ == 0 || dots <= 0) return;
+    if (dots >= stat_write_ticks_) {
+        stat_write_ticks_ = 0;
+        stat_ = stat_write_value_;
+        update_stat_irq();
+    } else {
+        stat_write_ticks_ = uint8_t(stat_write_ticks_ - dots);
+    }
 }
 
 void PPU::set_mode(uint8_t mode) {
@@ -340,52 +509,259 @@ void PPU::advance_line() {
         line_ = kHeight;
         window_line_ = 0;
         render_win_line_ = 0;
+        reset_oam_scan();
         set_mode(1);
+        if (lcd_first_frame_) {
+            // The display stays blank during the first frame after LCD on.
+            blank_framebuffer();
+            lcd_first_frame_ = 0;
+        } else if (dmg_render_glitch_) {
+            dmg_render_glitch_ = 0;
+        }
         frame_complete_ = 1;
         if (irq_) irq_->request_irq(kIrqVBlank);
     } else if (line_ < kHeight) {
         ++line_;
+        reset_oam_scan();
         set_mode(2);
     } else {
         ++line_;
         if (line_ > 153) {
             line_ = 0;
+            reset_oam_scan();
             set_mode(2);
         }
-        // Lines 144..153 stay in mode 1.
     }
 }
 
-void PPU::tick(int dots) {
-    if (!lcd_enabled()) return;
-    int remaining = dots;
-    while (remaining > 0) {
-        int limit;
-        if (line_ >= kHeight) {
-            limit = kCyclesPerLine;
-        } else if (dot_ < kMode2End) {
-            limit = kMode2End;
-        } else if (dot_ < kMode3End) {
-            limit = kMode3End;
-        } else {
-            limit = kCyclesPerLine;
+void PPU::scan_oam_to(int target_dot) {
+    const int h = (lcdc_ & 0x04) ? 16 : 8;
+    while (scan_index_ < 40 && int(scan_index_) * 2 + 2 <= target_dot) {
+        const int i = scan_index_++;
+        if (scan_count_ >= 10) continue;
+        const int top = int(oam_[i * 4]) - 16;
+        if (line_ >= top && line_ < top + h) {
+            const int slot = scan_count_++;
+            scan_sprites_[slot] = uint8_t(i);
+            line_oam_index_[slot] = uint8_t(i);
+            // Secondary OAM latches all four bytes at the scan slot; later
+            // CPU/DMA edits to OAM do not change the line's sprite data.
+            for (int b = 0; b < 4; ++b) {
+                line_oam_[slot][b] = oam_[i * 4 + b];
+            }
         }
-        int step = limit - dot_;
-        if (step > remaining) step = remaining;
-        if (step <= 0) step = remaining;  // safety, should not happen
-        dot_ = int16_t(dot_ + step);
-        remaining -= step;
+    }
+}
 
-        if (dot_ >= kCyclesPerLine) {
-            dot_ = int16_t(dot_ - kCyclesPerLine);
-            advance_line();
-        } else if (dot_ == kMode2End && line_ < kHeight) {
-            set_mode(3);
-            render_range(0, kWidth, true);
-        } else if (dot_ == kMode3End && line_ < kHeight) {
-            set_mode(0);
-            mode0_event_ = 1;
+void PPU::init_bg_fetcher(bool window) {
+    bg_fetcher_step_ = 0;
+    bg_fetcher_timer_ = 2;
+    bg_fetch_window_ = window ? 1 : 0;
+    bg_fetch_tile_ = 0;
+    bg_fetch_attr_ = 0;
+    bg_fetch_bank_ = 0;
+    bg_fetch_lo_ = 0;
+    bg_fetch_hi_ = 0;
+    bg_fetch_row_addr_ = 0;
+    if (window) win_fetch_offset_ = 0;
+}
+
+void PPU::begin_mode3() {
+    scan_oam_to(kMode2End);
+    line_count_ = scan_count_;
+    // Fetch order: sorted by X coordinate, ties by earlier OAM entry.
+    // Sprites completely off the right edge (X >= 168 -> screen x >= 160)
+    // are still in secondary OAM but do not cause a fetch stall.
+    fetch_count_ = 0;
+    for (int s = 0; s < int(line_count_); ++s) {
+        const int sx = int(line_oam_[s][1]) - 8;
+        if (sx >= kWidth) continue;
+        int pos = fetch_count_++;
+        while (pos > 0) {
+            const int prev = fetch_order_[pos - 1];
+            const int psx = int(line_oam_[prev][1]) - 8;
+            if (psx < sx || (psx == sx && line_oam_index_[prev] <= line_oam_index_[s])) break;
+            fetch_order_[pos] = uint8_t(prev);
+            --pos;
         }
+        fetch_order_[pos] = uint8_t(s);
+    }
+    fetch_pos_ = 0;
+    sprite_fetch_count_ = 0;
+    last_sprite_fetch_oam_ = 0xFF;
+    window_started_ = 0;
+    window_line_counted_ = 0;
+    render_win_line_ = window_line_;
+    pixel_x_ = 0;
+    stall_dots_ = 0;
+    bg_discard_ = uint8_t(scx_ & 7);
+    bg_fetch_offset_ = 0;
+    win_fetch_offset_ = 0;
+    init_bg_fetcher(false);
+    bg_fifo_head_ = 0;
+    bg_fifo_count_ = 0;
+    obj_fifo_count_ = 0;
+    sprite_pending_valid_ = 0;
+    first_pixel_dot_ = int16_t(kMode2End + 12 + (scx_ & 7));
+    mode3_length_ = int16_t(160 + 12 + (scx_ & 7));
+    set_mode(3);
+}
+
+void PPU::fetch_bg_tile_start() {
+    uint16_t map_base;
+    int map_x;
+    int map_y;
+    if (bg_fetch_window_) {
+        map_x = int(win_fetch_offset_ & 0xFF);
+        map_y = int(render_win_line_);
+        map_base = (lcdc_ & 0x40) ? 0x1C00 : 0x1800;
+    } else {
+        map_x = int(((scx_ & 0xF8) + bg_fetch_offset_) & 0xFF);
+        map_y = int((line_ + scy_) & 0xFF);
+        map_base = (lcdc_ & 0x08) ? 0x1C00 : 0x1800;
+    }
+    const uint16_t map_addr =
+        uint16_t(map_base + ((map_y >> 3) & 31) * 32 + ((map_x >> 3) & 31));
+    bg_fetch_tile_ = vram_[0][map_addr & 0x1FFF];
+    bg_fetch_attr_ = cgb_ ? vram_[1][map_addr & 0x1FFF] : 0;
+    bg_fetch_bank_ = cgb_ ? uint8_t((bg_fetch_attr_ >> 3) & 1) : 0;
+    const bool vflip = cgb_ && (bg_fetch_attr_ & 0x40);
+    int row = map_y & 7;
+    if (vflip) row = 7 - row;
+    const bool tile_data_8000 = (lcdc_ & 0x10) != 0;
+    const uint16_t data_addr = tile_data_8000
+                                   ? uint16_t(uint16_t(bg_fetch_tile_) * 16)
+                                   : uint16_t(0x1000 + int16_t(int8_t(bg_fetch_tile_)) * 16);
+    bg_fetch_row_addr_ = uint16_t((data_addr + row * 2) & 0x1FFF);
+}
+
+bool PPU::try_push_bg_tile() {
+    if (bg_fifo_count_ > kFifoSize - 8) return false;
+    const bool hflip = cgb_ && (bg_fetch_attr_ & 0x20);
+    const uint8_t palette = cgb_ ? uint8_t(bg_fetch_attr_ & 7) : 0;
+    const uint8_t priority = cgb_ ? uint8_t((bg_fetch_attr_ & 0x80) ? 1 : 0) : 0;
+    for (int i = 0; i < 8; ++i) {
+        const int bit = hflip ? i : (7 - i);
+        const uint8_t ci = uint8_t((((bg_fetch_hi_ >> bit) & 1) << 1) |
+                                   ((bg_fetch_lo_ >> bit) & 1));
+        const int idx = (int(bg_fifo_head_) + int(bg_fifo_count_)) % kFifoSize;
+        bg_fifo_[idx] = BgPixel{ci, palette, priority};
+        ++bg_fifo_count_;
+    }
+    if (bg_fetch_window_) {
+        win_fetch_offset_ = uint16_t(win_fetch_offset_ + 8);
+    } else {
+        bg_fetch_offset_ = uint16_t(bg_fetch_offset_ + 8);
+    }
+    return true;
+}
+
+void PPU::advance_bg_fetcher() {
+    if (bg_fetcher_step_ <= 2) {
+        if (bg_fetcher_timer_ > 0) --bg_fetcher_timer_;
+        if (bg_fetcher_timer_ == 0) {
+            if (bg_fetcher_step_ == 0) fetch_bg_tile_start();
+            else if (bg_fetcher_step_ == 1) {
+                bg_fetch_lo_ = vram_[bg_fetch_bank_][bg_fetch_row_addr_];
+            } else if (bg_fetcher_step_ == 2) {
+                bg_fetch_hi_ = vram_[bg_fetch_bank_][uint16_t((bg_fetch_row_addr_ + 1) & 0x1FFF)];
+            }
+            ++bg_fetcher_step_;
+            bg_fetcher_timer_ = 2;
+            if (bg_fetcher_step_ == 3) {
+                // Sleep/Push: try to push right away, then every dot until
+                // the FIFO has room for another 8-pixel tile.
+                bg_fetcher_step_ = try_push_bg_tile() ? 0 : 4;
+                bg_fetcher_timer_ = 2;
+            }
+        }
+    } else {
+        if (try_push_bg_tile()) {
+            bg_fetcher_step_ = 0;
+            bg_fetcher_timer_ = 2;
+        } else {
+            bg_fetcher_step_ = 4;
+        }
+    }
+}
+
+void PPU::pop_bg() {
+    if (bg_fifo_count_ <= 0) return;
+    bg_fifo_head_ = int16_t((bg_fifo_head_ + 1) % kFifoSize);
+    --bg_fifo_count_;
+}
+
+void PPU::start_sprite_fetch(int slot) {
+    const uint8_t* o = line_oam_[slot];
+    const int sprite_height = (lcdc_ & 0x04) ? 16 : 8;
+    const int sy = int(o[0]) - 16;
+    int row = line_ - sy;
+    const uint8_t attr = o[3];
+    if (attr & 0x40) row = sprite_height - 1 - row;
+    uint8_t tile_index = o[2];
+    if (sprite_height == 16) {
+        tile_index = uint8_t((tile_index & 0xFE) | (row >= 8 ? 1 : 0));
+    }
+    row &= 7;
+    const uint8_t bank = cgb_ ? uint8_t((attr >> 3) & 1) : 0;
+    const uint16_t row_addr = uint16_t((uint16_t(tile_index) * 16 + row * 2) & 0x1FFF);
+    const uint8_t lo = vram_[bank][row_addr];
+    const uint8_t hi = vram_[bank][uint16_t((row_addr + 1) & 0x1FFF)];
+    const bool hflip = (attr & 0x20) != 0;
+    const int8_t sx = int8_t(int(o[1]) - 8);
+    const uint8_t palette = cgb_ ? uint8_t(attr & 7) : uint8_t((attr >> 4) & 1);
+    const uint8_t priority = (attr & 0x80) ? 1 : 0;
+    for (int px = 0; px < 8; ++px) {
+        const int bit = hflip ? px : (7 - px);
+        const uint8_t ci = uint8_t((((hi >> bit) & 1) << 1) |
+                                   ((lo >> bit) & 1));
+        ObjPixel& p = sprite_pending_[px];
+        p.valid = ci != 0 ? 1 : 0;
+        p.color = ci;
+        p.palette = palette;
+        p.priority = priority;
+        p.oam_index = line_oam_index_[slot];
+        p.sx = sx;
+    }
+    sprite_pending_sx_ = sx;
+    sprite_pending_valid_ = 1;
+}
+
+void PPU::push_sprite_pending() {
+    if (!sprite_pending_valid_) return;
+    for (int px = 0; px < 8; ++px) {
+        const ObjPixel& p = sprite_pending_[px];
+        if (!p.valid) continue;
+        const int screen_x = int(sprite_pending_sx_) + px;
+        if (screen_x < pixel_x_) continue;
+        const int idx = screen_x - int(pixel_x_);
+        if (idx < 0 || idx >= kFifoSize) continue;
+        bool cur_valid = false;
+        if (idx >= obj_fifo_count_) {
+            for (int k = obj_fifo_count_; k <= idx; ++k) obj_fifo_[k] = ObjPixel{};
+            obj_fifo_count_ = int16_t(idx + 1);
+        } else {
+            cur_valid = obj_fifo_[idx].valid != 0;
+        }
+        ObjPixel& cur = obj_fifo_[idx];
+        bool replace = !cur_valid;
+        if (cur_valid) {
+            if (cgb_) {
+                replace = p.oam_index < cur.oam_index;
+            } else {
+                replace = (p.sx < cur.sx) ||
+                          (p.sx == cur.sx && p.oam_index < cur.oam_index);
+            }
+        }
+        if (replace) cur = p;
+    }
+    sprite_pending_valid_ = 0;
+}
+
+void PPU::pop_obj() {
+    if (obj_fifo_count_ > 0) {
+        for (int i = 0; i + 1 < obj_fifo_count_; ++i) obj_fifo_[i] = obj_fifo_[i + 1];
+        --obj_fifo_count_;
     }
 }
 
@@ -409,183 +785,195 @@ uint32_t PPU::cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) co
     return rgb555_to_rgb(color);
 }
 
-void PPU::maybe_rerender_midline() {
-    if (!lcd_enabled() || line_ >= kHeight || mode_ != 3) return;
-    int x = int(dot_) - kPixelStartDot;
-    if (x >= kWidth) return;
-    if (x < 0) x = 0;
-    render_range(x, kWidth, false);
+uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj) const {
+    const bool lcdc0 = (lcdc_ & 0x01) != 0;
+    const bool bg_draw = cgb_ ? true : lcdc0;
+    const uint8_t bg_index = bg_draw ? bg.color : 0;
+    uint32_t out = 0xFFFFFFFFu;
+    if (bg_draw) {
+        if (cgb_) {
+            out = cram_color(bg_cram_, bg.palette, bg.color);
+        } else if (compat_) {
+            const uint8_t shade = uint8_t((bgp_ >> (bg.color * 2)) & 3);
+            out = cram_color(bg_cram_, 0, shade);
+        } else {
+            out = dmg_color(uint8_t((bgp_ >> (bg.color * 2)) & 3));
+        }
+    }
+    if ((lcdc_ & 0x02) == 0 || !obj.valid) return out;
+    uint8_t obp = obj.palette ? obp1_ : obp0_;
+    if (cgb_) obp = 0;  // unused
+    uint32_t obj_color;
+    if (cgb_) {
+        obj_color = cram_color(obj_cram_, obj.palette, obj.color);
+    } else if (compat_) {
+        const uint8_t shade = uint8_t((obp >> (obj.color * 2)) & 3);
+        obj_color = cram_color(obj_cram_, obj.palette, shade);
+    } else {
+        obj_color = dmg_color(uint8_t((obp >> (obj.color * 2)) & 3));
+    }
+    bool obj_on_top;
+    if (cgb_) {
+        if (bg_index == 0) {
+            obj_on_top = true;
+        } else if (!lcdc0) {
+            obj_on_top = true;
+        } else {
+            obj_on_top = (!obj.priority && bg.priority == 0);
+        }
+    } else {
+        if (bg_index == 0) {
+            obj_on_top = true;
+        } else {
+            obj_on_top = !obj.priority;
+        }
+    }
+    return obj_on_top ? obj_color : out;
 }
 
-void PPU::render_range(int x0, int x1, bool increment_window) {
-    if (line_ >= kHeight) return;
-    const int y = line_;
-    uint32_t* out = &framebuffer_[y * kWidth];
+void PPU::step_mode3_dot() {
+    ++dot_;
+    advance_bg_fetcher();
 
-    const bool lcdc0 = (lcdc_ & 0x01) != 0;
-    const bool window_enable = (lcdc_ & 0x20) != 0;
-    const bool tile_data_8000 = (lcdc_ & 0x10) != 0;
-    const uint16_t bg_map_base = (lcdc_ & 0x08) ? 0x1C00 : 0x1800;
-    const uint16_t win_map_base = (lcdc_ & 0x40) ? 0x1C00 : 0x1800;
-    const uint8_t win_line = increment_window ? window_line_ : render_win_line_;
+    // Discard the lower SCX bits from the first FIFO tile.
+    while (bg_discard_ > 0 && bg_fifo_count_ > 0) {
+        pop_bg();
+        --bg_discard_;
+    }
 
-    uint8_t bg_index[kWidth] = {};
-    uint8_t bg_prio[kWidth] = {};
-    uint32_t bg_color[kWidth] = {};
+    if (stall_dots_ > 0) {
+        --stall_dots_;
+        if (stall_dots_ > 0) return;
+        // A pending sprite row enters the OBJ FIFO when its 6-dot fetch ends.
+        if (sprite_pending_valid_) push_sprite_pending();
+    }
+    if (pixel_x_ >= kWidth) {
+        mode3_length_ = int16_t(dot_ - kMode2End);
+        set_mode(0);
+        mode0_event_ = 1;
+        return;
+    }
+    const int target = int(first_pixel_dot_) + int(pixel_x_);
+    if (int(dot_) <= target) return;
 
-    const bool bg_draw = cgb_ ? true : lcdc0;
-    const bool window_active = window_enable && (y >= wy_);
-    bool window_rendered = false;
+    // Window start: once per scanline, costs a 6-dot fetch penalty. The
+    // window line counter only advances when the first window pixel is
+    // actually emitted (a WX >= 167 never starts the window at all).
+    if (!window_started_ && (lcdc_ & 0x20) != 0 && line_ >= int(wy_) &&
+        (int(pixel_x_) + 7) >= int(wx_)) {
+        window_started_ = 1;
+        window_line_counted_ = 0;
+        bg_fifo_head_ = 0;
+        bg_fifo_count_ = 0;
+        bg_fetch_offset_ = 0;
+        init_bg_fetcher(true);
+        stall_dots_ = 6;
+        return;
+    }
 
-    for (int x = 0; x < kWidth; ++x) {
-        if (!bg_draw) {
-            // DMG with LCDC.0 = 0: BG/window blank white; sprites are always on top.
-            bg_index[x] = 0;
-            bg_prio[x] = 0;
-            bg_color[x] = 0xFFFFFFFF;
+    // Sprite fetches: sorted by X (ties by OAM index), 6-dot fetch penalty.
+    if ((lcdc_ & 0x02) != 0) {
+        while (fetch_pos_ < fetch_count_) {
+            const int s = fetch_order_[fetch_pos_];
+            const int sx = int(line_oam_[s][1]) - 8;
+            if (sx > int(pixel_x_)) break;
+            last_sprite_fetch_oam_ = line_oam_index_[s];
+            ++sprite_fetch_count_;
+            ++fetch_pos_;
+            start_sprite_fetch(s);
+            stall_dots_ = 6;
+            return;
+        }
+    }
+
+    if (bg_fifo_count_ == 0) return;
+    BgPixel bg = bg_fifo_[bg_fifo_head_];
+    pop_bg();
+    ObjPixel obj;
+    if (obj_fifo_count_ > 0) {
+        obj = obj_fifo_[0];
+        pop_obj();
+    } else {
+        obj = ObjPixel{};
+    }
+    if (window_started_ && !window_line_counted_ && bg_fetch_window_) {
+        window_line_counted_ = 1;
+        window_line_ = uint8_t(window_line_ + 1);
+    }
+    uint32_t out = mix_pixel(bg, obj);
+    if (dmg_render_glitch_ && !lcd_first_frame_ && (line_ & 1)) {
+        // DMG mid-frame LCD-off glitch frame: alternating black scanlines.
+        out = 0xFF000000u;
+    }
+    framebuffer_[size_t(line_) * kWidth + pixel_x_] = out;
+    ++pixel_x_;
+    if (pixel_x_ >= kWidth) {
+        mode3_length_ = int16_t(dot_ - kMode2End);
+        set_mode(0);
+        mode0_event_ = 1;
+    }
+}
+
+void PPU::tick(int dots) {
+    if (dots <= 0) return;
+    if (!lcd_enabled()) {
+        // While off the display holds the glitch/last picture for one frame,
+        // then turns white. LY stays 0 and no PPU timing advances.
+        lcd_off_dots_ += dots;
+        if (lcd_off_held_ && lcd_off_dots_ >= 154 * 456) {  // 70224 base dots
+            blank_framebuffer();
+            lcd_off_held_ = 0;
+            lcd_off_glitch_ = 0;
+        }
+        return;
+    }
+    int remaining = dots;
+    while (remaining > 0) {
+        if (line_ >= kHeight) {
+            // VBlank lines 144..153: mode 1, fixed 456 dots each.
+            int step = kCyclesPerLine - int(dot_);
+            if (step > remaining) step = remaining;
+            if (step <= 0) step = remaining;
+            const int old_dot = int(dot_);
+            dot_ = int16_t(dot_ + step);
+            remaining -= step;
+            advance_stat_write(step);
+            if (line_ == 153 && old_dot < 4 && int(dot_) >= 4) update_stat_irq();
+            if (dot_ >= kCyclesPerLine) {
+                dot_ = int16_t(dot_ - kCyclesPerLine);
+                advance_line();
+            }
             continue;
         }
-        bool is_window = false;
-        int map_x = 0;
-        int map_y = 0;
-        if (window_active && (x + 7) >= wx_) {
-            is_window = true;
-            window_rendered = true;
-            map_x = x + 7 - wx_;
-            map_y = win_line;
-        } else {
-            map_x = (x + scx_) & 0xFF;
-            map_y = (y + scy_) & 0xFF;
+        if (dot_ < kMode2End) {
+            // Mode 2: OAM scan, 2 dots per OAM entry, 80 dots total.
+            int step = kMode2End - int(dot_);
+            if (step > remaining) step = remaining;
+            const int target = int(dot_) + step;
+            dot_ = int16_t(target);
+            remaining -= step;
+            scan_oam_to(target);
+            advance_stat_write(step);
+            if (dot_ >= kMode2End) begin_mode3();
+            continue;
         }
-        const int tile_x = map_x & 7;
-        const uint16_t map_base = is_window ? win_map_base : bg_map_base;
-        const uint16_t map_addr =
-            uint16_t(map_base + ((map_y >> 3) & 31) * 32 + ((map_x >> 3) & 31));
-        const uint8_t tile_index = vram_[0][map_addr];
-        // CGB attribute map only in full CGB mode; DMG compatibility ignores it.
-        const uint8_t attr = cgb_ ? vram_[1][map_addr] : 0;
-        const uint8_t bank = cgb_ ? uint8_t((attr >> 3) & 1) : 0;
-        const uint8_t palette = cgb_ ? uint8_t(attr & 7) : 0;
-        const bool hflip = cgb_ && (attr & 0x20);
-        const bool vflip = cgb_ && (attr & 0x40);
-        int row = map_y & 7;
-        if (vflip) row = 7 - row;
-        const uint16_t data_addr = tile_data_8000
-                                       ? uint16_t(uint16_t(tile_index) * 16)
-                                       : uint16_t(0x1000 + int16_t(int8_t(tile_index)) * 16);
-        const uint16_t row_addr = uint16_t(data_addr + row * 2);
-        const uint8_t lo = vram_[bank][row_addr];
-        const uint8_t hi = vram_[bank][row_addr + 1];
-        const int bit = hflip ? tile_x : 7 - tile_x;
-        const uint8_t ci = uint8_t((((hi >> bit) & 1) << 1) | ((lo >> bit) & 1));
-        bg_index[x] = ci;
-        if (cgb_) {
-            bg_prio[x] = (attr & 0x80) ? 1 : 0;
-            bg_color[x] = cram_color(bg_cram_, palette, ci);
-        } else if (compat_) {
-            // DMG compatibility on CGB hardware: BGP indexes CGB palette 0.
-            const uint8_t shade = uint8_t((bgp_ >> (ci * 2)) & 3);
-            bg_color[x] = cram_color(bg_cram_, 0, shade);
-        } else {
-            bg_color[x] = dmg_color(uint8_t((bgp_ >> (ci * 2)) & 3));
+        if (mode_ == 3) {
+            step_mode3_dot();
+            --remaining;
+            advance_stat_write(1);
+            continue;
         }
-    }
-
-    if (increment_window) {
-        render_win_line_ = win_line;
-        if (window_rendered) window_line_ = uint8_t(window_line_ + 1);
-    }
-
-    for (int x = x0; x < x1; ++x) out[x] = bg_color[x];
-
-    // ---- Sprites ----
-    if ((lcdc_ & 0x02) == 0) return;
-
-    const int sprite_height = (lcdc_ & 0x04) ? 16 : 8;
-    int selected[10];
-    int selected_count = 0;
-    for (int i = 0; i < 40 && selected_count < 10; ++i) {
-        const int top = int(oam_[i * 4]) - 16;
-        if (y >= top && y < top + sprite_height) {
-            selected[selected_count++] = i;
+        // HBlank: rest of the scanline after variable-length mode 3.
+        int step = kCyclesPerLine - int(dot_);
+        if (step > remaining) step = remaining;
+        if (step <= 0) step = remaining;
+        dot_ = int16_t(dot_ + step);
+        remaining -= step;
+        advance_stat_write(step);
+        if (dot_ >= kCyclesPerLine) {
+            dot_ = int16_t(dot_ - kCyclesPerLine);
+            advance_line();
         }
-    }
-    if (selected_count == 0) return;
-
-    SpritePixel sprites[kWidth];
-    for (int s = 0; s < selected_count; ++s) {
-        const int i = selected[s];
-        const int sy = int(oam_[i * 4]) - 16;
-        const int sx = int(oam_[i * 4 + 1]) - 8;
-        const uint8_t tile = oam_[i * 4 + 2];
-        const uint8_t attr = oam_[i * 4 + 3];
-        int row = y - sy;
-        if (attr & 0x40) row = sprite_height - 1 - row;
-        uint8_t tile_index = tile;
-        if (sprite_height == 16) {
-            tile_index = uint8_t((tile & 0xFE) | (row >= 8 ? 1 : 0));
-        }
-        row &= 7;
-        const uint8_t bank = cgb_ ? uint8_t((attr >> 3) & 1) : 0;
-        const uint16_t row_addr = uint16_t(uint16_t(tile_index) * 16 + row * 2);
-        const uint8_t lo = vram_[bank][row_addr];
-        const uint8_t hi = vram_[bank][row_addr + 1];
-        const bool hflip = (attr & 0x20) != 0;
-        const bool priority = (attr & 0x80) != 0;
-        const uint8_t palette = cgb_ ? uint8_t(attr & 7) : uint8_t((attr >> 4) & 1);
-        const uint8_t obp = palette ? obp1_ : obp0_;
-
-        for (int px = 0; px < 8; ++px) {
-            const int x = sx + px;
-            if (x < 0 || x >= kWidth) continue;
-            const int bit = hflip ? px : 7 - px;
-            const uint8_t ci = uint8_t((((hi >> bit) & 1) << 1) | ((lo >> bit) & 1));
-            if (ci == 0) continue;  // transparent
-
-            // OBJ-vs-OBJ priority:
-            //  CGB: earlier OAM entry wins (we iterate in OAM order).
-            //  DMG: smaller X wins; ties go to the earlier OAM entry.
-            SpritePixel& slot = sprites[x];
-            if (slot.valid) {
-                if (cgb_) continue;
-                if (!(sx < slot.x)) continue;
-            }
-            slot.valid = 1;
-            slot.index = uint8_t(i);
-            slot.x = sx;
-            slot.priority = priority ? 1 : 0;
-            if (cgb_) {
-                slot.color = cram_color(obj_cram_, palette, ci);
-            } else if (compat_) {
-                // DMG compatibility: OBP0/OBP1 index CGB OBJ palettes 0/1.
-                const uint8_t shade = uint8_t((obp >> (ci * 2)) & 3);
-                slot.color = cram_color(obj_cram_, palette, shade);
-            } else {
-                slot.color = dmg_color(uint8_t((obp >> (ci * 2)) & 3));
-            }
-        }
-    }
-
-    for (int x = x0; x < x1; ++x) {
-        const SpritePixel& sp = sprites[x];
-        if (!sp.valid) continue;
-        bool obj_on_top;
-        if (cgb_) {
-            if (bg_index[x] == 0) {
-                obj_on_top = true;
-            } else if (!lcdc0) {
-                obj_on_top = true;  // LCDC.0 = 0: OBJ always above BG on CGB
-            } else {
-                obj_on_top = (sp.priority == 0 && bg_prio[x] == 0);
-            }
-        } else {
-            if (bg_index[x] == 0) {
-                obj_on_top = true;
-            } else {
-                obj_on_top = (sp.priority == 0);
-            }
-        }
-        if (obj_on_top) out[x] = sp.color;
     }
 }
 
@@ -615,6 +1003,54 @@ void PPU::serialize(StateIO& s) {
     s.value(render_win_line_);
     s.value(frame_complete_);
     s.value(mode0_event_);
+
+    s.value(scan_count_);
+    s.value(scan_index_);
+    s.raw(scan_sprites_, sizeof(scan_sprites_));
+    s.value(line_count_);
+    s.raw(line_oam_, sizeof(line_oam_));
+    s.raw(line_oam_index_, sizeof(line_oam_index_));
+    s.raw(fetch_order_, sizeof(fetch_order_));
+    s.value(fetch_count_);
+    s.value(fetch_pos_);
+    s.value(sprite_fetch_count_);
+    s.value(last_sprite_fetch_oam_);
+    s.value(bg_fetcher_step_);
+    s.value(window_started_);
+    s.value(window_line_counted_);
+    s.value(pixel_x_);
+    s.value(first_pixel_dot_);
+    s.value(stall_dots_);
+    s.value(mode3_length_);
+    s.value(stat_write_value_);
+    s.value(stat_write_ticks_);
+
+    // Pixel FIFO, fetcher latches and LCD quirk state (appended in round 7).
+    s.value(bg_fifo_head_);
+    s.value(bg_fifo_count_);
+    s.value(bg_discard_);
+    s.raw(bg_fifo_, sizeof(bg_fifo_));
+    s.value(obj_fifo_count_);
+    s.raw(obj_fifo_, sizeof(obj_fifo_));
+    s.value(sprite_pending_valid_);
+    s.value(sprite_pending_sx_);
+    s.raw(sprite_pending_, sizeof(sprite_pending_));
+    s.value(bg_fetcher_timer_);
+    s.value(bg_fetch_window_);
+    s.value(bg_fetch_offset_);
+    s.value(win_fetch_offset_);
+    s.value(bg_fetch_tile_);
+    s.value(bg_fetch_attr_);
+    s.value(bg_fetch_bank_);
+    s.value(bg_fetch_lo_);
+    s.value(bg_fetch_hi_);
+    s.value(bg_fetch_row_addr_);
+    s.value(lcd_first_frame_);
+    s.value(lcd_off_glitch_);
+    s.value(lcd_off_held_);
+    s.value(dmg_render_glitch_);
+    s.value(dmg_off_midframe_);
+    s.value(lcd_off_dots_);
 
     s.raw(vram_, sizeof(vram_));
     s.raw(oam_, sizeof(oam_));

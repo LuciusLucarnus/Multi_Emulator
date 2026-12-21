@@ -13,6 +13,7 @@ export const GB_VIEWPORT_COLOR = [0, 229, 255]; // cyan scroll/window outline
 export const GB_VIEWPORT_SHADOW = [0, 0, 0];
 
 const hex2 = (value) => (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
+const hex4 = (value) => (value & 0xffff).toString(16).toUpperCase().padStart(4, '0');
 
 /**
  * Rows for the debugger's GB Serial tab: [name, value, description].
@@ -59,6 +60,77 @@ export function gbAudioRows(audio) {
     ['NR50', `$${hex2(nr50)}`, `master volume left ${(nr50 >> 4) & 7} · right ${nr50 & 7}`],
     ['NR51', `$${hex2(nr51)}`, `panning: ${pan}`],
   ];
+}
+
+/**
+ * Rows for the LCD tab's PPU pipeline section: [name, value, description].
+ * `ppuTiming` comes from getGraphicsSnapshot() (round-7 BG/OBJ pixel FIFOs,
+ * fetcher latches, mode 3 timing and LCD off/on quirk flags).
+ */
+export function gbPpuTimingRows(gfx) {
+  const t = gfx && gfx.ppuTiming;
+  if (!t) return [['PPU pipeline', '—', 'no PPU pipeline state']];
+  const FETCH_STEPS = ['tile', 'low', 'high', 'sleep', 'push wait'];
+  const fetch = FETCH_STEPS[t.bgFetcherStep] ?? `step ${t.bgFetcherStep}`;
+  const quirks = [];
+  if (t.lcdFirstFrame) quirks.push('first frame after LCD on');
+  if (t.lcdOffGlitch) quirks.push('off glitch');
+  if (t.lcdOffHeld) quirks.push('last frame held');
+  if (t.dmgGlitchFrame) quirks.push('DMG glitch frame');
+  if (t.dmgOffMidframe) quirks.push('off mid-frame');
+  return [
+    ['PPU FIFO', `${t.bgFifoCount} / ${t.objFifoCount}`, `BG FIFO ${t.bgFifoCount}/16 (head ${t.bgFifoHead}${t.bgDiscard ? `, discard ${t.bgDiscard}` : ''}) · OBJ FIFO ${t.objFifoCount}/16 · ${t.spritePendingValid} sprite(s) pending`],
+    ['Fetcher', `step ${t.bgFetcherStep}`, `step ${t.bgFetcherStep} (${fetch}) · timer ${t.bgFetcherTimer} dots · tile $${hex2(t.fetchTile)} · attr $${hex2(t.fetchAttr)} · bank ${t.fetchBank} · pixel ${t.fetchOffset}${t.windowStarted ? ` · window started (pixel ${t.winFetchOffset})` : ''}`],
+    ['Mode 3', `${t.mode3Length} dots`, `pixel x ${t.pixelX} · first dot ${t.firstPixelDot} · stall ${t.stallDots} dots · ${t.lineSpriteCount} sprite(s) this line · ${t.spriteFetchCount} fetched${t.lastSpriteFetchOam !== 0xff ? ` (last OAM #${t.lastSpriteFetchOam})` : ''} · window line ${t.windowLineCounted ? 'counted' : 'pending'}`],
+    ['Quirks', quirks.length ? 'flagged' : 'none', `${quirks.length ? quirks.join(' · ') : 'no LCD quirk active'} · LCD off dots ${t.lcdOffDots} · LCD first frame ${t.lcdFirstFrame ? 'yes' : 'no'} · DMG glitch frame ${t.dmgGlitchFrame ? 'yes' : 'no'}`],
+  ];
+}
+
+/**
+ * Rows for the debugger's GB System tab: [name, value, description].
+ * Combines ROM info (mapper, rumble), KEY1 double-speed state, boot ROM
+ * (FF50) and OAM/HDMA/GDMA registers from getGraphicsSnapshot().
+ */
+export function gbSystemRows(gfx) {
+  if (!gfx) return [['System', '—', 'no state']];
+  const rom = gfx.rom || {};
+  const mapper = rom.mapper || { id: 'unknown', name: 'Unknown' };
+  const k = gfx.key1 || { value: 0xff, currentSpeed: false, prepare: false, cgb: !!gfx.cgb };
+  const d = gfx.dma;
+  const b = gfx.boot;
+  const ramText = Number.isFinite(rom.ramSize)
+    ? (rom.ramSize >= 1024 ? `${rom.ramSize / 1024} KiB` : `${rom.ramSize} B`)
+    : '—';
+  const flags = [];
+  if (typeof rom.cartType === 'number') flags.push(`cart $${hex2(rom.cartType)}`);
+  if (typeof rom.cgbFlag === 'number') flags.push(`CGB flag $${hex2(rom.cgbFlag)}`);
+  flags.push(`${rom.romBanks ?? '?'} ROM banks`);
+  flags.push(`${ramText} RAM`);
+  if (rom.battery) flags.push('battery');
+  if (rom.rtc) flags.push('RTC');
+  const rumbleText = rom.rumbleActive ? 'on' : (rom.rumble ? 'off' : 'n/a');
+  const rumbleDesc = `ROM info · header rumble bit ${rom.rumble ? 'set' : 'clear'} · ${rom.rumbleActive ? 'motor on (MBC5 RAM bank bit 3 set)' : rom.rumble ? 'motor off (RAM bank bit 3 clear)' : 'cartridge has no rumble motor'}`;
+  const keyDesc = k.cgb
+    ? `${k.currentSpeed ? 'double speed (KEY1.7 = 1)' : 'normal speed (KEY1.7 = 0)'} · prepare ${k.prepare ? 'armed' : 'clear'}`
+    : 'DMG: KEY1 reads $FF';
+  const rows = [
+    ['Mapper', mapper.name, `ROM info · id ${mapper.id} · ${flags.join(' · ')}`],
+    ['Rumble', rumbleText, rumbleDesc],
+    ['KEY1', `$${hex2(k.value)}`, keyDesc],
+  ];
+  if (b) {
+    rows.push(['Boot ROM', b.mapped ? 'mapped' : 'unmapped', `FF50 $${hex2(b.ff50)} · ${b.mapped ? `${b.cgbActive ? 'CGB' : 'DMG'} boot ROM visible at $0000-$00FF` : 'boot ROM unmapped after FF50 write'}`]);
+  }
+  if (d) {
+    rows.push(
+      ['OAM DMA', d.oamActive ? 'running' : 'idle', `FF46 source $${hex2(d.oamSource)}00 · index ${d.oamIndex}/160 · ${d.oamRemaining} bytes left · start delay ${d.oamDelay}`],
+      ['HDMA1-2', `$${hex2(d.hdma1)} $${hex2(d.hdma2)}`, `source $${hex4(d.hdmaSource)}`],
+      ['HDMA3-4', `$${hex2(d.hdma3)} $${hex2(d.hdma4)}`, `dest $${hex4(d.hdmaDest)} (VRAM)`],
+      ['HDMA5', `$${hex2(d.hdma5)}`, `${d.hdmaActive ? (d.hdmaGdma ? 'GDMA active' : 'HBlank HDMA active') : 'inactive'} · ${d.hdmaActive ? `${(d.hdmaBlocks & 0x7f) + 1} block(s) left` : 'bit 7 = 1 (ready)'} · busy ${d.hdmaBusy ? 'yes' : 'no'} · start delay ${d.hdmaStartDelay}`],
+      ['GDMA', d.hdmaActive && d.hdmaGdma ? 'active' : 'idle', `block byte ${d.hdmaBlockPos}/16 · per-dot transfer · dot phase ${d.hdmaDotAccum} · pause ${d.hdmaPause}`],
+    );
+  }
+  return rows;
 }
 
 /** RGB555 (two little-endian bytes) -> [r, g, b], matching the GB core. */

@@ -481,28 +481,43 @@ when a GB/GBC core is created); the selector shows them separately as
   double speed, PPU mode/line/dot, mapper and cartridge header summary. HALT
   is transient (the snapshot marks `halted` but `isHalted()` is only true for
   a locked CPU); `readMemory` uses the core bus read (`_gb_bus_read`).
-- **Graphics/Audio/Serial** (`getGraphicsSnapshot()`): side-effect-free copies
-  from the live core without changing core code or reading registers through
-  the bus. `_gb_save_state` serializes the machine into the PGB3 blob (PGB1
-  magic, version 3, no state change); the adapter parses the blocks in JS.
-  `gfx.format = 'pgb3'`, `gfx.version = 3`. The PPU block starts at offset
-  `56 + cartridge RAM size` (25 header bytes, then `vram` 16 KiB incl. CGB
-  bank 1, `oam` 160 bytes, `bgCram`/`objCram` 64 bytes each, `dmgColors` 4 RGB
-  triples, framebuffer 160×144×4), followed by the APU block (powered,
-  registers NR10–NR51, wave RAM, channel state, pending samples) and the timer
-  and serial blocks. The snapshot adds `audio` (`powered`, `nr52`, `nr50`,
-  `nr51`, `channels[4]` from the APU state) and `serial` (`sb`, `sc`,
-  `scStored`, `bitsLeft`, `shiftOut`, `timer`, `transferring`,
-  `internalClock`, `externalClock`, `linked`; `linked` comes from the
-  adapter's JS bookkeeping of `connectSerial`/`disconnectSerial` because the
-  peer is host state and not part of the core state). The debugger shows
-  Tilemap (BG/WIN 32×32 map with scroll/window outline and CGB attributes),
-  Patterns (`$8000`/`$8800`, 128×128), OAM (40 sprites: Y, X, tile, flags,
-  size), Palettes (DMG BGP/OBP0/OBP1 mapping; CGB 8 BG + 8 OBJ palettes × 4
-  RGB555 colours), LCD registers, Serial (SB, SC, running transfer or idle,
-  linked yes/no; SC bit 1 is labelled CGB fast clock only when the stored SC
-  value has it set) and Audio (NR52, active channels, NR50/NR51). Returned
-  arrays and colours are copies; mutating them does not affect the core.
+- **Graphics/Audio/Serial/System** (`getGraphicsSnapshot()`): side-effect-free
+  copies from the live core without changing core code or reading registers
+  through the bus. `_gb_save_state` serializes the machine into the PGB3 blob
+  (PGB1 magic, version 3, no state change); the adapter parses the blocks in
+  JS. `gfx.format = 'pgb3'`, `gfx.version = 3`. The PPU block starts at offset
+  `56 + cartridge RAM size` (338 bytes of state: CGB/compat flags, 14 LCD
+  registers, line/dot/mode, OAM scan and latched sprites, mode 3 timing and
+  the round-7 pixel FIFOs, fetcher latches and LCD quirk counters; then `vram`
+  16 KiB incl. CGB bank 1, `oam` 160 bytes, `bgCram`/`objCram` 64 bytes each,
+  framebuffer 160×144×4, `dmgColors` 4 RGB triples; PPU block 109186 bytes),
+  followed by the APU block (powered, frame-sequencer step, registers
+  NR10–NR51, wave RAM, wave window, VIN level, Q24 high-pass caps, channels
+  CH1–CH4, accumulators, pending samples) and the timer, serial, joypad,
+  WRAM/HRAM, system flags, OAM/HDMA DMA state blocks. The snapshot adds
+  `audio` (`powered`, `nr52`, `nr50`, `nr51`, `channels[4]` from the APU
+  state), `serial` (`sb`, `sc`, `scStored`, `bitsLeft`, `shiftOut`, `timer`,
+  `transferring`, `internalClock`, `externalClock`, `linked`; `linked` comes
+  from the adapter's JS bookkeeping of `connectSerial`/`disconnectSerial`
+  because the peer is host state and not part of the core state), `key1`
+  (`value`, `currentSpeed`, `prepare`, `cgb`), `ppuTiming` (BG/OBJ FIFO
+  counts and head, fetcher step/timer/tile/attr/bank/offsets, pixel position,
+  mode 3 length, stall dots, sprite fetch counters, window/line state, LCD
+  first-frame/off-glitch/held/DMG-glitch flags and off dots), `dma` (OAM DMA
+  source/index/remaining/delay, HDMA source/dest blocks/active/GDMA/busy/start
+  delay/block position/dot phase, derived HDMA1–HDMA5 register values) and
+  `boot` (`mapped`, `cgbActive`, `ff50`); `getGraphicsSnapshot()` also merges
+  `rom` (`mapper`, header summary, `rumbleActive` from the MBC5 RAM-bank
+  bit 3). The debugger shows Tilemap (BG/WIN 32×32 map with scroll/window
+  outline and CGB attributes), Patterns (`$8000`/`$8800`, 128×128), OAM (40
+  sprites: Y, X, tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 mapping; CGB
+  8 BG + 8 OBJ palettes × 4 RGB555 colours), LCD registers plus PPU FIFO/
+  Fetcher/Mode 3/Quirks rows, Serial (SB, SC, running transfer or idle, linked
+  yes/no; SC bit 1 is labelled CGB fast clock only when the stored SC value
+  has it set), Audio (NR52, active channels, NR50/NR51) and System (ROM info
+  with mapper type and rumble bit, KEY1 double speed, boot ROM/FF50, OAM DMA,
+  HDMA1–2, HDMA3–4, HDMA5 and GDMA). Returned arrays and colours are copies;
+  mutating them does not affect the core.
 - **Save states**: JSON object with `system: 'gb'` (DMG descriptor) or `'gbc'`
   (CGB descriptor), `version: 3`, `format: 'polycore-gb-wasm'`, ROM size/hash,
   frames/ticks and the core's PGB3 blob (`PGB1` magic, version 3) as base64
@@ -520,6 +535,13 @@ when a GB/GBC core is created); the selector shows them separately as
   `GbAdapter`s bit-for-bit full duplex and throws on a missing/foreign/self
   peer; `disconnectSerial()` uncouples both sides. `destroy()` drops the peer
   reference. `serialLinked` reports the current coupling.
+- **Test ROM buttons**: the app's link panel offers quick-load buttons for
+  the 12 round-7 GB/GBC test ROMs (`mbc5_large_test.gb`,
+  `double_speed_test.gb`, `ppu_timing_test.gb`, `ppu_stat_test.gb`,
+  `apu_quirks_test.gb`, `oam_dma_test.gb`, `hdma_gdma_test.gb`,
+  `boot_state_test.gb`, `ppu_fifo_test.gb`, `oam_bug_test.gb`,
+  `lcd_glitch_test.gb`, `dma_bus_test.gb`); `gb-test.html` has buttons for
+  these and all earlier GB test ROMs. They fetch from `tests/roms/gb/`.
 - **Lockstep helpers**: `runSlice(inputMask, cycles)` runs instructions for at
   most `cycles` T-cycles without framebuffer sync (audio is still drained);
   `runFrameLockstep(partner, mainMask, partnerMask, slice = 256)` runs a
