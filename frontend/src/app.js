@@ -28,6 +28,8 @@ const DEMO_ROMS = {
   nes: { url: '../tests/roms/polycore-demo.nes', name: 'polycore-demo.nes' },
   gb: { url: '../tests/roms/gb/dmg_basic.gb', name: 'dmg_basic.gb' },
   gbc: { url: '../tests/roms/gb/cgb_basic.gb', name: 'cgb_basic.gb' },
+  sms: { url: '../tests/roms/polycore-sms-demo.sms', name: 'polycore-sms-demo.sms' },
+  gg: { url: '../tests/roms/polycore-gg-demo.gg', name: 'polycore-gg-demo.gg' },
 };
 
 const svg = (body, extra = '') => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra}>${body}</svg>`;
@@ -596,8 +598,8 @@ class App {
 
   async _loadDemo(system, { toast = true } = {}) {
     // Systems with a real core run their checked-in demo ROM (NES:
-    // polycore-demo.nes, GB: dmg_basic.gb, GBC: cgb_basic.gb); everyone else
-    // runs Mock-8.
+    // polycore-demo.nes, GB: dmg_basic.gb, GBC: cgb_basic.gb, SMS/GG:
+    // polycore-sms-demo.sms / polycore-gg-demo.gg); everyone else runs Mock-8.
     const demo = coreIdForSystem(system.id) !== 'mock' ? DEMO_ROMS[system.id] : null;
     if (demo) {
       let bytes = null;
@@ -648,18 +650,24 @@ class App {
     return true;
   }
 
-  /** GB vs GBC: follow the mode the core detected from the ROM header. */
+  /** GB vs GBC and SMS vs GG: follow the model the core detected from the ROM header. */
   _matchSystemToCore(core, system) {
-    if (!system || (system.id !== 'gb' && system.id !== 'gbc')) return system;
+    if (!system) return system;
+    const id = system.id;
+    if (id !== 'gb' && id !== 'gbc' && id !== 'sms' && id !== 'gg') return system;
     let snap = null;
     try {
       snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
     } catch {
       snap = null;
     }
-    if (!snap || typeof snap.cgb !== 'boolean') return system;
-    const id = snap.cgb ? 'gbc' : 'gb';
-    return id === system.id ? system : findSystem(id) || system;
+    if (id === 'gb' || id === 'gbc') {
+      if (!snap || typeof snap.cgb !== 'boolean') return system;
+      const next = snap.cgb ? 'gbc' : 'gb';
+      return next === id ? system : findSystem(next) || system;
+    }
+    if (!snap || (snap.model !== 'sms' && snap.model !== 'gg')) return system;
+    return snap.model === id ? system : findSystem(snap.model) || system;
   }
 
   /** Human-readable core label: real core vs. Mock-8 demo core. */
@@ -1381,12 +1389,23 @@ class App {
 
   // ------------------------------------------------------------------ controls dialog
 
+  /** Context label: SMS/GG call A/B/Start "1/2/Pause" or "1/2/Start". */
+  _buttonLabel(b) {
+    const id = this.state.system ? this.state.system.id : null;
+    if (id === 'sms' || id === 'gg') {
+      if (b.id === 'a') return '1 (A)';
+      if (b.id === 'b') return '2 (B)';
+      if (b.id === 'start') return id === 'sms' ? 'Pause' : 'Start';
+    }
+    return b.label;
+  }
+
   _renderControls() {
     const rows = BUTTONS.map((b) => {
       const key = this.input ? this.input.keyMap[b.id] : null;
       const pad = this.input ? this.input.padMap[b.id] : null;
       return `<tr>
-        <td class="ctrl-name">${escapeHtml(b.label)}</td>
+        <td class="ctrl-name">${escapeHtml(this._buttonLabel(b))}</td>
         <td><button type="button" class="bind-btn${key ? '' : ' is-unbound'}" data-bind-key="${b.id}" title="Click, then press a key">${escapeHtml(keyLabel(key))}</button></td>
         <td><button type="button" class="bind-btn${pad == null ? ' is-unbound' : ''}" data-bind-pad="${b.id}" title="Click, then press a gamepad button">${escapeHtml(padButtonLabel(pad))}</button></td>
       </tr>`;
@@ -1402,7 +1421,7 @@ class App {
     if (this.input.capturing) this.input.cancelCapture();
     const btn = this.els.controlsRows.querySelector(`[data-bind-${type}="${buttonId}"]`);
     const button = BUTTONS.find((b) => b.id === buttonId);
-    const label = button ? button.label : buttonId;
+    const label = button ? this._buttonLabel(button) : buttonId;
     if (btn) {
       btn.classList.add('is-capturing');
       btn.classList.remove('is-unbound');

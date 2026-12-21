@@ -48,8 +48,8 @@ test('fnv1a32 hashes deterministically and hashHex pads to 8 digits', () => {
 // ------------------------------------------------------------------ systems
 
 test('system catalogue is consistent', () => {
-  assert.equal(SYSTEMS.length, 19);
-  assert.equal(SYSTEMS_BY_ID.size, 19);
+  assert.equal(SYSTEMS.length, 20);
+  assert.equal(SYSTEMS_BY_ID.size, 20);
   assert.equal(DEFAULT_SYSTEM_ID, 'nes');
   const ids = new Set();
   const names = new Set();
@@ -82,6 +82,16 @@ test('system catalogue is consistent', () => {
   assert.equal(findSystem('gbc').shortName, 'GBC');
   assert.equal(findSystem('gbc').name, 'Game Boy Color');
   assert.deepEqual(findSystem('gbc').extensions, ['.gbc']);
+  assert.equal(findSystem('sms').shortName, 'SMS');
+  assert.equal(findSystem('sms').name, 'Sega Master System');
+  assert.deepEqual(findSystem('sms').extensions, ['.sms']);
+  assert.equal(findSystem('sms').screen.width, 256);
+  assert.equal(findSystem('sms').screen.height, 192);
+  assert.equal(findSystem('gg').shortName, 'GG');
+  assert.equal(findSystem('gg').name, 'Sega Game Gear');
+  assert.deepEqual(findSystem('gg').extensions, ['.gg']);
+  assert.equal(findSystem('gg').screen.width, 160);
+  assert.equal(findSystem('gg').screen.height, 144);
   assert.equal(findSystem('does-not-exist'), undefined);
 });
 
@@ -101,7 +111,7 @@ test('detectSystemByFilename maps unambiguous extensions and ignores ambiguous o
     ['tetris.gb', 'gb'],
     ['link.gbc', 'gbc'],
     ['sonic.sms', 'sms'],
-    ['pocket.gg', 'sms'],
+    ['pocket.gg', 'gg'],
     ['chrono.sfc', 'snes'],
     ['mario.smc', 'snes'],
     ['advance.gba', 'gba'],
@@ -448,20 +458,26 @@ test('AudioEngine respects browser autoplay rules and missing AudioContext', asy
 
 // ------------------------------------------------------------------ core registry
 
-test('core registry: NES, GB and GBC use real cores, other systems fall back to Mock-8', async () => {
+test('core registry: NES, GB/GBC, SMS/GG use real cores, other systems fall back to Mock-8', async () => {
   assert.equal(coreIdForSystem('nes'), 'nes');
   assert.equal(coreIdForSystem('gb'), 'gb');
   assert.equal(coreIdForSystem('gbc'), 'gbc');
+  assert.equal(coreIdForSystem('sms'), 'sms');
+  assert.equal(coreIdForSystem('gg'), 'gg');
   assert.equal(coreIdForSystem('snes'), 'mock');
   assert.equal(coreIdForSystem('anything'), 'mock');
   assert.equal(hasRealCore('nes'), true);
   assert.equal(hasRealCore('gb'), true);
   assert.equal(hasRealCore('gbc'), true);
+  assert.equal(hasRealCore('sms'), true);
+  assert.equal(hasRealCore('gg'), true);
   assert.equal(hasRealCore('snes'), false);
   assert.equal(typeof CORE_FACTORIES.mock, 'function');
   assert.equal(typeof CORE_FACTORIES.nes, 'function');
   assert.equal(typeof CORE_FACTORIES.gb, 'function');
   assert.equal(typeof CORE_FACTORIES.gbc, 'function');
+  assert.equal(typeof CORE_FACTORIES.sms, 'function');
+  assert.equal(typeof CORE_FACTORIES.gg, 'function');
 
   // Real NES core through the registry (checked-in iNES demo ROM).
   const demo = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-demo.nes', import.meta.url)));

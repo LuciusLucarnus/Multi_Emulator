@@ -50,6 +50,18 @@ import {
   GB_TILEMAP_HEIGHT,
   GB_PATTERN_SIZE,
 } from './gb-graphics.js';
+import {
+  smsColorRGB,
+  smsRgbHex,
+  decodeSmsSprites,
+  smsSpriteFlags,
+  smsRegisterRows,
+  smsLineIrqRows,
+  smsScrollRows,
+  smsPsgRows,
+  smsZ80Rows,
+  SMS_VRAM_SIZE,
+} from './sms-graphics.js';
 
 const DISASM_BEFORE = 3;
 const DISASM_AFTER = 9;
@@ -242,6 +254,59 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-gb-system role="table" aria-label="Game Boy ROM info, KEY1, DMA and boot ROM status"></div>
         <p class="dbg-hint">ROM info (mapper, rumble), KEY1 double speed, boot ROM (FF50) and OAM/HDMA/GDMA registers, parsed read-only from the core state.</p>
       </div>
+
+      <div class="dbg-tabs dbg-sms-tabs" data-dbg-sms-tabs role="tablist" aria-label="Master System / Game Gear views" hidden>
+        <button type="button" class="dbg-tab is-active" role="tab" data-dbg-sms-tab="vram" aria-selected="true">VRAM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="cram" aria-selected="false">CRAM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="sprites" aria-selected="false">Sprites</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="registers" aria-selected="false">Registers</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="lineirq" aria-selected="false">Line IRQ</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="scroll" aria-selected="false">Scroll</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="psg" aria-selected="false">PSG</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="z80" aria-selected="false">Z80</button>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="vram" role="tabpanel" hidden>
+        <div class="dbg-gfx-nt-bar">
+          <span data-dbg-sms-vram-meta>16 KiB · $0000-$00FF</span>
+          <div class="dbg-gfx-nt-controls">
+            <div class="dbg-seg" role="group" aria-label="VRAM page">
+              <button type="button" class="dbg-seg-btn" data-dbg-sms-vram-prev aria-label="Previous 256 VRAM bytes">Prev</button>
+              <button type="button" class="dbg-seg-btn" data-dbg-sms-vram-next aria-label="Next 256 VRAM bytes">Next</button>
+            </div>
+          </div>
+        </div>
+        <div class="dbg-hex dbg-gfx-scroll" data-dbg-sms-vram role="grid" aria-label="VDP VRAM hex viewer"></div>
+        <p class="dbg-hint">16 KiB VRAM in 256-byte pages, 16 bytes per row; Prev/Next step one page.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="cram" role="tabpanel" hidden>
+        <div class="dbg-sms-swatches" data-dbg-sms-cram-swatches></div>
+        <div class="dbg-hex" data-dbg-sms-cram role="grid" aria-label="VDP CRAM hex viewer"></div>
+        <p class="dbg-hint" data-dbg-sms-cram-hint></p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="sprites" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub"><span data-dbg-sms-sprites-meta>sprites</span><span class="dbg-meta">Y = top − 1; $D0 terminator</span></div>
+        <div class="dbg-oam dbg-gfx-scroll dbg-oam-sms" data-dbg-sms-sprites role="table" aria-label="VDP sprite list"></div>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="registers" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-sms-registers role="table" aria-label="VDP registers"></div>
+        <p class="dbg-hint">VDP registers R0–R10 with decoded mode, table bases, display, IRQ and scroll bits.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="lineirq" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-sms-lineirq role="table" aria-label="VDP line interrupt status"></div>
+        <p class="dbg-hint">Line IRQ (R0.4, reload R10), VBlank IRQ (R1.5), pending flags and the Z80 INT line.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="scroll" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-sms-scroll role="table" aria-label="VDP scroll state"></div>
+        <p class="dbg-hint">R8/R9 scroll values, the R9 frame latch and the R0 scroll locks.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="psg" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-sms-psg role="table" aria-label="SN76489 PSG channels"></div>
+        <p class="dbg-hint">SN76489: three square channels plus noise, attenuation per channel and Game Gear stereo routing.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="z80" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-sms-z80 role="table" aria-label="Z80 registers, flags and interrupt status"></div>
+        <p class="dbg-hint">Z80 main/alternate registers, flags, interrupt mode (IM), IFF1/IFF2, HALT and IRQ/NMI lines.</p>
+      </div>
     </section>
 
     <section class="dbg-section" aria-labelledby="dbg-dis-title">
@@ -306,6 +371,8 @@ export class DebuggerPanel {
     this.gfxTab = 'nametable';
     this.gbTab = 'tilemap';
     this.gbMap = 'bg';
+    this.smsTab = 'vram';
+    this.smsVramPage = 0;
     this.ntView = 'hex';
     this.ntBank = 0;
     this.ntSprites = true;
@@ -388,6 +455,23 @@ export class DebuggerPanel {
       gbSerial: q('[data-dbg-gb-serial]'),
       gbAudio: q('[data-dbg-gb-audio]'),
       gbSystem: q('[data-dbg-gb-system]'),
+      smsTabs: q('[data-dbg-sms-tabs]'),
+      smsTabsList: [...this.root.querySelectorAll('[data-dbg-sms-tab]')],
+      smsPanes: [...this.root.querySelectorAll('[data-dbg-sms-pane]')],
+      smsVramMeta: q('[data-dbg-sms-vram-meta]'),
+      smsVramPrev: q('[data-dbg-sms-vram-prev]'),
+      smsVramNext: q('[data-dbg-sms-vram-next]'),
+      smsVram: q('[data-dbg-sms-vram]'),
+      smsCramSwatches: q('[data-dbg-sms-cram-swatches]'),
+      smsCram: q('[data-dbg-sms-cram]'),
+      smsCramHint: q('[data-dbg-sms-cram-hint]'),
+      smsSprites: q('[data-dbg-sms-sprites]'),
+      smsSpritesMeta: q('[data-dbg-sms-sprites-meta]'),
+      smsRegisters: q('[data-dbg-sms-registers]'),
+      smsLineIrq: q('[data-dbg-sms-lineirq]'),
+      smsScroll: q('[data-dbg-sms-scroll]'),
+      smsPsg: q('[data-dbg-sms-psg]'),
+      smsZ80: q('[data-dbg-sms-z80]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
@@ -451,13 +535,21 @@ export class DebuggerPanel {
         this._applyGbTab();
       });
     }
+    for (const tab of this.els.smsTabsList) {
+      tab.addEventListener('click', () => {
+        this.smsTab = tab.dataset.dbgSmsTab;
+        this._applySmsTab();
+      });
+    }
+    this.els.smsVramPrev.addEventListener('click', () => this._pageSmsVram(-1));
+    this.els.smsVramNext.addEventListener('click', () => this._pageSmsVram(1));
 
     // Nametable view (hex / tilemap), bank ($2000-$27FF / four-screen $2800-$2FFF)
     // and sprite overlay; click a tilemap pixel to inspect a background tile.
     for (const btn of this.els.ntViews) {
       btn.addEventListener('click', () => {
         this.ntView = btn.dataset.dbgNtView;
-        if (this.lastGfx && this.lastGfx.kind !== 'gb') this._renderNametable(this.lastGfx);
+        if (this._isNesGfx(this.lastGfx)) this._renderNametable(this.lastGfx);
         else this._syncNtControls(null);
       });
     }
@@ -465,21 +557,21 @@ export class DebuggerPanel {
       btn.addEventListener('click', () => {
         if (btn.disabled) return;
         this.ntBank = Number(btn.dataset.dbgNtBank);
-        if (this.lastGfx && this.lastGfx.kind !== 'gb') this._renderNametable(this.lastGfx);
+        if (this._isNesGfx(this.lastGfx)) this._renderNametable(this.lastGfx);
         else this._syncNtControls(null);
       });
     }
     if (this.els.ntSpritesBtn) {
       this.els.ntSpritesBtn.addEventListener('click', () => {
         this.ntSprites = !this.ntSprites;
-        if (this.lastGfx && this.lastGfx.kind !== 'gb') this._renderNametable(this.lastGfx);
+        if (this._isNesGfx(this.lastGfx)) this._renderNametable(this.lastGfx);
         else this._syncNtControls(null);
       });
     }
     if (this.els.ntCanvas) {
       this.els.ntCanvas.addEventListener('click', (event) => {
         const gfx = this.lastGfx;
-        if (!gfx || gfx.kind === 'gb' || this.ntView !== 'tilemap') return;
+        if (!this._isNesGfx(gfx) || this.ntView !== 'tilemap') return;
         const rect = this.els.ntCanvas.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         const x = Math.floor(((event.clientX - rect.left) / rect.width) * TILEMAP_WIDTH);
@@ -646,6 +738,21 @@ export class DebuggerPanel {
     }
   }
 
+  _applySmsTab() {
+    for (const tab of this.els.smsTabsList) {
+      const active = tab.dataset.dbgSmsTab === this.smsTab;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', String(active));
+    }
+    for (const pane of this.els.smsPanes) {
+      pane.hidden = pane.dataset.dbgSmsPane !== this.smsTab;
+    }
+  }
+
+  _isNesGfx(gfx) {
+    return !!gfx && gfx.kind !== 'gb' && gfx.kind !== 'sms';
+  }
+
   _renderGraphics(backend) {
     const fn = backend && typeof backend.graphics === 'function' ? backend.graphics : null;
     if (!fn) {
@@ -660,9 +767,11 @@ export class DebuggerPanel {
       gfx = null;
     }
     const isGb = !!gfx && gfx.kind === 'gb';
+    const isSms = !!gfx && gfx.kind === 'sms';
     const validGb = isGb && gfx.vram && gfx.oam && gfx.registers && gfx.bgCram && gfx.objCram && gfx.dmgColors;
-    const validNes = !isGb && gfx && gfx.nametables && gfx.pattern && gfx.oam && gfx.palette && gfx.paletteRgb;
-    if (!validGb && !validNes) {
+    const validSms = isSms && gfx.vram && gfx.cram && gfx.registers && gfx.z80 && gfx.psg;
+    const validNes = this._isNesGfx(gfx) && gfx.nametables && gfx.pattern && gfx.oam && gfx.palette && gfx.paletteRgb;
+    if (!validGb && !validSms && !validNes) {
       this.lastGfx = null;
       this.els.graphics.hidden = true;
       return;
@@ -671,12 +780,16 @@ export class DebuggerPanel {
     this.els.graphics.hidden = false;
     const gfxMeta = isGb
       ? `${gfx.cgb ? 'CGB' : 'DMG'} · LIVE VRAM/OAM`
-      : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
+      : isSms
+        ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
+        : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
     if (isGb) {
       this.els.nesTabs.hidden = true;
       this.els.gbTabs.hidden = false;
+      this.els.smsTabs.hidden = true;
       for (const pane of this.els.gfxPanes) pane.hidden = true;
+      for (const pane of this.els.smsPanes) pane.hidden = true;
       this._renderGbTilemapView(gfx);
       this._renderGbPatterns(gfx);
       this._renderGbOam(gfx);
@@ -688,14 +801,100 @@ export class DebuggerPanel {
       this._applyGbTab();
       return;
     }
+    if (isSms) {
+      this.els.nesTabs.hidden = true;
+      this.els.gbTabs.hidden = true;
+      this.els.smsTabs.hidden = false;
+      for (const pane of this.els.gfxPanes) pane.hidden = true;
+      for (const pane of this.els.gbPanes) pane.hidden = true;
+      this._renderSmsVram(gfx);
+      this._renderSmsCram(gfx);
+      this._renderSmsSprites(gfx);
+      this._renderSmsRows(this.els.smsRegisters, smsRegisterRows(gfx));
+      this._renderSmsRows(this.els.smsLineIrq, smsLineIrqRows(gfx));
+      this._renderSmsRows(this.els.smsScroll, smsScrollRows(gfx));
+      this._renderSmsRows(this.els.smsPsg, smsPsgRows(gfx));
+      this._renderSmsRows(this.els.smsZ80, smsZ80Rows(gfx));
+      this._applySmsTab();
+      return;
+    }
     this.els.nesTabs.hidden = false;
     this.els.gbTabs.hidden = true;
+    this.els.smsTabs.hidden = true;
     for (const pane of this.els.gbPanes) pane.hidden = true;
+    for (const pane of this.els.smsPanes) pane.hidden = true;
     this._renderNametable(gfx);
     this._renderPatterns(gfx);
     this._renderOam(gfx);
     this._renderPalette(gfx);
     this._applyGfxTab();
+  }
+
+  // --- Sega Master System / Game Gear views --------------------------------
+
+  _pageSmsVram(delta) {
+    this.smsVramPage = Math.max(0, Math.min(63, this.smsVramPage + delta));
+    if (this.lastGfx && this.lastGfx.kind === 'sms') this._renderSmsVram(this.lastGfx);
+  }
+
+  _renderSmsVram(gfx) {
+    const vram = gfx.vram || new Uint8Array(0);
+    const pages = Math.max(1, Math.ceil(Math.max(vram.length, SMS_VRAM_SIZE) / 256));
+    this.smsVramPage = Math.max(0, Math.min(pages - 1, this.smsVramPage));
+    const start = this.smsVramPage * 256;
+    const end = Math.min(vram.length, start + 256);
+    this.els.smsVramMeta.textContent = `16 KiB · $${hex(start, 4)}-$${hex(Math.max(start, end - 1), 4)} · page ${this.smsVramPage + 1}/${pages}`;
+    this.els.smsVramPrev.disabled = this.smsVramPage <= 0;
+    this.els.smsVramNext.disabled = this.smsVramPage >= pages - 1;
+    let html = '';
+    for (let base = start; base < end; base += 16) {
+      html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(base, 4)}</span><span class="dbg-hex-bytes">`;
+      for (let i = 0; i < 16 && base + i < end; i++) {
+        html += `<span class="dbg-hex-byte">${hex(vram[base + i], 2)}</span>`;
+      }
+      html += '</span></div>';
+    }
+    this.els.smsVram.innerHTML = html;
+  }
+
+  _renderSmsCram(gfx) {
+    const cram = gfx.cram || new Uint8Array(0);
+    let swatches = '';
+    for (let i = 0; i < 32; i++) {
+      const rgb = smsColorRGB(cram, gfx.model, i);
+      const label = i < 16 ? `BG ${i}` : `Sprite ${i - 16}`;
+      swatches += `<div class="dbg-sms-swatch" title="${label} · $${hex(i, 2)} · ${smsRgbHex(rgb)}"><span class="dbg-sms-swatch-color" style="background:${smsRgbHex(rgb)}"></span><span class="dbg-swatch-code">$${hex(i, 2)}</span></div>`;
+    }
+    this.els.smsCramSwatches.innerHTML = swatches;
+    let html = '';
+    for (let base = 0; base < cram.length; base += 16) {
+      html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(base, 4)}</span><span class="dbg-hex-bytes">`;
+      for (let i = 0; i < 16 && base + i < cram.length; i++) {
+        html += `<span class="dbg-hex-byte">${hex(cram[base + i], 2)}</span>`;
+      }
+      html += '</span></div>';
+    }
+    this.els.smsCram.innerHTML = html;
+    this.els.smsCramHint.textContent = gfx.model === 'gg'
+      ? 'Game Gear 12-bit CRAM (64 bytes, 2 bytes per colour) · 16 BG + 16 sprite colours'
+      : 'Master System 6-bit CRAM (%00BBGGRR) · 16 BG + 16 sprite colours in 64 bytes';
+  }
+
+  _renderSmsSprites(gfx) {
+    const sprites = decodeSmsSprites(gfx);
+    this.els.smsSpritesMeta.textContent = `${sprites.length} sprite${sprites.length === 1 ? '' : 's'} · SAT $${hex(gfx.satBase ?? 0, 4)} · Mode ${gfx.mode} · ${gfx.model === 'gg' ? 'Game Gear' : 'Master System'}`;
+    let html = '<div class="dbg-oam-row dbg-oam-sms-row dbg-oam-head" role="row"><span>#</span><span>Y</span><span>X</span><span>Tile</span><span>Flags</span><span>Size</span></div>';
+    for (const s of sprites) {
+      html += `<div class="dbg-oam-row dbg-oam-sms-row${s.visible ? '' : ' is-off'}" role="row" data-sprite="${s.index}">`
+        + `<span>${s.index}</span><span>${hex(s.y, 2)}</span><span>${hex(s.x, 2)}</span><span>${hex(s.tile, 2)}</span>`
+        + `<span class="dbg-oam-flags">${esc(smsSpriteFlags(s))}</span><span>${s.width}×${s.height}</span></div>`;
+    }
+    if (!sprites.length) html += '<div class="dbg-oam-row"><span class="dbg-empty-line">No sprites (SAT starts with $D0).</span></div>';
+    this.els.smsSprites.innerHTML = html;
+  }
+
+  _renderSmsRows(el, rows) {
+    el.innerHTML = rows.map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
   }
 
   _syncNtControls(gfx) {
@@ -1056,9 +1255,11 @@ export class DebuggerPanel {
 
   _renderRegisters(snap, digits) {
     const r = snap.registers;
-    // 6502 snapshots (real NES core) carry A/X/Y/P/SP/PC; SM83 snapshots
-    // (Game Boy core) and Mock-8 carry A/B/C/D/E/H/L/F + PC/SP and pairs.
-    const arch = snap.arch === '6502' ? '6502' : snap.arch === 'sm83' ? 'sm83' : 'mock';
+    // 6502 snapshots (real NES core) carry A/X/Y/P/SP/PC; SM83 (Game Boy),
+    // Z80 (SMS/GG) and Mock-8 carry A/B/C/D/E/H/L/F + PC/SP and pairs.
+    const arch = snap.arch === '6502' ? '6502'
+      : snap.arch === 'sm83' ? 'sm83'
+        : snap.arch === 'z80' ? 'z80' : 'mock';
     let html = '';
     if (arch === '6502') {
       for (const name of ['A', 'X', 'Y', 'P']) {
@@ -1080,7 +1281,9 @@ export class DebuggerPanel {
       ? [['n', 'Negative'], ['v', 'Overflow'], ['d', 'Decimal'], ['i', 'IRQ disable'], ['z', 'Zero'], ['c', 'Carry']]
       : arch === 'sm83'
         ? [['z', 'Zero'], ['n', 'Subtract'], ['h', 'Half carry'], ['c', 'Carry']]
-        : [['z', 'Zero'], ['n', 'Negative'], ['c', 'Carry']];
+        : arch === 'z80'
+          ? [['s', 'Sign'], ['z', 'Zero'], ['h', 'Half carry'], ['pv', 'Parity/Overflow'], ['n', 'Subtract'], ['c', 'Carry']]
+          : [['z', 'Zero'], ['n', 'Negative'], ['c', 'Carry']];
     const flagHtml = flagDefs.map(([key, label]) => {
       const on = !!f[key];
       return `<span class="dbg-flag${on ? ' is-on' : ''}" title="${label} flag" aria-label="${label} flag ${on ? 'set' : 'clear'}">${key.toUpperCase()}</span>`;
@@ -1092,13 +1295,16 @@ export class DebuggerPanel {
       this.els.pairs.hidden = true;
     } else {
       const pairs = snap.pairs || {};
+      const pairNames = arch === 'z80' ? ['BC', 'DE', 'HL', 'IX', 'IY'] : ['BC', 'DE', 'HL'];
       this.els.pairs.hidden = false;
-      this.els.pairs.innerHTML = ['BC', 'DE', 'HL'].map((name) => `<span class="dbg-pair"><span class="dbg-pair-name">${name}</span>${hex(pairs[name] ?? 0, 4)}</span>`).join('');
+      this.els.pairs.innerHTML = pairNames.map((name) => `<span class="dbg-pair"><span class="dbg-pair-name">${name}</span>${hex(pairs[name] ?? 0, 4)}</span>`).join('');
     }
 
     const modeCounter = arch === 'sm83' && typeof snap.cgb === 'boolean'
       ? `<div class="dbg-counter"><span class="dbg-counter-label">Mode</span><span class="dbg-counter-value">${snap.cgb ? (snap.doubleSpeed ? 'CGB 2×' : 'CGB') : 'DMG'}</span></div>`
-      : '';
+      : arch === 'z80' && snap.model
+        ? `<div class="dbg-counter"><span class="dbg-counter-label">Model</span><span class="dbg-counter-value">${snap.model === 'gg' ? 'Game Gear' : 'Master System'}</span></div>`
+        : '';
     this.els.counters.innerHTML = `
       <div class="dbg-counter"><span class="dbg-counter-label">Frame</span><span class="dbg-counter-value">${String(snap.frames ?? 0).padStart(6, '0')}</span></div>
       <div class="dbg-counter"><span class="dbg-counter-label" title="CPU cycles since reset">Ticks</span><span class="dbg-counter-value">${formatCount(snap.ticks ?? 0)}</span></div>${modeCounter}`;

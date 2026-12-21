@@ -702,7 +702,8 @@
   outline-offset: 1px;
 }
 
-.dbg-gb-tabs .dbg-tab {
+.dbg-gb-tabs .dbg-tab,
+.dbg-sms-tabs .dbg-tab {
   padding: 0 2px;
   font-size: 9.5px;
 }
@@ -892,6 +893,33 @@
 
 .dbg-oam-row.dbg-oam-gb-row {
   grid-template-columns: 2.2ch 2.8ch 2.8ch 4.4ch minmax(0, 1fr) 4.4ch;
+}
+
+.dbg-oam-row.dbg-oam-sms-row {
+  grid-template-columns: 2.6ch 3ch 3.4ch 4.4ch minmax(0, 1fr) 5ch;
+}
+
+.dbg-sms-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.dbg-sms-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dbg-sms-swatch-color {
+  display: block;
+  width: 100%;
+  height: 16px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 3px;
 }
 
 .dbg-oam-row:not(.dbg-oam-head):hover {

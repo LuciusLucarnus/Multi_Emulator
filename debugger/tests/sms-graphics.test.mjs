@@ -1,0 +1,335 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  smsColorRGB,
+  smsRgbHex,
+  smsVdpMode,
+  decodeSmsSprites,
+  smsSpriteFlags,
+  smsRegisterRows,
+  smsLineIrqRows,
+  smsScrollRows,
+  smsPsgRows,
+  smsZ80Rows,
+} from '../src/sms-graphics.js';
+
+function mode4Fixture() {
+  const vram = new Uint8Array(16384);
+  vram[0x3f00] = 99; // sprite 0 Y
+  vram[0x3f01] = 119; // sprite 1 Y
+  vram[0x3f02] = 0xd0; // terminator
+  vram[0x3f80] = 100; // sprite 0 X
+  vram[0x3f81] = 0x5b; // tile $5B
+  vram[0x3f82] = 60; // sprite 1 X
+  vram[0x3f83] = 0x04; // tile 4
+  const registers = new Uint8Array(16);
+  registers[0] = 0x04; // mode 4
+  registers[1] = 0x42; // display on, 16px sprites
+  registers[2] = 0x0e; // name base $3800
+  registers[5] = 0x7e; // SAT $3F00
+  registers[6] = 0x04; // sprite patterns $2000
+  registers[7] = 0x0f; // backdrop 31
+  return { model: 'sms', registers, vram };
+}
+
+test('smsColorRGB decodes SMS 6-bit and GG 12-bit CRAM colours', () => {
+  const cram = new Uint8Array(64);
+  cram[0] = 0x00;
+  cram[1] = 0x21; // %00 10 00 01: R=1, G=0, B=2
+  cram[2] = 0x1f; // R=3, G=3, B=1
+  assert.deepEqual(smsColorRGB(cram, 'sms', 0), [0, 0, 0]);
+  assert.deepEqual(smsColorRGB(cram, 'sms', 1), [85, 0, 170]);
+  assert.deepEqual(smsColorRGB(cram, 'sms', 2), [255, 255, 85]);
+  assert.equal(smsRgbHex(smsColorRGB(cram, 'sms', 1)), '#5500AA');
+  // Out-of-range indices wrap to 0-31.
+  assert.deepEqual(smsColorRGB(cram, 'sms', 33), smsColorRGB(cram, 'sms', 1));
+
+  const gg = new Uint8Array(64);
+  gg[0] = 0x00; gg[1] = 0x00;
+  gg[2] = 0x0f | (0x03 << 4); // index 1: R=F, G=3
+  gg[3] = 0x07; // B=7
+  assert.deepEqual(smsColorRGB(gg, 'gg', 1), [255, 51, 119]);
+  assert.equal(smsRgbHex(smsColorRGB(gg, 'gg', 1)), '#FF3377');
+  gg[4] = 0x21; gg[5] = 0x02; // index 2: R=1, G=2, B=2
+  assert.deepEqual(smsColorRGB(gg, 'gg', 2), [17, 34, 34]);
+  // Wrapping: index 32 reads colour 0.
+  assert.deepEqual(smsColorRGB(gg, 'gg', 32), smsColorRGB(gg, 'gg', 0));
+});
+
+test('smsVdpMode decodes Mode 4 and the TMS modes from R0/R1', () => {
+  assert.equal(smsVdpMode([0x04, 0x40]), 4);
+  assert.equal(smsVdpMode([0x02, 0x00]), 3); // M3
+  assert.equal(smsVdpMode([0x00, 0x08]), 2); // M2
+  assert.equal(smsVdpMode([0x00, 0x10]), 1); // M1
+  assert.equal(smsVdpMode([0x00, 0x00]), 0);
+  assert.equal(smsVdpMode([0x04, 0x10]), 4, 'Mode 4 wins over M1');
+});
+
+test('decodeSmsSprites lists Mode 4 sprites with tile flags, zoom and early clock', () => {
+  const gfx = mode4Fixture();
+  const sprites = decodeSmsSprites(gfx);
+  assert.equal(sprites.length, 2);
+  const s0 = sprites[0];
+  assert.equal(s0.index, 0);
+  assert.equal(s0.mode, 4);
+  assert.equal(s0.y, 99);
+  assert.equal(s0.top, 100);
+  assert.equal(s0.x, 100);
+  assert.equal(s0.screenX, 100);
+  assert.equal(s0.tile, 0x5b);
+  assert.equal(s0.attr, 0x5b);
+  assert.equal(s0.height, 16);
+  assert.equal(s0.width, 8);
+  assert.equal(s0.zoom, 1);
+  assert.equal(s0.hflip, false);
+  assert.equal(s0.vflip, false);
+  assert.equal(s0.palette, 0);
+  assert.equal(s0.priority, false);
+  assert.equal(s0.color, null);
+  assert.equal(s0.visible, true);
+  assert.equal(smsSpriteFlags(s0), '—');
+  const s1 = sprites[1];
+  assert.equal(s1.index, 1);
+  assert.equal(s1.y, 119);
+  assert.equal(s1.x, 60);
+  assert.equal(s1.tile, 4);
+  assert.equal(s1.palette, 0);
+  assert.equal(smsSpriteFlags(s1), '—');
+
+  // R0.3 shifts sprites left by 8 pixels (early clock); R1.0 zooms 2x.
+  const early = mode4Fixture();
+  early.registers[0] |= 0x08;
+  early.registers[1] |= 0x01;
+  const zoomed = decodeSmsSprites(early);
+  assert.equal(zoomed[0].screenX, 92);
+  assert.equal(zoomed[0].zoom, 2);
+  assert.equal(zoomed[0].width, 16);
+  assert.equal(zoomed[0].height, 32);
+  assert.equal(zoomed[0].tile, 0x5b, 'tile index is the full byte in Mode 4');
+  assert.equal(smsSpriteFlags(zoomed[0]), '—');
+
+  // Y=$D0 at index 0 means no sprites at all.
+  const empty = mode4Fixture();
+  empty.vram[0x3f00] = 0xd0;
+  assert.deepEqual(decodeSmsSprites(empty), []);
+});
+
+test('decodeSmsSprites handles TMS modes with 32 entries, size 16 and early clock', () => {
+  const vram = new Uint8Array(16384);
+  const registers = new Uint8Array(16);
+  registers[0] = 0x00; // Mode 0
+  registers[1] = 0x42; // 16x16 sprites
+  registers[5] = 0x40; // SAT at $2000
+  vram[0x2000] = 50; // Y
+  vram[0x2001] = 80; // X
+  vram[0x2002] = 7; // pattern
+  vram[0x2003] = 0x83; // early clock + colour 3
+  vram[0x2004] = 0xd0; // terminator
+  const sprites = decodeSmsSprites({ model: 'sms', registers, vram });
+  assert.equal(sprites.length, 1);
+  const s = sprites[0];
+  assert.equal(s.mode, 0);
+  assert.equal(s.y, 50);
+  assert.equal(s.top, 51);
+  assert.equal(s.x, 80);
+  assert.equal(s.screenX, 48, 'early clock shifts 32 pixels left');
+  assert.equal(s.tile, 7);
+  assert.equal(s.color, 3);
+  assert.equal(s.earlyClock, true);
+  assert.equal(s.width, 16);
+  assert.equal(s.height, 16);
+  assert.equal(s.visible, true);
+  assert.equal(smsSpriteFlags(s), 'col 3 · early clock');
+
+  // 8x8 without early clock.
+  registers[1] = 0x40;
+  vram[0x2003] = 0x05;
+  const small = decodeSmsSprites({ model: 'sms', registers, vram })[0];
+  assert.equal(small.width, 8);
+  assert.equal(small.height, 8);
+  assert.equal(small.screenX, 80);
+  assert.equal(small.earlyClock, false);
+  assert.equal(smsSpriteFlags(small), 'col 5');
+  assert.equal(smsSpriteFlags(null), '');
+});
+
+function rowsFixture() {
+  const registers = new Uint8Array(16);
+  registers[0] = 0x74; // Mode 4, line IRQ, hide left 8, H-scroll lock
+  registers[1] = 0x60; // display on, VBlank IRQ
+  registers[2] = 0x0e; // name table $3800
+  registers[3] = 0x7f;
+  registers[4] = 0x03;
+  registers[5] = 0x7e; // SAT $3F00
+  registers[6] = 0x04; // sprites $2000
+  registers[7] = 0x0f; // backdrop 31
+  registers[8] = 0x2a; // scroll X 42
+  registers[9] = 0x10; // scroll Y 16
+  registers[10] = 0x08; // line reload 8
+  return {
+    model: 'sms',
+    vram: new Uint8Array(16384),
+    cram: new Uint8Array(64),
+    registers,
+    mode: 4,
+    satBase: 0x3f00,
+    vdpState: { line: 120, dot: 50, linePending: true, framePending: false, overflowFlag: true, collisionFlag: false },
+    scroll: { x: 42, y: 16, yLatch: 0, hScrollLock: true, vScrollLock: false, nameBase: 0x3800 },
+    lineIrq: { enabled: true, pending: true, lineCounter: 3, reload: 8, framePending: false, vblankEnabled: true, irqLine: true },
+    psg: {
+      tone: [0x1f0, 0x1a3, 0x000],
+      volume: [0, 2, 15, 9],
+      noise: 5,
+      stereo: 0x21,
+      toneOutput: [1, -1, 1],
+      noiseOutput: 1,
+      lfsr: 0x8001,
+      latchedChannel: 1,
+      latchedType: 0,
+      clockAcc: 7,
+    },
+    z80: {
+      registers: {
+        A: 0x12, F: 0xc7, B: 0x34, C: 0x56, D: 0x78, E: 0x9a,
+        H: 0xbc, L: 0xde, PC: 0x01ca, SP: 0xdff0,
+        IX: 0x1234, IY: 0x5678, I: 0x01, R: 0x7e,
+      },
+      flags: { s: true, z: true, h: false, pv: true, n: true, c: true },
+      alt: { A: 0x01, F: 0x02, B: 0x03, C: 0x04, D: 0x05, E: 0x06, H: 0x07, L: 0x08 },
+      pairs: {
+        BC: 0x3456, DE: 0x789a, HL: 0xbcde, IX: 0x1234, IY: 0x5678,
+        "AF'": 0x0102, "BC'": 0x0304, "DE'": 0x0506, "HL'": 0x0708,
+      },
+      interrupt: { im: 1, iff1: true, iff2: true, halted: true, eiDelay: false, irqLine: true, nmiPending: false },
+      cycles: 418152,
+    },
+  };
+}
+
+test('smsRegisterRows decodes R0-R10 table bases, scroll, sprites and backdrop', () => {
+  const rows = smsRegisterRows(rowsFixture());
+  assert.deepEqual(rows.map((r) => r[0]), ['Mode', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10']);
+  assert.equal(rows[0][1], 'Mode 4');
+  assert.match(rows[0][2], /display on · M4=1 M3=0 M2=0 M1=0 · 8px sprites/);
+  assert.match(rows[1][2], /line IRQ enabled · hide left 8 on · H-lock on · V-lock off/);
+  assert.match(rows[2][2], /display on · VBlank IRQ enabled · M1=0 M2=0 · sprite size 8px · zoom 1×/);
+  assert.equal(rows[3][1], '$0E');
+  assert.match(rows[3][2], /name table base \$3800/);
+  assert.match(rows[4][2], /TMS colour table base \$1FC0/);
+  assert.match(rows[5][2], /TMS pattern base \$1800/);
+  assert.equal(rows[6][1], '$7E');
+  assert.match(rows[6][2], /sprite attribute table \$3F00 · 64-entry SAT \(256 B\)/);
+  assert.match(rows[7][2], /sprite pattern base \$2000/);
+  assert.match(rows[8][2], /backdrop colour index 31/);
+  assert.equal(rows[8][1], '$0F');
+  assert.match(rows[9][2], /horizontal scroll \(42 px\)/);
+  assert.match(rows[10][2], /vertical scroll \(16 px\)/);
+  assert.match(rows[11][2], /line IRQ reload \(8 scanlines\)/);
+  // 16px sprites with zoom and display off.
+  const r = new Uint8Array(16); r[0] = 0x04; r[1] = 0x03; r[5] = 0x7f;
+  const alt = smsRegisterRows({ registers: r });
+  assert.match(alt[0][2], /display off · .*16px sprites · 2× zoom/);
+  assert.match(alt[6][2], /256-entry SAT \(8 KiB\)/);
+  assert.deepEqual(smsRegisterRows(null), [['VDP', '—', 'no VDP state']]);
+});
+
+test('smsLineIrqRows and smsScrollRows describe IRQ sources, status and scroll locks', () => {
+  const gfx = rowsFixture();
+  const irq = smsLineIrqRows(gfx);
+  assert.deepEqual(irq.map((r) => r[0]), ['Line IRQ', 'Line count', 'VBlank IRQ', 'IRQ line']);
+  assert.equal(irq[0][1], 'enabled');
+  assert.match(irq[0][2], /R0\.4 = 1 · line pending set · IRQ requested/);
+  assert.equal(irq[1][1], '3');
+  assert.match(irq[1][2], /down-counter 3 · reload R10 = 8 · VDP line 120, dot 50/);
+  assert.equal(irq[2][1], 'enabled');
+  assert.match(irq[2][2], /R1\.5 = 1 · frame pending clear/);
+  assert.equal(irq[3][1], 'asserted');
+  assert.match(irq[3][2], /INT active \(Z80 IRQ\) · status: frame 0 · line 1 · overflow 1 · collision 0/);
+  gfx.lineIrq = { enabled: false, pending: false, lineCounter: 0, reload: 0, framePending: true, vblankEnabled: false, irqLine: false };
+  const idle = smsLineIrqRows(gfx);
+  assert.equal(idle[0][1], 'disabled');
+  assert.doesNotMatch(idle[0][2], /IRQ requested/);
+  assert.equal(idle[3][1], 'idle');
+  assert.match(idle[3][2], /no interrupt request/);
+  assert.deepEqual(smsLineIrqRows(null), [['Line IRQ', '—', 'no VDP state']]);
+
+  const scroll = smsScrollRows(rowsFixture());
+  assert.deepEqual(scroll.map((r) => r[0]), ['Scroll X', 'Scroll Y', 'H-scroll lock', 'V-scroll lock', 'Name table']);
+  assert.equal(scroll[0][1], '42');
+  assert.match(scroll[0][2], /R8 = \$2A · background shifted left by 42 px · R0\.6 locks top 16 lines to X = 0/);
+  assert.equal(scroll[1][1], '16');
+  assert.match(scroll[1][2], /R9 = \$10 · latched at line 0 as 0 \(VDP uses the latched value\)/);
+  assert.equal(scroll[2][1], 'on');
+  assert.equal(scroll[3][1], 'off');
+  assert.equal(scroll[4][1], '$3800');
+  const vlock = smsScrollRows({ scroll: { x: 1, y: 2, yLatch: 2, hScrollLock: false, vScrollLock: true, nameBase: 0x3c00 } });
+  assert.match(vlock[1][2], /R0\.7 locks columns 192-255 to Y = 0/);
+  assert.equal(vlock[4][1], '$3C00');
+  assert.deepEqual(smsScrollRows(null), [['Scroll', '—', 'no VDP state']]);
+});
+
+test('smsPsgRows lists all four SN76489 channels, attenuation and GG stereo', () => {
+  const rows = smsPsgRows(rowsFixture());
+  assert.deepEqual(rows.map((r) => r[0]), ['CH1 Tone', 'CH2 Tone', 'CH3 Tone', 'CH4 Noise', 'Stereo', 'Latch']);
+  assert.equal(rows[0][1], '$1F0');
+  assert.match(rows[0][2], /period 496 · volume 0 \(0 dB\) · output \+1\.00 · on/);
+  assert.equal(rows[1][1], '$1A3');
+  assert.match(rows[1][2], /period 419 · volume 2 \(-4 dB\) · output −0\.63 · on/);
+  assert.equal(rows[2][1], '$000');
+  assert.match(rows[2][2], /volume 15 \(mute\) · output \+0\.00 · off/);
+  assert.equal(rows[3][1], 'mode 5');
+  assert.match(rows[3][2], /white noise · shift rate \$20 · LFSR \$8001 · volume 9 \(-18 dB\) · output \+0\.13 · on/);
+  assert.equal(rows[4][1], 'mono');
+  assert.match(rows[4][2], /Master System: all four channels mixed to mono/);
+  assert.equal(rows[5][1], 'ch 2');
+  assert.match(rows[5][2], /tone\/noise register selected · clock accumulator 7/);
+
+  const gg = rowsFixture();
+  gg.model = 'gg';
+  const ggRows = smsPsgRows(gg);
+  assert.equal(ggRows[4][1], '$21');
+  assert.match(ggRows[4][2], /GG port \$06: CH1 R · CH2 L · CH3 off · CH4 off/);
+  // Periodic noise with tone-2 rate, full mute, volume latch selected.
+  const p = gg.psg;
+  p.noise = 0x03;
+  p.volume = [15, 15, 15, 0];
+  p.latchedChannel = 3;
+  p.latchedType = 1;
+  const alt = smsPsgRows(gg);
+  assert.match(alt[3][2], /periodic noise · shift rate tone 2/);
+  assert.match(alt[3][2], /volume 0 \(0 dB\)/);
+  assert.match(alt[5][2], /volume\/data register selected/);
+  assert.deepEqual(smsPsgRows(null), [['PSG', '—', 'no PSG state']]);
+});
+
+test('smsZ80Rows shows main/alternate registers, flags and interrupt status', () => {
+  const rows = smsZ80Rows(rowsFixture());
+  assert.deepEqual(rows.map((r) => r[0]), ['Main regs', 'BC / DE', 'HL / IX', 'IY / PC', 'Alternate', 'Flags', 'Interrupts', 'HALT', 'I / R']);
+  assert.equal(rows[0][1], 'A $12 F $C7');
+  assert.match(rows[0][2], /B \$34 C \$56 · D \$78 E \$9A · H \$BC L \$DE/);
+  assert.equal(rows[1][1], '$3456 $789A');
+  assert.equal(rows[2][1], '$BCDE $1234');
+  assert.equal(rows[3][1], '$5678 $01CA');
+  assert.match(rows[3][2], /IY = \$5678 · SP = \$DFF0/);
+  assert.equal(rows[4][1], "AF' $0102");
+  assert.match(rows[4][2], /AF' \$0102 · BC' \$0304 · DE' \$0506 · HL' \$0708 · A'=01 F'=02/);
+  assert.equal(rows[5][1], 'S1 Z1 H0');
+  assert.match(rows[5][2], /S=1 Z=1 H=0 P\/V=1 N=1 C=1/);
+  assert.equal(rows[6][1], 'IM 1');
+  assert.match(rows[6][2], /interrupt mode 1 · IFF1 on · IFF2 on · IRQ line asserted/);
+  assert.equal(rows[7][1], 'halted');
+  assert.match(rows[7][2], /CPU is in HALT, waiting for IRQ\/NMI · EI delay clear · NMI pending no/);
+  assert.equal(rows[8][1], '$01 / $7E');
+  assert.match(rows[8][2], /interrupt vector I = \$01 · refresh register R = \$7E · cycles 418152/);
+
+  const idle = rowsFixture();
+  idle.z80.interrupt = { im: 2, iff1: false, iff2: false, halted: false, eiDelay: true, irqLine: false, nmiPending: true };
+  const idleRows = smsZ80Rows(idle);
+  assert.equal(idleRows[6][1], 'IM 2');
+  assert.match(idleRows[6][2], /IFF1 off · IFF2 off · IRQ line idle/);
+  assert.equal(idleRows[7][1], 'running');
+  assert.match(idleRows[7][2], /CPU executing normally · EI delay pending · NMI pending yes/);
+  assert.deepEqual(smsZ80Rows(null), [['Z80', '—', 'no CPU state']]);
+  assert.equal(smsZ80Rows({ z80: null })[0][1], '—');
+});

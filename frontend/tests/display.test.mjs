@@ -14,6 +14,7 @@ import { findSystem } from '../src/systems.js';
 const NES = findSystem('nes');
 const GB = findSystem('gb');
 const SMS = findSystem('sms');
+const GG = findSystem('gg');
 const SNES = findSystem('snes');
 const GBA = findSystem('gba');
 const MD = findSystem('md');
@@ -40,6 +41,7 @@ test('parLabel and aspectLabel produce exact reduced ratios', () => {
   assert.equal(aspectLabel(NES.screen), '128:105');
   assert.equal(aspectLabel(GB.screen), '10:9');
   assert.equal(aspectLabel(SMS.screen), '4:3');
+  assert.equal(aspectLabel(GG.screen), '10:9');
   assert.equal(aspectLabel(GBA.screen), '3:2');
   assert.equal(aspectLabel(SNES.screen), '64:49');
   assert.equal(aspectLabel(MD.screen), '4:3');

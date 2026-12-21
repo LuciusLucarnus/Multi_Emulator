@@ -7,7 +7,8 @@ later without touching the UI. The reference implementation is
 [`MockCore`](./mock-core.js) (Mock-8), which runs every system without a real
 core as a demo. The NES is the first system on a real core:
 [`NesAdapter`](./nes-adapter.js) bridges this interface to `core/` and
-`systems/nes/` (see §7).
+`systems/nes/` (see §7). Game Boy / Color is described in §8 and Sega Master
+System / Game Gear in §9.
 
 ```
 frontend/src/app.js ──► core-registry.js ──► Core class (systems/<id>/... or mock-core.js)
@@ -54,6 +55,9 @@ forces a specific core, e.g. the Mock-8 demo on the NES.
 export const CORE_FACTORIES = {
   mock: async () => MockCore,
   nes: async () => NesAdapter, // frontend/src/nes-adapter.js -> core/ + systems/nes/
+  gb: async () => GbAdapter,   // frontend/src/gb-adapter.js -> systems/gb/ (WASM)
+  sms: async () => SmsAdapter, // frontend/src/sms-adapter.js -> systems/sms/ (sms + gg)
+  gg: async () => SmsAdapter,
 };
 ```
 
@@ -202,7 +206,9 @@ sprite table (X/Y/tile/attr and palette/flip/priority flags, off-screen entries
 dimmed); and Palette as BG 0–3 plus SPR 0–3 colour swatches with NES colour
 codes. The GB/GBC `getGraphicsSnapshot()` uses `kind: 'gb'` with `vram`,
 `oam`, `bgCram`, `objCram`, `dmgColors`, `registers`, `cgb` and `system`; its
-views are described in §8.
+views are described in §8. The SMS/GG `getGraphicsSnapshot()` uses
+`kind: 'sms'` with `vram`, `cram`, `registers`, `mode`, `scroll`, `lineIrq`,
+`psg`, `z80` and `mapper`; its views are described in §9.
 
 ### Audio
 
@@ -226,7 +232,9 @@ The frontend stores states in `localStorage` as
 (4 slots per system, one key per slot). `loadState` should validate the
 system and may accept a different ROM image of the same system; the frontend
 warns when `romHash` differs from the slots metadata. Real cores may include
-their own format tag and version in `state`.
+their own format tag and version in `state`. SMS/GG states use
+`format: 'polycore-sms-state'`, `version: 1`, `model: 'sms' | 'gg'` and the
+core's `saveState()` object as `core` (see §9).
 
 Real cores should include the rendered framebuffer and video position in
 their state so that loading while paused shows the correct picture without
@@ -253,21 +261,25 @@ and rejects old v1/v2 states before calling the core (see §8).
 | `getMemorySize(): number` | Optional. Total addressable bytes (default `0x10000`), used for address widths and range validation. |
 
 ```ts
-// Three register layouts exist. Mock-8 (arch omitted or 'mock-8'):
+// Four register layouts exist. Mock-8 (arch omitted or 'mock-8'):
 //   registers { A,B,C,D,E,H,L,F, PC, SP }, flags { z,n,c }, pairs { BC,DE,HL }.
 // SM83 (arch: 'sm83', real GB/GBC core):
 //   registers { A,F,B,C,D,E,H,L, PC, SP }, flags { z,n,h,c }, pairs { BC,DE,HL };
 //   extras cgb, doubleSpeed, ime, eiPending, haltBug, locked, ppu, header.
 // 6502 (arch: '6502', real NES core):
 //   registers { A,X,Y,P, PC, SP }, flags { n,v,d,i,z,c }, no pairs.
+// Z80 (arch: 'z80', real SMS/GG core):
+//   registers { A,F,B,C,D,E,H,L,IX,IY,I,R, PC, SP }, flags { s,z,h,pv,n,c },
+//   pairs { BC,DE,HL,IX,IY } plus alt ({ A,F,B,C,D,E,H,L }) and interrupt
+//   { im,iff1,iff2,halted,eiDelay,irqLine,nmiPending }.
 interface CpuSnapshot {
-  core?: string;               // 'mock' | 'nes' | 'gb'
-  coreName?: string;           // 'Mock-8' | 'NES 6502' | 'GB/GBC SM83'
+  core?: string;               // 'mock' | 'nes' | 'gb' | 'sms'
+  coreName?: string;           // 'Mock-8' | 'NES 6502' | 'GB/GBC SM83' | 'SMS/GG Z80' | 'Sega Z80'
   system?: string;
-  arch?: 'mock-8' | '6502' | 'sm83'; // selects the register/flag layout
+  arch?: 'mock-8' | '6502' | 'sm83' | 'z80'; // selects the register/flag layout
   registers: Record<string, number>;
   flags: Record<string, boolean>;
-  pairs?: { BC: number; DE: number; HL: number };
+  pairs?: { BC: number; DE: number; HL: number; IX?: number; IY?: number };
   frames: number;
   ticks: number;
   cyclesPerFrame?: number;
@@ -280,6 +292,8 @@ interface CpuSnapshot {
   // NES adapter extras (read-only summaries): mapper { id, name }, region,
   // ppu { scanline, dot, frame, ctrl, mask, status, v, t, x, w, mirroring }.
   // halted/haltReason mirror the real CPU state (JAM/KIL halt); BRK is not a halt.
+  // SMS/GG adapter extras: model, region, z80Halted, alt, pairs, interrupt
+  // { im, iff1, iff2, halted, eiDelay, irqLine, nmiPending }, vdp, psg, mapper.
 }
 
 interface DisasmLine {
@@ -295,8 +309,10 @@ disassembly provide. With `arch: '6502'` it shows the 6502 layout (A, X, Y,
 P, PC, SP and flags N, V, D, I, Z, C, no register pairs); with `arch: 'sm83'`
 it shows the SM83 layout (A/B/C/D/E/H/L/F + 16-bit PC/SP, flags Z/N/H/C and
 the BC/DE/HL pairs, plus a Mode counter DMG/CGB from `cgb`/`doubleSpeed`);
-other snapshots use the Mock-8 layout (A/B/C/D/E/H/L/F + PC/SP, Z/N/C and
-the BC/DE/HL pairs).
+with `arch: 'z80'` it shows the Z80 layout (A/F/B/C/D/E/H/L + IX/IY/I/R/PC/SP,
+flags S/Z/H/PV/N/C, pairs BC/DE/HL/IX/IY, alternate registers and interrupt
+status IM/IFF/HALT); other snapshots use the Mock-8 layout (A/B/C/D/E/H/L/F +
+PC/SP, Z/N/C and the BC/DE/HL pairs).
 
 ## 4. Frontend behaviour the core can rely on
 
@@ -551,7 +567,95 @@ when a GB/GBC core is created); the selector shows them separately as
   (main/partner cores, input masks, stats, reset-on-connect, safe fallback
   when unlinked or paused at a breakpoint).
 
-## 9. Adding a real core (checklist)
+## 9. Real core adapter: Sega Master System / Game Gear
+
+[`sms-adapter.js`](./sms-adapter.js) (`SmsAdapter`, `coreInfo.id = 'sms'`,
+`mock: false`, `capabilities.graphics = true`) wraps the shared JavaScript
+core in `systems/sms/`. Both registry entries `sms` and `gg` map to it, so
+the selector shows "SMS · real core — Sega Master System" and "GG · real core —
+Sega Game Gear". The core is pure ES modules without WASM or dependencies.
+
+- **Model and ROM loading**: `systems.js` separates SMS (`256×192`, `.sms`)
+  and GG (`160×144`, `.gg`). The constructor accepts `options.model: 'sms' |
+  'gg'`; the order is explicit option, then the Sega header (`TMR SEGA`,
+  region 5/6/7 = Game Gear), then the descriptor (`system.id === 'gg'`). After
+  loading, the app matches the system descriptor to `snapshot.model`, so a GG
+  ROM loaded from a `.gg` file displays as Game Gear. An optional 512-byte
+  copier header is stripped. Empty files throw `ROM file is empty`; files
+  below `0x400` bytes throw `ROM file is too small for a Master System / Game
+  Gear ROM`; foreign headers (iNES `NES\x1A`, GB/GBC logo at `$0104`, Mega
+  Drive `SEGA` at `$0100`) throw `Unsupported ROM format: looks like a …,
+  not a Master System / Game Gear ROM`. Both demo ROMs
+  (`tests/roms/polycore-sms-demo.sms`, `tests/roms/polycore-gg-demo.gg`) are
+  built-in demos in the app.
+- **Runtime**: `runFrame` applies the input mask and drives `Sms.step()` itself
+  until the VDP completes a frame (59736 CPU cycles NTSC, with the usual
+  instruction overshoot), a breakpoint PC is reached or the caller's budget
+  ends. `sys.frames` increments on a completed frame; `ticks` counts the
+  core's executed cycles. Z80 `HALT` is not a fatal halt: the adapter returns
+  `halted: false`, `haltReason: null`, `isHalted()` is always `false`, and the
+  snapshot exposes `z80Halted` plus the full `interrupt` block. `reset()`,
+  `loadROM()`, breakpoints (skipped once on resume) and single-instruction
+  stepping work as in §3; stepping a halted Z80 advances its 4-cycle HALT
+  step and reports `z80Halted: true`.
+- **Input**: d-pad → joystick bits 0–3; `X` → BUTTON1 (`1`), `Z` → BUTTON2
+  (`2`); `Enter` → SMS Pause (`setPause`) or GG Start (`setStart` via the
+  `$00` port), both edge-triggered with NMI; `Y`, `Select`, `L`, `R` are
+  ignored. The frontend controls dialog labels the buttons for SMS/GG as
+  `1 (A)`, `2 (B)` and `Pause` / `Start`.
+- **Video/audio**: RGBA framebuffer copied into a reused
+  `Uint8ClampedArray` (alpha 255), size 256×192 (SMS) or 160×144 (GG). The
+  PSG runs at 44100 Hz (or the `sampleRate` option); the core emits mono for
+  SMS and stereo-interleaved samples for GG, which the adapter averages to
+  mono for the frontend's `drainAudio()`. `options.audio = false` discards
+  the sample buffer after each frame/step (used by tests).
+- **Debugger/CPU**: `getDebugSnapshot()` returns `arch: 'z80'`, `core: 'sms'`,
+  `coreName: 'SMS/GG Z80'`, `model`, `region`, Z80 registers/flags/pairs,
+  alternate registers, IM/IFF1/IFF2/HALT/EI-delay/IRQ/NMI status, VDP/PSG/
+  mapper summaries and ROM hash (plus `header`, `z80Halted`, `im`, `iff1`,
+  `iff2` as top-level convenience fields).
+  `disassemble`/`disassembleAround` use the compact Z80 decoder in
+  `sms-disasm.js` (main, CB, ED, DD/FD, DDCB/FDCB); `readMemory` returns copies
+  of the 64 KiB Z80 address space via the mapper/RAM without side effects.
+- **Graphics snapshot** (`getGraphicsSnapshot()`, `kind: 'sms'`):
+  side-effect-free copies of `vram` (16384 bytes), `cram` (64 bytes), `registers`
+  (16 bytes), `mode`, `mode4`, `displayOn`, `satBase`, `vdpState` (line, dot,
+  line/frame pending, overflow/collision), `scroll` (x, y, latched y, H/V
+  locks, name base), `lineIrq` (enabled, pending, line counter, reload,
+  frame pending, VBlank enabled, IRQ line), `psg` (3 tone registers, 4 volumes,
+  noise, stereo, channel outputs, LFSR, latch, clock accumulator), `z80`
+  (registers, flags, alternate set, pairs, interrupt block, cycles), `mapper`
+  (ROM/RAM banking and sizes) and `rom` (model, size, header summary). The
+  debugger's "PPU Graphics" section adds a third tab bar for SMS/GG:
+  **VRAM** (16 KiB in 256-byte pages, Prev/Next), **CRAM** (32 colour
+  swatches with SMS 6-bit / GG 12-bit RGB hex and register values),
+  **Sprites** (Mode 4 64-entry or TMS 32-entry SAT list with position,
+  visible Y offset, tile, size, zoom, flags), **Registers** (R0–R10 decoded:
+  mode, display, IRQ enables, table bases, SAT size, backdrop, scroll, line
+  IRQ reload), **Line IRQ** (enabled/pending, counter, reload, frame IRQ,
+  VDP line/dot, status flags, IRQ line), **Scroll** (R8/R9, latched Y, H/V
+  lock, name table), **PSG** (CH1–CH3 tone, CH4 noise, attenuation table and
+  mixed output level, GG stereo port `$06`, active register latch) and **Z80**
+  (main/alternate registers, flags, pairs, interrupt mode, IFF1/IFF2, HALT,
+  I/R, cycles). All helpers live in `debugger/src/sms-graphics.js`.
+- **Save states**: a plain JSON envelope
+  `{ format: 'polycore-sms-state', version: 1, system, model, region, romSize,
+  romHash, core: Sms.saveState() }`. `loadState` validates the format, version,
+  model and array lengths before calling the core: a foreign object throws
+  `Not a Master System / Game Gear save state`; an unknown version throws
+  `Unsupported Master System / Game Gear save state version: N`; missing or
+  wrong-sized core arrays throw `SMS/GG save state is incomplete: <what>`; a
+  state from the other model throws `Save state is for Game Gear, not Master
+  System` (or vice versa). Restoring re-renders the framebuffer so the paused
+  picture updates immediately, and breakpoints survive.
+- **Known gaps**: PAL timing is not selectable in the app UI (the adapter
+  keeps the region option); Game Gear stereo is mixed to mono for the
+  frontend audio engine; there are no SMS/GG test-ROM quick-load buttons (the
+  built-in demos cover both); Z80 undocumented opcodes beyond IXH/IXL/DDCB and
+  exact bus/M-cycle timings are not implemented (see root README); a Z80
+  `HALT` is shown as a status in the debugger, not as a halted emulator.
+
+## 10. Adding a real core (checklist)
 
 1. Create `systems/<id>/` with a class implementing §3 (constructor takes
    `{ system, rom, ...options }`).

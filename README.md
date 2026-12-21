@@ -14,7 +14,7 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 - NES – **Runde 3 fertig** (siehe Status)
 - Game Boy / Game Boy Color – **Runde 7 fertig** (echter WASM-Kern, DMG/CGB, MBC5, Doppeltempo, FIFO-PPU, Per-Dot-DMA, Debugger; siehe Status)
-- Master System / Game Gear – **Kern fertig, Runde 3** (eigener JS-Kern, noch nicht im Frontend registriert; siehe Status)
+- Master System / Game Gear – **Runde 8 fertig** (eigener JS-Kern, im Frontend registriert, Debugger-Tabs; siehe Status)
 - SNES
 - Game Boy Advance
 
@@ -48,9 +48,19 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste der fertigen Systeme, wenn seine Tests laufen.
 
-## Status – Runde 3 (Sega Master System / Game Gear)
+## Status – Runde 8 (SMS/GG im Frontend: Adapter, Debugger-Tabs, Tests)
 
-Runde 3 ergänzt den zweiten echten Systemkern: `systems/sms/` ist ein gemeinsamer Kern für Sega Master System und Game Gear in reinem JavaScript (ES-Module, keine Abhängigkeiten, kein Boot-ROM). `frontend/`, `debugger/`, `core/` und `systems/gb/` blieben unverändert; die Registrierung im Frontend übernimmt ein späterer Schritt.
+Runde 8 macht den SMS-/GG-Kern aus `systems/sms/` (Merge `c6e9293`) in der App nutzbar. `frontend/src/sms-adapter.js` übersetzt zwischen Frontend-Schnittstelle und Kern: Modell-Option `sms`/`gg` (sonst entscheidet der Sega-Header, dann das System), Laden von `.sms`/`.gg` inklusive 512-Byte-Copier-Header, Frame-Takt über `Sms.step()` mit Breakpoints, Eingabe (Steuerkreuz, `X` = Taste 1, `Z` = Taste 2, `Enter` = Pause bei SMS bzw. Start bei GG mit NMI-Flanke), Framebuffer (256×192 bzw. 160×144), Audio (SMS mono, GG-Stereo im Adapter zu Mono gemittelt) und Save-States über den Kern. Fremde Formate (NES, GB/GBC, Mega Drive) werden vor dem Kern mit klarer Meldung abgelehnt; leere oder zu kleine Dateien ebenso. Der Save-State ist ein versionierter Umschlag (`format: 'polycore-sms-state'`, `version: 1`, `model`, ROM-Hash, `core: Sms.saveState()`) und wird vor dem Kernaufruf auf Format, Version, Modell und Array-Längen geprüft. Z80-`HALT` gilt nicht als angehaltener Emulator: `isHalted()` bleibt `false`, der Snapshot liefert `z80Halted` und den Interrupt-Block.
+
+`systems.js` führt SMS und GG getrennt (256×192/`.sms` und 160×144/`.gg`, 20 Systeme); `core-registry.js` registriert beide als echte Kerne, und die Startseite lädt die Demo-ROMs `polycore-sms-demo.sms` bzw. `polycore-gg-demo.gg`. Nach dem Laden gleicht die App das System an das erkannte Modell an.
+
+Der Debugger erweitert den Abschnitt „PPU Graphics“ um eine dritte Tab-Leiste für SMS/GG: **VRAM** (16 KiB in 256-Byte-Seiten mit Prev/Next), **CRAM** (32 Farben mit SMS-6-Bit-/GG-12-Bit-Dekodierung und RGB-Hex), **Sprites** (Mode-4-64-Einträge bzw. TMS-32-Einträge mit Y/X/Tile/Größe/Zoom/Flags), **Registers** (R0–R10 ausgewertet), **Line IRQ** (R0.4/R10, Zähler, Pending, VBlank, Statusflags, IRQ-Leitung), **Scroll** (R8/R9, Latch, H-/V-Sperre, Name-Table-Basis), **PSG** (4 Kanäle mit Periode, Dämpfung in dB, Ausgabepegel, LFSR, GG-Stereo, Latch) und **Z80** (Haupt-/Alternativregister, Flags S/Z/H/PV/N/C, Paare BC/DE/HL/IX/IY, IM, IFF1/IFF2, HALT, I/R, Zyklen). Die Registeransicht des Debuggers beherrscht dafür `arch: 'z80'`. Alle Helfer sind DOM-frei in `debugger/src/sms-graphics.js`, der kompakte Z80-Disassembler (Main, CB, ED, DD/FD, DDCB/FDCB) liegt in `frontend/src/sms-disasm.js`. Die Schnittstelle ist in `frontend/src/core-interface.md` §9 dokumentiert.
+
+Tests: 17 neue Tests (`frontend/tests/sms-adapter.test.mjs`, `debugger/tests/sms-graphics.test.mjs`) plus Anpassungen an 20 Systeme und `.gg`; **407 Tests im Root-Lauf, 201 Frontend-/Debugger-Tests, alle grün**. `npm run build`: 115 Dateien, 10954.9 KiB. Browser-Prüfung mit Screenshots unter `out/round8-*.png` (SMS- und GG-Demo, Tasteneingabe, alle Debugger-Tabs).
+
+## SMS-/Game-Gear-Kern (Runde 3, Details)
+
+Runde 3 ergänzt den zweiten echten Systemkern: `systems/sms/` ist ein gemeinsamer Kern für Sega Master System und Game Gear in reinem JavaScript (ES-Module, keine Abhängigkeiten, kein Boot-ROM). `frontend/`, `debugger/`, `core/` und `systems/gb/` blieben in Runde 3 unverändert; Runde 8 hat den Kern im Frontend und Debugger angebunden (siehe oben).
 
 - **Z80-CPU (`Z80.js`)**: vollständiger dokumentierter Befehlssatz inklusive CB-, DD/FD-, ED- und DDCB/FDCB-Präfixen, allen Flags (S, Z, H, P/V, N, C; DAA, 16-Bit-ADC/SBC, Blockbefehle, Rotations-/Bitbefehle), T-State-Zyklen pro Befehl, IX/IY-Adressierung mit Displacement, HALT, EI-Verzögerung, NMI, IRQ in IM 0/1/2, RETI/RETN sowie den üblichen undokumentierten IXH/IXL-Formen.
 - **VDP (`Vdp.js`)**: Mode 4 (SMS/GG) sowie die TMS-ähnlichen Modi 0 (Graphics I), 1 (Text 40×24 … 240×192), 2 (Graphics II) und 3 (Multicolor); 16 KiB VRAM, 32 Farben in zwei 16-Farben-Paletten (CRAM 0–15 Hintergrund, 16–31 Sprites; das CPT-Bit im Name-Table-Eintrag wählt für Hintergrund-Tiles zwischen beiden; SMS 6-Bit-`%00BBGGRR`, Game Gear 12-Bit in 64 CRAM-Bytes), Backdrop aus R7. Mode 4 mit 8×8- und 8×16-Sprites, 2×-Zoom, H-/V-Flip, Early-Clock, Sprite-Tile-Bit 8 über R6, Priorität (BG-Priority-Bit), linke 8 Pixel ausblendbar, 8-Sprite-Limit pro Zeile (9. Sprite setzt Overflow) und 64-Sprite-SAT mit `$D0`-Terminator (im 192-Zeilen-Modus); TMS-Modi mit 32 Sprites und 4-Sprite-Limit pro Zeile. Kollisions- und Overflow-Flags werden beim Lesen des Statusports gelöscht. Scroll-Register R8/R9 inklusive Frame-Latch für R9, HScroll-Sperre für Zeilen 0–1 und VScroll-Sperre für Spalten 24–31. Line-Interrupt mit R10-Zähler, Reload außerhalb der aktiven Zeilen und Pending-Flag; VBlank-/Frame-Interrupt bei Zeile 192 (IRQ über R1); NMI kommt hardwaregerecht von Pause (SMS) bzw. Start (GG). V/H-Counter über `$7E`/`$7F`. Framebuffer: SMS 256×192, Game Gear 160×144 (Ausschnitt x=48, y=24). Timing: 342 Dots/Zeile, 228 CPU-Zyklen/Zeile, 262 Zeilen NTSC (313 PAL-Option), 59.736 CPU-Zyklen pro NTSC-Frame, CPU-Takt 3.579545 MHz.
@@ -62,7 +72,7 @@ Runde 3 ergänzt den zweiten echten Systemkern: `systems/sms/` ist ein gemeinsam
 - **Demo-ROMs und Generator**: eigene, selbst erzeugte 32-KiB-ROMs ohne fremde Daten (Generator `scripts/make-sms-roms.js` mit eigenem Mini-Z80-Assembler `scripts/asmz80.js`, `npm run roms:sms`):
   - `tests/roms/polycore-sms-demo.sms` – Sega-Header (Region SMS Export), Mode 4, Hintergrund aus blauen und rot-weiß karierten Tiles, VBlank-IRQ mit automatischem Scrollen (R8) und variierender PSG-Tonhöhe, zwei 8×8-Sprites (Spieler-Sprite per Steuerkreuz bewegbar, zweites Sprite wandert automatisch), Pause-NMI-Zähler.
   - `tests/roms/polycore-gg-demo.gg` – gleiches Demo für Game Gear (Region GG Export), 160×144-Ausschnitt, Stereo-Register `$06` (Kanal 0 rechts, Kanal 1 links), Start-Taste über Port `$00` und Start-NMI.
-- **Tests**: 46 neue Tests unter `tests/sms/` (Z80-Befehle/Flags/Zyklen, VDP-Timing/-Bild/Sprites/IRQs, PSG, Mapper, System-I/O, Game-Gear-Modus, Save-State-Roundtrip, Demo-ROMs); zusammen mit den bestehenden Tests **390 Tests im Root-Lauf, alle grün**.
+- **Tests**: 46 neue Tests unter `tests/sms/` (Z80-Befehle/Flags/Zyklen, VDP-Timing/-Bild/Sprites/IRQs, PSG, Mapper, System-I/O, Game-Gear-Modus, Save-State-Roundtrip, Demo-ROMs); zusammen mit den bestehenden Tests **407 Tests im Root-Lauf, alle grün**.
 
 ### Was noch nicht (oder nur eingeschränkt) funktioniert (SMS/GG)
 
@@ -72,7 +82,7 @@ Runde 3 ergänzt den zweiten echten Systemkern: `systems/sms/` ist ein gemeinsam
 - **Mapper**: kein ROM-Write-Enable/Flash-Verhalten, kein Codemasters-Mapper, keine Batterie-Erkennung; Cartridge-RAM ist zwei 8-KiB-Bänke in Slot 2, RAM-Enable über `$FFFC` Bit 4 wird nicht als Overlay über dem System-RAM modelliert. Memory-Control-Register werden gespeichert, deaktivieren aber die I/O- oder RAM-Bereiche nicht.
 - **PSG**: Rausch- und Tonkanäle werden pro 16 CPU-Zyklen getaktet; Filter, nichtlineare Mischung und der genaue Einschwing-Akkumulator fehlen. Die Sample-Rate ist konfigurierbar, die Ausgabe ist eine einfache Summe.
 - **Game Gear**: kein Farb-LCD-Ghosting, keine TV-/Kabel-Erkennung, keine GG-spezifischen Extended-Register außer Start/Region/Stereo.
-- **Frontend**: Der SMS/GG-Kern ist bewusst noch nicht im Frontend oder Debugger registriert.
+- **SMS/GG im Frontend**: PAL ist nur als Kern-/Adapteroption vorhanden (kein UI-Schalter); GG-Stereo wird für die Mono-Audioengine des Frontends zu Mono gemittelt; kein Link-Kabel/Mehrspieler, keine Lightgun/3D-Brille; Z80-HALT erscheint im Debugger als Status, nicht als angehaltener Emulator.
 
 ## Status – Runde 7 (Game Boy: Hardware-genaue PPU, DMA, MBC5 & Doppeltempo)
 
@@ -111,6 +121,7 @@ Runde 3 ergänzt den zweiten echten Systemkern: `systems/sms/` ist ein gemeinsam
 - Debugger-Grafikansichten für den NES-Kern (Nametable als Hexdump mit Bank-Umschalter `$2000–$27FF`/`$2800–$2FFF` oder als gerenderte 256×240-Tilemap mit Scroll, Mirroring, Sprite-Überlagerung und Tile-Klick-Info; Pattern-Tabellen, OAM, Paletten) sowie für GB/GBC (Tilemap, Patterns, OAM, Paletten, LCD-Register, Serial-Register, Audio-Status), seiteneffektfreie Speicheransicht auch für `$2000–$401F`, BRK-Status/Toast ohne Emulationsstopp und echter Halt bei JAM/KIL.
 - Browser-Frontend mit echtem NES-Kern: `polycore-demo.nes` läuft auf dem echten 6502/PPU/APU-Kern, Steuerkreuz bewegt den Sprite, Debugger liest Register, PC, Speicher und Disassembler aus dem Kern, Breakpoints/Einzelschritt/Save-States funktionieren.
 - Browser-Frontend mit echtem Game-Boy-/Game-Boy-Color-Kern: `dmg_basic.gb` und `cgb_basic.gb` laufen als WASM-Kerne (DMG/CGB getrennt, MBC1/MBC2/MBC3 inkl. RTC im `.sav`/MBC5, Boot-ROM-Pfad), Eingabe A/B togglt die Palette, der Debugger zeigt SM83-Register/Flags/Paare und den Modus sowie die Grafik-Tabs (Tilemap, Patterns, OAM, Paletten, LCD, Serial, Audio), Save-States (Version 3) funktionieren in der App, und das Link-Kabel koppelt zwei GB/GBC-Kerne mit eigenem Partner-Bildschirm, Pad und Transfer-Statistik (Serial-ROMs Master/Slave laufen gekoppelt durch).
+- Browser-Frontend mit echtem SMS-/Game-Gear-Kern: `polycore-sms-demo.sms` und `polycore-gg-demo.gg` laufen auf `systems/sms/`, das Steuerkreuz bewegt den Spieler-Sprite, Pause/Start löst den NMI aus, der Debugger zeigt Z80-Register/Flags/IM/IFF/HALT und die Tabs VRAM, CRAM, Sprites, Registers, Line IRQ, Scroll, PSG und Z80, Save-States (Umschlag v1) funktionieren pro System, und fremde ROM-Formate werden mit klarer Meldung abgelehnt.
 
 ### Was noch nicht (oder nur eingeschränkt) funktioniert
 
@@ -120,7 +131,7 @@ Runde 3 ergänzt den zweiten echten Systemkern: `systems/sms/` ist ein gemeinsam
 - **CPU**: instabile inoffizielle Opcodes sind genähert; kein Cycle-genaues Bus-Timing, kein Decimal-Modus auf dem NES (2A03).
 - **Debugger-Grafik**: Die NES-Tilemap zeigt den sichtbaren 256×240-Ausschnitt (Scroll, Mirroring, optional Sprites); die 2-KB-Bänke `$2000–$27FF`/`$2800–$2FFF` gibt es nur noch in der Hex-Ansicht. Die GB/GBC-Ansichten lesen den PGB3-Blob (PGB1-Magic, Version 3) über den bestehenden Save-State-Aufruf (keine Kernänderung); bei deaktiviertem LCD zeigen sie den letzten VRAM-/OAM-Inhalt. NES-Save-States sind ca. 40 KB pro Slot (GB/GBC-Slots nutzen den PGB3-Blob des GB-Kerns).
 - **PAL/Dendy**: Timing-Konstanten sind vorhanden, aber nicht gegen echte PAL-Software geprüft.
-- **Frontend**: NES, GB und GBC laufen auf echten Kernen; alle anderen Systeme auf dem Mock-8-Demo-Kern (echte Kerne folgen); kein Vollbild, keine Spieleliste; Save-States liegen nur lokal im Browser. Der NES-Adapter reicht die Mapper 0–4 des Kerns durch; der GB/GBC-Adapter nutzt den WASM-Kern aus `systems/gb/` (MBC1/MBC2/MBC3 inkl. RTC/MBC5); Grafikansichten und Framebuffer-Save-States sind vorhanden (Grenzen siehe oben). Alte GB/GBC-Slots mit v1/v2 sind nicht ladbar und müssen überschrieben oder gelöscht werden. Das Link-Kabel koppelt zwei GB/GBC-Kerne im selben Prozess (Bit-für-Bit-Vollduplex, Lockstep), aber ohne Kabelverzögerung und ohne Mehrspieler mit mehr als zwei Teilnehmern; der angeschlossene Partner ist nicht Teil des Save-States, und Verbinden setzt beide Kerne zurück. Ein Desktop-Wrapper (Tauri/Electron) kommt später.
+- **Frontend**: NES, GB/GBC und SMS/GG laufen auf echten Kernen; alle anderen Systeme auf dem Mock-8-Demo-Kern (echte Kerne folgen); kein Vollbild, keine Spieleliste; Save-States liegen nur lokal im Browser. SMS/GG-Slots sind nicht zwischen SMS und GG austauschbar (Modellprüfung); PAL und GG-Stereo sind im Frontend nicht als Optionen freigeschaltet. Der NES-Adapter reicht die Mapper 0–4 des Kerns durch; der GB/GBC-Adapter nutzt den WASM-Kern aus `systems/gb/` (MBC1/MBC2/MBC3 inkl. RTC/MBC5); Grafikansichten und Framebuffer-Save-States sind vorhanden (Grenzen siehe oben). Alte GB/GBC-Slots mit v1/v2 sind nicht ladbar und müssen überschrieben oder gelöscht werden. Das Link-Kabel koppelt zwei GB/GBC-Kerne im selben Prozess (Bit-für-Bit-Vollduplex, Lockstep), aber ohne Kabelverzögerung und ohne Mehrspieler mit mehr als zwei Teilnehmern; der angeschlossene Partner ist nicht Teil des Save-States, und Verbinden setzt beide Kerne zurück. Ein Desktop-Wrapper (Tauri/Electron) kommt später.
 - Kein Test gegen kommerzielle ROMs – absichtlich. Die Tests nutzen ausschließlich selbst erzeugte Programme.
 
 ## Schnellstart
@@ -141,13 +152,13 @@ Andere Ports gehen über `--port`, z. B. `node scripts/serve.js --port 8080`.
 
 ### Steuerung im Frontend
 
-| Taste | NES / Game Boy |
+| Taste | NES / Game Boy / SMS / GG |
 | --- | --- |
 | Pfeiltasten | Steuerkreuz |
-| X | A |
-| Z | B |
-| Enter | Start |
-| Shift | Select |
+| X | A (bei SMS/GG: Taste 1) |
+| Z | B (bei SMS/GG: Taste 2) |
+| Enter | Start (bei SMS: Pause, bei GG: Start) |
+| Shift | Select (bei SMS/GG ohne Funktion) |
 | P | Pause / Weiter |
 
 Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analogstick, A/B, Select/Start). Weitere Shortcuts im Frontend: `.` Einzelframe, `F2` Reset, `F10` Einzelschritt, `` ` `` Debugger, `M` stumm, `F5`/`F8` Save-State speichern/laden, `Ctrl+O` ROM öffnen. Die Tastenbelegung ist im Controls-Dialog änderbar.
@@ -156,8 +167,8 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 
 - `core/` – gemeinsame Bausteine: `MemoryBus`, `CpuBase`, `Clock`/`Timer`, `Cartridge`/`RomLoader`/`RomFormat`, Save-State-Envelope und `SaveStateSlots`
 - `systems/` – ein Ordner pro Konsole mit eigener CPU, Grafik, Sound und Mappern; `systems/nes/` enthält `Cpu6502`, `Ppu`, `Apu`, `Nes`, `Mapper`/`Mapper0`–`Mapper4`, `InesParser`, `NesCartridge` und `Timing`; `systems/gb/` ist der C++-Game-Boy-/Color-Kern samt WASM-Build (`wasm/gb_core.mjs` + `.wasm`); `systems/sms/` enthält den gemeinsamen SMS-/Game-Gear-Kern (`Z80`, `Vdp`, `Psg`, `Mapper`, `Sms`, ROM-Parser, `index.js`)
-- `frontend/` – Bedienoberfläche (Web): `index.html`, `serve.mjs`, `src/` mit `app.js`, `nes-adapter.js`/`gb-adapter.js` (Brücken zu NES bzw. Game Boy/Color), `gb-disasm.js`, `link-cable.js` (Kopplung zweier GB/GBC-Kerne samt Lockstep und Statistik), `core-registry.js` (NES, GB, GBC → echte Kerne, sonst Mock-8), `mock-core.js`, `input.js`, `audio.js`, `save-states.js`, `display.js`; Tests unter `frontend/tests/`
-- `debugger/` – eigenständiges Debugger-Panel: `src/debugger-panel.js`, `debugger.css`, Formatierung, `src/nes-graphics.js` (NES-Grafik-Helfer inkl. Tilemap-Rendering) und `src/gb-graphics.js` (GB/GBC-Grafik-Helfer); Tests unter `debugger/tests/`
+- `frontend/` – Bedienoberfläche (Web): `index.html`, `serve.mjs`, `src/` mit `app.js`, `nes-adapter.js`/`gb-adapter.js`/`sms-adapter.js` (Brücken zu NES, Game Boy/Color bzw. Master System/Game Gear), `gb-disasm.js`/`sms-disasm.js` (SM83- bzw. Z80-Disassembler), `link-cable.js` (Kopplung zweier GB/GBC-Kerne samt Lockstep und Statistik), `core-registry.js` (NES, GB, GBC, SMS, GG → echte Kerne, sonst Mock-8), `mock-core.js`, `input.js`, `audio.js`, `save-states.js`, `display.js`; Tests unter `frontend/tests/`
+- `debugger/` – eigenständiges Debugger-Panel: `src/debugger-panel.js`, `debugger.css`, Formatierung, `src/nes-graphics.js` (NES-Grafik-Helfer inkl. Tilemap-Rendering), `src/gb-graphics.js` (GB/GBC-Grafik-Helfer) und `src/sms-graphics.js` (SMS/GG-VDP-, PSG- und Z80-Helfer); Tests unter `debugger/tests/`
 - `tests/` – Unit-Tests, Hilfsdateien und die selbst erzeugten Test-ROMs unter `tests/roms/`
 - `scripts/` – Mini-6502-Assembler (`asm6502.js`), NES-Test-ROM-Generator (`make-test-rom.js`), Mini-Z80-Assembler (`asmz80.js`), SMS-/GG-Test-ROM-Generator (`make-sms-roms.js`), statischer Server (`serve.js`) und Build (`build.js`)
 
@@ -189,13 +200,13 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 
 ## Tests
 
-`npm test` führt alle Tests im Repository aus (`node --test`, 390 Tests):
+`npm test` führt alle Tests im Repository aus (`node --test`, 407 Tests):
 
 - `tests/core/` – MemoryBus, Clock/Timer, Save-State-Format
 - `tests/nes/` – CPU (alle offiziellen und inoffiziellen Opcodes, Adressierungsarten, Interrupts, BCD, BRK/JAM), iNES-/NES-2.0-Parser, Mapper 0–4, PPU (Rendering, Sprites, Flags, Save-State inklusive kompaktem RLE-Framebuffer und Legacy-Base64, Dot-Pipeline/Mid-Scanline-Timing), APU (Kanäle, Hüllkurven, Sample-Puffer, DMC, Frame-Sequencer, Sweep-Unit), System-Integration und Demo-ROMs
 - `tests/helpers/` – Test-Hilfen (iNES-ROM-Bau, 6502-Assembler-Fixtures)
-- `frontend/tests/` – Frontend-Logik inkl. Adapter zum echten NES-Kern (ROM-Laden, Frame-Budget, Eingabe, Framebuffer, Debugger-Snapshot, 6502-Disassembler, seiteneffektfreier Speicherzugriff, Breakpoints, BRK/JAM-Halt, Grafik-Snapshot mit Scroll/Mirroring/Bänken und Pixelvergleich der Tilemap mit dem PPU-Framebuffer, kompakte Save-States plus Legacy-Format, Mock-Fallback), GB/GBC-Adapter (WASM, DMG/CGB, Mapper inkl. großer MBC5-ROMs, Audio, Save-States v3 inkl. Ablehnung von v1/v2, Serial-Host und gekoppelte Adapter, LinkCable mit Lockstep/Statistik, SM83-Disassembler, seiteneffektfreier Grafik-Snapshot mit VRAM/OAM/Paletten/Registern, Serial-/Audio-Status sowie KEY1, PPU-FIFO/Fetcher, DMA/HDMA, Boot-ROM/FF50 und ROM-Info) und Mock-8-Referenzkern
-- `debugger/tests/` – Formatierung (Hex, Adressen, Hex-Dump), NES-Grafik-Helfer (OAM-Dekodierung, Pattern-Vorschau, Tilemap mit Scroll/Mirroring/Sprites exakt gegen den PPU-Framebuffer, Tile-Klick-Daten, Paletten-Swatches) und GB/GBC-Grafik-Helfer (DMG/CGB-Tilemap, Patterns, OAM, Paletten, LCD inkl. PPU-Pipeline, Serial-/Audio-Dekodierung sowie ROM-Info/KEY1/DMA/Boot-ROM-Zeilen)
+- `frontend/tests/` – Frontend-Logik inkl. Adapter zum echten NES-Kern (ROM-Laden, Frame-Budget, Eingabe, Framebuffer, Debugger-Snapshot, 6502-Disassembler, seiteneffektfreier Speicherzugriff, Breakpoints, BRK/JAM-Halt, Grafik-Snapshot mit Scroll/Mirroring/Bänken und Pixelvergleich der Tilemap mit dem PPU-Framebuffer, kompakte Save-States plus Legacy-Format, Mock-Fallback), GB/GBC-Adapter (WASM, DMG/CGB, Mapper inkl. großer MBC5-ROMs, Audio, Save-States v3 inkl. Ablehnung von v1/v2, Serial-Host und gekoppelte Adapter, LinkCable mit Lockstep/Statistik, SM83-Disassembler, seiteneffektfreier Grafik-Snapshot mit VRAM/OAM/Paletten/Registern, Serial-/Audio-Status sowie KEY1, PPU-FIFO/Fetcher, DMA/HDMA, Boot-ROM/FF50 und ROM-Info), SMS/GG-Adapter (Modellwahl sms/gg, Demo-ROMs, Fremdformat-Ablehnung, Frame-Takt, Audio-Downmix, Eingabe inkl. Pause/Start-NMI, Save-State-Umschlag v1 mit Modell-/Längenprüfung, seiteneffektfreie Snapshots, Breakpoints/Stepping, Z80-Disassembler, Registry) und Mock-8-Referenzkern
+- `debugger/tests/` – Formatierung (Hex, Adressen, Hex-Dump), NES-Grafik-Helfer (OAM-Dekodierung, Pattern-Vorschau, Tilemap mit Scroll/Mirroring/Sprites exakt gegen den PPU-Framebuffer, Tile-Klick-Daten, Paletten-Swatches), GB/GBC-Grafik-Helfer (DMG/CGB-Tilemap, Patterns, OAM, Paletten, LCD inkl. PPU-Pipeline, Serial-/Audio-Dekodierung sowie ROM-Info/KEY1/DMA/Boot-ROM-Zeilen) und SMS/GG-Grafik-Helfer (CRAM-Farben SMS/GG, Mode-4-/TMS-Sprites, Register-, Line-IRQ-, Scroll-, PSG- und Z80-Zeilen)
 
 Die drei NES-Demo-ROMs `polycore-demo.nes`, `polycore-mmc1-scroll.nes` und `polycore-mmc3.nes` werden vollständig aus dem Quelltext in `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut. Die beiden SMS-/GG-Demo-ROMs `polycore-sms-demo.sms` und `polycore-gg-demo.gg` entstehen ebenso aus `scripts/make-sms-roms.js` mit `scripts/asmz80.js`. Alle Demo-ROMs enthalten keine fremden Daten und dürfen frei weitergegeben werden.
 Die Game-Boy-Test-ROMs (`dmg_basic.gb`, `cgb_basic.gb`, `apu_test.gb`, MBC1/2/3/5- und RTC-Tests, `serial_link_master.gb`, `serial_link_slave.gb`, `audio_wave_test.gb` sowie die zwölf Runde-7-ROMs `mbc5_large_test.gb`, `double_speed_test.gb`, `ppu_timing_test.gb`, `ppu_stat_test.gb`, `apu_quirks_test.gb`, `oam_dma_test.gb`, `hdma_gdma_test.gb`, `boot_state_test.gb`, `ppu_fifo_test.gb`, `oam_bug_test.gb`, `lcd_glitch_test.gb`, `dma_bus_test.gb`) liegen unter `tests/roms/gb/`.

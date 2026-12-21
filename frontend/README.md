@@ -4,9 +4,11 @@ Static web frontend and debugger for PolyCore. It runs in any modern browser
 with no build step and no npm dependencies. The NES runs on the real core in
 `core/` + `systems/nes/` through `src/nes-adapter.js`; Game Boy (DMG) and
 Game Boy Color (CGB) run on the real WebAssembly core in `systems/gb/` through
-`src/gb-adapter.js`; every other system in the selector uses the **Mock-8 demo
-core**. See [`src/core-interface.md`](./src/core-interface.md) for the core
-contract and the adapter notes.
+`src/gb-adapter.js`; Sega Master System (SMS) and Game Gear (GG) run on the
+pure-JS core in `systems/sms/` through `src/sms-adapter.js`; every other
+system in the selector uses the **Mock-8 demo core**. See
+[`src/core-interface.md`](./src/core-interface.md) for the core contract and
+the adapter notes.
 
 ## Start
 
@@ -21,8 +23,9 @@ python3 -m http.server 8080        # http://localhost:8080/frontend/
 `PORT=8080 node frontend/serve.mjs` changes the port. Keep the server rooted
 at the repository root: the page imports modules from `../debugger/src/`, the
 real cores from `/core/` and `/systems/`, and fetches the demo ROMs from
-`/tests/roms/` (`polycore-demo.nes`, `gb/dmg_basic.gb`, `gb/cgb_basic.gb`;
-`serve.mjs` allows those paths and serves `.wasm` as `application/wasm`). Opening
+`/tests/roms/` (`polycore-demo.nes`, `gb/dmg_basic.gb`, `gb/cgb_basic.gb`,
+`polycore-sms-demo.sms`, `polycore-gg-demo.gg`; `serve.mjs` allows those paths
+and serves `.wasm` as `application/wasm`). Opening
 `index.html` directly via `file://` does not work (ES modules).
 
 ## Tests
@@ -45,34 +48,47 @@ graphics/audio/serial snapshots, KEY1, PPU FIFO/fetcher/timing, DMA/HDMA,
 boot ROM/FF50 and ROM-info snapshots, version-3 save states and the clear
 rejection of old v1/v2 states, serial host `sendByte`/`onSerialByte`, two
 coupled adapters, SM83 registers and disassembler, registry entries), the
+SMS/GG adapter (model selection `sms`/`gg`, demo ROMs, rejection of foreign
+formats, frame timing and cycles, SMS mono / GG stereo-to-mono audio, input
+including SMS Pause and GG Start NMI edges, save-state envelope v1 with
+model/length validation, side-effect-free graphics/debug snapshots,
+breakpoints/stepping, Z80 disassembler, registry entries), the
 link cable (`LinkCable`: coupling, lockstep frames, partner input mask,
 transfer stats), the Mock-8 CPU/audio/renderer/save
 states/disassembler, the demo ROM assembler and program, display sizing, input
 mapping, save-state storage, settings, the audio engine wrapper and the
-debugger format, NES graphics helpers (including tilemap rendering) and
+debugger format, NES graphics helpers (including tilemap rendering),
 GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD incl. PPU pipeline, serial,
-audio and system/ROM-info rows).
+audio and system/ROM-info rows) and SMS/GG helpers (SMS/GG CRAM colours,
+VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
 Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
 
-- System selector (19 systems, phases 1–4) with per-system resolution, pixel
+- System selector (20 systems, phases 1–4) with per-system resolution, pixel
   aspect ratio and demo palette. Each option and the status bar show what runs:
-  "real core" for the NES (`core/` + `systems/nes/`) and for GB and GBC
+  "real core" for the NES (`core/` + `systems/nes/`), for GB and GBC
   (`systems/gb/`, WebAssembly; separate "GB · real core — Game Boy" and
-  "GBC · real core — Game Boy Color" entries), "demo core" / "Mock-8 demo core"
-  for every other system. Switching systems reloads the demo on the matching
-  core. After loading, GB/GBC follow the mode the core detects in the ROM
-  header (CGB flag), so a CGB ROM also loaded from a `.gb` file selects GBC
-  and a DMG ROM selects GB.
+  "GBC · real core — Game Boy Color" entries) and for SMS and GG
+  (`systems/sms/`, pure JS; separate "SMS · real core — Sega Master System"
+  and "GG · real core — Sega Game Gear" entries), "demo core" / "Mock-8 demo
+  core" for every other system. Switching systems reloads the demo on the
+  matching core. After loading, GB/GBC follow the mode the core detects in the
+  ROM header (CGB flag), so a CGB ROM also loaded from a `.gb` file selects GBC
+  and a DMG ROM selects GB; SMS/GG follow the model the core detects from the
+  Sega header (or the descriptor for headerless ROMs).
 - ROM drag & drop anywhere on the window, plus "Open ROM" file picker and a
   built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mappers 0–4: NROM, MMC1,
   UxROM, CNROM, MMC3) run on the real NES core; GB/GBC ROMs (`.gb`, `.gbc`,
-  MBC1/MBC3/MBC5) run on the real WASM core. Built-in demo ROMs per real core:
-  `tests/roms/polycore-demo.nes`, `tests/roms/gb/dmg_basic.gb` (GB) and
-  `tests/roms/gb/cgb_basic.gb` (GBC), with a Mock-8 fallback when a demo cannot
-  be fetched. Other systems run files on the Mock-8 demo core. Unambiguous
+  MBC1/MBC3/MBC5) run on the real WASM core; SMS/GG ROMs (`.sms`, `.gg`, Z80 +
+  VDP + SN76489 PSG + Sega mapper) run on the real JS core. Foreign formats
+  (NES, GB/GBC, Mega Drive) and empty/too-small files are rejected with a
+  readable message before the core starts. Built-in demo ROMs per real core:
+  `tests/roms/polycore-demo.nes`, `tests/roms/gb/dmg_basic.gb` (GB),
+  `tests/roms/gb/cgb_basic.gb` (GBC), `tests/roms/polycore-sms-demo.sms` (SMS)
+  and `tests/roms/polycore-gg-demo.gg` (GG), with a Mock-8 fallback when a demo
+  cannot be fetched. Other systems run files on the Mock-8 demo core. Unambiguous
   extensions switch the system automatically. Files never leave the browser.
 - Canvas with aspect-correct, pixel-crisp scaling (whole-number vertical
   scale when it fits, `image-rendering: pixelated`).
@@ -91,6 +107,12 @@ headless browser; see "Verified" below.
   version 3). The slot was left unchanged.`); the shelf marks them
   `incompatible (old GB save vN) — overwrite or delete`, hides Load and
   offers Overwrite/Delete, and a rejected load leaves slot and core intact.
+  SMS/GG states use the versioned envelope `{ format: 'polycore-sms-state',
+  version: 1, model, core: Sms.saveState() }`; `loadState` validates format,
+  version, model and array lengths before touching the core and keeps the
+  previous state on error (`Not a Master System / Game Gear save state`,
+  `Unsupported ... version: N`, `SMS/GG save state is incomplete: …`,
+  `Save state is for Game Gear, not Master System`).
 - Link cable (GB/GBC): the "Link" transport button opens a panel with quick
   test-ROM buttons (`serial_link_master.gb`, `serial_link_slave.gb`,
   `audio_wave_test.gb`) and a "Round 7 ROMs" grid with all twelve new test
@@ -109,16 +131,19 @@ headless browser; see "Verified" below.
   (Web Audio starts on the first click or key press).
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
   with N/V/D/I/Z/C flags; GB/GBC: SM83 A/B/C/D/E/H/L/F + PC/SP, pairs BC/DE/HL,
-  flags Z/N/H/C and a Mode counter DMG/CGB; Mock-8: pair layout),
-  disassembly around PC (6502 decoder on the NES, SM83 decoder in
-  `gb-disasm.js` on GB/GBC), memory hex viewer with
+  flags Z/N/H/C and a Mode counter DMG/CGB; SMS/GG: Z80 A/F/B/C/D/E/H/L +
+  IX/IY/I/R/PC/SP, pairs BC/DE/HL/IX/IY, alternate registers AF'/BC'/DE'/HL',
+  flags S/Z/H/PV/N/C and interrupt status IM/IFF1/IFF2/HALT/EI delay/IRQ/NMI;
+  Mock-8: pair layout), disassembly around PC (6502 decoder on the NES, SM83
+  decoder in `gb-disasm.js` on GB/GBC, Z80 decoder in `sms-disasm.js` on
+  SMS/GG), memory hex viewer with
   jump-to-address/paging/follow-PC, breakpoints (gutter click or address entry),
   step instruction, run/pause/reset, frame and tick counters, live refresh
   while running. On the NES core the memory viewer reads `$2000-$401F`
   side-effect free via the core's peek access (`Nes.peekRead`): PPU flags and
   latches, VRAM addresses, the APU frame IRQ and controller shift registers
   stay untouched. The debugger's "PPU Graphics" section shows real graphics
-  for NES, GB and GBC; Mock-8 hides it.
+  for NES, GB/GBC and SMS/GG; Mock-8 hides it.
   - **NES**: Nametable tab with a 256×240 tilemap of the actual PPU output
     (scroll X/Y, horizontal/vertical/four-screen/single-screen mirroring,
     sprite overlay toggle, tile click info with index, palette, attribute,
@@ -139,6 +164,20 @@ headless browser; see "Verified" below.
     HDMA1–2, HDMA3–4, HDMA5 and GDMA registers). The data comes from a
     side-effect-free `PGB3` peek of the live WASM core via
     `getGraphicsSnapshot()`; `PGB1` magic, version 3.
+  - **SMS/GG**: the "PPU Graphics" section gets a third tab bar with VRAM
+    (16 KiB in 256-byte pages, Prev/Next), CRAM (32 colours with SMS 6-bit or
+    GG 12-bit RGB hex and register bytes), Sprites (Mode-4 64-entry or TMS
+    32-entry SAT list with Y/X/screen X/tile/attributes, size, zoom, flags and
+    off-screen dimming), Registers (R0–R10 decoded: mode, display, IRQ
+    enables, TMS/Mode-4 table bases, SAT size, backdrop, scroll, line IRQ
+    reload), Line IRQ (line IRQ enabled/pending, down-counter/reload, VDP
+    line/dot, VBlank IRQ, status flags, IRQ line), Scroll (R8/R9, latched Y,
+    H/V scroll locks, name table base), PSG (CH1–CH3 tone period/volume in dB
+    and output level, CH4 noise mode/rate/LFSR/volume, GG stereo port `$06`,
+    active register latch, clock accumulator) and Z80 (main and alternate
+    registers, pairs, flags, IM/IFF/IRQ/NMI/EI-delay/HALT, I/R, cycles). The
+    data comes side-effect free from `getGraphicsSnapshot()` (`kind: 'sms'`)
+    via `debugger/src/sms-graphics.js`.
   BRK is shown as a transient status/toast while the CPU keeps running; a
   JAM/KIL halt freezes the CPU and shows Halted.
 
@@ -169,11 +208,13 @@ frontend/
   src/
     app.js              app controller (loop, transport, save states, wiring)
     styles.css          UI styles
-    core-interface.md   core contract (v1), NES/GB adapter notes/gaps, Mock-8 reference
-    systems.js          system catalogue (resolution, PAR, fps, extensions; GB and GBC separate)
-    core-registry.js    system -> core factory map (NES -> NesAdapter, GB/GBC -> GbAdapter, Mock-8 fallback)
+    core-interface.md   core contract (v1), NES/GB/SMS adapter notes/gaps, Mock-8 reference
+    systems.js          system catalogue (resolution, PAR, fps, extensions; GB/GBC and SMS/GG separate)
+    core-registry.js    system -> core factory map (NES -> NesAdapter, GB/GBC -> GbAdapter, SMS/GG -> SmsAdapter, Mock-8 fallback)
     nes-adapter.js      bridges the core interface <-> core/ + systems/nes/
     gb-adapter.js       bridges the core interface <-> systems/gb/ WASM core (DMG/CGB)
+    sms-adapter.js      bridges the core interface <-> systems/sms/ core (SMS/GG)
+    sms-disasm.js       Z80 disassembler (main, CB, ED, DD/FD, DDCB/FDCB)
     link-cable.js       couples two GB/GBC cores over serial (lockstep frames, stats)
     gb-disasm.js        SM83 disassembler
     mock-core.js        Mock-8 reference core (CPU, memory, audio, save states, debug)
@@ -195,9 +236,11 @@ debugger/
     format.js           hex/address/hex-dump helpers
     nes-graphics.js     DOM-free NES graphics helpers (OAM decode, pattern preview, tilemap render, palette swatches)
     gb-graphics.js      DOM-free GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD/PPU, serial/audio/system rows)
+    sms-graphics.js     DOM-free SMS/GG helpers (CRAM colours, VDP mode, sprites, register/IRQ/scroll/PSG/Z80 rows)
   tests/format.test.mjs
   tests/nes-graphics.test.mjs
   tests/gb-graphics.test.mjs
+  tests/sms-graphics.test.mjs
 ```
 
 ## Mock-8 quick reference
@@ -214,6 +257,43 @@ debugger/
 
 ## Verified
 
+- Round 8: `npm test --prefix frontend`: 201 tests, all passing (Node 24, no
+  packages). Root `npm test`: 407 tests, all passing (NES, GB/GBC, SMS/GG core
+  tests, shared core, frontend and debugger). `npm run build` succeeds
+  (115 files, 10954.9 KiB). Browser check with real Chromium screenshots
+  (saved under `out/`):
+  - **SMS main page** (`out/round8-sms-vram.png`): switching the selector to
+    `SMS · real core — Sega Master System` loaded `polycore-sms-demo.sms` on
+    the real SMS/GG core (status `SMS · 256×192 · PAR 1:1`, `real Sega Master
+    System / Game Gear core`); the debugger showed `SMS/GG Z80`, `MODEL Master
+    System`, PC `$01CA`, HALT set, and the VRAM tab with 16 KiB in 256-byte
+    pages (`$0000-$00FF · page 1/64`). Holding `ArrowRight` moved the player
+    sprite right (`$C000` 100 → 142); `X` (button 1) and `Enter` (Pause)
+    incremented the demo's counter at `$C004` from 0 to 1, and the game kept
+    running at ~60 fps.
+  - **SMS debugger tabs** (`out/round8-sms-cram.png`,
+    `out/round8-sms-sprites.png`, `out/round8-sms-registers.png`,
+    `out/round8-sms-lineirq.png`, `out/round8-sms-scroll.png`,
+    `out/round8-sms-psg.png`, `out/round8-sms-z80.png`): all seven tabs
+    rendered live data. CRAM showed 32 colour swatches and the 6-bit CRAM
+    bytes with the SMS explanation; Sprites listed 2 Mode-4 sprites for SAT
+    `$3F00` (player X `$8E`/Y 63/tile 03, 8×8, off-screen dimming); Registers
+    decoded R0 `$04` (Mode 4), R1 `$60` (display + VBlank IRQ), R2 `$FF`
+    (name table `$3800`), R5 `$FF` (SAT `$3F00`), R7 `$00` (backdrop 16);
+    Line IRQ showed line IRQ disabled, VBlank enabled, down-counter 254 /
+    reload 255; Scroll showed R8 → 37 px, R9 latched at 0, name table
+    `$3800`; PSG showed CH1 `$1F5` 0 dB, CH2 `$1A3` −4 dB, CH3/CH4 mute with
+    noise LFSR, mono mixing and latch ch 1; Z80 showed A `$02`, F `$10`,
+    PC `$01CA`, IX/IY `$0000`, alternate registers `$0000`, flag H set, IM 1,
+    IFF1/IFF2 on, `HALT halted`, I `$00`/R `$1C` and the live cycle count.
+  - **Game Gear** (`out/round8-gg-psg.png`, `out/round8-gg-sprites.png`):
+    switching to `GG · real core — Sega Game Gear` loaded
+    `polycore-gg-demo.gg` at 160×144 (`MODEL Game Gear`, title `GG ·
+    PolyCore`); holding `ArrowLeft` moved the sprite left (`$C000` 100 → 64)
+    and `Enter` (Start) incremented `$C004` to 1. The PSG tab showed stereo
+    `$21` (`GG port $06: CH1 R · CH2 L · CH3 off · CH4 off`), CH1 `$1F6`
+    0 dB, CH2 `$1A3` −4 dB, CH3/CH4 mute; the Sprites tab listed the two
+    Game Gear sprites in Mode 4.
 - Round 7: `npm test --prefix frontend`: 184 tests, all passing (Node 24, no
   packages). Root `npm test`: 344 tests, all passing (NES core, shared core,
   frontend and debugger). `npm run build` succeeds (104 files, 10759.6 KiB,
