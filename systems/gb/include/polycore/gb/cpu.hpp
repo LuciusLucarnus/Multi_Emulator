@@ -25,6 +25,8 @@ public:
     // Sets the post-boot register values (Game Boy without boot ROM).
     void reset(bool cgb);
     void set_post_boot_registers(bool cgb);
+    // Power-on state used when a boot ROM is mapped (PC = 0, registers 0).
+    void power_on_reset();
 
     // Executes one instruction (or services an interrupt). Returns T-cycles.
     int step();

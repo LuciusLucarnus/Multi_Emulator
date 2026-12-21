@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { SaveStateStore, SaveStateError, SLOT_COUNT, SAVE_PREFIX } from '../src/save-states.js';
+import { SaveStateStore, SaveStateError, SLOT_COUNT, SAVE_PREFIX, isLegacyGbState } from '../src/save-states.js';
 import { createMemoryStorage } from '../src/storage.js';
 
 const sampleState = () => ({ format: 'test-state', version: 1, system: 'nes', regs: { A: 1 }, ram: 'AAAA' });
@@ -9,6 +9,17 @@ const sampleState = () => ({ format: 'test-state', version: 1, system: 'nes', re
 test('constants match the UI contract', () => {
   assert.equal(SLOT_COUNT, 4);
   assert.equal(SAVE_PREFIX, 'polycore.v1.state');
+});
+
+test('isLegacyGbState flags only old GB/GBC save-state envelopes (v1/v2)', () => {
+  assert.equal(isLegacyGbState({ system: 'gb', version: 1, state: 'x' }), true);
+  assert.equal(isLegacyGbState({ system: 'gbc', version: 2, state: 'x' }), true);
+  assert.equal(isLegacyGbState({ system: 'gb', version: 3, state: 'x' }), false);
+  assert.equal(isLegacyGbState({ system: 'gbc', version: 3, state: 'x' }), false);
+  assert.equal(isLegacyGbState({ system: 'nes', version: 1, state: 'x' }), false);
+  assert.equal(isLegacyGbState({ system: 'gb' }), false);
+  assert.equal(isLegacyGbState(null), false);
+  assert.equal(isLegacyGbState('gb'), false);
 });
 
 test('save, load, inspect, list, count and delete work per system', () => {

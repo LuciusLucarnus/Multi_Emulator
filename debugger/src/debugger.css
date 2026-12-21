@@ -703,8 +703,12 @@
 }
 
 .dbg-gb-tabs .dbg-tab {
-  padding: 0 3px;
-  font-size: 10px;
+  padding: 0 2px;
+  font-size: 9.5px;
+}
+
+.dbg-lcd {
+  margin-bottom: 2px;
 }
 
 .dbg-gfx-sub {

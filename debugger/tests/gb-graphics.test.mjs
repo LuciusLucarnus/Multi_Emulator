@@ -9,6 +9,8 @@ import {
   decodeLcdc,
   decodeStat,
   gbPaletteColors,
+  gbSerialRows,
+  gbAudioRows,
   rgb555ToRgb,
   gbTileDataOffset,
   gbMapBase,
@@ -348,4 +350,81 @@ test('decodeGbOam, gbSpriteFlags, decodeLcdc and decodeStat decode live register
     oamIrq: true,
     lycIrq: true,
   });
+});
+
+// ------------------------------------------------------------------ serial / audio rows
+
+test('gbSerialRows formats SB, SC, running transfer and link state', () => {
+  const active = gbSerialRows({
+    sb: 0xa1,
+    sc: 0xfe,
+    scStored: 0x80,
+    bitsLeft: 8,
+    shiftOut: 0,
+    timer: 0,
+    transferring: true,
+    internalClock: false,
+    externalClock: true,
+    linked: true,
+  });
+  assert.deepEqual(active.map((r) => r[0]), ['SB', 'SC', 'Transfer', 'Link']);
+  assert.equal(active[0][1], '$A1');
+  assert.equal(active[1][1], '$FE');
+  assert.match(active[1][2], /bit 7 set/);
+  assert.match(active[1][2], /external clock selected/);
+  assert.equal(active[2][1], 'running');
+  assert.match(active[2][2], /8 bits left/);
+  assert.match(active[2][2], /shift out \$00/);
+  assert.equal(active[3][1], 'linked');
+  assert.match(active[3][2], /partner core coupled/);
+
+  const idle = gbSerialRows({
+    sb: 0x31,
+    sc: 0x7e,
+    scStored: 0,
+    bitsLeft: 0,
+    shiftOut: 0,
+    timer: 0,
+    transferring: false,
+    internalClock: false,
+    externalClock: false,
+    linked: false,
+  });
+  assert.equal(idle[0][1], '$31');
+  assert.equal(idle[1][1], '$7E');
+  assert.match(idle[1][2], /bit 7 clear/);
+  assert.match(idle[1][2], /normal 8192 Hz clock/);
+  assert.equal(idle[2][1], 'idle');
+  assert.equal(idle[3][1], 'not linked');
+  assert.match(active[1][2], /normal 8192 Hz clock/);
+  const fast = gbSerialRows({ sb: 1, sc: 0xfd, scStored: 0x82, bitsLeft: 4, shiftOut: 0, timer: 12, transferring: true, internalClock: true, externalClock: false, linked: false });
+  assert.match(fast[1][2], /internal clock selected · CGB fast clock/);
+  assert.match(fast[2][2], /4 bits left/);
+  assert.deepEqual(gbSerialRows(null), [['Serial', '—', 'no serial state']]);
+});
+
+test('gbAudioRows formats NR52, active channels, NR50 and NR51', () => {
+  const rows = gbAudioRows({ powered: true, nr52: 0xf2, nr50: 0x77, nr51: 0xff, channels: [false, true, false, false] });
+  assert.deepEqual(rows.map((r) => r[0]), ['NR52', 'Channels', 'NR50', 'NR51']);
+  assert.equal(rows[0][1], '$F2');
+  assert.match(rows[0][2], /APU on/);
+  assert.match(rows[0][2], /CH2 on/);
+  assert.match(rows[0][2], /CH1 off/);
+  assert.equal(rows[1][1], 'CH2');
+  assert.match(rows[1][2], /CH2 active/);
+  assert.equal(rows[2][1], '$77');
+  assert.match(rows[2][2], /left 7 · right 7/);
+  assert.equal(rows[3][1], '$FF');
+  assert.match(rows[3][2], /CH1 L\+R · CH2 L\+R · CH3 L\+R · CH4 L\+R/);
+
+  const wave = gbAudioRows({ powered: true, nr52: 0xf4, nr50: 0x77, nr51: 0x44, channels: [false, false, true, false] });
+  assert.equal(wave[1][1], 'CH3');
+  assert.match(wave[3][2], /CH1 off · CH2 off · CH3 L\+R · CH4 off/);
+
+  const off = gbAudioRows({ powered: false, nr52: 0x70, nr50: 0, nr51: 0, channels: [false, false, false, false] });
+  assert.equal(off[0][1], '$70');
+  assert.match(off[0][2], /APU off/);
+  assert.equal(off[1][1], '—');
+  assert.match(off[1][2], /no channel active/);
+  assert.deepEqual(gbAudioRows(null), [['Audio', '—', 'no APU state']]);
 });

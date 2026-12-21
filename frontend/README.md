@@ -39,11 +39,16 @@ side-effect-free `readMemory` for `$2000-$401F`, breakpoints, BRK/JAM halt
 handling, graphics snapshot including the four-screen nametable bank, compact
 save states with palette-index RLE plus legacy base64 states, reset/loadROM,
 Mock-8 fallback for systems without a real core), the real GB/GBC adapter
-(WASM core, DMG/CGB detection, mappers, audio, save states, SM83 registers and
-disassembler, registry entries), the Mock-8 CPU/audio/renderer/save
+(WASM core, DMG/CGB detection, MBC1/MBC2/MBC3 (+RTC)/MBC5, audio, PGB3
+graphics/audio/serial snapshots, version-3 save states and the clear
+rejection of old v1/v2 states, serial host `sendByte`/`onSerialByte`, two
+coupled adapters, SM83 registers and disassembler, registry entries), the
+link cable (`LinkCable`: coupling, lockstep frames, partner input mask,
+transfer stats), the Mock-8 CPU/audio/renderer/save
 states/disassembler, the demo ROM assembler and program, display sizing, input
 mapping, save-state storage, settings, the audio engine wrapper and the
-debugger format and NES graphics helpers (including tilemap rendering).
+debugger format, NES graphics helpers (including tilemap rendering) and
+GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD, serial and audio rows).
 Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
@@ -76,8 +81,23 @@ headless browser; see "Verified" below.
   encoding (`nes-palette-rle-v1`, fallback to raw base64 for non-palette
   pixels) plus the PPU position, so loading while paused shows the saved
   picture immediately; old raw-base64 framebuffer states and states without a
-  framebuffer still load. GB/GBC states use the core's PGB1 blob (tagged `gb`
-  or `gbc`); slots are kept per system.
+  framebuffer still load. GB/GBC states use the core's PGB3 blob (PGB1
+  magic, version 3, tagged `gb` or `gbc`); slots are kept per system. Old
+  GB/GBC slots with v1/v2 are rejected before the core runs with a clear
+  message (`Game Boy save-state version N is no longer supported (current
+  version 3). The slot was left unchanged.`); the shelf marks them
+  `incompatible (old GB save vN) — overwrite or delete`, hides Load and
+  offers Overwrite/Delete, and a rejected load leaves slot and core intact.
+- Link cable (GB/GBC): the "Link" transport button opens a panel with quick
+  test-ROM buttons (`serial_link_master.gb`, `serial_link_slave.gb`,
+  `audio_wave_test.gb`), a second GB/GBC core on a 160×144 partner screen
+  with its own on-screen pad and ROM picker (file or test ROM), a
+  Connect/Disconnect button and live transfer stats. Coupled cores run in
+  lockstep (256-cycle slices, partner first, framebuffer sync per frame) over
+  the serial port; Connect resets both cores so serial ROMs start together
+  and the partner runs while the main game runs. The other two test ROMs
+  (and the existing GB tests) are also available as buttons on
+  `gb-test.html`.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
@@ -103,9 +123,11 @@ headless browser; see "Verified" below.
     outline in cyan, CGB attributes), Patterns (`$8000` unsigned and `$8800`
     signed, 128×128 tiles with palette colours), OAM (40 sprites with Y, X,
     tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 shade mapping or CGB BG
-    and OBJ palettes 0–7 with RGB555 hex) and LCD (LCDC, STAT, LY, LYC,
-    SCX/SCY, WX/WY). The data comes from a side-effect-free `PGB1` peek of the
-    live WASM core via `getGraphicsSnapshot()`.
+    and OBJ palettes 0–7 with RGB555 hex), LCD (LCDC, STAT, LY, LYC,
+    SCX/SCY, WX/WY), Serial (SB, SC with clock/fast-clock note, running
+    transfer or idle, linked yes/no) and Audio (NR52, active channels,
+    NR50, NR51). The data comes from a side-effect-free `PGB3` peek of the
+    live WASM core via `getGraphicsSnapshot()`; `PGB1` magic, version 3.
   BRK is shown as a transient status/toast while the CPU keeps running; a
   JAM/KIL halt freezes the CPU and shows Halted.
 
@@ -141,6 +163,7 @@ frontend/
     core-registry.js    system -> core factory map (NES -> NesAdapter, GB/GBC -> GbAdapter, Mock-8 fallback)
     nes-adapter.js      bridges the core interface <-> core/ + systems/nes/
     gb-adapter.js       bridges the core interface <-> systems/gb/ WASM core (DMG/CGB)
+    link-cable.js       couples two GB/GBC cores over serial (lockstep frames, stats)
     gb-disasm.js        SM83 disassembler
     mock-core.js        Mock-8 reference core (CPU, memory, audio, save states, debug)
     mock-renderer.js    software renderer for the mock core framebuffer
@@ -148,7 +171,7 @@ frontend/
     demo-rom.js         two-pass assembler + built-in demo ROM
     input.js            button bits, key/pad maps, remapping, InputManager
     display.js          aspect ratio + pixel-crisp canvas sizing helpers
-    save-states.js      localStorage save slots
+    save-states.js      localStorage save slots (incl. legacy GB v1/v2 detection)
     settings.js         persisted settings
     audio.js            Web Audio wrapper (gain/mute, sample queue)
     bytes.js            base64/FNV-1a helpers
@@ -160,7 +183,7 @@ debugger/
     debugger.css        panel styles (scoped under .dbg)
     format.js           hex/address/hex-dump helpers
     nes-graphics.js     DOM-free NES graphics helpers (OAM decode, pattern preview, tilemap render, palette swatches)
-    gb-graphics.js      DOM-free GB/GBC graphics helpers (tilemap, patterns, OAM, palettes, LCD decode)
+    gb-graphics.js      DOM-free GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD, serial/audio rows)
   tests/format.test.mjs
   tests/nes-graphics.test.mjs
   tests/gb-graphics.test.mjs
@@ -180,6 +203,35 @@ debugger/
 
 ## Verified
 
+- Round 6: `npm test --prefix frontend`: 169 tests, all passing (Node 24, no
+  packages). Root `npm test`: 329 tests, all passing (NES core, shared core,
+  frontend and debugger). `npm run build` succeeds (91 files).
+- Round 6 browser check with real Chromium screenshots (saved under `out/`):
+  - **Link cable** (`out/round6-link-connected.png`): GB demo switched to
+    `serial_link_master.gb`, partner `serial_link_slave.gb` loaded in the
+    panel, Connect clicked while the master had already run standalone
+    (frame 46); Connect reset both cores, the status showed `Connected`, the
+    transfer stats read `Transfers: 8 main, 2 partner · main sent $4B /
+    received $FF`, both cores were at frame 72, RAM marker `$C010` was `$5A`
+    on both, the master received `A1 A2` (`$C000/$C001`) and the partner
+    received `31 32`; both serial snapshots reported `linked: true`.
+  - **Serial tab** (`out/round6-debugger-serial.png`): SB `$FF`, SC `$7F`
+    (`bit 7 clear · internal clock selected · normal 8192 Hz clock`),
+    Transfer `idle`, Link `linked` (while the cable was coupled).
+  - **Audio tab** (`out/round6-debugger-audio.png`): after loading
+    `audio_wave_test.gb` on the main console the Audio tab showed NR52 `$F4`
+    (`APU on · CH1 off · CH2 off · CH3 on · CH4 off`), Channels `CH3 active`,
+    NR50 `$77` and NR51 `$44` (`CH3 L+R`); the snapshot matched
+    `audio.channels:[false,false,true,false]` and the cable had disconnected
+    cleanly when the main ROM changed.
+  - **Legacy save slot** (`out/round6-legacy-slot.png`): a v1 GB slot injected
+    into slot 2 was listed as `incompatible (old GB save v1) — overwrite or
+    delete` with only `Overwrite` and `×` (no Load); clicking the row's load
+    path through `_loadSlot` returned false, showed `Could not load slot 2:
+    Game Boy save-state version 1 is no longer supported (current version
+    3). The slot was left unchanged.`, kept the raw slot payload identical and
+    did not touch the running core. The pre-existing v1 slot 1 was flagged the
+    same way.
 - Round 5: `npm test --prefix frontend`: 153 tests, all passing (Node 24, no
   packages). Root `npm test`: 313 tests, all passing (NES core, shared core,
   frontend and debugger). `npm run build` succeeds.

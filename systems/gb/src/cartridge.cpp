@@ -1,6 +1,7 @@
 #include "polycore/gb/cartridge.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <ctime>
 
 namespace polycore::gb {
@@ -109,6 +110,32 @@ void Rtc::write_register(uint8_t index, uint8_t value) {
     latch();
 }
 
+void Rtc::persist_export(uint32_t& seconds, uint8_t& flags, uint32_t& saved_host) {
+    sync();
+    seconds = seconds_;
+    flags = static_cast<uint8_t>((halt_ ? 1 : 0) | (carry_ ? 2 : 0));
+    saved_host = base_host_;
+}
+
+void Rtc::persist_import(uint32_t seconds, uint8_t flags, uint32_t saved_host) {
+    const uint32_t now = host_now();
+    halt_ = (flags & 1) ? 1 : 0;
+    carry_ = (flags & 2) ? 1 : 0;
+    uint64_t total = static_cast<uint64_t>(seconds) % kCycleSeconds;
+    // Account for host time that passed while the save file was on disk;
+    // the RTC never jumps backwards.
+    if (!halt_ && now > saved_host) {
+        total += static_cast<uint64_t>(now - saved_host);
+        if (total >= kCycleSeconds) {
+            total %= kCycleSeconds;
+            carry_ = 1;
+        }
+    }
+    seconds_ = static_cast<uint32_t>(total);
+    base_host_ = now;
+    encode_latched();
+}
+
 void Rtc::serialize(StateIO& s) {
     s.value(seconds_);
     s.value(halt_);
@@ -197,6 +224,12 @@ void Cartridge::parse_header() {
             header_.has_ram = (header_.cart_type >= 0x02);
             header_.has_battery = (header_.cart_type == 0x03);
             break;
+        case 0x05:
+        case 0x06:
+            mapper_ = Mapper::MBC2;
+            header_.has_ram = true;  // built-in 512 x 4 bit RAM
+            header_.has_battery = (header_.cart_type == 0x06);
+            break;
         case 0x0F:
         case 0x10:
         case 0x11:
@@ -238,7 +271,9 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
 
     if (mapper_ == Mapper::Unsupported) {
         if (error) {
-            *error = "unsupported cartridge type 0x" + std::to_string(header_.cart_type);
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "unsupported cartridge type 0x%02X", header_.cart_type);
+            *error = buf;
         }
         rom_.clear();
         return false;
@@ -266,6 +301,7 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
         case 0x05: ram_bytes = 64 * 1024; break;
         default: ram_bytes = 0; break;
     }
+    if (mapper_ == Mapper::MBC2) ram_bytes = 512;
     if (header_.has_ram && ram_bytes == 0) ram_bytes = 8 * 1024;
     if (!header_.has_ram) ram_bytes = 0;
     ram_.assign(ram_bytes, 0x00);
@@ -311,6 +347,12 @@ uint16_t Cartridge::map_high_bank() const {
         case Mapper::MBC1: {
             uint16_t b = uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
             if ((b & 0x1F) == 0) b |= 0x01;
+            bank = b;
+            break;
+        }
+        case Mapper::MBC2: {
+            uint16_t b = bank1_ & 0x0F;
+            if (b == 0) b = 1;
             bank = b;
             break;
         }
@@ -374,6 +416,9 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
             return read_ram_byte(0, offset);
         case Mapper::MBC1:
             return read_ram_byte(banking_mode_ ? uint8_t(bank2_ & 0x03) : 0, offset);
+        case Mapper::MBC2:
+            if (ram_.size() < 512) return 0xFF;
+            return uint8_t(0xF0 | (ram_[offset & 0x1FF] & 0x0F));
         case Mapper::MBC3:
             if (ram_bank_ < 0x08) return read_ram_byte(uint8_t(ram_bank_), offset);
             if (header_.has_rtc && ram_bank_ >= 0x08 && ram_bank_ <= 0x0C) {
@@ -396,6 +441,9 @@ void Cartridge::write_ram(uint16_t addr, uint8_t value) {
             break;
         case Mapper::MBC1:
             write_ram_byte(banking_mode_ ? uint8_t(bank2_ & 0x03) : 0, offset, value);
+            break;
+        case Mapper::MBC2:
+            if (ram_.size() >= 512) ram_[offset & 0x1FF] = uint8_t(value & 0x0F);
             break;
         case Mapper::MBC3:
             if (ram_bank_ < 0x08) {
@@ -429,6 +477,16 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
                 banking_mode_ = uint8_t(value & 0x01);
             }
             break;
+        case Mapper::MBC2:
+            // Address line A8 selects between RAM enable and ROM bank.
+            if (a < 0x4000) {
+                if ((a & 0x0100) == 0) {
+                    ram_enable_ = ((value & 0x0F) == 0x0A);
+                } else {
+                    bank1_ = uint8_t(value & 0x0F);
+                }
+            }
+            break;
         case Mapper::MBC3:
             if (a < 0x2000) {
                 ram_enable_ = ((value & 0x0F) == 0x0A);
@@ -458,6 +516,54 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
         default:
             break;
     }
+}
+
+size_t Cartridge::save_ram_size() const {
+    return ram_.size() + (header_.has_rtc ? kRtcTrailerSize : 0);
+}
+
+std::vector<uint8_t> Cartridge::export_save_ram() {
+    std::vector<uint8_t> out = ram_;
+    if (!header_.has_rtc) return out;
+    uint32_t seconds = 0;
+    uint32_t saved_host = 0;
+    uint8_t flags = 0;
+    rtc_.persist_export(seconds, flags, saved_host);
+    const size_t base = out.size();
+    out.resize(base + kRtcTrailerSize, 0);
+    out[base + 0] = 'R';
+    out[base + 1] = 'T';
+    out[base + 2] = 'C';
+    out[base + 3] = '1';
+    out[base + 4] = 1;  // trailer version
+    out[base + 5] = flags;
+    for (int i = 0; i < 4; ++i) {
+        out[base + 6 + i] = static_cast<uint8_t>((seconds >> (8 * i)) & 0xFF);
+        out[base + 10 + i] = static_cast<uint8_t>((saved_host >> (8 * i)) & 0xFF);
+    }
+    return out;
+}
+
+bool Cartridge::import_save_ram(const std::vector<uint8_t>& data) {
+    if (!loaded_ || data.size() != save_ram_size()) return false;
+    uint32_t seconds = 0;
+    uint32_t saved_host = 0;
+    uint8_t flags = 0;
+    if (header_.has_rtc) {
+        const size_t base = ram_.size();
+        if (data[base] != 'R' || data[base + 1] != 'T' || data[base + 2] != 'C' ||
+            data[base + 3] != '1' || data[base + 4] != 1) {
+            return false;
+        }
+        flags = data[base + 5];
+        for (int i = 0; i < 4; ++i) {
+            seconds |= static_cast<uint32_t>(data[base + 6 + i]) << (8 * i);
+            saved_host |= static_cast<uint32_t>(data[base + 10 + i]) << (8 * i);
+        }
+    }
+    for (size_t i = 0; i < ram_.size(); ++i) ram_[i] = data[i];
+    if (header_.has_rtc) rtc_.persist_import(seconds, flags, saved_host);
+    return true;
 }
 
 void Cartridge::serialize(StateIO& s) {

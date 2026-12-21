@@ -15,6 +15,18 @@ struct SpritePixel {
     uint8_t priority = 0;  // OBJ attribute bit 7
 };
 
+// First pixel is drawn 12 dots after mode 3 starts (fixed startup delay).
+constexpr int kPixelStartDot = PPU::kMode2End + 12;
+
+// RGB555 approximations of the four DMG palette colors, used to seed CGB
+// palette RAM for DMG compatibility mode without a boot ROM.
+constexpr uint16_t kDmgCompatPalette[4] = {0x06F3, 0x06B1, 0x1986, 0x04E1};
+
+void write_cram_word(uint8_t* cram, int entry, uint16_t color) {
+    cram[entry * 2] = static_cast<uint8_t>(color & 0xFF);
+    cram[entry * 2 + 1] = static_cast<uint8_t>((color >> 8) & 0x7F);
+}
+
 }  // namespace
 
 PPU::PPU(IrqSink* irq) : irq_(irq) {
@@ -28,16 +40,27 @@ void PPU::set_dmg_palette(uint32_t color0, uint32_t color1, uint32_t color2, uin
     dmg_colors_[3] = color3 | 0xFF000000u;
 }
 
-void PPU::reset(bool cgb) {
+void PPU::reset(bool cgb, bool compat, bool post_boot) {
     cgb_ = cgb;
-    lcdc_ = 0x91;  // post-boot state: LCD on, BG on, tile data at 0x8000, BG map 0x9800
+    compat_ = compat && !cgb;
+    if (post_boot) {
+        lcdc_ = 0x91;  // post-boot: LCD on, BG on, data 0x8000, map 0x9800
+        bgp_ = 0xFC;
+        obp0_ = 0xFF;
+        obp1_ = 0xFF;
+        mode_ = 2;
+    } else {
+        // Power-on state before the boot ROM runs: LCD off, palettes clear.
+        lcdc_ = 0x00;
+        bgp_ = 0x00;
+        obp0_ = 0x00;
+        obp1_ = 0x00;
+        mode_ = 0;
+    }
     stat_ = 0;
     scy_ = 0;
     scx_ = 0;
     lyc_ = 0;
-    bgp_ = 0xFC;
-    obp0_ = 0xFF;
-    obp1_ = 0xFF;
     wy_ = 0;
     wx_ = 0;
     vbk_ = 0;
@@ -47,26 +70,43 @@ void PPU::reset(bool cgb) {
 
     line_ = 0;
     dot_ = 0;
-    mode_ = 2;
     stat_line_ = 0;
     window_line_ = 0;
+    render_win_line_ = 0;
     frame_complete_ = 0;
     mode0_event_ = 0;
 
     std::memset(vram_, 0, sizeof(vram_));
     std::memset(oam_, 0, sizeof(oam_));
     // CGB boot leaves BG palette memory white (RGB555 0x7FFF).
-    std::memset(bg_cram_, 0xFF, sizeof(bg_cram_));
-    std::memset(obj_cram_, 0x00, sizeof(obj_cram_));
+    if (post_boot) {
+        std::memset(bg_cram_, 0xFF, sizeof(bg_cram_));
+        std::memset(obj_cram_, 0x00, sizeof(obj_cram_));
+    } else {
+        std::memset(bg_cram_, 0x00, sizeof(bg_cram_));
+        std::memset(obj_cram_, 0x00, sizeof(obj_cram_));
+    }
+    if (compat_) init_compat_palettes();
     std::memset(framebuffer_, 0, sizeof(framebuffer_));
 
     update_stat_irq();
 }
 
+void PPU::init_compat_palettes() {
+    // Seed BG palette 0 and OBJ palettes 0/1 with readable DMG-like colors so a
+    // DMG cartridge looks right on CGB hardware even without a boot ROM; a CGB
+    // boot ROM can overwrite them freely.
+    for (int i = 0; i < 4; ++i) {
+        write_cram_word(bg_cram_, i, kDmgCompatPalette[i]);
+        write_cram_word(obj_cram_, i, kDmgCompatPalette[i]);
+        write_cram_word(obj_cram_, 8 + i, kDmgCompatPalette[i]);
+    }
+}
+
 bool PPU::owns_register(uint8_t reg) const {
     if (reg >= 0x40 && reg <= 0x45) return true;
     if (reg >= 0x47 && reg <= 0x4B) return true;
-    if (reg == 0x4D) return true;
+    if (reg == 0x4F) return true;  // VBK
     if (reg >= 0x68 && reg <= 0x6C) return true;
     return false;
 }
@@ -98,16 +138,18 @@ uint8_t PPU::read_reg(uint8_t reg) {
             return wy_;
         case 0x4B:
             return wx_;
-        case 0x4D:
+        case 0x4F:
             return cgb_ ? uint8_t(0xFE | (vbk_ & 1)) : 0xFF;
         case 0x68:
-            return cgb_ ? uint8_t(0x40 | bcps_) : 0xFF;
+            return (cgb_ || compat_) ? uint8_t(0x40 | bcps_) : 0xFF;
         case 0x69:
+            if (!(cgb_ || compat_)) return 0xFF;
             if (lcd_enabled() && mode_ == 3) return 0xFF;
             return bg_cram_[bcps_ & 0x3F];
         case 0x6A:
-            return cgb_ ? uint8_t(0x40 | ocps_) : 0xFF;
+            return (cgb_ || compat_) ? uint8_t(0x40 | ocps_) : 0xFF;
         case 0x6B:
+            if (!(cgb_ || compat_)) return 0xFF;
             if (lcd_enabled() && mode_ == 3) return 0xFF;
             return obj_cram_[ocps_ & 0x3F];
         case 0x6C:
@@ -118,6 +160,7 @@ uint8_t PPU::read_reg(uint8_t reg) {
 }
 
 void PPU::write_reg(uint8_t reg, uint8_t value) {
+    bool affects_pixels = false;
     switch (reg) {
         case 0x40: {
             const bool was_on = lcd_enabled();
@@ -125,6 +168,7 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             const bool now_on = lcd_enabled();
             if (!was_on && now_on) start_lcd();
             else if (was_on && !now_on) stop_lcd();
+            affects_pixels = true;
             break;
         }
         case 0x41:
@@ -133,9 +177,11 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             break;
         case 0x42:
             scy_ = value;
+            affects_pixels = true;
             break;
         case 0x43:
             scx_ = value;
+            affects_pixels = true;
             break;
         case 0x44:
             // Writing LY resets the internal line counter.
@@ -152,44 +198,51 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             break;
         case 0x47:
             bgp_ = value;
+            affects_pixels = true;
             break;
         case 0x48:
             obp0_ = value;
+            affects_pixels = true;
             break;
         case 0x49:
             obp1_ = value;
+            affects_pixels = true;
             break;
         case 0x4A:
             wy_ = value;
+            affects_pixels = true;
             break;
         case 0x4B:
             wx_ = value;
+            affects_pixels = true;
             break;
-        case 0x4D:
+        case 0x4F:
             if (cgb_) vbk_ = uint8_t(value & 1);
             break;
         case 0x68:
-            if (cgb_) bcps_ = uint8_t(value & 0xBF);
+            if (cgb_ || compat_) bcps_ = uint8_t(value & 0xBF);
             break;
         case 0x69: {
             const bool blocked = lcd_enabled() && mode_ == 3;
-            if (!blocked) bg_cram_[bcps_ & 0x3F] = value;
+            if (!blocked && (cgb_ || compat_)) bg_cram_[bcps_ & 0x3F] = value;
             // Auto-increment happens after every write, even if the write was
-            // blocked; it is only active in CGB mode.
-            if (cgb_ && (bcps_ & 0x80)) {
+            // blocked; it is only active on CGB hardware.
+            if ((cgb_ || compat_) && (bcps_ & 0x80)) {
                 bcps_ = uint8_t((bcps_ & 0x80) | ((bcps_ + 1) & 0x3F));
             }
+            affects_pixels = true;
             break;
         }
         case 0x6A:
-            if (cgb_) ocps_ = uint8_t(value & 0xBF);
+            if (cgb_ || compat_) ocps_ = uint8_t(value & 0xBF);
             break;
         case 0x6B: {
             const bool blocked = lcd_enabled() && mode_ == 3;
-            if (!blocked) obj_cram_[ocps_ & 0x3F] = value;
-            if (cgb_ && (ocps_ & 0x80)) {
+            if (!blocked && (cgb_ || compat_)) obj_cram_[ocps_ & 0x3F] = value;
+            if ((cgb_ || compat_) && (ocps_ & 0x80)) {
                 ocps_ = uint8_t((ocps_ & 0x80) | ((ocps_ + 1) & 0x3F));
             }
+            affects_pixels = true;
             break;
         }
         case 0x6C:
@@ -198,6 +251,7 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
         default:
             break;
     }
+    if (affects_pixels) maybe_rerender_midline();
 }
 
 uint8_t PPU::read_vram_bank(uint8_t bank, uint16_t offset) const {
@@ -243,6 +297,7 @@ void PPU::start_lcd() {
     line_ = 0;
     dot_ = 0;
     window_line_ = 0;
+    render_win_line_ = 0;
     mode_ = 2;
     update_stat_irq();
 }
@@ -251,6 +306,7 @@ void PPU::stop_lcd() {
     line_ = 0;
     dot_ = 0;
     window_line_ = 0;
+    render_win_line_ = 0;
     mode_ = 0;
     stat_line_ = 0;
     mode0_event_ = 0;
@@ -283,6 +339,7 @@ void PPU::advance_line() {
         // Line 143 finished: enter VBlank.
         line_ = kHeight;
         window_line_ = 0;
+        render_win_line_ = 0;
         set_mode(1);
         frame_complete_ = 1;
         if (irq_) irq_->request_irq(kIrqVBlank);
@@ -324,7 +381,7 @@ void PPU::tick(int dots) {
             advance_line();
         } else if (dot_ == kMode2End && line_ < kHeight) {
             set_mode(3);
-            render_scanline();
+            render_range(0, kWidth, true);
         } else if (dot_ == kMode3End && line_ < kHeight) {
             set_mode(0);
             mode0_event_ = 1;
@@ -346,7 +403,21 @@ uint32_t PPU::rgb555_to_rgb(uint16_t color) {
     return 0xFF000000u | (r8 << 16) | (g8 << 8) | b8;
 }
 
-void PPU::render_scanline() {
+uint32_t PPU::cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) const {
+    const int off = int(palette) * 8 + int(index) * 2;
+    const uint16_t color = uint16_t(cram[off] | (cram[off + 1] << 8)) & 0x7FFF;
+    return rgb555_to_rgb(color);
+}
+
+void PPU::maybe_rerender_midline() {
+    if (!lcd_enabled() || line_ >= kHeight || mode_ != 3) return;
+    int x = int(dot_) - kPixelStartDot;
+    if (x >= kWidth) return;
+    if (x < 0) x = 0;
+    render_range(x, kWidth, false);
+}
+
+void PPU::render_range(int x0, int x1, bool increment_window) {
     if (line_ >= kHeight) return;
     const int y = line_;
     uint32_t* out = &framebuffer_[y * kWidth];
@@ -356,6 +427,7 @@ void PPU::render_scanline() {
     const bool tile_data_8000 = (lcdc_ & 0x10) != 0;
     const uint16_t bg_map_base = (lcdc_ & 0x08) ? 0x1C00 : 0x1800;
     const uint16_t win_map_base = (lcdc_ & 0x40) ? 0x1C00 : 0x1800;
+    const uint8_t win_line = increment_window ? window_line_ : render_win_line_;
 
     uint8_t bg_index[kWidth] = {};
     uint8_t bg_prio[kWidth] = {};
@@ -380,7 +452,7 @@ void PPU::render_scanline() {
             is_window = true;
             window_rendered = true;
             map_x = x + 7 - wx_;
-            map_y = window_line_;
+            map_y = win_line;
         } else {
             map_x = (x + scx_) & 0xFF;
             map_y = (y + scy_) & 0xFF;
@@ -390,6 +462,7 @@ void PPU::render_scanline() {
         const uint16_t map_addr =
             uint16_t(map_base + ((map_y >> 3) & 31) * 32 + ((map_x >> 3) & 31));
         const uint8_t tile_index = vram_[0][map_addr];
+        // CGB attribute map only in full CGB mode; DMG compatibility ignores it.
         const uint8_t attr = cgb_ ? vram_[1][map_addr] : 0;
         const uint8_t bank = cgb_ ? uint8_t((attr >> 3) & 1) : 0;
         const uint8_t palette = cgb_ ? uint8_t(attr & 7) : 0;
@@ -408,20 +481,22 @@ void PPU::render_scanline() {
         bg_index[x] = ci;
         if (cgb_) {
             bg_prio[x] = (attr & 0x80) ? 1 : 0;
-            const uint16_t color =
-                uint16_t(bg_cram_[palette * 8 + ci * 2] | (bg_cram_[palette * 8 + ci * 2 + 1] << 8)) &
-                0x7FFF;
-            bg_color[x] = rgb555_to_rgb(color);
+            bg_color[x] = cram_color(bg_cram_, palette, ci);
+        } else if (compat_) {
+            // DMG compatibility on CGB hardware: BGP indexes CGB palette 0.
+            const uint8_t shade = uint8_t((bgp_ >> (ci * 2)) & 3);
+            bg_color[x] = cram_color(bg_cram_, 0, shade);
         } else {
             bg_color[x] = dmg_color(uint8_t((bgp_ >> (ci * 2)) & 3));
         }
     }
 
-    if (window_rendered) {
-        window_line_ = uint8_t(window_line_ + 1);
+    if (increment_window) {
+        render_win_line_ = win_line;
+        if (window_rendered) window_line_ = uint8_t(window_line_ + 1);
     }
 
-    for (int x = 0; x < kWidth; ++x) out[x] = bg_color[x];
+    for (int x = x0; x < x1; ++x) out[x] = bg_color[x];
 
     // ---- Sprites ----
     if ((lcdc_ & 0x02) == 0) return;
@@ -480,17 +555,18 @@ void PPU::render_scanline() {
             slot.x = sx;
             slot.priority = priority ? 1 : 0;
             if (cgb_) {
-                const uint16_t color =
-                    uint16_t(obj_cram_[palette * 8 + ci * 2] | (obj_cram_[palette * 8 + ci * 2 + 1] << 8)) &
-                    0x7FFF;
-                slot.color = rgb555_to_rgb(color);
+                slot.color = cram_color(obj_cram_, palette, ci);
+            } else if (compat_) {
+                // DMG compatibility: OBP0/OBP1 index CGB OBJ palettes 0/1.
+                const uint8_t shade = uint8_t((obp >> (ci * 2)) & 3);
+                slot.color = cram_color(obj_cram_, palette, shade);
             } else {
                 slot.color = dmg_color(uint8_t((obp >> (ci * 2)) & 3));
             }
         }
     }
 
-    for (int x = 0; x < kWidth; ++x) {
+    for (int x = x0; x < x1; ++x) {
         const SpritePixel& sp = sprites[x];
         if (!sp.valid) continue;
         bool obj_on_top;
@@ -515,6 +591,7 @@ void PPU::render_scanline() {
 
 void PPU::serialize(StateIO& s) {
     s.boolean(cgb_);
+    s.boolean(compat_);
     s.value(lcdc_);
     s.value(stat_);
     s.value(scy_);
@@ -535,6 +612,7 @@ void PPU::serialize(StateIO& s) {
     s.value(mode_);
     s.value(stat_line_);
     s.value(window_line_);
+    s.value(render_win_line_);
     s.value(frame_complete_);
     s.value(mode0_event_);
 

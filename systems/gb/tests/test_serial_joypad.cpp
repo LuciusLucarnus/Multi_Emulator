@@ -1,3 +1,5 @@
+#include <vector>
+
 #include "test_bus.hpp"
 #include "test_framework.hpp"
 #include "polycore/gb/joypad.hpp"
@@ -68,10 +70,11 @@ GB_TEST(serial_abort_and_external_clock) {
     CHECK_EQ(irq.count, 0);
     CHECK_EQ(s.log().size(), 0u);
 
-    // External clock: stub stays pending, no completion
+    // External clock without a partner/host stays pending, no completion
     s.write_sc(0x80);
     CHECK_EQ(s.read_sc() & 0x80, 0x80);
-    CHECK(!s.transferring());
+    CHECK(s.transferring());
+    CHECK(s.external_clock_pending());
     s.tick(100000);
     CHECK_EQ(irq.count, 0);
     CHECK_EQ(s.read_sc() & 0x80, 0x80);
@@ -88,6 +91,178 @@ GB_TEST(serial_abort_and_external_clock) {
     CHECK_EQ(int(fast.log()[0]), 0x00);
     CHECK_EQ(fast.read_sb(), 0xFF);
     CHECK_EQ(irq.count, 1);
+}
+
+namespace {
+
+struct SerialProbe {
+    int count = 0;
+    uint8_t sent = 0;
+    uint8_t received = 0;
+};
+
+void serial_probe_cb(void* user, uint8_t sent, uint8_t received) {
+    SerialProbe* probe = static_cast<SerialProbe*>(user);
+    probe->count++;
+    probe->sent = sent;
+    probe->received = received;
+}
+
+}  // namespace
+
+GB_TEST(serial_host_send_byte_and_callback) {
+    TestIrqSink irq;
+    Serial s(&irq);
+    SerialProbe probe;
+    Serial::Callbacks cbs;
+    cbs.user = &probe;
+    cbs.on_transfer = serial_probe_cb;
+    s.set_callbacks(cbs);
+
+    // Host interface: complete an external-clock transfer with one byte.
+    s.write_sb(0xA5);
+    s.write_sc(0x80);
+    CHECK(s.external_clock_pending());
+    CHECK(s.send_byte(0x3C));
+    CHECK_EQ(s.read_sb(), 0x3C);
+    CHECK_EQ(s.read_sc() & 0x80, 0x00);
+    CHECK(!s.transferring());
+    CHECK_EQ(irq.count, 1);
+    CHECK_EQ(probe.count, 1);
+    CHECK_EQ(int(probe.sent), 0xA5);
+    CHECK_EQ(int(probe.received), 0x3C);
+    CHECK_EQ(s.log().size(), 1u);
+    CHECK_EQ(int(s.log()[0]), 0xA5);
+
+    // Nothing pending: send_byte is ignored.
+    CHECK(!s.send_byte(0x11));
+    CHECK_EQ(irq.count, 1);
+    CHECK_EQ(probe.count, 1);
+
+    // Aborted external transfer can no longer be completed by the host.
+    s.write_sc(0x80);
+    s.write_sc(0x00);
+    CHECK(!s.send_byte(0x22));
+    CHECK_EQ(irq.count, 1);
+
+    // Internal clock without a partner reads 0xFF and also uses the callback.
+    s.write_sb(0x81);
+    s.write_sc(0x81);
+    s.tick(8 * 512);
+    CHECK_EQ(probe.count, 2);
+    CHECK_EQ(int(probe.sent), 0x81);
+    CHECK_EQ(int(probe.received), 0xFF);
+    CHECK_EQ(s.read_sb(), 0xFF);
+    CHECK_EQ(irq.count, 2);
+}
+
+GB_TEST(serial_peer_coupling_full_duplex) {
+    TestIrqSink irq_m, irq_s;
+    Serial master(&irq_m), slave(&irq_s);
+    SerialProbe pm, ps;
+    Serial::Callbacks cm{&pm, serial_probe_cb};
+    Serial::Callbacks cs{&ps, serial_probe_cb};
+    master.set_callbacks(cm);
+    slave.set_callbacks(cs);
+    master.connect(&slave);
+
+    master.write_sb(0x96);
+    slave.write_sb(0x3A);
+    slave.write_sc(0x80);  // slave: external clock waiting for the master
+    CHECK(slave.external_clock_pending());
+    master.write_sc(0x81);  // master: internal clock, 8192 Hz
+
+    // After 3 bits both shift registers hold the partially exchanged bytes.
+    master.tick(3 * 512);
+    CHECK_EQ(master.read_sb(), 0xB1);
+    CHECK_EQ(slave.read_sb(), 0xD4);
+    CHECK(master.transferring());
+    CHECK(slave.transferring());
+    CHECK_EQ(irq_m.count, 0);
+    CHECK_EQ(irq_s.count, 0);
+
+    master.tick(5 * 512);
+    CHECK(!master.transferring());
+    CHECK(!slave.transferring());
+    CHECK_EQ(master.read_sb(), 0x3A);
+    CHECK_EQ(slave.read_sb(), 0x96);
+    CHECK_EQ(master.read_sc() & 0x80, 0x00);
+    CHECK_EQ(slave.read_sc() & 0x80, 0x00);
+    CHECK_EQ(master.log().size(), 1u);
+    CHECK_EQ(int(master.log()[0]), 0x96);
+    CHECK_EQ(slave.log().size(), 1u);
+    CHECK_EQ(int(slave.log()[0]), 0x3A);
+    CHECK_EQ(irq_m.count, 1);
+    CHECK_EQ(irq_s.count, 1);
+    CHECK_EQ(pm.count, 1);
+    CHECK_EQ(int(pm.sent), 0x96);
+    CHECK_EQ(int(pm.received), 0x3A);
+    CHECK_EQ(ps.count, 1);
+    CHECK_EQ(int(ps.sent), 0x3A);
+    CHECK_EQ(int(ps.received), 0x96);
+
+    // Without the slave being in external-clock mode, the master reads 0xFF.
+    master.write_sb(0x12);
+    master.write_sc(0x81);
+    master.tick(8 * 512);
+    CHECK_EQ(master.read_sb(), 0xFF);
+    CHECK_EQ(slave.log().size(), 1u);
+
+    // Disconnect: slave pending transfer is no longer clocked by the master.
+    master.connect(&slave);
+    master.disconnect();
+    slave.write_sb(0x77);
+    slave.write_sc(0x80);
+    master.write_sb(0x34);
+    master.write_sc(0x81);
+    master.tick(8 * 512);
+    CHECK_EQ(master.read_sb(), 0xFF);
+    CHECK(slave.external_clock_pending());
+    CHECK_EQ(slave.read_sb(), 0x77);
+}
+
+GB_TEST(serial_serialize_mid_transfer) {
+    TestIrqSink irq;
+    Serial s(&irq);
+    s.write_sb(0xA5);
+    s.write_sc(0x81);
+    s.tick(3 * 512 + 100);
+
+    StateIO out;
+    s.serialize(out);
+    const std::vector<uint8_t> blob = out.take();
+    TestIrqSink irq2;
+    Serial restored(&irq2);
+    StateIO in = StateIO::reader(blob);
+    restored.serialize(in);
+    CHECK(in.ok());
+    CHECK(restored.transferring());
+    CHECK(restored.internal_clock());
+    CHECK_EQ(restored.read_sb(), s.read_sb());
+    CHECK_EQ(restored.read_sc(), s.read_sc());
+
+    s.tick(5 * 512 - 100);
+    restored.tick(5 * 512 - 100);
+    CHECK_EQ(restored.read_sb(), 0xFF);
+    CHECK_EQ(restored.read_sc() & 0x80, 0x00);
+    CHECK_EQ(restored.log().size(), 1u);
+    CHECK_EQ(int(restored.log()[0]), 0xA5);
+    CHECK_EQ(irq2.count, 1);
+
+    // External-clock pending transfer also survives the round trip.
+    Serial ext(&irq);
+    ext.write_sb(0x55);
+    ext.write_sc(0x80);
+    StateIO eout;
+    ext.serialize(eout);
+    Serial ext2(&irq2);
+    StateIO ein = StateIO::reader(eout.take());
+    ext2.serialize(ein);
+    CHECK(ein.ok());
+    CHECK(ext2.external_clock_pending());
+    CHECK(ext2.send_byte(0x42));
+    CHECK_EQ(ext2.read_sb(), 0x42);
+    CHECK_EQ(int(ext2.log()[0]), 0x55);
 }
 
 // ---------------------------------------------------------------------------

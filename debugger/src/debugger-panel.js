@@ -42,6 +42,8 @@ import {
   decodeLcdc,
   decodeStat,
   gbPaletteColors,
+  gbSerialRows,
+  gbAudioRows,
   GB_TILEMAP_WIDTH,
   GB_TILEMAP_HEIGHT,
   GB_PATTERN_SIZE,
@@ -182,6 +184,8 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="oam" aria-selected="false">OAM</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="palettes" aria-selected="false">Palettes</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="lcd" aria-selected="false">LCD</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="serial" aria-selected="false">Serial</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="audio" aria-selected="false">Audio</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gb-pane="tilemap" role="tabpanel">
         <div class="dbg-gfx-nt-bar">
@@ -222,6 +226,14 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-gb-pane="lcd" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-gb-lcd role="table" aria-label="Game Boy LCD registers"></div>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="serial" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-gb-serial role="table" aria-label="Game Boy serial registers"></div>
+        <p class="dbg-hint">SB/SC, running transfer and link state from the live core, read without a bus access or side effects.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="audio" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-gb-audio role="table" aria-label="Game Boy audio status"></div>
+        <p class="dbg-hint">NR52, active channels, NR50 master volume and NR51 panning, read from the APU state without side effects.</p>
       </div>
     </section>
 
@@ -366,6 +378,8 @@ export class DebuggerPanel {
       gbPalettes: q('[data-dbg-gb-palettes]'),
       gbPaletteHint: q('[data-dbg-gb-palette-hint]'),
       gbLcd: q('[data-dbg-gb-lcd]'),
+      gbSerial: q('[data-dbg-gb-serial]'),
+      gbAudio: q('[data-dbg-gb-audio]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
@@ -660,6 +674,8 @@ export class DebuggerPanel {
       this._renderGbOam(gfx);
       this._renderGbPalettes(gfx);
       this._renderGbLcd(gfx);
+      this._renderGbSerial(gfx);
+      this._renderGbAudio(gfx);
       this._applyGbTab();
       return;
     }
@@ -895,6 +911,16 @@ export class DebuggerPanel {
       rows.push(['BCPS / OCPS', `$${hex(r.bcps, 2)} / $${hex(r.ocps, 2)}`, `BG idx ${r.bcps & 0x3f}${r.bcps & 0x80 ? ' auto' : ''} · OBJ idx ${r.ocps & 0x3f}${r.ocps & 0x80 ? ' auto' : ''}`]);
     }
     this.els.gbLcd.innerHTML = rows.map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
+  }
+
+  _renderGbSerial(gfx) {
+    if (!this.els.gbSerial) return;
+    this.els.gbSerial.innerHTML = gbSerialRows(gfx.serial).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
+  }
+
+  _renderGbAudio(gfx) {
+    if (!this.els.gbAudio) return;
+    this.els.gbAudio.innerHTML = gbAudioRows(gfx.audio).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
   }
 
   _renderPatterns(gfx) {

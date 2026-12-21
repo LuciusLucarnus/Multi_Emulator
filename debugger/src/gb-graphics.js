@@ -12,6 +12,55 @@ export const GB_SCREEN_HEIGHT = 144;
 export const GB_VIEWPORT_COLOR = [0, 229, 255]; // cyan scroll/window outline
 export const GB_VIEWPORT_SHADOW = [0, 0, 0];
 
+const hex2 = (value) => (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
+
+/**
+ * Rows for the debugger's GB Serial tab: [name, value, description].
+ * `serial` is the side-effect-free block from getGraphicsSnapshot()
+ * (sb, sc, bitsLeft, shiftOut, timer, transferring, internalClock,
+ * externalClock, linked).
+ */
+export function gbSerialRows(serial) {
+  if (!serial) return [['Serial', '—', 'no serial state']];
+  const active = !!serial.transferring;
+  const clock = serial.internalClock ? 'internal clock' : serial.externalClock ? 'external clock' : (serial.sc & 1 ? 'internal clock' : 'external clock');
+  const transferText = active
+    ? `${serial.bitsLeft} bits left · shift out $${hex2(serial.shiftOut ?? 0)} · next bit in ${serial.timer ?? 0} cycles`
+    : 'no 8-bit transfer in progress';
+  return [
+    ['SB', `$${hex2(serial.sb ?? 0)}`, 'serial data: shift register / last received byte'],
+    ['SC', `$${hex2(serial.sc ?? 0)}`, `bit 7 ${serial.sc & 0x80 ? 'set' : 'clear'} · ${clock} selected · ${(serial.scStored ?? 0) & 0x02 ? 'CGB fast clock' : 'normal 8192 Hz clock'}`],
+    ['Transfer', active ? 'running' : 'idle', transferText],
+    ['Link', serial.linked ? 'linked' : 'not linked', serial.linked ? 'partner core coupled (bit-for-bit full duplex)' : 'no partner core coupled'],
+  ];
+}
+
+/**
+ * Rows for the debugger's GB Audio tab: [name, value, description].
+ * `audio` is the side-effect-free APU block from getGraphicsSnapshot()
+ * (powered, nr52, nr50, nr51, channels[4]).
+ */
+export function gbAudioRows(audio) {
+  if (!audio) return [['Audio', '—', 'no APU state']];
+  const active = Array.isArray(audio.channels) ? audio.channels : [false, false, false, false];
+  const names = [0, 1, 2, 3].filter((i) => active[i]).map((i) => `CH${i + 1}`);
+  const nr50 = audio.nr50 ?? 0;
+  const nr51 = audio.nr51 ?? 0;
+  const channels = [0, 1, 2, 3].map((i) => `CH${i + 1} ${active[i] ? 'on' : 'off'}`).join(' · ');
+  const pan = [0, 1, 2, 3].map((i) => {
+    const left = (nr51 >> (4 + i)) & 1;
+    const right = (nr51 >> i) & 1;
+    const route = left && right ? 'L+R' : left ? 'L' : right ? 'R' : 'off';
+    return `CH${i + 1} ${route}`;
+  }).join(' · ');
+  return [
+    ['NR52', `$${hex2(audio.nr52 ?? 0)}`, `APU ${audio.powered ? 'on' : 'off'} · ${channels}`],
+    ['Channels', names.length ? names.join(' ') : '—', names.length ? `${names.join(', ')} active` : 'no channel active'],
+    ['NR50', `$${hex2(nr50)}`, `master volume left ${(nr50 >> 4) & 7} · right ${nr50 & 7}`],
+    ['NR51', `$${hex2(nr51)}`, `panning: ${pan}`],
+  ];
+}
+
 /** RGB555 (two little-endian bytes) -> [r, g, b], matching the GB core. */
 export function rgb555ToRgb(lo, hi) {
   const value = ((lo ?? 0) | ((hi ?? 0) << 8)) & 0x7fff;

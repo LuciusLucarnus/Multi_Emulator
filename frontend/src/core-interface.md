@@ -237,9 +237,10 @@ non-palette pixels) plus the PPU position (`scanline`, `dot`, `frame`,
 `oddFrame`, `v`, `t`, `x`, `w`). States from earlier rounds with a raw base64
 string (245,760 RGBA bytes) still load, as do states without `ppu.framebuffer`:
 the PPU/CPU state is restored and the current pixels remain until the next
-frame is rendered. The GB adapter stores the core's PGB1 blob as base64
-(`format: 'polycore-gb-wasm'`) with `system: 'gb'` or `'gbc'`; `loadState`
-accepts both tags on either descriptor.
+frame is rendered. The GB adapter stores the core's PGB3 blob (PGB1 magic,
+version 3) as base64 (`format: 'polycore-gb-wasm'`, `version: 3`) with
+`system: 'gb'` or `'gbc'`; `loadState` accepts both tags on either descriptor
+and rejects old v1/v2 states before calling the core (see §8).
 
 ### Debugger
 
@@ -446,8 +447,8 @@ Known gaps:
   can therefore show attribute-table rows as tiles. The Hex view keeps the
   raw bank switch (`$2000-$27FF` / four-screen `$2800-$2FFF`).
 - NES save states are compact (≈40 KB per slot in the browser versus ≈360 KB
-  with the old raw-base64 framebuffer); GB/GBC slots store the core's PGB1
-  blob (≈190 KB).
+  with the old raw-base64 framebuffer); GB/GBC slots store the core's PGB3
+  blob (PGB1 magic, version 3).
 - The BRK status/toast is transient (1.6 s); the emulation keeps running and
   the debugger status returns to RUNNING.
 - A JAM/KIL instruction itself costs 2 cycles and then freezes the CPU
@@ -480,26 +481,53 @@ when a GB/GBC core is created); the selector shows them separately as
   double speed, PPU mode/line/dot, mapper and cartridge header summary. HALT
   is transient (the snapshot marks `halted` but `isHalted()` is only true for
   a locked CPU); `readMemory` uses the core bus read (`_gb_bus_read`).
-- **Graphics** (`getGraphicsSnapshot()`): side-effect-free copies from the
-  live core without changing core code or reading registers through the bus.
-  `_gb_save_state` serializes the machine into the existing PGB1 blob (no
-  state change); the adapter parses the PPU block in JS at offset
-  `56 + cartridge RAM size`: registers (`lcdc`, `stat`, `scy`, `scx`, `lyc`,
-  `bgp`, `obp0`, `obp1`, `wy`, `wx`, `vbk`, `bcps`, `ocps`, `opri`, `line`,
-  `dot`, `mode`, plus decoded flags), `vram` (16 KiB incl. CGB bank 1),
-  `oam` (160 bytes), `bgCram`/`objCram` (64 bytes each), `dmgColors` (4 RGB
-  triples), `cgb` and `system` (`gb`/`gbc`, derived from the PPU state). The
-  debugger shows Tilemap (BG/WIN 32×32 map with scroll/window outline and CGB
-  attributes), Patterns (`$8000`/`$8800`, 128×128), OAM (40 sprites: Y, X,
-  tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 mapping; CGB 8 BG + 8 OBJ
-  palettes × 4 RGB555 colours) and LCD registers. Returned arrays and colours
-  are copies; mutating them does not affect the core.
+- **Graphics/Audio/Serial** (`getGraphicsSnapshot()`): side-effect-free copies
+  from the live core without changing core code or reading registers through
+  the bus. `_gb_save_state` serializes the machine into the PGB3 blob (PGB1
+  magic, version 3, no state change); the adapter parses the blocks in JS.
+  `gfx.format = 'pgb3'`, `gfx.version = 3`. The PPU block starts at offset
+  `56 + cartridge RAM size` (25 header bytes, then `vram` 16 KiB incl. CGB
+  bank 1, `oam` 160 bytes, `bgCram`/`objCram` 64 bytes each, `dmgColors` 4 RGB
+  triples, framebuffer 160×144×4), followed by the APU block (powered,
+  registers NR10–NR51, wave RAM, channel state, pending samples) and the timer
+  and serial blocks. The snapshot adds `audio` (`powered`, `nr52`, `nr50`,
+  `nr51`, `channels[4]` from the APU state) and `serial` (`sb`, `sc`,
+  `scStored`, `bitsLeft`, `shiftOut`, `timer`, `transferring`,
+  `internalClock`, `externalClock`, `linked`; `linked` comes from the
+  adapter's JS bookkeeping of `connectSerial`/`disconnectSerial` because the
+  peer is host state and not part of the core state). The debugger shows
+  Tilemap (BG/WIN 32×32 map with scroll/window outline and CGB attributes),
+  Patterns (`$8000`/`$8800`, 128×128), OAM (40 sprites: Y, X, tile, flags,
+  size), Palettes (DMG BGP/OBP0/OBP1 mapping; CGB 8 BG + 8 OBJ palettes × 4
+  RGB555 colours), LCD registers, Serial (SB, SC, running transfer or idle,
+  linked yes/no; SC bit 1 is labelled CGB fast clock only when the stored SC
+  value has it set) and Audio (NR52, active channels, NR50/NR51). Returned
+  arrays and colours are copies; mutating them does not affect the core.
 - **Save states**: JSON object with `system: 'gb'` (DMG descriptor) or `'gbc'`
-  (CGB descriptor), `version: 1`, `format: 'polycore-gb-wasm'`, ROM size/hash,
-  frames/ticks and the core's PGB1 blob as base64 `state`; `loadState`
-  accepts both `gb` and `gbc` tags, clears pending audio and restores the
-  framebuffer immediately. Cartridge save RAM is exposed via
-  `getSaveRam()`/`loadSaveRam()`.
+  (CGB descriptor), `version: 3`, `format: 'polycore-gb-wasm'`, ROM size/hash,
+  frames/ticks and the core's PGB3 blob (`PGB1` magic, version 3) as base64
+  `state`; `loadState` accepts both `gb` and `gbc` tags and restores the
+  framebuffer and pending audio immediately. Old v1/v2 envelopes (and v1/v2
+  blobs) are rejected before the core runs with `Game Boy save-state version
+  N is no longer supported (current version 3). The slot was left unchanged.`;
+  unknown JSON versions still report `Unsupported Game Boy save state
+  version: X`. The frontend marks such slots as incompatible in the shelf and
+  never treats a rejected slot as valid. Cartridge save RAM (including the
+  MBC3 RTC trailer) is exposed via `getSaveRam()`/`loadSaveRam()`.
+- **Serial/link cable**: the constructor option `onSerialByte(sent, received)`
+  forwards the core's serial callback; `sendByte(byte)` completes a waiting
+  external-clock transfer from the host; `connectSerial(other)` couples two
+  `GbAdapter`s bit-for-bit full duplex and throws on a missing/foreign/self
+  peer; `disconnectSerial()` uncouples both sides. `destroy()` drops the peer
+  reference. `serialLinked` reports the current coupling.
+- **Lockstep helpers**: `runSlice(inputMask, cycles)` runs instructions for at
+  most `cycles` T-cycles without framebuffer sync (audio is still drained);
+  `runFrameLockstep(partner, mainMask, partnerMask, slice = 256)` runs a
+  coupled frame with the partner first in 256-cycle slices until 70224
+  T-cycles, then syncs the framebuffer and accumulates frames/ticks on both
+  cores. `LinkCable` (`frontend/src/link-cable.js`) wraps this for the app
+  (main/partner cores, input masks, stats, reset-on-connect, safe fallback
+  when unlinked or paused at a breakpoint).
 
 ## 9. Adding a real core (checklist)
 

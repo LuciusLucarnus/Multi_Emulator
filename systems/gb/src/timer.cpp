@@ -9,9 +9,10 @@ constexpr int kClockBits[4] = {9, 3, 5, 7};
 
 Timer::Timer(IrqSink* irq) : irq_(irq) { reset(); }
 
-void Timer::reset() {
-    // Post-boot value of DIV is 0xAB on DMG/CGB hardware.
-    counter_ = 0xABCC;
+void Timer::reset(bool post_boot) {
+    // Post-boot value of DIV is 0xAB on DMG/CGB hardware; a boot ROM starts
+    // from the power-on value 0.
+    counter_ = post_boot ? 0xABCC : 0x0000;
     tima_ = 0;
     tma_ = 0;
     tac_ = 0;

@@ -31,6 +31,8 @@ fi
 mkdir -p wasm
 
 EXPORTS='_gb_create,_gb_destroy,_gb_set_callbacks,_gb_load_rom,_gb_reset,_gb_bus_read,_gb_bus_write'
+EXPORTS+=',_gb_set_boot_rom,_gb_boot_rom_active,_gb_set_hardware_mode,_gb_is_hardware_cgb,_gb_is_dmg_compat'
+EXPORTS+=',_gb_set_serial_callback,_gb_serial_send_byte,_gb_serial_connect,_gb_serial_disconnect'
 EXPORTS+=',_gb_run_frame,_gb_run_frame_raw,_gb_step_instruction,_gb_set_buttons,_gb_is_loaded,_gb_is_cgb,_gb_last_error'
 EXPORTS+=',_gb_save_state,_gb_load_state,_gb_get_save_ram_size,_gb_read_save_ram,_gb_write_save_ram'
 EXPORTS+=',_gb_framebuffer,_gb_audio_data,_gb_audio_frames,_gb_clear_audio'
@@ -45,8 +47,9 @@ em++ -std=c++17 -O2 -flto \
   -sENVIRONMENT=web,node \
   -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=16777216 -sSTACK_SIZE=1048576 \
   -sFILESYSTEM=0 \
+  -sALLOW_TABLE_GROWTH=1 \
   -sEXPORTED_FUNCTIONS="$EXPORTS" \
-  -sEXPORTED_RUNTIME_METHODS='HEAPU8,HEAPU16,HEAPU32,UTF8ToString' \
+  -sEXPORTED_RUNTIME_METHODS='HEAPU8,HEAPU16,HEAPU32,UTF8ToString,addFunction,removeFunction' \
   -o wasm/gb_core.mjs
 
 echo "built wasm/gb_core.mjs and wasm/gb_core.wasm"

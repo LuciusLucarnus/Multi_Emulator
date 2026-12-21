@@ -11,10 +11,12 @@ import {
   BUTTON_IDS,
   DEFAULT_KEYMAP,
   DEFAULT_GAMEPAD_MAP,
+  INPUT_BITS,
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT, isLegacyGbState } from './save-states.js';
+import { LinkCable } from './link-cable.js';
 import { SettingsStore } from './settings.js';
 import { AudioEngine } from './audio.js';
 import { getBrowserStorage } from './storage.js';
@@ -43,7 +45,20 @@ const ICONS = {
   volume: svg('<path d="M2.5 6.2h2.2L8 3.6v8.8L4.7 9.8H2.5z"/><path d="M10.4 5.8a3.2 3.2 0 0 1 0 4.4M12.4 4a5.8 5.8 0 0 1 0 8"/>'),
   mute: svg('<path d="M2.5 6.2h2.2L8 3.6v8.8L4.7 9.8H2.5z"/><path d="M10.6 6l3.4 4M14 6l-3.4 4"/>'),
   upload: svg('<path d="M8 10.5V2.8M4.8 5.8L8 2.6l3.2 3.2M2.8 10.5v1.7a1.3 1.3 0 0 0 1.3 1.3h7.8a1.3 1.3 0 0 0 1.3-1.3v-1.7"/>'),
+  link: svg('<path d="M6.6 9.4l2.8-2.8"/><path d="M7.2 4.4l1.1-1.1a2.5 2.5 0 0 1 3.5 3.5L10.7 7.9"/><path d="M8.8 11.6l-1.1 1.1a2.5 2.5 0 0 1-3.5-3.5l1.1-1.1"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
+};
+
+// Partner pad buttons in the link cable panel -> frontend input bits.
+const LINK_PAD_BITS = {
+  up: INPUT_BITS.UP,
+  down: INPUT_BITS.DOWN,
+  left: INPUT_BITS.LEFT,
+  right: INPUT_BITS.RIGHT,
+  a: INPUT_BITS.A,
+  b: INPUT_BITS.B,
+  start: INPUT_BITS.START,
+  select: INPUT_BITS.SELECT,
 };
 
 function escapeHtml(value) {
@@ -77,6 +92,11 @@ class App {
     this._brkNotice = null;
     this._brkTimer = null;
     this.audioWarned = false;
+    this.link = null;
+    this._linkImageData = null;
+    this._linkDirty = false;
+    this._linkSeq = 0;
+    this._badSlots = new Set();
   }
 
   // ------------------------------------------------------------------ init
@@ -97,6 +117,8 @@ class App {
     this._initControlsDialog();
     this._initDebugger();
     this._initTransport();
+    this.link = new LinkCable({ onChange: () => this._syncLinkUi() });
+    this._initLink();
     this._initDropZone();
     this._initFilePicker();
     this._initShortcuts();
@@ -168,10 +190,23 @@ class App {
       captureHint: $('capture-hint'),
       captureText: document.querySelector('[data-capture-text]'),
       captureCancel: $('capture-cancel'),
+      linkBtn: $('link-btn'),
+      linkPanel: $('link-panel'),
+      linkStatus: $('link-status'),
+      linkHint: $('link-hint'),
+      linkMainName: $('link-main-name'),
+      linkPartnerName: $('link-partner-name'),
+      linkScreen: $('link-screen'),
+      linkPad: $('link-pad'),
+      linkLoadBtn: $('link-load-btn'),
+      linkFileInput: $('link-file-input'),
+      linkToggleBtn: $('link-toggle-btn'),
+      linkStats: $('link-stats'),
       toasts: $('toasts'),
     };
     this.canvas = this.els.screen;
     this.ctx = this.canvas.getContext('2d', { alpha: false });
+    this.linkCtx = this.els.linkScreen ? this.els.linkScreen.getContext('2d', { alpha: false }) : null;
   }
 
   _populateSystems() {
@@ -289,6 +324,80 @@ class App {
       const t = event.target;
       if (this.els.statesPopover.contains(t) || this.els.statesBtn.contains(t)) return;
       this._toggleShelf(false);
+    });
+  }
+
+  _initLink() {
+    const { linkBtn, linkPanel, linkToggleBtn, linkLoadBtn, linkFileInput, linkPad } = this.els;
+    if (!linkBtn || !linkPanel) return;
+    linkBtn.disabled = true;
+    linkBtn.title = 'Link cable: couple two GB/GBC cores over the serial port';
+    linkBtn.addEventListener('click', () => this._toggleLinkPanel());
+    linkToggleBtn.addEventListener('click', () => {
+      if (this.link.connected) {
+        this.link.disconnect();
+        this._toast('Link cable disconnected', 'info');
+      } else if (this.link.connect()) {
+        this._toast('Link cable connected', 'ok');
+      } else {
+        this._toast('Load a partner ROM and a GB/GBC game first.', 'warn');
+      }
+    });
+    linkLoadBtn.addEventListener('click', () => linkFileInput.click());
+    linkFileInput.addEventListener('change', async () => {
+      const file = linkFileInput.files && linkFileInput.files[0];
+      linkFileInput.value = '';
+      if (!file) return;
+      if (file.size === 0 || file.size > MAX_FILE_BYTES) {
+        this._toast(file.size === 0 ? 'That file is empty.' : 'That file is too large. The limit is 64 MB.', 'error');
+        return;
+      }
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await this._loadLinkPartnerBytes(bytes, file.name);
+      } catch (error) {
+        this._toast(`Could not read that file: ${error.message}`, 'error');
+      }
+    });
+    linkPanel.addEventListener('click', (event) => {
+      const mainBtn = event.target.closest('[data-link-test]');
+      if (mainBtn) {
+        this._startGbTestRom(mainBtn.dataset.linkTest, 'main');
+        return;
+      }
+      const partnerBtn = event.target.closest('[data-link-partner-test]');
+      if (partnerBtn) this._startGbTestRom(partnerBtn.dataset.linkPartnerTest, 'partner');
+    });
+    if (linkPad) {
+      const release = (event) => {
+        const btn = event.target.closest('[data-link-btn]');
+        if (!btn) return;
+        const bit = LINK_PAD_BITS[btn.dataset.linkBtn];
+        if (bit) this.link.pressPartnerBit(bit, false);
+        btn.classList.remove('is-down');
+      };
+      linkPad.addEventListener('pointerdown', (event) => {
+        const btn = event.target.closest('[data-link-btn]');
+        if (!btn) return;
+        event.preventDefault();
+        const bit = LINK_PAD_BITS[btn.dataset.linkBtn];
+        if (bit) this.link.pressPartnerBit(bit, true);
+        btn.classList.add('is-down');
+        try {
+          btn.setPointerCapture(event.pointerId);
+        } catch {
+          // pointer capture is best effort
+        }
+      });
+      linkPad.addEventListener('pointerup', release);
+      linkPad.addEventListener('pointercancel', release);
+      linkPad.addEventListener('lostpointercapture', release);
+    }
+    document.addEventListener('pointerdown', (event) => {
+      if (linkPanel.hidden) return;
+      const t = event.target;
+      if (linkPanel.contains(t) || linkBtn.contains(t)) return;
+      this._toggleLinkPanel(false);
     });
   }
 
@@ -520,8 +629,11 @@ class App {
     const target = targetSystem || this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
     const token = ++this._loadSeq;
     let core;
+    const onSerialByte = (sent, received) => {
+      if (this.link) this.link.notifyMain(sent, received);
+    };
     try {
-      core = await createCore({ system: target, rom: bytes, coreId, options: { audio: true } });
+      core = await createCore({ system: target, rom: bytes, coreId, options: { audio: true, onSerialByte } });
     } catch (error) {
       this._toast(`Could not start ${target.shortName}: ${error.message}`, 'error');
       return false;
@@ -580,9 +692,12 @@ class App {
 
     this.panel.resetView({ keepBreakpoints: false });
     if (typeof core.setBreakpoints === 'function') core.setBreakpoints([]);
+    if (this.link) this.link.setMain(core, { name: romName, label: `${system.shortName} \u00b7 ${this._coreLabel(core)}` });
+    if (this.link) this.link.resetStats();
 
     if (this.settings.system !== system.id) this._setSetting({ system: system.id });
     this._syncSystemUi();
+    this._syncLinkUi();
     this._setRunState('running');
     this._layoutCanvas();
     this._canvasDirty = true;
@@ -745,9 +860,10 @@ class App {
       return;
     }
     this._setRunState('paused');
-    const result = core.runFrame(this.input.getMask());
+    const result = this._runFrameWithLink(this.input.getMask());
     this._canvasDirty = true;
     this._renderCanvas();
+    this._drawPartnerScreen();
     this._pumpAudio();
     if (result.stopped === 'breakpoint') {
       this._onBreakpoint(result.breakpoint);
@@ -789,12 +905,14 @@ class App {
     if (!core) return;
     this.audio.flush();
     core.reset();
+    if (this.link) this.link.resetPartner();
     this.state.accumulator = 0;
     this.state.fps = 0;
     this._fpsCount = 0;
     this._fpsWindowStart = performance.now();
     this._canvasDirty = true;
     this._renderCanvas();
+    this._drawPartnerScreen();
     this.panel.resetView({ keepBreakpoints: true });
     if (typeof core.setBreakpoints === 'function') core.setBreakpoints([...this.panel.getBreakpoints()]);
     this._setRunState('running');
@@ -902,6 +1020,179 @@ class App {
     this.panel.refresh();
   }
 
+  // ------------------------------------------------------------------ link cable
+
+  /** Run one frame of the main core, coupled with the link partner if present. */
+  _runFrameWithLink(mask) {
+    const core = this.state.core;
+    if (!core) return null;
+    if (!this.link || !this.link.partner || this.link.main !== core) return core.runFrame(mask);
+    const result = this.link.runFramePair(mask, () => core.runFrame(mask));
+    this._linkDirty = true;
+    return result;
+  }
+
+  _toggleLinkPanel(force) {
+    const panel = this.els.linkPanel;
+    if (!panel) return;
+    const show = typeof force === 'boolean' ? force : panel.hidden;
+    if (show && !this.link.canLink()) {
+      this._toast('Link cable needs a GB or GBC game on the main screen.', 'warn');
+      return;
+    }
+    panel.hidden = !show;
+    this.els.linkBtn.setAttribute('aria-expanded', String(show));
+    if (show) {
+      this._syncLinkUi();
+      this._drawPartnerScreen();
+    } else {
+      this._clearLinkPad();
+    }
+  }
+
+  _clearLinkPad() {
+    if (this.link) this.link.setPartnerMask(0);
+    if (this.els.linkPad) {
+      for (const btn of this.els.linkPad.querySelectorAll('[data-link-btn]')) btn.classList.remove('is-down');
+    }
+  }
+
+  _syncLinkUi() {
+    if (!this.link || !this.els.linkBtn) return;
+    const link = this.link;
+    const canLink = link.canLink();
+    if (!canLink && this.els.linkPanel && !this.els.linkPanel.hidden) this._toggleLinkPanel(false);
+    this.els.linkBtn.disabled = !canLink;
+    this.els.linkBtn.title = canLink
+      ? 'Link cable: couple two GB/GBC cores over the serial port'
+      : 'Link cable needs a GB or GBC game on the main screen';
+    if (!this.els.linkPanel) return;
+    const mainName = this.state.core
+      ? `${this.state.romName || 'ROM'}${link.mainLabel ? ` \u00b7 ${link.mainLabel}` : ''}`
+      : 'No ROM';
+    const partnerName = link.partner
+      ? `${link.partnerName || 'partner.gb'}${link.partnerLabel ? ` \u00b7 ${link.partnerLabel}` : ''}`
+      : 'No ROM loaded';
+    this.els.linkMainName.textContent = mainName;
+    this.els.linkPartnerName.textContent = partnerName;
+    this.els.linkHint.textContent = canLink
+      ? 'Couple two GB/GBC cores over the serial port. Connect resets both cores so they start together.'
+      : 'Link cable needs a GB or GBC game on the main screen.';
+    this.els.linkStatus.textContent = link.connected ? 'Connected' : link.partner ? 'Disconnected' : 'No partner';
+    this.els.linkStatus.dataset.state = link.connected ? 'on' : 'off';
+    const toggle = this.els.linkToggleBtn;
+    toggle.disabled = !canLink || !link.partner;
+    toggle.textContent = link.connected ? 'Disconnect' : 'Connect';
+    toggle.setAttribute('aria-pressed', String(link.connected));
+    const s = link.stats;
+    if (s.mainSent || s.partnerSent) {
+      const last = s.lastFromMain;
+      const detail = last ? ` \u00b7 main sent $${hex(last.sent, 2)} / received $${hex(last.received, 2)}` : '';
+      this.els.linkStats.textContent = `Transfers: ${s.mainSent} main, ${s.partnerSent} partner${detail}`;
+    } else {
+      this.els.linkStats.textContent = link.connected ? 'Connected \u00b7 no transfers yet' : 'No transfers';
+    }
+    if (this.els.linkPad) {
+      for (const btn of this.els.linkPad.querySelectorAll('[data-link-btn]')) btn.disabled = !link.partner;
+    }
+  }
+
+  _drawPartnerScreen() {
+    const partner = this.link && this.link.partner;
+    if (!partner || !this.linkCtx || !this.els.linkPanel || this.els.linkPanel.hidden) {
+      this._linkDirty = false;
+      return;
+    }
+    const fb = partner.getFramebuffer();
+    if (!this._linkImageData || this._linkImageData.data.length !== fb.length) {
+      this._linkImageData = new ImageData(fb, 160, 144);
+    }
+    this.linkCtx.putImageData(this._linkImageData, 0, 0);
+    this._linkDirty = false;
+  }
+
+  async _loadLinkPartnerBytes(bytes, name) {
+    if (!bytes || !bytes.length) return false;
+    const token = ++this._linkSeq;
+    const sysId = detectSystemByFilename(name) === 'gbc' ? 'gbc' : 'gb';
+    let core;
+    try {
+      core = await createCore({
+        system: findSystem(sysId),
+        rom: bytes,
+        options: {
+          audio: true,
+          onSerialByte: (sent, received) => {
+            if (this.link) this.link.notifyPartner(sent, received);
+          },
+        },
+      });
+    } catch (error) {
+      this._toast(`Could not start link partner: ${error.message}`, 'error');
+      return false;
+    }
+    if (token !== this._linkSeq) {
+      try {
+        core.destroy?.();
+      } catch {
+        // ignore
+      }
+      return false;
+    }
+    if (typeof core.connectSerial !== 'function') {
+      try {
+        core.destroy?.();
+      } catch {
+        // ignore
+      }
+      this._toast('Link partner needs a GB or GBC ROM.', 'error');
+      return false;
+    }
+    const matched = this._matchSystemToCore(core, findSystem(sysId)) || findSystem('gb');
+    const label = `${matched.shortName} \u00b7 ${this._coreLabel(core)}`;
+    this._linkImageData = null;
+    try {
+      this.link.setPartner(core, { name, label });
+    } catch (error) {
+      try {
+        core.destroy?.();
+      } catch {
+        // ignore
+      }
+      this._toast(`Could not start link partner: ${error.message}`, 'error');
+      return false;
+    }
+    this._drawPartnerScreen();
+    this._syncLinkUi();
+    this._toast(`Link partner: ${name} \u00b7 ${label}`, 'info');
+    return true;
+  }
+
+  /** Load one of the new GB test ROMs on the main console or the link partner. */
+  async _startGbTestRom(name, target = 'main') {
+    if (!name) return false;
+    let bytes;
+    try {
+      const response = await fetch(`../tests/roms/gb/${encodeURIComponent(name)}`, { cache: 'no-cache' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      this._toast(`Could not load ${name}: ${error.message}`, 'error');
+      return false;
+    }
+    if (target === 'partner') return this._loadLinkPartnerBytes(bytes, name);
+    const ok = await this._loadRomBytes(bytes, name, {
+      source: 'demo',
+      targetSystem: findSystem('gb'),
+      toastMessage: (label, actual) => `Loaded ${name} on ${actual.shortName} \u00b7 ${label}`,
+    });
+    if (ok) {
+      this._syncLinkUi();
+      this._drawPartnerScreen();
+    }
+    return ok;
+  }
+
   // ------------------------------------------------------------------ save states
 
   _toggleShelf(force) {
@@ -934,16 +1225,21 @@ class App {
         const thumb = entry.thumbnail
           ? `<img class="slot-thumb" src="${escapeHtml(entry.thumbnail)}" alt="">`
           : '<div class="slot-thumb is-empty">NO PREVIEW</div>';
-        const mismatch = entry.state && entry.state.system && entry.state.system !== sys.id ? ' · other system' : '';
-        html += `<div class="slot${activeCls}" data-slot="${slot}">
+        const key = `${sys.id}:${slot}`;
+        const legacy = isLegacyGbState(entry.state);
+        const bad = legacy || this._badSlots.has(key);
+        const mismatch = bad
+          ? ` \u00b7 incompatible${legacy ? ` (old GB save v${entry.state.version})` : ''} \u2014 overwrite or delete`
+          : entry.state && entry.state.system && entry.state.system !== sys.id ? ' \u00b7 other system' : '';
+        html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
           <div class="slot-info">
             <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">${escapeHtml(entry.romName || 'ROM')}</span></div>
-            <div class="slot-meta">${escapeHtml(dateText)}${mismatch}</div>
+            <div class="slot-meta">${escapeHtml(dateText)}${escapeHtml(mismatch)}</div>
           </div>
           <div class="slot-actions">
-            <button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="Load slot ${num}">Load</button>
-            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="Overwrite slot ${num} with the current state">Save</button>
+            ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="Load slot ${num}">Load</button>`}
+            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="Overwrite slot ${num} with the current state">${bad ? 'Overwrite' : 'Save'}</button>
             <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="Delete slot ${num}" title="Delete slot ${num}">×</button>
           </div>
         </div>`;
@@ -1015,6 +1311,7 @@ class App {
         thumbnail: this._makeThumbnail(),
         state: stateObj,
       });
+      this._badSlots.delete(`${sys.id}:${slot}`);
       if (this.settings.slot !== slot) this._setSetting({ slot });
       this._syncSystemUi();
       if (!quiet) {
@@ -1048,6 +1345,10 @@ class App {
     try {
       core.loadState(entry.state);
     } catch (error) {
+      if (/version .*no longer supported|Unsupported Game Boy save state version/i.test(error.message || '')) {
+        this._badSlots.add(`${sys.id}:${slot}`);
+        this._renderShelf();
+      }
       this._toast(`Could not load slot ${slot + 1}: ${error.message}`, 'error');
       return false;
     }
@@ -1146,7 +1447,7 @@ class App {
           while (this.state.accumulator >= frameMs && steps < 4) {
             this.state.accumulator -= frameMs;
             steps += 1;
-            const result = core.runFrame(this.input.getMask());
+            const result = this._runFrameWithLink(this.input.getMask());
             this._fpsCount += 1;
             this._pumpAudio();
             if (result.stopped === 'breakpoint') {
@@ -1171,6 +1472,7 @@ class App {
         }
 
         if (this._canvasDirty) this._renderCanvas();
+        if (this._linkDirty) this._drawPartnerScreen();
 
         if (!this.els.dock.hidden && this.state.status === 'running' && now - this._lastDebugRefresh >= 120) {
           this._lastDebugRefresh = now;

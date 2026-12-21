@@ -9,7 +9,7 @@
 
 namespace polycore::gb {
 
-enum class Mapper { RomOnly, MBC1, MBC3, MBC5, Unsupported };
+enum class Mapper { RomOnly, MBC1, MBC2, MBC3, MBC5, Unsupported };
 
 struct CartridgeHeader {
     std::string title;
@@ -51,6 +51,11 @@ public:
     bool halted() const { return halt_ != 0; }
     bool carry() const { return carry_ != 0; }
 
+    // Save-file persistence: export the current time and host timestamp, and
+    // restore it later while adding the host time that passed in between.
+    void persist_export(uint32_t& seconds, uint8_t& flags, uint32_t& saved_host);
+    void persist_import(uint32_t seconds, uint8_t flags, uint32_t saved_host);
+
     void serialize(StateIO& s);
 
 private:
@@ -65,10 +70,12 @@ private:
     void encode_latched();
 };
 
-// Cartridge: header parsing, MBC1 / MBC3 (+RTC) / MBC5 banking, ROM-only carts,
-// external RAM and RTC registers.
+// Cartridge: header parsing, MBC1 / MBC2 / MBC3 (+RTC) / MBC5 banking,
+// ROM-only carts, external RAM and RTC registers.
 class Cartridge {
 public:
+    static constexpr size_t kRtcTrailerSize = 16;  // "RTC1" trailer in .sav files
+
     Cartridge();
 
     // Loads a ROM image. On failure returns false and (optionally) sets `error`.
@@ -101,6 +108,12 @@ public:
     const std::vector<uint8_t>& rom() const { return rom_; }
     Rtc& rtc() { return rtc_; }
     const Rtc& rtc() const { return rtc_; }
+
+    // Battery save file (.sav): cartridge RAM plus a 16-byte RTC trailer for
+    // MBC3 RTC cartridges ("RTC1", version 1, flags, seconds, host time).
+    size_t save_ram_size() const;
+    std::vector<uint8_t> export_save_ram();
+    bool import_save_ram(const std::vector<uint8_t>& data);
 
     void serialize(StateIO& s);
 

@@ -20,14 +20,34 @@ void GameBoy::init_io() {
 }
 
 void GameBoy::reset() {
-    cgb_ = cart_.loaded() && cart_.supports_cgb();
+    const bool cart_cgb = cart_.loaded() && cart_.supports_cgb();
+    if (requested_hardware_ == 2) hardware_cgb_ = true;
+    else if (requested_hardware_ == 1) hardware_cgb_ = false;
+    else hardware_cgb_ = cart_cgb;
+    // A DMG cartridge on CGB hardware runs in DMG compatibility mode: DMG
+    // palettes index CGB palette RAM, CGB CPU features stay disabled.
+    dmg_compat_ = hardware_cgb_ && !cart_cgb;
+    cgb_ = hardware_cgb_ && !dmg_compat_;
     double_speed_ = false;
     key1_prepare_ = 0;
+
+    // Boot ROM mapping: CGB hardware uses the 2304-byte CGB boot ROM, DMG
+    // hardware the 256-byte DMG boot ROM. Without one: post-boot state.
+    boot_enabled_ = false;
+    boot_cgb_active_ = false;
+    if (hardware_cgb_) {
+        if (!cgb_boot_.empty()) {
+            boot_enabled_ = true;
+            boot_cgb_active_ = true;
+        }
+    } else if (!dmg_boot_.empty()) {
+        boot_enabled_ = true;
+    }
 
     wram_.assign(0x8000, 0x00);
     std::memset(hram_, 0, sizeof(hram_));
     wram_bank_ = 1;
-    if_ = 0x01;
+    if_ = boot_enabled_ ? 0x00 : 0x01;
     ie_ = 0x00;
 
     dma_source_ = 0;
@@ -39,27 +59,84 @@ void GameBoy::reset() {
     hdma_dest_ = 0;
     hdma_blocks_ = 0x7F;
     hdma_active_ = 0;
+    hdma_pause_ = 0;
 
-    ppu_.reset(cgb_);
+    ppu_.reset(cgb_, dmg_compat_, !boot_enabled_);
     apu_.set_cgb(cgb_);
+    apu_.set_div_apu_level(false);
     apu_.reset();
-    apu_.write(0x26, 0x80);  // post-boot: APU powered on
-    timer_.reset();
+    if (!boot_enabled_) apu_.write(0x26, 0x80);  // post-boot: APU powered on
+    timer_.reset(!boot_enabled_);
     serial_.set_cgb(cgb_);
     serial_.reset();
     joypad_.reset();
-    cpu_.reset(cgb_);
+    if (boot_enabled_) cpu_.power_on_reset();
+    else cpu_.reset(hardware_cgb_);
     instruction_count_ = 0;
     fs_prev_ = uint8_t((timer_.system_counter() >> 12) & 1);
 }
 
 bool GameBoy::load_rom(std::vector<uint8_t> rom, std::string* error) {
     if (!cart_.load(std::move(rom), error)) return false;
+    if (requested_hardware_ == 1 && cart_.cgb_only()) {
+        cart_.unload();
+        reset();
+        if (error) *error = "CGB-only ROM requires CGB hardware";
+        return false;
+    }
     reset();
     return true;
 }
 
+bool GameBoy::set_boot_rom(std::vector<uint8_t> data, std::string* error) {
+    if (data.empty()) {
+        clear_boot_rom();
+        return true;
+    }
+    if (data.size() == 0x100) {
+        dmg_boot_ = std::move(data);
+        return true;
+    }
+    if (data.size() == 0x900) {
+        cgb_boot_ = std::move(data);
+        return true;
+    }
+    if (error) *error = "unsupported boot ROM size (expected 256 bytes DMG or 2304 bytes CGB)";
+    return false;
+}
+
+void GameBoy::clear_boot_rom() {
+    dmg_boot_.clear();
+    cgb_boot_.clear();
+    boot_enabled_ = false;
+}
+
+bool GameBoy::set_hardware_mode(int mode, std::string* error) {
+    if (mode < 0 || mode > 2) {
+        if (error) *error = "invalid hardware mode (expected 0 auto, 1 DMG or 2 CGB)";
+        return false;
+    }
+    if (mode == 1 && cart_.loaded() && cart_.cgb_only()) {
+        if (error) *error = "CGB-only ROM requires CGB hardware";
+        return false;
+    }
+    requested_hardware_ = uint8_t(mode);
+    if (cart_.loaded()) reset();
+    return true;
+}
+
 int GameBoy::step_instruction() {
+    if (hdma_pause_ > 0) {
+        // HDMA/GDMA pauses the CPU: tick the machine without executing an
+        // instruction (PC and instruction count stay unchanged).
+        int cycles = 0;
+        while (hdma_pause_ > 0) {
+            tick();
+            --hdma_pause_;
+            cycles += 4;
+        }
+        return cycles;
+    }
     if (!cpu_.halted && !cpu_.locked) ++instruction_count_;
     return cpu_.step();
 }
@@ -117,7 +194,9 @@ uint8_t GameBoy::read_io(uint8_t reg) {
     switch (reg) {
         case 0x46:
             return dma_source_;
-        case 0x4C:  // KEY1 (CGB only)
+        case 0x4C:  // KEY0 (CGB only, write-only on hardware): 0xFF
+            return 0xFF;
+        case 0x4D:  // KEY1 (CGB only)
             return cgb_ ? uint8_t(0x7E | (key1_prepare_ & 1) | (double_speed_ ? 0x80 : 0))
                         : 0xFF;
         case 0x55:  // HDMA5 (CGB only)
@@ -158,6 +237,11 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
         return;
     }
     if (reg >= 0x10 && reg <= 0x3F) {
+        if (reg == 0x26) {
+            // Frame-sequencer delay depends on the DIV APU bit at power-on.
+            const int fs_bit = double_speed_ ? 13 : 12;
+            apu_.set_div_apu_level(((timer_.system_counter() >> fs_bit) & 1) != 0);
+        }
         apu_.write(reg, value);
         return;
     }
@@ -173,7 +257,9 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             dma_remaining_ = 160;
             dma_delay_ = 1;
             break;
-        case 0x4C:  // KEY1
+        case 0x4C:  // KEY0 (CGB only): DMG compatibility is chosen at reset
+            break;
+        case 0x4D:  // KEY1
             if (cgb_) key1_prepare_ = uint8_t(value & 1);
             break;
         case 0x51:  // HDMA1: source high
@@ -198,12 +284,14 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             hdma_blocks_ = uint8_t(value & 0x7F);
             if (value & 0x80) {
                 hdma_active_ = 1;
-                // Starting in HBlank or with LCD off copies one block at once.
+                // Starting in HBlank or with LCD off copies one block at once
+                // (and pauses the CPU for 8 M-cycles, done by copy_block).
                 if (!ppu_.lcd_enabled() || ppu_.in_mode0_now()) {
                     hdma_copy_block();
                 }
             } else {
-                // General-purpose DMA: copy everything now.
+                // General-purpose DMA: copy everything now; the CPU stays
+                // paused for 8 M-cycles per copied block.
                 hdma_active_ = 1;
                 while (hdma_active_) hdma_copy_block();
             }
@@ -221,6 +309,25 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
 }
 
 uint8_t GameBoy::read(uint16_t addr) {
+    // OAM DMA holds the external bus: while a byte is being transferred the
+    // CPU only reaches HRAM/IE (0xFF80-0xFFFF), everything else reads 0xFF.
+    if (dma_bus_conflict() && addr < 0xFF80) return 0xFF;
+    return read_raw(addr);
+}
+
+void GameBoy::write(uint16_t addr, uint8_t value) {
+    // Writes outside HRAM/IE are ignored during an active OAM DMA transfer.
+    if (dma_bus_conflict() && addr < 0xFF80) return;
+    write_raw(addr, value);
+}
+
+uint8_t GameBoy::read_raw(uint16_t addr) {
+    if (boot_enabled_) {
+        if (addr < 0x0100) return active_boot_rom()[addr];
+        if (boot_cgb_active_ && addr >= 0x0200 && addr < 0x0900) {
+            return active_boot_rom()[addr];
+        }
+    }
     if (addr < 0x8000) return cart_.read(addr);
     if (addr < 0xA000) return ppu_.read_vram(addr);
     if (addr < 0xC000) return cart_.read_ram(addr);
@@ -232,7 +339,12 @@ uint8_t GameBoy::read(uint16_t addr) {
     return ie_;
 }
 
-void GameBoy::write(uint16_t addr, uint8_t value) {
+void GameBoy::write_raw(uint16_t addr, uint8_t value) {
+    if (addr == 0xFF50) {
+        // Any non-zero write unmaps the boot ROM permanently until reset.
+        if (boot_enabled_ && value != 0) boot_enabled_ = false;
+        return;
+    }
     if (addr < 0x8000) {
         cart_.write_control(addr, value);
         return;
@@ -276,17 +388,20 @@ void GameBoy::tick_dma() {
     }
     if (dma_remaining_ == 0) return;
     const uint16_t src = uint16_t((uint16_t(dma_source_) << 8) | dma_index_);
-    const uint8_t byte = read(src);
+    const uint8_t byte = read_raw(src);  // DMA reads bypass the bus conflict
     ppu_.dma_write_oam(dma_index_, byte);
     ++dma_index_;
     --dma_remaining_;
 }
 
 void GameBoy::hdma_copy_block() {
+    // Each 16-byte block pauses the CPU for 8 base M-cycles (16 CPU M-cycles
+    // in double speed).
+    hdma_pause_ = uint16_t(hdma_pause_ + (double_speed_ ? 16 : 8));
     // Copies 16 bytes to VRAM (bank selected by VBK at copy time).
     for (int i = 0; i < 16; ++i) {
         const uint16_t src = hdma_source_;
-        const uint8_t byte = read(src);
+        const uint8_t byte = read_raw(src);  // HDMA reads bypass the bus conflict
         ppu_.write_vram_bank(ppu_.vram_bank(), uint16_t(hdma_dest_ & 0x1FFF), byte);
         hdma_source_ = uint16_t(hdma_source_ + 1);
         const uint32_t next_dest = uint32_t(hdma_dest_) + 1;
@@ -370,6 +485,11 @@ void GameBoy::serialize(StateIO& s) {
     s.value(if_);
     s.value(ie_);
     s.boolean(cgb_);
+    s.boolean(hardware_cgb_);
+    s.boolean(dmg_compat_);
+    s.value(requested_hardware_);
+    s.boolean(boot_enabled_);
+    s.boolean(boot_cgb_active_);
     s.boolean(double_speed_);
     s.value(key1_prepare_);
 
@@ -382,6 +502,7 @@ void GameBoy::serialize(StateIO& s) {
     s.value(hdma_dest_);
     s.value(hdma_blocks_);
     s.value(hdma_active_);
+    s.value(hdma_pause_);
 
     s.value(fs_prev_);
 }
@@ -420,7 +541,11 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     check.value(rom_banks);
     check.value(ram_size);
     if (!check.ok() || magic != kStateMagic) return fail("not a PolyCore GB save-state");
-    if (version != kStateVersion) return fail("unsupported save-state version");
+    if (version != kStateVersion) {
+        if (version == 1) return fail("save-state version 1 is not supported (current version 3)");
+        if (version == 2) return fail("save-state version 2 is not supported (current version 3)");
+        return fail("unsupported save-state version");
+    }
     if (!cart_.loaded() || rom_banks != cart_.rom_banks() || ram_size != cart_.ram().size()) {
         return fail("save-state does not match the loaded cartridge");
     }
@@ -441,16 +566,20 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     serialize(s);
     if (!s.ok()) return fail("corrupt save-state");
     if (wram_.size() != 0x8000) return fail("corrupt save-state");
+    if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
+        boot_enabled_ = false;
+        return fail("save-state requires the boot ROM that was active when saving");
+    }
 
     apu_.set_cgb(cgb_);
     serial_.set_cgb(cgb_);
     return true;
 }
 
+std::vector<uint8_t> GameBoy::save_ram() { return cart_.export_save_ram(); }
+
 bool GameBoy::load_save_ram(const std::vector<uint8_t>& data) {
-    if (!cart_.loaded() || data.size() != cart_.ram().size()) return false;
-    cart_.ram() = data;
-    return true;
+    return cart_.import_save_ram(data);
 }
 
 }  // namespace polycore::gb

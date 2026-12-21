@@ -15,7 +15,20 @@ struct GbCore {
     GbHostCallbacks callbacks{nullptr, nullptr, nullptr};
     std::string last_error;
     uint32_t debug[10] = {};
+    void* serial_user = nullptr;
+    GbSerialCallback serial_callback = nullptr;
 };
+
+namespace {
+
+void gb_serial_trampoline(void* user, uint8_t sent, uint8_t received) {
+    GbCore* core = static_cast<GbCore*>(user);
+    if (core && core->serial_callback) {
+        core->serial_callback(core->serial_user, sent, received);
+    }
+}
+
+}  // namespace
 
 extern "C" {
 
@@ -75,6 +88,59 @@ void gb_reset(GbCore* core) {
     core->gb.reset();
 }
 
+int gb_set_boot_rom(GbCore* core, const uint8_t* data, size_t size) {
+    if (!core || (!data && size != 0)) return 0;
+    core->last_error.clear();
+    std::vector<uint8_t> blob(data, data + size);
+    std::string error;
+    if (!core->gb.set_boot_rom(std::move(blob), &error)) {
+        core->last_error = error;
+        return 0;
+    }
+    return 1;
+}
+
+int gb_boot_rom_active(const GbCore* core) {
+    return core && core->gb.boot_rom_active() ? 1 : 0;
+}
+
+int gb_set_hardware_mode(GbCore* core, int mode) {
+    if (!core) return 0;
+    core->last_error.clear();
+    std::string error;
+    if (!core->gb.set_hardware_mode(mode, &error)) {
+        core->last_error = error;
+        return 0;
+    }
+    return 1;
+}
+
+void gb_set_serial_callback(GbCore* core, void* user, GbSerialCallback callback) {
+    if (!core) return;
+    core->serial_user = user;
+    core->serial_callback = callback;
+    polycore::gb::Serial::Callbacks cbs;
+    cbs.user = core;
+    cbs.on_transfer = callback ? gb_serial_trampoline : nullptr;
+    core->gb.set_serial_callbacks(cbs);
+}
+
+int gb_serial_send_byte(GbCore* core, uint8_t value) {
+    return core && core->gb.serial_send_byte(value) ? 1 : 0;
+}
+
+int gb_serial_connect(GbCore* core, GbCore* peer) {
+    if (!core || !peer || core == peer) return 0;
+    core->gb.connect_serial(peer->gb);
+    return 1;
+}
+
+int gb_serial_disconnect(GbCore* core) {
+    if (!core) return 0;
+    core->gb.disconnect_serial();
+    return 1;
+}
+
 uint8_t gb_bus_read(GbCore* core, uint16_t addr) {
     return core ? core->gb.read(addr) : 0xFF;
 }
@@ -119,6 +185,14 @@ int gb_is_cgb(const GbCore* core) {
     return core && core->gb.is_cgb() ? 1 : 0;
 }
 
+int gb_is_hardware_cgb(const GbCore* core) {
+    return core && core->gb.hardware_cgb() ? 1 : 0;
+}
+
+int gb_is_dmg_compat(const GbCore* core) {
+    return core && core->gb.dmg_compat() ? 1 : 0;
+}
+
 const char* gb_last_error(const GbCore* core) {
     return core ? core->last_error.c_str() : "";
 }
@@ -144,10 +218,10 @@ int gb_load_state(GbCore* core, const uint8_t* data, size_t size) {
 }
 
 size_t gb_get_save_ram_size(const GbCore* core) {
-    return core ? core->gb.save_ram().size() : 0;
+    return core ? core->gb.cartridge().save_ram_size() : 0;
 }
 
-size_t gb_read_save_ram(const GbCore* core, uint8_t* out, size_t capacity) {
+size_t gb_read_save_ram(GbCore* core, uint8_t* out, size_t capacity) {
     if (!core) return 0;
     const std::vector<uint8_t> ram = core->gb.save_ram();
     if (out && capacity >= ram.size()) {
@@ -221,9 +295,21 @@ const uint32_t* gb_debug_u32(GbCore* core) {
            (cpu.halted ? 0x04u : 0u) | (cpu.halt_bug ? 0x08u : 0u) |
            (cpu.locked ? 0x10u : 0u) | (machine.is_cgb() ? 0x20u : 0u) |
            (machine.double_speed() ? 0x40u : 0u) | (ppu.lcd_enabled() ? 0x80u : 0u) |
-           (ppu.frame_complete() ? 0x100u : 0u);
+           (ppu.frame_complete() ? 0x100u : 0u) |
+           (machine.boot_rom_active() ? 0x200u : 0u) |
+           (machine.dmg_compat() ? 0x400u : 0u) |
+           (machine.hardware_cgb() ? 0x800u : 0u);
     d[4] = uint32_t(ppu.mode()) | (uint32_t(ppu.line()) << 8) | (uint32_t(ppu.dot()) << 16);
-    d[5] = uint32_t(static_cast<int>(machine.mapper()));
+    uint32_t mapper_id = 5;  // unsupported
+    switch (machine.mapper()) {
+        case gb::Mapper::RomOnly: mapper_id = 0; break;
+        case gb::Mapper::MBC1: mapper_id = 1; break;
+        case gb::Mapper::MBC3: mapper_id = 2; break;
+        case gb::Mapper::MBC5: mapper_id = 3; break;
+        case gb::Mapper::MBC2: mapper_id = 4; break;
+        case gb::Mapper::Unsupported: mapper_id = 5; break;
+    }
+    d[5] = mapper_id;
     d[6] = uint32_t(machine.cartridge().rom_banks());
     d[7] = uint32_t(machine.cartridge().ram().size());
     const gb::CartridgeHeader& h = machine.header();
