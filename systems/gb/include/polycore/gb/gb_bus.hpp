@@ -35,6 +35,10 @@ public:
     virtual void acknowledge_interrupt(uint8_t bit) = 0;
     // Called after the STOP opcode (and its padding byte) was fetched.
     virtual void cpu_stop() {}
+    // Called when a CGB STOP speed-switch wait time has elapsed.
+    virtual void cpu_stop_wait_done() {}
+    // True when a joypad falling edge terminates a DMG/STOP low-power halt.
+    virtual bool stop_wake_requested() { return false; }
 };
 
 }  // namespace polycore::gb

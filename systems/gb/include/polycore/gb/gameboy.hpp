@@ -11,6 +11,7 @@
 #include "polycore/gb/joypad.hpp"
 #include "polycore/gb/ppu.hpp"
 #include "polycore/gb/serial.hpp"
+#include "polycore/gb/sgb.hpp"
 #include "polycore/gb/state.hpp"
 #include "polycore/gb/timer.hpp"
 
@@ -21,12 +22,12 @@ namespace polycore::gb {
 class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
-    static constexpr uint32_t kStateVersion = 3;
+    static constexpr uint32_t kStateVersion = 4;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
 
     GameBoy();
-    ~GameBoy() override = default;
+    ~GameBoy() override;
     GameBoy(const GameBoy&) = delete;
     GameBoy& operator=(const GameBoy&) = delete;
 
@@ -54,12 +55,29 @@ public:
     bool hardware_cgb() const { return hardware_cgb_; }
     bool dmg_compat() const { return dmg_compat_; }
 
+    // Super Game Boy hardware (DMG-based). SGB commands are only accepted
+    // after a DMG boot ROM sent the valid header handshake (no SGB firmware
+    // is bundled; without a boot ROM the machine is plain DMG).
+    bool set_sgb(bool enabled, std::string* error = nullptr);
+    bool sgb_hardware() const { return sgb_hardware_; }
+    bool sgb_active() const { return sgb_hardware_ && sgb_.active(); }
+    Sgb& sgb() { return sgb_; }
+    const Sgb& sgb() const { return sgb_; }
+
     const CartridgeHeader& header() const { return cart_.header(); }
     Mapper mapper() const { return cart_.mapper(); }
     bool mbc1_multicart() const { return cart_.mbc1_multicart(); }
     bool rumble_active() const { return cart_.rumble_active(); }
+    void set_rumble_callback(std::function<void(bool)> callback) {
+        cart_.set_rumble_callback(std::move(callback));
+    }
     bool is_cgb() const { return cgb_; }
     bool double_speed() const { return double_speed_; }
+    // STOP state: speed-switch wait (2050 M-cycles) or low-power halt until
+    // a joypad falling edge / joypad interrupt.
+    bool stop_waiting() const { return cpu_.stop_wait != 0; }
+    bool stop_halted() const { return cpu_.stop_halt; }
+    bool stop_switching() const { return stop_switching_; }
     Cartridge& cartridge() { return cart_; }
     const Cartridge& cartridge() const { return cart_; }
     CPU& cpu() { return cpu_; }
@@ -106,6 +124,15 @@ public:
     void connect_serial(GameBoy& other) { serial_.connect(&other.serial_); }
     void disconnect_serial() { serial_.disconnect(); }
 
+    // GBC infrared port (FF56): couples two CGB instances in the same
+    // process. The LED/receiver latch is sampled at the base clock; the
+    // signal speed follows the guest's RP writes. Returns false unless both
+    // machines are full CGB instances.
+    bool connect_infrared(GameBoy& other);
+    void disconnect_infrared();
+    uint8_t ir_rp() const { return rp_; }
+    bool ir_receiving_light() const { return ir_in_light_; }
+
     // Save-states (binary blob with magic, version and checksum).
     std::vector<uint8_t> save_state();
     bool load_state(const std::vector<uint8_t>& data, std::string* error = nullptr);
@@ -122,6 +149,8 @@ public:
     uint8_t pending_interrupts() const override { return uint8_t(ie_ & if_ & 0x1F); }
     void acknowledge_interrupt(uint8_t bit) override { if_ = uint8_t(if_ & ~(1u << bit)); }
     void cpu_stop() override;
+    void cpu_stop_wait_done() override;
+    bool stop_wake_requested() override;
 
     // IrqSink
     void request_irq(uint8_t bit) override { if_ = uint8_t(if_ | (1u << (bit & 7))); }
@@ -134,6 +163,8 @@ private:
     Timer timer_;
     Serial serial_;
     Joypad joypad_;
+    Sgb sgb_;
+    GameBoy* ir_peer_ = nullptr;
 
     std::vector<uint8_t> wram_;  // 8 banks x 4 KiB
     uint8_t hram_[127] = {};
@@ -146,6 +177,11 @@ private:
     uint8_t requested_hardware_ = 0;  // 0 auto, 1 DMG, 2 CGB
     bool double_speed_ = false;
     uint8_t key1_prepare_ = 0;
+    bool stop_switching_ = false;
+    bool sgb_hardware_ = false;
+    uint32_t sgb_display_[160 * 144] = {};
+    uint8_t rp_ = 0;          // FF56 bits 0 and 6-7
+    bool ir_in_light_ = false;  // latched peer LED state (base clock)
 
     // Boot ROM: dmg_boot_ = 0x100 bytes, cgb_boot_ = 0x900 bytes
     std::vector<uint8_t> dmg_boot_;
@@ -207,6 +243,7 @@ private:
     void finish_hdma_block();
     void abort_hdma();
     uint8_t hdma5_status() const;
+    void apply_sgb_frame();
     void serialize(StateIO& s);
     static uint32_t state_checksum(const uint8_t* data, size_t len);
 };

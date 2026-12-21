@@ -785,32 +785,39 @@ uint32_t PPU::cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) co
     return rgb555_to_rgb(color);
 }
 
-uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj) const {
+uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj, uint8_t* shade_out) const {
     const bool lcdc0 = (lcdc_ & 0x01) != 0;
     const bool bg_draw = cgb_ ? true : lcdc0;
     const uint8_t bg_index = bg_draw ? bg.color : 0;
+    uint8_t shade = 0;
     uint32_t out = 0xFFFFFFFFu;
     if (bg_draw) {
         if (cgb_) {
             out = cram_color(bg_cram_, bg.palette, bg.color);
         } else if (compat_) {
-            const uint8_t shade = uint8_t((bgp_ >> (bg.color * 2)) & 3);
+            shade = uint8_t((bgp_ >> (bg.color * 2)) & 3);
             out = cram_color(bg_cram_, 0, shade);
         } else {
-            out = dmg_color(uint8_t((bgp_ >> (bg.color * 2)) & 3));
+            shade = uint8_t((bgp_ >> (bg.color * 2)) & 3);
+            out = dmg_color(shade);
         }
     }
-    if ((lcdc_ & 0x02) == 0 || !obj.valid) return out;
+    if ((lcdc_ & 0x02) == 0 || !obj.valid) {
+        if (shade_out) *shade_out = shade;
+        return out;
+    }
     uint8_t obp = obj.palette ? obp1_ : obp0_;
     if (cgb_) obp = 0;  // unused
+    uint8_t obj_shade = 0;
     uint32_t obj_color;
     if (cgb_) {
         obj_color = cram_color(obj_cram_, obj.palette, obj.color);
     } else if (compat_) {
-        const uint8_t shade = uint8_t((obp >> (obj.color * 2)) & 3);
-        obj_color = cram_color(obj_cram_, obj.palette, shade);
+        obj_shade = uint8_t((obp >> (obj.color * 2)) & 3);
+        obj_color = cram_color(obj_cram_, obj.palette, obj_shade);
     } else {
-        obj_color = dmg_color(uint8_t((obp >> (obj.color * 2)) & 3));
+        obj_shade = uint8_t((obp >> (obj.color * 2)) & 3);
+        obj_color = dmg_color(obj_shade);
     }
     bool obj_on_top;
     if (cgb_) {
@@ -828,6 +835,8 @@ uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj) const {
             obj_on_top = !obj.priority;
         }
     }
+    if (obj_on_top) shade = obj_shade;
+    if (shade_out) *shade_out = shade;
     return obj_on_top ? obj_color : out;
 }
 
@@ -900,12 +909,14 @@ void PPU::step_mode3_dot() {
         window_line_counted_ = 1;
         window_line_ = uint8_t(window_line_ + 1);
     }
-    uint32_t out = mix_pixel(bg, obj);
+    uint8_t shade = 0;
+    uint32_t out = mix_pixel(bg, obj, &shade);
     if (dmg_render_glitch_ && !lcd_first_frame_ && (line_ & 1)) {
         // DMG mid-frame LCD-off glitch frame: alternating black scanlines.
         out = 0xFF000000u;
     }
     framebuffer_[size_t(line_) * kWidth + pixel_x_] = out;
+    sgb_shade_[size_t(line_) * kWidth + pixel_x_] = shade;
     ++pixel_x_;
     if (pixel_x_ >= kWidth) {
         mode3_length_ = int16_t(dot_ - kMode2End);
@@ -1057,6 +1068,7 @@ void PPU::serialize(StateIO& s) {
     s.raw(bg_cram_, sizeof(bg_cram_));
     s.raw(obj_cram_, sizeof(obj_cram_));
     s.raw(framebuffer_, sizeof(framebuffer_));
+    s.raw(sgb_shade_, sizeof(sgb_shade_));
     s.raw(dmg_colors_, sizeof(dmg_colors_));
 }
 

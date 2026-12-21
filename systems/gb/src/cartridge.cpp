@@ -169,6 +169,7 @@ size_t mapper_max_rom_banks(Mapper mapper) {
         case Mapper::MBC2: return 16;      // 256 KiB
         case Mapper::MBC3: return 128;     // 2 MiB
         case Mapper::MBC5: return 512;     // 8 MiB
+        case Mapper::MBC7: return 128;     // 2 MiB (7-bit ROM bank)
         default: return 0;
     }
 }
@@ -180,6 +181,7 @@ size_t mapper_max_ram_bytes(Mapper mapper) {
         case Mapper::MBC2: return 512;
         case Mapper::MBC3: return 32768;
         case Mapper::MBC5: return 131072;
+        case Mapper::MBC7: return 0;  // A000-AFFF is the register window, no cart RAM
         default: return 0;
     }
 }
@@ -191,6 +193,7 @@ const char* mapper_name(Mapper mapper) {
         case Mapper::MBC2: return "MBC2";
         case Mapper::MBC3: return "MBC3";
         case Mapper::MBC5: return "MBC5";
+        case Mapper::MBC7: return "MBC7";
         default: return "unsupported";
     }
 }
@@ -216,6 +219,11 @@ void Cartridge::unload() {
     rom_bank_ = 1;
     ram_bank_ = 0;
     rtc_latch_prev_ = 0xFF;
+    mbc7_enable1_ = false;
+    mbc7_enable2_ = false;
+    mbc7_x_ = 0x8000;
+    mbc7_y_ = 0x8000;
+    mbc7_eeprom_ = 0;
 }
 
 void Cartridge::parse_header() {
@@ -301,6 +309,12 @@ void Cartridge::parse_header() {
                                header_.cart_type == 0x1D || header_.cart_type == 0x1E);
             header_.has_battery = (header_.cart_type == 0x1B || header_.cart_type == 0x1E);
             break;
+        case 0x22:  // MBC7 + sensor + rumble + EEPROM + battery (skeleton)
+            mapper_ = Mapper::MBC7;
+            header_.has_rumble = true;
+            header_.has_ram = true;  // internal 256-byte EEPROM, not cart RAM
+            header_.has_battery = true;
+            break;
         default:
             mapper_ = Mapper::Unsupported;
             break;
@@ -357,6 +371,13 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     // MBC1 multicart detection (BGB/SameBoy heuristic): 1 MiB MBC1 image with
     // the header logo repeated in bank 0x10 and either a repeated header or
     // erased 0xFF header area in banks 0x20/0x30.
+    // MBC1 multicart detection: 1 MiB MBC1 image with four 256 KiB slots.
+    // Slots 0 and 1 (bank 0x10) must carry a valid header checksum and the
+    // same 48-byte logo/signature (0x104-0x133); slots 2 and 3 (banks 0x20,
+    // 0x30) either repeat that valid header or have an erased 0xFF header
+    // block. A plain 1 MiB MBC1 with logo bytes copied into bank 0x10 but no
+    // valid header there is not a multicart, and mirrored overdumps (slot 1
+    // byte-identical to slot 0 outside the header) are rejected.
     mbc1_multicart_ = false;
     if (mapper_ == Mapper::MBC1 && rom_banks_ == 64) {
         const uint8_t* base = rom_.data();
@@ -367,16 +388,34 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
                 break;
             }
         }
-        if (has_logo_data && std::memcmp(base + 0x104, base + 0x40104, 0x30) == 0) {
-            auto slot_ok = [&](size_t off) {
-                if (std::memcmp(base + 0x104, base + off, 0x30) == 0) return true;
-                for (size_t i = 0; i < 0x30; ++i) {
-                    if (base[off + i] != 0xFF) return false;
-                }
-                return true;
-            };
-            if (slot_ok(0x80104) && slot_ok(0xC0104)) mbc1_multicart_ = true;
-        }
+        auto header_valid = [&](size_t slot_base) {
+            const uint8_t* h = base + slot_base;
+            uint8_t sum = 0;
+            for (uint16_t a = 0x134; a <= 0x14C; ++a) {
+                sum = static_cast<uint8_t>(sum - h[a] - 1);
+            }
+            return sum == h[0x14D];
+        };
+        auto same_logo = [&](size_t slot_base) {
+            return std::memcmp(base + 0x104, base + slot_base + 0x104, 0x30) == 0;
+        };
+        auto erased_header = [&](size_t slot_base) {
+            for (size_t i = 0x100; i < 0x150; ++i) {
+                if (base[slot_base + i] != 0xFF) return false;
+            }
+            return true;
+        };
+        const size_t slot_bytes = 0x40000;
+        bool slot0_1_ok = has_logo_data && header_valid(0) && header_valid(slot_bytes) &&
+                          same_logo(slot_bytes);
+        bool slot2_ok = (header_valid(2 * slot_bytes) && same_logo(2 * slot_bytes)) ||
+                        erased_header(2 * slot_bytes);
+        bool slot3_ok = (header_valid(3 * slot_bytes) && same_logo(3 * slot_bytes)) ||
+                        erased_header(3 * slot_bytes);
+        // Overdump / mirror: the 256 KiB slots repeat the same data.
+        bool mirrored = std::memcmp(base + 0x150, base + slot_bytes + 0x150,
+                                    slot_bytes - 0x150) == 0;
+        if (slot0_1_ok && slot2_ok && slot3_ok && !mirrored) mbc1_multicart_ = true;
     }
 
     // External RAM size: validate RAM size code, apply MBC2's fixed 512-byte
@@ -398,6 +437,8 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     size_t ram_bytes = 0;
     if (mapper_ == Mapper::MBC2) {
         ram_bytes = 512;
+    } else if (mapper_ == Mapper::MBC7) {
+        ram_bytes = 0;  // register window at A000-AFFF, no external cart RAM
     } else if (header_.has_ram) {
         ram_bytes = declared_ram ? declared_ram : 8 * 1024;
     }
@@ -428,6 +469,11 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     rom_bank_ = 1;
     ram_bank_ = 0;
     rtc_latch_prev_ = 0xFF;
+    mbc7_enable1_ = false;
+    mbc7_enable2_ = false;
+    mbc7_x_ = 0x8000;
+    mbc7_y_ = 0x8000;
+    mbc7_eeprom_ = 0;
     rtc_.reset();
     // RAM-only carts (ROM+RAM) have no enable register.
     if (mapper_ == Mapper::RomOnly && !ram_.empty()) ram_enable_ = true;
@@ -489,6 +535,9 @@ uint16_t Cartridge::map_high_bank() const {
         case Mapper::MBC5:
             bank = rom_bank_ & 0x1FF;
             break;
+        case Mapper::MBC7:
+            bank = rom_bank_ & 0x7F;
+            break;
         default:
             bank = 1;
             break;
@@ -537,7 +586,36 @@ void Cartridge::write_ram_byte(uint8_t bank, uint16_t offset, uint8_t value) {
 }
 
 uint8_t Cartridge::read_ram(uint16_t addr) const {
-    if (!loaded_ || !ram_enable_) return 0xFF;
+    if (!loaded_) return 0xFF;
+    if (mapper_ == Mapper::MBC7) {
+        // Both enable gates must be open to reach the register window.
+        if (!(mbc7_enable1_ && mbc7_enable2_)) return 0xFF;
+        const uint16_t offset = uint16_t(addr & 0x1FFF);
+        if (offset >= 0x1000) return 0xFF;  // B000-BFFF is not connected
+        switch ((offset >> 4) & 0x0F) {
+            case 0x0:
+            case 0x1:
+                return 0xFF;
+            case 0x2:
+                return uint8_t(mbc7_x_ & 0xFF);
+            case 0x3:
+                return uint8_t(mbc7_x_ >> 8);
+            case 0x4:
+                return uint8_t(mbc7_y_ & 0xFF);
+            case 0x5:
+                return uint8_t(mbc7_y_ >> 8);
+            case 0x6:
+                return 0x00;
+            case 0x7:
+                return 0xFF;
+            case 0x8:
+                // EEPROM pin register: CS/CLK/DI stored, DO reads 1 (ready).
+                return uint8_t((mbc7_eeprom_ & 0xC2) | 0x01);
+            default:
+                return 0xFF;
+        }
+    }
+    if (!ram_enable_) return 0xFF;
     const uint16_t offset = uint16_t(addr & 0x1FFF);
     switch (mapper_) {
         case Mapper::RomOnly:
@@ -561,7 +639,33 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
 }
 
 void Cartridge::write_ram(uint16_t addr, uint8_t value) {
-    if (!loaded_ || !ram_enable_) return;
+    if (!loaded_) return;
+    if (mapper_ == Mapper::MBC7) {
+        if (!(mbc7_enable1_ && mbc7_enable2_)) return;
+        const uint16_t offset = uint16_t(addr & 0x1FFF);
+        if (offset >= 0x1000) return;
+        switch ((offset >> 4) & 0x0F) {
+            case 0x0:  // clear latch (0x55)
+                if (value == 0x55) {
+                    mbc7_x_ = 0x8000;
+                    mbc7_y_ = 0x8000;
+                }
+                break;
+            case 0x1:  // latch accelerometer (0xAA): fixed neutral, no sensor
+                if (value == 0xAA && mbc7_x_ == 0x8000 && mbc7_y_ == 0x8000) {
+                    mbc7_x_ = 0x81D0;
+                    mbc7_y_ = 0x81D0;
+                }
+                break;
+            case 0x8:  // EEPROM pin register (CS/CLK/DI)
+                mbc7_eeprom_ = uint8_t(value & 0xC2);
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    if (!ram_enable_) return;
     const uint16_t offset = uint16_t(addr & 0x1FFF);
     switch (mapper_) {
         case Mapper::RomOnly:
@@ -639,13 +743,29 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             } else if (a < 0x6000) {
                 // Bit 3 is the rumble motor on rumble carts; ram_bank_selected()
                 // masks it out for those carts (and keeps all 4 bits otherwise).
+                const bool before = rumble_active();
                 ram_bank_ = uint8_t(value & 0x0F);
+                update_rumble(before);
             }
             // 0x6000-0x7FFF: unused on MBC5
+            break;
+        case Mapper::MBC7:
+            if (a < 0x2000) {
+                mbc7_enable1_ = ((value & 0x0F) == 0x0A);
+            } else if (a < 0x4000) {
+                rom_bank_ = uint16_t(value & 0x7F);
+            } else if (a < 0x6000) {
+                mbc7_enable2_ = (value == 0x40);
+            }
             break;
         default:
             break;
     }
+}
+
+void Cartridge::update_rumble(bool before) {
+    const bool after = rumble_active();
+    if (after != before && rumble_callback_) rumble_callback_(after);
 }
 
 size_t Cartridge::save_ram_size() const {
@@ -704,6 +824,11 @@ void Cartridge::serialize(StateIO& s) {
     s.value(rom_bank_);
     s.value(ram_bank_);
     s.value(rtc_latch_prev_);
+    s.boolean(mbc7_enable1_);
+    s.boolean(mbc7_enable2_);
+    s.value(mbc7_x_);
+    s.value(mbc7_y_);
+    s.value(mbc7_eeprom_);
 
     if (s.reading()) {
         std::vector<uint8_t> tmp;

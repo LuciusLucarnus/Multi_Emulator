@@ -17,6 +17,8 @@ struct GbCore {
     uint32_t debug[10] = {};
     void* serial_user = nullptr;
     GbSerialCallback serial_callback = nullptr;
+    void* rumble_user = nullptr;
+    GbRumbleCallback rumble_callback = nullptr;
 };
 
 namespace {
@@ -138,6 +140,88 @@ int gb_serial_connect(GbCore* core, GbCore* peer) {
 int gb_serial_disconnect(GbCore* core) {
     if (!core) return 0;
     core->gb.disconnect_serial();
+    return 1;
+}
+
+int gb_rumble_active(const GbCore* core) {
+    return core && core->gb.rumble_active() ? 1 : 0;
+}
+
+void gb_set_rumble_callback(GbCore* core, void* user, GbRumbleCallback callback) {
+    if (!core) return;
+    core->rumble_user = user;
+    core->rumble_callback = callback;
+    if (callback) {
+        // The C callback gets the caller's user pointer, not the core pointer.
+        core->gb.set_rumble_callback([core](bool active) {
+            if (core->rumble_callback) core->rumble_callback(core->rumble_user, active ? 1 : 0);
+        });
+    } else {
+        core->gb.set_rumble_callback(nullptr);
+    }
+}
+
+int gb_set_sgb(GbCore* core, int enabled) {
+    if (!core) return 0;
+    core->last_error.clear();
+    std::string error;
+    if (!core->gb.set_sgb(enabled != 0, &error)) {
+        core->last_error = error;
+        return 0;
+    }
+    return 1;
+}
+
+int gb_sgb_hardware(const GbCore* core) {
+    return core && core->gb.sgb_hardware() ? 1 : 0;
+}
+
+int gb_sgb_active(const GbCore* core) {
+    return core && core->gb.sgb_active() ? 1 : 0;
+}
+
+int gb_sgb_palette(const GbCore* core, int palette, int color) {
+    if (!core || palette < 0 || palette >= 4 || color < 0 || color >= 4) return -1;
+    return int(core->gb.sgb().palette_color(palette, color));
+}
+
+int gb_sgb_attribute(const GbCore* core, int tile_x, int tile_y) {
+    if (!core || tile_x < 0 || tile_x >= 20 || tile_y < 0 || tile_y >= 18) return -1;
+    return int(core->gb.sgb().attribute_tile(tile_x, tile_y));
+}
+
+int gb_sgb_mask_mode(const GbCore* core) {
+    return core ? int(core->gb.sgb().mask_mode()) : 0;
+}
+
+uint32_t gb_sgb_sound(const GbCore* core) {
+    if (!core) return 0;
+    const auto& s = core->gb.sgb();
+    return uint32_t(s.sound_a()) | (uint32_t(s.sound_b()) << 8) |
+           (uint32_t(s.sound_attr()) << 16) | (uint32_t(s.sound_music()) << 24);
+}
+
+uint32_t gb_sgb_command_count(const GbCore* core) {
+    return core ? core->gb.sgb().accepted_commands() : 0;
+}
+
+int gb_sgb_last_command(const GbCore* core) {
+    return core ? int(core->gb.sgb().last_command()) : 0;
+}
+
+int gb_mbc1_multicart(const GbCore* core) {
+    return core && core->gb.mbc1_multicart() ? 1 : 0;
+}
+
+int gb_ir_connect(GbCore* core, GbCore* peer) {
+    if (!core || !peer || core == peer) return 0;
+    if (!core->gb.connect_infrared(peer->gb)) return 0;
+    return 1;
+}
+
+int gb_ir_disconnect(GbCore* core) {
+    if (!core) return 0;
+    core->gb.disconnect_infrared();
     return 1;
 }
 
@@ -307,6 +391,7 @@ const uint32_t* gb_debug_u32(GbCore* core) {
         case gb::Mapper::MBC3: mapper_id = 2; break;
         case gb::Mapper::MBC5: mapper_id = 3; break;
         case gb::Mapper::MBC2: mapper_id = 4; break;
+        case gb::Mapper::MBC7: mapper_id = 6; break;
         case gb::Mapper::Unsupported: mapper_id = 5; break;
     }
     d[5] = mapper_id;
@@ -316,7 +401,16 @@ const uint32_t* gb_debug_u32(GbCore* core) {
     d[8] = uint32_t(h.cgb_flag) | (uint32_t(h.cart_type) << 8) |
            (h.has_battery ? (1u << 16) : 0u) | (h.has_rtc ? (1u << 17) : 0u) |
            (h.has_rumble ? (1u << 18) : 0u);
-    d[9] = 0;
+    d[9] = (machine.rumble_active() ? (1u << 0) : 0u) |
+           (machine.sgb_hardware() ? (1u << 1) : 0u) |
+           (machine.sgb_active() ? (1u << 2) : 0u) |
+           (machine.mbc1_multicart() ? (1u << 3) : 0u) |
+           ((cpu.stop_wait != 0) ? (1u << 4) : 0u) |
+           (cpu.stop_halt ? (1u << 5) : 0u) |
+           (machine.stop_switching() ? (1u << 6) : 0u) |
+           ((machine.ir_rp() & 1) ? (1u << 7) : 0u) |
+           (machine.ir_receiving_light() ? (1u << 8) : 0u) |
+           (machine.mapper() == gb::Mapper::MBC7 ? (1u << 9) : 0u);
     return d;
 }
 

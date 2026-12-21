@@ -42,6 +42,12 @@ void run_until_serial(GameBoy& gb, size_t count, int max_frames = 30) {
     }
 }
 
+// Runs the CPU through the CGB STOP speed-switch wait time (2050 M-cycles).
+void finish_stop_wait(GameBoy& gb) {
+    int guard = 0;
+    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+}
+
 uint32_t pixel(const GameBoy& gb, int x, int y) {
     return gb.framebuffer()[y * 160 + x];
 }
@@ -281,21 +287,34 @@ GB_TEST(system_cgb_basic_rom) {
     CHECK_EQ(pixel(gb, 16, 0), 0xFFFF0000u);
     CHECK_EQ(pixel(gb, 159, 143), 0xFFFF0000u);
 
-    // Double speed switch via KEY1 (FF4D) + STOP
+    // Double speed switch via KEY1 (FF4D) + STOP: the CPU waits 2050
+    // M-cycles before the speed flips and DIV is reset.
     gb.write(0xFF4D, 0x01);
     CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0x01);
     gb.cpu_stop();
+    CHECK(gb.stop_waiting());
+    CHECK(!gb.double_speed());
+    CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0x01);
+    finish_stop_wait(gb);
+    CHECK(!gb.stop_waiting());
     CHECK(gb.double_speed());
     CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);  // speed bit set, prepare cleared
+    // The 2050 wait M-cycles already advanced the PPU (8200 dots) before
+    // run_frame() starts, so the rest of the frame is shorter than a full
+    // 140448 T-cycles.
     const int double_cycles = gb.run_frame();
-    CHECK(double_cycles > 130000);
-    CHECK(double_cycles < 150000);
-    // A second STOP without preparing does nothing
+    CHECK(double_cycles > 120000);
+    CHECK(double_cycles < 130000);
+    // A STOP without a KEY1 prepare enters the low-power halt instead of
+    // switching speed.
     gb.cpu_stop();
+    CHECK(gb.stop_halted());
     CHECK(gb.double_speed());
     // Switch back
     gb.write(0xFF4D, 0x01);
     gb.cpu_stop();
+    CHECK(gb.stop_waiting());
+    finish_stop_wait(gb);
     CHECK(!gb.double_speed());
     CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x00);
     const int normal_cycles = gb.run_frame();
@@ -567,14 +586,21 @@ GB_TEST(system_double_speed_timing) {
     CHECK_EQ(int(uint16_t(probe.timer().system_counter() - t0)), 40);
 
     probe.write(0xFF4D, 0x01);
-    probe.write(0xFF04, 0x42);  // arbitrary DIV; speed switch resets it
+    probe.write(0xFF04, 0x42);  // DIV write resets the counter
+    CHECK_EQ(probe.timer().system_counter(), 0);
+    probe.write(0xFF04, 0x42);  // keep it at 0; the wait must freeze it
     probe.cpu_stop();
+    CHECK(probe.stop_waiting());
+    CHECK_EQ(probe.timer().system_counter(), 0);  // frozen during the wait
+    finish_stop_wait(probe);
     CHECK(probe.double_speed());
     CHECK_EQ(probe.timer().system_counter(), 0);
     CHECK_EQ(int(probe.read(0xFF04)), 0);
     const uint16_t t1 = probe.timer().system_counter();
     for (int i = 0; i < 10; ++i) probe.tick();
-    CHECK_EQ(probe.ppu().dot(), 60);  // +20 dots instead of +40
+    // The PPU kept running during the 2050 wait M-cycles (8200 dots at normal
+    // speed), then the 10 double-speed ticks add 20 dots: (40+8200+20) % 456.
+    CHECK_EQ(probe.ppu().dot(), 52);
     CHECK_EQ(int(uint16_t(probe.timer().system_counter() - t1)), 40);
 
     // Full frames on a tight "JR -2" loop: CPU cycles and instruction count
@@ -602,6 +628,8 @@ GB_TEST(system_double_speed_timing) {
 
     gb.write(0xFF4D, 0x01);
     gb.cpu_stop();
+    CHECK(gb.stop_waiting());
+    finish_stop_wait(gb);
     CHECK(gb.double_speed());
     CHECK(gb.read(0xFF4D) & 0x80);
     CHECK(!(gb.read(0xFF4D) & 0x01));
@@ -650,6 +678,7 @@ GB_TEST(system_double_speed_timing) {
     serial_double.reset();
     serial_double.write(0xFF4D, 0x01);
     serial_double.cpu_stop();
+    finish_stop_wait(serial_double);
     CHECK(serial_double.double_speed());
     const int double_transfers = count_transfers(serial_double, 32768);
     CHECK_EQ(double_transfers, 16);
@@ -1364,6 +1393,7 @@ GB_TEST(system_boot_rom_cgb_and_compat) {
     CHECK_EQ(int(gb.read(0xFF4D)), 0xFF);
     gb.cpu_stop();
     CHECK(!gb.double_speed());
+    CHECK(gb.stop_halted());  // low-power STOP on CGB DMG compatibility
 
     for (int i = 0; i < 3; ++i) gb.run_frame();
     // BGP 0xE4 indexes CGB BG palette 0: tile 1 (index 2) -> green,
@@ -1421,6 +1451,8 @@ GB_TEST(system_boot_rom_cgb_and_compat) {
     cgb.write(0xFF4D, 0x01);
     CHECK_EQ(int(cgb.read(0xFF4D) & 0x01), 0x01);
     cgb.cpu_stop();
+    CHECK(cgb.stop_waiting());
+    finish_stop_wait(cgb);
     CHECK(cgb.double_speed());
 
     // ---- Forced DMG hardware rejects CGB-only cartridges ----
@@ -1522,6 +1554,7 @@ GB_TEST(system_hdma_gdma_cpu_pause) {
     ds.write(0xFF54, 0x00);
     ds.write(0xFF4D, 0x01);
     ds.cpu_stop();
+    finish_stop_wait(ds);
     CHECK(ds.double_speed());
     ds.write(0xFF55, 0x00);
     ds.tick();  // startup tick after access
@@ -1977,10 +2010,10 @@ GB_TEST(system_mbc3_rtc_rom) {
 }
 
 // ---------------------------------------------------------------------------
-// Serial link: save-state v3, host sendByte, two coupled instances
+// Save-state v4 and serial link: host sendByte, two coupled instances
 // ---------------------------------------------------------------------------
 
-GB_TEST(system_save_state_version_3_and_serial_roundtrip) {
+GB_TEST(system_save_state_version_4_and_serial_roundtrip) {
     const std::vector<uint8_t> rom = read_file(rom_dir() + "/dmg_basic.gb");
     CHECK(!rom.empty());
     if (rom.empty()) return;
@@ -1990,17 +2023,17 @@ GB_TEST(system_save_state_version_3_and_serial_roundtrip) {
 
     const std::vector<uint8_t> state = gb.save_state();
     CHECK(state.size() > 8);
-    CHECK_EQ(int(state[4]), 3);  // PGB1 version 3
+    CHECK_EQ(int(state[4]), 4);  // PGB1 version 4
 
-    // Version 1 and 2 states are rejected with a clear message.
-    for (uint32_t old_version = 1; old_version <= 2; ++old_version) {
+    // Versions 1-3 are rejected with a clear message.
+    for (uint32_t old_version = 1; old_version <= 3; ++old_version) {
         std::vector<uint8_t> old = state;
         old[4] = uint8_t(old_version);
         error.clear();
         CHECK(!gb.load_state(old, &error));
         const std::string expected = "save-state version " + std::to_string(old_version);
         CHECK(error.find(expected) != std::string::npos);
-        CHECK(error.find("current version 3") != std::string::npos);
+        CHECK(error.find("current version 4") != std::string::npos);
         CHECK(gb.save_state() == state);
     }
 

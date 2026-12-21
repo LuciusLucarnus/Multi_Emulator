@@ -14,6 +14,8 @@ GameBoy::GameBoy()
     init_io();
 }
 
+GameBoy::~GameBoy() { disconnect_infrared(); }
+
 void GameBoy::init_io() {
     wram_.assign(0x8000, 0x00);
     reset();
@@ -21,7 +23,8 @@ void GameBoy::init_io() {
 
 void GameBoy::reset() {
     const bool cart_cgb = cart_.loaded() && cart_.supports_cgb();
-    if (requested_hardware_ == 2) hardware_cgb_ = true;
+    if (sgb_hardware_) hardware_cgb_ = false;
+    else if (requested_hardware_ == 2) hardware_cgb_ = true;
     else if (requested_hardware_ == 1) hardware_cgb_ = false;
     else hardware_cgb_ = cart_cgb;
     // A DMG cartridge on CGB hardware runs in DMG compatibility mode: DMG
@@ -30,6 +33,11 @@ void GameBoy::reset() {
     cgb_ = hardware_cgb_ && !dmg_compat_;
     double_speed_ = false;
     key1_prepare_ = 0;
+    stop_switching_ = false;
+    sgb_.reset();
+    std::memset(sgb_display_, 0, sizeof(sgb_display_));
+    rp_ = 0;
+    ir_in_light_ = (ir_peer_ && (ir_peer_->rp_ & 1) != 0);
 
     // Boot ROM mapping: CGB hardware uses the 2304-byte CGB boot ROM, DMG
     // hardware the 256-byte DMG boot ROM. Without one: post-boot state.
@@ -129,15 +137,45 @@ bool GameBoy::set_hardware_mode(int mode, std::string* error) {
         return false;
     }
     requested_hardware_ = uint8_t(mode);
+    if (mode != 0) sgb_hardware_ = false;  // explicit DMG/CGB choice
     if (cart_.loaded()) reset();
     return true;
+}
+
+bool GameBoy::set_sgb(bool enabled, std::string* error) {
+    (void)error;
+    sgb_hardware_ = enabled;
+    if (enabled) requested_hardware_ = 1;  // SGB hardware is DMG-based
+    if (cart_.loaded()) reset();
+    return true;
+}
+
+bool GameBoy::connect_infrared(GameBoy& other) {
+    if (this == &other) return false;
+    if (!is_cgb() || !other.is_cgb()) return false;
+    ir_peer_ = &other;
+    other.ir_peer_ = this;
+    ir_in_light_ = (other.rp_ & 1) != 0;
+    other.ir_in_light_ = (rp_ & 1) != 0;
+    return true;
+}
+
+void GameBoy::disconnect_infrared() {
+    if (ir_peer_) {
+        if (ir_peer_->ir_peer_ == this) {
+            ir_peer_->ir_peer_ = nullptr;
+            ir_peer_->ir_in_light_ = false;
+        }
+        ir_peer_ = nullptr;
+    }
+    ir_in_light_ = false;
 }
 
 int GameBoy::step_instruction() {
     // HDMA/GDMA only blocks the CPU when it actually needs the bus. The
     // instruction runs normally until its next memory access is stalled
     // (see stall_cpu_bus()); internal cycles can pass while DMA owns VRAM.
-    if (!cpu_.halted && !cpu_.locked) ++instruction_count_;
+    if (!cpu_.halted && !cpu_.locked && !cpu_.stopped()) ++instruction_count_;
     const uint64_t before = tick_count_;
     cpu_step_active_ = true;
     cpu_.step();
@@ -159,8 +197,31 @@ int GameBoy::run_frame() {
         if (total >= limit) break;
         total += step_instruction();
     }
+    if (ppu_.frame_complete() && sgb_hardware_ && sgb_.active()) apply_sgb_frame();
     ppu_.clear_frame_complete();
     return total;
+}
+
+void GameBoy::apply_sgb_frame() {
+    const int count = 160 * 144;
+    uint32_t* fb = ppu_.framebuffer();
+    switch (sgb_.mask_mode()) {
+        case 1:  // Freeze: hold the last displayed SGB picture.
+            std::memcpy(fb, sgb_display_, sizeof(sgb_display_));
+            break;
+        case 2:  // Blank screen (black).
+            for (int i = 0; i < count; ++i) fb[i] = 0xFF000000u;
+            break;
+        case 3: {  // Color 0 (colour 0 of the shared palette).
+            const uint32_t c = sgb_.color0_argb();
+            for (int i = 0; i < count; ++i) fb[i] = c;
+            break;
+        }
+        default:  // SGB colourisation active.
+            sgb_.compose_frame(ppu_.sgb_shades(), sgb_display_);
+            std::memcpy(fb, sgb_display_, sizeof(sgb_display_));
+            break;
+    }
 }
 
 void GameBoy::set_button(uint8_t mask, bool pressed) {
@@ -206,8 +267,13 @@ uint8_t GameBoy::read_io(uint8_t reg) {
                         : 0xFF;
         case 0x55:  // HDMA5 (CGB only)
             return cgb_ ? hdma5_status() : 0xFF;
-        case 0x56:  // RP infrared (CGB only): idle
-            return cgb_ ? 0x3E : 0xFF;
+        case 0x56: {  // RP infrared (CGB only)
+            if (!cgb_) return 0xFF;
+            uint8_t v = uint8_t(0x3C | (rp_ & 0xC1));
+            const bool readable = (rp_ & 0xC0) == 0xC0;
+            if (!(readable && ir_in_light_)) v |= 0x02;
+            return v;
+        }
         case 0x70:  // SVBK (CGB only)
             return cgb_ ? uint8_t(0xF8 | (wram_bank_ & 7)) : 0xFF;
         default:
@@ -222,7 +288,9 @@ uint8_t GameBoy::hdma5_status() const {
 
 void GameBoy::write_io(uint8_t reg, uint8_t value) {
     if (reg == 0x00) {
+        const uint8_t old_joyp = joypad_.read();
         joypad_.write(value);
+        if (sgb_hardware_) sgb_.write_joyp(old_joyp, value, boot_enabled_);
         return;
     }
     if (reg == 0x01) {
@@ -278,6 +346,9 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             break;
         case 0x54:  // HDMA4: dest low (low 4 bits ignored)
             if (cgb_) hdma_dest_ = uint16_t((hdma_dest_ & 0x1F00) | (value & 0xF0));
+            break;
+        case 0x56:  // RP infrared (CGB only)
+            if (cgb_) rp_ = uint8_t(value & 0xC1);
             break;
         case 0x55: {  // HDMA5
             if (!cgb_) break;
@@ -502,8 +573,24 @@ void GameBoy::tick_hdma(int base_cycles) {
 }
 
 void GameBoy::cpu_stop() {
-    if (!cgb_) return;  // DMG STOP low-power mode is treated as a NOP
-    if (key1_prepare_ & 1) {
+    // A stale joypad edge from before STOP must not end the halt immediately.
+    joypad_.take_wake_edge();
+    if (cgb_ && (key1_prepare_ & 1)) {
+        // CGB speed switch: the CPU stops for 2050 M-cycles (8200 T-cycles)
+        // before the speed changes; DIV/timer are frozen during the wait.
+        stop_switching_ = true;
+        cpu_.begin_stop_wait(2050);
+    } else {
+        // DMG/protected STOP: low-power halt until a joypad falling edge.
+        stop_switching_ = false;
+        cpu_.begin_stop_halt();
+    }
+}
+
+void GameBoy::cpu_stop_wait_done() {
+    if (!stop_switching_) return;
+    stop_switching_ = false;
+    if (cgb_) {
         double_speed_ = !double_speed_;
         key1_prepare_ = 0;
         timer_.write(0, 0);  // DIV reset on speed switch
@@ -512,22 +599,27 @@ void GameBoy::cpu_stop() {
     }
 }
 
+bool GameBoy::stop_wake_requested() { return joypad_.take_wake_edge(); }
+
 void GameBoy::tick() {
     // One CPU M-cycle. In normal speed this is 4 base clocks (4.194304 MHz);
     // in CGB double speed the CPU runs twice as fast while PPU and APU keep
     // running at base clock speed.
     const int base_cycles = double_speed_ ? 2 : 4;
     ++tick_count_;
+    const bool stopped = cpu_.stopped();
 
     if (serial_.transferring()) serial_.tick(4);
 
-    timer_.tick(4);
-    const int fs_bit = double_speed_ ? 13 : 12;
-    const uint8_t fs_now = uint8_t((timer_.system_counter() >> fs_bit) & 1);
-    if (fs_prev_ && !fs_now) {
-        apu_.clock_frame_sequencer();
+    if (!stopped) {
+        timer_.tick(4);
+        const int fs_bit = double_speed_ ? 13 : 12;
+        const uint8_t fs_now = uint8_t((timer_.system_counter() >> fs_bit) & 1);
+        if (fs_prev_ && !fs_now) {
+            apu_.clock_frame_sequencer();
+        }
+        fs_prev_ = fs_now;
     }
-    fs_prev_ = fs_now;
 
     // Startup delay: the M-cycle that performed the HDMA5 write (or saw the
     // mode 0 edge) only finishes the current access; bytes start next tick.
@@ -540,6 +632,9 @@ void GameBoy::tick() {
     // their exact dot boundary and are visible to the pixel fetcher at once.
     for (int d = 0; d < base_cycles; ++d) {
         ppu_.tick(1);
+        // The IR receiver latches the peer's LED at the base-clock rate,
+        // independent of the CPU speed mode.
+        if (ir_peer_) ir_in_light_ = (ir_peer_->rp_ & 1) != 0;
         if (!skip_hdma) tick_hdma_dot();
     }
     if (ppu_.take_mode0_event() && hdma_active_ && !hdma_gdma_) {
@@ -608,6 +703,14 @@ void GameBoy::serialize(StateIO& s) {
     s.value(hdma_dot_accum_);
 
     s.value(fs_prev_);
+
+    // Round 8: SGB host state, STOP switch flag and GBC IR port.
+    s.boolean(sgb_hardware_);
+    sgb_.serialize(s);
+    s.raw(sgb_display_, sizeof(sgb_display_));
+    s.boolean(stop_switching_);
+    s.value(rp_);
+    s.boolean(ir_in_light_);
 }
 
 std::vector<uint8_t> GameBoy::save_state() {
@@ -645,8 +748,14 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     check.value(ram_size);
     if (!check.ok() || magic != kStateMagic) return fail("not a PolyCore GB save-state");
     if (version != kStateVersion) {
-        if (version == 1) return fail("save-state version 1 is not supported (current version 3)");
-        if (version == 2) return fail("save-state version 2 is not supported (current version 3)");
+        if (version >= 1 && version <= 3) {
+            if (error) {
+                *error = "save-state version " + std::to_string(version) +
+                         " is not supported (current version " +
+                         std::to_string(kStateVersion) + ")";
+            }
+            return false;
+        }
         return fail("unsupported save-state version");
     }
     if (!cart_.loaded() || rom_banks != cart_.rom_banks() || ram_size != cart_.ram().size()) {

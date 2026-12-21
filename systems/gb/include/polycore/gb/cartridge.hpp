@@ -9,7 +9,7 @@
 
 namespace polycore::gb {
 
-enum class Mapper { RomOnly, MBC1, MBC2, MBC3, MBC5, Unsupported };
+enum class Mapper { RomOnly, MBC1, MBC2, MBC3, MBC5, MBC7, Unsupported };
 
 struct CartridgeHeader {
     std::string title;
@@ -93,8 +93,14 @@ public:
     // Detected 1 MiB MBC1 multicart wiring (bank1 bit 4 ignored, bank2 bits 4-5).
     bool mbc1_multicart() const { return mbc1_multicart_; }
     // MBC5 rumble motor state (RAM bank register bit 3 on rumble carts).
+    // MBC7 boards name a rumble motor in the cartridge type, but no control
+    // register is documented; the MBC7 skeleton never drives the motor.
     bool rumble_active() const {
         return header_.has_rumble && mapper_ == Mapper::MBC5 && (ram_bank_ & 0x08) != 0;
+    }
+    // Called whenever the rumble output changes (MBC5 rumble carts).
+    void set_rumble_callback(std::function<void(bool)> callback) {
+        rumble_callback_ = std::move(callback);
     }
 
     uint8_t read(uint16_t addr) const;                  // 0x0000-0x7FFF
@@ -142,6 +148,17 @@ private:
     uint16_t rom_bank_ = 1;   // MBC5 9-bit ROM bank
     uint8_t ram_bank_ = 0;    // MBC3 RAM/RTC select, MBC5 RAM bank
     uint8_t rtc_latch_prev_ = 0xFF;
+    std::function<void(bool)> rumble_callback_;
+
+    // MBC7 skeleton: two enable gates and the register window at A000-AFFF.
+    // No accelerometer input: latch returns a fixed neutral value.
+    bool mbc7_enable1_ = false;  // 0x0000-0x1FFF write 0x0A
+    bool mbc7_enable2_ = false;  // 0x4000-0x5FFF write 0x40
+    uint16_t mbc7_x_ = 0x8000;
+    uint16_t mbc7_y_ = 0x8000;
+    uint8_t mbc7_eeprom_ = 0;    // CS/CLK/DI pin register (0xA080)
+
+    void update_rumble(bool before);
 
     void parse_header();
     uint16_t map_low_bank() const;
