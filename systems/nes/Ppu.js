@@ -36,6 +36,55 @@ export const NES_PALETTE_RGB = new Uint8Array([
 export const SCREEN_WIDTH = 256;
 export const SCREEN_HEIGHT = 240;
 
+// Minimal base64 helpers so the rendered framebuffer fits into save states
+// (as a plain array of 245,760 bytes it would blow the browser storage quota).
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < B64_ALPHABET.length; i++) table[B64_ALPHABET.charCodeAt(i)] = i;
+  return table;
+})();
+
+function bytesToBase64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    out += B64_ALPHABET[b0 >> 2];
+    out += B64_ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)];
+    out += has1 ? B64_ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)] : '=';
+    out += has2 ? B64_ALPHABET[b2 & 0x3f] : '=';
+  }
+  return out;
+}
+
+function base64ToBytes(text) {
+  const clean = text.replace(/\s+/g, '');
+  if (clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
+    throw new Error('Invalid PPU framebuffer in save state');
+  }
+  const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((clean.length / 4) * 3 - pad);
+  let p = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = B64_LOOKUP[clean.charCodeAt(i)];
+    const c1 = B64_LOOKUP[clean.charCodeAt(i + 1)];
+    const ch2 = clean[i + 2];
+    const ch3 = clean[i + 3];
+    const c2 = ch2 === '=' ? 0 : B64_LOOKUP[ch2.charCodeAt(0)];
+    const c3 = ch3 === '=' ? 0 : B64_LOOKUP[ch3.charCodeAt(0)];
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) throw new Error('Invalid PPU framebuffer in save state');
+    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    out[p++] = (n >> 16) & 0xff;
+    if (p < out.length) out[p++] = (n >> 8) & 0xff;
+    if (p < out.length) out[p++] = n & 0xff;
+  }
+  return out;
+}
+
 export class Ppu {
   /**
    * @param {{mapper?: object, mirroring?: string, timing?: object}} [options]
@@ -505,6 +554,7 @@ export class Ppu {
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
       oam: Array.from(this.oam),
+      framebuffer: bytesToBase64(this.framebuffer),
     };
   }
 
@@ -527,5 +577,12 @@ export class Ppu {
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);
+    if (typeof state.framebuffer === 'string') {
+      const fb = base64ToBytes(state.framebuffer);
+      if (fb.length !== this.framebuffer.length) throw new Error('Invalid PPU framebuffer in save state');
+      this.framebuffer.set(fb);
+    } else if (state.framebuffer !== undefined) {
+      throw new Error('Invalid PPU framebuffer in save state');
+    }
   }
 }

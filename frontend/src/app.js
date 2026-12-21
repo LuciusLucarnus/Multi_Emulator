@@ -71,6 +71,8 @@ class App {
     this._fpsWindowStart = 0;
     this._lastDebugRefresh = 0;
     this._canvasDirty = false;
+    this._brkNotice = null;
+    this._brkTimer = null;
     this.audioWarned = false;
   }
 
@@ -642,6 +644,11 @@ class App {
   // ------------------------------------------------------------------ run control
 
   _setRunState(status, detail = '') {
+    if (this._brkTimer) {
+      clearTimeout(this._brkTimer);
+      this._brkTimer = null;
+    }
+    this._brkNotice = null;
     this.state.status = status;
     this.state.statusDetail = detail;
     if (status !== 'running') {
@@ -724,11 +731,12 @@ class App {
     this._pumpAudio();
     if (result.stopped === 'breakpoint') {
       this._onBreakpoint(result.breakpoint);
-    } else if (result.stopped === 'halt' || result.stopped === 'brk') {
+    } else if (result.stopped === 'halt' || (result.stopped === 'brk' && this._coreHalted(core))) {
       this._onHalt(result.stopped);
     } else {
       this._setRunState('paused');
-      this._refreshDebugger();
+      if (result.stopped === 'brk') this._onBrk(result.brk);
+      else this._refreshDebugger();
     }
   }
 
@@ -745,12 +753,13 @@ class App {
     const result = core.stepInstruction();
     this._canvasDirty = true;
     this._renderCanvas();
-    if (result.halted || (typeof core.isHalted === 'function' && core.isHalted())) {
+    if (result.halted || this._coreHalted(core)) {
       const snapshot = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
       const reason = result.brk || (snapshot && snapshot.haltReason === 'brk') ? 'brk' : 'halt';
       this._setRunState('halted', reason);
     } else {
       this._setRunState('paused');
+      if (result.brk) this._onBrk(result.brkAddress);
     }
     this._refreshDebugger();
   }
@@ -779,8 +788,40 @@ class App {
     this._refreshDebugger();
   }
 
+  _coreHalted(core) {
+    try {
+      return typeof core.isHalted === 'function' && core.isHalted();
+    } catch {
+      return false;
+    }
+  }
+
   _onHalt(reason) {
     this._setRunState('halted', reason === 'brk' ? 'brk' : 'halt');
+    this._refreshDebugger();
+  }
+
+  /**
+   * A BRK opcode is a real interrupt on the NES: show status + toast, but
+   * keep the emulation running (no halted/frozen state, no disabled controls).
+   */
+  _onBrk(address) {
+    if (!this.state.core) return;
+    const hasAddress = Number.isFinite(address);
+    const label = hasAddress ? hex(address, 4) : '';
+    this._toast(label ? `BRK at 0x${label} — CPU continues` : 'BRK executed — CPU continues', 'warn');
+    this._brkNotice = label;
+    if (this._brkTimer) clearTimeout(this._brkTimer);
+    this.els.statusbar.dataset.state = 'brk';
+    this.els.statusText.textContent = label ? `BRK · 0x${label}` : 'BRK';
+    this.panel.setStatus('brk', label);
+    this._brkTimer = setTimeout(() => {
+      this._brkTimer = null;
+      if (this._brkNotice === null) return;
+      this._brkNotice = null;
+      // Restore the normal status display; the run state itself never changed.
+      this._setRunState(this.state.status, this.state.statusDetail);
+    }, 1600);
     this._refreshDebugger();
   }
 
@@ -818,6 +859,7 @@ class App {
       disassembleAround: typeof core.disassembleAround === 'function' ? (pc, before, after) => core.disassembleAround(pc, before, after) : null,
       disassemble: typeof core.disassemble === 'function' ? (address, count) => core.disassemble(address, count) : null,
       disassembleAt: typeof core.disassemble === 'function' ? (address) => core.disassemble(address, 1)[0] ?? null : null,
+      graphics: typeof core.getGraphicsSnapshot === 'function' ? () => core.getGraphicsSnapshot() : null,
       memorySize: () => (typeof core.getMemorySize === 'function' ? core.getMemorySize() : 0x10000),
     };
   }
@@ -1091,9 +1133,13 @@ class App {
               this._onBreakpoint(result.breakpoint);
               break;
             }
-            if (result.stopped === 'halt' || result.stopped === 'brk') {
+            if (result.stopped === 'halt' || (result.stopped === 'brk' && this._coreHalted(core))) {
               this._onHalt(result.stopped);
               break;
+            }
+            if (result.stopped === 'brk') {
+              // BRK is an ordinary NES interrupt: report it, keep running.
+              this._onBrk(result.brk);
             }
           }
           if (steps > 0) {

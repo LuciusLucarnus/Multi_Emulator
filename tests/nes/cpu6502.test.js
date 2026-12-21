@@ -37,7 +37,7 @@ test('opcode table contains all 151 official opcodes and no duplicates', () => {
   assert.equal(typeof Cpu6502, 'function');
 });
 
-test('reset loads PC from $FFFC, initialises registers and takes 7 cycles', () => {
+test('reset loads PC from $FFFC, initialises registers and zeroes counters', () => {
   const { cpu, symbols } = assembleAndLoad('reset:\n  NOP\n');
   assert.equal(cpu.pc, symbols.get('RESET'));
   assert.equal(cpu.sp, 0xfd);
@@ -45,8 +45,64 @@ test('reset loads PC from $FFFC, initialises registers and takes 7 cycles', () =
   assert.equal(cpu.a, 0);
   assert.equal(cpu.x, 0);
   assert.equal(cpu.y, 0);
-  assert.equal(cpu.cycles, 7);
+  assert.equal(cpu.cycles, 0);
   assert.equal(cpu.instructions, 0);
+  // A second reset after running restarts the counters at 0.
+  cpu.step();
+  cpu.step();
+  assert.ok(cpu.cycles > 0);
+  cpu.reset();
+  assert.equal(cpu.cycles, 0);
+  assert.equal(cpu.instructions, 0);
+});
+
+test('BRK reports its address once and the CPU continues at the IRQ vector', () => {
+  const { cpu, symbols } = assembleAndLoad(
+    'reset:\n  LDA #$01\nbrkpoint:\n  BRK\n  NOP\n  LDA #$02\nhandler:\n  RTI\n',
+    { irq: 'handler' },
+  );
+  const brkAt = symbols.get('BRKPOINT');
+  cpu.step(); // LDA #$01
+  assert.equal(cpu.brkHit, false);
+  assert.equal(cpu.brkAddress, 0);
+  assert.equal(cpu.step(), 7, 'BRK is a 7-cycle interrupt');
+  assert.equal(cpu.brkHit, true);
+  assert.equal(cpu.brkAddress, brkAt);
+  assert.equal(cpu.pc, symbols.get('HANDLER'));
+  assert.equal(cpu.halted, false);
+  assert.equal(cpu.haltReason, null);
+  assert.equal(cpu.getFlag(FLAG.I), true);
+  cpu.step(); // RTI: brkHit clears and execution resumes after the padding byte
+  assert.equal(cpu.brkHit, false);
+  assert.equal(cpu.pc, brkAt + 2);
+  cpu.step(); // LDA #$02
+  assert.equal(cpu.a, 0x02);
+  assert.equal(cpu.brkHit, false);
+});
+
+test('JAM opcodes halt the CPU until reset and survive save/load state', () => {
+  const { cpu, ram, symbols } = assembleAndLoad('reset:\n  LDA #$01\n');
+  const jamAt = symbols.get('RESET') + 2;
+  ram[jamAt] = 0x02; // JAM
+  assert.equal(OPCODES[0x02].name, 'JAM');
+  assert.equal(OPCODES[0x02].official, false);
+  cpu.step(); // LDA #$01
+  assert.equal(cpu.step(), 0, 'JAM takes no cycles');
+  assert.equal(cpu.halted, true);
+  assert.equal(cpu.haltReason, 'halt');
+  assert.equal(cpu.pc, jamAt, 'PC stays on the JAM opcode');
+  assert.equal(cpu.instructions, 1);
+  assert.equal(cpu.step(), 0, 'a halted CPU executes nothing');
+
+  const saved = cpu.saveState();
+  cpu.reset();
+  assert.equal(cpu.halted, false);
+  assert.equal(cpu.haltReason, null);
+  assert.equal(cpu.cycles, 0);
+  cpu.loadState(saved);
+  assert.equal(cpu.halted, true);
+  assert.equal(cpu.haltReason, 'halt');
+  assert.equal(cpu.step(), 0);
 });
 
 test('LDA immediate sets N/Z and takes 2 cycles', () => {

@@ -98,6 +98,12 @@ for (const [name, modes] of Object.entries(DEFINITIONS)) {
   }
 }
 
+/** Illegal JAM/KIL opcodes: the CPU freezes until reset (PC stays on the opcode). */
+export const JAM_OPCODES = Object.freeze([0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xb2, 0xd2, 0xf2]);
+for (const opcode of JAM_OPCODES) {
+  OPCODES[opcode] = { opcode, name: 'JAM', mode: 'imp', cycles: 0, pageCross: false, official: false };
+}
+
 export const OFFICIAL_OPCODE_COUNT = OPCODES.filter((op) => op.official).length;
 
 const READ_OPS = new Set(['LDA', 'LDX', 'LDY', 'EOR', 'AND', 'ORA', 'ADC', 'SBC', 'CMP', 'CPX', 'CPY', 'BIT']);
@@ -121,6 +127,11 @@ export class Cpu6502 extends CpuBase {
     this.nmiPending = false;
     this.irqLine = false;
     this.lastOpcode = 0;
+    this.halted = false;
+    this.haltReason = null;
+    /** True for the step() call that executed a BRK opcode; CPU keeps running. */
+    this.brkHit = false;
+    this.brkAddress = 0;
   }
 
   /** Trigger a non-maskable interrupt (edge). */
@@ -150,8 +161,13 @@ export class Cpu6502 extends CpuBase {
     this.nmiPending = false;
     this.irqLine = false;
     this.lastOpcode = 0;
+    this.halted = false;
+    this.haltReason = null;
+    this.brkHit = false;
+    this.brkAddress = 0;
+    this.cycles = 0;
+    this.instructions = 0;
     this.pc = this.read16(0xfffc);
-    this.cycles = (this.cycles ?? 0) + 7;
   }
 
   getFlag(mask) {
@@ -220,6 +236,7 @@ export class Cpu6502 extends CpuBase {
 
   /** Execute one instruction and return the cycles it took. */
   step() {
+    this.brkHit = false;
     if (this.halted) return 0;
     if (this.nmiPending) {
       this.nmiPending = false;
@@ -229,10 +246,18 @@ export class Cpu6502 extends CpuBase {
       return this.endInstruction(this.interrupt(0xfffe, false));
     }
 
+    const instructionAddress = this.pc & 0xffff;
     const opcode = this.fetch8();
     this.lastOpcode = opcode;
     const op = OPCODES[opcode];
     const name = op.name;
+    if (name === 'JAM') {
+      // Illegal JAM/KIL opcodes freeze the CPU; keep PC on the opcode.
+      this.pc = instructionAddress;
+      this.halted = true;
+      this.haltReason = 'halt';
+      return 0;
+    }
     let cycles = op.cycles;
     let addr = 0;
     let operand = 0;
@@ -322,6 +347,8 @@ export class Cpu6502 extends CpuBase {
     } else if (name === 'BRK') {
       this.pc = (this.pc + 1) & 0xffff; // skip padding byte
       cycles = this.interrupt(0xfffe, true);
+      this.brkHit = true;
+      this.brkAddress = instructionAddress;
     } else {
       cycles = this.executeImplied(op, operand, cycles);
     }
@@ -617,6 +644,7 @@ export class Cpu6502 extends CpuBase {
       nmiPending: this.nmiPending,
       irqLine: this.irqLine,
       lastOpcode: this.lastOpcode,
+      haltReason: this.haltReason,
       decimalMode: this.decimalMode,
     };
   }
@@ -632,6 +660,9 @@ export class Cpu6502 extends CpuBase {
     this.nmiPending = state.nmiPending ?? false;
     this.irqLine = state.irqLine ?? false;
     this.lastOpcode = state.lastOpcode ?? 0;
+    this.haltReason = state.haltReason === 'halt' || state.haltReason === 'brk' ? state.haltReason : (this.halted ? 'halt' : null);
+    this.brkHit = false;
+    this.brkAddress = 0;
     if (typeof state.decimalMode === 'boolean') this.decimalMode = state.decimalMode;
   }
 }

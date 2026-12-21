@@ -9,13 +9,18 @@
 //   - Input masks, framebuffers, save states and debugger data are translated
 //     below.
 //
-// Known gaps of the NES core API (documented here instead of changing the core):
+// Adapter notes (the small core additions from round 3 are listed in
+// core-interface.md §7):
 //   - runFrame(inputMask): Nes.runFrame() takes no input mask and has no
 //     breakpoint hook. The adapter maps the frontend bitmask to the NES
 //     controller byte (setController) and drives Nes.step() itself so CPU
-//     breakpoints can stop a frame before an instruction executes.
-//   - No HALT/BRK stop: the 6502 core never halts, so runFrame never returns
-//     'halt' or 'brk'. The 0x00 BRK opcode is an ordinary interrupt.
+//     breakpoints, BRK and JAM stops can interrupt a frame.
+//   - Halt/BRK: BRK (0x00) is a real 6502 interrupt and the CPU keeps running.
+//     The step that executes BRK is reported once (runFrame -> stopped:'brk'
+//     with the BRK address in `brk`, stepInstruction -> brk:true) and the next
+//     call continues at the IRQ/BRK vector. Illegal JAM/KIL opcodes (0x02,
+//     0x12, ...) really freeze the CPU: isHalted() is true, runFrame returns
+//     stopped:'halt' with 0 cycles until reset().
 //   - Controller: NES has A/B/Select/Start/Up/Down/Left/Right only; the
 //     frontend's X/Y/L/R bits are ignored on this core.
 //   - Memory viewer: $0000-$1FFF (RAM mirrors) and $4020-$FFFF (cartridge:
@@ -24,22 +29,30 @@
 //     have the same side effects as the CPU ($2002 clears VBlank, $2007
 //     advances the VRAM address, $4016 clocks the controller). Only relevant
 //     when the memory viewer is pointed into that range.
-//   - No VRAM/OAM/palette viewer: the debugger memory view covers the CPU
-//     address space only (the CPU snapshot includes a read-only PPU summary).
-//   - Save states: Nes.serializeState()/deserializeState() cover CPU, PPU,
-//     APU, mapper, cartridge RAM and work RAM, but not the rendered
-//     framebuffer. After loadState() the canvas keeps the previous pixels
-//     until the next runFrame()/stepInstruction() repaints scanlines.
-//   - Reset: Cpu6502.reset() adds 7 cycles to cpu.cycles instead of zeroing
-//     it (core behaviour), so `ticks` keeps growing across resets; `frames`
-//     restarts at 0.
+//   - Graphics views (getGraphicsSnapshot): side-effect-free copies straight
+//     from the PPU: 2 KB nametable RAM (vram[0..2047]), both 4 KB pattern
+//     banks via ppu.ppuBusRead ($0000-$1FFF, CHR ROM or CHR RAM), OAM (256
+//     bytes), the 32 palette bytes with mirrored entries folded, the RGB
+//     master palette and PPU control bits. No core read helper was needed;
+//     ppuBusRead and the PPU arrays are already public and read-only here.
+//     Still missing: four-screen nametables 2/3 ($2800-$2FFF), a tilemap
+//     rendering of the nametables, and hex views for pattern/palette space.
+//   - Save states: Nes.serializeState()/deserializeState() store CPU, PPU
+//     (including position: scanline, dot, frame, oddFrame, v/t/x/w), APU,
+//     mapper, cartridge RAM, work RAM and the rendered PPU framebuffer
+//     (base64 inside the ppu state). loadState() syncs the adapter buffer
+//     immediately, so the picture is right before the next frame/step. Older
+//     states without a framebuffer still load and keep the current pixels.
+//   - Reset: Cpu6502.reset() zeroes cycles, instructions and halt state, so
+//     ticks restart at 0 instead of growing across resets.
 //   - Disassembler: uses the official 6502 opcode table (OPCODES) from
-//     systems/nes/Cpu6502.js; unofficial opcodes disassemble as one-byte NOP.
+//     systems/nes/Cpu6502.js; JAM opcodes decode as 'JAM', other unofficial
+//     opcodes as one-byte NOP.
 //   - Mappers: only mapper 0 (NROM) is implemented by the core today; other
 //     iNES images fail with the core's "mapper N is not supported" error.
 
 import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
-import { Nes, registerNesRomFormat, OPCODES, FLAG } from '../../systems/nes/index.js';
+import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB } from '../../systems/nes/index.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 
@@ -174,6 +187,7 @@ export class NesAdapter {
       breakpoints: true,
       disassembleAround: true,
       stepInstruction: true,
+      graphics: true,
     }),
   });
 
@@ -226,19 +240,36 @@ export class NesAdapter {
   /** See core-interface.md. Runs Nes.step() in a loop so breakpoints can stop mid-frame. */
   runFrame(inputMask = 0) {
     const sys = this.nes;
+    const cpu = sys.cpu;
     const mask = inputMask & 0xfff;
     this.inputMask = mask;
     sys.setController(0, toNesButtons(mask));
+
+    if (this.isHalted()) {
+      // Halted cores keep producing frames without CPU cycles or audio.
+      sys.frameCount += 1;
+      this._syncFramebuffer();
+      return {
+        stopped: cpu.haltReason === 'brk' ? 'brk' : 'halt',
+        breakpoint: null,
+        brk: null,
+        cycles: 0,
+        instructions: 0,
+        frames: sys.frameCount,
+        ticks: cpu.cycles,
+      };
+    }
 
     const startFrame = sys.ppu.frame;
     let cycles = 0;
     let instructions = 0;
     let stopped = 'frame';
     let breakpoint = null;
+    let brk = null;
     let guard = 0;
 
     while (sys.ppu.frame === startFrame) {
-      const pc = sys.cpu.pc & 0xffff;
+      const pc = cpu.pc & 0xffff;
       if (this.breakpoints.has(pc) && pc !== this.ignoreBreakpoint) {
         stopped = 'breakpoint';
         breakpoint = pc;
@@ -248,22 +279,56 @@ export class NesAdapter {
       this.ignoreBreakpoint = -1;
       cycles += sys.step();
       instructions += 1;
+      if (cpu.halted) {
+        stopped = 'halt';
+        break;
+      }
+      if (cpu.brkHit) {
+        // BRK is an ordinary interrupt on the NES: report it once and keep running.
+        stopped = 'brk';
+        brk = cpu.brkAddress & 0xffff;
+        break;
+      }
       if (++guard > 5_000_000) throw new Error('NES frame did not complete');
     }
-    if (stopped === 'frame') sys.frameCount += 1;
+    if (stopped === 'frame' || stopped === 'halt') sys.frameCount += 1;
 
     this._syncFramebuffer();
-    return { stopped, breakpoint, cycles, instructions, frames: sys.frameCount, ticks: sys.cpu.cycles };
+    return { stopped, breakpoint, brk, cycles, instructions, frames: sys.frameCount, ticks: cpu.cycles };
   }
 
   stepInstruction() {
     const sys = this.nes;
+    const cpu = sys.cpu;
+    const read = (address) => this._readByte(address);
+    if (cpu.halted) {
+      const line = disassemble6502(read, cpu.pc & 0xffff);
+      return {
+        executed: false,
+        halted: true,
+        brk: cpu.haltReason === 'brk',
+        brkAddress: null,
+        pc: cpu.pc & 0xffff,
+        cycles: 0,
+        ticks: cpu.cycles,
+        text: line.text,
+      };
+    }
     const cycles = sys.step();
     sys.apu.drainSamples(); // discard samples produced while paused/stepping
     this.ignoreBreakpoint = -1;
     this._syncFramebuffer();
-    const line = disassemble6502((address) => this._readByte(address), sys.cpu.pc);
-    return { executed: true, halted: false, brk: false, pc: sys.cpu.pc & 0xffff, cycles, ticks: sys.cpu.cycles, text: line.text };
+    const line = disassemble6502(read, cpu.pc & 0xffff);
+    return {
+      executed: true,
+      halted: !!cpu.halted,
+      brk: !!cpu.brkHit,
+      brkAddress: cpu.brkHit ? cpu.brkAddress & 0xffff : null,
+      pc: cpu.pc & 0xffff,
+      cycles,
+      ticks: cpu.cycles,
+      text: line.text,
+    };
   }
 
   get fps() {
@@ -326,8 +391,8 @@ export class NesAdapter {
     this.nes.deserializeState(state);
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
-    // PPU save states do not include the rendered framebuffer; the canvas
-    // repaints on the next runFrame()/stepInstruction().
+    // The PPU state includes the rendered framebuffer and the PPU position,
+    // so the canvas has the restored picture before the next frame/step.
     this._syncFramebuffer();
   }
 
@@ -422,15 +487,57 @@ export class NesAdapter {
       frames: sys.frameCount,
       ticks: cpu.cycles,
       instructions: cpu.instructions,
-      halted: false,
-      haltReason: null,
+      halted: this.isHalted(),
+      haltReason: this.isHalted() ? (cpu.haltReason === 'brk' ? 'brk' : 'halt') : null,
       inputMask: this.inputMask,
       romSize: this.romBytes.length,
       romHash: this.romHash,
       memorySize: NES_ADAPTER_MEMORY_SIZE,
       mapper: { id: sys.cartridge.mapperId, name: sys.mapper.name },
       region: sys.region,
-      ppu: { scanline: ppu.scanline, dot: ppu.dot, frame: ppu.frame, ctrl: ppu.ctrl, mask: ppu.mask, status: ppu.status },
+      ppu: {
+        scanline: ppu.scanline,
+        dot: ppu.dot,
+        frame: ppu.frame,
+        ctrl: ppu.ctrl,
+        mask: ppu.mask,
+        status: ppu.status,
+        v: ppu.v,
+        t: ppu.t,
+        x: ppu.x,
+        w: ppu.w,
+        mirroring: ppu.mirroring,
+      },
+    };
+  }
+
+  /**
+   * Side-effect-free copies of PPU memory for the debugger graphics views.
+   * Reads ppuBusRead()/$0000-$1FFF (CHR), the 2 KB physical nametable RAM,
+   * OAM and palette RAM without touching PPU registers or v/t/x/w.
+   */
+  getGraphicsSnapshot() {
+    const ppu = this.nes.ppu;
+    const nametables = new Uint8Array(2048);
+    for (let i = 0; i < nametables.length; i++) nametables[i] = ppu.vram[i];
+    const pattern = new Uint8Array(0x2000);
+    for (let i = 0; i < pattern.length; i++) pattern[i] = ppu.ppuBusRead(i) & 0xff;
+    const palette = new Uint8Array(32);
+    for (let i = 0; i < palette.length; i++) palette[i] = ppu.palette[ppu.paletteIndex(0x3f00 + i)] & 0x3f;
+    return {
+      mirroring: ppu.mirroring,
+      chrRam: !!this.cartridge.hasChrRam,
+      nametables,
+      pattern,
+      oam: ppu.oam.slice(),
+      palette,
+      paletteRgb: NES_PALETTE_RGB.slice(),
+      ctrl: ppu.ctrl,
+      mask: ppu.mask,
+      status: ppu.status,
+      backgroundTable: (ppu.ctrl & 0x10) ? 0x1000 : 0x0000,
+      spriteTable: (ppu.ctrl & 0x08) ? 0x1000 : 0x0000,
+      spriteHeight: (ppu.ctrl & 0x20) ? 16 : 8,
     };
   }
 }

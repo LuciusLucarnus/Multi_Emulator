@@ -889,6 +889,8 @@ body.is-muted #volume-slider::-moz-range-progress {
 .statusbar[data-state="breakpoint"] .status-state { color: var(--break); }
 .statusbar[data-state="halted"] .status-dot { background: var(--break); }
 .statusbar[data-state="halted"] .status-state { color: var(--break); }
+.statusbar[data-state="brk"] .status-dot { background: var(--warn); }
+.statusbar[data-state="brk"] .status-state { color: var(--warn); }
 
 .status-sep {
   width: 1px;

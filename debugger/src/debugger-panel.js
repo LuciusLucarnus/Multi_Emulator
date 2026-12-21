@@ -9,6 +9,7 @@
 //   disassemble(addr, count): DisasmLine[]                  (fallback)
 //   disassembleAt(addr): DisasmLine | null                  (optional, breakpoint list)
 //   memorySize(): number                                    (optional)
+//   graphics(): GraphicsSnapshot                            (optional, NES PPU views)
 // See frontend/src/core-interface.md for the snapshot / disassembly shapes.
 
 import {
@@ -22,6 +23,13 @@ import {
   recenterBase,
   formatCount,
 } from './format.js';
+import {
+  decodeOam,
+  renderPatternTable,
+  paletteSwatch,
+  backgroundPaletteColors,
+  PATTERN_SIZE,
+} from './nes-graphics.js';
 
 const DISASM_BEFORE = 3;
 const DISASM_AFTER = 9;
@@ -72,6 +80,44 @@ const TEMPLATE = `
         <button type="button" class="dbg-btn dbg-btn-primary" data-dbg-step title="Step one instruction (F10)">${ICON.step}<span>Step instr</span></button>
         <button type="button" class="dbg-btn" data-dbg-run title="Run or pause (P)"><span data-dbg-run-icon>${ICON.play}</span><span data-dbg-run-label>Run</span></button>
         <button type="button" class="dbg-btn" data-dbg-reset title="Reset console (F2)">${ICON.reset}<span>Reset</span></button>
+      </div>
+    </section>
+
+    <section class="dbg-section dbg-graphics" data-dbg-graphics aria-labelledby="dbg-gfx-title" hidden>
+      <div class="dbg-sec-head"><h3 id="dbg-gfx-title">PPU Graphics</h3><span class="dbg-meta" data-dbg-gfx-meta></span></div>
+      <div class="dbg-tabs" role="tablist" aria-label="PPU graphics views">
+        <button type="button" class="dbg-tab is-active" role="tab" data-dbg-gfx-tab="nametable" aria-selected="true">Nametable</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="patterns" aria-selected="false">Patterns</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="oam" aria-selected="false">OAM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="palette" aria-selected="false">Palette</button>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="nametable" role="tabpanel">
+        <div class="dbg-gfx-sub"><span data-dbg-gfx-nt-meta>2 KB &#183; $0000-$07FF</span><span class="dbg-meta">VRAM, 16 bytes per row</span></div>
+        <div class="dbg-hex dbg-gfx-scroll" data-dbg-nt role="grid" aria-label="Nametable VRAM hex viewer"></div>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="patterns" role="tabpanel" hidden>
+        <div class="dbg-patterns">
+          <figure class="dbg-pattern">
+            <canvas class="dbg-pattern-canvas" data-dbg-pattern="0" width="128" height="128" aria-label="Pattern table $0000-$0FFF"></canvas>
+            <figcaption><span>$0000-$0FFF</span><span class="dbg-pattern-tag" data-dbg-pattern-tag="0"></span></figcaption>
+          </figure>
+          <figure class="dbg-pattern">
+            <canvas class="dbg-pattern-canvas" data-dbg-pattern="1" width="128" height="128" aria-label="Pattern table $1000-$1FFF"></canvas>
+            <figcaption><span>$1000-$1FFF</span><span class="dbg-pattern-tag" data-dbg-pattern-tag="1"></span></figcaption>
+          </figure>
+        </div>
+        <p class="dbg-hint">256 tiles per bank, drawn with background palette 0.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="oam" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub"><span data-dbg-gfx-oam-meta>64 entries</span><span class="dbg-meta">Y = top - 1; $EF-$FF off-screen</span></div>
+        <div class="dbg-oam dbg-gfx-scroll" data-dbg-oam role="table" aria-label="OAM sprite table"></div>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="palette" role="tabpanel" hidden>
+        <div class="dbg-palettes">
+          <div class="dbg-palette-col"><h4>Background</h4><div data-dbg-pal-bg></div></div>
+          <div class="dbg-palette-col"><h4>Sprites</h4><div data-dbg-pal-sp></div></div>
+        </div>
+        <p class="dbg-hint">NES colour index per swatch; BG 0 colour 0 is the backdrop.</p>
       </div>
     </section>
 
@@ -134,6 +180,7 @@ export class DebuggerPanel {
     this.memoryBase = null;
     this.followPc = true;
     this.lastSnapshot = null;
+    this.gfxTab = 'nametable';
     this._status = { state: 'paused', detail: '' };
     this._build();
   }
@@ -172,6 +219,18 @@ export class DebuggerPanel {
       bpForm: q('[data-dbg-bp-form]'),
       bpInput: q('[data-dbg-bp-input]'),
       bpClear: q('[data-dbg-bp-clear]'),
+      graphics: q('[data-dbg-graphics]'),
+      gfxMeta: q('[data-dbg-gfx-meta]'),
+      gfxTabs: [...this.root.querySelectorAll('[data-dbg-gfx-tab]')],
+      gfxPanes: [...this.root.querySelectorAll('[data-dbg-gfx-pane]')],
+      nt: q('[data-dbg-nt]'),
+      ntMeta: q('[data-dbg-gfx-nt-meta]'),
+      patternCanvases: [q('[data-dbg-pattern="0"]'), q('[data-dbg-pattern="1"]')],
+      patternTags: [q('[data-dbg-pattern-tag="0"]'), q('[data-dbg-pattern-tag="1"]')],
+      oam: q('[data-dbg-oam]'),
+      oamMeta: q('[data-dbg-gfx-oam-meta]'),
+      palBg: q('[data-dbg-pal-bg]'),
+      palSp: q('[data-dbg-pal-sp]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
@@ -221,6 +280,14 @@ export class DebuggerPanel {
     });
     this.els.bpInput.addEventListener('input', () => this.els.bpInput.removeAttribute('aria-invalid'));
     this.els.bpClear.addEventListener('click', () => this.clearBreakpoints());
+
+    // PPU graphics tabs
+    for (const tab of this.els.gfxTabs) {
+      tab.addEventListener('click', () => {
+        this.gfxTab = tab.dataset.dbgGfxTab;
+        this._applyGfxTab();
+      });
+    }
   }
 
   // --- public API ----------------------------------------------------------
@@ -286,12 +353,14 @@ export class DebuggerPanel {
     this.els.panel.dataset.state = state;
     let text = 'PAUSED';
     if (state === 'running') text = 'RUNNING';
+    else if (state === 'brk') text = detail ? `BRK · ${detail}` : 'BRK';
     else if (state === 'breakpoint') text = detail ? `BREAK · ${detail}` : 'BREAKPOINT';
     else if (state === 'halted') text = detail === 'brk' ? 'BRK' : 'HALTED';
     this.els.statusText.textContent = text;
     this.els.panel.dataset.state = state;
     const halted = state === 'halted';
-    const running = state === 'running';
+    // A BRK notice means the CPU hit BRK and keeps running.
+    const running = state === 'running' || state === 'brk';
     this.els.runIcon.innerHTML = running ? ICON.pause : ICON.play;
     this.els.runLabel.textContent = running ? 'Pause' : 'Run';
     this.els.run.disabled = halted;
@@ -337,9 +406,113 @@ export class DebuggerPanel {
     }
 
     this._renderRegisters(snap, digits);
+    this._renderGraphics(backend);
     this._renderDisassembly(backend, snap, pc, memSize);
     this._renderMemory(backend, this.memoryBase, memSize, pc);
     this._renderBreakpoints(backend, memSize);
+  }
+
+  // --- PPU graphics views (real NES core) ----------------------------------
+
+  _applyGfxTab() {
+    for (const tab of this.els.gfxTabs) {
+      const active = tab.dataset.dbgGfxTab === this.gfxTab;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', String(active));
+    }
+    for (const pane of this.els.gfxPanes) {
+      pane.hidden = pane.dataset.dbgGfxPane !== this.gfxTab;
+    }
+  }
+
+  _renderGraphics(backend) {
+    const fn = backend && typeof backend.graphics === 'function' ? backend.graphics : null;
+    if (!fn) {
+      this.els.graphics.hidden = true;
+      return;
+    }
+    let gfx;
+    try {
+      gfx = fn();
+    } catch {
+      gfx = null;
+    }
+    if (!gfx || !gfx.nametables || !gfx.pattern || !gfx.oam || !gfx.palette || !gfx.paletteRgb) {
+      this.els.graphics.hidden = true;
+      return;
+    }
+    this.els.graphics.hidden = false;
+    const gfxMeta = `${gfx.mirroring || 'single'} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
+    if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
+    this._renderNametable(gfx);
+    this._renderPatterns(gfx);
+    this._renderOam(gfx);
+    this._renderPalette(gfx);
+    this._applyGfxTab();
+  }
+
+  _renderNametable(gfx) {
+    const bytes = gfx.nametables;
+    this.els.ntMeta.textContent = `${Math.round(bytes.length / 1024)} KB · $0000-$07FF`;
+    let html = '';
+    for (let base = 0; base < bytes.length; base += 16) {
+      html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(base, 4)}</span><span class="dbg-hex-bytes">`;
+      for (let i = 0; i < 16 && base + i < bytes.length; i++) {
+        html += `<span class="dbg-hex-byte">${hex(bytes[base + i], 2)}</span>`;
+      }
+      html += '</span></div>';
+    }
+    this.els.nt.innerHTML = html;
+  }
+
+  _renderPatterns(gfx) {
+    const colors = backgroundPaletteColors(gfx.palette);
+    for (const bank of [0, 1]) {
+      const canvas = this.els.patternCanvases[bank];
+      const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (ctx && typeof ctx.createImageData === 'function') {
+        const img = ctx.createImageData(PATTERN_SIZE, PATTERN_SIZE);
+        img.data.set(renderPatternTable(gfx.pattern, bank, colors, gfx.paletteRgb));
+        ctx.putImageData(img, 0, 0);
+      }
+      const tags = [];
+      if ((gfx.backgroundTable ?? 0) === bank * 0x1000) tags.push('BG');
+      if ((gfx.spriteTable ?? 0) === bank * 0x1000) tags.push('SPR');
+      if (this.els.patternTags[bank]) this.els.patternTags[bank].textContent = tags.length ? tags.join(' + ') : 'unused';
+    }
+  }
+
+  _renderOam(gfx) {
+    const sprites = decodeOam(gfx.oam);
+    this.els.oamMeta.textContent = `${gfx.spriteHeight === 16 ? '8×16' : '8×8'} sprites · 64 entries`;
+    let html = '<div class="dbg-oam-row dbg-oam-head" role="row"><span>#</span><span>X</span><span>Y</span><span>Tile</span><span>Attr</span><span>Flags</span></div>';
+    for (const s of sprites) {
+      const flags = [`P${s.palette}`];
+      if (s.flipH) flags.push('H');
+      if (s.flipV) flags.push('V');
+      if (s.priority) flags.push('BG');
+      html += `<div class="dbg-oam-row${s.visible ? '' : ' is-off'}" role="row" data-sprite="${s.index}">`
+        + `<span class="dbg-oam-idx">${hex(s.index, 2)}</span>`
+        + `<span>${hex(s.x, 2)}</span><span>${hex(s.y, 2)}</span><span>${hex(s.tile, 2)}</span><span>${hex(s.attr, 2)}</span>`
+        + `<span class="dbg-oam-flags" title="P = palette, H = flip horizontal, V = flip vertical, BG = behind background">${flags.join(' ')}</span></div>`;
+    }
+    this.els.oam.innerHTML = html;
+  }
+
+  _renderPalette(gfx) {
+    const swatch = (index, label) => {
+      const { nes, r, g, b } = paletteSwatch(gfx.palette, index, gfx.paletteRgb);
+      const rgb = `rgb(${r}, ${g}, ${b})`;
+      return `<div class="dbg-swatch" title="${label} · NES colour ${hex(nes, 2)} · ${rgb}">`
+        + `<span class="dbg-swatch-color" style="background:${rgb}"></span>`
+        + `<span class="dbg-swatch-code">${hex(nes, 2)}</span></div>`;
+    };
+    const rows = (base, prefix) => [0, 1, 2, 3].map((p) => {
+      const cells = [0, 1, 2, 3].map((c) => swatch(base + p * 4 + c, `${prefix === 'BG' ? 'Background' : 'Sprite'} palette ${p} · colour ${c}`)).join('');
+      return `<div class="dbg-palette-row"><span class="dbg-palette-name">${prefix} ${p}</span><div class="dbg-swatches">${cells}</div></div>`;
+    }).join('');
+    this.els.palBg.innerHTML = rows(0x00, 'BG');
+    this.els.palSp.innerHTML = rows(0x10, 'SPR');
   }
 
   // --- internals -----------------------------------------------------------

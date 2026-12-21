@@ -208,7 +208,7 @@ export class Nes {
   runFrame() {
     const startFrame = this.ppu.frame;
     let guard = 0;
-    while (this.ppu.frame === startFrame) {
+    while (this.ppu.frame === startFrame && !this.cpu.halted) {
       this.step();
       if (++guard > 5_000_000) throw new Error('NES frame did not complete');
     }

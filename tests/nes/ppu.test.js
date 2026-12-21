@@ -498,14 +498,25 @@ test('PPU save state/load state round-trips registers, RAM and timing', () => {
   ppu.stepDots(5000);
   const snapshot = ppu.saveState();
   const before = JSON.stringify(ppu.saveState());
+  const snapshotFrame = ppu.framebuffer.slice();
+  const snapshotPos = { scanline: ppu.scanline, dot: ppu.dot, frame: ppu.frame, v: ppu.v, t: ppu.t, x: ppu.x };
+  assert.equal(typeof snapshot.framebuffer, 'string', 'framebuffer is stored as base64');
   ppu.stepDots(40000);
   ppu.renderScanline(0);
   const afterState = JSON.stringify(ppu.saveState());
-  const afterFrame = ppu.framebuffer.slice();
 
-  const restored = createPpuFixture().ppu;
+  // Same CHR fixture as the source PPU so the scene renders identically.
+  const restored = setupStandardPpu().ppu;
+  restored.framebuffer.fill(0);
   restored.loadState(snapshot);
   assert.equal(JSON.stringify(restored.saveState()), before);
+  assert.equal(bytesEqual(restored.framebuffer, snapshotFrame), true, 'framebuffer restored immediately');
+  assert.equal(restored.scanline, snapshotPos.scanline);
+  assert.equal(restored.dot, snapshotPos.dot);
+  assert.equal(restored.frame, snapshotPos.frame);
+  assert.equal(restored.v, snapshotPos.v);
+  assert.equal(restored.t, snapshotPos.t);
+  assert.equal(restored.x, snapshotPos.x);
   restored.stepDots(40000);
   restored.renderScanline(0);
   assert.equal(JSON.stringify(restored.saveState()), afterState);
@@ -514,4 +525,14 @@ test('PPU save state/load state round-trips registers, RAM and timing', () => {
     true,
     'rendered scanline matches after restore',
   );
+});
+
+test('PPU loadState rejects damaged framebuffers and still accepts old states', () => {
+  const { ppu } = createPpuFixture();
+  const snapshot = ppu.saveState();
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: 'not base64!' }), /Invalid PPU framebuffer/);
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: 'AAAA' }), /Invalid PPU framebuffer/);
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: 42 }), /Invalid PPU framebuffer/);
+  const { framebuffer: _omitted, ...legacy } = snapshot;
+  assert.doesNotThrow(() => ppu.loadState(legacy), 'states without a framebuffer still load');
 });
