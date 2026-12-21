@@ -60,6 +60,8 @@ public:
     int run_frame();
     // Executes one CPU instruction (debugger/tests). Returns T-cycles.
     int step_instruction();
+    // Instructions executed since reset (idle HALT cycles are not counted).
+    uint32_t instruction_count() const { return instruction_count_; }
 
     // Joypad input (masks in joypad.hpp).
     void set_buttons(uint8_t mask) { joypad_.set_buttons(mask); }
@@ -124,6 +126,8 @@ private:
     uint16_t hdma_dest_ = 0;
     uint8_t hdma_blocks_ = 0x7F;  // remaining blocks - 1 (0x7F -> reads 0xFF)
     uint8_t hdma_active_ = 0;
+
+    uint32_t instruction_count_ = 0;
 
     // APU frame-sequencer edge detector
     uint8_t fs_prev_ = 0;

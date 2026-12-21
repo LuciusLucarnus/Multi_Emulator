@@ -49,6 +49,7 @@ void GameBoy::reset() {
     serial_.reset();
     joypad_.reset();
     cpu_.reset(cgb_);
+    instruction_count_ = 0;
     fs_prev_ = uint8_t((timer_.system_counter() >> 12) & 1);
 }
 
@@ -59,6 +60,7 @@ bool GameBoy::load_rom(std::vector<uint8_t> rom, std::string* error) {
 }
 
 int GameBoy::step_instruction() {
+    if (!cpu_.halted && !cpu_.locked) ++instruction_count_;
     return cpu_.step();
 }
 
@@ -66,12 +68,14 @@ int GameBoy::run_frame() {
     ppu_.clear_frame_complete();
     int total = 0;
     while (!ppu_.frame_complete()) {
+        // A locked CPU (undefined opcode) is a fatal stop.
+        if (cpu_.locked) break;
         // The frame ends at the start of VBlank. If the LCD is off, no frame
         // completes, so cap the frame length at one nominal frame duration
         // (4x that in CGB double speed, where one M-cycle is 2 dots).
         const int limit = ppu_.lcd_enabled() ? kCyclesPerFrame * 4 : kCyclesPerFrame;
         if (total >= limit) break;
-        total += cpu_.step();
+        total += step_instruction();
     }
     ppu_.clear_frame_complete();
     return total;

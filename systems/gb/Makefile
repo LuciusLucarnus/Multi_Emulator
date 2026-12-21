@@ -1,5 +1,5 @@
 # PolyCore Game Boy / Game Boy Color core
-# Targets: all (tests + runner), test, runner, roms, clean
+# Targets: all (tests + runner), test, runner, roms, wasm, test-roms-repo, clean
 
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wpedantic
@@ -21,7 +21,7 @@ ROM_DIR := $(BUILD_DIR)/roms
 ROM_STAMP := $(ROM_DIR)/.stamp
 ROM_SCRIPT := tests/roms/make_test_roms.py
 
-.PHONY: all test roms runner clean
+.PHONY: all test roms runner wasm test-roms-repo clean
 
 all: test runner
 
@@ -56,6 +56,15 @@ test: $(TEST_BIN) roms
 	GB_TEST_ROM_DIR=$(ROM_DIR) $(TEST_BIN)
 
 runner: $(RUNNER_BIN)
+
+# Rebuilds the WebAssembly artifacts in systems/gb/wasm/ (committed; needs emcc).
+wasm:
+	bash wasm/build.sh
+
+# Refreshes the test ROM copies committed under tests/roms/gb/ for the JS
+# adapter tests and the browser test page.
+test-roms-repo: $(ROM_SCRIPT)
+	python3 $(ROM_SCRIPT) ../../tests/roms/gb
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -554,12 +554,41 @@ def make_mbc5_test():
                      ram_size_code=0x03, cgb_flag=0x00, code=code, markers=markers)
 
 
+def make_apu_test():
+    """DMG ROM: powers the APU on and plays a 256 Hz square wave on CH2."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off: fixed 70224-cycle frame slices
+    a.ld_a_n(0x80)
+    a.ldh_to(0x26)            # NR52: APU on
+    a.ld_a_n(0x77)
+    a.ldh_to(0x24)            # NR50: max volume left/right
+    a.ld_a_n(0xFF)
+    a.ldh_to(0x25)            # NR51: all channels on both sides
+    a.ld_a_n(0x80)
+    a.ldh_to(0x16)            # NR21: 50% duty
+    a.ld_a_n(0xF0)
+    a.ldh_to(0x17)            # NR22: volume 15, no envelope
+    a.xor_a()
+    a.ldh_to(0x18)            # NR23: frequency low 0
+    a.ld_a_n(0x86)
+    a.ldh_to(0x19)            # NR24: trigger, frequency high 6 (0x600 -> 256 Hz)
+    a.label("loop")
+    a.jr("loop")
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APU", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
     roms = {
         "dmg_basic.gb": make_dmg_basic(),
         "cgb_basic.gb": make_cgb_basic(),
+        "apu_test.gb": make_apu_test(),
         "mbc1_test.gb": make_mbc1_test(),
         "mbc3_test.gb": make_mbc3_test(),
         "mbc5_test.gb": make_mbc5_test(),

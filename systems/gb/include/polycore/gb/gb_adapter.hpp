@@ -63,6 +63,9 @@ void gb_bus_write(GbCore* core, uint16_t addr, uint8_t value);
 /* ---- execution ---- */
 /* Runs one frame, fires the frame/audio callbacks and returns T-cycles. */
 int gb_run_frame(GbCore* core);
+/* Runs one frame without callbacks, keeps the generated audio samples for
+ * gb_audio_data()/gb_audio_frames() (used by the WASM/JS adapter). */
+int gb_run_frame_raw(GbCore* core);
 /* Executes one CPU instruction and returns T-cycles. */
 int gb_step_instruction(GbCore* core);
 /* Button mask: see include/polycore/gb/joypad.hpp (bit0 Right ... bit7 Start). */
@@ -83,6 +86,37 @@ int gb_load_state(GbCore* core, const uint8_t* data, size_t size);
 size_t gb_get_save_ram_size(const GbCore* core);
 size_t gb_read_save_ram(const GbCore* core, uint8_t* out, size_t capacity);
 int gb_write_save_ram(GbCore* core, const uint8_t* data, size_t size);
+
+/* ---- video / audio buffers (WASM/JS bridge) ---- */
+/* 160x144 pixels, 0xAARRGGBB, valid until the core is destroyed. */
+const uint32_t* gb_framebuffer(GbCore* core);
+/* Interleaved stereo int16 samples (L, R) at 44100 Hz, pending since the last
+ * gb_clear_audio(); valid until the next APU tick that grows the buffer. */
+const int16_t* gb_audio_data(GbCore* core);
+size_t gb_audio_frames(GbCore* core);  /* stereo frames = int16 samples / 2 */
+void gb_clear_audio(GbCore* core);
+
+/* ---- frame loop + debugger helpers ---- */
+/* True once the PPU reached VBlank; cleared by gb_run_frame() or explicitly. */
+int gb_frame_complete(GbCore* core);
+void gb_clear_frame_complete(GbCore* core);
+/* Cycle cap for the current LCD/tempo state (same rule as gb_run_frame()). */
+int gb_frame_budget(GbCore* core);
+uint32_t gb_instruction_count(GbCore* core);
+/* Packed debug words, 10 uint32 values in this order:
+ *   [0] A | F<<8 | B<<16 | C<<24
+ *   [1] D | E<<8 | H<<16 | L<<24
+ *   [2] SP | PC<<16
+ *   [3] status bits: 0x01 IME, 0x02 EI pending, 0x04 HALTed, 0x08 HALT bug,
+ *       0x10 locked (fatal), 0x20 CGB mode, 0x40 double speed, 0x80 LCD on,
+ *       0x100 frame complete
+ *   [4] PPU mode | line<<8 | dot<<16
+ *   [5] mapper: 0 ROM-only, 1 MBC1, 2 MBC3, 3 MBC5, 4 unsupported
+ *   [6] ROM banks, [7] RAM size in bytes,
+ *   [8] header: CGB flag | cart type<<8 | battery<<16 | RTC<<17 | rumble<<18
+ *   [9] reserved (0)
+ * The buffer lives inside GbCore and is valid until the core is destroyed. */
+const uint32_t* gb_debug_u32(GbCore* core);
 
 #ifdef __cplusplus
 }

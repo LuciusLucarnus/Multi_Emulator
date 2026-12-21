@@ -163,27 +163,72 @@ bleibt unverändert.
 | Lebenszyklus | `gb_create`, `gb_destroy`, `gb_set_callbacks`, `gb_load_rom`, `gb_load_rom_file`, `gb_reset` |
 | Bus lesen/schreiben | `gb_bus_read(core, addr)`, `gb_bus_write(core, addr, value)` |
 | Frame-/Audio-Callback | `GbHostCallbacks { user, on_frame, on_audio }`; `on_frame` liefert 160×144 `uint32_t` (0xAARRGGBB) und optional 44,1-kHz-Stereo-Samples, `on_audio` die Samples vorab |
-| Ausführung | `gb_run_frame` (ein Frame, Rückgabe T-Cycles), `gb_step_instruction`, `gb_set_buttons` (Maske wie `joypad::kA` …) |
+| Ausführung | `gb_run_frame` (ein Frame inkl. Callbacks, Rückgabe T-Cycles), `gb_run_frame_raw` (ein Frame, Samples bleiben im Puffer), `gb_step_instruction`, `gb_set_buttons` (Maske wie `joypad::kA` …) |
 | Info | `gb_is_loaded`, `gb_is_cgb`, `gb_last_error` |
 | Save-State | `gb_save_state` (Größe abfragen oder schreiben), `gb_load_state` |
 | Batterie-RAM | `gb_get_save_ram_size`, `gb_read_save_ram`, `gb_write_save_ram` |
+| Video/Audio-Puffer (WASM) | `gb_framebuffer` (160×144, 0xAARRGGBB), `gb_audio_data`, `gb_audio_frames`, `gb_clear_audio` |
+| Frame-Schleife/Debugger | `gb_frame_complete`, `gb_clear_frame_complete`, `gb_frame_budget`, `gb_instruction_count`, `gb_debug_u32` (gepackte Register-/Status-Wörter) |
 
-Hinweis: Der gemeinsame Kern auf `main` (`core/*.js`, `frontend/src/core-interface.md`)
-ist in JavaScript geschrieben. Dieser Core ist C++17 und nicht direkt
-JS-importierbar; für das Frontend braucht es eine Brücke (z. B. WASM-Build
-der C-API oder einen nativen Wrapper), der die dortige Core-Schnittstelle
-(`runFrame`, `readMemory`, `saveState`, …) auf die obigen Funktionen abbildet.
-Die Aufteilung Bus / Frame-Callback / Save-State ist genau dafür geschnitten.
+## WebAssembly und JS-Adapter
+
+Der Core läuft im Browser über Emscripten-WASM und erfüllt die JS-Core-
+Schnittstelle aus `frontend/src/core-interface.md`:
+
+- **Build**: `systems/gb/wasm/build.sh` (bzw. `make wasm` im Core-Verzeichnis)
+  baut mit `em++` (Emscripten, `-O2`, `-flto`, `MODULARIZE`/`EXPORT_ES6`,
+  `ALLOW_MEMORY_GROWTH`) die Dateien `systems/gb/wasm/gb_core.mjs` und
+  `systems/gb/wasm/gb_core.wasm`. Beide sind eingecheckt, damit das Frontend
+  sie ohne Build-Schritt laden kann. `wasm/build.sh` findet `emcc`/`em++` im
+  `PATH` oder in `$EMSDK` / `~/emsdk`.
+- **Adapter**: `frontend/src/gb-adapter.js` (`GbAdapter`, `coreInfo.id = 'gb'`,
+  `mock: false`) lädt das WASM-Modul beim Import (Top-Level-Await), der
+  Konstruktor bleibt synchron. Er bietet: Systemdeskriptor, Lebenszyklus
+  (`loadROM`, `reset`, `destroy`), Framebuffer 160×144 als RGBA8888,
+  Audio (44,1 kHz, Stereo-int16 → Mono-Float32), Save-States (Base64-PGB1-Blob
+  plus `frames`/`ticks`), Save-RAM (`getSaveRam`/`loadSaveRam`), Input-Maske
+  (`toGbButtons`: Frontend-Bits → Joypad-Bits, X/Y/L/R werden ignoriert),
+  Breakpoints, `stepInstruction`, `readMemory`, Debug-Snapshot mit SM83-
+  Registern A/F/B/C/D/E/H/L/SP/PC, Flags Z/N/H/C, Paaren BC/DE/HL, Zyklen,
+  HALT-/Lock-Zustand, PPU-Position, Mapper und Header-Infos.
+- **HALT-Semantik**: `HALT` ist ein normaler, transienter Zustand und stoppt
+  `runFrame` nicht; nur ein gelockter CPU-Zustand (undefinierter Opcode,
+  fataler Stop) liefert `stopped: 'halt'`, `isHalted() === true` und 0 Cycles
+  pro Frame bis `reset()`.
+- **Disassembler**: `frontend/src/gb-disasm.js` (`disassembleSm83`,
+  `disassembleAroundSm83`) dekodiert alle 256 Basis- und alle 256 CB-Opcodes,
+  relative Sprünge als absolute Ziele, undefinierte Opcodes als `DB $XX`.
+  `disassembleAround` scannt wie beim NES-Adapter bis zu 24 Bytes zurück und
+  nie unter Adresse 0.
+- **Aufrufer**: `frontend/src/core-registry.js` ist absichtlich nicht
+  angefasst; die Registrierung übernimmt ein anderer Schritt
+  (`gb: async () => (await import('./gb-adapter.js')).GbAdapter`).
+- **Tests**: `frontend/tests/gb-adapter.test.mjs` und
+  `frontend/tests/gb-disassembler.test.mjs` (Stil wie `nes-adapter.test.mjs`)
+  laden die Test-ROMs aus `tests/roms/gb/` durch den Adapter und prüfen Bild
+  (DMG, CGB, MBC1/3/5), Eingabe, Save-State-Roundtrip, Save-RAM, Audio-Samples,
+  Breakpoints, Stepping, HALT/Lock und Debug-Snapshot.
+- **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
+  `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
+  `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
+  X=A, Z=B, Enter=Start, ShiftSelect), ROM-Auswahl, Debug-Snapshot und
+  Disassembler-Ausgabe werden live angezeigt.
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die sechs ROMs nach
+  `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
 
 Voraussetzungen: `g++` (C++17), `make`, `python3` (nur für die Test-ROMs).
+Für den WASM-Build zusätzlich Emscripten (`em++` in `PATH` oder emsdk in
+`$EMSDK`/`~/emsdk`).
 
 ```sh
 cd systems/gb
 make test      # baut Core + Tests, erzeugt die Test-ROMs, führt alle Tests aus
 make runner    # baut build/gb_runner
 make all       # test + runner
+make wasm      # baut wasm/gb_core.mjs + wasm/gb_core.wasm neu (braucht em++)
+make test-roms-repo  # schreibt die Test-ROMs nach ../../tests/roms/gb/
 make clean
 ```
 
@@ -229,14 +274,16 @@ Testabdeckung:
 ### Eigene Test-ROMs
 
 `tests/roms/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-fünf winzige ROMs nach `build/roms/` (nicht eingecheckt). Alle Bytes sind
-selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-Dateien
-enthalten:
+sechs winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
+JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
+sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
+Dateien enthalten:
 
 | ROM | Was es prüft |
 | --- | --- |
 | `dmg_basic.gb` | ROM-only/DMG: druckt `GBOK` über den Serial-Stub, schaltet das LCD an, zeigt BG-Tiles, einen Sprite und reagiert auf A/B (Palette umschalten, `A`/`B` senden) |
 | `cgb_basic.gb` | CGB-Erkennung (Flag 0x80): `CGBOK`, VRAM-Bank 1 als Attributkarte, BG-Paletten 0/1 (rot/grün) |
+| `apu_test.gb` | DMG ohne LCD: schaltet die APU ein und spielt eine 256-Hz-Rechteckwelle auf Kanal 2 (Audio-Samples im Adapter-Test) |
 | `mbc1_test.gb` | MBC1: Bänke 2/3/1, RAM-Enable/Write/Read/Disable über 0xA000, `MBC1OK` |
 | `mbc3_test.gb` | MBC3: Bänke 5/1, RAM-Bänke 1/2, `MBC3OK` |
 | `mbc5_test.gb` | MBC5: Bank 0/5/31, RAM-Bänke 2/3, `MBC5OK` |
@@ -277,10 +324,15 @@ in IF) und laufen daher ohne Boot-ROM.
 - **Save-States** sind versionsgebunden (Magic `PGB1`, Version 1) und nicht
   zwischen verschiedenen Core-Versionen portabel; der Serial-Log und
   bereits erzeugte Audiosamples sind nicht Teil des States.
-- **Anbindung an den gemeinsamen Kern**: Der Adapter ist eine C-API. Eine
-  fertige Brücke zur JS-Core-Schnittstelle des Frontends (`core/*.js`,
-  WASM-Build o. ä.) ist noch offen, ebenso ein Disassembler für den
-  Debugger.
+- **Frontend-Anbindung**: Die WASM-Brücke und der JS-Adapter sind fertig
+  (`frontend/src/gb-adapter.js`, `frontend/gb-test.html`), aber noch nicht in
+  `frontend/src/core-registry.js` registriert (macht ein anderer Schritt).
+  Audio wird im Adapter mono gemischt; der Adapter unterstützt feste 44,1 kHz
+  (kein abweichender `sampleRate`-Parameter).
+- **Browser-Test**: Nur die Testseite `frontend/gb-test.html` wurde im
+  Browser geprüft (Bild, Eingabe, ROM-Wechsel, Audio-Sample-Zähler), nicht
+  die vollständige App mit Debugger-Panel, Save-State-Slots und Web-Audio-
+  Ausgabe (dafür fehlt die Registrierung in `core-registry.js`).
 
 ## Rechtliches
 
