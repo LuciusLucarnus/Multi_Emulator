@@ -50,19 +50,20 @@ Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste 
 
 ## Status – Runde 2 (NES)
 
-Runde 1 hat das Fundament gelegt, Runde 2 macht den NES-Kern spielbar:
+Runde 1 hat das Fundament gelegt, Runde 2 macht den NES-Kern spielbar. Parallel wurde das ausgebaute Frontend/Debugger mit `main` zusammengeführt und nutzt für NES jetzt den echten Kern (`core/` + `systems/nes/`) über einen Adapter (`frontend/src/nes-adapter.js`); alle anderen Systeme laufen weiter auf dem Mock-8-Demo-Kern.
 
 - **Gemeinsamer Kern (`core/`)**: unverändert seit Runde 1 – Speicherbus (`MemoryBus`), CPU-Basisklasse (`CpuBase`), `Clock`/`Timer`, Cartridge-Interface mit `RomLoader`/`RomFormat`, Save-State-Format (binärer Rahmen mit Magic, Version, Länge und FNV-1a-Prüfsumme) sowie `SaveStateSlots`.
 - **NES-CPU (`Cpu6502`)**: alle 151 offiziellen 6502-Befehle plus alle 105 inoffiziellen Opcodes. Stabile inoffizielle Befehle (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA, ANC, ALR, ARR, SBX, LAS, NOP-Varianten) sind voll implementiert; instabile Opcodes sind klar dokumentiert genähert (ANE mit `$EE`, SHx/TAS mit High-Byte-Näherung, JAMs halten die CPU an). `UNOFFICIAL_OPCODE_COUNT` und `UNOFFICIAL_OPCODE_NAMES` listen sie auf. Weiterhin Seiten-Wechsel-Strafzyklen, NMI/IRQ/Reset, BCD optional.
 - **NES-PPU (`Ppu`)**: Dot-Pipeline statt Scanline-Renderer. Hintergrund-Shift-Register mit Reload/Fetch-Zyklen, Sprite-Evaluation in den Dots 65–256 (2 Dots pro Sprite, 8-Sprite-Limit, Overflow-Flag), Sprite-Fetches 257–320 inklusive Dummy-Reads leerer Slots (für MMC3-A12), Pixelausgabe pro Dot, Loopy-Scrolling, Mid-Scanline-Registerwechsel (Maske/Scrollen/`$2006`), Sprite-0-Hit pro Dot, VBlank/NMI exakt bei Scanline 241 Dot 1, Odd-Frame-Skip, Scanline 0 ohne Sprites. Save-State enthält die komplette Pipeline.
 - **NES-APU (`Apu`)**: zwei Puls-Kanäle, Dreieck, Rauschen, Hüllkurven, Längen-Zähler (Load nur bei aktivem Kanal, Halt, Disable löscht), extrahierte `SweepUnit` (Zielberechnung, Kanal-1/2-Negate, Overflow-Muting, Divider/Reload) und **DMC-Kanal** (`$4010`–`$4013`: Sample-Fetch über den CPU-Bus, 16 NTSC-Raten, Loop, IRQ, ±2-Delta, Direct Load `$4011`, TND-Mix). **Frame-Sequencer** mit exakten 4-Schritt-Zeitpunkten (7457/14913/22371/29829, Periode 29830, IRQ bei 29829) und 5-Schritt-Modus (7457/14913/22371/37281, Periode 37282, kein IRQ, sofortiger Quarter+Half-Clock beim `$4017`-Write). `$4015`-Statusbits inklusive DMC aktiv/IRQ; `irqLine` speist Frame- und DMC-IRQ in die CPU.
-- **Mapper**: **0 (NROM)**, **1 (MMC1)**, **2 (UxROM)**, **3 (CNROM)** und **4 (MMC3 / TxROM)**. MMC1 mit seriellem Port, PRG-Modi 0–3, CHR 8 KiB/4 KiB und Mirroring inklusive Single-Screen; UxROM mit festem oberen 16-KiB-Bank; CNROM mit CHR-8-KiB-Bänken; MMC3 mit Bankregistern R0–R7, PRG-/CHR-Inversion, Mirroring-Kontrolle und A12-Scanline-IRQ. Alle Mapper haben Save-State-Unterstützung.
+- **Cartridge-Format**: iNES 1.0 und NES 2.0 (inkl. Exponent-Multiplier-Größen, RAM-Shift, TV-Region, Trainer, Four-Screen) sowie **Mapper 0 (NROM)**, **1 (MMC1)**, **2 (UxROM)**, **3 (CNROM)** und **4 (MMC3 / TxROM)**. MMC1 mit seriellem Port, PRG-Modi 0–3, CHR 8 KiB/4 KiB und Mirroring inklusive Single-Screen; UxROM mit festem oberen 16-KiB-Bank; CNROM mit CHR-8-KiB-Bänken; MMC3 mit Bankregistern R0–R7, PRG-/CHR-Inversion, Mirroring-Kontrolle und A12-Scanline-IRQ. Alle Mapper haben Save-State-Unterstützung.
 - **Demo-ROMs**: drei selbst erzeugte Homebrew-ROMs, alle aus `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut (CC0-1.0):
   - `tests/roms/polycore-demo.nes` – NROM, Hintergrund, Sprite per Steuerkreuz.
   - `tests/roms/polycore-mmc1-scroll.nes` – MMC1, 64 KiB PRG, 16 KiB CHR, vertikales Mirroring per Control-Register, NMI-Scrolling, OAM-DMA-Sprites, PRG-Bankwechsel (Frame 30) und CHR-Bankwechsel (Frame 60).
   - `tests/roms/polycore-mmc3.nes` – MMC3, 32 KiB PRG, 16 KiB CHR, BG-Pattern-Table `$1000`/Sprites `$0000`, CHR-Banking, PRG-Bankwechsel (Frame 30), NMI-Scrolling/Sprites und ein scanline-genauer MMC3-IRQ, der mitten im Bild auf eine andere CHR-Bank für den unteren Bildbereich umschaltet.
-- **Tests (`tests/`)**: 159 Tests mit dem eingebauten Node-Testrunner, alle grün. Neu in Runde 2: inoffizielle CPU-Opcodes, Mapper 1–4 inklusive Integration (Mirroring → PPU, IRQ → CPU), Dot-PPU-Timing, APU-Erweiterungen (DMC, Frame-Timing, SweepUnit, Save-State) und Tests der beiden neuen Demo-ROMs.
-- **Debugger und Web-Frontend** bleiben in dieser Runde unangetastet (werden von anderen Chats bearbeitet).
+- **Web-Frontend (`frontend/`)**: Systemauswahl (NES = echter Kern, alle anderen = Mock-8-Demo), ROM per Dateiauswahl oder Drag & Drop, Canvas-Ausgabe mit Seitenverhältnis, Tastatur- und Gamepad-Steuerung mit Belegung im Dialog, Pause/Einzelschritt/Reset, vier Save-State-Slots pro System (im Browser via `localStorage`), Lautstärke/Stumm, Ton über Web Audio, Debugger-Dock.
+- **Debugger (`debugger/`)**: eigenständiges Panel (`src/debugger-panel.js`, `debugger.css`) mit CPU-Registern und Flags (6502-Layout für NES, Paare für Mock-8), Disassembler um den PC, Speicher-Hex-Viewer, Breakpoints, Einzelschritt, Lauf/Pause/Reset. Der 6502-Disassembler steckt im NES-Adapter.
+- **Tests**: 259 Tests mit dem eingebauten Node-Testrunner, alle grün (`node --test` über Kern-, Frontend- und Debugger-Tests). Neu in Runde 2: inoffizielle CPU-Opcodes, Mapper 1–4 inklusive Integration (Mirroring → PPU, IRQ → CPU), Dot-PPU-Timing, APU-Erweiterungen (DMC, Frame-Timing, SweepUnit, Save-State) und Tests der beiden neuen Demo-ROMs.
 
 ### Was funktioniert
 
@@ -70,7 +71,8 @@ Runde 1 hat das Fundament gelegt, Runde 2 macht den NES-Kern spielbar:
 - Die drei Demo-ROMs starten, zeichnen Hintergrund und Sprites, scrollen und wechseln PRG-/CHR-Bänke; die MMC3-Demo erzeugt einen echten IRQ-Split mitten im Bild.
 - Dot-genaue PPU-Effekte: Mid-Scanline-Masken-/Scrollwechsel, Sprite-0-Hit auf den exakten Dot, Sprite-Evaluation mit 8-Sprite-Limit und Overflow, VBlank/NMI-Timing.
 - DMC-Samples, exakter 4/5-Schritt-Frame-Sequencer, Sweep-Unit und Längen-Zähler.
-- Save-State-Roundtrip (CPU, PPU inklusive Dot-Pipeline, APU inklusive DMC/Sweep, RAM, Mapper, Cartridge-RAM).
+- Save-State-Roundtrip (CPU, PPU inklusive Dot-Pipeline, APU inklusive DMC/Sweep, RAM, Mapper, Cartridge-RAM) im Kern und über die Weboberfläche.
+- Browser-Frontend mit echtem NES-Kern: `polycore-demo.nes` läuft auf dem echten 6502/PPU/APU-Kern, Steuerkreuz bewegt den Sprite, Debugger liest Register, PC, Speicher und Disassembler aus dem Kern, Breakpoints/Einzelschritt/Save-States funktionieren.
 
 ### Was noch nicht (oder nur eingeschränkt) funktioniert
 
@@ -79,7 +81,7 @@ Runde 1 hat das Fundament gelegt, Runde 2 macht den NES-Kern spielbar:
 - **APU**: DMC-DMA-Stalls (1–4 Zyklen pro Byte) und der 3/4-Zyklus-Delay nach `$4017`-Writes sind nicht modelliert (Reset wirkt sofort); Filterung/Mischung bleibt eine einfache nichtlineare Näherung ohne Hoch-/Tiefpass.
 - **CPU**: instabile inoffizielle Opcodes sind genähert; kein Cycle-genaues Bus-Timing, kein Decimal-Modus auf dem NES (2A03).
 - **PAL/Dendy**: Timing-Konstanten sind vorhanden, aber nicht gegen echte PAL-Software geprüft.
-- **Frontend/Debugger**: in dieser Runde nicht angefasst; sie zeigen ggf. noch nicht alle neuen Mapper-Infos an.
+- **Frontend**: außer NES läuft jedes System auf dem Mock-8-Demo-Kern (echte Kerne folgen); kein Vollbild, keine Spieleliste; Save-States liegen nur lokal im Browser. Die Systembeschreibung des NES-Adapters nennt noch NROM/Mapper 0, und es gibt keinen VRAM/OAM-Viewer; Save-States enthalten keinen Framebuffer. Ein Desktop-Wrapper (Tauri/Electron) kommt später.
 - Kein Test gegen kommerzielle ROMs – absichtlich. Die Tests nutzen ausschließlich selbst erzeugte Programme.
 
 ## Schnellstart
@@ -88,10 +90,11 @@ Voraussetzungen: Node.js 20 oder neuer (entwickelt mit Node 24). Es gibt **keine
 
 ```bash
 npm test          # alle Tests ausführen (node --test)
+npm test --prefix frontend   # nur Frontend-/Debugger-Tests
 npm start         # Frontend unter http://localhost:3000 starten
 npm run build     # statische Dateien nach dist/ bauen
 npm run preview   # dist/ unter http://localhost:3000 ausliefern
-npm run roms      # Demo-Test-ROM neu aus dem Quelltext bauen
+npm run roms      # Demo-Test-ROMs neu aus dem Quelltext bauen
 ```
 
 Andere Ports gehen über `--port`, z. B. `node scripts/serve.js --port 8080`.
@@ -107,21 +110,21 @@ Andere Ports gehen über `--port`, z. B. `node scripts/serve.js --port 8080`.
 | Shift | Select |
 | P | Pause / Weiter |
 
-Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analogstick, A/B, Select/Start). Einzelne CPU-Befehle lassen sich im Debugger-Panel ausführen, wenn das Spiel pausiert ist.
+Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analogstick, A/B, Select/Start). Weitere Shortcuts im Frontend: `.` Einzelframe, `F2` Reset, `F10` Einzelschritt, `` ` `` Debugger, `M` stumm, `F5`/`F8` Save-State speichern/laden, `Ctrl+O` ROM öffnen. Die Tastenbelegung ist im Controls-Dialog änderbar.
 
 ## Architektur
 
 - `core/` – gemeinsame Bausteine: `MemoryBus`, `CpuBase`, `Clock`/`Timer`, `Cartridge`/`RomLoader`/`RomFormat`, Save-State-Envelope und `SaveStateSlots`
 - `systems/` – ein Ordner pro Konsole mit eigener CPU, Grafik, Sound und Mappern; `systems/nes/` enthält `Cpu6502`, `Ppu`, `Apu`, `Nes`, `Mapper`/`Mapper0`–`Mapper4`, `InesParser`, `NesCartridge` und `Timing`
-- `frontend/` – Bedienoberfläche (Web): `index.html`, `styles.css`, `app.js`, `input.js`, `audio.js`
-- `debugger/` – CPU-Ansicht, Disassembler, Breakpoints, Einzelschritt
-- `tests/` – Unit-Tests, Hilfsdateien und die selbst erzeugte Test-ROM unter `tests/roms/`
+- `frontend/` – Bedienoberfläche (Web): `index.html`, `serve.mjs`, `src/` mit `app.js`, `nes-adapter.js` (Brücke zum echten NES-Kern), `core-registry.js` (NES → echter Kern, sonst Mock-8), `mock-core.js`, `input.js`, `audio.js`, `save-states.js`, `display.js`; Tests unter `frontend/tests/`
+- `debugger/` – eigenständiges Debugger-Panel: `src/debugger-panel.js`, `debugger.css`, Formatierung; Test unter `debugger/tests/`
+- `tests/` – Unit-Tests, Hilfsdateien und die selbst erzeugten Test-ROMs unter `tests/roms/`
 - `scripts/` – Mini-6502-Assembler (`asm6502.js`), Test-ROM-Generator (`make-test-rom.js`), statischer Server (`serve.js`) und Build (`build.js`)
 
 ### Warum dieser Stack?
 
 - **Modernes JavaScript (ES2022, ES-Module), keine Laufzeitabhängigkeiten.** Der Code läuft unverändert in Node (Tests, Tools) und im Browser (Frontend). Die Kernmodule sind reine Rechenlogik ohne Node- oder DOM-Bezug.
-- **Node-Testrunner (`node --test`).** Teil von Node, kein Framework, kein Bundler nötig – die Tests starten in rund einer Sekunde.
+- **Node-Testrunner (`node --test`).** Teil von Node, kein Framework, kein Bundler nötig – die Tests starten in wenigen Sekunden.
 - **Web-Frontend mit Canvas und Web Audio.** Läuft sofort im Cloud-Workspace und in jedem modernen Browser. Später lässt sich dieselbe Oberfläche ohne Umbau in Tauri oder Electron als Desktop-App verpacken.
 - **Build = Kopieren.** `npm run build` legt die statischen Dateien in `dist/` ab; kein Transpiler, kein Bundler, keine Lieferketten-Risiken. Das passt zu einem Projekt, das über Jahre viele Systemkerne aufnehmen soll.
 
@@ -136,11 +139,13 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 
 ## Tests
 
-`npm test` führt alle Tests unter `tests/` aus:
+`npm test` führt alle Tests im Repository aus (`node --test`, 259 Tests):
 
 - `tests/core/` – MemoryBus, Clock/Timer, Save-State-Format
 - `tests/nes/` – CPU (alle offiziellen und inoffiziellen Opcodes, Adressierungsarten, Interrupts, BCD), iNES-/NES-2.0-Parser, Mapper 0–4, PPU (Rendering, Sprites, Flags, Save-State, Dot-Pipeline/Mid-Scanline-Timing), APU (Kanäle, Hüllkurven, Sample-Puffer, DMC, Frame-Sequencer, Sweep-Unit), System-Integration und Demo-ROMs
-- `tests/debugger/` – Disassembler, Breakpoints, Einzelschritt
+- `tests/helpers/` – Test-Hilfen (iNES-ROM-Bau, 6502-Assembler-Fixtures)
+- `frontend/tests/` – Frontend-Logik inkl. Adapter zum echten NES-Kern (ROM-Laden, Frame-Budget, Eingabe, Framebuffer, Debugger-Snapshot, 6502-Disassembler, Speicher, Breakpoints, Save-States, Mock-Fallback) und Mock-8-Referenzkern
+- `debugger/tests/` – Formatierung (Hex, Adressen, Hex-Dump)
 
 Die drei Demo-ROMs `polycore-demo.nes`, `polycore-mmc1-scroll.nes` und `polycore-mmc3.nes` werden vollständig aus dem Quelltext in `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut. Sie enthalten keine fremden Daten und dürfen frei weitergegeben werden.
 

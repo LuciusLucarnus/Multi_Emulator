@@ -8,7 +8,7 @@ import {
   UNOFFICIAL_OPCODE_COUNT,
   UNOFFICIAL_OPCODE_NAMES,
 } from '../../systems/nes/Cpu6502.js';
-import { disassemble6502 } from '../../debugger/disassemble6502.js';
+import { disassemble6502 } from '../../frontend/src/nes-adapter.js';
 import { assembleAndLoad } from '../helpers/fixtures.js';
 
 /** Assemble a program made of raw opcode bytes and execute one instruction. */

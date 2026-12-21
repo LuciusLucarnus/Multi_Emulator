@@ -1,0 +1,530 @@
+// Toggleable debugger panel: CPU registers, disassembly around PC, memory hex
+// viewer with jump-to-address, breakpoints, step instruction and counters.
+//
+// The panel is core-agnostic. It talks to a small "backend" object supplied by
+// the frontend:
+//   snapshot(): CpuSnapshot
+//   readMemory(address, length): Uint8Array
+//   disassembleAround(pc, before, after): DisasmLine[]      (optional)
+//   disassemble(addr, count): DisasmLine[]                  (fallback)
+//   disassembleAt(addr): DisasmLine | null                  (optional, breakpoint list)
+//   memorySize(): number                                    (optional)
+// See frontend/src/core-interface.md for the snapshot / disassembly shapes.
+
+import {
+  hex,
+  formatBytes,
+  parseAddress,
+  addressDigits,
+  buildHexRows,
+  alignDown,
+  clampMemoryBase,
+  recenterBase,
+  formatCount,
+} from './format.js';
+
+const DISASM_BEFORE = 3;
+const DISASM_AFTER = 9;
+const MEM_ROWS = 8;
+const BYTES_PER_ROW = 16;
+const MEM_PAGE = MEM_ROWS * BYTES_PER_ROW;
+
+const REG_ORDER = ['A', 'B', 'C', 'D', 'E', 'H', 'L', 'F'];
+
+function esc(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+const ICON = {
+  bug: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="5.5" width="7" height="8" rx="3.2"/><path d="M5.5 5.5V4.3a2.5 2.5 0 0 1 5 0v1.2M1.8 8h2.7M11.5 8h2.7M2 12l2.6-1M14 12l-2.6-1M2.4 4.6l2.3 1.3M13.6 4.6l-2.3 1.3"/></svg>',
+  close: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  step: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5l6.5 4.5L3 12.5z" fill="currentColor" stroke="none"/><path d="M12.5 3.5v9"/></svg>',
+  play: '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2l8 4.8-8 4.8z"/></svg>',
+  pause: '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3.2" height="10" rx="0.8"/><rect x="9.3" y="3" width="3.2" height="10" rx="0.8"/></svg>',
+  reset: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5"/><path d="M3 2.8v2.7h2.7"/></svg>',
+  prev: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg>',
+  next: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
+  remove: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+};
+
+const TEMPLATE = `
+<div class="dbg" data-state="paused">
+  <header class="dbg-head">
+    <div class="dbg-title">
+      <span class="dbg-title-icon">${ICON.bug}</span>
+      <span class="dbg-title-text">Debugger</span>
+      <span class="dbg-core" data-dbg-core>Mock-8</span>
+    </div>
+    <span class="dbg-status" data-dbg-status role="status" aria-live="polite"><span class="dbg-status-dot"></span><span data-dbg-status-text>PAUSED</span></span>
+    <button type="button" class="dbg-iconbtn" data-dbg-close aria-label="Close debugger" title="Close debugger (\`)">${ICON.close}</button>
+  </header>
+  <div class="dbg-unsupported" data-dbg-unsupported hidden>This core does not provide debugger data yet.</div>
+  <div class="dbg-body">
+    <section class="dbg-section" aria-labelledby="dbg-cpu-title">
+      <div class="dbg-sec-head"><h3 id="dbg-cpu-title">CPU</h3><span class="dbg-meta" data-dbg-core-meta>Mock-8</span></div>
+      <div class="dbg-regs" data-dbg-regs></div>
+      <div class="dbg-subrow">
+        <div class="dbg-flags" data-dbg-flags aria-label="CPU flags"></div>
+        <div class="dbg-pairs" data-dbg-pairs></div>
+      </div>
+      <div class="dbg-counters" data-dbg-counters></div>
+      <div class="dbg-actions">
+        <button type="button" class="dbg-btn dbg-btn-primary" data-dbg-step title="Step one instruction (F10)">${ICON.step}<span>Step instr</span></button>
+        <button type="button" class="dbg-btn" data-dbg-run title="Run or pause (P)"><span data-dbg-run-icon>${ICON.play}</span><span data-dbg-run-label>Run</span></button>
+        <button type="button" class="dbg-btn" data-dbg-reset title="Reset console (F2)">${ICON.reset}<span>Reset</span></button>
+      </div>
+    </section>
+
+    <section class="dbg-section" aria-labelledby="dbg-dis-title">
+      <div class="dbg-sec-head"><h3 id="dbg-dis-title">Disassembly</h3><span class="dbg-meta">around PC</span></div>
+      <div class="dbg-disasm" data-dbg-disasm role="list" aria-label="Disassembly around program counter"></div>
+      <p class="dbg-hint">Click a row's dot to toggle a breakpoint.</p>
+    </section>
+
+    <section class="dbg-section" aria-labelledby="dbg-mem-title">
+      <div class="dbg-sec-head"><h3 id="dbg-mem-title">Memory</h3><span class="dbg-meta" data-dbg-mem-size>64 KiB</span></div>
+      <form class="dbg-jump" data-dbg-mem-form novalidate>
+        <label class="dbg-input-wrap">
+          <span class="dbg-prefix">0x</span>
+          <input class="dbg-input" data-dbg-mem-input type="text" autocomplete="off" spellcheck="false" maxlength="10" placeholder="FF00" aria-label="Jump to memory address (hex)">
+        </label>
+        <button type="submit" class="dbg-btn dbg-btn-small">Go</button>
+        <button type="button" class="dbg-btn dbg-btn-small" data-dbg-mem-pc title="Jump to PC">PC</button>
+        <span class="dbg-spacer"></span>
+        <button type="button" class="dbg-iconbtn dbg-iconbtn-small" data-dbg-mem-prev aria-label="Previous memory page" title="Previous ${MEM_PAGE} bytes">${ICON.prev}</button>
+        <button type="button" class="dbg-iconbtn dbg-iconbtn-small" data-dbg-mem-next aria-label="Next memory page" title="Next ${MEM_PAGE} bytes">${ICON.next}</button>
+        <label class="dbg-follow" title="Keep the memory view around PC"><input type="checkbox" data-dbg-follow checked><span>Follow</span></label>
+      </form>
+      <div class="dbg-hex" data-dbg-mem role="grid" aria-label="Memory hex viewer"></div>
+    </section>
+
+    <section class="dbg-section" aria-labelledby="dbg-bp-title">
+      <div class="dbg-sec-head"><h3 id="dbg-bp-title">Breakpoints</h3><span class="dbg-meta" data-dbg-bp-count>0</span></div>
+      <div class="dbg-bplist" data-dbg-bplist></div>
+      <form class="dbg-jump" data-dbg-bp-form novalidate>
+        <label class="dbg-input-wrap">
+          <span class="dbg-prefix">0x</span>
+          <input class="dbg-input" data-dbg-bp-input type="text" autocomplete="off" spellcheck="false" maxlength="10" placeholder="Address" aria-label="Breakpoint address (hex)">
+        </label>
+        <button type="submit" class="dbg-btn dbg-btn-small">Add</button>
+        <span class="dbg-spacer"></span>
+        <button type="button" class="dbg-btn dbg-btn-small dbg-btn-quiet" data-dbg-bp-clear>Clear all</button>
+      </form>
+    </section>
+  </div>
+</div>`;
+
+export class DebuggerPanel {
+  /**
+   * @param {{
+   *   root: HTMLElement,
+   *   getBackend: () => object | null,
+   *   actions?: { onStep?: Function, onRunToggle?: Function, onReset?: Function },
+   *   onBreakpointsChange?: (breakpoints: Set<number>) => void,
+   *   onClose?: () => void,
+   * }} options
+   */
+  constructor({ root, getBackend, actions = {}, onBreakpointsChange = null, onClose = null }) {
+    this.root = root;
+    this.getBackend = getBackend;
+    this.actions = actions;
+    this.onBreakpointsChange = onBreakpointsChange;
+    this.onClose = onClose;
+    this.breakpoints = new Set();
+    this.memoryBase = null;
+    this.followPc = true;
+    this.lastSnapshot = null;
+    this._status = { state: 'paused', detail: '' };
+    this._build();
+  }
+
+  _build() {
+    this.root.innerHTML = TEMPLATE;
+    const q = (sel) => this.root.querySelector(sel);
+    this.els = {
+      panel: q('.dbg'),
+      body: q('.dbg-body'),
+      unsupported: q('[data-dbg-unsupported]'),
+      core: q('[data-dbg-core]'),
+      coreMeta: q('[data-dbg-core-meta]'),
+      statusText: q('[data-dbg-status-text]'),
+      close: q('[data-dbg-close]'),
+      regs: q('[data-dbg-regs]'),
+      flags: q('[data-dbg-flags]'),
+      pairs: q('[data-dbg-pairs]'),
+      counters: q('[data-dbg-counters]'),
+      step: q('[data-dbg-step]'),
+      run: q('[data-dbg-run]'),
+      runIcon: q('[data-dbg-run-icon]'),
+      runLabel: q('[data-dbg-run-label]'),
+      reset: q('[data-dbg-reset]'),
+      disasm: q('[data-dbg-disasm]'),
+      memSize: q('[data-dbg-mem-size]'),
+      memForm: q('[data-dbg-mem-form]'),
+      memInput: q('[data-dbg-mem-input]'),
+      memPc: q('[data-dbg-mem-pc]'),
+      memPrev: q('[data-dbg-mem-prev]'),
+      memNext: q('[data-dbg-mem-next]'),
+      follow: q('[data-dbg-follow]'),
+      mem: q('[data-dbg-mem]'),
+      bpCount: q('[data-dbg-bp-count]'),
+      bpList: q('[data-dbg-bplist]'),
+      bpForm: q('[data-dbg-bp-form]'),
+      bpInput: q('[data-dbg-bp-input]'),
+      bpClear: q('[data-dbg-bp-clear]'),
+    };
+
+    this.els.close.addEventListener('click', () => this.onClose?.());
+    this.els.step.addEventListener('click', () => this.actions.onStep?.());
+    this.els.run.addEventListener('click', () => this.actions.onRunToggle?.());
+    this.els.reset.addEventListener('click', () => this.actions.onReset?.());
+
+    // Disassembly: toggle breakpoint via gutter dot
+    this.els.disasm.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-bp-toggle]');
+      if (!btn) return;
+      this.toggleBreakpoint(Number(btn.dataset.bpToggle));
+    });
+
+    // Breakpoint list: remove
+    this.els.bpList.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-bp-remove]');
+      if (!btn) return;
+      this.removeBreakpoint(Number(btn.dataset.bpRemove));
+    });
+
+    // Memory controls
+    this.els.memForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      this.jumpToMemoryInput();
+    });
+    this.els.memInput.addEventListener('input', () => this.els.memInput.removeAttribute('aria-invalid'));
+    this.els.memPc.addEventListener('click', () => {
+      const pc = this.lastSnapshot?.registers?.PC ?? 0;
+      this._setMemoryBase(recenterBase(pc, MEM_PAGE, this._memorySize()), { force: true });
+      this.refresh();
+    });
+    this.els.memPrev.addEventListener('click', () => this._pageMemory(-1));
+    this.els.memNext.addEventListener('click', () => this._pageMemory(1));
+    this.els.follow.addEventListener('change', () => {
+      this.followPc = this.els.follow.checked;
+      if (this.followPc && this.lastSnapshot) {
+        this._setMemoryBase(recenterBase(this.lastSnapshot.registers.PC, MEM_PAGE, this._memorySize()), { force: true });
+      }
+      this.refresh();
+    });
+
+    // Breakpoint form
+    this.els.bpForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      this.addBreakpointFromInput();
+    });
+    this.els.bpInput.addEventListener('input', () => this.els.bpInput.removeAttribute('aria-invalid'));
+    this.els.bpClear.addEventListener('click', () => this.clearBreakpoints());
+  }
+
+  // --- public API ----------------------------------------------------------
+
+  /** Current breakpoint set (copy). */
+  getBreakpoints() {
+    return new Set(this.breakpoints);
+  }
+
+  setBreakpoints(addresses, { notify = false } = {}) {
+    this.breakpoints = new Set([...addresses].map(Number).filter((n) => Number.isInteger(n) && n >= 0));
+    if (notify) this._notifyBreakpoints();
+    this.refresh();
+  }
+
+  toggleBreakpoint(address) {
+    if (!Number.isInteger(address) || address < 0) return;
+    const hadFocus = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.bpToggle === String(address);
+    if (this.breakpoints.has(address)) this.breakpoints.delete(address);
+    else this.breakpoints.add(address);
+    this._notifyBreakpoints();
+    this.refresh();
+    if (hadFocus) {
+      const btn = this.els.disasm.querySelector(`[data-bp-toggle="${address}"]`);
+      if (btn) btn.focus({ preventScroll: true });
+    }
+  }
+
+  removeBreakpoint(address) {
+    if (this.breakpoints.delete(address)) {
+      this._notifyBreakpoints();
+      this.refresh();
+    }
+  }
+
+  clearBreakpoints({ notify = true } = {}) {
+    if (!this.breakpoints.size) return;
+    this.breakpoints.clear();
+    if (notify) this._notifyBreakpoints();
+    this.refresh();
+  }
+
+  /** Reset memory window + breakpoints, e.g. after loading a new ROM. */
+  resetView({ keepBreakpoints = false } = {}) {
+    if (!keepBreakpoints) this.breakpoints.clear();
+    this.memoryBase = null;
+    this.followPc = true;
+    this.lastSnapshot = null;
+    this.els.follow.checked = true;
+    this.els.memInput.value = '';
+    this.els.bpInput.value = '';
+    this.els.memInput.removeAttribute('aria-invalid');
+    this.els.bpInput.removeAttribute('aria-invalid');
+  }
+
+  /**
+   * Update the run-state pill and the Run / Step buttons.
+   * @param {'running'|'paused'|'breakpoint'|'halted'} state
+   * @param {string} [detail] e.g. "0142" for breakpoints, "brk"/"halt" for halted
+   */
+  setStatus(state, detail = '') {
+    this._status = { state, detail };
+    this.els.panel.dataset.state = state;
+    let text = 'PAUSED';
+    if (state === 'running') text = 'RUNNING';
+    else if (state === 'breakpoint') text = detail ? `BREAK · ${detail}` : 'BREAKPOINT';
+    else if (state === 'halted') text = detail === 'brk' ? 'BRK' : 'HALTED';
+    this.els.statusText.textContent = text;
+    this.els.panel.dataset.state = state;
+    const halted = state === 'halted';
+    const running = state === 'running';
+    this.els.runIcon.innerHTML = running ? ICON.pause : ICON.play;
+    this.els.runLabel.textContent = running ? 'Pause' : 'Run';
+    this.els.run.disabled = halted;
+    this.els.step.disabled = halted;
+    this.els.run.title = running ? 'Pause (P)' : halted ? 'CPU is halted — reset to run' : 'Run (P)';
+  }
+
+  /** Re-render everything from the backend. */
+  refresh() {
+    const backend = this.getBackend ? this.getBackend() : null;
+    if (!backend || typeof backend.snapshot !== 'function') {
+      // No core yet (or the core has no debug API): keep the panel DOM intact
+      // so the controls still exist once a debug-capable core is loaded.
+      this.els.panel.classList.add('is-unsupported');
+      this.els.unsupported.hidden = false;
+      return;
+    }
+    let snap;
+    try {
+      snap = backend.snapshot();
+    } catch {
+      return;
+    }
+    if (!snap || !snap.registers) return;
+    this.lastSnapshot = snap;
+    this.els.panel.classList.remove('is-unsupported');
+    this.els.unsupported.hidden = true;
+
+    const memSize = this._memorySize(backend, snap);
+    const digits = addressDigits(memSize);
+    const pc = snap.registers.PC & 0xffff;
+    const coreName = snap.coreName || 'Core';
+
+    if (this.els.core.textContent !== coreName) this.els.core.textContent = coreName;
+    if (this.els.coreMeta.textContent !== coreName) this.els.coreMeta.textContent = coreName;
+    this.els.memSize.textContent = `${Math.round(memSize / 1024)} KiB`;
+
+    // Memory window: follow PC when it leaves the page, or center on first use.
+    if (this.memoryBase === null) {
+      this._setMemoryBase(recenterBase(pc, MEM_PAGE, memSize));
+    } else if (this.followPc && (pc < this.memoryBase || pc >= this.memoryBase + MEM_PAGE)) {
+      this._setMemoryBase(recenterBase(pc, MEM_PAGE, memSize));
+    }
+
+    this._renderRegisters(snap, digits);
+    this._renderDisassembly(backend, snap, pc, memSize);
+    this._renderMemory(backend, this.memoryBase, memSize, pc);
+    this._renderBreakpoints(backend, memSize);
+  }
+
+  // --- internals -----------------------------------------------------------
+
+  _memorySize(backend = null, snap = this.lastSnapshot) {
+    if (snap && Number.isFinite(snap.memorySize)) return snap.memorySize;
+    const b = backend || (this.getBackend ? this.getBackend() : null);
+    try {
+      const size = b && typeof b.memorySize === 'function' ? b.memorySize() : null;
+      if (Number.isFinite(size) && size > 0) return size;
+    } catch {
+      // ignore
+    }
+    return 0x10000;
+  }
+
+  _notifyBreakpoints() {
+    this.onBreakpointsChange?.(new Set(this.breakpoints));
+  }
+
+  _setMemoryBase(base, { force = false } = {}) {
+    this.memoryBase = clampMemoryBase(base, MEM_PAGE, this._memorySize());
+    if (force || document.activeElement !== this.els.memInput) {
+      this.els.memInput.value = hex(this.memoryBase, addressDigits(this._memorySize()));
+      this.els.memInput.removeAttribute('aria-invalid');
+    }
+  }
+
+  _pageMemory(direction) {
+    if (this.memoryBase === null) return;
+    this.followPc = false;
+    this.els.follow.checked = false;
+    this._setMemoryBase(this.memoryBase + direction * MEM_PAGE, { force: true });
+    this.refresh();
+  }
+
+  jumpToMemoryInput() {
+    const memSize = this._memorySize();
+    const value = parseAddress(this.els.memInput.value, { memorySize: memSize });
+    if (value === null) {
+      this.els.memInput.setAttribute('aria-invalid', 'true');
+      this.els.memInput.focus();
+      return false;
+    }
+    this.els.memInput.removeAttribute('aria-invalid');
+    this.followPc = false;
+    this.els.follow.checked = false;
+    this._setMemoryBase(alignDown(value, 16), { force: true });
+    this.refresh();
+    return true;
+  }
+
+  addBreakpointFromInput() {
+    const memSize = this._memorySize();
+    const value = parseAddress(this.els.bpInput.value, { memorySize: memSize });
+    if (value === null) {
+      this.els.bpInput.setAttribute('aria-invalid', 'true');
+      this.els.bpInput.focus();
+      return false;
+    }
+    this.els.bpInput.removeAttribute('aria-invalid');
+    this.breakpoints.add(value);
+    this.els.bpInput.value = '';
+    this._notifyBreakpoints();
+    this.refresh();
+    return true;
+  }
+
+  _renderRegisters(snap, digits) {
+    const r = snap.registers;
+    // 6502 snapshots (real NES core) carry A/X/Y/P/SP/PC; Mock-8 snapshots
+    // carry A/B/C/D/E/H/L/F + PC/SP and register pairs.
+    const arch = snap.arch === '6502' ? '6502' : 'mock';
+    let html = '';
+    if (arch === '6502') {
+      for (const name of ['A', 'X', 'Y', 'P']) {
+        html += `<div class="dbg-reg"><span class="dbg-reg-name">${name}</span><span class="dbg-reg-value">${hex(r[name] ?? 0, 2)}</span></div>`;
+      }
+      html += `<div class="dbg-reg dbg-reg-wide dbg-reg-pc"><span class="dbg-reg-name">PC</span><span class="dbg-reg-value">${hex(r.PC ?? 0, digits)}</span></div>`;
+      html += `<div class="dbg-reg dbg-reg-wide"><span class="dbg-reg-name">SP</span><span class="dbg-reg-value">${hex(r.SP ?? 0, 2)}</span></div>`;
+    } else {
+      for (const name of REG_ORDER) {
+        html += `<div class="dbg-reg"><span class="dbg-reg-name">${name}</span><span class="dbg-reg-value">${hex(r[name] ?? 0, 2)}</span></div>`;
+      }
+      html += `<div class="dbg-reg dbg-reg-wide dbg-reg-pc"><span class="dbg-reg-name">PC</span><span class="dbg-reg-value">${hex(r.PC ?? 0, digits)}</span></div>`;
+      html += `<div class="dbg-reg dbg-reg-wide"><span class="dbg-reg-name">SP</span><span class="dbg-reg-value">${hex(r.SP ?? 0, digits)}</span></div>`;
+    }
+    this.els.regs.innerHTML = html;
+
+    const f = snap.flags || {};
+    const flagDefs = arch === '6502'
+      ? [['n', 'Negative'], ['v', 'Overflow'], ['d', 'Decimal'], ['i', 'IRQ disable'], ['z', 'Zero'], ['c', 'Carry']]
+      : [['z', 'Zero'], ['n', 'Negative'], ['c', 'Carry']];
+    const flagHtml = flagDefs.map(([key, label]) => {
+      const on = !!f[key];
+      return `<span class="dbg-flag${on ? ' is-on' : ''}" title="${label} flag" aria-label="${label} flag ${on ? 'set' : 'clear'}">${key.toUpperCase()}</span>`;
+    }).join('');
+    this.els.flags.innerHTML = flagHtml;
+
+    if (arch === '6502') {
+      this.els.pairs.innerHTML = '';
+      this.els.pairs.hidden = true;
+    } else {
+      const pairs = snap.pairs || {};
+      this.els.pairs.hidden = false;
+      this.els.pairs.innerHTML = ['BC', 'DE', 'HL'].map((name) => `<span class="dbg-pair"><span class="dbg-pair-name">${name}</span>${hex(pairs[name] ?? 0, 4)}</span>`).join('');
+    }
+
+    this.els.counters.innerHTML = `
+      <div class="dbg-counter"><span class="dbg-counter-label">Frame</span><span class="dbg-counter-value">${String(snap.frames ?? 0).padStart(6, '0')}</span></div>
+      <div class="dbg-counter"><span class="dbg-counter-label" title="CPU cycles since reset">Ticks</span><span class="dbg-counter-value">${formatCount(snap.ticks ?? 0)}</span></div>`;
+  }
+
+  _renderDisassembly(backend, snap, pc, memSize) {
+    const digits = addressDigits(memSize);
+    let lines = [];
+    try {
+      if (backend && typeof backend.disassembleAround === 'function') {
+        lines = backend.disassembleAround(pc, DISASM_BEFORE, DISASM_AFTER) || [];
+      } else if (backend && typeof backend.disassemble === 'function') {
+        lines = backend.disassemble(pc, DISASM_BEFORE + 1 + DISASM_AFTER) || [];
+      }
+    } catch {
+      lines = [];
+    }
+    let html = '';
+    for (const line of lines) {
+      const addr = line.address & 0xffff;
+      const isPc = addr === pc;
+      const hasBp = this.breakpoints.has(addr);
+      const addrText = hex(addr, digits);
+      html += `<div class="dbg-dis-row${isPc ? ' is-pc' : ''}${hasBp ? ' has-bp' : ''}" role="listitem" data-addr="${addr}"${isPc ? ' aria-current="true"' : ''}>`
+        + `<button type="button" class="dbg-bp-toggle" data-bp-toggle="${addr}" aria-pressed="${hasBp}" aria-label="Toggle breakpoint at ${addrText}" title="Toggle breakpoint at ${addrText}"><span class="dbg-bp-dot"></span></button>`
+        + `<span class="dbg-dis-addr">${addrText}</span>`
+        + `<span class="dbg-dis-bytes">${formatBytes(line.bytes || [])}</span>`
+        + `<span class="dbg-dis-text">${esc(line.text)}</span>`
+        + '</div>';
+    }
+    if (!html) html = '<p class="dbg-empty-line">No disassembly available.</p>';
+    this.els.disasm.innerHTML = html;
+  }
+
+  _renderMemory(backend, base, memSize, pc) {
+    const digits = addressDigits(memSize);
+    let bytes;
+    try {
+      bytes = backend.readMemory(base, MEM_PAGE);
+    } catch {
+      bytes = new Uint8Array(0);
+    }
+    const rows = buildHexRows(bytes || new Uint8Array(0), { baseAddress: base, bytesPerRow: BYTES_PER_ROW, pc });
+    let html = '';
+    for (const row of rows) {
+      html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(row.address, digits)}</span><span class="dbg-hex-bytes">`;
+      for (const cell of row.cells) {
+        if (!cell) continue;
+        html += `<span class="dbg-hex-byte${cell.isPc ? ' is-pc' : ''}">${cell.hex}</span>`;
+      }
+      html += `</span><span class="dbg-hex-ascii">${esc(row.ascii)}</span></div>`;
+    }
+    if (!html) html = '<p class="dbg-empty-line">No memory data.</p>';
+    this.els.mem.innerHTML = html;
+  }
+
+  _renderBreakpoints(backend, memSize) {
+    const digits = addressDigits(memSize);
+    const addrs = [...this.breakpoints].sort((a, b) => a - b);
+    this.els.bpCount.textContent = String(addrs.length);
+    if (!addrs.length) {
+      this.els.bpList.innerHTML = '<p class="dbg-empty-line">No breakpoints yet. Click a dot in the disassembly or add an address below.</p>';
+      return;
+    }
+    let html = '';
+    for (const addr of addrs) {
+      let text = '';
+      try {
+        const line = typeof backend.disassembleAt === 'function' ? backend.disassembleAt(addr) : null;
+        text = line ? line.text : '';
+      } catch {
+        text = '';
+      }
+      const addrText = hex(addr, digits);
+      html += `<div class="dbg-bp-row"><span class="dbg-bp-dot is-on"></span><span class="dbg-bp-addr">${addrText}</span><span class="dbg-bp-text">${esc(text)}</span>`
+        + `<button type="button" class="dbg-iconbtn dbg-iconbtn-small" data-bp-remove="${addr}" aria-label="Remove breakpoint at ${addrText}" title="Remove breakpoint">${ICON.remove}</button></div>`;
+    }
+    this.els.bpList.innerHTML = html;
+  }
+}

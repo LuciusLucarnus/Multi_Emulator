@@ -1,0 +1,11 @@
+{
+  "name": "polycore-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PolyCore web frontend: static ES modules, no build step, no dependencies.",
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test tests/*.test.mjs ../debugger/tests/*.test.mjs"
+  }
+}

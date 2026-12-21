@@ -17,6 +17,7 @@ const COPY_ENTRIES = [
   ['core', 'core'],
   ['systems', 'systems'],
   ['debugger', 'debugger'],
+  ['tests/roms', 'tests/roms'],
 ];
 
 function countFiles(dir) {
@@ -55,8 +56,12 @@ function main() {
       recursive: true,
       filter: (src) => {
         const name = relative(PROJECT_ROOT, src);
+        const parts = name.split(/[\\/]/);
         // Keep build output, VCS data and OS junk out of dist.
-        return !name.split(/[\\/]/).some((part) => part === '.git' || part === 'node_modules' || part === '.DS_Store');
+        if (parts.some((part) => part === '.git' || part === 'node_modules' || part === '.DS_Store')) return false;
+        // Test suites are not part of the static site (and `node --test` would pick them up in dist/).
+        if (parts.includes('tests') && source !== 'tests/roms') return false;
+        return true;
       },
     });
     console.log(`  copied ${source}/ -> dist/${target === '.' ? '' : `${target}/`}`);

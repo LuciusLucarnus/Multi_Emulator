@@ -1,0 +1,7 @@
+{
+  "name": "polycore-debugger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Core-agnostic debugger panel for PolyCore (registers, disassembly, memory, breakpoints, stepping)."
+}
