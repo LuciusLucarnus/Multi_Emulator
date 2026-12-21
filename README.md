@@ -12,8 +12,8 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 **Phase 1, klassisch**
 
-- NES – **in Arbeit, Runde 3 fertig** (siehe Status)
-- Game Boy / Game Boy Color
+- NES – **Runde 3 fertig** (siehe Status)
+- Game Boy / Game Boy Color – **Runde 4 fertig** (echter WASM-Kern, DMG/CGB; siehe Status)
 - Master System / Game Gear
 - SNES
 - Game Boy Advance
@@ -48,7 +48,9 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste der fertigen Systeme, wenn seine Tests laufen.
 
-## Status – Runde 3 (NES)
+## Status – Runde 4 (NES + Game Boy)
+
+**Runde 4 (Game Boy / Game Boy Color & Debugger-Ausbau)**: Der Game-Boy-Kern aus `freebuff/gb-core` (`systems/gb/`, C++ als WebAssembly) ist in `main` integriert und in `frontend/src/core-registry.js` als echte Kerne für **GB (DMG)** und **GBC (CGB)** registriert. `systems.js` führt beide getrennt („GB · real core — Game Boy“ und „GBC · real core — Game Boy Color“, `.gb`/`.gbc`); nach dem Laden gleicht die App das System an das CGB-Flag im ROM-Header an, sodass DMG- und CGB-ROMs automatisch im richtigen Modus laufen (Demo-ROMs `dmg_basic.gb`/`cgb_basic.gb`). Der Debugger zeigt SM83-Register (A/B/C/D/E/H/L/F, PC/SP, Paare BC/DE/HL, Flags Z/N/H/C) und den Modus DMG/CGB; die Nametable-Ansicht des NES hat neben dem Hexdump eine gerenderte Tilemap (2 KB = zwei 1-KB-Nametables nebeneinander als 512×240-Bild) mit Umschalter zwischen `$2000–$27FF` und der Four-Screen-Bank `$2800–$2FFF`. Die NES-Speicheransicht liest `$2000–$401F` seiteneffektfrei: neue Peek-Methoden im Kern (`Ppu.peekReg`, `Apu.peekStatus`, `Nes.peekIo`/`peekRead`) liefern dieselben Werte wie ein Bus-Read, ohne PPU-Flags/Latches, VRAM-Adresse, APU-Frame-IRQ oder Controller-Shiftregister zu verändern. NES-Save-States speichern den Framebuffer kompakt als Palettenindizes mit RLE (`nes-palette-rle-v1`, 2 Byte pro Lauf) statt als 245.760-Byte-Base64-Rohbild; alte Base64-States und States ohne Framebuffer laden weiter. 302 Tests im Root-Lauf, 142 Frontend-/Debugger-Tests, alle grün.
 
 **Runde 3 (Debugger-Grafik & Save-States)**: Der Debugger zeigt jetzt die echten PPU-Daten des NES-Kerns im Abschnitt „PPU Graphics“: Nametable/VRAM (2 KB, Hex-Ansicht), Pattern-Tabellen (beide 4-KB-Bänke als 128×128-Pixelvorschau), OAM (64 Sprites mit Position/Tile/Flags) und Paletten (BG 0–3 und SPR 0–3 als Farbfelder mit NES-Farbcode). Die Daten kommen seiteneffektfrei aus `getGraphicsSnapshot()` direkt aus dem PPU-Speicher; ein neuer Lesezugriff im Kern war dafür nicht nötig. Save-States enthalten jetzt Framebuffer (Base64) und PPU-Position, sodass nach dem Laden sofort das richtige Bild steht; alte States ohne Framebuffer werden weiter geladen. BRK wird als echter Interrupt gemeldet (`runFrame` liefert `'brk'`, Status + Toast in der UI), ohne die Emulation anzuhalten; JAM/KIL frieren die CPU wirklich ein (`isHalted()` spiegelt den echten Zustand). `ticks` startet nach Reset wieder bei 0. 271 Tests, alle grün.
 
@@ -73,9 +75,10 @@ Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste 
 - Die drei Demo-ROMs starten, zeichnen Hintergrund und Sprites, scrollen und wechseln PRG-/CHR-Bänke; die MMC3-Demo erzeugt einen echten IRQ-Split mitten im Bild.
 - Dot-genaue PPU-Effekte: Mid-Scanline-Masken-/Scrollwechsel, Sprite-0-Hit auf den exakten Dot, Sprite-Evaluation mit 8-Sprite-Limit und Overflow, VBlank/NMI-Timing.
 - DMC-Samples, exakter 4/5-Schritt-Frame-Sequencer, Sweep-Unit und Längen-Zähler.
-- Save-State-Roundtrip (CPU, PPU inklusive Dot-Pipeline, APU inklusive DMC/Sweep, RAM, Mapper, Cartridge-RAM) im Kern und über die Weboberfläche; NES-States tragen zusätzlich Framebuffer und PPU-Position, dadurch steht das Bild nach dem Laden sofort.
-- Debugger-Grafikansichten für den NES-Kern (Nametable, Pattern-Tabellen, OAM, Paletten), BRK-Status/Toast ohne Emulationsstopp und echter Halt bei JAM/KIL.
+- Save-State-Roundtrip (CPU, PPU inklusive Dot-Pipeline, APU inklusive DMC/Sweep, RAM, Mapper, Cartridge-RAM) im Kern und über die Weboberfläche; NES-States tragen zusätzlich Framebuffer (kompakt als Palettenindizes + RLE; alte Base64-States laden weiter) und PPU-Position, dadurch steht das Bild nach dem Laden sofort.
+- Debugger-Grafikansichten für den NES-Kern (Nametable als Hexdump oder gerenderte 512×240-Tilemap mit Umschalter `$2000–$27FF`/`$2800–$2FFF`, Pattern-Tabellen, OAM, Paletten), seiteneffektfreie Speicheransicht auch für `$2000–$401F`, BRK-Status/Toast ohne Emulationsstopp und echter Halt bei JAM/KIL.
 - Browser-Frontend mit echtem NES-Kern: `polycore-demo.nes` läuft auf dem echten 6502/PPU/APU-Kern, Steuerkreuz bewegt den Sprite, Debugger liest Register, PC, Speicher und Disassembler aus dem Kern, Breakpoints/Einzelschritt/Save-States funktionieren.
+- Browser-Frontend mit echtem Game-Boy-/Game-Boy-Color-Kern: `dmg_basic.gb` und `cgb_basic.gb` laufen als WASM-Kerne (DMG/CGB getrennt), Eingabe A/B togglt die Palette, der Debugger zeigt SM83-Register/Flags/Paare und den Modus, Save-States der GB/GBC-Kerne funktionieren in der App.
 
 ### Was noch nicht (oder nur eingeschränkt) funktioniert
 
@@ -83,9 +86,9 @@ Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste 
 - **PPU**: Dot-Pipeline ist vorhanden, aber Open-Bus-Verhalten, CPU-Zyklus-exakte Bus-Kollisionen und exotische Hardware-Glitches fehlen. Legacy-Helfer `renderScanline()` bleibt für ältere Tests erhalten.
 - **APU**: DMC-DMA-Stalls (1–4 Zyklen pro Byte) und der 3/4-Zyklus-Delay nach `$4017`-Writes sind nicht modelliert (Reset wirkt sofort); Filterung/Mischung bleibt eine einfache nichtlineare Näherung ohne Hoch-/Tiefpass.
 - **CPU**: instabile inoffizielle Opcodes sind genähert; kein Cycle-genaues Bus-Timing, kein Decimal-Modus auf dem NES (2A03).
-- **Debugger-Grafik**: Die Nametable-Ansicht zeigt die erste 2-KB-Bank des Nametable-RAMs als Hex (keine Four-Screen-Bank 2/3, keine gerenderte Tilemap); der CPU-Speicher-Hex-Viewer löst bei `$2000–$401F` weiter Bus-Seiteneffekte aus. Save-States sind durch den Framebuffer ca. 360 KB pro Slot.
+- **Debugger-Grafik**: Die Nametable-Tilemap zeigt eine 2-KB-Bank (zwei 1-KB-Nametables) linear ohne Scroll/Sprite-Überlagerung; die zweite Bank ist die Four-Screen-Bank `$2800–$2FFF` (bei Mirroring-Spielen ungenutzt). Game-Boy-Grafikansichten (VRAM/Tilemaps) fehlen noch. NES-Save-States sind jetzt ca. 40 KB pro Slot (GB/GBC-Slots nutzen weiter das PGB1-Blob des GB-Kerns, ca. 190 KB).
 - **PAL/Dendy**: Timing-Konstanten sind vorhanden, aber nicht gegen echte PAL-Software geprüft.
-- **Frontend**: außer NES läuft jedes System auf dem Mock-8-Demo-Kern (echte Kerne folgen); kein Vollbild, keine Spieleliste; Save-States liegen nur lokal im Browser. Der NES-Adapter reicht die Mapper 0–4 des Kerns durch; Grafikansichten und Framebuffer-Save-States sind vorhanden (Grenzen siehe oben). Ein Desktop-Wrapper (Tauri/Electron) kommt später.
+- **Frontend**: NES, GB und GBC laufen auf echten Kernen; alle anderen Systeme auf dem Mock-8-Demo-Kern (echte Kerne folgen); kein Vollbild, keine Spieleliste; Save-States liegen nur lokal im Browser. Der NES-Adapter reicht die Mapper 0–4 des Kerns durch; der GB/GBC-Adapter nutzt den WASM-Kern aus `systems/gb/` (MBC1/MBC3/MBC5); Grafikansichten und Framebuffer-Save-States sind vorhanden (Grenzen siehe oben). Ein Desktop-Wrapper (Tauri/Electron) kommt später.
 - Kein Test gegen kommerzielle ROMs – absichtlich. Die Tests nutzen ausschließlich selbst erzeugte Programme.
 
 ## Schnellstart
@@ -105,7 +108,7 @@ Andere Ports gehen über `--port`, z. B. `node scripts/serve.js --port 8080`.
 
 ### Steuerung im Frontend
 
-| Taste | NES |
+| Taste | NES / Game Boy |
 | --- | --- |
 | Pfeiltasten | Steuerkreuz |
 | X | A |
@@ -119,9 +122,9 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 ## Architektur
 
 - `core/` – gemeinsame Bausteine: `MemoryBus`, `CpuBase`, `Clock`/`Timer`, `Cartridge`/`RomLoader`/`RomFormat`, Save-State-Envelope und `SaveStateSlots`
-- `systems/` – ein Ordner pro Konsole mit eigener CPU, Grafik, Sound und Mappern; `systems/nes/` enthält `Cpu6502`, `Ppu`, `Apu`, `Nes`, `Mapper`/`Mapper0`–`Mapper4`, `InesParser`, `NesCartridge` und `Timing`
-- `frontend/` – Bedienoberfläche (Web): `index.html`, `serve.mjs`, `src/` mit `app.js`, `nes-adapter.js` (Brücke zum echten NES-Kern), `core-registry.js` (NES → echter Kern, sonst Mock-8), `mock-core.js`, `input.js`, `audio.js`, `save-states.js`, `display.js`; Tests unter `frontend/tests/`
-- `debugger/` – eigenständiges Debugger-Panel: `src/debugger-panel.js`, `debugger.css`, Formatierung, `src/nes-graphics.js` (NES-Grafik-Helfer); Tests unter `debugger/tests/`
+- `systems/` – ein Ordner pro Konsole mit eigener CPU, Grafik, Sound und Mappern; `systems/nes/` enthält `Cpu6502`, `Ppu`, `Apu`, `Nes`, `Mapper`/`Mapper0`–`Mapper4`, `InesParser`, `NesCartridge` und `Timing`; `systems/gb/` ist der C++-Game-Boy-/Color-Kern samt WASM-Build (`wasm/gb_core.mjs` + `.wasm`)
+- `frontend/` – Bedienoberfläche (Web): `index.html`, `serve.mjs`, `src/` mit `app.js`, `nes-adapter.js`/`gb-adapter.js` (Brücken zu NES bzw. Game Boy/Color), `gb-disasm.js`, `core-registry.js` (NES, GB, GBC → echte Kerne, sonst Mock-8), `mock-core.js`, `input.js`, `audio.js`, `save-states.js`, `display.js`; Tests unter `frontend/tests/`
+- `debugger/` – eigenständiges Debugger-Panel: `src/debugger-panel.js`, `debugger.css`, Formatierung, `src/nes-graphics.js` (NES-Grafik-Helfer inkl. Tilemap-Rendering); Tests unter `debugger/tests/`
 - `tests/` – Unit-Tests, Hilfsdateien und die selbst erzeugten Test-ROMs unter `tests/roms/`
 - `scripts/` – Mini-6502-Assembler (`asm6502.js`), Test-ROM-Generator (`make-test-rom.js`), statischer Server (`serve.js`) und Build (`build.js`)
 
@@ -139,19 +142,19 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 - **PPU**: Dot-genaue Pipeline (341 Dots × 262 Scanlines), zwei Nametables mit horizontaler/vertikaler/Single-Screen-Spiegelung oder Four-Screen; Paletten-RAM; Pattern-Tables aus CHR-ROM oder CHR-RAM; OAM; Scroll-Register mit Loopy-Inkrementen; Sprite-Auswertung mit maximal 8 Sprites pro Scanline, Sprite-0-Hit pro Pixel und Overflow-Flag zur Evaluationszeit.
 - **APU**: zwei Puls-Kanäle mit `SweepUnit`, Dreieck, Rauschen, DMC mit Sample-Fetch über den CPU-Bus, exakter 4/5-Schritt-Frame-Sequencer und TND-Mischung.
 - **Mapper**: NROM, MMC1, UxROM, CNROM und MMC3 mit ihren jeweiligen Banking-, Mirroring- und IRQ-Funktionen.
-- **Save-States**: `system.serializeState()` liefert einen JSON-fähigen Snapshot; `serializeState()` aus `core/SaveState.js` verpackt ihn binär (`PLYCSV1\0`, Version, Länge, FNV-1a-Prüfsumme). Das Frontend speichert die Slots base64-kodiert in `localStorage`. Der PPU-Snapshot enthält den Framebuffer als Base64-String und die PPU-Position, damit nach dem Laden sofort das richtige Bild steht.
+- **Save-States**: `system.serializeState()` liefert einen JSON-fähigen Snapshot; `serializeState()` aus `core/SaveState.js` verpackt ihn binär (`PLYCSV1\0`, Version, Länge, FNV-1a-Prüfsumme). Das Frontend speichert die Slots base64-kodiert in `localStorage`. Der PPU-Snapshot enthält den Framebuffer (seit Runde 4 kompakt als Palettenindex-RLE, alte Base64-Strings werden weiter akzeptiert) und die PPU-Position, damit nach dem Laden sofort das richtige Bild steht.
 
 ## Tests
 
-`npm test` führt alle Tests im Repository aus (`node --test`, 271 Tests):
+`npm test` führt alle Tests im Repository aus (`node --test`, 302 Tests):
 
 - `tests/core/` – MemoryBus, Clock/Timer, Save-State-Format
-- `tests/nes/` – CPU (alle offiziellen und inoffiziellen Opcodes, Adressierungsarten, Interrupts, BCD, BRK/JAM), iNES-/NES-2.0-Parser, Mapper 0–4, PPU (Rendering, Sprites, Flags, Save-State inklusive Framebuffer, Dot-Pipeline/Mid-Scanline-Timing), APU (Kanäle, Hüllkurven, Sample-Puffer, DMC, Frame-Sequencer, Sweep-Unit), System-Integration und Demo-ROMs
+- `tests/nes/` – CPU (alle offiziellen und inoffiziellen Opcodes, Adressierungsarten, Interrupts, BCD, BRK/JAM), iNES-/NES-2.0-Parser, Mapper 0–4, PPU (Rendering, Sprites, Flags, Save-State inklusive kompaktem RLE-Framebuffer und Legacy-Base64, Dot-Pipeline/Mid-Scanline-Timing), APU (Kanäle, Hüllkurven, Sample-Puffer, DMC, Frame-Sequencer, Sweep-Unit), System-Integration und Demo-ROMs
 - `tests/helpers/` – Test-Hilfen (iNES-ROM-Bau, 6502-Assembler-Fixtures)
-- `frontend/tests/` – Frontend-Logik inkl. Adapter zum echten NES-Kern (ROM-Laden, Frame-Budget, Eingabe, Framebuffer, Debugger-Snapshot, 6502-Disassembler, Speicher, Breakpoints, BRK/JAM-Halt, Grafik-Snapshot, Save-States mit Framebuffer, Mock-Fallback) und Mock-8-Referenzkern
-- `debugger/tests/` – Formatierung (Hex, Adressen, Hex-Dump) und NES-Grafik-Helfer (OAM-Dekodierung, Pattern-Vorschau, Paletten-Swatches)
+- `frontend/tests/` – Frontend-Logik inkl. Adapter zum echten NES-Kern (ROM-Laden, Frame-Budget, Eingabe, Framebuffer, Debugger-Snapshot, 6502-Disassembler, seiteneffektfreier Speicherzugriff, Breakpoints, BRK/JAM-Halt, Grafik-Snapshot mit Four-Screen-Bank, kompakte Save-States plus Legacy-Format, Mock-Fallback), GB/GBC-Adapter (WASM, DMG/CGB, Mapper, Audio, Save-States, SM83-Disassembler) und Mock-8-Referenzkern
+- `debugger/tests/` – Formatierung (Hex, Adressen, Hex-Dump) und NES-Grafik-Helfer (OAM-Dekodierung, Pattern-Vorschau, Tilemap-Rendering, Paletten-Swatches)
 
-Die drei Demo-ROMs `polycore-demo.nes`, `polycore-mmc1-scroll.nes` und `polycore-mmc3.nes` werden vollständig aus dem Quelltext in `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut. Sie enthalten keine fremden Daten und dürfen frei weitergegeben werden.
+Die drei NES-Demo-ROMs `polycore-demo.nes`, `polycore-mmc1-scroll.nes` und `polycore-mmc3.nes` werden vollständig aus dem Quelltext in `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut. Sie enthalten keine fremden Daten und dürfen frei weitergegeben werden. Die Game-Boy-Test-ROMs (`dmg_basic.gb`, `cgb_basic.gb`, `apu_test.gb`, MBC-Tests) liegen unter `tests/roms/gb/`.
 
 ## Rechtliches
 

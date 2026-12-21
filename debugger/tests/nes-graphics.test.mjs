@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import {
   decodeOam,
   renderPatternTable,
+  renderNametableTilemap,
   paletteSwatch,
   backgroundPaletteColors,
   PATTERN_SIZE,
+  TILEMAP_WIDTH,
+  TILEMAP_HEIGHT,
 } from '../src/nes-graphics.js';
 import { NES_PALETTE_RGB } from '../../systems/nes/Ppu.js';
 
@@ -104,6 +107,73 @@ test('renderPatternTable draws both 4 KB banks as 128x128 RGBA pixels', () => {
   assert.deepEqual(pixel(masked, 8, 0), [10, 20, 30, 255], '0x40 & 0x3f = 0');
   const missing = renderPatternTable(pattern, 0, [], RGB);
   assert.deepEqual(pixel(missing, 8, 0), [10, 20, 30, 255], 'missing colour entries default to colour 0');
+});
+
+test('renderNametableTilemap draws two 1 KB nametables as a 512x240 RGBA tilemap', () => {
+  assert.equal(TILEMAP_WIDTH, 512);
+  assert.equal(TILEMAP_HEIGHT, 240);
+  const RGB2 = new Uint8Array(64 * 3);
+  for (let c = 0; c < 64; c++) RGB2.set([c, c + 1, c + 2], c * 3);
+  const rgbOf = (nes) => [nes, nes + 1, nes + 2, 255];
+  const at = (data, x, y) => {
+    const o = (y * TILEMAP_WIDTH + x) * 4;
+    return [data[o], data[o + 1], data[o + 2], data[o + 3]];
+  };
+
+  const pattern = new Uint8Array(0x2000);
+  // Tile 1 row 0: col0 pixel 3, col1 pixel 2, rest 0.
+  pattern[1 * 16] = 0x80;
+  pattern[1 * 16 + 8] = 0xc0;
+  // Tile 2 row 0: pixel 1 across all columns.
+  pattern[2 * 16] = 0xff;
+  // Tile 3 row 0: pixel 2 across all columns.
+  pattern[3 * 16 + 8] = 0xff;
+
+  const nametables = new Uint8Array(2048);
+  nametables[0] = 1; // NT0 tile (0,0)
+  nametables[4] = 3; // NT0 tile (4,0), attribute quadrant top-right (palette 1)
+  nametables[4 * 32] = 3; // NT0 tile (0,4), bottom-left (palette 2)
+  nametables[4 * 32 + 4] = 3; // NT0 tile (4,4), bottom-right (palette 3)
+  nametables[0x400] = 2; // NT1 tile (0,0)
+  // Attribute bytes: byte +0 covers tile x 0-3, byte +1 covers x 4-7;
+  // each byte has four 2x2-tile quadrants (TL bits 0-1, TR 2-3, BL 4-5, BR 6-7).
+  nametables[0x3c1] = 0b00_00_00_01; // tiles x4-7, y0-3: palette 1
+  nametables[0x3c8] = 0b00_00_00_10; // tiles x0-3, y4-7: palette 2
+  nametables[0x3c9] = 0b00_00_00_11; // tiles x4-7, y4-7: palette 3
+
+  const palette = new Uint8Array(32);
+  palette[0] = 11;
+  palette[1] = 15;
+  palette[2] = 12;
+  palette[3] = 13;
+  palette[6] = 26;
+  palette[10] = 30;
+  palette[14] = 34;
+
+  const out = renderNametableTilemap(nametables, pattern, palette, RGB2, 0);
+  assert.equal(out instanceof Uint8ClampedArray, true);
+  assert.equal(out.length, TILEMAP_WIDTH * TILEMAP_HEIGHT * 4);
+  assert.deepEqual(at(out, 0, 0), rgbOf(13), 'pixel 3 in palette 0');
+  assert.deepEqual(at(out, 1, 0), rgbOf(12), 'pixel 2 in palette 0');
+  assert.deepEqual(at(out, 2, 0), rgbOf(11), 'pixel 0 uses the backdrop');
+  assert.deepEqual(at(out, 40, 0), rgbOf(11), 'pixel 0 uses the backdrop in palette 1 too');
+  assert.deepEqual(at(out, 32, 0), rgbOf(26), 'top-right attribute selects palette 1');
+  assert.deepEqual(at(out, 0, 32), rgbOf(30), 'bottom-left attribute selects palette 2');
+  assert.deepEqual(at(out, 32, 32), rgbOf(34), 'bottom-right attribute selects palette 3');
+  assert.deepEqual(at(out, 256, 0), rgbOf(15), 'second 1 KB nametable starts at x=256');
+  assert.deepEqual(at(out, 511, 239), rgbOf(11), 'last pixel is rendered (30 tile rows)');
+  for (let i = 3; i < out.length; i += 4) assert.equal(out[i], 255);
+
+  // backgroundTable selects CHR bank 1.
+  const patternBank1 = new Uint8Array(0x2000);
+  patternBank1[0x1000 + 1 * 16] = 0xff; // bank 1 tile 1: pixel 1
+  const bank1 = renderNametableTilemap(nametables, patternBank1, palette, RGB2, 0x1000);
+  assert.deepEqual(at(bank1, 0, 0), rgbOf(15), 'bank 1 tile 1 pixel 1 in palette 0');
+  assert.deepEqual(at(bank1, 256, 0), rgbOf(11), 'NT1 tile 2 is empty in bank 1');
+
+  // Empty inputs still produce a complete opaque image using colour 0.
+  const empty = renderNametableTilemap(new Uint8Array(2048), new Uint8Array(0), new Uint8Array(32), RGB2);
+  assert.deepEqual(at(empty, 100, 100), rgbOf(0));
 });
 
 test('backgroundPaletteColors and paletteSwatch follow the NES palette layout', () => {

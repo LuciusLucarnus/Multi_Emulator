@@ -14,7 +14,7 @@ export const PHASES = [
   { id: 4, label: 'Phase 4 · HD era' },
 ];
 
-/** @typedef {'nes'|'gb'|'sms'|'snes'|'gba'|'ps1'|'md'|'n64'|'saturn'|'dc'|'ps2'|'gc'|'xbox'|'psp'|'nds'|'wii'|'ps3'|'x360'} SystemId */
+/** @typedef {'nes'|'gb'|'gbc'|'sms'|'snes'|'gba'|'ps1'|'md'|'n64'|'saturn'|'dc'|'ps2'|'gc'|'xbox'|'psp'|'nds'|'wii'|'ps3'|'x360'} SystemId */
 
 export const SYSTEMS = [
   {
@@ -30,14 +30,25 @@ export const SYSTEMS = [
   },
   {
     id: 'gb',
-    name: 'Game Boy / Game Boy Color',
-    shortName: 'GB/GBC',
+    name: 'Game Boy',
+    shortName: 'GB',
     manufacturer: 'Nintendo',
     year: 1989,
     phase: 1,
     screen: { width: 160, height: 144, pixelAspect: [1, 1] },
     fps: 59.7275,
-    extensions: ['.gb', '.gbc'],
+    extensions: ['.gb'],
+  },
+  {
+    id: 'gbc',
+    name: 'Game Boy Color',
+    shortName: 'GBC',
+    manufacturer: 'Nintendo',
+    year: 1998,
+    phase: 1,
+    screen: { width: 160, height: 144, pixelAspect: [1, 1] },
+    fps: 59.7275,
+    extensions: ['.gbc'],
   },
   {
     id: 'sms',
@@ -240,7 +251,7 @@ const EXTENSION_TO_SYSTEM = new Map([
   ['.unf', 'nes'],
   ['.unif', 'nes'],
   ['.gb', 'gb'],
-  ['.gbc', 'gb'],
+  ['.gbc', 'gbc'],
   ['.sms', 'sms'],
   ['.gg', 'sms'],
   ['.sfc', 'snes'],

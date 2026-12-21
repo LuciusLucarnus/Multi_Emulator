@@ -283,8 +283,9 @@ test('Nes save states carry the framebuffer and PPU position', () => {
   const frame = Uint8Array.from(sys.framebuffer);
   const pos = { scanline: sys.ppu.scanline, dot: sys.ppu.dot, frame: sys.ppu.frame, v: sys.ppu.v };
   const snapshot = JSON.parse(JSON.stringify(sys.serializeState()));
-  assert.equal(typeof snapshot.ppu.framebuffer, 'string');
-  assert.ok(snapshot.ppu.framebuffer.length > 300000);
+  assert.equal(typeof snapshot.ppu.framebuffer, 'object');
+  assert.equal(snapshot.ppu.framebuffer.format, 'nes-palette-rle-v1');
+  assert.ok(JSON.stringify(snapshot.ppu.framebuffer).length < 20000, 'compact framebuffer instead of 327,680 base64 chars');
 
   // Advance with a different backdrop so the picture changes.
   sys.ppu.paletteWrite(0x3f00, 0x16);

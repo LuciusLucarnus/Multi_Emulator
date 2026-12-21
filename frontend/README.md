@@ -2,10 +2,11 @@
 
 Static web frontend and debugger for PolyCore. It runs in any modern browser
 with no build step and no npm dependencies. The NES runs on the real core in
-`core/` + `systems/nes/` through `src/nes-adapter.js`; every other system in
-the selector uses the **Mock-8 demo core**. See
-[`src/core-interface.md`](./src/core-interface.md) for the core contract and
-the adapter notes.
+`core/` + `systems/nes/` through `src/nes-adapter.js`; Game Boy (DMG) and
+Game Boy Color (CGB) run on the real WebAssembly core in `systems/gb/` through
+`src/gb-adapter.js`; every other system in the selector uses the **Mock-8 demo
+core**. See [`src/core-interface.md`](./src/core-interface.md) for the core
+contract and the adapter notes.
 
 ## Start
 
@@ -19,8 +20,9 @@ python3 -m http.server 8080        # http://localhost:8080/frontend/
 
 `PORT=8080 node frontend/serve.mjs` changes the port. Keep the server rooted
 at the repository root: the page imports modules from `../debugger/src/`, the
-real NES core from `/core/` and `/systems/`, and fetches the NES demo ROM from
-`/tests/roms/polycore-demo.nes` (`serve.mjs` allows those paths). Opening
+real cores from `/core/` and `/systems/`, and fetches the demo ROMs from
+`/tests/roms/` (`polycore-demo.nes`, `gb/dmg_basic.gb`, `gb/cgb_basic.gb`;
+`serve.mjs` allows those paths and serves `.wasm` as `application/wasm`). Opening
 `index.html` directly via `file://` does not work (ES modules).
 
 ## Tests
@@ -32,50 +34,72 @@ npm test --prefix frontend
 
 Logic tests use Node's built-in test runner (`node:test`), no packages needed.
 They cover the real NES adapter (ROM loading via `core/Cartridge.js`, frame
-budget, input mapping, framebuffer, 6502 debugger snapshot/disassembler/memory,
-breakpoints, BRK/JAM halt handling, graphics snapshot, save states with
-framebuffer/PPU position, reset/loadROM, Mock-8 fallback for systems without a
-real core), the Mock-8 CPU/audio/renderer/save states/disassembler, the demo
-ROM assembler and program, display sizing, input mapping, save-state storage,
-settings, the audio engine wrapper and the debugger format and NES graphics
-helpers. Browser behaviour (canvas, input, debugger, system switching) is
-checked with a headless browser; see "Verified" below.
+budget, input mapping, framebuffer, 6502 debugger snapshot/disassembler,
+side-effect-free `readMemory` for `$2000-$401F`, breakpoints, BRK/JAM halt
+handling, graphics snapshot including the four-screen nametable bank, compact
+save states with palette-index RLE plus legacy base64 states, reset/loadROM,
+Mock-8 fallback for systems without a real core), the real GB/GBC adapter
+(WASM core, DMG/CGB detection, mappers, audio, save states, SM83 registers and
+disassembler, registry entries), the Mock-8 CPU/audio/renderer/save
+states/disassembler, the demo ROM assembler and program, display sizing, input
+mapping, save-state storage, settings, the audio engine wrapper and the
+debugger format and NES graphics helpers (including tilemap rendering).
+Browser behaviour (canvas, input, debugger, system switching) is checked with a
+headless browser; see "Verified" below.
 
 ## Features
 
-- System selector (18 systems, phases 1–4) with per-system resolution, pixel
+- System selector (19 systems, phases 1–4) with per-system resolution, pixel
   aspect ratio and demo palette. Each option and the status bar show what runs:
-  "real core" for the NES (real 6502/PPU/APU core from `core/` + `systems/nes/`),
-  "demo core" / "Mock-8 demo core" for every other system. Switching systems
-  reloads the demo on the matching core.
+  "real core" for the NES (`core/` + `systems/nes/`) and for GB and GBC
+  (`systems/gb/`, WebAssembly; separate "GB · real core — Game Boy" and
+  "GBC · real core — Game Boy Color" entries), "demo core" / "Mock-8 demo core"
+  for every other system. Switching systems reloads the demo on the matching
+  core. After loading, GB/GBC follow the mode the core detects in the ROM
+  header (CGB flag), so a CGB ROM also loaded from a `.gb` file selects GBC
+  and a DMG ROM selects GB.
 - ROM drag & drop anywhere on the window, plus "Open ROM" file picker and a
   built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mappers 0–4: NROM, MMC1,
-  UxROM, CNROM, MMC3) run on the real
-  NES core; the built-in NES demo is `tests/roms/polycore-demo.nes` (with a
-  Mock-8 fallback when it cannot be fetched). Other systems run files on the
-  Mock-8 demo core. Unambiguous extensions switch the system automatically.
-  Files never leave the browser.
+  UxROM, CNROM, MMC3) run on the real NES core; GB/GBC ROMs (`.gb`, `.gbc`,
+  MBC1/MBC3/MBC5) run on the real WASM core. Built-in demo ROMs per real core:
+  `tests/roms/polycore-demo.nes`, `tests/roms/gb/dmg_basic.gb` (GB) and
+  `tests/roms/gb/cgb_basic.gb` (GBC), with a Mock-8 fallback when a demo cannot
+  be fetched. Other systems run files on the Mock-8 demo core. Unambiguous
+  extensions switch the system automatically. Files never leave the browser.
 - Canvas with aspect-correct, pixel-crisp scaling (whole-number vertical
   scale when it fits, `image-rendering: pixelated`).
 - Keyboard and gamepad input with remapping (Controls dialog), swap on
   conflict, gamepad axis d-pad, stored in localStorage.
 - Pause / step frame / reset, plus save states (4 slots per system with
   thumbnails, load/save/delete, F5/F8 quick keys) in localStorage. NES states
-  carry the framebuffer and PPU position, so loading while paused shows the
-  saved picture immediately.
+  store the framebuffer compactly as NES palette indices with run-length
+  encoding (`nes-palette-rle-v1`, fallback to raw base64 for non-palette
+  pixels) plus the PPU position, so loading while paused shows the saved
+  picture immediately; old raw-base64 framebuffer states and states without a
+  framebuffer still load. GB/GBC states use the core's PGB1 blob (tagged `gb`
+  or `gbc`); slots are kept per system.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
-  with N/V/D/I/Z/C flags; Mock-8: pair layout), disassembly around PC (6502
-  decoder on the NES), memory hex viewer with jump-to-address/paging/follow-PC,
-  breakpoints (gutter click or address entry), step instruction, run/pause/reset,
-  frame and tick counters, live refresh while running. On the real NES core
-  the debugger also has a "PPU Graphics" section with four tabs: Nametable
-  (2 KiB hex), Patterns (both 4 KiB banks as 128×128 pixel previews), OAM
-  (64 sprites with X/Y/tile/flags) and Palette (BG 0–3 + SPR 0–3 colour
-  swatches). BRK is shown as a transient status/toast while the CPU keeps
-  running; a JAM/KIL halt freezes the CPU and shows Halted. Mock-8 hides the
-  graphics section.
+  with N/V/D/I/Z/C flags; GB/GBC: SM83 A/B/C/D/E/H/L/F + PC/SP, pairs BC/DE/HL,
+  flags Z/N/H/C and a Mode counter DMG/CGB; Mock-8: pair layout),
+  disassembly around PC (6502 decoder on the NES, SM83 decoder in
+  `gb-disasm.js` on GB/GBC), memory hex viewer with
+  jump-to-address/paging/follow-PC, breakpoints (gutter click or address entry),
+  step instruction, run/pause/reset, frame and tick counters, live refresh
+  while running. On the NES core the memory viewer reads `$2000-$401F`
+  side-effect free via the core's peek access (`Nes.peekRead`): PPU flags and
+  latches, VRAM addresses, the APU frame IRQ and controller shift registers
+  stay untouched. On the real NES core the debugger also has a "PPU Graphics"
+  section with four tabs: Nametable (2 KiB as hex dump or rendered 512×240
+  tilemap of the two 1 KiB nametables, with a Hex/Tilemap view switch and a
+  bank switch between `$2000-$27FF` and the four-screen bank `$2800-$2FFF`),
+  Patterns (both 4 KiB banks as 128×128 pixel previews), OAM (64 sprites with
+  X/Y/tile/flags) and Palette (BG 0–3 + SPR 0–3 colour swatches). The tilemap
+  uses the background pattern table and background palettes (pixel 0 and every
+  transparent pixel use the universal backdrop). BRK is shown as a transient
+  status/toast while the CPU keeps running; a JAM/KIL halt freezes the CPU and
+  shows Halted. GB/GBC have no graphics section yet; Mock-8 hides it.
 
 ## Shortcuts
 
@@ -104,10 +128,12 @@ frontend/
   src/
     app.js              app controller (loop, transport, save states, wiring)
     styles.css          UI styles
-    core-interface.md   core contract (v1), NES adapter notes/gaps, Mock-8 reference
-    systems.js          system catalogue (resolution, PAR, fps, extensions)
-    core-registry.js    system -> core factory map (NES -> NesAdapter, Mock-8 fallback)
+    core-interface.md   core contract (v1), NES/GB adapter notes/gaps, Mock-8 reference
+    systems.js          system catalogue (resolution, PAR, fps, extensions; GB and GBC separate)
+    core-registry.js    system -> core factory map (NES -> NesAdapter, GB/GBC -> GbAdapter, Mock-8 fallback)
     nes-adapter.js      bridges the core interface <-> core/ + systems/nes/
+    gb-adapter.js       bridges the core interface <-> systems/gb/ WASM core (DMG/CGB)
+    gb-disasm.js        SM83 disassembler
     mock-core.js        Mock-8 reference core (CPU, memory, audio, save states, debug)
     mock-renderer.js    software renderer for the mock core framebuffer
     mock-font.js        5x7 pixel font
@@ -125,7 +151,7 @@ debugger/
     debugger-panel.js   DebuggerPanel (core-agnostic DOM component)
     debugger.css        panel styles (scoped under .dbg)
     format.js           hex/address/hex-dump helpers
-    nes-graphics.js     DOM-free NES graphics helpers (OAM decode, pattern preview, palette swatches)
+    nes-graphics.js     DOM-free NES graphics helpers (OAM decode, pattern preview, tilemap render, palette swatches)
   tests/format.test.mjs
   tests/nes-graphics.test.mjs
 ```
@@ -144,9 +170,9 @@ debugger/
 
 ## Verified
 
-- `npm test --prefix frontend`: 111 tests, all passing (Node 24, no packages).
-  Root `npm test`: 271 tests, all passing (NES core, shared core, frontend and
-  debugger).
+- Round 4: `npm test --prefix frontend`: 142 tests, all passing (Node 24, no
+  packages). Root `npm test`: 302 tests, all passing (NES core, shared core,
+  frontend and debugger).
 - Chromium via the local server with the real NES demo
   (`tests/roms/polycore-demo.nes`, served on the real NES core; no console
   errors, all module requests 200): selector shows "NES · real core — …" and
@@ -159,7 +185,8 @@ debugger/
   2 bytes, 3 ticks); a breakpoint at `0xC0E6` stops the run with
   `Break · 0xC0E6`; memory jump to `0010` shows RAM; switching to GB/GBC loads
   the Mock-8 demo (160x144, "Mock-8 demo core") and hides the graphics
-  section; switching back loads the real NES core/demo again; dropping an
+  section (round 4: GB/GBC now run on the real WASM core); switching back
+  loads the real NES core/demo again; dropping an
   invalid `.nes` shows the loader error and keeps the running demo. Mock-8 UI
   behaviour (remapping, save-state thumbnails, shortcuts, drag & drop, invalid
   input feedback) was verified in round 1.
@@ -193,6 +220,56 @@ debugger/
     the file input runs on the real core (`mapper: { id: 4, name: 'MMC3' }`,
     43 frames in the sample, 61,440 non-black pixels) and the graphics views
     show its nametable, pattern data and vertical mirroring.
+- Round 4 browser checks (Chromium via the local server, no console errors;
+  only Canvas2D `willReadFrequently` warnings from the test's own
+  `getImageData` reads):
+  - **Selector / cores**: 19 entries; "GB · real core — Game Boy" and
+    "GBC · real core — Game Boy Color" are separate, both report the real
+    "Game Boy / Color" core (WASM loaded with the `application/wasm` MIME).
+  - **DMG (`tests/roms/gb/dmg_basic.gb`)**: loaded via the GB demo; canvas
+    160×144, pixels `(0,0)` COLOR2 `#306230`, `(8,0)` COLOR1 `#8bac0f`,
+    sprite `(16,16)` COLOR3 `#0f380f`; real keyboard `KeyX`/`KeyZ` (A/B) toggle
+    the palette (input masks 16 and 32 seen during the hold, palette inverted
+    and restored); debugger shows `GB/GBC SM83`, A/B/C/D/E/H/L/F + PC/SP, flags
+    Z/N/H/C, pairs BC/DE/HL and Mode DMG; PPU graphics section hidden. Slot 1
+    saved through the UI (`polycore.v1.state.gb.0`, 191,132 chars JSON, entry
+    state `system:'gb'`, PGB1 blob 189,364 base64 chars); after advancing frames
+    and inverting the palette, loading the slot via the shelf restored canvas
+    and framebuffer byte-identically, plus registers, frames and ticks, while
+    paused. `dmg_basic.gb` uploaded through the file input from GBC switched
+    the selector to GB (toast `switched to GB`).
+  - **CGB (`tests/roms/gb/cgb_basic.gb`)**: loaded via the GBC entry/demo and
+    through the real file input while GB was selected (the CGB header flag
+    0x80 switched the selector to GBC, toast `switched to GBC`); core snapshot
+    `cgb:true`, canvas pixels `(0,0)` red `#ff0000` and `(8,0)` green
+    `#00ff00`; debugger Mode CGB, flags Z/N/H/C, pairs; graphics hidden. GBC
+    slot 1 under `polycore.v1.state.gbc.0` (191,065 chars JSON, state
+    `system:'gbc'`, GB slot untouched); saving, advancing 3 frames and loading
+    restored canvas/framebuffer (byte-identical) and registers/frames/ticks
+    immediately while paused.
+  - **NES tilemap**: Nametable tab default hex: 128 rows, first address `2000`,
+    bytes match PPU VRAM; meta `2 KB · $2000-$27FF`. Tilemap view shows the
+    512×240 canvas; all canvas bytes match an independent render from the live
+    graphics snapshot (0 mismatches over 512×240×4 bytes; 61,248 non-black
+    pixels). Bank button `$2800-$2FFF` switches meta to
+    `2 KB · $2800-$2FFF · four-screen bank` and renders bank 2 (empty/backdrop
+    for the vertical-mirroring demo, 0 non-black pixels, 0 render mismatches);
+    after writing tile 1 into `ppu.vram[0x800]` via the core, bank 2 renders
+    64 pixels (8×8 tile, 0 mismatches, 192 changed pixel bytes); hex view for
+    bank 2 starts at `2800` and its first row matches VRAM `0x800`.
+  - **NES memory reads**: with PPU `status=0x80`, `w=1`, `v=0x2000`, `t=0x1234`,
+    `x=3`, `readBuffer=0x5A`, `openBus=0xA5`, APU `frameIrq=true` and
+    controller shift register `0x01`, jumping the debugger memory view to
+    `2000` showed `$2002=85`, `$2004=63`, `$2007=5A`, `$200A=85` (mirror), and
+    to `4000` showed `$4015=40`, `$4016=41`, `$4017=40`; after five debugger
+    refreshes all PPU fields, `frameIrq`, shift registers, strobe and DMA
+    cycles were unchanged.
+  - **NES save slot size**: compact slot JSON 39,990 chars (framebuffer RLE
+    data 3,152 chars in `nes-palette-rle-v1`, thumbnail 3,243 chars) versus
+    the legacy raw-base64 slot at 364,479 chars (327,680-char framebuffer;
+    round 3 ≈ 364 KB). Both the compact state and a legacy raw-base64 state
+    built from slot 1 loaded through the shelf with immediately correct canvas
+    and framebuffer bytes, matching registers, frames, ticks and PPU position.
 - Covered by unit tests with fakes, not in a real browser: gamepad polling
   and pad remapping (no physical controller attached) and Web Audio output
   (scheduling is tested against a fake `AudioContext`; no speakers were
@@ -202,5 +279,7 @@ debugger/
 ## Legal
 
 The repository contains no copyrighted ROMs or BIOS files. The demo ROMs are
-generated by our own assemblers. Non-NES systems run arbitrary dropped files as
-raw Mock-8 code purely as a UI demonstration; use only backups you legally own.
+generated by our own assemblers. Systems without a real core (all except NES,
+GB and GBC) run arbitrary dropped files as raw Mock-8 code purely as a UI
+demonstration; GB/GBC ROMs run on the real WASM core and invalid images are
+rejected. Use only backups you legally own.

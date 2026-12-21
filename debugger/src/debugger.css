@@ -713,6 +713,84 @@
   color: var(--dbg-text-2);
 }
 
+.dbg-gfx-nt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-family: var(--dbg-mono);
+  font-size: 10.5px;
+  color: var(--dbg-text-2);
+}
+
+.dbg-gfx-nt-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dbg-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 5px;
+  background: var(--dbg-surface);
+}
+
+.dbg-seg-btn {
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--dbg-text-3);
+  font-family: var(--dbg-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dbg-seg-btn:hover {
+  color: var(--dbg-text);
+}
+
+.dbg-seg-btn.is-active {
+  background: var(--dbg-accent-soft);
+  color: var(--dbg-accent);
+}
+
+.dbg-seg-btn:focus-visible {
+  outline: 2px solid var(--dbg-accent);
+  outline-offset: 1px;
+}
+
+.dbg-seg-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.dbg-tilemap {
+  padding: 4px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 5px;
+  background: #000;
+  overflow: auto;
+  max-height: 260px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dbg-line-strong) transparent;
+}
+
+.dbg-tilemap-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 512 / 240;
+  image-rendering: pixelated;
+}
+
 .dbg-gfx-scroll {
   max-height: 196px;
   overflow: auto;

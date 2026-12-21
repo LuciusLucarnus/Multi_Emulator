@@ -59,8 +59,10 @@ export const NES_PALETTE_RGB = new Uint8Array([
 export const SCREEN_WIDTH = 256;
 export const SCREEN_HEIGHT = 240;
 
-// Minimal base64 helpers so the rendered framebuffer fits into save states
-// (as a plain array of 245,760 bytes it would blow the browser storage quota).
+// Framebuffer save-state helpers. New states store the framebuffer as NES
+// palette indices with run-length encoding (a 2-byte pair per run, base64),
+// old states used plain base64 of the 245,760 RGBA bytes and still load.
+// Minimal base64 helpers (no dependencies).
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_LOOKUP = (() => {
   const table = new Int16Array(128).fill(-1);
@@ -108,6 +110,89 @@ function base64ToBytes(text) {
   return out;
 }
 
+const FRAMEBUFFER_PIXELS = SCREEN_WIDTH * SCREEN_HEIGHT;
+const FRAMEBUFFER_RLE_FORMAT = 'nes-palette-rle-v1';
+const INVALID_FRAMEBUFFER = 'Invalid PPU framebuffer in save state';
+
+let paletteRgbLookup = null;
+
+function paletteIndexForRgb(r, g, b) {
+  if (!paletteRgbLookup) {
+    paletteRgbLookup = new Map();
+    for (let i = 0; i < 64; i++) {
+      const key = (NES_PALETTE_RGB[i * 3] << 16) | (NES_PALETTE_RGB[i * 3 + 1] << 8) | NES_PALETTE_RGB[i * 3 + 2];
+      if (!paletteRgbLookup.has(key)) paletteRgbLookup.set(key, i);
+    }
+  }
+  return paletteRgbLookup.get((r << 16) | (g << 8) | b);
+}
+
+/** Encode the framebuffer compactly; falls back to the legacy base64 form for non-palette pixels. */
+function encodeFramebuffer(framebuffer) {
+  const pixels = framebuffer.length / 4;
+  const indices = new Uint8Array(pixels);
+  for (let i = 0; i < pixels; i++) {
+    const o = i * 4;
+    if (framebuffer[o + 3] !== 255) return bytesToBase64(framebuffer);
+    const index = paletteIndexForRgb(framebuffer[o], framebuffer[o + 1], framebuffer[o + 2]);
+    if (index === undefined) return bytesToBase64(framebuffer);
+    indices[i] = index;
+  }
+  const rle = new Uint8Array(pixels * 2); // worst case: every pixel is its own run
+  let out = 0;
+  let i = 0;
+  while (i < pixels) {
+    const value = indices[i];
+    let run = 1;
+    while (i + run < pixels && indices[i + run] === value && run < 255) run++;
+    rle[out++] = value;
+    rle[out++] = run;
+    i += run;
+  }
+  return { format: FRAMEBUFFER_RLE_FORMAT, data: bytesToBase64(rle.subarray(0, out)) };
+}
+
+/** Restore a compact RLE or legacy base64 framebuffer into `framebuffer`. */
+function decodeFramebuffer(value, framebuffer) {
+  if (typeof value === 'string') {
+    let bytes;
+    try {
+      bytes = base64ToBytes(value);
+    } catch {
+      throw new Error(INVALID_FRAMEBUFFER);
+    }
+    if (bytes.length !== framebuffer.length) throw new Error(INVALID_FRAMEBUFFER);
+    framebuffer.set(bytes);
+    return;
+  }
+  if (value && typeof value === 'object' && value.format === FRAMEBUFFER_RLE_FORMAT && typeof value.data === 'string') {
+    let bytes;
+    try {
+      bytes = base64ToBytes(value.data);
+    } catch {
+      throw new Error(INVALID_FRAMEBUFFER);
+    }
+    if (bytes.length === 0 || bytes.length % 2 !== 0) throw new Error(INVALID_FRAMEBUFFER);
+    const pixels = framebuffer.length / 4;
+    let out = 0;
+    for (let i = 0; i < bytes.length; i += 2) {
+      const index = bytes[i];
+      const run = bytes[i + 1];
+      if (index > 63 || run === 0 || out + run > pixels) throw new Error(INVALID_FRAMEBUFFER);
+      for (let j = 0; j < run; j++) {
+        const o = out++ * 4;
+        framebuffer[o] = NES_PALETTE_RGB[index * 3];
+        framebuffer[o + 1] = NES_PALETTE_RGB[index * 3 + 1];
+        framebuffer[o + 2] = NES_PALETTE_RGB[index * 3 + 2];
+        framebuffer[o + 3] = 255;
+      }
+    }
+    if (out !== pixels) throw new Error(INVALID_FRAMEBUFFER);
+    return;
+  }
+  throw new Error(INVALID_FRAMEBUFFER);
+}
+
 function makeInactiveSpriteSlot() {
   return { index: 0xff, x: 0, attr: 0, low: 0, high: 0, lowAddr: 0, highAddr: 0 };
 }
@@ -125,6 +210,7 @@ export class Ppu {
     this.mirroring = options.mirroring ?? 'horizontal';
     this.timing = options.timing ?? NTSC_TIMING;
     this.framebuffer = new Uint8Array(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
+    for (let i = 3; i < this.framebuffer.length; i += 4) this.framebuffer[i] = 255; // opaque black
     this.vram = new Uint8Array(0x1000); // 4 KiB nametable RAM
     this.palette = new Uint8Array(32);
     this.oam = new Uint8Array(256);
@@ -276,6 +362,27 @@ export class Ppu {
       }
       default:
         // Write-only registers return open bus.
+        return this.openBus;
+    }
+  }
+
+  /**
+   * Side-effect-free read of $2000-$2007: returns the value readReg() would
+   * return right now without clearing flags/latches, touching openBus or
+   * advancing the VRAM address (used by the debugger memory view).
+   */
+  peekReg(reg) {
+    reg &= 7;
+    switch (reg) {
+      case 2:
+        return (this.status & 0xe0) | (this.openBus & 0x1f);
+      case 4:
+        return this.oam[this.oamAddr];
+      case 7: {
+        const address = this.v & 0x3fff;
+        return address >= 0x3f00 ? this.paletteRead(address) : this.readBuffer;
+      }
+      default:
         return this.openBus;
     }
   }
@@ -850,7 +957,7 @@ export class Ppu {
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
       oam: Array.from(this.oam),
-      framebuffer: bytesToBase64(this.framebuffer),
+      framebuffer: encodeFramebuffer(this.framebuffer),
     };
   }
 
@@ -888,12 +995,6 @@ export class Ppu {
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);
-    if (typeof state.framebuffer === 'string') {
-      const fb = base64ToBytes(state.framebuffer);
-      if (fb.length !== this.framebuffer.length) throw new Error('Invalid PPU framebuffer in save state');
-      this.framebuffer.set(fb);
-    } else if (state.framebuffer !== undefined) {
-      throw new Error('Invalid PPU framebuffer in save state');
-    }
+    if (state.framebuffer !== undefined) decodeFramebuffer(state.framebuffer, this.framebuffer);
   }
 }

@@ -1,0 +1,329 @@
+#include <cmath>
+#include <vector>
+
+#include "test_bus.hpp"
+#include "test_framework.hpp"
+#include "polycore/gb/apu.hpp"
+
+using namespace polycore::gb;
+
+GB_TEST(apu_power_and_register_masks) {
+    APU apu;
+    // APU starts powered off: registers read their masks, NR52 = 0x70.
+    CHECK(!apu.powered());
+    CHECK_EQ(apu.read(0x26), 0x70);
+    CHECK_EQ(apu.read(0x10), 0x80);
+    CHECK_EQ(apu.read(0x11), 0x3F);
+    CHECK_EQ(apu.read(0x12), 0x00);
+    CHECK_EQ(apu.read(0x13), 0xFF);
+    CHECK_EQ(apu.read(0x14), 0xB8);
+    CHECK_EQ(apu.read(0x24), 0x00);
+    CHECK_EQ(apu.read(0x25), 0x00);
+    CHECK_EQ(apu.read(0x15), 0xFF);
+
+    // Writes are ignored while off
+    apu.write(0x12, 0x77);
+    apu.write(0x24, 0x77);
+    CHECK_EQ(apu.read(0x12), 0x00);
+    CHECK_EQ(apu.read(0x24), 0x00);
+
+    // Power on
+    apu.write(0x26, 0x80);
+    CHECK(apu.powered());
+    CHECK_EQ(apu.read(0x26), 0xF0);
+
+    apu.write(0x10, 0x7F);
+    CHECK_EQ(apu.read(0x10), 0xFF);
+    apu.write(0x11, 0xC0);  // duty 3, length load 0
+    CHECK_EQ(apu.read(0x11), 0xFF);
+    apu.write(0x12, 0xF3);
+    CHECK_EQ(apu.read(0x12), 0xF3);
+    apu.write(0x13, 0xAB);
+    CHECK_EQ(apu.read(0x13), 0xFF);  // write-only
+    apu.write(0x14, 0xFF);
+    CHECK_EQ(apu.read(0x14), 0xFF);
+    apu.write(0x14, 0x40);  // length enable + freq high bits 0
+    CHECK_EQ(apu.read(0x14), 0xF8);  // bits 7 and 5-3 read 1, bit 6 readable
+    apu.write(0x14, 0x00);
+    CHECK_EQ(apu.read(0x14), 0xB8);
+    apu.write(0x1A, 0x80);  // NR30
+    CHECK_EQ(apu.read(0x1A), 0xFF);
+    apu.write(0x1C, 0x60);  // NR32
+    CHECK_EQ(apu.read(0x1C), 0xFF);
+    apu.write(0x20, 0x3F);  // NR41
+    CHECK_EQ(apu.read(0x20), 0xFF);
+    apu.write(0x24, 0x77);
+    CHECK_EQ(apu.read(0x24), 0x77);
+    apu.write(0x25, 0xF3);
+    CHECK_EQ(apu.read(0x25), 0xF3);
+
+    // Wave RAM is always accessible while CH3 is inactive
+    apu.write(0x30, 0x12);
+    apu.write(0x3F, 0x34);
+    CHECK_EQ(apu.read(0x30), 0x12);
+    CHECK_EQ(apu.read(0x3F), 0x34);
+
+    // Power off clears NR10-NR51 (wave RAM is preserved)
+    apu.write(0x26, 0x00);
+    CHECK(!apu.powered());
+    CHECK_EQ(apu.read(0x26), 0x70);
+    CHECK_EQ(apu.read(0x12), 0x00);
+    CHECK_EQ(apu.read(0x24), 0x00);
+    CHECK_EQ(apu.read(0x25), 0x00);
+    CHECK_EQ(apu.read(0x30), 0x12);
+    CHECK_EQ(apu.read(0x3F), 0x34);
+}
+
+GB_TEST(apu_square_trigger_and_length) {
+    APU apu;
+    apu.write(0x26, 0x80);
+    // CH1: 50% duty, volume 15, freq 0x7FF, length load 63 (1 step)
+    apu.write(0x10, 0x00);  // no sweep
+    apu.write(0x11, 0x80 | 0x3F);
+    apu.write(0x12, 0xF0);
+    apu.write(0x13, 0xFF);
+    apu.write(0x14, 0x40);  // length enable, no trigger yet
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+
+    apu.write(0x14, 0x80 | 0x40 | 0x07);  // trigger + length enable + freq high
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x01);  // CH1 running
+
+    // Frame sequencer step 0 clocks the length counter: 1 -> 0 disables CH1
+    apu.clock_frame_sequencer();
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+
+    // Without length enable the channel keeps running through all steps
+    apu.write(0x11, 0x80 | 0x30);  // length = 16
+    apu.write(0x14, 0x80 | 0x07);
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
+    for (int i = 0; i < 7; ++i) apu.clock_frame_sequencer();
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
+
+    // DAC off (upper 5 bits of NR12 zero) disables the channel at once
+    apu.write(0x12, 0x07);
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+    // Trigger with DAC off does not start the channel
+    apu.write(0x14, 0x80 | 0x07);
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+
+    // CH2 behaves the same
+    apu.write(0x16, 0x80 | 0x3F);
+    apu.write(0x17, 0xF0);
+    apu.write(0x18, 0xFF);
+    apu.write(0x19, 0x80 | 0x40 | 0x07);
+    CHECK_EQ(apu.read(0x26) & 0x02, 0x02);
+    apu.clock_frame_sequencer();
+    CHECK_EQ(apu.read(0x26) & 0x02, 0x00);
+}
+
+GB_TEST(apu_sweep) {
+    APU apu;
+    apu.write(0x26, 0x80);
+    apu.write(0x11, 0x80);
+    apu.write(0x12, 0xF0);
+
+    // Overflow check on trigger: 0x7FF + 0x3FF > 0x7FF disables CH1
+    apu.write(0x10, 0x11);  // pace 1, add, shift 1
+    apu.write(0x13, 0xFF);
+    apu.write(0x14, 0x80 | 0x07);  // freq 0x7FF
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+
+    // Valid positive sweep: freq 0x200 -> trigger stores 0x300 (next 0x480
+    // still fits), so CH1 stays enabled and NR14 reflects the new freq.
+    apu.write(0x10, 0x11);
+    apu.write(0x13, 0x00);
+    apu.write(0x14, 0x80 | 0x02);  // freq 0x200
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
+    CHECK_EQ(apu.read(0x14) & 0x07, 0x03);  // 0x300 high bits
+
+    // Frame sequencer steps 0/2/4/6 clock length and sweep; the sweep timer
+    // (reloaded with pace 1) expires on step 2: 0x300 + 0x180 = 0x480.
+    apu.clock_frame_sequencer();  // step 0
+    apu.clock_frame_sequencer();  // step 1
+    apu.clock_frame_sequencer();  // step 2: sweep -> 0x480
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
+    CHECK_EQ(apu.read(0x14) & 0x07, 0x04);
+    apu.clock_frame_sequencer();  // step 3
+    apu.clock_frame_sequencer();  // step 4
+    apu.clock_frame_sequencer();  // step 5
+    apu.clock_frame_sequencer();  // step 6: sweep -> 0x6C0, next 0xA20 > 0x7FF
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+
+    // Negate mode: 0x600 - 0x300 = 0x300; clearing the negate bit after a
+    // negation disables CH1 (obsolete negate quirk).
+    apu.write(0x10, 0x19);  // pace 1, negate, shift 1
+    apu.write(0x13, 0x00);
+    apu.write(0x14, 0x80 | 0x06);  // freq 0x600
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
+    CHECK_EQ(apu.read(0x14) & 0x07, 0x03);
+    apu.write(0x10, 0x11);  // negate cleared
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+}
+
+GB_TEST(apu_wave_channel) {
+    APU apu;
+    apu.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) apu.write(uint8_t(0x30 + i), uint8_t(0x10 + i));
+    CHECK_EQ(apu.read(0x30), 0x10);
+
+    apu.write(0x1A, 0x80);  // DAC on
+    apu.write(0x1B, 0xF0);  // length = 16
+    apu.write(0x1C, 0x20);  // 100% volume
+    apu.write(0x1D, 0xFF);
+    apu.write(0x1E, 0x80 | 0x07);  // trigger
+    CHECK_EQ(apu.read(0x26) & 0x04, 0x04);
+
+    // DMG: wave RAM is blocked while CH3 is active
+    CHECK_EQ(apu.read(0x30), 0xFF);
+    apu.write(0x30, 0xEE);
+    // CGB: wave RAM access hits the byte CH3 is currently reading
+    APU cgb;
+    cgb.set_cgb(true);
+    cgb.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) cgb.write(uint8_t(0x30 + i), uint8_t(0x10 + i));
+    cgb.write(0x1A, 0x80);
+    cgb.write(0x1C, 0x20);
+    cgb.write(0x1D, 0xFF);
+    cgb.write(0x1E, 0x80 | 0x07);
+    CHECK_EQ(cgb.read(0x26) & 0x04, 0x04);
+    // Position is 0 right after the trigger -> current byte is wave RAM[0]
+    CHECK_EQ(cgb.read(0x30), 0x10);
+    CHECK_EQ(cgb.read(0x35), 0x10);  // any address maps to the current byte
+    cgb.write(0x3F, 0x99);           // writes the current byte (wave RAM[0])
+    cgb.write(0x1A, 0x00);           // DAC off -> channel stops, RAM free again
+    CHECK_EQ(cgb.read(0x26) & 0x04, 0x00);
+    CHECK_EQ(cgb.read(0x30), 0x99);
+    CHECK_EQ(cgb.read(0x31), 0x11);
+
+    // Length counter: CH3 has 256 steps
+    apu.write(0x1B, 0xFF);  // length = 1
+    apu.write(0x1E, 0x80 | 0x40 | 0x07);
+    CHECK_EQ(apu.read(0x26) & 0x04, 0x04);
+    apu.clock_frame_sequencer();
+    CHECK_EQ(apu.read(0x26) & 0x04, 0x00);
+
+    // DAC off stops the channel; wave RAM accessible again (DMG value unchanged)
+    apu.write(0x1B, 0x00);
+    apu.write(0x1E, 0x80 | 0x07);
+    CHECK_EQ(apu.read(0x26) & 0x04, 0x04);
+    apu.write(0x1A, 0x00);
+    CHECK_EQ(apu.read(0x26) & 0x04, 0x00);
+    CHECK_EQ(apu.read(0x30), 0x10);  // the blocked write did not change it
+}
+
+GB_TEST(apu_noise_channel) {
+    APU apu;
+    apu.write(0x26, 0x80);
+    apu.write(0x20, 0x3F);  // length 1
+    apu.write(0x21, 0xF0);  // volume 15
+    apu.write(0x22, 0x00);
+    apu.write(0x23, 0x80 | 0x40);  // trigger + length enable
+    CHECK_EQ(apu.read(0x26) & 0x08, 0x08);
+    apu.clock_frame_sequencer();
+    CHECK_EQ(apu.read(0x26) & 0x08, 0x00);
+
+    // Trigger again without length enable: stays on
+    apu.write(0x23, 0x80);
+    CHECK_EQ(apu.read(0x26) & 0x08, 0x08);
+    // DAC off disables the channel
+    apu.write(0x21, 0x00);
+    CHECK_EQ(apu.read(0x26) & 0x08, 0x00);
+}
+
+GB_TEST(apu_sample_generation) {
+    // CH2 square wave, 50% duty, volume 15, max volume both sides.
+    APU apu;
+    apu.write(0x26, 0x80);
+    apu.write(0x24, 0x77);  // NR50: max volume L/R
+    apu.write(0x25, 0xFF);  // NR51: all channels both sides
+    apu.write(0x16, 0x80);  // 50% duty
+    apu.write(0x17, 0xF0);  // volume 15, no envelope
+    apu.write(0x18, 0x00);
+    apu.write(0x19, 0x80 | 0x06);  // trigger, freq 0x600
+
+    apu.tick(4194304 / 10);  // 0.1 seconds of base clock
+    const auto& s = apu.samples();
+    CHECK(s.size() >= 2 * 4400);
+    CHECK(s.size() <= 2 * 4430);
+    bool non_zero = false;
+    bool left_eq_right = true;
+    int max_abs = 0;
+    for (size_t i = 0; i + 1 < s.size(); i += 2) {
+        if (s[i] != 0 || s[i + 1] != 0) non_zero = true;
+        if (s[i] != s[i + 1]) left_eq_right = false;
+        const int a = std::abs(int(s[i]));
+        if (a > max_abs) max_abs = a;
+    }
+    CHECK(non_zero);
+    CHECK(left_eq_right);
+    CHECK(max_abs > 1000);  // a single square channel at max volume is loud
+    // 50% duty starts high: first sample must be positive
+    CHECK(s[0] > 0);
+
+    // 12.5% duty starts low -> first sample negative
+    APU apu2;
+    apu2.write(0x26, 0x80);
+    apu2.write(0x24, 0x77);
+    apu2.write(0x25, 0xFF);
+    apu2.write(0x16, 0x00);  // 12.5% duty
+    apu2.write(0x17, 0xF0);
+    apu2.write(0x18, 0x00);
+    apu2.write(0x19, 0x80 | 0x06);
+    apu2.tick(1000);
+    CHECK(!apu2.samples().empty());
+    CHECK(apu2.samples()[0] < 0);
+
+    // A powered-off APU produces silence but still emits sample frames
+    APU silent;
+    silent.clear_samples();
+    silent.tick(1000);
+    CHECK(!silent.samples().empty());
+    bool all_zero = true;
+    for (int16_t v : silent.samples()) {
+        if (v != 0) all_zero = false;
+    }
+    CHECK(all_zero);
+
+    // Powering off an active APU silences it. The first sample may still
+    // carry the box-filter window from before the power-off.
+    apu.write(0x26, 0x00);
+    apu.clear_samples();
+    apu.tick(4000);
+    CHECK(apu.samples().size() > 2);
+    bool tail_zero = true;
+    for (size_t i = 2; i < apu.samples().size(); ++i) {
+        if (apu.samples()[i] != 0) tail_zero = false;
+    }
+    CHECK(tail_zero);
+}
+
+GB_TEST(apu_serialize) {
+    APU apu;
+    apu.write(0x26, 0x80);
+    apu.write(0x24, 0x77);
+    apu.write(0x25, 0xFF);
+    apu.write(0x11, 0x80 | 0x20);
+    apu.write(0x12, 0xF2);
+    apu.write(0x13, 0x40);
+    apu.write(0x14, 0x80 | 0x05);
+    apu.write(0x30, 0xAB);
+    apu.tick(5000);
+
+    StateIO out;
+    apu.serialize(out);
+    const std::vector<uint8_t> blob = out.take();
+
+    APU restored;
+    StateIO in = StateIO::reader(blob);
+    restored.serialize(in);
+    CHECK(in.ok());
+    CHECK(restored.powered());
+    CHECK_EQ(restored.read(0x26), apu.read(0x26));
+    CHECK_EQ(restored.read(0x12), apu.read(0x12));
+    CHECK_EQ(restored.read(0x13), 0xFF);  // write-only, still 0xFF
+    CHECK_EQ(restored.read(0x30), 0xAB);
+
+    apu.tick(20000);
+    restored.tick(20000);
+    CHECK_EQ(restored.read(0x26), apu.read(0x26));
+}

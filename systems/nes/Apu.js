@@ -787,7 +787,8 @@ export class Apu {
     this.dmc.setEnabled((value & 0x10) !== 0);
   }
 
-  readStatus() {
+  /** Value of $4015 without the read side effect (frame IRQ flag stays set). */
+  peekStatus() {
     let result = 0;
     if (this.pulse1.length.value > 0) result |= 0x01;
     if (this.pulse2.length.value > 0) result |= 0x02;
@@ -796,6 +797,11 @@ export class Apu {
     if (this.dmc.bytesRemaining > 0) result |= 0x10;
     if (this.dmc.irqFlag) result |= 0x80;
     if (this.frameIrq) result |= 0x40;
+    return result;
+  }
+
+  readStatus() {
+    const result = this.peekStatus();
     this.frameIrq = false; // reading $4015 only clears the frame IRQ flag
     return result;
   }

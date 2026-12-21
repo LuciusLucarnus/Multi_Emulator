@@ -38,7 +38,7 @@
 
       <div class="topbar-actions">
         <button type="button" class="btn" id="open-rom-btn" aria-label="Open ROM file" title="Open a ROM file (Ctrl+O)"><span class="icon" data-icon="folder"></span><span class="btn-label">Open ROM</span></button>
-        <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Load built-in demo" title="Reload the built-in demo (real NES ROM, Mock-8 fallback)"><span class="icon" data-icon="cpu"></span><span class="btn-label">Demo</span></button>
+        <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Load built-in demo" title="Reload the built-in demo (real NES/GB/GBC ROMs, Mock-8 fallback for other systems)"><span class="icon" data-icon="cpu"></span><span class="btn-label">Demo</span></button>
         <span class="topbar-sep" aria-hidden="true"></span>
         <button type="button" class="btn" id="controls-btn" aria-label="Controls and remapping" aria-haspopup="dialog" title="Keyboard and gamepad bindings"><span class="icon" data-icon="sliders"></span><span class="btn-label">Controls</span></button>
         <button type="button" class="btn btn-toggle" id="debugger-toggle" aria-label="Toggle debugger" aria-pressed="false" aria-controls="debugger-dock" title="Toggle debugger (`)"><span class="icon" data-icon="bug"></span><span class="btn-label">Debugger</span></button>
@@ -55,7 +55,7 @@
             <div class="drop-card">
               <span class="drop-icon" data-icon="upload"></span>
               <strong>Drop ROM to load</strong>
-              <span>.nes ROMs run on the real NES core; other files run on the built-in Mock-8 demo core. Nothing leaves this device.</span>
+              <span>.nes, .gb and .gbc ROMs run on the real cores (NES, Game Boy / Color); other files run on the built-in Mock-8 demo core. Nothing leaves this device.</span>
               <em>Use only ROMs you legally own.</em>
             </div>
           </div>

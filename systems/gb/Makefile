@@ -1,0 +1,72 @@
+# PolyCore Game Boy / Game Boy Color core
+# Targets: all (tests + runner), test, runner, roms, wasm, test-roms-repo, clean
+
+CXX ?= g++
+CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wpedantic
+CXXFLAGS += -Iinclude -MMD -MP
+
+BUILD_DIR ?= build
+
+CORE_SRC := src/cpu.cpp src/timer.cpp src/serial.cpp src/joypad.cpp src/cartridge.cpp \
+            src/ppu.cpp src/apu.cpp src/gameboy.cpp src/gb_adapter.cpp
+CORE_OBJ := $(patsubst src/%.cpp,$(BUILD_DIR)/obj/%.o,$(CORE_SRC))
+
+TEST_SRC := $(wildcard tests/test_*.cpp)
+TEST_OBJ := $(patsubst tests/%.cpp,$(BUILD_DIR)/obj/tests/%.o,$(TEST_SRC))
+TEST_BIN := $(BUILD_DIR)/gb_tests
+
+RUNNER_BIN := $(BUILD_DIR)/gb_runner
+
+ROM_DIR := $(BUILD_DIR)/roms
+ROM_STAMP := $(ROM_DIR)/.stamp
+ROM_SCRIPT := tests/roms/make_test_roms.py
+
+.PHONY: all test roms runner wasm test-roms-repo clean
+
+all: test runner
+
+$(BUILD_DIR)/obj/%.o: src/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/obj/tests/%.o: tests/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -Itests -c $< -o $@
+
+$(BUILD_DIR)/obj/tools/%.o: tools/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(TEST_BIN): $(CORE_OBJ) $(TEST_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@
+
+$(RUNNER_BIN): $(BUILD_DIR)/obj/tools/gb_runner.o $(CORE_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@
+
+roms: $(ROM_STAMP)
+
+$(ROM_STAMP): $(ROM_SCRIPT)
+	@mkdir -p $(ROM_DIR)
+	python3 $(ROM_SCRIPT) $(ROM_DIR)
+	@touch $@
+
+test: $(TEST_BIN) roms
+	GB_TEST_ROM_DIR=$(ROM_DIR) $(TEST_BIN)
+
+runner: $(RUNNER_BIN)
+
+# Rebuilds the WebAssembly artifacts in systems/gb/wasm/ (committed; needs emcc).
+wasm:
+	bash wasm/build.sh
+
+# Refreshes the test ROM copies committed under tests/roms/gb/ for the JS
+# adapter tests and the browser test page.
+test-roms-repo: $(ROM_SCRIPT)
+	python3 $(ROM_SCRIPT) ../../tests/roms/gb
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+-include $(CORE_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BUILD_DIR)/obj/tools/gb_runner.d

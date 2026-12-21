@@ -188,6 +188,40 @@ export class Nes {
     return 0x40 | bit;
   }
 
+  /** Side-effect-free controller read: same value, shift register untouched. */
+  peekController(port) {
+    const bit = this.strobe ? this.controllers[port] & 1 : this.shiftRegs[port] & 1;
+    return 0x40 | bit;
+  }
+
+  /** Side-effect-free $4000-$4017 read for the debugger memory view. */
+  peekIo(address) {
+    switch (address) {
+      case 0x4015:
+        return this.apu.peekStatus();
+      case 0x4016:
+        return this.peekController(0);
+      case 0x4017:
+        return this.peekController(1);
+      default:
+        return 0;
+    }
+  }
+
+  /**
+   * Side-effect-free CPU read for the debugger memory view. Unlike
+   * bus.read8() it never clears PPU flags, advances VRAM/read buffers, clears
+   * the APU frame IRQ or clocks the controller shift registers.
+   */
+  peekRead(address) {
+    const addr = address & 0xffff;
+    if (addr <= 0x1fff) return this.ram[addr & 0x07ff];
+    if (addr <= 0x3fff) return this.ppu.peekReg(addr & 7);
+    if (addr <= 0x4017) return this.peekIo(addr);
+    if (addr <= 0x401f) return 0;
+    return this.mapper.cpuRead(addr) & 0xff;
+  }
+
   /** Set the button bitmask for controller port 0 or 1. */
   setController(port, buttons) {
     if (port !== 0 && port !== 1) throw new RangeError('NES controller port must be 0 or 1');

@@ -1,0 +1,801 @@
+#include "polycore/gb/cpu.hpp"
+
+namespace polycore::gb {
+
+CPU::CPU(GBBus& bus) : bus_(bus) {
+    set_post_boot_registers(false);
+}
+
+void CPU::set_post_boot_registers(bool cgb) {
+    if (cgb) {
+        a = 0x11;
+        f = 0x80;
+        b = 0x00;
+        c = 0x00;
+        d = 0xFF;
+        e = 0x56;
+        h = 0x00;
+        l = 0x0D;
+    } else {
+        a = 0x01;
+        f = 0xB0;
+        b = 0x00;
+        c = 0x13;
+        d = 0x00;
+        e = 0xD8;
+        h = 0x01;
+        l = 0x4D;
+    }
+    sp = 0xFFFE;
+    pc = 0x0100;
+    ime = false;
+    ei_pending = false;
+    halted = false;
+    halt_bug = false;
+    locked = false;
+    cycles_ = 0;
+}
+
+void CPU::reset(bool cgb) {
+    set_post_boot_registers(cgb);
+}
+
+// ---------------------------------------------------------------------------
+// Bus helpers
+// ---------------------------------------------------------------------------
+
+uint8_t CPU::fetch_opcode() {
+    const uint8_t v = bus_.read(pc);
+    if (halt_bug) {
+        halt_bug = false;  // PC is not incremented for this fetch
+    } else {
+        ++pc;
+    }
+    bus_.tick();
+    cycles_ += 4;
+    return v;
+}
+
+uint8_t CPU::fetch_byte() {
+    const uint8_t v = bus_.read(pc);
+    ++pc;
+    bus_.tick();
+    cycles_ += 4;
+    return v;
+}
+
+uint16_t CPU::fetch_word() {
+    const uint16_t lo = fetch_byte();
+    const uint16_t hi = fetch_byte();
+    return uint16_t(lo | (hi << 8));
+}
+
+uint8_t CPU::read8(uint16_t addr) {
+    const uint8_t v = bus_.read(addr);
+    bus_.tick();
+    cycles_ += 4;
+    return v;
+}
+
+void CPU::write8(uint16_t addr, uint8_t value) {
+    bus_.write(addr, value);
+    bus_.tick();
+    cycles_ += 4;
+}
+
+void CPU::internal() {
+    bus_.tick();
+    cycles_ += 4;
+}
+
+uint16_t CPU::pop16() {
+    const uint8_t lo = read8(sp++);
+    const uint8_t hi = read8(sp++);
+    return uint16_t(lo | (hi << 8));
+}
+
+void CPU::push16(uint16_t value) {
+    --sp;
+    write8(sp, uint8_t(value >> 8));
+    --sp;
+    write8(sp, uint8_t(value & 0xFF));
+}
+
+// ---------------------------------------------------------------------------
+// Register helpers
+// ---------------------------------------------------------------------------
+
+uint8_t CPU::get_r(int index) {
+    switch (index) {
+        case 0: return b;
+        case 1: return c;
+        case 2: return d;
+        case 3: return e;
+        case 4: return h;
+        case 5: return l;
+        case 6: return read8(hl());
+        default: return a;
+    }
+}
+
+void CPU::set_r(int index, uint8_t value) {
+    switch (index) {
+        case 0: b = value; break;
+        case 1: c = value; break;
+        case 2: d = value; break;
+        case 3: e = value; break;
+        case 4: h = value; break;
+        case 5: l = value; break;
+        case 6: write8(hl(), value); break;
+        default: a = value; break;
+    }
+}
+
+uint16_t CPU::get_rp(int index) const {
+    switch (index) {
+        case 0: return bc();
+        case 1: return de();
+        case 2: return hl();
+        default: return sp;
+    }
+}
+
+void CPU::set_rp(int index, uint16_t value) {
+    switch (index) {
+        case 0: set_bc(value); break;
+        case 1: set_de(value); break;
+        case 2: set_hl(value); break;
+        default: sp = value; break;
+    }
+}
+
+uint16_t CPU::get_rp2(int index) const {
+    switch (index) {
+        case 0: return bc();
+        case 1: return de();
+        case 2: return hl();
+        default: return af();
+    }
+}
+
+void CPU::set_rp2(int index, uint16_t value) {
+    switch (index) {
+        case 0: set_bc(value); break;
+        case 1: set_de(value); break;
+        case 2: set_hl(value); break;
+        default: set_af(value); break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Flags and ALU
+// ---------------------------------------------------------------------------
+
+void CPU::set_flag(uint8_t flag, bool on) {
+    if (on) f |= flag;
+    else f = uint8_t(f & ~flag);
+}
+
+void CPU::set_flags(bool z, bool n, bool h, bool c) {
+    f = uint8_t((z ? kFlagZ : 0) | (n ? kFlagN : 0) | (h ? kFlagH : 0) | (c ? kFlagC : 0));
+}
+
+bool CPU::condition(int index) const {
+    switch (index & 3) {
+        case 0: return (f & kFlagZ) == 0;  // NZ
+        case 1: return (f & kFlagZ) != 0;  // Z
+        case 2: return (f & kFlagC) == 0;  // NC
+        default: return (f & kFlagC) != 0; // C
+    }
+}
+
+void CPU::alu(int op, uint8_t value) {
+    switch (op) {
+        case 0:
+            alu_add(value, false);
+            break;
+        case 1:
+            alu_add(value, (f & kFlagC) != 0);
+            break;
+        case 2:
+            alu_sub(value, false, true);
+            break;
+        case 3:
+            alu_sub(value, (f & kFlagC) != 0, true);
+            break;
+        case 4:
+            a = uint8_t(a & value);
+            set_flags(a == 0, false, true, false);
+            break;
+        case 5:
+            a = uint8_t(a ^ value);
+            set_flags(a == 0, false, false, false);
+            break;
+        case 6:
+            a = uint8_t(a | value);
+            set_flags(a == 0, false, false, false);
+            break;
+        default:
+            alu_sub(value, false, false);  // CP
+            break;
+    }
+}
+
+void CPU::alu_add(uint8_t value, bool carry_in) {
+    const int cin = carry_in ? 1 : 0;
+    const uint16_t sum = uint16_t(a) + uint16_t(value) + uint16_t(cin);
+    const uint8_t res = uint8_t(sum & 0xFF);
+    const bool h = ((a & 0x0F) + (value & 0x0F) + cin) > 0x0F;
+    const bool c = sum > 0xFF;
+    a = res;
+    set_flags(res == 0, false, h, c);
+}
+
+void CPU::alu_sub(uint8_t value, bool carry_in, bool store) {
+    const int cin = carry_in ? 1 : 0;
+    const int diff = int(a) - int(value) - cin;
+    const uint8_t res = uint8_t(diff & 0xFF);
+    const bool h = int(a & 0x0F) < int(value & 0x0F) + cin;
+    const bool c = diff < 0;
+    if (store) a = res;
+    set_flags(res == 0, true, h, c);
+}
+
+void CPU::add_hl(uint16_t value) {
+    const uint32_t hl_value = hl();
+    const uint32_t sum = hl_value + value;
+    const bool h = ((hl_value & 0x0FFF) + (value & 0x0FFF)) > 0x0FFF;
+    const bool c = sum > 0xFFFF;
+    set_hl(uint16_t(sum));
+    set_flag(kFlagN, false);
+    set_flag(kFlagH, h);
+    set_flag(kFlagC, c);
+}
+
+void CPU::add_sp_signed(int8_t offset) {
+    const uint16_t sp_value = sp;
+    const uint8_t u = uint8_t(offset);
+    const uint16_t result = uint16_t(sp_value + offset);
+    set_flag(kFlagZ, false);
+    set_flag(kFlagN, false);
+    set_flag(kFlagH, ((sp_value & 0x0F) + (u & 0x0F)) > 0x0F);
+    set_flag(kFlagC, ((sp_value & 0xFF) + u) > 0xFF);
+    sp = result;
+    internal();
+    internal();
+}
+
+void CPU::daa() {
+    int result = a;
+    bool carry = (f & kFlagC) != 0;
+    if ((f & kFlagN) == 0) {
+        if ((f & kFlagH) || (result & 0x0F) > 0x09) result += 0x06;
+        if (carry || result > 0x9F) {
+            result += 0x60;
+            carry = true;
+        }
+    } else {
+        if (f & kFlagH) result = (result - 0x06) & 0xFF;
+        if (carry) result -= 0x60;
+    }
+    a = uint8_t(result & 0xFF);
+    set_flag(kFlagZ, a == 0);
+    set_flag(kFlagH, false);
+    set_flag(kFlagC, carry);
+}
+
+// ---------------------------------------------------------------------------
+// CB prefix
+// ---------------------------------------------------------------------------
+
+void CPU::cb_instruction() {
+    const uint8_t cb = fetch_byte();
+    const int x = cb >> 6;
+    const int y = (cb >> 3) & 7;
+    const int z = cb & 7;
+
+    const uint8_t v = get_r(z);
+    uint8_t r = v;
+
+    switch (x) {
+        case 0:
+            switch (y) {
+                case 0: {  // RLC
+                    const uint8_t bit7 = uint8_t((v >> 7) & 1);
+                    r = uint8_t((v << 1) | bit7);
+                    set_flags(r == 0, false, false, bit7 != 0);
+                    break;
+                }
+                case 1: {  // RRC
+                    const uint8_t bit0 = uint8_t(v & 1);
+                    r = uint8_t((v >> 1) | (bit0 << 7));
+                    set_flags(r == 0, false, false, bit0 != 0);
+                    break;
+                }
+                case 2: {  // RL
+                    const uint8_t old_c = (f & kFlagC) ? 1 : 0;
+                    const uint8_t bit7 = uint8_t((v >> 7) & 1);
+                    r = uint8_t((v << 1) | old_c);
+                    set_flags(r == 0, false, false, bit7 != 0);
+                    break;
+                }
+                case 3: {  // RR
+                    const uint8_t old_c = (f & kFlagC) ? 0x80 : 0;
+                    const uint8_t bit0 = uint8_t(v & 1);
+                    r = uint8_t((v >> 1) | old_c);
+                    set_flags(r == 0, false, false, bit0 != 0);
+                    break;
+                }
+                case 4: {  // SLA
+                    const uint8_t bit7 = uint8_t((v >> 7) & 1);
+                    r = uint8_t(v << 1);
+                    set_flags(r == 0, false, false, bit7 != 0);
+                    break;
+                }
+                case 5: {  // SRA
+                    const uint8_t bit0 = uint8_t(v & 1);
+                    r = uint8_t((v >> 1) | (v & 0x80));
+                    set_flags(r == 0, false, false, bit0 != 0);
+                    break;
+                }
+                case 6: {  // SWAP
+                    r = uint8_t((v >> 4) | (v << 4));
+                    set_flags(r == 0, false, false, false);
+                    break;
+                }
+                default: {  // SRL
+                    const uint8_t bit0 = uint8_t(v & 1);
+                    r = uint8_t(v >> 1);
+                    set_flags(r == 0, false, false, bit0 != 0);
+                    break;
+                }
+            }
+            set_r(z, r);
+            break;
+        case 1:  // BIT y, r
+            set_flag(kFlagZ, (v & (1u << y)) == 0);
+            set_flag(kFlagN, false);
+            set_flag(kFlagH, true);
+            break;
+        case 2:  // RES y, r
+            r = uint8_t(v & ~(1u << y));
+            set_r(z, r);
+            break;
+        default:  // SET y, r
+            r = uint8_t(v | (1u << y));
+            set_r(z, r);
+            break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interrupts and step
+// ---------------------------------------------------------------------------
+
+void CPU::handle_interrupt(uint8_t bit) {
+    internal();
+    internal();
+    push16(pc);
+    internal();
+    bus_.acknowledge_interrupt(bit);
+    pc = uint16_t(0x0040 + bit * 8);
+}
+
+void CPU::lock(uint8_t opcode) {
+    (void)opcode;
+    locked = true;
+}
+
+int CPU::step() {
+    cycles_ = 0;
+    if (locked) {
+        internal();
+        return cycles_;
+    }
+
+    const uint8_t pending = bus_.pending_interrupts();
+    if (pending != 0) {
+        if (ime) {
+            ime = false;
+            ei_pending = false;
+            halted = false;
+            uint8_t bit = 0;
+            while (bit < 5 && (pending & (1u << bit)) == 0) ++bit;
+            handle_interrupt(bit);
+            return cycles_;
+        }
+        if (halted) {
+            // Wake-up step: the CPU resumes with the instruction after HALT.
+            halted = false;
+            internal();
+            return cycles_;
+        }
+    }
+
+    if (halted) {
+        internal();
+        return cycles_;
+    }
+
+    const uint8_t op = fetch_opcode();
+    execute(op);
+
+    // EI takes effect after the instruction that follows it.
+    if (op != 0xFB && ei_pending) {
+        ime = true;
+        ei_pending = false;
+    }
+    return cycles_;
+}
+
+void CPU::execute(uint8_t op) {
+    const int x = op >> 6;
+    const int y = (op >> 3) & 7;
+    const int z = op & 7;
+    const int p = y >> 1;
+    const int q = y & 1;
+
+    switch (x) {
+        case 0:
+            switch (z) {
+                case 0:
+                    switch (y) {
+                        case 0:  // NOP
+                            break;
+                        case 1: {  // LD (a16), SP
+                            const uint16_t addr = fetch_word();
+                            write8(addr, uint8_t(sp & 0xFF));
+                            write8(uint16_t(addr + 1), uint8_t(sp >> 8));
+                            break;
+                        }
+                        case 2:  // STOP
+                            fetch_byte();  // padding byte
+                            bus_.cpu_stop();
+                            break;
+                        case 3: {  // JR e8
+                            const int8_t e = int8_t(fetch_byte());
+                            internal();
+                            pc = uint16_t(pc + e);
+                            break;
+                        }
+                        default: {  // JR cc, e8
+                            const int8_t e = int8_t(fetch_byte());
+                            if (condition(y - 4)) {
+                                internal();
+                                pc = uint16_t(pc + e);
+                            }
+                            break;
+                        }
+                    }
+                    break;
+                case 1:
+                    if (q == 0) {  // LD rp[p], d16
+                        set_rp(p, fetch_word());
+                    } else {  // ADD HL, rp[p]
+                        internal();
+                        add_hl(get_rp(p));
+                    }
+                    break;
+                case 2:
+                    if (q == 0) {
+                        switch (p) {
+                            case 0:  // LD (BC), A
+                                write8(bc(), a);
+                                break;
+                            case 1:  // LD (DE), A
+                                write8(de(), a);
+                                break;
+                            case 2:  // LD (HL+), A
+                                write8(hl(), a);
+                                set_hl(uint16_t(hl() + 1));
+                                break;
+                            default:  // LD (HL-), A
+                                write8(hl(), a);
+                                set_hl(uint16_t(hl() - 1));
+                                break;
+                        }
+                    } else {
+                        switch (p) {
+                            case 0:  // LD A, (BC)
+                                a = read8(bc());
+                                break;
+                            case 1:  // LD A, (DE)
+                                a = read8(de());
+                                break;
+                            case 2:  // LD A, (HL+)
+                                a = read8(hl());
+                                set_hl(uint16_t(hl() + 1));
+                                break;
+                            default:  // LD A, (HL-)
+                                a = read8(hl());
+                                set_hl(uint16_t(hl() - 1));
+                                break;
+                        }
+                    }
+                    break;
+                case 3:
+                    internal();
+                    if (q == 0) {
+                        set_rp(p, uint16_t(get_rp(p) + 1));  // INC rp
+                    } else {
+                        set_rp(p, uint16_t(get_rp(p) - 1));  // DEC rp
+                    }
+                    break;
+                case 4: {  // INC r[y]
+                    const uint8_t v = get_r(y);
+                    const uint8_t r = uint8_t(v + 1);
+                    set_r(y, r);
+                    set_flag(kFlagZ, r == 0);
+                    set_flag(kFlagN, false);
+                    set_flag(kFlagH, (v & 0x0F) == 0x0F);
+                    break;
+                }
+                case 5: {  // DEC r[y]
+                    const uint8_t v = get_r(y);
+                    const uint8_t r = uint8_t(v - 1);
+                    set_r(y, r);
+                    set_flag(kFlagZ, r == 0);
+                    set_flag(kFlagN, true);
+                    set_flag(kFlagH, (v & 0x0F) == 0x00);
+                    break;
+                }
+                case 6: {  // LD r[y], d8
+                    const uint8_t v = fetch_byte();
+                    set_r(y, v);
+                    break;
+                }
+                default:  // z == 7
+                    switch (y) {
+                        case 0: {  // RLCA
+                            const uint8_t bit7 = uint8_t((a >> 7) & 1);
+                            a = uint8_t((a << 1) | bit7);
+                            set_flags(false, false, false, bit7 != 0);
+                            break;
+                        }
+                        case 1: {  // RRCA
+                            const uint8_t bit0 = uint8_t(a & 1);
+                            a = uint8_t((a >> 1) | (bit0 << 7));
+                            set_flags(false, false, false, bit0 != 0);
+                            break;
+                        }
+                        case 2: {  // RLA
+                            const uint8_t old_c = (f & kFlagC) ? 1 : 0;
+                            const uint8_t bit7 = uint8_t((a >> 7) & 1);
+                            a = uint8_t((a << 1) | old_c);
+                            set_flags(false, false, false, bit7 != 0);
+                            break;
+                        }
+                        case 3: {  // RRA
+                            const uint8_t old_c = (f & kFlagC) ? 0x80 : 0;
+                            const uint8_t bit0 = uint8_t(a & 1);
+                            a = uint8_t((a >> 1) | old_c);
+                            set_flags(false, false, false, bit0 != 0);
+                            break;
+                        }
+                        case 4:  // DAA
+                            daa();
+                            break;
+                        case 5:  // CPL
+                            a = uint8_t(~a);
+                            set_flag(kFlagN, true);
+                            set_flag(kFlagH, true);
+                            break;
+                        case 6:  // SCF
+                            set_flag(kFlagN, false);
+                            set_flag(kFlagH, false);
+                            set_flag(kFlagC, true);
+                            break;
+                        default:  // CCF
+                            set_flag(kFlagN, false);
+                            set_flag(kFlagH, false);
+                            set_flag(kFlagC, (f & kFlagC) == 0);
+                            break;
+                    }
+                    break;
+            }
+            break;
+
+        case 1:
+            if (op == 0x76) {  // HALT
+                if (ime) {
+                    halted = true;
+                } else if (bus_.pending_interrupts() != 0) {
+                    if (ei_pending) {
+                        // EI ; HALT with a pending interrupt: the interrupt is
+                        // serviced, but its handler returns to the HALT.
+                        pc = uint16_t(pc - 1);
+                    } else {
+                        halt_bug = true;
+                    }
+                } else {
+                    halted = true;
+                }
+            } else {  // LD r[y], r[z]
+                set_r(y, get_r(z));
+            }
+            break;
+
+        case 2:
+            alu(y, get_r(z));  // ALU A, r[z]
+            break;
+
+        default:  // x == 3
+            switch (z) {
+                case 0:
+                    switch (y) {
+                        case 0:
+                        case 1:
+                        case 2:
+                        case 3: {  // RET cc
+                            internal();
+                            if (condition(y)) {
+                                pc = pop16();
+                                internal();
+                            }
+                            break;
+                        }
+                        case 4: {  // LDH (a8), A
+                            const uint16_t addr = uint16_t(0xFF00 | fetch_byte());
+                            write8(addr, a);
+                            break;
+                        }
+                        case 5: {  // ADD SP, e8
+                            const int8_t e = int8_t(fetch_byte());
+                            add_sp_signed(e);
+                            break;
+                        }
+                        case 6: {  // LDH A, (a8)
+                            const uint16_t addr = uint16_t(0xFF00 | fetch_byte());
+                            a = read8(addr);
+                            break;
+                        }
+                        default: {  // LD HL, SP+e8
+                            const int8_t e = int8_t(fetch_byte());
+                            const uint16_t sp_value = sp;
+                            const uint16_t result = uint16_t(sp_value + e);
+                            const uint8_t u = uint8_t(e);
+                            set_flag(kFlagZ, false);
+                            set_flag(kFlagN, false);
+                            set_flag(kFlagH, ((sp_value & 0x0F) + (u & 0x0F)) > 0x0F);
+                            set_flag(kFlagC, ((sp_value & 0xFF) + u) > 0xFF);
+                            internal();
+                            set_hl(result);
+                            break;
+                        }
+                    }
+                    break;
+                case 1:
+                    if (q == 0) {  // POP rp2[p]
+                        set_rp2(p, pop16());
+                    } else {
+                        switch (p) {
+                            case 0:  // RET
+                                pc = pop16();
+                                internal();
+                                break;
+                            case 1:  // RETI
+                                pc = pop16();
+                                internal();
+                                ime = true;
+                                break;
+                            case 2:  // JP HL
+                                pc = hl();
+                                break;
+                            default:  // LD SP, HL
+                                internal();
+                                sp = hl();
+                                break;
+                        }
+                    }
+                    break;
+                case 2:
+                    switch (y) {
+                        case 0:
+                        case 1:
+                        case 2:
+                        case 3: {  // JP cc, a16
+                            const uint16_t addr = fetch_word();
+                            if (condition(y)) {
+                                internal();
+                                pc = addr;
+                            }
+                            break;
+                        }
+                        case 4:  // LD (C), A
+                            write8(uint16_t(0xFF00 | c), a);
+                            break;
+                        case 5: {  // LD (a16), A
+                            const uint16_t addr = fetch_word();
+                            write8(addr, a);
+                            break;
+                        }
+                        case 6:  // LD A, (C)
+                            a = read8(uint16_t(0xFF00 | c));
+                            break;
+                        default: {  // LD A, (a16)
+                            const uint16_t addr = fetch_word();
+                            a = read8(addr);
+                            break;
+                        }
+                    }
+                    break;
+                case 3:
+                    switch (y) {
+                        case 0: {  // JP a16
+                            const uint16_t addr = fetch_word();
+                            internal();
+                            pc = addr;
+                            break;
+                        }
+                        case 1:  // CB prefix
+                            cb_instruction();
+                            break;
+                        case 6:  // DI
+                            ime = false;
+                            ei_pending = false;
+                            break;
+                        case 7:  // EI
+                            ei_pending = true;
+                            break;
+                        default:  // 0xD3, 0xDB, 0xE3, 0xEB: undefined
+                            lock(op);
+                            break;
+                    }
+                    break;
+                case 4:
+                    if (y < 4) {  // CALL cc, a16
+                        const uint16_t addr = fetch_word();
+                        if (condition(y)) {
+                            internal();
+                            push16(pc);
+                            pc = addr;
+                        }
+                    } else {
+                        lock(op);  // 0xE4, 0xEC, 0xF4, 0xFC: undefined
+                    }
+                    break;
+                case 5:
+                    if (q == 0) {  // PUSH rp2[p]
+                        internal();
+                        push16(get_rp2(p));
+                    } else if (p == 0) {  // CALL a16
+                        const uint16_t addr = fetch_word();
+                        internal();
+                        push16(pc);
+                        pc = addr;
+                    } else {
+                        lock(op);  // 0xDD, 0xED, 0xFD: undefined
+                    }
+                    break;
+                case 6:  // ALU A, d8
+                    alu(y, fetch_byte());
+                    break;
+                default:  // RST y*8
+                    internal();
+                    push16(pc);
+                    pc = uint16_t(y * 8);
+                    break;
+            }
+            break;
+    }
+}
+
+void CPU::serialize(StateIO& s) {
+    s.value(a);
+    s.value(f);
+    s.value(b);
+    s.value(c);
+    s.value(d);
+    s.value(e);
+    s.value(h);
+    s.value(l);
+    s.value(sp);
+    s.value(pc);
+    s.boolean(ime);
+    s.boolean(ei_pending);
+    s.boolean(halted);
+    s.boolean(halt_bug);
+    s.boolean(locked);
+}
+
+}  // namespace polycore::gb

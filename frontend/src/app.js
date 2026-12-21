@@ -22,8 +22,11 @@ import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
-const NES_DEMO_URL = '../tests/roms/polycore-demo.nes';
-const NES_DEMO_NAME = 'polycore-demo.nes';
+const DEMO_ROMS = {
+  nes: { url: '../tests/roms/polycore-demo.nes', name: 'polycore-demo.nes' },
+  gb: { url: '../tests/roms/gb/dmg_basic.gb', name: 'dmg_basic.gb' },
+  gbc: { url: '../tests/roms/gb/cgb_basic.gb', name: 'cgb_basic.gb' },
+};
 
 const svg = (body, extra = '') => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra}>${body}</svg>`;
 
@@ -483,21 +486,23 @@ class App {
   // ------------------------------------------------------------------ cores / ROMs
 
   async _loadDemo(system, { toast = true } = {}) {
-    // Systems with a real core run their checked-in demo ROM (the real NES
-    // core runs tests/roms/polycore-demo.nes); everyone else runs Mock-8.
-    if (coreIdForSystem(system.id) !== 'mock') {
+    // Systems with a real core run their checked-in demo ROM (NES:
+    // polycore-demo.nes, GB: dmg_basic.gb, GBC: cgb_basic.gb); everyone else
+    // runs Mock-8.
+    const demo = coreIdForSystem(system.id) !== 'mock' ? DEMO_ROMS[system.id] : null;
+    if (demo) {
       let bytes = null;
       try {
-        const response = await fetch(NES_DEMO_URL, { cache: 'no-cache' });
+        const response = await fetch(demo.url, { cache: 'no-cache' });
         if (response.ok) bytes = new Uint8Array(await response.arrayBuffer());
       } catch {
         bytes = null;
       }
       if (bytes && bytes.length) {
-        const ok = await this._loadRomBytes(bytes, NES_DEMO_NAME, {
+        const ok = await this._loadRomBytes(bytes, demo.name, {
           source: 'demo',
           targetSystem: system,
-          toastMessage: toast ? (label) => `Loaded PolyCore demo on ${system.shortName} · ${label}` : null,
+          toastMessage: toast ? (label, actual) => `Loaded PolyCore demo on ${actual.shortName} · ${label}` : null,
         });
         if (ok) return true;
         // Demo ROM unavailable or rejected: fall back to the Mock-8 demo.
@@ -507,7 +512,7 @@ class App {
       source: 'demo',
       targetSystem: system,
       coreId: 'mock',
-      toastMessage: toast ? (label) => `Loaded PolyCore demo on ${system.shortName} · ${label}` : null,
+      toastMessage: toast ? (label, actual) => `Loaded PolyCore demo on ${actual.shortName} · ${label}` : null,
     });
   }
 
@@ -522,12 +527,27 @@ class App {
       return false;
     }
     if (token !== this._loadSeq) return false;
-    this._adoptCore(core, target, name, bytes, source);
+    const adopted = this._matchSystemToCore(core, target);
+    this._adoptCore(core, adopted, name, bytes, source);
     if (toastMessage) {
-      const message = typeof toastMessage === 'function' ? toastMessage(this._coreLabel(core)) : toastMessage;
+      const message = typeof toastMessage === 'function' ? toastMessage(this._coreLabel(core), adopted) : toastMessage;
       this._toast(message, source === 'file' ? 'ok' : 'info');
     }
     return true;
+  }
+
+  /** GB vs GBC: follow the mode the core detected from the ROM header. */
+  _matchSystemToCore(core, system) {
+    if (!system || (system.id !== 'gb' && system.id !== 'gbc')) return system;
+    let snap = null;
+    try {
+      snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+    } catch {
+      snap = null;
+    }
+    if (!snap || typeof snap.cgb !== 'boolean') return system;
+    const id = snap.cgb ? 'gbc' : 'gb';
+    return id === system.id ? system : findSystem(id) || system;
   }
 
   /** Human-readable core label: real core vs. Mock-8 demo core. */
@@ -596,7 +616,7 @@ class App {
       const ok = await this._loadRomBytes(this.state.romBytes, this.state.romName, {
         source: 'file',
         targetSystem: sys,
-        toastMessage: (label) => `${sys.shortName} · ${this.state.romName} reloaded · ${label}`,
+        toastMessage: (label, actual) => `${actual.shortName} · ${this.state.romName} reloaded · ${label}`,
       });
       if (!ok) this._revertSystemSelection();
     } else {
@@ -631,12 +651,12 @@ class App {
     const detectedId = detectSystemByFilename(file.name);
     const detected = detectedId ? findSystem(detectedId) : null;
     const target = detected || this.state.system || findSystem(this.settings.system);
-    const switched = !!this.state.system && target.id !== this.state.system.id;
+    const previousId = this.state.system ? this.state.system.id : null;
     await this._loadRomBytes(bytes, file.name, {
       source: 'file',
       targetSystem: target,
-      toastMessage: (label) => switched
-        ? `Loaded ${file.name} · switched to ${target.shortName} · ${label}`
+      toastMessage: (label, actual) => previousId !== null && actual.id !== previousId
+        ? `Loaded ${file.name} · switched to ${actual.shortName} · ${label}`
         : `Loaded ${file.name} · ${label}`,
     });
   }

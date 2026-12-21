@@ -3,6 +3,8 @@
 // logic runs under Node's test runner.
 
 export const PATTERN_SIZE = 128; // 16 x 16 tiles of 8x8 pixels = one 4 KB bank
+export const TILEMAP_WIDTH = 512; // 2 nametables x 32 tiles x 8 px
+export const TILEMAP_HEIGHT = 240; // 30 visible tile rows x 8 px
 
 /** Decode the 256-byte OAM page into 64 sprite entries. */
 export function decodeOam(oam) {
@@ -59,6 +61,57 @@ export function renderPatternTable(pattern, bank, colorIndices, paletteRgb) {
         out[offset + 1] = g;
         out[offset + 2] = b;
         out[offset + 3] = 255;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Render a 2 KB nametable block (two 1 KB nametables side by side) as a
+ * 512x240 RGBA tilemap. Each 1 KB nametable has 32x30 tile indices and a
+ * 64-byte attribute table at +$3C0. Pixel value 0 (and the universal
+ * backdrop colour of every background palette) uses palette[0].
+ * nametables: 2048 bytes; pattern: 8192 bytes CHR; palette: 32 folded NES
+ * colour indices; paletteRgb: 192 bytes master RGB; backgroundTable: 0x0000
+ * or 0x1000.
+ */
+export function renderNametableTilemap(nametables, pattern, palette, paletteRgb, backgroundTable = 0) {
+  const out = new Uint8ClampedArray(TILEMAP_WIDTH * TILEMAP_HEIGHT * 4);
+  const patternBase = backgroundTable === 0x1000 ? 0x1000 : 0;
+  const rgbAt = (nes) => {
+    const color = (nes ?? 0) & 0x3f;
+    return [paletteRgb[color * 3] ?? 0, paletteRgb[color * 3 + 1] ?? 0, paletteRgb[color * 3 + 2] ?? 0];
+  };
+  const backdrop = rgbAt(palette?.[0]);
+  const colors = [];
+  for (let p = 0; p < 4; p++) {
+    colors.push([0, 1, 2, 3].map((c) => (c === 0 ? backdrop : rgbAt(palette?.[p * 4 + c]))));
+  }
+  for (let tileY = 0; tileY < 30; tileY++) {
+    for (let tileX = 0; tileX < 64; tileX++) {
+      const nt = tileX >> 5;
+      const localX = tileX & 31;
+      const ntBase = nt * 0x400;
+      const tile = nametables[ntBase + tileY * 32 + localX] ?? 0;
+      const attr = nametables[ntBase + 0x3c0 + ((tileY >> 2) << 3) + (localX >> 2)] ?? 0;
+      const shift = ((tileY & 2) << 1) | (localX & 2);
+      const paletteIndex = (attr >> shift) & 3;
+      const tileBase = patternBase + tile * 16;
+      for (let row = 0; row < 8; row++) {
+        const low = pattern[tileBase + row] ?? 0;
+        const high = pattern[tileBase + row + 8] ?? 0;
+        const y = tileY * 8 + row;
+        for (let col = 0; col < 8; col++) {
+          const bit = 7 - col;
+          const pixel = ((low >> bit) & 1) | (((high >> bit) & 1) << 1);
+          const [r, g, b] = colors[paletteIndex][pixel];
+          const offset = (y * TILEMAP_WIDTH + tileX * 8 + col) * 4;
+          out[offset] = r;
+          out[offset + 1] = g;
+          out[offset + 2] = b;
+          out[offset + 3] = 255;
+        }
       }
     }
   }

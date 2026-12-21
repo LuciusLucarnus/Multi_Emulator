@@ -405,13 +405,9 @@ export class NesAdapter {
     return NES_ADAPTER_MEMORY_SIZE;
   }
 
-  /** Side-effect-free read for RAM and cartridge space; MMIO goes through the bus. */
+  /** Side-effect-free CPU read for the whole 64 KiB map (RAM, PPU/APU/IO, cartridge). */
   _readByte(address) {
-    const addr = address & 0xffff;
-    const nes = this.nes;
-    if (addr < 0x2000) return nes.ram[addr & 0x07ff];
-    if (addr >= 0x4020) return nes.mapper.cpuRead(addr) & 0xff;
-    return nes.bus.read8(addr) & 0xff;
+    return this.nes.peekRead(address & 0xffff) & 0xff;
   }
 
   /** Copy of a CPU memory range (clamped to the 64 KiB address space). */
@@ -516,13 +512,16 @@ export class NesAdapter {
 
   /**
    * Side-effect-free copies of PPU memory for the debugger graphics views.
-   * Reads ppuBusRead()/$0000-$1FFF (CHR), the 2 KB physical nametable RAM,
-   * OAM and palette RAM without touching PPU registers or v/t/x/w.
+   * Reads ppuBusRead()/$0000-$1FFF (CHR), both 2 KB nametable banks (base
+   * $2000-$27FF and the four-screen bank $2800-$2FFF), OAM and palette RAM
+   * without touching PPU registers or v/t/x/w.
    */
   getGraphicsSnapshot() {
     const ppu = this.nes.ppu;
     const nametables = new Uint8Array(2048);
     for (let i = 0; i < nametables.length; i++) nametables[i] = ppu.vram[i];
+    const nametables2 = new Uint8Array(2048);
+    for (let i = 0; i < nametables2.length; i++) nametables2[i] = ppu.vram[0x800 + i];
     const pattern = new Uint8Array(0x2000);
     for (let i = 0; i < pattern.length; i++) pattern[i] = ppu.ppuBusRead(i) & 0xff;
     const palette = new Uint8Array(32);
@@ -531,6 +530,7 @@ export class NesAdapter {
       mirroring: ppu.mirroring,
       chrRam: !!this.cartridge.hasChrRam,
       nametables,
+      nametables2,
       pattern,
       oam: ppu.oam.slice(),
       palette,

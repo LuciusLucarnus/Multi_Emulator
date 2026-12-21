@@ -580,6 +580,8 @@ test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () 
   const gfx = core.getGraphicsSnapshot();
   assert.equal(gfx.nametables instanceof Uint8Array, true);
   assert.equal(gfx.nametables.length, 2048);
+  assert.equal(gfx.nametables2 instanceof Uint8Array, true);
+  assert.equal(gfx.nametables2.length, 2048);
   assert.equal(gfx.pattern instanceof Uint8Array, true);
   assert.equal(gfx.pattern.length, 0x2000);
   assert.equal(gfx.oam instanceof Uint8Array, true);
@@ -593,7 +595,10 @@ test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () 
   assert.equal(gfx.chrRam, false);
 
   // Every byte matches the live PPU memory.
-  for (let i = 0; i < 2048; i++) assert.equal(gfx.nametables[i], ppu.vram[i], `nametable ${i}`);
+  for (let i = 0; i < 2048; i++) {
+    assert.equal(gfx.nametables[i], ppu.vram[i], `nametable ${i}`);
+    assert.equal(gfx.nametables2[i], ppu.vram[0x800 + i], `four-screen nametable bank ${i}`);
+  }
   for (let i = 0; i < 0x2000; i++) assert.equal(gfx.pattern[i], ppu.ppuBusRead(i), `pattern ${i}`);
   for (let i = 0; i < 256; i++) assert.equal(gfx.oam[i], ppu.oam[i], `oam ${i}`);
   for (let i = 0; i < 32; i++) {
@@ -613,6 +618,7 @@ test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () 
   const paletteCopy = ppu.palette.slice();
   const chrCopy = gfx.pattern.slice();
   gfx.nametables.fill(0xaa);
+  gfx.nametables2.fill(0xbb);
   gfx.pattern.fill(0x55);
   gfx.oam.fill(0x99);
   gfx.palette.fill(0x11);
@@ -659,6 +665,62 @@ test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () 
   assert.equal(chrRamCore.getGraphicsSnapshot().pattern[0x0123], 0x5a);
 });
 
+test('readMemory is side-effect free for PPU, APU and controller registers ($2000-$401F)', async () => {
+  const { rom } = makeProgram();
+  const core = await createCore({ system: NES, rom, options: { audio: false } });
+  const nes = core.nes;
+  const ppu = nes.ppu;
+  const apu = nes.apu;
+
+  // State in which a normal PPU register read would clear flags and advance v.
+  ppu.writeReg(0, 0x80);
+  ppu.status |= 0x80; // vblank set
+  ppu.w = 1;
+  ppu.v = 0x2000;
+  ppu.readBuffer = 0x5a;
+  ppu.openBus = 0xa5;
+  const ppuBefore = {
+    status: ppu.status, w: ppu.w, v: ppu.v, t: ppu.t, x: ppu.x,
+    readBuffer: ppu.readBuffer, openBus: ppu.openBus,
+  };
+  const io = core.readMemory(0x2000, 0x20);
+  assert.equal(io[2] & 0x80, 0x80, '$2002 shows vblank');
+  assert.equal(io[2] & 0x1f, 0x05, '$2002 carries the open-bus low bits');
+  assert.equal(io[4], ppu.oam[ppu.oamAddr], '$2004 returns OAM[oamAddr]');
+  assert.equal(io[7], 0x5a, '$2007 returns the read buffer');
+  assert.equal(io[0x0a] & 0x80, 0x80, 'PPU registers mirror every 8 bytes');
+  assert.deepEqual({
+    status: ppu.status, w: ppu.w, v: ppu.v, t: ppu.t, x: ppu.x,
+    readBuffer: ppu.readBuffer, openBus: ppu.openBus,
+  }, ppuBefore, 'PPU status/w/v/readBuffer/openBus unchanged');
+
+  // APU $4015: the status is visible but the frame IRQ flag stays set.
+  apu.frameIrq = true;
+  assert.equal(core.readMemory(0x4015, 1)[0] & 0x40, 0x40, 'frame IRQ bit visible');
+  assert.equal(apu.frameIrq, true, 'frame IRQ flag still set after readMemory');
+  assert.equal(nes.bus.read8(0x4015) & 0x40, 0x40);
+  assert.equal(apu.frameIrq, false, 'a real bus read still clears the flag');
+
+  // Controller $4016/$4017: readMemory peeks without clocking the shift register.
+  nes.setController(0, 0x01); // A pressed
+  nes.writeStrobe(1);
+  nes.writeStrobe(0);
+  const shiftBefore = [...nes.shiftRegs];
+  const pads = core.readMemory(0x4016, 2);
+  assert.equal(pads[0], 0x41, 'controller 1 A bit');
+  assert.equal(pads[1], 0x40, 'controller 2 idle');
+  assert.deepEqual([...nes.shiftRegs], shiftBefore, 'shift registers untouched');
+  assert.equal(nes.bus.read8(0x4016), 0x41);
+  assert.equal(nes.shiftRegs[0], (shiftBefore[0] >> 1) | 0x80, 'a real read still clocks the controller');
+
+  // $4014 (OAM DMA) and $4018-$401F read as zero without triggering DMA.
+  const rest = core.readMemory(0x4000, 0x20);
+  assert.equal(rest[0x14], 0);
+  assert.equal(rest[0x18], 0);
+  assert.equal(rest[0x1f], 0);
+  assert.equal(nes.dmaCycles, 0, '$4014 read does not start OAM DMA');
+});
+
 // ------------------------------------------------------------------ framebuffer save states
 
 test('saveState carries the framebuffer and PPU position; loadState shows the picture immediately', async () => {
@@ -666,8 +728,11 @@ test('saveState carries the framebuffer and PPU position; loadState shows the pi
   for (let i = 0; i < 4; i++) core.runFrame(0);
   for (let i = 0; i < 5; i++) core.runFrame(INPUT_BITS.RIGHT);
   const state = JSON.parse(JSON.stringify(core.saveState()));
-  assert.equal(typeof state.ppu.framebuffer, 'string');
-  assert.equal(state.ppu.framebuffer.length, 327680, '245,760 bytes as base64');
+  assert.equal(typeof state.ppu.framebuffer, 'object');
+  assert.equal(state.ppu.framebuffer.format, 'nes-palette-rle-v1');
+  assert.equal(typeof state.ppu.framebuffer.data, 'string');
+  assert.ok(state.ppu.framebuffer.data.length < 20000, 'RLE palette indices replace 327,680 base64 chars');
+  assert.ok(JSON.stringify(state).length < 100000, 'whole save state stays compact');
   assert.equal(typeof state.ppu.scanline, 'number');
   assert.equal(typeof state.ppu.dot, 'number');
   assert.equal(typeof state.ppu.frame, 'number');
@@ -710,8 +775,30 @@ test('saveState carries the framebuffer and PPU position; loadState shows the pi
   core.loadState(legacy);
   assert.deepEqual([...core.readMemory(0, 2)], [55, 99], 'RAM restored');
   assert.equal(bytesEqual(fbBytes(core), pixelsBeforeLegacyLoad), true, 'old states keep current pixels');
+  // Round-3 states stored raw RGBA bytes as a 327,680-char base64 string.
+  const rawLegacy = JSON.parse(JSON.stringify(state));
+  rawLegacy.ppu.framebuffer = Buffer.from(savedFb).toString('base64');
+  assert.equal(rawLegacy.ppu.framebuffer.length, 327680);
+  core.loadState(state);
+  for (let i = 0; i < 2; i++) core.runFrame(INPUT_BITS.LEFT);
+  core.loadState(rawLegacy);
+  assert.equal(bytesEqual(fbBytes(core), savedFb), true, 'legacy base64 framebuffer restores the picture');
+
+  // Damaged variants are rejected with a readable error.
   assert.throws(
     () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: 'broken!' } }),
+    /Invalid PPU framebuffer/,
+  );
+  assert.throws(
+    () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: Buffer.from([0, 1, 2]).toString('base64') } }),
+    /Invalid PPU framebuffer/,
+  );
+  assert.throws(
+    () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: { format: 'other', data: state.ppu.framebuffer.data } } }),
+    /Invalid PPU framebuffer/,
+  );
+  assert.throws(
+    () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: { format: 'nes-palette-rle-v1', data: Buffer.from([64, 255]).toString('base64') } } }),
     /Invalid PPU framebuffer/,
   );
 });
@@ -730,9 +817,10 @@ test('the adapter passes mapper 4 (MMC3) ROMs through to the shared core', async
   }
   const gfx = core.getGraphicsSnapshot();
   assert.equal(gfx.nametables.length, 2048);
+  assert.equal(gfx.nametables2.length, 2048);
   assert.ok(gfx.pattern.some((value) => value !== 0), 'CHR bank data is readable');
   const state = JSON.parse(JSON.stringify(core.saveState()));
-  assert.equal(typeof state.ppu.framebuffer, 'string');
+  assert.equal(state.ppu.framebuffer.format, 'nes-palette-rle-v1');
   assert.ok(state.mapper && typeof state.mapper === 'object');
   core.loadState(state);
   assert.deepEqual(core.getGraphicsSnapshot().pattern, gfx.pattern);

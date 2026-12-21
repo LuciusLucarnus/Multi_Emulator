@@ -26,9 +26,12 @@ import {
 import {
   decodeOam,
   renderPatternTable,
+  renderNametableTilemap,
   paletteSwatch,
   backgroundPaletteColors,
   PATTERN_SIZE,
+  TILEMAP_WIDTH,
+  TILEMAP_HEIGHT,
 } from './nes-graphics.js';
 
 const DISASM_BEFORE = 3;
@@ -92,8 +95,24 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="palette" aria-selected="false">Palette</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="nametable" role="tabpanel">
-        <div class="dbg-gfx-sub"><span data-dbg-gfx-nt-meta>2 KB &#183; $0000-$07FF</span><span class="dbg-meta">VRAM, 16 bytes per row</span></div>
+        <div class="dbg-gfx-nt-bar">
+          <span data-dbg-gfx-nt-meta>2 KB &#183; $2000-$27FF</span>
+          <div class="dbg-gfx-nt-controls">
+            <div class="dbg-seg" role="group" aria-label="Nametable view">
+              <button type="button" class="dbg-seg-btn is-active" data-dbg-nt-view="hex" aria-pressed="true">Hex</button>
+              <button type="button" class="dbg-seg-btn" data-dbg-nt-view="tilemap" aria-pressed="false">Tilemap</button>
+            </div>
+            <div class="dbg-seg" role="group" aria-label="Nametable bank">
+              <button type="button" class="dbg-seg-btn is-active" data-dbg-nt-bank="0" aria-pressed="true" title="First nametable pair ($2000-$27FF)">$2000-$27FF</button>
+              <button type="button" class="dbg-seg-btn" data-dbg-nt-bank="1" aria-pressed="false" title="Four-screen bank ($2800-$2FFF)">$2800-$2FFF</button>
+            </div>
+          </div>
+        </div>
+        <div class="dbg-tilemap" data-dbg-nt-tilemap hidden>
+          <canvas class="dbg-tilemap-canvas" data-dbg-nt-canvas width="512" height="240" aria-label="Rendered nametable tilemap (2 KB, two nametables side by side)"></canvas>
+        </div>
         <div class="dbg-hex dbg-gfx-scroll" data-dbg-nt role="grid" aria-label="Nametable VRAM hex viewer"></div>
+        <p class="dbg-hint">2 KiB = two 1 KiB nametables side by side (NT0 | NT1); pixel 0 uses the backdrop. $2800-$2FFF switches to the four-screen bank.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="patterns" role="tabpanel" hidden>
         <div class="dbg-patterns">
@@ -181,6 +200,9 @@ export class DebuggerPanel {
     this.followPc = true;
     this.lastSnapshot = null;
     this.gfxTab = 'nametable';
+    this.ntView = 'hex';
+    this.ntBank = 0;
+    this.lastGfx = null;
     this._status = { state: 'paused', detail: '' };
     this._build();
   }
@@ -225,6 +247,10 @@ export class DebuggerPanel {
       gfxPanes: [...this.root.querySelectorAll('[data-dbg-gfx-pane]')],
       nt: q('[data-dbg-nt]'),
       ntMeta: q('[data-dbg-gfx-nt-meta]'),
+      ntViews: [...this.root.querySelectorAll('[data-dbg-nt-view]')],
+      ntBanks: [...this.root.querySelectorAll('[data-dbg-nt-bank]')],
+      ntCanvas: q('[data-dbg-nt-canvas]'),
+      ntTilemap: q('[data-dbg-nt-tilemap]'),
       patternCanvases: [q('[data-dbg-pattern="0"]'), q('[data-dbg-pattern="1"]')],
       patternTags: [q('[data-dbg-pattern-tag="0"]'), q('[data-dbg-pattern-tag="1"]')],
       oam: q('[data-dbg-oam]'),
@@ -286,6 +312,23 @@ export class DebuggerPanel {
       tab.addEventListener('click', () => {
         this.gfxTab = tab.dataset.dbgGfxTab;
         this._applyGfxTab();
+      });
+    }
+
+    // Nametable view (hex / tilemap) and bank ($2000-$27FF / four-screen $2800-$2FFF)
+    for (const btn of this.els.ntViews) {
+      btn.addEventListener('click', () => {
+        this.ntView = btn.dataset.dbgNtView;
+        if (this.lastGfx) this._renderNametable(this.lastGfx);
+        else this._syncNtControls(null);
+      });
+    }
+    for (const btn of this.els.ntBanks) {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        this.ntBank = Number(btn.dataset.dbgNtBank);
+        if (this.lastGfx) this._renderNametable(this.lastGfx);
+        else this._syncNtControls(null);
       });
     }
   }
@@ -428,6 +471,7 @@ export class DebuggerPanel {
   _renderGraphics(backend) {
     const fn = backend && typeof backend.graphics === 'function' ? backend.graphics : null;
     if (!fn) {
+      this.lastGfx = null;
       this.els.graphics.hidden = true;
       return;
     }
@@ -438,9 +482,11 @@ export class DebuggerPanel {
       gfx = null;
     }
     if (!gfx || !gfx.nametables || !gfx.pattern || !gfx.oam || !gfx.palette || !gfx.paletteRgb) {
+      this.lastGfx = null;
       this.els.graphics.hidden = true;
       return;
     }
+    this.lastGfx = gfx;
     this.els.graphics.hidden = false;
     const gfxMeta = `${gfx.mirroring || 'single'} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
@@ -451,12 +497,48 @@ export class DebuggerPanel {
     this._applyGfxTab();
   }
 
+  _syncNtControls(gfx) {
+    const hasBank2 = !!(gfx && gfx.nametables2);
+    if (!hasBank2) this.ntBank = 0;
+    for (const btn of this.els.ntViews) {
+      const active = btn.dataset.dbgNtView === this.ntView;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const btn of this.els.ntBanks) {
+      const bank = Number(btn.dataset.dbgNtBank);
+      const active = bank === this.ntBank;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      if (bank === 1) btn.disabled = !hasBank2;
+    }
+  }
+
   _renderNametable(gfx) {
-    const bytes = gfx.nametables;
-    this.els.ntMeta.textContent = `${Math.round(bytes.length / 1024)} KB · $0000-$07FF`;
+    const bank = this.ntBank === 1 && gfx.nametables2 ? 1 : 0;
+    const bytes = bank === 1 ? gfx.nametables2 : gfx.nametables;
+    this._syncNtControls(gfx);
+    this.els.ntMeta.textContent = bank === 1
+      ? '2 KB · $2800-$2FFF · four-screen bank'
+      : '2 KB · $2000-$27FF';
+    const showTilemap = this.ntView === 'tilemap';
+    this.els.ntTilemap.hidden = !showTilemap;
+    this.els.nt.hidden = showTilemap;
+    if (showTilemap) {
+      const ctx = this.els.ntCanvas && typeof this.els.ntCanvas.getContext === 'function'
+        ? this.els.ntCanvas.getContext('2d')
+        : null;
+      if (ctx && typeof ctx.createImageData === 'function') {
+        const img = ctx.createImageData(TILEMAP_WIDTH, TILEMAP_HEIGHT);
+        img.data.set(renderNametableTilemap(bytes, gfx.pattern, gfx.palette, gfx.paletteRgb, gfx.backgroundTable ?? 0));
+        ctx.putImageData(img, 0, 0);
+      }
+      return;
+    }
+    const baseAddr = bank === 1 ? 0x2800 : 0x2000;
     let html = '';
     for (let base = 0; base < bytes.length; base += 16) {
-      html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(base, 4)}</span><span class="dbg-hex-bytes">`;
+      html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(baseAddr + base, 4)}</span><span class="dbg-hex-bytes">`;
       for (let i = 0; i < 16 && base + i < bytes.length; i++) {
         html += `<span class="dbg-hex-byte">${hex(bytes[base + i], 2)}</span>`;
       }
@@ -583,9 +665,9 @@ export class DebuggerPanel {
 
   _renderRegisters(snap, digits) {
     const r = snap.registers;
-    // 6502 snapshots (real NES core) carry A/X/Y/P/SP/PC; Mock-8 snapshots
-    // carry A/B/C/D/E/H/L/F + PC/SP and register pairs.
-    const arch = snap.arch === '6502' ? '6502' : 'mock';
+    // 6502 snapshots (real NES core) carry A/X/Y/P/SP/PC; SM83 snapshots
+    // (Game Boy core) and Mock-8 carry A/B/C/D/E/H/L/F + PC/SP and pairs.
+    const arch = snap.arch === '6502' ? '6502' : snap.arch === 'sm83' ? 'sm83' : 'mock';
     let html = '';
     if (arch === '6502') {
       for (const name of ['A', 'X', 'Y', 'P']) {
@@ -605,7 +687,9 @@ export class DebuggerPanel {
     const f = snap.flags || {};
     const flagDefs = arch === '6502'
       ? [['n', 'Negative'], ['v', 'Overflow'], ['d', 'Decimal'], ['i', 'IRQ disable'], ['z', 'Zero'], ['c', 'Carry']]
-      : [['z', 'Zero'], ['n', 'Negative'], ['c', 'Carry']];
+      : arch === 'sm83'
+        ? [['z', 'Zero'], ['n', 'Subtract'], ['h', 'Half carry'], ['c', 'Carry']]
+        : [['z', 'Zero'], ['n', 'Negative'], ['c', 'Carry']];
     const flagHtml = flagDefs.map(([key, label]) => {
       const on = !!f[key];
       return `<span class="dbg-flag${on ? ' is-on' : ''}" title="${label} flag" aria-label="${label} flag ${on ? 'set' : 'clear'}">${key.toUpperCase()}</span>`;
@@ -621,9 +705,12 @@ export class DebuggerPanel {
       this.els.pairs.innerHTML = ['BC', 'DE', 'HL'].map((name) => `<span class="dbg-pair"><span class="dbg-pair-name">${name}</span>${hex(pairs[name] ?? 0, 4)}</span>`).join('');
     }
 
+    const modeCounter = arch === 'sm83' && typeof snap.cgb === 'boolean'
+      ? `<div class="dbg-counter"><span class="dbg-counter-label">Mode</span><span class="dbg-counter-value">${snap.cgb ? (snap.doubleSpeed ? 'CGB 2×' : 'CGB') : 'DMG'}</span></div>`
+      : '';
     this.els.counters.innerHTML = `
       <div class="dbg-counter"><span class="dbg-counter-label">Frame</span><span class="dbg-counter-value">${String(snap.frames ?? 0).padStart(6, '0')}</span></div>
-      <div class="dbg-counter"><span class="dbg-counter-label" title="CPU cycles since reset">Ticks</span><span class="dbg-counter-value">${formatCount(snap.ticks ?? 0)}</span></div>`;
+      <div class="dbg-counter"><span class="dbg-counter-label" title="CPU cycles since reset">Ticks</span><span class="dbg-counter-value">${formatCount(snap.ticks ?? 0)}</span></div>${modeCounter}`;
   }
 
   _renderDisassembly(backend, snap, pc, memSize) {

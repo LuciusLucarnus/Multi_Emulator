@@ -27,6 +27,7 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.nes': 'application/octet-stream',
+  '.wasm': 'application/wasm',
 };
 
 const server = http.createServer(async (req, res) => {
