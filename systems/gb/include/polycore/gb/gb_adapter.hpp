@@ -55,6 +55,13 @@ int gb_load_rom(GbCore* core, const uint8_t* rom, size_t size);
 /* Convenience: loads a ROM file from disk. Returns 1 on success. */
 int gb_load_rom_file(GbCore* core, const char* path);
 void gb_reset(GbCore* core);
+/* User-supplied boot ROM: size 256 (DMG) or 2304 (CGB) bytes; size 0 clears.
+ * Takes effect on the next reset/load. Returns 1 on success. */
+int gb_set_boot_rom(GbCore* core, const uint8_t* data, size_t size);
+int gb_boot_rom_active(const GbCore* core);
+/* Hardware mode: 0 auto, 1 DMG, 2 CGB. Returns 1 on success; resets when a
+ * ROM is loaded. */
+int gb_set_hardware_mode(GbCore* core, int mode);
 
 /* ---- bus access (shared core bridge / debugger) ---- */
 uint8_t gb_bus_read(GbCore* core, uint16_t addr);
@@ -73,7 +80,9 @@ void gb_set_buttons(GbCore* core, uint8_t button_mask);
 
 /* ---- info ---- */
 int gb_is_loaded(const GbCore* core);
-int gb_is_cgb(const GbCore* core);
+int gb_is_cgb(const GbCore* core);       /* full CGB mode (not DMG compat) */
+int gb_is_hardware_cgb(const GbCore* core);
+int gb_is_dmg_compat(const GbCore* core);
 const char* gb_last_error(const GbCore* core);
 
 /* ---- save-states ---- */
@@ -82,9 +91,10 @@ size_t gb_save_state(GbCore* core, uint8_t* out, size_t capacity);
 /* Returns 1 on success. */
 int gb_load_state(GbCore* core, const uint8_t* data, size_t size);
 
-/* ---- battery-backed cartridge RAM ---- */
+/* ---- battery-backed cartridge save RAM (.sav, incl. MBC3 RTC trailer) ---- */
 size_t gb_get_save_ram_size(const GbCore* core);
-size_t gb_read_save_ram(const GbCore* core, uint8_t* out, size_t capacity);
+/* Non-const: exporting syncs the MBC3 RTC into the trailer. */
+size_t gb_read_save_ram(GbCore* core, uint8_t* out, size_t capacity);
 int gb_write_save_ram(GbCore* core, const uint8_t* data, size_t size);
 
 /* ---- video / audio buffers (WASM/JS bridge) ---- */
@@ -109,10 +119,11 @@ uint32_t gb_instruction_count(GbCore* core);
  *   [2] SP | PC<<16
  *   [3] status bits: 0x01 IME, 0x02 EI pending, 0x04 HALTed, 0x08 HALT bug,
  *       0x10 locked (fatal), 0x20 CGB mode, 0x40 double speed, 0x80 LCD on,
- *       0x100 frame complete
+ *       0x100 frame complete, 0x200 boot ROM mapped, 0x400 DMG compatibility
+ *       mode (CGB hardware), 0x800 CGB hardware
  *   [4] PPU mode | line<<8 | dot<<16
- *   [5] mapper: 0 ROM-only, 1 MBC1, 2 MBC3, 3 MBC5, 4 unsupported
- *   [6] ROM banks, [7] RAM size in bytes,
+ *   [5] mapper: 0 ROM-only, 1 MBC1, 2 MBC3, 3 MBC5, 4 MBC2, 5 unsupported
+ *   [6] ROM banks, [7] RAM size in bytes (raw cart RAM, without RTC trailer),
  *   [8] header: CGB flag | cart type<<8 | battery<<16 | RTC<<17 | rumble<<18
  *   [9] reserved (0)
  * The buffer lives inside GbCore and is valid until the core is destroyed. */

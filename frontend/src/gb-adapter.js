@@ -25,18 +25,26 @@
 //     CPU (undefined opcode, a fatal stop in the core) counts as halted:
 //     isHalted() is true, runFrame() returns stopped: 'halt' with 0 cycles
 //     until reset().
-//   - Save states: the core's PGB1 blob (CPU, PPU, APU, WRAM/VRAM/OAM, HRAM,
-//     timer, joypad, cartridge RAM/RTC) is base64-encoded in a JSON object
-//     together with frames/ticks. Pending audio is cleared on loadState();
+//   - Boot ROM: optional `bootRom` (256 bytes DMG or 2304 bytes CGB) is
+//     passed to the core; no boot ROM files are bundled. Without a matching
+//     boot ROM the core starts in its post-boot state.
+//   - Hardware: option `hardware: 'auto' | 'dmg' | 'cgb'` (auto = CGB for
+//     CGB-capable cartridges, else DMG). DMG cartridges on CGB hardware run
+//     in DMG compatibility colour mode (BGP/OBP index CGB palette RAM).
+//   - Save states: the core's PGB2 blob (CPU, PPU incl. framebuffer, APU incl.
+//     pending audio samples, WRAM/VRAM/OAM, HRAM, timer, joypad, cartridge
+//     RAM/RTC) is base64-encoded in a JSON object together with frames/ticks.
+//     After loadState() the picture and audio queue are immediately restored;
 //     breakpoints are owned by the frontend and stay untouched.
-//   - Save RAM: getSaveRam()/loadSaveRam() expose the cartridge RAM (sizes
-//     from the ROM header, 0 for ROM-only cartridges).
+//   - Save RAM: getSaveRam()/loadSaveRam() expose the battery save image:
+//     cartridge RAM plus a 16-byte MBC3 RTC trailer ("RTC1") for RTC carts.
 //   - Debugger: getDebugSnapshot() reads the packed register/debug words from
 //     the C API and returns the 8-bit layout (A,B,C,D,E,H,L,F + PC/SP, pairs
 //     BC/DE/HL, flags Z/N/H/C; the panel shows Z/N/C) plus extras: IME,
 //     EI pending, HALT/HALT bug, locked, CGB mode, double speed, PPU position,
-//     mapper and cartridge header summary. readMemory() uses the bus read
-//     (same access as the CPU, no write side effects).
+//     mapper, effective hardware (CGB / DMG compatibility), boot ROM mapping
+//     and cartridge header summary. readMemory() uses the bus read (same
+//     access as the CPU, no write side effects).
 //   - Disassembler: own SM83 decoder in gb-disasm.js (all base + CB opcodes,
 //     undefined opcodes as `DB $XX`); disassembleAround() scans back up to 24
 //     bytes and never below address 0, like the NES adapter.
@@ -79,8 +87,11 @@ const GB_MAPPERS = [
   { id: 'mbc1', name: 'MBC1' },
   { id: 'mbc3', name: 'MBC3' },
   { id: 'mbc5', name: 'MBC5' },
+  { id: 'mbc2', name: 'MBC2' },
   { id: 'unsupported', name: 'Unsupported' },
 ];
+
+const GB_HARDWARE_MODES = { auto: 0, dmg: 1, cgb: 2 };
 
 // One shared WASM instance for all adapters (the heap holds every GbCore).
 const wasm = await createGbCore();
@@ -96,7 +107,7 @@ export class GbAdapter {
   static coreInfo = Object.freeze({
     id: 'gb',
     name: 'Game Boy / Color',
-    description: 'Real Game Boy / Game Boy Color core (SM83 CPU, PPU, APU, MBC1/MBC3/MBC5) from systems/gb/, compiled to WebAssembly.',
+    description: 'Real Game Boy / Game Boy Color core (SM83 CPU, PPU, APU, MBC1/MBC2/MBC3/MBC5, boot ROM support) from systems/gb/, compiled to WebAssembly.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,
@@ -109,10 +120,15 @@ export class GbAdapter {
   });
 
   /**
-   * @param {{ system: object, rom?: Uint8Array|null, audio?: boolean }} options
+   * @param {{ system: object, rom?: Uint8Array|null, audio?: boolean,
+   *           bootRom?: Uint8Array|null, hardware?: 'auto'|'dmg'|'cgb' }} options
    */
-  constructor({ system, rom = null, audio = true } = {}) {
+  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto' } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('GbAdapter needs a system descriptor');
+    const hardwareMode = GB_HARDWARE_MODES[hardware];
+    if (hardwareMode === undefined) {
+      throw new Error(`hardware must be "auto", "dmg" or "cgb" (got ${String(hardware)})`);
+    }
     this.coreInfo = GbAdapter.coreInfo;
     this.system = system;
     this.audio = audio !== false;
@@ -124,18 +140,69 @@ export class GbAdapter {
     this.fb = new Uint8ClampedArray(GB_SCREEN_WIDTH * GB_SCREEN_HEIGHT * 4);
     this.romBytes = new Uint8Array(0);
     this.romHash = '';
+    this.bootRom = null;
+    this.hardware = hardware;
     this.core = 0;
     this.w = wasm;
     if (!rom) throw new Error('GB core needs a ROM image (.gb/.gbc)');
     this.core = wasm._gb_create() >>> 0;
     if (!this.core) throw new Error('GB core could not be created');
     try {
+      if (hardwareMode !== 0 && !wasm._gb_set_hardware_mode(this.core, hardwareMode)) {
+        throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the hardware mode');
+      }
+      if (bootRom !== null && bootRom !== undefined) this._applyBootRom(bootRom);
       this.loadROM(rom);
     } catch (err) {
       wasm._gb_destroy(this.core);
       this.core = 0;
       throw err;
     }
+  }
+
+  /** Push a boot ROM image (or null/empty to clear) into the core. */
+  _applyBootRom(bootRom) {
+    const w = this.w;
+    const core = this.core;
+    let bytes = null;
+    if (bootRom !== null && bootRom !== undefined) {
+      const view = toBytes(bootRom);
+      if (view.length > 0) bytes = view;
+    }
+    if (bytes === null) {
+      w._gb_set_boot_rom(core, 0, 0);
+      this.bootRom = null;
+      return;
+    }
+    const ptr = w._malloc(bytes.length) >>> 0;
+    if (!ptr) throw new Error('out of memory while loading boot ROM');
+    let ok = false;
+    try {
+      w.HEAPU8.set(bytes, ptr);
+      ok = w._gb_set_boot_rom(core, ptr, bytes.length) !== 0;
+    } finally {
+      w._free(ptr);
+    }
+    if (!ok) {
+      const msg = w.UTF8ToString(w._gb_last_error(core));
+      throw new Error(msg || 'GB core rejected the boot ROM image');
+    }
+    this.bootRom = bytes.slice();
+  }
+
+  /** Replace or clear (null) the boot ROM and reset the running machine. */
+  loadBootRom(bootRom = null) {
+    if (!this.core) throw new Error('GB core is destroyed');
+    this._applyBootRom(bootRom);
+    const w = this.w;
+    w._gb_reset(this.core);
+    w._gb_set_buttons(this.core, 0);
+    w._gb_clear_audio(this.core);
+    this.frames = 0;
+    this.ticks = 0;
+    this.ignoreBreakpoint = -1;
+    this.inputMask = 0;
+    this._syncFramebuffer();
   }
 
   /** Free the native core object. Optional (the adapter is usable without calling it). */
@@ -411,13 +478,13 @@ export class GbAdapter {
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
     w._gb_set_buttons(core, 0);
-    w._gb_clear_audio(core);
     this._syncFramebuffer();
   }
 
   // --- save RAM --------------------------------------------------------------
 
-  /** Copy of the cartridge RAM (empty for ROM-only cartridges). */
+  /** Copy of the battery save image: cartridge RAM plus the 16-byte RTC trailer
+   * ("RTC1") for MBC3 RTC cartridges; empty for ROM-only cartridges. */
   getSaveRam() {
     const w = this.w;
     const core = this.core;
@@ -558,6 +625,9 @@ export class GbAdapter {
       haltBug: (status & 0x08) !== 0,
       locked,
       cgb: (status & 0x20) !== 0,
+      bootRomActive: (status & 0x200) !== 0,
+      dmgCompat: (status & 0x400) !== 0,
+      hardwareCgb: (status & 0x800) !== 0,
       doubleSpeed: (status & 0x40) !== 0,
       ppu: {
         mode: ppuWord & 0xff,

@@ -15,8 +15,11 @@ namespace polycore::gb {
 //  - VRAM / OAM / palette access restrictions during modes 2 and 3
 //
 // Framebuffer: 160x144 pixels, one uint32_t per pixel in 0xAARRGGBB format.
-// The scanline renderer runs when mode 3 starts, using the register state at
-// that moment (no mid-scanline effects).
+// The scanline renderer runs when mode 3 starts and is re-run for the pixels
+// not yet drawn when a pixel-affecting register is written during mode 3
+// (approximate mid-scanline effects: fixed 12-dot startup, 172-dot mode 3).
+// In DMG compatibility mode on CGB hardware (compat = true), BGP/OBP0/OBP1
+// index into the CGB palette RAM (BG palette 0, OBJ palettes 0/1).
 class PPU {
 public:
     static constexpr int kWidth = 160;
@@ -29,9 +32,13 @@ public:
 
     void set_irq_sink(IrqSink* irq) { irq_ = irq; }
 
-    // cgb selects DMG or CGB behaviour. Call reset() after changing it.
-    void reset(bool cgb);
+    // cgb selects full CGB behaviour, compat selects DMG compatibility mode on
+    // CGB hardware (CGB palette RAM used through BGP/OBP, attributes ignored).
+    // post_boot = false starts from the power-on state (LCD off) for boot ROMs.
+    // Call reset() after changing the mode.
+    void reset(bool cgb, bool compat = false, bool post_boot = true);
     bool cgb() const { return cgb_; }
+    bool compat() const { return compat_; }
     // DMG palette: 4 colors in 0x00RRGGBB format (index 0..3).
     void set_dmg_palette(uint32_t color0, uint32_t color1, uint32_t color2, uint32_t color3);
 
@@ -39,7 +46,7 @@ public:
     void tick(int dots);
 
     // Register access; `reg` is the offset from 0xFF00:
-    // 0x40-0x45, 0x47-0x4B, 0x4D (VBK), 0x68-0x6C (CGB palette / OPRI).
+    // 0x40-0x45, 0x47-0x4B, 0x4F (VBK), 0x68-0x6C (CGB palette / OPRI).
     bool owns_register(uint8_t reg) const;
     uint8_t read_reg(uint8_t reg);
     void write_reg(uint8_t reg, uint8_t value);
@@ -81,6 +88,7 @@ public:
 private:
     IrqSink* irq_;
     bool cgb_ = false;
+    bool compat_ = false;
 
     // Registers
     uint8_t lcdc_ = 0;
@@ -104,6 +112,7 @@ private:
     uint8_t mode_ = 0;
     uint8_t stat_line_ = 0;
     uint8_t window_line_ = 0;
+    uint8_t render_win_line_ = 0;  // window line used for the current scanline
     uint8_t frame_complete_ = 0;
     uint8_t mode0_event_ = 0;
 
@@ -121,7 +130,10 @@ private:
     void set_mode(uint8_t mode);
     bool stat_irq_line() const;
     void update_stat_irq();
-    void render_scanline();
+    void render_range(int x0, int x1, bool increment_window);
+    void maybe_rerender_midline();
+    void init_compat_palettes();
+    uint32_t cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) const;
     uint32_t dmg_color(uint8_t index) const;
     static uint32_t rgb555_to_rgb(uint16_t color);
 };

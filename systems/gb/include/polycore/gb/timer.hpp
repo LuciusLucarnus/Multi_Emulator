@@ -16,7 +16,8 @@ public:
     explicit Timer(IrqSink* irq = nullptr);
 
     void set_irq_sink(IrqSink* irq) { irq_ = irq; }
-    void reset();
+    // post_boot = false starts from power-on (DIV counter = 0) for boot ROMs.
+    void reset(bool post_boot = true);
     void tick(int t_cycles);
 
     uint8_t read(uint8_t reg) const;  // 0=DIV, 1=TIMA, 2=TMA, 3=TAC

@@ -298,7 +298,7 @@ def make_cgb_basic():
 
     # Attribute map in VRAM bank 1: clear 0x9800..0x9BFF, set cell 1 = palette 1
     a.ld_a_n(1)
-    a.ldh_to(0x4D)            # VBK = 1
+    a.ldh_to(0x4F)            # VBK = 1
     a.ld_hl_nn(0x9800)
     a.ld_bc_nn(1024)
     a.label("clear_attr")
@@ -311,7 +311,7 @@ def make_cgb_basic():
     a.ld_a_n(1)
     a.ld_nn_a(0x9801)         # attr of map cell 1: palette 1
     a.xor_a()
-    a.ldh_to(0x4D)            # VBK = 0
+    a.ldh_to(0x4F)            # VBK = 0
 
     # BG map 0x9800..0x9BFF = tile 0
     a.ld_hl_nn(0x9800)
@@ -554,6 +554,170 @@ def make_mbc5_test():
                      ram_size_code=0x03, cgb_flag=0x00, code=code, markers=markers)
 
 
+def make_mbc2_test():
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    # ROM bank 2 via write to 0x2100 (A8 = 1 selects the bank register)
+    a.ld_a_n(2)
+    a.ld_nn_a(0x2100)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xA2)
+    a.jr_nz("fail")
+    # Bank 0 maps to bank 1
+    a.xor_a()
+    a.ld_nn_a(0x2100)
+    a.ld_a_nn(0x4300)
+    a.cp_n(0xA1)
+    a.jr_nz("fail")
+
+    # RAM enable via write to 0x0000 (A8 = 0)
+    a.ld_a_n(0x0A)
+    a.ld_nn_a(0x0000)
+    # 4-bit RAM: write 0x5A, read returns 0xF0 | 0x0A
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0xFA)
+    a.jr_nz("fail")
+    # 512-byte mirror: 0xA200 aliases 0xA000
+    a.ld_a_n(0xAB)
+    a.ld_nn_a(0xA200)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0xFB)
+    a.jr_nz("fail")
+    # Upper nibble of writes is ignored
+    a.ld_a_n(0xF5)
+    a.ld_nn_a(0xA001)
+    a.ld_a_nn(0xA001)
+    a.cp_n(0xF5)
+    a.jr_nz("fail")
+
+    # RAM disable; enable again through another A8 = 0 address (0x0200)
+    a.xor_a()
+    a.ld_nn_a(0x0000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0xFF)
+    a.jr_nz("fail")
+    a.ld_a_n(0x0A)
+    a.ld_nn_a(0x0200)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0xFB)
+    a.jr_nz("fail")
+
+    for ch in "MBC2OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jr("done")
+    a.label("fail")
+    for ch in "MBC2NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jr("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {1: (0x300, 0xA1), 2: (0x300, 0xA2)}
+    return build_rom(131072, title="POLYCORE MBC2", cart_type=0x06, rom_size_code=0x02,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, markers=markers)
+
+
+def make_mbc3_rtc_test():
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    # Enable RAM/RTC
+    a.ld_a_n(0x0A)
+    a.ld_nn_a(0x0000)
+
+    # Set RTC: seconds 5, minutes 2, hours 3, day low 0x10, day high 0
+    a.ld_a_n(0x08)
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x05)
+    a.ld_nn_a(0xA000)
+    a.ld_a_n(0x09)
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x02)
+    a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0A)
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x03)
+    a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0B)
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x10)
+    a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0C)
+    a.ld_nn_a(0x4000)
+    a.xor_a()
+    a.ld_nn_a(0xA000)
+
+    # Latch the RTC registers (0 -> 1 on 0x6000)
+    a.xor_a()
+    a.ld_nn_a(0x6000)
+    a.ld_a_n(0x01)
+    a.ld_nn_a(0x6000)
+
+    # Read back all five registers
+    a.ld_a_n(0x08)
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x05)
+    a.jr_nz("fail")
+    a.ld_a_n(0x09)
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x02)
+    a.jr_nz("fail")
+    a.ld_a_n(0x0A)
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x03)
+    a.jr_nz("fail")
+    a.ld_a_n(0x0B)
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x10)
+    a.jr_nz("fail")
+    a.ld_a_n(0x0C)
+    a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x00)
+    a.jr_nz("fail")
+
+    # RAM bank 0 marker 0x42
+    a.xor_a()
+    a.ld_nn_a(0x4000)
+    a.ld_a_n(0x42)
+    a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000)
+    a.cp_n(0x42)
+    a.jr_nz("fail")
+
+    for ch in "RTCOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jr("done")
+    a.label("fail")
+    for ch in "RTCNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jr("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE RTC", cart_type=0x10, rom_size_code=0x00,
+                     ram_size_code=0x02, cgb_flag=0x00, code=code)
+
+
 def make_apu_test():
     """DMG ROM: powers the APU on and plays a 256 Hz square wave on CH2."""
     a = Asm()
@@ -590,7 +754,9 @@ def main():
         "cgb_basic.gb": make_cgb_basic(),
         "apu_test.gb": make_apu_test(),
         "mbc1_test.gb": make_mbc1_test(),
+        "mbc2_test.gb": make_mbc2_test(),
         "mbc3_test.gb": make_mbc3_test(),
+        "mbc3_rtc_test.gb": make_mbc3_rtc_test(),
         "mbc5_test.gb": make_mbc5_test(),
     }
     for name, data in roms.items():

@@ -327,3 +327,255 @@ GB_TEST(apu_serialize) {
     restored.tick(20000);
     CHECK_EQ(restored.read(0x26), apu.read(0x26));
 }
+
+GB_TEST(apu_extra_length_clock) {
+    APU apu;
+    apu.write(0x26, 0x80);
+    // Let the frame sequencer pass step 0 (length is disabled, so the length
+    // counter stays at 1) -> the next step (1) is not a length step.
+    apu.write(0x11, 0x80 | 0x3F);  // length = 1
+    apu.write(0x12, 0xF0);
+    apu.clock_frame_sequencer();   // step 0
+    CHECK_EQ(apu.frame_step(), 1);
+    apu.write(0x14, 0x80 | 0x07);  // trigger, length disabled
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
+    // Enabling length (0 -> 1) on NR14 while the next step is not a length
+    // step clocks the length counter once immediately: 1 -> 0 disables CH1.
+    apu.write(0x14, 0x40 | 0x07);
+    CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
+
+    // Same enable when the next step IS a length step: no extra clock.
+    APU apu2;
+    apu2.write(0x26, 0x80);
+    apu2.write(0x11, 0x80 | 0x3F);
+    apu2.write(0x12, 0xF0);
+    apu2.write(0x14, 0x80 | 0x07);  // trigger at fs_step 0, length disabled
+    CHECK_EQ(apu2.read(0x26) & 0x01, 0x01);
+    apu2.write(0x14, 0x40 | 0x07);  // enable length, fs_step 0 (even)
+    CHECK_EQ(apu2.read(0x26) & 0x01, 0x01);  // still running
+    apu2.clock_frame_sequencer();            // step 0 clocks 1 -> 0
+    CHECK_EQ(apu2.read(0x26) & 0x01, 0x00);
+
+    // Enabling with trigger set does not disable the channel early; the
+    // trigger then reloads a zeroed counter.
+    APU apu3;
+    apu3.write(0x26, 0x80);
+    apu3.write(0x11, 0x80 | 0x3F);
+    apu3.write(0x12, 0xF0);
+    apu3.clock_frame_sequencer();  // fs_step = 1
+    apu3.write(0x14, 0x80 | 0x07);  // trigger, length disabled
+    apu3.write(0x14, 0xC0 | 0x07);  // enable + trigger while fs_step is odd
+    CHECK_EQ(apu3.read(0x26) & 0x01, 0x01);
+}
+
+GB_TEST(apu_trigger_length_quirk) {
+    // Build two APUs whose CH1 has length 0 and is disabled, with the frame
+    // sequencer one step apart. Triggering with length enabled reloads the
+    // counter, but one shorter when the next step is not a length step.
+    APU odd;
+    odd.write(0x26, 0x80);
+    odd.write(0x11, 0x80 | 0x3F);  // length = 1
+    odd.write(0x12, 0xF0);
+    odd.write(0x14, 0x80 | 0x40 | 0x07);  // trigger + length enable
+    odd.clock_frame_sequencer();  // step 0: length 1 -> 0, CH1 off
+    CHECK_EQ(odd.read(0x26) & 0x01, 0x00);
+    CHECK_EQ(odd.frame_step(), 1);
+    odd.write(0x14, 0x80 | 0x40 | 0x07);  // trigger at fs_step 1 (odd)
+    CHECK_EQ(odd.read(0x26) & 0x01, 0x01);
+
+    APU even;
+    even.write(0x26, 0x80);
+    even.write(0x11, 0x80 | 0x3F);
+    even.write(0x12, 0xF0);
+    even.write(0x14, 0x80 | 0x40 | 0x07);
+    even.clock_frame_sequencer();  // step 0: length 1 -> 0, off, fs_step = 1
+    even.clock_frame_sequencer();  // step 1 -> fs_step = 2 (even)
+    CHECK_EQ(even.frame_step(), 2);
+    even.write(0x14, 0x80 | 0x40 | 0x07);  // trigger at fs_step 2 (even)
+    CHECK_EQ(even.read(0x26) & 0x01, 0x01);
+
+    auto steps_until_off = [](APU& apu) {
+        int steps = 0;
+        while ((apu.read(0x26) & 0x01) && steps < 400) {
+            apu.clock_frame_sequencer();
+            ++steps;
+        }
+        return steps;
+    };
+    const int odd_steps = steps_until_off(odd);
+    const int even_steps = steps_until_off(even);
+    // With the quirk odd has 63 length clocks (126 steps from phase 1);
+    // without it even needs 64 clocks (127 steps from phase 2).
+    CHECK_EQ(odd_steps, 126);
+    CHECK_EQ(even_steps, 127);
+
+    // Channel 3 (256 steps) and channel 4 (64 steps) use the same quirk.
+    APU ch4;
+    ch4.write(0x26, 0x80);
+    ch4.write(0x20, 0x3F);  // length = 1
+    ch4.write(0x21, 0xF0);
+    ch4.write(0x23, 0x80 | 0x40);  // trigger + length enable
+    ch4.clock_frame_sequencer();  // step 0: 1 -> 0, off
+    CHECK_EQ(ch4.read(0x26) & 0x08, 0x00);
+    ch4.write(0x23, 0x80 | 0x40);  // trigger at fs_step 1 (odd)
+    CHECK_EQ(ch4.read(0x26) & 0x08, 0x08);
+}
+
+GB_TEST(apu_frame_sequencer_delay) {
+    // Power-on with DIV APU bit high:
+    //  CGB: next edge is step 7 (envelope clock)
+    //  DMG: next edge is skipped
+    APU cgb;
+    cgb.set_cgb(true);
+    cgb.reset();
+    cgb.set_div_apu_level(true);  // level at the NR52 power-on write
+    cgb.write(0x26, 0x80);
+    CHECK_EQ(cgb.frame_step(), 7);
+    CHECK(!cgb.frame_skip_pending());
+    // CH2: volume 0, envelope up, period 1 -> step 7 raises the volume to 1.
+    cgb.write(0x16, 0x80);  // NR21
+    cgb.write(0x17, 0x09);  // NR22: volume 0, envelope up, period 1
+    cgb.write(0x19, 0x80 | 0x06);  // NR24 trigger CH2
+    CHECK_EQ(cgb.channel_volume(1), 0);
+    cgb.clock_frame_sequencer();  // step 7: envelope
+    CHECK_EQ(cgb.channel_volume(1), 1);
+    CHECK_EQ(cgb.frame_step(), 0);
+
+    APU dmg;
+    dmg.set_cgb(false);
+    dmg.reset();
+    dmg.set_div_apu_level(true);  // level at the NR52 power-on write
+    dmg.write(0x26, 0x80);
+    CHECK_EQ(dmg.frame_step(), 0);
+    CHECK(dmg.frame_skip_pending());
+    dmg.write(0x16, 0x80);  // NR21
+    dmg.write(0x17, 0x09);  // NR22: volume 0, envelope up, period 1
+    dmg.write(0x19, 0x80 | 0x06);  // NR24 trigger CH2
+    dmg.clock_frame_sequencer();  // skipped edge
+    CHECK(!dmg.frame_skip_pending());
+    CHECK_EQ(dmg.channel_volume(1), 0);
+    CHECK_EQ(dmg.frame_step(), 0);
+    dmg.clock_frame_sequencer();  // step 0 (length)
+    CHECK_EQ(dmg.frame_step(), 1);
+    for (int i = 0; i < 7; ++i) dmg.clock_frame_sequencer();  // steps 1..7
+    CHECK_EQ(dmg.channel_volume(1), 1);
+    CHECK_EQ(dmg.frame_step(), 0);
+
+    // Low DIV bit: no delay on either model.
+    APU low;
+    low.reset();
+    low.set_div_apu_level(false);
+    low.write(0x26, 0x80);
+    CHECK_EQ(low.frame_step(), 0);
+    CHECK(!low.frame_skip_pending());
+}
+
+GB_TEST(apu_zombie_mode) {
+    // CH1: volume 10, envelope down, period 3, triggered
+    APU apu;
+    apu.write(0x26, 0x80);
+    apu.write(0x11, 0x80);
+    apu.write(0x12, 0xA3);
+    apu.write(0x14, 0x80 | 0x06);
+    CHECK_EQ(apu.channel_volume(0), 10);
+    // Same direction, period cleared to 0: old period was non-zero -> no change
+    apu.write(0x12, 0xA0);
+    CHECK_EQ(apu.channel_volume(0), 10);
+    // Same direction, old period 0 and new period 1 -> volume decreases by 1
+    apu.write(0x12, 0xA1);
+    CHECK_EQ(apu.channel_volume(0), 9);
+    // Direction change to increase with non-zero old period: 14 - volume
+    apu.write(0x12, 0xA8);  // value & 7 = 0, raise = 1
+    CHECK_EQ(apu.channel_volume(0), 5);
+
+    // Direction change to increase with period 0 and running envelope:
+    // volume ^= 0x0F
+    APU apu2;
+    apu2.write(0x26, 0x80);
+    apu2.write(0x16, 0x80);  // CH2
+    apu2.write(0x17, 0xA0);  // volume 10, down, period 0
+    apu2.write(0x19, 0x80 | 0x06);
+    CHECK_EQ(apu2.channel_volume(1), 10);
+    apu2.write(0x17, 0xA8);  // raise, period 0
+    CHECK_EQ(apu2.channel_volume(1), 5);  // 10 ^ 0x0F
+
+    // Increase -> decrease: 16 - volume (masked to 4 bits)
+    APU apu3;
+    apu3.write(0x26, 0x80);
+    apu3.write(0x16, 0x80);
+    apu3.write(0x17, 0xF0);  // volume 15, down, period 0
+    apu3.write(0x19, 0x80 | 0x06);
+    apu3.write(0x17, 0xF8);  // switch to raise: 15 ^ 0x0F = 0
+    CHECK_EQ(apu3.channel_volume(1), 0);
+
+    // Envelope reaching its boundary stops further automatic changes;
+    // zombie writes still apply direction changes but no period-0 step.
+    APU apu4;
+    apu4.write(0x26, 0x80);
+    apu4.write(0x16, 0x80);
+    apu4.write(0x17, 0xF9);  // volume 15, raise, period 1
+    apu4.write(0x19, 0x80 | 0x06);
+    apu4.clock_frame_sequencer();
+    apu4.clock_frame_sequencer();
+    apu4.clock_frame_sequencer();
+    apu4.clock_frame_sequencer();
+    apu4.clock_frame_sequencer();
+    apu4.clock_frame_sequencer();
+    apu4.clock_frame_sequencer();
+    apu4.clock_frame_sequencer();  // step 7: envelope tick -> at 15, stopped
+    CHECK_EQ(apu4.channel_volume(1), 15);
+    apu4.write(0x17, 0xF0);  // raise -> decrease: 16 - 15 = 1
+    CHECK_EQ(apu4.channel_volume(1), 1);
+    apu4.write(0x17, 0xF1);  // same direction, period 0 -> 1 at 1, but stopped
+    CHECK_EQ(apu4.channel_volume(1), 1);
+
+    // Noise channel uses the same rules: volume 10, down -> raise period 0
+    APU noise;
+    noise.write(0x26, 0x80);
+    noise.write(0x21, 0xA0);
+    noise.write(0x23, 0x80);
+    CHECK_EQ(noise.channel_volume(3), 10);
+    noise.write(0x21, 0xA8);
+    CHECK_EQ(noise.channel_volume(3), 5);  // 10 ^ 0x0F
+
+    // Zombie state is serialized (volume survives a state round trip).
+    StateIO out;
+    apu.serialize(out);
+    std::vector<uint8_t> blob = out.take();
+    APU restored;
+    StateIO in = StateIO::reader(blob);
+    restored.serialize(in);
+    CHECK(in.ok());
+    CHECK_EQ(restored.channel_volume(0), apu.channel_volume(0));
+    restored.write(0x12, 0xA9);  // same write on both must yield same volume
+    apu.write(0x12, 0xA9);
+    CHECK_EQ(restored.channel_volume(0), apu.channel_volume(0));
+}
+
+GB_TEST(apu_serialize_pending_samples) {
+    APU apu;
+    apu.write(0x26, 0x80);
+    apu.write(0x24, 0x77);
+    apu.write(0x25, 0xFF);
+    apu.write(0x16, 0x80);
+    apu.write(0x17, 0xF0);
+    apu.write(0x19, 0x80 | 0x06);
+    apu.tick(5000);
+    CHECK(!apu.samples().empty());
+
+    StateIO out;
+    apu.serialize(out);
+    const std::vector<uint8_t> blob = out.take();
+
+    APU restored;
+    restored.tick(1000);  // has its own pending samples before loading
+    StateIO in = StateIO::reader(blob);
+    restored.serialize(in);
+    CHECK(in.ok());
+    CHECK(restored.samples() == apu.samples());  // pending samples restored
+
+    apu.tick(3000);
+    restored.tick(3000);
+    CHECK(restored.samples() == apu.samples());
+    CHECK_EQ(restored.read(0x26), apu.read(0x26));
+}

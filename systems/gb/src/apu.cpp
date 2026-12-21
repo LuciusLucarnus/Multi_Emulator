@@ -40,6 +40,9 @@ void APU::SquareChannel::io(StateIO& s) {
     s.value(sweep_negate_used);
     s.value(sweep_timer);
     s.value(sweep_shadow);
+    s.value(env_period);
+    s.value(env_raise);
+    s.value(env_stopped);
 }
 
 void APU::WaveChannel::io(StateIO& s) {
@@ -60,6 +63,9 @@ void APU::NoiseChannel::io(StateIO& s) {
     s.value(timer);
     s.value(env_timer);
     s.value(lfsr);
+    s.value(env_period);
+    s.value(env_raise);
+    s.value(env_stopped);
 }
 
 APU::APU(IrqSink* irq) : irq_(irq) {
@@ -69,6 +75,8 @@ APU::APU(IrqSink* irq) : irq_(irq) {
 void APU::reset() {
     powered_ = false;
     fs_step_ = 0;
+    fs_skip_ = 0;
+    div_high_ = false;
     std::memset(nr_, 0, sizeof(nr_));
     std::memset(wave_ram_, 0, sizeof(wave_ram_));
     ch1_ = SquareChannel();
@@ -94,6 +102,13 @@ void APU::power_off() {
 void APU::power_on() {
     powered_ = true;
     fs_step_ = 0;
+    fs_skip_ = 0;
+    if (div_high_) {
+        // CGB: the next sequencer edge is an envelope step (step 7).
+        // DMG: the next sequencer edge is ignored (one step delay).
+        if (cgb_) fs_step_ = 7;
+        else fs_skip_ = 1;
+    }
     ch1_.duty_pos = 0;
     ch2_.duty_pos = 0;
     ch3_.sample = 0;
@@ -170,6 +185,9 @@ void APU::write(uint8_t reg, uint8_t value) {
             ch1_.length = 64 - (value & 0x3F);
             break;
         case 0x02:  // NR12
+            if (ch1_.on) {
+                zombie_write(ch1_.volume, ch1_.env_period, ch1_.env_raise, ch1_.env_stopped, value);
+            }
             nr_[2] = value;
             ch1_.dac = (value & 0xF8) != 0 ? 1 : 0;
             if (!ch1_.dac) ch1_.on = 0;
@@ -178,16 +196,24 @@ void APU::write(uint8_t reg, uint8_t value) {
             nr_[3] = value;
             ch1_.freq = (ch1_.freq & 0x700) | value;
             break;
-        case 0x04:  // NR14
+        case 0x04: {  // NR14
+            const bool old_enable = (nr_[4] & 0x40) != 0;
+            const bool new_enable = (value & 0x40) != 0;
+            const bool trigger = (value & 0x80) != 0;
             nr_[4] = uint8_t(value & 0x47);
             ch1_.freq = (ch1_.freq & 0xFF) | ((value & 0x07) << 8);
-            if (value & 0x80) trigger_square(ch1_, true);
+            extra_length_clock(ch1_.length, ch1_.on, old_enable, new_enable, trigger);
+            if (trigger) trigger_square(ch1_, true);
             break;
+        }
         case 0x06:  // NR21
             nr_[6] = value;
             ch2_.length = 64 - (value & 0x3F);
             break;
         case 0x07:  // NR22
+            if (ch2_.on) {
+                zombie_write(ch2_.volume, ch2_.env_period, ch2_.env_raise, ch2_.env_stopped, value);
+            }
             nr_[7] = value;
             ch2_.dac = (value & 0xF8) != 0 ? 1 : 0;
             if (!ch2_.dac) ch2_.on = 0;
@@ -196,11 +222,16 @@ void APU::write(uint8_t reg, uint8_t value) {
             nr_[8] = value;
             ch2_.freq = (ch2_.freq & 0x700) | value;
             break;
-        case 0x09:  // NR24
+        case 0x09: {  // NR24
+            const bool old_enable = (nr_[9] & 0x40) != 0;
+            const bool new_enable = (value & 0x40) != 0;
+            const bool trigger = (value & 0x80) != 0;
             nr_[9] = uint8_t(value & 0x47);
             ch2_.freq = (ch2_.freq & 0xFF) | ((value & 0x07) << 8);
-            if (value & 0x80) trigger_square(ch2_, false);
+            extra_length_clock(ch2_.length, ch2_.on, old_enable, new_enable, trigger);
+            if (trigger) trigger_square(ch2_, false);
             break;
+        }
         case 0x0A:  // NR30
             nr_[0x0A] = uint8_t(value & 0x80);
             ch3_.dac = (value & 0x80) != 0 ? 1 : 0;
@@ -217,16 +248,24 @@ void APU::write(uint8_t reg, uint8_t value) {
             nr_[0x0D] = value;
             ch3_.freq = (ch3_.freq & 0x700) | value;
             break;
-        case 0x0E:  // NR34
+        case 0x0E: {  // NR34
+            const bool old_enable = (nr_[0x0E] & 0x40) != 0;
+            const bool new_enable = (value & 0x40) != 0;
+            const bool trigger = (value & 0x80) != 0;
             nr_[0x0E] = uint8_t(value & 0x47);
             ch3_.freq = (ch3_.freq & 0xFF) | ((value & 0x07) << 8);
-            if (value & 0x80) trigger_wave();
+            extra_length_clock(ch3_.length, ch3_.on, old_enable, new_enable, trigger);
+            if (trigger) trigger_wave();
             break;
+        }
         case 0x10:  // NR41
             nr_[0x10] = uint8_t(value & 0x3F);
             ch4_.length = 64 - (value & 0x3F);
             break;
         case 0x11:  // NR42
+            if (ch4_.on) {
+                zombie_write(ch4_.volume, ch4_.env_period, ch4_.env_raise, ch4_.env_stopped, value);
+            }
             nr_[0x11] = value;
             ch4_.dac = (value & 0xF8) != 0 ? 1 : 0;
             if (!ch4_.dac) ch4_.on = 0;
@@ -234,10 +273,15 @@ void APU::write(uint8_t reg, uint8_t value) {
         case 0x12:  // NR43
             nr_[0x12] = value;
             break;
-        case 0x13:  // NR44
+        case 0x13: {  // NR44
+            const bool old_enable = (nr_[0x13] & 0x40) != 0;
+            const bool new_enable = (value & 0x40) != 0;
+            const bool trigger = (value & 0x80) != 0;
             nr_[0x13] = uint8_t(value & 0x47);
-            if (value & 0x80) trigger_noise();
+            extra_length_clock(ch4_.length, ch4_.on, old_enable, new_enable, trigger);
+            if (trigger) trigger_noise();
             break;
+        }
         case 0x14:  // NR50
             nr_[0x14] = value;
             break;
@@ -249,13 +293,55 @@ void APU::write(uint8_t reg, uint8_t value) {
     }
 }
 
+void APU::extra_length_clock(int& length, uint8_t& on, bool old_enable, bool new_enable,
+                             bool trigger) {
+    // Enabling the length counter on NRx4 clocks it once immediately if the
+    // next frame-sequencer step is not a length step (extra length clock).
+    if (!old_enable && new_enable && (fs_step_ & 1) && length > 0) {
+        --length;
+        if (length == 0 && !trigger) on = 0;
+    }
+}
+
+void APU::trigger_length(int& length, int max_length, uint8_t nrx4_offset) {
+    if (length != 0) return;
+    length = max_length;
+    // Extra length clock quirk: if length is enabled and the next sequencer
+    // step does not clock length, the reloaded counter is one shorter.
+    if ((nr_[nrx4_offset] & 0x40) && (fs_step_ & 1)) --length;
+}
+
+void APU::zombie_write(uint8_t& volume, uint8_t& env_period, uint8_t& env_raise,
+                       uint8_t& env_stopped, uint8_t value) {
+    const bool raise = (value & 0x08) != 0;
+    const uint8_t period = uint8_t(value & 0x07);
+    bool prevent = false;
+    if (raise != (env_raise != 0)) {
+        if (raise) {
+            if (!env_stopped && env_period == 0) volume = uint8_t(volume ^ 0x0F);
+            else volume = uint8_t((14 - int(volume)) & 0x0F);
+            prevent = true;
+        } else {
+            volume = uint8_t((16 - int(volume)) & 0x0F);
+        }
+    }
+    if (!env_stopped && !prevent && env_period == 0 && (period != 0 || raise)) {
+        volume = uint8_t((int(volume) + (raise ? 1 : -1)) & 0x0F);
+    }
+    env_period = period;
+    env_raise = raise ? 1 : 0;
+}
+
 void APU::trigger_square(SquareChannel& ch, bool is_ch1) {
     const uint8_t env = nr_[is_ch1 ? 0x02 : 0x07];
-    if (ch.length == 0) ch.length = 64;
+    trigger_length(ch.length, 64, is_ch1 ? 0x04 : 0x09);
     ch.timer = (2048 - ch.freq) * 4;
     ch.duty_pos = 0;
     ch.volume = uint8_t((env >> 4) & 0x0F);
     ch.env_timer = (env & 0x07) ? (env & 0x07) : 8;
+    ch.env_period = uint8_t(env & 0x07);
+    ch.env_raise = (env & 0x08) ? 1 : 0;
+    ch.env_stopped = 0;
     ch.on = ch.dac;
     if (is_ch1) {
         const uint8_t sweep = nr_[0x00];
@@ -297,7 +383,7 @@ void APU::sweep_calculate() {
 }
 
 void APU::trigger_wave() {
-    if (ch3_.length == 0) ch3_.length = 256;
+    trigger_length(ch3_.length, 256, 0x0E);
     ch3_.timer = (2048 - ch3_.freq) * 2;
     ch3_.pos = 0;
     ch3_.on = ch3_.dac;
@@ -305,7 +391,7 @@ void APU::trigger_wave() {
 }
 
 void APU::trigger_noise() {
-    if (ch4_.length == 0) ch4_.length = 64;
+    trigger_length(ch4_.length, 64, 0x13);
     const uint8_t env = nr_[0x11];
     const uint8_t poly = nr_[0x12];
     ch4_.timer = kNoiseDivisors[poly & 7] << ((poly >> 4) & 0x0F);
@@ -313,10 +399,17 @@ void APU::trigger_noise() {
     ch4_.on = ch4_.dac;
     ch4_.volume = uint8_t((env >> 4) & 0x0F);
     ch4_.env_timer = (env & 0x07) ? (env & 0x07) : 8;
+    ch4_.env_period = uint8_t(env & 0x07);
+    ch4_.env_raise = (env & 0x08) ? 1 : 0;
+    ch4_.env_stopped = 0;
 }
 
 void APU::clock_frame_sequencer() {
     if (!powered_) return;
+    if (fs_skip_) {
+        fs_skip_ = 0;
+        return;
+    }
     const int step = fs_step_;
     fs_step_ = uint8_t((fs_step_ + 1) & 7);
     if ((step & 1) == 0) clock_lengths();       // steps 0, 2, 4, 6
@@ -348,29 +441,30 @@ void APU::clock_sweep() {
 }
 
 void APU::clock_envelopes() {
-    auto step_square = [](SquareChannel& ch, uint8_t reg) {
-        const int period = reg & 0x07;
-        if (!ch.on || period == 0) return;
+    auto step_square = [](SquareChannel& ch) {
+        if (!ch.on || ch.env_period == 0 || ch.env_stopped) return;
         if (--ch.env_timer > 0) return;
-        ch.env_timer = period;
-        if (reg & 0x08) {
+        ch.env_timer = ch.env_period;
+        if (ch.env_raise) {
             if (ch.volume < 15) ch.volume = uint8_t(ch.volume + 1);
+            if (ch.volume == 15) ch.env_stopped = 1;
         } else {
             if (ch.volume > 0) ch.volume = uint8_t(ch.volume - 1);
+            if (ch.volume == 0) ch.env_stopped = 1;
         }
     };
-    step_square(ch1_, nr_[0x02]);
-    step_square(ch2_, nr_[0x07]);
+    step_square(ch1_);
+    step_square(ch2_);
 
-    const uint8_t env = nr_[0x11];
-    const int period = env & 0x07;
-    if (ch4_.on && period != 0) {
+    if (ch4_.on && ch4_.env_period != 0 && !ch4_.env_stopped) {
         if (--ch4_.env_timer <= 0) {
-            ch4_.env_timer = period;
-            if (env & 0x08) {
+            ch4_.env_timer = ch4_.env_period;
+            if (ch4_.env_raise) {
                 if (ch4_.volume < 15) ch4_.volume = uint8_t(ch4_.volume + 1);
+                if (ch4_.volume == 15) ch4_.env_stopped = 1;
             } else {
                 if (ch4_.volume > 0) ch4_.volume = uint8_t(ch4_.volume - 1);
+                if (ch4_.volume == 0) ch4_.env_stopped = 1;
             }
         }
     }
@@ -496,6 +590,7 @@ void APU::tick(int base_cycles) {
 void APU::serialize(StateIO& s) {
     s.boolean(powered_);
     s.value(fs_step_);
+    s.value(fs_skip_);
     s.array(nr_);
     s.array(wave_ram_);
     ch1_.io(s);
@@ -506,9 +601,24 @@ void APU::serialize(StateIO& s) {
     s.value(sum_left_);
     s.value(sum_right_);
     s.value(sum_cycles_);
-    if (s.reading()) {
-        samples_.clear();
+    // Pending output samples are part of the state: after loading, the
+    // audio queue is immediately identical (no silence gap, no loss).
+    uint32_t count = static_cast<uint32_t>(samples_.size());
+    s.value(count);
+    if (!s.ok()) {
+        if (s.reading()) samples_.clear();
+        return;
     }
+    if (s.reading()) {
+        if (count > (1u << 20)) {
+            s.fail();
+            samples_.clear();
+            return;
+        }
+        samples_.resize(count);
+    }
+    if (count > 0) s.raw(samples_.data(), count * sizeof(int16_t));
+    if (s.reading() && !s.ok()) samples_.clear();
 }
 
 }  // namespace polycore::gb

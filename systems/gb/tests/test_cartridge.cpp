@@ -122,6 +122,8 @@ GB_TEST(cart_type_and_size_mapping) {
         {0x01, Mapper::MBC1, false, false, false, false},
         {0x02, Mapper::MBC1, true, false, false, false},
         {0x03, Mapper::MBC1, true, true, false, false},
+        {0x05, Mapper::MBC2, true, false, false, false},
+        {0x06, Mapper::MBC2, true, true, false, false},
         {0x0F, Mapper::MBC3, false, true, true, false},
         {0x10, Mapper::MBC3, true, true, true, false},
         {0x11, Mapper::MBC3, false, false, false, false},
@@ -147,9 +149,10 @@ GB_TEST(cart_type_and_size_mapping) {
         CHECK_EQ(cart.header().has_rumble, c.rumble);
     }
 
-    // Unsupported cartridge types are rejected with a message
-    CHECK(!cart.load(make_rom(32768, 0x05, 0x00, 0x00, 0x00), &err));  // MBC2
+    // Unsupported cartridge types (MBC6, HuC, ...) are rejected with a message
+    CHECK(!cart.load(make_rom(32768, 0x20, 0x00, 0x00, 0x00), &err));  // MBC6
     CHECK(err.find("unsupported") != std::string::npos);
+    CHECK(err.find("0x20") != std::string::npos);
     CHECK(!cart.loaded());
     CHECK(!cart.load(make_rom(32768, 0xFF, 0x00, 0x00, 0x00), &err));
     CHECK(err.find("unsupported") != std::string::npos);
@@ -772,4 +775,217 @@ GB_TEST(cart_serialize) {
     restored.write_control(0x6000, 0x01);
     restored.write_control(0x4000, 0x08);
     CHECK_EQ(int(restored.read_ram(0xA000)), 11);
+}
+
+// ---------------------------------------------------------------------------
+// MBC2
+// ---------------------------------------------------------------------------
+
+GB_TEST(cart_mbc2) {
+    Cartridge cart;
+    std::string err;
+    std::vector<uint8_t> rom = make_rom(131072, 0x06, 0x00, 0x02, 0x00, "MBC2");
+    mark_banks(rom, 8);
+    CHECK(cart.load(rom, &err));
+    CHECK(cart.mapper() == Mapper::MBC2);
+    CHECK(cart.has_ram());
+    CHECK(cart.has_battery());
+    CHECK_EQ(cart.ram().size(), size_t(512));  // built-in 512 x 4 bit RAM
+    CHECK_EQ(cart.rom_banks(), size_t(8));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(1));
+
+    // 0x0000-0x3FFF with A8 = 1 selects the 4-bit ROM bank (0 -> 1)
+    cart.write_control(0x2100, 0x05);
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(5));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(5));
+    cart.write_control(0x2000, 0x00);  // A8 = 0 -> RAM enable register, not bank
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(5));
+    cart.write_control(0x0000, 0x0A);  // RAM enable
+    CHECK(cart.ram_enabled());
+    cart.write_control(0x0100, 0x00);  // A8 = 1 -> bank 0 -> 1
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(1));
+    // Only 4 bank bits are used; masked with the ROM size (8 banks -> 7)
+    cart.write_control(0x3F00, 0xFF);
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(7));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(7));
+
+    // RAM: only the low nibble is stored, reads return 0xF0 | nibble
+    cart.write_ram(0xA000, 0x5A);  // stores 0x0A
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xFA);
+    CHECK_EQ(int(cart.ram()[0]), 0x0A);
+    cart.write_ram(0xA000, 0xF5);  // stores 0x05
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xF5);
+    cart.write_ram(0xA001, 0xAB);
+    CHECK_EQ(int(cart.read_ram(0xA001)), 0xFB);
+    // 512-byte mirror: 0xA200 aliases 0xA000
+    cart.write_ram(0xA200, 0x0C);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xFC);
+
+    // RAM disabled: reads 0xFF, writes ignored
+    cart.write_control(0x0000, 0x00);
+    CHECK(!cart.ram_enabled());
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xFF);
+    cart.write_ram(0xA000, 0x00);
+    CHECK_EQ(int(cart.ram()[0]), 0x0C);
+
+    // Re-enable through any A8 = 0 address in 0x0000-0x3FFF (e.g. 0x0200)
+    cart.write_control(0x0200, 0x0A);
+    CHECK(cart.ram_enabled());
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xFC);
+
+    // Type 0x05 (no battery) also works and has no RTC trailer
+    std::vector<uint8_t> no_bat = make_rom(65536, 0x05, 0x00, 0x01, 0x00, "MBC2NB");
+    CHECK(cart.load(no_bat, &err));
+    CHECK(cart.mapper() == Mapper::MBC2);
+    CHECK(!cart.has_battery());
+    CHECK_EQ(cart.ram().size(), size_t(512));
+    CHECK_EQ(cart.save_ram_size(), size_t(512));
+    CHECK_EQ(cart.export_save_ram().size(), size_t(512));
+
+    // Save RAM export/import round trip
+    cart.write_control(0x0000, 0x0A);
+    cart.write_ram(0xA000, 0x07);
+    std::vector<uint8_t> blob = cart.export_save_ram();
+    std::vector<uint8_t> modified = blob;
+    modified[0] = 0x03;
+    CHECK(cart.import_save_ram(modified));
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xF3);
+    CHECK(!cart.import_save_ram(std::vector<uint8_t>(511, 0)));
+    CHECK(!cart.import_save_ram(std::vector<uint8_t>(513, 0)));
+}
+
+// ---------------------------------------------------------------------------
+// MBC3 RTC in the .sav file
+// ---------------------------------------------------------------------------
+
+GB_TEST(cart_mbc3_rtc_save_file) {
+    Cartridge cart;
+    std::string err;
+    const std::vector<uint8_t> rom = make_rom(65536, 0x10, 0x00, 0x01, 0x02, "RTCLOCK");
+    CHECK(cart.load(rom, &err));
+    uint32_t fake_now = 1700000000u;
+    cart.rtc().set_time_source([&fake_now]() { return fake_now; });
+    cart.rtc().reset();
+    cart.write_control(0x0000, 0x0A);
+    cart.write_ram(0xA000, 0x42);
+    // Set RTC 3d 02:03:05 (day 3, hours 2, minutes 3, seconds 5)
+    cart.write_control(0x4000, 0x08);
+    cart.write_ram(0xA000, 5);
+    cart.write_control(0x4000, 0x09);
+    cart.write_ram(0xA000, 3);
+    cart.write_control(0x4000, 0x0A);
+    cart.write_ram(0xA000, 2);
+    cart.write_control(0x4000, 0x0B);
+    cart.write_ram(0xA000, 3);
+    cart.write_control(0x4000, 0x0C);
+    cart.write_ram(0xA000, 0);
+    const uint32_t expected_secs = 3u * 86400u + 2u * 3600u + 3u * 60u + 5u;
+    CHECK_EQ(cart.rtc().live_seconds(), expected_secs);
+
+    const size_t ram_size = 8192;
+    CHECK_EQ(cart.ram().size(), ram_size);
+    CHECK_EQ(cart.save_ram_size(), ram_size + 16);
+    const std::vector<uint8_t> blob = cart.export_save_ram();
+    CHECK_EQ(blob.size(), ram_size + 16);
+    CHECK_EQ(int(blob[0]), 0x42);  // cartridge RAM first
+    CHECK_EQ(int(blob[ram_size + 0]), 'R');
+    CHECK_EQ(int(blob[ram_size + 1]), 'T');
+    CHECK_EQ(int(blob[ram_size + 2]), 'C');
+    CHECK_EQ(int(blob[ram_size + 3]), '1');
+    CHECK_EQ(int(blob[ram_size + 4]), 1);  // trailer version
+    CHECK_EQ(int(blob[ram_size + 5]), 0);  // flags: running, no carry
+    const auto read_le32 = [&](size_t off) {
+        return uint32_t(blob[off]) | (uint32_t(blob[off + 1]) << 8) |
+               (uint32_t(blob[off + 2]) << 16) | (uint32_t(blob[off + 3]) << 24);
+    };
+    CHECK_EQ(read_le32(ram_size + 6), expected_secs);
+    CHECK_EQ(read_le32(ram_size + 10), fake_now);
+
+    // Loading later adds the host time that passed in between (no time jump).
+    Cartridge restored;
+    CHECK(restored.load(rom, &err));
+    fake_now += 3600;
+    restored.rtc().set_time_source([&fake_now]() { return fake_now; });
+    CHECK(restored.import_save_ram(blob));
+    CHECK_EQ(restored.rtc().live_seconds(), expected_secs + 3600);
+    CHECK_EQ(int(restored.ram()[0]), 0x42);
+    // Latched registers reflect the advanced time: 3d 03:03:05
+    restored.write_control(0x0000, 0x0A);
+    restored.write_control(0x4000, 0x0A);
+    CHECK_EQ(int(restored.read_ram(0xA000)), 3);  // hours
+    restored.write_control(0x4000, 0x08);
+    CHECK_EQ(int(restored.read_ram(0xA000)), 5);  // seconds
+
+    // A save timestamp in the future never moves the clock backwards.
+    std::vector<uint8_t> future = blob;
+    const uint32_t future_host = fake_now + 500;
+    future[ram_size + 10] = static_cast<uint8_t>(future_host);
+    future[ram_size + 11] = static_cast<uint8_t>(future_host >> 8);
+    future[ram_size + 12] = static_cast<uint8_t>(future_host >> 16);
+    future[ram_size + 13] = static_cast<uint8_t>(future_host >> 24);
+    CHECK(restored.import_save_ram(future));
+    CHECK_EQ(restored.rtc().live_seconds(), expected_secs);
+
+    // Halted RTC: flagged in the trailer, host time does not advance it.
+    const uint32_t cart_live = cart.rtc().live_seconds();
+    cart.write_control(0x4000, 0x0C);
+    cart.write_ram(0xA000, 0x40);  // halt
+    std::vector<uint8_t> halted_blob = cart.export_save_ram();
+    CHECK_EQ(int(halted_blob[ram_size + 5]) & 1, 1);
+    CHECK_EQ(int(halted_blob[ram_size + 5]) & 2, 0);
+    Cartridge halted_cart;
+    CHECK(halted_cart.load(rom, &err));
+    fake_now += 7200;
+    halted_cart.rtc().set_time_source([&fake_now]() { return fake_now; });
+    CHECK(halted_cart.import_save_ram(halted_blob));
+    CHECK(halted_cart.rtc().halted());
+    CHECK_EQ(halted_cart.rtc().live_seconds(), cart_live);
+
+    // Wrap across the 512-day cycle sets the carry flag in the trailer.
+    std::vector<uint8_t> wrap = blob;
+    const uint32_t epoch = Rtc::kCycleSeconds;
+    const uint32_t wrap_secs = epoch - 5;
+    const uint32_t wrap_host = fake_now - (epoch + 10);
+    wrap[ram_size + 6] = static_cast<uint8_t>(wrap_secs);
+    wrap[ram_size + 7] = static_cast<uint8_t>(wrap_secs >> 8);
+    wrap[ram_size + 8] = static_cast<uint8_t>(wrap_secs >> 16);
+    wrap[ram_size + 9] = static_cast<uint8_t>(wrap_secs >> 24);
+    wrap[ram_size + 10] = static_cast<uint8_t>(wrap_host);
+    wrap[ram_size + 11] = static_cast<uint8_t>(wrap_host >> 8);
+    wrap[ram_size + 12] = static_cast<uint8_t>(wrap_host >> 16);
+    wrap[ram_size + 13] = static_cast<uint8_t>(wrap_host >> 24);
+    CHECK(restored.import_save_ram(wrap));
+    CHECK_EQ(restored.rtc().live_seconds(), 5u);
+    CHECK(restored.rtc().carry());
+
+    // Invalid trailers and wrong sizes are rejected without touching RAM.
+    std::vector<uint8_t> bad_magic = blob;
+    bad_magic[ram_size] = 'X';
+    CHECK(!restored.import_save_ram(bad_magic));
+    std::vector<uint8_t> bad_version = blob;
+    bad_version[ram_size + 4] = 2;
+    CHECK(!restored.import_save_ram(bad_version));
+    CHECK(!restored.import_save_ram(std::vector<uint8_t>(ram_size, 0)));
+    CHECK(!restored.import_save_ram(std::vector<uint8_t>(ram_size + 15, 0)));
+    CHECK_EQ(int(restored.ram()[0]), 0x42);  // untouched after rejected imports
+
+    // MBC3 without RTC stays a plain RAM-only save file.
+    Cartridge plain;
+    CHECK(plain.load(make_rom(65536, 0x13, 0x00, 0x01, 0x03, "NORTC"), &err));
+    CHECK(plain.has_ram());
+    CHECK(!plain.has_rtc());
+    CHECK_EQ(plain.save_ram_size(), size_t(32768));
+    CHECK_EQ(plain.export_save_ram().size(), size_t(32768));
+
+    // RTC-only cartridge (type 0x0F, no RAM) saves just the 16-byte trailer.
+    Cartridge rtc_only;
+    CHECK(rtc_only.load(make_rom(65536, 0x0F, 0x00, 0x01, 0x00, "RTCPURE"), &err));
+    CHECK(rtc_only.has_rtc());
+    CHECK(!rtc_only.has_ram());
+    CHECK_EQ(rtc_only.save_ram_size(), size_t(16));
+    std::vector<uint8_t> rtc_blob = rtc_only.export_save_ram();
+    CHECK_EQ(rtc_blob.size(), size_t(16));
+    CHECK_EQ(int(rtc_blob[0]), 'R');
+    CHECK(rtc_only.import_save_ram(rtc_blob));
+    CHECK(!rtc_only.import_save_ram(std::vector<uint8_t>(0, 0)));
 }

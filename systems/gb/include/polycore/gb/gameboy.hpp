@@ -16,12 +16,12 @@
 
 namespace polycore::gb {
 
-// Complete Game Boy / Game Boy Color machine (starts in the post-boot state,
-// no boot ROM is bundled or needed).
+// Complete Game Boy / Game Boy Color machine. Starts in the post-boot state
+// unless a user-supplied boot ROM is set (no boot ROM is bundled).
 class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
-    static constexpr uint32_t kStateVersion = 1;
+    static constexpr uint32_t kStateVersion = 2;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
 
@@ -32,9 +32,27 @@ public:
 
     // Loads a ROM image and resets the machine. Returns false on error.
     bool load_rom(std::vector<uint8_t> rom, std::string* error = nullptr);
-    // Resets CPU/PPU/APU/timers/RAM to the post-boot state for the loaded cart.
+    // Resets the machine. With a matching boot ROM set, the CPU starts at 0x0000
+    // with power-on register/PPU/APU/timer state and the boot ROM mapped; without
+    // one, the post-boot state is used.
     void reset();
     bool loaded() const { return cart_.loaded(); }
+
+    // User-supplied boot ROM: 256 bytes (DMG) or 2304 bytes (CGB, mapped at
+    // 0x0000-0x00FF and 0x0200-0x08FF). Empty clears all boot ROMs.
+    bool set_boot_rom(std::vector<uint8_t> data, std::string* error = nullptr);
+    void clear_boot_rom();
+    bool has_boot_rom() const { return !dmg_boot_.empty() || !cgb_boot_.empty(); }
+    bool boot_rom_active() const { return boot_enabled_; }
+
+    // Hardware mode: 0 = auto (CGB if the cartridge supports CGB, else DMG),
+    // 1 = DMG, 2 = CGB. A DMG cartridge on CGB hardware runs in DMG
+    // compatibility mode. Returns false on invalid mode or a CGB-only
+    // cartridge forced onto DMG hardware. Resets when a ROM is loaded.
+    bool set_hardware_mode(int mode, std::string* error = nullptr);
+    int hardware_mode() const { return requested_hardware_; }
+    bool hardware_cgb() const { return hardware_cgb_; }
+    bool dmg_compat() const { return dmg_compat_; }
 
     const CartridgeHeader& header() const { return cart_.header(); }
     Mapper mapper() const { return cart_.mapper(); }
@@ -82,8 +100,9 @@ public:
     std::vector<uint8_t> save_state();
     bool load_state(const std::vector<uint8_t>& data, std::string* error = nullptr);
 
-    // Battery-backed cartridge RAM (the frontend persists the bytes).
-    std::vector<uint8_t> save_ram() const { return cart_.ram(); }
+    // Battery save file (.sav): cartridge RAM plus a 16-byte RTC trailer for
+    // MBC3 RTC cartridges. The frontend persists the returned bytes.
+    std::vector<uint8_t> save_ram();
     bool load_save_ram(const std::vector<uint8_t>& data);
 
     // GBBus
@@ -112,8 +131,17 @@ private:
     uint8_t if_ = 0x01;      // post-boot: VBlank flag set (0xE1)
     uint8_t ie_ = 0x00;
     bool cgb_ = false;
+    bool hardware_cgb_ = false;
+    bool dmg_compat_ = false;
+    uint8_t requested_hardware_ = 0;  // 0 auto, 1 DMG, 2 CGB
     bool double_speed_ = false;
     uint8_t key1_prepare_ = 0;
+
+    // Boot ROM: dmg_boot_ = 0x100 bytes, cgb_boot_ = 0x900 bytes
+    std::vector<uint8_t> dmg_boot_;
+    std::vector<uint8_t> cgb_boot_;
+    bool boot_enabled_ = false;
+    bool boot_cgb_active_ = false;
 
     // OAM DMA
     uint8_t dma_source_ = 0;
@@ -126,6 +154,7 @@ private:
     uint16_t hdma_dest_ = 0;
     uint8_t hdma_blocks_ = 0x7F;  // remaining blocks - 1 (0x7F -> reads 0xFF)
     uint8_t hdma_active_ = 0;
+    uint16_t hdma_pause_ = 0;     // CPU M-cycles still paused by HDMA/GDMA
 
     uint32_t instruction_count_ = 0;
 
@@ -133,6 +162,12 @@ private:
     uint8_t fs_prev_ = 0;
 
     void init_io();
+    const std::vector<uint8_t>& active_boot_rom() const {
+        return boot_cgb_active_ ? cgb_boot_ : dmg_boot_;
+    }
+    bool dma_bus_conflict() const { return dma_remaining_ != 0 && dma_delay_ == 0; }
+    uint8_t read_raw(uint16_t addr);
+    void write_raw(uint16_t addr, uint8_t value);
     uint8_t read_wram(uint16_t addr);
     void write_wram(uint16_t addr, uint8_t value);
     uint8_t read_io(uint8_t reg);

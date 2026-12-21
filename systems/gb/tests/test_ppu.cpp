@@ -20,8 +20,8 @@ struct PpuFixture {
     TestIrqSink irq;
     PPU ppu{&irq};
 
-    explicit PpuFixture(bool cgb = false) {
-        ppu.reset(cgb);
+    explicit PpuFixture(bool cgb = false, bool compat = false) {
+        ppu.reset(cgb, compat);
         irq.clear();
     }
 
@@ -62,7 +62,7 @@ GB_TEST(ppu_reset_registers) {
     CHECK_EQ(f.ppu.read_reg(0x47), 0xFC);  // BGP
     CHECK_EQ(f.ppu.read_reg(0x4A), 0x00);
     CHECK_EQ(f.ppu.read_reg(0x4B), 0x00);
-    CHECK_EQ(f.ppu.read_reg(0x4D), 0xFF);  // VBK not present in DMG mode
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFF);  // VBK not present in DMG mode
     CHECK_EQ(f.ppu.read_reg(0x68), 0xFF);  // CGB palette registers: 0xFF in DMG mode
     CHECK_EQ(f.ppu.read_reg(0x6C), 0xFF);
     CHECK_EQ(f.ppu.mode(), 2);
@@ -73,8 +73,10 @@ GB_TEST(ppu_reset_registers) {
     CHECK(f.ppu.owns_register(0x4B));
     CHECK(f.ppu.owns_register(0x68));
     CHECK(!f.ppu.owns_register(0x46));  // OAM DMA lives in the machine
-    CHECK(!f.ppu.owns_register(0x4C));  // KEY1 lives in the machine
+    CHECK(!f.ppu.owns_register(0x4C));  // KEY0 lives in the machine
+    CHECK(!f.ppu.owns_register(0x4D));  // KEY1 lives in the machine
     CHECK(!f.ppu.owns_register(0x4E));
+    CHECK(f.ppu.owns_register(0x4F));   // VBK
 }
 
 GB_TEST(ppu_stat_register_mask) {
@@ -325,14 +327,14 @@ GB_TEST(ppu_cgb_palette_registers) {
 GB_TEST(ppu_cgb_vram_banking) {
     PpuFixture f(true);
     f.lcd_off();
-    CHECK_EQ(f.ppu.read_reg(0x4D), 0xFE);  // VBK = 0
-    f.ppu.write_reg(0x4D, 0x01);
-    CHECK_EQ(f.ppu.read_reg(0x4D), 0xFF);
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFE);  // VBK = 0
+    f.ppu.write_reg(0x4F, 0x01);
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFF);
     f.ppu.write_vram(0x0000, 0x10);
-    f.ppu.write_reg(0x4D, 0x00);
+    f.ppu.write_reg(0x4F, 0x00);
     f.ppu.write_vram(0x0000, 0x20);
-    f.ppu.write_reg(0x4D, 0x03);  // only bit 0 is used
-    CHECK_EQ(f.ppu.read_reg(0x4D), 0xFF);
+    f.ppu.write_reg(0x4F, 0x03);  // only bit 0 is used
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFF);
     f.ppu.write_vram(0x0001, 0x30);
     CHECK_EQ(f.ppu.read_vram_bank(0, 0x0000), 0x20);
     CHECK_EQ(f.ppu.read_vram_bank(1, 0x0000), 0x10);
@@ -342,8 +344,8 @@ GB_TEST(ppu_cgb_vram_banking) {
     // DMG mode: VBK is not writable
     PpuFixture d(false);
     d.lcd_off();
-    d.ppu.write_reg(0x4D, 0x01);
-    CHECK_EQ(d.ppu.read_reg(0x4D), 0xFF);
+    d.ppu.write_reg(0x4F, 0x01);
+    CHECK_EQ(d.ppu.read_reg(0x4F), 0xFF);
     d.ppu.write_vram(0x0000, 0x99);
     CHECK_EQ(d.ppu.read_vram_bank(0, 0x0000), 0x99);
     CHECK_EQ(d.ppu.read_vram_bank(1, 0x0000), 0x00);
@@ -847,4 +849,185 @@ GB_TEST(ppu_serialize_roundtrip) {
     CHECK_EQ(b.line(), a.ppu.line());
     CHECK_EQ(b.mode(), a.ppu.mode());
     CHECK_EQ(std::memcmp(b.framebuffer(), a.ppu.framebuffer(), sizeof(uint32_t) * 160 * 144), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Mid-scanline effects and DMG compatibility mode
+// ---------------------------------------------------------------------------
+
+GB_TEST(ppu_mid_scanline_register_changes) {
+    PpuFixture f;
+    f.lcd_off();
+    f.fill_tile(0, 0x0000, 0xFF, 0x00);  // tile 0: index 1
+    f.fill_tile(0, 0x0010, 0x00, 0xFF);  // tile 1: index 2
+    for (int i = 0; i < 0x400; ++i) f.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    f.ppu.write_reg(0x47, 0xE4);
+
+    // Line starts with BGP identity -> index 1 = kCol1. At dot 112 (x = 20)
+    // BGP changes to 0x1B, swapping colors 1 and 2 for the remaining pixels.
+    f.ppu.write_reg(0x40, 0x00);
+    f.ppu.write_reg(0x40, 0x91);
+    f.ppu.tick(80);
+    CHECK_EQ(f.ppu.mode(), 3);
+    CHECK_EQ(f.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(f.ppu.pixel(159, 0), kCol1);
+    f.ppu.tick(32);
+    CHECK_EQ(f.ppu.dot(), 112);
+    f.ppu.write_reg(0x47, 0x1B);
+    CHECK_EQ(f.ppu.pixel(19, 0), kCol1);  // already drawn
+    CHECK_EQ(f.ppu.pixel(20, 0), kCol2);  // re-rendered from x = dot - 92
+    CHECK_EQ(f.ppu.pixel(159, 0), kCol2);
+
+    // A write within the 12-dot startup delay affects the whole line.
+    f.ppu.write_reg(0x40, 0x00);
+    f.ppu.write_reg(0x40, 0x91);
+    f.ppu.write_reg(0x47, 0xE4);
+    f.ppu.tick(80 + 4);  // dot 84 -> x = -8 -> clamp 0
+    f.ppu.write_reg(0x47, 0x1B);
+    CHECK_EQ(f.ppu.pixel(0, 0), kCol2);
+    CHECK_EQ(f.ppu.pixel(159, 0), kCol2);
+
+    // Writes after mode 3 do not touch the finished line.
+    f.ppu.write_reg(0x40, 0x00);
+    f.ppu.write_reg(0x40, 0x91);
+    f.ppu.write_reg(0x47, 0xE4);
+    f.ppu.tick(80 + 172 + 10);  // mode 0 of line 0
+    CHECK_EQ(f.ppu.mode(), 0);
+    f.ppu.write_reg(0x47, 0x1B);
+    CHECK_EQ(f.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(f.ppu.pixel(159, 0), kCol1);
+
+    // Mid-scanline SCX change: map cell 0 = tile 0, cell 1 = tile 1, ...
+    PpuFixture s;
+    s.lcd_off();
+    s.fill_tile(0, 0x0000, 0xFF, 0x00);  // index 1
+    s.fill_tile(0, 0x0010, 0x00, 0xFF);  // index 2
+    for (int i = 0; i < 0x400; ++i) s.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    s.ppu.write_vram_bank(0, 0x1801, 1);  // cell 1 = tile 1
+    s.ppu.write_reg(0x47, 0xE4);
+    s.ppu.write_reg(0x43, 0x00);          // SCX = 0
+    s.ppu.write_reg(0x40, 0x00);
+    s.ppu.write_reg(0x40, 0x91);
+    s.ppu.tick(80);
+    CHECK_EQ(s.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(s.ppu.pixel(8, 0), kCol2);
+    s.ppu.tick(24);  // dot 104 -> x = 12
+    s.ppu.write_reg(0x43, 0x08);  // SCX = 8: x 12..15 now sample map cell 2 (tile 0)
+    CHECK_EQ(s.ppu.pixel(11, 0), kCol2);  // already drawn cell 1
+    CHECK_EQ(s.ppu.pixel(12, 0), kCol1);
+    CHECK_EQ(s.ppu.pixel(15, 0), kCol1);
+
+    // Window line counter is incremented once per scanline, even when a
+    // mid-scanline register write re-renders part of the line.
+    PpuFixture w;
+    w.lcd_off();
+    w.fill_tile(0, 0x0000, 0xFF, 0x00);
+    for (int i = 0; i < 0x400; ++i) w.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    w.ppu.write_reg(0x47, 0xE4);
+    w.ppu.write_reg(0x4A, 0x00);  // WY = 0
+    w.ppu.write_reg(0x4B, 0x07);  // WX = 7 (window covers the whole line)
+    w.render_line(0, 0xB1);       // LCD on, window on, tile data 0x8000
+    CHECK_EQ(w.ppu.mode(), 3);
+    CHECK_EQ(w.ppu.window_line(), 1);
+    w.ppu.tick(24);               // dot 104, x = 12
+    w.ppu.write_reg(0x47, 0x1B);
+    CHECK_EQ(w.ppu.pixel(0, 0), kCol1);   // prefix unchanged
+    CHECK_EQ(w.ppu.pixel(20, 0), kCol2);  // suffix re-rendered
+    CHECK_EQ(w.ppu.window_line(), 1);     // no double increment
+    w.ppu.tick(432);              // dot 104 -> line 1, dot 80 (mode 3)
+    CHECK_EQ(w.ppu.line(), 1);
+    CHECK_EQ(w.ppu.mode(), 3);
+    CHECK_EQ(w.ppu.window_line(), 2);
+}
+
+GB_TEST(ppu_dmg_compat_mode_rendering) {
+    PpuFixture f(false, true);  // CGB hardware, DMG compatibility mode
+    CHECK(f.ppu.compat());
+    CHECK(!f.ppu.cgb());
+    f.lcd_off();
+
+    // VBK is disabled (only full CGB mode has VRAM banking)
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFF);
+    f.ppu.write_reg(0x4F, 0x01);
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFF);
+    f.ppu.write_vram(0x0000, 0x11);
+    CHECK_EQ(f.ppu.read_vram_bank(0, 0x0000), 0x11);
+    CHECK_EQ(f.ppu.read_vram_bank(1, 0x0000), 0x00);
+
+    f.fill_tile(0, 0x0000, 0xFF, 0x00);  // tile 0: index 1
+    f.fill_tile(0, 0x0010, 0x00, 0xFF);  // tile 1: index 2
+    f.fill_tile(0, 0x0020, 0xFF, 0xFF);  // tile 2: index 3
+    for (int i = 0; i < 0x400; ++i) f.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    f.ppu.write_vram_bank(0, 0x1801, 1);  // cell 1 = tile 1
+
+    // CGB attribute map in VRAM bank 1 must be ignored in compat mode.
+    f.ppu.write_vram_bank(1, 0x1800, 0xE0 | 0x08 | 0x01);  // flip+bank+palette 1
+    f.ppu.write_vram_bank(1, 0x1801, 0x20 | 0x08 | 0x02);
+
+    // BG palette 0: color 0 = black, 1 = red, 2 = green, 3 = blue
+    f.ppu.write_reg(0x68, 0x80);
+    const uint8_t bg_colors[8] = {0x00, 0x00, 0x1F, 0x00, 0xE0, 0x03, 0x00, 0x7C};
+    for (uint8_t b : bg_colors) f.ppu.write_reg(0x69, b);
+    // OBJ palette 0: color 3 = blue; OBJ palette 1: color 3 = yellow
+    f.ppu.write_reg(0x6A, 0x80);
+    for (uint8_t b : bg_colors) f.ppu.write_reg(0x6B, b);
+    f.ppu.write_reg(0x6A, 0x88);  // palette 1
+    const uint8_t obj1[8] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x03};
+    for (uint8_t b : obj1) f.ppu.write_reg(0x6B, b);
+
+    f.ppu.write_reg(0x47, 0xE4);  // BGP identity
+    f.ppu.write_reg(0x48, 0xE4);  // OBP0 identity
+    f.ppu.write_reg(0x49, 0xE4);  // OBP1 identity
+
+    // Sprite 0 at screen (16, 16), tile 2 (index 3), OBP0 (attr bit 4 = 0)
+    for (int i = 0; i < 0xA0; ++i) f.ppu.write_oam(uint16_t(i), 0);
+    f.ppu.write_oam(0, 32);      // Y = 16 + 16
+    f.ppu.write_oam(1, 24);      // X = 16 + 8
+    f.ppu.write_oam(2, 2);       // tile 2
+    f.ppu.write_oam(3, 0x00);    // OBP0
+    f.render_line(0, 0x93);      // LCD on, BG + OBJ on
+
+    // BGP indexes CGB BG palette 0; attributes (palette 1, flips) ignored.
+    CHECK_EQ(f.ppu.pixel(0, 0), 0xFFFF0000u);  // tile 0 index 1 -> color 1 red
+    CHECK_EQ(f.ppu.pixel(8, 0), 0xFF00FF00u);  // tile 1 index 2 -> color 2 green
+    // Sprite (screen y = 16): OBP0 identity -> color 3 of OBJ palette 0 = blue
+    f.render_line(16, 0x93);
+    CHECK_EQ(f.ppu.pixel(16, 16), 0xFF0000FFu);
+
+    // BGP 0x1B swaps colors 1 and 2
+    f.ppu.write_reg(0x47, 0x1B);
+    f.render_line(0, 0x93);
+    CHECK_EQ(f.ppu.pixel(0, 0), 0xFF00FF00u);
+    CHECK_EQ(f.ppu.pixel(8, 0), 0xFFFF0000u);
+
+    // OAM attribute bit 4 selects OBJ palette 1; OBP1 still maps the shade.
+    f.lcd_off();  // OAM is only writable while the LCD is off
+    f.ppu.write_oam(3, 0x10);
+    f.render_line(16, 0x93);
+    CHECK_EQ(f.ppu.pixel(16, 16), 0xFFFFFF00u);  // yellow
+
+    // Serialization keeps the compatibility flag.
+    StateIO out;
+    f.ppu.serialize(out);
+    std::vector<uint8_t> blob = out.take();
+    TestIrqSink irq;
+    PPU restored(&irq);
+    StateIO in = StateIO::reader(blob);
+    restored.serialize(in);
+    CHECK(in.ok());
+    CHECK(restored.compat());
+    CHECK(!restored.cgb());
+    CHECK_EQ(restored.pixel(0, 0), f.ppu.pixel(0, 0));
+
+    // Without a boot ROM the compat palettes start as DMG-like colors.
+    PpuFixture seed(false, true);
+    seed.lcd_off();
+    seed.fill_tile(0, 0x0000, 0xFF, 0x00);  // index 1
+    seed.fill_tile(0, 0x0010, 0x00, 0xFF);  // index 2
+    for (int i = 0; i < 0x400; ++i) seed.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    seed.ppu.write_vram_bank(0, 0x1801, 1);
+    seed.ppu.write_reg(0x47, 0xE4);
+    seed.render_line(0, 0x91);
+    CHECK_EQ(seed.ppu.pixel(0, 0), 0xFF8CAD08u);  // index 1 -> RGB555 shade 1
+    CHECK_EQ(seed.ppu.pixel(8, 0), 0xFF316331u);  // index 2 -> RGB555 shade 2
 }

@@ -22,6 +22,9 @@ public:
 
     void set_irq_sink(IrqSink* irq) { irq_ = irq; }
     void set_cgb(bool cgb) { cgb_ = cgb; }
+    // Level of DIV bit 4/5 at the moment NR52 powers the APU on (frame
+    // sequencer delay quirk). The machine feeds this before the NR52 write.
+    void set_div_apu_level(bool high) { div_high_ = high; }
     void reset();
 
     // Advance by base-clock cycles (4.194304 MHz).
@@ -37,6 +40,16 @@ public:
     void clear_samples() { samples_.clear(); }
 
     bool powered() const { return powered_; }
+
+    // Introspection for tests/debugging.
+    uint8_t frame_step() const { return fs_step_; }
+    bool frame_skip_pending() const { return fs_skip_ != 0; }
+    uint8_t channel_volume(int index) const {
+        if (index == 0) return ch1_.volume;
+        if (index == 1) return ch2_.volume;
+        if (index == 3) return ch4_.volume;
+        return 0;
+    }
 
     void serialize(StateIO& s);
 
@@ -54,6 +67,9 @@ private:
         uint8_t sweep_negate_used = 0;
         int sweep_timer = 0;
         int sweep_shadow = 0;
+        uint8_t env_period = 0;
+        uint8_t env_raise = 0;
+        uint8_t env_stopped = 0;
         void io(StateIO& s);
     };
     struct WaveChannel {
@@ -74,6 +90,9 @@ private:
         int timer = 0;
         int env_timer = 0;
         uint16_t lfsr = 0x7FFF;
+        uint8_t env_period = 0;
+        uint8_t env_raise = 0;
+        uint8_t env_stopped = 0;
         void io(StateIO& s);
     };
 
@@ -81,6 +100,8 @@ private:
     bool cgb_ = false;
     bool powered_ = false;
     uint8_t fs_step_ = 0;
+    uint8_t fs_skip_ = 0;  // DMG power-on delay: skip the next sequencer edge
+    bool div_high_ = false;
     uint8_t nr_[0x20] = {};  // FF10..FF2F (NR10..NR52 area)
     uint8_t wave_ram_[16] = {};
     SquareChannel ch1_;
@@ -102,6 +123,11 @@ private:
     void trigger_noise();
     void sweep_calculate();
     void clock_lengths();
+    void extra_length_clock(int& length, uint8_t& on, bool old_enable, bool new_enable,
+                            bool trigger);
+    void trigger_length(int& length, int max_length, uint8_t nrx4_offset);
+    void zombie_write(uint8_t& volume, uint8_t& env_period, uint8_t& env_raise,
+                      uint8_t& env_stopped, uint8_t value);
     void clock_sweep();
     void clock_envelopes();
     void clock_square(SquareChannel& ch);

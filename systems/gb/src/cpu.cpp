@@ -40,6 +40,25 @@ void CPU::reset(bool cgb) {
     set_post_boot_registers(cgb);
 }
 
+void CPU::power_on_reset() {
+    a = 0;
+    f = 0;
+    b = 0;
+    c = 0;
+    d = 0;
+    e = 0;
+    h = 0;
+    l = 0;
+    sp = 0;
+    pc = 0;
+    ime = false;
+    ei_pending = false;
+    halted = false;
+    halt_bug = false;
+    locked = false;
+    cycles_ = 0;
+}
+
 // ---------------------------------------------------------------------------
 // Bus helpers
 // ---------------------------------------------------------------------------
