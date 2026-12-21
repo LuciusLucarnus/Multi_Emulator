@@ -1,0 +1,82 @@
+/**
+ * PolyCore – NES cartridge (mapper) interface and registry.
+ *
+ * Mappers translate CPU accesses ($4020-$FFFF) and PPU pattern-table
+ * accesses ($0000-$1FFF) to cartridge ROM/RAM. Additional mappers register
+ * themselves with registerMapper(id, class).
+ */
+export class Mapper {
+  /** @param {import('./NesCartridge.js').NesCartridge} cartridge */
+  constructor(cartridge) {
+    this.cartridge = cartridge;
+    this.id = cartridge.mapperId;
+    this.name = 'Mapper';
+  }
+
+  reset() {}
+
+  /** CPU read in $4020-$FFFF. */
+  cpuRead(address) {
+    return 0;
+  }
+
+  /** CPU write in $4020-$FFFF. */
+  cpuWrite(address, value) {}
+
+  /** PPU read in $0000-$1FFF (pattern tables). */
+  ppuRead(address) {
+    return 0;
+  }
+
+  /** PPU write in $0000-$1FFF (CHR RAM). */
+  ppuWrite(address, value) {}
+
+  /** PRG RAM helpers (offset 0x0000-0x1FFF = $6000-$7FFF). */
+  readPrgRam(offset) {
+    const ram = this.cartridge.prgRam;
+    if (!ram || ram.length === 0) return 0;
+    return ram[offset % ram.length];
+  }
+
+  writePrgRam(offset, value) {
+    const ram = this.cartridge.prgRam;
+    if (!ram || ram.length === 0) return;
+    ram[offset % ram.length] = value & 0xff;
+  }
+
+  saveState() {
+    return {};
+  }
+
+  loadState(state) {
+    // nothing by default
+  }
+}
+
+const registry = new Map();
+
+/** Register a mapper class for a mapper number. */
+export function registerMapper(id, mapperClass) {
+  registry.set(id, mapperClass);
+  return mapperClass;
+}
+
+/** Instantiate the mapper for a cartridge. Throws for unsupported mappers. */
+export function createMapper(cartridge) {
+  const MapperClass = registry.get(cartridge.mapperId);
+  if (!MapperClass) {
+    const supported = [...registry.keys()].sort((a, b) => a - b).join(', ');
+    throw new Error(
+      `NES mapper ${cartridge.mapperId} is not supported yet (supported mappers: ${supported || 'none'})`,
+    );
+  }
+  return new MapperClass(cartridge);
+}
+
+export function supportedMappers() {
+  return [...registry.keys()].sort((a, b) => a - b);
+}
+
+export function isMapperSupported(id) {
+  return registry.has(id);
+}
