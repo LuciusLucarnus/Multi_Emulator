@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { RomLoader } from '../../core/Cartridge.js';
+import { NES_PALETTE_RGB, Nes, registerNesRomFormat } from '../../systems/nes/index.js';
+import { buildMmc1Rom, buildMmc3Rom } from '../../scripts/make-test-rom.js';
+import { bytesEqual, paletteRgb, pixelAt } from '../helpers/fixtures.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const MMC1_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc1-scroll.nes');
+const MMC3_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc3.nes');
+
+const BLUE = 0x12;
+const WHITE = 0x30;
+const RED = 0x16;
+const GREEN = 0x2a;
+
+function loadRom(path, title) {
+  const bytes = new Uint8Array(readFileSync(path));
+  const loader = new RomLoader();
+  registerNesRomFormat(loader);
+  const cartridge = loader.load(bytes, { title });
+  const sys = new Nes(cartridge, { sampleRate: 44100 });
+  return { sys, cartridge, bytes };
+}
+
+function rgb(index) {
+  return paletteRgb(NES_PALETTE_RGB, index);
+}
+
+test('MMC1 demo ROM image is valid iNES, matches the generator and uses mapper 1', () => {
+  const { cartridge, bytes, sys } = loadRom(MMC1_PATH, 'PolyCore MMC1 Scroll Demo');
+  assert.equal(bytes[0], 0x4e);
+  assert.equal(bytes[1], 0x45);
+  assert.equal(bytes[2], 0x53);
+  assert.equal(bytes[3], 0x1a);
+  assert.equal(bytes[4], 4, 'four 16 KiB PRG banks');
+  assert.equal(bytes[5], 2, 'two 8 KiB CHR banks');
+  assert.equal(bytes[6], 0x11, 'vertical mirroring, mapper 1 low nibble');
+  assert.equal(bytes[7], 0x00, 'mapper 1 high nibble, iNES 1.0');
+  assert.equal(cartridge.header.mapper, 1);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.mirroring, 'vertical');
+  assert.equal(cartridge.prgRom.length, 65536);
+  assert.equal(cartridge.chrRom.length, 16384);
+  assert.equal(sys.mapper.name, 'MMC1');
+  assert.equal(bytes.length, 16 + 65536 + 16384);
+  assert.equal(bytesEqual(buildMmc1Rom(), bytes), true, 'checked-in ROM is up to date with the generator');
+});
+
+test('MMC1 demo: boot, scrolling, sprites, OAM DMA and runtime register setup', () => {
+  const { sys } = loadRom(MMC1_PATH, 'PolyCore MMC1 Scroll Demo');
+  for (let i = 0; i < 8; i++) sys.runFrame();
+  assert.equal(sys.mapper.name, 'MMC1');
+  assert.equal(sys.mapper.control, 0x0e, 'vertical mirroring, PRG mode 3, 8 KiB CHR');
+  assert.equal(sys.ppu.mirroring, 'vertical');
+  assert.equal(sys.ppu.ctrl, 0x80);
+  assert.equal(sys.ppu.mask, 0x1e);
+  assert.equal(sys.ram[0x03], 0xa0, 'initial PRG bank 0 signature read from $8000');
+
+  const frame = sys.ram[0x01];
+  const scroll = sys.ram[0x00];
+  assert.ok(frame >= 5, `frame counter advanced (${frame})`);
+  assert.equal(scroll, frame, 'scroll advances one pixel per NMI');
+  assert.equal(sys.ram[0x0207], (frame * 2) & 0xff, 'sprite 1 X follows the frame counter');
+  assert.deepEqual(Array.from(sys.ppu.oam.subarray(0, 8)), [79, 3, 0, 100, 119, 3, 1, sys.ram[0x0207]]);
+  assert.equal(sys.ppu.oam[8], 0xf0, 'remaining OAM entries hide sprites');
+
+  sys.runFrame();
+  assert.equal(sys.ram[0x00], (scroll + 1) & 0xff, 'scroll increments each frame');
+  assert.equal(sys.ram[0x01], (frame + 1) & 0xff, 'NMI frame counter increments');
+
+  const fb = sys.ppu.framebuffer;
+  // Static sprite 0: ball row 0 is opaque at X+3/X+4, colour 1 of sprite palette 0 = $16.
+  assert.deepEqual(pixelAt(fb, 103, 80), rgb(RED), 'sprite 0 pixel');
+  // Moving sprite 1: the framebuffer shows the previous frame, so the OAM X
+  // currently stored is two pixels ahead of the one that was rendered.
+  const shownX = (sys.ppu.oam[7] - 2 + 3) & 0xff;
+  assert.equal(shownX <= 252, true);
+  assert.deepEqual(pixelAt(fb, shownX, 120), rgb(GREEN), 'sprite 1 pixel (palette 1 colour 1)');
+  assert.deepEqual(pixelAt(fb, shownX - 1, 120), rgb(BLUE), 'background next to sprite 1');
+
+  // Background scrolling: the frame in the framebuffer was rendered with the
+  // scroll value written two NMIs ago (RAM scroll - 2).
+  const displayedScroll = (sys.ram[0x00] - 2) & 0xff;
+  assert.ok(displayedScroll > 2 && displayedScroll < 100, `scroll ${displayedScroll}`);
+  const boundary = 256 - displayedScroll;
+  // NT0 (tile 1 = colour 3 = $12) on the left, NT1 (tile 2 = colour 1 = $30) on the right.
+  assert.deepEqual(pixelAt(fb, boundary - 1, 50), rgb(BLUE), 'last NT0 pixel before wrap');
+  assert.deepEqual(pixelAt(fb, boundary, 50), rgb(WHITE), 'first NT1 pixel after wrap');
+  assert.deepEqual(pixelAt(fb, 0, 50), rgb(BLUE));
+  assert.deepEqual(pixelAt(fb, 255, 50), rgb(WHITE));
+});
+
+test('MMC1 demo: PRG bank register switches $8000 to bank 1 at frame 30', () => {
+  const { sys, cartridge } = loadRom(MMC1_PATH, 'PolyCore MMC1 Scroll Demo');
+  for (let i = 0; i < 29; i++) sys.runFrame();
+  assert.equal(sys.ram[0x04], 0, 'bank 1 not read yet');
+  assert.equal(sys.mapper.prgBank, 0);
+  assert.equal(sys.bus.read8(0x8000), 0xa0, 'bank 0 visible at $8000');
+
+  for (let i = 0; i < 6; i++) sys.runFrame(); // crosses frame 30
+  assert.equal(sys.mapper.prgBank, 1);
+  assert.equal(sys.ram[0x03], 0xa0);
+  assert.equal(sys.ram[0x04], 0xa1, 'bank 1 signature read at $8000 after switching');
+  assert.equal(sys.bus.read8(0x8000), 0xa1);
+  // $C000-$FFFF stays fixed to the last 16 KiB bank (PRG mode 3) so code keeps running.
+  assert.equal(sys.mapper.prgBankHigh(), 3);
+  const resetOpcode = cartridge.prgRom[0xc000];
+  assert.equal(sys.bus.read8(0xc000), resetOpcode, 'fixed high bank still maps bank 3');
+});
+
+test('MMC1 demo: CHR bank register switches to the second 8 KiB bank at frame 60', () => {
+  const { sys } = loadRom(MMC1_PATH, 'PolyCore MMC1 Scroll Demo');
+  for (let i = 0; i < 40; i++) sys.runFrame();
+  assert.equal(sys.mapper.chrBank0, 0, 'still using CHR bank 0');
+  assert.equal(sys.ram[0x04], 0xa1, 'PRG switch already happened');
+
+  for (let i = 40; i < 63; i++) sys.runFrame();
+  assert.equal(sys.ram[0x01] >= 60, true);
+  assert.equal(sys.mapper.chrBank0, 2, 'CHR bank register 0 = 2 selects the second 8 KiB bank');
+  assert.equal(sys.ram[0x03], 0xa0);
+  assert.equal(sys.ram[0x04], 0xa1);
+
+  const displayedScroll = (sys.ram[0x00] - 2) & 0xff;
+  assert.ok(displayedScroll > 2 && displayedScroll < 100, `scroll ${displayedScroll}`);
+  const boundary = 256 - displayedScroll;
+  const fb = sys.ppu.framebuffer;
+  // Bank 1 tiles: tile 1 = colour 2 ($16), tile 2 = colour 3 ($12).
+  assert.deepEqual(pixelAt(fb, boundary - 1, 50), rgb(RED), 'NT0 now uses alternate CHR bank');
+  assert.deepEqual(pixelAt(fb, boundary, 50), rgb(BLUE), 'NT1 now uses alternate CHR bank');
+  assert.deepEqual(pixelAt(fb, 103, 80), rgb(RED), 'sprite tile still present in CHR bank 1');
+});
+
+test('MMC3 demo ROM image is valid iNES, matches the generator and uses mapper 4', () => {
+  const { cartridge, bytes, sys } = loadRom(MMC3_PATH, 'PolyCore MMC3 Demo');
+  assert.equal(bytes[4], 2, 'two 16 KiB PRG banks = 32 KiB');
+  assert.equal(bytes[5], 2, 'two 8 KiB CHR banks = 16 KiB');
+  assert.equal(bytes[6], 0x41, 'vertical mirroring, mapper 4 low nibble');
+  assert.equal(bytes[7], 0x00, 'mapper 4 high nibble, iNES 1.0');
+  assert.equal(cartridge.header.mapper, 4);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.mirroring, 'vertical');
+  assert.equal(cartridge.prgRom.length, 32768);
+  assert.equal(cartridge.chrRom.length, 16384);
+  assert.equal(sys.mapper.name, 'MMC3');
+  assert.equal(bytes.length, 16 + 32768 + 16384);
+  assert.equal(bytesEqual(buildMmc3Rom(), bytes), true, 'checked-in ROM is up to date with the generator');
+});
+
+test('MMC3 demo: boot setup, CHR banking, scrolling and sprites', () => {
+  const { sys } = loadRom(MMC3_PATH, 'PolyCore MMC3 Demo');
+  for (let i = 0; i < 8; i++) sys.runFrame();
+  assert.equal(sys.mapper.name, 'MMC3');
+  assert.equal(sys.ppu.ctrl, 0x90, 'NMI on, sprites $0000, background $1000');
+  assert.equal(sys.ppu.mask, 0x1e);
+  assert.equal(sys.ppu.mirroring, 'vertical');
+  assert.deepEqual(Array.from(sys.mapper.bankRegs.subarray(0, 6)), [4, 6, 0, 1, 2, 3]);
+  assert.equal(sys.mapper.bankRegs[2], 0, 'NMI leaves R2 at bank 0 at the frame boundary');
+  assert.equal(sys.ram[0x03], 0xa0, 'initial PRG bank 0 signature read from $8000');
+  assert.equal(sys.ram[0x04], 0);
+
+  const frame = sys.ram[0x01];
+  const scroll = sys.ram[0x00];
+  assert.ok(frame >= 5, `frame counter advanced (${frame})`);
+  assert.equal(scroll, frame, 'scroll advances one pixel per NMI');
+  assert.equal(sys.ram[0x0207], (frame * 2) & 0xff);
+  assert.deepEqual(Array.from(sys.ppu.oam.subarray(0, 8)), [79, 1, 0, 100, 119, 1, 1, sys.ram[0x0207]]);
+  assert.equal(sys.ppu.oam[8], 0xf0);
+
+  const fb = sys.ppu.framebuffer;
+  assert.deepEqual(pixelAt(fb, 103, 80), rgb(RED), 'sprite 0 uses sprite pattern table $0000');
+  const shownX = (sys.ppu.oam[7] - 2 + 3) & 0xff;
+  assert.equal(shownX <= 252, true);
+  assert.deepEqual(pixelAt(fb, shownX, 120), rgb(GREEN), 'sprite 1 pixel');
+  assert.deepEqual(pixelAt(fb, shownX - 1, 120), rgb(BLUE), 'background next to sprite 1');
+
+  // Checkerboard nametables + horizontal scrolling: compute the expected
+  // colour from tile column/row parity for a range of pixels.
+  const displayedScroll = (sys.ram[0x00] - 2) & 0xff;
+  const expectedColor = (x, y, lowerHalf) => {
+    const worldX = displayedScroll + x;
+    const col = (worldX >> 3) & 31;
+    const row = y >> 3;
+    const tile = ((row + col) & 1) ? 2 : 1;
+    if (!lowerHalf) return tile === 1 ? BLUE : WHITE;
+    return tile === 1 ? RED : BLUE;
+  };
+  for (const x of [0, 7, 8, 9, 13, 100, 199, 255]) {
+    assert.deepEqual(pixelAt(fb, x, 10), rgb(expectedColor(x, 10, false)), `upper region x=${x}`);
+    assert.deepEqual(pixelAt(fb, x, 100), rgb(expectedColor(x, 100, true)), `lower region x=${x}`);
+  }
+});
+
+test('MMC3 demo: one scanline IRQ per frame produces a mid-frame CHR bank split', () => {
+  const { sys } = loadRom(MMC3_PATH, 'PolyCore MMC3 Demo');
+  for (let i = 0; i < 8; i++) sys.runFrame();
+  const irqBefore = sys.ram[0x02];
+  for (let i = 0; i < 3; i++) sys.runFrame();
+  assert.equal((sys.ram[0x02] - irqBefore) & 0xff, 3, 'exactly one MMC3 IRQ per frame');
+
+  const displayedScroll = (sys.ram[0x00] - 2) & 0xff;
+  const fb = sys.ppu.framebuffer;
+  const upperColor = (x, y) => {
+    const col = ((displayedScroll + x) >> 3) & 31;
+    const row = y >> 3;
+    return ((row + col) & 1) ? WHITE : BLUE;
+  };
+  const lowerColor = (x, y) => {
+    const col = ((displayedScroll + x) >> 3) & 31;
+    const row = y >> 3;
+    return ((row + col) & 1) ? BLUE : RED;
+  };
+
+  // Scan a vertical column at x=200: lines before the split use CHR bank 0
+  // (blue/white), lines after it use CHR bank 2 (red/blue).
+  let firstLower = -1;
+  for (let y = 0; y < 100; y++) {
+    const px = pixelAt(fb, 200, y);
+    if (y < 15) {
+      assert.deepEqual(px, rgb(upperColor(200, y)), `line ${y} upper`);
+    } else if (y >= 25) {
+      assert.deepEqual(px, rgb(lowerColor(200, y)), `line ${y} lower`);
+    }
+    if (firstLower === -1 && px[0] !== rgb(upperColor(200, y))[0]) firstLower = y;
+  }
+  assert.ok(firstLower >= 16 && firstLower <= 24, `IRQ split around scanline 20 (got ${firstLower})`);
+});
+
+test('MMC3 demo: PRG bank R6 switches $8000 to bank 1 at frame 30', () => {
+  const { sys } = loadRom(MMC3_PATH, 'PolyCore MMC3 Demo');
+  for (let i = 0; i < 29; i++) sys.runFrame();
+  assert.equal(sys.mapper.bankRegs[6], 0);
+  assert.equal(sys.bus.read8(0x8000), 0xa0);
+
+  for (let i = 0; i < 6; i++) sys.runFrame();
+  assert.equal(sys.mapper.bankRegs[6], 1);
+  assert.equal(sys.ram[0x03], 0xa0);
+  assert.equal(sys.ram[0x04], 0xb1, 'bank 1 signature read at $8000 after switching');
+  assert.equal(sys.bus.read8(0x8000), 0xb1);
+  // Code keeps running from the last 8 KiB bank fixed at $E000-$FFFF.
+  assert.equal(sys.mapper.prgBankFor(0xe000), 3);
+  const nmiOpcode = sys.bus.read8(0xe000);
+  assert.equal(typeof nmiOpcode, 'number');
+});

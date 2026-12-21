@@ -1,9 +1,17 @@
 /**
- * PolyCore – MOS 6502 CPU (official instruction set, 151 opcodes).
+ * PolyCore – MOS 6502 / Ricoh 2A03 CPU.
  *
- * Used by the NES core with `decimalMode: false` (Ricoh 2A03 has no BCD).
- * The unofficial/illegal opcodes are treated as 2-cycle NOPs for now.
- * Cycle counts include page-crossing and branch penalties.
+ * Official instruction set: all 151 opcodes with page-cross and branch
+ * cycle penalties. Unofficial opcodes:
+ * - Stable illegal opcodes are implemented as documented on NESdev:
+ *   LAX, SAX, SLO, RLA, SRE, RRA, DCP, ISC, ANC, ALR, ARR, SBX, LAS, SBC $EB.
+ * - Unstable opcodes (ANE, LXA, SHA, SHX, SHY, TAS) use the common emulator
+ *   approximations (magic constant $EE for ANE, high-byte AND for SHx/TAS).
+ * - JAM/KIL opcodes halt the CPU until reset.
+ * - The remaining unofficial opcodes are multi-byte NOPs with correct lengths
+ *   and cycle counts.
+ *
+ * Used by the NES core with `decimalMode: false` (the 2A03 has no BCD mode).
  */
 import { CpuBase } from '../../core/CpuBase.js';
 
@@ -78,6 +86,134 @@ const DEFINITIONS = {
   TYA: { imp: [0x98, 2] },
 };
 
+// Unofficial opcodes. All entries default to a 2-cycle implied NOP, so only
+// the non-NOP variants of NOP and the real illegal instructions are listed.
+const UNOFFICIAL_DEFINITIONS = {
+  NOP: {
+    imm: [0x80, 2],
+    zp: [0x04, 3],
+    zpx: [0x14, 4],
+    abs: [0x0c, 4],
+    absx: [0x1c, 4, true],
+  },
+  NOPX: {
+    imm: [0x82, 2],
+    zp: [0x44, 3],
+    zpx: [0x34, 4],
+    absx: [0x3c, 4, true],
+  },
+  NOPY: {
+    imm: [0x89, 2],
+    zp: [0x64, 3],
+    zpx: [0x54, 4],
+    absx: [0x5c, 4, true],
+  },
+  NOPZ: {
+    imm: [0xc2, 2],
+    zpx: [0x74, 4],
+    absx: [0x7c, 4, true],
+  },
+  NOPW: {
+    imm: [0xe2, 2],
+    zpx: [0xd4, 4],
+    absx: [0xdc, 4, true],
+  },
+  NOPV: {
+    zpx: [0xf4, 4],
+    absx: [0xfc, 4, true],
+  },
+  SLO: {
+    indx: [0x03, 8],
+    zp: [0x07, 5],
+    abs: [0x0f, 7],
+    indy: [0x13, 8],
+    zpx: [0x17, 6],
+    absy: [0x1b, 7],
+    absx: [0x1f, 7],
+  },
+  RLA: {
+    indx: [0x23, 8],
+    zp: [0x27, 5],
+    abs: [0x2f, 7],
+    indy: [0x33, 8],
+    zpx: [0x37, 6],
+    absy: [0x3b, 7],
+    absx: [0x3f, 7],
+  },
+  SRE: {
+    indx: [0x43, 8],
+    zp: [0x47, 5],
+    abs: [0x4f, 7],
+    indy: [0x53, 8],
+    zpx: [0x57, 6],
+    absy: [0x5b, 7],
+    absx: [0x5f, 7],
+  },
+  RRA: {
+    indx: [0x63, 8],
+    zp: [0x67, 5],
+    abs: [0x6f, 7],
+    indy: [0x73, 8],
+    zpx: [0x77, 6],
+    absy: [0x7b, 7],
+    absx: [0x7f, 7],
+  },
+  SAX: { indx: [0x83, 6], zp: [0x87, 3], abs: [0x8f, 4], zpy: [0x97, 4] },
+  LAX: {
+    indx: [0xa3, 6],
+    zp: [0xa7, 3],
+    abs: [0xaf, 4],
+    indy: [0xb3, 5, true],
+    zpy: [0xb7, 4],
+    absy: [0xbf, 4, true],
+  },
+  DCP: {
+    indx: [0xc3, 8],
+    zp: [0xc7, 5],
+    abs: [0xcf, 7],
+    indy: [0xd3, 8],
+    zpx: [0xd7, 6],
+    absy: [0xdb, 7],
+    absx: [0xdf, 7],
+  },
+  ISC: {
+    indx: [0xe3, 8],
+    zp: [0xe7, 5],
+    abs: [0xef, 7],
+    indy: [0xf3, 8],
+    zpx: [0xf7, 6],
+    absy: [0xfb, 7],
+    absx: [0xff, 7],
+  },
+  ANC: { imm: [0x0b, 2] },
+  ANC2: { imm: [0x2b, 2] },
+  ALR: { imm: [0x4b, 2] },
+  ARR: { imm: [0x6b, 2] },
+  SBX: { imm: [0xcb, 2] },
+  SBC: { imm: [0xeb, 2] },
+  LAS: { absy: [0xbb, 4, true] },
+  SHA: { indy: [0x93, 6], absy: [0x9f, 5] },
+  SHX: { absy: [0x9e, 5] },
+  SHY: { absx: [0x9c, 5] },
+  TAS: { absy: [0x9b, 5] },
+  ANE: { imm: [0x8b, 2] },
+  LAX2: { imm: [0xab, 2] },
+  JAM: {
+    imp: [0x02, 2],
+  },
+  JAM2: { imp: [0x12, 2] },
+  JAM3: { imp: [0x22, 2] },
+  JAM4: { imp: [0x32, 2] },
+  JAM5: { imp: [0x42, 2] },
+  JAM6: { imp: [0x52, 2] },
+  JAM7: { imp: [0x62, 2] },
+  JAM8: { imp: [0x72, 2] },
+  JAM9: { imp: [0x92, 2] },
+  JAMA: { imp: [0xb2, 2] },
+  JAMB: { imp: [0xd2, 2] },
+  JAMC: { imp: [0xf2, 2] },
+};
+
 /** Decode table built from DEFINITIONS. Unused entries are 2-cycle NOPs. */
 export const OPCODES = Array.from({ length: 256 }, (_, opcode) => ({
   opcode,
@@ -88,21 +224,99 @@ export const OPCODES = Array.from({ length: 256 }, (_, opcode) => ({
   official: false,
 }));
 
+const assignedOpcodes = new Set();
 for (const [name, modes] of Object.entries(DEFINITIONS)) {
   for (const [mode, spec] of Object.entries(modes)) {
     const [opcode, cycles, pageCross = false] = spec;
-    if (OPCODES[opcode].official) {
+    if (assignedOpcodes.has(opcode)) {
       throw new Error(`Duplicate 6502 opcode 0x${opcode.toString(16)}`);
     }
+    assignedOpcodes.add(opcode);
     OPCODES[opcode] = { opcode, name, mode, cycles, pageCross, official: true };
   }
 }
 
-export const OFFICIAL_OPCODE_COUNT = OPCODES.filter((op) => op.official).length;
+// Canonical names for the unofficial entries (the table above uses unique
+// internal names for the NOP/JAM families to detect accidental duplicates).
+const UNOFFICIAL_ALIASES = {
+  NOPX: 'NOP',
+  NOPY: 'NOP',
+  NOPZ: 'NOP',
+  NOPW: 'NOP',
+  NOPV: 'NOP',
+  LAX2: 'LAX',
+  ANC2: 'ANC',
+  JAM: 'JAM',
+  JAM2: 'JAM',
+  JAM3: 'JAM',
+  JAM4: 'JAM',
+  JAM5: 'JAM',
+  JAM6: 'JAM',
+  JAM7: 'JAM',
+  JAM8: 'JAM',
+  JAM9: 'JAM',
+  JAMA: 'JAM',
+  JAMB: 'JAM',
+  JAMC: 'JAM',
+};
 
-const READ_OPS = new Set(['LDA', 'LDX', 'LDY', 'EOR', 'AND', 'ORA', 'ADC', 'SBC', 'CMP', 'CPX', 'CPY', 'BIT']);
-const WRITE_OPS = new Set(['STA', 'STX', 'STY']);
+for (const [internalName, modes] of Object.entries(UNOFFICIAL_DEFINITIONS)) {
+  for (const [mode, spec] of Object.entries(modes)) {
+    const [opcode, cycles, pageCross = false] = spec;
+    if (assignedOpcodes.has(opcode)) {
+      throw new Error(`Duplicate 6502 opcode 0x${opcode.toString(16)}`);
+    }
+    assignedOpcodes.add(opcode);
+    OPCODES[opcode] = {
+      opcode,
+      name: UNOFFICIAL_ALIASES[internalName] ?? internalName,
+      mode,
+      cycles,
+      pageCross,
+      official: false,
+    };
+  }
+}
+
+export const OFFICIAL_OPCODE_COUNT = OPCODES.filter((op) => op.official).length;
+export const UNOFFICIAL_OPCODE_COUNT = OPCODES.filter((op) => !op.official).length;
+
+export const UNOFFICIAL_OPCODE_NAMES = Object.freeze([
+  ...new Set(OPCODES.filter((op) => !op.official).map((op) => op.name)),
+]);
+
+const READ_OPS = new Set([
+  'LDA',
+  'LDX',
+  'LDY',
+  'EOR',
+  'AND',
+  'ORA',
+  'ADC',
+  'SBC',
+  'CMP',
+  'CPX',
+  'CPY',
+  'BIT',
+  'LAX',
+  'ANC',
+  'ALR',
+  'ARR',
+  'SBX',
+  'LAS',
+  'ANE',
+]);
+const WRITE_OPS = new Set(['STA', 'STX', 'STY', 'SAX']);
 const RMW_OPS = new Set(['ASL', 'LSR', 'ROL', 'ROR', 'INC', 'DEC']);
+// Read-modify-write instructions that combine a modification with a read op.
+const COMBINED_RMW = {
+  SLO: { modify: 'ASL', read: 'ORA' },
+  RLA: { modify: 'ROL', read: 'AND' },
+  SRE: { modify: 'LSR', read: 'EOR' },
+  RRA: { modify: 'ROR', read: 'ADC' },
+  DCP: { modify: 'DEC', read: 'CMP' },
+  ISC: { modify: 'INC', read: 'SBC' },
+};
 
 export class Cpu6502 extends CpuBase {
   /**
@@ -150,6 +364,7 @@ export class Cpu6502 extends CpuBase {
     this.nmiPending = false;
     this.irqLine = false;
     this.lastOpcode = 0;
+    this.halted = false;
     this.pc = this.read16(0xfffc);
     this.cycles = (this.cycles ?? 0) + 7;
   }
@@ -235,6 +450,7 @@ export class Cpu6502 extends CpuBase {
     const name = op.name;
     let cycles = op.cycles;
     let addr = 0;
+    let addrHighBase = 0;
     let operand = 0;
     let pageCrossed = false;
 
@@ -260,12 +476,14 @@ export class Cpu6502 extends CpuBase {
       case 'absx': {
         const base = this.fetch16();
         addr = (base + this.x) & 0xffff;
+        addrHighBase = base;
         pageCrossed = (base & 0xff00) !== (addr & 0xff00);
         break;
       }
       case 'absy': {
         const base = this.fetch16();
         addr = (base + this.y) & 0xffff;
+        addrHighBase = base;
         pageCrossed = (base & 0xff00) !== (addr & 0xff00);
         break;
       }
@@ -278,6 +496,7 @@ export class Cpu6502 extends CpuBase {
         const ptr = this.fetch8();
         const base = this.read8(ptr) | (this.read8((ptr + 1) & 0xff) << 8);
         addr = (base + this.y) & 0xffff;
+        addrHighBase = base;
         pageCrossed = (base & 0xff00) !== (addr & 0xff00);
         break;
       }
@@ -299,12 +518,18 @@ export class Cpu6502 extends CpuBase {
     if (pageCrossed && op.pageCross) cycles += 1;
 
     // --- Memory-address instructions ---
-    if (READ_OPS.has(name)) {
+    if (name === 'JAM') {
+      this.halted = true;
+      cycles = 2;
+    } else if (READ_OPS.has(name)) {
       if (op.mode !== 'imm') operand = this.read8(addr);
       this.executeReadOp(name, operand);
     } else if (WRITE_OPS.has(name)) {
-      const value = name === 'STA' ? this.a : name === 'STX' ? this.x : this.y;
+      const value =
+        name === 'STA' ? this.a : name === 'STX' ? this.x : name === 'STY' ? this.y : this.a & this.x;
       this.write8(addr, value);
+    } else if (name === 'SHA' || name === 'SHX' || name === 'SHY' || name === 'TAS') {
+      this.unstableStore(name, addr, addrHighBase, pageCrossed);
     } else if (RMW_OPS.has(name)) {
       if (op.mode === 'acc') {
         const result = this.modify(name, this.a);
@@ -314,6 +539,12 @@ export class Cpu6502 extends CpuBase {
         const result = this.modify(name, value);
         this.write8(addr, result);
       }
+    } else if (COMBINED_RMW[name]) {
+      const { modify, read } = COMBINED_RMW[name];
+      const value = this.read8(addr);
+      const result = this.modify(modify, value);
+      this.write8(addr, result);
+      this.executeReadOp(read, result);
     } else if (name === 'JMP') {
       this.pc = addr;
     } else if (name === 'JSR') {
@@ -327,6 +558,25 @@ export class Cpu6502 extends CpuBase {
     }
 
     return this.endInstruction(cycles);
+  }
+
+  /** Unstable RMW stores (SHA/SHX/SHY/TAS) with the common high-byte approximation. */
+  unstableStore(name, addr, baseAddress, pageCrossed) {
+    const highPlusOne = ((baseAddress >> 8) + 1) & 0xff;
+    let value;
+    if (name === 'TAS') {
+      this.sp = this.a & this.x;
+      value = this.sp & highPlusOne;
+    } else if (name === 'SHX') {
+      value = this.x & highPlusOne;
+    } else if (name === 'SHY') {
+      value = this.y & highPlusOne;
+    } else {
+      value = this.a & this.x & highPlusOne;
+    }
+    value &= 0xff;
+    const target = pageCrossed ? (addr & 0x00ff) | (value << 8) : addr;
+    this.write8(target & 0xffff, value);
   }
 
   executeReadOp(name, operand) {
@@ -376,6 +626,51 @@ export class Cpu6502 extends CpuBase {
         this.setFlag(FLAG.N, (operand & FLAG.N) !== 0);
         break;
       }
+      case 'LAX':
+        this.a = operand;
+        this.x = operand;
+        this.setZN(operand);
+        break;
+      case 'ANC':
+        this.a = (this.a & operand) & 0xff;
+        this.setZN(this.a);
+        this.setFlag(FLAG.C, (this.a & 0x80) !== 0);
+        break;
+      case 'ALR':
+        this.a = (this.a & operand) & 0xff;
+        this.setFlag(FLAG.C, (this.a & 0x01) !== 0);
+        this.a >>= 1;
+        this.setZN(this.a);
+        break;
+      case 'ARR': {
+        this.a = (this.a & operand) & 0xff;
+        this.a = (this.a >> 1) | (this.getFlag(FLAG.C) ? 0x80 : 0);
+        this.setZN(this.a);
+        this.setFlag(FLAG.C, (this.a & 0x40) !== 0);
+        this.setFlag(FLAG.V, ((this.a & 0x40) !== 0) !== ((this.a & 0x20) !== 0));
+        break;
+      }
+      case 'SBX': {
+        const base = this.a & this.x;
+        const diff = (base - operand) & 0xff;
+        this.setFlag(FLAG.C, base >= operand);
+        this.x = diff;
+        this.setZN(this.x);
+        break;
+      }
+      case 'LAS': {
+        const value = operand & this.sp;
+        this.a = value;
+        this.x = value;
+        this.sp = value;
+        this.setZN(value);
+        break;
+      }
+      case 'ANE':
+        // Unstable opcode; the magic constant varies between chips. $EE is the common choice.
+        this.a = (this.a | 0xee) & this.x & operand;
+        this.setZN(this.a);
+        break;
       default:
         throw new Error(`Unhandled read op ${name}`);
     }

@@ -12,7 +12,7 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 **Phase 1, klassisch**
 
-- NES – **in Arbeit, Runde 1 fertig** (siehe Status)
+- NES – **in Arbeit, Runde 2 fertig** (siehe Status)
 - Game Boy / Game Boy Color
 - Master System / Game Gear
 - SNES
@@ -48,34 +48,38 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste der fertigen Systeme, wenn seine Tests laufen.
 
-## Status – Runde 1 (NES)
+## Status – Runde 2 (NES)
 
-Runde 1 legt das Fundament und bringt den NES-Kern zum Laufen:
+Runde 1 hat das Fundament gelegt, Runde 2 macht den NES-Kern spielbar:
 
-- **Gemeinsamer Kern (`core/`)**: Speicherbus (`MemoryBus`), CPU-Basisklasse (`CpuBase`), `Clock`/`Timer`, Cartridge-Interface mit `RomLoader`/`RomFormat`, Save-State-Format (binärer Rahmen mit Magic, Version, Länge und FNV-1a-Prüfsumme) sowie `SaveStateSlots`.
-- **NES-CPU (`Cpu6502`)**: alle 151 offiziellen 6502-Befehle inklusive Seiten-Wechsel-Strafzyklen, Interrupts (NMI/IRQ/Reset), BCD-Modus als Option (beim NES standardmäßig aus). Inoffizielle Opcodes werden als 2-Zyklus-NOP behandelt.
-- **NES-PPU (`Ppu`)**: 256×240-Bild, Loopy-Scrolling (`v`/`t`/`x`), Nametables inklusive Spiegelung, Attribute, Hintergrund- und Sprite-Rendering (8×8 und 8×16, Flips, Priorität, Paletten), Sprite-0-Hit, Sprite-Overflow, NMI bei VBlank, OAM und OAM-DMA. Gerendert wird einmal pro Scanline (siehe Einschränkungen).
-- **NES-APU (`Apu`)**: zwei Puls-Kanäle, Dreieck, Rauschen, Hüllkurven, Längen- und Sweep-Zähler, Frame-Sequencer und Sample-Ausgabe an das Frontend. DMC und genaue Rahmen-Taktung fehlen noch.
-- **Cartridge-Format**: iNES 1.0 und NES 2.0 (inkl. Exponent-Multiplier-Größen, RAM-Shift, TV-Region, Trainer, Four-Screen) sowie **Mapper 0 (NROM)** mit 16/32 KiB PRG, CHR-ROM oder CHR-RAM und PRG-RAM.
-- **Debugger (`debugger/`)**: 6502-Disassembler für alle Adressierungsarten, CPU/PPU-Zustand, Breakpoints, Einzelschritt, `runUntilBreakpoint`.
-- **Web-Frontend (`frontend/`)**: ROM per Dateiauswahl oder Drag & Drop laden, Canvas-Ausgabe (256×240), Tastatur- und Gamepad-Steuerung, Pause, Reset, drei Save-State-Slots (im Browser via `localStorage`), Ton über Web Audio, Debugger-Panel mit Registern, Disassembler und Einzelschritt.
-- **Tests (`tests/`)**: 110 Tests mit dem eingebauten Node-Testrunner, alle grün. Dazu gehören CPU-, PPU-, APU-, Mapper-, Parser-, Save-State-, Debugger- und Integrationstests mit einer selbst erzeugten Demo-ROM.
+- **Gemeinsamer Kern (`core/`)**: unverändert seit Runde 1 – Speicherbus (`MemoryBus`), CPU-Basisklasse (`CpuBase`), `Clock`/`Timer`, Cartridge-Interface mit `RomLoader`/`RomFormat`, Save-State-Format (binärer Rahmen mit Magic, Version, Länge und FNV-1a-Prüfsumme) sowie `SaveStateSlots`.
+- **NES-CPU (`Cpu6502`)**: alle 151 offiziellen 6502-Befehle plus alle 105 inoffiziellen Opcodes. Stabile inoffizielle Befehle (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA, ANC, ALR, ARR, SBX, LAS, NOP-Varianten) sind voll implementiert; instabile Opcodes sind klar dokumentiert genähert (ANE mit `$EE`, SHx/TAS mit High-Byte-Näherung, JAMs halten die CPU an). `UNOFFICIAL_OPCODE_COUNT` und `UNOFFICIAL_OPCODE_NAMES` listen sie auf. Weiterhin Seiten-Wechsel-Strafzyklen, NMI/IRQ/Reset, BCD optional.
+- **NES-PPU (`Ppu`)**: Dot-Pipeline statt Scanline-Renderer. Hintergrund-Shift-Register mit Reload/Fetch-Zyklen, Sprite-Evaluation in den Dots 65–256 (2 Dots pro Sprite, 8-Sprite-Limit, Overflow-Flag), Sprite-Fetches 257–320 inklusive Dummy-Reads leerer Slots (für MMC3-A12), Pixelausgabe pro Dot, Loopy-Scrolling, Mid-Scanline-Registerwechsel (Maske/Scrollen/`$2006`), Sprite-0-Hit pro Dot, VBlank/NMI exakt bei Scanline 241 Dot 1, Odd-Frame-Skip, Scanline 0 ohne Sprites. Save-State enthält die komplette Pipeline.
+- **NES-APU (`Apu`)**: zwei Puls-Kanäle, Dreieck, Rauschen, Hüllkurven, Längen-Zähler (Load nur bei aktivem Kanal, Halt, Disable löscht), extrahierte `SweepUnit` (Zielberechnung, Kanal-1/2-Negate, Overflow-Muting, Divider/Reload) und **DMC-Kanal** (`$4010`–`$4013`: Sample-Fetch über den CPU-Bus, 16 NTSC-Raten, Loop, IRQ, ±2-Delta, Direct Load `$4011`, TND-Mix). **Frame-Sequencer** mit exakten 4-Schritt-Zeitpunkten (7457/14913/22371/29829, Periode 29830, IRQ bei 29829) und 5-Schritt-Modus (7457/14913/22371/37281, Periode 37282, kein IRQ, sofortiger Quarter+Half-Clock beim `$4017`-Write). `$4015`-Statusbits inklusive DMC aktiv/IRQ; `irqLine` speist Frame- und DMC-IRQ in die CPU.
+- **Mapper**: **0 (NROM)**, **1 (MMC1)**, **2 (UxROM)**, **3 (CNROM)** und **4 (MMC3 / TxROM)**. MMC1 mit seriellem Port, PRG-Modi 0–3, CHR 8 KiB/4 KiB und Mirroring inklusive Single-Screen; UxROM mit festem oberen 16-KiB-Bank; CNROM mit CHR-8-KiB-Bänken; MMC3 mit Bankregistern R0–R7, PRG-/CHR-Inversion, Mirroring-Kontrolle und A12-Scanline-IRQ. Alle Mapper haben Save-State-Unterstützung.
+- **Demo-ROMs**: drei selbst erzeugte Homebrew-ROMs, alle aus `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut (CC0-1.0):
+  - `tests/roms/polycore-demo.nes` – NROM, Hintergrund, Sprite per Steuerkreuz.
+  - `tests/roms/polycore-mmc1-scroll.nes` – MMC1, 64 KiB PRG, 16 KiB CHR, vertikales Mirroring per Control-Register, NMI-Scrolling, OAM-DMA-Sprites, PRG-Bankwechsel (Frame 30) und CHR-Bankwechsel (Frame 60).
+  - `tests/roms/polycore-mmc3.nes` – MMC3, 32 KiB PRG, 16 KiB CHR, BG-Pattern-Table `$1000`/Sprites `$0000`, CHR-Banking, PRG-Bankwechsel (Frame 30), NMI-Scrolling/Sprites und ein scanline-genauer MMC3-IRQ, der mitten im Bild auf eine andere CHR-Bank für den unteren Bildbereich umschaltet.
+- **Tests (`tests/`)**: 159 Tests mit dem eingebauten Node-Testrunner, alle grün. Neu in Runde 2: inoffizielle CPU-Opcodes, Mapper 1–4 inklusive Integration (Mirroring → PPU, IRQ → CPU), Dot-PPU-Timing, APU-Erweiterungen (DMC, Frame-Timing, SweepUnit, Save-State) und Tests der beiden neuen Demo-ROMs.
+- **Debugger und Web-Frontend** bleiben in dieser Runde unangetastet (werden von anderen Chats bearbeitet).
 
 ### Was funktioniert
 
 - Der komplette NES-Startpfad: Reset-Vektor, VBlank-Warten, CPU/PPU/APU-Taktung, NMI, OAM-DMA, Controller-Abfrage.
-- Die mitgelieferte Demo-ROM `tests/roms/polycore-demo.nes` (eigene Homebrew-ROM, mit dem Projekt-Assembler erzeugt) startet, zeichnet Hintergrund und Sprite, bewegt den Sprite per Steuerkreuz und zeigt die Frame-Zählung.
-- Save-State-Roundtrip (CPU, PPU, APU, RAM, Mapper, Cartridge-RAM) im Kern und über die Weboberfläche.
-- Browser-Frontend: Laden, Anzeigen, Tastatur/Gamepad, Pause, Reset, Einzelschritt, Ton (Web Audio).
+- Die drei Demo-ROMs starten, zeichnen Hintergrund und Sprites, scrollen und wechseln PRG-/CHR-Bänke; die MMC3-Demo erzeugt einen echten IRQ-Split mitten im Bild.
+- Dot-genaue PPU-Effekte: Mid-Scanline-Masken-/Scrollwechsel, Sprite-0-Hit auf den exakten Dot, Sprite-Evaluation mit 8-Sprite-Limit und Overflow, VBlank/NMI-Timing.
+- DMC-Samples, exakter 4/5-Schritt-Frame-Sequencer, Sweep-Unit und Längen-Zähler.
+- Save-State-Roundtrip (CPU, PPU inklusive Dot-Pipeline, APU inklusive DMC/Sweep, RAM, Mapper, Cartridge-RAM).
 
 ### Was noch nicht (oder nur eingeschränkt) funktioniert
 
-- **Nur Mapper 0 (NROM)**. Größere Spiele mit MMC1, MMC3, UNROM usw. werden mit einer klaren Fehlermeldung abgelehnt.
-- **PPU**: Rendering pro Scanline statt Dot-für-Dot-Pipeline. Mid-Scanline-Effekte (z. B. rasterbasierte Statusleisten, präzises Sprite-0-Hit-Timing) sind daher nicht exakt. Die grobe Bildausgabe und die meisten Spiele der ersten Generation laufen.
-- **APU**: DMC fehlt, die Frame-Sequencer-Taktung ist vereinfacht (gleichmäßiger Timer statt 4/5-Schritt-Modus), Filterung/Mischung ist bewusst einfach gehalten.
-- **CPU**: inoffizielle Opcodes sind NOPs, kein Cycle-genaues Bus-Timing.
+- **Mapper 5 und höher** werden mit einer klaren Fehlermeldung abgelehnt. Bei MMC1 sind das Ignorieren von Schreibzugriffen in direkt aufeinanderfolgenden Zyklen und der PRG-RAM-Disable-Bit nicht modelliert; bei MMC3 der PRG-RAM-Protect und der A12-Revision-Filter (jede A12-Flanke taktet den Zähler). Mapper 2/3 sind bewusst minimal (UxROM ohne Bus-Conflicts, CNROM ohne PRG-Bankwechsel).
+- **PPU**: Dot-Pipeline ist vorhanden, aber Open-Bus-Verhalten, CPU-Zyklus-exakte Bus-Kollisionen und exotische Hardware-Glitches fehlen. Legacy-Helfer `renderScanline()` bleibt für ältere Tests erhalten.
+- **APU**: DMC-DMA-Stalls (1–4 Zyklen pro Byte) und der 3/4-Zyklus-Delay nach `$4017`-Writes sind nicht modelliert (Reset wirkt sofort); Filterung/Mischung bleibt eine einfache nichtlineare Näherung ohne Hoch-/Tiefpass.
+- **CPU**: instabile inoffizielle Opcodes sind genähert; kein Cycle-genaues Bus-Timing, kein Decimal-Modus auf dem NES (2A03).
 - **PAL/Dendy**: Timing-Konstanten sind vorhanden, aber nicht gegen echte PAL-Software geprüft.
-- **Frontend**: keine Spieleliste, keine Einstellungen, keine Lautstärke-/Tastenbelegung, kein Vollbild; Save-States liegen nur lokal im Browser. Ein Desktop-Wrapper (Tauri/Electron) kommt später.
+- **Frontend/Debugger**: in dieser Runde nicht angefasst; sie zeigen ggf. noch nicht alle neuen Mapper-Infos an.
 - Kein Test gegen kommerzielle ROMs – absichtlich. Die Tests nutzen ausschließlich selbst erzeugte Programme.
 
 ## Schnellstart
@@ -108,7 +112,7 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 ## Architektur
 
 - `core/` – gemeinsame Bausteine: `MemoryBus`, `CpuBase`, `Clock`/`Timer`, `Cartridge`/`RomLoader`/`RomFormat`, Save-State-Envelope und `SaveStateSlots`
-- `systems/` – ein Ordner pro Konsole mit eigener CPU, Grafik, Sound und Mappern; `systems/nes/` enthält `Cpu6502`, `Ppu`, `Apu`, `Nes`, `Mapper`/`Mapper0`, `InesParser`, `NesCartridge` und `Timing`
+- `systems/` – ein Ordner pro Konsole mit eigener CPU, Grafik, Sound und Mappern; `systems/nes/` enthält `Cpu6502`, `Ppu`, `Apu`, `Nes`, `Mapper`/`Mapper0`–`Mapper4`, `InesParser`, `NesCartridge` und `Timing`
 - `frontend/` – Bedienoberfläche (Web): `index.html`, `styles.css`, `app.js`, `input.js`, `audio.js`
 - `debugger/` – CPU-Ansicht, Disassembler, Breakpoints, Einzelschritt
 - `tests/` – Unit-Tests, Hilfsdateien und die selbst erzeugte Test-ROM unter `tests/roms/`
@@ -125,7 +129,9 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 
 - **Taktung**: NTSC mit 3 PPU-Dots pro CPU-Zyklus und 262 Scanlines zu je 341 Dots; PAL (3,2 Dots, 312 Scanlines) und Dendy (3 Dots, 312 Scanlines) sind als Konstanten hinterlegt.
 - **CPU-Speicherkarte**: 2 KiB RAM gespiegelt, PPU-Register, APU-/IO-Bereich, OAM-DMA (`$4014`), Controller (`$4016`/`$4017`), Cartridge-Bereich.
-- **PPU**: zwei Nametables mit horizontaler/vertikaler Spiegelung oder Four-Screen; Paletten-RAM; Pattern-Tables aus CHR-ROM oder CHR-RAM; OAM; Scroll-Register mit Loopy-Inkrementen; Sprite-Auswertung mit maximal 8 Sprites pro Scanline, Sprite-0-Hit und Overflow-Flag.
+- **PPU**: Dot-genaue Pipeline (341 Dots × 262 Scanlines), zwei Nametables mit horizontaler/vertikaler/Single-Screen-Spiegelung oder Four-Screen; Paletten-RAM; Pattern-Tables aus CHR-ROM oder CHR-RAM; OAM; Scroll-Register mit Loopy-Inkrementen; Sprite-Auswertung mit maximal 8 Sprites pro Scanline, Sprite-0-Hit pro Pixel und Overflow-Flag zur Evaluationszeit.
+- **APU**: zwei Puls-Kanäle mit `SweepUnit`, Dreieck, Rauschen, DMC mit Sample-Fetch über den CPU-Bus, exakter 4/5-Schritt-Frame-Sequencer und TND-Mischung.
+- **Mapper**: NROM, MMC1, UxROM, CNROM und MMC3 mit ihren jeweiligen Banking-, Mirroring- und IRQ-Funktionen.
 - **Save-States**: `system.serializeState()` liefert einen JSON-fähigen Snapshot; `serializeState()` aus `core/SaveState.js` verpackt ihn binär (`PLYCSV1\0`, Version, Länge, FNV-1a-Prüfsumme). Das Frontend speichert die Slots base64-kodiert in `localStorage`.
 
 ## Tests
@@ -133,10 +139,10 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 `npm test` führt alle Tests unter `tests/` aus:
 
 - `tests/core/` – MemoryBus, Clock/Timer, Save-State-Format
-- `tests/nes/` – CPU (alle offiziellen Opcodes, Adressierungsarten, Interrupts, BCD), iNES-/NES-2.0-Parser, Mapper 0, PPU (Rendering, Sprites, Flags, Save-State), APU (Kanäle, Hüllkurven, Sample-Puffer), System-Integration, Demo-ROM
+- `tests/nes/` – CPU (alle offiziellen und inoffiziellen Opcodes, Adressierungsarten, Interrupts, BCD), iNES-/NES-2.0-Parser, Mapper 0–4, PPU (Rendering, Sprites, Flags, Save-State, Dot-Pipeline/Mid-Scanline-Timing), APU (Kanäle, Hüllkurven, Sample-Puffer, DMC, Frame-Sequencer, Sweep-Unit), System-Integration und Demo-ROMs
 - `tests/debugger/` – Disassembler, Breakpoints, Einzelschritt
 
-Die Demo-ROM `tests/roms/polycore-demo.nes` wird vollständig aus dem Quelltext in `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut. Sie enthält keine fremden Daten und darf frei weitergegeben werden.
+Die drei Demo-ROMs `polycore-demo.nes`, `polycore-mmc1-scroll.nes` und `polycore-mmc3.nes` werden vollständig aus dem Quelltext in `scripts/make-test-rom.js` mit dem eigenen Mini-Assembler gebaut. Sie enthalten keine fremden Daten und dürfen frei weitergegeben werden.
 
 ## Rechtliches
 

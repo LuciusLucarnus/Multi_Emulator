@@ -1,15 +1,38 @@
 /**
- * PolyCore – NES 2C02 PPU.
+ * PolyCore – NES 2C02 PPU (dot-accurate background/sprite pipeline).
  *
  * Timing:
  * - 341 dots per scanline, 262 scanlines per NTSC frame (89342 dots).
- * - Scanlines 0-239 are visible, 241 is the vblank start (flag + NMI at
- *   dot 1), scanline 261 is the pre-render line (flags cleared at dot 1).
- * - Rendering is done per scanline at dot 0 using the loopy v/t/x scroll
- *   registers, which are updated at the same dots as on real hardware
- *   (coarse X at 8, coarse Y + fine Y at 256, horizontal copy at 257,
- *   vertical copy at 280-304 of the pre-render line). Mid-scanline register
- *   changes and the per-dot background fetch pipeline are not modelled.
+ * - Scanlines 0-239 are visible, 241 sets the vblank flag + NMI at dot 1,
+ *   scanline 261 is the pre-render line (flags cleared at dot 1).
+ * - Odd frames with rendering enabled are one dot shorter.
+ *
+ * Per-dot pipeline (visible lines and the pre-render line, when rendering
+ * is enabled):
+ * - Background fetches run on dots 1-256 and 321-336: nametable byte at
+ *   dot ≡ 1 (mod 8), attribute at 3, pattern low at 5, pattern high at 7,
+ *   coarse X increment at dot ≡ 0 (mod 8). Two 16-bit pattern shift
+ *   registers and two attribute shift registers are shifted every fetch
+ *   dot and reloaded at dots 9, 17, ..., 249, 329 and 337. One pixel is
+ *   emitted per dot on dots 1-256 using fine X for the sub-tile offset.
+ * - Sprite evaluation runs on visible scanlines during dots 65-256: up to
+ *   eight sprites for the next scanline are copied into secondary OAM,
+ *   and the sprite-overflow flag is set when a ninth sprite is in range.
+ *   Secondary OAM is cleared during dots 1-64 (one evaluation step takes
+ *   two dots, which is sufficient for all 64 sprites).
+ * - Sprite pattern fetches run on dots 257-320 for the next scanline
+ *   (8 slots, 8 dots each); pattern reads also happen for empty slots so
+ *   MMC3's A12 scanline counter sees the same edges as on hardware.
+ * - The sprite-0 hit flag is set at the exact dot where an opaque sprite 0
+ *   pixel overlaps an opaque background pixel (x < 255 and both layers
+ *   enabled at that x position). Vblank/NMI and flag clears happen at the
+ *   hardware dot (scanline 241 dot 1, pre-render dot 1).
+ * - Background fetches continue when only sprites are enabled (and vice
+ *   versa); pixel output masks disabled layers.
+ *
+ * The `renderScanline(y)` method is a standalone helper that draws one
+ * complete scanline immediately from the current v/t/x/OAM state. It is
+ * kept for tests and debugging; normal emulation uses the dot pipeline.
  */
 import { NTSC_TIMING } from './Timing.js';
 
@@ -35,6 +58,14 @@ export const NES_PALETTE_RGB = new Uint8Array([
 
 export const SCREEN_WIDTH = 256;
 export const SCREEN_HEIGHT = 240;
+
+function makeInactiveSpriteSlot() {
+  return { index: 0xff, x: 0, attr: 0, low: 0, high: 0, lowAddr: 0, highAddr: 0 };
+}
+
+function makeSpriteLine() {
+  return Array.from({ length: 8 }, makeInactiveSpriteSlot);
+}
 
 export class Ppu {
   /**
@@ -69,6 +100,23 @@ export class Ppu {
     this.dot = 0;
     this.frame = 0;
     this.oddFrame = false;
+
+    // Background fetch pipeline.
+    this.bgShiftLow = 0;
+    this.bgShiftHigh = 0;
+    this.atShiftLow = 0;
+    this.atShiftHigh = 0;
+    this.fetchTileId = 0;
+    this.fetchAttrPal = 0;
+    this.fetchTileLow = 0;
+    this.fetchTileHigh = 0;
+
+    // Sprite evaluation (secondary OAM for the next scanline) and fetch.
+    this.secondary = [];
+    this.lineSprites = makeSpriteLine();
+    this.evalIndex = 0;
+    this.evalSlots = 0;
+    this.evalDone = true;
   }
 
   setMapper(mapper) {
@@ -95,7 +143,9 @@ export class Ppu {
         return (((table >> 1) & 1) << 10) | offset;
       case 'four':
         return (table << 10) | offset;
-      default: // single-screen
+      case 'single-high':
+        return 0x400 | offset;
+      default: // single-screen (lower bank)
         return offset;
     }
   }
@@ -267,36 +317,64 @@ export class Ppu {
     this.v = (this.v & ~0x7be0) | (this.t & 0x7be0);
   }
 
-  // --- Timing ---------------------------------------------------------------
+  // --- Dot pipeline ---------------------------------------------------------
   stepDots(count) {
     for (let i = 0; i < count; i++) this.tick();
   }
 
   tick() {
     const preRender = this.timing.scanlinesPerFrame - 1;
-    if (this.scanline < 240 && this.dot === 0) {
-      this.renderScanline(this.scanline);
-    }
+    const visible = this.scanline < 240;
+    const pre = this.scanline === preRender;
+    const rendering = this.renderingEnabled();
 
+    // Status flags at their hardware dots.
     if (this.scanline === 241 && this.dot === 1) {
       this.status |= 0x80;
       this.updateNmi();
     }
+    if (pre && this.dot === 1) {
+      this.status &= ~0xe0; // clear vblank, sprite 0 hit, sprite overflow
+      this.updateNmi();
+    }
 
-    if (this.scanline === preRender) {
-      if (this.dot === 1) {
-        this.status &= ~0xe0; // clear vblank, sprite 0 hit, sprite overflow
-        this.updateNmi();
-      }
-      if (this.renderingEnabled()) {
+    if (visible || pre) {
+      if (rendering) {
+        if (visible && this.dot >= 1 && this.dot <= 256) {
+          this.outputPixel(this.dot - 1);
+        }
+        if (
+          this.dot >= 1 &&
+          ((this.dot <= 256) || (this.dot >= 321 && this.dot <= 337))
+        ) {
+          this.backgroundTick(this.dot);
+        }
+        if (visible) {
+          if (this.dot === 1) {
+            this.secondary = [];
+            this.evalIndex = 0;
+            this.evalSlots = 0;
+            this.evalDone = false;
+          }
+          if (this.dot >= 65 && this.dot <= 256) this.spriteEvaluateTick(this.dot);
+        } else if (this.dot === 1) {
+          // The pre-render line does not evaluate sprites, so scanline 0
+          // never shows sprites (OAM Y+1 can only reach scanline 1).
+          this.secondary = [];
+          this.evalSlots = 0;
+          this.evalIndex = 64;
+          this.evalDone = true;
+        }
+
         if (this.dot === 256) this.incrementFineY();
         if (this.dot === 257) this.copyHorizontal();
-        if (this.dot >= 280 && this.dot <= 304) this.copyVertical();
+        if (pre && this.dot >= 280 && this.dot <= 304) this.copyVertical();
+
+        if (this.dot === 257) this.initSpriteLine();
+        if (this.dot >= 257 && this.dot <= 320) this.spriteFetchTick(this.dot);
+      } else if (visible && this.dot >= 1 && this.dot <= 256) {
+        this.outputPixel(this.dot - 1);
       }
-    } else if (this.scanline < 240 && this.renderingEnabled()) {
-      if (this.dot === 8) this.incrementCoarseX();
-      if (this.dot === 256) this.incrementFineY();
-      if (this.dot === 257) this.copyHorizontal();
     }
 
     this.dot++;
@@ -308,12 +386,7 @@ export class Ppu {
         this.oddFrame = !this.oddFrame;
         this.frame++;
       }
-    } else if (
-      this.scanline === preRender &&
-      this.dot === 340 &&
-      this.oddFrame &&
-      this.renderingEnabled()
-    ) {
+    } else if (pre && this.dot === 340 && this.oddFrame && rendering) {
       // Odd frames with rendering enabled are one dot shorter.
       this.dot = 0;
       this.scanline = 0;
@@ -322,7 +395,221 @@ export class Ppu {
     }
   }
 
-  // --- Rendering ------------------------------------------------------------
+  /** Background fetch, shift and reload step for one dot. */
+  backgroundTick(dot) {
+    const phase = dot & 7;
+    const fetchRegion = dot >= 1 && dot <= 256;
+    const prefetchRegion = dot >= 321 && dot <= 336;
+
+    // Dot 337 reloads the second prefetched tile; it does not shift or fetch.
+    if (dot === 337) {
+      this.reloadBackgroundShifters();
+      return;
+    }
+
+    const fineY = (this.v >> 12) & 7;
+    const bgPattern = (this.ctrl & 0x10) ? 0x1000 : 0;
+
+    if (phase === 1) {
+      this.fetchTileId = this.vram[this.ntIndex(0x2000 | (this.v & 0x0fff))];
+    } else if (phase === 3) {
+      const attrAddress = 0x23c0 | (this.v & 0x0c00) | ((this.v >> 4) & 0x38) | ((this.v >> 2) & 0x07);
+      const attr = this.vram[this.ntIndex(attrAddress)];
+      const shift = ((this.v >> 4) & 4) | (this.v & 2);
+      this.fetchAttrPal = (attr >> shift) & 3;
+    } else if (phase === 5) {
+      const address = bgPattern + this.fetchTileId * 16 + fineY;
+      this.fetchTileLow = this.mapper ? this.mapper.ppuRead(address) & 0xff : 0;
+    } else if (phase === 7) {
+      const address = bgPattern + this.fetchTileId * 16 + fineY + 8;
+      this.fetchTileHigh = this.mapper ? this.mapper.ppuRead(address) & 0xff : 0;
+    } else if (phase === 0) {
+      this.incrementCoarseX();
+    }
+
+    if (phase === 1 && (fetchRegion || prefetchRegion)) {
+      // Reload happens before the shift on these dots: the latches hold the
+      // tile fetched during the previous eight dots.
+      if (dot > 1 && dot !== 337) this.reloadBackgroundShifters();
+    }
+
+    this.shiftBackground();
+  }
+
+  reloadBackgroundShifters() {
+    // Replace only the low byte; the high byte holds the tile that is
+    // currently being shifted out.
+    this.bgShiftLow = (this.bgShiftLow & 0xff00) | (this.fetchTileLow & 0xff);
+    this.bgShiftHigh = (this.bgShiftHigh & 0xff00) | (this.fetchTileHigh & 0xff);
+    const lowFill = this.fetchAttrPal & 1 ? 0xff : 0x00;
+    const highFill = this.fetchAttrPal & 2 ? 0xff : 0x00;
+    this.atShiftLow = (this.atShiftLow & 0xff00) | lowFill;
+    this.atShiftHigh = (this.atShiftHigh & 0xff00) | highFill;
+  }
+
+  shiftBackground() {
+    this.bgShiftLow = (this.bgShiftLow << 1) & 0xffff;
+    this.bgShiftHigh = (this.bgShiftHigh << 1) & 0xffff;
+    this.atShiftLow = (this.atShiftLow << 1) & 0xffff;
+    this.atShiftHigh = (this.atShiftHigh << 1) & 0xffff;
+  }
+
+  /** Evaluate one sprite for the next scanline (called every two dots). */
+  spriteEvaluateTick(dot) {
+    if (this.evalDone) return;
+    if (((dot - 65) & 1) !== 0) return;
+    if (this.evalIndex >= 64) {
+      this.evalDone = true;
+      return;
+    }
+    const index = this.evalIndex;
+    const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
+    const nextY = this.scanline + 1;
+    const y = this.oam[index * 4];
+    const row = nextY - (y + 1);
+    if (row >= 0 && row < spriteHeight) {
+      if (this.evalSlots < 8) {
+        this.secondary.push({
+          index,
+          y,
+          tile: this.oam[index * 4 + 1],
+          attr: this.oam[index * 4 + 2],
+          x: this.oam[index * 4 + 3],
+          row,
+        });
+        this.evalSlots++;
+        this.evalIndex++;
+      } else {
+        this.status |= 0x20; // sprite overflow
+        this.evalDone = true;
+        return;
+      }
+    } else {
+      this.evalIndex++;
+    }
+    if (this.evalIndex >= 64) this.evalDone = true;
+  }
+
+  /** Prepare the eight sprite slots for the next scanline. */
+  initSpriteLine() {
+    this.lineSprites = makeSpriteLine();
+    const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
+    for (const slot of this.lineSprites) {
+      // Empty slots still read the pattern table so A12 toggles for MMC3.
+      slot.lowAddr = spPattern + 0x0ff0;
+      slot.highAddr = spPattern + 0x0ff8;
+    }
+  }
+
+  /** Fetch sprite pattern bytes during dots 257-320. */
+  spriteFetchTick(dot) {
+    const slotIndex = (dot - 257) >> 3;
+    const phase = (dot - 257) & 7;
+    if (slotIndex < 0 || slotIndex > 7) return;
+    const slot = this.lineSprites[slotIndex];
+    if (phase === 0) {
+      const sprite = this.secondary[slotIndex];
+      if (!sprite) return;
+      const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
+      let row = sprite.row;
+      if (sprite.attr & 0x80) row = spriteHeight - 1 - row;
+      let address;
+      if (spriteHeight === 8) {
+        const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
+        address = spPattern + sprite.tile * 16 + row;
+      } else {
+        const table = (sprite.tile & 1) ? 0x1000 : 0;
+        let tileIndex = sprite.tile & 0xfe;
+        if (row >= 8) {
+          tileIndex += 1;
+          row -= 8;
+        }
+        address = table + tileIndex * 16 + row;
+      }
+      slot.index = sprite.index;
+      slot.x = sprite.x;
+      slot.attr = sprite.attr;
+      slot.lowAddr = address & 0x1fff;
+      slot.highAddr = (address + 8) & 0x1fff;
+    } else if (phase === 4) {
+      slot.low = this.mapper ? this.mapper.ppuRead(slot.lowAddr) & 0xff : 0;
+    } else if (phase === 5) {
+      slot.high = this.mapper ? this.mapper.ppuRead(slot.highAddr) & 0xff : 0;
+    }
+  }
+
+  /** Emit one visible pixel (x = 0..255) from the current pipeline state. */
+  outputPixel(x) {
+    const fb = this.framebuffer;
+    const rowOffset = this.scanline * SCREEN_WIDTH * 4 + x * 4;
+    const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
+    const palette = this.palette;
+    const rgb = NES_PALETTE_RGB;
+    let colorIndex = 0;
+
+    if (!this.renderingEnabled()) {
+      if ((this.v & 0x3f00) === 0x3f00) {
+        // "Background palette hack": v points into palette RAM.
+        colorIndex = this.paletteIndex(this.v & 0x1f);
+      }
+    } else {
+      const bgEnabled = (this.mask & 0x08) !== 0;
+      const spEnabled = (this.mask & 0x10) !== 0;
+      const showBgLeft = (this.mask & 0x02) !== 0;
+      const showSpLeft = (this.mask & 0x04) !== 0;
+      let bgPixel = 0;
+      let bgPal = 0;
+      if (bgEnabled && (x >= 8 || showBgLeft)) {
+        const bit = 15 - (this.x & 7);
+        const pixel =
+          ((this.bgShiftLow >> bit) & 1) | (((this.bgShiftHigh >> bit) & 1) << 1);
+        if (pixel !== 0) {
+          bgPixel = pixel;
+          bgPal =
+            ((this.atShiftLow >> bit) & 1) | (((this.atShiftHigh >> bit) & 1) << 1);
+          colorIndex = bgPal * 4 + bgPixel;
+        }
+      }
+
+      if (spEnabled && (x >= 8 || showSpLeft)) {
+        for (let s = 0; s < this.lineSprites.length; s++) {
+          const sprite = this.lineSprites[s];
+          if (sprite.index === 0xff) continue;
+          const dx = x - sprite.x;
+          if (dx < 0 || dx > 7) continue;
+          const bit = (sprite.attr & 0x40) ? dx : 7 - dx;
+          const pixel = ((sprite.low >> bit) & 1) | (((sprite.high >> bit) & 1) << 1);
+          if (pixel === 0) continue;
+          if (
+            sprite.index === 0 &&
+            bgPixel !== 0 &&
+            x < 255 &&
+            bgEnabled &&
+            (x >= 8 || (showBgLeft && showSpLeft))
+          ) {
+            this.status |= 0x40; // sprite 0 hit
+          }
+          if (!(sprite.attr & 0x20) || bgPixel === 0) {
+            colorIndex = 0x10 + (sprite.attr & 3) * 4 + pixel;
+          }
+          break; // first opaque sprite pixel wins (even if behind BG)
+        }
+      }
+    }
+
+    const color = palette[colorIndex] & greyscaleMask;
+    fb[rowOffset] = rgb[color * 3];
+    fb[rowOffset + 1] = rgb[color * 3 + 1];
+    fb[rowOffset + 2] = rgb[color * 3 + 2];
+    fb[rowOffset + 3] = 255;
+  }
+
+  // --- Immediate scanline helper (tests/debugging) --------------------------
+  /**
+   * Draw one complete scanline from the current v/t/x/OAM state. This is a
+   * convenience helper that does not advance the dot pipeline or the loopy
+   * registers; normal emulation renders through tick().
+   */
   renderScanline(y) {
     const fb = this.framebuffer;
     const rowOffset = y * SCREEN_WIDTH * 4;
@@ -337,7 +624,6 @@ export class Ppu {
     if (!bgEnabled && !spEnabled) {
       let colorIndex = 0;
       if ((this.v & 0x3f00) === 0x3f00) {
-        // "Background palette hack": v points into palette RAM.
         colorIndex = this.paletteIndex(this.v & 0x1f);
       }
       const color = palette[colorIndex] & greyscaleMask;
@@ -354,8 +640,7 @@ export class Ppu {
       return;
     }
 
-    // Background tile fetch for this scanline using loopy v (and fine X).
-    const bgPixel = new Uint8Array(SCREEN_WIDTH); // 0 = transparent
+    const bgPixel = new Uint8Array(SCREEN_WIDTH);
     const bgPal = new Uint8Array(SCREEN_WIDTH);
     if (bgEnabled) {
       const fineX = this.x & 7;
@@ -407,7 +692,6 @@ export class Ppu {
       }
     }
 
-    // Sprite evaluation for this scanline (first 8 sprites in OAM order).
     const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
     const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
     const activeSprites = [];
@@ -457,8 +741,7 @@ export class Ppu {
           const dx = x - sprite.sx;
           if (dx < 0 || dx > 7) continue;
           const bit = (sprite.attr & 0x40) ? dx : 7 - dx;
-          const pixel =
-            ((sprite.low >> bit) & 1) | (((sprite.high >> bit) & 1) << 1);
+          const pixel = ((sprite.low >> bit) & 1) | (((sprite.high >> bit) & 1) << 1);
           if (pixel === 0) continue;
           if (
             sprite.index === 0 &&
@@ -502,6 +785,19 @@ export class Ppu {
       dot: this.dot,
       frame: this.frame,
       oddFrame: this.oddFrame,
+      bgShiftLow: this.bgShiftLow,
+      bgShiftHigh: this.bgShiftHigh,
+      atShiftLow: this.atShiftLow,
+      atShiftHigh: this.atShiftHigh,
+      fetchTileId: this.fetchTileId,
+      fetchAttrPal: this.fetchAttrPal,
+      fetchTileLow: this.fetchTileLow,
+      fetchTileHigh: this.fetchTileHigh,
+      secondary: this.secondary.map((sprite) => ({ ...sprite })),
+      lineSprites: this.lineSprites.map((slot) => ({ ...slot })),
+      evalIndex: this.evalIndex,
+      evalSlots: this.evalSlots,
+      evalDone: this.evalDone,
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
       oam: Array.from(this.oam),
@@ -524,6 +820,21 @@ export class Ppu {
     this.dot = state.dot;
     this.frame = state.frame;
     this.oddFrame = state.oddFrame;
+    this.bgShiftLow = state.bgShiftLow ?? 0;
+    this.bgShiftHigh = state.bgShiftHigh ?? 0;
+    this.atShiftLow = state.atShiftLow ?? 0;
+    this.atShiftHigh = state.atShiftHigh ?? 0;
+    this.fetchTileId = state.fetchTileId ?? 0;
+    this.fetchAttrPal = state.fetchAttrPal ?? 0;
+    this.fetchTileLow = state.fetchTileLow ?? 0;
+    this.fetchTileHigh = state.fetchTileHigh ?? 0;
+    this.secondary = state.secondary ? state.secondary.map((sprite) => ({ ...sprite })) : [];
+    this.lineSprites = state.lineSprites
+      ? state.lineSprites.map((slot) => ({ ...slot }))
+      : makeSpriteLine();
+    this.evalIndex = state.evalIndex ?? 64;
+    this.evalSlots = state.evalSlots ?? 0;
+    this.evalDone = state.evalDone ?? true;
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);
