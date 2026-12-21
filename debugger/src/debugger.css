@@ -702,6 +702,11 @@
   outline-offset: 1px;
 }
 
+.dbg-gb-tabs .dbg-tab {
+  padding: 0 3px;
+  font-size: 10px;
+}
+
 .dbg-gfx-sub {
   display: flex;
   align-items: baseline;
@@ -778,17 +783,42 @@
   border-radius: 5px;
   background: #000;
   overflow: auto;
-  max-height: 260px;
+  max-height: 340px;
   scrollbar-width: thin;
   scrollbar-color: var(--dbg-line-strong) transparent;
 }
 
 .dbg-tilemap-canvas {
   display: block;
-  width: 100%;
+  width: min(100%, 320px);
   height: auto;
-  aspect-ratio: 512 / 240;
+  margin: 0 auto;
   image-rendering: pixelated;
+}
+
+.dbg-tilemap-canvas[data-dbg-nt-canvas] {
+  cursor: crosshair;
+}
+
+.dbg-gfx-nt-info,
+.dbg-gfx-tile {
+  margin-top: 6px;
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--dbg-text-2);
+}
+
+.dbg-gfx-tile {
+  padding: 4px 6px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 5px;
+  background: var(--dbg-surface);
+  overflow-wrap: anywhere;
+}
+
+.dbg-gfx-tile:empty {
+  display: none;
 }
 
 .dbg-gfx-scroll {
@@ -856,6 +886,10 @@
   white-space: nowrap;
 }
 
+.dbg-oam-row.dbg-oam-gb-row {
+  grid-template-columns: 2.2ch 2.8ch 2.8ch 4.4ch minmax(0, 1fr) 4.4ch;
+}
+
 .dbg-oam-row:not(.dbg-oam-head):hover {
   background: rgba(255, 255, 255, 0.035);
 }
@@ -919,6 +953,62 @@
   font-family: var(--dbg-mono);
   font-size: 9.5px;
   color: var(--dbg-text-3);
+}
+
+.dbg-palette-name.dbg-palette-name-wide {
+  width: 8.5ch;
+}
+
+.dbg-palettes-cgb {
+  gap: 10px;
+}
+
+.dbg-palettes-cgb .dbg-palette-row {
+  gap: 4px;
+  margin-bottom: 3px;
+}
+
+.dbg-palettes-cgb .dbg-swatch-color {
+  height: 15px;
+}
+
+.dbg-palettes-cgb .dbg-swatch-code {
+  font-size: 8px;
+}
+
+.dbg-lcd {
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.dbg-lcd-row {
+  display: grid;
+  grid-template-columns: 9ch 9ch minmax(0, 1fr);
+  gap: 6px;
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--dbg-line);
+}
+
+.dbg-lcd-row:last-child {
+  border-bottom: 0;
+}
+
+.dbg-lcd-name {
+  color: var(--dbg-text-3);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dbg-lcd-value {
+  color: var(--dbg-accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dbg-lcd-desc {
+  color: var(--dbg-text-2);
+  overflow-wrap: anywhere;
 }
 
 .dbg-swatches {

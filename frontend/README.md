@@ -90,16 +90,24 @@ headless browser; see "Verified" below.
   while running. On the NES core the memory viewer reads `$2000-$401F`
   side-effect free via the core's peek access (`Nes.peekRead`): PPU flags and
   latches, VRAM addresses, the APU frame IRQ and controller shift registers
-  stay untouched. On the real NES core the debugger also has a "PPU Graphics"
-  section with four tabs: Nametable (2 KiB as hex dump or rendered 512×240
-  tilemap of the two 1 KiB nametables, with a Hex/Tilemap view switch and a
-  bank switch between `$2000-$27FF` and the four-screen bank `$2800-$2FFF`),
-  Patterns (both 4 KiB banks as 128×128 pixel previews), OAM (64 sprites with
-  X/Y/tile/flags) and Palette (BG 0–3 + SPR 0–3 colour swatches). The tilemap
-  uses the background pattern table and background palettes (pixel 0 and every
-  transparent pixel use the universal backdrop). BRK is shown as a transient
-  status/toast while the CPU keeps running; a JAM/KIL halt freezes the CPU and
-  shows Halted. GB/GBC have no graphics section yet; Mock-8 hides it.
+  stay untouched. The debugger's "PPU Graphics" section shows real graphics
+  for NES, GB and GBC; Mock-8 hides it.
+  - **NES**: Nametable tab with a 256×240 tilemap of the actual PPU output
+    (scroll X/Y, horizontal/vertical/four-screen/single-screen mirroring,
+    sprite overlay toggle, tile click info with index, palette, attribute,
+    nametable/bank and tile coordinates); the Hex view keeps the bank switch
+    between `$2000-$27FF` and the four-screen bank `$2800-$2FFF`. Also
+    Patterns (both 4 KiB banks as 128×128 previews), OAM (64 sprites with
+    X/Y/tile/flags) and Palette (BG 0–3 + SPR 0–3 swatches).
+  - **GB/GBC**: Tilemap (32×32 map, BG/WIN switch, scroll viewport or window
+    outline in cyan, CGB attributes), Patterns (`$8000` unsigned and `$8800`
+    signed, 128×128 tiles with palette colours), OAM (40 sprites with Y, X,
+    tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 shade mapping or CGB BG
+    and OBJ palettes 0–7 with RGB555 hex) and LCD (LCDC, STAT, LY, LYC,
+    SCX/SCY, WX/WY). The data comes from a side-effect-free `PGB1` peek of the
+    live WASM core via `getGraphicsSnapshot()`.
+  BRK is shown as a transient status/toast while the CPU keeps running; a
+  JAM/KIL halt freezes the CPU and shows Halted.
 
 ## Shortcuts
 
@@ -152,8 +160,10 @@ debugger/
     debugger.css        panel styles (scoped under .dbg)
     format.js           hex/address/hex-dump helpers
     nes-graphics.js     DOM-free NES graphics helpers (OAM decode, pattern preview, tilemap render, palette swatches)
+    gb-graphics.js      DOM-free GB/GBC graphics helpers (tilemap, patterns, OAM, palettes, LCD decode)
   tests/format.test.mjs
   tests/nes-graphics.test.mjs
+  tests/gb-graphics.test.mjs
 ```
 
 ## Mock-8 quick reference
@@ -170,6 +180,28 @@ debugger/
 
 ## Verified
 
+- Round 5: `npm test --prefix frontend`: 153 tests, all passing (Node 24, no
+  packages). Root `npm test`: 313 tests, all passing (NES core, shared core,
+  frontend and debugger). `npm run build` succeeds.
+- Round 5 browser check with real Chromium screenshots (saved under `out/`):
+  - **DMG** (`dmg_basic.gb`): Tilemap shows the green VRAM map with the cyan
+    scroll viewport outline at the top-left and the dark tile matching the
+    live canvas; Patterns shows both 128×128 tables with DMG shades; OAM
+    lists 40 sprites (sprite 00: Y=20, X=18, TILE=02, P0, 8×8) with the rest
+    dimmed off-screen; Palettes shows BGP/OBP0/OBP1 `$E4` with four shades
+    each; LCD lists LCDC `$93`, STAT `$81` (mode 1, LY≠LYC), LY `$90` (line
+    144), LYC `$00`, SCX/SCY `$00/$00`, WX/WY `$00/$00`.
+  - **GBC** (`cgb_basic.gb`): Tilemap renders the red background with the
+    green attribute-cell tile at (8,0) and the CGB header; Palettes shows BG
+    palettes 0–7 (P0 red `001F`, P1 green `03E0`, unused white `7FFF`) and
+    OBJ palettes 0–7 (all `0000`), with RGB555 hex codes.
+  - **NES** (`polycore-demo.nes` and uploaded `polycore-mmc1-scroll.nes`):
+    the 256×240 tilemap matches the live canvas; the scroll demo updates
+    scroll X live, shows the red/blue nametable split and moving sprites;
+    the Sprites button removes the sprite overlay and changes the info line
+    to `sprites off`; clicking a tile shows index, palette, attribute,
+    nametable/bank and coordinates (e.g. `Tile $02 · Palette 0 · Attr $00 ·
+    NT1 → bank 1`).
 - Round 4: `npm test --prefix frontend`: 142 tests, all passing (Node 24, no
   packages). Root `npm test`: 302 tests, all passing (NES core, shared core,
   frontend and debugger).

@@ -541,6 +541,12 @@ export class NesAdapter {
       backgroundTable: (ppu.ctrl & 0x10) ? 0x1000 : 0x0000,
       spriteTable: (ppu.ctrl & 0x08) ? 0x1000 : 0x0000,
       spriteHeight: (ppu.ctrl & 0x20) ? 16 : 8,
+      // Rendered viewport scroll from the loopy registers t/x (the PPU
+      // copies t into v during rendering; x holds the fine X scroll).
+      scrollX: ((ppu.t & 0x1f) << 3) | (ppu.x & 7),
+      scrollY: ((ppu.t >> 5) & 0x1f) << 3 | ((ppu.t >> 12) & 7),
+      scrollNtX: (ppu.t >> 10) & 1,
+      scrollNtY: (ppu.t >> 11) & 1,
     };
   }
 }

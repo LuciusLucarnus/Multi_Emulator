@@ -185,6 +185,121 @@ test('cgb_basic renders CGB palette colours', () => {
   assert.deepEqual(pixel(core, 15, 0), GREEN);
 });
 
+// ------------------------------------------------------------------ graphics snapshot (peek)
+
+test('getGraphicsSnapshot reads live DMG PPU state, VRAM, OAM and palettes without side effects', () => {
+  const core = boot('dmg');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const beforeSnap = core.getDebugSnapshot();
+  const beforeState = core.saveState().state;
+  const gfx = core.getGraphicsSnapshot();
+
+  assert.equal(gfx.kind, 'gb');
+  assert.equal(gfx.format, 'pgb1');
+  assert.equal(gfx.cgb, false);
+  assert.equal(gfx.system, 'gb');
+  assert.equal(gfx.vram instanceof Uint8Array, true);
+  assert.equal(gfx.vram.length, 0x4000);
+  assert.equal(gfx.oam instanceof Uint8Array, true);
+  assert.equal(gfx.oam.length, 0xa0);
+  assert.equal(gfx.bgCram.length, 0x40);
+  assert.equal(gfx.objCram.length, 0x40);
+  assert.deepEqual(gfx.dmgColors, [[155, 188, 15], [139, 172, 15], [48, 98, 48], [15, 56, 15]]);
+
+  // LCD registers come from the live PPU block: LCDC $93, BGP/OBP $E4, STAT reflects VBlank mode 1.
+  assert.equal(gfx.registers.lcdc, 0x93);
+  assert.equal(gfx.registers.stat, 0x81);
+  assert.equal(gfx.registers.lcdOn, true);
+  assert.equal(gfx.registers.bgp, 0xe4);
+  assert.equal(gfx.registers.obp0, 0xe4);
+  assert.equal(gfx.registers.obp1, 0xe4);
+  assert.equal(gfx.registers.scx, 0);
+  assert.equal(gfx.registers.scy, 0);
+  assert.equal(gfx.registers.lyc, 0);
+  assert.equal(gfx.registers.wx, 0);
+  assert.equal(gfx.registers.wy, 0);
+  assert.equal(gfx.registers.mode, beforeSnap.ppu.mode);
+  assert.equal(gfx.registers.ly, beforeSnap.ppu.line);
+  assert.equal(gfx.registers.dot, beforeSnap.ppu.dot);
+
+  // VRAM/OAM match the live memory (bus reads are allowed in VBlank).
+  assert.deepEqual([...gfx.vram.slice(0, 16)], [...core.readMemory(0x8000, 16)]);
+  assert.deepEqual([...gfx.vram.slice(0x1800, 0x1820)], [...core.readMemory(0x9800, 0x20)]);
+  assert.deepEqual([...gfx.oam], [...core.readMemory(0xfe00, 0xa0)]);
+  // dmg_basic data: tile 0 = $FF/$00 rows, BG map cell 0 = tile 1, sprite 0 at (Y=32, X=24, tile 2).
+  assert.equal(gfx.vram[0], 0xff);
+  assert.equal(gfx.vram[1], 0x00);
+  assert.equal(gfx.vram[0x1800], 1);
+  assert.deepEqual([...gfx.oam.slice(0, 4)], [32, 24, 2, 0]);
+
+  // Side-effect free: no frame/register/state change and a second call is identical.
+  assert.deepEqual(core.getDebugSnapshot(), beforeSnap);
+  assert.equal(core.saveState().state, beforeState);
+  const again = core.getGraphicsSnapshot();
+  assert.deepEqual([...again.vram], [...gfx.vram]);
+  assert.deepEqual([...again.oam], [...gfx.oam]);
+  assert.deepEqual(again.registers, gfx.registers);
+  assert.equal(core.frames, 3);
+
+  // Returned arrays/colours are copies: mutating them must not touch the core or later snapshots.
+  const vramCopy = gfx.vram.slice();
+  const oamCopy = gfx.oam.slice();
+  gfx.vram.fill(0xaa);
+  gfx.oam.fill(0x55);
+  gfx.dmgColors[0][0] = 0;
+  const fresh = core.getGraphicsSnapshot();
+  assert.deepEqual([...fresh.vram], [...vramCopy]);
+  assert.deepEqual([...fresh.oam], [...oamCopy]);
+  assert.deepEqual(fresh.dmgColors[0], [155, 188, 15]);
+
+  // Live updates: A pressed in the ROM inverts BGP to $1B on the next frame.
+  core.runFrame(INPUT_BITS.A);
+  const pressed = core.getGraphicsSnapshot();
+  assert.equal(pressed.registers.bgp, 0x1b);
+  assert.equal(pressed.registers.lcdc, 0x93);
+});
+
+test('getGraphicsSnapshot reads live CGB palette RAM and VRAM bank 1 attributes', () => {
+  const core = boot('cgb');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const beforeSnap = core.getDebugSnapshot();
+  const beforeState = core.saveState().state;
+  const gfx = core.getGraphicsSnapshot();
+
+  assert.equal(gfx.kind, 'gb');
+  assert.equal(gfx.cgb, true);
+  assert.equal(gfx.system, 'gbc');
+  assert.equal(gfx.registers.lcdc, 0x91); // LCD on, BG on, tiles $8000, BG map $9800
+  assert.equal(gfx.registers.bgp, 0xfc);
+  assert.equal(gfx.registers.bcps, 0x90); // auto-increment left the index at palette 2
+  assert.equal(gfx.registers.mode, beforeSnap.ppu.mode);
+  assert.equal(gfx.registers.ly, beforeSnap.ppu.line);
+
+  // VRAM bank 1 attribute map: cell 1 (x=1, y=0) selects BG palette 1.
+  assert.equal(gfx.vram[0x2000 + 0x1800], 0);
+  assert.equal(gfx.vram[0x2000 + 0x1801], 1);
+  // BG map in bank 0 is all tile 0; tile 0 at $8000 is pixel 1 in every row.
+  assert.equal(gfx.vram[0x1800], 0);
+  assert.equal(gfx.vram[0], 0xff);
+  // BG palette 0: colour 0 black, colour 1 red ($001F); palette 1 colour 1 green ($03E0).
+  assert.deepEqual([...gfx.bgCram.slice(0, 16)], [
+    0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0xe0, 0x03, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  assert.deepEqual([...gfx.objCram.slice(0, 16)], new Array(16).fill(0));
+  assert.deepEqual([...gfx.oam], new Array(0xa0).fill(0));
+  assert.deepEqual([...gfx.vram.slice(0x1800, 0x1820)], [...core.readMemory(0x9800, 0x20)]);
+  assert.deepEqual([...gfx.oam], [...core.readMemory(0xfe00, 0xa0)]);
+
+  // Side-effect free: registers, PPU position and save-state blob are unchanged.
+  assert.deepEqual(core.getDebugSnapshot(), beforeSnap);
+  assert.equal(core.saveState().state, beforeState);
+  assert.deepEqual(core.getGraphicsSnapshot().bgCram, gfx.bgCram);
+  // Returned palette RAM is a copy.
+  gfx.bgCram.fill(0xff);
+  assert.equal(core.getGraphicsSnapshot().bgCram[2], 0x1f);
+});
+
 // ------------------------------------------------------------------ input
 
 test('input: A and B toggle the palette, X/Y/L/R are ignored', () => {

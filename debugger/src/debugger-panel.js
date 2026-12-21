@@ -9,7 +9,7 @@
 //   disassemble(addr, count): DisasmLine[]                  (fallback)
 //   disassembleAt(addr): DisasmLine | null                  (optional, breakpoint list)
 //   memorySize(): number                                    (optional)
-//   graphics(): GraphicsSnapshot                            (optional, NES PPU views)
+//   graphics(): GraphicsSnapshot                            (optional, NES or GB/GBC PPU views)
 // See frontend/src/core-interface.md for the snapshot / disassembly shapes.
 
 import {
@@ -26,13 +26,26 @@ import {
 import {
   decodeOam,
   renderPatternTable,
-  renderNametableTilemap,
+  renderNesScreen,
+  nesTileAt,
   paletteSwatch,
   backgroundPaletteColors,
   PATTERN_SIZE,
   TILEMAP_WIDTH,
   TILEMAP_HEIGHT,
 } from './nes-graphics.js';
+import {
+  renderGbTilemap,
+  renderGbPatterns,
+  decodeGbOam,
+  gbSpriteFlags,
+  decodeLcdc,
+  decodeStat,
+  gbPaletteColors,
+  GB_TILEMAP_WIDTH,
+  GB_TILEMAP_HEIGHT,
+  GB_PATTERN_SIZE,
+} from './gb-graphics.js';
 
 const DISASM_BEFORE = 3;
 const DISASM_AFTER = 9;
@@ -44,6 +57,24 @@ const REG_ORDER = ['A', 'B', 'C', 'D', 'E', 'H', 'L', 'F'];
 
 function esc(value) {
   return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function mirroringLabel(mirroring) {
+  switch (mirroring) {
+    case 'vertical':
+      return 'vertical';
+    case 'horizontal':
+      return 'horizontal';
+    case 'four':
+      return 'four-screen';
+    case 'single-high':
+      return 'single-screen high';
+    case 'single':
+    case 'single-low':
+      return 'single-screen';
+    default:
+      return mirroring || 'single-screen';
+  }
 }
 
 const ICON = {
@@ -88,7 +119,8 @@ const TEMPLATE = `
 
     <section class="dbg-section dbg-graphics" data-dbg-graphics aria-labelledby="dbg-gfx-title" hidden>
       <div class="dbg-sec-head"><h3 id="dbg-gfx-title">PPU Graphics</h3><span class="dbg-meta" data-dbg-gfx-meta></span></div>
-      <div class="dbg-tabs" role="tablist" aria-label="PPU graphics views">
+
+      <div class="dbg-tabs" data-dbg-nes-tabs role="tablist" aria-label="NES graphics views">
         <button type="button" class="dbg-tab is-active" role="tab" data-dbg-gfx-tab="nametable" aria-selected="true">Nametable</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="patterns" aria-selected="false">Patterns</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="oam" aria-selected="false">OAM</button>
@@ -102,17 +134,22 @@ const TEMPLATE = `
               <button type="button" class="dbg-seg-btn is-active" data-dbg-nt-view="hex" aria-pressed="true">Hex</button>
               <button type="button" class="dbg-seg-btn" data-dbg-nt-view="tilemap" aria-pressed="false">Tilemap</button>
             </div>
-            <div class="dbg-seg" role="group" aria-label="Nametable bank">
+            <div class="dbg-seg" data-dbg-nt-bank-group role="group" aria-label="Nametable bank">
               <button type="button" class="dbg-seg-btn is-active" data-dbg-nt-bank="0" aria-pressed="true" title="First nametable pair ($2000-$27FF)">$2000-$27FF</button>
               <button type="button" class="dbg-seg-btn" data-dbg-nt-bank="1" aria-pressed="false" title="Four-screen bank ($2800-$2FFF)">$2800-$2FFF</button>
+            </div>
+            <div class="dbg-seg" data-dbg-nt-sprites-group role="group" aria-label="Sprite overlay" hidden>
+              <button type="button" class="dbg-seg-btn is-active" data-dbg-nt-sprites aria-pressed="true" title="Show OAM sprites on top of the background">Sprites</button>
             </div>
           </div>
         </div>
         <div class="dbg-tilemap" data-dbg-nt-tilemap hidden>
-          <canvas class="dbg-tilemap-canvas" data-dbg-nt-canvas width="512" height="240" aria-label="Rendered nametable tilemap (2 KB, two nametables side by side)"></canvas>
+          <canvas class="dbg-tilemap-canvas" data-dbg-nt-canvas width="256" height="240" aria-label="Rendered NES screen with scroll, mirroring and sprite overlay"></canvas>
         </div>
+        <div class="dbg-gfx-nt-info" data-dbg-nt-info hidden></div>
+        <div class="dbg-gfx-tile" data-dbg-nt-tile-info hidden></div>
         <div class="dbg-hex dbg-gfx-scroll" data-dbg-nt role="grid" aria-label="Nametable VRAM hex viewer"></div>
-        <p class="dbg-hint">2 KiB = two 1 KiB nametables side by side (NT0 | NT1); pixel 0 uses the backdrop. $2800-$2FFF switches to the four-screen bank.</p>
+        <p class="dbg-hint">Tilemap: 256&#215;240 PPU output with live scroll and mirroring; click a tile to inspect index, palette and attribute. Hex: 2 KB nametable bank ($2000-$27FF or four-screen $2800-$2FFF).</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="patterns" role="tabpanel" hidden>
         <div class="dbg-patterns">
@@ -137,6 +174,54 @@ const TEMPLATE = `
           <div class="dbg-palette-col"><h4>Sprites</h4><div data-dbg-pal-sp></div></div>
         </div>
         <p class="dbg-hint">NES colour index per swatch; BG 0 colour 0 is the backdrop.</p>
+      </div>
+
+      <div class="dbg-tabs dbg-gb-tabs" data-dbg-gb-tabs role="tablist" aria-label="Game Boy graphics views" hidden>
+        <button type="button" class="dbg-tab is-active" role="tab" data-dbg-gb-tab="tilemap" aria-selected="true">Tilemap</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="patterns" aria-selected="false">Patterns</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="oam" aria-selected="false">OAM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="palettes" aria-selected="false">Palettes</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gb-tab="lcd" aria-selected="false">LCD</button>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="tilemap" role="tabpanel">
+        <div class="dbg-gfx-nt-bar">
+          <span data-dbg-gb-tilemap-meta>32&#215;32 &#183; BG $9800</span>
+          <div class="dbg-gfx-nt-controls">
+            <div class="dbg-seg" role="group" aria-label="Game Boy map">
+              <button type="button" class="dbg-seg-btn is-active" data-dbg-gb-map="bg" aria-pressed="true" title="Background map (LCDC.3)">BG</button>
+              <button type="button" class="dbg-seg-btn" data-dbg-gb-map="win" aria-pressed="false" title="Window map (LCDC.6)">WIN</button>
+            </div>
+          </div>
+        </div>
+        <div class="dbg-tilemap dbg-tilemap-gb">
+          <canvas class="dbg-tilemap-canvas dbg-gb-tilemap-canvas" data-dbg-gb-tilemap-canvas width="256" height="256" aria-label="Game Boy 32x32 tilemap with scroll or window viewport outline"></canvas>
+        </div>
+        <div class="dbg-gfx-tile" data-dbg-gb-tilemap-info></div>
+        <p class="dbg-hint">32&#215;32 tiles (256&#215;256 px). Outline: BG scroll viewport (SCX/SCY, 160&#215;144, wraps) or window area (WX/WY) on the window map.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="patterns" role="tabpanel" hidden>
+        <div class="dbg-patterns">
+          <figure class="dbg-pattern">
+            <canvas class="dbg-pattern-canvas" data-dbg-gb-pattern="8000" width="128" height="128" aria-label="Game Boy pattern table $8000 (unsigned tiles)"></canvas>
+            <figcaption><span>$8000-$8FFF</span><span class="dbg-pattern-tag">unsigned</span></figcaption>
+          </figure>
+          <figure class="dbg-pattern">
+            <canvas class="dbg-pattern-canvas" data-dbg-gb-pattern="8800" width="128" height="128" aria-label="Game Boy pattern table $8800 (signed tiles)"></canvas>
+            <figcaption><span>$8800-$97FF</span><span class="dbg-pattern-tag">signed</span></figcaption>
+          </figure>
+        </div>
+        <p class="dbg-hint" data-dbg-gb-pattern-hint>256 tiles per table, drawn with BG palette 0.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="oam" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub"><span data-dbg-gb-oam-meta>40 sprites</span><span class="dbg-meta">Y/X raw OAM (screen = Y&minus;16, X&minus;8)</span></div>
+        <div class="dbg-oam dbg-gfx-scroll dbg-oam-gb" data-dbg-gb-oam role="table" aria-label="Game Boy OAM sprite table"></div>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="palettes" role="tabpanel" hidden>
+        <div data-dbg-gb-palettes></div>
+        <p class="dbg-hint" data-dbg-gb-palette-hint></p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gb-pane="lcd" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-gb-lcd role="table" aria-label="Game Boy LCD registers"></div>
       </div>
     </section>
 
@@ -200,8 +285,12 @@ export class DebuggerPanel {
     this.followPc = true;
     this.lastSnapshot = null;
     this.gfxTab = 'nametable';
+    this.gbTab = 'tilemap';
+    this.gbMap = 'bg';
     this.ntView = 'hex';
     this.ntBank = 0;
+    this.ntSprites = true;
+    this.ntClick = null;
     this.lastGfx = null;
     this._status = { state: 'paused', detail: '' };
     this._build();
@@ -243,20 +332,40 @@ export class DebuggerPanel {
       bpClear: q('[data-dbg-bp-clear]'),
       graphics: q('[data-dbg-graphics]'),
       gfxMeta: q('[data-dbg-gfx-meta]'),
+      nesTabs: q('[data-dbg-nes-tabs]'),
+      gbTabs: q('[data-dbg-gb-tabs]'),
       gfxTabs: [...this.root.querySelectorAll('[data-dbg-gfx-tab]')],
       gfxPanes: [...this.root.querySelectorAll('[data-dbg-gfx-pane]')],
       nt: q('[data-dbg-nt]'),
       ntMeta: q('[data-dbg-gfx-nt-meta]'),
       ntViews: [...this.root.querySelectorAll('[data-dbg-nt-view]')],
       ntBanks: [...this.root.querySelectorAll('[data-dbg-nt-bank]')],
+      ntBankGroup: q('[data-dbg-nt-bank-group]'),
+      ntSpritesGroup: q('[data-dbg-nt-sprites-group]'),
+      ntSpritesBtn: q('[data-dbg-nt-sprites]'),
       ntCanvas: q('[data-dbg-nt-canvas]'),
       ntTilemap: q('[data-dbg-nt-tilemap]'),
+      ntInfo: q('[data-dbg-nt-info]'),
+      ntTileInfo: q('[data-dbg-nt-tile-info]'),
       patternCanvases: [q('[data-dbg-pattern="0"]'), q('[data-dbg-pattern="1"]')],
       patternTags: [q('[data-dbg-pattern-tag="0"]'), q('[data-dbg-pattern-tag="1"]')],
       oam: q('[data-dbg-oam]'),
       oamMeta: q('[data-dbg-gfx-oam-meta]'),
       palBg: q('[data-dbg-pal-bg]'),
       palSp: q('[data-dbg-pal-sp]'),
+      gbTabsList: [...this.root.querySelectorAll('[data-dbg-gb-tab]')],
+      gbPanes: [...this.root.querySelectorAll('[data-dbg-gb-pane]')],
+      gbMapButtons: [...this.root.querySelectorAll('[data-dbg-gb-map]')],
+      gbTilemapCanvas: q('[data-dbg-gb-tilemap-canvas]'),
+      gbTilemapMeta: q('[data-dbg-gb-tilemap-meta]'),
+      gbTilemapInfo: q('[data-dbg-gb-tilemap-info]'),
+      gbPatternCanvases: [q('[data-dbg-gb-pattern="8000"]'), q('[data-dbg-gb-pattern="8800"]')],
+      gbPatternHint: q('[data-dbg-gb-pattern-hint]'),
+      gbOam: q('[data-dbg-gb-oam]'),
+      gbOamMeta: q('[data-dbg-gb-oam-meta]'),
+      gbPalettes: q('[data-dbg-gb-palettes]'),
+      gbPaletteHint: q('[data-dbg-gb-palette-hint]'),
+      gbLcd: q('[data-dbg-gb-lcd]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
@@ -314,12 +423,19 @@ export class DebuggerPanel {
         this._applyGfxTab();
       });
     }
+    for (const tab of this.els.gbTabsList) {
+      tab.addEventListener('click', () => {
+        this.gbTab = tab.dataset.dbgGbTab;
+        this._applyGbTab();
+      });
+    }
 
-    // Nametable view (hex / tilemap) and bank ($2000-$27FF / four-screen $2800-$2FFF)
+    // Nametable view (hex / tilemap), bank ($2000-$27FF / four-screen $2800-$2FFF)
+    // and sprite overlay; click a tilemap pixel to inspect a background tile.
     for (const btn of this.els.ntViews) {
       btn.addEventListener('click', () => {
         this.ntView = btn.dataset.dbgNtView;
-        if (this.lastGfx) this._renderNametable(this.lastGfx);
+        if (this.lastGfx && this.lastGfx.kind !== 'gb') this._renderNametable(this.lastGfx);
         else this._syncNtControls(null);
       });
     }
@@ -327,8 +443,36 @@ export class DebuggerPanel {
       btn.addEventListener('click', () => {
         if (btn.disabled) return;
         this.ntBank = Number(btn.dataset.dbgNtBank);
-        if (this.lastGfx) this._renderNametable(this.lastGfx);
+        if (this.lastGfx && this.lastGfx.kind !== 'gb') this._renderNametable(this.lastGfx);
         else this._syncNtControls(null);
+      });
+    }
+    if (this.els.ntSpritesBtn) {
+      this.els.ntSpritesBtn.addEventListener('click', () => {
+        this.ntSprites = !this.ntSprites;
+        if (this.lastGfx && this.lastGfx.kind !== 'gb') this._renderNametable(this.lastGfx);
+        else this._syncNtControls(null);
+      });
+    }
+    if (this.els.ntCanvas) {
+      this.els.ntCanvas.addEventListener('click', (event) => {
+        const gfx = this.lastGfx;
+        if (!gfx || gfx.kind === 'gb' || this.ntView !== 'tilemap') return;
+        const rect = this.els.ntCanvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const x = Math.floor(((event.clientX - rect.left) / rect.width) * TILEMAP_WIDTH);
+        const y = Math.floor(((event.clientY - rect.top) / rect.height) * TILEMAP_HEIGHT);
+        this.ntClick = { x, y };
+        this._updateNtTileInfo(gfx);
+      });
+    }
+
+    // Game Boy tilemap selector (BG / window map).
+    for (const btn of this.els.gbMapButtons) {
+      btn.addEventListener('click', () => {
+        this.gbMap = btn.dataset.dbgGbMap === 'win' ? 'win' : 'bg';
+        if (this.lastGfx && this.lastGfx.kind === 'gb') this._renderGbTilemapView(this.lastGfx);
+        else this._syncGbMapControls(null);
       });
     }
   }
@@ -384,6 +528,7 @@ export class DebuggerPanel {
     this.els.bpInput.value = '';
     this.els.memInput.removeAttribute('aria-invalid');
     this.els.bpInput.removeAttribute('aria-invalid');
+    this.ntClick = null;
   }
 
   /**
@@ -468,6 +613,17 @@ export class DebuggerPanel {
     }
   }
 
+  _applyGbTab() {
+    for (const tab of this.els.gbTabsList) {
+      const active = tab.dataset.dbgGbTab === this.gbTab;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', String(active));
+    }
+    for (const pane of this.els.gbPanes) {
+      pane.hidden = pane.dataset.dbgGbPane !== this.gbTab;
+    }
+  }
+
   _renderGraphics(backend) {
     const fn = backend && typeof backend.graphics === 'function' ? backend.graphics : null;
     if (!fn) {
@@ -481,15 +637,35 @@ export class DebuggerPanel {
     } catch {
       gfx = null;
     }
-    if (!gfx || !gfx.nametables || !gfx.pattern || !gfx.oam || !gfx.palette || !gfx.paletteRgb) {
+    const isGb = !!gfx && gfx.kind === 'gb';
+    const validGb = isGb && gfx.vram && gfx.oam && gfx.registers && gfx.bgCram && gfx.objCram && gfx.dmgColors;
+    const validNes = !isGb && gfx && gfx.nametables && gfx.pattern && gfx.oam && gfx.palette && gfx.paletteRgb;
+    if (!validGb && !validNes) {
       this.lastGfx = null;
       this.els.graphics.hidden = true;
       return;
     }
     this.lastGfx = gfx;
     this.els.graphics.hidden = false;
-    const gfxMeta = `${gfx.mirroring || 'single'} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
+    const gfxMeta = isGb
+      ? `${gfx.cgb ? 'CGB' : 'DMG'} · LIVE VRAM/OAM`
+      : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
+    if (isGb) {
+      this.els.nesTabs.hidden = true;
+      this.els.gbTabs.hidden = false;
+      for (const pane of this.els.gfxPanes) pane.hidden = true;
+      this._renderGbTilemapView(gfx);
+      this._renderGbPatterns(gfx);
+      this._renderGbOam(gfx);
+      this._renderGbPalettes(gfx);
+      this._renderGbLcd(gfx);
+      this._applyGbTab();
+      return;
+    }
+    this.els.nesTabs.hidden = false;
+    this.els.gbTabs.hidden = true;
+    for (const pane of this.els.gbPanes) pane.hidden = true;
     this._renderNametable(gfx);
     this._renderPatterns(gfx);
     this._renderOam(gfx);
@@ -512,29 +688,57 @@ export class DebuggerPanel {
       btn.setAttribute('aria-pressed', String(active));
       if (bank === 1) btn.disabled = !hasBank2;
     }
+    if (this.els.ntSpritesBtn) {
+      this.els.ntSpritesBtn.classList.toggle('is-active', this.ntSprites);
+      this.els.ntSpritesBtn.setAttribute('aria-pressed', String(this.ntSprites));
+    }
+  }
+
+  _syncGbMapControls(gfx) {
+    const regs = gfx ? gfx.registers : null;
+    for (const btn of this.els.gbMapButtons) {
+      const key = btn.dataset.dbgGbMap === 'win' ? 'win' : 'bg';
+      const active = key === this.gbMap;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      if (regs) {
+        const lcdc = regs.lcdc ?? 0;
+        const base = key === 'win' ? (lcdc & 0x40 ? 0x9c00 : 0x9800) : (lcdc & 0x08 ? 0x9c00 : 0x9800);
+        btn.textContent = `${key === 'win' ? 'WIN' : 'BG'} $${hex(base, 4)}`;
+      }
+    }
   }
 
   _renderNametable(gfx) {
     const bank = this.ntBank === 1 && gfx.nametables2 ? 1 : 0;
     const bytes = bank === 1 ? gfx.nametables2 : gfx.nametables;
-    this._syncNtControls(gfx);
-    this.els.ntMeta.textContent = bank === 1
-      ? '2 KB · $2800-$2FFF · four-screen bank'
-      : '2 KB · $2000-$27FF';
     const showTilemap = this.ntView === 'tilemap';
+    this._syncNtControls(gfx);
+    if (this.els.ntBankGroup) this.els.ntBankGroup.hidden = showTilemap;
+    if (this.els.ntSpritesGroup) this.els.ntSpritesGroup.hidden = !showTilemap;
     this.els.ntTilemap.hidden = !showTilemap;
     this.els.nt.hidden = showTilemap;
+    if (this.els.ntInfo) this.els.ntInfo.hidden = !showTilemap;
+    if (this.els.ntTileInfo) this.els.ntTileInfo.hidden = !showTilemap;
     if (showTilemap) {
+      this.els.ntMeta.textContent = `256×240 · scroll ${gfx.scrollX ?? 0},${gfx.scrollY ?? 0} · ${mirroringLabel(gfx.mirroring)}`;
       const ctx = this.els.ntCanvas && typeof this.els.ntCanvas.getContext === 'function'
         ? this.els.ntCanvas.getContext('2d')
         : null;
       if (ctx && typeof ctx.createImageData === 'function') {
         const img = ctx.createImageData(TILEMAP_WIDTH, TILEMAP_HEIGHT);
-        img.data.set(renderNametableTilemap(bytes, gfx.pattern, gfx.palette, gfx.paletteRgb, gfx.backgroundTable ?? 0));
+        img.data.set(renderNesScreen(gfx, { sprites: this.ntSprites }));
         ctx.putImageData(img, 0, 0);
       }
+      if (this.els.ntInfo) {
+        this.els.ntInfo.textContent = `Scroll X ${gfx.scrollX ?? 0} · Y ${gfx.scrollY ?? 0} · ${mirroringLabel(gfx.mirroring)} · BG $${hex(gfx.backgroundTable === 0x1000 ? 0x1000 : 0, 4)} · SPR $${hex(gfx.spriteTable === 0x1000 ? 0x1000 : 0, 4)} · ${gfx.spriteHeight === 16 ? '8×16' : '8×8'} · sprites ${this.ntSprites ? 'on' : 'off'}`;
+      }
+      this._updateNtTileInfo(gfx);
       return;
     }
+    this.els.ntMeta.textContent = bank === 1
+      ? '2 KB · $2800-$2FFF · four-screen bank'
+      : '2 KB · $2000-$27FF';
     const baseAddr = bank === 1 ? 0x2800 : 0x2000;
     let html = '';
     for (let base = 0; base < bytes.length; base += 16) {
@@ -545,6 +749,152 @@ export class DebuggerPanel {
       html += '</span></div>';
     }
     this.els.nt.innerHTML = html;
+  }
+
+  _updateNtTileInfo(gfx) {
+    const el = this.els.ntTileInfo;
+    if (!el) return;
+    if (!this.ntClick) {
+      el.textContent = 'Click a tile to inspect its index, palette and attributes.';
+      return;
+    }
+    const t = nesTileAt(gfx, this.ntClick.x, this.ntClick.y);
+    el.textContent = `Tile $${hex(t.tile, 2)} · Palette ${t.palette} · Attr $${hex(t.attr, 2)} · NT${t.nametable} → bank ${t.physicalBank} · tile ${t.col},${t.row}`;
+  }
+
+  // --- Game Boy / Game Boy Color graphics views ----------------------------
+
+  _renderGbTilemapView(gfx) {
+    const map = this.gbMap === 'win' ? 'win' : 'bg';
+    const lcdc = gfx.registers.lcdc ?? 0;
+    this._syncGbMapControls(gfx);
+    const bgBase = lcdc & 0x08 ? 0x9c00 : 0x9800;
+    const winBase = lcdc & 0x40 ? 0x9c00 : 0x9800;
+    this.els.gbTilemapMeta.textContent = `32×32 · BG $${hex(bgBase, 4)} · WIN $${hex(winBase, 4)}`;
+    const ctx = this.els.gbTilemapCanvas && typeof this.els.gbTilemapCanvas.getContext === 'function'
+      ? this.els.gbTilemapCanvas.getContext('2d')
+      : null;
+    if (ctx && typeof ctx.createImageData === 'function') {
+      const img = ctx.createImageData(GB_TILEMAP_WIDTH, GB_TILEMAP_HEIGHT);
+      img.data.set(renderGbTilemap(gfx, { map, overlay: true }));
+      ctx.putImageData(img, 0, 0);
+    }
+    const r = gfx.registers;
+    const window = lcdc & 0x20 ? `X ${r.wx} Y ${r.wy}` : 'off';
+    this.els.gbTilemapInfo.textContent = `Scroll X ${r.scx} · Y ${r.scy} · Window ${window} · ${lcdc & 0x10 ? '$8000' : '$8800'} tiles${gfx.cgb ? ' · CGB attributes' : ''} · ${map === 'win' ? 'window' : 'background'} map`;
+  }
+
+  _renderGbPatterns(gfx) {
+    if (this.els.gbPatternHint) {
+      this.els.gbPatternHint.textContent = gfx.cgb
+        ? 'VRAM bank 0 · 256 tiles per table · CGB BG palette 0 colours'
+        : 'VRAM bank 0 · 256 tiles per table · DMG BGP colours';
+    }
+    const tables = ['8000', '8800'];
+    for (let i = 0; i < tables.length; i++) {
+      const canvas = this.els.gbPatternCanvases[i];
+      const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (ctx && typeof ctx.createImageData === 'function') {
+        const img = ctx.createImageData(GB_PATTERN_SIZE, GB_PATTERN_SIZE);
+        img.data.set(renderGbPatterns(gfx, { table: tables[i] }));
+        ctx.putImageData(img, 0, 0);
+      }
+    }
+  }
+
+  _renderGbOam(gfx) {
+    const lcdc = gfx.registers.lcdc ?? 0;
+    const sprites = decodeGbOam(gfx.oam, lcdc, gfx.cgb);
+    this.els.gbOamMeta.textContent = `${lcdc & 0x04 ? '8×16' : '8×8'} sprites · 40 entries`;
+    let html = '<div class="dbg-oam-row dbg-oam-gb-row dbg-oam-head" role="row"><span>#</span><span>Y</span><span>X</span><span>Tile</span><span>Flags</span><span>Size</span></div>';
+    for (const s of sprites) {
+      const flags = gbSpriteFlags(s, gfx.cgb);
+      const size = s.size === 16 ? '8×16' : '8×8';
+      html += `<div class="dbg-oam-row dbg-oam-gb-row${s.visible ? '' : ' is-off'}" role="row" data-sprite="${s.index}">`
+        + `<span class="dbg-oam-idx">${hex(s.index, 2)}</span>`
+        + `<span>${hex(s.y, 2)}</span><span>${hex(s.x, 2)}</span><span>${hex(s.tile, 2)}</span>`
+        + `<span class="dbg-oam-flags" title="P = palette, B = VRAM bank (CGB), H/V = flip, BG = behind background">${flags}</span>`
+        + `<span>${size}</span></div>`;
+    }
+    this.els.gbOam.innerHTML = html;
+  }
+
+  _renderGbPalettes(gfx) {
+    if (!gfx.cgb) {
+      const rows = [
+        ['BGP', gfx.registers.bgp ?? 0],
+        ['OBP0', gfx.registers.obp0 ?? 0],
+        ['OBP1', gfx.registers.obp1 ?? 0],
+      ];
+      this.els.gbPalettes.innerHTML = rows.map(([name, value]) => {
+        const cells = [0, 1, 2, 3].map((ci) => {
+          const shade = (value >> (ci * 2)) & 3;
+          const rgb = gfx.dmgColors[shade] ?? [0, 0, 0];
+          const css = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+          return `<div class="dbg-swatch" title="${name} colour ${ci} → shade ${shade} · ${css}">`
+            + `<span class="dbg-swatch-color" style="background:${css}"></span>`
+            + `<span class="dbg-swatch-code">S${shade}</span></div>`;
+        }).join('');
+        return `<div class="dbg-palette-row"><span class="dbg-palette-name dbg-palette-name-wide">${name} $${hex(value, 2)}</span><div class="dbg-swatches">${cells}</div></div>`;
+      }).join('');
+      this.els.gbPaletteHint.textContent = 'Colour index 0–3 → DMG shade 0–3 (S0 lightest … S3 darkest); BGP for BG/window, OBP0/OBP1 for sprites.';
+      return;
+    }
+    const column = (kind, title) => {
+      let rows = '';
+      for (let p = 0; p < 8; p++) {
+        const colors = gbPaletteColors(gfx, kind, p);
+        const cells = colors.map((rgb, ci) => {
+          const cram = kind === 'obj' ? gfx.objCram : gfx.bgCram;
+          const base = p * 8 + ci * 2;
+          const raw = ((cram[base] ?? 0) | ((cram[base + 1] ?? 0) << 8)) & 0x7fff;
+          const css = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+          return `<div class="dbg-swatch" title="${title} palette ${p} colour ${ci} · RGB555 $${hex(raw, 4)} · ${css}">`
+            + `<span class="dbg-swatch-color" style="background:${css}"></span>`
+            + `<span class="dbg-swatch-code">${hex(raw, 4)}</span></div>`;
+        }).join('');
+        rows += `<div class="dbg-palette-row"><span class="dbg-palette-name">P${p}</span><div class="dbg-swatches">${cells}</div></div>`;
+      }
+      return `<div class="dbg-palette-col"><h4>${title} palettes 0–7</h4><div>${rows}</div></div>`;
+    };
+    this.els.gbPalettes.innerHTML = `<div class="dbg-palettes dbg-palettes-cgb">${column('bg', 'Background')}${column('obj', 'Sprites')}</div>`;
+    this.els.gbPaletteHint.textContent = 'CGB palette RAM: 8 BG + 8 OBJ palettes × 4 colours; code = RGB555 hex.';
+  }
+
+  _renderGbLcd(gfx) {
+    const r = gfx.registers;
+    const lcdc = decodeLcdc(r.lcdc);
+    const stat = decodeStat(r.stat);
+    const lcdcParts = [
+      lcdc.lcdOn ? 'LCD on' : 'LCD off',
+      lcdc.bgOn ? 'BG on' : 'BG off',
+      lcdc.spritesOn ? 'OBJ on' : 'OBJ off',
+      lcdc.windowEnable ? 'WIN on' : 'WIN off',
+      `tiles $${lcdc.tileData === 0x8000 ? '8000' : '8800'}`,
+      `BG $${hex(lcdc.bgMap, 4)}`,
+      `WIN $${hex(lcdc.windowMap, 4)}`,
+      `OBJ ${lcdc.spriteHeight}px`,
+    ];
+    const statParts = [`mode ${stat.mode}`, stat.lycEqual ? 'LY=LYC' : 'LY≠LYC'];
+    const irq = [];
+    if (stat.hblankIrq) irq.push('HBlank');
+    if (stat.vblankIrq) irq.push('VBlank');
+    if (stat.oamIrq) irq.push('OAM');
+    if (stat.lycIrq) irq.push('LYC');
+    if (irq.length) statParts.push(`IRQ ${irq.join('+')}`);
+    const rows = [
+      ['LCDC', `$${hex(r.lcdc, 2)}`, lcdcParts.join(' · ')],
+      ['STAT', `$${hex(r.stat, 2)}`, statParts.join(' · ')],
+      ['LY', `$${hex(r.ly, 2)}`, `scanline ${r.ly} (0–153)`],
+      ['LYC', `$${hex(r.lyc, 2)}`, stat.lycEqual ? 'LY = LYC' : 'LY ≠ LYC'],
+      ['SCX / SCY', `$${hex(r.scx, 2)} / $${hex(r.scy, 2)}`, `scroll X ${r.scx} · Y ${r.scy}`],
+      ['WX / WY', `$${hex(r.wx, 2)} / $${hex(r.wy, 2)}`, `window X ${r.wx} (screen ${Math.max(0, r.wx - 7)}) · Y ${r.wy}`],
+    ];
+    if (gfx.cgb) {
+      rows.push(['VBK / OPRI', `$0${r.vbk & 1} / $${hex(r.opri, 2)}`, `VRAM bank ${r.vbk & 1} · OBJ priority ${r.opri & 1 ? 'CGB' : 'DMG'}`]);
+      rows.push(['BCPS / OCPS', `$${hex(r.bcps, 2)} / $${hex(r.ocps, 2)}`, `BG idx ${r.bcps & 0x3f}${r.bcps & 0x80 ? ' auto' : ''} · OBJ idx ${r.ocps & 0x3f}${r.ocps & 0x80 ? ' auto' : ''}`]);
+    }
+    this.els.gbLcd.innerHTML = rows.map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
   }
 
   _renderPatterns(gfx) {

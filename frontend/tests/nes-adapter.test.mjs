@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { NesAdapter, toNesButtons, disassemble6502 } from '../src/nes-adapter.js';
+import { renderNesScreen } from '../../debugger/src/nes-graphics.js';
 import { createCore } from '../src/core-registry.js';
 import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
@@ -593,6 +594,13 @@ test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () 
   assert.equal(bytesEqual(gfx.paletteRgb, NES_PALETTE_RGB), true);
   assert.equal(gfx.mirroring, 'vertical');
   assert.equal(gfx.chrRam, false);
+  // Live scroll state from t/x (demo is not scrolled).
+  assert.equal(gfx.scrollX, ((ppu.t & 0x1f) << 3) | (ppu.x & 7));
+  assert.equal(gfx.scrollY, (((ppu.t >> 5) & 0x1f) << 3) | ((ppu.t >> 12) & 7));
+  assert.equal(gfx.scrollNtX, (ppu.t >> 10) & 1);
+  assert.equal(gfx.scrollNtY, (ppu.t >> 11) & 1);
+  assert.equal(gfx.scrollX, 0);
+  assert.equal(gfx.scrollY, 0);
 
   // Every byte matches the live PPU memory.
   for (let i = 0; i < 2048; i++) {
@@ -653,6 +661,22 @@ test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () 
   assert.equal(oamGfx.spriteTable, (ppu.ctrl & 0x08) ? 0x1000 : 0);
   assert.equal(oamGfx.spriteHeight, (ppu.ctrl & 0x20) ? 16 : 8);
 
+  // Scroll fields follow the loopy registers t/x (coarse + fine + base nametable bits).
+  ppu.t = 3 | (17 << 5) | (1 << 10) | (5 << 12);
+  ppu.x = 6;
+  const scrolled = core.getGraphicsSnapshot();
+  assert.equal(scrolled.scrollX, (3 << 3) | 6);
+  assert.equal(scrolled.scrollY, (17 << 3) | 5);
+  assert.equal(scrolled.scrollNtX, 1);
+  assert.equal(scrolled.scrollNtY, 0);
+  ppu.t = 8 | (29 << 5) | (1 << 11) | (2 << 12);
+  ppu.x = 4;
+  const scrolled2 = core.getGraphicsSnapshot();
+  assert.equal(scrolled2.scrollX, (8 << 3) | 4);
+  assert.equal(scrolled2.scrollY, (29 << 3) | 2);
+  assert.equal(scrolled2.scrollNtX, 0);
+  assert.equal(scrolled2.scrollNtY, 1);
+
   // CHR RAM cartridges: pattern reads come from the writable CHR RAM.
   const chrPrg = new Uint8Array(16384);
   chrPrg[0x3ffc] = 0x00;
@@ -663,6 +687,28 @@ test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () 
   assert.equal(chrRamCore.getGraphicsSnapshot().chrRam, true);
   chrRamCore.nes.ppu.ppuBusWrite(0x0123, 0x5a);
   assert.equal(chrRamCore.getGraphicsSnapshot().pattern[0x0123], 0x5a);
+});
+
+test('the rendered tilemap from getGraphicsSnapshot matches the live PPU framebuffer', async () => {
+  const core = await bootDemo();
+  for (let i = 0; i < 5; i++) core.runFrame(0);
+  const gfx = core.getGraphicsSnapshot();
+  const rendered = renderNesScreen(gfx);
+  const fb = core.getFramebuffer();
+  assert.equal(rendered.length, fb.length);
+  for (let i = 0; i < fb.length; i++) {
+    if (rendered[i] !== fb[i]) {
+      const p = Math.floor(i / 4);
+      assert.fail(`pixel (${p % 256}, ${Math.floor(p / 256)}) channel ${i % 4}: rendered ${rendered[i]} vs framebuffer ${fb[i]}`);
+    }
+  }
+  // The demo has one visible sprite: hiding the overlay must change the image.
+  const noSprites = renderNesScreen(gfx, { sprites: false });
+  let changed = 0;
+  for (let i = 0; i < rendered.length; i += 4) {
+    if (rendered[i] !== noSprites[i] || rendered[i + 1] !== noSprites[i + 1] || rendered[i + 2] !== noSprites[i + 2]) changed++;
+  }
+  assert.ok(changed > 0, 'sprite overlay changes pixels');
 });
 
 test('readMemory is side-effect free for PPU, APU and controller registers ($2000-$401F)', async () => {

@@ -105,6 +105,7 @@ export class GbAdapter {
     mock: false,
     capabilities: Object.freeze({
       debugger: true,
+      graphics: true,
       saveStates: true,
       audio: true,
       breakpoints: true,
@@ -352,20 +353,24 @@ export class GbAdapter {
 
   // --- save states -----------------------------------------------------------
 
-  saveState() {
+  /** Raw PGB1 save-state blob straight from the core (read-only snapshot). */
+  _readPgb1Blob() {
     const w = this.w;
     const core = this.core;
     const size = w._gb_save_state(core, 0, 0) >>> 0;
     if (!size) throw new Error('GB core could not create a save state');
     const ptr = w._malloc(size) >>> 0;
     if (!ptr) throw new Error('out of memory while saving state');
-    let blob;
     try {
       w._gb_save_state(core, ptr, size);
-      blob = w.HEAPU8.slice(ptr, ptr + size);
+      return w.HEAPU8.slice(ptr, ptr + size);
     } finally {
       w._free(ptr);
     }
+  }
+
+  saveState() {
+    const blob = this._readPgb1Blob();
     return {
       system: this.system && this.system.id === 'gbc' ? 'gbc' : 'gb',
       version: 1,
@@ -581,4 +586,98 @@ export class GbAdapter {
       },
     };
   }
+
+  /**
+   * Live PPU snapshot for the debugger graphics views. The WASM C API only
+   * exposes packed debug words, so this peeks at the core's existing PGB1
+   * state blob (`gb_save_state`, which serializes without changing machine
+   * state) and reads the PPU block directly: VRAM (both banks), OAM, palette
+   * RAM, DMG shades and the LCD registers. No core code is changed and no
+   * registers are read through the bus (no side effects).
+   */
+  getGraphicsSnapshot() {
+    const blob = this._readPgb1Blob();
+    const gfx = parsePgb1Graphics(blob);
+    // The PPU state is authoritative: a CGB ROM loaded under the 'gb' descriptor is still CGB.
+    gfx.system = gfx.cgb ? 'gbc' : 'gb';
+    return gfx;
+  }
+}
+
+// PGB1 layout (systems/gb/src/gameboy.cpp): 16-byte header, cartridge block
+// (8 bytes + RAM vector + 11 bytes RTC), 17-byte CPU block, then the PPU
+// block serialized in PPU::serialize order.
+const PGB1_MAGIC = 0x31424750; // "PGB1"
+const PGB1_VERSION = 1;
+const PGB1_PPU_BASE = 56; // 16 header + 23 cart + 17 CPU; + cartridge RAM size
+const PGB1_PPU_VRAM = 23;
+const PGB1_PPU_OAM = PGB1_PPU_VRAM + 0x4000;
+const PGB1_PPU_BG_CRAM = PGB1_PPU_OAM + 0xa0;
+const PGB1_PPU_OBJ_CRAM = PGB1_PPU_BG_CRAM + 0x40;
+const PGB1_PPU_DMG_COLORS = PGB1_PPU_OBJ_CRAM + 0x40 + 160 * 144 * 4;
+const PGB1_PPU_SIZE = PGB1_PPU_DMG_COLORS + 16;
+
+function pgb1U32(bytes, offset) {
+  return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+}
+
+function pgb1I16(bytes, offset) {
+  const value = bytes[offset] | (bytes[offset + 1] << 8);
+  return value & 0x8000 ? value - 0x10000 : value;
+}
+
+/** Parse the PPU part of a PGB1 blob into the debugger graphics snapshot. */
+export function parsePgb1Graphics(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError('PGB1 state must be a Uint8Array');
+  if (bytes.length < 20) throw new Error('PGB1 state is too small');
+  if (pgb1U32(bytes, 0) !== PGB1_MAGIC) throw new Error('not a PolyCore GB save state');
+  if (pgb1U32(bytes, 4) !== PGB1_VERSION) throw new Error('unsupported PGB1 state version');
+  const ramSize = pgb1U32(bytes, 12);
+  const base = PGB1_PPU_BASE + ramSize;
+  if (bytes.length < base + PGB1_PPU_SIZE) throw new Error('PGB1 state is truncated');
+
+  const lcdc = bytes[base + 1];
+  const line = bytes[base + 15];
+  const mode = bytes[base + 18];
+  const lcdOn = (lcdc & 0x80) !== 0;
+  const lyc = bytes[base + 5];
+  const statRaw = bytes[base + 2];
+  const registers = {
+    lcdc,
+    stat: 0x80 | (statRaw & 0x78) | (line === lyc ? 0x04 : 0) | (lcdOn ? mode & 3 : 0),
+    ly: lcdOn ? line : 0,
+    lyc,
+    scx: bytes[base + 4],
+    scy: bytes[base + 3],
+    wx: bytes[base + 10],
+    wy: bytes[base + 9],
+    bgp: bytes[base + 6],
+    obp0: bytes[base + 7],
+    obp1: bytes[base + 8],
+    vbk: bytes[base + 11],
+    bcps: bytes[base + 12],
+    ocps: bytes[base + 13],
+    opri: bytes[base + 14],
+    mode,
+    dot: pgb1I16(bytes, base + 16),
+    line,
+    windowLine: bytes[base + 20],
+    lcdOn,
+  };
+  const dmgColors = [];
+  for (let i = 0; i < 4; i++) {
+    const value = pgb1U32(bytes, base + PGB1_PPU_DMG_COLORS + i * 4);
+    dmgColors.push([(value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
+  }
+  return {
+    kind: 'gb',
+    format: 'pgb1',
+    cgb: bytes[base] !== 0,
+    registers,
+    vram: bytes.slice(base + PGB1_PPU_VRAM, base + PGB1_PPU_VRAM + 0x4000),
+    oam: bytes.slice(base + PGB1_PPU_OAM, base + PGB1_PPU_OAM + 0xa0),
+    bgCram: bytes.slice(base + PGB1_PPU_BG_CRAM, base + PGB1_PPU_BG_CRAM + 0x40),
+    objCram: bytes.slice(base + PGB1_PPU_OBJ_CRAM, base + PGB1_PPU_OBJ_CRAM + 0x40),
+    dmgColors,
+  };
 }

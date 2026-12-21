@@ -184,18 +184,25 @@ interface GraphicsSnapshot {
   spriteHeight: number;    // 8 or 16 (PPUCTRL bit 5)
   mirroring: string;       // 'horizontal' | 'vertical' | 'single-screen' | 'four-screen'
   chrRam: boolean;         // CHR is writable RAM instead of ROM
+  scrollX: number;         // 0..255, coarse/fine X from t and x
+  scrollY: number;         // 0..255 (t coarse/fine Y; values >= 240 show attribute rows)
+  scrollNtX: number;       // 0 or 1, base nametable X bit of t
+  scrollNtY: number;       // 0 or 1, base nametable Y bit of t
 }
 ```
 
 The debugger renders the four views from this snapshot: Nametable as a 2 KiB
-hex dump or as a 512×240 tilemap of the two 1 KiB nametables side by side
-(rendered from the background pattern table and background palettes; pixel 0
-and transparent pixels use the backdrop), with a view switch and a bank switch
-between bank 1 (`$2000-$27FF`) and the four-screen bank 2 (`$2800-$2FFF`, when
-`nametables2` is present); Patterns as two 128×128 pixel previews of the 4 KiB
-banks drawn with background palette 0; OAM as a 64-row sprite table
-(X/Y/tile/attr and palette/flip/priority flags, off-screen entries dimmed); and
-Palette as BG 0–3 plus SPR 0–3 colour swatches with NES colour codes.
+hex dump (with a bank switch between `$2000-$27FF` and the four-screen bank
+`$2800-$2FFF` when `nametables2` is present) or as a 256×240 tilemap of the
+actual PPU output (scroll offset, horizontal/vertical/four-screen/single-screen
+mirroring, optional sprite overlay; tile clicks report tile index, palette,
+attribute, nametable/bank and tile coordinates); Patterns as two 128×128 pixel
+previews of the 4 KiB banks drawn with background palette 0; OAM as a 64-row
+sprite table (X/Y/tile/attr and palette/flip/priority flags, off-screen entries
+dimmed); and Palette as BG 0–3 plus SPR 0–3 colour swatches with NES colour
+codes. The GB/GBC `getGraphicsSnapshot()` uses `kind: 'gb'` with `vram`,
+`oam`, `bgCram`, `objCram`, `dmgColors`, `registers`, `cgb` and `system`; its
+views are described in §8.
 
 ### Audio
 
@@ -379,12 +386,15 @@ the old base64 string; no other core behaviour changed.
   (2048 bytes, `ppu.vram[0x800..0xFFF]`, the four-screen bank `$2800-$2FFF`),
   `pattern` (8192 bytes, both 4 KiB banks from CHR ROM/RAM via `ppuBusRead`),
   `oam` (256 bytes), `palette` (32 bytes, folded per `$3F10/$3F14/$3F18/$3F1C`
-  mirroring), `paletteRgb` (192 bytes, NES master palette) plus `ctrl`, `mask`,
-  `status`, `backgroundTable`, `spriteTable`, `spriteHeight`, `mirroring` and
-  `chrRam`. The debugger's "PPU Graphics" section shows Nametable (hex or
-  rendered 512×240 tilemap with Hex/Tilemap and bank switches), Patterns (two
-  128×128 previews), OAM (64 sprites with flags) and Palette (BG/SPR
-  swatches); Mock-8 and GB/GBC hide the section.
+  mirroring),   `paletteRgb` (192 bytes, NES master palette) plus `ctrl`, `mask`,
+  `status`, `backgroundTable`, `spriteTable`, `spriteHeight`, `mirroring`,
+  `chrRam` and the live scroll state (`scrollX`/`scrollY` from fine X/Y and
+  coarse X/Y, `scrollNtX`/`scrollNtY` from the nametable bits of `t`). The
+  debugger's "PPU Graphics" section shows Nametable (256×240 tilemap of the
+  actual PPU output with scroll, mirroring, optional sprite overlay and tile
+  click info; Hex view with the `$2000-$27FF`/`$2800-$2FFF` bank switch),
+  Patterns (two 128×128 previews), OAM (64 sprites with flags) and Palette
+  (BG/SPR swatches); Mock-8 hides the section.
 - **Save states**: `Nes.serializeState()` / `deserializeState()` with
   `system: 'nes'` validation; invalid or incomplete states throw readable
   errors. The state includes the framebuffer compactly as
@@ -430,9 +440,11 @@ Known gaps:
 
 - Mapper 5+ are rejected by the core's mapper registry; the adapter passes
   mappers 0–4 (NROM, MMC1, UxROM, CNROM, MMC3) through unchanged.
-- The Nametable tilemap renders one 2 KB bank (two 1 KB nametables) linearly
-  without scroll or sprite overlay; bank 2 is the physical four-screen bank
-  `$2800-$2FFF` (unused/backdrop with horizontal or vertical mirroring).
+- The NES tilemap renders the visible 256×240 PPU output. It matches the
+  current core's dot pipeline, whose `incrementCoarseY()` wraps at coarse Y
+  31→0 (32 tile rows) instead of hardware's 30-row wrap; vertical scrolling
+  can therefore show attribute-table rows as tiles. The Hex view keeps the
+  raw bank switch (`$2000-$27FF` / four-screen `$2800-$2FFF`).
 - NES save states are compact (≈40 KB per slot in the browser versus ≈360 KB
   with the old raw-base64 framebuffer); GB/GBC slots store the core's PGB1
   blob (≈190 KB).
@@ -446,7 +458,7 @@ Known gaps:
 ## 8. Real core adapter: Game Boy / Game Boy Color
 
 [`gb-adapter.js`](./gb-adapter.js) (`GbAdapter`, `coreInfo.id = 'gb'`,
-`coreInfo.name = 'Game Boy / Color'`, `mock: false`, no `graphics` capability)
+`coreInfo.name = 'Game Boy / Color'`, `mock: false`, `capabilities.graphics = true`)
 wraps the C++ core in `systems/gb/` compiled to WebAssembly. Both registry
 entries `gb` and `gbc` map to it (lazy import, so the WASM module only loads
 when a GB/GBC core is created); the selector shows them separately as
@@ -468,6 +480,20 @@ when a GB/GBC core is created); the selector shows them separately as
   double speed, PPU mode/line/dot, mapper and cartridge header summary. HALT
   is transient (the snapshot marks `halted` but `isHalted()` is only true for
   a locked CPU); `readMemory` uses the core bus read (`_gb_bus_read`).
+- **Graphics** (`getGraphicsSnapshot()`): side-effect-free copies from the
+  live core without changing core code or reading registers through the bus.
+  `_gb_save_state` serializes the machine into the existing PGB1 blob (no
+  state change); the adapter parses the PPU block in JS at offset
+  `56 + cartridge RAM size`: registers (`lcdc`, `stat`, `scy`, `scx`, `lyc`,
+  `bgp`, `obp0`, `obp1`, `wy`, `wx`, `vbk`, `bcps`, `ocps`, `opri`, `line`,
+  `dot`, `mode`, plus decoded flags), `vram` (16 KiB incl. CGB bank 1),
+  `oam` (160 bytes), `bgCram`/`objCram` (64 bytes each), `dmgColors` (4 RGB
+  triples), `cgb` and `system` (`gb`/`gbc`, derived from the PPU state). The
+  debugger shows Tilemap (BG/WIN 32×32 map with scroll/window outline and CGB
+  attributes), Patterns (`$8000`/`$8800`, 128×128), OAM (40 sprites: Y, X,
+  tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 mapping; CGB 8 BG + 8 OBJ
+  palettes × 4 RGB555 colours) and LCD registers. Returned arrays and colours
+  are copies; mutating them does not affect the core.
 - **Save states**: JSON object with `system: 'gb'` (DMG descriptor) or `'gbc'`
   (CGB descriptor), `version: 1`, `format: 'polycore-gb-wasm'`, ROM size/hash,
   frames/ticks and the core's PGB1 blob as base64 `state`; `loadState`
