@@ -74,8 +74,14 @@ except where noted. `Core` may expose `static coreInfo` / `core.coreInfo`:
 ```js
 { id: 'mock', name: 'Mock-8', description: '...', mock: true,
   capabilities: { debugger: true, saveStates: true, audio: true,
-                  breakpoints: true, disassembleAround: true, stepInstruction: true } }
+                  breakpoints: true, disassembleAround: true, stepInstruction: true,
+                  graphics: false } }
 ```
+
+`capabilities.graphics: true` means the core implements
+`getGraphicsSnapshot()` (see Video); the debugger then shows its "PPU
+Graphics" section (Nametable, Patterns, OAM, Palette). Cores without it
+(Mock-8, capability `false`) hide the section.
 
 ### ROM and reset
 
@@ -88,9 +94,9 @@ except where noted. `Core` may expose `static coreInfo` / `core.coreInfo`:
 
 | Method | Description |
 | --- | --- |
-| `runFrame(inputMask?: number): FrameResult` | Run one video frame (up to the core's per-frame cycle budget) with the buttons in `inputMask` held. Always updates the framebuffer and generates audio before returning. |
-| `stepInstruction(): StepResult` | Execute exactly one CPU instruction (debugger stepping). Breakpoints are ignored. Does not advance the frame counter or generate audio. Re-renders the framebuffer so MMIO writes become visible. When the CPU is halted nothing executes. |
-| `isHalted(): boolean` | True after HALT/BRK or a fatal stop. A halted core keeps producing identical frames (`runFrame` returns `stopped: 'halt'/'brk'`, `cycles: 0`) until `reset()`. |
+| `runFrame(inputMask?: number): FrameResult` | Run one video frame (up to the core's per-frame cycle budget) with the buttons in `inputMask` held. Always updates the framebuffer and generates audio before returning. May stop early on a breakpoint, a BRK (`stopped: 'brk'`, report only) or a real CPU halt (`stopped: 'halt'`). |
+| `stepInstruction(): StepResult` | Execute exactly one CPU instruction (debugger stepping). Breakpoints are ignored. Does not advance the frame counter or generate audio. Re-renders the framebuffer so MMIO writes become visible. When the CPU is halted nothing executes (`executed: false`). Reports BRK via `brk: true` and `brkAddress`. |
+| `isHalted(): boolean` | True only when the CPU is actually frozen (e.g. after a 6502 JAM/KIL instruction) or stopped fatally. A halted core keeps producing identical frames (`runFrame` returns `stopped: 'halt'`, `cycles: 0`) until `reset()`. A BRK is **not** a halt: it is a normal interrupt and `isHalted()` stays false. |
 | `setBreakpoints(addresses: Iterable<number>)` | Replace the core's breakpoint set. Breakpoints are owned by the frontend (the debugger keeps them across `reset()`; they are cleared when a new ROM is loaded). |
 | `getBreakpoints(): number[]` | Optional read-back, sorted ascending. |
 
@@ -98,6 +104,7 @@ except where noted. `Core` may expose `static coreInfo` / `core.coreInfo`:
 interface FrameResult {
   stopped: 'frame' | 'breakpoint' | 'halt' | 'brk';
   breakpoint: number | null; // address when stopped === 'breakpoint'
+  brk: number | null;        // address of the executed BRK when stopped === 'brk'
   cycles: number;            // CPU cycles executed in this call
   instructions: number;      // instructions executed in this call
   frames: number;            // frame counter after the call
@@ -108,6 +115,7 @@ interface StepResult {
   executed: boolean;
   halted: boolean;
   brk?: boolean;
+  brkAddress?: number | null; // address of the BRK when brk === true
   pc: number;                // PC after the step
   cycles: number;            // cycles of the executed instruction (0 if none)
   ticks: number;
@@ -117,13 +125,28 @@ interface StepResult {
 
 **Frame semantics**
 
-- `runFrame` increments `frames` on every call, including calls that stop
-  early on a breakpoint or halt.
-- `ticks` counts executed CPU cycles since reset. The frontend shows `frames`
-  and `ticks` in the debugger.
+- `frames` counts video frames. `MockCore` increments it on every call,
+  including early stops. `NesAdapter` increments it when a frame completes or
+  when a halted core is polled; a call that stops early on a breakpoint or on
+  BRK leaves `frames` unchanged.
+- `ticks` counts executed CPU cycles since the last reset; `reset()` sets it
+  back to 0. The frontend shows `frames` and `ticks` in the debugger.
 - A frame budget (e.g. 29780 cycles for a NES-like core) is filled with whole
   instructions; the budget may be overshot by less than one instruction, and a
-  core may stop before the budget is used up (HALT, BRK, breakpoint).
+  core may stop before the budget is used up (halt, BRK, breakpoint).
+- **BRK** (`stopped: 'brk'`, `brk: address`): the 6502 BRK instruction is a
+  real interrupt. It executes, pushes PC/flags and jumps through the IRQ/BRK
+  vector; the CPU is **not** halted (`isHalted()` is false, snapshot
+  `halted: false`). `runFrame` only reports it once and stops the frame loop
+  early; the next `runFrame` continues at the interrupt handler.
+  `stepInstruction` reports the same instruction as `brk: true`,
+  `brkAddress`. The frontend shows a transient "BRK" status and toast and
+  keeps running.
+- **Halt** (`stopped: 'halt'`): the CPU is truly frozen (NES: JAM/KIL opcode,
+  snapshot `halted: true`, `haltReason: 'halt'`, PC stays on the opcode).
+  Further `runFrame` calls return `stopped: 'halt'` with `cycles: 0`;
+  `stepInstruction` returns `executed: false`. Only `reset()` leaves this
+  state.
 - **Breakpoints**: before executing an instruction at `PC`, `runFrame` stops
   if `PC` is in the breakpoint set. The instruction at `PC` has **not**
   executed yet. When the frontend resumes after a breakpoint hit, the core
@@ -139,10 +162,47 @@ interface StepResult {
 | --- | --- |
 | `getFramebuffer(): Uint8ClampedArray` | RGBA8888 pixels, length `width * height * 4`, row-major, top-left origin, alpha 255. The array is reused across frames (the frontend blits it with `putImageData` after every `runFrame`/`stepInstruction`/`reset`/`loadState`). |
 | `getScreenSize(): { width, height }` | Current framebuffer size. Must equal `system.screen.width/height` for the mock; real cores may change it per game mode, but keep it stable per frame. |
+| `getGraphicsSnapshot?(): GraphicsSnapshot` | Optional read-only view of video memory for the debugger's "PPU Graphics" section (`capabilities.graphics: true`). Must be side-effect free and return copies, never live core buffers. |
 
 The frontend scales the canvas with `image-rendering: pixelated` and keeps
 the display aspect ratio. Cores must render at native resolution (no internal
 stretching).
+
+```ts
+interface GraphicsSnapshot {
+  nametables: Uint8Array;  // NES: 2048 bytes nametable bank 1 ($2000-$27FF)
+  nametables2?: Uint8Array; // NES: 2048 bytes four-screen bank ($2800-$2FFF)
+  pattern: Uint8Array;     // NES: 8192 bytes CHR, both 4 KiB pattern tables
+  oam: Uint8Array;         // NES: 256 bytes (64 sprites: Y, tile, attr, X)
+  palette: Uint8Array;     // NES: 32 bytes, folded ($3F10/14/18/1C mirror $3F00/04/08/0C)
+  paletteRgb: Uint8Array;  // NES: 192 bytes RGB for the 64 NES colour indices
+  ctrl: number;
+  mask: number;
+  status: number;
+  backgroundTable: number; // 0x0000 or 0x1000 (PPUCTRL bit 4)
+  spriteTable: number;     // 0x0000 or 0x1000 (PPUCTRL bit 3)
+  spriteHeight: number;    // 8 or 16 (PPUCTRL bit 5)
+  mirroring: string;       // 'horizontal' | 'vertical' | 'single-screen' | 'four-screen'
+  chrRam: boolean;         // CHR is writable RAM instead of ROM
+  scrollX: number;         // 0..255, coarse/fine X from t and x
+  scrollY: number;         // 0..255 (t coarse/fine Y; values >= 240 show attribute rows)
+  scrollNtX: number;       // 0 or 1, base nametable X bit of t
+  scrollNtY: number;       // 0 or 1, base nametable Y bit of t
+}
+```
+
+The debugger renders the four views from this snapshot: Nametable as a 2 KiB
+hex dump (with a bank switch between `$2000-$27FF` and the four-screen bank
+`$2800-$2FFF` when `nametables2` is present) or as a 256×240 tilemap of the
+actual PPU output (scroll offset, horizontal/vertical/four-screen/single-screen
+mirroring, optional sprite overlay; tile clicks report tile index, palette,
+attribute, nametable/bank and tile coordinates); Patterns as two 128×128 pixel
+previews of the 4 KiB banks drawn with background palette 0; OAM as a 64-row
+sprite table (X/Y/tile/attr and palette/flip/priority flags, off-screen entries
+dimmed); and Palette as BG 0–3 plus SPR 0–3 colour swatches with NES colour
+codes. The GB/GBC `getGraphicsSnapshot()` uses `kind: 'gb'` with `vram`,
+`oam`, `bgCram`, `objCram`, `dmgColors`, `registers`, `cgb` and `system`; its
+views are described in §8.
 
 ### Audio
 
@@ -159,7 +219,7 @@ samples are generated and the frontend flushes queued audio.
 | Method | Description |
 | --- | --- |
 | `saveState(): object` | Return a plain JSON-serialisable object capturing everything needed to resume (CPU, RAM, counters, mapper/audio state, RNG). No functions, typed arrays or references to live buffers. |
-| `loadState(state: object)` | Restore a state produced by `saveState()` (possibly after a JSON round trip). Validate the format and throw an `Error` with a readable message on mismatch/corruption. Must leave breakpoints untouched and re-render the framebuffer. |
+| `loadState(state: object)` | Restore a state produced by `saveState()` (possibly after a JSON round trip). Validate the format and throw an `Error` with a readable message on mismatch/corruption. Must leave breakpoints untouched and restore/re-render the framebuffer so the picture is right immediately after loading. |
 
 The frontend stores states in `localStorage` as
 `{ version, systemId, slot, romName, romHash, createdAt, thumbnail, state }`
@@ -167,6 +227,20 @@ The frontend stores states in `localStorage` as
 system and may accept a different ROM image of the same system; the frontend
 warns when `romHash` differs from the slots metadata. Real cores may include
 their own format tag and version in `state`.
+
+Real cores should include the rendered framebuffer and video position in
+their state so that loading while paused shows the correct picture without
+extra steps. The NES PPU stores `ppu.framebuffer` compactly as
+`{ format: 'nes-palette-rle-v1', data }` (base64 of 2-byte `[paletteIndex,
+runLength]` pairs, 1–255 pixels per run, fallback to raw base64 for
+non-palette pixels) plus the PPU position (`scanline`, `dot`, `frame`,
+`oddFrame`, `v`, `t`, `x`, `w`). States from earlier rounds with a raw base64
+string (245,760 RGBA bytes) still load, as do states without `ppu.framebuffer`:
+the PPU/CPU state is restored and the current pixels remain until the next
+frame is rendered. The GB adapter stores the core's PGB3 blob (PGB1 magic,
+version 3) as base64 (`format: 'polycore-gb-wasm'`, `version: 3`) with
+`system: 'gb'` or `'gbc'`; `loadState` accepts both tags on either descriptor
+and rejects old v1/v2 states before calling the core (see §8).
 
 ### Debugger
 
@@ -179,15 +253,18 @@ their own format tag and version in `state`.
 | `getMemorySize(): number` | Optional. Total addressable bytes (default `0x10000`), used for address widths and range validation. |
 
 ```ts
-// Two register layouts exist. Mock-8 (arch omitted or 'mock-8'):
+// Three register layouts exist. Mock-8 (arch omitted or 'mock-8'):
 //   registers { A,B,C,D,E,H,L,F, PC, SP }, flags { z,n,c }, pairs { BC,DE,HL }.
+// SM83 (arch: 'sm83', real GB/GBC core):
+//   registers { A,F,B,C,D,E,H,L, PC, SP }, flags { z,n,h,c }, pairs { BC,DE,HL };
+//   extras cgb, doubleSpeed, ime, eiPending, haltBug, locked, ppu, header.
 // 6502 (arch: '6502', real NES core):
 //   registers { A,X,Y,P, PC, SP }, flags { n,v,d,i,z,c }, no pairs.
 interface CpuSnapshot {
-  core?: string;               // 'mock' | 'nes'
-  coreName?: string;           // 'Mock-8' | 'NES 6502' (shown in the debugger)
+  core?: string;               // 'mock' | 'nes' | 'gb'
+  coreName?: string;           // 'Mock-8' | 'NES 6502' | 'GB/GBC SM83'
   system?: string;
-  arch?: 'mock-8' | '6502';    // selects the register/flag layout in the panel
+  arch?: 'mock-8' | '6502' | 'sm83'; // selects the register/flag layout
   registers: Record<string, number>;
   flags: Record<string, boolean>;
   pairs?: { BC: number; DE: number; HL: number };
@@ -201,7 +278,8 @@ interface CpuSnapshot {
   romHash?: string;            // hex string, e.g. 'A1B2C3D4'
   memorySize?: number;
   // NES adapter extras (read-only summaries): mapper { id, name }, region,
-  // ppu { scanline, dot, frame, ctrl, mask, status }
+  // ppu { scanline, dot, frame, ctrl, mask, status, v, t, x, w, mirroring }.
+  // halted/haltReason mirror the real CPU state (JAM/KIL halt); BRK is not a halt.
 }
 
 interface DisasmLine {
@@ -214,8 +292,11 @@ interface DisasmLine {
 
 The debugger panel is core-agnostic: it renders whatever the snapshot and
 disassembly provide. With `arch: '6502'` it shows the 6502 layout (A, X, Y,
-P, PC, SP and flags N, V, D, I, Z, C, no register pairs); other snapshots use
-the 8-bit layout (A/B/C/D/E/H/L/F + PC/SP, Z/N/C and the BC/DE/HL pairs).
+P, PC, SP and flags N, V, D, I, Z, C, no register pairs); with `arch: 'sm83'`
+it shows the SM83 layout (A/B/C/D/E/H/L/F + 16-bit PC/SP, flags Z/N/H/C and
+the BC/DE/HL pairs, plus a Mode counter DMG/CGB from `cgb`/`doubleSpeed`);
+other snapshots use the Mock-8 layout (A/B/C/D/E/H/L/F + PC/SP, Z/N/C and
+the BC/DE/HL pairs).
 
 ## 4. Frontend behaviour the core can rely on
 
@@ -225,7 +306,9 @@ the 8-bit layout (A/B/C/D/E/H/L/F + PC/SP, Z/N/C and the BC/DE/HL pairs).
   timestep of `1000 / system.fps` ms and at most 4 catch-up frames.
 - Pause/breakpoint/halt stop calls to `runFrame`; the framebuffer stays as
   last rendered. `stepInstruction` is only called while paused (the frontend
-  pauses first).
+  pauses first). BRK does not stop the loop: the frontend shows a transient
+  "BRK · 0x…" status and toast and keeps running; the next frame continues at
+the IRQ vector.
 - Save states are stored per system; `loadState` gets the exact object that
   `saveState` returned (after a JSON round trip).
 - Dropped files are passed as a `Uint8Array` without extension checks; the
@@ -268,59 +351,207 @@ complete instruction set (with cycle counts) are documented at the top of
 ## 7. Real core adapter: NES
 
 [`nes-adapter.js`](./nes-adapter.js) (`NesAdapter`, `coreInfo.id = 'nes'`,
-`mock: false`) wraps the shared NES core without modifying `core/` or
-`systems/nes/`:
+`mock: false`, `capabilities.graphics = true`) wraps the shared NES core.
+Round 3 made a few small changes inside the core so the adapter can expose
+the real state: `Cpu6502` flags BRK (`brkHit`/`brkAddress`) and treats JAM/KIL
+as a real halt, `Cpu6502.reset()` zeroes `cycles`/`instructions` (reset used
+to add 7 cycles), `Ppu` keeps the framebuffer in its save states, and
+`Nes.runFrame()` stops when the CPU is halted. Round 4 added side-effect-free
+read methods for the memory view (`Ppu.peekReg`, `Apu.peekStatus`,
+`Nes.peekController`/`peekIo`/`peekRead`) and changed `Ppu.saveState`/
+`loadState` to store the framebuffer as palette-index RLE while still reading
+the old base64 string; no other core behaviour changed.
 
 - **ROM loading** goes through `core/Cartridge.js` (`RomLoader`) with the iNES /
   NES 2.0 format registered from `systems/nes/InesParser.js`
   (`registerNesRomFormat`). Invalid images throw the loader/core errors; the
-  core only supports mapper 0 (NROM) and rejects others with "mapper N is not
-  supported". The constructor needs an iNES ROM (`rom`), otherwise it throws.
+  core supports mappers 0–4 (NROM, MMC1, UxROM, CNROM, MMC3) and rejects
+  others with "mapper N is not supported". The constructor needs an iNES ROM
+  (`rom`), otherwise it throws.
 - **Runtime** is `systems/nes/Nes.js` (6502 CPU, PPU, APU, mapper 0).
   `runFrame` drives `Nes.step()` itself until the PPU finishes a frame
-  (~29780 CPU cycles, 60.0988 Hz) or a breakpoint PC is reached, because
-  `Nes.runFrame()` has no input or breakpoint hooks.
+  (~29780 CPU cycles, 60.0988 Hz), a breakpoint PC is reached, a BRK executes
+  or the CPU halts. On BRK it returns `stopped: 'brk'`, `brk: address` with
+  `frames` unchanged; the CPU has already jumped through the IRQ vector, so
+  the next call just continues. On a JAM/KIL opcode it returns
+  `stopped: 'halt'` with `cycles: 0` and `frames` incremented; the JAM
+  instruction itself costs 2 cycles. `isHalted()` mirrors `nes.cpu.halted` and
+  stays true (0 cycles per call) until `reset()`.
 - **Input** maps the 12-bit frontend mask to the NES controller byte via
   `setController(0, byte)`; X/Y/L/R have no NES equivalent and are ignored.
 - **Video**: the PPU RGBA framebuffer is copied into a reused
   `Uint8ClampedArray` (alpha 255). **Audio**: `apu.drainSamples()` at the APU
   sample rate (44100 Hz, or the `sampleRate` option).
+- **Graphics** (`getGraphicsSnapshot()`): side-effect-free copies of
+  `nametables` (2048 bytes, nametable bank 1 = `$2000-$27FF`), `nametables2`
+  (2048 bytes, `ppu.vram[0x800..0xFFF]`, the four-screen bank `$2800-$2FFF`),
+  `pattern` (8192 bytes, both 4 KiB banks from CHR ROM/RAM via `ppuBusRead`),
+  `oam` (256 bytes), `palette` (32 bytes, folded per `$3F10/$3F14/$3F18/$3F1C`
+  mirroring),   `paletteRgb` (192 bytes, NES master palette) plus `ctrl`, `mask`,
+  `status`, `backgroundTable`, `spriteTable`, `spriteHeight`, `mirroring`,
+  `chrRam` and the live scroll state (`scrollX`/`scrollY` from fine X/Y and
+  coarse X/Y, `scrollNtX`/`scrollNtY` from the nametable bits of `t`). The
+  debugger's "PPU Graphics" section shows Nametable (256×240 tilemap of the
+  actual PPU output with scroll, mirroring, optional sprite overlay and tile
+  click info; Hex view with the `$2000-$27FF`/`$2800-$2FFF` bank switch),
+  Patterns (two 128×128 previews), OAM (64 sprites with flags) and Palette
+  (BG/SPR swatches); Mock-8 hides the section.
 - **Save states**: `Nes.serializeState()` / `deserializeState()` with
   `system: 'nes'` validation; invalid or incomplete states throw readable
-  errors. Breakpoints survive `loadState`.
+  errors. The state includes the framebuffer compactly as
+  `ppu.framebuffer = { format: 'nes-palette-rle-v1', data }` (base64 of 2-byte
+  `[paletteIndex, runLength]` pairs; raw-base64 fallback for non-palette
+  pixels) and the PPU position (`scanline`, `dot`, `frame`, `oddFrame`, `v`,
+  `t`, `x`, `w`), so loading while paused shows the saved picture immediately.
+  Old raw-base64 strings (245,760 RGBA bytes) and states without the field
+  still load and keep the current pixels until the next frame; corrupt or
+  wrong-length framebuffers throw "Invalid PPU framebuffer in save state".
+  Breakpoints survive `loadState`.
 
 Debugger support on the real core:
 
 - **Registers/flags**: A, X, Y, P, SP, PC and N, V, D, I, Z, C from the 6502
-  CPU, plus `frames`, `ticks` (`cpu.cycles`), instruction count, mapper,
-  region, PPU position (`scanline`, `dot`, `frame`, `ctrl`, `mask`, `status`)
-  and the ROM hash (FNV-1a).
-- **Memory**: `readMemory` returns copies. `$0000-$1FFF` (2 KiB RAM mirrors)
-  and `$4020-$FFFF` (PRG-ROM / PRG-RAM via `mapper.cpuRead`) are side-effect
-  free; `$2000-$401F` (PPU/APU/IO) go through `bus.read8`, so reading them has
-  the same side effects as the CPU ($2002 clears VBlank, $2007 advances the
-  VRAM address, $4016 clocks the controller). Only the CPU address space is
-  visible; there is no VRAM/OAM/palette viewer.
-- **Disassembly**: own 6502 decoder using the core's official `OPCODES`/`FLAG`
-  tables (all official addressing modes; unofficial opcodes show as one-byte
-  NOP). `disassembleAround` scans back at most 24 bytes and never below
-  address 0.
+  CPU, plus `frames`, `ticks` (`cpu.cycles`, zeroed by `reset()`), instruction
+  count, mapper, region, PPU position (`scanline`, `dot`, `frame`, `ctrl`,
+  `mask`, `status`, `v`, `t`, `x`, `w`, `mirroring`) and the ROM hash (FNV-1a).
+  `halted`/`haltReason` come from the real CPU state: a JAM/KIL halt sets
+  `halted: true`, `haltReason: 'halt'`; BRK never halts.
+- **Memory**: `readMemory` returns copies and is side-effect free for the
+  whole 64 KiB map via `nes.peekRead()`: `$0000-$1FFF` RAM mirrors,
+  `$2000-$3FFF` PPU registers (`peekReg`: same value as `readReg` without
+  clearing VBlank/`w`, touching `readBuffer`/`openBus` or advancing `v`),
+  `$4000-$401F` APU/IO (`$4015` via `peekStatus` without clearing the frame
+  IRQ, `$4016/$4017` without clocking the controller shift registers, `$4014`
+  and `$4018-$401F` read as 0 without DMA) and `$4020-$FFFF` cartridge space
+  via `mapper.cpuRead`. The CPU bus itself keeps the normal side effects. The
+  memory hex viewer shows the CPU address space only; the PPU Graphics section
+  reads VRAM/CHR/OAM/palette via `getGraphicsSnapshot()` and is also
+  side-effect free.
+- **Disassembly**: own 6502 decoder using the core's `OPCODES` table (all
+  151 official and 105 unofficial opcodes; JAM/KIL shows as `JAM`, the other
+  unofficial opcodes use their real names and lengths). `disassembleAround`
+  scans back at most 24 bytes and never below address 0.
 - **Stepping/breakpoints**: `stepInstruction` executes one 6502 instruction
-  (breakpoints ignored; generated audio is discarded). Breakpoints stop
-  `runFrame` before the instruction and are skipped once on resume, like
+  (breakpoints ignored; generated audio is discarded) and returns `brk`,
+  `brkAddress`, `halted`. A halted core returns `executed: false`. Breakpoints
+  stop `runFrame` before the instruction and are skipped once on resume, like
   Mock-8.
 
-Known gaps (documented in the adapter header instead of changing the core):
+Known gaps:
 
-- The 6502 core never halts: `isHalted()` is always false and `runFrame` never
-  returns `'halt'` or `'brk'` (BRK is an ordinary interrupt).
-- Save states do not include the rendered framebuffer; after `loadState` the
-  canvas keeps the previous pixels until the next frame/step repaints.
-- `Cpu6502.reset()` adds 7 cycles instead of zeroing `cpu.cycles`, so `ticks`
-  keeps growing across resets (`frames` restarts at 0).
-- Only mapper 0 (NROM) exists in the core today; no VRAM/OAM/palette viewer.
+- Mapper 5+ are rejected by the core's mapper registry; the adapter passes
+  mappers 0–4 (NROM, MMC1, UxROM, CNROM, MMC3) through unchanged.
+- The NES tilemap renders the visible 256×240 PPU output. It matches the
+  current core's dot pipeline, whose `incrementCoarseY()` wraps at coarse Y
+  31→0 (32 tile rows) instead of hardware's 30-row wrap; vertical scrolling
+  can therefore show attribute-table rows as tiles. The Hex view keeps the
+  raw bank switch (`$2000-$27FF` / four-screen `$2800-$2FFF`).
+- NES save states are compact (≈40 KB per slot in the browser versus ≈360 KB
+  with the old raw-base64 framebuffer); GB/GBC slots store the core's PGB3
+  blob (PGB1 magic, version 3).
+- The BRK status/toast is transient (1.6 s); the emulation keeps running and
+  the debugger status returns to RUNNING.
+- A JAM/KIL instruction itself costs 2 cycles and then freezes the CPU
+  (`cycles: 0` on every later call until reset).
+- PPU/Mapper/APU limitations of the core (dot-pipeline edge cases, MMC1/MMC3
+  approximations, DMC DMA stalls) are listed in the root README.
 
-## 8. Adding a real core (checklist)
+## 8. Real core adapter: Game Boy / Game Boy Color
+
+[`gb-adapter.js`](./gb-adapter.js) (`GbAdapter`, `coreInfo.id = 'gb'`,
+`coreInfo.name = 'Game Boy / Color'`, `mock: false`, `capabilities.graphics = true`)
+wraps the C++ core in `systems/gb/` compiled to WebAssembly. Both registry
+entries `gb` and `gbc` map to it (lazy import, so the WASM module only loads
+when a GB/GBC core is created); the selector shows them separately as
+"GB · real core — Game Boy" and "GBC · real core — Game Boy Color".
+
+- **ROM/system matching**: `.gb` selects GB and `.gbc` selects GBC in
+  `systems.js`. The core detects the CGB flag from the ROM header
+  (`snapshot.cgb`, `snapshot.header.cgbFlag`); after loading, the app switches
+  the system descriptor to match (`gb` for DMG, `gbc` for CGB), so a CGB ROM
+  also loaded from a `.gb` file runs and displays as GBC and a DMG ROM as GB.
+  Demo ROMs: `tests/roms/gb/dmg_basic.gb` for GB, `tests/roms/gb/cgb_basic.gb`
+  for GBC.
+- **Video/input/audio**: 160×144 RGBA framebuffer, 44100 Hz stereo-to-mono
+  audio, the 12-bit frontend input mask mapped to the joypad bits (X/Y/L/R
+  ignored), breakpoints, instruction stepping and SM83 disassembly
+  (`gb-disasm.js`, all base + CB opcodes).
+- **Debugger**: `getDebugSnapshot()` returns `arch: 'sm83'`, SM83
+  registers/flags/pairs plus IME, EI pending, HALT bug, locked, CGB mode,
+  double speed, PPU mode/line/dot, mapper and cartridge header summary. HALT
+  is transient (the snapshot marks `halted` but `isHalted()` is only true for
+  a locked CPU); `readMemory` uses the core bus read (`_gb_bus_read`).
+- **Graphics/Audio/Serial/System** (`getGraphicsSnapshot()`): side-effect-free
+  copies from the live core without changing core code or reading registers
+  through the bus. `_gb_save_state` serializes the machine into the PGB3 blob
+  (PGB1 magic, version 3, no state change); the adapter parses the blocks in
+  JS. `gfx.format = 'pgb3'`, `gfx.version = 3`. The PPU block starts at offset
+  `56 + cartridge RAM size` (338 bytes of state: CGB/compat flags, 14 LCD
+  registers, line/dot/mode, OAM scan and latched sprites, mode 3 timing and
+  the round-7 pixel FIFOs, fetcher latches and LCD quirk counters; then `vram`
+  16 KiB incl. CGB bank 1, `oam` 160 bytes, `bgCram`/`objCram` 64 bytes each,
+  framebuffer 160×144×4, `dmgColors` 4 RGB triples; PPU block 109186 bytes),
+  followed by the APU block (powered, frame-sequencer step, registers
+  NR10–NR51, wave RAM, wave window, VIN level, Q24 high-pass caps, channels
+  CH1–CH4, accumulators, pending samples) and the timer, serial, joypad,
+  WRAM/HRAM, system flags, OAM/HDMA DMA state blocks. The snapshot adds
+  `audio` (`powered`, `nr52`, `nr50`, `nr51`, `channels[4]` from the APU
+  state), `serial` (`sb`, `sc`, `scStored`, `bitsLeft`, `shiftOut`, `timer`,
+  `transferring`, `internalClock`, `externalClock`, `linked`; `linked` comes
+  from the adapter's JS bookkeeping of `connectSerial`/`disconnectSerial`
+  because the peer is host state and not part of the core state), `key1`
+  (`value`, `currentSpeed`, `prepare`, `cgb`), `ppuTiming` (BG/OBJ FIFO
+  counts and head, fetcher step/timer/tile/attr/bank/offsets, pixel position,
+  mode 3 length, stall dots, sprite fetch counters, window/line state, LCD
+  first-frame/off-glitch/held/DMG-glitch flags and off dots), `dma` (OAM DMA
+  source/index/remaining/delay, HDMA source/dest blocks/active/GDMA/busy/start
+  delay/block position/dot phase, derived HDMA1–HDMA5 register values) and
+  `boot` (`mapped`, `cgbActive`, `ff50`); `getGraphicsSnapshot()` also merges
+  `rom` (`mapper`, header summary, `rumbleActive` from the MBC5 RAM-bank
+  bit 3). The debugger shows Tilemap (BG/WIN 32×32 map with scroll/window
+  outline and CGB attributes), Patterns (`$8000`/`$8800`, 128×128), OAM (40
+  sprites: Y, X, tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 mapping; CGB
+  8 BG + 8 OBJ palettes × 4 RGB555 colours), LCD registers plus PPU FIFO/
+  Fetcher/Mode 3/Quirks rows, Serial (SB, SC, running transfer or idle, linked
+  yes/no; SC bit 1 is labelled CGB fast clock only when the stored SC value
+  has it set), Audio (NR52, active channels, NR50/NR51) and System (ROM info
+  with mapper type and rumble bit, KEY1 double speed, boot ROM/FF50, OAM DMA,
+  HDMA1–2, HDMA3–4, HDMA5 and GDMA). Returned arrays and colours are copies;
+  mutating them does not affect the core.
+- **Save states**: JSON object with `system: 'gb'` (DMG descriptor) or `'gbc'`
+  (CGB descriptor), `version: 3`, `format: 'polycore-gb-wasm'`, ROM size/hash,
+  frames/ticks and the core's PGB3 blob (`PGB1` magic, version 3) as base64
+  `state`; `loadState` accepts both `gb` and `gbc` tags and restores the
+  framebuffer and pending audio immediately. Old v1/v2 envelopes (and v1/v2
+  blobs) are rejected before the core runs with `Game Boy save-state version
+  N is no longer supported (current version 3). The slot was left unchanged.`;
+  unknown JSON versions still report `Unsupported Game Boy save state
+  version: X`. The frontend marks such slots as incompatible in the shelf and
+  never treats a rejected slot as valid. Cartridge save RAM (including the
+  MBC3 RTC trailer) is exposed via `getSaveRam()`/`loadSaveRam()`.
+- **Serial/link cable**: the constructor option `onSerialByte(sent, received)`
+  forwards the core's serial callback; `sendByte(byte)` completes a waiting
+  external-clock transfer from the host; `connectSerial(other)` couples two
+  `GbAdapter`s bit-for-bit full duplex and throws on a missing/foreign/self
+  peer; `disconnectSerial()` uncouples both sides. `destroy()` drops the peer
+  reference. `serialLinked` reports the current coupling.
+- **Test ROM buttons**: the app's link panel offers quick-load buttons for
+  the 12 round-7 GB/GBC test ROMs (`mbc5_large_test.gb`,
+  `double_speed_test.gb`, `ppu_timing_test.gb`, `ppu_stat_test.gb`,
+  `apu_quirks_test.gb`, `oam_dma_test.gb`, `hdma_gdma_test.gb`,
+  `boot_state_test.gb`, `ppu_fifo_test.gb`, `oam_bug_test.gb`,
+  `lcd_glitch_test.gb`, `dma_bus_test.gb`); `gb-test.html` has buttons for
+  these and all earlier GB test ROMs. They fetch from `tests/roms/gb/`.
+- **Lockstep helpers**: `runSlice(inputMask, cycles)` runs instructions for at
+  most `cycles` T-cycles without framebuffer sync (audio is still drained);
+  `runFrameLockstep(partner, mainMask, partnerMask, slice = 256)` runs a
+  coupled frame with the partner first in 256-cycle slices until 70224
+  T-cycles, then syncs the framebuffer and accumulates frames/ticks on both
+  cores. `LinkCable` (`frontend/src/link-cable.js`) wraps this for the app
+  (main/partner cores, input masks, stats, reset-on-connect, safe fallback
+  when unlinked or paused at a breakpoint).
+
+## 9. Adding a real core (checklist)
 
 1. Create `systems/<id>/` with a class implementing §3 (constructor takes
    `{ system, rom, ...options }`).

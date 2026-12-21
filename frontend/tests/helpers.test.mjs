@@ -48,8 +48,8 @@ test('fnv1a32 hashes deterministically and hashHex pads to 8 digits', () => {
 // ------------------------------------------------------------------ systems
 
 test('system catalogue is consistent', () => {
-  assert.equal(SYSTEMS.length, 18);
-  assert.equal(SYSTEMS_BY_ID.size, 18);
+  assert.equal(SYSTEMS.length, 19);
+  assert.equal(SYSTEMS_BY_ID.size, 19);
   assert.equal(DEFAULT_SYSTEM_ID, 'nes');
   const ids = new Set();
   const names = new Set();
@@ -76,7 +76,12 @@ test('system catalogue is consistent', () => {
   assert.deepEqual([...phasesSeen].sort(), [1, 2, 3, 4]);
   assert.deepEqual(PHASES.map((p) => p.id), [1, 2, 3, 4]);
   assert.equal(findSystem('nes').name, 'Nintendo Entertainment System');
-  assert.equal(findSystem('gb').shortName, 'GB/GBC');
+  assert.equal(findSystem('gb').shortName, 'GB');
+  assert.equal(findSystem('gb').name, 'Game Boy');
+  assert.deepEqual(findSystem('gb').extensions, ['.gb']);
+  assert.equal(findSystem('gbc').shortName, 'GBC');
+  assert.equal(findSystem('gbc').name, 'Game Boy Color');
+  assert.deepEqual(findSystem('gbc').extensions, ['.gbc']);
   assert.equal(findSystem('does-not-exist'), undefined);
 });
 
@@ -94,7 +99,7 @@ test('detectSystemByFilename maps unambiguous extensions and ignores ambiguous o
     ['Super Mario.nes', 'nes'],
     ['game.UNF', 'nes'],
     ['tetris.gb', 'gb'],
-    ['link.gbc', 'gb'],
+    ['link.gbc', 'gbc'],
     ['sonic.sms', 'sms'],
     ['pocket.gg', 'sms'],
     ['chrono.sfc', 'snes'],
@@ -443,14 +448,20 @@ test('AudioEngine respects browser autoplay rules and missing AudioContext', asy
 
 // ------------------------------------------------------------------ core registry
 
-test('core registry: NES uses the real core, other systems fall back to Mock-8', async () => {
+test('core registry: NES, GB and GBC use real cores, other systems fall back to Mock-8', async () => {
   assert.equal(coreIdForSystem('nes'), 'nes');
-  assert.equal(coreIdForSystem('gb'), 'mock');
+  assert.equal(coreIdForSystem('gb'), 'gb');
+  assert.equal(coreIdForSystem('gbc'), 'gbc');
+  assert.equal(coreIdForSystem('snes'), 'mock');
   assert.equal(coreIdForSystem('anything'), 'mock');
   assert.equal(hasRealCore('nes'), true);
-  assert.equal(hasRealCore('gb'), false);
+  assert.equal(hasRealCore('gb'), true);
+  assert.equal(hasRealCore('gbc'), true);
+  assert.equal(hasRealCore('snes'), false);
   assert.equal(typeof CORE_FACTORIES.mock, 'function');
   assert.equal(typeof CORE_FACTORIES.nes, 'function');
+  assert.equal(typeof CORE_FACTORIES.gb, 'function');
+  assert.equal(typeof CORE_FACTORIES.gbc, 'function');
 
   // Real NES core through the registry (checked-in iNES demo ROM).
   const demo = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-demo.nes', import.meta.url)));
@@ -475,13 +486,54 @@ test('core registry: NES uses the real core, other systems fall back to Mock-8',
   const forced = await createCore({ system: nesSystem, rom: new Uint8Array([0x00]), options: { core: 'mock', audio: false } });
   assert.equal(forced.coreInfo.mock, true);
 
+  // Real GB/GBC cores through the registry (WASM core, DMG/CGB ROMs).
+  const dmgRom = new Uint8Array(readFileSync(new URL('../../tests/roms/gb/dmg_basic.gb', import.meta.url)));
+  const cgbRom = new Uint8Array(readFileSync(new URL('../../tests/roms/gb/cgb_basic.gb', import.meta.url)));
+  const gb = await createCore({ system: findSystem('gb'), rom: dmgRom, options: { audio: false } });
+  assert.equal(gb.coreInfo.mock, false);
+  assert.equal(gb.coreInfo.name, 'Game Boy / Color');
+  assert.deepEqual(gb.getScreenSize(), { width: 160, height: 144 });
+  assert.equal(gb.system.id, 'gb');
+  let snap = gb.getDebugSnapshot();
+  assert.equal(snap.arch, 'sm83');
+  assert.equal(snap.system, 'gb');
+  assert.equal(snap.cgb, false);
+  assert.equal(snap.header.cgbFlag, 0);
+  assert.equal(gb.runFrame(0).stopped, 'frame');
+  assert.equal(gb.saveState().system, 'gb');
+
+  const gbc = await createCore({ system: findSystem('gbc'), rom: cgbRom, options: { audio: false } });
+  assert.equal(gbc.coreInfo.mock, false);
+  assert.equal(gbc.system.id, 'gbc');
+  snap = gbc.getDebugSnapshot();
+  assert.equal(snap.system, 'gbc');
+  assert.equal(snap.cgb, true);
+  assert.equal(snap.header.cgbFlag, 0x80);
+  assert.equal(gbc.runFrame(0).stopped, 'frame');
+  const gbcState = gbc.saveState();
+  assert.equal(gbcState.system, 'gbc', 'GBC states are tagged gbc');
+
+  // States tagged with the old generic 'gb' tag still load in a GBC adapter.
+  gbc.loadState({ ...gbcState, system: 'gb' });
+  assert.equal(gbc.getDebugSnapshot().cgb, true);
+
+  // Invalid ROMs are rejected by the real GB core instead of running on Mock-8.
+  await assert.rejects(() => createCore({ system: findSystem('gb'), rom: new Uint8Array([0]) }), /ROM|small|header|invalid/i);
+
+  // Explicit Mock-8 fallback (e.g. demo ROM unavailable) still works on GB.
+  const mockGb = await createCore({ system: findSystem('gb'), rom: new Uint8Array([0x00]), coreId: 'mock', options: { audio: false } });
+  assert.equal(mockGb.coreInfo.mock, true);
+  assert.equal(mockGb.coreInfo.name, 'Mock-8');
+  assert.deepEqual(mockGb.getScreenSize(), { width: 160, height: 144 });
+  assert.equal(mockGb.system.id, 'gb');
+
   // Systems without a real core use Mock-8 with the system's screen size.
-  const gb = findSystem('gb');
-  const core = await createCore({ system: gb, rom: new Uint8Array([0x00]), options: { audio: false } });
-  assert.equal(core.coreInfo.name, 'Mock-8');
-  assert.deepEqual(core.getScreenSize(), { width: 160, height: 144 });
-  assert.equal(core.system.id, 'gb');
-  const empty = await createCore({ system: gb, options: { audio: false } });
+  const snes = findSystem('snes');
+  const mock = await createCore({ system: snes, rom: new Uint8Array([0x00]), options: { audio: false } });
+  assert.equal(mock.coreInfo.name, 'Mock-8');
+  assert.deepEqual(mock.getScreenSize(), { width: 256, height: 224 });
+  assert.equal(mock.system.id, 'snes');
+  const empty = await createCore({ system: snes, options: { audio: false } });
   assert.equal(empty.getDebugSnapshot().frames, 0);
   await assert.rejects(() => createCore({}), /system descriptor/);
 });

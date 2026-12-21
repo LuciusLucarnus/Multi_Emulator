@@ -4,11 +4,12 @@
 // an adapter that implements the frontend core interface (core-interface.md):
 //
 //   nes -> NesAdapter (frontend/src/nes-adapter.js) -> core/ + systems/nes/
+//   gb  -> GbAdapter (frontend/src/gb-adapter.js) -> systems/gb/ (WASM, DMG)
+//   gbc -> GbAdapter (frontend/src/gb-adapter.js) -> systems/gb/ (WASM, CGB)
 //
 // Every other system falls back to the built-in Mock-8 demo core. Real cores
-// plug in here with the same pattern:
-//
-//   gb: async () => (await import('./gb-adapter.js')).GbAdapter,
+// plug in here with the same pattern; GB/GBC use lazy imports so the WASM
+// module only loads when a Game Boy core is created.
 //
 // createCore() always returns a Promise, so lazy imports work the same way as
 // the synchronous mock.
@@ -19,6 +20,8 @@ import { NesAdapter } from './nes-adapter.js';
 export const CORE_FACTORIES = {
   mock: async () => MockCore,
   nes: async () => NesAdapter,
+  gb: async () => (await import('./gb-adapter.js')).GbAdapter,
+  gbc: async () => (await import('./gb-adapter.js')).GbAdapter,
 };
 
 /**

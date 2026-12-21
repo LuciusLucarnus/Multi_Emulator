@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolyCore – Game Boy WASM test page</title>
+<style>
+  body { margin: 24px; background: #14161a; color: #e6e8ec; font: 14px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  p { margin: 0 0 14px; color: #9aa3b2; max-width: 820px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  button { background: #2a2f39; color: #e6e8ec; border: 1px solid #3d4553; border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #343b47; }
+  #screen { width: 480px; height: 432px; image-rendering: pixelated; background: #000; border: 1px solid #3d4553; border-radius: 4px; display: block; }
+  #status, #disasm { background: #1c2027; border: 1px solid #2c3340; border-radius: 6px; padding: 10px 12px; margin: 14px 0 0; white-space: pre-wrap; }
+  #disasm { max-width: 820px; }
+  .hint { color: #9aa3b2; }
+  label { display: flex; align-items: center; gap: 6px; color: #9aa3b2; }
+  select, input[type=file] { background: #1c2027; color: #e6e8ec; border: 1px solid #3d4553; border-radius: 6px; padding: 5px 8px; font: inherit; }
+</style>
+</head>
+<body>
+<h1>Game Boy core (WebAssembly) — browser test page</h1>
+<p>Standalone smoke-test page for <code>frontend/src/gb-adapter.js</code> and <code>systems/gb/wasm/</code>. It does not touch <code>core-registry.js</code> or the main app. Keys: arrows = d-pad, X = A, Z = B, S = X, A = Y, Q = L, W = R, Enter = Start, Right Shift = Select.</p>
+<div class="row">
+  <button data-rom="dmg_basic.gb">dmg_basic.gb</button>
+  <button data-rom="cgb_basic.gb">cgb_basic.gb</button>
+  <button data-rom="apu_test.gb">apu_test.gb</button>
+  <button data-rom="mbc1_test.gb">mbc1_test.gb</button>
+  <button data-rom="mbc2_test.gb">mbc2_test.gb</button>
+  <button data-rom="mbc3_test.gb">mbc3_test.gb</button>
+  <button data-rom="mbc3_rtc_test.gb">mbc3_rtc_test.gb</button>
+  <button data-rom="mbc5_test.gb">mbc5_test.gb</button>
+  <button data-rom="mbc5_large_test.gb">mbc5_large_test.gb</button>
+  <button data-rom="double_speed_test.gb">double_speed_test.gb</button>
+  <button data-rom="serial_link_master.gb">serial_link_master.gb</button>
+  <button data-rom="serial_link_slave.gb">serial_link_slave.gb</button>
+  <button data-rom="audio_wave_test.gb">audio_wave_test.gb</button>
+  <button data-rom="ppu_timing_test.gb">ppu_timing_test.gb</button>
+  <button data-rom="ppu_stat_test.gb">ppu_stat_test.gb</button>
+  <button data-rom="apu_quirks_test.gb">apu_quirks_test.gb</button>
+  <button data-rom="oam_dma_test.gb">oam_dma_test.gb</button>
+  <button data-rom="hdma_gdma_test.gb">hdma_gdma_test.gb</button>
+  <button data-rom="boot_state_test.gb">boot_state_test.gb</button>
+  <button data-rom="ppu_fifo_test.gb">ppu_fifo_test.gb</button>
+  <button data-rom="oam_bug_test.gb">oam_bug_test.gb</button>
+  <button data-rom="lcd_glitch_test.gb">lcd_glitch_test.gb</button>
+  <button data-rom="dma_bus_test.gb">dma_bus_test.gb</button>
+  <button id="pause">Pause / Run</button>
+  <button id="reset">Reset</button>
+</div>
+<div class="row">
+  <label>Boot ROM (256 B DMG / 2304 B CGB, not bundled):
+    <input type="file" id="bootFile" accept=".bin,.rom,.gb,.gbc">
+  </label>
+  <button id="clearBoot">Clear boot ROM</button>
+  <label>Hardware:
+    <select id="hardware">
+      <option value="auto">Auto</option>
+      <option value="dmg">DMG</option>
+      <option value="cgb">CGB</option>
+    </select>
+  </label>
+</div>
+<canvas id="screen" width="160" height="144"></canvas>
+<pre id="status">loading WebAssembly core…</pre>
+<pre id="disasm"></pre>
+<script type="module">
+import { GbAdapter } from './src/gb-adapter.js';
+import { findSystem } from './src/systems.js';
+import { INPUT_BITS } from './src/input.js';
+
+const SYSTEM = findSystem('gb');
+const statusEl = document.getElementById('status');
+const disasmEl = document.getElementById('disasm');
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+const image = ctx.createImageData(160, 144);
+
+const KEY_BITS = {
+  ArrowUp: INPUT_BITS.UP,
+  ArrowDown: INPUT_BITS.DOWN,
+  ArrowLeft: INPUT_BITS.LEFT,
+  ArrowRight: INPUT_BITS.RIGHT,
+  KeyX: INPUT_BITS.A,
+  KeyZ: INPUT_BITS.B,
+  KeyS: INPUT_BITS.X,
+  KeyA: INPUT_BITS.Y,
+  KeyQ: INPUT_BITS.L,
+  KeyW: INPUT_BITS.R,
+  Enter: INPUT_BITS.START,
+  ShiftRight: INPUT_BITS.SELECT,
+};
+const held = new Set();
+window.addEventListener('keydown', (event) => {
+  if (KEY_BITS[event.code]) {
+    held.add(event.code);
+    event.preventDefault();
+  }
+});
+window.addEventListener('keyup', (event) => held.delete(event.code));
+
+function currentMask() {
+  let mask = 0;
+  for (const code of held) mask |= KEY_BITS[code];
+  return mask;
+}
+
+let core = null;
+let romName = '';
+let bootRomBytes = null;
+let running = true;
+const hardwareEl = document.getElementById('hardware');
+const bootFileEl = document.getElementById('bootFile');
+let audioSamples = 0;
+let lastTime = 0;
+let accumulator = 0;
+
+const hex = (value, digits) => value.toString(16).toUpperCase().padStart(digits, '0');
+
+function draw() {
+  if (!core) return;
+  image.data.set(core.getFramebuffer());
+  ctx.putImageData(image, 0, 0);
+}
+
+function update() {
+  if (!core) return;
+  const snap = core.getDebugSnapshot();
+  const fb = core.getFramebuffer();
+  const r = snap.registers;
+  statusEl.textContent = [
+    `ROM: ${romName} (${snap.romSize} bytes, ${snap.romHash})`,
+    `core: ${snap.coreName} (${core.coreInfo.name}) | mapper: ${snap.mapper.name} | mode: ${snap.cgb ? (snap.doubleSpeed ? 'CGB double speed' : 'CGB') : 'DMG'}`,
+    `boot ROM: ${snap.bootRomActive ? 'mapped' : 'off'} | hardware: ${snap.hardwareCgb ? 'CGB' : 'DMG'}${snap.dmgCompat ? ' (DMG compat colour)' : ''} | save RAM: ${core.getSaveRam().length} B${snap.header.rtc ? ' (incl. RTC trailer)' : ''}`,
+    `frames: ${snap.frames} | ticks: ${snap.ticks} | instructions: ${snap.instructions} | halted: ${core.isHalted()} | inputMask: 0x${hex(snap.inputMask, 3)}`,
+    `PC:$${hex(r.PC, 4)} SP:$${hex(r.SP, 4)} AF:$${hex(r.A, 2)}${hex(r.F, 2)} BC:$${hex(r.B, 2)}${hex(r.C, 2)} DE:$${hex(r.D, 2)}${hex(r.E, 2)} HL:$${hex(r.H, 2)}${hex(r.L, 2)} Z:${snap.flags.z} N:${snap.flags.n} H:${snap.flags.h} C:${snap.flags.c}`,
+    `PPU: mode ${snap.ppu.mode} line ${snap.ppu.line} dot ${snap.ppu.dot} LCD ${snap.ppu.lcdOn ? 'on' : 'off'} | pixel(0,0) rgb(${fb[0]},${fb[1]},${fb[2]}) alpha ${fb[3]} | audio samples drained: ${audioSamples}`,
+  ].join('\n');
+  const lines = core.disassembleAround(r.PC, 2, 5);
+  disasmEl.textContent = lines
+    .map((line) => `${line.address === r.PC ? '>' : ' '} $${hex(line.address, 4)}  ${line.bytes.map((b) => hex(b, 2)).join(' ').padEnd(9)} ${line.text}`)
+    .join('\n');
+}
+
+async function boot(name = 'dmg_basic.gb') {
+  statusEl.textContent = `loading ${name}…`;
+  const response = await fetch(`../tests/roms/gb/${name}`);
+  if (!response.ok) throw new Error(`cannot load ${name}: HTTP ${response.status}`);
+  const rom = new Uint8Array(await response.arrayBuffer());
+  if (core) core.destroy();
+  core = new GbAdapter({ system: SYSTEM, rom, audio: true, bootRom: bootRomBytes, hardware: hardwareEl.value });
+  romName = name;
+  audioSamples = 0;
+  accumulator = 0;
+  lastTime = 0;
+  draw();
+  update();
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!core || !running) {
+    lastTime = now;
+    return;
+  }
+  if (!lastTime) lastTime = now;
+  accumulator += Math.min(100, now - lastTime);
+  lastTime = now;
+  const stepMs = 1000 / (core.fps || 59.7275);
+  let ran = 0;
+  while (accumulator >= stepMs && ran < 4) {
+    const result = core.runFrame(currentMask());
+    audioSamples += core.drainAudio().length;
+    accumulator -= stepMs;
+    ran += 1;
+    if (result.stopped === 'halt') break;
+  }
+  if (ran > 0) {
+    draw();
+    update();
+  }
+}
+
+for (const button of document.querySelectorAll('button[data-rom]')) {
+  button.addEventListener('click', () => {
+    boot(button.dataset.rom).catch((error) => {
+      statusEl.textContent = `error: ${error.message}`;
+    });
+  });
+}
+document.getElementById('pause').addEventListener('click', () => {
+  running = !running;
+});
+document.getElementById('reset').addEventListener('click', () => {
+  if (!core) return;
+  core.reset();
+  audioSamples = 0;
+  accumulator = 0;
+  draw();
+  update();
+});
+document.getElementById('clearBoot').addEventListener('click', () => {
+  bootRomBytes = null;
+  bootFileEl.value = '';
+  if (!core) return;
+  try {
+    core.loadBootRom(null);
+    audioSamples = 0;
+    accumulator = 0;
+    draw();
+    update();
+  } catch (error) {
+    statusEl.textContent = `boot ROM error: ${error.message}`;
+  }
+});
+bootFileEl.addEventListener('change', async () => {
+  const file = bootFileEl.files && bootFileEl.files[0];
+  if (!file || !core) return;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    core.loadBootRom(bytes);
+    bootRomBytes = bytes;
+    audioSamples = 0;
+    accumulator = 0;
+    draw();
+    update();
+  } catch (error) {
+    statusEl.textContent = `boot ROM error: ${error.message}`;
+  }
+});
+hardwareEl.addEventListener('change', () => {
+  if (!core || !romName) return;
+  boot(romName).catch((error) => {
+    statusEl.textContent = `error: ${error.message}`;
+  });
+});
+
+// Small automation hook for the browser smoke test.
+window.gbTest = {
+  get core() {
+    return core;
+  },
+  boot,
+  snapshot: () => (core ? core.getDebugSnapshot() : null),
+  pixel: (x, y) => {
+    if (!core) return null;
+    const fb = core.getFramebuffer();
+    const o = (y * 160 + x) * 4;
+    return [fb[o], fb[o + 1], fb[o + 2], fb[o + 3]];
+  },
+  currentMask,
+  setRunning: (value) => {
+    running = !!value;
+  },
+  loadBootRom: (bytes) => {
+    if (!core) throw new Error('no core loaded');
+    core.loadBootRom(bytes);
+    bootRomBytes = bytes && bytes.length ? Uint8Array.from(bytes) : null;
+    audioSamples = 0;
+    accumulator = 0;
+    lastTime = 0;
+    draw();
+    update();
+  },
+};
+
+try {
+  await boot('dmg_basic.gb');
+  requestAnimationFrame(frame);
+} catch (error) {
+  statusEl.textContent = `error: ${error.message}`;
+}
+</script>
+</body>
+</html>

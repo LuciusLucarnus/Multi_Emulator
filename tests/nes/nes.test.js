@@ -12,7 +12,7 @@ import {
   registerNesRomFormat,
   timingForRegion,
 } from '../../systems/nes/index.js';
-import { assembleNesRom, makeInesRom, paletteRgb, pixelAt } from '../helpers/fixtures.js';
+import { assembleNesRom, bytesEqual, makeInesRom, paletteRgb, pixelAt } from '../helpers/fixtures.js';
 
 function makeSystem(source, options = {}) {
   const { rom, symbols } = assembleNesRom(source, options);
@@ -94,12 +94,15 @@ test('CPU executes a program from PRG ROM and soft reset clears RAM', () => {
   assert.equal(sys.ram[0x0200], 0);
   assert.equal(sys.cpu.pc, symbols.get('RESET'));
   assert.equal(sys.cpu.sp, 0xfd);
+  assert.equal(sys.cpu.cycles, 0, 'reset zeroes ticks instead of adding 7');
+  assert.equal(sys.cpu.instructions, 0);
 });
 
 test('OAM DMA copies a RAM page, honours OAMADDR and charges 513/514 cycles', () => {
   const { sys } = makeSystem('reset:\n  NOP\n  NOP\n');
   for (let i = 0; i < 256; i++) sys.ram[0x0200 + i] = (i * 5) & 0xff;
   sys.ppu.oamAddr = 0;
+  sys.cpu.cycles = 1; // odd CPU cycle
   sys.bus.write8(0x4014, 0x02);
   assert.deepEqual(Array.from(sys.ppu.oam), Array.from(sys.ram.subarray(0x200, 0x300)));
   assert.equal(sys.dmaCycles, 514, 'odd CPU cycle -> 514 DMA cycles');
@@ -116,8 +119,8 @@ test('OAM DMA copies a RAM page, honours OAMADDR and charges 513/514 cycles', ()
   assert.equal(sys.ppu.oam[0x0f], sys.ram[0x03ff]);
 
   // Even CPU cycle count -> 513 DMA cycles.
-  const even = makeSystem('reset:\n  LDA $10\n  NOP\n');
-  even.sys.step(); // LDA zp = 3 cycles -> cpu.cycles = 10 (even)
+  const even = makeSystem('reset:\n  LDA #$00\n  NOP\n');
+  even.sys.step(); // LDA immediate = 2 cycles -> cpu.cycles = 2 (even)
   even.sys.bus.write8(0x4014, 0x00);
   assert.equal(even.sys.dmaCycles, 513);
 });
@@ -271,6 +274,30 @@ test('cartridge PRG RAM persists across soft reset and is saved in snapshots', (
   assert.equal(sys.bus.read8(0x6000), 0x5a);
   assert.throws(() => sys.deserializeState(null), /Not an NES save state/);
   assert.throws(() => sys.deserializeState({ system: 'gb' }), /Not an NES save state/);
+});
+
+test('Nes save states carry the framebuffer and PPU position', () => {
+  const { sys } = makeSystem(LOOP_SOURCE);
+  sys.ppu.paletteWrite(0x3f00, 0x30); // white backdrop
+  for (let i = 0; i < 2; i++) sys.runFrame();
+  const frame = Uint8Array.from(sys.framebuffer);
+  const pos = { scanline: sys.ppu.scanline, dot: sys.ppu.dot, frame: sys.ppu.frame, v: sys.ppu.v };
+  const snapshot = JSON.parse(JSON.stringify(sys.serializeState()));
+  assert.equal(typeof snapshot.ppu.framebuffer, 'object');
+  assert.equal(snapshot.ppu.framebuffer.format, 'nes-palette-rle-v1');
+  assert.ok(JSON.stringify(snapshot.ppu.framebuffer).length < 20000, 'compact framebuffer instead of 327,680 base64 chars');
+
+  // Advance with a different backdrop so the picture changes.
+  sys.ppu.paletteWrite(0x3f00, 0x16);
+  sys.runFrame();
+  assert.equal(bytesEqual(sys.framebuffer, frame), false);
+
+  sys.deserializeState(snapshot);
+  assert.equal(bytesEqual(sys.framebuffer, frame), true, 'framebuffer restored immediately');
+  assert.equal(sys.ppu.scanline, pos.scanline);
+  assert.equal(sys.ppu.dot, pos.dot);
+  assert.equal(sys.ppu.frame, pos.frame);
+  assert.equal(sys.ppu.v, pos.v);
 });
 
 test('PPU class is usable standalone with a custom mapping', () => {

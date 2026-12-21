@@ -1,0 +1,688 @@
+#include "polycore/gb/gameboy.hpp"
+
+#include <cstring>
+
+namespace polycore::gb {
+
+GameBoy::GameBoy()
+    : cpu_(*this),
+      ppu_(this),
+      apu_(this),
+      timer_(this),
+      serial_(this),
+      joypad_(this) {
+    init_io();
+}
+
+void GameBoy::init_io() {
+    wram_.assign(0x8000, 0x00);
+    reset();
+}
+
+void GameBoy::reset() {
+    const bool cart_cgb = cart_.loaded() && cart_.supports_cgb();
+    if (requested_hardware_ == 2) hardware_cgb_ = true;
+    else if (requested_hardware_ == 1) hardware_cgb_ = false;
+    else hardware_cgb_ = cart_cgb;
+    // A DMG cartridge on CGB hardware runs in DMG compatibility mode: DMG
+    // palettes index CGB palette RAM, CGB CPU features stay disabled.
+    dmg_compat_ = hardware_cgb_ && !cart_cgb;
+    cgb_ = hardware_cgb_ && !dmg_compat_;
+    double_speed_ = false;
+    key1_prepare_ = 0;
+
+    // Boot ROM mapping: CGB hardware uses the 2304-byte CGB boot ROM, DMG
+    // hardware the 256-byte DMG boot ROM. Without one: post-boot state.
+    boot_enabled_ = false;
+    boot_cgb_active_ = false;
+    if (hardware_cgb_) {
+        if (!cgb_boot_.empty()) {
+            boot_enabled_ = true;
+            boot_cgb_active_ = true;
+        }
+    } else if (!dmg_boot_.empty()) {
+        boot_enabled_ = true;
+    }
+
+    wram_.assign(0x8000, 0x00);
+    std::memset(hram_, 0, sizeof(hram_));
+    wram_bank_ = 1;
+    if_ = boot_enabled_ ? 0x00 : 0x01;
+    ie_ = 0x00;
+
+    dma_source_ = 0;
+    dma_index_ = 0;
+    dma_remaining_ = 0;
+    dma_delay_ = 0;
+
+    hdma_source_ = 0;
+    hdma_dest_ = 0;
+    hdma_blocks_ = 0x7F;
+    hdma_active_ = 0;
+    hdma_gdma_ = 0;
+    hdma_busy_ = 0;
+    hdma_start_delay_ = 0;
+    hdma_block_pos_ = 0;
+    hdma_pause_ = 0;
+    hdma_dot_accum_ = 0;
+    cpu_step_active_ = false;
+    stalling_cpu_ = false;
+    tick_count_ = 0;
+
+    ppu_.reset(cgb_, dmg_compat_, !boot_enabled_);
+    apu_.set_cgb(cgb_);
+    apu_.set_div_apu_level(false);
+    apu_.reset();
+    if (!boot_enabled_) apu_.write(0x26, 0x80);  // post-boot: APU powered on
+    timer_.reset(!boot_enabled_);
+    serial_.set_cgb(cgb_);
+    serial_.reset();
+    joypad_.reset();
+    if (boot_enabled_) cpu_.power_on_reset();
+    else cpu_.reset(hardware_cgb_);
+    instruction_count_ = 0;
+    fs_prev_ = uint8_t((timer_.system_counter() >> 12) & 1);
+}
+
+bool GameBoy::load_rom(std::vector<uint8_t> rom, std::string* error) {
+    if (!cart_.load(std::move(rom), error)) return false;
+    if (requested_hardware_ == 1 && cart_.cgb_only()) {
+        cart_.unload();
+        reset();
+        if (error) *error = "CGB-only ROM requires CGB hardware";
+        return false;
+    }
+    reset();
+    return true;
+}
+
+bool GameBoy::set_boot_rom(std::vector<uint8_t> data, std::string* error) {
+    if (data.empty()) {
+        clear_boot_rom();
+        return true;
+    }
+    if (data.size() == 0x100) {
+        dmg_boot_ = std::move(data);
+        return true;
+    }
+    if (data.size() == 0x900) {
+        cgb_boot_ = std::move(data);
+        return true;
+    }
+    if (error) *error = "unsupported boot ROM size (expected 256 bytes DMG or 2304 bytes CGB)";
+    return false;
+}
+
+void GameBoy::clear_boot_rom() {
+    dmg_boot_.clear();
+    cgb_boot_.clear();
+    boot_enabled_ = false;
+}
+
+bool GameBoy::set_hardware_mode(int mode, std::string* error) {
+    if (mode < 0 || mode > 2) {
+        if (error) *error = "invalid hardware mode (expected 0 auto, 1 DMG or 2 CGB)";
+        return false;
+    }
+    if (mode == 1 && cart_.loaded() && cart_.cgb_only()) {
+        if (error) *error = "CGB-only ROM requires CGB hardware";
+        return false;
+    }
+    requested_hardware_ = uint8_t(mode);
+    if (cart_.loaded()) reset();
+    return true;
+}
+
+int GameBoy::step_instruction() {
+    // HDMA/GDMA only blocks the CPU when it actually needs the bus. The
+    // instruction runs normally until its next memory access is stalled
+    // (see stall_cpu_bus()); internal cycles can pass while DMA owns VRAM.
+    if (!cpu_.halted && !cpu_.locked) ++instruction_count_;
+    const uint64_t before = tick_count_;
+    cpu_step_active_ = true;
+    cpu_.step();
+    cpu_step_active_ = false;
+    return int(uint32_t((tick_count_ - before) * 4u));
+}
+
+int GameBoy::run_frame() {
+    ppu_.clear_frame_complete();
+    int total = 0;
+    while (!ppu_.frame_complete()) {
+        // A locked CPU (undefined opcode) is a fatal stop.
+        if (cpu_.locked) break;
+        // The frame ends at the start of VBlank. If the LCD is off, no frame
+        // completes, so cap the frame length at one nominal frame duration
+        // in real time: kCyclesPerFrame CPU T-cycles at normal speed, twice
+        // that in CGB double speed (one M-cycle is 2 dots instead of 4).
+        const int limit = kCyclesPerFrame * (double_speed_ ? 2 : 1);
+        if (total >= limit) break;
+        total += step_instruction();
+    }
+    ppu_.clear_frame_complete();
+    return total;
+}
+
+void GameBoy::set_button(uint8_t mask, bool pressed) {
+    uint8_t b = joypad_.buttons();
+    if (pressed) b = uint8_t(b | mask);
+    else b = uint8_t(b & ~mask);
+    joypad_.set_buttons(b);
+}
+
+// ---------------------------------------------------------------------------
+// Memory map
+// ---------------------------------------------------------------------------
+
+uint8_t GameBoy::read_wram(uint16_t addr) {
+    // Covers C000-DFFF and echo E000-FDFF (same 8 KiB window).
+    const uint16_t off = uint16_t(addr & 0x1FFF);
+    const int bank = (off < 0x1000) ? 0 : (cgb_ ? (wram_bank_ & 7) : 1);
+    return wram_[size_t(bank) * 0x1000 + (off & 0x0FFF)];
+}
+
+void GameBoy::write_wram(uint16_t addr, uint8_t value) {
+    const uint16_t off = uint16_t(addr & 0x1FFF);
+    const int bank = (off < 0x1000) ? 0 : (cgb_ ? (wram_bank_ & 7) : 1);
+    wram_[size_t(bank) * 0x1000 + (off & 0x0FFF)] = value;
+}
+
+uint8_t GameBoy::read_io(uint8_t reg) {
+    if (reg == 0x00) return joypad_.read();
+    if (reg == 0x01) return serial_.read_sb();
+    if (reg == 0x02) return serial_.read_sc();
+    if (reg >= 0x04 && reg <= 0x07) return timer_.read(uint8_t(reg - 0x04));
+    if (reg == 0x0F) return uint8_t(0xE0 | (if_ & 0x1F));
+    if (reg >= 0x10 && reg <= 0x3F) return apu_.read(reg);
+    if (ppu_.owns_register(reg)) return ppu_.read_reg(reg);
+
+    switch (reg) {
+        case 0x46:
+            return dma_source_;
+        case 0x4C:  // KEY0 (CGB only, write-only on hardware): 0xFF
+            return 0xFF;
+        case 0x4D:  // KEY1 (CGB only)
+            return cgb_ ? uint8_t(0x7E | (key1_prepare_ & 1) | (double_speed_ ? 0x80 : 0))
+                        : 0xFF;
+        case 0x55:  // HDMA5 (CGB only)
+            return cgb_ ? hdma5_status() : 0xFF;
+        case 0x56:  // RP infrared (CGB only): idle
+            return cgb_ ? 0x3E : 0xFF;
+        case 0x70:  // SVBK (CGB only)
+            return cgb_ ? uint8_t(0xF8 | (wram_bank_ & 7)) : 0xFF;
+        default:
+            return 0xFF;
+    }
+}
+
+uint8_t GameBoy::hdma5_status() const {
+    if (hdma_active_) return uint8_t(hdma_blocks_ & 0x7F);  // bit 7 = 0: active
+    return uint8_t(0x80 | (hdma_blocks_ & 0x7F));           // bit 7 = 1: inactive
+}
+
+void GameBoy::write_io(uint8_t reg, uint8_t value) {
+    if (reg == 0x00) {
+        joypad_.write(value);
+        return;
+    }
+    if (reg == 0x01) {
+        serial_.write_sb(value);
+        return;
+    }
+    if (reg == 0x02) {
+        serial_.write_sc(value);
+        return;
+    }
+    if (reg >= 0x04 && reg <= 0x07) {
+        timer_.write(uint8_t(reg - 0x04), value);
+        return;
+    }
+    if (reg == 0x0F) {
+        if_ = uint8_t(value & 0x1F);
+        return;
+    }
+    if (reg >= 0x10 && reg <= 0x3F) {
+        if (reg == 0x26) {
+            // Frame-sequencer delay depends on the DIV APU bit at power-on.
+            const int fs_bit = double_speed_ ? 13 : 12;
+            apu_.set_div_apu_level(((timer_.system_counter() >> fs_bit) & 1) != 0);
+        }
+        apu_.write(reg, value);
+        return;
+    }
+    if (ppu_.owns_register(reg)) {
+        ppu_.write_reg(reg, value);
+        return;
+    }
+
+    switch (reg) {
+        case 0x46:  // OAM DMA
+            dma_source_ = value;
+            dma_index_ = 0;
+            dma_remaining_ = 160;
+            dma_delay_ = 1;
+            break;
+        case 0x4C:  // KEY0 (CGB only): DMG compatibility is chosen at reset
+            break;
+        case 0x4D:  // KEY1
+            if (cgb_) key1_prepare_ = uint8_t(value & 1);
+            break;
+        case 0x51:  // HDMA1: source high
+            if (cgb_) hdma_source_ = uint16_t((value << 8) | (hdma_source_ & 0x00F0));
+            break;
+        case 0x52:  // HDMA2: source low (low 4 bits ignored)
+            if (cgb_) hdma_source_ = uint16_t((hdma_source_ & 0xFF00) | (value & 0xF0));
+            break;
+        case 0x53:  // HDMA3: dest high (bits 5-7 ignored)
+            if (cgb_) hdma_dest_ = uint16_t(((value & 0x1F) << 8) | (hdma_dest_ & 0x00F0));
+            break;
+        case 0x54:  // HDMA4: dest low (low 4 bits ignored)
+            if (cgb_) hdma_dest_ = uint16_t((hdma_dest_ & 0x1F00) | (value & 0xF0));
+            break;
+        case 0x55: {  // HDMA5
+            if (!cgb_) break;
+            if (hdma_active_) {
+                if (value & 0x80) break;  // already active: ignore start
+                // Cancel HBlank DMA; remaining blocks stay in hdma_blocks_.
+                hdma_active_ = 0;
+                hdma_busy_ = 0;
+                hdma_gdma_ = 0;
+                hdma_start_delay_ = 0;
+                hdma_block_pos_ = 0;
+                hdma_pause_ = 0;
+                break;
+            }
+            hdma_blocks_ = uint8_t(value & 0x7F);
+            if (value & 0x80) {
+                hdma_active_ = 1;
+                hdma_gdma_ = 0;
+                hdma_busy_ = 0;
+                // Starting in HBlank or with LCD off starts one block now;
+                // otherwise the first block starts at the next HBlank.
+                if (!ppu_.lcd_enabled() || ppu_.in_mode0_now()) {
+                    start_hdma_block();
+                }
+            } else {
+                // General-purpose DMA: transfers all blocks continuously, one
+                // 16-byte block per 8 base M-cycles. The CPU stays paused for
+                // 8 base M-cycles per block (16 CPU M-cycles in double speed).
+                hdma_active_ = 1;
+                hdma_gdma_ = 1;
+                hdma_busy_ = 0;
+                const uint32_t blocks = uint32_t(hdma_blocks_) + 1;
+                if (blocks > 1) {
+                    hdma_pause_ = uint16_t(hdma_pause_ + (blocks - 1) * 8u *
+                                                             (double_speed_ ? 2u : 1u));
+                }
+                start_hdma_block();
+            }
+            break;
+        }
+        case 0x70:  // SVBK
+            if (cgb_) {
+                wram_bank_ = uint8_t(value & 7);
+                if (wram_bank_ == 0) wram_bank_ = 1;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+uint8_t GameBoy::read(uint16_t addr) {
+    // The CPU is blocked only at actual bus accesses while HDMA/GDMA owns
+    // VRAM; debugger/test bus reads outside a CPU step never stall.
+    if (cpu_step_active_ && !stalling_cpu_) stall_cpu_bus();
+    // OAM DMA conflicts only with VRAM and OAM: those read 0xFF while a byte
+    // is being transferred. ROM, WRAM, IO, HRAM and IE stay accessible.
+    if (dma_bus_conflict(addr)) return 0xFF;
+    return read_raw(addr);
+}
+
+void GameBoy::write(uint16_t addr, uint8_t value) {
+    if (cpu_step_active_ && !stalling_cpu_) stall_cpu_bus();
+    // Writes to VRAM/OAM are ignored during an active OAM DMA transfer.
+    if (dma_bus_conflict(addr)) return;
+    write_raw(addr, value);
+}
+
+uint8_t GameBoy::read_raw(uint16_t addr) {
+    if (boot_enabled_) {
+        if (addr < 0x0100) return active_boot_rom()[addr];
+        if (boot_cgb_active_ && addr >= 0x0200 && addr < 0x0900) {
+            return active_boot_rom()[addr];
+        }
+    }
+    if (addr < 0x8000) return cart_.read(addr);
+    if (addr < 0xA000) return ppu_.read_vram(addr);
+    if (addr < 0xC000) return cart_.read_ram(addr);
+    if (addr < 0xFE00) return read_wram(addr);
+    if (addr < 0xFEA0) return ppu_.cpu_read_oam(uint16_t(addr - 0xFE00));
+    if (addr < 0xFF00) return 0x00;  // unusable OAM area
+    if (addr < 0xFF80) return read_io(uint8_t(addr & 0x7F));
+    if (addr < 0xFFFF) return hram_[addr - 0xFF80];
+    return ie_;
+}
+
+void GameBoy::write_raw(uint16_t addr, uint8_t value) {
+    if (addr == 0xFF50) {
+        // Any non-zero write unmaps the boot ROM permanently until reset.
+        if (boot_enabled_ && value != 0) boot_enabled_ = false;
+        return;
+    }
+    if (addr < 0x8000) {
+        cart_.write_control(addr, value);
+        return;
+    }
+    if (addr < 0xA000) {
+        ppu_.write_vram(addr, value);
+        return;
+    }
+    if (addr < 0xC000) {
+        cart_.write_ram(addr, value);
+        return;
+    }
+    if (addr < 0xFE00) {
+        write_wram(addr, value);
+        return;
+    }
+    if (addr < 0xFEA0) {
+        ppu_.write_oam(uint16_t(addr - 0xFE00), value);
+        return;
+    }
+    if (addr < 0xFF00) return;
+    if (addr < 0xFF80) {
+        write_io(uint8_t(addr & 0x7F), value);
+        return;
+    }
+    if (addr < 0xFFFF) {
+        hram_[addr - 0xFF80] = value;
+        return;
+    }
+    ie_ = value;
+}
+
+// ---------------------------------------------------------------------------
+// Timing
+// ---------------------------------------------------------------------------
+
+void GameBoy::tick_dma() {
+    if (dma_delay_ != 0) {
+        --dma_delay_;
+        return;
+    }
+    if (dma_remaining_ == 0) return;
+    const uint16_t src = uint16_t((uint16_t(dma_source_) << 8) | dma_index_);
+    const uint8_t byte = read_raw(src);  // DMA reads bypass the bus conflict
+    ppu_.dma_write_oam(dma_index_, byte);
+    ++dma_index_;
+    --dma_remaining_;
+}
+
+void GameBoy::start_hdma_block() {
+    if (!hdma_active_ || hdma_busy_) return;
+    hdma_busy_ = 1;
+    hdma_start_delay_ = 1;  // first byte moves after the current access/tick
+    hdma_block_pos_ = 0;
+    hdma_dot_accum_ = 0;
+    hdma_pause_ = 0;
+}
+
+void GameBoy::stall_cpu_bus() {
+    if (stalling_cpu_) return;
+    stalling_cpu_ = true;
+    while (hdma_bus_owned()) tick();
+    stalling_cpu_ = false;
+}
+
+void GameBoy::finish_hdma_block() {
+    hdma_block_pos_ = 0;
+    if (hdma_blocks_ == 0) {
+        hdma_active_ = 0;
+        hdma_busy_ = 0;
+        hdma_gdma_ = 0;
+        hdma_blocks_ = 0x7F;
+        return;
+    }
+    --hdma_blocks_;
+    if (hdma_gdma_) {
+        // General-purpose DMA continues immediately with the next block.
+        hdma_busy_ = 1;
+        hdma_start_delay_ = 0;
+        hdma_block_pos_ = 0;
+    } else {
+        // HBlank DMA waits for the next HBlank.
+        hdma_busy_ = 0;
+    }
+}
+
+void GameBoy::abort_hdma() {
+    hdma_active_ = 0;
+    hdma_busy_ = 0;
+    hdma_gdma_ = 0;
+    hdma_blocks_ = 0x7F;
+    hdma_start_delay_ = 0;
+    hdma_block_pos_ = 0;
+    hdma_pause_ = 0;
+}
+
+void GameBoy::transfer_hdma_byte() {
+    if (!hdma_active_ || !hdma_busy_) return;
+    const uint16_t src = hdma_source_;
+    const uint8_t byte = read_raw(src);  // HDMA bypasses the OAM-DMA conflict
+    ppu_.write_vram_bank(ppu_.vram_bank(), uint16_t(hdma_dest_ & 0x1FFF), byte);
+    hdma_source_ = uint16_t(hdma_source_ + 1);
+    const uint32_t next_dest = uint32_t(hdma_dest_) + 1;
+    hdma_dest_ = uint16_t(next_dest);
+    ++hdma_block_pos_;
+    if (next_dest > 0x9FFF) {
+        abort_hdma();
+        return;
+    }
+    if (hdma_block_pos_ >= 16) finish_hdma_block();
+}
+
+void GameBoy::tick_hdma_dot() {
+    // HDMA moves one byte every two base-clock dots, i.e. at a fixed
+    // phase relative to the PPU dot clock (16 bytes per 32 dots).
+    if (!hdma_active_ || !hdma_busy_) {
+        hdma_dot_accum_ = 0;
+        return;
+    }
+    if (++hdma_dot_accum_ < 2) return;
+    hdma_dot_accum_ = 0;
+    transfer_hdma_byte();
+}
+
+void GameBoy::tick_hdma(int base_cycles) {
+    // Kept for compatibility with direct test callers: emulate the per-tick
+    // byte pacing when called explicitly outside tick().
+    if (!hdma_active_ || !hdma_busy_) return;
+    for (int d = 0; d < base_cycles; ++d) tick_hdma_dot();
+}
+
+void GameBoy::cpu_stop() {
+    if (!cgb_) return;  // DMG STOP low-power mode is treated as a NOP
+    if (key1_prepare_ & 1) {
+        double_speed_ = !double_speed_;
+        key1_prepare_ = 0;
+        timer_.write(0, 0);  // DIV reset on speed switch
+        const int fs_bit = double_speed_ ? 13 : 12;
+        fs_prev_ = uint8_t((timer_.system_counter() >> fs_bit) & 1);
+    }
+}
+
+void GameBoy::tick() {
+    // One CPU M-cycle. In normal speed this is 4 base clocks (4.194304 MHz);
+    // in CGB double speed the CPU runs twice as fast while PPU and APU keep
+    // running at base clock speed.
+    const int base_cycles = double_speed_ ? 2 : 4;
+    ++tick_count_;
+
+    if (serial_.transferring()) serial_.tick(4);
+
+    timer_.tick(4);
+    const int fs_bit = double_speed_ ? 13 : 12;
+    const uint8_t fs_now = uint8_t((timer_.system_counter() >> fs_bit) & 1);
+    if (fs_prev_ && !fs_now) {
+        apu_.clock_frame_sequencer();
+    }
+    fs_prev_ = fs_now;
+
+    // Startup delay: the M-cycle that performed the HDMA5 write (or saw the
+    // mode 0 edge) only finishes the current access; bytes start next tick.
+    bool skip_hdma = false;
+    if (hdma_start_delay_ != 0) {
+        --hdma_start_delay_;
+        skip_hdma = true;
+    }
+    // Advance PPU and HDMA per base-clock dot so HDMA byte writes land on
+    // their exact dot boundary and are visible to the pixel fetcher at once.
+    for (int d = 0; d < base_cycles; ++d) {
+        ppu_.tick(1);
+        if (!skip_hdma) tick_hdma_dot();
+    }
+    if (ppu_.take_mode0_event() && hdma_active_ && !hdma_gdma_) {
+        start_hdma_block();
+        // The HBlank edge was seen at the end of this M-cycle; the startup
+        // M-cycle is already over, so transfer starts with the next tick.
+        hdma_start_delay_ = 0;
+        if (!skip_hdma) hdma_dot_accum_ = 0;
+    }
+    apu_.tick(base_cycles);
+
+    // OAM DMA transfers one byte per M-cycle, at the M-cycle boundary.
+    if (dma_remaining_ != 0) tick_dma();
+}
+
+// ---------------------------------------------------------------------------
+// Save-states, battery RAM
+// ---------------------------------------------------------------------------
+
+uint32_t GameBoy::state_checksum(const uint8_t* data, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= data[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+void GameBoy::serialize(StateIO& s) {
+    cart_.serialize(s);
+    cpu_.serialize(s);
+    ppu_.serialize(s);
+    apu_.serialize(s);
+    timer_.serialize(s);
+    serial_.serialize(s);
+    joypad_.serialize(s);
+
+    s.vector(wram_);
+    s.raw(hram_, sizeof(hram_));
+    s.value(wram_bank_);
+    s.value(if_);
+    s.value(ie_);
+    s.boolean(cgb_);
+    s.boolean(hardware_cgb_);
+    s.boolean(dmg_compat_);
+    s.value(requested_hardware_);
+    s.boolean(boot_enabled_);
+    s.boolean(boot_cgb_active_);
+    s.boolean(double_speed_);
+    s.value(key1_prepare_);
+
+    s.value(dma_source_);
+    s.value(dma_index_);
+    s.value(dma_remaining_);
+    s.value(dma_delay_);
+
+    s.value(hdma_source_);
+    s.value(hdma_dest_);
+    s.value(hdma_blocks_);
+    s.value(hdma_active_);
+    s.value(hdma_gdma_);
+    s.value(hdma_busy_);
+    s.value(hdma_start_delay_);
+    s.value(hdma_block_pos_);
+    s.value(hdma_pause_);
+    s.value(hdma_dot_accum_);
+
+    s.value(fs_prev_);
+}
+
+std::vector<uint8_t> GameBoy::save_state() {
+    StateIO s;
+    uint32_t magic = kStateMagic;
+    uint32_t version = kStateVersion;
+    uint32_t rom_banks = uint32_t(cart_.rom_banks());
+    uint32_t ram_size = uint32_t(cart_.ram().size());
+    s.value(magic);
+    s.value(version);
+    s.value(rom_banks);
+    s.value(ram_size);
+    serialize(s);
+    const std::vector<uint8_t>& body = s.data();
+    uint32_t sum = state_checksum(body.data(), body.size());
+    s.value(sum);
+    return s.take();
+}
+
+bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
+    auto fail = [&](const char* msg) {
+        if (error) *error = msg;
+        return false;
+    };
+    if (data.size() < 24) return fail("save-state is too small");
+
+    StateIO check = StateIO::reader(data);
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    uint32_t rom_banks = 0;
+    uint32_t ram_size = 0;
+    check.value(magic);
+    check.value(version);
+    check.value(rom_banks);
+    check.value(ram_size);
+    if (!check.ok() || magic != kStateMagic) return fail("not a PolyCore GB save-state");
+    if (version != kStateVersion) {
+        if (version == 1) return fail("save-state version 1 is not supported (current version 3)");
+        if (version == 2) return fail("save-state version 2 is not supported (current version 3)");
+        return fail("unsupported save-state version");
+    }
+    if (!cart_.loaded() || rom_banks != cart_.rom_banks() || ram_size != cart_.ram().size()) {
+        return fail("save-state does not match the loaded cartridge");
+    }
+
+    // Verify the checksum before touching any machine state.
+    const size_t body_len = data.size() - 4;
+    uint32_t stored_sum = 0;
+    std::memcpy(&stored_sum, data.data() + body_len, 4);
+    if (state_checksum(data.data(), body_len) != stored_sum) {
+        return fail("save-state checksum mismatch");
+    }
+
+    StateIO s = StateIO::reader(data);
+    s.value(magic);
+    s.value(version);
+    s.value(rom_banks);
+    s.value(ram_size);
+    serialize(s);
+    if (!s.ok()) return fail("corrupt save-state");
+    if (wram_.size() != 0x8000) return fail("corrupt save-state");
+    if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
+        boot_enabled_ = false;
+        return fail("save-state requires the boot ROM that was active when saving");
+    }
+
+    apu_.set_cgb(cgb_);
+    serial_.set_cgb(cgb_);
+    return true;
+}
+
+std::vector<uint8_t> GameBoy::save_ram() { return cart_.export_save_ram(); }
+
+bool GameBoy::load_save_ram(const std::vector<uint8_t>& data) {
+    return cart_.import_save_ram(data);
+}
+
+}  // namespace polycore::gb

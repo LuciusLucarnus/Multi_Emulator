@@ -1,0 +1,1717 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+import { GbAdapter, toGbButtons } from '../src/gb-adapter.js';
+import { findSystem } from '../src/systems.js';
+import { INPUT_BITS } from '../src/input.js';
+import { base64ToBytes, bytesToBase64, fnv1a32, hashHex } from '../src/bytes.js';
+
+const GB = findSystem('gb');
+const romUrl = (name) => new URL(`../../tests/roms/gb/${name}`, import.meta.url);
+const ROMS = {
+  dmg: new Uint8Array(readFileSync(romUrl('dmg_basic.gb'))),
+  cgb: new Uint8Array(readFileSync(romUrl('cgb_basic.gb'))),
+  apu: new Uint8Array(readFileSync(romUrl('apu_test.gb'))),
+  mbc1: new Uint8Array(readFileSync(romUrl('mbc1_test.gb'))),
+  mbc2: new Uint8Array(readFileSync(romUrl('mbc2_test.gb'))),
+  mbc3: new Uint8Array(readFileSync(romUrl('mbc3_test.gb'))),
+  rtc: new Uint8Array(readFileSync(romUrl('mbc3_rtc_test.gb'))),
+  mbc5: new Uint8Array(readFileSync(romUrl('mbc5_test.gb'))),
+  mbc5Large: new Uint8Array(readFileSync(romUrl('mbc5_large_test.gb'))),
+  doubleSpeed: new Uint8Array(readFileSync(romUrl('double_speed_test.gb'))),
+  serialMaster: new Uint8Array(readFileSync(romUrl('serial_link_master.gb'))),
+  serialSlave: new Uint8Array(readFileSync(romUrl('serial_link_slave.gb'))),
+  audioWave: new Uint8Array(readFileSync(romUrl('audio_wave_test.gb'))),
+  ppuTiming: new Uint8Array(readFileSync(romUrl('ppu_timing_test.gb'))),
+  ppuStat: new Uint8Array(readFileSync(romUrl('ppu_stat_test.gb'))),
+  apuQuirks: new Uint8Array(readFileSync(romUrl('apu_quirks_test.gb'))),
+  oamDma: new Uint8Array(readFileSync(romUrl('oam_dma_test.gb'))),
+  hdmaGdma: new Uint8Array(readFileSync(romUrl('hdma_gdma_test.gb'))),
+  bootState: new Uint8Array(readFileSync(romUrl('boot_state_test.gb'))),
+  ppuFifo: new Uint8Array(readFileSync(romUrl('ppu_fifo_test.gb'))),
+  oamBug: new Uint8Array(readFileSync(romUrl('oam_bug_test.gb'))),
+  lcdGlitch: new Uint8Array(readFileSync(romUrl('lcd_glitch_test.gb'))),
+  dmaBus: new Uint8Array(readFileSync(romUrl('dma_bus_test.gb'))),
+};
+
+// Original test boot ROMs (same byte sequences as systems/gb/tests/test_system.cpp).
+function makeTestDmgBoot() {
+  const boot = new Uint8Array(0x100);
+  boot.set([0x3e, 0x42, 0xe0, 0x80, 0x3e, 0x01, 0xc3, 0xfe, 0x00], 0);
+  boot[0xfe] = 0xe0;
+  boot[0xff] = 0x50; // LDH (0x50),A at 0x00FE disables the boot ROM
+  return boot;
+}
+
+// Original 256-byte scroll boot ROM (same bytes as make_scroll_boot() in
+// systems/gb/tests/test_system.cpp): scroll/window/palette writes, LY wait,
+// marker at 0x00D0 and FF50 unmap at 0x00FE.
+function makeScrollBoot() {
+  const boot = new Uint8Array(0x100);
+  boot.set([
+    0xf3, 0x31, 0xfe, 0xff, 0xaf, 0xe0, 0x40, 0x21, 0x00, 0x80, 0x06, 0x08,
+    0x3e, 0xff, 0x22, 0xaf, 0x22, 0x05, 0x20, 0xf8,
+    0x21, 0x10, 0x80, 0x06, 0x08, 0xaf, 0x22, 0x3e, 0xff, 0x22, 0x05, 0x20, 0xf8,
+    0x3e, 0x01, 0xea, 0x21, 0x98,
+    0x3e, 0xe4, 0xe0, 0x47, 0xe0, 0x48, 0xe0, 0x49,
+    0x3e, 0x08, 0xe0, 0x43, 0xe0, 0x42,
+    0x3e, 0x91, 0xe0, 0x40,
+    0xf0, 0x44, 0xfe, 0x02, 0x38, 0xfa,
+    0xc3, 0xd0, 0x00,
+  ], 0);
+  boot.set([0x3e, 0x5a, 0xe0, 0x80, 0x3e, 0x01, 0xc3, 0xfe, 0x00], 0xd0);
+  boot[0xfe] = 0xe0;
+  boot[0xff] = 0x50; // LDH (0x50),A at 0x00FE disables the boot ROM
+  return boot;
+}
+
+function makeTestCgbBoot(dmgCompatKey0) {
+  const boot = new Uint8Array(0x900);
+  boot.set([0xc3, 0x00, 0x02], 0); // JP 0x0200
+  const p = [
+    0x3e, 0x80, 0xe0, 0x68, // BCPS = 0x80
+    0xaf, 0xe0, 0x69, 0xe0, 0x69, // color 0 black
+    0x3e, 0x1f, 0xe0, 0x69, 0xaf, 0xe0, 0x69, // color 1 red
+    0x3e, 0xe0, 0xe0, 0x69, 0x3e, 0x03, 0xe0, 0x69, // color 2 green
+    0xaf, 0xe0, 0x69, 0x3e, 0x7c, 0xe0, 0x69, // color 3 blue
+    0x3e, 0x5a, 0xea, 0x00, 0xc0, // WRAM[0] = 0x5A
+  ];
+  if (dmgCompatKey0) p.push(0x3e, 0x04, 0xe0, 0x4c); // KEY0 = 0x04
+  p.push(0x3e, 0x01, 0xc3, 0xfe, 0x00); // LD A,1; JP 0x00FE
+  boot.set(p, 0x200);
+  boot[0xfe] = 0xe0;
+  boot[0xff] = 0x50;
+  return boot;
+}
+
+const le32 = (u8, off) => (u8[off] | (u8[off + 1] << 8) | (u8[off + 2] << 16) | (u8[off + 3] << 24)) >>> 0;
+function writeLe32(u8, off, value) {
+  u8[off] = value & 0xff;
+  u8[off + 1] = (value >>> 8) & 0xff;
+  u8[off + 2] = (value >>> 16) & 0xff;
+  u8[off + 3] = (value >>> 24) & 0xff;
+}
+
+function boot(name, opts = {}) {
+  return new GbAdapter({ system: GB, rom: ROMS[name], audio: true, ...opts });
+}
+
+function pixel(core, x, y) {
+  const fb = core.getFramebuffer();
+  const o = (y * 160 + x) * 4;
+  return [fb[o], fb[o + 1], fb[o + 2], fb[o + 3]];
+}
+
+const COLOR1 = [139, 172, 15, 255]; // 0xFF8BAC0F
+const COLOR2 = [48, 98, 48, 255]; //   0xFF306230
+const COLOR3 = [15, 56, 15, 255]; //   0xFF0F380F
+const RED = [255, 0, 0, 255];
+const GREEN = [0, 255, 0, 255];
+// RGB555-quantised DMG shades seeded for DMG compatibility mode on CGB hardware.
+const SHADE1 = [140, 173, 8, 255]; // 0xFF8CAD08
+const SHADE2 = [49, 99, 49, 255]; //  0xFF316331
+
+// ------------------------------------------------------------------ helpers
+
+test('toGbButtons maps the frontend mask to the GB joypad bits', () => {
+  assert.equal(toGbButtons(0), 0);
+  assert.equal(toGbButtons(INPUT_BITS.RIGHT), 0x01);
+  assert.equal(toGbButtons(INPUT_BITS.LEFT), 0x02);
+  assert.equal(toGbButtons(INPUT_BITS.UP), 0x04);
+  assert.equal(toGbButtons(INPUT_BITS.DOWN), 0x08);
+  assert.equal(toGbButtons(INPUT_BITS.A), 0x10);
+  assert.equal(toGbButtons(INPUT_BITS.B), 0x20);
+  assert.equal(toGbButtons(INPUT_BITS.SELECT), 0x40);
+  assert.equal(toGbButtons(INPUT_BITS.START), 0x80);
+  assert.equal(toGbButtons(INPUT_BITS.RIGHT | INPUT_BITS.UP | INPUT_BITS.A), 0x15);
+  assert.equal(toGbButtons(INPUT_BITS.SELECT | INPUT_BITS.START | INPUT_BITS.DOWN | INPUT_BITS.LEFT), 0xca);
+  assert.equal(toGbButtons(INPUT_BITS.X | INPUT_BITS.Y | INPUT_BITS.L | INPUT_BITS.R), 0);
+  assert.equal(toGbButtons(0xffff), 0xff);
+});
+
+// ------------------------------------------------------------------ construction / descriptor
+
+test('constructor validates inputs, exposes the descriptor and copies the ROM', () => {
+  assert.equal(GbAdapter.coreInfo.id, 'gb');
+  assert.equal(GbAdapter.coreInfo.mock, false);
+  assert.equal(GbAdapter.coreInfo.name, 'Game Boy / Color');
+  for (const key of ['debugger', 'saveStates', 'audio', 'breakpoints', 'disassembleAround', 'stepInstruction']) {
+    assert.equal(GbAdapter.coreInfo.capabilities[key], true, key);
+  }
+
+  assert.throws(() => new GbAdapter({ system: GB }), /needs a ROM image/);
+  assert.throws(() => new GbAdapter({ system: GB, rom: new Uint8Array(0) }), /ROM file is empty/);
+  assert.throws(() => new GbAdapter({ system: GB, rom: new Uint8Array(8) }), /ROM is too small/);
+  assert.throws(() => new GbAdapter({ rom: ROMS.dmg }), TypeError);
+
+  const source = Uint8Array.from(ROMS.dmg);
+  const core = new GbAdapter({ system: GB, rom: source, audio: true });
+  assert.equal(core.coreInfo, GbAdapter.coreInfo);
+  assert.deepEqual(core.getScreenSize(), { width: 160, height: 144 });
+  assert.equal(core.getMemorySize(), 0x10000);
+  assert.ok(Math.abs(core.fps - 59.7275) < 0.001, `fps ${core.fps}`);
+  assert.equal(core.getAudioSampleRate(), 44100);
+  assert.equal(core.isHalted(), false);
+  assert.deepEqual(core.getBreakpoints(), []);
+
+  // Mutating the caller's buffer after construction must not affect the core.
+  source[0] = 0xee;
+  source[0x100] = 0xee;
+  assert.equal(core.getDebugSnapshot().romHash, hashHex(fnv1a32(ROMS.dmg)));
+  assert.equal(core.readMemory(0x0100, 1)[0], 0x00);
+});
+
+test('boot state: DMG snapshot has SM83 registers, flags, pairs, mapper and ROM info', () => {
+  const core = boot('dmg');
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.core, 'gb');
+  assert.equal(snap.coreName, 'GB/GBC SM83');
+  assert.equal(snap.arch, 'sm83');
+  assert.equal(snap.system, 'gb');
+  assert.deepEqual(snap.registers, {
+    A: 0x01, F: 0xb0, B: 0x00, C: 0x13, D: 0x00, E: 0xd8, H: 0x01, L: 0x4d, PC: 0x0100, SP: 0xfffe,
+  });
+  assert.deepEqual(snap.flags, { z: true, n: false, h: true, c: true });
+  assert.deepEqual(snap.pairs, { BC: 0x0013, DE: 0x00d8, HL: 0x014d });
+  assert.equal(snap.frames, 0);
+  assert.equal(snap.ticks, 0);
+  assert.equal(snap.cyclesPerFrame, 70224);
+  assert.equal(snap.instructions, 0);
+  assert.equal(snap.halted, false);
+  assert.equal(snap.haltReason, null);
+  assert.equal(snap.inputMask, 0);
+  assert.equal(snap.romSize, 32768);
+  assert.equal(snap.romHash, hashHex(fnv1a32(ROMS.dmg)));
+  assert.match(snap.romHash, /^[0-9A-F]{8}$/);
+  assert.equal(snap.memorySize, 0x10000);
+  assert.deepEqual(snap.mapper, { id: 'rom-only', name: 'ROM-only' });
+  assert.equal(snap.ime, false);
+  assert.equal(snap.eiPending, false);
+  assert.equal(snap.locked, false);
+  assert.equal(snap.haltBug, false);
+  assert.equal(snap.cgb, false);
+  assert.equal(snap.doubleSpeed, false);
+  assert.equal(snap.ppu.lcdOn, true);
+  assert.equal(snap.ppu.mode, 2);
+  assert.equal(snap.ppu.line, 0);
+  assert.equal(snap.ppu.dot, 0);
+  assert.deepEqual(snap.header, {
+    cgbFlag: 0,
+    cartType: 0,
+    battery: false,
+    rtc: false,
+    rumble: false,
+    romBanks: 2,
+    ramSize: 0,
+  });
+});
+
+test('CGB boot state: A/F and pairs match the CGB post-boot values', () => {
+  const core = boot('cgb');
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.cgb, true);
+  assert.equal(snap.registers.A, 0x11);
+  assert.equal(snap.registers.F, 0x80);
+  assert.equal(snap.registers.PC, 0x0100);
+  assert.equal(snap.registers.SP, 0xfffe);
+  assert.deepEqual(snap.pairs, { BC: 0x0000, DE: 0xff56, HL: 0x000d });
+  assert.deepEqual(snap.flags, { z: true, n: false, h: false, c: false });
+  assert.equal(snap.header.cgbFlag, 0x80);
+  assert.equal(snap.mapper.id, 'rom-only');
+});
+
+// ------------------------------------------------------------------ video
+
+test('dmg_basic renders background, window and sprite pixels', () => {
+  const core = boot('dmg');
+  const result = core.runFrame(0);
+  assert.equal(result.stopped, 'frame');
+  assert.equal(result.breakpoint, null);
+  assert.equal(result.frames, 1);
+  assert.ok(result.cycles > 0, `cycles ${result.cycles}`);
+  assert.ok(result.instructions > 1000, `instructions ${result.instructions}`);
+  assert.equal(result.ticks, core.getDebugSnapshot().ticks);
+
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  const fb = core.getFramebuffer();
+  assert.equal(fb, core.getFramebuffer(), 'framebuffer array is reused');
+  assert.ok(fb instanceof Uint8ClampedArray);
+  assert.equal(fb.length, 160 * 144 * 4);
+  for (let i = 3; i < fb.length; i += 4) assert.equal(fb[i], 255);
+
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.deepEqual(pixel(core, 8, 0), COLOR1);
+  assert.deepEqual(pixel(core, 159, 143), COLOR1);
+  // Sprite at (16,16): 8x8 tile with transparent corners.
+  assert.deepEqual(pixel(core, 16, 16), COLOR3);
+  assert.deepEqual(pixel(core, 23, 23), COLOR3);
+  assert.deepEqual(pixel(core, 16, 15), COLOR1);
+  assert.deepEqual(pixel(core, 24, 16), COLOR1);
+  assert.deepEqual(pixel(core, 16, 24), COLOR1);
+});
+
+test('cgb_basic renders CGB palette colours', () => {
+  const core = boot('cgb');
+  for (let i = 0; i < 5; i++) core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), RED);
+  assert.deepEqual(pixel(core, 7, 7), RED);
+  assert.deepEqual(pixel(core, 16, 0), RED);
+  assert.deepEqual(pixel(core, 159, 143), RED);
+  assert.deepEqual(pixel(core, 8, 0), GREEN);
+  assert.deepEqual(pixel(core, 15, 0), GREEN);
+});
+
+// ------------------------------------------------------------------ graphics snapshot (peek)
+
+test('getGraphicsSnapshot reads live DMG PPU state, VRAM, OAM and palettes without side effects', () => {
+  const core = boot('dmg');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const beforeSnap = core.getDebugSnapshot();
+  const beforeState = core.saveState().state;
+  const gfx = core.getGraphicsSnapshot();
+
+  assert.equal(gfx.kind, 'gb');
+  assert.equal(gfx.format, 'pgb3');
+  assert.equal(gfx.version, 3);
+  assert.equal(gfx.cgb, false);
+  assert.equal(gfx.system, 'gb');
+  assert.equal(gfx.vram instanceof Uint8Array, true);
+  assert.equal(gfx.vram.length, 0x4000);
+  assert.equal(gfx.oam instanceof Uint8Array, true);
+  assert.equal(gfx.oam.length, 0xa0);
+  assert.equal(gfx.bgCram.length, 0x40);
+  assert.equal(gfx.objCram.length, 0x40);
+  assert.deepEqual(gfx.dmgColors, [[155, 188, 15], [139, 172, 15], [48, 98, 48], [15, 56, 15]]);
+
+  // LCD registers come from the live PPU block: LCDC $93, BGP/OBP $E4, STAT reflects VBlank mode 1.
+  assert.equal(gfx.registers.lcdc, 0x93);
+  assert.equal(gfx.registers.stat, 0x81);
+  assert.equal(gfx.registers.lcdOn, true);
+  assert.equal(gfx.registers.bgp, 0xe4);
+  assert.equal(gfx.registers.obp0, 0xe4);
+  assert.equal(gfx.registers.obp1, 0xe4);
+  assert.equal(gfx.registers.scx, 0);
+  assert.equal(gfx.registers.scy, 0);
+  assert.equal(gfx.registers.lyc, 0);
+  assert.equal(gfx.registers.wx, 0);
+  assert.equal(gfx.registers.wy, 0);
+  assert.equal(gfx.registers.mode, beforeSnap.ppu.mode);
+  assert.equal(gfx.registers.ly, beforeSnap.ppu.line);
+  assert.equal(gfx.registers.dot, beforeSnap.ppu.dot);
+
+  // VRAM/OAM match the live memory (bus reads are allowed in VBlank).
+  assert.deepEqual([...gfx.vram.slice(0, 16)], [...core.readMemory(0x8000, 16)]);
+  assert.deepEqual([...gfx.vram.slice(0x1800, 0x1820)], [...core.readMemory(0x9800, 0x20)]);
+  assert.deepEqual([...gfx.oam], [...core.readMemory(0xfe00, 0xa0)]);
+  // dmg_basic data: tile 0 = $FF/$00 rows, BG map cell 0 = tile 1, sprite 0 at (Y=32, X=24, tile 2).
+  assert.equal(gfx.vram[0], 0xff);
+  assert.equal(gfx.vram[1], 0x00);
+  assert.equal(gfx.vram[0x1800], 1);
+  assert.deepEqual([...gfx.oam.slice(0, 4)], [32, 24, 2, 0]);
+
+  // Side-effect free: no frame/register/state change and a second call is identical.
+  assert.deepEqual(core.getDebugSnapshot(), beforeSnap);
+  assert.equal(core.saveState().state, beforeState);
+  const again = core.getGraphicsSnapshot();
+  assert.deepEqual([...again.vram], [...gfx.vram]);
+  assert.deepEqual([...again.oam], [...gfx.oam]);
+  assert.deepEqual(again.registers, gfx.registers);
+  assert.equal(core.frames, 3);
+
+  // Returned arrays/colours are copies: mutating them must not touch the core or later snapshots.
+  const vramCopy = gfx.vram.slice();
+  const oamCopy = gfx.oam.slice();
+  gfx.vram.fill(0xaa);
+  gfx.oam.fill(0x55);
+  gfx.dmgColors[0][0] = 0;
+  const fresh = core.getGraphicsSnapshot();
+  assert.deepEqual([...fresh.vram], [...vramCopy]);
+  assert.deepEqual([...fresh.oam], [...oamCopy]);
+  assert.deepEqual(fresh.dmgColors[0], [155, 188, 15]);
+
+  // Live updates: A pressed in the ROM inverts BGP to $1B on the next frame.
+  core.runFrame(INPUT_BITS.A);
+  const pressed = core.getGraphicsSnapshot();
+  assert.equal(pressed.registers.bgp, 0x1b);
+  assert.equal(pressed.registers.lcdc, 0x93);
+});
+
+test('getGraphicsSnapshot reads live CGB palette RAM and VRAM bank 1 attributes', () => {
+  const core = boot('cgb');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const beforeSnap = core.getDebugSnapshot();
+  const beforeState = core.saveState().state;
+  const gfx = core.getGraphicsSnapshot();
+
+  assert.equal(gfx.kind, 'gb');
+  assert.equal(gfx.cgb, true);
+  assert.equal(gfx.system, 'gbc');
+  assert.equal(gfx.registers.lcdc, 0x91); // LCD on, BG on, tiles $8000, BG map $9800
+  assert.equal(gfx.registers.bgp, 0xfc);
+  assert.equal(gfx.registers.bcps, 0x90); // auto-increment left the index at palette 2
+  assert.equal(gfx.registers.mode, beforeSnap.ppu.mode);
+  assert.equal(gfx.registers.ly, beforeSnap.ppu.line);
+
+  // VRAM bank 1 attribute map: cell 1 (x=1, y=0) selects BG palette 1.
+  assert.equal(gfx.vram[0x2000 + 0x1800], 0);
+  assert.equal(gfx.vram[0x2000 + 0x1801], 1);
+  // BG map in bank 0 is all tile 0; tile 0 at $8000 is pixel 1 in every row.
+  assert.equal(gfx.vram[0x1800], 0);
+  assert.equal(gfx.vram[0], 0xff);
+  // BG palette 0: colour 0 black, colour 1 red ($001F); palette 1 colour 1 green ($03E0).
+  assert.deepEqual([...gfx.bgCram.slice(0, 16)], [
+    0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0xe0, 0x03, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  assert.deepEqual([...gfx.objCram.slice(0, 16)], new Array(16).fill(0));
+  assert.deepEqual([...gfx.oam], new Array(0xa0).fill(0));
+  assert.deepEqual([...gfx.vram.slice(0x1800, 0x1820)], [...core.readMemory(0x9800, 0x20)]);
+  assert.deepEqual([...gfx.oam], [...core.readMemory(0xfe00, 0xa0)]);
+
+  // Side-effect free: registers, PPU position and save-state blob are unchanged.
+  assert.deepEqual(core.getDebugSnapshot(), beforeSnap);
+  assert.equal(core.saveState().state, beforeState);
+  assert.deepEqual(core.getGraphicsSnapshot().bgCram, gfx.bgCram);
+  // Returned palette RAM is a copy.
+  gfx.bgCram.fill(0xff);
+  assert.equal(core.getGraphicsSnapshot().bgCram[2], 0x1f);
+});
+
+// ------------------------------------------------------------------ input
+
+test('input: A and B toggle the palette, X/Y/L/R are ignored', () => {
+  const core = boot('dmg');
+  for (let i = 0; i < 5; i++) core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.deepEqual(pixel(core, 8, 0), COLOR1);
+
+  const pressedA = core.runFrame(INPUT_BITS.A);
+  assert.equal(pressedA.stopped, 'frame');
+  assert.equal(core.getDebugSnapshot().inputMask, INPUT_BITS.A);
+  assert.deepEqual(pixel(core, 0, 0), COLOR1);
+  assert.deepEqual(pixel(core, 8, 0), COLOR2);
+
+  // A combined with unmapped buttons behaves like A alone.
+  core.runFrame(INPUT_BITS.A | INPUT_BITS.X | INPUT_BITS.Y | INPUT_BITS.L | INPUT_BITS.R);
+  assert.equal(core.getDebugSnapshot().inputMask, INPUT_BITS.A | INPUT_BITS.X | INPUT_BITS.Y | INPUT_BITS.L | INPUT_BITS.R);
+  assert.deepEqual(pixel(core, 0, 0), COLOR1);
+  assert.deepEqual(pixel(core, 8, 0), COLOR2);
+
+  core.runFrame(INPUT_BITS.B);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.deepEqual(pixel(core, 8, 0), COLOR1);
+
+  core.runFrame(INPUT_BITS.X | INPUT_BITS.Y | INPUT_BITS.L | INPUT_BITS.R);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.deepEqual(pixel(core, 8, 0), COLOR1);
+
+  core.runFrame(0);
+  assert.equal(core.getDebugSnapshot().inputMask, 0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+});
+
+// ------------------------------------------------------------------ mappers / save RAM
+
+test('MBC cartridges map ROM banks and expose battery save RAM', () => {
+  const cases = [
+    ['mbc1', 'mbc1', 'MBC1', 0x03, 4, 8192, [[0x0000, 0x5a]]],
+    ['mbc3', 'mbc3', 'MBC3', 0x13, 8, 32768, [[0x2000, 0x11], [0x4000, 0x22]]],
+    ['mbc5', 'mbc5', 'MBC5', 0x1b, 32, 32768, [[0x4000, 0x77], [0x6000, 0x88]]],
+  ];
+  for (const [name, mapperId, mapperName, cartType, romBanks, ramSize, expected] of cases) {
+    const core = boot(name);
+    for (let i = 0; i < 4; i++) core.runFrame(0);
+    const snap = core.getDebugSnapshot();
+    assert.deepEqual(snap.mapper, { id: mapperId, name: mapperName }, name);
+    assert.equal(snap.header.cartType, cartType, name);
+    assert.equal(snap.header.battery, true, name);
+    assert.equal(snap.header.rtc, false, name);
+    assert.equal(snap.header.rumble, false, name);
+    assert.equal(snap.header.romBanks, romBanks, name);
+    assert.equal(snap.header.ramSize, ramSize, name);
+    assert.equal(snap.romSize, ROMS[name].length, name);
+
+    const ram = core.getSaveRam();
+    assert.ok(ram instanceof Uint8Array);
+    assert.equal(ram.length, ramSize, name);
+    for (const [offset, value] of expected) assert.equal(ram[offset], value, `${name} RAM[0x${offset.toString(16)}]`);
+    // Everything else is untouched.
+    const nonZero = [];
+    for (let i = 0; i < ram.length; i++) if (ram[i] !== 0) nonZero.push(i);
+    assert.deepEqual(nonZero, expected.map(([offset]) => offset), name);
+
+    // getSaveRam returns a copy; modifying it does not change the cartridge.
+    const original = Uint8Array.from(ram);
+    ram[0] ^= 0xff;
+    assert.deepEqual(core.getSaveRam(), original, name);
+    assert.notDeepEqual(core.getSaveRam(), ram, name);
+  }
+});
+
+test('MBC5 large ROM: 9-bit ROM banks, 4-bit RAM banks and 128 KiB save RAM', () => {
+  const core = boot('mbc5Large');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.mapper, { id: 'mbc5', name: 'MBC5' });
+  assert.equal(snap.header.cartType, 0x1b);
+  assert.equal(snap.header.battery, true);
+  assert.equal(snap.header.rumble, false);
+  assert.equal(snap.header.romBanks, 512);
+  assert.equal(snap.header.ramSize, 128 * 1024);
+  assert.equal(snap.romSize, 8 * 1024 * 1024);
+  assert.equal(core.readMemory(0xc010, 1)[0], 0x5a);
+
+  const ram = core.getSaveRam();
+  assert.equal(ram.length, 128 * 1024);
+  assert.equal(ram[0], 0x11);
+  assert.equal(ram[5 * 0x2000], 0x55);
+  assert.equal(ram[15 * 0x2000], 0x15);
+  const nonZero = [];
+  for (let i = 0; i < ram.length; i++) if (ram[i] !== 0) nonZero.push(i);
+  assert.deepEqual(nonZero, [0, 5 * 0x2000, 15 * 0x2000]);
+});
+
+test('double speed ROM switches via KEY1/STOP, measures ~2x CPU rate and reports doubleSpeed', () => {
+  const core = boot('doubleSpeed');
+  for (let i = 0; i < 6; i++) core.runFrame(0);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.mapper, { id: 'rom-only', name: 'ROM-only' });
+  assert.equal(snap.header.cgbFlag, 0x80);
+  assert.equal(snap.doubleSpeed, true);
+  assert.equal(core.readMemory(0xc010, 1)[0], 0x5a);
+  assert.equal(core.readMemory(0xc004, 1)[0] & 0x81, 0x80);
+  assert.equal(core.readMemory(0xff4d, 1)[0] & 0x81, 0x80);
+  const normal = core.readMemory(0xc000, 1)[0] | (core.readMemory(0xc001, 1)[0] << 8);
+  const dual = core.readMemory(0xc002, 1)[0] | (core.readMemory(0xc003, 1)[0] << 8);
+  assert.ok(normal > 1200 && normal < 2200, `normal loop count ${normal}`);
+  assert.ok(dual > normal * 1.7 && dual < normal * 2.3, `double loop count ${dual} vs ${normal}`);
+
+  // Double speed is part of the save-state blob (still PGB1 version 3).
+  const state = core.saveState();
+  const blob = base64ToBytes(state.state);
+  assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
+  assert.equal(blob[4], 3);
+  core.loadState(state);
+  assert.equal(core.getDebugSnapshot().doubleSpeed, true);
+});
+
+test('loadSaveRam replaces the cartridge RAM and validates the size', () => {
+  const core = boot('mbc1');
+  core.runFrame(0);
+  const pattern = new Uint8Array(8192);
+  for (let i = 0; i < pattern.length; i++) pattern[i] = (i * 7 + 3) & 0xff;
+  core.loadSaveRam(pattern);
+  assert.deepEqual(core.getSaveRam(), pattern);
+
+  // A save-state captures the cartridge RAM, so loading it restores old RAM.
+  const state = core.saveState();
+  const other = new Uint8Array(8192).fill(0xaa);
+  core.loadSaveRam(other);
+  assert.deepEqual(core.getSaveRam(), other);
+  core.loadState(state);
+  assert.deepEqual(core.getSaveRam(), pattern);
+
+  assert.throws(() => core.loadSaveRam(new Uint8Array(4096)), /Save RAM size mismatch: expected 8192 bytes, got 4096/);
+  assert.throws(() => core.loadSaveRam(new Uint8Array(0)), /Save RAM size mismatch/);
+
+  // ROM-only cartridge: RAM size 0, both directions work for empty images.
+  const dmg = boot('dmg');
+  assert.equal(dmg.getSaveRam().length, 0);
+  dmg.loadSaveRam(new Uint8Array(0));
+  assert.throws(() => dmg.loadSaveRam(new Uint8Array(1)), /expected 0 bytes, got 1/);
+});
+
+// ------------------------------------------------------------------ stepping / breakpoints / halt
+
+test('stepInstruction executes one instruction, updates PC/ticks and disassembles the next one', () => {
+  const core = boot('dmg');
+  const before = core.getDebugSnapshot();
+  assert.equal(before.registers.PC, 0x0100);
+  assert.equal(before.instructions, 0);
+
+  // $0100: NOP
+  const step1 = core.stepInstruction();
+  assert.equal(step1.executed, true);
+  assert.equal(step1.halted, false);
+  assert.equal(step1.brk, false);
+  assert.equal(step1.pc, 0x0101);
+  assert.equal(step1.cycles, 4);
+  assert.equal(step1.ticks, 4);
+  assert.equal(step1.text, 'JP $0150');
+  const snap1 = core.getDebugSnapshot();
+  assert.equal(snap1.registers.PC, 0x0101);
+  assert.equal(snap1.ticks, 4);
+  assert.equal(snap1.frames, 0, 'stepping does not advance the frame counter');
+  assert.equal(snap1.instructions, 1);
+
+  // $0101: JP $0150 (16 cycles)
+  const step2 = core.stepInstruction();
+  assert.equal(step2.pc, 0x0150);
+  assert.equal(step2.cycles, 16);
+  assert.equal(step2.ticks, 20);
+  assert.equal(step2.executed, true);
+  assert.equal(step2.halted, false);
+  assert.equal(core.getDebugSnapshot().instructions, 2);
+
+  // Running a frame afterwards continues from the stepped state.
+  const frame = core.runFrame(0);
+  assert.equal(frame.stopped, 'frame');
+  assert.equal(frame.ticks, frame.cycles + 20);
+  assert.equal(frame.frames, 1);
+  for (let i = 0; i < 2; i++) core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.deepEqual(pixel(core, 8, 0), COLOR1);
+});
+
+test('breakpoints stop runFrame before the instruction and are skipped once on resume', () => {
+  const core = boot('dmg');
+  core.setBreakpoints([0x0101, 0x0200, 0x0101, -1, 0x10000, 1.5, 'x']);
+  assert.deepEqual(core.getBreakpoints(), [0x0101, 0x0200]);
+  assert.deepEqual(core.getBreakpoints(), [0x0101, 0x0200].sort((a, b) => a - b));
+
+  // First run: NOP at $0100 executes (4 cycles), then the breakpoint at $0101 hits.
+  const hit = core.runFrame(0);
+  assert.equal(hit.stopped, 'breakpoint');
+  assert.equal(hit.breakpoint, 0x0101);
+  assert.equal(hit.cycles, 4);
+  assert.equal(hit.instructions, 1);
+  assert.equal(hit.frames, 1);
+  assert.equal(hit.ticks, 4);
+  assert.equal(core.getDebugSnapshot().registers.PC, 0x0101);
+  assert.equal(core.isHalted(), false);
+
+  // Resume: the breakpoint at $0101 is ignored once, so the frame completes.
+  const resumed = core.runFrame(0);
+  assert.equal(resumed.stopped, 'frame');
+  assert.equal(resumed.breakpoint, null);
+  assert.equal(resumed.frames, 2);
+  assert.ok(resumed.cycles > 1000, `cycles ${resumed.cycles}`);
+  assert.equal(resumed.ticks, hit.ticks + resumed.cycles);
+
+  // Clearing the set leaves the fast path; invalid entries are ignored.
+  core.setBreakpoints([]);
+  assert.deepEqual(core.getBreakpoints(), []);
+  const full = core.runFrame(0);
+  assert.equal(full.stopped, 'frame');
+  assert.equal(full.frames, 3);
+  assert.ok(full.instructions > 1000);
+
+  // stepInstruction never checks breakpoints.
+  const fresh = boot('dmg');
+  fresh.setBreakpoints([0x0101]);
+  const stepped = fresh.stepInstruction();
+  assert.equal(stepped.executed, true);
+  assert.equal(stepped.pc, 0x0101);
+  assert.equal(stepped.cycles, 4);
+  // The breakpoint at the new PC still fires on the next runFrame.
+  const freshHit = fresh.runFrame(0);
+  assert.equal(freshHit.stopped, 'breakpoint');
+  assert.equal(freshHit.breakpoint, 0x0101);
+});
+
+test('CPU HALT is transient: frames keep running and only a locked CPU counts as halted', () => {
+  // Modified ROM: HALT at $0100, IME is off and no interrupt is enabled, so
+  // the CPU stays in HALT while the PPU keeps producing frames.
+  const haltRom = Uint8Array.from(ROMS.dmg);
+  haltRom[0x0100] = 0x76;
+  const halted = new GbAdapter({ system: GB, rom: haltRom });
+  const frame1 = halted.runFrame(0);
+  assert.equal(frame1.stopped, 'frame');
+  assert.ok(frame1.cycles > 60000, `cycles ${frame1.cycles}`);
+  assert.equal(frame1.frames, 1);
+  assert.equal(halted.isHalted(), false);
+  let snap = halted.getDebugSnapshot();
+  assert.equal(snap.halted, true);
+  assert.equal(snap.haltReason, null);
+  assert.equal(snap.locked, false);
+  assert.equal(snap.registers.PC, 0x0101);
+  const frame2 = halted.runFrame(0);
+  assert.equal(frame2.stopped, 'frame');
+  assert.equal(frame2.instructions, 0);
+  assert.ok(frame2.cycles >= 70224 && frame2.cycles <= 70240, `cycles ${frame2.cycles}`);
+  assert.equal(frame2.frames, 2);
+
+  // Modified ROM: undefined opcode $D3 at $0100 locks the CPU (fatal stop).
+  const lockRom = Uint8Array.from(ROMS.dmg);
+  lockRom[0x0100] = 0xd3;
+  const locked = new GbAdapter({ system: GB, rom: lockRom });
+  const stopped = locked.runFrame(0);
+  assert.equal(stopped.stopped, 'halt');
+  assert.equal(stopped.breakpoint, null);
+  assert.equal(stopped.cycles, 4);
+  assert.equal(stopped.instructions, 1);
+  assert.equal(stopped.frames, 1);
+  assert.equal(locked.isHalted(), true);
+  snap = locked.getDebugSnapshot();
+  assert.equal(snap.halted, true);
+  assert.equal(snap.haltReason, 'halt');
+  assert.equal(snap.locked, true);
+  assert.equal(snap.registers.PC, 0x0101);
+
+  // While halted every runFrame reports halt with zero cycles and still counts frames.
+  const again = locked.runFrame(INPUT_BITS.A);
+  assert.equal(again.stopped, 'halt');
+  assert.equal(again.cycles, 0);
+  assert.equal(again.instructions, 0);
+  assert.equal(again.frames, 2);
+  assert.equal(again.ticks, 4);
+  const stuckStep = locked.stepInstruction();
+  assert.equal(stuckStep.executed, false);
+  assert.equal(stuckStep.halted, true);
+  assert.equal(stuckStep.cycles, 0);
+  assert.equal(stuckStep.pc, 0x0101);
+  assert.equal(stuckStep.ticks, 4);
+  assert.equal(typeof stuckStep.text, 'string');
+
+  // reset() clears the halt state.
+  locked.reset();
+  assert.equal(locked.isHalted(), false);
+  assert.equal(locked.getDebugSnapshot().registers.PC, 0x0100);
+  assert.equal(locked.getDebugSnapshot().frames, 0);
+  assert.equal(locked.getDebugSnapshot().ticks, 0);
+  assert.equal(locked.runFrame(0).stopped, 'halt');
+});
+
+test('reset restores the boot state, clears counters/audio and keeps breakpoints', () => {
+  const core = boot('apu');
+  core.runFrame(0);
+  assert.ok(core.drainAudio().length > 0);
+  core.runFrame(0); // leaves pending audio samples
+  core.setBreakpoints([0x0150]);
+  core.reset();
+  assert.equal(core.drainAudio().length, 0);
+  assert.deepEqual(core.getBreakpoints(), [0x0150]);
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.frames, 0);
+  assert.equal(snap.ticks, 0);
+  assert.equal(snap.instructions, 0);
+  assert.equal(snap.registers.PC, 0x0100);
+  assert.equal(snap.registers.A, 0x01);
+  assert.equal(snap.inputMask, 0);
+
+  const dmg = boot('dmg');
+  for (let i = 0; i < 3; i++) dmg.runFrame(0);
+  dmg.reset();
+  assert.equal(dmg.getDebugSnapshot().frames, 0);
+  for (let i = 0; i < 3; i++) dmg.runFrame(0);
+  assert.deepEqual(pixel(dmg, 0, 0), COLOR2);
+  assert.deepEqual(pixel(dmg, 8, 0), COLOR1);
+  assert.deepEqual(pixel(dmg, 16, 16), COLOR3);
+});
+
+test('loadROM switches cartridges and rejects empty or invalid images', () => {
+  const core = boot('dmg');
+  core.runFrame(0);
+  core.loadROM(ROMS.cgb);
+  let snap = core.getDebugSnapshot();
+  assert.equal(snap.cgb, true);
+  assert.equal(snap.frames, 0);
+  assert.equal(snap.ticks, 0);
+  assert.equal(snap.romSize, ROMS.cgb.length);
+  assert.equal(snap.romHash, hashHex(fnv1a32(ROMS.cgb)));
+  assert.equal(snap.registers.A, 0x11);
+  for (let i = 0; i < 5; i++) core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), RED);
+  assert.deepEqual(pixel(core, 8, 0), GREEN);
+
+  assert.throws(() => core.loadROM(new Uint8Array(0)), /ROM file is empty/);
+  assert.throws(() => core.loadROM(new Uint8Array(8)), /ROM is too small/);
+  // The core still runs the previous ROM after a rejected load.
+  snap = core.getDebugSnapshot();
+  assert.equal(snap.cgb, true);
+  assert.equal(snap.romSize, ROMS.cgb.length);
+  assert.equal(core.runFrame(0).stopped, 'frame');
+});
+
+// ------------------------------------------------------------------ audio
+
+test('apu_test produces audible square-wave samples at 44100 Hz and drains once', () => {
+  const core = boot('apu');
+  assert.equal(core.getAudioSampleRate(), 44100);
+  assert.equal(core.drainAudio().length, 0, 'no samples before the first frame');
+
+  const frame = core.runFrame(0);
+  assert.equal(frame.stopped, 'frame');
+  assert.ok(frame.cycles >= 70224 && frame.cycles <= 70224 + 24, `cycles ${frame.cycles}`);
+  const samples = core.drainAudio();
+  assert.ok(samples instanceof Float32Array);
+  assert.ok(samples.length > 700 && samples.length < 800, `samples ${samples.length}`);
+  let pos = 0;
+  let neg = 0;
+  for (const value of samples) {
+    assert.ok(Number.isFinite(value), 'finite sample');
+    assert.ok(value >= -1 && value <= 1, `out of range: ${value}`);
+    if (value > 0) pos++;
+    if (value < 0) neg++;
+  }
+  assert.ok(pos > 100 && neg > 100, `pos ${pos} neg ${neg}`);
+  assert.ok(samples.some((v) => v > 0.2), 'positive plateau');
+  assert.ok(samples.some((v) => v < -0.2), 'negative plateau');
+  // The output high-pass filter overshoots the steady +/-0.25 plateau at the
+  // square-wave edges (roughly +/-0.31) instead of clipping it.
+  const peak = Math.max(...samples);
+  const trough = Math.min(...samples);
+  assert.ok(peak > 0.26 && peak <= 0.32, `high-pass positive overshoot ${peak}`);
+  assert.ok(trough < -0.26 && trough >= -0.32, `high-pass negative overshoot ${trough}`);
+  assert.equal(core.drainAudio().length, 0, 'drain empties the buffer');
+
+  // The next frame generates another slice of audio.
+  core.runFrame(0);
+  const next = core.drainAudio();
+  assert.ok(next.length > 700 && next.length < 800, `next samples ${next.length}`);
+
+  // stepInstruction discards pending samples generated by the previous frame.
+  core.runFrame(0);
+  core.stepInstruction();
+  assert.equal(core.drainAudio().length, 0, 'step discards queued audio');
+
+  // The DMG test ROM has the APU off: it only emits silent samples.
+  const dmg = boot('dmg');
+  dmg.runFrame(0);
+  const silent = dmg.drainAudio();
+  assert.ok(silent.length > 0, 'core still emits samples');
+  assert.ok(silent.every((v) => v === 0), 'silent APU gives zero samples');
+
+  // audio: false disables draining entirely.
+  const muted = boot('apu', { audio: false });
+  muted.runFrame(0);
+  assert.equal(muted.drainAudio().length, 0);
+});
+
+// ------------------------------------------------------------------ save states
+
+test('save state is plain JSON, round-trips through JSON and restores pixels, registers and counters', () => {
+  const core = boot('dmg');
+  core.runFrame(0);
+  core.runFrame(0);
+  const pressed = core.runFrame(INPUT_BITS.A); // inverts the palette via BGP
+  assert.deepEqual(pixel(core, 0, 0), COLOR1);
+  const saved = core.saveState();
+
+  assert.equal(saved.system, 'gb');
+  assert.equal(saved.version, 3);
+  assert.equal(saved.format, 'polycore-gb-wasm');
+  assert.equal(saved.romSize, ROMS.dmg.length);
+  assert.equal(saved.romHash, hashHex(fnv1a32(ROMS.dmg)));
+  assert.equal(saved.frames, 3);
+  assert.equal(saved.ticks, pressed.ticks);
+  assert.equal(typeof saved.state, 'string');
+  assert.ok(saved.state.length > 100000, 'save-state blob is substantial');
+  const json = JSON.stringify(saved);
+  const parsed = JSON.parse(json);
+  assert.deepEqual(parsed, saved, 'state survives a JSON round trip unchanged');
+
+  const savedSnap = core.getDebugSnapshot();
+  core.runFrame(INPUT_BITS.B);
+  core.runFrame(0);
+  core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.notDeepEqual(core.getDebugSnapshot().registers, savedSnap.registers);
+
+  core.setBreakpoints([0x0150]);
+  core.loadState(parsed);
+  assert.deepEqual(core.getBreakpoints(), [0x0150], 'breakpoints survive loadState');
+  let snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.registers, savedSnap.registers);
+  assert.deepEqual(snap.flags, savedSnap.flags);
+  assert.deepEqual(snap.pairs, savedSnap.pairs);
+  assert.equal(snap.frames, saved.frames);
+  assert.equal(snap.ticks, saved.ticks);
+  assert.equal(snap.inputMask, 0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR1, 'framebuffer restored');
+  assert.deepEqual(pixel(core, 8, 0), COLOR2, 'framebuffer restored');
+  assert.equal(core.isHalted(), false);
+
+  // Continuing after loadState is deterministic: replaying the same inputs
+  // from the same state gives identical results and pixels.
+  core.setBreakpoints([]);
+  const r1 = core.runFrame(INPUT_BITS.B);
+  const p1 = Array.from(core.getFramebuffer());
+  const s1 = core.getDebugSnapshot();
+  core.loadState(parsed);
+  const r2 = core.runFrame(INPUT_BITS.B);
+  const p2 = Array.from(core.getFramebuffer());
+  const s2 = core.getDebugSnapshot();
+  assert.deepEqual(r2, r1);
+  assert.deepEqual(p2, p1);
+  assert.deepEqual(s2.registers, s1.registers);
+  assert.equal(r1.frames, 4);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+});
+
+test('loadState rejects wrong, incomplete and corrupted states with readable errors', () => {
+  const core = boot('dmg');
+  core.runFrame(0);
+  const state = core.saveState();
+  const blob = base64ToBytes(state.state);
+
+  assert.throws(() => core.loadState(null), /Not a Game Boy save state/);
+  assert.throws(() => core.loadState('nope'), /Not a Game Boy save state/);
+  assert.throws(() => core.loadState({ system: 'nes' }), /Not a Game Boy save state/);
+  assert.throws(() => core.loadState({ system: 'gb' }), /save state is incomplete/);
+  assert.throws(() => core.loadState({ system: 'gb', state: '' }), /save state is incomplete/);
+  assert.throws(() => core.loadState({ system: 'gb', state: 42 }), /save state is incomplete/);
+  assert.throws(() => core.loadState({ system: 'gb', version: 99, state: state.state }), /Unsupported Game Boy save state version: 99/);
+  assert.throws(() => core.loadState({ system: 'gb', state: '!!!not-base64!!!' }), /invalid data/);
+
+  const corrupt = Uint8Array.from(blob);
+  corrupt[100] ^= 0xff;
+  assert.throws(() => core.loadState({ ...state, state: bytesToBase64(corrupt) }), /checksum/);
+  assert.throws(() => core.loadState({ ...state, state: bytesToBase64(blob.slice(0, 50)) }), /checksum|too short|incomplete/i);
+
+  const mbc1 = boot('mbc1');
+  assert.throws(() => mbc1.loadState(state), /does not match the loaded cartridge/);
+
+  // A failed load must leave the running core untouched.
+  const snapBefore = core.getDebugSnapshot();
+  assert.throws(() => core.loadState({ ...state, state: bytesToBase64(corrupt) }), /checksum/);
+  assert.deepEqual(core.getDebugSnapshot().registers, snapBefore.registers);
+  assert.equal(core.runFrame(0).stopped, 'frame');
+});
+
+test('GBC descriptors tag states as gbc and accept both system tags', () => {
+  const core = new GbAdapter({ system: findSystem('gbc'), rom: ROMS.cgb, audio: false });
+  core.runFrame(0);
+  const saved = core.saveState();
+  assert.equal(saved.system, 'gbc');
+  assert.equal(core.getDebugSnapshot().system, 'gbc');
+  assert.equal(core.getDebugSnapshot().cgb, true);
+
+  // A DMG descriptor still tags states as 'gb'; an old generic tag loads on GBC too.
+  const dmg = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: false });
+  assert.equal(dmg.saveState().system, 'gb');
+  assert.equal(dmg.getDebugSnapshot().system, 'gb');
+  core.runFrame(INPUT_BITS.A);
+  core.loadState({ ...saved, system: 'gb' });
+  assert.equal(core.getDebugSnapshot().cgb, true);
+  assert.equal(core.getDebugSnapshot().frames, saved.frames);
+});
+
+// ------------------------------------------------------------------ debugger
+
+test('readMemory returns copies clamped to the 64 KiB address space', () => {
+  const core = boot('dmg');
+  const code = core.readMemory(0x0100, 4);
+  assert.ok(code instanceof Uint8Array);
+  assert.deepEqual(Array.from(code), [0x00, 0xc3, 0x50, 0x01]);
+  assert.deepEqual(core.disassemble(0x0100, 2).map((l) => l.text), ['NOP', 'JP $0150']);
+
+  // It is a copy: mutating the result must not change memory.
+  code[0] = 0xff;
+  assert.equal(core.readMemory(0x0100, 1)[0], 0x00);
+
+  // Clamping at the end of memory and at zero.
+  assert.equal(core.readMemory(0xfffe, 16).length, 2);
+  assert.equal(core.readMemory(0xffff, 64).length, 1);
+  assert.equal(core.readMemory(0x20000, 4).length, 1);
+  assert.equal(core.readMemory(0x0100, 0).length, 0);
+  assert.equal(core.readMemory(0x0100, -4).length, 0);
+  assert.deepEqual(core.readMemory(-4, 2), core.readMemory(0, 2));
+
+  // WRAM is readable and a bus read has no side effects.
+  assert.equal(core.readMemory(0xc000, 8).length, 8);
+  assert.equal(core.readMemory(0xfe00, 0xa0).length, 0xa0);
+});
+
+test('disassemble and disassembleAround work on the live memory bus', () => {
+  const core = boot('dmg');
+  const lines = core.disassemble(0x0100, 4);
+  assert.deepEqual(
+    lines.map((l) => `${l.address.toString(16)}:${l.text}`),
+    ['100:NOP', '101:JP $0150', '104:RST $38', '105:RST $38'],
+  );
+  for (const line of lines) {
+    assert.equal(line.length, line.bytes.length);
+    assert.deepEqual(line.bytes, Array.from(core.readMemory(line.address, line.length)));
+  }
+
+  const around = core.disassembleAround(0x0100, 2, 3);
+  assert.deepEqual(
+    around.map((l) => `${l.address.toString(16)}:${l.text}`),
+    ['fe:RST $38', 'ff:RST $38', '100:NOP', '101:JP $0150', '104:RST $38', '105:RST $38'],
+  );
+  for (let i = 1; i < around.length; i++) {
+    assert.equal(around[i].address, around[i - 1].address + around[i - 1].length);
+  }
+
+  const atPc = core.disassembleAround(0x0101, 0, 1);
+  assert.equal(atPc[0].address, 0x0101);
+  assert.equal(atPc[0].text, 'JP $0150');
+  assert.deepEqual(atPc[0].bytes, [0xc3, 0x50, 0x01]);
+  assert.equal(atPc.length, 2);
+
+  const zero = core.disassembleAround(0x0000, 3, 1);
+  assert.equal(zero[0].address, 0);
+});
+
+test('debug snapshot tracks counters, PPU position, input mask and disassembly after stepping', () => {
+  const core = boot('dmg');
+  const first = core.runFrame(INPUT_BITS.START | INPUT_BITS.DOWN);
+  let snap = core.getDebugSnapshot();
+  assert.equal(snap.frames, 1);
+  assert.equal(snap.ticks, first.ticks);
+  assert.equal(snap.instructions, first.instructions);
+  assert.equal(snap.inputMask, INPUT_BITS.START | INPUT_BITS.DOWN);
+  assert.ok(snap.ppu.line >= 0 && snap.ppu.line <= 153, `line ${snap.ppu.line}`);
+  assert.ok(snap.ppu.mode >= 0 && snap.ppu.mode <= 3, `mode ${snap.ppu.mode}`);
+  assert.ok(snap.ppu.dot >= 0 && snap.ppu.dot < 456, `dot ${snap.ppu.dot}`);
+  assert.equal(snap.ppu.lcdOn, true);
+
+  // Execute the instruction the CPU is stopped at and check the next text.
+  const pcBefore = snap.registers.PC;
+  const line = core.disassemble(pcBefore, 1)[0];
+  const step = core.stepInstruction();
+  assert.equal(step.executed, true);
+  assert.equal(step.pc, (pcBefore + line.length) & 0xffff);
+  assert.equal(step.text, core.disassemble(step.pc, 1)[0].text);
+  snap = core.getDebugSnapshot();
+  assert.equal(snap.registers.PC, step.pc);
+  assert.equal(snap.ticks, first.ticks + step.cycles);
+  assert.equal(snap.frames, 1, 'stepInstruction does not advance frames');
+});
+
+// ------------------------------------------------------------------ boot ROM / hardware modes
+
+test('boot ROM option: DMG boot ROM runs from power-on and maps until FF50', () => {
+  const bootRom = makeTestDmgBoot();
+  assert.throws(() => new GbAdapter({ system: GB, rom: ROMS.dmg, bootRom: new Uint8Array(100) }), /boot ROM/);
+  assert.throws(() => new GbAdapter({ system: GB, rom: ROMS.dmg, hardware: 'sgb' }), /hardware/);
+
+  const core = new GbAdapter({ system: GB, rom: ROMS.dmg, bootRom });
+  let snap = core.getDebugSnapshot();
+  assert.equal(snap.registers.PC, 0x0000);
+  assert.equal(snap.registers.A, 0x00);
+  assert.equal(snap.registers.SP, 0x0000);
+  assert.equal(snap.bootRomActive, true);
+  assert.equal(snap.hardwareCgb, false);
+  assert.equal(snap.dmgCompat, false);
+  assert.equal(snap.ppu.lcdOn, false);
+  assert.deepEqual(Array.from(core.readMemory(0x0000, 4)), [0x3e, 0x42, 0xe0, 0x80]);
+  assert.deepEqual(Array.from(core.readMemory(0x00fe, 2)), [0xe0, 0x50]);
+  assert.equal(core.readMemory(0x0100, 1)[0], ROMS.dmg[0x0100]); // cart header still visible
+
+  const s1 = core.stepInstruction(); // LD A,0x42
+  assert.equal(s1.cycles, 8);
+  assert.equal(s1.pc, 0x0002);
+  const s2 = core.stepInstruction(); // LDH (0x80),A
+  assert.equal(s2.cycles, 12);
+  assert.equal(core.readMemory(0xff80, 1)[0], 0x42);
+  core.stepInstruction(); // LD A,0x01
+  const s4 = core.stepInstruction(); // JP 0x00FE
+  assert.equal(s4.pc, 0x00fe);
+  assert.equal(core.getDebugSnapshot().bootRomActive, true);
+  const s5 = core.stepInstruction(); // LDH (0x50),A disables the boot ROM
+  assert.equal(s5.cycles, 12);
+  assert.equal(s5.pc, 0x0100);
+  snap = core.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, false);
+  assert.equal(snap.registers.A, 0x01);
+  assert.equal(core.readMemory(0x0000, 1)[0], ROMS.dmg[0x0000]);
+
+  // Save-state taken while the boot ROM is mapped: restoring works with the
+  // boot ROM and is rejected without it.
+  const bootCore = new GbAdapter({ system: GB, rom: ROMS.dmg, bootRom });
+  const bootState = bootCore.saveState();
+  bootCore.stepInstruction();
+  assert.equal(bootCore.getDebugSnapshot().registers.A, 0x42);
+  bootCore.loadState(bootState);
+  snap = bootCore.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, true);
+  assert.equal(snap.registers.PC, 0x0000);
+  assert.equal(snap.registers.A, 0x00);
+  bootCore.stepInstruction();
+  assert.equal(bootCore.getDebugSnapshot().registers.A, 0x42);
+  assert.deepEqual(core.bootRom, bootRom);
+  assert.equal(bootCore.bootRom.length, 0x100);
+  const noBoot = boot('dmg');
+  assert.throws(() => noBoot.loadState(bootState), /boot ROM/);
+
+  // loadBootRom() swaps/clears the image and resets; null returns to post-boot.
+  const swapped = new GbAdapter({ system: GB, rom: ROMS.dmg, bootRom });
+  swapped.loadBootRom(null);
+  snap = swapped.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, false);
+  assert.equal(snap.registers.PC, 0x0100);
+  assert.equal(snap.registers.A, 0x01);
+  assert.equal(swapped.bootRom, null);
+  assert.equal(swapped.readMemory(0x0000, 1)[0], ROMS.dmg[0x0000]);
+  swapped.loadBootRom(bootRom);
+  snap = swapped.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, true);
+  assert.equal(snap.registers.PC, 0x0000);
+
+  // The cartridge runs normally after boot.
+  for (let i = 0; i < 3; i++) swapped.runFrame(0);
+  assert.equal(swapped.getDebugSnapshot().bootRomActive, false);
+  assert.deepEqual(pixel(swapped, 0, 0), COLOR2);
+  assert.deepEqual(pixel(swapped, 8, 0), COLOR1);
+});
+
+test('DMG compatibility colour mode on CGB hardware (boot ROM and seeded palettes)', () => {
+  const bootRom = makeTestCgbBoot(true);
+  const core = new GbAdapter({ system: GB, rom: ROMS.dmg, bootRom, hardware: 'cgb' });
+  let snap = core.getDebugSnapshot();
+  assert.equal(snap.hardwareCgb, true);
+  assert.equal(snap.dmgCompat, true);
+  assert.equal(snap.cgb, false);
+  assert.equal(snap.bootRomActive, true);
+  assert.equal(snap.header.cgbFlag, 0);
+  assert.deepEqual(Array.from(core.readMemory(0x0000, 3)), [0xc3, 0x00, 0x02]);
+  assert.deepEqual(Array.from(core.readMemory(0x0200, 1)), [0x3e]); // second boot half
+  assert.equal(core.readMemory(0x0900, 1)[0], ROMS.dmg[0x0900]);
+  const jp = core.stepInstruction(); // JP 0x0200
+  assert.equal(jp.cycles, 16);
+  assert.equal(jp.pc, 0x0200);
+  assert.equal(core.getDebugSnapshot().bootRomActive, true);
+
+  for (let i = 0; i < 8; i++) core.runFrame(0);
+  snap = core.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, false);
+  assert.equal(snap.hardwareCgb, true);
+  assert.equal(snap.dmgCompat, true);
+  assert.equal(snap.cgb, false);
+  assert.equal(core.readMemory(0xc000, 1)[0], 0x5a); // boot ROM marker
+  assert.equal(core.readMemory(0xff4f, 1)[0], 0xff); // VBK disabled in compat
+  assert.equal(core.readMemory(0xff4d, 1)[0], 0xff); // KEY1 disabled in compat
+  // Boot ROM colourised CGB palette 0; BGP 0xE4 indexes it: index 2 green, 1 red.
+  assert.deepEqual(pixel(core, 0, 0), GREEN);
+  assert.deepEqual(pixel(core, 8, 0), RED);
+  for (let i = 0; i < 3; i++) core.runFrame(INPUT_BITS.A);
+  assert.deepEqual(pixel(core, 0, 0), RED);
+  assert.deepEqual(pixel(core, 8, 0), GREEN);
+
+  // Without a boot ROM: seeded DMG-like RGB555 palette through CGB palette RAM.
+  const compat = new GbAdapter({ system: GB, rom: ROMS.dmg, hardware: 'cgb' });
+  snap = compat.getDebugSnapshot();
+  assert.equal(snap.hardwareCgb, true);
+  assert.equal(snap.dmgCompat, true);
+  assert.equal(snap.cgb, false);
+  assert.equal(snap.bootRomActive, false);
+  for (let i = 0; i < 3; i++) compat.runFrame(0);
+  assert.deepEqual(pixel(compat, 0, 0), SHADE2);
+  assert.deepEqual(pixel(compat, 8, 0), SHADE1);
+  for (let i = 0; i < 3; i++) compat.runFrame(INPUT_BITS.A);
+  assert.deepEqual(pixel(compat, 0, 0), SHADE1);
+  assert.deepEqual(pixel(compat, 8, 0), SHADE2);
+
+  // CGB cartridge with a CGB boot ROM runs in full CGB mode.
+  const cgb = new GbAdapter({ system: GB, rom: ROMS.cgb, bootRom: makeTestCgbBoot(false) });
+  snap = cgb.getDebugSnapshot();
+  assert.equal(snap.cgb, true);
+  assert.equal(snap.dmgCompat, false);
+  assert.equal(snap.hardwareCgb, true);
+  assert.equal(snap.bootRomActive, true);
+  for (let i = 0; i < 8; i++) cgb.runFrame(0);
+  snap = cgb.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, false);
+  assert.equal(snap.cgb, true);
+  assert.equal(cgb.readMemory(0xc000, 1)[0], 0x5a);
+  assert.deepEqual(pixel(cgb, 0, 0), RED);
+  assert.deepEqual(pixel(cgb, 8, 0), GREEN);
+
+  // CGB-only cartridges are rejected on forced DMG hardware.
+  const cgbOnly = Uint8Array.from(ROMS.cgb);
+  cgbOnly[0x143] = 0xc0;
+  assert.throws(() => new GbAdapter({ system: GB, rom: cgbOnly, hardware: 'dmg' }), /CGB-only/);
+});
+
+// ------------------------------------------------------------------ MBC2 / MBC3 RTC save files
+
+test('MBC2 mapper: 4-bit 512-byte save RAM, mapper id and size checks', () => {
+  const core = boot('mbc2');
+  for (let i = 0; i < 6; i++) core.runFrame(0);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.mapper, { id: 'mbc2', name: 'MBC2' });
+  assert.equal(snap.header.cartType, 0x06);
+  assert.equal(snap.header.battery, true);
+  assert.equal(snap.header.rtc, false);
+  assert.equal(snap.header.romBanks, 8);
+  assert.equal(snap.header.ramSize, 512);
+  assert.equal(snap.romSize, ROMS.mbc2.length);
+
+  const ram = core.getSaveRam();
+  assert.ok(ram instanceof Uint8Array);
+  assert.equal(ram.length, 512);
+  assert.equal(ram[0], 0x0b); // wrote 0x5A then 0xAB -> low nibble 0xB
+  assert.equal(ram[1], 0x05); // wrote 0xF5 -> low nibble 5
+  for (let i = 2; i < 512; i++) assert.equal(ram[i], 0, `RAM[${i}]`);
+
+  const pattern = new Uint8Array(512);
+  pattern[0] = 0x03;
+  pattern[511] = 0x0c;
+  core.loadSaveRam(pattern);
+  assert.deepEqual(core.getSaveRam(), pattern);
+  assert.throws(() => core.loadSaveRam(new Uint8Array(8192)), /expected 512 bytes, got 8192/);
+});
+
+test('MBC3 RTC: .sav trailer and host-time catch-up on load', () => {
+  const core = boot('rtc');
+  for (let i = 0; i < 6; i++) core.runFrame(0);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.mapper, { id: 'mbc3', name: 'MBC3' });
+  assert.equal(snap.header.rtc, true);
+  assert.equal(snap.header.ramSize, 8192);
+
+  const sav = core.getSaveRam();
+  assert.equal(sav.length, 8208); // 8 KiB RAM + 16-byte "RTC1" trailer
+  assert.equal(sav[0], 0x42);
+  assert.equal(String.fromCharCode(sav[8192], sav[8193], sav[8194], sav[8195]), 'RTC1');
+  assert.equal(sav[8196], 1); // trailer version
+  assert.equal(sav[8197], 0); // flags: running, no carry
+  const expected = 0x10 * 86400 + 3 * 3600 + 2 * 60 + 5;
+  const secs = le32(sav, 8198);
+  assert.ok(secs >= expected && secs <= expected + 5, `RTC seconds ${secs}`);
+  const now = Math.floor(Date.now() / 1000);
+  assert.ok(Math.abs(now - le32(sav, 8202)) <= 5, 'saved host timestamp');
+
+  // Loading a save from one hour ago adds the elapsed host time (no jump).
+  const mod = Uint8Array.from(sav);
+  writeLe32(mod, 8198, 100);
+  mod[8197] = 0;
+  writeLe32(mod, 8202, now - 3600);
+  core.loadSaveRam(mod);
+  const synced = core.getSaveRam();
+  const syncedSecs = le32(synced, 8198);
+  assert.ok(syncedSecs >= 3700 && syncedSecs < 3810, `synced RTC seconds ${syncedSecs}`);
+  assert.ok(Math.abs(Math.floor(Date.now() / 1000) - le32(synced, 8202)) <= 5, 'timestamp refreshed');
+
+  // Halted RTC: host time does not advance the clock, halt bit is kept.
+  const halted = Uint8Array.from(sav);
+  writeLe32(halted, 8198, 500);
+  halted[8197] = 1;
+  writeLe32(halted, 8202, now - 7200);
+  core.loadSaveRam(halted);
+  const afterHalt = core.getSaveRam();
+  const haltSecs = le32(afterHalt, 8198);
+  assert.ok(haltSecs >= 500 && haltSecs <= 505, `halted RTC seconds ${haltSecs}`);
+  assert.equal(afterHalt[8197] & 1, 1);
+
+  // Raw RAM without trailer, wrong size and bad magic are rejected.
+  assert.throws(() => core.loadSaveRam(new Uint8Array(8192)), /expected 8208 bytes, got 8192/);
+  const badMagic = Uint8Array.from(sav);
+  badMagic[8192] = 0x58;
+  assert.throws(() => core.loadSaveRam(badMagic), /rejected/);
+});
+
+// ------------------------------------------------------------------ save-state v3 audio/frame
+
+test('save-state blob is PGB1 version 3 and old versions 1/2 are rejected', () => {
+  const core = boot('dmg');
+  const state = core.saveState();
+  const blob = base64ToBytes(state.state);
+  assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
+  assert.equal(blob[4], 3);
+  for (const version of [1, 2]) {
+    const old = Uint8Array.from(blob);
+    old[4] = version;
+    assert.throws(
+      () => core.loadState({ ...state, state: bytesToBase64(old) }),
+      new RegExp(`version ${version}.*current version 3`),
+    );
+  }
+  core.loadState(state); // current version still loads
+  assert.equal(core.getDebugSnapshot().registers.A, 0x01);
+});
+
+test('serial host sendByte completes external-clock transfers and fires the callback', () => {
+  const events = [];
+  const core = new GbAdapter({
+    system: GB,
+    rom: ROMS.serialSlave,
+    onSerialByte: (sent, received) => events.push([sent, received]),
+  });
+  core.runFrame(0); // ROM arms its first external-clock transfer and polls SC.7
+  assert.equal(core.readMemory(0xff02, 1)[0] & 0x80, 0x80);
+  assert.equal(core.sendByte(0x31), true);
+  assert.equal(core.readMemory(0xff01, 1)[0], 0x31);
+  assert.equal(core.readMemory(0xff02, 1)[0] & 0x80, 0x00);
+  assert.deepEqual(events, [[0xa1, 0x31]]);
+
+  core.runFrame(0); // ROM stores the byte and arms the second transfer
+  assert.equal(core.readMemory(0xff02, 1)[0] & 0x80, 0x80);
+  assert.equal(core.sendByte(0x32), true);
+  core.runFrame(0);
+  assert.equal(core.readMemory(0xc000, 1)[0], 0x31);
+  assert.equal(core.readMemory(0xc001, 1)[0], 0x32);
+  assert.equal(core.readMemory(0xc010, 1)[0], 0x5a);
+  assert.deepEqual(events, [[0xa1, 0x31], [0xa2, 0x32]]);
+  assert.equal(core.sendByte(0x00), false); // nothing pending
+  core.destroy();
+  assert.throws(() => core.sendByte(0x00), /destroyed/);
+});
+
+test('two adapters coupled via connectSerial exchange bytes full duplex', () => {
+  const masterEvents = [];
+  const slaveEvents = [];
+  const master = new GbAdapter({
+    system: GB,
+    rom: ROMS.serialMaster,
+    onSerialByte: (sent, received) => masterEvents.push([sent, received]),
+  });
+  const slave = new GbAdapter({
+    system: GB,
+    rom: ROMS.serialSlave,
+    onSerialByte: (sent, received) => slaveEvents.push([sent, received]),
+  });
+  assert.equal(master.connectSerial(slave), true);
+  assert.throws(() => master.connectSerial(master), /itself/);
+
+  const stepUntil = (core, pred, limit) => {
+    for (let i = 0; i < limit; i++) {
+      core.stepInstruction();
+      if (pred()) return true;
+    }
+    return false;
+  };
+  const sc7 = (core) => core.readMemory(0xff02, 1)[0] & 0x80;
+
+  slave.runFrame(0); // slave arms its first external-clock transfer
+  assert.equal(sc7(slave), 0x80);
+  // Master starts byte 0, then completes it by clocking the slave bit-by-bit.
+  assert.equal(stepUntil(master, () => sc7(master) === 0x80, 5000), true);
+  assert.equal(stepUntil(master, () => sc7(master) === 0x00, 5000), true);
+  slave.runFrame(0); // slave stores 0x31 and arms the second transfer
+  assert.equal(sc7(slave), 0x80);
+  // Master stores the reply, waits, starts byte 1 and completes it.
+  assert.equal(stepUntil(master, () => sc7(master) === 0x80, 10000), true);
+  assert.equal(stepUntil(master, () => sc7(master) === 0x00, 5000), true);
+  assert.equal(stepUntil(master, () => master.readMemory(0xc001, 1)[0] === 0xa2, 100), true);
+  slave.runFrame(0); // slave stores 0x32, verifies both bytes, writes marker
+
+  assert.equal(master.readMemory(0xc000, 1)[0], 0xa1);
+  assert.equal(master.readMemory(0xc001, 1)[0], 0xa2);
+  assert.equal(slave.readMemory(0xc000, 1)[0], 0x31);
+  assert.equal(slave.readMemory(0xc001, 1)[0], 0x32);
+  assert.equal(slave.readMemory(0xc010, 1)[0], 0x5a);
+  assert.deepEqual(slaveEvents, [[0xa1, 0x31], [0xa2, 0x32]]);
+  assert.deepEqual(masterEvents.slice(0, 2), [[0x31, 0xa1], [0x32, 0xa2]]);
+  assert.equal(master.disconnectSerial(), true);
+  master.destroy();
+  slave.destroy();
+});
+
+test('audio wave ROM produces full-scale wave samples at 44100 Hz', () => {
+  const core = boot('audioWave');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const audio = core.drainAudio();
+  assert.equal(core.getAudioSampleRate(), 44100);
+  assert.ok(audio.length > 1500, `audio frames ${audio.length}`);
+  let maxAbs = 0;
+  let transitions = 0;
+  let prev = 0;
+  for (const v of audio) {
+    maxAbs = Math.max(maxAbs, Math.abs(v));
+    if (v !== 0) {
+      const sign = v > 0 ? 1 : -1;
+      if (prev !== 0 && sign !== prev) transitions++;
+      prev = sign;
+    }
+  }
+  // HPF overshoot at the wave edges pushes the peak slightly above the raw
+  // +/-0.25 DAC level.
+  assert.ok(maxAbs > 0.2501 && maxAbs <= 0.32, `max amplitude ${maxAbs}`);
+  assert.ok(transitions > 150, `wave transitions ${transitions}`);
+});
+
+// ------------------------------------------------------------------ round 6 accuracy ROMs
+
+function serialBoot(name, opts = {}) {
+  const serial = [];
+  const core = new GbAdapter({
+    system: GB,
+    rom: ROMS[name],
+    audio: true,
+    ...opts,
+    onSerialByte: (sent) => serial.push(String.fromCharCode(sent & 0xff)),
+  });
+  return { core, serial };
+}
+
+function runUntilSerial(core, serial, expected, maxFrames = 12) {
+  for (let i = 0; i < maxFrames && serial.join('').length < expected.length; i++) core.runFrame(0);
+  return serial.join('');
+}
+
+test('round 6 PPU timing ROM: LYC/STAT IRQ, mid-frame scroll/window, DMG sprite X priority', () => {
+  const { core, serial } = serialBoot('ppuTiming');
+  assert.equal(runUntilSerial(core, serial, 'PPUOK'), 'PPUOK');
+  // First frame: the LYC handler fired on scanline 10, so lines 0-9 show the
+  // initial state and lines 10+ the changed SCX/window state.
+  assert.deepEqual(pixel(core, 0, 7), COLOR1);
+  assert.deepEqual(pixel(core, 8, 7), COLOR2);
+  assert.deepEqual(pixel(core, 80, 7), COLOR1);
+  assert.deepEqual(pixel(core, 0, 11), COLOR2);
+  assert.deepEqual(pixel(core, 8, 11), COLOR1);
+  assert.deepEqual(pixel(core, 80, 11), COLOR3);
+  assert.deepEqual(pixel(core, 159, 11), COLOR3);
+  // DMG priority: smaller X wins in the overlap x=40..43 (sprite 1).
+  assert.deepEqual(pixel(core, 37, 17), COLOR2);
+  assert.deepEqual(pixel(core, 41, 17), COLOR2);
+  assert.deepEqual(pixel(core, 45, 17), COLOR3);
+  core.destroy();
+});
+
+test('round 6 PPU STAT ROM: DMG mode-2 write quirk and no mode-3 quirk', () => {
+  const { core, serial } = serialBoot('ppuStat');
+  assert.equal(runUntilSerial(core, serial, 'STATOK'), 'STATOK');
+  core.destroy();
+});
+
+test('round 6 APU quirks ROM: sweep overflow, power bits, wave retrigger/window', () => {
+  const { core, serial } = serialBoot('apuQuirks');
+  assert.equal(runUntilSerial(core, serial, 'APU2OK'), 'APU2OK');
+  core.destroy();
+});
+
+test('round 6 OAM DMA ROM: only VRAM/OAM conflict, live WRAM source', () => {
+  const { core, serial } = serialBoot('oamDma');
+  assert.equal(runUntilSerial(core, serial, 'DMAOK'), 'DMAOK');
+  core.destroy();
+});
+
+test('round 6 HDMA/GDMA ROM: multi-block GDMA, VRAM banks and HBlank HDMA', () => {
+  const { core, serial } = serialBoot('hdmaGdma');
+  assert.equal(runUntilSerial(core, serial, 'HDMAOK', 15), 'HDMAOK');
+  assert.equal(core.getDebugSnapshot().hardwareCgb, true);
+  assert.equal(core.readMemory(0xff55, 1)[0], 0xff);
+  assert.equal(core.readMemory(0x9800, 1)[0], 0x30);
+  assert.equal(core.readMemory(0x981f, 1)[0], 0x4f);
+  assert.equal(core.readMemory(0x9810, 1)[0], 0x40);
+  assert.equal(core.readMemory(0x9900, 1)[0], 0x30);
+  assert.equal(core.readMemory(0x991f, 1)[0], 0x4f);
+  core.destroy();
+});
+
+test('round 6 boot ROM: 256-byte scroll boot run with boot_state_test cartridge', () => {
+  const bootRom = makeScrollBoot();
+  const { core, serial } = serialBoot('bootState', { bootRom });
+  let snap = core.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, true);
+  assert.equal(snap.registers.PC, 0x0000);
+  const mapped = core.readMemory(0x0000, 0x100);
+  for (let i = 0; i < 0x100; i++) assert.equal(mapped[i], bootRom[i], `boot[0x${i.toString(16)}]`);
+  assert.equal(core.readMemory(0x0100, 1)[0], ROMS.bootState[0x0100]);
+  assert.equal(runUntilSerial(core, serial, 'BOOTOK', 10), 'BOOTOK');
+  snap = core.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, false);
+  assert.equal(core.readMemory(0xff80, 1)[0], 0x5a);
+  assert.equal(core.readMemory(0xff40, 1)[0], 0x91);
+  assert.equal(core.readMemory(0xff42, 1)[0], 0x08);
+  assert.equal(core.readMemory(0xff43, 1)[0], 0x08);
+  assert.equal(core.readMemory(0xff47, 1)[0], 0xe4);
+  assert.equal(core.readMemory(0x0000, 1)[0], ROMS.bootState[0x0000]);
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.deepEqual(pixel(core, 8, 0), COLOR1);
+  assert.deepEqual(pixel(core, 0, 1), COLOR2);
+  assert.deepEqual(pixel(core, 8, 1), COLOR1);
+  core.destroy();
+});
+
+// ------------------------------------------------------------------ round 7 accuracy ROMs
+
+test('round 7 PPU FIFO ROM: data latch, window line count, OBJ FIFO overlap', () => {
+  const { core, serial } = serialBoot('ppuFifo');
+  assert.equal(runUntilSerial(core, serial, 'FIFOOK'), 'FIFOOK');
+  // The ROM switches the LCD off mid-frame at startup, so after the serial
+  // marker come the blank LCD-on frame, the DMG glitch frame and then steady
+  // frames with WX=7: window line 0 on scanline 0, line 1 on scanline 1.
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  assert.deepEqual(pixel(core, 0, 0), COLOR1);
+  assert.deepEqual(pixel(core, 159, 0), COLOR1);
+  assert.deepEqual(pixel(core, 0, 1), COLOR2);
+  assert.deepEqual(pixel(core, 159, 1), COLOR2);
+  assert.deepEqual(pixel(core, 0, 2), COLOR2);
+  assert.deepEqual(pixel(core, 12, 16), COLOR1);
+  assert.deepEqual(pixel(core, 16, 16), COLOR1);
+  assert.deepEqual(pixel(core, 19, 16), COLOR1);
+  assert.deepEqual(pixel(core, 20, 16), COLOR3);
+  assert.deepEqual(pixel(core, 24, 16), COLOR1);
+  core.destroy();
+});
+
+test('round 7 OAM bug ROM: mode-2 write corrupts one DMG row with the formula', () => {
+  const { core, serial } = serialBoot('oamBug');
+  assert.equal(runUntilSerial(core, serial, 'OAMOK'), 'OAMOK');
+  assert.equal(core.getDebugSnapshot().ppu.lcdOn, false);
+  const oam = core.readMemory(0xfe00, 160);
+  const corrupted = [];
+  for (let row = 0; row < 20; row++) {
+    let differs = false;
+    for (let j = 0; j < 8; j++) {
+      if (oam[row * 8 + j] !== row * 8 + j) differs = true;
+    }
+    if (differs) corrupted.push(row);
+  }
+  assert.equal(corrupted.length, 1);
+  const row = corrupted[0];
+  assert.ok(row >= 1 && row <= 19, `row ${row}`);
+  const base = row * 8;
+  const prev = base - 8;
+  const a = base | ((base + 1) << 8);
+  const b = prev | ((prev + 1) << 8);
+  const c = (prev + 4) | ((prev + 5) << 8);
+  const expected = (((a ^ c) & (b ^ c)) ^ c) & 0xffff;
+  assert.equal(oam[base], expected & 0xff);
+  assert.equal(oam[base + 1], expected >> 8);
+  for (let j = 2; j < 8; j++) assert.equal(oam[base + j], prev + j);
+  for (let j = 0; j < 8; j++) assert.equal(oam[j], j);
+  core.destroy();
+});
+
+test('round 7 LCD glitch ROM: mid-frame off/on recovers and reports LCDOK', () => {
+  const { core, serial } = serialBoot('lcdGlitch');
+  assert.equal(runUntilSerial(core, serial, 'LCDOK'), 'LCDOK');
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.ppu.lcdOn, true);
+  assert.equal(core.readMemory(0xff40, 1)[0] & 0x80, 0x80);
+  core.destroy();
+});
+
+test('round 7 DMA bus ROM: CGB OAM DMA and GDMA/HDMA byte placement', () => {
+  const { core, serial } = serialBoot('dmaBus');
+  assert.equal(runUntilSerial(core, serial, 'DMAOK'), 'DMAOK');
+  assert.equal(core.getDebugSnapshot().cgb, true);
+  assert.equal(core.getDebugSnapshot().ppu.lcdOn, false);
+  assert.equal(core.readMemory(0xfe00, 1)[0], 0x40);
+  assert.equal(core.readMemory(0xfe1f, 1)[0], 0x5f);
+  assert.equal(core.readMemory(0x9800, 1)[0], 0x40);
+  assert.equal(core.readMemory(0x980f, 1)[0], 0x4f);
+  assert.equal(core.readMemory(0x9900, 1)[0], 0x40);
+  assert.equal(core.readMemory(0x991f, 1)[0], 0x5f);
+  core.destroy();
+});
+
+test('save state restores pending audio and framebuffer immediately', () => {
+  const core = boot('apu');
+  core.runFrame(0);
+  const state = core.saveState();
+  const expectedAudio = core.drainAudio();
+  assert.ok(expectedAudio.length > 700, `audio frames ${expectedAudio.length}`);
+
+  core.runFrame(0);
+  core.drainAudio();
+  core.loadState(state);
+  const restored = core.drainAudio();
+  assert.deepEqual(restored, expectedAudio);
+
+  // Framebuffer and PPU position are restored immediately (before any run).
+  const dmg = boot('dmg');
+  dmg.runFrame(0);
+  dmg.runFrame(0);
+  const state2 = dmg.saveState();
+  const snap2 = dmg.getDebugSnapshot();
+  const fb2 = Array.from(dmg.getFramebuffer());
+  dmg.runFrame(INPUT_BITS.A);
+  dmg.runFrame(0);
+  assert.notDeepEqual(Array.from(dmg.getFramebuffer()), fb2);
+  dmg.loadState(state2);
+  assert.deepEqual(Array.from(dmg.getFramebuffer()), fb2);
+  const snapAfter = dmg.getDebugSnapshot();
+  assert.deepEqual(snapAfter.registers, snap2.registers);
+  assert.deepEqual(snapAfter.ppu, snap2.ppu);
+  assert.equal(snapAfter.frames, snap2.frames);
+
+  // Continuing from the restored state is deterministic, including audio.
+  const r1 = dmg.runFrame(INPUT_BITS.B);
+  const audio1 = dmg.drainAudio();
+  const fb1 = Array.from(dmg.getFramebuffer());
+  dmg.loadState(state2);
+  const r2 = dmg.runFrame(INPUT_BITS.B);
+  const audio2 = dmg.drainAudio();
+  assert.deepEqual(r2, r1);
+  assert.deepEqual(audio2, audio1);
+  assert.deepEqual(Array.from(dmg.getFramebuffer()), fb1);
+});
+
+// ------------------------------------------------------------------ round 6: debugger serial/audio, legacy v1/v2
+
+test('getGraphicsSnapshot exposes serial registers, transfer state and audio status without side effects', () => {
+  // Slave ROM: after one frame it waits in an external-clock transfer (SB = 0xA1).
+  const slave = new GbAdapter({ system: GB, rom: ROMS.serialSlave, audio: true });
+  slave.runFrame(0);
+  const beforeSnap = slave.getDebugSnapshot();
+  const beforeState = slave.saveState().state;
+  let gfx = slave.getGraphicsSnapshot();
+  assert.deepEqual(gfx.serial, {
+    sb: 0xa1,
+    sc: 0xfe,
+    scStored: 0x80,
+    bitsLeft: 8,
+    shiftOut: 0,
+    timer: 0,
+    transferring: true,
+    internalClock: false,
+    externalClock: true,
+    linked: false,
+  });
+  assert.equal(typeof gfx.audio.powered, 'boolean');
+  assert.equal(gfx.audio.channels.length, 4);
+  assert.equal(gfx.audio.nr52, (0x70 | (gfx.audio.powered ? 0x80 : 0) | gfx.audio.channels.reduce((m, on, i) => m | (on ? 1 << i : 0), 0)) & 0xff);
+  assert.deepEqual(coreSnapshotState(gfx), coreSnapshotState(slave.getGraphicsSnapshot()), 'a second call returns identical state');
+  assert.deepEqual(slave.getDebugSnapshot(), beforeSnap, 'debug snapshot untouched');
+  assert.equal(slave.saveState().state, beforeState, 'state blob untouched');
+
+  // Completing the transfer clears SC.7, stores the received byte in SB and fires the callback.
+  const events = [];
+  const slave2 = new GbAdapter({ system: GB, rom: ROMS.serialSlave, onSerialByte: (sent, received) => events.push([sent, received]) });
+  slave2.runFrame(0);
+  assert.equal(slave2.sendByte(0x31), true);
+  gfx = slave2.getGraphicsSnapshot();
+  assert.equal(gfx.serial.sb, 0x31);
+  assert.equal(gfx.serial.sc, 0x7e);
+  assert.equal(gfx.serial.scStored, 0);
+  assert.equal(gfx.serial.bitsLeft, 0);
+  assert.equal(gfx.serial.transferring, false);
+  assert.equal(gfx.serial.internalClock, false);
+  assert.equal(gfx.serial.externalClock, false);
+  assert.deepEqual(events, [[0xa1, 0x31]]);
+  slave2.destroy();
+
+  // Linked flag follows connectSerial/disconnectSerial on both adapters.
+  const master = new GbAdapter({ system: GB, rom: ROMS.serialMaster, audio: false });
+  const partner = new GbAdapter({ system: GB, rom: ROMS.serialSlave, audio: false });
+  master.connectSerial(partner);
+  assert.equal(master.getGraphicsSnapshot().serial.linked, true);
+  assert.equal(partner.getGraphicsSnapshot().serial.linked, true);
+  master.disconnectSerial();
+  assert.equal(master.getGraphicsSnapshot().serial.linked, false);
+  assert.equal(partner.getGraphicsSnapshot().serial.linked, false);
+  master.destroy();
+  partner.destroy();
+
+  // APU status from real ROMs: CH2 square wave (apu_test) and CH3 wave (audio_wave_test).
+  const apu = boot('apu');
+  apu.runFrame(0);
+  const apuAudio = apu.getGraphicsSnapshot().audio;
+  assert.deepEqual(apuAudio, { powered: true, nr52: 0xf2, nr50: 0x77, nr51: 0xff, channels: [false, true, false, false] });
+  const wave = boot('audioWave');
+  wave.runFrame(0);
+  const waveAudio = wave.getGraphicsSnapshot().audio;
+  assert.deepEqual(waveAudio, { powered: true, nr52: 0xf4, nr50: 0x77, nr51: 0x44, channels: [false, false, true, false] });
+  apu.destroy();
+  wave.destroy();
+  slave.destroy();
+});
+
+function coreSnapshotState(gfx) {
+  return {
+    format: gfx.format,
+    version: gfx.version,
+    serial: gfx.serial,
+    audio: gfx.audio,
+    registers: gfx.registers,
+  };
+}
+
+// ------------------------------------------------------------------ round 7: KEY1, PPU pipeline, DMA, boot ROM, ROM info
+
+test('getGraphicsSnapshot exposes KEY1, PPU pipeline, DMA, boot ROM and ROM info without side effects', () => {
+  // Double speed: KEY1 bit 7 set in the live snapshot; ROM info carries mapper/rumble.
+  const ds = boot('doubleSpeed');
+  for (let i = 0; i < 6; i++) ds.runFrame(0);
+  const beforeSnap = ds.getDebugSnapshot();
+  const beforeState = ds.saveState().state;
+  let gfx = ds.getGraphicsSnapshot();
+  assert.deepEqual(gfx.key1, { value: 0xfe, currentSpeed: true, prepare: false, cgb: true });
+  assert.deepEqual(gfx.rom.mapper, { id: 'rom-only', name: 'ROM-only' });
+  assert.equal(gfx.rom.rumble, false);
+  assert.equal(gfx.rom.rumbleActive, false);
+  assert.equal(gfx.rom.romBanks, 2);
+  assert.deepEqual(ds.getDebugSnapshot(), beforeSnap, 'debug snapshot untouched');
+  assert.equal(ds.saveState().state, beforeState, 'state blob untouched');
+  ds.destroy();
+
+  // Large MBC5 cart: mapper and save-RAM summary in ROM info.
+  const large = boot('mbc5Large');
+  for (let i = 0; i < 3; i++) large.runFrame(0);
+  gfx = large.getGraphicsSnapshot();
+  assert.equal(gfx.rom.mapper.name, 'MBC5');
+  assert.equal(gfx.rom.romBanks, 512);
+  assert.equal(gfx.rom.ramSize, 128 * 1024);
+  assert.equal(gfx.rom.rumble, false);
+  large.destroy();
+
+  // PPU pipeline: stop inside mode 3 once the BG FIFO holds a fetched tile.
+  const dmg = boot('dmg');
+  for (let i = 0; i < 5; i++) dmg.runFrame(0);
+  let active = null;
+  for (let i = 0; i < 400 && !active; i++) {
+    dmg.runSlice(0, 16);
+    const probe = dmg.getGraphicsSnapshot();
+    if (probe.registers.mode === 3 && probe.ppuTiming.bgFifoCount > 0) active = probe;
+  }
+  assert.ok(active, 'reached mode 3 with a non-empty BG FIFO');
+  assert.ok(active.ppuTiming.bgFifoCount <= 16, `BG FIFO ${active.ppuTiming.bgFifoCount}`);
+  assert.equal(active.ppuTiming.objFifoCount, 0);
+  assert.ok(active.ppuTiming.mode3Length > 0, `mode 3 length ${active.ppuTiming.mode3Length}`);
+  assert.ok(active.ppuTiming.firstPixelDot >= 80, `first pixel dot ${active.ppuTiming.firstPixelDot}`);
+  assert.equal(typeof active.ppuTiming.bgFetcherStep, 'number');
+  assert.equal(typeof active.ppuTiming.lcdOffDots, 'number');
+  assert.equal(dmg.getGraphicsSnapshot().key1.value, 0xff, 'DMG KEY1 reads $FF');
+  dmg.destroy();
+
+  // HDMA/GDMA registers: hdma_gdma_test leaves HDMA1-4 pointing at $C020 -> $1920, HDMA5 idle ($FF).
+  const hdma = boot('hdmaGdma');
+  for (let i = 0; i < 15; i++) hdma.runFrame(0);
+  gfx = hdma.getGraphicsSnapshot();
+  assert.equal(gfx.dma.hdma1, 0xc0);
+  assert.equal(gfx.dma.hdma2, 0x20);
+  assert.equal(gfx.dma.hdma3, 0x19);
+  assert.equal(gfx.dma.hdma4, 0x20);
+  assert.equal(gfx.dma.hdmaSource, 0xc020);
+  assert.equal(gfx.dma.hdmaDest, 0x1920);
+  assert.equal(gfx.dma.hdma5, 0xff);
+  assert.equal(gfx.dma.hdmaActive, false);
+  assert.equal(gfx.key1.value, 0x7e);
+  hdma.destroy();
+
+  // Boot ROM: mapped with FF50 = $00 before the boot code runs; unmapped after its write.
+  const booted = new GbAdapter({ system: GB, rom: ROMS.bootState, audio: true, bootRom: makeTestDmgBoot() });
+  gfx = booted.getGraphicsSnapshot();
+  assert.deepEqual(gfx.boot, { mapped: true, cgbActive: false, ff50: 0 });
+  assert.equal(booted.getDebugSnapshot().bootRomActive, true);
+  booted.runFrame(0);
+  gfx = booted.getGraphicsSnapshot();
+  assert.deepEqual(gfx.boot, { mapped: false, cgbActive: false, ff50: 1 });
+  assert.equal(booted.getDebugSnapshot().bootRomActive, false);
+  booted.destroy();
+});
+
+test('old GB save-state envelopes v1/v2 are rejected clearly and leave the core untouched', () => {
+  const core = boot('dmg');
+  core.runFrame(0);
+  core.runFrame(0);
+  const state = core.saveState();
+  assert.equal(state.version, 3);
+  const snapBefore = core.getDebugSnapshot();
+  const fbBefore = Array.from(core.getFramebuffer());
+
+  // Slots from the round-4 adapter carry JSON/envelope version 1; version 2 is the intermediate format.
+  for (const version of [1, 2]) {
+    assert.throws(
+      () => core.loadState({ ...state, version }),
+      new RegExp(`version ${version} is no longer supported.*current version 3`),
+    );
+  }
+  // A v2 blob hidden behind the current envelope is rejected before the core runs.
+  const oldBlob = base64ToBytes(state.state);
+  oldBlob[4] = 2;
+  assert.throws(
+    () => core.loadState({ ...state, state: bytesToBase64(oldBlob) }),
+    /version 2 is no longer supported.*current version 3/,
+  );
+
+  // Nothing changed: registers, framebuffer, running frame and the slot payload itself.
+  assert.deepEqual(core.getDebugSnapshot(), snapBefore);
+  assert.deepEqual(Array.from(core.getFramebuffer()), fbBefore);
+  assert.equal(core.getGraphicsSnapshot().format, 'pgb3');
+  assert.equal(state.version, 3);
+  assert.equal(state.state, bytesToBase64(base64ToBytes(state.state)));
+  assert.equal(core.runFrame(0).stopped, 'frame');
+
+  // The current v3 state still loads.
+  core.loadState(state);
+  assert.equal(core.getDebugSnapshot().frames, state.frames);
+});

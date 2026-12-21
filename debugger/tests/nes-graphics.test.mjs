@@ -1,0 +1,431 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  decodeOam,
+  renderPatternTable,
+  renderNesScreen,
+  nesTileAt,
+  nesPhysicalBank,
+  nesReadNametable,
+  paletteSwatch,
+  backgroundPaletteColors,
+  PATTERN_SIZE,
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+} from '../src/nes-graphics.js';
+import { NES_PALETTE_RGB, Ppu } from '../../systems/nes/Ppu.js';
+
+// Small deterministic RGB table: colour 0..3 -> four distinct greys.
+const RGB = new Uint8Array(64 * 3);
+RGB.set([10, 20, 30], 0 * 3);
+RGB.set([40, 50, 60], 1 * 3);
+RGB.set([70, 80, 90], 2 * 3);
+RGB.set([100, 110, 120], 3 * 3);
+
+function pixel(data, x, y, width = PATTERN_SIZE) {
+  const o = (y * width + x) * 4;
+  return [data[o], data[o + 1], data[o + 2], data[o + 3]];
+}
+
+function makeRgb2() {
+  const rgb = new Uint8Array(64 * 3);
+  for (let c = 0; c < 64; c++) rgb.set([c, c + 1, c + 2], c * 3);
+  return rgb;
+}
+
+const rgbOf = (nes) => [nes, nes + 1, nes + 2, 255];
+
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+test('decodeOam returns all 64 sprites with position, tile and decoded attributes', () => {
+  const oam = new Uint8Array(256);
+  oam.set([99, 0x2a, 0x00, 50], 0); // sprite 0: visible, no flips, palette 0
+  oam.set([0xef, 0xff, 0xe1, 7], 4); // sprite 1: off-screen, flips, behind BG, palette 1
+  oam.set([0x20, 0x10, 0x43, 0x40], 8); // sprite 2: H flip + palette 3
+  const sprites = decodeOam(oam);
+  assert.equal(sprites.length, 64);
+  assert.deepEqual(sprites[0], {
+    index: 0,
+    x: 50,
+    y: 99,
+    tile: 0x2a,
+    attr: 0,
+    palette: 0,
+    flipH: false,
+    flipV: false,
+    priority: false,
+    visible: true,
+  });
+  assert.equal(sprites[1].visible, false);
+  assert.equal(sprites[1].x, 7);
+  assert.equal(sprites[1].y, 0xef);
+  assert.equal(sprites[1].tile, 0xff);
+  assert.equal(sprites[1].attr, 0xe1);
+  assert.equal(sprites[1].palette, 1);
+  assert.equal(sprites[1].flipH, true);
+  assert.equal(sprites[1].flipV, true);
+  assert.equal(sprites[1].priority, true);
+  assert.equal(sprites[2].flipH, true);
+  assert.equal(sprites[2].flipV, false);
+  assert.equal(sprites[2].priority, false);
+  assert.equal(sprites[2].palette, 3);
+  assert.equal(sprites[2].visible, true);
+
+  // Boundary: Y = $EE is the last visible row, $EF is off-screen.
+  const edge = new Uint8Array(256);
+  edge[0] = 0xee;
+  edge[4] = 0xef;
+  const rows = decodeOam(edge);
+  assert.equal(rows[0].visible, true);
+  assert.equal(rows[1].visible, false);
+  // Entries that were never written decode as zeros and are on-screen by the Y rule.
+  assert.equal(rows[2].x, 0);
+  assert.equal(rows[63].index, 63);
+});
+
+test('renderPatternTable draws both 4 KB banks as 128x128 RGBA pixels', () => {
+  const pattern = new Uint8Array(0x2000);
+  // Bank 0, tile 1 ($0010): row 0 pixel 1, row 1 pixel 2, row 2 pixel 3, row 3 solid 3.
+  pattern.set([0x80, 0x00, 0x80, 0xff], 16 + 0);
+  pattern.set([0x00, 0x80, 0x80, 0xff], 16 + 8);
+  // Bank 0, tile 0 stays empty (all pixel 0).
+  // Bank 1, tile 0 ($1000): pixel colour 1 in the top-left corner.
+  pattern.set([0x80], 0x1000);
+  const colors = [0, 1, 2, 3];
+
+  const bank0 = renderPatternTable(pattern, 0, colors, RGB);
+  assert.equal(bank0 instanceof Uint8ClampedArray, true);
+  assert.equal(bank0.length, PATTERN_SIZE * PATTERN_SIZE * 4);
+  // Empty tile at (0,0) uses colour index 0.
+  assert.deepEqual(pixel(bank0, 0, 0), [10, 20, 30, 255]);
+  // Tile 1 starts at x=8, y=0 (16 tiles per row).
+  assert.deepEqual(pixel(bank0, 8, 0), [40, 50, 60, 255], 'pixel value 1');
+  assert.deepEqual(pixel(bank0, 9, 0), [10, 20, 30, 255], 'transparent pixel');
+  assert.deepEqual(pixel(bank0, 8, 1), [70, 80, 90, 255], 'pixel value 2');
+  assert.deepEqual(pixel(bank0, 8, 2), [100, 110, 120, 255], 'pixel value 3');
+  assert.deepEqual(pixel(bank0, 15, 3), [100, 110, 120, 255], 'solid row end');
+  assert.deepEqual(pixel(bank0, 0, 0), [10, 20, 30, 255]);
+
+  const bank1 = renderPatternTable(pattern, 1, colors, RGB);
+  assert.deepEqual(pixel(bank1, 0, 0), [40, 50, 60, 255]);
+  assert.deepEqual(pixel(bank1, 1, 0), [10, 20, 30, 255]);
+  assert.deepEqual(pixel(bank1, 8, 0), [10, 20, 30, 255], 'tile 1 of bank 1 is empty');
+  // Every output pixel is opaque.
+  for (let i = 3; i < bank1.length; i += 4) assert.equal(bank1[i], 255);
+
+  // Colour indices are masked to 0..63; missing entries fall back to black.
+  const masked = renderPatternTable(pattern, 0, [0x40], RGB);
+  assert.deepEqual(pixel(masked, 8, 0), [10, 20, 30, 255], '0x40 & 0x3f = 0');
+  const missing = renderPatternTable(pattern, 0, [], RGB);
+  assert.deepEqual(pixel(missing, 8, 0), [10, 20, 30, 255], 'missing colour entries default to colour 0');
+});
+
+test('nesPhysicalBank and nesReadNametable implement horizontal, vertical, four-screen and single-screen mirroring', () => {
+  assert.deepEqual([0, 1, 2, 3].map((nt) => nesPhysicalBank('vertical', nt)), [0, 1, 0, 1]);
+  assert.deepEqual([0, 1, 2, 3].map((nt) => nesPhysicalBank('horizontal', nt)), [0, 0, 1, 1]);
+  assert.deepEqual([0, 1, 2, 3].map((nt) => nesPhysicalBank('four', nt)), [0, 1, 2, 3]);
+  assert.deepEqual([0, 1, 2, 3].map((nt) => nesPhysicalBank('single', nt)), [0, 0, 0, 0]);
+  assert.deepEqual([0, 1, 2, 3].map((nt) => nesPhysicalBank('single-low', nt)), [0, 0, 0, 0]);
+  assert.deepEqual([0, 1, 2, 3].map((nt) => nesPhysicalBank('single-high', nt)), [1, 1, 1, 1]);
+
+  const nametables = new Uint8Array(2048);
+  nametables[0] = 0x10;
+  nametables[0x400] = 0x11;
+  const nametables2 = new Uint8Array(2048);
+  nametables2[0] = 0x12;
+  nametables2[0x400] = 0x13;
+  const gfx = { nametables, nametables2, mirroring: 'vertical' };
+  assert.equal(nesReadNametable(gfx, 0, 0), 0x10);
+  assert.equal(nesReadNametable(gfx, 1, 0), 0x11);
+  assert.equal(nesReadNametable(gfx, 2, 0), 0x10, 'NT2 mirrors NT0 vertically');
+  assert.equal(nesReadNametable(gfx, 3, 0), 0x11);
+  gfx.mirroring = 'horizontal';
+  assert.equal(nesReadNametable(gfx, 0, 0), 0x10);
+  assert.equal(nesReadNametable(gfx, 1, 0), 0x10, 'NT1 mirrors NT0 horizontally');
+  assert.equal(nesReadNametable(gfx, 2, 0), 0x11);
+  assert.equal(nesReadNametable(gfx, 3, 0), 0x11);
+  gfx.mirroring = 'four';
+  assert.equal(nesReadNametable(gfx, 0, 0), 0x10);
+  assert.equal(nesReadNametable(gfx, 1, 0), 0x11);
+  assert.equal(nesReadNametable(gfx, 2, 0), 0x12, 'four-screen bank 2 comes from nametables2');
+  assert.equal(nesReadNametable(gfx, 3, 0), 0x13, 'four-screen bank 3 comes from nametables2');
+  gfx.mirroring = 'single';
+  assert.equal(nesReadNametable(gfx, 3, 0), 0x10);
+  gfx.mirroring = 'single-high';
+  assert.equal(nesReadNametable(gfx, 0, 0), 0x11);
+  // Missing four-screen bank reads as 0 instead of crashing.
+  assert.equal(nesReadNametable({ nametables, mirroring: 'four' }, 2, 0), 0);
+});
+
+test('renderNesScreen applies scroll, palette attributes, mirroring and the sprite overlay', () => {
+  const rgb = makeRgb2();
+  const pattern = new Uint8Array(0x2000);
+  for (let r = 0; r < 8; r++) {
+    pattern[1 * 16 + r] = 0xff; // tile 1: pixel 1 all rows
+    pattern[2 * 16 + 8 + r] = 0xff; // tile 2: pixel 2 all rows
+    pattern[3 * 16 + r] = 0xff;
+    pattern[3 * 16 + 8 + r] = 0xff; // tile 3: pixel 3 all rows
+    pattern[4 * 16 + 8 + r] = 0xff; // tile 4: pixel 2 all rows (sprite)
+  }
+  const nametables = new Uint8Array(2048);
+  const nametables2 = new Uint8Array(2048);
+  // NT0 ($2000): tile 1 at (0,0), tile 2 at (0,1), tile 3 at (1,0), tile 1 at (4,0).
+  nametables[0] = 1;
+  nametables[32] = 2;
+  nametables[1] = 3;
+  nametables[4] = 1;
+  nametables[0x3c0] = 0b00_00_00_01; // rows 0-3, cols 0-3: palette 1
+  nametables[0x3c1] = 0b00_00_00_10; // rows 0-3, cols 4-7: palette 2
+  // NT1 ($2400): tile 2 at (0,0), palette 0.
+  nametables[0x400] = 2;
+  // NT2 ($2800, four-screen bank 2): tile 1 at (0,0), palette 3.
+  nametables2[0] = 1;
+  nametables2[0x3c0] = 0b00_00_00_11;
+  // NT3 ($2C00, four-screen bank 3): tile 3 at (0,0), palette 0.
+  nametables2[0x400] = 3;
+
+  const palette = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) palette[i] = 10 + i * 2;
+  palette[0] = 1; // backdrop -> rgbOf(1)
+  palette[0x10] = 1; // sprite backdrop mirrors BG colour 0
+
+  const gfx = {
+    nametables,
+    nametables2,
+    pattern,
+    palette,
+    paletteRgb: rgb,
+    oam: new Uint8Array(256).fill(0xf0),
+    mirroring: 'four',
+    backgroundTable: 0,
+    spriteTable: 0,
+    spriteHeight: 8,
+    mask: 0x1e,
+    scrollX: 4,
+    scrollY: 2,
+    scrollNtX: 0,
+    scrollNtY: 0,
+  };
+  const out = renderNesScreen(gfx, { sprites: false });
+  assert.equal(out.length, SCREEN_WIDTH * SCREEN_HEIGHT * 4);
+  // screen (0,0): world (4,2) -> NT0 tile (0,0)=1, palette 1 -> colour index 5.
+  assert.deepEqual(pixel(out, 0, 0, SCREEN_WIDTH), rgbOf(palette[5]));
+  // screen (4,0): world x=8 -> tile col 1 = tile 3, palette 1 -> index 7.
+  assert.deepEqual(pixel(out, 4, 0, SCREEN_WIDTH), rgbOf(palette[7]));
+  // screen (0,6): world y=8 -> row 1 col 0 = tile 2, palette 1 -> index 6.
+  assert.deepEqual(pixel(out, 0, 6, SCREEN_WIDTH), rgbOf(palette[6]));
+  // screen (28,0): world x=32 -> col 4 = tile 1, attribute palette 2 -> index 9.
+  assert.deepEqual(pixel(out, 28, 0, SCREEN_WIDTH), rgbOf(palette[9]));
+  // Unwritten NT0 tile (row 25, col 25) is empty -> backdrop.
+  assert.deepEqual(pixel(out, 200, 200, SCREEN_WIDTH), rgbOf(palette[0]));
+  for (let i = 3; i < out.length; i += 4) assert.equal(out[i], 255);
+
+  // Scroll across the nametable boundary with horizontal mirroring: NT1 maps to bank 0.
+  const mirrored = renderNesScreen(
+    { ...gfx, mirroring: 'horizontal', scrollX: 0, scrollY: 0, scrollNtX: 1, scrollNtY: 0 },
+    { sprites: false },
+  );
+  // Logical NT1 tile (0,0)=2 reads bank 0 tile (0,0)=1 under horizontal mirroring.
+  assert.deepEqual(pixel(mirrored, 0, 0, SCREEN_WIDTH), rgbOf(palette[5]));
+  // With four-screen mirroring the same logical NT1 reads bank 1: tile 2, palette 0 -> index 2.
+  const four = renderNesScreen(
+    { ...gfx, mirroring: 'four', scrollX: 0, scrollY: 0, scrollNtX: 1, scrollNtY: 0 },
+    { sprites: false },
+  );
+  assert.deepEqual(pixel(four, 0, 0, SCREEN_WIDTH), rgbOf(palette[2]));
+
+  // Vertical scroll into NT2 (four-screen bank 2): tile 1, palette 3 -> index 13.
+  const lower = renderNesScreen(
+    { ...gfx, scrollX: 0, scrollY: 0, scrollNtX: 0, scrollNtY: 1 },
+    { sprites: false },
+  );
+  assert.deepEqual(pixel(lower, 0, 0, SCREEN_WIDTH), rgbOf(palette[13]));
+  // Into NT3 (bank 3): tile 3, palette 0 -> index 3.
+  assert.deepEqual(
+    pixel(renderNesScreen({ ...gfx, scrollX: 0, scrollY: 0, scrollNtX: 1, scrollNtY: 1 }, { sprites: false }), 0, 0, SCREEN_WIDTH),
+    rgbOf(palette[3]),
+  );
+
+  // Sprite overlay: OAM Y=16 -> rows 17..24, X=20 -> columns 20..27.
+  gfx.oam.set([16, 4, 0, 20], 0);
+  // Put an opaque background tile under the sprite: screen (20,20) is world row 2, col 3 -> 0.
+  // Use sprites off: backdrop; sprites on: sprite palette 0 pixel 2 -> colour index 0x12.
+  assert.deepEqual(pixel(renderNesScreen(gfx, { sprites: false }), 20, 20, SCREEN_WIDTH), rgbOf(palette[0]));
+  assert.deepEqual(pixel(renderNesScreen(gfx, { sprites: true }), 20, 20, SCREEN_WIDTH), rgbOf(palette[0x12]));
+  // Sprite is not drawn outside its 8x8 box.
+  assert.deepEqual(pixel(renderNesScreen(gfx, { sprites: true }), 28, 20, SCREEN_WIDTH), rgbOf(palette[0]));
+
+  // Priority bit ($20): behind non-zero background pixels, visible on transparent ones.
+  // OAM Y=0 -> sprite rows 1..8. X=0 covers columns 0..7, where NT0 tile (0,0) is opaque.
+  gfx.oam.fill(0xf0);
+  gfx.oam.set([0, 4, 0x20, 0], 0);
+  const behindOpaque = renderNesScreen({ ...gfx, scrollX: 0, scrollY: 0 }, { sprites: true });
+  // Screen (0,1): background tile 1 palette 1 pixel 1 -> index 5; the sprite stays behind it.
+  assert.deepEqual(pixel(behindOpaque, 0, 1, SCREEN_WIDTH), rgbOf(palette[5]));
+  // Move the behind-BG sprite to X=64 (columns 64..71, empty map tile -> backdrop).
+  gfx.oam.set([0, 4, 0x20, 64], 0);
+  const behindTransparent = renderNesScreen({ ...gfx, scrollX: 0, scrollY: 0 }, { sprites: true });
+  assert.deepEqual(pixel(behindTransparent, 64, 1, SCREEN_WIDTH), rgbOf(palette[0x12]));
+});
+
+test('renderNesScreen matches the real PPU output for scroll, mirroring, sprites and masks', () => {
+  const chr = new Uint8Array(0x2000);
+  for (let i = 0; i < chr.length; i++) chr[i] = (i * 37 + (i >> 5) * 11 + 5) & 0xff;
+  const mapper = { ppuRead: (address) => chr[address & 0x1fff], ppuWrite: () => {} };
+
+  function snapshotFromPpu(ppu) {
+    return {
+      nametables: ppu.vram.slice(0, 0x800),
+      nametables2: ppu.vram.slice(0x800, 0x1000),
+      pattern: Uint8Array.from({ length: 0x2000 }, (_, i) => ppu.ppuBusRead(i) & 0xff),
+      oam: ppu.oam.slice(),
+      palette: Uint8Array.from({ length: 32 }, (_, i) => ppu.palette[ppu.paletteIndex(0x3f00 + i)] & 0x3f),
+      paletteRgb: NES_PALETTE_RGB,
+      mirroring: ppu.mirroring,
+      ctrl: ppu.ctrl,
+      mask: ppu.mask,
+      backgroundTable: ppu.ctrl & 0x10 ? 0x1000 : 0,
+      spriteTable: ppu.ctrl & 0x08 ? 0x1000 : 0,
+      spriteHeight: ppu.ctrl & 0x20 ? 16 : 8,
+      scrollX: ((ppu.t & 0x1f) << 3) | (ppu.x & 7),
+      scrollY: ((ppu.t >> 5) & 0x1f) << 3 | ((ppu.t >> 12) & 7),
+      scrollNtX: (ppu.t >> 10) & 1,
+      scrollNtY: (ppu.t >> 11) & 1,
+    };
+  }
+
+  function runCase(options) {
+    const ppu = new Ppu({ mapper, mirroring: options.mirroring });
+    // Four distinct nametable banks so mirroring and scroll crossing are visible.
+    for (let i = 0; i < ppu.vram.length; i++) ppu.vram[i] = (i * 13 + (i >> 10) * 29 + 3) & 0xff;
+    for (let i = 0; i < 32; i++) ppu.palette[i] = (i === 0 || i === 0x10) ? 0x0f : (0x01 + i * 5) & 0x3f;
+    ppu.oam.fill(0xf0);
+    ppu.oam.set([30, 3, 0x00, 20], 0); // visible, palette 0
+    ppu.oam.set([30, 4, 0x41, 24], 4); // horizontal flip, palette 1
+    ppu.oam.set([40, 5, 0x82, 100], 8); // vertical flip, palette 2
+    ppu.oam.set([40, 6, 0x23, 104], 12); // behind BG, palette 3
+    ppu.oam.set([60, 7, 0x00, 0], 16); // X=0 clipped at the left edge
+    ppu.oam.set([60, 8, 0x40, 250], 20); // partially clipped at the right edge
+    // Ten sprites on the same scanline: the PPU shows only the first eight.
+    for (let i = 0; i < 10; i++) ppu.oam.set([80, 9 + i, i & 3, 10 + i * 6], 24 + i * 4);
+
+    ppu.ctrl = options.ctrl;
+    ppu.mask = options.mask;
+    ppu.t = options.t;
+    ppu.x = options.x;
+    ppu.v = ppu.t;
+    ppu.scanline = ppu.timing.scanlinesPerFrame - 1; // pre-render line
+    ppu.dot = 0;
+    ppu.oddFrame = false;
+    ppu.status = 0;
+    while (!(ppu.scanline === 240 && ppu.dot === 0)) ppu.tick();
+    assert.equal(ppu.frame, 1, 'completed exactly one rendered frame');
+
+    const rendered = renderNesScreen(snapshotFromPpu(ppu), { sprites: options.sprites !== false });
+    assert.equal(rendered.length, ppu.framebuffer.length);
+    for (let i = 0; i < rendered.length; i++) {
+      if (rendered[i] !== ppu.framebuffer[i]) {
+        const p = Math.floor(i / 4);
+        assert.fail(`${options.name}: pixel (${p % SCREEN_WIDTH}, ${Math.floor(p / SCREEN_WIDTH)}) channel ${i % 4}: `
+          + `rendered ${rendered[i]} vs PPU ${ppu.framebuffer[i]}`);
+      }
+    }
+    return ppu;
+  }
+
+  // Scroll (coarse + fine + base nametable bits), vertical mirroring, 8x8 sprites.
+  const t1 = 3 | (5 << 5) | (1 << 10) | (2 << 12);
+  runCase({ name: 'vertical 8x8', mirroring: 'vertical', ctrl: 0x00, mask: 0x1e, t: t1, x: 5 });
+  // Horizontal mirroring, near the bottom/right wrap, 8x16 sprites, pattern table 1 for both.
+  const t2 = 31 | (29 << 5) | (1 << 11) | (6 << 12);
+  runCase({ name: 'horizontal 8x16', mirroring: 'horizontal', ctrl: 0x38, mask: 0x1e, t: t2, x: 7 });
+  // Four-screen mirroring, scroll in both axes plus base nametables, 8x8, left clipping off.
+  const t3 = 17 | (12 << 5) | (1 << 10) | (1 << 11) | (4 << 12);
+  runCase({ name: 'four-screen', mirroring: 'four', ctrl: 0x00, mask: 0x18, t: t3, x: 2 });
+  // Single-screen mirroring, greyscale + left-column mask, PPU sprites off and overlay hidden.
+  const t4 = 8 | (7 << 5) | (3 << 12);
+  runCase({ name: 'single greyscale', mirroring: 'single', ctrl: 0x20, mask: 0x0b, t: t4, x: 1, sprites: false });
+  // Greyscale applies to sprites too; left-column clipping on for BG and sprites.
+  runCase({ name: 'single greyscale sprites', mirroring: 'single', ctrl: 0x20, mask: 0x1f, t: t4, x: 1 });
+});
+
+test('nesTileAt reports tile index, palette and attribute for scrolled/mirrored tiles', () => {
+  const nametables = new Uint8Array(2048);
+  const nametables2 = new Uint8Array(2048);
+  // NT0 tile (row 2, col 3) at offset 2*32+3: tile $2A; attribute quadrant bottom-right (palette 2).
+  nametables[2 * 32 + 3] = 0x2a;
+  // Attribute byte for tiles cols 0-3, rows 0-3 is +$3C0; row 2, col 3 -> quadrant BR
+  // (row & 2 = 2 -> shift 4, col & 2 = 2 -> shift 2; bits 6-7 = 2).
+  nametables[0x3c0] = 0b10_00_00_00;
+  // NT2 (four-screen bank 2) tile (0,0): tile $77, palette 1.
+  nametables2[0] = 0x77;
+  nametables2[0x3c0] = 0b00_00_00_01;
+
+  const gfx = { nametables, nametables2, mirroring: 'vertical', scrollX: 0, scrollY: 0, scrollNtX: 0, scrollNtY: 0 };
+  // Screen pixel (24, 16) with scroll 0 -> col 3, row 2.
+  const hit = nesTileAt(gfx, 24, 16);
+  assert.equal(hit.tile, 0x2a);
+  assert.equal(hit.palette, 2);
+  assert.equal(hit.attr, nametables[0x3c0]);
+  assert.equal(hit.nametable, 0);
+  assert.equal(hit.physicalBank, 0);
+  assert.equal(hit.col, 3);
+  assert.equal(hit.row, 2);
+
+  // Scroll by (27, 19): screen (5, 1) hits world (32, 20) -> still col 3 but fine coordinates shifted.
+  const scrolled = nesTileAt({ ...gfx, scrollX: 27, scrollY: 19 }, 5, 1);
+  assert.equal(scrolled.worldX, 32);
+  assert.equal(scrolled.worldY, 20);
+  assert.equal(scrolled.col, 4); // col 4 is unmapped (0), so use screen pixel 4: world (31,20) -> col 3
+  const scrolled2 = nesTileAt({ ...gfx, scrollX: 27, scrollY: 19 }, 4, 1);
+  assert.equal(scrolled2.tile, 0x2a);
+  assert.equal(scrolled2.palette, 2);
+  assert.equal(scrolled2.fineX, 7);
+  assert.equal(scrolled2.fineY, 4);
+
+  // Wrapping across the horizontal nametable boundary: NT1 maps to NT0 under vertical mirroring.
+  const wrapped = nesTileAt({ ...gfx, scrollX: 250, scrollNtX: 0 }, 10, 16);
+  assert.equal(wrapped.worldX, 260);
+  assert.equal(wrapped.nametable, 1);
+  assert.equal(wrapped.col, 0);
+  assert.equal(wrapped.physicalBank, 1);
+  assert.equal(wrapped.tile, 0x00, 'NT1 (bank 1) tile (row 2, col 0) is empty');
+  // Under horizontal mirroring NT1 mirrors bank 0 -> tile (row 2, col 0) is also empty; check col 3 hits $2A.
+  const wrappedMirror = nesTileAt({ ...gfx, mirroring: 'horizontal', scrollX: 250 }, 10 + 24, 16);
+  assert.equal(wrappedMirror.col, 3);
+  assert.equal(wrappedMirror.tile, 0x2a);
+  assert.equal(wrappedMirror.physicalBank, 0);
+
+  // Four-screen mirroring + vertical scroll into NT2 (bank 2): tile $77, palette 1.
+  const lower = nesTileAt({ ...gfx, mirroring: 'four', scrollNtY: 1 }, 0, 0);
+  assert.equal(lower.nametable, 2);
+  assert.equal(lower.physicalBank, 2);
+  assert.equal(lower.tile, 0x77);
+  assert.equal(lower.palette, 1);
+});
+
+test('backgroundPaletteColors and paletteSwatch follow the NES palette layout', () => {
+  assert.deepEqual(backgroundPaletteColors([0x0f, 0x30, 0x56, 0x6a, 0x12]), [0x0f, 0x30, 0x16, 0x2a]);
+  assert.deepEqual(backgroundPaletteColors([]), [0, 0, 0, 0]);
+
+  const palette = new Uint8Array(32);
+  palette[0x00] = 0x0f;
+  palette[0x10] = 0x0f; // folded mirror of $3F10
+  palette[0x11] = 0x2a;
+  palette[0x21] = 0x30;
+  const swatch = paletteSwatch(palette, 0x11, NES_PALETTE_RGB);
+  assert.equal(swatch.nes, 0x2a);
+  assert.deepEqual([swatch.r, swatch.g, swatch.b], [
+    NES_PALETTE_RGB[0x2a * 3],
+    NES_PALETTE_RGB[0x2a * 3 + 1],
+    NES_PALETTE_RGB[0x2a * 3 + 2],
+  ]);
+  assert.equal(paletteSwatch(palette, 0x31, NES_PALETTE_RGB).nes, 0x2a, 'index wraps at 32 entries ($31 -> $11)');
+  assert.equal(paletteSwatch(new Uint8Array([0xff]), 0, NES_PALETTE_RGB).nes, 0x3f, 'masked to 6 bits');
+  assert.equal(bytesEqual(RGB, RGB), true);
+});

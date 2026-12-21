@@ -36,6 +36,7 @@ function mixRgb(a, b, t) {
 const PALETTES = {
   nes: { bgTop: '#0d0b16', bgBottom: '#1b1026', accents: ['#ff4d3d', '#ffc857', '#4fc3f7'], text: '#f6efe2' },
   gb: { bgTop: '#0a170d', bgBottom: '#143019', accents: ['#9bbc0f', '#cfe86a', '#8bac0f'], text: '#e5f5c8' },
+  gbc: { bgTop: '#0a170d', bgBottom: '#143019', accents: ['#9bbc0f', '#cfe86a', '#8bac0f'], text: '#e5f5c8' },
   sms: { bgTop: '#08101f', bgBottom: '#0f2140', accents: ['#2c7be5', '#ff4158', '#f4f7ff'], text: '#f4f7ff' },
   snes: { bgTop: '#110e1c', bgBottom: '#1c1530', accents: ['#e94f37', '#3f88c5', '#f6ae2d'], text: '#f3f1ea' },
   gba: { bgTop: '#150d24', bgBottom: '#241238', accents: ['#ff9e00', '#ff2e63', '#08d9d6'], text: '#f7f1ff' },

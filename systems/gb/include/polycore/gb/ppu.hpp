@@ -1,0 +1,248 @@
+#pragma once
+
+#include <cstdint>
+
+#include "polycore/gb/gb_bus.hpp"
+#include "polycore/gb/state.hpp"
+
+namespace polycore::gb {
+
+// Game Boy PPU (DMG and CGB):
+//  - background, window, sprites (8x8 / 8x16, flips, priority)
+//  - DMG palettes (BGP/OBP0/OBP1) and CGB palette RAM (BCPS/BCPD, OCPS/OCPD)
+//  - CGB VRAM banking (VBK), BG/OBJ attribute maps, CGB priority rules
+//  - PPU modes 0-3, LY/LYC coincidence, STAT interrupt (edge triggered)
+//  - VRAM / OAM / palette access restrictions during modes 2 and 3
+//
+// Framebuffer: 160x144 pixels, one uint32_t per pixel in 0xAARRGGBB format.
+// Scanlines are rendered dot by dot during mode 3: OAM scan runs during mode 2
+// (2 dots per OAM entry, max 10 sprites selected in OAM order), the background
+// fetcher advances Get Tile/Get Data Low/Get Data High/Sleep every two dots,
+// and pixels stream out after a 12-dot startup plus SCX%8, window (6 dots) and
+// per-sprite fetch penalties. Mode 3 length is therefore variable. Sprite
+// fetch order is sorted by X (ties by OAM index); pixel priority follows
+// hardware rules (DMG smaller X then OAM, CGB OAM order). Mid-scanline writes
+// to LCDC/SCX/SCY/WY/WX/palettes affect the not-yet-emitted pixels.
+// In DMG compatibility mode on CGB hardware (compat = true), BGP/OBP0/OBP1
+// index into the CGB palette RAM (BG palette 0, OBJ palettes 0/1).
+class PPU {
+public:
+    static constexpr int kWidth = 160;
+    static constexpr int kHeight = 144;
+    static constexpr int kCyclesPerLine = 456;
+    static constexpr int kMode2End = 80;   // OAM scan -> drawing
+    static constexpr int kMode3End = 252;  // drawing -> HBlank
+
+    explicit PPU(IrqSink* irq = nullptr);
+
+    void set_irq_sink(IrqSink* irq) { irq_ = irq; }
+
+    // cgb selects full CGB behaviour, compat selects DMG compatibility mode on
+    // CGB hardware (CGB palette RAM used through BGP/OBP, attributes ignored).
+    // post_boot = false starts from the power-on state (LCD off) for boot ROMs.
+    // Call reset() after changing the mode.
+    void reset(bool cgb, bool compat = false, bool post_boot = true);
+    bool cgb() const { return cgb_; }
+    bool compat() const { return compat_; }
+    // DMG palette: 4 colors in 0x00RRGGBB format (index 0..3).
+    void set_dmg_palette(uint32_t color0, uint32_t color1, uint32_t color2, uint32_t color3);
+
+    // Advance the PPU by `dots` base-clock dots (4.194304 MHz).
+    void tick(int dots);
+
+    // Register access; `reg` is the offset from 0xFF00:
+    // 0x40-0x45, 0x47-0x4B, 0x4F (VBK), 0x68-0x6C (CGB palette / OPRI).
+    bool owns_register(uint8_t reg) const;
+    uint8_t read_reg(uint8_t reg);
+    void write_reg(uint8_t reg, uint8_t value);
+
+    uint8_t read_vram(uint16_t addr);
+    void write_vram(uint16_t addr, uint8_t value);
+    uint8_t read_vram_bank(uint8_t bank, uint16_t offset) const;
+    void write_vram_bank(uint8_t bank, uint16_t offset, uint8_t value);
+
+    uint8_t read_oam(uint16_t addr);
+    uint8_t cpu_read_oam(uint16_t addr);  // CPU read, triggers DMG OAM read bug
+    void write_oam(uint16_t addr, uint8_t value);
+    void dma_write_oam(uint16_t addr, uint8_t value);  // bypasses mode restrictions
+
+    bool lcd_enabled() const { return (lcdc_ & 0x80) != 0; }
+    uint8_t mode() const { return mode_; }
+    int line() const { return line_; }
+    int dot() const { return dot_; }
+    uint8_t window_line() const { return window_line_; }
+    uint8_t lcdc() const { return lcdc_; }
+    int mode3_length() const { return mode3_length_; }
+    int fetcher_step() const { return bg_fetcher_step_; }
+    int sprite_fetch_count() const { return sprite_fetch_count_; }
+    int last_sprite_fetch_oam() const { return last_sprite_fetch_oam_; }
+    int line_sprite_count() const { return line_count_; }
+    int pixel_cursor() const { return pixel_x_; }
+    bool window_started() const { return window_started_ != 0; }
+    bool stat_write_pending() const { return stat_write_ticks_ != 0; }
+
+    const uint32_t* framebuffer() const { return framebuffer_; }
+    uint32_t pixel(int x, int y) const { return framebuffer_[y * kWidth + x]; }
+
+    bool frame_complete() const { return frame_complete_ != 0; }
+    void clear_frame_complete() { frame_complete_ = 0; }
+
+    // True once after mode 0 (HBlank) was entered; used to drive HDMA.
+    bool take_mode0_event() {
+        const bool v = mode0_event_ != 0;
+        mode0_event_ = 0;
+        return v;
+    }
+    bool in_mode0_now() const { return lcd_enabled() && line_ < kHeight && mode_ == 0; }
+
+    uint8_t vram_bank() const { return vbk_; }
+    int bg_fifo_count() const { return bg_fifo_count_; }
+    int obj_fifo_count() const { return obj_fifo_count_; }
+    bool lcd_first_frame() const { return lcd_first_frame_ != 0; }
+    bool lcd_off_glitch_active() const { return lcd_off_glitch_ != 0; }
+    int lcd_off_dots() const { return lcd_off_dots_; }
+    bool lcd_off_held() const { return lcd_off_held_ != 0; }
+    bool dmg_glitch_frame() const { return dmg_render_glitch_ != 0; }
+
+    void serialize(StateIO& s);
+
+private:
+    IrqSink* irq_;
+    bool cgb_ = false;
+    bool compat_ = false;
+
+    // Registers
+    uint8_t lcdc_ = 0;
+    uint8_t stat_ = 0;  // interrupt enable bits 3-6 only
+    uint8_t scy_ = 0;
+    uint8_t scx_ = 0;
+    uint8_t lyc_ = 0;
+    uint8_t bgp_ = 0xFC;
+    uint8_t obp0_ = 0xFF;
+    uint8_t obp1_ = 0xFF;
+    uint8_t wy_ = 0;
+    uint8_t wx_ = 0;
+    uint8_t vbk_ = 0;
+    uint8_t bcps_ = 0;  // bit 7 auto-increment, bits 0-5 index
+    uint8_t ocps_ = 0;
+    uint8_t opri_ = 0;
+
+    // Timing state
+    uint8_t line_ = 0;
+    int16_t dot_ = 0;
+    uint8_t mode_ = 0;
+    uint8_t stat_line_ = 0;
+    uint8_t window_line_ = 0;
+    uint8_t render_win_line_ = 0;  // window line used for the current scanline
+    uint8_t frame_complete_ = 0;
+    uint8_t mode0_event_ = 0;
+
+    // OAM scan (mode 2) and latched sprites for the current scanline.
+    uint8_t scan_count_ = 0;
+    uint8_t scan_index_ = 0;
+    uint8_t scan_sprites_[10] = {};     // OAM indices selected during mode 2
+    uint8_t line_count_ = 0;
+    uint8_t line_oam_[10][4] = {};      // latched OAM bytes (OAM order)
+    uint8_t line_oam_index_[10] = {};   // original OAM indices
+    uint8_t fetch_order_[10] = {};      // indices into line_oam_, sorted by X
+    uint8_t fetch_count_ = 0;           // sprites with X < 168
+    uint8_t fetch_pos_ = 0;
+    uint8_t sprite_fetch_count_ = 0;
+    uint8_t last_sprite_fetch_oam_ = 0xFF;
+
+    // Pixel FIFOs (16 entries each, pushed in 8-pixel tile chunks).
+    struct BgPixel {
+        uint8_t color = 0;    // 2-bit colour index
+        uint8_t palette = 0;  // CGB palette 0-7
+        uint8_t priority = 0; // CGB BG attribute bit 7
+    };
+    struct ObjPixel {
+        uint8_t valid = 0;
+        uint8_t color = 0;
+        uint8_t palette = 0;
+        uint8_t priority = 0;
+        uint8_t oam_index = 0xFF;
+        int8_t sx = 0;
+    };
+    static constexpr int kFifoSize = 16;
+    BgPixel bg_fifo_[kFifoSize] = {};
+    int16_t bg_fifo_head_ = 0;
+    int16_t bg_fifo_count_ = 0;
+    uint8_t bg_discard_ = 0;
+    ObjPixel obj_fifo_[kFifoSize] = {};
+    int16_t obj_fifo_count_ = 0;
+    ObjPixel sprite_pending_[8] = {};
+    uint8_t sprite_pending_valid_ = 0;
+    int8_t sprite_pending_sx_ = 0;
+
+    // Background/window fetcher and data latches (mode 3).
+    uint8_t bg_fetcher_step_ = 0;       // 0 tile, 1 low, 2 high, 3 sleep, 4 push wait
+    uint8_t bg_fetcher_timer_ = 2;      // dots left in the current 2-dot step
+    uint8_t bg_fetch_window_ = 0;
+    uint16_t bg_fetch_offset_ = 0;      // pixels fetched from the BG map
+    uint16_t win_fetch_offset_ = 0;     // pixels fetched from the window map
+    uint8_t bg_fetch_tile_ = 0;
+    uint8_t bg_fetch_attr_ = 0;
+    uint8_t bg_fetch_bank_ = 0;
+    uint8_t bg_fetch_lo_ = 0;
+    uint8_t bg_fetch_hi_ = 0;
+    uint16_t bg_fetch_row_addr_ = 0;
+    uint8_t window_started_ = 0;
+    uint8_t window_line_counted_ = 0;
+    int16_t pixel_x_ = 0;               // next pixel to emit
+    int16_t first_pixel_dot_ = kMode2End + 12;
+    int16_t stall_dots_ = 0;            // remaining window/sprite fetch stall dots
+    int16_t mode3_length_ = 172;        // duration of the current/last mode 3
+
+    // LCD enable/disable quirks: first frame blank after enable, DMG glitch
+    // frame after a mid-frame disable, CGB last-frame hold while off.
+    uint8_t lcd_first_frame_ = 0;
+    uint8_t lcd_off_glitch_ = 0;
+    uint8_t lcd_off_held_ = 0;
+    uint8_t dmg_render_glitch_ = 0;
+    uint8_t dmg_off_midframe_ = 0;
+    int32_t lcd_off_dots_ = 0;
+
+    // DMG spurious STAT interrupt write quirk (as if 0x78 were written for
+    // one M-cycle / 4 dots, then the real value).
+    uint8_t stat_write_value_ = 0;
+    uint8_t stat_write_ticks_ = 0;
+
+    // Memories
+    uint8_t vram_[2][0x2000] = {};
+    uint8_t oam_[0xA0] = {};
+    uint8_t bg_cram_[64] = {};
+    uint8_t obj_cram_[64] = {};
+    uint32_t framebuffer_[kWidth * kHeight] = {};
+    uint32_t dmg_colors_[4] = {0xFF9BBC0F, 0xFF8BAC0F, 0xFF306230, 0xFF0F380F};
+
+    int effective_ly() const;
+    void start_lcd();
+    void stop_lcd();
+    void advance_line();
+    void reset_oam_scan();
+    void set_mode(uint8_t mode);
+    bool stat_irq_line() const;
+    void update_stat_irq();
+    void advance_stat_write(int dots);
+    void scan_oam_to(int target_dot);
+    void begin_mode3();
+    void init_bg_fetcher(bool window);
+    void advance_bg_fetcher();
+    void fetch_bg_tile_start();
+    bool try_push_bg_tile();
+    void pop_bg();
+    void start_sprite_fetch(int slot);
+    void push_sprite_pending();
+    void pop_obj();
+    uint32_t mix_pixel(const BgPixel& bg, const ObjPixel& obj) const;
+    void corrupt_oam_row(bool read);
+    void blank_framebuffer();
+    void step_mode3_dot();
+    void init_compat_palettes();
+    uint32_t cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) const;
+    uint32_t dmg_color(uint8_t index) const;
+    static uint32_t rgb555_to_rgb(uint16_t color);
+};
+
+}  // namespace polycore::gb

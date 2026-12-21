@@ -1,0 +1,214 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "polycore/gb/apu.hpp"
+#include "polycore/gb/cartridge.hpp"
+#include "polycore/gb/cpu.hpp"
+#include "polycore/gb/gb_bus.hpp"
+#include "polycore/gb/joypad.hpp"
+#include "polycore/gb/ppu.hpp"
+#include "polycore/gb/serial.hpp"
+#include "polycore/gb/state.hpp"
+#include "polycore/gb/timer.hpp"
+
+namespace polycore::gb {
+
+// Complete Game Boy / Game Boy Color machine. Starts in the post-boot state
+// unless a user-supplied boot ROM is set (no boot ROM is bundled).
+class GameBoy : public GBBus, public IrqSink {
+public:
+    static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
+    static constexpr uint32_t kStateVersion = 3;
+    static constexpr int kCyclesPerFrame = 70224;
+    static constexpr int kBaseClockHz = 4194304;
+
+    GameBoy();
+    ~GameBoy() override = default;
+    GameBoy(const GameBoy&) = delete;
+    GameBoy& operator=(const GameBoy&) = delete;
+
+    // Loads a ROM image and resets the machine. Returns false on error.
+    bool load_rom(std::vector<uint8_t> rom, std::string* error = nullptr);
+    // Resets the machine. With a matching boot ROM set, the CPU starts at 0x0000
+    // with power-on register/PPU/APU/timer state and the boot ROM mapped; without
+    // one, the post-boot state is used.
+    void reset();
+    bool loaded() const { return cart_.loaded(); }
+
+    // User-supplied boot ROM: 256 bytes (DMG) or 2304 bytes (CGB, mapped at
+    // 0x0000-0x00FF and 0x0200-0x08FF). Empty clears all boot ROMs.
+    bool set_boot_rom(std::vector<uint8_t> data, std::string* error = nullptr);
+    void clear_boot_rom();
+    bool has_boot_rom() const { return !dmg_boot_.empty() || !cgb_boot_.empty(); }
+    bool boot_rom_active() const { return boot_enabled_; }
+
+    // Hardware mode: 0 = auto (CGB if the cartridge supports CGB, else DMG),
+    // 1 = DMG, 2 = CGB. A DMG cartridge on CGB hardware runs in DMG
+    // compatibility mode. Returns false on invalid mode or a CGB-only
+    // cartridge forced onto DMG hardware. Resets when a ROM is loaded.
+    bool set_hardware_mode(int mode, std::string* error = nullptr);
+    int hardware_mode() const { return requested_hardware_; }
+    bool hardware_cgb() const { return hardware_cgb_; }
+    bool dmg_compat() const { return dmg_compat_; }
+
+    const CartridgeHeader& header() const { return cart_.header(); }
+    Mapper mapper() const { return cart_.mapper(); }
+    bool mbc1_multicart() const { return cart_.mbc1_multicart(); }
+    bool rumble_active() const { return cart_.rumble_active(); }
+    bool is_cgb() const { return cgb_; }
+    bool double_speed() const { return double_speed_; }
+    Cartridge& cartridge() { return cart_; }
+    const Cartridge& cartridge() const { return cart_; }
+    CPU& cpu() { return cpu_; }
+    const CPU& cpu() const { return cpu_; }
+    PPU& ppu() { return ppu_; }
+    const PPU& ppu() const { return ppu_; }
+    APU& apu() { return apu_; }
+    const APU& apu() const { return apu_; }
+    Timer& timer() { return timer_; }
+    const Timer& timer() const { return timer_; }
+    Serial& serial() { return serial_; }
+    const Serial& serial() const { return serial_; }
+    Joypad& joypad() { return joypad_; }
+    const Joypad& joypad() const { return joypad_; }
+
+    // Runs one frame (until VBlank starts, or ~70224 T-cycles while the LCD is
+    // off). Returns the number of T-cycles executed.
+    int run_frame();
+    // Executes one CPU instruction (debugger/tests). Returns T-cycles.
+    int step_instruction();
+    // Instructions executed since reset (idle HALT cycles are not counted).
+    uint32_t instruction_count() const { return instruction_count_; }
+
+    // Joypad input (masks in joypad.hpp).
+    void set_buttons(uint8_t mask) { joypad_.set_buttons(mask); }
+    void set_button(uint8_t mask, bool pressed);
+
+    // Framebuffer: 160x144 pixels in 0xAARRGGBB.
+    const uint32_t* framebuffer() const { return ppu_.framebuffer(); }
+    bool lcd_enabled() const { return ppu_.lcd_enabled(); }
+    // Audio: interleaved stereo int16 samples at 44100 Hz (L, R).
+    std::vector<int16_t>& audio_samples() { return apu_.samples(); }
+    const std::vector<int16_t>& audio_samples() const { return apu_.samples(); }
+    void clear_audio_samples() { apu_.clear_samples(); }
+    // Bytes shifted out through the serial port (for test ROMs / debugger).
+    const std::vector<uint8_t>& serial_log() const { return serial_.log(); }
+    void clear_serial_log() { serial_.clear_log(); }
+    // Host link interface: completion callback for each 8-bit transfer,
+    // send_byte() clocks an active external-clock transfer with a partner
+    // byte, connect_serial() couples two GameBoy instances bit-for-bit
+    // (internal-clock master on one side, external-clock slave on the other).
+    void set_serial_callbacks(Serial::Callbacks callbacks) { serial_.set_callbacks(callbacks); }
+    bool serial_send_byte(uint8_t value) { return serial_.send_byte(value); }
+    void connect_serial(GameBoy& other) { serial_.connect(&other.serial_); }
+    void disconnect_serial() { serial_.disconnect(); }
+
+    // Save-states (binary blob with magic, version and checksum).
+    std::vector<uint8_t> save_state();
+    bool load_state(const std::vector<uint8_t>& data, std::string* error = nullptr);
+
+    // Battery save file (.sav): cartridge RAM plus a 16-byte RTC trailer for
+    // MBC3 RTC cartridges. The frontend persists the returned bytes.
+    std::vector<uint8_t> save_ram();
+    bool load_save_ram(const std::vector<uint8_t>& data);
+
+    // GBBus
+    uint8_t read(uint16_t addr) override;
+    void write(uint16_t addr, uint8_t value) override;
+    void tick() override;
+    uint8_t pending_interrupts() const override { return uint8_t(ie_ & if_ & 0x1F); }
+    void acknowledge_interrupt(uint8_t bit) override { if_ = uint8_t(if_ & ~(1u << bit)); }
+    void cpu_stop() override;
+
+    // IrqSink
+    void request_irq(uint8_t bit) override { if_ = uint8_t(if_ | (1u << (bit & 7))); }
+
+private:
+    Cartridge cart_;
+    CPU cpu_;
+    PPU ppu_;
+    APU apu_;
+    Timer timer_;
+    Serial serial_;
+    Joypad joypad_;
+
+    std::vector<uint8_t> wram_;  // 8 banks x 4 KiB
+    uint8_t hram_[127] = {};
+    uint8_t wram_bank_ = 1;  // effective SVBK bank (1..7)
+    uint8_t if_ = 0x01;      // post-boot: VBlank flag set (0xE1)
+    uint8_t ie_ = 0x00;
+    bool cgb_ = false;
+    bool hardware_cgb_ = false;
+    bool dmg_compat_ = false;
+    uint8_t requested_hardware_ = 0;  // 0 auto, 1 DMG, 2 CGB
+    bool double_speed_ = false;
+    uint8_t key1_prepare_ = 0;
+
+    // Boot ROM: dmg_boot_ = 0x100 bytes, cgb_boot_ = 0x900 bytes
+    std::vector<uint8_t> dmg_boot_;
+    std::vector<uint8_t> cgb_boot_;
+    bool boot_enabled_ = false;
+    bool boot_cgb_active_ = false;
+
+    // OAM DMA
+    uint8_t dma_source_ = 0;
+    uint8_t dma_index_ = 0;
+    uint8_t dma_remaining_ = 0;
+    uint8_t dma_delay_ = 0;
+
+    // VRAM DMA (CGB)
+    uint16_t hdma_source_ = 0;
+    uint16_t hdma_dest_ = 0;
+    uint8_t hdma_blocks_ = 0x7F;  // remaining blocks - 1 (0x7F -> reads 0xFF)
+    uint8_t hdma_active_ = 0;
+    uint8_t hdma_gdma_ = 0;       // general-purpose transfer (all blocks)
+    uint8_t hdma_busy_ = 0;       // a 16-byte block is being transferred
+    uint8_t hdma_start_delay_ = 0;  // transfer starts after the current access
+    uint8_t hdma_block_pos_ = 0;  // bytes transferred in the current block
+    uint16_t hdma_pause_ = 0;     // legacy pause counter (kept at 0)
+    uint8_t hdma_dot_accum_ = 0;  // base-clock dots into the current byte
+
+    uint32_t instruction_count_ = 0;
+    uint64_t tick_count_ = 0;
+    bool cpu_step_active_ = false;
+    bool stalling_cpu_ = false;
+
+    // APU frame-sequencer edge detector
+    uint8_t fs_prev_ = 0;
+
+    void init_io();
+    const std::vector<uint8_t>& active_boot_rom() const {
+        return boot_cgb_active_ ? cgb_boot_ : dmg_boot_;
+    }
+    bool dma_bus_conflict(uint16_t addr) const {
+        if (dma_remaining_ == 0 || dma_delay_ != 0) return false;
+        // OAM DMA only conflicts with VRAM and OAM accesses; ROM, WRAM, IO,
+        // HRAM and IE remain accessible to the CPU.
+        return (addr >= 0x8000 && addr < 0xA000) || (addr >= 0xFE00 && addr < 0xFEA0);
+    }
+    uint8_t read_raw(uint16_t addr);
+    void write_raw(uint16_t addr, uint8_t value);
+    uint8_t read_wram(uint16_t addr);
+    void write_wram(uint16_t addr, uint8_t value);
+    uint8_t read_io(uint8_t reg);
+    void write_io(uint8_t reg, uint8_t value);
+    void tick_dma();
+    bool hdma_bus_owned() const {
+        return hdma_active_ != 0 && hdma_busy_ != 0 && hdma_start_delay_ == 0;
+    }
+    void stall_cpu_bus();
+    void tick_hdma_dot();
+    void transfer_hdma_byte();
+    void start_hdma_block();
+    void tick_hdma(int base_cycles);
+    void finish_hdma_block();
+    void abort_hdma();
+    uint8_t hdma5_status() const;
+    void serialize(StateIO& s);
+    static uint32_t state_checksum(const uint8_t* data, size_t len);
+};
+
+}  // namespace polycore::gb

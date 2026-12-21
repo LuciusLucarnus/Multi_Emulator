@@ -1,0 +1,112 @@
+#include "polycore/gb/timer.hpp"
+
+namespace polycore::gb {
+
+namespace {
+// Counter bits selected by TAC bits 0-1 (4096 Hz, 262144 Hz, 65536 Hz, 16384 Hz).
+constexpr int kClockBits[4] = {9, 3, 5, 7};
+}  // namespace
+
+Timer::Timer(IrqSink* irq) : irq_(irq) { reset(); }
+
+void Timer::reset(bool post_boot) {
+    // Post-boot value of DIV is 0xAB on DMG/CGB hardware; a boot ROM starts
+    // from the power-on value 0.
+    counter_ = post_boot ? 0xABCC : 0x0000;
+    tima_ = 0;
+    tma_ = 0;
+    tac_ = 0;
+    overflow_delay_ = 0;
+    prev_signal_ = 0;
+}
+
+uint8_t Timer::selected_bit() const {
+    return uint8_t((counter_ >> kClockBits[tac_ & 0x03]) & 1);
+}
+
+uint8_t Timer::read(uint8_t reg) const {
+    switch (reg) {
+        case 0: return uint8_t(counter_ >> 8);
+        case 1: return tima_;
+        case 2: return tma_;
+        case 3: return uint8_t(0xF8 | tac_);
+        default: return 0xFF;
+    }
+}
+
+void Timer::write(uint8_t reg, uint8_t value) {
+    switch (reg) {
+        case 0: {
+            // Resetting DIV can create a falling edge on the TAC-selected bit
+            // and clock TIMA once (same effect as a normal counter edge).
+            const bool was_high = (tac_ & 0x04) != 0 && selected_bit() != 0;
+            counter_ = 0;
+            if (was_high) increment_tima();
+            prev_signal_ = 0;
+            break;
+        }
+        case 1:
+            // Writing TIMA during the reload window cancels the reload and IRQ.
+            tima_ = value;
+            overflow_delay_ = 0;
+            break;
+        case 2:
+            tma_ = value;
+            break;
+        case 3:
+            tac_ = uint8_t(value & 0x07);
+            prev_signal_ = (tac_ & 0x04) ? selected_bit() : 0;
+            break;
+        default:
+            break;
+    }
+}
+
+void Timer::increment_tima() {
+    if (tima_ == 0xFF) {
+        tima_ = 0x00;
+        overflow_delay_ = 4;
+    } else {
+        ++tima_;
+    }
+}
+
+void Timer::tick_one() {
+    if (overflow_delay_ != 0) {
+        --overflow_delay_;
+        if (overflow_delay_ == 0) {
+            tima_ = tma_;
+            if (irq_) irq_->request_irq(kIrqTimer);
+        }
+    }
+
+    const uint16_t old_counter = counter_;
+    ++counter_;
+
+    if (tac_ & 0x04) {
+        const int bit = kClockBits[tac_ & 0x03];
+        const uint8_t signal = uint8_t((counter_ >> bit) & 1);
+        (void)old_counter;
+        if (prev_signal_ && !signal) {
+            increment_tima();
+        }
+        prev_signal_ = signal;
+    }
+}
+
+void Timer::tick(int t_cycles) {
+    for (int i = 0; i < t_cycles; ++i) {
+        tick_one();
+    }
+}
+
+void Timer::serialize(StateIO& s) {
+    s.value(counter_);
+    s.value(tima_);
+    s.value(tma_);
+    s.value(tac_);
+    s.value(overflow_delay_);
+    s.value(prev_signal_);
+}
+
+}  // namespace polycore::gb

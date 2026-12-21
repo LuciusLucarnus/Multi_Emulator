@@ -1,0 +1,323 @@
+// PolyCore GB adapter - glue between the C API in gb_adapter.hpp and the C++
+// GameBoy class. See gb_adapter.hpp for the "plug point" notes.
+
+#include "polycore/gb/gb_adapter.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "polycore/gb/gameboy.hpp"
+
+struct GbCore {
+    polycore::gb::GameBoy gb;
+    GbHostCallbacks callbacks{nullptr, nullptr, nullptr};
+    std::string last_error;
+    uint32_t debug[10] = {};
+    void* serial_user = nullptr;
+    GbSerialCallback serial_callback = nullptr;
+};
+
+namespace {
+
+void gb_serial_trampoline(void* user, uint8_t sent, uint8_t received) {
+    GbCore* core = static_cast<GbCore*>(user);
+    if (core && core->serial_callback) {
+        core->serial_callback(core->serial_user, sent, received);
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+GbCore* gb_create(void) {
+    return new GbCore();
+}
+
+void gb_destroy(GbCore* core) {
+    delete core;
+}
+
+void gb_set_callbacks(GbCore* core, GbHostCallbacks callbacks) {
+    if (!core) return;
+    core->callbacks = callbacks;
+}
+
+int gb_load_rom(GbCore* core, const uint8_t* rom, size_t size) {
+    if (!core) return 0;
+    core->last_error.clear();
+    if (!rom && size != 0) {
+        core->last_error = "null ROM pointer";
+        return 0;
+    }
+    std::vector<uint8_t> data(rom, rom + size);
+    std::string error;
+    if (!core->gb.load_rom(std::move(data), &error)) {
+        core->last_error = error;
+        return 0;
+    }
+    return 1;
+}
+
+#ifndef __EMSCRIPTEN__
+int gb_load_rom_file(GbCore* core, const char* path) {
+    if (!core || !path) return 0;
+    std::FILE* f = std::fopen(path, "rb");
+    if (!f) {
+        core->last_error = "cannot open ROM file";
+        return 0;
+    }
+    std::fseek(f, 0, SEEK_END);
+    const long size = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    std::vector<uint8_t> data(size > 0 ? size_t(size) : 0);
+    const size_t got = data.empty() ? 0 : std::fread(data.data(), 1, data.size(), f);
+    std::fclose(f);
+    if (size < 0 || got != data.size()) {
+        core->last_error = "cannot read ROM file";
+        return 0;
+    }
+    return gb_load_rom(core, data.data(), data.size());
+}
+#endif
+
+void gb_reset(GbCore* core) {
+    if (!core) return;
+    core->gb.reset();
+}
+
+int gb_set_boot_rom(GbCore* core, const uint8_t* data, size_t size) {
+    if (!core || (!data && size != 0)) return 0;
+    core->last_error.clear();
+    std::vector<uint8_t> blob(data, data + size);
+    std::string error;
+    if (!core->gb.set_boot_rom(std::move(blob), &error)) {
+        core->last_error = error;
+        return 0;
+    }
+    return 1;
+}
+
+int gb_boot_rom_active(const GbCore* core) {
+    return core && core->gb.boot_rom_active() ? 1 : 0;
+}
+
+int gb_set_hardware_mode(GbCore* core, int mode) {
+    if (!core) return 0;
+    core->last_error.clear();
+    std::string error;
+    if (!core->gb.set_hardware_mode(mode, &error)) {
+        core->last_error = error;
+        return 0;
+    }
+    return 1;
+}
+
+void gb_set_serial_callback(GbCore* core, void* user, GbSerialCallback callback) {
+    if (!core) return;
+    core->serial_user = user;
+    core->serial_callback = callback;
+    polycore::gb::Serial::Callbacks cbs;
+    cbs.user = core;
+    cbs.on_transfer = callback ? gb_serial_trampoline : nullptr;
+    core->gb.set_serial_callbacks(cbs);
+}
+
+int gb_serial_send_byte(GbCore* core, uint8_t value) {
+    return core && core->gb.serial_send_byte(value) ? 1 : 0;
+}
+
+int gb_serial_connect(GbCore* core, GbCore* peer) {
+    if (!core || !peer || core == peer) return 0;
+    core->gb.connect_serial(peer->gb);
+    return 1;
+}
+
+int gb_serial_disconnect(GbCore* core) {
+    if (!core) return 0;
+    core->gb.disconnect_serial();
+    return 1;
+}
+
+uint8_t gb_bus_read(GbCore* core, uint16_t addr) {
+    return core ? core->gb.read(addr) : 0xFF;
+}
+
+void gb_bus_write(GbCore* core, uint16_t addr, uint8_t value) {
+    if (core) core->gb.write(addr, value);
+}
+
+int gb_run_frame(GbCore* core) {
+    if (!core) return 0;
+    const int cycles = core->gb.run_frame();
+    auto& samples = core->gb.audio_samples();
+    const size_t frames = samples.size() / 2;
+    if (core->callbacks.on_audio) {
+        core->callbacks.on_audio(core->callbacks.user, samples.data(), frames);
+    }
+    if (core->callbacks.on_frame) {
+        core->callbacks.on_frame(core->callbacks.user, core->gb.framebuffer(), 160, 144,
+                                 samples.empty() ? nullptr : samples.data(), frames);
+    }
+    samples.clear();
+    return cycles;
+}
+
+int gb_run_frame_raw(GbCore* core) {
+    return core ? core->gb.run_frame() : 0;
+}
+
+int gb_step_instruction(GbCore* core) {
+    return core ? core->gb.step_instruction() : 0;
+}
+
+void gb_set_buttons(GbCore* core, uint8_t button_mask) {
+    if (core) core->gb.set_buttons(button_mask);
+}
+
+int gb_is_loaded(const GbCore* core) {
+    return core && core->gb.loaded() ? 1 : 0;
+}
+
+int gb_is_cgb(const GbCore* core) {
+    return core && core->gb.is_cgb() ? 1 : 0;
+}
+
+int gb_is_hardware_cgb(const GbCore* core) {
+    return core && core->gb.hardware_cgb() ? 1 : 0;
+}
+
+int gb_is_dmg_compat(const GbCore* core) {
+    return core && core->gb.dmg_compat() ? 1 : 0;
+}
+
+const char* gb_last_error(const GbCore* core) {
+    return core ? core->last_error.c_str() : "";
+}
+
+size_t gb_save_state(GbCore* core, uint8_t* out, size_t capacity) {
+    if (!core) return 0;
+    const std::vector<uint8_t> data = core->gb.save_state();
+    if (out && capacity >= data.size()) {
+        std::copy(data.begin(), data.end(), out);
+    }
+    return data.size();
+}
+
+int gb_load_state(GbCore* core, const uint8_t* data, size_t size) {
+    if (!core || !data) return 0;
+    std::vector<uint8_t> blob(data, data + size);
+    std::string error;
+    if (!core->gb.load_state(blob, &error)) {
+        core->last_error = error;
+        return 0;
+    }
+    return 1;
+}
+
+size_t gb_get_save_ram_size(const GbCore* core) {
+    return core ? core->gb.cartridge().save_ram_size() : 0;
+}
+
+size_t gb_read_save_ram(GbCore* core, uint8_t* out, size_t capacity) {
+    if (!core) return 0;
+    const std::vector<uint8_t> ram = core->gb.save_ram();
+    if (out && capacity >= ram.size()) {
+        std::copy(ram.begin(), ram.end(), out);
+    }
+    return ram.size();
+}
+
+int gb_write_save_ram(GbCore* core, const uint8_t* data, size_t size) {
+    if (!core || (!data && size != 0)) return 0;
+    std::vector<uint8_t> ram(data, data + size);
+    return core->gb.load_save_ram(ram) ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Video / audio buffers
+// ---------------------------------------------------------------------------
+
+const uint32_t* gb_framebuffer(GbCore* core) {
+    return core ? core->gb.framebuffer() : nullptr;
+}
+
+const int16_t* gb_audio_data(GbCore* core) {
+    if (!core) return nullptr;
+    const auto& samples = core->gb.audio_samples();
+    return samples.empty() ? nullptr : samples.data();
+}
+
+size_t gb_audio_frames(GbCore* core) {
+    return core ? core->gb.audio_samples().size() / 2 : 0;
+}
+
+void gb_clear_audio(GbCore* core) {
+    if (core) core->gb.clear_audio_samples();
+}
+
+// ---------------------------------------------------------------------------
+// Frame loop + debugger helpers
+// ---------------------------------------------------------------------------
+
+int gb_frame_complete(GbCore* core) {
+    return core && core->gb.ppu().frame_complete() ? 1 : 0;
+}
+
+void gb_clear_frame_complete(GbCore* core) {
+    if (core) core->gb.ppu().clear_frame_complete();
+}
+
+int gb_frame_budget(GbCore* core) {
+    if (!core) return 0;
+    const int lcd_on = core->gb.ppu().lcd_enabled() ? 1 : 0;
+    return lcd_on ? polycore::gb::GameBoy::kCyclesPerFrame * 4
+                  : polycore::gb::GameBoy::kCyclesPerFrame;
+}
+
+uint32_t gb_instruction_count(GbCore* core) {
+    return core ? core->gb.instruction_count() : 0;
+}
+
+const uint32_t* gb_debug_u32(GbCore* core) {
+    if (!core) return nullptr;
+    namespace gb = polycore::gb;
+    const gb::GameBoy& machine = core->gb;
+    const gb::CPU& cpu = machine.cpu();
+    const gb::PPU& ppu = machine.ppu();
+    uint32_t* d = core->debug;
+    d[0] = uint32_t(cpu.a) | (uint32_t(cpu.f) << 8) | (uint32_t(cpu.b) << 16) | (uint32_t(cpu.c) << 24);
+    d[1] = uint32_t(cpu.d) | (uint32_t(cpu.e) << 8) | (uint32_t(cpu.h) << 16) | (uint32_t(cpu.l) << 24);
+    d[2] = uint32_t(cpu.sp) | (uint32_t(cpu.pc) << 16);
+    d[3] = (cpu.ime ? 0x01u : 0u) | (cpu.ei_pending ? 0x02u : 0u) |
+           (cpu.halted ? 0x04u : 0u) | (cpu.halt_bug ? 0x08u : 0u) |
+           (cpu.locked ? 0x10u : 0u) | (machine.is_cgb() ? 0x20u : 0u) |
+           (machine.double_speed() ? 0x40u : 0u) | (ppu.lcd_enabled() ? 0x80u : 0u) |
+           (ppu.frame_complete() ? 0x100u : 0u) |
+           (machine.boot_rom_active() ? 0x200u : 0u) |
+           (machine.dmg_compat() ? 0x400u : 0u) |
+           (machine.hardware_cgb() ? 0x800u : 0u);
+    d[4] = uint32_t(ppu.mode()) | (uint32_t(ppu.line()) << 8) | (uint32_t(ppu.dot()) << 16);
+    uint32_t mapper_id = 5;  // unsupported
+    switch (machine.mapper()) {
+        case gb::Mapper::RomOnly: mapper_id = 0; break;
+        case gb::Mapper::MBC1: mapper_id = 1; break;
+        case gb::Mapper::MBC3: mapper_id = 2; break;
+        case gb::Mapper::MBC5: mapper_id = 3; break;
+        case gb::Mapper::MBC2: mapper_id = 4; break;
+        case gb::Mapper::Unsupported: mapper_id = 5; break;
+    }
+    d[5] = mapper_id;
+    d[6] = uint32_t(machine.cartridge().rom_banks());
+    d[7] = uint32_t(machine.cartridge().ram().size());
+    const gb::CartridgeHeader& h = machine.header();
+    d[8] = uint32_t(h.cgb_flag) | (uint32_t(h.cart_type) << 8) |
+           (h.has_battery ? (1u << 16) : 0u) | (h.has_rtc ? (1u << 17) : 0u) |
+           (h.has_rumble ? (1u << 18) : 0u);
+    d[9] = 0;
+    return d;
+}
+
+}  // extern "C"

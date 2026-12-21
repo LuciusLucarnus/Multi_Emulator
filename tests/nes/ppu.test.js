@@ -501,14 +501,27 @@ test('PPU save state/load state round-trips registers, RAM and timing', () => {
   ppu.stepDots(5000);
   const snapshot = ppu.saveState();
   const before = JSON.stringify(ppu.saveState());
+  const snapshotFrame = ppu.framebuffer.slice();
+  const snapshotPos = { scanline: ppu.scanline, dot: ppu.dot, frame: ppu.frame, v: ppu.v, t: ppu.t, x: ppu.x };
+  assert.equal(snapshot.framebuffer.format, 'nes-palette-rle-v1', 'framebuffer is stored as palette-index RLE');
+  assert.equal(typeof snapshot.framebuffer.data, 'string');
+  assert.ok(snapshot.framebuffer.data.length < 20000, 'compact framebuffer payload');
   ppu.stepDots(40000);
   ppu.renderScanline(0);
   const afterState = JSON.stringify(ppu.saveState());
-  const afterFrame = ppu.framebuffer.slice();
 
-  const restored = createPpuFixture().ppu;
+  // Same CHR fixture as the source PPU so the scene renders identically.
+  const restored = setupStandardPpu().ppu;
+  restored.framebuffer.fill(0);
   restored.loadState(snapshot);
   assert.equal(JSON.stringify(restored.saveState()), before);
+  assert.equal(bytesEqual(restored.framebuffer, snapshotFrame), true, 'framebuffer restored immediately');
+  assert.equal(restored.scanline, snapshotPos.scanline);
+  assert.equal(restored.dot, snapshotPos.dot);
+  assert.equal(restored.frame, snapshotPos.frame);
+  assert.equal(restored.v, snapshotPos.v);
+  assert.equal(restored.t, snapshotPos.t);
+  assert.equal(restored.x, snapshotPos.x);
   restored.stepDots(40000);
   restored.renderScanline(0);
   assert.equal(JSON.stringify(restored.saveState()), afterState);
@@ -517,4 +530,45 @@ test('PPU save state/load state round-trips registers, RAM and timing', () => {
     true,
     'rendered scanline matches after restore',
   );
+});
+
+test('PPU loadState accepts compact RLE and legacy base64 framebuffers and rejects damaged ones', () => {
+  const { ppu } = createPpuFixture();
+  const snapshot = ppu.saveState();
+  assert.equal(snapshot.framebuffer.format, 'nes-palette-rle-v1');
+  const rle = (data) => ({ format: 'nes-palette-rle-v1', data: Buffer.from(data).toString('base64') });
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: 'not base64!' }), /Invalid PPU framebuffer/);
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: 'AAAA' }), /Invalid PPU framebuffer/);
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: 42 }), /Invalid PPU framebuffer/);
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: { format: 'other', data: snapshot.framebuffer.data } }), /Invalid PPU framebuffer/);
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: { format: 'nes-palette-rle-v1' } }), /Invalid PPU framebuffer/);
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: rle([0, 1]) }), /Invalid PPU framebuffer/, 'too few pixels');
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: rle([64, 255]) }), /Invalid PPU framebuffer/, 'palette index out of range');
+  assert.throws(() => ppu.loadState({ ...snapshot, framebuffer: rle([0, 0]) }), /Invalid PPU framebuffer/, 'zero-length run');
+
+  // Legacy states stored 245,760 RGBA bytes as raw base64.
+  const legacyPpu = createPpuFixture().ppu;
+  for (let i = 0; i < legacyPpu.framebuffer.length; i += 4) {
+    legacyPpu.framebuffer[i] = (i / 4) & 0xff;
+    legacyPpu.framebuffer[i + 1] = 0x33;
+    legacyPpu.framebuffer[i + 2] = 0x77;
+    legacyPpu.framebuffer[i + 3] = 255;
+  }
+  const legacyBase64 = Buffer.from(legacyPpu.framebuffer).toString('base64');
+  assert.equal(legacyBase64.length, 327680);
+  const restoredLegacy = createPpuFixture().ppu;
+  restoredLegacy.loadState({ ...snapshot, framebuffer: legacyBase64 });
+  assert.equal(bytesEqual(restoredLegacy.framebuffer, legacyPpu.framebuffer), true, 'legacy base64 framebuffer loads');
+
+  // Non-palette colours cannot be RLE-encoded and fall back to raw base64.
+  const odd = createPpuFixture().ppu;
+  odd.framebuffer.set([1, 2, 3, 255], 0);
+  const oddState = odd.saveState();
+  assert.equal(typeof oddState.framebuffer, 'string', 'non-palette pixel uses the legacy fallback');
+  const restoredOdd = createPpuFixture().ppu;
+  restoredOdd.loadState(oddState);
+  assert.deepEqual([...restoredOdd.framebuffer.slice(0, 4)], [1, 2, 3, 255]);
+
+  const { framebuffer: _omitted, ...legacy } = snapshot;
+  assert.doesNotThrow(() => ppu.loadState(legacy), 'states without a framebuffer still load');
 });

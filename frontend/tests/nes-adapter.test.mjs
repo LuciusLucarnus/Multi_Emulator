@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { NesAdapter, toNesButtons, disassemble6502 } from '../src/nes-adapter.js';
+import { renderNesScreen } from '../../debugger/src/nes-graphics.js';
 import { createCore } from '../src/core-registry.js';
 import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
-import { makeInesRom, assembleNesRom } from '../../tests/helpers/fixtures.js';
+import { NES_PALETTE_RGB } from '../../systems/nes/index.js';
+import { makeInesRom, assembleNesRom, bytesEqual } from '../../tests/helpers/fixtures.js';
+
+const fbBytes = (core) => Uint8Array.from(core.getFramebuffer());
 
 const NES = findSystem('nes');
 const DEMO_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-demo.nes', import.meta.url)));
@@ -204,7 +208,8 @@ test('debug snapshot exposes 6502 registers, flags, counters and memory access',
   assert.equal(snap.halted, false);
   assert.equal(snap.haltReason, null);
   assert.equal(snap.frames, 0);
-  assert.ok(snap.ticks >= 7);
+  assert.equal(snap.ticks, 0);
+  assert.equal(snap.instructions, 0);
   assert.equal(snap.romSize, rom.length);
   assert.match(snap.romHash, /^[0-9A-F]{8}$/);
   assert.deepEqual(snap.mapper, { id: 0, name: 'NROM' });
@@ -405,6 +410,8 @@ test('reset clears CPU, RAM, counters and keeps the ROM; loadROM swaps the cartr
   core.reset();
   const snap = core.getDebugSnapshot();
   assert.equal(snap.frames, 0);
+  assert.equal(snap.ticks, 0, 'ticks restart at 0 after reset');
+  assert.equal(snap.instructions, 0);
   assert.equal(snap.registers.A, 0);
   assert.equal(snap.registers.SP, 0xfd);
   assert.equal(snap.registers.P, 0x24);
@@ -421,6 +428,446 @@ test('reset clears CPU, RAM, counters and keeps the ROM; loadROM swaps the cartr
   const swapped = core.getDebugSnapshot();
   assert.equal(swapped.registers.PC, reset);
   assert.equal(swapped.frames, 0);
+  assert.equal(swapped.ticks, 0);
   assert.notEqual(swapped.romHash, hash);
   assert.equal(swapped.romSize, rom.length);
+});
+
+// ------------------------------------------------------------------ BRK / JAM halt
+
+test('BRK stops the frame with stopped:brk, then the CPU continues at the IRQ vector', async () => {
+  const { rom, symbols } = assembleNesRom(
+    'reset:\n' +
+      '  LDA #$01\n' +
+      '  STA $10\n' +
+      'brkpoint:\n' +
+      '  BRK\n' +
+      '  NOP\n' +
+      '  LDA #$02\n' +
+      '  STA $11\n' +
+      'loop:\n' +
+      '  JMP loop\n' +
+      'handler:\n' +
+      '  INC $12\n' +
+      '  RTI\n',
+    { irq: 'handler' },
+  );
+  const brkAt = symbols.get('BRKPOINT');
+  const handler = symbols.get('HANDLER');
+  const loop = symbols.get('LOOP');
+
+  const core = await createCore({ system: NES, rom });
+  const first = core.runFrame(0);
+  assert.equal(first.stopped, 'brk');
+  assert.equal(first.brk, brkAt);
+  assert.equal(first.breakpoint, null);
+  assert.equal(first.frames, 0, 'BRK stops the frame early');
+  assert.equal(first.instructions, 3, 'LDA, STA and BRK');
+  assert.equal(first.cycles, 12, '2 + 3 + 7 cycles');
+  assert.equal(core.isHalted(), false);
+  assert.equal(core.getDebugSnapshot().halted, false);
+  assert.equal(core.getDebugSnapshot().haltReason, null);
+  assert.equal(core.getDebugSnapshot().registers.PC, handler);
+  assert.equal(core.readMemory(0x10, 1)[0], 1);
+  assert.equal(core.readMemory(0x11, 1)[0], 0);
+
+  // Emulation is not frozen: the next frame runs the handler, RTI and the rest.
+  const second = core.runFrame(0);
+  assert.equal(second.stopped, 'frame');
+  assert.equal(second.frames, 1);
+  assert.equal(core.readMemory(0x11, 1)[0], 2, 'code after BRK runs');
+  assert.equal(core.readMemory(0x12, 1)[0], 1, 'IRQ handler ran');
+  assert.equal(core.isHalted(), false);
+  assert.equal(core.getDebugSnapshot().registers.PC, loop);
+  assert.ok(second.ticks > first.ticks);
+
+  // A breakpoint on the BRK address wins first, then resumes into BRK.
+  const withBp = await createCore({ system: NES, rom });
+  withBp.setBreakpoints([brkAt]);
+  const stoppedBefore = withBp.runFrame(0);
+  assert.equal(stoppedBefore.stopped, 'breakpoint');
+  assert.equal(stoppedBefore.breakpoint, brkAt);
+  assert.equal(stoppedBefore.brk, null);
+  const resumed = withBp.runFrame(0);
+  assert.equal(resumed.stopped, 'brk');
+  assert.equal(resumed.brk, brkAt);
+
+  // stepInstruction reports BRK too and leaves the CPU running.
+  const stepper = await createCore({ system: NES, rom });
+  stepper.stepInstruction(); // LDA #$01
+  stepper.stepInstruction(); // STA $10
+  const step = stepper.stepInstruction(); // BRK
+  assert.equal(step.executed, true);
+  assert.equal(step.halted, false);
+  assert.equal(step.brk, true);
+  assert.equal(step.brkAddress, brkAt);
+  assert.equal(step.pc, handler);
+  assert.equal(stepper.isHalted(), false);
+  const next = stepper.stepInstruction(); // INC $12
+  assert.equal(next.brk, false);
+  assert.equal(next.brkAddress, null);
+  assert.equal(stepper.readMemory(0x12, 1)[0], 1);
+});
+
+test('JAM freezes the 6502: isHalted, stopped:halt with 0 cycles until reset', async () => {
+  const prg = new Uint8Array(16384).fill(0xea);
+  prg.set([0xa9, 0x05, 0x8d, 0x10, 0x00, 0x02], 0); // LDA #$05 / STA $0010 / JAM
+  prg[0x3ffa] = 0x00;
+  prg[0x3ffb] = 0x80;
+  prg[0x3ffc] = 0x00;
+  prg[0x3ffd] = 0x80;
+  prg[0x3ffe] = 0x00;
+  prg[0x3fff] = 0x80;
+  const rom = makeInesRom({ prg, chr: new Uint8Array(8192) });
+  const core = await createCore({ system: NES, rom });
+  const first = core.runFrame(0);
+  assert.equal(first.stopped, 'halt');
+  assert.equal(first.breakpoint, null);
+  assert.equal(first.brk, null);
+  assert.equal(first.cycles, 8, 'LDA #$05 (2) + STA abs (4) + JAM (2, then frozen)');
+  assert.equal(first.instructions, 3);
+  assert.equal(first.frames, 1);
+  assert.equal(first.ticks, 8);
+  assert.equal(core.isHalted(), true);
+  assert.equal(core.nes.cpu.halted, true);
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.halted, true);
+  assert.equal(snap.haltReason, 'halt');
+  assert.equal(snap.registers.PC, 0x8005, 'PC stays on the JAM opcode');
+  assert.equal(core.disassemble(0x8005, 1)[0].text, 'JAM');
+  assert.equal(core.readMemory(0x10, 1)[0], 5);
+
+  // Halted cores keep producing frames without CPU cycles or audio.
+  core.drainAudio();
+  const second = core.runFrame(0);
+  assert.equal(second.stopped, 'halt');
+  assert.equal(second.cycles, 0);
+  assert.equal(second.instructions, 0);
+  assert.equal(second.frames, 2);
+  assert.equal(second.ticks, 8, 'halted frames add no cycles');
+  assert.equal(core.drainAudio().length, 0);
+
+  // Stepping does nothing while halted; state save/load keeps the halt.
+  const blocked = core.stepInstruction();
+  assert.equal(blocked.executed, false);
+  assert.equal(blocked.halted, true);
+  assert.equal(blocked.brk, false);
+  assert.equal(blocked.cycles, 0);
+  assert.equal(blocked.pc, 0x8005);
+  assert.equal(blocked.text, 'JAM');
+  const saved = JSON.parse(JSON.stringify(core.saveState()));
+  core.reset();
+  assert.equal(core.isHalted(), false);
+  assert.equal(core.getDebugSnapshot().halted, false);
+  assert.equal(core.getDebugSnapshot().haltReason, null);
+  assert.equal(core.getDebugSnapshot().ticks, 0);
+  core.loadState(saved);
+  assert.equal(core.isHalted(), true);
+  assert.equal(core.getDebugSnapshot().haltReason, 'halt');
+  core.reset();
+  assert.equal(core.isHalted(), false);
+  const restarted = core.stepInstruction(); // LDA #$05
+  assert.equal(restarted.executed, true);
+  assert.equal(restarted.halted, false);
+});
+
+// ------------------------------------------------------------------ graphics views
+
+test('getGraphicsSnapshot returns side-effect-free PPU memory copies', async () => {
+  const core = await bootDemo();
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  const ppu = core.nes.ppu;
+  const before = core.getDebugSnapshot().ppu;
+  const gfx = core.getGraphicsSnapshot();
+  assert.equal(gfx.nametables instanceof Uint8Array, true);
+  assert.equal(gfx.nametables.length, 2048);
+  assert.equal(gfx.nametables2 instanceof Uint8Array, true);
+  assert.equal(gfx.nametables2.length, 2048);
+  assert.equal(gfx.pattern instanceof Uint8Array, true);
+  assert.equal(gfx.pattern.length, 0x2000);
+  assert.equal(gfx.oam instanceof Uint8Array, true);
+  assert.equal(gfx.oam.length, 256);
+  assert.equal(gfx.palette instanceof Uint8Array, true);
+  assert.equal(gfx.palette.length, 32);
+  assert.equal(gfx.paletteRgb instanceof Uint8Array, true);
+  assert.equal(gfx.paletteRgb.length, 192);
+  assert.equal(bytesEqual(gfx.paletteRgb, NES_PALETTE_RGB), true);
+  assert.equal(gfx.mirroring, 'vertical');
+  assert.equal(gfx.chrRam, false);
+  // Live scroll state from t/x (demo is not scrolled).
+  assert.equal(gfx.scrollX, ((ppu.t & 0x1f) << 3) | (ppu.x & 7));
+  assert.equal(gfx.scrollY, (((ppu.t >> 5) & 0x1f) << 3) | ((ppu.t >> 12) & 7));
+  assert.equal(gfx.scrollNtX, (ppu.t >> 10) & 1);
+  assert.equal(gfx.scrollNtY, (ppu.t >> 11) & 1);
+  assert.equal(gfx.scrollX, 0);
+  assert.equal(gfx.scrollY, 0);
+
+  // Every byte matches the live PPU memory.
+  for (let i = 0; i < 2048; i++) {
+    assert.equal(gfx.nametables[i], ppu.vram[i], `nametable ${i}`);
+    assert.equal(gfx.nametables2[i], ppu.vram[0x800 + i], `four-screen nametable bank ${i}`);
+  }
+  for (let i = 0; i < 0x2000; i++) assert.equal(gfx.pattern[i], ppu.ppuBusRead(i), `pattern ${i}`);
+  for (let i = 0; i < 256; i++) assert.equal(gfx.oam[i], ppu.oam[i], `oam ${i}`);
+  for (let i = 0; i < 32; i++) {
+    assert.equal(gfx.palette[i], ppu.palette[ppu.paletteIndex(0x3f00 + i)] & 0x3f, `palette ${i}`);
+  }
+  // Real demo data is in there: CHR tiles and a nametable written by the ROM.
+  assert.ok(gfx.pattern.some((value) => value !== 0), 'CHR ROM is not empty');
+  assert.ok(gfx.nametables.some((value) => value !== 0), 'nametable has tile data');
+  // Side-effect free: PPU registers, position and status are unchanged.
+  assert.deepEqual(core.getDebugSnapshot().ppu, before);
+  assert.equal(ppu.v, before.v);
+  assert.equal(ppu.w, before.w);
+
+  // Returned arrays are copies: mutating them must not touch the core.
+  const vramCopy = ppu.vram.slice();
+  const oamCopy = ppu.oam.slice();
+  const paletteCopy = ppu.palette.slice();
+  const chrCopy = gfx.pattern.slice();
+  gfx.nametables.fill(0xaa);
+  gfx.nametables2.fill(0xbb);
+  gfx.pattern.fill(0x55);
+  gfx.oam.fill(0x99);
+  gfx.palette.fill(0x11);
+  gfx.paletteRgb.fill(0x22);
+  assert.equal(bytesEqual(ppu.vram, vramCopy), true);
+  assert.equal(bytesEqual(ppu.oam, oamCopy), true);
+  assert.equal(bytesEqual(ppu.palette, paletteCopy), true);
+  const fresh = core.getGraphicsSnapshot();
+  assert.equal(bytesEqual(fresh.pattern, chrCopy), true);
+  assert.equal(bytesEqual(fresh.paletteRgb, NES_PALETTE_RGB), true);
+
+  // Palette folding: $3F10/$3F14/$3F18/$3F1C mirror $3F00/$04/$08/$0C.
+  ppu.paletteWrite(0x3f00, 0x0f);
+  ppu.paletteWrite(0x3f04, 0x21);
+  ppu.paletteWrite(0x3f0c, 0x30);
+  ppu.paletteWrite(0x3f10, 0x2a);
+  ppu.paletteWrite(0x3f11, 0x16);
+  ppu.paletteWrite(0x3f1c, 0x12);
+  const pal = core.getGraphicsSnapshot().palette;
+  assert.equal(pal[0x00], 0x2a, '$3F10 overwrote the universal backdrop');
+  assert.equal(pal[0x10], 0x2a, 'sprite backdrop mirrors $3F00');
+  assert.equal(pal[0x04], 0x21);
+  assert.equal(pal[0x11], 0x16);
+  assert.equal(pal[0x0c], 0x12, '$3F1C mirrors $3F0C');
+  assert.equal(pal[0x1c], 0x12);
+
+  // OAM is read from the live sprite page; control bits drive the labels.
+  ppu.oam.set([99, 0x2a, 0x61, 50], 128);
+  const oamGfx = core.getGraphicsSnapshot();
+  assert.deepEqual([...oamGfx.oam.slice(128, 132)], [99, 0x2a, 0x61, 50]);
+  assert.equal(oamGfx.backgroundTable, (ppu.ctrl & 0x10) ? 0x1000 : 0);
+  assert.equal(oamGfx.spriteTable, (ppu.ctrl & 0x08) ? 0x1000 : 0);
+  assert.equal(oamGfx.spriteHeight, (ppu.ctrl & 0x20) ? 16 : 8);
+
+  // Scroll fields follow the loopy registers t/x (coarse + fine + base nametable bits).
+  ppu.t = 3 | (17 << 5) | (1 << 10) | (5 << 12);
+  ppu.x = 6;
+  const scrolled = core.getGraphicsSnapshot();
+  assert.equal(scrolled.scrollX, (3 << 3) | 6);
+  assert.equal(scrolled.scrollY, (17 << 3) | 5);
+  assert.equal(scrolled.scrollNtX, 1);
+  assert.equal(scrolled.scrollNtY, 0);
+  ppu.t = 8 | (29 << 5) | (1 << 11) | (2 << 12);
+  ppu.x = 4;
+  const scrolled2 = core.getGraphicsSnapshot();
+  assert.equal(scrolled2.scrollX, (8 << 3) | 4);
+  assert.equal(scrolled2.scrollY, (29 << 3) | 2);
+  assert.equal(scrolled2.scrollNtX, 0);
+  assert.equal(scrolled2.scrollNtY, 1);
+
+  // CHR RAM cartridges: pattern reads come from the writable CHR RAM.
+  const chrPrg = new Uint8Array(16384);
+  chrPrg[0x3ffc] = 0x00;
+  chrPrg[0x3ffd] = 0x80;
+  chrPrg[0x3ffe] = 0x00;
+  chrPrg[0x3fff] = 0x80;
+  const chrRamCore = await createCore({ system: NES, rom: makeInesRom({ prg: chrPrg, chr: new Uint8Array(0) }) });
+  assert.equal(chrRamCore.getGraphicsSnapshot().chrRam, true);
+  chrRamCore.nes.ppu.ppuBusWrite(0x0123, 0x5a);
+  assert.equal(chrRamCore.getGraphicsSnapshot().pattern[0x0123], 0x5a);
+});
+
+test('the rendered tilemap from getGraphicsSnapshot matches the live PPU framebuffer', async () => {
+  const core = await bootDemo();
+  for (let i = 0; i < 5; i++) core.runFrame(0);
+  const gfx = core.getGraphicsSnapshot();
+  const rendered = renderNesScreen(gfx);
+  const fb = core.getFramebuffer();
+  assert.equal(rendered.length, fb.length);
+  for (let i = 0; i < fb.length; i++) {
+    if (rendered[i] !== fb[i]) {
+      const p = Math.floor(i / 4);
+      assert.fail(`pixel (${p % 256}, ${Math.floor(p / 256)}) channel ${i % 4}: rendered ${rendered[i]} vs framebuffer ${fb[i]}`);
+    }
+  }
+  // The demo has one visible sprite: hiding the overlay must change the image.
+  const noSprites = renderNesScreen(gfx, { sprites: false });
+  let changed = 0;
+  for (let i = 0; i < rendered.length; i += 4) {
+    if (rendered[i] !== noSprites[i] || rendered[i + 1] !== noSprites[i + 1] || rendered[i + 2] !== noSprites[i + 2]) changed++;
+  }
+  assert.ok(changed > 0, 'sprite overlay changes pixels');
+});
+
+test('readMemory is side-effect free for PPU, APU and controller registers ($2000-$401F)', async () => {
+  const { rom } = makeProgram();
+  const core = await createCore({ system: NES, rom, options: { audio: false } });
+  const nes = core.nes;
+  const ppu = nes.ppu;
+  const apu = nes.apu;
+
+  // State in which a normal PPU register read would clear flags and advance v.
+  ppu.writeReg(0, 0x80);
+  ppu.status |= 0x80; // vblank set
+  ppu.w = 1;
+  ppu.v = 0x2000;
+  ppu.readBuffer = 0x5a;
+  ppu.openBus = 0xa5;
+  const ppuBefore = {
+    status: ppu.status, w: ppu.w, v: ppu.v, t: ppu.t, x: ppu.x,
+    readBuffer: ppu.readBuffer, openBus: ppu.openBus,
+  };
+  const io = core.readMemory(0x2000, 0x20);
+  assert.equal(io[2] & 0x80, 0x80, '$2002 shows vblank');
+  assert.equal(io[2] & 0x1f, 0x05, '$2002 carries the open-bus low bits');
+  assert.equal(io[4], ppu.oam[ppu.oamAddr], '$2004 returns OAM[oamAddr]');
+  assert.equal(io[7], 0x5a, '$2007 returns the read buffer');
+  assert.equal(io[0x0a] & 0x80, 0x80, 'PPU registers mirror every 8 bytes');
+  assert.deepEqual({
+    status: ppu.status, w: ppu.w, v: ppu.v, t: ppu.t, x: ppu.x,
+    readBuffer: ppu.readBuffer, openBus: ppu.openBus,
+  }, ppuBefore, 'PPU status/w/v/readBuffer/openBus unchanged');
+
+  // APU $4015: the status is visible but the frame IRQ flag stays set.
+  apu.frameIrq = true;
+  assert.equal(core.readMemory(0x4015, 1)[0] & 0x40, 0x40, 'frame IRQ bit visible');
+  assert.equal(apu.frameIrq, true, 'frame IRQ flag still set after readMemory');
+  assert.equal(nes.bus.read8(0x4015) & 0x40, 0x40);
+  assert.equal(apu.frameIrq, false, 'a real bus read still clears the flag');
+
+  // Controller $4016/$4017: readMemory peeks without clocking the shift register.
+  nes.setController(0, 0x01); // A pressed
+  nes.writeStrobe(1);
+  nes.writeStrobe(0);
+  const shiftBefore = [...nes.shiftRegs];
+  const pads = core.readMemory(0x4016, 2);
+  assert.equal(pads[0], 0x41, 'controller 1 A bit');
+  assert.equal(pads[1], 0x40, 'controller 2 idle');
+  assert.deepEqual([...nes.shiftRegs], shiftBefore, 'shift registers untouched');
+  assert.equal(nes.bus.read8(0x4016), 0x41);
+  assert.equal(nes.shiftRegs[0], (shiftBefore[0] >> 1) | 0x80, 'a real read still clocks the controller');
+
+  // $4014 (OAM DMA) and $4018-$401F read as zero without triggering DMA.
+  const rest = core.readMemory(0x4000, 0x20);
+  assert.equal(rest[0x14], 0);
+  assert.equal(rest[0x18], 0);
+  assert.equal(rest[0x1f], 0);
+  assert.equal(nes.dmaCycles, 0, '$4014 read does not start OAM DMA');
+});
+
+// ------------------------------------------------------------------ framebuffer save states
+
+test('saveState carries the framebuffer and PPU position; loadState shows the picture immediately', async () => {
+  const core = await bootDemo();
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  for (let i = 0; i < 5; i++) core.runFrame(INPUT_BITS.RIGHT);
+  const state = JSON.parse(JSON.stringify(core.saveState()));
+  assert.equal(typeof state.ppu.framebuffer, 'object');
+  assert.equal(state.ppu.framebuffer.format, 'nes-palette-rle-v1');
+  assert.equal(typeof state.ppu.framebuffer.data, 'string');
+  assert.ok(state.ppu.framebuffer.data.length < 20000, 'RLE palette indices replace 327,680 base64 chars');
+  assert.ok(JSON.stringify(state).length < 100000, 'whole save state stays compact');
+  assert.equal(typeof state.ppu.scanline, 'number');
+  assert.equal(typeof state.ppu.dot, 'number');
+  assert.equal(typeof state.ppu.frame, 'number');
+  assert.equal(typeof state.ppu.v, 'number');
+  const savedFb = fbBytes(core);
+  const savedSnap = core.getDebugSnapshot();
+  assert.deepEqual([...core.readMemory(0, 2)], [55, 99]);
+
+  // Move the ship and render different frames.
+  for (let i = 0; i < 5; i++) core.runFrame(INPUT_BITS.LEFT);
+  assert.equal(bytesEqual(fbBytes(core), savedFb), false, 'framebuffer changed in the meantime');
+  assert.notDeepEqual([...core.readMemory(0, 2)], [55, 99]);
+
+  // Loading while paused restores picture, RAM and PPU position with no extra step.
+  core.loadState(state);
+  assert.equal(bytesEqual(fbBytes(core), savedFb), true, 'framebuffer is right immediately after loadState');
+  assert.deepEqual([...core.readMemory(0, 2)], [55, 99]);
+  const restored = core.getDebugSnapshot();
+  assert.deepEqual(restored.ppu, savedSnap.ppu);
+  assert.equal(restored.ticks, savedSnap.ticks);
+  assert.equal(restored.registers.PC, savedSnap.registers.PC);
+  assert.equal(restored.frames, savedSnap.frames);
+
+  // Resuming from the state continues identically (deterministic replay).
+  for (let i = 0; i < 3; i++) core.runFrame(INPUT_BITS.RIGHT);
+  const replayFb = fbBytes(core);
+  const replayRam = [...core.readMemory(0, 2)];
+  core.loadState(state);
+  for (let i = 0; i < 3; i++) core.runFrame(INPUT_BITS.RIGHT);
+  assert.equal(bytesEqual(fbBytes(core), replayFb), true);
+  assert.deepEqual([...core.readMemory(0, 2)], replayRam);
+
+  // States saved before round 3 (no framebuffer) still load; PPU/RAM state is
+  // restored, the picture keeps the current pixels until the next frame.
+  const legacy = JSON.parse(JSON.stringify(state));
+  delete legacy.ppu.framebuffer;
+  core.loadState(state);
+  for (let i = 0; i < 3; i++) core.runFrame(INPUT_BITS.LEFT);
+  const pixelsBeforeLegacyLoad = fbBytes(core);
+  core.loadState(legacy);
+  assert.deepEqual([...core.readMemory(0, 2)], [55, 99], 'RAM restored');
+  assert.equal(bytesEqual(fbBytes(core), pixelsBeforeLegacyLoad), true, 'old states keep current pixels');
+  // Round-3 states stored raw RGBA bytes as a 327,680-char base64 string.
+  const rawLegacy = JSON.parse(JSON.stringify(state));
+  rawLegacy.ppu.framebuffer = Buffer.from(savedFb).toString('base64');
+  assert.equal(rawLegacy.ppu.framebuffer.length, 327680);
+  core.loadState(state);
+  for (let i = 0; i < 2; i++) core.runFrame(INPUT_BITS.LEFT);
+  core.loadState(rawLegacy);
+  assert.equal(bytesEqual(fbBytes(core), savedFb), true, 'legacy base64 framebuffer restores the picture');
+
+  // Damaged variants are rejected with a readable error.
+  assert.throws(
+    () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: 'broken!' } }),
+    /Invalid PPU framebuffer/,
+  );
+  assert.throws(
+    () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: Buffer.from([0, 1, 2]).toString('base64') } }),
+    /Invalid PPU framebuffer/,
+  );
+  assert.throws(
+    () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: { format: 'other', data: state.ppu.framebuffer.data } } }),
+    /Invalid PPU framebuffer/,
+  );
+  assert.throws(
+    () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: { format: 'nes-palette-rle-v1', data: Buffer.from([64, 255]).toString('base64') } } }),
+    /Invalid PPU framebuffer/,
+  );
+});
+
+// ------------------------------------------------------------------ core mappers
+
+test('the adapter passes mapper 4 (MMC3) ROMs through to the shared core', async () => {
+  const rom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc3.nes', import.meta.url)));
+  const core = await bootDemo({ rom, options: { audio: false } });
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.mapper.id, 4);
+  assert.equal(snap.mapper.name, 'MMC3');
+  for (let i = 0; i < 6; i++) {
+    const result = core.runFrame(0);
+    assert.equal(result.stopped, 'frame');
+  }
+  const gfx = core.getGraphicsSnapshot();
+  assert.equal(gfx.nametables.length, 2048);
+  assert.equal(gfx.nametables2.length, 2048);
+  assert.ok(gfx.pattern.some((value) => value !== 0), 'CHR bank data is readable');
+  const state = JSON.parse(JSON.stringify(core.saveState()));
+  assert.equal(state.ppu.framebuffer.format, 'nes-palette-rle-v1');
+  assert.ok(state.mapper && typeof state.mapper === 'object');
+  core.loadState(state);
+  assert.deepEqual(core.getGraphicsSnapshot().pattern, gfx.pattern);
 });

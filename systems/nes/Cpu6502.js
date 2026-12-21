@@ -335,6 +335,11 @@ export class Cpu6502 extends CpuBase {
     this.nmiPending = false;
     this.irqLine = false;
     this.lastOpcode = 0;
+    this.halted = false;
+    this.haltReason = null;
+    /** True for the step() call that executed a BRK opcode; CPU keeps running. */
+    this.brkHit = false;
+    this.brkAddress = 0;
   }
 
   /** Trigger a non-maskable interrupt (edge). */
@@ -365,8 +370,12 @@ export class Cpu6502 extends CpuBase {
     this.irqLine = false;
     this.lastOpcode = 0;
     this.halted = false;
+    this.haltReason = null;
+    this.brkHit = false;
+    this.brkAddress = 0;
+    this.cycles = 0;
+    this.instructions = 0;
     this.pc = this.read16(0xfffc);
-    this.cycles = (this.cycles ?? 0) + 7;
   }
 
   getFlag(mask) {
@@ -435,6 +444,7 @@ export class Cpu6502 extends CpuBase {
 
   /** Execute one instruction and return the cycles it took. */
   step() {
+    this.brkHit = false;
     if (this.halted) return 0;
     if (this.nmiPending) {
       this.nmiPending = false;
@@ -444,6 +454,7 @@ export class Cpu6502 extends CpuBase {
       return this.endInstruction(this.interrupt(0xfffe, false));
     }
 
+    const instructionAddress = this.pc & 0xffff;
     const opcode = this.fetch8();
     this.lastOpcode = opcode;
     const op = OPCODES[opcode];
@@ -519,7 +530,10 @@ export class Cpu6502 extends CpuBase {
 
     // --- Memory-address instructions ---
     if (name === 'JAM') {
+      // Illegal JAM/KIL opcodes freeze the CPU; PC stays on the opcode.
+      this.pc = instructionAddress;
       this.halted = true;
+      this.haltReason = 'halt';
       cycles = 2;
     } else if (READ_OPS.has(name)) {
       if (op.mode !== 'imm') operand = this.read8(addr);
@@ -553,6 +567,8 @@ export class Cpu6502 extends CpuBase {
     } else if (name === 'BRK') {
       this.pc = (this.pc + 1) & 0xffff; // skip padding byte
       cycles = this.interrupt(0xfffe, true);
+      this.brkHit = true;
+      this.brkAddress = instructionAddress;
     } else {
       cycles = this.executeImplied(op, operand, cycles);
     }
@@ -912,6 +928,7 @@ export class Cpu6502 extends CpuBase {
       nmiPending: this.nmiPending,
       irqLine: this.irqLine,
       lastOpcode: this.lastOpcode,
+      haltReason: this.haltReason,
       decimalMode: this.decimalMode,
     };
   }
@@ -927,6 +944,9 @@ export class Cpu6502 extends CpuBase {
     this.nmiPending = state.nmiPending ?? false;
     this.irqLine = state.irqLine ?? false;
     this.lastOpcode = state.lastOpcode ?? 0;
+    this.haltReason = state.haltReason === 'halt' || state.haltReason === 'brk' ? state.haltReason : (this.halted ? 'halt' : null);
+    this.brkHit = false;
+    this.brkAddress = 0;
     if (typeof state.decimalMode === 'boolean') this.decimalMode = state.decimalMode;
   }
 }
