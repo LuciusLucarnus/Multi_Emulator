@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Minimal static server for PolyCore. No dependencies.
-// Serves /frontend/ and /debugger/ from the repository root and redirects / to
-// /frontend/. Usage: node frontend/serve.mjs   (PORT=3000 HOST=0.0.0.0 by default)
+// Serves /frontend/, /debugger/, /core/, /systems/ and the demo ROM under
+// /tests/roms/ from the repository root and redirects / to /frontend/.
+// Usage: node frontend/serve.mjs   (PORT=3000 HOST=0.0.0.0 by default)
 
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
@@ -12,7 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const ALLOWED = ['/frontend', '/debugger'];
+const ALLOWED = ['/frontend', '/debugger', '/core', '/systems', '/tests/roms'];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -25,6 +26,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.nes': 'application/octet-stream',
 };
 
 const server = http.createServer(async (req, res) => {

@@ -410,26 +410,43 @@ export class DebuggerPanel {
 
   _renderRegisters(snap, digits) {
     const r = snap.registers;
+    // 6502 snapshots (real NES core) carry A/X/Y/P/SP/PC; Mock-8 snapshots
+    // carry A/B/C/D/E/H/L/F + PC/SP and register pairs.
+    const arch = snap.arch === '6502' ? '6502' : 'mock';
     let html = '';
-    for (const name of REG_ORDER) {
-      const width = name === 'F' ? 2 : 2;
-      html += `<div class="dbg-reg"><span class="dbg-reg-name">${name}</span><span class="dbg-reg-value">${hex(r[name] ?? 0, width)}</span></div>`;
+    if (arch === '6502') {
+      for (const name of ['A', 'X', 'Y', 'P']) {
+        html += `<div class="dbg-reg"><span class="dbg-reg-name">${name}</span><span class="dbg-reg-value">${hex(r[name] ?? 0, 2)}</span></div>`;
+      }
+      html += `<div class="dbg-reg dbg-reg-wide dbg-reg-pc"><span class="dbg-reg-name">PC</span><span class="dbg-reg-value">${hex(r.PC ?? 0, digits)}</span></div>`;
+      html += `<div class="dbg-reg dbg-reg-wide"><span class="dbg-reg-name">SP</span><span class="dbg-reg-value">${hex(r.SP ?? 0, 2)}</span></div>`;
+    } else {
+      for (const name of REG_ORDER) {
+        html += `<div class="dbg-reg"><span class="dbg-reg-name">${name}</span><span class="dbg-reg-value">${hex(r[name] ?? 0, 2)}</span></div>`;
+      }
+      html += `<div class="dbg-reg dbg-reg-wide dbg-reg-pc"><span class="dbg-reg-name">PC</span><span class="dbg-reg-value">${hex(r.PC ?? 0, digits)}</span></div>`;
+      html += `<div class="dbg-reg dbg-reg-wide"><span class="dbg-reg-name">SP</span><span class="dbg-reg-value">${hex(r.SP ?? 0, digits)}</span></div>`;
     }
-    html += `<div class="dbg-reg dbg-reg-wide dbg-reg-pc"><span class="dbg-reg-name">PC</span><span class="dbg-reg-value">${hex(r.PC ?? 0, digits)}</span></div>`;
-    html += `<div class="dbg-reg dbg-reg-wide"><span class="dbg-reg-name">SP</span><span class="dbg-reg-value">${hex(r.SP ?? 0, digits)}</span></div>`;
     this.els.regs.innerHTML = html;
 
     const f = snap.flags || {};
-    const flagHtml = ['z', 'n', 'c'].map((key) => {
+    const flagDefs = arch === '6502'
+      ? [['n', 'Negative'], ['v', 'Overflow'], ['d', 'Decimal'], ['i', 'IRQ disable'], ['z', 'Zero'], ['c', 'Carry']]
+      : [['z', 'Zero'], ['n', 'Negative'], ['c', 'Carry']];
+    const flagHtml = flagDefs.map(([key, label]) => {
       const on = !!f[key];
-      const labels = { z: 'Zero', n: 'Negative', c: 'Carry' };
-      return `<span class="dbg-flag${on ? ' is-on' : ''}" title="${labels[key]} flag" aria-label="${labels[key]} flag ${on ? 'set' : 'clear'}">${key.toUpperCase()}</span>`;
+      return `<span class="dbg-flag${on ? ' is-on' : ''}" title="${label} flag" aria-label="${label} flag ${on ? 'set' : 'clear'}">${key.toUpperCase()}</span>`;
     }).join('');
     this.els.flags.innerHTML = flagHtml;
 
-    const pairs = snap.pairs || {};
-    const pairHtml = ['BC', 'DE', 'HL'].map((name) => `<span class="dbg-pair"><span class="dbg-pair-name">${name}</span>${hex(pairs[name] ?? 0, 4)}</span>`).join('');
-    this.els.pairs.innerHTML = pairHtml;
+    if (arch === '6502') {
+      this.els.pairs.innerHTML = '';
+      this.els.pairs.hidden = true;
+    } else {
+      const pairs = snap.pairs || {};
+      this.els.pairs.hidden = false;
+      this.els.pairs.innerHTML = ['BC', 'DE', 'HL'].map((name) => `<span class="dbg-pair"><span class="dbg-pair-name">${name}</span>${hex(pairs[name] ?? 0, 4)}</span>`).join('');
+    }
 
     this.els.counters.innerHTML = `
       <div class="dbg-counter"><span class="dbg-counter-label">Frame</span><span class="dbg-counter-value">${String(snap.frames ?? 0).padStart(6, '0')}</span></div>

@@ -3,7 +3,7 @@
 
 import { SYSTEMS, PHASES, findSystem, allRomExtensions, detectSystemByFilename, DEFAULT_SYSTEM_ID } from './systems.js';
 import { computeDisplaySize, formatScale, displayAspect, pixelAspect, parLabel } from './display.js';
-import { createCore } from './core-registry.js';
+import { createCore, coreIdForSystem } from './core-registry.js';
 import { buildDemoRom, DEMO_ROM_NAME } from './demo-rom.js';
 import {
   InputManager,
@@ -22,6 +22,8 @@ import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const NES_DEMO_URL = '../tests/roms/polycore-demo.nes';
+const NES_DEMO_NAME = 'polycore-demo.nes';
 
 const svg = (body, extra = '') => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra}>${body}</svg>`;
 
@@ -174,7 +176,10 @@ class App {
       const items = SYSTEMS.filter((s) => s.phase === phase.id);
       if (!items.length) continue;
       html += `<optgroup label="${escapeHtml(phase.label)}">`;
-      for (const s of items) html += `<option value="${s.id}">${escapeHtml(s.shortName)} — ${escapeHtml(s.name)}</option>`;
+      for (const s of items) {
+        const kind = coreIdForSystem(s.id) === 'mock' ? 'demo core' : 'real core';
+        html += `<option value="${s.id}">${escapeHtml(s.shortName)} · ${kind} — ${escapeHtml(s.name)}</option>`;
+      }
       html += '</optgroup>';
     }
     select.innerHTML = html;
@@ -476,28 +481,58 @@ class App {
   // ------------------------------------------------------------------ cores / ROMs
 
   async _loadDemo(system, { toast = true } = {}) {
-    const ok = await this._loadRomBytes(buildDemoRom(), DEMO_ROM_NAME, {
+    // Systems with a real core run their checked-in demo ROM (the real NES
+    // core runs tests/roms/polycore-demo.nes); everyone else runs Mock-8.
+    if (coreIdForSystem(system.id) !== 'mock') {
+      let bytes = null;
+      try {
+        const response = await fetch(NES_DEMO_URL, { cache: 'no-cache' });
+        if (response.ok) bytes = new Uint8Array(await response.arrayBuffer());
+      } catch {
+        bytes = null;
+      }
+      if (bytes && bytes.length) {
+        const ok = await this._loadRomBytes(bytes, NES_DEMO_NAME, {
+          source: 'demo',
+          targetSystem: system,
+          toastMessage: toast ? (label) => `Loaded PolyCore demo on ${system.shortName} · ${label}` : null,
+        });
+        if (ok) return true;
+        // Demo ROM unavailable or rejected: fall back to the Mock-8 demo.
+      }
+    }
+    return this._loadRomBytes(buildDemoRom(), DEMO_ROM_NAME, {
       source: 'demo',
       targetSystem: system,
-      toastMessage: toast ? `Loaded PolyCore demo on ${system.shortName} · Mock-8 demo core` : null,
+      coreId: 'mock',
+      toastMessage: toast ? (label) => `Loaded PolyCore demo on ${system.shortName} · ${label}` : null,
     });
-    return ok;
   }
 
-  async _loadRomBytes(bytes, name, { source = 'file', targetSystem = null, toastMessage = null } = {}) {
+  async _loadRomBytes(bytes, name, { source = 'file', targetSystem = null, toastMessage = null, coreId = null } = {}) {
     const target = targetSystem || this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
     const token = ++this._loadSeq;
     let core;
     try {
-      core = await createCore({ system: target, rom: bytes, options: { audio: true } });
+      core = await createCore({ system: target, rom: bytes, coreId, options: { audio: true } });
     } catch (error) {
       this._toast(`Could not start ${target.shortName}: ${error.message}`, 'error');
       return false;
     }
     if (token !== this._loadSeq) return false;
     this._adoptCore(core, target, name, bytes, source);
-    if (toastMessage) this._toast(toastMessage, source === 'file' ? 'ok' : 'info');
+    if (toastMessage) {
+      const message = typeof toastMessage === 'function' ? toastMessage(this._coreLabel(core)) : toastMessage;
+      this._toast(message, source === 'file' ? 'ok' : 'info');
+    }
     return true;
+  }
+
+  /** Human-readable core label: real core vs. Mock-8 demo core. */
+  _coreLabel(core = this.state.core) {
+    const info = (core && core.coreInfo) || {};
+    if (info.mock) return 'Mock-8 demo core';
+    return `real ${info.name || 'Core'} core`;
   }
 
   _adoptCore(core, system, romName, romBytes, source) {
@@ -539,11 +574,11 @@ class App {
     if (!sys || !core) return;
     this.els.systemSelect.value = sys.id;
     const s = sys.screen;
-    const coreName = (core.coreInfo && core.coreInfo.name) || 'Core';
-    this.els.systemMeta.textContent = `${sys.shortName} · ${s.width}×${s.height} · PAR ${parLabel(s)} · ${coreName} core`;
+    const label = this._coreLabel(core);
+    this.els.systemMeta.textContent = `${sys.shortName} · ${s.width}×${s.height} · PAR ${parLabel(s)} · ${label}`;
     this.els.romName.textContent = this.state.romName;
     if (this.els.romName.parentElement) {
-      this.els.romName.parentElement.title = `${this.state.romName} · ${coreName} core`;
+      this.els.romName.parentElement.title = `${this.state.romName} · ${label}`;
     }
     document.title = `${sys.shortName} · PolyCore`;
     if (this.settings.system !== sys.id) this._setSetting({ system: sys.id });
@@ -559,7 +594,7 @@ class App {
       const ok = await this._loadRomBytes(this.state.romBytes, this.state.romName, {
         source: 'file',
         targetSystem: sys,
-        toastMessage: `${sys.shortName} · ${this.state.romName} reloaded on the Mock-8 demo core`,
+        toastMessage: (label) => `${sys.shortName} · ${this.state.romName} reloaded · ${label}`,
       });
       if (!ok) this._revertSystemSelection();
     } else {
@@ -598,9 +633,9 @@ class App {
     await this._loadRomBytes(bytes, file.name, {
       source: 'file',
       targetSystem: target,
-      toastMessage: switched
-        ? `Loaded ${file.name} · switched to ${target.shortName} · Mock-8 demo core`
-        : `Loaded ${file.name} · Mock-8 demo core`,
+      toastMessage: (label) => switched
+        ? `Loaded ${file.name} · switched to ${target.shortName} · ${label}`
+        : `Loaded ${file.name} · ${label}`,
     });
   }
 
@@ -646,8 +681,7 @@ class App {
     const fps = running ? (this.state.fps > 0 ? this.state.fps : core.fps || 60) : 0;
     this.els.statusFps.textContent = `${fps.toFixed(1)} fps`;
     this.els.statusFps.title = 'Measured frames per second';
-    const coreName = (core.coreInfo && core.coreInfo.name) || 'Core';
-    this.els.statusCore.textContent = core.coreInfo && core.coreInfo.mock ? 'Mock-8 demo core' : `${coreName} core`;
+    this.els.statusCore.textContent = this._coreLabel(core);
   }
 
   _togglePause() {

@@ -1,0 +1,19 @@
+{
+  "name": "polycore",
+  "version": "0.1.0",
+  "description": "PolyCore – quelloffener Multi-Konsolen-Emulator (Phase 1: NES)",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:watch": "node --test --watch",
+    "start": "node scripts/serve.js",
+    "build": "node scripts/build.js",
+    "preview": "node scripts/serve.js --root dist",
+    "roms": "node scripts/make-test-rom.js"
+  }
+}

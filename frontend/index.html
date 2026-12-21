@@ -33,12 +33,12 @@
           <select id="system-select" aria-label="System"></select>
           <svg class="select-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.25L6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </div>
-        <div class="system-meta" id="system-meta">256×240 · PAR 8:7 · Mock-8 core</div>
+        <div class="system-meta" id="system-meta">NES · 256×240 · PAR 8:7 · real NES core</div>
       </div>
 
       <div class="topbar-actions">
         <button type="button" class="btn" id="open-rom-btn" aria-label="Open ROM file" title="Open a ROM file (Ctrl+O)"><span class="icon" data-icon="folder"></span><span class="btn-label">Open ROM</span></button>
-        <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Load built-in demo" title="Reload the built-in PolyCore demo (Mock-8)"><span class="icon" data-icon="cpu"></span><span class="btn-label">Demo</span></button>
+        <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Load built-in demo" title="Reload the built-in demo (real NES ROM, Mock-8 fallback)"><span class="icon" data-icon="cpu"></span><span class="btn-label">Demo</span></button>
         <span class="topbar-sep" aria-hidden="true"></span>
         <button type="button" class="btn" id="controls-btn" aria-label="Controls and remapping" aria-haspopup="dialog" title="Keyboard and gamepad bindings"><span class="icon" data-icon="sliders"></span><span class="btn-label">Controls</span></button>
         <button type="button" class="btn btn-toggle" id="debugger-toggle" aria-label="Toggle debugger" aria-pressed="false" aria-controls="debugger-dock" title="Toggle debugger (`)"><span class="icon" data-icon="bug"></span><span class="btn-label">Debugger</span></button>
@@ -55,7 +55,7 @@
             <div class="drop-card">
               <span class="drop-icon" data-icon="upload"></span>
               <strong>Drop ROM to load</strong>
-              <span>Any file runs on the built-in Mock-8 demo core. Nothing leaves this device.</span>
+              <span>.nes ROMs run on the real NES core; other files run on the built-in Mock-8 demo core. Nothing leaves this device.</span>
               <em>Use only ROMs you legally own.</em>
             </div>
           </div>
@@ -104,7 +104,7 @@
           <span class="status-sep" aria-hidden="true"></span>
           <span class="status-item" id="status-fps">60.0 fps</span>
           <span class="status-spacer"></span>
-          <span class="status-item status-core" id="status-core">Mock-8 demo core</span>
+          <span class="status-item status-core" id="status-core">real NES core</span>
         </div>
       </section>
 

@@ -1,9 +1,11 @@
 # PolyCore frontend + debugger
 
 Static web frontend and debugger for PolyCore. It runs in any modern browser
-with no build step and no npm dependencies. Every system in the selector is
-powered by the **Mock-8 demo core** until real cores are registered in
-`src/core-registry.js` (see [`src/core-interface.md`](./src/core-interface.md)).
+with no build step and no npm dependencies. The NES runs on the real core in
+`core/` + `systems/nes/` through `src/nes-adapter.js`; every other system in
+the selector uses the **Mock-8 demo core**. See
+[`src/core-interface.md`](./src/core-interface.md) for the core contract and
+the adapter notes.
 
 ## Start
 
@@ -16,8 +18,10 @@ python3 -m http.server 8080        # http://localhost:8080/frontend/
 ```
 
 `PORT=8080 node frontend/serve.mjs` changes the port. Keep the server rooted
-at the repository root: the page imports modules from `../debugger/src/`.
-Opening `index.html` directly via `file://` does not work (ES modules).
+at the repository root: the page imports modules from `../debugger/src/`, the
+real NES core from `/core/` and `/systems/`, and fetches the NES demo ROM from
+`/tests/roms/polycore-demo.nes` (`serve.mjs` allows those paths). Opening
+`index.html` directly via `file://` does not work (ES modules).
 
 ## Tests
 
@@ -27,19 +31,27 @@ npm test --prefix frontend
 ```
 
 Logic tests use Node's built-in test runner (`node:test`), no packages needed.
-They cover the Mock-8 CPU/audio/renderer/save states/disassembler, the demo
+They cover the real NES adapter (ROM loading via `core/Cartridge.js`, frame
+budget, input mapping, framebuffer, 6502 debugger snapshot/disassembler/memory,
+breakpoints, save states, reset/loadROM, Mock-8 fallback for systems without a
+real core), the Mock-8 CPU/audio/renderer/save states/disassembler, the demo
 ROM assembler and program, display sizing, input mapping, save-state storage,
 settings, the audio engine wrapper and debugger format helpers. Browser
-behaviour (canvas, drag & drop, remapping, debugger DOM) is checked with a
+behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
 
 - System selector (18 systems, phases 1–4) with per-system resolution, pixel
-  aspect ratio and demo palette; switching systems reloads the current ROM or
-  demo on the mock core.
+  aspect ratio and demo palette. Each option and the status bar show what runs:
+  "real core" for the NES (real 6502/PPU/APU core from `core/` + `systems/nes/`),
+  "demo core" / "Mock-8 demo core" for every other system. Switching systems
+  reloads the demo on the matching core.
 - ROM drag & drop anywhere on the window, plus "Open ROM" file picker and a
-  built-in demo ROM. Unambiguous extensions switch the system automatically.
+  built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mapper 0/NROM) run on the real
+  NES core; the built-in NES demo is `tests/roms/polycore-demo.nes` (with a
+  Mock-8 fallback when it cannot be fetched). Other systems run files on the
+  Mock-8 demo core. Unambiguous extensions switch the system automatically.
   Files never leave the browser.
 - Canvas with aspect-correct, pixel-crisp scaling (whole-number vertical
   scale when it fits, `image-rendering: pixelated`).
@@ -49,10 +61,11 @@ headless browser; see "Verified" below.
   thumbnails, load/save/delete, F5/F8 quick keys) in localStorage.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
-- Toggleable debugger dock: CPU registers and flags, disassembly around PC,
-  memory hex viewer with jump-to-address/paging/follow-PC, breakpoints
-  (gutter click or address entry), step instruction, run/pause/reset, frame
-  and tick counters, live refresh while running.
+- Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
+  with N/V/D/I/Z/C flags; Mock-8: pair layout), disassembly around PC (6502
+  decoder on the NES), memory hex viewer with jump-to-address/paging/follow-PC,
+  breakpoints (gutter click or address entry), step instruction, run/pause/reset,
+  frame and tick counters, live refresh while running.
 
 ## Shortcuts
 
@@ -76,13 +89,15 @@ gamepad button, `Esc` cancels.
 ```
 frontend/
   index.html            page shell (dark UI)
-  serve.mjs             tiny static server (repo root, /frontend/ + /debugger/)
+  serve.mjs             tiny static server (repo root: /frontend/, /debugger/,
+                        /core/, /systems/, /tests/roms/)
   src/
     app.js              app controller (loop, transport, save states, wiring)
     styles.css          UI styles
-    core-interface.md   core contract (v1) + Mock-8 reference + how to plug in cores
+    core-interface.md   core contract (v1), NES adapter notes/gaps, Mock-8 reference
     systems.js          system catalogue (resolution, PAR, fps, extensions)
-    core-registry.js    system -> core factory map (Mock-8 now, real cores later)
+    core-registry.js    system -> core factory map (NES -> NesAdapter, Mock-8 fallback)
+    nes-adapter.js      bridges the core interface <-> core/ + systems/nes/
     mock-core.js        Mock-8 reference core (CPU, memory, audio, save states, debug)
     mock-renderer.js    software renderer for the mock core framebuffer
     mock-font.js        5x7 pixel font
@@ -117,21 +132,27 @@ debugger/
 
 ## Verified
 
-- `npm test --prefix frontend`: 92 tests, all passing (Node 24, no packages).
-- Chromium via the local server (no console errors, all assets 200):
+- `npm test --prefix frontend`: 103 tests, all passing (Node 24, no packages).
+  Root `npm test`: 210 tests, all passing (NES core, shared core, frontend and
+  debugger).
+- Chromium via the local server with the real NES demo
+  (`tests/roms/polycore-demo.nes`, served on the real NES core; no console
+  errors, all module requests 200): selector shows "NES · real core — …" and
+  "demo core" for the other systems; status bar shows "real NES core"; the
   demo runs at ~60 fps with pixel-crisp 2x canvas scaling (256x240 at
-  585x480 CSS px, PAR 8:7); debugger dock opens automatically when the
-  persisted preference says so, including after a reload; CPU registers,
-  flags, pairs, disassembly around PC, frame/tick counters and the memory
-  hex viewer render; a breakpoint stops the run at the right PC and shows
-  `Break · 0x0105`; "Step instr" resumes one instruction; memory jump,
-  invalid input feedback and the PC button work; save, overwrite, load and
-  delete of slots work (state restored to the same frame and tick, thumbnail
-  stored); keyboard input moves the ship and fires (MMIO bytes checked);
-  remap, swap on conflict, Esc cancel and reset-to-defaults work; system
-  switch to GB/GBC (160x144, 10:9) reloads the demo and persists; dropping a
-  file switches the system by extension; empty files are rejected; all
-  documented shortcuts work.
+  585x480 CSS px, PAR 8:7) and six palette colours; holding ArrowRight moves
+  the ship (RAM `$00` 50 → 71), LEFT+DOWN moves it back diagonally
+  (→ 56/114); debugger shows `NES 6502`, A/X/Y/P/PC/SP, flags N/V/D/I/Z/C
+  (I and Z set), FRAME/TICKS counters, real 6502 disassembly around PC and
+  the ROM hex dump at PC; Pause freezes the frame, "Step instr" advances PC
+  by one instruction (`LDA $03` 2 bytes, 3 ticks); a breakpoint at `0xC0E6`
+  stops the run with `Break · 0xC0E6` at that PC; save slot 1, step, load
+  restores PC, ticks and RAM; memory jump to `0010` shows RAM; switching to
+  GB/GBC loads the Mock-8 demo (160x144, "Mock-8 demo core", "demo core" in
+  the selector); switching back loads the real NES demo again; dropping an
+  invalid `.nes` shows the loader error and keeps the running demo. Mock-8
+  UI behaviour (remapping, save-state thumbnails, shortcuts, drag & drop,
+  invalid input feedback) was verified in round 1.
 - Covered by unit tests with fakes, not in a real browser: gamepad polling
   and pad remapping (no physical controller attached) and Web Audio output
   (scheduling is tested against a fake `AudioContext`; no speakers were
@@ -139,6 +160,6 @@ debugger/
 
 ## Legal
 
-The repository contains no copyrighted ROMs or BIOS files. The demo ROM is
-generated by our own assembler. The mock core runs arbitrary dropped files as
+The repository contains no copyrighted ROMs or BIOS files. The demo ROMs are
+generated by our own assemblers. Non-NES systems run arbitrary dropped files as
 raw Mock-8 code purely as a UI demonstration; use only backups you legally own.

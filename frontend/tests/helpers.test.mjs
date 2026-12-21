@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { bytesToBase64, base64ToBytes, fnv1a32, hashHex } from '../src/bytes.js';
 import { SYSTEMS, PHASES, SYSTEMS_BY_ID, DEFAULT_SYSTEM_ID, findSystem, allRomExtensions, detectSystemByFilename } from '../src/systems.js';
@@ -8,7 +9,7 @@ import { DEFAULT_KEYMAP, DEFAULT_GAMEPAD_MAP } from '../src/input.js';
 import { AudioEngine } from '../src/audio.js';
 import { createMemoryStorage, getBrowserStorage } from '../src/storage.js';
 import { aspectLabel, parLabel, displayAspect } from '../src/display.js';
-import { coreIdForSystem, CORE_FACTORIES, createCore } from '../src/core-registry.js';
+import { coreIdForSystem, hasRealCore, CORE_FACTORIES, createCore } from '../src/core-registry.js';
 
 // ------------------------------------------------------------------ bytes
 
@@ -442,17 +443,45 @@ test('AudioEngine respects browser autoplay rules and missing AudioContext', asy
 
 // ------------------------------------------------------------------ core registry
 
-test('core registry falls back to Mock-8 and creates cores through createCore', async () => {
-  assert.equal(coreIdForSystem('nes'), 'mock');
+test('core registry: NES uses the real core, other systems fall back to Mock-8', async () => {
+  assert.equal(coreIdForSystem('nes'), 'nes');
   assert.equal(coreIdForSystem('gb'), 'mock');
   assert.equal(coreIdForSystem('anything'), 'mock');
+  assert.equal(hasRealCore('nes'), true);
+  assert.equal(hasRealCore('gb'), false);
   assert.equal(typeof CORE_FACTORIES.mock, 'function');
-  const system = findSystem('gb');
-  const core = await createCore({ system, rom: new Uint8Array([0x00]), options: { audio: false } });
+  assert.equal(typeof CORE_FACTORIES.nes, 'function');
+
+  // Real NES core through the registry (checked-in iNES demo ROM).
+  const demo = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-demo.nes', import.meta.url)));
+  const nesSystem = findSystem('nes');
+  const nes = await createCore({ system: nesSystem, rom: demo });
+  assert.equal(nes.coreInfo.mock, false);
+  assert.equal(nes.coreInfo.name, 'NES');
+  assert.deepEqual(nes.getScreenSize(), { width: 256, height: 240 });
+  assert.equal(nes.system.id, 'nes');
+  const result = nes.runFrame(0);
+  assert.equal(result.stopped, 'frame');
+  assert.ok(result.instructions > 0);
+
+  // Invalid ROMs are rejected by the real core instead of running on Mock-8.
+  await assert.rejects(() => createCore({ system: nesSystem, rom: new Uint8Array([0x00, 0x01, 0x02]) }), /Unknown ROM format/);
+  await assert.rejects(() => createCore({ system: nesSystem }), /needs an iNES ROM/);
+
+  // Explicit Mock-8 fallback (e.g. demo ROM unavailable) still works on NES.
+  const fallback = await createCore({ system: nesSystem, rom: new Uint8Array([0x00]), coreId: 'mock', options: { audio: false } });
+  assert.equal(fallback.coreInfo.mock, true);
+  assert.equal(fallback.coreInfo.name, 'Mock-8');
+  const forced = await createCore({ system: nesSystem, rom: new Uint8Array([0x00]), options: { core: 'mock', audio: false } });
+  assert.equal(forced.coreInfo.mock, true);
+
+  // Systems without a real core use Mock-8 with the system's screen size.
+  const gb = findSystem('gb');
+  const core = await createCore({ system: gb, rom: new Uint8Array([0x00]), options: { audio: false } });
   assert.equal(core.coreInfo.name, 'Mock-8');
   assert.deepEqual(core.getScreenSize(), { width: 160, height: 144 });
   assert.equal(core.system.id, 'gb');
-  const empty = await createCore({ system, options: { audio: false } });
+  const empty = await createCore({ system: gb, options: { audio: false } });
   assert.equal(empty.getDebugSnapshot().frames, 0);
   await assert.rejects(() => createCore({}), /system descriptor/);
 });
