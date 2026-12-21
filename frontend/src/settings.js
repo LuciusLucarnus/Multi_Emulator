@@ -1,0 +1,84 @@
+// User settings persisted in localStorage (system, volume, mappings, ...).
+
+import { DEFAULT_KEYMAP, DEFAULT_GAMEPAD_MAP, sanitizeKeyMap, sanitizePadMap } from './input.js';
+import { DEFAULT_SYSTEM_ID, findSystem } from './systems.js';
+import { SLOT_COUNT } from './save-states.js';
+
+export const SETTINGS_KEY = 'polycore.v1.settings';
+
+export function defaultSettings() {
+  return {
+    version: 1,
+    system: DEFAULT_SYSTEM_ID,
+    volume: 0.7,
+    muted: false,
+    debuggerOpen: null, // null = auto (open on wide screens)
+    slot: 0,
+    keyMap: { ...DEFAULT_KEYMAP },
+    padMap: { ...DEFAULT_GAMEPAD_MAP },
+  };
+}
+
+/** Merge raw stored data with defaults and drop invalid values. */
+export function sanitizeSettings(raw) {
+  const base = defaultSettings();
+  if (!raw || typeof raw !== 'object') return base;
+  const out = { ...base };
+  if (typeof raw.system === 'string' && findSystem(raw.system)) out.system = raw.system;
+  if (typeof raw.volume === 'number' && Number.isFinite(raw.volume)) out.volume = Math.min(1, Math.max(0, raw.volume));
+  if (typeof raw.muted === 'boolean') out.muted = raw.muted;
+  if (raw.debuggerOpen === null || typeof raw.debuggerOpen === 'boolean') out.debuggerOpen = raw.debuggerOpen;
+  if (Number.isInteger(raw.slot) && raw.slot >= 0 && raw.slot < SLOT_COUNT) out.slot = raw.slot;
+  out.keyMap = sanitizeKeyMap(raw.keyMap);
+  out.padMap = sanitizePadMap(raw.padMap);
+  return out;
+}
+
+export class SettingsStore {
+  constructor(storage, key = SETTINGS_KEY) {
+    this.storage = storage;
+    this.key = key;
+    this.current = this._load();
+  }
+
+  _load() {
+    try {
+      const raw = this.storage.getItem(this.key);
+      return sanitizeSettings(raw ? JSON.parse(raw) : null);
+    } catch {
+      return defaultSettings();
+    }
+  }
+
+  /** Snapshot copy (safe to mutate). */
+  get() {
+    return { ...this.current, keyMap: { ...this.current.keyMap }, padMap: { ...this.current.padMap } };
+  }
+
+  /** Merge a patch, validate and persist. Returns the new snapshot. */
+  update(patch) {
+    const merged = {
+      ...this.current,
+      ...patch,
+      keyMap: patch && patch.keyMap ? patch.keyMap : this.current.keyMap,
+      padMap: patch && patch.padMap ? patch.padMap : this.current.padMap,
+    };
+    this.current = sanitizeSettings(merged);
+    this._persist();
+    return this.get();
+  }
+
+  reset() {
+    this.current = defaultSettings();
+    this._persist();
+    return this.get();
+  }
+
+  _persist() {
+    try {
+      this.storage.setItem(this.key, JSON.stringify(this.current));
+    } catch {
+      // Storage full or blocked: keep settings for this session only.
+    }
+  }
+}

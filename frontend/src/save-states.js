@@ -1,0 +1,122 @@
+// Save states in localStorage: four slots per system, each in its own key.
+// Every slot is a JSON entry:
+//   { version, systemId, slot, romName, romHash, createdAt, thumbnail, state }
+// `state` is whatever core.saveState() returned (JSON-serialisable).
+
+export const SLOT_COUNT = 4;
+export const SAVE_PREFIX = 'polycore.v1.state';
+
+export class SaveStateError extends Error {
+  constructor(message, code = 'storage') {
+    super(message);
+    this.name = 'SaveStateError';
+    this.code = code;
+  }
+}
+
+export class SaveStateStore {
+  constructor(storage, { prefix = SAVE_PREFIX, slotCount = SLOT_COUNT, now = () => Date.now() } = {}) {
+    this.storage = storage;
+    this.prefix = prefix;
+    this.slotCount = slotCount;
+    this.now = now;
+  }
+
+  key(systemId, slot) {
+    return `${this.prefix}.${systemId}.${slot}`;
+  }
+
+  /**
+   * Save state into a slot.
+   * @param {string} systemId
+   * @param {number} slot 0-based slot index
+   * @param {{ romName?: string, romHash?: string, thumbnail?: string, state: object }} data
+   */
+  save(systemId, slot, data) {
+    if (!Number.isInteger(slot) || slot < 0 || slot >= this.slotCount) {
+      throw new SaveStateError(`Invalid slot ${slot}`, 'slot');
+    }
+    if (!data || typeof data !== 'object' || data.state == null) {
+      throw new SaveStateError('Missing save state payload', 'payload');
+    }
+    let existed = false;
+    try {
+      existed = this.storage.getItem(this.key(systemId, slot)) !== null;
+    } catch {
+      existed = false;
+    }
+    const entry = {
+      version: 1,
+      systemId,
+      slot,
+      romName: typeof data.romName === 'string' ? data.romName : 'Unknown ROM',
+      romHash: typeof data.romHash === 'string' ? data.romHash : '',
+      createdAt: this.now(),
+      thumbnail: typeof data.thumbnail === 'string' ? data.thumbnail : '',
+      state: data.state,
+    };
+    try {
+      this.storage.setItem(this.key(systemId, slot), JSON.stringify(entry));
+    } catch (error) {
+      const quota = error && (error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED' || error.code === 22 || error.code === 1014);
+      throw new SaveStateError(quota ? 'Browser storage is full. Delete a save state and try again.' : 'Could not write save state to storage.', quota ? 'quota' : 'storage');
+    }
+    return { entry, overwritten: existed };
+  }
+
+  /** Load a slot. Returns the entry, or null when empty / unreadable. */
+  load(systemId, slot) {
+    let raw;
+    try {
+      raw = this.storage.getItem(this.key(systemId, slot));
+    } catch {
+      return null;
+    }
+    if (raw == null) return null;
+    try {
+      const entry = JSON.parse(raw);
+      if (!entry || typeof entry !== 'object' || entry.state == null) return null;
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Raw slot status for UI lists: { slot, entry, corrupt }. */
+  inspect(systemId, slot) {
+    let raw;
+    try {
+      raw = this.storage.getItem(this.key(systemId, slot));
+    } catch {
+      return { slot, entry: null, corrupt: false };
+    }
+    if (raw == null) return { slot, entry: null, corrupt: false };
+    try {
+      const entry = JSON.parse(raw);
+      if (!entry || typeof entry !== 'object' || entry.state == null) return { slot, entry: null, corrupt: true };
+      return { slot, entry, corrupt: false };
+    } catch {
+      return { slot, entry: null, corrupt: true };
+    }
+  }
+
+  /** Inspect all slots of a system, in slot order. */
+  list(systemId) {
+    const out = [];
+    for (let slot = 0; slot < this.slotCount; slot++) out.push(this.inspect(systemId, slot));
+    return out;
+  }
+
+  count(systemId) {
+    return this.list(systemId).filter((s) => s.entry).length;
+  }
+
+  delete(systemId, slot) {
+    try {
+      this.storage.removeItem(this.key(systemId, slot));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}

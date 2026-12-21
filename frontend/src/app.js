@@ -1,0 +1,1101 @@
+// PolyCore frontend controller: wires systems, cores, input, audio, save
+// states, the debugger panel and the UI together.
+
+import { SYSTEMS, PHASES, findSystem, allRomExtensions, detectSystemByFilename, DEFAULT_SYSTEM_ID } from './systems.js';
+import { computeDisplaySize, formatScale, displayAspect, pixelAspect, parLabel } from './display.js';
+import { createCore } from './core-registry.js';
+import { buildDemoRom, DEMO_ROM_NAME } from './demo-rom.js';
+import {
+  InputManager,
+  BUTTONS,
+  BUTTON_IDS,
+  DEFAULT_KEYMAP,
+  DEFAULT_GAMEPAD_MAP,
+  keyLabel,
+  padButtonLabel,
+} from './input.js';
+import { SaveStateStore, SLOT_COUNT } from './save-states.js';
+import { SettingsStore } from './settings.js';
+import { AudioEngine } from './audio.js';
+import { getBrowserStorage } from './storage.js';
+import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
+import { hex } from '../../debugger/src/format.js';
+
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+
+const svg = (body, extra = '') => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra}>${body}</svg>`;
+
+const ICONS = {
+  play: '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M4.6 3.3l8 4.7-8 4.7z"/></svg>',
+  pause: '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="3.6" y="3" width="3.1" height="10" rx="0.8"/><rect x="9.3" y="3" width="3.1" height="10" rx="0.8"/></svg>',
+  step: svg('<path d="M3.5 3.5L10 8l-6.5 4.5z" fill="currentColor" stroke="none"/><path d="M12.5 3.5v9"/>'),
+  reset: svg('<path d="M3.1 8a4.9 4.9 0 1 0 1.5-3.6"/><path d="M3 2.7v2.8h2.8"/>'),
+  folder: svg('<path d="M2 4.6A1.6 1.6 0 0 1 3.6 3h2.7l1.6 1.8h4.5A1.6 1.6 0 0 1 14 6.4v5A1.6 1.6 0 0 1 12.4 13H3.6A1.6 1.6 0 0 1 2 11.4z"/>'),
+  cpu: svg('<rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.2"/><path d="M6.5 1.9v2.1M9.5 1.9v2.1M6.5 12v2.1M9.5 12v2.1M1.9 6.5h2.1M1.9 9.5h2.1M12 6.5h2.1M12 9.5h2.1"/>'),
+  sliders: svg('<path d="M2.5 4.5h5.8M11.9 4.5h1.6M2.5 8h1.8M7.9 8h5.6M2.5 11.5h6.7M12.8 11.5h0.7"/><circle cx="10" cy="4.5" r="1.7"/><circle cx="6" cy="8" r="1.7"/><circle cx="11" cy="11.5" r="1.7"/>'),
+  bug: svg('<rect x="4.5" y="5.5" width="7" height="8" rx="3.2"/><path d="M5.5 5.5V4.3a2.5 2.5 0 0 1 5 0v1.2M1.8 8h2.7M11.5 8h2.7M2 12l2.6-1M14 12l-2.6-1M2.4 4.6l2.3 1.3M13.6 4.6l-2.3 1.3"/>'),
+  layers: svg('<path d="M8 2.2l5.8 3.1L8 8.4 2.2 5.3z"/><path d="M2.5 8.2L8 11.1l5.5-2.9"/><path d="M2.5 11L8 13.9l5.5-2.9"/>'),
+  volume: svg('<path d="M2.5 6.2h2.2L8 3.6v8.8L4.7 9.8H2.5z"/><path d="M10.4 5.8a3.2 3.2 0 0 1 0 4.4M12.4 4a5.8 5.8 0 0 1 0 8"/>'),
+  mute: svg('<path d="M2.5 6.2h2.2L8 3.6v8.8L4.7 9.8H2.5z"/><path d="M10.6 6l3.4 4M14 6l-3.4 4"/>'),
+  upload: svg('<path d="M8 10.5V2.8M4.8 5.8L8 2.6l3.2 3.2M2.8 10.5v1.7a1.3 1.3 0 0 0 1.3 1.3h7.8a1.3 1.3 0 0 0 1.3-1.3v-1.7"/>'),
+  close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
+};
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function initialDebuggerPreference(settings) {
+  if (typeof settings.debuggerOpen === 'boolean') return settings.debuggerOpen;
+  return typeof window !== 'undefined' && window.innerWidth >= 1200;
+}
+
+class App {
+  constructor() {
+    this.state = {
+      core: null,
+      system: null,
+      romName: '',
+      romBytes: null,
+      romSource: 'demo',
+      status: 'paused',
+      statusDetail: '',
+      accumulator: 0,
+      fps: 0,
+      displaySize: null,
+    };
+    this._loadSeq = 0;
+    this._fpsCount = 0;
+    this._fpsWindowStart = 0;
+    this._lastDebugRefresh = 0;
+    this._canvasDirty = false;
+    this.audioWarned = false;
+  }
+
+  // ------------------------------------------------------------------ init
+
+  init() {
+    this.storage = getBrowserStorage();
+    this.settingsStore = new SettingsStore(this.storage);
+    this.settings = this.settingsStore.get();
+    this.stateStore = new SaveStateStore(this.storage);
+    this.audio = new AudioEngine({ volume: this.settings.volume, muted: this.settings.muted });
+
+    this._injectIcons();
+    this._cacheEls();
+    this._populateSystems();
+    this._initInput();
+    this._initResize();
+    this._initAudioUnlock();
+    this._initControlsDialog();
+    this._initDebugger();
+    this._initTransport();
+    this._initDropZone();
+    this._initFilePicker();
+    this._initShortcuts();
+    this._applyVolumeUi();
+    this._updateStatesCount();
+
+    this._setDebuggerOpen(initialDebuggerPreference(this.settings), { persist: false });
+
+    // Let a mouse click on a button drop focus so gameplay keys keep working.
+    document.addEventListener('click', (event) => {
+      const btn = event.target && event.target.closest ? event.target.closest('button') : null;
+      if (btn && event.detail > 0) btn.blur();
+    });
+
+    const startSystem = findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
+    this._loadDemo(startSystem, { toast: false });
+    this._startLoop();
+  }
+
+  _injectIcons() {
+    for (const node of document.querySelectorAll('[data-icon]')) {
+      const name = node.dataset.icon;
+      if (ICONS[name]) node.innerHTML = ICONS[name];
+    }
+  }
+
+  _cacheEls() {
+    const $ = (id) => document.getElementById(id);
+    this.els = {
+      workspace: $('workspace'),
+      stage: $('stage'),
+      stageInner: $('stage-inner'),
+      screen: $('screen'),
+      fileInput: $('file-input'),
+      systemSelect: $('system-select'),
+      systemMeta: $('system-meta'),
+      openRomBtn: $('open-rom-btn'),
+      demoBtn: $('demo-btn'),
+      controlsBtn: $('controls-btn'),
+      debugToggle: $('debugger-toggle'),
+      dock: $('debugger-dock'),
+      dockScrim: $('dock-scrim'),
+      playBtn: $('play-btn'),
+      playIcon: $('play-icon'),
+      stepFrameBtn: $('step-frame-btn'),
+      resetBtn: $('reset-btn'),
+      statesBtn: $('states-btn'),
+      statesPopover: $('shelf-popover'),
+      shelfList: $('shelf-list'),
+      shelfSystem: $('shelf-system'),
+      shelfHint: $('shelf-hint'),
+      statesCount: $('states-count'),
+      muteBtn: $('mute-btn'),
+      muteIcon: $('mute-icon'),
+      volumeSlider: $('volume-slider'),
+      volumeValue: $('volume-value'),
+      romName: $('rom-name'),
+      statusbar: $('statusbar'),
+      statusText: $('status-text'),
+      statusSystem: $('status-system'),
+      statusScale: $('status-scale'),
+      statusFps: $('status-fps'),
+      statusCore: $('status-core'),
+      dialog: $('controls-dialog'),
+      controlsRows: $('controls-rows'),
+      controlsClose: $('controls-close'),
+      controlsDone: $('controls-done-btn'),
+      controlsReset: $('controls-reset-btn'),
+      captureHint: $('capture-hint'),
+      captureText: document.querySelector('[data-capture-text]'),
+      captureCancel: $('capture-cancel'),
+      toasts: $('toasts'),
+    };
+    this.canvas = this.els.screen;
+    this.ctx = this.canvas.getContext('2d', { alpha: false });
+  }
+
+  _populateSystems() {
+    const select = this.els.systemSelect;
+    let html = '';
+    for (const phase of PHASES) {
+      const items = SYSTEMS.filter((s) => s.phase === phase.id);
+      if (!items.length) continue;
+      html += `<optgroup label="${escapeHtml(phase.label)}">`;
+      for (const s of items) html += `<option value="${s.id}">${escapeHtml(s.shortName)} — ${escapeHtml(s.name)}</option>`;
+      html += '</optgroup>';
+    }
+    select.innerHTML = html;
+    select.value = this.settings.system;
+    select.addEventListener('change', () => this._onSystemChange(select.value));
+  }
+
+  _initInput() {
+    this.input = new InputManager({
+      keyMap: this.settings.keyMap,
+      padMap: this.settings.padMap,
+      onChange: () => this._persistInputMaps(),
+    });
+  }
+
+  _persistInputMaps() {
+    this.settings = this.settingsStore.update({ keyMap: this.input.keyMap, padMap: this.input.padMap });
+  }
+
+  _initResize() {
+    const relayout = () => this._layoutCanvas();
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver(relayout);
+      this._resizeObserver.observe(this.els.stageInner);
+    }
+    window.addEventListener('resize', relayout);
+  }
+
+  _initAudioUnlock() {
+    const unlock = () => {
+      this.audio.unlock();
+    };
+    window.addEventListener('pointerdown', unlock, { capture: true, passive: true });
+    window.addEventListener('keydown', unlock, { capture: true, passive: true });
+  }
+
+  _initDropZone() {
+    let depth = 0;
+    const hasFiles = (event) => event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files');
+    window.addEventListener('dragenter', (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      depth += 1;
+      document.body.classList.add('is-dragging');
+    });
+    window.addEventListener('dragover', (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', (event) => {
+      if (!hasFiles(event)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) document.body.classList.remove('is-dragging');
+    });
+    window.addEventListener('drop', (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      depth = 0;
+      document.body.classList.remove('is-dragging');
+      const file = event.dataTransfer.files && event.dataTransfer.files[0];
+      if (file) this._handleFile(file);
+    });
+  }
+
+  _initFilePicker() {
+    this.els.fileInput.accept = allRomExtensions().join(',');
+    this.els.openRomBtn.addEventListener('click', () => this.els.fileInput.click());
+    this.els.demoBtn.addEventListener('click', () => {
+      const system = this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
+      this._loadDemo(system, { toast: true });
+    });
+    this.els.fileInput.addEventListener('change', () => {
+      const file = this.els.fileInput.files && this.els.fileInput.files[0];
+      this.els.fileInput.value = '';
+      if (file) this._handleFile(file);
+    });
+  }
+
+  _initTransport() {
+    this.els.playBtn.addEventListener('click', () => this._togglePause());
+    this.els.stepFrameBtn.addEventListener('click', () => this._stepFrame());
+    this.els.resetBtn.addEventListener('click', () => this._resetConsole());
+    this.els.statesBtn.addEventListener('click', () => this._toggleShelf());
+    this.els.muteBtn.addEventListener('click', () => this._toggleMute());
+    this.els.volumeSlider.addEventListener('input', () => {
+      this._setVolume(Number(this.els.volumeSlider.value) / 100);
+    });
+
+    this.els.shelfList.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-slot-action]');
+      if (!btn) return;
+      const slot = Number(btn.dataset.slot);
+      const action = btn.dataset.slotAction;
+      if (action === 'save') this._saveSlot(slot);
+      else if (action === 'load') this._loadSlot(slot);
+      else if (action === 'delete') this._deleteSlot(slot);
+    });
+
+    document.addEventListener('pointerdown', (event) => {
+      if (this.els.statesPopover.hidden) return;
+      const t = event.target;
+      if (this.els.statesPopover.contains(t) || this.els.statesBtn.contains(t)) return;
+      this._toggleShelf(false);
+    });
+  }
+
+  _initDebugger() {
+    this.panel = new DebuggerPanel({
+      root: this.els.dock,
+      getBackend: () => this._debugBackend(),
+      actions: {
+        onStep: () => this._stepInstruction(),
+        onRunToggle: () => this._togglePause(),
+        onReset: () => this._resetConsole(),
+      },
+      onBreakpointsChange: (set) => {
+        if (this.state.core && typeof this.state.core.setBreakpoints === 'function') {
+          this.state.core.setBreakpoints([...set]);
+        }
+      },
+      onClose: () => this._setDebuggerOpen(false),
+    });
+    this.panel.setStatus('paused');
+    this.els.debugToggle.addEventListener('click', () => this._setDebuggerOpen(this.els.dock.hidden));
+    this.els.dockScrim.addEventListener('click', () => this._setDebuggerOpen(false));
+  }
+
+  _initControlsDialog() {
+    const { dialog } = this.els;
+    this._renderControls();
+    this.els.controlsBtn.addEventListener('click', () => {
+      this._renderControls();
+      dialog.showModal();
+    });
+    const close = () => {
+      if (dialog.open) dialog.close();
+    };
+    this.els.controlsClose.addEventListener('click', close);
+    this.els.controlsDone.addEventListener('click', close);
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) close();
+    });
+    dialog.addEventListener('cancel', (event) => {
+      if (this.input.capturing) {
+        event.preventDefault();
+        this.input.cancelCapture();
+      }
+    });
+    dialog.addEventListener('close', () => {
+      this.input.cancelCapture();
+      this._hideCaptureHint();
+      this._renderControls();
+    });
+    this.els.controlsReset.addEventListener('click', () => {
+      this.input.cancelCapture();
+      this.input.setKeyMap({ ...DEFAULT_KEYMAP });
+      this.input.setPadMap({ ...DEFAULT_GAMEPAD_MAP });
+      this._hideCaptureHint();
+      this._renderControls();
+      this._toast('Controls reset to defaults', 'ok');
+    });
+    this.els.captureCancel.addEventListener('click', () => this.input.cancelCapture());
+    this.els.controlsRows.addEventListener('click', (event) => {
+      const keyBtn = event.target.closest('[data-bind-key]');
+      if (keyBtn) {
+        this._startCapture('key', keyBtn.dataset.bindKey);
+        return;
+      }
+      const padBtn = event.target.closest('[data-bind-pad]');
+      if (padBtn) this._startCapture('pad', padBtn.dataset.bindPad);
+    });
+  }
+
+  _initShortcuts() {
+    window.addEventListener('keydown', (event) => {
+      const target = event.target;
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable === true);
+      const mod = event.ctrlKey || event.metaKey;
+
+      if (mod && !event.altKey && event.code === 'KeyO' && !this.els.dialog.open && !typing) {
+        event.preventDefault();
+        this.els.fileInput.click();
+        return;
+      }
+      if (this.input.capturing || this.els.dialog.open || typing || mod || event.altKey) return;
+
+      if (event.code === 'Escape' && !this.els.statesPopover.hidden) {
+        this._toggleShelf(false);
+        return;
+      }
+      if (event.repeat) return;
+
+      const businessKeys = ['F2', 'F5', 'F8', 'F10', 'Backquote'];
+      const mapped = this.input.isMappedCode(event.code);
+      switch (event.code) {
+        case 'KeyP':
+          if (mapped) return;
+          event.preventDefault();
+          this._togglePause();
+          break;
+        case 'Period':
+          if (mapped) return;
+          event.preventDefault();
+          this._stepFrame();
+          break;
+        case 'KeyM':
+          if (mapped) return;
+          event.preventDefault();
+          this._toggleMute();
+          break;
+        case 'F2':
+          if (mapped && !businessKeys.includes('F2')) return;
+          event.preventDefault();
+          this._resetConsole();
+          break;
+        case 'F10':
+          event.preventDefault();
+          this._stepInstruction();
+          break;
+        case 'Backquote':
+          event.preventDefault();
+          this._setDebuggerOpen(this.els.dock.hidden);
+          break;
+        case 'F5':
+          event.preventDefault();
+          this._saveSlot(this.settings.slot);
+          break;
+        case 'F8':
+          event.preventDefault();
+          this._loadSlot(this.settings.slot, { quick: true });
+          break;
+        default:
+          break;
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------ settings / UI
+
+  _setSetting(patch) {
+    this.settings = this.settingsStore.update(patch);
+    if ('system' in patch && this.els.systemSelect.value !== this.settings.system) {
+      this.els.systemSelect.value = this.settings.system;
+    }
+    return this.settings;
+  }
+
+  _applyVolumeUi() {
+    const pct = Math.round(this.audio.volume * 100);
+    this.els.volumeSlider.value = String(pct);
+    this.els.volumeSlider.style.setProperty('--vol', `${pct}%`);
+    this.els.volumeValue.textContent = `${pct}%`;
+    this.els.muteBtn.setAttribute('aria-pressed', String(this.audio.muted));
+    this.els.muteBtn.setAttribute('aria-label', this.audio.muted ? 'Unmute' : 'Mute');
+    this.els.muteBtn.title = this.audio.muted ? 'Unmute (M)' : 'Mute (M)';
+    this.els.muteIcon.innerHTML = this.audio.muted ? ICONS.mute : ICONS.volume;
+    document.body.classList.toggle('is-muted', this.audio.muted);
+  }
+
+  _setVolume(value) {
+    const vol = this.audio.setVolume(value);
+    let patch = { volume: vol };
+    if (this.audio.muted && vol > 0) {
+      this.audio.setMuted(false);
+      patch.muted = false;
+    }
+    this._setSetting(patch);
+    this._applyVolumeUi();
+  }
+
+  _toggleMute() {
+    const muted = this.audio.setMuted(!this.audio.muted);
+    this._setSetting({ muted });
+    this._applyVolumeUi();
+  }
+
+  _updateStatesCount() {
+    const sys = this.state.system || findSystem(this.settings.system);
+    if (!sys) return;
+    this.els.statesCount.textContent = `${this.stateStore.count(sys.id)}/${SLOT_COUNT}`;
+  }
+
+  _toast(message, kind = 'info', duration = 2800) {
+    const host = this.els.toasts;
+    if (!host) return;
+    const node = document.createElement('div');
+    node.className = 'toast';
+    node.dataset.kind = kind;
+    node.textContent = message;
+    host.appendChild(node);
+    while (host.children.length > 3) host.firstElementChild.remove();
+    setTimeout(() => {
+      node.classList.add('is-leaving');
+      setTimeout(() => node.remove(), 230);
+    }, duration);
+  }
+
+  // ------------------------------------------------------------------ cores / ROMs
+
+  async _loadDemo(system, { toast = true } = {}) {
+    const ok = await this._loadRomBytes(buildDemoRom(), DEMO_ROM_NAME, {
+      source: 'demo',
+      targetSystem: system,
+      toastMessage: toast ? `Loaded PolyCore demo on ${system.shortName} · Mock-8 demo core` : null,
+    });
+    return ok;
+  }
+
+  async _loadRomBytes(bytes, name, { source = 'file', targetSystem = null, toastMessage = null } = {}) {
+    const target = targetSystem || this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
+    const token = ++this._loadSeq;
+    let core;
+    try {
+      core = await createCore({ system: target, rom: bytes, options: { audio: true } });
+    } catch (error) {
+      this._toast(`Could not start ${target.shortName}: ${error.message}`, 'error');
+      return false;
+    }
+    if (token !== this._loadSeq) return false;
+    this._adoptCore(core, target, name, bytes, source);
+    if (toastMessage) this._toast(toastMessage, source === 'file' ? 'ok' : 'info');
+    return true;
+  }
+
+  _adoptCore(core, system, romName, romBytes, source) {
+    this.audio.flush();
+    this.input.releaseAll();
+    this.state.core = core;
+    this.state.system = system;
+    this.state.romName = romName;
+    this.state.romBytes = romBytes;
+    this.state.romSource = source;
+    this.state.accumulator = 0;
+    this.state.fps = 0;
+    this._fpsCount = 0;
+    this._fpsWindowStart = performance.now();
+
+    const size = core.getScreenSize();
+    const fb = core.getFramebuffer();
+    this.canvas.width = size.width;
+    this.canvas.height = size.height;
+    this.imageData = new ImageData(fb, size.width, size.height);
+    this.ctx.imageSmoothingEnabled = false;
+    this.canvas.setAttribute('aria-label', `${system.name} screen, ${size.width} by ${size.height} pixels`);
+
+    this.panel.resetView({ keepBreakpoints: false });
+    if (typeof core.setBreakpoints === 'function') core.setBreakpoints([]);
+
+    if (this.settings.system !== system.id) this._setSetting({ system: system.id });
+    this._syncSystemUi();
+    this._setRunState('running');
+    this._layoutCanvas();
+    this._canvasDirty = true;
+    this._renderCanvas();
+    this._refreshDebugger();
+  }
+
+  _syncSystemUi() {
+    const sys = this.state.system;
+    const core = this.state.core;
+    if (!sys || !core) return;
+    this.els.systemSelect.value = sys.id;
+    const s = sys.screen;
+    const coreName = (core.coreInfo && core.coreInfo.name) || 'Core';
+    this.els.systemMeta.textContent = `${sys.shortName} · ${s.width}×${s.height} · PAR ${parLabel(s)} · ${coreName} core`;
+    this.els.romName.textContent = this.state.romName;
+    if (this.els.romName.parentElement) {
+      this.els.romName.parentElement.title = `${this.state.romName} · ${coreName} core`;
+    }
+    document.title = `${sys.shortName} · PolyCore`;
+    if (this.settings.system !== sys.id) this._setSetting({ system: sys.id });
+    this._renderShelf();
+  }
+
+  async _onSystemChange(systemId) {
+    const sys = findSystem(systemId);
+    if (!sys) return;
+    this._setSetting({ system: systemId });
+    if (!this.state.core) return;
+    if (this.state.romSource === 'file' && this.state.romBytes) {
+      const ok = await this._loadRomBytes(this.state.romBytes, this.state.romName, {
+        source: 'file',
+        targetSystem: sys,
+        toastMessage: `${sys.shortName} · ${this.state.romName} reloaded on the Mock-8 demo core`,
+      });
+      if (!ok) this._revertSystemSelection();
+    } else {
+      const ok = await this._loadDemo(sys, { toast: true });
+      if (!ok) this._revertSystemSelection();
+    }
+  }
+
+  _revertSystemSelection() {
+    if (!this.state.system) return;
+    this._setSetting({ system: this.state.system.id });
+    this.els.systemSelect.value = this.state.system.id;
+  }
+
+  async _handleFile(file) {
+    if (!file) return;
+    if (file.size === 0) {
+      this._toast('That file is empty.', 'error');
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      this._toast('That file is too large. The limit is 64 MB.', 'error');
+      return;
+    }
+    let bytes;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      this._toast('Could not read that file.', 'error');
+      return;
+    }
+    const detectedId = detectSystemByFilename(file.name);
+    const detected = detectedId ? findSystem(detectedId) : null;
+    const target = detected || this.state.system || findSystem(this.settings.system);
+    const switched = !!this.state.system && target.id !== this.state.system.id;
+    await this._loadRomBytes(bytes, file.name, {
+      source: 'file',
+      targetSystem: target,
+      toastMessage: switched
+        ? `Loaded ${file.name} · switched to ${target.shortName} · Mock-8 demo core`
+        : `Loaded ${file.name} · Mock-8 demo core`,
+    });
+  }
+
+  // ------------------------------------------------------------------ run control
+
+  _setRunState(status, detail = '') {
+    this.state.status = status;
+    this.state.statusDetail = detail;
+    if (status !== 'running') {
+      this.audio.flush();
+      this.state.accumulator = 0;
+    }
+    const running = status === 'running';
+    const halted = status === 'halted';
+    this.els.statusbar.dataset.state = status;
+    const text = status === 'running' ? 'Running'
+      : status === 'paused' ? 'Paused'
+      : status === 'breakpoint' ? (detail ? `Break · 0x${detail}` : 'Breakpoint')
+      : detail === 'brk' ? 'BRK' : 'Halted';
+    this.els.statusText.textContent = text;
+    this.els.playIcon.innerHTML = running ? ICONS.pause : ICONS.play;
+    this.els.playBtn.setAttribute('aria-label', running ? 'Pause' : 'Resume');
+    this.els.playBtn.title = running ? 'Pause (P)' : halted ? 'CPU is halted — reset to run' : 'Resume (P)';
+    this.els.playBtn.disabled = halted;
+    this.els.stepFrameBtn.disabled = halted;
+    this.panel.setStatus(status, detail);
+    this._updateStatus();
+  }
+
+  _updateStatus() {
+    const core = this.state.core;
+    const sys = this.state.system;
+    if (!core || !sys) return;
+    const size = core.getScreenSize();
+    const s = sys.screen;
+    this.els.statusSystem.textContent = `${sys.shortName} · ${s.width}×${s.height} · PAR ${parLabel(s)}`;
+    const d = this.state.displaySize;
+    if (d) {
+      this.els.statusScale.textContent = `${formatScale(d)} scale`;
+      this.els.statusScale.title = `${d.width} × ${d.height} CSS pixels (framebuffer ${size.width} × ${size.height})`;
+    }
+    const running = this.state.status === 'running';
+    const fps = running ? (this.state.fps > 0 ? this.state.fps : core.fps || 60) : 0;
+    this.els.statusFps.textContent = `${fps.toFixed(1)} fps`;
+    this.els.statusFps.title = 'Measured frames per second';
+    const coreName = (core.coreInfo && core.coreInfo.name) || 'Core';
+    this.els.statusCore.textContent = core.coreInfo && core.coreInfo.mock ? 'Mock-8 demo core' : `${coreName} core`;
+  }
+
+  _togglePause() {
+    const { status } = this.state;
+    if (!this.state.core) return;
+    if (status === 'halted') {
+      this._toast('CPU is halted. Press Reset to run again.', 'warn');
+      return;
+    }
+    if (status === 'running') {
+      this._setRunState('paused');
+      this._refreshDebugger();
+    } else {
+      this.state.accumulator = 0;
+      this._setRunState('running');
+    }
+  }
+
+  _pumpAudio() {
+    const core = this.state.core;
+    if (!core || typeof core.drainAudio !== 'function') return;
+    const samples = core.drainAudio();
+    if (samples && samples.length) {
+      const rate = typeof core.getAudioSampleRate === 'function' ? core.getAudioSampleRate() : 44100;
+      this.audio.push(samples, rate);
+    }
+  }
+
+  _stepFrame() {
+    const core = this.state.core;
+    if (!core) return;
+    if (this.state.status === 'halted') {
+      this._toast('CPU is halted. Press Reset to run again.', 'warn');
+      return;
+    }
+    this._setRunState('paused');
+    const result = core.runFrame(this.input.getMask());
+    this._canvasDirty = true;
+    this._renderCanvas();
+    this._pumpAudio();
+    if (result.stopped === 'breakpoint') {
+      this._onBreakpoint(result.breakpoint);
+    } else if (result.stopped === 'halt' || result.stopped === 'brk') {
+      this._onHalt(result.stopped);
+    } else {
+      this._setRunState('paused');
+      this._refreshDebugger();
+    }
+  }
+
+  _stepInstruction() {
+    const core = this.state.core;
+    if (!core) return;
+    if (typeof core.stepInstruction !== 'function') {
+      this._toast('This core does not support instruction stepping.', 'warn');
+      return;
+    }
+    if (this.state.status === 'halted') return;
+    if (this.state.status === 'running') this._setRunState('paused');
+    this.state.accumulator = 0;
+    const result = core.stepInstruction();
+    this._canvasDirty = true;
+    this._renderCanvas();
+    if (result.halted || (typeof core.isHalted === 'function' && core.isHalted())) {
+      const snapshot = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+      const reason = result.brk || (snapshot && snapshot.haltReason === 'brk') ? 'brk' : 'halt';
+      this._setRunState('halted', reason);
+    } else {
+      this._setRunState('paused');
+    }
+    this._refreshDebugger();
+  }
+
+  _resetConsole() {
+    const core = this.state.core;
+    if (!core) return;
+    this.audio.flush();
+    core.reset();
+    this.state.accumulator = 0;
+    this.state.fps = 0;
+    this._fpsCount = 0;
+    this._fpsWindowStart = performance.now();
+    this._canvasDirty = true;
+    this._renderCanvas();
+    this.panel.resetView({ keepBreakpoints: true });
+    if (typeof core.setBreakpoints === 'function') core.setBreakpoints([...this.panel.getBreakpoints()]);
+    this._setRunState('running');
+    this._refreshDebugger();
+  }
+
+  _onBreakpoint(address) {
+    const detail = hex(address, 4);
+    this._setRunState('breakpoint', detail);
+    this._toast(`Breakpoint hit at 0x${detail}`, 'info');
+    this._refreshDebugger();
+  }
+
+  _onHalt(reason) {
+    this._setRunState('halted', reason === 'brk' ? 'brk' : 'halt');
+    this._refreshDebugger();
+  }
+
+  // ------------------------------------------------------------------ canvas / layout
+
+  _layoutCanvas() {
+    const core = this.state.core;
+    const sys = this.state.system;
+    if (!core || !sys) return;
+    const availW = this.els.stageInner.clientWidth;
+    const availH = this.els.stageInner.clientHeight;
+    if (!availW || !availH) return;
+    const fb = core.getScreenSize();
+    const size = computeDisplaySize(availW, availH, fb.width, fb.height, pixelAspect(sys.screen));
+    this.canvas.style.width = `${size.width}px`;
+    this.canvas.style.height = `${size.height}px`;
+    this.state.displaySize = size;
+    this._updateStatus();
+  }
+
+  _renderCanvas() {
+    if (!this.state.core || !this.imageData) return;
+    this.ctx.putImageData(this.imageData, 0, 0);
+    this._canvasDirty = false;
+  }
+
+  // ------------------------------------------------------------------ debugger
+
+  _debugBackend() {
+    const core = this.state.core;
+    if (!core || typeof core.getDebugSnapshot !== 'function') return null;
+    return {
+      snapshot: () => core.getDebugSnapshot(),
+      readMemory: (address, length) => core.readMemory(address, length),
+      disassembleAround: typeof core.disassembleAround === 'function' ? (pc, before, after) => core.disassembleAround(pc, before, after) : null,
+      disassemble: typeof core.disassemble === 'function' ? (address, count) => core.disassemble(address, count) : null,
+      disassembleAt: typeof core.disassemble === 'function' ? (address) => core.disassemble(address, 1)[0] ?? null : null,
+      memorySize: () => (typeof core.getMemorySize === 'function' ? core.getMemorySize() : 0x10000),
+    };
+  }
+
+  _setDebuggerOpen(open, { persist = true } = {}) {
+    this.els.dock.hidden = !open;
+    this.els.debugToggle.setAttribute('aria-pressed', String(open));
+    document.body.classList.toggle('dock-open', open);
+    if (this.els.dockScrim) this.els.dockScrim.tabIndex = open ? 0 : -1;
+    if (persist) this._setSetting({ debuggerOpen: open });
+    if (open) {
+      this._refreshDebugger();
+      requestAnimationFrame(() => this._layoutCanvas());
+    }
+  }
+
+  _refreshDebugger() {
+    if (this.els.dock.hidden) return;
+    this._lastDebugRefresh = performance.now();
+    this.panel.refresh();
+  }
+
+  // ------------------------------------------------------------------ save states
+
+  _toggleShelf(force) {
+    const pop = this.els.statesPopover;
+    const show = typeof force === 'boolean' ? force : pop.hidden;
+    pop.hidden = !show;
+    this.els.statesBtn.setAttribute('aria-expanded', String(show));
+    if (show) this._renderShelf();
+  }
+
+  _renderShelf() {
+    const sys = this.state.system || findSystem(this.settings.system);
+    if (!sys) return;
+    this.els.shelfSystem.textContent = sys.shortName;
+    const slots = this.stateStore.list(sys.id);
+    const filled = slots.filter((s) => s.entry).length;
+    this.els.statesCount.textContent = `${filled}/${SLOT_COUNT}`;
+    const active = this.settings.slot;
+    this.els.shelfHint.textContent = `Stored in this browser. F5 saves to slot ${active + 1}, F8 loads it.`;
+
+    let html = '';
+    for (const { slot, entry, corrupt } of slots) {
+      const num = slot + 1;
+      const activeCls = slot === active ? ' is-active' : '';
+      if (entry) {
+        const date = new Date(entry.createdAt);
+        const dateText = Number.isNaN(date.getTime())
+          ? ''
+          : date.toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+        const thumb = entry.thumbnail
+          ? `<img class="slot-thumb" src="${escapeHtml(entry.thumbnail)}" alt="">`
+          : '<div class="slot-thumb is-empty">NO PREVIEW</div>';
+        const mismatch = entry.state && entry.state.system && entry.state.system !== sys.id ? ' · other system' : '';
+        html += `<div class="slot${activeCls}" data-slot="${slot}">
+          ${thumb}
+          <div class="slot-info">
+            <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">${escapeHtml(entry.romName || 'ROM')}</span></div>
+            <div class="slot-meta">${escapeHtml(dateText)}${mismatch}</div>
+          </div>
+          <div class="slot-actions">
+            <button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="Load slot ${num}">Load</button>
+            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="Overwrite slot ${num} with the current state">Save</button>
+            <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="Delete slot ${num}" title="Delete slot ${num}">×</button>
+          </div>
+        </div>`;
+      } else if (corrupt) {
+        html += `<div class="slot" data-slot="${slot}">
+          <div class="slot-thumb is-empty">ERROR</div>
+          <div class="slot-info">
+            <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">Unreadable save</span></div>
+            <div class="slot-meta">This slot contains damaged data.</div>
+          </div>
+          <div class="slot-actions">
+            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="Overwrite slot ${num}">Save</button>
+            <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="Delete slot ${num}" title="Delete slot ${num}">×</button>
+          </div>
+        </div>`;
+      } else {
+        html += `<div class="slot${activeCls}" data-slot="${slot}">
+          <div class="slot-thumb is-empty">EMPTY</div>
+          <div class="slot-info">
+            <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-empty-title">Empty</span></div>
+            <div class="slot-meta">No save state yet</div>
+          </div>
+          <div class="slot-actions">
+            <button type="button" class="slot-btn primary" data-slot-action="save" data-slot="${slot}" title="Save to slot ${num}">Save</button>
+          </div>
+        </div>`;
+      }
+    }
+    this.els.shelfList.innerHTML = html;
+  }
+
+  _makeThumbnail() {
+    try {
+      const sys = this.state.system;
+      const thumbW = 176;
+      const thumbH = Math.max(1, Math.round(thumbW / displayAspect(sys.screen)));
+      const c = document.createElement('canvas');
+      c.width = thumbW;
+      c.height = thumbH;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(this.canvas, 0, 0, thumbW, thumbH);
+      return c.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return '';
+    }
+  }
+
+  _saveSlot(slot, { quiet = false } = {}) {
+    const core = this.state.core;
+    const sys = this.state.system;
+    if (!core || !sys) return false;
+    if (typeof core.saveState !== 'function') {
+      this._toast('This core does not support save states yet.', 'warn');
+      return false;
+    }
+    let stateObj;
+    try {
+      stateObj = core.saveState();
+    } catch (error) {
+      this._toast(`Could not create save state: ${error.message}`, 'error');
+      return false;
+    }
+    const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+    try {
+      const result = this.stateStore.save(sys.id, slot, {
+        romName: this.state.romName,
+        romHash: snap ? snap.romHash : '',
+        thumbnail: this._makeThumbnail(),
+        state: stateObj,
+      });
+      if (this.settings.slot !== slot) this._setSetting({ slot });
+      this._syncSystemUi();
+      if (!quiet) {
+        this._toast(result.overwritten ? `Overwrote slot ${slot + 1} · ${sys.shortName}` : `Saved slot ${slot + 1} · ${sys.shortName}`, 'ok');
+      }
+      return true;
+    } catch (error) {
+      this._toast(error.message || 'Could not save state.', 'error');
+      return false;
+    }
+  }
+
+  _loadSlot(slot, { quick = false } = {}) {
+    const core = this.state.core;
+    const sys = this.state.system;
+    if (!core || !sys) return false;
+    const entry = this.stateStore.load(sys.id, slot);
+    if (!entry) {
+      this._toast(`Slot ${slot + 1} is empty.`, 'info');
+      return false;
+    }
+    if (typeof core.loadState !== 'function') {
+      this._toast('This core does not support save states yet.', 'warn');
+      return false;
+    }
+    const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+    let mismatch = false;
+    if (entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash) mismatch = true;
+    const wasRunning = this.state.status === 'running';
+    this.audio.flush();
+    try {
+      core.loadState(entry.state);
+    } catch (error) {
+      this._toast(`Could not load slot ${slot + 1}: ${error.message}`, 'error');
+      return false;
+    }
+    this.state.accumulator = 0;
+    if (this.settings.slot !== slot) this._setSetting({ slot });
+    this._canvasDirty = true;
+    this._renderCanvas();
+    const halted = typeof core.isHalted === 'function' && core.isHalted();
+    if (halted) {
+      const reason = snap && core.getDebugSnapshot ? core.getDebugSnapshot().haltReason : 'halt';
+      this._setRunState('halted', reason === 'brk' ? 'brk' : 'halt');
+    } else {
+      this._setRunState(wasRunning ? 'running' : 'paused');
+    }
+    this._syncSystemUi();
+    this._refreshDebugger();
+    this._toast(mismatch ? `Loaded slot ${slot + 1} — saved with a different ROM` : `Loaded slot ${slot + 1} · ${sys.shortName}`, mismatch ? 'warn' : 'ok');
+    if (!quick) this._toggleShelf(false);
+    return true;
+  }
+
+  _deleteSlot(slot) {
+    const sys = this.state.system;
+    if (!sys) return;
+    if (this.stateStore.delete(sys.id, slot)) {
+      this._syncSystemUi();
+      this._toast(`Deleted slot ${slot + 1} · ${sys.shortName}`, 'info');
+    }
+  }
+
+  // ------------------------------------------------------------------ controls dialog
+
+  _renderControls() {
+    const rows = BUTTONS.map((b) => {
+      const key = this.input ? this.input.keyMap[b.id] : null;
+      const pad = this.input ? this.input.padMap[b.id] : null;
+      return `<tr>
+        <td class="ctrl-name">${escapeHtml(b.label)}</td>
+        <td><button type="button" class="bind-btn${key ? '' : ' is-unbound'}" data-bind-key="${b.id}" title="Click, then press a key">${escapeHtml(keyLabel(key))}</button></td>
+        <td><button type="button" class="bind-btn${pad == null ? ' is-unbound' : ''}" data-bind-pad="${b.id}" title="Click, then press a gamepad button">${escapeHtml(padButtonLabel(pad))}</button></td>
+      </tr>`;
+    }).join('');
+    this.els.controlsRows.innerHTML = rows;
+  }
+
+  _hideCaptureHint() {
+    this.els.captureHint.hidden = true;
+  }
+
+  async _startCapture(type, buttonId) {
+    if (this.input.capturing) this.input.cancelCapture();
+    const btn = this.els.controlsRows.querySelector(`[data-bind-${type}="${buttonId}"]`);
+    const button = BUTTONS.find((b) => b.id === buttonId);
+    const label = button ? button.label : buttonId;
+    if (btn) {
+      btn.classList.add('is-capturing');
+      btn.classList.remove('is-unbound');
+      btn.textContent = type === 'key' ? 'Press a key…' : 'Press a pad button…';
+    }
+    this.els.captureHint.hidden = false;
+    if (type === 'key') {
+      this.els.captureText.textContent = `Press a key for ${label}. Esc cancels.`;
+    } else {
+      const pad = this.input.pollGamepads();
+      this.els.captureText.textContent = pad
+        ? `Press a gamepad button for ${label}. Esc cancels.`
+        : `Connect a gamepad, then press a button for ${label}. Esc cancels.`;
+    }
+    const result = type === 'key' ? await this.input.captureKey(buttonId) : await this.input.capturePad(buttonId);
+    this._hideCaptureHint();
+    if (!this.els.dialog.open) return;
+    this._renderControls();
+    if (result !== null) {
+      const bound = type === 'key' ? keyLabel(result) : padButtonLabel(result);
+      this._toast(`${label} bound to ${bound}`, 'ok', 1800);
+    }
+  }
+
+  // ------------------------------------------------------------------ main loop
+
+  _startLoop() {
+    let last = performance.now();
+    this._fpsWindowStart = last;
+
+    const tick = (now) => {
+      requestAnimationFrame(tick);
+      const dt = Math.min(Math.max(0, now - last), 250);
+      last = now;
+      const core = this.state.core;
+
+      if (core) {
+        if (this.state.status === 'running') {
+          this.state.accumulator += dt;
+          const frameMs = 1000 / (core.fps || 60);
+          let steps = 0;
+          while (this.state.accumulator >= frameMs && steps < 4) {
+            this.state.accumulator -= frameMs;
+            steps += 1;
+            const result = core.runFrame(this.input.getMask());
+            this._fpsCount += 1;
+            this._pumpAudio();
+            if (result.stopped === 'breakpoint') {
+              this._onBreakpoint(result.breakpoint);
+              break;
+            }
+            if (result.stopped === 'halt' || result.stopped === 'brk') {
+              this._onHalt(result.stopped);
+              break;
+            }
+          }
+          if (steps > 0) {
+            this._canvasDirty = true;
+            if (steps >= 4 && this.state.accumulator > frameMs) this.state.accumulator = 0;
+          }
+        } else {
+          this.state.accumulator = 0;
+        }
+
+        if (this._canvasDirty) this._renderCanvas();
+
+        if (!this.els.dock.hidden && this.state.status === 'running' && now - this._lastDebugRefresh >= 120) {
+          this._lastDebugRefresh = now;
+          this.panel.refresh();
+        }
+      }
+
+      if (now - this._fpsWindowStart >= 500) {
+        const elapsed = now - this._fpsWindowStart;
+        const measured = (this._fpsCount * 1000) / elapsed;
+        this.state.fps = measured;
+        this._fpsCount = 0;
+        this._fpsWindowStart = now;
+        this._updateStatus();
+      }
+    };
+
+    requestAnimationFrame((now) => {
+      last = now;
+      this._fpsWindowStart = now;
+      requestAnimationFrame(tick);
+    });
+  }
+}
+
+const app = new App();
+window.__polycore = app; // handy for debugging and headless checks
+app.init();

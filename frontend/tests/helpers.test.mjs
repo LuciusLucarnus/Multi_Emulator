@@ -1,0 +1,458 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { bytesToBase64, base64ToBytes, fnv1a32, hashHex } from '../src/bytes.js';
+import { SYSTEMS, PHASES, SYSTEMS_BY_ID, DEFAULT_SYSTEM_ID, findSystem, allRomExtensions, detectSystemByFilename } from '../src/systems.js';
+import { defaultSettings, sanitizeSettings, SettingsStore } from '../src/settings.js';
+import { DEFAULT_KEYMAP, DEFAULT_GAMEPAD_MAP } from '../src/input.js';
+import { AudioEngine } from '../src/audio.js';
+import { createMemoryStorage, getBrowserStorage } from '../src/storage.js';
+import { aspectLabel, parLabel, displayAspect } from '../src/display.js';
+import { coreIdForSystem, CORE_FACTORIES, createCore } from '../src/core-registry.js';
+
+// ------------------------------------------------------------------ bytes
+
+test('base64 helpers round-trip arbitrary byte lengths', () => {
+  for (const length of [0, 1, 2, 3, 4, 5, 31, 32, 100, 255, 1024]) {
+    const bytes = new Uint8Array(length);
+    for (let i = 0; i < length; i++) bytes[i] = (i * 37 + 11) & 0xff;
+    const encoded = bytesToBase64(bytes);
+    assert.equal(encoded, Buffer.from(bytes).toString('base64'), `length ${length}`);
+    assert.deepEqual(base64ToBytes(encoded), bytes);
+  }
+  const all = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) all[i] = i;
+  assert.deepEqual(base64ToBytes(bytesToBase64(all)), all);
+  assert.deepEqual(base64ToBytes(' SGVs\nbG8= '), new TextEncoder().encode('Hello'));
+});
+
+test('base64 decoder rejects malformed input', () => {
+  assert.throws(() => base64ToBytes(null), /string/);
+  assert.throws(() => base64ToBytes(123), /string/);
+  assert.throws(() => base64ToBytes('abc'), /Invalid base64/);
+  assert.throws(() => base64ToBytes('ab!d'), /Invalid base64/);
+  assert.throws(() => base64ToBytes('===='), /Invalid base64/);
+});
+
+test('fnv1a32 hashes deterministically and hashHex pads to 8 digits', () => {
+  const enc = new TextEncoder();
+  assert.equal(fnv1a32(enc.encode('hello')), 0x4f9f2cab);
+  assert.equal(fnv1a32(new Uint8Array(0)), 0x811c9dc5);
+  assert.notEqual(fnv1a32(enc.encode('hello')), fnv1a32(enc.encode('hellp')));
+  assert.equal(hashHex(0x0a0b0c0d), '0A0B0C0D');
+  assert.equal(hashHex(0x4f9f2cab), '4F9F2CAB');
+  assert.equal(hashHex(1), '00000001');
+});
+
+// ------------------------------------------------------------------ systems
+
+test('system catalogue is consistent', () => {
+  assert.equal(SYSTEMS.length, 18);
+  assert.equal(SYSTEMS_BY_ID.size, 18);
+  assert.equal(DEFAULT_SYSTEM_ID, 'nes');
+  const ids = new Set();
+  const names = new Set();
+  const phasesSeen = new Set();
+  for (const s of SYSTEMS) {
+    assert.equal(ids.has(s.id), false, `duplicate id ${s.id}`);
+    ids.add(s.id);
+    assert.equal(names.has(s.name), false);
+    names.add(s.name);
+    phasesSeen.add(s.phase);
+    assert.ok(PHASES.some((p) => p.id === s.phase));
+    assert.equal(SYSTEMS_BY_ID.get(s.id), s);
+    assert.ok(s.shortName.length > 0 && s.shortName.length <= 8);
+    assert.ok(Number.isInteger(s.screen.width) && s.screen.width > 0);
+    assert.ok(Number.isInteger(s.screen.height) && s.screen.height > 0);
+    const par = s.screen.pixelAspect;
+    assert.ok(Array.isArray(par) && par.length === 2 && par[0] > 0 && par[1] > 0);
+    assert.ok(s.fps > 50 && s.fps < 70);
+    for (const ext of s.extensions) assert.match(ext, /^\.[a-z0-9]+$/);
+    assert.match(parLabel(s.screen), /^\d+:\d+$/);
+    assert.match(aspectLabel(s.screen), /^\d+:\d+$/);
+    assert.ok(displayAspect(s.screen) > 1 && displayAspect(s.screen) < 2);
+  }
+  assert.deepEqual([...phasesSeen].sort(), [1, 2, 3, 4]);
+  assert.deepEqual(PHASES.map((p) => p.id), [1, 2, 3, 4]);
+  assert.equal(findSystem('nes').name, 'Nintendo Entertainment System');
+  assert.equal(findSystem('gb').shortName, 'GB/GBC');
+  assert.equal(findSystem('does-not-exist'), undefined);
+});
+
+test('allRomExtensions lists every declared extension sorted and unique', () => {
+  const exts = allRomExtensions();
+  assert.equal(new Set(exts).size, exts.length);
+  assert.deepEqual(exts, [...exts].sort());
+  for (const expected of ['.nes', '.gb', '.gbc', '.gba', '.sfc', '.smc', '.z64', '.nds', '.xex']) {
+    assert.ok(exts.includes(expected), `missing ${expected}`);
+  }
+});
+
+test('detectSystemByFilename maps unambiguous extensions and ignores ambiguous ones', () => {
+  const cases = [
+    ['Super Mario.nes', 'nes'],
+    ['game.UNF', 'nes'],
+    ['tetris.gb', 'gb'],
+    ['link.gbc', 'gb'],
+    ['sonic.sms', 'sms'],
+    ['pocket.gg', 'sms'],
+    ['chrono.sfc', 'snes'],
+    ['mario.smc', 'snes'],
+    ['advance.gba', 'gba'],
+    ['comix.md', 'md'],
+    ['comix.gen', 'md'],
+    ['comix.smd', 'md'],
+    ['mario64.z64', 'n64'],
+    ['mario64.v64', 'n64'],
+    ['shenmue.gdi', 'dc'],
+    ['crazy.cdi', 'dc'],
+    ['metroid.gcm', 'gc'],
+    ['halo.xiso', 'xbox'],
+    ['lumines.cso', 'psp'],
+    ['mario.nds', 'nds'],
+    ['wii.wbfs', 'wii'],
+    ['dlc.xex', 'x360'],
+    ['final.pbp', 'ps1'],
+    ['game.bin', null],
+    ['game.iso', null],
+    ['game.cue', null],
+    ['folder/game.', null],
+    ['noextension', null],
+    ['', null],
+    [null, null],
+    ['archive.nes.zip', null],
+  ];
+  for (const [name, expected] of cases) {
+    assert.equal(detectSystemByFilename(name), expected, `for ${name}`);
+  }
+});
+
+// ------------------------------------------------------------------ settings
+
+test('defaultSettings and sanitizeSettings merge and validate values', () => {
+  const base = defaultSettings();
+  assert.equal(base.system, 'nes');
+  assert.equal(base.volume, 0.7);
+  assert.equal(base.muted, false);
+  assert.equal(base.debuggerOpen, null);
+  assert.equal(base.slot, 0);
+  assert.deepEqual(base.keyMap, { ...DEFAULT_KEYMAP });
+  assert.deepEqual(base.padMap, { ...DEFAULT_GAMEPAD_MAP });
+  // Mutating a returned object does not affect the next call.
+  base.keyMap.a = 'KeyQ';
+  base.slot = 3;
+  assert.equal(defaultSettings().keyMap.a, 'KeyX');
+  assert.equal(defaultSettings().slot, 0);
+
+  assert.deepEqual(sanitizeSettings(null), defaultSettings());
+  assert.deepEqual(sanitizeSettings('nope'), defaultSettings());
+  assert.deepEqual(sanitizeSettings(42), defaultSettings());
+
+  const clean = sanitizeSettings({
+    system: 'gb',
+    volume: 0.25,
+    muted: true,
+    debuggerOpen: true,
+    slot: 2,
+    keyMap: { a: 'KeyK' },
+    padMap: { a: 7 },
+    unknownField: 'ignored',
+  });
+  assert.equal(clean.system, 'gb');
+  assert.equal(clean.volume, 0.25);
+  assert.equal(clean.muted, true);
+  assert.equal(clean.debuggerOpen, true);
+  assert.equal(clean.slot, 2);
+  assert.equal(clean.keyMap.a, 'KeyK');
+  assert.equal(clean.keyMap.b, 'KeyZ');
+  assert.equal(clean.padMap.a, 7);
+  assert.equal(clean.padMap.b, 1);
+  assert.equal('unknownField' in clean, false);
+
+  const bad = sanitizeSettings({ system: 'sega32x', volume: 99, muted: 'yes', debuggerOpen: 'x', slot: 9, keyMap: 'x', padMap: [] });
+  assert.equal(bad.system, 'nes');
+  assert.equal(bad.volume, 1);
+  assert.equal(bad.muted, false);
+  assert.equal(bad.debuggerOpen, null);
+  assert.equal(bad.slot, 0);
+  assert.equal(bad.keyMap.a, 'KeyX');
+  assert.equal(bad.padMap.a, 0);
+
+  assert.equal(sanitizeSettings({ volume: -3 }).volume, 0);
+  assert.equal(sanitizeSettings({ volume: Number.NaN }).volume, 0.7);
+  assert.equal(sanitizeSettings({ slot: 4 }).slot, 0);
+  assert.equal(sanitizeSettings({ slot: 3 }).slot, 3);
+  assert.equal(sanitizeSettings({ system: '__proto__' }).system, 'nes');
+});
+
+test('SettingsStore persists updates, survives corrupt data and blocked storage', () => {
+  const storage = createMemoryStorage();
+  const store = new SettingsStore(storage);
+  assert.deepEqual(store.get(), defaultSettings());
+
+  const updated = store.update({ system: 'snes', volume: 0.4, slot: 2 });
+  assert.equal(updated.system, 'snes');
+  assert.equal(updated.volume, 0.4);
+  assert.equal(updated.slot, 2);
+
+  // A fresh store instance reads the persisted JSON.
+  const again = new SettingsStore(storage);
+  assert.equal(again.get().system, 'snes');
+  assert.equal(again.get().volume, 0.4);
+  assert.equal(again.get().slot, 2);
+
+  // Updates merge key maps deeply through sanitizeSettings.
+  const withKeys = store.update({ keyMap: { ...store.get().keyMap, a: 'KeyM' }, padMap: { ...store.get().padMap, b: 6 } });
+  assert.equal(withKeys.keyMap.a, 'KeyM');
+  assert.equal(withKeys.keyMap.x, 'KeyS'); // untouched entries kept
+  assert.equal(withKeys.padMap.b, 6);
+
+  // Snapshot copies are detached from the store.
+  const snapshot = store.get();
+  snapshot.keyMap.a = 'KeyQ';
+  snapshot.padMap.b = 1;
+  assert.equal(store.get().keyMap.a, 'KeyM');
+  assert.equal(store.get().padMap.b, 6);
+
+  // reset() restores defaults and persists them.
+  const reset = store.reset();
+  assert.equal(reset.system, 'nes');
+  assert.equal(new SettingsStore(storage).get().system, 'nes');
+
+  // Corrupt JSON falls back to defaults.
+  storage.setItem('polycore.v1.settings', '{broken');
+  assert.deepEqual(new SettingsStore(storage).get(), defaultSettings());
+
+  // Blocked storage: reads throw, writes throw, but the store still works in memory.
+  const blocked = {
+    getItem() {
+      throw new Error('blocked');
+    },
+    setItem() {
+      throw new Error('blocked');
+    },
+  };
+  const memoryStore = new SettingsStore(blocked);
+  assert.equal(memoryStore.get().system, 'nes');
+  assert.equal(memoryStore.update({ system: 'gba' }).system, 'gba');
+  assert.equal(memoryStore.get().system, 'gba');
+
+  // Custom key
+  const custom = new SettingsStore(createMemoryStorage(), 'my-key');
+  custom.update({ muted: true });
+  assert.equal(custom.storage.getItem('my-key').includes('"muted":true'), true);
+});
+
+// ------------------------------------------------------------------ storage
+
+test('memory storage behaves like localStorage and browser storage falls back cleanly', () => {
+  const s = createMemoryStorage();
+  assert.equal(s.length, 0);
+  assert.equal(s.getItem('a'), null);
+  s.setItem('a', 1);
+  s.setItem('b', 'two');
+  assert.equal(s.getItem('a'), '1');
+  assert.equal(s.length, 2);
+  assert.equal(s.key(0), 'a');
+  assert.equal(s.key(5), null);
+  s.removeItem('a');
+  assert.equal(s.getItem('a'), null);
+  s.clear();
+  assert.equal(s.length, 0);
+
+  const fallback = getBrowserStorage(); // Node has no window.localStorage
+  fallback.setItem('x', 'y');
+  assert.equal(fallback.getItem('x'), 'y');
+});
+
+// ------------------------------------------------------------------ audio engine
+
+class FakeParam {
+  constructor(value) {
+    this.value = value;
+    this.calls = [];
+  }
+
+  setTargetAtTime(value, time, constant) {
+    this.value = value;
+    this.calls.push([value, time, constant]);
+  }
+}
+
+class FakeCtx {
+  constructor({ resumeState = 'running' } = {}) {
+    this.state = 'suspended';
+    this.resumeState = resumeState;
+    this.currentTime = 1;
+    this.destination = { name: 'destination' };
+    this.gains = [];
+    this.sources = [];
+    this.buffers = [];
+  }
+
+  createGain() {
+    const ctx = this;
+    const node = {
+      gain: new FakeParam(1),
+      connected: null,
+      connect(dest) {
+        this.connected = dest;
+        return dest;
+      },
+    };
+    this.gains.push(node);
+    return node;
+  }
+
+  createBuffer(channels, length, sampleRate) {
+    const buffer = {
+      channels,
+      length,
+      sampleRate,
+      data: new Float32Array(length),
+      copyToChannel(src, channel) {
+        assert.equal(channel, 0);
+        this.data.set(src);
+      },
+      getChannelData() {
+        return this.data;
+      },
+    };
+    this.buffers.push(buffer);
+    return buffer;
+  }
+
+  createBufferSource() {
+    const ctx = this;
+    const source = {
+      buffer: null,
+      connected: null,
+      startedAt: null,
+      stopped: false,
+      disconnected: false,
+      onended: null,
+      connect(dest) {
+        this.connected = dest;
+        return dest;
+      },
+      start(when) {
+        this.startedAt = when;
+      },
+      stop() {
+        this.stopped = true;
+      },
+      disconnect() {
+        this.disconnected = true;
+      },
+    };
+    this.sources.push(source);
+    return source;
+  }
+
+  async resume() {
+    this.state = this.resumeState;
+  }
+}
+
+test('AudioEngine applies volume and mute through a gain node', async () => {
+  let ctx = null;
+  const engine = new AudioEngine({ volume: 0.5, muted: false, createContext: () => { ctx = new FakeCtx(); return ctx; } });
+  assert.equal(engine.running, false);
+  assert.equal(engine.gainValue, 0.5);
+  assert.equal(engine.push(new Float32Array(8)), false); // no context yet
+
+  assert.equal(await engine.unlock(), true);
+  assert.equal(engine.running, true);
+  assert.equal(ctx.gains.length, 1);
+  assert.equal(ctx.gains[0].connected, ctx.destination);
+  assert.equal(ctx.gains[0].gain.value, 0.5);
+  assert.equal(engine.push(null), false);
+  assert.equal(engine.push(new Float32Array(0)), false);
+
+  assert.equal(engine.setVolume(0.25), 0.25);
+  assert.equal(ctx.gains[0].gain.value, 0.25);
+  assert.equal(engine.setVolume(2), 1);
+  assert.equal(engine.setVolume(-1), 0);
+  assert.equal(engine.setVolume(0.8), 0.8);
+
+  assert.equal(engine.setMuted(true), true);
+  assert.equal(ctx.gains[0].gain.value, 0);
+  assert.equal(engine.gainValue, 0);
+  assert.equal(engine.setMuted(false), false);
+  assert.equal(ctx.gains[0].gain.value, 0.8);
+
+  // A second unlock reuses the existing context.
+  assert.equal(await engine.unlock(), true);
+  assert.equal(ctx.gains.length, 1);
+});
+
+test('AudioEngine queues sample blocks in order and flushes on demand', async () => {
+  let ctx = null;
+  const engine = new AudioEngine({ volume: 1, muted: false, createContext: () => { ctx = new FakeCtx(); return ctx; } });
+  await engine.unlock();
+  ctx.currentTime = 1;
+
+  const a = new Float32Array([0.1, 0.2, 0.3, 0.4]);
+  const b = new Float32Array([-0.5, 0.5]);
+  assert.equal(engine.push(a, 48000), true);
+  assert.equal(ctx.sources.length, 1);
+  assert.equal(ctx.sources[0].buffer.length, 4);
+  assert.equal(ctx.sources[0].buffer.sampleRate, 48000);
+  assert.deepEqual([...ctx.sources[0].buffer.data], [0.1, 0.2, 0.3, 0.4].map((v) => Math.fround(v)));
+  assert.equal(ctx.sources[0].connected, ctx.gains[0]);
+  // First block starts 60 ms in the future to build a small jitter buffer.
+  assert.equal(ctx.sources[0].startedAt, 1.06);
+
+  assert.equal(engine.push(b, 48000), true);
+  assert.equal(ctx.sources.length, 2);
+  assert.ok(Math.abs(ctx.sources[1].startedAt - (1.06 + 4 / 48000)) < 1e-9);
+
+  // After a long stall the scheduler drops the backlog instead of drifting.
+  ctx.currentTime = 5;
+  assert.equal(engine.push(b, 48000), true);
+  assert.equal(ctx.sources[2].startedAt, 5.06);
+
+  engine.flush();
+  assert.equal(ctx.sources.every((s) => s.stopped), true);
+  engine.flush(); // idempotent
+  engine.push(b, 48000);
+  assert.equal(ctx.sources[3].startedAt, 5.06); // nextTime was reset by flush
+
+  // onended removes the source from the active set.
+  ctx.sources[3].onended?.();
+  engine.flush();
+  assert.equal(ctx.sources[3].disconnected, true);
+});
+
+test('AudioEngine respects browser autoplay rules and missing AudioContext', async () => {
+  const suspended = new FakeCtx({ resumeState: 'suspended' });
+  const engine = new AudioEngine({ createContext: () => suspended });
+  assert.equal(await engine.unlock(), false);
+  assert.equal(engine.running, false);
+  assert.equal(engine.push(new Float32Array([0.1])), false); // dropped while suspended
+
+  const none = new AudioEngine({ createContext: () => null });
+  assert.equal(await none.unlock(), false);
+  assert.equal(none.push(new Float32Array([0.1])), false);
+
+  const broken = new AudioEngine({ createContext: () => { throw new Error('no audio'); } });
+  assert.equal(await broken.unlock(), false);
+  assert.equal(broken.push(new Float32Array([0.1])), false);
+});
+
+// ------------------------------------------------------------------ core registry
+
+test('core registry falls back to Mock-8 and creates cores through createCore', async () => {
+  assert.equal(coreIdForSystem('nes'), 'mock');
+  assert.equal(coreIdForSystem('gb'), 'mock');
+  assert.equal(coreIdForSystem('anything'), 'mock');
+  assert.equal(typeof CORE_FACTORIES.mock, 'function');
+  const system = findSystem('gb');
+  const core = await createCore({ system, rom: new Uint8Array([0x00]), options: { audio: false } });
+  assert.equal(core.coreInfo.name, 'Mock-8');
+  assert.deepEqual(core.getScreenSize(), { width: 160, height: 144 });
+  assert.equal(core.system.id, 'gb');
+  const empty = await createCore({ system, options: { audio: false } });
+  assert.equal(empty.getDebugSnapshot().frames, 0);
+  await assert.rejects(() => createCore({}), /system descriptor/);
+});

@@ -1,0 +1,173 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { SaveStateStore, SaveStateError, SLOT_COUNT, SAVE_PREFIX } from '../src/save-states.js';
+import { createMemoryStorage } from '../src/storage.js';
+
+const sampleState = () => ({ format: 'test-state', version: 1, system: 'nes', regs: { A: 1 }, ram: 'AAAA' });
+
+test('constants match the UI contract', () => {
+  assert.equal(SLOT_COUNT, 4);
+  assert.equal(SAVE_PREFIX, 'polycore.v1.state');
+});
+
+test('save, load, inspect, list, count and delete work per system', () => {
+  const storage = createMemoryStorage();
+  let clock = 1_700_000_000_000;
+  const store = new SaveStateStore(storage, { now: () => (clock += 1000) });
+  assert.equal(store.key('nes', 0), 'polycore.v1.state.nes.0');
+
+  assert.deepEqual(store.list('nes').map((s) => s.slot), [0, 1, 2, 3]);
+  assert.equal(store.list('nes').every((s) => s.entry === null && s.corrupt === false), true);
+  assert.equal(store.load('nes', 0), null);
+  assert.equal(store.count('nes'), 0);
+
+  const first = store.save('nes', 1, {
+    romName: 'polycore-demo.rom',
+    romHash: 'A1B2C3D4',
+    thumbnail: 'data:image/jpeg;base64,AAAA',
+    state: sampleState(),
+  });
+  assert.equal(first.overwritten, false);
+  assert.equal(first.entry.version, 1);
+  assert.equal(first.entry.systemId, 'nes');
+  assert.equal(first.entry.slot, 1);
+  assert.equal(first.entry.romName, 'polycore-demo.rom');
+  assert.equal(first.entry.romHash, 'A1B2C3D4');
+  assert.equal(first.entry.thumbnail, 'data:image/jpeg;base64,AAAA');
+  assert.equal(first.entry.createdAt, 1_700_000_001_000);
+  assert.deepEqual(first.entry.state, sampleState());
+
+  // Stored under its own key and round-trips through JSON.
+  const raw = storage.getItem('polycore.v1.state.nes.1');
+  assert.equal(typeof raw, 'string');
+  assert.deepEqual(JSON.parse(raw), first.entry);
+  assert.deepEqual(store.load('nes', 1), first.entry);
+  assert.equal(store.count('nes'), 1);
+
+  const inspected = store.inspect('nes', 1);
+  assert.equal(inspected.corrupt, false);
+  assert.equal(inspected.entry.romName, 'polycore-demo.rom');
+
+  // Overwriting reports overwritten: true and keeps the new payload.
+  const second = store.save('nes', 1, { romName: 'other.nes', state: { ...sampleState(), ram: 'BBBB' } });
+  assert.equal(second.overwritten, true);
+  assert.equal(second.entry.romName, 'other.nes');
+  assert.equal(second.entry.romHash, '');
+  assert.equal(second.entry.thumbnail, '');
+  assert.equal(second.entry.state.ram, 'BBBB');
+  assert.equal(second.entry.createdAt, 1_700_000_002_000);
+  assert.equal(store.count('nes'), 1);
+
+  // Defaults for missing metadata.
+  store.save('nes', 3, { state: sampleState() });
+  assert.equal(store.load('nes', 3).romName, 'Unknown ROM');
+  assert.equal(store.load('nes', 3).romHash, '');
+
+  // Other systems are isolated.
+  assert.equal(store.load('gb', 1), null);
+  store.save('gb', 1, { romName: 'game.gb', state: { ...sampleState(), system: 'gb' } });
+  assert.equal(store.load('nes', 1).romName, 'other.nes');
+  assert.equal(store.load('gb', 1).romName, 'game.gb');
+  assert.equal(store.count('nes'), 2);
+  assert.equal(store.count('gb'), 1);
+  assert.equal(store.list('nes').filter((s) => s.entry).length, 2);
+
+  // Delete only touches the requested slot.
+  assert.equal(store.delete('nes', 1), true);
+  assert.equal(store.load('nes', 1), null);
+  assert.equal(store.count('nes'), 1);
+  assert.notEqual(store.load('gb', 1), null);
+  assert.equal(store.delete('nes', 1), true); // deleting an empty slot is harmless
+});
+
+test('save validates slot index and payload', () => {
+  const store = new SaveStateStore(createMemoryStorage());
+  for (const slot of [-1, 4, 1.5, NaN, '0', null]) {
+    assert.throws(() => store.save('nes', slot, { state: sampleState() }), (error) => {
+      return error instanceof SaveStateError && error.code === 'slot';
+    });
+  }
+  for (const payload of [null, undefined, {}, { state: null }, 'x']) {
+    assert.throws(() => store.save('nes', 0, payload), (error) => {
+      return error instanceof SaveStateError && error.code === 'payload';
+    });
+  }
+  assert.equal(store.count('nes'), 0);
+});
+
+test('save maps quota errors to SaveStateError with code "quota"', () => {
+  const storage = createMemoryStorage();
+  const store = new SaveStateStore(storage);
+  const originalSet = storage.setItem.bind(storage);
+  storage.setItem = (key, value) => {
+    const error = new Error('quota');
+    error.name = 'QuotaExceededError';
+    throw error;
+  };
+  assert.throws(() => store.save('nes', 0, { state: sampleState() }), (error) => {
+    return error instanceof SaveStateError && error.code === 'quota' && /storage is full/i.test(error.message);
+  });
+  storage.setItem = (key, value) => {
+    throw new Error('SecurityError');
+  };
+  assert.throws(() => store.save('nes', 0, { state: sampleState() }), (error) => {
+    return error instanceof SaveStateError && error.code === 'storage';
+  });
+  storage.setItem = originalSet;
+  assert.equal(store.save('nes', 0, { state: sampleState() }).overwritten, false);
+});
+
+test('corrupt entries are reported but never thrown on read', () => {
+  const storage = createMemoryStorage();
+  const store = new SaveStateStore(storage);
+  storage.setItem('polycore.v1.state.nes.0', '{not json');
+  storage.setItem('polycore.v1.state.nes.2', JSON.stringify({ version: 1, systemId: 'nes', slot: 2 })); // missing state
+  storage.setItem('polycore.v1.state.nes.3', 'null');
+
+  const list = store.list('nes');
+  assert.equal(list[0].corrupt, true);
+  assert.equal(list[0].entry, null);
+  assert.equal(list[1].corrupt, false);
+  assert.equal(list[1].entry, null);
+  assert.equal(list[2].corrupt, true);
+  assert.equal(list[3].corrupt, true);
+  assert.equal(store.load('nes', 0), null);
+  assert.equal(store.load('nes', 2), null);
+  assert.equal(store.count('nes'), 0);
+
+  // Saving over a corrupt slot works.
+  const saved = store.save('nes', 0, { state: sampleState() });
+  assert.equal(saved.overwritten, true);
+  assert.equal(store.inspect('nes', 0).corrupt, false);
+  assert.equal(store.load('nes', 0).state.format, 'test-state');
+});
+
+test('storage failures on read or remove degrade gracefully', () => {
+  const broken = {
+    getItem() {
+      throw new Error('blocked');
+    },
+    setItem() {
+      throw new Error('blocked');
+    },
+    removeItem() {
+      throw new Error('blocked');
+    },
+  };
+  const store = new SaveStateStore(broken);
+  assert.equal(store.load('nes', 0), null);
+  assert.deepEqual(store.inspect('nes', 0), { slot: 0, entry: null, corrupt: false });
+  assert.equal(store.list('nes').length, 4);
+  assert.equal(store.count('nes'), 0);
+  assert.equal(store.delete('nes', 0), false);
+  assert.throws(() => store.save('nes', 0, { state: sampleState() }), (error) => error instanceof SaveStateError && error.code === 'storage');
+});
+
+test('custom slot counts are honoured', () => {
+  const store = new SaveStateStore(createMemoryStorage(), { prefix: 'custom', slotCount: 2 });
+  assert.equal(store.list('nes').length, 2);
+  assert.equal(store.key('nes', 1), 'custom.nes.1');
+  store.save('nes', 1, { state: sampleState() });
+  assert.throws(() => store.save('nes', 2, { state: sampleState() }), /Invalid slot/);
+});
