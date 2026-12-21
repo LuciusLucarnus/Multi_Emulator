@@ -37,8 +37,12 @@ class Asm:
     # --- instructions ---
     def nop(self): self.db(0x00)
     def di(self): self.db(0xF3)
+    def ei(self): self.db(0xFB)
+    def halt(self): self.db(0x76)
     def ret(self): self.db(0xC9)
+    def reti(self): self.db(0xD9)
     def xor_a(self): self.db(0xAF)
+    def or_a(self): self.db(0xB7)
     def dec_b(self): self.db(0x05)
     def dec_bc(self): self.db(0x0B)
     def ld_a_b(self): self.db(0x78)
@@ -97,6 +101,11 @@ class Asm:
         self.fixups.append((len(self.buf), "abs", target))
         self.dw(0)
 
+    def jp_z(self, target):
+        self.db(0xCA)
+        self.fixups.append((len(self.buf), "abs", target))
+        self.dw(0)
+
     def jp_c(self, target):
         self.db(0xDA)
         self.fixups.append((len(self.buf), "abs", target))
@@ -119,7 +128,7 @@ class Asm:
 
 
 def build_rom(size, *, title, cart_type, rom_size_code, ram_size_code,
-              cgb_flag=0x00, code=None, markers=None):
+              cgb_flag=0x00, code=None, markers=None, extra=None):
     rom = bytearray([0xFF] * size)
     # Entry point at 0x0100: NOP; JP 0x0150
     rom[0x100:0x104] = bytes([0x00, 0xC3, 0x50, 0x01])
@@ -146,6 +155,10 @@ def build_rom(size, *, title, cart_type, rom_size_code, ram_size_code,
     if code is not None:
         assert (0x150 + len(code)) <= 0x300, "test code overlaps marker area"
         rom[0x150:0x150 + len(code)] = code
+    # Extra code/data blobs at fixed offsets (e.g. interrupt vectors).
+    for offset, blob in (extra or {}).items():
+        assert offset >= 0 and offset + len(blob) <= 0x150, "extra blob overlaps entry area"
+        rom[offset:offset + len(blob)] = blob
     # Per-bank markers (used by the MBC test ROMs)
     for bank, (offset, value) in (markers or {}).items():
         rom[bank * 0x4000 + offset] = value
@@ -1136,6 +1149,409 @@ def make_apu_test():
                      ram_size_code=0x00, cgb_flag=0x00, code=code)
 
 
+def make_ppu_timing_test():
+    """DMG ROM: LYC/STAT IRQ, mid-frame SCX/LCDC writes, window and sprite X
+    priority. Prints PPUOK; tests inspect the resulting framebuffer."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+
+    # Tile 0 index 1, tile 1 index 2, tile 2 index 3.
+    a.ld_hl_nn(0x8000)
+    a.ld_b_n(8)
+    a.label("tile0")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.xor_a(); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("tile0")
+    a.ld_hl_nn(0x8010)
+    a.ld_b_n(8)
+    a.label("tile1")
+    a.xor_a(); a.ld_hl_inc_a()
+    a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("tile1")
+    a.ld_hl_nn(0x8020)
+    a.ld_b_n(16)
+    a.label("tile2")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("tile2")
+
+    # BG map 0x9800..0x9BFF = tile 0; cell 1 = tile 1.
+    a.ld_hl_nn(0x9800)
+    a.ld_bc_nn(1024)
+    a.label("clear_map")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("clear_map")
+    a.ld_a_n(1); a.ld_nn_a(0x9801)
+    a.ld_nn_a(0x9821)         # map row 1, cell 1 = tile 1 (for line 11)
+    # Window map 0x9C00..0x9FFF = tile 2.
+    a.ld_hl_nn(0x9C00)
+    a.ld_bc_nn(1024)
+    a.ld_a_n(2)
+    a.label("clear_win")
+    a.ld_a_n(2); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("clear_win")
+
+    # OAM: sprite 0 at screen (40,16) tile 2; sprite 1 at (36,16) tile 1.
+    # Both overlap at x=40..43: DMG priority selects the smaller X (sprite 1).
+    a.ld_hl_nn(0xFE00)
+    a.ld_a_n(32); a.ld_hl_inc_a()
+    a.ld_a_n(48); a.ld_hl_inc_a()
+    a.ld_a_n(2); a.ld_hl_inc_a()
+    a.xor_a(); a.ld_hl_inc_a()
+    a.ld_a_n(32); a.ld_hl_inc_a()
+    a.ld_a_n(44); a.ld_hl_inc_a()
+    a.ld_a_n(1); a.ld_hl_inc_a()
+    a.xor_a(); a.ld_hl_inc_a()
+    a.ld_b_n(152)             # 38 hidden sprites
+    a.label("hide_oam")
+    a.xor_a(); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("hide_oam")
+
+    a.ld_a_n(0xE4)
+    a.ldh_to(0x47); a.ldh_to(0x48); a.ldh_to(0x49)
+    a.xor_a()
+    a.ldh_to(0x42)            # SCY = 0
+    a.ldh_to(0x43)            # SCX = 0 (changed by the LYC handler)
+    a.ldh_to(0x4A)            # WY = 0
+    a.ld_nn_a(0xC000)         # interrupt counter
+    a.ldh_to(0x0F)            # clear IF
+    a.ld_a_n(87); a.ldh_to(0x4B)  # WX = 87 -> window starts at x=80
+    a.ld_a_n(10); a.ldh_to(0x45)  # LYC = 10
+    a.ld_a_n(0x40); a.ldh_to(0x41)  # STAT LYC interrupt
+    a.ld_a_n(0x02); a.ldh_to(0xFF)  # IE = STAT
+    a.ld_a_n(0x93); a.ldh_to(0x40)  # LCD on, BG + OBJ
+    a.ei()
+    a.label("wait")
+    a.halt()
+    a.ld_a_nn(0xC000)
+    a.or_a()
+    a.jr_z("wait")
+    a.di()
+    for ch in "PPUOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+
+    # STAT interrupt vector at 0x0048 (original handler): increment the
+    # counter, switch SCX to 8 and turn the window on (LCDC 0xF3).
+    h = Asm(org=0x48)
+    h.ld_a_nn(0xC000); h.inc_a(); h.ld_nn_a(0xC000)
+    h.ld_a_n(8); h.ldh_to(0x43)      # SCX = 8 mid-frame
+    h.ld_a_n(0xF3); h.ldh_to(0x40)   # window on, window map 0x9C00
+    h.reti()
+    return build_rom(32768, title="POLYCORE PPUTIME", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code,
+                     extra={0x48: h.link()})
+
+
+def make_ppu_stat_test():
+    """DMG ROM: STAT write quirk in mode 2 and no spurious IRQ in mode 3."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ld_a_n(0xFF); a.ldh_to(0x45)  # LYC = 0xFF (never matches)
+    a.xor_a(); a.ldh_to(0x41)       # STAT = 0, no sources
+    a.ldh_to(0x0F)                  # clear IF
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on, line 0 mode 2
+    a.xor_a(); a.ldh_to(0x41)       # write STAT=0 in mode 2 -> quirk IRQ
+    a.ldh_from(0x0F)
+    a.and_n(0x02)
+    a.jp_z("fail")
+    a.xor_a(); a.ldh_to(0x0F)       # clear IF again
+    a.label("wait_mode3")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x03)
+    a.jr_nz("wait_mode3")
+    a.xor_a(); a.ldh_to(0x0F)
+    a.xor_a(); a.ldh_to(0x41)       # mode 3, LY != LYC: no quirk
+    a.ldh_from(0x0F)
+    a.and_n(0x02)
+    a.jp_nz("fail")
+    for ch in "STATOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    for ch in "STATNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE PPUSTAT", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_apu_quirks_test():
+    """DMG ROM: sweep overflow, power bits, wave RAM retrigger corruption and
+    the DMG wave RAM access window. Prints APU2OK on success."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x26)            # APU off
+    a.ld_a_n(0x80); a.ldh_to(0x26)  # APU on
+    a.ldh_from(0x26)
+    a.and_n(0x7F)
+    a.cp_n(0x70)
+    a.jp_nz("fail")
+
+    # Sweep overflow on trigger disables CH1.
+    a.ld_a_n(0x11); a.ldh_to(0x10)  # period 1, add, shift 1
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.ld_a_n(0xFF); a.ldh_to(0x13)
+    a.ld_a_n(0x87); a.ldh_to(0x14)  # freq 0x7FF -> overflow
+    a.ldh_from(0x26)
+    a.and_n(0x01)
+    a.jp_nz("fail")
+    # Register writes do not re-enable it; a new trigger at a low frequency does.
+    a.xor_a(); a.ldh_to(0x10)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x82); a.ldh_to(0x14)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+
+    # Power off clears the power bit and keeps the 0x70 read bits.
+    a.xor_a(); a.ldh_to(0x26)
+    a.ldh_from(0x26)
+    a.and_n(0x80)
+    a.jp_nz("fail")
+    a.ldh_from(0x26)
+    a.and_n(0x7F)
+    a.cp_n(0x70)
+    a.jp_nz("fail")
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+
+    # Fill wave RAM 0x30..0x3F with 0x10..0x1F while CH3 is off.
+    a.ld_hl_nn(0xFF30)
+    a.ld_b_n(16)
+    a.ld_a_n(0x10)
+    a.label("wave_fill")
+    a.ld_hl_inc_a()
+    a.inc_a()
+    a.dec_b(); a.jr_nz("wave_fill")
+
+    # DMG retrigger while CH3 is about to fetch corrupts wave RAM byte 0
+    # with the aligned group. Two immediate triggers at freq 0x7FF leave
+    # byte 0 = byte 3 (0x13).
+    a.ld_a_n(0x80); a.ldh_to(0x1A)  # DAC on
+    a.ld_a_n(0x20); a.ldh_to(0x1C)  # 100%
+    a.ld_a_n(0xFF); a.ldh_to(0x1D)
+    a.ld_a_n(0x87); a.ldh_to(0x1E)
+    a.ldh_to(0x1E)                  # retrigger immediately
+    a.xor_a(); a.ldh_to(0x1A)       # DAC off: wave RAM readable
+    a.ld_a_nn(0xFF30); a.cp_n(0x13); a.jp_nz("fail")
+    a.ld_a_nn(0xFF31); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_nn(0xFF33); a.cp_n(0x13); a.jp_nz("fail")
+
+    # DMG wave RAM access window: at 0x7FE the CPU read lands in the fetch
+    # window and returns the current wave byte instead of 0xFF.
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.ld_a_n(0xFE); a.ldh_to(0x1D)
+    a.ld_a_n(0x87); a.ldh_to(0x1E)  # freq 0x7FE
+    a.ldh_from(0x30)
+    a.and_n(0xF0)
+    a.cp_n(0x10)
+    a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x1A)
+
+    for ch in "APU2OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    for ch in "APU2NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APUQ", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_oam_dma_test():
+    """DMG ROM: OAM DMA microtiming/bus conflict. Only VRAM/OAM conflict;
+    ROM/WRAM/IO stay accessible and the DMA reads its source live."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off: VRAM/OAM directly accessible
+
+    # Source C200..C29F = 0..159.
+    a.ld_hl_nn(0xC200)
+    a.ld_b_n(160)
+    a.xor_a()
+    a.label("fill")
+    a.ld_hl_inc_a()
+    a.inc_a()
+    a.dec_b()
+    a.jr_nz("fill")
+    a.ld_a_n(0xEE); a.ld_nn_a(0x8000)
+
+    a.ld_a_n(0xC2); a.ldh_to(0x46)  # start DMA from 0xC200
+    # The CPU keeps running from ROM during the DMA.
+    a.ld_a_n(0x55); a.ld_nn_a(0x8000)  # VRAM write ignored
+    a.ld_a_nn(0x8000); a.cp_n(0xFF); a.jp_nz("fail")  # VRAM read = 0xFF
+    a.ld_a_nn(0xFE00); a.cp_n(0xFF); a.jp_nz("fail")  # OAM read = 0xFF
+    a.ld_a_n(0x1B); a.ldh_to(0x47)     # IO write works
+    a.ldh_from(0x47); a.cp_n(0x1B); a.jp_nz("fail")
+    a.ld_a_n(0x77); a.ld_nn_a(0xC300)  # WRAM write works
+    a.ld_a_nn(0xC300); a.cp_n(0x77); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC250)  # modify source ahead of the DMA
+    a.ld_a_n(0x66); a.ld_nn_a(0xFE05)  # OAM write ignored
+
+    # Poll VRAM: 0xFF while the DMA conflict is active, then 0xEE.
+    a.label("wait_dma")
+    a.ld_a_nn(0x8000); a.cp_n(0xFF); a.jr_z("wait_dma")
+    a.cp_n(0xEE); a.jp_nz("fail")
+    # OAM holds the source bytes; byte 5 was copied before the dropped write,
+    # byte 0x50 was changed live in WRAM and copied as 0x5A.
+    a.ld_a_nn(0xFE00); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0xFE05); a.cp_n(0x05); a.jp_nz("fail")
+    a.ld_a_nn(0xFE50); a.cp_n(0x5A); a.jp_nz("fail")
+    a.ld_a_nn(0xFE9F); a.cp_n(0x9F); a.jp_nz("fail")
+
+    for ch in "DMAOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    for ch in "DMANO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE OAMDMA", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_hdma_gdma_test():
+    """CGB ROM: GDMA (2 blocks + VRAM bank 1) and HBlank HDMA across two
+    HBlanks. Prints HDMAOK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+
+    # Source C000..C01F = 0x30..0x4F.
+    a.ld_hl_nn(0xC000)
+    a.ld_b_n(32)
+    a.ld_a_n(0x30)
+    a.label("fill_src")
+    a.ld_hl_inc_a()
+    a.inc_a()
+    a.dec_b(); a.jr_nz("fill_src")
+    # Dest 0x9800..0x981F = 0xEE.
+    a.ld_hl_nn(0x9800)
+    a.ld_b_n(32)
+    a.ld_a_n(0xEE)
+    a.label("fill_dst")
+    a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("fill_dst")
+
+    # GDMA 2 blocks (32 bytes): CPU is paused until both blocks are copied.
+    a.ld_a_n(0xC0); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52); a.ldh_to(0x54); a.ldh_to(0x4F)
+    a.ld_a_n(0x98); a.ldh_to(0x53)
+    a.ld_a_n(0x01); a.ldh_to(0x55)
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0x9800); a.cp_n(0x30); a.jp_nz("fail")
+    a.ld_a_nn(0x981F); a.cp_n(0x4F); a.jp_nz("fail")
+
+    # GDMA 1 block to VRAM bank 1 at 0x9810.
+    a.ld_a_n(0x01); a.ldh_to(0x4F)
+    a.ld_a_n(0xC0); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52)
+    a.ld_a_n(0x98); a.ldh_to(0x53)
+    a.ld_a_n(0x10); a.ldh_to(0x54)
+    a.ld_a_n(0x00); a.ldh_to(0x55)
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0x9810); a.cp_n(0x30); a.jp_nz("fail")
+    a.ld_a_nn(0x981F); a.cp_n(0x3F); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x4F)       # VBK = 0
+    a.ld_a_nn(0x9810); a.cp_n(0x40); a.jp_nz("fail")
+
+    # HBlank HDMA 2 blocks to 0x9900 (fill VRAM first with 0xEE).
+    a.ld_hl_nn(0x9900)
+    a.ld_b_n(32)
+    a.ld_a_n(0xEE)
+    a.label("fill_dst2")
+    a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("fill_dst2")
+    a.ld_a_n(0xC0); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52); a.ldh_to(0x54)
+    a.ld_a_n(0x99); a.ldh_to(0x53)
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on (line 0 mode 2)
+    a.ld_a_n(0x81); a.ldh_to(0x55)  # HBlank DMA, 2 blocks, starts on HBlank
+    a.ldh_from(0x55); a.cp_n(0x01); a.jp_nz("fail")  # active, 1 block left
+    a.label("wait_hdma")
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jr_nz("wait_hdma")
+    a.xor_a(); a.ldh_to(0x40)       # LCD off: VRAM readable
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0x9900); a.cp_n(0x30); a.jp_nz("fail")
+    a.ld_a_nn(0x991F); a.cp_n(0x4F); a.jp_nz("fail")
+
+    for ch in "HDMAOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    for ch in "HDMANO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE HDMA", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code)
+
+
+def make_boot_state_test():
+    """Cartridge ROM for the 256-byte scroll boot ROM test: verifies the
+    register/PPU state left by the boot ROM, prints BOOTOK or BOOTNO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.ldh_from(0x80); a.cp_n(0x5A); a.jp_nz("fail")
+    a.ldh_from(0x44); a.cp_n(2); a.jp_c("fail")
+    a.ldh_from(0x43); a.cp_n(8); a.jp_nz("fail")
+    a.ldh_from(0x42); a.cp_n(8); a.jp_nz("fail")
+    a.ldh_from(0x40); a.cp_n(0x91); a.jp_nz("fail")
+    a.ldh_from(0x47); a.cp_n(0xE4); a.jp_nz("fail")
+    for ch in "BOOTOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    for ch in "BOOTNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE BOOT", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
@@ -1153,6 +1569,12 @@ def main():
         "serial_link_master.gb": make_serial_link_master(),
         "serial_link_slave.gb": make_serial_link_slave(),
         "audio_wave_test.gb": make_audio_wave_test(),
+        "ppu_timing_test.gb": make_ppu_timing_test(),
+        "ppu_stat_test.gb": make_ppu_stat_test(),
+        "apu_quirks_test.gb": make_apu_quirks_test(),
+        "oam_dma_test.gb": make_oam_dma_test(),
+        "hdma_gdma_test.gb": make_hdma_gdma_test(),
+        "boot_state_test.gb": make_boot_state_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

@@ -41,9 +41,16 @@ public:
 
     bool powered() const { return powered_; }
 
+    // External VIN level in the same analog units as one channel DAC sample
+    // (+15 .. -15; default +15 = digital 0). Mixed before master volume when
+    // NR50 bit 7 (left) / bit 3 (right) selects VIN.
+    void set_vin_level(int32_t level) { vin_level_ = level; }
+    int32_t vin_level() const { return vin_level_; }
+
     // Introspection for tests/debugging.
     uint8_t frame_step() const { return fs_step_; }
     bool frame_skip_pending() const { return fs_skip_ != 0; }
+    bool wave_access_window() const { return wave_window_ != 0; }
     uint8_t channel_volume(int index) const {
         if (index == 0) return ch1_.volume;
         if (index == 1) return ch2_.volume;
@@ -55,6 +62,18 @@ public:
     uint8_t channel_digital(int index) const;
     uint8_t wave_position() const { return ch3_.pos; }
     uint8_t wave_sample() const { return ch3_.sample; }
+    int channel_timer(int index) const {
+        if (index == 0) return ch1_.timer;
+        if (index == 1) return ch2_.timer;
+        if (index == 2) return ch3_.timer;
+        if (index == 3) return ch4_.timer;
+        return 0;
+    }
+    uint8_t duty_position(int index) const {
+        if (index == 0) return ch1_.duty_pos;
+        if (index == 1) return ch2_.duty_pos;
+        return 0;
+    }
 
     void serialize(StateIO& s);
 
@@ -117,8 +136,12 @@ private:
     // Sample generation
     std::vector<int16_t> samples_;
     uint32_t sample_acc_ = 0;
-    int32_t sum_left_ = 0;
-    int32_t sum_right_ = 0;
+    uint8_t wave_window_ = 0;  // base cycles left in the DMG wave RAM access window
+    int32_t vin_level_ = 15;
+    int64_t hpf_cap_l_ = 0;    // Q16 mixer units (full scale = 480 << 16)
+    int64_t hpf_cap_r_ = 0;
+    int64_t sum_left_ = 0;     // accumulated high-passed Q16 output per cycle
+    int64_t sum_right_ = 0;
     uint32_t sum_cycles_ = 0;
 
     void power_off();

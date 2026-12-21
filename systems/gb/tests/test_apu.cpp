@@ -598,7 +598,10 @@ GB_TEST(apu_wave_channel_quirks) {
     apu.write(0x1C, 0x20);
     CHECK_EQ(apu.channel_digital(2), 0x0E);
 
-    // DMG wave RAM is blocked while CH3 is active (reads 0xFF, writes ignored).
+    // DMG wave RAM is blocked while CH3 is active outside the short fetch
+    // window (reads 0xFF, writes ignored). Tick one cycle so the window from
+    // the last fetch has closed.
+    apu.tick(1);
     CHECK_EQ(apu.read(0x30), 0xFF);
     CHECK_EQ(apu.read(0x3F), 0xFF);
     apu.write(0x30, 0x99);
@@ -638,7 +641,7 @@ GB_TEST(apu_wave_channel_quirks) {
     // CGB active wave RAM access maps any address to the current byte.
     // Position 2 -> byte 1 (0x1E).
     CHECK_EQ(cgb.wave_position(), 2);
-    CHECK_EQ(cgb.read(0x30), 0x1E);
+    CHECK_EQ(int(cgb.read(0x30)), 0x1E);
     CHECK_EQ(cgb.read(0x3F), 0x1E);
     cgb.write(0x35, 0x77);
     cgb.write(0x1A, 0x00);
@@ -917,18 +920,24 @@ GB_TEST(apu_mixer_reference_values) {
     int min_v = 32767, max_v = -32768;
     int neg = 0, frames = int(s2.size() / 2);
     int rising = 0, prev_sign = 0;
+    int64_t sum_l = 0;
     for (int i = 0; i < frames; ++i) {
         const int l = s2[size_t(i) * 2];
         CHECK_EQ(int(s2[size_t(i) * 2 + 1]), l);  // mono centre: L == R
         if (l < min_v) min_v = l;
         if (l > max_v) max_v = l;
         if (l < 0) ++neg;
+        sum_l += l;
         const int sign = l < 0 ? -1 : (l > 0 ? 1 : 0);
         if (prev_sign < 0 && sign > 0) ++rising;
         if (sign != 0) prev_sign = sign;
     }
-    CHECK_EQ(min_v, -kFull);
-    CHECK_EQ(max_v, kFull);
+    // The AC-coupling high-pass filter removes DC and doubles fast steps
+    // (overshoot above the raw +/-8192 mixer level), but the average over
+    // many cycles stays near zero and both peaks stay well within int16.
+    CHECK(min_v < -8000 && min_v >= -2 * kFull);
+    CHECK(max_v > 8000 && max_v <= 2 * kFull);
+    CHECK(std::abs(sum_l / frames) < 300);
     const double duty = double(neg) / double(frames);
     CHECK(duty > 0.48 && duty < 0.52);
     // 256 Hz over 0.1 s = 25.6 cycles -> 25 or 26 rising edges.
@@ -979,8 +988,8 @@ GB_TEST(apu_mixer_reference_values) {
         if (prev_sign < 0 && sign > 0) ++rising;
         if (sign != 0) prev_sign = sign;
     }
-    CHECK_EQ(min_v, -kFull);
-    CHECK_EQ(max_v, kFull);
+    CHECK(min_v < -8000 && min_v >= -2 * kFull);
+    CHECK(max_v > 8000 && max_v <= 2 * kFull);
     const double duty1 = double(neg) / double(frames);
     CHECK(duty1 > 0.23 && duty1 < 0.27);
     CHECK(rising >= 25 && rising <= 27);
@@ -999,8 +1008,9 @@ GB_TEST(apu_mixer_reference_values) {
         max_l = std::max(max_l, std::abs(int(pan.samples()[i])));
         max_r = std::max(max_r, std::abs(int(pan.samples()[i + 1])));
     }
-    CHECK_EQ(max_l, 8192);
-    CHECK_EQ(max_r, 1024);
+    CHECK(max_l > 8000 && max_l <= 2 * 8192);
+    CHECK(max_r > 1000 && max_r <= 2 * 1024);
+    CHECK(max_l / max_r >= 7 && max_l / max_r <= 9);  // left/right = 8x
 
     // CH3 wave channel: alternating full-scale samples at 2048 Hz, stereo.
     APU ch3;
@@ -1027,8 +1037,8 @@ GB_TEST(apu_mixer_reference_values) {
         if (prev_sign < 0 && sign > 0) ++rising;
         if (sign != 0) prev_sign = sign;
     }
-    CHECK_EQ(min_v, -kFull);
-    CHECK_EQ(max_v, kFull);
+    CHECK(min_v < -8000 && min_v >= -2 * kFull);
+    CHECK(max_v > 8000 && max_v <= 2 * kFull);
     // 2048 Hz over 0.05 s = 102.4 cycles -> about 102 rising edges.
     CHECK(rising >= 100 && rising <= 105);
     // Sample position and NR32 digital levels are consistent with the mixer.
@@ -1052,7 +1062,7 @@ GB_TEST(apu_mixer_reference_values) {
         if (l < min_v) min_v = l;
         if (l > max_v) max_v = l;
     }
-    CHECK_EQ(min_v, -kFull);  // first ~14 LFSR clocks keep bit 0 at 0 -> volume
+    CHECK(min_v < -8000 && min_v >= -2 * kFull);  // LFSR clocks keep bit 0 at 0
     for (int i = 0; i < 2000; ++i) {
         const uint8_t d = ch4.channel_digital(3);
         if (d == 15) saw_on = true;
@@ -1070,7 +1080,254 @@ GB_TEST(apu_mixer_reference_values) {
     quiet.write(0x23, 0x80);
     quiet.tick(200);  // first samples: digital 0 -> analog +15
     CHECK(!quiet.samples().empty());
-    CHECK_EQ(int(quiet.samples()[0]), kFull);
+    // First sample starts at the mixer level and the high-pass then removes
+    // the DC component (it cannot exceed the raw full scale initially).
+    CHECK(int(quiet.samples()[0]) > 7000 && int(quiet.samples()[0]) <= kFull);
+}
+
+GB_TEST(apu_highpass_and_vin) {
+    // DC input through the output high-pass: first sample starts at the
+    // mixer level, then the DC component decays to zero.
+    APU dc;
+    dc.write(0x26, 0x80);
+    dc.write(0x24, 0x77);
+    dc.write(0x25, 0x88);  // CH4 both sides
+    dc.write(0x21, 0x08);  // volume 0, DAC on, period 0 -> digital 0
+    dc.write(0x22, 0x00);
+    dc.write(0x23, 0x80);
+    dc.tick(200);
+    CHECK(!dc.samples().empty());
+    const int first = int(dc.samples()[0]);
+    CHECK(first > 7000 && first <= 8192);
+    dc.clear_samples();
+    dc.tick(4194304 / 5);  // 0.2 s >> HPF time constant (~5.7 ms)
+    CHECK(!dc.samples().empty());
+    const int last = int(dc.samples()[dc.samples().size() - 2]);
+    CHECK(std::abs(last) < 100);
+
+    // A square wave is AC coupled: edges overshoot the raw mixer level and
+    // the long-term average stays near zero.
+    APU sq;
+    sq.write(0x26, 0x80);
+    sq.write(0x24, 0x77);
+    sq.write(0x25, 0x22);
+    sq.write(0x16, 0x80);
+    sq.write(0x17, 0xF0);
+    sq.write(0x19, 0x80 | 0x06);
+    sq.tick(4194304 / 10);
+    int max_abs = 0;
+    int64_t sum = 0;
+    int frames = int(sq.samples().size() / 2);
+    for (int i = 0; i < frames; ++i) {
+        const int v = sq.samples()[size_t(i) * 2];
+        max_abs = std::max(max_abs, std::abs(v));
+        sum += v;
+    }
+    CHECK(max_abs > 8192);  // high-pass overshoot above the raw DAC level
+    CHECK(std::abs(sum / frames) < 300);
+
+    // VIN: mixed before master volume when NR50 bit 7 (left) / bit 3 (right)
+    // is set. One DAC must be on for the output path to be connected.
+    APU vin;
+    vin.write(0x26, 0x80);
+    vin.write(0x25, 0x00);  // no channel panned
+    vin.write(0x21, 0x08);  // CH4 DAC on, volume 0, silent channel
+    vin.write(0x22, 0x00);
+    vin.write(0x23, 0x80);
+    vin.set_vin_level(15);
+    vin.write(0x24, 0xF7);  // left VIN on, left/right master vol 7
+    vin.tick(2000);
+    CHECK(!vin.samples().empty());
+    CHECK(int(vin.samples()[0]) > 7000 && int(vin.samples()[0]) <= 8192);
+    bool right_zero = true;
+    for (size_t i = 1; i + 1 < vin.samples().size(); i += 2) {
+        if (vin.samples()[i] != 0) right_zero = false;
+    }
+    CHECK(right_zero);  // right VIN bit clear
+
+    // VIN scales with the master volume (left volume 0 -> 1x not 8x).
+    APU vin_lo;
+    vin_lo.write(0x26, 0x80);
+    vin_lo.write(0x25, 0x00);
+    vin_lo.write(0x21, 0x08);
+    vin_lo.write(0x23, 0x80);
+    vin_lo.set_vin_level(15);
+    vin_lo.write(0x24, 0x87);  // left VIN, left vol 0, right vol 7 (no VIN)
+    vin_lo.tick(2000);
+    CHECK(int(vin_lo.samples()[0]) > 900 && int(vin_lo.samples()[0]) <= 1024);
+
+    // Negative VIN level gives a negative first sample.
+    APU vin_neg;
+    vin_neg.write(0x26, 0x80);
+    vin_neg.write(0x25, 0x00);
+    vin_neg.write(0x21, 0x08);
+    vin_neg.write(0x23, 0x80);
+    vin_neg.set_vin_level(-15);
+    vin_neg.write(0x24, 0xF7);
+    vin_neg.tick(2000);
+    CHECK(int(vin_neg.samples()[0]) < -7000 && int(vin_neg.samples()[0]) >= -8192);
+}
+
+GB_TEST(apu_dmg_wave_access_window) {
+    APU dmg;
+    dmg.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) dmg.write(uint8_t(0x30 + i), uint8_t(0x10 + i));
+    dmg.write(0x1A, 0x80);
+    dmg.write(0x1C, 0x20);
+    dmg.write(0x1D, 0xFE);
+    dmg.write(0x1E, 0x80 | 0x07);  // freq 0x7FE -> 4 T-cycles per sample
+    CHECK(!dmg.wave_access_window());
+    CHECK_EQ(int(dmg.read(0x30)), 0xFF);  // outside the fetch window
+    dmg.tick(4);  // pos 1, wave byte 0 fetched at the last cycle -> window open
+    CHECK_EQ(int(dmg.wave_position()), 1);
+    CHECK(dmg.wave_access_window());
+    CHECK_EQ(int(dmg.read(0x30)), 0x10);
+    CHECK_EQ(int(dmg.read(0x3F)), 0x10);  // any address maps to current byte
+    dmg.write(0x35, 0xAB);
+    CHECK_EQ(int(dmg.read(0x30)), 0xAB);
+
+    // One cycle later the window is closed again: reads 0xFF, writes ignored.
+    dmg.tick(1);
+    CHECK(!dmg.wave_access_window());
+    CHECK_EQ(int(dmg.read(0x30)), 0xFF);
+    dmg.write(0x30, 0x99);
+
+    // Next fetch (pos 2, byte 1) opens the window again.
+    dmg.tick(3);
+    CHECK_EQ(int(dmg.wave_position()), 2);
+    CHECK(dmg.wave_access_window());
+    CHECK_EQ(int(dmg.read(0x30)), 0x11);
+    dmg.write(0x30, 0xCD);  // redirects to the current byte (byte 1)
+    dmg.tick(1);
+    dmg.write(0x1A, 0x00);  // DAC off: wave RAM fully accessible
+    CHECK_EQ(int(dmg.read(0x30)), 0xAB);
+    CHECK_EQ(int(dmg.read(0x31)), 0xCD);
+    CHECK_EQ(int(dmg.read(0x32)), 0x12);
+}
+
+GB_TEST(apu_quirks_sweep_envelope_frame) {
+    // --- Frame sequencer phase advances while the APU is powered off ---
+    APU off;
+    CHECK(!off.powered());
+    off.clock_frame_sequencer();
+    off.clock_frame_sequencer();
+    off.clock_frame_sequencer();
+    CHECK_EQ(int(off.frame_step()), 3);
+    off.write(0x26, 0x80);
+    CHECK_EQ(int(off.frame_step()), 0);  // power-on resets the sequencer
+
+    // --- DMG length counters survive power-off and are not clocked while off ---
+    APU dmg;
+    dmg.set_cgb(false);
+    dmg.write(0x26, 0x80);
+    dmg.write(0x11, 0x3F);  // length = 1
+    dmg.write(0x12, 0xF0);
+    dmg.write(0x14, 0x40);  // length enable
+    dmg.write(0x26, 0x00);  // power off: DMG length counter preserved
+    for (int i = 0; i < 8; ++i) dmg.clock_frame_sequencer();  // must not clock length
+    dmg.write(0x26, 0x80);  // power on: DMG length counter still there
+    dmg.write(0x12, 0xF0);
+    dmg.write(0x14, 0x80 | 0x40);  // trigger + length enable (length != 0)
+    CHECK_EQ(dmg.read(0x26) & 0x01, 0x01);
+    dmg.clock_frame_sequencer();  // step 0 clocks length 1 -> 0
+    CHECK_EQ(dmg.read(0x26) & 0x01, 0x00);
+
+    // --- CGB length counters are cleared when the APU is powered on ---
+    APU cgb;
+    cgb.set_cgb(true);
+    cgb.write(0x26, 0x80);
+    cgb.write(0x11, 0x3F);  // length = 1
+    cgb.write(0x12, 0xF0);
+    cgb.write(0x14, 0x40);
+    cgb.write(0x26, 0x00);
+    cgb.write(0x26, 0x80);  // CGB power-on clears length -> trigger reloads 64
+    cgb.write(0x12, 0xF0);
+    cgb.write(0x14, 0x80 | 0x40);
+    cgb.clock_frame_sequencer();  // step 0 clocks length 64 -> 63
+    CHECK_EQ(cgb.read(0x26) & 0x01, 0x01);
+
+    // --- Sweep overflow disables CH1 until the next trigger ---
+    APU sw;
+    sw.write(0x26, 0x80);
+    sw.write(0x11, 0x80);
+    sw.write(0x12, 0xF0);
+    sw.write(0x10, 0x11);
+    sw.write(0x13, 0xFF);
+    sw.write(0x14, 0x80 | 0x07);  // 0x7FF + 0x3FF > 0x7FF -> overflow
+    CHECK_EQ(sw.read(0x26) & 0x01, 0x00);
+    sw.write(0x10, 0x00);  // register writes do not re-enable CH1
+    CHECK_EQ(sw.read(0x26) & 0x01, 0x00);
+    sw.write(0x13, 0x00);
+    sw.write(0x14, 0x80 | 0x02);  // trigger at 0x200 with sweep off
+    CHECK_EQ(sw.read(0x26) & 0x01, 0x01);
+
+    // --- Sweep timer treats period 0 as 8 ---
+    APU sw2;
+    sw2.write(0x26, 0x80);
+    sw2.write(0x11, 0x80);
+    sw2.write(0x12, 0xF0);
+    sw2.write(0x10, 0x11);  // pace 1, add, shift 1
+    sw2.write(0x13, 0x00);
+    sw2.write(0x14, 0x80 | 0x02);  // freq 0x200 -> trigger calc 0x300
+    CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x03);
+    sw2.write(0x10, 0x01);  // pace 0, shift 1: sweep timer still counts
+    for (int i = 0; i < 3; ++i) sw2.clock_frame_sequencer();  // 3rd edge = step 2
+    CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x03);  // period 0: no calculation
+    CHECK_EQ(sw2.read(0x26) & 0x01, 0x01);
+    sw2.write(0x10, 0x11);  // period non-zero again
+    int sweep_clocks = 0;
+    while ((sw2.read(0x14) & 0x07) == 0x03 && sweep_clocks < 20) {
+        const int step = sw2.frame_step();
+        sw2.clock_frame_sequencer();
+        if (step == 2 || step == 6) ++sweep_clocks;
+    }
+    // The timer was reloaded with 8 while the period was 0, so the next
+    // calculation occurs after exactly 8 sweep clocks: 0x300 -> 0x480.
+    CHECK_EQ(sweep_clocks, 8);
+    CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x04);
+    CHECK_EQ(sw2.read(0x26) & 0x01, 0x01);
+
+    // --- Envelope period 0 counts as 8 for the envelope timer ---
+    APU env;
+    env.write(0x26, 0x80);
+    env.write(0x16, 0x80);
+    env.write(0x17, 0xA0);  // volume 10, decrease, period 0
+    env.write(0x19, 0x80 | 0x06);
+    for (int i = 0; i < 56; ++i) env.clock_frame_sequencer();  // 7 envelope edges
+    CHECK_EQ(int(env.channel_volume(1)), 10);
+    env.write(0x17, 0xA1);  // period 0 -> 1: zombie write drops volume to 9
+    CHECK_EQ(int(env.channel_volume(1)), 9);
+    for (int i = 0; i < 8; ++i) env.clock_frame_sequencer();  // timer 1 -> expiry
+    CHECK_EQ(int(env.channel_volume(1)), 8);
+
+    // --- Zombie mode on CH1: writing $08 while volume runs up, period 0 ---
+    APU zombie;
+    zombie.write(0x26, 0x80);
+    zombie.write(0x11, 0x80);
+    zombie.write(0x12, 0x58);  // volume 5, raise, period 0
+    zombie.write(0x14, 0x80 | 0x06);
+    CHECK_EQ(int(zombie.channel_volume(0)), 5);
+    zombie.write(0x12, 0x08);  // same direction, period stays 0 -> volume + 1
+    CHECK_EQ(int(zombie.channel_volume(0)), 6);
+    zombie.write(0x12, 0x08);
+    CHECK_EQ(int(zombie.channel_volume(0)), 7);
+
+    // --- Trigger keeps duty position and the low two timer bits ---
+    APU trig;
+    trig.write(0x26, 0x80);
+    trig.write(0x11, 0x80);
+    trig.write(0x12, 0xF0);
+    trig.write(0x13, 0x00);
+    trig.write(0x14, 0x80 | 0x03);  // freq 0x300 -> timer 5120
+    CHECK_EQ(trig.channel_timer(0), 5120);
+    trig.tick(5120);  // one full duty step
+    CHECK_EQ(int(trig.duty_position(0)), 1);
+    CHECK_EQ(trig.channel_timer(0), 5120);
+    trig.tick(3);  // timer low bits = 1
+    CHECK_EQ(trig.channel_timer(0), 5117);
+    trig.write(0x14, 0x80 | 0x03);  // retrigger: keeps low 2 bits and duty pos
+    CHECK_EQ(trig.channel_timer(0), 5121);
+    CHECK_EQ(int(trig.duty_position(0)), 1);
 }
 
 GB_TEST(apu_serialize_pending_samples) {

@@ -27,13 +27,19 @@ struct PpuFixture {
 
     void lcd_off() { ppu.write_reg(0x40, 0x00); }
 
-    // Re-enables the LCD (LCDC = lcdc) at line 0, dot 0 and renders up to
-    // `line` so that pixel(x, line) contains that scanline.
+    // Re-enables the LCD (LCDC = lcdc) at line 0, dot 0, enters mode 3 on
+    // `line` and ticks through the dot-by-dot pixel pipeline until HBlank, so
+    // pixel(x, line) contains the finished scanline.
     void render_line(int line, uint8_t lcdc = 0x91) {
         ppu.write_reg(0x40, 0x00);
         ppu.write_reg(0x40, lcdc);
         irq.clear();
         ppu.tick(line * 456 + 80);
+        int guard = 0;
+        while (ppu.mode() == 3 && ppu.line() == line && guard < 400) {
+            ppu.tick(1);
+            ++guard;
+        }
     }
 
     // Fills an 8x8 tile (16 bytes) with a constant color index.
@@ -81,14 +87,19 @@ GB_TEST(ppu_reset_registers) {
 
 GB_TEST(ppu_stat_register_mask) {
     PpuFixture f;
-    // Bits 3-6 are writable; bits 0-2 and bit 7 are read-only.
+    // Bits 3-6 are writable; bits 0-2 and bit 7 are read-only. On DMG a
+    // STAT write during OAM scan/HBlank/VBlank/LY=LYC temporarily behaves
+    // like 0x78 for one M-cycle (4 dots), so wait 4 dots before reading back.
     f.ppu.write_reg(0x41, 0xFF);
     CHECK_EQ(f.ppu.read_reg(0x41), 0xFE);  // 0x80 | 0x78 | coincidence | mode 2
     f.ppu.write_reg(0x41, 0x00);
+    f.ppu.tick(4);
     CHECK_EQ(f.ppu.read_reg(0x41), 0x86);
     f.ppu.write_reg(0x41, 0x48);
+    f.ppu.tick(4);
     CHECK_EQ(f.ppu.read_reg(0x41), 0xCE);
     f.ppu.write_reg(0x41, 0x00);
+    f.ppu.tick(4);
     f.irq.clear();
 
     // LYC write updates the coincidence flag
@@ -863,27 +874,33 @@ GB_TEST(ppu_mid_scanline_register_changes) {
     for (int i = 0; i < 0x400; ++i) f.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
     f.ppu.write_reg(0x47, 0xE4);
 
-    // Line starts with BGP identity -> index 1 = kCol1. At dot 112 (x = 20)
-    // BGP changes to 0x1B, swapping colors 1 and 2 for the remaining pixels.
+    // Line starts with BGP identity -> index 1 = kCol1. Pixels stream out
+    // one per dot; at dot 112 (x = 20) pixels 0..19 are already emitted.
+    // A BGP write there affects the not-yet-emitted pixels 20..159.
     f.ppu.write_reg(0x40, 0x00);
     f.ppu.write_reg(0x40, 0x91);
     f.ppu.tick(80);
     CHECK_EQ(f.ppu.mode(), 3);
-    CHECK_EQ(f.ppu.pixel(0, 0), kCol1);
-    CHECK_EQ(f.ppu.pixel(159, 0), kCol1);
+    CHECK_EQ(f.ppu.pixel_cursor(), 0);  // nothing emitted during startup
     f.ppu.tick(32);
     CHECK_EQ(f.ppu.dot(), 112);
+    CHECK_EQ(f.ppu.pixel_cursor(), 20);
+    CHECK_EQ(f.ppu.pixel(19, 0), kCol1);  // already emitted
     f.ppu.write_reg(0x47, 0x1B);
-    CHECK_EQ(f.ppu.pixel(19, 0), kCol1);  // already drawn
-    CHECK_EQ(f.ppu.pixel(20, 0), kCol2);  // re-rendered from x = dot - 92
+    f.ppu.tick(160);  // finish mode 3 and enter HBlank
+    CHECK_EQ(f.ppu.mode(), 0);
+    CHECK_EQ(f.ppu.pixel(19, 0), kCol1);
+    CHECK_EQ(f.ppu.pixel(20, 0), kCol2);
     CHECK_EQ(f.ppu.pixel(159, 0), kCol2);
 
     // A write within the 12-dot startup delay affects the whole line.
     f.ppu.write_reg(0x40, 0x00);
     f.ppu.write_reg(0x40, 0x91);
     f.ppu.write_reg(0x47, 0xE4);
-    f.ppu.tick(80 + 4);  // dot 84 -> x = -8 -> clamp 0
+    f.ppu.tick(80 + 4);  // dot 84 -> startup, no pixel emitted yet
+    CHECK_EQ(f.ppu.pixel_cursor(), 0);
     f.ppu.write_reg(0x47, 0x1B);
+    f.ppu.tick(200);  // finish line
     CHECK_EQ(f.ppu.pixel(0, 0), kCol2);
     CHECK_EQ(f.ppu.pixel(159, 0), kCol2);
 
@@ -893,6 +910,8 @@ GB_TEST(ppu_mid_scanline_register_changes) {
     f.ppu.write_reg(0x47, 0xE4);
     f.ppu.tick(80 + 172 + 10);  // mode 0 of line 0
     CHECK_EQ(f.ppu.mode(), 0);
+    CHECK_EQ(f.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(f.ppu.pixel(159, 0), kCol1);
     f.ppu.write_reg(0x47, 0x1B);
     CHECK_EQ(f.ppu.pixel(0, 0), kCol1);
     CHECK_EQ(f.ppu.pixel(159, 0), kCol1);
@@ -909,16 +928,17 @@ GB_TEST(ppu_mid_scanline_register_changes) {
     s.ppu.write_reg(0x40, 0x00);
     s.ppu.write_reg(0x40, 0x91);
     s.ppu.tick(80);
-    CHECK_EQ(s.ppu.pixel(0, 0), kCol1);
-    CHECK_EQ(s.ppu.pixel(8, 0), kCol2);
-    s.ppu.tick(24);  // dot 104 -> x = 12
+    s.ppu.tick(24);  // dot 104 -> pixels 0..11 emitted
+    CHECK_EQ(s.ppu.pixel_cursor(), 12);
+    CHECK_EQ(s.ppu.pixel(11, 0), kCol2);  // already emitted cell 1
     s.ppu.write_reg(0x43, 0x08);  // SCX = 8: x 12..15 now sample map cell 2 (tile 0)
-    CHECK_EQ(s.ppu.pixel(11, 0), kCol2);  // already drawn cell 1
+    s.ppu.tick(160);  // finish line
+    CHECK_EQ(s.ppu.pixel(11, 0), kCol2);
     CHECK_EQ(s.ppu.pixel(12, 0), kCol1);
     CHECK_EQ(s.ppu.pixel(15, 0), kCol1);
 
-    // Window line counter is incremented once per scanline, even when a
-    // mid-scanline register write re-renders part of the line.
+    // Window starts once per scanline with a 6-dot fetch penalty and its
+    // line counter increments once when it actually starts.
     PpuFixture w;
     w.lcd_off();
     w.fill_tile(0, 0x0000, 0xFF, 0x00);
@@ -926,17 +946,30 @@ GB_TEST(ppu_mid_scanline_register_changes) {
     w.ppu.write_reg(0x47, 0xE4);
     w.ppu.write_reg(0x4A, 0x00);  // WY = 0
     w.ppu.write_reg(0x4B, 0x07);  // WX = 7 (window covers the whole line)
-    w.render_line(0, 0xB1);       // LCD on, window on, tile data 0x8000
+    w.ppu.write_reg(0x40, 0x00);
+    w.ppu.write_reg(0x40, 0xB1);  // LCD on, window on, tile data 0x8000
+    w.ppu.tick(80);
     CHECK_EQ(w.ppu.mode(), 3);
+    CHECK_EQ(w.ppu.window_line(), 0);  // window not fetched yet
+    w.ppu.tick(38);  // dot 118: window stall consumed, pixels 0..19 emitted
+    CHECK_EQ(w.ppu.dot(), 118);
+    CHECK_EQ(w.ppu.window_started(), true);
     CHECK_EQ(w.ppu.window_line(), 1);
-    w.ppu.tick(24);               // dot 104, x = 12
+    CHECK_EQ(w.ppu.pixel_cursor(), 20);
+    CHECK_EQ(w.ppu.pixel(19, 0), kCol1);
     w.ppu.write_reg(0x47, 0x1B);
-    CHECK_EQ(w.ppu.pixel(0, 0), kCol1);   // prefix unchanged
-    CHECK_EQ(w.ppu.pixel(20, 0), kCol2);  // suffix re-rendered
-    CHECK_EQ(w.ppu.window_line(), 1);     // no double increment
-    w.ppu.tick(432);              // dot 104 -> line 1, dot 80 (mode 3)
+    w.ppu.tick(160);  // finish line (window mode 3 ends at dot 258)
+    CHECK_EQ(w.ppu.pixel(19, 0), kCol1);
+    CHECK_EQ(w.ppu.pixel(20, 0), kCol2);
+    CHECK_EQ(w.ppu.pixel(159, 0), kCol2);
+    CHECK_EQ(w.ppu.window_line(), 1);  // no double increment
+    CHECK_EQ(w.ppu.mode3_length(), 178);  // 172 + 6-dot window penalty
+    w.ppu.tick(456 - 278 + 80);  // dot 278 -> line 1, dot 80 (mode 3)
     CHECK_EQ(w.ppu.line(), 1);
     CHECK_EQ(w.ppu.mode(), 3);
+    CHECK_EQ(w.ppu.window_line(), 1);
+    w.ppu.tick(180);  // finish line 1 window scanline
+    CHECK_EQ(w.ppu.mode(), 0);
     CHECK_EQ(w.ppu.window_line(), 2);
 }
 
@@ -955,10 +988,11 @@ GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
     s.ppu.write_reg(0x40, 0x00);
     s.ppu.write_reg(0x40, 0x91);
     s.ppu.tick(80);
-    CHECK_EQ(s.ppu.pixel(0, 0), kCol1);
-    CHECK_EQ(s.ppu.pixel(159, 0), kCol1);
-    s.ppu.tick(32);  // dot 112 -> x = 20
+    s.ppu.tick(32);  // dot 112 -> pixels 0..19 emitted
+    CHECK_EQ(s.ppu.pixel_cursor(), 20);
+    CHECK_EQ(s.ppu.pixel(19, 0), kCol1);
     s.ppu.write_reg(0x42, 0x01);  // SCY = 1 -> row 1 of the tile (index 2)
+    s.ppu.tick(160);  // finish line
     CHECK_EQ(s.ppu.pixel(19, 0), kCol1);
     CHECK_EQ(s.ppu.pixel(20, 0), kCol2);
     CHECK_EQ(s.ppu.pixel(159, 0), kCol2);
@@ -976,11 +1010,11 @@ GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
     m.ppu.write_reg(0x40, 0x00);
     m.ppu.write_reg(0x40, 0x91);  // BG map 0x9800
     m.ppu.tick(80);
-    CHECK_EQ(m.ppu.pixel(0, 0), kCol1);
-    CHECK_EQ(m.ppu.pixel(159, 0), kCol1);
-    m.ppu.tick(32);  // dot 112 -> x = 20
+    m.ppu.tick(32);  // dot 112 -> pixels 0..19 emitted
+    CHECK_EQ(m.ppu.pixel(19, 0), kCol1);
     m.ppu.write_reg(0x40, 0x99);  // LCDC bit 3 = 1: BG map 0x9C00
     CHECK_EQ(m.ppu.read_reg(0x40), 0x99);
+    m.ppu.tick(160);  // finish line
     CHECK_EQ(m.ppu.pixel(19, 0), kCol1);
     CHECK_EQ(m.ppu.pixel(20, 0), kCol2);
     CHECK_EQ(m.ppu.pixel(159, 0), kCol2);
@@ -1000,11 +1034,15 @@ GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
     w.ppu.write_reg(0x40, 0x00);
     w.ppu.write_reg(0x40, 0x91);  // LCD on, window off, BG map 0x9800
     w.ppu.tick(80);
-    CHECK_EQ(w.ppu.pixel(0, 0), kCol1);
-    CHECK_EQ(w.ppu.pixel(159, 0), kCol1);
-    w.ppu.tick(32);  // dot 112 -> x = 20
+    w.ppu.tick(32);  // dot 112 -> pixels 0..19 emitted
+    CHECK_EQ(w.ppu.pixel_cursor(), 20);
+    CHECK_EQ(w.ppu.pixel(19, 0), kCol1);
     // LCDC: LCD on, window map 0x9C00, window on, tile data 0x8000, BG on
     w.ppu.write_reg(0x40, 0xF1);
+    w.ppu.tick(7);  // window fetch trigger + 6-dot penalty, then pixel 20
+    CHECK_EQ(w.ppu.window_started(), true);
+    CHECK_EQ(w.ppu.pixel_cursor(), 21);
+    w.ppu.tick(160);  // finish line
     CHECK_EQ(w.ppu.pixel(19, 0), kCol1);
     CHECK_EQ(w.ppu.pixel(20, 0), kCol2);
     CHECK_EQ(w.ppu.pixel(159, 0), kCol2);
@@ -1021,21 +1059,221 @@ GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
     CHECK_EQ(l.ppu.line(), 10);
     CHECK_EQ(l.ppu.mode(), 3);
     l.irq.clear();
-    l.ppu.write_reg(0x41, 0x40);  // STAT: LYC=LY interrupt enable
+    l.ppu.write_reg(0x41, 0x40);  // STAT: LYC=LY interrupt enable (mode 3, line!=lyc)
     CHECK_EQ(l.irq.count, 0);
     CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x00);
     l.ppu.write_reg(0x45, 10);  // LYC = current line -> coincidence + STAT IRQ
     CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x04);
     CHECK_EQ(l.irq.count, 1);
     CHECK_EQ(l.irq.bits & (1u << kIrqStat), 1u << kIrqStat);
-    CHECK_EQ(l.ppu.pixel(0, 10), kCol1);
-    CHECK_EQ(l.ppu.pixel(159, 10), kCol1);
     l.ppu.write_reg(0x45, 11);  // coincidence cleared
     CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x00);
     CHECK_EQ(l.irq.count, 1);
     l.ppu.write_reg(0x45, 10);  // new rising edge -> another STAT IRQ
     CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x04);
     CHECK_EQ(l.irq.count, 2);
+    l.ppu.tick(180);  // finish line 10
+    CHECK_EQ(l.ppu.mode(), 0);
+    CHECK_EQ(l.ppu.pixel(0, 10), kCol1);
+    CHECK_EQ(l.ppu.pixel(159, 10), kCol1);
+}
+
+GB_TEST(ppu_mode3_fetch_and_timing) {
+    // --- Background fetcher advances every 2 dots; SCX%8 delays the pipeline ---
+    PpuFixture f;
+    f.lcd_off();
+    f.fill_tile(0, 0x0000, 0xFF, 0x00);  // tile 0: index 1
+    for (int i = 0; i < 0x400; ++i) f.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    f.ppu.write_reg(0x47, 0xE4);
+    f.ppu.write_reg(0x43, 0x05);  // SCX = 5 -> 5-dot penalty
+    f.ppu.write_reg(0x40, 0x00);
+    f.ppu.write_reg(0x40, 0x91);
+    f.ppu.tick(80);
+    CHECK_EQ(f.ppu.mode(), 3);
+    CHECK_EQ(f.ppu.fetcher_step(), 0);
+    f.ppu.tick(1);
+    CHECK_EQ(f.ppu.fetcher_step(), 0);
+    f.ppu.tick(1);
+    CHECK_EQ(f.ppu.fetcher_step(), 1);  // Get Data Low
+    f.ppu.tick(2);
+    CHECK_EQ(f.ppu.fetcher_step(), 2);  // Get Data High
+    f.ppu.tick(2);
+    CHECK_EQ(f.ppu.fetcher_step(), 3);  // Sleep/Push
+    f.ppu.tick(2);
+    CHECK_EQ(f.ppu.fetcher_step(), 0);  // next tile fetch
+
+    // First pixel is emitted at dot 80 + 12 + SCX%8 + 1 = 98.
+    // We are at dot 88 now; tick to dot 97 -> still no pixel.
+    f.ppu.tick(9);
+    CHECK_EQ(f.ppu.dot(), 97);
+    CHECK_EQ(f.ppu.pixel_cursor(), 0);
+    f.ppu.tick(1);
+    CHECK_EQ(f.ppu.dot(), 98);
+    CHECK_EQ(f.ppu.pixel_cursor(), 1);
+    CHECK_EQ(f.ppu.pixel(0, 0), kCol1);
+    // Mode 3 length = 172 + 5 = 177 dots; ends at dot 257.
+    f.ppu.tick(158);  // dot 256: last pixel emitted, still mode 3
+    CHECK_EQ(f.ppu.dot(), 256);
+    CHECK_EQ(f.ppu.mode(), 3);
+    CHECK_EQ(f.ppu.pixel_cursor(), 159);
+    f.ppu.tick(1);
+    CHECK_EQ(f.ppu.dot(), 257);
+    CHECK_EQ(f.ppu.mode(), 0);
+    CHECK_EQ(f.ppu.mode3_length(), 177);
+    CHECK_EQ(f.ppu.pixel_cursor(), 160);
+
+    // --- Sprite fetch order: sorted by X, ties by earlier OAM index ---
+    PpuFixture s;
+    s.lcd_off();
+    s.fill_tile(0, 0x0000, 0xFF, 0x00);
+    s.fill_tile(0, 0x0020, 0x00, 0xFF);
+    for (int i = 0; i < 0x400; ++i) s.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    s.ppu.write_reg(0x47, 0xE4);
+    s.ppu.write_reg(0x48, 0xE4);
+    s.ppu.write_reg(0x49, 0xE4);
+    for (int i = 0; i < 40; ++i) {
+        s.ppu.write_oam(uint16_t(i * 4), 0);  // hidden
+        s.ppu.write_oam(uint16_t(i * 4 + 1), 0);
+        s.ppu.write_oam(uint16_t(i * 4 + 2), 2);
+        s.ppu.write_oam(uint16_t(i * 4 + 3), 0);
+    }
+    // OAM 5 at X=48 (screen 40), OAM 2 and 0 at X=24 (screen 16, tie).
+    auto put = [&](int i, uint8_t y, uint8_t x) {
+        s.ppu.dma_write_oam(uint16_t(i * 4 + 0), y);
+        s.ppu.dma_write_oam(uint16_t(i * 4 + 1), x);
+        s.ppu.dma_write_oam(uint16_t(i * 4 + 2), 2);
+        s.ppu.dma_write_oam(uint16_t(i * 4 + 3), 0);
+    };
+    put(5, 16, 48);
+    put(2, 16, 24);
+    put(0, 16, 24);
+    s.ppu.write_reg(0x40, 0x00);
+    s.ppu.write_reg(0x40, 0x93);  // LCD + BG + OBJ 8x8
+    s.ppu.tick(80);
+    CHECK_EQ(s.ppu.mode(), 3);
+    CHECK_EQ(s.ppu.line_sprite_count(), 3);
+    int order[3] = {-1, -1, -1};
+    int seen = 0;
+    for (int guard = 0; guard < 300 && s.ppu.sprite_fetch_count() < 3; ++guard) {
+        s.ppu.tick(1);
+        if (s.ppu.sprite_fetch_count() > seen) {
+            seen = s.ppu.sprite_fetch_count();
+            order[seen - 1] = s.ppu.last_sprite_fetch_oam();
+        }
+    }
+    CHECK_EQ(order[0], 0);  // smaller X, tie -> earlier OAM
+    CHECK_EQ(order[1], 2);
+    CHECK_EQ(order[2], 5);
+    for (int guard = 0; guard < 300 && s.ppu.mode() == 3; ++guard) s.ppu.tick(1);
+    CHECK_EQ(s.ppu.mode(), 0);
+    CHECK_EQ(s.ppu.mode3_length(), 172 + 3 * 6);  // 6-dot fetch penalty per sprite
+    CHECK_EQ(s.ppu.sprite_fetch_count(), 3);
+
+    // --- Mode 2 OAM scan: entry modified after its 2-dot slot is latched ---
+    PpuFixture o;
+    o.lcd_off();
+    for (int i = 0; i < 40; ++i) {
+        o.ppu.write_oam(uint16_t(i * 4 + 0), 0);
+        o.ppu.write_oam(uint16_t(i * 4 + 1), 0);
+        o.ppu.write_oam(uint16_t(i * 4 + 2), 0);
+        o.ppu.write_oam(uint16_t(i * 4 + 3), 0);
+    }
+    auto put_o = [&](int i, uint8_t y, uint8_t x) {
+        o.ppu.write_oam(uint16_t(i * 4 + 0), y);
+        o.ppu.write_oam(uint16_t(i * 4 + 1), x);
+    };
+    put_o(0, 16, 8);
+    put_o(1, 16, 16);
+    put_o(2, 16, 24);
+    o.ppu.write_reg(0x40, 0x00);
+    o.ppu.write_reg(0x40, 0x93);  // LCD on: line 0 mode 2 starts at dot 0
+    o.ppu.tick(2);  // entry 0 has been checked, entry 1 has not
+    o.ppu.dma_write_oam(0 * 4 + 0, 0);   // hide entry 0 after its scan slot
+    o.ppu.dma_write_oam(1 * 4 + 0, 0);   // hide entry 1 before its scan slot
+    o.ppu.tick(78);
+    CHECK_EQ(o.ppu.mode(), 3);
+    CHECK_EQ(o.ppu.line_sprite_count(), 2);  // entries 0 (latched) and 2 only
+}
+
+GB_TEST(ppu_stat_quirks) {
+    // --- DMG spurious STAT interrupt when writing STAT in mode 2 ---
+    PpuFixture dmg;
+    CHECK_EQ(dmg.ppu.mode(), 2);
+    dmg.irq.clear();
+    dmg.ppu.write_reg(0x41, 0x00);  // no enables, but mode 2 is active
+    CHECK_EQ(dmg.irq.count, 1);     // as if 0x78 was written for one M-cycle
+    CHECK(dmg.ppu.stat_write_pending());
+    CHECK_EQ(dmg.ppu.read_reg(0x41) & 0x78, 0x78);
+    dmg.ppu.tick(3);
+    CHECK(dmg.ppu.stat_write_pending());
+    dmg.ppu.tick(1);
+    CHECK(!dmg.ppu.stat_write_pending());
+    CHECK_EQ(dmg.ppu.read_reg(0x41) & 0x78, 0x00);
+    CHECK_EQ(dmg.irq.count, 1);  // restore lowered the line, no new edge
+
+    // --- DMG spurious write in HBlank ---
+    PpuFixture hblank;
+    hblank.ppu.tick(80 + 172);  // dot 252: mode 0 on line 0
+    CHECK_EQ(hblank.ppu.mode(), 0);
+    hblank.irq.clear();
+    hblank.ppu.write_reg(0x41, 0x00);
+    CHECK_EQ(hblank.irq.count, 1);
+    hblank.ppu.tick(4);
+    CHECK_EQ(hblank.irq.count, 1);
+
+    // --- No spurious interrupt in mode 3 unless LY=LYC ---
+    PpuFixture mode3;
+    mode3.ppu.tick(456 + 80);  // line 1, mode 3, LYC=0
+    CHECK_EQ(mode3.ppu.line(), 1);
+    CHECK_EQ(mode3.ppu.mode(), 3);
+    mode3.irq.clear();
+    mode3.ppu.write_reg(0x41, 0x00);
+    CHECK_EQ(mode3.irq.count, 0);
+    CHECK(!mode3.ppu.stat_write_pending());
+    // LY=LYC qualifies: disable LYC in STAT, make coincidence true, then a
+    // STAT write of 0 behaves as 0x78 and pulses the LYC source.
+    mode3.ppu.write_reg(0x41, 0x00);
+    mode3.ppu.write_reg(0x45, 1);
+    mode3.irq.clear();
+    mode3.ppu.write_reg(0x41, 0x00);
+    CHECK_EQ(mode3.irq.count, 1);
+    mode3.ppu.tick(4);
+
+    // --- CGB (full and DMG compatibility mode) has no such quirk ---
+    PpuFixture cgb(true);
+    cgb.irq.clear();
+    cgb.ppu.write_reg(0x41, 0x00);
+    CHECK_EQ(cgb.irq.count, 0);
+    CHECK(!cgb.ppu.stat_write_pending());
+    PpuFixture compat(false, true);
+    compat.irq.clear();
+    compat.ppu.write_reg(0x41, 0x00);
+    CHECK_EQ(compat.irq.count, 0);
+    CHECK(!compat.ppu.stat_write_pending());
+
+    // --- STAT blocking: mode 2 edge is blocked while HBlank keeps line high ---
+    PpuFixture block;
+    block.ppu.write_reg(0x41, 0x28);  // mode 0 + mode 2 enables
+    block.ppu.tick(4);               // let the spurious write pulse settle
+    block.irq.clear();
+    block.ppu.tick(456);             // line 0 HBlank -> line 1 mode 2
+    CHECK_EQ(block.ppu.line(), 1);
+    CHECK_EQ(block.ppu.mode(), 2);
+    CHECK_EQ(block.irq.count, 1);    // HBlank edge only, mode 2 blocked
+    block.ppu.tick(80 + 172);        // line 1 HBlank: mode 2 dropped in mode 3
+    CHECK_EQ(block.ppu.mode(), 0);
+    CHECK_EQ(block.irq.count, 2);
+
+    // --- LYC write to the same current value does not create a new edge ---
+    PpuFixture lyc;
+    lyc.ppu.write_reg(0x45, 0);
+    lyc.ppu.write_reg(0x41, 0x40);
+    lyc.ppu.tick(4);
+    lyc.irq.clear();
+    CHECK_EQ(lyc.ppu.read_reg(0x41) & 0x04, 0x04);
+    lyc.ppu.write_reg(0x45, 0);
+    CHECK_EQ(lyc.irq.count, 0);
+    CHECK_EQ(lyc.ppu.read_reg(0x41) & 0x04, 0x04);
 }
 
 GB_TEST(ppu_dmg_compat_mode_rendering) {

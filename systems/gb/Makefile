@@ -19,7 +19,7 @@ RUNNER_BIN := $(BUILD_DIR)/gb_runner
 
 ROM_DIR := $(BUILD_DIR)/roms
 ROM_STAMP := $(ROM_DIR)/.stamp
-ROM_SCRIPT := tests/roms/make_test_roms.py
+ROM_SCRIPT := tools/make_test_roms.py
 
 .PHONY: all test roms runner wasm test-roms-repo clean
 

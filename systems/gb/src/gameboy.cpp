@@ -59,6 +59,10 @@ void GameBoy::reset() {
     hdma_dest_ = 0;
     hdma_blocks_ = 0x7F;
     hdma_active_ = 0;
+    hdma_gdma_ = 0;
+    hdma_busy_ = 0;
+    hdma_start_delay_ = 0;
+    hdma_block_pos_ = 0;
     hdma_pause_ = 0;
 
     ppu_.reset(cgb_, dmg_compat_, !boot_enabled_);
@@ -128,11 +132,12 @@ bool GameBoy::set_hardware_mode(int mode, std::string* error) {
 int GameBoy::step_instruction() {
     if (hdma_pause_ > 0) {
         // HDMA/GDMA pauses the CPU: tick the machine without executing an
-        // instruction (PC and instruction count stay unchanged).
+        // instruction (PC and instruction count stay unchanged). The busy
+        // time is counted down by tick()/tick_hdma().
+        if (hdma_start_delay_ != 0) hdma_start_delay_ = 0;  // write access ended
         int cycles = 0;
         while (hdma_pause_ > 0) {
             tick();
-            --hdma_pause_;
             cycles += 4;
         }
         return cycles;
@@ -279,22 +284,38 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             if (!cgb_) break;
             if (hdma_active_) {
                 if (value & 0x80) break;  // already active: ignore start
-                hdma_active_ = 0;         // cancel; remaining stays in hdma_blocks_
+                // Cancel HBlank DMA; remaining blocks stay in hdma_blocks_.
+                hdma_active_ = 0;
+                hdma_busy_ = 0;
+                hdma_gdma_ = 0;
+                hdma_start_delay_ = 0;
+                hdma_block_pos_ = 0;
+                hdma_pause_ = 0;
                 break;
             }
             hdma_blocks_ = uint8_t(value & 0x7F);
             if (value & 0x80) {
                 hdma_active_ = 1;
-                // Starting in HBlank or with LCD off copies one block at once
-                // (and pauses the CPU for 8 M-cycles, done by copy_block).
+                hdma_gdma_ = 0;
+                hdma_busy_ = 0;
+                // Starting in HBlank or with LCD off starts one block now;
+                // otherwise the first block starts at the next HBlank.
                 if (!ppu_.lcd_enabled() || ppu_.in_mode0_now()) {
-                    hdma_copy_block();
+                    start_hdma_block();
                 }
             } else {
-                // General-purpose DMA: copy everything now; the CPU stays
-                // paused for 8 M-cycles per copied block.
+                // General-purpose DMA: transfers all blocks continuously, one
+                // 16-byte block per 8 base M-cycles. The CPU stays paused for
+                // 8 base M-cycles per block (16 CPU M-cycles in double speed).
                 hdma_active_ = 1;
-                while (hdma_active_) hdma_copy_block();
+                hdma_gdma_ = 1;
+                hdma_busy_ = 0;
+                const uint32_t blocks = uint32_t(hdma_blocks_) + 1;
+                if (blocks > 1) {
+                    hdma_pause_ = uint16_t(hdma_pause_ + (blocks - 1) * 8u *
+                                                             (double_speed_ ? 2u : 1u));
+                }
+                start_hdma_block();
             }
             break;
         }
@@ -310,15 +331,15 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
 }
 
 uint8_t GameBoy::read(uint16_t addr) {
-    // OAM DMA holds the external bus: while a byte is being transferred the
-    // CPU only reaches HRAM/IE (0xFF80-0xFFFF), everything else reads 0xFF.
-    if (dma_bus_conflict() && addr < 0xFF80) return 0xFF;
+    // OAM DMA conflicts only with VRAM and OAM: those read 0xFF while a byte
+    // is being transferred. ROM, WRAM, IO, HRAM and IE stay accessible.
+    if (dma_bus_conflict(addr)) return 0xFF;
     return read_raw(addr);
 }
 
 void GameBoy::write(uint16_t addr, uint8_t value) {
-    // Writes outside HRAM/IE are ignored during an active OAM DMA transfer.
-    if (dma_bus_conflict() && addr < 0xFF80) return;
+    // Writes to VRAM/OAM are ignored during an active OAM DMA transfer.
+    if (dma_bus_conflict(addr)) return;
     write_raw(addr, value);
 }
 
@@ -395,30 +416,74 @@ void GameBoy::tick_dma() {
     --dma_remaining_;
 }
 
-void GameBoy::hdma_copy_block() {
-    // Each 16-byte block pauses the CPU for 8 base M-cycles (16 CPU M-cycles
-    // in double speed).
-    hdma_pause_ = uint16_t(hdma_pause_ + (double_speed_ ? 16 : 8));
-    // Copies 16 bytes to VRAM (bank selected by VBK at copy time).
-    for (int i = 0; i < 16; ++i) {
+void GameBoy::start_hdma_block() {
+    if (!hdma_active_ || hdma_busy_) return;
+    hdma_busy_ = 1;
+    hdma_start_delay_ = 1;  // first byte moves after the current access/tick
+    hdma_block_pos_ = 0;
+    // A block takes 8 base M-cycles: 8 CPU M-cycles in normal speed, 16 in
+    // double speed (where each CPU M-cycle is 2 base clocks).
+    hdma_pause_ = uint16_t(hdma_pause_ + 8u * (double_speed_ ? 2u : 1u));
+}
+
+void GameBoy::finish_hdma_block() {
+    hdma_block_pos_ = 0;
+    if (hdma_blocks_ == 0) {
+        hdma_active_ = 0;
+        hdma_busy_ = 0;
+        hdma_gdma_ = 0;
+        hdma_blocks_ = 0x7F;
+        return;
+    }
+    --hdma_blocks_;
+    if (hdma_gdma_) {
+        // General-purpose DMA continues immediately with the next block.
+        hdma_busy_ = 1;
+        hdma_start_delay_ = 0;
+        hdma_block_pos_ = 0;
+    } else {
+        // HBlank DMA waits for the next HBlank.
+        hdma_busy_ = 0;
+    }
+}
+
+void GameBoy::abort_hdma() {
+    hdma_active_ = 0;
+    hdma_busy_ = 0;
+    hdma_gdma_ = 0;
+    hdma_blocks_ = 0x7F;
+    hdma_start_delay_ = 0;
+    hdma_block_pos_ = 0;
+    hdma_pause_ = 0;
+}
+
+void GameBoy::tick_hdma(int base_cycles) {
+    if (hdma_start_delay_ != 0) {
+        // The tick in which the write/HBlank occurred only ends the current
+        // access; byte transfers begin with the next M-cycle.
+        hdma_start_delay_ = 0;
+        return;
+    }
+    if (hdma_pause_ > 0) --hdma_pause_;
+    if (!hdma_active_ || !hdma_busy_) return;
+    // HDMA moves 16 bytes in 8 base M-cycles = 32 base clocks: one byte per
+    // two base clocks (2 bytes per normal M-cycle, 1 in double speed).
+    int bytes = base_cycles / 2;
+    if (bytes <= 0) bytes = 1;
+    for (int i = 0; i < bytes; ++i) {
+        if (!hdma_active_ || !hdma_busy_) break;
         const uint16_t src = hdma_source_;
-        const uint8_t byte = read_raw(src);  // HDMA reads bypass the bus conflict
+        const uint8_t byte = read_raw(src);  // HDMA bypasses the OAM-DMA conflict
         ppu_.write_vram_bank(ppu_.vram_bank(), uint16_t(hdma_dest_ & 0x1FFF), byte);
         hdma_source_ = uint16_t(hdma_source_ + 1);
         const uint32_t next_dest = uint32_t(hdma_dest_) + 1;
         hdma_dest_ = uint16_t(next_dest);
+        ++hdma_block_pos_;
         if (next_dest > 0x9FFF) {
-            // Destination overflowed VRAM: abort.
-            hdma_active_ = 0;
-            hdma_blocks_ = 0x7F;
+            abort_hdma();
             return;
         }
-    }
-    if (hdma_blocks_ == 0) {
-        hdma_active_ = 0;
-        hdma_blocks_ = 0x7F;
-    } else {
-        --hdma_blocks_;
+        if (hdma_block_pos_ >= 16) finish_hdma_block();
     }
 }
 
@@ -450,12 +515,13 @@ void GameBoy::tick() {
     fs_prev_ = fs_now;
 
     ppu_.tick(base_cycles);
-    if (ppu_.take_mode0_event() && hdma_active_) {
-        hdma_copy_block();
+    if (ppu_.take_mode0_event() && hdma_active_ && !hdma_gdma_) {
+        start_hdma_block();
     }
     apu_.tick(base_cycles);
 
     if (dma_remaining_ != 0) tick_dma();
+    tick_hdma(base_cycles);
 }
 
 // ---------------------------------------------------------------------------
@@ -503,6 +569,10 @@ void GameBoy::serialize(StateIO& s) {
     s.value(hdma_dest_);
     s.value(hdma_blocks_);
     s.value(hdma_active_);
+    s.value(hdma_gdma_);
+    s.value(hdma_busy_);
+    s.value(hdma_start_delay_);
+    s.value(hdma_block_pos_);
     s.value(hdma_pause_);
 
     s.value(fs_prev_);

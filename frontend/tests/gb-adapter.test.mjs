@@ -23,12 +23,40 @@ const ROMS = {
   serialMaster: new Uint8Array(readFileSync(romUrl('serial_link_master.gb'))),
   serialSlave: new Uint8Array(readFileSync(romUrl('serial_link_slave.gb'))),
   audioWave: new Uint8Array(readFileSync(romUrl('audio_wave_test.gb'))),
+  ppuTiming: new Uint8Array(readFileSync(romUrl('ppu_timing_test.gb'))),
+  ppuStat: new Uint8Array(readFileSync(romUrl('ppu_stat_test.gb'))),
+  apuQuirks: new Uint8Array(readFileSync(romUrl('apu_quirks_test.gb'))),
+  oamDma: new Uint8Array(readFileSync(romUrl('oam_dma_test.gb'))),
+  hdmaGdma: new Uint8Array(readFileSync(romUrl('hdma_gdma_test.gb'))),
+  bootState: new Uint8Array(readFileSync(romUrl('boot_state_test.gb'))),
 };
 
 // Original test boot ROMs (same byte sequences as systems/gb/tests/test_system.cpp).
 function makeTestDmgBoot() {
   const boot = new Uint8Array(0x100);
   boot.set([0x3e, 0x42, 0xe0, 0x80, 0x3e, 0x01, 0xc3, 0xfe, 0x00], 0);
+  boot[0xfe] = 0xe0;
+  boot[0xff] = 0x50; // LDH (0x50),A at 0x00FE disables the boot ROM
+  return boot;
+}
+
+// Original 256-byte scroll boot ROM (same bytes as make_scroll_boot() in
+// systems/gb/tests/test_system.cpp): scroll/window/palette writes, LY wait,
+// marker at 0x00D0 and FF50 unmap at 0x00FE.
+function makeScrollBoot() {
+  const boot = new Uint8Array(0x100);
+  boot.set([
+    0xf3, 0x31, 0xfe, 0xff, 0xaf, 0xe0, 0x40, 0x21, 0x00, 0x80, 0x06, 0x08,
+    0x3e, 0xff, 0x22, 0xaf, 0x22, 0x05, 0x20, 0xf8,
+    0x21, 0x10, 0x80, 0x06, 0x08, 0xaf, 0x22, 0x3e, 0xff, 0x22, 0x05, 0x20, 0xf8,
+    0x3e, 0x01, 0xea, 0x21, 0x98,
+    0x3e, 0xe4, 0xe0, 0x47, 0xe0, 0x48, 0xe0, 0x49,
+    0x3e, 0x08, 0xe0, 0x43, 0xe0, 0x42,
+    0x3e, 0x91, 0xe0, 0x40,
+    0xf0, 0x44, 0xfe, 0x02, 0x38, 0xfa,
+    0xc3, 0xd0, 0x00,
+  ], 0);
+  boot.set([0x3e, 0x5a, 0xe0, 0x80, 0x3e, 0x01, 0xc3, 0xfe, 0x00], 0xd0);
   boot[0xfe] = 0xe0;
   boot[0xff] = 0x50; // LDH (0x50),A at 0x00FE disables the boot ROM
   return boot;
@@ -602,7 +630,12 @@ test('apu_test produces audible square-wave samples at 44100 Hz and drains once'
   assert.ok(pos > 100 && neg > 100, `pos ${pos} neg ${neg}`);
   assert.ok(samples.some((v) => v > 0.2), 'positive plateau');
   assert.ok(samples.some((v) => v < -0.2), 'negative plateau');
-  assert.ok(Math.max(...samples) <= 0.26 && Math.min(...samples) >= -0.26, 'square wave amplitude');
+  // The output high-pass filter overshoots the steady +/-0.25 plateau at the
+  // square-wave edges (roughly +/-0.31) instead of clipping it.
+  const peak = Math.max(...samples);
+  const trough = Math.min(...samples);
+  assert.ok(peak > 0.26 && peak <= 0.32, `high-pass positive overshoot ${peak}`);
+  assert.ok(trough < -0.26 && trough >= -0.32, `high-pass negative overshoot ${trough}`);
   assert.equal(core.drainAudio().length, 0, 'drain empties the buffer');
 
   // The next frame generates another slice of audio.
@@ -1139,8 +1172,104 @@ test('audio wave ROM produces full-scale wave samples at 44100 Hz', () => {
       prev = sign;
     }
   }
-  assert.ok(maxAbs >= 0.24 && maxAbs <= 0.2501, `max amplitude ${maxAbs}`);
+  // HPF overshoot at the wave edges pushes the peak slightly above the raw
+  // +/-0.25 DAC level.
+  assert.ok(maxAbs > 0.2501 && maxAbs <= 0.32, `max amplitude ${maxAbs}`);
   assert.ok(transitions > 150, `wave transitions ${transitions}`);
+});
+
+// ------------------------------------------------------------------ round 6 accuracy ROMs
+
+function serialBoot(name, opts = {}) {
+  const serial = [];
+  const core = new GbAdapter({
+    system: GB,
+    rom: ROMS[name],
+    audio: true,
+    ...opts,
+    onSerialByte: (sent) => serial.push(String.fromCharCode(sent & 0xff)),
+  });
+  return { core, serial };
+}
+
+function runUntilSerial(core, serial, expected, maxFrames = 12) {
+  for (let i = 0; i < maxFrames && serial.join('').length < expected.length; i++) core.runFrame(0);
+  return serial.join('');
+}
+
+test('round 6 PPU timing ROM: LYC/STAT IRQ, mid-frame scroll/window, DMG sprite X priority', () => {
+  const { core, serial } = serialBoot('ppuTiming');
+  assert.equal(runUntilSerial(core, serial, 'PPUOK'), 'PPUOK');
+  // First frame: the LYC handler fired on scanline 10, so lines 0-9 show the
+  // initial state and lines 10+ the changed SCX/window state.
+  assert.deepEqual(pixel(core, 0, 7), COLOR1);
+  assert.deepEqual(pixel(core, 8, 7), COLOR2);
+  assert.deepEqual(pixel(core, 80, 7), COLOR1);
+  assert.deepEqual(pixel(core, 0, 11), COLOR2);
+  assert.deepEqual(pixel(core, 8, 11), COLOR1);
+  assert.deepEqual(pixel(core, 80, 11), COLOR3);
+  assert.deepEqual(pixel(core, 159, 11), COLOR3);
+  // DMG priority: smaller X wins in the overlap x=40..43 (sprite 1).
+  assert.deepEqual(pixel(core, 37, 17), COLOR2);
+  assert.deepEqual(pixel(core, 41, 17), COLOR2);
+  assert.deepEqual(pixel(core, 45, 17), COLOR3);
+  core.destroy();
+});
+
+test('round 6 PPU STAT ROM: DMG mode-2 write quirk and no mode-3 quirk', () => {
+  const { core, serial } = serialBoot('ppuStat');
+  assert.equal(runUntilSerial(core, serial, 'STATOK'), 'STATOK');
+  core.destroy();
+});
+
+test('round 6 APU quirks ROM: sweep overflow, power bits, wave retrigger/window', () => {
+  const { core, serial } = serialBoot('apuQuirks');
+  assert.equal(runUntilSerial(core, serial, 'APU2OK'), 'APU2OK');
+  core.destroy();
+});
+
+test('round 6 OAM DMA ROM: only VRAM/OAM conflict, live WRAM source', () => {
+  const { core, serial } = serialBoot('oamDma');
+  assert.equal(runUntilSerial(core, serial, 'DMAOK'), 'DMAOK');
+  core.destroy();
+});
+
+test('round 6 HDMA/GDMA ROM: multi-block GDMA, VRAM banks and HBlank HDMA', () => {
+  const { core, serial } = serialBoot('hdmaGdma');
+  assert.equal(runUntilSerial(core, serial, 'HDMAOK', 15), 'HDMAOK');
+  assert.equal(core.getDebugSnapshot().hardwareCgb, true);
+  assert.equal(core.readMemory(0xff55, 1)[0], 0xff);
+  assert.equal(core.readMemory(0x9800, 1)[0], 0x30);
+  assert.equal(core.readMemory(0x981f, 1)[0], 0x4f);
+  assert.equal(core.readMemory(0x9810, 1)[0], 0x40);
+  assert.equal(core.readMemory(0x9900, 1)[0], 0x30);
+  assert.equal(core.readMemory(0x991f, 1)[0], 0x4f);
+  core.destroy();
+});
+
+test('round 6 boot ROM: 256-byte scroll boot run with boot_state_test cartridge', () => {
+  const bootRom = makeScrollBoot();
+  const { core, serial } = serialBoot('bootState', { bootRom });
+  let snap = core.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, true);
+  assert.equal(snap.registers.PC, 0x0000);
+  const mapped = core.readMemory(0x0000, 0x100);
+  for (let i = 0; i < 0x100; i++) assert.equal(mapped[i], bootRom[i], `boot[0x${i.toString(16)}]`);
+  assert.equal(core.readMemory(0x0100, 1)[0], ROMS.bootState[0x0100]);
+  assert.equal(runUntilSerial(core, serial, 'BOOTOK', 10), 'BOOTOK');
+  snap = core.getDebugSnapshot();
+  assert.equal(snap.bootRomActive, false);
+  assert.equal(core.readMemory(0xff80, 1)[0], 0x5a);
+  assert.equal(core.readMemory(0xff40, 1)[0], 0x91);
+  assert.equal(core.readMemory(0xff42, 1)[0], 0x08);
+  assert.equal(core.readMemory(0xff43, 1)[0], 0x08);
+  assert.equal(core.readMemory(0xff47, 1)[0], 0xe4);
+  assert.equal(core.readMemory(0x0000, 1)[0], ROMS.bootState[0x0000]);
+  assert.deepEqual(pixel(core, 0, 0), COLOR2);
+  assert.deepEqual(pixel(core, 8, 0), COLOR1);
+  assert.deepEqual(pixel(core, 0, 1), COLOR2);
+  assert.deepEqual(pixel(core, 8, 1), COLOR1);
+  core.destroy();
 });
 
 test('save state restores pending audio and framebuffer immediately', () => {

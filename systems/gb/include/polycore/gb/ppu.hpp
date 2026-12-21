@@ -15,9 +15,14 @@ namespace polycore::gb {
 //  - VRAM / OAM / palette access restrictions during modes 2 and 3
 //
 // Framebuffer: 160x144 pixels, one uint32_t per pixel in 0xAARRGGBB format.
-// The scanline renderer runs when mode 3 starts and is re-run for the pixels
-// not yet drawn when a pixel-affecting register is written during mode 3
-// (approximate mid-scanline effects: fixed 12-dot startup, 172-dot mode 3).
+// Scanlines are rendered dot by dot during mode 3: OAM scan runs during mode 2
+// (2 dots per OAM entry, max 10 sprites selected in OAM order), the background
+// fetcher advances Get Tile/Get Data Low/Get Data High/Sleep every two dots,
+// and pixels stream out after a 12-dot startup plus SCX%8, window (6 dots) and
+// per-sprite fetch penalties. Mode 3 length is therefore variable. Sprite
+// fetch order is sorted by X (ties by OAM index); pixel priority follows
+// hardware rules (DMG smaller X then OAM, CGB OAM order). Mid-scanline writes
+// to LCDC/SCX/SCY/WY/WX/palettes affect the not-yet-emitted pixels.
 // In DMG compatibility mode on CGB hardware (compat = true), BGP/OBP0/OBP1
 // index into the CGB palette RAM (BG palette 0, OBJ palettes 0/1).
 class PPU {
@@ -66,6 +71,14 @@ public:
     int dot() const { return dot_; }
     uint8_t window_line() const { return window_line_; }
     uint8_t lcdc() const { return lcdc_; }
+    int mode3_length() const { return mode3_length_; }
+    int fetcher_step() const { return bg_fetcher_step_; }
+    int sprite_fetch_count() const { return sprite_fetch_count_; }
+    int last_sprite_fetch_oam() const { return last_sprite_fetch_oam_; }
+    int line_sprite_count() const { return line_count_; }
+    int pixel_cursor() const { return pixel_x_; }
+    bool window_started() const { return window_started_ != 0; }
+    bool stat_write_pending() const { return stat_write_ticks_ != 0; }
 
     const uint32_t* framebuffer() const { return framebuffer_; }
     uint32_t pixel(int x, int y) const { return framebuffer_[y * kWidth + x]; }
@@ -116,6 +129,34 @@ private:
     uint8_t frame_complete_ = 0;
     uint8_t mode0_event_ = 0;
 
+    // OAM scan (mode 2) and latched sprites for the current scanline.
+    uint8_t scan_count_ = 0;
+    uint8_t scan_index_ = 0;
+    uint8_t scan_sprites_[10] = {};     // OAM indices selected during mode 2
+    uint8_t line_count_ = 0;
+    uint8_t line_oam_[10][4] = {};      // latched OAM bytes (OAM order)
+    uint8_t line_oam_index_[10] = {};   // original OAM indices
+    uint8_t fetch_order_[10] = {};      // indices into line_oam_, sorted by X
+    uint8_t fetch_count_ = 0;           // sprites with X < 168
+    uint8_t fetch_pos_ = 0;
+    uint8_t sprite_fetch_count_ = 0;
+    uint8_t last_sprite_fetch_oam_ = 0xFF;
+
+    // Background fetcher and streaming pixel pipeline (mode 3).
+    uint8_t bg_fetcher_step_ = 0;       // 0 tile, 1 data low, 2 data high, 3 sleep/push
+    uint8_t bg_fetcher_phase_ = 0;      // dot parity inside a 2-dot fetch step
+    uint8_t window_started_ = 0;
+    uint8_t window_line_counted_ = 0;
+    int16_t pixel_x_ = 0;               // next pixel to emit
+    int16_t first_pixel_dot_ = kMode2End + 12;
+    int16_t stall_dots_ = 0;            // remaining window/sprite fetch stall dots
+    int16_t mode3_length_ = 172;        // duration of the current/last mode 3
+
+    // DMG spurious STAT interrupt write quirk (as if 0x78 were written for
+    // one M-cycle / 4 dots, then the real value).
+    uint8_t stat_write_value_ = 0;
+    uint8_t stat_write_ticks_ = 0;
+
     // Memories
     uint8_t vram_[2][0x2000] = {};
     uint8_t oam_[0xA0] = {};
@@ -127,11 +168,15 @@ private:
     void start_lcd();
     void stop_lcd();
     void advance_line();
+    void reset_oam_scan();
     void set_mode(uint8_t mode);
     bool stat_irq_line() const;
     void update_stat_irq();
-    void render_range(int x0, int x1, bool increment_window);
-    void maybe_rerender_midline();
+    void advance_stat_write(int dots);
+    void scan_oam_to(int target_dot);
+    void begin_mode3();
+    void step_mode3_dot();
+    uint32_t render_pixel(int x) const;
     void init_compat_palettes();
     uint32_t cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) const;
     uint32_t dmg_color(uint8_t index) const;
