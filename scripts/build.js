@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+/**
+ * PolyCore – simple static build.
+ *
+ * Copies the web frontend into `dist/` together with the shared modules
+ * (`core/`, `systems/`, `debugger/`) so `dist/` can be served as a
+ * self-contained static site (`npm run preview`).
+ */
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PROJECT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const DIST_DIR = join(PROJECT_ROOT, 'dist');
+const COPY_ENTRIES = [
+  ['frontend', '.'],
+  ['core', 'core'],
+  ['systems', 'systems'],
+  ['debugger', 'debugger'],
+];
+
+function countFiles(dir) {
+  let files = 0;
+  let bytes = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const sub = countFiles(full);
+      files += sub.files;
+      bytes += sub.bytes;
+    } else if (entry.isFile()) {
+      files++;
+      bytes += statSync(full).size;
+    }
+  }
+  return { files, bytes };
+}
+
+function main() {
+  for (const [source] of COPY_ENTRIES) {
+    if (!existsSync(join(PROJECT_ROOT, source))) {
+      console.error(`Build failed: missing source directory '${source}'`);
+      process.exit(1);
+    }
+  }
+
+  rmSync(DIST_DIR, { recursive: true, force: true });
+  mkdirSync(DIST_DIR, { recursive: true });
+
+  for (const [source, target] of COPY_ENTRIES) {
+    const from = join(PROJECT_ROOT, source);
+    const to = target === '.' ? DIST_DIR : join(DIST_DIR, target);
+    mkdirSync(to, { recursive: true });
+    cpSync(from, to, {
+      recursive: true,
+      filter: (src) => {
+        const name = relative(PROJECT_ROOT, src);
+        // Keep build output, VCS data and OS junk out of dist.
+        return !name.split(/[\\/]/).some((part) => part === '.git' || part === 'node_modules' || part === '.DS_Store');
+      },
+    });
+    console.log(`  copied ${source}/ -> dist/${target === '.' ? '' : `${target}/`}`);
+  }
+
+  const summary = countFiles(DIST_DIR);
+  console.log(`Build complete: ${summary.files} files, ${(summary.bytes / 1024).toFixed(1)} KiB in dist/`);
+  console.log('Serve it with: npm run preview');
+}
+
+main();

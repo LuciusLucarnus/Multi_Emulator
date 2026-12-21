@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PolyCore – NES (Runde 1)</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◆</span>
+        <div>
+          <h1>PolyCore</h1>
+          <p class="brand-sub">Open-Source Multi-Konsolen-Emulator · Runde 1: NES</p>
+        </div>
+      </div>
+      <div class="header-badge">Phase 1 · NES-Kern</div>
+    </header>
+
+    <main class="layout">
+      <section class="stage card" aria-label="Spielbildschirm und Steuerung">
+        <div class="screen-wrap" id="drop-zone">
+          <canvas id="screen" width="256" height="240" aria-label="NES-Bildschirm"></canvas>
+          <div class="screen-overlay" id="screen-overlay">
+            <strong>ROM laden</strong>
+            <span>Eigene <code>.nes</code>-Datei hier ablegen oder unten auswählen.</span>
+            <span class="hint">Nur Homebrew oder eigene Sicherungen – keine urheberrechtlich geschützten ROMs.</span>
+          </div>
+        </div>
+
+        <div class="rom-bar">
+          <label class="button primary" for="rom-input">ROM laden</label>
+          <input id="rom-input" type="file" accept=".nes" hidden>
+          <div class="rom-meta">
+            <span id="file-name">Keine ROM geladen</span>
+            <span id="rom-info" class="muted">iNES / NES 2.0 · Mapper 0 (NROM)</span>
+          </div>
+        </div>
+
+        <div class="controls" role="group" aria-label="Emulator-Steuerung">
+          <button id="btn-pause" class="button" type="button" disabled>Pause</button>
+          <button id="btn-reset" class="button" type="button" disabled>Reset</button>
+          <button id="btn-audio" class="button" type="button" disabled>Ton: aus</button>
+          <span class="spacer"></span>
+          <label class="slot-label" for="slot-select">Save-State</label>
+          <select id="slot-select" class="select">
+            <option value="slot1">Slot 1</option>
+            <option value="slot2">Slot 2</option>
+            <option value="slot3">Slot 3</option>
+          </select>
+          <button id="btn-save" class="button" type="button" disabled>Speichern</button>
+          <button id="btn-load" class="button" type="button" disabled>Laden</button>
+        </div>
+        <p id="status-message" class="status" role="status">Bereit. Lade eine eigene NES-ROM, um zu starten.</p>
+      </section>
+
+      <aside class="side">
+        <section class="card">
+          <div class="panel-head">
+            <h2>Debugger</h2>
+            <button id="btn-step" class="button small" type="button" disabled>Einzelschritt</button>
+          </div>
+          <div class="registers" id="debug-registers" aria-live="off"></div>
+          <div class="disasm-head">
+            <span>Nächste Befehle</span>
+            <span id="debug-ppu" class="muted"></span>
+          </div>
+          <ol class="disasm" id="debug-disasm"></ol>
+        </section>
+
+        <section class="card">
+          <h2>Steuerung</h2>
+          <table class="keys">
+            <tbody>
+              <tr><th scope="row">Pfeiltasten</th><td>Steuerkreuz</td></tr>
+              <tr><th scope="row"><kbd>X</kbd></th><td>A</td></tr>
+              <tr><th scope="row"><kbd>Z</kbd></th><td>B</td></tr>
+              <tr><th scope="row"><kbd>Enter</kbd></th><td>Start</td></tr>
+              <tr><th scope="row"><kbd>Shift</kbd></th><td>Select</td></tr>
+              <tr><th scope="row"><kbd>P</kbd></th><td>Pause / Weiter</td></tr>
+            </tbody>
+          </table>
+          <p class="muted small">
+            Gamepad (Standardbelegung): Steuerkreuz oder Analogstick, A/B, Select/Start.
+            <span id="gamepad-status">Kein Gamepad erkannt.</span>
+          </p>
+        </section>
+
+        <section class="card">
+          <h2>Save-States &amp; Status</h2>
+          <p class="muted small" id="slot-info">Slots werden im Browser gespeichert (localStorage).</p>
+          <p class="muted small">
+            FPS: <span id="stat-fps">–</span> · Bild: 256×240 · Mapper: NROM · Audio: 2A03 (Basis)
+          </p>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="app-footer">
+      <p>
+        <strong>Rechtlicher Hinweis:</strong> PolyCore enthält keine ROMs, BIOS-Dateien, Firmware oder Schlüssel
+        und umgeht keine Kopierschutzmaßnahmen. Nutze nur frei lizenzierte Homebrew-ROMs oder eigene Sicherungen
+        legal erworbener Datenträger.
+      </p>
+      <p class="muted">
+        Runde 1 · 6502-CPU · 2C02-PPU · 2A03-APU (Basis) · iNES / NES 2.0 · Mapper 0 · Debugger · Web-Frontend
+      </p>
+    </footer>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

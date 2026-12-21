@@ -1,0 +1,135 @@
+/**
+ * PolyCore – iNES 1.0 and NES 2.0 header parser.
+ *
+ * Header layout (16 bytes):
+ *   0-3   "NES" 0x1A
+ *   4     PRG ROM size (16 KiB units; low byte in NES 2.0)
+ *   5     CHR ROM size (8 KiB units; low byte in NES 2.0)
+ *   6     bit0 mirroring (0 horizontal, 1 vertical), bit1 battery,
+ *         bit2 trainer, bit3 four-screen, bits4-7 mapper bits 0-3
+ *   7     bits0-1 console type, bits2-3 NES 2.0 identifier (2 = NES 2.0),
+ *         bits4-7 mapper bits 4-7
+ *   8     NES 2.0: bits0-3 mapper bits 8-11, bits4-7 submapper
+ *   9     NES 2.0: bits0-3 PRG size MSB, bits4-7 CHR size MSB
+ *   10    NES 2.0: PRG-RAM/NVRAM shift counts
+ *   11    NES 2.0: CHR-RAM/NVRAM shift counts
+ *   12    NES 2.0: TV system (0 NTSC, 1 PAL, 2 multi, 3 Dendy)
+ *   13-15 NES 2.0: misc ROM count, expansion device
+ */
+import { toUint8Array } from '../../core/Cartridge.js';
+
+export const INES_HEADER_SIZE = 16;
+const MAGIC = [0x4e, 0x45, 0x53, 0x1a]; // "NES\x1A"
+
+/** Quick check used by RomFormat.detect(). */
+export function isInes(bytes) {
+  if (!bytes || bytes.length < INES_HEADER_SIZE) return false;
+  return bytes[0] === MAGIC[0] && bytes[1] === MAGIC[1] && bytes[2] === MAGIC[2] && bytes[3] === MAGIC[3];
+}
+
+const TV_SYSTEMS = ['ntsc', 'pal', 'multi', 'dendy'];
+
+/** NES 2.0 ROM size field: 12-bit bank count or exponent-multiplier notation. */
+function nes2RomSize(lsb, msbNibble, unit) {
+  if (msbNibble === 0x0f) {
+    const exponent = lsb >> 2;
+    const multiplier = (lsb & 0x03) * 2 + 1;
+    if (exponent > 30) throw new Error('NES 2.0 ROM size is too large');
+    return 2 ** exponent * multiplier;
+  }
+  return ((msbNibble << 8) | lsb) * unit;
+}
+
+/** NES 2.0 RAM size shift count: 64 << shift, 0 means none. */
+function nes2RamSize(shift) {
+  return shift === 0 ? 0 : 64 << shift;
+}
+
+/**
+ * Parse an iNES or NES 2.0 image.
+ * @param {Uint8Array|ArrayBuffer|number[]} input
+ * @returns {object} parsed header and ROM data
+ */
+export function parseInes(input) {
+  const bytes = toUint8Array(input);
+  if (bytes.length < INES_HEADER_SIZE) {
+    throw new Error(`ROM is too small for an iNES header (${bytes.length} bytes)`);
+  }
+  if (!isInes(bytes)) {
+    throw new Error('Not an iNES ROM (missing "NES\\x1A" signature)');
+  }
+
+  const flags4 = bytes[4];
+  const flags5 = bytes[5];
+  const flags6 = bytes[6];
+  const flags7 = bytes[7];
+  const nes2 = (flags7 & 0x0c) === 0x08;
+
+  const fourScreen = (flags6 & 0x08) !== 0;
+  const trainer = (flags6 & 0x04) !== 0;
+  const battery = (flags6 & 0x02) !== 0;
+  const mirroring = fourScreen ? 'four' : (flags6 & 0x01) ? 'vertical' : 'horizontal';
+
+  const mapperLow = (flags6 >> 4) | (flags7 & 0xf0);
+  let mapper = mapperLow;
+  let submapper = 0;
+  let prgRomSize;
+  let chrRomSize;
+  let prgRamSize = 0;
+  let chrRamSize = 0;
+  let region = (bytes[9] & 0x01) ? 'pal' : 'ntsc';
+  let format = 'iNES';
+  let consoleType = flags7 & 0x03;
+
+  if (nes2) {
+    format = 'NES 2.0';
+    mapper = mapperLow | ((bytes[8] & 0x0f) << 8);
+    submapper = (bytes[8] >> 4) & 0x0f;
+    prgRomSize = nes2RomSize(flags4, bytes[9] & 0x0f, 16384);
+    chrRomSize = nes2RomSize(flags5, (bytes[9] >> 4) & 0x0f, 8192);
+    prgRamSize = nes2RamSize(bytes[10] & 0x0f) + nes2RamSize((bytes[10] >> 4) & 0x0f);
+    chrRamSize = nes2RamSize(bytes[11] & 0x0f) + nes2RamSize((bytes[11] >> 4) & 0x0f);
+    consoleType = flags7 & 0x03;
+    region = TV_SYSTEMS[bytes[12] & 0x03] ?? 'ntsc';
+  } else {
+    prgRomSize = flags4 * 16384;
+    chrRomSize = flags5 * 8192;
+  }
+
+  if (prgRomSize === 0) throw new Error('iNES ROM has no PRG ROM');
+  if (chrRomSize === 0 && chrRamSize === 0) chrRamSize = 8192; // CHR RAM board
+
+  const trainerOffset = INES_HEADER_SIZE;
+  const dataOffset = trainerOffset + (trainer ? 512 : 0);
+  const expected = dataOffset + prgRomSize + chrRomSize;
+  if (bytes.length < expected) {
+    throw new Error(`iNES ROM is truncated: expected ${expected} bytes, got ${bytes.length}`);
+  }
+
+  const prgRom = bytes.slice(dataOffset, dataOffset + prgRomSize);
+  const chrRom = bytes.slice(dataOffset + prgRomSize, dataOffset + prgRomSize + chrRomSize);
+  const trainerData = trainer ? bytes.slice(trainerOffset, trainerOffset + 512) : null;
+
+  return {
+    format,
+    mapper,
+    submapper,
+    prgRom,
+    chrRom,
+    prgRomSize,
+    chrRomSize,
+    prgRamSize,
+    chrRamSize,
+    prgBanks: prgRomSize / 16384,
+    chrBanks: chrRomSize / 8192,
+    mirroring,
+    battery,
+    trainer,
+    trainerData,
+    fourScreen,
+    region,
+    consoleType,
+    hasChrRam: chrRomSize === 0,
+    rawHeader: Array.from(bytes.subarray(0, INES_HEADER_SIZE)),
+  };
+}
