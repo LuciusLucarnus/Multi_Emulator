@@ -15,7 +15,20 @@ struct GbCore {
     GbHostCallbacks callbacks{nullptr, nullptr, nullptr};
     std::string last_error;
     uint32_t debug[10] = {};
+    void* serial_user = nullptr;
+    GbSerialCallback serial_callback = nullptr;
 };
+
+namespace {
+
+void gb_serial_trampoline(void* user, uint8_t sent, uint8_t received) {
+    GbCore* core = static_cast<GbCore*>(user);
+    if (core && core->serial_callback) {
+        core->serial_callback(core->serial_user, sent, received);
+    }
+}
+
+}  // namespace
 
 extern "C" {
 
@@ -99,6 +112,32 @@ int gb_set_hardware_mode(GbCore* core, int mode) {
         core->last_error = error;
         return 0;
     }
+    return 1;
+}
+
+void gb_set_serial_callback(GbCore* core, void* user, GbSerialCallback callback) {
+    if (!core) return;
+    core->serial_user = user;
+    core->serial_callback = callback;
+    polycore::gb::Serial::Callbacks cbs;
+    cbs.user = core;
+    cbs.on_transfer = callback ? gb_serial_trampoline : nullptr;
+    core->gb.set_serial_callbacks(cbs);
+}
+
+int gb_serial_send_byte(GbCore* core, uint8_t value) {
+    return core && core->gb.serial_send_byte(value) ? 1 : 0;
+}
+
+int gb_serial_connect(GbCore* core, GbCore* peer) {
+    if (!core || !peer || core == peer) return 0;
+    core->gb.connect_serial(peer->gb);
+    return 1;
+}
+
+int gb_serial_disconnect(GbCore* core) {
+    if (!core) return 0;
+    core->gb.disconnect_serial();
     return 1;
 }
 

@@ -940,6 +940,104 @@ GB_TEST(ppu_mid_scanline_register_changes) {
     CHECK_EQ(w.ppu.window_line(), 2);
 }
 
+GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
+    // --- SCY change mid-line: prefix old row, suffix new row ---
+    PpuFixture s;
+    s.lcd_off();
+    // Tile 0: row 0 = index 1, every other row = index 2.
+    for (int row = 0; row < 8; ++row) {
+        s.ppu.write_vram_bank(0, uint16_t(row * 2), row == 0 ? 0xFF : 0x00);
+        s.ppu.write_vram_bank(0, uint16_t(row * 2 + 1), row == 0 ? 0x00 : 0xFF);
+    }
+    for (int i = 0; i < 0x400; ++i) s.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    s.ppu.write_reg(0x47, 0xE4);
+    s.ppu.write_reg(0x42, 0x00);  // SCY = 0
+    s.ppu.write_reg(0x40, 0x00);
+    s.ppu.write_reg(0x40, 0x91);
+    s.ppu.tick(80);
+    CHECK_EQ(s.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(s.ppu.pixel(159, 0), kCol1);
+    s.ppu.tick(32);  // dot 112 -> x = 20
+    s.ppu.write_reg(0x42, 0x01);  // SCY = 1 -> row 1 of the tile (index 2)
+    CHECK_EQ(s.ppu.pixel(19, 0), kCol1);
+    CHECK_EQ(s.ppu.pixel(20, 0), kCol2);
+    CHECK_EQ(s.ppu.pixel(159, 0), kCol2);
+
+    // --- LCDC BG-map select change mid-line (0x9800 -> 0x9C00) ---
+    PpuFixture m;
+    m.lcd_off();
+    m.fill_tile(0, 0x0000, 0xFF, 0x00);  // tile 0: index 1
+    m.fill_tile(0, 0x0010, 0x00, 0xFF);  // tile 1: index 2
+    for (int i = 0; i < 0x400; ++i) {
+        m.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);  // map 0x9800: tile 0
+        m.ppu.write_vram_bank(0, uint16_t(0x1C00 + i), 1);  // map 0x9C00: tile 1
+    }
+    m.ppu.write_reg(0x47, 0xE4);
+    m.ppu.write_reg(0x40, 0x00);
+    m.ppu.write_reg(0x40, 0x91);  // BG map 0x9800
+    m.ppu.tick(80);
+    CHECK_EQ(m.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(m.ppu.pixel(159, 0), kCol1);
+    m.ppu.tick(32);  // dot 112 -> x = 20
+    m.ppu.write_reg(0x40, 0x99);  // LCDC bit 3 = 1: BG map 0x9C00
+    CHECK_EQ(m.ppu.read_reg(0x40), 0x99);
+    CHECK_EQ(m.ppu.pixel(19, 0), kCol1);
+    CHECK_EQ(m.ppu.pixel(20, 0), kCol2);
+    CHECK_EQ(m.ppu.pixel(159, 0), kCol2);
+
+    // --- LCDC window enable change mid-line ---
+    PpuFixture w;
+    w.lcd_off();
+    w.fill_tile(0, 0x0000, 0xFF, 0x00);  // tile 0: index 1
+    w.fill_tile(0, 0x0010, 0x00, 0xFF);  // tile 1: index 2
+    for (int i = 0; i < 0x400; ++i) {
+        w.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);  // BG map 0x9800
+        w.ppu.write_vram_bank(0, uint16_t(0x1C00 + i), 1);  // window map 0x9C00
+    }
+    w.ppu.write_reg(0x47, 0xE4);
+    w.ppu.write_reg(0x4A, 0x00);  // WY = 0
+    w.ppu.write_reg(0x4B, 0x07);  // WX = 7 (window can cover the whole line)
+    w.ppu.write_reg(0x40, 0x00);
+    w.ppu.write_reg(0x40, 0x91);  // LCD on, window off, BG map 0x9800
+    w.ppu.tick(80);
+    CHECK_EQ(w.ppu.pixel(0, 0), kCol1);
+    CHECK_EQ(w.ppu.pixel(159, 0), kCol1);
+    w.ppu.tick(32);  // dot 112 -> x = 20
+    // LCDC: LCD on, window map 0x9C00, window on, tile data 0x8000, BG on
+    w.ppu.write_reg(0x40, 0xF1);
+    CHECK_EQ(w.ppu.pixel(19, 0), kCol1);
+    CHECK_EQ(w.ppu.pixel(20, 0), kCol2);
+    CHECK_EQ(w.ppu.pixel(159, 0), kCol2);
+
+    // --- LYC change mid-line: coincidence flag and STAT IRQ, no pixel effect ---
+    PpuFixture l;
+    l.lcd_off();
+    l.fill_tile(0, 0x0000, 0xFF, 0x00);
+    for (int i = 0; i < 0x400; ++i) l.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    l.ppu.write_reg(0x47, 0xE4);
+    l.ppu.write_reg(0x40, 0x00);
+    l.ppu.write_reg(0x40, 0x91);
+    l.ppu.tick(456 * 10 + 80);  // line 10, mode 3
+    CHECK_EQ(l.ppu.line(), 10);
+    CHECK_EQ(l.ppu.mode(), 3);
+    l.irq.clear();
+    l.ppu.write_reg(0x41, 0x40);  // STAT: LYC=LY interrupt enable
+    CHECK_EQ(l.irq.count, 0);
+    CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x00);
+    l.ppu.write_reg(0x45, 10);  // LYC = current line -> coincidence + STAT IRQ
+    CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x04);
+    CHECK_EQ(l.irq.count, 1);
+    CHECK_EQ(l.irq.bits & (1u << kIrqStat), 1u << kIrqStat);
+    CHECK_EQ(l.ppu.pixel(0, 10), kCol1);
+    CHECK_EQ(l.ppu.pixel(159, 10), kCol1);
+    l.ppu.write_reg(0x45, 11);  // coincidence cleared
+    CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x00);
+    CHECK_EQ(l.irq.count, 1);
+    l.ppu.write_reg(0x45, 10);  // new rising edge -> another STAT IRQ
+    CHECK_EQ(l.ppu.read_reg(0x41) & 0x04, 0x04);
+    CHECK_EQ(l.irq.count, 2);
+}
+
 GB_TEST(ppu_dmg_compat_mode_rendering) {
     PpuFixture f(false, true);  // CGB hardware, DMG compatibility mode
     CHECK(f.ppu.compat());

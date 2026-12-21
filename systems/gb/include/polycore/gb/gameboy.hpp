@@ -21,7 +21,7 @@ namespace polycore::gb {
 class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
-    static constexpr uint32_t kStateVersion = 2;
+    static constexpr uint32_t kStateVersion = 3;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
 
@@ -95,6 +95,14 @@ public:
     // Bytes shifted out through the serial port (for test ROMs / debugger).
     const std::vector<uint8_t>& serial_log() const { return serial_.log(); }
     void clear_serial_log() { serial_.clear_log(); }
+    // Host link interface: completion callback for each 8-bit transfer,
+    // send_byte() clocks an active external-clock transfer with a partner
+    // byte, connect_serial() couples two GameBoy instances bit-for-bit
+    // (internal-clock master on one side, external-clock slave on the other).
+    void set_serial_callbacks(Serial::Callbacks callbacks) { serial_.set_callbacks(callbacks); }
+    bool serial_send_byte(uint8_t value) { return serial_.send_byte(value); }
+    void connect_serial(GameBoy& other) { serial_.connect(&other.serial_); }
+    void disconnect_serial() { serial_.disconnect(); }
 
     // Save-states (binary blob with magic, version and checksum).
     std::vector<uint8_t> save_state();

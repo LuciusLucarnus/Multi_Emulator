@@ -48,8 +48,13 @@ public:
         if (index == 0) return ch1_.volume;
         if (index == 1) return ch2_.volume;
         if (index == 3) return ch4_.volume;
-        return 0;
+        return 0;  // CH3 has no envelope/volume register (use channel_digital)
     }
+    bool channel_enabled(int index) const;
+    // Current digital output (0..15) of a channel after duty/envelope/NR32.
+    uint8_t channel_digital(int index) const;
+    uint8_t wave_position() const { return ch3_.pos; }
+    uint8_t wave_sample() const { return ch3_.sample; }
 
     void serialize(StateIO& s);
 
@@ -129,7 +134,10 @@ private:
     void zombie_write(uint8_t& volume, uint8_t& env_period, uint8_t& env_raise,
                       uint8_t& env_stopped, uint8_t value);
     void clock_sweep();
+    void clock_envelope(uint8_t& volume, int& env_timer, uint8_t env_period,
+                        uint8_t env_raise, uint8_t& env_stopped);
     void clock_envelopes();
+    uint8_t wave_digital() const;
     void clock_square(SquareChannel& ch);
     void clock_wave();
     void clock_noise();

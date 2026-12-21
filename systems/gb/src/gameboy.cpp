@@ -541,7 +541,11 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     check.value(rom_banks);
     check.value(ram_size);
     if (!check.ok() || magic != kStateMagic) return fail("not a PolyCore GB save-state");
-    if (version != kStateVersion) return fail("unsupported save-state version");
+    if (version != kStateVersion) {
+        if (version == 1) return fail("save-state version 1 is not supported (current version 3)");
+        if (version == 2) return fail("save-state version 2 is not supported (current version 3)");
+        return fail("unsupported save-state version");
+    }
     if (!cart_.loaded() || rom_banks != cart_.rom_banks() || ram_size != cart_.ram().size()) {
         return fail("save-state does not match the loaded cartridge");
     }

@@ -45,6 +45,10 @@ typedef struct GbHostCallbacks {
     GbAudioCallback on_audio;
 } GbHostCallbacks;
 
+/* Serial link completion callback: called for every finished 8-bit transfer
+ * with the byte shifted out (sent) and the byte shifted in (received). */
+typedef void (*GbSerialCallback)(void* user, uint8_t sent, uint8_t received);
+
 /* ---- lifecycle ---- */
 GbCore* gb_create(void);
 void gb_destroy(GbCore* core);
@@ -62,6 +66,17 @@ int gb_boot_rom_active(const GbCore* core);
 /* Hardware mode: 0 auto, 1 DMG, 2 CGB. Returns 1 on success; resets when a
  * ROM is loaded. */
 int gb_set_hardware_mode(GbCore* core, int mode);
+
+/* ---- serial link (host interface) ---- */
+/* Completion callback for 8-bit serial transfers; pass NULL to clear. */
+void gb_set_serial_callback(GbCore* core, void* user, GbSerialCallback callback);
+/* Deliver a partner byte to a core waiting in external-clock mode (clocks
+ * all 8 bits and completes the transfer). Returns 1 if a transfer completed. */
+int gb_serial_send_byte(GbCore* core, uint8_t value);
+/* Couple two cores bit-for-bit (internal-clock side clocks the peer's
+ * external-clock transfer, full duplex). Returns 1 on success. */
+int gb_serial_connect(GbCore* core, GbCore* peer);
+int gb_serial_disconnect(GbCore* core);
 
 /* ---- bus access (shared core bridge / debugger) ---- */
 uint8_t gb_bus_read(GbCore* core, uint16_t addr);
@@ -100,8 +115,9 @@ int gb_write_save_ram(GbCore* core, const uint8_t* data, size_t size);
 /* ---- video / audio buffers (WASM/JS bridge) ---- */
 /* 160x144 pixels, 0xAARRGGBB, valid until the core is destroyed. */
 const uint32_t* gb_framebuffer(GbCore* core);
-/* Interleaved stereo int16 samples (L, R) at 44100 Hz, pending since the last
- * gb_clear_audio(); valid until the next APU tick that grows the buffer. */
+/* Interleaved stereo int16 samples (L, R) at 44100 Hz (the APU's only output
+ * rate), pending since the last gb_clear_audio(); valid until the next APU
+ * tick that grows the buffer. */
 const int16_t* gb_audio_data(GbCore* core);
 size_t gb_audio_frames(GbCore* core);  /* stereo frames = int16 samples / 2 */
 void gb_clear_audio(GbCore* core);

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -257,10 +258,10 @@ GB_TEST(apu_sample_generation) {
     CHECK(non_zero);
     CHECK(left_eq_right);
     CHECK(max_abs > 1000);  // a single square channel at max volume is loud
-    // 50% duty starts high: first sample must be positive
-    CHECK(s[0] > 0);
+    // 50% duty starts with digital 15 -> DAC slope is negative -> first sample negative
+    CHECK(s[0] < 0);
 
-    // 12.5% duty starts low -> first sample negative
+    // 12.5% duty starts with digital 0 -> analog +15 -> first sample positive
     APU apu2;
     apu2.write(0x26, 0x80);
     apu2.write(0x24, 0x77);
@@ -271,7 +272,7 @@ GB_TEST(apu_sample_generation) {
     apu2.write(0x19, 0x80 | 0x06);
     apu2.tick(1000);
     CHECK(!apu2.samples().empty());
-    CHECK(apu2.samples()[0] < 0);
+    CHECK(apu2.samples()[0] > 0);
 
     // A powered-off APU produces silence but still emits sample frames
     APU silent;
@@ -437,7 +438,12 @@ GB_TEST(apu_frame_sequencer_delay) {
     cgb.write(0x17, 0x09);  // NR22: volume 0, envelope up, period 1
     cgb.write(0x19, 0x80 | 0x06);  // NR24 trigger CH2
     CHECK_EQ(cgb.channel_volume(1), 0);
-    cgb.clock_frame_sequencer();  // step 7: envelope
+    // Trigger at step 7 reloads the envelope timer with period + 1 (2), so
+    // the first envelope edge only decrements the timer.
+    cgb.clock_frame_sequencer();  // step 7: envelope timer 2 -> 1
+    CHECK_EQ(cgb.channel_volume(1), 0);
+    CHECK_EQ(cgb.frame_step(), 0);
+    for (int i = 0; i < 8; ++i) cgb.clock_frame_sequencer();  // steps 0..7
     CHECK_EQ(cgb.channel_volume(1), 1);
     CHECK_EQ(cgb.frame_step(), 0);
 
@@ -550,6 +556,521 @@ GB_TEST(apu_zombie_mode) {
     restored.write(0x12, 0xA9);  // same write on both must yield same volume
     apu.write(0x12, 0xA9);
     CHECK_EQ(restored.channel_volume(0), apu.channel_volume(0));
+}
+
+GB_TEST(apu_wave_channel_quirks) {
+    // --- Sample buffer, position and first sample after trigger (DMG) ---
+    APU apu;
+    apu.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) {
+        // byte 0 = 0x0F, byte 1 = 0x1E, byte 2 = 0x2D, ...
+        apu.write(uint8_t(0x30 + i), uint8_t((i << 4) | ((15 - i) & 0x0F)));
+    }
+    apu.write(0x1A, 0x80);  // DAC on
+    apu.write(0x1C, 0x20);  // 100%
+    apu.write(0x1D, 0x00);
+    apu.write(0x1E, 0x80 | 0x07);  // trigger, freq 0x700 -> 512 T per sample
+    CHECK_EQ(apu.wave_position(), 0);
+    CHECK_EQ(apu.wave_sample(), 0);  // buffer cleared on APU power-on, not on trigger
+    CHECK_EQ(apu.channel_digital(2), 0);
+
+    apu.tick(511);
+    CHECK_EQ(apu.wave_position(), 0);
+    CHECK_EQ(apu.channel_digital(2), 0);
+    apu.tick(1);
+    CHECK_EQ(apu.wave_position(), 1);
+    CHECK_EQ(apu.wave_sample(), 0x0F);  // first read is sample index 1 (low nibble byte 0)
+    CHECK_EQ(apu.channel_digital(2), 0x0F);
+    apu.tick(512);
+    CHECK_EQ(apu.wave_position(), 2);
+    CHECK_EQ(apu.wave_sample(), 0x01);  // then index 2 (high nibble byte 1)
+    apu.tick(512);
+    CHECK_EQ(apu.wave_position(), 3);
+    CHECK_EQ(apu.wave_sample(), 0x0E);  // index 3 (low nibble byte 1)
+
+    // NR32 shifts the digital sample: 100% / 50% / 25% / mute.
+    apu.write(0x1C, 0x40);
+    CHECK_EQ(apu.channel_digital(2), 7);
+    apu.write(0x1C, 0x60);
+    CHECK_EQ(apu.channel_digital(2), 3);
+    apu.write(0x1C, 0x00);
+    CHECK_EQ(apu.channel_digital(2), 0);
+    apu.write(0x1C, 0x20);
+    CHECK_EQ(apu.channel_digital(2), 0x0E);
+
+    // DMG wave RAM is blocked while CH3 is active (reads 0xFF, writes ignored).
+    CHECK_EQ(apu.read(0x30), 0xFF);
+    CHECK_EQ(apu.read(0x3F), 0xFF);
+    apu.write(0x30, 0x99);
+    apu.write(0x1A, 0x00);  // DAC off -> channel stops, RAM accessible
+    CHECK_EQ(apu.read(0x26) & 0x04, 0x00);
+    CHECK_EQ(apu.read(0x30), 0x0F);
+    CHECK_EQ(apu.read(0x31), 0x1E);
+
+    // --- Retrigger keeps the sample buffer, resets position (CGB) ---
+    APU cgb;
+    cgb.set_cgb(true);
+    cgb.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) {
+        cgb.write(uint8_t(0x30 + i), uint8_t((i << 4) | ((15 - i) & 0x0F)));
+    }
+    cgb.write(0x1A, 0x80);
+    cgb.write(0x1C, 0x20);
+    cgb.write(0x1D, 0x00);
+    cgb.write(0x1E, 0x80 | 0x07);
+    cgb.tick(512);  // pos 1: sample 0x0F
+    cgb.tick(512);  // pos 2: sample 0x01
+    CHECK_EQ(cgb.wave_position(), 2);
+    CHECK_EQ(cgb.wave_sample(), 0x01);
+    cgb.tick(100);
+    cgb.write(0x1E, 0x80 | 0x07);  // retrigger while far from the next fetch
+    CHECK_EQ(cgb.wave_position(), 0);
+    CHECK_EQ(cgb.wave_sample(), 0x01);  // old sample is still emitted
+    CHECK_EQ(cgb.channel_digital(2), 0x01);
+    cgb.tick(511);
+    CHECK_EQ(cgb.wave_position(), 0);
+    CHECK_EQ(cgb.wave_sample(), 0x01);
+    cgb.tick(1);
+    CHECK_EQ(cgb.wave_position(), 1);
+    CHECK_EQ(cgb.wave_sample(), 0x0F);  // next fetch is index 1 again
+    cgb.tick(512);
+
+    // CGB active wave RAM access maps any address to the current byte.
+    // Position 2 -> byte 1 (0x1E).
+    CHECK_EQ(cgb.wave_position(), 2);
+    CHECK_EQ(cgb.read(0x30), 0x1E);
+    CHECK_EQ(cgb.read(0x3F), 0x1E);
+    cgb.write(0x35, 0x77);
+    cgb.write(0x1A, 0x00);
+    CHECK_EQ(cgb.read(0x31), 0x77);
+    CHECK_EQ(cgb.read(0x30), 0x0F);
+
+    // APU power cycle clears the wave sample buffer again.
+    APU power;
+    power.write(0x26, 0x80);
+    power.write(0x30, 0xFF);
+    power.write(0x1A, 0x80);
+    power.write(0x1C, 0x20);
+    power.write(0x1E, 0x80 | 0x07);
+    power.tick(512);
+    CHECK_EQ(power.wave_sample(), 0x0F);
+    power.write(0x26, 0x00);
+    power.write(0x26, 0x80);
+    power.write(0x1A, 0x80);
+    power.write(0x1C, 0x20);
+    power.write(0x1E, 0x80 | 0x07);
+    CHECK_EQ(power.wave_sample(), 0);
+}
+
+GB_TEST(apu_wave_channel_dmg_trigger_corruption) {
+    // DMG: retriggering while CH3 is about to fetch corrupts wave RAM.
+    // Later byte (index 4..15): bytes 0..3 get the aligned group 4..7.
+    APU dmg;
+    dmg.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) dmg.write(uint8_t(0x30 + i), uint8_t(0x10 + i));
+    dmg.write(0x1A, 0x80);
+    dmg.write(0x1C, 0x20);
+    dmg.write(0x1D, 0xFE);
+    dmg.write(0x1E, 0x80 | 0x07);  // freq 0x7FE -> 4 T-cycles per fetch
+    dmg.tick(4 * 9);               // pos 9 (byte 4), timer reloaded to 4
+    dmg.tick(2);                   // timer 2 (about to fetch)
+    CHECK_EQ(dmg.wave_position(), 9);
+    dmg.write(0x1E, 0x80 | 0x07);  // retrigger -> corruption
+    CHECK_EQ(dmg.wave_position(), 0);
+    dmg.write(0x1A, 0x00);
+    CHECK_EQ(dmg.read(0x30), 0x14);
+    CHECK_EQ(dmg.read(0x31), 0x15);
+    CHECK_EQ(dmg.read(0x32), 0x16);
+    CHECK_EQ(dmg.read(0x33), 0x17);
+    CHECK_EQ(dmg.read(0x34), 0x14);
+    CHECK_EQ(dmg.read(0x37), 0x17);
+
+    // Current byte in 0..3: only byte 0 is overwritten with that byte.
+    APU first;
+    first.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) first.write(uint8_t(0x30 + i), uint8_t(0x10 + i));
+    first.write(0x1A, 0x80);
+    first.write(0x1C, 0x20);
+    first.write(0x1D, 0xFE);
+    first.write(0x1E, 0x80 | 0x07);
+    first.tick(4 * 3);  // pos 3 (byte 1), timer reloaded to 4
+    first.tick(2);      // timer 2
+    first.write(0x1E, 0x80 | 0x07);
+    first.write(0x1A, 0x00);
+    CHECK_EQ(first.read(0x30), 0x11);
+    CHECK_EQ(first.read(0x31), 0x11);
+    CHECK_EQ(first.read(0x32), 0x12);
+
+    // CGB does not corrupt wave RAM on retrigger.
+    APU cgb;
+    cgb.set_cgb(true);
+    cgb.write(0x26, 0x80);
+    for (int i = 0; i < 16; ++i) cgb.write(uint8_t(0x30 + i), uint8_t(0x10 + i));
+    cgb.write(0x1A, 0x80);
+    cgb.write(0x1C, 0x20);
+    cgb.write(0x1D, 0xFE);
+    cgb.write(0x1E, 0x80 | 0x07);
+    cgb.tick(4 * 9);
+    cgb.tick(2);
+    cgb.write(0x1E, 0x80 | 0x07);
+    cgb.write(0x1A, 0x00);
+    CHECK_EQ(cgb.read(0x30), 0x10);
+    CHECK_EQ(cgb.read(0x31), 0x11);
+    CHECK_EQ(cgb.read(0x34), 0x14);
+}
+
+GB_TEST(apu_envelope_and_length_corners) {
+    // --- Envelope boundary and period-0 corners (CH1, CH2, CH4) ---
+    APU apu;
+    apu.write(0x26, 0x80);
+    apu.write(0x16, 0x80);      // CH2 50% duty
+    apu.write(0x17, 0x11);      // volume 1, decrease, period 1
+    apu.write(0x19, 0x80 | 0x06);
+    CHECK_EQ(apu.channel_volume(1), 1);
+    for (int i = 0; i < 8; ++i) apu.clock_frame_sequencer();  // one envelope edge
+    CHECK_EQ(apu.channel_volume(1), 0);
+    CHECK_EQ(apu.read(0x26) & 0x02, 0x02);  // volume 0 does not disable channel
+    for (int i = 0; i < 16; ++i) apu.clock_frame_sequencer();
+    CHECK_EQ(apu.channel_volume(1), 0);
+    // Retrigger reloads the initial volume and restarts the envelope.
+    apu.write(0x19, 0x80 | 0x06);
+    CHECK_EQ(apu.channel_volume(1), 1);
+
+    // Increase from 14 -> 15 stops at 15; retrigger resets.
+    apu.write(0x17, 0xE9);  // volume 14, raise, period 1
+    apu.write(0x19, 0x80 | 0x06);
+    CHECK_EQ(apu.channel_volume(1), 14);
+    for (int i = 0; i < 8; ++i) apu.clock_frame_sequencer();
+    CHECK_EQ(apu.channel_volume(1), 15);
+    for (int i = 0; i < 16; ++i) apu.clock_frame_sequencer();
+    CHECK_EQ(apu.channel_volume(1), 15);
+    CHECK_EQ(apu.read(0x26) & 0x02, 0x02);
+
+    // Starting at 0 with decrease or at 15 with increase stops immediately
+    // at the first envelope edge.
+    APU edge;
+    edge.write(0x26, 0x80);
+    edge.write(0x16, 0x80);
+    edge.write(0x17, 0x09);  // volume 0, raise, period 1
+    edge.write(0x19, 0x80 | 0x06);
+    edge.write(0x11, 0x80);
+    edge.write(0x12, 0xF9);  // CH1 volume 15, raise, period 1
+    edge.write(0x14, 0x80 | 0x06);
+    for (int i = 0; i < 8; ++i) edge.clock_frame_sequencer();
+    CHECK_EQ(edge.channel_volume(1), 1);
+    CHECK_EQ(edge.channel_volume(0), 15);
+    // Changing the direction after the envelope stopped: volume 15 -> 1
+    // (16 - 15) and then no automatic decreases any more.
+    edge.write(0x12, 0xF0);
+    CHECK_EQ(edge.channel_volume(0), 1);
+    for (int i = 0; i < 8; ++i) edge.clock_frame_sequencer();
+    CHECK_EQ(edge.channel_volume(0), 1);
+
+    // Envelope period 0 disables automatic changes.
+    APU off;
+    off.write(0x26, 0x80);
+    off.write(0x16, 0x80);
+    off.write(0x17, 0xB0);  // volume 11, decrease, period 0
+    off.write(0x19, 0x80 | 0x06);
+    for (int i = 0; i < 32; ++i) off.clock_frame_sequencer();
+    CHECK_EQ(off.channel_volume(1), 11);
+
+    // Trigger when the next DIV-APU step clocks the envelope: the timer is
+    // reloaded with period + 1, so the first envelope edge is delayed.
+    APU ch4;
+    ch4.write(0x26, 0x80);
+    ch4.write(0x20, 0x00);
+    ch4.write(0x21, 0x09);  // volume 0, raise, period 1
+    for (int i = 0; i < 7; ++i) ch4.clock_frame_sequencer();  // fs_step = 7
+    CHECK_EQ(ch4.frame_step(), 7);
+    ch4.write(0x23, 0x80);  // trigger CH4 at step 7
+    CHECK_EQ(ch4.channel_volume(3), 0);
+    ch4.clock_frame_sequencer();  // step 7: timer 2 -> 1
+    CHECK_EQ(ch4.channel_volume(3), 0);
+    CHECK_EQ(ch4.frame_step(), 0);
+    for (int i = 0; i < 8; ++i) ch4.clock_frame_sequencer();
+    CHECK_EQ(ch4.channel_volume(3), 1);
+
+    // CH4 zombie mode: same rules as CH1/CH2 but on NR42.
+    APU z;
+    z.write(0x26, 0x80);
+    z.write(0x21, 0xA0);  // volume 10, decrease, period 0
+    z.write(0x23, 0x80);
+    CHECK_EQ(z.channel_volume(3), 10);
+    z.write(0x21, 0xA1);  // same direction, old period 0 -> new period 1: -1
+    CHECK_EQ(z.channel_volume(3), 9);
+    z.write(0x21, 0xA8);  // direction change to raise (old period 1): 14 - 9 = 5
+    CHECK_EQ(z.channel_volume(3), 5);
+    z.write(0x21, 0xA9);  // same raise, old period 0 -> new period 1: +1
+    CHECK_EQ(z.channel_volume(3), 6);
+
+    // --- Length corners on all four channels ---
+    // CH2: length 1 (load 63), enable + trigger, one length clock disables.
+    APU len;
+    len.write(0x26, 0x80);
+    len.write(0x16, 0x80 | 0x3F);
+    len.write(0x17, 0xF0);
+    len.write(0x19, 0x80 | 0x40 | 0x06);
+    CHECK_EQ(len.read(0x26) & 0x02, 0x02);
+    len.clock_frame_sequencer();  // step 0
+    CHECK_EQ(len.read(0x26) & 0x02, 0x00);
+
+    // CH3: length 1 (NR31 = 0xFF), enable + trigger on a length step.
+    len.write(0x1A, 0x80);
+    len.write(0x1B, 0xFF);
+    len.write(0x1C, 0x20);
+    len.clock_frame_sequencer();  // step 1 -> fs_step 2 (next step is length)
+    CHECK_EQ(len.frame_step(), 2);
+    len.write(0x1E, 0x80 | 0x40 | 0x06);
+    CHECK_EQ(len.read(0x26) & 0x04, 0x04);
+    len.clock_frame_sequencer();  // step 2: length 1 -> 0
+    CHECK_EQ(len.read(0x26) & 0x04, 0x00);
+
+    // CH4: length 1, trigger on a length step (fs_step 4).
+    len.write(0x20, 0x3F);
+    len.write(0x21, 0xF0);
+    len.clock_frame_sequencer();  // step 3 -> fs_step 4 (next step is length)
+    CHECK_EQ(len.frame_step(), 4);
+    len.write(0x23, 0x80 | 0x40);
+    CHECK_EQ(len.read(0x26) & 0x08, 0x08);
+    len.clock_frame_sequencer();  // step 4: length 1 -> 0
+    CHECK_EQ(len.read(0x26) & 0x08, 0x00);
+
+    // Extra length clock on CH3 when enabling length on a non-length step.
+    APU extra;
+    extra.write(0x26, 0x80);
+    extra.write(0x1A, 0x80);
+    extra.write(0x1B, 0xFF);  // length 1
+    extra.write(0x1C, 0x20);
+    extra.clock_frame_sequencer();  // step 0 -> fs_step 1 (non-length next)
+    extra.write(0x1E, 0x80 | 0x06);  // trigger, length disabled
+    CHECK_EQ(extra.read(0x26) & 0x04, 0x04);
+    extra.write(0x1E, 0x40 | 0x06);  // enable length -> extra clock 1 -> 0
+    CHECK_EQ(extra.read(0x26) & 0x04, 0x00);
+
+    // Trigger-length quirk: load 0 -> 63 (CH2) / 255 (CH3) when next step is
+    // not a length step.
+    auto steps_until_off = [](APU& a, uint8_t mask) {
+        int steps = 0;
+        while ((a.read(0x26) & mask) && steps < 800) {
+            a.clock_frame_sequencer();
+            ++steps;
+        }
+        return steps;
+    };
+    APU q2;
+    q2.write(0x26, 0x80);
+    q2.write(0x16, 0x80 | 0x3F);  // length 1
+    q2.write(0x17, 0xF0);
+    q2.write(0x19, 0x80 | 0x40 | 0x06);  // trigger at fs_step 0 (length step)
+    q2.clock_frame_sequencer();           // step 0: length 1 -> 0, off, fs_step 1
+    CHECK_EQ(q2.read(0x26) & 0x02, 0x00);
+    CHECK_EQ(q2.frame_step(), 1);
+    q2.write(0x19, 0x80 | 0x40 | 0x06);  // trigger at odd step, length 0 -> 63
+    CHECK_EQ(q2.read(0x26) & 0x02, 0x02);
+    // Clocks at steps 2,4,6,0,...; from fs_step 1, 63 clocks take 126 steps.
+    CHECK_EQ(steps_until_off(q2, 0x02), 126);
+
+    APU q3;
+    q3.write(0x26, 0x80);
+    q3.write(0x1A, 0x80);
+    q3.write(0x1B, 0xFF);  // length 1
+    q3.write(0x1C, 0x20);
+    q3.write(0x1E, 0x80 | 0x40 | 0x06);  // trigger at fs_step 0
+    q3.clock_frame_sequencer();           // step 0: length 1 -> 0, off, fs_step 1
+    CHECK_EQ(q3.read(0x26) & 0x04, 0x00);
+    CHECK_EQ(q3.frame_step(), 1);
+    q3.write(0x1E, 0x80 | 0x40 | 0x06);  // trigger at odd step, length 0 -> 255
+    CHECK_EQ(q3.read(0x26) & 0x04, 0x04);
+    // 255 clocks at every second step from fs_step 1 -> 510 steps.
+    CHECK_EQ(steps_until_off(q3, 0x04), 510);
+
+    // CH3 has no envelope: NR32 stays fixed and frame sequencer steps only
+    // clock length/sweep, never a wave volume envelope.
+    APU w;
+    w.write(0x26, 0x80);
+    w.write(0x30, 0xFF);
+    w.write(0x1A, 0x80);
+    w.write(0x1C, 0x40);  // 50%
+    w.write(0x1E, 0x80 | 0x06);  // no length enable
+    for (int i = 0; i < 64; ++i) w.clock_frame_sequencer();
+    CHECK_EQ(w.read(0x26) & 0x04, 0x04);
+    CHECK_EQ(w.read(0x1C), 0xDF);  // NR32 value 0x40 | read mask 0x9F unchanged
+}
+
+GB_TEST(apu_mixer_reference_values) {
+    // Linear mixer reference: digital 0 -> +8192, digital 15 -> -8192 for one
+    // channel at volume 15 with NR50 = 0x77 (master volume 8) and 480 full scale.
+    const int kFull = 8192;
+
+    // CH2 50% duty, 256 Hz at freq 0x600: amplitude, duty and frequency.
+    APU ch2;
+    ch2.write(0x26, 0x80);
+    ch2.write(0x24, 0x77);
+    ch2.write(0x25, 0x22);  // CH2 both left and right
+    ch2.write(0x16, 0x80);  // 50% duty
+    ch2.write(0x17, 0xF0);
+    ch2.write(0x19, 0x80 | 0x06);
+    ch2.tick(4194304 / 10);  // 0.1 s
+    const auto& s2 = ch2.samples();
+    CHECK(s2.size() >= 2 * 4400);
+    int min_v = 32767, max_v = -32768;
+    int neg = 0, frames = int(s2.size() / 2);
+    int rising = 0, prev_sign = 0;
+    for (int i = 0; i < frames; ++i) {
+        const int l = s2[size_t(i) * 2];
+        CHECK_EQ(int(s2[size_t(i) * 2 + 1]), l);  // mono centre: L == R
+        if (l < min_v) min_v = l;
+        if (l > max_v) max_v = l;
+        if (l < 0) ++neg;
+        const int sign = l < 0 ? -1 : (l > 0 ? 1 : 0);
+        if (prev_sign < 0 && sign > 0) ++rising;
+        if (sign != 0) prev_sign = sign;
+    }
+    CHECK_EQ(min_v, -kFull);
+    CHECK_EQ(max_v, kFull);
+    const double duty = double(neg) / double(frames);
+    CHECK(duty > 0.48 && duty < 0.52);
+    // 256 Hz over 0.1 s = 25.6 cycles -> 25 or 26 rising edges.
+    CHECK(rising >= 25 && rising <= 27);
+
+    // All four duty settings: high (digital 15, negative) fraction.
+    const double expected_duty[4] = {0.125, 0.25, 0.50, 0.75};
+    for (int d = 0; d < 4; ++d) {
+        APU a;
+        a.write(0x26, 0x80);
+        a.write(0x24, 0x77);
+        a.write(0x25, 0x22);
+        a.write(0x16, uint8_t(d << 6));
+        a.write(0x17, 0xF0);
+        a.write(0x19, 0x80 | 0x06);
+        a.tick(4194304 / 10);
+        int n = 0, f = int(a.samples().size() / 2);
+        for (int i = 0; i < f; ++i) {
+            if (a.samples()[size_t(i) * 2] < 0) ++n;
+        }
+        const double frac = double(n) / double(f);
+        CHECK(frac > expected_duty[d] - 0.02 && frac < expected_duty[d] + 0.02);
+    }
+
+    // CH1 25% duty: same linear amplitude and frequency as CH2.
+    APU ch1;
+    ch1.write(0x26, 0x80);
+    ch1.write(0x24, 0x77);
+    ch1.write(0x25, 0x11);  // CH1 both sides
+    ch1.write(0x10, 0x00);  // sweep off
+    ch1.write(0x11, 0x40);  // 25% duty
+    ch1.write(0x12, 0xF0);
+    ch1.write(0x14, 0x80 | 0x06);
+    ch1.tick(4194304 / 10);
+    const auto& s1 = ch1.samples();
+    min_v = 32767;
+    max_v = -32768;
+    neg = 0;
+    frames = int(s1.size() / 2);
+    rising = 0;
+    prev_sign = 0;
+    for (int i = 0; i < frames; ++i) {
+        const int l = s1[size_t(i) * 2];
+        if (l < min_v) min_v = l;
+        if (l > max_v) max_v = l;
+        if (l < 0) ++neg;
+        const int sign = l < 0 ? -1 : (l > 0 ? 1 : 0);
+        if (prev_sign < 0 && sign > 0) ++rising;
+        if (sign != 0) prev_sign = sign;
+    }
+    CHECK_EQ(min_v, -kFull);
+    CHECK_EQ(max_v, kFull);
+    const double duty1 = double(neg) / double(frames);
+    CHECK(duty1 > 0.23 && duty1 < 0.27);
+    CHECK(rising >= 25 && rising <= 27);
+
+    // Master volume NR50: left = 7 (8x), right = 0 (1x) -> 8192 vs 1024.
+    APU pan;
+    pan.write(0x26, 0x80);
+    pan.write(0x24, 0x70);  // left max, right min
+    pan.write(0x25, 0x22);  // CH2 both sides
+    pan.write(0x16, 0x80);
+    pan.write(0x17, 0xF0);
+    pan.write(0x19, 0x80 | 0x06);
+    pan.tick(4194304 / 100);
+    int max_l = 0, max_r = 0;
+    for (size_t i = 0; i + 1 < pan.samples().size(); i += 2) {
+        max_l = std::max(max_l, std::abs(int(pan.samples()[i])));
+        max_r = std::max(max_r, std::abs(int(pan.samples()[i + 1])));
+    }
+    CHECK_EQ(max_l, 8192);
+    CHECK_EQ(max_r, 1024);
+
+    // CH3 wave channel: alternating full-scale samples at 2048 Hz, stereo.
+    APU ch3;
+    ch3.write(0x26, 0x80);
+    ch3.write(0x24, 0x77);
+    ch3.write(0x25, 0x44);  // CH3 both sides
+    for (int i = 0; i < 16; ++i) ch3.write(uint8_t(0x30 + i), 0xF0);
+    ch3.write(0x1A, 0x80);
+    ch3.write(0x1C, 0x20);
+    ch3.write(0x1D, 0x00);
+    ch3.write(0x1E, 0x80 | 0x06);  // freq 0x600 -> 1024 T per sample
+    ch3.tick(4194304 / 20);  // 0.05 s
+    const auto& s3 = ch3.samples();
+    min_v = 32767;
+    max_v = -32768;
+    rising = 0;
+    prev_sign = 0;
+    frames = int(s3.size() / 2);
+    for (int i = 0; i < frames; ++i) {
+        const int l = s3[size_t(i) * 2];
+        if (l < min_v) min_v = l;
+        if (l > max_v) max_v = l;
+        const int sign = l < 0 ? -1 : (l > 0 ? 1 : 0);
+        if (prev_sign < 0 && sign > 0) ++rising;
+        if (sign != 0) prev_sign = sign;
+    }
+    CHECK_EQ(min_v, -kFull);
+    CHECK_EQ(max_v, kFull);
+    // 2048 Hz over 0.05 s = 102.4 cycles -> about 102 rising edges.
+    CHECK(rising >= 100 && rising <= 105);
+    // Sample position and NR32 digital levels are consistent with the mixer.
+    CHECK_EQ(ch3.wave_sample(), ch3.channel_digital(2));
+
+    // CH4 noise: LFSR resets to 0 on trigger (not stuck), amplitude follows
+    // the same linear DAC scaling; volume 0 with DAC on gives +8192.
+    APU ch4;
+    ch4.write(0x26, 0x80);
+    ch4.write(0x24, 0x77);
+    ch4.write(0x25, 0x88);  // CH4 both sides
+    ch4.write(0x21, 0xF0);  // volume 15
+    ch4.write(0x22, 0x00);  // divisor 8, shift 0
+    ch4.write(0x23, 0x80);
+    ch4.tick(4194304 / 100);  // 0.01 s
+    bool saw_on = false, saw_off = false;
+    min_v = 32767;
+    max_v = -32768;
+    for (size_t i = 0; i + 1 < ch4.samples().size(); i += 2) {
+        const int l = ch4.samples()[i];
+        if (l < min_v) min_v = l;
+        if (l > max_v) max_v = l;
+    }
+    CHECK_EQ(min_v, -kFull);  // first ~14 LFSR clocks keep bit 0 at 0 -> volume
+    for (int i = 0; i < 2000; ++i) {
+        const uint8_t d = ch4.channel_digital(3);
+        if (d == 15) saw_on = true;
+        if (d == 0) saw_off = true;
+        ch4.tick(8);
+    }
+    CHECK(saw_on && saw_off);
+
+    APU quiet;
+    quiet.write(0x26, 0x80);
+    quiet.write(0x24, 0x77);
+    quiet.write(0x25, 0x88);
+    quiet.write(0x21, 0x08);  // volume 0, DAC on (bit 3 set), period 0
+    quiet.write(0x22, 0x00);
+    quiet.write(0x23, 0x80);
+    quiet.tick(200);  // first samples: digital 0 -> analog +15
+    CHECK(!quiet.samples().empty());
+    CHECK_EQ(int(quiet.samples()[0]), kFull);
 }
 
 GB_TEST(apu_serialize_pending_samples) {

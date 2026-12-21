@@ -18,6 +18,9 @@ const ROMS = {
   mbc3: new Uint8Array(readFileSync(romUrl('mbc3_test.gb'))),
   rtc: new Uint8Array(readFileSync(romUrl('mbc3_rtc_test.gb'))),
   mbc5: new Uint8Array(readFileSync(romUrl('mbc5_test.gb'))),
+  serialMaster: new Uint8Array(readFileSync(romUrl('serial_link_master.gb'))),
+  serialSlave: new Uint8Array(readFileSync(romUrl('serial_link_slave.gb'))),
+  audioWave: new Uint8Array(readFileSync(romUrl('audio_wave_test.gb'))),
 };
 
 // Original test boot ROMs (same byte sequences as systems/gb/tests/test_system.cpp).
@@ -973,7 +976,123 @@ test('MBC3 RTC: .sav trailer and host-time catch-up on load', () => {
   assert.throws(() => core.loadSaveRam(badMagic), /rejected/);
 });
 
-// ------------------------------------------------------------------ save-state v2 audio/frame
+// ------------------------------------------------------------------ save-state v3 audio/frame
+
+test('save-state blob is PGB1 version 3 and old versions 1/2 are rejected', () => {
+  const core = boot('dmg');
+  const state = core.saveState();
+  const blob = base64ToBytes(state.state);
+  assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
+  assert.equal(blob[4], 3);
+  for (const version of [1, 2]) {
+    const old = Uint8Array.from(blob);
+    old[4] = version;
+    assert.throws(
+      () => core.loadState({ ...state, state: bytesToBase64(old) }),
+      new RegExp(`version ${version}.*current version 3`),
+    );
+  }
+  core.loadState(state); // current version still loads
+  assert.equal(core.getDebugSnapshot().registers.A, 0x01);
+});
+
+test('serial host sendByte completes external-clock transfers and fires the callback', () => {
+  const events = [];
+  const core = new GbAdapter({
+    system: GB,
+    rom: ROMS.serialSlave,
+    onSerialByte: (sent, received) => events.push([sent, received]),
+  });
+  core.runFrame(0); // ROM arms its first external-clock transfer and polls SC.7
+  assert.equal(core.readMemory(0xff02, 1)[0] & 0x80, 0x80);
+  assert.equal(core.sendByte(0x31), true);
+  assert.equal(core.readMemory(0xff01, 1)[0], 0x31);
+  assert.equal(core.readMemory(0xff02, 1)[0] & 0x80, 0x00);
+  assert.deepEqual(events, [[0xa1, 0x31]]);
+
+  core.runFrame(0); // ROM stores the byte and arms the second transfer
+  assert.equal(core.readMemory(0xff02, 1)[0] & 0x80, 0x80);
+  assert.equal(core.sendByte(0x32), true);
+  core.runFrame(0);
+  assert.equal(core.readMemory(0xc000, 1)[0], 0x31);
+  assert.equal(core.readMemory(0xc001, 1)[0], 0x32);
+  assert.equal(core.readMemory(0xc010, 1)[0], 0x5a);
+  assert.deepEqual(events, [[0xa1, 0x31], [0xa2, 0x32]]);
+  assert.equal(core.sendByte(0x00), false); // nothing pending
+  core.destroy();
+  assert.throws(() => core.sendByte(0x00), /destroyed/);
+});
+
+test('two adapters coupled via connectSerial exchange bytes full duplex', () => {
+  const masterEvents = [];
+  const slaveEvents = [];
+  const master = new GbAdapter({
+    system: GB,
+    rom: ROMS.serialMaster,
+    onSerialByte: (sent, received) => masterEvents.push([sent, received]),
+  });
+  const slave = new GbAdapter({
+    system: GB,
+    rom: ROMS.serialSlave,
+    onSerialByte: (sent, received) => slaveEvents.push([sent, received]),
+  });
+  assert.equal(master.connectSerial(slave), true);
+  assert.throws(() => master.connectSerial(master), /itself/);
+
+  const stepUntil = (core, pred, limit) => {
+    for (let i = 0; i < limit; i++) {
+      core.stepInstruction();
+      if (pred()) return true;
+    }
+    return false;
+  };
+  const sc7 = (core) => core.readMemory(0xff02, 1)[0] & 0x80;
+
+  slave.runFrame(0); // slave arms its first external-clock transfer
+  assert.equal(sc7(slave), 0x80);
+  // Master starts byte 0, then completes it by clocking the slave bit-by-bit.
+  assert.equal(stepUntil(master, () => sc7(master) === 0x80, 5000), true);
+  assert.equal(stepUntil(master, () => sc7(master) === 0x00, 5000), true);
+  slave.runFrame(0); // slave stores 0x31 and arms the second transfer
+  assert.equal(sc7(slave), 0x80);
+  // Master stores the reply, waits, starts byte 1 and completes it.
+  assert.equal(stepUntil(master, () => sc7(master) === 0x80, 10000), true);
+  assert.equal(stepUntil(master, () => sc7(master) === 0x00, 5000), true);
+  assert.equal(stepUntil(master, () => master.readMemory(0xc001, 1)[0] === 0xa2, 100), true);
+  slave.runFrame(0); // slave stores 0x32, verifies both bytes, writes marker
+
+  assert.equal(master.readMemory(0xc000, 1)[0], 0xa1);
+  assert.equal(master.readMemory(0xc001, 1)[0], 0xa2);
+  assert.equal(slave.readMemory(0xc000, 1)[0], 0x31);
+  assert.equal(slave.readMemory(0xc001, 1)[0], 0x32);
+  assert.equal(slave.readMemory(0xc010, 1)[0], 0x5a);
+  assert.deepEqual(slaveEvents, [[0xa1, 0x31], [0xa2, 0x32]]);
+  assert.deepEqual(masterEvents.slice(0, 2), [[0x31, 0xa1], [0x32, 0xa2]]);
+  assert.equal(master.disconnectSerial(), true);
+  master.destroy();
+  slave.destroy();
+});
+
+test('audio wave ROM produces full-scale wave samples at 44100 Hz', () => {
+  const core = boot('audioWave');
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const audio = core.drainAudio();
+  assert.equal(core.getAudioSampleRate(), 44100);
+  assert.ok(audio.length > 1500, `audio frames ${audio.length}`);
+  let maxAbs = 0;
+  let transitions = 0;
+  let prev = 0;
+  for (const v of audio) {
+    maxAbs = Math.max(maxAbs, Math.abs(v));
+    if (v !== 0) {
+      const sign = v > 0 ? 1 : -1;
+      if (prev !== 0 && sign !== prev) transitions++;
+      prev = sign;
+    }
+  }
+  assert.ok(maxAbs >= 0.24 && maxAbs <= 0.2501, `max amplitude ${maxAbs}`);
+  assert.ok(transitions > 150, `wave transitions ${transitions}`);
+});
 
 test('save state restores pending audio and framebuffer immediately', () => {
   const core = boot('apu');

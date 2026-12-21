@@ -46,6 +46,8 @@ class Asm:
     def ld_hl_a(self): self.db(0x77)
     def ld_hl_inc_a(self): self.db(0x22)
     def ld_a_hl_inc(self): self.db(0x2A)
+    def ld_a_hl(self): self.db(0x7E)
+    def inc_a(self): self.db(0x3C)
 
     def ld_a_n(self, n): self.db(0x3E, n)
     def ld_b_n(self, n): self.db(0x06, n)
@@ -718,6 +720,166 @@ def make_mbc3_rtc_test():
                      ram_size_code=0x02, cgb_flag=0x00, code=code)
 
 
+def make_serial_link_master():
+    """Link master ROM: sends 0x31/0x32 with the internal clock, expects
+    0xA1/0xA2 from the slave, stores received bytes and prints LINKOK/LINKNO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    # Give the slave time to enter its first external-clock transfer.
+    a.ld_b_n(255)
+    a.label("delay0")
+    a.dec_b()
+    a.jr_nz("delay0")
+
+    a.ld_a_n(0x31)
+    a.ldh_to(0x01)            # SB = 0x31
+    a.ld_a_n(0x81)            # start, internal clock (8192 Hz)
+    a.ldh_to(0x02)
+    a.label("wait0")
+    a.ldh_from(0x02)
+    a.and_n(0x80)
+    a.jr_nz("wait0")
+    a.ldh_from(0x01)
+    a.ld_nn_a(0xC000)         # received byte 0
+
+    # Give the slave time to re-arm for the second byte.
+    a.ld_b_n(255)
+    a.label("delay1")
+    a.dec_b()
+    a.jr_nz("delay1")
+
+    a.ld_a_n(0x32)
+    a.ldh_to(0x01)            # SB = 0x32
+    a.ld_a_n(0x81)
+    a.ldh_to(0x02)
+    a.label("wait1")
+    a.ldh_from(0x02)
+    a.and_n(0x80)
+    a.jr_nz("wait1")
+    a.ldh_from(0x01)
+    a.ld_nn_a(0xC001)         # received byte 1
+
+    a.ld_a_nn(0xC000)
+    a.cp_n(0xA1)
+    a.jr_nz("fail")
+    a.ld_a_nn(0xC001)
+    a.cp_n(0xA2)
+    a.jr_nz("fail")
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    for ch in "LINKOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jr("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    for ch in "LINKNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jr("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="LINK MASTER", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_serial_link_slave():
+    """Link slave ROM: runs two external-clock transfers, answers 0xA1/0xA2,
+    stores received bytes (expects 0x31/0x32) and writes 0x5A/0xEE to 0xC010."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    a.ld_a_n(0xA1)
+    a.ldh_to(0x01)            # SB = response byte 0
+    a.ld_a_n(0x80)            # start, external clock
+    a.ldh_to(0x02)
+    a.label("wait0")
+    a.ldh_from(0x02)
+    a.and_n(0x80)
+    a.jr_nz("wait0")
+    a.ldh_from(0x01)
+    a.ld_nn_a(0xC000)
+
+    a.ld_a_n(0xA2)
+    a.ldh_to(0x01)            # SB = response byte 1
+    a.ld_a_n(0x80)
+    a.ldh_to(0x02)
+    a.label("wait1")
+    a.ldh_from(0x02)
+    a.and_n(0x80)
+    a.jr_nz("wait1")
+    a.ldh_from(0x01)
+    a.ld_nn_a(0xC001)
+
+    a.ld_a_nn(0xC000)
+    a.cp_n(0x31)
+    a.jr_nz("fail")
+    a.ld_a_nn(0xC001)
+    a.cp_n(0x32)
+    a.jr_nz("fail")
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    a.jr("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jr("done")
+
+    code = a.link()
+    return build_rom(32768, title="LINK SLAVE", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_audio_wave_test():
+    """DMG ROM: CH3 plays alternating full-scale wave samples (0xF0 bytes)
+    at freq 0x600 (2048 Hz tone) on both stereo channels."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ld_a_n(0x80)
+    a.ldh_to(0x26)            # NR52: APU on
+    a.ld_a_n(0x77)
+    a.ldh_to(0x24)            # NR50: max volume left/right
+    a.ld_a_n(0x44)
+    a.ldh_to(0x25)            # NR51: CH3 on both sides
+
+    # Wave RAM 0xFF30..0xFF3F = 0xF0 (samples 15,0,15,0...)
+    a.ld_hl_nn(0xFF30)
+    a.ld_b_n(16)
+    a.ld_a_n(0xF0)
+    a.label("wave_fill")
+    a.ld_hl_inc_a()
+    a.dec_b()
+    a.jr_nz("wave_fill")
+
+    a.ld_a_n(0x80)
+    a.ldh_to(0x1A)            # NR30: DAC on
+    a.ld_a_n(0x20)
+    a.ldh_to(0x1C)            # NR32: 100%
+    a.xor_a()
+    a.ldh_to(0x1D)            # NR33: freq low 0
+    a.ld_a_n(0x86)
+    a.ldh_to(0x1E)            # NR34: trigger, freq high 6 (0x600)
+    a.label("loop")
+    a.jr("loop")
+    code = a.link()
+    return build_rom(32768, title="POLYCORE WAVE", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
 def make_apu_test():
     """DMG ROM: powers the APU on and plays a 256 Hz square wave on CH2."""
     a = Asm()
@@ -758,6 +920,9 @@ def main():
         "mbc3_test.gb": make_mbc3_test(),
         "mbc3_rtc_test.gb": make_mbc3_rtc_test(),
         "mbc5_test.gb": make_mbc5_test(),
+        "serial_link_master.gb": make_serial_link_master(),
+        "serial_link_slave.gb": make_serial_link_slave(),
+        "audio_wave_test.gb": make_audio_wave_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

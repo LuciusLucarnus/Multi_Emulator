@@ -339,6 +339,9 @@ void APU::trigger_square(SquareChannel& ch, bool is_ch1) {
     ch.duty_pos = 0;
     ch.volume = uint8_t((env >> 4) & 0x0F);
     ch.env_timer = (env & 0x07) ? (env & 0x07) : 8;
+    // If the next frame-sequencer step clocks the envelope, the timer is
+    // reloaded one greater than usual.
+    if (fs_step_ == 7) ++ch.env_timer;
     ch.env_period = uint8_t(env & 0x07);
     ch.env_raise = (env & 0x08) ? 1 : 0;
     ch.env_stopped = 0;
@@ -383,11 +386,25 @@ void APU::sweep_calculate() {
 }
 
 void APU::trigger_wave() {
+    // DMG quirk: retriggering CH3 while it is about to fetch a wave byte
+    // corrupts the first four bytes of wave RAM. If the current byte is in
+    // 0..3 only byte 0 is overwritten with that byte; otherwise bytes 0..3
+    // receive the aligned group (4-7, 8-11 or 12-15) of the current byte.
+    if (!cgb_ && ch3_.on && ch3_.timer <= 2) {
+        const int idx = (ch3_.pos >> 1) & 15;
+        const int base = idx & ~3;
+        if (base == 0) {
+            wave_ram_[0] = wave_ram_[idx];
+        } else {
+            for (int i = 0; i < 4; ++i) wave_ram_[i] = wave_ram_[base + i];
+        }
+    }
     trigger_length(ch3_.length, 256, 0x0E);
     ch3_.timer = (2048 - ch3_.freq) * 2;
     ch3_.pos = 0;
     ch3_.on = ch3_.dac;
-    if (!ch3_.dac) ch3_.sample = 0;
+    // The sample buffer is NOT refreshed on trigger: the last sample ever
+    // read keeps playing until the next timer expiry (cleared on power-on).
 }
 
 void APU::trigger_noise() {
@@ -395,10 +412,11 @@ void APU::trigger_noise() {
     const uint8_t env = nr_[0x11];
     const uint8_t poly = nr_[0x12];
     ch4_.timer = kNoiseDivisors[poly & 7] << ((poly >> 4) & 0x0F);
-    ch4_.lfsr = 0x7FFF;
+    ch4_.lfsr = 0x0000;  // hardware resets the LFSR to all zeros on trigger
     ch4_.on = ch4_.dac;
     ch4_.volume = uint8_t((env >> 4) & 0x0F);
     ch4_.env_timer = (env & 0x07) ? (env & 0x07) : 8;
+    if (fs_step_ == 7) ++ch4_.env_timer;
     ch4_.env_period = uint8_t(env & 0x07);
     ch4_.env_raise = (env & 0x08) ? 1 : 0;
     ch4_.env_stopped = 0;
@@ -440,34 +458,31 @@ void APU::clock_sweep() {
     if (pace != 0 && ch1_.on) sweep_calculate();
 }
 
-void APU::clock_envelopes() {
-    auto step_square = [](SquareChannel& ch) {
-        if (!ch.on || ch.env_period == 0 || ch.env_stopped) return;
-        if (--ch.env_timer > 0) return;
-        ch.env_timer = ch.env_period;
-        if (ch.env_raise) {
-            if (ch.volume < 15) ch.volume = uint8_t(ch.volume + 1);
-            if (ch.volume == 15) ch.env_stopped = 1;
-        } else {
-            if (ch.volume > 0) ch.volume = uint8_t(ch.volume - 1);
-            if (ch.volume == 0) ch.env_stopped = 1;
-        }
-    };
-    step_square(ch1_);
-    step_square(ch2_);
-
-    if (ch4_.on && ch4_.env_period != 0 && !ch4_.env_stopped) {
-        if (--ch4_.env_timer <= 0) {
-            ch4_.env_timer = ch4_.env_period;
-            if (ch4_.env_raise) {
-                if (ch4_.volume < 15) ch4_.volume = uint8_t(ch4_.volume + 1);
-                if (ch4_.volume == 15) ch4_.env_stopped = 1;
-            } else {
-                if (ch4_.volume > 0) ch4_.volume = uint8_t(ch4_.volume - 1);
-                if (ch4_.volume == 0) ch4_.env_stopped = 1;
-            }
-        }
+void APU::clock_envelope(uint8_t& volume, int& env_timer, uint8_t env_period,
+                         uint8_t env_raise, uint8_t& env_stopped) {
+    // Envelope period 0 disables automatic envelope changes. Reaching 0 when
+    // decreasing or 15 when increasing stops the envelope until the next
+    // trigger (the channel itself stays enabled).
+    if (env_period == 0 || env_stopped) return;
+    if (--env_timer > 0) return;
+    env_timer = env_period;
+    if (env_raise) {
+        if (volume < 15) volume = uint8_t(volume + 1);
+        if (volume == 15) env_stopped = 1;
+    } else {
+        if (volume > 0) volume = uint8_t(volume - 1);
+        if (volume == 0) env_stopped = 1;
     }
+}
+
+void APU::clock_envelopes() {
+    if (ch1_.on) clock_envelope(ch1_.volume, ch1_.env_timer, ch1_.env_period,
+                                ch1_.env_raise, ch1_.env_stopped);
+    if (ch2_.on) clock_envelope(ch2_.volume, ch2_.env_timer, ch2_.env_period,
+                                ch2_.env_raise, ch2_.env_stopped);
+    if (ch4_.on) clock_envelope(ch4_.volume, ch4_.env_timer, ch4_.env_period,
+                                ch4_.env_raise, ch4_.env_stopped);
+    // CH3 has no envelope register (only the fixed NR32 output levels).
 }
 
 void APU::clock_square(SquareChannel& ch) {
@@ -502,9 +517,50 @@ void APU::clock_noise() {
     ch4_.lfsr = lfsr;
 }
 
+bool APU::channel_enabled(int index) const {
+    switch (index) {
+        case 0: return ch1_.on != 0;
+        case 1: return ch2_.on != 0;
+        case 2: return ch3_.on != 0;
+        case 3: return ch4_.on != 0;
+        default: return false;
+    }
+}
+
+uint8_t APU::wave_digital() const {
+    const uint8_t code = uint8_t((nr_[0x0C] >> 5) & 3);
+    switch (code) {
+        case 1: return ch3_.sample;
+        case 2: return uint8_t(ch3_.sample >> 1);
+        case 3: return uint8_t(ch3_.sample >> 2);
+        default: return 0;
+    }
+}
+
+uint8_t APU::channel_digital(int index) const {
+    switch (index) {
+        case 0: {
+            const uint8_t duty = uint8_t((nr_[0x01] >> 6) & 3);
+            return kDutyPattern[duty][ch1_.duty_pos] ? ch1_.volume : 0;
+        }
+        case 1: {
+            const uint8_t duty = uint8_t((nr_[0x06] >> 6) & 3);
+            return kDutyPattern[duty][ch2_.duty_pos] ? ch2_.volume : 0;
+        }
+        case 2:
+            return wave_digital();
+        case 3:
+            return (ch4_.lfsr & 1) ? 0 : ch4_.volume;
+        default:
+            return 0;
+    }
+}
+
 void APU::add_channel(int index, bool active, int digital, int32_t& left, int32_t& right) const {
     if (!active) return;
-    const int32_t analog = 2 * digital - 15;  // -15..+15, digital 0 -> +1
+    // Linear DAC shared by all four channels: digital 0..15 maps to analog
+    // +15..-15 (the real DAC has a negative slope, center at 7.5).
+    const int32_t analog = 15 - 2 * digital;
     const uint8_t pan = nr_[0x15];
     if (pan & (0x10u << index)) left += analog;
     if (pan & (0x01u << index)) right += analog;
@@ -514,33 +570,9 @@ void APU::mix_cycle(int32_t& left, int32_t& right) const {
     left = 0;
     right = 0;
     if (!powered_) return;
-
-    {
-        const uint8_t duty = uint8_t((nr_[0x01] >> 6) & 3);
-        const int digital = kDutyPattern[duty][ch1_.duty_pos] ? ch1_.volume : 0;
-        add_channel(0, ch1_.on != 0, digital, left, right);
+    for (int i = 0; i < 4; ++i) {
+        add_channel(i, channel_enabled(i), channel_digital(i), left, right);
     }
-    {
-        const uint8_t duty = uint8_t((nr_[0x06] >> 6) & 3);
-        const int digital = kDutyPattern[duty][ch2_.duty_pos] ? ch2_.volume : 0;
-        add_channel(1, ch2_.on != 0, digital, left, right);
-    }
-    {
-        const uint8_t code = uint8_t((nr_[0x0C] >> 5) & 3);
-        int digital = 0;
-        switch (code) {
-            case 1: digital = ch3_.sample; break;
-            case 2: digital = ch3_.sample >> 1; break;
-            case 3: digital = ch3_.sample >> 2; break;
-            default: break;
-        }
-        add_channel(2, ch3_.on != 0, digital, left, right);
-    }
-    {
-        const int digital = (ch4_.lfsr & 1) ? 0 : ch4_.volume;
-        add_channel(3, ch4_.on != 0, digital, left, right);
-    }
-
     const int vol_l = ((nr_[0x14] >> 4) & 7) + 1;
     const int vol_r = (nr_[0x14] & 7) + 1;
     left *= vol_l;
@@ -570,9 +602,15 @@ void APU::tick(int base_cycles) {
             int32_t out_r = 0;
             if (sum_cycles_ > 0) {
                 // Average over the cycles since the last sample (box filter),
-                // then scale full scale (+-480) to int16.
-                out_l = (sum_left_ / int32_t(sum_cycles_)) * 32767 / 480;
-                out_r = (sum_right_ / int32_t(sum_cycles_)) * 32767 / 480;
+                // then scale the linear mixer's full range (+-4*15*8 = 480)
+                // to int16 with round-to-nearest.
+                const int32_t avg_l = sum_left_ / int32_t(sum_cycles_);
+                const int32_t avg_r = sum_right_ / int32_t(sum_cycles_);
+                const int32_t denom = 4 * 15 * 8;
+                out_l = avg_l >= 0 ? (avg_l * 32767 + denom / 2) / denom
+                                   : (avg_l * 32767 - denom / 2) / denom;
+                out_r = avg_r >= 0 ? (avg_r * 32767 + denom / 2) / denom
+                                   : (avg_r * 32767 - denom / 2) / denom;
             }
             if (out_l > 32767) out_l = 32767;
             if (out_l < -32768) out_l = -32768;

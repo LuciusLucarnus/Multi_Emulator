@@ -25,7 +25,7 @@ systems/gb/
 │   ├── ppu.hpp                  PPU (DMG + CGB)
 │   ├── apu.hpp                  APU (4 Kanäle, 44,1 kHz)
 │   ├── timer.hpp                DIV/TIMA/TMA/TAC
-│   ├── serial.hpp               Serial-Stub (Link-Port)
+│   ├── serial.hpp               Serial-Port (Link-Kabel: SB/SC, Takt, Host-Kopplung)
 │   ├── joypad.hpp               P1/JOYP + Joypad-IRQ
 │   ├── cartridge.hpp            Header, ROM-only, MBC1, MBC2, MBC3 (+RTC), MBC5
 │   └── state.hpp                binärer (De-)Serializer für Save-States
@@ -37,7 +37,7 @@ systems/gb/
     ├── test_bus.hpp             Test-Bus, IRQ-Sink
     ├── test_cpu.cpp             CPU-Befehle, Flags, Timing, Interrupts, HALT
     ├── test_timer.cpp           Timer
-    ├── test_serial_joypad.cpp   Serial-Stub, Joypad
+    ├── test_serial_joypad.cpp   Serial-Port (intern/extern, Host, Kopplung, Save-State), Joypad
     ├── test_ppu.cpp             PPU-Register, Timing, STAT, DMG/CGB-Rendering
     ├── test_apu.cpp             APU-Register, Kanäle, Samples
     ├── test_cartridge.cpp       Header, Mapper, RAM, RTC, Serialisierung
@@ -103,6 +103,14 @@ systems/gb/
 - CGB: BG-Attributkarte (Palette, VRAM-Bank, H-Flip, V-Flip, BG-Priorität),
   RGB555-Paletten, LCDC.0-Regel (DMG: BG weiß, OBJ sichtbar; CGB: BG
   sichtbar, OBJ immer oben), BGP/OBP werden im CGB-Modus ignoriert.
+- Mid-Scanline (Modell): Pixel x wird bei Dot `92 + x` gezeichnet (12 Dots
+  Startup nach Modus-3-Start bei Dot 80; Modus 3 endet bei Dot 252). Die
+  Scanline wird beim Modus-3-Start komplett gerendert; Schreibzugriffe auf
+  LCDC, SCY, SCX, BGP, OBP0/1, WY, WX sowie BCPS/BCPD/OCPS/OCPD in Modus 3
+  rendern die Pixel ab `x = max(0, dot - 92)` mit dem neuen Zustand neu,
+  der Prefix bleibt. LYC-Änderungen wirken sofort auf Koinzidenz/STAT-IRQ
+  (steigende Flanke), nicht auf Pixel; der Window-Zähler wird pro Zeile nur
+  einmal erhöht.
 - DMG-Kompatibilitätsmodus auf CGB-Hardware (DMG-Cartridge, Hardware CGB
   oder erzwungen): BGP/OBP0/OBP1 indizieren die CGB-Paletten (BG-Palette 0,
   OBJ-Palette 0/1 je OAM-Attribut Bit 4), VRAM-Bank-1-Attribute/Flips werden
@@ -129,9 +137,33 @@ systems/gb/
   kürzerer Reload bei gesetztem Length-Enable und nächstem Nicht-Length-Step);
   Frame-Sequencer-Delay beim NR52-Power-On in Abhängigkeit vom DIV-APU-Bit
   (CGB: nächster Edge = Step 7 / Envelope, DMG: nächster Edge wird
-  übersprungen); Zombie-Modus beim NRx2-Write auf laufenden Kanal (Mesen-
+  übersprungen); Envelope-Timer-Quirk (bei Trigger mit nächstem Envelope-
+  Schritt +1); Zombie-Modus beim NRx2-Write auf laufenden Kanal (Mesen-
   Regeln für Richtungswechsel/Perioden-0-Änderung, `env_stopped` an den
-  Hüllkurven-Grenzen, für CH1/CH2/CH4).
+  Hüllkurven-Grenzen) für CH1, CH2 und CH4. CH3 hat kein Hüllkurven-Register
+  (nur NR32-Pegel) und daher keinen Zombie-Modus.
+- Länge/Envelope-Ecken: Length-Reload (64/256/64), Length-Enable-Writes
+  während der Kanal läuft, Power-Off-Verhalten (DMG Length schreibbar, CGB
+  nicht), Envelope-Periode 0 = aus, Stopp bei 0/15 (Kanal bleibt an),
+  Retrigger setzt Envelope-Zustand zurück, Extra-Length-Clock und
+  Trigger-Length-Quirk auf allen vier Kanälen.
+- Wave-Kanal (CH3): Wellenposition 0..31, erster gelesener Sample nach
+  Trigger ist Index 1 (niedriges Nibble von Byte 0), das Sample-Buffer wird
+  beim Trigger NICHT neu geladen (letzter Sample bleibt bis zum nächsten
+  Timer-Ablauf, beim APU-Power-On auf 0 gelöscht), NR32 verschiebt den
+  digitalen 4-Bit-Wert (100/50/25 %, 0 = stumm). Wellen-RAM FF30–FF3F:
+  DMG blockiert Lesen (0xFF)/Schreiben während CH3 aktiv; CGB leitet jeden
+  Zugriff auf das aktuelle Byte `pos >> 1` um. DMG-Trigger-Korruption: Wird
+  CH3 auf dem DMG neu getriggert, während der Timer <= 2 T-Cycles vor dem
+  nächsten Fetch steht, werden die ersten vier Wellen-RAM-Bytes gemäß
+  Pan Docs überschrieben (bei Byte 0..3 nur Byte 0 mit dem aktuellen Byte,
+  sonst mit der ausgerichteten Vierergruppe 4–7/8–11/12–15); CGB nicht.
+- Mischer: Ein einziger linearer DAC für alle Kanäle, digital 0..15 →
+  analog +15..−15 (negative Steigung wie auf Hardware), Summe über NR51,
+  Skalierung mit NR50 (Wert+1, 1..8), Vollausschlag 4×15×8 = 480,
+  Rundung auf int16. Eine Ausgabe-Rate: 44100 Hz (Box-Filter über die
+  T-Cycles seit dem letzten Sample); keine hartkodierten Ausgabekurven.
+  VIN (NR50-Bits 7/3) und ein Hochpassfilter sind nicht modelliert.
 - Das 3/4-Zyklus-Delay nach `$4017`-Writes ist NES-spezifisch: Der Game Boy
   hat kein `$4017` (APU-Frame-Counter ist hier FF26/NR52 bzw. der DIV-Bus);
   der Punkt ist daher nicht anwendbar und bewusst nicht implementiert.
@@ -140,11 +172,27 @@ systems/gb/
 - Stereo-Mixer (NR50/NR51), Box-Filter-Ausgabe als 44,1-kHz-Samples
   (interleaved `int16_t` L/R) über `audio_samples()` bzw. Callback.
 
-### Serial, Joypad
-- Serial-Stub: interner Takt 8192 Hz (CGB schnell 262144 Hz), 8 Bits
-  werden aus SB herausgeschoben (Einsen werden hereingeschoben), danach
-  Serial-IRQ. Externer Takt bleibt offen (kein Link-Partner).
-  Ausgegebene Bytes werden in `serial_log()` protokolliert (für Tests und
+### Serial (Link-Kabel), Joypad
+- Serial-Port: SB (FF01) und SC (FF02), 8-Bit-Schieberegister, Transferstart
+  über SC-Bit 7, automatisches Ende nach 8 Bit (SC-Bit 7 wird gelöscht,
+  Serial-IRQ), interner Takt 8192 Hz (512 T-Cycles pro Bit) bzw. auf dem CGB
+  mit SC-Bit 1 262144 Hz (16 T-Cycles pro Bit).
+- Externer Takt (SC-Bit 0 = 0): Der Transfer bleibt aktiv und wartet auf
+  Taktimpulse. Ein gekoppelter Partner (interner Takt) taktet ihn Bit für
+  Bit und tauscht die Bits vollduplex; ohne Partner bleibt er hängen, bis
+  der Host `sendByte`/`Serial::send_byte()` aufruft oder SC-Bit 7 löscht.
+- Ohne Partner liest ein Intern-Takt-Transfer 0xFF herein (Leitung high);
+  die Bits werden MSB-first geschoben, das gesendete Byte landet in
+  `serial_log()` (Debug, nicht Teil des Save-States).
+- Host-Schnittstelle: `GameBoy::set_serial_callbacks()` (Callback mit
+  gesendetem und empfangenem Byte), `serial_send_byte(byte)` (schließt einen
+  wartenden Extern-Takt-Transfer mit 8 Taktimpulsen ab) und
+  `connect_serial(other)`/`disconnect_serial()` (koppelt zwei Instanzen im
+  selben Prozess Bit für Bit). C-API: `gb_set_serial_callback`,
+  `gb_serial_send_byte`, `gb_serial_connect`, `gb_serial_disconnect`; im
+  JS-Adapter: Option `onSerialByte`, `sendByte()`, `connectSerial()`,
+  `disconnectSerial()`.
+- Ausgegebene Bytes werden in `serial_log()` protokolliert (für Tests und
   Debugger), damit lassen sich Test-ROMs wie ein Terminal beobachten.
 - Joypad: P1-Bits 4/5 (Richtung/Aktion), alle 8 Tasten, Joypad-IRQ bei
   fallender Flanke einer ausgewählten Leitung.
@@ -186,12 +234,18 @@ systems/gb/
 
 ### Save-States
 - `GameBoy::save_state()` / `load_state()`: binärer Blob mit Magic
-  `PGB1` (0x31424750), **Version 2**, ROM-Bankzahl, RAM-Größe, gesamtem
+  `PGB1` (0x31424750), **Version 3**, ROM-Bankzahl, RAM-Größe, gesamtem
   Maschinenzustand (Mapper, CPU, PPU inkl. beider VRAM-Bänke, OAM,
   Paletten-RAM, Framebuffer, Kompatibilitätsmodus, APU inkl. Wave-RAM und
-  ausstehender Audio-Samples, Timer, Serial, Joypad, WRAM/HRAM/IO,
-  DMA/HDMA-Zustand inkl. HDMA-CPU-Pause, CGB-/Hardware-Modus, Boot-ROM-
-  Mapping-Flags, Doppeltempo, RTC) und abschließender FNV-1a-Prüfsumme.
+  ausstehender Audio-Samples, Timer, Serial-Zustand (SB, SC, Bit-Zähler,
+  Schieberegister, Takt-Timer, externer/interne Transfer), Joypad,
+  WRAM/HRAM/IO, DMA/HDMA-Zustand inkl. HDMA-CPU-Pause, CGB-/Hardware-Modus,
+  Boot-ROM-Mapping-Flags, Doppeltempo, RTC) und abschließender
+  FNV-1a-Prüfsumme.
+- Version 1 und 2 werden mit klarer Fehlermeldung abgelehnt
+  (`save-state version 1/2 is not supported (current version 3)`), bevor
+  Zustand geändert wird; die Serial-Link-Topologie (Callback/Peer) ist Host-
+  Zustand und nicht Teil des States.
 - Nach dem Laden stehen Bild (Framebuffer + PPU-Position) und Ton
   (ausstehende Samples) sofort identisch bereit; der JS-Adapter leert den
   Audio-Puffer beim `loadState()` nicht mehr.
@@ -199,8 +253,9 @@ systems/gb/
   und RAM-Größe), Prüfsumme und bei aktivem Boot-ROM-Mapping die passende
   Boot-ROM geprüft; ein State aus dem Boot-ROM-Pfad ohne passende Boot-ROM
   wird mit Fehler abgelehnt.
-- Nicht im State: Serial-Log und die Host-Zeitbasis der RTC (die Uhr läuft
-  beim Laden mit der neuen Host-Zeit weiter).
+- Nicht im State: Serial-Log (wird beim Laden geleert), Serial-Callback und
+  Link-Peer (Host-Verdrahtung) sowie die Host-Zeitbasis der RTC (die Uhr
+  läuft beim Laden mit der neuen Host-Zeit weiter).
 - Batterie-RAM: `save_ram()` / `load_save_ram()` bzw. über die C-API.
 
 ## Adapter (Einbindung in den gemeinsamen Kern)
@@ -222,6 +277,7 @@ bleibt unverändert.
 | Boot-ROM / Hardware | `gb_set_boot_rom(core, data, size)` (256/2304 Byte, 0 = löschen), `gb_boot_rom_active`, `gb_set_hardware_mode(core, 0 auto / 1 DMG / 2 CGB)` |
 | Save-State | `gb_save_state` (Größe abfragen oder schreiben), `gb_load_state` |
 | Batterie-RAM (`.sav`) | `gb_get_save_ram_size`, `gb_read_save_ram` (inkl. RTC-Trailer, synchronisiert die Uhr), `gb_write_save_ram` |
+| Serial-Link | `gb_set_serial_callback`, `gb_serial_send_byte`, `gb_serial_connect`, `gb_serial_disconnect` |
 | Video/Audio-Puffer (WASM) | `gb_framebuffer` (160×144, 0xAARRGGBB), `gb_audio_data`, `gb_audio_frames`, `gb_clear_audio` |
 | Frame-Schleife/Debugger | `gb_frame_complete`, `gb_clear_frame_complete`, `gb_frame_budget`, `gb_instruction_count`, `gb_debug_u32` (gepackte Register-/Status-Wörter) |
 
@@ -240,11 +296,15 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mock: false`) lädt das WASM-Modul beim Import (Top-Level-Await), der
   Konstruktor bleibt synchron. Er bietet: Systemdeskriptor, Lebenszyklus
   (`loadROM`, `reset`, `destroy`), Framebuffer 160×144 als RGBA8888,
-  Audio (44,1 kHz, Stereo-int16 → Mono-Float32), Save-States (Base64-PGB2-Blob
-  plus `frames`/`ticks`, Bild und ausstehende Audio-Samples sofort nach dem
-  Laden), Save-RAM (`getSaveRam`/`loadSaveRam`, inkl. RTC-Trailer),
-  Boot-ROM-Option `bootRom` (256/2304 Byte) und `loadBootRom()`, Hardware-
-  Option `hardware: 'auto' | 'dmg' | 'cgb'`, Input-Maske (`toGbButtons`:
+  Audio (44,1 kHz, Stereo-int16 → Mono-Float32), Save-States (Base64-Blob
+  PGB1 Version 3 plus `frames`/`ticks`, Bild und ausstehende Audio-Samples
+  sofort nach dem Laden; v1/v2 werden abgelehnt), Save-RAM
+  (`getSaveRam`/`loadSaveRam`, inkl. RTC-Trailer), Serial-Option
+  `onSerialByte(sent, received)`, `sendByte(byte)` (Host schließt einen
+  Extern-Takt-Transfer ab), `connectSerial(other)`/`disconnectSerial()`
+  (zwei Adapter Bit für Bit gekoppelt), Boot-ROM-Option `bootRom`
+  (256/2304 Byte) und `loadBootRom()`, Hardware-Option
+  `hardware: 'auto' | 'dmg' | 'cgb'`, Input-Maske (`toGbButtons`:
   Frontend-Bits → Joypad-Bits, X/Y/L/R werden ignoriert), Breakpoints,
   `stepInstruction`, `readMemory`, Debug-Snapshot mit SM83-Registern
   A/F/B/C/D/E/H/L/SP/PC, Flags Z/N/H/C, Paaren BC/DE/HL, Zyklen, HALT-/Lock-
@@ -266,16 +326,19 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `frontend/tests/gb-disassembler.test.mjs` (Stil wie `nes-adapter.test.mjs`)
   laden die Test-ROMs aus `tests/roms/gb/` durch den Adapter und prüfen Bild
   (DMG, CGB, CGB-Kompatibilitätsfarben, MBC1/2/3/5), Eingabe, Boot-ROM-Pfad
-  (DMG/CGB, Fehlerfälle), Save-State-Roundtrip inkl. sofortigem Bild/Ton,
-  Save-RAM inkl. MBC3-RTC-Trailer mit Host-Zeit-Abgleich, Audio-Samples,
-  Breakpoints, Stepping, HALT/Lock und Debug-Snapshot.
+  (DMG/CGB, Fehlerfälle), Save-State-Roundtrip inkl. sofortigem Bild/Ton und
+  Ablehnung von v1/v2, Save-RAM inkl. MBC3-RTC-Trailer mit Host-Zeit-Abgleich,
+  Serial-Host (`sendByte`/`onSerialByte`) und zwei gekoppelte Adapter
+  (`connectSerial`), Wave-Audio-Referenz, Breakpoints, Stepping, HALT/Lock
+  und Debug-Snapshot.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
-  X=A, Z=B, Enter=Start, ShiftSelect), ROM-Auswahl (inkl. MBC2 und MBC3-RTC),
-  Boot-ROM-Dateiauswahl/Clear, Hardware-Umschalter (Auto/DMG/CGB), Debug-
-  Snapshot und Disassembler-Ausgabe werden live angezeigt.
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die acht ROMs nach
+  X=A, Z=B, Enter=Start, ShiftSelect), ROM-Auswahl (inkl. MBC2, MBC3-RTC,
+  Serial-Master/-Slave und Wave-Audio), Boot-ROM-Dateiauswahl/Clear, Hardware-
+  Umschalter (Auto/DMG/CGB), Debug-Snapshot und Disassembler-Ausgabe werden
+  live angezeigt.
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die elf ROMs nach
   `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
@@ -304,9 +367,9 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make test`): **98 Tests, 1975 Checks,
+Aktueller Teststand (frischer Build, `make test`): **110 Tests, 6695 Checks,
 0 Fehler**, keine Compiler-Warnungen mit `-Wall -Wextra -Wpedantic`;
-`npm test --prefix frontend`: **136 Tests, 0 Fehler**.
+`npm test --prefix frontend`: **140 Tests, 0 Fehler**.
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -316,18 +379,24 @@ Testabdeckung:
 - `test_timer.cpp`: DIV, alle TAC-Frequenzen, Überlauf/Reload/IRQ,
   Schreibkonflikte, Serialisierung.
 - `test_serial_joypad.cpp`: SB/SC, 8-Bit-Transfer, Serial-IRQ, Abbrechen,
-  CGB-Schnelltakt, Joypad-Auswahl, Joypad-IRQ, Serialisierung.
+  CGB-Schnelltakt, Extern-Takt wartend, Host-`send_byte`/Callback, Bit-für-Bit-
+  Kopplung zweier Ports (Vollduplex, Teilbytes, Disconnect, kein Partner
+  0xFF), Serialisierung mitten im Transfer, Joypad-Auswahl/-IRQ/Serialisierung.
 - `test_ppu.cpp`: Registerwerte/-masken, Modus-Timing, STAT-IRQs, VBlank,
   LCD aus + Zugriffssperren, DMG-BG/Scrolling/Window/Tile-Daten/Sprites
   (Flips, 8x16, Priorität, 10-Sprite-Limit), CGB-Palettenregister inkl.
   Auto-Inkrement/Sperre in Modus 3, CGB-Rendering (Attribute, Banken,
   Flips, Prioritäten, LCDC.0), DMG-Kompatibilitätsmodus, Mid-Scanline-
-  Registerwechsel, Serialisierung.
-- `test_apu.cpp`: Lesemasken, Power-Off/On, Trigger/Length inkl. Extra-
-  Length-Clock und Trigger-Length-Quirk, Frame-Sequencer-Delay (DMG/CGB),
-  Zombie-Modus (CH1/CH2/CH4), Sweep inkl. Overflow/Negate-Quirk, Wave-RAM
-  (DMG/CGB), Noise, Sample-Erzeugung, Serialisierung inkl. ausstehender
-  Samples.
+  Registerwechsel (BGP, SCX, SCY, LCDC-Map/Window, LYC/STAT-Koinzidenz),
+  Serialisierung.
+- `test_apu.cpp`: Lesemasken, Power-Off/On, Trigger/Length-Ecken auf allen
+  vier Kanälen inkl. Extra-Length-Clock, Trigger-Length-Quirk, Envelope-
+  Timer-Quirk und Frame-Sequencer-Delay (DMG/CGB), Zombie-Modus (CH1/CH2/CH4;
+  CH3 ohne Hüllkurve), Wellenkanal-Sonderfälle (Sample-Buffer bei Trigger,
+  Position/erster Sample, NR32-Pegel, DMG/CGB-Wellen-RAM-Zugriff, DMG-
+  Trigger-Korruption), Sweep inkl. Overflow/Negate-Quirk, Noise (LFSR-Reset),
+  lineare Mischer-Referenzwerte pro Kanal (Amplitude, Frequenz, Duty, NR50-
+  Skalierung, Stereo), Serialisierung inkl. ausstehender Samples.
 - `test_cartridge.cpp`: Header/CGB-Flag, Typ-/Größenzuordnung, ROM-only,
   MBC1 (Banking, Mode 0/1, RAM), MBC2 (4-Bit-RAM, Spiegelung, Bank/Enable
   über A8), MBC3 (ROM, RAM, RTC mit Fake-Uhr, Halt, Carry, Serialisierung,
@@ -335,15 +404,18 @@ Testabdeckung:
   (9-Bit-Bank, RAM, Rumble-Typ), Serialisierung.
 - `test_system.cpp`: komplette Maschine mit den unten beschriebenen
   Test-ROMs, Post-Boot-Zustand, Joypad-Eingaben, Doppeltempo, GDMA/HDMA
-  inkl. CPU-Pause, WRAM-Bänke, OAM-DMA inkl. Buskonflikt, Save-State v2
-  (Bild/PPU/Audio-Samples sofort), Boot-ROM-Pfad DMG/CGB inkl. Kompatibi-
-  litätsfarben/Save-State/Fehlerfällen, MBC2-/RTC-ROMs, Interrupt-/HALT-ROM
-  mit Replay-Vergleich, C-API komplett.
+  inkl. CPU-Pause, WRAM-Bänke, OAM-DMA inkl. Buskonflikt, Save-State v3
+  (Bild/PPU/Audio-Samples sofort, Serial-Transfer mitten im Transfer,
+  Ablehnung von v1/v2 mit klarer Meldung), Boot-ROM-Pfad DMG/CGB inkl.
+  Kompatibilitätsfarben/Save-State/Fehlerfällen, MBC2-/RTC-ROMs, Serial-Host-
+  `sendByte` + Callback mit Slave-ROM, zwei gekoppelte Serien-ROMs
+  (Vollduplex volle Bytes, Callbacks, Serial-IRQ), Interrupt-/HALT-ROM mit
+  Replay-Vergleich, C-API komplett inkl. Serial-Funktionen.
 
 ### Eigene Test-ROMs
 
 `tests/roms/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-acht winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
+elf winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
 JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -351,7 +423,7 @@ Byte-Arrays im Testcode):
 
 | ROM | Was es prüft |
 | --- | --- |
-| `dmg_basic.gb` | ROM-only/DMG: druckt `GBOK` über den Serial-Stub, schaltet das LCD an, zeigt BG-Tiles, einen Sprite und reagiert auf A/B (Palette umschalten, `A`/`B` senden) |
+| `dmg_basic.gb` | ROM-only/DMG: druckt `GBOK` über den Serial-Port, schaltet das LCD an, zeigt BG-Tiles, einen Sprite und reagiert auf A/B (Palette umschalten, `A`/`B` senden) |
 | `cgb_basic.gb` | CGB-Erkennung (Flag 0x80): `CGBOK`, VRAM-Bank 1 als Attributkarte, BG-Paletten 0/1 (rot/grün) |
 | `apu_test.gb` | DMG ohne LCD: schaltet die APU ein und spielt eine 256-Hz-Rechteckwelle auf Kanal 2 (Audio-Samples im Adapter-Test) |
 | `mbc1_test.gb` | MBC1: Bänke 2/3/1, RAM-Enable/Write/Read/Disable über 0xA000, `MBC1OK` |
@@ -359,6 +431,9 @@ Byte-Arrays im Testcode):
 | `mbc3_test.gb` | MBC3: Bänke 5/1, RAM-Bänke 1/2, `MBC3OK` (ohne RTC) |
 | `mbc3_rtc_test.gb` | MBC3+RTC: RTC-Register setzen/latchen/lesen, RAM-Marker 0x42, `RTCOK` |
 | `mbc5_test.gb` | MBC5: Bank 0/5/31, RAM-Bänke 2/3, `MBC5OK` |
+| `serial_link_master.gb` | Serial-Master (interner Takt): sendet 0x31/0x32, erwartet 0xA1/0xA2, schreibt Empfang nach 0xC000/0xC001 und Marker 0x5A/0xEE nach 0xC010, druckt `LINKOK`/`LINKNO` |
+| `serial_link_slave.gb` | Serial-Slave (externer Takt): wartet auf 8-Bit-Transfers, antwortet 0xA1/0xA2, erwartet 0x31/0x32, Marker 0xC010 |
+| `audio_wave_test.gb` | DMG ohne LCD: CH3 mit Wellen-RAM 0xF0…, 100%-Pegel, 2048 Hz, NR51 0x44 (Mono-Links/Rechts), für Wave-/Mixer-Referenzwerte |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM.
@@ -371,12 +446,14 @@ in IF) und laufen daher ohne Boot-ROM.
   ein KEY0-Write zur Laufzeit schaltet die CPU nicht um, und das Verhalten
   des CGB-Boot-ROMs beim Umschalten ist nachgebildet, nicht Zyklus für
   Zyklus vermessen. Die Test-Boot-ROMs sind selbst geschrieben.
-- **Rendering**: Mid-Scanline-Effekte sind eine Näherung: Die Scanline wird
-  beim Modus-3-Start komplett gezeichnet und bei Register-Writes während
-  Modus 3 ab `x = dot - 92` neu berechnet. Feste 12 Dots Startup und 172
-  Dots Modus-3-Länge; kein Sprite-Fetch-Timing, keine Raster-Bars über
-  STAT/LYC-Wechsel allein (nur Register, die Pixel beeinflussen), kein
-  exaktes Fenster-Timing.
+- **Rendering (Mid-Scanline)**: Die Scanline wird beim Modus-3-Start
+  komplett gezeichnet und bei Register-Writes während Modus 3 ab
+  `x = clamp(dot - 92)` mit dem neuen Zustand neu berechnet; der Prefix
+  bleibt. Getestet sind BGP, SCX, SCY, LCDC (Map/Window-Enable) und
+  LYC/STAT-Koinzidenz. Grenzen: feste 12 Dots Startup und 172 Dots
+  Modus-3-Länge, kein Sprite-Fetch-Timing, keine Raster-Bars allein über
+  STAT/LYC (LYC ändert keine Pixel, nur IRQ), kein exaktes Fenster-Timing
+  (Window-Zähler wird pro Zeile nur einmal erhöht).
 - **OAM-DMA**: Buskonflikt gilt für CPU-Zugriffe außerhalb HRAM/IE, solange
   `delay == 0` und Bytes ausstehen; der 1-M-Cycle-Startup ist als freier
   Bus modelliert. Kein OAM-DMA-Timing pro Byte mit CPU-Interleaving.
@@ -385,26 +462,37 @@ in IF) und laufen daher ohne Boot-ROM.
   (bzw. sofort bei LCD aus/Modus 0), Zielüberlauf bricht ab, VBK wird beim
   Kopieren gelesen. Kein exaktes Pausen-Timing gegenüber M-Cycle-Grenzen
   und kein Mikro-Timing des HBlank-Starts.
-- **APU**: Feinquarks teilweise: Extra-Length-Clock, Trigger-Length-Quirk,
-  Frame-Sequencer-Delay (DMG/CGB) und Zombie-Modus sind implementiert
-  (Tabelle/Regeln nach Mesen, für CH1/CH2/CH4). Nicht abgebildet:
-  vollständiger Zombie-Modus aller Kanäle/Sonderfälle, exakte
-  Sample-Interpolation/Filter (einfacher Box-Filter), hochauflösendes
-  Sample-Timing und Wellenkanal-Sonderfälle. Das 3/4-Zyklus-Delay nach
-  `$4017`-Writes gibt es auf dem Game Boy nicht (NES-Register) und ist
-  daher dokumentiert nicht anwendbar. `clear_samples()` leert nur den
-  Ausgabepuffer, nicht den laufenden Filter.
-- **Serial**: Nur interner Takt als Stub (Bytes werden protokolliert);
-  externer Takt/Link-Kabel werden nicht simuliert.
+- **APU**: Implementiert sind Extra-Length-Clock, Trigger-Length-Quirk,
+  Envelope-Timer-Quirk, Frame-Sequencer-Delay (DMG/CGB), Zombie-Modus für
+  CH1/CH2/CH4, Wave-Sonderfälle (Sample-Buffer/erster Sample, NR32-Pegel,
+  DMG/CGB-Wellen-RAM-Zugriff, DMG-Retrigger-Korruption) und der lineare
+  DAC-Mischer mit 44,1 kHz. Grenzen: CH3 hat kein Hüllkurven-Register und
+  daher keinen Envelope-/Zombie-Modus; die DMG-Wellen-RAM-Korruption greift
+  nur, wenn der Retrigger innerhalb von 2 T-Cycles vor dem nächsten Fetch
+  liegt (Pan-Docs-Näherung, kein exaktes Fetch-Timing); kein Hochpassfilter
+  und kein VIN; einfacher Box-Filter (keine Sample-Interpolation), feste
+  Ausgabe-Rate 44,1 kHz. Das 3/4-Zyklus-Delay nach `$4017`-Writes gibt es
+  auf dem Game Boy nicht (NES-Register) und ist daher dokumentiert nicht
+  anwendbar. `clear_samples()` leert nur den Ausgabepuffer, nicht den
+  laufenden Filter.
+- **Serial**: Bitgenaue Kopplung zweier Instanzen im selben Prozess
+  (interner Takt Master, externer Takt Slave, Vollduplex, Serial-IRQ).
+  Ohne Partner wartet ein Extern-Takt-Transfer auf den Host (`sendByte`)
+  oder SC-Bit 7 = 0; ein Intern-Takt-Transfer liest 0xFF. Nicht modelliert:
+  elektrische Kabelverzögerung, Multiplayer mit mehr als zwei Teilnehmern,
+  Game-Boy-Link-Protokoll auf höherer Ebene (das machen die ROMs), CGB-
+  Schnelltakt-Kompatibilitätsregeln mit DMG-Partnern.
 - **CGB-Doppeltempo**: CPU läuft doppelt, PPU/APU im Basistakt; DIV-Reset
   beim Umschalten ist vorhanden, exaktes Timing des Umschaltvorgangs nicht.
 - **Mapper**: MBC6, MBC7, HuC1, HuC3, TAMA5, MMM01 usw. werden bewusst nicht
   unterstützt und beim Laden mit Hex-Typ abgelehnt. Unterstützt: ROM-only,
   MBC1, MBC2, MBC3 (+RTC), MBC5 (+Rumble-Bit im Header). RTC-Zustand steckt
   für MBC3 im `.sav`-Trailer und im Save-State; andere RTC-Formen nicht.
-- **Save-States** sind versionsgebunden (Magic `PGB1`, Version 2) und nicht
-  zwischen Core-Versionen portabel; der Serial-Log und die Host-Zeitbasis
-  der RTC sind nicht Teil des States. Version-1-States werden abgelehnt.
+- **Save-States** sind versionsgebunden (Magic `PGB1`, Version 3) und nicht
+  zwischen Core-Versionen portabel; Version 1 und 2 werden mit klarer
+  Fehlermeldung abgelehnt. Nicht Teil des States: Serial-Log (wird beim
+  Laden geleert), Serial-Callback/Link-Peer (Host-Verdrahtung) und die
+  Host-Zeitbasis der RTC.
 - **Frontend-Anbindung**: Die WASM-Brücke und der JS-Adapter sind fertig
   (`frontend/src/gb-adapter.js`, `frontend/gb-test.html`), aber weiterhin
   nicht in `frontend/src/core-registry.js` registriert (macht der

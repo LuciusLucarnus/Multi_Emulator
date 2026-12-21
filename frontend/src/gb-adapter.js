@@ -31,13 +31,19 @@
 //   - Hardware: option `hardware: 'auto' | 'dmg' | 'cgb'` (auto = CGB for
 //     CGB-capable cartridges, else DMG). DMG cartridges on CGB hardware run
 //     in DMG compatibility colour mode (BGP/OBP index CGB palette RAM).
-//   - Save states: the core's PGB2 blob (CPU, PPU incl. framebuffer, APU incl.
-//     pending audio samples, WRAM/VRAM/OAM, HRAM, timer, joypad, cartridge
-//     RAM/RTC) is base64-encoded in a JSON object together with frames/ticks.
-//     After loadState() the picture and audio queue are immediately restored;
-//     breakpoints are owned by the frontend and stay untouched.
+//   - Save states: the core's PGB3 blob (version 3: CPU, PPU incl. framebuffer,
+//     APU incl. pending audio samples, WRAM/VRAM/OAM, HRAM, timer, joypad,
+//     serial shifter/timer/SC/SB, cartridge RAM/RTC) is base64-encoded in a
+//     JSON object together with frames/ticks. Old core versions 1 and 2 are
+//     rejected by the core. After loadState() the picture and audio queue are
+//     immediately restored; breakpoints are owned by the frontend and stay
+//     untouched.
 //   - Save RAM: getSaveRam()/loadSaveRam() expose the battery save image:
 //     cartridge RAM plus a 16-byte MBC3 RTC trailer ("RTC1") for RTC carts.
+//   - Serial link: option `onSerialByte(sent, received)` receives every
+//     completed 8-bit transfer; sendByte(byte) completes an active
+//     external-clock transfer with a host byte; connectSerial(other) couples
+//     two adapters bit-for-bit (internal clock master / external clock slave).
 //   - Debugger: getDebugSnapshot() reads the packed register/debug words from
 //     the C API and returns the 8-bit layout (A,B,C,D,E,H,L,F + PC/SP, pairs
 //     BC/DE/HL, flags Z/N/H/C; the panel shows Z/N/C) plus extras: IME,
@@ -121,9 +127,10 @@ export class GbAdapter {
 
   /**
    * @param {{ system: object, rom?: Uint8Array|null, audio?: boolean,
-   *           bootRom?: Uint8Array|null, hardware?: 'auto'|'dmg'|'cgb' }} options
+   *           bootRom?: Uint8Array|null, hardware?: 'auto'|'dmg'|'cgb',
+   *           onSerialByte?: ((sent: number, received: number) => void)|null }} options
    */
-  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto' } = {}) {
+  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', onSerialByte = null } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('GbAdapter needs a system descriptor');
     const hardwareMode = GB_HARDWARE_MODES[hardware];
     if (hardwareMode === undefined) {
@@ -142,6 +149,9 @@ export class GbAdapter {
     this.romHash = '';
     this.bootRom = null;
     this.hardware = hardware;
+    this.onSerialByte = typeof onSerialByte === 'function' ? onSerialByte : null;
+    this._serialCallback = null;
+    this._serialCallbackPtr = 0;
     this.core = 0;
     this.w = wasm;
     if (!rom) throw new Error('GB core needs a ROM image (.gb/.gbc)');
@@ -151,9 +161,20 @@ export class GbAdapter {
       if (hardwareMode !== 0 && !wasm._gb_set_hardware_mode(this.core, hardwareMode)) {
         throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the hardware mode');
       }
+      if (this.onSerialByte) {
+        this._serialCallback = (user, sent, received) => {
+          this.onSerialByte(sent & 0xff, received & 0xff);
+        };
+        this._serialCallbackPtr = wasm.addFunction(this._serialCallback, 'viii');
+        wasm._gb_set_serial_callback(this.core, 0, this._serialCallbackPtr);
+      }
       if (bootRom !== null && bootRom !== undefined) this._applyBootRom(bootRom);
       this.loadROM(rom);
     } catch (err) {
+      if (this._serialCallbackPtr) {
+        wasm.removeFunction(this._serialCallbackPtr);
+        this._serialCallbackPtr = 0;
+      }
       wasm._gb_destroy(this.core);
       this.core = 0;
       throw err;
@@ -211,6 +232,35 @@ export class GbAdapter {
       this.w._gb_destroy(this.core);
       this.core = 0;
     }
+    if (this._serialCallbackPtr) {
+      this.w.removeFunction(this._serialCallbackPtr);
+      this._serialCallbackPtr = 0;
+      this._serialCallback = null;
+    }
+  }
+
+  // --- serial link host interface -------------------------------------------
+
+  /** Deliver a partner byte to a core waiting in external-clock mode.
+   * Completes the 8-bit transfer (and fires onSerialByte); returns true if a
+   * transfer completed. */
+  sendByte(byte) {
+    if (!this.core) throw new Error('GB core is destroyed');
+    return this.w._gb_serial_send_byte(this.core, byte & 0xff) !== 0;
+  }
+
+  /** Couple two GB adapters bit-for-bit (full duplex: internal-clock master
+   * on one side, external-clock slave on the other). */
+  connectSerial(other) {
+    if (!this.core) throw new Error('GB core is destroyed');
+    if (!other || !other.core) throw new TypeError('connectSerial needs another GbAdapter');
+    if (other === this) throw new Error('cannot connect a GB core to itself');
+    return this.w._gb_serial_connect(this.core, other.core) !== 0;
+  }
+
+  disconnectSerial() {
+    if (!this.core) return false;
+    return this.w._gb_serial_disconnect(this.core) !== 0;
   }
 
   // --- ROM / reset -----------------------------------------------------------

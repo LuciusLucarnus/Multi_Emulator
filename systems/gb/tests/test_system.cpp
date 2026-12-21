@@ -91,6 +91,21 @@ std::vector<uint8_t> make_test_cgb_boot(bool dmg_compat_key0) {
     return boot;
 }
 
+struct SerialEvents {
+    int count = 0;
+    uint8_t sent[16] = {};
+    uint8_t received[16] = {};
+};
+
+void serial_events_cb(void* user, uint8_t sent, uint8_t received) {
+    SerialEvents* ev = static_cast<SerialEvents*>(user);
+    if (ev->count < 16) {
+        ev->sent[ev->count] = sent;
+        ev->received[ev->count] = received;
+    }
+    ev->count++;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -1092,10 +1107,10 @@ GB_TEST(system_hdma_gdma_cpu_pause) {
 }
 
 // ---------------------------------------------------------------------------
-// Save-state v2: framebuffer, PPU and pending audio
+// Save-state v3: framebuffer, PPU and pending audio
 // ---------------------------------------------------------------------------
 
-GB_TEST(system_save_state_v2_audio_and_ppu) {
+GB_TEST(system_save_state_v3_audio_and_ppu) {
     const std::vector<uint8_t> rom = read_file(rom_dir() + "/dmg_basic.gb");
     const std::vector<uint8_t> apu_rom = read_file(rom_dir() + "/apu_test.gb");
     CHECK(!rom.empty() && !apu_rom.empty());
@@ -1267,6 +1282,155 @@ GB_TEST(system_mbc3_rtc_rom) {
 }
 
 // ---------------------------------------------------------------------------
+// Serial link: save-state v3, host sendByte, two coupled instances
+// ---------------------------------------------------------------------------
+
+GB_TEST(system_save_state_version_3_and_serial_roundtrip) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/dmg_basic.gb");
+    CHECK(!rom.empty());
+    if (rom.empty()) return;
+    GameBoy gb;
+    std::string error;
+    CHECK(gb.load_rom(rom, &error));
+
+    const std::vector<uint8_t> state = gb.save_state();
+    CHECK(state.size() > 8);
+    CHECK_EQ(int(state[4]), 3);  // PGB1 version 3
+
+    // Version 1 and 2 states are rejected with a clear message.
+    for (uint32_t old_version = 1; old_version <= 2; ++old_version) {
+        std::vector<uint8_t> old = state;
+        old[4] = uint8_t(old_version);
+        error.clear();
+        CHECK(!gb.load_state(old, &error));
+        const std::string expected = "save-state version " + std::to_string(old_version);
+        CHECK(error.find(expected) != std::string::npos);
+        CHECK(error.find("current version 3") != std::string::npos);
+        CHECK(gb.save_state() == state);
+    }
+
+    // Serial transfer in progress (internal clock, 3 bits shifted) survives a
+    // save-state round trip; the log is host debug output and starts empty.
+    gb.clear_serial_log();
+    gb.write(0xFF01, 0xA5);
+    gb.write(0xFF02, 0x81);
+    for (int i = 0; i < 394; ++i) gb.tick();  // 1576 T-cycles: 3 bits + 40
+    CHECK((gb.read(0xFF02) & 0x80) != 0);
+    const uint8_t sb_partial = gb.read(0xFF01);
+    const std::vector<uint8_t> mid = gb.save_state();
+
+    for (int i = 0; i < 2000 && (gb.read(0xFF02) & 0x80); ++i) gb.tick();
+    CHECK_EQ(gb.read(0xFF02) & 0x80, 0x00);
+    CHECK_EQ(gb.serial_log().size(), 1u);
+    CHECK_EQ(int(gb.serial_log()[0]), 0xA5);
+    CHECK_EQ(int(gb.read(0xFF01)), 0xFF);
+    CHECK((gb.read(0xFF0F) & 0x08) != 0);  // serial interrupt flag
+
+    error.clear();
+    CHECK_MSG(gb.load_state(mid, &error), error);
+    CHECK((gb.read(0xFF02) & 0x80) != 0);
+    CHECK_EQ(int(gb.read(0xFF01)), int(sb_partial));
+    CHECK_EQ(gb.serial_log().size(), 0u);
+    CHECK(gb.save_state() == mid);
+    for (int i = 0; i < 2000 && (gb.read(0xFF02) & 0x80); ++i) gb.tick();
+    CHECK_EQ(gb.read(0xFF02) & 0x80, 0x00);
+    CHECK_EQ(gb.serial_log().size(), 1u);
+    CHECK_EQ(int(gb.serial_log()[0]), 0xA5);
+    CHECK_EQ(int(gb.read(0xFF01)), 0xFF);
+}
+
+GB_TEST(system_serial_host_send_byte_rom) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/serial_link_slave.gb");
+    CHECK(!rom.empty());
+    if (rom.empty()) return;
+    GameBoy gb;
+    std::string error;
+    CHECK(gb.load_rom(rom, &error));
+    SerialEvents ev;
+    gb.set_serial_callbacks(Serial::Callbacks{&ev, serial_events_cb});
+
+    int guard = 0;
+    while ((gb.read(0xFF02) & 0x80) == 0 && guard++ < 1000) gb.step_instruction();
+    CHECK((gb.read(0xFF02) & 0x80) != 0);
+    CHECK(gb.serial_send_byte(0x31));
+    CHECK_EQ(ev.count, 1);
+    CHECK_EQ(int(ev.sent[0]), 0xA1);
+    CHECK_EQ(int(ev.received[0]), 0x31);
+    CHECK_EQ(int(gb.read(0xFF01)), 0x31);
+
+    guard = 0;
+    while ((gb.read(0xFF02) & 0x80) == 0 && guard++ < 1000) gb.step_instruction();
+    CHECK((gb.read(0xFF02) & 0x80) != 0);
+    CHECK(gb.serial_send_byte(0x32));
+    guard = 0;
+    while (gb.read(0xC010) == 0 && guard++ < 1000) gb.step_instruction();
+    CHECK_EQ(int(gb.read(0xC000)), 0x31);
+    CHECK_EQ(int(gb.read(0xC001)), 0x32);
+    CHECK_EQ(int(gb.read(0xC010)), 0x5A);
+    CHECK_EQ(ev.count, 2);
+    CHECK_EQ(int(ev.sent[1]), 0xA2);
+    CHECK_EQ(int(ev.received[1]), 0x32);
+    CHECK_EQ(gb.serial_log().size(), 2u);
+    CHECK_EQ(int(gb.serial_log()[0]), 0xA1);
+    CHECK_EQ(int(gb.serial_log()[1]), 0xA2);
+    CHECK(!gb.serial_send_byte(0x00));  // nothing pending
+}
+
+GB_TEST(system_serial_two_coupled_roms) {
+    const std::vector<uint8_t> master_rom = read_file(rom_dir() + "/serial_link_master.gb");
+    const std::vector<uint8_t> slave_rom = read_file(rom_dir() + "/serial_link_slave.gb");
+    CHECK(!master_rom.empty() && !slave_rom.empty());
+    if (master_rom.empty() || slave_rom.empty()) return;
+    GameBoy master, slave;
+    std::string error;
+    CHECK(master.load_rom(master_rom, &error));
+    CHECK(slave.load_rom(slave_rom, &error));
+    SerialEvents em, es;
+    master.set_serial_callbacks(Serial::Callbacks{&em, serial_events_cb});
+    slave.set_serial_callbacks(Serial::Callbacks{&es, serial_events_cb});
+    master.connect_serial(slave);
+
+    int guard = 0;
+    while (guard++ < 200000) {
+        master.step_instruction();
+        slave.step_instruction();
+        if (master.read(0xC010) != 0 && slave.read(0xC010) != 0) break;
+    }
+    CHECK_EQ(int(master.read(0xC000)), 0xA1);
+    CHECK_EQ(int(master.read(0xC001)), 0xA2);
+    CHECK_EQ(int(master.read(0xC010)), 0x5A);
+    CHECK_EQ(int(slave.read(0xC000)), 0x31);
+    CHECK_EQ(int(slave.read(0xC001)), 0x32);
+    CHECK_EQ(int(slave.read(0xC010)), 0x5A);
+
+    // Master prints LINKOK over its own (now unconnected) serial port.
+    guard = 0;
+    while (master.serial_log().size() < 8 && guard++ < 200000) master.step_instruction();
+    std::string expected;
+    expected.push_back(0x31);
+    expected.push_back(0x32);
+    expected += "LINKOK";
+    CHECK_EQ(serial_string(master), expected);
+    CHECK_EQ(slave.serial_log().size(), 2u);
+    CHECK_EQ(int(slave.serial_log()[0]), 0xA1);
+    CHECK_EQ(int(slave.serial_log()[1]), 0xA2);
+    CHECK((master.read(0xFF0F) & 0x08) != 0);
+    CHECK((slave.read(0xFF0F) & 0x08) != 0);
+
+    // Completion callbacks saw the full-duplex bytes on both sides.
+    CHECK_EQ(em.count, 8);  // two link bytes + six printed characters
+    CHECK_EQ(int(em.sent[0]), 0x31);
+    CHECK_EQ(int(em.received[0]), 0xA1);
+    CHECK_EQ(int(em.sent[1]), 0x32);
+    CHECK_EQ(int(em.received[1]), 0xA2);
+    CHECK_EQ(es.count, 2);
+    CHECK_EQ(int(es.sent[0]), 0xA1);
+    CHECK_EQ(int(es.received[0]), 0x31);
+    CHECK_EQ(int(es.sent[1]), 0xA2);
+    CHECK_EQ(int(es.received[1]), 0x32);
+}
+
+// ---------------------------------------------------------------------------
 // C API extensions: boot ROM, hardware mode, debug bits, MBC2 mapper id
 // ---------------------------------------------------------------------------
 
@@ -1342,4 +1506,64 @@ GB_TEST(system_adapter_c_api_boot_hardware) {
     }
 
     gb_destroy(core);
+}
+
+GB_TEST(system_adapter_c_api_serial) {
+    const std::vector<uint8_t> master_rom = read_file(rom_dir() + "/serial_link_master.gb");
+    const std::vector<uint8_t> slave_rom = read_file(rom_dir() + "/serial_link_slave.gb");
+    CHECK(!master_rom.empty() && !slave_rom.empty());
+    if (master_rom.empty() || slave_rom.empty()) return;
+
+    // Host sendByte + callback on a single core running the slave ROM.
+    GbCore* host = gb_create();
+    CHECK(host != nullptr);
+    if (!host) return;
+    CHECK_EQ(gb_load_rom(host, slave_rom.data(), slave_rom.size()), 1);
+    SerialEvents ev;
+    gb_set_serial_callback(host, &ev, serial_events_cb);
+    int guard = 0;
+    while ((gb_bus_read(host, 0xFF02) & 0x80) == 0 && guard++ < 1000) gb_step_instruction(host);
+    CHECK((gb_bus_read(host, 0xFF02) & 0x80) != 0);
+    CHECK_EQ(gb_serial_send_byte(host, 0x31), 1);
+    CHECK_EQ(ev.count, 1);
+    CHECK_EQ(int(ev.sent[0]), 0xA1);
+    CHECK_EQ(int(ev.received[0]), 0x31);
+    guard = 0;
+    while ((gb_bus_read(host, 0xFF02) & 0x80) == 0 && guard++ < 1000) gb_step_instruction(host);
+    CHECK_EQ(gb_serial_send_byte(host, 0x32), 1);
+    guard = 0;
+    while (gb_bus_read(host, 0xC010) == 0 && guard++ < 1000) gb_step_instruction(host);
+    CHECK_EQ(int(gb_bus_read(host, 0xC010)), 0x5A);
+    CHECK_EQ(ev.count, 2);
+    CHECK_EQ(gb_serial_send_byte(host, 0x00), 0);
+    gb_destroy(host);
+
+    // Two cores coupled through the C API (bit-level full duplex).
+    GbCore* master = gb_create();
+    GbCore* slave = gb_create();
+    CHECK(master != nullptr && slave != nullptr);
+    if (!master || !slave) {
+        gb_destroy(master);
+        gb_destroy(slave);
+        return;
+    }
+    CHECK_EQ(gb_load_rom(master, master_rom.data(), master_rom.size()), 1);
+    CHECK_EQ(gb_load_rom(slave, slave_rom.data(), slave_rom.size()), 1);
+    CHECK_EQ(gb_serial_connect(master, master), 0);
+    CHECK_EQ(gb_serial_connect(master, slave), 1);
+    guard = 0;
+    while (guard++ < 200000) {
+        gb_step_instruction(master);
+        gb_step_instruction(slave);
+        if (gb_bus_read(master, 0xC010) != 0 && gb_bus_read(slave, 0xC010) != 0) break;
+    }
+    CHECK_EQ(int(gb_bus_read(master, 0xC000)), 0xA1);
+    CHECK_EQ(int(gb_bus_read(master, 0xC001)), 0xA2);
+    CHECK_EQ(int(gb_bus_read(master, 0xC010)), 0x5A);
+    CHECK_EQ(int(gb_bus_read(slave, 0xC000)), 0x31);
+    CHECK_EQ(int(gb_bus_read(slave, 0xC001)), 0x32);
+    CHECK_EQ(int(gb_bus_read(slave, 0xC010)), 0x5A);
+    CHECK_EQ(gb_serial_disconnect(master), 1);
+    gb_destroy(master);
+    gb_destroy(slave);
 }
