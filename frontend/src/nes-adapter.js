@@ -1,11 +1,13 @@
 // Real NES core adapter: lets the frontend and debugger talk to the shared
 // PolyCore NES core (core/ + systems/nes/) through the frontend's v1 core
-// interface (see core-interface.md). The NES core itself is not modified.
+// interface (see core-interface.md). The small core additions from round 3
+// (BRK flags, halt reason, reset counters, framebuffer save state) are listed
+// in core-interface.md §7.
 //
 // Bridge:
 //   - ROM loading goes through core/Cartridge.js (RomLoader + RomFormat for
 //     iNES/NES 2.0 from systems/nes/InesParser.js via registerNesRomFormat).
-//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0).
+//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mappers 0-4).
 //   - Input masks, framebuffers, save states and debugger data are translated
 //     below.
 //
@@ -45,11 +47,12 @@
 //     states without a framebuffer still load and keep the current pixels.
 //   - Reset: Cpu6502.reset() zeroes cycles, instructions and halt state, so
 //     ticks restart at 0 instead of growing across resets.
-//   - Disassembler: uses the official 6502 opcode table (OPCODES) from
-//     systems/nes/Cpu6502.js; JAM opcodes decode as 'JAM', other unofficial
-//     opcodes as one-byte NOP.
-//   - Mappers: only mapper 0 (NROM) is implemented by the core today; other
-//     iNES images fail with the core's "mapper N is not supported" error.
+//   - Disassembler: uses the OPCODES table (151 official + 105 unofficial
+//     opcodes) from systems/nes/Cpu6502.js; JAM/KIL decode as 'JAM' and the
+//     other unofficial opcodes use their real names and lengths.
+//   - Mappers: the core implements mappers 0-4 (NROM, MMC1, UxROM, CNROM,
+//     MMC3) and the adapter passes them through; mapper 5+ fail with the
+//     core's "mapper N is not supported" error.
 
 import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
 import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB } from '../../systems/nes/index.js';
@@ -178,7 +181,7 @@ export class NesAdapter {
   static coreInfo = Object.freeze({
     id: 'nes',
     name: 'NES',
-    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, NROM mapper 0) from core/ + systems/nes/.',
+    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-4) from core/ + systems/nes/.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,

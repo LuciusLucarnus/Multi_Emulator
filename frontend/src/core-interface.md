@@ -338,17 +338,18 @@ PPU memory that was already reachable (`ppu.vram`, `ppu.ppuBusRead`,
 - **ROM loading** goes through `core/Cartridge.js` (`RomLoader`) with the iNES /
   NES 2.0 format registered from `systems/nes/InesParser.js`
   (`registerNesRomFormat`). Invalid images throw the loader/core errors; the
-  core only supports mapper 0 (NROM) and rejects others with "mapper N is not
-  supported". The constructor needs an iNES ROM (`rom`), otherwise it throws.
+  core supports mappers 0–4 (NROM, MMC1, UxROM, CNROM, MMC3) and rejects
+  others with "mapper N is not supported". The constructor needs an iNES ROM
+  (`rom`), otherwise it throws.
 - **Runtime** is `systems/nes/Nes.js` (6502 CPU, PPU, APU, mapper 0).
   `runFrame` drives `Nes.step()` itself until the PPU finishes a frame
   (~29780 CPU cycles, 60.0988 Hz), a breakpoint PC is reached, a BRK executes
   or the CPU halts. On BRK it returns `stopped: 'brk'`, `brk: address` with
   `frames` unchanged; the CPU has already jumped through the IRQ vector, so
   the next call just continues. On a JAM/KIL opcode it returns
-  `stopped: 'halt'` with `cycles: 0` and `frames` incremented;
-  `isHalted()` mirrors `nes.cpu.halted` and stays true (0 cycles per call)
-  until `reset()`.
+  `stopped: 'halt'` with `cycles: 0` and `frames` incremented; the JAM
+  instruction itself costs 2 cycles. `isHalted()` mirrors `nes.cpu.halted` and
+  stays true (0 cycles per call) until `reset()`.
 - **Input** maps the 12-bit frontend mask to the NES controller byte via
   `setController(0, byte)`; X/Y/L/R have no NES equivalent and are ignored.
 - **Video**: the PPU RGBA framebuffer is copied into a reused
@@ -388,10 +389,10 @@ Debugger support on the real core:
   VRAM address, $4016 clocks the controller). The memory hex viewer shows the
   CPU address space only; the PPU Graphics section reads VRAM/CHR/OAM/palette
   via `getGraphicsSnapshot()` and is side-effect free.
-- **Disassembly**: own 6502 decoder using the core's official `OPCODES`/`FLAG`
-  tables (all official addressing modes; JAM/KIL shows as `JAM`, other
-  unofficial opcodes show as one-byte NOP). `disassembleAround` scans back at
-  most 24 bytes and never below address 0.
+- **Disassembly**: own 6502 decoder using the core's `OPCODES` table (all
+  151 official and 105 unofficial opcodes; JAM/KIL shows as `JAM`, the other
+  unofficial opcodes use their real names and lengths). `disassembleAround`
+  scans back at most 24 bytes and never below address 0.
 - **Stepping/breakpoints**: `stepInstruction` executes one 6502 instruction
   (breakpoints ignored; generated audio is discarded) and returns `brk`,
   `brkAddress`, `halted`. A halted core returns `executed: false`. Breakpoints
@@ -400,19 +401,22 @@ Debugger support on the real core:
 
 Known gaps:
 
-- Only mapper 0 (NROM) exists in the core today; other mappers are rejected.
-- The Nametable view shows the physical 2 KiB nametable RAM. Horizontal and
-  vertical mirroring therefore show the same 2 KiB; a four-screen cartridge
-  would need a second 2 KiB bank that the core does not model. It is a hex
-  view, not a rendered tilemap.
+- Mapper 5+ are rejected by the core's mapper registry; the adapter passes
+  mappers 0–4 (NROM, MMC1, UxROM, CNROM, MMC3) through unchanged.
+- The Nametable view shows the first 2 KiB bank of the nametable RAM. Horizontal
+  and vertical mirroring show the same 2 KiB; four-screen nametables 2/3
+  (`$2800-$2FFF`) are not part of the view. It is a hex view, not a rendered
+  tilemap.
 - The CPU memory hex viewer still triggers bus side effects for `$2000-$401F`
   (see above); only the graphics views and RAM/PRG reads are side-effect free.
-- Unofficial opcodes besides the JAM/KIL halts are still 1-byte NOPs.
 - The framebuffer makes save states larger: the base64 string is 327,680
   characters, so one slot is roughly 360 KB in localStorage (4 slots ≈ 1.5 MB).
 - The BRK status/toast is transient (1.6 s); the emulation keeps running and
   the debugger status returns to RUNNING.
-- PPU rendering is per scanline, not dot-by-dot (see root README).
+- A JAM/KIL instruction itself costs 2 cycles and then freezes the CPU
+  (`cycles: 0` on every later call until reset).
+- PPU/Mapper/APU limitations of the core (dot-pipeline edge cases, MMC1/MMC3
+  approximations, DMC DMA stalls) are listed in the root README.
 
 ## 8. Adding a real core (checklist)
 

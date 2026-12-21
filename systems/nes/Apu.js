@@ -1,17 +1,20 @@
 /**
- * PolyCore – NES 2A03 APU (basic).
+ * PolyCore – NES 2A03 APU.
  *
  * Implemented:
- * - two pulse channels (duty, envelope, sweep, length counter)
+ * - two pulse channels (duty, envelope, sweep unit, length counter)
  * - triangle channel (linear counter, length counter, 32-step sequence)
  * - noise channel (envelope, length counter, LFSR)
- * - frame sequencer ($4017, 4-step / 5-step, frame IRQ)
+ * - DMC channel (sample fetch through the CPU bus, delta playback, loop, IRQ)
+ * - frame sequencer ($4017, exact 4-step / 5-step event schedule, frame IRQ)
  * - status register ($4015) and a downsampled mono sample buffer
  *
- * Not implemented yet: DMC sample playback (status bit stays 0) and exact
- * hardware frame-sequencer timing (the sequencer uses a uniform 7457-cycle
- * timer; real hardware has slightly different final step intervals).
- * Mixing uses the common nonlinear approximations for pulse and TND.
+ * Mixing uses the common nonlinear approximations for pulse and TND (with the
+ * DMC level included in the TND term).
+ *
+ * Known simplifications: the 3/4 CPU cycle delay after a $4017 write before the
+ * sequencer resets is modelled as an immediate reset, and DMC DMA stalls (1-4
+ * cycles per fetched byte) are not emulated.
  */
 import { Clock, Timer } from '../../core/Clock.js';
 import { NTSC_TIMING } from './Timing.js';
@@ -35,7 +38,29 @@ export const TRIANGLE_SEQUENCE = [
 
 export const NOISE_PERIOD_TABLE = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
 
-const FRAME_STEP_CYCLES = 7457;
+/** NTSC DMC playback rate periods in CPU cycles. */
+export const DMC_RATE_TABLE = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+
+// Frame sequencer event times (CPU cycles from the start of a sequence).
+export const FRAME_SEQUENCER_4_STEP = Object.freeze([7457, 14913, 22371, 29829]);
+export const FRAME_SEQUENCER_4_STEP_PERIOD = 29830;
+export const FRAME_SEQUENCER_5_STEP = Object.freeze([7457, 14913, 22371, 37281]);
+export const FRAME_SEQUENCER_5_STEP_PERIOD = 37282;
+
+const FRAME_EVENTS = {
+  mode4: [
+    { at: 7457, quarter: true, half: false, irq: false },
+    { at: 14913, quarter: true, half: true, irq: false },
+    { at: 22371, quarter: true, half: false, irq: false },
+    { at: 29829, quarter: true, half: true, irq: true },
+  ],
+  mode5: [
+    { at: 7457, quarter: true, half: false, irq: false },
+    { at: 14913, quarter: true, half: true, irq: false },
+    { at: 22371, quarter: true, half: false, irq: false },
+    { at: 37281, quarter: true, half: true, irq: false },
+  ],
+};
 
 function setTimerPeriod(timer, period) {
   timer.period = period;
@@ -99,6 +124,7 @@ export class LengthCounter {
     this.enabled = false;
   }
 
+  /** Load a length table entry; ignored while the channel is disabled. */
   load(index) {
     if (this.enabled) this.value = LENGTH_TABLE[index & 0x1f];
   }
@@ -121,22 +147,84 @@ export class LengthCounter {
   }
 }
 
+export class SweepUnit {
+  constructor(isChannel1) {
+    this.isChannel1 = isChannel1;
+    this.enabled = false;
+    this.period = 0;
+    this.negate = false;
+    this.shift = 0;
+    this.reload = false;
+    this.divider = 0;
+  }
+
+  write(value) {
+    this.enabled = (value & 0x80) !== 0;
+    this.period = (value >> 4) & 7;
+    this.negate = (value & 0x08) !== 0;
+    this.shift = value & 7;
+    this.reload = true;
+  }
+
+  /** Target period for the current shift/negate settings (clamped at 0). */
+  target(period) {
+    const change = period >> this.shift;
+    const target = this.negate ? period - change - (this.isChannel1 ? 1 : 0) : period + change;
+    return Math.max(0, target);
+  }
+
+  /** True when the sweep unit silences the channel for this period. */
+  isMuting(period) {
+    return period < 8 || this.target(period) > 0x7ff;
+  }
+
+  /**
+   * Clock the sweep unit on a half frame.
+   * @param {number} period current pulse period
+   * @returns {number} the new period (unchanged if no update happened)
+   */
+  clock(period) {
+    let next = period;
+    if (this.divider === 0 && this.enabled && this.shift > 0 && !this.isMuting(period)) {
+      next = this.target(period);
+    }
+    if (this.divider === 0 || this.reload) {
+      this.divider = this.period;
+      this.reload = false;
+    } else {
+      this.divider--;
+    }
+    return next;
+  }
+
+  saveState() {
+    return {
+      isChannel1: this.isChannel1,
+      enabled: this.enabled,
+      period: this.period,
+      negate: this.negate,
+      shift: this.shift,
+      reload: this.reload,
+      divider: this.divider,
+    };
+  }
+
+  loadState(state) {
+    Object.assign(this, state);
+  }
+}
+
 export class PulseChannel {
   constructor(apu, isChannel1) {
     this.apu = apu;
     this.isChannel1 = isChannel1;
     this.envelope = new Envelope();
     this.length = new LengthCounter();
+    this.sweep = new SweepUnit(isChannel1);
     this.enabled = false;
     this.duty = 0;
     this.dutyIndex = 0;
     this.period = 0;
-    this.sweepEnabled = false;
-    this.sweepPeriod = 0;
-    this.sweepNegate = false;
-    this.sweepShift = 0;
-    this.sweepReload = false;
-    this.sweepDivider = 0;
     this.muted = true;
     this.timer = apu.clock.addTimer(2, () => this.clockTimer());
   }
@@ -152,19 +240,11 @@ export class PulseChannel {
   }
 
   sweepTarget() {
-    const change = this.period >> this.sweepShift;
-    if (this.sweepNegate) {
-      return this.period - change - (this.isChannel1 ? 1 : 0);
-    }
-    return this.period + change;
+    return this.sweep.target(this.period);
   }
 
   updateMute() {
-    if (this.period < 8) {
-      this.muted = true;
-      return;
-    }
-    this.muted = this.sweepShift > 0 && this.sweepTarget() > 0x7ff;
+    this.muted = this.sweep.isMuting(this.period);
   }
 
   write(reg, value) {
@@ -175,11 +255,7 @@ export class PulseChannel {
         this.envelope.write(value);
         break;
       case 1:
-        this.sweepEnabled = (value & 0x80) !== 0;
-        this.sweepPeriod = (value >> 4) & 7;
-        this.sweepNegate = (value & 0x08) !== 0;
-        this.sweepShift = value & 7;
-        this.sweepReload = true;
+        this.sweep.write(value);
         this.updateMute();
         break;
       case 2:
@@ -190,6 +266,7 @@ export class PulseChannel {
         this.period = (this.period & 0x00ff) | ((value & 0x07) << 8);
         this.length.load(value >> 3);
         this.envelope.start = true;
+        this.dutyIndex = 0; // writing $4003/$4007 resets the duty sequencer
         this.applyPeriod();
         break;
       default:
@@ -206,18 +283,10 @@ export class PulseChannel {
   }
 
   clockSweep() {
-    if (this.sweepDivider === 0 && this.sweepEnabled && this.sweepShift > 0 && !this.muted) {
-      const target = this.sweepTarget();
-      if (target >= 0 && target <= 0x7ff) {
-        this.period = target;
-        this.applyPeriod();
-      }
-    }
-    if (this.sweepDivider === 0 || this.sweepReload) {
-      this.sweepDivider = this.sweepPeriod;
-      this.sweepReload = false;
-    } else {
-      this.sweepDivider--;
+    const next = this.sweep.clock(this.period);
+    if (next !== this.period) {
+      this.period = next;
+      this.applyPeriod();
     }
   }
 
@@ -237,17 +306,12 @@ export class PulseChannel {
       duty: this.duty,
       dutyIndex: this.dutyIndex,
       period: this.period,
-      sweepEnabled: this.sweepEnabled,
-      sweepPeriod: this.sweepPeriod,
-      sweepNegate: this.sweepNegate,
-      sweepShift: this.sweepShift,
-      sweepReload: this.sweepReload,
-      sweepDivider: this.sweepDivider,
       muted: this.muted,
       timerPeriod: this.timer.period,
       timerElapsed: this.timer.elapsed,
       envelope: this.envelope.saveState(),
       length: this.length.saveState(),
+      sweep: this.sweep.saveState(),
     };
   }
 
@@ -257,16 +321,21 @@ export class PulseChannel {
       duty: state.duty,
       dutyIndex: state.dutyIndex,
       period: state.period,
-      sweepEnabled: state.sweepEnabled,
-      sweepPeriod: state.sweepPeriod,
-      sweepNegate: state.sweepNegate,
-      sweepShift: state.sweepShift,
-      sweepReload: state.sweepReload,
-      sweepDivider: state.sweepDivider,
       muted: state.muted,
     });
     this.envelope.loadState(state.envelope);
     this.length.loadState(state.length);
+    if (state.sweep) {
+      this.sweep.loadState(state.sweep);
+    } else {
+      // Backwards compatibility with Runde-1 save states.
+      this.sweep.enabled = state.sweepEnabled;
+      this.sweep.period = state.sweepPeriod;
+      this.sweep.negate = state.sweepNegate;
+      this.sweep.shift = state.sweepShift;
+      this.sweep.reload = state.sweepReload;
+      this.sweep.divider = state.sweepDivider;
+    }
     this.timer.period = state.timerPeriod;
     this.timer.elapsed = state.timerElapsed;
   }
@@ -402,7 +471,6 @@ export class NoiseChannel {
       case 3:
         this.length.load(value >> 3);
         this.envelope.start = true;
-        this.lfsr = 1;
         break;
       default:
         break;
@@ -453,6 +521,161 @@ export class NoiseChannel {
   }
 }
 
+export class DmcChannel {
+  constructor(apu) {
+    this.apu = apu;
+    this.timer = apu.clock.addTimer(DMC_RATE_TABLE[0], () => this.clockTimer());
+    this.reset();
+  }
+
+  reset() {
+    this.enabled = false;
+    this.irqEnabled = false;
+    this.loop = false;
+    this.rateIndex = 0;
+    this.outputLevel = 0; // 7-bit counter, directly writable via $4011
+    this.sampleAddress = 0;
+    this.sampleLength = 0;
+    this.currentAddress = 0xc000;
+    this.bytesRemaining = 0;
+    this.bufferValid = false;
+    this.sampleBuffer = 0;
+    this.shiftRegister = 0;
+    this.bitsRemaining = 0;
+    this.irqFlag = false;
+    this.timer.period = DMC_RATE_TABLE[0];
+    this.timer.elapsed = 0;
+  }
+
+  /** Output level sent to the mixer (0..127), even when playback is idle. */
+  get output() {
+    return this.outputLevel;
+  }
+
+  write(reg, value) {
+    value &= 0xff;
+    switch (reg) {
+      case 0: // $4010
+        this.irqEnabled = (value & 0x80) !== 0;
+        if (!this.irqEnabled) this.irqFlag = false;
+        this.loop = (value & 0x40) !== 0;
+        this.rateIndex = value & 0x0f;
+        setTimerPeriod(this.timer, DMC_RATE_TABLE[this.rateIndex]);
+        break;
+      case 1: // $4011
+        this.outputLevel = value & 0x7f;
+        break;
+      case 2: // $4012
+        this.sampleAddress = value;
+        break;
+      case 3: // $4013
+        this.sampleLength = value;
+        break;
+      default:
+        break;
+    }
+  }
+
+  setEnabled(enabled) {
+    if (!enabled) {
+      this.enabled = false;
+      this.bytesRemaining = 0;
+      return;
+    }
+    this.enabled = true;
+    if (this.bytesRemaining === 0) {
+      this.restartSample();
+      this.fillBuffer();
+    }
+  }
+
+  restartSample() {
+    this.currentAddress = 0xc000 + (this.sampleAddress << 6);
+    this.bytesRemaining = (this.sampleLength << 4) + 1;
+  }
+
+  read(addr) {
+    return this.apu.readMemory ? this.apu.readMemory(addr) & 0xff : 0;
+  }
+
+  /** Memory reader: fill the 1-byte sample buffer if it is empty and bytes remain. */
+  fillBuffer() {
+    if (this.bufferValid || this.bytesRemaining === 0) return;
+    this.sampleBuffer = this.read(this.currentAddress);
+    this.bufferValid = true;
+    this.currentAddress++;
+    if (this.currentAddress > 0xffff) this.currentAddress = 0x8000;
+    this.bytesRemaining--;
+    if (this.bytesRemaining === 0) {
+      if (this.loop) {
+        this.restartSample();
+      } else if (this.irqEnabled) {
+        this.irqFlag = true;
+      }
+    }
+  }
+
+  clockTimer() {
+    // Output unit: start a new byte cycle when the shifter is empty.
+    if (this.bitsRemaining === 0) {
+      if (!this.bufferValid) this.fillBuffer();
+      if (!this.bufferValid) return;
+      this.shiftRegister = this.sampleBuffer;
+      this.bufferValid = false;
+      this.bitsRemaining = 8;
+      this.fillBuffer();
+    }
+
+    if (this.shiftRegister & 1) {
+      if (this.outputLevel < 126) this.outputLevel += 2;
+    } else if (this.outputLevel > 1) {
+      this.outputLevel -= 2;
+    }
+    this.shiftRegister >>= 1;
+    this.bitsRemaining--;
+
+    // If all eight bits are spent, load the next buffered byte right away so
+    // consecutive bytes play without a gap.
+    if (this.bitsRemaining === 0) {
+      if (!this.bufferValid) this.fillBuffer();
+      if (this.bufferValid) {
+        this.shiftRegister = this.sampleBuffer;
+        this.bufferValid = false;
+        this.bitsRemaining = 8;
+        this.fillBuffer();
+      }
+    }
+  }
+
+  saveState() {
+    return {
+      enabled: this.enabled,
+      irqEnabled: this.irqEnabled,
+      loop: this.loop,
+      rateIndex: this.rateIndex,
+      outputLevel: this.outputLevel,
+      sampleAddress: this.sampleAddress,
+      sampleLength: this.sampleLength,
+      currentAddress: this.currentAddress,
+      bytesRemaining: this.bytesRemaining,
+      bufferValid: this.bufferValid,
+      sampleBuffer: this.sampleBuffer,
+      shiftRegister: this.shiftRegister,
+      bitsRemaining: this.bitsRemaining,
+      irqFlag: this.irqFlag,
+      timerPeriod: this.timer.period,
+      timerElapsed: this.timer.elapsed,
+    };
+  }
+
+  loadState(state) {
+    const { timerPeriod, timerElapsed, ...fields } = state;
+    Object.assign(this, fields);
+    this.timer.period = timerPeriod;
+    this.timer.elapsed = timerElapsed;
+  }
+}
+
 export class Apu {
   /**
    * @param {{sampleRate?: number, timing?: object, maxBufferedSamples?: number}} [options]
@@ -464,13 +687,29 @@ export class Apu {
     this.maxBufferedSamples = options.maxBufferedSamples ?? 48000;
 
     this.clock = new Clock(this.timing.cpuFrequency);
+    /** Hook for DMC sample fetches, wired by Nes to the CPU bus. */
+    this.readMemory = null;
     this.pulse1 = new PulseChannel(this, true);
     this.pulse2 = new PulseChannel(this, false);
     this.triangle = new TriangleChannel(this);
     this.noise = new NoiseChannel(this);
-    this.frameTimer = this.clock.addTimer(FRAME_STEP_CYCLES, () => this.clockFrameSequencer());
+    this.dmc = new DmcChannel(this);
+    this.frameTimer = this.clock.addTimer(FRAME_SEQUENCER_4_STEP[0], () => this.clockFrameSequencer());
     this.sampleTimer = this.clock.addTimer(this.timing.cpuFrequency / this.sampleRate, () => this.pushSample());
     this.sampleBuffer = [];
+
+    const freshPulse = (channel) => {
+      channel.enabled = false;
+      channel.duty = 0;
+      channel.dutyIndex = 0;
+      channel.period = 0;
+      channel.muted = true;
+      channel.envelope = new Envelope();
+      channel.length = new LengthCounter();
+      channel.sweep = new SweepUnit(channel.isChannel1);
+      setTimerPeriod(channel.timer, 2);
+    };
+    this.freshPulse = freshPulse;
     this.reset();
   }
 
@@ -482,24 +721,8 @@ export class Apu {
     this.frameStep = 0;
     this.sampleBuffer.length = 0;
 
-    const freshPulse = (channel) => {
-      channel.enabled = false;
-      channel.duty = 0;
-      channel.dutyIndex = 0;
-      channel.period = 0;
-      channel.sweepEnabled = false;
-      channel.sweepPeriod = 0;
-      channel.sweepNegate = false;
-      channel.sweepShift = 0;
-      channel.sweepReload = false;
-      channel.sweepDivider = 0;
-      channel.muted = true;
-      channel.envelope = new Envelope();
-      channel.length = new LengthCounter();
-      setTimerPeriod(channel.timer, 2);
-    };
-    freshPulse(this.pulse1);
-    freshPulse(this.pulse2);
+    this.freshPulse(this.pulse1);
+    this.freshPulse(this.pulse2);
 
     this.triangle.enabled = false;
     this.triangle.control = false;
@@ -518,11 +741,17 @@ export class Apu {
     this.noise.envelope = new Envelope();
     this.noise.length = new LengthCounter();
     setTimerPeriod(this.noise.timer, NOISE_PERIOD_TABLE[0]);
+
+    this.dmc.reset();
+    this.frameTimer.period = FRAME_SEQUENCER_4_STEP[0];
+    this.frameTimer.elapsed = 0;
+    this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
+    this.sampleTimer.elapsed = 0;
   }
 
   /** True when the APU asserts the CPU IRQ line. */
   get irqLine() {
-    return this.frameIrq && !this.frameIrqInhibit;
+    return (this.frameIrq && !this.frameIrqInhibit) || this.dmc.irqFlag;
   }
 
   /** Advance the APU by a number of CPU cycles. */
@@ -540,6 +769,8 @@ export class Apu {
       this.triangle.write(address - 0x4008, value);
     } else if (address >= 0x400c && address <= 0x400f) {
       this.noise.write(address - 0x400c, value);
+    } else if (address >= 0x4010 && address <= 0x4013) {
+      this.dmc.write(address - 0x4010, value);
     } else if (address === 0x4015) {
       this.writeStatus(value);
     } else if (address === 0x4017) {
@@ -552,7 +783,8 @@ export class Apu {
     this.pulse2.setEnabled((value & 0x02) !== 0);
     this.triangle.setEnabled((value & 0x04) !== 0);
     this.noise.setEnabled((value & 0x08) !== 0);
-    // DMC (bit 4) is not implemented.
+    this.dmc.irqFlag = false; // any write to $4015 clears the DMC IRQ flag
+    this.dmc.setEnabled((value & 0x10) !== 0);
   }
 
   readStatus() {
@@ -561,8 +793,10 @@ export class Apu {
     if (this.pulse2.length.value > 0) result |= 0x02;
     if (this.triangle.length.value > 0) result |= 0x04;
     if (this.noise.length.value > 0) result |= 0x08;
+    if (this.dmc.bytesRemaining > 0) result |= 0x10;
+    if (this.dmc.irqFlag) result |= 0x80;
     if (this.frameIrq) result |= 0x40;
-    this.frameIrq = false;
+    this.frameIrq = false; // reading $4015 only clears the frame IRQ flag
     return result;
   }
 
@@ -571,35 +805,36 @@ export class Apu {
     this.frameIrqInhibit = (value & 0x40) !== 0;
     if (this.frameIrqInhibit) this.frameIrq = false;
     this.frameStep = 0;
-    this.frameTimer.reset();
+    this.frameTimer.period = FRAME_SEQUENCER_4_STEP[0];
+    this.frameTimer.elapsed = 0;
     if (this.frameMode5) {
+      // In 5-step mode the write immediately clocks quarter + half frame.
       this.clockQuarterFrame();
       this.clockHalfFrame();
     }
   }
 
   clockFrameSequencer() {
-    this.frameStep++;
-    if (this.frameMode5) {
-      if (this.frameStep === 1) this.clockQuarterFrame();
-      else if (this.frameStep === 2) this.clockHalfFrame();
-      else if (this.frameStep === 3) this.clockQuarterFrame();
-      else if (this.frameStep === 5) {
-        this.clockQuarterFrame();
-        this.clockHalfFrame();
-        this.frameStep = 0;
-      }
+    const events = this.frameMode5 ? FRAME_EVENTS.mode5 : FRAME_EVENTS.mode4;
+    const index = this.frameStep;
+    const event = events[index];
+    if (!event) {
+      this.frameStep = 0;
+      this.frameTimer.period = events[0].at;
+      return;
+    }
+    if (event.quarter) this.clockQuarterFrame();
+    if (event.half) this.clockHalfFrame();
+    if (event.irq && !this.frameIrqInhibit) this.frameIrq = true;
+
+    const next = events[index + 1];
+    if (next) {
+      this.frameStep = index + 1;
+      this.frameTimer.period = next.at - event.at;
     } else {
-      if (this.frameStep === 1) this.clockQuarterFrame();
-      else if (this.frameStep === 2) this.clockHalfFrame();
-      else if (this.frameStep === 3) this.clockQuarterFrame();
-      else if (this.frameStep === 4) {
-        this.clockQuarterFrame();
-        this.clockHalfFrame();
-        if (!this.frameIrqInhibit) this.frameIrq = true;
-      } else if (this.frameStep === 5) {
-        this.frameStep = 0;
-      }
+      const period = this.frameMode5 ? FRAME_SEQUENCER_5_STEP_PERIOD : FRAME_SEQUENCER_4_STEP_PERIOD;
+      this.frameStep = 0;
+      this.frameTimer.period = period + events[0].at - event.at;
     }
   }
 
@@ -623,7 +858,7 @@ export class Apu {
   mix() {
     const pulse = this.pulse1.output + this.pulse2.output;
     const pulseOut = pulse === 0 ? 0 : 95.88 / (8128 / pulse + 100);
-    const tnd = this.triangle.output / 8227 + this.noise.output / 12241;
+    const tnd = this.triangle.output / 8227 + this.noise.output / 12241 + this.dmc.output / 22638;
     const tndOut = tnd === 0 ? 0 : 159.79 / (1 / tnd + 100);
     return pulseOut + tndOut;
   }
@@ -650,11 +885,13 @@ export class Apu {
       frameIrq: this.frameIrq,
       frameStep: this.frameStep,
       frameTimerElapsed: this.frameTimer.elapsed,
+      frameTimerPeriod: this.frameTimer.period,
       sampleTimerElapsed: this.sampleTimer.elapsed,
       pulse1: this.pulse1.saveState(),
       pulse2: this.pulse2.saveState(),
       triangle: this.triangle.saveState(),
       noise: this.noise.saveState(),
+      dmc: this.dmc.saveState(),
     };
   }
 
@@ -665,13 +902,14 @@ export class Apu {
     this.frameIrq = state.frameIrq;
     this.frameStep = state.frameStep;
     this.frameTimer.elapsed = state.frameTimerElapsed;
-    this.frameTimer.period = FRAME_STEP_CYCLES;
+    this.frameTimer.period = state.frameTimerPeriod ?? FRAME_SEQUENCER_4_STEP[0];
     this.sampleTimer.elapsed = state.sampleTimerElapsed;
     this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
     this.pulse1.loadState(state.pulse1);
     this.pulse2.loadState(state.pulse2);
     this.triangle.loadState(state.triangle);
     this.noise.loadState(state.noise);
+    if (state.dmc) this.dmc.loadState(state.dmc);
     this.sampleBuffer.length = 0;
   }
 }

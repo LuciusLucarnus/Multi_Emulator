@@ -49,7 +49,8 @@ checked with a headless browser; see "Verified" below.
   "demo core" / "Mock-8 demo core" for every other system. Switching systems
   reloads the demo on the matching core.
 - ROM drag & drop anywhere on the window, plus "Open ROM" file picker and a
-  built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mapper 0/NROM) run on the real
+  built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mappers 0–4: NROM, MMC1,
+  UxROM, CNROM, MMC3) run on the real
   NES core; the built-in NES demo is `tests/roms/polycore-demo.nes` (with a
   Mock-8 fallback when it cannot be fetched). Other systems run files on the
   Mock-8 demo core. Unambiguous extensions switch the system automatically.
@@ -143,8 +144,8 @@ debugger/
 
 ## Verified
 
-- `npm test --prefix frontend`: 110 tests, all passing (Node 24, no packages).
-  Root `npm test`: 221 tests, all passing (NES core, shared core, frontend and
+- `npm test --prefix frontend`: 111 tests, all passing (Node 24, no packages).
+  Root `npm test`: 271 tests, all passing (NES core, shared core, frontend and
   debugger).
 - Chromium via the local server with the real NES demo
   (`tests/roms/polycore-demo.nes`, served on the real NES core; no console
@@ -171,21 +172,27 @@ debugger/
     attr 00, flags `P0`; 63 off-screen `F0` entries dimmed); Palette tab has 32
     swatches in BG 0–3 / SPR 0–3 rows, all colour codes match the core palette
     (0 mismatches).
-  - **Save/Load**: paused at frame 928, saved slot 3, moved 6 frames left (RAM
-    `$00` 55 → 49, picture changed), loaded slot 3 via the shelf: framebuffer
-    and canvas match the saved state immediately (byte-identical, no extra
-    step), RAM `$00`=55, PC, ticks and PPU position are identical, status stays
-    Paused. The old round-2 slot 1 (no framebuffer) still loads: RAM/CPU/PPU
-    position are restored, the picture stays as it was and repaints correctly
-    on the next frame. Slot size ≈ 360 KB.
+  - **Save/Load**: paused at frame 2604 (dot-PPU core), saved slot 4, moved 5
+    frames left (RAM `$00` 53 → 48, picture changed), loaded slot 4 via the
+    shelf: framebuffer and canvas match the saved state immediately
+    (byte-identical, no extra step), RAM `$00`=53, PC, ticks and PPU position
+    (`scanline`/`dot`/`frame`/`v`/`t`/`x`/`w`) are identical, status stays
+    Paused. Slot size ≈ 364 KB. States without `ppu.framebuffer` (older format)
+    are covered by unit tests: they load and keep the current picture until the
+    next frame.
   - **BRK**: a test ROM (BRK at `0x8004`, handler increments `$13`, loop
-    increments `$12`) loaded through the real file input: the status bar shows
-    `BRK · 0x8004` (`data-state="brk"`), the debugger status `BRK · 8004`, the
-    toast `BRK at 0x8004 — CPU continues`; `isHalted()` stays false, Play and
-    Step stay enabled, frames advance (0 at the BRK stop → 29 after 450 ms),
-    ticks advance, RAM `$10`=1, `$11`=2, `$13`=1 and `$12` keeps counting. After
-    the 1.6 s notice the status returns to `Running` while frames/ticks keep
-    advancing. The same ROM still yields a valid graphics snapshot.
+    increments `$12` modulo 256) loaded through the real file input: the
+    observed status sequence was `Paused → BRK · 0x8004 → Running`
+    (`data-state="brk"`), the debugger showed `BRK · 8004`, the toast read
+    `BRK at 0x8004 — CPU continues`; `isHalted()` stayed false, Play and Step
+    stayed enabled, frames advanced (1 at the BRK stop → 28 after 450 ms), ticks
+    advanced, RAM `$10`=1, `$11`=2, `$13`=1 and `$12` kept counting. After the
+    1.6 s notice the status returned to `Running` while frames kept advancing
+    (118 frames). The same ROM still yields a valid graphics snapshot.
+  - **Mapper 4 in the browser**: `tests/roms/polycore-mmc3.nes` loaded through
+    the file input runs on the real core (`mapper: { id: 4, name: 'MMC3' }`,
+    43 frames in the sample, 61,440 non-black pixels) and the graphics views
+    show its nametable, pattern data and vertical mirroring.
 - Covered by unit tests with fakes, not in a real browser: gamepad polling
   and pad remapping (no physical controller attached) and Web Audio output
   (scheduling is tested against a fake `AudioContext`; no speakers were

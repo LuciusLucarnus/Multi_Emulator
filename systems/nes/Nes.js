@@ -18,6 +18,10 @@ import { Apu } from './Apu.js';
 import { timingForRegion } from './Timing.js';
 import { createMapper } from './Mapper.js';
 import './Mapper0.js';
+import './Mapper1.js';
+import './Mapper2.js';
+import './Mapper3.js';
+import './Mapper4.js';
 
 export const CONTROLLER_BUTTONS = Object.freeze({
   A: 0x01,
@@ -47,6 +51,8 @@ export class Nes {
     this.ram = new Uint8Array(0x800); // 2 KiB work RAM
     this.ppu = new Ppu({ mapper: this.mapper, mirroring: cartridge.mirroring, timing: this.timing });
     this.apu = new Apu({ sampleRate: options.sampleRate ?? 44100, timing: this.timing });
+    this.apu.readMemory = (address) => this.bus.read8(address & 0xffff);
+    this.mapper.onMirroring = (mirroring) => this.ppu.setMirroring(mirroring);
     this.bus = new MemoryBus(0x10000);
     this.cpu = new Cpu6502(this.bus, { decimalMode: false });
 
@@ -190,7 +196,7 @@ export class Nes {
 
   /** Execute one CPU instruction (plus 3 PPU dots per CPU cycle). */
   step() {
-    this.cpu.setIrq(this.apu.irqLine);
+    this.cpu.setIrq(this.apu.irqLine || this.mapper.irqLine);
     let cycles = this.cpu.step();
     if (this.dmaCycles > 0) {
       cycles += this.dmaCycles;

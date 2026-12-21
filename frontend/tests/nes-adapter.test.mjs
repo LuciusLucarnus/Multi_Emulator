@@ -103,7 +103,7 @@ test('createCore returns a real NES core for an iNES ROM and rejects bad ROMs', 
 
   assert.throws(() => new NesAdapter({ system: NES, rom: new Uint8Array([1, 2, 3]) }), /Unknown ROM format/);
   assert.throws(() => new NesAdapter({ system: NES }), /needs an iNES ROM/);
-  await assert.rejects(() => createCore({ system: NES, rom: makeInesRom({ mapper: 1 }) }), /mapper 1 is not supported/);
+  await assert.rejects(() => createCore({ system: NES, rom: makeInesRom({ mapper: 5 }) }), /mapper 5 is not supported/);
   // Custom sample rate is honoured.
   const custom = new NesAdapter({ system: NES, rom: DEMO_ROM, sampleRate: 48000 });
   assert.equal(custom.getAudioSampleRate(), 48000);
@@ -523,10 +523,10 @@ test('JAM freezes the 6502: isHalted, stopped:halt with 0 cycles until reset', a
   assert.equal(first.stopped, 'halt');
   assert.equal(first.breakpoint, null);
   assert.equal(first.brk, null);
-  assert.equal(first.cycles, 6, 'LDA #$05 (2) + STA abs (4) + JAM (0)');
+  assert.equal(first.cycles, 8, 'LDA #$05 (2) + STA abs (4) + JAM (2, then frozen)');
   assert.equal(first.instructions, 3);
   assert.equal(first.frames, 1);
-  assert.equal(first.ticks, 6);
+  assert.equal(first.ticks, 8);
   assert.equal(core.isHalted(), true);
   assert.equal(core.nes.cpu.halted, true);
   const snap = core.getDebugSnapshot();
@@ -543,7 +543,7 @@ test('JAM freezes the 6502: isHalted, stopped:halt with 0 cycles until reset', a
   assert.equal(second.cycles, 0);
   assert.equal(second.instructions, 0);
   assert.equal(second.frames, 2);
-  assert.equal(second.ticks, 6);
+  assert.equal(second.ticks, 8, 'halted frames add no cycles');
   assert.equal(core.drainAudio().length, 0);
 
   // Stepping does nothing while halted; state save/load keeps the halt.
@@ -714,4 +714,26 @@ test('saveState carries the framebuffer and PPU position; loadState shows the pi
     () => core.loadState({ ...state, ppu: { ...state.ppu, framebuffer: 'broken!' } }),
     /Invalid PPU framebuffer/,
   );
+});
+
+// ------------------------------------------------------------------ core mappers
+
+test('the adapter passes mapper 4 (MMC3) ROMs through to the shared core', async () => {
+  const rom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc3.nes', import.meta.url)));
+  const core = await bootDemo({ rom, options: { audio: false } });
+  const snap = core.getDebugSnapshot();
+  assert.equal(snap.mapper.id, 4);
+  assert.equal(snap.mapper.name, 'MMC3');
+  for (let i = 0; i < 6; i++) {
+    const result = core.runFrame(0);
+    assert.equal(result.stopped, 'frame');
+  }
+  const gfx = core.getGraphicsSnapshot();
+  assert.equal(gfx.nametables.length, 2048);
+  assert.ok(gfx.pattern.some((value) => value !== 0), 'CHR bank data is readable');
+  const state = JSON.parse(JSON.stringify(core.saveState()));
+  assert.equal(typeof state.ppu.framebuffer, 'string');
+  assert.ok(state.mapper && typeof state.mapper === 'object');
+  core.loadState(state);
+  assert.deepEqual(core.getGraphicsSnapshot().pattern, gfx.pattern);
 });

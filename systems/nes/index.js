@@ -5,11 +5,22 @@ import { RomFormat } from '../../core/Cartridge.js';
 import { parseInes, isInes, INES_HEADER_SIZE } from './InesParser.js';
 import { NesCartridge } from './NesCartridge.js';
 import { Nes, CONTROLLER_BUTTONS } from './Nes.js';
-import { Cpu6502, OPCODES, FLAG, OFFICIAL_OPCODE_COUNT } from './Cpu6502.js';
+import {
+  Cpu6502,
+  OPCODES,
+  FLAG,
+  OFFICIAL_OPCODE_COUNT,
+  UNOFFICIAL_OPCODE_COUNT,
+  UNOFFICIAL_OPCODE_NAMES,
+} from './Cpu6502.js';
 import { Ppu, NES_PALETTE_RGB, SCREEN_WIDTH, SCREEN_HEIGHT } from './Ppu.js';
-import { Apu } from './Apu.js';
+import { Apu, SweepUnit, DmcChannel, DMC_RATE_TABLE } from './Apu.js';
 import { Mapper, createMapper, registerMapper, supportedMappers, isMapperSupported } from './Mapper.js';
 import { Mapper0 } from './Mapper0.js';
+import { Mapper1 } from './Mapper1.js';
+import { Mapper2 } from './Mapper2.js';
+import { Mapper3 } from './Mapper3.js';
+import { Mapper4 } from './Mapper4.js';
 import { NTSC_TIMING, PAL_TIMING, DENDY_TIMING, timingForRegion } from './Timing.js';
 
 /**
@@ -44,13 +55,22 @@ export {
   OPCODES,
   FLAG,
   OFFICIAL_OPCODE_COUNT,
+  UNOFFICIAL_OPCODE_COUNT,
+  UNOFFICIAL_OPCODE_NAMES,
   Ppu,
   NES_PALETTE_RGB,
   SCREEN_WIDTH,
   SCREEN_HEIGHT,
   Apu,
+  SweepUnit,
+  DmcChannel,
+  DMC_RATE_TABLE,
   Mapper,
   Mapper0,
+  Mapper1,
+  Mapper2,
+  Mapper3,
+  Mapper4,
   createMapper,
   registerMapper,
   supportedMappers,

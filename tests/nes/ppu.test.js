@@ -236,7 +236,9 @@ test('$2005/$2006/$2000 loopy scroll register behaviour', () => {
   assert.equal(ppu.t, expectedT);
   ppu.stepDots(341 * 262);
   assert.equal(ppu.frame, 1);
-  assert.equal(ppu.v, expectedT);
+  // Two tiles were prefetched during dots 321-336, so v coarse X is two
+  // tiles ahead of t (the shift registers hold the two prefetched tiles).
+  assert.equal(ppu.v, expectedT + 2);
 });
 
 test('nametable mirroring: horizontal, vertical and four-screen', () => {
@@ -351,7 +353,8 @@ test('scanline rendering accounts for fine Y and tile rows', () => {
   ppu.writeReg(1, 0x0a);
   ppu.stepDots(341 * 262);
   assert.equal(ppu.frame, 1);
-  ppu.renderScanline(0);
+  // Render scanline 0 through the dot pipeline (one pixel per dot 1-256).
+  ppu.stepDots(240);
   assert.deepEqual(pixelAt(ppu.framebuffer, 0, 0), paletteRgb(NES_PALETTE_RGB, WHITE), 'row 3 of tile 5 visible at fine Y 3');
 });
 

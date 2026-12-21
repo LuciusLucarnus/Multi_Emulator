@@ -130,7 +130,9 @@ test('half-frame clocks decrement length counters via the frame timer', () => {
   assert.equal(apu.pulse1.length.value, 253);
   apu.step(7457); // third tick = quarter frame
   assert.equal(apu.pulse1.length.value, 253);
-  apu.step(7457); // fourth tick = quarter + half frame
+  apu.step(7457); // 29828 cycles: the 4th step is at 29829
+  assert.equal(apu.pulse1.length.value, 253);
+  apu.step(1); // 29829: quarter + half frame
   assert.equal(apu.pulse1.length.value, 252);
 });
 
@@ -219,9 +221,9 @@ test('noise channel advances its LFSR and outputs through the envelope', () => {
 
 test('frame sequencer raises the frame IRQ in 4-step mode and honours the inhibit flag', () => {
   let apu = new Apu();
-  apu.step(29827);
+  apu.step(29828);
   assert.equal(apu.frameIrq, false);
-  apu.step(1); // fourth timer tick at 29828 cycles
+  apu.step(1); // fourth frame step at 29829 cycles
   assert.equal(apu.frameIrq, true);
   assert.equal(apu.irqLine, true);
   const status = apu.readStatus();

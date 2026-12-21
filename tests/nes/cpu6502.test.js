@@ -87,11 +87,11 @@ test('JAM opcodes halt the CPU until reset and survive save/load state', () => {
   assert.equal(OPCODES[0x02].name, 'JAM');
   assert.equal(OPCODES[0x02].official, false);
   cpu.step(); // LDA #$01
-  assert.equal(cpu.step(), 0, 'JAM takes no cycles');
+  assert.equal(cpu.step(), 2, 'JAM is a 2-cycle opcode that then freezes the CPU');
   assert.equal(cpu.halted, true);
   assert.equal(cpu.haltReason, 'halt');
   assert.equal(cpu.pc, jamAt, 'PC stays on the JAM opcode');
-  assert.equal(cpu.instructions, 1);
+  assert.equal(cpu.instructions, 2);
   assert.equal(cpu.step(), 0, 'a halted CPU executes nothing');
 
   const saved = cpu.saveState();

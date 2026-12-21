@@ -11,9 +11,30 @@ export class Mapper {
     this.cartridge = cartridge;
     this.id = cartridge.mapperId;
     this.name = 'Mapper';
+    this.mirroring = cartridge.mirroring;
+    /** Optional callback set by the system when the mapper changes mirroring. */
+    this.onMirroring = null;
+  }
+
+  /** True while the mapper asserts the CPU IRQ line. */
+  get irqLine() {
+    return false;
   }
 
   reset() {}
+
+  /** Change nametable mirroring at runtime and notify the PPU. */
+  setMirroring(mirroring) {
+    if (this.mirroring === mirroring) return;
+    this.mirroring = mirroring;
+    if (this.onMirroring) this.onMirroring(mirroring);
+  }
+
+  /** Restore mirroring from a save state and always resync the PPU. */
+  restoreMirroring(mirroring) {
+    this.mirroring = mirroring;
+    if (this.onMirroring) this.onMirroring(mirroring);
+  }
 
   /** CPU read in $4020-$FFFF. */
   cpuRead(address) {
