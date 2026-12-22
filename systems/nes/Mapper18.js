@@ -36,14 +36,288 @@
  *   borrows from 0 to all ones, the IRQ line is asserted and the counter
  *   keeps running until acknowledged. `advanceCpuCycles()` is called by Nes.
  *
- * $F003 controls an optional external uPD7755C/uPD7756C ADPCM chip. No
- * sample ROM is present on the cartridge, so the register value is stored for
- * save-state/debugging but no ADPCM audio is generated.
+ * $F003 drives the board's uPD7755C/uPD7756C ADPCM speech chip:
+ * bit 0 asserts /RESET (must stay asserted >=34 CPU cycles to reset the
+ * chip), bit 1 asserts /START (the chip latches sample bits 2-7 when /START
+ * is released, i.e. bit 1 goes 1 -> 0), and bits 2-7 carry the sample number.
+ * /START is ignored while the chip is busy or for 23 CPU cycles after RESET
+ * is released; /BUSY is not wired to the CPU. The chip decodes 4-bit ADPCM
+ * nibbles high-nibble first with the uPD775x step/state tables at its 6 kHz
+ * nominal rate and produces a 9-bit DAC level exposed as 0..15 expansion
+ * audio units (`mapper18Adpcm`). The real chip's internal mask ROM is
+ * undumpable, so this core ships a deterministic built-in 32 KiB sample set
+ * (64 x 512 bytes) and accepts a replacement buffer via `cartridge.adpcmRom`.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
 export const SS88006_PRG_MASK = 0x3f;
 export const SS88006_IRQ_MASKS = Object.freeze([0xffff, 0x0fff, 0x00ff, 0x000f]);
+export const SS88006_ADPCM_CPU_CLOCK = 1789773;
+export const SS88006_ADPCM_SAMPLE_RATE = 6000;
+export const SS88006_ADPCM_RESET_CYCLES = 34;
+export const SS88006_ADPCM_START_INHIBIT_CYCLES = 23;
+export const SS88006_ADPCM_SAMPLE_COUNT = 64;
+export const SS88006_ADPCM_SAMPLE_BYTES = 512;
+export const SS88006_ADPCM_STATE_TABLE = Object.freeze([-1, -1, 0, 0, 1, 2, 2, 3, -1, -1, 0, 0, 1, 2, 2, 3]);
+export const SS88006_ADPCM_STEP_TABLE = Object.freeze([
+  Object.freeze([0, 0, 1, 2, 3, 5, 7, 10, 0, 0, -1, -2, -3, -5, -7, -10]),
+  Object.freeze([0, 1, 2, 3, 4, 6, 8, 13, 0, -1, -2, -3, -4, -6, -8, -13]),
+  Object.freeze([0, 1, 2, 4, 5, 7, 10, 15, 0, -1, -2, -4, -5, -7, -10, -15]),
+  Object.freeze([0, 1, 3, 4, 6, 9, 13, 19, 0, -1, -3, -4, -6, -9, -13, -19]),
+  Object.freeze([0, 2, 3, 5, 8, 11, 15, 23, 0, -2, -3, -5, -8, -11, -15, -23]),
+  Object.freeze([0, 2, 4, 7, 10, 14, 19, 29, 0, -2, -4, -7, -10, -14, -19, -29]),
+  Object.freeze([0, 3, 5, 8, 12, 16, 22, 33, 0, -3, -5, -8, -12, -16, -22, -33]),
+  Object.freeze([1, 4, 7, 10, 15, 20, 29, 43, -1, -4, -7, -10, -15, -20, -29, -43]),
+  Object.freeze([1, 4, 8, 13, 18, 25, 35, 53, -1, -4, -8, -13, -18, -25, -35, -53]),
+  Object.freeze([1, 6, 10, 16, 22, 31, 43, 64, -1, -6, -10, -16, -22, -31, -43, -64]),
+  Object.freeze([2, 7, 12, 19, 27, 37, 51, 76, -2, -7, -12, -19, -27, -37, -51, -76]),
+  Object.freeze([2, 9, 16, 24, 34, 46, 64, 96, -2, -9, -16, -24, -34, -46, -64, -96]),
+  Object.freeze([3, 11, 19, 29, 41, 57, 79, 117, -3, -11, -19, -29, -41, -57, -79, -117]),
+  Object.freeze([4, 13, 24, 36, 50, 69, 96, 143, -4, -13, -24, -36, -50, -69, -96, -143]),
+  Object.freeze([4, 16, 29, 44, 62, 85, 118, 175, -4, -16, -29, -44, -62, -85, -118, -175]),
+  Object.freeze([6, 20, 36, 54, 76, 104, 144, 214, -6, -20, -36, -54, -76, -104, -144, -214]),
+]);
+
+let cachedDefaultAdpcmRom = null;
+
+/** Deterministic 32 KiB sample set used when no external ADPCM dump is supplied. */
+export function defaultSs88006AdpcmRom() {
+  if (cachedDefaultAdpcmRom) return cachedDefaultAdpcmRom;
+  const rom = new Uint8Array(SS88006_ADPCM_SAMPLE_COUNT * SS88006_ADPCM_SAMPLE_BYTES);
+  const nibbles = SS88006_ADPCM_SAMPLE_BYTES * 2;
+  for (let sample = 0; sample < SS88006_ADPCM_SAMPLE_COUNT; sample++) {
+    let state = 0;
+    let dac = 0;
+    const cycles = 2 + (sample & 7);
+    let byte = 0;
+    for (let n = 0; n < nibbles; n++) {
+      const phase = ((n * cycles) / nibbles) % 1;
+      const triangle = phase < 0.5 ? phase * 2 : 2 - phase * 2;
+      const target = 8 + triangle * 495;
+      let bestNibble = 0;
+      let bestDistance = Infinity;
+      let bestDac = dac;
+      let bestState = state;
+      for (let nibble = 0; nibble < 16; nibble++) {
+        let nextDac = dac + SS88006_ADPCM_STEP_TABLE[state][nibble];
+        if (nextDac < 0) nextDac = 0;
+        else if (nextDac > 511) nextDac = 511;
+        const distance = Math.abs(nextDac - target);
+        if (distance < bestDistance) {
+          let nextState = state + SS88006_ADPCM_STATE_TABLE[nibble];
+          if (nextState < 0) nextState = 0;
+          else if (nextState > 15) nextState = 15;
+          bestDistance = distance;
+          bestNibble = nibble;
+          bestDac = nextDac;
+          bestState = nextState;
+        }
+      }
+      dac = bestDac;
+      state = bestState;
+      if (n & 1) {
+        byte |= bestNibble;
+        rom[sample * SS88006_ADPCM_SAMPLE_BYTES + (n >> 1)] = byte;
+        byte = 0;
+      } else {
+        byte = bestNibble << 4;
+      }
+    }
+  }
+  cachedDefaultAdpcmRom = rom;
+  return rom;
+}
+
+/** NEC uPD7755C/uPD7756C ADPCM speech channel model. */
+export class Mapper18Adpcm {
+  constructor(rom = null) {
+    this.rom = rom instanceof Uint8Array && rom.length > 0 ? rom : defaultSs88006AdpcmRom();
+    this.slotBytes = Math.max(1, Math.floor(this.rom.length / SS88006_ADPCM_SAMPLE_COUNT));
+    this.reset();
+  }
+
+  reset() {
+    this.resetAsserted = false;
+    this.resetApplied = false;
+    this.resetPulseCycles = 0;
+    this.startAsserted = false;
+    this.startInhibitCycles = 0;
+    this.sampleNumber = 0;
+    this.latchedSample = 0;
+    this.busy = false;
+    this.playing = false;
+    this.position = 0;
+    this.end = 0;
+    this.currentByte = 0;
+    this.nibbleHigh = true;
+    this.state = 0;
+    this.dac = 0;
+    this.output = 0;
+    this.clockAccumulator = 0;
+  }
+
+  /** Write the $F003 control register. */
+  writeControl(value) {
+    value &= 0xff;
+    const reset = (value & 0x01) !== 0;
+    const start = (value & 0x02) !== 0;
+    this.sampleNumber = (value >> 2) & 0x3f;
+    if (reset) {
+      if (!this.resetAsserted) {
+        this.resetAsserted = true;
+        this.resetPulseCycles = 0;
+        this.resetApplied = false;
+      }
+      this.startAsserted = start;
+      return;
+    }
+    if (this.resetAsserted) {
+      const heldLongEnough = this.resetPulseCycles >= SS88006_ADPCM_RESET_CYCLES;
+      this.resetAsserted = false;
+      this.resetPulseCycles = 0;
+      this.resetApplied = false;
+      if (heldLongEnough) {
+        this.stopPlayback();
+        this.startInhibitCycles = SS88006_ADPCM_START_INHIBIT_CYCLES;
+      }
+    }
+    const releasedStart = this.startAsserted && !start;
+    this.startAsserted = start;
+    if (releasedStart) {
+      if (this.startInhibitCycles > 0 || this.busy) return;
+      this.latchedSample = (value >> 2) & 0x3f;
+      this.startPlayback(this.latchedSample);
+    }
+  }
+
+  startPlayback(sampleNumber) {
+    const start = (sampleNumber & 0x3f) * this.slotBytes;
+    if (start >= this.rom.length) return;
+    this.position = start;
+    this.end = Math.min(this.rom.length, start + this.slotBytes);
+    this.currentByte = this.rom[this.position];
+    this.nibbleHigh = true;
+    this.state = 0;
+    this.dac = 0;
+    this.output = 0;
+    this.playing = true;
+    this.busy = true;
+    this.latchedSample = sampleNumber & 0x3f;
+    this.clockAccumulator = 0;
+  }
+
+  stopPlayback() {
+    this.playing = false;
+    this.busy = false;
+    this.output = 0;
+  }
+
+  /** Decode one 4-bit ADPCM nibble (high nibble first). */
+  clockNibble() {
+    if (!this.playing || this.position >= this.end) {
+      this.stopPlayback();
+      return;
+    }
+    const nibble = this.nibbleHigh
+      ? (this.currentByte >> 4) & 0x0f
+      : this.currentByte & 0x0f;
+    if (this.nibbleHigh) {
+      this.nibbleHigh = false;
+    } else {
+      this.nibbleHigh = true;
+      this.position += 1;
+      if (this.position < this.end) this.currentByte = this.rom[this.position];
+    }
+    let dac = this.dac + SS88006_ADPCM_STEP_TABLE[this.state][nibble];
+    if (dac < 0) dac = 0;
+    else if (dac > 511) dac = 511;
+    this.dac = dac;
+    let state = this.state + SS88006_ADPCM_STATE_TABLE[nibble];
+    if (state < 0) state = 0;
+    else if (state > 15) state = 15;
+    this.state = state;
+    this.output = (dac >> 5) & 0x0f;
+    if (this.position >= this.end) this.stopPlayback();
+  }
+
+  /** Advance the speech chip by CPU cycles (including DMA cycles). */
+  advanceCpuCycles(cycles) {
+    const count = Math.max(0, Math.trunc(Number(cycles) || 0));
+    if (count === 0) return;
+    if (this.resetAsserted) {
+      this.resetPulseCycles += count;
+      if (!this.resetApplied && this.resetPulseCycles >= SS88006_ADPCM_RESET_CYCLES) {
+        this.resetApplied = true;
+        this.stopPlayback();
+        this.state = 0;
+        this.dac = 0;
+        this.output = 0;
+        this.clockAccumulator = 0;
+      }
+      return;
+    }
+    let remaining = count;
+    if (this.startInhibitCycles > 0) {
+      const consumed = Math.min(remaining, this.startInhibitCycles);
+      this.startInhibitCycles -= consumed;
+      remaining -= consumed;
+      if (remaining === 0) return;
+    }
+    if (!this.playing) return;
+    this.clockAccumulator += remaining;
+    const period = SS88006_ADPCM_CPU_CLOCK / SS88006_ADPCM_SAMPLE_RATE;
+    while (this.playing && this.clockAccumulator >= period) {
+      this.clockAccumulator -= period;
+      this.clockNibble();
+    }
+  }
+
+  saveState() {
+    return {
+      resetAsserted: this.resetAsserted,
+      resetApplied: this.resetApplied,
+      resetPulseCycles: this.resetPulseCycles,
+      startAsserted: this.startAsserted,
+      startInhibitCycles: this.startInhibitCycles,
+      sampleNumber: this.sampleNumber,
+      latchedSample: this.latchedSample,
+      busy: this.busy,
+      playing: this.playing,
+      position: this.position,
+      end: this.end,
+      currentByte: this.currentByte,
+      nibbleHigh: this.nibbleHigh,
+      state: this.state,
+      dac: this.dac,
+      output: this.output,
+      clockAccumulator: this.clockAccumulator,
+    };
+  }
+
+  loadState(state) {
+    if (!state) {
+      this.reset();
+      return;
+    }
+    this.resetAsserted = !!state.resetAsserted;
+    this.resetApplied = !!state.resetApplied;
+    this.resetPulseCycles = state.resetPulseCycles ?? 0;
+    this.startAsserted = !!state.startAsserted;
+    this.startInhibitCycles = state.startInhibitCycles ?? 0;
+    this.sampleNumber = (state.sampleNumber ?? 0) & 0x3f;
+    this.latchedSample = (state.latchedSample ?? 0) & 0x3f;
+    this.busy = !!state.busy;
+    this.playing = !!state.playing;
+    this.position = state.position ?? 0;
+    this.end = state.end ?? 0;
+    this.currentByte = state.currentByte ?? 0;
+    this.nibbleHigh = state.nibbleHigh ?? true;
+    this.state = Math.max(0, Math.min(15, state.state ?? 0));
+    this.dac = Math.max(0, Math.min(511, state.dac ?? 0));
+    this.output = Math.max(0, Math.min(15, state.output ?? 0));
+    this.clockAccumulator = Number.isFinite(state.clockAccumulator) ? state.clockAccumulator : 0;
+  }
+}
 
 const MIRRORING_MODES = Object.freeze(['horizontal', 'vertical', 'single', 'single-high']);
 
@@ -73,6 +347,8 @@ export class Mapper18 extends Mapper {
     this.chrBanks = cartridge.hasChrRam
       ? Math.max(1, Math.floor(cartridge.chrRam.length / 1024))
       : cartridge.chrRom.length / 1024;
+    this.adpcm = new Mapper18Adpcm(cartridge.adpcmRom ?? null);
+    this._audioMix = { mapper18Adpcm: 0 };
     this.reset();
   }
 
@@ -90,11 +366,21 @@ export class Mapper18 extends Mapper {
     this.mirroringMode = MIRRORING_MODES.indexOf(this.cartridge.mirroring);
     if (this.mirroringMode < 0) this.mirroringMode = 0;
     this.soundRegister = 0;
+    this.adpcm.reset();
+    this._audioMix.mapper18Adpcm = 0;
     this.restoreMirroring(this.cartridge.mirroring);
   }
 
   get irqLine() {
     return this.irqPending;
+  }
+
+  get audioMix() {
+    return this._audioMix;
+  }
+
+  get audioLevel() {
+    return this.adpcm.output;
   }
 
   openBusByte() {
@@ -198,6 +484,8 @@ export class Mapper18 extends Mapper {
         break;
       case 0xf003:
         this.soundRegister = value;
+        this.adpcm.writeControl(value);
+        this._audioMix.mapper18Adpcm = this.adpcm.output;
         break;
       default:
         break;
@@ -230,19 +518,23 @@ export class Mapper18 extends Mapper {
       (this.irqReloadNibbles[3] << 12);
   }
 
-  /** Advance the CPU-cycle IRQ countdown by `cycles` cycles. */
+  /** Advance the CPU-cycle IRQ countdown and ADPCM channel by `cycles`. */
   advanceCpuCycles(cycles) {
     if (!(cycles > 0)) return;
     const steps = Math.trunc(cycles);
-    if (!this.irqEnabled) return;
-    const mask = this.irqMask & 0xffff;
-    const upperMask = (~mask) & 0xffff;
-    for (let i = 0; i < steps; i++) {
-      const low = this.irqCounter & mask;
-      const next = (low - 1) & mask;
-      this.irqCounter = (this.irqCounter & upperMask) | next;
-      if (low === 0) this.irqPending = true;
+    if (steps <= 0) return;
+    if (this.irqEnabled) {
+      const mask = this.irqMask & 0xffff;
+      const upperMask = (~mask) & 0xffff;
+      for (let i = 0; i < steps; i++) {
+        const low = this.irqCounter & mask;
+        const next = (low - 1) & mask;
+        this.irqCounter = (this.irqCounter & upperMask) | next;
+        if (low === 0) this.irqPending = true;
+      }
     }
+    this.adpcm.advanceCpuCycles(steps);
+    this._audioMix.mapper18Adpcm = this.adpcm.output;
   }
 
   /** Map a PPU pattern address to its 1 KiB CHR bank register. */
@@ -282,6 +574,7 @@ export class Mapper18 extends Mapper {
       irqMask: this.irqMask,
       irqPending: this.irqPending,
       soundRegister: this.soundRegister,
+      adpcm: this.adpcm.saveState(),
     };
   }
 
@@ -311,6 +604,9 @@ export class Mapper18 extends Mapper {
     this.irqPending = !!state.irqPending;
     this.wramProtect = (state.wramProtect ?? 0) & 0x03;
     this.soundRegister = (state.soundRegister ?? 0) & 0xff;
+    if (state.adpcm) this.adpcm.loadState(state.adpcm);
+    else this.adpcm.reset();
+    this._audioMix.mapper18Adpcm = this.adpcm.output;
     const mirroring =
       state.mirroring ??
       (Number.isInteger(state.mirroringMode) ? MIRRORING_MODES[state.mirroringMode & 0x03] : undefined) ??

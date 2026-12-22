@@ -35,6 +35,7 @@ import { Mapper } from './Mapper.js';
 
 /** Register-select wiring: [chip A0 <- CPU bit, chip A1 <- CPU bit]. */
 export const VRC_WIRINGS = Object.freeze({
+  VRC2a: Object.freeze([1, 0]),
   VRC2b: Object.freeze([0, 1]),
   VRC2c: Object.freeze([1, 0]),
   VRC4a: Object.freeze([1, 2]),
@@ -55,6 +56,8 @@ export class Vrc2Base extends Mapper {
    *   isVrc2: boolean,
    *   wirings: string[],
    *   vrc2Ram?: boolean,
+   *   vrc2Latch?: boolean,
+   *   chrShift?: number,
    *   maxPrg?: number,
    *   maxChr?: number,
    * }} options
@@ -66,6 +69,10 @@ export class Vrc2Base extends Mapper {
     this.isVrc4 = !this.isVrc2;
     this.wirings = options.wirings.slice();
     this.vrc2Ram = !!options.vrc2Ram;
+    this.hasVrc2Latch = options.vrc2Latch !== false;
+    // VRC2a (mapper 22) loses register bit 0 on the CHR bank outputs:
+    // the effective 1 KiB bank is (low | high << 4) >> 1 (7-bit, 128 KiB).
+    this.chrShift = options.chrShift ?? 0;
     this.maxPrg = options.maxPrg ?? 0x40000;
     this.maxChr = options.maxChr ?? (this.isVrc2 ? 0x40000 : 0x80000);
 
@@ -150,7 +157,9 @@ export class Vrc2Base extends Mapper {
       if (this.isVrc2) {
         if (this.vrc2Ram) return this.readPrgRam(address - 0x6000);
         if (address < 0x7000) {
-          return (this.readOpenBus() & 0xfe) | (this.vrc2Latch & 1);
+          if (this.hasVrc2Latch) return (this.readOpenBus() & 0xfe) | (this.vrc2Latch & 1);
+          // VRC2a/351618 ties the EEPROM data pin low: D0 reads 0, upper bits open bus.
+          return this.readOpenBus() & 0xfe;
         }
         return this.readOpenBus();
       }
@@ -183,7 +192,7 @@ export class Vrc2Base extends Mapper {
       if (this.isVrc2) {
         if (this.vrc2Ram) {
           this.writePrgRam(address - 0x6000, value);
-        } else if (address < 0x7000) {
+        } else if (address < 0x7000 && this.hasVrc2Latch) {
           this.vrc2Latch = value & 1;
         }
       } else if (this.wramEnabled) {
@@ -269,7 +278,8 @@ export class Vrc2Base extends Mapper {
   /** 1 KiB CHR bank index for a PPU pattern address. */
   chrBankFor(address) {
     const window = (address >> 10) & 7;
-    const bank = this.chrLow[window] | (this.chrHigh[window] << 4);
+    let bank = this.chrLow[window] | (this.chrHigh[window] << 4);
+    if (this.chrShift) bank >>= this.chrShift;
     return bank % this.chrBanks;
   }
 
@@ -328,6 +338,7 @@ export class Vrc2Base extends Mapper {
       prgSwap: this.prgSwap,
       wramEnabled: this.wramEnabled,
       vrc2Latch: this.vrc2Latch,
+      chrShift: this.chrShift,
       chrLow: Array.from(this.chrLow),
       chrHigh: Array.from(this.chrHigh),
       mirroring: this.mirroring,

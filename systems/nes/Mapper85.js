@@ -43,8 +43,14 @@
  *   activity (`vrc7ActiveChannels`, `vrc7Level`); no APU file is touched
  *   here, the main integration mixes these fields as expansion audio.
  *
- * Known simplifications: the 6/42-cycle inter-write delay isn't enforced
- * (Mesen also writes immediately), the 49716 Hz channel scan is treated as
+ * Audio write timing: the VRC7 register interface requires 6 CPU cycles of
+ * quiet time after a write to $9010 (register select) and 42 CPU cycles after
+ * a write to $9030 (data), before any further $9010/$9030 access. Writes in
+ * that busy window are ignored and counted in `audioRejectedWrites`; the
+ * exact CPU write cycle is used when Nes provides `cpuCycleProvider`, and
+ * `advanceCpuCycles()` clocks the same window for standalone callers.
+ *
+ * Known simplifications: the 49716 Hz channel scan is treated as
  * simultaneous sample mixing, and exact OPLL dB tables/LFO waveforms are
  * approximated by deterministic linear envelopes and sine LFOs. VRC7b
  * (submapper 1) lacks the audio resonator on real boards; both board
@@ -63,6 +69,9 @@ export const VRC7_BUILTIN_PATCH_COUNT = 15;
 export const VRC7_SAMPLE_RATE = 49716;
 export const VRC7_CPU_CLOCK = 1789773;
 export const VRC7_SAMPLE_CYCLES = VRC7_CPU_CLOCK / VRC7_SAMPLE_RATE;
+/** NESdev VRC7 audio-port quiet windows in CPU cycles. */
+export const VRC7_SELECT_DELAY_CYCLES = 6;
+export const VRC7_DATA_DELAY_CYCLES = 42;
 
 /** Multiplier table from the VRC7/OPLL manual (0-15). */
 export const VRC7_MULTIPLIER_TABLE = Object.freeze([
@@ -128,6 +137,28 @@ export function decodeVrc7Patch(bytes) {
 const PATCH_TABLE = Object.freeze(VRC7_PATCH_ROM.map(decodeVrc7Patch));
 /** Fixed carrier phase-modulation depth (radians) for the 2-op FM pair. */
 export const VRC7_CARRIER_MOD_INDEX = 2 * Math.PI;
+
+// Precomputed tables for the exact same arithmetic as the original inline
+// expressions. Reusing them avoids Math.pow/round per channel per sample.
+const VRC7_PHASE_DIVISOR = Object.freeze(Array.from({ length: 8 }, (_, octave) => 2 ** (19 - octave)));
+const VRC7_ATTACK_INV = Object.freeze(Array.from({ length: 16 }, (_, rate) =>
+  1 / Math.max(1, Math.round(18000 / (1 + rate * rate)))));
+const VRC7_DECAY_TICKS = Object.freeze(Array.from({ length: 16 }, (_, rate) =>
+  Math.max(1, Math.round(30000 / (1 + rate * rate)))));
+const VRC7_RELEASE_INV = Object.freeze(Array.from({ length: 16 }, (_, rate) =>
+  1 / Math.max(1, Math.round(40000 / (1 + rate * rate)))));
+const VRC7_SUSTAIN_LEVELS = Object.freeze(Array.from({ length: 16 }, (_, level) =>
+  10 ** (-(level * 3) / 20)));
+const VRC7_DECAY_STEP = Object.freeze(Array.from({ length: 16 }, (_, rate) =>
+  Object.freeze(Array.from({ length: 16 }, (_, level) =>
+    (1 - VRC7_SUSTAIN_LEVELS[level]) / VRC7_DECAY_TICKS[rate]))));
+const VRC7_MOD_LEVEL_GAIN = Object.freeze(Array.from({ length: 64 }, (_, level) =>
+  10 ** (-(level * 0.75) / 20)));
+const VRC7_CARRIER_VOLUME_GAIN = Object.freeze(Array.from({ length: 16 }, (_, volume) =>
+  10 ** (-(volume * 3) / 20)));
+const VRC7_KSL_GAIN = Object.freeze(Array.from({ length: 4 }, (_, kk) =>
+  Object.freeze(Array.from({ length: 8 }, (_, octave) =>
+    kk === 0 ? 1 : 10 ** (-(kk * Math.max(0, octave - 1) * 1.5) / 20)))));
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
@@ -303,7 +334,8 @@ export class Vrc7Audio {
 
     for (let ch = 0; ch < VRC7_CHANNEL_COUNT; ch++) {
       const channel = this.channels[ch];
-      const patch = this.decodedPatchForChannel(channel);
+      const inst = channel.instrument & 0x0f;
+      const patch = inst === 0 ? this._cachedCustomPatch : PATCH_TABLE[inst];
       const active = channel.trigger || channel.envelope.car.stage !== 'off';
       if (!active || channel.volume === undefined) {
         channel.output = 0;
@@ -342,7 +374,8 @@ export class Vrc7Audio {
       if (patch.carrier.vibrato || patch.modulator.vibrato) {
         vibratoScale += vibrato * 0.005;
       }
-      const phaseStep = (fnum / (2 ** (19 - base))) * vibratoScale;
+      const phaseDivisor = VRC7_PHASE_DIVISOR[base] ?? 2 ** (19 - base);
+      const phaseStep = (fnum / phaseDivisor) * vibratoScale;
       const modStep = phaseStep * patch.modulator.multiplier;
       const carStep = phaseStep * patch.carrier.multiplier;
 
@@ -351,25 +384,31 @@ export class Vrc7Audio {
       const modIndex = VRC7_CARRIER_MOD_INDEX;
       const fb = VRC7_FEEDBACK_TABLE[patch.carrier.feedback & 0x07];
       const fbInput = (channel.prevMod1 + channel.prevMod2) * 0.5 * fb;
-      if (!forceZeroPhase) {
-        channel.modPhase += modStep;
-        channel.modPhase -= Math.floor(channel.modPhase);
-      }
+      channel.modPhase += modStep;
+      channel.modPhase -= Math.floor(channel.modPhase);
       const modEnv = forceEnvelope ? 1 : channel.envelope.mod.level;
-      const modKsl = keyLevelScaleGain(patch.modulator.keyLevelScale, base);
-      const modLevel = 10 ** (-(patch.modulator.outputLevel * 0.75) / 20);
-      const modWave = operatorWave(channel.modPhase + fbInput, patch.modulator.waveform);
+      const modKsl = VRC7_KSL_GAIN[patch.modulator.keyLevelScale & 0x03]?.[base & 0x07] ??
+        keyLevelScaleGain(patch.modulator.keyLevelScale, base);
+      const modLevel = VRC7_MOD_LEVEL_GAIN[patch.modulator.outputLevel & 0x3f] ??
+        10 ** (-(patch.modulator.outputLevel * 0.75) / 20);
+      const modPhase = channel.modPhase + fbInput;
+      const modRem = ((modPhase % 1) + 1) % 1;
+      let modWave = Math.sin(2 * Math.PI * modRem);
+      if (patch.modulator.waveform & 1) modWave = modWave > 0 ? modWave : 0;
       let modOut = modWave * modEnv * modKsl * modLevel;
       if (patch.modulator.tremolo) modOut *= 1 - 0.16 * tremoloAm;
 
-      if (!forceZeroPhase) {
-        channel.carPhase += carStep;
-        channel.carPhase -= Math.floor(channel.carPhase);
-      }
+      channel.carPhase += carStep;
+      channel.carPhase -= Math.floor(channel.carPhase);
       const carEnv = forceEnvelope ? 1 : channel.envelope.car.level;
-      const carKsl = keyLevelScaleGain(patch.carrier.keyLevelScale, base);
-      const carVolumeGain = 10 ** (-(channel.volume * 3) / 20);
-      const carWave = operatorWave(channel.carPhase + modOut * modIndex, patch.carrier.waveform);
+      const carKsl = VRC7_KSL_GAIN[patch.carrier.keyLevelScale & 0x03]?.[base & 0x07] ??
+        keyLevelScaleGain(patch.carrier.keyLevelScale, base);
+      const carVolumeGain = VRC7_CARRIER_VOLUME_GAIN[channel.volume] ??
+        10 ** (-(channel.volume * 3) / 20);
+      const carPhase = channel.carPhase + modOut * modIndex;
+      const carRem = ((carPhase % 1) + 1) % 1;
+      let carWave = Math.sin(2 * Math.PI * carRem);
+      if (patch.carrier.waveform & 1) carWave = carWave > 0 ? carWave : 0;
       let carOut = carWave * carEnv * carKsl * carVolumeGain;
       if (patch.carrier.tremolo) carOut *= 1 - 0.16 * tremoloAm;
 
@@ -382,35 +421,32 @@ export class Vrc7Audio {
   }
 
   advanceOperatorEnvelope(channel, op, which, octave, forceEnvelope) {
-    const env = channel.envelope[which];
+    const env = which === 'mod' ? channel.envelope.mod : channel.envelope.car;
     const rateOffset = op.keyRateScale ? octave * 2 : Math.floor(octave / 2);
-    const effectiveRate = (rate) => Math.min(15, Math.max(0, rate + rateOffset));
     if (env.stage === 'off') {
       env.level = 0;
       return;
     }
-    if (forceEnvelope) {
-      // Test register bit 0: envelopes keep running but output is forced to
-      // full volume; keep the stage machine intact without changing level.
-    }
     if (env.stage === 'attack') {
-      const ar = effectiveRate(op.attackRate);
+      let ar = op.attackRate + rateOffset;
+      if (ar > 15) ar = 15;
+      else if (ar < 0) ar = 0;
       if (ar === 0) return; // attack halted, output stays silent
-      const ticks = Math.max(1, Math.round(18000 / (1 + ar * ar)));
-      env.level += 1 / ticks;
+      env.level += VRC7_ATTACK_INV[ar];
       if (env.level >= 1) {
         env.level = 1;
         env.stage = 'decay';
       }
     } else if (env.stage === 'decay') {
-      const dr = effectiveRate(op.decayRate);
-      const sustainLevel = 10 ** (-(op.sustainLevel * 3) / 20);
+      let dr = op.decayRate + rateOffset;
+      if (dr > 15) dr = 15;
+      else if (dr < 0) dr = 0;
+      const sustainLevel = VRC7_SUSTAIN_LEVELS[op.sustainLevel & 0x0f];
       if (dr === 0) {
         env.stage = op.sustain ? 'sustain' : 'release';
         return;
       }
-      const ticks = Math.max(1, Math.round(30000 / (1 + dr * dr)));
-      env.level -= (1 - sustainLevel) / ticks;
+      env.level -= VRC7_DECAY_STEP[dr][op.sustainLevel & 0x0f];
       if (env.level <= sustainLevel) {
         env.level = sustainLevel;
         if (op.sustain) env.stage = 'sustain';
@@ -419,11 +455,16 @@ export class Vrc7Audio {
     } else if (env.stage === 'sustain') {
       // Hold until key-off (or until a patch without sustain auto-releases).
     } else if (env.stage === 'release') {
-      let rr = effectiveRate(op.releaseRate);
-      if (which === 'car' && channel.sustain) rr = effectiveRate(5);
+      let rr;
+      if (which === 'car' && channel.sustain) {
+        rr = 5 + rateOffset;
+      } else {
+        rr = op.releaseRate + rateOffset;
+      }
+      if (rr > 15) rr = 15;
+      else if (rr < 0) rr = 0;
       if (rr === 0) return; // release halted
-      const ticks = Math.max(1, Math.round(40000 / (1 + rr * rr)));
-      env.level -= 1 / ticks;
+      env.level -= VRC7_RELEASE_INV[rr];
       if (env.level <= 0) {
         env.level = 0;
         env.stage = 'off';
@@ -440,8 +481,9 @@ export class Vrc7Audio {
       const value = this.channelOutput[i] || 0;
       channels[i] = value;
       sum += value;
-      absSum += Math.abs(value);
-      if (Math.abs(value) > 1e-6) active += 1;
+      const abs = Math.abs(value);
+      absSum += abs;
+      if (abs > 1e-6) active += 1;
     }
     this._mix.vrc7Mix = sum / VRC7_CHANNEL_COUNT;
     this._mix.vrc7ActiveChannels = active;
@@ -450,11 +492,10 @@ export class Vrc7Audio {
   }
 
   get audioMix() {
-    return this.refreshMix();
+    return this._mix;
   }
 
   get audioLevel() {
-    this.refreshMix();
     return this._mix.vrc7Mix;
   }
 
@@ -598,6 +639,9 @@ export class Mapper85 extends Mapper {
     this.irqAckOnAck = false;
     this.irqPending = false;
     this.irqPrescaler = 341;
+    this.audioCpuCycles = 0;
+    this.audioBusyCycles = 0;
+    this.audioRejectedWrites = 0;
     this.audio.reset();
     this.restoreMirroring(this.cartridge.mirroring);
   }
@@ -616,6 +660,30 @@ export class Mapper85 extends Mapper {
 
   openBusByte() {
     return typeof this.openBus === 'function' ? this.openBus() & 0xff : 0;
+  }
+
+  /** Current CPU cycle, using the exact write cycle when Nes provides it. */
+  currentCpuCycle() {
+    if (typeof this.cpuCycleProvider === 'function') {
+      const value = this.cpuCycleProvider();
+      if (Number.isFinite(value)) return Math.floor(value);
+    }
+    return this.audioCpuCycles;
+  }
+
+  /** Remaining quiet cycles at the actual CPU write cycle. */
+  audioQuietAtWrite(cycle) {
+    // The CPU computes the write cycle before Nes advances the APU/mapper by
+    // the instruction's cycles, so the write can be up to one instruction
+    // ahead of audioCpuCycles. Include that in-flight offset when checking.
+    const pending = Math.max(0, Math.min(8, cycle - this.audioCpuCycles));
+    return this.audioBusyCycles - pending;
+  }
+
+  /** Queue one accepted audio port write and start its quiet window. */
+  acceptAudioWrite(cycle, quietCycles) {
+    const offset = Math.max(0, Math.min(8, cycle - this.audioCpuCycles));
+    this.audioBusyCycles = quietCycles + offset;
   }
 
   prgRamEnabled() {
@@ -667,10 +735,26 @@ export class Mapper85 extends Mapper {
         this.prgBankRegs[2] = value & 0x3f;
         break;
       case 0x9010:
-        if (!this.audioMuted) this.audio.writeSelect(value);
+        if (!this.audioMuted) {
+          const cycle = this.currentCpuCycle();
+          if (this.audioQuietAtWrite(cycle) > 0) {
+            this.audioRejectedWrites += 1;
+          } else {
+            this.audio.writeSelect(value);
+            this.acceptAudioWrite(cycle, VRC7_SELECT_DELAY_CYCLES);
+          }
+        }
         break;
       case 0x9030:
-        if (!this.audioMuted) this.audio.writeData(value);
+        if (!this.audioMuted) {
+          const cycle = this.currentCpuCycle();
+          if (this.audioQuietAtWrite(cycle) > 0) {
+            this.audioRejectedWrites += 1;
+          } else {
+            this.audio.writeData(value);
+            this.acceptAudioWrite(cycle, VRC7_DATA_DELAY_CYCLES);
+          }
+        }
         break;
       case 0xa000:
         this.chrBankRegs[0] = value;
@@ -770,7 +854,18 @@ export class Mapper85 extends Mapper {
   advanceCpuCycles(cycles) {
     const count = Math.max(0, Math.trunc(Number(cycles) || 0));
     if (count === 0) return;
-    for (let i = 0; i < count; i++) this.clockIrqCycle();
+    this.audioCpuCycles += count;
+    if (this.audioBusyCycles > 0) {
+      this.audioBusyCycles -= count;
+      if (this.audioBusyCycles < 0) this.audioBusyCycles = 0;
+    }
+    if (this.irqEnable) {
+      if (this.irqMode) {
+        for (let i = 0; i < count; i++) this.clockIrqCounter();
+      } else {
+        for (let i = 0; i < count; i++) this.clockIrqCycle();
+      }
+    }
     this.audio.sampleAccumulator += count;
     while (this.audio.sampleAccumulator >= VRC7_SAMPLE_CYCLES) {
       this.audio.sampleAccumulator -= VRC7_SAMPLE_CYCLES;
@@ -818,6 +913,8 @@ export class Mapper85 extends Mapper {
       irqAckOnAck: this.irqAckOnAck,
       irqPending: this.irqPending,
       irqPrescaler: this.irqPrescaler,
+      audioBusyCycles: this.audioBusyCycles,
+      audioRejectedWrites: this.audioRejectedWrites,
       audio: this.audio.saveState(),
     };
   }
@@ -839,6 +936,12 @@ export class Mapper85 extends Mapper {
     this.irqAckOnAck = !!state.irqAckOnAck;
     this.irqPending = !!state.irqPending;
     this.irqPrescaler = Number.isFinite(state.irqPrescaler) ? state.irqPrescaler : 341;
+    this.audioBusyCycles = Number.isFinite(state.audioBusyCycles)
+      ? Math.max(0, Math.trunc(state.audioBusyCycles))
+      : 0;
+    this.audioRejectedWrites = Number.isFinite(state.audioRejectedWrites)
+      ? Math.max(0, Math.trunc(state.audioRejectedWrites))
+      : 0;
     if (state.audio) this.audio.loadState(state.audio);
     this.restoreMirroring(state.mirroring ?? this.cartridge.mirroring);
   }

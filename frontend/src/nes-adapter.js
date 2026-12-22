@@ -7,7 +7,7 @@
 // Bridge:
 //   - ROM loading goes through core/Cartridge.js (RomLoader + RomFormat for
 //     iNES/NES 2.0 from systems/nes/InesParser.js via registerNesRomFormat).
-//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0-7, 9-11, 16, 18, 19, 21, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; mapper 4 covers NES 2.0 submitters 0-5 including MMC6, T9552 and $A000 bit-3 four-screen).
+//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0-7, 9-11, 16, 18, 19, 21, 22, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; mapper 4 covers NES 2.0 submitters 0-5 including MMC6, T9552 and $A000 bit-3 four-screen).
 //   - Input masks, framebuffers, save states and debugger data are translated
 //     below.
 //
@@ -55,7 +55,7 @@
 //   - Disassembler: uses the OPCODES table (151 official + 105 unofficial
 //     opcodes) from systems/nes/Cpu6502.js; JAM/KIL decode as 'JAM' and the
 //     other unofficial opcodes use their real names and lengths.
-//   - Mappers: the core implements 0-7, 9, 10, 11, 16, 18, 19, 21, 23, 24,
+//   - Mappers: the core implements 0-7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24,
 //     25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210,
 //     215 and 232 (NROM, MMC1, UxROM, CNROM, MMC3/MMC6 with NES 2.0 submitters
 //     0-5 and $A000 bit-3 four-screen, MMC5, MMC3 clone, AxROM, MMC2, MMC4,
@@ -211,7 +211,7 @@ export class NesAdapter {
   static coreInfo = Object.freeze({
     id: 'nes',
     name: 'NES',
-    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-7, 9-11, 16, 18, 19, 21, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; MMC6, T9552 and 4-screen subtype) from core/ + systems/nes/.',
+    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-7, 9-11, 16, 18, 19, 21, 22, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; MMC6, T9552 and 4-screen subtype) from core/ + systems/nes/.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,

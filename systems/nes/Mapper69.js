@@ -39,21 +39,27 @@
  *   the same period rule and supplies a 5-bit level mapped to 4-bit volume
  *   units for the APU mixer.
  * - `audioMix` exposes `sunsoftPulse1`, `sunsoftPulse2`, `sunsoftPulse3`
- *   as final channel outputs in 0..15 units (tone/noise gating, volume and
- *   envelope applied, then filtered/compressed by the amplifier model), plus
- *   `sunsoftNoise` (0 or 15) as a raw noise LFSR monitor. Noise is already
- *   folded into the pulse outputs according to register $07; do not add
- *   `sunsoftNoise` separately to the mix. `audioLevel` is the sum of the
- *   three channel outputs (0..45).
- * - Amplifier approximation: the three linear channel levels pass through a
- *   first-order 12 kHz low-pass filter clocked once per 16-CPU-cycle
- *   generator tick, followed by a deterministic common-gain compressor with
- *   a 14-unit threshold and 2.7:1 ratio, instantaneous attack and a 30 ms
- *   exponential release (NESdev/rainwarrior measurements: a single channel
- *   is linear up to volume 14, volume 15 and multi-channel sums compress,
- *   and the amplifier recovers in about 30 ms). This is an approximation of
- *   the analog amplifier; the AC-coupling high-pass is not applied because
- *   the APU expansion contract uses unipolar 0..15 channel levels.
+ *   as signed channel outputs in -15..15 units (tone/noise gating, volume,
+ *   envelope, logarithmic DAC, AC coupling and soft-knee amplifier applied),
+ *   plus `sunsoftMix` (signed sum, -45..45) and `sunsoftNoise` (0 or 15) as
+ *   a raw noise LFSR monitor. Noise is already folded into the channel
+ *   outputs according to register $07; do not add `sunsoftNoise` separately
+ *   to the mix. `audioLevel` is `sunsoftMix`.
+ * - Amplifier model (analog 5B output path, updated once per 16-CPU-cycle
+ *   generator tick):
+ *   1. Each channel uses a 32-step logarithmic DAC, 1.5 dB per step. Volume
+ *      v > 0 selects DAC level 2v+1 (volume 15 = level 31 = 0 dB); levels 0
+ *      and 1 are muted. The envelope unit replaces the volume field with its
+ *      raw 5-bit level.
+ *   2. The three channels are summed linearly after a first-order ~20 Hz
+ *      AC-coupling high-pass per channel.
+ *   3. The sum passes a static soft-knee nonlinearity: threshold is twice
+ *      the volume-12 amplitude (`2.24 * 10 ** (-9/20)`, about 0.7947) and
+ *      ratio 2.7:1 (`g = (1 + excess/threshold) ** (1/2.7 - 1)`). There is
+ *      no gain memory/release state in this static curve.
+ *   4. A shared ~12 Hz output high-pass removes DC before scaling by 15.
+ *   The result is bipolar, so `mixExpansionAudio` consumes `sunsoftMix`
+ *   directly with its original nonlinear pulse mixer curve.
  * - I/O ports A/B are YM2149F registers $0E/$0F. Register $07 bits 6/7
  *   select output (1) or input (0) for port A/B; port output latches live in
  *   registers $0E/$0F and unconnected inputs read high via pull-ups (0xFF).
@@ -68,18 +74,22 @@ export const SUNSOFT5B_TONE_DIVIDER = 16;
 export const SUNSOFT5B_CHANNELS = 3;
 export const SUNSOFT5B_REGISTERS = 16;
 export const SUNSOFT5B_CPU_CLOCK_HZ = 1789773;
-export const SUNSOFT5B_FILTER_CUTOFF_HZ = 12000;
-export const SUNSOFT5B_COMPRESSOR_THRESHOLD = 14;
-export const SUNSOFT5B_COMPRESSOR_RATIO = 2.7;
-export const SUNSOFT5B_COMPRESSOR_RELEASE_SECONDS = 0.03;
+export const SUNSOFT5B_DAC_STEPS = 32;
+export const SUNSOFT5B_DAC_STEP_DB = 1.5;
+export const SUNSOFT5B_HIGHPASS_HZ = 20;
+export const SUNSOFT5B_OUTPUT_HIGHPASS_HZ = 12;
+export const SUNSOFT5B_AMPLIFIER_THRESHOLD = 2.24 * 10 ** (-9 / 20);
+export const SUNSOFT5B_AMPLIFIER_RATIO = 2.7;
+export const SUNSOFT5B_OUTPUT_SCALE = 15;
 const SUNSOFT5B_TICK_SECONDS = SUNSOFT5B_TONE_DIVIDER / SUNSOFT5B_CPU_CLOCK_HZ;
-export const SUNSOFT5B_FILTER_ALPHA =
-  SUNSOFT5B_TICK_SECONDS /
-  (1 / (2 * Math.PI * SUNSOFT5B_FILTER_CUTOFF_HZ) + SUNSOFT5B_TICK_SECONDS);
-export const SUNSOFT5B_COMPRESSOR_RELEASE_ALPHA =
-  1 - Math.exp(-SUNSOFT5B_TICK_SECONDS / SUNSOFT5B_COMPRESSOR_RELEASE_SECONDS);
-/** Below this filter level the floating-point decay snaps to exact silence. */
-export const SUNSOFT5B_FILTER_FLOOR = 0.01;
+function highpassAlpha(cutoffHz) {
+  return 1 / (1 + 2 * Math.PI * cutoffHz * SUNSOFT5B_TICK_SECONDS);
+}
+export const SUNSOFT5B_HIGHPASS_ALPHA = highpassAlpha(SUNSOFT5B_HIGHPASS_HZ);
+export const SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA = highpassAlpha(SUNSOFT5B_OUTPUT_HIGHPASS_HZ);
+/** DAC level 0/1 mute, then 30 levels of 1.5 dB down to level 31 = 0 dB. */
+export const SUNSOFT5B_DAC_LEVELS = Object.freeze(Array.from({ length: SUNSOFT5B_DAC_STEPS }, (_, level) =>
+  level <= 1 ? 0 : 10 ** (-((SUNSOFT5B_DAC_STEPS - 1 - level) * SUNSOFT5B_DAC_STEP_DB) / 20)));
 
 const MIRRORING_MODES = Object.freeze(['vertical', 'horizontal', 'single', 'single-high']);
 
@@ -107,9 +117,21 @@ export class Sunsoft5bAudio {
     this.envelopeLevel = 31;
     this.envelopeDirection = -1;
     this.envelopeFinished = false;
-    // Amplifier filter state (per channel 0..15) and common compressor gain.
-    this.filterState = [0, 0, 0];
-    this.compressorGain = 1;
+    // Analog output path state: per-channel ~20 Hz AC coupling, static
+    // soft-knee nonlinearity (no memory), shared ~12 Hz output AC coupling.
+    this.channelHighPassInput = [0, 0, 0];
+    this.channelHighPassOutput = [0, 0, 0];
+    this.outputHighPassInput = 0;
+    this.outputHighPassOutput = 0;
+    this.channelMix = [0, 0, 0];
+    this.mixTotal = 0;
+    this._audioMix = Object.freeze({
+      sunsoftPulse1: 0,
+      sunsoftPulse2: 0,
+      sunsoftPulse3: 0,
+      sunsoftNoise: 0,
+      sunsoftMix: 0,
+    });
     // YM2149F port A/B input pin states (unconnected TTL pull-ups read high).
     this.portInputs = [0xff, 0xff];
   }
@@ -230,49 +252,80 @@ export class Sunsoft5bAudio {
     return this.channelVolume(ch);
   }
 
-  /** Apply one amplifier-model update after the 16-cycle generator tick. */
+  /** DAC level selected by volume/envelope for a channel (0..31). */
+  channelDacLevel(channel) {
+    const value = this.registers[8 + (channel & 3)] & 0x1f;
+    if ((value & 0x10) !== 0) return this.envelopeLevel & 0x1f;
+    const volume = value & 0x0f;
+    if (volume === 0) return 0;
+    return Math.min(31, 2 * volume + 1);
+  }
+
+  /** Logarithmic DAC amplitude of a gated channel (0..1). */
+  channelAmplitude(channel) {
+    if (this.channelOutput(channel) === 0) return 0;
+    return SUNSOFT5B_DAC_LEVELS[this.channelDacLevel(channel)] ?? 0;
+  }
+
+  /** Apply one analog-path update after the 16-cycle generator tick. */
   updateAmplifier() {
     let sum = 0;
     for (let ch = 0; ch < SUNSOFT5B_CHANNELS; ch++) {
-      const raw = this.channelOutput(ch);
-      let filtered = this.filterState[ch] + (raw - this.filterState[ch]) * SUNSOFT5B_FILTER_ALPHA;
-      if (filtered < SUNSOFT5B_FILTER_FLOOR) filtered = 0;
-      this.filterState[ch] = filtered;
-      sum += filtered;
+      const amplitude = this.channelAmplitude(ch);
+      const previousIn = this.channelHighPassInput[ch];
+      const highPassed = SUNSOFT5B_HIGHPASS_ALPHA *
+        (this.channelHighPassOutput[ch] + amplitude - previousIn);
+      this.channelHighPassInput[ch] = amplitude;
+      this.channelHighPassOutput[ch] = highPassed;
+      sum += highPassed;
     }
-    let targetGain = 1;
-    if (sum > SUNSOFT5B_COMPRESSOR_THRESHOLD) {
-      const compressed =
-        SUNSOFT5B_COMPRESSOR_THRESHOLD +
-        (sum - SUNSOFT5B_COMPRESSOR_THRESHOLD) / SUNSOFT5B_COMPRESSOR_RATIO;
-      targetGain = compressed / sum;
+    // Static soft-knee nonlinearity on the summed channels.
+    const magnitude = Math.abs(sum);
+    let shaped = sum;
+    if (magnitude > SUNSOFT5B_AMPLIFIER_THRESHOLD) {
+      const excess = magnitude - SUNSOFT5B_AMPLIFIER_THRESHOLD;
+      const gain = (1 + excess / SUNSOFT5B_AMPLIFIER_THRESHOLD) **
+        (1 / SUNSOFT5B_AMPLIFIER_RATIO - 1);
+      shaped = sum * gain;
     }
-    if (targetGain < this.compressorGain) {
-      // Fast attack: compression engages immediately at a louder peak.
-      this.compressorGain = targetGain;
-    } else {
-      // Slow exponential release (~30 ms).
-      this.compressorGain +=
-        (targetGain - this.compressorGain) * SUNSOFT5B_COMPRESSOR_RELEASE_ALPHA;
+    // Shared output AC coupling (~12 Hz).
+    const output = SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA *
+      (this.outputHighPassOutput + shaped - this.outputHighPassInput);
+    this.outputHighPassInput = shaped;
+    this.outputHighPassOutput = output;
+    const scaled = output * SUNSOFT5B_OUTPUT_SCALE;
+    const clampUnit = (value) => Math.max(-15, Math.min(15, value));
+    let mixSum = 0;
+    for (let ch = 0; ch < SUNSOFT5B_CHANNELS; ch++) {
+      let value;
+      if (ch === SUNSOFT5B_CHANNELS - 1) {
+        value = scaled - mixSum;
+      } else {
+        value = magnitude > 1e-12
+          ? scaled * (this.channelHighPassOutput[ch] / sum)
+          : 0;
+      }
+      value = clampUnit(value);
+      this.channelMix[ch] = value;
+      mixSum += value;
     }
-    if (Math.abs(this.compressorGain - targetGain) < 1e-9) this.compressorGain = targetGain;
+    this.mixTotal = mixSum;
+    this._audioMix = Object.freeze({
+      sunsoftPulse1: this.channelMix[0],
+      sunsoftPulse2: this.channelMix[1],
+      sunsoftPulse3: this.channelMix[2],
+      // Monitor only: noise is already folded into the pulse outputs by $07.
+      sunsoftNoise: this.noiseOutput ? 15 : 0,
+      sunsoftMix: this.mixTotal,
+    });
   }
 
   get audioMix() {
-    const gain = this.compressorGain;
-    const clamp = (value) => Math.max(0, Math.min(15, value));
-    return {
-      sunsoftPulse1: clamp(this.filterState[0] * gain),
-      sunsoftPulse2: clamp(this.filterState[1] * gain),
-      sunsoftPulse3: clamp(this.filterState[2] * gain),
-      // Monitor only: noise is already folded into the pulse outputs by $07.
-      sunsoftNoise: this.noiseOutput ? 15 : 0,
-    };
+    return this._audioMix;
   }
 
   get audioLevel() {
-    const mix = this.audioMix;
-    return mix.sunsoftPulse1 + mix.sunsoftPulse2 + mix.sunsoftPulse3;
+    return this._audioMix.sunsoftMix;
   }
 
   clockNoise() {
@@ -378,8 +431,12 @@ export class Sunsoft5bAudio {
       envelopeLevel: this.envelopeLevel,
       envelopeDirection: this.envelopeDirection,
       envelopeFinished: this.envelopeFinished,
-      filterState: this.filterState.slice(),
-      compressorGain: this.compressorGain,
+      channelHighPassInput: this.channelHighPassInput.slice(),
+      channelHighPassOutput: this.channelHighPassOutput.slice(),
+      outputHighPassInput: this.outputHighPassInput,
+      outputHighPassOutput: this.outputHighPassOutput,
+      channelMix: this.channelMix.slice(),
+      mixTotal: this.mixTotal,
       portInputs: this.portInputs.slice(),
     };
   }
@@ -408,16 +465,34 @@ export class Sunsoft5bAudio {
     this.envelopeLevel = Math.max(0, Math.min(31, state.envelopeLevel ?? 31));
     this.envelopeDirection = state.envelopeDirection === 1 ? 1 : -1;
     this.envelopeFinished = !!state.envelopeFinished;
-    if (Array.isArray(state.filterState)) {
-      this.filterState = [0, 1, 2].map((i) =>
-        Math.max(0, Math.min(15, Number(state.filterState[i]) || 0)),
+    const readTriple = (value) => (Array.isArray(value)
+      ? [0, 1, 2].map((i) => Number(value[i]) || 0)
+      : [0, 0, 0]);
+    this.channelHighPassInput = readTriple(state.channelHighPassInput);
+    this.channelHighPassOutput = readTriple(state.channelHighPassOutput);
+    this.outputHighPassInput = Number.isFinite(state.outputHighPassInput)
+      ? state.outputHighPassInput
+      : 0;
+    this.outputHighPassOutput = Number.isFinite(state.outputHighPassOutput)
+      ? state.outputHighPassOutput
+      : 0;
+    if (Array.isArray(state.channelMix)) {
+      this.channelMix = [0, 1, 2].map((i) =>
+        Math.max(-15, Math.min(15, Number(state.channelMix[i]) || 0)),
       );
     } else {
-      this.filterState = [0, 0, 0];
+      this.channelMix = [0, 0, 0];
     }
-    this.compressorGain = Number.isFinite(state.compressorGain)
-      ? Math.max(0, Math.min(1, state.compressorGain))
-      : 1;
+    this.mixTotal = Number.isFinite(state.mixTotal)
+      ? state.mixTotal
+      : this.channelMix[0] + this.channelMix[1] + this.channelMix[2];
+    this._audioMix = Object.freeze({
+      sunsoftPulse1: this.channelMix[0],
+      sunsoftPulse2: this.channelMix[1],
+      sunsoftPulse3: this.channelMix[2],
+      sunsoftNoise: this.noiseOutput ? 15 : 0,
+      sunsoftMix: this.mixTotal,
+    });
     if (Array.isArray(state.portInputs)) {
       this.portInputs = [0, 1].map((i) => (state.portInputs[i] ?? 0xff) & 0xff);
     } else {

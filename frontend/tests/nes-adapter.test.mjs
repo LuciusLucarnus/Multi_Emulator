@@ -110,7 +110,7 @@ test('createCore returns a real NES core for an iNES ROM and rejects bad ROMs', 
       assert.match(error.message, /mapper 8 is not supported/);
       const list = error.message.split('supported mappers:')[1] ?? '';
       assert.match(error.message, /supported mappers:/);
-      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215, 232]) {
+      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215, 232]) {
         assert.match(list, new RegExp(`(^|[^0-9])${id}([^0-9]|$)`), `supported list includes ${id}`);
       }
       assert.doesNotMatch(list, /(^|[^0-9])8([^0-9]|$)/, 'unsupported mapper 8 is not listed');

@@ -28,9 +28,24 @@ import { Mapper9 } from './Mapper9.js';
 import { Mapper10 } from './Mapper10.js';
 import { Mapper11 } from './Mapper11.js';
 import { Mapper16, Mapper159, BandaiSerialEeprom, BANDAI_MIRRORING_MODES } from './Mapper16.js';
-import { Mapper18, SS88006_PRG_MASK, SS88006_IRQ_MASKS } from './Mapper18.js';
+import {
+  Mapper18,
+  Mapper18Adpcm,
+  defaultSs88006AdpcmRom,
+  SS88006_PRG_MASK,
+  SS88006_IRQ_MASKS,
+  SS88006_ADPCM_CPU_CLOCK,
+  SS88006_ADPCM_SAMPLE_RATE,
+  SS88006_ADPCM_RESET_CYCLES,
+  SS88006_ADPCM_START_INHIBIT_CYCLES,
+  SS88006_ADPCM_SAMPLE_COUNT,
+  SS88006_ADPCM_SAMPLE_BYTES,
+  SS88006_ADPCM_STATE_TABLE,
+  SS88006_ADPCM_STEP_TABLE,
+} from './Mapper18.js';
 import { Mapper19, NAMCO163_RAM_SIZE, NAMCO163_SAMPLE_PERIOD, NAMCO163_IRQ_MAX } from './Mapper19.js';
 import { Mapper21 } from './Mapper21.js';
+import { Mapper22, VRC2A_CHR_SHIFT } from './Mapper22.js';
 import { Mapper23 } from './Mapper23.js';
 import { Mapper24 } from './Mapper24.js';
 import { Mapper25 } from './Mapper25.js';
@@ -43,9 +58,29 @@ import { Mapper64, RAMBO1_IRQ_DELAY, RAMBO1_PRESCALER_MASK } from './Mapper64.js
 import { Mapper66 } from './Mapper66.js';
 import { Mapper67, SUNSOFT3_MIRRORING_MODES } from './Mapper67.js';
 import { Mapper68, SUNSOFT4_MIRRORING_MODES, SUNSOFT4_MIRRORING_PAGES } from './Mapper68.js';
-import { Mapper69, Sunsoft5bAudio, SUNSOFT5B_REGISTERS } from './Mapper69.js';
+import {
+  Mapper69,
+  Sunsoft5bAudio,
+  SUNSOFT5B_REGISTERS,
+  SUNSOFT5B_DAC_LEVELS,
+  SUNSOFT5B_DAC_STEPS,
+  SUNSOFT5B_DAC_STEP_DB,
+  SUNSOFT5B_HIGHPASS_HZ,
+  SUNSOFT5B_OUTPUT_HIGHPASS_HZ,
+  SUNSOFT5B_HIGHPASS_ALPHA,
+  SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA,
+  SUNSOFT5B_AMPLIFIER_THRESHOLD,
+  SUNSOFT5B_AMPLIFIER_RATIO,
+  SUNSOFT5B_OUTPUT_SCALE,
+} from './Mapper69.js';
 import { Mapper71 } from './Mapper71.js';
-import { Mapper85, Vrc7Audio, Vrc7Channel } from './Mapper85.js';
+import {
+  Mapper85,
+  Vrc7Audio,
+  Vrc7Channel,
+  VRC7_SELECT_DELAY_CYCLES,
+  VRC7_DATA_DELAY_CYCLES,
+} from './Mapper85.js';
 import { Mapper111, CHEAPOCABRA_PPU_RAM_SIZE, CHEAPOCABRA_CHR_PAGE_SIZE, CHEAPOCABRA_NAMETABLE_BASE, CHEAPOCABRA_NAMETABLE_PAGE_SIZE } from './Mapper111.js';
 import { Mapper210, NAMCO210_MIRRORING, NAMCO210_PRG_REGS, NAMCO210_CHR_REGS } from './Mapper210.js';
 import { Mapper215, UNL8237_ADDR_LUTS, UNL8237_DATA_LUTS, SUGAR_SOFTEC_OUTER_RESET } from './Mapper215.js';
@@ -115,10 +150,22 @@ export {
   BandaiSerialEeprom,
   BANDAI_MIRRORING_MODES,
   Mapper18,
+  Mapper18Adpcm,
+  defaultSs88006AdpcmRom,
   SS88006_PRG_MASK,
   SS88006_IRQ_MASKS,
+  SS88006_ADPCM_CPU_CLOCK,
+  SS88006_ADPCM_SAMPLE_RATE,
+  SS88006_ADPCM_RESET_CYCLES,
+  SS88006_ADPCM_START_INHIBIT_CYCLES,
+  SS88006_ADPCM_SAMPLE_COUNT,
+  SS88006_ADPCM_SAMPLE_BYTES,
+  SS88006_ADPCM_STATE_TABLE,
+  SS88006_ADPCM_STEP_TABLE,
   Mapper19,
   Mapper21,
+  Mapper22,
+  VRC2A_CHR_SHIFT,
   Mapper23,
   Mapper24,
   Mapper25,
@@ -149,10 +196,22 @@ export {
   Mapper69,
   Sunsoft5bAudio,
   SUNSOFT5B_REGISTERS,
+  SUNSOFT5B_DAC_LEVELS,
+  SUNSOFT5B_DAC_STEPS,
+  SUNSOFT5B_DAC_STEP_DB,
+  SUNSOFT5B_HIGHPASS_HZ,
+  SUNSOFT5B_OUTPUT_HIGHPASS_HZ,
+  SUNSOFT5B_HIGHPASS_ALPHA,
+  SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA,
+  SUNSOFT5B_AMPLIFIER_THRESHOLD,
+  SUNSOFT5B_AMPLIFIER_RATIO,
+  SUNSOFT5B_OUTPUT_SCALE,
   Mapper71,
   Mapper85,
   Vrc7Audio,
   Vrc7Channel,
+  VRC7_SELECT_DELAY_CYCLES,
+  VRC7_DATA_DELAY_CYCLES,
   Mapper111,
   CHEAPOCABRA_PPU_RAM_SIZE,
   CHEAPOCABRA_CHR_PAGE_SIZE,

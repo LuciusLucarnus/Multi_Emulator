@@ -5,6 +5,8 @@ import { NesCartridge } from '../../systems/nes/NesCartridge.js';
 import { makeInesRom } from '../helpers/fixtures.js';
 import {
   Mapper85,
+  VRC7_DATA_DELAY_CYCLES,
+  VRC7_SELECT_DELAY_CYCLES,
   VRC7_BUILTIN_PATCH_COUNT,
   VRC7_CHANNEL_COUNT,
   VRC7_CUSTOM_PATCH_REGISTERS,
@@ -45,7 +47,9 @@ function makeCartridge(options = {}) {
 
 function audioWrite(mapper, reg, value) {
   mapper.cpuWrite(0x9010, reg);
+  mapper.advanceCpuCycles(VRC7_SELECT_DELAY_CYCLES);
   mapper.cpuWrite(0x9030, value);
+  mapper.advanceCpuCycles(VRC7_DATA_DELAY_CYCLES);
 }
 
 function configureCustomPatch(mapper) {
@@ -430,7 +434,9 @@ test('Round 14 VRC7 audio reset ($E000 bit 6), mute gating and deterministic sav
   assert.deepEqual(Array.from(mapper.audio.patchBytes), new Array(8).fill(0));
   assert.equal(mapper.audio.registerSelect, 0);
   mapper.cpuWrite(0x9010, 0x30);
+  mapper.advanceCpuCycles(VRC7_SELECT_DELAY_CYCLES);
   mapper.cpuWrite(0x9030, 0xff);
+  mapper.advanceCpuCycles(VRC7_DATA_DELAY_CYCLES);
   assert.equal(mapper.audio.registerSelect, 0, '$9010 ignored while reset bit is set');
   assert.equal(mapper.audio.channels[0].regInstrumentVolume, 0, '$9030 ignored while reset bit is set');
   // Clear bit 6: unmuted, registers stay cleared until rewritten, audio works.

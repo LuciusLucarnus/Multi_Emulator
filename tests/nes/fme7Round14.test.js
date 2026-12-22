@@ -72,6 +72,7 @@ test('Round 14 mapper 69: registration, constructor validation and reset default
     sunsoftPulse2: 0,
     sunsoftPulse3: 0,
     sunsoftNoise: 0,
+    sunsoftMix: 0,
   });
 
   const fakeCartridge = (prgLength, chrLength) => ({
@@ -287,8 +288,8 @@ test('Round 14 mapper 69: 5B register gating, tone channels and audioMix', () =>
   assert.equal(audio.registers[13], 0x0f, 'shape register is 4 bits');
 
   // Reset registers for tone A: period 1 -> toggles every 16 CPU cycles.
-  // Raw channel gates are exact; audioMix carries the low-pass filtered and
-  // compressed amplifier output (0..15).
+  // Raw channel gates are exact; audioMix carries the signed, AC-coupled
+  // amplifier output (-15..15).
   const tone = makeMapper().mapper;
   writeAudio(tone, 7, 0x3e); // tone A enabled, all other tone/noise disabled
   writeAudio(tone, 0, 1);
@@ -303,15 +304,16 @@ test('Round 14 mapper 69: 5B register gating, tone channels and audioMix', () =>
   assert.equal(tone.audio.toneOutputs[0], 1, 'tone toggles on after 16 cycles');
   assert.equal(tone.audio.channelOutput(0), 15, 'raw channel gate is on');
   const firstTick = tone.audioMix.sunsoftPulse1;
-  assert.ok(firstTick > 0 && firstTick <= 15, 'filtered output is in 0..15');
-  assert.ok(firstTick < 15, 'low-pass filter ramps rather than jumping');
+  assert.ok(firstTick > 0 && firstTick <= 15, 'filtered output is in -15..15');
+  assert.ok(firstTick < 15, 'high-pass output ramps rather than jumping');
   tone.advanceCpuCycles(15);
   assert.equal(tone.audio.toneOutputs[0], 1, 'raw tone stays on between 16-cycle ticks');
   assert.equal(tone.audioMix.sunsoftPulse1, firstTick, 'filter only updates on generator ticks');
   tone.advanceCpuCycles(1);
   assert.equal(tone.audio.toneOutputs[0], 0, 'tone toggles off after 32 cycles');
   assert.equal(tone.audio.channelOutput(0), 0);
-  assert.ok(tone.audioMix.sunsoftPulse1 > 0 && tone.audioMix.sunsoftPulse1 < firstTick, 'filter decays toward 0');
+  assert.ok(tone.audioMix.sunsoftPulse1 < 0, 'AC-coupled high-pass swings negative when the gate turns off');
+  assert.ok(Math.abs(tone.audioMix.sunsoftPulse1) <= 15);
 
   // Period 0 behaves like period 1.
   writeAudio(tone, 0, 0);
@@ -320,7 +322,7 @@ test('Round 14 mapper 69: 5B register gating, tone channels and audioMix', () =>
   tone.advanceCpuCycles(16);
   assert.equal(tone.audio.toneOutputs[0], 1, 'period 0 uses the period-1 cadence');
   assert.equal(tone.audio.channelOutput(0), 15);
-  assert.ok(tone.audioMix.sunsoftPulse1 > 0 && tone.audioMix.sunsoftPulse1 <= 15);
+  assert.ok(Math.abs(tone.audioMix.sunsoftPulse1) > 0 && Math.abs(tone.audioMix.sunsoftPulse1) <= 15);
 
   // Period 2 toggles every 32 CPU cycles.
   writeAudio(tone, 0, 2);
@@ -331,10 +333,9 @@ test('Round 14 mapper 69: 5B register gating, tone channels and audioMix', () =>
   tone.advanceCpuCycles(1);
   assert.equal(tone.audio.toneOutputs[0], 1);
   assert.equal(tone.audio.channelOutput(0), 15);
-  assert.ok(tone.audioMix.sunsoftPulse1 > 0 && tone.audioMix.sunsoftPulse1 <= 15);
+  assert.ok(Math.abs(tone.audioMix.sunsoftPulse1) > 0 && Math.abs(tone.audioMix.sunsoftPulse1) <= 15);
 
-  // Volume 0 is silent even when the channel gate is open; fixed volume with
-  // both tone and noise disabled outputs a constant level after settling.
+  // Volume 0 is silent even when the channel gate is open.
   const steady = makeMapper().mapper;
   writeAudio(steady, 7, 0x3e);
   steady.audio.toneOutputs[0] = 1;
@@ -342,16 +343,22 @@ test('Round 14 mapper 69: 5B register gating, tone channels and audioMix', () =>
   assert.equal(steady.audio.channelOutput(0), 0, 'raw volume 0 is silent');
   steady.advanceCpuCycles(16 * 40);
   assert.equal(steady.audioMix.sunsoftPulse1, 0, 'filtered volume 0 is completely silent');
+  // Constant DC is blocked by the ~20 Hz channel high-pass and the ~12 Hz
+  // shared output high-pass; the raw gate stays at 9.
   writeAudio(steady, 7, 0x3f); // all tone and noise off -> constant volume
   writeAudio(steady, 8, 0x09);
-  steady.advanceCpuCycles(16 * 40);
-  assert.ok(Math.abs(steady.audioMix.sunsoftPulse1 - 9) < 1e-3, 'constant volume 9 passes the filter below threshold');
+  steady.advanceCpuCycles(16);
   assert.equal(steady.audio.channelOutput(0), 9);
-  assert.equal(steady.audioMix.sunsoftPulse2, 0, 'other channels still have volume 0');
-  assert.equal(steady.audioMix.sunsoftPulse3, 0);
+  assert.equal(steady.audio.channelDacLevel(0), 19);
+  assert.ok(steady.audioMix.sunsoftPulse1 > 0 && steady.audioMix.sunsoftPulse1 < 2);
+  steady.advanceCpuCycles(16 * 6000);
+  assert.ok(Math.abs(steady.audioMix.sunsoftPulse1) < 0.05, 'constant DC decays through the AC coupling');
+  assert.equal(steady.audio.channelOutput(0), 9);
+  assert.ok(Math.abs(steady.audioMix.sunsoftPulse2) < 1e-12, 'other channels still have volume 0');
+  assert.ok(Math.abs(steady.audioMix.sunsoftPulse3) < 1e-15);
 
-  // Independent raw channel levels are 9/12/5; their sum (26) is above the
-  // compressor threshold and is scaled by one common gain.
+  // Independent raw channel levels are 9/12/5; audioMix splits the signed
+  // output across the active channels and exposes the signed sum.
   writeAudio(steady, 9, 0x0c);
   writeAudio(steady, 10, 0x05);
   writeAudio(steady, 7, 0x3f);
@@ -360,15 +367,13 @@ test('Round 14 mapper 69: 5B register gating, tone channels and audioMix', () =>
   assert.equal(steady.audio.channelOutput(1), 12);
   assert.equal(steady.audio.channelOutput(2), 5);
   const mix = steady.audioMix;
-  assert.ok(mix.sunsoftPulse1 > 0 && mix.sunsoftPulse1 < 9);
-  assert.ok(mix.sunsoftPulse2 > 0 && mix.sunsoftPulse2 < 12);
-  assert.ok(mix.sunsoftPulse3 > 0 && mix.sunsoftPulse3 < 5);
-  const gain = mix.sunsoftPulse1 / 9;
-  assert.ok(Math.abs(mix.sunsoftPulse2 - 12 * gain) < 1e-6);
-  assert.ok(Math.abs(mix.sunsoftPulse3 - 5 * gain) < 1e-6);
-  const compressedSum = 14 + (26 - 14) / 2.7;
-  assert.ok(Math.abs(steady.audioLevel - compressedSum) < 1e-6);
-  assert.ok(steady.audioLevel < 26, 'sum above threshold is compressed');
+  assert.ok(mix.sunsoftPulse1 >= -15 && mix.sunsoftPulse1 <= 15);
+  assert.ok(mix.sunsoftPulse2 >= -15 && mix.sunsoftPulse2 <= 15);
+  assert.ok(mix.sunsoftPulse3 >= -15 && mix.sunsoftPulse3 <= 15);
+  assert.ok(mix.sunsoftPulse2 > mix.sunsoftPulse3, 'volume 12 DAC level exceeds volume 5');
+  assert.ok(mix.sunsoftMix >= -45 && mix.sunsoftMix <= 45);
+  assert.equal(mix.sunsoftMix, mix.sunsoftPulse1 + mix.sunsoftPulse2 + mix.sunsoftPulse3);
+  assert.equal(steady.audioLevel, mix.sunsoftMix);
   assert.ok(mix.sunsoftNoise === 0 || mix.sunsoftNoise === 15);
 });
 
@@ -394,7 +399,8 @@ test('Round 14 mapper 69: 5B envelope shapes, 17-bit noise LFSR and mixer gating
   mapper.advanceCpuCycles(29 * 16);
   assert.equal(mapper.audio.envelopeLevel, 31);
   assert.equal(mapper.audio.channelOutput(1), 15, 'level 31 maps to raw volume 15');
-  assert.ok(mapper.audioMix.sunsoftPulse2 > 0 && mapper.audioMix.sunsoftPulse2 <= 15);
+  assert.equal(mapper.audio.channelAmplitude(1), 1);
+  assert.ok(Math.abs(mapper.audioMix.sunsoftPulse2) <= 15);
   mapper.advanceCpuCycles(16);
   assert.equal(mapper.audio.envelopeLevel, 0, 'continued saw up restarts at 0');
   assert.equal(mapper.audio.channelOutput(1), 0);
@@ -411,7 +417,8 @@ test('Round 14 mapper 69: 5B envelope shapes, 17-bit noise LFSR and mixer gating
   mapper.advanceCpuCycles(100 * 16);
   assert.equal(mapper.audio.envelopeLevel, 31, 'held envelope stays at 31');
   assert.equal(mapper.audio.channelOutput(1), 15);
-  assert.ok(mapper.audioMix.sunsoftPulse2 > 14 && mapper.audioMix.sunsoftPulse2 <= 15, 'held level reaches audioMix');
+  assert.equal(mapper.audio.channelDacLevel(1), 31);
+  assert.ok(Math.abs(mapper.audioMix.sunsoftPulse2) <= 15, 'held level reaches audioMix');
 
   // One-shot shape $04: attack to 31, then drop to 0 and hold.
   writeAudio(mapper, 13, 0x04);
@@ -423,7 +430,9 @@ test('Round 14 mapper 69: 5B envelope shapes, 17-bit noise LFSR and mixer gating
   assert.equal(mapper.audio.envelopeFinished, true);
   mapper.advanceCpuCycles(100 * 16);
   assert.equal(mapper.audio.envelopeLevel, 0);
-  assert.equal(mapper.audioMix.sunsoftPulse2, 0, 'one-shot envelope releases to silence');
+  assert.equal(mapper.audio.channelOutput(1), 0);
+  assert.equal(mapper.audio.channelAmplitude(1), 0);
+  assert.ok(Math.abs(mapper.audioMix.sunsoftPulse2) <= 15, 'one-shot envelope release stays in range');
 
   // Noise generator: channel C noise only, period 1.
   const noise = makeMapper().mapper;
@@ -443,8 +452,8 @@ test('Round 14 mapper 69: 5B envelope shapes, 17-bit noise LFSR and mixer gating
       if (cyclesToFirstOn === null) cyclesToFirstOn = (i + 1) * 16;
     }
     const out = noise.audioMix.sunsoftPulse3;
-    assert.ok(out >= 0 && out <= 15);
-    if (out > 0) sawFilteredNoise = true;
+    assert.ok(out >= -15 && out <= 15);
+    if (Math.abs(out) > 1e-9) sawFilteredNoise = true;
     assert.equal(noise.audioMix.sunsoftNoise, noise.audio.noiseOutput ? 15 : 0);
   }
   assert.ok(sawRawNoiseOn > 0);
@@ -462,12 +471,12 @@ test('Round 14 mapper 69: 5B envelope shapes, 17-bit noise LFSR and mixer gating
   for (let i = 0; i < 800 && slowFirstOn === null; i++) {
     slow.advanceCpuCycles(16);
     if (slow.audio.channelOutput(2) === 15) slowFirstOn = (i + 1) * 16;
-    if (slow.audioMix.sunsoftPulse3 > 0) slowFiltered = true;
+    if (Math.abs(slow.audioMix.sunsoftPulse3) > 1e-9) slowFiltered = true;
   }
   assert.ok(slowFirstOn > cyclesToFirstOn, `period 2 is slower (${slowFirstOn} > ${cyclesToFirstOn})`);
   for (let i = 0; i < 20; i++) {
     slow.advanceCpuCycles(16);
-    if (slow.audioMix.sunsoftPulse3 > 0) slowFiltered = true;
+    if (Math.abs(slow.audioMix.sunsoftPulse3) > 1e-9) slowFiltered = true;
   }
   assert.ok(slowFiltered, 'slower noise also reaches audioMix');
 
@@ -481,7 +490,7 @@ test('Round 14 mapper 69: 5B envelope shapes, 17-bit noise LFSR and mixer gating
   writeAudio(both, 8, 15);
   assert.equal(both.audio.channelOutput(0), 0, 'tone on + noise off -> raw 0');
   both.advanceCpuCycles(16 * 20);
-  assert.equal(both.audioMix.sunsoftPulse1, 0);
+  assert.ok(Math.abs(both.audioMix.sunsoftPulse1) < 1e-9);
   both.audio.noiseOutput = 1;
   assert.equal(both.audio.channelOutput(0), 15, 'tone on + noise on -> raw volume');
   both.advanceCpuCycles(16);
@@ -514,9 +523,10 @@ test('Round 14 mapper 69: deterministic 5B audio save/load and full mapper state
   writeAudio(mapper, 13, 0x0a);
   mapper.advanceCpuCycles(1234);
   const mixBefore = mapper.audioMix;
-  assert.ok(mixBefore.sunsoftPulse1 >= 0 && mixBefore.sunsoftPulse1 <= 15);
-  assert.ok(mixBefore.sunsoftPulse2 >= 0 && mixBefore.sunsoftPulse2 <= 15);
-  assert.ok(mixBefore.sunsoftPulse3 >= 0 && mixBefore.sunsoftPulse3 <= 15);
+  assert.ok(mixBefore.sunsoftPulse1 >= -15 && mixBefore.sunsoftPulse1 <= 15);
+  assert.ok(mixBefore.sunsoftPulse2 >= -15 && mixBefore.sunsoftPulse2 <= 15);
+  assert.ok(mixBefore.sunsoftPulse3 >= -15 && mixBefore.sunsoftPulse3 <= 15);
+  assert.equal(mixBefore.sunsoftMix, mixBefore.sunsoftPulse1 + mixBefore.sunsoftPulse2 + mixBefore.sunsoftPulse3);
   const state = JSON.parse(JSON.stringify(mapper.saveState()));
   const restored = makeMapper().mapper;
   restored.loadState(state);

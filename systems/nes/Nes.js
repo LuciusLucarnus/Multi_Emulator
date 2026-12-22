@@ -33,6 +33,7 @@ import './Mapper16.js';
 import './Mapper18.js';
 import './Mapper19.js';
 import './Mapper21.js';
+import './Mapper22.js';
 import './Mapper23.js';
 import './Mapper24.js';
 import './Mapper25.js';
@@ -105,6 +106,9 @@ export class Nes {
     };
     this.mapper.onMirroring = (mirroring) => this.ppu.setMirroring(mirroring);
     this.cpu = new Cpu6502(this.bus, { decimalMode: false });
+    // Mappers with cycle-sensitive write timing (VRC7 audio ports) can use
+    // the exact CPU write cycle while the bus write is in flight.
+    this.mapper.cpuCycleProvider = () => this.cpu.currentWriteCycle;
     this.apu.setBusPhaseSource((cycle) => this.cpu.busCycleAt(cycle));
     this.apu.setCpuCycleProvider(() => this.cpu.currentWriteCycle);
 

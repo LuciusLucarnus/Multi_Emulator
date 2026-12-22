@@ -46,6 +46,12 @@
  *                               OAMADDR-write row-corruption self-test
  *   - polycore-vrc4.nes         mapper 23 (VRC2b/VRC4e/f), 128 KiB PRG, 64 KiB CHR:
  *                               PRG/CHR banking, mirroring and VRC IRQ self-tests
+ *   - polycore-mapper22.nes     mapper 22 (VRC2a), 256 KiB PRG, 128 KiB CHR:
+ *                               shifted CHR banking, PRG/mirroring and open-bus D0 test
+ *   - polycore-vrc2b.nes        mapper 23 NES 2.0 submapper 3 (VRC2b), 256 KiB PRG,
+ *                               64 KiB CHR: PRG/CHR banking, mirroring and Microwire latch
+ *   - polycore-vrc2c.nes        mapper 25 NES 2.0 submapper 3 (VRC2c), 256 KiB PRG,
+ *                               64 KiB CHR, 8 KiB PRG-RAM: banking, mirroring and WRAM test
  *   - polycore-vrc6.nes         mapper 24 (VRC6a), 128 KiB PRG, 64 KiB CHR: PRG/CHR
  *                               banking, mirroring and VRC6 pulse/saw audio setup
  *   - polycore-namco163.nes     mapper 19 (Namco 163), 128 KiB PRG, 64 KiB CHR:
@@ -4899,6 +4905,353 @@ function buildSignatureChrRom(banks, signatureBase) {
     chr.fill((signatureBase + bank) & 0xff, bank * 1024, (bank + 1) * 1024);
   }
   return chr;
+}
+
+/** 128 KiB CHR-ROM for mapper 22 VRC2a: 128 x 1 KiB banks marked $80+bank. */
+export function buildMapper22ChrRom() {
+  return buildSignatureChrRom(128, 0x80);
+}
+
+/**
+ * Shared VRC2 self-test source for VRC2a (mapper 22), VRC2b (23.3) and
+ * VRC2c (25.3). `swapped` selects the A0/A1-swapped register map, `chrShift`
+ * the VRC2a >>1 CHR bank wiring, and `aux` the board-specific $6000 test.
+ */
+function buildVrc2TestSource({ swapped, shifted, aux }) {
+  const groupBase = (index) => 0xb000 + Math.floor(index / 2) * 0x1000;
+  const lowAddr = (index) => {
+    const base = groupBase(index);
+    return base + (swapped ? (index & 1) : ((index & 1) * 2));
+  };
+  const highAddr = (index) => {
+    const base = groupBase(index);
+    return base + (swapped ? 2 + (index & 1) : 1 + ((index & 1) * 2));
+  };
+  const rawBanks = shifted
+    ? [0x03, 0x05, 0x07, 0x09, 0x43, 0x83, 0xab, 0xff]
+    : [0x01, 0x02, 0x03, 0x04, 0x11, 0x21, 0x2f, 0x3f];
+  const expectedBanks = shifted
+    ? rawBanks.map((raw) => (raw >> 1) & 0xff)
+    : rawBanks.slice();
+  let chrWrites = '';
+  for (let i = 0; i < rawBanks.length; i++) {
+    const raw = rawBanks[i];
+    chrWrites += `    LDA #$${(raw & 0x0f).toString(16).padStart(2, '0')}\n`;
+    chrWrites += `    STA $${lowAddr(i).toString(16)}\n`;
+    chrWrites += `    LDA #$${((raw >> 4) & 0x0f).toString(16).padStart(2, '0')}\n`;
+    chrWrites += `    STA $${highAddr(i).toString(16)}\n`;
+  }
+  let chrChecks = '';
+  for (let i = 0; i < expectedBanks.length; i++) {
+    const expected = (0x80 + expectedBanks[i]) & 0xff;
+    const ppuHigh = (i * 4) & 0xff;
+    chrChecks += `    LDA #$${ppuHigh.toString(16).padStart(2, '0')}\n`;
+    chrChecks += '    STA ppuAddrHi\n';
+    chrChecks += '    LDA #$00\n';
+    chrChecks += '    STA ppuAddrLo\n';
+    chrChecks += `    LDX #$${expected.toString(16).padStart(2, '0')}\n`;
+    chrChecks += '    JSR expectPpu\n';
+    chrChecks += `    BEQ chrP${i}\n`;
+    chrChecks += '    JMP chrFail\n';
+    chrChecks += `chrP${i}:\n`;
+  }
+  let auxTest;
+  if (aux === 'latch') {
+    auxTest = `    LDA #$01
+    STA $6000
+    LDA $6000
+    AND #$01
+    CMP #$01
+    BNE auxFail
+    LDA #$00
+    STA $6000
+    LDA $6000
+    AND #$01
+    BNE auxFail
+`;
+  } else if (aux === 'ram') {
+    auxTest = `    LDA #$5a
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE auxFail
+    LDA #$a5
+    STA $7fff
+    LDA $7fff
+    CMP #$a5
+    BNE auxFail
+`;
+  } else {
+    auxTest = `    LDA #$01
+    STA $6000
+    LDA $6000
+    AND #$01
+    BNE auxFail
+`;
+  }
+  const rawText = shifted
+    ? `    ; VRC2a CHR outputs drop written bit 0: raw values 03/05/07/09/43/83/AB/FF
+    ; select 1 KiB banks 01/02/03/04/21/41/55/7F.`
+    : '    ; VRC2 CHR banks 01/02/03/04/11/21/2F/3F in the eight 1 KiB windows.';
+  return `
+; ---------------------------------------------------------------
+; PolyCore VRC2 variant test ROM - original homebrew (CC0-1.0)
+;
+; - 256 KiB PRG (32 x 8 KiB, banks 0-30 signature $40+bank, bank 31
+;   code/vectors at $E000-$FFFF), CHR signatures $80+bank, vertical header
+; - Tests PRG banks $02/$12/$05 and fixed bank $5E at $C000
+; - Tests all eight CHR 1 KiB windows, vertical/horizontal mirroring with
+;   bit 1 ignored, and the board-specific $6000/$7FFF behavior
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 chrOk,
+;   $03 mirrorOk, $04 auxOk, $05 lastChr
+; ---------------------------------------------------------------
+.equ fixedBank   $00
+.equ prgOk       $01
+.equ chrOk       $02
+.equ mirrorOk    $03
+.equ auxOk       $04
+.equ lastChr     $05
+.equ ppuAddrHi   $20
+.equ ppuAddrLo   $21
+.equ ppuValue    $22
+.equ temp        $23
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    ; --- fixed bank at $C000 ---
+    LDA $C000
+    STA fixedBank
+    CMP #$5e
+    BNE prgFail
+
+    ; --- PRG regs: $8000 banks $02/$12, $A000 bank $05 ---
+    LDA #$02
+    STA $8000
+    LDA $8000
+    CMP #$42
+    BNE prgFail
+    LDA #$12
+    STA $8000
+    LDA $8000
+    CMP #$52
+    BNE prgFail
+    LDA #$00
+    STA $8000
+    LDA #$05
+    STA $A000
+    LDA $A000
+    CMP #$45
+    BNE prgFail
+    LDA #$00
+    STA $A000
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- board-specific memory/latch path ---
+${auxTest}    LDA #$01
+    STA auxOk
+auxFail:
+
+    ; --- CHR banking ---
+${rawText}
+${chrWrites}
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+${chrChecks}    STA lastChr
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- mirroring: write $2000=$11 and $2400=$22 ---
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$11
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$22
+    STA ppuValue
+    JSR writePpuByte
+
+    ; vertical ($9000=0): 2000=11, 2800=11, 2400=22, 2C00=22
+    LDA #$00
+    STA $9000
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m0a
+    JMP mirrorFail
+m0a:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m0b
+    JMP mirrorFail
+m0b:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m0c
+    JMP mirrorFail
+m0c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m0d
+    JMP mirrorFail
+m0d:
+    ; horizontal ($9000=1): 2000=11, 2400=11, 2800=22, 2C00=22
+    LDA #$01
+    STA $9000
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m1a
+    JMP mirrorFail
+m1a:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m1b
+    JMP mirrorFail
+m1b:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m1c
+    JMP mirrorFail
+m1c:
+    ; bit 1 ignored: $9000=2 selects vertical, $9000=3 horizontal
+    LDA #$02
+    STA $9000
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2a
+    JMP mirrorFail
+m2a:
+    LDA #$03
+    STA $9000
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m3a
+    JMP mirrorFail
+m3a:
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+
+    ; --- audio-NA marker for compatibility runners ---
+done:
+    JMP done
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+expectPpu:
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    RTS
+
+nmi:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word reset
+`;
+}
+
+/** Build the mapper 22 (VRC2a) test ROM: 256 KiB PRG, 128 KiB CHR. */
+export function buildMapper22Rom() {
+  const source = buildVrc2TestSource({ swapped: true, shifted: true, aux: 'openbus' });
+  const { image } = assemble6502(source, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 32, 0x40);
+  return buildInesRom(prg, buildMapper22ChrRom(), 22, true);
+}
+
+/** Build the VRC2b (mapper 23, NES 2.0 submapper 3) test ROM. */
+export function buildVrc2bRom() {
+  const source = buildVrc2TestSource({ swapped: false, shifted: false, aux: 'latch' });
+  const { image } = assemble6502(source, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 32, 0x40);
+  return buildNes2RomWithSubmapper(prg, buildSignatureChrRom(64, 0x80), 23, 3, true, 0);
+}
+
+/** Build the VRC2c (mapper 25, NES 2.0 submapper 3) test ROM with 8 KiB PRG RAM. */
+export function buildVrc2cRom() {
+  const source = buildVrc2TestSource({ swapped: true, shifted: false, aux: 'ram' });
+  const { image } = assemble6502(source, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 32, 0x40);
+  return buildNes2RomWithSubmapper(prg, buildSignatureChrRom(64, 0x80), 25, 3, true, 8192);
 }
 
 /** 64 KiB CHR-ROM for mapper 23 VRC4: 64 x 1 KiB banks marked $80+bank. */
@@ -10537,6 +10890,9 @@ if (isMain) {
     ['polycore-round11.nes', buildRound11Rom()],
     ['polycore-round12.nes', buildRound12Rom()],
     ['polycore-vrc4.nes', buildVrc4Rom()],
+    ['polycore-mapper22.nes', buildMapper22Rom()],
+    ['polycore-vrc2b.nes', buildVrc2bRom()],
+    ['polycore-vrc2c.nes', buildVrc2cRom()],
     ['polycore-vrc6.nes', buildVrc6Rom()],
     ['polycore-namco163.nes', buildNamco163Rom()],
     ['polycore-mapper18.nes', buildMapper18Rom()],

@@ -113,11 +113,21 @@ export function mixExpansionAudio(expansion) {
   let out = 0;
   const vrc6Pulses = clamp(expansion.vrc6Pulse1, 15) + clamp(expansion.vrc6Pulse2, 15);
   if (vrc6Pulses > 0) out += 95.52 / (8128 / vrc6Pulses + 100);
-  const sunsoftPulses =
-    clamp(expansion.sunsoftPulse1, 15) +
-    clamp(expansion.sunsoftPulse2, 15) +
-    clamp(expansion.sunsoftPulse3, 15);
-  if (sunsoftPulses > 0) out += 95.52 / (8128 / sunsoftPulses + 100);
+  const sunsoftMix = Number(expansion.sunsoftMix);
+  if (Number.isFinite(sunsoftMix)) {
+    if (sunsoftMix !== 0) {
+      const magnitude = Math.min(45, Math.abs(sunsoftMix));
+      out += Math.sign(sunsoftMix) * (95.52 / (8128 / magnitude + 100));
+    }
+  } else {
+    const sunsoftPulses =
+      clamp(expansion.sunsoftPulse1, 15) +
+      clamp(expansion.sunsoftPulse2, 15) +
+      clamp(expansion.sunsoftPulse3, 15);
+    if (sunsoftPulses > 0) out += 95.52 / (8128 / sunsoftPulses + 100);
+  }
+  const mapper18Adpcm = clamp(expansion.mapper18Adpcm, 15);
+  if (mapper18Adpcm > 0) out += 95.52 / (8128 / mapper18Adpcm + 100);
   const saw = clamp(expansion.vrc6Saw, 15);
   if (saw > 0) out += 163.67 / (24329 / saw + 100);
   let namco = Number(expansion.namcoMix);
@@ -1340,6 +1350,9 @@ export class Apu {
      * `{ pcm, pulse1, pulse2 }` with the PCM level and both MMC5 pulse outputs.
      */
     this.externalAudio = null;
+    // Debug/test hook: set false to exercise the event-loop step path
+    // (both paths must produce identical state and samples).
+    this.useStepFastPath = true;
     this.pulse1 = new PulseChannel(this, true);
     this.pulse2 = new PulseChannel(this, false);
     this.triangle = new TriangleChannel(this);
@@ -1487,7 +1500,26 @@ export class Apu {
     if (!(cycles > 0)) return;
     let remaining = cycles;
     let guard = 0;
-    this.serviceDmcAt(this.clock.cycles);
+    const start = this.clock.cycles;
+    this.serviceDmcAt(start);
+    // Fast path: when no scheduled frame/DMC event falls inside this short
+    // CPU step, advance the clock and timers in one call (identical cycles,
+    // sample timing and frameTimer bookkeeping).
+    const dmcFast = this.dmc;
+    const end = start + cycles;
+    const frameSafe = (this.framePendingFireAt === null || this.framePendingFireAt > end) &&
+      (this.frameEventAt === null || this.frameEventAt > end) &&
+      (this.frameIrqPreAt === null || this.frameIrqPreAt > end) &&
+      (this.frameIrqPostAt === null || this.frameIrqPostAt > end);
+    if (this.useStepFastPath && frameSafe &&
+      !dmcFast.dmaPending && !dmcFast.dmaActive &&
+      (dmcFast.abortPendingAt === null || dmcFast.abortPendingAt > end) &&
+      (!dmcFast.timer.enabled || dmcFast.timer.period - dmcFast.timer.elapsed > cycles)) {
+      this.clock.tick(cycles);
+      this.frameTimerElapsed = Math.max(0, this.clock.cycles - this.frameResetAt);
+      this.frameTimer.elapsed = this.frameTimerElapsed;
+      return;
+    }
     while (remaining > 0) {
       const now = this.clock.cycles;
       const target = now + remaining;
@@ -1723,7 +1755,9 @@ export class Apu {
         external.sunsoftPulse2 !== undefined ||
         external.sunsoftPulse3 !== undefined ||
         external.vrc7Mix !== undefined ||
-        Array.isArray(external.vrc7Channels);
+        Array.isArray(external.vrc7Channels) ||
+        external.sunsoftMix !== undefined ||
+        external.mapper18Adpcm !== undefined;
       if (hasExpansion) expansion = external;
     }
     return mixChannels(

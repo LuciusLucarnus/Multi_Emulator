@@ -22,6 +22,7 @@ export const NES_MAPPER_NAMES = Object.freeze({
   18: 'Jaleco SS88006',
   19: 'Namco 163',
   21: 'VRC4a/c',
+  22: 'VRC2a',
   28: 'Action 53',
   30: 'UNROM 512',
   23: 'VRC4e/f',
@@ -52,7 +53,7 @@ export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
   11: Object.freeze([0, 1, 2]), // submapper 2 = Color Dreams conflicts
   16: Object.freeze([0, 4, 5]), // 4 = FCG-1/2, 5 = LZ93D50 + 24C02 EEPROM
   21: Object.freeze([0, 1, 2, 3, 4]),
-  23: Object.freeze([0, 1, 2, 3]),
+  23: Object.freeze([0, 1, 2, 3, 4]),
   25: Object.freeze([0, 1, 2, 3, 4]),
   30: Object.freeze([0, 1, 2, 3, 4]),
   210: Object.freeze([0, 1, 2]), // 1 = Namco 175, 2 = Namco 340

@@ -384,7 +384,7 @@ the old base64 string; no other core behaviour changed.
 - **ROM loading** goes through `core/Cartridge.js` (`RomLoader`) with the iNES /
   NES 2.0 format registered from `systems/nes/InesParser.js`
   (`registerNesRomFormat`). Invalid images throw the loader/core errors; the
-  core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28,
+  core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28,
   30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215 and 232
   (NROM, MMC1, UxROM, CNROM, MMC3/MMC6 with NES 2.0 submitters 0–5 and
   `$A000` bit-3 four-screen, MMC5, Mapper 6 MMC3 clone, AxROM, MMC2, MMC4,
@@ -524,7 +524,7 @@ Debugger support on the real core:
 
 Known gaps:
 
-- The core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26,
+- The core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26,
   28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215 and
   232 (including MMC5, MMC2/MMC4, VRC2/VRC4, VRC6a/b, Namco 163, Bandai FCG,
   Jaleco SS88006, Action 53, UNROM 512, Taito TC0190/TC0690, Tengen RAMBO-1,

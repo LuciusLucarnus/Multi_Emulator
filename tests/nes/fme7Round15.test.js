@@ -5,13 +5,16 @@ import { NesCartridge } from '../../systems/nes/NesCartridge.js';
 import {
   Mapper69,
   Sunsoft5bAudio,
-  SUNSOFT5B_FILTER_CUTOFF_HZ,
-  SUNSOFT5B_FILTER_ALPHA,
-  SUNSOFT5B_FILTER_FLOOR,
-  SUNSOFT5B_COMPRESSOR_THRESHOLD,
-  SUNSOFT5B_COMPRESSOR_RATIO,
-  SUNSOFT5B_COMPRESSOR_RELEASE_SECONDS,
-  SUNSOFT5B_COMPRESSOR_RELEASE_ALPHA,
+  SUNSOFT5B_DAC_LEVELS,
+  SUNSOFT5B_DAC_STEPS,
+  SUNSOFT5B_DAC_STEP_DB,
+  SUNSOFT5B_HIGHPASS_HZ,
+  SUNSOFT5B_OUTPUT_HIGHPASS_HZ,
+  SUNSOFT5B_HIGHPASS_ALPHA,
+  SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA,
+  SUNSOFT5B_AMPLIFIER_THRESHOLD,
+  SUNSOFT5B_AMPLIFIER_RATIO,
+  SUNSOFT5B_OUTPUT_SCALE,
 } from '../../systems/nes/Mapper69.js';
 import { makeInesRom } from '../helpers/fixtures.js';
 
@@ -50,118 +53,187 @@ function closeTo(actual, expected, epsilon = 1e-6, message = '') {
   );
 }
 
-test('Round 15 FME-7: 5B low-pass filter step response and tick timing', () => {
-  assert.equal(SUNSOFT5B_FILTER_CUTOFF_HZ, 12000);
-  assert.ok(SUNSOFT5B_FILTER_ALPHA > 0 && SUNSOFT5B_FILTER_ALPHA < 1);
-  assert.ok(SUNSOFT5B_FILTER_FLOOR > 0);
+test('Round 15 FME-7: 5B logarithmic DAC, AC-coupling high-passes and tick timing', () => {
+  assert.equal(SUNSOFT5B_DAC_STEPS, 32);
+  assert.equal(SUNSOFT5B_DAC_STEP_DB, 1.5);
+  assert.equal(SUNSOFT5B_DAC_LEVELS.length, 32);
+  assert.equal(SUNSOFT5B_DAC_LEVELS[0], 0);
+  assert.equal(SUNSOFT5B_DAC_LEVELS[1], 0, 'DAC levels 0 and 1 are muted');
+  assert.ok(SUNSOFT5B_DAC_LEVELS[2] > 0);
+  assert.equal(SUNSOFT5B_DAC_LEVELS[31], 1);
+  closeTo(
+    SUNSOFT5B_DAC_LEVELS[30] / SUNSOFT5B_DAC_LEVELS[31],
+    10 ** (-1.5 / 20),
+    1e-12,
+    '1.5 dB per DAC step',
+  );
+  assert.equal(SUNSOFT5B_HIGHPASS_HZ, 20);
+  assert.equal(SUNSOFT5B_OUTPUT_HIGHPASS_HZ, 12);
+  assert.ok(SUNSOFT5B_HIGHPASS_ALPHA > 0 && SUNSOFT5B_HIGHPASS_ALPHA < 1);
+  assert.ok(
+    SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA > SUNSOFT5B_HIGHPASS_ALPHA &&
+    SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA < 1,
+    'lower 12 Hz cutoff gives a larger discrete high-pass coefficient',
+  );
+  assert.equal(SUNSOFT5B_OUTPUT_SCALE, 15);
 
   const mapper = makeMapper();
   const audio = mapper.audio;
   assert.ok(audio instanceof Sunsoft5bAudio);
-  assert.deepEqual(audio.filterState, [0, 0, 0]);
-  assert.equal(audio.compressorGain, 1);
+  assert.deepEqual(audio.channelHighPassInput, [0, 0, 0]);
+  assert.deepEqual(audio.channelHighPassOutput, [0, 0, 0]);
+  assert.equal(audio.outputHighPassInput, 0);
+  assert.equal(audio.outputHighPassOutput, 0);
+  assert.deepEqual(audio.channelMix, [0, 0, 0]);
+  assert.equal(audio.mixTotal, 0);
+  assert.deepEqual(mapper.audioMix, {
+    sunsoftPulse1: 0,
+    sunsoftPulse2: 0,
+    sunsoftPulse3: 0,
+    sunsoftNoise: 0,
+    sunsoftMix: 0,
+  });
 
-  // Constant raw level 9 below the compressor threshold.
-  writeAudio(mapper, 7, 0x3f); // all tone/noise disabled -> constant volume
-  writeAudio(mapper, 8, 9);
-  assert.equal(audio.channelOutput(0), 9);
-  assert.equal(mapper.audioMix.sunsoftPulse1, 0, 'filter starts at zero');
-  mapper.advanceCpuCycles(15);
-  assert.equal(mapper.audioMix.sunsoftPulse1, 0, 'no filter tick before 16 CPU cycles');
-  mapper.advanceCpuCycles(1);
-  const firstStep = 9 * SUNSOFT5B_FILTER_ALPHA;
-  closeTo(mapper.audioMix.sunsoftPulse1, firstStep, 1e-12, 'first filter tick');
-  assert.ok(mapper.audioMix.sunsoftPulse1 > 0 && mapper.audioMix.sunsoftPulse1 < 9);
-  mapper.advanceCpuCycles(16);
-  const secondStep = firstStep + (9 - firstStep) * SUNSOFT5B_FILTER_ALPHA;
-  closeTo(mapper.audioMix.sunsoftPulse1, secondStep, 1e-12, 'second filter tick');
-  assert.ok(mapper.audioMix.sunsoftPulse2 === 0 && mapper.audioMix.sunsoftPulse3 === 0);
-  assert.equal(mapper.audioLevel, mapper.audioMix.sunsoftPulse1);
-
-  mapper.advanceCpuCycles(16 * 40);
-  closeTo(mapper.audioMix.sunsoftPulse1, 9, 1e-6, 'filter settles to below-threshold level');
-  assert.equal(audio.channelOutput(0), 9);
-
-  // Removing the input decays the filter and snaps to exact silence below the floor.
+  // Volume mapping: v > 0 selects DAC level 2v+1; 0 is muted.
+  writeAudio(mapper, 7, 0x3f); // all tone/noise disabled -> gate always open
+  assert.equal(audio.channelDacLevel(0), 0);
+  assert.equal(audio.channelAmplitude(0), 0);
+  for (let volume = 1; volume <= 15; volume++) {
+    writeAudio(mapper, 8, volume);
+    assert.equal(audio.channelDacLevel(0), 2 * volume + 1, `volume ${volume} DAC level`);
+    closeTo(audio.channelAmplitude(0), SUNSOFT5B_DAC_LEVELS[2 * volume + 1], 1e-15, `volume ${volume} amplitude`);
+  }
+  writeAudio(mapper, 8, 0x10 | 0x1f);
+  assert.equal(audio.channelDacLevel(0), 31, 'envelope mode uses its raw 5-bit level');
   writeAudio(mapper, 8, 0);
-  mapper.advanceCpuCycles(16 * 40);
+
+  // Constant raw level 15: no tick before 16 CPU cycles, then the per-channel
+  // 20 Hz high-pass and the shared 12 Hz output high-pass act in order.
+  writeAudio(mapper, 7, 0x3f); // all tone/noise disabled -> constant gate
+  writeAudio(mapper, 8, 15);
+  assert.equal(audio.channelOutput(0), 15);
   assert.equal(mapper.audioMix.sunsoftPulse1, 0);
-  assert.equal(audio.filterState[0], 0);
+  const shape = (value) => {
+    const magnitude = Math.abs(value);
+    if (magnitude <= SUNSOFT5B_AMPLIFIER_THRESHOLD) return value;
+    return value * (1 + (magnitude - SUNSOFT5B_AMPLIFIER_THRESHOLD) /
+      SUNSOFT5B_AMPLIFIER_THRESHOLD) ** (1 / SUNSOFT5B_AMPLIFIER_RATIO - 1);
+  };
+  mapper.advanceCpuCycles(15);
+  assert.equal(mapper.audioMix.sunsoftPulse1, 0, 'no analog update before 16 CPU cycles');
+  mapper.advanceCpuCycles(1);
+  const firstHighPass = SUNSOFT5B_HIGHPASS_ALPHA;
+  const firstShaped = shape(firstHighPass);
+  assert.ok(firstShaped < firstHighPass, 'volume 15 first step crosses the soft-knee threshold');
+  const firstOutput = SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA * firstShaped;
+  const firstExpected = firstOutput * SUNSOFT5B_OUTPUT_SCALE;
+  closeTo(mapper.audioMix.sunsoftPulse1, firstExpected, 1e-12, 'first tick output');
+  assert.ok(mapper.audioMix.sunsoftPulse1 > 0 && mapper.audioMix.sunsoftPulse1 <= 15);
+  assert.equal(mapper.audioMix.sunsoftMix, mapper.audioMix.sunsoftPulse1);
+  assert.equal(mapper.audioLevel, mapper.audioMix.sunsoftMix);
+
+  mapper.advanceCpuCycles(15);
+  assert.equal(mapper.audioMix.sunsoftPulse1, firstExpected, 'analog path updates only on 16-cycle ticks');
+  mapper.advanceCpuCycles(1);
+  const secondHighPass = SUNSOFT5B_HIGHPASS_ALPHA * (firstHighPass + 1 - 1);
+  const secondShaped = shape(secondHighPass);
+  const secondOutput = SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA *
+    (firstOutput + secondShaped - firstShaped);
+  closeTo(mapper.audioMix.sunsoftPulse1, secondOutput * SUNSOFT5B_OUTPUT_SCALE, 1e-12, 'second tick output');
+  assert.ok(mapper.audioMix.sunsoftPulse1 < firstExpected, 'AC coupling starts decaying the DC step');
+
+  // A long constant level is blocked by the high-pass (both stages).
+  mapper.advanceCpuCycles(16 * 15000);
+  assert.ok(Math.abs(mapper.audioMix.sunsoftPulse1) < 0.05, 'constant DC decays to near silence');
+  assert.equal(audio.channelOutput(0), 15, 'raw gate remains on');
+
+  // Removing the gate produces a negative high-pass swing and decays again.
+  writeAudio(mapper, 8, 0);
+  const beforeOff = audio.outputHighPassInput;
+  const outputBeforeOff = audio.outputHighPassOutput;
+  const channelBeforeOff = audio.channelHighPassOutput[0];
+  mapper.advanceCpuCycles(16);
+  const offHighPass = SUNSOFT5B_HIGHPASS_ALPHA *
+    (channelBeforeOff + 0 - 1);
+  assert.ok(offHighPass < 0);
+  const offShaped = shape(offHighPass);
+  const offOutput = SUNSOFT5B_OUTPUT_HIGHPASS_ALPHA *
+    (outputBeforeOff + offShaped - beforeOff);
+  closeTo(mapper.audioMix.sunsoftPulse1, offOutput * SUNSOFT5B_OUTPUT_SCALE, 1e-12, 'negative swing');
+  assert.ok(mapper.audioMix.sunsoftPulse1 < 0);
+  mapper.advanceCpuCycles(16 * 15000);
+  assert.ok(Math.abs(mapper.audioMix.sunsoftPulse1) < 0.05);
 });
 
-test('Round 15 FME-7: 5B compressor threshold, ratio, common gain and release', () => {
-  assert.equal(SUNSOFT5B_COMPRESSOR_THRESHOLD, 14);
-  assert.equal(SUNSOFT5B_COMPRESSOR_RATIO, 2.7);
-  assert.equal(SUNSOFT5B_COMPRESSOR_RELEASE_SECONDS, 0.03);
-  assert.ok(SUNSOFT5B_COMPRESSOR_RELEASE_ALPHA > 0 && SUNSOFT5B_COMPRESSOR_RELEASE_ALPHA < 0.001);
+test('Round 15 FME-7: 5B static soft-knee (threshold, 2.7:1, no release memory)', () => {
+  assert.equal(SUNSOFT5B_AMPLIFIER_RATIO, 2.7);
+  const volume12 = 10 ** (-9 / 20); // DAC level 25 = 2*12+1
+  closeTo(SUNSOFT5B_AMPLIFIER_THRESHOLD, 2.24 * volume12, 1e-12, 'threshold = 2.24 * volume-12 DAC amplitude');
+  assert.ok(SUNSOFT5B_AMPLIFIER_THRESHOLD > 0.79 && SUNSOFT5B_AMPLIFIER_THRESHOLD < 0.8);
+  closeTo(SUNSOFT5B_DAC_LEVELS[25], volume12, 1e-15, 'volume 12 DAC level');
 
-  // A single channel at volume 14 is below/at threshold: no compression.
-  const below = makeMapper();
-  writeAudio(below, 7, 0x3f);
-  writeAudio(below, 8, 14);
-  below.advanceCpuCycles(16 * 40);
-  closeTo(below.audioMix.sunsoftPulse1, 14, 1e-6, 'volume 14 stays linear');
-  assert.equal(below.audio.compressorGain, 1);
+  // Below threshold: shaped equals the linearly summed high-passed channels.
+  const quiet = makeMapper();
+  writeAudio(quiet, 7, 0x3f);
+  writeAudio(quiet, 8, 9);
+  quiet.advanceCpuCycles(16 * 500);
+  const quietSum = quiet.audio.channelHighPassOutput[0] +
+    quiet.audio.channelHighPassOutput[1] +
+    quiet.audio.channelHighPassOutput[2];
+  assert.ok(Math.abs(quietSum) > 0 && Math.abs(quietSum) < SUNSOFT5B_AMPLIFIER_THRESHOLD);
+  closeTo(quiet.audio.outputHighPassInput, quietSum, 1e-15, 'no shaping below threshold');
 
-  // A single channel at volume 15 is slightly compressed (measured last step).
-  const single = makeMapper();
-  writeAudio(single, 7, 0x3f);
-  writeAudio(single, 8, 15);
-  single.advanceCpuCycles(16 * 40);
-  const singleExpected = 14 + (15 - 14) / 2.7;
-  closeTo(single.audioMix.sunsoftPulse1, singleExpected, 1e-6, 'single channel volume 15');
-  assert.ok(single.audioMix.sunsoftPulse1 < 15);
-  assert.ok(single.audio.compressorGain < 1);
-
-  // Three full channels: sum 45 is compressed with 2.7:1 ratio above 14 and
-  // one common gain preserves the channel ratios.
+  // Three full channels cross the threshold on the first tick after the
+  // step; the static curve is applied to the instantaneous sum.
   const loud = makeMapper();
   writeAudio(loud, 7, 0x3f);
   writeAudio(loud, 8, 15);
   writeAudio(loud, 9, 15);
   writeAudio(loud, 10, 15);
-  loud.advanceCpuCycles(16 * 40);
-  const expectedSum = 14 + (45 - 14) / 2.7;
-  const expectedChannel = 15 * (expectedSum / 45);
-  closeTo(loud.audioMix.sunsoftPulse1, expectedChannel, 1e-6, 'channel A compressed');
-  closeTo(loud.audioMix.sunsoftPulse2, expectedChannel, 1e-6, 'channel B compressed');
-  closeTo(loud.audioMix.sunsoftPulse3, expectedChannel, 1e-6, 'channel C compressed');
-  closeTo(loud.audioLevel, expectedSum, 1e-6, 'compressed sum');
-  assert.ok(loud.audioMix.sunsoftPulse1 < 15);
-  assert.ok(loud.audioLevel < 45);
-  assert.ok(loud.audio.compressorGain < 1);
+  loud.advanceCpuCycles(16);
+  const filteredSum = loud.audio.channelHighPassOutput[0] +
+    loud.audio.channelHighPassOutput[1] +
+    loud.audio.channelHighPassOutput[2];
+  assert.ok(filteredSum > SUNSOFT5B_AMPLIFIER_THRESHOLD, `HP sum ${filteredSum} above threshold`);
+  const expectedGain = (1 + (filteredSum - SUNSOFT5B_AMPLIFIER_THRESHOLD) /
+    SUNSOFT5B_AMPLIFIER_THRESHOLD) ** (1 / SUNSOFT5B_AMPLIFIER_RATIO - 1);
+  const expectedShaped = filteredSum * expectedGain;
+  assert.ok(expectedGain < 1 && expectedGain > 0.4);
+  closeTo(loud.audio.outputHighPassInput, expectedShaped, 1e-12, 'soft-knee shaped sum');
+  assert.ok(Math.abs(loud.audio.outputHighPassInput) < Math.abs(filteredSum));
+  assert.ok(loud.audioMix.sunsoftPulse1 >= -15 && loud.audioMix.sunsoftPulse1 <= 15);
+  assert.ok(loud.audioMix.sunsoftPulse2 >= -15 && loud.audioMix.sunsoftPulse2 <= 15);
+  assert.ok(loud.audioMix.sunsoftPulse3 >= -15 && loud.audioMix.sunsoftPulse3 <= 15);
+  assert.equal(
+    loud.audioMix.sunsoftMix,
+    loud.audioMix.sunsoftPulse1 + loud.audioMix.sunsoftPulse2 + loud.audioMix.sunsoftPulse3,
+  );
+  assert.equal(loud.audioLevel, loud.audioMix.sunsoftMix);
   assert.ok(loud.audioMix.sunsoftNoise === 0 || loud.audioMix.sunsoftNoise === 15);
   assert.equal(loud.audioMix.sunsoftNoise, loud.audio.noiseOutput ? 15 : 0);
 
-  // Release: after dropping from three loud channels to one quiet channel,
-  // the common gain recovers slowly (~30 ms time constant).
-  const compressedGain = loud.audio.compressorGain;
-  writeAudio(loud, 8, 9);
+  // Static curve: when the input falls below threshold it passes linearly
+  // immediately; there is no slow gain-release state.
+  writeAudio(loud, 8, 0);
   writeAudio(loud, 9, 0);
   writeAudio(loud, 10, 0);
-  loud.advanceCpuCycles(16 * 40); // let the filter settle while gain is still low
-  const early = loud.audioMix.sunsoftPulse1;
-  assert.equal(loud.audio.channelOutput(0), 9);
-  assert.ok(loud.audio.compressorGain > compressedGain, 'release starts increasing gain');
-  assert.ok(early > 0 && early < 7, `early release output is still attenuated (${early})`);
+  loud.advanceCpuCycles(16);
+  const afterOffSum = loud.audio.channelHighPassOutput[0] +
+    loud.audio.channelHighPassOutput[1] +
+    loud.audio.channelHighPassOutput[2];
+  assert.ok(Math.abs(afterOffSum) < SUNSOFT5B_AMPLIFIER_THRESHOLD);
+  closeTo(loud.audio.outputHighPassInput, afterOffSum, 1e-15, 'no release memory');
 
-  loud.advanceCpuCycles(16 * 3354); // about one 30 ms release time constant
-  const mid = loud.audioMix.sunsoftPulse1;
-  const midGain = loud.audio.compressorGain;
-  assert.ok(mid > early && mid < 9, 'gain recovers without overshoot');
-  const releaseRatio = (midGain - compressedGain) / (1 - compressedGain);
-  assert.ok(releaseRatio > 0.55 && releaseRatio < 0.75, `one time constant reaches ~63% (${releaseRatio})`);
-
-  loud.advanceCpuCycles(16 * 25000);
-  const late = loud.audioMix.sunsoftPulse1;
-  assert.ok(late > mid && late <= 9);
-  closeTo(late, 9, 0.01, 'gain returns to unity after long silence/loud recovery');
-
-  // Save/load preserves the complete amplifier state, including filter and gain.
+  // Save/load keeps the complete analog path state (no compressor state).
   const state = JSON.parse(JSON.stringify(loud.saveState()));
-  assert.ok(Array.isArray(state.audio.filterState));
-  assert.equal(state.audio.filterState.length, 3);
-  assert.ok(Number.isFinite(state.audio.compressorGain));
+  assert.equal('filterState' in state.audio, false);
+  assert.equal('compressorGain' in state.audio, false);
+  assert.equal(state.audio.channelHighPassInput.length, 3);
+  assert.equal(state.audio.channelHighPassOutput.length, 3);
+  assert.ok(Number.isFinite(state.audio.outputHighPassInput));
+  assert.ok(Number.isFinite(state.audio.outputHighPassOutput));
+  assert.equal(state.audio.channelMix.length, 3);
+  assert.ok(Number.isFinite(state.audio.mixTotal));
   const restored = makeMapper();
   restored.loadState(state);
   assert.deepEqual(restored.audioMix, loud.audioMix);
@@ -171,14 +243,32 @@ test('Round 15 FME-7: 5B compressor threshold, ratio, common gain and release', 
   assert.deepEqual(restored.audioMix, loud.audioMix);
   assert.deepEqual(restored.audio.saveState(), loud.audio.saveState());
 
-  // Legacy states without amplifier fields load with zero filter state and gain 1.
+  // Legacy states without the analog fields load with silence/zero state;
+  // obsolete filterState/compressorGain keys are harmless.
   const legacyState = JSON.parse(JSON.stringify(loud.saveState()));
-  delete legacyState.audio.filterState;
-  delete legacyState.audio.compressorGain;
+  delete legacyState.audio.channelHighPassInput;
+  delete legacyState.audio.channelHighPassOutput;
+  delete legacyState.audio.outputHighPassInput;
+  delete legacyState.audio.outputHighPassOutput;
+  delete legacyState.audio.channelMix;
+  delete legacyState.audio.mixTotal;
+  legacyState.audio.filterState = [1, 2, 3];
+  legacyState.audio.compressorGain = 0.5;
   const legacy = makeMapper();
   legacy.loadState(legacyState);
-  assert.deepEqual(legacy.audio.filterState, [0, 0, 0]);
-  assert.equal(legacy.audio.compressorGain, 1);
+  assert.deepEqual(legacy.audio.channelHighPassInput, [0, 0, 0]);
+  assert.deepEqual(legacy.audio.channelHighPassOutput, [0, 0, 0]);
+  assert.equal(legacy.audio.outputHighPassInput, 0);
+  assert.equal(legacy.audio.outputHighPassOutput, 0);
+  assert.deepEqual(legacy.audio.channelMix, [0, 0, 0]);
+  assert.equal(legacy.audio.mixTotal, 0);
+  assert.deepEqual(legacy.audioMix, {
+    sunsoftPulse1: 0,
+    sunsoftPulse2: 0,
+    sunsoftPulse3: 0,
+    sunsoftNoise: 0,
+    sunsoftMix: 0,
+  });
 });
 
 test('Round 15 FME-7: 5B I/O ports $0E/$0F, direction bits and readback', () => {

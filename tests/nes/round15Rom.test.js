@@ -34,7 +34,7 @@ function loadRom(file) {
 test('Round 15 test ROMs: generated images, supported mapper list and unsupported rejection', () => {
   assert.deepEqual(
     supportedMappers(),
-    [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215, 232],
+    [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215, 232],
   );
   const cases = [
     ['polycore-bandai-fcg.nes', 16, 'Bandai FCG', 131072, 65536, buildBandaiFcgRom, buildBandaiFcgChrRom],

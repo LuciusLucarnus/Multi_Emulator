@@ -28,7 +28,7 @@ function loadRom(file) {
 test('Round 14 test ROMs: generated images, supported mapper list and unsupported rejection', () => {
   assert.deepEqual(
     supportedMappers(),
-    [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215, 232],
+    [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215, 232],
   );
   const cases = [
     ['polycore-mapper18.nes', 18, 'Jaleco SS88006', 262144, 131072, buildMapper18Rom, buildMapper18ChrRom],
@@ -65,7 +65,7 @@ test('Round 14 Mapper 18 test ROM: PRG/CHR banks, PRG-RAM, mirroring, IRQ and sa
   assert.equal(sys.ppu.mirroring, 'single-high', 'mirroring register check selected mode 3');
   assert.equal(sys.mapper.irqLine, false, 'IRQ handler acknowledged the SS88006 IRQ');
   assert.deepEqual(Array.from(sys.ram.subarray(0, 8)), [1, 1, 1, 1, 1, 1, 1, 0xc1]);
-  assert.equal('audioMix' in sys.mapper, false, 'mapper 18 has no expansion audio');
+  assert.equal(sys.mapper.audioMix.mapper18Adpcm, 0, 'mapper 18 ADPCM is idle after the self-test');
 
   const state = JSON.parse(JSON.stringify(sys.serializeState()));
   assert.ok(state.mapper && Array.isArray(state.mapper.chrBankRegs));
@@ -96,17 +96,18 @@ test('Round 14 FME-7 test ROM: PRG/CHR banks, IRQ, 5B pulse/noise audio in APU m
   let audible = 0;
   for (let i = 0; i < 2000; i++) {
     sys.step();
-    if (sys.mapper.audioMix.sunsoftPulse1 + sys.mapper.audioMix.sunsoftPulse2 + sys.mapper.audioMix.sunsoftPulse3 > 0) {
+    if (Math.abs(sys.mapper.audioMix.sunsoftMix) > 1e-6) {
       audible = 1;
       break;
     }
   }
   assert.equal(audible, 1, '5B pulse channels produce output');
   const live = sys.mapper.audioMix;
-  assert.ok(live.sunsoftPulse1 >= 0 && live.sunsoftPulse1 <= 15);
-  assert.ok(live.sunsoftPulse2 >= 0 && live.sunsoftPulse2 <= 15);
-  assert.ok(live.sunsoftPulse3 >= 0 && live.sunsoftPulse3 <= 15);
-  assert.ok(live.sunsoftPulse1 + live.sunsoftPulse2 + live.sunsoftPulse3 > 0);
+  assert.ok(live.sunsoftPulse1 >= -15 && live.sunsoftPulse1 <= 15);
+  assert.ok(live.sunsoftPulse2 >= -15 && live.sunsoftPulse2 <= 15);
+  assert.ok(live.sunsoftPulse3 >= -15 && live.sunsoftPulse3 <= 15);
+  assert.ok(Math.abs(live.sunsoftMix) > 0);
+  assert.equal(live.sunsoftMix, live.sunsoftPulse1 + live.sunsoftPulse2 + live.sunsoftPulse3);
   const expected = mixChannels(
     sys.apu.pulse1.output,
     sys.apu.pulse2.output,
@@ -119,9 +120,11 @@ test('Round 14 FME-7 test ROM: PRG/CHR banks, IRQ, 5B pulse/noise audio in APU m
     live,
   );
   assert.equal(sys.apu.mix(), expected, 'APU mix includes Sunsoft 5B expansion audio');
-  assert.ok(sys.apu.mix() > 0.02, `5B audio is audible in APU mix (${sys.apu.mix()})`);
-  assert.ok(mixExpansionAudio(live) > 0);
+  assert.ok(Math.abs(sys.apu.mix()) > 1e-4, `5B audio reaches APU mix (${sys.apu.mix()})`);
+  assert.ok(Number.isFinite(mixExpansionAudio(live)));
+  assert.ok(mixExpansionAudio(live) !== 0);
   assert.ok(mixExpansionAudio({ sunsoftPulse1: 15, sunsoftPulse2: 15, sunsoftPulse3: 15 }) > 0);
+  assert.ok(mixExpansionAudio({ sunsoftMix: -12 }) < 0, 'signed 5B mix drives the APU term');
   assert.equal(mixExpansionAudio({ sunsoftNoise: 15 }), 0, 'noise monitor is not double-added');
 
   const state = JSON.parse(JSON.stringify(sys.serializeState()));
