@@ -108,10 +108,14 @@ int gb_set_serial_cable_delay(GbCore* core, int t_cycles);
  * or -1 for a NULL core / unsupported register. */
 int gb_pcm(const GbCore* core, int reg);
 
-/* ---- rumble haptics (MBC5 rumble carts) ---- */
+/* ---- rumble haptics (MBC5/MBC7 rumble carts) ---- */
 /* Rumble output getter and change callback; pass NULL to clear. */
 int gb_rumble_active(const GbCore* core);
 void gb_set_rumble_callback(GbCore* core, void* user, GbRumbleCallback callback);
+/* Monotonic count of real motor output changes (guest writes, motor off on
+ * cartridge unload, output changes on save-state restore). Poll this together
+ * with gb_rumble_active() if no callback is wired; part of the save-state. */
+uint32_t gb_rumble_events(const GbCore* core);
 
 /* ---- Super Game Boy ---- */
 /* Enables SGB hardware (DMG-based). Without a boot ROM, enabling accepts

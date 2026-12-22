@@ -4423,12 +4423,310 @@ def make_mmm01_lock_test():
                      header_offset=footer)
 
 
+def _cgb_tile(rows):
+    """Encode an 8x8 tile from 8 rows of 8 colour indices 0..3."""
+    out = bytearray()
+    for row in rows:
+        lo = hi = 0
+        for x, ci in enumerate(row):
+            bit = 1 << (7 - x)
+            if ci & 1:
+                lo |= bit
+            if ci & 2:
+                hi |= bit
+        out += bytes((lo, hi))
+    return bytes(out)
+
+
+def _cgb_solid(ci):
+    return _cgb_tile([[ci] * 8 for _ in range(8)])
+
+
+def _cgb_palette_bytes(palettes):
+    out = bytearray()
+    for palette in palettes:
+        for color in palette:
+            out += bytes((color & 0xFF, (color >> 8) & 0xFF))
+    return bytes(out)
+
+
+def _emit_clear_map(a, label):
+    a.ld_hl_nn(0x9800)
+    a.ld_bc_nn(1024)
+    a.label(label)
+    a.xor_a()
+    a.ld_hl_inc_a()
+    a.dec_bc()
+    a.ld_a_b()
+    a.or_c()
+    a.jr_nz(label)
+
+
+def _emit_copy_bytes(a, label, src, dest, count):
+    a.ld_hl_nn(dest)
+    a.ld_de_nn(src)
+    a.ld_b_n(count)
+    a.label(label)
+    a.ld_a_de()
+    a.ld_hl_inc_a()
+    a.inc_de()
+    a.dec_b()
+    a.jr_nz(label)
+
+
+def _emit_write_bytes(a, addr, data):
+    for i, value in enumerate(data):
+        a.ld_a_n(value)
+        a.ld_nn_a(addr + i)
+
+
+def _emit_palette_copy(a, label, index_reg, data_reg, src, count):
+    a.ld_a_n(0x80)            # auto-increment, palette index 0
+    a.ldh_to(index_reg)
+    a.ld_de_nn(src)
+    a.ld_b_n(count)
+    a.label(label)
+    a.ld_a_de()
+    a.ldh_to(data_reg)
+    a.inc_de()
+    a.dec_b()
+    a.jr_nz(label)
+
+
+def _emit_clear_oam(a):
+    a.ld_hl_nn(0xFE00)
+    a.ld_b_n(160)
+    a.xor_a()
+    a.label("oam_clr")
+    a.ld_hl_inc_a()
+    a.dec_b()
+    a.jr_nz("oam_clr")
+
+
+def _emit_cgb_string(a, text):
+    for ch in text:
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+
+
+def make_cgb_attr_test():
+    """Round 19 CGB ROM: VRAM bank 1 tile attributes (palette, X/Y flip,
+    priority, tile-data bank) rendered into a fixed 160x144 picture."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+
+    _emit_clear_map(a, "clr_map0")
+    _emit_copy_bytes(a, "copy_tiles0", 0x0600, 0x8000, 48)
+
+    # VRAM bank 1: clear the attribute map, tile 1 data from bank 1, then
+    # attributes for map cells (0,0)..(6,0):
+    # normal, palette 1, X flip, Y flip, bank 1 + palette 1, priority, normal.
+    a.ld_a_n(1)
+    a.ldh_to(0x4F)
+    _emit_clear_map(a, "clr_attr")
+    _emit_copy_bytes(a, "copy_tile1_b1", 0x0630, 0x8010, 16)
+    _emit_write_bytes(a, 0x9800, [0x00, 0x01, 0x20, 0x40, 0x09, 0x80, 0x00])
+    a.xor_a()
+    a.ldh_to(0x4F)
+
+    # BG map row 0 cells 0..6 use tile 1; the rest stays tile 0.
+    for i in range(7):
+        a.ld_a_n(1)
+        a.ld_nn_a(0x9800 + i)
+
+    _emit_palette_copy(a, "bg_pal", 0x68, 0x69, 0x0640, 16)
+    _emit_palette_copy(a, "obj_pal", 0x6A, 0x6B, 0x0650, 8)
+    _emit_clear_oam(a)
+    # Two sprites over cells 5 (BG priority set) and 6 (BG priority clear).
+    _emit_write_bytes(a, 0xFE00, [0x10, 56, 0x02, 0x00])
+    _emit_write_bytes(a, 0xFE04, [0x10, 48, 0x02, 0x00])
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    _emit_cgb_string(a, "CATOK")
+    a.ld_a_n(0x93)
+    a.ldh_to(0x40)
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    l_rows = [[1] * 8] + [[2] + [3] * 7 for _ in range(7)]
+    tiles = _cgb_solid(0) + _cgb_tile(l_rows) + _cgb_solid(1)
+    bank1_tile1 = _cgb_solid(2)
+    bg_palettes = [
+        [0x0000, 0x001F, 0x03E0, 0x7C00],  # palette 0: black, red, green, blue
+        [0x0000, 0x03FF, 0x7FE0, 0x7C1F],  # palette 1: black, yellow, cyan, magenta
+    ]
+    obj_palette = [0x0000, 0x7FFF, 0x03E0, 0x7C00]
+    return build_rom(32768, title="POLYCORE CGBAT", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x600,
+                     blobs={0x0600: tiles, 0x0630: bank1_tile1,
+                            0x0640: _cgb_palette_bytes(bg_palettes),
+                            0x0650: _cgb_palette_bytes([obj_palette])})
+
+
+def make_cgb_palette_test():
+    """Round 19 CGB ROM: all 8 BG palettes and all 8 OBJ palettes rendered
+    into a fixed picture (vertical colour-index stripes in each palette)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    _emit_clear_map(a, "clr_map0")
+    _emit_copy_bytes(a, "copy_tiles", 0x0600, 0x8000, 48)
+
+    a.ld_a_n(1)
+    a.ldh_to(0x4F)
+    _emit_clear_map(a, "clr_attr")
+    for i in range(8):
+        a.ld_a_n(i)           # attr of cell (i,0): palette i
+        a.ld_nn_a(0x9800 + i)
+    a.xor_a()
+    a.ldh_to(0x4F)
+    for i in range(8):
+        a.ld_a_n(1)           # tile 1 (colour-index stripes)
+        a.ld_nn_a(0x9800 + i)
+
+    _emit_palette_copy(a, "bg_pal", 0x68, 0x69, 0x0630, 64)
+    _emit_palette_copy(a, "obj_pal", 0x6A, 0x6B, 0x0670, 64)
+    _emit_clear_oam(a)
+    _emit_copy_bytes(a, "copy_oam", 0x06B0, 0xFE00, 32)
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    _emit_cgb_string(a, "CPALOK")
+    a.ld_a_n(0x93)
+    a.ldh_to(0x40)
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    bg_tile1 = _cgb_tile([[0] * 8 for _ in range(2)] + [[1] * 8 for _ in range(2)] +
+                         [[2] * 8 for _ in range(2)] + [[3] * 8 for _ in range(2)])
+    obj_tile2 = _cgb_tile([[1] * 8 for _ in range(2)] + [[2] * 8 for _ in range(2)] +
+                          [[3] * 8 for _ in range(4)])
+    tiles = _cgb_solid(0) + bg_tile1 + obj_tile2
+    bg_palettes = [
+        [0x0000, 0x001F, 0x03E0, 0x7C00],
+        [0x03FF, 0x7FE0, 0x7C1F, 0x7FFF],
+        [0x0010, 0x0020, 0x0100, 0x0200],
+        [0x4000, 0x4010, 0x4200, 0x4210],
+        [0x0400, 0x0420, 0x0820, 0x0C20],
+        [0x1000, 0x1020, 0x1040, 0x1080],
+        [0x2000, 0x2100, 0x2200, 0x2400],
+        [0x5000, 0x501F, 0x53E0, 0x57E0],
+    ]
+    obj_palettes = [
+        [0x0000, 0x001F, 0x03E0, 0x7C00],
+        [0x0000, 0x03FF, 0x7FE0, 0x7C1F],
+        [0x0000, 0x7FFF, 0x0010, 0x0020],
+        [0x0000, 0x0100, 0x0200, 0x4000],
+        [0x0000, 0x4010, 0x4200, 0x4210],
+        [0x0000, 0x0400, 0x0420, 0x0820],
+        [0x0000, 0x0C20, 0x1000, 0x1020],
+        [0x0000, 0x1040, 0x1080, 0x2000],
+    ]
+    oam = bytearray()
+    for p in range(8):
+        oam += bytes((0x60, 8 + p * 16, 0x02, p))
+    return build_rom(32768, title="POLYCORE CGBPAL", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x600,
+                     blobs={0x0600: tiles,
+                            0x0630: _cgb_palette_bytes(bg_palettes),
+                            0x0670: _cgb_palette_bytes(obj_palettes),
+                            0x06B0: bytes(oam)})
+
+
+def _make_cgb_priority_rom(lcdc, title, serial_text):
+    """Round 19 CGB priority ROM (LCDC.0 = 1 or 0): fixed picture with the
+    full BG/OBJ priority matrix, BG colour 0, OAM masking and OAM-index order."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    _emit_clear_map(a, "clr_map0")
+    _emit_copy_bytes(a, "copy_tiles", 0x0600, 0x8000, 32)
+
+    a.ld_a_n(1)
+    a.ldh_to(0x4F)
+    _emit_clear_map(a, "clr_attr")
+    # Row 0 cells 0..7: cells 0,2 normal; cells 1,3,4 priority set.
+    _emit_write_bytes(a, 0x9800, [0x00, 0x80, 0x00, 0x80, 0x80, 0x00, 0x00, 0x00])
+    a.xor_a()
+    a.ldh_to(0x4F)
+    # Row 0: cells 0..3 solid colour 1, cells 4..6 colour index 0, cell 7 colour 1.
+    _emit_write_bytes(a, 0x9800, [1, 1, 1, 1, 0, 0, 0, 1])
+    # Row 2 cells 0..7 solid colour 1.
+    _emit_write_bytes(a, 0x9840, [1] * 8)
+
+    _emit_palette_copy(a, "bg_pal", 0x68, 0x69, 0x0620, 8)
+    _emit_palette_copy(a, "obj_pal", 0x6A, 0x6B, 0x0628, 16)
+    _emit_clear_oam(a)
+    _emit_copy_bytes(a, "copy_oam", 0x0640, 0xFE00, 36)
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    _emit_cgb_string(a, serial_text)
+    a.ld_a_n(lcdc)
+    a.ldh_to(0x40)
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    tiles = _cgb_solid(0) + _cgb_solid(1)
+    bg_palette = [0x0000, 0x001F, 0x03E0, 0x7C00]
+    obj_palettes = [
+        [0x0000, 0x7FFF, 0x03E0, 0x7C00],  # OBJ palette 0 colour 1: white
+        [0x0000, 0x03FF, 0x7FE0, 0x7C1F],  # OBJ palette 1 colour 1: yellow
+    ]
+    # OAM order: matrix sprites 0..4, masking pair 5/6, index-order pair 7/8.
+    oam = bytes([
+        0x10, 8, 1, 0x00,     # OAM 0 -> cell 0 (x=0..7), OBJ prio 0
+        0x10, 16, 1, 0x00,    # OAM 1 -> cell 1 (x=8..15), BG prio 1
+        0x10, 24, 1, 0x80,    # OAM 2 -> cell 2 (x=16..23), OBJ prio 1
+        0x10, 32, 1, 0x80,    # OAM 3 -> cell 3 (x=24..31), both prio 1
+        0x10, 40, 1, 0x80,    # OAM 4 -> cell 4 (x=32..39), BG colour 0
+        0x10, 56, 1, 0x80,    # OAM 5 -> x=48..55, wins OAM but behind BG
+        0x10, 52, 1, 0x01,    # OAM 6 -> x=44..51, palette 1 yellow (masked)
+        0x20, 64, 1, 0x00,    # OAM 7 -> row 2 x=56..63, white, earlier OAM
+        0x20, 58, 1, 0x01,    # OAM 8 -> row 2 x=50..57, yellow, later OAM
+    ])
+    return build_rom(32768, title=title, cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x600,
+                     blobs={0x0600: tiles,
+                            0x0620: _cgb_palette_bytes([bg_palette]),
+                            0x0628: _cgb_palette_bytes(obj_palettes),
+                            0x0640: oam})
+
+
+def make_cgb_priority_test():
+    return _make_cgb_priority_rom(0x93, "POLYCORE PRIO93", "CPRI93")
+
+
+def make_cgb_priority_lcdc0_test():
+    return _make_cgb_priority_rom(0x92, "POLYCORE PRIO92", "CPRI92")
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
     roms = {
         "dmg_basic.gb": make_dmg_basic(),
         "cgb_basic.gb": make_cgb_basic(),
+        "cgb_attr_test.gb": make_cgb_attr_test(),
+        "cgb_palette_test.gb": make_cgb_palette_test(),
+        "cgb_priority_test.gb": make_cgb_priority_test(),
+        "cgb_priority_lcdc0_test.gb": make_cgb_priority_lcdc0_test(),
         "apu_test.gb": make_apu_test(),
         "mbc1_test.gb": make_mbc1_test(),
         "mbc2_test.gb": make_mbc2_test(),

@@ -806,7 +806,7 @@ size_t state_trailing_bytes(const std::vector<uint8_t>& blob) {
 }  // namespace
 
 void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
-                        bool legacy_round16) {
+                        bool legacy_round16, bool legacy_round19) {
     cart_.serialize(s, legacy_mbc5_rumble);
     cpu_.serialize(s);
     ppu_.serialize(s, legacy_round16);
@@ -858,6 +858,17 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
     s.boolean(stop_switching_);
     s.value(rp_);
     s.boolean(ir_in_light_);
+
+    // Round 19: monotonic rumble output transition counter. Appended at the
+    // end of the v5 body so older v5 blobs (shorter) stay loadable and the
+    // fixed offsets used by the frontend graphics snapshot parser do not move.
+    if (legacy_round19) {
+        if (s.reading()) cart_.set_rumble_event_count(0);
+    } else {
+        uint32_t rumble_events = cart_.rumble_event_count();
+        s.value(rumble_events);
+        if (s.reading() && s.ok()) cart_.set_rumble_event_count(rumble_events);
+    }
 }
 
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
@@ -939,6 +950,8 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
         rp_ = 0;
         ir_in_light_ = false;
     }
+    // v1-v4 layouts predate the rumble transition counter.
+    cart_.set_rumble_event_count(0);
 }
 
 std::vector<uint8_t> GameBoy::save_state() {
@@ -1011,20 +1024,22 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     }
 
     auto apply_v5 = [&](const std::vector<uint8_t>& blob, bool round12_v5,
-                        bool legacy_mbc5_rumble, bool legacy_round16) -> bool {
+                        bool legacy_mbc5_rumble, bool legacy_round16,
+                        bool legacy_round19) -> bool {
         StateIO s = StateIO::reader(blob);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
         s.value(v);
         s.value(rb);
         s.value(rs);
-        serialize(s, round12_v5, legacy_mbc5_rumble, legacy_round16);
+        serialize(s, round12_v5, legacy_mbc5_rumble, legacy_round16, legacy_round19);
         // A valid layout consumes the body exactly, leaving only the trailer
         // (new states) or the final checksum (legacy states). This also
         // rejects trailing garbage and distinguishes the known v5 layouts:
         // round-12 v5 is 40 bytes shorter (DAC fade block), the pre-round-15
         // MBC5-rumble layout lacks the explicit motor-state byte on MBC5
-        // rumble cartridges.
+        // rumble cartridges, and pre-round-19 blobs lack the trailing rumble
+        // transition counter.
         if (!s.ok() || wram_.size() != 0x8000 ||
             s.remaining() != state_trailing_bytes(blob)) {
             return false;
@@ -1038,36 +1053,31 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     auto boot_rom_missing = [&]() {
         return boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty());
     };
-    auto finalize_restore = [&]() { cart_.announce_rumble_state(); };
+    const bool rumble_before = cart_.rumble_active();
+    auto finalize_restore = [&]() { cart_.restore_rumble_state(rumble_before); };
 
     if (version == kStateVersion) {
         const std::vector<uint8_t> backup = save_state();
-        struct V5Attempt { bool round12; bool legacy_mbc5; bool legacy_round16; };
-        const V5Attempt attempts[] = {
-            {false, false, false},  // current layout
-            {false, false, true},   // pre-round-16: no extended PPU/SGB fields
-            {true, false, false},   // round 12: 40 bytes shorter APU block
-            {true, false, true},
-            {false, true, false},   // pre-round-15: no explicit MBC5 motor state
-            {false, true, true},
-            {true, true, false},
-            {true, true, true},     // all legacy differences combined
-        };
-        for (int i = 0; i < 8; ++i) {
-            if (i > 0 && !apply_v5(backup, false, false, false)) return fail("corrupt save-state");
+        struct V5Attempt { bool round12; bool legacy_mbc5; bool legacy_round16; bool legacy_round19; };
+        V5Attempt attempts[16];
+        for (int i = 0; i < 16; ++i) {
+            attempts[i] = {(i & 1) != 0, (i & 2) != 0, (i & 4) != 0, (i & 8) != 0};
+        }
+        for (int i = 0; i < 16; ++i) {
+            if (i > 0 && !apply_v5(backup, false, false, false, false)) return fail("corrupt save-state");
             if (!apply_v5(data, attempts[i].round12, attempts[i].legacy_mbc5,
-                          attempts[i].legacy_round16)) {
+                          attempts[i].legacy_round16, attempts[i].legacy_round19)) {
                 continue;
             }
             if (boot_rom_missing()) {
-                apply_v5(backup, false, false, false);
+                apply_v5(backup, false, false, false, false);
                 boot_enabled_ = false;
                 return fail("save-state requires the boot ROM that was active when saving");
             }
             finalize_restore();
             return true;
         }
-        if (!apply_v5(backup, false, false, false)) return fail("corrupt save-state");
+        if (!apply_v5(backup, false, false, false, false)) return fail("corrupt save-state");
         return fail("corrupt save-state");
     }
 
@@ -1087,7 +1097,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
 
     const std::vector<uint8_t> backup = save_state();
     for (int i = 0; i < layout_count; ++i) {
-        if (i > 0 && !apply_v5(backup, false, false, false)) return fail("corrupt save-state");
+        if (i > 0 && !apply_v5(backup, false, false, false, false)) return fail("corrupt save-state");
         StateIO s = StateIO::reader(data);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
@@ -1100,7 +1110,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
             continue;
         }
         if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
-            if (!apply_v5(backup, false, false, false)) return fail("corrupt save-state");
+            if (!apply_v5(backup, false, false, false, false)) return fail("corrupt save-state");
             boot_enabled_ = false;
             return fail("save-state requires the boot ROM that was active when saving");
         }
@@ -1111,7 +1121,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         finalize_restore();
         return true;
     }
-    if (!apply_v5(backup, false, false, false)) return fail("corrupt save-state");
+    if (!apply_v5(backup, false, false, false, false)) return fail("corrupt save-state");
     return fail("corrupt save-state");
 }
 

@@ -397,6 +397,7 @@ void Cartridge::set_time_source(std::function<uint32_t()> source) {
 }
 
 void Cartridge::unload() {
+    const bool motor_was_on = rumble_active();
     loaded_ = false;
     mbc1_multicart_ = Mbc1Multicart::None;
     mapper_ = Mapper::RomOnly;
@@ -408,6 +409,12 @@ void Cartridge::unload() {
     rom_banks_ = 0;
     ram_banks_ = 0;
     reset_runtime();
+    if (motor_was_on) {
+        // Dropping a cartridge stops its motor: report the real output change
+        // so a host motor cannot stay stuck on across ROM loads.
+        ++rumble_events_;
+        if (rumble_callback_) rumble_callback_(false);
+    }
 }
 
 void Cartridge::parse_header() {
@@ -1387,7 +1394,9 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
 
 void Cartridge::update_rumble(bool before) {
     const bool after = rumble_active();
-    if (after != before && rumble_callback_) rumble_callback_(after);
+    if (after == before) return;
+    ++rumble_events_;
+    if (rumble_callback_) rumble_callback_(after);
 }
 
 // ---------------------------------------------------------------------------

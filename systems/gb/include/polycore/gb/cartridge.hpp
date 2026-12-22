@@ -142,10 +142,23 @@ public:
     void set_rumble_callback(std::function<void(bool)> callback) {
         rumble_callback_ = std::move(callback);
     }
+    // Monotonic counter of real rumble output changes (MBC5/MBC7 plus motor
+    // off on unload and output changes on save-state restore). Hosts can poll
+    // it together with rumble_active() instead of using the callback; the
+    // counter is part of the save-state.
+    uint32_t rumble_event_count() const { return rumble_events_; }
+    void set_rumble_event_count(uint32_t count) { rumble_events_ = count; }
     // Re-emits the current motor state (used after restoring a save-state so
     // the host motor output follows the restored machine).
     void announce_rumble_state() {
         if (rumble_callback_) rumble_callback_(rumble_active());
+    }
+    // Called after a successful save-state restore with the motor state from
+    // before the restore: counts a real output change and announces the
+    // restored state once.
+    void restore_rumble_state(bool previous_active) {
+        if (rumble_active() != previous_active) ++rumble_events_;
+        announce_rumble_state();
     }
 
     // MBC7 accelerometer: host callback pulls the sensor values on latch (0xAA).
@@ -270,6 +283,7 @@ private:
     uint16_t rom_bank_ = 1;
     uint8_t ram_bank_ = 0;
     bool mbc5_rumble_ = false;
+    uint32_t rumble_events_ = 0;  // monotonic output transition counter
     uint8_t rtc_latch_prev_ = 0xFF;
     std::function<void(bool)> rumble_callback_;
     std::function<uint32_t()> time_source_;

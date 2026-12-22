@@ -188,6 +188,10 @@ int gb_rumble_active(const GbCore* core) {
     return core && core->gb.rumble_active() ? 1 : 0;
 }
 
+uint32_t gb_rumble_events(const GbCore* core) {
+    return core ? core->gb.rumble_event_count() : 0u;
+}
+
 void gb_set_rumble_callback(GbCore* core, void* user, GbRumbleCallback callback) {
     if (!core) return;
     core->rumble_user = user;

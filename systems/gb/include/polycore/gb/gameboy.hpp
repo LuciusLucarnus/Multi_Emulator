@@ -82,6 +82,7 @@ public:
     Mapper mapper() const { return cart_.mapper(); }
     bool mbc1_multicart() const { return cart_.mbc1_multicart(); }
     bool rumble_active() const { return cart_.rumble_active(); }
+    uint32_t rumble_event_count() const { return cart_.rumble_event_count(); }
     void set_rumble_callback(std::function<void(bool)> callback) {
         cart_.set_rumble_callback(std::move(callback));
     }
@@ -295,7 +296,7 @@ private:
     void apply_sgb_frame();
     void sync_sgb_buttons();
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,
-                   bool legacy_round16 = false);
+                   bool legacy_round16 = false, bool legacy_round19 = false);
     // Reads the whole body of an old save-state layout (v1-v4) into the
     // current machine members. Layouts: 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);

@@ -6,7 +6,22 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `main`, Runde 18. Runde 18 brachte exaktes DIV-APU-Frame-
+Stand: Branch `main`, Runde 19. Runde 19 präzisiert HDMA/GDMA (Blockzeit
+exakt 8 normale M-Cycles bzw. 16 CPU-M-Cycles im Doppeltempo = 32 Basis-Dots,
+HBlank-Transfer in den freien Zyklen mit CPU-Freiheit danach, GDMA mit
+CPU-Stopp, Abbruch und Neustart mitten im Block per HDMA5 inkl. Doppeltempo;
+je Fall ein Test), prüft CGB-Farben und Attribute (VRAM-Bank-1-Attribute,
+BG-/OBJ-Paletten, BG/OBJ-Prioritätsmatrix inkl. LCDC.0, BG-Index 0 und
+OAM-Reihenfolge) mit vier festen Test-ROM-Bildern (`cgb_attr_test.gb`,
+`cgb_palette_test.gb`, `cgb_priority_test.gb`,
+`cgb_priority_lcdc0_test.gb`), macht den MBC5-Rumble-Ausgang über einen
+monotonen Ereigniszähler (`gb_rumble_events`, WASM-Export) auch ohne Callback
+abfragbar und zählt Abschalten beim ROM-Wechsel sowie echte Ausgangswechsel
+beim Save-State-Laden, erweitert den v5-Save-State append-only um diesen
+4-Byte-Zähler (alte v5-/v1–v4-Blobs bleiben ladbar, ROM-Prüfsummen-Trailer
+bleibt) und erweitert `tools/bench.mjs` um den rekursiven
+Kompatibilitätsordner (`--compat`, `listRomEntries`) sowie
+`slowest`/`fastest`-Auswertung in Tabelle und JSON. Runde 18 brachte exaktes DIV-APU-Frame-
 Sequencer-Timing (DIV-/STOP-Reset mit fallendem DIV-APU-Bit taktet den
 Sequencer sofort; natürliche Flanken werden an der exakten Basis-Takt-
 Position innerhalb des M-Cycles angewandt, auch im CGB-Doppeltempo),
@@ -142,6 +157,7 @@ systems/gb/
     ├── test_round16.cpp         PPU-Randfälle, SGB-Befehle $00–$19, MBC1-Varianten/Bank 0, RAM-Header, neue ROMs
     ├── test_round17.cpp         MBC6-Unlock/Status, MMM01-Modus/Maske, MBC7-Randfälle, Link-Standarddelay, neue ROMs
     ├── test_round18.cpp         DIV-Edge/Frame-Sequencer, Sweep/Envelope/Length, Wave-RAM/DAC, ROM-Prüfsumme, neue ROM
+    ├── test_round19.cpp         HDMA/GDMA-Blockzeit/-Abbruch/Doppeltempo, CGB-Attribut-/Paletten-/Priorität-ROMs, Rumble-Ereigniszähler, Save-State-Feld
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -209,6 +225,12 @@ systems/gb/
   Stall). Der erste Block startet nach einem Startup-Tick; GDMA läuft
   blockweise bis zur letzten angefragten Blockzahl, HDMA startet je Block
   an der Mode-0-Kante des HBlanks und wartet danach auf den nächsten HBlank.
+  Ein 16-Byte-Block braucht exakt 8 normale M-Cycles (32 Basis-Dots, 2 Bytes
+  pro M-Cycle) bzw. im Doppeltempo 16 CPU-M-Cycles bei gleicher Wanduhrzeit
+  von 32 Dots (1 Byte pro M-Cycle). Der Block liegt vollständig im
+  204-Dot-HBlank; danach stehen der CPU bis zur nächsten Zeile freie Zyklen
+  zur Verfügung. Ein GDMA pausiert die CPU an ihrem nächsten Buszugriff für
+  alle angeforderten Blöcke (8 normale bzw. 16 CPU-M-Cycles pro Block).
   Ein Schreibzugriff mit Bit 7 = 0 bricht HDMA ab (inkl. laufendem Block),
   die verbleibende Blockzahl bleibt für ein späteres Fortsetzen mit den
   erhaltenen Quell-/Zieladressen stehen (Status `0x80 | (Blöcke-1)`);
@@ -695,13 +717,21 @@ wird:
   `Cartridge::rumble_active()` / `GameBoy::rumble_active()` liefern den
   Motorzustand, bei jedem Wechsel feuert ein optionaler Callback
   (`set_rumble_callback`, C-API `gb_set_rumble_callback` mit User-Pointer,
-  WASM-Export). Bei Nicht-Rumble-Typen bleibt Bit 3 ein normales RAM-Bank-
-  Bit ohne Rumble. Der Motorzustand liegt in einem eigenen Feld
-  `mbc5_rumble_` und wird im Save-State (Version 5) für MBC5-Rumble-Carts
-  als zusätzliches Byte angehängt; alte v5-States ohne dieses Byte werden
-  über Bit 3 des gespeicherten RAM-Bankwerts geladen. Nach erfolgreichem
-  `load_state` meldet der Core den wiederhergestellten Motorzustand über
-  den Rumble-Callback. MBC7-Rumble ist im MBC7-Eintrag beschrieben.
+  WASM-Export). Zusätzlich zählt `Cartridge::rumble_event_count()` /
+  `GameBoy::rumble_event_count()` (C-API `gb_rumble_events(core)`, WASM-Export
+  `_gb_rumble_events`) jeden echten Ausgangswechsel monoton: Guest-Writes,
+  das Motor-Aus beim Entladen/Wechseln der Cartridge (`unload()`) und ein
+  echter Ausgangswechsel beim Save-State-Laden; ein Write mit gleichem Pegel
+  erzeugt kein Ereignis. Das Frontend kann den Zähler zusammen mit
+  `gb_rumble_active()` pollen oder den Callback nutzen. Bei Nicht-Rumble-Typen
+  bleibt Bit 3 ein normales RAM-Bank-Bit ohne Rumble. Der Motorzustand liegt
+  in einem eigenen Feld `mbc5_rumble_` und wird im Save-State (Version 5) für
+  MBC5-Rumble-Carts als zusätzliches Byte angehängt; alte v5-States ohne
+  dieses Byte werden über Bit 3 des gespeicherten RAM-Bankwerts geladen. Der
+  Ereigniszähler ist ein eigenes 4-Byte-Feld am Ende des v5-Bodys (siehe
+  Save-States). Nach erfolgreichem `load_state` meldet der Core den
+  wiederhergestellten Motorzustand über den Rumble-Callback. MBC7-Rumble ist
+  im MBC7-Eintrag beschrieben.
 - MBC7 (Typ 0x22, weitgehend implementiert, teils geschätzt): 7-Bit-ROM-Bank (128 Bänke, Bank 0 erlaubt),
   16-Bank-Registerfenster A000–AFFF statt Cart-RAM (`ram_bytes = 0`),
   freigeschaltet nur wenn 0x0000 = 0x0A und 0x4000 Bit 6/3-Muster 0x40
@@ -992,7 +1022,13 @@ wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
   Ablehnungszähler mit Host-Zeitoffset sowie Camera-Register/Capture-Zähler.
   Runde 18 ergänzt vor der abschließenden 4-Byte-Prüfsumme einen 8-Byte-
   Trailer `ROM1` + uint32 FNV-1a über die gesamte geladene ROM; die
-  Version bleibt 5 (Header-Byte 4).
+  Version bleibt 5 (Header-Byte 4). Runde 19 hängt am Ende des v5-Bodys
+  (nach `ir_in_light_`, vor dem Trailer) einen uint32-Rumble-Ereigniszähler
+  an; die Version bleibt 5 und die vom Frontend gelesenen PPU-/APU-Offsets
+  verschieben sich nicht. Ältere v5-Blobs ohne diese 4 Bytes werden über die
+  Layout-Erkennung (`legacy_round19`) geladen und starten mit Zähler 0; ein
+  realer Ausgangswechsel beim Laden zählt danach als Ereignis, v1–v4 setzen
+  den Zähler ebenfalls auf 0.
 - Alte Versionen 1, 2, 3 und 4 werden beim Laden nach v5 konvertiert
   (`deserialize_legacy` je Modul) statt abgelehnt. Die Serializer waren
   append-only; der Konverter liest die historischen Layouts (v1 `385e6ca`,
@@ -1057,7 +1093,7 @@ bleibt unverändert.
 | Batterie-RAM (`.sav`) | `gb_get_save_ram_size`, `gb_read_save_ram` (inkl. RTC-Trailer, synchronisiert die Uhr), `gb_write_save_ram` |
 | Serial-Link | `gb_set_serial_callback`, `gb_serial_send_byte`, `gb_serial_connect`, `gb_serial_connect_ring`, `gb_serial_disconnect`, `gb_set_serial_cable_delay` |
 | SGB | `gb_set_sgb`, `gb_sgb_hardware`, `gb_sgb_active`, `gb_sgb_palette`, `gb_sgb_attribute`, `gb_sgb_mask_mode`, `gb_sgb_sound`, `gb_sgb_command_count`, `gb_sgb_last_command` |
-| Rumble / MBC7 | `gb_rumble_active`, `gb_set_rumble_callback` (User-Pointer + `GbRumbleCallback`) |
+| Rumble / MBC7 | `gb_rumble_active`, `gb_set_rumble_callback` (User-Pointer + `GbRumbleCallback`), `gb_rumble_events` (monotoner Zähler echter Ausgangswechsel, WASM-Export) |
 | Host-Zeit | `gb_set_time_source(core, user, GbTimeCallback)` (MBC3, HuC3, TAMA5; NULL = Systemuhr) |
 | MBC7-Sensor/EEPROM | `gb_mbc7_accel_x/y`, `gb_set_mbc7_accel`, `gb_set_accelerometer_callback` (User-Pointer + `GbAccelerometerCallback` mit `uint16_t*`-Ausgabe), `gb_mbc7_latched`, `gb_mbc7_eeprom_size/byte/ewen` |
 | HuC1 | `gb_huc1_ir_mode/led/light`, `gb_set_huc1_ir_light` |
@@ -1152,6 +1188,10 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `tools/compat.mjs`, synthetische Fehlerfälle und CLI-Exitcodes). Runde 18
   erweitert das auf 54 ROMs und rekursive Ordner mit gemischten Endungen und
   Ordner-Zusammenfassung sowie `tests/gb/bench.test.js` für `tools/bench.mjs`.
+  Runde 19 erweitert das auf 58 ROMs und ergänzt `tests/gb/round19.test.js`
+  (CGB-ROM-Pixelbilder, `_gb_rumble_events`, Save-State-Roundtrip und
+  Legacy-v5-Blob ohne Zähler über WASM) sowie Bench-Tests für `--compat`,
+  rekursive Kompatibilitätsordner und `slowest`/`fastest`.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -1166,7 +1206,7 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mbc7_test.gb` und `camera_test.gb` (SGB kann ohne Boot-ROM per Schalter
   aktiviert werden, IR braucht zwei gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die vierundfünfzig ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die achtundfünfzig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests, Browser-Testseite und den
   Kompatibilitätslauf).
 
@@ -1216,29 +1256,36 @@ Optionen: `--frames N`, `--json` (Liste `{file, folder, mapper, result,
 errors}`), `--stop-on-error`, `--help`. Exitcodes: 0 = alles OK, 1 =
 mindestens ein FAIL/UNSUPPORTED, 2 = Aufruf-/Ordnerfehler. Der Lauf ist ein
 Smoke-Test (kein Gameplay-/Pixel-/Audio-Vergleich) und läuft sequenziell;
-der JS-Test lässt alle 54 eigenen ROMs 300 Frames durch und erwartet 54× OK.
+der JS-Test lässt alle 58 eigenen ROMs 300 Frames durch und erwartet 58× OK.
 
 Headless-Durchsatzlauf ohne Rendern (WASM):
 
 ```sh
-node systems/gb/tools/bench.mjs [--frames N] [--roms <datei|ordner>] [--json]
+node systems/gb/tools/bench.mjs [--frames N] [--roms <datei|ordner>] [--compat] [--json]
 ```
 
 `tools/bench.mjs` führt CPU, PPU, APU und Cartridge-Logik aus, verwirft aber
 Audio pro Frame und überspringt die Host-Ausgabe (kein Pixel-/Audio-Handoff);
 pro ROM und gesamt werden Millisekunden, Frames/s und Cycles ausgegeben
-(Standard 300 Frames, Ordner `tests/roms/gb`).
+(Standard 300 Frames, Ordner `tests/roms/gb`). Ordner werden über
+`listRomEntries` aus `tools/compat.mjs` rekursiv und mit gemischten
+`.gb`/`.GB`/`.gbc`-Endungen gelesen, sodass der Kompatibilitätsordner
+denselben ROM-Satz abdeckt; `--compat` wählt ihn explizit (nicht mit `--roms`
+kombinierbar). Tabelle und JSON nennen zusätzlich `slowest` und `fastest`
+(langsamste/schnellste ROM nach FPS) sowie die relativen Pfade in
+Unterordnern; `--json` liefert `{roms, slowest, fastest, ...}`.
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **242 Tests, 25193
+Aktueller Teststand (frischer Build, `make -j4 test`): **254 Tests, 25895
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (190944 Byte, `gb_core.mjs` 17152 Byte).
-Root `npm test`: **909 Tests, alle grün** (inkl. vier GB-Compat-Tests in
-`tests/gb/compatRunner.test.js` mit 54 eigenen ROMs × 300 Frames,
-rekursiven Ordnern/Endungen/Ordner-Zusammenfassung und zwei
-Benchmark-Tests); `npm test --prefix frontend`: **274 Tests, alle grün**
-(keine Frontend-Dateien in Runde 18 angefasst).
+`wasm/gb_core.wasm` neu gebaut (190836 Byte, `gb_core.mjs` 17212 Byte).
+Root `npm test`: **933 Tests, alle grün** (inkl. vier GB-Compat-Tests in
+`tests/gb/compatRunner.test.js` mit 58 eigenen ROMs × 300 Frames in
+32,1 s, rekursiven Ordnern/Endungen/Ordner-Zusammenfassung, drei
+Benchmark-Tests sowie zwei Runde-19-WASM-Tests in `tests/gb/round19.test.js`);
+`npm test --prefix frontend`: **286 Tests, alle grün** (keine
+Frontend-Dateien in Runde 19 angefasst).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -1444,6 +1491,21 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   `ROM1`+ROM-FNV-1a, Ablehnung eines States mit anderem ROM (Zustand
   unverändert, klare Meldung), manipulierte Prüfsumme; `apu_round18_test.gb`
   über den Serial-Port (`R18OK`, Marker 0xC010=0x5A).
+- `test_round19.cpp`: Runde 19: HBlank-Blockzeit normal (2 Bytes/M-Cycle,
+  8 M-Cycles für 16 Bytes, Blockende innerhalb des 204-Dot-HBlanks, freie
+  CPU-Zyklen danach, nächster Block erst am nächsten HBlank), GDMA-Blockzeit
+  und CPU-Stopp (2 Blöcke = 64 T Stall), Abbruch mitten im Block per HDMA5
+  Bit 7=0 (Status `0x80|Rest`, Quell-/Zielzeiger erhalten, keine weiteren
+  Kopien in späteren HBlanks) und Neustart mit Bit 7=1 (aus aktuellem Zeiger)
+  sowie Doppeltempo (HBlank 16 CPU-M-Cycles/Block, 1 Byte/Tick, GDMA 128 T
+  Stall für 2 Blöcke, Abbruch/Neustart); die vier CGB-Test-ROMs mit festen
+  Bildern und Pixelprüfungen (Attribute/Bank 1/Flips/Priorität, 8 BG- und
+  8 OBJ-Paletten, BG/OBJ-Prioritätsmatrix inkl. BG-Index 0/OAM-Maske/
+  OAM-Index, LCDC.0=0); Rumble-Ereigniszähler (Callback, gleicher Pegel ohne
+  Ereignis, `unload()` beim ROM-Wechsel, C-API `gb_rumble_events`,
+  WASM-Export) sowie Save-State v5 mit 4-Byte-Zähler (Version bleibt 5,
+  Roundtrip, gleicher Pegel, Legacy-v5-Blob ohne Zähler, fremde ROM und
+  Trailing-Garbage abgelehnt).
 - `test_round16.cpp`: Runde 16: PPU (VRAM/OAM-Zugriff bei LCD-Off, LCD-Off
   mitten im Frame setzt LY/Mode/STAT zurück, erster Frame nach LCD-On ohne
   Altlasten, WY-Latch und WX-Änderungen/Retrigger mid-scanline, FIFO-nahes
@@ -1486,7 +1548,7 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-vierundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+achtundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests, die Browser-Testseite und den Kompatibilitätslauf liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -1496,6 +1558,10 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | --- | --- |
 | `dmg_basic.gb` | ROM-only/DMG: druckt `GBOK` über den Serial-Port, schaltet das LCD an, zeigt BG-Tiles, einen Sprite und reagiert auf A/B (Palette umschalten, `A`/`B` senden) |
 | `cgb_basic.gb` | CGB-Erkennung (Flag 0x80): `CGBOK`, VRAM-Bank 1 als Attributkarte, BG-Paletten 0/1 (rot/grün) |
+| `cgb_attr_test.gb` | CGB (Flag 0x80, ROM-only, 32 KiB): festes Bild aus Tile-Attributen in VRAM-Bank 1 (BG-Palette 0/1, H-/V-Flip, Bank-1-Tile, BG-Priorität) mit zwei Sprites (über normaler Zelle gewinnt der Sprite, über Prioritätszelle verdeckt); Marker 0xC010=0x5A, `CATOK` |
+| `cgb_palette_test.gb` | CGB (Flag 0x80): festes Bild mit allen 8 BG-Paletten (2-Pixel-Streifen je Farbindex in Zeile 0) und allen 8 OBJ-Paletten (8 Sprites, Y=96, X=8+16p), RGB555-Tabellen; Marker 0xC010=0x5A, `CPALOK` |
+| `cgb_priority_test.gb` | CGB (Flag 0x80, LCDC=0x93): BG/OBJ-Prioritätsmatrix (BG-Prio × OBJ-Prio, BG-Index 0, OAM-Maske 5/6, OAM-Index-Reihenfolge 7/8) mit BG rot vs. OBJ weiß/gelb; Marker 0xC010=0x5A, `CPRI93` |
+| `cgb_priority_lcdc0_test.gb` | CGB (Flag 0x80, LCDC=0x92): gleiche Prioritätsanordnung mit LCDC.0=0 – Sprites immer über BG, BG bleibt sichtbar; Marker 0xC010=0x5A, `CPRI92` |
 | `apu_test.gb` | DMG ohne LCD: schaltet die APU ein und spielt eine 256-Hz-Rechteckwelle auf Kanal 2 (Audio-Samples im Adapter-Test) |
 | `mbc1_test.gb` | MBC1: Bänke 2/3/1, RAM-Enable/Write/Read/Disable über 0xA000, `MBC1OK` |
 | `mbc2_test.gb` | MBC2: ROM-Bank 2/0→1, RAM-Enable über A8=0, 4-Bit-Werte, Spiegelung, Disable, `MBC2OK` |
@@ -1580,23 +1646,28 @@ pro Aufruf statt `mix_cycle`/`channel_digital` pro T-Cycle), der PPU-Tick hat
 einen Fast-Path ohne Grenzübertritt, Serial-/DMA-Aufrufe laufen nur bei
 Bedarf.
 
-### Durchsatzlauf Runde 18 (headless, WASM)
+### Durchsatzlauf Runde 19 (headless, WASM)
 
-Gemessen mit `tools/bench.mjs` (CPU/PPU/APU/Cartridge, ohne Host-Rendering,
-Audio pro Frame verworfen), alte WASM `765c456` und neue WASM im Wechsel,
-je 3 Läufe, Median (Bereiche in Klammern); die VM-Zeit ist stark verrauscht
-(ca. ±20 % zwischen Läufen).
+Gemessen mit `tools/bench.mjs --compat` über den Kompatibilitätsordner
+(58 eigene ROMs inkl. der vier neuen CGB-ROMs; CPU/PPU/APU/Cartridge, ohne
+Host-Rendering, Audio pro Frame verworfen). Alte WASM (`94a71de`) und neue
+WASM im Wechsel; die VM-Zeit ist stark verrauscht (ca. ±20 % zwischen
+Läufen).
 
-| Lauf | vorher (`765c456`) | nachher (Runde 18) | Änderung |
+| Lauf | vorher (`94a71de`) | nachher (Runde 19) | Änderung |
 | --- | --- | --- | --- |
-| alle 53 bisherigen ROMs × 30 Frames | 3130,5 ms, 507,9 FPS (2459–3172 ms) | 3112,0 ms, 510,9 FPS (2870–3949 ms) | im Rauschen, ≈0 % |
-| `dmg_basic.gb` × 600 Frames | 1652,0 ms, 363,2 FPS | 1598,4 ms, 375,4 FPS | +3 %, Rauschen |
-| `apu_amp_lfsr_test.gb` × 600 Frames | 803,2 ms, 747,0 FPS | 813,5 ms, 737,6 FPS | −1 %, Rauschen |
+| 58 ROMs × 30 Frames, Median aus 5 Läufen | ~495,5 FPS (370,9–559,0) | ~499,8 FPS (484,5–538,1) | im Rauschen, ≈0 % |
+| 58 ROMs × 300 Frames, Einzellauf | 36.596,7 ms, 475,5 FPS | 38.030,7 ms, 457,5 FPS | Schwankung |
 
-Ein einzelner Lauf über alle 54 ROMs × 30 Frames (inkl. neuem
-`apu_round18_test.gb`) ergab 3317,8 ms / 488,3 FPS. Insgesamt ist kein
-messbarer Durchsatzverlust durch das exakte DIV-APU-Split-Tick und die
-ROM-Prüfsumme erkennbar; die Änderungen liegen innerhalb der VM-Schwankung.
+Die neue Auswertung nennt in Tabelle und JSON langsamste und schnellste ROM:
+Im 300-Frame-Lauf der neuen WASM war `huc1_test.gb` am langsamsten
+(277,1 FPS), `mbc3_test.gb` am schnellsten (774,3 FPS); der alte Kern auf
+demselben ROM-Satz: `cgb_palette_test.gb` 300,3 FPS (langsamste) und
+`sgb_round16_test.gb` 841,9 FPS (schnellste). Ein Durchsatzverlust der neuen
+CGB-Pfade ist nicht erkennbar; die Unterschiede liegen innerhalb der
+VM-Schwankung. Die drei neuen CGB-ROMs `cgb_attr_test.gb` (420,4 FPS),
+`cgb_palette_test.gb` (318,1 FPS) und `cgb_priority_test.gb` (432,2 FPS)
+liegen im Bereich der übrigen CGB-ROMs.
 
 ## Reifegrad-Check (kommerzielle Titel, nur Klassifizierung)
 

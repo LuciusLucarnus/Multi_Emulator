@@ -9,15 +9,18 @@
  * skipped (audio is discarded each frame).
  *
  * Usage:
- *   node systems/gb/tools/bench.mjs [--frames N] [--roms <file|folder>] [--json]
+ *   node systems/gb/tools/bench.mjs [--frames N] [--roms <file|folder>] [--compat] [--json]
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { listRomEntries } from './compat.mjs';
 import createGbCore from '../wasm/gb_core.mjs';
 
 export const DEFAULT_BENCH_FRAMES = 300;
 export const DEFAULT_ROM_PATH = resolve('tests/roms/gb');
+// Compatibility folder scanned recursively (same folder/list as tools/compat.mjs).
+export const DEFAULT_COMPAT_PATH = DEFAULT_ROM_PATH;
 
 export class BenchUsageError extends Error {
   constructor(message) {
@@ -30,12 +33,13 @@ export class BenchUsageError extends Error {
 const HELP = `PolyCore Game Boy headless benchmark
 
 Usage:
-  node systems/gb/tools/bench.mjs [--frames N] [--roms <file|folder>] [--json]
+  node systems/gb/tools/bench.mjs [--frames N] [--roms <file|folder>] [--compat] [--json]
 
 Options:
   --frames N        Frames to run per ROM (default ${DEFAULT_BENCH_FRAMES})
-  --roms <path>     Single ROM file or folder with .gb/.gbc files (default tests/roms/gb)
-  --json            Print results as JSON
+  --roms <path>     Single ROM file or folder with .gb/.gbc files (recursive; default tests/roms/gb)
+  --compat          Run over the compatibility folder (tests/roms/gb, recursive)
+  --json            Print results as JSON (includes slowest/fastest ROM)
   --help            Show this help
 `;
 
@@ -69,24 +73,22 @@ function romExtension(name) {
   return m ? m[1].toLowerCase() : null;
 }
 
+// Returns [{ path, file }] in the same recursive, case-insensitive order as
+// tools/compat.mjs, so both tools cover exactly the same ROM set.
 function listRoms(target) {
   const path = resolve(target);
   if (isFile(path)) {
     const ext = romExtension(basename(path));
     if (!ext) throw new BenchUsageError(`not a .gb/.gbc file: ${path}`);
-    return [path];
+    return [{ path, file: basename(path) }];
   }
   if (!isDirectory(path)) throw new BenchUsageError(`ROM path not found: ${path}`);
-  const files = readdirSync(path, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && romExtension(entry.name))
-    .map((entry) => join(path, entry.name))
-    .sort((a, b) => {
-      const an = basename(a).toLowerCase();
-      const bn = basename(b).toLowerCase();
-      return an.localeCompare(bn) || basename(a).localeCompare(basename(b));
-    });
-  if (files.length === 0) throw new BenchUsageError(`no .gb or .gbc files found in ${path}`);
-  return files;
+  try {
+    return listRomEntries(path).map((entry) => ({ path: entry.path, file: entry.relativePath }));
+  } catch (error) {
+    if (error?.code === 'COMPAT_USAGE') throw new BenchUsageError(error.message);
+    throw error;
+  }
 }
 
 let corePromise = null;
@@ -129,23 +131,39 @@ export async function benchmarkRom(filePath, frames = DEFAULT_BENCH_FRAMES) {
   }
 }
 
+export function pickExtremes(roms) {
+  if (roms.length === 0) return { slowest: null, fastest: null };
+  let slowest = roms[0];
+  let fastest = roms[0];
+  for (const r of roms) {
+    if (r.fps < slowest.fps) slowest = r;
+    if (r.fps > fastest.fps) fastest = r;
+  }
+  return { slowest, fastest };
+}
+
 export async function runBenchmark(options = {}) {
   const frames = parseFrames(options.frames);
-  const target = options.roms ?? DEFAULT_ROM_PATH;
-  const files = listRoms(target);
+  const target = options.compat
+    ? (options.roms ?? DEFAULT_COMPAT_PATH)
+    : (options.roms ?? DEFAULT_ROM_PATH);
+  const entries = listRoms(target);
   const results = [];
   let totalMs = 0;
   let totalCycles = 0;
-  for (const file of files) {
-    const result = await benchmarkRom(file, frames);
+  for (const entry of entries) {
+    const result = await benchmarkRom(entry.path, frames);
     totalMs += result.ms;
     totalCycles += result.cycles;
-    results.push({ file: basename(file), frames, ...result });
+    results.push({ file: entry.file, frames, ...result });
   }
-  const totalFrames = frames * files.length;
+  const totalFrames = frames * entries.length;
+  const { slowest, fastest } = pickExtremes(results);
   return {
     frames,
     roms: results,
+    slowest,
+    fastest,
     totalFrames,
     totalMs,
     totalFps: totalFrames / (totalMs / 1000),
@@ -170,15 +188,29 @@ export function formatBenchTable(report) {
     `TOTAL (${report.roms.length} ROM(s), ${report.totalFrames} frames): ` +
       `${report.totalMs.toFixed(1)} ms, ${report.totalFps.toFixed(1)} FPS`,
   );
+  const extremes = report.slowest && report.fastest
+    ? { slowest: report.slowest, fastest: report.fastest }
+    : pickExtremes(report.roms);
+  if (extremes.slowest) {
+    lines.push(`Slowest: ${extremes.slowest.file} (${extremes.slowest.fps.toFixed(1)} FPS)`);
+    lines.push(`Fastest: ${extremes.fastest.file} (${extremes.fastest.fps.toFixed(1)} FPS)`);
+  }
   return lines.join('\n');
 }
 
 function parseArgs(argv) {
-  const options = { frames: DEFAULT_BENCH_FRAMES, roms: null, json: false, help: false };
+  const options = {
+    frames: DEFAULT_BENCH_FRAMES,
+    roms: null,
+    compat: false,
+    json: false,
+    help: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--json') options.json = true;
+    else if (arg === '--compat') options.compat = true;
     else if (arg === '--frames') {
       const value = argv[++i];
       if (value === undefined || value.startsWith('--')) {
@@ -200,6 +232,9 @@ function parseArgs(argv) {
     } else {
       throw new BenchUsageError(`unknown argument: ${arg}`);
     }
+  }
+  if (options.compat && options.roms !== null) {
+    throw new BenchUsageError('use either --compat or --roms, not both');
   }
   return options;
 }
