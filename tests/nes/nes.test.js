@@ -254,9 +254,9 @@ test('PAL consoles use 312 scanlines and ~50 fps timing', () => {
 });
 
 test('unsupported mappers fail with a clear error', () => {
-  const rom = makeInesRom({ mapper: 6 });
+  const rom = makeInesRom({ mapper: 8 });
   const cartridge = new NesCartridge(parseInes(rom));
-  assert.throws(() => new Nes(cartridge), /mapper 6 is not supported.*0/);
+  assert.throws(() => new Nes(cartridge), /mapper 8 is not supported.*0/);
 });
 
 test('cartridge PRG RAM persists across soft reset and is saved in snapshots', () => {

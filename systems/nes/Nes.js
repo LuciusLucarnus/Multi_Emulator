@@ -23,6 +23,9 @@ import './Mapper2.js';
 import './Mapper3.js';
 import './Mapper4.js';
 import './Mapper5.js';
+import './Mapper6.js';
+import './Mapper7.js';
+import './Mapper9.js';
 
 export const CONTROLLER_BUTTONS = Object.freeze({
   A: 0x01,
@@ -52,11 +55,16 @@ export class Nes {
     this.ram = new Uint8Array(0x800); // 2 KiB work RAM
     this.ppu = new Ppu({ mapper: this.mapper, mirroring: cartridge.mirroring, timing: this.timing });
     this.apu = new Apu({ sampleRate: options.sampleRate ?? 44100, timing: this.timing });
+    this.bus = new MemoryBus(0x10000);
     this.apu.readMemory = (address) => this.bus.read8(address & 0xffff);
     if (this.mapper) this.mapper.ppu = this.ppu;
-    this.apu.externalAudio = () => (this.mapper && this.mapper.audioLevel !== undefined ? this.mapper.audioLevel : 0);
+    if (this.mapper) this.mapper.openBus = () => this.bus.openBusValue;
+    this.apu.externalAudio = () => {
+      if (!this.mapper) return 0;
+      if (this.mapper.audioMix !== undefined) return this.mapper.audioMix;
+      return this.mapper.audioLevel !== undefined ? this.mapper.audioLevel : 0;
+    };
     this.mapper.onMirroring = (mirroring) => this.ppu.setMirroring(mirroring);
-    this.bus = new MemoryBus(0x10000);
     this.cpu = new Cpu6502(this.bus, { decimalMode: false });
 
     this.controllers = [0, 0];
@@ -132,6 +140,7 @@ export class Nes {
     this.dmaCycles = 0;
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
+    this.bus.openBusValue = 0;
     this.mapper.reset();
     this.ppu.reset();
     this.apu.reset();
@@ -232,12 +241,15 @@ export class Nes {
     this.controllers[port] = buttons & 0xff;
   }
 
-  /** Advance PPU and APU by CPU cycles without executing a CPU instruction. */
+  /** Advance PPU, APU and mapper timers by CPU cycles without executing a CPU instruction. */
   advanceTiming(cycles) {
     const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
     const wholeDots = Math.floor(ppuDots + 1e-9);
     this.ppuDotRemainder = ppuDots - wholeDots;
     this.ppu.stepDots(wholeDots);
+    if (this.mapper && typeof this.mapper.advanceCpuCycles === 'function') {
+      this.mapper.advanceCpuCycles(cycles);
+    }
     this.apu.step(cycles);
   }
 
@@ -311,6 +323,7 @@ export class Nes {
       dmaCycles: this.dmaCycles,
       ppuDotRemainder: this.ppuDotRemainder,
       frameCount: this.frameCount,
+      busOpenBus: this.bus.openBusValue,
     };
   }
 
@@ -332,5 +345,6 @@ export class Nes {
     this.dmaCycles = state.dmaCycles ?? 0;
     this.ppuDotRemainder = state.ppuDotRemainder ?? 0;
     this.frameCount = state.frameCount ?? 0;
+    this.bus.openBusValue = state.busOpenBus ?? 0;
   }
 }

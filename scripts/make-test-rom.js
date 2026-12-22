@@ -17,6 +17,16 @@
  *                               16 KiB CHR, 64 KiB battery-less PRG-RAM, PRG/PRG-RAM
  *                               banking tests, multiplier, ExRAM, scanline IRQ, PCM,
  *                               extended attributes and right-side vertical split
+ *   - polycore-mmc5a.nes        mapper 5 NES 2.0 submapper 1 (MMC5A), 32 KiB PRG, 8 KiB CHR,
+ *                               64 KiB PRG-RAM: pulse channels, $5015 status, $5207/$5208
+ *                               ports, $5800/$5BFF open bus and $5209/$520A timer IRQ
+ *   - polycore-mapper6.nes      mapper 6 (MMC3 clone), 32 KiB PRG, 16 KiB CHR: PRG/CHR
+ *                               banking, mirroring and A12 scanline IRQ self-tests
+ *   - polycore-axrom.nes        mapper 7 (AxROM), 64 KiB PRG (2 x 32 KiB), 8 KiB CHR RAM:
+ *                               32 KiB PRG banking, one-screen nametable select and CHR-RAM
+ *   - polycore-mmc2.nes         mapper 9 (MMC2), 64 KiB PRG (8 x 8 KiB), 32 KiB CHR
+ *                               (8 x 4 KiB): PRG switching, fixed banks, CHR latches via
+ *                               $0FD8/$0FE8/$1FD8/$1FE8 PPU reads and mirroring
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -636,6 +646,10 @@ exram_done:
     ; --- MMC5 audio: $5015 status and PCM $5010/$5011 IRQ/readback ---
     LDA #$03
     STA $5015
+    LDA #$08            ; load pulse lengths ($5003/$5007 length index 1)
+    STA $5003
+    LDA #$08
+    STA $5007
     LDA $5015
     STA soundStatus3
     LDA #$00
@@ -1842,6 +1856,547 @@ export function buildMmc3Rom() {
   return buildInesRom(prg, buildMmc3ChrRom(), 4, true);
 }
 
+const MMC5A_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore MMC5A test ROM - original homebrew test program (CC0-1.0)
+;
+; - NES 2.0 mapper 5 submapper 1 (MMC5A), 32 KiB PRG, 8 KiB blank CHR,
+;   64 KiB PRG-RAM; code fixed in the last 8 KiB PRG bank at $E000
+; - MMC5 pulses: enable both ($5015=3), write length $08 to $5003/$5007,
+;   read status 3, disable and read 0; reload pulses for the frame and
+;   leave them running (halt set) so the JS test can inspect audioMix
+; - MMC5A $5207/$5208: both outputs high, CL3-only high, function mode
+; - MMC5A $5800/$5BFF: reads return open bus (no built-in memory)
+; - MMC5A $5209/$520A: 16-bit timer IRQ ($0040 CPU cycles), separate from
+;   $5204; handler acknowledges via $5209 and checks $5204 bit 7 stays 0
+; ---------------------------------------------------------------
+.equ pulseStatus3     $00
+.equ pulseStatus0     $01
+.equ portOutOk        $02
+.equ portBitOk        $03
+.equ portFnOk         $04
+.equ openBus5800      $05
+.equ openBus5bff      $06
+.equ timerIrqCount    $07
+.equ timerAck         $08
+.equ timerNoScanIrq   $09
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+
+    ; --- MMC5 pulse status and length counters ---
+    LDA #$03
+    STA $5015
+    LDA #$3f            ; duty 0, halt, constant volume 15
+    STA $5000
+    LDA #$00
+    STA $5002
+    LDA #$08            ; length index 1 -> 254
+    STA $5003
+    LDA #$bf            ; duty 2, halt, constant volume 15
+    STA $5004
+    LDA #$00
+    STA $5006
+    LDA #$08
+    STA $5007
+    LDA $5015
+    AND #$03
+    STA pulseStatus3
+    LDA #$00
+    STA $5015
+    LDA $5015
+    AND #$03
+    STA pulseStatus0
+
+    ; Re-enable and reload both pulses for ongoing mixer inspection.
+    LDA #$03
+    STA $5015
+    LDA #$3f
+    STA $5000
+    LDA #$08
+    STA $5003
+    LDA #$bf
+    STA $5004
+    LDA #$08
+    STA $5007
+
+    ; --- MMC5A $5207/$5208 CL3/SL3 ports ---
+    LDA #$00            ; both pins outputs
+    STA $5207
+    LDA #$c0            ; both outputs high
+    STA $5208
+    LDA $5208
+    AND #$c0
+    CMP #$c0
+    BNE port_out_done
+    LDA #$01
+    STA portOutOk
+port_out_done:
+    LDA #$00            ; CL3 output high, SL3 output low
+    STA $5207
+    LDA #$40
+    STA $5208
+    LDA $5208
+    AND #$c0
+    CMP #$40
+    BNE port_bit_done
+    LDA #$01
+    STA portBitOk
+port_bit_done:
+    LDA #$c3            ; both pins in $5800 read/write control function
+    STA $5207
+    LDA $5208
+    AND #$c0
+    CMP #$c0
+    BNE port_fn_done
+    LDA #$01
+    STA portFnOk
+port_fn_done:
+
+    ; --- MMC5A $5800/$5BFF read open bus ---
+    LDA $5800
+    STA openBus5800
+    LDA $5BFF
+    STA openBus5bff
+
+    ; --- MMC5A 16-bit timer IRQ, independent from $5204 ---
+    LDA #$00
+    STA timerIrqCount
+    STA timerAck
+    STA timerNoScanIrq
+    STA $5204           ; scanline IRQ disabled
+    LDA #$00
+    STA $520a           ; timer high byte 0
+    CLI
+    LDA #$40
+    STA $5209           ; low byte -> starts 0x0040 cycle countdown
+wait_timer:
+    LDA timerIrqCount
+    BEQ wait_timer
+    SEI
+    JMP done
+
+irq:
+    PHA
+    INC timerIrqCount
+    LDA $5209           ; acknowledge timer IRQ and read flag
+    AND #$80
+    STA timerAck
+    LDA $5204           ; scanline status must not report the timer IRQ
+    AND #$80
+    STA timerNoScanIrq
+    PLA
+    RTI
+
+done:
+    JMP done
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+const MAPPER6_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Mapper 6 (MMC3 clone) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 6, 32 KiB PRG (4 x 8 KiB), 16 KiB CHR (16 x 1 KiB)
+; - $E000 fixed to bank 3 (code + vectors); bank 2 has signature $A2 at $C000
+; - PRG R6=1 ($8000 signature $A1) and R7=2 ($A000 signature $A2) tests
+; - CHR R2=3 read through PPU $2007 at $1000 expects bank 3 marker $43
+; - $A000=1 selects horizontal mirroring
+; - A12 scanline IRQ: latch 2, reload, enable; handler counts the IRQ,
+;   disables/acknowledges with $E000 and sets irqFired
+; ---------------------------------------------------------------
+.equ prgOk      $00
+.equ chrOk      $01
+.equ irqCount   $02
+.equ irqFired   $03
+.equ lastChr    $04
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+
+    ; --- PRG banking: R6=1 at $8000, R7=2 at $A000 ---
+    LDA #$06
+    STA $8000
+    LDA #$01
+    STA $8001
+    LDA $8000
+    CMP #$a1
+    BNE prg_done
+    LDA #$07
+    STA $8000
+    LDA #$02
+    STA $8001
+    LDA $A000
+    CMP #$a2
+    BNE prg_done
+    LDA #$01
+    STA prgOk
+prg_done:
+
+    ; --- CHR banking: R2=3 appears at PPU $1000 ---
+    LDA #$02
+    STA $8000
+    LDA #$03
+    STA $8001
+    LDA #$10
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA $2007           ; dummy read fills the PPU buffer
+    LDA $2007
+    STA lastChr
+    CMP #$43
+    BNE chr_done
+    LDA #$01
+    STA chrOk
+chr_done:
+
+    ; --- mirroring: $A000 bit 0 = 1 -> horizontal ---
+    LDA #$01
+    STA $A000
+
+    ; --- scanline IRQ: latch 2, reload, enable ---
+    LDA #$00
+    STA irqFired
+    STA irqCount
+    LDA #$10            ; background $1000, sprites $0000, NMI off
+    STA $2000
+    LDA #$00
+    STA $2005
+    STA $2005
+    LDA #$02
+    STA $C000
+    LDA #$00
+    STA $C001
+    LDA #$01
+    STA $E001
+    LDA #$1e            ; show background + sprites so A12 toggles
+    STA $2001
+    CLI
+wait_irq:
+    LDA irqFired
+    BEQ wait_irq
+    SEI
+    LDA #$00
+    STA $2001
+    STA $2000
+done:
+    JMP done
+
+irq:
+    PHA
+    INC irqCount
+    LDA #$00
+    STA $E000           ; disable and acknowledge scanline IRQ
+    LDA #$01
+    STA irqFired
+    PLA
+    RTI
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+const AXROM_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore AxROM (mapper 7) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 7, 64 KiB PRG (2 x 32 KiB banks), 8 KiB CHR RAM
+; - Both 32 KiB banks contain this same code at $8100; byte $8000 is the
+;   bank signature ($A0 in bank 0, $A1 in bank 1)
+; - Bank-select table writes avoid bus conflicts: the value written equals
+;   the byte at the ROM address used
+; - Tests: bank 0 signature, switch to bank 1 (0x01) signature, switch to
+;   bank 1 with upper nametable page (0x11), CHR-RAM write/read at $0000
+; ---------------------------------------------------------------
+.equ prgOk      $00
+.equ chrRamOk   $01
+.equ finalSel   $02
+.equ sign0      $03
+.equ sign1      $04
+.equ chrValue   $05
+
+.org $8000
+    .byte $00           ; patched to $A0 (bank 0) / $A1 (bank 1)
+.org $8100
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+
+    LDA $8000
+    STA sign0
+    CMP #$a0
+    BNE prg_done
+
+    ; Switch to 32 KiB bank 1 via a bus-conflict-safe table write.
+    LDX #$01
+    LDA bankSelectTable,X
+    STA bankSelectTable,X
+    LDA $8000
+    STA sign1
+    CMP #$a1
+    BNE prg_done
+
+    ; Bank 1 + upper single-screen nametable page (bit 4).
+    LDX #$02
+    LDA bankSelectTable,X
+    STA bankSelectTable,X
+    LDA #$01
+    STA finalSel
+    LDA #$01
+    STA prgOk
+prg_done:
+
+    ; --- CHR-RAM write/read through PPU $2007 ---
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA #$5a
+    STA $2007
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007           ; dummy read fills the buffer
+    LDA $2007
+    STA chrValue
+    CMP #$5a
+    BNE chr_done
+    LDA #$01
+    STA chrRamOk
+chr_done:
+    JMP done
+
+bankSelectTable:
+    .byte $00, $01, $11
+
+done:
+    JMP done
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+const MMC2_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore MMC2 (mapper 9) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 9, 64 KiB PRG (8 x 8 KiB), 32 KiB CHR (8 x 4 KiB)
+; - Fixed PRG: bank 5 at $A000 signature $A5, bank 6 at $C000 signature
+;   $A6, bank 7 (code + vectors) at $E000
+; - $A000 selects PRG bank 0-2 at $8000 (signatures $A0/$A1/$A2)
+; - CHR registers: $B000=4, $C000=5 (left), $D000=6, $E000=7 (right)
+; - PPU $2007 reads of $0FD8/$0FE8 switch the left latch to bank 4/5;
+;   reads of $1FD8/$1FE8 switch the right latch to bank 6/7
+; - Results $00-$0A are checked by the JS test against the bank markers
+;   ($44-$47); $F000=1 sets horizontal mirroring
+; ---------------------------------------------------------------
+.equ fixedA000  $00
+.equ fixedC000  $01
+.equ prgBank1   $02
+.equ prgBank2   $03
+.equ prgBank0   $04
+.equ chrFdLeft  $05
+.equ chrFeLeft  $06
+.equ chrFdRight $07
+.equ chrFeRight $08
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+
+    ; --- fixed PRG banks ---
+    LDA $A000
+    STA fixedA000
+    LDA $C000
+    STA fixedC000
+
+    ; --- switchable $8000 bank via $A000 ---
+    LDA #$01
+    STA $A000
+    LDA $8000
+    STA prgBank1
+    LDA #$02
+    STA $A000
+    LDA $8000
+    STA prgBank2
+    LDA #$00
+    STA $A000
+    LDA $8000
+    STA prgBank0
+
+    ; --- CHR bank registers ---
+    LDA #$04
+    STA $B000
+    LDA #$05
+    STA $C000
+    LDA #$06
+    STA $D000
+    LDA #$07
+    STA $E000
+
+    ; --- left latch $0FD8 -> $FD bank 4, read PPU $0000 -> $44 ---
+    LDA #$0f
+    STA $2006
+    LDA #$d8
+    STA $2006
+    LDA $2007           ; trigger $0FD8
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007           ; dummy buffer read
+    LDA $2007
+    STA chrFdLeft
+
+    ; --- left latch $0FE8 -> $FE bank 5, read PPU $0000 -> $45 ---
+    LDA #$0f
+    STA $2006
+    LDA #$e8
+    STA $2006
+    LDA $2007           ; trigger $0FE8
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA chrFeLeft
+
+    ; --- right latch $1FD8 -> $FD bank 6, read PPU $1000 -> $46 ---
+    LDA #$1f
+    STA $2006
+    LDA #$d8
+    STA $2006
+    LDA $2007           ; trigger $1FD8
+    LDA #$10
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA chrFdRight
+
+    ; --- right latch $1FE8 -> $FE bank 7, read PPU $1000 -> $47 ---
+    LDA #$1f
+    STA $2006
+    LDA #$e8
+    STA $2006
+    LDA $2007           ; trigger $1FE8
+    LDA #$10
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA chrFeRight
+
+    ; --- mirroring: $F000 bit 0 = 1 -> horizontal ---
+    LDA #$01
+    STA $F000
+done:
+    JMP done
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+/** 16 KiB CHR-ROM for the mapper 6 ROM: each 1 KiB bank holds its marker byte. */
+export function buildMapper6ChrRom() {
+  const chr = new Uint8Array(16384);
+  for (let bank = 0; bank < 16; bank++) chr.fill((0x40 + bank) & 0xff, bank * 1024, (bank + 1) * 1024);
+  return chr;
+}
+
+/** Build the mapper 6 (MMC3 clone) test ROM: 32 KiB PRG, 16 KiB CHR. */
+export function buildMapper6Rom() {
+  const { image } = assemble6502(MAPPER6_SOURCE, { origin: 0xe000, fill: 0xff });
+  if (image.length !== 0x2000) throw new Error(`Mapper 6 PRG image is ${image.length} bytes, expected 8192`);
+  const prg = new Uint8Array(0x8000);
+  prg.fill(0xff);
+  prg.set(image, 0x6000); // bank 3 fixed at $E000
+  prg[0x0000] = 0xa0; // bank 0 data signature at $8000
+  prg[0x2000] = 0xa1; // bank 1 data signature at $8000
+  prg[0x4000] = 0xa2; // bank 2 data signature at $C000
+  return buildInesRom(prg, buildMapper6ChrRom(), 6, true);
+}
+
+/** Build the AxROM (mapper 7) test ROM: 64 KiB PRG (2 x 32 KiB), 8 KiB CHR RAM. */
+export function buildAxromRom() {
+  const { image } = assemble6502(AXROM_SOURCE, { origin: 0x8000, fill: 0xff });
+  if (image.length !== 0x8000) throw new Error(`AxROM PRG image is ${image.length} bytes, expected 32768`);
+  const bank0 = Uint8Array.from(image);
+  const bank1 = Uint8Array.from(image);
+  bank0[0] = 0xa0;
+  bank1[0] = 0xa1;
+  const prg = new Uint8Array(0x10000);
+  prg.set(bank0, 0x0000);
+  prg.set(bank1, 0x8000);
+  return buildInesRom(prg, new Uint8Array(0), 7, false);
+}
+
+/** 32 KiB CHR-ROM for the MMC2 ROM: eight 4 KiB banks filled with marker $40+bank. */
+export function buildMmc2ChrRom() {
+  const chr = new Uint8Array(32768);
+  for (let bank = 0; bank < 8; bank++) chr.fill((0x40 + bank) & 0xff, bank * 0x1000, (bank + 1) * 0x1000);
+  return chr;
+}
+
+/** Build the MMC2 (mapper 9) test ROM: 64 KiB PRG (8 x 8 KiB), 32 KiB CHR. */
+export function buildMmc2Rom() {
+  const { image } = assemble6502(MMC2_SOURCE, { origin: 0xe000, fill: 0xff });
+  if (image.length !== 0x2000) throw new Error(`MMC2 PRG image is ${image.length} bytes, expected 8192`);
+  const prg = new Uint8Array(0x10000);
+  prg.fill(0xff);
+  prg.set(image, 0xe000); // bank 7 fixed at $E000
+  prg[0x0000] = 0xa0; // bank 0 signature at $8000
+  prg[0x2000] = 0xa1; // bank 1 signature at $8000
+  prg[0x4000] = 0xa2; // bank 2 signature at $8000
+  prg[0xa000] = 0xa5; // bank 5 fixed at $A000
+  prg[0xc000] = 0xa6; // bank 6 fixed at $C000
+  return buildInesRom(prg, buildMmc2ChrRom(), 9, false);
+}
+
+/** Build the MMC5A test ROM: NES 2.0 mapper 5 submapper 1, 32 KiB PRG, 8 KiB CHR. */
+export function buildMmc5aRom() {
+  const { image } = assemble6502(MMC5A_SOURCE, { origin: 0xe000, fill: 0xff });
+  if (image.length !== 0x2000) throw new Error(`MMC5A PRG image is ${image.length} bytes, expected 8192`);
+  const prg = new Uint8Array(0x8000);
+  prg.fill(0xff);
+  for (let bank = 0; bank <= 2; bank++) prg[bank * 0x2000] = 0xb0 + bank;
+  prg.set(image, 0x6000); // bank 3 fixed at $E000 (reset default wraps here)
+  return buildNes2Mmc5Rom(prg, new Uint8Array(8192), 1, 0x10000);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -1853,6 +2408,10 @@ if (isMain) {
     ['polycore-scroll-y.nes', buildScrollYRom()],
     ['polycore-apu-timing.nes', buildApuTimingRom()],
     ['polycore-mmc5.nes', buildMmc5Rom()],
+    ['polycore-mmc5a.nes', buildMmc5aRom()],
+    ['polycore-mapper6.nes', buildMapper6Rom()],
+    ['polycore-axrom.nes', buildAxromRom()],
+    ['polycore-mmc2.nes', buildMmc2Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

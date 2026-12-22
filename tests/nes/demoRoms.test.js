@@ -4,8 +4,18 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RomLoader } from '../../core/Cartridge.js';
-import { NES_PALETTE_RGB, Nes, registerNesRomFormat } from '../../systems/nes/index.js';
-import { buildApuTimingRom, buildMmc1Rom, buildMmc3Rom, buildMmc5Rom, buildScrollYRom } from '../../scripts/make-test-rom.js';
+import { NES_PALETTE_RGB, Nes, mixChannels, registerNesRomFormat } from '../../systems/nes/index.js';
+import {
+  buildApuTimingRom,
+  buildAxromRom,
+  buildMapper6Rom,
+  buildMmc1Rom,
+  buildMmc2Rom,
+  buildMmc3Rom,
+  buildMmc5Rom,
+  buildMmc5aRom,
+  buildScrollYRom,
+} from '../../scripts/make-test-rom.js';
 import { bytesEqual, paletteRgb, pixelAt } from '../helpers/fixtures.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -14,6 +24,10 @@ const MMC3_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc3.nes');
 const SCROLL_Y_PATH = join(ROOT, 'tests', 'roms', 'polycore-scroll-y.nes');
 const APU_TIMING_PATH = join(ROOT, 'tests', 'roms', 'polycore-apu-timing.nes');
 const MMC5_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc5.nes');
+const MMC5A_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc5a.nes');
+const MAPPER6_PATH = join(ROOT, 'tests', 'roms', 'polycore-mapper6.nes');
+const AXROM_PATH = join(ROOT, 'tests', 'roms', 'polycore-axrom.nes');
+const MMC2_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc2.nes');
 
 const BLUE = 0x12;
 const WHITE = 0x30;
@@ -466,4 +480,200 @@ test('MMC5 ROM: PRG/CHR/ExRAM/multiplier/IRQ/PCM self-tests and split/extended-a
   assert.deepEqual(pixelAt(fb, 132, 20), rgb(BLUE), 'right split col 16 row 2');
   assert.deepEqual(pixelAt(fb, 252, 28), rgb(BLUE), 'right split last tile col 31');
   assert.deepEqual(pixelAt(fb, 127, 4), rgb(BLUE), 'left col 15 row 0: bank 3 colour 3');
+});
+
+test('MMC5A ROM image is NES 2.0 mapper 5 submapper 1, matches the generator and has PRG/CHR', () => {
+  const { cartridge, bytes, sys } = loadRom(MMC5A_PATH, 'PolyCore MMC5A');
+  assert.equal(bytes[4], 2, 'two 16 KiB PRG banks (32 KiB)');
+  assert.equal(bytes[5], 1, 'one 8 KiB CHR bank');
+  assert.equal(bytes[6], 0x50, 'horizontal mirroring, mapper 5 low nibble');
+  assert.equal(bytes[7], 0x08, 'NES 2.0 identifier, mapper high nibble 0');
+  assert.equal(bytes[8], 0x10, 'mapper bits 8-11 = 0, submapper 1 (MMC5A)');
+  assert.equal(bytes[10], 10, '64 KiB volatile PRG-RAM');
+  assert.equal(cartridge.header.mapper, 5);
+  assert.equal(cartridge.header.format, 'NES 2.0');
+  assert.equal(cartridge.header.submapper, 1);
+  assert.equal(cartridge.prgRom.length, 32768);
+  assert.equal(cartridge.chrRom.length, 8192);
+  assert.equal(cartridge.prgRam.length, 65536);
+  assert.equal(sys.mapper.name, 'MMC5');
+  assert.equal(sys.mapper.variant, 'MMC5A');
+  assert.equal(bytes.length, 16 + 32768 + 8192);
+  assert.equal(bytesEqual(buildMmc5aRom(), bytes), true, 'checked-in ROM is up to date with the generator');
+});
+
+test('MMC5A ROM: pulse status, $5207/$5208 ports, $5800/$5BFF open bus and $5209/$520A timer IRQ', () => {
+  const { sys } = loadRom(MMC5A_PATH, 'PolyCore MMC5A');
+  for (let i = 0; i < 4; i++) sys.runFrame();
+  const mapper = sys.mapper;
+  assert.equal(sys.ram[0x00], 3, '$5015 status after loading both pulse lengths');
+  assert.equal(sys.ram[0x01], 0, '$5015 status after disabling both pulses');
+  assert.equal(sys.ram[0x02], 1, 'both CL3/SL3 outputs high readback via $5208');
+  assert.equal(sys.ram[0x03], 1, 'CL3 high and SL3 low readback via $5208');
+  assert.equal(sys.ram[0x04], 1, 'function-mode pins normally driven high');
+  assert.equal(sys.ram[0x05], 0x58, '$5800 read returns open bus (last fetched address high byte)');
+  assert.equal(sys.ram[0x06], 0x5b, '$5BFF read returns open bus');
+  assert.equal(sys.ram[0x07], 1, 'MMC5A 16-bit timer fired exactly one IRQ');
+  assert.equal(sys.ram[0x08], 0x80, '$5209 read reported and acknowledged the timer IRQ flag');
+  assert.equal(sys.ram[0x09], 0, '$5204 bit 7 does not report the timer IRQ');
+  assert.equal(mapper.irqLine, false, 'handler acknowledged the timer IRQ');
+
+  // Both pulses were reloaded and left running with halt set.
+  assert.equal(mapper.pulse1.enabled, true);
+  assert.equal(mapper.pulse2.enabled, true);
+  assert.ok(mapper.pulse1.length > 0, `pulse 1 length ${mapper.pulse1.length}`);
+  assert.ok(mapper.pulse2.length > 0, `pulse 2 length ${mapper.pulse2.length}`);
+  assert.equal(mapper.pulse1.lengthHalt, true);
+  assert.equal(mapper.pulse2.lengthHalt, true);
+  assert.equal(mapper.pulse1.period, 0);
+  assert.equal(mapper.pulse2.period, 0);
+  assert.equal(mapper.pulse1.envelope.constant, true);
+  assert.equal(mapper.pulse1.envelope.volume, 15);
+  assert.equal(mapper.pulse1.duty, 0);
+  assert.equal(mapper.pulse2.duty, 2);
+  assert.equal(mapper.cpuRead(0x5015), 0x03, '$5015 still reports both active length counters');
+
+  // Advance the mapper pulse phase until pulse 1 is on its high duty step and
+  // check that Apu.mix() includes both MMC5 pulses through externalAudio.
+  let steps = 0;
+  while (mapper.audioMix.pulse1 === 0 && steps++ < 8) mapper.advanceCpuCycles(2);
+  assert.equal(mapper.audioMix.pulse1, 15, 'pulse 1 constant volume high step');
+  assert.ok(mapper.audioMix.pulse2 === 0 || mapper.audioMix.pulse2 === 15);
+  assert.deepEqual(sys.apu.externalAudio(), mapper.audioMix);
+  assert.equal(
+    sys.apu.mix(),
+    mixChannels(0, 0, 0, 0, 0, mapper.audioMix.pcm, mapper.audioMix.pulse1, mapper.audioMix.pulse2),
+    'APU mixer includes MMC5 PCM and both pulse channels',
+  );
+});
+
+test('mapper 6 ROM image is iNES mapper 6, matches the generator and has PRG/CHR', () => {
+  const { cartridge, bytes, sys } = loadRom(MAPPER6_PATH, 'PolyCore Mapper 6');
+  assert.equal(bytes[4], 2, 'two 16 KiB PRG banks (32 KiB)');
+  assert.equal(bytes[5], 2, 'two 8 KiB CHR banks (16 KiB)');
+  assert.equal(bytes[6], 0x61, 'vertical mirroring, mapper 6 low nibble');
+  assert.equal(bytes[7], 0x00, 'mapper 6 high nibble, iNES 1.0');
+  assert.equal(cartridge.header.mapper, 6);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.prgRom.length, 32768);
+  assert.equal(cartridge.chrRom.length, 16384);
+  assert.equal(sys.mapper.name, 'MMC3 clone');
+  assert.equal(bytes.length, 16 + 32768 + 16384);
+  assert.equal(cartridge.prgRom[0x2000], 0xa1, 'bank 1 signature');
+  assert.equal(cartridge.prgRom[0x4000], 0xa2, 'bank 2 signature');
+  assert.equal(bytesEqual(buildMapper6Rom(), bytes), true, 'checked-in ROM is up to date with the generator');
+});
+
+test('mapper 6 ROM: MMC3-clone PRG/CHR banking, mirroring and scanline IRQ self-tests', () => {
+  const { sys } = loadRom(MAPPER6_PATH, 'PolyCore Mapper 6');
+  for (let i = 0; i < 3; i++) sys.runFrame();
+  const mapper = sys.mapper;
+  assert.equal(sys.ram[0x00], 1, 'PRG R6=1 and R7=2 signatures at $8000/$A000 matched');
+  assert.equal(sys.ram[0x01], 1, 'CHR R2=3 read through PPU $2007 matched bank marker');
+  assert.equal(sys.ram[0x04], 0x43, 'CHR bank 3 marker byte read at PPU $1000');
+  assert.ok(sys.ram[0x02] >= 1, `scanline IRQs counted (${sys.ram[0x02]})`);
+  assert.equal(sys.ram[0x03], 1, 'IRQ handler ran and disabled the counter');
+  assert.equal(mapper.bankRegs[6], 1, 'R6 = bank 1');
+  assert.equal(mapper.bankRegs[7], 2, 'R7 = bank 2');
+  assert.equal(mapper.bankRegs[2], 3, 'R2 = CHR bank 3');
+  assert.equal(mapper.prgBankFor(0x8000), 1);
+  assert.equal(mapper.prgBankFor(0xa000), 2);
+  assert.equal(mapper.prgBankFor(0xc000), 2, 'second-last bank fixed at $C000');
+  assert.equal(mapper.prgBankFor(0xe000), 3, 'last bank fixed at $E000');
+  assert.equal(mapper.chrBankFor(0x1000), 3);
+  assert.equal(mapper.irqEnabled, false, '$E000 disabled the IRQ in the handler');
+  assert.equal(mapper.irqLine, false, 'IRQ acknowledged');
+  assert.equal(mapper.mirroring, 'horizontal', '$A000=1 selected horizontal mirroring');
+  assert.equal(sys.ppu.mirroring, 'horizontal');
+  assert.equal(sys.bus.read8(0x8000), 0xa1);
+  assert.equal(sys.bus.read8(0xa000), 0xa2);
+});
+
+test('AxROM ROM image is iNES mapper 7 with CHR RAM, matches the generator', () => {
+  const { cartridge, bytes, sys } = loadRom(AXROM_PATH, 'PolyCore AxROM');
+  assert.equal(bytes[4], 4, 'four 16 KiB PRG banks (64 KiB, two 32 KiB banks)');
+  assert.equal(bytes[5], 0, 'zero CHR-ROM banks -> 8 KiB CHR RAM');
+  assert.equal(bytes[6], 0x70, 'mapper 7 low nibble, iNES 1.0');
+  assert.equal(bytes[7], 0x00, 'mapper 7 high nibble');
+  assert.equal(cartridge.header.mapper, 7);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.hasChrRam, true);
+  assert.equal(cartridge.prgRom.length, 65536);
+  assert.equal(cartridge.chrRom.length, 0);
+  assert.equal(cartridge.chrRam.length, 8192);
+  assert.equal(sys.mapper.name, 'AxROM');
+  assert.equal(bytes.length, 16 + 65536);
+  assert.equal(cartridge.prgRom[0x0000], 0xa0, 'bank 0 signature');
+  assert.equal(cartridge.prgRom[0x8000], 0xa1, 'bank 1 signature');
+  assert.equal(bytesEqual(buildAxromRom(), bytes), true, 'checked-in ROM is up to date with the generator');
+});
+
+test('AxROM ROM: 32 KiB PRG switch, single-screen page select and CHR-RAM self-tests', () => {
+  const { cartridge, sys } = loadRom(AXROM_PATH, 'PolyCore AxROM');
+  for (let i = 0; i < 2; i++) sys.runFrame();
+  const mapper = sys.mapper;
+  assert.equal(sys.ram[0x00], 1, 'bank 0 signature $A0 and bank 1 signature $A1 matched');
+  assert.equal(sys.ram[0x01], 1, 'CHR-RAM write/read through PPU $2007 matched $5A');
+  assert.equal(sys.ram[0x02], 1, 'upper single-screen page write completed');
+  assert.equal(sys.ram[0x03], 0xa0, 'reset bank 0 signature at $8000');
+  assert.equal(sys.ram[0x04], 0xa1, 'switched bank 1 signature at $8000');
+  assert.equal(sys.ram[0x05], 0x5a, 'CHR-RAM readback value');
+  assert.equal(cartridge.chrRam[0x0000], 0x5a, 'CHR-RAM is mapped at PPU $0000');
+  assert.equal(mapper.ppuRead(0x0000), 0x5a);
+  assert.equal(mapper.prgBank, 1, 'final write 0x11 selects bank 1');
+  assert.equal(mapper.nametablePage, 1, 'final write 0x11 selects upper nametable page');
+  assert.equal(mapper.mirroring, 'single-high');
+  assert.equal(sys.ppu.mirroring, 'single-high');
+  assert.equal(sys.bus.read8(0x8000), 0xa1, 'bank 1 visible at $8000');
+});
+
+test('MMC2 ROM image is iNES mapper 9, matches the generator and has PRG/CHR', () => {
+  const { cartridge, bytes, sys } = loadRom(MMC2_PATH, 'PolyCore MMC2');
+  assert.equal(bytes[4], 4, 'four 16 KiB PRG banks (64 KiB)');
+  assert.equal(bytes[5], 4, 'four 8 KiB CHR banks (32 KiB)');
+  assert.equal(bytes[6], 0x90, 'mapper 9 low nibble, iNES 1.0');
+  assert.equal(bytes[7], 0x00, 'mapper 9 high nibble');
+  assert.equal(cartridge.header.mapper, 9);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.prgRom.length, 65536);
+  assert.equal(cartridge.chrRom.length, 32768);
+  assert.equal(sys.mapper.name, 'MMC2');
+  assert.equal(bytes.length, 16 + 65536 + 32768);
+  assert.equal(cartridge.prgRom[0x0000], 0xa0, 'bank 0 signature');
+  assert.equal(cartridge.prgRom[0x2000], 0xa1, 'bank 1 signature');
+  assert.equal(cartridge.prgRom[0x4000], 0xa2, 'bank 2 signature');
+  assert.equal(cartridge.prgRom[0xa000], 0xa5, 'bank 5 fixed at $A000');
+  assert.equal(cartridge.prgRom[0xc000], 0xa6, 'bank 6 fixed at $C000');
+  assert.equal(bytesEqual(buildMmc2Rom(), bytes), true, 'checked-in ROM is up to date with the generator');
+});
+
+test('MMC2 ROM: $A000 PRG switch, fixed banks, CHR latch triggers and $F000 mirroring', () => {
+  const { sys } = loadRom(MMC2_PATH, 'PolyCore MMC2');
+  for (let i = 0; i < 2; i++) sys.runFrame();
+  const mapper = sys.mapper;
+  assert.equal(sys.ram[0x00], 0xa5, 'fixed PRG bank 5 signature at $A000');
+  assert.equal(sys.ram[0x01], 0xa6, 'fixed PRG bank 6 signature at $C000');
+  assert.equal(sys.ram[0x02], 0xa1, '$A000=1 maps PRG bank 1 at $8000');
+  assert.equal(sys.ram[0x03], 0xa2, '$A000=2 maps PRG bank 2 at $8000');
+  assert.equal(sys.ram[0x04], 0xa0, '$A000=0 maps PRG bank 0 at $8000');
+  assert.equal(sys.ram[0x05], 0x44, 'PPU read $0FD8 switched left latch to $FD bank 4');
+  assert.equal(sys.ram[0x06], 0x45, 'PPU read $0FE8 switched left latch to $FE bank 5');
+  assert.equal(sys.ram[0x07], 0x46, 'PPU read $1FD8 switched right latch to $FD bank 6');
+  assert.equal(sys.ram[0x08], 0x47, 'PPU read $1FE8 switched right latch to $FE bank 7');
+  assert.equal(mapper.prgBank, 0);
+  assert.equal(mapper.prgBankFor(0x8000), 0);
+  assert.equal(mapper.prgBankFor(0xa000), 5);
+  assert.equal(mapper.prgBankFor(0xc000), 6);
+  assert.equal(mapper.prgBankFor(0xe000), 7);
+  assert.deepEqual(Array.from(mapper.leftBanks), [4, 5]);
+  assert.deepEqual(Array.from(mapper.rightBanks), [6, 7]);
+  assert.equal(mapper.leftLatch, 1, 'left latch left on $FE');
+  assert.equal(mapper.rightLatch, 1, 'right latch left on $FE');
+  assert.equal(mapper.chrBankFor(0x0000), 5);
+  assert.equal(mapper.chrBankFor(0x1000), 7);
+  assert.equal(mapper.mirroring, 'horizontal', '$F000=1 selected horizontal mirroring');
+  assert.equal(sys.ppu.mirroring, 'horizontal');
+  assert.equal(sys.bus.read8(0x8000), 0xa0);
+  assert.equal(sys.bus.read8(0xa000), 0xa5);
+  assert.equal(sys.bus.read8(0xc000), 0xa6);
 });

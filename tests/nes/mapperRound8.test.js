@@ -490,10 +490,14 @@ test('MMC5 multiplier: all 256x256 products through $5205/$5206', () => {
 
 test('MMC5 PCM audio, $5010/$5011/$5015 status and mixing into the APU', () => {
   const { mapper } = makeMmc5();
-  // $5015 enable/status bits.
+  // $5015 enables the pulses; read reports the two length-counter status bits.
   mapper.cpuWrite(0x5015, 3);
+  assert.equal(mapper.cpuRead(0x5015), 0, 'no length counter loaded yet');
+  mapper.cpuWrite(0x5003, 0x08);
+  mapper.cpuWrite(0x5007, 0x08);
   assert.equal(mapper.cpuRead(0x5015), 3);
   mapper.cpuWrite(0x5015, 1);
+  mapper.cpuWrite(0x5003, 0x08);
   assert.equal(mapper.cpuRead(0x5015), 1);
   mapper.cpuWrite(0x5015, 0);
   assert.equal(mapper.cpuRead(0x5015), 0);
@@ -577,6 +581,7 @@ test('MMC5 save state round-trips PRG/CHR/ExRAM/split/IRQ/PCM state', () => {
   mapper.cpuWrite(0x5010, 0x80);
   mapper.cpuWrite(0x5011, 0x56);
   mapper.cpuWrite(0x5015, 1);
+  mapper.cpuWrite(0x5003, 0x08);
   mapper.ppuWriteNametable(0x2000, 0x77);
   for (let line = 0; line <= 9; line++) mapper.onPpuScanline(line);
   const snapshot = mapper.saveState();

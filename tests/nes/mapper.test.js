@@ -20,7 +20,10 @@ test('mapper 0 (NROM) is registered', () => {
   assert.ok(supportedMappers().includes(0));
   assert.equal(isMapperSupported(0), true);
   assert.equal(isMapperSupported(5), true);
-  assert.equal(isMapperSupported(6), false);
+  assert.equal(isMapperSupported(6), true);
+  assert.equal(isMapperSupported(7), true);
+  assert.equal(isMapperSupported(8), false);
+  assert.equal(isMapperSupported(9), true);
   const mapper = createMapper(cartridgeFor());
   assert.ok(mapper instanceof Mapper0);
   assert.equal(mapper.name, 'NROM');
@@ -95,8 +98,8 @@ test('NROM rejects unusual ROM sizes', () => {
 });
 
 test('createMapper throws a helpful error for unsupported mappers', () => {
-  const cartridge = cartridgeFor({ mapper: 6 });
-  assert.throws(() => createMapper(cartridge), /mapper 6 is not supported.*0/);
+  const cartridge = cartridgeFor({ mapper: 8 });
+  assert.throws(() => createMapper(cartridge), /mapper 8 is not supported.*0/);
 });
 
 test('registerMapper adds new mappers to the registry', () => {

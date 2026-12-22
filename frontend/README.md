@@ -375,9 +375,9 @@ debugger/
 ## Verified
 
 - Round 13: `npm test --prefix frontend`: 241 tests, all passing (Node 24, no
-  packages). Root `npm test`: 545 tests, all passing (GB/GBC incl. round-12/13
-  core merge, NES round 8/9 base, SMS/GG, shared core, frontend and debugger).
-  `npm run build` succeeds (146 files, 16243.3 KiB). Browser check with real
+  packages). Root `npm test`: 577 tests, all passing (GB/GBC incl. round-12/13
+  core merge, NES Runde 9 merged from `main`, SMS/GG, shared core, frontend
+  and debugger). `npm run build` succeeds (153 files, 16514.6 KiB). Browser check with real
   Chromium screenshots (saved under `out/`):
   - **Link ring** (`out/round13-link-ring.png`): the Link panel showed the
     Ring selector at `4 cores`, Delay `128 T`, the Cores list with Core 2–4

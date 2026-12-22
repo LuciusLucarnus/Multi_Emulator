@@ -27,6 +27,16 @@
  *   pixel overlaps an opaque background pixel (x < 255 and both layers
  *   enabled at that x position). Vblank/NMI and flag clears happen at the
  *   hardware dot (scanline 241 dot 1, pre-render dot 1).
+ * - Sprite overflow flagging models the 2C02 diagonal OAM scan bug: after
+ *   eight in-range sprites, the next sprite's Y is checked correctly, then a
+ *   miss advances both the sprite index and the byte-within-sprite index.
+ *   Once the flag is set, the remaining overflow check for that scanline is
+ *   aborted (OAM corruption and the post-overflow address realignment are
+ *   not modelled).
+ * - Colour emphasis (PPUMASK bits 5-7 = red/green/blue on NTSC) darkens the
+ *   two non-emphasized RGB channels to 75% (floor) per set bit; grayscale
+ *   masking is applied first. This is a simple RGB approximation of the
+ *   analog NTSC emphasis effect.
  * - Background fetches continue when only sprites are enabled (and vice
  *   versa); pixel output masks disabled layers.
  *
@@ -251,6 +261,7 @@ export class Ppu {
     this.lineSprites = makeSpriteLine();
     this.evalIndex = 0;
     this.evalSlots = 0;
+    this.evalM = 0;
     this.evalDone = true;
   }
 
@@ -305,6 +316,31 @@ export class Ppu {
 
   paletteWrite(address, value) {
     this.palette[this.paletteIndex(address)] = value & 0x3f;
+  }
+
+  /** Apply NTSC emphasis RGB attenuation (simple 75% approximation). */
+  applyEmphasis(r, g, b) {
+    const emphasis = (this.mask >> 5) & 7;
+    if (emphasis === 0) return [r, g, b];
+    let rr = r;
+    let gg = g;
+    let bb = b;
+    if (emphasis & 1) {
+      // Emphasize red: darken green and blue.
+      gg = (gg * 3) >> 2;
+      bb = (bb * 3) >> 2;
+    }
+    if (emphasis & 2) {
+      // Emphasize green: darken red and blue.
+      rr = (rr * 3) >> 2;
+      bb = (bb * 3) >> 2;
+    }
+    if (emphasis & 4) {
+      // Emphasize blue: darken red and green.
+      rr = (rr * 3) >> 2;
+      gg = (gg * 3) >> 2;
+    }
+    return [rr, gg, bb];
   }
 
   /** Read a nametable/attribute byte, routing through mapper substitutions when present. */
@@ -570,6 +606,7 @@ export class Ppu {
             this.secondary = [];
             this.evalIndex = 0;
             this.evalSlots = 0;
+            this.evalM = 0;
             this.evalDone = false;
           }
           if (this.dot >= 65 && this.dot <= 256) this.spriteEvaluateTick(this.dot);
@@ -578,6 +615,7 @@ export class Ppu {
           // never shows sprites (OAM Y+1 can only reach scanline 1).
           this.secondary = [];
           this.evalSlots = 0;
+          this.evalM = 0;
           this.evalIndex = 64;
           this.evalDone = true;
         }
@@ -674,21 +712,35 @@ export class Ppu {
     this.atShiftHigh = (this.atShiftHigh << 1) & 0xffff;
   }
 
-  /** Evaluate one sprite for the next scanline (called every two dots). */
+  /** True when an OAM Y byte is in range for the evaluated scanline. */
+  spriteYInRange(y, nextY, spriteHeight) {
+    const row = nextY - (y + 1);
+    return row >= 0 && row < spriteHeight;
+  }
+
+  /**
+   * Evaluate one sprite/byte for the next scanline (called every two dots).
+   * With fewer than eight sprites found, whole sprites are copied into
+   * secondary OAM. Once eight are found, the overflow check follows the
+   * hardware bug: misses advance both n and the byte index m, so tile,
+   * attribute and X bytes are compared as Y values. The first in-range
+   * value sets the overflow flag and aborts the rest of that scanline's
+   * overflow scan (the hardware realignment after the flag is not modelled).
+   */
   spriteEvaluateTick(dot) {
     if (this.evalDone) return;
     if (((dot - 65) & 1) !== 0) return;
-    if (this.evalIndex >= 64) {
-      this.evalDone = true;
-      return;
-    }
-    const index = this.evalIndex;
     const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
     const nextY = this.scanline + 1;
-    const y = this.oam[index * 4];
-    const row = nextY - (y + 1);
-    if (row >= 0 && row < spriteHeight) {
-      if (this.evalSlots < 8) {
+    if (this.evalSlots < 8) {
+      if (this.evalIndex >= 64) {
+        this.evalDone = true;
+        return;
+      }
+      const index = this.evalIndex;
+      const y = this.oam[index * 4];
+      const row = nextY - (y + 1);
+      if (row >= 0 && row < spriteHeight) {
         this.secondary.push({
           index,
           y,
@@ -698,16 +750,50 @@ export class Ppu {
           row,
         });
         this.evalSlots++;
-        this.evalIndex++;
-      } else {
-        this.status |= 0x20; // sprite overflow
-        this.evalDone = true;
-        return;
+        if (this.evalSlots === 8) this.evalM = 0;
       }
-    } else {
       this.evalIndex++;
+      if (this.evalIndex >= 64) this.evalDone = true;
+      return;
     }
-    if (this.evalIndex >= 64) this.evalDone = true;
+    // Eight sprites found: overflow check with the diagonal OAM bug.
+    const y = this.oam[(this.evalIndex * 4 + this.evalM) & 0xff];
+    if (this.spriteYInRange(y, nextY, spriteHeight)) {
+      this.status |= 0x20; // sprite overflow
+      this.evalDone = true;
+      return;
+    }
+    this.evalIndex = (this.evalIndex + 1) & 63;
+    this.evalM = (this.evalM + 1) & 3;
+    if (this.evalIndex === 0) this.evalDone = true;
+  }
+
+  /**
+   * Full 2C02 sprite-overflow scan for a scanline (used by renderScanline and
+   * tests). Returns true if the buggy overflow search would set bit 5.
+   */
+  spriteOverflowOnScanline(scanline) {
+    const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
+    let found = 0;
+    let n = 0;
+    let m = 0;
+    while (n < 64) {
+      if (found < 8) {
+        const y = this.oam[n * 4];
+        if (this.spriteYInRange(y, scanline, spriteHeight)) {
+          found++;
+          if (found === 8) m = 0;
+        }
+        n++;
+      } else {
+        const y = this.oam[(n * 4 + m) & 0xff];
+        if (this.spriteYInRange(y, scanline, spriteHeight)) return true;
+        n = (n + 1) & 63;
+        m = (m + 1) & 3;
+        if (n === 0) break;
+      }
+    }
+    return false;
   }
 
   /** Prepare the eight sprite slots for the next scanline. */
@@ -818,9 +904,10 @@ export class Ppu {
     }
 
     const color = palette[colorIndex] & greyscaleMask;
-    fb[rowOffset] = rgb[color * 3];
-    fb[rowOffset + 1] = rgb[color * 3 + 1];
-    fb[rowOffset + 2] = rgb[color * 3 + 2];
+    const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2]);
+    fb[rowOffset] = r;
+    fb[rowOffset + 1] = g;
+    fb[rowOffset + 2] = b;
     fb[rowOffset + 3] = 255;
   }
 
@@ -847,9 +934,7 @@ export class Ppu {
         colorIndex = this.paletteIndex(this.v & 0x1f);
       }
       const color = palette[colorIndex] & greyscaleMask;
-      const r = rgb[color * 3];
-      const g = rgb[color * 3 + 1];
-      const b = rgb[color * 3 + 2];
+      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2]);
       for (let x = 0; x < SCREEN_WIDTH; x++) {
         const offset = rowOffset + x * 4;
         fb[offset] = r;
@@ -921,7 +1006,7 @@ export class Ppu {
         let row = y - (spriteY + 1);
         if (row < 0 || row >= spriteHeight) continue;
         if (activeSprites.length === 8) {
-          this.status |= 0x20;
+          // Overflow flag is set by the buggy full OAM scan below.
           break;
         }
         const tile = this.oam[i * 4 + 1];
@@ -949,6 +1034,7 @@ export class Ppu {
         });
       }
     }
+    if ((bgEnabled || spEnabled) && this.spriteOverflowOnScanline(y)) this.status |= 0x20;
 
     for (let x = 0; x < SCREEN_WIDTH; x++) {
       let colorIndex = 0;
@@ -981,9 +1067,10 @@ export class Ppu {
 
       const color = palette[colorIndex] & greyscaleMask;
       const offset = rowOffset + x * 4;
-      fb[offset] = rgb[color * 3];
-      fb[offset + 1] = rgb[color * 3 + 1];
-      fb[offset + 2] = rgb[color * 3 + 2];
+      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2]);
+      fb[offset] = r;
+      fb[offset + 1] = g;
+      fb[offset + 2] = b;
       fb[offset + 3] = 255;
     }
   }
@@ -1017,6 +1104,7 @@ export class Ppu {
       lineSprites: this.lineSprites.map((slot) => ({ ...slot })),
       evalIndex: this.evalIndex,
       evalSlots: this.evalSlots,
+      evalM: this.evalM,
       evalDone: this.evalDone,
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
@@ -1055,6 +1143,7 @@ export class Ppu {
       : makeSpriteLine();
     this.evalIndex = state.evalIndex ?? 64;
     this.evalSlots = state.evalSlots ?? 0;
+    this.evalM = state.evalM ?? 0;
     this.evalDone = state.evalDone ?? true;
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);

@@ -22,6 +22,9 @@ import { Mapper2 } from './Mapper2.js';
 import { Mapper3 } from './Mapper3.js';
 import { Mapper4 } from './Mapper4.js';
 import { Mapper5 } from './Mapper5.js';
+import { Mapper6 } from './Mapper6.js';
+import { Mapper7 } from './Mapper7.js';
+import { Mapper9 } from './Mapper9.js';
 import { NTSC_TIMING, PAL_TIMING, DENDY_TIMING, timingForRegion } from './Timing.js';
 
 /**
@@ -74,6 +77,9 @@ export {
   Mapper3,
   Mapper4,
   Mapper5,
+  Mapper6,
+  Mapper7,
+  Mapper9,
   createMapper,
   registerMapper,
   supportedMappers,
