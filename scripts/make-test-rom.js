@@ -41,6 +41,12 @@
  *                               refresh-bug copy and 600 ms PPU open-bus decay self-test
  *   - polycore-round12.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: NTSC 2C02G
  *                               OAMADDR-write row-corruption self-test
+ *   - polycore-vrc4.nes         mapper 23 (VRC2b/VRC4e/f), 128 KiB PRG, 64 KiB CHR:
+ *                               PRG/CHR banking, mirroring and VRC IRQ self-tests
+ *   - polycore-vrc6.nes         mapper 24 (VRC6a), 128 KiB PRG, 64 KiB CHR: PRG/CHR
+ *                               banking, mirroring and VRC6 pulse/saw audio setup
+ *   - polycore-namco163.nes     mapper 19 (Namco 163), 128 KiB PRG, 64 KiB CHR:
+ *                               PRG/CHR banking, sound RAM/wavetable and IRQ self-tests
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -3351,6 +3357,1316 @@ export function buildRound12Rom() {
   return buildInesRom(prg, new Uint8Array(8192), 0, true);
 }
 
+const VRC4_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore VRC2/VRC4 (iNES mapper 23) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 23 (VRC2b/VRC4e/f, iNES 1.0; NESdev lists the VRC4f/VRC2b
+;   wiring $x000-$x003 used below): 128 KiB PRG (16 x 8 KiB), 64 KiB CHR
+;   (64 x 1 KiB), vertical header mirroring
+; - Fixed PRG: bank 14 at $C000-$DFFF (first byte $4E), bank 15 at
+;   $E000-$FFFF (code + vectors); banks 0-14 are filled with $40+bank
+; - Writes: $8000 PRG select 0 (8 KiB at $8000, or $C000 in swap mode),
+;   $A000 PRG select 1 (8 KiB at $A000), $9000 nametable bits 0-1
+;   (0 V, 1 H, 2 one-screen lower, 3 one-screen upper), $9002 bit0 W=1
+;   PRG RAM enable / bit1 M=1 swap mode, $B000-$E003 split low/high
+;   nibbles for CHR registers R0-R7, $F000/$F001 latch low/high nibble,
+;   $F002 control (MEA bits), $F003 acknowledge
+; - Tests PRG banks/swap mode, PRG RAM, all eight CHR 1 KiB windows,
+;   vertical/horizontal/one-screen mirroring and a cycle-mode IRQ
+; - Zero-page markers: $00 fixedBank ($4E), $01 prgOk, $02 prgRamOk,
+;   $03 chrOk, $04 mirrorOk, $05 irqCount ($01), $06 irqOk, $07 swapOk,
+;   $08 lastChr ($BF after the final CHR read)
+; ---------------------------------------------------------------
+.equ fixedBank   $00
+.equ prgOk       $01
+.equ prgRamOk    $02
+.equ chrOk       $03
+.equ mirrorOk    $04
+.equ irqCount    $05
+.equ irqOk       $06
+.equ swapOk      $07
+.equ lastChr     $08
+.equ ppuAddrHi   $20
+.equ ppuAddrLo   $21
+.equ ppuValue    $22
+.equ temp        $23
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    ; --- fixed second-to-last bank at $C000 ---
+    LDA $C000
+    STA fixedBank
+    CMP #$4e
+    BEQ fixedBankOk
+    JMP done
+fixedBankOk:
+
+    ; --- PRG RAM via $9002 = $01 (W=1, M=0) ---
+    LDA #$01
+    STA $9002
+    LDA #$5a
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE prgRamFail
+    LDA #$01
+    STA prgRamOk
+prgRamFail:
+
+    ; --- PRG select 0 at $8000: banks 2, 3, 0 -> $42, $43, $40 ---
+    LDA #$02
+    STA $8000
+    LDA $8000
+    CMP #$42
+    BNE prgFail
+    LDA #$03
+    STA $8000
+    LDA $8000
+    CMP #$43
+    BNE prgFail
+    LDA #$00
+    STA $8000
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    ; --- PRG select 1 at $A000: bank 5 -> $45 ---
+    LDA #$05
+    STA $A000
+    LDA $A000
+    CMP #$45
+    BNE prgFail
+    LDA #$00
+    STA $A000
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- PRG swap mode M=1: $8000 fixed bank 14, $C000 selected bank 6 ---
+    LDA #$03
+    STA $9002
+    LDA #$06
+    STA $8000
+    LDA $8000
+    CMP #$4e
+    BNE swapFail
+    LDA $C000
+    CMP #$46
+    BNE swapFail
+    LDA #$01
+    STA swapOk
+swapFail:
+    LDA #$01
+    STA $9002
+    LDA #$00
+    STA $8000
+
+    ; --- CHR R0-R7: split low nibble / high 5 bits ---
+    ; R0 bank 1 ($81), R1 bank 2 ($82), R2 bank 3 ($83), R3 bank 4 ($84),
+    ; R4 bank $11 ($91), R5 bank $21 ($A1), R6 bank $2F ($AF), R7 bank $3F ($BF)
+    LDA #$01
+    STA $B000
+    LDA #$00
+    STA $B001
+    LDA #$02
+    STA $B002
+    LDA #$00
+    STA $B003
+    LDA #$03
+    STA $C000
+    LDA #$00
+    STA $C001
+    LDA #$04
+    STA $C002
+    LDA #$00
+    STA $C003
+    LDA #$01
+    STA $D000
+    LDA #$01
+    STA $D001
+    LDA #$01
+    STA $D002
+    LDA #$02
+    STA $D003
+    LDA #$0f
+    STA $E000
+    LDA #$02
+    STA $E001
+    LDA #$0f
+    STA $E002
+    LDA #$03
+    STA $E003
+
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$81
+    JSR expectPpu
+    BEQ chrP0
+    JMP chrFail
+chrP0:
+    LDA #$04
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$82
+    JSR expectPpu
+    BEQ chrP1
+    JMP chrFail
+chrP1:
+    LDA #$08
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$83
+    JSR expectPpu
+    BEQ chrP2
+    JMP chrFail
+chrP2:
+    LDA #$0c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$84
+    JSR expectPpu
+    BEQ chrP3
+    JMP chrFail
+chrP3:
+    LDA #$10
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$91
+    JSR expectPpu
+    BEQ chrP4
+    JMP chrFail
+chrP4:
+    LDA #$14
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$a1
+    JSR expectPpu
+    BEQ chrP5
+    JMP chrFail
+chrP5:
+    LDA #$18
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$af
+    JSR expectPpu
+    BEQ chrP6
+    JMP chrFail
+chrP6:
+    LDA #$1c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$bf
+    JSR expectPpu
+    BEQ chrP7
+    JMP chrFail
+chrP7:
+    STA lastChr
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- mirroring: write $2000=$11 and $2400=$22, then test 4 modes ---
+    LDA #$00
+    STA $9000
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$11
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$22
+    STA ppuValue
+    JSR writePpuByte
+
+    ; vertical: 2000=11, 2800=11, 2400=22, 2C00=22
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m0a
+    JMP mirrorFail
+m0a:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m0b
+    JMP mirrorFail
+m0b:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m0c
+    JMP mirrorFail
+m0c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m0d
+    JMP mirrorFail
+m0d:
+    ; horizontal: 2000=11, 2400=11, 2800=22, 2C00=22
+    LDA #$01
+    STA $9000
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m1a
+    JMP mirrorFail
+m1a:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m1b
+    JMP mirrorFail
+m1b:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m1c
+    JMP mirrorFail
+m1c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m1d
+    JMP mirrorFail
+m1d:
+    ; one-screen lower: all four read $11
+    LDA #$02
+    STA $9000
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2a
+    JMP mirrorFail
+m2a:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2b
+    JMP mirrorFail
+m2b:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2c
+    JMP mirrorFail
+m2c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2d
+    JMP mirrorFail
+m2d:
+    ; one-screen upper: all four read $22
+    LDA #$03
+    STA $9000
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3a
+    JMP mirrorFail
+m3a:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3b
+    JMP mirrorFail
+m3b:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3c
+    JMP mirrorFail
+m3c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3d
+    JMP mirrorFail
+m3d:
+    LDA #$01
+    STA mirrorOk
+    JMP mirrorDone
+mirrorFail:
+mirrorDone:
+
+    ; --- cycle-mode IRQ: latch $E0, control M=1 E=1 A=0, acknowledge $F003 ---
+    LDA #$00
+    STA $F000
+    LDA #$0e
+    STA $F001
+    LDA #$00
+    STA irqCount
+    CLI
+    LDA #$06
+    STA $F002
+waitIrq:
+    LDA irqCount
+    BEQ waitIrq
+    SEI
+    LDA irqCount
+    CMP #$01
+    BNE done
+    LDA #$01
+    STA irqOk
+done:
+    JMP done
+
+irq:
+    PHA
+    INC irqCount
+    LDA #$00
+    STA $F003
+    PLA
+    RTI
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+expectPpu:
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    RTS
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+const VRC6_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore VRC6a (iNES mapper 24) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 24 (VRC6a, A0/A1 register wiring): 128 KiB PRG (16 x 8 KiB),
+;   64 KiB CHR (64 x 1 KiB), vertical header mirroring
+; - Fixed PRG: bank 15 at $E000-$FFFF (code + vectors); banks 0-14 are
+;   filled with $50+bank
+; - Writes: $8000-$8003 16 KiB PRG select at $8000-$BFFF (bits 0-3),
+;   $C000-$C003 8 KiB PRG select at $C000-$DFFF (bits 0-4),
+;   $B003 PPU banking style / mirroring ($A0=RAM enable+CIRAM+vertical,
+;   $A4=horizontal, $A8=one-screen lower, $AC=one-screen upper),
+;   $D000-$D003 R0-R3 and $E000-$E003 R4-R7 1 KiB CHR banks,
+;   $9003 audio frequency control, $900x pulse 1, $A00x pulse 2,
+;   $B00x sawtooth
+; - Tests 16 KiB/8 KiB PRG banking, PRG RAM, all eight CHR windows,
+;   four mirroring modes, and enables all three VRC6 audio channels
+;   with $4015=0 so the expansion audio is the only mixer source
+; - Zero-page markers: $00 prg16Ok, $01 prg8Ok, $02 prgRamOk, $03 chrOk,
+;   $04 mirrorOk, $05 audioPulse1, $06 audioPulse2, $07 audioSaw,
+;   $08 audioOk, $09 lastChr ($88 after the final CHR read)
+; ---------------------------------------------------------------
+.equ prg16Ok      $00
+.equ prg8Ok       $01
+.equ prgRamOk     $02
+.equ chrOk        $03
+.equ mirrorOk     $04
+.equ audioPulse1  $05
+.equ audioPulse2  $06
+.equ audioSaw     $07
+.equ audioOk      $08
+.equ lastChr      $09
+.equ ppuAddrHi    $20
+.equ ppuAddrLo    $21
+.equ ppuValue     $22
+.equ temp         $23
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    STA $4015
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    ; --- $B003 = $A0: PRG RAM enable, CIRAM nametables, vertical, CHR mode 0 ---
+    LDA #$a0
+    STA $B003
+    LDA #$5a
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE prgRamFail
+    LDA #$01
+    STA prgRamOk
+prgRamFail:
+
+    ; --- 16 KiB PRG bank 2 at $8000 = 8 KiB banks 4/5 ($54/$55) ---
+    LDA #$02
+    STA $8000
+    LDA $8000
+    CMP #$54
+    BNE prg16Fail
+    LDA $a000
+    CMP #$55
+    BNE prg16Fail
+    LDA #$00
+    STA $8000
+    LDA $8000
+    CMP #$50
+    BNE prg16Fail
+    LDA $a000
+    CMP #$51
+    BNE prg16Fail
+    LDA #$01
+    STA prg16Ok
+prg16Fail:
+
+    ; --- 8 KiB PRG bank 3 then 5 at $C000 ($53/$55) ---
+    LDA #$03
+    STA $C000
+    LDA $c000
+    CMP #$53
+    BNE prg8Fail
+    LDA #$05
+    STA $C000
+    LDA $c000
+    CMP #$55
+    BNE prg8Fail
+    LDA #$00
+    STA $C000
+    LDA #$01
+    STA prg8Ok
+prg8Fail:
+
+    ; --- CHR R0-R7: banks 1..8 -> $81..$88 in all eight 1 KiB windows ---
+    LDA #$01
+    STA $D000
+    LDA #$02
+    STA $D001
+    LDA #$03
+    STA $D002
+    LDA #$04
+    STA $D003
+    LDA #$05
+    STA $E000
+    LDA #$06
+    STA $E001
+    LDA #$07
+    STA $E002
+    LDA #$08
+    STA $E003
+
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$81
+    JSR expectPpu
+    BEQ chrP0
+    JMP chrFail
+chrP0:
+    LDA #$04
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$82
+    JSR expectPpu
+    BEQ chrP1
+    JMP chrFail
+chrP1:
+    LDA #$08
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$83
+    JSR expectPpu
+    BEQ chrP2
+    JMP chrFail
+chrP2:
+    LDA #$0c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$84
+    JSR expectPpu
+    BEQ chrP3
+    JMP chrFail
+chrP3:
+    LDA #$10
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$85
+    JSR expectPpu
+    BEQ chrP4
+    JMP chrFail
+chrP4:
+    LDA #$14
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$86
+    JSR expectPpu
+    BEQ chrP5
+    JMP chrFail
+chrP5:
+    LDA #$18
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$87
+    JSR expectPpu
+    BEQ chrP6
+    JMP chrFail
+chrP6:
+    LDA #$1c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$88
+    JSR expectPpu
+    BEQ chrP7
+    JMP chrFail
+chrP7:
+    STA lastChr
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- mirroring: $B003 bits 3-2 and nametable aliases ---
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$11
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$22
+    STA ppuValue
+    JSR writePpuByte
+
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m0a
+    JMP mirrorFail
+m0a:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m0b
+    JMP mirrorFail
+m0b:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m0c
+    JMP mirrorFail
+m0c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m0d
+    JMP mirrorFail
+m0d:
+    LDA #$a4
+    STA $B003
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m1a
+    JMP mirrorFail
+m1a:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m1b
+    JMP mirrorFail
+m1b:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m1c
+    JMP mirrorFail
+m1c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m1d
+    JMP mirrorFail
+m1d:
+    LDA #$a8
+    STA $B003
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2a
+    JMP mirrorFail
+m2a:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2b
+    JMP mirrorFail
+m2b:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2c
+    JMP mirrorFail
+m2c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$11
+    JSR expectPpu
+    BEQ m2d
+    JMP mirrorFail
+m2d:
+    LDA #$ac
+    STA $B003
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3a
+    JMP mirrorFail
+m3a:
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3b
+    JMP mirrorFail
+m3b:
+    LDA #$28
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3c
+    JMP mirrorFail
+m3c:
+    LDA #$2c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$22
+    JSR expectPpu
+    BEQ m3d
+    JMP mirrorFail
+m3d:
+    LDA #$01
+    STA mirrorOk
+    JMP mirrorDone
+mirrorFail:
+mirrorDone:
+    LDA #$a0
+    STA $B003
+
+    ; --- VRC6 audio: pulse1, pulse2 and sawtooth enabled ---
+    LDA #$00
+    STA $9003          ; frequency control: no halt / no 16x / no 256x
+    ; Pulse 1: duty 7 (50%), volume 15, period $040, enable
+    LDA #$7f
+    STA $9000
+    LDA #$40
+    STA $9001
+    LDA #$80
+    STA $9002
+    LDA #$01
+    STA audioPulse1
+    ; Pulse 2: duty 7, volume 12, period $080, enable
+    LDA #$7c
+    STA $a000
+    LDA #$80
+    STA $a001
+    LDA #$80
+    STA $a002
+    LDA #$01
+    STA audioPulse2
+    ; Sawtooth: accumulator rate 42, period $040, enable
+    LDA #$2a
+    STA $b000
+    LDA #$40
+    STA $b001
+    LDA #$80
+    STA $b002
+    LDA #$01
+    STA audioSaw
+    LDA audioPulse1
+    AND audioPulse2
+    AND audioSaw
+    STA audioOk
+
+done:
+    JMP done
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+expectPpu:
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    RTS
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+const NAMCO163_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Namco 163 (iNES mapper 19) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 19, 128 KiB PRG (16 x 8 KiB), 64 KiB CHR (64 x 1 KiB), vertical
+;   header mirroring; fixed PRG bank 15 at $E000-$FFFF (code + vectors),
+;   banks 0-14 filled with $60+bank
+; - Writes: $E000 PRG bank at $8000 (bits 0-5; bit6 audio halt),
+;   $E800 PRG bank at $A000 (bits 0-5), $F000 PRG bank at $C000 (bits 0-5),
+;   $8000-$DFFF 1 KiB CHR/NT bank selects (8 ranges for PPU $0000-$1FFF),
+;   $F800 internal RAM address port (bit7 auto-increment, bits 0-6 address),
+;   $4800 internal 128-byte RAM data port, $5000/$5800 IRQ counter/enable
+; - Tests all three switchable PRG windows, PRG RAM ($F800=$40), all
+;   eight CHR pattern windows, clearing/writing/readback of internal RAM
+;   and channel 1 ($40-$47) wavetable registers, then enables audio and
+;   runs a one-shot IRQ counter test from $7FE0 to $7FFF
+; - Zero-page markers: $00 prg8000Ok, $01 prgA000Ok, $02 prgC000Ok,
+;   $03 prgOk, $04 prgRamOk, $05 chrOk, $06 wavetableRamOk,
+;   $07 audioWritten, $08 irqCount ($01), $09 irqOk, $0A lastChr ($88)
+; ---------------------------------------------------------------
+.equ prg8000Ok    $00
+.equ prgA000Ok    $01
+.equ prgC000Ok    $02
+.equ prgOk        $03
+.equ prgRamOk     $04
+.equ chrOk        $05
+.equ wavetableRamOk $06
+.equ audioWritten $07
+.equ irqCount     $08
+.equ irqOk        $09
+.equ lastChr      $0a
+.equ ppuAddrHi    $20
+.equ ppuAddrLo    $21
+.equ temp         $22
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    STA $4015
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    ; --- halt Namco audio (bit 6 of $E000) while configuring sound RAM ---
+    LDA #$40
+    STA $E000
+
+    ; --- PRG window $8000 via $E000: banks 2, 4, 0 -> $62, $64, $60 ---
+    LDA #$42
+    STA $E000
+    LDA $8000
+    CMP #$62
+    BNE prg8Fail
+    LDA #$44
+    STA $E000
+    LDA $8000
+    CMP #$64
+    BNE prg8Fail
+    LDA #$40
+    STA $E000
+    LDA $8000
+    CMP #$60
+    BNE prg8Fail
+    LDA #$01
+    STA prg8000Ok
+prg8Fail:
+    ; --- PRG window $A000 via $E800: bank 5 -> $65, then bank 0 -> $60 ---
+    LDA #$05
+    STA $E800
+    LDA $a000
+    CMP #$65
+    BNE prgAFail
+    LDA #$00
+    STA $E800
+    LDA $a000
+    CMP #$60
+    BNE prgAFail
+    LDA #$01
+    STA prgA000Ok
+prgAFail:
+    ; --- PRG window $C000 via $F000: bank 6 -> $66, then bank 0 -> $60 ---
+    LDA #$06
+    STA $F000
+    LDA $c000
+    CMP #$66
+    BNE prgCFail
+    LDA #$00
+    STA $F000
+    LDA $c000
+    CMP #$60
+    BNE prgCFail
+    LDA #$01
+    STA prgC000Ok
+prgCFail:
+    LDA prg8000Ok
+    AND prgA000Ok
+    AND prgC000Ok
+    STA prgOk
+
+    ; --- PRG RAM: $F800=$40 enables all four 2 KiB chunks ($40-$4E) ---
+    LDA #$40
+    STA $F800
+    LDA #$5a
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE prgRamFail
+    LDA #$01
+    STA prgRamOk
+prgRamFail:
+
+    ; --- CHR pattern windows via $8000-$B800: banks 1..8 -> $81..$88 ---
+    LDA #$01
+    STA $8000
+    LDA #$02
+    STA $8800
+    LDA #$03
+    STA $9000
+    LDA #$04
+    STA $9800
+    LDA #$05
+    STA $a000
+    LDA #$06
+    STA $a800
+    LDA #$07
+    STA $b000
+    LDA #$08
+    STA $b800
+
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$81
+    JSR expectPpu
+    BEQ chrP0
+    JMP chrFail
+chrP0:
+    LDA #$04
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$82
+    JSR expectPpu
+    BEQ chrP1
+    JMP chrFail
+chrP1:
+    LDA #$08
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$83
+    JSR expectPpu
+    BEQ chrP2
+    JMP chrFail
+chrP2:
+    LDA #$0c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$84
+    JSR expectPpu
+    BEQ chrP3
+    JMP chrFail
+chrP3:
+    LDA #$10
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$85
+    JSR expectPpu
+    BEQ chrP4
+    JMP chrFail
+chrP4:
+    LDA #$14
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$86
+    JSR expectPpu
+    BEQ chrP5
+    JMP chrFail
+chrP5:
+    LDA #$18
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$87
+    JSR expectPpu
+    BEQ chrP6
+    JMP chrFail
+chrP6:
+    LDA #$1c
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$88
+    JSR expectPpu
+    BEQ chrP7
+    JMP chrFail
+chrP7:
+    STA lastChr
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- internal 128-byte sound RAM: clear all bytes with auto-increment ---
+    LDA #$80
+    STA $F800
+    LDX #$80
+    LDA #$00
+clearSoundRam:
+    STA $4800
+    DEX
+    BNE clearSoundRam
+
+    ; waveform at $00-$07: 16 nibbles 0..15, low nibble first
+    LDA #$80
+    STA $F800
+    LDX #$00
+writeWave:
+    LDA waveTable,X
+    STA $4800
+    INX
+    CPX #$08
+    BNE writeWave
+
+    ; channel 1 registers at $40-$47: freq $4000, length 16 samples,
+    ; wave address $00, volume 15
+    LDA #$c0
+    STA $F800
+    LDX #$00
+writeChan1:
+    LDA chan1Table,X
+    STA $4800
+    INX
+    CPX #$08
+    BNE writeChan1
+
+    ; $7F: C=7 enables all channels (only channel 1 has volume 15);
+    ; channel 8 volume bits are 0
+    LDA #$ff
+    STA $F800
+    LDA #$70
+    STA $4800
+
+    ; read back waveform, channel 1 registers and $7F
+    LDA #$80
+    STA $F800
+    LDX #$00
+readWave:
+    LDA $4800
+    CMP waveTable,X
+    BNE wavFail
+    INX
+    CPX #$08
+    BNE readWave
+    LDA #$c0
+    STA $F800
+    LDX #$00
+readChan1:
+    LDA $4800
+    CMP chan1Table,X
+    BNE wavFail
+    INX
+    CPX #$08
+    BNE readChan1
+    LDA #$ff
+    STA $F800
+    LDA $4800
+    CMP #$70
+    BNE wavFail
+    LDA #$01
+    STA wavetableRamOk
+wavFail:
+
+    ; --- enable Namco audio (bit 6 of $E000 = 0) and select PRG bank 0 ---
+    LDA #$00
+    STA $E000
+    LDA #$01
+    STA audioWritten
+
+    ; --- IRQ counter: $5000=$E0, $5800=$FF -> counter $7FE0, enable;
+    ;     reaching $7FFF trips one IRQ; handler writes $5800=0 to ack ---
+    LDA #$e0
+    STA $5000
+    LDA #$00
+    STA irqCount
+    CLI
+    LDA #$ff
+    STA $5800
+waitIrq:
+    LDA irqCount
+    BEQ waitIrq
+    SEI
+    LDA irqCount
+    CMP #$01
+    BNE done
+    LDA #$01
+    STA irqOk
+done:
+    JMP done
+
+irq:
+    PHA
+    INC irqCount
+    LDA #$00
+    STA $5800
+    PLA
+    RTI
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+expectPpu:
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    RTS
+
+waveTable:
+    .byte $10, $32, $54, $76, $98, $ba, $dc, $fe
+chan1Table:
+    .byte $00, $00, $40, $00, $f0, $00, $00, $0f
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+function buildFixedLastBankPrg(image, bankCount, signatureBase) {
+  const bankSize = 8192;
+  if (image.length !== bankSize) {
+    throw new Error(`fixed-bank PRG image is ${image.length} bytes, expected ${bankSize}`);
+  }
+  const prg = new Uint8Array(bankCount * bankSize);
+  for (let bank = 0; bank < bankCount - 1; bank++) {
+    prg.fill((signatureBase + bank) & 0xff, bank * bankSize, (bank + 1) * bankSize);
+  }
+  prg.set(image, (bankCount - 1) * bankSize);
+  return prg;
+}
+
+function buildSignatureChrRom(banks, signatureBase) {
+  const chr = new Uint8Array(banks * 1024);
+  for (let bank = 0; bank < banks; bank++) {
+    chr.fill((signatureBase + bank) & 0xff, bank * 1024, (bank + 1) * 1024);
+  }
+  return chr;
+}
+
+/** 64 KiB CHR-ROM for mapper 23 VRC4: 64 x 1 KiB banks marked $80+bank. */
+export function buildVrc4ChrRom() {
+  return buildSignatureChrRom(64, 0x80);
+}
+
+/** Build the VRC2/VRC4 (iNES mapper 23) test ROM: 128 KiB PRG, 64 KiB CHR. */
+export function buildVrc4Rom() {
+  const { image } = assemble6502(VRC4_SOURCE, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 16, 0x40);
+  return buildInesRom(prg, buildVrc4ChrRom(), 23, true);
+}
+
+/** 64 KiB CHR-ROM for mapper 24 VRC6: 64 x 1 KiB banks marked $80+bank. */
+export function buildVrc6ChrRom() {
+  return buildSignatureChrRom(64, 0x80);
+}
+
+/** Build the VRC6a (iNES mapper 24) test ROM: 128 KiB PRG, 64 KiB CHR. */
+export function buildVrc6Rom() {
+  const { image } = assemble6502(VRC6_SOURCE, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 16, 0x50);
+  return buildInesRom(prg, buildVrc6ChrRom(), 24, true);
+}
+
+/** 64 KiB CHR-ROM for mapper 19 Namco 163: 64 x 1 KiB banks marked $80+bank. */
+export function buildNamco163ChrRom() {
+  return buildSignatureChrRom(64, 0x80);
+}
+
+/** Build the Namco 163 (iNES mapper 19) test ROM: 128 KiB PRG, 64 KiB CHR. */
+export function buildNamco163Rom() {
+  const { image } = assemble6502(NAMCO163_SOURCE, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 16, 0x60);
+  return buildInesRom(prg, buildNamco163ChrRom(), 19, true);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -3373,6 +4689,9 @@ if (isMain) {
     ['polycore-sprite0.nes', buildSprite0Rom()],
     ['polycore-round11.nes', buildRound11Rom()],
     ['polycore-round12.nes', buildRound12Rom()],
+    ['polycore-vrc4.nes', buildVrc4Rom()],
+    ['polycore-vrc6.nes', buildVrc6Rom()],
+    ['polycore-namco163.nes', buildNamco163Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

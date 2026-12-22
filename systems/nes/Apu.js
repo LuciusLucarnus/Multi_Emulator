@@ -96,15 +96,58 @@ for (let n = 1; n < MIXER_TND_TABLE.length; n++) {
 }
 
 /**
+ * Expansion-audio contribution for VRC6 and Namco 163 cartridges. These
+ * channels are mixed as additional nonlinear sources after the base NES
+ * mixer: VRC6 pulse1/pulse2 (0..15 each) join a pulse-like term, the VRC6
+ * sawtooth (0..15) uses a TND-like term, and the signed Namco 163 average
+ * (`namcoMix`, roughly -8..7) adds or subtracts a TND-weighted term. Returns
+ * 0 for an absent or empty expansion object so legacy mixer callers are
+ * unchanged.
+ */
+export function mixExpansionAudio(expansion) {
+  if (!expansion || typeof expansion !== 'object') return 0;
+  const clamp = (value, max) => Math.max(0, Math.min(max, Number(value) || 0));
+  let out = 0;
+  const vrc6Pulses = clamp(expansion.vrc6Pulse1, 15) + clamp(expansion.vrc6Pulse2, 15);
+  if (vrc6Pulses > 0) out += 95.52 / (8128 / vrc6Pulses + 100);
+  const saw = clamp(expansion.vrc6Saw, 15);
+  if (saw > 0) out += 163.67 / (24329 / saw + 100);
+  let namco = Number(expansion.namcoMix);
+  if (!Number.isFinite(namco) && Array.isArray(expansion.namcoRaw)) {
+    let sum = 0;
+    for (const value of expansion.namcoRaw) sum += Number(value) || 0;
+    namco = sum / 15;
+  }
+  if (Number.isFinite(namco) && namco !== 0) {
+    const magnitude = Math.min(16, Math.abs(namco) * 2);
+    out += Math.sign(namco) * (163.67 / (24329 / magnitude + 100));
+  }
+  return out;
+}
+
+/**
  * Hardware-measured nonlinear APU mixer, exposed for tests and callers. The
  * optional sixth argument is an external 8-bit PCM channel (MMC5 $5011)
  * weighted like the 7-bit DMC level. The optional seventh and eighth arguments
- * are the two MMC5 pulse outputs (0..15 each); they join the pulse sum. Calls
- * with five or six arguments keep the same meaning.
+ * are the two MMC5 pulse outputs (0..15 each); they join the pulse sum. The
+ * optional ninth argument is an expansion-audio object for VRC6/Namco 163
+ * (`vrc6Pulse1`, `vrc6Pulse2`, `vrc6Saw`, `namcoMix`). Calls with five to
+ * eight arguments keep the same meaning and exact legacy output.
  */
-export function mixChannels(pulse1, pulse2, triangle, noise, dmc, pcm = 0, mmc5Pulse1 = 0, mmc5Pulse2 = 0) {
+export function mixChannels(
+  pulse1,
+  pulse2,
+  triangle,
+  noise,
+  dmc,
+  pcm = 0,
+  mmc5Pulse1 = 0,
+  mmc5Pulse2 = 0,
+  expansion = null,
+) {
   const pulse = Math.max(0, Math.min(MIXER_PULSE_TABLE.length - 1, Math.round(pulse1 + pulse2 + mmc5Pulse1 + mmc5Pulse2)));
-  const pulseOut = MIXER_PULSE_TABLE[pulse];
+  const expansionOut = mixExpansionAudio(expansion);
+  const pulseOut = MIXER_PULSE_TABLE[pulse] + expansionOut;
   const tndBase = 3 * triangle + 2 * noise + dmc + ((pcm & 0xff) / 255) * MIXER_PCM_UNITS;
   if (!(tndBase > 0)) return pulseOut;
   let index = Math.max(1, Math.min(MIXER_MAX_TND_INDEX, tndBase));
@@ -1626,6 +1669,7 @@ export class Apu {
     let pcm = 0;
     let mmc5Pulse1 = 0;
     let mmc5Pulse2 = 0;
+    let expansion = null;
     const external = typeof this.externalAudio === 'function' ? this.externalAudio() : 0;
     if (typeof external === 'number') {
       pcm = external;
@@ -1633,6 +1677,12 @@ export class Apu {
       pcm = external.pcm ?? 0;
       mmc5Pulse1 = external.pulse1 ?? 0;
       mmc5Pulse2 = external.pulse2 ?? 0;
+      const hasVrc6 =
+        external.vrc6Pulse1 !== undefined ||
+        external.vrc6Pulse2 !== undefined ||
+        external.vrc6Saw !== undefined;
+      const hasNamco = external.namcoMix !== undefined || Array.isArray(external.namcoRaw);
+      if (hasVrc6 || hasNamco) expansion = external;
     }
     return mixChannels(
       this.pulse1.output,
@@ -1643,6 +1693,7 @@ export class Apu {
       pcm,
       mmc5Pulse1,
       mmc5Pulse2,
+      expansion,
     );
   }
 

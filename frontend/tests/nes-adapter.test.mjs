@@ -104,7 +104,19 @@ test('createCore returns a real NES core for an iNES ROM and rejects bad ROMs', 
 
   assert.throws(() => new NesAdapter({ system: NES, rom: new Uint8Array([1, 2, 3]) }), /Unknown ROM format/);
   assert.throws(() => new NesAdapter({ system: NES }), /needs an iNES ROM/);
-  await assert.rejects(() => createCore({ system: NES, rom: makeInesRom({ mapper: 8 }) }), /mapper 8 is not supported/);
+  await assert.rejects(
+    () => createCore({ system: NES, rom: makeInesRom({ mapper: 8 }) }),
+    (error) => {
+      assert.match(error.message, /mapper 8 is not supported/);
+      const list = error.message.split('supported mappers:')[1] ?? '';
+      assert.match(error.message, /supported mappers:/);
+      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 19, 21, 23, 24, 25, 26, 66, 71]) {
+        assert.match(list, new RegExp(`(^|[^0-9])${id}([^0-9]|$)`), `supported list includes ${id}`);
+      }
+      assert.doesNotMatch(list, /(^|[^0-9])8([^0-9]|$)/, 'unsupported mapper 8 is not listed');
+      return true;
+    },
+  );
   // Custom sample rate is honoured.
   const custom = new NesAdapter({ system: NES, rom: DEMO_ROM, sampleRate: 48000 });
   assert.equal(custom.getAudioSampleRate(), 48000);
@@ -935,10 +947,24 @@ test('round 13: APU mixer history keeps 60 frames of channel peaks and resets wi
   assert.equal(mixer.peaks.pcm, 0);
 });
 
+test('round 13: topbar test ROM selector lists the VRC4, VRC6 and Namco 163 mapper ROMs', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [file, label] of [
+    ['polycore-namco163.nes', 'Mapper 19 · Namco 163'],
+    ['polycore-vrc4.nes', 'Mapper 23 · VRC4'],
+    ['polycore-vrc6.nes', 'Mapper 24 · VRC6a'],
+  ]) {
+    assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+  }
+});
+
 test('round 14: graphics snapshot exposes mapper name/number and cartridge info for the System tab', async () => {
   const cases = [
     ['polycore-mmc4.nes', 10, 'MMC4', 65536, 32768, false, 0],
     ['polycore-colordreams.nes', 11, 'Color Dreams', 131072, 32768, false, 0],
+    ['polycore-namco163.nes', 19, 'Namco 163', 131072, 65536, false, 0],
+    ['polycore-vrc4.nes', 23, 'VRC4e/f', 131072, 65536, false, 0],
+    ['polycore-vrc6.nes', 24, 'VRC6a', 131072, 65536, false, 0],
     ['polycore-gxrom.nes', 66, 'GxROM', 131072, 32768, false, 0],
     ['polycore-camerica.nes', 71, 'Camerica', 131072, 0, true, 8192],
   ];

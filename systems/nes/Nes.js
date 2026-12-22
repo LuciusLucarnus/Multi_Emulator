@@ -29,6 +29,12 @@ import './Mapper7.js';
 import './Mapper9.js';
 import './Mapper10.js';
 import './Mapper11.js';
+import './Mapper19.js';
+import './Mapper21.js';
+import './Mapper23.js';
+import './Mapper24.js';
+import './Mapper25.js';
+import './Mapper26.js';
 import './Mapper66.js';
 import './Mapper71.js';
 

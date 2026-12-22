@@ -384,9 +384,15 @@ the old base64 string; no other core behaviour changed.
 - **ROM loading** goes through `core/Cartridge.js` (`RomLoader`) with the iNES /
   NES 2.0 format registered from `systems/nes/InesParser.js`
   (`registerNesRomFormat`). Invalid images throw the loader/core errors; the
-  core supports mappers 0–4 (NROM, MMC1, UxROM, CNROM, MMC3) and rejects
-  others with "mapper N is not supported". The constructor needs an iNES ROM
-  (`rom`), otherwise it throws.
+  core supports mappers 0–7, 9, 10, 11, 19, 21, 23, 24, 25, 26, 66 and 71
+  (NROM, MMC1, UxROM, CNROM, MMC3, MMC5, Mapper 6 MMC3 clone, AxROM, MMC2,
+  MMC4, Color Dreams, Namco 163, Konami VRC2/VRC4 variants, VRC6a/VRC6b,
+  GxROM and Camerica). VRC6 (two pulses + sawtooth) and Namco 163 (eight
+  wavetable channels) expansion audio is mixed into `apu.mix()`/samples via
+  the mapper `audioMix` hook. Unsupported mapper IDs (for example 8, 12 or
+  22) are rejected with "NES mapper N is not supported yet (supported
+  mappers: ...)", which lists the registered IDs. The constructor needs an
+  iNES ROM (`rom`), otherwise it throws.
 - **Runtime** is `systems/nes/Nes.js` (6502 CPU, PPU, APU, mapper 0).
   `runFrame` drives `Nes.step()` itself until the PPU finishes a frame
   (~29780 CPU cycles, 60.0988 Hz), a breakpoint PC is reached, a BRK executes
@@ -497,10 +503,11 @@ Debugger support on the real core:
 
 Known gaps:
 
-- Mapper 5 (MMC5) is supported by the core (see the MMC5 debugger tab);
-  mapper 6+ are rejected by the core's mapper registry. The guarantee about
-  the adapter's pass-through covers mappers 0–4 (NROM, MMC1, UxROM, CNROM,
-  MMC3) plus the core's MMC5 implementation.
+- The core supports mappers 0–7, 9, 10, 11, 19, 21, 23, 24, 25, 26, 66
+  and 71 (including MMC5, MMC2/MMC4, VRC2/VRC4, VRC6a/b, Namco 163, GxROM
+  and Camerica); unsupported IDs (8, 12, 22, etc.) are rejected by the
+  core's mapper registry with its supported-mappers error message. The
+  adapter's pass-through covers all registered mappers.
 - The NES tilemap renders the visible 256×240 PPU output. It matches the
   current core's dot pipeline, whose `incrementCoarseY()` wraps at coarse Y
   31→0 (32 tile rows) instead of hardware's 30-row wrap; vertical scrolling

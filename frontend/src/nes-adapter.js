@@ -7,7 +7,7 @@
 // Bridge:
 //   - ROM loading goes through core/Cartridge.js (RomLoader + RomFormat for
 //     iNES/NES 2.0 from systems/nes/InesParser.js via registerNesRomFormat).
-//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mappers 0-4).
+//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0-7, 9-11, 19, 21, 23-26, 66, 71).
 //   - Input masks, framebuffers, save states and debugger data are translated
 //     below.
 //
@@ -55,10 +55,12 @@
 //   - Disassembler: uses the OPCODES table (151 official + 105 unofficial
 //     opcodes) from systems/nes/Cpu6502.js; JAM/KIL decode as 'JAM' and the
 //     other unofficial opcodes use their real names and lengths.
-//   - Mappers: the core implements 0-7, 9, 10, 11, 66 and 71 (NROM, MMC1,
-//     UxROM, CNROM, MMC3, MMC5, MMC3 clone, AxROM, MMC2, MMC4, Color Dreams,
-//     GxROM, Camerica) and the adapter passes them through; other mappers
-//     fail with the core's "mapper N is not supported" error.
+//   - Mappers: the core implements 0-7, 9, 10, 11, 19, 21, 23, 24, 25, 26,
+//     66 and 71 (NROM, MMC1, UxROM, CNROM, MMC3, MMC5, MMC3 clone, AxROM,
+//     MMC2, MMC4, Color Dreams, Namco 163, Konami VRC2/VRC4, VRC6, GxROM,
+//     Camerica) and the adapter passes them through; VRC6 and Namco 163
+//     expansion audio is mixed by the APU. Other mappers fail with the core's
+//     "NES mapper N is not supported yet (supported mappers: ...)" error.
 
 import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
 import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB } from '../../systems/nes/index.js';
@@ -198,7 +200,7 @@ export class NesAdapter {
   static coreInfo = Object.freeze({
     id: 'nes',
     name: 'NES',
-    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-4) from core/ + systems/nes/.',
+    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-7, 9-11, 19, 21, 23-26, 66, 71) from core/ + systems/nes/.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,
