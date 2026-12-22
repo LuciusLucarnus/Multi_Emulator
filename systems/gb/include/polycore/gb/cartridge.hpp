@@ -130,13 +130,18 @@ public:
     // Rumble motor state: MBC5 RAM bank bit 3, MBC7 0x4000 register bit 3.
     bool rumble_active() const {
         if (!header_.has_rumble) return false;
-        if (mapper_ == Mapper::MBC5) return (ram_bank_ & 0x08) != 0;
+        if (mapper_ == Mapper::MBC5) return mbc5_rumble_;
         if (mapper_ == Mapper::MBC7) return mbc7_rumble_;
         return false;
     }
     // Called whenever the rumble output changes.
     void set_rumble_callback(std::function<void(bool)> callback) {
         rumble_callback_ = std::move(callback);
+    }
+    // Re-emits the current motor state (used after restoring a save-state so
+    // the host motor output follows the restored machine).
+    void announce_rumble_state() {
+        if (rumble_callback_) rumble_callback_(rumble_active());
     }
 
     // MBC7 accelerometer: host callback pulls the sensor values on latch (0xAA).
@@ -236,7 +241,7 @@ public:
     std::vector<uint8_t> export_save_ram();
     bool import_save_ram(const std::vector<uint8_t>& data);
 
-    void serialize(StateIO& s);
+    void serialize(StateIO& s, bool legacy_mbc5_rumble = false);
     // Loads state layouts from save-state versions 1-4 (layout coding, see
     // GameBoy::load_state): 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);
@@ -260,6 +265,7 @@ private:
     uint8_t banking_mode_ = 0;
     uint16_t rom_bank_ = 1;
     uint8_t ram_bank_ = 0;
+    bool mbc5_rumble_ = false;
     uint8_t rtc_latch_prev_ = 0xFF;
     std::function<void(bool)> rumble_callback_;
     std::function<uint32_t()> time_source_;

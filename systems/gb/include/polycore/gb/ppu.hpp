@@ -75,6 +75,11 @@ public:
     uint8_t cpu_read_oam(uint16_t addr);  // CPU read, triggers DMG OAM read bug
     void write_oam(uint16_t addr, uint8_t value);
     void dma_write_oam(uint16_t addr, uint8_t value);  // bypasses mode restrictions
+    // While an OAM DMA moves bytes the PPU reads $FF from OAM: mode 2 sees
+    // sprites as off-screen and mode 3 fetches a corrupted tile/attribute
+    // byte for sprites that were already selected during mode 2.
+    void set_oam_dma_active(bool active) { oam_dma_active_ = active; }
+    bool oam_dma_active() const { return oam_dma_active_; }
 
     bool lcd_enabled() const { return (lcdc_ & 0x80) != 0; }
     uint8_t mode() const { return mode_; }
@@ -166,6 +171,7 @@ private:
     uint8_t fetch_pos_ = 0;
     uint8_t sprite_fetch_count_ = 0;
     uint8_t last_sprite_fetch_oam_ = 0xFF;
+    bool oam_dma_active_ = false;  // transient: set by GameBoy while DMA runs
 
     // Pixel FIFOs (16 entries each, pushed in 8-pixel tile chunks).
     struct BgPixel {

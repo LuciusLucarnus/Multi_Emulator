@@ -136,12 +136,17 @@ void Rtc::persist_import(uint32_t seconds, uint8_t flags, uint32_t saved_host) {
 }
 
 void Rtc::serialize(StateIO& s) {
+    // Capture elapsed host time into seconds_ before saving: a running RTC
+    // that was never latched/read must not lose the time since its last sync.
+    if (!s.reading()) sync();
     s.value(seconds_);
     s.value(halt_);
     s.value(carry_);
     s.array(latched_);
     if (s.reading() && s.ok()) {
-        // Resume counting from the saved time at load time.
+        // Resume counting from the saved time at load time: host time that
+        // passed between saving and loading is not counted, time after the
+        // load is (the usual save-state "continue running" semantics).
         base_host_ = host_now();
     }
 }
@@ -274,6 +279,7 @@ void Cartridge::reset_runtime() {
     banking_mode_ = 0;
     rom_bank_ = 1;
     ram_bank_ = 0;
+    mbc5_rumble_ = false;
     rtc_latch_prev_ = 0xFF;
     if (!ram_.empty()) std::fill(ram_.begin(), ram_.end(), 0);
 
@@ -1277,7 +1283,9 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             } else if (a < 0x6000) {
                 ram_bank_ = value;
             } else {
-                if (rtc_latch_prev_ == 0x00 && value == 0x01 && header_.has_rtc) {
+                // Latch on a 0 -> 1 transition of bit 0 (higher bits ignored).
+                if ((rtc_latch_prev_ & 0x01) == 0x00 && (value & 0x01) == 0x01 &&
+                    header_.has_rtc) {
                     rtc_.latch();
                 }
                 rtc_latch_prev_ = value;
@@ -1293,8 +1301,11 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             } else if (a < 0x6000) {
                 // Bit 3 is the rumble motor on rumble carts; ram_bank_selected()
                 // masks it out for those carts (and keeps all 4 bits otherwise).
+                // The motor output is kept in its own state field so save-states
+                // restore it explicitly instead of deriving it from ram_bank_.
                 const bool before = rumble_active();
                 ram_bank_ = uint8_t(value & 0x0F);
+                mbc5_rumble_ = header_.has_rumble && ((value & 0x08) != 0);
                 update_rumble(before);
             }
             // 0x6000-0x7FFF: unused on MBC5
@@ -2110,7 +2121,7 @@ bool Cartridge::import_save_ram(const std::vector<uint8_t>& data) {
 // Save-state serialization
 // ---------------------------------------------------------------------------
 
-void Cartridge::serialize(StateIO& s) {
+void Cartridge::serialize(StateIO& s, bool legacy_mbc5_rumble) {
     s.boolean(ram_enable_);
     s.value(bank1_);
     s.value(bank2_);
@@ -2284,6 +2295,18 @@ void Cartridge::serialize(StateIO& s) {
             s.vector(mbc6_flash_);
         }
     }
+
+    // Round 15: explicit MBC5 rumble motor state, appended only for MBC5
+    // rumble carts. Old v5 states (before this field) are loaded through the
+    // legacy_mbc5_rumble fallback, which derives the motor from ram_bank_
+    // bit 3 just like the previous core did.
+    if (mapper_ == Mapper::MBC5 && header_.has_rumble) {
+        if (legacy_mbc5_rumble) {
+            if (s.reading()) mbc5_rumble_ = (ram_bank_ & 0x08) != 0;
+        } else {
+            s.boolean(mbc5_rumble_);
+        }
+    }
 }
 
 void Cartridge::deserialize_legacy(StateIO& s, int layout) {
@@ -2294,6 +2317,8 @@ void Cartridge::deserialize_legacy(StateIO& s, int layout) {
     s.value(banking_mode_);
     s.value(rom_bank_);
     s.value(ram_bank_);
+    mbc5_rumble_ = header_.has_rumble && mapper_ == Mapper::MBC5 &&
+                   ((ram_bank_ & 0x08) != 0);
     s.value(rtc_latch_prev_);
     if (layout == 4) {
         s.boolean(mbc7_enable1_);

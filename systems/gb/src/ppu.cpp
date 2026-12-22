@@ -76,6 +76,7 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     fetch_pos_ = 0;
     sprite_fetch_count_ = 0;
     last_sprite_fetch_oam_ = 0xFF;
+    oam_dma_active_ = false;
     bg_fetcher_step_ = 0;
     bg_fetcher_timer_ = 2;
     bg_fetch_window_ = 0;
@@ -550,6 +551,9 @@ void PPU::scan_oam_to(int target_dot) {
     while (scan_index_ < 40 && int(scan_index_) * 2 + 2 <= target_dot) {
         const int i = scan_index_++;
         if (scan_count_ >= 10) continue;
+        // OAM DMA outranks the PPU: OAM reads return $FF, which makes every
+        // scanned object appear off-screen while the transfer is active.
+        if (oam_dma_active_) continue;
         const int top = int(oam_[i * 4]) - 16;
         if (line_ >= top && line_ < top + h) {
             const int slot = scan_count_++;
@@ -707,9 +711,11 @@ void PPU::start_sprite_fetch(int slot) {
     const int sprite_height = (lcdc_ & 0x04) ? 16 : 8;
     const int sy = int(o[0]) - 16;
     int row = line_ - sy;
-    const uint8_t attr = o[3];
+    // OAM DMA makes the mode-3 OAM reads return $FF: sprites already found
+    // in mode 2 keep their position, but tile index and attributes corrupt.
+    const uint8_t attr = oam_dma_active_ ? 0xFF : o[3];
     if (attr & 0x40) row = sprite_height - 1 - row;
-    uint8_t tile_index = o[2];
+    uint8_t tile_index = oam_dma_active_ ? 0xFF : o[2];
     if (sprite_height == 16) {
         tile_index = uint8_t((tile_index & 0xFE) | (row >= 8 ? 1 : 0));
     }

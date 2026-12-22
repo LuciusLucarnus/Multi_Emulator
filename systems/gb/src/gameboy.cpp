@@ -334,11 +334,16 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
     }
 
     switch (reg) {
-        case 0x46:  // OAM DMA
+        case 0x46:  // OAM DMA: cancels an active transfer and starts a new one
             dma_source_ = value;
             dma_index_ = 0;
             dma_remaining_ = 160;
-            dma_delay_ = 1;
+            // A CPU write happens inside the current M-cycle, whose closing
+            // tick is not yet the DMA setup cycle: keep one extra setup cycle
+            // so a CPU-initiated transfer lasts 1 + 160 M-cycles after the
+            // write instruction (same contract as the host write path).
+            dma_delay_ = uint8_t(cpu_step_active_ ? 2 : 1);
+            ppu_.set_oam_dma_active(false);
             break;
         case 0x4C:  // KEY0 (CGB only): DMG compatibility is chosen at reset
             break;
@@ -428,15 +433,17 @@ uint8_t GameBoy::read(uint16_t addr) {
     // The CPU is blocked only at actual bus accesses while HDMA/GDMA owns
     // VRAM; debugger/test bus reads outside a CPU step never stall.
     if (cpu_step_active_ && !stalling_cpu_) stall_cpu_bus();
-    // OAM DMA conflicts only with VRAM and OAM: those read 0xFF while a byte
-    // is being transferred. ROM, WRAM, IO, HRAM and IE stay accessible.
+    // During OAM DMA the DMA-owned bus returns 0xFF to the CPU. On DMG a
+    // non-VRAM source blocks all memory except HRAM and FF46; on CGB only
+    // the source bus (cartridge, VRAM or WRAM) conflicts. OAM is always
+    // blocked as the DMA destination.
     if (dma_bus_conflict(addr)) return 0xFF;
     return read_raw(addr);
 }
 
 void GameBoy::write(uint16_t addr, uint8_t value) {
     if (cpu_step_active_ && !stalling_cpu_) stall_cpu_bus();
-    // Writes to VRAM/OAM are ignored during an active OAM DMA transfer.
+    // Writes to a DMA-conflicting region are ignored.
     if (dma_bus_conflict(addr)) return;
     write_raw(addr, value);
 }
@@ -636,6 +643,7 @@ void GameBoy::tick() {
     const int base_cycles = double_speed_ ? 2 : 4;
     ++tick_count_;
     const bool stopped = cpu_.stopped();
+    ppu_.set_oam_dma_active(oam_dma_active());
 
     if (serial_.has_pending_activity()) serial_.tick(4);
 
@@ -680,6 +688,7 @@ void GameBoy::tick() {
 
     // OAM DMA transfers one byte per M-cycle, at the M-cycle boundary.
     if (dma_remaining_ != 0) tick_dma();
+    ppu_.set_oam_dma_active(oam_dma_active());
 }
 
 // ---------------------------------------------------------------------------
@@ -695,8 +704,8 @@ uint32_t GameBoy::state_checksum(const uint8_t* data, size_t len) {
     return h;
 }
 
-void GameBoy::serialize(StateIO& s, bool round12_v5) {
-    cart_.serialize(s);
+void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble) {
+    cart_.serialize(s, legacy_mbc5_rumble);
     cpu_.serialize(s);
     ppu_.serialize(s);
     if (round12_v5) {
@@ -877,49 +886,53 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         return fail("save-state checksum mismatch");
     }
 
-    auto apply_v5 = [&](const std::vector<uint8_t>& blob, bool round12_v5) -> bool {
+    auto apply_v5 = [&](const std::vector<uint8_t>& blob, bool round12_v5,
+                        bool legacy_mbc5_rumble) -> bool {
         StateIO s = StateIO::reader(blob);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
         s.value(v);
         s.value(rb);
         s.value(rs);
-        serialize(s, round12_v5);
+        serialize(s, round12_v5, legacy_mbc5_rumble);
         // The blob ends with the 4-byte checksum; a valid layout consumes the
-        // body exactly. This distinguishes round-12 v5 (40 bytes shorter)
-        // from the current v5 layout without accepting trailing garbage.
+        // body exactly. This distinguishes the known v5 layouts without
+        // accepting trailing garbage: round-12 v5 is 40 bytes shorter (DAC
+        // fade block), the pre-round-15 MBC5-rumble layout lacks the explicit
+        // motor-state byte on MBC5 rumble cartridges.
         if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) return false;
         apu_.set_cgb(cgb_);
         serial_.set_cgb(cgb_);
         serial_.set_double_speed(double_speed_);
+        ppu_.set_oam_dma_active(oam_dma_active());
         return true;
     };
     auto boot_rom_missing = [&]() {
         return boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty());
     };
+    auto finalize_restore = [&]() { cart_.announce_rumble_state(); };
 
     if (version == kStateVersion) {
         const std::vector<uint8_t> backup = save_state();
-        if (apply_v5(data, false)) {
+        struct V5Attempt { bool round12; bool legacy_mbc5; };
+        const V5Attempt attempts[] = {
+            {false, false},  // current layout
+            {true, false},   // round 12: 40 bytes shorter APU block
+            {false, true},   // pre-round-15: no explicit MBC5 motor state
+            {true, true},    // both differences combined
+        };
+        for (int i = 0; i < 4; ++i) {
+            if (i > 0 && !apply_v5(backup, false, false)) return fail("corrupt save-state");
+            if (!apply_v5(data, attempts[i].round12, attempts[i].legacy_mbc5)) continue;
             if (boot_rom_missing()) {
-                apply_v5(backup, false);
+                apply_v5(backup, false, false);
                 boot_enabled_ = false;
                 return fail("save-state requires the boot ROM that was active when saving");
             }
+            finalize_restore();
             return true;
         }
-        // Parsing a failed layout mutates the machine: restore before trying
-        // the round-12 v5 layout (same version, 40 bytes shorter APU block).
-        if (!apply_v5(backup, false)) return fail("corrupt save-state");
-        if (apply_v5(data, true)) {
-            if (boot_rom_missing()) {
-                apply_v5(backup, false);
-                boot_enabled_ = false;
-                return fail("save-state requires the boot ROM that was active when saving");
-            }
-            return true;
-        }
-        if (!apply_v5(backup, false)) return fail("corrupt save-state");
+        if (!apply_v5(backup, false, false)) return fail("corrupt save-state");
         return fail("corrupt save-state");
     }
 
@@ -939,7 +952,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
 
     const std::vector<uint8_t> backup = save_state();
     for (int i = 0; i < layout_count; ++i) {
-        if (i > 0 && !apply_v5(backup, false)) return fail("corrupt save-state");
+        if (i > 0 && !apply_v5(backup, false, false)) return fail("corrupt save-state");
         StateIO s = StateIO::reader(data);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
@@ -949,16 +962,18 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         deserialize_legacy(s, layouts[i]);
         if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) continue;
         if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
-            if (!apply_v5(backup, false)) return fail("corrupt save-state");
+            if (!apply_v5(backup, false, false)) return fail("corrupt save-state");
             boot_enabled_ = false;
             return fail("save-state requires the boot ROM that was active when saving");
         }
         apu_.set_cgb(cgb_);
         serial_.set_cgb(cgb_);
         serial_.set_double_speed(double_speed_);
+        ppu_.set_oam_dma_active(oam_dma_active());
+        finalize_restore();
         return true;
     }
-    if (!apply_v5(backup, false)) return fail("corrupt save-state");
+    if (!apply_v5(backup, false, false)) return fail("corrupt save-state");
     return fail("corrupt save-state");
 }
 
