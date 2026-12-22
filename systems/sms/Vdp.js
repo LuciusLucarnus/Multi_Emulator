@@ -6,6 +6,12 @@
 // Mode 4: 192/224/240 active lines, 32x28/32x32 name table.
 // Rendering is dot by dot (pixel x = dot 0..255); sprite evaluation happens
 // once per line. Optional SMS1 quirks, VRAM stall and GG LCD ghosting.
+// Status flags are latched until readStatus(): VBlank, HBlank (internal
+// hblankPending), sprite overflow (also cleared at frame start) and collision.
+// Mid-frame mode-bit changes corrupt/blank the rest of that line and take
+// effect cleanly on the next line; name-table changes apply at the next tile.
+
+export const LIGHTGUN_PULSE_DOTS = 214; // ~20 us at the 10.6875 MHz master clock
 
 export class Vdp {
   constructor(options = {}) {
@@ -44,8 +50,16 @@ export class Vdp {
     this.readBuffer = 0;
     this.framePending = false;
     this.linePending = false;
+    this.hblankPending = false;
     this.overflowFlag = false;
     this.collisionFlag = false;
+    this.lastOverflowLine = -1;
+    this.lineGlitch = false;
+    this.lineMode = null;
+    this.tileCache = new Array(1024);
+    this.tileCacheLine = -1;
+    this.lightgun = null;
+    this.lightgunPulse = [0, 0];
     this.lineCounter = 0;
     this.scrollYLatch = 0;
     this.scrollXLatch = 0;
@@ -97,11 +111,30 @@ export class Vdp {
   }
 
   // ---- timing ----
+  liveMode() {
+    const r0 = this.regs[0], r1 = this.regs[1];
+    return {
+      m4: (r0 & 0x04) !== 0,
+      m3: (r0 & 0x02) !== 0 && !this.quirkSms1,
+      m2: (r1 & 0x08) !== 0,
+      m1: (r1 & 0x10) !== 0,
+      zoom: (r1 & 0x01) !== 0,
+      tall: (r1 & 0x02) !== 0
+    };
+  }
+
   startLine() {
     this.syncMode();
-    if (this.line === 0) this.scrollYLatch = this.regs[9];
+    if (this.line === 0) {
+      this.scrollYLatch = this.regs[9];
+      this.overflowFlag = false; // latched overflow does not leak into next frame
+      this.tileCache = new Array(1024);
+      this.tileCacheLine = -1;
+    }
     if (this.line === this.activeLines) this.framePending = true;
     this.scrollXLatch = this.regs[8];
+    this.lineGlitch = false;
+    this.lineMode = this.liveMode();
     if (this.line <= this.activeLines) {
       if (this.lineCounter === 0) {
         this.linePending = true;
@@ -118,11 +151,21 @@ export class Vdp {
     let remaining = dots;
     while (remaining-- > 0) {
       if (this.dot === 0) this.startLine();
+      if (this.lightgun && this.lightgun.enabled) {
+        const lg = this.lightgun;
+        if (this.line === lg.y && this.dot === lg.x) {
+          this.latchCounters();
+          this.lightgunPulse[(lg.player || 1) - 1] = LIGHTGUN_PULSE_DOTS;
+        }
+      }
+      if (this.lightgunPulse[0] > 0) this.lightgunPulse[0]--;
+      if (this.lightgunPulse[1] > 0) this.lightgunPulse[1]--;
       if (this.line < this.activeLines && this.dot < 256) {
         if (this.dot === 0) this.prepareLine(this.line);
         this.renderDot(this.line, this.dot);
       }
       this.dot++;
+      if (this.dot === 256) this.hblankPending = true; // entering HBlank after dot 255
       if (this.dot >= this.dotsPerLine) {
         this.dot = 0;
         this.line++;
@@ -178,8 +221,16 @@ export class Vdp {
     if (code === 2) {
       const reg = value & 0x0f;
       if (reg < 11) {
+        const oldMode = (reg === 0 || reg === 1) ? (this.regs[reg] & (reg === 0 ? 0x0e : 0x1f)) : 0;
         this.regs[reg] = this.controlFirst;
-        if (reg === 0 || reg === 1) this.syncMode();
+        if (reg === 0 || reg === 1) {
+          this.syncMode();
+          const newMode = this.regs[reg] & (reg === 0 ? 0x0e : 0x1f);
+          if (oldMode !== newMode && this.line < this.activeLines && this.dot > 0 && this.dot < 256 && this.isActiveDisplay()) {
+            // Real VDP mode switches mid-line corrupt/blank the rest of the line.
+            this.lineGlitch = true;
+          }
+        }
       }
       return;
     }
@@ -194,6 +245,7 @@ export class Vdp {
     this.overflowFlag = false;
     this.collisionFlag = false;
     this.linePending = false;
+    this.hblankPending = false;
     this.toggle = false;
     return v;
   }
@@ -264,6 +316,23 @@ export class Vdp {
     this.latchCounters();
   }
 
+  // Light gun: the beam at (x, y) triggers the photosensor, latches both
+  // counters and pulses the player's TH line low for ~20 us. The beam position
+  // is sampled again every frame.
+  setLightgun(x, y, player = 1) {
+    const px = Math.max(0, Math.min(255, Math.floor(Number(x) || 0)));
+    const py = Math.max(0, Math.min(this.linesPerFrame - 1, Math.floor(Number(y) || 0)));
+    this.lightgun = { x: px, y: py, player: player === 2 ? 2 : 1, enabled: true };
+  }
+  clearLightgun() {
+    this.lightgun = null;
+    this.lightgunPulse[0] = 0;
+    this.lightgunPulse[1] = 0;
+  }
+  lightgunActive(player = 1) {
+    return this.lightgunPulse[(player === 2 ? 2 : 1) - 1] > 0;
+  }
+
   // ---- palette ----
   colorRGB(index) {
     index &= 31;
@@ -314,19 +383,22 @@ export class Vdp {
   prepareLine(y) {
     this.lineSprites = [];
     this.lineOverflow = false;
+    this.tileCache = new Array(1024);
+    this.tileCacheLine = y;
     if (!(this.regs[1] & 0x40) || y >= this.activeLines) return;
-    if (this.regs[0] & 0x04) {
+    const lm = this.lineMode || this.liveMode();
+    if (lm.m4) {
       this.evalMode4Sprites(y);
     } else {
-      const m3 = (this.regs[0] & 0x02) !== 0;
-      const m2 = (this.regs[1] & 0x08) !== 0;
-      const m1 = (this.regs[1] & 0x10) !== 0;
-      const mode = m3 ? 3 : m2 ? 2 : m1 ? 1 : 0;
+      const mode = lm.m3 ? 3 : lm.m2 ? 2 : lm.m1 ? 1 : 0;
       if (mode === 0 || mode === 2) {
-        this.lineSprites = this.evalTmsSprites(y, (this.regs[1] & 0x02) !== 0);
+        this.lineSprites = this.evalTmsSprites(y, lm.tall);
       }
     }
-    if (this.lineOverflow) this.overflowFlag = true;
+    if (this.lineOverflow) {
+      this.overflowFlag = true;
+      this.lastOverflowLine = y;
+    }
   }
 
   evalMode4Sprites(y) {
@@ -401,18 +473,25 @@ export class Vdp {
     const wy = (y + sy) % this.nametableHeight;
     const col = wx >> 3, row = wy >> 3;
     const fineX = wx & 7, fineY = wy & 7;
-    const nameBase = (regs[2] & 0x0e) << 10;
-    let ntAddr = (nameBase + ((row * 32 + col) * 2)) & 0x3fff;
-    if (this.quirkSms1 && !(regs[2] & 0x01)) ntAddr &= ~0x400;
-    const low = vram[ntAddr];
-    const high = vram[(ntAddr + 1) & 0x3fff];
-    const tileIndex = low | ((high & 1) << 8);
-    const hflip = high & 2, vflip = high & 4;
-    const cpt = (high >> 3) & 1;
-    const prio = (high & 0x10) !== 0;
-    const srcY = vflip ? 7 - fineY : fineY;
-    const pAddr = (tileIndex * 32 + srcY * 4) & 0x3fff;
-    const bit = hflip ? fineX : 7 - fineX;
+    // Name-table entries are fetched per 8-pixel tile. A mid-line R2 change
+    // therefore affects the next tile, not the tile already being displayed.
+    // The cache is keyed by the scrolled tile (row, col), not by screen x/8.
+    if (this.tileCacheLine !== y) { this.tileCache = new Array(1024); this.tileCacheLine = y; }
+    const cacheSlot = (row * 32 + col) & 1023;
+    let t = this.tileCache[cacheSlot];
+    if (!t) {
+      const nameBase = (regs[2] & 0x0e) << 10;
+      let ntAddr = (nameBase + ((row * 32 + col) * 2)) & 0x3fff;
+      if (this.quirkSms1 && !(regs[2] & 0x01)) ntAddr &= ~0x400;
+      const low = vram[ntAddr];
+      const high = vram[(ntAddr + 1) & 0x3fff];
+      t = { tileIndex: low | ((high & 1) << 8), hflip: high & 2, vflip: high & 4,
+        cpt: (high >> 3) & 1, prio: (high & 0x10) !== 0 };
+      this.tileCache[cacheSlot] = t;
+    }
+    const srcY = t.vflip ? 7 - fineY : fineY;
+    const pAddr = (t.tileIndex * 32 + srcY * 4) & 0x3fff;
+    const bit = t.hflip ? fineX : 7 - fineX;
     const bgColour = ((vram[pAddr] >> bit) & 1) |
       (((vram[(pAddr + 1) & 0x3fff] >> bit) & 1) << 1) |
       (((vram[(pAddr + 2) & 0x3fff] >> bit) & 1) << 2) |
@@ -423,8 +502,8 @@ export class Vdp {
     const sprOpaque = sprColour !== 0;
 
     if (bgColour !== 0) {
-      if (sprOpaque && !prio) return 16 + sprColour;
-      return (cpt ? 16 : 0) + bgColour;
+      if (sprOpaque && !t.prio) return 16 + sprColour;
+      return (t.cpt ? 16 : 0) + bgColour;
     }
     if (sprOpaque) return 16 + sprColour;
     return backdrop;
@@ -545,11 +624,10 @@ export class Vdp {
 
   pixelIndex(y, x, backdrop) {
     if (!(this.regs[1] & 0x40)) return backdrop;
-    if (this.regs[0] & 0x04) return this.mode4Pixel(y, x, backdrop);
-    const m3 = (this.regs[0] & 0x02) !== 0;
-    const m2 = (this.regs[1] & 0x08) !== 0;
-    const m1 = (this.regs[1] & 0x10) !== 0;
-    const mode = m3 ? 3 : m2 ? 2 : m1 ? 1 : 0;
+    if (this.lineGlitch) return backdrop;
+    const lm = this.lineMode || this.liveMode();
+    if (lm.m4) return this.mode4Pixel(y, x, backdrop);
+    const mode = lm.m3 ? 3 : lm.m2 ? 2 : lm.m1 ? 1 : 0;
     return this.tmsPixel(mode, y, x, backdrop);
   }
 
@@ -565,6 +643,10 @@ export class Vdp {
   renderLine(y) {
     this.syncMode();
     this.scrollXLatch = this.regs[8];
+    this.lineMode = null;
+    this.lineGlitch = false;
+    this.tileCache = new Array(1024);
+    this.tileCacheLine = -1;
     this.prepareLine(y);
     const backdrop = 16 + (this.regs[7] & 0x0f);
     for (let x = 0; x < 256; x++) {
@@ -587,12 +669,17 @@ export class Vdp {
       address: this.address, code: this.code, toggle: this.toggle, controlFirst: this.controlFirst,
       readBuffer: this.readBuffer,
       framePending: this.framePending, linePending: this.linePending,
+      hblankPending: this.hblankPending,
       overflowFlag: this.overflowFlag, collisionFlag: this.collisionFlag,
+      lastOverflowLine: this.lastOverflowLine,
       lineCounter: this.lineCounter, scrollYLatch: this.scrollYLatch, scrollXLatch: this.scrollXLatch,
       vCounterLatch: this.vCounterLatch, hCounterLatch: this.hCounterLatch,
       hCounterLatched: this.hCounterLatched, pendingStall: this.pendingStall,
       frame: this.frame, line: this.line, dot: this.dot, dotAcc: this.dotAcc,
-      lineOverflow: this.lineOverflow,
+      lineOverflow: this.lineOverflow, lineGlitch: this.lineGlitch,
+      lineMode: this.lineMode ? { ...this.lineMode } : null,
+      lightgun: this.lightgun ? { ...this.lightgun } : null,
+      lightgunPulse: this.lightgunPulse.slice(),
       lineSprites: this.lineSprites.map((sp) => ({ ...sp, planes: sp.planes ? sp.planes.slice() : undefined }))
     };
   }
@@ -618,7 +705,9 @@ export class Vdp {
     this.address = s.address; this.code = s.code; this.toggle = s.toggle; this.controlFirst = s.controlFirst;
     this.readBuffer = s.readBuffer;
     this.framePending = s.framePending; this.linePending = s.linePending;
+    this.hblankPending = !!s.hblankPending;
     this.overflowFlag = s.overflowFlag; this.collisionFlag = s.collisionFlag;
+    this.lastOverflowLine = s.lastOverflowLine ?? -1;
     this.lineCounter = s.lineCounter; this.scrollYLatch = s.scrollYLatch;
     this.scrollXLatch = s.scrollXLatch ?? 0;
     this.vCounterLatch = s.vCounterLatch ?? 0;
@@ -627,6 +716,12 @@ export class Vdp {
     this.pendingStall = s.pendingStall ?? 0;
     this.frame = s.frame; this.line = s.line; this.dot = s.dot; this.dotAcc = s.dotAcc;
     this.lineOverflow = !!s.lineOverflow;
+    this.lineGlitch = !!s.lineGlitch;
+    this.lineMode = s.lineMode ? { ...s.lineMode } : null;
+    this.tileCache = new Array(1024);
+    this.tileCacheLine = -1;
+    this.lightgun = s.lightgun ? { ...s.lightgun } : null;
+    this.lightgunPulse = s.lightgunPulse ? s.lightgunPulse.slice() : [0, 0];
     this.lineSprites = (s.lineSprites || []).map((sp) => ({ ...sp, planes: sp.planes ? sp.planes.slice() : undefined }));
   }
 }

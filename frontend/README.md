@@ -281,9 +281,9 @@ debugger/
 ## Verified
 
 - Round 10: `npm test --prefix frontend`: 221 tests, all passing (Node 24, no
-  packages). Root `npm test`: 464 tests, all passing (NES, GB/GBC, SMS/GG core
-  tests, shared core, frontend and debugger). `npm run build` succeeds
-  (134 files, 15650.7 KiB). Browser check with real Chromium screenshots
+  packages). Root `npm test`: 489 tests, all passing (NES, GB/GBC, SMS/GG core
+  tests incl. SMS/GG round 5, shared core, frontend and debugger). `npm run build` succeeds
+  (135 files, 15700.2 KiB). Browser check with real Chromium screenshots
   (saved under `out/`):
   - **MBC6** (`out/round10-debugger-mbc6.png`): loading `mbc6_test.gb` from
     the link panel showed Mapper `MBC6` (`id mbc6 · cart $20 · 64 ROM banks ·
