@@ -24,6 +24,7 @@ import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
 import { sanitizeRewindSeconds, rewindSummary } from './rewind.js';
+import { recordingSummary, replaySummary, describeSaveStateError } from './recording.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const DEMO_ROMS = {
@@ -53,6 +54,7 @@ const ICONS = {
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   fullscreen: svg('<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>'),
   rewind: svg('<path d="M8.2 4.2L4.4 8l3.8 3.8z" fill="currentColor" stroke="none"/><path d="M12.6 4.2L8.8 8l3.8 3.8z" fill="currentColor" stroke="none"/>'),
+  record: svg('<circle cx="8" cy="8" r="4.2" fill="currentColor" stroke="none"/>'),
 };
 
 // Partner pad buttons in the link cable panel -> frontend input bits.
@@ -124,6 +126,16 @@ class App {
     this._rewindWarnedAt = 0;
     this._rewindFrameStamp = 0;
     this._lastRewindUi = 0;
+    this._recording = null;
+    this._recordingSource = '';
+    this._recordingFile = '';
+    this._recordingError = '';
+    this._replayResult = null;
+    this._replayNotified = '';
+    this._replayWasActive = false;
+    this._lastRecordingUi = 0;
+    this._slotErrors = new Map();
+    this._slotAlert = null;
   }
 
   // ------------------------------------------------------------------ init
@@ -145,6 +157,7 @@ class App {
     this._initTouchControls();
     this._initFullscreen();
     this._initRewind();
+    this._initRecording();
     this._initGamepadStatus();
     this._initDebugger();
     this._initTransport();
@@ -276,6 +289,26 @@ class App {
       optGbSgb: $('opt-gb-sgb'),
       optGbColorCorrection: $('opt-gb-color-correction'),
       optRewindSeconds: $('opt-rewind-seconds'),
+      optRewindReplay: $('opt-rewind-replay'),
+      recordingBtn: $('recording-btn'),
+      recordingBadge: $('recording-badge'),
+      recordingInfo: $('recording-info'),
+      recordingDialog: $('recording-dialog'),
+      recordingClose: $('recording-close'),
+      recordingDone: $('recording-done-btn'),
+      recordingToggleBtn: $('recording-toggle-btn'),
+      recordingToggleLabel: $('recording-toggle-label'),
+      recordingDownloadBtn: $('recording-download-btn'),
+      recordingLoadBtn: $('recording-load-btn'),
+      recordingFileInput: $('recording-file-input'),
+      recordingPlayBtn: $('recording-play-btn'),
+      recordingStopPlayBtn: $('recording-stop-play-btn'),
+      recordingStatus: $('recording-status'),
+      recordingMeta: $('recording-meta'),
+      recordingResult: $('recording-result'),
+      recordingResultDetail: $('recording-result-detail'),
+      recordingError: $('recording-error'),
+      shelfAlert: $('shelf-alert'),
       gamepadStatus: $('gamepad-status'),
       toasts: $('toasts'),
     };
@@ -400,6 +433,13 @@ class App {
       else if (action === 'load') this._loadSlot(slot);
       else if (action === 'delete') this._deleteSlot(slot);
     });
+    if (this.els.shelfAlert) {
+      this.els.shelfAlert.addEventListener('click', (event) => {
+        if (!event.target.closest('[data-slot-alert-close]')) return;
+        this._slotAlert = null;
+        this._renderShelf();
+      });
+    }
 
     document.addEventListener('pointerdown', (event) => {
       if (this.els.statesPopover.hidden) return;
@@ -619,6 +659,7 @@ class App {
         gbColorCorrection: defaults.gbColorCorrection,
         sgb: defaults.sgb,
         rewindSeconds: defaults.rewindSeconds,
+        rewindReplay: defaults.rewindReplay,
         linkCableDelay: defaults.linkCableDelay,
       });
       this._applyOptionsToCores();
@@ -650,7 +691,7 @@ class App {
         this.els.fileInput.click();
         return;
       }
-      if (this.input.capturing || this.els.dialog.open || typing || mod || event.altKey) return;
+      if (this.input.capturing || this.els.dialog.open || (this.els.recordingDialog && this.els.recordingDialog.open) || typing || mod || event.altKey) return;
 
       if (event.code === 'Escape' && document.body.classList.contains('is-mobile-play')) {
         event.preventDefault();
@@ -958,6 +999,7 @@ class App {
   }
 
   _adoptCore(core, system, romName, romBytes, source) {
+    this._cancelInputSession();
     this._clearRewindHolds();
     this.audio.flush();
     this._updateAudioMeter();
@@ -997,6 +1039,7 @@ class App {
     this._canvasDirty = true;
     this._renderCanvas();
     this._refreshDebugger();
+    this._updateRecordingUi();
   }
 
   _syncSystemUi() {
@@ -1140,6 +1183,7 @@ class App {
     this.panel.setStatus(status, detail);
     this._updateRewindUi();
     this._updateStatus();
+    this._updateRecordingUi();
   }
 
   _updateStatus() {
@@ -1277,6 +1321,7 @@ class App {
     const core = this.state.core;
     if (!core) return;
     this._stopAllRewind();
+    this._cancelInputSession();
     this.audio.flush();
     this._updateAudioMeter();
     core.reset();
@@ -1293,6 +1338,7 @@ class App {
     if (typeof core.setBreakpoints === 'function') core.setBreakpoints([...this.panel.getBreakpoints()]);
     this._setRunState('running');
     this._refreshDebugger();
+    this._updateRecordingUi();
   }
 
   _onBreakpoint(address) {
@@ -1790,6 +1836,7 @@ class App {
     const versionLabel = saveStateVersionLabel(sys.id);
     const stateVersion = versionLabel ? `${versionLabel} · ` : '';
     this.els.shelfHint.textContent = `${stateVersion}Stored in this browser. F5 saves to slot ${active + 1}, F8 loads it.`;
+    this._renderShelfAlert(sys.id);
 
     let html = '';
     for (const { slot, entry, corrupt } of slots) {
@@ -1804,10 +1851,13 @@ class App {
           ? `<img class="slot-thumb" src="${escapeHtml(entry.thumbnail)}" alt="">`
           : '<div class="slot-thumb is-empty">NO PREVIEW</div>';
         const key = `${sys.id}:${slot}`;
-        const bad = this._badSlots.has(key);
-        const mismatch = bad
-          ? ' \u00b7 incompatible \u2014 overwrite or delete'
-          : entry.state && entry.state.system && entry.state.system !== sys.id ? ' \u00b7 other system' : '';
+        const slotError = this._slotErrors.get(key);
+        const bad = this._badSlots.has(key) || !!slotError;
+        const mismatch = slotError
+          ? ` \u00b7 abgelehnt: ${slotError}`
+          : bad
+            ? ' \u00b7 incompatible \u2014 overwrite or delete'
+            : entry.state && entry.state.system && entry.state.system !== sys.id ? ' \u00b7 other system' : '';
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
           <div class="slot-info">
@@ -1846,6 +1896,25 @@ class App {
       }
     }
     this.els.shelfList.innerHTML = html;
+  }
+
+  /** Visible banner with the core's exact rejection message for the save-state shelf. */
+  _renderShelfAlert(systemId) {
+    const host = this.els.shelfAlert;
+    if (!host) return;
+    const alert = this._slotAlert && this._slotAlert.systemId === systemId ? this._slotAlert : null;
+    if (!alert) {
+      host.hidden = true;
+      host.innerHTML = '';
+      delete host.dataset.slot;
+      return;
+    }
+    const info = describeSaveStateError(alert.message);
+    host.hidden = false;
+    host.dataset.slot = String(alert.slot);
+    host.innerHTML = `<div class="shelf-alert-head"><strong>Zustand abgelehnt</strong><button type="button" class="shelf-alert-close" data-slot-alert-close aria-label="Hinweis schließen" title="Hinweis schließen">\u00d7</button></div>
+      <p class="shelf-alert-reason">Slot ${alert.slot + 1}: ${escapeHtml(info.reason)}</p>
+      <code class="shelf-alert-core">${escapeHtml(info.coreMessage)}</code>`;
   }
 
   _makeThumbnail() {
@@ -1889,6 +1958,8 @@ class App {
         state: stateObj,
       });
       this._badSlots.delete(`${sys.id}:${slot}`);
+      this._slotErrors.delete(`${sys.id}:${slot}`);
+      if (this._slotAlert && this._slotAlert.key === `${sys.id}:${slot}`) this._slotAlert = null;
       if (this.settings.slot !== slot) this._setSetting({ slot });
       this._syncSystemUi();
       if (!quiet) {
@@ -1915,22 +1986,31 @@ class App {
       return false;
     }
     const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+    const key = `${sys.id}:${slot}`;
     let mismatch = false;
     if (entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash) mismatch = true;
     if (this.state.status === 'rewinding') this._stopAllRewind();
     const wasRunning = this.state.status === 'running';
+    this._cancelInputSession();
     this.audio.flush();
     this._updateAudioMeter();
     try {
       core.loadState(entry.state);
     } catch (error) {
-      if (/version|checksum|corrupt|not a PolyCore|does not match|incomplete|invalid data/i.test(error.message || '')) {
-        this._badSlots.add(`${sys.id}:${slot}`);
-        this._renderShelf();
+      const message = error.message || 'Unbekannter Fehler';
+      this._slotErrors.set(key, message);
+      if (/version|checksum|corrupt|not a PolyCore|does not match|incomplete|invalid data|different ROM|belongs to/i.test(message)) {
+        this._badSlots.add(key);
       }
-      this._toast(`Could not load slot ${slot + 1}: ${error.message}`, 'error');
+      this._slotAlert = { key, slot, systemId: sys.id, message };
+      this._renderShelf();
+      this._toast(`Zustand nicht geladen: ${message}`, 'error', 5600);
+      this._updateRecordingUi();
       return false;
     }
+    this._badSlots.delete(key);
+    this._slotErrors.delete(key);
+    if (this._slotAlert && this._slotAlert.key === key) this._slotAlert = null;
     this._applyCoreOptionsLive(core);
     this.state.accumulator = 0;
     if (this.settings.slot !== slot) this._setSetting({ slot });
@@ -1946,6 +2026,7 @@ class App {
     this._syncSystemUi();
     this._refreshDebugger();
     this._toast(mismatch ? `Loaded slot ${slot + 1} — saved with a different ROM` : `Loaded slot ${slot + 1} · ${sys.shortName}`, mismatch ? 'warn' : 'ok');
+    this._updateRecordingUi();
     if (!quick) this._toggleShelf(false);
     return true;
   }
@@ -1953,7 +2034,11 @@ class App {
   _deleteSlot(slot) {
     const sys = this.state.system;
     if (!sys) return;
+    const key = `${sys.id}:${slot}`;
     if (this.stateStore.delete(sys.id, slot)) {
+      this._badSlots.delete(key);
+      this._slotErrors.delete(key);
+      if (this._slotAlert && this._slotAlert.key === key) this._slotAlert = null;
       this._syncSystemUi();
       this._toast(`Deleted slot ${slot + 1} · ${sys.shortName}`, 'info');
     }
@@ -2004,6 +2089,7 @@ class App {
     if (e.optGbSgb) e.optGbSgb.checked = s.sgb !== false;
     e.optGbColorCorrection.checked = !!s.gbColorCorrection;
     if (e.optRewindSeconds) e.optRewindSeconds.value = String(sanitizeRewindSeconds(s.rewindSeconds));
+    if (e.optRewindReplay) e.optRewindReplay.checked = !!s.rewindReplay;
   }
 
   /** Read the Controls dialog option inputs and apply them live. */
@@ -2153,10 +2239,56 @@ class App {
     if (!this._rewindSources.has(source)) return;
     this._rewindSources.delete(source);
     if (this._rewindSources.size === 0 && this.state.status === 'rewinding') {
-      this.state.accumulator = 0;
-      this._setRunState('paused');
-      this._refreshDebugger();
+      this._finishRewind();
     }
+  }
+
+  /**
+   * End of a rewind: stay paused by default. With the "Aufnahme mit abspielen
+   * beim Zurückspulen" switch on, resume running from the rewound frame and
+   * replay the loaded recording from there when one is available.
+   */
+  _finishRewind() {
+    this._rewindAccumulator = 0;
+    this._clearRewindHolds();
+    const core = this.state.core;
+    if (!core) {
+      this._setRunState('paused');
+      return;
+    }
+    if (this.settings.rewindReplay) {
+      const rec = this._recording;
+      let replayStarted = false;
+      const recordingActive = typeof core.isInputRecording === 'function' && core.isInputRecording();
+      if (rec && !recordingActive && typeof core.replayInputRecording === 'function') {
+        try {
+          const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+          const frame = snap && Number.isFinite(Number(snap.frames)) ? Number(snap.frames) : 0;
+          const info = core.replayInputRecording(rec, { startFrame: frame, verify: true });
+          if (info && info.totalFrames > 0) {
+            replayStarted = true;
+            this._replayResult = null;
+            this._replayWasActive = false;
+            this._replayNotified = '';
+            this._toast(`Wiedergabe läuft ab Frame ${frame}`, 'info', 1800);
+          }
+        } catch {
+          replayStarted = false;
+        }
+      }
+      this.state.accumulator = 0;
+      this._setRunState('running');
+      this._refreshDebugger();
+      this._updateRecordingUi();
+      if (!replayStarted) {
+        // Resume running from the rewound state when no recording is loaded.
+        this._rewindAccumulator = 0;
+      }
+      return;
+    }
+    this._setRunState('paused');
+    this._refreshDebugger();
+    this._updateRecordingUi();
   }
 
   _clearRewindHolds() {
@@ -2197,7 +2329,7 @@ class App {
       return moved;
     }
     const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
-    if (!info || !info.enabled || !info.canRewind) this._stopAllRewind();
+    if (!info || !info.enabled || !info.canRewind) this._finishRewind();
     return 0;
   }
 
@@ -2226,6 +2358,415 @@ class App {
       btn.title = summary.supported ? summary.title : 'Rewind is not available for this core';
       btn.setAttribute('aria-pressed', String(active));
       btn.setAttribute('aria-label', summary.supported ? `${label} (hold)` : `${label} unavailable`);
+    }
+  }
+
+  // ------------------------------------------------------------------ input recording / replay
+
+  _initRecording() {
+    const e = this.els;
+    if (!e.recordingBtn || !e.recordingDialog) return;
+    const open = () => {
+      this._recordingError = '';
+      this._updateRecordingUi();
+      if (!e.recordingDialog.open) e.recordingDialog.showModal();
+      this._updateRecordingUi();
+    };
+    const close = () => {
+      if (e.recordingDialog.open) e.recordingDialog.close();
+    };
+    e.recordingBtn.addEventListener('click', open);
+    if (e.recordingClose) e.recordingClose.addEventListener('click', close);
+    if (e.recordingDone) e.recordingDone.addEventListener('click', close);
+    e.recordingDialog.addEventListener('click', (event) => {
+      if (event.target === e.recordingDialog) close();
+    });
+    e.recordingDialog.addEventListener('close', () => this._updateRecordingUi());
+    if (e.recordingToggleBtn) e.recordingToggleBtn.addEventListener('click', () => this._toggleRecording());
+    if (e.recordingDownloadBtn) e.recordingDownloadBtn.addEventListener('click', () => this._downloadRecording());
+    if (e.recordingLoadBtn && e.recordingFileInput) {
+      e.recordingLoadBtn.addEventListener('click', () => e.recordingFileInput.click());
+      e.recordingFileInput.addEventListener('change', () => {
+        const file = e.recordingFileInput.files && e.recordingFileInput.files[0];
+        e.recordingFileInput.value = '';
+        if (file) this._handleRecordingFile(file);
+      });
+    }
+    if (e.recordingPlayBtn) e.recordingPlayBtn.addEventListener('click', () => this._playRecording());
+    if (e.recordingStopPlayBtn) e.recordingStopPlayBtn.addEventListener('click', () => this._stopRecordingPlayback());
+    if (e.optRewindReplay) {
+      e.optRewindReplay.addEventListener('change', () => {
+        this._setSetting({ rewindReplay: !!e.optRewindReplay.checked });
+        this._updateRecordingUi();
+      });
+    }
+    this._updateRecordingUi();
+  }
+
+  _showRecordingError(message) {
+    this._recordingError = String(message ?? '');
+    this._updateRecordingUi();
+  }
+
+  _toggleRecording() {
+    const core = this.state.core;
+    if (!core || typeof core.startInputRecording !== 'function') {
+      this._showRecordingError('Eingabeaufnahme gibt es nur für den NES-Kern.');
+      return;
+    }
+    const active = typeof core.isInputRecording === 'function' && core.isInputRecording();
+    if (active) {
+      let rec = null;
+      try {
+        rec = core.stopInputRecording();
+      } catch (error) {
+        this._showRecordingError(error.message || String(error));
+        return;
+      }
+      if (rec && rec.frames && rec.frames.length) {
+        this._recording = rec;
+        this._recordingSource = 'live';
+        this._recordingFile = '';
+        this._replayResult = null;
+        this._replayWasActive = false;
+        this._replayNotified = '';
+        this._recordingError = '';
+        const summary = recordingSummary(rec, core.fps);
+        this._toast(`Aufnahme gestoppt · ${summary.text}`, 'ok', 2400);
+      } else {
+        this._recordingError = 'Die Aufnahme enthält keine Frames. Lasse das Spiel während der Aufnahme laufen.';
+      }
+      this._updateRecordingUi();
+      return;
+    }
+    if (this.state.status === 'halted') {
+      this._showRecordingError('Die CPU ist angehalten. Setze zuerst das Spiel zurück.');
+      return;
+    }
+    if (this.state.status === 'rewinding') this._stopAllRewind();
+    if (typeof core.getInputReplayInfo === 'function') {
+      const replayInfo = core.getInputReplayInfo();
+      if (replayInfo && replayInfo.active && typeof core.stopInputReplay === 'function') {
+        core.stopInputReplay();
+      }
+    }
+    try {
+      core.startInputRecording();
+    } catch (error) {
+      this._showRecordingError(error.message || String(error));
+      this._toast(`Aufnahme nicht gestartet: ${error.message}`, 'error', 4800);
+      return;
+    }
+    this._recording = null;
+    this._recordingSource = 'live';
+    this._recordingFile = '';
+    this._recordingError = '';
+    this._replayResult = null;
+    this._replayWasActive = false;
+    this._replayNotified = '';
+    if (this.state.status !== 'running') {
+      this.state.accumulator = 0;
+      this._setRunState('running');
+    }
+    this._toast('Aufnahme gestartet', 'info', 1800);
+    this._updateRecordingUi();
+  }
+
+  _downloadRecording() {
+    const rec = this._recording;
+    if (!rec) {
+      this._showRecordingError('Es gibt noch keine Aufnahme zum Herunterladen.');
+      return;
+    }
+    try {
+      const core = this.state.core;
+      const data = core && typeof core.serializeRecording === 'function'
+        ? core.serializeRecording(rec)
+        : (typeof rec.toJSON === 'function' ? rec.toJSON() : rec);
+      const json = JSON.stringify(data, null, 2);
+      const base = (this.state.romName || 'nes').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]+/g, '-');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const name = `polycore-aufnahme-${base}-${stamp}.json`;
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = name;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      this._toast(`Aufnahme heruntergeladen · ${name}`, 'ok', 2400);
+    } catch (error) {
+      this._showRecordingError(`Aufnahme konnte nicht gespeichert werden: ${error.message}`);
+    }
+  }
+
+  async _handleRecordingFile(file) {
+    const core = this.state.core;
+    if (!core || typeof core.parseInputRecording !== 'function') {
+      this._showRecordingError('Aufnahme laden geht nur mit dem NES-Kern.');
+      return;
+    }
+    if (file.size === 0) {
+      this._showRecordingError('Die Datei ist leer.');
+      return;
+    }
+    if (file.size > 16 * 1024 * 1024) {
+      this._showRecordingError('Die Datei ist zu groß. Die Grenze liegt bei 16 MB.');
+      return;
+    }
+    try {
+      const text = await file.text();
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error('Die Datei enthält kein gültiges JSON.');
+      }
+      const rec = core.parseInputRecording(data);
+      if (this.state.status === 'rewinding') this._stopAllRewind();
+      if (typeof core.stopInputReplay === 'function') core.stopInputReplay();
+      this._recording = rec;
+      this._recordingSource = 'file';
+      this._recordingFile = file.name;
+      this._recordingError = '';
+      this._replayResult = null;
+      this._replayWasActive = false;
+      this._replayNotified = '';
+      const summary = recordingSummary(rec, core.fps);
+      this._toast(`Aufnahme geladen · ${file.name} · ${summary.text}`, 'ok', 2800);
+    } catch (error) {
+      const message = error.message || String(error);
+      this._showRecordingError(`Aufnahme nicht geladen: ${message}`);
+      this._toast(`Aufnahme nicht geladen: ${message}`, 'error', 5600);
+    }
+    this._updateRecordingUi();
+  }
+
+  _playRecording() {
+    const core = this.state.core;
+    const rec = this._recording;
+    if (!core || typeof core.replayInputRecording !== 'function') {
+      this._showRecordingError('Eingabeaufnahme gibt es nur für den NES-Kern.');
+      return;
+    }
+    if (typeof core.isInputRecording === 'function' && core.isInputRecording()) {
+      this._showRecordingError('Stoppe zuerst die laufende Aufnahme.');
+      return;
+    }
+    if (!rec) {
+      this._showRecordingError('Starte oder lade zuerst eine Aufnahme.');
+      return;
+    }
+    const summary = recordingSummary(rec, core.fps);
+    if (!summary.frames) {
+      this._showRecordingError('Die Aufnahme enthält keine Frames.');
+      return;
+    }
+    try {
+      if (this.state.status === 'rewinding') this._stopAllRewind();
+      if (typeof core.stopInputReplay === 'function') core.stopInputReplay();
+      this.audio.flush();
+      this._updateAudioMeter();
+      if (typeof core.resetCold === 'function') core.resetCold();
+      else core.reset();
+      this._applyCoreOptionsLive(core);
+      if (this.link) this.link.resetPartner();
+      this.state.accumulator = 0;
+      this.state.fps = 0;
+      this._fpsCount = 0;
+      this._fpsWindowStart = performance.now();
+      core.replayInputRecording(rec, { startFrame: summary.startFrame, verify: true });
+      this._recordingError = '';
+      this._replayResult = null;
+      this._replayWasActive = false;
+      this._replayNotified = '';
+      this.panel.resetView({ keepBreakpoints: false });
+      if (typeof core.setBreakpoints === 'function') core.setBreakpoints([]);
+      this._canvasDirty = true;
+      this._renderCanvas();
+      this._setRunState('running');
+      this._refreshDebugger();
+      this._toast(`Wiedergabe gestartet · ab Frame ${summary.startFrame}`, 'info', 2000);
+    } catch (error) {
+      const message = error.message || String(error);
+      this._showRecordingError(message);
+      this._toast(`Wiedergabe nicht gestartet: ${message}`, 'error', 5200);
+    }
+    this._updateRecordingUi();
+  }
+
+  _stopRecordingPlayback() {
+    const core = this.state.core;
+    if (!core || typeof core.stopInputReplay !== 'function') return;
+    let info = null;
+    try {
+      info = core.stopInputReplay();
+    } catch {
+      info = null;
+    }
+    if (info && (info.totalFrames > 0 || info.replayedFrames > 0)) this._replayResult = info;
+    this._replayWasActive = false;
+    this.state.accumulator = 0;
+    if (this.state.status === 'running') this._setRunState('paused');
+    this._refreshDebugger();
+    this._toast('Wiedergabe gestoppt', 'info', 1800);
+    this._updateRecordingUi();
+  }
+
+  /** Stop an active recording/replay before reset, ROM change or state load. */
+  _cancelInputSession() {
+    const core = this.state.core;
+    if (!core) return;
+    try {
+      if (typeof core.isInputRecording === 'function' && core.isInputRecording() && typeof core.stopInputRecording === 'function') {
+        const rec = core.stopInputRecording();
+        if (rec && rec.frames && rec.frames.length) {
+          this._recording = rec;
+          this._recordingSource = 'live';
+          this._recordingFile = '';
+        }
+      }
+    } catch {
+      // ignore a failing stop during teardown
+    }
+    try {
+      if (typeof core.stopInputReplay === 'function') core.stopInputReplay();
+    } catch {
+      // ignore replay stop errors during teardown
+    }
+    this._replayResult = null;
+    this._replayWasActive = false;
+    this._replayNotified = '';
+  }
+
+  _updateRecordingUi() {
+    const e = this.els;
+    if (!e) return;
+    const core = this.state.core;
+    const fps = core && Number.isFinite(Number(core.fps)) ? Number(core.fps) : 60;
+    const supports = !!(core && typeof core.startInputRecording === 'function');
+    const active = !!(supports && typeof core.isInputRecording === 'function' && core.isInputRecording());
+    const liveRec = active && typeof core.getInputRecording === 'function' ? core.getInputRecording() : null;
+    const liveSummary = active && liveRec ? recordingSummary(liveRec, fps) : null;
+    const readySummary = this._recording ? recordingSummary(this._recording, fps) : null;
+    const recReady = !!(readySummary && readySummary.frames > 0);
+    const recInfo = core && typeof core.getInputReplayInfo === 'function' ? core.getInputReplayInfo() : null;
+    const replayInfo = this._replayResult && (!recInfo || (!recInfo.active && !recInfo.completed)) ? this._replayResult : recInfo;
+    const replay = replaySummary(replayInfo);
+    const replayActive = !!(replayInfo && replayInfo.active);
+
+    // Completion toast even when the dialog is closed.
+    if (replayActive) this._replayWasActive = true;
+    if (replayInfo && replayInfo.completed && !replayInfo.active && this._replayWasActive) {
+      const first = replayInfo.firstMismatch ? replayInfo.firstMismatch.frame : '';
+      const key = `${replayInfo.replayStartFrame}:${replayInfo.totalFrames}:${replayInfo.mismatchCount}:${first}`;
+      if (key !== this._replayNotified) {
+        this._replayNotified = key;
+        this._replayWasActive = false;
+        if (replay.ok) {
+          this._toast(`Lauf identisch · ${replayInfo.totalFrames} Frames`, 'ok', 4200);
+        } else {
+          this._toast(`Abweichung ab Frame ${replay.firstFrame ?? '?'} · ${replayInfo.mismatchCount} von ${replayInfo.totalFrames} Frames`, 'warn', 4600);
+        }
+      }
+    }
+
+    if (e.recordingToggleBtn) {
+      e.recordingToggleBtn.disabled = !supports || (!active && this.state.status === 'halted');
+      e.recordingToggleBtn.setAttribute('aria-pressed', String(active));
+      e.recordingToggleBtn.classList.toggle('is-active', active);
+    }
+    if (e.recordingToggleLabel) e.recordingToggleLabel.textContent = active ? 'Aufnahme stoppen' : 'Aufnahme starten';
+    if (e.recordingDownloadBtn) e.recordingDownloadBtn.disabled = !supports || active || !recReady;
+    if (e.recordingLoadBtn) e.recordingLoadBtn.disabled = !supports || active;
+    if (e.recordingPlayBtn) e.recordingPlayBtn.disabled = !supports || active || !recReady || replayActive;
+    if (e.recordingStopPlayBtn) e.recordingStopPlayBtn.disabled = !replayActive;
+    if (e.optRewindReplay) e.optRewindReplay.checked = !!this.settings.rewindReplay;
+
+    let statusText = 'Noch keine Aufnahme.';
+    let metaText = 'Starte eine Aufnahme und spiele mit Tastatur, Gamepad oder Touch.';
+    let statusState = 'idle';
+    if (!supports) {
+      statusText = 'Eingabeaufnahme ist nur für den NES-Kern verfügbar.';
+      metaText = 'Wechsle zu NES, um Tasten aufzunehmen, zu speichern und abzuspielen.';
+      statusState = 'unsupported';
+    } else if (active && liveSummary) {
+      statusText = `Aufnahme läuft · ${liveSummary.text}`;
+      metaText = `Ab Frame ${liveSummary.startFrame} · jeder Frame wird mit Prüfsumme gespeichert.`;
+      statusState = 'recording';
+    } else if (recReady) {
+      statusText = `Aufnahme bereit · ${readySummary.text}`;
+      metaText = this._recordingSource === 'file' && this._recordingFile
+        ? `Geladen aus ${this._recordingFile} · Frames ${readySummary.startFrame}–${readySummary.endFrame}`
+        : `Aufgenommen ab Frame ${readySummary.startFrame} · Frames ${readySummary.startFrame}–${readySummary.endFrame}`;
+      statusState = 'ready';
+    } else if (this._recording) {
+      statusText = 'Aufnahme enthält keine Frames.';
+      metaText = 'Nimm neu auf, während das Spiel läuft.';
+      statusState = 'ready';
+    }
+    if (e.recordingStatus) {
+      e.recordingStatus.textContent = statusText;
+      e.recordingStatus.dataset.state = statusState;
+    }
+    if (e.recordingMeta) e.recordingMeta.textContent = metaText;
+
+    if (e.recordingResult) {
+      const showResult = replay.state !== 'idle' && !!replay.text;
+      e.recordingResult.hidden = !showResult;
+      e.recordingResult.textContent = showResult ? replay.text : '';
+      if (showResult) e.recordingResult.dataset.state = replay.state;
+      else delete e.recordingResult.dataset.state;
+    }
+    if (e.recordingResultDetail) {
+      const showDetail = replay.state !== 'idle' && !!replay.detail;
+      e.recordingResultDetail.hidden = !showDetail;
+      e.recordingResultDetail.textContent = showDetail ? replay.detail : '';
+    }
+    if (e.recordingError) {
+      e.recordingError.hidden = !this._recordingError;
+      e.recordingError.textContent = this._recordingError || '';
+    }
+
+    if (e.recordingBtn) {
+      const btnState = active ? 'recording' : replay.state !== 'idle' ? replay.state : recReady ? 'ready' : 'idle';
+      e.recordingBtn.dataset.state = btnState;
+      e.recordingBtn.setAttribute('aria-expanded', String(!!(e.recordingDialog && e.recordingDialog.open)));
+      e.recordingBtn.title = active && liveSummary
+        ? `Eingabeaufnahme läuft · ${liveSummary.text}`
+        : replay.state !== 'idle' && replay.text
+          ? `Eingabeaufnahme: ${replay.text}`
+          : 'Eingabeaufnahme: aufnehmen, als JSON speichern, abspielen';
+    }
+    if (e.recordingBadge) {
+      e.recordingBadge.hidden = !active;
+      e.recordingBadge.textContent = active ? 'REC' : '';
+    }
+    if (e.recordingInfo) {
+      let infoText = '';
+      let infoState = '';
+      let infoTitle = '';
+      if (active && liveSummary) {
+        infoText = `Aufnahme ${liveSummary.text}`;
+        infoState = 'recording';
+        infoTitle = `Aufnahme läuft ab Frame ${liveSummary.startFrame}`;
+      } else if (replay.state !== 'idle' && replay.short) {
+        infoText = replay.short;
+        infoState = replay.state;
+        infoTitle = replay.detail ? `${replay.text} · ${replay.detail}` : replay.text;
+      } else if (recReady) {
+        infoText = `Aufnahme ${readySummary.text}`;
+        infoState = 'ready';
+        infoTitle = `Aufnahme bereit (${readySummary.startFrame}–${readySummary.endFrame})`;
+      }
+      e.recordingInfo.hidden = !infoText;
+      e.recordingInfo.textContent = infoText;
+      e.recordingInfo.title = infoTitle || infoText;
+      if (infoState) e.recordingInfo.dataset.state = infoState;
+      else delete e.recordingInfo.dataset.state;
     }
   }
 
@@ -2464,6 +3005,11 @@ class App {
       if (now - this._lastRewindUi >= 250) {
         this._lastRewindUi = now;
         if (this.state.status === 'running' || this.state.status === 'paused') this._updateRewindUi();
+      }
+
+      if (now - this._lastRecordingUi >= 250) {
+        this._lastRecordingUi = now;
+        if (core) this._updateRecordingUi();
       }
 
       if (now - this._fpsWindowStart >= 500) {

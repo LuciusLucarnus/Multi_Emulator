@@ -101,6 +101,26 @@ The NES adapter captures one snapshot per completed frame (`runFrame`), accepts
 `rewind`, `rewindSeconds` or `rewindFrames` in its constructor and stores the
 length as the `rewindSeconds` setting (1–30 s, default 5 s).
 
+### Input recording and replay (optional, round 17)
+
+| Method | Description |
+| --- | --- |
+| `startInputRecording?(options)` | Start collecting one entry per NES frame: controller bytes (ports 0–3) and an end-of-frame state checksum (`hashNesState`). |
+| `isInputRecording?(): boolean` / `getInputRecording?()` | Read whether recording is active and the live `InputRecording` (including `frames`, `startFrame`). |
+| `stopInputRecording?()` | Stop and return the finished `InputRecording` (or `null` when none ran). |
+| `parseInputRecording?(data)` | Build an `InputRecording` from JSON text or a decoded object; throws clear errors for invalid/incomplete data. |
+| `serializeRecording?(recording)` | Return the plain JSON-safe object (`version`, `system`, `region`, `fps`, `devices`, `startFrame`, `frames` with `frame`, `buttons`, `checksum`). |
+| `replayInputRecording?(recording, options)` | Apply the recorded inputs from `startFrame` on and compare each frame checksum (`verify: true`). |
+| `getInputReplayInfo?(): InputReplayInfo` | `{ active, completed, ok, verify, strict, replayStartFrame, replayEndFrame, totalFrames, replayedFrames, mismatchCount, mismatches, firstMismatch, currentFrame }`; `firstMismatch` is `{ frame, expected, actual }`. |
+| `stopInputReplay?()` | Stop an active replay and return the replay info. |
+
+`resetCold?()` (NES adapter) rebuilds the cartridge and core from the loaded ROM
+bytes so a replay starts from the same power-on state; plain `reset()` keeps
+VRAM/palette/OAM and is not enough for frame-exact replays. The frontend shows
+the German summaries from `recording.js` (`Lauf identisch …` or `Abweichung ab
+Frame F …`) and maps core save-state errors to a banner while keeping the
+original core message.
+
 ### ROM and reset
 
 | Method | Description |
@@ -510,7 +530,17 @@ the old base64 string; no other core behaviour changed.
   Old raw-base64 strings (245,760 RGBA bytes) and states without the field
   still load and keep the current pixels until the next frame; corrupt or
   wrong-length framebuffers throw "Invalid PPU framebuffer in save state".
-  Breakpoints survive `loadState`.
+  Breakpoints survive `loadState`. Rejected states (wrong version, foreign ROM
+  checksum, missing checksum, incomplete data) leave the running machine
+  untouched and keep the core's original English error text; the frontend
+  displays it together with a German explanation in the save-state shelf.
+- **Input recording** (round 17): `startInputRecording()` / `stopInputRecording()`
+  use the core's `InputRecording` and `hashNesState`; the adapter mirrors the
+  recording/replay hooks around its own `Nes.step()` frame loop, so breakpoints
+  and BRK reporting keep working while recording or replaying. `resetCold()`
+  reloads cartridge and core from the saved ROM bytes for frame-exact replays.
+  Recording, replay and cold reset are frontend-only; no core algorithm
+  changed.
 
 Debugger support on the real core:
 

@@ -84,7 +84,7 @@
 //     cartridge region (ntsc/pal/dendy) for the PAL red/green swap.
 
 import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
-import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB } from '../../systems/nes/index.js';
+import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB, InputRecording, hashNesState } from '../../systems/nes/index.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 
@@ -319,6 +319,20 @@ export class NesAdapter {
     this._syncFramebuffer();
   }
 
+  /**
+   * Cold power-on reset: rebuild cartridge and core from the loaded ROM bytes
+   * (VRAM, palette, OAM and mapper RAM return to power-on state, unlike the
+   * console reset button). Used before deterministic input replay.
+   */
+  resetCold() {
+    if (!this.romBytes) {
+      this.reset();
+      return this;
+    }
+    this.loadROM(this.romBytes);
+    return this;
+  }
+
   // --- input devices / Zapper ------------------------------------------------
 
   /** Store the portable zapper placement/sensor configuration (no charge state). */
@@ -544,11 +558,13 @@ export class NesAdapter {
     const mask = inputMask & 0xfff;
     this.inputMask = mask;
     sys.setController(0, toNesButtons(mask));
+    const frameInput = this._beginInputFrame();
 
     if (this.isHalted()) {
       // Halted cores keep producing frames without CPU cycles or audio.
       sys.frameCount += 1;
       if (typeof sys.captureRewindState === 'function') sys.captureRewindState();
+      this._finishInputFrame(frameInput);
       this._syncFramebuffer();
       return {
         stopped: cpu.haltReason === 'brk' ? 'brk' : 'halt',
@@ -598,6 +614,7 @@ export class NesAdapter {
     if (stopped === 'frame' || stopped === 'halt') {
       sys.frameCount += 1;
       if (typeof sys.captureRewindState === 'function') sys.captureRewindState();
+      this._finishInputFrame(frameInput);
     }
     if (stopped !== 'breakpoint') {
       this._trackApuPeak(apuPeaks);
@@ -692,6 +709,136 @@ export class NesAdapter {
     this.inputMask = 0;
     this._syncFramebuffer();
     return true;
+  }
+
+  // --- input recording / replay ----------------------------------------------
+
+  /** True while the core is collecting input frames. */
+  isInputRecording() {
+    return !!(this.nes && typeof this.nes.isInputRecording === 'function' && this.nes.isInputRecording());
+  }
+
+  getInputRecording() {
+    return this.nes ? this.nes.getInputRecording() : null;
+  }
+
+  startInputRecording(options = {}) {
+    return this.nes.startInputRecording(options);
+  }
+
+  stopInputRecording() {
+    return this.nes.stopInputRecording();
+  }
+
+  /** Accept an InputRecording instance or JSON-decoded object; throws the core's clear errors. */
+  parseInputRecording(data) {
+    return InputRecording.from(data);
+  }
+
+  /** Plain JSON-safe object (records version, system, region, fps, devices, frames). */
+  serializeRecording(recording) {
+    const source = recording instanceof InputRecording ? recording : InputRecording.from(recording);
+    return source.toJSON();
+  }
+
+  replayInputRecording(recording, options = {}) {
+    return this.nes.replayInputRecording(recording, options);
+  }
+
+  getInputReplayInfo() {
+    if (!this.nes || typeof this.nes.getInputReplayInfo !== 'function') {
+      return {
+        active: false,
+        completed: false,
+        ok: true,
+        replayStartFrame: null,
+        replayEndFrame: null,
+        totalFrames: 0,
+        replayedFrames: 0,
+        mismatches: [],
+        mismatchCount: 0,
+        firstMismatch: null,
+        verify: true,
+        strict: false,
+        currentFrame: null,
+      };
+    }
+    return this.nes.getInputReplayInfo();
+  }
+
+  stopInputReplay() {
+    return this.nes.stopInputReplay();
+  }
+
+  /**
+   * The adapter drives Nes.step() itself (breakpoints, BRK), so it mirrors the
+   * recording/replay hooks around its frame loop: capture the controller masks
+   * and end-of-frame state hash, apply recorded masks, and compare checksums.
+   * The core's InputRecording/hashNesState and inputReplay state are reused.
+   */
+  _beginInputFrame() {
+    const sys = this.nes;
+    const inputFrame = sys.frameCount;
+    let recordedButtons = null;
+    if (sys.inputRecording) {
+      recordedButtons = [
+        sys.controllers[0] & 0xff,
+        sys.controllers[1] & 0xff,
+        sys.controllers[2] & 0xff,
+        sys.controllers[3] & 0xff,
+      ];
+    }
+    let replayEntry = null;
+    const replay = sys.inputReplay;
+    if (replay && replay.active) {
+      replayEntry = replay.byFrame.get(inputFrame) ?? null;
+      if (replayEntry) {
+        for (let port = 0; port < 4; port++) {
+          sys.controllers[port] = replayEntry.buttons[port] ?? 0;
+        }
+        replay.currentFrame = inputFrame;
+      } else {
+        // During a replay the recording is authoritative: no live input
+        // leaks in before the first recorded frame or between entries.
+        for (let port = 0; port < 4; port++) sys.controllers[port] = 0;
+        if (inputFrame > replay.endFrame) {
+          replay.active = false;
+          replay.completed = true;
+        }
+      }
+    }
+    return { inputFrame, recordedButtons, replayEntry, replay };
+  }
+
+  _finishInputFrame(frame) {
+    const sys = this.nes;
+    if (!frame) return;
+    const { inputFrame, recordedButtons, replayEntry, replay } = frame;
+    if (recordedButtons) {
+      const recording = sys.inputRecording;
+      if (recording) {
+        const checksum = hashNesState(sys.serializeState({ forRewind: true }));
+        recording.addFrame(inputFrame, recordedButtons, checksum);
+      }
+    } else if (replayEntry && replay) {
+      const actual = hashNesState(sys.serializeState({ forRewind: true }));
+      replay.replayedFrames += 1;
+      if (replay.verify && replayEntry.checksum !== null && replayEntry.checksum !== actual) {
+        const mismatch = { frame: inputFrame, expected: replayEntry.checksum, actual };
+        replay.mismatches.push(mismatch);
+        if (replay.strict) {
+          replay.active = false;
+          replay.completed = true;
+          throw new Error(
+            `Input replay checksum mismatch at frame ${inputFrame}: expected ${mismatch.expected}, got ${mismatch.actual}`,
+          );
+        }
+      }
+      if (inputFrame >= replay.endFrame) {
+        replay.active = false;
+        replay.completed = true;
+      }
+    }
   }
 
   // --- breakpoints -----------------------------------------------------------

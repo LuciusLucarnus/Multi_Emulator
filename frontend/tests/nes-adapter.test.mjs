@@ -1390,3 +1390,182 @@ test('round 16: NES adapter setPpuMask writes PPUMASK through the core and snaps
   const pal = new NesAdapter({ system: NES, rom: palRom, rewind: false });
   assert.equal(pal.getGraphicsSnapshot().region, 'pal');
 });
+
+// ------------------------------------------------------------------ round 17: input recording / replay
+
+test('round 17: NES adapter records inputs with checksums, serializes JSON and replays identically after reset', () => {
+  const core = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: { frames: 30 } });
+  assert.equal(core.isInputRecording(), false);
+  assert.equal(core.getInputReplayInfo().active, false);
+
+  const rec = core.startInputRecording();
+  assert.equal(core.isInputRecording(), true);
+  assert.equal(core.getInputRecording(), rec);
+  const masks = [
+    INPUT_BITS.A,
+    INPUT_BITS.RIGHT,
+    INPUT_BITS.RIGHT | INPUT_BITS.B,
+    0,
+    INPUT_BITS.LEFT | INPUT_BITS.START,
+    INPUT_BITS.DOWN,
+  ];
+  for (const mask of masks) core.runFrame(mask);
+  assert.equal(core.isInputRecording(), true, 'recording stays active until stopped');
+  const finished = core.stopInputRecording();
+  assert.equal(finished, rec);
+  assert.equal(core.isInputRecording(), false);
+  assert.equal(core.stopInputRecording(), null);
+
+  assert.equal(finished.frames.length, masks.length);
+  assert.equal(finished.startFrame, 0);
+  for (let i = 0; i < masks.length; i++) {
+    assert.equal(finished.frames[i].frame, i);
+    assert.deepEqual(finished.frames[i].buttons, [toNesButtons(masks[i]), 0, 0, 0]);
+    assert.match(finished.frames[i].checksum, /^[0-9a-f]{16}$/);
+  }
+  const savedFb = fbBytes(core);
+  const savedRam = [...core.readMemory(0, 4)];
+
+  const json = JSON.parse(JSON.stringify(core.serializeRecording(finished)));
+  assert.equal(json.version, 1);
+  assert.equal(json.system, 'nes');
+  assert.equal(json.fps, core.fps);
+  assert.equal(json.frames.length, masks.length);
+  const loaded = core.parseInputRecording(json);
+  assert.equal(loaded.frameCount, masks.length);
+  assert.deepEqual(loaded.frames[4].buttons, [toNesButtons(masks[4]), 0, 0, 0]);
+  assert.throws(() => core.parseInputRecording({ system: 'gb', frames: [] }), /Not an NES input recording/);
+  assert.throws(
+    () => core.parseInputRecording({ version: 2, system: 'nes', frames: [] }),
+    /Unsupported NES input recording version 2/,
+  );
+  assert.throws(
+    () => core.parseInputRecording({ version: 1, system: 'nes', frames: [{ frame: 0, buttons: [0], checksum: 'xyz' }] }),
+    /invalid checksum/,
+  );
+
+  // A replay cannot start while recording; the core's message reaches the caller.
+  core.startInputRecording();
+  assert.throws(() => core.replayInputRecording(loaded), /Stop the input recording before starting a replay/);
+  core.stopInputRecording();
+
+  // Reset and replay from frame 0: live input is ignored and every checksum matches.
+  core.resetCold();
+  assert.equal(core.getDebugSnapshot().frames, 0);
+  const replayStart = core.replayInputRecording(loaded, { startFrame: 0, verify: true });
+  assert.equal(replayStart.active, true);
+  assert.equal(replayStart.totalFrames, masks.length);
+  for (const mask of [INPUT_BITS.LEFT, INPUT_BITS.A, 0, INPUT_BITS.B, INPUT_BITS.RIGHT, INPUT_BITS.START]) {
+    core.runFrame(mask);
+  }
+  const info = core.getInputReplayInfo();
+  assert.equal(info.active, false);
+  assert.equal(info.completed, true);
+  assert.equal(info.ok, true);
+  assert.equal(info.mismatchCount, 0);
+  assert.equal(info.replayedFrames, masks.length);
+  assert.deepEqual(fbBytes(core), savedFb);
+  assert.deepEqual([...core.readMemory(0, 4)], savedRam);
+
+  // Recording started mid-run keeps its frame numbers and replays from there.
+  const mid = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: false });
+  for (let i = 0; i < 3; i++) mid.runFrame(0);
+  mid.startInputRecording();
+  mid.runFrame(INPUT_BITS.RIGHT);
+  mid.runFrame(INPUT_BITS.A);
+  const late = mid.stopInputRecording();
+  assert.equal(late.startFrame, 3);
+  assert.deepEqual(late.frames.map((entry) => entry.frame), [3, 4]);
+  const midFb = fbBytes(mid);
+  mid.resetCold();
+  const warm = mid.replayInputRecording(loaded, { startFrame: 0 });
+  assert.equal(warm.totalFrames, masks.length);
+  mid.stopInputReplay();
+  mid.resetCold();
+  // Replay the late recording from its own start frame after warming up deterministically.
+  mid.replayInputRecording(late, { startFrame: 3 });
+  for (let i = 0; i < 5; i++) mid.runFrame(INPUT_BITS.LEFT);
+  const lateInfo = mid.getInputReplayInfo();
+  assert.equal(lateInfo.completed, true);
+  assert.equal(lateInfo.replayedFrames, 2);
+  assert.equal(lateInfo.ok, true);
+  assert.deepEqual(fbBytes(mid), midFb);
+});
+
+test('round 17: NES adapter reports the first mismatching replay frame and stops replays', async () => {
+  const core = await bootDemo();
+  core.resetCold();
+  core.startInputRecording();
+  for (const mask of [0, INPUT_BITS.RIGHT, INPUT_BITS.RIGHT, INPUT_BITS.A, 0]) core.runFrame(mask);
+  const rec = core.stopInputRecording();
+  const data = core.serializeRecording(rec);
+  data.frames[2] = { ...data.frames[2], checksum: '0000000000000000' };
+  const tampered = core.parseInputRecording(data);
+
+  core.resetCold();
+  core.replayInputRecording(tampered, { startFrame: 0 });
+  for (let i = 0; i < 5; i++) core.runFrame(0);
+  const info = core.getInputReplayInfo();
+  assert.equal(info.completed, true);
+  assert.equal(info.ok, false);
+  assert.equal(info.mismatchCount, 1);
+  assert.equal(info.firstMismatch.frame, 2);
+  assert.equal(info.firstMismatch.expected, '0000000000000000');
+  assert.match(info.firstMismatch.actual, /^[0-9a-f]{16}$/);
+
+  // strict: true throws the core's exact message.
+  const strictCore = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: false });
+  strictCore.replayInputRecording(tampered, { startFrame: 0, strict: true });
+  assert.throws(
+    () => {
+      for (let i = 0; i < 5; i++) strictCore.runFrame(0);
+    },
+    /Input replay checksum mismatch at frame 2: expected 0000000000000000, got [0-9a-f]{16}/,
+  );
+
+  // stopInputReplay ends an active replay and reports the progress so far.
+  core.resetCold();
+  core.replayInputRecording(rec, { startFrame: 0 });
+  core.runFrame(0);
+  core.runFrame(0);
+  const stopped = core.stopInputReplay();
+  assert.equal(stopped.active, false);
+  assert.equal(stopped.replayedFrames, 2);
+  assert.equal(stopped.completed, false);
+  assert.equal(core.getInputReplayInfo().totalFrames, 0);
+});
+
+test('round 17: NES adapter surfaces the core save-state version and ROM checksum rejections', async () => {
+  const core = await bootDemo();
+  core.runFrame(INPUT_BITS.RIGHT);
+  const state = JSON.parse(JSON.stringify(core.saveState()));
+  const fbBefore = fbBytes(core);
+  const before = core.getDebugSnapshot();
+
+  assert.throws(() => core.loadState({ ...state, version: 2 }), /Unsupported NES save state version 2 \(expected 1\)/);
+  const noVersion = { ...state };
+  delete noVersion.version;
+  assert.throws(
+    () => core.loadState(noVersion),
+    /Unsupported NES save state version \(missing\) \(expected 1\)/,
+  );
+  assert.throws(
+    () => core.loadState({ ...state, romChecksum: '0000000000000000' }),
+    /NES save state belongs to a different ROM \(state checksum 0000000000000000, current ROM checksum [0-9a-f]{16}\)/,
+  );
+  const noChecksum = { ...state };
+  delete noChecksum.romChecksum;
+  assert.throws(() => core.loadState(noChecksum), /NES save state is missing the ROM checksum/);
+
+  // Rejected loads leave the running state untouched.
+  assert.deepEqual(fbBytes(core), fbBefore);
+  const after = core.getDebugSnapshot();
+  assert.equal(after.ticks, before.ticks);
+  assert.equal(after.frames, before.frames);
+  assert.deepEqual(after.registers, before.registers);
+
+  // A state from another ROM is rejected with the core's clear message.
+  const other = new NesAdapter({ system: NES, rom: makeInesRom({ mapper: 0 }), rewind: false });
+  other.runFrame(0);
+  assert.throws(() => core.loadState(other.saveState()), /NES save state belongs to a different ROM/);
+});

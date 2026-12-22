@@ -176,9 +176,16 @@
             <button type="button" class="tbtn" id="states-btn" aria-label="Save states" aria-haspopup="dialog" aria-expanded="false" aria-controls="shelf-popover" title="Save states (F5 saves to the active slot, F8 loads it)"><span class="icon" data-icon="layers"></span><span class="tbtn-label">Save states</span><span class="count-badge" id="states-count">0/4</span></button>
             <div class="shelf" id="shelf-popover" role="dialog" aria-label="Save states" hidden>
               <div class="shelf-head"><span>Save states</span><span class="shelf-sub" id="shelf-system">NES</span></div>
+              <div class="shelf-alert" id="shelf-alert" role="alert" hidden></div>
               <div class="shelf-list" id="shelf-list"></div>
               <p class="shelf-hint" id="shelf-hint">Stored in this browser.</p>
             </div>
+          </div>
+
+          <span class="transport-sep" aria-hidden="true"></span>
+
+          <div class="transport-group">
+            <button type="button" class="tbtn" id="recording-btn" aria-label="Eingabeaufnahme" aria-haspopup="dialog" aria-controls="recording-dialog" aria-expanded="false" title="Eingabeaufnahme: aufnehmen, als JSON speichern, abspielen"><span class="icon" data-icon="record"></span><span class="tbtn-label">Aufnahme</span><span class="rec-badge" id="recording-badge" hidden>REC</span></button>
           </div>
 
           <span class="transport-sep" aria-hidden="true"></span>
@@ -218,6 +225,7 @@
           <span class="status-item" id="status-fps">60.0 fps</span>
           <span class="status-sep" aria-hidden="true"></span>
           <span class="status-item status-rewind" id="rewind-info" hidden></span>
+          <span class="status-item status-recording" id="recording-info" hidden></span>
           <span class="status-spacer"></span>
           <span class="status-item rom-info" id="rom-info" hidden></span>
           <span class="status-item status-core" id="status-core">real NES core</span>
@@ -338,6 +346,7 @@
 
   <input type="file" id="file-input" hidden>
   <input type="file" id="link-file-input" accept=".gb,.gbc,.sms,.gg" hidden>
+  <input type="file" id="recording-file-input" accept=".json,application/json" hidden>
 
   <dialog class="modal" id="controls-dialog" aria-labelledby="controls-title">
     <div class="modal-card">
@@ -399,6 +408,51 @@
         <button type="button" class="btn btn-ghost" id="controls-reset-btn">Reset to defaults</button>
         <span class="shortcuts-hint">P pause · Backspace rewind (hold) · . step frame · F2 reset · F10 step instruction · ` debugger · M mute · F5 / F8 save / load state</span>
         <button type="button" class="btn btn-primary" id="controls-done-btn">Done</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog class="modal recording-modal" id="recording-dialog" aria-labelledby="recording-title">
+    <div class="modal-card recording-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="recording-title">Eingabeaufnahme</h2>
+          <p class="modal-sub">NES-Tasten pro Frame aufnehmen, als JSON speichern und Frame-genau mit Prüfsummen abspielen.</p>
+        </div>
+        <button type="button" class="btn btn-icon rec-close" id="recording-close" aria-label="Aufnahme schließen" title="Schließen"><span class="icon" data-icon="close"></span></button>
+      </header>
+      <div class="recording-body">
+        <section class="recording-section" aria-label="Aufnahme">
+          <h3>Aufnahme</h3>
+          <div class="recording-actions">
+            <button type="button" class="btn btn-primary rec-btn" id="recording-toggle-btn" aria-pressed="false"><span class="icon" data-icon="record"></span><span id="recording-toggle-label">Aufnahme starten</span></button>
+            <button type="button" class="btn rec-btn" id="recording-download-btn" disabled>Als JSON herunterladen</button>
+            <button type="button" class="btn rec-btn" id="recording-load-btn">Aufnahme laden…</button>
+          </div>
+          <p class="recording-status" id="recording-status" role="status" aria-live="polite">Noch keine Aufnahme.</p>
+          <p class="recording-meta" id="recording-meta"></p>
+        </section>
+        <section class="recording-section" aria-label="Wiedergabe">
+          <h3>Wiedergabe</h3>
+          <div class="recording-actions">
+            <button type="button" class="btn btn-primary rec-btn" id="recording-play-btn" disabled>Abspielen</button>
+            <button type="button" class="btn rec-btn" id="recording-stop-play-btn" disabled>Wiedergabe stoppen</button>
+          </div>
+          <p class="recording-result" id="recording-result" role="status" aria-live="polite" hidden></p>
+          <p class="recording-result-detail" id="recording-result-detail" hidden></p>
+          <p class="recording-error" id="recording-error" role="alert" hidden></p>
+          <p class="recording-hint">Die Wiedergabe startet das Spiel neu und vergleicht jeden aufgezeichneten Frame mit der Aufnahme. Bleibt der Lauf gleich, steht hier „Lauf identisch“; sonst erscheint der erste abweichende Frame.</p>
+        </section>
+        <section class="recording-section recording-extra" aria-label="Zurückspulen">
+          <label class="rec-switch" for="opt-rewind-replay">
+            <input type="checkbox" id="opt-rewind-replay">
+            <span><strong>Aufnahme mit abspielen beim Zurückspulen</strong><small>Nach dem Zurückspulen läuft der Lauf von selbst weiter und spielt die geladene Aufnahme ab, wenn eine vorhanden ist.</small></span>
+          </label>
+        </section>
+      </div>
+      <footer class="modal-foot">
+        <span class="shortcuts-hint">Aufnahmen bleiben auf diesem Gerät. Nur für den NES-Kern.</span>
+        <button type="button" class="btn btn-primary rec-btn" id="recording-done-btn">Fertig</button>
       </footer>
     </div>
   </dialog>

@@ -91,7 +91,7 @@ audio incl. PCM12/PCM34 and Audio output rows, system/ROM-info plus save-state
 version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
 NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
-Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Browser behaviour (canvas, input, debugger, system switching) is checked with a
+Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
@@ -342,6 +342,44 @@ headless browser; see "Verified" below.
   BRK is shown as a transient status/toast while the CPU keeps running; a
   JAM/KIL halt freezes the CPU and shows Halted.
 
+- NES input recording and replay (round 17, German UI): the transport button
+  **Aufnahme** opens the dialog **Eingabeaufnahme**. **Aufnahme starten**
+  records the NES controller input per frame with a state checksum; stopping
+  shows the length (`156 Frames · 2,60 s`, start frame) in the dialog and in
+  the status bar (`#recording-info`). **Als JSON herunterladen** saves the
+  recording (`polycore-aufnahme-<rom>-<timestamp>.json`); **Aufnahme laden…**
+  loads a JSON file again, rejects foreign, incomplete or invalid data with a
+  readable German message, and shows the loaded length and frame range.
+  **Abspielen** cold-resets the cartridge/core (`resetCold()`), applies the
+  recorded buttons frame by frame and compares every frame checksum: the
+  result is either `Lauf identisch · N Frames ab Frame S verglichen` (detail
+  `Alle Frame-Prüfsummen stimmen mit der Aufnahme überein.`) or `Abweichung ab
+  Frame F · C von N Frames` with the first expected/actual checksum; a summary
+  also appears in the status bar and as a toast. **Wiedergabe stoppen** ends a
+  running replay; **Fertig** closes the dialog. The dialog stays usable while
+  the game runs and blocks global shortcuts while open; GB/GBC/SMS/GG/Mock-8
+  cores show that recording needs the NES core.
+- Save-state warning (round 17): when `loadState` rejects a slot (wrong
+  version, foreign ROM checksum, missing checksum, incomplete or invalid
+  state), the save-state shelf shows a banner (`#shelf-alert`) with a German
+  explanation and the exact core message (e.g. `Unsupported NES save state
+  version 99 (expected 1)` or `NES save state belongs to a different ROM
+  (state checksum …, current ROM checksum …)`), the slot meta gets
+  `abgelehnt: <core message>`, a toast reads `Zustand nicht geladen: <core
+  message>`, and the running machine keeps its state. The banner has a 44 px
+  close button.
+- Rewind with recording (round 17): the checkbox **Aufnahme mit abspielen beim
+  Zurückspulen** (`rewindReplay` setting, default off) in the recording dialog
+  makes a finished rewind resume the run and automatically replay the loaded
+  recording from the current frame; the result is shown like a manual replay.
+  Without the checkbox (or without a loaded recording) rewind still stops in
+  `Paused` after release.
+- 44 px touch targets (round 17): transport buttons, recording dialog buttons
+  and toggles, Play-toolbar buttons (including Exit) and the small touch
+  buttons (`SELECT`, `START`, rewind) are at least 44×44 px; the D-pad is at
+  least 44 px per button. On short landscape screens (568×320) the A/B buttons
+  move up and the bottom touch row narrows so no touch button overlaps the
+  canvas or another button.
 - Round 16 NES rewind and colour control: hold `Backspace` or the transport/
   Play-toolbar/Touch rewind button to rewind 60 frames/s back through the
   core's ring buffer; `Rewind x.x / y.y s` in the status bar and Play toolbar
@@ -433,6 +471,68 @@ debugger/
 
 ## Verified
 
+- Round 17: `npm test --prefix frontend`: 274 tests, all passing (Node 24, no
+  packages; 7 new: 4 `recording.test.mjs` helper tests and 3 NES adapter
+  recording/replay tests using `resetCold()`). `make -j4 test` in `systems/gb`:
+  236 tests / 24,927 checks, all passing. Root `npm test`: 906 tests, all
+  passing (includes GB round 17 merge `ae6e26f`, NES round 23 and
+  frontend/debugger). Merge: `freebuff/gb-core` (`93be826`) merged into `main`
+  (`bef1654`, NES-only changes since `b74471f`) without conflicts as `ae6e26f`
+  and pushed to `origin/main`; `systems/nes/` and `systems/gb/` were not changed
+  in this round. Browser checks with headless Chromium (desktop 1280×800,
+  mobile portrait 390×844, landscape 844×390 and 568×320, normal and play
+  view; screenshots `out/round17-*.png`):
+  - **Recording, download, reload, identical replay**: on `polycore-example.nes`
+    started and stopped a recording (156 frames · 2,60 s, start frame 142, 84
+    frames with input including `RIGHT=128`); the download produced
+    `polycore-aufnahme-polycore-example-2026-12-22T20-33-48-280Z.json` (22,259
+    bytes, copied to `out/round17-recording-original.json`); reloading showed
+    `Aufnahme bereit · 156 Frames · 2,60 s` / `Geladen aus … · Frames 142–297`;
+    replay finished with `Lauf identisch · 156 Frames ab Frame 142 verglichen`,
+    detail `Alle Frame-Prüfsummen stimmen mit der Aufnahme überein.`, status bar
+    `Lauf identisch` and toast `Lauf identisch · 156 Frames`
+    (`out/round17-desktop-replay-identisch.png`).
+  - **Tampered replay**: a copy with the checksum of frame 232 replaced by
+    `0000000000000000` (`out/round17-recording-tampered.json`) showed while
+    running `Abweichung ab Frame 232 · 115 / 156 Frames`, then
+    `Abweichung ab Frame 232 · 1 von 156 Frames`, detail `Erwartet
+    0000000000000000, erhalten e8e90157858153bf · 1 von 156 Frames weichen ab`,
+    status bar `Abweichung Frame 232`
+    (`out/round17-desktop-replay-abweichung.png`).
+  - **Save-state warnings**: a slot with `state.version = 99` was rejected with
+    banner reason `Slot 1: Falsche Version: gefunden 99, erwartet 1.` and core
+    message `Unsupported NES save state version 99 (expected 1)`; a slot with
+    `state.romChecksum = '0000000000000000'` with `Slot 2: Der Zustand gehört
+    zu einem anderen ROM.` and `NES save state belongs to a different ROM (state
+    checksum 0000000000000000, current ROM checksum ba3eadd3c687509b)`; slot meta
+    showed `abgelehnt: …`, toasts `Zustand nicht geladen: …`, the run stayed
+    `running`, and the 44×44 banner close button hid the banner
+    (`out/round17-desktop-save-state-version.png`,
+    `out/round17-desktop-save-state-rom.png`).
+  - **Rewind replay switch**: with `Aufnahme mit abspielen beim Zurückspulen` on,
+    a finished replay was followed by holding `Backspace` for 1.4 s; it rewound
+    to frame 244 and releasing resumed `running` with replay active from frame
+    238 (`Wiedergabe läuft ab Frame 238`, 60 frames), finishing with `Lauf
+    identisch · 60 Frames` and toast while the run kept going
+    (`out/round17-desktop-rewind-auto-replay.png`). With the switch off the
+    same rewind ended in `paused` and no replay.
+  - **Mobile/layout**: at 390×844 the transport fits (390/390 px, seven
+    44×44 buttons) and all dialog buttons are 44 px high with a 44×44 close
+    button; the dialog body scrolls and the footer stays visible. At 844×390
+    all touch buttons are at least 44 px (D-pad 51, A/B 61, small 44), canvas
+    overlap is 0 and Play-toolbar buttons are 44 px high. At 568×320 after the
+    fixes the touch buttons are 44/55 px wide (rewind 44, SELECT/START 55),
+    A/B sit 14 px higher, no touch button overlaps the canvas or each other,
+    the transport fits (568/568 px) and Exit in play view is 44×44
+    (`out/round17-mobile-390x844-aufnahme.png`,
+    `out/round17-mobile-390x844-haupt.png`,
+    `out/round17-mobile-844x390-quer.png`,
+    `out/round17-mobile-844x390-play.png`,
+    `out/round17-mobile-568x320.png`,
+    `out/round17-mobile-568x320-play.png`). Honest weak spots: only headless
+    Chromium viewports were tested, not a physical phone; the portrait dialog
+    scrolls; existing English labels, date formats and debugger/shelf wording
+    were left unchanged (all new visible texts are German).
 - Round 16: `npm test --prefix frontend`: 267 tests, all passing (Node 24, no
   packages; 8 new: rewind helpers/setting, adapter rewind + live length,
   PPUMASK write and debugger grayscale/emphasis parity). Root `npm test`: 890
