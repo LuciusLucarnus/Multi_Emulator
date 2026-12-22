@@ -55,7 +55,7 @@ export class TaitoBankingBase extends Mapper {
     if (address >= 0x6000 && address < 0x8000) {
       return this.readPrgRam(address - 0x6000);
     }
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     const bank = this.prgBankFor(address);
     return this.cartridge.prgRom[bank * 0x2000 + (address & 0x1fff)];
   }

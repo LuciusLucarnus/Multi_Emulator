@@ -41,7 +41,7 @@ export class Mapper7 extends Mapper {
   }
 
   cpuRead(address) {
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     const offset = address - 0x8000;
     return this.cartridge.prgRom[(this.prgBank * 0x8000 + offset) % this.cartridge.prgRom.length];
   }

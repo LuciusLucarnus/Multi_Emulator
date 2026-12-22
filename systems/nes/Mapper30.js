@@ -168,7 +168,7 @@ export class Mapper30 extends Mapper {
   cpuRead(address) {
     address &= 0xffff;
     if (address >= 0x6000 && address < 0x8000) return this.openBusByte();
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
 
     // Busy flash reads return Data# polling / toggle-bit status, never array
     // data. This applies across both PRG windows while an operation runs.

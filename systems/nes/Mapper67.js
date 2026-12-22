@@ -93,7 +93,7 @@ export class Mapper67 extends Mapper {
 
   cpuRead(address) {
     address &= 0xffff;
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     const bank = this.prgBankFor(address);
     return this.cartridge.prgRom[bank * 0x4000 + (address & 0x3fff)];
   }

@@ -771,11 +771,14 @@ test('readMemory is side-effect free for PPU, APU and controller registers ($200
   assert.equal(nes.bus.read8(0x4016), 0x41);
   assert.equal(nes.shiftRegs[0], (shiftBefore[0] >> 1) | 0x80, 'a real read still clocks the controller');
 
-  // $4014 (OAM DMA) and $4018-$401F read as zero without triggering DMA.
+  // $4014 (OAM DMA) and $4018-$401F return the open-bus latch without
+  // triggering DMA or changing the latch.
+  const latch = nes.bus.openBusValue;
   const rest = core.readMemory(0x4000, 0x20);
-  assert.equal(rest[0x14], 0);
-  assert.equal(rest[0x18], 0);
-  assert.equal(rest[0x1f], 0);
+  assert.equal(rest[0x14], latch);
+  assert.equal(rest[0x18], latch);
+  assert.equal(rest[0x1f], latch);
+  assert.equal(nes.bus.openBusValue, latch, 'open-bus latch unchanged by readMemory');
   assert.equal(nes.dmaCycles, 0, '$4014 read does not start OAM DMA');
 });
 
@@ -951,6 +954,7 @@ test('round 13: topbar test ROM selector lists the VRC4, VRC6 and Namco 163 mapp
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   for (const [file, label] of [
     ['polycore-namco163.nes', 'Mapper 19 · Namco 163'],
+    ['polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'],
     ['polycore-vrc4.nes', 'Mapper 23 · VRC4'],
     ['polycore-vrc6.nes', 'Mapper 24 · VRC6a'],
   ]) {
@@ -963,6 +967,7 @@ test('round 14: graphics snapshot exposes mapper name/number and cartridge info 
     ['polycore-mmc4.nes', 10, 'MMC4', 65536, 32768, false, 0],
     ['polycore-colordreams.nes', 11, 'Color Dreams', 131072, 32768, false, 0],
     ['polycore-namco163.nes', 19, 'Namco 163', 131072, 65536, false, 0],
+    ['polycore-namco163-8ch.nes', 19, 'Namco 163', 131072, 65536, false, 0],
     ['polycore-vrc4.nes', 23, 'VRC4e/f', 131072, 65536, false, 0],
     ['polycore-vrc6.nes', 24, 'VRC6a', 131072, 65536, false, 0],
     ['polycore-gxrom.nes', 66, 'GxROM', 131072, 32768, false, 0],
@@ -994,7 +999,7 @@ test('round 14: graphics snapshot exposes mapper name/number and cartridge info 
     assert.equal(gfx.mapper.name, name, `${file} mapper name`);
     assert.equal(gfx.cartridge.mapperId, id);
     assert.equal(gfx.cartridge.mapperName, name);
-    const expectedFormat = ['polycore-namco175.nes', 'polycore-namco340.nes', 'polycore-mmc3-4screen.nes'].includes(file)
+    const expectedFormat = ['polycore-namco163-8ch.nes', 'polycore-namco175.nes', 'polycore-namco340.nes', 'polycore-mmc3-4screen.nes'].includes(file)
       ? 'NES 2.0'
       : 'iNES';
     assert.equal(gfx.cartridge.format, expectedFormat);

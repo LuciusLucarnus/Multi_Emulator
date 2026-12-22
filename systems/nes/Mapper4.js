@@ -216,7 +216,7 @@ export class Mapper4 extends Mapper {
       if (this.isNes2 && !this.mmc3WramEnabled) return this.openBusByte();
       return this.readPrgRam(address - 0x6000);
     }
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     return this.cartridge.prgRom[(this.prgBankFor(address) * 0x2000 + (address & 0x1fff)) % this.cartridge.prgRom.length];
   }
 

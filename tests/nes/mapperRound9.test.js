@@ -396,7 +396,7 @@ test('Round 9 open bus: default CPU open-bus behavior of the shared MemoryBus', 
   sys.reset();
   sys.bus.write8(0x0200, 0x9a);
   assert.equal(sys.bus.openBusValue, 0x9a);
-  const read = sys.bus.read8(0x4018); // mapped to the old 0-returning stub region in Nes
-  assert.equal(read, 0, 'Nes maps $4018-$401F explicitly');
-  assert.equal(sys.bus.openBusValue, 0, 'mapped read updates the open-bus latch');
+  const read = sys.bus.read8(0x4018); // no device at $4018-$401F -> open bus
+  assert.equal(read, 0x9a, 'Nes returns the open-bus latch for $4018-$401F');
+  assert.equal(sys.bus.openBusValue, 0x9a, 'open-bus read keeps the same latch value');
 });

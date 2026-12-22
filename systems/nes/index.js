@@ -43,7 +43,7 @@ import {
   SS88006_ADPCM_STATE_TABLE,
   SS88006_ADPCM_STEP_TABLE,
 } from './Mapper18.js';
-import { Mapper19, NAMCO163_RAM_SIZE, NAMCO163_SAMPLE_PERIOD, NAMCO163_IRQ_MAX } from './Mapper19.js';
+import { Mapper19, NAMCO163_RAM_SIZE, NAMCO163_SAMPLE_PERIOD, NAMCO163_IRQ_MAX, NAMCO163_MIX_GAIN, NAMCO163_MIX_GAIN_DB } from './Mapper19.js';
 import { Mapper21 } from './Mapper21.js';
 import { Mapper22, VRC2A_CHR_SHIFT } from './Mapper22.js';
 import { Mapper23 } from './Mapper23.js';
@@ -88,6 +88,7 @@ import { Mapper232, QUATTRO_PRG_PAGE_SIZE, QUATTRO_PRG_BLOCK_SIZE, QUATTRO_MAX_P
 import { Vrc2Base, VRC_WIRINGS } from './Vrc2.js';
 import { Vrc6, Vrc6Audio, Vrc6Pulse, Vrc6Saw, VRC6_PULSE_DUTY_STEPS, VRC6_SAW_STEPS } from './Vrc6.js';
 import { NTSC_TIMING, PAL_TIMING, DENDY_TIMING, timingForRegion } from './Timing.js';
+import { RewindBuffer, DEFAULT_REWIND_SECONDS } from './Rewind.js';
 
 /**
  * Register the iNES/NES 2.0 format with a RomLoader.
@@ -133,6 +134,8 @@ export {
   DMC_RATE_TABLE,
   mixChannels,
   mixExpansionAudio,
+  RewindBuffer,
+  DEFAULT_REWIND_SECONDS,
   Mapper,
   Mapper0,
   Mapper1,
@@ -240,6 +243,8 @@ export {
   NAMCO163_RAM_SIZE,
   NAMCO163_SAMPLE_PERIOD,
   NAMCO163_IRQ_MAX,
+  NAMCO163_MIX_GAIN,
+  NAMCO163_MIX_GAIN_DB,
   createMapper,
   registerMapper,
   supportedMappers,

@@ -386,7 +386,7 @@ class BandaiFcgBase extends Mapper {
       }
       return value;
     }
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     const bank = address < 0xc000 ? this.prgBank % this.prgBanks : this.prgBanks - 1;
     return this.cartridge.prgRom[bank * 0x4000 + (address & 0x3fff)];
   }

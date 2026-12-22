@@ -705,7 +705,7 @@ export class Mapper85 extends Mapper {
       if (!this.prgRamEnabled()) return this.openBusByte();
       return this.readPrgRam(address - 0x6000);
     }
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     const offset = address & 0x1fff;
     let bank;
     if (address < 0xa000) bank = this.prgBankRegs[0];

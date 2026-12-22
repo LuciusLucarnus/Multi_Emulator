@@ -36,9 +36,14 @@ export class Mapper {
     if (this.onMirroring) this.onMirroring(mirroring);
   }
 
-  /** CPU read in $4020-$FFFF. */
+  /** Last byte on the CPU data bus, or 0 for standalone mapper tests. */
+  openBusByte() {
+    return typeof this.openBus === 'function' ? this.openBus() & 0xff : 0;
+  }
+
+  /** CPU read in $4020-$FFFF. Unmapped ranges return CPU open bus. */
   cpuRead(address) {
-    return 0;
+    return this.openBusByte();
   }
 
   /** CPU write in $4020-$FFFF. */
@@ -55,7 +60,7 @@ export class Mapper {
   /** PRG RAM helpers (offset 0x0000-0x1FFF = $6000-$7FFF). */
   readPrgRam(offset) {
     const ram = this.cartridge.prgRam;
-    if (!ram || ram.length === 0) return 0;
+    if (!ram || ram.length === 0) return this.openBusByte();
     return ram[offset % ram.length];
   }
 

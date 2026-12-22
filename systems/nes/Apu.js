@@ -138,7 +138,9 @@ export function mixExpansionAudio(expansion) {
   }
   if (Number.isFinite(namco) && namco !== 0) {
     const magnitude = Math.min(16, Math.abs(namco) * 2);
-    out += Math.sign(namco) * (163.67 / (24329 / magnitude + 100));
+    const requestedGain = Number(expansion.namcoGain);
+    const gain = Number.isFinite(requestedGain) && requestedGain > 0 ? requestedGain : 1;
+    out += Math.sign(namco) * (163.67 / (24329 / magnitude + 100)) * gain;
   }
   let vrc7 = Number(expansion.vrc7Mix);
   if (!Number.isFinite(vrc7) && Array.isArray(expansion.vrc7Channels)) {
@@ -312,6 +314,7 @@ export function createNesRcFilter(sampleRate = 44100, model = 'nes') {
 }
 
 function setTimerPeriod(timer, period) {
+  if (timer.period === period) return;
   timer.period = period;
   if (timer.elapsed > period) timer.elapsed = period;
 }

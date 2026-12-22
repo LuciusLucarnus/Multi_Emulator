@@ -52,6 +52,19 @@ export const NAMCO163_RAM_SIZE = 0x80;
 export const NAMCO163_SAMPLE_PERIOD = 15;
 export const NAMCO163_IRQ_MAX = 0x7fff;
 
+// NES 2.0 mapper 19 submappers: 1/2 have no expansion sound, 3/4/5 select
+// the measured N163 mixing resistors (midpoints of the documented ranges:
+// 11-13, 16-17 and 18-19.5 dB louder than the APU pulse channel).
+const APU_PULSE_FULL_SCALE = 95.52 / (8128 / 15 + 100);
+const NAMCO_FULL_SCALE_TERM = 163.67 / (24329 / 14 + 100);
+export const NAMCO163_MIX_GAIN_DB = Object.freeze({ 0: 0, 3: 12, 4: 16.5, 5: 18.75 });
+export const NAMCO163_MIX_GAIN = Object.freeze({
+  0: 1,
+  3: (APU_PULSE_FULL_SCALE * 10 ** (12 / 20)) / NAMCO_FULL_SCALE_TERM,
+  4: (APU_PULSE_FULL_SCALE * 10 ** (16.5 / 20)) / NAMCO_FULL_SCALE_TERM,
+  5: (APU_PULSE_FULL_SCALE * 10 ** (18.75 / 20)) / NAMCO_FULL_SCALE_TERM,
+});
+
 const SOUND_FREQ_LOW = 0;
 const SOUND_PHASE_LOW = 1;
 const SOUND_FREQ_MID = 2;
@@ -91,6 +104,10 @@ export class Mapper19 extends Mapper {
     if (!cartridge.hasChrRam && (cartridge.chrRom.length === 0 || cartridge.chrRom.length % 1024 !== 0)) {
       throw new Error(`Namco 163 needs CHR ROM in 1 KiB banks or CHR RAM, got ${cartridge.chrRom.length} bytes`);
     }
+    this.isNes20 = cartridge.format === 'NES 2.0';
+    this.submapper = this.isNes20 ? (cartridge.submapper ?? 0) : 0;
+    this.expansionSound = this.submapper !== 1 && this.submapper !== 2;
+    this.mixGain = NAMCO163_MIX_GAIN[this.submapper] ?? 1;
     this.prgBankCount = prgLength / 8192;
     this.chrBankCount = cartridge.hasChrRam
       ? Math.max(1, Math.floor(cartridge.chrRam.length / 1024))
@@ -104,6 +121,7 @@ export class Mapper19 extends Mapper {
       namcoRaw: new Array(8).fill(0),
       namcoEnabled: 1,
       namcoMix: 0,
+      namcoGain: this.mixGain,
     };
     this.reset();
   }
@@ -129,7 +147,7 @@ export class Mapper19 extends Mapper {
     this.channelOutput.fill(0);
     this.soundAddress = 0;
     this.soundAutoIncrement = false;
-    this.soundDisabled = false;
+    this.soundDisabled = !this.expansionSound;
     this.updateCounter = 0;
     this.currentChannel = 7;
     this.pin22Direction = 0;
@@ -158,7 +176,7 @@ export class Mapper19 extends Mapper {
     if (address >= 0x6000 && address < 0x8000) {
       return this.readPrgRam(address - 0x6000);
     }
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
 
     const slot = (address >> 13) & 3;
     const bank = slot === 3 ? this.prgBankCount - 1 : this.prgBankRegs[slot] & 0x3f;
@@ -203,7 +221,7 @@ export class Mapper19 extends Mapper {
     switch (reg) {
       case 0xe000:
         this.prgBankRegs[0] = value & 0x3f;
-        this.soundDisabled = (value & 0x40) !== 0;
+        this.soundDisabled = !this.expansionSound || (value & 0x40) !== 0;
         this.pin22Direction = (value >> 7) & 1;
         break;
       case 0xe800:
@@ -403,6 +421,7 @@ export class Mapper19 extends Mapper {
       }
     }
     mix.namcoMix = this.soundDisabled ? 0 : rawSum / count / 15;
+    mix.namcoGain = this.mixGain;
     return mix;
   }
 
@@ -459,7 +478,7 @@ export class Mapper19 extends Mapper {
     this.irqPending = !!state.irqPending;
     this.soundAddress = (state.soundAddress ?? 0) & 0x7f;
     this.soundAutoIncrement = !!state.soundAutoIncrement;
-    this.soundDisabled = !!state.soundDisabled;
+    this.soundDisabled = !this.expansionSound || !!state.soundDisabled;
     this.updateCounter = (state.updateCounter ?? 0) % NAMCO163_SAMPLE_PERIOD;
     this.currentChannel = (state.currentChannel ?? 7) & 7;
     this.pin22Direction = state.pin22Direction ?? 0;

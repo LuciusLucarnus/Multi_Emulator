@@ -152,7 +152,7 @@ export class Vrc2Base extends Mapper {
   }
 
   cpuRead(address) {
-    if (address < 0x6000) return 0;
+    if (address < 0x6000) return this.readOpenBus();
     if (address < 0x8000) {
       if (this.isVrc2) {
         if (this.vrc2Ram) return this.readPrgRam(address - 0x6000);

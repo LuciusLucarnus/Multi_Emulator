@@ -119,6 +119,7 @@ test('ROM info: new mapper names and malformed/non-NES inputs', () => {
   assert.equal(nesMapperName(69), 'Sunsoft FME-7');
   assert.equal(nesMapperName(85), 'VRC7');
   assert.equal(NES_MAPPER_NAMES[19], 'Namco 163');
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[19]], [0, 1, 2, 3, 4, 5]);
   assert.equal(nesMapperName(16), 'Bandai FCG');
   assert.equal(nesMapperName(159), 'Bandai FCG');
   assert.equal(nesMapperName(64), 'Tengen RAMBO-1');
@@ -218,6 +219,7 @@ test('ROM info: topbar test ROM selector lists homebrew, Namco, Quattro and MMC3
     ['polycore-namco340.nes', 'Mapper 210 · Namco 340'],
     ['polycore-sugar8237.nes', 'Mapper 215 · Sugar Softec UNL-8237'],
     ['polycore-mmc3-4screen.nes', 'Mapper 4 · MMC3 4-Screen'],
+    ['polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'],
   ]) {
     assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
   }

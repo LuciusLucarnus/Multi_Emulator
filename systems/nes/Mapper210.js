@@ -115,7 +115,7 @@ export class Mapper210 extends Mapper {
       }
       return this.openBusByte();
     }
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     let bank;
     if (address < 0xa000) bank = this.prgBankRegs[0];
     else if (address < 0xc000) bank = this.prgBankRegs[1];

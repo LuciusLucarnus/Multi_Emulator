@@ -39,7 +39,7 @@ export class Mapper66 extends Mapper {
   }
 
   cpuRead(address) {
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     return this.cartridge.prgRom[(this.prgBank * 0x8000 + (address - 0x8000)) % this.cartridge.prgRom.length];
   }
 

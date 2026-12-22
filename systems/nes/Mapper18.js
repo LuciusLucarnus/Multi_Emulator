@@ -392,7 +392,7 @@ export class Mapper18 extends Mapper {
       if ((this.wramProtect & 1) === 0) return this.openBusByte();
       return this.readPrgRam(address - 0x6000);
     }
-    if (address < 0x8000) return 0;
+    if (address < 0x8000) return this.openBusByte();
     let bank;
     if (address < 0xa000) bank = this.prgBankRegs[0];
     else if (address < 0xc000) bank = this.prgBankRegs[1];

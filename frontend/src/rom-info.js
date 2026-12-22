@@ -52,6 +52,7 @@ export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
   5: Object.freeze([0, 1]), // submapper 1 = MMC5A
   11: Object.freeze([0, 1, 2]), // submapper 2 = Color Dreams conflicts
   16: Object.freeze([0, 4, 5]), // 4 = FCG-1/2, 5 = LZ93D50 + 24C02 EEPROM
+  19: Object.freeze([0, 1, 2, 3, 4, 5]), // 1/2 no sound, 3-5 +11..19.5 dB mix
   21: Object.freeze([0, 1, 2, 3, 4]),
   23: Object.freeze([0, 1, 2, 3, 4]),
   25: Object.freeze([0, 1, 2, 3, 4]),

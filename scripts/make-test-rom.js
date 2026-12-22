@@ -56,6 +56,8 @@
  *                               banking, mirroring and VRC6 pulse/saw audio setup
  *   - polycore-namco163.nes     mapper 19 (Namco 163), 128 KiB PRG, 64 KiB CHR:
  *                               PRG/CHR banking, sound RAM/wavetable and IRQ self-tests
+ *   - polycore-namco163-8ch.nes mapper 19 NES 2.0 submapper 5 (Namco 163, +18 dB mix),
+ *                               128 KiB PRG, 64 KiB CHR: all eight wavetable channels active
  *   - polycore-mapper18.nes     mapper 18 (Jaleco SS88006), 256 KiB PRG, 128 KiB CHR:
  *                               nibble PRG/CHR banking, WRAM protect, mirroring and 4-bit IRQ
  *   - polycore-fme7.nes         mapper 69 (Sunsoft FME-7/5B), 128 KiB PRG, 64 KiB CHR:
@@ -5288,6 +5290,178 @@ export function buildNamco163Rom() {
   const { image } = assemble6502(NAMCO163_SOURCE, { origin: 0xe000, fill: 0xff });
   const prg = buildFixedLastBankPrg(image, 16, 0x60);
   return buildInesRom(prg, buildNamco163ChrRom(), 19, true);
+}
+
+/**
+ * Source for the NES 2.0 mapper 19 submapper 5 ROM: programs all eight
+ * Namco 163 wavetable channels with different frequencies and volume 15,
+ * then verifies readback and that the channel 8 phase counter advances.
+ * Zero-page markers: $00 setupOk, $01 clockedOk, $02 channelCount (8),
+ * $03 audioWritten.
+ */
+function buildNamco163EightChannelSource() {
+  const waveBytes = [0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe];
+  const channelBytes = [];
+  for (let ch = 0; ch < 8; ch++) {
+    const freq = 0x004000 + ch * 0x002000;
+    channelBytes.push(
+      0x00, // frequency low
+      0x00, // phase low
+      (freq >> 8) & 0xff, // frequency mid
+      0x00, // phase mid
+      0xfc | ((freq >> 16) & 0x03), // length 4, frequency high
+      0x00, // phase high
+      0x00, // wave address 0
+      ch === 7 ? 0x7f : 0x0f, // volume 15; $7F also sets C=7 (8 channels)
+    );
+  }
+  const hex = (value) => `$${(value & 0xff).toString(16).padStart(2, '0')}`;
+  return `
+; ---------------------------------------------------------------
+; PolyCore Namco 163 8-channel test ROM - original homebrew (CC0-1.0)
+;
+; - NES 2.0 mapper 19 submapper 5 (Namco 163, +18-19.5 dB mix),
+;   128 KiB PRG (16 x 8 KiB, fixed bank 15 + code), 64 KiB CHR,
+;   vertical mirroring, no external PRG RAM
+; - Loads one 16-sample waveform at sound RAM $00-$07 and configures all
+;   eight channel register blocks at $40-$7F with distinct 18-bit
+;   frequencies, length 4 and volume 15. $7F=7F enables all eight channels.
+; - Reads back the 64 channel bytes and polls channel 8 phase mid ($7B)
+;   after enabling sound via $E000 bit 6 clear.
+; - Zero-page markers: $00 setupOk, $01 clockedOk, $02 channelCount,
+;   $03 audioWritten
+; ---------------------------------------------------------------
+.equ setupOk      $00
+.equ clockedOk    $01
+.equ channelCount $02
+.equ audioWritten $03
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    STA $4015
+    LDX #$1F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    ; halt Namco sound while programming internal RAM
+    LDA #$40
+    STA $E000
+
+    ; clear 128 bytes of sound RAM
+    LDA #$80
+    STA $F800
+    LDX #$80
+    LDA #$00
+clearSoundRam:
+    STA $4800
+    DEX
+    BNE clearSoundRam
+
+    ; waveform at $00-$07
+    LDA #$80
+    STA $F800
+    LDX #$00
+writeWave:
+    LDA waveTable,X
+    STA $4800
+    INX
+    CPX #$08
+    BNE writeWave
+
+    ; all eight channel register blocks at $40-$7F, auto-increment
+    LDA #$c0
+    STA $F800
+    LDX #$00
+writeChannels:
+    LDA channelTable,X
+    STA $4800
+    INX
+    CPX #$40
+    BNE writeChannels
+
+    ; read back waveform and all 64 channel bytes
+    LDA #$80
+    STA $F800
+    LDX #$00
+readWave:
+    LDA $4800
+    CMP waveTable,X
+    BNE setupFail
+    INX
+    CPX #$08
+    BNE readWave
+    LDA #$c0
+    STA $F800
+    LDX #$00
+readChannels:
+    LDA $4800
+    CMP channelTable,X
+    BNE setupFail
+    INX
+    CPX #$40
+    BNE readChannels
+    LDA #$01
+    STA setupOk
+setupFail:
+
+    ; channel count from $7F bits 4-6 plus one
+    LDA #$7f
+    STA $F800
+    LDA $4800
+    LSR A
+    LSR A
+    LSR A
+    LSR A
+    AND #$07
+    CLC
+    ADC #$01
+    STA channelCount
+
+    ; enable sound: PRG bank 0 at $8000, bit 6 clear
+    LDA #$00
+    STA $E000
+    LDA #$01
+    STA audioWritten
+
+    ; wait until channel 8 phase mid ($7B) advances after the first slice
+    LDA #$7b
+    STA $F800
+waitClock:
+    LDA $4800
+    BEQ waitClock
+    LDA #$01
+    STA clockedOk
+
+done:
+    JMP done
+
+waveTable:
+    .byte ${waveBytes.map(hex).join(', ')}
+channelTable:
+${Array.from({ length: 8 }, (_, i) => `    .byte ${channelBytes.slice(i * 8, i * 8 + 8).map(hex).join(', ')}`).join('\n')}
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+}
+
+/** Build the Namco 163 8-channel NES 2.0 submapper 5 ROM. */
+export function buildNamco163EightChannelRom() {
+  const { image } = assemble6502(buildNamco163EightChannelSource(), { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 16, 0x70);
+  return buildNes2RomWithSubmapper(prg, buildNamco163ChrRom(), 19, 5, true, 0);
 }
 
 const MAPPER18_SOURCE = `
@@ -10895,6 +11069,7 @@ if (isMain) {
     ['polycore-vrc2c.nes', buildVrc2cRom()],
     ['polycore-vrc6.nes', buildVrc6Rom()],
     ['polycore-namco163.nes', buildNamco163Rom()],
+    ['polycore-namco163-8ch.nes', buildNamco163EightChannelRom()],
     ['polycore-mapper18.nes', buildMapper18Rom()],
     ['polycore-fme7.nes', buildFme7Rom()],
     ['polycore-vrc7.nes', buildVrc7Rom()],

@@ -18,6 +18,7 @@ import { Apu } from './Apu.js';
 import { InputManager } from './Input.js';
 import { timingForRegion } from './Timing.js';
 import { createMapper } from './Mapper.js';
+import { RewindBuffer, DEFAULT_REWIND_SECONDS } from './Rewind.js';
 import './Mapper0.js';
 import './Mapper1.js';
 import './Mapper2.js';
@@ -68,7 +69,7 @@ export const CONTROLLER_BUTTONS = Object.freeze({
 export class Nes {
   /**
    * @param {import('./NesCartridge.js').NesCartridge} cartridge
-   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object, headless?: boolean, renderPixels?: boolean}} [options]
+   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object, headless?: boolean, renderPixels?: boolean, rewind?: boolean|{seconds?: number, capacity?: number}, rewindSeconds?: number}} [options]
    */
   constructor(cartridge, options = {}) {
     if (!cartridge || cartridge.system !== 'nes') {
@@ -128,6 +129,18 @@ export class Nes {
     this.dmcOamOverlapCycles = 0;
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
+    this.rewind = null;
+    this._rewindOptions = {
+      enabled: options.rewind !== false && options.rewindSeconds !== 0,
+      seconds: Number.isFinite(options.rewindSeconds)
+        ? options.rewindSeconds
+        : typeof options.rewind === 'object' && options.rewind !== null && Number.isFinite(options.rewind.seconds)
+          ? options.rewind.seconds
+          : DEFAULT_REWIND_SECONDS,
+      capacity: typeof options.rewind === 'object' && options.rewind !== null && Number.isFinite(options.rewind.capacity)
+        ? options.rewind.capacity
+        : undefined,
+    };
 
     this.ppu.onNmi = () => this.cpu.nmi();
     this.ppu.onMapperRead = null; // reserved for debugging hooks
@@ -168,7 +181,7 @@ export class Nes {
       0x4018,
       0x401f,
       {
-        read: () => 0,
+        read: () => this.bus.openBusValue,
         write: () => {},
       },
       'open-bus',
@@ -185,6 +198,40 @@ export class Nes {
     );
 
     this.reset();
+    if (this._rewindOptions.enabled) this.enableRewind(this._rewindOptions);
+  }
+
+  /** Turn on the rewind ring buffer (default: 5 seconds of state). */
+  enableRewind(options = {}) {
+    const config = {
+      seconds: Number.isFinite(options.seconds) ? options.seconds : DEFAULT_REWIND_SECONDS,
+      capacity: Number.isFinite(options.capacity) ? options.capacity : undefined,
+    };
+    this.rewind = new RewindBuffer(this, config);
+    return this.rewind;
+  }
+
+  disableRewind() {
+    this.rewind = null;
+  }
+
+  captureRewindState() {
+    if (!this.rewind) return false;
+    this.rewind.capture();
+    return true;
+  }
+
+  /** Rewind by up to `frames` frames; returns the number of frames rewound. */
+  rewindFrames(frames = 1) {
+    return this.rewind ? this.rewind.rewindFrames(frames) : 0;
+  }
+
+  get canRewind() {
+    return !!this.rewind && this.rewind.canRewind;
+  }
+
+  getRewindInfo() {
+    return this.rewind ? this.rewind.info() : { enabled: false, capacity: 0, frames: 0, canRewind: false, seconds: 0 };
   }
 
   reset() {
@@ -203,6 +250,10 @@ export class Nes {
     this.ppu.reset();
     this.apu.reset();
     this.cpu.reset();
+    if (this.rewind) {
+      this.rewind.clear();
+      this.rewind.capture();
+    }
   }
 
   /**
@@ -237,7 +288,9 @@ export class Nes {
       case 0x4017:
         return this.readController(1);
       default:
-        return 0;
+        // Write-only APU/OAM registers ($4000-$4014) and mirrors return the
+        // last byte driven onto the CPU data bus.
+        return this.bus.openBusValue;
     }
   }
 
@@ -400,7 +453,7 @@ export class Nes {
       case 0x4017:
         return this.peekController(1);
       default:
-        return 0;
+        return this.bus.openBusValue;
     }
   }
 
@@ -414,7 +467,7 @@ export class Nes {
     if (addr <= 0x1fff) return this.ram[addr & 0x07ff];
     if (addr <= 0x3fff) return this.ppu.peekReg(addr & 7);
     if (addr <= 0x4017) return this.peekIo(addr);
-    if (addr <= 0x401f) return 0;
+    if (addr <= 0x401f) return this.bus.openBusValue;
     return this.mapper.cpuRead(addr) & 0xff;
   }
 
@@ -559,7 +612,9 @@ export class Nes {
     while (dmcStalls > 0 && guard++ < 16) {
       cycles += dmcStalls;
       this.cpu.cycles += dmcStalls;
-      this.advanceTiming(dmcStalls);
+      // Advance stolen DMC cycles one at a time so every APU channel timer
+      // and the sample clock see the exact DMA cycle boundaries.
+      for (let i = 0; i < dmcStalls; i++) this.advanceTiming(1);
       dmcStalls = this.apu.takeCpuStallCycles();
     }
     return cycles;
@@ -577,6 +632,7 @@ export class Nes {
     // Headless callers do not consume audio; drop the buffered samples each
     // frame so the APU buffer never fills (its overflow path is O(n) per sample).
     if (this.headless) this.apu.drainSamples();
+    if (this.rewind) this.rewind.capture();
     return this.ppu.framebuffer;
   }
 
@@ -658,6 +714,10 @@ export class Nes {
     this.bus.openBusValue = state.busOpenBus ?? 0;
     if (Number.isFinite(state.busOpenBusDecay)) {
       this.bus.openBusDecayCycles = state.busOpenBusDecay;
+    }
+    if (this.rewind && !this.rewind.restoring) {
+      this.rewind.clear();
+      this.rewind.capture();
     }
   }
 }

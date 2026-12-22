@@ -298,6 +298,7 @@ export class Ppu {
     this.renderPixels = options.renderPixels === true;
     this.framebuffer = new Uint8Array(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
     for (let i = 3; i < this.framebuffer.length; i += 4) this.framebuffer[i] = 255; // opaque black
+    this._framebufferEncoded = null;
     this.vram = new Uint8Array(0x1000); // 4 KiB nametable RAM
     this.palette = new Uint8Array(32);
     this.oam = new Uint8Array(256);
@@ -1718,6 +1719,8 @@ export class Ppu {
       const lineAttr = this._lineAttr;
       const lineLow = this._lineLow;
       const lineHigh = this._lineHigh;
+      let sprite0Opaque = false;
+      let colorFound = false;
       for (let s = 0; s < 8; s++) {
         const index = lineIndex[s];
         if (index === 0xff) continue;
@@ -1727,19 +1730,22 @@ export class Ppu {
         const bit = (attr & 0x40) ? dx : 7 - dx;
         const pixel = ((lineLow[s] >> bit) & 1) | (((lineHigh[s] >> bit) & 1) << 1);
         if (pixel === 0) continue;
-        if (
-          index === 0 &&
-          bgPixel !== 0 &&
-          x < 255 &&
-          bgEnabled &&
-          (x >= 8 || (showBgLeft && showSpLeft))
-        ) {
-          this.status |= 0x40; // sprite 0 hit
+        if (index === 0) sprite0Opaque = true;
+        if (!colorFound) {
+          if (!(attr & 0x20) || bgPixel === 0) {
+            colorIndex = 0x10 + (attr & 3) * 4 + pixel;
+          }
+          colorFound = true;
         }
-        if (!(attr & 0x20) || bgPixel === 0) {
-          colorIndex = 0x10 + (attr & 3) * 4 + pixel;
-        }
-        break; // first opaque sprite pixel wins (even if behind BG)
+      }
+      if (
+        sprite0Opaque &&
+        bgPixel !== 0 &&
+        x < 255 &&
+        bgEnabled &&
+        (x >= 8 || (showBgLeft && showSpLeft))
+      ) {
+        this.status |= 0x40; // sprite 0 hit
       }
     }
 
@@ -1766,16 +1772,16 @@ export class Ppu {
     const lineHigh = this._lineHigh;
     let sprite0Opaque = false;
     for (let s = 0; s < 8; s++) {
-      const index = lineIndex[s];
-      if (index === 0xff) continue;
+      if (lineIndex[s] !== 0) continue;
       const dx = x - lineX[s];
       if (dx < 0 || dx > 7) continue;
       const attr = lineAttr[s];
       const bit = (attr & 0x40) ? dx : 7 - dx;
       const pixel = ((lineLow[s] >> bit) & 1) | (((lineHigh[s] >> bit) & 1) << 1);
-      if (pixel === 0) continue;
-      if (index === 0) sprite0Opaque = true;
-      break;
+      if (pixel !== 0) {
+        sprite0Opaque = true;
+        break;
+      }
     }
     if (!sprite0Opaque) return;
     const fineX =
@@ -1789,6 +1795,7 @@ export class Ppu {
   /** Emit one visible pixel (x = 0..255) from the current pipeline state. */
   outputPixel(x) {
     const colorIndex = this.evaluatePixel(x);
+    this._framebufferEncoded = null;
     const fb = this.framebuffer;
     const rowOffset = this.scanline * SCREEN_WIDTH * 4 + x * 4;
     const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
@@ -1813,6 +1820,7 @@ export class Ppu {
    */
   renderScanline(y) {
     const fb = this.framebuffer;
+    this._framebufferEncoded = null;
     const rowOffset = y * SCREEN_WIDTH * 4;
     const bgEnabled = (this.mask & 0x08) !== 0;
     const spEnabled = (this.mask & 0x10) !== 0;
@@ -1950,6 +1958,8 @@ export class Ppu {
       if (opaqueBg) colorIndex = bgPal[x] * 4 + bgPixel[x];
 
       if (spEnabled && activeCount > 0 && (x >= 8 || showSpLeft)) {
+        let sprite0Opaque = false;
+        let colorFound = false;
         for (let s = 0; s < activeCount; s++) {
           const dx = x - spriteX[s];
           if (dx < 0 || dx > 7) continue;
@@ -1957,19 +1967,22 @@ export class Ppu {
           const bit = (attr & 0x40) ? dx : 7 - dx;
           const pixel = ((spriteLow[s] >> bit) & 1) | (((spriteHigh[s] >> bit) & 1) << 1);
           if (pixel === 0) continue;
-          if (
-            spriteIndex[s] === 0 &&
-            opaqueBg &&
-            x < 255 &&
-            bgEnabled &&
-            (x >= 8 || (showBgLeft && showSpLeft))
-          ) {
-            this.status |= 0x40; // sprite 0 hit
+          if (spriteIndex[s] === 0) sprite0Opaque = true;
+          if (!colorFound) {
+            if (!(attr & 0x20) || !opaqueBg) {
+              colorIndex = 0x10 + (attr & 3) * 4 + pixel;
+            }
+            colorFound = true;
           }
-          if (!(attr & 0x20) || !opaqueBg) {
-            colorIndex = 0x10 + (attr & 3) * 4 + pixel;
-          }
-          break;
+        }
+        if (
+          sprite0Opaque &&
+          opaqueBg &&
+          x < 255 &&
+          bgEnabled &&
+          (x >= 8 || (showBgLeft && showSpLeft))
+        ) {
+          this.status |= 0x40; // sprite 0 hit
         }
       }
 
@@ -2039,7 +2052,7 @@ export class Ppu {
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
       oam: Array.from(this.oam),
-      framebuffer: encodeFramebuffer(this.framebuffer),
+      framebuffer: this._framebufferEncoded ?? (this._framebufferEncoded = encodeFramebuffer(this.framebuffer)),
     };
   }
 
@@ -2106,5 +2119,6 @@ export class Ppu {
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);
     if (state.framebuffer !== undefined) decodeFramebuffer(state.framebuffer, this.framebuffer);
+    this._framebufferEncoded = null;
   }
 }

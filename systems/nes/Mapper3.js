@@ -34,7 +34,7 @@ export class Mapper3 extends Mapper {
   cpuRead(address) {
     if (address >= 0x6000 && address < 0x8000) return this.readPrgRam(address - 0x6000);
     if (address >= 0x8000) return this.cartridge.prgRom[(address - 0x8000) & this.prgMask];
-    return 0;
+    return this.openBusByte();
   }
 
   cpuWrite(address, value) {

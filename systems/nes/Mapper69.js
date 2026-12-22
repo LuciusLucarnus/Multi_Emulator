@@ -578,7 +578,7 @@ export class Mapper69 extends Mapper {
 
   readPrgRamAt6000(offset) {
     const ram = this.cartridge.prgRam;
-    if (!ram || ram.length === 0) return 0;
+    if (!ram || ram.length === 0) return this.openBusByte();
     const index = (this.prgBankAt6000() * 0x2000 + (offset & 0x1fff)) % ram.length;
     return ram[index];
   }
@@ -591,7 +591,7 @@ export class Mapper69 extends Mapper {
   }
 
   cpuRead(address) {
-    if (address < 0x6000) return 0;
+    if (address < 0x6000) return this.openBusByte();
     if (address < 0x8000) {
       if (this.ramSelectedAt6000()) {
         if (!this.ramEnabledAt6000()) return this.openBusByte();

@@ -66,7 +66,7 @@ test('CPU memory map mirrors RAM and PPU registers', () => {
   sys.bus.write8(0x200e, 0x00);
   sys.bus.read8(0x200f); // $2007 mirror (fills buffer)
   assert.equal(sys.bus.read8(0x200f), 0x5a);
-  assert.equal(sys.bus.read8(0x4018), 0, 'test mode / open bus reads 0');
+  assert.equal(sys.bus.read8(0x4018), 0x5a, 'test mode / open bus returns the last bus byte ($2007 read)');
 });
 
 test('CPU executes a program from PRG ROM and soft reset clears RAM', () => {
