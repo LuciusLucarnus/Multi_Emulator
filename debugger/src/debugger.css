@@ -1077,6 +1077,81 @@
   font-variant-numeric: tabular-nums;
 }
 
+.dbg-mmc5-rows {
+  margin-bottom: 8px;
+}
+
+.dbg-apu-mixer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--dbg-mono);
+  font-size: 9.5px;
+}
+
+.dbg-apu-row {
+  display: grid;
+  grid-template-columns: 7.5ch minmax(0, 1fr) 8.5ch;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--dbg-line);
+}
+
+.dbg-apu-row:last-child {
+  border-bottom: 0;
+}
+
+.dbg-apu-name {
+  color: var(--dbg-text-3);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dbg-apu-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 28px;
+  min-width: 0;
+  padding: 2px 3px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.dbg-apu-bar {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: 1px 1px 0 0;
+  background: var(--dbg-accent);
+  opacity: 0.85;
+}
+
+.dbg-apu-row[data-dbg-apu-channel="mix"] .dbg-apu-bar {
+  background: var(--dbg-ok, #59d98e);
+}
+
+.dbg-apu-value {
+  color: var(--dbg-accent);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dbg-apu-peak {
+  display: block;
+  color: var(--dbg-text-3);
+  font-size: 8.5px;
+}
+
+.dbg-apu-empty {
+  padding: 10px 4px;
+  color: var(--dbg-text-3);
+}
+
 .dbg.is-unsupported .dbg-body {
   display: none;
 }

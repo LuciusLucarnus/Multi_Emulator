@@ -177,6 +177,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(base.lightgunX, 120);
   assert.equal(base.lightgunY, 80);
   assert.equal(base.gbColorCorrection, false);
+  assert.equal(base.linkCableDelay, 0);
   assert.deepEqual(base.keyMap, { ...DEFAULT_KEYMAP });
   assert.deepEqual(base.padMap, { ...DEFAULT_GAMEPAD_MAP });
   // Mutating a returned object does not affect the next call.
@@ -204,6 +205,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
     lightgunX: 200,
     lightgunY: 150,
     gbColorCorrection: true,
+    linkCableDelay: 512,
     keyMap: { a: 'KeyK' },
     padMap: { a: 7 },
     unknownField: 'ignored',
@@ -222,6 +224,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(clean.lightgunX, 200);
   assert.equal(clean.lightgunY, 150);
   assert.equal(clean.gbColorCorrection, true);
+  assert.equal(clean.linkCableDelay, 512);
   assert.equal(clean.keyMap.a, 'KeyK');
   assert.equal(clean.keyMap.b, 'KeyZ');
   assert.equal(clean.padMap.a, 7);
@@ -259,6 +262,13 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(badOpts.gbColorCorrection, false);
   assert.equal(sanitizeSettings({ ghostStrength: -1 }).ghostStrength, 0);
   assert.equal(sanitizeSettings({ ghostStrength: Number.NaN }).ghostStrength, 0.25);
+  // Link cable delay: 0..65535 T-cycles, wrong types fall back to 0.
+  assert.equal(sanitizeSettings({ linkCableDelay: 64 }).linkCableDelay, 64);
+  assert.equal(sanitizeSettings({ linkCableDelay: 100000 }).linkCableDelay, 65535);
+  assert.equal(sanitizeSettings({ linkCableDelay: -5 }).linkCableDelay, 0);
+  assert.equal(sanitizeSettings({ linkCableDelay: 'fast' }).linkCableDelay, 0);
+  assert.equal(sanitizeSettings({ linkCableDelay: Number.NaN }).linkCableDelay, 0);
+  assert.equal(sanitizeSettings({ linkCableDelay: 12.7 }).linkCableDelay, 13);
 });
 
 test('SettingsStore persists updates, survives corrupt data and blocked storage', () => {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { NesAdapter, toNesButtons, disassemble6502 } from '../src/nes-adapter.js';
+import { NesAdapter, toNesButtons, disassemble6502, APU_HISTORY_FRAMES } from '../src/nes-adapter.js';
 import { renderNesScreen } from '../../debugger/src/nes-graphics.js';
 import { createCore } from '../src/core-registry.js';
 import { findSystem } from '../src/systems.js';
@@ -870,4 +870,111 @@ test('the adapter passes mapper 4 (MMC3) ROMs through to the shared core', async
   assert.ok(state.mapper && typeof state.mapper === 'object');
   core.loadState(state);
   assert.deepEqual(core.getGraphicsSnapshot().pattern, gfx.pattern);
+});
+
+// ------------------------------------------------------------------ round 13
+
+test('round 13: APU mixer history keeps 60 frames of channel peaks and resets with the core', async () => {
+  const core = await bootDemo();
+  for (let i = 0; i < 5; i++) core.runFrame(0);
+  let mixer = core.getGraphicsSnapshot().apuMixer;
+  assert.equal(mixer.window, APU_HISTORY_FRAMES);
+  assert.equal(APU_HISTORY_FRAMES, 60);
+  assert.equal(mixer.frames, 5);
+  assert.equal(mixer.history.length, 5);
+  assert.deepEqual(mixer.channels, ['pulse1', 'pulse2', 'triangle', 'noise', 'dmc', 'pcm', 'mix']);
+  assert.equal(typeof mixer.sampleRate, 'number');
+  for (const key of mixer.channels) {
+    assert.equal(typeof mixer.current[key], 'number', `current ${key}`);
+    assert.equal(typeof mixer.peaks[key], 'number', `peak ${key}`);
+    assert.ok(mixer.current[key] >= 0 && mixer.current[key] <= 1.25);
+  }
+  const firstFrame = mixer.history[0].frame;
+  for (let i = 0; i < 5; i++) {
+    assert.equal(mixer.history[i].frame, firstFrame + i);
+    for (const key of mixer.channels) assert.equal(typeof mixer.history[i][key], 'number');
+  }
+  assert.deepEqual(mixer.last, mixer.history[4]);
+
+  // The ring buffer drops old frames once it reaches 60 entries.
+  for (let i = 0; i < 70; i++) core.runFrame(0);
+  mixer = core.getGraphicsSnapshot().apuMixer;
+  assert.equal(mixer.frames, APU_HISTORY_FRAMES);
+  assert.equal(mixer.history.length, APU_HISTORY_FRAMES);
+  assert.equal(mixer.history[0].frame, firstFrame + 15);
+  assert.equal(mixer.history[59].frame, firstFrame + 74);
+  assert.equal(mixer.history[0].frame, mixer.history[59].frame - 59);
+
+  // reset() and loadState() start a fresh history; new frames append again.
+  core.reset();
+  mixer = core.getGraphicsSnapshot().apuMixer;
+  assert.equal(mixer.frames, 0);
+  assert.deepEqual(mixer.history, []);
+  assert.equal(mixer.last, null);
+  core.runFrame(0);
+  assert.equal(core.getGraphicsSnapshot().apuMixer.frames, 1);
+  const state = core.saveState();
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  assert.equal(core.getGraphicsSnapshot().apuMixer.frames, 4);
+  core.loadState(state);
+  mixer = core.getGraphicsSnapshot().apuMixer;
+  assert.equal(mixer.frames, 0, 'loadState clears old mixer frames');
+  core.runFrame(0);
+  assert.equal(core.getGraphicsSnapshot().apuMixer.frames, 1);
+
+  // The APU timing ROM drives every internal channel; the mixer shows
+  // non-zero peaks and a non-zero mix while MMC5 PCM stays at zero.
+  const timingRom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-apu-timing.nes', import.meta.url)));
+  const timing = await bootDemo({ rom: timingRom, options: { audio: true } });
+  for (let i = 0; i < 12; i++) timing.runFrame(0);
+  mixer = timing.getGraphicsSnapshot().apuMixer;
+  for (const key of ['pulse1', 'pulse2', 'triangle', 'noise', 'dmc']) {
+    assert.ok(mixer.peaks[key] > 0, `${key} peak is non-zero`);
+  }
+  assert.ok(mixer.peaks.mix > 0.2, `mix peak ${mixer.peaks.mix}`);
+  assert.equal(mixer.peaks.pcm, 0);
+});
+
+test('round 13: MMC5 snapshot exposes ExRAM, PRG/CHR bank registers, split, IRQ and PCM', async () => {
+  const demo = await bootDemo();
+  assert.equal(demo.getGraphicsSnapshot().mmc5, null, 'non-MMC5 mapper has no MMC5 block');
+
+  const rom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5.nes', import.meta.url)));
+  const core = await bootDemo({ rom, options: { audio: true } });
+  for (let i = 0; i < 8; i++) core.runFrame(0);
+  const gfx = core.getGraphicsSnapshot();
+  const mc = gfx.mmc5;
+  assert.ok(mc, 'MMC5 block present');
+  assert.ok(mc.variant.startsWith('MMC5'), `MMC5 variant ${mc.variant}`);
+  assert.equal(mc.exram.length, 1024);
+  assert.equal(typeof mc.exram[0], 'number');
+  assert.equal(mc.prgRegs.length, 4);
+  assert.equal(mc.prgSlots.length, 4);
+  assert.deepEqual(mc.prgSlots.map((slot) => slot.address), [0x8000, 0xa000, 0xc000, 0xe000]);
+  for (const slot of mc.prgSlots) {
+    assert.equal(typeof slot.romBank, 'number');
+    assert.equal(typeof slot.ram, 'boolean');
+    assert.equal(typeof slot.ramBank, 'number');
+  }
+  assert.equal(mc.chrRegisters.length, 12);
+  assert.ok(mc.chrRegisters.every((bank) => Number.isInteger(bank) && bank >= 0 && bank < 1024));
+  assert.equal(typeof mc.chrHigh, 'number');
+  assert.equal(typeof mc.lastChrSet, 'boolean');
+  assert.deepEqual(Object.keys(mc.split).sort(), ['active', 'bank', 'enabled', 'right', 'scanline', 'scroll', 'threshold', 'y']);
+  assert.equal(typeof mc.split.enabled, 'boolean');
+  assert.equal(mc.split.scanline, core.getDebugSnapshot().ppu.scanline & 0xff);
+  assert.equal(typeof mc.split.y, 'number');
+  assert.equal(typeof mc.split.active, 'boolean');
+  assert.equal(typeof mc.irq.target, 'number');
+  assert.equal(typeof mc.irq.enabled, 'boolean');
+  assert.equal(typeof mc.irq.status5204, 'number');
+  assert.equal(mc.irq.status5204, (mc.irq.pending ? 0x80 : 0) | (mc.irq.inFrame ? 0x40 : 0));
+  assert.equal(typeof mc.pcm.value, 'number');
+  assert.equal(typeof mc.pcm.level, 'number');
+  assert.equal(mc.multiplier.product, (mc.multiplier.a * mc.multiplier.b) & 0xffff);
+  assert.equal(mc.ntMap.length, 4);
+  assert.equal(typeof mc.fillTile, 'number');
+  assert.ok(gfx.apuMixer.channels.includes('pcm'));
+  // The test ROM uses the MMC5 pulse/PCM channels, so the mixer sees PCM.
+  assert.ok(gfx.apuMixer.peaks.pcm > 0 || mc.pcm.level > 0, 'MMC5 PCM activity is visible');
 });

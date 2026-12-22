@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { GbAdapter, toGbButtons } from '../src/gb-adapter.js';
+import { GbAdapter, toGbButtons, parsePgb5Graphics, migrateGbV5StateBlob } from '../src/gb-adapter.js';
 import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
 import { base64ToBytes, bytesToBase64, fnv1a32, hashHex } from '../src/bytes.js';
 import createGbCore from '../../systems/gb/wasm/gb_core.mjs';
+import { gbAudioRows } from '../../debugger/src/gb-graphics.js';
 
 const GB = findSystem('gb');
 const romUrl = (name) => new URL(`../../tests/roms/gb/${name}`, import.meta.url);
@@ -46,6 +47,9 @@ const ROMS = {
   camera: new Uint8Array(readFileSync(romUrl('camera_test.gb'))),
   mbc7: new Uint8Array(readFileSync(romUrl('mbc7_test.gb'))),
   mbc6: new Uint8Array(readFileSync(romUrl('mbc6_test.gb'))),
+  amp: new Uint8Array(readFileSync(romUrl('apu_amp_lfsr_test.gb'))),
+  linkCgbMaster: new Uint8Array(readFileSync(romUrl('link_echo_cgb_master.gb'))),
+  linkCgbSlave: new Uint8Array(readFileSync(romUrl('link_echo_cgb_slave.gb'))),
 };
 
 // Original test boot ROMs (same byte sequences as systems/gb/tests/test_system.cpp).
@@ -2742,4 +2746,122 @@ test('round 12 GBC color correction: default off, live toggle, kept on reset/loa
   assert.equal(dmgOn.colorCorrection, true);
   assert.deepEqual(dmgOn.getFramebuffer(), dmgOff.getFramebuffer(), 'DMG framebuffer is unaffected');
   for (const core of [off, on, restored, dmgOff, dmgOn]) core.destroy();
+});
+
+// ------------------------------------------------------------------ round 13
+
+test('round 13: CGB PCM12/PCM34 taps, audible output level and round-12 v5 state migration', () => {
+  const GBC = findSystem('gbc');
+  const cgb = new GbAdapter({ system: GBC, rom: ROMS.cgb, audio: true });
+  const w = cgb.w;
+  const core = cgb.core;
+  // Power on the APU, CH1 off, CH2 50% duty at volume 15 -> PCM12 = 0xF0.
+  w._gb_bus_write(core, 0xff26, 0x80);
+  w._gb_bus_write(core, 0xff12, 0x00);
+  w._gb_bus_write(core, 0xff24, 0x77);
+  w._gb_bus_write(core, 0xff25, 0xff);
+  w._gb_bus_write(core, 0xff16, 0x80);
+  w._gb_bus_write(core, 0xff17, 0xf0);
+  w._gb_bus_write(core, 0xff18, 0x00);
+  w._gb_bus_write(core, 0xff19, 0x86);
+  w._gb_bus_write(core, 0xff76, 0x12); // read-only: must be ignored
+  const pcmGfx = cgb.getGraphicsSnapshot();
+  assert.equal(pcmGfx.cgb, true);
+  assert.equal(pcmGfx.pcm.pcm12, 0xf0);
+  assert.equal(pcmGfx.pcm.pcm12 & 0xff, w._gb_bus_read(core, 0xff76) & 0xff);
+  assert.equal(pcmGfx.pcm.pcm34 & 0xff, w._gb_bus_read(core, 0xff77) & 0xff);
+  // NR50/NR51 changes do not affect the direct digital taps.
+  w._gb_bus_write(core, 0xff24, 0x00);
+  w._gb_bus_write(core, 0xff25, 0x00);
+  assert.equal(cgb.getGraphicsSnapshot().pcm.pcm12, 0xf0);
+
+  const dmg = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: true });
+  assert.equal(dmg.getGraphicsSnapshot().pcm, null);
+  assert.equal(dmg.w._gb_bus_read(dmg.core, 0xff76) & 0xff, 0xff, 'DMG FF76 reads $FF');
+  assert.equal(dmg.w._gb_bus_read(dmg.core, 0xff77) & 0xff, 0xff, 'DMG FF77 reads $FF');
+
+  // Audible output: the amplitude/LFSR test ROM produces non-silent audio and
+  // the side-effect-free snapshot reports the last drained level.
+  const amp = new GbAdapter({ system: GB, rom: ROMS.amp, audio: true });
+  let peak = 0;
+  let loudGfx = null;
+  for (let i = 0; i < 24; i++) {
+    amp.runFrame(0);
+    const block = amp.drainAudio();
+    let blockPeak = 0;
+    for (let j = 0; j < block.length; j++) blockPeak = Math.max(blockPeak, Math.abs(block[j]));
+    peak = Math.max(peak, blockPeak);
+    if (blockPeak > 0.05) loudGfx = amp.getGraphicsSnapshot();
+  }
+  assert.ok(peak > 0.05, `audible output peak ${peak}`);
+  assert.ok(loudGfx, 'at least one frame produced a loud audio block');
+  assert.ok(loudGfx.audioOutput.lastPeak > 0.01, 'last drained peak recorded');
+  assert.ok(loudGfx.audioOutput.lastRms > 0);
+  assert.equal(typeof loudGfx.audioOutput.pendingFrames, 'number');
+  assert.equal(gbAudioRows(loudGfx.audio, loudGfx).some(([name, value]) => name === 'Audio output' && /Peak \d+%/.test(value)), true);
+
+  // A save state from the current core uses the round-13 v5 APU layout.
+  const a = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: true });
+  for (let i = 0; i < 3; i++) a.runFrame(0);
+  a.w._gb_bus_write(a.core, 0xc123, 0x5a);
+  const state = a.saveState();
+  assert.equal(state.version, 5);
+  const current = base64ToBytes(state.state);
+  assert.equal(parsePgb5Graphics(current).apuLayout, 'round13');
+
+  // Rebuild an old round-12 v5 blob by removing the 40-byte DAC fade/HPF block
+  // at the start of the pending-sample section and refreshing the checksum.
+  const stripToRound12 = (blob, apuBase) => {
+    const out = new Uint8Array(blob.length - 40);
+    out.set(blob.subarray(0, apuBase + 198), 0);
+    out.set(blob.subarray(apuBase + 198 + 40, blob.length - 4), apuBase + 198);
+    const bodyLen = out.length - 4;
+    const sum = fnv1a32(out.subarray(0, bodyLen));
+    writeLe32(out, bodyLen, sum);
+    return out;
+  };
+  const readU32 = (bytes, off) => (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)) >>> 0;
+  const ramSize = readU32(current, 12);
+  const apuBase = 847 + ramSize + 132226;
+  const oldBlob = stripToRound12(current, apuBase);
+  assert.equal(parsePgb5Graphics(oldBlob).apuLayout, 'round12', 'old v5 guest layout is recognised');
+  assert.equal(parsePgb5Graphics(oldBlob).serial.linked, false);
+  const migrated = migrateGbV5StateBlob(oldBlob);
+  assert.equal(migrated.length, current.length);
+  assert.equal(parsePgb5Graphics(migrated).apuLayout, 'round13');
+  assert.equal(oldBlob.length, current.length - 40, 'migration does not mutate its input');
+
+  const b = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: true });
+  b.loadState({ ...state, state: bytesToBase64(oldBlob) });
+  assert.equal(b.frames, state.frames);
+  assert.equal(b.ticks, state.ticks);
+  assert.equal(b.readMemory(0xc123, 1)[0], 0x5a, 'old v5 state restores WRAM');
+  assert.deepEqual(b.getFramebuffer(), a.getFramebuffer(), 'old v5 state restores the picture');
+  // Current layout states are unaffected.
+  const c = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: false });
+  c.loadState(state);
+  assert.equal(c.ticks, state.ticks);
+
+  // A damaged old v5 blob is still rejected as corrupt.
+  const badOld = oldBlob.slice();
+  badOld[100] ^= 0x01;
+  assert.throws(() => c.loadState({ ...state, state: bytesToBase64(badOld) }), /checksum|corrupt/i);
+
+  // MBC6 carts have the 1 MiB flash tail before the PPU block; migration
+  // detects that offset without being told the mapper.
+  const mbc6 = new GbAdapter({ system: GB, rom: ROMS.mbc6, audio: false });
+  mbc6.runFrame(0);
+  const mbc6State = mbc6.saveState();
+  const mbc6Current = base64ToBytes(mbc6State.state);
+  const mbc6Ram = readU32(mbc6Current, 12);
+  const mbc6Apu = 847 + mbc6Ram + 1049108 + 132226;
+  const mbc6Old = stripToRound12(mbc6Current, mbc6Apu);
+  assert.equal(parsePgb5Graphics(mbc6Old, { mapperId: 12 }).apuLayout, 'round12');
+  assert.equal(migrateGbV5StateBlob(mbc6Old).length, mbc6Current.length);
+  const mbc6Fresh = new GbAdapter({ system: GB, rom: ROMS.mbc6, audio: false });
+  mbc6Fresh.loadState({ ...mbc6State, state: bytesToBase64(mbc6Old) });
+  assert.equal(mbc6Fresh.ticks, mbc6State.ticks);
+  assert.equal(mbc6Fresh.readMemory(0xc000, 4)[0], mbc6.readMemory(0xc000, 4)[0]);
+
+  for (const adapter of [cgb, dmg, amp, a, b, c, mbc6, mbc6Fresh]) adapter.destroy();
 });

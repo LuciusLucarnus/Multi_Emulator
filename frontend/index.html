@@ -124,6 +124,17 @@
     <div class="link-head"><span class="link-title">Link cable</span><span class="link-status" id="link-status" data-state="off">No partner</span></div>
     <p class="link-hint" id="link-hint">Couple two GB/GBC or SMS/GG cores. "Link starten" resets both cores so they start together.</p>
     <div class="link-row"><span class="link-label">This console</span><span class="link-value" id="link-main-name">-</span></div>
+    <div class="link-row"><span class="link-label">Ring</span><div class="link-ring-controls">
+      <select id="link-ring-size" class="link-select" aria-label="Link ring cores">
+        <option value="2">2 cores (pair)</option>
+        <option value="3">3 cores</option>
+        <option value="4">4 cores</option>
+      </select>
+      <span class="link-ring-note" id="link-ring-note">Main + 1 partner</span>
+    </div></div>
+    <div class="link-row"><span class="link-label">Link delay</span><label class="link-range"><input type="range" id="link-delay-slider" min="0" max="512" step="16" value="0" aria-label="Link cable delay in T-cycles"><span class="link-range-val" id="link-delay-value">0 T</span></label></div>
+    <div class="link-row link-row-wide"><span class="link-label">Cores</span><div class="link-core-list" id="link-core-list"></div></div>
+    <div class="link-speed-hint" id="link-speed-hint" hidden></div>
     <div class="link-row"><span class="link-label">GB test ROMs</span><div class="link-btns">
       <button type="button" class="btn btn-small" data-link-test="serial_link_master.gb" title="Load serial_link_master.gb on this console">Master</button>
       <button type="button" class="btn btn-small" data-link-test="serial_link_slave.gb" title="Load serial_link_slave.gb on this console">Slave</button>
@@ -164,6 +175,12 @@
       <button type="button" class="btn btn-small link-test-btn" data-link-test="camera_test.gb" title="Load camera_test.gb on this console">camera_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="mbc6_test.gb" title="Load mbc6_test.gb on this console">mbc6_test.gb</button>
     </div></div>
+    <div class="link-row"><span class="link-label">Round 13 ROMs</span><div class="link-test-grid">
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="apu_amp_lfsr_test.gb" title="Load apu_amp_lfsr_test.gb (audible CH2/CH4 amplitude/LFSR test) on this console">apu_amp_lfsr_test.gb</button>
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="apu_quirks_test.gb" title="Load apu_quirks_test.gb on this console">apu_quirks_test.gb</button>
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="link_echo_cgb_master.gb" title="Load CGB double-speed echo master on this console">link_echo_cgb_master.gb</button>
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="link_echo_cgb_slave.gb" title="Load CGB double-speed echo slave on this console">link_echo_cgb_slave.gb</button>
+    </div></div>
     <div class="link-partner">
       <div class="link-row"><span class="link-label">Partner</span><span class="link-value" id="link-partner-name">No ROM loaded</span></div>
       <div class="link-screen-wrap"><canvas id="link-screen" width="160" height="144" aria-label="Link partner screen"></canvas></div>
@@ -184,8 +201,9 @@
       <div class="link-btns">
         <button type="button" class="btn btn-small" id="link-same-btn" title="Start a second instance with the same ROM" disabled>Same ROM</button>
         <button type="button" class="btn btn-small" id="link-load-btn">Load partner ROM…</button>
-        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_slave.gb" title="Load serial_link_slave.gb on the partner">Slave ROM</button>
-        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_master.gb" title="Load serial_link_master.gb on the partner">Master ROM</button>
+        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_slave.gb" title="Load serial_link_slave.gb on the selected partner core">Slave ROM</button>
+        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_master.gb" title="Load serial_link_master.gb on the selected partner core">Master ROM</button>
+        <button type="button" class="btn btn-small" data-link-partner-test="link_echo_cgb_slave.gb" title="Load link_echo_cgb_slave.gb on the selected partner core">CGB Slave</button>
       </div>
     </div>
     <div class="link-foot">
@@ -193,6 +211,7 @@
       <span class="link-stats" id="link-stats">No transfers</span>
       <button type="button" class="btn btn-small" id="link-reset-stats" title="Reset link transfer statistics">Reset stats</button>
     </div>
+    <div class="link-pair-stats" id="link-pair-stats"></div>
   </div>
 
   <input type="file" id="file-input" hidden>

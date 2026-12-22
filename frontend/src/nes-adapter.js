@@ -60,8 +60,19 @@ import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 
 export const NES_ADAPTER_MEMORY_SIZE = 0x10000;
+export const APU_HISTORY_FRAMES = 60;
+const APU_CHANNELS = ['pulse1', 'pulse2', 'triangle', 'noise', 'dmc', 'pcm', 'mix'];
 const SCREEN_WIDTH = 256;
 const SCREEN_HEIGHT = 240;
+
+function emptyApuLevels() {
+  return { pulse1: 0, pulse2: 0, triangle: 0, noise: 0, dmc: 0, pcm: 0, mix: 0 };
+}
+
+function clamp01(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+}
 
 const romLoader = new RomLoader();
 registerNesRomFormat(romLoader);
@@ -207,6 +218,8 @@ export class NesAdapter {
     this.inputMask = 0;
     this.fb = new Uint8ClampedArray(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
     this.nes = null;
+    this.apuHistory = [];
+    this.apuCurrent = emptyApuLevels();
     if (!rom) throw new Error('NES core needs an iNES ROM image (load a .nes file or the demo)');
     this.loadROM(rom);
   }
@@ -224,6 +237,8 @@ export class NesAdapter {
     this.romHash = hashHex(fnv1a32(this.romBytes));
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this.apuHistory = [];
+    this.apuCurrent = emptyApuLevels();
     this._syncFramebuffer();
   }
 
@@ -231,7 +246,48 @@ export class NesAdapter {
     this.nes.reset();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this.apuHistory = [];
+    this.apuCurrent = emptyApuLevels();
     this._syncFramebuffer();
+  }
+
+  /** Normalised channel levels (0..1, mix up to ~1.05) from the live APU/MMC5. */
+  _readApuLevels() {
+    const sys = this.nes;
+    if (!sys || !sys.apu) return emptyApuLevels();
+    const apu = sys.apu;
+    const mapper = sys.mapper;
+    const pcmRaw = mapper && mapper.audioLevel !== undefined ? Number(mapper.audioLevel) || 0 : 0;
+    let mix = 0;
+    try {
+      mix = Number(apu.mix()) || 0;
+    } catch {
+      mix = 0;
+    }
+    return {
+      pulse1: clamp01((apu.pulse1 ? apu.pulse1.output : 0) / 15),
+      pulse2: clamp01((apu.pulse2 ? apu.pulse2.output : 0) / 15),
+      triangle: clamp01((apu.triangle ? apu.triangle.output : 0) / 15),
+      noise: clamp01((apu.noise ? apu.noise.output : 0) / 15),
+      dmc: clamp01((apu.dmc ? apu.dmc.output : 0) / 127),
+      pcm: clamp01(pcmRaw / 255),
+      mix: Math.max(0, Math.min(1.25, mix)),
+    };
+  }
+
+  _trackApuPeak(peaks) {
+    const cur = this._readApuLevels();
+    for (const channel of APU_CHANNELS) {
+      if (cur[channel] > peaks[channel]) peaks[channel] = cur[channel];
+    }
+  }
+
+  _pushApuFrame(peaks, frame) {
+    const entry = { frame: frame >>> 0 };
+    for (const channel of APU_CHANNELS) entry[channel] = Math.round(peaks[channel] * 10000) / 10000;
+    this.apuHistory.push(entry);
+    while (this.apuHistory.length > APU_HISTORY_FRAMES) this.apuHistory.shift();
+    this.apuCurrent = { ...entry };
   }
 
   isHalted() {
@@ -270,6 +326,8 @@ export class NesAdapter {
     let breakpoint = null;
     let brk = null;
     let guard = 0;
+    const apuPeaks = emptyApuLevels();
+    this._trackApuPeak(apuPeaks);
 
     while (sys.ppu.frame === startFrame) {
       const pc = cpu.pc & 0xffff;
@@ -282,6 +340,7 @@ export class NesAdapter {
       this.ignoreBreakpoint = -1;
       cycles += sys.step();
       instructions += 1;
+      if ((instructions & 7) === 0) this._trackApuPeak(apuPeaks);
       if (cpu.halted) {
         stopped = 'halt';
         break;
@@ -295,6 +354,10 @@ export class NesAdapter {
       if (++guard > 5_000_000) throw new Error('NES frame did not complete');
     }
     if (stopped === 'frame' || stopped === 'halt') sys.frameCount += 1;
+    if (stopped !== 'breakpoint') {
+      this._trackApuPeak(apuPeaks);
+      this._pushApuFrame(apuPeaks, sys.frameCount);
+    }
 
     this._syncFramebuffer();
     return { stopped, breakpoint, brk, cycles, instructions, frames: sys.frameCount, ticks: cpu.cycles };
@@ -394,6 +457,8 @@ export class NesAdapter {
     this.nes.deserializeState(state);
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this.apuHistory = [];
+    this.apuCurrent = emptyApuLevels();
     // The PPU state includes the rendered framebuffer and the PPU position,
     // so the canvas has the restored picture before the next frame/step.
     this._syncFramebuffer();
@@ -544,9 +609,116 @@ export class NesAdapter {
       // Rendered viewport scroll from the loopy registers t/x (the PPU
       // copies t into v during rendering; x holds the fine X scroll).
       scrollX: ((ppu.t & 0x1f) << 3) | (ppu.x & 7),
-      scrollY: ((ppu.t >> 5) & 0x1f) << 3 | ((ppu.t >> 12) & 7),
+      scrollY: (((ppu.t >> 5) & 0x1f) << 3) | ((ppu.t >> 12) & 7),
       scrollNtX: (ppu.t >> 10) & 1,
       scrollNtY: (ppu.t >> 11) & 1,
+      mmc5: this._mmc5Snapshot(),
+      apuMixer: this._apuMixerSnapshot(),
+    };
+  }
+
+  /** Side-effect-free MMC5 view: ExRAM, PRG/CHR bank registers, split and IRQ. */
+  _mmc5Snapshot() {
+    const sys = this.nes;
+    const mapper = sys && sys.mapper;
+    if (!mapper || !mapper.exram || !mapper.prgRegs) return null;
+    const ppu = sys.ppu;
+    const scanline = ppu ? ppu.scanline & 0xff : 0;
+    const splitY = typeof mapper.splitYFor === 'function' ? mapper.splitYFor(scanline) : 0;
+    const rendering = !!(ppu && (ppu.mask & 0x18) !== 0);
+    const splitContext = {
+      scanline,
+      rendering,
+      sprite: false,
+      tileColumn: mapper.splitRight ? mapper.splitThreshold : Math.max(0, mapper.splitThreshold - 1),
+    };
+    const splitActive = typeof mapper.splitActiveFor === 'function' ? !!mapper.splitActiveFor(splitContext) : false;
+    const slots = [];
+    for (let slot = 0; slot < 4; slot++) {
+      slots.push({
+        slot,
+        address: 0x8000 + slot * 0x2000,
+        ram: !!mapper.slotRam[slot],
+        romBank: mapper.slotRomBank ? mapper.slotRomBank[slot] : 0,
+        ramBank: mapper.slotRamBank ? mapper.slotRamBank[slot] : 0,
+      });
+    }
+    const chrRegisters = [];
+    for (let i = 0; i < mapper.vromBank.length; i++) chrRegisters.push(mapper.vromBank[i] & 0x3ff);
+    const writable = typeof mapper.prgRamWritable === 'function' ? !!mapper.prgRamWritable() : false;
+    return {
+      variant: mapper.variant || 'MMC5',
+      prgMode: mapper.prgMode,
+      chrMode: mapper.chrMode,
+      exramMode: mapper.exramMode,
+      exram: mapper.exram.slice(),
+      prgRegs: Array.from(mapper.prgRegs),
+      prgSlots: slots,
+      prgRamWritable: writable,
+      ramProtect1: mapper.ramProtect1,
+      ramProtect2: mapper.ramProtect2,
+      wramBase: mapper.wramBase,
+      prgBanks: mapper.prgBanks,
+      chrBanks: mapper.chrBanks,
+      chrRegisters,
+      chrHigh: mapper.highChr,
+      lastChrSet: !!mapper.lastChrSet,
+      ntMap: mapper.ntMap ? Array.from(mapper.ntMap) : [0, 0, 0, 0],
+      fillTile: mapper.fillTile,
+      fillAttr: mapper.fillAttr,
+      split: {
+        enabled: !!mapper.splitEnabled,
+        right: !!mapper.splitRight,
+        threshold: mapper.splitThreshold,
+        scroll: mapper.splitScroll,
+        bank: mapper.splitBank,
+        scanline,
+        y: splitY,
+        active: splitActive,
+      },
+      irq: {
+        target: mapper.irqTarget,
+        enabled: !!mapper.irqEnabled,
+        pending: !!mapper.irqPending,
+        inFrame: !!mapper.inFrame,
+        scanlineCounter: mapper.scanlineCounter,
+        line: !!mapper.irqLine,
+        pcmIrqEnabled: !!mapper.pcmIrqEnabled,
+        pcmIrqTripped: !!mapper.pcmIrqTripped,
+        status5204: (mapper.irqPending ? 0x80 : 0) | (mapper.inFrame ? 0x40 : 0),
+      },
+      pcm: {
+        value: mapper.pcmValue,
+        mode: mapper.pcmMode,
+        soundEnable: mapper.soundEnable,
+        level: mapper.audioLevel,
+      },
+      multiplier: {
+        a: mapper.mult1,
+        b: mapper.mult2,
+        product: (mapper.mult1 * mapper.mult2) & 0xffff,
+      },
+    };
+  }
+
+  /** Channel peaks of the last frames plus live levels for the APU mixer panel. */
+  _apuMixerSnapshot() {
+    const history = this.apuHistory.map((entry) => ({ ...entry }));
+    const peaks = emptyApuLevels();
+    for (const entry of history) {
+      for (const channel of APU_CHANNELS) {
+        if ((entry[channel] || 0) > peaks[channel]) peaks[channel] = entry[channel];
+      }
+    }
+    return {
+      window: APU_HISTORY_FRAMES,
+      frames: history.length,
+      channels: [...APU_CHANNELS],
+      history,
+      peaks,
+      current: this._readApuLevels(),
+      last: history.length ? { ...history[history.length - 1] } : null,
+      sampleRate: this.nes && this.nes.apu ? this.nes.apu.sampleRate : this.sampleRate,
     };
   }
 }

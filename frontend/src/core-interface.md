@@ -407,12 +407,28 @@ the old base64 string; no other core behaviour changed.
   mirroring),   `paletteRgb` (192 bytes, NES master palette) plus `ctrl`, `mask`,
   `status`, `backgroundTable`, `spriteTable`, `spriteHeight`, `mirroring`,
   `chrRam` and the live scroll state (`scrollX`/`scrollY` from fine X/Y and
-  coarse X/Y, `scrollNtX`/`scrollNtY` from the nametable bits of `t`). The
-  debugger's "PPU Graphics" section shows Nametable (256×240 tilemap of the
-  actual PPU output with scroll, mirroring, optional sprite overlay and tile
-  click info; Hex view with the `$2000-$27FF`/`$2800-$2FFF` bank switch),
-  Patterns (two 128×128 previews), OAM (64 sprites with flags) and Palette
-  (BG/SPR swatches); Mock-8 hides the section.
+  coarse X/Y, `scrollNtX`/`scrollNtY` from the nametable bits of `t`).
+  Round 13 adds `mmc5` (null for mappers without MMC5 state; otherwise
+  `{ variant, prgMode, chrMode, exramMode, exram (1024-byte copy),
+  prgRegs[4], prgSlots[4] { slot, address, ram, romBank, ramBank },
+  prgRamWritable, ramProtect1/2, wramBase, prgBanks, chrBanks,
+  chrRegisters[12], chrHigh, lastChrSet, ntMap[4], fillTile, fillAttr,
+  split { enabled, right, threshold, scroll, bank, scanline, y, active },
+  irq { target, enabled, pending, inFrame, scanlineCounter, line,
+  pcmIrqEnabled, pcmIrqTripped, status5204 }, pcm { value, mode,
+  soundEnable, level }, multiplier { a, b, product } }`) and `apuMixer`
+  (`{ window: 60, frames, channels: ['pulse1','pulse2','triangle','noise',
+  'dmc','pcm','mix'], history[{ frame, ...levels }], peaks, current, last,
+  sampleRate }`, levels normalised to 0..1, mix up to 1.25). The mixer
+  history is sampled once per frame (peak every 8 instructions) and reset by
+  `loadROM`, `reset` and `loadState`. The debugger's "PPU Graphics" section
+  shows Nametable (256×240 tilemap of the actual PPU output with scroll,
+  mirroring, optional sprite overlay and tile click info; Hex view with the
+  `$2000-$27FF`/`$2800-$2FFF` bank switch), Patterns (two 128×128 previews),
+  OAM (64 sprites with flags), Palette (BG/SPR swatches), **MMC5** (ExRAM
+  hex in 256-byte pages with Prev/Next plus rows for mapper/PRG/CHR/split/
+  IRQ/PCM/multiplier/nametables) and **APU Mixer** (per-frame bars for the
+  last 60 frames, current level and peak %); Mock-8 hides the section.
 - **Save states**: `Nes.serializeState()` / `deserializeState()` with
   `system: 'nes'` validation; invalid or incomplete states throw readable
   errors. The state includes the framebuffer compactly as
@@ -456,8 +472,10 @@ Debugger support on the real core:
 
 Known gaps:
 
-- Mapper 5+ are rejected by the core's mapper registry; the adapter passes
-  mappers 0–4 (NROM, MMC1, UxROM, CNROM, MMC3) through unchanged.
+- Mapper 5 (MMC5) is supported by the core (see the MMC5 debugger tab);
+  mapper 6+ are rejected by the core's mapper registry. The guarantee about
+  the adapter's pass-through covers mappers 0–4 (NROM, MMC1, UxROM, CNROM,
+  MMC3) plus the core's MMC5 implementation.
 - The NES tilemap renders the visible 256×240 PPU output. It matches the
   current core's dot pipeline, whose `incrementCoarseY()` wraps at coarse Y
   31→0 (32 tile rows) instead of hardware's 30-row wrap; vertical scrolling
@@ -524,7 +542,15 @@ when a GB/GBC core is created); the selector shows them separately as
   `currentSpeed`, `prepare`, `cgb`), `ppuTiming` (FIFO/fetcher/timing/quirks),
   `dma` (OAM DMA, HDMA dest normalized to its VRAM offset 0x0000-0x1fff, GDMA)
   and `boot` (`mapped`, `cgbActive`, `ff50`); the adapter-level snapshot also
-  exposes `colorCorrection` (host option) and `doubleSpeed`. Round 11 stores
+  exposes `colorCorrection` (host option) and `doubleSpeed`. Round 13 adds
+  `gfx.pcm` (`{ pcm12, pcm34 }` from the read-only CGB FF76/FF77 direct taps,
+  or `null` on DMG where those registers read `$FF`) and `gfx.audioOutput`
+  (`{ pendingFrames, lastPeak, lastRms }` from the core's pending audio and
+  the last non-empty `drainAudio()` block); both stay outside `gfx.audio` so
+  existing audio snapshots keep their shape. The GB Audio tab renders
+  PCM12/PCM34 and Audio output rows through `gbPcmRows()`/`gbAudioRows(audio,
+  gfx)` (the one-argument `gbAudioRows(audio)` output is unchanged).
+  Round 11 stores
   the VRAM base bit ($8000) in the core's internal HDMA destination; the PGB5
   parser masks it so debugger/snapshot `hdmaDest` stays the VRAM offset.
   `getGraphicsSnapshot()` merges `rom` (`mapper` incl. `mbc1m`/`mbc1Multicart`
@@ -570,13 +596,42 @@ when a GB/GBC core is created); the selector shows them separately as
   version: X`. Old GB/GBC slots are loadable again (the shelf no longer marks
   them incompatible) and the shelf hint names `Save states v5` (SMS/GG uses
   `Save states v3`, see §9). Cartridge save RAM (including the MBC3 RTC
-  trailer) is exposed via `getSaveRam()`/`loadSaveRam()`.
+  trailer) is exposed via `getSaveRam()`/`loadSaveRam()`. Round-12 v5 blobs
+  (PGB1 v5 before the 40-byte DAC fade/HPF block at `apuBase + 198`, i.e.
+  `apuBase = 847 + ramSize + (mapper 12 ? 1049108 : 0) + 132226`) are migrated
+  in `loadState` before core loading: `parsePgb5Graphics(bytes, { mapperId })`
+  reports `apuLayout: 'round12' | 'round13'`, and `migrateGbV5StateBlob(bytes,
+  { mapperId })` inserts 40 zero bytes at `apuBase + 198`, shifts the tail and
+  recomputes the FNV-1a-32 checksum. Layout and MBC6 flash offset are detected
+  from plausibility (sample count ≤ 1<<20, WRAM size); corrupt old blobs are
+  still rejected and current round-13 blobs load unchanged.
 - **Serial/link cable**: the constructor option `onSerialByte(sent, received)`
   forwards the core's serial callback; `sendByte(byte)` completes a waiting
   external-clock transfer from the host; `connectSerial(other)` couples two
   `GbAdapter`s bit-for-bit full duplex and throws on a missing/foreign/self
   peer; `disconnectSerial()` uncouples both sides. `destroy()` drops the peer
-  reference. `serialLinked` reports the current coupling.
+  reference. `serialLinked` reports the current coupling. Round 13 adds the
+  constructor option `cableDelay` (0..65535 T-cycles, `GB_CABLE_DELAY_MAX`),
+  `setSerialCableDelay(ticks)`/`serialCableDelay`, `connectSerialRing(others)`
+  (2–4 adapters; each port sends to the next and receives from the previous,
+  one internal-clock member), `serialBridge`, `serialRing` and the optional
+  `onSerialRound(outgoing, members)` callback. Because the checked-in WASM
+  build exports neither `gb_serial_connect_ring` nor
+  `gb_set_serial_cable_delay` nor `gb_pcm`, 3-/4-core rings and non-zero
+  delays run over `JsSerialRingBridge`, which routes outgoing SB bytes between
+  the cores with the existing host serial functions (`_gb_bus_read`,
+  `_gb_bus_write`, `_gb_serial_send_byte`, `_gb_serial_connect`) and applies
+  the delay in T-cycles; a zero-delay pair still uses the C++ pair link.
+- **LinkCable ring** (`frontend/src/link-cable.js`): `ringTarget` (2–4),
+  `setRingSize(n)`, `addPartner(core)`, `setPartnerAt(slot, core)`,
+  `removePartner(slot)`, `clearPartners()`, `getPartnerSlots()`,
+  `getMemberCores()`, `isReady()`; `pairStats` has one entry per ring edge
+  (2 cores = 1 pair, 3 = 3, 4 = 4) with `aToB`, `bToA`, `transfers`, `lastA`,
+  `lastB`, and `memberStats` tracks each member. `notifyMember(index, sent,
+  received)` feeds per-member stats; bridge-backed links report each round
+  through `onSerialRound` so every ring edge is counted once.
+  `isCgbDoubleSpeedWithDmgPartner(mainGfx, partnerGfxList)` is the pure helper
+  behind the app's Doppeltempo-Hinweis (CGB double speed + DMG partner).
 - **Round 8/9/10 options and getters**: constructor option `sgb: true` enables
   the SGB receiver via `_gb_set_sgb` (DMG-based; commands need a user-supplied
   DMG boot ROM handshake; `bootRom` stays 256 bytes DMG / 2304 bytes CGB).
@@ -605,7 +660,10 @@ when a GB/GBC core is created); the selector shows them separately as
   descriptor still enables SGB (`sgb: true`), while the GBC descriptor does
   not.
 - **Test ROM buttons**: the app's link panel offers quick-load buttons for
-  the 12 round-7 GB/GBC test ROMs (`mbc5_large_test.gb`,
+  the round-13 ROMs (`apu_amp_lfsr_test.gb`, `apu_quirks_test.gb`,
+  `link_echo_cgb_master.gb`, `link_echo_cgb_slave.gb`; plus a **CGB Slave**
+  partner button) as well as the 12 round-7 GB/GBC test ROMs
+  (`mbc5_large_test.gb`,
   `double_speed_test.gb`, `ppu_timing_test.gb`, `ppu_stat_test.gb`,
   `apu_quirks_test.gb`, `oam_dma_test.gb`, `hdma_gdma_test.gb`,
   `boot_state_test.gb`, `ppu_fifo_test.gb`, `oam_bug_test.gb`,

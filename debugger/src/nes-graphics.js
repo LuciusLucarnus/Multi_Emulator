@@ -309,3 +309,112 @@ export function paletteSwatch(palette, index, paletteRgb) {
 export function backgroundPaletteColors(palette) {
   return [0, 1, 2, 3].map((i) => (palette[i] ?? 0) & 0x3f);
 }
+
+/** APU mixer channels shown in the debugger's APU Mixer tab. */
+export const APU_MIXER_CHANNELS = [
+  { id: 'pulse1', label: 'Pulse 1', max: 15 },
+  { id: 'pulse2', label: 'Pulse 2', max: 15 },
+  { id: 'triangle', label: 'Triangle', max: 15 },
+  { id: 'noise', label: 'Noise', max: 15 },
+  { id: 'dmc', label: 'DMC', max: 127 },
+  { id: 'pcm', label: 'MMC5 PCM', max: 255 },
+  { id: 'mix', label: 'Mix', max: 1 },
+];
+
+/** Convert a channel level (raw channel units or normalised 0..1) to a 0-100 % bar. */
+export function apuLevelPercent(channelId, value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  let normalized = numeric;
+  if (numeric > 1) {
+    const id = channelId === 'mmc5' ? 'pcm' : channelId;
+    const meta = APU_MIXER_CHANNELS.find((channel) => channel.id === id);
+    normalized = numeric / (meta ? meta.max : 1);
+  }
+  return Math.max(0, Math.min(100, Math.round(normalized * 100)));
+}
+
+/** Turn gfx.apuMixer into per-channel frame bars (last frames, oldest -> newest). */
+export function apuMixerSummary(mixer) {
+  if (!mixer || typeof mixer !== 'object') {
+    return { frames: 0, window: 60, rows: [] };
+  }
+  const history = Array.isArray(mixer.history) ? mixer.history : [];
+  const channelIds = Array.isArray(mixer.channels) && mixer.channels.length
+    ? mixer.channels
+    : APU_MIXER_CHANNELS.map((channel) => channel.id);
+  const peaks = mixer.peaks || {};
+  const lastEntry = mixer.last || (history.length ? history[history.length - 1] : null) || {};
+  const current = mixer.current || lastEntry || {};
+  const rows = APU_MIXER_CHANNELS.filter((channel) => channelIds.includes(channel.id)).map((channel) => {
+    const levels = history.map((entry) => {
+      const value = Number(entry && entry[channel.id]);
+      return Number.isFinite(value) ? Math.max(0, value) : 0;
+    });
+    const last = Number.isFinite(Number(lastEntry[channel.id])) ? Number(lastEntry[channel.id]) : (levels.length ? levels[levels.length - 1] : 0);
+    const peakRaw = Number(peaks[channel.id]);
+    const peak = Number.isFinite(peakRaw) && peakRaw > 0 ? peakRaw : (levels.length ? Math.max(...levels) : 0);
+    const cur = Number.isFinite(Number(current[channel.id])) ? Number(current[channel.id]) : last;
+    return {
+      id: channel.id,
+      label: channel.label,
+      levels,
+      last,
+      peak,
+      current: cur,
+      lastPct: apuLevelPercent(channel.id, last),
+      peakPct: apuLevelPercent(channel.id, peak),
+      currentPct: apuLevelPercent(channel.id, cur),
+    };
+  });
+  return { frames: history.length, window: Number(mixer.window) || 60, rows };
+}
+
+function hex2(value) {
+  return (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
+}
+
+/** Format one 256-byte ExRAM page as 16 hex rows ({address, bytes[16]}). */
+export function mmc5ExramPage(exram, page = 0) {
+  const data = exram || new Uint8Array(0);
+  const pages = Math.max(1, Math.ceil(data.length / 256));
+  const current = Math.max(0, Math.min(pages - 1, Math.floor(Number(page)) || 0));
+  const start = current * 256;
+  const end = Math.min(data.length, start + 256);
+  const rows = [];
+  for (let base = start; base < end; base += 16) {
+    const bytes = [];
+    for (let i = 0; i < 16 && base + i < end; i++) bytes.push(data[base + i] & 0xff);
+    rows.push({ address: base, bytes });
+  }
+  return { page: current, pages, start, end, rows };
+}
+
+/** Rows for the debugger's MMC5 tab: [name, value, description]. */
+export function mmc5SummaryRows(mmc5) {
+  if (!mmc5) return [['MMC5', 'not present', 'No MMC5 cartridge loaded (current mapper has no ExRAM/MMC5 registers).']];
+  const prgModes = ['32 KiB', '2×16 KiB', '16+8+8 KiB', '4×8 KiB'];
+  const chrModes = ['8 KiB', '4 KiB', '2 KiB', '1 KiB'];
+  const exramModes = ['extra nametable', 'extended attributes', 'CPU read/write', 'CPU read-only'];
+  const prgRegs = Array.isArray(mmc5.prgRegs) ? mmc5.prgRegs : [];
+  const prgRegText = prgRegs.map((value, i) => `$511${4 + i}=$${hex2(value)}`).join(' ');
+  const slots = Array.isArray(mmc5.prgSlots) ? mmc5.prgSlots : [];
+  const slotText = slots.map((slot) => `$${(slot.address || (0x8000 + slot.slot * 0x2000)).toString(16).toUpperCase()}:${slot.ram ? `RAM#${slot.ramBank}` : `ROM#${slot.romBank}`}`).join(' · ');
+  const chrRegs = Array.isArray(mmc5.chrRegisters) ? mmc5.chrRegisters : [];
+  const chrText = (list, start) => list.map((value, i) => `$512${(start + i).toString(16).toUpperCase()}=${value & 0x3ff}`).join(' ');
+  const split = mmc5.split || {};
+  const irq = mmc5.irq || {};
+  const pcm = mmc5.pcm || {};
+  const mult = mmc5.multiplier || {};
+  return [
+    ['Mapper', `${mmc5.variant || 'MMC5'} · PRG ${prgModes[mmc5.prgMode] ?? `mode ${mmc5.prgMode}`}`, `PRG mode ${mmc5.prgMode} (${prgModes[mmc5.prgMode] ?? '?'}) · CHR mode ${mmc5.chrMode} (${chrModes[mmc5.chrMode] ?? '?'}) · ExRAM mode ${mmc5.exramMode} (${exramModes[mmc5.exramMode] ?? '?'}) · ${mmc5.prgBanks} PRG banks / ${mmc5.chrBanks} CHR banks`],
+    ['PRG regs', prgRegText || '—', 'MMC5 PRG bank registers $5114-$5117 (bit 7 = PRG-RAM select in modes 1-3)'],
+    ['PRG slots', slotText || '—', `$8000-$FFFF mapping · PRG-RAM at $6000-$7FFF bank ${mmc5.wramBase ?? 0} · writable ${mmc5.prgRamWritable ? 'yes' : 'no'} ($5102=${mmc5.ramProtect1}, $5103=${mmc5.ramProtect2})`],
+    ['CHR regs', chrText(chrRegs.slice(0, 8), 0) || '—', `$5120-$5127 (sprites/BG) · high bank bits $5130=${mmc5.chrHigh ?? 0} · last set ${mmc5.lastChrSet ? '8-11' : '0-7'}`],
+    ['CHR regs 2', chrText(chrRegs.slice(8, 12), 8) || '—', '$5128-$512B (8×16 BG set) · 10-bit bank values, high bits from $5130'],
+    ['Split', split.enabled ? (split.right ? 'right side' : 'left side') : 'off', `split ${split.enabled ? 'enabled' : 'disabled'} · threshold ${split.threshold ?? 0} tile column · scroll ${split.scroll ?? 0} · bank ${split.bank ?? 0} · PPU line ${split.scanline ?? 0} -> ExRAM row ${split.y ?? 0} · active on current line/column ${split.active ? 'yes' : 'no'}`],
+    ['IRQ', irq.line ? 'asserted' : 'clear', `target scanline ${irq.target ?? 0} ($5203) · enabled ${irq.enabled ? 'yes' : 'no'} · pending ${irq.pending ? 'yes' : 'no'} · in frame ${irq.inFrame ? 'yes' : 'no'} · scanline counter ${irq.scanlineCounter ?? 0} · $5204=$${hex2(irq.status5204 ?? 0)} · PCM IRQ ${irq.pcmIrqEnabled ? 'enabled' : 'off'}${irq.pcmIrqTripped ? ' (tripped)' : ''}`],
+    ['PCM / mult', `PCM $${hex2(pcm.value ?? 0)} · ${pcm.mode ? 'read mode' : 'write mode'}`, `$5011 DAC level ${pcm.level ?? 0}/255 · $5015 sound enable $${hex2(pcm.soundEnable ?? 0)} · multiplier ${mult.a ?? 0}×${mult.b ?? 0}=${mult.product ?? 0}`],
+    ['Nametables', Array.isArray(mmc5.ntMap) ? mmc5.ntMap.map((v) => `$${(v & 0xff).toString(16).toUpperCase().padStart(2, '0')}`).join(' ') : '—', `$5105 nametable mapping (CIRAM/ExRAM/fill) · fill tile $${hex2(mmc5.fillTile ?? 0)} · fill attr $${hex2(mmc5.fillAttr ?? 0)}`],
+  ];
+}

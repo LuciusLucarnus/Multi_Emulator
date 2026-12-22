@@ -10,6 +10,11 @@ import {
   nesReadNametable,
   paletteSwatch,
   backgroundPaletteColors,
+  APU_MIXER_CHANNELS,
+  apuLevelPercent,
+  apuMixerSummary,
+  mmc5ExramPage,
+  mmc5SummaryRows,
   PATTERN_SIZE,
   SCREEN_WIDTH,
   SCREEN_HEIGHT,
@@ -428,4 +433,121 @@ test('backgroundPaletteColors and paletteSwatch follow the NES palette layout', 
   assert.equal(paletteSwatch(palette, 0x31, NES_PALETTE_RGB).nes, 0x2a, 'index wraps at 32 entries ($31 -> $11)');
   assert.equal(paletteSwatch(new Uint8Array([0xff]), 0, NES_PALETTE_RGB).nes, 0x3f, 'masked to 6 bits');
   assert.equal(bytesEqual(RGB, RGB), true);
+});
+
+test('APU mixer helpers convert levels to bars and summarise history rows', () => {
+  assert.deepEqual(APU_MIXER_CHANNELS.map((c) => c.id), ['pulse1', 'pulse2', 'triangle', 'noise', 'dmc', 'pcm', 'mix']);
+  assert.equal(apuLevelPercent('pulse1', 0), 0);
+  assert.equal(apuLevelPercent('pulse1', 15), 100);
+  assert.equal(apuLevelPercent('pulse1', 0.5), 50);
+  assert.equal(apuLevelPercent('dmc', 64), 50);
+  assert.equal(apuLevelPercent('pcm', 0.25), 25);
+  assert.equal(apuLevelPercent('mmc5', 128), 50, 'raw 0-255 levels use the pcm channel max');
+  assert.equal(apuLevelPercent('mix', 1.25), 100, 'clamped to 100%');
+  assert.equal(apuLevelPercent('pulse1', -2), 0);
+  assert.equal(apuLevelPercent('pulse1', Number.NaN), 0);
+
+  const empty = apuMixerSummary(null);
+  assert.deepEqual(empty, { frames: 0, window: 60, rows: [] });
+  const mixer = {
+    window: 60,
+    channels: ['pulse1', 'mix'],
+    peaks: { pulse1: 1 },
+    current: { pulse1: 0.5, mix: 0.6 },
+    last: { pulse1: 0.25, mix: 0.4 },
+    history: [
+      { frame: 0, pulse1: 0.5, mix: 0.8 },
+      { frame: 1, pulse1: 1, mix: 0.9 },
+      { frame: 2, pulse1: -0.2, mix: 0.0 },
+    ],
+  };
+  const summary = apuMixerSummary(mixer);
+  assert.equal(summary.frames, 3);
+  assert.equal(summary.window, 60);
+  assert.deepEqual(summary.rows.map((r) => r.id), ['pulse1', 'mix']);
+  const p1 = summary.rows[0];
+  assert.equal(p1.label, 'Pulse 1');
+  assert.deepEqual(p1.levels, [0.5, 1, 0]);
+  assert.equal(p1.last, 0.25);
+  assert.equal(p1.lastPct, 25);
+  assert.equal(p1.peak, 1);
+  assert.equal(p1.peakPct, 100);
+  assert.equal(p1.current, 0.5);
+  assert.equal(p1.currentPct, 50);
+  const mix = summary.rows[1];
+  assert.equal(mix.peak, 0.9, 'peak falls back to the history maximum');
+  assert.equal(mix.peakPct, 90);
+  assert.equal(mix.currentPct, 60);
+});
+
+test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and IRQ', () => {
+  const exram = new Uint8Array(1024);
+  for (let i = 0; i < exram.length; i++) exram[i] = i & 0xff;
+  const page0 = mmc5ExramPage(exram, 0);
+  assert.equal(page0.pages, 4);
+  assert.equal(page0.page, 0);
+  assert.equal(page0.start, 0);
+  assert.equal(page0.end, 256);
+  assert.equal(page0.rows.length, 16);
+  assert.equal(page0.rows[0].address, 0);
+  assert.deepEqual(page0.rows[0].bytes, Array.from({ length: 16 }, (_, i) => i));
+  assert.equal(page0.rows[15].address, 240);
+  const page2 = mmc5ExramPage(exram, 2);
+  assert.equal(page2.page, 2);
+  assert.equal(page2.start, 512);
+  assert.equal(page2.rows[0].bytes[0], 0);
+  assert.equal(mmc5ExramPage(exram, 99).page, 3, 'page clamped to the last page');
+  assert.equal(mmc5ExramPage(exram, -5).page, 0);
+  assert.equal(mmc5ExramPage(new Uint8Array(20), 0).rows.length, 2);
+  assert.equal(mmc5ExramPage(new Uint8Array(20), 0).rows[1].bytes.length, 4);
+  assert.equal(mmc5ExramPage(null, 0).pages, 1);
+  assert.deepEqual(mmc5ExramPage(null, 0).rows, []);
+
+  const absent = mmc5SummaryRows(null);
+  assert.equal(absent.length, 1);
+  assert.equal(absent[0][0], 'MMC5');
+  assert.equal(absent[0][1], 'not present');
+
+  const mmc5 = {
+    variant: 'MMC5', prgMode: 2, chrMode: 3, exramMode: 1, prgBanks: 32, chrBanks: 16,
+    prgRegs: [0, 1, 2, 0x84],
+    prgSlots: [
+      { slot: 0, address: 0x8000, ram: false, romBank: 0, ramBank: 0 },
+      { slot: 1, address: 0xa000, ram: false, romBank: 1, ramBank: 0 },
+      { slot: 2, address: 0xc000, ram: true, romBank: 0, ramBank: 2 },
+      { slot: 3, address: 0xe000, ram: false, romBank: 3, ramBank: 0 },
+    ],
+    wramBase: 2, prgRamWritable: true, ramProtect1: 2, ramProtect2: 1,
+    chrRegisters: Array.from({ length: 12 }, (_, i) => i + 1), chrHigh: 1, lastChrSet: true,
+    split: { enabled: true, right: true, threshold: 20, scroll: 5, bank: 3, scanline: 100, y: 50, active: true },
+    irq: { target: 120, enabled: true, pending: true, inFrame: true, scanlineCounter: 7, line: true, pcmIrqEnabled: true, pcmIrqTripped: false, status5204: 0xc0 },
+    pcm: { value: 0x55, mode: 0, soundEnable: 0x03, level: 85 },
+    multiplier: { a: 7, b: 9, product: 63 },
+    ntMap: [0x01, 0x02, 0x03, 0x00], fillTile: 0xab, fillAttr: 0xcd,
+  };
+  const rows = Object.fromEntries(mmc5SummaryRows(mmc5).map((row) => [row[0], row]));
+  assert.equal(rows.Mapper[1], 'MMC5 · PRG 16+8+8 KiB');
+  assert.match(rows.Mapper[2], /ExRAM mode 1 \(extended attributes\)/);
+  assert.match(rows['PRG regs'][1], /\$5114=\$00 \$5115=\$01 \$5116=\$02 \$5117=\$84/);
+  assert.match(rows['PRG slots'][1], /\$8000:ROM#0/);
+  assert.match(rows['PRG slots'][1], /\$C000:RAM#2/);
+  assert.match(rows['PRG slots'][2], /PRG-RAM at \$6000-\$7FFF bank 2 · writable yes/);
+  assert.match(rows['CHR regs'][1], /\$5120=1 /);
+  assert.match(rows['CHR regs 2'][1], /\$5128=9 /);
+  assert.equal(rows.Split[1], 'right side');
+  assert.match(rows.Split[2], /threshold 20 tile column/);
+  assert.match(rows.Split[2], /PPU line 100 -> ExRAM row 50/);
+  assert.match(rows.Split[2], /active on current line\/column yes/);
+  assert.equal(rows.IRQ[1], 'asserted');
+  assert.match(rows.IRQ[2], /target scanline 120/);
+  assert.match(rows.IRQ[2], /\$5204=\$C0/);
+  assert.equal(rows['PCM / mult'][1], 'PCM $55 · write mode');
+  assert.match(rows['PCM / mult'][2], /DAC level 85\/255/);
+  assert.match(rows['PCM / mult'][2], /multiplier 7×9=63/);
+  assert.match(rows.Nametables[1], /\$01 \$02 \$03 \$00/);
+  assert.match(rows.Nametables[2], /fill tile \$AB/);
+  const disabled = mmc5SummaryRows({ ...mmc5, split: { ...mmc5.split, enabled: false }, irq: { ...mmc5.irq, line: false } });
+  const disabledRows = Object.fromEntries(disabled.map((row) => [row[0], row]));
+  assert.equal(disabledRows.Split[1], 'off');
+  assert.equal(disabledRows.IRQ[1], 'clear');
 });
