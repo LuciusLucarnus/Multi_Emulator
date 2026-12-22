@@ -59,13 +59,15 @@ export class MemoryBus {
     address = address & (this.size - 1 >= 0xffff ? 0xffff : this.size - 1);
     const region = this.findRegion(address);
     if (!region || typeof region.device.read !== 'function') return this.openBusValue;
-    const value = region.device.read(address - region.start, address);
-    return value & 0xff;
+    const value = region.device.read(address - region.start, address) & 0xff;
+    this.openBusValue = value;
+    return value;
   }
 
   write8(address, value) {
     address = address & (this.size - 1 >= 0xffff ? 0xffff : this.size - 1);
     value &= 0xff;
+    this.openBusValue = value;
     const region = this.findRegion(address);
     if (!region || typeof region.device.write !== 'function') return;
     region.device.write(address - region.start, address, value);

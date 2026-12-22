@@ -64,10 +64,13 @@ const FRAME_INTERVALS_5 = [7456, 7458, 7456, 7454, 7458];
 /**
  * Nesdev nonlinear APU mixer, exposed for tests and callers. The optional
  * sixth argument is an external 8-bit PCM channel (MMC5 $5011) added to the
- * TND term with the same full-scale weight as the 7-bit DMC level.
+ * TND term with the same full-scale weight as the 7-bit DMC level. The
+ * optional seventh and eighth arguments are the two MMC5 pulse outputs
+ * (0..15 each); they join the pulse sum with the same weight as the APU
+ * pulse channels. Calls with five or six arguments are unchanged.
  */
-export function mixChannels(pulse1, pulse2, triangle, noise, dmc, pcm = 0) {
-  const pulse = pulse1 + pulse2;
+export function mixChannels(pulse1, pulse2, triangle, noise, dmc, pcm = 0, mmc5Pulse1 = 0, mmc5Pulse2 = 0) {
+  const pulse = pulse1 + pulse2 + mmc5Pulse1 + mmc5Pulse2;
   const pulseOut = pulse === 0 ? 0 : 95.88 / (8128 / pulse + 100);
   const tnd = triangle / 8227 + noise / 12241 + dmc / 22638 + ((pcm & 0xff) / 255) * (127 / 22638);
   const tndOut = tnd === 0 ? 0 : 159.79 / (1 / tnd + 100);
@@ -775,7 +778,11 @@ export class Apu {
     this.readMemory = null;
     /** CPU stall cycles reported by DMC DMA transactions, consumed by Nes. */
     this.cpuStallCycles = 0;
-    /** Optional external audio level callback (0..255), wired by Nes for MMC5 PCM. */
+    /**
+     * Optional external audio callback, wired by Nes for MMC5 audio. It may
+     * return a numeric 8-bit PCM level (legacy) or an object
+     * `{ pcm, pulse1, pulse2 }` with the PCM level and both MMC5 pulse outputs.
+     */
     this.externalAudio = null;
     this.pulse1 = new PulseChannel(this, true);
     this.pulse2 = new PulseChannel(this, false);
@@ -983,7 +990,7 @@ export class Apu {
     this.framePendingFireAt = now + ((now & 1) === 0 ? 3 : 4);
   }
 
-  resetFrameSequencer(resetTime, mode5, { enablePreIrq = true } = {}) {
+  resetFrameSequencer(resetTime, mode5, { enablePreIrq = true, clockImmediate = true } = {}) {
     this.frameMode5 = !!mode5;
     this.frameStep = 0;
     this.frameResetAt = resetTime;
@@ -993,8 +1000,9 @@ export class Apu {
     this.frameTimer.period = this.frameMode5 ? FRAME_SEQUENCER_5_STEP_PERIOD : FRAME_SEQUENCER_4_STEP_PERIOD;
     this.frameTimer.elapsed = 0;
     this.frameTimerElapsed = 0;
-    if (this.frameMode5) {
-      // Writing bit 7 set clocks quarter + half frame once after the reset.
+    if (this.frameMode5 && clockImmediate) {
+      // Writing $4017 with bit 7 set clocks quarter + half frame once after
+      // the 3/4-cycle reset delay (envelopes/linear counter and length/sweep).
       this.clockQuarterFrame();
       this.clockHalfFrame();
     }
@@ -1056,7 +1064,17 @@ export class Apu {
 
   /** Current mixed output, roughly 0..1. */
   mix() {
-    const pcm = typeof this.externalAudio === 'function' ? this.externalAudio() : 0;
+    let pcm = 0;
+    let mmc5Pulse1 = 0;
+    let mmc5Pulse2 = 0;
+    const external = typeof this.externalAudio === 'function' ? this.externalAudio() : 0;
+    if (typeof external === 'number') {
+      pcm = external;
+    } else if (external && typeof external === 'object') {
+      pcm = external.pcm ?? 0;
+      mmc5Pulse1 = external.pulse1 ?? 0;
+      mmc5Pulse2 = external.pulse2 ?? 0;
+    }
     return mixChannels(
       this.pulse1.output,
       this.pulse2.output,
@@ -1064,6 +1082,8 @@ export class Apu {
       this.noise.output,
       this.dmc.output,
       pcm,
+      mmc5Pulse1,
+      mmc5Pulse2,
     );
   }
 
@@ -1137,7 +1157,12 @@ export class Apu {
       this.framePendingValue = null;
       this.framePendingFireAt = null;
       this.frameResetAt = this.clock.cycles;
-      this.resetFrameSequencer(this.clock.cycles, this.frameMode5, { enablePreIrq: false });
+      // Do not generate the 5-step immediate quarter/half clock while loading:
+      // that write-only side effect must not mutate restored envelope/length/sweep state.
+      this.resetFrameSequencer(this.clock.cycles, this.frameMode5, {
+        enablePreIrq: false,
+        clockImmediate: false,
+      });
       this.frameStep = Math.min(state.frameStep ?? 0, this.frameMode5 ? 4 : 3);
     }
     this.sampleBuffer.length = 0;

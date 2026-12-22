@@ -40,21 +40,141 @@
  * - $5205/$5206 are the 8x8->16 multiplier operands and product bytes.
  * - $5010/$5011 implement the 8-bit PCM DAC in write mode and read-mode PCM
  *   sampling from $8000-$BFFF; writing/reading $00 trips the PCM IRQ, read
- *   $5010 reports and acknowledges it. $5015 stores/returns the two MMC5
- *   pulse enable/status bits (the MMC5 pulse tone generators themselves are
- *   not mixed; only the PCM channel is added to the APU mixer).
+ *   $5010 reports and acknowledges it. $5000-$5007 implement the two MMC5
+ *   pulse channels (no sweep, 240 Hz envelope/length clocked at M2/7424,
+ *   length lookup table shared with the APU, phase reset on $5003/$5007).
+ *   $5015 enables the pulses on write and returns the two length-counter
+ *   status bits (bits 0-1, like APU $4015) on read. Both pulse outputs are
+ *   fed into the APU pulse mixer term through the external-audio hook.
+ * - MMC5A registers ($5207-$520A, $5800-$5BFF): $5207 configures the CL3/
+ *   SL3 pin directions/functions, $5208 reads/writes the pin outputs,
+ *   $5209/$520A form a 16-bit CPU-cycle hardware timer with its own IRQ flag
+ *   (read $5209 acknowledges), and $5800-$5BFF reads return open bus while
+ *   writes strobe the pins when their $5207 function bits are set.
  *
  * Known simplifications: PRG-RAM is presented as a contiguous superset of up
- * to 64 KiB (selected banks wrap modulo the available RAM); open bus values
- * are returned as 0; MMC5 pulse waveform generation and MMC5A-only registers
- * ($5207-$520A, $5800-$5BFF) are not modelled; the scanline IRQ uses scanline
- * boundaries from the PPU rather than every individual PPU read pattern, and
+ * to 64 KiB (selected banks wrap modulo the available RAM); MMC5A external
+ * pin inputs are modelled as 0; the scanline IRQ uses scanline boundaries
+ * from the PPU rather than every individual PPU read pattern, and
  * CPU-cycle-exact in-frame clearing (three idle M2 rises) is approximated at
  * vblank/rendering boundaries.
  */
 import { Mapper, registerMapper } from './Mapper.js';
+import { DUTY_TABLE, LENGTH_TABLE } from './Apu.js';
 
 const ATTRIB_BY_PALETTE = [0x00, 0x55, 0xaa, 0xff];
+const MMC5_ENVELOPE_PERIOD = 7424; // M2 / 7424 (~241 Hz, shared with length)
+
+/** One MMC5 pulse channel: duty + envelope + length, no sweep. */
+class Mmc5Pulse {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.enabled = false;
+    this.duty = 0;
+    this.dutyIndex = 0;
+    this.period = 0;
+    this.timerElapsed = 0;
+    this.length = 0;
+    this.lengthHalt = false;
+    this.envelope = { start: false, loop: false, constant: false, volume: 0, divider: 0, decay: 0 };
+  }
+
+  write(reg, value) {
+    value &= 0xff;
+    switch (reg) {
+      case 0: {
+        this.duty = (value >> 6) & 3;
+        this.lengthHalt = (value & 0x20) !== 0;
+        const env = this.envelope;
+        env.loop = (value & 0x20) !== 0;
+        env.constant = (value & 0x10) !== 0;
+        env.volume = value & 0x0f;
+        break;
+      }
+      case 1:
+        // $5001 is not implemented: the MMC5 pulses have no sweep unit.
+        break;
+      case 2:
+        this.period = (this.period & 0x0700) | value;
+        break;
+      case 3:
+        this.period = (this.period & 0x00ff) | ((value & 0x07) << 8);
+        if (this.enabled) this.length = LENGTH_TABLE[(value >> 3) & 0x1f];
+        this.envelope.start = true;
+        this.dutyIndex = 0;
+        break;
+      default:
+        break;
+    }
+  }
+
+  setEnabled(enabled) {
+    this.enabled = !!enabled;
+    if (!this.enabled) this.length = 0;
+  }
+
+  clockEnvelope() {
+    const env = this.envelope;
+    if (env.start) {
+      env.start = false;
+      env.decay = 15;
+      env.divider = env.volume;
+    } else if (env.divider === 0) {
+      env.divider = env.volume;
+      if (env.decay > 0) env.decay--;
+      else if (env.loop) env.decay = 15;
+    } else {
+      env.divider--;
+    }
+  }
+
+  clockLength() {
+    if (!this.lengthHalt && this.length > 0) this.length--;
+  }
+
+  tick(cycles) {
+    this.timerElapsed += cycles;
+    const periodCycles = Math.max(2, (this.period + 1) * 2);
+    while (this.timerElapsed >= periodCycles) {
+      this.timerElapsed -= periodCycles;
+      this.dutyIndex = (this.dutyIndex + 1) & 7;
+    }
+  }
+
+  get output() {
+    if (!this.enabled || this.length === 0) return 0;
+    if (!DUTY_TABLE[this.duty][this.dutyIndex]) return 0;
+    return this.envelope.constant ? this.envelope.volume : this.envelope.decay;
+  }
+
+  saveState() {
+    return {
+      enabled: this.enabled,
+      duty: this.duty,
+      dutyIndex: this.dutyIndex,
+      period: this.period,
+      timerElapsed: this.timerElapsed,
+      length: this.length,
+      lengthHalt: this.lengthHalt,
+      envelope: { ...this.envelope },
+    };
+  }
+
+  loadState(state) {
+    if (!state) return;
+    this.enabled = !!state.enabled;
+    this.duty = state.duty ?? 0;
+    this.dutyIndex = state.dutyIndex ?? 0;
+    this.period = state.period ?? 0;
+    this.timerElapsed = state.timerElapsed ?? 0;
+    this.length = state.length ?? 0;
+    this.lengthHalt = !!state.lengthHalt;
+    if (state.envelope) this.envelope = { ...this.envelope, ...state.envelope };
+  }
+}
 
 export class Mapper5 extends Mapper {
   constructor(cartridge) {
@@ -76,6 +196,10 @@ export class Mapper5 extends Mapper {
     this.variant = this.submapper === 1 ? 'MMC5A' : 'MMC5';
     this.isMmc5a = this.submapper === 1;
     this.ppu = null;
+    /** Optional CPU open-bus source wired by Nes (returns the last bus byte). */
+    this.openBus = null;
+    this.pulse1 = new Mmc5Pulse();
+    this.pulse2 = new Mmc5Pulse();
 
     this.ciram = new Uint8Array(0x800);
     this.exram = new Uint8Array(0x400);
@@ -114,13 +238,21 @@ export class Mapper5 extends Mapper {
     this.irqEnabled = false;
     this.inFrame = false;
     this.scanlineCounter = 0;
-    this.mult1 = 0;
-    this.mult2 = 0;
+    this.mult1 = this.isMmc5a ? 0xff : 0;
+    this.mult2 = this.isMmc5a ? 0xff : 0;
     this.pcmValue = 0;
     this.pcmMode = 0;
     this.pcmIrqEnabled = false;
     this.pcmIrqTripped = false;
     this.soundEnable = 0;
+    this.audioCycleAccumulator = 0;
+    this.pulse1.reset();
+    this.pulse2.reset();
+    this.mmc5aPortControl = 0xc0;
+    this.mmc5aPortData = 0;
+    this.mmc5aTimerValue = 0;
+    this.mmc5aTimerRunning = false;
+    this.mmc5aTimerIrqFlag = false;
     this.exByte = 0;
     this.ciram.fill(0);
     this.exram.fill(0);
@@ -128,12 +260,73 @@ export class Mapper5 extends Mapper {
   }
 
   get irqLine() {
-    return (this.irqPending && this.irqEnabled) || (this.pcmIrqTripped && this.pcmIrqEnabled);
+    return (
+      (this.irqPending && this.irqEnabled) ||
+      (this.pcmIrqTripped && this.pcmIrqEnabled) ||
+      (this.isMmc5a && this.mmc5aTimerIrqFlag)
+    );
   }
 
   /** Current PCM DAC level (0..255) for the APU external-audio hook. */
   get audioLevel() {
     return this.pcmValue;
+  }
+
+  /** Current MMC5 pulse output levels (0..15 each) for the APU mixer. */
+  get pulse1Output() {
+    return this.pulse1.output;
+  }
+
+  get pulse2Output() {
+    return this.pulse2.output;
+  }
+
+  /** Combined audio state consumed by Apu.mix() through externalAudio. */
+  get audioMix() {
+    return { pcm: this.pcmValue, pulse1: this.pulse1.output, pulse2: this.pulse2.output };
+  }
+
+  /** Current CPU open-bus byte (0 when no bus is wired, e.g. unit tests). */
+  readOpenBus() {
+    return typeof this.openBus === 'function' ? this.openBus() & 0xff : 0;
+  }
+
+  /** Advance MMC5 audio and MMC5A hardware timer by CPU cycles. */
+  advanceCpuCycles(cycles) {
+    if (!(cycles > 0)) return;
+    this.pulse1.tick(cycles);
+    this.pulse2.tick(cycles);
+    this.audioCycleAccumulator += cycles;
+    while (this.audioCycleAccumulator >= MMC5_ENVELOPE_PERIOD) {
+      this.audioCycleAccumulator -= MMC5_ENVELOPE_PERIOD;
+      this.pulse1.clockEnvelope();
+      this.pulse1.clockLength();
+      this.pulse2.clockEnvelope();
+      this.pulse2.clockLength();
+    }
+    if (this.isMmc5a && this.mmc5aTimerRunning) {
+      if (cycles >= this.mmc5aTimerValue) {
+        this.mmc5aTimerValue = 0;
+        this.mmc5aTimerRunning = false;
+        this.mmc5aTimerIrqFlag = true;
+      } else {
+        this.mmc5aTimerValue -= cycles;
+      }
+    }
+  }
+
+  /** CL3/SL3 pin readback for MMC5A $5208. */
+  readMmc5aPorts() {
+    const control = this.mmc5aPortControl;
+    const cl3Function = (control & 0x01) !== 0;
+    const sl3Function = (control & 0x02) !== 0;
+    const cl3Input = (control & 0x40) !== 0;
+    const sl3Input = (control & 0x80) !== 0;
+    const cl3Output = (this.mmc5aPortData & 0x40) !== 0 ? 1 : 0;
+    const sl3Output = (this.mmc5aPortData & 0x80) !== 0 ? 1 : 0;
+    const cl3 = cl3Function ? 1 : cl3Input ? 0 : cl3Output;
+    const sl3 = sl3Function ? 1 : sl3Input ? 0 : sl3Output;
+    return (sl3 << 7) | (cl3 << 6);
   }
 
   /** PRG slot bookkeeping: which register controls each 8 KiB CPU slot. */
@@ -167,7 +360,7 @@ export class Mapper5 extends Mapper {
 
   readPrgRamBank(bank, offset) {
     const ram = this.cartridge.prgRam;
-    if (!ram || ram.length === 0) return 0;
+    if (!ram || ram.length === 0) return this.readOpenBus();
     const ramBanks = Math.max(1, Math.floor(ram.length / 0x2000));
     const index = ((bank % ramBanks) * 0x2000 + (offset & 0x1fff)) % ram.length;
     return ram[index];
@@ -218,7 +411,8 @@ export class Mapper5 extends Mapper {
         return result;
       }
       case 0x5015:
-        return this.soundEnable & 0x03;
+        // Like APU $4015, read returns the two length-counter status bits.
+        return (this.pulse1.length > 0 ? 0x01 : 0) | (this.pulse2.length > 0 ? 0x02 : 0);
       case 0x5204: {
         const result = (this.irqPending ? 0x80 : 0) | (this.inFrame ? 0x40 : 0);
         this.irqPending = false;
@@ -228,11 +422,24 @@ export class Mapper5 extends Mapper {
         return (this.mult1 * this.mult2) & 0xff;
       case 0x5206:
         return ((this.mult1 * this.mult2) >> 8) & 0xff;
+      case 0x5208:
+        if (!this.isMmc5a) return this.readOpenBus();
+        return this.readMmc5aPorts() | (this.readOpenBus() & 0x3f);
+      case 0x5209: {
+        if (!this.isMmc5a) return this.readOpenBus();
+        // While the timer runs, the status bit reads 0.
+        const flag = this.mmc5aTimerIrqFlag && !this.mmc5aTimerRunning;
+        const result = (flag ? 0x80 : 0) | (this.readOpenBus() & 0x7f);
+        this.mmc5aTimerIrqFlag = false;
+        return result;
+      }
       default:
         if (address >= 0x5c00 && address <= 0x5fff) {
-          return (this.exramMode & 0x02) ? this.exram[address & 0x3ff] : 0;
+          return (this.exramMode & 0x02) ? this.exram[address & 0x3ff] : this.readOpenBus();
         }
-        return 0;
+        // Write-only registers, $5800-$5BFF and unmapped MMC5 ranges return
+        // the last value on the CPU data bus (open bus).
+        return this.readOpenBus();
     }
   }
 
@@ -267,6 +474,8 @@ export class Mapper5 extends Mapper {
         break;
       case 0x5015:
         this.soundEnable = value & 0x03;
+        this.pulse1.setEnabled((this.soundEnable & 0x01) !== 0);
+        this.pulse2.setEnabled((this.soundEnable & 0x02) !== 0);
         break;
       case 0x5100:
         this.prgMode = value & 0x03;
@@ -332,11 +541,33 @@ export class Mapper5 extends Mapper {
       case 0x5206:
         this.mult2 = value;
         break;
+      case 0x5207:
+        if (this.isMmc5a) this.mmc5aPortControl = value & 0xc3;
+        break;
+      case 0x5208:
+        if (this.isMmc5a) this.mmc5aPortData = value & 0xc0;
+        break;
+      case 0x5209:
+        if (this.isMmc5a) {
+          this.mmc5aTimerValue = (this.mmc5aTimerValue & 0xff00) | value;
+          this.mmc5aTimerRunning = this.mmc5aTimerValue !== 0;
+        }
+        break;
+      case 0x520a:
+        if (this.isMmc5a) {
+          this.mmc5aTimerValue = (this.mmc5aTimerValue & 0x00ff) | (value << 8);
+        }
+        break;
       default:
         if (address >= 0x5120 && address <= 0x512b) {
           this.writeChrBank(address - 0x5120, value);
-        } else if (address >= 0x5000 && address <= 0x5007) {
-          // MMC5 pulse channels are not generated; writes are ignored.
+        } else if (address >= 0x5000 && address <= 0x5003) {
+          this.pulse1.write(address - 0x5000, value);
+        } else if (address >= 0x5004 && address <= 0x5007) {
+          this.pulse2.write(address - 0x5004, value);
+        } else if (this.isMmc5a && address >= 0x5800 && address <= 0x5bff) {
+          // MMC5A peripheral pin strobe range: no built-in storage, reads
+          // return open bus; writes pulse CL3/SL3 when enabled in $5207.
         }
         break;
     }
@@ -366,6 +597,7 @@ export class Mapper5 extends Mapper {
       this.pcmIrqTripped = true;
     } else {
       this.pcmValue = value & 0xff;
+      this.pcmIrqTripped = false;
     }
   }
 
@@ -590,6 +822,14 @@ export class Mapper5 extends Mapper {
       pcmIrqEnabled: this.pcmIrqEnabled,
       pcmIrqTripped: this.pcmIrqTripped,
       soundEnable: this.soundEnable,
+      audioCycleAccumulator: this.audioCycleAccumulator,
+      pulse1: this.pulse1.saveState(),
+      pulse2: this.pulse2.saveState(),
+      mmc5aPortControl: this.mmc5aPortControl,
+      mmc5aPortData: this.mmc5aPortData,
+      mmc5aTimerValue: this.mmc5aTimerValue,
+      mmc5aTimerRunning: this.mmc5aTimerRunning,
+      mmc5aTimerIrqFlag: this.mmc5aTimerIrqFlag,
       exByte: this.exByte,
       ciram: Array.from(this.ciram),
       exram: Array.from(this.exram),
@@ -628,6 +868,24 @@ export class Mapper5 extends Mapper {
     this.pcmIrqEnabled = state.pcmIrqEnabled ?? false;
     this.pcmIrqTripped = state.pcmIrqTripped ?? false;
     this.soundEnable = state.soundEnable ?? 0;
+    this.audioCycleAccumulator = state.audioCycleAccumulator ?? 0;
+    if (state.pulse1) {
+      this.pulse1.loadState(state.pulse1);
+    } else {
+      this.pulse1.reset();
+      this.pulse1.setEnabled((this.soundEnable & 0x01) !== 0);
+    }
+    if (state.pulse2) {
+      this.pulse2.loadState(state.pulse2);
+    } else {
+      this.pulse2.reset();
+      this.pulse2.setEnabled((this.soundEnable & 0x02) !== 0);
+    }
+    this.mmc5aPortControl = state.mmc5aPortControl ?? 0xc0;
+    this.mmc5aPortData = state.mmc5aPortData ?? 0;
+    this.mmc5aTimerValue = state.mmc5aTimerValue ?? 0;
+    this.mmc5aTimerRunning = state.mmc5aTimerRunning ?? false;
+    this.mmc5aTimerIrqFlag = state.mmc5aTimerIrqFlag ?? false;
     this.exByte = state.exByte ?? 0;
     if (state.ciram) this.ciram.set(state.ciram);
     if (state.exram) this.exram.set(state.exram);

@@ -59,7 +59,7 @@ test('MemoryBus unmap removes a region and reset calls device.reset once', () =>
   bus.reset();
   assert.equal(resets, 1, 'shared device reset only once');
   assert.equal(bus.unmap(regionA), true);
-  assert.equal(bus.read8(0x05), 0);
+  assert.equal(bus.read8(0x05), 7, 'unmapped reads return the last byte on the bus');
   assert.equal(bus.read8(0x15), 7);
   assert.equal(bus.unmap(regionA), false);
 });
