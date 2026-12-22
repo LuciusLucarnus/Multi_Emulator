@@ -88,6 +88,20 @@ import {
 } from './Mapper69.js';
 import { Mapper71 } from './Mapper71.js';
 import {
+  Mapper75,
+  VRC1_PRG_BANK_SIZE,
+  VRC1_CHR_BANK_SIZE,
+  VRC1_MAX_PRG_SIZE,
+  VRC1_MAX_CHR_SIZE,
+} from './Mapper75.js';
+import {
+  Mapper78,
+  IREM78_PRG_BANK_SIZE,
+  IREM78_CHR_BANK_SIZE,
+  IREM78_MAX_PRG_SIZE,
+  IREM78_MAX_CHR_SIZE,
+} from './Mapper78.js';
+import {
   Mapper85,
   Vrc7Audio,
   Vrc7Channel,
@@ -110,6 +124,12 @@ import {
   timingForRegion,
 } from './Timing.js';
 import { RewindBuffer, DEFAULT_REWIND_SECONDS } from './Rewind.js';
+import { InputRecording, INPUT_RECORDING_VERSION, INPUT_CONTROLLER_PORTS, hashNesState } from './InputMovie.js';
+import {
+  NES_SAVE_STATE_VERSION,
+  NES_ROM_CHECKSUM_PATTERN,
+  computeRomChecksum,
+} from './SaveState.js';
 
 /**
  * Register the iNES/NES 2.0 format with a RomLoader.
@@ -164,6 +184,13 @@ export {
   mixExpansionAudio,
   RewindBuffer,
   DEFAULT_REWIND_SECONDS,
+  InputRecording,
+  INPUT_RECORDING_VERSION,
+  INPUT_CONTROLLER_PORTS,
+  hashNesState,
+  NES_SAVE_STATE_VERSION,
+  NES_ROM_CHECKSUM_PATTERN,
+  computeRomChecksum,
   Mapper,
   Mapper0,
   Mapper1,
@@ -239,6 +266,16 @@ export {
   SUNSOFT5B_AMPLIFIER_RATIO,
   SUNSOFT5B_OUTPUT_SCALE,
   Mapper71,
+  Mapper75,
+  VRC1_PRG_BANK_SIZE,
+  VRC1_CHR_BANK_SIZE,
+  VRC1_MAX_PRG_SIZE,
+  VRC1_MAX_CHR_SIZE,
+  Mapper78,
+  IREM78_PRG_BANK_SIZE,
+  IREM78_CHR_BANK_SIZE,
+  IREM78_MAX_PRG_SIZE,
+  IREM78_MAX_CHR_SIZE,
   Mapper85,
   Vrc7Audio,
   Vrc7Channel,

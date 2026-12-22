@@ -94,6 +94,10 @@
  *                               MMC3-compatible banking/mirroring/IRQ test
  *   - polycore-mmc3-4screen.nes mapper 4 NES 2.0 submapper 0, 32 KiB PRG, 16 KiB CHR:
  *                               PRG/CHR banking and $A000 bit-3 four-screen mirroring test
+ *   - polycore-vrc1.nes         mapper 75 (Konami VRC1), 128 KiB PRG, 128 KiB CHR:
+ *                               PRG/CHR banking (5-bit 4 KiB CHR), mirroring test
+ *   - polycore-irem.nes         mapper 78 NES 2.0 submapper 3 (Irem Holy Diver), 128 KiB PRG,
+ *                               128 KiB CHR: bus-conflict bank select, PRG/CHR/mirroring test
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -5254,6 +5258,455 @@ export function buildVrc2cRom() {
   const { image } = assemble6502(source, { origin: 0xe000, fill: 0xff });
   const prg = buildFixedLastBankPrg(image, 32, 0x40);
   return buildNes2RomWithSubmapper(prg, buildSignatureChrRom(64, 0x80), 25, 3, true, 8192);
+}
+
+/** CHR-ROM split into `bankSize` byte banks, each filled with $80+bank. */
+function buildSignatureChrBanks(banks, bankSize, signatureBase = 0x80) {
+  const chr = new Uint8Array(banks * bankSize);
+  for (let bank = 0; bank < banks; bank++) {
+    chr.fill((signatureBase + bank) & 0xff, bank * bankSize, (bank + 1) * bankSize);
+  }
+  return chr;
+}
+
+/** 16 KiB PRG banks: uniform signature per bank, full 16 KiB code in the last bank. */
+function buildFixedLastFull16kBankPrg(image, bankCount, signatureBase) {
+  const bankSize = 16384;
+  if (image.length !== bankSize) {
+    throw new Error(`fixed-bank 16 KiB PRG image is ${image.length} bytes, expected 16384`);
+  }
+  const prg = new Uint8Array(bankCount * bankSize);
+  for (let bank = 0; bank < bankCount - 1; bank++) {
+    prg.fill((signatureBase + bank) & 0xff, bank * bankSize, (bank + 1) * bankSize);
+  }
+  prg.set(image, (bankCount - 1) * bankSize);
+  return prg;
+}
+
+/** 128 KiB CHR-ROM for mapper 75 VRC1: 32 x 4 KiB banks marked $80+bank. */
+export function buildVrc1ChrRom() {
+  return buildSignatureChrBanks(32, 4096, 0x80);
+}
+
+function buildVrc1TestSource() {
+  const hex = (value) => value.toString(16).padStart(2, '0');
+  const ppuCheck = (hi, lo, expected) => `    LDA #$${hex(hi)}
+    STA ppuAddrHi
+    LDA #$${hex(lo)}
+    STA ppuAddrLo
+    LDX #$${hex(expected)}
+    JSR checkPpu
+`;
+  return `
+; ---------------------------------------------------------------
+; PolyCore Konami VRC1 (iNES mapper 75) test ROM - original homebrew (CC0-1.0)
+;
+; - 128 KiB PRG (16 x 8 KiB, banks 0-14 signature $40+bank, bank 15
+;   code/vectors at $E000-$FFFF), 128 KiB CHR (32 x 4 KiB marked $80+bank),
+;   vertical header mirroring
+; - Tests PRG banks $02/$05/$07 in the three switchable windows and the
+;   fixed last bank at $E000
+; - Tests 4 KiB CHR windows with the high bits from $9000 (bits 1/2) and
+;   the low nibbles from $E000/$F000 (5-bit banks up to 31)
+; - Tests mirroring bit 0 ($9000) vertical/horizontal while the CHR high
+;   bits stay set
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 chrOk,
+;   $03 mirrorOk, $04 lastChr ($9A)
+; ---------------------------------------------------------------
+.equ fixedBank   $00
+.equ prgOk       $01
+.equ chrOk       $02
+.equ mirrorOk    $03
+.equ lastChr     $04
+.equ ppuAddrHi   $20
+.equ ppuAddrLo   $21
+.equ ppuValue    $22
+.equ temp        $23
+.equ error       $2f
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    ; --- PRG banking ---
+    LDA #$00
+    STA error
+    LDA fixedMarker
+    STA fixedBank
+    LDX #$5e
+    JSR checkA
+    LDA $8000
+    LDX #$40
+    JSR checkA
+    LDA #$02
+    STA $8000
+    LDA $8000
+    LDX #$42
+    JSR checkA
+    LDA #$05
+    STA $A000
+    LDA $A000
+    LDX #$45
+    JSR checkA
+    LDA #$07
+    STA $C000
+    LDA $C000
+    LDX #$47
+    JSR checkA
+    LDA #$ff
+    STA $B000
+    STA $D000
+    LDA $8000
+    LDX #$42
+    JSR checkA
+    LDA $A000
+    LDX #$45
+    JSR checkA
+    LDA $C000
+    LDX #$47
+    JSR checkA
+    LDA fixedMarker
+    LDX #$5e
+    JSR checkA
+    LDA error
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- CHR banking: low nibbles at $E000/$F000, high bits in $9000 bits 1/2 ---
+    LDA #$00
+    STA error
+    LDA #$03
+    STA $E000
+    LDA #$05
+    STA $F000
+    LDA #$00
+    STA $9000
+${ppuCheck(0x00, 0x00, 0x83)}${ppuCheck(0x0f, 0xff, 0x83)}${ppuCheck(0x10, 0x00, 0x85)}${ppuCheck(0x1f, 0xff, 0x85)}    ; bit 1 sets the high bit of the $0000 window only
+    LDA #$02
+    STA $9000
+${ppuCheck(0x00, 0x00, 0x93)}${ppuCheck(0x0f, 0xff, 0x93)}${ppuCheck(0x10, 0x00, 0x85)}    ; bit 2 sets the high bit of the $1000 window only
+    LDA #$04
+    STA $9000
+${ppuCheck(0x00, 0x00, 0x83)}${ppuCheck(0x10, 0x00, 0x95)}${ppuCheck(0x1f, 0xff, 0x95)}    ; both high bits
+    LDA #$06
+    STA $9000
+${ppuCheck(0x00, 0x00, 0x93)}${ppuCheck(0x10, 0x00, 0x95)}    ; low nibbles are masked and keep the high bits
+    LDA #$ff
+    STA $E000
+    LDA #$fa
+    STA $F000
+${ppuCheck(0x00, 0x00, 0x9f)}${ppuCheck(0x10, 0x00, 0x9a)}    STA lastChr
+    LDA error
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- mirroring: $9000 bit 0 (0 vertical, 1 horizontal) with CHR high bits ---
+    LDA #$00
+    STA error
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$11
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$22
+    STA ppuValue
+    JSR writePpuByte
+    ; $9000 = $06: vertical, both CHR high bits still set (CHR0 bank 31)
+${ppuCheck(0x28, 0x00, 0x11)}${ppuCheck(0x2c, 0x00, 0x22)}${ppuCheck(0x00, 0x00, 0x9f)}    ; $9000 = $07: horizontal, CHR high bits unchanged
+    LDA #$07
+    STA $9000
+${ppuCheck(0x20, 0x00, 0x11)}${ppuCheck(0x24, 0x00, 0x11)}${ppuCheck(0x28, 0x00, 0x22)}${ppuCheck(0x2c, 0x00, 0x22)}${ppuCheck(0x00, 0x00, 0x9f)}    ; $9000 = $00: vertical again and both CHR high bits cleared
+    LDA #$00
+    STA $9000
+${ppuCheck(0x28, 0x00, 0x11)}${ppuCheck(0x2c, 0x00, 0x22)}${ppuCheck(0x00, 0x00, 0x8f)}    LDA error
+    BNE mirrorFail
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+done:
+    JMP done
+
+fixedMarker:
+    .byte $5e
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+checkA:
+    STX temp
+    CMP temp
+    BEQ checkAOk
+    LDA #$01
+    STA error
+checkAOk:
+    RTS
+
+checkPpu:
+    STX temp
+    JSR readPpuByte
+    CMP temp
+    BEQ checkPpuOk
+    LDA #$01
+    STA error
+checkPpuOk:
+    RTS
+
+nmi:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word reset
+`;
+}
+
+/** Build the mapper 75 (VRC1) test ROM: 128 KiB PRG, 128 KiB CHR. */
+export function buildVrc1Rom() {
+  const { image } = assemble6502(buildVrc1TestSource(), { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 16, 0x40);
+  return buildInesRom(prg, buildVrc1ChrRom(), 75, true);
+}
+
+/** 128 KiB CHR-ROM for mapper 78 Irem: 16 x 8 KiB banks marked $80+bank. */
+export function buildIremChrRom() {
+  return buildSignatureChrBanks(16, 8192, 0x80);
+}
+
+function buildIremTestSource() {
+  const hex = (value) => value.toString(16).padStart(2, '0');
+  const ppuCheck = (hi, lo, expected) => `    LDA #$${hex(hi)}
+    STA ppuAddrHi
+    LDA #$${hex(lo)}
+    STA ppuAddrLo
+    LDX #$${hex(expected)}
+    JSR checkPpu
+`;
+  return `
+; ---------------------------------------------------------------
+; PolyCore Irem (iNES mapper 78, Holy Diver board) test ROM - original homebrew (CC0-1.0)
+;
+; - NES 2.0 mapper 78 submapper 3 (Holy Diver): 128 KiB PRG (8 x 16 KiB,
+;   banks 0-6 signature $40+bank, bank 7 code at $C000-$FFFF), 128 KiB CHR
+;   (16 x 8 KiB marked $80+bank), horizontal reset mirroring
+; - Bank select at $8000-$FFFF with bus conflicts: CCCC MPPP (PRG bits
+;   0-2, mirroring bit 3, CHR bits 4-7); writes use busSafe (ROM byte $FF)
+; - Tests PRG banks 2/5/3 at $8000 and the fixed last bank at $C000
+; - Tests CHR 8 KiB banks 5/10/15 and PRG bits in the same write
+; - Tests Holy Diver mirroring: bit 3 0 = horizontal, 1 = vertical
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 chrOk,
+;   $03 mirrorOk, $04 lastChr ($8F)
+; ---------------------------------------------------------------
+.equ fixedBank   $00
+.equ prgOk       $01
+.equ chrOk       $02
+.equ mirrorOk    $03
+.equ lastChr     $04
+.equ ppuAddrHi   $20
+.equ ppuAddrLo   $21
+.equ ppuValue    $22
+.equ temp        $23
+.equ error       $2f
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    ; --- PRG banking through the bus-conflict-safe register write ---
+    LDA #$00
+    STA error
+    LDA fixedMarker
+    STA fixedBank
+    LDX #$5e
+    JSR checkA
+    LDA $8000
+    LDX #$40
+    JSR checkA
+    LDA #$02
+    STA busSafe
+    LDA $8000
+    LDX #$42
+    JSR checkA
+    LDA #$05
+    STA busSafe
+    LDA $8000
+    LDX #$45
+    JSR checkA
+    LDA #$03
+    STA busSafe
+    LDA $8000
+    LDX #$43
+    JSR checkA
+    LDA fixedMarker
+    LDX #$5e
+    JSR checkA
+    LDA error
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- CHR banking: bits 4-7 select the 8 KiB CHR bank ---
+    LDA #$00
+    STA error
+    LDA #$50
+    STA busSafe
+${ppuCheck(0x00, 0x00, 0x85)}${ppuCheck(0x1f, 0xff, 0x85)}    LDA #$a0
+    STA busSafe
+${ppuCheck(0x00, 0x00, 0x8a)}${ppuCheck(0x1f, 0xff, 0x8a)}    ; CHR bank 15 and PRG bank 3 (bits 0-2) in the same write
+    LDA #$f3
+    STA busSafe
+    LDA $8000
+    LDX #$43
+    JSR checkA
+${ppuCheck(0x00, 0x00, 0x8f)}    STA lastChr
+    LDA error
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- mirroring: Holy Diver bit 3 (0 horizontal, 1 vertical) ---
+    LDA #$00
+    STA error
+    LDA #$08
+    STA busSafe
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$11
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$24
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$22
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$00
+    STA busSafe
+${ppuCheck(0x20, 0x00, 0x11)}${ppuCheck(0x24, 0x00, 0x11)}${ppuCheck(0x28, 0x00, 0x22)}${ppuCheck(0x2c, 0x00, 0x22)}    LDA #$08
+    STA busSafe
+${ppuCheck(0x20, 0x00, 0x11)}${ppuCheck(0x24, 0x00, 0x22)}${ppuCheck(0x28, 0x00, 0x11)}${ppuCheck(0x2c, 0x00, 0x22)}    LDA error
+    BNE mirrorFail
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+done:
+    JMP done
+
+fixedMarker:
+    .byte $5e
+busSafe:
+    .byte $ff, $ff, $ff, $ff
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+checkA:
+    STX temp
+    CMP temp
+    BEQ checkAOk
+    LDA #$01
+    STA error
+checkAOk:
+    RTS
+
+checkPpu:
+    STX temp
+    JSR readPpuByte
+    CMP temp
+    BEQ checkPpuOk
+    LDA #$01
+    STA error
+checkPpuOk:
+    RTS
+
+nmi:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word reset
+`;
+}
+
+/** Build the mapper 78 (Irem, NES 2.0 submapper 3 Holy Diver) test ROM. */
+export function buildIremRom() {
+  const { image } = assemble6502(buildIremTestSource(), { origin: 0xc000, fill: 0xff });
+  const prg = buildFixedLastFull16kBankPrg(image, 8, 0x40);
+  return buildNes2RomWithSubmapper(prg, buildIremChrRom(), 78, 3, false, 0);
 }
 
 /** 64 KiB CHR-ROM for mapper 23 VRC4: 64 x 1 KiB banks marked $80+bank. */
@@ -11087,6 +11540,8 @@ if (isMain) {
     ['polycore-namco340.nes', buildNamco340Rom()],
     ['polycore-sugar8237.nes', buildSugar8237Rom()],
     ['polycore-mmc3-4screen.nes', buildMmc3FourScreenRom()],
+    ['polycore-vrc1.nes', buildVrc1Rom()],
+    ['polycore-irem.nes', buildIremRom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

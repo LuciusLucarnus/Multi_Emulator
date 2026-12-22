@@ -19,6 +19,8 @@ import { InputManager } from './Input.js';
 import { timingForRegion } from './Timing.js';
 import { createMapper } from './Mapper.js';
 import { RewindBuffer, DEFAULT_REWIND_SECONDS } from './Rewind.js';
+import { InputRecording } from './InputMovie.js';
+import { NES_SAVE_STATE_VERSION, computeRomChecksum, hashNesState } from './SaveState.js';
 import './Mapper0.js';
 import './Mapper1.js';
 import './Mapper2.js';
@@ -49,6 +51,8 @@ import './Mapper67.js';
 import './Mapper68.js';
 import './Mapper69.js';
 import './Mapper71.js';
+import './Mapper75.js';
+import './Mapper78.js';
 import './Mapper85.js';
 import './Mapper111.js';
 import './Mapper210.js';
@@ -77,6 +81,7 @@ export class Nes {
     }
     this.system = 'nes';
     this.cartridge = cartridge;
+    this.romChecksum = computeRomChecksum(cartridge);
     this.region = cartridge.region === 'pal' || cartridge.region === 'dendy' ? cartridge.region : 'ntsc';
     this.timing = timingForRegion(this.region);
     this.mapper = options.mapper ?? createMapper(cartridge);
@@ -130,6 +135,8 @@ export class Nes {
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
     this.rewind = null;
+    this.inputRecording = null;
+    this.inputReplay = null;
     const rewindOptions = typeof options.rewind === 'object' && options.rewind !== null ? options.rewind : {};
     const rewindFramesOption = Number.isFinite(options.rewindFrames)
       ? options.rewindFrames
@@ -555,6 +562,139 @@ export class Nes {
     return this.input.getState();
   }
 
+  /** True while an input recording is collecting frames. */
+  isInputRecording() {
+    return this.inputRecording !== null;
+  }
+
+  /**
+   * Start recording controller inputs and one state checksum per frame.
+   * Returns the live InputRecording; stopInputRecording() returns it for
+   * playback. Recording frames are numbered by Nes.frameCount, so a replay
+   * lines up after a rewind or save-state load.
+   */
+  startInputRecording(options = {}) {
+    if (this.inputReplay && this.inputReplay.active) {
+      throw new Error('Cannot start an input recording while an input replay is active');
+    }
+    const startFrame = Number.isFinite(options.startFrame)
+      ? Math.max(0, Math.floor(options.startFrame))
+      : this.frameCount;
+    const recording = new InputRecording({
+      region: this.region,
+      fps: this.fps,
+      devices: this.getInputDevices(),
+      startFrame,
+    });
+    this.inputRecording = recording;
+    this.inputReplay = null;
+    return recording;
+  }
+
+  /** Stop recording and return the finished InputRecording (or null). */
+  stopInputRecording() {
+    const recording = this.inputRecording;
+    this.inputRecording = null;
+    return recording;
+  }
+
+  getInputRecording() {
+    return this.inputRecording;
+  }
+
+  /**
+   * Replay a recorded input sequence from frame `options.startFrame`
+   * (default: the current Nes.frameCount) through `options.endFrame`
+   * (default: the last recorded frame). Each replayed frame applies the
+   * recorded controller masks and, unless `verify: false`, compares the
+   * end-of-frame state checksum. `strict: true` throws on the first mismatch;
+   * otherwise mismatches are listed in getInputReplayInfo().
+   */
+  replayInputRecording(recording, options = {}) {
+    if (this.inputRecording) {
+      throw new Error('Stop the input recording before starting a replay');
+    }
+    const source = InputRecording.from(recording);
+    if (source.frames.length === 0) {
+      throw new RangeError('NES input recording has no frames');
+    }
+    const startFrame = Number.isFinite(options.startFrame)
+      ? Math.max(0, Math.floor(options.startFrame))
+      : this.frameCount;
+    const endFrameOption = Number.isFinite(options.endFrame)
+      ? Math.floor(options.endFrame)
+      : null;
+    const selected = source.frames.filter(
+      (entry) => entry.frame >= startFrame && (endFrameOption === null || entry.frame <= endFrameOption),
+    );
+    if (selected.length === 0) {
+      throw new RangeError(`NES input recording has no frames from frame ${startFrame}`);
+    }
+    const byFrame = new Map();
+    for (const entry of selected) byFrame.set(entry.frame, entry);
+    const frameNumbers = [...byFrame.keys()].sort((a, b) => a - b);
+    this.inputReplay = {
+      recording: source,
+      startFrame,
+      endFrame: endFrameOption ?? frameNumbers[frameNumbers.length - 1],
+      byFrame,
+      totalFrames: frameNumbers.length,
+      replayedFrames: 0,
+      mismatches: [],
+      verify: options.verify !== false,
+      strict: options.strict === true,
+      active: true,
+      completed: false,
+      currentFrame: null,
+    };
+    return this.getInputReplayInfo();
+  }
+
+  /** Progress and checksum comparison results of the current/last replay. */
+  getInputReplayInfo() {
+    const replay = this.inputReplay;
+    if (!replay) {
+      return {
+        active: false,
+        completed: false,
+        ok: true,
+        replayStartFrame: null,
+        replayEndFrame: null,
+        totalFrames: 0,
+        replayedFrames: 0,
+        mismatches: [],
+        mismatchCount: 0,
+        firstMismatch: null,
+        verify: true,
+        strict: false,
+        currentFrame: null,
+      };
+    }
+    return {
+      active: replay.active,
+      completed: replay.completed,
+      ok: replay.mismatches.length === 0,
+      replayStartFrame: replay.startFrame,
+      replayEndFrame: replay.endFrame,
+      totalFrames: replay.totalFrames,
+      replayedFrames: replay.replayedFrames,
+      mismatches: replay.mismatches.map((mismatch) => ({ ...mismatch })),
+      mismatchCount: replay.mismatches.length,
+      firstMismatch: replay.mismatches[0] ? { ...replay.mismatches[0] } : null,
+      verify: replay.verify,
+      strict: replay.strict,
+      currentFrame: replay.currentFrame,
+    };
+  }
+
+  /** Stop an active replay and return its final progress report. */
+  stopInputReplay() {
+    if (!this.inputReplay) return this.getInputReplayInfo();
+    const info = this.getInputReplayInfo();
+    this.inputReplay = null;
+    return { ...info, active: false };
+  }
+
   /** Advance PPU, APU and mapper timers by CPU cycles without executing a CPU instruction. */
   advanceTiming(cycles) {
     let wholeDots;
@@ -637,6 +777,30 @@ export class Nes {
 
   /** Run until the PPU finishes the current frame. Returns the framebuffer. */
   runFrame() {
+    const inputFrame = this.frameCount;
+    let recordedButtons = null;
+    if (this.inputRecording) {
+      recordedButtons = [
+        this.controllers[0] & 0xff,
+        this.controllers[1] & 0xff,
+        this.controllers[2] & 0xff,
+        this.controllers[3] & 0xff,
+      ];
+    }
+    let replayEntry = null;
+    const replay = this.inputReplay;
+    if (replay && replay.active) {
+      replayEntry = replay.byFrame.get(inputFrame) ?? null;
+      if (replayEntry) {
+        for (let port = 0; port < 4; port++) {
+          this.controllers[port] = replayEntry.buttons[port] ?? 0;
+        }
+        replay.currentFrame = inputFrame;
+      } else if (inputFrame > replay.endFrame) {
+        replay.active = false;
+        replay.completed = true;
+      }
+    }
     const startFrame = this.ppu.frame;
     let guard = 0;
     while (this.ppu.frame === startFrame && !this.cpu.halted) {
@@ -648,6 +812,28 @@ export class Nes {
     // frame so the APU buffer never fills (its overflow path is O(n) per sample).
     if (this.headless) this.apu.drainSamples();
     if (this.rewind) this.rewind.capture();
+    if (recordedButtons) {
+      const checksum = hashNesState(this.serializeState({ forRewind: true }));
+      this.inputRecording.addFrame(inputFrame, recordedButtons, checksum);
+    } else if (replayEntry && replay) {
+      const actual = hashNesState(this.serializeState({ forRewind: true }));
+      replay.replayedFrames += 1;
+      if (replay.verify && replayEntry.checksum !== null && replayEntry.checksum !== actual) {
+        const mismatch = { frame: inputFrame, expected: replayEntry.checksum, actual };
+        replay.mismatches.push(mismatch);
+        if (replay.strict) {
+          replay.active = false;
+          replay.completed = true;
+          throw new Error(
+            `Input replay checksum mismatch at frame ${inputFrame}: expected ${mismatch.expected}, got ${mismatch.actual}`,
+          );
+        }
+      }
+      if (inputFrame >= replay.endFrame) {
+        replay.active = false;
+        replay.completed = true;
+      }
+    }
     return this.ppu.framebuffer;
   }
 
@@ -681,8 +867,9 @@ export class Nes {
       ? this.cartridge.saveStateForRewind()
       : this.cartridge.saveState();
     return {
-      version: 1,
+      version: NES_SAVE_STATE_VERSION,
       system: 'nes',
+      romChecksum: this.romChecksum,
       region: this.region,
       cpu: this.cpu.saveState(),
       ppu: this.ppu.saveState(),
@@ -708,7 +895,22 @@ export class Nes {
 
   /** Restore a snapshot produced by serializeState(). */
   deserializeState(state) {
-    if (!state || state.system !== 'nes') throw new Error('Not an NES save state');
+    if (!state || typeof state !== 'object' || Array.isArray(state) || state.system !== 'nes') {
+      throw new Error('Not an NES save state');
+    }
+    if (state.version !== NES_SAVE_STATE_VERSION) {
+      const found = state.version === undefined || state.version === null ? '(missing)' : String(state.version);
+      throw new Error(`Unsupported NES save state version ${found} (expected ${NES_SAVE_STATE_VERSION})`);
+    }
+    const checksum = state.romChecksum;
+    if (typeof checksum !== 'string' || checksum.length === 0) {
+      throw new Error(`NES save state is missing the ROM checksum (expected ${this.romChecksum})`);
+    }
+    if (checksum !== this.romChecksum) {
+      throw new Error(
+        `NES save state belongs to a different ROM (state checksum ${checksum}, current ROM checksum ${this.romChecksum})`,
+      );
+    }
     this.cartridge.loadState(state.cartridge);
     this.mapper.loadState(state.mapper);
     this.cpu.loadState(state.cpu);

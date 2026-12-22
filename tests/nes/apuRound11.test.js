@@ -318,7 +318,7 @@ test('Round 11 OAM/DMC DMA overlap: DMC gets win, OAM realigns and timelines sta
   // The post-DMA state round-trips through the NES save state.
   const state = JSON.parse(JSON.stringify(sys.serializeState()));
   assert.equal(state.oamDmaSubmitStats.dmcOverlapCycles, 4);
-  const fresh = makeSystem('reset:\n  NOP\n  NOP\n');
+  const fresh = makeSystem(source);
   fresh.deserializeState(state);
   assert.deepEqual(fresh.oamDmaSubmitStats, stats);
   assert.equal(fresh.lastOamDmaCycles, stats.totalCycles);

@@ -2,8 +2,10 @@
 /**
  * PolyCore compatibility runner.
  *
- * Loads every .nes file in a folder, boots it headless for a fixed number of
- * frames and reports a table with file, mapper, result and recorded errors.
+ * Loads every NES ROM file (.nes, .unf, .unif, .bin) in a folder and its
+ * subfolders, boots it headless for a fixed number of frames and reports a
+ * table with file, mapper, result and recorded errors, plus a short summary
+ * per folder.
  * This is a smoke test: it catches crashes, unsupported mappers, corrupt or
  * truncated headers, a CPU stuck in the reset-vector loop, halted CPUs and
  * IRQ lines that never stop asserting. It does not check gameplay or pixels.
@@ -18,7 +20,7 @@
  *   2  usage error, missing folder or folder without .nes files
  */
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableParallelism, cpus } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -26,6 +28,8 @@ import { Nes, NesCartridge, parseInes } from '../systems/nes/index.js';
 import { encodePngRgba } from './png.js';
 
 export const DEFAULT_BOOT_FRAMES = 300;
+/** File extensions accepted as NES ROM images (case-insensitive). */
+export const ROM_EXTENSIONS = Object.freeze(['.nes', '.unf', '.unif', '.bin']);
 export const IRQ_STUCK_FRAMES = 2;
 export const RESET_LOOP_WINDOW = 16;
 
@@ -43,9 +47,10 @@ Usage:
   npm run compat -- <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
   node scripts/compat.js <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
 
-Boots every .nes file in <folder> headless for N frames (default ${DEFAULT_BOOT_FRAMES})
-and prints a table with file, mapper, result and recorded errors.
-Files are processed in sorted filename order.
+Boots every ROM file (.nes, .unf, .unif, .bin) in <folder> and its subfolders
+headless for N frames (default ${DEFAULT_BOOT_FRAMES}) and prints a table with file,
+mapper, result and recorded errors, plus a short summary per folder.
+Files are processed in sorted relative-path order (hidden files/folders skipped).
 
 Options:
   --frames N          Number of frames to boot each ROM (default ${DEFAULT_BOOT_FRAMES})
@@ -53,7 +58,7 @@ Options:
   --png <target>      Write the PNG of frame N (the final boot frame). With one ROM,
                       <target> is the file path (or an existing/trailing-slash
                       directory); with multiple ROMs, <target> is an output
-                      directory and each ROM becomes <rom-name>.png.
+                      directory and each ROM becomes <relative-path>.png.
   --json              Print the results table as JSON on stdout:
                       [{ "file", "mapper", "result", "errors" }, ...]
   --stop-on-error     Stop at the first FAIL/UNSUPPORTED ROM (sequential)
@@ -62,12 +67,12 @@ Options:
 Results:
   OK           ROM loaded and booted without detected problems
   FAIL         Crash, corrupt/truncated file, reset loop, halted CPU or stuck IRQ
-  UNSUPPORTED  Valid header but mapper is not implemented
+  UNSUPPORTED  Valid header but mapper/format is not implemented
 
 Exit codes:
   0  all ROMs OK
   1  at least one ROM FAIL or UNSUPPORTED
-  2  usage error, missing folder or folder without .nes files
+  2  usage error, missing folder or folder without supported ROM files
 `;
 
 function defaultConcurrency() {
@@ -117,10 +122,23 @@ function pathExists(path) {
   }
 }
 
+function romExtension(name) {
+  const lower = String(name).toLowerCase();
+  return ROM_EXTENSIONS.find((extension) => lower.endsWith(extension)) ?? null;
+}
+
+function pngRelativeName(entry) {
+  const relative = typeof entry === 'string'
+    ? basename(entry)
+    : entry.relativePath ?? basename(entry.path ?? '');
+  return `${String(relative).replace(/\.[^./\\]+$/, '')}.png`;
+}
+
 /**
  * Map a --png target to one output file per ROM. A single ROM may use an exact
  * file path; multiple ROMs (or an existing directory / trailing separator) use
- * <target>/<rom-basename>.png.
+ * <target>/<relative-path>.png, preserving subfolders for nested ROMs.
+ * `files` accepts file paths or listRomEntries() objects.
  */
 export function resolvePngPaths(files, target) {
   const raw = normalizedPngTarget(target);
@@ -140,7 +158,7 @@ export function resolvePngPaths(files, target) {
     throw new CompatUsageError(`Cannot create PNG directory ${resolvedTarget}: ${error.message}`);
   }
   return files.map((file) =>
-    join(resolvedTarget, `${basename(file).replace(/\.nes$/i, '')}.png`),
+    join(resolvedTarget, ...pngRelativeName(file).split('/').flatMap((part) => part.split(sep))),
   );
 }
 
@@ -177,7 +195,13 @@ function peekHeaderInfo(bytes) {
   };
 }
 
-export function listRomFiles(folder) {
+/**
+ * Recursively list supported ROM files. Returns entries with the absolute
+ * `path`, the `relativePath` from the given folder and the containing
+ * `folder` (`.`, `sub` or `sub/nested`). Hidden files/folders and other
+ * extensions are ignored; sorting is by relative path (case-insensitive).
+ */
+export function listRomEntries(folder) {
   if (!folder) throw new CompatUsageError('missing ROM folder (use --help for usage)');
   const dir = resolve(folder);
   let info;
@@ -187,13 +211,50 @@ export function listRomFiles(folder) {
     throw new CompatUsageError(`ROM folder does not exist: ${dir}`);
   }
   if (!info.isDirectory()) throw new CompatUsageError(`not a directory: ${dir}`);
-  const files = readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.nes$/i.test(entry.name))
-    .map((entry) => entry.name)
-    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b))
-    .map((name) => join(dir, name));
-  if (files.length === 0) throw new CompatUsageError(`no .nes files found in: ${dir}`);
-  return files;
+  const entries = [];
+  const walk = (current, relativeFolder) => {
+    let children;
+    try {
+      children = readdirSync(current, { withFileTypes: true });
+    } catch (error) {
+      throw new CompatUsageError(`Cannot read ROM folder ${current}: ${error.message}`);
+    }
+    for (const child of children) {
+      if (child.name.startsWith('.')) continue;
+      if (child.isDirectory()) {
+        walk(join(current, child.name), relativeFolder ? `${relativeFolder}/${child.name}` : child.name);
+      } else if (child.isFile() && romExtension(child.name)) {
+        entries.push({
+          path: join(current, child.name),
+          relativePath: relativeFolder ? `${relativeFolder}/${child.name}` : child.name,
+          folder: relativeFolder || '.',
+        });
+      }
+    }
+  };
+  walk(dir, '');
+  entries.sort(
+    (a, b) =>
+      a.relativePath.toLowerCase().localeCompare(b.relativePath.toLowerCase()) ||
+      a.relativePath.localeCompare(b.relativePath),
+  );
+  if (entries.length === 0) {
+    throw new CompatUsageError(
+      `no ROM files found in: ${dir} (supported extensions: ${ROM_EXTENSIONS.join(', ')})`,
+    );
+  }
+  return entries;
+}
+
+/** All supported ROM files in a folder tree (absolute paths). */
+export function listRomFiles(folder) {
+  return listRomEntries(folder).map((entry) => entry.path);
+}
+
+function folderForRelativePath(file) {
+  const normalized = String(file).replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  return slash <= 0 ? '.' : normalized.slice(0, slash);
 }
 
 /**
@@ -203,10 +264,12 @@ export function listRomFiles(folder) {
 export function runCompatFile(filePath, options = {}) {
   const frames = normalizedFrames(options.frames);
   const pngPath = options.pngPath ? resolve(options.pngPath) : null;
-  const file = basename(filePath);
+  const file = options.relativePath ?? basename(filePath);
+  const folder = options.folder ?? folderForRelativePath(file);
   const result = {
     file,
     path: filePath,
+    folder,
     mapper: '-',
     mapperId: null,
     submapper: null,
@@ -224,6 +287,12 @@ export function runCompatFile(filePath, options = {}) {
     bytes = new Uint8Array(readFileSync(filePath));
   } catch (error) {
     errors.push(`Cannot read ROM: ${error.message}`);
+    return result;
+  }
+
+  if (bytes.length >= 4 && bytes[0] === 0x55 && bytes[1] === 0x4e && bytes[2] === 0x49 && bytes[3] === 0x46) {
+    result.result = 'UNSUPPORTED';
+    errors.push('UNIF ROM format is not supported (convert to iNES/NES 2.0)');
     return result;
   }
 
@@ -392,10 +461,12 @@ export function runCompatFile(filePath, options = {}) {
   return result;
 }
 
-function failedWorkerResult(filePath, message) {
+function failedWorkerResult(filePath, message, relativePath, folder) {
+  const file = relativePath ?? basename(filePath);
   return {
-    file: basename(filePath),
+    file,
     path: filePath,
+    folder: folder ?? folderForRelativePath(file),
     mapper: '-',
     mapperId: null,
     submapper: null,
@@ -408,7 +479,7 @@ function failedWorkerResult(filePath, message) {
   };
 }
 
-function runFileInWorker(filePath, frames, pngPath) {
+function runFileInWorker(filePath, frames, pngPath, relativePath, folder) {
   return new Promise((resolvePromise) => {
     let settled = false;
     const finish = (result) => {
@@ -419,13 +490,15 @@ function runFileInWorker(filePath, frames, pngPath) {
     let worker;
     try {
       worker = new Worker(new URL(import.meta.url), {
-        workerData: { __compatWorker: true, filePath, frames, pngPath },
+        workerData: { __compatWorker: true, filePath, frames, pngPath, relativePath, folder },
         // Start with clean worker flags: inherited eval/stdin/test flags can be
         // rejected by Worker or break loading the script file URL.
         execArgv: [],
       });
     } catch (error) {
-      finish(failedWorkerResult(filePath, `Cannot start compatibility worker: ${error?.message || error}`));
+      finish(
+        failedWorkerResult(filePath, `Cannot start compatibility worker: ${error?.message || error}`, relativePath, folder),
+      );
       return;
     }
     worker.once('message', (result) => {
@@ -433,11 +506,20 @@ function runFileInWorker(filePath, frames, pngPath) {
       worker.terminate().catch(() => {});
     });
     worker.once('error', (error) => {
-      finish(failedWorkerResult(filePath, `Compatibility worker crashed: ${error?.message || error}`));
+      finish(
+        failedWorkerResult(filePath, `Compatibility worker crashed: ${error?.message || error}`, relativePath, folder),
+      );
     });
     worker.once('exit', (code) => {
       if (!settled) {
-        finish(failedWorkerResult(filePath, `Compatibility worker exited without a result (exit code ${code})`));
+        finish(
+          failedWorkerResult(
+            filePath,
+            `Compatibility worker exited without a result (exit code ${code})`,
+            relativePath,
+            folder,
+          ),
+        );
       }
     });
   });
@@ -453,41 +535,45 @@ export async function runCompatFolder(folder, options = {}) {
   const stopOnError = options.stopOnError === true;
   const requestedConcurrency = normalizedConcurrency(options.concurrency ?? options.jobs);
   const concurrency = Math.min(stopOnError ? 1 : requestedConcurrency, 16);
-  const files = listRomFiles(folder);
-  if (files.length === 0) return [];
+  const entries = listRomEntries(folder);
+  if (entries.length === 0) return [];
   const pngTarget = options.png ?? options.pngPath ?? null;
-  const pngPaths = pngTarget !== null ? resolvePngPaths(files, pngTarget) : null;
+  const pngPaths = pngTarget !== null ? resolvePngPaths(entries, pngTarget) : null;
   const fileOptions = (index) => ({
     frames,
+    relativePath: entries[index].relativePath,
+    folder: entries[index].folder,
     ...(pngPaths ? { pngPath: pngPaths[index] } : {}),
   });
 
   if (stopOnError) {
     const results = [];
-    for (let index = 0; index < files.length; index++) {
-      const result = runCompatFile(files[index], fileOptions(index));
+    for (let index = 0; index < entries.length; index++) {
+      const result = runCompatFile(entries[index].path, fileOptions(index));
       results.push(result);
       if (result.result !== 'OK') break;
     }
     return results;
   }
 
-  if (concurrency <= 1 || files.length === 1) {
-    return files.map((file, index) => runCompatFile(file, fileOptions(index)));
+  if (concurrency <= 1 || entries.length === 1) {
+    return entries.map((entry, index) => runCompatFile(entry.path, fileOptions(index)));
   }
 
-  const results = new Array(files.length);
+  const results = new Array(entries.length);
   let nextIndex = 0;
-  const workerCount = Math.min(concurrency, files.length);
+  const workerCount = Math.min(concurrency, entries.length);
   const workerLoop = async () => {
     for (;;) {
       const index = nextIndex;
       nextIndex += 1;
-      if (index >= files.length) return;
+      if (index >= entries.length) return;
       results[index] = await runFileInWorker(
-        files[index],
+        entries[index].path,
         frames,
         pngPaths ? pngPaths[index] : null,
+        entries[index].relativePath,
+        entries[index].folder,
       );
     }
   };
@@ -503,6 +589,40 @@ export function summarizeCompat(results) {
     else summary.fail += 1;
   }
   return summary;
+}
+
+/** Short per-folder totals (folder '.', 'sub' or 'sub/nested'). */
+export function summarizeCompatByFolder(results) {
+  const folders = new Map();
+  for (const result of results) {
+    const folder = result.folder ?? folderForRelativePath(result.file ?? '');
+    let summary = folders.get(folder);
+    if (!summary) {
+      summary = { folder, total: 0, ok: 0, fail: 0, unsupported: 0 };
+      folders.set(folder, summary);
+    }
+    summary.total += 1;
+    if (result.result === 'OK') summary.ok += 1;
+    else if (result.result === 'UNSUPPORTED') summary.unsupported += 1;
+    else summary.fail += 1;
+  }
+  return [...folders.values()].sort(
+    (a, b) => a.folder.toLowerCase().localeCompare(b.folder.toLowerCase()) || a.folder.localeCompare(b.folder),
+  );
+}
+
+/** Text block printed at the end of a compat run (empty for no results). */
+export function formatCompatFolderSummary(results) {
+  const summaries = summarizeCompatByFolder(results);
+  if (summaries.length === 0) return '';
+  const width = Math.max(6, ...summaries.map((summary) => summary.folder.length));
+  const lines = ['Folder summary:'];
+  for (const summary of summaries) {
+    lines.push(
+      `  ${summary.folder.padEnd(width)}  ${summary.total} ROM(s): ${summary.ok} OK, ${summary.fail} FAIL, ${summary.unsupported} UNSUPPORTED`,
+    );
+  }
+  return lines.join('\n');
 }
 
 export function formatCompatJson(results) {
@@ -605,19 +725,19 @@ export async function main(argv = process.argv.slice(2)) {
     return 2;
   }
 
-  let files;
+  let entries;
   try {
-    files = listRomFiles(options.folder);
-    if (options.png !== null) resolvePngPaths(files, options.png);
+    entries = listRomEntries(options.folder);
+    if (options.png !== null) resolvePngPaths(entries, options.png);
   } catch (error) {
     console.error(`compat: ${error.message}`);
     return 2;
   }
 
-  const jobs = options.stopOnError ? 1 : Math.min(options.concurrency, files.length);
+  const jobs = options.stopOnError ? 1 : Math.min(options.concurrency, entries.length);
   if (!options.json) {
     console.log(
-      `Compat boot: ${resolve(options.folder)} (${files.length} ROM(s), ${options.frames} frame(s) each, ` +
+      `Compat boot: ${resolve(options.folder)} (${entries.length} ROM(s), ${options.frames} frame(s) each, ` +
         `jobs=${jobs})`,
     );
   }
@@ -640,6 +760,8 @@ export async function main(argv = process.argv.slice(2)) {
     for (const result of results) {
       if (result.screenshot) console.log(`PNG: ${result.screenshot}`);
     }
+    const folderSummary = formatCompatFolderSummary(results);
+    if (folderSummary) console.log(folderSummary);
   }
   return results.every((result) => result.result === 'OK') ? 0 : 1;
 }
@@ -649,6 +771,8 @@ if (isWorker) {
   const result = runCompatFile(workerData.filePath, {
     frames: workerData.frames,
     pngPath: workerData.pngPath ?? undefined,
+    relativePath: workerData.relativePath ?? undefined,
+    folder: workerData.folder ?? undefined,
   });
   parentPort.postMessage(result);
 } else {

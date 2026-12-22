@@ -196,7 +196,7 @@ test('Round 12 DMC-$2007 conflict: repeated CPU reads on halt/dummy/alignment cy
   assert.equal(state.apu.dmc.readConflictCount, 1);
   assert.equal(state.apu.dmc.lastReadConflictExtraReads, 3);
   assert.equal(state.apu.dmc.lastReadConflictCycle, 911);
-  const fresh = makeSystem('reset:\n  NOP\nloop:\n  JMP loop\n');
+  const fresh = makeSystem(sourceWithNops(3));
   fresh.deserializeState(state);
   assert.equal(fresh.apu.dmc.readConflictCount, 1);
   assert.equal(fresh.apu.dmc.lastReadConflictExtraReads, 3);

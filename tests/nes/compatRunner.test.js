@@ -16,12 +16,15 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_BOOT_FRAMES,
+  formatCompatFolderSummary,
   formatCompatJson,
   formatCompatTable,
+  listRomEntries,
   listRomFiles,
   runCompatFile,
   runCompatFolder,
   summarizeCompat,
+  summarizeCompatByFolder,
 } from '../../scripts/compat.js';
 import { decodePngRgba } from '../../scripts/png.js';
 import { parseInes } from '../../systems/nes/InesParser.js';
@@ -31,7 +34,7 @@ import { assembleNesRom, makeInesRom } from '../helpers/fixtures.js';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ROM_DIR = join(ROOT, 'tests', 'roms');
 const SCRIPT = join(ROOT, 'scripts', 'compat.js');
-// The runner defaults to 300 frames. For the 42-ROM regression test we use a
+// The runner defaults to 300 frames. For the 44-ROM regression test we use a
 // shorter boot so `npm test` stays fast; all own ROMs finish their self-tests
 // within 8 frames, and the reset-loop/IRQ checks still run for every frame.
 const ALL_ROM_FRAMES = 30;
@@ -76,7 +79,7 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
   const expectedFiles = readdirSync(ROM_DIR)
     .filter((name) => /\.nes$/i.test(name))
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
-  assert.equal(expectedFiles.length, 42, 'expected 42 own test ROMs');
+  assert.equal(expectedFiles.length, 44, 'expected 44 own test ROMs');
   const listed = listRomFiles(ROM_DIR).map((path) => basename(path));
   assert.deepEqual(listed, expectedFiles);
 
@@ -87,7 +90,7 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
   });
   const elapsed = performance.now() - start;
 
-  assert.equal(results.length, 42);
+  assert.equal(results.length, 44);
   assert.deepEqual(results.map((result) => result.file), expectedFiles);
   for (const result of results) {
     const parsed = parseInes(new Uint8Array(readFileSync(join(ROM_DIR, result.file))));
@@ -119,11 +122,14 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
   for (const result of results) {
     assert.ok(table.includes(result.file), `table lists ${result.file}`);
   }
-  assert.match(table, /42 ROM\(s\): 42 OK, 0 FAIL, 0 UNSUPPORTED/);
-  assert.deepEqual(summarizeCompat(results), { total: 42, ok: 42, fail: 0, unsupported: 0 });
+  assert.match(table, /44 ROM\(s\): 44 OK, 0 FAIL, 0 UNSUPPORTED/);
+  assert.deepEqual(summarizeCompat(results), { total: 44, ok: 44, fail: 0, unsupported: 0 });
+  assert.deepEqual(summarizeCompatByFolder(results), [
+    { folder: '.', total: 44, ok: 44, fail: 0, unsupported: 0 },
+  ]);
   // Keep the worker test bounded; normally a few seconds on 4 cores.
-  assert.ok(elapsed < 90000, `42-ROM compat run took ${elapsed.toFixed(0)} ms`);
-  console.log(`compat runner: 42 ROMs x ${ALL_ROM_FRAMES} frames in ${elapsed.toFixed(0)} ms`);
+  assert.ok(elapsed < 90000, `44-ROM compat run took ${elapsed.toFixed(0)} ms`);
+  console.log(`compat runner: 44 ROMs x ${ALL_ROM_FRAMES} frames in ${elapsed.toFixed(0)} ms`);
 });
 
 test('compat runner: corrupt, unsupported, truncated, reset-loop, IRQ-storm and halted ROMs fail cleanly', async () => {
@@ -246,9 +252,9 @@ test('compat runner: missing, empty and no-extension folders give clear errors; 
       runCompatFolder(join(dir, 'missing'), { frames: 1 }),
       /ROM folder does not exist/i,
     );
-    await assert.rejects(runCompatFolder(emptyDir, { frames: 1 }), /no \.nes files found/i);
-    await assert.rejects(runCompatFolder(noNesDir, { frames: 1 }), /no \.nes files found/i);
-    await assert.rejects(runCompatFolder(emptyDir, { frames: 1, concurrency: 1 }), /no \.nes files found/i);
+    await assert.rejects(runCompatFolder(emptyDir, { frames: 1 }), /no ROM files found/i);
+    await assert.rejects(runCompatFolder(noNesDir, { frames: 1 }), /no ROM files found/i);
+    await assert.rejects(runCompatFolder(emptyDir, { frames: 1, concurrency: 1 }), /no ROM files found/i);
     const missingFile = runCompatFile(join(dir, 'missing.nes'), { frames: 1 });
     assert.equal(missingFile.result, 'FAIL');
     assert.match(missingFile.errors.join(' '), /Cannot read ROM/i);
@@ -311,7 +317,7 @@ ${'    NOP\n'.repeat(40)}loop:
 
     const empty = run([emptyDir, '--frames', '2']);
     assert.equal(empty.status, 2);
-    assert.match(empty.stderr, /no \.nes files found/i);
+    assert.match(empty.stderr, /no ROM files found/i);
 
     const usage = run([]);
     assert.equal(usage.status, 2);
@@ -493,6 +499,94 @@ test('compat runner: example game screenshot matches the golden PNG at frame 12 
     assert.equal(headless.ram[0x10], normal.ram[0x10], 'headless hitCount matches normal');
     assert.equal(headless.ram[0x11], normal.ram[0x11], 'headless frameCounter matches normal');
     assert.deepEqual(Array.from(headless.ram), Array.from(normal.ram), 'headless CPU RAM matches normal');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('compat runner: nested folders, mixed ROM extensions and per-folder summary', async () => {
+  const dir = makeTempDir();
+  const folderA = join(dir, 'a');
+  const deep = join(folderA, 'deep');
+  const folderB = join(dir, 'b');
+  mkdirSync(deep, { recursive: true });
+  mkdirSync(folderB, { recursive: true });
+  const demo = readFileSync(join(ROM_DIR, 'polycore-demo.nes'));
+  writeRom(dir, 'root.nes', demo);
+  writeRom(folderA, 'game.nes', demo);
+  writeRom(deep, 'mixed.NES', demo);
+  writeRom(folderB, 'copy.unf', demo);
+  writeFileSync(join(folderB, 'notes.txt'), 'not a ROM');
+  mkdirSync(join(dir, '.hidden'));
+  writeFileSync(join(dir, '.hidden', 'secret.nes'), demo);
+  const run = (args) =>
+    spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
+  try {
+    const entries = listRomEntries(dir);
+    assert.deepEqual(
+      entries.map((entry) => entry.relativePath),
+      ['a/deep/mixed.NES', 'a/game.nes', 'b/copy.unf', 'root.nes'],
+      'nested ROMs are found recursively and sorted by relative path',
+    );
+    assert.deepEqual(entries.map((entry) => entry.folder), ['a/deep', 'a', 'b', '.']);
+    assert.deepEqual(listRomFiles(dir), entries.map((entry) => entry.path));
+    assert.equal(listRomFiles(dir).length, 4, 'non-ROM files and hidden folders are ignored');
+
+    const results = await runCompatFolder(dir, { frames: 2, concurrency: 2 });
+    assert.deepEqual(results.map((result) => result.file), [
+      'a/deep/mixed.NES',
+      'a/game.nes',
+      'b/copy.unf',
+      'root.nes',
+    ]);
+    for (const result of results) {
+      assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
+      assert.equal(result.errors.length, 0);
+    }
+    assert.deepEqual(summarizeCompatByFolder(results), [
+      { folder: '.', total: 1, ok: 1, fail: 0, unsupported: 0 },
+      { folder: 'a', total: 1, ok: 1, fail: 0, unsupported: 0 },
+      { folder: 'a/deep', total: 1, ok: 1, fail: 0, unsupported: 0 },
+      { folder: 'b', total: 1, ok: 1, fail: 0, unsupported: 0 },
+    ]);
+    const summary = formatCompatFolderSummary(results);
+    assert.match(summary, /^Folder summary:/);
+    assert.match(summary, /a\s+1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+    assert.match(summary, /a\/deep\s+1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+
+    const cli = run([dir, '--frames', '2', '--jobs', '2']);
+    assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+    assert.match(cli.stdout, /a\/deep\/mixed\.NES\s*\|[^\n]*\|\s*OK\s*\|/);
+    assert.match(cli.stdout, /a\/game\.nes\s*\|[^\n]*\|\s*OK\s*\|/);
+    assert.match(cli.stdout, /b\/copy\.unf\s*\|[^\n]*\|\s*OK\s*\|/);
+    assert.match(cli.stdout, /4 ROM\(s\): 4 OK, 0 FAIL, 0 UNSUPPORTED/);
+    assert.match(cli.stdout, /Folder summary:/);
+    assert.match(cli.stdout, /  b\s+1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+
+    const jsonCli = run([dir, '--frames', '2', '--json', '--jobs', '2']);
+    assert.equal(jsonCli.status, 0, jsonCli.stderr || jsonCli.stdout);
+    assert.ok(!jsonCli.stdout.includes('Folder summary'), 'JSON output stays a pure flat array');
+    const rows = JSON.parse(jsonCli.stdout);
+    assert.deepEqual(rows.map((row) => row.file), [
+      'a/deep/mixed.NES',
+      'a/game.nes',
+      'b/copy.unf',
+      'root.nes',
+    ]);
+    for (const row of rows) {
+      assert.deepEqual(Object.keys(row).sort(), ['errors', 'file', 'mapper', 'result']);
+      assert.equal(row.result, 'OK');
+    }
+
+    // A real UNIF ROM in a mixed folder is reported as UNSUPPORTED, not a crash.
+    const unifDir = join(dir, 'unif');
+    mkdirSync(unifDir);
+    writeFileSync(join(unifDir, 'other.unif'), Buffer.from('UNIF\x07\x00\x00\x00', 'binary'));
+    const unifResults = await runCompatFolder(unifDir, { frames: 1, concurrency: 1 });
+    assert.equal(unifResults.length, 1);
+    assert.equal(unifResults[0].file, 'other.unif');
+    assert.equal(unifResults[0].result, 'UNSUPPORTED');
+    assert.match(unifResults[0].errors.join(' '), /UNIF ROM format is not supported/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
