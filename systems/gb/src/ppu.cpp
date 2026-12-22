@@ -537,6 +537,10 @@ void PPU::advance_line() {
             line_ = 0;
             reset_oam_scan();
             set_mode(2);
+        } else {
+            // VBlank lines 145-153 also compare LY with LYC (e.g. LYC=153,
+            // LYC entries during VBlank and the LYC=0 match on line 153).
+            update_stat_irq();
         }
     }
 }

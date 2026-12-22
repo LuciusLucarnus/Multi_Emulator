@@ -860,7 +860,11 @@ void APU::tick(int base_cycles) {
     }
 }
 
-void APU::serialize(StateIO& s) {
+void APU::serialize(StateIO& s) { serialize_impl(s, true); }
+
+void APU::serialize_round12_v5(StateIO& s) { serialize_impl(s, false); }
+
+void APU::serialize_impl(StateIO& s, bool include_dac_fade) {
     s.boolean(powered_);
     s.value(fs_step_);
     s.value(fs_skip_);
@@ -878,9 +882,14 @@ void APU::serialize(StateIO& s) {
     s.value(sum_left_);
     s.value(sum_right_);
     s.value(sum_cycles_);
-    s.array(dac_level_q_);
-    s.array(dac_fade_start_q_);
-    s.array(dac_fade_left_);
+    if (include_dac_fade) {
+        s.array(dac_level_q_);
+        s.array(dac_fade_start_q_);
+        s.array(dac_fade_left_);
+    } else if (s.reading()) {
+        // Round-12 states had no DAC fade: start with an idle analog state.
+        clear_dac_state();
+    }
     // Pending output samples are part of the state: after loading, the
     // audio queue is immediately identical (no silence gap, no loss).
     uint32_t count = static_cast<uint32_t>(samples_.size());

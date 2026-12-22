@@ -221,24 +221,32 @@ GB_TEST(cart_huc1_banking_ir_and_state) {
     CHECK_EQ(cart.rom_banks(), size_t(64));
     CHECK_EQ(int(read_marker(cart)), 1);
 
-    // MBC1-style banking: 5-bit BANK1, 2-bit BANK2, mode 0/1 windows.
+    // HuC1 banking: low window fixed bank 0, 6-bit BANK1 in the high window
+    // (bank 0 selectable), 2-bit BANK2 for RAM, 0x6000 ignored.
+    CHECK_EQ(int(cart.rom_bank_low()), 0);
+    CHECK_EQ(int(cart.read(0x1000)), 0);
+    CHECK_EQ(int(read_marker(cart)), 1);
     cart.write_control(0x2000, 0x02);
     CHECK_EQ(int(read_marker(cart)), 2);
     cart.write_control(0x2000, 0x00);
-    CHECK_EQ(int(read_marker(cart)), 1);  // 0 -> 1 rule
-    cart.write_control(0x4000, 0x01);     // BANK2 = 1
-    cart.write_control(0x2000, 0x05);
-    CHECK_EQ(int(read_marker(cart)), 37);  // (1<<5)|5
-    cart.write_control(0x6000, 0x01);      // mode 1: low window = BANK2<<5
-    CHECK_EQ(int(cart.rom_bank_low()), 32);
-    CHECK_EQ(int(cart.read(0x1000)), 32);
-    cart.write_control(0x6000, 0x00);
+    CHECK_EQ(int(read_marker(cart)), 0);  // bank 0 is selectable, no 0->1 rule
+    CHECK_EQ(int(cart.read(0x1000)), 0);
+    cart.write_control(0x2000, 0x20);     // bit 5 is part of the 6-bit bank
+    CHECK_EQ(int(read_marker(cart)), 32);
+    CHECK_EQ(int(cart.rom_bank_low()), 0);
+    cart.write_control(0x2000, 0x25);
+    CHECK_EQ(int(read_marker(cart)), 37);
+    // BANK2 and 0x6000 never affect either ROM window.
+    cart.write_control(0x4000, 0x01);
+    cart.write_control(0x6000, 0x01);
+    CHECK_EQ(int(cart.read(0x5000)), 37);
     CHECK_EQ(int(cart.rom_bank_low()), 0);
     CHECK_EQ(int(cart.read(0x1000)), 0);
+    cart.write_control(0x6000, 0x00);
 
-    // RAM: 4 banks in mode 1, bank 0 in mode 0.
-    cart.write_control(0x0000, 0x0A);
-    cart.write_control(0x6000, 0x01);
+    // RAM is always accessible (no enable gate) and BANK2 selects all four
+    // banks independent of 0x6000.
+    CHECK(cart.ram_enabled());
     cart.write_control(0x4000, 0x00);
     cart.write_ram(0xA000, 0x11);
     cart.write_control(0x4000, 0x02);
@@ -246,13 +254,12 @@ GB_TEST(cart_huc1_banking_ir_and_state) {
     cart.write_control(0x4000, 0x03);
     cart.write_ram(0xA000, 0x33);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x33);
+    cart.write_control(0x6000, 0x01);  // ignored
     cart.write_control(0x4000, 0x00);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x11);
     cart.write_control(0x4000, 0x02);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x22);
     cart.write_control(0x6000, 0x00);
-    cart.write_control(0x4000, 0x03);  // mode 0 ignores BANK2 for RAM
-    CHECK_EQ(int(cart.read_ram(0xA000)), 0x11);
 
     // IR register stub: low nibble 0xE selects it across A000-BFFF.
     cart.write_control(0x0000, 0x0E);
@@ -272,10 +279,12 @@ GB_TEST(cart_huc1_banking_ir_and_state) {
     cart.set_huc1_ir_light(false);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0xC0);
 
-    // Back to RAM: mode 1 selects RAM bank 3 (BANK2 = 3).
-    cart.write_control(0x6000, 0x01);
+    // Any non-0x0E value returns to RAM; BANK2=3 selects RAM bank 3.
     cart.write_control(0x4000, 0x03);
-    cart.write_control(0x0000, 0x0A);
+    cart.write_control(0x0000, 0x00);
+    CHECK(!cart.huc1_ir_mode());
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0x33);
+    cart.write_control(0x0000, 0x0F);
     CHECK(!cart.huc1_ir_mode());
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x33);
 
@@ -286,10 +295,10 @@ GB_TEST(cart_huc1_banking_ir_and_state) {
     StateIO out;
     cart.serialize(out);
     const std::vector<uint8_t> blob = out.take();
-    cart.write_control(0x0000, 0x0A);
+    cart.write_control(0x0000, 0x00);
     cart.write_ram(0xA000, 0x00);
     cart.write_control(0x2000, 0x01);
-    cart.write_control(0x6000, 0x00);
+    cart.write_control(0x4000, 0x00);
     cart.set_huc1_ir_light(false);
     StateIO in = StateIO::reader(blob);
     cart.serialize(in);
@@ -299,7 +308,8 @@ GB_TEST(cart_huc1_banking_ir_and_state) {
     CHECK(cart.huc1_ir_light());
     CHECK_EQ(int(cart.read_ram(0xA000)), 0xC1);
     CHECK_EQ(int(cart.read(0x5000)), 37);
-    cart.write_control(0x0000, 0x0A);
+    CHECK_EQ(int(cart.ram_bank_selected()), 3);
+    cart.write_control(0x0000, 0x00);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x33);
 }
 

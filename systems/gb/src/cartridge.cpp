@@ -705,8 +705,7 @@ uint16_t Cartridge::mask_rom_bank(uint16_t bank) const {
 
 uint16_t Cartridge::map_low_bank() const {
     switch (mapper_) {
-        case Mapper::MBC1:
-        case Mapper::HuC1: {
+        case Mapper::MBC1: {
             uint16_t bank = 0;
             if (banking_mode_) {
                 bank = mbc1_multicart_ ? uint16_t(uint16_t(bank2_) << 4)
@@ -714,6 +713,9 @@ uint16_t Cartridge::map_low_bank() const {
             }
             return mask_rom_bank(bank);
         }
+        case Mapper::HuC1:
+            // HuC1 keeps the lower 16 KiB window fixed on ROM bank 0.
+            return 0;
         case Mapper::MMM01: {
             if (!mmm01_mapped_) {
                 return mask_rom_bank(uint16_t(rom_banks_ >= 2 ? rom_banks_ - 2 : 0));
@@ -741,8 +743,7 @@ uint16_t Cartridge::map_high_bank() const {
         case Mapper::RomOnly:
             bank = 1;
             break;
-        case Mapper::MBC1:
-        case Mapper::HuC1: {
+        case Mapper::MBC1: {
             uint16_t b = mbc1_multicart_
                              ? uint16_t((uint16_t(bank2_) << 4) | (bank1_ & 0x0F))
                              : uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
@@ -752,6 +753,10 @@ uint16_t Cartridge::map_high_bank() const {
             bank = b;
             break;
         }
+        case Mapper::HuC1:
+            // 6-bit ROM bank register, bank 0 is selectable.
+            bank = uint16_t(bank1_ & 0x3F);
+            break;
         case Mapper::MBC2: {
             uint16_t b = bank1_ & 0x0F;
             if (b == 0) b = 1;
@@ -806,8 +811,9 @@ uint16_t Cartridge::rom_bank_high() const { return map_high_bank(); }
 uint8_t Cartridge::ram_bank_selected() const {
     switch (mapper_) {
         case Mapper::MBC1:
-        case Mapper::HuC1:
             return banking_mode_ ? uint8_t(bank2_ & 0x03) : 0;
+        case Mapper::HuC1:
+            return uint8_t(bank2_ & 0x03);
         case Mapper::MBC3:
         case Mapper::HuC3:
             return uint8_t(ram_bank_ & 0x03);
@@ -901,7 +907,7 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
         }
         case Mapper::HuC1: {
             if (huc1_ir_mode_) return uint8_t(0xC0 | (huc1_ir_light_ ? 1 : 0));
-            if (!ram_enable_) return 0xFF;
+            // HuC1 has no RAM-enable gate: all values except 0x0E select RAM.
             return read_ram_byte(ram_bank_selected(), offset);
         }
         case Mapper::HuC3: {
@@ -1020,7 +1026,6 @@ void Cartridge::write_ram(uint16_t addr, uint8_t value) {
                 huc1_ir_led_ = (value & 0x01) != 0;
                 return;
             }
-            if (!ram_enable_) return;
             write_ram_byte(ram_bank_selected(), offset, value);
             return;
         case Mapper::HuC3:
@@ -1198,19 +1203,14 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             break;
         case Mapper::HuC1:
             if (a < 0x2000) {
-                if ((value & 0x0F) == 0x0E) {
-                    huc1_ir_mode_ = true;
-                } else {
-                    huc1_ir_mode_ = false;
-                    ram_enable_ = ((value & 0x0F) == 0x0A);
-                }
+                // 0x0E selects the IR register; every other value selects RAM.
+                huc1_ir_mode_ = ((value & 0x0F) == 0x0E);
             } else if (a < 0x4000) {
-                bank1_ = uint8_t(value & 0x1F);
+                bank1_ = uint8_t(value & 0x3F);
             } else if (a < 0x6000) {
                 bank2_ = uint8_t(value & 0x03);
-            } else {
-                banking_mode_ = uint8_t(value & 0x01);
             }
+            // 0x6000-0x7FFF has no effect on HuC1.
             break;
         case Mapper::HuC3:
             if (a < 0x2000) {
@@ -1327,6 +1327,7 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
         case Mapper::MBC7:
             if (a < 0x2000) {
                 mbc7_enable1_ = ((value & 0x0F) == 0x0A);
+                if (!mbc7_enable1_) mbc7_enable2_ = false;
             } else if (a < 0x4000) {
                 rom_bank_ = uint16_t(value & 0x7F);
             } else if (a < 0x6000) {

@@ -366,8 +366,22 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
         case 0x55: {  // HDMA5
             if (!cgb_) break;
             if (hdma_active_) {
-                if (value & 0x80) break;  // already active: ignore start
-                // Cancel HBlank DMA; remaining blocks stay in hdma_blocks_.
+                if (value & 0x80) {
+                    // Restart an active HBlank transfer with the new length.
+                    // The CPU cannot write HDMA5 while GDMA pauses it.
+                    if (hdma_gdma_) break;
+                    hdma_blocks_ = uint8_t(value & 0x7F);
+                    hdma_active_ = 1;
+                    hdma_gdma_ = 0;
+                    hdma_busy_ = 0;
+                    hdma_start_delay_ = 0;
+                    hdma_block_pos_ = 0;
+                    hdma_pause_ = 0;
+                    hdma_dot_accum_ = 0;
+                    if (!ppu_.lcd_enabled() || ppu_.in_mode0_now()) start_hdma_block();
+                    break;
+                }
+                // Cancel HDMA; remaining blocks stay in hdma_blocks_.
                 hdma_active_ = 0;
                 hdma_busy_ = 0;
                 hdma_gdma_ = 0;
@@ -681,11 +695,15 @@ uint32_t GameBoy::state_checksum(const uint8_t* data, size_t len) {
     return h;
 }
 
-void GameBoy::serialize(StateIO& s) {
+void GameBoy::serialize(StateIO& s, bool round12_v5) {
     cart_.serialize(s);
     cpu_.serialize(s);
     ppu_.serialize(s);
-    apu_.serialize(s);
+    if (round12_v5) {
+        apu_.serialize_round12_v5(s);
+    } else {
+        apu_.serialize(s);
+    }
     timer_.serialize(s);
     serial_.serialize(s);
     joypad_.serialize(s);
@@ -859,28 +877,50 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         return fail("save-state checksum mismatch");
     }
 
-    auto apply_v5 = [&](const std::vector<uint8_t>& blob) -> bool {
+    auto apply_v5 = [&](const std::vector<uint8_t>& blob, bool round12_v5) -> bool {
         StateIO s = StateIO::reader(blob);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
         s.value(v);
         s.value(rb);
         s.value(rs);
-        serialize(s);
-        if (!s.ok() || wram_.size() != 0x8000) return false;
+        serialize(s, round12_v5);
+        // The blob ends with the 4-byte checksum; a valid layout consumes the
+        // body exactly. This distinguishes round-12 v5 (40 bytes shorter)
+        // from the current v5 layout without accepting trailing garbage.
+        if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) return false;
         apu_.set_cgb(cgb_);
         serial_.set_cgb(cgb_);
         serial_.set_double_speed(double_speed_);
         return true;
     };
+    auto boot_rom_missing = [&]() {
+        return boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty());
+    };
 
     if (version == kStateVersion) {
-        if (!apply_v5(data)) return fail("corrupt save-state");
-        if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
-            boot_enabled_ = false;
-            return fail("save-state requires the boot ROM that was active when saving");
+        const std::vector<uint8_t> backup = save_state();
+        if (apply_v5(data, false)) {
+            if (boot_rom_missing()) {
+                apply_v5(backup, false);
+                boot_enabled_ = false;
+                return fail("save-state requires the boot ROM that was active when saving");
+            }
+            return true;
         }
-        return true;
+        // Parsing a failed layout mutates the machine: restore before trying
+        // the round-12 v5 layout (same version, 40 bytes shorter APU block).
+        if (!apply_v5(backup, false)) return fail("corrupt save-state");
+        if (apply_v5(data, true)) {
+            if (boot_rom_missing()) {
+                apply_v5(backup, false);
+                boot_enabled_ = false;
+                return fail("save-state requires the boot ROM that was active when saving");
+            }
+            return true;
+        }
+        if (!apply_v5(backup, false)) return fail("corrupt save-state");
+        return fail("corrupt save-state");
     }
 
     // Save-state versions 1-4: convert the old layouts into the current
@@ -899,7 +939,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
 
     const std::vector<uint8_t> backup = save_state();
     for (int i = 0; i < layout_count; ++i) {
-        if (i > 0 && !apply_v5(backup)) return fail("corrupt save-state");
+        if (i > 0 && !apply_v5(backup, false)) return fail("corrupt save-state");
         StateIO s = StateIO::reader(data);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
@@ -909,7 +949,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         deserialize_legacy(s, layouts[i]);
         if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) continue;
         if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
-            if (!apply_v5(backup)) return fail("corrupt save-state");
+            if (!apply_v5(backup, false)) return fail("corrupt save-state");
             boot_enabled_ = false;
             return fail("save-state requires the boot ROM that was active when saving");
         }
@@ -918,7 +958,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         serial_.set_double_speed(double_speed_);
         return true;
     }
-    if (!apply_v5(backup)) return fail("corrupt save-state");
+    if (!apply_v5(backup, false)) return fail("corrupt save-state");
     return fail("corrupt save-state");
 }
 
