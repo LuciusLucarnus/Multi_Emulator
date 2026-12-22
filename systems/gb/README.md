@@ -6,11 +6,13 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`, Runde 8 (Peripherie: Super Game Boy mit
-Boot-ROM-Handshake und SGB-Kommandos, Rumble-Ausgabe und -Callback (MBC5),
-MBC7-Grundgerüst, GBC-Infrarotport FF56 mit gekoppelten Kernen, echte
-STOP-Wartezeit/Speed-Switch inkl. DMG-Halt bis Joypad-Flanke, gehärtete
-MBC1M-Erkennung, Save-State Version 4). Der
+Stand: Branch `freebuff/gb-core`, Runde 9 (Mapper HuC1, HuC3, MMM01, TAMA5
+und Game-Boy-Camera-Grundgerüst, MBC7 komplett mit Beschleunigungssensor-
+Callback/Getter, 93C56-EEPROM mit echtem Befehlssatz und MBC7-Rumble-Bit,
+Save-State Version 5 mit Ablehnung von v1–v4, eigene Test-ROMs für alle
+neuen Mapper). Davor in Runde 8: Super Game Boy mit Boot-ROM-Handshake und
+SGB-Kommandos, Rumble-Callback (MBC5), GBC-Infrarotport FF56, STOP-Wartezeit/
+Speed-Switch, gehärtete MBC1M-Erkennung. Der
 Branch wurde von `main` abgezweigt, als dort nur die README lag; der
 gemeinsame Kern auf `main` ist inzwischen in JavaScript entstanden (`core/`,
 `frontend/`). Dieser Core ist eigenständig und lässt sich über den Adapter
@@ -33,7 +35,8 @@ systems/gb/
 │   ├── serial.hpp               Serial-Port (Link-Kabel: SB/SC, Takt, Host-Kopplung)
 │   ├── joypad.hpp               P1/JOYP + Joypad-IRQ, Wake-Edge
 │   ├── sgb.hpp                  Super-Game-Boy-Empfänger (P1-Pakete, Paletten, Attribute)
-│   ├── cartridge.hpp            Header, ROM-only, MBC1/MBC1M, MBC2, MBC3 (+RTC), MBC5, MBC7
+│   ├── cartridge.hpp            Header, ROM-only, MBC1/MBC1M, MBC2, MBC3 (+RTC), MBC5, MBC7,
+│   │                            HuC1, HuC3, MMM01, TAMA5, Game Boy Camera
 │   └── state.hpp                binärer (De-)Serializer für Save-States
 ├── src/                         Implementierung (*.cpp)
 ├── tools/gb_runner.cpp          Headless-Runner: ROM laden, N Frames, optional PPM
@@ -49,7 +52,8 @@ systems/gb/
     ├── test_apu.cpp             APU-Register, Kanäle, HPF/VIN, Wave-Fenster, Quirks, Samples
     ├── test_cartridge.cpp       Header, Mapper, RAM, RTC, Serialisierung
     ├── test_system.cpp          ganze Maschine mit Test-ROMs, Save-State, C-API
-    └── test_peripherals.cpp     SGB, Rumble/MBC7, IR, STOP-Wartezeit, MBC1M, Runde-8-C-API
+    ├── test_peripherals.cpp     SGB, Rumble/MBC7, IR, STOP-Wartezeit, MBC1M, Runde-8-C-API
+    └── test_round9.cpp          HuC1/HuC3/MMM01/TAMA5/MBC7/Camera, Runde-9-C-API
 ```
 
 ## Was implementiert ist
@@ -128,7 +132,7 @@ systems/gb/
   während PPU, Serial, APU-Ausgabe, OAM-DMA und HDMA weiterlaufen. Danach
   ist das Speed-Bit umgeschaltet, Prepare gelöscht und DIV/Timer über den
   üblichen Reset-Pfad (inkl. TIMA-Fallflanke) auf 0 gesetzt. Der Zustand
-  bleibt bis zum Reset und steckt im Save-State (Version 4, `double_speed`,
+  bleibt bis zum Reset und steckt im Save-State (Version 5, `double_speed`,
   `stop_wait`, `stop_switching`).
 - STOP ohne Prepare (auf CGB und DMG) ist ein Low-Power-Halt bis zu einer
   fallenden Joypad-Flanke auf einer ausgewählten Leitung (`stop_halt`). Der
@@ -326,10 +330,10 @@ systems/gb/
   Header-Checksumme (geprüft, nicht erzwungen).
 - Erkannt und unterstützt: ROM-only (0x00, 0x08, 0x09), MBC1
   (0x01–0x03), MBC2 (0x05, 0x06), MBC3 mit/ohne RTC (0x0F–0x13), MBC5
-  mit/ohne Rumble (0x19–0x1E) sowie MBC7 (0x22) als Grundgerüst ohne
-  Sensor. Bewusst nicht unterstützt und mit Fehlermeldung (inkl. Cart-Typ
-  in Hex) abgelehnt: MBC6, HuC1, HuC3, TAMA5, MMM01 und sonstige unbekannte
-  Typen.
+  mit/ohne Rumble (0x19–0x1E), MBC7 (0x22), HuC1 (0xFF), HuC3 (0xFE),
+  MMM01 (0x0B–0x0D), TAMA5 (0xFD) und Game Boy Camera (0xFC). Bewusst nicht
+  unterstützt und mit Fehlermeldung (inkl. Cart-Typ in Hex) abgelehnt:
+  MBC6 und sonstige unbekannte Typen.
 - Header-Validierung beim Laden: ROM-Größen aus dem Header-Code 0x00–0x08
   (32 KiB–8 MiB) und 0x52/0x53/0x54 (72/80/96 Bänke = 1,125/1,25/1,5 MiB,
   nicht auf Zweierpotenz gerundet); RAM-Codes 0x00–0x05 (0/2/8/32/64/128 KiB).
@@ -339,8 +343,12 @@ systems/gb/
   und Mapper.
 - Mapper-Limits: ROM-only max. 32 KiB ROM/8 KiB RAM; MBC1 max. 2 MiB
   (128 Bänke)/32 KiB RAM, ab 1 MiB ROM nur 8 KiB RAM; MBC2 max. 256 KiB
-  (16 Bänke) + fest 512 Byte RAM; MBC3 max. 2 MiB/32 KiB RAM; MBC5 max.
-  8 MiB (512 Bänke)/128 KiB RAM, Rumble-Typen max. 64 KiB RAM. Kürzere
+  (16 Bänke) + fest 512 Byte RAM;   MBC3 max. 2 MiB/32 KiB RAM; MBC5 max.
+  8 MiB (512 Bänke)/128 KiB RAM, Rumble-Typen max. 64 KiB RAM; MBC7 max.
+  2 MiB (128 Bänke)/0 Byte Cart-RAM; HuC1/HuC3 max. 2 MiB (128 Bänke)/
+  32 KiB RAM; MMM01 max. 1 MiB (64 Bänke)/32 KiB RAM; TAMA5 max. 512 KiB
+  (32 Bänke)/0 Byte Cart-RAM (32 Byte interne Memory); Camera max. 1 MiB
+  (64 Bänke)/128 KiB RAM. Kürzere
   Dateien werden auf die deklarierte Bankzahl mit 0xFF gepaddet; größere
   Dateien werden angenommen, solange sie ins Mapper-Limit passen, sonst
   abgelehnt. RAM wird nur bei RAM-Cart-Typen angelegt (MBC2 immer 512 B);
@@ -388,26 +396,107 @@ systems/gb/
   Motorzustand, bei jedem Wechsel feuert ein optionaler Callback
   (`set_rumble_callback`, C-API `gb_set_rumble_callback` mit User-Pointer,
   WASM-Export). Bei Nicht-Rumble-Typen bleibt Bit 3 ein normales RAM-Bank-
-  Bit ohne Rumble. MBC7-Rumble ist im Grundgerüst nicht verdrahtet; der
-  rohe 4-Bit-Wert steckt im Save-State (Version 4).
-- MBC7-Grundgerüst (Typ 0x22): 7-Bit-ROM-Bank (128 Bänke, Bank 0 → 0),
+  Bit ohne Rumble. Der rohe 4-Bit-Wert steckt im Save-State (Version 5);
+  MBC7-Rumble ist im MBC7-Eintrag beschrieben.
+- MBC7 (Typ 0x22, komplett): 7-Bit-ROM-Bank (128 Bänke, Bank 0 erlaubt),
   16-Bank-Registerfenster A000–AFFF statt Cart-RAM (`ram_bytes = 0`),
-  freigeschaltet nur wenn 0x0000 = 0x0A und 0x4000 = 0x40 geschrieben
-  wurden. Register 0 (0x55) löscht X/Y auf 0x8000, Register 1 (0xAA)
-  latcht einen festen Neutralwert 0x81D0 (kein Beschleunigungssensor),
-  Register 2–5 liefern X/Y Low/High, 6 = 0x00, 7 = 0xFF, 8 = EEPROM-Pins
-  (Schreibmaske 0xC2, DO-Bit liest 1), 9–F = 0xFF, B000–BFFF = 0xFF.
-  Header setzt Rumble/Batterie/RAM-Flags, Mapper-ID 6, Debug-Bit 9;
-  Sensor, EEPROM-Speicher und MBC7-Rumble fehlen bewusst.
+  freigeschaltet nur wenn 0x0000 = 0x0A und 0x4000 Bit 6/3-Muster 0x40
+  bzw. 0x48 geschrieben wurde (Maske 0xF7). Beschleunigungssensor: Register
+  0 (0x55) löscht X/Y auf 0x8000 und das Latch-Flag, Register 1 (0xAA)
+  latcht einmalig bis zum nächsten Clear über einen Host-Callback
+  (`set_accelerometer_callback`/`gb_set_accelerometer_callback`, liefert
+  rohe 16-Bit-X/Y; ohne Callback gelten die gespeicherten Werte, Default
+  Neutral 0x81D0, Setter `set_accelerometer_values`/`gb_set_mbc7_accel`);
+  Getter `mbc7_accel_x()/y()` liefern die gelatchten Werte, Register 2–5
+  X/Y Low/High, 6 = 0x00, 7 = 0xFF. Rumble: Bit 3 in 0x4000 treibt den
+  Motor (`rumble_active()`, Callback bei Wechseln, MBC7-Rumble-Bit).
+  EEPROM 93C56: 128×16 Bit, Pins in 0xA080 (Bit 7 CS, Bit 6 CLK, Bit 1 DI,
+  Bit 0 DO; Lesen `0x3C | (pins & 0xC2) | DO`, DO im Leerlauf 1), Takt auf
+  steigender CLK-Flanke, 11-Bit-Kommando (Start, 2-Bit-Opcode, Dummy/Sub,
+  7-Bit-Adresse) und 16 Datenbits MSB-first. Implementiert: READ (`10`,
+  mit Dummy-0 und Sequential Read inkl. Adress-Inkrement), WRITE (`01`),
+  ERASE (`11`), EWEN (`0011`), EWDS (`0000`), ERAL (`0010`), WRAL (`0001` +
+  16 Datenbits); Schreiben/Erase nur mit EWEN. Register 9–F und B000–BFFF
+  liefern 0xFF. Header setzt Rumble/Batterie/RAM-Flags, Mapper-ID 6,
+  Debug-Bit 9 und Debug-Wort `[11]` = X | Y<<16.
+- HuC1 (Typ 0xFF): MBC1-Banking (5-Bit-BANK1, 2-Bit-BANK2, Bank-0→1-Regel,
+  Modes 0/1, 32 KiB RAM in 4 Bänken), Schreibzugriff auf 0x0000–0x1FFF mit
+  Low-Nibble 0x0E schaltet den IR-Stub ein, 0x0A zurück in den RAM-Modus.
+  IR-Fenster ist wie beim HuC1 der Bereich A000–BFFF (Abweichung zum
+  Wunsch „FFxx“: HuC1 hat kein FFxx-Register; Register-Port liegt im
+  Cart-RAM-Fenster): Lesen liefert `0xC0 | Empfängerlicht`, Schreiben setzt
+  Bit 0 = LED. Zustand (`huc1_ir_mode/led/light`, Setter für das
+  Empfängerlicht) steckt im Save-State; Sender sendet keine echten
+  IR-Impulse.
+- HuC3 (Typ 0xFE): 7-Bit-ROM-Bank (Bank 0 erlaubt), 4-Bit-RAM-Bank
+  (32 KiB), Mode-Register in 0x0000–0x1FFF: 0x00 Read-only-RAM,
+  0x0A Read/Write-RAM, 0x0B Command-Write (Mailbox: High-Nibble 0–7 =
+  Kommando, Low-Nibble = Argument), 0x0C Result-Read (`0x80 | cmd<<4 |
+  result`), 0x0D Semaphore (Read 0xF1 = bereit, Write mit Bit 0 = 0 führt
+  das Kommando aus), 0x0E IR-Stub (`0xC0 | Licht`, Write Bit 0 = LED).
+  Kommandos: 0/1 Register lesen (mit/ohne Index-Inkrement), 2/3 Register
+  schreiben (mit/ohne Inkrement), 4/5 Index Low/High setzen, 6 Argument 0
+  Zeit latcht, Argument 1 setzt die Zeit aus den Registern 0–5, Argument 2
+  Status = 1. RTC wie MBC3 aus der Host-Zeit (injizierbare Zeitquelle):
+  12-Bit-Minuten/Tag und 12-Bit-Tage binär in Registern 0–5, Modulo
+  4096 Tage × 1440 Minuten; Latch/Setzen nutzt die gehostete Uhr.
+- MMM01 (Typ 0x0B–0x0D, bis 1 MiB/64 Bänke, 32 KiB RAM): Header wird im
+  Footer-Block `(Größe − 0x8000) + 0x100` erkannt (Footer-Typ 0x0B–0x0D
+  und gültige Checksumme); ohne Mapping zeigen beide Fenster den letzten
+  32-KiB-Block (Bänke `n−2`/`n−1`). Register sind über `addr & 0xF000`
+  gespiegelt, Daten `& 0x7F`: 0x0000 Maske Bits 5–4 + Mapping-Enable Bit 6
+  (+ RAM-Enable Low-Nibble 0x0A), 0x2000 Bank-Low 5 Bit (+ Bank-Mid Bits
+  6–5 vorm Mapping), 0x4000 RAM-Low 2 Bit (+ RAM-High Bits 3–2, Bank-High
+  Bits 5–4, WE-Disable Bit 6 vorm Mapping), 0x6000 Mode Bit 0 (+ Maske
+  Bits 5–2, Mux Bit 6 vorm Mapping). Nach dem Mapping sind Bank-High/Mid,
+  Maske, Mux und WE-Disable gesperrt. High-Fenster nutzt die Bank-0→1-Regel
+  (Low-Bits außerhalb der Maske = 0 → Bank | 1). Images über 1 MiB werden
+  mit MMM01-Fehlermeldung abgelehnt; der Mux-Modus wird nur gespeichert,
+  nicht vollständig modelliert.
+- TAMA5 (Typ 0xFD, Grundgerüst ohne volles EEPROM): Ports A000 (Daten)
+  und A001 (Registerwahl), dekodiert über `addr & 0xC001` (A100/A101 usw.
+  spiegeln), High-Nibble immer `0xF`, Status-Register 0x0A = 0xF1 (ready),
+  Register-Read liefert `0xF0 | reg`. Register: 0/1 ROM-Bank (4 Bit low +
+  1 Bit high = 5 Bit, 512 KiB), 4/5 Data-In, 6 Kommando/Adresse, 7 Trigger,
+  C/D Data-Out. Modes über Register 6/7: 0 schreibt und 1 liest die
+  32-Byte-Volume-Memory, 2 führt MCU-Kommandos aus (0x40/0x41 Timer aus/an,
+  0x44 Minuten setzen, 0x45 Stunden setzen, 0x46/0x47 Minuten/Stunden BCD
+  lesen, 0x50/0x51 Alarm aus/an), Mode 4 (`cmd_high == 0x08`) ist der
+  transparente TC8521AM-RTC-Zugriff (Register 4 = RTC-Register, 5 = Wert,
+  7 = Operation: Bit 0 lesen, Bits 2–1 Page 0 Timer / 1 Alarm / 2–3 freies
+  RAM). Timer-Nibbles 0–12 werden aus der Host-UTC-Zeit (2000+) berechnet:
+  Sekunden/Minuten/Stunden/Wochentag/Tag/Monat/Jahr in BCD-Nibbles;
+  Schreiben setzt die Uhr. Unbekannte Modes (3, 5–7) und unbekannte
+  MCU-Kommandos werden gezählt (`tama5_rejections`, `tama5_last_rejected`)
+  und klar abgelehnt; kein vollständiger EEPROM-Support.
+- Game Boy Camera (Typ 0xFC, Grundgerüst): 6-Bit-ROM-Bank (64 Bänke,
+  1 MiB, Bank 0 erlaubt), 16 RAM-Bänke (128 KiB), Bank-Register 0x4000:
+  Low-4-Bit = RAM-Bank, Bit 4 = Camera-Registerfenster A000–BFFF (alle
+  0x80 gespiegelt, Register 0x00–0x35). A000 ist lesbar/schreibbar
+  (Bits 2–1 gespeichert, Bit 0 = busy), A001–0x35 sind write-only und lesen
+  0; Offsets > 0x35 werden gezählt (`camera_rejections`,
+  `camera_last_rejected`) und ignoriert. RAM-Lesen geht ohne RAM-Enable,
+  Schreiben braucht es; während eines Captures liefern alle SRAM-Bänke 0x00
+  und Schreibzugriffe werden verworfen. Capture-Start: Write A000 Bit 0 = 1
+  (latcht die Register), Dauer `32446 + (N?0:512) + 16*exposure` M-Cycles
+  (N = Bit 7 von Register 1, Exposure = Register 2/3); Bit 0 = 0 pausiert,
+  erneutes Starten setzt die restlichen Zyklen fort. `Cartridge::tick()`
+  (aufgerufen pro M-Cycle aus `GameBoy::tick()`) zählt herunter; fertige
+  Captures rufen den Mock-Bild-Callback (`set_camera_image_callback`,
+  128×112 Pixel-Level 0–3, Default deterministisches Gitter) und schreiben
+  16×14 2-bpp-Tiles (3584 Byte) nach SRAM Bank 0 ab Offset 0x100. Die echte
+  Sensor-/Threshold-Matrix ist nicht modelliert.
 - Save-Datei (`.sav`): `save_ram()` liefert das Batterie-Image; bei
-  MBC3-Cartridges mit RTC hängt ein 16-Byte-Trailer an: `"RTC1"` (4 Byte),
-  Version 1 (1 Byte), Flags (Bit 0 = Halt, Bit 1 = Carry), RTC-Sekunden
-  (u32 LE), Host-Zeitstempel beim Speichern (u32 LE), 2 Byte reserviert.
-  Beim Laden wird die vergangene Host-Zeit addiert, wenn die Uhr nicht
-  angehalten ist (Sekunden modulo 512 Tage, Carry bei Überlauf); die Uhr
-  läuft nie rückwärts, ein Zeitstempel in der Zukunft lässt die Uhr stehen.
-  MBC3 ohne RTC und alle anderen Mapper speichern nur reine RAM-Bytes,
-  MBC3+RTC ohne RAM nur den 16-Byte-Trailer.
+  MBC3- und HuC3-Cartridges mit RTC hängt ein 16-Byte-Trailer an: `"RTC1"`
+  (4 Byte), Version 1 (1 Byte), Flags (Bit 0 = Halt, Bit 1 = Carry),
+  RTC-Sekunden (u32 LE), Host-Zeitstempel beim Speichern (u32 LE), 2 Byte
+  reserviert. Beim Laden wird die vergangene Host-Zeit addiert, wenn die
+  Uhr nicht angehalten ist (bei MBC3 modulo 512 Tage mit Carry, bei HuC3
+  modulo 4096 Tage); die Uhr läuft nie rückwärts, ein Zeitstempel in der
+  Zukunft lässt die Uhr stehen. MBC7 speichert die 256-Byte-EEPROM-Sicht
+  (128 Worte little-endian), TAMA5 die 32-Byte-Memory; Camera speichert
+  die 128 KiB RAM (inkl. Bilddaten). Andere Mapper speichern reine
+  RAM-Bytes, MBC3+RTC ohne RAM nur den 16-Byte-Trailer.
 
 ### Super Game Boy (SGB)
 - Der SGB-Empfänger (`sgb.hpp/cpp`) beobachtet die P1-Schreibzugriffe der
@@ -443,9 +532,13 @@ systems/gb/
   Callback wird nur bei echten Ausgangswechseln gerufen (nicht bei erneutem
   Schreiben desselben Werts). Der Callback ist Host-Verdrahtung und nicht
   Teil des Save-States.
-- MBC7 (0x22): Grundgerüst mit Banking, dualem Enable-Gate, Registerfenster
-  und festem Neutral-Latch; siehe Cartridges. Kein Beschleunigungssensor,
-  kein echtes EEPROM, kein MBC7-Rumble.
+- MBC7 (0x22): kompletter Mapper mit Banking, dualem Enable-Gate,
+  Registerfenster, Beschleunigungssensor (Callback/Getter, Latch/Clear),
+  93C56-EEPROM mit echtem Befehlssatz (READ/Sequential Read, WRITE, ERASE,
+  EWEN, EWDS, ERAL, WRAL) und Rumble-Bit in 0x4000; Details unter
+  Cartridges. Der Sensor-Callback und die Rumble-/EEPROM-Pins sind
+  Host-Verdrahtung bzw. Zustand: Callback nicht im Save-State, EEPROM und
+  Latch/Rumble/EWEN schon.
 
 ### GBC-Infrarotport (FF56)
 - FF56 ist nur im vollen CGB-Modus vorhanden (DMG und DMG-Kompatibilität
@@ -465,7 +558,7 @@ systems/gb/
 
 ### Save-States
 - `GameBoy::save_state()` / `load_state()`: binärer Blob mit Magic
-  `PGB1` (0x31424750), **Version 4**, ROM-Bankzahl, RAM-Größe, gesamtem
+  `PGB1` (0x31424750), **Version 5**, ROM-Bankzahl, RAM-Größe, gesamtem
   Maschinenzustand (Mapper, CPU inkl. STOP-Feldern `stop_halt`/`stop_wait`,
   PPU inkl. beider VRAM-Bänke, OAM, Paletten-RAM, Framebuffer und
   2-Bit-SGB-Schatten, Kompatibilitätsmodus, APU inkl. Wave-RAM und
@@ -477,12 +570,16 @@ systems/gb/
   inkl. Wave-Zugriffsfenster, VIN-Pegel und HPF-Kondensatorwerten,
   CGB-/Hardware-Modus, Boot-ROM-Mapping-Flags, Doppeltempo, SGB-Empfänger
   plus Paletten/Attributkarte/SGB-Bildpuffer/SGB-Hardware-Flag,
-  IR-Register RP und IR-Licht-Latch, MBC7-Zustand, RTC) und abschließender
-  FNV-1a-Prüfsumme.
-- Versionen 1, 2 und 3 werden mit klarer Fehlermeldung abgelehnt
-  (`save-state version N is not supported (current version 4)`), bevor
+  IR-Register RP und IR-Licht-Latch, RTC). Runde 9 ergänzt: MBC7-Sensor-
+  Latch/EWEN/EEPROM-Worte, HuC1-IR- und HuC3-Kommando-/RTC-Zustand mit
+  Host-Zeitoffset, MMM01-Register/Mapping, TAMA5-Register/Memory/RTC-Pages/
+  Ablehnungszähler mit Host-Zeitoffset sowie Camera-Register/Capture-Zähler;
+  abschließende FNV-1a-Prüfsumme.
+- Versionen 1, 2, 3 und 4 werden mit klarer Fehlermeldung abgelehnt
+  (`save-state version N is not supported (current version 5)`), bevor
   Zustand geändert wird; die Serial-Link- und IR-Topologie (Callback/Peer)
-  ist Host-Zustand und nicht Teil des States.
+  ist Host-Zustand und nicht Teil des States. HuC3- und TAMA5-RTC addieren
+  beim Laden die Host-Zeit, die seit dem Speichern vergangen ist.
 - Nach dem Laden stehen Bild (Framebuffer + PPU-Position) und Ton
   (ausstehende Samples) sofort identisch bereit; der JS-Adapter leert den
   Audio-Puffer beim `loadState()` nicht mehr.
@@ -517,9 +614,15 @@ bleibt unverändert.
 | Batterie-RAM (`.sav`) | `gb_get_save_ram_size`, `gb_read_save_ram` (inkl. RTC-Trailer, synchronisiert die Uhr), `gb_write_save_ram` |
 | Serial-Link | `gb_set_serial_callback`, `gb_serial_send_byte`, `gb_serial_connect`, `gb_serial_disconnect` |
 | SGB | `gb_set_sgb`, `gb_sgb_hardware`, `gb_sgb_active`, `gb_sgb_palette`, `gb_sgb_attribute`, `gb_sgb_mask_mode`, `gb_sgb_sound`, `gb_sgb_command_count`, `gb_sgb_last_command` |
-| Rumble / MBC7 | `gb_rumble_active`, `gb_set_rumble_callback` (User-Pointer + `GbRumbleCallback`); MBC7-Mapper über `gb_debug_u32()[5] == 6` |
+| Rumble / MBC7 | `gb_rumble_active`, `gb_set_rumble_callback` (User-Pointer + `GbRumbleCallback`) |
+| Host-Zeit | `gb_set_time_source(core, user, GbTimeCallback)` (MBC3, HuC3, TAMA5; NULL = Systemuhr) |
+| MBC7-Sensor/EEPROM | `gb_mbc7_accel_x/y`, `gb_set_mbc7_accel`, `gb_set_accelerometer_callback` (User-Pointer + `GbAccelerometerCallback` mit `uint16_t*`-Ausgabe), `gb_mbc7_latched`, `gb_mbc7_eeprom_size/byte/ewen` |
+| HuC1 | `gb_huc1_ir_mode/led/light`, `gb_set_huc1_ir_light` |
+| HuC3 | `gb_huc3_ir_mode/led/light`, `gb_set_huc3_ir_light`, `gb_huc3_rtc_minutes/days`, `gb_huc3_register` |
+| MMM01 / TAMA5 | `gb_mmm01_mapped`, `gb_mmm01_header_offset`, `gb_tama5_rejections`, `gb_tama5_last_rejected`, `gb_tama5_rtc_nibble(core, page, reg)` |
+| Game Boy Camera | `gb_camera_active/remaining/total/rejections/last_rejected`, `gb_set_camera_image_callback` (User-Pointer + `GbCameraCallback(pixels, 128, 112)`) |
 | IR | `gb_ir_connect(core, peer)`, `gb_ir_disconnect(core)` |
-| MBC1M | `gb_mbc1_multicart(core)`; Debug-Wort `[9]` führt Runde-8-Flags (Rumble, SGB, MBC1M, STOP-Wait/-Halt, IR-LED/-Licht, MBC7) |
+| MBC1M | `gb_mbc1_multicart(core)`; Debug-Wort `[9]` führt Runde-8-Flags (Rumble, SGB, MBC1M, STOP-Wait/-Halt, IR-LED/-Licht, MBC7); Debug-Wort `[10]` Runde-9-Flags (HuC1/HuC3-IR, MMM01 gemappt, MBC7-Latch/Rumble/EWEN, Camera-Register/Busy); `[11]` = MBC7-X|Y<<16; Mapper-IDs in `[5]`: 6 MBC7, 7 HuC1, 8 HuC3, 9 MMM01, 10 TAMA5, 11 Camera |
 | Video/Audio-Puffer (WASM) | `gb_framebuffer` (160×144, 0xAARRGGBB), `gb_audio_data`, `gb_audio_frames`, `gb_clear_audio` |
 | Frame-Schleife/Debugger | `gb_frame_complete`, `gb_clear_frame_complete`, `gb_frame_budget`, `gb_instruction_count`, `gb_debug_u32` (gepackte Register-/Status-Wörter) |
 
@@ -539,8 +642,8 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   Konstruktor bleibt synchron. Er bietet: Systemdeskriptor, Lebenszyklus
   (`loadROM`, `reset`, `destroy`), Framebuffer 160×144 als RGBA8888,
   Audio (44,1 kHz, Stereo-int16 → Mono-Float32), Save-States (Base64-Blob
-  PGB1 Version 4 plus `frames`/`ticks`, Bild und ausstehende Audio-Samples
-  sofort nach dem Laden; v1–v3 werden abgelehnt), Save-RAM
+  PGB1 Version 5 plus `frames`/`ticks`, Bild und ausstehende Audio-Samples
+  sofort nach dem Laden; v1–v4 werden abgelehnt), Save-RAM
   (`getSaveRam`/`loadSaveRam`, inkl. RTC-Trailer), Serial-Option
   `onSerialByte(sent, received)`, `sendByte(byte)` (Host schließt einen
   Extern-Takt-Transfer ab), `connectSerial(other)`/`disconnectSerial()`
@@ -569,14 +672,20 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   laden die Test-ROMs aus `tests/roms/gb/` durch den Adapter und prüfen Bild
   (DMG, CGB, CGB-Kompatibilitätsfarben, MBC1/2/3/5), Eingabe, Boot-ROM-Pfad
   (DMG/CGB, Fehlerfälle), Save-State-Roundtrip inkl. sofortigem Bild/Ton und
-  Ablehnung von v1/v2/v3, Save-RAM inkl. MBC3-RTC-Trailer mit Host-Zeit-Abgleich,
+  Ablehnung von v1/v2/v3/v4, Save-RAM inkl. MBC3-RTC-Trailer mit Host-Zeit-Abgleich,
   Serial-Host (`sendByte`/`onSerialByte`) und zwei gekoppelte Adapter
   (`connectSerial`), Wave-Audio-Referenz, Breakpoints, Stepping, HALT/Lock
   und Debug-Snapshot. Runde 8 prüft zusätzlich SGB-Handshake/Kommandos/Bild
   und den MBC1M-, STOP- und IR-Pfad über die rohe WASM-C-API (separate
   Modulinstanz, `addFunction`-Rumble-Callback, zwei gekoppelte CGB-Kerne mit
   `ir_test.gb`), Rumble- und MBC1M-ROMs über `onSerialByte` sowie Save-State
-  v4 und Debug-Wort `[9]`.
+  und Debug-Wort `[9]`. Runde 9 prüft über die rohe WASM-C-API die ROMs
+  `huc1_test.gb`, `huc3_test.gb` (Time-Callback per `addFunction`),
+  `mmm01_test.gb`, `tama5_test.gb` (Time-Callback), `mbc7_test.gb`
+  (Accelerometer-Callback `'viii'` mit `HEAPU16`, Rumble-Callback, EEPROM-
+  Getter) und `camera_test.gb` (Camera-Callback `'viiii'` mit `HEAPU8`),
+  Save-State v5 samt Ablehnung von v1–v4 (`current version 5`) und die
+  Debug-Wörter `[10]`/`[11]`.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -586,9 +695,12 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   Boot-ROM-Dateiauswahl/Clear, Hardware-
   Umschalter (Auto/DMG/CGB), Debug-Snapshot und Disassembler-Ausgabe werden
   live angezeigt; die Runde-8-Buttons laden `sgb_test.gb`, `rumble_test.gb`,
-  `ir_test.gb`, `stop_test.gb` und `mbc1m_test.gb` (SGB braucht eine
-  Boot-ROM, IR zwei gekoppelte Kerne).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die achtundzwanzig ROMs
+  `ir_test.gb`, `stop_test.gb` und `mbc1m_test.gb`, die Runde-9-Buttons
+  `huc1_test.gb`, `huc3_test.gb`, `mmm01_test.gb`, `tama5_test.gb`,
+  `mbc7_test.gb` und `camera_test.gb` (SGB braucht eine Boot-ROM, IR zwei
+  gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
+  `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die vierunddreißig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
@@ -617,11 +729,11 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make test`): **148 Tests, 10530 Checks,
+Aktueller Teststand (frischer Build, `make test`): **161 Tests, 11022 Checks,
 0 Fehler**, keine Compiler-Warnungen mit `-Wall -Wextra -Wpedantic`;
-`npm test --prefix frontend`: **157 Tests, 0 Fehler**; `npm test` im Root:
-**264 Tests, 0 Fehler** (enthält die Frontend-Tests); `npm run build`:
-**155 Dateien** in `dist/`.
+`npm test --prefix frontend`: **163 Tests, 0 Fehler**; `npm test` im Root:
+**270 Tests, 0 Fehler** (enthält die Frontend-Tests); `npm run build`:
+**167 Dateien** in `dist/`; WASM `wasm/gb_core.wasm` neu gebaut (134863 Byte).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -671,8 +783,9 @@ Testabdeckung:
   Spiegelung, Bank/Enable über A8), MBC3 (ROM, RAM, RTC mit Fake-Uhr, Halt,
   Carry, Serialisierung, `.sav`-Trailer inkl. Host-Zeit-Abgleich/Überlauf/
   Fehlerfälle), MBC5 (9-Bit-Bank, 4-Bit-RAM, 128 KiB, Rumble-Maske/Getter),
-  MBC7-Grundgerüst (Typ 0x22, 7-Bit-Bank, Dual-Gate, Registerfenster,
-  EEPROM-Pins, Serialisierung), Serialisierung.
+  MBC7 (Typ 0x22, 7-Bit-Bank, Dual-Gate, Registerfenster, EEPROM-Pins,
+  Serialisierung), Lade-Typ-Tabelle inkl. HuC1/HuC3/MMM01/TAMA5/Camera und
+  Serialisierung (v5).
 - `test_peripherals.cpp`: SGB-Protokoll (Reset-Puls, Bit-Bang, Header-Pakete
   F1–FB, Checksumme/Flag/Licensee, falsche Header deaktivieren, kein Boot
   ohne Erkennung), PAL01/23/03/12, ATTR_BLK (mehrere Datensätze,
@@ -687,6 +800,22 @@ Testabdeckung:
   (positive Slots/erased, Logo-/Checksummen-Fehler, falscher Slot 2/3,
   Spiegel-Overdump 256 KiB/512 KiB, >8 KiB RAM abgelehnt, RAM-loses Layout,
   MBC1M-ROM) und Runde-8-C-API inkl. Debug-Flags.
+- `test_round9.cpp`: HuC1 (MBC1-Banking, 4 RAM-Bänke, IR-Mode/Stub,
+  Save-State), HuC3 (ROM/RAM-Banking, Modes 0/0A/05/0B/0C/0D/0E, Semaphore,
+  RTC-Latch/Read/Write, Kommando-Byte-Layout, IR-Stub, `.sav`-Trailer mit
+  Host-Zeit-Abgleich, Save-State mit RTC-Offset), MMM01 (Footer-Header,
+  Boot-Mapping, Unlock/Mapping, Bank-Bits, Bank-0-Regel, Masken, RAM-Bänke,
+  >1 MiB abgelehnt), TAMA5 (Status/ROM-Bänke, gemirrorte Ports, 32-Byte-
+  Memory, RTC-Timer/Alarm/freie Pages aus Host-UTC, MCU-Kommandos,
+  Ablehnung/Zähler, `.sav`-Memory, Save-State mit RTC-Offset), MBC7
+  (Callback/Getter, Latch nur nach Clear, gespeicherte Werte als Fallback,
+  Rumble-Bit-Events, kompletter 93C56-Befehlssatz inkl. EWEN/EWDS-Schutz,
+  ERASE/ERAL/WRAL, Sequential Read, Adressgrenzen, Pin-Reads, `.sav` 256
+  Byte, Save-State), Camera (Mapper/Register-Fenster/Spiegelung/Rejects,
+  RAM-Enable und Busy-Sperre, Pause/Resume, exakte Zyklen, Tile-Ausgabe,
+  Default-Mock, Save-State mitten im Capture) sowie Systemtests mit den
+  sechs neuen ROMs und die Runde-9-C-API (Time-/Accel-/Camera-Callbacks,
+  Debug-Wörter `[10]`/`[11]`, v5-Ablehnung 1–4).
 - `test_system.cpp`: komplette Maschine mit den unten beschriebenen
   Test-ROMs, Post-Boot-Zustand, Joypad-Eingaben, Doppeltempo (ROM-Test,
   CPU-Cycles/Befehle pro Frame ~2×, Timer/DIV pro PPU-Dot 2×, Serial-Transfers
@@ -696,8 +825,8 @@ Testabdeckung:
   8/16 M-Cycles pro Block, HBlank-Start, Ziel-Bank), WRAM-Bänke,
   OAM-DMA-Mikrotiming (Buskonflikt nur VRAM/OAM, ROM/WRAM/IO zugänglich,
   Quell-WRAM live, verworfene VRAM/OAM-Writes) und Buskonflikt-Test,
-  Save-State v4 (Bild/PPU/Audio-Samples sofort, Serial-Transfer mitten im
-  Transfer, STOP-Wartezeit, Ablehnung von v1/v2/v3 mit klarer Meldung),
+  Save-State v5 (Bild/PPU/Audio-Samples sofort, Serial-Transfer mitten im
+  Transfer, STOP-Wartezeit, Ablehnung von v1–v4 mit klarer Meldung),
   Boot-ROM-Pfad DMG/CGB
   inkl. realem 256-Byte-Scroll-Boot (Inline-Boot-ROM, Mapping 0x0000–0x00FF,
   SCX/SCY/BGP/LCDC-Writes, LY-Wait, HRAM-Marker, FF50-Unmap,
@@ -716,7 +845,7 @@ Testabdeckung:
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-achtundzwanzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
+vierunddreißig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
 JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -752,6 +881,12 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `ir_test.gb` | CGB (Flag 0xC0): Rolle per Start-Taste, Master sendet 0xA5 und erwartet Echo 0x5A, Slave empfängt 0xA5 und echot `~0xA5` = 0x5A, Marker 0xC000/0xC001/0xC010, `IROK`/`IRNO` |
 | `stop_test.gb` | DMG: setzt Marker 0xC000=1, führt `STOP` aus (Halt bis Joypad-Flanke), schreibt danach 0xC001=0x5A und Marker 0xC010, `STOPOK` |
 | `mbc1m_test.gb` | 1 MiB MBC1M mit vier gültigen Slot-Headern und synthetischem Logo, Bankmarker bei Offset 0x800 pro Bank: prüft 4-Bit-BANK1/Bit-4 ignoriert, BANK2-Bits im High-Fenster, 8-KiB-RAM-Spiegelung, Marker 0xC010=0x5A, `MBC1MOK`/`MBC1MNO` |
+| `huc1_test.gb` | 64 KiB HuC1 (0xFF): MBC1-Bänke 2/0→1/3, Mode-1-RAM-Bänke 0/2, IR-Modus 0x0E (Read `0xC1` bei Host-Licht, LED-Write, Rückkehr 0x0A), Marker 0xC010=0x5A, `HUC1OK`/`HUC1NO` |
+| `huc3_test.gb` | 64 KiB HuC3 (0xFE): Bank 2/0, RAM-Bänke 0/2, Mode-0-Read-only, Semaphore, RTC-Latch/Read (Index + Kommando 0x10), Schreiben 45 min/2 Tage (0x30..), Apply 0x61, IR-Stub, Marker 0xC010=0x5A, `HUC3OK`/`HUC3NO` |
+| `mmm01_test.gb` | 512 KiB MMM01 mit Footer-Header (Bänke 30/31 booten), Boot-Loader kopiert die Routine nach WRAM 0xC200: Boot-Mapping, Config vor Mapping, Unlock 0x40, Bank-Low/Bank-0-Regel, RAM-Bank 5/4, Marker 0xC010=0x5A, `MMM01OK`/`MMM01NO` |
+| `tama5_test.gb` | 64 KiB TAMA5 (0xFD): Status 0xF1, ROM-Bänke 2/3/1 über Register 0/1, 32-Byte-Memory Write/Read, RTC-Timer (2000-01-02 03:04:05 UTC), Alarm-/Free-Page, MCU Get/Set Minutes, zwei Ablehnungen (Mode 3, Kommando 0x43), Marker 0xC010=0x5A, `TAMA5OK`/`TAMA5NO` |
+| `mbc7_test.gb` | 256 KiB MBC7 (0x22): Clear/Latch mit Host-Sensorwerten 0x1234/0xABCD, Rumble 0x48/0x40, 93C56 EWEN, WRITE 0xCAFE an Wort 5, READ zurück, Marker 0xC010=0x5A, `MBC7OK`/`MBC7NO` |
+| `camera_test.gb` | 1 MiB Game Boy Camera (0xFC): Capture mit N=1/Exposure 0 (32446 M-Cycles), 0x80-gespiegelte Register, SRAM-Bank 0 nach Capture, Bytes A100/A101/AEFF nach C000–C002, Marker 0xC010=0x5A, `CAMERAOK` |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM; `boot_state_test.gb` wird im Test mit
@@ -790,33 +925,41 @@ Es sind keine kommerziellen ROMs im Repo und es wurden keine kommerziellen
 ROMs vermessen; das ist eine Einschätzung nach Mapper- und Feature-Klassen:
 
 - **Sehr wahrscheinlich spielbar:** DMG-/CGB-Titel mit ROM-only, MBC1 (inkl.
-  4-MBit-Modus und MBC1M-Multicarts), MBC2, MBC3 ohne RTC und MBC5, sofern
-  sie keine Hardware-Tricks oder Spezialhardware nutzen – also die große
-  Masse der klassischen Puzzle-, Plattform-, Action- und Rollenspiel-Titel,
-  auch CGB-Titel mit Doppeltempo. Batterie-RAM und Save-States funktionieren.
-- **Wahrscheinlich mit Einschränkungen:** MBC3+RTC-Titel (Uhr läuft über
-  Host-Zeit, `.sav`-Trailer ist ein eigenes Format), Rumble-Titel (MBC5
-  liefert den Motorzustand per Getter/Callback an den Host; MBC7 hat weder
-  Sensor noch Rumble), SGB-enhanced Titel (Erkennung und Paletten/Attribute/
-  MASK_EN funktionieren, brauchen aber eine vom Nutzer gelieferte Boot-ROM;
-  SGB-Sound bleibt stumm), IR-Titel (nur mit zwei gekoppelten CGB-Kernen im
-  selben Prozess) und Titel, die exakte FIFO-/Busphasen oder weitere nicht
-  modellierte Hardwarefehler ausnutzen.
+  4-MBit-Modus und MBC1M-Multicarts), MBC2, MBC3 ohne RTC, MBC5, HuC1
+  (RAM-Banking) und HuC3 (Banking, RAM, RTC über Host-Zeit) sowie MMM01
+  (Footer-Header, Banking, RAM), sofern sie keine Hardware-Tricks oder
+  Spezialhardware nutzen – also die große Masse der klassischen Puzzle-,
+  Plattform-, Action- und Rollenspiel-Titel, auch CGB-Titel mit Doppeltempo.
+  Batterie-RAM und Save-States funktionieren.
+- **Wahrscheinlich mit Einschränkungen:** MBC3+RTC- und HuC3-RTC-Titel (Uhr
+  läuft über Host-Zeit, `.sav`-Trailer ist ein eigenes Format), HuC1-IR-Titel
+  (nur Stub mit LED/Licht-Zustand), MBC7-Titel (Sensor kommt vom Host-Callback
+  bzw. gespeicherten Werten, 93C56-EEPROM und Rumble-Bit vorhanden),
+  TAMA5-Titel (Grundgerüst: Banking, 32-Byte-Memory, RTC-Timer/Alarm/freie
+  Pages, MCU-Kommandos; kein volles EEPROM, unbekannte Modes werden
+  abgelehnt), Game-Boy-Camera-Titel (Mapper, Register, Capture-Ablauf,
+  Mock-Bild-Callback; keine echte Sensor-/Threshold-Matrix), Rumble-Titel
+  (MBC5/MBC7 liefern den Motorzustand per Getter/Callback an den Host),
+  SGB-enhanced Titel (Erkennung und Paletten/Attribute/MASK_EN funktionieren,
+  brauchen aber eine vom Nutzer gelieferte Boot-ROM; SGB-Sound bleibt
+  stumm), IR-Titel (nur mit zwei gekoppelten CGB-Kernen im selben Prozess)
+  und Titel, die exakte FIFO-/Busphasen oder weitere nicht modellierte
+  Hardwarefehler ausnutzen.
 - **Bedingt / mit Glitches:** Titel, die exakte FIFO-/Busphasen oder
   undocumented Quirks außerhalb der oben modellierten Punkte benötigen,
   sowie ROMs mit Nicht-Standard-Größen über dem Mapper-Limit (werden
   abgelehnt).
-- **Nicht unterstützt (Laden wird abgelehnt):** MBC6, HuC1, HuC3, TAMA5,
-  MMM01, Game-Boy-Camera-Cart-Typen und sonstige unbekannte Typen. MBC7
-  lädt als Grundgerüst, hat aber keinen Sensor und kein echtes EEPROM.
-  Sensoren (Tilt/Gyro/Licht), Game-Boy-Printer, SGB-Firmware/Boot-ROM sowie
+- **Nicht unterstützt (Laden wird abgelehnt):** MBC6 und sonstige unbekannte
+  Cart-Typen. Sensoren (Tilt/Gyro/Licht außer den MBC7-/Camera-Callbacks),
+  Game-Boy-Printer, SGB-Firmware/Boot-ROM, echtes HuC1/HuC3-IR-Senden sowie
   Link-Kabel-Protokolle auf höherer Ebene sind nicht enthalten.
 
 Kurz, was fehlt: einige seltene undocumented PPU-/OAM-Feinheiten (z.B.
 Pixel-FIFO-Push-Timing in Randfällen, vollständige LCD-Off-Glitch-Muster),
-die Mapper MBC6/HuC1/HuC3/TAMA5/MMM01/Camera, MBC7-Sensor/EEPROM/Rumble,
-SGB-Boot-ROM/Sound, IR jenseits zweier gekoppelter Kerne, MBC3-RTC ohne
-Host-Zeitbasis sowie Link-Kabel jenseits zweier gekoppelter Instanzen.
+der Mapper MBC6, vollständiges TAMA5-EEPROM, echte HuC1/HuC3-IR-Übertragung,
+MMM01-Mux-Vollmodellierung, echte Camera-Sensorik, SGB-Boot-ROM/Sound, IR
+jenseits zweier gekoppelter Kerne, RTC ohne Host-Zeitbasis sowie Link-Kabel
+jenseits zweier gekoppelter Instanzen.
 
 ## Bekannte Grenzen / offene Punkte
 
@@ -888,42 +1031,61 @@ Host-Zeitbasis sowie Link-Kabel jenseits zweier gekoppelter Instanzen.
   KEY1/Prepare, DIV-Reset (inkl. TIMA-Fallflanke), doppelte CPU-, Timer- und
   Serial-Rate pro PPU-Zeit sowie unveränderte PPU/APU sind getestet. DMG-
   und CGB-STOP ohne Prepare halten bis zur Joypad-Flanke (Wake-Edge
-  zurückgesetzt, Save-State v4). Grenzen: exaktes Prepare-/Interrupt-Timing
+  zurückgesetzt, Save-State v5). Grenzen: exaktes Prepare-/Interrupt-Timing
   während der Wartezeit ist nicht vermessen; kein Speed-Switch auf DMG.
-- **Mapper**: MBC6, HuC1, HuC3, TAMA5, MMM01, Game-Boy-Camera-Typen usw.
-  werden bewusst nicht unterstützt und beim Laden mit Hex-Typ abgelehnt.
-  Unterstützt: ROM-only, MBC1 (inkl. 4-MBit-Modus und gehärteter MBC1M-
-  Erkennung), MBC2, MBC3 (+RTC), MBC5 (9-Bit-ROM-Bank, 4-Bit-RAM-Bank,
-  Rumble-Bit mit Getter/Callback) und MBC7 als Grundgerüst (7-Bit-Bank,
-  Registerfenster, fester Neutral-Latch; kein Sensor, kein echtes EEPROM,
-  kein MBC7-Rumble). RTC-Zustand steckt für MBC3 im `.sav`-Trailer
-  (eigenes Format, kein Standard-Emulator-Save) und im Save-State; andere
-  RTC-Formen nicht. Die MBC1M-Prüfung verlangt gültige Header in Slot 0/1,
-  identische nichtleere Logos, gültige oder gelöschte Slots 2/3 und lehnt
-  Spiegel-Overdumps ab; exotische 1-MiB-Images ohne diese Merkmale laufen
-  als normales MBC1.
+- **Mapper**: Unterstützt werden ROM-only, MBC1 (inkl. 4-MBit-Modus und
+  gehärteter MBC1M-Erkennung), MBC2, MBC3 (+RTC), MBC5 (9-Bit-ROM-Bank,
+  4-Bit-RAM-Bank, Rumble-Bit mit Getter/Callback), MBC7 (7-Bit-Bank,
+  Registerfenster, Sensor-Callback/Getter, 93C56-EEPROM, Rumble-Bit), HuC1
+  (MBC1-Banking + IR-Stub im Fenster A000–BFFF), HuC3 (Banking, Mode-/RTC-/
+  IR-Register, Host-Zeit), MMM01 (Footer-Header, Boot-Mapping, Unlock- und
+  Maskenregister, bis 1 MiB), TAMA5 (4-Bit-Ports, ROM-Banken, 32-Byte-Memory,
+  RTC-Timer/Alarm/Free-Pages, MCU-Kommandos, Ablehnung unbekannter Modes)
+  und Game Boy Camera (64 ROM-Bänke, 128 KiB RAM, Camera-Registerfenster,
+  Capture-Ablauf mit Mock-Bild-Callback). Abgelehnt werden MBC6 und
+  unbekannte Typen (Hex-Typ in der Fehlermeldung). Bekannte Grenzen: HuC1
+  hat kein FFxx-Register (IR liegt wie beim Original im Cart-RAM-Fenster
+  A000–BFFF, nur Zustand/LED/Licht, keine echten IR-Impulse); MMM01-Mux
+  wird nur gespeichert, die 1-MiB-Grenze kappt Bank-High-Bits per Wrap;
+  TAMA5 hat kein volles EEPROM und lehnt unbekannte Modes (3, 5–7) sowie
+  unbekannte MCU-Kommandos gezählt ab; die Camera modelliert keine echte
+  Sensor-/Threshold-Matrix und rendert 2-bpp-Tiles in SRAM Bank 0.
+  RTC-Zustand steckt für MBC3 und HuC3 im `.sav`-Trailer (eigenes Format,
+  kein Standard-Emulator-Save) und im Save-State; TAMA5 speichert die
+  32-Byte-Memory und hält die RTC über den Save-State. Die MBC1M-Prüfung
+  verlangt gültige Header in Slot 0/1, identische nichtleere Logos, gültige
+  oder gelöschte Slots 2/3 und lehnt Spiegel-Overdumps ab; exotische
+  1-MiB-Images ohne diese Merkmale laufen als normales MBC1.
 - **SGB**: Der Empfänger akzeptiert Header-Pakete nur während einer
   gemappten DMG-Boot-ROM und Kommandos erst nach erfolgreichem Handshake
   (SGB-Flag 0x03, Licensee 0x33, Checksummen). Ohne passende Boot-ROM bleibt
   es bei normalem DMG-Bild. Nicht enthalten: SGB-Boot-ROM/Firmware,
   SGB-Soundausgabe, SNES-seitige Rahmen/Randmasken und Multiplayer; die
   Farbwiedergabe nutzt den 2-Bit-DMG-Schatten der PPU.
-- **Rumble/MBC7**: MBC5-Rumble liefert den Motorzustand und einen
+- **Rumble/MBC7**: MBC5- und MBC7-Rumble liefern den Motorzustand und einen
   Wechsel-Callback an den Host; die eigentliche Haptik macht der Host.
-  MBC7 ist ein Grundgerüst (Banking, Gates, Registerfenster, Neutral-Latch,
-  EEPROM-Pin-Register) ohne Beschleunigungssensor, echtes EEPROM und ohne
-  MBC7-Rumble.
+  MBC7 ist komplett: Banking, Gates, Registerfenster, Beschleunigungssensor
+  mit Latch/Clear und Host-Callback/Getter, 93C56-EEPROM mit echtem
+  Befehlssatz (EWEN/EWDS-Schutz, READ mit Sequential Read, WRITE, ERASE,
+  ERAL, WRAL) und Rumble-Bit. Grenzen: Der Sensor liefert nur die vom Host
+  gesetzten Werte (keine physikalische Simulation); das EEPROM ist ein
+  synchrones 128×16-Bit-Modell ohne Schreibzeiten/Busy-Phasen (DO ist im
+  Leerlauf 1); nicht angeschlossene Bereiche liefern 0xFF.
 - **GBC-IR**: Nur zwei volle CGB-Kerne im selben Prozess, gekoppelt über
   `connect_infrared`/`gb_ir_connect`; der Empfänger latcht den Peer-LED-Pegel
   pro Basis-Dot. Keine elektrische Verzögerung, kein DMG-Kompatibilitäts- oder
   DMG-IR, kein Netzwerk/mehr als zwei Teilnehmer.
-- **Save-States** sind versionsgebunden (Magic `PGB1`, Version 4) und nicht
-  zwischen Core-Versionen portabel; Version 1, 2 und 3 werden mit klarer
-  Fehlermeldung abgelehnt. Neu in v4: SGB-Empfänger/Anzeigepuffer,
-  2-Bit-Schatten, STOP-Felder, Joypad-Wake-Edge, IR-RP/Licht-Latch,
-  MBC7-Zustand. Nicht Teil des States: Serial-Log (wird beim Laden
-  geleert), Serial-Callback/Link- und IR-Peer, Rumble-Callback
-  (Host-Verdrahtung) und die Host-Zeitbasis der RTC.
+- **Save-States** sind versionsgebunden (Magic `PGB1`, Version 5) und nicht
+  zwischen Core-Versionen portabel; Version 1, 2, 3 und 4 werden mit klarer
+  Fehlermeldung abgelehnt (`save-state version N is not supported (current
+  version 5)`), bevor Zustand geändert wird. Neu in v5: MBC7-Sensor-Latch/
+  EWEN/EEPROM-Worte, HuC1-IR-Zustand, HuC3-Mode-/Kommando-/RTC-Zustand mit
+  Host-Zeitoffset, MMM01-Register/Mapping, TAMA5-Register/Memory/RTC-Pages/
+  Ablehnungszähler mit Host-Zeitoffset und Camera-Register/Capture-Zähler.
+  Nicht Teil des States: Serial-Log (wird beim Laden geleert), Serial-
+  Callback/Link- und IR-Peer, Rumble-/Accelerometer-/Camera-Callback
+  (Host-Verdrahtung) sowie die Callback-freie Host-Zeitbasis (MBC3 zählt ab
+  Ladepunkt weiter, HuC3/TAMA5 addieren die vergangene Host-Zeit).
 - **Frontend-Anbindung**: Die WASM-Brücke und der JS-Adapter sind fertig
   (`frontend/src/gb-adapter.js`, `frontend/gb-test.html`), aber weiterhin
   nicht in `frontend/src/core-registry.js` registriert (macht der

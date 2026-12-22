@@ -454,7 +454,7 @@ GB_TEST(sgb_rom_commands_render_and_mask) {
 
     const std::vector<uint32_t> live(gb.framebuffer(), gb.framebuffer() + 160 * 144);
     const std::vector<uint8_t> state = gb.save_state();
-    CHECK_EQ(int(state[4]), 4);
+    CHECK_EQ(int(state[4]), 5);
 
     // MASK_EN 1: freeze holds the last SGB picture.
     sgb_send(gb, sgb_cmd(0x17, {1}));
@@ -590,9 +590,9 @@ GB_TEST(cart_rumble_callback_and_mbc7_skeleton) {
     CHECK_EQ(int(mbc7.read_ram(0xA040)), 0xD0);
     CHECK_EQ(int(mbc7.read_ram(0xA050)), 0x81);
     mbc7.write_ram(0xA080, 0xC2);  // CS, CLK, DI
-    CHECK_EQ(int(mbc7.read_ram(0xA080)), 0xC3);  // DO reads ready (1)
+    CHECK_EQ(int(mbc7.read_ram(0xA080)), 0xFF);  // bits 2-5 high, DO ready (1)
     mbc7.write_ram(0xA080, 0x00);
-    CHECK_EQ(int(mbc7.read_ram(0xA080)), 0x01);
+    CHECK_EQ(int(mbc7.read_ram(0xA080)), 0x3D);
     mbc7.write_ram(0xA090, 0x12);
     CHECK_EQ(int(mbc7.read_ram(0xA090)), 0xFF);
     CHECK_EQ(int(mbc7.read_ram(0xA0F0)), 0xFF);
@@ -613,7 +613,7 @@ GB_TEST(cart_rumble_callback_and_mbc7_skeleton) {
     CHECK(in.ok());
     CHECK_EQ(int(mbc7.read(0x4100)), 0x45);
     CHECK_EQ(int(mbc7.read_ram(0xA020)), 0xD0);
-    CHECK_EQ(int(mbc7.read_ram(0xA080)), 0x01);
+    CHECK_EQ(int(mbc7.read_ram(0xA080)), 0x3D);
 }
 
 GB_TEST(system_rumble_rom_and_non_rumble) {
@@ -723,7 +723,7 @@ GB_TEST(system_ir_port_and_coupled_rom) {
     // Save-state stores RP and the latched light level; the peer coupling is
     // host wiring and stays connected.
     const std::vector<uint8_t> state_a = a.save_state();
-    CHECK_EQ(int(state_a[4]), 4);
+    CHECK_EQ(int(state_a[4]), 5);
     b.write(0xFF56, 0xC0);
     a.write(0xFF56, 0xC0);
     a.tick();
@@ -860,7 +860,7 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     wait_gb.cpu_stop();
     for (int i = 0; i < 500; ++i) wait_gb.step_instruction();
     const std::vector<uint8_t> wait_state = wait_gb.save_state();
-    CHECK_EQ(int(wait_state[4]), 4);
+    CHECK_EQ(int(wait_state[4]), 5);
     for (int i = 0; i < 100; ++i) wait_gb.step_instruction();
     CHECK_MSG(wait_gb.load_state(wait_state, &error), error);
     CHECK(wait_gb.stop_waiting());
@@ -1141,11 +1141,11 @@ GB_TEST(system_adapter_round8_api) {
         CHECK(state_size > 100000);
         std::vector<uint8_t> blob(state_size);
         CHECK_EQ(gb_save_state(core, blob.data(), blob.size()), state_size);
-        CHECK_EQ(int(blob[4]), 4);
+        CHECK_EQ(int(blob[4]), 5);
         std::vector<uint8_t> old = blob;
-        old[4] = 3;
+        old[4] = 4;
         CHECK_EQ(gb_load_state(core, old.data(), old.size()), 0);
-        CHECK(std::string(gb_last_error(core)).find("current version 4") != std::string::npos);
+        CHECK(std::string(gb_last_error(core)).find("current version 5") != std::string::npos);
         CHECK_EQ(gb_load_state(core, blob.data(), blob.size()), 1);
         gb_destroy(core);
     }

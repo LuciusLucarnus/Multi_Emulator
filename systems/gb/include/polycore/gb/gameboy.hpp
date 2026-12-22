@@ -22,7 +22,7 @@ namespace polycore::gb {
 class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
-    static constexpr uint32_t kStateVersion = 4;
+    static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
 

@@ -8,7 +8,7 @@
 namespace polycore::gb {
 
 // ---------------------------------------------------------------------------
-// Rtc
+// Rtc (MBC3)
 // ---------------------------------------------------------------------------
 
 Rtc::Rtc() {
@@ -123,8 +123,6 @@ void Rtc::persist_import(uint32_t seconds, uint8_t flags, uint32_t saved_host) {
     halt_ = (flags & 1) ? 1 : 0;
     carry_ = (flags & 2) ? 1 : 0;
     uint64_t total = static_cast<uint64_t>(seconds) % kCycleSeconds;
-    // Account for host time that passed while the save file was on disk;
-    // the RTC never jumps backwards.
     if (!halt_ && now > saved_host) {
         total += static_cast<uint64_t>(now - saved_host);
         if (total >= kCycleSeconds) {
@@ -149,7 +147,7 @@ void Rtc::serialize(StateIO& s) {
 }
 
 // ---------------------------------------------------------------------------
-// Cartridge
+// Cartridge helpers
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -170,6 +168,11 @@ size_t mapper_max_rom_banks(Mapper mapper) {
         case Mapper::MBC3: return 128;     // 2 MiB
         case Mapper::MBC5: return 512;     // 8 MiB
         case Mapper::MBC7: return 128;     // 2 MiB (7-bit ROM bank)
+        case Mapper::HuC1: return 128;     // 2 MiB
+        case Mapper::HuC3: return 128;     // 2 MiB
+        case Mapper::MMM01: return 64;     // 1 MiB
+        case Mapper::TAMA5: return 32;     // 512 KiB (5-bit bank)
+        case Mapper::Camera: return 64;    // 1 MiB (6-bit bank)
         default: return 0;
     }
 }
@@ -182,6 +185,11 @@ size_t mapper_max_ram_bytes(Mapper mapper) {
         case Mapper::MBC3: return 32768;
         case Mapper::MBC5: return 131072;
         case Mapper::MBC7: return 0;  // A000-AFFF is the register window, no cart RAM
+        case Mapper::HuC1: return 32768;
+        case Mapper::HuC3: return 32768;
+        case Mapper::MMM01: return 32768;
+        case Mapper::TAMA5: return 0;  // 32-byte internal memory, not cart RAM
+        case Mapper::Camera: return 131072;
         default: return 0;
     }
 }
@@ -194,24 +202,69 @@ const char* mapper_name(Mapper mapper) {
         case Mapper::MBC3: return "MBC3";
         case Mapper::MBC5: return "MBC5";
         case Mapper::MBC7: return "MBC7";
+        case Mapper::HuC1: return "HuC1";
+        case Mapper::HuC3: return "HuC3";
+        case Mapper::MMM01: return "MMM01";
+        case Mapper::TAMA5: return "TAMA5";
+        case Mapper::Camera: return "Game Boy Camera";
         default: return "unsupported";
     }
 }
 
+// Civil-date helpers (UTC) used by the TAMA5 TC8521AM calendar registers.
+int64_t floor_div(int64_t a, int64_t b) {
+    return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+int64_t days_from_civil(int y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const int64_t era = floor_div(y, 400);
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+struct Calendar {
+    int year = 2000;
+    unsigned month = 1;
+    unsigned day = 1;
+    unsigned hour = 0;
+    unsigned minute = 0;
+    unsigned second = 0;
+    unsigned weekday = 0;  // 0 = Sunday
+};
+
+Calendar calendar_from_seconds(int64_t secs) {
+    Calendar c;
+    const int64_t days = floor_div(secs, 86400);
+    const int64_t rem = secs - days * 86400;
+    c.hour = static_cast<unsigned>(rem / 3600);
+    c.minute = static_cast<unsigned>((rem % 3600) / 60);
+    c.second = static_cast<unsigned>(rem % 60);
+    c.weekday = static_cast<unsigned>(((days + 4) % 7 + 7) % 7);
+    int64_t z = days + 719468;
+    const int64_t era = floor_div(z, 146097);
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int y = static_cast<int>(yoe) + static_cast<int>(era * 400);
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    c.day = doy - (153 * mp + 2) / 5 + 1;
+    const unsigned m = mp + (mp < 10 ? 3 : -9);
+    c.month = m;
+    y += (m <= 2);
+    c.year = y;
+    return c;
+}
+
 }  // namespace
 
-Cartridge::Cartridge() = default;
+Cartridge::Cartridge() {
+    reset_runtime();
+}
 
-void Cartridge::unload() {
-    loaded_ = false;
-    mbc1_multicart_ = false;
-    mapper_ = Mapper::RomOnly;
-    header_ = CartridgeHeader();
-    rom_.clear();
-    ram_.clear();
-    rom_banks_ = 0;
-    ram_banks_ = 0;
-    rtc_.reset();
+void Cartridge::reset_runtime() {
     ram_enable_ = false;
     bank1_ = 1;
     bank2_ = 0;
@@ -219,16 +272,120 @@ void Cartridge::unload() {
     rom_bank_ = 1;
     ram_bank_ = 0;
     rtc_latch_prev_ = 0xFF;
+    if (!ram_.empty()) std::fill(ram_.begin(), ram_.end(), 0);
+
     mbc7_enable1_ = false;
     mbc7_enable2_ = false;
+    mbc7_latched_ = false;
+    mbc7_rumble_ = false;
     mbc7_x_ = 0x8000;
     mbc7_y_ = 0x8000;
+    accel_x_ = 0x81D0;
+    accel_y_ = 0x81D0;
     mbc7_eeprom_ = 0;
+    for (uint16_t& w : mbc7_ee_words_) w = 0xFFFF;
+    mbc7_ee_ewen_ = false;
+    mbc7_ee_state_ = 0;
+    mbc7_ee_shift_ = 0;
+    mbc7_ee_bits_ = 0;
+    mbc7_ee_addr_ = 0;
+    mbc7_ee_do_ = 0;
+    mbc7_ee_do_bit_ = false;
+    mbc7_ee_cs_ = false;
+    mbc7_ee_clk_ = false;
+
+    huc1_ir_mode_ = false;
+    huc1_ir_led_ = false;
+    huc1_ir_light_ = false;
+
+    huc3_mode_ = 0;
+    huc3_cmd_ = 0;
+    huc3_arg_ = 0;
+    huc3_result_ = 0;
+    huc3_index_ = 0;
+    std::memset(huc3_regs_, 0, sizeof(huc3_regs_));
+    huc3_rtc_seconds_ = 0;
+    huc3_rtc_base_host_ = host_now();
+    huc3_ir_led_ = false;
+    huc3_ir_light_ = false;
+
+    mmm01_mapped_ = false;
+    mmm01_ram_mask_ = 0;
+    mmm01_bank_low_ = 0;
+    mmm01_bank_mid_ = 0;
+    mmm01_ram_low_ = 0;
+    mmm01_ram_high_ = 0;
+    mmm01_bank_high_ = 0;
+    mmm01_we_disable_ = 0;
+    mmm01_mode_ = 0;
+    mmm01_mask_ = 0;
+    mmm01_mux_ = 0;
+
+    tama5_reg_ = 0;
+    tama5_data_in_low_ = 0;
+    tama5_data_in_high_ = 0;
+    tama5_cmd_high_ = 0;
+    tama5_out_low_ = 0;
+    tama5_out_high_ = 0;
+    tama5_bank_low_ = 1;
+    tama5_bank_high_ = 0;
+    std::memset(tama5_mem_, 0, sizeof(tama5_mem_));
+    std::memset(tama5_rtc_pages_, 0, sizeof(tama5_rtc_pages_));
+    tama5_rtc_regsel_ = 0;
+    tama5_rtc_value_ = 0;
+    tama5_timer_enabled_ = true;
+    tama5_alarm_enabled_ = false;
+    tama5_rtc_base_host_ = host_now();
+    tama5_rtc_seconds_ = tama5_rtc_base_host_;
+    tama5_rejections_ = 0;
+    tama5_last_rejected_ = 0;
+
+    std::memset(cam_regs_, 0, sizeof(cam_regs_));
+    std::memset(cam_latched_, 0, sizeof(cam_latched_));
+    cam_busy_ = false;
+    cam_paused_ = false;
+    cam_remaining_ = 0;
+    cam_total_ = 0;
+    cam_rejections_ = 0;
+    cam_last_rejected_ = 0;
+
+    rtc_.reset();
+}
+
+uint32_t Cartridge::host_now() const {
+    if (time_source_) return time_source_();
+    return static_cast<uint32_t>(std::time(nullptr));
+}
+
+void Cartridge::set_time_source(std::function<uint32_t()> source) {
+    if (loaded_) {
+        sync_huc3_rtc();
+        sync_tama5_rtc();
+    }
+    time_source_ = source;
+    rtc_.set_time_source(source);
+    if (loaded_) {
+        huc3_rtc_base_host_ = host_now();
+        tama5_rtc_base_host_ = host_now();
+    }
+}
+
+void Cartridge::unload() {
+    loaded_ = false;
+    mbc1_multicart_ = false;
+    mapper_ = Mapper::RomOnly;
+    header_ = CartridgeHeader();
+    header_offset_ = 0;
+    rom_.clear();
+    ram_.clear();
+    rom_banks_ = 0;
+    ram_banks_ = 0;
+    reset_runtime();
 }
 
 void Cartridge::parse_header() {
     header_ = CartridgeHeader();
-    const uint8_t* h = rom_.data();
+    const uint8_t* h = rom_.data() + header_offset_;
 
     header_.cgb_flag = h[0x0143];
     header_.cgb_support = (header_.cgb_flag == 0x80 || header_.cgb_flag == 0xC0);
@@ -285,6 +442,13 @@ void Cartridge::parse_header() {
             header_.has_ram = true;  // built-in 512 x 4 bit RAM
             header_.has_battery = (header_.cart_type == 0x06);
             break;
+        case 0x0B:
+        case 0x0C:
+        case 0x0D:
+            mapper_ = Mapper::MMM01;
+            header_.has_ram = (header_.cart_type >= 0x0C);
+            header_.has_battery = (header_.cart_type == 0x0D);
+            break;
         case 0x0F:
         case 0x10:
         case 0x11:
@@ -309,10 +473,31 @@ void Cartridge::parse_header() {
                                header_.cart_type == 0x1D || header_.cart_type == 0x1E);
             header_.has_battery = (header_.cart_type == 0x1B || header_.cart_type == 0x1E);
             break;
-        case 0x22:  // MBC7 + sensor + rumble + EEPROM + battery (skeleton)
+        case 0x22:  // MBC7 + accelerometer + rumble + EEPROM + battery
             mapper_ = Mapper::MBC7;
             header_.has_rumble = true;
             header_.has_ram = true;  // internal 256-byte EEPROM, not cart RAM
+            header_.has_battery = true;
+            break;
+        case 0xFC:  // Pocket Camera controller (MBC3-like banking + camera)
+            mapper_ = Mapper::Camera;
+            header_.has_ram = true;
+            header_.has_battery = true;
+            break;
+        case 0xFD:  // Bandai TAMA5
+            mapper_ = Mapper::TAMA5;
+            header_.has_rtc = true;
+            header_.has_battery = true;
+            break;
+        case 0xFE:  // HuC3
+            mapper_ = Mapper::HuC3;
+            header_.has_ram = true;
+            header_.has_battery = true;
+            header_.has_rtc = true;
+            break;
+        case 0xFF:  // HuC1 + RAM + battery (+ IR)
+            mapper_ = Mapper::HuC1;
+            header_.has_ram = true;
             header_.has_battery = true;
             break;
         default:
@@ -330,6 +515,21 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     };
     if (rom.size() < 0x150) return fail("ROM is too small to contain a cartridge header");
     rom_ = std::move(rom);
+
+    // MMM01 images carry their header in the trailing 32 KiB menu block.
+    header_offset_ = 0;
+    if (rom_.size() >= 0x8000) {
+        const size_t footer = rom_.size() - 0x8000;
+        const uint8_t ftype = rom_[footer + 0x147];
+        uint8_t sum = 0;
+        for (uint16_t a = 0x0134; a <= 0x014C; ++a) {
+            sum = static_cast<uint8_t>(sum - rom_[footer + a] - 1);
+        }
+        if ((ftype == 0x0B || ftype == 0x0C || ftype == 0x0D) &&
+            sum == rom_[footer + 0x14D]) {
+            header_offset_ = footer;
+        }
+    }
     parse_header();
 
     if (mapper_ == Mapper::Unsupported) {
@@ -369,15 +569,10 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     rom_.resize(rom_banks_ * 0x4000u, 0xFF);
 
     // MBC1 multicart detection (BGB/SameBoy heuristic): 1 MiB MBC1 image with
-    // the header logo repeated in bank 0x10 and either a repeated header or
-    // erased 0xFF header area in banks 0x20/0x30.
-    // MBC1 multicart detection: 1 MiB MBC1 image with four 256 KiB slots.
-    // Slots 0 and 1 (bank 0x10) must carry a valid header checksum and the
-    // same 48-byte logo/signature (0x104-0x133); slots 2 and 3 (banks 0x20,
-    // 0x30) either repeat that valid header or have an erased 0xFF header
-    // block. A plain 1 MiB MBC1 with logo bytes copied into bank 0x10 but no
-    // valid header there is not a multicart, and mirrored overdumps (slot 1
-    // byte-identical to slot 0 outside the header) are rejected.
+    // four 256 KiB slots; slots 0 and 1 must carry valid headers and the same
+    // 48-byte logo/signature (0x104-0x133); slots 2 and 3 either repeat that
+    // header or have an erased 0xFF header block. Mirrored overdumps are
+    // rejected.
     mbc1_multicart_ = false;
     if (mapper_ == Mapper::MBC1 && rom_banks_ == 64) {
         const uint8_t* base = rom_.data();
@@ -412,7 +607,6 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
                         erased_header(2 * slot_bytes);
         bool slot3_ok = (header_valid(3 * slot_bytes) && same_logo(3 * slot_bytes)) ||
                         erased_header(3 * slot_bytes);
-        // Overdump / mirror: the 256 KiB slots repeat the same data.
         bool mirrored = std::memcmp(base + 0x150, base + slot_bytes + 0x150,
                                     slot_bytes - 0x150) == 0;
         if (slot0_1_ok && slot2_ok && slot3_ok && !mirrored) mbc1_multicart_ = true;
@@ -437,8 +631,8 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     size_t ram_bytes = 0;
     if (mapper_ == Mapper::MBC2) {
         ram_bytes = 512;
-    } else if (mapper_ == Mapper::MBC7) {
-        ram_bytes = 0;  // register window at A000-AFFF, no external cart RAM
+    } else if (mapper_ == Mapper::MBC7 || mapper_ == Mapper::TAMA5) {
+        ram_bytes = 0;  // internal register window / internal 32-byte memory
     } else if (header_.has_ram) {
         ram_bytes = declared_ram ? declared_ram : 8 * 1024;
     }
@@ -462,25 +656,17 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     ram_banks_ = (ram_bytes + 0x1FFFu) / 0x2000u;
     if (ram_banks_ == 0 && ram_bytes > 0) ram_banks_ = 1;
 
-    ram_enable_ = false;
-    bank1_ = 1;
-    bank2_ = 0;
-    banking_mode_ = 0;
-    rom_bank_ = 1;
-    ram_bank_ = 0;
-    rtc_latch_prev_ = 0xFF;
-    mbc7_enable1_ = false;
-    mbc7_enable2_ = false;
-    mbc7_x_ = 0x8000;
-    mbc7_y_ = 0x8000;
-    mbc7_eeprom_ = 0;
-    rtc_.reset();
+    reset_runtime();
     // RAM-only carts (ROM+RAM) have no enable register.
     if (mapper_ == Mapper::RomOnly && !ram_.empty()) ram_enable_ = true;
 
     loaded_ = true;
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// Banking
+// ---------------------------------------------------------------------------
 
 uint16_t Cartridge::mask_rom_bank(uint16_t bank) const {
     if (rom_banks_ == 0) return 0;
@@ -490,7 +676,8 @@ uint16_t Cartridge::mask_rom_bank(uint16_t bank) const {
 
 uint16_t Cartridge::map_low_bank() const {
     switch (mapper_) {
-        case Mapper::MBC1: {
+        case Mapper::MBC1:
+        case Mapper::HuC1: {
             uint16_t bank = 0;
             if (banking_mode_) {
                 bank = mbc1_multicart_ ? uint16_t(uint16_t(bank2_) << 4)
@@ -498,9 +685,21 @@ uint16_t Cartridge::map_low_bank() const {
             }
             return mask_rom_bank(bank);
         }
+        case Mapper::MMM01: {
+            if (!mmm01_mapped_) {
+                return mask_rom_bank(uint16_t(rom_banks_ >= 2 ? rom_banks_ - 2 : 0));
+            }
+            const uint16_t base = uint16_t((uint16_t(mmm01_bank_high_) << 7) |
+                                           (uint16_t(mmm01_bank_mid_) << 5));
+            const uint16_t prot = uint16_t((uint16_t(mmm01_mask_ & 0x0F) << 1) & 0x1F);
+            return mask_rom_bank(uint16_t(base | (uint16_t(mmm01_bank_low_) & prot)));
+        }
         case Mapper::RomOnly:
         case Mapper::MBC3:
         case Mapper::MBC5:
+        case Mapper::HuC3:
+        case Mapper::TAMA5:
+        case Mapper::Camera:
         default:
             return 0;
     }
@@ -513,7 +712,8 @@ uint16_t Cartridge::map_high_bank() const {
         case Mapper::RomOnly:
             bank = 1;
             break;
-        case Mapper::MBC1: {
+        case Mapper::MBC1:
+        case Mapper::HuC1: {
             uint16_t b = mbc1_multicart_
                              ? uint16_t((uint16_t(bank2_) << 4) | (bank1_ & 0x0F))
                              : uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
@@ -538,6 +738,29 @@ uint16_t Cartridge::map_high_bank() const {
         case Mapper::MBC7:
             bank = rom_bank_ & 0x7F;
             break;
+        case Mapper::HuC3:
+            bank = bank1_ & 0x7F;  // bank 0 is selectable
+            break;
+        case Mapper::MMM01: {
+            if (!mmm01_mapped_) {
+                bank = uint16_t(rom_banks_ > 0 ? rom_banks_ - 1 : 0);
+                break;
+            }
+            const uint16_t base = uint16_t((uint16_t(mmm01_bank_high_) << 7) |
+                                           (uint16_t(mmm01_bank_mid_) << 5));
+            const uint16_t low = mmm01_bank_low_ & 0x1F;
+            const uint16_t prot = uint16_t((uint16_t(mmm01_mask_ & 0x0F) << 1) & 0x1F);
+            uint16_t b = uint16_t(base | low);
+            if ((low & ~prot) == 0) b = uint16_t(base | (low | 0x01));
+            bank = b;
+            break;
+        }
+        case Mapper::TAMA5:
+            bank = uint16_t(((tama5_bank_high_ & 0x01) << 4) | (tama5_bank_low_ & 0x0F));
+            break;
+        case Mapper::Camera:
+            bank = rom_bank_ & 0x3F;  // bank 0 selectable
+            break;
         default:
             bank = 1;
             break;
@@ -551,17 +774,29 @@ uint16_t Cartridge::rom_bank_high() const { return map_high_bank(); }
 uint8_t Cartridge::ram_bank_selected() const {
     switch (mapper_) {
         case Mapper::MBC1:
+        case Mapper::HuC1:
             return banking_mode_ ? uint8_t(bank2_ & 0x03) : 0;
         case Mapper::MBC3:
-            return ram_bank_;
+        case Mapper::HuC3:
+            return uint8_t(ram_bank_ & 0x03);
         case Mapper::MBC5:
             // On rumble carts bit 3 drives the motor, not the RAM chip.
             return header_.has_rumble ? uint8_t(ram_bank_ & 0x07) : uint8_t(ram_bank_ & 0x0F);
+        case Mapper::MMM01: {
+            const uint8_t low = uint8_t(uint8_t(mmm01_ram_low_) & uint8_t(~mmm01_ram_mask_) & 0x03);
+            return uint8_t(((mmm01_ram_high_ & 0x03) << 2) | low);
+        }
+        case Mapper::Camera:
+            return uint8_t(ram_bank_ & 0x0F);
         case Mapper::RomOnly:
         default:
             return 0;
     }
 }
+
+// ---------------------------------------------------------------------------
+// ROM / RAM access
+// ---------------------------------------------------------------------------
 
 uint8_t Cartridge::read(uint16_t addr) const {
     if (!loaded_) return 0xFF;
@@ -572,14 +807,14 @@ uint8_t Cartridge::read(uint16_t addr) const {
 }
 
 uint8_t Cartridge::read_ram_byte(uint8_t bank, uint16_t offset) const {
-    if (ram_.empty() || !ram_enable_) return 0xFF;
+    if (ram_.empty()) return 0xFF;
     const size_t b = ram_banks_ > 0 ? (bank & (ram_banks_ - 1)) : 0;
     const size_t index = (b * 0x2000u + (offset & 0x1FFFu)) & (ram_.size() - 1);
     return ram_[index];
 }
 
 void Cartridge::write_ram_byte(uint8_t bank, uint16_t offset, uint8_t value) {
-    if (ram_.empty() || !ram_enable_) return;
+    if (ram_.empty()) return;
     const size_t b = ram_banks_ > 0 ? (bank & (ram_banks_ - 1)) : 0;
     const size_t index = (b * 0x2000u + (offset & 0x1FFFu)) & (ram_.size() - 1);
     ram_[index] = value;
@@ -587,51 +822,107 @@ void Cartridge::write_ram_byte(uint8_t bank, uint16_t offset, uint8_t value) {
 
 uint8_t Cartridge::read_ram(uint16_t addr) const {
     if (!loaded_) return 0xFF;
-    if (mapper_ == Mapper::MBC7) {
-        // Both enable gates must be open to reach the register window.
-        if (!(mbc7_enable1_ && mbc7_enable2_)) return 0xFF;
-        const uint16_t offset = uint16_t(addr & 0x1FFF);
-        if (offset >= 0x1000) return 0xFF;  // B000-BFFF is not connected
-        switch ((offset >> 4) & 0x0F) {
-            case 0x0:
-            case 0x1:
-                return 0xFF;
-            case 0x2:
-                return uint8_t(mbc7_x_ & 0xFF);
-            case 0x3:
-                return uint8_t(mbc7_x_ >> 8);
-            case 0x4:
-                return uint8_t(mbc7_y_ & 0xFF);
-            case 0x5:
-                return uint8_t(mbc7_y_ >> 8);
-            case 0x6:
-                return 0x00;
-            case 0x7:
-                return 0xFF;
-            case 0x8:
-                // EEPROM pin register: CS/CLK/DI stored, DO reads 1 (ready).
-                return uint8_t((mbc7_eeprom_ & 0xC2) | 0x01);
-            default:
-                return 0xFF;
-        }
-    }
-    if (!ram_enable_) return 0xFF;
     const uint16_t offset = uint16_t(addr & 0x1FFF);
+
     switch (mapper_) {
+        case Mapper::MBC7: {
+            // Both enable gates must be open to reach the register window.
+            if (!(mbc7_enable1_ && mbc7_enable2_)) return 0xFF;
+            if (offset >= 0x1000) return 0xFF;  // B000-BFFF is not connected
+            switch ((offset >> 4) & 0x0F) {
+                case 0x0:
+                case 0x1:
+                    return 0xFF;
+                case 0x2:
+                    return uint8_t(mbc7_x_ & 0xFF);
+                case 0x3:
+                    return uint8_t(mbc7_x_ >> 8);
+                case 0x4:
+                    return uint8_t(mbc7_y_ & 0xFF);
+                case 0x5:
+                    return uint8_t(mbc7_y_ >> 8);
+                case 0x6:
+                    return 0x00;
+                case 0x7:
+                    return 0xFF;
+                case 0x8: {
+                    uint8_t v = uint8_t(0x3C | (mbc7_eeprom_ & 0xC2));
+                    const bool do_bit = (mbc7_ee_state_ == 4) ? mbc7_ee_do_bit_ : true;
+                    if (do_bit) v |= 0x01;
+                    return v;
+                }
+                default:
+                    return 0xFF;
+            }
+        }
+        case Mapper::HuC1: {
+            if (huc1_ir_mode_) return uint8_t(0xC0 | (huc1_ir_light_ ? 1 : 0));
+            if (!ram_enable_) return 0xFF;
+            return read_ram_byte(ram_bank_selected(), offset);
+        }
+        case Mapper::HuC3: {
+            switch (huc3_mode_ & 0x0F) {
+                case 0x0:
+                case 0xA:
+                    return read_ram_byte(uint8_t(ram_bank_ & 0x03), offset);
+                case 0xC:
+                    return uint8_t(0x80 | ((huc3_cmd_ & 0x07) << 4) | (huc3_result_ & 0x0F));
+                case 0xD:
+                    return 0xF1;  // semaphore: bit 0 = ready
+                case 0xE:
+                    return uint8_t(0xC0 | (huc3_ir_light_ ? 1 : 0));
+                default:
+                    return 0xFF;
+            }
+        }
+        case Mapper::MMM01: {
+            if (!ram_enable_) return 0xFF;
+            return read_ram_byte(ram_bank_selected(), offset);
+        }
+        case Mapper::TAMA5: {
+            if (offset & 1) return uint8_t(0xF0 | (tama5_reg_ & 0x0F));
+            // Data port mirrors A000/A100/... (only A15, A14 and A0 decoded).
+            switch (tama5_reg_ & 0x0F) {
+                case 0x0A:
+                    return 0xF1;  // status: low bits 01 = ready
+                case 0x0C:
+                    return uint8_t(0xF0 | (tama5_out_low_ & 0x0F));
+                case 0x0D:
+                    return uint8_t(0xF0 | (tama5_out_high_ & 0x0F));
+                default:
+                    return 0xF0;
+            }
+        }
+        case Mapper::Camera: {
+            if (ram_bank_ & 0x10) {
+                const uint8_t reg = uint8_t(addr & 0x7F);  // mirrors every 0x80
+                if (reg == 0x00) {
+                    return uint8_t((cam_regs_[0] & 0x06) | (cam_busy_ ? 0x01 : 0x00));
+                }
+                if (reg <= 0x35) return 0x00;  // write-only registers
+                return 0x00;
+            }
+            if (cam_busy_) return 0x00;  // SRAM reads return 0 while capturing
+            return read_ram_byte(uint8_t(ram_bank_ & 0x0F), offset);
+        }
         case Mapper::RomOnly:
+            if (!ram_enable_) return 0xFF;
             return read_ram_byte(0, offset);
         case Mapper::MBC1:
+            if (!ram_enable_) return 0xFF;
             return read_ram_byte(banking_mode_ ? uint8_t(bank2_ & 0x03) : 0, offset);
         case Mapper::MBC2:
-            if (ram_.size() < 512) return 0xFF;
+            if (!ram_enable_ || ram_.size() < 512) return 0xFF;
             return uint8_t(0xF0 | (ram_[offset & 0x1FF] & 0x0F));
         case Mapper::MBC3:
+            if (!ram_enable_) return 0xFF;
             if (ram_bank_ < 0x08) return read_ram_byte(uint8_t(ram_bank_), offset);
             if (header_.has_rtc && ram_bank_ >= 0x08 && ram_bank_ <= 0x0C) {
                 return rtc_.read_register(uint8_t(ram_bank_ - 0x08));
             }
             return 0xFF;
         case Mapper::MBC5:
+            if (!ram_enable_) return 0xFF;
             return read_ram_byte(ram_bank_selected(), offset);
         default:
             return 0xFF;
@@ -640,44 +931,187 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
 
 void Cartridge::write_ram(uint16_t addr, uint8_t value) {
     if (!loaded_) return;
-    if (mapper_ == Mapper::MBC7) {
-        if (!(mbc7_enable1_ && mbc7_enable2_)) return;
-        const uint16_t offset = uint16_t(addr & 0x1FFF);
-        if (offset >= 0x1000) return;
-        switch ((offset >> 4) & 0x0F) {
-            case 0x0:  // clear latch (0x55)
-                if (value == 0x55) {
-                    mbc7_x_ = 0x8000;
-                    mbc7_y_ = 0x8000;
-                }
-                break;
-            case 0x1:  // latch accelerometer (0xAA): fixed neutral, no sensor
-                if (value == 0xAA && mbc7_x_ == 0x8000 && mbc7_y_ == 0x8000) {
-                    mbc7_x_ = 0x81D0;
-                    mbc7_y_ = 0x81D0;
-                }
-                break;
-            case 0x8:  // EEPROM pin register (CS/CLK/DI)
-                mbc7_eeprom_ = uint8_t(value & 0xC2);
-                break;
-            default:
-                break;
-        }
-        return;
-    }
-    if (!ram_enable_) return;
     const uint16_t offset = uint16_t(addr & 0x1FFF);
+
     switch (mapper_) {
+        case Mapper::MBC7:
+            if (!(mbc7_enable1_ && mbc7_enable2_)) return;
+            if (offset >= 0x1000) return;
+            switch ((offset >> 4) & 0x0F) {
+                case 0x0:  // clear latch (0x55)
+                    if (value == 0x55) {
+                        mbc7_x_ = 0x8000;
+                        mbc7_y_ = 0x8000;
+                        mbc7_latched_ = false;
+                    }
+                    break;
+                case 0x1:  // latch accelerometer (0xAA)
+                    if (value == 0xAA && !mbc7_latched_) {
+                        uint16_t x = accel_x_;
+                        uint16_t y = accel_y_;
+                        if (accel_callback_) accel_callback_(x, y);
+                        mbc7_x_ = x;
+                        mbc7_y_ = y;
+                        accel_x_ = x;
+                        accel_y_ = y;
+                        mbc7_latched_ = true;
+                    }
+                    break;
+                case 0x8:  // EEPROM pin register (CS/CLK/DI)
+                    mbc7_ee_write_pins(value);
+                    break;
+                default:
+                    break;
+            }
+            return;
+        case Mapper::HuC1:
+            if (huc1_ir_mode_) {
+                huc1_ir_led_ = (value & 0x01) != 0;
+                return;
+            }
+            if (!ram_enable_) return;
+            write_ram_byte(ram_bank_selected(), offset, value);
+            return;
+        case Mapper::HuC3:
+            switch (huc3_mode_ & 0x0F) {
+                case 0xA:
+                    write_ram_byte(uint8_t(ram_bank_ & 0x03), offset, value);
+                    break;
+                case 0xB:
+                    huc3_cmd_ = uint8_t((value >> 4) & 0x07);
+                    huc3_arg_ = uint8_t(value & 0x0F);
+                    break;
+                case 0xD:
+                    if ((value & 0x01) == 0) execute_huc3_command();
+                    break;
+                case 0xE:
+                    huc3_ir_led_ = (value & 0x01) != 0;
+                    break;
+                default:
+                    break;
+            }
+            return;
+        case Mapper::MMM01:
+            if (!ram_enable_) return;
+            write_ram_byte(ram_bank_selected(), offset, value);
+            return;
+        case Mapper::TAMA5: {
+            if (offset & 1) {
+                tama5_reg_ = uint8_t(value & 0x0F);
+                return;
+            }
+            const uint8_t v = uint8_t(value & 0x0F);
+            const uint8_t reg = uint8_t(tama5_reg_ & 0x0F);
+            // Register 6 always loads the command/high-address nibble, so it
+            // also leaves the transparent RTC mode (0x08).
+            if (reg == 0x6) {
+                tama5_cmd_high_ = v;
+                return;
+            }
+            if (tama5_cmd_high_ == 0x08) {
+                // Transparent TC8521AM RTC access.
+                if (reg == 0x4) {
+                    tama5_rtc_regsel_ = v;
+                } else if (reg == 0x5) {
+                    tama5_rtc_value_ = v;
+                } else if (reg == 0x7) {
+                    const bool read = (v & 0x01) != 0;
+                    const int page = (v >> 1) & 0x03;
+                    const int idx = tama5_rtc_regsel_ & 0x0F;
+                    if (read) {
+                        tama5_out_low_ = tama5_rtc_nibble(page, idx);
+                        tama5_out_high_ = 0;
+                    } else {
+                        if (idx <= 12) {
+                            if (page == 0) {
+                                tama5_write_timer_nibble(idx, tama5_rtc_value_);
+                            } else {
+                                tama5_rtc_pages_[page - 1][idx] = uint8_t(tama5_rtc_value_ & 0x0F);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            switch (reg) {
+                case 0x0:
+                    tama5_bank_low_ = v;
+                    break;
+                case 0x1:
+                    tama5_bank_high_ = uint8_t(v & 0x01);
+                    break;
+                case 0x4:
+                    tama5_data_in_low_ = v;
+                    break;
+                case 0x5:
+                    tama5_data_in_high_ = v;
+                    break;
+                case 0x7: {
+                    const uint8_t mode = uint8_t((tama5_cmd_high_ >> 1) & 0x07);
+                    const int mem_addr = ((tama5_cmd_high_ & 0x01) << 4) | v;
+                    switch (mode) {
+                        case 0:
+                            tama5_mem_[mem_addr & 0x1F] =
+                                uint8_t((tama5_data_in_low_ & 0x0F) |
+                                        ((tama5_data_in_high_ & 0x0F) << 4));
+                            break;
+                        case 1: {
+                            const uint8_t byte = tama5_mem_[mem_addr & 0x1F];
+                            tama5_out_low_ = uint8_t(byte & 0x0F);
+                            tama5_out_high_ = uint8_t(byte >> 4);
+                            break;
+                        }
+                        case 2: {
+                            const uint8_t command = uint8_t((tama5_cmd_high_ << 4) | v);
+                            tama5_mcu_command(command);
+                            break;
+                        }
+                        default:
+                            tama5_rejections_++;
+                            tama5_last_rejected_ =
+                                uint8_t((tama5_cmd_high_ << 4) | v);
+                            break;
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+            return;
+        }
+        case Mapper::Camera: {
+            if (ram_bank_ & 0x10) {
+                const uint8_t reg = uint8_t(addr & 0x7F);
+                if (reg <= 0x35) {
+                    if (reg == 0x00) {
+                        camera_start_or_pause(value);
+                    } else {
+                        cam_regs_[reg] = value;
+                    }
+                } else {
+                    cam_rejections_++;
+                    cam_last_rejected_ = reg;
+                }
+                return;
+            }
+            if (cam_busy_) return;  // writes are ignored while capturing
+            if (ram_enable_) write_ram_byte(uint8_t(ram_bank_ & 0x0F), offset, value);
+            return;
+        }
         case Mapper::RomOnly:
+            if (!ram_enable_) return;
             write_ram_byte(0, offset, value);
             break;
         case Mapper::MBC1:
+            if (!ram_enable_) return;
             write_ram_byte(banking_mode_ ? uint8_t(bank2_ & 0x03) : 0, offset, value);
             break;
         case Mapper::MBC2:
+            if (!ram_enable_) return;
             if (ram_.size() >= 512) ram_[offset & 0x1FF] = uint8_t(value & 0x0F);
             break;
         case Mapper::MBC3:
+            if (!ram_enable_) return;
             if (ram_bank_ < 0x08) {
                 write_ram_byte(uint8_t(ram_bank_), offset, value);
             } else if (header_.has_rtc && ram_bank_ >= 0x08 && ram_bank_ <= 0x0C) {
@@ -685,6 +1119,7 @@ void Cartridge::write_ram(uint16_t addr, uint8_t value) {
             }
             break;
         case Mapper::MBC5:
+            if (!ram_enable_) return;
             write_ram_byte(ram_bank_selected(), offset, value);
             break;
         default:
@@ -697,6 +1132,7 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
     const uint16_t a = uint16_t(addr & 0x7FFF);
     switch (mapper_) {
         case Mapper::RomOnly:
+        case Mapper::TAMA5:
             break;
         case Mapper::MBC1:
             if (a < 0x2000) {
@@ -709,6 +1145,69 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
                 banking_mode_ = uint8_t(value & 0x01);
             }
             break;
+        case Mapper::HuC1:
+            if (a < 0x2000) {
+                if ((value & 0x0F) == 0x0E) {
+                    huc1_ir_mode_ = true;
+                } else {
+                    huc1_ir_mode_ = false;
+                    ram_enable_ = ((value & 0x0F) == 0x0A);
+                }
+            } else if (a < 0x4000) {
+                bank1_ = uint8_t(value & 0x1F);
+            } else if (a < 0x6000) {
+                bank2_ = uint8_t(value & 0x03);
+            } else {
+                banking_mode_ = uint8_t(value & 0x01);
+            }
+            break;
+        case Mapper::HuC3:
+            if (a < 0x2000) {
+                huc3_mode_ = uint8_t(value & 0x0F);
+                ram_enable_ = (huc3_mode_ == 0x0A);
+            } else if (a < 0x4000) {
+                bank1_ = uint8_t(value & 0x7F);
+            } else if (a < 0x6000) {
+                ram_bank_ = uint8_t(value & 0x03);
+            }
+            break;
+        case Mapper::MMM01: {
+            const uint8_t v = uint8_t(value & 0x7F);
+            switch (a & 0xF000) {
+                case 0x0000:
+                case 0x1000:
+                    if (!mmm01_mapped_) {
+                        mmm01_ram_mask_ = uint8_t((v >> 4) & 0x03);
+                        ram_enable_ = ((v & 0x0F) == 0x0A);
+                        if (v & 0x40) mmm01_mapped_ = true;
+                    } else {
+                        ram_enable_ = ((v & 0x0F) == 0x0A);
+                    }
+                    break;
+                case 0x2000:
+                case 0x3000:
+                    mmm01_bank_low_ = uint8_t(v & 0x1F);
+                    if (!mmm01_mapped_) mmm01_bank_mid_ = uint8_t((v >> 5) & 0x03);
+                    break;
+                case 0x4000:
+                case 0x5000:
+                    mmm01_ram_low_ = uint8_t(v & 0x03);
+                    if (!mmm01_mapped_) {
+                        mmm01_ram_high_ = uint8_t((v >> 2) & 0x03);
+                        mmm01_bank_high_ = uint8_t((v >> 4) & 0x03);
+                        mmm01_we_disable_ = uint8_t((v >> 6) & 0x01);
+                    }
+                    break;
+                default:  // 0x6000/0x7000
+                    mmm01_mode_ = uint8_t(v & 0x01);
+                    if (!mmm01_mapped_) {
+                        mmm01_mask_ = uint8_t((v >> 2) & 0x0F);
+                        mmm01_mux_ = uint8_t((v >> 6) & 0x01);
+                    }
+                    break;
+            }
+            break;
+        }
         case Mapper::MBC2:
             // Address line A8 selects between RAM enable and ROM bank.
             if (a < 0x4000) {
@@ -755,7 +1254,20 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             } else if (a < 0x4000) {
                 rom_bank_ = uint16_t(value & 0x7F);
             } else if (a < 0x6000) {
-                mbc7_enable2_ = (value == 0x40);
+                const bool before = rumble_active();
+                mbc7_rumble_ = (value & 0x08) != 0;
+                // Bit 6 enables the register window; bit 3 is the rumble bit.
+                mbc7_enable2_ = ((value & 0xF7) == 0x40);
+                update_rumble(before);
+            }
+            break;
+        case Mapper::Camera:
+            if (a < 0x2000) {
+                ram_enable_ = ((value & 0x0F) == 0x0A);
+            } else if (a < 0x4000) {
+                rom_bank_ = uint16_t(value & 0x3F);
+            } else if (a < 0x6000) {
+                ram_bank_ = uint8_t(value & 0x1F);  // bit 4 selects camera regs
             }
             break;
         default:
@@ -768,17 +1280,474 @@ void Cartridge::update_rumble(bool before) {
     if (after != before && rumble_callback_) rumble_callback_(after);
 }
 
+// ---------------------------------------------------------------------------
+// MBC7: accelerometer latch and 93C56 EEPROM
+// ---------------------------------------------------------------------------
+
+uint8_t Cartridge::eeprom_byte(size_t index) const {
+    if (index >= kMbc7EepromSize) return 0xFF;
+    const uint16_t word = mbc7_ee_words_[index / 2];
+    return (index & 1) ? uint8_t(word >> 8) : uint8_t(word & 0xFF);
+}
+
+std::vector<uint8_t> Cartridge::eeprom_bytes() const {
+    std::vector<uint8_t> out(kMbc7EepromSize, 0xFF);
+    for (size_t i = 0; i < 128; ++i) {
+        out[i * 2] = uint8_t(mbc7_ee_words_[i] & 0xFF);
+        out[i * 2 + 1] = uint8_t(mbc7_ee_words_[i] >> 8);
+    }
+    return out;
+}
+
+void Cartridge::mbc7_ee_reset_interface() {
+    mbc7_ee_state_ = 0;
+    mbc7_ee_shift_ = 0;
+    mbc7_ee_bits_ = 0;
+    mbc7_ee_do_bit_ = false;
+}
+
+void Cartridge::mbc7_ee_reset() {
+    for (uint16_t& w : mbc7_ee_words_) w = 0xFFFF;
+    mbc7_ee_ewen_ = false;
+    mbc7_ee_addr_ = 0;
+    mbc7_ee_cs_ = false;
+    mbc7_ee_clk_ = false;
+    mbc7_ee_reset_interface();
+}
+
+void Cartridge::mbc7_ee_write_pins(uint8_t value) {
+    const bool new_cs = (value & 0x80) != 0;
+    const bool new_clk = (value & 0x40) != 0;
+    const bool di = (value & 0x02) != 0;
+    const bool clk_rise = !mbc7_ee_clk_ && new_clk;
+    const bool cs_fall = mbc7_ee_cs_ && !new_cs;
+    mbc7_eeprom_ = uint8_t(value & 0xC2);
+    mbc7_ee_cs_ = new_cs;
+    mbc7_ee_clk_ = new_clk;
+    if (cs_fall) {
+        mbc7_ee_reset_interface();
+        return;
+    }
+    if (new_cs && clk_rise) mbc7_ee_clock(di);
+}
+
+void Cartridge::mbc7_ee_clock(bool di) {
+    switch (mbc7_ee_state_) {
+        case 0:  // idle: wait for a start bit (1); leading zeros are ignored
+            if (di) {
+                mbc7_ee_state_ = 1;
+                mbc7_ee_shift_ = 1;
+                mbc7_ee_bits_ = 1;
+            }
+            break;
+        case 1:  // command: 1 start + 2 opcode + 1 dummy + 7 address = 11 bits
+            mbc7_ee_shift_ = ((mbc7_ee_shift_ << 1) | (di ? 1u : 0u)) & 0x7FF;
+            ++mbc7_ee_bits_;
+            if (mbc7_ee_bits_ >= 11) {
+                mbc7_ee_command(mbc7_ee_shift_);
+            }
+            break;
+        case 2:  // write 16 data bits (MSB first)
+        case 3:  // write all 16 data bits
+            mbc7_ee_shift_ = ((mbc7_ee_shift_ << 1) | (di ? 1u : 0u)) & 0xFFFF;
+            ++mbc7_ee_bits_;
+            if (mbc7_ee_bits_ >= 16) {
+                const uint16_t word = uint16_t(mbc7_ee_shift_);
+                if (mbc7_ee_ewen_) {
+                    if (mbc7_ee_state_ == 2) {
+                        mbc7_ee_words_[mbc7_ee_addr_ & 0x7F] = word;
+                    } else {
+                        for (uint16_t& w : mbc7_ee_words_) w = word;
+                    }
+                }
+                mbc7_ee_state_ = 0;
+                mbc7_ee_bits_ = 0;
+                mbc7_ee_shift_ = 0;
+            }
+            break;
+        case 4: {  // READ: shift out D15..D0, then auto-increment address
+            mbc7_ee_do_bit_ = (mbc7_ee_shift_ & 0x8000) != 0;
+            mbc7_ee_shift_ = (mbc7_ee_shift_ << 1) & 0xFFFF;
+            if (mbc7_ee_bits_ > 0) --mbc7_ee_bits_;
+            if (mbc7_ee_bits_ == 0) {
+                // Sequential read: prepare the next word for the next clocks.
+                ++mbc7_ee_addr_;
+                mbc7_ee_shift_ = mbc7_ee_words_[mbc7_ee_addr_ & 0x7F];
+                mbc7_ee_bits_ = 16;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void Cartridge::mbc7_ee_command(uint64_t bits) {
+    // bits: [10] start, [9:8] opcode, [7] dummy / sub-opcode, [6:0] address
+    const unsigned opcode = unsigned((bits >> 8) & 0x03);
+    if (opcode == 2) {  // READ
+        mbc7_ee_addr_ = uint8_t(bits & 0x7F);
+        mbc7_ee_shift_ = mbc7_ee_words_[mbc7_ee_addr_ & 0x7F];
+        mbc7_ee_bits_ = 16;
+        mbc7_ee_do_bit_ = false;  // dummy zero after the command
+        mbc7_ee_state_ = 4;
+    } else if (opcode == 1) {  // WRITE
+        mbc7_ee_addr_ = uint8_t(bits & 0x7F);
+        mbc7_ee_shift_ = 0;
+        mbc7_ee_bits_ = 0;
+        mbc7_ee_state_ = 2;
+    } else if (opcode == 3) {  // ERASE
+        if (mbc7_ee_ewen_) mbc7_ee_words_[bits & 0x7F] = 0xFFFF;
+        mbc7_ee_state_ = 0;
+        mbc7_ee_do_bit_ = false;
+    } else {  // opcode 0: EWEN/EWDS/ERAL/WRAL
+        const unsigned sub = unsigned((bits >> 6) & 0x03);
+        if (sub == 3) {  // EWEN: 0011xxxxxx
+            mbc7_ee_ewen_ = true;
+            mbc7_ee_state_ = 0;
+        } else if (sub == 0) {  // EWDS: 0000xxxxxx
+            mbc7_ee_ewen_ = false;
+            mbc7_ee_state_ = 0;
+        } else if (sub == 2) {  // ERAL: 0010xxxxxx
+            if (mbc7_ee_ewen_) {
+                for (uint16_t& w : mbc7_ee_words_) w = 0xFFFF;
+            }
+            mbc7_ee_state_ = 0;
+        } else {  // WRAL: 0001xxxxxx + 16 data bits
+            mbc7_ee_shift_ = 0;
+            mbc7_ee_bits_ = 0;
+            mbc7_ee_state_ = 3;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HuC3 RTC/command engine
+// ---------------------------------------------------------------------------
+
+void Cartridge::sync_huc3_rtc() {
+    const uint32_t now = host_now();
+    if (now > huc3_rtc_base_host_) {
+        const uint64_t total = uint64_t(huc3_rtc_seconds_) + (now - huc3_rtc_base_host_);
+        huc3_rtc_seconds_ = uint32_t(total % (4096ull * 86400ull));
+        huc3_rtc_base_host_ = now;
+    }
+}
+
+uint32_t Cartridge::huc3_rtc_minutes() {
+    sync_huc3_rtc();
+    return (huc3_rtc_seconds_ / 60u) % 1440u;
+}
+
+uint32_t Cartridge::huc3_rtc_days() {
+    sync_huc3_rtc();
+    return (huc3_rtc_seconds_ / 86400u) % 4096u;
+}
+
+void Cartridge::execute_huc3_command() {
+    const uint8_t cmd = huc3_cmd_ & 0x07;
+    const uint8_t arg = huc3_arg_ & 0x0F;
+    switch (cmd) {
+        case 0:  // read register without increment (undocumented, inferred)
+            huc3_result_ = uint8_t(huc3_regs_[huc3_index_] & 0x0F);
+            break;
+        case 1:  // read register, increment index
+            huc3_result_ = uint8_t(huc3_regs_[huc3_index_] & 0x0F);
+            huc3_index_ = uint8_t(huc3_index_ + 1);
+            break;
+        case 2:  // write register without increment (undocumented, inferred)
+            huc3_regs_[huc3_index_] = uint8_t(arg & 0x0F);
+            huc3_result_ = 0;
+            break;
+        case 3:  // write register, increment index
+            huc3_regs_[huc3_index_] = uint8_t(arg & 0x0F);
+            huc3_index_ = uint8_t(huc3_index_ + 1);
+            huc3_result_ = 0;
+            break;
+        case 4:  // set index low nibble
+            huc3_index_ = uint8_t((huc3_index_ & 0xF0) | arg);
+            huc3_result_ = 0;
+            break;
+        case 5:  // set index high nibble
+            huc3_index_ = uint8_t((huc3_index_ & 0x0F) | (arg << 4));
+            huc3_result_ = 0;
+            break;
+        case 6:
+            switch (arg) {
+                case 0: {  // latch current time into registers 0x00-0x05
+                    sync_huc3_rtc();
+                    const uint32_t minutes = (huc3_rtc_seconds_ / 60u) % 1440u;
+                    const uint32_t days = (huc3_rtc_seconds_ / 86400u) % 4096u;
+                    huc3_regs_[0] = uint8_t(minutes & 0x0F);
+                    huc3_regs_[1] = uint8_t((minutes >> 4) & 0x0F);
+                    huc3_regs_[2] = uint8_t((minutes >> 8) & 0x0F);
+                    huc3_regs_[3] = uint8_t(days & 0x0F);
+                    huc3_regs_[4] = uint8_t((days >> 4) & 0x0F);
+                    huc3_regs_[5] = uint8_t((days >> 8) & 0x0F);
+                    huc3_result_ = 0;
+                    break;
+                }
+                case 1: {  // set time from registers 0x00-0x05
+                    uint32_t minutes = uint32_t(huc3_regs_[0] & 0x0F) |
+                                       (uint32_t(huc3_regs_[1] & 0x0F) << 4) |
+                                       (uint32_t(huc3_regs_[2] & 0x0F) << 8);
+                    uint32_t days = uint32_t(huc3_regs_[3] & 0x0F) |
+                                    (uint32_t(huc3_regs_[4] & 0x0F) << 4) |
+                                    (uint32_t(huc3_regs_[5] & 0x0F) << 8);
+                    minutes %= 1440u;
+                    days &= 0x0FFFu;
+                    huc3_rtc_seconds_ = days * 86400u + minutes * 60u;
+                    huc3_rtc_base_host_ = host_now();
+                    huc3_result_ = 0;
+                    break;
+                }
+                case 2:  // status/handshake
+                    huc3_result_ = 1;
+                    break;
+                default:
+                    huc3_result_ = 0;
+                    break;
+            }
+            break;
+        default:  // command 7 is unobserved
+            huc3_result_ = 0;
+            break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TAMA5 RTC / port engine
+// ---------------------------------------------------------------------------
+
+void Cartridge::sync_tama5_rtc() {
+    const uint32_t now = host_now();
+    if (now > tama5_rtc_base_host_) {
+        tama5_rtc_seconds_ += now - tama5_rtc_base_host_;
+        tama5_rtc_base_host_ = now;
+    }
+}
+
+namespace {
+
+void timer_nibbles_from_seconds(int64_t secs, uint8_t out[13]) {
+    const Calendar c = calendar_from_seconds(secs);
+    out[0] = uint8_t(c.second % 10);
+    out[1] = uint8_t((c.second / 10) & 0x07);
+    out[2] = uint8_t(c.minute % 10);
+    out[3] = uint8_t((c.minute / 10) & 0x07);
+    out[4] = uint8_t(c.hour % 10);
+    out[5] = uint8_t((c.hour / 10) & 0x03);
+    out[6] = uint8_t(c.weekday & 0x07);
+    out[7] = uint8_t(c.day % 10);
+    out[8] = uint8_t((c.day / 10) & 0x03);
+    out[9] = uint8_t(c.month % 10);
+    out[10] = uint8_t((c.month / 10) & 0x01);
+    const int year = ((c.year % 100) + 100) % 100;
+    out[11] = uint8_t(year % 10);
+    out[12] = uint8_t((year / 10) & 0x0F);
+}
+
+}  // namespace
+
+uint8_t Cartridge::tama5_rtc_nibble(int page, int reg) const {
+    if (reg < 0 || reg > 12) return 0;
+    if (page == 0) {
+        const uint32_t now = host_now();
+        const int64_t secs = int64_t(tama5_rtc_seconds_) +
+                             (now > tama5_rtc_base_host_ ? int64_t(now - tama5_rtc_base_host_) : 0);
+        uint8_t nibbles[13];
+        timer_nibbles_from_seconds(secs, nibbles);
+        return nibbles[reg];
+    }
+    if (page >= 1 && page <= 3) return uint8_t(tama5_rtc_pages_[page - 1][reg] & 0x0F);
+    return 0;
+}
+
+uint8_t Cartridge::tama5_read_timer_nibble(int index) {
+    return tama5_rtc_nibble(0, index);
+}
+
+void Cartridge::tama5_write_timer_nibble(int index, uint8_t value) {
+    if (index < 0 || index > 12) return;
+    sync_tama5_rtc();
+    uint8_t nibbles[13];
+    timer_nibbles_from_seconds(int64_t(tama5_rtc_seconds_), nibbles);
+    nibbles[index] = uint8_t(value & 0x0F);
+    unsigned sec = unsigned(nibbles[0]) + unsigned(nibbles[1] & 7) * 10;
+    unsigned min = unsigned(nibbles[2]) + unsigned(nibbles[3] & 7) * 10;
+    unsigned hour = unsigned(nibbles[4]) + unsigned(nibbles[5] & 3) * 10;
+    unsigned day = unsigned(nibbles[7]) + unsigned(nibbles[8] & 3) * 10;
+    unsigned month = unsigned(nibbles[9]) + unsigned(nibbles[10] & 1) * 10;
+    int year = 2000 + int(nibbles[11]) + int(nibbles[12]) * 10;
+    if (sec > 59) sec = 59;
+    if (min > 59) min = 59;
+    if (hour > 23) hour = 23;
+    if (day < 1) day = 1;
+    if (day > 31) day = 31;
+    if (month < 1) month = 1;
+    if (month > 12) month = 12;
+    const int64_t secs = days_from_civil(year, month, day) * 86400 +
+                         int64_t(hour * 3600 + min * 60 + sec);
+    tama5_rtc_seconds_ = uint32_t(secs);
+    tama5_rtc_base_host_ = host_now();
+}
+
+void Cartridge::tama5_mcu_command(uint8_t command) {
+    switch (command) {
+        case 0x40:
+            tama5_timer_enabled_ = false;
+            break;
+        case 0x41:
+            tama5_timer_enabled_ = true;
+            break;
+        case 0x44: {  // atomically set minutes (tens in data high, ones in low)
+            const unsigned bcd = unsigned(tama5_data_in_high_ & 0x0F) * 10u +
+                                 unsigned(tama5_data_in_low_ & 0x0F);
+            sync_tama5_rtc();
+            const Calendar c = calendar_from_seconds(int64_t(tama5_rtc_seconds_));
+            const unsigned hour = c.hour, min = bcd > 59 ? 59 : bcd;
+            const int64_t doy = days_from_civil(c.year, c.month, c.day);
+            tama5_rtc_seconds_ = uint32_t(doy * 86400 + int64_t(hour * 3600 + min * 60 + c.second));
+            tama5_rtc_base_host_ = host_now();
+            break;
+        }
+        case 0x45: {  // atomically set hours
+            const unsigned bcd = unsigned(tama5_data_in_high_ & 0x0F) * 10u +
+                                 unsigned(tama5_data_in_low_ & 0x0F);
+            sync_tama5_rtc();
+            const Calendar c = calendar_from_seconds(int64_t(tama5_rtc_seconds_));
+            const unsigned hour = bcd > 23 ? 23 : bcd;
+            const int64_t doy = days_from_civil(c.year, c.month, c.day);
+            tama5_rtc_seconds_ = uint32_t(doy * 86400 + int64_t(hour * 3600 + c.minute * 60 + c.second));
+            tama5_rtc_base_host_ = host_now();
+            break;
+        }
+        case 0x46: {  // get minutes as BCD
+            sync_tama5_rtc();
+            const Calendar c = calendar_from_seconds(int64_t(tama5_rtc_seconds_));
+            tama5_out_low_ = uint8_t(c.minute % 10);
+            tama5_out_high_ = uint8_t((c.minute / 10) & 0x0F);
+            break;
+        }
+        case 0x47: {  // get hours as BCD
+            sync_tama5_rtc();
+            const Calendar c = calendar_from_seconds(int64_t(tama5_rtc_seconds_));
+            tama5_out_low_ = uint8_t(c.hour % 10);
+            tama5_out_high_ = uint8_t((c.hour / 10) & 0x0F);
+            break;
+        }
+        case 0x50:
+            tama5_alarm_enabled_ = false;
+            break;
+        case 0x51:
+            tama5_alarm_enabled_ = true;
+            break;
+        default:
+            tama5_rejections_++;
+            tama5_last_rejected_ = command;
+            break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Game Boy Camera
+// ---------------------------------------------------------------------------
+
+void Cartridge::camera_start_or_pause(uint8_t value) {
+    const uint8_t v = uint8_t(value & 0x07);
+    cam_regs_[0] = v;
+    if (v & 0x01) {
+        if (!cam_busy_) {
+            if (!cam_paused_) {
+                std::memcpy(cam_latched_, cam_regs_, sizeof(cam_latched_));
+                const uint32_t n_bit = (cam_regs_[1] & 0x80) ? 0u : 512u;
+                const uint32_t exposure =
+                    (uint32_t(cam_regs_[2]) << 8) | uint32_t(cam_regs_[3]);
+                cam_total_ = 32446u + n_bit + 16u * exposure;
+                cam_remaining_ = cam_total_;
+            }
+            cam_busy_ = true;
+        }
+    } else if (cam_busy_) {
+        // Pause: SRAM is readable again; parameters stay latched for resume.
+        cam_busy_ = false;
+        cam_paused_ = true;
+    }
+}
+
+void Cartridge::render_camera_image() {
+    std::vector<uint8_t> levels(kCameraWidth * kCameraHeight, 0);
+    if (camera_image_callback_) {
+        camera_image_callback_(levels.data());
+    } else {
+        // Deterministic default mock image (no real sensor).
+        for (size_t y = 0; y < kCameraHeight; ++y) {
+            for (size_t x = 0; x < kCameraWidth; ++x) {
+                levels[y * kCameraWidth + x] = uint8_t(((x / 16) + (y / 16)) & 3);
+            }
+        }
+    }
+    for (size_t ty = 0; ty < 14; ++ty) {
+        for (size_t tx = 0; tx < 16; ++tx) {
+            const size_t base = kCameraOffset + (ty * 16 + tx) * 16;
+            if (base + 16 > ram_.size()) continue;
+            for (size_t row = 0; row < 8; ++row) {
+                uint8_t low = 0;
+                uint8_t high = 0;
+                for (size_t col = 0; col < 8; ++col) {
+                    const size_t sx = tx * 8 + col;
+                    const size_t sy = ty * 8 + row;
+                    const uint8_t px = uint8_t(levels[sy * kCameraWidth + sx] & 0x03);
+                    const uint8_t bit = uint8_t(0x80u >> col);
+                    if (px & 0x01) low = uint8_t(low | bit);
+                    if (px & 0x02) high = uint8_t(high | bit);
+                }
+                ram_[base + row * 2] = low;
+                ram_[base + row * 2 + 1] = high;
+            }
+        }
+    }
+}
+
+void Cartridge::tick() {
+    if (!loaded_ || mapper_ != Mapper::Camera || !cam_busy_) return;
+    if (cam_remaining_ > 0) --cam_remaining_;
+    if (cam_remaining_ == 0) {
+        render_camera_image();
+        cam_busy_ = false;
+        cam_paused_ = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Battery save files
+// ---------------------------------------------------------------------------
+
 size_t Cartridge::save_ram_size() const {
-    return ram_.size() + (header_.has_rtc ? kRtcTrailerSize : 0);
+    if (!loaded_) return 0;
+    if (mapper_ == Mapper::MBC7) return kMbc7EepromSize;
+    if (mapper_ == Mapper::TAMA5) return kTama5MemorySize;
+    const bool trailer = header_.has_rtc && mapper_ != Mapper::TAMA5;
+    return ram_.size() + (trailer ? kRtcTrailerSize : 0);
 }
 
 std::vector<uint8_t> Cartridge::export_save_ram() {
+    if (mapper_ == Mapper::MBC7) return eeprom_bytes();
+    if (mapper_ == Mapper::TAMA5) {
+        return std::vector<uint8_t>(tama5_mem_, tama5_mem_ + kTama5MemorySize);
+    }
     std::vector<uint8_t> out = ram_;
     if (!header_.has_rtc) return out;
     uint32_t seconds = 0;
     uint32_t saved_host = 0;
     uint8_t flags = 0;
-    rtc_.persist_export(seconds, flags, saved_host);
+    if (mapper_ == Mapper::HuC3) {
+        sync_huc3_rtc();
+        seconds = huc3_rtc_seconds_;
+        saved_host = huc3_rtc_base_host_;
+    } else {
+        rtc_.persist_export(seconds, flags, saved_host);
+    }
     const size_t base = out.size();
     out.resize(base + kRtcTrailerSize, 0);
     out[base + 0] = 'R';
@@ -796,10 +1765,23 @@ std::vector<uint8_t> Cartridge::export_save_ram() {
 
 bool Cartridge::import_save_ram(const std::vector<uint8_t>& data) {
     if (!loaded_ || data.size() != save_ram_size()) return false;
+    if (mapper_ == Mapper::MBC7) {
+        for (size_t i = 0; i < 128; ++i) {
+            mbc7_ee_words_[i] = uint16_t(uint16_t(data[i * 2]) |
+                                         (uint16_t(data[i * 2 + 1]) << 8));
+        }
+        mbc7_ee_reset_interface();
+        return true;
+    }
+    if (mapper_ == Mapper::TAMA5) {
+        std::memcpy(tama5_mem_, data.data(), kTama5MemorySize);
+        return true;
+    }
     uint32_t seconds = 0;
     uint32_t saved_host = 0;
     uint8_t flags = 0;
-    if (header_.has_rtc) {
+    const bool trailer = header_.has_rtc && mapper_ != Mapper::TAMA5;
+    if (trailer) {
         const size_t base = ram_.size();
         if (data[base] != 'R' || data[base + 1] != 'T' || data[base + 2] != 'C' ||
             data[base + 3] != '1' || data[base + 4] != 1) {
@@ -812,9 +1794,23 @@ bool Cartridge::import_save_ram(const std::vector<uint8_t>& data) {
         }
     }
     for (size_t i = 0; i < ram_.size(); ++i) ram_[i] = data[i];
-    if (header_.has_rtc) rtc_.persist_import(seconds, flags, saved_host);
+    if (trailer) {
+        if (mapper_ == Mapper::HuC3) {
+            const uint32_t now = host_now();
+            uint64_t total = uint64_t(seconds) % (4096ull * 86400ull);
+            if (now > saved_host) total += uint64_t(now - saved_host);
+            huc3_rtc_seconds_ = uint32_t(total % (4096ull * 86400ull));
+            huc3_rtc_base_host_ = now;
+        } else {
+            rtc_.persist_import(seconds, flags, saved_host);
+        }
+    }
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// Save-state serialization
+// ---------------------------------------------------------------------------
 
 void Cartridge::serialize(StateIO& s) {
     s.boolean(ram_enable_);
@@ -844,6 +1840,119 @@ void Cartridge::serialize(StateIO& s) {
     }
 
     rtc_.serialize(s);
+
+    // Round 9: MBC7 accelerometer, rumble and 93C56 EEPROM.
+    s.boolean(mbc7_latched_);
+    s.boolean(mbc7_rumble_);
+    s.value(accel_x_);
+    s.value(accel_y_);
+    s.boolean(mbc7_ee_ewen_);
+    s.value(mbc7_ee_state_);
+    s.value(mbc7_ee_shift_);
+    s.value(mbc7_ee_bits_);
+    s.value(mbc7_ee_addr_);
+    s.array(mbc7_ee_words_);
+    s.boolean(mbc7_ee_do_bit_);
+    s.boolean(mbc7_ee_cs_);
+    s.boolean(mbc7_ee_clk_);
+
+    // HuC1 IR stub.
+    s.boolean(huc1_ir_mode_);
+    s.boolean(huc1_ir_led_);
+    s.boolean(huc1_ir_light_);
+
+    // HuC3 command state and RTC with host offset.
+    s.value(huc3_mode_);
+    s.value(huc3_cmd_);
+    s.value(huc3_arg_);
+    s.value(huc3_result_);
+    s.value(huc3_index_);
+    s.array(huc3_regs_);
+    uint32_t huc3_sec = huc3_rtc_seconds_;
+    uint32_t huc3_base = huc3_rtc_base_host_;
+    if (!s.reading() && mapper_ == Mapper::HuC3) {
+        sync_huc3_rtc();
+        huc3_sec = huc3_rtc_seconds_;
+        huc3_base = huc3_rtc_base_host_;
+    }
+    s.value(huc3_sec);
+    s.value(huc3_base);
+    if (s.reading() && s.ok()) {
+        if (mapper_ == Mapper::HuC3) {
+            const uint32_t now = host_now();
+            uint64_t total = uint64_t(huc3_sec) % (4096ull * 86400ull);
+            if (now > huc3_base) total += uint64_t(now - huc3_base);
+            huc3_rtc_seconds_ = uint32_t(total % (4096ull * 86400ull));
+            huc3_rtc_base_host_ = now;
+        } else {
+            huc3_rtc_seconds_ = huc3_sec;
+            huc3_rtc_base_host_ = huc3_base;
+        }
+    }
+    s.boolean(huc3_ir_led_);
+    s.boolean(huc3_ir_light_);
+
+    // MMM01.
+    s.boolean(mmm01_mapped_);
+    s.value(mmm01_ram_mask_);
+    s.value(mmm01_bank_low_);
+    s.value(mmm01_bank_mid_);
+    s.value(mmm01_ram_low_);
+    s.value(mmm01_ram_high_);
+    s.value(mmm01_bank_high_);
+    s.value(mmm01_we_disable_);
+    s.value(mmm01_mode_);
+    s.value(mmm01_mask_);
+    s.value(mmm01_mux_);
+
+    // TAMA5.
+    s.value(tama5_reg_);
+    s.value(tama5_data_in_low_);
+    s.value(tama5_data_in_high_);
+    s.value(tama5_cmd_high_);
+    s.value(tama5_out_low_);
+    s.value(tama5_out_high_);
+    s.value(tama5_bank_low_);
+    s.value(tama5_bank_high_);
+    s.array(tama5_mem_);
+    s.raw(tama5_rtc_pages_, sizeof(tama5_rtc_pages_));
+    s.value(tama5_rtc_regsel_);
+    s.value(tama5_rtc_value_);
+    s.boolean(tama5_timer_enabled_);
+    s.boolean(tama5_alarm_enabled_);
+    uint32_t tama5_sec = tama5_rtc_seconds_;
+    uint32_t tama5_base = tama5_rtc_base_host_;
+    if (!s.reading() && mapper_ == Mapper::TAMA5) {
+        sync_tama5_rtc();
+        tama5_sec = tama5_rtc_seconds_;
+        tama5_base = tama5_rtc_base_host_;
+    }
+    s.value(tama5_sec);
+    s.value(tama5_base);
+    if (s.reading() && s.ok()) {
+        if (mapper_ == Mapper::TAMA5) {
+            const uint32_t now = host_now();
+            uint64_t total =
+                uint64_t(tama5_sec) + (now > tama5_base ? uint64_t(now - tama5_base) : 0);
+            tama5_rtc_seconds_ = uint32_t(total);
+            tama5_rtc_base_host_ = now;
+        } else {
+            tama5_rtc_seconds_ = tama5_sec;
+            tama5_rtc_base_host_ = tama5_base;
+        }
+    }
+    s.value(tama5_rejections_);
+    s.value(tama5_last_rejected_);
+
+    // Game Boy Camera.
+    s.array(cam_regs_);
+    s.array(cam_latched_);
+    s.boolean(cam_busy_);
+    s.boolean(cam_paused_);
+    s.value(cam_remaining_);
+    s.value(cam_total_);
+    s.value(cam_rejections_);
+    s.value(cam_last_rejected_);
 }
 
 }  // namespace polycore::gb

@@ -630,6 +630,8 @@ void GameBoy::tick() {
     }
     // Advance PPU and HDMA per base-clock dot so HDMA byte writes land on
     // their exact dot boundary and are visible to the pixel fetcher at once.
+    // Time-based cartridge peripherals (camera capture) advance every M-cycle.
+    cart_.tick();
     for (int d = 0; d < base_cycles; ++d) {
         ppu_.tick(1);
         // The IR receiver latches the peer's LED at the base-clock rate,
@@ -748,7 +750,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     check.value(ram_size);
     if (!check.ok() || magic != kStateMagic) return fail("not a PolyCore GB save-state");
     if (version != kStateVersion) {
-        if (version >= 1 && version <= 3) {
+        if (version >= 1 && version <= 4) {
             if (error) {
                 *error = "save-state version " + std::to_string(version) +
                          " is not supported (current version " +

@@ -2010,10 +2010,10 @@ GB_TEST(system_mbc3_rtc_rom) {
 }
 
 // ---------------------------------------------------------------------------
-// Save-state v4 and serial link: host sendByte, two coupled instances
+// Save-state v5 and serial link: host sendByte, two coupled instances
 // ---------------------------------------------------------------------------
 
-GB_TEST(system_save_state_version_4_and_serial_roundtrip) {
+GB_TEST(system_save_state_version_5_and_serial_roundtrip) {
     const std::vector<uint8_t> rom = read_file(rom_dir() + "/dmg_basic.gb");
     CHECK(!rom.empty());
     if (rom.empty()) return;
@@ -2023,17 +2023,17 @@ GB_TEST(system_save_state_version_4_and_serial_roundtrip) {
 
     const std::vector<uint8_t> state = gb.save_state();
     CHECK(state.size() > 8);
-    CHECK_EQ(int(state[4]), 4);  // PGB1 version 4
+    CHECK_EQ(int(state[4]), 5);  // PGB1 version 5
 
-    // Versions 1-3 are rejected with a clear message.
-    for (uint32_t old_version = 1; old_version <= 3; ++old_version) {
+    // Versions 1-4 are rejected with a clear message.
+    for (uint32_t old_version = 1; old_version <= 4; ++old_version) {
         std::vector<uint8_t> old = state;
         old[4] = uint8_t(old_version);
         error.clear();
         CHECK(!gb.load_state(old, &error));
         const std::string expected = "save-state version " + std::to_string(old_version);
         CHECK(error.find(expected) != std::string::npos);
-        CHECK(error.find("current version 4") != std::string::npos);
+        CHECK(error.find("current version 5") != std::string::npos);
         CHECK(gb.save_state() == state);
     }
 

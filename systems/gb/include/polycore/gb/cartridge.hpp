@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -9,7 +10,20 @@
 
 namespace polycore::gb {
 
-enum class Mapper { RomOnly, MBC1, MBC2, MBC3, MBC5, MBC7, Unsupported };
+enum class Mapper {
+    RomOnly,
+    MBC1,
+    MBC2,
+    MBC3,
+    MBC5,
+    MBC7,
+    HuC1,
+    HuC3,
+    MMM01,
+    TAMA5,
+    Camera,
+    Unsupported
+};
 
 struct CartridgeHeader {
     std::string title;
@@ -70,11 +84,21 @@ private:
     void encode_latched();
 };
 
-// Cartridge: header parsing, MBC1 / MBC2 / MBC3 (+RTC) / MBC5 banking,
-// ROM-only carts, external RAM and RTC registers.
+// Cartridge: header parsing and the supported mappers:
+//   ROM-only, MBC1 (+MBC1M detection), MBC2, MBC3 (+RTC), MBC5 (+rumble),
+//   MBC7 (accelerometer, 93C56 EEPROM, rumble), HuC1 (MBC1 banking + IR stub),
+//   HuC3 (banking + RTC/IR command registers), MMM01 (footer header, boot
+//   mapping, unlock registers), TAMA5 (register/4-bit ports, RTC skeleton) and
+//   the Game Boy Camera controller (registers + capture into SRAM bank 0).
 class Cartridge {
 public:
     static constexpr size_t kRtcTrailerSize = 16;  // "RTC1" trailer in .sav files
+    static constexpr size_t kMbc7EepromSize = 256; // 128 x 16-bit words (93C56)
+    static constexpr size_t kTama5MemorySize = 32;
+    static constexpr size_t kCameraWidth = 128;
+    static constexpr size_t kCameraHeight = 112;
+    static constexpr size_t kCameraOffset = 0x100;
+    static constexpr size_t kCameraBytes = 14 * 16 * 16;  // 3584 bytes (2bpp tiles)
 
     Cartridge();
 
@@ -92,21 +116,80 @@ public:
     bool has_ram() const { return !ram_.empty(); }
     // Detected 1 MiB MBC1 multicart wiring (bank1 bit 4 ignored, bank2 bits 4-5).
     bool mbc1_multicart() const { return mbc1_multicart_; }
-    // MBC5 rumble motor state (RAM bank register bit 3 on rumble carts).
-    // MBC7 boards name a rumble motor in the cartridge type, but no control
-    // register is documented; the MBC7 skeleton never drives the motor.
+    // Header offset (0 for normal carts, footer block for MMM01 carts).
+    size_t header_offset() const { return header_offset_; }
+
+    // Replaces the host clock (unix-like seconds) for all RTC-bearing mappers.
+    void set_time_source(std::function<uint32_t()> source);
+
+    // Rumble motor state: MBC5 RAM bank bit 3, MBC7 0x4000 register bit 3.
     bool rumble_active() const {
-        return header_.has_rumble && mapper_ == Mapper::MBC5 && (ram_bank_ & 0x08) != 0;
+        if (!header_.has_rumble) return false;
+        if (mapper_ == Mapper::MBC5) return (ram_bank_ & 0x08) != 0;
+        if (mapper_ == Mapper::MBC7) return mbc7_rumble_;
+        return false;
     }
-    // Called whenever the rumble output changes (MBC5 rumble carts).
+    // Called whenever the rumble output changes.
     void set_rumble_callback(std::function<void(bool)> callback) {
         rumble_callback_ = std::move(callback);
     }
 
-    uint8_t read(uint16_t addr) const;                  // 0x0000-0x7FFF
-    uint8_t read_ram(uint16_t addr) const;              // 0xA000-0xBFFF
-    void write_control(uint16_t addr, uint8_t value);   // 0x0000-0x7FFF
-    void write_ram(uint16_t addr, uint8_t value);       // 0xA000-0xBFFF
+    // MBC7 accelerometer: host callback pulls the sensor values on latch (0xAA).
+    // Without a callback the stored values (default neutral 0x81D0) are used.
+    void set_accelerometer_callback(std::function<void(uint16_t&, uint16_t&)> callback) {
+        accel_callback_ = std::move(callback);
+    }
+    void set_accelerometer_values(uint16_t x, uint16_t y) {
+        accel_x_ = x;
+        accel_y_ = y;
+    }
+    uint16_t mbc7_accel_x() const { return mbc7_x_; }
+    uint16_t mbc7_accel_y() const { return mbc7_y_; }
+    bool mbc7_latched() const { return mbc7_latched_; }
+    size_t eeprom_size() const { return kMbc7EepromSize; }
+    uint8_t eeprom_byte(size_t index) const;
+    bool mbc7_eeprom_ewen() const { return mbc7_ee_ewen_; }
+
+    // HuC1 infrared stub (register window selected by writing low nibble 0xE).
+    bool huc1_ir_mode() const { return huc1_ir_mode_; }
+    bool huc1_ir_led() const { return huc1_ir_led_; }
+    bool huc1_ir_light() const { return huc1_ir_light_; }
+    void set_huc1_ir_light(bool light) { huc1_ir_light_ = light; }
+
+    // HuC3 command/IR/RTC state.
+    uint8_t huc3_mode() const { return huc3_mode_; }
+    bool huc3_ir_mode() const { return huc3_mode_ == 0x0E; }
+    bool huc3_ir_led() const { return huc3_ir_led_; }
+    bool huc3_ir_light() const { return huc3_ir_light_; }
+    void set_huc3_ir_light(bool light) { huc3_ir_light_ = light; }
+    uint32_t huc3_rtc_minutes();
+    uint32_t huc3_rtc_days();
+    uint8_t huc3_register(uint8_t index) const { return huc3_regs_[index] & 0x0F; }
+
+    bool mmm01_mapped() const { return mmm01_mapped_; }
+
+    uint32_t tama5_rejections() const { return tama5_rejections_; }
+    uint8_t tama5_last_rejected() const { return tama5_last_rejected_; }
+    uint8_t tama5_rtc_nibble(int page, int reg) const;
+
+    // Game Boy Camera state.
+    bool camera_regs_selected() const { return (ram_bank_ & 0x10) != 0; }
+    bool camera_capture_active() const { return cam_busy_; }
+    uint32_t camera_capture_remaining() const { return cam_remaining_; }
+    uint32_t camera_capture_total() const { return cam_total_; }
+    uint32_t camera_rejections() const { return cam_rejections_; }
+    uint8_t camera_last_rejected() const { return cam_last_rejected_; }
+    // Mock image callback: fills 128*112 pixel levels (0..3, row-major).
+    void set_camera_image_callback(std::function<void(uint8_t*)> callback) {
+        camera_image_callback_ = std::move(callback);
+    }
+
+    uint8_t read(uint16_t addr) const;                 // 0x0000-0x7FFF
+    uint8_t read_ram(uint16_t addr) const;             // 0xA000-0xBFFF
+    void write_control(uint16_t addr, uint8_t value);  // 0x0000-0x7FFF
+    void write_ram(uint16_t addr, uint8_t value);      // 0xA000-0xBFFF
+    // Advances time-based peripherals (camera capture, one M-cycle per call).
+    void tick();
 
     size_t rom_banks() const { return rom_banks_; }
     size_t ram_banks() const { return ram_banks_; }
@@ -117,12 +200,13 @@ public:
 
     std::vector<uint8_t>& ram() { return ram_; }
     const std::vector<uint8_t>& ram() const { return ram_; }
+    std::vector<uint8_t> eeprom_bytes() const;
     const std::vector<uint8_t>& rom() const { return rom_; }
     Rtc& rtc() { return rtc_; }
     const Rtc& rtc() const { return rtc_; }
 
-    // Battery save file (.sav): cartridge RAM plus a 16-byte RTC trailer for
-    // MBC3 RTC cartridges ("RTC1", version 1, flags, seconds, host time).
+    // Battery save file (.sav): cartridge RAM plus optional mapper-specific
+    // data (MBC3/HuC3 RTC trailer, MBC7 EEPROM, TAMA5 32-byte memory).
     size_t save_ram_size() const;
     std::vector<uint8_t> export_save_ram();
     bool import_save_ram(const std::vector<uint8_t>& data);
@@ -134,31 +218,123 @@ private:
     bool mbc1_multicart_ = false;
     Mapper mapper_ = Mapper::RomOnly;
     CartridgeHeader header_;
+    size_t header_offset_ = 0;
     std::vector<uint8_t> rom_;
     std::vector<uint8_t> ram_;
     size_t rom_banks_ = 0;
     size_t ram_banks_ = 0;
     Rtc rtc_;
 
-    // Mapper registers
+    // Mapper registers shared by MBC1/MBC2/MBC3/MBC5/HuC1/HuC3/MBC7/MMM01.
     bool ram_enable_ = false;
-    uint8_t bank1_ = 1;       // MBC1 low 5 bits, MBC3 7 bits
-    uint8_t bank2_ = 0;       // MBC1 upper 2 bits
-    uint8_t banking_mode_ = 0; // MBC1 mode select
-    uint16_t rom_bank_ = 1;   // MBC5 9-bit ROM bank
-    uint8_t ram_bank_ = 0;    // MBC3 RAM/RTC select, MBC5 RAM bank
+    uint8_t bank1_ = 1;
+    uint8_t bank2_ = 0;
+    uint8_t banking_mode_ = 0;
+    uint16_t rom_bank_ = 1;
+    uint8_t ram_bank_ = 0;
     uint8_t rtc_latch_prev_ = 0xFF;
     std::function<void(bool)> rumble_callback_;
+    std::function<uint32_t()> time_source_;
+    std::function<void(uint16_t&, uint16_t&)> accel_callback_;
+    std::function<void(uint8_t*)> camera_image_callback_;
 
-    // MBC7 skeleton: two enable gates and the register window at A000-AFFF.
-    // No accelerometer input: latch returns a fixed neutral value.
-    bool mbc7_enable1_ = false;  // 0x0000-0x1FFF write 0x0A
-    bool mbc7_enable2_ = false;  // 0x4000-0x5FFF write 0x40
+    // MBC7 state.
+    bool mbc7_enable1_ = false;
+    bool mbc7_enable2_ = false;
+    bool mbc7_latched_ = false;
+    bool mbc7_rumble_ = false;
     uint16_t mbc7_x_ = 0x8000;
     uint16_t mbc7_y_ = 0x8000;
-    uint8_t mbc7_eeprom_ = 0;    // CS/CLK/DI pin register (0xA080)
+    uint16_t accel_x_ = 0x81D0;
+    uint16_t accel_y_ = 0x81D0;
+    uint8_t mbc7_eeprom_ = 0;   // CS/CLK/DI pin register (0xA080)
+    uint16_t mbc7_ee_words_[128] = {};
+    bool mbc7_ee_ewen_ = false;
+    uint8_t mbc7_ee_state_ = 0;  // 0 idle, 1 command, 2 write word, 3 write all, 4 read
+    uint64_t mbc7_ee_shift_ = 0;
+    uint8_t mbc7_ee_bits_ = 0;
+    uint8_t mbc7_ee_addr_ = 0;
+    uint16_t mbc7_ee_do_ = 0;    // remaining read bits / 0
+    bool mbc7_ee_do_bit_ = false;
+    bool mbc7_ee_cs_ = false;
+    bool mbc7_ee_clk_ = false;
 
+    // HuC1 IR stub.
+    bool huc1_ir_mode_ = false;
+    bool huc1_ir_led_ = false;
+    bool huc1_ir_light_ = false;
+
+    // HuC3 RTC / command registers.
+    uint8_t huc3_mode_ = 0;
+    uint8_t huc3_cmd_ = 0;
+    uint8_t huc3_arg_ = 0;
+    uint8_t huc3_result_ = 0;
+    uint8_t huc3_index_ = 0;
+    uint8_t huc3_regs_[256] = {};
+    uint32_t huc3_rtc_seconds_ = 0;
+    uint32_t huc3_rtc_base_host_ = 0;
+    bool huc3_ir_led_ = false;
+    bool huc3_ir_light_ = false;
+
+    // MMM01 registers.
+    bool mmm01_mapped_ = false;
+    uint8_t mmm01_ram_mask_ = 0;
+    uint8_t mmm01_bank_low_ = 0;
+    uint8_t mmm01_bank_mid_ = 0;
+    uint8_t mmm01_ram_low_ = 0;
+    uint8_t mmm01_ram_high_ = 0;
+    uint8_t mmm01_bank_high_ = 0;
+    uint8_t mmm01_we_disable_ = 0;
+    uint8_t mmm01_mode_ = 0;
+    uint8_t mmm01_mask_ = 0;
+    uint8_t mmm01_mux_ = 0;
+
+    // TAMA5 registers, 32-byte memory and RTC pages.
+    uint8_t tama5_reg_ = 0;
+    uint8_t tama5_data_in_low_ = 0;
+    uint8_t tama5_data_in_high_ = 0;
+    uint8_t tama5_cmd_high_ = 0;
+    uint8_t tama5_out_low_ = 0;
+    uint8_t tama5_out_high_ = 0;
+    uint8_t tama5_bank_low_ = 1;
+    uint8_t tama5_bank_high_ = 0;
+    uint8_t tama5_mem_[kTama5MemorySize] = {};
+    uint8_t tama5_rtc_pages_[3][13] = {};  // alarm (page 1), free RAM pages 2/3
+    uint8_t tama5_rtc_regsel_ = 0;
+    uint8_t tama5_rtc_value_ = 0;
+    bool tama5_timer_enabled_ = true;
+    bool tama5_alarm_enabled_ = false;
+    uint32_t tama5_rtc_seconds_ = 0;     // unix-like seconds of the RTC calendar
+    uint32_t tama5_rtc_base_host_ = 0;
+    uint32_t tama5_rejections_ = 0;
+    uint8_t tama5_last_rejected_ = 0;
+
+    // Game Boy Camera registers/capture.
+    uint8_t cam_regs_[0x36] = {};
+    uint8_t cam_latched_[0x36] = {};
+    bool cam_busy_ = false;
+    bool cam_paused_ = false;
+    uint32_t cam_remaining_ = 0;
+    uint32_t cam_total_ = 0;
+    uint32_t cam_rejections_ = 0;
+    uint8_t cam_last_rejected_ = 0;
+
+    void reset_runtime();
     void update_rumble(bool before);
+    uint32_t host_now() const;
+    void sync_huc3_rtc();
+    void execute_huc3_command();
+    void sync_tama5_rtc();
+    void tama5_write_timer_nibble(int index, uint8_t value);
+    uint8_t tama5_read_timer_nibble(int index);
+    void tama5_mcu_command(uint8_t command);
+    void mbc7_ee_write_pins(uint8_t value);
+    void mbc7_ee_clock(bool di);
+    void mbc7_ee_reset();
+    void mbc7_ee_reset_interface();
+    void mbc7_ee_command(uint64_t bits);
+    void camera_start_or_pause(uint8_t value);
+    void render_camera_image();
 
     void parse_header();
     uint16_t map_low_bank() const;

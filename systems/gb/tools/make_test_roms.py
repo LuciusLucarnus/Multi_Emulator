@@ -71,6 +71,7 @@ class Asm:
     def srl_e(self): self.db(0xCB, 0x3B)
     def sla_d(self): self.db(0xCB, 0x22)
     def sla_e(self): self.db(0xCB, 0x23)
+    def rl_d(self): self.db(0xCB, 0x12)
     def sub_n(self, n): self.db(0xD6, n)
     def ret_z(self): self.db(0xC8)
 
@@ -83,8 +84,11 @@ class Asm:
     def add_a_n(self, n): self.db(0xC6, n)
 
     def ld_bc_nn(self, nn): self.db(0x01); self.dw(nn)
+    def ld_de_nn(self, nn): self.db(0x11); self.dw(nn)
     def ld_hl_nn(self, nn): self.db(0x21); self.dw(nn)
     def ld_sp_nn(self, nn): self.db(0x31); self.dw(nn)
+    def ld_de_a(self): self.db(0x12)
+    def inc_de(self): self.db(0x13)
 
     def ldh_to(self, n): self.db(0xE0, n)        # LDH (n), A
     def ldh_from(self, n): self.db(0xF0, n)      # LDH A, (n)
@@ -146,37 +150,38 @@ class Asm:
 
 def build_rom(size, *, title, cart_type, rom_size_code, ram_size_code,
               cgb_flag=0x00, code=None, markers=None, extra=None,
-              sgb_flag=0x00, code_limit=0x300, blobs=None):
+              sgb_flag=0x00, code_limit=0x300, blobs=None, header_offset=0):
     rom = bytearray([0xFF] * size)
-    # Entry point at 0x0100: NOP; JP 0x0150
-    rom[0x100:0x104] = bytes([0x00, 0xC3, 0x50, 0x01])
+    hdr = header_offset
+    # Entry point at 0x0100: NOP; JP 0x0150 (relative to the header block)
+    rom[hdr + 0x100:hdr + 0x104] = bytes([0x00, 0xC3, 0x50, 0x01])
     # Title and CGB flag (0x0134..0x0143)
-    rom[0x134:0x144] = b"\x00" * 16
+    rom[hdr + 0x134:hdr + 0x144] = b"\x00" * 16
     t = title.encode("ascii")
     max_title = 15 if cgb_flag else 16
     assert len(t) <= max_title, "title too long"
-    rom[0x134:0x134 + len(t)] = t
-    rom[0x143] = cgb_flag
-    rom[0x146] = sgb_flag  # SGB flag
-    rom[0x147] = cart_type
-    rom[0x148] = rom_size_code
-    rom[0x149] = ram_size_code
-    rom[0x14A] = 0x01  # destination
-    rom[0x14B] = 0x33  # old licensee
-    rom[0x14C] = 0x00  # version
+    rom[hdr + 0x134:hdr + 0x134 + len(t)] = t
+    rom[hdr + 0x143] = cgb_flag
+    rom[hdr + 0x146] = sgb_flag  # SGB flag
+    rom[hdr + 0x147] = cart_type
+    rom[hdr + 0x148] = rom_size_code
+    rom[hdr + 0x149] = ram_size_code
+    rom[hdr + 0x14A] = 0x01  # destination
+    rom[hdr + 0x14B] = 0x33  # old licensee
+    rom[hdr + 0x14C] = 0x00  # version
     # Header checksum
     x = 0
     for a in range(0x134, 0x14D):
-        x = (x - rom[a] - 1) & 0xFF
-    rom[0x14D] = x
+        x = (x - rom[hdr + a] - 1) & 0xFF
+    rom[hdr + 0x14D] = x
     # Code
     if code is not None:
         assert (0x150 + len(code)) <= code_limit, "test code overlaps marker/data area"
-        rom[0x150:0x150 + len(code)] = code
+        rom[hdr + 0x150:hdr + 0x150 + len(code)] = code
     # Extra code/data blobs at fixed offsets (e.g. interrupt vectors).
     for offset, blob in (extra or {}).items():
         assert offset >= 0 and offset + len(blob) <= 0x150, "extra blob overlaps entry area"
-        rom[offset:offset + len(blob)] = blob
+        rom[hdr + offset:hdr + offset + len(blob)] = blob
     # Fixed data blobs (e.g. SGB command tables) after the code area.
     for offset, blob in (blobs or {}).items():
         assert offset >= 0 and offset + len(blob) <= size, "data blob out of range"
@@ -186,11 +191,11 @@ def build_rom(size, *, title, cart_type, rom_size_code, ram_size_code,
         rom[bank * 0x4000 + offset] = value
     # Global checksum
     total = sum(rom) & 0xFFFF
-    rom[0x14E] = 0x00
-    rom[0x14F] = 0x00
-    total = (total + sum(rom[0x14E:0x150])) & 0xFFFF
-    rom[0x14E] = (total >> 8) & 0xFF
-    rom[0x14F] = total & 0xFF
+    rom[hdr + 0x14E] = 0x00
+    rom[hdr + 0x14F] = 0x00
+    total = (total + sum(rom[hdr + 0x14E:hdr + 0x150])) & 0xFFFF
+    rom[hdr + 0x14E] = (total >> 8) & 0xFF
+    rom[hdr + 0x14F] = total & 0xFF
     return bytes(rom)
 
 
@@ -2227,6 +2232,451 @@ def make_mbc1m_test():
     return bytes(rom)
 
 
+def make_huc1_test():
+    """HuC1 (type 0xFF): MBC1 banking, 32 KiB RAM banking and IR stub."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    # MBC1-style ROM banking: bank 2, 0 -> 1, bank 3.
+    a.ld_a_n(2); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(2); a.jp_nz("fail")
+    a.ld_a_n(0); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_n(3); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(3); a.jp_nz("fail")
+    # MBC1 mode 1: RAM bank 0 and 2 are distinct.
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(1); a.ld_nn_a(0x6000)
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x11); a.ld_nn_a(0xA000)
+    a.ld_a_n(2); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x22); a.ld_nn_a(0xA000)
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_n(2); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x6000)
+    # IR mode (write 0x0E): host sets light=1, so reads return 0xC1.
+    a.ld_a_n(0x0E); a.ld_nn_a(0x0000)
+    a.ld_a_nn(0xA000); a.cp_n(0xC1); a.jp_nz("fail")
+    a.ld_a_n(0x01); a.ld_nn_a(0xA123)   # LED on; address bits are ignored
+    a.ld_a_nn(0xA001); a.cp_n(0xC1); a.jp_nz("fail")
+    # Back to RAM mode: bank 0 still holds 0x11 (mode 0 selects bank 0).
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "HUC1OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "HUC1NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(4)}
+    return build_rom(65536, title="POLYCORE HUC1", cart_type=0xFF, rom_size_code=0x01,
+                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x700,
+                     markers=markers)
+
+
+def make_huc3_test():
+    """HuC3 (type 0xFE): banking, RAM modes, RTC commands and IR stub."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def mode(v):
+        a.ld_a_n(v)
+        a.ld_nn_a(0x0000)
+
+    def mailbox(v):
+        mode(0x0B)
+        a.ld_a_n(v); a.ld_nn_a(0xA000)
+
+    def execute():
+        mode(0x0D)
+        a.ld_a_n(0xFE); a.ld_nn_a(0xA000)
+
+    def read_result_expect(nibble):
+        mode(0x0C)
+        a.ld_a_nn(0xA000); a.and_n(0x0F); a.cp_n(nibble); a.jp_nz("fail")
+
+    # ROM banking: bank 2, bank 0 is selectable.
+    a.ld_a_n(2); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(2); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(0); a.jp_nz("fail")
+    # RAM banking.
+    mode(0x0A)
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x11); a.ld_nn_a(0xA000)
+    a.ld_a_n(2); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x22); a.ld_nn_a(0xA000)
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_n(2); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    # Mode 0x00: reads work, writes are ignored.
+    mode(0x00)
+    a.ld_a_n(0x33); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    # RTC semaphore ready.
+    mode(0x0D)
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(1); a.jp_nz("fail")
+    # Latch current time (extended command 6 arg 0).
+    mailbox(0x60)
+    execute()
+    read_result_expect(0)
+    # Read minutes of day at index 0..2 (host time = 00:00 + 1 day + 123 min).
+    mailbox(0x40)
+    execute()
+    for nibble in (0x0B, 0x07, 0x00):
+        mailbox(0x10)  # command 1: read register and increment index
+        execute()
+        read_result_expect(nibble)
+    # Read days at index 3..5.
+    mailbox(0x43)
+    execute()
+    for nibble in (0x01, 0x00, 0x00):
+        mailbox(0x10)
+        execute()
+        read_result_expect(nibble)
+    # Write minutes = 45 (12-bit binary 0x02D -> nibbles D,2,0) and days = 2.
+    mailbox(0x40)
+    execute()
+    for nibble in (0x0D, 0x02, 0x00):
+        mailbox(0x30 | nibble)
+        execute()
+    mailbox(0x43)
+    execute()
+    for nibble in (0x02, 0x00, 0x00):
+        mailbox(0x30 | nibble)
+        execute()
+    # Apply time (extended command 6 arg 1), then latch and verify.
+    mailbox(0x61)
+    execute()
+    mailbox(0x60)
+    execute()
+    mailbox(0x40)
+    execute()
+    for nibble in (0x0D, 0x02, 0x00):
+        mailbox(0x10)
+        execute()
+        read_result_expect(nibble)
+    mailbox(0x43)
+    execute()
+    for nibble in (0x02, 0x00, 0x00):
+        mailbox(0x10)
+        execute()
+        read_result_expect(nibble)
+    # IR stub: host sets light=1; LED on; read returns 0xC1.
+    mode(0x0E)
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.cp_n(0xC1); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "HUC3OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "HUC3NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(4)}
+    return build_rom(65536, title="POLYCORE HUC3", cart_type=0xFE, rom_size_code=0x01,
+                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x780,
+                     markers=markers)
+
+
+def make_mmm01_test():
+    """MMM01 (footer header, 512 KiB): boot mapping, unlock, banking and RAM.
+
+    The main routine runs from WRAM (0xC200) because enabling the MMM01
+    mapping switches the low ROM window away from the boot block."""
+    footer = 512 * 1024 - 0x8000
+    main = Asm(org=0xC200)
+    main.di()
+    main.ld_sp_nn(0xFFFE)
+    # Unmapped boot state: trailing 32 KiB (banks 30/31) in both windows.
+    main.ld_a_nn(0x1000); main.cp_n(30); main.jp_nz("fail")
+    main.ld_a_nn(0x5000); main.cp_n(31); main.jp_nz("fail")
+    # Configure before mapping: bank low 0, mask 0, RAM high bits = 1.
+    main.xor_a(); main.ld_nn_a(0x2000)
+    main.xor_a(); main.ld_nn_a(0x6000)
+    main.ld_a_n(0x04); main.ld_nn_a(0x4000)
+    # Mapping enable (0x40) leaves RAM disabled.
+    main.ld_a_n(0x40); main.ld_nn_a(0x0000)
+    main.ld_a_nn(0x1000); main.cp_n(0); main.jp_nz("fail")
+    main.ld_a_nn(0x5000); main.cp_n(1); main.jp_nz("fail")
+    # Bank low 5 -> high window bank 5; low window stays bank 0 (mask 0).
+    main.ld_a_n(5); main.ld_nn_a(0x2000)
+    main.ld_a_nn(0x5000); main.cp_n(5); main.jp_nz("fail")
+    main.ld_a_nn(0x1000); main.cp_n(0); main.jp_nz("fail")
+    # Bank 0 -> 1 rule in the high window.
+    main.xor_a(); main.ld_nn_a(0x2000)
+    main.ld_a_nn(0x5000); main.cp_n(1); main.jp_nz("fail")
+    # RAM: enable, bank = high(1)<<2 | low(1) = 5; bank 4 stays zero.
+    main.ld_a_n(0x0A); main.ld_nn_a(0x0000)
+    main.ld_a_n(1); main.ld_nn_a(0x4000)
+    main.ld_a_n(0x5A); main.ld_nn_a(0xA000)
+    main.xor_a(); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0); main.jp_nz("fail")
+    main.ld_a_n(1); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0x5A); main.jp_nz("fail")
+    main.ld_a_n(0x5A); main.ld_nn_a(0xC010)
+    for ch in "MMM01OK":
+        main.ld_a_n(ord(ch))
+        main.call("serial_putc")
+    main.jp("done")
+    main.label("fail")
+    main.ld_a_n(0xEE); main.ld_nn_a(0xC010)
+    for ch in "MMM01NO":
+        main.ld_a_n(ord(ch))
+        main.call("serial_putc")
+    main.label("done")
+    main.jp("done")
+    emit_serial_putc(main)
+    main_code = main.link()
+
+    # Boot loader (low window = bank 30): copy the routine from 0x0800 to
+    # 0xC200 and jump there.
+    loader = Asm()
+    loader.di()
+    loader.ld_sp_nn(0xFFFE)
+    loader.ld_hl_nn(0x0800)
+    loader.ld_de_nn(0xC200)
+    loader.ld_bc_nn(len(main_code))
+    loader.label("copy")
+    loader.ld_a_hl_inc()
+    loader.ld_de_a()
+    loader.inc_de()
+    loader.dec_bc()
+    loader.ld_a_b(); loader.or_c(); loader.jr_nz("copy")
+    loader.db(0xC3); loader.dw(0xC200)  # JP 0xC200
+    loader_code = loader.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(32)}
+    return build_rom(512 * 1024, title="POLYCORE MMM01", cart_type=0x0D, rom_size_code=0x04,
+                     ram_size_code=0x03, cgb_flag=0x00, code=loader_code, code_limit=0x700,
+                     markers=markers, blobs={footer + 0x800: main_code},
+                     header_offset=footer)
+
+
+def make_tama5_test():
+    """TAMA5 (type 0xFD): ports, ROM banking, 32-byte memory, RTC and rejection."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def port(reg, val):
+        a.ld_a_n(reg); a.ld_nn_a(0xA001)
+        a.ld_a_n(val); a.ld_nn_a(0xA000)
+
+    def read_data(expect):
+        a.ld_a_nn(0xA000); a.and_n(0x0F); a.cp_n(expect); a.jp_nz("fail")
+
+    def select(reg):
+        a.ld_a_n(reg); a.ld_nn_a(0xA001)
+
+    # Status register: low bits 01 = ready.
+    select(0x0A)
+    a.ld_a_nn(0xA000); a.cp_n(0xF1); a.jp_nz("fail")
+    # ROM bank registers 0/1 (5-bit bank).
+    port(0, 2)
+    a.ld_a_nn(0x5000); a.cp_n(2); a.jp_nz("fail")
+    port(1, 0); port(0, 3)
+    a.ld_a_nn(0x5000); a.cp_n(3); a.jp_nz("fail")
+    port(0, 1)
+    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    # 32-byte backup memory: write 0x3C to address 5, read it back.
+    port(4, 0x0C); port(5, 0x03); port(6, 0x00); port(7, 0x05)
+    port(6, 0x02); port(7, 0x05)
+    select(0x0C); read_data(0x0C)
+    select(0x0D); read_data(0x03)
+    # RTC transparent access: host date 2000-01-02 03:04:05 UTC.
+    port(6, 0x08)
+
+    def rtc_read(idx, op):
+        port(4, idx)
+        port(7, op)
+        select(0x0C)
+
+    rtc_read(0, 1); read_data(5)   # seconds ones
+    rtc_read(2, 1); read_data(4)   # minutes ones
+    rtc_read(4, 1); read_data(3)   # hours ones
+    rtc_read(6, 1); read_data(0)   # weekday (Sunday)
+    rtc_read(7, 1); read_data(2)   # day ones
+    rtc_read(9, 1); read_data(1)   # month ones
+    rtc_read(11, 1); read_data(0)  # year ones
+    rtc_read(12, 1); read_data(0)  # year tens
+    # Alarm page (page 1): write 7 to register 2 and read it back.
+    port(4, 2); port(5, 7); port(7, 2)
+    rtc_read(2, 3); read_data(7)
+    # Free RAM page 2: write 9 to register 0 and read it back.
+    port(4, 0); port(5, 9); port(7, 4)
+    rtc_read(0, 5); read_data(9)
+    # MCU command 0x46: get minutes BCD (04 -> low 4, high 0).
+    port(6, 0x04); port(7, 0x06)
+    select(0x0C); read_data(4)
+    select(0x0D); read_data(0)
+    # MCU command 0x44: set minutes to 25 (ones 5, tens 2).
+    port(4, 5); port(5, 2); port(6, 0x04); port(7, 0x04)
+    port(6, 0x08)
+    rtc_read(2, 1); read_data(5)   # minutes ones = 5
+    rtc_read(3, 1); read_data(2)   # minutes tens = 2
+    # Unsupported mode 3 and unknown MCU command 0x43 are rejected.
+    port(6, 0x06); port(7, 0x00)
+    port(6, 0x04); port(7, 0x03)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "TAMA5OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "TAMA5NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(4)}
+    return build_rom(65536, title="POLYCORE TAMA5", cart_type=0xFD, rom_size_code=0x01,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x780,
+                     markers=markers)
+
+
+def make_camera_test():
+    """Game Boy Camera (type 0xFC): capture into SRAM bank 0 with mock image."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    # Select camera registers (bank register bit 4).
+    a.ld_a_n(0x10); a.ld_nn_a(0x4000)
+    # N=1 (no 512-cycle penalty), exposure 0 -> 32446 M-cycles.
+    a.ld_a_n(0x80); a.ld_nn_a(0xA001)
+    a.xor_a(); a.ld_nn_a(0xA002); a.ld_nn_a(0xA003)
+    # Start capture (bit 0 = 1, P/M bits 01).
+    a.ld_a_n(0x03); a.ld_nn_a(0xA000)
+    a.label("poll")
+    a.ld_a_nn(0xA000)
+    a.and_n(0x01)
+    a.jr_nz("poll")
+    # Select RAM bank 0 and save three image bytes for the host checks.
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA100); a.ld_nn_a(0xC000)
+    a.ld_a_nn(0xA101); a.ld_nn_a(0xC001)
+    a.ld_a_nn(0xAEFF); a.ld_nn_a(0xC002)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "CAMERAOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(1024 * 1024, title="POLYCORE CAMERA", cart_type=0xFC, rom_size_code=0x05,
+                     ram_size_code=0x04, cgb_flag=0x00, code=code, code_limit=0x700)
+
+
+def make_mbc7_test():
+    """MBC7 (type 0x22): accelerometer latch, rumble bit and 93C56 EEPROM."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    # Enable both register gates (rumble off).
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(0x40); a.ld_nn_a(0x4000)
+    # Clear then latch the accelerometer; host callback supplies 0x1234/0xABCD.
+    a.ld_a_n(0x55); a.ld_nn_a(0xA000)
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+    a.ld_a_nn(0xA020); a.ld_nn_a(0xC000); a.cp_n(0x34); a.jp_nz("fail")
+    a.ld_a_nn(0xA030); a.ld_nn_a(0xC001); a.cp_n(0x12); a.jp_nz("fail")
+    a.ld_a_nn(0xA040); a.ld_nn_a(0xC002); a.cp_n(0xCD); a.jp_nz("fail")
+    a.ld_a_nn(0xA050); a.ld_nn_a(0xC003); a.cp_n(0xAB); a.jp_nz("fail")
+    # Rumble bit: 0x48 = gate open + motor on, 0x40 = motor off.
+    a.ld_a_n(0x48); a.ld_nn_a(0x4000)
+    a.ld_bc_nn(64)
+    a.label("rd1")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("rd1")
+    a.ld_a_n(0x40); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA030); a.cp_n(0x12); a.jp_nz("fail")
+    # EEPROM: EWEN, write 0xCAFE to word 5, read it back.
+    a.call("ee_start")
+    a.ld_d_n(0x98); a.ld_e_n(0x00); a.ld_b_n(11); a.call("ee_send")
+    a.xor_a(); a.ld_nn_a(0xA080)
+    a.call("ee_start")
+    a.ld_d_n(0xA0); a.ld_e_n(0xA0); a.ld_b_n(11); a.call("ee_send")
+    a.ld_d_n(0xCA); a.ld_e_n(0xFE); a.ld_b_n(16); a.call("ee_send")
+    a.xor_a(); a.ld_nn_a(0xA080)
+    a.call("ee_start")
+    a.ld_d_n(0xC0); a.ld_e_n(0xA0); a.ld_b_n(11); a.call("ee_send")
+    a.xor_a(); a.ld_d_a(); a.ld_e_a()
+    a.ld_b_n(16); a.call("ee_read")
+    a.xor_a(); a.ld_nn_a(0xA080)
+    a.ld_a_d(); a.ld_nn_a(0xC004); a.cp_n(0xCA); a.jp_nz("fail")
+    a.ld_a_e(); a.ld_nn_a(0xC005); a.cp_n(0xFE); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC7OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC7NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # CS high, CLK low.
+    a.label("ee_start")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080); a.ret()
+
+    # Shift out B bits from DE (MSB first); leaves CS high, CLK low.
+    a.label("ee_send")
+    a.ld_a_d(); a.and_n(0x80); a.jr_z("ees_zero")
+    a.ld_a_n(0x82); a.jr("ees_low")
+    a.label("ees_zero")
+    a.ld_a_n(0x80)
+    a.label("ees_low")
+    a.ld_nn_a(0xA080)
+    a.or_n(0x40); a.ld_nn_a(0xA080)
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.sla_e(); a.rl_d()
+    a.dec_b(); a.jr_nz("ee_send")
+    a.ret()
+
+    # Shift in B bits into DE (MSB first); CS high, CLK low at entry.
+    a.label("ee_read")
+    a.ld_a_n(0xC0); a.ld_nn_a(0xA080)
+    a.ld_a_nn(0xA080); a.and_n(0x01); a.jr_z("eer_zero")
+    a.sla_e(); a.rl_d(); a.inc_e(); a.jr("eer_clk")
+    a.label("eer_zero")
+    a.sla_e(); a.rl_d()
+    a.label("eer_clk")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.dec_b(); a.jr_nz("ee_read")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(262144, title="POLYCORE MBC7", cart_type=0x22, rom_size_code=0x03,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x780)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
@@ -2259,6 +2709,12 @@ def main():
         "ir_test.gb": make_ir_test(),
         "stop_test.gb": make_stop_test(),
         "mbc1m_test.gb": make_mbc1m_test(),
+        "huc1_test.gb": make_huc1_test(),
+        "huc3_test.gb": make_huc3_test(),
+        "mmm01_test.gb": make_mmm01_test(),
+        "tama5_test.gb": make_tama5_test(),
+        "camera_test.gb": make_camera_test(),
+        "mbc7_test.gb": make_mbc7_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

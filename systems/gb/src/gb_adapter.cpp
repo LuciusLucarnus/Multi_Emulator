@@ -14,11 +14,17 @@ struct GbCore {
     polycore::gb::GameBoy gb;
     GbHostCallbacks callbacks{nullptr, nullptr, nullptr};
     std::string last_error;
-    uint32_t debug[10] = {};
+    uint32_t debug[12] = {};
     void* serial_user = nullptr;
     GbSerialCallback serial_callback = nullptr;
     void* rumble_user = nullptr;
     GbRumbleCallback rumble_callback = nullptr;
+    void* accel_user = nullptr;
+    GbAccelerometerCallback accel_callback = nullptr;
+    void* camera_user = nullptr;
+    GbCameraCallback camera_callback = nullptr;
+    void* time_user = nullptr;
+    GbTimeCallback time_callback = nullptr;
 };
 
 namespace {
@@ -213,6 +219,167 @@ int gb_mbc1_multicart(const GbCore* core) {
     return core && core->gb.mbc1_multicart() ? 1 : 0;
 }
 
+void gb_set_time_source(GbCore* core, void* user, GbTimeCallback callback) {
+    if (!core) return;
+    core->time_user = user;
+    core->time_callback = callback;
+    if (callback) {
+        core->gb.cartridge().set_time_source([core]() -> uint32_t {
+            return core->time_callback ? core->time_callback(core->time_user) : 0u;
+        });
+    } else {
+        core->gb.cartridge().set_time_source(nullptr);
+    }
+}
+
+int gb_mbc7_accel_x(const GbCore* core) {
+    return core ? int(core->gb.cartridge().mbc7_accel_x()) : 0;
+}
+
+int gb_mbc7_accel_y(const GbCore* core) {
+    return core ? int(core->gb.cartridge().mbc7_accel_y()) : 0;
+}
+
+void gb_set_mbc7_accel(GbCore* core, int x, int y) {
+    if (!core) return;
+    core->gb.cartridge().set_accelerometer_values(uint16_t(x & 0xFFFF), uint16_t(y & 0xFFFF));
+}
+
+void gb_set_accelerometer_callback(GbCore* core, void* user, GbAccelerometerCallback callback) {
+    if (!core) return;
+    core->accel_user = user;
+    core->accel_callback = callback;
+    if (callback) {
+        core->gb.cartridge().set_accelerometer_callback([core](uint16_t& x, uint16_t& y) {
+            uint16_t cx = x;
+            uint16_t cy = y;
+            if (core->accel_callback) core->accel_callback(core->accel_user, &cx, &cy);
+            x = cx;
+            y = cy;
+        });
+    } else {
+        core->gb.cartridge().set_accelerometer_callback(nullptr);
+    }
+}
+
+int gb_mbc7_latched(const GbCore* core) {
+    return core && core->gb.cartridge().mbc7_latched() ? 1 : 0;
+}
+
+int gb_mbc7_eeprom_size(const GbCore* core) {
+    return core ? int(core->gb.cartridge().eeprom_size()) : 0;
+}
+
+int gb_mbc7_eeprom_byte(const GbCore* core, int index) {
+    if (!core || index < 0 || size_t(index) >= core->gb.cartridge().eeprom_size()) return -1;
+    return int(core->gb.cartridge().eeprom_byte(size_t(index)));
+}
+
+int gb_mbc7_eeprom_ewen(const GbCore* core) {
+    return core && core->gb.cartridge().mbc7_eeprom_ewen() ? 1 : 0;
+}
+
+int gb_huc1_ir_mode(const GbCore* core) {
+    return core && core->gb.cartridge().huc1_ir_mode() ? 1 : 0;
+}
+
+int gb_huc1_ir_led(const GbCore* core) {
+    return core && core->gb.cartridge().huc1_ir_led() ? 1 : 0;
+}
+
+int gb_huc1_ir_light(const GbCore* core) {
+    return core && core->gb.cartridge().huc1_ir_light() ? 1 : 0;
+}
+
+void gb_set_huc1_ir_light(GbCore* core, int light) {
+    if (core) core->gb.cartridge().set_huc1_ir_light(light != 0);
+}
+
+int gb_huc3_ir_mode(const GbCore* core) {
+    return core && core->gb.cartridge().huc3_ir_mode() ? 1 : 0;
+}
+
+int gb_huc3_ir_led(const GbCore* core) {
+    return core && core->gb.cartridge().huc3_ir_led() ? 1 : 0;
+}
+
+int gb_huc3_ir_light(const GbCore* core) {
+    return core && core->gb.cartridge().huc3_ir_light() ? 1 : 0;
+}
+
+void gb_set_huc3_ir_light(GbCore* core, int light) {
+    if (core) core->gb.cartridge().set_huc3_ir_light(light != 0);
+}
+
+uint32_t gb_huc3_rtc_minutes(GbCore* core) {
+    return core ? core->gb.cartridge().huc3_rtc_minutes() : 0;
+}
+
+uint32_t gb_huc3_rtc_days(GbCore* core) {
+    return core ? core->gb.cartridge().huc3_rtc_days() : 0;
+}
+
+int gb_huc3_register(const GbCore* core, int index) {
+    if (!core || index < 0 || index > 255) return -1;
+    return int(core->gb.cartridge().huc3_register(uint8_t(index)));
+}
+
+int gb_mmm01_mapped(const GbCore* core) {
+    return core && core->gb.cartridge().mmm01_mapped() ? 1 : 0;
+}
+
+int gb_mmm01_header_offset(const GbCore* core) {
+    return core ? int(core->gb.cartridge().header_offset()) : 0;
+}
+
+uint32_t gb_tama5_rejections(const GbCore* core) {
+    return core ? core->gb.cartridge().tama5_rejections() : 0;
+}
+
+int gb_tama5_last_rejected(const GbCore* core) {
+    return core ? int(core->gb.cartridge().tama5_last_rejected()) : 0;
+}
+
+int gb_tama5_rtc_nibble(const GbCore* core, int page, int reg) {
+    if (!core || page < 0 || page > 3 || reg < 0 || reg > 12) return -1;
+    return int(core->gb.cartridge().tama5_rtc_nibble(page, reg));
+}
+
+int gb_camera_active(const GbCore* core) {
+    return core && core->gb.cartridge().camera_capture_active() ? 1 : 0;
+}
+
+uint32_t gb_camera_remaining(const GbCore* core) {
+    return core ? core->gb.cartridge().camera_capture_remaining() : 0u;
+}
+
+uint32_t gb_camera_total(const GbCore* core) {
+    return core ? core->gb.cartridge().camera_capture_total() : 0u;
+}
+
+uint32_t gb_camera_rejections(const GbCore* core) {
+    return core ? core->gb.cartridge().camera_rejections() : 0u;
+}
+
+int gb_camera_last_rejected(const GbCore* core) {
+    return core ? int(core->gb.cartridge().camera_last_rejected()) : 0;
+}
+
+void gb_set_camera_image_callback(GbCore* core, void* user, GbCameraCallback callback) {
+    if (!core) return;
+    core->camera_user = user;
+    core->camera_callback = callback;
+    if (callback) {
+        core->gb.cartridge().set_camera_image_callback([core](uint8_t* pixels) {
+            if (core->camera_callback) {
+                core->camera_callback(core->camera_user, pixels, 128, 112);
+            }
+        });
+    } else {
+        core->gb.cartridge().set_camera_image_callback(nullptr);
+    }
+}
+
 int gb_ir_connect(GbCore* core, GbCore* peer) {
     if (!core || !peer || core == peer) return 0;
     if (!core->gb.connect_infrared(peer->gb)) return 0;
@@ -392,6 +559,11 @@ const uint32_t* gb_debug_u32(GbCore* core) {
         case gb::Mapper::MBC5: mapper_id = 3; break;
         case gb::Mapper::MBC2: mapper_id = 4; break;
         case gb::Mapper::MBC7: mapper_id = 6; break;
+        case gb::Mapper::HuC1: mapper_id = 7; break;
+        case gb::Mapper::HuC3: mapper_id = 8; break;
+        case gb::Mapper::MMM01: mapper_id = 9; break;
+        case gb::Mapper::TAMA5: mapper_id = 10; break;
+        case gb::Mapper::Camera: mapper_id = 11; break;
         case gb::Mapper::Unsupported: mapper_id = 5; break;
     }
     d[5] = mapper_id;
@@ -411,6 +583,20 @@ const uint32_t* gb_debug_u32(GbCore* core) {
            ((machine.ir_rp() & 1) ? (1u << 7) : 0u) |
            (machine.ir_receiving_light() ? (1u << 8) : 0u) |
            (machine.mapper() == gb::Mapper::MBC7 ? (1u << 9) : 0u);
+    const gb::Cartridge& cart = machine.cartridge();
+    d[10] = (cart.huc1_ir_mode() ? (1u << 0) : 0u) |
+            (cart.huc1_ir_led() ? (1u << 1) : 0u) |
+            (cart.huc1_ir_light() ? (1u << 2) : 0u) |
+            (cart.huc3_ir_mode() ? (1u << 3) : 0u) |
+            (cart.huc3_ir_led() ? (1u << 4) : 0u) |
+            (cart.huc3_ir_light() ? (1u << 5) : 0u) |
+            (cart.mmm01_mapped() ? (1u << 6) : 0u) |
+            (cart.mbc7_latched() ? (1u << 7) : 0u) |
+            (cart.rumble_active() ? (1u << 8) : 0u) |
+            (cart.camera_regs_selected() ? (1u << 9) : 0u) |
+            (cart.camera_capture_active() ? (1u << 10) : 0u) |
+            (cart.mbc7_eeprom_ewen() ? (1u << 11) : 0u);
+    d[11] = uint32_t(cart.mbc7_accel_x()) | (uint32_t(cart.mbc7_accel_y()) << 16);
     return d;
 }
 

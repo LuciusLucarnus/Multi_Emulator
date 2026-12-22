@@ -39,6 +39,12 @@ const ROMS = {
   ir: new Uint8Array(readFileSync(romUrl('ir_test.gb'))),
   stop: new Uint8Array(readFileSync(romUrl('stop_test.gb'))),
   mbc1m: new Uint8Array(readFileSync(romUrl('mbc1m_test.gb'))),
+  huc1: new Uint8Array(readFileSync(romUrl('huc1_test.gb'))),
+  huc3: new Uint8Array(readFileSync(romUrl('huc3_test.gb'))),
+  mmm01: new Uint8Array(readFileSync(romUrl('mmm01_test.gb'))),
+  tama5: new Uint8Array(readFileSync(romUrl('tama5_test.gb'))),
+  camera: new Uint8Array(readFileSync(romUrl('camera_test.gb'))),
+  mbc7: new Uint8Array(readFileSync(romUrl('mbc7_test.gb'))),
 };
 
 // Original test boot ROMs (same byte sequences as systems/gb/tests/test_system.cpp).
@@ -377,11 +383,11 @@ test('double speed ROM switches via KEY1/STOP, measures ~2x CPU rate and reports
   assert.ok(normal > 1200 && normal < 2200, `normal loop count ${normal}`);
   assert.ok(dual > normal * 1.7 && dual < normal * 2.3, `double loop count ${dual} vs ${normal}`);
 
-  // Double speed is part of the save-state blob (still PGB1 version 4).
+  // Double speed is part of the save-state blob (PGB1 version 5).
   const state = core.saveState();
   const blob = base64ToBytes(state.state);
   assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
-  assert.equal(blob[4], 4);
+  assert.equal(blob[4], 5);
   core.loadState(state);
   assert.equal(core.getDebugSnapshot().doubleSpeed, true);
 });
@@ -1068,18 +1074,18 @@ test('MBC3 RTC: .sav trailer and host-time catch-up on load', () => {
 
 // ------------------------------------------------------------------ save-state v3 audio/frame
 
-test('save-state blob is PGB1 version 4 and old versions 1/2/3 are rejected', () => {
+test('save-state blob is PGB1 version 5 and old versions 1/2/3/4 are rejected', () => {
   const core = boot('dmg');
   const state = core.saveState();
   const blob = base64ToBytes(state.state);
   assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
-  assert.equal(blob[4], 4);
-  for (const version of [1, 2, 3]) {
+  assert.equal(blob[4], 5);
+  for (const version of [1, 2, 3, 4]) {
     const old = Uint8Array.from(blob);
     old[4] = version;
     assert.throws(
       () => core.loadState({ ...state, state: bytesToBase64(old) }),
-      new RegExp(`version ${version}.*current version 4`),
+      new RegExp(`version ${version}.*current version 5`),
     );
   }
   core.loadState(state); // current version still loads
@@ -1549,11 +1555,11 @@ test('round 8 SGB: boot-ROM handshake, packets, palettes/attributes and frame', 
   assert.equal(px[fb + 8 * 160] >>> 0, 0xff00ff00);
 
   const blob = rawSaveState(core);
-  assert.equal(blob[4], 4);
+  assert.equal(blob[4], 5);
   const old = Uint8Array.from(blob);
   old[4] = 3;
   assert.equal(rawLoadState(core, old), 0);
-  assert.match(rawWasm.UTF8ToString(rawWasm._gb_last_error(core)), /current version 4/);
+  assert.match(rawWasm.UTF8ToString(rawWasm._gb_last_error(core)), /current version 5/);
   assert.equal(rawLoadState(core, blob), 1);
   rawWasm._gb_destroy(core);
 
@@ -1663,7 +1669,7 @@ test('round 8 STOP: DMG halt waits for joypad and save-state v4 restores it', ()
   assert.ok((rawDebug(core, 9) & (1 << 5)) !== 0, 'still halted after steps');
 
   const blob = rawSaveState(core);
-  assert.equal(blob[4], 4);
+  assert.equal(blob[4], 5);
   rawWasm._gb_set_buttons(core, 0x10); // A wakes the DMG core
   for (let i = 0; i < 6 && rawRead(core, 0xc001) !== 0x5a; i++) rawRunFrame(core);
   assert.equal(rawRead(core, 0xc001), 0x5a);
@@ -1697,4 +1703,194 @@ test('round 8 MBC1M: hardened detection, serial ROM and raw debug flags', () => 
   const normal = rawLoadRom(ROMS.mbc1);
   assert.equal(rawWasm._gb_mbc1_multicart(normal), 0);
   rawWasm._gb_destroy(normal);
+});
+
+// ------------------------------------------------------------------ round 9 mappers
+
+function cameraExpected(levelFn) {
+  const out = new Uint8Array(3584);
+  for (let ty = 0; ty < 14; ty++) {
+    for (let tx = 0; tx < 16; tx++) {
+      const base = (ty * 16 + tx) * 16;
+      for (let row = 0; row < 8; row++) {
+        let low = 0;
+        let high = 0;
+        for (let col = 0; col < 8; col++) {
+          const px = levelFn(tx * 8 + col, ty * 8 + row) & 3;
+          const bit = 0x80 >> col;
+          if (px & 1) low |= bit;
+          if (px & 2) high |= bit;
+        }
+        out[base + row * 2] = low;
+        out[base + row * 2 + 1] = high;
+      }
+    }
+  }
+  return out;
+}
+
+test('round 9 HuC1: MBC1 banking, IR stub and save-state v5 rejection', () => {
+  const raw = rawLoadRom(ROMS.huc1);
+  rawWasm._gb_set_huc1_ir_light(raw, 1);
+  assert.equal(rawWasm._gb_huc1_ir_light(raw), 1);
+  const done = rawRunUntil(raw, () => rawRead(raw, 0xc010) === 0x5a, 12);
+  assert.equal(done, true);
+  assert.equal(rawRead(raw, 0xa000), 0x11);
+  assert.equal(rawWasm._gb_huc1_ir_mode(raw), 0);
+  assert.equal(rawWasm._gb_huc1_ir_led(raw), 1);
+  assert.equal(rawWasm._gb_huc1_ir_light(raw), 1);
+  assert.equal(rawDebug(raw, 5), 7);
+  const d10 = rawDebug(raw, 10);
+  assert.ok((d10 & (1 << 1)) !== 0, 'HuC1 LED flag');
+  assert.ok((d10 & (1 << 2)) !== 0, 'HuC1 light flag');
+  const blob = rawSaveState(raw);
+  assert.equal(blob[4], 5);
+  for (const version of [1, 2, 3, 4]) {
+    const old = Uint8Array.from(blob);
+    old[4] = version;
+    assert.equal(rawLoadState(raw, old), 0);
+    assert.match(
+      rawWasm.UTF8ToString(rawWasm._gb_last_error(raw)),
+      new RegExp(`save-state version ${version} is not supported \\(current version 5\\)`),
+    );
+  }
+  assert.equal(rawLoadState(raw, blob), 1);
+  rawWasm._gb_destroy(raw);
+});
+
+test('round 9 HuC3: banking, RTC command registers, host clock and IR stub', () => {
+  const raw = rawWasm._gb_create() >>> 0;
+  let fakeNow = 1700000000;
+  const timeFn = rawWasm.addFunction(() => fakeNow, 'ii');
+  rawWasm._gb_set_time_source(raw, 0, timeFn);
+  rawLoadRomInto(raw, ROMS.huc3);
+  fakeNow += 86400 + 123 * 60; // 1 day + 123 minutes after load
+  rawWasm._gb_set_huc3_ir_light(raw, 1);
+  const done = rawRunUntil(raw, () => rawRead(raw, 0xc010) === 0x5a, 25);
+  assert.equal(done, true);
+  assert.equal(rawWasm._gb_huc3_ir_mode(raw), 1);
+  assert.equal(rawWasm._gb_huc3_ir_led(raw), 1);
+  assert.equal(rawWasm._gb_huc3_ir_light(raw), 1);
+  assert.equal(rawRead(raw, 0xa000), 0xc1);
+  assert.equal(rawWasm._gb_huc3_rtc_minutes(raw), 45);
+  assert.equal(rawWasm._gb_huc3_rtc_days(raw), 2);
+  assert.equal(rawWasm._gb_huc3_register(raw, 0), 0x0d);
+  assert.equal(rawWasm._gb_huc3_register(raw, 3), 2);
+  assert.equal(rawWasm._gb_huc3_register(raw, 256), -1);
+  assert.equal(rawDebug(raw, 5), 8);
+  const d10 = rawDebug(raw, 10);
+  assert.ok((d10 & (1 << 3)) !== 0, 'HuC3 IR mode flag');
+  assert.ok((d10 & (1 << 4)) !== 0, 'HuC3 LED flag');
+  assert.ok((d10 & (1 << 5)) !== 0, 'HuC3 light flag');
+  rawWasm.removeFunction(timeFn);
+  rawWasm._gb_destroy(raw);
+});
+
+test('round 9 MMM01: footer header, boot mapping, unlock and RAM banking', () => {
+  const raw = rawLoadRom(ROMS.mmm01);
+  assert.equal(rawWasm._gb_mmm01_mapped(raw), 0);
+  assert.equal(rawWasm._gb_mmm01_header_offset(raw), 512 * 1024 - 0x8000);
+  assert.equal(rawDebug(raw, 5), 9);
+  const done = rawRunUntil(raw, () => rawRead(raw, 0xc010) === 0x5a, 12);
+  assert.equal(done, true);
+  assert.equal(rawWasm._gb_mmm01_mapped(raw), 1);
+  assert.ok((rawDebug(raw, 10) & (1 << 6)) !== 0, 'MMM01 mapped flag');
+  rawWasm._gb_destroy(raw);
+});
+
+test('round 9 TAMA5: 4-bit ports, RTC, MCU commands and rejection', () => {
+  const raw = rawWasm._gb_create() >>> 0;
+  const fakeNow = 946684800 + 86400 + 3 * 3600 + 4 * 60 + 5; // 2000-01-02 03:04:05 UTC
+  const timeFn = rawWasm.addFunction(() => fakeNow, 'ii');
+  rawWasm._gb_set_time_source(raw, 0, timeFn);
+  rawLoadRomInto(raw, ROMS.tama5);
+  const done = rawRunUntil(raw, () => rawRead(raw, 0xc010) === 0x5a, 25);
+  assert.equal(done, true);
+  assert.equal(rawWasm._gb_tama5_rejections(raw), 2);
+  assert.equal(rawWasm._gb_tama5_last_rejected(raw), 0x43);
+  assert.equal(rawWasm._gb_tama5_rtc_nibble(raw, 0, 2), 5);
+  assert.equal(rawWasm._gb_tama5_rtc_nibble(raw, 0, 3), 2);
+  assert.equal(rawWasm._gb_tama5_rtc_nibble(raw, 4, 0), -1);
+  assert.equal(rawDebug(raw, 5), 10);
+  rawWasm.removeFunction(timeFn);
+  rawWasm._gb_destroy(raw);
+});
+
+test('round 9 MBC7: accelerometer callback, rumble bit, 93C56 EEPROM and ROM', () => {
+  const raw = rawLoadRom(ROMS.mbc7);
+  let accelCalls = 0;
+  const accelFn = rawWasm.addFunction((_user, xPtr, yPtr) => {
+    rawWasm.HEAPU16[xPtr >>> 1] = 0x1234;
+    rawWasm.HEAPU16[yPtr >>> 1] = 0xabcd;
+    accelCalls++;
+  }, 'viii');
+  rawWasm._gb_set_accelerometer_callback(raw, 0, accelFn);
+  const events = [];
+  const rumbleFn = rawWasm.addFunction((_user, active) => {
+    events.push(active & 1);
+  }, 'vii');
+  rawWasm._gb_set_rumble_callback(raw, 0, rumbleFn);
+  const done = rawRunUntil(raw, () => rawRead(raw, 0xc010) === 0x5a, 10);
+  assert.equal(done, true);
+  assert.equal(rawRead(raw, 0xc000), 0x34);
+  assert.equal(rawRead(raw, 0xc001), 0x12);
+  assert.equal(rawRead(raw, 0xc002), 0xcd);
+  assert.equal(rawRead(raw, 0xc003), 0xab);
+  assert.equal(rawRead(raw, 0xc004), 0xca);
+  assert.equal(rawRead(raw, 0xc005), 0xfe);
+  assert.equal(accelCalls, 1);
+  assert.equal(rawWasm._gb_mbc7_accel_x(raw), 0x1234);
+  assert.equal(rawWasm._gb_mbc7_accel_y(raw), 0xabcd);
+  assert.equal(rawWasm._gb_mbc7_latched(raw), 1);
+  assert.equal(rawWasm._gb_mbc7_eeprom_size(raw), 256);
+  assert.equal(rawWasm._gb_mbc7_eeprom_byte(raw, 10), 0xfe);
+  assert.equal(rawWasm._gb_mbc7_eeprom_byte(raw, 11), 0xca);
+  assert.equal(rawWasm._gb_mbc7_eeprom_byte(raw, 256), -1);
+  assert.equal(rawWasm._gb_mbc7_eeprom_ewen(raw), 1);
+  assert.equal(rawWasm._gb_rumble_active(raw), 0);
+  assert.deepEqual(events, [1, 0]);
+  assert.equal(rawDebug(raw, 5), 6);
+  assert.ok((rawDebug(raw, 9) & (1 << 9)) !== 0, 'MBC7 mapper flag');
+  const d10 = rawDebug(raw, 10);
+  assert.ok((d10 & (1 << 7)) !== 0, 'MBC7 latched flag');
+  assert.ok((d10 & (1 << 8)) === 0, 'MBC7 rumble off flag');
+  assert.ok((d10 & (1 << 11)) !== 0, 'MBC7 EWEN flag');
+  assert.equal(rawDebug(raw, 11), (0x1234 | (0xabcd << 16)) >>> 0);
+  rawWasm._gb_set_accelerometer_callback(raw, 0, 0);
+  rawWasm._gb_set_rumble_callback(raw, 0, 0);
+  rawWasm.removeFunction(accelFn);
+  rawWasm.removeFunction(rumbleFn);
+  rawWasm._gb_destroy(raw);
+});
+
+test('round 9 Game Boy Camera: mock image callback, capture timing and rejection', () => {
+  const raw = rawLoadRom(ROMS.camera);
+  let cameraCalls = 0;
+  const cameraFn = rawWasm.addFunction((_user, ptr, width, height) => {
+    cameraCalls++;
+    const heap = rawWasm.HEAPU8;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) heap[ptr + y * width + x] = (x + 2 * y) & 3;
+    }
+  }, 'viiii');
+  rawWasm._gb_set_camera_image_callback(raw, 0, cameraFn);
+  const done = rawRunUntil(raw, () => rawRead(raw, 0xc010) === 0x5a, 14);
+  assert.equal(done, true);
+  assert.equal(cameraCalls, 1);
+  assert.equal(rawWasm._gb_camera_active(raw), 0);
+  assert.equal(rawWasm._gb_camera_total(raw), 32446);
+  assert.equal(rawWasm._gb_camera_remaining(raw), 0);
+  assert.equal(rawWasm._gb_camera_rejections(raw), 0);
+  assert.equal(rawWasm._gb_camera_last_rejected(raw), 0);
+  const expected = cameraExpected((x, y) => (x + 2 * y) & 3);
+  assert.equal(rawRead(raw, 0xc000), expected[0]);
+  assert.equal(rawRead(raw, 0xc001), expected[1]);
+  assert.equal(rawRead(raw, 0xc002), expected[3583]);
+  assert.equal(rawDebug(raw, 5), 11);
+  const d10 = rawDebug(raw, 10);
+  assert.ok((d10 & (1 << 9)) === 0, 'camera regs deselected after capture');
+  assert.ok((d10 & (1 << 10)) === 0, 'camera idle flag');
+  rawWasm._gb_set_camera_image_callback(raw, 0, 0);
+  rawWasm.removeFunction(cameraFn);
+  rawWasm._gb_destroy(raw);
 });

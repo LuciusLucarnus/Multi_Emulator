@@ -138,6 +138,13 @@ GB_TEST(cart_type_and_size_mapping) {
         {0x1D, Mapper::MBC5, true, false, false, true},
         {0x1E, Mapper::MBC5, true, true, false, true},
         {0x22, Mapper::MBC7, false, true, false, true},
+        {0x0B, Mapper::MMM01, false, false, false, false},
+        {0x0C, Mapper::MMM01, true, false, false, false},
+        {0x0D, Mapper::MMM01, true, true, false, false},
+        {0xFC, Mapper::Camera, true, true, false, false},
+        {0xFD, Mapper::TAMA5, false, true, true, false},
+        {0xFE, Mapper::HuC3, true, true, true, false},
+        {0xFF, Mapper::HuC1, true, true, false, false},
     };
     for (const auto& c : cases) {
         std::vector<uint8_t> rom = make_rom(32768, c.type, 0x00, 0x00, 0x02, "TYPETEST");
@@ -152,8 +159,8 @@ GB_TEST(cart_type_and_size_mapping) {
         CHECK_EQ(cart.header().has_rumble, c.rumble);
     }
 
-    // Unsupported cartridge types (MBC6, HuC, TAMA5, MMM01, Camera)
-    const uint8_t unsupported[] = {0x0B, 0x0C, 0x0D, 0x20, 0xFC, 0xFD, 0xFE, 0xFF};
+    // Unsupported cartridge types (MBC6 and unknown types)
+    const uint8_t unsupported[] = {0x04, 0x20, 0x21, 0x30};
     for (uint8_t type : unsupported) {
         CHECK(!cart.load(make_rom(32768, type, 0x00, 0x00, 0x00), &err));
         CHECK(err.find("unsupported") != std::string::npos);
