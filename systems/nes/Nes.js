@@ -228,7 +228,16 @@ export class Nes {
     this.controllers[port] = buttons & 0xff;
   }
 
-  /** Execute one CPU instruction (plus 3 PPU dots per CPU cycle). */
+  /** Advance PPU and APU by CPU cycles without executing a CPU instruction. */
+  advanceTiming(cycles) {
+    const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
+    const wholeDots = Math.floor(ppuDots + 1e-9);
+    this.ppuDotRemainder = ppuDots - wholeDots;
+    this.ppu.stepDots(wholeDots);
+    this.apu.step(cycles);
+  }
+
+  /** Execute one CPU instruction (plus PPU dots and any DMA stalls). */
   step() {
     this.cpu.setIrq(this.apu.irqLine || this.mapper.irqLine);
     let cycles = this.cpu.step();
@@ -236,11 +245,19 @@ export class Nes {
       cycles += this.dmaCycles;
       this.dmaCycles = 0;
     }
-    const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
-    const wholeDots = Math.floor(ppuDots + 1e-9);
-    this.ppuDotRemainder = ppuDots - wholeDots;
-    this.ppu.stepDots(wholeDots);
-    this.apu.step(cycles);
+    this.advanceTiming(cycles);
+
+    // DMC DMA halts the CPU for 3 or 4 cycles (halt/dummy/alignment/get).
+    // The APU reports those stolen cycles; charge them to the CPU/PPU/APU
+    // timeline without executing another instruction.
+    let dmcStalls = this.apu.takeCpuStallCycles();
+    let guard = 0;
+    while (dmcStalls > 0 && guard++ < 16) {
+      cycles += dmcStalls;
+      this.cpu.cycles += dmcStalls;
+      this.advanceTiming(dmcStalls);
+      dmcStalls = this.apu.takeCpuStallCycles();
+    }
     return cycles;
   }
 

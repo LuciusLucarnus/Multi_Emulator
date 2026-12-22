@@ -68,7 +68,7 @@ test('frame sequencer: exact 4-step event schedule and period', () => {
   );
 });
 
-test('frame sequencer: 5-step schedule has no IRQ and immediate Q+H on $4017 write', () => {
+test('frame sequencer: 5-step reset delay, exact period and no IRQ', () => {
   const apu = new Apu();
   apu.readStatus(); // clear anything
   const events = [];
@@ -83,31 +83,34 @@ test('frame sequencer: 5-step schedule has no IRQ and immediate Q+H on $4017 wri
     half();
   };
   apu.writeReg(0x4017, 0x80);
-  // Write immediately clocks quarter + half at cycle 0.
+  assert.deepEqual(events, [], 'reset is delayed, no immediate clock');
+  apu.step(2);
+  assert.deepEqual(events, [], 'still pending after 2 cycles');
+  apu.step(1); // even write cycle -> reset after 3 CPU cycles
   assert.deepEqual(events.splice(0), [
-    { type: 'Q', cycle: 0 },
-    { type: 'H', cycle: 0 },
+    { type: 'Q', cycle: 3 },
+    { type: 'H', cycle: 3 },
   ]);
   stepCycles(apu, 60000);
   assert.deepEqual([...FRAME_SEQUENCER_5_STEP], [7457, 14913, 22371, 37281]);
-  const firstCycle = events.filter((e) => e.cycle < FRAME_SEQUENCER_5_STEP_PERIOD);
+  const firstCycle = events.filter((e) => e.cycle < 3 + FRAME_SEQUENCER_5_STEP_PERIOD);
   assert.deepEqual(
     firstCycle,
     [
-      { type: 'Q', cycle: 7457 },
-      { type: 'Q', cycle: 14913 },
-      { type: 'H', cycle: 14913 },
-      { type: 'Q', cycle: 22371 },
-      { type: 'Q', cycle: 37281 },
-      { type: 'H', cycle: 37281 },
+      { type: 'Q', cycle: 7459 },
+      { type: 'Q', cycle: 14915 },
+      { type: 'H', cycle: 14915 },
+      { type: 'Q', cycle: 22373 },
+      { type: 'Q', cycle: 37283 },
+      { type: 'H', cycle: 37283 },
     ],
-    'mode 1 has no clocks at 29829, Q+H again at 37281',
+    'mode 1 skips the 29829 slot and repeats Q+H at 37283',
   );
-  const second = events.filter((e) => e.cycle >= FRAME_SEQUENCER_5_STEP_PERIOD && e.cycle < 2 * FRAME_SEQUENCER_5_STEP_PERIOD);
+  const second = events.filter((e) => e.cycle >= 3 + FRAME_SEQUENCER_5_STEP_PERIOD);
   assert.deepEqual(
     second[0],
-    { type: 'Q', cycle: FRAME_SEQUENCER_5_STEP_PERIOD + 7457 },
-    'next sequence starts at 37282 + 7457',
+    { type: 'Q', cycle: 3 + FRAME_SEQUENCER_5_STEP_PERIOD + 7456 },
+    'next sequence starts one 37282-cycle period after the reset',
   );
   assert.equal(apu.frameIrq, false);
   assert.equal(apu.irqLine, false);
@@ -213,26 +216,40 @@ test('DMC: $4011 direct load drives the mixer even when idle', () => {
   assert.equal(apu.mix(), 0);
 });
 
-test('DMC: one-byte sample plays ±2 steps, sets IRQ on last fetch, and silences after', () => {
+test('DMC: load DMA, one-byte sample ±2 steps, IRQ on last fetch, and silence after', () => {
   const apu = new Apu();
-  apu.readMemory = () => 0xff;
+  let reads = 0;
+  apu.readMemory = () => {
+    reads++;
+    return 0xff;
+  };
   apu.writeReg(0x4011, 0x00);
   apu.writeReg(0x4012, 0x00); // start $C000
   apu.writeReg(0x4013, 0x00); // length = 1 byte
   apu.writeReg(0x4010, 0x8f); // IRQ enabled, rate $F = 54 cycles
   apu.writeReg(0x4015, 0x10);
-  // The single byte is fetched immediately; bytes-remaining hits 0 and the
-  // IRQ flag is set right away.
+  // Activation starts the sample and schedules a load DMA; the byte is not
+  // read synchronously on the register write.
+  assert.equal(apu.readStatus() & 0x10, 0x10, 'DMC activation/bytes-remaining visible');
+  assert.equal(apu.readStatus() & 0x80, 0, 'no IRQ before the DMA fetch completed');
+  assert.equal(apu.dmc.bytesRemaining, 1);
+  assert.equal(reads, 0, 'load DMA is scheduled, not immediate');
+  assert.equal(apu.dmc.dmaPending, true);
+  apu.step(5);
+  assert.equal(reads, 0, 'DMA still in progress at cycle 5');
+  apu.step(1); // fetch completes at cycle 6
+  assert.equal(reads, 1);
+  assert.equal(apu.dmc.lastDmaCycles, 3, 'load DMA halts for 3 cycles on a get cycle');
   assert.equal(apu.readStatus() & 0x10, 0, 'sample reader is done');
-  assert.equal(apu.readStatus() & 0x80, 0x80, 'DMC IRQ flag set');
+  assert.equal(apu.readStatus() & 0x80, 0x80, 'DMC IRQ flag set after the last fetch');
   assert.equal(apu.irqLine, true);
   assert.equal(apu.dmc.bytesRemaining, 0);
   assert.equal(apu.dmc.bitsRemaining, 0, 'output unit starts on the first timer clock');
   assert.equal(apu.dmc.sampleBuffer, 0xff);
 
-  apu.step(54);
+  apu.step(48); // cycle 54: first DMC timer clock
   assert.equal(apu.dmc.outputLevel, 2, 'first bit (1) adds 2');
-  apu.step(54 * 7);
+  apu.step(54 * 7); // eight 1-bits
   assert.equal(apu.dmc.outputLevel, 16, 'eight 1-bits add 16');
   assert.equal(apu.dmc.bitsRemaining, 0);
   apu.step(54 * 5);
@@ -245,9 +262,12 @@ test('DMC: one-byte sample plays ±2 steps, sets IRQ on last fetch, and silences
   assert.equal(apu.irqLine, false);
   assert.equal(apu.readStatus() & 0x80, 0);
 
-  // Restarting the finished sample sets the IRQ flag again; any $4015 write clears it.
+  // Restarting the finished sample schedules another load DMA and sets IRQ
+  // after its fetch; any $4015 write clears the IRQ flag.
   apu.writeReg(0x4010, 0x8f);
   apu.writeReg(0x4015, 0x10);
+  assert.equal(apu.dmc.irqFlag, false);
+  apu.step(6);
   assert.equal(apu.dmc.irqFlag, true);
   apu.writeReg(0x4015, 0x00);
   assert.equal(apu.dmc.irqFlag, false);
@@ -309,34 +329,42 @@ test('DMC: loop restarts the sample and never raises the IRQ flag', () => {
   assert.equal(apu.readStatus() & 0x10, 0x10, 'looping sample stays active');
 });
 
-test('DMC: memory reader uses $4012/$4013 address and length, sequential reads, and IRQ on last fetch', () => {
+test('DMC: load/reload DMA uses $4012/$4013 address and length, sequential reads, IRQ on last fetch', () => {
   const apu = new Apu();
   const reads = [];
   apu.readMemory = (addr) => {
-    reads.push(addr);
+    reads.push({ addr, cycle: apu.clock.cycles, cycles: apu.dmc.lastDmaCycles });
     return 0xff;
   };
   apu.writeReg(0x4012, 0x01); // $C000 + 1*64 = $C040
   apu.writeReg(0x4013, 0x01); // 17 bytes
   apu.writeReg(0x4010, 0x8f);
   apu.writeReg(0x4015, 0x10);
-  assert.equal(reads.length, 1, 'first byte fetched on start');
-  assert.equal(reads[0], 0xc040);
-  assert.equal(apu.dmc.bytesRemaining, 16);
+  assert.equal(reads.length, 0, 'first byte fetched by scheduled load DMA');
+  assert.equal(apu.dmc.bytesRemaining, 17);
   assert.equal(apu.readStatus() & 0x10, 0x10);
   assert.equal(apu.readStatus() & 0x80, 0);
 
-  // Byte 0 is loaded into the shifter on the first timer clock, which
-  // immediately fetches byte 1; each following byte boundary fetches one more.
-  // The 17th byte is fetched 15 byte-boundaries later: 8*15 + 1 = 121 clocks?
-  // Byte 16 is fetched when byte 15 starts: tick 1 loads byte 0, tick 8*15=120
-  // loads byte 15 and fetches byte 16. That is 120 * 54 cycles.
-  apu.step(54 * 120);
+  apu.step(6); // load DMA: 4 cycle schedule + halt/dummy/get (3 cycles)
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].addr, 0xc040);
+  assert.equal(reads[0].cycle, 6);
+  assert.equal(reads[0].cycles, 3, 'load DMA takes 3 stall cycles');
+  assert.equal(apu.dmc.bytesRemaining, 16);
+  assert.equal(apu.takeCpuStallCycles(), 3, 'load DMA reports its CPU stall');
+
+  // Byte 0 loads into the shifter on timer tick 1; each following byte is
+  // fetched by a reload DMA (4 stall cycles) before the next 8-bit boundary.
+  // Byte 17 is fetched when byte 16 loads at tick 8*15 + 1 = 121.
+  apu.step(54 * 121 - 6 + 4);
   assert.equal(reads.length, 17);
-  assert.deepEqual(reads, Array.from({ length: 17 }, (_, i) => 0xc040 + i));
+  assert.deepEqual(reads.map((r) => r.addr), Array.from({ length: 17 }, (_, i) => 0xc040 + i));
+  assert.equal(reads[16].cycles, 4, 'reload DMA on a put cycle takes 4 stall cycles');
+  assert.equal(reads[16].cycle, 54 * 121 + 4);
   assert.equal(apu.dmc.bytesRemaining, 0);
   assert.equal(apu.dmc.irqFlag, true);
-  assert.equal(apu.readStatus() & 0x90, 0x80, 'reader idle, sampler-end IRQ pending');
+  assert.equal(apu.readStatus() & 0x90, 0x80, 'reader idle, sample-end IRQ pending');
+  assert.equal(apu.takeCpuStallCycles(), 16 * 4, 'all reload DMA stalls were reported');
 });
 
 test('DMC: address counter wraps from $FFFF to $8000', () => {
@@ -350,10 +378,9 @@ test('DMC: address counter wraps from $FFFF to $8000', () => {
   apu.writeReg(0x4013, 0x04); // 65 bytes
   apu.writeReg(0x4010, 0x0f);
   apu.writeReg(0x4015, 0x10);
-  // 65th fetch: start (1) + 63 byte boundaries * 8 clocks = 505th? Compute:
-  // fetch #1 at start (byte 0); byte 0 loads at tick 1 -> fetch #2; byte k
-  // loads at tick 8*(k-1)+1 -> fetch #k+2. Fetch #65 at tick 8*63+1 = 505.
-  apu.step(54 * 505);
+  // Fetch #1 is the load DMA at cycle 6; reload fetches follow at tick
+  // 8*(k-1)+1 plus 4 DMA cycles. Fetch #65 lands at tick 8*63+1 = 505.
+  apu.step(54 * 505 + 4);
   assert.equal(reads.length, 65);
   assert.equal(reads[0], 0xffc0);
   assert.equal(reads[63], 0xffff);

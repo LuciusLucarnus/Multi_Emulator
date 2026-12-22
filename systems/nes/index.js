@@ -14,7 +14,7 @@ import {
   UNOFFICIAL_OPCODE_NAMES,
 } from './Cpu6502.js';
 import { Ppu, NES_PALETTE_RGB, SCREEN_WIDTH, SCREEN_HEIGHT } from './Ppu.js';
-import { Apu, SweepUnit, DmcChannel, DMC_RATE_TABLE } from './Apu.js';
+import { Apu, SweepUnit, DmcChannel, DMC_RATE_TABLE, mixChannels } from './Apu.js';
 import { Mapper, createMapper, registerMapper, supportedMappers, isMapperSupported } from './Mapper.js';
 import { Mapper0 } from './Mapper0.js';
 import { Mapper1 } from './Mapper1.js';
@@ -65,6 +65,7 @@ export {
   SweepUnit,
   DmcChannel,
   DMC_RATE_TABLE,
+  mixChannels,
   Mapper,
   Mapper0,
   Mapper1,

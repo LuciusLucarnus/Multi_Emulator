@@ -5,13 +5,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RomLoader } from '../../core/Cartridge.js';
 import { NES_PALETTE_RGB, Nes, registerNesRomFormat } from '../../systems/nes/index.js';
-import { buildMmc1Rom, buildMmc3Rom, buildScrollYRom } from '../../scripts/make-test-rom.js';
+import { buildApuTimingRom, buildMmc1Rom, buildMmc3Rom, buildScrollYRom } from '../../scripts/make-test-rom.js';
 import { bytesEqual, paletteRgb, pixelAt } from '../helpers/fixtures.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MMC1_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc1-scroll.nes');
 const MMC3_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc3.nes');
 const SCROLL_Y_PATH = join(ROOT, 'tests', 'roms', 'polycore-scroll-y.nes');
+const APU_TIMING_PATH = join(ROOT, 'tests', 'roms', 'polycore-apu-timing.nes');
 
 const BLUE = 0x12;
 const WHITE = 0x30;
@@ -245,6 +246,71 @@ test('MMC3 demo: PRG bank R6 switches $8000 to bank 1 at frame 30', () => {
   assert.equal(sys.mapper.prgBankFor(0xe000), 3);
   const nmiOpcode = sys.bus.read8(0xe000);
   assert.equal(typeof nmiOpcode, 'number');
+});
+
+test('APU timing ROM image is valid iNES NROM with blank CHR and matches the generator', () => {
+  const { cartridge, bytes, sys } = loadRom(APU_TIMING_PATH, 'PolyCore APU Timing');
+  assert.equal(bytes[0], 0x4e);
+  assert.equal(bytes[1], 0x45);
+  assert.equal(bytes[2], 0x53);
+  assert.equal(bytes[3], 0x1a);
+  assert.equal(bytes[4], 1, 'one 16 KiB PRG bank');
+  assert.equal(bytes[5], 1, 'one 8 KiB CHR bank');
+  assert.equal(bytes[6], 0x00, 'horizontal mirroring, mapper 0');
+  assert.equal(bytes[7], 0x00, 'iNES 1.0');
+  assert.equal(cartridge.header.mapper, 0);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.mirroring, 'horizontal');
+  assert.equal(cartridge.prgRom.length, 16384);
+  assert.equal(cartridge.chrRom.length, 8192);
+  assert.equal(sys.mapper.name, 'NROM');
+  assert.equal(bytes.length, 16 + 16384 + 8192);
+  assert.equal(bytesEqual(buildApuTimingRom(), bytes), true, 'checked-in ROM is up to date with the generator');
+  assert.equal(cartridge.chrRom.every((byte) => byte === 0), true, 'CHR is blank (no PPU output needed)');
+  // DMC sample data at CPU $D000 = PRG offset $1000: 16 zeros then 17 $FF bytes.
+  const sample = cartridge.prgRom.subarray(0x1000, 0x1021);
+  assert.equal(sample.subarray(0, 16).every((byte) => byte === 0), true, 'first 16 DMC bytes are zero');
+  assert.equal(sample.subarray(16).every((byte) => byte === 0xff), true, 'remaining 17 DMC bytes are $FF');
+});
+
+test('APU timing ROM: frame/DMC IRQs, $4015 status, DMC DMA, length/sweep and volume ramp run together', () => {
+  const { sys } = loadRom(APU_TIMING_PATH, 'PolyCore APU Timing');
+  for (let i = 0; i < 4; i++) sys.runFrame();
+
+  // Zero-page counters from the ROM's IRQ handler (see scripts/make-test-rom.js).
+  assert.equal(sys.ram[0x05], 1, 'initDone marker set before CLI');
+  assert.ok(sys.ram[0x00] >= 2, `frame IRQs counted (${sys.ram[0x00]})`);
+  assert.equal(sys.ram[0x01], 1, 'DMC sample-end IRQ counted exactly once');
+  assert.ok(sys.ram[0x02] >= 3, `total IRQs counted (${sys.ram[0x02]})`);
+  assert.equal(sys.ram[0x06] & 0xc0, 0xc0, '$4015 reads saw both frame IRQ ($40) and DMC IRQ ($80)');
+  assert.equal(sys.ram[0x06] & 0x0f, 0x0f, '$4015 also reported all four length channels active');
+  assert.ok(sys.ram[0x07] >= 2, `pulse volume ramp wrapped ${sys.ram[0x07]} times`);
+
+  // DMC read 33 bytes at rate $F from $D000 and stopped after the sample-end IRQ.
+  assert.equal(sys.apu.dmc.currentAddress, 0xd021, 'address advanced past the 33-byte sample');
+  assert.equal(sys.apu.dmc.bytesRemaining, 0);
+  assert.equal(sys.apu.dmc.enabled, false, 'IRQ handler disabled DMC via $4015');
+  assert.equal(sys.apu.dmc.irqFlag, false);
+  assert.ok(sys.apu.dmc.dmaStallCyclesTotal >= 131, `DMC DMA stalls charged (${sys.apu.dmc.dmaStallCyclesTotal})`);
+  assert.equal(sys.apu.frameIrq, false, 'handler read acknowledged the frame IRQ');
+
+  // Length counters: pulse 1 runs without halt and counts down; halted channels keep 254.
+  assert.ok(sys.apu.pulse1.length.value < 254 && sys.apu.pulse1.length.value > 200);
+  assert.equal(sys.apu.pulse2.length.value, 254, 'pulse 2 halt keeps its length counter loaded');
+  assert.equal(sys.apu.triangle.length.value, 254, 'triangle halt keeps its length counter loaded');
+  assert.equal(sys.apu.noise.length.value, 254, 'noise halt keeps its length counter loaded');
+  // Sweep: pulse 1 adds (period grows), pulse 2 negates (period shrinks).
+  assert.ok(sys.apu.pulse1.period > 0x100, `pulse 1 sweep add period ${sys.apu.pulse1.period}`);
+  assert.ok(sys.apu.pulse2.period < 0x180, `pulse 2 sweep negate period ${sys.apu.pulse2.period}`);
+
+  // Mixer output contains a non-trivial amplitude ramp from the ROM's pulse writes.
+  const samples = sys.apu.drainSamples();
+  assert.ok(samples.length > 2000, `audio samples produced (${samples.length})`);
+  const max = Math.max(...samples);
+  const min = Math.min(...samples);
+  assert.ok(max > 0.5, `ample mixer output (max ${max})`);
+  assert.ok(max - min > 0.2, `amplitude varies over time (min ${min}, max ${max})`);
+  assert.ok(new Set(samples.map((s) => Math.round(s * 200))).size > 10, 'many distinct amplitude levels');
 });
 
 test('scroll-Y demo ROM image is valid iNES NROM with horizontal mirroring and matches the generator', () => {

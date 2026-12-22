@@ -10,6 +10,9 @@
  *                               sprites, CHR banking and an IRQ-driven CHR split
  *   - polycore-scroll-y.nes     mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, horizontal
  *                               mirroring, vertical scroll over the 240-line boundary
+ *   - polycore-apu-timing.nes   mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, frame IRQ,
+ *                               DMC sample-IRQ/loop-off sample, length/sweep setup,
+ *                               pulse volume ramp and nonlinear mixer exercise
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -179,6 +182,173 @@ paletteData:
     .byte $0F, $30, $16, $12
     .byte $0F, $30, $16, $12
     .byte $0F, $30, $16, $12
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+
+export const APU_TIMING_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore APU timing test ROM - original homebrew test program (CC0-1.0)
+;
+; - Mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, no PPU rendering needed
+; - Sets up both pulse channels (sweep add/negate), triangle, noise and DMC
+; - Main loop ramps pulse 1 constant volume through 0..15 with a delay between
+;   steps, wrapping and counting full ramps in RAM
+; - DMC plays a 33-byte sample at $D000 (16 zero bytes then 17 $FF bytes) at
+;   rate $F with IRQ enabled and looping off
+; - IRQ handler reads $4015, accumulates the seen status bits, counts frame
+;   and DMC IRQs, and disables DMC after its sample-end IRQ so it does not
+;   restart; frame IRQ stays enabled in 4-step mode
+; ---------------------------------------------------------------
+.equ frameCount $00
+.equ dmcCount   $01
+.equ irqCount   $02
+.equ lastStatus $03
+.equ rampIndex  $04
+.equ initDone   $05
+.equ statusOr   $06
+.equ rampWraps  $07
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    INX
+    STX $4010           ; DMC IRQ off while initialising
+    STX $4015           ; disable all APU channels
+    ; clear 2 KiB RAM
+    LDA #$00
+    TAX
+reset_clearram:
+    STA $0000,X
+    STA $0100,X
+    STA $0200,X
+    STA $0300,X
+    STA $0400,X
+    STA $0500,X
+    STA $0600,X
+    STA $0700,X
+    INX
+    BNE reset_clearram
+
+    ; Enable the four length-counter channels before loading their lengths.
+    LDA #$0f
+    STA $4015
+
+    ; Pulse 1: 50% duty, constant volume 0 (ramped in main), sweep add shift 1,
+    ; period $100, length index 1 (254 half-frames)
+    LDA #$90
+    STA $4000
+    LDA #$81
+    STA $4001
+    LDA #$00
+    STA $4002
+    LDA #$09
+    STA $4003
+
+    ; Pulse 2: 25% duty, halt, constant volume 6, sweep negate shift 2,
+    ; period $180, length index 1
+    LDA #$76
+    STA $4004
+    LDA #$8a
+    STA $4005
+    LDA #$80
+    STA $4006
+    LDA #$09
+    STA $4007
+
+    ; Triangle: halt control, linear reload 15, period $40, length index 1
+    LDA #$8f
+    STA $4008
+    LDA #$40
+    STA $400a
+    LDA #$08
+    STA $400b
+
+    ; Noise: halt, constant volume 8, period index 5, length index 1
+    LDA #$38
+    STA $400c
+    LDA #$05
+    STA $400e
+    LDA #$08
+    STA $400f
+
+    ; DMC: IRQ enabled, no loop, rate $F; sample $D000 ($4012 = $40), 33 bytes
+    LDA #$8f
+    STA $4010
+    LDA #$00
+    STA $4011
+    LDA #$40
+    STA $4012
+    LDA #$02
+    STA $4013
+
+    ; Enable pulse 1/2, triangle, noise and DMC (starts the load DMA)
+    LDA #$1f
+    STA $4015
+    LDA #$01
+    STA initDone
+    LDA #$00
+    STA $4017           ; 4-step mode, frame IRQ enabled
+    CLI
+
+main:
+    INC rampIndex
+    LDA rampIndex
+    AND #$0f
+    STA rampIndex
+    BNE main_no_wrap
+    INC rampWraps
+main_no_wrap:
+    LDA rampIndex
+    ORA #$90            ; 50% duty, constant volume, halt clear
+    STA $4000
+    LDY #$ff
+delay:
+    NOP
+    DEY
+    BNE delay
+    JMP main
+
+irq:
+    PHA
+    TXA
+    PHA
+    INC irqCount
+    LDA $4015           ; bit 6 = frame IRQ, bit 7 = DMC IRQ; clears frame flag
+    STA lastStatus
+    ORA statusOr
+    STA statusOr
+    LDA lastStatus
+    AND #$40
+    BEQ irq_no_frame
+    INC frameCount
+irq_no_frame:
+    LDA lastStatus
+    AND #$80
+    BEQ irq_done
+    INC dmcCount
+    LDA #$0f            ; DMC off: clears DMC IRQ and prevents a restart
+    STA $4015
+irq_done:
+    PLA
+    TAX
+    PLA
+    RTI
+
+nmi:
+    RTI
+
+; 33-byte DMC sample: 16 silent/decrease bytes then 17 maximum-rise bytes.
+.org $D000
+sampleData:
+    .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+    .byte $ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff
 
 .org $FFFA
     .word nmi
@@ -1095,6 +1265,16 @@ export function buildScrollYRom() {
   return buildInesRom(prg, buildScrollYChrRom(), 0, false);
 }
 
+/** Build the APU timing test ROM (mapper 0, 16 KiB PRG, 8 KiB blank CHR). */
+export function buildApuTimingRom() {
+  const { image } = assemble6502(APU_TIMING_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length > 0x4000) throw new Error(`APU timing PRG too large: ${image.length} bytes`);
+  const prg = new Uint8Array(0x4000);
+  prg.fill(0xff);
+  prg.set(image);
+  return buildInesRom(prg, new Uint8Array(8192), 0, false);
+}
+
 /** Build the classic NROM demo ROM (mapper 0, 16 KiB PRG, 8 KiB CHR). */
 export function buildDemoRom() {
   const { image } = assemble6502(DEMO_SOURCE, { origin: 0xc000, fill: 0xff });
@@ -1166,6 +1346,7 @@ if (isMain) {
     ['polycore-mmc1-scroll.nes', buildMmc1Rom()],
     ['polycore-mmc3.nes', buildMmc3Rom()],
     ['polycore-scroll-y.nes', buildScrollYRom()],
+    ['polycore-apu-timing.nes', buildApuTimingRom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);
