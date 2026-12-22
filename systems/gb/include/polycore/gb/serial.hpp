@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <initializer_list>
 #include <vector>
 
 #include "polycore/gb/gb_bus.hpp"
@@ -22,6 +23,12 @@ namespace polycore::gb {
 // Two ports in the same process can be coupled with connect()/disconnect();
 // a connected peer's internal-clock transfer clocks this port when it is in
 // external-clock mode, exchanging one bit per bit clock (full duplex).
+// Three or four ports can be coupled in a ring with connect_ring(); on every
+// clock edge each port sends its outgoing bit to the next port and receives
+// the previous port's bit. Clock edges that arrive while a port is not yet
+// armed in external-clock mode are buffered (up to one byte) and applied as
+// soon as SC.7 is set. A configurable cable delay (in Serial::tick() ticks)
+// delays delivery of clock edges to the other port(s).
 class Serial {
 public:
     struct Callbacks {
@@ -36,6 +43,11 @@ public:
 
     void set_irq_sink(IrqSink* irq) { irq_ = irq; }
     void set_cgb(bool cgb) { cgb_ = cgb; }
+    // CGB double-speed mode: serial shifts twice as fast in real time (the
+    // GameBoy ticks the port every CPU M-cycle, so Serial sees the same
+    // bit_period() but the CPU runs twice as many M-cycles per PPU dot).
+    void set_double_speed(bool fast) { double_speed_ = fast; }
+    bool double_speed() const { return double_speed_; }
     void set_callbacks(Callbacks callbacks) { callbacks_ = callbacks; }
     void reset();
 
@@ -50,6 +62,10 @@ public:
     bool transferring() const { return (sc_ & 0x80) != 0 && bits_left_ > 0; }
     bool internal_clock() const { return transferring() && (sc_ & 0x01) != 0; }
     bool external_clock_pending() const { return transferring() && (sc_ & 0x01) == 0; }
+    // True while a transfer or a delayed/buffered clock edge is pending.
+    bool has_pending_activity() const {
+        return transferring() || !inflight_.empty() || !buffered_.empty();
+    }
 
     // Host interface: deliver a byte from a virtual link partner. Clocks an
     // active external-clock transfer with the byte's 8 bits (MSB first) and
@@ -57,10 +73,21 @@ public:
     // (or the port is coupled to a peer that drives the clock).
     bool send_byte(uint8_t value);
 
+    // Host interface: cable delay in Serial::tick() ticks (default 0). The
+    // clock-emitting port delays each edge sent to its peer(s) by this amount.
+    void set_cable_delay(int t_cycles) { cable_delay_ = t_cycles < 0 ? 0 : t_cycles; }
+    int cable_delay() const { return cable_delay_; }
+
     // Couple this port with another one (nullptr disconnects both sides).
     // The peer is a host connection, not part of the save-state.
     void connect(Serial* peer);
     void disconnect();
+
+    // Couple 3-4 ports in a ring: port i sends to port (i+1) % N and receives
+    // from port (i+N-1) % N. One port in the ring must generate the internal
+    // clock; the others use external clock. Existing connections are dropped.
+    static void connect_ring(std::initializer_list<Serial*> ports);
+    static void connect_ring(const std::vector<Serial*>& ports);
 
     // Completed transfers (bytes shifted out of SB), for test ROMs/debugging.
     // The log is debug output and not part of the save-state.
@@ -70,6 +97,11 @@ public:
     void serialize(StateIO& s);
 
 private:
+    struct ClockEdge {
+        uint8_t bit = 0;
+        int delay = 0;
+    };
+
     IrqSink* irq_;
     uint8_t sb_ = 0;
     uint8_t sc_ = 0;  // stored bits: 7 (enable/active), 1 (CGB fast clock), 0 (internal clock)
@@ -77,8 +109,13 @@ private:
     uint8_t shift_out_ = 0;
     int16_t timer_ = 0;
     bool cgb_ = false;
+    bool double_speed_ = false;
+    int cable_delay_ = 0;
     Callbacks callbacks_;
     Serial* peer_ = nullptr;
+    std::vector<Serial*> ring_;  // shared ring membership (not serialized)
+    std::vector<ClockEdge> inflight_;  // delayed cable clock edges
+    std::vector<uint8_t> buffered_;    // edges received before SC.7 was set
     std::vector<uint8_t> log_;
 
     int bit_period() const { return (cgb_ && (sc_ & 0x02)) ? 16 : 512; }
@@ -87,6 +124,13 @@ private:
     void skip_bit_internal();
     void complete_transfer();
     uint8_t clock_from_peer(uint8_t in_bit);
+    void clear_ring();
+    void clear_link_buffers();
+    bool link_clock_allowed(const Serial* peer) const;
+    void schedule_clock_edge(uint8_t in_bit, int delay);
+    void deliver_clock_edge(uint8_t in_bit);
+    void advance_edges(int t_cycles);
+    void drain_buffered_edges();
 };
 
 }  // namespace polycore::gb

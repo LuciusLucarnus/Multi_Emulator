@@ -132,6 +132,10 @@ public:
     bool serial_send_byte(uint8_t value) { return serial_.send_byte(value); }
     void connect_serial(GameBoy& other) { serial_.connect(&other.serial_); }
     void disconnect_serial() { serial_.disconnect(); }
+    // Couple 3-4 machines in a link ring (same order as connect_ring()).
+    static void connect_serial_ring(std::initializer_list<GameBoy*> devices);
+    void set_serial_cable_delay(int t_cycles) { serial_.set_cable_delay(t_cycles); }
+    int serial_cable_delay() const { return serial_.cable_delay(); }
 
     // GBC infrared port (FF56): couples two CGB instances in the same
     // process. The LED/receiver latch is sampled at the base clock; the

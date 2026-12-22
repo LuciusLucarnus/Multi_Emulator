@@ -84,6 +84,7 @@ void GameBoy::reset() {
     if (!boot_enabled_) apu_.apply_post_boot_state();
     timer_.reset(!boot_enabled_);
     serial_.set_cgb(cgb_);
+    serial_.set_double_speed(false);
     serial_.reset();
     // Post-boot SC is $7E on DMG hardware and $7F on CGB hardware (also in
     // DMG compatibility mode: bit 0 reads 1, bit 1 is the CGB fast-clock bit).
@@ -259,6 +260,7 @@ uint8_t GameBoy::read_io(uint8_t reg) {
     if (reg == 0x00) return joypad_.read();
     if (reg == 0x01) return serial_.read_sb();
     if (reg == 0x02) return serial_.read_sc();
+    if (reg == 0x76 || reg == 0x77) return apu_.read_pcm(reg);
     if (reg >= 0x04 && reg <= 0x07) return timer_.read(uint8_t(reg - 0x04));
     if (reg == 0x0F) return uint8_t(0xE0 | (if_ & 0x1F));
     if (reg >= 0x10 && reg <= 0x3F) return apu_.read(reg);
@@ -308,6 +310,7 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
         serial_.write_sc(value);
         return;
     }
+    if (reg == 0x76 || reg == 0x77) return;  // PCM12/PCM34 are read-only
     if (reg >= 0x04 && reg <= 0x07) {
         timer_.write(uint8_t(reg - 0x04), value);
         return;
@@ -603,6 +606,7 @@ void GameBoy::cpu_stop_wait_done() {
     stop_switching_ = false;
     if (cgb_) {
         double_speed_ = !double_speed_;
+        serial_.set_double_speed(double_speed_);
         key1_prepare_ = 0;
         const int fs_bit = double_speed_ ? 13 : 12;
         fs_prev_ = uint8_t((timer_.system_counter() >> fs_bit) & 1);
@@ -619,7 +623,7 @@ void GameBoy::tick() {
     ++tick_count_;
     const bool stopped = cpu_.stopped();
 
-    if (serial_.transferring()) serial_.tick(4);
+    if (serial_.has_pending_activity()) serial_.tick(4);
 
     if (!stopped) {
         timer_.tick(4);
@@ -866,6 +870,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         if (!s.ok() || wram_.size() != 0x8000) return false;
         apu_.set_cgb(cgb_);
         serial_.set_cgb(cgb_);
+        serial_.set_double_speed(double_speed_);
         return true;
     };
 
@@ -910,10 +915,19 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         }
         apu_.set_cgb(cgb_);
         serial_.set_cgb(cgb_);
+        serial_.set_double_speed(double_speed_);
         return true;
     }
     if (!apply_v5(backup)) return fail("corrupt save-state");
     return fail("corrupt save-state");
+}
+
+void GameBoy::connect_serial_ring(std::initializer_list<GameBoy*> devices) {
+    std::vector<Serial*> ports;
+    for (GameBoy* gb : devices) {
+        if (gb) ports.push_back(&gb->serial_);
+    }
+    Serial::connect_ring(ports);
 }
 
 std::vector<uint8_t> GameBoy::save_ram() { return cart_.export_save_ram(); }
