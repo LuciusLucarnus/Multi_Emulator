@@ -50,7 +50,7 @@ Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste 
 
 ## Status – Runde 11 (SMS/GG-Frontend: Runde-4/5-APIs, System-Tab, Stereo, Link-Kabel & Testseite)
 
-Runde 11 bindet das SMS/GG-Frontend an die Kern-APIs aus Runde 4 und 5 an (`systems/sms/` blieb unverändert, Basis `c5132ba` mit Kern `54fb5d9`).
+Runde 11 bindet das SMS/GG-Frontend an die Kern-APIs aus Runde 4 und 5 an (`systems/sms/` blieb unverändert, Basis `c5132ba` mit Kern `54fb5d9`; beim Push wurde der inzwischen auf `main` liegende NES-Runde-6-Stand `5d3cd28` konfliktfrei gemergt).
 
 **Adapter (`frontend/src/sms-adapter.js`):** Optionen `region`/`pal`, `sms1Quirks`/`quirkSms1`, `lcdGhosting`/`ghostStrength` (auch numerisch), `threeDGlasses`/`glasses3d`, `psgLowPassHz`/`psgNonlinearDac`/`dacCurve` (Alias für `psgNonlinearDac`; `dacCurve` wird aus `systems/sms/Psg.js` re-exportiert), `tvTuner`, `mapper`, `flash`, `cartRam`, `battery`, `vramStall`/`stallCycles`. Neue APIs: `setLightgun(x, y, player)`/`clearLightgun()`, `set3DGlasses()`/`glasses3dInfo()`, `setLinkCable()`/`linkPeer`/`serialLinked`/`connectSerial(peer)`/`disconnectSerial()`/`getSerialState()`. 224-/240-Zeilen-Modi übernehmen die Geometrie dynamisch in Framebuffer und Snapshot (256×224 bzw. 256×240; SMS1-Quirks halten 192 Zeilen). `drainAudio()` liefert die Rohreihenfolge (SMS mono, GG interleaved L/R), `drainAudioStereo()` trennt GG in linken und rechten Kanal, ohne zu Mono zu mitteln; Snapshots enthalten zusätzlich `lightgun`, `glasses3d`, `link`, `vdpState.pal/sms1Quirks/ghostStrength/...` sowie `psg.channelLevels`, `channelStereo`, `mix`, `lowPassHz` und `nonlinearDac`.
 
@@ -62,7 +62,7 @@ Runde 11 bindet das SMS/GG-Frontend an die Kern-APIs aus Runde 4 und 5 an (`syst
 
 **`frontend/gg-test.html`:** Standalone-Testseite mit Knöpfen für `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`, `polycore-gg-sound.gg`, `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms` (plus den beiden Demos), Schaltern für PAL, SMS1-Quirks, GG-Ghosting mit Stärke, 3D-Brille und Lightgun sowie Statuszeile mit VDP-Modus, PSG-Pegeln pro Kanal, L/R-Mix, DAC-Kennlinie, Tiefpass und Link-Status.
 
-Tests: 495 Tests im Root-Lauf (davon 227 Frontend-/Debugger-Tests), alle grün. `npm run build`: 136 Dateien, 15729.8 KiB. Browser-Prüfung mit Screenshots unter `out/round11-*.png` (SMS- und GG-System-Tab mit allen Zeilen, GG-PSG mit L/R-Pegeln, Link-Panel mit Same ROM, „Link starten“, Verbindung und Sent/Received-Statistik, `gg-test.html` mit den fünf Test-ROM-Knöpfen und Optionen).
+Tests: 506 Tests im Root-Lauf (davon 227 Frontend-/Debugger-Tests; inkl. der NES-Runde-6-Tests nach dem Merge), alle grün. `npm run build`: 137 Dateien, 15762.2 KiB. Browser-Prüfung mit Screenshots unter `out/round11-*.png` (SMS- und GG-System-Tab mit allen Zeilen, GG-PSG mit L/R-Pegeln, Link-Panel mit Same ROM, „Link starten“, Verbindung und Sent/Received-Statistik, `gg-test.html` mit den fünf Test-ROM-Knöpfen und Optionen).
 
 ## Status – Runde 10 (Game Boy: MBC6, Save-State-Konverter v1–v4 → v5 & Frontend-Anbindung)
 

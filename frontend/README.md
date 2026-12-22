@@ -311,10 +311,10 @@ debugger/
 ## Verified
 
 - Round 11: `npm test --prefix frontend`: 227 tests, all passing (Node 24, no
-  packages). Root `npm test`: 495 tests, all passing (NES, GB/GBC, SMS/GG core
-  tests incl. SMS/GG round 4/5, shared core, frontend and debugger). `npm run
-  build` succeeds (136 files, 15729.8 KiB). Browser check with real Chromium
-  screenshots (saved under `out/`):
+  packages). Root `npm test`: 506 tests, all passing (NES incl. round 6 after
+  the merge, GB/GBC, SMS/GG core tests incl. SMS/GG round 4/5, shared core,
+  frontend and debugger). `npm run build` succeeds (137 files, 15762.2 KiB).
+  Browser check with real Chromium screenshots (saved under `out/`):
   - **SMS System tab** (`out/round11-sms-system.png`): `polycore-sms-demo.sms`
     showed VDP mode `192 lines` (Mode 4 · 192/224/240-line modes · 262 lines
     per frame · 256×192), PAL/NTSC `NTSC`, SMS1 quirks `off`, GG ghosting
