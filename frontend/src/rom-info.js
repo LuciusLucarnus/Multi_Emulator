@@ -21,6 +21,8 @@ export const NES_MAPPER_NAMES = Object.freeze({
   18: 'Jaleco SS88006',
   19: 'Namco 163',
   21: 'VRC4a/c',
+  28: 'Action 53',
+  30: 'UNROM 512',
   23: 'VRC4e/f',
   24: 'VRC6a',
   25: 'VRC4b/d',
@@ -34,19 +36,27 @@ export const NES_MAPPER_NAMES = Object.freeze({
   69: 'Sunsoft FME-7',
   71: 'Camerica',
   85: 'VRC7',
+  111: 'Cheapocabra',
   158: 'Tengen RAMBO-1',
   159: 'Bandai FCG',
+  210: 'Namco 175/340',
+  215: 'Sugar Softec UNL-8237',
+  232: 'Codemasters Quattro',
 });
 
 /** Known NES 2.0 submappers (non-zero values) for the mapper list. */
 export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
-  4: Object.freeze([0, 1]), // submapper 1 = MMC6
+  4: Object.freeze([0, 1, 2, 3, 4]), // 1 = MMC6, 2 = MMC3C, 3 = MC-ACC, 4 = NEC MMC3
   5: Object.freeze([0, 1]), // submapper 1 = MMC5A
   11: Object.freeze([0, 1, 2]), // submapper 2 = Color Dreams conflicts
   16: Object.freeze([0, 4, 5]), // 4 = FCG-1/2, 5 = LZ93D50 + 24C02 EEPROM
   21: Object.freeze([0, 1, 2, 3, 4]),
   23: Object.freeze([0, 1, 2, 3]),
   25: Object.freeze([0, 1, 2, 3, 4]),
+  30: Object.freeze([0, 1, 2, 3, 4]),
+  210: Object.freeze([0, 1, 2]), // 1 = Namco 175, 2 = Namco 340
+  215: Object.freeze([0, 1]), // 0 = UNL-8237, 1 = UNL-8237A
+  232: Object.freeze([0, 1]), // 1 = Aladdin Deck Enhancer
 });
 
 const MAPPER_SUBNAMES = Object.freeze({
@@ -55,6 +65,9 @@ const MAPPER_SUBNAMES = Object.freeze({
   21: Object.freeze({ 1: 'VRC4a', 2: 'VRC4c', 3: 'VRC2', 4: 'VRC2' }),
   23: Object.freeze({ 1: 'VRC4f', 2: 'VRC4e', 3: 'VRC2b' }),
   25: Object.freeze({ 1: 'VRC4b', 2: 'VRC4d', 3: 'VRC2c', 4: 'VRC2' }),
+  210: Object.freeze({ 1: 'Namco 175', 2: 'Namco 340' }),
+  215: Object.freeze({ 0: 'Sugar Softec UNL-8237', 1: 'Sugar Softec UNL-8237A' }),
+  232: Object.freeze({ 1: 'Codemasters Quattro (Aladdin)' }),
 });
 
 /** Display name for a mapper ID (and optional NES 2.0 submapper). */

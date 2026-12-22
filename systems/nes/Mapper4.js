@@ -7,11 +7,34 @@
  *   depends on the CHR inversion bit).
  * - R6/R7 select switchable 8 KiB PRG banks; two more banks are fixed to the
  *   last and second-to-last 8 KiB bank.
- * - $A000: mirroring (0 vertical, 1 horizontal); $A001: PRG RAM protect
- *   (not modelled for plain MMC3: PRG RAM is always enabled and writable).
+ * - $A000: mirroring (bit 0: 0 vertical, 1 horizontal). Bit 3 additionally
+ *   selects 4-screen mirroring (PPU 4 KiB VRAM) for normal boards; clearing
+ *   bit 3 returns to the bit-0 H/V selection. Header four-screen cartridges
+ *   stay four-screen and ignore $A000.
+ * - $A001: PRG RAM protect (bit 7 enable, bit 6 deny writes). For NES 2.0
+ *   non-MMC6 submitters it is implemented (reset: disabled, reads open bus);
+ *   plain iNES mapper 4 keeps the historical always-enabled/writable RAM so
+ *   MMC6/iNES conflated ROMs keep working.
  * - $C000 IRQ latch, $C001 IRQ reload flag, $E000 disable + acknowledge,
  *   $E001 enable + acknowledge. The scanline counter is clocked on every
- *   rising edge of PPU address line A12 seen during pattern-table fetches.
+ *   rising edge of PPU address line A12 seen during pattern-table fetches
+ *   (Sharp/MMC6/NEC) or on A12 falling edges through an 8-stage prescaler
+ *   (Acclaim MC-ACC).
+ *
+ * NES 2.0 mapper 4 submitters:
+ * - 0: Sharp MMC3, new-style IRQ (IRQ whenever the counter is 0, including
+ *   repeated IRQs on $C000 = 0). This is also the plain-iNES behavior.
+ * - 1: MMC6 (sharp new-style IRQ, PRG-RAM scheme below).
+ * - 2: MMC3C with hard-wired mirroring: the header mirroring is fixed and
+ *   $A000 writes (including bit 3) are ignored.
+ * - 3: Acclaim MC-ACC: IRQ clocked on A12 falling edges through a ÷8 pulse
+ *   prescaler (first falling edge clocks, eighth resets); $C001 resets the
+ *   prescaler. IRQ trigger is new-style (Sharp-like).
+ * - 4: NEC MMC3: old-style IRQ that only asserts when the counter changes
+ *   from non-zero to zero (or a $C001 reload forces a transition to 0).
+ *   A latch of 0 therefore produces a single IRQ instead of one per
+ *   scanline. Other submitters fall back to standard Sharp MMC3 behavior
+ *   (including submapper 5 T9552 scrambling, which is not modelled).
  *
  * MMC6 (NES 2.0 mapper 4 submapper 1) shares the MMC3 banking, mirroring and
  * IRQ registers with a different PRG-RAM scheme:
@@ -25,20 +48,26 @@
  *   enable reading/writing bank 1. If neither bank is readable the whole
  *   $7000-$7FFF range reads open bus; if only the other bank is readable a
  *   disabled bank reads back 0. Writes require both read and write enable.
- * - Detection is unambiguous only for NES 2.0 submapper 4:1; plain iNES and
- *   other mapper-4 submappers keep the MMC3 behavior and name.
+ * - Detection is unambiguous only for NES 2.0 submapper 4:1; plain iNES keeps
+ *   the MMC3 behavior and name.
  *
- * The secondary-OAM/CPU-cycle accuracy of the real MMC3 counter revision
- * filter is not modelled; every A12 rising edge clocks the counter once.
- * Four-screen cartridges use the PPU's 4 KiB nametable RAM as four independent
- * screens and ignore $A000 mirroring writes.
+ * The secondary-OAM/CPU-cycle accuracy of the real MMC3 A12 filter is not
+ * modelled; Sharp/NEC/MMC6 clock once per selected A12 edge and MC-ACC uses
+ * the documented 8-falling-edge prescaler. Four-screen cartridges use the
+ * PPU's 4 KiB nametable RAM as four independent screens.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
 export class Mapper4 extends Mapper {
   constructor(cartridge) {
     super(cartridge);
-    this.isMmc6 = cartridge.mapperId === 4 && cartridge.format === 'NES 2.0' && cartridge.submapper === 1;
+    this.isNes2 = cartridge.format === 'NES 2.0';
+    this.submapper = this.isNes2 ? cartridge.submapper : 0;
+    this.isMmc6 = cartridge.mapperId === 4 && this.isNes2 && cartridge.submapper === 1;
+    this.mmc3Variant = this.isMmc6
+      ? 'mmc6'
+      : ({ 0: 'sharp', 2: 'hardwired', 3: 'mc-acc', 4: 'nec' }[this.submapper] ?? 'standard');
+    this.hardwiredMirroring = this.mmc3Variant === 'hardwired';
     this.name = this.isMmc6 ? 'MMC6' : 'MMC3';
     const prgLength = cartridge.prgRom.length;
     if (prgLength === 0 || prgLength % 8192 !== 0) {
@@ -52,6 +81,8 @@ export class Mapper4 extends Mapper {
       ? Math.max(1, Math.floor(cartridge.chrRam.length / 1024))
       : cartridge.chrRom.length / 1024;
     this.fourScreen = cartridge.mirroring === 'four';
+    // Plain iNES keeps historically always-enabled PRG RAM; NES 2.0 non-MMC6
+    // submitters use the MMC3 $A001 enable/write-protect bits.
     // MMC6 internal 1 KiB battery-backed PRG RAM. Kept in the mapper state
     // because it is independent of the cartridge's header-declared PRG RAM.
     this.mmc6Ram = this.isMmc6 ? new Uint8Array(1024) : null;
@@ -67,7 +98,11 @@ export class Mapper4 extends Mapper {
     this.irqEnabled = false;
     this.irqPending = false;
     this.lastA12 = 0;
+    this.mcAccPrescaler = 0;
+    this.mirroringRegister = 0;
     this.mmc6Protect = 0;
+    this.mmc3WramEnabled = !this.isNes2;
+    this.mmc3WramWriteProtected = false;
     this.restoreMirroring(this.fourScreen ? 'four' : this.cartridge.mirroring);
   }
 
@@ -115,6 +150,7 @@ export class Mapper4 extends Mapper {
   cpuRead(address) {
     if (address >= 0x6000 && address < 0x8000) {
       if (this.isMmc6) return this.mmc6Read(address);
+      if (this.isNes2 && !this.mmc3WramEnabled) return this.openBusByte();
       return this.readPrgRam(address - 0x6000);
     }
     if (address < 0x8000) return 0;
@@ -136,8 +172,11 @@ export class Mapper4 extends Mapper {
   cpuWrite(address, value) {
     value &= 0xff;
     if (address >= 0x6000 && address < 0x8000) {
-      if (this.isMmc6) this.mmc6Write(address, value);
-      else this.writePrgRam(address - 0x6000, value);
+      if (this.isMmc6) {
+        this.mmc6Write(address, value);
+      } else if (!this.isNes2 || (this.mmc3WramEnabled && !this.mmc3WramWriteProtected)) {
+        this.writePrgRam(address - 0x6000, value);
+      }
       return;
     }
     if (address < 0x8000) return;
@@ -153,16 +192,27 @@ export class Mapper4 extends Mapper {
         break;
       case 0xa000:
         if (even) {
-          if (!this.fourScreen) this.setMirroring((value & 1) !== 0 ? 'horizontal' : 'vertical');
+          this.mirroringRegister = value;
+          if (!this.fourScreen && !this.hardwiredMirroring) {
+            if ((value & 0x08) !== 0) this.setMirroring('four');
+            else this.setMirroring((value & 1) !== 0 ? 'horizontal' : 'vertical');
+          }
         } else if (this.isMmc6) {
           // $A001 HhLl xxxx: ignored while PRG RAM is disabled via $8000 bit 5.
           if (this.mmc6RamEnabled()) this.mmc6Protect = value & 0xf0;
+        } else if (this.isNes2) {
+          // NES 2.0 MMC3 PRG-RAM protect: bit 7 enable, bit 6 deny writes.
+          this.mmc3WramEnabled = (value & 0x80) !== 0;
+          this.mmc3WramWriteProtected = (value & 0x40) !== 0;
         }
-        // Plain MMC3 PRG RAM protect is not modelled.
         break;
       case 0xc000:
-        if (even) this.irqLatch = value;
-        else this.irqReload = true;
+        if (even) {
+          this.irqLatch = value;
+        } else {
+          this.irqReload = true;
+          if (this.mmc3Variant === 'mc-acc') this.mcAccPrescaler = 0;
+        }
         break;
       case 0xe000:
         if (even) {
@@ -197,18 +247,47 @@ export class Mapper4 extends Mapper {
 
   clockA12(address) {
     const a12 = (address & 0x1000) !== 0 ? 1 : 0;
+    if (this.mmc3Variant === 'mc-acc') {
+      // MC-ACC: pulse prescaler clocked by A12 falling edges. The first
+      // falling edge clocks the IRQ counter, the eighth resets the prescaler.
+      if (a12 === 0 && this.lastA12 === 1) {
+        this.mcAccPrescaler += 1;
+        if (this.mcAccPrescaler === 1) {
+          this.clockIrqCounter();
+        } else if (this.mcAccPrescaler >= 8) {
+          this.mcAccPrescaler = 0;
+        }
+      }
+      this.lastA12 = a12;
+      return;
+    }
     if (a12 && this.lastA12 === 0) this.clockIrqCounter();
     this.lastA12 = a12;
   }
 
   clockIrqCounter() {
-    if (this.irqCounter === 0 || this.irqReload) {
+    const oldCounter = this.irqCounter;
+    const reloadRequested = this.irqReload;
+    const reloaded = this.irqCounter === 0 || reloadRequested;
+    if (reloaded) {
       this.irqCounter = this.irqLatch;
       this.irqReload = false;
     } else {
       this.irqCounter = (this.irqCounter - 1) & 0xff;
     }
-    if (this.irqCounter === 0 && this.irqEnabled) this.irqPending = true;
+    let fires;
+    if (this.mmc3Variant === 'nec') {
+      // NEC old-style behavior: single IRQ when the counter transitions to 0.
+      // A $C001 reload counts as a transition (the real chip forces the counter
+      // high before reloading), while an automatic reload from 0 to 0 does not.
+      const changedToZero =
+        this.irqCounter === 0 && (reloadRequested || (!reloaded && oldCounter !== 0));
+      fires = changedToZero && this.irqEnabled;
+    } else {
+      // Sharp/MMC6/MC-ACC new-style behavior: IRQ whenever the counter is 0.
+      fires = this.irqCounter === 0 && this.irqEnabled;
+    }
+    if (fires) this.irqPending = true;
   }
 
   ppuRead(address) {
@@ -235,16 +314,21 @@ export class Mapper4 extends Mapper {
       bankSelect: this.bankSelect,
       bankRegs: Array.from(this.bankRegs),
       mirroring: this.mirroring,
+      mirroringRegister: this.mirroringRegister,
       irqLatch: this.irqLatch,
       irqCounter: this.irqCounter,
       irqReload: this.irqReload,
       irqEnabled: this.irqEnabled,
       irqPending: this.irqPending,
       lastA12: this.lastA12,
+      mcAccPrescaler: this.mcAccPrescaler,
     };
     if (this.isMmc6) {
       state.mmc6Protect = this.mmc6Protect;
       state.mmc6Ram = Array.from(this.mmc6Ram);
+    } else {
+      state.mmc3WramEnabled = this.mmc3WramEnabled;
+      state.mmc3WramWriteProtected = this.mmc3WramWriteProtected;
     }
     return state;
   }
@@ -259,6 +343,16 @@ export class Mapper4 extends Mapper {
     this.irqEnabled = state.irqEnabled ?? false;
     this.irqPending = state.irqPending ?? false;
     this.lastA12 = state.lastA12 ?? 0;
+    this.mcAccPrescaler = state.mcAccPrescaler ?? 0;
+    if (state.mirroringRegister !== undefined) {
+      this.mirroringRegister = state.mirroringRegister & 0xff;
+    } else if (state.mirroring === 'four') {
+      this.mirroringRegister = 0x08;
+    } else if (state.mirroring === 'horizontal') {
+      this.mirroringRegister = 0x01;
+    } else {
+      this.mirroringRegister = 0;
+    }
     if (this.isMmc6) {
       this.mmc6Protect = (state.mmc6Protect ?? 0) & 0xf0;
       this.mmc6Ram.fill(0);
@@ -266,8 +360,18 @@ export class Mapper4 extends Mapper {
         const count = Math.min(state.mmc6Ram.length, this.mmc6Ram.length);
         for (let i = 0; i < count; i++) this.mmc6Ram[i] = state.mmc6Ram[i] & 0xff;
       }
+    } else {
+      // Legacy states without these fields keep the old always-enabled RAM.
+      this.mmc3WramEnabled = state.mmc3WramEnabled ?? true;
+      this.mmc3WramWriteProtected = state.mmc3WramWriteProtected ?? false;
     }
-    this.restoreMirroring(state.mirroring ?? this.cartridge.mirroring);
+    let mirroring;
+    if (this.fourScreen) mirroring = 'four';
+    else if (this.hardwiredMirroring) mirroring = this.cartridge.mirroring;
+    else if (state.mirroring !== undefined) mirroring = state.mirroring;
+    else if ((this.mirroringRegister & 0x08) !== 0) mirroring = 'four';
+    else mirroring = (this.mirroringRegister & 1) !== 0 ? 'horizontal' : 'vertical';
+    this.restoreMirroring(mirroring);
   }
 }
 

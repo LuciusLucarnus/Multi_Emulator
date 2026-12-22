@@ -123,6 +123,40 @@ test('ROM info: new mapper names and malformed/non-NES inputs', () => {
   assert.equal(nesMapperName(48), 'Taito TC0690');
   assert.equal(NES_KNOWN_SUBMMAPPERS[16].includes(4), true);
   assert.equal(NES_KNOWN_SUBMMAPPERS[16].includes(5), true);
+  assert.equal(nesMapperName(28), 'Action 53');
+  assert.equal(nesMapperName(30), 'UNROM 512');
+  assert.equal(nesMapperName(111), 'Cheapocabra');
+  assert.equal(nesMapperName(210), 'Namco 175/340');
+  assert.equal(nesMapperName(210, 1), 'Namco 175');
+  assert.equal(nesMapperName(210, 2), 'Namco 340');
+  assert.equal(nesMapperName(215), 'Sugar Softec UNL-8237');
+  assert.equal(nesMapperName(215, 1), 'Sugar Softec UNL-8237A');
+  assert.equal(nesMapperName(232), 'Codemasters Quattro');
+  assert.equal(nesMapperName(232, 1), 'Codemasters Quattro (Aladdin)');
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[4]], [0, 1, 2, 3, 4]);
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[30]], [0, 1, 2, 3, 4]);
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[210]], [0, 1, 2]);
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[215]], [0, 1]);
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[232]], [0, 1]);
+  const namco340 = inspectNesRom(makeInesRom({
+    mapper: 210,
+    nes2: true,
+    submapper: 2,
+    prg: new Uint8Array(32768),
+    chr: new Uint8Array(8192),
+  }));
+  assert.equal(namco340.mapperName, 'Namco 340');
+  assert.equal(namco340.submapper, 2);
+  assert.equal(namco340.warning, null);
+  const mmc3Sub = inspectNesRom(makeInesRom({
+    mapper: 4,
+    nes2: true,
+    submapper: 4,
+    prg: new Uint8Array(32768),
+    chr: new Uint8Array(8192),
+  }));
+  assert.equal(mmc3Sub.unknownSubmapper, false);
+  assert.equal(mmc3Sub.warning, null);
 
   assert.equal(inspectNesRom(new Uint8Array([1, 2, 3, 4])), null);
   assert.equal(inspectNesRom(new Uint8Array(16)), null);
@@ -152,6 +186,22 @@ test('ROM info: topbar test ROM selector lists Bandai FCG, RAMBO-1, Sunsoft-3/4 
     ['polycore-sunsoft4.nes', 'Mapper 68 · Sunsoft-4'],
     ['polycore-tc0190.nes', 'Mapper 33 · Taito TC0190'],
     ['polycore-tc0690.nes', 'Mapper 48 · Taito TC0690'],
+  ]) {
+    assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+  }
+});
+
+test('ROM info: topbar test ROM selector lists homebrew, Namco, Quattro and MMC3 4-screen ROMs', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [file, label] of [
+    ['polycore-unrom512.nes', 'Mapper 30 · UNROM 512'],
+    ['polycore-action53.nes', 'Mapper 28 · Action 53'],
+    ['polycore-cheapocabra.nes', 'Mapper 111 · Cheapocabra'],
+    ['polycore-quattro.nes', 'Mapper 232 · Codemasters Quattro'],
+    ['polycore-namco175.nes', 'Mapper 210 · Namco 175'],
+    ['polycore-namco340.nes', 'Mapper 210 · Namco 340'],
+    ['polycore-sugar8237.nes', 'Mapper 215 · Sugar Softec UNL-8237'],
+    ['polycore-mmc3-4screen.nes', 'Mapper 4 · MMC3 4-Screen'],
   ]) {
     assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
   }

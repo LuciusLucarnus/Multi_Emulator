@@ -384,12 +384,15 @@ the old base64 string; no other core behaviour changed.
 - **ROM loading** goes through `core/Cartridge.js` (`RomLoader`) with the iNES /
   NES 2.0 format registered from `systems/nes/InesParser.js`
   (`registerNesRomFormat`). Invalid images throw the loader/core errors; the
-  core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 33,
-  48, 64, 66, 67, 68, 69, 71, 85, 158 and 159 (NROM, MMC1, UxROM, CNROM,
-  MMC3/MMC6 subtype, MMC5, Mapper 6 MMC3 clone, AxROM, MMC2, MMC4, Color
-  Dreams, Bandai FCG, Jaleco SS88006, Namco 163, Konami VRC2/VRC4 variants,
-  VRC6a/VRC6b, Taito TC0190/TC0690, Tengen RAMBO-1, GxROM, Sunsoft-3/4,
-  Sunsoft FME-7 + 5B audio, Camerica and VRC7 FM). VRC6 (two pulses +
+  core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28,
+  30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215 and 232
+  (NROM, MMC1, UxROM, CNROM, MMC3/MMC6 with NES 2.0 submitters 0–4 and
+  `$A000` bit-3 four-screen, MMC5, Mapper 6 MMC3 clone, AxROM, MMC2, MMC4,
+  Color Dreams, Bandai FCG, Jaleco SS88006, Namco 163, Konami VRC2/VRC4
+  variants, VRC6a/VRC6b, Action 53, UNROM 512, Taito TC0190/TC0690, Tengen
+  RAMBO-1, GxROM, Sunsoft-3/4, Sunsoft FME-7 + 5B audio, Camerica, VRC7 FM,
+  Cheapocabra, Namco 175/340 (mapper 210 sub 1/2, no bus conflicts per NESdev),
+  Sugar Softec UNL-8237 (mapper 215) and Codemasters Quattro). VRC6 (two pulses +
   sawtooth), Namco 163 (eight wavetable channels), Sunsoft 5B (three pulses
   + noise, amplifier filter and $0E/$0F I/O ports) and VRC7 FM expansion
   audio is mixed into `apu.mix()`/samples via the mapper `audioMix` hook. Unsupported mapper IDs (for example 8, 12 or 22) are
@@ -402,9 +405,11 @@ the old base64 string; no other core behaviour changed.
   without a core (also for unsupported mappers) and reports mapper ID/name,
   supported flag, PRG size, CHR size (or CHR RAM size), NES 2.0 format and
   submapper, plus a short `Unknown NES 2.0 submapper N (mapper M)` warning for
-  non-zero submappers outside the known sets (mapper 4 submapper 1 = MMC6,
+  non-zero submappers outside the known sets (mapper 4 0–4 with 1 = MMC6,
   mapper 5 0/1, mapper 11 0/1/2, mapper 16 0/4/5, mapper 21 0–4, mapper 23
-  0–3, mapper 25 0–4). The app shows the one-line summary in the status bar element
+  0–3, mapper 25 0–4, mapper 30 0–4, mapper 210 0/1/2 with 1 = Namco 175 and
+  2 = Namco 340, mapper 215 0/1 and mapper 232 0/1 with 1 = Aladdin). The app
+  shows the one-line summary in the status bar element
   `#rom-info` after loading an NES ROM and also keeps it visible with
   `supported = no` when an unsupported mapper fails to start (the normal
   load-error toast still appears).
@@ -519,10 +524,12 @@ Debugger support on the real core:
 Known gaps:
 
 - The core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26,
-  33, 48, 64, 66, 67, 68, 69, 71, 85, 158 and 159 (including MMC5, MMC2/MMC4,
-  VRC2/VRC4, VRC6a/b, Namco 163, Bandai FCG, Jaleco SS88006, Taito
-  TC0190/TC0690, Tengen RAMBO-1, Sunsoft-3/4, FME-7/5B, VRC7, GxROM and
-  Camerica; mapper 4 also covers the MMC6 subtype); unsupported IDs (8, 12,
+  28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215 and
+  232 (including MMC5, MMC2/MMC4, VRC2/VRC4, VRC6a/b, Namco 163, Bandai FCG,
+  Jaleco SS88006, Action 53, UNROM 512, Taito TC0190/TC0690, Tengen RAMBO-1,
+  Sunsoft-3/4, FME-7/5B, VRC7, Cheapocabra, Namco 175/340, Sugar Softec
+  UNL-8237, GxROM, Camerica and Quattro; mapper 4 covers NES 2.0 submitters
+  0–4 including MMC6 and `$A000` bit-3 four-screen); unsupported IDs (8, 12,
   22, etc.) are rejected
   by the core's mapper registry with its supported-mappers error message.
   The adapter's pass-through covers all registered mappers.

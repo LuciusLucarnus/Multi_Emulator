@@ -110,7 +110,7 @@ test('createCore returns a real NES core for an iNES ROM and rejects bad ROMs', 
       assert.match(error.message, /mapper 8 is not supported/);
       const list = error.message.split('supported mappers:')[1] ?? '';
       assert.match(error.message, /supported mappers:/);
-      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 33, 48, 64, 66, 67, 68, 69, 71, 85, 158, 159]) {
+      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215, 232]) {
         assert.match(list, new RegExp(`(^|[^0-9])${id}([^0-9]|$)`), `supported list includes ${id}`);
       }
       assert.doesNotMatch(list, /(^|[^0-9])8([^0-9]|$)/, 'unsupported mapper 8 is not listed');
@@ -976,6 +976,14 @@ test('round 14: graphics snapshot exposes mapper name/number and cartridge info 
     ['polycore-sunsoft4.nes', 68, 'Sunsoft-4', 131072, 262144, false, 0],
     ['polycore-tc0190.nes', 33, 'Taito TC0190', 131072, 65536, false, 0],
     ['polycore-tc0690.nes', 48, 'Taito TC0690', 131072, 65536, false, 0],
+    ['polycore-action53.nes', 28, 'Action 53', 131072, 0, true, 8192],
+    ['polycore-unrom512.nes', 30, 'UNROM 512', 524288, 0, true, 8192],
+    ['polycore-cheapocabra.nes', 111, 'Cheapocabra', 131072, 0, true, 8192],
+    ['polycore-namco175.nes', 210, 'Namco 175', 131072, 65536, false, 0],
+    ['polycore-namco340.nes', 210, 'Namco 340', 131072, 65536, false, 0],
+    ['polycore-sugar8237.nes', 215, 'Sugar Softec UNL-8237', 131072, 65536, false, 0],
+    ['polycore-quattro.nes', 232, 'Codemasters Quattro', 262144, 0, true, 8192],
+    ['polycore-mmc3-4screen.nes', 4, 'MMC3', 32768, 16384, false, 0],
   ];
   for (const [file, id, name, prgSize, chrSize, hasChrRam, chrRamSize] of cases) {
     const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));
@@ -986,7 +994,10 @@ test('round 14: graphics snapshot exposes mapper name/number and cartridge info 
     assert.equal(gfx.mapper.name, name, `${file} mapper name`);
     assert.equal(gfx.cartridge.mapperId, id);
     assert.equal(gfx.cartridge.mapperName, name);
-    assert.equal(gfx.cartridge.format, 'iNES');
+    const expectedFormat = ['polycore-namco175.nes', 'polycore-namco340.nes', 'polycore-mmc3-4screen.nes'].includes(file)
+      ? 'NES 2.0'
+      : 'iNES';
+    assert.equal(gfx.cartridge.format, expectedFormat);
     assert.equal(gfx.cartridge.prgRomSize, prgSize);
     assert.equal(gfx.cartridge.chrRomSize, chrSize);
     assert.equal(gfx.cartridge.hasChrRam, hasChrRam);

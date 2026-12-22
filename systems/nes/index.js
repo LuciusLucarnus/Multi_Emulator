@@ -35,6 +35,8 @@ import { Mapper23 } from './Mapper23.js';
 import { Mapper24 } from './Mapper24.js';
 import { Mapper25 } from './Mapper25.js';
 import { Mapper26 } from './Mapper26.js';
+import { Mapper28, ACTION53_CHR_RAM_SIZE, ACTION53_MIRRORING, ACTION53_BANK_SIZE_MASKS } from './Mapper28.js';
+import { Mapper30, UNROM512_CHR_RAM_SIZE, UNROM512_MAX_PRG_SIZE, UNROM512_FLASH_BANK_SIZE, UNROM512_FLASH_SECTOR_SIZE, UNROM512_FLASH_MODES } from './Mapper30.js';
 import { Mapper33, TaitoBankingBase } from './Mapper33.js';
 import { Mapper48, TC0690_IRQ_DELAY_CYCLES } from './Mapper48.js';
 import { Mapper64, RAMBO1_IRQ_DELAY, RAMBO1_PRESCALER_MASK } from './Mapper64.js';
@@ -44,6 +46,10 @@ import { Mapper68, SUNSOFT4_MIRRORING_MODES, SUNSOFT4_MIRRORING_PAGES } from './
 import { Mapper69, Sunsoft5bAudio, SUNSOFT5B_REGISTERS } from './Mapper69.js';
 import { Mapper71 } from './Mapper71.js';
 import { Mapper85, Vrc7Audio, Vrc7Channel } from './Mapper85.js';
+import { Mapper111, CHEAPOCABRA_PPU_RAM_SIZE, CHEAPOCABRA_CHR_PAGE_SIZE, CHEAPOCABRA_NAMETABLE_BASE, CHEAPOCABRA_NAMETABLE_PAGE_SIZE } from './Mapper111.js';
+import { Mapper210, NAMCO210_MIRRORING, NAMCO210_PRG_REGS, NAMCO210_CHR_REGS } from './Mapper210.js';
+import { Mapper215, UNL8237_ADDR_LUTS, UNL8237_DATA_LUTS, SUGAR_SOFTEC_OUTER_RESET } from './Mapper215.js';
+import { Mapper232, QUATTRO_PRG_PAGE_SIZE, QUATTRO_PRG_BLOCK_SIZE, QUATTRO_MAX_PRG_SIZE } from './Mapper232.js';
 import { Vrc2Base, VRC_WIRINGS } from './Vrc2.js';
 import { Vrc6, Vrc6Audio, Vrc6Pulse, Vrc6Saw, VRC6_PULSE_DUTY_STEPS, VRC6_SAW_STEPS } from './Vrc6.js';
 import { NTSC_TIMING, PAL_TIMING, DENDY_TIMING, timingForRegion } from './Timing.js';
@@ -117,6 +123,16 @@ export {
   Mapper24,
   Mapper25,
   Mapper26,
+  Mapper28,
+  ACTION53_CHR_RAM_SIZE,
+  ACTION53_MIRRORING,
+  ACTION53_BANK_SIZE_MASKS,
+  Mapper30,
+  UNROM512_CHR_RAM_SIZE,
+  UNROM512_MAX_PRG_SIZE,
+  UNROM512_FLASH_BANK_SIZE,
+  UNROM512_FLASH_SECTOR_SIZE,
+  UNROM512_FLASH_MODES,
   Mapper33,
   TaitoBankingBase,
   Mapper48,
@@ -137,6 +153,23 @@ export {
   Mapper85,
   Vrc7Audio,
   Vrc7Channel,
+  Mapper111,
+  CHEAPOCABRA_PPU_RAM_SIZE,
+  CHEAPOCABRA_CHR_PAGE_SIZE,
+  CHEAPOCABRA_NAMETABLE_BASE,
+  CHEAPOCABRA_NAMETABLE_PAGE_SIZE,
+  Mapper210,
+  NAMCO210_MIRRORING,
+  NAMCO210_PRG_REGS,
+  NAMCO210_CHR_REGS,
+  Mapper215,
+  UNL8237_ADDR_LUTS,
+  UNL8237_DATA_LUTS,
+  SUGAR_SOFTEC_OUTER_RESET,
+  Mapper232,
+  QUATTRO_PRG_PAGE_SIZE,
+  QUATTRO_PRG_BLOCK_SIZE,
+  QUATTRO_MAX_PRG_SIZE,
   Vrc2Base,
   VRC_WIRINGS,
   Vrc6,

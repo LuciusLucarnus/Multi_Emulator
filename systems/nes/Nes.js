@@ -37,6 +37,8 @@ import './Mapper23.js';
 import './Mapper24.js';
 import './Mapper25.js';
 import './Mapper26.js';
+import './Mapper28.js';
+import './Mapper30.js';
 import './Mapper33.js';
 import './Mapper48.js';
 import './Mapper64.js';
@@ -46,6 +48,10 @@ import './Mapper68.js';
 import './Mapper69.js';
 import './Mapper71.js';
 import './Mapper85.js';
+import './Mapper111.js';
+import './Mapper210.js';
+import './Mapper215.js';
+import './Mapper232.js';
 
 export const CONTROLLER_BUTTONS = Object.freeze({
   A: 0x01,
