@@ -298,7 +298,8 @@ GB_TEST(sgb_header_handshake_and_protocol) {
         CHECK_EQ(int(gb.sgb().attribute_tile(0, 0)), unchanged);
     }
 
-    // SOUND registers are stored and acknowledged (output stays silent).
+    // SOUND registers are stored and acknowledged; the sound units feed the
+    // mix as an additional source (details tested in round16_sgb_commands).
     sgb_send(gb, sgb_cmd(0x08, {0x11, 0x22, 0x33, 0x44}));
     CHECK_EQ(int(gb.sgb().sound_a()), 0x11);
     CHECK_EQ(int(gb.sgb().sound_b()), 0x22);
@@ -328,11 +329,11 @@ GB_TEST(sgb_header_handshake_and_protocol) {
         std::vector<uint8_t> zero_len = sgb_cmd(0x12, std::vector<uint8_t>(15, 0));
         zero_len[0] = uint8_t(0x12 << 3);  // length bits = 0
         sgb_send(gb, zero_len);
-        sgb_send(gb, sgb_cmd(0x11, {}));
+        sgb_send(gb, sgb_cmd(0x1A, {}));
     }
     CHECK_EQ(gb.sgb().accepted_commands(), accepted_before);
     CHECK_EQ(gb.sgb().ignored_commands(), ignored_before + 2);
-    CHECK_EQ(int(gb.sgb().last_command()), 0x11);
+    CHECK_EQ(int(gb.sgb().last_command()), 0x1A);
 }
 
 GB_TEST(sgb_bad_header_and_no_boot_disable) {
@@ -363,24 +364,28 @@ GB_TEST(sgb_bad_header_and_no_boot_disable) {
         CHECK_EQ(gb.sgb().accepted_commands(), 0u);
     }
 
-    // SGB hardware without any boot ROM: detection cannot succeed, normal DMG
-    // output stays in place and commands are ignored.
+    // SGB hardware without any boot ROM: explicit set_sgb(true) enables SGB
+    // mode directly, so commands are accepted and colours are composed. The
+    // default machine (no set_sgb) stays plain DMG.
     GameBoy no_boot;
     CHECK(no_boot.set_sgb(true));
     std::string error;
     CHECK(no_boot.load_rom(rom, &error));
     CHECK(no_boot.sgb_hardware());
-    CHECK(!no_boot.sgb_active());
+    CHECK(no_boot.sgb_active());
     sgb_send(no_boot, pal);
-    CHECK_EQ(int(no_boot.sgb().palette_color(0, 1)), 0);
+    CHECK_EQ(int(no_boot.sgb().palette_color(0, 1)), int(a[0]));
     GameBoy plain;
     CHECK_MSG(plain.load_rom(rom, &error), error);
+    CHECK(!plain.sgb_hardware());
+    CHECK(!plain.sgb_active());
     for (int i = 0; i < 3; ++i) {
         no_boot.run_frame();
         plain.run_frame();
     }
-    CHECK(std::equal(plain.framebuffer(), plain.framebuffer() + 160 * 144,
-                     no_boot.framebuffer()));  // untouched DMG frame
+    CHECK(pixel(no_boot, 0, 0) != pixel(plain, 0, 0));  // SGB colourisation active
+    // Top-left tile 1 has DMG colour index 2 -> BGP shade 2 -> palette 0, colour 2.
+    CHECK_EQ(pixel(no_boot, 0, 0), Sgb::sgb_color_to_argb(a[1]));
 
     // SGB hardware is DMG-based: KEY1 and FF56 behave as DMG.
     CHECK_EQ(int(no_boot.read(0xFF4D)), 0xFF);
@@ -693,8 +698,9 @@ GB_TEST(sgb_handshake_deterministic_and_fallback) {
     CHECK_EQ(std::memcmp(a.framebuffer(), b.framebuffer(), 160 * 144 * 4), 0);
     CHECK(a.save_state() == b.save_state());
 
-    // Without the boot-ROM handshake (SGB hardware, no boot ROM), the same
-    // SGB cartridge stays plain DMG: no commands accepted, frame unchanged.
+    // Without the boot-ROM handshake but with explicit set_sgb(true), the
+    // same SGB cartridge is accepted directly: commands and SGB colours work
+    // deterministically, while the default machine stays plain DMG.
     GameBoy sgb_no_boot;
     CHECK(sgb_no_boot.set_sgb(true));
     CHECK_MSG(sgb_no_boot.load_rom(rom, &error), error);
@@ -705,11 +711,12 @@ GB_TEST(sgb_handshake_deterministic_and_fallback) {
         plain.run_frame();
     }
     CHECK(sgb_no_boot.sgb_hardware());
-    CHECK(!sgb_no_boot.sgb_active());
-    CHECK_EQ(sgb_no_boot.sgb().accepted_commands(), 0u);
-    CHECK_EQ(sgb_no_boot.sgb().packets_received(), 0u);
+    CHECK(sgb_no_boot.sgb_active());
+    CHECK_EQ(sgb_no_boot.sgb().accepted_commands(), 9u);
+    // No boot-ROM header packets in this path: only the command packets.
+    CHECK_EQ(sgb_no_boot.sgb().packets_received(), 10u);
     CHECK_EQ(int(sgb_no_boot.read(0xC010)), 0x5A);
-    CHECK_EQ(std::memcmp(sgb_no_boot.framebuffer(), plain.framebuffer(), 160 * 144 * 4), 0);
+    CHECK(std::memcmp(sgb_no_boot.framebuffer(), plain.framebuffer(), 160 * 144 * 4) != 0);
 }
 
 // ---------------------------------------------------------------------------

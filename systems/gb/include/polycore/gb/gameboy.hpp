@@ -66,14 +66,17 @@ public:
     bool hardware_cgb() const { return hardware_cgb_; }
     bool dmg_compat() const { return dmg_compat_; }
 
-    // Super Game Boy hardware (DMG-based). SGB commands are only accepted
-    // after a DMG boot ROM sent the valid header handshake (no SGB firmware
-    // is bundled; without a boot ROM the machine is plain DMG).
+    // Super Game Boy hardware (DMG-based). With a DMG boot ROM, commands are
+    // accepted after the valid header handshake. Without a boot ROM, SGB mode
+    // is active only when the user explicitly enables it with set_sgb(true);
+    // the default machine stays plain DMG.
     bool set_sgb(bool enabled, std::string* error = nullptr);
     bool sgb_hardware() const { return sgb_hardware_; }
     bool sgb_active() const { return sgb_hardware_ && sgb_.active(); }
     Sgb& sgb() { return sgb_; }
     const Sgb& sgb() const { return sgb_; }
+    // Multiplayer input: player 0..3 button masks (MLT_REQ).
+    void set_sgb_player_buttons(int player, uint8_t mask);
 
     const CartridgeHeader& header() const { return cart_.header(); }
     Mapper mapper() const { return cart_.mapper(); }
@@ -280,7 +283,9 @@ private:
     void abort_hdma();
     uint8_t hdma5_status() const;
     void apply_sgb_frame();
-    void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false);
+    void sync_sgb_buttons();
+    void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,
+                   bool legacy_round16 = false);
     // Reads the whole body of an old save-state layout (v1-v4) into the
     // current machine members. Layouts: 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);

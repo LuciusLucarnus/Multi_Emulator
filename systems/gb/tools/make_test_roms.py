@@ -3044,6 +3044,254 @@ def make_mbc1m_test():
     return bytes(rom)
 
 
+def make_sgb_round16_test():
+    """Round 16 DMG SGB-flag ROM: bit-bangs the extended SGB command set
+    (ATRC_EN, TEST_EN, DATA_SND, JUMP, CHR_TRN, PCT_TRN, ATTR_SET, OBJ_TRN,
+    PAL_PRI, MLT_REQ), verifies the multiplayer P1 player IDs and prints
+    SGBNEW."""
+    def packet(cmd, payload):
+        return sgb_packet_bytes(cmd, bytes(payload))
+
+    commands = [
+        packet(0x0C, [1]),
+        packet(0x0D, [1]),
+        packet(0x0F, [0x34, 0x12, 0x56, 4, 0xDE, 0xAD, 0xBE, 0xEF]),
+        packet(0x12, [0x34, 0x12, 0x00, 0x78, 0x56, 0x00]),
+        packet(0x13, [0]),
+        packet(0x14, []),
+        packet(0x16, [0]),
+        packet(0x18, [3, 0x10, 0x00, 0x20, 0x00, 0x30, 0x00, 0x40, 0x00]),
+        packet(0x19, [1]),
+        packet(0x11, [1]),
+    ]
+    table = sgb_table(commands)
+    DATA = 0x400
+
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)             # LCD off; SGB protocol works over P1
+    a.ld_hl_nn(DATA)
+    a.label("cmd_next")
+    a.ld_a_hl()
+    a.or_a()
+    a.jr_z("cmds_done")
+    a.call("sgb_send")
+    a.jr("cmd_next")
+    a.label("cmds_done")
+    # P1 = 0x30 with MLT_REQ 2 players: player 0 returns low nibble 0xF,
+    # toggling P15 low->high selects player 1 (0xE).
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.ldh_from(0x00); a.and_n(0x0F); a.cp_n(0x0F); a.jp_nz("fail")
+    a.ld_a_n(0x10); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.ldh_from(0x00); a.and_n(0x0F); a.cp_n(0x0E); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "SGBNEW":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "SGBNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("sgb_send")
+    a.ld_a_hl()
+    a.inc_hl()
+    a.ld_nn_a(0xC0FE)
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.label("sgb_packet")
+    a.ld_d_n(16)
+    a.label("sgb_byte")
+    a.ld_a_hl(); a.inc_hl(); a.ld_e_a()
+    a.ld_b_n(8)
+    a.label("sgb_bit")
+    a.ld_a_e(); a.and_n(1); a.jr_z("sgb_zero")
+    a.ld_a_n(0x10); a.jr("sgb_sel")
+    a.label("sgb_zero")
+    a.ld_a_n(0x20)
+    a.label("sgb_sel")
+    a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.srl_e(); a.dec_b(); a.jr_nz("sgb_bit")
+    a.dec_d(); a.jr_nz("sgb_byte")
+    a.ld_a_n(0x20); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.ld_a_nn(0xC0FE); a.sub_n(16); a.ld_nn_a(0xC0FE); a.ret_z()
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.jr("sgb_packet")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE SGB16", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code,
+                     sgb_flag=0x03, code_limit=DATA, blobs={DATA: table})
+
+
+def make_ppu_round16_test():
+    """Round 16 DMG ROM: verifies VRAM/OAM read/write while LCD is off, LCD
+    off mid-frame resets LY/mode, window registers accept mid-frame writes,
+    and LCD-on runs a clean first frame; prints PPU16OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ld_hl_nn(0x8000); a.ld_b_n(16)
+    a.label("tile")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.xor_a(); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("tile")
+    a.ld_hl_nn(0x9800); a.ld_bc_nn(1024)
+    a.label("map")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("map")
+    a.ld_hl_nn(0x9C00); a.ld_bc_nn(1024)
+    a.label("winmap")
+    a.ld_a_n(1); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("winmap")
+    a.ld_hl_nn(0xFE00); a.ld_b_n(160); a.xor_a()
+    a.label("oam")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("oam")
+    # VRAM/OAM are free while the LCD is off.
+    a.ld_a_n(0xA5); a.ld_nn_a(0x8123); a.ld_a_nn(0x8123); a.cp_n(0xA5); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xFE10); a.ld_a_nn(0xFE10); a.cp_n(0x5A); a.jp_nz("fail")
+    a.ld_a_n(0xE4); a.ldh_to(0x47); a.ldh_to(0x48); a.ldh_to(0x49)
+    a.ld_a_n(0); a.ldh_to(0x4A)
+    a.ld_a_n(27); a.ldh_to(0x4B)
+    a.ld_a_n(0xF1); a.ldh_to(0x40)   # LCD on, window on, map 0x9C00
+    a.label("ly5")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("ly5")
+    a.xor_a(); a.ldh_to(0x40)        # LCD off mid-frame
+    a.ldh_from(0x44); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x41); a.and_n(3); a.jp_nz("fail")
+    a.ld_a_n(0x3C); a.ld_nn_a(0x8000); a.ld_a_nn(0x8000); a.cp_n(0x3C); a.jp_nz("fail")
+    a.ld_a_n(0x77); a.ld_nn_a(0xFE01); a.ld_a_nn(0xFE01); a.cp_n(0x77); a.jp_nz("fail")
+    a.ld_a_n(0xF1); a.ldh_to(0x40)   # LCD on again
+    a.label("vb1")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_c("vb1")
+    a.label("leave")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_nc("leave")
+    a.label("vb2")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_c("vb2")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "PPU16OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "PPU16NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE PPU16", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_mbc1_2x512_test():
+    """Round 16 1 MiB MBC1 multicart with two 512 KiB games (headers at
+    banks 0 and 0x20): verifies standard MBC1 banking and bank-0 translation
+    in mode 0 and mode 1; prints MBC1VOK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    # Mode 0, bank2=1, bank1=1: high window bank 0x21.
+    a.xor_a(); a.ld_nn_a(0x6000)
+    a.ld_a_n(1); a.ld_nn_a(0x2000)
+    a.ld_a_n(1); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0x5000); a.cp_n(0x21); a.jp_nz("fail")
+    # Keep BANK2=0 while switching to mode 1 so the low window stays on
+    # bank 0 (the code keeps executing there).
+    a.xor_a(); a.ld_nn_a(0x4000)       # mode 0: BANK2=0
+    a.ld_a_n(1); a.ld_nn_a(0x6000)     # mode 1, low window bank 0
+    a.xor_a(); a.ld_nn_a(0x2000)       # BANK1=0 -> high bank 1 (0 -> 1)
+    a.ld_a_nn(0x1000); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0x5000); a.cp_n(0x01); a.jp_nz("fail")
+    # Mode 1, BANK2=0, BANK1=5 -> high bank 5, low bank 0.
+    a.ld_a_n(5); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x1000); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0x5000); a.cp_n(0x05); a.jp_nz("fail")
+    # Back to mode 0 with BANK1=0, BANK2=0: high bank 1.
+    a.xor_a(); a.ld_nn_a(0x6000); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(0x01); a.jp_nz("fail")
+    # Mode 0, bank2=1, bank1=0: high bank 0x21, low fixed bank 0.
+    a.ld_a_n(1); a.ld_nn_a(0x4000); a.xor_a(); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x1000); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0x5000); a.cp_n(0x21); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC1VOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC1VNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(64)}
+    rom = bytearray(build_rom(1024 * 1024, title="POLYCORE MBC1V", cart_type=0x03,
+                              rom_size_code=0x05, ram_size_code=0x02, cgb_flag=0x00,
+                              code=code, code_limit=0x800, markers=markers))
+    logo = bytes((0x10 + i) & 0xFF for i in range(0x30))
+    rom[0x104:0x134] = logo
+    header = bytes(rom[0x100:0x150])
+    rom[0x80100:0x80150] = header   # second 512 KiB game header at bank 0x20
+    rom[0x14E] = 0
+    rom[0x14F] = 0
+    total = (sum(rom) + 0x14E + 0x14F) & 0xFFFF
+    rom[0x14E] = (total >> 8) & 0xFF
+    rom[0x14F] = total & 0xFF
+    return bytes(rom)
+
+
+def make_ram16_test():
+    """Round 16 MBC5 ROM with non-standard header RAM size code 0x06
+    (16 KiB): verifies both 8 KiB RAM banks and prints RAM16OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)   # RAM enable
+    a.xor_a(); a.ld_nn_a(0x4000)        # RAM bank 0
+    a.ld_a_n(0x11); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x01); a.ld_nn_a(0x4000)   # RAM bank 1
+    a.ld_a_n(0x22); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "RAM16OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "RAM16NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE RAM16", cart_type=0x1B, rom_size_code=0x00,
+                     ram_size_code=0x06, cgb_flag=0x00, code=code)
+
+
 def make_huc1_test():
     """HuC1 (type 0xFF): 6-bit ROM banking, fixed low window, always-on 4-bank
     RAM, 0x6000 ignored and IR mode via low nibble 0x0E."""
@@ -3831,6 +4079,10 @@ def main():
         "ir_test.gb": make_ir_test(),
         "stop_test.gb": make_stop_test(),
         "mbc1m_test.gb": make_mbc1m_test(),
+        "sgb_round16_test.gb": make_sgb_round16_test(),
+        "ppu_round16_test.gb": make_ppu_round16_test(),
+        "mbc1_2x512_test.gb": make_mbc1_2x512_test(),
+        "ram16_test.gb": make_ram16_test(),
         "huc1_test.gb": make_huc1_test(),
         "timer_corners_test.gb": make_timer_corners_test(),
         "lyc_vblank_test.gb": make_lyc_vblank_test(),

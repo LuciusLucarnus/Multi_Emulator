@@ -1,5 +1,6 @@
 #include "polycore/gb/sgb.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace polycore::gb {
@@ -8,6 +9,8 @@ namespace {
 
 constexpr int kAttrWidth = 20;
 constexpr int kAttrHeight = 18;
+constexpr uint32_t kBaseClock = 4194304;
+constexpr uint32_t kSampleRate = 44100;
 
 uint16_t read_le16(const uint8_t* p) {
     return uint16_t(p[0] | (uint16_t(p[1]) << 8));
@@ -34,12 +37,55 @@ void Sgb::reset() {
     last_command_ = 0;
     accepted_commands_ = 0;
     ignored_commands_ = 0;
+    reset_extended_state();
+}
+
+void Sgb::reset_extended_state() {
+    std::memset(system_palettes_, 0, sizeof(system_palettes_));
+    std::memset(atf_data_, 0, sizeof(atf_data_));
+    std::memset(chr_data_, 0, sizeof(chr_data_));
+    std::memset(pct_data_, 0, sizeof(pct_data_));
+    std::memset(sou_data_, 0, sizeof(sou_data_));
+    std::memset(data_trn_data_, 0, sizeof(data_trn_data_));
+    data_trn_address_ = 0;
+    attr_control_ = 0;
+    test_mode_ = 0;
+    icon_disable_ = 0;
+    palette_priority_ = 0;
+    multiplayer_players_ = 1;
+    active_player_ = 0;
+    std::memset(player_buttons_, 0, sizeof(player_buttons_));
+    data_snd_count_ = 0;
+    data_snd_address_ = 0;
+    std::memset(data_snd_data_, 0, sizeof(data_snd_data_));
+    obj_trn_control_ = 0;
+    std::memset(obj_trn_palette_ids_, 0, sizeof(obj_trn_palette_ids_));
+    jump_pc_ = jump_nmi_ = jump_count_ = 0;
+    pal_trn_count_ = attr_trn_count_ = chr_trn_count_ = 0;
+    pct_trn_count_ = sou_trn_count_ = data_trn_count_ = 0;
+    chr_transfer_mask_ = 0;
+    border_valid_ = 0;
+    for (SoundUnit& u : sound_units_) u = SoundUnit{};
+    sound_sample_acc_ = 0;
+}
+
+void Sgb::enable_without_boot() {
+    active_ = true;
+    header_ok_ = false;
+    disabled_ = false;
 }
 
 void Sgb::write_joyp(uint8_t old_joyp, uint8_t value, bool boot_phase) {
     if (disabled_) return;
+
+    // Multiplayer: P15 low -> high advances to the next joypad.
+    if (active_ && multiplayer_players_ > 1 && (old_joyp & 0x20) == 0 &&
+        (value & 0x20) != 0) {
+        active_player_ = uint8_t((active_player_ + 1) % multiplayer_players_);
+    }
+
     // Header packets are only heard while the boot ROM is mapped; regular
-    // commands require a successful handshake first.
+    // commands require a successful handshake (or the explicit user switch).
     if (!active_ && !boot_phase) return;
 
     const uint8_t old = uint8_t((old_joyp >> 4) & 3);
@@ -129,6 +175,11 @@ void Sgb::command_ready(bool boot_phase) {
     }
 
     if (!active_) return;
+    if (icon_disable_ & 0x04) {
+        // ICON_EN bit 2 suppresses all further packets/commands.
+        ++ignored_commands_;
+        return;
+    }
     const uint8_t length = uint8_t(header & 7);
     if (length == 0) {
         ++ignored_commands_;
@@ -176,12 +227,136 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             attr_chr(data, payload_len);
             ++accepted_commands_;
             break;
-        case 0x08:  // SOUND (muted; registers are stored and acknowledged)
+        case 0x08:  // SOUND
             if (payload_len >= 4) {
                 sound_a_ = data[0];
                 sound_b_ = data[1];
                 sound_attr_ = data[2];
                 sound_music_ = data[3];
+                update_sound_state();
+            }
+            ++accepted_commands_;
+            break;
+        case 0x09:  // SOU_TRN (4 KiB VRAM transfer to the SNES sound CPU)
+            copy_vram(sou_data_, 0, sizeof(sou_data_));
+            ++sou_trn_count_;
+            ++accepted_commands_;
+            break;
+        case 0x0A: {  // PAL_SET
+            if (payload_len >= 10) {
+                for (int p = 0; p < 4; ++p) {
+                    const uint16_t id = uint16_t(read_le16(data + p * 2) & 0x1FF);
+                    for (int c = 0; c < 4; ++c) {
+                        palettes_[p][c] = system_palettes_[id][c];
+                    }
+                }
+                const uint16_t flags = read_le16(data + 8);
+                if (flags & 0x0040) mask_mode_ = 0;
+                if (flags & 0x0080) {
+                    const int atf = flags & 0x003F;
+                    if (atf < kAttrFiles) apply_atf(atf);
+                }
+            }
+            ++accepted_commands_;
+            break;
+        }
+        case 0x0B: {  // PAL_TRN: 512 system palettes from VRAM 0x8000-0x8FFF
+            uint8_t raw[4096];
+            copy_vram(raw, 0, sizeof(raw));
+            for (int p = 0; p < kSystemPalettes; ++p) {
+                for (int c = 0; c < 4; ++c) {
+                    system_palettes_[p][c] =
+                        uint16_t(read_le16(raw + (p * 4 + c) * 2) & 0x7FFF);
+                }
+            }
+            ++pal_trn_count_;
+            ++accepted_commands_;
+            break;
+        }
+        case 0x0C:  // ATRC_EN
+            if (payload_len >= 1) attr_control_ = uint8_t(data[0] & 1);
+            ++accepted_commands_;
+            break;
+        case 0x0D:  // TEST_EN
+            if (payload_len >= 1) test_mode_ = uint8_t(data[0] & 1);
+            ++accepted_commands_;
+            break;
+        case 0x0E:  // ICON_EN
+            if (payload_len >= 1) icon_disable_ = uint8_t(data[0] & 7);
+            ++accepted_commands_;
+            break;
+        case 0x0F: {  // DATA_SND
+            if (payload_len >= 4) {
+                data_snd_address_ = uint32_t(data[0]) | (uint32_t(data[1]) << 8) |
+                                    (uint32_t(data[2]) << 16);
+                int count = data[3];
+                if (count > 11) count = 11;
+                const int avail = payload_len - 4;
+                if (count > avail) count = avail;
+                data_snd_count_ = uint8_t(count);
+                for (int i = 0; i < count; ++i) data_snd_data_[i] = data[4 + i];
+            }
+            ++accepted_commands_;
+            break;
+        }
+        case 0x10:  // DATA_TRN
+            if (payload_len >= 3) {
+                data_trn_address_ = uint32_t(data[0]) | (uint32_t(data[1]) << 8) |
+                                    (uint32_t(data[2]) << 16);
+                copy_vram(data_trn_data_, 0, sizeof(data_trn_data_));
+                ++data_trn_count_;
+            }
+            ++accepted_commands_;
+            break;
+        case 0x11:  // MLT_REQ
+            if (payload_len >= 1) {
+                const uint8_t control = data[0];
+                uint8_t players = 1;
+                if (control & 1) players = (control & 2) ? 4 : 2;
+                if (players != multiplayer_players_) active_player_ = 0;
+                multiplayer_players_ = players;
+                if (active_player_ >= multiplayer_players_) active_player_ = 0;
+            }
+            ++accepted_commands_;
+            break;
+        case 0x12:  // JUMP
+            if (payload_len >= 6) {
+                jump_pc_ = uint32_t(data[0]) | (uint32_t(data[1]) << 8) |
+                           (uint32_t(data[2]) << 16);
+                jump_nmi_ = uint32_t(data[3]) | (uint32_t(data[4]) << 8) |
+                            (uint32_t(data[5]) << 16);
+                ++jump_count_;
+            }
+            ++accepted_commands_;
+            break;
+        case 0x13:  // CHR_TRN
+            if (payload_len >= 1) {
+                const int half = data[0] & 1;
+                copy_vram(chr_data_[half], 0, sizeof(chr_data_[half]));
+                chr_transfer_mask_ = uint8_t(chr_transfer_mask_ | (1u << half));
+                ++chr_trn_count_;
+            }
+            ++accepted_commands_;
+            break;
+        case 0x14:  // PCT_TRN
+            copy_vram(pct_data_, 0, sizeof(pct_data_));
+            border_valid_ = 1;
+            ++pct_trn_count_;
+            ++accepted_commands_;
+            break;
+        case 0x15: {  // ATTR_TRN: 45 attribute files (90 bytes each)
+            uint8_t raw[4096];
+            copy_vram(raw, 0, sizeof(raw));
+            std::memcpy(atf_data_, raw, sizeof(atf_data_));
+            ++attr_trn_count_;
+            ++accepted_commands_;
+            break;
+        }
+        case 0x16:  // ATTR_SET
+            if (payload_len >= 1) {
+                const int file = data[0] & 0x3F;
+                if (file < kAttrFiles) apply_atf(file);
+                if (data[0] & 0x40) mask_mode_ = 0;
             }
             ++accepted_commands_;
             break;
@@ -189,9 +364,30 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             if (payload_len >= 1) mask_mode_ = uint8_t(data[0] & 3);
             ++accepted_commands_;
             break;
+        case 0x18:  // OBJ_TRN (prototype)
+            if (payload_len >= 1) obj_trn_control_ = data[0];
+            if (payload_len >= 9) {
+                for (int i = 0; i < 4; ++i) {
+                    obj_trn_palette_ids_[i] = uint16_t(read_le16(data + 1 + i * 2) & 0x1FF);
+                }
+            }
+            ++accepted_commands_;
+            break;
+        case 0x19:  // PAL_PRI
+            if (payload_len >= 1) palette_priority_ = uint8_t(data[0] & 1);
+            ++accepted_commands_;
+            break;
         default:
             ++ignored_commands_;
             break;
+    }
+}
+
+void Sgb::copy_vram(uint8_t* dest, size_t offset, size_t bytes) {
+    if (vram_source_) {
+        std::memcpy(dest, vram_source_ + offset, bytes);
+    } else {
+        std::memset(dest, 0, bytes);
     }
 }
 
@@ -323,9 +519,125 @@ void Sgb::attr_chr(const uint8_t* data, int len) {
     }
 }
 
+void Sgb::apply_atf(int index) {
+    if (index < 0 || index >= kAttrFiles) return;
+    for (int y = 0; y < kAttrHeight; ++y) {
+        for (int x = 0; x < kAttrWidth; ++x) {
+            const uint8_t byte = atf_data_[index][y * 5 + x / 4];
+            const int shift = (3 - (x & 3)) * 2;
+            attributes_[x + kAttrWidth * y] = uint8_t((byte >> shift) & 3);
+        }
+    }
+}
+
+void Sgb::update_sound_state() {
+    const uint8_t a_vol = uint8_t((sound_attr_ >> 2) & 3);
+    const uint8_t b_vol = uint8_t((sound_attr_ >> 6) & 3);
+    const uint8_t a_pitch = uint8_t(sound_attr_ & 3);
+    const uint8_t b_pitch = uint8_t((sound_attr_ >> 4) & 3);
+    const bool mute = (a_vol == 3);
+    const uint8_t vol_levels[3] = {0, 1, 2};  // 0 loud, 1 medium, 2 low
+    const int amps[3] = {2600, 1700, 900};
+    static const uint32_t kPitchNum[4] = {2, 3, 4, 6};  // /4 => 0.5..1.5
+    auto setup = [&](int index, uint8_t code, uint8_t vol, uint8_t pitch,
+                     uint32_t detune_num, uint32_t detune_den, bool decay) {
+        SoundUnit& u = sound_units_[index];
+        u = SoundUnit{};
+        if (mute || code == 0 || code == 0x80 || vol == 3) return;
+        const uint32_t base = 150u + uint32_t(code & 0x3F) * 12u;
+        uint32_t freq = base * kPitchNum[pitch & 3] * detune_num /
+                        (4u * detune_den);
+        if (freq < 40u) freq = 40u;
+        if (freq > 12000u) freq = 12000u;
+        u.active = 1;
+        u.duty = uint8_t((code ^ (index * 2)) & 3);
+        u.phase = 0;
+        u.phase_step = (freq * 65536u) / kSampleRate;
+        u.amp = amps[vol_levels[vol & 3]];
+        if (decay) {
+            u.amp_step = u.amp > 16000 ? u.amp / 16000 : 1;
+            u.decay_left = 16000;  // ~0.36 s decrescendo
+        }
+    };
+    // A: two voices, decrescendo; B: two voices, sustaining.
+    setup(0, sound_a_, a_vol, a_pitch, 1, 1, true);
+    setup(1, sound_a_, a_vol, a_pitch, 3, 2, true);
+    setup(2, sound_b_, b_vol, b_pitch, 3, 4, false);
+    setup(3, sound_b_, b_vol, b_pitch, 1, 1, false);
+}
+
+int Sgb::sound_active_units() const {
+    int n = 0;
+    for (const SoundUnit& u : sound_units_) n += u.active ? 1 : 0;
+    return n;
+}
+
+int Sgb::sound_unit_amplitude(int unit) const {
+    if (unit < 0 || unit >= kSoundUnits) return 0;
+    return sound_units_[unit].active ? int(sound_units_[unit].amp) : 0;
+}
+
+void Sgb::mix_audio(int base_cycles, std::vector<int16_t>& samples, size_t start_index) {
+    // Track the SGB clock for save-state compatibility, but align the actual
+    // mix with the stereo samples the APU appended since start_index: both
+    // run at 44.1 kHz, and generating per available APU sample avoids any
+    // phase drift between the two accumulators when ticked in small steps.
+    sound_sample_acc_ += uint32_t(base_cycles) * kSampleRate;
+    if (sound_sample_acc_ >= kBaseClock) sound_sample_acc_ %= kBaseClock;
+    bool any = false;
+    for (const SoundUnit& u : sound_units_) {
+        if (u.active) {
+            any = true;
+            break;
+        }
+    }
+    if (!any || samples.size() <= start_index) return;
+    static const uint8_t kDuty[4] = {0x80, 0xC0, 0xF0, 0xFC};
+    const size_t count = (samples.size() - start_index) / 2;
+    for (size_t i = 0; i < count; ++i) {
+        int32_t mono = 0;
+        for (SoundUnit& u : sound_units_) {
+            if (!u.active) continue;
+            const int step = int((u.phase >> 29) & 7);
+            const bool high = ((kDuty[u.duty & 3] << step) & 0x80) != 0;
+            mono += high ? u.amp : -u.amp;
+            u.phase += u.phase_step;
+            if (u.decay_left > 0) {
+                u.amp -= u.amp_step;
+                --u.decay_left;
+                if (u.amp <= 0) u.active = 0;
+            }
+        }
+        const size_t out = start_index + i * 2;
+        int32_t l = int32_t(samples[out]) + mono;
+        int32_t r = int32_t(samples[out + 1]) + mono;
+        if (l > 32767) l = 32767;
+        if (l < -32768) l = -32768;
+        if (r > 32767) r = 32767;
+        if (r < -32768) r = -32768;
+        samples[out] = int16_t(l);
+        samples[out + 1] = int16_t(r);
+    }
+}
+
+void Sgb::set_player_buttons(int player, uint8_t mask) {
+    if (player < 0 || player >= 4) return;
+    player_buttons_[player] = mask;
+}
+
+uint8_t Sgb::player_buttons(int player) const {
+    if (player < 0 || player >= 4) return 0;
+    return player_buttons_[player];
+}
+
 uint16_t Sgb::palette_color(int palette, int color) const {
     if (palette < 0 || palette >= 4 || color < 0 || color >= 4) return 0;
     return palettes_[palette][color];
+}
+
+uint16_t Sgb::system_palette_color(int palette, int color) const {
+    if (palette < 0 || palette >= kSystemPalettes || color < 0 || color >= 4) return 0;
+    return system_palettes_[palette][color];
 }
 
 uint8_t Sgb::attribute_tile(int tx, int ty) const {
@@ -336,6 +648,71 @@ uint8_t Sgb::attribute_tile(int tx, int ty) const {
 uint8_t Sgb::attribute_pixel(int x, int y) const {
     if (x < 0 || x >= 160 || y < 0 || y >= 144) return 0;
     return attribute_tile(x / 8, y / 8);
+}
+
+uint8_t Sgb::data_snd_byte(int index) const {
+    if (index < 0 || index >= data_snd_count_ || index >= 11) return 0;
+    return data_snd_data_[index];
+}
+
+uint8_t Sgb::data_transfer_byte(int index) const {
+    if (index < 0 || index >= 4096) return 0;
+    return data_trn_data_[index];
+}
+
+uint8_t Sgb::sound_transfer_byte(int index) const {
+    if (index < 0 || index >= 4096) return 0;
+    return sou_data_[index];
+}
+
+uint16_t Sgb::obj_trn_palette_id(int index) const {
+    if (index < 0 || index >= 4) return 0;
+    return obj_trn_palette_ids_[index];
+}
+
+uint8_t Sgb::attribute_file_byte(int file, int line, int column) const {
+    if (file < 0 || file >= kAttrFiles || line < 0 || line >= 18 ||
+        column < 0 || column >= 5) {
+        return 0;
+    }
+    return atf_data_[file][line * 5 + column];
+}
+
+uint16_t Sgb::border_entry_at(int tx, int ty) const {
+    if (tx < 0 || tx >= 32 || ty < 0 || ty >= 28) return 0;
+    return read_le16(pct_data_ + (ty * 32 + tx) * 2);
+}
+
+uint16_t Sgb::border_map_entry(int tx, int ty) const {
+    return border_entry_at(tx, ty);
+}
+
+uint16_t Sgb::border_palette_color(int palette, int color) const {
+    if (palette < 0 || palette >= 3 || color < 0 || color >= 16) return 0;
+    const int off = 0x800 + palette * 32 + color * 2;
+    return uint16_t(read_le16(pct_data_ + off) & 0x7FFF);
+}
+
+uint32_t Sgb::border_pixel(int x, int y) const {
+    if (x < 0 || x >= 256 || y < 0 || y >= 224 || !border_valid_) return 0;
+    const uint16_t entry = border_entry_at(x / 8, y / 8);
+    const int palette = int((entry >> 10) & 7);
+    int pal_idx = palette >= 4 && palette <= 6 ? palette - 4 : 0;
+    const int tile = int(entry & 0xFF);
+    int px = x & 7;
+    int py = y & 7;
+    if (entry & 0x4000) px = 7 - px;
+    if (entry & 0x8000) py = 7 - py;
+    const uint8_t* t = chr_data_[tile >= 128 ? 1 : 0] + (tile & 0x7F) * 32;
+    const uint8_t lo0 = t[py * 2];
+    const uint8_t hi0 = t[py * 2 + 1];
+    const uint8_t lo1 = t[16 + py * 2];
+    const uint8_t hi1 = t[16 + py * 2 + 1];
+    const int bit = 7 - px;
+    const int low2 = ((lo0 >> bit) & 1) | (((hi0 >> bit) & 1) << 1);
+    const int high2 = ((lo1 >> bit) & 1) | (((hi1 >> bit) & 1) << 1);
+    const int color = low2 | (high2 << 2);
+    return sgb_color_to_argb(border_palette_color(pal_idx, color));
 }
 
 uint32_t Sgb::sgb_color_to_argb(uint16_t bgr555) {
@@ -359,7 +736,7 @@ void Sgb::compose_frame(const uint8_t* shades, uint32_t* out) const {
 
 uint32_t Sgb::color0_argb() const { return sgb_color_to_argb(palettes_[0][0]); }
 
-void Sgb::serialize(StateIO& s) {
+void Sgb::serialize(StateIO& s, bool legacy_round16) {
     s.boolean(ready_for_write_);
     s.boolean(ready_for_stop_);
     s.value(write_index_);
@@ -379,6 +756,51 @@ void Sgb::serialize(StateIO& s) {
     s.value(last_command_);
     s.value(accepted_commands_);
     s.value(ignored_commands_);
+
+    if (legacy_round16) {
+        if (s.reading()) reset_extended_state();
+        return;
+    }
+    s.raw(system_palettes_, sizeof(system_palettes_));
+    s.raw(atf_data_, sizeof(atf_data_));
+    s.raw(chr_data_, sizeof(chr_data_));
+    s.raw(pct_data_, sizeof(pct_data_));
+    s.raw(sou_data_, sizeof(sou_data_));
+    s.raw(data_trn_data_, sizeof(data_trn_data_));
+    s.value(data_trn_address_);
+    s.value(attr_control_);
+    s.value(test_mode_);
+    s.value(icon_disable_);
+    s.value(palette_priority_);
+    s.value(multiplayer_players_);
+    s.value(active_player_);
+    s.raw(player_buttons_, sizeof(player_buttons_));
+    s.value(data_snd_count_);
+    s.value(data_snd_address_);
+    s.raw(data_snd_data_, sizeof(data_snd_data_));
+    s.value(obj_trn_control_);
+    s.raw(obj_trn_palette_ids_, sizeof(obj_trn_palette_ids_));
+    s.value(jump_pc_);
+    s.value(jump_nmi_);
+    s.value(jump_count_);
+    s.value(pal_trn_count_);
+    s.value(attr_trn_count_);
+    s.value(chr_trn_count_);
+    s.value(pct_trn_count_);
+    s.value(sou_trn_count_);
+    s.value(data_trn_count_);
+    s.value(chr_transfer_mask_);
+    s.value(border_valid_);
+    for (SoundUnit& u : sound_units_) {
+        s.value(u.active);
+        s.value(u.duty);
+        s.value(u.phase);
+        s.value(u.phase_step);
+        s.value(u.amp);
+        s.value(u.amp_step);
+        s.value(u.decay_left);
+    }
+    s.value(sound_sample_acc_);
 }
 
 }  // namespace polycore::gb

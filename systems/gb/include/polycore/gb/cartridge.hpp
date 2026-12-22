@@ -119,8 +119,12 @@ public:
     bool has_battery() const { return header_.has_battery; }
     bool has_rtc() const { return header_.has_rtc; }
     bool has_ram() const { return !ram_.empty(); }
-    // Detected 1 MiB MBC1 multicart wiring (bank1 bit 4 ignored, bank2 bits 4-5).
-    bool mbc1_multicart() const { return mbc1_multicart_; }
+    // MBC1 multicart wiring detected in a 1 MiB image: none, four 256 KiB
+    // slots (MBC1M: bank1 bit 4 ignored, bank2 bits 4-5) or two 512 KiB
+    // slots (headers at banks 0 and 0x20, standard 1 MiB MBC1 banking).
+    enum class Mbc1Multicart { None, Four256K, Two512K };
+    bool mbc1_multicart() const { return mbc1_multicart_ != Mbc1Multicart::None; }
+    Mbc1Multicart mbc1_multicart_variant() const { return mbc1_multicart_; }
     // Header offset (0 for normal carts, footer block for MMM01 carts).
     size_t header_offset() const { return header_offset_; }
 
@@ -248,7 +252,7 @@ public:
 
 private:
     bool loaded_ = false;
-    bool mbc1_multicart_ = false;
+    Mbc1Multicart mbc1_multicart_ = Mbc1Multicart::None;
     Mapper mapper_ = Mapper::RomOnly;
     CartridgeHeader header_;
     size_t header_offset_ = 0;

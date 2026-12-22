@@ -184,10 +184,11 @@ GB_TEST(round14_save_state_round12_v5_fixture) {
         CHECK_EQ(gb.apu().dac_fade_remaining(i), 0);
     }
 
-    // Saving again uses the current v5 layout: exactly 40 bytes more (the
-    // three DAC fade arrays), and the result reloads to the identical state.
+    // Saving again uses the current v5 layout: 40 bytes DAC fade arrays from
+    // round 13, 3 bytes PPU pipeline flags and the 28795-byte SGB extended
+    // block from round 16; the result reloads to the identical state.
     const std::vector<uint8_t> resaved = gb.save_state();
-    CHECK_EQ(resaved.size(), fixture.size() + 40);
+    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795);
     CHECK_EQ(int(resaved[4]), 5);
     GameBoy copy;
     CHECK_MSG(copy.load_rom(rom, &error), error);

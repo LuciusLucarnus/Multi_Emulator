@@ -94,8 +94,11 @@ public:
     int line_sprite_count() const { return line_count_; }
     int pixel_cursor() const { return pixel_x_; }
     bool window_started() const { return window_started_ != 0; }
+    bool wy_condition_latched() const { return wy_triggered_ != 0; }
+    bool bg_glitch_pixel_pending() const { return bg_glitch_pixel_pending_ != 0; }
     bool stat_write_pending() const { return stat_write_ticks_ != 0; }
 
+    const uint8_t* vram_data() const { return &vram_[0][0]; }
     const uint32_t* framebuffer() const { return framebuffer_; }
     uint32_t* framebuffer() { return framebuffer_; }
     uint32_t pixel(int x, int y) const { return framebuffer_[y * kWidth + x]; }
@@ -123,7 +126,7 @@ public:
     bool lcd_off_held() const { return lcd_off_held_ != 0; }
     bool dmg_glitch_frame() const { return dmg_render_glitch_ != 0; }
 
-    void serialize(StateIO& s);
+    void serialize(StateIO& s, bool legacy_round16 = false);
     // Loads PPU state from old layouts 1/2/31-33/4 (round 1-8 formats).
     void deserialize_legacy(StateIO& s, int layout);
 
@@ -212,6 +215,9 @@ private:
     uint16_t bg_fetch_row_addr_ = 0;
     uint8_t window_started_ = 0;
     uint8_t window_line_counted_ = 0;
+    uint8_t wy_triggered_ = 0;           // WY==LY latched for this frame
+    uint8_t window_wx_pending_ = 0;      // WX changed after window start
+    uint8_t bg_glitch_pixel_pending_ = 0;  // insert colour-0 pixel
     int16_t pixel_x_ = 0;               // next pixel to emit
     int16_t first_pixel_dot_ = kMode2End + 12;
     int16_t stall_dots_ = 0;            // remaining window/sprite fetch stall dots
@@ -243,6 +249,7 @@ private:
     int effective_ly() const;
     void start_lcd();
     void stop_lcd();
+    void latch_wy_condition();
     void advance_line();
     void reset_oam_scan();
     void set_mode(uint8_t mode);

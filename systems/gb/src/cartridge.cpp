@@ -398,7 +398,7 @@ void Cartridge::set_time_source(std::function<uint32_t()> source) {
 
 void Cartridge::unload() {
     loaded_ = false;
-    mbc1_multicart_ = false;
+    mbc1_multicart_ = Mbc1Multicart::None;
     mapper_ = Mapper::RomOnly;
     header_ = CartridgeHeader();
     header_offset_ = 0;
@@ -600,12 +600,13 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     rom_banks_ = banks;
     rom_.resize(rom_banks_ * 0x4000u, 0xFF);
 
-    // MBC1 multicart detection (BGB/SameBoy heuristic): 1 MiB MBC1 image with
-    // four 256 KiB slots; slots 0 and 1 must carry valid headers and the same
-    // 48-byte logo/signature (0x104-0x133); slots 2 and 3 either repeat that
-    // header or have an erased 0xFF header block. Mirrored overdumps are
-    // rejected.
-    mbc1_multicart_ = false;
+    // MBC1 multicart detection (BGB/SameBoy heuristic): 1 MiB MBC1 image.
+    // Variant 1 (MBC1M): four 256 KiB slots; slots 0 and 1 must carry valid
+    // headers and the same 48-byte logo/signature (0x104-0x133); slots 2 and
+    // 3 either repeat that header or have an erased 0xFF header block.
+    // Variant 2: two 512 KiB games with valid headers/logo at banks 0 and
+    // 0x20 (offsets 0 and 0x80000). Mirrored overdumps are rejected.
+    mbc1_multicart_ = Mbc1Multicart::None;
     if (mapper_ == Mapper::MBC1 && rom_banks_ == 64) {
         const uint8_t* base = rom_.data();
         bool has_logo_data = false;
@@ -641,7 +642,15 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
                         erased_header(3 * slot_bytes);
         bool mirrored = std::memcmp(base + 0x150, base + slot_bytes + 0x150,
                                     slot_bytes - 0x150) == 0;
-        if (slot0_1_ok && slot2_ok && slot3_ok && !mirrored) mbc1_multicart_ = true;
+        if (slot0_1_ok && slot2_ok && slot3_ok && !mirrored) {
+            mbc1_multicart_ = Mbc1Multicart::Four256K;
+        } else if (has_logo_data && header_valid(0) && header_valid(0x80000) &&
+                   same_logo(0x80000) && !mirrored &&
+                   std::memcmp(base, base + 0x80000, 0x80000) != 0) {
+            // Two distinct 512 KiB games with headers at banks 0 and 0x20;
+            // plain 2x/4x overdumps are rejected above.
+            mbc1_multicart_ = Mbc1Multicart::Two512K;
+        }
     }
 
     // External RAM size: validate RAM size code, apply MBC2's fixed 512-byte
@@ -654,6 +663,7 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
         case 0x03: declared_ram = 32 * 1024; break;
         case 0x04: declared_ram = 128 * 1024; break;
         case 0x05: declared_ram = 64 * 1024; break;
+        case 0x06: declared_ram = 16 * 1024; break;  // non-standard 16 KiB header
         default: {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "invalid RAM size code 0x%02X", header_.ram_size_code);
@@ -680,7 +690,8 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
             char buf[128];
             std::snprintf(buf, sizeof(buf), "RAM size %zu KiB exceeds %s maximum of %zu KiB",
                           ram_bytes / 1024u,
-                          mapper_ == Mapper::MBC1 && mbc1_multicart_ ? "MBC1 multicart"
+                          mapper_ == Mapper::MBC1 && mbc1_multicart_ != Mbc1Multicart::None
+                              ? "MBC1 multicart"
                                                                      : mapper_name(mapper_),
                           max_ram / 1024u);
             return fail(buf);
@@ -714,8 +725,9 @@ uint16_t Cartridge::map_low_bank() const {
         case Mapper::MBC1: {
             uint16_t bank = 0;
             if (banking_mode_) {
-                bank = mbc1_multicart_ ? uint16_t(uint16_t(bank2_) << 4)
-                                       : uint16_t(uint16_t(bank2_) << 5);
+                bank = mbc1_multicart_ == Mbc1Multicart::Four256K
+                           ? uint16_t(uint16_t(bank2_) << 4)
+                           : uint16_t(uint16_t(bank2_) << 5);
             }
             return mask_rom_bank(bank);
         }
@@ -750,12 +762,15 @@ uint16_t Cartridge::map_high_bank() const {
             bank = 1;
             break;
         case Mapper::MBC1: {
-            uint16_t b = mbc1_multicart_
+            uint16_t b = mbc1_multicart_ == Mbc1Multicart::Four256K
                              ? uint16_t((uint16_t(bank2_) << 4) | (bank1_ & 0x0F))
                              : uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
-            // 00 -> 01 translation still uses the full 5-bit BANK1 register,
-            // even on MBC1 multicarts (where bit 4 is not wired to the ROM).
-            if ((bank1_ & 0x1F) == 0) b |= 0x01;
+            // Bank 0 is never mapped in the high window: if the full 5-bit
+            // BANK1 register is 0 the effective bank is incremented. This
+            // applies in mode 0 and mode 1 and for all wiring variants
+            // (bank 0 of games $10/$20/$30 maps to $11/$21/$31 on MBC1M;
+            // bank 0 of the 512 KiB halves maps to $01/$21 on standard MBC1).
+            if ((bank1_ & 0x1F) == 0) b = uint16_t(b + 1);
             bank = b;
             break;
         }

@@ -1042,14 +1042,16 @@ GB_TEST(ppu_mid_scanline_lcdc_scy_lyc) {
     }
     w.ppu.write_reg(0x47, 0xE4);
     w.ppu.write_reg(0x4A, 0x00);  // WY = 0
-    w.ppu.write_reg(0x4B, 0x07);  // WX = 7 (window can cover the whole line)
+    w.ppu.write_reg(0x4B, 0x1B);  // WX = 27 -> trigger at x = 20
     w.ppu.write_reg(0x40, 0x00);
     w.ppu.write_reg(0x40, 0x91);  // LCD on, window off, BG map 0x9800
     w.ppu.tick(80);
     w.ppu.tick(32);  // dot 112 -> pixels 0..19 emitted
     CHECK_EQ(w.ppu.pixel_cursor(), 20);
     CHECK_EQ(w.ppu.pixel(19, 0), kCol1);
-    // LCDC: LCD on, window map 0x9C00, window on, tile data 0x8000, BG on
+    // LCDC: LCD on, window map 0x9C00, window on, tile data 0x8000, BG on.
+    // Enabling mid-line starts the window only when the WX trigger point
+    // (x = WX - 7 = 20) is reached.
     w.ppu.write_reg(0x40, 0xF1);
     w.ppu.tick(7);  // window fetch trigger + 6-dot penalty, then pixel 20
     CHECK_EQ(w.ppu.window_started(), true);

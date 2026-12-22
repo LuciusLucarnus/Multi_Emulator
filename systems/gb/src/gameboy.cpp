@@ -35,6 +35,7 @@ void GameBoy::reset() {
     key1_prepare_ = 0;
     stop_switching_ = false;
     sgb_.reset();
+    sgb_.set_vram_source(ppu_.vram_data());
     std::memset(sgb_display_, 0, sizeof(sgb_display_));
     rp_ = 0;
     ir_in_light_ = (ir_peer_ && (ir_peer_->rp_ & 1) != 0);
@@ -51,6 +52,9 @@ void GameBoy::reset() {
     } else if (!dmg_boot_.empty()) {
         boot_enabled_ = true;
     }
+    // Without a boot ROM SGB commands work only when the host explicitly
+    // switched SGB mode on; the default machine stays plain DMG.
+    if (sgb_hardware_ && !boot_enabled_) sgb_.enable_without_boot();
 
     wram_.assign(0x8000, 0x00);
     std::memset(hram_, 0, sizeof(hram_));
@@ -90,6 +94,7 @@ void GameBoy::reset() {
     // DMG compatibility mode: bit 0 reads 1, bit 1 is the CGB fast-clock bit).
     if (!boot_enabled_ && hardware_cgb_) serial_.write_sc(0x03);
     joypad_.reset();
+    sync_sgb_buttons();
     if (boot_enabled_) cpu_.power_on_reset();
     else cpu_.reset(cgb_, dmg_compat_);
     instruction_count_ = 0;
@@ -229,10 +234,26 @@ void GameBoy::apply_sgb_frame() {
 }
 
 void GameBoy::set_button(uint8_t mask, bool pressed) {
-    uint8_t b = joypad_.buttons();
+    uint8_t b = sgb_hardware_ ? sgb_.player_buttons(0) : joypad_.buttons();
     if (pressed) b = uint8_t(b | mask);
     else b = uint8_t(b & ~mask);
-    joypad_.set_buttons(b);
+    if (sgb_hardware_) {
+        sgb_.set_player_buttons(0, b);
+        sync_sgb_buttons();
+    } else {
+        joypad_.set_buttons(b);
+    }
+}
+
+void GameBoy::set_sgb_player_buttons(int player, uint8_t mask) {
+    sgb_.set_player_buttons(player, mask);
+    if (sgb_hardware_) sync_sgb_buttons();
+}
+
+void GameBoy::sync_sgb_buttons() {
+    if (!sgb_hardware_) return;
+    const int player = sgb_.multiplayer_players() > 1 ? sgb_.active_player() : 0;
+    joypad_.set_buttons(sgb_.player_buttons(player));
 }
 
 // ---------------------------------------------------------------------------
@@ -257,7 +278,16 @@ void GameBoy::write_wram(uint16_t addr, uint8_t value) {
 }
 
 uint8_t GameBoy::read_io(uint8_t reg) {
-    if (reg == 0x00) return joypad_.read();
+    if (reg == 0x00) {
+        uint8_t value = joypad_.read();
+        if (sgb_hardware_ && sgb_.active() && sgb_.multiplayer_players() > 1 &&
+            (value & 0x30) == 0x30) {
+            // Both groups deselected: low nibble returns the player ID
+            // (P1 = $xF, P2 = $xE, P3 = $xD, P4 = $xC).
+            value = uint8_t((value & 0xF0) | (0x0F - (sgb_.active_player() & 3)));
+        }
+        return value;
+    }
     if (reg == 0x01) return serial_.read_sb();
     if (reg == 0x02) return serial_.read_sc();
     if (reg == 0x76 || reg == 0x77) return apu_.read_pcm(reg);
@@ -299,7 +329,10 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
     if (reg == 0x00) {
         const uint8_t old_joyp = joypad_.read();
         joypad_.write(value);
-        if (sgb_hardware_) sgb_.write_joyp(old_joyp, value, boot_enabled_);
+        if (sgb_hardware_) {
+            sgb_.write_joyp(old_joyp, value, boot_enabled_);
+            sync_sgb_buttons();
+        }
         return;
     }
     if (reg == 0x01) {
@@ -684,7 +717,9 @@ void GameBoy::tick() {
         hdma_start_delay_ = 0;
         if (!skip_hdma) hdma_dot_accum_ = 0;
     }
+    const size_t audio_before = apu_.samples().size();
     apu_.tick(base_cycles);
+    sgb_.mix_audio(base_cycles, apu_.samples(), audio_before);
 
     // OAM DMA transfers one byte per M-cycle, at the M-cycle boundary.
     if (dma_remaining_ != 0) tick_dma();
@@ -704,10 +739,11 @@ uint32_t GameBoy::state_checksum(const uint8_t* data, size_t len) {
     return h;
 }
 
-void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble) {
+void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
+                        bool legacy_round16) {
     cart_.serialize(s, legacy_mbc5_rumble);
     cpu_.serialize(s);
-    ppu_.serialize(s);
+    ppu_.serialize(s, legacy_round16);
     if (round12_v5) {
         apu_.serialize_round12_v5(s);
     } else {
@@ -751,7 +787,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble) {
 
     // Round 8: SGB host state, STOP switch flag and GBC IR port.
     s.boolean(sgb_hardware_);
-    sgb_.serialize(s);
+    sgb_.serialize(s, legacy_round16);
     s.raw(sgb_display_, sizeof(sgb_display_));
     s.boolean(stop_switching_);
     s.value(rp_);
@@ -824,7 +860,7 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
 
     if (layout == 4) {
         s.boolean(sgb_hardware_);
-        sgb_.serialize(s);
+        sgb_.serialize(s, true);
         s.raw(sgb_display_, sizeof(sgb_display_));
         s.boolean(stop_switching_);
         s.value(rp_);
@@ -887,14 +923,14 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     }
 
     auto apply_v5 = [&](const std::vector<uint8_t>& blob, bool round12_v5,
-                        bool legacy_mbc5_rumble) -> bool {
+                        bool legacy_mbc5_rumble, bool legacy_round16) -> bool {
         StateIO s = StateIO::reader(blob);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
         s.value(v);
         s.value(rb);
         s.value(rs);
-        serialize(s, round12_v5, legacy_mbc5_rumble);
+        serialize(s, round12_v5, legacy_mbc5_rumble, legacy_round16);
         // The blob ends with the 4-byte checksum; a valid layout consumes the
         // body exactly. This distinguishes the known v5 layouts without
         // accepting trailing garbage: round-12 v5 is 40 bytes shorter (DAC
@@ -914,25 +950,32 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
 
     if (version == kStateVersion) {
         const std::vector<uint8_t> backup = save_state();
-        struct V5Attempt { bool round12; bool legacy_mbc5; };
+        struct V5Attempt { bool round12; bool legacy_mbc5; bool legacy_round16; };
         const V5Attempt attempts[] = {
-            {false, false},  // current layout
-            {true, false},   // round 12: 40 bytes shorter APU block
-            {false, true},   // pre-round-15: no explicit MBC5 motor state
-            {true, true},    // both differences combined
+            {false, false, false},  // current layout
+            {false, false, true},   // pre-round-16: no extended PPU/SGB fields
+            {true, false, false},   // round 12: 40 bytes shorter APU block
+            {true, false, true},
+            {false, true, false},   // pre-round-15: no explicit MBC5 motor state
+            {false, true, true},
+            {true, true, false},
+            {true, true, true},     // all legacy differences combined
         };
-        for (int i = 0; i < 4; ++i) {
-            if (i > 0 && !apply_v5(backup, false, false)) return fail("corrupt save-state");
-            if (!apply_v5(data, attempts[i].round12, attempts[i].legacy_mbc5)) continue;
+        for (int i = 0; i < 8; ++i) {
+            if (i > 0 && !apply_v5(backup, false, false, false)) return fail("corrupt save-state");
+            if (!apply_v5(data, attempts[i].round12, attempts[i].legacy_mbc5,
+                          attempts[i].legacy_round16)) {
+                continue;
+            }
             if (boot_rom_missing()) {
-                apply_v5(backup, false, false);
+                apply_v5(backup, false, false, false);
                 boot_enabled_ = false;
                 return fail("save-state requires the boot ROM that was active when saving");
             }
             finalize_restore();
             return true;
         }
-        if (!apply_v5(backup, false, false)) return fail("corrupt save-state");
+        if (!apply_v5(backup, false, false, false)) return fail("corrupt save-state");
         return fail("corrupt save-state");
     }
 
@@ -952,7 +995,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
 
     const std::vector<uint8_t> backup = save_state();
     for (int i = 0; i < layout_count; ++i) {
-        if (i > 0 && !apply_v5(backup, false, false)) return fail("corrupt save-state");
+        if (i > 0 && !apply_v5(backup, false, false, false)) return fail("corrupt save-state");
         StateIO s = StateIO::reader(data);
         uint32_t m = 0, v = 0, rb = 0, rs = 0;
         s.value(m);
@@ -962,7 +1005,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         deserialize_legacy(s, layouts[i]);
         if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) continue;
         if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
-            if (!apply_v5(backup, false, false)) return fail("corrupt save-state");
+            if (!apply_v5(backup, false, false, false)) return fail("corrupt save-state");
             boot_enabled_ = false;
             return fail("save-state requires the boot ROM that was active when saving");
         }
@@ -973,7 +1016,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         finalize_restore();
         return true;
     }
-    if (!apply_v5(backup, false, false)) return fail("corrupt save-state");
+    if (!apply_v5(backup, false, false, false)) return fail("corrupt save-state");
     return fail("corrupt save-state");
 }
 
