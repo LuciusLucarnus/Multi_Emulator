@@ -8,7 +8,7 @@ CXXFLAGS += -Iinclude -MMD -MP
 BUILD_DIR ?= build
 
 CORE_SRC := src/cpu.cpp src/timer.cpp src/serial.cpp src/joypad.cpp src/cartridge.cpp \
-            src/ppu.cpp src/apu.cpp src/gameboy.cpp src/gb_adapter.cpp
+            src/ppu.cpp src/apu.cpp src/sgb.cpp src/gameboy.cpp src/gb_adapter.cpp
 CORE_OBJ := $(patsubst src/%.cpp,$(BUILD_DIR)/obj/%.o,$(CORE_SRC))
 
 TEST_SRC := $(wildcard tests/test_*.cpp)

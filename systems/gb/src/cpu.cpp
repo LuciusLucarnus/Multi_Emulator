@@ -33,6 +33,8 @@ void CPU::set_post_boot_registers(bool cgb) {
     halted = false;
     halt_bug = false;
     locked = false;
+    stop_halt = false;
+    stop_wait = 0;
     cycles_ = 0;
 }
 
@@ -56,6 +58,8 @@ void CPU::power_on_reset() {
     halted = false;
     halt_bug = false;
     locked = false;
+    stop_halt = false;
+    stop_wait = 0;
     cycles_ = 0;
 }
 
@@ -409,6 +413,21 @@ int CPU::step() {
     cycles_ = 0;
     if (locked) {
         internal();
+        return cycles_;
+    }
+
+    // STOP wait (CGB speed switch) / STOP low-power halt: the CPU executes no
+    // instructions and does not service interrupts while stopped. Each step
+    // still advances the rest of the machine by one M-cycle.
+    if (stop_wait != 0) {
+        internal();
+        --stop_wait;
+        if (stop_wait == 0) bus_.cpu_stop_wait_done();
+        return cycles_;
+    }
+    if (stop_halt) {
+        internal();
+        if (bus_.stop_wake_requested()) stop_halt = false;
         return cycles_;
     }
 
@@ -815,6 +834,8 @@ void CPU::serialize(StateIO& s) {
     s.boolean(halted);
     s.boolean(halt_bug);
     s.boolean(locked);
+    s.boolean(stop_halt);
+    s.value(stop_wait);
 }
 
 }  // namespace polycore::gb

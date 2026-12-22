@@ -82,7 +82,11 @@ public:
     bool stat_write_pending() const { return stat_write_ticks_ != 0; }
 
     const uint32_t* framebuffer() const { return framebuffer_; }
+    uint32_t* framebuffer() { return framebuffer_; }
     uint32_t pixel(int x, int y) const { return framebuffer_[y * kWidth + x]; }
+    // 2-bit DMG shade per pixel from the most recent rendered frame (used by
+    // the SGB colour composer).
+    const uint8_t* sgb_shades() const { return sgb_shade_; }
 
     bool frame_complete() const { return frame_complete_ != 0; }
     void clear_frame_complete() { frame_complete_ = 0; }
@@ -214,6 +218,7 @@ private:
     uint8_t bg_cram_[64] = {};
     uint8_t obj_cram_[64] = {};
     uint32_t framebuffer_[kWidth * kHeight] = {};
+    uint8_t sgb_shade_[kWidth * kHeight] = {};
     uint32_t dmg_colors_[4] = {0xFF9BBC0F, 0xFF8BAC0F, 0xFF306230, 0xFF0F380F};
 
     int effective_ly() const;
@@ -235,7 +240,7 @@ private:
     void start_sprite_fetch(int slot);
     void push_sprite_pending();
     void pop_obj();
-    uint32_t mix_pixel(const BgPixel& bg, const ObjPixel& obj) const;
+    uint32_t mix_pixel(const BgPixel& bg, const ObjPixel& obj, uint8_t* shade_out = nullptr) const;
     void corrupt_oam_row(bool read);
     void blank_framebuffer();
     void step_mode3_dot();

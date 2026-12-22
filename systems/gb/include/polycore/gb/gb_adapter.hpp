@@ -49,6 +49,20 @@ typedef struct GbHostCallbacks {
  * with the byte shifted out (sent) and the byte shifted in (received). */
 typedef void (*GbSerialCallback)(void* user, uint8_t sent, uint8_t received);
 
+/* Rumble motor callback: called when the haptic output changes (MBC5/MBC7). */
+typedef void (*GbRumbleCallback)(void* user, int active);
+
+/* MBC7 accelerometer pull callback: called on latch (0xAA), fills raw 16-bit
+ * X/Y register values (nominal neutral 0x81D0). */
+typedef void (*GbAccelerometerCallback)(void* user, uint16_t* x, uint16_t* y);
+
+/* Game Boy Camera mock image callback: fills width*height pixel levels 0..3
+ * (row-major; 128x112). */
+typedef void (*GbCameraCallback)(void* user, uint8_t* pixels, int width, int height);
+
+/* Host clock callback: returns unix-like seconds for cart RTCs. */
+typedef uint32_t (*GbTimeCallback)(void* user);
+
 /* ---- lifecycle ---- */
 GbCore* gb_create(void);
 void gb_destroy(GbCore* core);
@@ -77,6 +91,82 @@ int gb_serial_send_byte(GbCore* core, uint8_t value);
  * external-clock transfer, full duplex). Returns 1 on success. */
 int gb_serial_connect(GbCore* core, GbCore* peer);
 int gb_serial_disconnect(GbCore* core);
+
+/* ---- rumble haptics (MBC5 rumble carts) ---- */
+/* Rumble output getter and change callback; pass NULL to clear. */
+int gb_rumble_active(const GbCore* core);
+void gb_set_rumble_callback(GbCore* core, void* user, GbRumbleCallback callback);
+
+/* ---- Super Game Boy ---- */
+/* Enables SGB hardware (DMG-based). Commands are accepted only after a
+ * user-supplied DMG boot ROM sent a valid header handshake; no SGB firmware
+ * is bundled. Returns 1 on success. */
+int gb_set_sgb(GbCore* core, int enabled);
+int gb_sgb_hardware(const GbCore* core);
+int gb_sgb_active(const GbCore* core);
+/* Palette colour as raw SNES BGR555, or -1 on invalid indices. */
+int gb_sgb_palette(const GbCore* core, int palette, int color);
+/* Tile attribute palette (0-3) at tile coordinates, or -1 when out of range. */
+int gb_sgb_attribute(const GbCore* core, int tile_x, int tile_y);
+int gb_sgb_mask_mode(const GbCore* core);
+/* Packed SOUND registers: A | B<<8 | attributes<<16 | music<<24 (muted). */
+uint32_t gb_sgb_sound(const GbCore* core);
+uint32_t gb_sgb_command_count(const GbCore* core);
+int gb_sgb_last_command(const GbCore* core);
+
+/* ---- cartridge helpers ---- */
+/* True when the loaded 1 MiB MBC1 image passed the MBC1M layout checks. */
+int gb_mbc1_multicart(const GbCore* core);
+
+/* ---- host clock for cartridge RTCs (MBC3, HuC3, TAMA5) ---- */
+/* Pass NULL to restore the system clock. */
+void gb_set_time_source(GbCore* core, void* user, GbTimeCallback callback);
+
+/* ---- MBC7 accelerometer, EEPROM and latch state ---- */
+int gb_mbc7_accel_x(const GbCore* core);
+int gb_mbc7_accel_y(const GbCore* core);
+void gb_set_mbc7_accel(GbCore* core, int x, int y);
+void gb_set_accelerometer_callback(GbCore* core, void* user, GbAccelerometerCallback callback);
+int gb_mbc7_latched(const GbCore* core);
+int gb_mbc7_eeprom_size(const GbCore* core);
+/* EEPROM byte view (256 bytes, little-endian 16-bit words); -1 if invalid. */
+int gb_mbc7_eeprom_byte(const GbCore* core, int index);
+int gb_mbc7_eeprom_ewen(const GbCore* core);
+
+/* ---- HuC1 infrared stub ---- */
+int gb_huc1_ir_mode(const GbCore* core);
+int gb_huc1_ir_led(const GbCore* core);
+int gb_huc1_ir_light(const GbCore* core);
+void gb_set_huc1_ir_light(GbCore* core, int light);
+
+/* ---- HuC3 command/RTC/IR state ---- */
+int gb_huc3_ir_mode(const GbCore* core);
+int gb_huc3_ir_led(const GbCore* core);
+int gb_huc3_ir_light(const GbCore* core);
+void gb_set_huc3_ir_light(GbCore* core, int light);
+uint32_t gb_huc3_rtc_minutes(GbCore* core);
+uint32_t gb_huc3_rtc_days(GbCore* core);
+int gb_huc3_register(const GbCore* core, int index);
+
+/* ---- MMM01, TAMA5 ---- */
+int gb_mmm01_mapped(const GbCore* core);
+int gb_mmm01_header_offset(const GbCore* core);
+uint32_t gb_tama5_rejections(const GbCore* core);
+int gb_tama5_last_rejected(const GbCore* core);
+int gb_tama5_rtc_nibble(const GbCore* core, int page, int reg);
+
+/* ---- Game Boy Camera ---- */
+int gb_camera_active(const GbCore* core);
+uint32_t gb_camera_remaining(const GbCore* core);
+uint32_t gb_camera_total(const GbCore* core);
+uint32_t gb_camera_rejections(const GbCore* core);
+int gb_camera_last_rejected(const GbCore* core);
+void gb_set_camera_image_callback(GbCore* core, void* user, GbCameraCallback callback);
+
+/* ---- GBC infrared port (FF56) ---- */
+/* Couples two full CGB cores in the same process. Returns 1 on success. */
+int gb_ir_connect(GbCore* core, GbCore* peer);
+int gb_ir_disconnect(GbCore* core);
 
 /* ---- bus access (shared core bridge / debugger) ---- */
 uint8_t gb_bus_read(GbCore* core, uint16_t addr);
@@ -129,7 +219,7 @@ void gb_clear_frame_complete(GbCore* core);
 /* Cycle cap for the current LCD/tempo state (same rule as gb_run_frame()). */
 int gb_frame_budget(GbCore* core);
 uint32_t gb_instruction_count(GbCore* core);
-/* Packed debug words, 10 uint32 values in this order:
+/* Packed debug words, 12 uint32 values in this order:
  *   [0] A | F<<8 | B<<16 | C<<24
  *   [1] D | E<<8 | H<<16 | L<<24
  *   [2] SP | PC<<16
@@ -138,10 +228,19 @@ uint32_t gb_instruction_count(GbCore* core);
  *       0x100 frame complete, 0x200 boot ROM mapped, 0x400 DMG compatibility
  *       mode (CGB hardware), 0x800 CGB hardware
  *   [4] PPU mode | line<<8 | dot<<16
- *   [5] mapper: 0 ROM-only, 1 MBC1, 2 MBC3, 3 MBC5, 4 MBC2, 5 unsupported
+ *   [5] mapper: 0 ROM-only, 1 MBC1, 2 MBC3, 3 MBC5, 4 MBC2, 5 unsupported,
+ *       6 MBC7, 7 HuC1, 8 HuC3, 9 MMM01, 10 TAMA5, 11 Game Boy Camera
  *   [6] ROM banks, [7] RAM size in bytes (raw cart RAM, without RTC trailer),
  *   [8] header: CGB flag | cart type<<8 | battery<<16 | RTC<<17 | rumble<<18
- *   [9] reserved (0)
+ *   [9] round-8 flags: bit0 rumble output, bit1 SGB hardware, bit2 SGB active,
+ *       bit3 MBC1 multicart, bit4 STOP speed-switch wait, bit5 STOP low-power
+ *       halt, bit6 STOP speed switch pending, bit7 IR LED on, bit8 IR receiver
+ *       sees light, bit9 MBC7 mapper
+ *   [10] round-9 flags: bit0 HuC1 IR mode, bit1 HuC1 LED, bit2 HuC1 light,
+ *       bit3 HuC3 IR mode, bit4 HuC3 LED, bit5 HuC3 light, bit6 MMM01 mapped,
+ *       bit7 MBC7 latched, bit8 MBC7 rumble, bit9 camera regs selected,
+ *       bit10 camera busy, bit11 MBC7 EEPROM write-enabled
+ *   [11] MBC7 accelerometer latched X | latched Y<<16
  * The buffer lives inside GbCore and is valid until the core is destroyed. */
 const uint32_t* gb_debug_u32(GbCore* core);
 

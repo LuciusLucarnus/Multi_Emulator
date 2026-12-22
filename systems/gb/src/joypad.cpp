@@ -8,6 +8,7 @@ void Joypad::reset() {
     select_ = 0x30;
     buttons_ = 0;
     line_low_ = 0;
+    wake_edge_ = false;
 }
 
 uint8_t Joypad::lines() const {
@@ -36,6 +37,7 @@ uint8_t Joypad::read() const {
 void Joypad::update_irq() {
     const uint8_t low = (lines() != 0x0F) ? 1 : 0;
     if (low && !line_low_) {
+        wake_edge_ = true;
         if (irq_) irq_->request_irq(kIrqJoypad);
     }
     line_low_ = low;
@@ -55,6 +57,7 @@ void Joypad::serialize(StateIO& s) {
     s.value(select_);
     s.value(buttons_);
     s.value(line_low_);
+    s.boolean(wake_edge_);
 }
 
 }  // namespace polycore::gb

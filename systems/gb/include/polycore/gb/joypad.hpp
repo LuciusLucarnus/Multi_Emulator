@@ -32,6 +32,14 @@ public:
     void set_buttons(uint8_t mask);
     uint8_t buttons() const { return buttons_; }
 
+    // Falling edge (high -> low) of the selected input lines: consumes and
+    // returns the wake flag used to terminate a DMG STOP low-power halt.
+    bool take_wake_edge() {
+        const bool v = wake_edge_;
+        wake_edge_ = false;
+        return v;
+    }
+
     void serialize(StateIO& s);
 
 private:
@@ -39,6 +47,7 @@ private:
     uint8_t select_ = 0x30;   // bits 4-5 of P1 (1 = group not selected)
     uint8_t buttons_ = 0;     // pressed buttons, see namespace buttons
     uint8_t line_low_ = 0;    // previous state of the selected input lines
+    bool wake_edge_ = false;  // falling edge seen since the last consume
 
     uint8_t lines() const;
     void update_irq();

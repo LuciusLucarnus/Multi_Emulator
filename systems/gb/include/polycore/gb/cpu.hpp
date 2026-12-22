@@ -47,6 +47,20 @@ public:
     bool halted = false;
     bool halt_bug = false;
     bool locked = false;
+    // STOP state: either a CGB speed-switch wait time (M-cycles remaining)
+    // or a low-power halt that ends on a joypad falling edge.
+    bool stop_halt = false;
+    uint16_t stop_wait = 0;  // remaining CPU M-cycles of the STOP wait
+
+    bool stopped() const { return stop_halt || stop_wait != 0; }
+    void begin_stop_wait(uint16_t mcycles) {
+        stop_halt = false;
+        stop_wait = mcycles;
+    }
+    void begin_stop_halt() {
+        stop_halt = true;
+        stop_wait = 0;
+    }
 
     uint16_t af() const { return uint16_t((a << 8) | (f & 0xF0)); }
     uint16_t bc() const { return uint16_t((b << 8) | c); }
