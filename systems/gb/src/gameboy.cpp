@@ -1,6 +1,8 @@
 #include "polycore/gb/gameboy.hpp"
 
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace polycore::gb {
 
@@ -102,9 +104,14 @@ void GameBoy::reset() {
 }
 
 bool GameBoy::load_rom(std::vector<uint8_t> rom, std::string* error) {
-    if (!cart_.load(std::move(rom), error)) return false;
+    if (!cart_.load(std::move(rom), error)) {
+        rom_checksum_ = 0;
+        return false;
+    }
+    rom_checksum_ = state_checksum(cart_.rom().data(), cart_.rom().size());
     if (requested_hardware_ == 1 && cart_.cgb_only()) {
         cart_.unload();
+        rom_checksum_ = 0;
         reset();
         if (error) *error = "CGB-only ROM requires CGB hardware";
         return false;
@@ -345,7 +352,19 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
     }
     if (reg == 0x76 || reg == 0x77) return;  // PCM12/PCM34 are read-only
     if (reg >= 0x04 && reg <= 0x07) {
-        timer_.write(uint8_t(reg - 0x04), value);
+        if (reg == 0x04) {
+            // Writing DIV resets the 16-bit counter; if the DIV-APU bit was
+            // high this creates a falling edge and clocks the frame sequencer
+            // immediately (Pan Docs).
+            const int fs_bit = double_speed_ ? 13 : 12;
+            const bool old_fs = ((timer_.system_counter() >> fs_bit) & 1) != 0;
+            timer_.write(0, value);
+            const uint8_t fs_now = uint8_t((timer_.system_counter() >> fs_bit) & 1);
+            if (old_fs && !fs_now) apu_.clock_frame_sequencer();
+            fs_prev_ = fs_now;
+        } else {
+            timer_.write(uint8_t(reg - 0x04), value);
+        }
         return;
     }
     if (reg == 0x0F) {
@@ -640,8 +659,12 @@ void GameBoy::cpu_stop() {
     // A stale joypad edge from before STOP must not end the halt immediately.
     joypad_.take_wake_edge();
     // STOP resets DIV and freezes timer/divider until STOP ends. The reset can
-    // trigger the TIMA falling-edge increment if the selected bit was high.
+    // trigger the TIMA falling-edge increment if the selected bit was high,
+    // and the DIV-APU edge clocks the frame sequencer in the same way.
+    const int fs_bit = double_speed_ ? 13 : 12;
+    const bool old_fs = ((timer_.system_counter() >> fs_bit) & 1) != 0;
     timer_.write(0, 0);
+    if (old_fs) apu_.clock_frame_sequencer();
     fs_prev_ = 0;
     if (cgb_ && (key1_prepare_ & 1)) {
         // CGB speed switch: the CPU stops for 2050 M-cycles (8200 normal
@@ -680,12 +703,31 @@ void GameBoy::tick() {
 
     if (serial_.has_pending_activity()) serial_.tick(4);
 
+    // Base-clock cycle within this M-cycle at which a DIV-APU falling edge
+    // occurs (0 = none). The frame sequencer edge is applied at that exact
+    // point in the APU tick instead of at the start of the M-cycle.
+    int fs_edge_pre = -1;
     if (!stopped) {
+        const uint16_t counter_before = timer_.system_counter();
         timer_.tick(4);
         const int fs_bit = double_speed_ ? 13 : 12;
         const uint8_t fs_now = uint8_t((timer_.system_counter() >> fs_bit) & 1);
         if (fs_prev_ && !fs_now) {
-            apu_.clock_frame_sequencer();
+            int edge_tick = 0;
+            for (int k = 1; k <= 4; ++k) {
+                const uint8_t before = uint8_t(((uint16_t)(counter_before + k - 1) >> fs_bit) & 1);
+                const uint8_t after = uint8_t(((uint16_t)(counter_before + k) >> fs_bit) & 1);
+                if (before && !after) {
+                    edge_tick = k;
+                    break;
+                }
+            }
+            if (edge_tick == 0) edge_tick = 4;
+            // In double speed the timer advances 4 CPU clocks while the APU
+            // advances 2 base-clock cycles per M-cycle.
+            fs_edge_pre = double_speed_ ? (edge_tick + 1) / 2 : edge_tick;
+            if (fs_edge_pre < 1) fs_edge_pre = 1;
+            if (fs_edge_pre > base_cycles) fs_edge_pre = base_cycles;
         }
         fs_prev_ = fs_now;
     }
@@ -718,7 +760,13 @@ void GameBoy::tick() {
         if (!skip_hdma) hdma_dot_accum_ = 0;
     }
     const size_t audio_before = apu_.samples().size();
-    apu_.tick(base_cycles);
+    if (fs_edge_pre >= 0) {
+        apu_.tick(fs_edge_pre);
+        apu_.clock_frame_sequencer();
+        apu_.tick(base_cycles - fs_edge_pre);
+    } else {
+        apu_.tick(base_cycles);
+    }
     sgb_.mix_audio(base_cycles, apu_.samples(), audio_before);
 
     // OAM DMA transfers one byte per M-cycle, at the M-cycle boundary.
@@ -738,6 +786,24 @@ uint32_t GameBoy::state_checksum(const uint8_t* data, size_t len) {
     }
     return h;
 }
+
+namespace {
+
+constexpr uint8_t kStateRomTag[4] = {'R', 'O', 'M', '1'};
+
+// New states end with "ROM1" + uint32 ROM hash right before the final
+// 4-byte state checksum. Old v1-v5 blobs without the tag remain loadable as
+// legacy conversions and leave only the trailing checksum.
+bool has_rom_trailer(const std::vector<uint8_t>& blob) {
+    return blob.size() >= 28 &&
+           std::memcmp(blob.data() + blob.size() - 12, kStateRomTag, 4) == 0;
+}
+
+size_t state_trailing_bytes(const std::vector<uint8_t>& blob) {
+    return has_rom_trailer(blob) ? 12 : 4;
+}
+
+}  // namespace
 
 void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
                         bool legacy_round16) {
@@ -886,6 +952,10 @@ std::vector<uint8_t> GameBoy::save_state() {
     s.value(rom_banks);
     s.value(ram_size);
     serialize(s);
+    uint8_t rom_tag[4] = {'R', 'O', 'M', '1'};
+    s.raw(rom_tag, sizeof(rom_tag));
+    uint32_t rom_sum = rom_checksum_;
+    s.value(rom_sum);
     const std::vector<uint8_t>& body = s.data();
     uint32_t sum = state_checksum(body.data(), body.size());
     s.value(sum);
@@ -893,7 +963,7 @@ std::vector<uint8_t> GameBoy::save_state() {
 }
 
 bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
-    auto fail = [&](const char* msg) {
+    auto fail = [&](const std::string& msg) {
         if (error) *error = msg;
         return false;
     };
@@ -909,7 +979,10 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     check.value(rom_banks);
     check.value(ram_size);
     if (!check.ok() || magic != kStateMagic) return fail("not a PolyCore GB save-state");
-    if (version == 0 || version > kStateVersion) return fail("unsupported save-state version");
+    if (version == 0 || version > kStateVersion) {
+        return fail("unsupported save-state version " + std::to_string(version) +
+                    " (expected " + std::to_string(kStateVersion) + ")");
+    }
     if (!cart_.loaded() || rom_banks != cart_.rom_banks() || ram_size != cart_.ram().size()) {
         return fail("save-state does not match the loaded cartridge");
     }
@@ -922,6 +995,21 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         return fail("save-state checksum mismatch");
     }
 
+    // States written by the current core carry the ROM hash in a trailer.
+    // Reject a state from another ROM before any machine member is touched.
+    if (has_rom_trailer(data)) {
+        uint32_t stored_rom = 0;
+        std::memcpy(&stored_rom, data.data() + data.size() - 8, 4);
+        if (stored_rom != rom_checksum_) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                          "save-state belongs to a different ROM (state checksum %08x, "
+                          "current ROM checksum %08x)",
+                          stored_rom, rom_checksum_);
+            return fail(msg);
+        }
+    }
+
     auto apply_v5 = [&](const std::vector<uint8_t>& blob, bool round12_v5,
                         bool legacy_mbc5_rumble, bool legacy_round16) -> bool {
         StateIO s = StateIO::reader(blob);
@@ -931,12 +1019,16 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         s.value(rb);
         s.value(rs);
         serialize(s, round12_v5, legacy_mbc5_rumble, legacy_round16);
-        // The blob ends with the 4-byte checksum; a valid layout consumes the
-        // body exactly. This distinguishes the known v5 layouts without
-        // accepting trailing garbage: round-12 v5 is 40 bytes shorter (DAC
-        // fade block), the pre-round-15 MBC5-rumble layout lacks the explicit
-        // motor-state byte on MBC5 rumble cartridges.
-        if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) return false;
+        // A valid layout consumes the body exactly, leaving only the trailer
+        // (new states) or the final checksum (legacy states). This also
+        // rejects trailing garbage and distinguishes the known v5 layouts:
+        // round-12 v5 is 40 bytes shorter (DAC fade block), the pre-round-15
+        // MBC5-rumble layout lacks the explicit motor-state byte on MBC5
+        // rumble cartridges.
+        if (!s.ok() || wram_.size() != 0x8000 ||
+            s.remaining() != state_trailing_bytes(blob)) {
+            return false;
+        }
         apu_.set_cgb(cgb_);
         serial_.set_cgb(cgb_);
         serial_.set_double_speed(double_speed_);
@@ -1003,7 +1095,10 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         s.value(rb);
         s.value(rs);
         deserialize_legacy(s, layouts[i]);
-        if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) continue;
+        if (!s.ok() || wram_.size() != 0x8000 ||
+            s.remaining() != state_trailing_bytes(data)) {
+            continue;
+        }
         if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
             if (!apply_v5(backup, false, false, false)) return fail("corrupt save-state");
             boot_enabled_ = false;

@@ -6,7 +6,20 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`, Runde 17. Runde 17 brachte bankgenaue
+Stand: Branch `main`, Runde 18. Runde 18 brachte exaktes DIV-APU-Frame-
+Sequencer-Timing (DIV-/STOP-Reset mit fallendem DIV-APU-Bit taktet den
+Sequencer sofort; natürliche Flanken werden an der exakten Basis-Takt-
+Position innerhalb des M-Cycles angewandt, auch im CGB-Doppeltempo),
+Sweep-Feinschliff (ein NR10-Write mit Pace 0 deaktiviert Iterationen sofort,
+erneutes Setzen eines Nichtzero-Pace lädt den Sweep-Timer neu, Overflow
+setzt `sweep_enabled` zurück), Hüllkurven-/Length-Randfälle (Retrigger-Timer
+am Envelope-Schritt, Länge ohne Enable), digital 0 inaktiver Kanäle an
+DAC/PCM/Fade, Wave-RAM-Sperre während Wiedergabe, einen Save-State-Trailer
+`ROM1` mit FNV-1a-ROM-Prüfsumme und klarer Ablehnung fremder States (alte
+v1–v4-/v5-Blobs ohne Trailer bleiben ladbar), den rekursiven
+Kompatibilitätslauf mit gemischten Endungen und Ordner-Zusammenfassung, den
+Headless-Durchsatzlauf `tools/bench.mjs` sowie die neue Test-ROM
+`apu_round18_test.gb` mit `test_round18.cpp`. Runde 17 brachte bankgenaue
 MBC6-Flash-Freigabesequenzen und Status auch in den Programmiermodi,
 korrigierte MMM01-RAM-Masken-/Mode-0-/Mode-Lock-Semantik, die Randfall-ROMs
 `mbc7_edge_test.gb` und `mmm01_lock_test.gb`, eine Standard-Kabelverzögerung
@@ -103,7 +116,8 @@ systems/gb/
 │   └── state.hpp                binärer (De-)Serializer für Save-States
 ├── src/                         Implementierung (*.cpp)
 ├── tools/gb_runner.cpp          Headless-Runner: ROM laden, N Frames, optional PPM
-├── tools/compat.mjs             Kompatibilitätslauf über einen ROM-Ordner (WASM, 300 Frames)
+├── tools/compat.mjs             rekursiver Kompatibilitätslauf über einen ROM-Ordner (WASM, 300 Frames)
+├── tools/bench.mjs              Headless-Durchsatzlauf (WASM, Frames/s ohne Rendern)
 ├── tools/make_test_roms.py      erzeugt die eigenen Test-ROMs (Python 3)
 └── tests/
     ├── test_framework.hpp       winziges eigenes Test-Framework
@@ -127,6 +141,7 @@ systems/gb/
     ├── test_round15.cpp         OAM-DMA-Bus/Timing/PPU/HDMA, CPU-/Joypad-Randfälle, RTC-/MBC5-Rumble-State, neue ROMs
     ├── test_round16.cpp         PPU-Randfälle, SGB-Befehle $00–$19, MBC1-Varianten/Bank 0, RAM-Header, neue ROMs
     ├── test_round17.cpp         MBC6-Unlock/Status, MMM01-Modus/Maske, MBC7-Randfälle, Link-Standarddelay, neue ROMs
+    ├── test_round18.cpp         DIV-Edge/Frame-Sequencer, Sweep/Envelope/Length, Wave-RAM/DAC, ROM-Prüfsumme, neue ROM
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -439,6 +454,12 @@ wird:
   DIV-Bit 4 bzw. Bit 5 im Doppeltempo gekoppelt, alle 8192 Basistakte),
   Length bei Schritt 0/2/4/6 = 256 Hz (Länge 64 für CH1/CH2/CH4, 256 für
   CH3), Sweep bei Schritt 2/6 = 128 Hz, Hüllkurven bei Schritt 7 = 64 Hz.
+  Die natürliche DIV-APU-Fallflanke wird an der exakten Basis-Takt-Position
+  innerhalb des M-Cycles angewandt (APU-Tick davor, Sequencer-Clock,
+  APU-Tick danach; im Doppeltempo aus dem 4-Takt-Zähler auf 2 Basis-Takte
+  abgebildet). Ein DIV- oder STOP-Reset bei hohem DIV-APU-Bit (Bit 12
+  normal, Bit 13 doppelt) erzeugt die Fallflanke sofort und taktet den
+  Sequencer unmittelbar; ein Write bei niedrigem Bit nicht.
   Die Sequencer-Phase läuft auch bei
   ausgeschalteter APU weiter (ohne Kanal-Clocks); Power-On setzt die Phase
   zurück (inkl. DIV-APU-Bit-Quirk: CGB nächster Edge Step 7 / DMG ein
@@ -450,10 +471,13 @@ wird:
   kürzerer Reload bei gesetztem Length-Enable und nächstem Nicht-Length-Step);
   Envelope-Timer-Quirk (bei Trigger mit nächstem Envelope-Schritt +1,
   Periode 0 zählt als 8); Sweep-Timer (Periode 0 zählt als 8, keine
-  Berechnung bei Periode 0), Sweep-Overflow deaktiviert CH1 bis zum nächsten
-  Trigger (inkl. zweiter Overflow-Prüfung nach Writeback), Sweep mit
-  individuellem Schritt 0 prüft nur auf Overflow und verwirft ein passendes
-  Ergebnis ohne Writeback, Negate-Quirk; Trigger von CH1/CH2 behält
+  Berechnung bei Periode 0); ein NR10-Write mit Pace 0 deaktiviert Sweep-
+  Iterationen sofort, ein anschließender Write mit Pace ungleich 0 lädt den
+  Sweep-Timer sofort neu; Sweep-Overflow deaktiviert CH1 bis zum nächsten
+  Trigger (inkl. zweiter Overflow-Prüfung nach Writeback) und setzt
+  `sweep_enabled` zurück, Sweep mit individuellem Schritt 0 prüft nur auf
+  Overflow und verwirft ein passendes Ergebnis ohne Writeback, Negate-Quirk;
+  Trigger von CH1/CH2 behält
   Duty-Position und die unteren 2 Bits des Frequenztimers, Frequenz- und
   Sweep-Änderungen wirken erst beim nächsten Timer-Reload. Zombie-Modus beim NRx2-Write auf
   laufendem Kanal (Mesen-Regeln für Richtungswechsel/Perioden-0-Änderung,
@@ -461,9 +485,12 @@ wird:
   setzt Volumen, Timer, Richtung und `env_stopped` zurück. CH3 hat kein
   Hüllkurven-Register (nur NR32-Pegel) und daher keinen Zombie-Modus.
 - Länge/Envelope-Ecken: Length-Reload (64/256/64), Length-Enable-Writes
-  während der Kanal läuft, Envelope-Periode 0 = 8, Stopp bei 0/15 (Kanal
-  bleibt an), Retrigger setzt Envelope-Zustand zurück, Extra-Length-Clock und
-  Trigger-Length-Quirk auf allen vier Kanälen.
+  während der Kanal läuft, Länge ohne Length-Enable bleibt über beliebig
+  viele Sequencer-Schritte erhalten; Aktivieren auf einem ungeraden Schritt
+  extra-clockt sofort. Envelope-Periode 0 = 8, Stopp bei 0/15 (Kanal bleibt
+  an), Retrigger setzt Envelope-Zustand und Timer zurück (Trigger bei
+  nächstem Envelope-Schritt +1), Extra-Length-Clock und Trigger-Length-Quirk
+  auf allen vier Kanälen.
 - Wave-Kanal (CH3): Wellenposition 0..31, erster gelesener Sample nach
   Trigger ist Index 1 (niedriges Nibble von Byte 0), das Sample-Buffer wird
   beim Trigger NICHT neu geladen (letzter Sample bleibt bis zum nächsten
@@ -473,7 +500,8 @@ wird:
   innerhalb liest/schreibt der CPU-Zugriff das aktuelle Byte `pos >> 1`
   (jede Adresse im Wave-RAM zeigt darauf), außerhalb liefert Lesen 0xFF und
   Schreiben wird ignoriert. Auf dem CGB wird jeder Zugriff auf das aktuelle
-  Byte umgeleitet. DMG-Trigger-Korruption: Wird CH3 auf dem DMG neu
+  Byte umgeleitet. DAC aus (NR30 = 0) stoppt CH3 und gibt das Wave-RAM
+  sofort vollständig frei. DMG-Trigger-Korruption: Wird CH3 auf dem DMG neu
   getriggert, während der Timer <= 2 T-Cycles vor dem nächsten Fetch steht,
   werden die ersten vier Wellen-RAM-Bytes gemäß Pan Docs überschrieben (bei
   Byte 0..3 nur Byte 0 mit dem aktuellen Byte, sonst mit der ausgerichteten
@@ -486,7 +514,9 @@ wird:
   (digital 7,5) aus, statt sofort auf 0 zu springen; während der Rampe
   bleibt der Kanal im Mischer/HPF. Ein aktiver DAC wird immer in den
   Mischer eingespeist: ein inaktiver Kanal liefert digital 0 (analog +15)
-  bis der Hochpass den DC-Anteil entfernt.
+  bis der Hochpass den DC-Anteil entfernt; auch `channel_digital()` und
+  PCM12/PCM34 liefern für einen ausgeschalteten Kanal 0, und eine DAC-Off-
+  Rampe eines inaktiven Kanals startet bei analog +15 (digital 0).
 - CGB-PCM-Register: `PCM12` (FF76, low Nibble CH1, high Nibble CH2) und
   `PCM34` (FF77, low CH3, high CH4) sind read-only Direktabgriffe der
   digitalen Kanalausgänge vor DAC/Mischer, unabhängig von NR50/NR51. Bei
@@ -959,8 +989,10 @@ wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
   über den Legacy-Fallback geladen). Runde 9 ergänzt: MBC7-Sensor-
   Latch/EWEN/EEPROM-Worte, HuC1-IR- und HuC3-Kommando-/RTC-Zustand mit
   Host-Zeitoffset, MMM01-Register/Mapping, TAMA5-Register/Memory/RTC-Pages/
-  Ablehnungszähler mit Host-Zeitoffset sowie Camera-Register/Capture-Zähler;
-  abschließende FNV-1a-Prüfsumme.
+  Ablehnungszähler mit Host-Zeitoffset sowie Camera-Register/Capture-Zähler.
+  Runde 18 ergänzt vor der abschließenden 4-Byte-Prüfsumme einen 8-Byte-
+  Trailer `ROM1` + uint32 FNV-1a über die gesamte geladene ROM; die
+  Version bleibt 5 (Header-Byte 4).
 - Alte Versionen 1, 2, 3 und 4 werden beim Laden nach v5 konvertiert
   (`deserialize_legacy` je Modul) statt abgelehnt. Die Serializer waren
   append-only; der Konverter liest die historischen Layouts (v1 `385e6ca`,
@@ -983,10 +1015,20 @@ wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
 - Nach dem Laden stehen Bild (Framebuffer + PPU-Position) und Ton
   (ausstehende Samples) sofort identisch bereit; der JS-Adapter leert den
   Audio-Puffer beim `loadState()` nicht mehr.
-- Beim Laden werden Größe, Magic, Version, Kartuschen-Identität (ROM-Bänke
-  und RAM-Größe), Prüfsumme und bei aktivem Boot-ROM-Mapping die passende
-  Boot-ROM geprüft; ein State aus dem Boot-ROM-Pfad ohne passende Boot-ROM
-  wird mit Fehler abgelehnt.
+- Runde 18 prüft beim Laden die ROM-Prüfsumme aus dem Trailer gegen die
+  aktuell geladene ROM: gleiche ROM-Bänke und RAM-Größe reichen nicht, ein
+  State von einem anderen ROM wird mit `save-state belongs to a different ROM
+  (state checksum XXXXXXXX, current ROM checksum YYYYYYYY)` abgelehnt, ohne
+  den laufenden Zustand zu ändern (Backup/Restore). Alte v1–v4-States und
+  v5-Blobs ohne Trailer (Runde 12/Frontend) werden weiter als Legacy erkannt;
+  ein manipulierter Trailer, eine falsche Endprüfsumme oder nachlaufende
+  Bytes scheitern mit `save-state checksum mismatch` bzw. `corrupt
+  save-state`, eine unbekannte Version mit `unsupported save-state version X
+  (expected 5)`.
+- Beim Laden werden Größe, Magic, Version, Kartuschen-Identität (ROM-Bänke,
+  RAM-Größe und ROM-FNV-1a-Trailer), Prüfsumme und bei aktivem Boot-ROM-
+  Mapping die passende Boot-ROM geprüft; ein State aus dem Boot-ROM-Pfad
+  ohne passende Boot-ROM wird mit Fehler abgelehnt.
 - Nicht im State: Serial-Log (wird beim Laden geleert), Serial-Callback,
   Link- und IR-Peer (Host-Verdrahtung), Rumble-Callback sowie die
   Host-Zeitbasis der RTC (die Uhr läuft beim Laden mit der neuen Host-Zeit
@@ -1106,8 +1148,10 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   Ring-Validierung, Delay 128 T, Marker und Disconnect), PCM12/PCM34,
   CGB-Doppeltempo-Echo-ROMs, die 3-/4-Kern-Ringe im Frontend
   (`link-cable.test.mjs`) und die Runde-14-ROMs. Runde 17 ergänzt
-  `tests/gb/compatRunner.test.js` (alle 53 eigenen ROMs × 300 Frames durch
-  `tools/compat.mjs`, synthetische Fehlerfälle und CLI-Exitcodes).
+  `tests/gb/compatRunner.test.js` (alle eigenen ROMs × 300 Frames durch
+  `tools/compat.mjs`, synthetische Fehlerfälle und CLI-Exitcodes). Runde 18
+  erweitert das auf 54 ROMs und rekursive Ordner mit gemischten Endungen und
+  Ordner-Zusammenfassung sowie `tests/gb/bench.test.js` für `tools/bench.mjs`.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -1122,7 +1166,7 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mbc7_test.gb` und `camera_test.gb` (SGB kann ohne Boot-ROM per Schalter
   aktiviert werden, IR braucht zwei gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die dreiundfünfzig ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die vierundfünfzig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests, Browser-Testseite und den
   Kompatibilitätslauf).
 
@@ -1160,28 +1204,41 @@ node tools/compat.mjs ../../tests/roms/gb        # aus systems/gb
 node systems/gb/tools/compat.mjs <ordner> [--frames N] [--json] [--stop-on-error]
 ```
 
-`tools/compat.mjs` lädt jede `.gb`/`.gbc`-Datei im Ordner über die
-C-API des eingecheckten WASM-Cores, lässt sie standardmäßig **300 Frames**
-laufen und gibt eine Tabelle `File | Mapper | Result | Errors` mit
-Zusammenfassung aus. Ergebnisse: `OK`, `FAIL` (Ladefehler, abgeschnittene/
-ungültige Datei, CPU-Lock durch undefinierten Opcode, Endlosschleife im
-Reset-Bereich `$0100–$010F`) und `UNSUPPORTED` (gültiger Header, aber nicht
-implementierter Cartridge-Typ). Optionen: `--frames N`, `--json` (Liste
-`{file, mapper, result, errors}`), `--stop-on-error`, `--help`. Exitcodes:
-0 = alles OK, 1 = mindestens ein FAIL/UNSUPPORTED, 2 = Aufruf-/Ordnerfehler.
-Der Lauf ist ein Smoke-Test (kein Gameplay-/Pixel-/Audio-Vergleich) und
-läuft sequenziell; der JS-Test lässt alle 53 eigenen ROMs 300 Frames durch
-und erwartet 53× OK.
+`tools/compat.mjs` lädt jede `.gb`/`.gbc`-Datei im Ordner und in allen
+Unterordnern (Endungen groß/klein geschrieben) über die C-API des
+eingecheckten WASM-Cores, lässt sie standardmäßig **300 Frames** laufen und
+gibt eine Tabelle `File | Mapper | Result | Errors` mit relativen Pfaden,
+Gesamt-Zusammenfassung und einer Zusammenfassung je Ordner aus. Ergebnisse:
+`OK`, `FAIL` (Ladefehler, abgeschnittene/ungültige Datei, CPU-Lock durch
+undefinierten Opcode, Endlosschleife im Reset-Bereich `$0100–$010F`) und
+`UNSUPPORTED` (gültiger Header, aber nicht implementierter Cartridge-Typ).
+Optionen: `--frames N`, `--json` (Liste `{file, folder, mapper, result,
+errors}`), `--stop-on-error`, `--help`. Exitcodes: 0 = alles OK, 1 =
+mindestens ein FAIL/UNSUPPORTED, 2 = Aufruf-/Ordnerfehler. Der Lauf ist ein
+Smoke-Test (kein Gameplay-/Pixel-/Audio-Vergleich) und läuft sequenziell;
+der JS-Test lässt alle 54 eigenen ROMs 300 Frames durch und erwartet 54× OK.
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **236 Tests, 24927
+Headless-Durchsatzlauf ohne Rendern (WASM):
+
+```sh
+node systems/gb/tools/bench.mjs [--frames N] [--roms <datei|ordner>] [--json]
+```
+
+`tools/bench.mjs` führt CPU, PPU, APU und Cartridge-Logik aus, verwirft aber
+Audio pro Frame und überspringt die Host-Ausgabe (kein Pixel-/Audio-Handoff);
+pro ROM und gesamt werden Millisekunden, Frames/s und Cycles ausgegeben
+(Standard 300 Frames, Ordner `tests/roms/gb`).
+
+Aktueller Teststand (frischer Build, `make -j4 test`): **242 Tests, 25193
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (186102 Byte, `gb_core.mjs` 17152 Byte).
-Root `npm test`: **893 Tests, alle grün** (inkl. der drei neuen GB-Compat-
-Tests in `tests/gb/compatRunner.test.js`; 53 eigene ROMs × 300 Frames);
-`npm test --prefix frontend`: **267 Tests, alle grün** (unverändert, keine
-Frontend-Dateien in Runde 17 angefasst).
+`wasm/gb_core.wasm` neu gebaut (190944 Byte, `gb_core.mjs` 17152 Byte).
+Root `npm test`: **909 Tests, alle grün** (inkl. vier GB-Compat-Tests in
+`tests/gb/compatRunner.test.js` mit 54 eigenen ROMs × 300 Frames,
+rekursiven Ordnern/Endungen/Ordner-Zusammenfassung und zwei
+Benchmark-Tests); `npm test --prefix frontend`: **274 Tests, alle grün**
+(keine Frontend-Dateien in Runde 18 angefasst).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -1374,6 +1431,19 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   Node-Tests für Default 300 Frames, alle 53 ROMs 300 Frames OK, synthetische
   FAIL/UNSUPPORTED-Fälle (zu klein, CPU-Lock, Reset-Loop, Typ 0x99),
   Stop-on-Error, Ordnerfehler und CLI-Exitcodes 0/1/2.
+- `test_round18.cpp`: Runde 18: DIV-Write-/STOP-Frame-Sequencer-Fallflanke
+  normal und im CGB-Doppeltempo (sofortiger Schritt, exakte Position im
+  M-Cycle, kein Doppel-Clock), Sweep-Pace-0-Write deaktiviert Iterationen
+  sofort, erneutes Setzen ungleich 0 lädt Timer neu und berechnet beim
+  nächsten Sweep-Clock, Trigger-Overflow bei Pace 0, Retrigger setzt
+  Sweep-Timer/Shadow/Negate-Flag zurück, Length ohne Enable bleibt erhalten,
+  Length-Enable auf ungeradem Schritt, Envelope-Retrigger-Timer (Schritt 7
+  +1) und Envelope-Neustart nach Stopp, DMG/CGB-Wave-RAM während/nach
+  Wiedergabe, inaktiver Kanal liefert digital 0 an `channel_digital`/PCM,
+  DAC-Off-Fade eines inaktiven Kanals ab analog +15; Save-State-Trailer
+  `ROM1`+ROM-FNV-1a, Ablehnung eines States mit anderem ROM (Zustand
+  unverändert, klare Meldung), manipulierte Prüfsumme; `apu_round18_test.gb`
+  über den Serial-Port (`R18OK`, Marker 0xC010=0x5A).
 - `test_round16.cpp`: Runde 16: PPU (VRAM/OAM-Zugriff bei LCD-Off, LCD-Off
   mitten im Frame setzt LY/Mode/STAT zurück, erster Frame nach LCD-On ohne
   Altlasten, WY-Latch und WX-Änderungen/Retrigger mid-scanline, FIFO-nahes
@@ -1416,7 +1486,7 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-dreiundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+vierundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests, die Browser-Testseite und den Kompatibilitätslauf liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -1446,6 +1516,7 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `ppu_stat_test.gb` | DMG: STAT-Write=0 in Mode 2 löst den DMG-Quirk-IRQ aus (IF Bit 1), in Mode 3 bei LY≠LYC nicht; `STATOK`/`STATNO` |
 | `apu_quirks_test.gb` | DMG: NR52-Power-Bits, Sweep-Overflow deaktiviert CH1 (und neuer Trigger bei niedriger Frequenz reaktiviert), DMG-Wave-Retrigger-Korruption (Byte 0 = Byte 3), DMG-Wave-Zugriffsfenster liefert das aktuelle Byte statt 0xFF; `APU2OK`/`APU2NO` |
 | `apu_amp_lfsr_test.gb` | DMG ohne LCD, vier Phasen mit Marker 0xC000: CH2-Rechteck max. Stereo, CH2 nur links, CH4-Rauschen 15-bit (NR43=0x50), CH4-Rauschen 7-bit (NR43=0x58); C++-Test misst Audio pro Phase (Amplitude, Stereo/Links-Panning, LFSR-Rauschen) und prüft `APU3OK`, Marker 0xC001=0x5A |
+| `apu_round18_test.gb` | DMG (ROM-only): Runde 18 – DIV-Write-Frame-Sequencer-Flanken und Length ohne Enable, Extra-Length-Clock, Sweep-Pace-0/Reload/Overflow bei Trigger, Envelope bis Volumen 0, DMG-Wave-RAM-Sperre während Wiedergabe und Freiheit nach DAC aus; Marker 0xC010=0x5A, `R18OK`/`R18NO` |
 | `oam_dma_test.gb` | DMG: OAM-DMA aus HRAM gestartet (FF46, Busblockade außer HRAM/FF46: ROM/WRAM/VRAM/OAM/IO liefern 0xFF, Writes verworfen), Byte 0x50 = 0x5A aus Quell-WRAM, nach Ende alle 160 Bytes in OAM, verworfene Writes ohne Wirkung; `DMAOK`/`DMANO` |
 | `dma_corners_test.gb` | DMG: OAM-DMA-Neustart per FF46 mitten im Transfer (neue Quelle C3, alte Bytes restlos überschrieben), FF46-Readback; Phase 2 mit VRAM-Quelle 0x80 (nur VRAM/OAM gesperrt, ROM/WRAM/IO les- und schreibbar, verworfener VRAM-Write), Marker 0xC010=0x5A, `DMA2OK`/`DMA2NO` |
 | `cgb_dma_corners_test.gb` | CGB (Flag 0x80): OAM-DMA aus WRAM während HBlank-HDMA (CGB-Busregel: WRAM blockiert, ROM/IO nutzbar), beide Engines vollständig (OAM 0..159, VRAM 0x9800/0x9810), zweiter HDMA-Block per LCD-on, Marker 0xC010=0x5A, `CGBDOK`/`CGBDNO` |
@@ -1508,6 +1579,24 @@ mischt die vier Kanäle direkt inline (Pan/Volume/Duty/Wave-Zustand einmal
 pro Aufruf statt `mix_cycle`/`channel_digital` pro T-Cycle), der PPU-Tick hat
 einen Fast-Path ohne Grenzübertritt, Serial-/DMA-Aufrufe laufen nur bei
 Bedarf.
+
+### Durchsatzlauf Runde 18 (headless, WASM)
+
+Gemessen mit `tools/bench.mjs` (CPU/PPU/APU/Cartridge, ohne Host-Rendering,
+Audio pro Frame verworfen), alte WASM `765c456` und neue WASM im Wechsel,
+je 3 Läufe, Median (Bereiche in Klammern); die VM-Zeit ist stark verrauscht
+(ca. ±20 % zwischen Läufen).
+
+| Lauf | vorher (`765c456`) | nachher (Runde 18) | Änderung |
+| --- | --- | --- | --- |
+| alle 53 bisherigen ROMs × 30 Frames | 3130,5 ms, 507,9 FPS (2459–3172 ms) | 3112,0 ms, 510,9 FPS (2870–3949 ms) | im Rauschen, ≈0 % |
+| `dmg_basic.gb` × 600 Frames | 1652,0 ms, 363,2 FPS | 1598,4 ms, 375,4 FPS | +3 %, Rauschen |
+| `apu_amp_lfsr_test.gb` × 600 Frames | 803,2 ms, 747,0 FPS | 813,5 ms, 737,6 FPS | −1 %, Rauschen |
+
+Ein einzelner Lauf über alle 54 ROMs × 30 Frames (inkl. neuem
+`apu_round18_test.gb`) ergab 3317,8 ms / 488,3 FPS. Insgesamt ist kein
+messbarer Durchsatzverlust durch das exakte DIV-APU-Split-Tick und die
+ROM-Prüfsumme erkennbar; die Änderungen liegen innerhalb der VM-Schwankung.
 
 ## Reifegrad-Check (kommerzielle Titel, nur Klassifizierung)
 
@@ -1643,9 +1732,12 @@ den bekannten Grenzen aufgeführt.
   Fixpunkt-Näherung der Pan-Docs-Formel; die Ausgabe wird mit einem
   Box-Filter über exakte Basistakt-Fenster auf feste 44,1 kHz gebracht
   (keine Sample-Interpolation, kein zusätzliches analoges Tiefpassfilter/
-  Verstärker-Modell). Der DAC-Off-Fade ist eine deterministische lineare
-  Rampe über 1024 Basistakte auf analog 0 (Pan Docs: auf Hardware je nach
-  Modell unterschiedlich); NR52-Power-Off trennt weiterhin sofort. Die
+  Verstärker-Modell). Die DIV-APU-Fallflanke wird innerhalb des M-Cycles per
+  Split-Tick an der exakten Basis-Takt-Position angewandt; direkte
+  `clock_frame_sequencer()`-Aufrufe bleiben diskrete Test-Hooks. Der
+  DAC-Off-Fade ist eine deterministische lineare Rampe über 1024 Basistakte
+  auf analog 0 (Pan Docs: auf Hardware je nach Modell unterschiedlich);
+  NR52-Power-Off trennt weiterhin sofort. Die
   CGB-PCM-Register PCM12/PCM34 (FF76/FF77) gibt es nur im vollen CGB-Modus
   (auf DMG/DMG-Kompatibilität `$FF`). VIN ist ein konfigurierbarer Pegel
   (kein externes Signal), die Zombie-Regeln folgen der Mesen-Tabelle, und
@@ -1754,7 +1846,10 @@ den bekannten Grenzen aufgeführt.
   Host-Zeitoffset, MMM01-Register/Mapping, TAMA5-Register/Memory/RTC-Pages/
   Ablehnungszähler mit Host-Zeitoffset und Camera-Register/Capture-Zähler;
   Runde 10 ergänzt MBC6-Register/Flash-Modus/Programmpuffer/Hidden/Flash
-  (nur bei MBC6). Runde 14 lädt kürzere Runde-12-v5-Blobs weiter (Fade-Felder
+  (nur bei MBC6).   Runde 18 hängt vor der Endprüfsumme `ROM1` + FNV-1a der geladenen ROM an
+  und lehnt States eines anderen ROMs mit klarer Meldung ab; alte v1–v4-
+  und v5-Blobs ohne Trailer werden als Legacy geladen (siehe Save-States).
+  Runde 14 lädt kürzere Runde-12-v5-Blobs weiter (Fade-Felder
   mit Inaktiv-Defaults, siehe Save-States). Runde 13 erweitert den APU-Abschnitt in v5 um den DAC-
   Fade-Zustand (Level/Start/Rest pro Kanal). Runde 14 lädt States aus
   Runde 12 weiter: Die gleiche Version 5 hat dort einen um 40 Byte kürzeren

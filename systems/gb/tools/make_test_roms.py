@@ -1635,6 +1635,164 @@ def make_apu_amp_lfsr_test():
                      ram_size_code=0x00, cgb_flag=0x00, code=code)
 
 
+def make_apu_round18_test():
+    """DMG ROM: round-18 APU edge cases. Exercises DIV-write frame-sequencer
+    edges, length enable/disable, sweep pace 0 and reload, sweep overflow on
+    trigger, envelope reaching volume 0 and DMG wave-RAM locking while active.
+    Prints R18OK on success; marker 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x26)       # APU off
+    a.xor_a(); a.ldh_to(0x04)       # DIV = 0 (DIV-APU bit low)
+    a.ld_a_n(0x80); a.ldh_to(0x26)  # power on with fs_step = 0
+    a.ld_a_n(0x77); a.ldh_to(0x24)  # max volume
+    a.ld_a_n(0xFF); a.ldh_to(0x25)  # all channels both sides
+
+    # --- DIV-write edge + length enable (fs_step 0 -> CH1 length 1 off) ---
+    a.xor_a(); a.ldh_to(0x10)       # NR10 off
+    a.ld_a_n(0x80 | 0x3F); a.ldh_to(0x11)  # duty 50%, length 1
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0xC0 | 0x02); a.ldh_to(0x14)  # trigger + length enable, freq 0x200
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    a.call("div_edge")             # immediate FS step 0 (length)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # --- CH2: trigger at fs_step 1 extra-clocks length 2 -> 1; next edge
+    #     is step 1 (no length), the one after is step 2 (length -> off). ---
+    a.ld_a_n(0x80 | 0x3E); a.ldh_to(0x16)  # length 2
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0xC0 | 0x02); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.call("div_edge")             # step 1: no length
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.call("div_edge")             # step 2: length 1 -> 0, off
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+
+    # --- Length without enable: 4 edges (steps 3..6) leave CH2 on and
+    #     length 1 intact; enabling on odd fs_step 7 extra-clocks it off. ---
+    a.ld_a_n(0x80 | 0x3F); a.ldh_to(0x16)  # length 1
+    a.ld_a_n(0x82); a.ldh_to(0x19)        # trigger, length enable clear
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.call("div_edge")             # step 3
+    a.call("div_edge")             # step 4 (length disabled)
+    a.call("div_edge")             # step 5
+    a.call("div_edge")             # step 6 (length disabled)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_a_n(0x40 | 0x02); a.ldh_to(0x19)  # enable length, no trigger (fs 7)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+
+    # --- Sweep pace 0 disables iterations immediately; writing pace 1 again
+    #     reloads the timer so the next sweep clock calculates 0x300 -> 0x480. ---
+    a.ld_a_n(0x11); a.ldh_to(0x10)  # pace 1, add, shift 1
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x82); a.ldh_to(0x14)  # trigger freq 0x200 -> immediate 0x300
+    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x03); a.jp_nz("fail")
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    a.ld_a_n(0x01); a.ldh_to(0x10)  # pace 0 -> iterations instantly disabled
+    a.call("wait_long")             # > 3 sweep clocks
+    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x03); a.jp_nz("fail")
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    a.ld_a_n(0x11); a.ldh_to(0x10)  # pace 1 reloads immediately
+    a.ld_b_n(20)
+    a.label("poll_outer")
+    a.ld_c_n(0)
+    a.label("poll_inner")
+    a.ldh_from(0x14)
+    a.and_n(0x07)
+    a.cp_n(0x03)
+    a.jr_nz("sweep_changed")
+    a.dec_c()
+    a.jr_nz("poll_inner")
+    a.dec_b()
+    a.jr_nz("poll_outer")
+    a.jp("fail")
+    a.label("sweep_changed")
+    a.cp_n(0x04)                    # exactly one iteration: 0x300 -> 0x480
+    a.jp_nz("fail")
+
+    # --- Trigger with pace 0 and non-zero shift still checks overflow. ---
+    a.xor_a(); a.ldh_to(0x10)
+    a.ld_a_n(0x01); a.ldh_to(0x10)  # pace 0, add, shift 1
+    a.ld_a_n(0xFF); a.ldh_to(0x13)
+    a.ld_a_n(0x87); a.ldh_to(0x14)  # freq 0x7FF -> overflow disables CH1
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # --- Envelope reaching volume 0 leaves the channel enabled. ---
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0x11); a.ldh_to(0x17)  # volume 1, decrease, period 1
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x82); a.ldh_to(0x19)  # trigger, length disabled
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.call("wait_long")             # > one 64 Hz envelope clock
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+
+    # --- DMG wave RAM locked while CH3 active; free after DAC off. ---
+    a.ld_hl_nn(0xFF30)
+    a.ld_b_n(16)
+    a.ld_a_n(0x10)
+    a.label("wave_fill")
+    a.ld_hl_inc_a()
+    a.inc_a()
+    a.dec_b()
+    a.jr_nz("wave_fill")
+    a.ld_a_n(0x80); a.ldh_to(0x1A)  # DAC on
+    a.ld_a_n(0x20); a.ldh_to(0x1C)  # 100%
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x80); a.ldh_to(0x1E)  # trigger, freq 0 (first fetch after 1024 M-cycles)
+    a.ldh_from(0x30); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_n(0xEE); a.ldh_to(0x30)  # ignored while active outside window
+    a.xor_a(); a.ldh_to(0x1A)       # DAC off stops CH3, wave RAM accessible
+    a.ldh_from(0x26); a.and_n(0x04); a.jp_nz("fail")
+    a.ld_a_nn(0xFF30); a.cp_n(0x10); a.jp_nz("fail")
+    a.ld_a_nn(0xFF31); a.cp_n(0x11); a.jp_nz("fail")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "R18OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "R18NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # Wait for the DIV-APU bit (DIV bit 4 = internal counter bit 12) to go
+    # high, then write DIV: the reset creates the falling edge immediately.
+    a.label("div_edge")
+    a.label("div_wait")
+    a.ldh_from(0x04)
+    a.and_n(0x10)
+    a.jr_z("div_wait")
+    a.xor_a()
+    a.ldh_to(0x04)
+    a.ret()
+
+    # ~30.7k M-cycles (about 3.7 sweep intervals / 1.9 envelope clocks).
+    a.label("wait_long")
+    a.ld_b_n(30)
+    a.label("wait_outer")
+    a.ld_c_n(0)
+    a.label("wait_inner")
+    a.dec_c()
+    a.jr_nz("wait_inner")
+    a.dec_b()
+    a.jr_nz("wait_outer")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APU18", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x400)
+
+
 def _link_echo_handler():
     """Serial IRQ handler at 0x0300 shared by both echo ROMs.
     It checks SB against C001, increments C000 and requests a re-arm in C004
@@ -4287,6 +4445,7 @@ def main():
         "ppu_stat_test.gb": make_ppu_stat_test(),
         "apu_quirks_test.gb": make_apu_quirks_test(),
         "apu_amp_lfsr_test.gb": make_apu_amp_lfsr_test(),
+        "apu_round18_test.gb": make_apu_round18_test(),
         "link_echo_master.gb": make_link_echo(True),
         "link_echo_slave.gb": make_link_echo(False),
         "link_echo_cgb_master.gb": make_link_echo(True, True),

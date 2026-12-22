@@ -1274,20 +1274,22 @@ GB_TEST(apu_quirks_sweep_envelope_frame) {
     sw2.write(0x13, 0x00);
     sw2.write(0x14, 0x80 | 0x02);  // freq 0x200 -> trigger calc 0x300
     CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x03);
-    sw2.write(0x10, 0x01);  // pace 0, shift 1: sweep timer still counts
-    for (int i = 0; i < 3; ++i) sw2.clock_frame_sequencer();  // 3rd edge = step 2
-    CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x03);  // period 0: no calculation
-    CHECK_EQ(sw2.read(0x26) & 0x01, 0x01);
-    sw2.write(0x10, 0x11);  // period non-zero again
+    sw2.write(0x10, 0x01);  // pace 0, shift 1: iterations instantly disabled
+    for (int i = 0; i < 40; ++i) {
+        sw2.clock_frame_sequencer();  // many sweep clocks must not calculate
+        CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x03);
+        CHECK_EQ(sw2.read(0x26) & 0x01, 0x01);
+    }
+    sw2.write(0x10, 0x11);  // period non-zero again: timer reloaded to 1
     int sweep_clocks = 0;
     while ((sw2.read(0x14) & 0x07) == 0x03 && sweep_clocks < 20) {
         const int step = sw2.frame_step();
         sw2.clock_frame_sequencer();
         if (step == 2 || step == 6) ++sweep_clocks;
     }
-    // The timer was reloaded with 8 while the period was 0, so the next
-    // calculation occurs after exactly 8 sweep clocks: 0x300 -> 0x480.
-    CHECK_EQ(sweep_clocks, 8);
+    // Pace 0 writes disable sweep iterations immediately; setting a non-zero
+    // pace reloads the timer, so the next sweep clock calculates: 0x300 -> 0x480.
+    CHECK_EQ(sweep_clocks, 1);
     CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x04);
     CHECK_EQ(sw2.read(0x26) & 0x01, 0x01);
 

@@ -270,8 +270,19 @@ void APU::write(uint8_t reg, uint8_t value) {
     switch (off) {
         case 0x00: {  // NR10 sweep
             const bool old_negate = (nr_[0] & 0x08) != 0;
+            const int old_pace = (nr_[0] >> 4) & 7;
             nr_[0] = uint8_t(value & 0x7F);
             const bool new_negate = (nr_[0] & 0x08) != 0;
+            const int new_pace = (nr_[0] >> 4) & 7;
+            if (new_pace == 0) {
+                // Writing pace 0 disables sweep iterations immediately.
+                ch1_.sweep_enabled = 0;
+            } else if (old_pace == 0) {
+                // The sweep timer is reloaded as soon as pace becomes
+                // non-zero again after being zero.
+                ch1_.sweep_enabled = 1;
+                ch1_.sweep_timer = new_pace;
+            }
             if (ch1_.on && old_negate && !new_negate && ch1_.sweep_negate_used) {
                 ch1_.on = 0;
             }
@@ -505,6 +516,7 @@ void APU::sweep_calculate() {
     // the overflow check has an effect.
     if (new_freq > 2047) {
         ch1_.on = 0;
+        ch1_.sweep_enabled = 0;
         return;
     }
     if (step == 0) return;
@@ -517,7 +529,10 @@ void APU::sweep_calculate() {
     // is not written back.
     const int delta2 = new_freq >> step;
     const int next = negate ? new_freq - delta2 : new_freq + delta2;
-    if (next > 2047) ch1_.on = 0;
+    if (next > 2047) {
+        ch1_.on = 0;
+        ch1_.sweep_enabled = 0;
+    }
 }
 
 void APU::trigger_wave() {
@@ -684,6 +699,10 @@ uint8_t APU::wave_digital() const {
 }
 
 uint8_t APU::channel_digital(int index) const {
+    // A disabled channel outputs digital 0 into its (still enabled) DAC; this
+    // also applies to the CGB PCM taps. An inactive DAC is gated by power and
+    // channel state, so introspection here matches the mixer/PCM path.
+    if (!powered_ || !channel_enabled(index)) return 0;
     switch (index) {
         case 0: {
             const uint8_t duty = uint8_t((nr_[0x01] >> 6) & 3);

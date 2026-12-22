@@ -156,9 +156,12 @@ public:
     uint8_t ir_rp() const { return rp_; }
     bool ir_receiving_light() const { return ir_in_light_; }
 
-    // Save-states (binary blob with magic, version and checksum).
+    // Save-states (binary blob with magic, version, ROM checksum and
+    // checksum). Every newly saved state carries the FNV-1a hash of the
+    // complete cartridge ROM; states from another ROM are rejected.
     std::vector<uint8_t> save_state();
     bool load_state(const std::vector<uint8_t>& data, std::string* error = nullptr);
+    uint32_t rom_checksum() const { return rom_checksum_; }
 
     // Battery save file (.sav): cartridge RAM plus a 16-byte RTC trailer for
     // MBC3 RTC cartridges. The frontend persists the returned bytes.
@@ -203,6 +206,7 @@ private:
     uint8_t key1_prepare_ = 0;
     bool stop_switching_ = false;
     bool sgb_hardware_ = false;
+    uint32_t rom_checksum_ = 0;  // FNV-1a of the loaded cartridge ROM
     uint32_t sgb_display_[160 * 144] = {};
     uint8_t rp_ = 0;          // FF56 bits 0 and 6-7
     bool ir_in_light_ = false;  // latched peer LED state (base clock)

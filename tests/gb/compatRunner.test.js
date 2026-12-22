@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -14,12 +15,15 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_BOOT_FRAMES,
+  formatCompatFolderSummary,
   formatCompatJson,
   formatCompatTable,
+  listRomEntries,
   listRomFiles,
   runCompatFile,
   runCompatFolder,
   summarizeCompat,
+  summarizeCompatByFolder,
 } from '../../systems/gb/tools/compat.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -72,14 +76,14 @@ test('GB compat runner: all own test ROMs run 300 frames OK', async () => {
   const expectedFiles = readdirSync(ROM_DIR)
     .filter((name) => /\.(gb|gbc)$/i.test(name))
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
-  assert.equal(expectedFiles.length, 53, 'expected 53 own test ROMs');
+  assert.equal(expectedFiles.length, 54, 'expected 54 own test ROMs');
   const listed = listRomFiles(ROM_DIR).map((path) => basename(path));
   assert.deepEqual(listed, expectedFiles);
 
   const start = performance.now();
   const results = await runCompatFolder(ROM_DIR);  // default 300 frames
   const elapsed = performance.now() - start;
-  assert.equal(results.length, 53);
+  assert.equal(results.length, 54);
   assert.deepEqual(results.map((result) => result.file), expectedFiles);
   for (const result of results) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
@@ -96,11 +100,67 @@ test('GB compat runner: all own test ROMs run 300 frames OK', async () => {
   assert.equal(byName['mmm01_lock_test.gb'].mapper, 'MMM01');
   assert.equal(byName['huc1_test.gb'].mapper, 'HuC1');
   assert.equal(byName['tama5_test.gb'].mapper, 'TAMA5');
-  assert.deepEqual(summarizeCompat(results), { total: 53, ok: 53, fail: 0, unsupported: 0 });
+  assert.deepEqual(summarizeCompat(results), { total: 54, ok: 54, fail: 0, unsupported: 0 });
   const table = formatCompatTable(results);
-  assert.match(table, /53 ROM\(s\): 53 OK, 0 FAIL, 0 UNSUPPORTED/);
-  assert.ok(elapsed < 120000, `53-ROM compat run took ${elapsed.toFixed(0)} ms`);
-  console.log(`GB compat runner: 53 ROMs x 300 frames in ${elapsed.toFixed(0)} ms`);
+  assert.match(table, /54 ROM\(s\): 54 OK, 0 FAIL, 0 UNSUPPORTED/);
+  assert.ok(elapsed < 150000, `54-ROM compat run took ${elapsed.toFixed(0)} ms`);
+  console.log(`GB compat runner: 54 ROMs x 300 frames in ${elapsed.toFixed(0)} ms`);
+});
+
+test('GB compat runner: recursive folders, mixed-case extensions and per-folder summary', async () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(join(dir, 'sub', 'nested'), { recursive: true });
+    copyFileSync(join(ROM_DIR, 'dmg_basic.gb'), join(dir, 'Root.GB'));
+    copyFileSync(join(ROM_DIR, 'dmg_basic.gb'), join(dir, 'sub', 'One.GbC'));
+    copyFileSync(join(ROM_DIR, 'dmg_basic.gb'), join(dir, 'sub', 'nested', 'Two.gb'));
+    writeFileSync(join(dir, 'ignore.txt'), 'not a ROM');
+    writeFileSync(join(dir, 'sub', 'notes.gb.txt'), 'not a ROM either');
+
+    const entries = listRomEntries(dir);
+    const expectedNames = ['Root.GB', 'sub/nested/Two.gb', 'sub/One.GbC'];
+    assert.deepEqual(entries.map((entry) => entry.relativePath), expectedNames);
+    assert.deepEqual(entries.map((entry) => entry.folder), ['.', 'sub/nested', 'sub']);
+    assert.deepEqual(listRomFiles(dir), entries.map((entry) => entry.path));
+
+    const results = await runCompatFolder(dir, { frames: 2 });
+    assert.deepEqual(
+      results.map((result) => [result.file, result.folder]),
+      [['Root.GB', '.'], ['sub/nested/Two.gb', 'sub/nested'], ['sub/One.GbC', 'sub']],
+    );
+    for (const result of results) {
+      assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
+      assert.equal(result.framesRun, 2);
+    }
+    assert.deepEqual(summarizeCompat(results), { total: 3, ok: 3, fail: 0, unsupported: 0 });
+    assert.deepEqual(summarizeCompatByFolder(results), [
+      { folder: '.', total: 1, ok: 1, fail: 0, unsupported: 0 },
+      { folder: 'sub', total: 1, ok: 1, fail: 0, unsupported: 0 },
+      { folder: 'sub/nested', total: 1, ok: 1, fail: 0, unsupported: 0 },
+    ]);
+    const summary = formatCompatFolderSummary(results);
+    assert.match(summary, /\.: 1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+    assert.match(summary, /sub: 1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+    assert.match(summary, /sub\/nested: 1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+    const table = formatCompatTable(results);
+    assert.match(table, /Per-folder summary:/);
+    assert.match(table, /\.: 1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+    assert.match(table, /sub\/nested: 1 ROM\(s\): 1 OK, 0 FAIL, 0 UNSUPPORTED/);
+    assert.deepEqual(
+      JSON.parse(formatCompatJson(results)).map((entry) => entry.folder),
+      ['.', 'sub/nested', 'sub'],
+    );
+
+    const cli = spawnSync(process.execPath, [SCRIPT, dir, '--frames', '1', '--json'], {
+      encoding: 'utf8',
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    const parsed = JSON.parse(cli.stdout);
+    assert.deepEqual(parsed.map((entry) => entry.file), expectedNames);
+    assert.deepEqual(parsed.map((entry) => entry.folder), ['.', 'sub/nested', 'sub']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('GB compat runner: failures, unsupported mappers, usage errors and CLI exit codes', async () => {
