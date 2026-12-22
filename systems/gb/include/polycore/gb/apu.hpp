@@ -88,6 +88,9 @@ public:
     }
 
     void serialize(StateIO& s);
+    // Round-12 v5 layout: identical to serialize(), but without the three
+    // DAC fade arrays added in round 13. Used to load old v5 save-states.
+    void serialize_round12_v5(StateIO& s);
     // Loads APU state from old layouts 1/2/31-33/4.
     void deserialize_legacy(StateIO& s, int layout);
 
@@ -183,6 +186,7 @@ private:
     void clock_square(SquareChannel& ch);
     void clock_wave();
     void clock_noise();
+    void serialize_impl(StateIO& s, bool include_dac_fade);
     void start_dac_fade(int index);
     void clear_dac_state();
 };

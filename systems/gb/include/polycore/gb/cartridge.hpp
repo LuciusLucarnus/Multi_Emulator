@@ -221,7 +221,7 @@ public:
     uint16_t rom_bank_low() const;   // bank mapped at 0x0000-0x3FFF
     uint16_t rom_bank_high() const;  // bank mapped at 0x4000-0x7FFF
     uint8_t ram_bank_selected() const;
-    bool ram_enabled() const { return ram_enable_; }
+    bool ram_enabled() const { return mapper_ == Mapper::HuC1 ? true : ram_enable_; }
 
     std::vector<uint8_t>& ram() { return ram_; }
     const std::vector<uint8_t>& ram() const { return ram_; }

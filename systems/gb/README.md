@@ -6,15 +6,29 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`, Runde 13 (offene Sound-/Link-Punkte:
-CGB-PCM12/PCM34 als direkte Digital-Taps, DAC-Off mit kurzer 1024-Takt-Rampe
-statt Sprung auf 0, modellspezifischer Hochpass (DMG 0.999958 / CGB
-0.998943) mit DC-Abfall und Box-Filter über exakte Basistakt-Fenster in
-Normal- und Doppeltempo; Serial mit konfigurierbarer Kabelverzögerung,
-gepufferten Taktflanken vor dem Arming, 3-/4-Kern-Ring und CGB-Schnelltakt
-mit DMG-Partner nach Pan Docs (262144 Hz läuft, 524288 Hz im Doppeltempo
-über der 500-kHz-Grenze); neue CGB-Doppeltempo-Echo-ROMs
-`link_echo_cgb_master.gb`/`link_echo_cgb_slave.gb`; Runde-13-Tests).
+Stand: Branch `freebuff/gb-core`, Runde 14 (Runde-13-Punkte: CGB-PCM12/
+PCM34 als direkte Digital-Taps, DAC-Off mit kurzer 1024-Takt-Rampe statt
+Sprung auf 0, modellspezifischer Hochpass (DMG 0.999958 / CGB 0.998943) mit
+DC-Abfall und Box-Filter über exakte Basistakt-Fenster in Normal- und
+Doppeltempo; Serial mit konfigurierbarer Kabelverzögerung, gepufferten
+Taktflanken vor dem Arming, 3-/4-Kern-Ring und CGB-Schnelltakt mit
+DMG-Partner nach Pan Docs (262144 Hz läuft, 524288 Hz im Doppeltempo über
+der 500-kHz-Grenze); CGB-Doppeltempo-Echo-ROMs
+`link_echo_cgb_master.gb`/`link_echo_cgb_slave.gb`).
+Runde 14 brachte die Rückwärtskompatibilität von Save-State v5 zu Runde 12
+(fehlende DAC-Fade-Felder werden mit inaktivem Fade-Zustand belegt, Test mit
+eingefrorenem Runde-12-Blob `tests/fixtures/round12_v5_state.bin`),
+Timer-Härtung (DIV-Reset-Fallflanke für jede Taktquelle, TAC-Umschalt- und
+Enable/Disable-Flanken, Überlauf/Reload über eine TAC-Flanke und exakte
+4-Takt-Verzögerung), PPU-/Timing-Randfälle (LYC-Matches auf den
+VBlank-Zeilen 145–153, LYC=153, LYC=0 auf Zeile 153 Dot 4, LYC=0 im ersten
+Frame nach LCD-on sowie OAM-/STAT-Flanken im CGB-Doppeltempo), HDMA-Neustart
+mit Bit 7 = 1 und neuer Blockzahl aus Mode 0/Mode 2, korrigiertes HuC1-
+Banking (festes Low-Fenster, 6-Bit-BANK1, immer aktives 4-Bank-RAM, IR über
+Low-Nibble 0x0E) und MBC7-Gate-Reset (Gate 1 schließt Gate 2), dazu neue
+ROMs `timer_corners_test.gb` und `lyc_vblank_test.gb`.
+Runde 13 brachte PCM12/PCM34 als direkte Digital-Taps, DAC-Off-Rampe,
+HPF/Box-Filter, Link-Delay/Buffer/Ring und CGB-Doppeltempo-Link.
 Runde 12 brachte die APU-Härtung gegen Pan Docs (Frame-Sequencer-Raten
 512/256/128/64 Hz, Envelope-Reset, Sweep Schritt 0 mit Overflow-Prüfung
 ohne Writeback, korrigierte Noise-LFSR-Polarität Bit 0 = 1 liefert Volume,
@@ -80,7 +94,9 @@ systems/gb/
     ├── test_round10.cpp         MBC6, Legacy-Save-State-Konverter, Timing-ROM
     ├── test_round11.cpp         GBC-Farbkorrektur, Doppeltempo/HDMA, CGB-Priorität/Paletten, Boot-Register
     ├── test_round12.cpp         APU-Bausteine exakt, Amplituden-/LFSR-ROM, Link-Timing/-IRQ/-Echo-ROM
-    └── test_round13.cpp         PCM12/34, DAC-Fade/HPF/Box-Filter, Link-Delay/Buffer/Ring, CGB-Doppeltempo-Link
+    ├── test_round13.cpp         PCM12/34, DAC-Fade/HPF/Box-Filter, Link-Delay/Buffer/Ring, CGB-Doppeltempo-Link
+    ├── test_round14.cpp         Save-State-v5-Runde-12-Fixture, Timer-/PPU-Randfälle, HDMA-Neustart, HuC1/MBC7, neue ROMs
+    └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
 ## Was implementiert ist
@@ -126,6 +142,9 @@ systems/gb/
   Ein Schreibzugriff mit Bit 7 = 0 bricht HDMA ab (inkl. laufendem Block),
   die verbleibende Blockzahl bleibt für ein späteres Fortsetzen mit den
   erhaltenen Quell-/Zieladressen stehen (Status `0x80 | (Blöcke-1)`);
+  ein Schreibzugriff mit Bit 7 = 1 während eines aktiven HBlank-Transfers
+  startet ihn mit der neuen Blockzahl (Bits 0–6) und den aktuellen
+  Quell-/Zieladressen neu (in Mode 0 sofort, sonst ab dem nächsten HBlank);
   ein Zielüberlauf über 0x9FFF beendet den Transfer mit Status `$FF`.
   Startet HBlank-HDMA bereits in Mode 0, beginnt der Block sofort; bei
   ausgeschaltetem LCD läuft genau ein Block und danach erst wieder nach
@@ -574,7 +593,8 @@ wird:
 - MBC7 (Typ 0x22, komplett): 7-Bit-ROM-Bank (128 Bänke, Bank 0 erlaubt),
   16-Bank-Registerfenster A000–AFFF statt Cart-RAM (`ram_bytes = 0`),
   freigeschaltet nur wenn 0x0000 = 0x0A und 0x4000 Bit 6/3-Muster 0x40
-  bzw. 0x48 geschrieben wurde (Maske 0xF7). Beschleunigungssensor: Register
+  bzw. 0x48 geschrieben wurde (Maske 0xF7); ein Schließen von Gate 1 (Wert
+  ungleich 0x0A) setzt auch Gate 2 zurück. Beschleunigungssensor: Register
   0 (0x55) löscht X/Y auf 0x8000 und das Latch-Flag, Register 1 (0xAA)
   latcht einmalig bis zum nächsten Clear über einen Host-Callback
   (`set_accelerometer_callback`/`gb_set_accelerometer_callback`, liefert
@@ -612,15 +632,18 @@ wird:
   Register, Flash-Modi inkl. Programmpuffer, Hidden und Flash. Header setzt
   RAM/Batterie, Mapper-ID 12, Debug-Bits 12–14 in `[10]` (Flash aktiv,
   `/WP`/Schreibfreigabe, Sektor-0-Protect).
-- HuC1 (Typ 0xFF): MBC1-Banking (5-Bit-BANK1, 2-Bit-BANK2, Bank-0→1-Regel,
-  Modes 0/1, 32 KiB RAM in 4 Bänken), Schreibzugriff auf 0x0000–0x1FFF mit
-  Low-Nibble 0x0E schaltet den IR-Stub ein, 0x0A zurück in den RAM-Modus.
-  IR-Fenster ist wie beim HuC1 der Bereich A000–BFFF (Abweichung zum
-  Wunsch „FFxx“: HuC1 hat kein FFxx-Register; Register-Port liegt im
-  Cart-RAM-Fenster): Lesen liefert `0xC0 | Empfängerlicht`, Schreiben setzt
-  Bit 0 = LED. Zustand (`huc1_ir_mode/led/light`, Setter für das
-  Empfängerlicht) steckt im Save-State; Sender sendet keine echten
-  IR-Impulse.
+- HuC1 (Typ 0xFF): Low-Fenster 0x0000–0x3FFF fest auf ROM-Bank 0; High-Fenster
+  mit 6-Bit-BANK1 (0x2000–0x3FFF, Maske 0x3F, Bank 0 ist selektierbar, keine
+  0→1-Regel). 0x4000–0x5FFF wählt die RAM-Bank (2 Bit, 4 Bänke = 32 KiB) und
+  wird nicht von einem Mode-Bit beeinflusst; 0x6000–0x7FFF wird ignoriert.
+  Cart-RAM ist immer zugänglich (kein RAM-Enable-Gate). Schreibzugriff auf
+  0x0000–0x1FFF mit Low-Nibble 0x0E schaltet den IR-Stub ein, jeder andere
+  Wert schaltet zurück in den RAM-Modus. IR-Fenster ist wie beim HuC1 der
+  Bereich A000–BFFF (Abweichung zum Wunsch „FFxx“: HuC1 hat kein
+  FFxx-Register; Register-Port liegt im Cart-RAM-Fenster): Lesen liefert
+  `0xC0 | Empfängerlicht`, Schreiben setzt Bit 0 = LED. Zustand
+  (`huc1_ir_mode/led/light`, Setter für das Empfängerlicht) steckt im
+  Save-State; Sender sendet keine echten IR-Impulse.
 - HuC3 (Typ 0xFE): 7-Bit-ROM-Bank (Bank 0 erlaubt), 4-Bit-RAM-Bank
   (32 KiB), Mode-Register in 0x0000–0x1FFF: 0x00 Read-only-RAM,
   0x0A Read/Write-RAM, 0x0B Command-Write (Mailbox: High-Nibble 0–7 =
@@ -931,7 +954,7 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mbc7_test.gb` und `camera_test.gb` (SGB braucht eine Boot-ROM, IR zwei
   gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die zweiundvierzig ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die vierundvierzig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
@@ -960,11 +983,11 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **199 Tests, 22538
+Aktueller Teststand (frischer Build, `make -j4 test`): **210 Tests, 22931
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (171821 Byte, `gb_core.mjs` 16884 Byte).
+`wasm/gb_core.wasm` neu gebaut (172375 Byte, `gb_core.mjs` 16884 Byte).
 `npm test --prefix frontend` (Frontend in dieser Runde nicht angefasst):
 **160 von 163 Tests grün** (Stand Runde 11); die 3 alten Tests in
 `frontend/tests/gb-adapter.test.mjs` erwarten noch die frühere Ablehnung
@@ -1046,8 +1069,9 @@ Testabdeckung:
   (positive Slots/erased, Logo-/Checksummen-Fehler, falscher Slot 2/3,
   Spiegel-Overdump 256 KiB/512 KiB, >8 KiB RAM abgelehnt, RAM-loses Layout,
   MBC1M-ROM) und Runde-8-C-API inkl. Debug-Flags.
-- `test_round9.cpp`: HuC1 (MBC1-Banking, 4 RAM-Bänke, IR-Mode/Stub,
-  Save-State), HuC3 (ROM/RAM-Banking, Modes 0/0A/05/0B/0C/0D/0E, Semaphore,
+- `test_round9.cpp`: HuC1 (festes Low-Fenster Bank 0, 6-Bit-BANK1 inkl.
+  Bank 0 und 0→keine-Regel, 4 RAM-Bänke ohne Enable-Gate, 0x6000 ignoriert,
+  IR-Mode 0x0E/andere Werte, Save-State), HuC3 (ROM/RAM-Banking, Modes 0/0A/05/0B/0C/0D/0E, Semaphore,
   RTC-Latch/Read/Write, Kommando-Byte-Layout, IR-Stub, `.sav`-Trailer mit
   Host-Zeit-Abgleich, Save-State mit RTC-Offset), MMM01 (Footer-Header,
   Boot-Mapping, Unlock/Mapping, Bank-Bits, Bank-0-Regel, Masken, RAM-Bänke,
@@ -1080,9 +1104,10 @@ Testabdeckung:
   Kompatibilitätsmodus (VBK `$FE`, gesperrte CGB-Register, BCPD/OCPD ohne
   Auto-Increment), Post-Boot-Register ohne Boot-ROM (CPU CGB/Compat/DMG,
   JOYP, SC, DIV, IF, LCDC, BGP/OBP, APU-Tabelle, KEY1/VBK/HDMA/RP/SVBK,
-  BCPS/OCPS, Paletten-RAM); HDMA/GDMA (Registermasken, write-only, Start
+  BCPS/OCPS, Paletten-RAM); HDMA/GDMA   (Registermasken, write-only, Start
   in Mode 0/LCD aus/VBlank, HALT-Pause, Abbruch/Fortsetzen mit erhaltenen
-  Adressen, Zielüberlauf, Doppeltempo-Timing); Doppeltempo-Timing
+  Adressen, Neustart mit Bit 7 = 1 und neuer Blockzahl, Zielüberlauf,
+  Doppeltempo-Timing); Doppeltempo-Timing
   (8200/4100 Basis-Dots, DIV/TIMA-Raten normal/doppelt) und
   `gbc_quality_test.gb`.
 - `test_round12.cpp`: Runde 12: Frame-Sequencer exakt (Length 64/256 Schritte
@@ -1111,6 +1136,24 @@ Testabdeckung:
   CGB-Schnelltakt mit DMG-Partner (262144 Hz klappt, 524288 Hz im
   Doppeltempo taktet DMG nicht), zwei CGB-Kerne im Doppeltempo (genau 32
   M-Cycles für ein Schnelltakt-Byte) und die CGB-Doppeltempo-Echo-ROMs.
+- `test_round14.cpp`: Runde 14: Save-State-v5-Rückwärtskompatibilität mit
+  eingefrorenem Runde-12-Blob (Laden, Resave exakt +40 Byte, Roundtrip,
+  laufende Audio-Erzeugung, kaputter/überhängender v5-State wird abgelehnt
+  und der vorherige Zustand exakt wiederhergestellt), Timer (DIV-Reset-
+  Fallflanke für alle vier Taktquellen, TAC-Umschalt-/Disable-/Enable-
+  Flanken, Überlauf über TAC-Flanke mit 4-Takt- Reload-Verzögerung, normaler
+  Überlauf-/Reload-Zeitpunkt), PPU (LYC=150/153 in VBlank, LYC=153-LY-Umschlag
+  bei Dot 4, LYC=0-Match auf Zeile 153 statt Zeile 0, erster Frame nach
+  LCD-on mit LYC=0, OAM-/STAT-Flanken-Timing normal vs. CGB-Doppeltempo
+exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
+  LCD aus, HBlank-Abbruch mit erhaltenen Adressen, Neustart während aktivem
+  Transfer mit neuer Blockzahl in Mode 0 sofort und in Mode 2 erst zum
+  nächsten HBlank), HuC1-Kornerfälle (Bankmaske/Bank 0, Low-Fenster fest,
+  0x6000 ignoriert, RAM ohne Enable, IR-Umschaltung, Save-State) und MBC7
+  (Gate-1-Reset von Gate 2, Latch einmalig/Clear, Rumble, Pin-Register,
+  EWEN-Schutz, Leading-Zeros, Dummy-0, Sequential Read, CS-Abbruch, ERAL/
+  WRAL, Save-State mitten in der READ-Datenphase) sowie die System-ROMs
+  `timer_corners_test.gb` und `lyc_vblank_test.gb`.
 - `test_system.cpp`: komplette Maschine mit den unten beschriebenen
   Test-ROMs, Post-Boot-Zustand, Joypad-Eingaben, Doppeltempo (ROM-Test,
   CPU-Cycles/Befehle pro Frame ~2×, Timer/DIV pro PPU-Dot 2×, Serial-Transfers
@@ -1140,7 +1183,7 @@ Testabdeckung:
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-zweiundvierzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+vierundvierzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -1182,7 +1225,9 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `ir_test.gb` | CGB (Flag 0xC0): Rolle per Start-Taste, Master sendet 0xA5 und erwartet Echo 0x5A, Slave empfängt 0xA5 und echot `~0xA5` = 0x5A, Marker 0xC000/0xC001/0xC010, `IROK`/`IRNO` |
 | `stop_test.gb` | DMG: setzt Marker 0xC000=1, führt `STOP` aus (Halt bis Joypad-Flanke), schreibt danach 0xC001=0x5A und Marker 0xC010, `STOPOK` |
 | `mbc1m_test.gb` | 1 MiB MBC1M mit vier gültigen Slot-Headern und synthetischem Logo, Bankmarker bei Offset 0x800 pro Bank: prüft 4-Bit-BANK1/Bit-4 ignoriert, BANK2-Bits im High-Fenster, 8-KiB-RAM-Spiegelung, Marker 0xC010=0x5A, `MBC1MOK`/`MBC1MNO` |
-| `huc1_test.gb` | 64 KiB HuC1 (0xFF): MBC1-Bänke 2/0→1/3, Mode-1-RAM-Bänke 0/2, IR-Modus 0x0E (Read `0xC1` bei Host-Licht, LED-Write, Rückkehr 0x0A), Marker 0xC010=0x5A, `HUC1OK`/`HUC1NO` |
+| `huc1_test.gb` | 64 KiB HuC1 (0xFF): Low-Fenster fest Bank 0, High-Fenster Bänke 2/0/3 und 6-Bit-Maske (0x20 → Bank 0), RAM-Bänke 0/2/3 ohne Enable-Gate, 0x6000 ignoriert, IR-Modus 0x0E (Read `0xC1` bei Host-Licht, LED-Write, Rückkehr per Wert ≠ 0x0E), Marker 0xC010=0x5A, `HUC1OK`/`HUC1NO` |
+| `timer_corners_test.gb` | DMG (ROM-only): Timer-Eckenfälle über DIV-Polling – DIV-Reset-Fallflanke auf Modus 0 (TIMA 0xFF → Overflow → Reload/IRQ), TAC-Disable-Flanke, Enable bei hohem Signal ohne Increment, TAC-Flanke mit TIMA=0xFF → Overflow/Reload TMA; Marker 0xC010=0x5A, `TIMEROK`/`TIMERNO` |
+| `lyc_vblank_test.gb` | DMG (ROM-only): LY/LYC-Eckenfälle – STAT-LYC-IRQ auf Zeile 150 und 153, LY=153 → LY=0 bei Dot 4, LYC=0-Match noch in Zeile 153 (Modus 1) statt bei Zeile 0; Marker 0xC010=0x5A, `LYCOK`/`LYCNO` |
 | `huc3_test.gb` | 64 KiB HuC3 (0xFE): Bank 2/0, RAM-Bänke 0/2, Mode-0-Read-only, Semaphore, RTC-Latch/Read (Index + Kommando 0x10), Schreiben 45 min/2 Tage (0x30..), Apply 0x61, IR-Stub, Marker 0xC010=0x5A, `HUC3OK`/`HUC3NO` |
 | `mmm01_test.gb` | 512 KiB MMM01 mit Footer-Header (Bänke 30/31 booten), Boot-Loader kopiert die Routine nach WRAM 0xC200: Boot-Mapping, Config vor Mapping, Unlock 0x40, Bank-Low/Bank-0-Regel, RAM-Bank 5/4, Marker 0xC010=0x5A, `MMM01OK`/`MMM01NO` |
 | `tama5_test.gb` | 64 KiB TAMA5 (0xFD): Status 0xF1, ROM-Bänke 2/3/1 über Register 0/1, 32-Byte-Memory Write/Read, RTC-Timer (2000-01-02 03:04:05 UTC), Alarm-/Free-Page, MCU Get/Set Minutes, zwei Ablehnungen (Mode 3, Kommando 0x43), Marker 0xC010=0x5A, `TAMA5OK`/`TAMA5NO` |
@@ -1385,7 +1430,8 @@ jenseits zweier gekoppelter Instanzen.
   gehärteter MBC1M-Erkennung), MBC2, MBC3 (+RTC), MBC5 (9-Bit-ROM-Bank,
   4-Bit-RAM-Bank, Rumble-Bit mit Getter/Callback), MBC7 (7-Bit-Bank,
   Registerfenster, Sensor-Callback/Getter, 93C56-EEPROM, Rumble-Bit), HuC1
-  (MBC1-Banking + IR-Stub im Fenster A000–BFFF), HuC3 (Banking, Mode-/RTC-/
+  (festes Low-Fenster, 6-Bit-BANK1, 4-Bank-RAM ohne Gate, IR-Stub im Fenster
+  A000–BFFF), HuC3 (Banking, Mode-/RTC-/
   IR-Register, Host-Zeit), MMM01 (Footer-Header, Boot-Mapping, Unlock- und
   Maskenregister, bis 1 MiB), TAMA5 (4-Bit-Ports, ROM-Banken, 32-Byte-Memory,
   RTC-Timer/Alarm/Free-Pages, MCU-Kommandos, Ablehnung unbekannter Modes),
@@ -1436,10 +1482,15 @@ jenseits zweier gekoppelter Instanzen.
   Host-Zeitoffset, MMM01-Register/Mapping, TAMA5-Register/Memory/RTC-Pages/
   Ablehnungszähler mit Host-Zeitoffset und Camera-Register/Capture-Zähler;
   Runde 10 ergänzt MBC6-Register/Flash-Modus/Programmpuffer/Hidden/Flash
-  (nur bei MBC6). Runde 13 erweitert den APU-Abschnitt in v5 um den DAC-
-  Fade-Zustand (Level/Start/Rest pro Kanal); States aus Runde 12 (gleiche
-  Versionsnummer 5, kürzerer APU-Abschnitt) werden deshalb als corrupt
-  abgelehnt. Nicht Teil des States: Serial-Log (wird beim Laden geleert),
+  (nur bei MBC6). Runde 14 lädt kürzere Runde-12-v5-Blobs weiter (Fade-Felder
+  mit Inaktiv-Defaults, siehe Save-States). Runde 13 erweitert den APU-Abschnitt in v5 um den DAC-
+  Fade-Zustand (Level/Start/Rest pro Kanal). Runde 14 lädt States aus
+  Runde 12 weiter: Die gleiche Version 5 hat dort einen um 40 Byte kürzeren
+  APU-Abschnitt; der Loader erkennt das exakt konsumierte Body-Ende und
+  belegt die fehlenden drei Fade-Arrays mit ruhigem Startzustand (Fade
+  inaktiv, Level/Start/Rest 0), statt den State als corrupt abzulehnen. Der
+  Test nutzt den echten Runde-12-Blob `tests/fixtures/round12_v5_state.bin`.
+  Nicht Teil des States: Serial-Log (wird beim Laden geleert),
   Serial-Callback/Link-/Ring-Peer, Kabelverzögerung, gepufferte/unterwegs
   befindliche Taktflanken, Rumble-/Accelerometer-/Camera-Callback
   (Host-Verdrahtung) sowie die Callback-freie Host-Zeitbasis (MBC3 zählt ab

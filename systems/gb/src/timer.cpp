@@ -53,10 +53,16 @@ void Timer::write(uint8_t reg, uint8_t value) {
         case 2:
             tma_ = value;
             break;
-        case 3:
+        case 3: {
+            // Changing the clock source or disabling TAC can create a falling
+            // edge on the selected bit and clock TIMA once (Pan Docs).
+            const bool old_signal = (tac_ & 0x04) ? (selected_bit() != 0) : false;
             tac_ = uint8_t(value & 0x07);
-            prev_signal_ = (tac_ & 0x04) ? selected_bit() : 0;
+            const bool new_signal = (tac_ & 0x04) ? (selected_bit() != 0) : false;
+            if (old_signal && !new_signal) increment_tima();
+            prev_signal_ = new_signal ? 1 : 0;
             break;
+        }
         default:
             break;
     }
