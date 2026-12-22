@@ -37,7 +37,9 @@
  *   PAL/Dendy) uses the measured 2C02 attenuation: each active emphasis bit
  *   darkens the two non-emphasized RGB channels by 16 % (factor 0.84) per
  *   bit, and columns $xE/$xF are unaffected. Greyscale masking ($30) is
- *   applied first and emphasis is applied independently of it.
+ *   applied first and emphasis is applied independently of it. Both effects
+ *   also apply to the backdrop/forced-blank output when rendering is off
+ *   (including the $3F00-$3FFF VRAM-address backdrop override).
  * - Background fetches continue when only sprites are enabled (and vice
  *   versa); pixel output masks disabled layers.
  *
@@ -110,6 +112,7 @@ const EMPTY_CONTEXT = Object.freeze({
 // Precomputed RGB output for all 8 emphasis combinations and 64 palette
 // values (including greyscale-masked values). Avoids temporary arrays in the
 // per-pixel output path while keeping applyEmphasis() unchanged for callers.
+export const EMPHASIS_ATTENUATION = 0.84;
 const EMPHASIS_RGB = (() => {
   const table = new Uint8Array(8 * 64 * 3);
   for (let emphasis = 0; emphasis < 8; emphasis++) {
@@ -122,16 +125,16 @@ const EMPHASIS_RGB = (() => {
         let gg = g;
         let bb = b;
         if (emphasis & 1) {
-          gg *= 0.84;
-          bb *= 0.84;
+          gg *= EMPHASIS_ATTENUATION;
+          bb *= EMPHASIS_ATTENUATION;
         }
         if (emphasis & 2) {
-          rr *= 0.84;
-          bb *= 0.84;
+          rr *= EMPHASIS_ATTENUATION;
+          bb *= EMPHASIS_ATTENUATION;
         }
         if (emphasis & 4) {
-          rr *= 0.84;
-          gg *= 0.84;
+          rr *= EMPHASIS_ATTENUATION;
+          gg *= EMPHASIS_ATTENUATION;
         }
         r = Math.trunc(rr);
         g = Math.trunc(gg);
@@ -693,7 +696,7 @@ export class Ppu {
       // Bit 5 emphasizes green and bit 6 red on PAL/Dendy.
       emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
     }
-    const attenuation = 0.84;
+    const attenuation = EMPHASIS_ATTENUATION;
     let rr = r;
     let gg = g;
     let bb = b;
@@ -713,6 +716,21 @@ export class Ppu {
       gg *= attenuation;
     }
     return [Math.trunc(rr), Math.trunc(gg), Math.trunc(bb)];
+  }
+
+  /**
+   * EMPHASIS_RGB table offset for palette index `colorIndex` (0..31) after
+   * applying the immediate PPUMASK greyscale bit and the three emphasis bits
+   * (with the PAL/Dendy red/green swap). Shared by the dot pipeline and the
+   * standalone renderScanline() helper so forced-blank output matches too.
+   */
+  outputRgbOffset(colorIndex) {
+    const color = this.palette[colorIndex] & ((this.mask & 0x01) ? 0x30 : 0x3f);
+    let emphasis = (this.mask >> 5) & 7;
+    if (emphasis !== 0 && this.timing && this.timing.name && this.timing.name !== 'ntsc') {
+      emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
+    }
+    return (emphasis * 64 + color) * 3;
   }
 
   /** Read a nametable/attribute byte, routing through mapper substitutions when present. */
@@ -1798,14 +1816,7 @@ export class Ppu {
     this._framebufferEncoded = null;
     const fb = this.framebuffer;
     const rowOffset = this.scanline * SCREEN_WIDTH * 4 + x * 4;
-    const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
-    const color = this.palette[colorIndex] & greyscaleMask;
-    let emphasis = (this.mask >> 5) & 7;
-    const timingName = this.timing && this.timing.name;
-    if (emphasis !== 0 && timingName && timingName !== 'ntsc') {
-      emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
-    }
-    const offset = (emphasis * 64 + color) * 3;
+    const offset = this.outputRgbOffset(colorIndex);
     fb[rowOffset] = EMPHASIS_RGB[offset];
     fb[rowOffset + 1] = EMPHASIS_RGB[offset + 1];
     fb[rowOffset + 2] = EMPHASIS_RGB[offset + 2];
@@ -1826,22 +1837,12 @@ export class Ppu {
     const spEnabled = (this.mask & 0x10) !== 0;
     const showBgLeft = (this.mask & 0x02) !== 0;
     const showSpLeft = (this.mask & 0x04) !== 0;
-    const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
-    const palette = this.palette;
-
-    let emphasis = (this.mask >> 5) & 7;
-    const timingName = this.timing && this.timing.name;
-    if (emphasis !== 0 && timingName && timingName !== 'ntsc') {
-      emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
-    }
-
     if (!bgEnabled && !spEnabled) {
       let colorIndex = 0;
       if ((this.v & 0x3f00) === 0x3f00) {
         colorIndex = this.paletteIndex(this.v & 0x1f);
       }
-      const color = palette[colorIndex] & greyscaleMask;
-      const base = (emphasis * 64 + color) * 3;
+      const base = this.outputRgbOffset(colorIndex);
       const r = EMPHASIS_RGB[base];
       const g = EMPHASIS_RGB[base + 1];
       const b = EMPHASIS_RGB[base + 2];
@@ -1986,9 +1987,8 @@ export class Ppu {
         }
       }
 
-      const color = palette[colorIndex] & greyscaleMask;
       const offset = rowOffset + x * 4;
-      const rgbOffset = (emphasis * 64 + color) * 3;
+      const rgbOffset = this.outputRgbOffset(colorIndex);
       fb[offset] = EMPHASIS_RGB[rgbOffset];
       fb[offset + 1] = EMPHASIS_RGB[rgbOffset + 1];
       fb[offset + 2] = EMPHASIS_RGB[rgbOffset + 2];

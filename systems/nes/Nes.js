@@ -69,7 +69,7 @@ export const CONTROLLER_BUTTONS = Object.freeze({
 export class Nes {
   /**
    * @param {import('./NesCartridge.js').NesCartridge} cartridge
-   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object, headless?: boolean, renderPixels?: boolean, rewind?: boolean|{seconds?: number, capacity?: number}, rewindSeconds?: number}} [options]
+   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object, headless?: boolean, renderPixels?: boolean, rewind?: boolean|{seconds?: number, capacity?: number, frames?: number}, rewindSeconds?: number, rewindFrames?: number}} [options]
    */
   constructor(cartridge, options = {}) {
     if (!cartridge || cartridge.system !== 'nes') {
@@ -130,16 +130,23 @@ export class Nes {
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
     this.rewind = null;
+    const rewindOptions = typeof options.rewind === 'object' && options.rewind !== null ? options.rewind : {};
+    const rewindFramesOption = Number.isFinite(options.rewindFrames)
+      ? options.rewindFrames
+      : Number.isFinite(rewindOptions.frames)
+        ? rewindOptions.frames
+        : undefined;
     this._rewindOptions = {
       enabled: options.rewind !== false && options.rewindSeconds !== 0,
       seconds: Number.isFinite(options.rewindSeconds)
         ? options.rewindSeconds
-        : typeof options.rewind === 'object' && options.rewind !== null && Number.isFinite(options.rewind.seconds)
-          ? options.rewind.seconds
+        : Number.isFinite(rewindOptions.seconds)
+          ? rewindOptions.seconds
           : DEFAULT_REWIND_SECONDS,
-      capacity: typeof options.rewind === 'object' && options.rewind !== null && Number.isFinite(options.rewind.capacity)
-        ? options.rewind.capacity
+      capacity: Number.isFinite(rewindOptions.capacity)
+        ? rewindOptions.capacity
         : undefined,
+      frames: rewindFramesOption,
     };
 
     this.ppu.onNmi = () => this.cpu.nmi();
@@ -201,11 +208,17 @@ export class Nes {
     if (this._rewindOptions.enabled) this.enableRewind(this._rewindOptions);
   }
 
-  /** Turn on the rewind ring buffer (default: 5 seconds of state). */
+  /**
+   * Turn on the rewind ring buffer (default: 5 seconds of state).
+   * Pass `frames` for a fixed snapshot length independent of fps/region,
+   * `capacity` as a raw snapshot count, or `seconds` for an fps-based length.
+   * Precedence: frames > capacity > seconds. See Rewind.js for memory notes.
+   */
   enableRewind(options = {}) {
     const config = {
       seconds: Number.isFinite(options.seconds) ? options.seconds : DEFAULT_REWIND_SECONDS,
       capacity: Number.isFinite(options.capacity) ? options.capacity : undefined,
+      frames: Number.isFinite(options.frames) ? options.frames : undefined,
     };
     this.rewind = new RewindBuffer(this, config);
     return this.rewind;
@@ -231,7 +244,9 @@ export class Nes {
   }
 
   getRewindInfo() {
-    return this.rewind ? this.rewind.info() : { enabled: false, capacity: 0, frames: 0, canRewind: false, seconds: 0 };
+    return this.rewind
+      ? this.rewind.info()
+      : { enabled: false, capacity: 0, frames: 0, canRewind: false, seconds: 0, fixedFrames: null };
   }
 
   reset() {
@@ -652,8 +667,19 @@ export class Nes {
     return this.timing.fps;
   }
 
-  /** Snapshot of the complete system state (JSON-serializable). */
-  serializeState() {
+  /**
+   * Snapshot of the complete system state (JSON-serializable).
+   * `options.forRewind` lets mappers/cartridges share or use compact typed
+   * arrays for the internal rewind history; normal calls stay JSON-safe.
+   */
+  serializeState(options = {}) {
+    const forRewind = options && options.forRewind === true;
+    const mapperState = forRewind && typeof this.mapper.saveStateForRewind === 'function'
+      ? this.mapper.saveStateForRewind()
+      : this.mapper.saveState();
+    const cartridgeState = forRewind && typeof this.cartridge.saveStateForRewind === 'function'
+      ? this.cartridge.saveStateForRewind()
+      : this.cartridge.saveState();
     return {
       version: 1,
       system: 'nes',
@@ -661,8 +687,8 @@ export class Nes {
       cpu: this.cpu.saveState(),
       ppu: this.ppu.saveState(),
       apu: this.apu.saveState(),
-      mapper: this.mapper.saveState(),
-      cartridge: this.cartridge.saveState(),
+      mapper: mapperState,
+      cartridge: cartridgeState,
       ram: Array.from(this.ram),
       controllers: [...this.controllers],
       strobe: this.strobe,

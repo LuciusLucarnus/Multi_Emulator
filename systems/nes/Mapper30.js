@@ -115,6 +115,9 @@ export class Mapper30 extends Mapper {
     // Flash self-modification is visible through normal PRG reads.
     this.flash = new Uint8Array(cartridge.prgRom);
     this.flashSize = this.flash.length;
+    // Copy-on-write flags for rewind snapshots (see saveStateForRewind).
+    this._flashSharedForRewind = false;
+    this._chrRamSharedForRewind = false;
     // 32 KiB CHR RAM, four 8 KiB banks. If a synthetic ROM supplies CHR ROM,
     // use it as the initial CHR RAM contents for tolerance without changing
     // the writable banked-RAM behavior.
@@ -226,6 +229,20 @@ export class Mapper30 extends Mapper {
 
   flashAddressForCpu(address) {
     return ((this.bankLatch & 0x1f) << 14) | (address & 0x3fff);
+  }
+
+  /** Detach flash before mutation when a rewind snapshot shares the buffer. */
+  prepareFlashMutation() {
+    if (!this._flashSharedForRewind) return;
+    this.flash = this.flash.slice();
+    this._flashSharedForRewind = false;
+  }
+
+  /** Detach CHR RAM before mutation when a rewind snapshot shares the buffer. */
+  prepareChrRamMutation() {
+    if (!this._chrRamSharedForRewind) return;
+    this.chrRam = this.chrRam.slice();
+    this._chrRamSharedForRewind = false;
   }
 
   applyRegister(value) {
@@ -360,6 +377,7 @@ export class Mapper30 extends Mapper {
   completeFlashOperation() {
     const op = this.flashOperation;
     if (op) {
+      this.prepareFlashMutation();
       if (op.type === 'program') {
         if (op.address >= 0 && op.address < this.flashSize) {
           this.flash[op.address] &= op.data & 0xff;
@@ -403,6 +421,7 @@ export class Mapper30 extends Mapper {
   /** Replace the complete flash memory (padded/truncated to flash size). */
   setFlashData(bytes) {
     if (!bytes) return false;
+    this.prepareFlashMutation();
     const input = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
     this.flash.fill(0xff);
     const count = Math.min(input.length, this.flash.length);
@@ -416,6 +435,7 @@ export class Mapper30 extends Mapper {
 
   setChrRamData(bytes) {
     if (!bytes) return false;
+    this.prepareChrRamMutation();
     const input = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
     this.chrRam.fill(0);
     const count = Math.min(input.length, this.chrRam.length);
@@ -431,13 +451,14 @@ export class Mapper30 extends Mapper {
   }
 
   ppuWrite(address, value) {
+    this.prepareChrRamMutation();
     const offset = this.chrBank * 0x2000 + (address & 0x1fff);
     this.chrRam[offset] = value & 0xff;
   }
 
   // --- save states ----------------------------------------------------------
 
-  saveState() {
+  _stateFields(flash, chrRam) {
     return {
       bankLatch: this.bankLatch,
       prgBank: this.prgBank,
@@ -451,9 +472,27 @@ export class Mapper30 extends Mapper {
       flashBusyCycles: this.flashBusyCycles,
       flashOperation: this.flashOperation ? { ...this.flashOperation } : null,
       flashStatusToggle: this.flashStatusToggle,
-      flash: Array.from(this.flash),
-      chrRam: Array.from(this.chrRam),
+      flash,
+      chrRam,
     };
+  }
+
+  saveState() {
+    return this._stateFields(Array.from(this.flash), Array.from(this.chrRam));
+  }
+
+  /**
+   * Rewind variant: stores the 512 KiB flash and 32 KiB CHR RAM as typed
+   * arrays shared copy-on-write with the live mapper. Repeated snapshots
+   * while flash/CHR are unchanged share one buffer (O(1) per frame instead
+   * of O(PRG size) array conversion); the first mutation detaches the live
+   * buffer so older snapshots stay intact. JSON callers keep using
+   * saveState(), which still returns plain arrays.
+   */
+  saveStateForRewind() {
+    this._flashSharedForRewind = true;
+    this._chrRamSharedForRewind = true;
+    return this._stateFields(this.flash, this.chrRam);
   }
 
   loadState(state) {
@@ -483,13 +522,19 @@ export class Mapper30 extends Mapper {
       : null;
     this.flashStatusToggle = this.flashBusy ? (state.flashStatusToggle ? 1 : 0) : 0;
     if (state.flash) {
-      const input = state.flash instanceof Uint8Array ? state.flash : Array.from(state.flash);
+      this.prepareFlashMutation();
+      const input = ArrayBuffer.isView(state.flash) || state.flash instanceof Uint8Array
+        ? state.flash
+        : Array.from(state.flash);
       this.flash.fill(0xff);
       const count = Math.min(input.length, this.flash.length);
       for (let i = 0; i < count; i++) this.flash[i] = input[i] & 0xff;
     }
     if (state.chrRam) {
-      const input = state.chrRam instanceof Uint8Array ? state.chrRam : Array.from(state.chrRam);
+      this.prepareChrRamMutation();
+      const input = ArrayBuffer.isView(state.chrRam) || state.chrRam instanceof Uint8Array
+        ? state.chrRam
+        : Array.from(state.chrRam);
       this.chrRam.fill(0);
       const count = Math.min(input.length, this.chrRam.length);
       for (let i = 0; i < count; i++) this.chrRam[i] = input[i] & 0xff;

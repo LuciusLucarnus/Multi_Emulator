@@ -13,8 +13,21 @@ import {
   UNOFFICIAL_OPCODE_COUNT,
   UNOFFICIAL_OPCODE_NAMES,
 } from './Cpu6502.js';
-import { Ppu, NES_PALETTE_RGB, SCREEN_WIDTH, SCREEN_HEIGHT } from './Ppu.js';
-import { Apu, SweepUnit, DmcChannel, DMC_RATE_TABLE, mixChannels, mixExpansionAudio } from './Apu.js';
+import { Ppu, NES_PALETTE_RGB, EMPHASIS_ATTENUATION, SCREEN_WIDTH, SCREEN_HEIGHT } from './Ppu.js';
+import {
+  Apu,
+  SweepUnit,
+  DmcChannel,
+  DMC_RATE_TABLE,
+  FRAME_SEQUENCER_4_STEP,
+  FRAME_SEQUENCER_4_STEP_PERIOD,
+  FRAME_SEQUENCER_5_STEP,
+  FRAME_SEQUENCER_5_STEP_PERIOD,
+  PAL_FRAME_SEQUENCER_4_STEP_PERIOD,
+  PAL_FRAME_SEQUENCER_5_STEP_PERIOD,
+  mixChannels,
+  mixExpansionAudio,
+} from './Apu.js';
 import { Mapper, createMapper, registerMapper, supportedMappers, isMapperSupported } from './Mapper.js';
 import { Mapper0 } from './Mapper0.js';
 import { Mapper1 } from './Mapper1.js';
@@ -51,7 +64,7 @@ import { Mapper24 } from './Mapper24.js';
 import { Mapper25 } from './Mapper25.js';
 import { Mapper26 } from './Mapper26.js';
 import { Mapper28, ACTION53_CHR_RAM_SIZE, ACTION53_MIRRORING, ACTION53_BANK_SIZE_MASKS } from './Mapper28.js';
-import { Mapper30, UNROM512_CHR_RAM_SIZE, UNROM512_MAX_PRG_SIZE, UNROM512_FLASH_BANK_SIZE, UNROM512_FLASH_SECTOR_SIZE, UNROM512_FLASH_MODES } from './Mapper30.js';
+import { Mapper30, UNROM512_CHR_RAM_SIZE, UNROM512_MAX_PRG_SIZE, UNROM512_FLASH_BANK_SIZE, UNROM512_FLASH_SECTOR_SIZE, UNROM512_FLASH_TIMING, UNROM512_FLASH_MODES } from './Mapper30.js';
 import { Mapper33, TaitoBankingBase } from './Mapper33.js';
 import { Mapper48, TC0690_IRQ_DELAY_CYCLES } from './Mapper48.js';
 import { Mapper64, RAMBO1_IRQ_DELAY, RAMBO1_PRESCALER_MASK } from './Mapper64.js';
@@ -87,7 +100,15 @@ import { Mapper215, UNL8237_ADDR_LUTS, UNL8237_DATA_LUTS, SUGAR_SOFTEC_OUTER_RES
 import { Mapper232, QUATTRO_PRG_PAGE_SIZE, QUATTRO_PRG_BLOCK_SIZE, QUATTRO_MAX_PRG_SIZE } from './Mapper232.js';
 import { Vrc2Base, VRC_WIRINGS } from './Vrc2.js';
 import { Vrc6, Vrc6Audio, Vrc6Pulse, Vrc6Saw, VRC6_PULSE_DUTY_STEPS, VRC6_SAW_STEPS } from './Vrc6.js';
-import { NTSC_TIMING, PAL_TIMING, DENDY_TIMING, timingForRegion } from './Timing.js';
+import {
+  NTSC_TIMING,
+  PAL_TIMING,
+  DENDY_TIMING,
+  NTSC_FRAME_SEQUENCER,
+  PAL_FRAME_SEQUENCER,
+  frameSequencerForTiming,
+  timingForRegion,
+} from './Timing.js';
 import { RewindBuffer, DEFAULT_REWIND_SECONDS } from './Rewind.js';
 
 /**
@@ -126,9 +147,16 @@ export {
   UNOFFICIAL_OPCODE_NAMES,
   Ppu,
   NES_PALETTE_RGB,
+  EMPHASIS_ATTENUATION,
   SCREEN_WIDTH,
   SCREEN_HEIGHT,
   Apu,
+  FRAME_SEQUENCER_4_STEP,
+  FRAME_SEQUENCER_4_STEP_PERIOD,
+  FRAME_SEQUENCER_5_STEP,
+  FRAME_SEQUENCER_5_STEP_PERIOD,
+  PAL_FRAME_SEQUENCER_4_STEP_PERIOD,
+  PAL_FRAME_SEQUENCER_5_STEP_PERIOD,
   SweepUnit,
   DmcChannel,
   DMC_RATE_TABLE,
@@ -182,6 +210,7 @@ export {
   UNROM512_MAX_PRG_SIZE,
   UNROM512_FLASH_BANK_SIZE,
   UNROM512_FLASH_SECTOR_SIZE,
+  UNROM512_FLASH_TIMING,
   UNROM512_FLASH_MODES,
   Mapper33,
   TaitoBankingBase,
@@ -252,5 +281,8 @@ export {
   NTSC_TIMING,
   PAL_TIMING,
   DENDY_TIMING,
+  NTSC_FRAME_SEQUENCER,
+  PAL_FRAME_SEQUENCER,
+  frameSequencerForTiming,
   timingForRegion,
 };

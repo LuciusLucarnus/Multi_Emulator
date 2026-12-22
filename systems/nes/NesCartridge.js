@@ -90,13 +90,21 @@ export class NesCartridge extends Cartridge {
     };
   }
 
+  /** Rewind variant: typed-array copies avoid Array.from overhead/memory. */
+  saveStateForRewind() {
+    return {
+      prgRam: this.prgRam.slice(),
+      chrRam: this.chrRam ? this.chrRam.slice() : null,
+    };
+  }
+
   loadState(state) {
     if (!state) return;
-    if (Array.isArray(state.prgRam)) {
+    if (Array.isArray(state.prgRam) || ArrayBuffer.isView(state.prgRam)) {
       const count = Math.min(state.prgRam.length, this.prgRam.length);
       for (let i = 0; i < count; i++) this.prgRam[i] = state.prgRam[i];
     }
-    if (this.chrRam && Array.isArray(state.chrRam)) {
+    if (this.chrRam && (Array.isArray(state.chrRam) || ArrayBuffer.isView(state.chrRam))) {
       const count = Math.min(state.chrRam.length, this.chrRam.length);
       for (let i = 0; i < count; i++) this.chrRam[i] = state.chrRam[i];
     }

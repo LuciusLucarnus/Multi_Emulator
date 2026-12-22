@@ -48,3 +48,40 @@ export function timingForRegion(region) {
       return NTSC_TIMING;
   }
 }
+
+// APU frame counter schedules in CPU cycles relative to a sequencer reset.
+// Offsets match the NESdev APU Frame Counter table (APU cycles * 2); the
+// intervals are step0->step1, ..., lastStep->nextStep0 and sum to the period.
+// PAL RP2A07 uses 4156/8313/12469/16626 dead APU cycles and a 33254-cycle
+// 4-step period (41566 cycles in 5-step mode). NTSC values are unchanged.
+export const NTSC_FRAME_SEQUENCER = Object.freeze({
+  fourStep: Object.freeze({
+    firstOffset: 7456,
+    intervals: Object.freeze([7456, 7458, 7458, 7458]),
+    period: 29830,
+    irqPreOffset: 29827,
+  }),
+  fiveStep: Object.freeze({
+    firstOffset: 7456,
+    intervals: Object.freeze([7456, 7458, 7456, 7454, 7458]),
+    period: 37282,
+  }),
+});
+
+export const PAL_FRAME_SEQUENCER = Object.freeze({
+  fourStep: Object.freeze({
+    firstOffset: 8312,
+    intervals: Object.freeze([8314, 8312, 8314, 8314]),
+    period: 33254,
+    irqPreOffset: 33251,
+  }),
+  fiveStep: Object.freeze({
+    firstOffset: 8312,
+    intervals: Object.freeze([8314, 8312, 8314, 8312, 8314]),
+    period: 41566,
+  }),
+});
+
+export function frameSequencerForTiming(timing) {
+  return timing && timing.name === 'pal' ? PAL_FRAME_SEQUENCER : NTSC_FRAME_SEQUENCER;
+}

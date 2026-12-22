@@ -39,7 +39,7 @@
  * apply the analog filter when enabled (default).
  */
 import { Clock, Timer } from '../../core/Clock.js';
-import { NTSC_TIMING } from './Timing.js';
+import { NTSC_TIMING, frameSequencerForTiming } from './Timing.js';
 
 export const DUTY_TABLE = [
   [0, 1, 0, 0, 0, 0, 0, 0],
@@ -70,11 +70,8 @@ export const FRAME_SEQUENCER_4_STEP = Object.freeze([7457, 14913, 22371, 29829])
 export const FRAME_SEQUENCER_4_STEP_PERIOD = 29830;
 export const FRAME_SEQUENCER_5_STEP = Object.freeze([7457, 14913, 22371, 37281]);
 export const FRAME_SEQUENCER_5_STEP_PERIOD = 37282;
-
-// Event-to-event intervals starting at step 1. The 4-step sequence sums to
-// 29830 CPU cycles, the 5-step sequence to 37282 (NTSC timing).
-const FRAME_INTERVALS_4 = [7456, 7458, 7458, 7458];
-const FRAME_INTERVALS_5 = [7456, 7458, 7456, 7454, 7458];
+export const PAL_FRAME_SEQUENCER_4_STEP_PERIOD = 33254;
+export const PAL_FRAME_SEQUENCER_5_STEP_PERIOD = 41566;
 
 /**
  * Hardware-measured NES APU mixer lookup tables (NESdev APU_Mixer, derived
@@ -1498,6 +1495,12 @@ export class Apu {
     return stalls;
   }
 
+  /** Region-specific APU frame sequencer schedule (NTSC / PAL). */
+  frameSchedule(mode5 = this.frameMode5) {
+    const schedule = frameSequencerForTiming(this.timing);
+    return mode5 ? schedule.fiveStep : schedule.fourStep;
+  }
+
   /** Advance the APU by a number of CPU cycles, processing exact events. */
   step(cycles) {
     if (!(cycles > 0)) return;
@@ -1665,10 +1668,11 @@ export class Apu {
     this.frameMode5 = !!mode5;
     this.frameStep = 0;
     this.frameResetAt = resetTime;
-    this.frameEventAt = resetTime + 7456;
+    const schedule = this.frameSchedule(this.frameMode5);
+    this.frameEventAt = resetTime + schedule.firstOffset;
     this.frameIrqPostAt = null;
-    this.frameIrqPreAt = !this.frameMode5 && enablePreIrq ? resetTime + 29827 : null;
-    this.frameTimer.period = this.frameMode5 ? FRAME_SEQUENCER_5_STEP_PERIOD : FRAME_SEQUENCER_4_STEP_PERIOD;
+    this.frameIrqPreAt = !this.frameMode5 && enablePreIrq ? resetTime + schedule.irqPreOffset : null;
+    this.frameTimer.period = schedule.period;
     this.frameTimer.elapsed = 0;
     this.frameTimerElapsed = 0;
     if (this.frameMode5 && clockImmediate) {
@@ -1682,6 +1686,7 @@ export class Apu {
   processFrameEvent(at) {
     const mode5 = this.frameMode5;
     const step = this.frameStep;
+    const schedule = this.frameSchedule(mode5);
     if (mode5) {
       if (step === 0) {
         this.clockQuarterFrame();
@@ -1708,9 +1713,9 @@ export class Apu {
       // it again when inhibit is active (see step() post handling).
       this.frameIrq = true;
       this.frameIrqPostAt = at + 1;
-      this.frameIrqPreAt = at + FRAME_SEQUENCER_4_STEP_PERIOD - 1;
+      this.frameIrqPreAt = at + schedule.period - 1;
     }
-    const intervals = mode5 ? FRAME_INTERVALS_5 : FRAME_INTERVALS_4;
+    const intervals = schedule.intervals;
     this.frameEventAt = at + intervals[step];
     this.frameStep = (step + 1) % intervals.length;
   }
