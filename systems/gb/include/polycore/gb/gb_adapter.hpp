@@ -229,7 +229,8 @@ uint32_t gb_instruction_count(GbCore* core);
  *       mode (CGB hardware), 0x800 CGB hardware
  *   [4] PPU mode | line<<8 | dot<<16
  *   [5] mapper: 0 ROM-only, 1 MBC1, 2 MBC3, 3 MBC5, 4 MBC2, 5 unsupported,
- *       6 MBC7, 7 HuC1, 8 HuC3, 9 MMM01, 10 TAMA5, 11 Game Boy Camera
+ *       6 MBC7, 7 HuC1, 8 HuC3, 9 MMM01, 10 TAMA5, 11 Game Boy Camera,
+ *       12 MBC6
  *   [6] ROM banks, [7] RAM size in bytes (raw cart RAM, without RTC trailer),
  *   [8] header: CGB flag | cart type<<8 | battery<<16 | RTC<<17 | rumble<<18
  *   [9] round-8 flags: bit0 rumble output, bit1 SGB hardware, bit2 SGB active,
@@ -239,7 +240,9 @@ uint32_t gb_instruction_count(GbCore* core);
  *   [10] round-9 flags: bit0 HuC1 IR mode, bit1 HuC1 LED, bit2 HuC1 light,
  *       bit3 HuC3 IR mode, bit4 HuC3 LED, bit5 HuC3 light, bit6 MMM01 mapped,
  *       bit7 MBC7 latched, bit8 MBC7 rumble, bit9 camera regs selected,
- *       bit10 camera busy, bit11 MBC7 EEPROM write-enabled
+ *       bit10 camera busy, bit11 MBC7 EEPROM write-enabled, bit12 MBC6
+ *       flash enabled, bit13 MBC6 flash write enabled, bit14 MBC6 sector 0
+ *       protected
  *   [11] MBC7 accelerometer latched X | latched Y<<16
  * The buffer lives inside GbCore and is valid until the core is destroyed. */
 const uint32_t* gb_debug_u32(GbCore* core);

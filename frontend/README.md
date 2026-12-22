@@ -43,13 +43,14 @@ handling, graphics snapshot including the four-screen nametable bank, compact
 save states with palette-index RLE plus legacy base64 states, reset/loadROM,
 Mock-8 fallback for systems without a real core), the real GB/GBC adapter
 (WASM core, DMG/CGB detection, MBC1/MBC2/MBC3 (+RTC)/MBC5 incl. 9-bit MBC5
-ROM banks and 128 KiB save RAM, MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7 and
-Game Boy Camera mapper names, double speed, audio, PGB5
-graphics/audio/serial snapshots, SGB option and PAL/attribute/MASK_EN debug
-fields, MBC5/MBC7 rumble output, GBC IR port FF56, MBC7 sensor/EEPROM and
-Camera capture/registers/mock image, KEY1, PPU FIFO/fetcher/timing, DMA/HDMA,
-boot ROM/FF50 and ROM-info snapshots, version-5 save states incl. v5
-round-trips for MBC7 and the clear rejection of old v1–v4 states, serial host
+ROM banks and 128 KiB save RAM, MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7, Game
+Boy Camera and MBC6 mapper names, double speed, audio, PGB5
+graphics/audio/serial snapshots (incl. the MBC6 flash tail), SGB option and
+PAL/attribute/MASK_EN debug fields, MBC5/MBC7 rumble output, GBC IR port FF56,
+MBC7 sensor/EEPROM and Camera capture/registers/mock image, KEY1, PPU
+FIFO/fetcher/timing, DMA/HDMA, boot ROM/FF50 and ROM-info snapshots,
+version-5 save states incl. v5 round-trips for MBC7/MBC6 and legacy v1–v4
+conversion (real v1 and v3 blobs load through the core converter), serial host
 `sendByte`/`onSerialByte`, two coupled adapters, SM83 registers and
 disassembler, registry entries), the
 SMS/GG adapter (model selection `sms`/`gg`, demo ROMs, rejection of foreign
@@ -63,8 +64,8 @@ states/disassembler, the demo ROM assembler and program, display sizing, input
 mapping, save-state storage, settings, the audio engine wrapper and the
 debugger format, NES graphics helpers (including tilemap rendering),
 GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD incl. PPU pipeline, serial,
-audio, system/ROM-info plus SGB, IR, MBC7 and Camera rows, and camera pixel
-conversion) and SMS/GG helpers (SMS/GG CRAM colours,
+audio, system/ROM-info plus save-state version, SGB, IR, MBC6, MBC7 and
+Camera rows, and camera pixel conversion) and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
 Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
@@ -107,12 +108,12 @@ headless browser; see "Verified" below.
   picture immediately; old raw-base64 framebuffer states and states without a
   framebuffer still load. GB/GBC states use the core's PGB5 blob (PGB1
   magic, version 5, tagged `gb` or `gbc`, including STOP state, SGB shade
-  buffer, IR state and the round-9 mapper/camera state); slots are kept per
-  system. Old GB/GBC slots with v1–v4 are rejected before the core runs with a
-  clear message (`Game Boy save-state version N is no longer supported
-  (current version 5). The slot was left unchanged.`); the shelf marks them
-  `incompatible (old GB save vN) — overwrite or delete`, hides Load and
-  offers Overwrite/Delete, and a rejected load leaves slot and core intact.
+  buffer, IR state, the round-9 mapper/camera state and the round-10 MBC6
+  flash tail); slots are kept per system. Old GB/GBC slots with envelope
+  v1–v4 and core blobs v1–v4 are accepted: the core verifies the checksum
+  first and converts the legacy layout to v5; corrupt or incompatible blobs
+  are rejected without changing the running machine. The shelf hint names
+  `Save states v5` and old slots are no longer marked incompatible.
   SMS/GG states use the versioned envelope `{ format: 'polycore-sms-state',
   version: 1, model, core: Sms.saveState() }`; `loadState` validates format,
   version, model and array lengths before touching the core and keeps the
@@ -121,22 +122,28 @@ headless browser; see "Verified" below.
   `Save state is for Game Gear, not Master System`).
 - Link cable (GB/GBC): the "Link" transport button opens a panel with quick
   test-ROM buttons (`serial_link_master.gb`, `serial_link_slave.gb`,
-  `audio_wave_test.gb`) and a "Round 7 ROMs" grid with all twelve new test
+  `audio_wave_test.gb`), a "Round 7 ROMs" grid with all twelve round-7 test
   ROMs (`mbc5_large_test.gb`, `double_speed_test.gb`, `ppu_timing_test.gb`,
   `ppu_stat_test.gb`, `apu_quirks_test.gb`, `oam_dma_test.gb`,
   `hdma_gdma_test.gb`, `boot_state_test.gb`, `ppu_fifo_test.gb`,
-  `oam_bug_test.gb`, `lcd_glitch_test.gb`, `dma_bus_test.gb`), a second
+  `oam_bug_test.gb`, `lcd_glitch_test.gb`, `dma_bus_test.gb`) and a
+  "Round 8–10 ROMs" grid with `sgb_test.gb`, `rumble_test.gb`, `ir_test.gb`,
+  `stop_test.gb`, `mbc1m_test.gb`, `huc1_test.gb`, `huc3_test.gb`,
+  `mmm01_test.gb`, `tama5_test.gb`, `mbc7_test.gb`, `camera_test.gb` and
+  `mbc6_test.gb`; a second
   GB/GBC core on a 160×144 partner screen with its own on-screen pad and ROM
   picker (file or test ROM), a Connect/Disconnect button and live transfer
   stats. Coupled cores run in lockstep (256-cycle slices, partner first,
   framebuffer sync per frame) over the serial port; Connect resets both cores
   so serial ROMs start together and the partner runs while the main game
-  runs. All new and existing GB test ROMs are also available as buttons on
-  `gb-test.html`, including the round-8/9 ROMs (`sgb_test.gb`, `rumble_test.gb`,
-  `ir_test.gb`, `stop_test.gb`, `mbc1m_test.gb`, `huc1_test.gb`, `huc3_test.gb`,
-  `mmm01_test.gb`, `tama5_test.gb`, `mbc7_test.gb`, `camera_test.gb`); the page
-  also has a visible "Rumble output" checkbox that gates the host vibration
-  (`navigator.vibrate`) and shows live rumble/SGB/IR status.
+  runs. The app passes `sgb: true` for GB cores (main and link partner), so
+  the debugger System tab always has the SGB rows (hardware/standby, PAL set,
+  attributes, MASK_EN). All new and existing GB test ROMs are also available
+  as buttons on `gb-test.html`, including the round-8/9/10 ROMs above and
+  `timing_test.gb` in `tests/roms/gb/`; the page shows `save-state: v5`, has a
+  visible "Rumble output" checkbox that gates the host vibration
+  (`navigator.vibrate`), and its Rumble status holds ON for 900 ms after a
+  pulse so `rumble_test.gb` stays visibly ON over several frames.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
@@ -170,9 +177,11 @@ headless browser; see "Verified" below.
     length/pixel position, sprite fetches and LCD quirk state), Serial (SB, SC
     with clock/fast-clock note, running transfer or idle, linked yes/no),
     Audio (NR52, active channels, NR50, NR51) and System (ROM info with mapper
-    type incl. MBC1M/HuC1/HuC3/MMM01/TAMA5/MBC7/Camera and rumble bit, Rumble
+    type incl. MBC1M/HuC1/HuC3/MMM01/TAMA5/MBC7/Camera/MBC6 and rumble bit,
+    Save state `v5 · PGB1` with legacy-conversion note, Rumble
     output for MBC5/MBC7, SGB status with PAL set, 20×18 attributes and
-    MASK_EN, IR port FF56 sender/receiver plus HuC1/HuC3 IR, MBC7 sensor X/Y
+    MASK_EN, IR port FF56 sender/receiver plus HuC1/HuC3 IR, MBC6 flash
+    flags, MBC7 sensor X/Y
     and EEPROM state with EWEN/words, Camera capture status, registers and a
     rendered 128×112 mock image, KEY1 double-speed state, boot ROM/FF50, OAM
     DMA and HDMA1–2, HDMA3–4, HDMA5 and GDMA registers). The data comes from a
@@ -237,7 +246,7 @@ frontend/
     demo-rom.js         two-pass assembler + built-in demo ROM
     input.js            button bits, key/pad maps, remapping, InputManager
     display.js          aspect ratio + pixel-crisp canvas sizing helpers
-    save-states.js      localStorage save slots (incl. legacy GB v1–v4 detection)
+    save-states.js      localStorage save slots
     settings.js         persisted settings
     audio.js            Web Audio wrapper (gain/mute, sample queue)
     bytes.js            base64/FNV-1a helpers
@@ -271,6 +280,31 @@ debugger/
 
 ## Verified
 
+- Round 10: `npm test --prefix frontend`: 221 tests, all passing (Node 24, no
+  packages). Root `npm test`: 489 tests, all passing (NES, GB/GBC, SMS/GG core
+  tests incl. SMS/GG round 5, shared core, frontend and debugger). `npm run build` succeeds
+  (135 files, 15700.2 KiB). Browser check with real Chromium screenshots
+  (saved under `out/`):
+  - **MBC6** (`out/round10-debugger-mbc6.png`): loading `mbc6_test.gb` from
+    the link panel showed Mapper `MBC6` (`id mbc6 · cart $20 · 64 ROM banks ·
+    32 KiB RAM · battery`), Save state `v5 · PGB1`, and `MBC6 flash`
+    `flash on · write on · sector 0 unprotected` (the ROM reached `$C010=0x5A`).
+  - **Link panel** (`out/round10-link-panel.png`): the new "Round 8–10 ROMs"
+    grid listed all twelve buttons (`sgb`, `rumble`, `ir`, `stop`, `mbc1m`,
+    `huc1`, `huc3`, `mmm01`, `tama5`, `mbc7`, `camera`, `mbc6`) and each
+    loaded its ROM from `tests/roms/gb/`.
+  - **SGB option wired** (`out/round10-debugger-sgb.png`): with `sgb: true`
+    the GB demo showed SGB `standby` plus the SGB PAL/ATTR/MASK_EN rows in
+    the System tab; after loading `sgb_test.gb` the same rows stayed visible
+    and the Save states shelf hint read `Save states v5 · Stored in this
+    browser…`.
+  - **Rumble status** (`out/round10-gbtest-rumble.png`): on `gb-test.html`
+    `rumble_test.gb` showed `Rumble: ON · host output active` for 60
+    consecutive animation frames (the 900 ms hold after the motor pulses;
+    live `rumbleActive` was false again by then) with the "Rumble output"
+    checkbox visible and checked throughout; the ROM ended with
+    `$C010=0x5A`, the status block showed `save-state: v5`, and the ROM row
+    included `mbc6_test.gb`.
 - Round 9: `npm test --prefix frontend`: 219 tests, all passing (Node 24, no
   packages). Root `npm test`: 425 tests, all passing (NES, GB/GBC, SMS/GG core
   tests, shared core, frontend and debugger). `npm run build` succeeds

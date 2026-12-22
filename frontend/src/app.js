@@ -15,7 +15,7 @@ import {
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT, isLegacyGbState } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT } from './save-states.js';
 import { LinkCable } from './link-cable.js';
 import { SettingsStore } from './settings.js';
 import { AudioEngine } from './audio.js';
@@ -635,7 +635,14 @@ class App {
       if (this.link) this.link.notifyMain(sent, received);
     };
     try {
-      core = await createCore({ system: target, rom: bytes, coreId, options: { audio: true, onSerialByte } });
+      core = await createCore({
+        system: target,
+        rom: bytes,
+        coreId,
+        // SGB hardware is DMG-based: enable it for Game Boy cores so the
+        // debugger's SGB rows (PAL set, attributes, MASK_EN) are reachable.
+        options: { audio: true, onSerialByte, sgb: target.id === 'gb' },
+      });
     } catch (error) {
       this._toast(`Could not start ${target.shortName}: ${error.message}`, 'error');
       return false;
@@ -1130,6 +1137,7 @@ class App {
         rom: bytes,
         options: {
           audio: true,
+          sgb: sysId === 'gb',
           onSerialByte: (sent, received) => {
             if (this.link) this.link.notifyPartner(sent, received);
           },
@@ -1219,7 +1227,8 @@ class App {
     const filled = slots.filter((s) => s.entry).length;
     this.els.statesCount.textContent = `${filled}/${SLOT_COUNT}`;
     const active = this.settings.slot;
-    this.els.shelfHint.textContent = `Stored in this browser. F5 saves to slot ${active + 1}, F8 loads it.`;
+    const stateVersion = sys.id === 'gb' || sys.id === 'gbc' ? 'Save states v5 · ' : '';
+    this.els.shelfHint.textContent = `${stateVersion}Stored in this browser. F5 saves to slot ${active + 1}, F8 loads it.`;
 
     let html = '';
     for (const { slot, entry, corrupt } of slots) {
@@ -1234,10 +1243,9 @@ class App {
           ? `<img class="slot-thumb" src="${escapeHtml(entry.thumbnail)}" alt="">`
           : '<div class="slot-thumb is-empty">NO PREVIEW</div>';
         const key = `${sys.id}:${slot}`;
-        const legacy = isLegacyGbState(entry.state);
-        const bad = legacy || this._badSlots.has(key);
+        const bad = this._badSlots.has(key);
         const mismatch = bad
-          ? ` \u00b7 incompatible${legacy ? ` (old GB save v${entry.state.version})` : ''} \u2014 overwrite or delete`
+          ? ' \u00b7 incompatible \u2014 overwrite or delete'
           : entry.state && entry.state.system && entry.state.system !== sys.id ? ' \u00b7 other system' : '';
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
@@ -1353,7 +1361,7 @@ class App {
     try {
       core.loadState(entry.state);
     } catch (error) {
-      if (/version .*no longer supported|Unsupported Game Boy save state version/i.test(error.message || '')) {
+      if (/version|checksum|corrupt|not a PolyCore|does not match|incomplete|invalid data/i.test(error.message || '')) {
         this._badSlots.add(`${sys.id}:${slot}`);
         this._renderShelf();
       }

@@ -76,6 +76,8 @@ public:
     }
 
     void serialize(StateIO& s);
+    // Loads APU state from old layouts 1/2/31-33/4.
+    void deserialize_legacy(StateIO& s, int layout);
 
 private:
     struct SquareChannel {

@@ -44,6 +44,7 @@ class Asm:
     def xor_a(self): self.db(0xAF)
     def or_a(self): self.db(0xB7)
     def dec_b(self): self.db(0x05)
+    def inc_b(self): self.db(0x04)
     def dec_bc(self): self.db(0x0B)
     def ld_a_b(self): self.db(0x78)
     def ld_a_c(self): self.db(0x79)
@@ -88,6 +89,7 @@ class Asm:
     def ld_hl_nn(self, nn): self.db(0x21); self.dw(nn)
     def ld_sp_nn(self, nn): self.db(0x31); self.dw(nn)
     def ld_de_a(self): self.db(0x12)
+    def ld_a_de(self): self.db(0x1A)
     def inc_de(self): self.db(0x13)
 
     def ldh_to(self, n): self.db(0xE0, n)        # LDH (n), A
@@ -129,6 +131,11 @@ class Asm:
 
     def jp_c(self, target):
         self.db(0xDA)
+        self.fixups.append((len(self.buf), "abs", target))
+        self.dw(0)
+
+    def jp_nc(self, target):
+        self.db(0xD2)
         self.fixups.append((len(self.buf), "abs", target))
         self.dw(0)
 
@@ -1832,37 +1839,225 @@ def make_stop_test():
                      ram_size_code=0x00, cgb_flag=0x00, code=code)
 
 
-def make_rumble_test():
-    """MBC5+RUMBLE cart: toggles the motor bit and checks RAM banking."""
+def rumble_font_tiles():
+    """5x7 bitmap glyphs for M, O, T, R, N, F packed as 8x8 2-bpp tiles."""
+    glyphs = {
+        "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+        "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+        "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+        "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+        "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+        "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+    }
+    out = bytearray()
+    for ch in "MOTRNF":
+        for row in glyphs[ch] + ["00000"]:
+            lo = 0
+            hi = 0
+            for col, bit in enumerate(row):
+                if bit == "1":
+                    lo |= 0x80 >> col
+                    hi |= 0x80 >> col
+            out += bytes([lo, hi])
+    return bytes(out)
+
+
+def make_timing_test():
+    """DMG timing probe: instruction costs via TIMA, OAM-DMA duration and bus
+    conflict, the HALT bug with a pending interrupt and IME=0, and VBlank frame
+    boundaries. Stores measured values at 0xC020..0xC026 and prints TIMINGOK"""
     a = Asm()
     a.di()
     a.ld_sp_nn(0xFFFE)
     a.xor_a()
     a.ldh_to(0x40)             # LCD off
+    a.ldh_to(0x0F)             # clear IF
+    a.ldh_to(0x07)             # TAC = 0
+    a.ld_hl_nn(0xC000)
+
+    # 1) Instruction costs: 64 x (LD A,d8 = 8 + LD (HL),A = 8) = 1024 cycles
+    #    = 64 TIMA ticks at 16 cycles/tick (TAC=0x05).
+    a.xor_a(); a.ldh_to(0x05)
+    a.ld_a_n(0x05); a.ldh_to(0x07)
+    for i in range(64):
+        a.ld_a_n(i)
+        a.ld_hl_a()
+    a.ldh_from(0x05)
+    a.ld_nn_a(0xC020)
+    a.xor_a(); a.ldh_to(0x07)
+    a.ldh_from(0x05)
+    a.ld_nn_a(0xC024)          # frozen TIMA
+    a.ld_a_nn(0xC020)
+    a.cp_n(62); a.jp_c("fail")
+    a.cp_n(67); a.jp_nc("fail")
+
+    # 2) OAM-DMA timing: VRAM reads return 0xFF while the DMA owns the bus;
+    #    poll until the marker returns, measuring TIMA and loop iterations.
+    a.ld_a_n(0x11); a.ld_nn_a(0x8000)
+    a.ld_a_n(0xAB); a.ld_nn_a(0xC200)
+    a.xor_a(); a.ld_nn_a(0xFE00)
+    a.ld_b_n(0)
+    a.xor_a(); a.ldh_to(0x05)
+    a.ld_a_n(0x05); a.ldh_to(0x07)
+    a.ld_a_n(0xC2); a.ldh_to(0x46)
+    a.label("dma_wait")
+    a.inc_b()
+    a.ld_a_nn(0x8000)
+    a.cp_n(0x11)
+    a.jr_nz("dma_wait")
+    a.ldh_from(0x05)
+    a.ld_nn_a(0xC021)
+    a.xor_a(); a.ldh_to(0x07)
+    a.ld_a_b(); a.ld_nn_a(0xC025)
+    a.ld_a_nn(0xC021)
+    a.cp_n(37); a.jp_c("fail")
+    a.cp_n(47); a.jp_nc("fail")
+    a.ld_a_nn(0xFE00)
+    a.cp_n(0xAB)
+    a.jp_nz("fail")
+
+    # 3) HALT bug: IME=0, pending timer IRQ. HALT falls through with halt_bug,
+    #    so the following INC A is fetched twice (A=2).
+    a.xor_a()
+    a.ldh_to(0x0F)
+    a.ld_a_n(0x04); a.ld_nn_a(0xFFFF)
+    a.ld_a_n(0x04); a.ldh_to(0x0F)
+    a.xor_a()
+    a.halt()
+    a.inc_a()
+    a.cp_n(2)
+    a.jp_nz("fail")
+    a.ld_nn_a(0xC026)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_nn_a(0xFFFF)
+
+    # 4) Frame boundary: wait for VBlank, clear IF, count loop iterations of
+    #    56 cycles each until the next VBlank; LY must read 144 at detection.
+    a.ld_a_n(0xE4); a.ldh_to(0x47)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.label("wait_vb")
+    a.ldh_from(0x0F)
+    a.and_n(0x01)
+    a.jr_z("wait_vb")
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_bc_nn(0)
+    a.label("frame_loop")
+    a.inc_bc()
+    a.ldh_from(0x0F)
+    a.and_n(0x01)
+    a.jr_nz("vb_seen")
+    a.ld_a_b()
+    a.or_c()
+    a.jr_nz("frame_loop")
+    a.jp("fail")
+    a.label("vb_seen")
+    a.ld_a_c(); a.ld_nn_a(0xC022)
+    a.ld_a_b(); a.ld_nn_a(0xC023)
+    a.ldh_from(0x44)
+    a.cp_n(144)
+    a.jp_nz("fail")
+    a.ld_a_b(); a.cp_n(4); a.jp_nz("fail")
+    a.ld_a_c()
+    a.cp_n(206); a.jp_c("fail")   # 4*256+206 = 1230
+    a.cp_n(247); a.jp_nc("fail")  # 4*256+246 = 1270
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    for ch in "TIMINGOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    for ch in "TIMINGNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE TIMING", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x800)
+
+
+def make_rumble_test():
+    """MBC5+RUMBLE cart with visible status screen: the motor stays on for
+    several frames, the screen shows inverted colours and MOTOR ON/OFF, and
+    the RAM mirroring check prints RUMBLEOK. Events: ON, OFF, ON, OFF."""
+    a = Asm()
+
+    def set_status_on():
+        a.ld_a_n(0x1B); a.ldh_to(0x47)     # BGP inverted: dark background
+        a.ld_a_n(2); a.ld_nn_a(0x990C)     # 'O'
+        a.ld_a_n(5); a.ld_nn_a(0x990D)     # 'N'
+        a.ld_a_n(0); a.ld_nn_a(0x990E)     # space
+
+    def set_status_off():
+        a.ld_a_n(0xE4); a.ldh_to(0x47)     # normal white background
+        a.ld_a_n(2); a.ld_nn_a(0x990C)     # 'O'
+        a.ld_a_n(6); a.ld_nn_a(0x990D)     # 'F'
+        a.ld_a_n(6); a.ld_nn_a(0x990E)     # 'F'
+
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)             # LCD off during setup
+
+    # Clear the BG map at 0x9800 (1024 tiles of tile 0).
+    a.ld_hl_nn(0x9800)
+    a.ld_bc_nn(1024)
+    a.label("clr_map")
+    a.xor_a()
+    a.ld_hl_inc_a()
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("clr_map")
+
+    # Copy six font tiles (96 bytes) from ROM 0x0400 to VRAM 0x8010.
+    a.ld_hl_nn(0x8010)
+    a.ld_de_nn(0x0400)
+    a.ld_b_n(96)
+    a.label("copy_tiles")
+    a.ld_a_de(); a.ld_hl_inc_a(); a.inc_de()
+    a.dec_b(); a.jr_nz("copy_tiles")
+
+    # Fixed label MOTOR at row 8, column 6..10.
+    for i, tile in enumerate((1, 2, 3, 2, 4)):
+        a.ld_a_n(tile); a.ld_nn_a(0x9906 + i)
+    set_status_off()
+
+    # Turn on the LCD and clear a stale post-boot VBlank flag.
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x0F)
+
     a.ld_a_n(0x0A)
     a.ld_nn_a(0x0000)          # enable RAM
-    a.ld_a_n(0x08)
-    a.ld_nn_a(0x4000)          # motor ON, RAM bank 0
-    a.ld_bc_nn(400)
-    a.label("d1")
-    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("d1")
-    a.xor_a()
-    a.ld_nn_a(0x4000)          # motor OFF
-    a.ld_bc_nn(400)
-    a.label("d2")
-    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("d2")
+
+    # First pulse: motor ON, status ON, held across three VBlanks.
+    a.ld_a_n(0x08); a.ld_nn_a(0x4000)
+    set_status_on()
+    for _ in range(3):
+        a.call("wait_frame")
+
+    # Motor OFF, status OFF, one frame to show it.
+    a.xor_a(); a.ld_nn_a(0x4000)
+    set_status_off()
+    a.call("wait_frame")
+
     a.ld_a_n(0x5A)
     a.ld_nn_a(0xA000)          # RAM marker in bank 0
-    a.ld_a_n(0x0B)
-    a.ld_nn_a(0x4000)          # motor ON, bank select low bits 3
-    a.ld_bc_nn(400)
-    a.label("d3")
-    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("d3")
+
+    # Second pulse: motor ON with bank-select bits 3, one frame, RAM mirror.
+    a.ld_a_n(0x0B); a.ld_nn_a(0x4000)
+    set_status_on()
+    a.call("wait_frame")
     a.ld_a_nn(0xA000)
     a.cp_n(0x5A)
     a.jp_nz("fail")            # single 8 KiB RAM bank is mirrored
-    a.ld_a_n(0x02)
-    a.ld_nn_a(0x4000)          # motor OFF, bank 2
+
+    # Motor OFF (bank 2), status OFF, final RAM check, then print result.
+    a.ld_a_n(0x02); a.ld_nn_a(0x4000)
+    set_status_off()
     a.ld_a_nn(0xA000)
     a.cp_n(0x5A)
     a.jp_nz("fail")
@@ -1880,10 +2075,21 @@ def make_rumble_test():
         a.call("serial_putc")
     a.label("done")
     a.jp("done")
+
+    # Wait for the next VBlank by polling IF bit 0, then acknowledge it.
+    a.label("wait_frame")
+    a.ldh_from(0x0F)
+    a.and_n(0x01)
+    a.jr_z("wait_frame")
+    a.xor_a()
+    a.ldh_to(0x0F)
+    a.ret()
+
     emit_serial_putc(a)
     code = a.link()
     return build_rom(65536, title="POLYCORE RUMBLE", cart_type=0x1E, rom_size_code=0x01,
-                     ram_size_code=0x02, cgb_flag=0x00, code=code)
+                     ram_size_code=0x02, cgb_flag=0x00, code=code, code_limit=0x400,
+                     blobs={0x0400: rumble_font_tiles()})
 
 
 def make_ir_test():
@@ -2677,6 +2883,155 @@ def make_mbc7_test():
                      ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x780)
 
 
+def make_mbc6_test():
+    """MBC6 (type 0x20): dual ROM/flash windows, 32 KiB RAM, flash commands."""
+    a = Asm()
+
+    def expect(addr, value):
+        a.ld_a_nn(addr)
+        a.cp_n(value)
+        a.jp_nz("fail")
+
+    def unlock(value, addr=0x5555):
+        a.ld_a_n(0xAA); a.ld_nn_a(0x5555)
+        a.ld_a_n(0x55); a.ld_nn_a(0x4AAA)
+        a.ld_a_n(value); a.ld_nn_a(addr)
+
+    def program_page(value, tag):
+        unlock(0xA0)
+        a.ld_hl_nn(0x4000)
+        a.ld_b_n(128)
+        a.ld_a_n(value)
+        a.label("pg_" + tag)
+        a.ld_hl_inc_a()
+        a.dec_b()
+        a.jr_nz("pg_" + tag)
+        a.ld_a_n(0x00); a.ld_nn_a(0x407F)  # extra write commits the page
+
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)             # LCD off
+
+    # Lower 16 KiB window is fixed ROM bank 0 (markers in 8 KiB banks 0/1).
+    expect(0x1000, 0x5A)
+    expect(0x3000, 0x5B)
+
+    # RAM: A000 maps bank A, B000 maps bank B (4 KiB pages, 32 KiB total).
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(0x02); a.ld_nn_a(0x0400)
+    a.ld_a_n(0x05); a.ld_nn_a(0x0800)
+    a.ld_a_n(0x11); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x22); a.ld_nn_a(0xB000)
+    a.ld_a_n(0x05); a.ld_nn_a(0x0400)
+    a.ld_a_n(0x02); a.ld_nn_a(0x0800)
+    expect(0xA000, 0x22)
+    expect(0xB000, 0x11)
+    a.ld_a_n(0x00); a.ld_nn_a(0x0000)
+    expect(0xA000, 0xFF)
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+
+    # Independent ROM banks in the two 8 KiB windows.
+    a.ld_a_n(0x03); a.ld_nn_a(0x2000)
+    a.ld_a_n(0x7F); a.ld_nn_a(0x3000)
+    a.ld_a_n(0x00); a.ld_nn_a(0x2800)
+    a.ld_a_n(0x00); a.ld_nn_a(0x3800)
+    expect(0x5000, 3 ^ 0x5A)
+    expect(0x7000, 0x7F ^ 0x5A)
+    a.ld_a_n(0x7F); a.ld_nn_a(0x2000)
+    a.ld_a_n(0x03); a.ld_nn_a(0x3000)
+    expect(0x5000, 0x7F ^ 0x5A)
+    expect(0x7000, 3 ^ 0x5A)
+
+    # Flash bank 0x10 (offset 0x20000 = sector 1) in window A.
+    a.ld_a_n(0x10); a.ld_nn_a(0x2000)
+    a.ld_a_n(0x08); a.ld_nn_a(0x2800)
+    expect(0x4000, 0xFF)       # flash disabled -> reads 0xFF
+    a.ld_a_n(0x01); a.ld_nn_a(0x0C00)
+    expect(0x4000, 0xFF)       # erased array
+
+    # ID mode: Macronix ID C2/81.
+    unlock(0x90)
+    expect(0x4000, 0xC2)
+    expect(0x4001, 0x81)
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0xFF)
+
+    # Program 128 bytes of 0x3C without /WP (sector 1 is unprotected).
+    program_page(0x3C, "a")
+    a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_z("fail")  # status ready
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0x3C)
+    expect(0x407F, 0x3C)
+    expect(0x4080, 0xFF)
+
+    # Programming again ANDs bits (0x3C & 0x0F = 0x0C).
+    program_page(0x0F, "b")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0x0C)
+
+    # Erase sector 1.
+    unlock(0x80)
+    unlock(0x30, 0x4000)
+    a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_z("fail")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0xFF)
+
+    # Sector 0 is protected by /WP (register 0x1000 = 0).
+    a.ld_a_n(0x00); a.ld_nn_a(0x2000)
+    program_page(0x00, "c")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0xFF)
+
+    # With /WP enabled programming succeeds.
+    a.ld_a_n(0x01); a.ld_nn_a(0x1000)
+    program_page(0x00, "d")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0x00)
+
+    # Protect sector 0: status bit 1 is set and erasing is blocked.
+    unlock(0x60)
+    unlock(0x20)
+    a.ld_a_nn(0x4000); a.and_n(0x02); a.jp_z("fail")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    unlock(0x80)
+    unlock(0x30, 0x4000)
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0x00)
+
+    # Unprotect sector 0 and erase it.
+    unlock(0x60)
+    unlock(0x40)
+    a.ld_a_nn(0x4000); a.and_n(0x02); a.jp_nz("fail")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    unlock(0x80)
+    unlock(0x30, 0x4000)
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0xFF)
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC6OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC6NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    blobs = {}
+    for b in range(128):
+        blobs[b * 0x2000 + 0x1000] = bytes([(b ^ 0x5A) & 0xFF])
+    return build_rom(1048576, title="POLYCORE MBC6", cart_type=0x20, rom_size_code=0x05,
+                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x800,
+                     blobs=blobs)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
@@ -2715,6 +3070,8 @@ def main():
         "tama5_test.gb": make_tama5_test(),
         "camera_test.gb": make_camera_test(),
         "mbc7_test.gb": make_mbc7_test(),
+        "mbc6_test.gb": make_mbc6_test(),
+        "timing_test.gb": make_timing_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

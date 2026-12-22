@@ -57,6 +57,7 @@
   <button data-rom="tama5_test.gb">tama5_test.gb</button>
   <button data-rom="mbc7_test.gb">mbc7_test.gb</button>
   <button data-rom="camera_test.gb">camera_test.gb</button>
+  <button data-rom="mbc6_test.gb">mbc6_test.gb</button>
   <button id="pause">Pause / Run</button>
   <button id="reset">Reset</button>
 </div>
@@ -131,10 +132,17 @@ let audioSamples = 0;
 let lastTime = 0;
 let accumulator = 0;
 let rumbleOn = false;
+const RUMBLE_HOLD_MS = 900;
+let rumbleHoldUntil = 0;
 const rumbleEl = document.getElementById('rumbleOutput');
 const rumbleStateEl = document.getElementById('rumbleState');
 
-function updateRumble(active) {
+// Hold the ON indicator for a moment after the last motor pulse so single
+// frame pulses (and the round-10 multi-frame pulses) stay readable.
+function updateRumble(liveActive) {
+  const now = performance.now();
+  if (liveActive) rumbleHoldUntil = now + RUMBLE_HOLD_MS;
+  const active = liveActive || now < rumbleHoldUntil;
   const enabled = !!(rumbleEl && rumbleEl.checked);
   if (rumbleStateEl) rumbleStateEl.textContent = `Rumble: ${active ? 'ON' : 'off'}${active ? (enabled ? ' · host output active' : ' · host output muted') : ''}`;
   if (active === rumbleOn) return;
@@ -143,6 +151,7 @@ function updateRumble(active) {
     try { navigator.vibrate(active && enabled ? 120 : 0); } catch { /* browser may block vibration */ }
   }
 }
+if (rumbleEl) rumbleEl.addEventListener('change', () => updateRumble(false));
 
 const hex = (value, digits) => value.toString(16).toUpperCase().padStart(digits, '0');
 
@@ -160,7 +169,7 @@ function update() {
   statusEl.textContent = [
     `ROM: ${romName} (${snap.romSize} bytes, ${snap.romHash})`,
     `core: ${snap.coreName} (${core.coreInfo.name}) | mapper: ${snap.mapper.name} | mode: ${snap.cgb ? (snap.doubleSpeed ? 'CGB double speed' : 'CGB') : 'DMG'}`,
-    `boot ROM: ${snap.bootRomActive ? 'mapped' : 'off'} | hardware: ${snap.hardwareCgb ? 'CGB' : 'DMG'}${snap.dmgCompat ? ' (DMG compat colour)' : ''} | save RAM: ${core.getSaveRam().length} B${snap.header.rtc ? ' (incl. RTC trailer)' : ''}`,
+    `boot ROM: ${snap.bootRomActive ? 'mapped' : 'off'} | hardware: ${snap.hardwareCgb ? 'CGB' : 'DMG'}${snap.dmgCompat ? ' (DMG compat colour)' : ''} | save-state: v5 | save RAM: ${core.getSaveRam().length} B${snap.header.rtc ? ' (incl. RTC trailer)' : ''}`,
     `rumble: ${snap.rumbleActive ? 'ON' : 'off'} | SGB: ${snap.sgb.active ? 'active' : snap.sgb.hardware ? 'standby' : 'off'} | IR: sender ${snap.ir.ledOn ? 'on' : 'off'} / receiver ${snap.ir.receivingLight ? 'light' : 'dark'}`,
     `frames: ${snap.frames} | ticks: ${snap.ticks} | instructions: ${snap.instructions} | halted: ${core.isHalted()} | inputMask: 0x${hex(snap.inputMask, 3)}`,
     `PC:$${hex(r.PC, 4)} SP:$${hex(r.SP, 4)} AF:$${hex(r.A, 2)}${hex(r.F, 2)} BC:$${hex(r.B, 2)}${hex(r.C, 2)} DE:$${hex(r.D, 2)}${hex(r.E, 2)} HL:$${hex(r.H, 2)}${hex(r.L, 2)} Z:${snap.flags.z} N:${snap.flags.n} H:${snap.flags.h} C:${snap.flags.c}`,
@@ -184,6 +193,8 @@ async function boot(name = 'dmg_basic.gb') {
   audioSamples = 0;
   accumulator = 0;
   lastTime = 0;
+  rumbleHoldUntil = 0;
+  rumbleOn = false;
   draw();
   update();
 }
@@ -285,7 +296,7 @@ window.gbTest = {
   },
   setRumbleOutput: (value) => {
     if (rumbleEl) rumbleEl.checked = !!value;
-    updateRumble(rumbleOn);
+    updateRumble(false);
   },
   loadBootRom: (bytes) => {
     if (!core) throw new Error('no core loaded');

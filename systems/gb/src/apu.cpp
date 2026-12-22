@@ -765,4 +765,114 @@ void APU::serialize(StateIO& s) {
     if (s.reading() && !s.ok()) samples_.clear();
 }
 
+void APU::deserialize_legacy(StateIO& s, int layout) {
+    s.boolean(powered_);
+    s.value(fs_step_);
+    if (layout == 1) {
+        fs_skip_ = 0;
+    } else {
+        s.value(fs_skip_);
+    }
+    s.array(nr_);
+    s.array(wave_ram_);
+    if (layout == 32 || layout == 33 || layout == 4) {
+        s.value(wave_window_);
+        s.value(vin_level_);
+        s.value(hpf_cap_l_);
+        s.value(hpf_cap_r_);
+    } else {
+        wave_window_ = 0;
+        vin_level_ = 15;
+        hpf_cap_l_ = 0;
+        hpf_cap_r_ = 0;
+    }
+    s.value(ch1_.on);
+    s.value(ch1_.dac);
+    s.value(ch1_.duty_pos);
+    s.value(ch1_.volume);
+    s.value(ch1_.length);
+    s.value(ch1_.timer);
+    s.value(ch1_.env_timer);
+    s.value(ch1_.freq);
+    s.value(ch1_.sweep_enabled);
+    s.value(ch1_.sweep_negate_used);
+    s.value(ch1_.sweep_timer);
+    s.value(ch1_.sweep_shadow);
+    if (layout != 1) {
+        s.value(ch1_.env_period);
+        s.value(ch1_.env_raise);
+        s.value(ch1_.env_stopped);
+    } else {
+        ch1_.env_period = 0;
+        ch1_.env_raise = 0;
+        ch1_.env_stopped = 0;
+    }
+    s.value(ch2_.on);
+    s.value(ch2_.dac);
+    s.value(ch2_.duty_pos);
+    s.value(ch2_.volume);
+    s.value(ch2_.length);
+    s.value(ch2_.timer);
+    s.value(ch2_.env_timer);
+    s.value(ch2_.freq);
+    s.value(ch2_.sweep_enabled);
+    s.value(ch2_.sweep_negate_used);
+    s.value(ch2_.sweep_timer);
+    s.value(ch2_.sweep_shadow);
+    if (layout != 1) {
+        s.value(ch2_.env_period);
+        s.value(ch2_.env_raise);
+        s.value(ch2_.env_stopped);
+    } else {
+        ch2_.env_period = 0;
+        ch2_.env_raise = 0;
+        ch2_.env_stopped = 0;
+    }
+    s.value(ch3_.on);
+    s.value(ch3_.dac);
+    s.value(ch3_.pos);
+    s.value(ch3_.sample);
+    s.value(ch3_.length);
+    s.value(ch3_.timer);
+    s.value(ch3_.freq);
+    s.value(ch4_.on);
+    s.value(ch4_.dac);
+    s.value(ch4_.volume);
+    s.value(ch4_.length);
+    s.value(ch4_.timer);
+    s.value(ch4_.env_timer);
+    s.value(ch4_.lfsr);
+    if (layout != 1) {
+        s.value(ch4_.env_period);
+        s.value(ch4_.env_raise);
+        s.value(ch4_.env_stopped);
+    } else {
+        ch4_.env_period = 0;
+        ch4_.env_raise = 0;
+        ch4_.env_stopped = 0;
+    }
+    s.value(sample_acc_);
+    s.value(sum_left_);
+    s.value(sum_right_);
+    s.value(sum_cycles_);
+    if (layout == 1) {
+        samples_.clear();
+        return;
+    }
+    uint32_t count = 0;
+    s.value(count);
+    if (!s.ok()) {
+        samples_.clear();
+        return;
+    }
+    if (count > (1u << 20)) {
+        s.fail();
+        samples_.clear();
+        return;
+    }
+    samples_.resize(count);
+    if (count > 0) s.raw(samples_.data(), count * sizeof(int16_t));
+    if (s.reading() && !s.ok()) samples_.clear();
+}
+
 }  // namespace polycore::gb

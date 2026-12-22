@@ -38,11 +38,13 @@
 //   - Save states: the core's PGB1 blob (version 5: CPU incl. STOP state, PPU
 //     incl. framebuffer and SGB shade buffer, APU incl. pending audio samples,
 //     WRAM/VRAM/OAM, HRAM, timer, joypad, serial shifter/timer/SC/SB, SGB and
-//     IR state, cartridge RAM/RTC plus MBC7/HuC1/HuC3/MMM01/TAMA5/Camera state)
-//     is base64-encoded in a JSON object (version 5) together with frames/ticks.
-//     Old slots (JSON version 1-4 or core blob version 1-4) are rejected with a
-//     clear error before the core is touched; breakpoints are owned by the
-//     frontend and stay untouched. After loadState() the picture and audio
+//     IR state, cartridge RAM/RTC plus MBC7/HuC1/HuC3/MMM01/TAMA5/Camera/MBC6
+//     state) is base64-encoded in a JSON object (version 5) together with
+//     frames/ticks. Legacy core blobs (PGB1 version 1-4) and older JSON
+//     envelopes (version 1-4) are accepted: the core verifies the checksum and
+//     converts the old layouts to v5. Corrupt or incompatible states are
+//     rejected without changing the running machine; breakpoints are owned by
+//     the frontend and stay untouched. After loadState() the picture and audio
 //     queue are immediately restored.
 //   - Save RAM: getSaveRam()/loadSaveRam() expose the battery save image:
 //     cartridge RAM plus a 16-byte MBC3 RTC trailer ("RTC1") for RTC carts.
@@ -59,9 +61,10 @@
 //     the C API and returns the 8-bit layout (A,B,C,D,E,F,H,L + PC/SP, pairs
 //     BC/DE/HL, flags Z/N/H/C; the panel shows Z/N/H/C and the DMG/CGB mode)
 //     plus extras: IME, EI pending, HALT/HALT bug, locked, CGB mode, double
-//     speed, PPU position, mapper (incl. MBC1M and the round-9 mappers), SGB,
-//     rumble, GBC IR port (FF56), STOP state, MBC7 sensor/EEPROM, Camera and
-//     HuC1/HuC3/MMM01 flags, effective hardware (CGB / DMG compatibility),
+//     speed, PPU position, mapper (incl. MBC1M, the round-9 mappers and MBC6),
+//     rumble, GBC IR port (FF56), STOP state, MBC7 sensor/EEPROM, Camera,
+//     MBC6 flash flags (word 10 bits 12-14) and HuC1/HuC3/MMM01 flags,
+//     effective hardware (CGB / DMG compatibility),
 //     boot ROM mapping and cartridge header summary. readMemory() uses the bus
 //     read (same access as the CPU, no write side effects).
 //   - Disassembler: own SM83 decoder in gb-disasm.js (all base + CB opcodes,
@@ -114,6 +117,7 @@ const GB_MAPPERS = [
   { id: 'mmm01', name: 'MMM01' },
   { id: 'tama5', name: 'TAMA5' },
   { id: 'camera', name: 'Game Boy Camera' },
+  { id: 'mbc6', name: 'MBC6' },
 ];
 
 const GB_HARDWARE_MODES = { auto: 0, dmg: 1, cgb: 2 };
@@ -132,7 +136,7 @@ export class GbAdapter {
   static coreInfo = Object.freeze({
     id: 'gb',
     name: 'Game Boy / Color',
-    description: 'Real Game Boy / Game Boy Color core (SM83 CPU, PPU, APU, MBC1/MBC2/MBC3/MBC5/MBC7/HuC1/HuC3/MMM01/TAMA5/Camera, SGB, IR, boot ROM support) from systems/gb/, compiled to WebAssembly.',
+    description: 'Real Game Boy / Game Boy Color core (SM83 CPU, PPU, APU, MBC1/MBC2/MBC3/MBC5/MBC6/MBC7/HuC1/HuC3/MMM01/TAMA5/Camera, SGB, IR, boot ROM support) from systems/gb/, compiled to WebAssembly.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,
@@ -645,10 +649,11 @@ export class GbAdapter {
       throw new Error('Game Boy save state is incomplete');
     }
     if (state.version !== undefined && state.version !== GB_STATE_VERSION) {
-      if (state.version >= 1 && state.version <= 4) {
-        throw new Error(`Game Boy save-state version ${state.version} is no longer supported (current version ${GB_STATE_VERSION}). The slot was left unchanged.`);
+      // Older JSON envelopes (v1-v4) carry legacy PGB1 blobs; the core checks
+      // the checksum and converts them to v5. Anything newer is unknown.
+      if (!(Number.isInteger(state.version) && state.version >= 1 && state.version <= GB_STATE_VERSION)) {
+        throw new Error(`Unsupported Game Boy save state version: ${state.version}`);
       }
-      throw new Error(`Unsupported Game Boy save state version: ${state.version}`);
     }
     let bytes;
     try {
@@ -657,14 +662,6 @@ export class GbAdapter {
       throw new Error('Game Boy save state has invalid data');
     }
     if (bytes.length === 0) throw new Error('Game Boy save state is incomplete');
-    // Reject old core blobs (versions 1-4) before touching the core so an
-    // incompatible slot cannot change or corrupt the running machine.
-    if (bytes.length >= 8 && pgbU32(bytes, 0) === PGB_MAGIC) {
-      const blobVersion = pgbU32(bytes, 4);
-      if (blobVersion >= 1 && blobVersion <= 4) {
-        throw new Error(`Game Boy save-state version ${blobVersion} is no longer supported (current version ${GB_STATE_VERSION}). The slot was left unchanged.`);
-      }
-    }
 
     const w = this.w;
     const core = this.core;
@@ -864,7 +861,7 @@ export class GbAdapter {
         lcdOn: (status & 0x80) !== 0,
       },
       header: headerInfo,
-      // Round 8/9 debug words [9], [10], [11] (see gb_adapter.hpp).
+      // Round 8/9/10 debug words [9], [10], [11] (see gb_adapter.hpp).
       mbc1Multicart,
       sgb: {
         hardware: (flags & 0x02) !== 0,
@@ -903,6 +900,12 @@ export class GbAdapter {
         regsSelected: (flags2 & 0x200) !== 0,
         busy: (flags2 & 0x400) !== 0,
       },
+      mbc6: {
+        present: mapperId === 12,
+        flashEnabled: (flags2 & 0x1000) !== 0,
+        flashWriteEnabled: (flags2 & 0x2000) !== 0,
+        sector0Protected: (flags2 & 0x4000) !== 0,
+      },
     };
   }
 
@@ -916,11 +919,13 @@ export class GbAdapter {
    * round-8/9 debug words and getters.
    */
   getGraphicsSnapshot() {
-    const gfx = parsePgb5Graphics(this._readStateBlob());
+    const snap = this.getDebugSnapshot();
+    // MBC6 v5 blobs append a ~1 MiB flash tail to the cartridge block, so the
+    // PPU/APU offsets shift by that amount for mapper 12 only.
+    const gfx = parsePgb5Graphics(this._readStateBlob(), { mapperId: snap.mapper.id === 'mbc6' ? 12 : 0 });
     // The PPU state is authoritative: a CGB ROM loaded under the 'gb' descriptor is still CGB.
     gfx.system = gfx.cgb ? 'gbc' : 'gb';
     gfx.serial.linked = this._serialPeer !== null;
-    const snap = this.getDebugSnapshot();
     const w = this.w;
     const core = this.core;
     gfx.rom = {
@@ -995,6 +1000,8 @@ export class GbAdapter {
       accelY: snap.mbc7.accelY,
     };
 
+    gfx.mbc6 = snap.mbc6;
+
     gfx.camera = {
       present: snap.mapper.id === 'camera',
       regsSelected: snap.camera.regsSelected,
@@ -1019,10 +1026,13 @@ export class GbAdapter {
 // FIFO/fetcher state and the round-8 2-bit SGB shade buffer), APU block (fixed
 // part + pending samples vector), 7-byte timer, 6-byte serial block, 4-byte
 // joypad (incl. wake_edge), then WRAM/HRAM/system/DMA/round-8 state and the
-// checksum.
+// checksum. MBC6 carts append window registers, flash state, 128-byte
+// program buffers, 256 hidden bytes and the 1 MiB flash vector (+4-byte count)
+// to the cartridge block, shifting everything after it.
 const PGB_MAGIC = 0x31424750; // "PGB1"
 const GB_STATE_VERSION = 5;
 const PGB5_PPU_BASE = 847; // 16 header + 811 cart + 20 CPU; + cartridge RAM size
+const PGB5_MBC6_EXTRA = 1049108; // round-10 MBC6 cart tail (11 + 4 + 1 + 128 + 128 + 256 + 4 + 1048576)
 const PGB5_PPU_SIZE = 132226; // serialized PPU fields + VRAM/OAM/palette/framebuffer/SGB shades/DMG colours
 // Game Boy Camera registers/capture in the cartridge block (round 9).
 const PGB5_CAMERA_REGS = 704; // cam_regs[0x36], cam_latched[0x36], busy, paused, remaining, total, rejections, lastRejected
@@ -1059,8 +1069,9 @@ function pgbI32(bytes, offset) {
   return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) | 0;
 }
 
-/** Parse the PPU, APU/audio, serial and DMA/boot blocks of a PGB5 blob. */
-export function parsePgb5Graphics(bytes) {
+/** Parse the PPU, APU/audio, serial and DMA/boot blocks of a PGB5 blob.
+ * `mapperId` 12 (MBC6) skips the round-10 MBC6 flash tail in the cart block. */
+export function parsePgb5Graphics(bytes, { mapperId = 0 } = {}) {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('PGB5 state must be a Uint8Array');
   if (bytes.length < 24) throw new Error('PGB5 state is too small');
   if (pgbU32(bytes, 0) !== PGB_MAGIC) throw new Error('not a PolyCore GB save state');
@@ -1069,7 +1080,7 @@ export function parsePgb5Graphics(bytes) {
     throw new Error(`unsupported GB save-state version ${version} (current version ${GB_STATE_VERSION})`);
   }
   const ramSize = pgbU32(bytes, 12);
-  const base = PGB5_PPU_BASE + ramSize;
+  const base = PGB5_PPU_BASE + ramSize + (mapperId === 12 ? PGB5_MBC6_EXTRA : 0);
   const ppuEnd = base + PGB5_PPU_SIZE;
   if (bytes.length < ppuEnd) throw new Error('PGB5 state is truncated');
 
