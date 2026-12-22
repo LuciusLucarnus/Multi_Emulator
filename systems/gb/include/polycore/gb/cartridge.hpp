@@ -22,6 +22,7 @@ enum class Mapper {
     MMM01,
     TAMA5,
     Camera,
+    MBC6,
     Unsupported
 };
 
@@ -86,6 +87,7 @@ private:
 
 // Cartridge: header parsing and the supported mappers:
 //   ROM-only, MBC1 (+MBC1M detection), MBC2, MBC3 (+RTC), MBC5 (+rumble),
+//   MBC6 (dual 8 KiB ROM/flash windows, 1 MiB flash with commands, 32 KiB RAM),
 //   MBC7 (accelerometer, 93C56 EEPROM, rumble), HuC1 (MBC1 banking + IR stub),
 //   HuC3 (banking + RTC/IR command registers), MMM01 (footer header, boot
 //   mapping, unlock registers), TAMA5 (register/4-bit ports, RTC skeleton) and
@@ -95,6 +97,9 @@ public:
     static constexpr size_t kRtcTrailerSize = 16;  // "RTC1" trailer in .sav files
     static constexpr size_t kMbc7EepromSize = 256; // 128 x 16-bit words (93C56)
     static constexpr size_t kTama5MemorySize = 32;
+    static constexpr size_t kMbc6FlashSize = 1u << 20;     // 2 x 512 KiB
+    static constexpr size_t kMbc6HiddenSize = 256;
+    static constexpr size_t kMbc6RamSize = 32 * 1024;      // 4 x 8 KiB
     static constexpr size_t kCameraWidth = 128;
     static constexpr size_t kCameraHeight = 112;
     static constexpr size_t kCameraOffset = 0x100;
@@ -172,6 +177,26 @@ public:
     uint8_t tama5_last_rejected() const { return tama5_last_rejected_; }
     uint8_t tama5_rtc_nibble(int page, int reg) const;
 
+    // MBC6: dual ROM/flash windows, 32 KiB RAM and 1 MiB flash state.
+    static constexpr uint8_t kMbc6ModeArray = 0;
+    static constexpr uint8_t kMbc6ModeId = 1;
+    static constexpr uint8_t kMbc6ModeStatus = 2;
+    static constexpr uint8_t kMbc6ModeHiddenRead = 3;
+    static constexpr uint8_t kMbc6ModeProgram = 4;
+    static constexpr uint8_t kMbc6ModeHiddenProgram = 5;
+    uint8_t mbc6_ram_bank_a() const { return mbc6_ram_a_; }
+    uint8_t mbc6_ram_bank_b() const { return mbc6_ram_b_; }
+    bool mbc6_flash_enabled() const { return mbc6_flash_enable_; }
+    bool mbc6_flash_write_enabled() const { return mbc6_flash_write_enable_; }
+    bool mbc6_sector0_protected() const { return mbc6_sector0_protected_; }
+    uint8_t mbc6_flash_mode() const { return mbc6_flash_mode_; }
+    uint8_t mbc6_rom_bank_a() const { return mbc6_bank_a_; }
+    uint8_t mbc6_rom_bank_b() const { return mbc6_bank_b_; }
+    bool mbc6_flash_selected_a() const { return mbc6_flash_a_; }
+    bool mbc6_flash_selected_b() const { return mbc6_flash_b_; }
+    const std::vector<uint8_t>& mbc6_flash() const { return mbc6_flash_; }
+    const uint8_t* mbc6_hidden() const { return mbc6_hidden_; }
+
     // Game Boy Camera state.
     bool camera_regs_selected() const { return (ram_bank_ & 0x10) != 0; }
     bool camera_capture_active() const { return cam_busy_; }
@@ -212,6 +237,9 @@ public:
     bool import_save_ram(const std::vector<uint8_t>& data);
 
     void serialize(StateIO& s);
+    // Loads state layouts from save-state versions 1-4 (layout coding, see
+    // GameBoy::load_state): 1, 2, 31/32/33 (v3 variants), 4.
+    void deserialize_legacy(StateIO& s, int layout);
 
 private:
     bool loaded_ = false;
@@ -309,6 +337,25 @@ private:
     uint32_t tama5_rejections_ = 0;
     uint8_t tama5_last_rejected_ = 0;
 
+    // MBC6 registers, flash state machine and memories.
+    uint8_t mbc6_ram_a_ = 0;
+    uint8_t mbc6_ram_b_ = 0;
+    bool mbc6_flash_enable_ = false;
+    bool mbc6_flash_write_enable_ = false;
+    uint8_t mbc6_bank_a_ = 0;
+    uint8_t mbc6_bank_b_ = 0;
+    bool mbc6_flash_a_ = false;
+    bool mbc6_flash_b_ = false;
+    uint8_t mbc6_flash_mode_ = 0;
+    uint8_t mbc6_flash_state_ = 0;
+    bool mbc6_sector0_protected_ = false;
+    uint32_t mbc6_prog_page_ = 0;
+    uint8_t mbc6_prog_count_ = 0;
+    uint8_t mbc6_prog_buf_[128] = {};
+    bool mbc6_prog_mask_[128] = {};
+    std::vector<uint8_t> mbc6_flash_;
+    uint8_t mbc6_hidden_[kMbc6HiddenSize] = {};
+
     // Game Boy Camera registers/capture.
     uint8_t cam_regs_[0x36] = {};
     uint8_t cam_latched_[0x36] = {};
@@ -335,6 +382,11 @@ private:
     void mbc7_ee_command(uint64_t bits);
     void camera_start_or_pause(uint8_t value);
     void render_camera_image();
+    uint8_t mbc6_read_window(uint16_t addr, bool window_b) const;
+    void mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value);
+    void mbc6_flash_commit_program();
+    void mbc6_flash_erase_sector(uint32_t flash_offset);
+    void mbc6_flash_erase_chip();
 
     void parse_header();
     uint16_t map_low_bank() const;

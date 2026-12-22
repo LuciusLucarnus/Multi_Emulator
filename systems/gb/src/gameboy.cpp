@@ -715,6 +715,87 @@ void GameBoy::serialize(StateIO& s) {
     s.boolean(ir_in_light_);
 }
 
+void GameBoy::deserialize_legacy(StateIO& s, int layout) {
+    cart_.deserialize_legacy(s, layout);
+    cpu_.deserialize_legacy(s, layout);
+    ppu_.deserialize_legacy(s, layout);
+    apu_.deserialize_legacy(s, layout);
+    timer_.serialize(s);
+    serial_.serialize(s);
+    joypad_.deserialize_legacy(s, layout);
+
+    s.vector(wram_);
+    s.raw(hram_, sizeof(hram_));
+    s.value(wram_bank_);
+    s.value(if_);
+    s.value(ie_);
+    s.boolean(cgb_);
+    if (layout == 1) {
+        hardware_cgb_ = cgb_;
+        dmg_compat_ = false;
+        requested_hardware_ = cgb_ ? 2 : 1;
+        boot_enabled_ = false;
+        boot_cgb_active_ = false;
+    } else {
+        s.boolean(hardware_cgb_);
+        s.boolean(dmg_compat_);
+        s.value(requested_hardware_);
+        s.boolean(boot_enabled_);
+        s.boolean(boot_cgb_active_);
+    }
+    s.boolean(double_speed_);
+    s.value(key1_prepare_);
+
+    s.value(dma_source_);
+    s.value(dma_index_);
+    s.value(dma_remaining_);
+    s.value(dma_delay_);
+
+    s.value(hdma_source_);
+    s.value(hdma_dest_);
+    s.value(hdma_blocks_);
+    s.value(hdma_active_);
+    if (layout == 32 || layout == 33 || layout == 4) {
+        s.value(hdma_gdma_);
+        s.value(hdma_busy_);
+        s.value(hdma_start_delay_);
+        s.value(hdma_block_pos_);
+    } else {
+        hdma_gdma_ = 0;
+        hdma_busy_ = 0;
+        hdma_start_delay_ = 0;
+        hdma_block_pos_ = 0;
+    }
+    if (layout == 1) {
+        hdma_pause_ = 0;
+        hdma_dot_accum_ = 0;
+    } else {
+        s.value(hdma_pause_);
+        if (layout == 33 || layout == 4) {
+            s.value(hdma_dot_accum_);
+        } else {
+            hdma_dot_accum_ = 0;
+        }
+    }
+    s.value(fs_prev_);
+
+    if (layout == 4) {
+        s.boolean(sgb_hardware_);
+        sgb_.serialize(s);
+        s.raw(sgb_display_, sizeof(sgb_display_));
+        s.boolean(stop_switching_);
+        s.value(rp_);
+        s.boolean(ir_in_light_);
+    } else {
+        sgb_hardware_ = false;
+        sgb_.reset();
+        std::memset(sgb_display_, 0, sizeof(sgb_display_));
+        stop_switching_ = false;
+        rp_ = 0;
+        ir_in_light_ = false;
+    }
+}
+
 std::vector<uint8_t> GameBoy::save_state() {
     StateIO s;
     uint32_t magic = kStateMagic;
@@ -749,17 +830,7 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     check.value(rom_banks);
     check.value(ram_size);
     if (!check.ok() || magic != kStateMagic) return fail("not a PolyCore GB save-state");
-    if (version != kStateVersion) {
-        if (version >= 1 && version <= 4) {
-            if (error) {
-                *error = "save-state version " + std::to_string(version) +
-                         " is not supported (current version " +
-                         std::to_string(kStateVersion) + ")";
-            }
-            return false;
-        }
-        return fail("unsupported save-state version");
-    }
+    if (version == 0 || version > kStateVersion) return fail("unsupported save-state version");
     if (!cart_.loaded() || rom_banks != cart_.rom_banks() || ram_size != cart_.ram().size()) {
         return fail("save-state does not match the loaded cartridge");
     }
@@ -772,22 +843,65 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         return fail("save-state checksum mismatch");
     }
 
-    StateIO s = StateIO::reader(data);
-    s.value(magic);
-    s.value(version);
-    s.value(rom_banks);
-    s.value(ram_size);
-    serialize(s);
-    if (!s.ok()) return fail("corrupt save-state");
-    if (wram_.size() != 0x8000) return fail("corrupt save-state");
-    if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
-        boot_enabled_ = false;
-        return fail("save-state requires the boot ROM that was active when saving");
+    auto apply_v5 = [&](const std::vector<uint8_t>& blob) -> bool {
+        StateIO s = StateIO::reader(blob);
+        uint32_t m = 0, v = 0, rb = 0, rs = 0;
+        s.value(m);
+        s.value(v);
+        s.value(rb);
+        s.value(rs);
+        serialize(s);
+        if (!s.ok() || wram_.size() != 0x8000) return false;
+        apu_.set_cgb(cgb_);
+        serial_.set_cgb(cgb_);
+        return true;
+    };
+
+    if (version == kStateVersion) {
+        if (!apply_v5(data)) return fail("corrupt save-state");
+        if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
+            boot_enabled_ = false;
+            return fail("save-state requires the boot ROM that was active when saving");
+        }
+        return true;
     }
 
-    apu_.set_cgb(cgb_);
-    serial_.set_cgb(cgb_);
-    return true;
+    // Save-state versions 1-4: convert the old layouts into the current
+    // v5 field layout. Version 3 had three layouts without a version bump;
+    // try them by exact consumed size (round 7, round 6, rounds 3-5).
+    int layouts[3] = {0, 0, 0};
+    int layout_count = 0;
+    if (version == 1) layouts[layout_count++] = 1;
+    else if (version == 2) layouts[layout_count++] = 2;
+    else if (version == 4) layouts[layout_count++] = 4;
+    else {
+        layouts[layout_count++] = 33;
+        layouts[layout_count++] = 32;
+        layouts[layout_count++] = 31;
+    }
+
+    const std::vector<uint8_t> backup = save_state();
+    for (int i = 0; i < layout_count; ++i) {
+        if (i > 0 && !apply_v5(backup)) return fail("corrupt save-state");
+        StateIO s = StateIO::reader(data);
+        uint32_t m = 0, v = 0, rb = 0, rs = 0;
+        s.value(m);
+        s.value(v);
+        s.value(rb);
+        s.value(rs);
+        deserialize_legacy(s, layouts[i]);
+        if (!s.ok() || wram_.size() != 0x8000 || s.remaining() != 4) continue;
+        if (boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty())) {
+            if (!apply_v5(backup)) return fail("corrupt save-state");
+            boot_enabled_ = false;
+            return fail("save-state requires the boot ROM that was active when saving");
+        }
+        apu_.set_cgb(cgb_);
+        serial_.set_cgb(cgb_);
+        return true;
+    }
+    if (!apply_v5(backup)) return fail("corrupt save-state");
+    return fail("corrupt save-state");
 }
 
 std::vector<uint8_t> GameBoy::save_ram() { return cart_.export_save_ram(); }

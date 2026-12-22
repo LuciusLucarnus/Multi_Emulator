@@ -507,6 +507,211 @@ GB_TEST(sgb_rom_commands_render_and_mask) {
     CHECK(std::equal(live.begin(), live.end(), gb.framebuffer()));
 }
 
+GB_TEST(sgb_palette_set_attributes_mask_extended) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/dmg_basic.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (dmg_basic.gb missing)");
+    if (rom.empty()) return;
+    GameBoy gb;
+    CHECK(gb.set_sgb(true));
+    CHECK(gb.set_boot_rom(make_sgb_boot()));
+    std::string error;
+    CHECK_MSG(gb.load_rom(rom, &error), error);
+    for (int i = 0; i < 3; ++i) gb.run_frame();
+    CHECK(gb.sgb_active());
+    const uint32_t accepted0 = gb.sgb().accepted_commands();
+
+    // PAL_SET coverage: PAL12 (cmd 0x03) sets palettes 1/2 and the shared
+    // colour 0 of all four palettes without touching palettes 0/3 colours 1-3.
+    const uint16_t a1[3] = {0x001F, 0x03E0, 0x7C00};
+    const uint16_t b1[3] = {0x03FF, 0x7FE0, 0x7FFF};
+    sgb_send(gb, sgb_cmd(0x03, pal_payload(0x1234, a1, b1)));
+    CHECK_EQ(int(gb.sgb().palette_color(0, 0)), 0x1234);
+    CHECK_EQ(int(gb.sgb().palette_color(3, 0)), 0x1234);
+    CHECK_EQ(int(gb.sgb().palette_color(1, 1)), 0x001F);
+    CHECK_EQ(int(gb.sgb().palette_color(1, 2)), 0x03E0);
+    CHECK_EQ(int(gb.sgb().palette_color(1, 3)), 0x7C00);
+    CHECK_EQ(int(gb.sgb().palette_color(2, 1)), 0x03FF);
+    CHECK_EQ(int(gb.sgb().palette_color(2, 2)), 0x7FE0);
+    CHECK_EQ(int(gb.sgb().palette_color(2, 3)), 0x7FFF);
+    CHECK_EQ(int(gb.sgb().palette_color(0, 1)), 0);
+    CHECK_EQ(int(gb.sgb().palette_color(3, 1)), 0);
+    // PAL01 then PAL23: independent palettes, shared colour 0 follows the last
+    // palette command's colour 0.
+    const uint16_t a2[3] = {0x7C00, 0x7C00, 0x7C00};
+    const uint16_t b2[3] = {0x03E0, 0x03E0, 0x03E0};
+    sgb_send(gb, sgb_cmd(0x00, pal_payload(0x001F, a2, b2)));
+    const uint16_t a3[3] = {0x001F, 0x7FFF, 0x03FF};
+    const uint16_t b3[3] = {0x7FE0, 0x03E0, 0x7C00};
+    sgb_send(gb, sgb_cmd(0x01, pal_payload(0x03E0, a3, b3)));
+    CHECK_EQ(int(gb.sgb().palette_color(0, 0)), 0x03E0);
+    CHECK_EQ(int(gb.sgb().palette_color(0, 1)), 0x7C00);
+    CHECK_EQ(int(gb.sgb().palette_color(0, 3)), 0x7C00);
+    CHECK_EQ(int(gb.sgb().palette_color(1, 1)), 0x03E0);
+    CHECK_EQ(int(gb.sgb().palette_color(1, 3)), 0x03E0);
+    CHECK_EQ(int(gb.sgb().palette_color(2, 1)), 0x001F);
+    CHECK_EQ(int(gb.sgb().palette_color(2, 3)), 0x03FF);
+    CHECK_EQ(int(gb.sgb().palette_color(3, 1)), 0x7FE0);
+    CHECK_EQ(int(gb.sgb().palette_color(3, 3)), 0x7C00);
+    CHECK_EQ(gb.sgb().accepted_commands(), accepted0 + 3);
+
+    // ATTR_DIV with attr=0/line=0 clears the whole 20x18 attribute map to 0.
+    sgb_send(gb, sgb_cmd(0x06, {0x00, 0x00}));
+    for (int y = 0; y < 18; ++y) {
+        CHECK_EQ(int(gb.sgb().attribute_tile(0, y)), 0);
+        CHECK_EQ(int(gb.sgb().attribute_tile(19, y)), 0);
+    }
+
+    // ATTR_BLK outside-only (control bit 2): the boundary falls back to the
+    // outside palette; only the strictly inside tiles stay unchanged.
+    sgb_send(gb, sgb_cmd(0x04, {1, 0x04, 0x20, 2, 2, 5, 5}, 2));
+    CHECK_EQ(int(gb.sgb().attribute_tile(0, 0)), 2);
+    CHECK_EQ(int(gb.sgb().attribute_tile(5, 5)), 2);
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 3)), 0);
+    CHECK_EQ(int(gb.sgb().attribute_tile(2, 3)), 2);
+
+    // ATTR_BLK inside-only (control bit 0): middle falls back to the inside
+    // palette, so inside and boundary get palette 1.
+    sgb_send(gb, sgb_cmd(0x04, {1, 0x01, 0x01, 4, 4, 7, 7}, 2));
+    CHECK_EQ(int(gb.sgb().attribute_tile(5, 5)), 1);
+    CHECK_EQ(int(gb.sgb().attribute_tile(4, 5)), 1);
+    CHECK_EQ(int(gb.sgb().attribute_tile(7, 7)), 1);
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 5)), 2);  // outside keeps pal2
+
+    // ATTR_BLK inside/middle/outside all enabled.
+    // control 0x07, palettes: inside 1 | middle 2<<2 | outside 3<<4 = 0x39.
+    sgb_send(gb, sgb_cmd(0x04, {1, 0x07, 0x39, 6, 6, 9, 9}, 2));
+    CHECK_EQ(int(gb.sgb().attribute_tile(7, 7)), 1);
+    CHECK_EQ(int(gb.sgb().attribute_tile(6, 7)), 2);
+    CHECK_EQ(int(gb.sgb().attribute_tile(9, 9)), 2);
+    CHECK_EQ(int(gb.sgb().attribute_tile(0, 0)), 3);
+    CHECK_EQ(int(gb.sgb().attribute_tile(5, 5)), 3);
+    // Invalid ATTR_BLK count (> 0x12) is ignored completely.
+    sgb_send(gb, sgb_cmd(0x04, {0x13, 0x07, 0x39, 0, 0, 19, 17}, 2));
+    CHECK_EQ(int(gb.sgb().attribute_tile(7, 7)), 1);
+    CHECK_EQ(int(gb.sgb().attribute_tile(0, 0)), 3);
+
+    // ATTR_LIN horizontal/vertical with palette selection and out-of-range
+    // lines ignored.
+    sgb_send(gb, sgb_cmd(0x06, {0x00, 0x00}));
+    sgb_send(gb, sgb_cmd(0x05, {4, 0xC0, 0x23, 0xD4, 0x79}));
+    CHECK_EQ(int(gb.sgb().attribute_tile(5, 0)), 2);   // horizontal y=0 pal2
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 5)), 1);   // vertical x=3 pal1
+    CHECK_EQ(int(gb.sgb().attribute_tile(6, 1)), 0);   // untouched
+    CHECK_EQ(int(gb.sgb().attribute_tile(19, 0)), 2);
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 17)), 1);
+
+    // ATTR_CHR vertical direction wraps to the next column; count is clamped
+    // to the data actually present.
+    sgb_send(gb, sgb_cmd(0x06, {0x00, 0x00}));
+    sgb_send(gb, sgb_cmd(0x07, {2, 14, 8, 0, 1, 0x6C, 0xD2}));
+    CHECK_EQ(int(gb.sgb().attribute_tile(2, 14)), 1);
+    CHECK_EQ(int(gb.sgb().attribute_tile(2, 15)), 2);
+    CHECK_EQ(int(gb.sgb().attribute_tile(2, 16)), 3);
+    CHECK_EQ(int(gb.sgb().attribute_tile(2, 17)), 0);
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 0)), 3);
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 1)), 1);
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 2)), 0);
+    CHECK_EQ(int(gb.sgb().attribute_tile(3, 3)), 2);
+    sgb_send(gb, sgb_cmd(0x07, {0, 0, 100, 0, 0, 0xE4}));  // 100 requested, 4 present
+    CHECK_EQ(int(gb.sgb().attribute_tile(0, 0)), 3);
+    CHECK_EQ(int(gb.sgb().attribute_tile(1, 0)), 2);
+    CHECK_EQ(int(gb.sgb().attribute_tile(4, 0)), 0);
+
+    // MASK_EN 1 freezes the last composed picture even if palettes change.
+    {
+        const uint16_t a[3] = {0x001F, 0x03E0, 0x7C00};
+        const uint16_t b[3] = {0x03FF, 0x7FE0, 0x7FFF};
+        sgb_send(gb, sgb_cmd(0x00, pal_payload(0x001F, a, b)));
+    }
+    sgb_send(gb, sgb_cmd(0x06, {0x00, 0x00}));
+    for (int i = 0; i < 2; ++i) gb.run_frame();
+    const std::vector<uint32_t> live(gb.framebuffer(), gb.framebuffer() + 160 * 144);
+    sgb_send(gb, sgb_cmd(0x17, {1}));
+    {
+        const uint16_t a[3] = {0x7FFF, 0x7FFF, 0x7FFF};
+        const uint16_t b[3] = {0x0000, 0x0000, 0x0000};
+        sgb_send(gb, sgb_cmd(0x00, pal_payload(0x03E0, a, b)));
+    }
+    gb.run_frame();
+    CHECK(std::equal(live.begin(), live.end(), gb.framebuffer()));
+    // MASK_EN 2 fills the screen black.
+    sgb_send(gb, sgb_cmd(0x17, {2}));
+    gb.run_frame();
+    CHECK_EQ(pixel(gb, 0, 0), 0xFF000000u);
+    CHECK_EQ(pixel(gb, 80, 72), 0xFF000000u);
+    // MASK_EN 3 shows colour 0 of the shared palette (green 0x03E0).
+    sgb_send(gb, sgb_cmd(0x17, {3}));
+    gb.run_frame();
+    CHECK(gb.sgb().color0_argb() == 0xFF00FF00u);
+    CHECK_EQ(pixel(gb, 0, 0), 0xFF00FF00u);
+    CHECK_EQ(pixel(gb, 159, 143), 0xFF00FF00u);
+    // MASK_EN 0 cancels and the updated palette 0 colour 1 (white) shows.
+    sgb_send(gb, sgb_cmd(0x17, {0}));
+    gb.run_frame();
+    CHECK_EQ(int(gb.sgb().mask_mode()), 0);
+    CHECK_EQ(pixel(gb, 0, 0), 0xFFFFFFFFu);  // dmg_basic tile pixel is shade 1
+}
+
+GB_TEST(sgb_handshake_deterministic_and_fallback) {
+    const std::vector<uint8_t> rom = read_file(rom_dir() + "/sgb_test.gb");
+    CHECK_MSG(!rom.empty(), "run `make roms` first (sgb_test.gb missing)");
+    if (rom.empty()) return;
+    // Two identical SGB machines must produce identical handshake results,
+    // commands and frames.
+    GameBoy a;
+    GameBoy b;
+    CHECK(a.set_sgb(true));
+    CHECK(b.set_sgb(true));
+    CHECK(a.set_boot_rom(make_sgb_boot()));
+    CHECK(b.set_boot_rom(make_sgb_boot()));
+    std::string error;
+    CHECK_MSG(a.load_rom(rom, &error), error);
+    CHECK_MSG(b.load_rom(rom, &error), error);
+    for (int i = 0; i < 8; ++i) {
+        a.run_frame();
+        b.run_frame();
+    }
+    CHECK_EQ(serial_string(a), std::string("SGBOK"));
+    CHECK_EQ(serial_string(b), std::string("SGBOK"));
+    CHECK(a.sgb_active());
+    CHECK(b.sgb_active());
+    CHECK_EQ(a.sgb().packets_received(), b.sgb().packets_received());
+    CHECK_EQ(a.sgb().accepted_commands(), b.sgb().accepted_commands());
+    CHECK_EQ(a.sgb().packets_received(), 16u);
+    CHECK_EQ(a.sgb().accepted_commands(), 9u);
+    for (int p = 0; p < 4; ++p) {
+        for (int c = 0; c < 4; ++c) {
+            CHECK_EQ(int(a.sgb().palette_color(p, c)), int(b.sgb().palette_color(p, c)));
+        }
+    }
+    for (int y = 0; y < 18; ++y) {
+        for (int x = 0; x < 20; ++x) {
+            CHECK_EQ(int(a.sgb().attribute_tile(x, y)), int(b.sgb().attribute_tile(x, y)));
+        }
+    }
+    CHECK_EQ(int(a.read(0xC010)), 0x5A);
+    CHECK_EQ(std::memcmp(a.framebuffer(), b.framebuffer(), 160 * 144 * 4), 0);
+    CHECK(a.save_state() == b.save_state());
+
+    // Without the boot-ROM handshake (SGB hardware, no boot ROM), the same
+    // SGB cartridge stays plain DMG: no commands accepted, frame unchanged.
+    GameBoy sgb_no_boot;
+    CHECK(sgb_no_boot.set_sgb(true));
+    CHECK_MSG(sgb_no_boot.load_rom(rom, &error), error);
+    GameBoy plain;
+    CHECK_MSG(plain.load_rom(rom, &error), error);
+    for (int i = 0; i < 8; ++i) {
+        sgb_no_boot.run_frame();
+        plain.run_frame();
+    }
+    CHECK(sgb_no_boot.sgb_hardware());
+    CHECK(!sgb_no_boot.sgb_active());
+    CHECK_EQ(sgb_no_boot.sgb().accepted_commands(), 0u);
+    CHECK_EQ(sgb_no_boot.sgb().packets_received(), 0u);
+    CHECK_EQ(int(sgb_no_boot.read(0xC010)), 0x5A);
+    CHECK_EQ(std::memcmp(sgb_no_boot.framebuffer(), plain.framebuffer(), 160 * 144 * 4), 0);
+}
+
 // ---------------------------------------------------------------------------
 // Rumble output, callback and MBC7 skeleton
 // ---------------------------------------------------------------------------
@@ -626,7 +831,24 @@ GB_TEST(system_rumble_rom_and_non_rumble) {
     std::vector<int> events;
     gb.set_rumble_callback([&](bool active) { events.push_back(active ? 1 : 0); });
     int guard = 0;
-    while (guard++ < 6 && !serial_contains(gb, "RUMBLEOK")) gb.run_frame();
+    int on_frames = 0;
+    int on_tile = 0;
+    int off_tile = 0;
+    uint32_t on_pixel = 0;
+    uint32_t off_pixel = 0;
+    bool saw_on = false;
+    while (guard++ < 15 && !serial_contains(gb, "RUMBLEOK")) {
+        gb.run_frame();
+        if (gb.rumble_active()) {
+            ++on_frames;
+            saw_on = true;
+            on_tile = gb.read(0x990D);
+            on_pixel = gb.framebuffer()[0];
+        } else if (saw_on && off_tile == 0) {
+            off_tile = gb.read(0x990D);
+            off_pixel = gb.framebuffer()[0];
+        }
+    }
     CHECK_MSG(serial_contains(gb, "RUMBLEOK"), serial_string(gb));
     CHECK_EQ(int(gb.read(0xC010)), 0x5A);
     CHECK_EQ(events.size(), 4u);
@@ -637,6 +859,13 @@ GB_TEST(system_rumble_rom_and_non_rumble) {
         CHECK_EQ(events[3], 0);
     }
     CHECK(!gb.rumble_active());
+    // The motor stays on across several frames and the status screen shows
+    // MOTOR ON (inverted colours, tile 'N') then MOTOR OFF (tile 'F').
+    CHECK(on_frames >= 2);
+    CHECK_EQ(on_tile, 5);
+    CHECK_EQ(off_tile, 6);
+    CHECK(on_pixel != 0 && off_pixel != 0);
+    CHECK(on_pixel != off_pixel);
 
     // Non-rumble MBC5 test ROM: writing bit 3 switches RAM banks only.
     const std::vector<uint8_t> plain_rom = read_file(rom_dir() + "/mbc5_test.gb");
@@ -1143,9 +1372,9 @@ GB_TEST(system_adapter_round8_api) {
         CHECK_EQ(gb_save_state(core, blob.data(), blob.size()), state_size);
         CHECK_EQ(int(blob[4]), 5);
         std::vector<uint8_t> old = blob;
-        old[4] = 4;
+        old[4] = 4;  // v5 layout relabelled as v4 -> checksum mismatch
         CHECK_EQ(gb_load_state(core, old.data(), old.size()), 0);
-        CHECK(std::string(gb_last_error(core)).find("current version 5") != std::string::npos);
+        CHECK(std::string(gb_last_error(core)).find("checksum mismatch") != std::string::npos);
         CHECK_EQ(gb_load_state(core, blob.data(), blob.size()), 1);
         gb_destroy(core);
     }
@@ -1186,7 +1415,7 @@ GB_TEST(system_adapter_round8_api) {
                 if (l->count < 8) l->events[l->count++] = active;
             };
             gb_set_rumble_callback(core, &log, cb);
-            for (int i = 0; i < 4; ++i) gb_run_frame_raw(core);
+            for (int i = 0; i < 15 && log.count < 4; ++i) gb_run_frame_raw(core);
             CHECK_EQ(log.count, 4);
             if (log.count == 4) {
                 CHECK_EQ(log.events[0], 1);

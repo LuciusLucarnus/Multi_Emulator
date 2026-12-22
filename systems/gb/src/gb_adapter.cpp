@@ -564,6 +564,7 @@ const uint32_t* gb_debug_u32(GbCore* core) {
         case gb::Mapper::MMM01: mapper_id = 9; break;
         case gb::Mapper::TAMA5: mapper_id = 10; break;
         case gb::Mapper::Camera: mapper_id = 11; break;
+        case gb::Mapper::MBC6: mapper_id = 12; break;
         case gb::Mapper::Unsupported: mapper_id = 5; break;
     }
     d[5] = mapper_id;
@@ -595,7 +596,10 @@ const uint32_t* gb_debug_u32(GbCore* core) {
             (cart.rumble_active() ? (1u << 8) : 0u) |
             (cart.camera_regs_selected() ? (1u << 9) : 0u) |
             (cart.camera_capture_active() ? (1u << 10) : 0u) |
-            (cart.mbc7_eeprom_ewen() ? (1u << 11) : 0u);
+            (cart.mbc7_eeprom_ewen() ? (1u << 11) : 0u) |
+            (cart.mbc6_flash_enabled() ? (1u << 12) : 0u) |
+            (cart.mbc6_flash_write_enabled() ? (1u << 13) : 0u) |
+            (cart.mbc6_sector0_protected() ? (1u << 14) : 0u);
     d[11] = uint32_t(cart.mbc7_accel_x()) | (uint32_t(cart.mbc7_accel_y()) << 16);
     return d;
 }

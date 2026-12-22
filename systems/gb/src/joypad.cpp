@@ -60,4 +60,15 @@ void Joypad::serialize(StateIO& s) {
     s.boolean(wake_edge_);
 }
 
+void Joypad::deserialize_legacy(StateIO& s, int layout) {
+    s.value(select_);
+    s.value(buttons_);
+    s.value(line_low_);
+    if (layout == 4) {
+        s.boolean(wake_edge_);
+    } else {
+        wake_edge_ = false;
+    }
+}
+
 }  // namespace polycore::gb

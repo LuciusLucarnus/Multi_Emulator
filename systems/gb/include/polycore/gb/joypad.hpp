@@ -41,6 +41,8 @@ public:
     }
 
     void serialize(StateIO& s);
+    // Loads joypad state from old layouts (wake edge exists from layout 4).
+    void deserialize_legacy(StateIO& s, int layout);
 
 private:
     IrqSink* irq_;
