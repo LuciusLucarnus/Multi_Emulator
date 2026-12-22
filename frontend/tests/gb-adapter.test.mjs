@@ -6,6 +6,9 @@ import { GbAdapter, toGbButtons, parsePgb5Graphics, migrateGbV5StateBlob } from 
 import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
 import { base64ToBytes, bytesToBase64, fnv1a32, hashHex } from '../src/bytes.js';
+import { SaveStateStore } from '../src/save-states.js';
+import { createMemoryStorage } from '../src/storage.js';
+import { describeSaveStateError } from '../src/recording.js';
 import createGbCore from '../../systems/gb/wasm/gb_core.mjs';
 import { gbAudioRows } from '../../debugger/src/gb-graphics.js';
 
@@ -2900,4 +2903,76 @@ test('adapter setSgb toggles Super Game Boy hardware live and resets the DMG cor
   assert.equal(adapter.sgb, false);
   assert.deepEqual(adapter.getDebugSnapshot().sgb, { hardware: false, active: false });
   adapter.destroy();
+});
+
+test('GB save states round-trip through the save-state slots; foreign or wrong-version states keep their core message', () => {
+  const storage = createMemoryStorage();
+  const store = new SaveStateStore(storage, { now: () => 1_700_000_000_000 });
+  const core = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: false });
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const before = {
+    fb: Uint8Array.from(core.getFramebuffer()),
+    regs: core.getDebugSnapshot().registers,
+    frames: core.getDebugSnapshot().frames,
+    ticks: core.ticks,
+  };
+  const saved = store.save('gb', 0, {
+    romName: 'dmg_basic.gb',
+    romHash: core.romHash,
+    thumbnail: '',
+    state: core.saveState(),
+  });
+  assert.equal(saved.entry.systemId, 'gb');
+  assert.equal(store.count('gb'), 1);
+  assert.equal(store.load('gb', 0).state.format, 'polycore-gb-wasm');
+  assert.equal(store.load('nes', 0), null, 'GB slots stay separate from other systems');
+
+  // Run with A pressed so palette and frame counters change, then load the slot.
+  for (let i = 0; i < 20; i++) core.runFrame(INPUT_BITS.A);
+  assert.notDeepEqual(Uint8Array.from(core.getFramebuffer()), before.fb);
+  const entry = store.load('gb', 0);
+  core.loadState(JSON.parse(JSON.stringify(entry.state)));
+  assert.deepEqual(Uint8Array.from(core.getFramebuffer()), before.fb);
+  assert.deepEqual(core.getDebugSnapshot().registers, before.regs);
+  assert.equal(core.getDebugSnapshot().frames, before.frames);
+  assert.equal(core.ticks, before.ticks);
+
+  // Tampered slot with a newer version: readable error, state message kept.
+  const fbSaved = Uint8Array.from(core.getFramebuffer());
+  assert.throws(
+    () => core.loadState({ ...entry.state, version: 99 }),
+    /Unsupported Game Boy save state version: 99 \(expected 5\)/,
+  );
+  const versionInfo = describeSaveStateError('Unsupported Game Boy save state version: 99 (expected 5)');
+  assert.equal(versionInfo.reason, 'Falsche Version: gefunden 99, erwartet 5.');
+  assert.equal(versionInfo.coreMessage, 'Unsupported Game Boy save state version: 99 (expected 5)');
+  assert.deepEqual(Uint8Array.from(core.getFramebuffer()), fbSaved, 'rejected load leaves the machine untouched');
+
+  // Same-size foreign ROM: the core's ROM checksum trailer rejects the slot.
+  const otherRom = Uint8Array.from(ROMS.dmg);
+  otherRom[0x7fff] ^= 0xff;
+  const foreign = new GbAdapter({ system: GB, rom: otherRom, audio: false });
+  foreign.runFrame(0);
+  let foreignError = '';
+  try {
+    foreign.loadState(entry.state);
+  } catch (error) {
+    foreignError = error.message;
+  }
+  assert.match(foreignError, /belongs to a different ROM \(state checksum [0-9a-f]{8}, current ROM checksum [0-9a-f]{8}\)/);
+  const foreignInfo = describeSaveStateError(foreignError);
+  assert.equal(foreignInfo.reason, 'Der Zustand gehört zu einem anderen ROM.');
+  assert.equal(foreignInfo.coreMessage, foreignError);
+
+  // Another cartridge shape is rejected as well.
+  const mbc1 = new GbAdapter({ system: GB, rom: ROMS.mbc1, audio: false });
+  assert.throws(() => mbc1.loadState(entry.state), /save-state does not match the loaded cartridge/);
+  assert.equal(
+    describeSaveStateError('save-state does not match the loaded cartridge').reason,
+    'Der Zustand gehört zu einem anderen ROM oder einer anderen Cartridge.',
+  );
+
+  core.destroy();
+  foreign.destroy();
+  mbc1.destroy();
 });

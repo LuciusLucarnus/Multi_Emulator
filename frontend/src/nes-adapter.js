@@ -87,6 +87,7 @@ import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
 import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB, InputRecording, hashNesState } from '../../systems/nes/index.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
+import { estimateRewindBytes } from './perf.js';
 
 export const NES_ADAPTER_MEMORY_SIZE = 0x10000;
 export const APU_HISTORY_FRAMES = 60;
@@ -269,6 +270,7 @@ export class NesAdapter {
     this.system = system;
     this.sampleRate = sampleRate;
     this.rewindConfig = rewindConfigFromOptions({ rewind, rewindSeconds, rewindFrames });
+    this._rewindMemoryCache = new WeakMap();
     this.breakpoints = new Set();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
@@ -673,6 +675,20 @@ export class NesAdapter {
       return { enabled: false, capacity: 0, frames: 0, canRewind: false, seconds: 0, fixedFrames: null, fps };
     }
     return { ...sys.getRewindInfo(), fps };
+  }
+
+  /**
+   * Estimated JS-heap bytes of the snapshots currently held by the rewind
+   * ring buffer (numbers, strings, arrays and typed-array buffers). Per-entry
+   * sizes are cached, so only new frames are measured; new work is capped at
+   * about 8 ms per call and fills up over the next calls.
+   */
+  getRewindMemoryBytes() {
+    const entries = this.nes && this.nes.rewind && Array.isArray(this.nes.rewind.entries)
+      ? this.nes.rewind.entries
+      : null;
+    if (!entries || entries.length === 0) return 0;
+    return estimateRewindBytes(entries, this._rewindMemoryCache, { budgetMs: 8 });
   }
 
   /** Step back up to `frames` captured frames; returns the frames rewound. */

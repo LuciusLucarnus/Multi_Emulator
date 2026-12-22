@@ -68,6 +68,15 @@ export const DEFAULT_GAMEPAD_MAP = Object.freeze({
 });
 
 export const GAMEPAD_AXIS_DEADZONE = 0.45;
+export const GAMEPAD_DEADZONE_MIN = 0.1;
+export const GAMEPAD_DEADZONE_MAX = 0.8;
+
+/** Clamp a left-stick deadzone to 0.10–0.80 (stored in settings). */
+export function sanitizePadDeadzone(value, fallback = GAMEPAD_AXIS_DEADZONE) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.round(Math.min(GAMEPAD_DEADZONE_MAX, Math.max(GAMEPAD_DEADZONE_MIN, n)) * 100) / 100;
+}
 
 export function isButtonId(id) {
   return BUTTON_IDS.includes(id);
@@ -241,9 +250,10 @@ function isTypingTarget(target) {
  * and handles remap capture. Pure mapping logic lives in the functions above.
  */
 export class InputManager {
-  constructor({ keyMap = DEFAULT_KEYMAP, padMap = DEFAULT_GAMEPAD_MAP, onChange = null, target = null, getGamepads = null } = {}) {
+  constructor({ keyMap = DEFAULT_KEYMAP, padMap = DEFAULT_GAMEPAD_MAP, deadzone = GAMEPAD_AXIS_DEADZONE, onChange = null, target = null, getGamepads = null } = {}) {
     this.keyMap = sanitizeKeyMap(keyMap);
     this.padMap = sanitizePadMap(padMap);
+    this.deadzone = sanitizePadDeadzone(deadzone);
     this.onChange = onChange;
     this.codesDown = new Set();
     this.touchMask = 0;
@@ -289,9 +299,17 @@ export class InputManager {
     this.onChange?.();
   }
 
-  setPadMap(map) {
+  setPadMap(map, { notify = true } = {}) {
     this.padMap = sanitizePadMap(map);
-    this.onChange?.();
+    if (notify) this.onChange?.();
+  }
+
+  /** Change the left-stick deadzone; returns true when the value changed. */
+  setDeadzone(value) {
+    const next = sanitizePadDeadzone(value, this.deadzone);
+    if (next === this.deadzone) return false;
+    this.deadzone = next;
+    return true;
   }
 
   isMappedCode(code) {
@@ -399,23 +417,30 @@ export class InputManager {
     cap.resolve(null);
   }
 
-  /** First connected gamepad as a plain snapshot, or null. */
-  pollGamepads() {
+  /** All connected gamepads as plain snapshots (browser order), empty when none. */
+  listGamepads() {
     let pads;
     try {
       pads = this._getGamepads() || [];
     } catch {
       pads = [];
     }
-    for (const pad of pads) {
+    const out = [];
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i];
       if (!pad || pad.connected === false) continue;
       const buttons = Array.from(pad.buttons || [], (b) => (
         typeof b === 'number' ? b : b && typeof b.value === 'number' ? b.value : b && b.pressed ? 1 : 0
       ));
       const axes = Array.from(pad.axes || [], (v) => (typeof v === 'number' ? v : 0));
-      return { id: pad.id || 'Gamepad', index: pad.index ?? 0, buttons, axes };
+      out.push({ id: pad.id || 'Gamepad', index: Number.isInteger(pad.index) ? pad.index : i, buttons, axes });
     }
-    return null;
+    return out;
+  }
+
+  /** First connected gamepad as a plain snapshot, or null. */
+  pollGamepads() {
+    return this.listGamepads()[0] || null;
   }
 
   /** Current input bitmask from keyboard and the first connected gamepad. */
@@ -423,7 +448,7 @@ export class InputManager {
     if (this.capturing) return 0;
     let mask = keyMaskFromCodes(this.codesDown, this.keyMap) | this.touchMask;
     const snap = this.pollGamepads();
-    if (snap) mask |= padMaskFromSnapshot(snap, this.padMap);
+    if (snap) mask |= padMaskFromSnapshot(snap, this.padMap, { deadzone: this.deadzone });
     return mask;
   }
 }

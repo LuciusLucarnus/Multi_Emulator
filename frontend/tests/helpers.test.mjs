@@ -715,3 +715,52 @@ test('core registry: NES, GB/GBC, SMS/GG use real cores, other systems fall back
   assert.equal(empty.getDebugSnapshot().frames, 0);
   await assert.rejects(() => createCore({}), /system descriptor/);
 });
+
+test('round 18 settings: per-system pad maps, deadzone and performance switch', () => {
+  const base = defaultSettings();
+  assert.deepEqual(base.padMaps, {
+    nes: { ...DEFAULT_GAMEPAD_MAP },
+    gb: { ...DEFAULT_GAMEPAD_MAP },
+  });
+  assert.equal(base.padDeadzone, 0.45);
+  assert.equal(base.perfOverlay, false);
+
+  const custom = sanitizeSettings({
+    padMaps: { nes: { a: 3 }, gb: { a: 6, start: null } },
+    padDeadzone: 0.6,
+    perfOverlay: true,
+  });
+  assert.equal(custom.padMaps.nes.a, 3);
+  assert.equal(custom.padMaps.nes.b, 1);
+  assert.equal(custom.padMaps.gb.a, 6);
+  assert.equal(custom.padMaps.gb.start, null);
+  assert.equal(custom.padMaps.gb.b, 1);
+  assert.equal(custom.padDeadzone, 0.6);
+  assert.equal(custom.perfOverlay, true);
+
+  assert.equal(sanitizeSettings({ padDeadzone: 5 }).padDeadzone, 0.8);
+  assert.equal(sanitizeSettings({ padDeadzone: 0 }).padDeadzone, 0.1);
+  assert.equal(sanitizeSettings({ padDeadzone: 'wide' }).padDeadzone, 0.45);
+  assert.equal(sanitizeSettings({ perfOverlay: 'yes' }).perfOverlay, false);
+
+  const storage = createMemoryStorage();
+  const store = new SettingsStore(storage);
+  const snap = store.get();
+  snap.padMaps.nes.a = 9;
+  assert.equal(store.get().padMaps.nes.a, 0, 'padMaps snapshot is detached');
+  const updated = store.update({
+    padMaps: { ...store.get().padMaps, gb: { ...store.get().padMaps.gb, a: 7 } },
+    padDeadzone: 0.3,
+    perfOverlay: true,
+  });
+  assert.equal(updated.padMaps.gb.a, 7);
+  assert.equal(updated.padMaps.nes.a, 0);
+  assert.equal(updated.padDeadzone, 0.3);
+  assert.equal(updated.perfOverlay, true);
+  const reloaded = new SettingsStore(storage);
+  assert.equal(reloaded.get().padMaps.gb.a, 7);
+  assert.equal(reloaded.get().padDeadzone, 0.3);
+  assert.equal(reloaded.get().perfOverlay, true);
+  store.update({ padMap: { ...store.get().padMap, a: 5 } });
+  assert.equal(new SettingsStore(storage).get().padMaps.gb.a, 7, 'global padMap update keeps per-system maps');
+});

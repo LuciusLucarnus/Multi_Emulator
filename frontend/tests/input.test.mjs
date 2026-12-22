@@ -9,6 +9,7 @@ import {
   DEFAULT_GAMEPAD_MAP,
   sanitizeKeyMap,
   sanitizePadMap,
+  sanitizePadDeadzone,
   remapKey,
   remapPad,
   keyMaskFromCodes,
@@ -398,4 +399,41 @@ test('InputManager capturePad binds the next newly pressed gamepad button', asyn
     globalThis.requestAnimationFrame = prevRaf;
     globalThis.cancelAnimationFrame = prevCancel;
   }
+});
+
+test('InputManager applies a configurable deadzone and lists every connected gamepad', () => {
+  const buttons = new Array(16).fill(0);
+  const pads = [
+    { connected: true, index: 0, id: 'Pad One', buttons, axes: [0.3, 0] },
+    null,
+    { connected: false, index: 1, id: 'Gone', buttons, axes: [0, 0] },
+    { connected: true, index: 2, id: 'Pad Two', buttons, axes: [0, 0.9] },
+  ];
+  const manager = new InputManager({ target: fakeTarget(), getGamepads: () => pads, deadzone: 0.45 });
+  assert.equal(manager.getMask() & INPUT_BITS.RIGHT, 0); // 0.3 is inside the 0.45 deadzone
+  assert.equal(manager.setDeadzone(0.2), true);
+  assert.equal(manager.deadzone, 0.2);
+  assert.equal(manager.getMask() & INPUT_BITS.RIGHT, INPUT_BITS.RIGHT);
+  assert.equal(manager.setDeadzone(0.2), false);
+  manager.setDeadzone(9);
+  assert.equal(manager.deadzone, 0.8);
+  assert.equal(sanitizePadDeadzone(0.05), 0.1);
+  assert.equal(sanitizePadDeadzone('x'), 0.45);
+  assert.equal(sanitizePadDeadzone(0.5), 0.5);
+
+  const list = manager.listGamepads();
+  assert.deepEqual(list.map((p) => p.id), ['Pad One', 'Pad Two']);
+  assert.equal(list[1].index, 2);
+  assert.equal(manager.pollGamepads().id, 'Pad One');
+  manager.destroy();
+
+  // setPadMap can stay silent for live per-system switches.
+  let changes = 0;
+  const silent = new InputManager({ target: fakeTarget(), getGamepads: () => [], onChange: () => { changes += 1; } });
+  silent.setPadMap({ ...DEFAULT_GAMEPAD_MAP, a: 5 }, { notify: false });
+  assert.equal(silent.padMap.a, 5);
+  assert.equal(changes, 0);
+  silent.setPadMap({ ...DEFAULT_GAMEPAD_MAP, a: 6 });
+  assert.equal(changes, 1);
+  silent.destroy();
 });

@@ -166,16 +166,24 @@ export function replaySummary(info) {
 export function describeSaveStateError(message) {
   const raw = String(message ?? '').trim() || 'Unbekannter Fehler';
   let reason = '';
-  const version = raw.match(/Unsupported .*?save state version (\S+) \(expected ([^)]+)\)/i);
+  const version = raw.match(/Unsupported .*?save[- ]?state version:?\s*(.*?)\s*(?:\(expected ([^)]+)\))?\s*$/i);
   if (version) {
-    reason = `Falsche Version: gefunden ${version[1]}, erwartet ${version[2]}.`;
+    reason = version[2]
+      ? `Falsche Version: gefunden ${version[1]}, erwartet ${version[2]}.`
+      : `Falsche Version: gefunden ${version[1]}.`;
   } else if (/belongs to a different ROM/i.test(raw)) {
     reason = 'Der Zustand gehört zu einem anderen ROM.';
+  } else if (/does not match the loaded cartridge/i.test(raw)) {
+    reason = 'Der Zustand gehört zu einem anderen ROM oder einer anderen Cartridge.';
   } else if (/missing the ROM checksum/i.test(raw)) {
     reason = 'Die ROM-Prüfsumme fehlt im Zustand.';
-  } else if (/not an? .*save state/i.test(raw)) {
+  } else if (/checksum mismatch/i.test(raw)) {
+    reason = 'Die Prüfsumme des Zustands stimmt nicht. Er ist beschädigt oder gehört zu einem anderen ROM.';
+  } else if (/invalid data/i.test(raw)) {
+    reason = 'Die Daten des Zustands sind ungültig oder beschädigt.';
+  } else if (/not an? .*save state|not a PolyCore GB save-state/i.test(raw)) {
     reason = 'Die Datei ist kein Zustand dieses Systems.';
-  } else if (/incomplete/i.test(raw)) {
+  } else if (/incomplete|too small|too short/i.test(raw)) {
     reason = 'Der Zustand ist unvollständig.';
   } else {
     reason = 'Der Kern hat den Zustand abgelehnt.';

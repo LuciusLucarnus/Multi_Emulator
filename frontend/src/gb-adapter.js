@@ -819,7 +819,7 @@ export class GbAdapter {
       // Older JSON envelopes (v1-v4) carry legacy PGB1 blobs; the core checks
       // the checksum and converts them to v5. Anything newer is unknown.
       if (!(Number.isInteger(state.version) && state.version >= 1 && state.version <= GB_STATE_VERSION)) {
-        throw new Error(`Unsupported Game Boy save state version: ${state.version}`);
+        throw new Error(`Unsupported Game Boy save state version: ${state.version} (expected ${GB_STATE_VERSION})`);
       }
     }
     let bytes;

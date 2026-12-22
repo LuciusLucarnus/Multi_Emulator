@@ -91,7 +91,7 @@ audio incl. PCM12/PCM34 and Audio output rows, system/ROM-info plus save-state
 version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
 NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
-Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Browser behaviour (canvas, input, debugger, system switching) is checked with a
+Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
@@ -129,13 +129,31 @@ headless browser; see "Verified" below.
 - Canvas with aspect-correct, pixel-crisp scaling (whole-number vertical
   scale when it fits, `image-rendering: pixelated`).
 - Keyboard, Gamepad API and touch controls: remapping in the Controls dialog
-  (with gamepad status and connect/disconnect toasts), swap on conflict,
-  gamepad axis d-pad, stored in localStorage. Large on-screen touch buttons for
+  (Tastatur/Gamepad table with German action labels, swap on conflict, `Esc`
+  cancels capture). Gamepad round 18: connected controllers are listed with
+  name and index; connecting/disconnecting shows a `Controller: <Name>` item
+  in the status bar and German toasts; the first pad drives input with a
+  left-stick deadzone (`padDeadzone` setting 0.10–0.80, default 0.45) and a
+  live monitor (pressed actions, stick X/Y, direction). Gamepad maps are
+  stored per system (`padMaps.nes` and `padMaps.gb`; GBC uses `gb`, other
+  systems fall back to the old global `padMap`, and old settings with only
+  `padMap` migrate both), so NES and Game Boy can use different buttons.
+  Large on-screen touch buttons for
   D-pad, A/B and Select/Start use multi-touch pointer capture; in landscape they
   sit as overlays left and right of the picture. Fullscreen button enters a
   play view (`requestFullscreen` + landscape orientation lock, CSS fallback for
   browsers without element fullscreen) with Pause/Reset/Exit and Escape exit.
   `?rom=<test-rom>` in the URL loads a built-in test ROM on start.
+- **Performance overlay** round 18: the **Leistung** switch in the Controls
+  dialog (`perfOverlay` setting, default off) and the **Leistung** button in
+  the play-view toolbar toggle `#perf-overlay` over the stage. It shows live
+  FPS, frame time in ms (mean main-loop frame work over a 0.5 s window) and
+  the rewind buffer memory need of the running core in MB with
+  frames/capacity (`NesAdapter.getRewindMemoryBytes()` via `perf.js`:
+  per-snapshot cache, shared ArrayBuffers counted once, 8 ms budget; systems
+  without rewind show `—`). Values turn green when on target, amber when slow
+  and grey while idle or paused. On short landscape screens the HUD becomes
+  compact and is centred above the canvas, clear of the touch controls.
 - **Console options** in the Controls dialog: PAL/NTSC, SMS1 quirks, GG
   ghosting with strength slider, 3D glasses, lightgun X/Y, GB SGB mode
   (default on, toggles live) and GBC colour correction (default off). They are saved in settings, passed to main and
@@ -161,6 +179,16 @@ headless browser; see "Verified" below.
   blobs still load unchanged. The shelf hint names
   `Save states v5` (GB/GBC) or `Save states v3` (SMS/GG) via
   `saveStateVersionLabel()`; old GB slots are no longer marked incompatible.
+  Rejected Game Boy loads use the same shelf banner as NES (round 18):
+  `Zustand abgelehnt`, a German reason (`Falsche Version: gefunden X,
+  erwartet Y.`, `Der Zustand gehört zu einem anderen ROM.`, `Der Zustand
+  gehört zu einem anderen ROM oder einer anderen Cartridge.`, `Die Prüfsumme
+  des Zustands stimmt nicht. …`) and the exact core message (`Unsupported Game
+  Boy save state version: X (expected 5)`, `save-state belongs to a different
+  ROM (state checksum …, current ROM checksum …)`, `save-state does not match
+  the loaded cartridge`); the slot is marked `abgelehnt: <core message>` with
+  only Overwrite/delete, a toast `Zustand nicht geladen: …` appears and the
+  running machine stays unchanged.
   SMS/GG states use the versioned envelope `{ format: 'polycore-sms-state',
   version: 1, model, core: Sms.saveState() }`; `loadState` validates format,
   version, model and array lengths before touching the core and keeps the
@@ -436,6 +464,8 @@ frontend/
     mock-font.js        5x7 pixel font
     demo-rom.js         two-pass assembler + built-in demo ROM
     input.js            button bits, key/pad maps, remapping, InputManager
+    gamepad.js          German gamepad status/list/monitor texts, per-system pad maps
+    perf.js             FPS/frame-time/rewind texts, cached rewind memory estimate
     display.js          aspect ratio + pixel-crisp canvas sizing helpers
     save-states.js      localStorage save slots
     settings.js         persisted settings
@@ -471,6 +501,79 @@ debugger/
 
 ## Verified
 
+- Round 18: `npm test --prefix frontend`: 286 tests, all passing (Node 24, no
+  packages; 12 new: `gamepad.test.mjs` 4, `perf.test.mjs` 3, deadzone/list in
+  `input.test.mjs`, `padMaps` migration in `helpers.test.mjs`, GB error
+  descriptions in `recording.test.mjs`, `getRewindMemoryBytes` in
+  `nes-adapter.test.mjs`, and a GB slot round-trip + foreign ROM/cartridge/
+  wrong-version rejection test in `gb-adapter.test.mjs`). Root `npm test`: 930
+  tests, all passing (includes the merged NES/GB rounds; `systems/nes/` and
+  `systems/gb/` were not changed in this round). Browser checks with headless
+  Chromium (desktop 1280×800, mobile portrait 390×844, landscape 844×390 and
+  568×320, normal and play view; screenshots `out/round18-*.png`):
+  - **Gamepad**: a fake standard-mapped pad `Xbox Wireless Controller
+    (STANDARD GAMEPAD)` with A+Start and stick `[0.92, -0.1]` gave mask `1048`
+    (A+Start+Rechts), toast `Controller verbunden: …`, status bar
+    `Controller: …`, dialog status `Verbunden: …`, list `Controller 1
+    (aktiv): …` and monitor `Gedrückt: A, Start · Stick: 0,92 / -0,10
+    (Totzone 0,45) · rechts`; dialog table rows and headings are German
+    (`Oben ↑ D-↑`, `Gamepad-Zuordnung für NES`)
+    (`out/round18-desktop-gamepad.png`).
+  - **Per-system mapping and deadzone**: in the Game Boy tab, binding A to pad
+    button 2 showed `X`, toast `A ↔ X zugeordnet · Game Boy`, and saved
+    `padMaps.gb.a = 2`, `x = 0` while `padMaps.nes.a = 0`; the NES tab still
+    showed `A`. After closing the dialog, switching the system to GB gave
+    `input.padMap.a = 2` and back to NES `a = 0`. Moving the deadzone slider to
+    0.20 saved `padDeadzone = 0.2`, label `0,20`, and stick 0.30 counted as
+    `rechts` (`Stick: 0,30 / 0,00 (Totzone 0,20) · rechts`, mask still 1048).
+    A `gamepaddisconnected` event with no pads gave toast `Controller getrennt:
+    …`, hid the status-bar item and monitor and reset the dialog status to `Kein
+    Controller verbunden. Controller anschließen und eine Taste drücken.`; a
+    reconnect restored the status-bar item.
+  - **Performance overlay**: enabled through `#opt-perf-overlay` (label 358×44)
+    and shown over the stage: `FPS 60,0`, `Frame-Zeit 13,66 ms`, `Rewind-Puffer
+    29,80 MB · 137/300` (live growth to `66,38 MB · 300/300`, level `ok`); while
+    paused `FPS 0,0`, `Frame-Zeit —`, rewind value kept, level `idle`. In play
+    view the `Leistung` button (80×44) toggled the overlay off/on with toasts
+    `Leistungsanzeige ausgeblendet` / `Leistungsanzeige eingeblendet`
+    (`out/round18-desktop-leistung.png`,
+    `out/round18-desktop-leistung-pause.png`,
+    `out/round18-mobile-844x390-play-leistung.png`). On 568×320 and 844×390 the
+    HUD switched to a compact centred box (175×57) and no longer overlapped any
+    touch button (previously it covered the D-pad up button).
+  - **Game Boy states**: on `dmg_basic.gb`, saving slot 1 and loading it
+    through the shelf while paused restored the stored frame and tick counts
+    (`frames 39`, `ticks 2727628`, registers and framebuffer matched), closed
+    the shelf and showed toast `Loaded slot 1 · GB`. A stored slot with
+    `state.version = 99` showed the banner `Zustand
+    abgelehnt` / `Slot 1: Falsche Version: gefunden 99, erwartet 5.` / core
+    message `Unsupported Game Boy save state version: 99 (expected 5)`, slot
+    meta `abgelehnt: …`, only Overwrite/delete buttons, toast `Zustand nicht
+    geladen: …` and left the run state unchanged (`out/round18-desktop-gb-
+    zustand-version.png`). Loading the slot on `timer_corners_test.gb` (same 32
+    KiB ROM-only shape, different ROM) showed `Slot 1: Der Zustand gehört zu
+    einem anderen ROM.` and `save-state belongs to a different ROM (state
+    checksum 8a0d5c49, current ROM checksum d91435b4)`; the run stayed
+    `running` (frames 24 → 42) and the 44×44 close button hides the banner
+    (`out/round18-desktop-gb-zustand-rom.png`).
+  - **Focus and sizes**: Tab focus shows a 3 px accent ring (`solid 3px
+    rgb(255, 92, 56)`, offset 2 px) on `.bind-btn` (200×44) and the other new
+    controls (`out/round18-fokus-tastatur.png`). All new interactive elements
+    are at least 44 px high in the desktop dialog and at 390×844: pad system
+    buttons 64×44 / 83×44, bind buttons 113×44 on mobile, deadzone slider
+    129×44 (label 48), performance switch label 314×44, footer buttons 44,
+    banner close and dialog close 44×44, play-view `Leistung` 80×44. No
+    horizontal overflow at 390×844, 844×390 or 568×320; transport fits
+    390/390 and 568/568 px; touch buttons are at least 44×44
+    (`out/round18-mobile-390x844.png`,
+    `out/round18-mobile-390x844-steuerung.png`,
+    `out/round18-mobile-568x320.png`). Honest weak spots: only headless
+    Chromium with synthetic gamepads was tested, not a physical controller or
+    phone; FPS/frame time in headless vary (58–60 fps with the overlay, 54,2
+    fps in one earlier run which correctly showed level `slow`); existing
+    English labels in the save-states shelf (`Save states`, `Overwrite`,
+    `Empty`, date format) were left unchanged; on 568×320 the compact HUD uses
+    9 px text and covers the top centre of the canvas (not the touch buttons).
 - Round 17: `npm test --prefix frontend`: 274 tests, all passing (Node 24, no
   packages; 7 new: 4 `recording.test.mjs` helper tests and 3 NES adapter
   recording/replay tests using `resetCold()`). `make -j4 test` in `systems/gb`:

@@ -1,10 +1,27 @@
 // User settings persisted in localStorage (system, volume, mappings, ...).
 
-import { DEFAULT_KEYMAP, DEFAULT_GAMEPAD_MAP, sanitizeKeyMap, sanitizePadMap } from './input.js';
+import {
+  DEFAULT_KEYMAP,
+  DEFAULT_GAMEPAD_MAP,
+  GAMEPAD_AXIS_DEADZONE,
+  sanitizeKeyMap,
+  sanitizePadMap,
+  sanitizePadDeadzone,
+} from './input.js';
 import { DEFAULT_SYSTEM_ID, findSystem } from './systems.js';
 import { SLOT_COUNT } from './save-states.js';
 
 export const SETTINGS_KEY = 'polycore.v1.settings';
+export const GAMEPAD_MAP_SYSTEM_IDS = Object.freeze(['nes', 'gb']);
+
+/** Per-system gamepad maps; missing entries inherit `fallback` (the old global padMap). */
+export function sanitizePadMaps(raw, fallback = DEFAULT_GAMEPAD_MAP) {
+  const base = sanitizePadMap(fallback, DEFAULT_GAMEPAD_MAP);
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const out = {};
+  for (const id of GAMEPAD_MAP_SYSTEM_IDS) out[id] = sanitizePadMap(src[id], base);
+  return out;
+}
 
 export function defaultSettings() {
   return {
@@ -29,7 +46,10 @@ export function defaultSettings() {
     rewindReplay: false, // after rewinding, resume and replay the loaded input recording
     linkCableDelay: 0, // GB link cable clock-edge delay in T-cycles (host option)
     keyMap: { ...DEFAULT_KEYMAP },
-    padMap: { ...DEFAULT_GAMEPAD_MAP },
+    padMap: { ...DEFAULT_GAMEPAD_MAP }, // fallback for systems without their own map
+    padMaps: { nes: { ...DEFAULT_GAMEPAD_MAP }, gb: { ...DEFAULT_GAMEPAD_MAP } },
+    padDeadzone: GAMEPAD_AXIS_DEADZONE,
+    perfOverlay: false, // live FPS / frame time / rewind memory overlay
   };
 }
 
@@ -64,6 +84,11 @@ export function sanitizeSettings(raw) {
   }
   out.keyMap = sanitizeKeyMap(raw.keyMap);
   out.padMap = sanitizePadMap(raw.padMap);
+  out.padMaps = sanitizePadMaps(raw.padMaps, out.padMap);
+  if (typeof raw.padDeadzone === 'number' && Number.isFinite(raw.padDeadzone)) {
+    out.padDeadzone = sanitizePadDeadzone(raw.padDeadzone);
+  }
+  if (typeof raw.perfOverlay === 'boolean') out.perfOverlay = raw.perfOverlay;
   return out;
 }
 
@@ -85,7 +110,15 @@ export class SettingsStore {
 
   /** Snapshot copy (safe to mutate). */
   get() {
-    return { ...this.current, keyMap: { ...this.current.keyMap }, padMap: { ...this.current.padMap } };
+    return {
+      ...this.current,
+      keyMap: { ...this.current.keyMap },
+      padMap: { ...this.current.padMap },
+      padMaps: {
+        nes: { ...this.current.padMaps.nes },
+        gb: { ...this.current.padMaps.gb },
+      },
+    };
   }
 
   /** Merge a patch, validate and persist. Returns the new snapshot. */
@@ -95,6 +128,7 @@ export class SettingsStore {
       ...patch,
       keyMap: patch && patch.keyMap ? patch.keyMap : this.current.keyMap,
       padMap: patch && patch.padMap ? patch.padMap : this.current.padMap,
+      padMaps: patch && patch.padMaps ? patch.padMaps : this.current.padMaps,
     };
     this.current = sanitizeSettings(merged);
     this._persist();

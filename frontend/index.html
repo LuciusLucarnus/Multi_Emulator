@@ -115,7 +115,7 @@
         <button type="button" class="btn" id="open-rom-btn" aria-label="Open ROM file" title="Open a ROM file (Ctrl+O)"><span class="icon" data-icon="folder"></span><span class="btn-label">Open ROM</span></button>
         <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Load built-in demo" title="Reload the built-in demo (real NES/GB/GBC ROMs, Mock-8 fallback for other systems)"><span class="icon" data-icon="cpu"></span><span class="btn-label">Demo</span></button>
         <span class="topbar-sep" aria-hidden="true"></span>
-        <button type="button" class="btn" id="controls-btn" aria-label="Controls and remapping" aria-haspopup="dialog" title="Keyboard and gamepad bindings"><span class="icon" data-icon="sliders"></span><span class="btn-label">Controls</span></button>
+        <button type="button" class="btn" id="controls-btn" aria-label="Steuerung und Belegung" aria-haspopup="dialog" title="Tastatur- und Gamepad-Belegung"><span class="icon" data-icon="sliders"></span><span class="btn-label">Steuerung</span></button>
         <button type="button" class="btn" id="fullscreen-btn" aria-label="Fullscreen play view" aria-pressed="false" title="Fullscreen / mobile landscape view"><span class="icon" data-icon="fullscreen"></span><span class="btn-label">Fullscreen</span></button>
         <button type="button" class="btn btn-toggle" id="debugger-toggle" aria-label="Toggle debugger" aria-pressed="false" aria-controls="debugger-dock" title="Toggle debugger (`)"><span class="icon" data-icon="bug"></span><span class="btn-label">Debugger</span></button>
       </div>
@@ -127,6 +127,12 @@
         <div class="stage" id="stage" tabindex="-1">
           <div class="stage-inner" id="stage-inner">
             <canvas id="screen" width="256" height="240" aria-label="Emulator screen"></canvas>
+          </div>
+          <div class="perf-overlay" id="perf-overlay" role="status" aria-live="off" hidden>
+            <div class="perf-title">Leistung</div>
+            <div class="perf-row"><span class="perf-label">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
+            <div class="perf-row"><span class="perf-label">Frame-Zeit</span><span class="perf-value" id="perf-frame-time">—</span></div>
+            <div class="perf-row"><span class="perf-label">Rewind-Puffer</span><span class="perf-value" id="perf-rewind">—</span></div>
           </div>
           <div class="rewind-indicator" id="rewind-indicator" role="status" aria-live="polite" hidden>
             <span class="rewind-indicator-icon" aria-hidden="true">&#8634;</span>
@@ -227,6 +233,7 @@
           <span class="status-item status-rewind" id="rewind-info" hidden></span>
           <span class="status-item status-recording" id="recording-info" hidden></span>
           <span class="status-spacer"></span>
+          <span class="status-item status-gamepad" id="status-gamepad" hidden></span>
           <span class="status-item rom-info" id="rom-info" hidden></span>
           <span class="status-item status-core" id="status-core">real NES core</span>
         </div>
@@ -240,6 +247,7 @@
       <button type="button" class="play-btn" id="play-rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind">&#8634; Rewind</button>
       <button type="button" class="play-btn" id="play-pause-btn" aria-label="Pause">Pause</button>
       <button type="button" class="play-btn" id="play-reset-btn" aria-label="Reset console">Reset</button>
+      <button type="button" class="play-btn play-perf" id="play-perf-btn" aria-pressed="false" aria-label="Leistungsanzeige ein- oder ausblenden" title="Leistungsanzeige einblenden">Leistung</button>
       <span class="play-rewind-info" id="play-rewind-info"></span>
       <span class="play-rom" id="play-rom-name"></span>
       <button type="button" class="play-btn play-exit" id="exit-fullscreen-btn" aria-label="Exit fullscreen view">Exit</button>
@@ -352,34 +360,57 @@
     <div class="modal-card">
       <header class="modal-head">
         <div>
-          <h2 id="controls-title">Controls</h2>
-          <p class="modal-sub">Bind keys and gamepad buttons for each input. Mappings apply to every system and are saved in this browser.</p>
+          <h2 id="controls-title">Steuerung</h2>
+          <p class="modal-sub">Tasten und Gamepad-Tasten je Aktion zuordnen. Die Gamepad-Zuordnung wird für NES und Game Boy getrennt in diesem Browser gespeichert.</p>
         </div>
-        <button type="button" class="btn btn-icon" id="controls-close" aria-label="Close controls" title="Close"><span class="icon" data-icon="close"></span></button>
+        <button type="button" class="btn btn-icon" id="controls-close" aria-label="Steuerung schließen" title="Schließen"><span class="icon" data-icon="close"></span></button>
       </header>
       <div class="controls-table-wrap">
         <table class="controls-table">
           <thead>
-            <tr><th scope="col">Button</th><th scope="col">Keyboard</th><th scope="col">Gamepad</th></tr>
+            <tr><th scope="col">Aktion</th><th scope="col">Tastatur</th><th scope="col">Gamepad</th></tr>
           </thead>
           <tbody id="controls-rows"></tbody>
         </table>
       </div>
-      <section class="controls-options" id="controls-options" aria-label="Console options">
+      <section class="controls-options" id="controls-options" aria-label="Konsolen-, Gamepad- und Leistungsoptionen">
+        <div class="controls-options-group gamepad-group" aria-labelledby="gamepad-heading">
+          <h3 id="gamepad-heading">Gamepad</h3>
+          <p class="gamepad-status" id="gamepad-status" role="status" aria-live="polite">Kein Controller verbunden. Controller anschließen und eine Taste drücken.</p>
+          <p class="gamepad-live-line" id="gamepad-list" hidden></p>
+          <p class="gamepad-live-line gamepad-monitor" id="gamepad-monitor" role="status" aria-live="off" hidden></p>
+          <div class="pad-system-row">
+            <span class="pad-system-label" id="pad-system-label">Gamepad-Zuordnung für</span>
+            <div class="pad-system-buttons" role="group" aria-labelledby="pad-system-label">
+              <button type="button" class="pad-sys-btn" data-pad-system="nes" aria-pressed="true" title="Gamepad-Tasten für NES zuordnen">NES</button>
+              <button type="button" class="pad-sys-btn" data-pad-system="gb" aria-pressed="false" title="Gamepad-Tasten für Game Boy zuordnen">Game Boy</button>
+            </div>
+            <span class="pad-system-note" id="pad-system-note">Gilt für NES</span>
+          </div>
+          <label class="opt-range pad-deadzone">Totzone für den linken Stick <input type="range" id="opt-pad-deadzone" min="0.1" max="0.8" step="0.05" value="0.45" aria-label="Totzone für den linken Stick"> <span id="opt-pad-deadzone-value">0,45</span></label>
+          <p class="controls-options-hint">Gamepad-Tasten in der Tabelle anklicken und die gewünschte Taste am Controller drücken. Esc bricht ab.</p>
+        </div>
+        <div class="controls-options-group" aria-labelledby="perf-heading">
+          <h3 id="perf-heading">Leistung</h3>
+          <div class="controls-options-grid">
+            <label class="opt-check perf-switch" for="opt-perf-overlay"><input type="checkbox" id="opt-perf-overlay"> Leistungsanzeige einblenden (FPS, Frame-Zeit, Rewind-Puffer)</label>
+          </div>
+          <p class="controls-options-hint">Zeigt FPS, die Rechenzeit pro Frame in Millisekunden und den Speicherbedarf des Rewind-Puffers live über dem Spielfeld – auch im Vollbild.</p>
+        </div>
         <div class="controls-options-group">
           <h3>NES</h3>
           <div class="controls-options-grid">
-            <label class="opt-num">Rewind length <input type="number" id="opt-rewind-seconds" min="1" max="30" step="1" value="5" aria-label="NES rewind history length in seconds"> s</label>
+            <label class="opt-num">Rewind-Länge <input type="number" id="opt-rewind-seconds" min="1" max="30" step="1" value="5" aria-label="Rewind-Länge für NES in Sekunden"> s</label>
           </div>
         </div>
         <div class="controls-options-group">
           <h3>SMS / Game Gear</h3>
           <div class="controls-options-grid">
-            <label class="opt-check"><input type="checkbox" id="opt-pal"> PAL (313 lines)</label>
-            <label class="opt-check"><input type="checkbox" id="opt-sms1-quirks"> SMS1 quirks</label>
-            <label class="opt-check"><input type="checkbox" id="opt-gg-ghost"> GG ghosting</label>
-            <label class="opt-range">Strength <input type="range" id="opt-gg-ghost-strength" min="0" max="100" step="1" value="25"> <span id="opt-gg-ghost-strength-value">0.25</span></label>
-            <label class="opt-check"><input type="checkbox" id="opt-3d-glasses"> 3D glasses</label>
+            <label class="opt-check"><input type="checkbox" id="opt-pal"> PAL (313 Zeilen)</label>
+            <label class="opt-check"><input type="checkbox" id="opt-sms1-quirks"> SMS1-Eigenheiten</label>
+            <label class="opt-check"><input type="checkbox" id="opt-gg-ghost"> GG-Ghosting</label>
+            <label class="opt-range">Stärke <input type="range" id="opt-gg-ghost-strength" min="0" max="100" step="1" value="25"> <span id="opt-gg-ghost-strength-value">0.25</span></label>
+            <label class="opt-check"><input type="checkbox" id="opt-3d-glasses"> 3D-Brille</label>
             <label class="opt-check"><input type="checkbox" id="opt-lightgun"> Lightgun</label>
             <label class="opt-num">X <input type="number" id="opt-lightgun-x" min="0" max="255" step="1" value="120"></label>
             <label class="opt-num">Y <input type="number" id="opt-lightgun-y" min="0" max="240" step="1" value="80"></label>
@@ -394,20 +425,19 @@
         <div class="controls-options-group">
           <h3>Game Boy Color</h3>
           <div class="controls-options-grid">
-            <label class="opt-check"><input type="checkbox" id="opt-gb-color-correction"> GBC color correction (standard off)</label>
+            <label class="opt-check"><input type="checkbox" id="opt-gb-color-correction"> GBC-Farbkorrektur (standardmäßig aus)</label>
           </div>
         </div>
-        <p class="controls-options-hint">Changes apply live to the active console; no ROM reload.</p>
-        <p class="controls-options-hint gamepad-status" id="gamepad-status">Gamepad: none detected. Connect a controller and press a button.</p>
+        <p class="controls-options-hint">Änderungen wirken sofort auf die aktive Konsole; kein ROM-Neuladen.</p>
       </section>
       <div class="controls-capture-hint" id="capture-hint" hidden>
         <span data-capture-text></span>
-        <button type="button" class="btn btn-small" id="capture-cancel">Cancel</button>
+        <button type="button" class="btn btn-small" id="capture-cancel">Abbrechen</button>
       </div>
       <footer class="modal-foot">
-        <button type="button" class="btn btn-ghost" id="controls-reset-btn">Reset to defaults</button>
-        <span class="shortcuts-hint">P pause · Backspace rewind (hold) · . step frame · F2 reset · F10 step instruction · ` debugger · M mute · F5 / F8 save / load state</span>
-        <button type="button" class="btn btn-primary" id="controls-done-btn">Done</button>
+        <button type="button" class="btn btn-ghost" id="controls-reset-btn">Auf Standard zurücksetzen</button>
+        <span class="shortcuts-hint">P Pause · Backspace Rewind · . Schritt · F2 Reset · F10 Befehl · ` Debugger · M stumm · F5/F8 Speichern/Laden</span>
+        <button type="button" class="btn btn-primary" id="controls-done-btn">Fertig</button>
       </footer>
     </div>
   </dialog>

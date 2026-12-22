@@ -96,6 +96,7 @@ shows the rewind buttons and available-seconds display.
 | `getRewindInfo?(): RewindInfo` | Snapshot of the rewind ring buffer: `{ enabled, capacity, frames, canRewind, seconds, fixedFrames }` (the adapter adds `fps`). `fixedFrames` is the configured fixed frame count or `null` for seconds-based capacity. |
 | `rewindFrames?(frames: number): number` | Step back up to `frames` captured frames, restoring CPU/APU/PPU/framebuffer; returns the number of frames moved. The adapter drops audio from the abandoned future and syncs the framebuffer. |
 | `setRewindOptions?(config)` | Live reconfiguration (`{ seconds }`, `{ frames }`, `{ capacity }` or `false`); returns whether the buffer changed. The frontend calls it when the Controls-dialog rewind length changes. |
+| `getRewindMemoryBytes?(): number` | Optional adapter extension (round 18, NES): estimated JS-heap bytes of the snapshots currently in the rewind ring (numbers, strings, arrays and typed-array buffers). Per-snapshot sizes are cached in a WeakMap, shared ArrayBuffers are counted once, and new measuring work is capped at about 8 ms per call, so the value fills up over the next calls; 0 when rewind is empty. The frontend shows it as `Rewind-Puffer` in the performance overlay. |
 
 The NES adapter captures one snapshot per completed frame (`runFrame`), accepts
 `rewind`, `rewindSeconds` or `rewindFrames` in its constructor and stores the
@@ -382,7 +383,10 @@ L = 1<<8,  R = 1<<9,  START = 1<<10, SELECT = 1<<11
 
 Keyboard and gamepad bindings are mapped to these bits by the frontend
 (`input.js`, editable in the Controls dialog). The same constants are exported
-as `INPUT_BITS` from `frontend/src/input.js`.
+as `INPUT_BITS` from `frontend/src/input.js`. Round 18 keeps separate gamepad
+maps for NES (`padMaps.nes`) and Game Boy (`padMaps.gb`; GBC uses the same GB
+map) and applies a left-stick deadzone (`padDeadzone`, 0.10–0.80, default
+0.45); other systems fall back to the legacy global `padMap`.
 
 ## 6. Reference core: Mock-8
 
@@ -701,7 +705,13 @@ when a GB/GBC core is created); the selector shows them separately as
   envelope v1–v4 test); corrupt or incompatible blobs are rejected without
   changing the running machine (`save-state checksum mismatch`, `corrupt
   save-state`). Unknown JSON versions report `Unsupported Game Boy save state
-  version: X`. Old GB/GBC slots are loadable again (the shelf no longer marks
+  version: X (expected 5)`, a blob from another ROM reports `save-state belongs
+  to a different ROM (state checksum …, current ROM checksum …)` and a
+  different cartridge shape reports `save-state does not match the loaded
+  cartridge`. The frontend turns these into the same German shelf banner used
+  for NES (`Zustand abgelehnt`, German reason, exact core message in `<code>`),
+  marks the slot `abgelehnt: <core message>` and leaves the running machine
+  unchanged. Old GB/GBC slots are loadable again (the shelf no longer marks
   them incompatible) and the shelf hint names `Save states v5` (SMS/GG uses
   `Save states v3`, see §9). Cartridge save RAM (including the MBC3 RTC
   trailer) is exposed via `getSaveRam()`/`loadSaveRam()`. Round-12 v5 blobs

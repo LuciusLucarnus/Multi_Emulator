@@ -86,7 +86,32 @@ button {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Keyboard focus must stay visible on dark cards, buttons and dialog controls. */
+.btn:focus-visible,
+.tbtn:focus-visible,
+.slot-btn:focus-visible,
+.bind-btn:focus-visible,
+.play-btn:focus-visible,
+.touch-btn:focus-visible,
+.pad-sys-btn:focus-visible,
+.shelf-alert-close:focus-visible,
+.rec-btn:focus-visible,
+.rec-close:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px rgba(10, 12, 15, 0.92);
+}
+
+input[type="checkbox"]:focus-visible,
+input[type="range"]:focus-visible,
+input[type="number"]:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -1622,7 +1647,8 @@ body.is-muted .audio-meter-rms {
   gap: 8px;
   width: 100%;
   min-width: 108px;
-  height: 32px;
+  min-height: 44px;
+  height: 44px;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-bottom: 2px solid var(--line-strong);
@@ -1714,6 +1740,121 @@ body.is-muted .audio-meter-rms {
   margin: 8px 0 0;
   font-size: 11px;
   color: var(--text-3);
+}
+
+/* Round 18: gamepad section, per-system pad map switch, deadzone and performance switch. */
+.gamepad-group { padding-bottom: 2px; }
+
+.gamepad-status {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.gamepad-live-line {
+  margin: 0 0 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.gamepad-monitor[data-active="true"] { color: var(--accent); }
+
+.pad-system-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 2px 0;
+}
+
+.pad-system-label {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.pad-system-buttons {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.pad-sys-btn {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-bottom: 2px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elev-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.pad-sys-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.pad-sys-btn[aria-pressed="true"] {
+  border-color: rgba(255, 92, 56, 0.55);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pad-system-note {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.controls-options label.pad-deadzone {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-top: 2px;
+}
+
+.controls-options label.pad-deadzone input[type="range"] {
+  width: 132px;
+  height: 44px;
+  accent-color: var(--accent);
+}
+
+.controls-options label.pad-deadzone span {
+  min-width: 34px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.controls-options label.perf-switch {
+  min-height: 44px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.controls-options label.perf-switch input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+
+#controls-dialog .modal-head .btn-icon {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  flex: none;
+}
+
+#controls-dialog .modal-foot .btn,
+#controls-dialog .controls-capture-hint .btn {
+  min-height: 44px;
 }
 
 .controls-capture-hint {
@@ -2147,7 +2288,107 @@ body.is-play-view .play-exit {
   margin-left: auto;
 }
 
+body.is-play-view #play-perf-btn[aria-pressed="true"] {
+  border-color: rgba(255, 92, 56, 0.65);
+  background: rgba(255, 92, 56, 0.22);
+  color: #ffd4c9;
+}
+
 .gamepad-status[data-connected="true"] {
+  color: var(--ok);
+}
+
+/* Live performance overlay over the stage (also visible in the play view). */
+.perf-overlay {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 172px;
+  padding: 7px 10px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  background: rgba(8, 11, 16, 0.86);
+  box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.85);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  pointer-events: none;
+  backdrop-filter: blur(3px);
+}
+
+.perf-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.perf-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.perf-label { color: var(--text-2); }
+
+.perf-value {
+  color: var(--text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-overlay[data-level="ok"] #perf-fps,
+.perf-overlay[data-level="ok"] #perf-frame-time { color: var(--ok); }
+.perf-overlay[data-level="slow"] .perf-value { color: var(--warn); }
+.perf-overlay[data-level="idle"] .perf-value { color: var(--text-2); }
+
+body.is-play-view .perf-overlay {
+  top: calc(max(8px, env(safe-area-inset-top)) + 54px);
+  left: max(10px, env(safe-area-inset-left));
+}
+
+/* Short landscape screens: keep the HUD compact and centered above the canvas,
+   clear of the on-screen D-pad and action buttons at both sides. */
+@media (max-height: 480px) and (orientation: landscape) {
+  .perf-overlay,
+  body.is-play-view .perf-overlay {
+    top: calc(6px + env(safe-area-inset-top));
+    left: 50%;
+    min-width: 0;
+    padding: 4px 7px 5px;
+    gap: 0;
+    border-radius: 7px;
+    font-size: 9px;
+    line-height: 1.32;
+    transform: translateX(-50%);
+  }
+
+  body.is-play-view .perf-overlay {
+    top: calc(max(6px, env(safe-area-inset-top)) + 50px);
+  }
+
+  .perf-title {
+    font-size: 8px;
+    letter-spacing: 0.07em;
+  }
+
+  .perf-row { gap: 6px; }
+}
+
+.status-gamepad {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ok);
 }
 

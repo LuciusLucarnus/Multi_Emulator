@@ -190,3 +190,31 @@ test('rewindReplay setting defaults to off, persists true and resets with defaul
   reloaded.reset();
   assert.equal(reloaded.get().rewindReplay, false);
 });
+
+test('describeSaveStateError explains Game Boy rejections with the same banner wording', () => {
+  const version = describeSaveStateError('Unsupported Game Boy save state version: 99 (expected 5)');
+  assert.equal(version.reason, 'Falsche Version: gefunden 99, erwartet 5.');
+  assert.equal(version.coreMessage, 'Unsupported Game Boy save state version: 99 (expected 5)');
+
+  const coreVersion = describeSaveStateError('unsupported save-state version 99 (expected 5)');
+  assert.equal(coreVersion.reason, 'Falsche Version: gefunden 99, erwartet 5.');
+  assert.match(coreVersion.text, /Meldung des Kerns: unsupported save-state version 99 \(expected 5\)/);
+
+  const bare = describeSaveStateError('Unsupported Game Boy save state version: 6');
+  assert.equal(bare.reason, 'Falsche Version: gefunden 6.');
+
+  const foreign = describeSaveStateError(
+    'save-state belongs to a different ROM (state checksum deadbeef, current ROM checksum 12345678)',
+  );
+  assert.equal(foreign.reason, 'Der Zustand gehört zu einem anderen ROM.');
+  assert.match(foreign.coreMessage, /different ROM/);
+
+  const shape = describeSaveStateError('save-state does not match the loaded cartridge');
+  assert.match(shape.reason, /anderen ROM oder einer anderen Cartridge/);
+
+  const checksum = describeSaveStateError('save-state checksum mismatch');
+  assert.match(checksum.reason, /Prüfsumme des Zustands stimmt nicht/);
+  assert.equal(describeSaveStateError('not a PolyCore GB save-state').reason, 'Die Datei ist kein Zustand dieses Systems.');
+  assert.equal(describeSaveStateError('save-state is too small').reason, 'Der Zustand ist unvollständig.');
+  assert.equal(describeSaveStateError('Game Boy save state has invalid data').reason, 'Die Daten des Zustands sind ungültig oder beschädigt.');
+});

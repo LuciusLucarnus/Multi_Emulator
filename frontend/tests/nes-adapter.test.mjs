@@ -1569,3 +1569,24 @@ test('round 17: NES adapter surfaces the core save-state version and ROM checksu
   other.runFrame(0);
   assert.throws(() => core.loadState(other.saveState()), /NES save state belongs to a different ROM/);
 });
+
+test('getRewindMemoryBytes estimates the rewind buffer memory and follows buffer usage', () => {
+  const off = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: false });
+  assert.equal(off.getRewindMemoryBytes(), 0);
+
+  const core = new NesAdapter({ system: NES, rom: DEMO_ROM, rewindFrames: 30 });
+  const initial = core.getRewindMemoryBytes();
+  assert.ok(initial > 0, 'first snapshot is counted');
+  let grown = initial;
+  for (let i = 0; i < 20; i++) {
+    core.runFrame(0);
+    grown = core.getRewindMemoryBytes();
+  }
+  assert.ok(grown > initial * 2, `grown ${grown} > initial ${initial} * 2`);
+  assert.equal(core.getRewindMemoryBytes(), grown, 'warm cache returns the same value');
+
+  core.setRewindOptions({ frames: 5 });
+  const small = core.getRewindMemoryBytes();
+  assert.ok(small > 0 && small < grown, 'shrinking the ring buffer lowers the estimate');
+  assert.equal(core.getRewindInfo().capacity, 5);
+});

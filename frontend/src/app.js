@@ -10,7 +10,6 @@ import {
   BUTTONS,
   BUTTON_IDS,
   DEFAULT_KEYMAP,
-  DEFAULT_GAMEPAD_MAP,
   INPUT_BITS,
   keyLabel,
   padButtonLabel,
@@ -25,6 +24,17 @@ import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
 import { sanitizeRewindSeconds, rewindSummary } from './rewind.js';
 import { recordingSummary, replaySummary, describeSaveStateError } from './recording.js';
+import {
+  PAD_SYSTEM_KEYS,
+  PAD_SYSTEM_LABELS,
+  padSystemKey,
+  padMapForSystem,
+  systemActionLabel,
+  gamepadStatus,
+  gamepadListLines,
+  gamepadMonitor,
+} from './gamepad.js';
+import { perfSummary } from './perf.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const DEMO_ROMS = {
@@ -102,6 +112,7 @@ class App {
       statusDetail: '',
       accumulator: 0,
       fps: 0,
+      frameMs: 0,
       displaySize: null,
       failedRomInfo: null,
       failedRomName: '',
@@ -136,6 +147,12 @@ class App {
     this._lastRecordingUi = 0;
     this._slotErrors = new Map();
     this._slotAlert = null;
+    this._frameWorkSum = 0;
+    this._frameWorkCount = 0;
+    this._padEditSystem = null;
+    this._padNames = null;
+    this._lastGamepadPoll = 0;
+    this._lastPerfUi = 0;
   }
 
   // ------------------------------------------------------------------ init
@@ -158,6 +175,7 @@ class App {
     this._initFullscreen();
     this._initRewind();
     this._initRecording();
+    this._initPerfOverlay();
     this._initGamepadStatus();
     this._initDebugger();
     this._initTransport();
@@ -310,6 +328,19 @@ class App {
       recordingError: $('recording-error'),
       shelfAlert: $('shelf-alert'),
       gamepadStatus: $('gamepad-status'),
+      gamepadList: $('gamepad-list'),
+      gamepadMonitor: $('gamepad-monitor'),
+      padSystemNote: $('pad-system-note'),
+      padSystemButtons: document.querySelector('.pad-system-buttons'),
+      optPadDeadzone: $('opt-pad-deadzone'),
+      optPadDeadzoneValue: $('opt-pad-deadzone-value'),
+      optPerfOverlay: $('opt-perf-overlay'),
+      perfOverlay: $('perf-overlay'),
+      perfFps: $('perf-fps'),
+      perfFrameTime: $('perf-frame-time'),
+      perfRewind: $('perf-rewind'),
+      playPerfBtn: $('play-perf-btn'),
+      statusGamepad: $('status-gamepad'),
       toasts: $('toasts'),
     };
     this.canvas = this.els.screen;
@@ -335,16 +366,81 @@ class App {
     select.addEventListener('change', () => this._onSystemChange(select.value));
   }
 
+  _activeSystemId() {
+    return (this.state && this.state.system && this.state.system.id)
+      || (this.settings && this.settings.system)
+      || DEFAULT_SYSTEM_ID;
+  }
+
+  _activePadSystemKey() {
+    return padSystemKey(this._activeSystemId());
+  }
+
+  _activePadMap() {
+    return padMapForSystem(this.settings, this._activeSystemId());
+  }
+
+  /** System whose pad map the dialog edits (falls back to the active console). */
+  _editPadKey() {
+    return this._padEditSystem || this._activePadSystemKey();
+  }
+
+  _editPadMap() {
+    const key = this._editPadKey();
+    return key && this.settings.padMaps && this.settings.padMaps[key]
+      ? this.settings.padMaps[key]
+      : this.settings.padMap;
+  }
+
   _initInput() {
     this.input = new InputManager({
       keyMap: this.settings.keyMap,
-      padMap: this.settings.padMap,
+      padMap: this._activePadMap(),
+      deadzone: this.settings.padDeadzone,
       onChange: () => this._persistInputMaps(),
     });
   }
 
   _persistInputMaps() {
-    this.settings = this.settingsStore.update({ keyMap: this.input.keyMap, padMap: this.input.padMap });
+    const key = this._editPadKey();
+    const patch = { keyMap: { ...this.input.keyMap } };
+    if (key === 'nes' || key === 'gb') {
+      patch.padMaps = { ...this.settings.padMaps, [key]: { ...this.input.padMap } };
+    } else {
+      patch.padMap = { ...this.input.padMap };
+    }
+    this.settings = this.settingsStore.update(patch);
+  }
+
+  /** Point live input at the active console's pad map (or the map being edited in the dialog). */
+  _syncInputPadMap() {
+    if (!this.input) return;
+    if (this.els && this.els.dialog && this.els.dialog.open && this._padEditSystem) {
+      this.input.setPadMap(this.settings.padMaps[this._padEditSystem], { notify: false });
+      return;
+    }
+    this.input.setPadMap(this._activePadMap(), { notify: false });
+  }
+
+  _switchPadSystem(key) {
+    if (!PAD_SYSTEM_KEYS.includes(key)) return;
+    this._padEditSystem = key;
+    this.input.cancelCapture();
+    this.input.setPadMap(this.settings.padMaps[key], { notify: false });
+    this._renderControls();
+    this._refreshGamepads?.({ announce: false });
+  }
+
+  _syncPadSystemUi() {
+    const e = this.els;
+    if (!e || !e.padSystemButtons) return;
+    const key = this._editPadKey() || 'nes';
+    for (const btn of e.padSystemButtons.querySelectorAll('[data-pad-system]')) {
+      const active = btn.dataset.padSystem === key;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.classList.toggle('is-active', active);
+    }
+    if (e.padSystemNote) e.padSystemNote.textContent = `Gilt für ${PAD_SYSTEM_LABELS[key] || key}`;
   }
 
   _initResize() {
@@ -619,8 +715,10 @@ class App {
       el.addEventListener('change', () => this._onOptionControlChange());
     }
     this.els.controlsBtn.addEventListener('click', () => {
+      this._padEditSystem = this._activePadSystemKey() || 'nes';
+      this.input.setPadMap(this.settings.padMaps[this._padEditSystem], { notify: false });
       this._renderControls();
-      this._updateGamepadStatus?.();
+      this._refreshGamepads?.({ announce: false });
       dialog.showModal();
     });
     const close = () => {
@@ -639,14 +737,16 @@ class App {
     });
     dialog.addEventListener('close', () => {
       this.input.cancelCapture();
+      this._padEditSystem = null;
+      this._syncInputPadMap();
       this._hideCaptureHint();
       this._renderControls();
+      this._refreshGamepads?.({ announce: false });
     });
     this.els.controlsReset.addEventListener('click', () => {
       this.input.cancelCapture();
-      this.input.setKeyMap({ ...DEFAULT_KEYMAP });
-      this.input.setPadMap({ ...DEFAULT_GAMEPAD_MAP });
       const defaults = defaultSettings();
+      const target = this._editPadKey();
       this._setSetting({
         pal: defaults.pal,
         sms1Quirks: defaults.sms1Quirks,
@@ -661,14 +761,41 @@ class App {
         rewindSeconds: defaults.rewindSeconds,
         rewindReplay: defaults.rewindReplay,
         linkCableDelay: defaults.linkCableDelay,
+        padMap: defaults.padMap,
+        padMaps: defaults.padMaps,
+        padDeadzone: defaults.padDeadzone,
+        perfOverlay: defaults.perfOverlay,
       });
+      this.input.setDeadzone(defaults.padDeadzone);
+      this.input.setPadMap(target ? defaults.padMaps[target] : defaults.padMap, { notify: false });
+      this.input.setKeyMap({ ...DEFAULT_KEYMAP });
+      this._syncInputPadMap();
       this._applyOptionsToCores();
       this._syncLinkUi();
       this._hideCaptureHint();
+      this._syncPerfOverlayUi();
       this._renderControls();
-      this._toast('Controls reset to defaults', 'ok');
+      this._toast('Steuerung auf Standard zurückgesetzt', 'ok');
     });
     this.els.captureCancel.addEventListener('click', () => this.input.cancelCapture());
+    if (this.els.padSystemButtons) {
+      this.els.padSystemButtons.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-pad-system]');
+        if (btn) this._switchPadSystem(btn.dataset.padSystem);
+      });
+    }
+    if (this.els.optPadDeadzone) {
+      const onDeadzone = () => {
+        this._setSetting({ padDeadzone: Number(this.els.optPadDeadzone.value) });
+        this.input.setDeadzone(this.settings.padDeadzone);
+        if (this.els.optPadDeadzoneValue) {
+          this.els.optPadDeadzoneValue.textContent = Number(this.settings.padDeadzone).toFixed(2).replace('.', ',');
+        }
+        this._refreshGamepads?.({ announce: false });
+      };
+      this.els.optPadDeadzone.addEventListener('input', onDeadzone);
+      this.els.optPadDeadzone.addEventListener('change', onDeadzone);
+    }
     this.els.controlsRows.addEventListener('click', (event) => {
       const keyBtn = event.target.closest('[data-bind-key]');
       if (keyBtn) {
@@ -1014,8 +1141,11 @@ class App {
     this.state.failedRomName = '';
     this.state.accumulator = 0;
     this.state.fps = 0;
+    this.state.frameMs = 0;
     this._fpsCount = 0;
     this._fpsWindowStart = performance.now();
+    this._frameWorkSum = 0;
+    this._frameWorkCount = 0;
 
     const size = core.getScreenSize();
     const fb = core.getFramebuffer();
@@ -1057,6 +1187,7 @@ class App {
     if (this.els.playRomName) this.els.playRomName.textContent = `${sys.shortName} · ${this.state.romName || ''}`;
     document.title = `${sys.shortName} · PolyCore`;
     if (this.settings.system !== sys.id) this._setSetting({ system: sys.id });
+    this._syncInputPadMap();
     this._syncRomInfo();
     this._renderShelf();
   }
@@ -1184,6 +1315,7 @@ class App {
     this._updateRewindUi();
     this._updateStatus();
     this._updateRecordingUi();
+    this._updatePerfUi?.();
   }
 
   _updateStatus() {
@@ -1329,8 +1461,11 @@ class App {
     this._applyOptionsToCores();
     this.state.accumulator = 0;
     this.state.fps = 0;
+    this.state.frameMs = 0;
     this._fpsCount = 0;
     this._fpsWindowStart = performance.now();
+    this._frameWorkSum = 0;
+    this._frameWorkCount = 0;
     this._canvasDirty = true;
     this._renderCanvas();
     this._drawPartnerScreen();
@@ -1999,7 +2134,7 @@ class App {
     } catch (error) {
       const message = error.message || 'Unbekannter Fehler';
       this._slotErrors.set(key, message);
-      if (/version|checksum|corrupt|not a PolyCore|does not match|incomplete|invalid data|different ROM|belongs to/i.test(message)) {
+      if (/version|checksum|corrupt|not a PolyCore|does not match|incomplete|invalid data|different ROM|belongs to|too small|too short/i.test(message)) {
         this._badSlots.add(key);
       }
       this._slotAlert = { key, slot, systemId: sys.id, message };
@@ -2046,29 +2181,26 @@ class App {
 
   // ------------------------------------------------------------------ controls dialog
 
-  /** Context label: SMS/GG call A/B/Start "1/2/Pause" or "1/2/Start". */
+  /** German action label; SMS/GG call A/B/Start "1/2/Pause" or "1/2/Start". */
   _buttonLabel(b) {
     const id = this.state.system ? this.state.system.id : null;
-    if (id === 'sms' || id === 'gg') {
-      if (b.id === 'a') return '1 (A)';
-      if (b.id === 'b') return '2 (B)';
-      if (b.id === 'start') return id === 'sms' ? 'Pause' : 'Start';
-    }
-    return b.label;
+    return systemActionLabel(id, b);
   }
 
   _renderControls() {
+    const padMap = this._editPadMap();
     const rows = BUTTONS.map((b) => {
       const key = this.input ? this.input.keyMap[b.id] : null;
-      const pad = this.input ? this.input.padMap[b.id] : null;
+      const pad = padMap && padMap[b.id] !== undefined ? padMap[b.id] : null;
       return `<tr>
         <td class="ctrl-name">${escapeHtml(this._buttonLabel(b))}</td>
-        <td><button type="button" class="bind-btn${key ? '' : ' is-unbound'}" data-bind-key="${b.id}" title="Click, then press a key">${escapeHtml(keyLabel(key))}</button></td>
-        <td><button type="button" class="bind-btn${pad == null ? ' is-unbound' : ''}" data-bind-pad="${b.id}" title="Click, then press a gamepad button">${escapeHtml(padButtonLabel(pad))}</button></td>
+        <td><button type="button" class="bind-btn${key ? '' : ' is-unbound'}" data-bind-key="${b.id}" title="Klicken, dann eine Taste drücken">${escapeHtml(keyLabel(key))}</button></td>
+        <td><button type="button" class="bind-btn${pad == null ? ' is-unbound' : ''}" data-bind-pad="${b.id}" title="Klicken, dann eine Gamepad-Taste drücken">${escapeHtml(padButtonLabel(pad))}</button></td>
       </tr>`;
     }).join('');
     this.els.controlsRows.innerHTML = rows;
     this._syncOptionControls();
+    this._syncPadSystemUi();
   }
 
   /** Reflect persisted console options in the Controls dialog inputs. */
@@ -2090,6 +2222,11 @@ class App {
     e.optGbColorCorrection.checked = !!s.gbColorCorrection;
     if (e.optRewindSeconds) e.optRewindSeconds.value = String(sanitizeRewindSeconds(s.rewindSeconds));
     if (e.optRewindReplay) e.optRewindReplay.checked = !!s.rewindReplay;
+    if (e.optPadDeadzone) {
+      e.optPadDeadzone.value = String(s.padDeadzone);
+      if (e.optPadDeadzoneValue) e.optPadDeadzoneValue.textContent = Number(s.padDeadzone).toFixed(2).replace('.', ',');
+    }
+    if (e.optPerfOverlay) e.optPerfOverlay.checked = !!s.perfOverlay;
   }
 
   /** Read the Controls dialog option inputs and apply them live. */
@@ -2117,12 +2254,14 @@ class App {
       gbColorCorrection: !!e.optGbColorCorrection.checked,
       sgb: e.optGbSgb ? !!e.optGbSgb.checked : s.sgb,
       rewindSeconds: Math.max(1, clampInt(e.optRewindSeconds, s.rewindSeconds, 30)),
+      perfOverlay: e.optPerfOverlay ? !!e.optPerfOverlay.checked : s.perfOverlay,
     };
     if (patch.rewindSeconds !== s.rewindSeconds && this.state.status === 'rewinding') this._stopAllRewind();
     this._setSetting(patch);
     if (liveStrength) e.optGhostStrengthValue.textContent = ghostStrength.toFixed(2);
     this._applyOptionsToCores();
     this._updateStatus();
+    this._syncPerfOverlayUi();
     this._refreshDebugger();
   }
 
@@ -2138,16 +2277,17 @@ class App {
     if (btn) {
       btn.classList.add('is-capturing');
       btn.classList.remove('is-unbound');
-      btn.textContent = type === 'key' ? 'Press a key…' : 'Press a pad button…';
+      btn.textContent = type === 'key' ? 'Taste drücken…' : 'Gamepad-Taste drücken…';
     }
     this.els.captureHint.hidden = false;
     if (type === 'key') {
-      this.els.captureText.textContent = `Press a key for ${label}. Esc cancels.`;
+      this.els.captureText.textContent = `Taste für ${label} drücken. Esc bricht ab.`;
     } else {
       const pad = this.input.pollGamepads();
+      const target = PAD_SYSTEM_LABELS[this._editPadKey()] || 'Gamepad';
       this.els.captureText.textContent = pad
-        ? `Press a gamepad button for ${label}. Esc cancels.`
-        : `Connect a gamepad, then press a button for ${label}. Esc cancels.`;
+        ? `Gamepad-Taste für ${label} drücken (${target}). Esc bricht ab.`
+        : `Controller anschließen und eine Gamepad-Taste für ${label} drücken (${target}). Esc bricht ab.`;
     }
     const result = type === 'key' ? await this.input.captureKey(buttonId) : await this.input.capturePad(buttonId);
     this._hideCaptureHint();
@@ -2155,7 +2295,8 @@ class App {
     this._renderControls();
     if (result !== null) {
       const bound = type === 'key' ? keyLabel(result) : padButtonLabel(result);
-      this._toast(`${label} bound to ${bound}`, 'ok', 1800);
+      const target = type === 'pad' ? ` · ${PAD_SYSTEM_LABELS[this._editPadKey()] || 'Gamepad'}` : '';
+      this._toast(`${label} ↔ ${bound} zugeordnet${target}`, 'ok', 2000);
     }
   }
 
@@ -2576,8 +2717,11 @@ class App {
       if (this.link) this.link.resetPartner();
       this.state.accumulator = 0;
       this.state.fps = 0;
+      this.state.frameMs = 0;
       this._fpsCount = 0;
       this._fpsWindowStart = performance.now();
+      this._frameWorkSum = 0;
+      this._frameWorkCount = 0;
       core.replayInputRecording(rec, { startFrame: summary.startFrame, verify: true });
       this._recordingError = '';
       this._replayResult = null;
@@ -2915,25 +3059,134 @@ class App {
   }
 
   _initGamepadStatus() {
-    const update = () => {
-      const el = this.els.gamepadStatus;
-      if (!el || !this.input) return;
-      const pad = this.input.pollGamepads();
-      el.textContent = pad
-        ? `Gamepad: ${pad.id}`
-        : 'Gamepad: none detected. Connect a controller and press a button.';
-      el.dataset.connected = pad ? 'true' : 'false';
-    };
-    this._updateGamepadStatus = update;
-    window.addEventListener('gamepadconnected', (event) => {
-      update();
-      this._toast(`Gamepad connected: ${event.gamepad?.id || 'controller'}`, 'ok', 2200);
-    });
-    window.addEventListener('gamepaddisconnected', () => {
-      update();
-      this._toast('Gamepad disconnected', 'info', 1800);
-    });
-    update();
+    window.addEventListener('gamepadconnected', () => this._updateGamepadState({ announce: true }));
+    window.addEventListener('gamepaddisconnected', () => this._updateGamepadState({ announce: true }));
+    this._updateGamepadState({ announce: false });
+  }
+
+  /** Poll connected controllers, toast on connect/disconnect and refresh the German UI. */
+  _updateGamepadState({ announce = false } = {}) {
+    if (!this.input) return;
+    const pads = typeof this.input.listGamepads === 'function' ? this.input.listGamepads() : [];
+    const next = new Map();
+    for (const pad of pads) next.set(pad.index, pad.id || 'Controller');
+    if (announce && this._padNames) {
+      for (const [index, id] of next) {
+        if (!this._padNames.has(index) || this._padNames.get(index) !== id) {
+          this._toast(`Controller verbunden: ${id}`, 'ok', 2400);
+        }
+      }
+      for (const [index, id] of this._padNames) {
+        if (!next.has(index)) this._toast(`Controller getrennt: ${id}`, 'info', 2000);
+      }
+    }
+    this._padNames = next;
+    this._updateGamepadUi(pads);
+  }
+
+  _updateGamepadUi(pads = null) {
+    const e = this.els;
+    if (!e || !this.input) return;
+    const list = pads || (typeof this.input.listGamepads === 'function' ? this.input.listGamepads() : []);
+    const status = gamepadStatus(list);
+    if (e.gamepadStatus) {
+      e.gamepadStatus.textContent = status.text;
+      e.gamepadStatus.dataset.connected = status.connected ? 'true' : 'false';
+      e.gamepadStatus.dataset.count = String(status.count);
+    }
+    if (e.gamepadList) {
+      const lines = gamepadListLines(list);
+      e.gamepadList.hidden = lines.length === 0;
+      e.gamepadList.textContent = lines.join(' · ');
+      e.gamepadList.title = lines.join('\n');
+    }
+    if (e.gamepadMonitor) {
+      const monitor = gamepadMonitor(list[0] || null, this.input.padMap, { deadzone: this.input.deadzone });
+      e.gamepadMonitor.hidden = !monitor.connected;
+      e.gamepadMonitor.textContent = monitor.text;
+      e.gamepadMonitor.dataset.active = monitor.active ? 'true' : 'false';
+    }
+    if (e.statusGamepad) {
+      e.statusGamepad.hidden = !status.connected;
+      e.statusGamepad.textContent = status.connected ? `Controller: ${status.name}` : '';
+      e.statusGamepad.title = status.connected
+        ? `${status.count === 1 ? 'Verbunden' : `${status.count} Controller verbunden`}: ${list.map((p) => p.id).join(', ')}`
+        : '';
+    }
+  }
+
+  // ------------------------------------------------------------------ performance overlay
+
+  _initPerfOverlay() {
+    const e = this.els;
+    if (e.optPerfOverlay) {
+      e.optPerfOverlay.checked = !!this.settings.perfOverlay;
+      e.optPerfOverlay.addEventListener('change', () => this._onOptionControlChange());
+    }
+    if (e.playPerfBtn) {
+      e.playPerfBtn.addEventListener('click', () => this._setPerfOverlay(!this.settings.perfOverlay));
+    }
+    this._syncPerfOverlayUi();
+  }
+
+  _setPerfOverlay(enabled) {
+    this._setSetting({ perfOverlay: !!enabled });
+    if (this.els.optPerfOverlay) this.els.optPerfOverlay.checked = !!this.settings.perfOverlay;
+    this._syncPerfOverlayUi();
+    this._toast(this.settings.perfOverlay ? 'Leistungsanzeige eingeblendet' : 'Leistungsanzeige ausgeblendet', 'info', 1600);
+  }
+
+  _syncPerfOverlayUi() {
+    const e = this.els;
+    const on = !!this.settings.perfOverlay;
+    if (e && e.perfOverlay) e.perfOverlay.hidden = !on;
+    if (e && e.playPerfBtn) {
+      e.playPerfBtn.setAttribute('aria-pressed', String(on));
+      e.playPerfBtn.title = on ? 'Leistungsanzeige ausblenden' : 'Leistungsanzeige einblenden';
+    }
+    this._updatePerfUi();
+  }
+
+  _updatePerfUi() {
+    const e = this.els;
+    if (!e || !e.perfOverlay) return;
+    const on = !!this.settings.perfOverlay;
+    e.perfOverlay.hidden = !on;
+    if (e.playPerfBtn) e.playPerfBtn.setAttribute('aria-pressed', String(on));
+    if (!on) return;
+    const core = this.state.core;
+    const running = this.state.status === 'running';
+    let info = null;
+    let bytes = null;
+    if (core) {
+      try {
+        if (typeof core.getRewindInfo === 'function') info = core.getRewindInfo();
+      } catch {
+        info = null;
+      }
+      try {
+        if (typeof core.getRewindMemoryBytes === 'function') bytes = core.getRewindMemoryBytes();
+      } catch {
+        bytes = null;
+      }
+    }
+    const target = core && Number.isFinite(Number(core.fps)) ? Number(core.fps) : 60;
+    const fps = running ? (this.state.fps > 0 ? this.state.fps : target) : 0;
+    const frameMs = running ? this.state.frameMs : null;
+    const summary = perfSummary({ fps, frameMs, targetFps: target, running, rewindInfo: info, rewindBytes: bytes });
+    if (e.perfFps) {
+      e.perfFps.textContent = summary.fpsText;
+      e.perfFps.title = summary.fpsTitle;
+    }
+    if (e.perfFrameTime) {
+      e.perfFrameTime.textContent = summary.frameMsText;
+      e.perfFrameTime.title = summary.frameMsTitle;
+    }
+    if (e.perfRewind) {
+      e.perfRewind.textContent = summary.rewindText;
+      e.perfRewind.title = summary.rewindTitle;
+    }
+    e.perfOverlay.dataset.level = summary.level;
   }
 
   // ------------------------------------------------------------------ main loop
@@ -2956,7 +3209,10 @@ class App {
           while (this.state.accumulator >= frameMs && steps < 4) {
             this.state.accumulator -= frameMs;
             steps += 1;
+            const frameStart = performance.now();
             const result = this._runFrameWithLink(this.input.getMask());
+            this._frameWorkSum += performance.now() - frameStart;
+            this._frameWorkCount += 1;
             this._fpsCount += 1;
             this._pumpAudio();
             if (result.stopped === 'breakpoint') {
@@ -3012,13 +3268,32 @@ class App {
         if (core) this._updateRecordingUi();
       }
 
+      const padPollMs = this.els.dialog && this.els.dialog.open ? 120 : 250;
+      if (now - this._lastGamepadPoll >= padPollMs) {
+        this._lastGamepadPoll = now;
+        this._updateGamepadState({ announce: true });
+      }
+
+      if (this.settings.perfOverlay && now - this._lastPerfUi >= 250) {
+        this._lastPerfUi = now;
+        this._updatePerfUi();
+      }
+
       if (now - this._fpsWindowStart >= 500) {
         const elapsed = now - this._fpsWindowStart;
         const measured = (this._fpsCount * 1000) / elapsed;
         this.state.fps = measured;
+        if (this._frameWorkCount > 0) {
+          this.state.frameMs = this._frameWorkSum / this._frameWorkCount;
+        } else if (this.state.status === 'running') {
+          this.state.frameMs = 0;
+        }
+        this._frameWorkSum = 0;
+        this._frameWorkCount = 0;
         this._fpsCount = 0;
         this._fpsWindowStart = now;
         this._updateStatus();
+        this._updatePerfUi();
         if (this.els.linkPanel && !this.els.linkPanel.hidden) this._syncLinkSpeedHint();
       }
     };
