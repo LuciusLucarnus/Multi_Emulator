@@ -22,6 +22,7 @@ import './Mapper1.js';
 import './Mapper2.js';
 import './Mapper3.js';
 import './Mapper4.js';
+import './Mapper5.js';
 
 export const CONTROLLER_BUTTONS = Object.freeze({
   A: 0x01,
@@ -52,6 +53,8 @@ export class Nes {
     this.ppu = new Ppu({ mapper: this.mapper, mirroring: cartridge.mirroring, timing: this.timing });
     this.apu = new Apu({ sampleRate: options.sampleRate ?? 44100, timing: this.timing });
     this.apu.readMemory = (address) => this.bus.read8(address & 0xffff);
+    if (this.mapper) this.mapper.ppu = this.ppu;
+    this.apu.externalAudio = () => (this.mapper && this.mapper.audioLevel !== undefined ? this.mapper.audioLevel : 0);
     this.mapper.onMirroring = (mirroring) => this.ppu.setMirroring(mirroring);
     this.bus = new MemoryBus(0x10000);
     this.cpu = new Cpu6502(this.bus, { decimalMode: false });
@@ -160,6 +163,7 @@ export class Nes {
 
   /** OAM DMA: copy 256 bytes from CPU page $xx00 to OAM. */
   oamDma(page) {
+    if (this.mapper && typeof this.mapper.onOamDma === 'function') this.mapper.onOamDma();
     const base = (page & 0xff) << 8;
     for (let i = 0; i < 256; i++) {
       this.ppu.oam[(this.ppu.oamAddr + i) & 0xff] = this.bus.read8((base + i) & 0xffff);

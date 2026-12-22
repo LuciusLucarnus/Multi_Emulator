@@ -61,11 +61,15 @@ export const FRAME_SEQUENCER_5_STEP_PERIOD = 37282;
 const FRAME_INTERVALS_4 = [7456, 7458, 7458, 7458];
 const FRAME_INTERVALS_5 = [7456, 7458, 7456, 7454, 7458];
 
-/** Nesdev nonlinear APU mixer, exposed for tests and callers. */
-export function mixChannels(pulse1, pulse2, triangle, noise, dmc) {
+/**
+ * Nesdev nonlinear APU mixer, exposed for tests and callers. The optional
+ * sixth argument is an external 8-bit PCM channel (MMC5 $5011) added to the
+ * TND term with the same full-scale weight as the 7-bit DMC level.
+ */
+export function mixChannels(pulse1, pulse2, triangle, noise, dmc, pcm = 0) {
   const pulse = pulse1 + pulse2;
   const pulseOut = pulse === 0 ? 0 : 95.88 / (8128 / pulse + 100);
-  const tnd = triangle / 8227 + noise / 12241 + dmc / 22638;
+  const tnd = triangle / 8227 + noise / 12241 + dmc / 22638 + ((pcm & 0xff) / 255) * (127 / 22638);
   const tndOut = tnd === 0 ? 0 : 159.79 / (1 / tnd + 100);
   return pulseOut + tndOut;
 }
@@ -771,6 +775,8 @@ export class Apu {
     this.readMemory = null;
     /** CPU stall cycles reported by DMC DMA transactions, consumed by Nes. */
     this.cpuStallCycles = 0;
+    /** Optional external audio level callback (0..255), wired by Nes for MMC5 PCM. */
+    this.externalAudio = null;
     this.pulse1 = new PulseChannel(this, true);
     this.pulse2 = new PulseChannel(this, false);
     this.triangle = new TriangleChannel(this);
@@ -1050,12 +1056,14 @@ export class Apu {
 
   /** Current mixed output, roughly 0..1. */
   mix() {
+    const pcm = typeof this.externalAudio === 'function' ? this.externalAudio() : 0;
     return mixChannels(
       this.pulse1.output,
       this.pulse2.output,
       this.triangle.output,
       this.noise.output,
       this.dmc.output,
+      pcm,
     );
   }
 

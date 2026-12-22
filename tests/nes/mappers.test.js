@@ -8,6 +8,7 @@ import {
   Mapper2,
   Mapper3,
   Mapper4,
+  Mapper5,
   createMapper,
   isMapperSupported,
   supportedMappers,
@@ -38,14 +39,16 @@ function mmc1Write(mapper, address, value) {
   for (let bit = 0; bit < 5; bit++) mapper.cpuWrite(address, (value >> bit) & 1);
 }
 
-test('mappers 0-4 are registered; mapper 5 is still unsupported', () => {
-  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4]);
-  for (const id of [0, 1, 2, 3, 4]) assert.equal(isMapperSupported(id), true);
-  assert.equal(isMapperSupported(5), false);
+test('mappers 0-5 are registered; mapper 6 is still unsupported', () => {
+  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5]);
+  for (const id of [0, 1, 2, 3, 4, 5]) assert.equal(isMapperSupported(id), true);
+  assert.equal(isMapperSupported(6), false);
   assert.equal(createMapper(cartridgeFor({ mapper: 1, prg: new Uint8Array(65536) })).name, 'MMC1');
   assert.equal(createMapper(cartridgeFor({ mapper: 2, prg: new Uint8Array(65536), chr: new Uint8Array(0) })).name, 'UxROM');
   assert.equal(createMapper(cartridgeFor({ mapper: 3, chr: patternChr(16384) })).name, 'CNROM');
   assert.equal(createMapper(cartridgeFor({ mapper: 4, chr: patternChr(16384) })).name, 'MMC3');
+  assert.equal(createMapper(cartridgeFor({ mapper: 5, prg: patternPrg(65536), chr: patternChr(16384) })).name, 'MMC5');
+  assert.ok(new Mapper5(cartridgeFor({ mapper: 5, prg: patternPrg(65536), chr: patternChr(16384) })) instanceof Mapper5);
 });
 
 // --- Mapper 1 (MMC1) -------------------------------------------------------
