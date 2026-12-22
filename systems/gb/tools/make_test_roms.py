@@ -831,6 +831,136 @@ def make_double_speed_test():
                      ram_size_code=0x00, cgb_flag=0x80, code=code)
 
 
+def make_gbc_quality_test():
+    """Round 11 CGB ROM: verifies DIV/TIMA rates per PPU frame in normal and
+    double speed, the KEY1+STOP switch and DIV reset, plus GDMA and HBlank
+    HDMA during double speed. Prints GBCQOK or GBCQNO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    # --- Normal speed: TIMA over one frame (TAC=0x04, 4096 Hz) ---
+    a.label("wait_ly0_n")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("wait_ly0_n")
+    a.xor_a()
+    a.ldh_to(0x07)            # TAC off
+    a.ldh_to(0x05)            # TIMA = 0
+    a.ldh_to(0x04)            # DIV = 0
+    a.ld_a_n(0x04)
+    a.ldh_to(0x07)            # TAC on, clock select 00 (4096 Hz)
+    a.label("wait_ly144_n")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_nz("wait_ly144_n")
+    a.ldh_from(0x05)
+    a.ld_nn_a(0xC000)         # normal TIMA per frame
+    a.xor_a()
+    a.ldh_to(0x07)            # TAC off
+
+    # --- Normal speed: DIV over 16 scanlines ---
+    a.label("wait_ly0_n2")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("wait_ly0_n2")
+    a.xor_a()
+    a.ldh_to(0x04)
+    a.label("wait_ly16_n")
+    a.ldh_from(0x44); a.cp_n(16); a.jr_nz("wait_ly16_n")
+    a.ldh_from(0x04)
+    a.ld_nn_a(0xC001)         # normal DIV over 16 lines
+
+    # --- Switch to double speed via KEY1 + STOP ---
+    a.ldh_from(0x4D); a.and_n(0x81); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.ldh_from(0x4D); a.and_n(0x01); a.cp_n(0x01); a.jp_nz("fail")
+    a.ld_a_n(0x42); a.ldh_to(0x04)  # DIV arbitrary; STOP resets it
+    a.db(0x10, 0x00)          # STOP + padding
+    a.ldh_from(0x4D); a.and_n(0x81); a.cp_n(0x80); a.jp_nz("fail")
+    a.ldh_from(0x4D); a.ld_nn_a(0xC004)
+    a.ldh_from(0x04); a.cp_n(0x10); a.jp_nc("fail")
+
+    # --- Double speed: TIMA over one frame ---
+    a.label("wait_ly0_d")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("wait_ly0_d")
+    a.xor_a()
+    a.ldh_to(0x07)
+    a.ldh_to(0x05)
+    a.ldh_to(0x04)
+    a.ld_a_n(0x04)
+    a.ldh_to(0x07)
+    a.label("wait_ly144_d")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_nz("wait_ly144_d")
+    a.ldh_from(0x05)
+    a.ld_nn_a(0xC002)         # double-speed TIMA per frame
+    a.xor_a()
+    a.ldh_to(0x07)
+
+    # --- Double speed: DIV over 16 scanlines ---
+    a.label("wait_ly0_d2")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("wait_ly0_d2")
+    a.xor_a()
+    a.ldh_to(0x04)
+    a.label("wait_ly16_d")
+    a.ldh_from(0x44); a.cp_n(16); a.jr_nz("wait_ly16_d")
+    a.ldh_from(0x04)
+    a.ld_nn_a(0xC003)         # double-speed DIV over 16 lines
+
+    # Both timers must run ~2x faster per PPU time in double speed.
+    a.ld_a_nn(0xC000); a.cp_n(50); a.jp_c("fail"); a.cp_n(85); a.jp_nc("fail")
+    a.ld_a_nn(0xC002); a.cp_n(108); a.jp_c("fail"); a.cp_n(165); a.jp_nc("fail")
+    a.ld_a_nn(0xC001); a.cp_n(22); a.jp_c("fail"); a.cp_n(36); a.jp_nc("fail")
+    a.ld_a_nn(0xC003); a.cp_n(48); a.jp_c("fail"); a.cp_n(68); a.jp_nc("fail")
+
+    # --- GDMA during double speed (LCD off) ---
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ld_hl_nn(0xC100); a.ld_b_n(32); a.ld_a_n(0x50)
+    a.label("fill_src")
+    a.ld_hl_inc_a(); a.inc_a(); a.dec_b(); a.jr_nz("fill_src")
+    a.ld_hl_nn(0x9800); a.ld_b_n(32); a.ld_a_n(0xEE)
+    a.label("fill_dst")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("fill_dst")
+    a.ld_a_n(0xC1); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52); a.ldh_to(0x54)
+    a.ld_a_n(0x98); a.ldh_to(0x53)
+    a.ld_a_n(0x01); a.ldh_to(0x55)  # GDMA, 2 blocks
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0x9800); a.cp_n(0x50); a.jp_nz("fail")
+    a.ld_a_nn(0x981F); a.cp_n(0x6F); a.jp_nz("fail")
+
+    # --- HBlank HDMA during double speed ---
+    a.ld_hl_nn(0x9900); a.ld_b_n(32); a.ld_a_n(0xEE)
+    a.label("fill_dst2")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("fill_dst2")
+    a.ld_a_n(0xC1); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52); a.ldh_to(0x54)
+    a.ld_a_n(0x99); a.ldh_to(0x53)
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on
+    a.ld_a_n(0x81); a.ldh_to(0x55)  # HBlank DMA, 2 blocks
+    a.label("wait_hdma")
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jr_nz("wait_hdma")
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off: VRAM readable
+    a.ld_a_nn(0x9900); a.cp_n(0x50); a.jp_nz("fail")
+    a.ld_a_nn(0x991F); a.cp_n(0x6F); a.jp_nz("fail")
+    a.ldh_from(0x51); a.cp_n(0xFF); a.jp_nz("fail")  # HDMA1 write-only
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    for ch in "GBCQOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    for ch in "GBCQNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="GBC QUALITY", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x800)
+
+
 def make_mbc2_test():
     a = Asm()
     a.di()
@@ -3046,6 +3176,7 @@ def main():
         "mbc5_test.gb": make_mbc5_test(),
         "mbc5_large_test.gb": make_mbc5_large_test(),
         "double_speed_test.gb": make_double_speed_test(),
+        "gbc_quality_test.gb": make_gbc_quality_test(),
         "serial_link_master.gb": make_serial_link_master(),
         "serial_link_slave.gb": make_serial_link_slave(),
         "audio_wave_test.gb": make_audio_wave_test(),

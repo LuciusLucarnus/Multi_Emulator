@@ -81,7 +81,7 @@ private:
     Serial* peer_ = nullptr;
     std::vector<uint8_t> log_;
 
-    int bit_period() const { return (sc_ & 0x02) ? 16 : 512; }
+    int bit_period() const { return (cgb_ && (sc_ & 0x02)) ? 16 : 512; }
     void start_transfer();
     void shift_bit(uint8_t in_bit, uint8_t out_bit);
     void skip_bit_internal();

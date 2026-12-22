@@ -47,6 +47,16 @@ public:
     // DMG palette: 4 colors in 0x00RRGGBB format (index 0..3).
     void set_dmg_palette(uint32_t color0, uint32_t color1, uint32_t color2, uint32_t color3);
 
+    // Optional GBC LCD colour correction (host setting, default off, not part
+    // of the save-state): compensates the CGB LCD's green/blue tint with
+    //   R' = (26R + 4G + 2B) >> 5
+    //   G' = (24G + 8B) >> 5
+    //   B' = (16G + 16B) >> 5
+    // Applied to the final colours of CGB and DMG-compatibility rendering;
+    // plain DMG hardware is unchanged.
+    void set_color_correction(bool enabled) { color_correction_ = enabled; }
+    bool color_correction() const { return color_correction_; }
+
     // Advance the PPU by `dots` base-clock dots (4.194304 MHz).
     void tick(int dots);
 
@@ -116,6 +126,7 @@ private:
     IrqSink* irq_;
     bool cgb_ = false;
     bool compat_ = false;
+    bool color_correction_ = false;
 
     // Registers
     uint8_t lcdc_ = 0;
@@ -249,6 +260,7 @@ private:
     void init_compat_palettes();
     uint32_t cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) const;
     uint32_t dmg_color(uint8_t index) const;
+    uint32_t correct_color(uint32_t argb) const;
     static uint32_t rgb555_to_rgb(uint16_t color);
 };
 

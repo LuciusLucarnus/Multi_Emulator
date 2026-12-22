@@ -283,7 +283,7 @@ GB_TEST(ppu_cgb_palette_registers) {
     PpuFixture f(true);
     f.lcd_off();
 
-    CHECK_EQ(f.ppu.read_reg(0x68), 0x40);  // bit 6 reads 1
+    CHECK_EQ(f.ppu.read_reg(0x68), 0xC0);  // post-boot BCPS
     f.ppu.write_reg(0x68, 0x80);           // auto-increment, index 0
     CHECK_EQ(f.ppu.read_reg(0x68), 0xC0);
     f.ppu.write_reg(0x69, 0x11);
@@ -1295,10 +1295,10 @@ GB_TEST(ppu_dmg_compat_mode_rendering) {
     CHECK(!f.ppu.cgb());
     f.lcd_off();
 
-    // VBK is disabled (only full CGB mode has VRAM banking)
-    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFF);
+    // VBK reads $FE in Non-CGB mode (Pan Docs); VRAM banking is disabled
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFE);
     f.ppu.write_reg(0x4F, 0x01);
-    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFF);
+    CHECK_EQ(f.ppu.read_reg(0x4F), 0xFE);
     f.ppu.write_vram(0x0000, 0x11);
     CHECK_EQ(f.ppu.read_vram_bank(0, 0x0000), 0x11);
     CHECK_EQ(f.ppu.read_vram_bank(1, 0x0000), 0x00);
@@ -1313,16 +1313,26 @@ GB_TEST(ppu_dmg_compat_mode_rendering) {
     f.ppu.write_vram_bank(1, 0x1800, 0xE0 | 0x08 | 0x01);  // flip+bank+palette 1
     f.ppu.write_vram_bank(1, 0x1801, 0x20 | 0x08 | 0x02);
 
-    // BG palette 0: color 0 = black, 1 = red, 2 = green, 3 = blue
-    f.ppu.write_reg(0x68, 0x80);
+    // BG palette 0: color 0 = black, 1 = red, 2 = green, 3 = blue.
+    // BCPS/OCPS read $FF and auto-increment is disabled in compat mode, so
+    // the index is set before every data byte.
+    CHECK_EQ(f.ppu.read_reg(0x68), 0xFF);
+    CHECK_EQ(f.ppu.read_reg(0x6A), 0xFF);
     const uint8_t bg_colors[8] = {0x00, 0x00, 0x1F, 0x00, 0xE0, 0x03, 0x00, 0x7C};
-    for (uint8_t b : bg_colors) f.ppu.write_reg(0x69, b);
+    for (int i = 0; i < 8; ++i) {
+        f.ppu.write_reg(0x68, uint8_t(0x80 | i));
+        f.ppu.write_reg(0x69, bg_colors[i]);
+    }
     // OBJ palette 0: color 3 = blue; OBJ palette 1: color 3 = yellow
-    f.ppu.write_reg(0x6A, 0x80);
-    for (uint8_t b : bg_colors) f.ppu.write_reg(0x6B, b);
-    f.ppu.write_reg(0x6A, 0x88);  // palette 1
     const uint8_t obj1[8] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x03};
-    for (uint8_t b : obj1) f.ppu.write_reg(0x6B, b);
+    for (int i = 0; i < 8; ++i) {
+        f.ppu.write_reg(0x6A, uint8_t(0x80 | i));
+        f.ppu.write_reg(0x6B, bg_colors[i]);
+    }
+    for (int i = 0; i < 8; ++i) {
+        f.ppu.write_reg(0x6A, uint8_t(0x88 | i));
+        f.ppu.write_reg(0x6B, obj1[i]);
+    }
 
     f.ppu.write_reg(0x47, 0xE4);  // BGP identity
     f.ppu.write_reg(0x48, 0xE4);  // OBP0 identity

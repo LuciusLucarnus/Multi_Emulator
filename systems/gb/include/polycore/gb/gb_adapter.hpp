@@ -80,6 +80,11 @@ int gb_boot_rom_active(const GbCore* core);
 /* Hardware mode: 0 auto, 1 DMG, 2 CGB. Returns 1 on success; resets when a
  * ROM is loaded. */
 int gb_set_hardware_mode(GbCore* core, int mode);
+/* Optional GBC LCD colour correction (0 = off [default], non-zero = on).
+ * Host setting, not part of the save-state; affects CGB and CGB DMG-compat
+ * rendering only. */
+void gb_set_color_correction(GbCore* core, int enabled);
+int gb_color_correction(const GbCore* core);
 
 /* ---- serial link (host interface) ---- */
 /* Completion callback for 8-bit serial transfers; pass NULL to clear. */

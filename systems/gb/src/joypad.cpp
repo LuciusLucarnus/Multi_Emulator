@@ -5,7 +5,8 @@ namespace polycore::gb {
 Joypad::Joypad(IrqSink* irq) : irq_(irq) { reset(); }
 
 void Joypad::reset() {
-    select_ = 0x30;
+    // Post-boot P1 = $CF: both button groups selected, no button pressed.
+    select_ = 0x00;
     buttons_ = 0;
     line_low_ = 0;
     wake_edge_ = false;

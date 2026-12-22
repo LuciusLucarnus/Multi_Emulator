@@ -6,13 +6,17 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`, Runde 10 (letzter Mapper MBC6 mit
+Stand: Branch `freebuff/gb-core`, Runde 11 (GBC-Qualität: optionale
+GBC-LCD-Farbkorrektur mit Farbrampen-Test, gehärtetes Doppeltempo und HDMA
+inkl. der neuen Test-ROM `gbc_quality_test.gb`, CGB-Prioritäts- und
+Palettenregeln samt DMG-Kompatibilitätsmodus, Post-Boot-Register ohne
+Boot-ROM gegen Pan Docs geprüft und dokumentiert). Runde 10 brachte MBC6 mit
 1 MiB Flash, 32 KiB RAM, Hidden-Block und Schreibmodus-Registern, eigene
 MBC6-Test-ROM; Save-State-Konverter v1–v4 nach v5, alte Slots werden statt
 abgelehnt konvertiert; überarbeitete Rumble-Test-ROM mit sichtbarer
 Statusanzeige und mehreren Motor-Frames; erweiterte SGB-Tests für PAL-Set,
 Attribute, MASK_EN, deterministischen Handshake und DMG-Fallback; Timing-
-Prüf-ROM für Instruction-Kosten, Frame-Grenzen, HALT-Bug und OAM-DMA).
+Prüf-ROM für Instruction-Kosten, Frame-Grenzen, HALT-Bug und OAM-DMA.
 Runde 9 brachte HuC1, HuC3, MMM01, TAMA5, Camera und MBC7; Runde 8 Super
 Game Boy mit Boot-ROM-Handshake und SGB-Kommandos, Rumble-Callback (MBC5),
 GBC-Infrarotport FF56, STOP-Wartezeit/Speed-Switch, gehärtete MBC1M-
@@ -58,7 +62,8 @@ systems/gb/
     ├── test_system.cpp          ganze Maschine mit Test-ROMs, Save-State, C-API
     ├── test_peripherals.cpp     SGB, Rumble/MBC7, IR, STOP-Wartezeit, MBC1M, Runde-8-C-API
     ├── test_round9.cpp          HuC1/HuC3/MMM01/TAMA5/MBC7/Camera, Runde-9-C-API
-    └── test_round10.cpp         MBC6, Legacy-Save-State-Konverter, Timing-ROM
+    ├── test_round10.cpp         MBC6, Legacy-Save-State-Konverter, Timing-ROM
+    └── test_round11.cpp         GBC-Farbkorrektur, Doppeltempo/HDMA, CGB-Priorität/Paletten, Boot-Register
 ```
 
 ## Was implementiert ist
@@ -102,7 +107,18 @@ systems/gb/
   blockweise bis zur letzten angefragten Blockzahl, HDMA startet je Block
   an der Mode-0-Kante des HBlanks und wartet danach auf den nächsten HBlank.
   Ein Schreibzugriff mit Bit 7 = 0 bricht HDMA ab (inkl. laufendem Block),
-  ein Zielüberlauf über 0x9FFF beendet den Transfer.
+  die verbleibende Blockzahl bleibt für ein späteres Fortsetzen mit den
+  erhaltenen Quell-/Zieladressen stehen (Status `0x80 | (Blöcke-1)`);
+  ein Zielüberlauf über 0x9FFF beendet den Transfer mit Status `$FF`.
+  Startet HBlank-HDMA bereits in Mode 0, beginnt der Block sofort; bei
+  ausgeschaltetem LCD läuft genau ein Block und danach erst wieder nach
+  LCD-on am nächsten HBlank; ein Start in VBlank wartet bis zum HBlank von
+  Zeile 0. Während `HALT` pausiert HBlank-HDMA. Die HDMA1–4-Register sind
+  write-only (Lesen `$FF`); die internen Adressen werden pro Byte erhöht und
+  nach Abschluss/Abbruch beibehalten (`hdma_source()`/`hdma_dest()`).
+  Quell-/Zielmaske: Ziel liegt immer in `$8000–$9FFF` (HDMA3 Bits 5–7
+  ignoriert, HDMA4 Low-Nibble ignoriert, High-Bit 15 wird nicht mehr
+  verworfen), Quelle in `$0000–$FFF0` (HDMA2 Low-Nibble ignoriert).
 - Boot-ROM: `GameBoy::set_boot_rom()` nimmt 256 Bytes (DMG) oder 2304 Bytes
   (CGB) an. Passend zur Hardware (CGB-Hardware → CGB-Boot-ROM, DMG-Hardware →
   DMG-Boot-ROM) wird sie beim Reset gemappt: DMG 0x0000–0x00FF, CGB zusätzlich
@@ -115,6 +131,51 @@ systems/gb/
   Registerzustand bleibt nach dem Unmap erhalten. Jeder Schreibzugriff
   ungleich 0 auf FF50 unmappt die Boot-ROM; ohne passende Boot-ROM bleibt es
   beim Post-Boot-Zustand.
+
+### Boot-Sequenz ohne Boot-ROM (Post-Boot-Register)
+Ohne Boot-ROM setzt `GameBoy::reset()` den von Pan Docs für den
+Übergabezeitpunkt PC=`$0100` dokumentierten Zustand statt Power-On. Gesetzt
+wird:
+
+- **CPU**: voller CGB: A=`$11`, F=`$80`, B=`$00`, C=`$00`, D=`$FF`, E=`$56`,
+  H=`$00`, L=`$0D`; CGB-Hardware im DMG-Kompatibilitätsmodus: A=`$11`,
+  F=`$80`, B=`$00`, C=`$00`, D=`$00`, E=`$08`, H=`$00`, L=`$7C`; DMG:
+  A=`$01`, F=`$B0`, B=`$00`, C=`$13`, D=`$00`, E=`$D8`, H=`$01`, L=`$4D`.
+  SP=`$FFFE`, PC=`$0100`, IME=0, HALT/Lock/STOP-Zustände aus.
+- **Speicher**: WRAM (8 KiB bzw. 32 KiB) und HRAM 0, VRAM und OAM 0,
+  IE=`$00`, IF liest `$E1` (IF=`$01`); WRAM-Bank 1 über SVBK-Wert 0.
+- **Timer**: DIV=`$AB` (Systemzähler `$ABCC`), TIMA=`$00`, TMA=`$00`,
+  TAC liest `$F8` (aus).
+- **Serial/Joypad**: SB=`$00`; SC liest `$7E` auf DMG-Hardware und `$7F`
+  auf CGB-Hardware (auch im Kompatibilitätsmodus; Schnelltakt-Bit 1 ist nur
+  im vollen CGB-Modus schreibbar); JOYP liest `$CF` (beide Gruppen gewählt,
+  keine Taste gedrückt).
+- **PPU**: LCDC=`$91`, BGP=`$FC`, OBP0/OBP1=`$FF`, SCY/SCX/LYC/WY/WX=`$00`.
+  Die PPU startet in Zeile 0, Dot 0, Modus 2 (STAT liest `$86`). CGB:
+  VBK=`$FE`, BCPS/OCPS lesen `$C0` (Index 0, Auto-Increment-Bit gesetzt;
+  in Nicht-CGB-Modus lesen beide `$FF`), OPRI=`$00`, BG-Paletten-RAM=`$FF`
+  (weiß), OBJ-Paletten-RAM=`$00` (schwarz). Im Kompatibilitätsmodus sind
+  BG-Palette 0 und OBJ-Paletten 0/1 mit `kDmgCompatPalette =
+  {0x06F3, 0x06B1, 0x1986, 0x04E1}` vorbelegt.
+- **CGB-Register**: KEY1=`$7E`, HDMA1–4 write-only (Lesen `$FF`; intern
+  Quelle `$0000`, Ziel `$8000`), HDMA5=`$FF`, RP=`$3E`, SVBK=`$F8`
+  (gespeichert 0, mappt Bank 1), KEY0 lesen `$FF`.
+- **APU**: an; Registerwerte `FF10=$80, FF11=$BF, FF12=$F3, FF13=$FF,
+  FF14=$BF, FF16=$3F, FF17=$00, FF18=$FF, FF19=$BF, FF1A=$7F, FF1B=$FF,
+  FF1C=$9F, FF1D=$FF, FF1E=$BF, FF20=$FF, FF21=$00, FF22=$00, FF23=$BF,
+  FF24=$77, FF25=$F3, FF26=$F1`. NR52=`$F1` heißt: CH1 aktiv (unhörbare
+  Frequenz `$7FF`, Lautstärke 15), CH2–CH4 aus; Wave-RAM 0.
+- **DMG-Kompatibilitätsmodus**: CGB-only-Register sind gesperrt (VBK liest
+  `$FE`, KEY1/HDMA5/SVBK/RP/OPRI/KEY0 `$FF`, Writes ignoriert); BCPS/OCPS
+  lesen `$FF`, Writes setzen den Index, BCPD/OCPD bleiben nutzbar,
+  Auto-Increment ist aus.
+- **Abweichungen/Annahmen**: OAM/VRAM sind deterministisch 0 statt wie auf
+  Hardware mit Boot-Logo/Restwerten; B und HL im Kompatibilitätsmodus hängen
+  auf Hardware vom Header/Boot-ROM ab (hier B=`$00`, HL=`$007C`); STAT liest
+  `$86` (Modus 2, LYC=LY) statt des von Pan Docs genannten `$85` nach dem
+  echten Boot-ROM; die Kompatibilitätspaletten sind eine feste DMG-nahe
+  Vorbelegung; der Boot-ROM-Pfad startet weiterhin bei Power-On und führt
+  die geladene Boot-ROM real aus.
 
 ### Timer
 - DIV (FF04) als oberer Teil des Systemzählers, TIMA/TMA/TAC mit allen vier
@@ -132,12 +193,14 @@ systems/gb/
   KEY1 0xFF, Writes werden ignoriert; im DMG-Kompatibilitätsmodus ebenso.
 - Umschalten zur Laufzeit: KEY1 Bit 0 = 1 schreiben, dann `STOP` (0x10 plus
   Padding-Byte) ausführen. Nur mit gesetztem Prepare-Bit wechselt der Takt;
-  die CPU wartet vorher 2050 M-Cycles (8200 T-Cycles) mit unverändertem
-  PC, Befehlszähler und eingefrorenem Timer (DIV/TIMA/TMA/TAC stehen),
-  während PPU, Serial, APU-Ausgabe, OAM-DMA und HDMA weiterlaufen. Danach
-  ist das Speed-Bit umgeschaltet, Prepare gelöscht und DIV/Timer über den
-  üblichen Reset-Pfad (inkl. TIMA-Fallflanke) auf 0 gesetzt. Der Zustand
-  bleibt bis zum Reset und steckt im Save-State (Version 5, `double_speed`,
+  die CPU wartet vorher 2050 M-Cycles mit unverändertem PC, Befehlszähler
+  und eingefrorenem Timer. `STOP` setzt DIV/Systemzähler sofort auf 0 zurück
+  (inkl. TIMA-Fallflanke, falls das TAC-Bit vorher 1 war); während der
+  Wartezeit stehen DIV/TIMA/TMA/TAC. Im normalen Takt sind 2050 M-Cycles
+  8200 Basis-Dots, im Doppeltempo (Zurückschalten) 4100 Basis-Dots; PPU,
+  Serial, APU-Ausgabe, OAM-DMA und HDMA laufen währenddessen weiter. Danach
+  ist das Speed-Bit umgeschaltet und Prepare gelöscht. Der Zustand bleibt
+  bis zum Reset und steckt im Save-State (Version 5, `double_speed`,
   `stop_wait`, `stop_switching`).
 - STOP ohne Prepare (auf CGB und DMG) ist ein Low-Power-Halt bis zu einer
   fallenden Joypad-Flanke auf einer ausgewählten Leitung (`stop_halt`). Der
@@ -154,7 +217,11 @@ systems/gb/
   dem CPU-Takt (4 pro M-Cycle), also 2× so schnell pro PPU-Dot. DIV damit
   32768 Hz, TIMA-Frequenzen 8192/524288/131072/32768 Hz, Serial-Innentakt
   16384 Hz (Schnelltakt 524288 Hz) statt 8192/262144 Hz. Messbar: 8 vs. 16
-  abgeschlossene Bytes pro 32768 PPU-Dots im 8192-Hz-Modus.
+  abgeschlossene Bytes pro 32768 PPU-Dots im 8192-Hz-Modus; `gbc_quality_test.gb`
+  misst TIMA über einen Frame und DIV über 16 Zeilen in beiden Takten und
+  prüft GDMA sowie HBlank-HDMA im Doppeltempo. HDMA/GDMA braucht im
+  Doppeltempo 16 CPU-M-Cycles pro 16-Byte-Block (8 normal), also weiterhin
+  32 Basis-Dots pro Block.
 - `STOP` setzt den Systemzähler/DIV auf 0 zurück; war das TAC-selektierte
   Bit vorher 1, gibt es dabei den TIMA-Increment (siehe Timer).
 - LCD aus: Das `run_frame`-Limit verdoppelt sich im Doppeltempo auf 140448
@@ -235,11 +302,32 @@ systems/gb/
   Attributkarte (Palette, VRAM-Bank, H-Flip, V-Flip, BG-Priorität),
   RGB555-Paletten, LCDC.0-Regel (DMG: BG weiß, OBJ sichtbar; CGB: BG
   sichtbar, OBJ immer oben), BGP/OBP werden im CGB-Modus ignoriert.
+- CGB-Priorität: Ein OBJ ist immer über BG, wenn der BG-Farbindex 0 ist
+  oder LCDC.0=0; sonst nur, wenn sowohl BG-Attribut Bit 7 als auch OAM-
+  Attribut Bit 7 des Gewinner-OBJ 0 sind. Die OBJ-zu-OBJ-Auswahl läuft in
+  CGB-Modus zuerst über den OAM-Index (auch bei unterschiedlichem X), im
+  DMG-Modus über kleineres X und bei X-Gleichstand über den OAM-Index; die
+  BG-Priorität des so gewählten Gewinners entscheidet danach, ein späterer
+  OAM-Eintrag wird also nicht sichtbar (Maskierung).
+- CGB-Paletten: BCPS/OCPS (Bit 6 liest 1, Bit 7 Auto-Increment, Index 0–63)
+  erhöhen nach jedem BCPD/OCPD-Write (auch wenn Mode 3 den Write blockiert)
+  und wrappen von 63 auf 0; Mode-3-Writes werden verworfen, Reads liefern
+  0xFF. In Nicht-CGB-Modus lesen BCPS/OCPS `$FF`, Writes setzen den Index,
+  BCPD/OCPD bleiben nutzbar, Auto-Increment ist aus; auf reinem DMG lesen
+  auch BCPD/OCPD `$FF`. OPRI (FF6C) ist CGB-only.
+- GBC-Farbkorrektur als Host-Option (`PPU::set_color_correction`,
+  `GameBoy::set_color_correction`, C-API `gb_set_color_correction` /
+  `gb_color_correction`, WASM-Export): Standard aus, nicht im Save-State.
+  Bei CGB- und Kompatibilitäts-Rendering wird die finale 8-Bit-Farbe mit
+  `R'=(26R+4G+2B)>>5`, `G'=(24G+8B)>>5`, `B'=(16G+16B)>>5` korrigiert
+  (kompensiert den Grün-/Blau-Stich des CGB-LCDs); reines DMG bleibt
+  unverändert. Getestet mit einer Farbrampe (weiß, rot, grün, blau) an/aus.
 - DMG-Kompatibilitätsmodus auf CGB-Hardware (DMG-Cartridge, Hardware CGB
   oder erzwungen): BGP/OBP0/OBP1 indizieren die CGB-Paletten (BG-Palette 0,
   OBJ-Palette 0/1 je OAM-Attribut Bit 4), VRAM-Bank-1-Attribute/Flips werden
-  ignoriert, VBK/KEY1/SVBK/HDMA und Doppeltempo sind aus. Ohne Boot-ROM
-  werden die Paletten mit DMG-ähnlichen RGB555-Farben vorbelegt.
+  ignoriert, VBK/KEY1/SVBK/HDMA und Doppeltempo sind aus; VBK liest `$FE`.
+  Ohne Boot-ROM werden die Paletten mit DMG-ähnlichen RGB555-Farben
+  vorbelegt.
 - Framebuffer: 160x144, je Pixel `uint32_t` im Format `0xAARRGGBB`.
   DMG-Standardpalette: `0xFF9BBC0F`, `0xFF8BAC0F`, `0xFF306230`, `0xFF0F380F`
   (änderbar über `PPU::set_dmg_palette`).
@@ -667,6 +755,7 @@ bleibt unverändert.
 | Ausführung | `gb_run_frame` (ein Frame inkl. Callbacks, Rückgabe T-Cycles), `gb_run_frame_raw` (ein Frame, Samples bleiben im Puffer), `gb_step_instruction`, `gb_set_buttons` (Maske wie `joypad::kA` …) |
 | Info | `gb_is_loaded`, `gb_is_cgb`, `gb_is_hardware_cgb`, `gb_is_dmg_compat`, `gb_last_error` |
 | Boot-ROM / Hardware | `gb_set_boot_rom(core, data, size)` (256/2304 Byte, 0 = löschen), `gb_boot_rom_active`, `gb_set_hardware_mode(core, 0 auto / 1 DMG / 2 CGB)` |
+| Farbkorrektur (Host) | `gb_set_color_correction(core, 0/1)` (Standard 0 = aus), `gb_color_correction(core)`; CGB/Kompatibilität, nicht im Save-State |
 | Save-State | `gb_save_state` (Größe abfragen oder schreiben), `gb_load_state` |
 | Batterie-RAM (`.sav`) | `gb_get_save_ram_size`, `gb_read_save_ram` (inkl. RTC-Trailer, synchronisiert die Uhr), `gb_write_save_ram` |
 | Serial-Link | `gb_set_serial_callback`, `gb_serial_send_byte`, `gb_serial_connect`, `gb_serial_disconnect` |
@@ -746,7 +835,10 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   und werden im Frontend-Chat angepasst) und die Debug-Wörter `[10]`/`[11]`.
   Runde 10 ergänzt im Kern MBC6, den Legacy-Konverter, die überarbeitete
   Rumble-ROM (sichtbare Statusanzeige, mehrere Motor-Frames) und den Timing-
-  Prüf-ROM.
+  Prüf-ROM. Runde 11 exportiert zusätzlich `gb_set_color_correction` und
+  `gb_color_correction` (Standard aus) und prüft `gbc_quality_test.gb`
+  (DIV/TIMA in beiden Takten, GDMA/HBlank-HDMA im Doppeltempo) über die
+  C++-Tests; die JS-Testdateien bleiben in dieser Runde unverändert.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -761,7 +853,7 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mbc7_test.gb` und `camera_test.gb` (SGB braucht eine Boot-ROM, IR zwei
   gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die sechsunddreißig ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die siebenunddreißig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
@@ -790,14 +882,16 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **167 Tests, 12118
-Checks, 0 Fehler**, keine Compiler-Warnungen mit `-Wall -Wextra -Wpedantic`;
-WASM `wasm/gb_core.wasm` neu gebaut (167704 Byte). `npm test --prefix
-frontend` (Frontend in dieser Runde nicht angefasst): **160 von 163 Tests
-grün**; die 3 alten Tests in `frontend/tests/gb-adapter.test.mjs` erwarten
-noch die frühere Ablehnung von v1–v4 (`save-state version N is not
-supported`) statt Konverter bzw. `save-state checksum mismatch`; das ist
-Sache des Frontend-Chats (siehe offene Punkte).
+Aktueller Teststand (frischer Build, `make -j4 test`): **177 Tests, 14516
+Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
+-Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
+Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
+`wasm/gb_core.wasm` neu gebaut (168403 Byte). `npm test --prefix frontend`
+(Frontend in dieser Runde nicht angefasst): **160 von 163 Tests grün**; die
+3 alten Tests in `frontend/tests/gb-adapter.test.mjs` erwarten noch die
+frühere Ablehnung von v1–v4 (`save-state version N is not supported`) statt
+Konverter bzw. `save-state checksum mismatch`; das ist Sache des
+Frontend-Chats (siehe offene Punkte).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -897,6 +991,19 @@ Testabdeckung:
   Reload als v5, Prüfsummen-/Truncated-Fehler mit Zustands-Restore;
   `timing_test.gb` für Instruction-Kosten, OAM-DMA, HALT-Bug und
   Frame-Grenzen.
+- `test_round11.cpp`: GBC-Farbkorrektur mit Farbrampe (an/aus, CGB/Compat,
+  DMG unverändert, Save-/Host-Verhalten, C-API); CGB-Prioritätsmatrix
+  (LCDC.0 × BG-Attribut × OBJ-Attribut, BG-Index 0), OAM-Priorität mit
+  X-Gleichstand (CGB OAM-Index, DMG X dann OAM), Maskierung durch den
+  Gewinner; Paletten-Auto-Increment/Wrap/Mode-3-Sperre, BCPS/OCPS-Lesen,
+  Kompatibilitätsmodus (VBK `$FE`, gesperrte CGB-Register, BCPD/OCPD ohne
+  Auto-Increment), Post-Boot-Register ohne Boot-ROM (CPU CGB/Compat/DMG,
+  JOYP, SC, DIV, IF, LCDC, BGP/OBP, APU-Tabelle, KEY1/VBK/HDMA/RP/SVBK,
+  BCPS/OCPS, Paletten-RAM); HDMA/GDMA (Registermasken, write-only, Start
+  in Mode 0/LCD aus/VBlank, HALT-Pause, Abbruch/Fortsetzen mit erhaltenen
+  Adressen, Zielüberlauf, Doppeltempo-Timing); Doppeltempo-Timing
+  (8200/4100 Basis-Dots, DIV/TIMA-Raten normal/doppelt) und
+  `gbc_quality_test.gb`.
 - `test_system.cpp`: komplette Maschine mit den unten beschriebenen
   Test-ROMs, Post-Boot-Zustand, Joypad-Eingaben, Doppeltempo (ROM-Test,
   CPU-Cycles/Befehle pro Frame ~2×, Timer/DIV pro PPU-Dot 2×, Serial-Transfers
@@ -926,7 +1033,7 @@ Testabdeckung:
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-sechsunddreißig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
+siebenunddreißig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien für die
 JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -944,6 +1051,7 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `mbc5_test.gb` | MBC5: Bank 0/5/31, RAM-Bänke 2/3, `MBC5OK` |
 | `mbc5_large_test.gb` | MBC5 8 MiB (512 Bänke, 9-Bit-Bank inkl. Bit 8, Bank 0 im High-Fenster) und 128 KiB RAM (4-Bit-Bank 0/5/15, Maske), Marker 0xC010=0x5A/0xEE, `MBC5LOK`/`MBC5LNO` |
 | `double_speed_test.gb` | CGB-Doppeltempo: KEY1/STOP, DIV-Reset, KEY1 danach, fester Zähl-Loop pro PPU-Frame normal vs. doppelt (~2×), Zähler in 0xC000–0xC003, KEY1 in 0xC004, Marker 0xC010, `SPEEDOK`/`SPEEDNO` |
+| `gbc_quality_test.gb` | CGB Runde 11: DIV/TIMA pro Frame bzw. 16 Zeilen normal vs. doppelt (TAC=0x04), KEY1/STOP inkl. DIV-Reset, GDMA 2 Blöcke und HBlank-HDMA 2 Blöcke im Doppeltempo, HDMA1 write-only; Messwerte in 0xC000–0xC004, Marker 0xC010, `GBCQOK`/`GBCQNO` |
 | `serial_link_master.gb` | Serial-Master (interner Takt): sendet 0x31/0x32, erwartet 0xA1/0xA2, schreibt Empfang nach 0xC000/0xC001 und Marker 0x5A/0xEE nach 0xC010, druckt `LINKOK`/`LINKNO` |
 | `serial_link_slave.gb` | Serial-Slave (externer Takt): wartet auf 8-Bit-Transfers, antwortet 0xA1/0xA2, erwartet 0x31/0x32, Marker 0xC010 |
 | `audio_wave_test.gb` | DMG ohne LCD: CH3 mit Wellen-RAM 0xF0…, 100%-Pegel, 2048 Hz, NR51 0x44 (Mono-Links/Rechts), für Wave-/Mixer-Referenzwerte |
@@ -1069,6 +1177,13 @@ jenseits zweier gekoppelter Instanzen.
   aus Hardware + Cartridge bestimmt; ein KEY0-Write zur Laufzeit schaltet
   die CPU nicht um, und das Verhalten des CGB-Boot-ROMs beim Umschalten ist
   nachgebildet, nicht Zyklus für Zyklus vermessen.
+- **GBC-Qualität Runde 11**: Farbkorrekturmatrix, CGB-Priorität/Paletten und
+  DMG-Kompatibilitätsregister sind gegen Pan Docs umgesetzt und getestet;
+  die Farbkorrektur ist eine feste 5-Bit-Matrix (keine einstellbare
+  Temperatur/Gamma/Helligkeit, kein Farbprofil pro Spiel) und absichtlich
+  nicht Teil des Save-States. Post-Boot ohne Boot-ROM weicht bei STAT
+  (`$86` statt `$85`), OAM/VRAM-Inhalt (0 statt Boot-Reste) und B/HL im
+  Kompatibilitätsmodus (Header-abhängig) bewusst ab (siehe Tabelle oben).
 - **Rendering (FIFO-Pipeline)**: Mode 2 scannt OAM mit 2 Dots/Eintrag,
   getrennte 16-Eintrag-BG-/Window- und OBJ-FIFOs, 5-Zustands-BG-Fetcher mit
   Datenlatch, Push in 8-Pixel-Blöcken, OBJ-Pending-Latch mit 6-Dot-Fetch und
@@ -1093,13 +1208,18 @@ jenseits zweier gekoppelter Instanzen.
   simulation.
 - **HDMA/GDMA**: Per-Dot 1 Byte pro 2 Basis-Dots (2 Bytes/Normal-M-Cycle,
   1 Byte/Doppeltempo-M-Cycle) auf der Dot-Grenze, Startup-Tick nach dem
-  Start-Write, HBlank-Start an der Mode-0-Kante mit eigenem Startup-Tick,
-  Abbruch per HDMA5-Bit 7 = 0, Zielüberlauf > 0x9FFF bricht ab, VBK wird
-  beim Kopieren gelesen. Die CPU wird nur an tatsächlichen Buszugriffen
-  gestallt (`stall_cpu_bus()` in `GameBoy::read/write`); interne Zyklen und
-  laufende Instruktionen bis zum nächsten Zugriff laufen weiter. Grenzen:
-  Der Bus-Stall ist an Zugriffsgrenzen der SM83-Instruktionen ausgerichtet,
-  nicht an einer separaten CPU-Busphase innerhalb eines M-Cycles.
+  Start-Write, HBlank-Start an der Mode-0-Kante mit eigenem Startup-Tick
+  (auch sofort beim Start in Mode 0), LCD-aus startet einen Block und wartet
+  danach auf LCD-on, VBlank-Start wartet auf den HBlank von Zeile 0, HALT
+  pausiert HBlank-HDMA; Abbruch per HDMA5-Bit 7 = 0 mit erhaltenem Rest-
+  zähler und Quell-/Zieladressen für das Fortsetzen, Zielüberlauf > 0x9FFF
+  bricht mit `$FF` ab, VBK wird beim Kopieren gelesen. HDMA1–4 lesen `$FF`.
+  Die CPU wird nur an tatsächlichen Buszugriffen gestallt (`stall_cpu_bus()`
+  in `GameBoy::read/write`); interne Zyklen und laufende Instruktionen bis
+  zum nächsten Zugriff laufen weiter. Grenzen: Der Bus-Stall ist an
+  Zugriffsgrenzen der SM83-Instruktionen ausgerichtet, nicht an einer
+  separaten CPU-Busphase innerhalb eines M-Cycles; exotische Sub-Dot-
+  Kollisionen zwischen HDMA-Byte und PPU-Fetch werden nicht separat modelliert.
 - **APU**: Implementiert sind Hochpassfilter pro Basis-Cycle (Q24-Fixpunkt,
   Overshoot/DC-Abfall, DAC-Gate), VIN (Pegel 15 bzw. `set_vin_level`),
   Wellen-RAM-Zugriffsfenster (DMG 2 Basis-Cycles, CGB Umleitung), DMG-

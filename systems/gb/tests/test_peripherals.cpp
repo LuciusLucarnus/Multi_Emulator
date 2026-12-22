@@ -1049,8 +1049,8 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0x01);
     const uint16_t pc_before = gb.cpu().pc;
     const uint32_t ic_before = gb.instruction_count();
-    const uint16_t timer_before = gb.timer().system_counter();
     gb.cpu_stop();
+    CHECK_EQ(gb.timer().system_counter(), 0);  // STOP resets DIV immediately
     CHECK(gb.stop_waiting());
     CHECK(gb.stop_switching());
     CHECK(!gb.stop_halted());
@@ -1060,7 +1060,7 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     }
     CHECK_EQ(gb.cpu().pc, pc_before);
     CHECK_EQ(gb.instruction_count(), ic_before);
-    CHECK_EQ(gb.timer().system_counter(), timer_before);  // timer frozen
+    CHECK_EQ(gb.timer().system_counter(), 0);  // timer frozen during wait
     CHECK(!gb.double_speed());
     CHECK(gb.stop_waiting());
     CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0x01);
@@ -1108,8 +1108,8 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     halt_gb.write(0xFF00, 0x00);  // select both button groups
     const uint16_t halt_pc = halt_gb.cpu().pc;
     const uint32_t halt_ic = halt_gb.instruction_count();
-    const uint16_t halt_timer = halt_gb.timer().system_counter();
     halt_gb.cpu_stop();
+    CHECK_EQ(halt_gb.timer().system_counter(), 0);  // STOP resets DIV
     CHECK(halt_gb.stop_halted());
     CHECK(!halt_gb.stop_waiting());
     CHECK(!halt_gb.double_speed());
@@ -1118,7 +1118,7 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     }
     CHECK_EQ(halt_gb.cpu().pc, halt_pc);
     CHECK_EQ(halt_gb.instruction_count(), halt_ic);
-    CHECK_EQ(halt_gb.timer().system_counter(), halt_timer);
+    CHECK_EQ(halt_gb.timer().system_counter(), 0);  // frozen during low-power halt
     CHECK(halt_gb.stop_halted());
     halt_gb.set_buttons(buttons::kA);
     CHECK((halt_gb.read(0xFF0F) & 0x10) != 0);  // joypad IRQ flag
