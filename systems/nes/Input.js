@@ -14,30 +14,43 @@
  *   Bits 7-5 are open bus and follow the existing controller convention
  *   (`0x40` base); bits 2-0 are 0.
  *
- * Zapper light timing:
- * - Light is only sensed on the target scanline (`y`) and while the PPU beam
- *   dot is inside a horizontal window of ±`windowDots` (default 8) around
- *   the target pixel (`x`). The beam position is PPU dot - 1 on visible dots
- *   1..256.
+ * Zapper light timing (Round 10 beam window + Round 11 analog afterglow):
+ * - The beam exposes the target pixel at `(x, y)` on the target scanline
+ *   (within `radius` lines) while the PPU beam dot is inside a horizontal
+ *   window of ±`windowDots` (default 8) around the target pixel (`x`).
+ *   The beam position is PPU dot - 1 on visible dots 1..256.
  * - The pixel at `(x, y)` in the PPU framebuffer must be bright
  *   (max RGB channel >= `ZAPPER_LIGHT_THRESHOLD`, default 85, roughly the
  *   1/3 brightness point used by common emulators).
+ * - The photodiode charges a capacitor when the beam sweeps the target
+ *   pixel. Its sensor voltage is `sqrt(brightness/255)` for a full white
+ *   line (1.0 for white, ~0.82 for light gray 173, ~0.63 for dark gray 102)
+ *   and drains exponentially over time. The light-sense bit stays active
+ *   while the voltage is above 0.1; with the default `persistence` of 26
+ *   scanlines that gives about 26 lines of afterglow for white, ~24 for
+ *   light gray and ~20 for dark gray (NESdev Zap Ruder measurements).
+ * - `persistence` (aliases: `whiteLines`, `decayLines`, `afterglow`) sets
+ *   the white afterglow length in scanlines; 0 disables the analog
+ *   afterglow and keeps only the direct beam window. The default model is
+ *   deterministic and integrated against PPU dots; the Zapper keeps its
+ *   sensor voltage and last PPU timestamp in the save state.
  * - No light is sensed outside visible scanlines or when PPU rendering is
- *   disabled. Trigger state is independent of light detection.
- * - The voltage-hold decay of the real photodiode (about 20 scanlines after a
- *   white flash) is modelled as a per-scanline beam window rather than a
- *   multi-line analog decay; this keeps the timing deterministic and line
- *   exact.
- * - Four Score turbo switches and the analog trigger capacitor are not
- *   modelled.
+ *   disabled for direct exposure. Trigger state is independent of light
+ *   detection. Four Score turbo switches and the analog trigger capacitor
+ *   are not modelled.
  */
 export const ZAPPER_LIGHT_THRESHOLD = 85;
 export const ZAPPER_WINDOW_DOTS = 8;
+export const ZAPPER_PERSISTENCE_LINES = 26;
+export const ZAPPER_AFTERGLOW_LINES = ZAPPER_PERSISTENCE_LINES;
+export const ZAPPER_VOLTAGE_THRESHOLD = 0.1;
 export const ZAPPER_LIGHT_BIT = 0x08;
 export const ZAPPER_TRIGGER_BIT = 0x10;
 export const CONTROLLER_OPEN_BUS_BIT = 0x40;
 export const SCREEN_WIDTH = 256;
 export const SCREEN_HEIGHT = 240;
+export const ZAPPER_DEFAULT_DOTS_PER_LINE = 341;
+export const ZAPPER_DEFAULT_LINES_PER_FRAME = 262;
 
 export const INPUT_DEVICE_TYPES = Object.freeze(['standard', 'none', 'fourScore', 'zapper']);
 
@@ -68,17 +81,20 @@ export function pixelBrightness(framebuffer, x, y) {
   return Math.max(framebuffer[offset], framebuffer[offset + 1], framebuffer[offset + 2]);
 }
 
-/**
- * True when the Zapper sees a bright pixel in its scanline/dot window.
- * Side-effect free; reads only PPU state.
- */
-export function isZapperLightDetected(zapper, ppu) {
+function zapperRenderingEnabled(ppu) {
+  if (typeof ppu.renderingEnabled === 'function') return ppu.renderingEnabled();
+  return ((ppu.mask ?? 0) & 0x18) !== 0;
+}
+
+/** True when the beam is on a bright target pixel in the line/dot window. */
+function isDirectBeamHit(zapper, ppu) {
   if (!zapper || zapper.enabled === false || !ppu) return false;
-  if (typeof ppu.renderingEnabled === 'function' && !ppu.renderingEnabled()) return false;
+  if (!zapperRenderingEnabled(ppu)) return false;
   const x = Math.trunc(zapper.x ?? 0);
   const y = Math.trunc(zapper.y ?? 0);
   if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) return false;
   const scanline = Math.trunc(ppu.scanline ?? 0);
+  if (scanline < 0 || scanline >= SCREEN_HEIGHT) return false;
   const radius = Math.max(0, Math.trunc(zapper.radius ?? 0));
   if (Math.abs(scanline - y) > radius) return false;
   const dot = Number(ppu.dot ?? 0);
@@ -90,6 +106,29 @@ export function isZapperLightDetected(zapper, ppu) {
     ? zapper.lightThreshold
     : ZAPPER_LIGHT_THRESHOLD;
   return pixelBrightness(ppu.framebuffer, x, y) >= threshold;
+}
+
+/** Sensor voltage that a bright line puts onto the photodiode capacitor. */
+export function zapperChargeForBrightness(brightness, lightThreshold = ZAPPER_LIGHT_THRESHOLD) {
+  if (!(brightness >= lightThreshold) || brightness <= 0) return 0;
+  return Math.min(1, Math.sqrt(brightness / 255));
+}
+
+/** True when the Zapper sees light: direct beam hit or capacitor afterglow. */
+export function isZapperLightDetected(zapper, ppu) {
+  if (!zapper || zapper.enabled === false || !ppu) return false;
+  if (isDirectBeamHit(zapper, ppu)) return true;
+  const persistence = zapper.persistence ?? ZAPPER_PERSISTENCE_LINES;
+  if (persistence > 0 && zapper.voltage !== undefined && zapper.voltage >= ZAPPER_VOLTAGE_THRESHOLD) {
+    // Afterglow needs active rendering (the Zapper's amplifier is powered
+    // while the video signal is drawn) and valid screen coordinates.
+    if (!zapperRenderingEnabled(ppu)) return false;
+    const x = Math.trunc(zapper.x ?? 0);
+    const y = Math.trunc(zapper.y ?? 0);
+    if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) return false;
+    return true;
+  }
+  return false;
 }
 
 /** Serial NES standard controller (8 bits + all 1s afterwards). */
@@ -168,6 +207,15 @@ export class FourScoreAdapter {
   }
 }
 
+function persistenceOption(options) {
+  if (Number.isFinite(options.persistence)) return Math.max(0, options.persistence);
+  if (Number.isFinite(options.whiteLines)) return Math.max(0, options.whiteLines);
+  if (Number.isFinite(options.decayLines)) return Math.max(0, options.decayLines);
+  if (Number.isFinite(options.afterglow)) return Math.max(0, options.afterglow);
+  if (options.afterglow === false) return 0;
+  return ZAPPER_PERSISTENCE_LINES;
+}
+
 /** NES Zapper / Lightgun. `trigger` means half-pulled (bit 4 = 1). */
 export class Zapper {
   constructor(options = {}) {
@@ -178,6 +226,9 @@ export class Zapper {
     this.windowDots = options.windowDots ?? ZAPPER_WINDOW_DOTS;
     this.radius = options.radius ?? 0;
     this.lightThreshold = options.lightThreshold ?? ZAPPER_LIGHT_THRESHOLD;
+    this.persistence = persistenceOption(options);
+    this.voltage = Math.max(0, Math.min(1, Number(options.voltage) || 0));
+    this.lastPpuTime = Number.isFinite(options.lastPpuTime) ? options.lastPpuTime : null;
   }
 
   set(x, y, options = {}) {
@@ -188,13 +239,179 @@ export class Zapper {
     if (options.windowDots !== undefined) this.windowDots = options.windowDots;
     if (options.radius !== undefined) this.radius = options.radius;
     if (options.lightThreshold !== undefined) this.lightThreshold = options.lightThreshold;
+    if (
+      options.persistence !== undefined ||
+      options.whiteLines !== undefined ||
+      options.decayLines !== undefined ||
+      options.afterglow !== undefined
+    ) {
+      this.persistence = persistenceOption(options);
+      if (this.persistence <= 0) this.voltage = 0;
+    }
     return this;
+  }
+
+  /** Alias for the configured white afterglow persistence in scanlines. */
+  get afterglow() {
+    return this.persistence;
+  }
+
+  set afterglow(value) {
+    if (Number.isFinite(value)) {
+      this.persistence = Math.max(0, value);
+      if (this.persistence <= 0) this.voltage = 0;
+    } else if (value === false) {
+      this.persistence = 0;
+      this.voltage = 0;
+    }
+  }
+
+  /** Drop the capacitor charge and forget the last observed PPU timestamp. */
+  resetAfterglow() {
+    this.voltage = 0;
+    this.lastPpuTime = null;
+    return this;
+  }
+
+  /** Decay constant in scanlines implied by the configured white persistence. */
+  get decayTauLines() {
+    return this.persistence > 0
+      ? this.persistence / Math.log(1 / ZAPPER_VOLTAGE_THRESHOLD)
+      : 0;
+  }
+
+  /**
+   * Advance the analog light sensor to the current PPU position. The beam
+   * exposure is integrated over elapsed PPU dots and the capacitor voltage
+   * drains exponentially. Side-effect free callers use peek() instead.
+   */
+  observe(ppu) {
+    if (!ppu) return this;
+    const timing = ppu.timing || {};
+    const dotsPerLine = timing.dotsPerScanline ?? ZAPPER_DEFAULT_DOTS_PER_LINE;
+    const linesPerFrame = timing.scanlinesPerFrame ?? ZAPPER_DEFAULT_LINES_PER_FRAME;
+    const frameDots = dotsPerLine * linesPerFrame;
+    const scanline = Math.trunc(ppu.scanline ?? 0);
+    const dot = Number.isFinite(ppu.dot) ? ppu.dot : 0;
+    const frame = Number.isFinite(ppu.frame) ? Math.trunc(ppu.frame) : null;
+    const now = (frame ?? 0) * frameDots + scanline * dotsPerLine + dot;
+    const tauDots = this.decayTauLines * dotsPerLine;
+    if (this.persistence <= 0) this.voltage = 0;
+
+    const applyCharge = (charge) => {
+      if (charge > this.voltage) this.voltage = charge;
+    };
+    const chargeAtPixel = () => {
+      const x = Math.trunc(this.x ?? 0);
+      const y = Math.trunc(this.y ?? 0);
+      if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) return 0;
+      if (!zapperRenderingEnabled(ppu)) return 0;
+      return zapperChargeForBrightness(pixelBrightness(ppu.framebuffer, x, y), this.lightThreshold);
+    };
+    const sampleCurrent = () => {
+      if (!this.enabled || this.persistence <= 0) return;
+      const charge = chargeAtPixel();
+      if (charge <= 0) return;
+      if (isDirectBeamHit(this, ppu)) applyCharge(charge);
+    };
+    const sampleInitial = () => {
+      if (!this.enabled || this.persistence <= 0) return;
+      const charge = chargeAtPixel();
+      if (charge <= 0) return;
+      const x = Math.trunc(this.x ?? 0);
+      const y = Math.trunc(this.y ?? 0);
+      const radius = Math.max(0, Math.trunc(this.radius ?? 0));
+      const visible = scanline >= 0 && scanline < SCREEN_HEIGHT;
+      if (visible && Math.abs(scanline - y) <= radius && dot >= x + 1) {
+        // The beam already crossed the target pixel on this scanline before
+        // the first port observation; charge at the crossing dot and decay
+        // for the dots since then.
+        const deltaDots = dot - (x + 1);
+        const decayed = tauDots > 0 ? charge * Math.exp(-deltaDots / tauDots) : charge;
+        applyCharge(decayed);
+      } else if (isDirectBeamHit(this, ppu)) {
+        applyCharge(charge);
+      }
+    };
+
+    if (this.lastPpuTime === null || !Number.isFinite(this.lastPpuTime)) {
+      this.lastPpuTime = now;
+      sampleInitial();
+      return this;
+    }
+    if (!this.enabled) {
+      // Disabled Zapper does not expose new light; its capacitor still drains.
+      if (now > this.lastPpuTime && tauDots > 0) {
+        this.voltage *= Math.exp(-(now - this.lastPpuTime) / tauDots);
+      }
+      this.lastPpuTime = now;
+      return this;
+    }
+    if (now === this.lastPpuTime) {
+      sampleCurrent();
+      return this;
+    }
+    if (now < this.lastPpuTime) {
+      // Discontinuous PPU state (fake test PPU or region change): restart the
+      // timestamp without inventing elapsed time, keep the capacitor charge.
+      this.lastPpuTime = now;
+      sampleInitial();
+      return this;
+    }
+
+    const elapsed = now - this.lastPpuTime;
+    if (this.persistence > 0 && tauDots > 0) {
+      this.voltage *= Math.exp(-elapsed / tauDots);
+      if (this.voltage < 1e-6) this.voltage = 0;
+    }
+    if (this.persistence > 0) {
+      const charge = chargeAtPixel();
+      if (charge > 0) {
+        const x = Math.trunc(this.x ?? 0);
+        const y = Math.trunc(this.y ?? 0);
+        const centerDot = x + 1; // beam pixel x at PPU dot x + 1
+        const radius = Math.max(0, Math.trunc(this.radius ?? 0));
+        const fromLine = Math.max(0, y - radius);
+        const toLine = Math.min(SCREEN_HEIGHT - 1, y + radius);
+        const startFrame = frame !== null ? Math.floor(this.lastPpuTime / frameDots) : null;
+        const endFrame = frame !== null ? Math.floor(now / frameDots) : null;
+        // Only the last two frames can still contribute above the voltage
+        // threshold (persistence is far shorter than a frame).
+        const firstFrame = startFrame !== null ? Math.max(startFrame, endFrame - 2) : null;
+        for (let line = fromLine; line <= toLine; line++) {
+          if (frame !== null) {
+            for (let f = firstFrame; f <= endFrame; f++) {
+              const eventTime = f * frameDots + line * dotsPerLine + centerDot;
+              if (eventTime > this.lastPpuTime && eventTime <= now) {
+                const decayed = charge * Math.exp(-(now - eventTime) / tauDots);
+                applyCharge(decayed);
+              }
+            }
+          } else {
+            const eventTime = line * dotsPerLine + centerDot;
+            if (eventTime > this.lastPpuTime && eventTime <= now) {
+              const decayed = charge * Math.exp(-(now - eventTime) / tauDots);
+              applyCharge(decayed);
+            }
+          }
+        }
+      }
+      sampleCurrent();
+    }
+    this.lastPpuTime = now;
+    return this;
+  }
+
+  /** Side-effect-free read of bit 3 / bit 4 contribution. */
+  peek(ppu) {
+    const light = isZapperLightDetected(this, ppu);
+    return (this.trigger ? ZAPPER_TRIGGER_BIT : 0) | (light ? 0 : ZAPPER_LIGHT_BIT);
   }
 
   /** Raw bit 3 / bit 4 contribution (without the 0x40 open-bus base). */
   read(ppu) {
-    const light = isZapperLightDetected(this, ppu);
-    return (this.trigger ? ZAPPER_TRIGGER_BIT : 0) | (light ? 0 : ZAPPER_LIGHT_BIT);
+    this.observe(ppu);
+    return this.peek(ppu);
   }
 
   saveState() {
@@ -206,6 +423,9 @@ export class Zapper {
       windowDots: this.windowDots,
       radius: this.radius,
       lightThreshold: this.lightThreshold,
+      persistence: this.persistence,
+      voltage: this.voltage,
+      lastPpuTime: this.lastPpuTime,
     };
   }
 
@@ -218,6 +438,11 @@ export class Zapper {
     this.windowDots = state.windowDots ?? ZAPPER_WINDOW_DOTS;
     this.radius = state.radius ?? 0;
     this.lightThreshold = state.lightThreshold ?? ZAPPER_LIGHT_THRESHOLD;
+    this.persistence = Number.isFinite(state.persistence)
+      ? Math.max(0, state.persistence)
+      : ZAPPER_PERSISTENCE_LINES;
+    this.voltage = Math.max(0, Math.min(1, Number(state.voltage) || 0));
+    this.lastPpuTime = Number.isFinite(state.lastPpuTime) ? state.lastPpuTime : null;
   }
 }
 
@@ -244,6 +469,7 @@ export class InputManager {
     this.shiftRegs[0] = 0;
     this.shiftRegs[1] = 0;
     this.fourScore.strobe();
+    for (const zapper of this.zappers) zapper.resetAfterglow();
   }
 
   isFourScore() {
@@ -384,7 +610,7 @@ export class InputManager {
       return CONTROLLER_OPEN_BUS_BIT | this.fourScore.peek(port);
     }
     if (device === 'zapper') {
-      return CONTROLLER_OPEN_BUS_BIT | this.zappers[port].read(ppu);
+      return CONTROLLER_OPEN_BUS_BIT | this.zappers[port].peek(ppu);
     }
     if (device === 'none') return CONTROLLER_OPEN_BUS_BIT;
     const bit = this.strobe ? (this.controllers[port] ?? 0) & 1 : this.shiftRegs[port] & 1;

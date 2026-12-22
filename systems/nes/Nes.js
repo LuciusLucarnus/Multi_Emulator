@@ -84,6 +84,10 @@ export class Nes {
     this.strobe = this.input.strobe;
     this.shiftRegs = this.input.shiftRegs;
     this.dmaCycles = 0;
+    this.oamDmaTx = null;
+    this.oamDmaSubmitStats = null;
+    this.lastOamDmaCycles = 0;
+    this.dmcOamOverlapCycles = 0;
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
 
@@ -150,6 +154,10 @@ export class Nes {
     this.input.reset();
     this.strobe = this.input.strobe;
     this.dmaCycles = 0;
+    this.oamDmaTx = null;
+    this.oamDmaSubmitStats = null;
+    this.lastOamDmaCycles = 0;
+    this.dmcOamOverlapCycles = 0;
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
     this.bus.openBusValue = 0;
@@ -185,12 +193,126 @@ export class Nes {
   /** OAM DMA: copy 256 bytes from CPU page $xx00 to OAM. */
   oamDma(page) {
     if (this.mapper && typeof this.mapper.onOamDma === 'function') this.mapper.onOamDma();
-    const base = (page & 0xff) << 8;
-    for (let i = 0; i < 256; i++) {
-      this.ppu.oam[(this.ppu.oamAddr + i) & 0xff] = this.bus.read8((base + i) & 0xffff);
+    const writeCycle = this.cpu && Number.isFinite(this.cpu.currentWriteCycle)
+      ? Math.floor(this.cpu.currentWriteCycle)
+      : null;
+    if (writeCycle === null) {
+      // Direct bus writes (debugger/tests outside an instruction) keep the
+      // immediate copy and parity-based count.
+      const base = (page & 0xff) << 8;
+      for (let i = 0; i < 256; i++) {
+        this.ppu.oam[(this.ppu.oamAddr + i) & 0xff] = this.bus.read8((base + i) & 0xffff);
+      }
+      // 513 cycles, plus 1 on odd CPU cycles (alignment).
+      this.dmaCycles = 513 + (this.cpu.cycles & 1);
+      return;
     }
-    // 513 cycles, plus 1 on odd CPU cycles (alignment).
-    this.dmaCycles = 513 + (this.cpu.cycles & 1);
+    // CPU-executed $4014 write: run the real halt/alignment/256 get-put
+    // transaction after the instruction. Bus reads happen on get cycles and
+    // OAM writes on put cycles; a DMC get takes priority over an OAM get.
+    this.oamDmaTx = {
+      page: page & 0xff,
+      oamAddr: this.ppu.oamAddr & 0xff,
+      phase: 'halt',
+      byteIndex: 0,
+      currentByte: 0,
+      totalCycles: 0,
+      dmcOverlapCycles: 0,
+      startedAt: writeCycle + 1,
+      lastSeenFetchCount: this.apu.dmc.lastFetchCount,
+    };
+    this.dmaCycles = this.apu.isGetCycle(writeCycle + 1) ? 514 : 513;
+  }
+
+  /**
+   * Execute a CPU-triggered OAM DMA cycle by cycle so DMC fetches can overlap
+   * the transfer. DMC halt/dummy/alignment cycles cost nothing extra while
+   * OAM has the CPU halted; a DMC get wins a colliding OAM get and forces one
+   * OAM alignment cycle (+2 cycles total). DMC fetches due just after the last
+   * OAM put extend the timeline by 1 cycle (get at the boundary) or 3 cycles.
+   */
+  runOamDmaTransaction() {
+    const tx = this.oamDmaTx;
+    if (!tx) return 0;
+    const dmc = this.apu.dmc;
+    this.apu.oamDmaActive = true;
+    let t = this.cpu.cycles;
+    let added = 0;
+    let guard = 0;
+    while (tx.phase !== 'done') {
+      // Process DMC events due at this boundary (a prior advanceTiming(1)
+      // already processes the boundary it reached, so this is idempotent).
+      this.apu.serviceDmcAt(t);
+      let dmcGet = false;
+      if (dmc.lastFetchCount > tx.lastSeenFetchCount) {
+        tx.lastSeenFetchCount = dmc.lastFetchCount;
+        if (dmc.lastFetchCycle === t) dmcGet = true;
+      }
+      const isGet = this.apu.isGetCycle(t);
+      const wantedGet = tx.phase === 'read' && isGet;
+      if (tx.phase === 'halt') {
+        tx.phase = 'read';
+      } else if (tx.phase === 'read') {
+        if (isGet && !dmcGet) {
+          const addr = ((tx.page << 8) | tx.byteIndex) & 0xffff;
+          tx.currentByte = this.bus.read8(addr) & 0xff;
+          tx.phase = 'write';
+        }
+      } else if (tx.phase === 'write') {
+        if (!isGet) {
+          this.ppu.oam[(tx.oamAddr + tx.byteIndex) & 0xff] = tx.currentByte;
+          tx.byteIndex++;
+          tx.phase = tx.byteIndex >= 256 ? 'done' : 'read';
+        } else {
+          tx.phase = 'read';
+        }
+      }
+      if (dmcGet && wantedGet) {
+        tx.dmcOverlapCycles += 2;
+        dmc.oamOverlapExtensions += 2;
+        dmc.dmaStallCyclesTotal += 2;
+        this.dmcOamOverlapCycles += 2;
+      }
+      this.cpu.cycles += 1;
+      this.advanceTiming(1);
+      t++;
+      tx.totalCycles++;
+      added++;
+      if (++guard > 2048) throw new Error('OAM DMA did not complete');
+    }
+    const endBoundary = t;
+    let post = 0;
+    if (
+      Number.isFinite(dmc.lastFetchCycle) &&
+      dmc.lastFetchCycle >= endBoundary &&
+      dmc.lastFetchCount > tx.lastSeenFetchCount
+    ) {
+      post = dmc.lastFetchCycle - endBoundary + 1;
+    } else if (dmc.dmaActive && Number.isFinite(dmc.dmaFetchAt) && dmc.dmaFetchAt >= endBoundary) {
+      post = dmc.dmaFetchAt - endBoundary + 1;
+    }
+    if (post > 0) {
+      tx.dmcOverlapCycles += post;
+      dmc.oamPostCycles += post;
+      dmc.dmaStallCyclesTotal += post;
+      this.dmcOamOverlapCycles += post;
+      this.cpu.cycles += post;
+      this.advanceTiming(post);
+      tx.totalCycles += post;
+      added += post;
+    }
+    this.apu.oamDmaActive = false;
+    const dmcOverlap = tx.dmcOverlapCycles;
+    this.oamDmaSubmitStats = {
+      baseCycles: tx.totalCycles - dmcOverlap,
+      totalCycles: tx.totalCycles,
+      dmcOverlapCycles: dmcOverlap,
+      bytes: 256,
+    };
+    this.lastOamDmaCycles = tx.totalCycles;
+    this.dmaCycles = 0;
+    this.oamDmaTx = null;
+    return added;
   }
 
   writeStrobe(value) {
@@ -313,6 +435,9 @@ export class Nes {
     if (this.mapper && typeof this.mapper.advanceCpuCycles === 'function') {
       this.mapper.advanceCpuCycles(cycles);
     }
+    if (this.bus && typeof this.bus.stepOpenBusDecay === 'function') {
+      this.bus.stepOpenBusDecay(cycles);
+    }
     this.apu.step(cycles);
   }
 
@@ -320,6 +445,29 @@ export class Nes {
   step() {
     this.cpu.setIrq(this.apu.irqLine || this.mapper.irqLine);
     let cycles = this.cpu.step();
+    if (this.oamDmaTx) {
+      // CPU-triggered OAM DMA: first finish the instruction's own cycles,
+      // then run the cycle-exact transfer (DMC overlap included).
+      this.dmaCycles = 0;
+      this.advanceTiming(cycles);
+      let guard = 0;
+      let stalls = this.apu.takeCpuStallCycles();
+      while (stalls > 0 && guard++ < 16) {
+        cycles += stalls;
+        this.cpu.cycles += stalls;
+        this.advanceTiming(stalls);
+        stalls = this.apu.takeCpuStallCycles();
+      }
+      cycles += this.runOamDmaTransaction();
+      stalls = this.apu.takeCpuStallCycles();
+      while (stalls > 0 && guard++ < 32) {
+        cycles += stalls;
+        this.cpu.cycles += stalls;
+        this.advanceTiming(stalls);
+        stalls = this.apu.takeCpuStallCycles();
+      }
+      return cycles;
+    }
     if (this.dmaCycles > 0) {
       cycles += this.dmaCycles;
       this.dmaCycles = 0;
@@ -385,9 +533,14 @@ export class Nes {
       shiftRegs: [...this.shiftRegs],
       inputState: this.input.saveState(),
       dmaCycles: this.dmaCycles,
+      oamDmaTx: this.oamDmaTx ? { ...this.oamDmaTx } : null,
+      oamDmaSubmitStats: this.oamDmaSubmitStats ? { ...this.oamDmaSubmitStats } : null,
+      lastOamDmaCycles: this.lastOamDmaCycles,
+      dmcOamOverlapCycles: this.dmcOamOverlapCycles,
       ppuDotRemainder: this.ppuDotRemainder,
       frameCount: this.frameCount,
       busOpenBus: this.bus.openBusValue,
+      busOpenBusDecay: this.bus.openBusDecayCycles,
     };
   }
 
@@ -416,8 +569,15 @@ export class Nes {
     this.strobe = this.input.strobe;
     this.shiftRegs = this.input.shiftRegs;
     this.dmaCycles = state.dmaCycles ?? 0;
+    this.oamDmaTx = state.oamDmaTx ? { ...state.oamDmaTx } : null;
+    this.oamDmaSubmitStats = state.oamDmaSubmitStats ? { ...state.oamDmaSubmitStats } : null;
+    this.lastOamDmaCycles = state.lastOamDmaCycles ?? 0;
+    this.dmcOamOverlapCycles = state.dmcOamOverlapCycles ?? 0;
     this.ppuDotRemainder = state.ppuDotRemainder ?? 0;
     this.frameCount = state.frameCount ?? 0;
     this.bus.openBusValue = state.busOpenBus ?? 0;
+    if (Number.isFinite(state.busOpenBusDecay)) {
+      this.bus.openBusDecayCycles = state.busOpenBusDecay;
+    }
   }
 }

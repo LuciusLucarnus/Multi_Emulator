@@ -323,19 +323,29 @@ test('Round 10 PPU: odd-frame skip is NTSC-only, rendering-gated and save-state 
   assert.equal(ppu.frame, frame + 1);
   assert.equal(ppu.oddFrame, false);
 
-  // Render toggle last moment: rendering enabled at dot 339 still skips; disabled does not.
+  // Render toggle delay: disabling on dot 339 is too late (bits take effect
+  // 4 dots later), so this odd frame still skips. Disabling at dot 335 and
+  // letting the delay expire before dot 339 disables rendering in time.
   ppu.scanline = 261;
   ppu.dot = 339;
   ppu.oddFrame = true;
   ppu.writeReg(1, 0x00);
-  ppu.tick(); // dot 339 processed, dot 340 is still pending
-  assert.equal(ppu.scanline, 261);
-  assert.equal(ppu.dot, 340);
-  assert.equal(ppu.oddFrame, true, 'no skip with rendering disabled');
-  ppu.tick(); // process dot 340 normally -> frame ends at dot 341
+  const beforeLateSkip = ppu.frame;
+  ppu.tick(); // dot 339 processed with old rendering bits -> skip to (0,0)
   assert.equal(ppu.scanline, 0);
   assert.equal(ppu.dot, 0);
+  assert.equal(ppu.frame, beforeLateSkip + 1);
   assert.equal(ppu.oddFrame, false);
+
+  ppu.scanline = 261;
+  ppu.dot = 335;
+  ppu.oddFrame = true;
+  ppu.writeReg(1, 0x00);
+  ppu.stepDots(6); // dots 335-340: delay expires at dot 338, no odd skip
+  assert.equal(ppu.scanline, 0);
+  assert.equal(ppu.dot, 0);
+  assert.equal(ppu.oddFrame, false, 'no skip when rendering is off for dot 340');
+  assert.equal(ppu.frame, beforeLateSkip + 2);
 
   // Save state keeps oddFrame.
   ppu.oddFrame = true;

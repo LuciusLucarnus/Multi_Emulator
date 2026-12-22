@@ -12,6 +12,7 @@ import {
   InputManager,
   ZAPPER_LIGHT_BIT,
   ZAPPER_LIGHT_THRESHOLD,
+  ZAPPER_PERSISTENCE_LINES,
   ZAPPER_TRIGGER_BIT,
   ZAPPER_WINDOW_DOTS,
   Zapper,
@@ -272,10 +273,11 @@ test('Round 10 Zapper: bit 4 trigger (1 = half-pulled), bit 3 light (0 = detecte
   // Half-pulled trigger is bit 4 = 1 independently of the light sensor.
   sys.setZapperTrigger(true);
   assert.equal(sys.bus.read8(0x4017) & (ZAPPER_TRIGGER_BIT | ZAPPER_LIGHT_BIT), ZAPPER_TRIGGER_BIT);
-  ppu.scanline = y + 1; // dark row -> no light
-  assert.equal(sys.bus.read8(0x4017) & (ZAPPER_TRIGGER_BIT | ZAPPER_LIGHT_BIT), ZAPPER_TRIGGER_BIT | ZAPPER_LIGHT_BIT);
+  ppu.scanline = y + 1; // Round 11: analog afterglow holds light across following lines
+  assert.equal(sys.bus.read8(0x4017) & (ZAPPER_TRIGGER_BIT | ZAPPER_LIGHT_BIT), ZAPPER_TRIGGER_BIT);
   ppu.scanline = y;
   sys.setZapperTrigger(false);
+  sys.input.zappers[1].resetAfterglow(); // isolate the dark-pixel check from the capacitor charge
   setPixel(ppu, x, y, 0, 0, 0);
   value = sys.bus.read8(0x4017);
   assert.equal(value & ZAPPER_LIGHT_BIT, ZAPPER_LIGHT_BIT, 'dark pixel -> light sense 1');
@@ -391,6 +393,9 @@ test('Round 10 input devices: constructor options, setInputDevices and getInputS
     windowDots: 4,
     radius: 0,
     lightThreshold: ZAPPER_LIGHT_THRESHOLD,
+    persistence: ZAPPER_PERSISTENCE_LINES,
+    voltage: 0,
+    lastPpuTime: null,
   });
   sys.setInputDevices({ port0: 'standard', port1: 'none' });
   assert.equal(sys.getInputDevice(1), 'none');

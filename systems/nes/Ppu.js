@@ -70,6 +70,12 @@ export const NES_PALETTE_RGB = new Uint8Array([
 export const SCREEN_WIDTH = 256;
 export const SCREEN_HEIGHT = 240;
 
+/** PPUMASK rendering-enable bits take effect after this many PPU dots. */
+export const RENDER_TOGGLE_DELAY_DOTS = 4;
+/** PPU open-bus latch decay window: ~600 ms of PPU dots at 5.369318 MHz. */
+export const PPU_OPEN_BUS_DECAY_MS = 600;
+export const PPU_OPEN_BUS_DECAY_DOTS = Math.round((PPU_OPEN_BUS_DECAY_MS / 1000) * 5369318);
+
 // Framebuffer save-state helpers. New states store the framebuffer as NES
 // palette indices with run-length encoding (a 2-byte pair per run, base64),
 // old states used plain base64 of the 245,760 RGBA bytes and still load.
@@ -233,6 +239,10 @@ export class Ppu {
   reset() {
     this.ctrl = 0;
     this.mask = 0;
+    // Effective rendering bits (PPUMASK bits 3/4) are delayed by 4 dots.
+    this.renderBits = 0;
+    this.pendingRenderBits = 0;
+    this.renderToggleDelay = 0;
     this.status = 0;
     this.oamAddr = 0;
     this.v = 0; // current VRAM address (15 bits)
@@ -240,8 +250,13 @@ export class Ppu {
     this.x = 0; // fine X scroll (3 bits)
     this.w = 0; // write toggle for $2005/$2006
     this.readBuffer = 0;
-    this.openBus = 0;
+    this._openBus = 0;
+    this._openBusDecay = 0;
     this.nmiLine = false;
+    // $2002 reads around the VBL set dot suppress the flag/NMI for that frame.
+    this.vblankSuppressed = false;
+    this.nmiSuppressed = false;
+    this.vblEdgeConsumed = false;
     this.scanline = 0;
     this.dot = 0;
     this.frame = 0;
@@ -271,6 +286,80 @@ export class Ppu {
     this.evalOverflow = false;
     this.evalOverflowRemaining = 0;
     this.evalOamAddr = 0;
+    // OAMADDR at the start of evaluation (tick 65) and the refresh-bug copy.
+    this.evalStarted = false;
+    this.evalStartAddr = 0;
+    this.evalOffset = 0;
+    this.evalFirstSlotZero = false;
+    // Short-lived register-conflict state (PPU-internal bus conflicts and
+    // early-write open-bus glitches).
+    this.skipCoarseXIncrementDot = -1;
+    this.skipFineYIncrement = false;
+    this.earlyNametableOverride = null;
+    this.fineXGlitch = null;
+  }
+
+  /**
+   * PPUMASK value. Direct assignments (debugger/tests/loadState) apply the
+   * rendering bits immediately; register writes through writeReg() use the
+   * 4-dot hardware toggle delay instead.
+   */
+  get mask() {
+    return this._mask;
+  }
+
+  set mask(value) {
+    this._mask = value & 0xff;
+    this.renderBits = this._mask & 0x18;
+    this.pendingRenderBits = this.renderBits;
+    this.renderToggleDelay = 0;
+  }
+
+  /** Current PPU I/O open-bus value (decays to 0 after ~600 ms). */
+  get openBus() {
+    return this._openBus;
+  }
+
+  /** PPU dots elapsed since the open-bus latch was last refreshed. */
+  get openBusDecay() {
+    return this._openBusDecay;
+  }
+
+  /** Any PPU register read/write loads the latch and refreshes its decay. */
+  set openBus(value) {
+    this._openBus = value & 0xff;
+    this._openBusDecay = 0;
+  }
+
+  /** Load a value onto the PPU I/O bus and restart the decay window. */
+  refreshOpenBus(value) {
+    this.openBus = value & 0xff;
+  }
+
+  /** Advance PPU open-bus decay by PPU dots (called once per tick). */
+  stepOpenBusDecay(dots = 1) {
+    const amount = Number(dots);
+    if (!(amount > 0)) return;
+    if (this._openBus === 0) {
+      this._openBusDecay = 0;
+      return;
+    }
+    this._openBusDecay += amount;
+    if (this._openBusDecay >= PPU_OPEN_BUS_DECAY_DOTS) {
+      this._openBus = 0;
+      this._openBusDecay = 0;
+    }
+  }
+
+  /** True on visible/pre-render lines while effective rendering is active. */
+  isRenderingLine() {
+    if (!this.renderingEnabled()) return false;
+    return this.scanline < 240 || this.scanline === this.timing.scanlinesPerFrame - 1;
+  }
+
+  /** Dots where the background fetch pipeline naturally increments coarse X. */
+  isCoarseXIncrementDot(dot = this.dot) {
+    return (dot >= 1 && dot <= 256 && (dot & 7) === 0) || dot === 328 || dot === 336;
   }
 
   setMapper(mapper) {
@@ -282,7 +371,7 @@ export class Ppu {
   }
 
   renderingEnabled() {
-    return (this.mask & 0x18) !== 0;
+    return (this.renderBits & 0x18) !== 0;
   }
 
   /**
@@ -433,7 +522,7 @@ export class Ppu {
       }
       if (((dot - 65) & 1) === 1) {
         // Odd dot: primary OAM byte read into the OAM latch.
-        const index = (this.evalIndex * 4 + this.evalM) & 0xff;
+        const index = (this.evalIndex * 4 + this.evalOffset + this.evalM) & 0xff;
         return this.oam[index];
       }
       return this.secondary.length > 0 ? this.secondary[0].y : 0xff;
@@ -454,6 +543,18 @@ export class Ppu {
     reg &= 7;
     switch (reg) {
       case 2: {
+        // VBL race: a $2002 read one dot before VBL suppresses the flag;
+        // a read on the VBL dot itself sees the flag, clears it, and pulls
+        // NMI back before the CPU can see it (NESdev PPU frame timing).
+        if (this.scanline === 241 && this.dot === 0) {
+          this.vblankSuppressed = true;
+        } else if (this.scanline === 241 && this.dot === 1) {
+          this.status |= 0x80;
+          this.nmiSuppressed = true;
+          this.vblEdgeConsumed = true;
+        } else if (this.scanline === 241 && this.dot === 2) {
+          this.nmiSuppressed = true;
+        }
         const result = (this.status & 0xe0) | (this.openBus & 0x1f);
         this.status &= ~0x80;
         this.w = 0;
@@ -480,12 +581,13 @@ export class Ppu {
           value = this.readBuffer;
           this.readBuffer = this.ppuBusRead(address);
         }
-        this.v = (this.v + ((this.ctrl & 0x04) ? 32 : 1)) & 0x7fff;
+        this.incrementVAfterPpuData();
         this.openBus = value;
         return value;
       }
       default:
-        // Write-only registers return open bus (the latch is not changed).
+        // Write-only registers return open bus (value unchanged, decay refreshed).
+        this.refreshOpenBus(this.openBus);
         return this.openBus;
     }
   }
@@ -517,25 +619,51 @@ export class Ppu {
   writeReg(reg, value) {
     value &= 0xff;
     reg &= 7;
+    const previousOpenBus = this.openBus;
     this.openBus = value;
     switch (reg) {
       case 0:
         this.ctrl = value;
         this.t = (this.t & ~0x0c00) | ((value & 0x03) << 10);
+        // Early-write glitch: a PPUCTRL write starting on dot 257 uses the
+        // open-bus value for the nametable bits copied into v at dot 257.
+        if (this.isRenderingLine() && this.dot === 257) {
+          this.earlyNametableOverride = (previousOpenBus & 0x03) << 10;
+        }
         this.updateNmi();
         break;
-      case 1:
-        this.mask = value;
+      case 1: {
+        this._mask = value;
+        const newRenderBits = value & 0x18;
+        if (newRenderBits !== this.renderBits) {
+          this.pendingRenderBits = newRenderBits;
+          this.renderToggleDelay = RENDER_TOGGLE_DELAY_DOTS;
+        } else if (this.pendingRenderBits !== newRenderBits) {
+          this.pendingRenderBits = newRenderBits;
+          this.renderToggleDelay = 0;
+        }
         break;
+      }
       case 3:
         this.oamAddr = value;
         break;
       case 4:
-        this.oam[this.oamAddr] = value;
-        this.oamAddr = (this.oamAddr + 1) & 0xff;
+        if (this.isRenderingLine()) {
+          // OAMDATA writes during rendering do not change OAM and bump only
+          // the sprite-index portion of OAMADDR (glitchy increment).
+          this.oamAddr = ((this.oamAddr + 4) & 0xfc) | (this.oamAddr & 0x03);
+        } else {
+          this.oam[this.oamAddr & 0xff] = value;
+          this.oamAddr = (this.oamAddr + 1) & 0xff;
+        }
         break;
       case 5:
         if (this.w === 0) {
+          // Early-write glitch: fine X briefly uses the open-bus low bits on
+          // the current rendering pixel, then the intended value next dot.
+          if (this.isRenderingLine() && this.scanline < 240 && this.dot >= 1 && this.dot <= 256) {
+            this.fineXGlitch = { dot: this.dot, x: previousOpenBus & 7 };
+          }
           this.t = (this.t & ~0x001f) | (value >> 3);
           this.x = value & 0x07;
           this.w = 1;
@@ -550,13 +678,13 @@ export class Ppu {
           this.w = 1;
         } else {
           this.t = (this.t & 0x7f00) | value;
-          this.v = this.t;
+          this.applyTToVWrite();
           this.w = 0;
         }
         break;
       case 7:
         this.ppuBusWrite(this.v & 0x3fff, value);
-        this.v = (this.v + ((this.ctrl & 0x04) ? 32 : 1)) & 0x7fff;
+        this.incrementVAfterPpuData();
         break;
       default:
         break;
@@ -564,22 +692,103 @@ export class Ppu {
   }
 
   // --- Loopy scroll helpers -------------------------------------------------
-  incrementCoarseX() {
-    if ((this.v & 0x001f) === 31) {
-      this.v &= ~0x001f;
-      this.v ^= 0x0400;
+  incrementCoarseXValue(value) {
+    if ((value & 0x001f) === 31) {
+      value &= ~0x001f;
+      value ^= 0x0400;
     } else {
-      this.v = (this.v + 1) & 0x7fff;
+      value = (value + 1) & 0x7fff;
+    }
+    return value;
+  }
+
+  incrementCoarseYValue(value) {
+    const coarseY = (value >> 5) & 0x1f;
+    if (coarseY === 29) {
+      value = (value & ~0x03e0) ^ 0x0800;
+    } else if (coarseY === 31) {
+      value &= ~0x03e0;
+    } else {
+      value = (value & ~0x03e0) | (((coarseY + 1) & 0x1f) << 5);
+    }
+    return value;
+  }
+
+  incrementFineYValue(value) {
+    if ((value & 0x7000) !== 0x7000) return (value + 0x1000) & 0x7fff;
+    return this.incrementCoarseYValue(value & ~0x7000);
+  }
+
+  /**
+   * Second PPUADDR write: copy t into v. When the write lands on a dot that
+   * also increments coarse X or fine Y, both t and v take the bitwise AND of
+   * the incremented old v and the new t for the affected components (2C02
+   * PPU-internal bus conflict).
+   */
+  applyTToVWrite() {
+    const oldV = this.v;
+    this.v = this.t;
+    if (!this.isRenderingLine()) return;
+    const horizontalConflict = this.isCoarseXIncrementDot(this.dot);
+    const verticalConflict = this.dot === 256;
+    if (!horizontalConflict && !verticalConflict) return;
+    let incremented = oldV;
+    if (horizontalConflict) incremented = this.incrementCoarseXValue(incremented);
+    if (verticalConflict) incremented = this.incrementFineYValue(incremented);
+    if (horizontalConflict) {
+      const mask = 0x041f;
+      const value = (incremented & mask) & (this.t & mask);
+      this.t = (this.t & ~mask) | value;
+      this.v = (this.v & ~mask) | value;
+      this.skipCoarseXIncrementDot = this.dot;
+    }
+    if (verticalConflict) {
+      const mask = 0x7be0;
+      const value = (incremented & mask) & (this.t & mask);
+      this.t = (this.t & ~mask) | value;
+      this.v = (this.v & ~mask) | value;
+      this.skipFineYIncrement = true;
     }
   }
 
-  incrementFineY() {
-    if ((this.v & 0x7000) !== 0x7000) {
-      this.v = (this.v + 0x1000) & 0x7fff;
-    } else {
-      this.v &= ~0x7000;
-      this.incrementCoarseY();
+  /**
+   * Advance v after a $2007 access. During rendering this triggers both a
+   * coarse X increment and a fine Y increment; if it coincides with a normal
+   * rendering increment or reload, the affected components AND with t.
+   */
+  incrementVAfterPpuData() {
+    if (!this.isRenderingLine()) {
+      this.v = (this.v + ((this.ctrl & 0x04) ? 32 : 1)) & 0x7fff;
+      return;
     }
+    const naturalX = this.isCoarseXIncrementDot(this.dot);
+    const naturalY = this.dot === 256;
+    let value = this.incrementCoarseXValue(this.v);
+    value = this.incrementFineYValue(value);
+    if (this.dot === 257) {
+      const mask = 0x041f;
+      const conflict = (value & mask) & (this.t & mask);
+      this.t = (this.t & ~mask) | conflict;
+      value = (value & ~mask) | conflict;
+    }
+    const pre = this.scanline === this.timing.scanlinesPerFrame - 1;
+    if (pre && this.dot >= 280 && this.dot <= 304) {
+      const mask = 0x7be0;
+      const conflict = (value & mask) & (this.t & mask);
+      this.t = (this.t & ~mask) | conflict;
+      value = (value & ~mask) | conflict;
+    }
+    this.v = value & 0x7fff;
+    if (naturalX) this.skipCoarseXIncrementDot = this.dot;
+    if (naturalY) this.skipFineYIncrement = true;
+  }
+
+  incrementCoarseX() {
+    this.v = this.incrementCoarseXValue(this.v);
+  }
+
+  incrementFineY() {
+    this.v = this.incrementFineYValue(this.v);
   }
 
   incrementCoarseY() {
@@ -635,18 +844,33 @@ export class Ppu {
     if (this.dot === 0 && this.mapper && typeof this.mapper.onPpuScanline === 'function') {
       this.mapper.onPpuScanline(this.scanline);
     }
+    this.stepOpenBusDecay(1);
+    if (this.renderToggleDelay > 0) {
+      this.renderToggleDelay--;
+      if (this.renderToggleDelay === 0) this.renderBits = this.pendingRenderBits;
+    }
     const preRender = this.timing.scanlinesPerFrame - 1;
     const visible = this.scanline < 240;
     const pre = this.scanline === preRender;
     const rendering = this.renderingEnabled();
 
-    // Status flags at their hardware dots.
+    // Status flags at their hardware dots (with $2002 VBL race suppression).
     if (this.scanline === 241 && this.dot === 1) {
-      this.status |= 0x80;
-      this.updateNmi();
+      if (this.vblankSuppressed || this.vblEdgeConsumed) {
+        this.status &= ~0x80;
+      } else {
+        this.status |= 0x80;
+        if (!this.nmiSuppressed) this.updateNmi();
+      }
+      this.vblankSuppressed = false;
+      this.nmiSuppressed = false;
+      this.vblEdgeConsumed = false;
     }
     if (pre && this.dot === 1) {
       this.status &= ~0xe0; // clear vblank, sprite 0 hit, sprite overflow
+      this.vblankSuppressed = false;
+      this.nmiSuppressed = false;
+      this.vblEdgeConsumed = false;
       this.updateNmi();
     }
 
@@ -678,7 +902,12 @@ export class Ppu {
             this.evalOverflow = false;
             this.evalOverflowRemaining = 0;
             this.evalOamAddr = 0;
+            this.evalStarted = false;
+            this.evalStartAddr = 0;
+            this.evalOffset = 0;
+            this.evalFirstSlotZero = false;
           }
+          if (this.dot === 65 && !this.evalStarted) this.startSpriteEvaluation();
           if (this.dot >= 65 && this.dot <= 256) this.spriteEvaluateTick(this.dot);
         } else if (this.dot === 1) {
           // The pre-render line does not evaluate sprites, so scanline 0
@@ -691,19 +920,37 @@ export class Ppu {
           this.evalOverflow = false;
           this.evalOverflowRemaining = 0;
           this.evalOamAddr = 0;
+          this.evalStarted = false;
+          this.evalStartAddr = 0;
+          this.evalOffset = 0;
+          this.evalFirstSlotZero = false;
         }
 
-        if (this.dot === 256) this.incrementFineY();
-        if (this.dot === 257) this.copyHorizontal();
+        if (this.dot === 256) {
+          if (this.skipFineYIncrement) this.skipFineYIncrement = false;
+          else this.incrementFineY();
+        }
+        if (this.dot === 257) {
+          this.copyHorizontal();
+          if (this.earlyNametableOverride !== null) {
+            this.v = (this.v & ~0x0c00) | this.earlyNametableOverride;
+            this.earlyNametableOverride = null;
+          }
+        }
         if (pre && this.dot >= 280 && this.dot <= 304) this.copyVertical();
 
         if (this.dot === 257) this.initSpriteLine();
-        if (this.dot >= 257 && this.dot <= 320) this.spriteFetchTick(this.dot);
+        if (this.dot >= 257 && this.dot <= 320) {
+          // OAMADDR is forced to 0 during each sprite tile fetch slot.
+          this.oamAddr = 0;
+          this.spriteFetchTick(this.dot);
+        }
       } else if (visible && this.dot >= 1 && this.dot <= 256) {
         this.outputPixel(this.dot - 1);
       }
     }
 
+    if (this.fineXGlitch && this.fineXGlitch.dot === this.dot) this.fineXGlitch = null;
     this.dot++;
     if (this.dot > 340) {
       this.dot = 0;
@@ -764,7 +1011,8 @@ export class Ppu {
         ? this.mapper.ppuRead(address, this.backgroundFetchContext(dot, false)) & 0xff
         : 0;
     } else if (phase === 0) {
-      this.incrementCoarseX();
+      if (this.skipCoarseXIncrementDot === dot) this.skipCoarseXIncrementDot = -1;
+      else this.incrementCoarseX();
     }
 
     if (phase === 1 && (fetchRegion || prefetchRegion)) {
@@ -803,6 +1051,33 @@ export class Ppu {
     return row >= 0 && row < spriteHeight;
   }
 
+  /** Internal evaluation OAM address for sprite index and byte lane. */
+  evalOamAddress(index = this.evalIndex, m = this.evalM) {
+    return (index * 4 + this.evalOffset + m) & 0xff;
+  }
+
+  /**
+   * Start sprite evaluation at tick 65 using OAMADDR as the starting address.
+   * On 2C02G/H a nonzero OAMADDR triggers the OAM refresh bug: the 8-byte row
+   * at OAMADDR & $F8 is copied over OAM[0..7] before evaluation begins.
+   */
+  startSpriteEvaluation() {
+    this.evalStarted = true;
+    const startAddr = this.oamAddr & 0xff;
+    this.evalStartAddr = startAddr;
+    this.evalOffset = startAddr & 3;
+    this.evalIndex = startAddr >> 2;
+    this.evalOamAddr = startAddr;
+    if (startAddr !== 0) {
+      const source = startAddr & 0xf8;
+      const row = this.oam.slice(source, source + 8);
+      this.oam.set(row, 0);
+      this.evalFirstSlotZero = true;
+    } else {
+      this.evalFirstSlotZero = false;
+    }
+  }
+
   /**
    * Evaluate one sprite/byte for the next scanline (called every two dots).
    * With fewer than eight sprites found, whole sprites are copied into
@@ -829,31 +1104,33 @@ export class Ppu {
       this.evalOverflowRemaining--;
       if (this.evalOverflowRemaining <= 0) {
         this.evalM = 0; // realign to the Y lane of the next sprite
-        this.evalOamAddr = (this.evalIndex << 2) & 0xff;
+        this.evalOamAddr = this.evalOamAddress(this.evalIndex, 0);
         this.evalOverflow = false;
         this.evalDone = true;
       } else {
-        this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
+        this.evalOamAddr = this.evalOamAddress();
       }
       return;
     }
 
     if (this.evalSlots < 8) {
-      if (this.evalIndex >= 64) {
+      if (this.evalIndex >= 64 || this.evalIndex * 4 + this.evalOffset + 3 > 0xff) {
         this.evalDone = true;
         return;
       }
       const index = this.evalIndex;
-      const y = this.oam[index * 4];
+      const addr = this.evalOamAddress(index, 0);
+      const y = this.oam[addr];
       const row = nextY - (y + 1);
-      this.evalOamAddr = (index * 4) & 0xff;
+      this.evalOamAddr = addr;
       if (row >= 0 && row < spriteHeight) {
+        const reportedIndex = this.evalFirstSlotZero && this.secondary.length === 0 ? 0 : index;
         this.secondary.push({
-          index,
+          index: reportedIndex,
           y,
-          tile: this.oam[index * 4 + 1],
-          attr: this.oam[index * 4 + 2],
-          x: this.oam[index * 4 + 3],
+          tile: this.oam[this.evalOamAddress(index, 1)],
+          attr: this.oam[this.evalOamAddress(index, 2)],
+          x: this.oam[this.evalOamAddress(index, 3)],
           row,
         });
         this.evalSlots++;
@@ -864,19 +1141,19 @@ export class Ppu {
       return;
     }
     // Eight sprites found: overflow check with the diagonal OAM bug.
-    const y = this.oam[(this.evalIndex * 4 + this.evalM) & 0xff];
-    this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
+    const y = this.oam[this.evalOamAddress(this.evalIndex, this.evalM)];
+    this.evalOamAddr = this.evalOamAddress();
     if (this.spriteYInRange(y, nextY, spriteHeight)) {
       this.status |= 0x20; // sprite overflow
       this.evalOverflow = true;
       this.evalOverflowRemaining = 3;
       this.advanceEvalPointer();
-      this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
+      this.evalOamAddr = this.evalOamAddress();
       return;
     }
     this.evalIndex = (this.evalIndex + 1) & 63;
     this.evalM = (this.evalM + 1) & 3;
-    this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
+    this.evalOamAddr = this.evalOamAddress();
     if (this.evalIndex === 0) this.evalDone = true;
   }
 
@@ -990,14 +1267,16 @@ export class Ppu {
         colorIndex = this.paletteIndex(this.v & 0x1f);
       }
     } else {
-      const bgEnabled = (this.mask & 0x08) !== 0;
-      const spEnabled = (this.mask & 0x10) !== 0;
+      const bgEnabled = (this.renderBits & 0x08) !== 0;
+      const spEnabled = (this.renderBits & 0x10) !== 0;
       const showBgLeft = (this.mask & 0x02) !== 0;
       const showSpLeft = (this.mask & 0x04) !== 0;
+      const fineX =
+        this.fineXGlitch && this.fineXGlitch.dot === this.dot ? this.fineXGlitch.x : this.x;
       let bgPixel = 0;
       let bgPal = 0;
       if (bgEnabled && (x >= 8 || showBgLeft)) {
-        const bit = 15 - (this.x & 7);
+        const bit = 15 - (fineX & 7);
         const pixel =
           ((this.bgShiftLow >> bit) & 1) | (((this.bgShiftHigh >> bit) & 1) << 1);
         if (pixel !== 0) {
@@ -1210,6 +1489,9 @@ export class Ppu {
     return {
       ctrl: this.ctrl,
       mask: this.mask,
+      renderBits: this.renderBits,
+      pendingRenderBits: this.pendingRenderBits,
+      renderToggleDelay: this.renderToggleDelay,
       status: this.status,
       oamAddr: this.oamAddr,
       v: this.v,
@@ -1218,7 +1500,11 @@ export class Ppu {
       w: this.w,
       readBuffer: this.readBuffer,
       openBus: this.openBus,
+      openBusDecay: this._openBusDecay,
       nmiLine: this.nmiLine,
+      vblankSuppressed: this.vblankSuppressed,
+      nmiSuppressed: this.nmiSuppressed,
+      vblEdgeConsumed: this.vblEdgeConsumed,
       scanline: this.scanline,
       dot: this.dot,
       frame: this.frame,
@@ -1240,6 +1526,14 @@ export class Ppu {
       evalOverflow: this.evalOverflow,
       evalOverflowRemaining: this.evalOverflowRemaining,
       evalOamAddr: this.evalOamAddr,
+      evalStarted: this.evalStarted,
+      evalStartAddr: this.evalStartAddr,
+      evalOffset: this.evalOffset,
+      evalFirstSlotZero: this.evalFirstSlotZero,
+      skipCoarseXIncrementDot: this.skipCoarseXIncrementDot,
+      skipFineYIncrement: this.skipFineYIncrement,
+      earlyNametableOverride: this.earlyNametableOverride,
+      fineXGlitch: this.fineXGlitch,
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
       oam: Array.from(this.oam),
@@ -1249,7 +1543,10 @@ export class Ppu {
 
   loadState(state) {
     this.ctrl = state.ctrl;
-    this.mask = state.mask;
+    this._mask = state.mask & 0xff;
+    this.renderBits = state.renderBits ?? (this._mask & 0x18);
+    this.pendingRenderBits = state.pendingRenderBits ?? this.renderBits;
+    this.renderToggleDelay = state.renderToggleDelay ?? 0;
     this.status = state.status;
     this.oamAddr = state.oamAddr;
     this.v = state.v;
@@ -1257,8 +1554,12 @@ export class Ppu {
     this.x = state.x;
     this.w = state.w;
     this.readBuffer = state.readBuffer;
-    this.openBus = state.openBus;
+    this._openBus = (state.openBus ?? 0) & 0xff;
+    this._openBusDecay = state.openBusDecay ?? 0;
     this.nmiLine = state.nmiLine;
+    this.vblankSuppressed = state.vblankSuppressed ?? false;
+    this.nmiSuppressed = state.nmiSuppressed ?? false;
+    this.vblEdgeConsumed = state.vblEdgeConsumed ?? false;
     this.scanline = state.scanline;
     this.dot = state.dot;
     this.frame = state.frame;
@@ -1281,7 +1582,16 @@ export class Ppu {
     this.evalDone = state.evalDone ?? true;
     this.evalOverflow = state.evalOverflow ?? false;
     this.evalOverflowRemaining = state.evalOverflowRemaining ?? 0;
-    this.evalOamAddr = state.evalOamAddr ?? ((this.evalIndex << 2) | this.evalM) & 0xff;
+    this.evalStarted = state.evalStarted ?? false;
+    this.evalStartAddr = state.evalStartAddr ?? 0;
+    this.evalOffset = state.evalOffset ?? (this.evalStartAddr & 3);
+    this.evalFirstSlotZero = state.evalFirstSlotZero ?? false;
+    this.evalOamAddr =
+      state.evalOamAddr ?? ((this.evalIndex * 4 + this.evalOffset + this.evalM) & 0xff);
+    this.skipCoarseXIncrementDot = state.skipCoarseXIncrementDot ?? -1;
+    this.skipFineYIncrement = state.skipFineYIncrement ?? false;
+    this.earlyNametableOverride = state.earlyNametableOverride ?? null;
+    this.fineXGlitch = state.fineXGlitch ?? null;
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);

@@ -98,7 +98,7 @@ test('dot pipeline: background pixels and scrolling (fine X, coarse X wrap, fine
   assert.deepEqual(pixelAt(ppu.framebuffer, 8, 0), paletteRgb(NES_PALETTE_RGB, BLACK), 'blank tile');
 });
 
-test('mid-scanline register change takes effect on the exact dot (mask disable)', () => {
+test('mid-scanline mask disable takes effect after the 4-dot rendering toggle delay', () => {
   const { ppu } = setupPpu();
   fillNametable(ppu, 0x2000, 1); // solid blue background
   ppu.writeReg(0, 0x00);
@@ -114,8 +114,12 @@ test('mid-scanline register change takes effect on the exact dot (mask disable)'
   assert.deepEqual(pixelAt(ppu.framebuffer, 78, 5), paletteRgb(NES_PALETTE_RGB, BLUE), 'rendered before the change');
 
   ppu.writeReg(1, 0x00); // rendering off in the middle of the scanline
-  ppu.stepDots(1); // processes dot 80 -> pixel x=79
-  assert.deepEqual(pixelAt(ppu.framebuffer, 79, 5), paletteRgb(NES_PALETTE_RGB, BLACK), 'first pixel after the write');
+  ppu.stepDots(1); // dot 80 -> pixel x=79: still rendered (delay)
+  assert.deepEqual(pixelAt(ppu.framebuffer, 79, 5), paletteRgb(NES_PALETTE_RGB, BLUE), 'delay keeps rendering active');
+  ppu.stepDots(2); // dots 81-82 -> x=80,81 still rendered
+  assert.deepEqual(pixelAt(ppu.framebuffer, 81, 5), paletteRgb(NES_PALETTE_RGB, BLUE), 'third delayed pixel still rendered');
+  ppu.stepDots(1); // dot 83 -> x=82: toggle applies after 4 dots
+  assert.deepEqual(pixelAt(ppu.framebuffer, 82, 5), paletteRgb(NES_PALETTE_RGB, BLACK), 'first pixel after the 4-dot toggle delay');
   ppu.stepDots(300);
   assert.deepEqual(pixelAt(ppu.framebuffer, 100, 5), paletteRgb(NES_PALETTE_RGB, BLACK));
   assert.deepEqual(pixelAt(ppu.framebuffer, 78, 5), paletteRgb(NES_PALETTE_RGB, BLUE), 'earlier pixels are untouched');
@@ -131,8 +135,9 @@ test('mid-scanline $2006 write changes the nametable used for following fetches'
   ppu.writeReg(1, 0x0a);
   warmUp(ppu);
 
-  // Scanline 5 dot 16: switch v to nametable 1 mid-scanline.
-  ppu.stepDots(5 * 341 + 16);
+  // Scanline 5 dot 17 (not a coarse-X increment dot, which would AND-conflict):
+  // switch v to nametable 1 mid-scanline.
+  ppu.stepDots(5 * 341 + 17);
   ppu.writeReg(6, 0x24);
   ppu.writeReg(6, 0x00);
   ppu.stepDots(341); // finish scanline 5 (and into line 6)

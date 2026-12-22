@@ -30,8 +30,11 @@
  * stall. Without a source (standalone tests) cycles are treated as reads and
  * get/put is derived from even/odd cycles (getOnEvenCycles = true).
  *
- * Known simplifications: DMC DMA/OAM DMA overlap, register-conflict side
- * effects and the two DMC stop glitches are not modelled.
+ * Round 11 adds the two DMC stop glitches (aborted DMA and the late-CPU
+ * unexpected reload), OAM DMA overlap hooks and an output RC filter chain
+ * (NES: 90 Hz high-pass + 14 kHz low-pass; Famicom: 37 Hz high-pass +
+ * 14 kHz low-pass). The raw mixer result stays available through mix();
+ * pushSample()/sample() apply the analog filter when enabled (default).
  */
 import { Clock, Timer } from '../../core/Clock.js';
 import { NTSC_TIMING } from './Timing.js';
@@ -116,6 +119,82 @@ export const MIXER_PULSE_SCALE = 8128;
 export const MIXER_TND_TRIANGLE_SCALE = 8227;
 export const MIXER_TND_NOISE_SCALE = 12241;
 export const MIXER_TND_DMC_SCALE = 22638;
+
+/** NES RCA output analog RC filter corners (NESdev APU_Mixer). */
+export const NES_RC_HIGHPASS_HZ = 90;
+export const NES_RC_LOWPASS_HZ = 14000;
+/** Famicom output only specifies the 37 Hz high-pass directly. */
+export const FAMICOM_RC_HIGHPASS_HZ = 37;
+
+/**
+ * First-order analog output chain clocked at the host sample rate:
+ * one high-pass (90 Hz NES / 37 Hz Famicom) followed by the 14 kHz low-pass.
+ * States are plain scalars so save states stay JSON-serializable.
+ */
+export class NesRcFilter {
+  constructor(sampleRate = 44100, model = 'nes') {
+    if (!(sampleRate > 0)) throw new RangeError('RC filter sampleRate must be > 0');
+    this.sampleRate = sampleRate;
+    this.model = model === 'famicom' ? 'famicom' : 'nes';
+    this.highpassHz = this.model === 'famicom' ? FAMICOM_RC_HIGHPASS_HZ : NES_RC_HIGHPASS_HZ;
+    this.lowpassHz = NES_RC_LOWPASS_HZ;
+    this.updateCoefficients();
+    this.reset();
+  }
+
+  updateCoefficients() {
+    const dt = 1 / this.sampleRate;
+    const rcHigh = 1 / (2 * Math.PI * this.highpassHz);
+    const rcLow = 1 / (2 * Math.PI * this.lowpassHz);
+    this.highpassAlpha = rcHigh / (rcHigh + dt);
+    this.lowpassAlpha = dt / (rcLow + dt);
+  }
+
+  reset() {
+    this.hpPrevInput = 0;
+    this.hpPrevOutput = 0;
+    this.lpPrevOutput = 0;
+    this.lastOutput = 0;
+  }
+
+  process(input) {
+    const hp = this.highpassAlpha * (this.hpPrevOutput + input - this.hpPrevInput);
+    this.hpPrevInput = input;
+    this.hpPrevOutput = hp;
+    const lp = this.lpPrevOutput + this.lowpassAlpha * (hp - this.lpPrevOutput);
+    this.lpPrevOutput = lp;
+    this.lastOutput = lp;
+    return lp;
+  }
+
+  saveState() {
+    return {
+      model: this.model,
+      sampleRate: this.sampleRate,
+      hpPrevInput: this.hpPrevInput,
+      hpPrevOutput: this.hpPrevOutput,
+      lpPrevOutput: this.lpPrevOutput,
+      lastOutput: this.lastOutput,
+    };
+  }
+
+  loadState(state) {
+    if (!state) return;
+    if (state.model === 'famicom' || state.model === 'nes') this.model = state.model;
+    this.highpassHz = this.model === 'famicom' ? FAMICOM_RC_HIGHPASS_HZ : NES_RC_HIGHPASS_HZ;
+    if (Number.isFinite(state.sampleRate) && state.sampleRate > 0) this.sampleRate = state.sampleRate;
+    this.updateCoefficients();
+    this.hpPrevInput = state.hpPrevInput ?? 0;
+    this.hpPrevOutput = state.hpPrevOutput ?? 0;
+    this.lpPrevOutput = state.lpPrevOutput ?? 0;
+    this.lastOutput = state.lastOutput ?? 0;
+  }
+}
+
+/** Convenience factory for tests/callers. */
+export function createNesRcFilter(sampleRate = 44100, model = 'nes') {
+  return new NesRcFilter(sampleRate, model);
+}
 
 function setTimerPeriod(timer, period) {
   timer.period = period;
@@ -579,6 +658,8 @@ export class NoiseChannel {
 export class DmcChannel {
   constructor(apu) {
     this.apu = apu;
+    this.stopGlitches = apu.dmcStopGlitches !== false;
+    this.lateRevision = apu.dmcLateRevision !== false;
     this.timer = apu.clock.addTimer(DMC_RATE_TABLE[0], () => this.clockTimer());
     this.reset();
   }
@@ -608,6 +689,18 @@ export class DmcChannel {
     this.dmaHaltAt = null;
     this.lastDmaCycles = 0;
     this.dmaStallCyclesTotal = 0;
+    this.currentDmaType = null;
+    this.abortPendingAt = null;
+    this.abortedDmaCount = 0;
+    this.unexpectedDmaCount = 0;
+    this.lastFetchCycle = null;
+    this.lastFetchCount = 0;
+    this.oamOverlap = false;
+    this.oamOverlapExtensions = 0;
+    this.oamPostCycles = 0;
+    this.lastDmaExtraCycles = 0;
+    this.lastTimerClockCycle = null;
+    this.timerClockCount = 0;
     this.timer.period = DMC_RATE_TABLE[0];
     this.timer.elapsed = 0;
   }
@@ -648,12 +741,48 @@ export class DmcChannel {
     this.dmaActive = false;
     this.dmaFetchAt = null;
     this.dmaHaltAt = null;
+    this.currentDmaType = null;
+    this.oamOverlap = false;
   }
 
-  setEnabled(enabled) {
+  /**
+   * Enable/disable DMC playback. Disabling clears bytes-remaining and keeps
+   * the already-fetched sample byte and shift register (hardware tail). Near a
+   * scheduled reload halt it can start and abort a 1-cycle DMA blip.
+   */
+  setEnabled(enabled, writeCycle = null) {
     if (!enabled) {
+      const now = Number.isFinite(writeCycle) ? Math.floor(writeCycle) : Math.floor(this.apu.currentCpuCycle());
+      let haltAt = this.dmaPending && this.dmaType === 'reload' && Number.isFinite(this.dmaReadyAt)
+        ? Math.floor(this.dmaReadyAt)
+        : null;
+      // If the output unit is about to consume the buffered byte it would
+      // schedule a reload DMA; stopping in the preceding APU cycle still
+      // gives the 1-cycle aborted DMA blip.
+      const clockNow = Math.floor(this.apu.clock.cycles);
+      if (haltAt === null && this.enabled && this.bufferValid && this.bytesRemaining > 0 && clockNow === now) {
+        const period = this.timer.period;
+        if (period > 0) {
+          let due = period - this.timer.elapsed;
+          if (due <= 0) due = period;
+          const consumeAt = clockNow + Math.ceil(due) + this.bitsRemaining * period;
+          let candidate = Math.floor(consumeAt) + 1;
+          while (this.apu.isGetCycle(candidate)) candidate++;
+          haltAt = candidate;
+        }
+      }
       this.enabled = false;
       this.bytesRemaining = 0;
+      if (this.stopGlitches && haltAt !== null) {
+        const delta = haltAt - now;
+        const delayed = this.apu.cpuCycleType(haltAt) === 'write';
+        if ((delta === 2 || delta === 3) && !delayed) {
+          this.cancelDma();
+          this.abortPendingAt = haltAt;
+          this.abortedDmaCount++;
+          return;
+        }
+      }
       this.cancelDma();
       return;
     }
@@ -694,6 +823,7 @@ export class DmcChannel {
     this.dmaReadyAt = readyAt;
     this.dmaActive = false;
     this.dmaFetchAt = null;
+    this.currentDmaType = type;
     return true;
   }
 
@@ -704,18 +834,23 @@ export class DmcChannel {
 
   /** Start the halt/dummy/alignment/get transaction at its scheduled cycle. */
   startDma(at) {
+    const overlapOam = !!this.apu.oamDmaActive;
     // A DMA halt attempt fails on CPU write cycles (PUT); retry on each
-    // following cycle until a CPU read cycle is reached. The CPU continues
-    // executing during failed attempts, so those cycles are not stalls.
+    // following cycle until a CPU read cycle is reached. During OAM DMA the
+    // CPU is already halted, so the DMC halt/dummy/alignment cycles overlap
+    // the OAM transfer instead of costing CPU stalls of their own.
     let haltAt = Math.floor(at);
     let guard = 0;
-    while (this.apu.cpuCycleType(haltAt) === 'write') {
-      haltAt++;
-      if (++guard > 32) {
-        this.dmaReadyAt = haltAt;
-        return false;
+    if (!overlapOam) {
+      while (this.apu.cpuCycleType(haltAt) === 'write') {
+        haltAt++;
+        if (++guard > 32) {
+          this.dmaReadyAt = haltAt;
+          return false;
+        }
       }
     }
+    this.currentDmaType = this.dmaType;
     this.dmaPending = false;
     this.dmaType = null;
     this.dmaReadyAt = null;
@@ -727,36 +862,114 @@ export class DmcChannel {
     const cycles = getCycle ? 3 : 4;
     this.dmaFetchAt = haltAt + cycles - 1;
     this.lastDmaCycles = cycles;
-    this.dmaStallCyclesTotal += cycles;
-    this.apu.cpuStallCycles = (this.apu.cpuStallCycles ?? 0) + cycles;
+    this.oamOverlap = overlapOam;
+    if (!overlapOam) {
+      this.dmaStallCyclesTotal += cycles;
+      this.apu.cpuStallCycles = (this.apu.cpuStallCycles ?? 0) + cycles;
+    }
     return cycles;
   }
 
   /** Complete the memory read after the DMA stall cycles have elapsed. */
   completeDmaFetch() {
+    const wasType = this.currentDmaType;
     this.dmaActive = false;
     this.dmaFetchAt = null;
+    this.oamOverlap = false;
     if (!this.enabled || this.bytesRemaining === 0 || this.bufferValid) {
       this.dmaHaltAt = null;
+      this.currentDmaType = null;
       return false;
     }
+    const fetchCycle = Math.floor(this.apu.clock.cycles);
     this.sampleBuffer = this.read(this.currentAddress);
     this.dmaHaltAt = null;
     this.bufferValid = true;
     this.currentAddress++;
     if (this.currentAddress > 0xffff) this.currentAddress = 0x8000;
     this.bytesRemaining--;
+    this.lastFetchCycle = fetchCycle;
+    this.lastFetchCount++;
+    this.currentDmaType = null;
     if (this.bytesRemaining === 0) {
       if (this.loop) {
         this.restartSample();
-      } else if (this.irqEnabled) {
-        this.irqFlag = true;
+      } else {
+        if (this.irqEnabled) this.irqFlag = true;
+        // Implicit stop glitch: a 1-byte non-looping sample whose load DMA
+        // finishes near the output unit's next byte boundary can trigger an
+        // aborted DMA (2/3 cycles before the would-be halt) or, on late
+        // RP2A03G/H CPUs, a full duplicate reload DMA one cycle before it.
+        if (this.stopGlitches && wasType === 'load' && this.sampleLength === 0 && this.apu.readMemory) {
+          this.handleImplicitStop(fetchCycle);
+        }
       }
     }
     return true;
   }
 
+  /** Resolve the 1-byte non-looping implicit-stop window. */
+  handleImplicitStop(fetchCycle) {
+    if (!this.enabled || this.bufferValid === false) return;
+    const period = this.timer.period;
+    if (!(period > 0)) return;
+    let haltAt;
+    if (this.lastTimerClockCycle === fetchCycle) {
+      // The load DMA ended on the same cycle as the output unit's timer
+      // boundary: the byte moves into the shifter and the would-be reload
+      // halt attempt is one cycle later.
+      haltAt = Math.floor(fetchCycle) + 1;
+      while (this.apu.isGetCycle(haltAt)) haltAt++;
+    } else {
+      let due = period - this.timer.elapsed;
+      if (due <= 0) due = period;
+      const boundary = fetchCycle + Math.ceil(due) + this.bitsRemaining * period;
+      haltAt = Math.floor(boundary) + 1;
+      while (this.apu.isGetCycle(haltAt)) haltAt++;
+    }
+    const delta = haltAt - fetchCycle;
+    if (delta === 2 || delta === 3) {
+      if (this.apu.cpuCycleType(haltAt) === 'write') return;
+      this.abortPendingAt = haltAt;
+      this.abortedDmaCount++;
+      return;
+    }
+    if (delta === 1 && this.lateRevision) {
+      // Move the first byte into the shift register, restart the address and
+      // force a duplicate reload DMA from the same address. The fetched extra
+      // byte is played after the first byte because the buffer is retained.
+      if (this.bitsRemaining === 0) {
+        this.shiftRegister = this.sampleBuffer;
+        this.bufferValid = false;
+        this.bitsRemaining = 8;
+      }
+      this.currentAddress = 0xc000 + (this.sampleAddress << 6);
+      this.bytesRemaining = 1;
+      this.unexpectedDmaCount++;
+      // Do not let the normal requestBufferFetch suppress this forced request.
+      this.dmaPending = true;
+      this.dmaType = 'reload';
+      this.currentDmaType = 'reload';
+      this.dmaReadyAt = haltAt;
+      this.dmaActive = false;
+      this.dmaFetchAt = null;
+    }
+  }
+
+  /** Complete a 1-cycle aborted DMC DMA (explicit or implicit stop glitch). */
+  completeAbortedDma(at) {
+    this.abortPendingAt = null;
+    this.lastDmaCycles = 1;
+    this.lastDmaExtraCycles = 1;
+    const overlapOam = !!this.apu.oamDmaActive;
+    this.dmaStallCyclesTotal += 1;
+    if (!overlapOam) this.apu.cpuStallCycles = (this.apu.cpuStallCycles ?? 0) + 1;
+    return at;
+  }
+
   clockTimer() {
+    this.lastTimerClockCycle = Math.floor(this.apu.clock.cycles);
+    this.timerClockCount++;
     // Output unit: start a new byte cycle when the shifter is empty. It only
     // checks the 1-byte buffer at timer clocks; a DMA fills it asynchronously.
     if (this.bitsRemaining === 0) {
@@ -800,6 +1013,18 @@ export class DmcChannel {
       dmaHaltAt: this.dmaHaltAt,
       lastDmaCycles: this.lastDmaCycles,
       dmaStallCyclesTotal: this.dmaStallCyclesTotal,
+      currentDmaType: this.currentDmaType,
+      abortPendingAt: this.abortPendingAt,
+      abortedDmaCount: this.abortedDmaCount,
+      unexpectedDmaCount: this.unexpectedDmaCount,
+      lastFetchCycle: this.lastFetchCycle,
+      lastFetchCount: this.lastFetchCount,
+      oamOverlap: this.oamOverlap,
+      oamOverlapExtensions: this.oamOverlapExtensions,
+      oamPostCycles: this.oamPostCycles,
+      lastDmaExtraCycles: this.lastDmaExtraCycles,
+      lastTimerClockCycle: this.lastTimerClockCycle,
+      timerClockCount: this.timerClockCount,
       timerPeriod: this.timer.period,
       timerElapsed: this.timer.elapsed,
     };
@@ -816,6 +1041,18 @@ export class DmcChannel {
     this.dmaHaltAt = state.dmaHaltAt ?? null;
     this.lastDmaCycles = state.lastDmaCycles ?? 0;
     this.dmaStallCyclesTotal = state.dmaStallCyclesTotal ?? 0;
+    this.currentDmaType = state.currentDmaType ?? null;
+    this.abortPendingAt = state.abortPendingAt ?? null;
+    this.abortedDmaCount = state.abortedDmaCount ?? 0;
+    this.unexpectedDmaCount = state.unexpectedDmaCount ?? 0;
+    this.lastFetchCycle = state.lastFetchCycle ?? null;
+    this.lastFetchCount = state.lastFetchCount ?? 0;
+    this.oamOverlap = state.oamOverlap ?? false;
+    this.oamOverlapExtensions = state.oamOverlapExtensions ?? 0;
+    this.oamPostCycles = state.oamPostCycles ?? 0;
+    this.lastDmaExtraCycles = state.lastDmaExtraCycles ?? 0;
+    this.lastTimerClockCycle = state.lastTimerClockCycle ?? null;
+    this.timerClockCount = state.timerClockCount ?? 0;
     this.timer.period = timerPeriod;
     this.timer.elapsed = timerElapsed;
   }
@@ -823,13 +1060,25 @@ export class DmcChannel {
 
 export class Apu {
   /**
-   * @param {{sampleRate?: number, timing?: object, maxBufferedSamples?: number}} [options]
+   * @param {{sampleRate?: number, timing?: object, maxBufferedSamples?: number,
+   *   rcFilter?: boolean|'nes'|'famicom', rcFilterModel?: 'nes'|'famicom',
+   *   dmcStopGlitches?: boolean, dmcLateRevision?: boolean}} [options]
    */
   constructor(options = {}) {
     this.timing = options.timing ?? NTSC_TIMING;
     this.sampleRate = options.sampleRate ?? 44100;
     if (!(this.sampleRate > 0)) throw new RangeError('APU sampleRate must be > 0');
     this.maxBufferedSamples = options.maxBufferedSamples ?? 48000;
+    const filterOption = options.rcFilter ?? true;
+    this.rcFilterEnabled = filterOption !== false;
+    this.rcFilterModel = options.rcFilterModel ?? (filterOption === 'famicom' ? 'famicom' : 'nes');
+    if (this.rcFilterModel !== 'famicom') this.rcFilterModel = 'nes';
+    this.analogFilter = new NesRcFilter(this.sampleRate, this.rcFilterModel);
+    this.dmcStopGlitches = options.dmcStopGlitches !== false;
+    this.dmcLateRevision = options.dmcLateRevision !== false;
+    this.oamDmaActive = false;
+    this.lastRawSample = 0;
+    this.lastOutputSample = 0;
 
     this.clock = new Clock(this.timing.cpuFrequency);
     /** Hook for DMC sample fetches, wired by Nes to the CPU bus. */
@@ -897,6 +1146,10 @@ export class Apu {
     this.frameResetAt = 0;
     this.frameTimerElapsed = 0;
     this.cpuStallCycles = 0;
+    this.oamDmaActive = false;
+    this.lastRawSample = 0;
+    this.lastOutputSample = 0;
+    this.analogFilter.reset();
     this.sampleBuffer.length = 0;
 
     this.freshPulse(this.pulse1);
@@ -966,6 +1219,9 @@ export class Apu {
 
   /** Process DMC events that are already due at the current boundary. */
   serviceDmcAt(now) {
+    if (Number.isFinite(this.dmc.abortPendingAt) && this.dmc.abortPendingAt <= now) {
+      this.dmc.completeAbortedDma(this.dmc.abortPendingAt);
+    }
     if (this.dmc.dmaPending && Number.isFinite(this.dmc.dmaReadyAt) && this.dmc.dmaReadyAt <= now) {
       this.dmc.startDma(this.dmc.dmaReadyAt);
     }
@@ -1003,6 +1259,7 @@ export class Apu {
       consider(this.frameEventAt);
       consider(this.frameIrqPreAt);
       consider(this.frameIrqPostAt);
+      if (Number.isFinite(this.dmc.abortPendingAt)) consider(this.dmc.abortPendingAt);
       if (this.dmc.dmaPending) consider(this.dmc.dmaReadyAt);
       if (this.dmc.dmaActive) consider(this.dmc.dmaFetchAt);
       // Split long steps at the DMC timer so its callback sees the exact cycle.
@@ -1025,6 +1282,9 @@ export class Apu {
         this.resetFrameSequencer(t, (value & 0x80) !== 0, { enablePreIrq: true });
       }
 
+      if (Number.isFinite(this.dmc.abortPendingAt) && this.dmc.abortPendingAt <= t) {
+        this.dmc.completeAbortedDma(this.dmc.abortPendingAt);
+      }
       if (this.dmc.dmaPending && this.dmc.dmaReadyAt <= t) {
         this.dmc.startDma(this.dmc.dmaReadyAt);
       }
@@ -1082,7 +1342,7 @@ export class Apu {
     this.triangle.setEnabled((value & 0x04) !== 0);
     this.noise.setEnabled((value & 0x08) !== 0);
     this.dmc.irqFlag = false; // any write to $4015 clears the DMC IRQ flag
-    this.dmc.setEnabled((value & 0x10) !== 0);
+    this.dmc.setEnabled((value & 0x10) !== 0, this.currentCpuCycle());
   }
 
   /** Value of $4015 without the read side effect (frame IRQ flag stays set). */
@@ -1215,8 +1475,20 @@ export class Apu {
     );
   }
 
+  /**
+   * Produce one output sample: raw nonlinear mixer result followed by the
+   * optional NES/Famicom RC high-pass and low-pass stages.
+   */
+  sample() {
+    const raw = this.mix();
+    this.lastRawSample = raw;
+    const filtered = this.rcFilterEnabled ? this.analogFilter.process(raw) : raw;
+    this.lastOutputSample = filtered;
+    return filtered;
+  }
+
   pushSample() {
-    this.sampleBuffer.push(this.mix());
+    this.sampleBuffer.push(this.sample());
     if (this.sampleBuffer.length > this.maxBufferedSamples) {
       this.sampleBuffer.splice(0, this.sampleBuffer.length - this.maxBufferedSamples);
     }
@@ -1246,6 +1518,11 @@ export class Apu {
       frameTimerPeriod: this.frameTimer.period,
       sampleTimerElapsed: this.sampleTimer.elapsed,
       cpuStallCycles: this.cpuStallCycles,
+      rcFilterEnabled: this.rcFilterEnabled,
+      rcFilterModel: this.rcFilterModel,
+      rcFilter: this.analogFilter.saveState(),
+      lastRawSample: this.lastRawSample,
+      lastOutputSample: this.lastOutputSample,
       getOnEvenCycles: this.getOnEvenCycles,
       pulse1: this.pulse1.saveState(),
       pulse2: this.pulse2.saveState(),
@@ -1267,6 +1544,11 @@ export class Apu {
     this.sampleTimer.elapsed = state.sampleTimerElapsed;
     this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
     this.cpuStallCycles = state.cpuStallCycles ?? 0;
+    if (typeof state.rcFilterEnabled === 'boolean') this.rcFilterEnabled = state.rcFilterEnabled;
+    if (state.rcFilterModel === 'famicom' || state.rcFilterModel === 'nes') this.rcFilterModel = state.rcFilterModel;
+    this.analogFilter.loadState(state.rcFilter);
+    this.lastRawSample = state.lastRawSample ?? 0;
+    this.lastOutputSample = state.lastOutputSample ?? 0;
     if (typeof state.getOnEvenCycles === 'boolean') this.getOnEvenCycles = state.getOnEvenCycles;
     this.pulse1.loadState(state.pulse1);
     this.pulse2.loadState(state.pulse2);

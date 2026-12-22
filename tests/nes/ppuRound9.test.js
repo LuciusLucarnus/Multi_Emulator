@@ -298,8 +298,10 @@ test('PPU Round 9: mid-scanline fine-X, nametable/scroll and mask changes take e
     assert.deepEqual(pixelAt(ppu.framebuffer, 43, 10), paletteRgb(NES_PALETTE_RGB, RED), 'sprite visible before mask write');
     ppu.writeReg(1, 0x0e); // sprites off, background stays on
     ppu.stepDots(9); // dots 45..53 -> x=44..52
-    assert.deepEqual(pixelAt(ppu.framebuffer, 44, 10), paletteRgb(NES_PALETTE_RGB, BLUE), 'sprites disabled at x=44');
-    assert.deepEqual(pixelAt(ppu.framebuffer, 47, 10), paletteRgb(NES_PALETTE_RGB, BLUE));
+    // Rendering toggle bits have a 4-dot delay: dots 45-47 still show the sprite.
+    assert.deepEqual(pixelAt(ppu.framebuffer, 44, 10), paletteRgb(NES_PALETTE_RGB, RED), 'sprite still visible during toggle delay');
+    assert.deepEqual(pixelAt(ppu.framebuffer, 46, 10), paletteRgb(NES_PALETTE_RGB, RED), 'fourth delayed pixel boundary');
+    assert.deepEqual(pixelAt(ppu.framebuffer, 47, 10), paletteRgb(NES_PALETTE_RGB, BLUE), 'sprites disabled after 4 dots');
     assert.deepEqual(pixelAt(ppu.framebuffer, 52, 10), paletteRgb(NES_PALETTE_RGB, BLUE));
     ppu.writeReg(1, 0x1e); // sprites back on at dot 54
     ppu.stepDots(9); // dots 54..62 -> x=53..61

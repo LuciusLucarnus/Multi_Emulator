@@ -115,8 +115,10 @@ test('Sprite-0 timing ROM: generator, header and frame-exact screenshot comparis
   assert.deepEqual(pixelAt(frame6, 4, 20), white, 'top stripe colour 2');
   assert.deepEqual(pixelAt(frame6, 103, 80), red, 'sprite-0 ball pixel at x=103');
   assert.deepEqual(pixelAt(frame6, 96, 80), blue, 'coloured background before sprite-0 hit');
-  assert.deepEqual(pixelAt(frame6, 135, 80), white, 'last coloured stripe pixel before grayscale');
-  assert.deepEqual(pixelAt(frame6, 136, 80), grayBlue, 'row 80 grayscale starts at poll-response dot');
+  assert.deepEqual(pixelAt(frame6, 135, 80), white, 'coloured stripe before the grayscale boundary');
+  assert.deepEqual(pixelAt(frame6, 155, 80), blue, 'coloured background before sprite-0 poll response');
+  assert.deepEqual(pixelAt(frame6, 159, 80), white, 'last coloured stripe pixel before grayscale');
+  assert.deepEqual(pixelAt(frame6, 160, 80), grayBlue, 'row 80 grayscale starts at poll-response dot');
   assert.deepEqual(pixelAt(frame6, 0, 81), white, 'lower field shifted by fine-X 4');
   assert.deepEqual(pixelAt(frame6, 4, 81), grayBlue, 'lower field keeps grayscale and shifted colour 1');
 });

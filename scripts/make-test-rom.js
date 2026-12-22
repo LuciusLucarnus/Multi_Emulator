@@ -37,6 +37,8 @@
  *                               16 KiB PRG banking, fixed last bank, Fire Hawk mirroring
  *   - polycore-sprite0.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: sprite-0 hit
  *                               mid-frame grayscale + X-scroll split for screenshot timing
+ *   - polycore-round11.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: OAMADDR
+ *                               refresh-bug copy and 600 ms PPU open-bus decay self-test
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -3064,6 +3066,200 @@ export function buildMmc5aRom() {
   return buildNes2Mmc5Rom(prg, new Uint8Array(8192), 1, 0x10000);
 }
 
+const ROUND11_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Round 11 diagnostic ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 0 (NROM), 16 KiB PRG, 8 KiB blank CHR
+; - OAMADDR refresh bug: writes OAM row $10 = [Y=20, tile=3, attr=0, X=40,
+;   $F0,$F0,$F0,$F0], keeps OAMADDR=$10 written while rendering is active so
+;   sprite evaluation starts at dot 65 with OAMADDR != 0. On 2C02G/H the
+;   8-byte row at OAMADDR & $F8 is copied over OAM[0..7]. After two frames
+;   rendering is disabled and OAM[0..3] is read back via $2003/$2004.
+; - PPU open-bus decay: latches $FF via $2005 and waits 18 frames (NMI counts
+;   frames without touching PPU registers), reads $2000 -> fresh $FF; latches
+;   $FF again, waits 40 more frames (> 600 ms PPU dots) and reads $2000 -> 0.
+; - Results in zero page:
+;   $00-$03 OAM[0..3] (expect $14,$03,$00,$28), $04 oamRefreshOk ($01),
+;   $05 openBusFresh (expect $FF), $06 openBusDecayed (expect $00), $07 openBusOk ($01)
+; ---------------------------------------------------------------
+.equ PPUCTRL   $2000
+.equ PPUMASK   $2001
+.equ PPUSTATUS $2002
+.equ OAMADDR   $2003
+.equ OAMDATA   $2004
+.equ PPUSCROLL $2005
+.equ frameCounter $10
+.equ targetFrame  $11
+.equ oam0         $00
+.equ oam1         $01
+.equ oam2         $02
+.equ oam3         $03
+.equ oamRefreshOk $04
+.equ openBusFresh $05
+.equ openBusDecayed $06
+.equ openBusOk    $07
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA PPUCTRL
+    STA PPUMASK
+    ; Clear zero page $00-$1F.
+    LDX #$1F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+    ; Wait two vblanks.
+wait1:
+    LDA PPUSTATUS
+    BPL wait1
+wait2:
+    LDA PPUSTATUS
+    BPL wait2
+    ; Fill OAM with hidden sprites ($F0).
+    LDA #$00
+    STA OAMADDR
+    LDX #$00
+    LDA #$F0
+oamClear:
+    STA OAMDATA
+    INX
+    BNE oamClear
+    ; Sprite row $10: Y=20, tile=3, attr=0, X=40, then four hidden slots.
+    LDA #$10
+    STA OAMADDR
+    LDA #20
+    STA OAMDATA
+    LDA #$03
+    STA OAMDATA
+    LDA #$00
+    STA OAMDATA
+    LDA #40
+    STA OAMDATA
+    LDA #$F0
+    STA OAMDATA
+    STA OAMDATA
+    STA OAMDATA
+    STA OAMDATA
+    ; Enable NMI for frame counting and enable rendering.
+    LDA #$80
+    STA PPUCTRL
+    LDA #$1E
+    STA PPUMASK
+    ; Keep OAMADDR nonzero during visible sprite evaluation (dots 65-256)
+    ; until two frames have been rendered.
+renderLoop:
+    LDA #$10
+    STA OAMADDR
+    LDA frameCounter
+    CMP #$02
+    BCC renderLoop
+    ; Turn rendering off (4-dot toggle delay) and wait a few cycles.
+    LDA #$00
+    STA PPUMASK
+    NOP
+    NOP
+    NOP
+    NOP
+    ; Read OAM[0..3] back via OAMADDR/OAMDATA (reads do not auto-increment).
+    LDA #$00
+    STA OAMADDR
+    LDA OAMDATA
+    STA oam0
+    LDA #$01
+    STA OAMADDR
+    LDA OAMDATA
+    STA oam1
+    LDA #$02
+    STA OAMADDR
+    LDA OAMDATA
+    STA oam2
+    LDA #$03
+    STA OAMADDR
+    LDA OAMDATA
+    STA oam3
+    ; Verify refresh-bug copy.
+    LDA oam0
+    CMP #20
+    BNE oamFail
+    LDA oam1
+    CMP #$03
+    BNE oamFail
+    LDA oam2
+    CMP #$00
+    BNE oamFail
+    LDA oam3
+    CMP #40
+    BNE oamFail
+    LDA #$01
+    STA oamRefreshOk
+oamFail:
+    ; Latch $FF on the PPU I/O bus after PPUCTRL writes are done.
+    LDA #$FF
+    STA PPUSCROLL
+    LDA frameCounter
+    CLC
+    ADC #18
+    STA targetFrame
+waitFresh:
+    LDA frameCounter
+    CMP targetFrame
+    BCC waitFresh
+    LDA PPUCTRL
+    STA openBusFresh
+    ; Re-latch $FF and wait 40 more frames (> 600 ms of PPU dots).
+    LDA #$FF
+    STA PPUSCROLL
+    LDA targetFrame
+    CLC
+    ADC #40
+    STA targetFrame
+waitDecayed:
+    LDA frameCounter
+    CMP targetFrame
+    BCC waitDecayed
+    LDA PPUCTRL
+    STA openBusDecayed
+    ; Verify fresh latch still had low bits and decayed latch is 0 in bits 0-4.
+    LDA openBusFresh
+    AND #$1F
+    BEQ obFail
+    LDA openBusDecayed
+    AND #$1F
+    BNE obFail
+    LDA #$01
+    STA openBusOk
+obFail:
+done:
+    JMP done
+
+nmi:
+    INC frameCounter
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word reset
+`;
+
+/** Build the Round 11 diagnostic ROM (NROM, OAMADDR refresh bug + open-bus decay). */
+export function buildRound11Rom() {
+  const { image } = assemble6502(ROUND11_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length > 0x4000) throw new Error(`Round 11 PRG too large: ${image.length} bytes`);
+  const prg = new Uint8Array(0x4000);
+  prg.fill(0xff);
+  prg.set(image);
+  return buildInesRom(prg, new Uint8Array(8192), 0, true);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -3084,6 +3280,7 @@ if (isMain) {
     ['polycore-gxrom.nes', buildGxromRom()],
     ['polycore-camerica.nes', buildCamericaRom()],
     ['polycore-sprite0.nes', buildSprite0Rom()],
+    ['polycore-round11.nes', buildRound11Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

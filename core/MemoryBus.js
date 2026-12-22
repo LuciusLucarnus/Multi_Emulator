@@ -6,6 +6,14 @@
  * `offset` is the address relative to the start of the mapped range,
  * `address` is the full (unmasked) address.
  */
+/**
+ * Open-bus voltage decay window: about 600 ms of CPU time without a bus
+ * access. The CPU clock is 1.789773 MHz on NTSC, so 600 ms is ~1,073,864
+ * CPU cycles; after this window the floating data bus is read as 0.
+ */
+export const OPEN_BUS_DECAY_MS = 600;
+export const OPEN_BUS_DECAY_CYCLES = Math.round((OPEN_BUS_DECAY_MS / 1000) * 1789773);
+
 export class MemoryBus {
   /**
    * @param {number} size total addressable size in bytes (e.g. 0x10000 for a 64 KiB bus)
@@ -17,7 +25,43 @@ export class MemoryBus {
     this.size = size;
     /** @type {{start:number, end:number, device:object, name:string}[]} */
     this.regions = [];
-    this.openBusValue = 0;
+    this._openBusValue = 0;
+    this.openBusDecayCycles = 0;
+  }
+
+  /** Current CPU open-bus byte. */
+  get openBusValue() {
+    return this._openBusValue;
+  }
+
+  /** Loading any byte onto the CPU data bus refreshes the open-bus latch. */
+  set openBusValue(value) {
+    this._openBusValue = value & 0xff;
+    this.openBusDecayCycles = 0;
+  }
+
+  /** Load a value onto the bus and restart its decay window. */
+  refreshOpenBus(value) {
+    this.openBusValue = value & 0xff;
+  }
+
+  /**
+   * Advance the open-bus decay timer by CPU cycles. Without a bus access for
+   * OPEN_BUS_DECAY_CYCLES the floating value becomes 0. Accesses refresh the
+   * latch automatically via the openBusValue setter.
+   */
+  stepOpenBusDecay(cycles = 1) {
+    const amount = Number(cycles);
+    if (!(amount > 0)) return;
+    if (this._openBusValue === 0) {
+      this.openBusDecayCycles = 0;
+      return;
+    }
+    this.openBusDecayCycles += amount;
+    if (this.openBusDecayCycles >= OPEN_BUS_DECAY_CYCLES) {
+      this._openBusValue = 0;
+      this.openBusDecayCycles = 0;
+    }
   }
 
   /**
@@ -58,7 +102,10 @@ export class MemoryBus {
   read8(address) {
     address = address & (this.size - 1 >= 0xffff ? 0xffff : this.size - 1);
     const region = this.findRegion(address);
-    if (!region || typeof region.device.read !== 'function') return this.openBusValue;
+    if (!region || typeof region.device.read !== 'function') {
+      this.refreshOpenBus(this._openBusValue);
+      return this._openBusValue;
+    }
     const value = region.device.read(address - region.start, address) & 0xff;
     this.openBusValue = value;
     return value;
