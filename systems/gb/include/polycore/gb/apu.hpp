@@ -65,6 +65,7 @@ public:
     uint8_t channel_digital(int index) const;
     uint8_t wave_position() const { return ch3_.pos; }
     uint8_t wave_sample() const { return ch3_.sample; }
+    uint16_t noise_lfsr() const { return ch4_.lfsr; }
     int channel_timer(int index) const {
         if (index == 0) return ch1_.timer;
         if (index == 1) return ch2_.timer;

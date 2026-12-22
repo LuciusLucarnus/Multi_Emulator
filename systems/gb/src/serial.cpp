@@ -17,6 +17,7 @@ void Serial::reset() {
 }
 
 void Serial::connect(Serial* peer) {
+    if (peer == this) peer = nullptr;
     if (peer_ == peer) return;
     disconnect();
     if (!peer) return;

@@ -454,19 +454,24 @@ void APU::sweep_calculate() {
     } else {
         new_freq = ch1_.sweep_shadow + delta;
     }
+    // Overflow check always runs, even with individual step 0. With step 0
+    // the new frequency is discarded (not written back) when it fits; only
+    // the overflow check has an effect.
     if (new_freq > 2047) {
         ch1_.on = 0;
         return;
     }
+    if (step == 0) return;
     if (new_freq < 0) new_freq = 0;
     ch1_.sweep_shadow = new_freq;
     ch1_.freq = new_freq;
     nr_[3] = uint8_t(new_freq & 0xFF);
     nr_[4] = uint8_t((nr_[4] & ~0x07) | ((new_freq >> 8) & 0x07));
-    if (!negate) {
-        const int next = new_freq + (new_freq >> step);
-        if (next > 2047) ch1_.on = 0;
-    }
+    // Immediate second overflow check using the new shadow value; its result
+    // is not written back.
+    const int delta2 = new_freq >> step;
+    const int next = negate ? new_freq - delta2 : new_freq + delta2;
+    if (next > 2047) ch1_.on = 0;
 }
 
 void APU::trigger_wave() {
@@ -645,7 +650,9 @@ uint8_t APU::channel_digital(int index) const {
         case 2:
             return wave_digital();
         case 3:
-            return (ch4_.lfsr & 1) ? 0 : ch4_.volume;
+            // Pan Docs: if the bit shifted out is a 0 the channel emits 0,
+            // otherwise it emits the current volume (bit 0 is not inverted).
+            return (ch4_.lfsr & 1) ? ch4_.volume : 0;
         default:
             return 0;
     }
@@ -665,8 +672,11 @@ void APU::mix_cycle(int32_t& left, int32_t& right) const {
     left = 0;
     right = 0;
     if (!powered_) return;
+    const bool dac[4] = {ch1_.dac != 0, ch2_.dac != 0, ch3_.dac != 0, ch4_.dac != 0};
     for (int i = 0; i < 4; ++i) {
-        add_channel(i, channel_enabled(i), channel_digital(i), left, right);
+        if (!dac[i]) continue;
+        const int digital = channel_enabled(i) ? int(channel_digital(i)) : 0;
+        add_channel(i, true, digital, left, right);
     }
     const int vol_l = ((nr_[0x14] >> 4) & 7) + 1;
     const int vol_r = (nr_[0x14] & 7) + 1;
@@ -708,26 +718,31 @@ void APU::tick(int base_cycles) {
             dac_on = ch1_.dac || ch2_.dac || ch3_.dac || ch4_.dac;
             // Inline linear-DAC mix for the four channels (same math as
             // mix_cycle/add_channel: digital 0..15 -> analog +15..-15).
-            if (ch1_.on) {
-                const int32_t analog = 15 - 2 * int32_t(duty1[ch1_.duty_pos] ? ch1_.volume : 0);
+            // Each enabled DAC is always in the mixer; an inactive channel
+            // emits digital 0 (analog +15) until the HPF removes the DC.
+            if (ch1_.dac) {
+                const int32_t digital = ch1_.on ? (duty1[ch1_.duty_pos] ? ch1_.volume : 0) : 0;
+                const int32_t analog = 15 - 2 * digital;
                 if (pan & 0x10) l += analog;
                 if (pan & 0x01) r += analog;
             }
-            if (ch2_.on) {
-                const int32_t analog = 15 - 2 * int32_t(duty2[ch2_.duty_pos] ? ch2_.volume : 0);
+            if (ch2_.dac) {
+                const int32_t digital = ch2_.on ? (duty2[ch2_.duty_pos] ? ch2_.volume : 0) : 0;
+                const int32_t analog = 15 - 2 * digital;
                 if (pan & 0x20) l += analog;
                 if (pan & 0x02) r += analog;
             }
-            if (ch3_.on) {
-                const int digital = wave_code == 1 ? ch3_.sample
+            if (ch3_.dac) {
+                const int digital = ch3_.on ? (wave_code == 1 ? ch3_.sample
                                     : wave_code == 2 ? (ch3_.sample >> 1)
-                                    : wave_code == 3 ? (ch3_.sample >> 2) : 0;
+                                    : wave_code == 3 ? (ch3_.sample >> 2) : 0) : 0;
                 const int32_t analog = 15 - 2 * digital;
                 if (pan & 0x40) l += analog;
                 if (pan & 0x04) r += analog;
             }
-            if (ch4_.on) {
-                const int32_t analog = 15 - 2 * int32_t((ch4_.lfsr & 1) ? 0 : ch4_.volume);
+            if (ch4_.dac) {
+                const int32_t digital = ch4_.on ? int32_t((ch4_.lfsr & 1) ? ch4_.volume : 0) : 0;
+                const int32_t analog = 15 - 2 * digital;
                 if (pan & 0x80) l += analog;
                 if (pan & 0x08) r += analog;
             }

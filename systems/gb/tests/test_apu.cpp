@@ -1062,7 +1062,11 @@ GB_TEST(apu_mixer_reference_values) {
         if (l < min_v) min_v = l;
         if (l > max_v) max_v = l;
     }
-    CHECK(min_v < -8000 && min_v >= -2 * kFull);  // LFSR clocks keep bit 0 at 0
+    // LFSR resets to 0 on trigger: bit 0 = 0 emits digital 0 -> analog +15
+    // (first samples are full positive), later ones swing negative.
+    CHECK(int(ch4.samples()[0]) > 8000);
+    CHECK(min_v < -5000 && min_v >= -2 * kFull);
+    CHECK(max_v > 8000 && max_v <= 2 * kFull);
     for (int i = 0; i < 2000; ++i) {
         const uint8_t d = ch4.channel_digital(3);
         if (d == 15) saw_on = true;
