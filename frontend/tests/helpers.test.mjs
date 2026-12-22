@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { bytesToBase64, base64ToBytes, fnv1a32, hashHex } from '../src/bytes.js';
-import { SYSTEMS, PHASES, SYSTEMS_BY_ID, DEFAULT_SYSTEM_ID, findSystem, allRomExtensions, detectSystemByFilename } from '../src/systems.js';
+import { SYSTEMS, PHASES, SYSTEMS_BY_ID, DEFAULT_SYSTEM_ID, findSystem, allRomExtensions, detectSystemByFilename, resolveRomSystem } from '../src/systems.js';
 import { defaultSettings, sanitizeSettings, SettingsStore } from '../src/settings.js';
 import { DEFAULT_KEYMAP, DEFAULT_GAMEPAD_MAP } from '../src/input.js';
 import { AudioEngine } from '../src/audio.js';
@@ -104,6 +104,22 @@ test('allRomExtensions lists every declared extension sorted and unique', () => 
   }
 });
 
+test('resolveRomSystem upgrades CGB-flagged .gb images to GBC and leaves DMG or other systems alone', () => {
+  const gb = findSystem('gb');
+  const cgbRom = new Uint8Array(0x150);
+  cgbRom[0x143] = 0x80;
+  assert.equal(resolveRomSystem(gb, cgbRom).id, 'gbc');
+  const onlyCgbRom = new Uint8Array(0x150);
+  onlyCgbRom[0x143] = 0xc0; // CGB-only cartridge
+  assert.equal(resolveRomSystem(gb, onlyCgbRom).id, 'gbc');
+  const dmgRom = new Uint8Array(0x150);
+  dmgRom[0x143] = 0x00;
+  assert.equal(resolveRomSystem(gb, dmgRom).id, 'gb');
+  assert.equal(resolveRomSystem(gb, new Uint8Array(0x100)).id, 'gb');
+  assert.equal(resolveRomSystem(gb, null).id, 'gb');
+  assert.equal(resolveRomSystem(findSystem('sms'), cgbRom).id, 'sms');
+});
+
 test('detectSystemByFilename maps unambiguous extensions and ignores ambiguous ones', () => {
   const cases = [
     ['Super Mario.nes', 'nes'],
@@ -152,6 +168,15 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(base.muted, false);
   assert.equal(base.debuggerOpen, null);
   assert.equal(base.slot, 0);
+  assert.equal(base.pal, false);
+  assert.equal(base.sms1Quirks, false);
+  assert.equal(base.lcdGhosting, false);
+  assert.equal(base.ghostStrength, 0.25);
+  assert.equal(base.threeDGlasses, false);
+  assert.equal(base.lightgunEnabled, false);
+  assert.equal(base.lightgunX, 120);
+  assert.equal(base.lightgunY, 80);
+  assert.equal(base.gbColorCorrection, false);
   assert.deepEqual(base.keyMap, { ...DEFAULT_KEYMAP });
   assert.deepEqual(base.padMap, { ...DEFAULT_GAMEPAD_MAP });
   // Mutating a returned object does not affect the next call.
@@ -170,6 +195,15 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
     muted: true,
     debuggerOpen: true,
     slot: 2,
+    pal: true,
+    sms1Quirks: true,
+    lcdGhosting: true,
+    ghostStrength: 0.4,
+    threeDGlasses: true,
+    lightgunEnabled: true,
+    lightgunX: 200,
+    lightgunY: 150,
+    gbColorCorrection: true,
     keyMap: { a: 'KeyK' },
     padMap: { a: 7 },
     unknownField: 'ignored',
@@ -179,6 +213,15 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(clean.muted, true);
   assert.equal(clean.debuggerOpen, true);
   assert.equal(clean.slot, 2);
+  assert.equal(clean.pal, true);
+  assert.equal(clean.sms1Quirks, true);
+  assert.equal(clean.lcdGhosting, true);
+  assert.equal(clean.ghostStrength, 0.4);
+  assert.equal(clean.threeDGlasses, true);
+  assert.equal(clean.lightgunEnabled, true);
+  assert.equal(clean.lightgunX, 200);
+  assert.equal(clean.lightgunY, 150);
+  assert.equal(clean.gbColorCorrection, true);
   assert.equal(clean.keyMap.a, 'KeyK');
   assert.equal(clean.keyMap.b, 'KeyZ');
   assert.equal(clean.padMap.a, 7);
@@ -199,6 +242,23 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(sanitizeSettings({ slot: 4 }).slot, 0);
   assert.equal(sanitizeSettings({ slot: 3 }).slot, 3);
   assert.equal(sanitizeSettings({ system: '__proto__' }).system, 'nes');
+
+  // Console options: wrong types fall back to defaults, numbers clamp/validate.
+  const badOpts = sanitizeSettings({
+    pal: 'yes', sms1Quirks: 1, lcdGhosting: 'x', ghostStrength: 2, threeDGlasses: 0,
+    lightgunEnabled: 'x', lightgunX: 300, lightgunY: -5, gbColorCorrection: 'y',
+  });
+  assert.equal(badOpts.pal, false);
+  assert.equal(badOpts.sms1Quirks, false);
+  assert.equal(badOpts.lcdGhosting, false);
+  assert.equal(badOpts.ghostStrength, 1);
+  assert.equal(badOpts.threeDGlasses, false);
+  assert.equal(badOpts.lightgunEnabled, false);
+  assert.equal(badOpts.lightgunX, 120);
+  assert.equal(badOpts.lightgunY, 80);
+  assert.equal(badOpts.gbColorCorrection, false);
+  assert.equal(sanitizeSettings({ ghostStrength: -1 }).ghostStrength, 0);
+  assert.equal(sanitizeSettings({ ghostStrength: Number.NaN }).ghostStrength, 0.25);
 });
 
 test('SettingsStore persists updates, survives corrupt data and blocked storage', () => {

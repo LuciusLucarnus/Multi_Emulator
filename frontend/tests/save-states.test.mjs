@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { SaveStateStore, SaveStateError, SLOT_COUNT, SAVE_PREFIX } from '../src/save-states.js';
+import { SaveStateStore, SaveStateError, SLOT_COUNT, SAVE_PREFIX, SAVE_STATE_VERSIONS, saveStateVersionLabel } from '../src/save-states.js';
 import { createMemoryStorage } from '../src/storage.js';
 
 const sampleState = () => ({ format: 'test-state', version: 1, system: 'nes', regs: { A: 1 }, ram: 'AAAA' });
@@ -9,6 +9,16 @@ const sampleState = () => ({ format: 'test-state', version: 1, system: 'nes', re
 test('constants match the UI contract', () => {
   assert.equal(SLOT_COUNT, 4);
   assert.equal(SAVE_PREFIX, 'polycore.v1.state');
+});
+
+test('save-state version labels distinguish GB v5 from SMS/GG v3', () => {
+  assert.deepEqual(SAVE_STATE_VERSIONS, { gb: 5, gbc: 5, sms: 3, gg: 3 });
+  assert.equal(saveStateVersionLabel('gb'), 'Save states v5');
+  assert.equal(saveStateVersionLabel('gbc'), 'Save states v5');
+  assert.equal(saveStateVersionLabel('sms'), 'Save states v3');
+  assert.equal(saveStateVersionLabel('gg'), 'Save states v3');
+  assert.equal(saveStateVersionLabel('nes'), '');
+  assert.equal(saveStateVersionLabel(null), '');
 });
 
 test('save, load, inspect, list, count and delete work per system', () => {

@@ -125,9 +125,15 @@ export function gbSystemRows(gfx) {
     ? `${k.currentSpeed ? 'double speed (KEY1.7 = 1)' : 'normal speed (KEY1.7 = 0)'} · prepare ${k.prepare ? 'armed' : 'clear'}`
     : 'DMG: KEY1 reads $FF';
   const stateVersion = Number.isFinite(gfx.version) ? gfx.version : 5;
+  const doubleSpeed = !!(k.currentSpeed || gfx.doubleSpeed);
+  const colorCorrection = gfx.colorCorrection === true;
   const rows = [
     ['Mapper', mapper.name, `ROM info · id ${mapper.id} · ${flags.join(' · ')}`],
-    ['Save state', `v${stateVersion} · PGB1`, `format ${gfx.format || 'pgb5'} · PGB1 core blob, JSON envelope v${stateVersion} · legacy v1–v4 blobs are converted on load`],
+    ['Save state', `v${stateVersion} · PGB1`, `format ${gfx.format || 'pgb5'} · core blob version ${stateVersion} · JSON envelope v${stateVersion} · legacy v1–v4 blobs are converted on load`],
+    ['Speed', doubleSpeed ? 'Double Speed' : 'Normal Speed', k.cgb
+      ? `CGB double-speed mode ${doubleSpeed ? 'active (CGB 2×)' : 'inactive'} · KEY1.7 = ${doubleSpeed ? 1 : 0}`
+      : 'DMG has no double-speed mode'],
+    ['Color correction', colorCorrection ? 'on' : 'off', 'GBC LCD color correction (R\'=(26R+4G+2B)>>5, G\'=(24G+8B)>>5, B\'=(16G+16B)>>5) · host option, standard off, not part of save states'],
     ['Rumble', rumbleText, rumbleDesc],
     ['KEY1', `$${hex2(k.value)}`, keyDesc],
   ];

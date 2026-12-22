@@ -13,8 +13,8 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 **Phase 1, klassisch**
 
 - NES – **Runde 8 fertig** (siehe Status)
-- Game Boy / Game Boy Color – **Runde 10 fertig** (echter WASM-Kern, DMG/CGB, MBC1/MBC2/MBC3/MBC5/MBC6/MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7, Camera, SGB, Rumble, IR, Save-State v5 mit Konverter v1–v4, Debugger; siehe Status)
-- Master System / Game Gear – **Runde 5 (Kern) / Runde 11 (Frontend) fertig** (hardwarenaher eigener JS-Kern, im Frontend registriert, Debugger-Tabs inkl. System-Tab, GG-Stereo, Link-Kabel, Testseite; siehe Status)
+- Game Boy / Game Boy Color – **Runde 11 fertig** (echter WASM-Kern, DMG/CGB, MBC1/MBC2/MBC3/MBC5/MBC6/MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7, Camera, SGB, Rumble, IR, GBC-Farbkorrektur, Doppeltempo, HDMA, Save-State v5 mit Konverter v1–v4, Debugger; siehe Status)
+- Master System / Game Gear – **Runde 5 (Kern) / Runde 12 (Frontend) fertig** (hardwarenaher eigener JS-Kern, im Frontend registriert, Debugger-Tabs inkl. System-Tab, Live-Optionen im Controls-Dialog, GG-Stereo, Link-Kabel mit Statistik-Reset, Testseite; siehe Status)
 - SNES
 - Game Boy Advance
 
@@ -47,6 +47,20 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 - Nintendo Switch
 
 Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste der fertigen Systeme, wenn seine Tests laufen.
+
+## Status – Runde 12 (Konsolen-Optionen, GB-Farbkorrektur/Double Speed, Save-State-Versionen & Link-Feinschliff)
+
+Runde 12 baut auf `main` (Basis `904f698`) auf. Der Game-Boy-Kern Runde 11 (`88e9afd`: GBC-Farbkorrektur, Doppeltempo, HDMA-Härtung, CGB-Priorität, Post-Boot-Register) ist gemergt; beim Abschluss wurden außerdem NES Runde 7 (`f32314b`: hardwarenäherer APU, DMC-DMA, Mixer, APU-Timing-ROM) und der auf `main` liegende NES-Runde-8-Stand (`b2ee9c2`: MMC5) konfliktfrei übernommen. `systems/`, `core/`, `tests/nes/`, `tests/gb/` und `tests/sms/` blieben in Runde 12 unantastbar; keine fremden ROMs.
+
+**Controls-Dialog:** Neuer Abschnitt **Console options** mit Schaltern für PAL/NTSC (313/262 Zeilen), SMS1-Quirks, GG-Ghosting samt Stärke-Slider (0–1, Live-Anzeige), 3D-Brille, Lightgun samt X/Y-Koordinaten (0–255 / 0–240) und GBC-Farbkorrektur (Standard aus). Alle Werte liegen im `SettingsStore` (`pal`, `sms1Quirks`, `lcdGhosting`, `ghostStrength`, `threeDGlasses`, `lightgunEnabled`, `lightgunX`, `lightgunY`, `gbColorCorrection`) und werden beim Anlegen eines Kerns an Haupt- und Link-Partner-Kern übergeben. Änderungen wirken live auf den laufenden Kern: `SmsAdapter.applyOptions`/`setRegion`/`setPal`/`setSms1Quirks`/`setLcdGhosting` aktualisieren Region, CPU-Takt, VDP-Geometrie, Quirks, Ghosting-Puffer, 3D-Brille und Lightgun ohne ROM-Neuladen (Kern-Objekt, ROM-Hash und Frame-Zähler bleiben stehen); `GbAdapter.setColorCorrection` schaltet die Farbkorrektur live. **Reset to defaults** setzt die Optionen zurück.
+
+**Game Boy / Game Boy Color:** Der GB-Adapter bindet neu `gb_set_color_correction`/`gb_color_correction` an (`colorCorrection`-Option, `setColorCorrection(enabled)`, Getter); nach `create`/`loadROM`/`reset`/`loadState` wird die Host-Option erneut angewandt, sie steckt nicht im Save-State. Die Farbkorrektur wirkt nur auf CGB/CGB-Kompatibilität (`R'=(26R+4G+2B)>>5`, `G'=(24G+8B)>>5`, `B'=(16G+16B)>>5`), DMG bleibt unverändert. Der System-Tab zeigt die neuen Zeilen **Speed** (`Double Speed`/`Normal Speed`) und **Color correction** (`on`/`off`, Standard aus). CGB-fähige `.gb`-Dateien (Header-Bit 0x0143 Bit 7) werden auf den GBC-Pfad aufgelöst, damit z. B. `double_speed_test.gb` im Hauptprogramm wirklich im CGB-Doppeltempo läuft und `Double Speed` anzeigt. Der v1–v4→v5-Save-State-Konverter des neuen WASM-Builds ist über die bestehenden Adapter-/Kern-Tests abgedeckt (v1/v3-Legacy-Blobs, Envelope v1–v4, Checksumme).
+
+**Save-State-Versionen im UI:** Zentrale Tabelle `SAVE_STATE_VERSIONS = { gb: 5, gbc: 5, sms: 3, gg: 3 }` und `saveStateVersionLabel()` in `save-states.js`. Der Save-States-Hinweis zeigt für GB/GBC `Save states v5`, für SMS/GG `Save states v3`. Der GB-System-Tab führt `Save state: v5 · PGB1` (Core-Blob v5, JSON-Envelope v5, Legacy-Konverter), der SMS/GG-System-Tab die Zeile `Save state: v3 · SMS/GG` (`polycore-sms-state`, JSON-Envelope v1, Core-Blob v3); Snapshots tragen dazu `saveState: { format: 'polycore-sms-state', envelopeVersion: 1, coreVersion: 3 }`. Beide Hinweise stehen sauber nebeneinander, ohne gemeinsame Versionsnummer.
+
+**Link-Panel & UX:** Im Link-Panel gibt es die neue Reihe **SMS/GG ROMs** mit den fünf Test-ROMs `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`, `polycore-gg-sound.gg`, `polycore-sms-psg-ramp.sms` und `polycore-mapper-test.sms`; die Schnellwahl lädt sie über `_startTestRom` auf Haupt- oder Partner-Konsole (Zielsystem per Endung, volle Breite für lesbare Namen). `LinkCable.resetStats()` setzt die Statistik auf null und merkt sich die absoluten SMS/GG-TX/RX-Zähler als Baseline, sodass alte Transfers nicht erneut zählen und neue ab 1 zählen; der Knopf **Reset stats** im Link-Footer setzt die Anzeige ohne Trennen der Verbindung zurück. `frontend/gg-test.html` wendet PAL, SMS1-Quirks, Ghosting samt Stärke und 3D-Brille jetzt live über `applyOptions` an, statt das ROM neu zu booten.
+
+**Tests:** 535 Tests im Root-Lauf (davon 231 Frontend-/Debugger-Tests; inkl. NES Runde 7/8 nach dem Merge), alle grün. `npm test --prefix frontend`: 231 Tests, alle grün. `npm run build`: 141 Dateien, 15970.8 KiB. Browser-Prüfung mit Chromium-Screenshots unter `out/round12-*.png`: Controls-Dialog mit allen Optionen, GG-System-Tab mit PAL/Quirks/Ghosting 0.50/3D/Lightgun und `Save state v3 · SMS/GG`, Link-Panel mit den fünf SMS/GG-ROMs und Reset-Statistik (GG-Transfer 1/0 bzw. 0/1 → 0/0), GBC-System-Tab mit `Speed`, `Color correction on` und `v5 · PGB1` samt Shelf-Hinweis `Save states v5`, `double_speed_test.gb` mit `Double Speed` (CGB 2×), `gg-test.html` mit live umgeschaltetem PAL/313 Zeilen/Quirks/Ghosting 0.50/3D ohne ROM-Neuladen. Offen bleiben nur die dokumentierten Kerngrenzen (u. a. Z80-undocumented-Opcodes, NES-MMC5-Näherungen) und der von Runde 12 nicht angetastete Core-Code.
 
 ## Status – Runde 8 (NES: MMC5-Mapper 5 mit PRG-/CHR-Banking, ExRAM, IRQ, PCM, Split & Test-ROM)
 

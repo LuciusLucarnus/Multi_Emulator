@@ -61,14 +61,21 @@ PAL, `sms1Quirks`, 224/240-line modes with dynamic framebuffer resizing,
 and `psgNonlinearDac`, GG serial and link state, input including SMS Pause and
 GG Start NMI edges, save-state envelope v1 with model/length validation,
 side-effect-free graphics/debug snapshots including link/lightgun/3D and
-per-channel PSG levels, breakpoints/stepping, Z80 disassembler, registry
-entries), the
+per-channel PSG levels, round-12 live options (`setRegion`/`setPal`,
+`setSms1Quirks`, `setLcdGhosting`, `applyOptions`) without ROM reload and
+lightgun restore after reset, breakpoints/stepping, Z80 disassembler,
+registry entries), GB GBC colour correction (default off, live toggle,
+CGB-only pixel differences, DMG unaffected, kept across reset/loadROM, not
+in save states, legacy v1–v4 blob converter), the
 link cable (`LinkCable`: coupling, lockstep frames, partner input mask,
 transfer stats, two coupled SMS/GG adapters with serial send/receive
-counters), the Mock-8 CPU/audio/renderer/save
+counters, `resetStats()` with absolute-counter baseline), the Mock-8
+CPU/audio/renderer/save
 states/disassembler, the demo ROM assembler and program, display sizing, input
-mapping, save-state storage, settings, the audio engine wrapper and the
-debugger format, NES graphics helpers (including tilemap rendering),
+mapping, save-state storage, save-state version labels (GB v5 / SMS/GG v3), settings
+(incl. console option defaults, clamps and invalid-value fallbacks),
+`resolveRomSystem` (CGB-flagged `.gb` -> GBC), the audio engine wrapper and
+the debugger format, NES graphics helpers (including tilemap rendering),
 GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD incl. PPU pipeline, serial,
 audio, system/ROM-info plus save-state version, SGB, IR, MBC6, MBC7 and
 Camera rows, and camera pixel conversion) and SMS/GG helpers (SMS/GG CRAM colours,
@@ -106,6 +113,11 @@ headless browser; see "Verified" below.
   scale when it fits, `image-rendering: pixelated`).
 - Keyboard and gamepad input with remapping (Controls dialog), swap on
   conflict, gamepad axis d-pad, stored in localStorage.
+- **Console options** in the Controls dialog: PAL/NTSC, SMS1 quirks, GG
+  ghosting with strength slider, 3D glasses, lightgun X/Y and GBC colour
+  correction (default off). They are saved in settings, passed to main and
+  link-partner cores, applied live without reloading the ROM (same core
+  object/frame counter) and reset by **Reset to defaults**.
 - Pause / step frame / reset, plus save states (4 slots per system with
   thumbnails, load/save/delete, F5/F8 quick keys) in localStorage. NES states
   store the framebuffer compactly as NES palette indices with run-length
@@ -119,7 +131,8 @@ headless browser; see "Verified" below.
   v1–v4 and core blobs v1–v4 are accepted: the core verifies the checksum
   first and converts the legacy layout to v5; corrupt or incompatible blobs
   are rejected without changing the running machine. The shelf hint names
-  `Save states v5` and old slots are no longer marked incompatible.
+  `Save states v5` (GB/GBC) or `Save states v3` (SMS/GG) via
+  `saveStateVersionLabel()`; old GB slots are no longer marked incompatible.
   SMS/GG states use the versioned envelope `{ format: 'polycore-sms-state',
   version: 1, model, core: Sms.saveState() }`; `loadState` validates format,
   version, model and array lengths before touching the core and keeps the
@@ -157,19 +170,28 @@ headless browser; see "Verified" below.
   link resets both cores together; the partner canvas resizes to 256×192
   (SMS) or 160×144 (GG), and the stats line always shows sent/received bytes
   per side plus the last bytes. Counters are read from the adapters through
-  `LinkCable.syncSerialStats()` without double counting.
+  `LinkCable.syncSerialStats()` without double counting. The **SMS/GG ROMs**
+  quick row loads `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`,
+  `polycore-gg-sound.gg`, `polycore-sms-psg-ramp.sms` and
+  `polycore-mapper-test.sms`; **Reset stats** re-bases the absolute SMS/GG
+  counters (`LinkCable.resetStats()`) without disconnecting.
 - SMS/GG audio and debugger: Game Gear stereo is kept as separate left and
   right channels (`AudioEngine.pushStereo`), never averaged to mono; the PSG
   debug tab lists left/right levels for every channel plus mix, DAC curve and
   low-pass. The SMS/GG debugger also has a **System** tab with VDP mode
   (192/224/240), PAL/NTSC, SMS1 quirks, GG ghosting and strength, link cable
-  status, lightgun coordinates and 3D glasses state; long labels wrap.
+  status, lightgun coordinates, 3D glasses state and `Save state v3 · SMS/GG`;
+  the GB System tab adds **Speed** (`Double Speed`/`Normal Speed`), **Color
+  correction** (`on`/`off`, default off) and `Save state v5 · PGB1`. Long
+  labels wrap.
 - SMS/GG test page: `gg-test.html` is a standalone smoke-test page with
   buttons for `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`,
   `polycore-gg-sound.gg`, `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms`
   (plus the SMS/GG demos), options for PAL, SMS1 quirks, GG ghosting +
   strength, 3D glasses and lightgun, and a status block with VDP geometry,
   PSG per-channel levels, L/R mix, DAC curve, low-pass and link state.
+  PAL/quirks/ghosting/strength/3D changes apply live through
+  `SmsAdapter.applyOptions` without booting or reloading the ROM.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
@@ -310,6 +332,43 @@ debugger/
 
 ## Verified
 
+- Round 12: `npm test --prefix frontend`: 231 tests, all passing (Node 24, no
+  packages). Root `npm test`: 535 tests, all passing (NES round 7/8 merged
+  from `main`, GB/GBC, SMS/GG, shared core, frontend and debugger).
+  `npm run build` succeeds (141 files, 15970.8 KiB). Browser check with real
+  Chromium screenshots (saved under `out/`):
+  - **Controls dialog** (`out/round12-controls-options.png`): Console options
+    showed PAL (313 lines), SMS1 quirks, GG ghosting, Strength 0.25, 3D
+    glasses, Lightgun X/Y and GBC color correction (standard off). Clicking
+    PAL/quirks/ghosting (strength 0.50)/3D/lightgun (X=100, Y=120) kept the
+    same SMS adapter object and ROM hash; the live snapshot reported
+    region `pal`, 313 lines, quirks on, ghosting 0.50, 3D connected and
+    lightgun `{x:100, y:120}`; values persisted in settings.
+  - **GG System tab** (`out/round12-gg-system.png`,
+    `out/round12-gg-system-options.png`): showed `PAL`, `313 lines/frame`,
+    `SMS1 quirks on`, `GG ghosting on · strength 0.50`, `Lightgun X 100 ·
+    Y 120 · P1`, `3D glasses on` and `Save state v3 · SMS/GG`
+    (`polycore-sms-state · JSON envelope v1 · core blob version 3`).
+  - **Link panel** (`out/round12-link-smsgg-roms.png`): the SMS/GG ROMs row
+    listed all five required ROMs in full; clicking `polycore-sms-vdp.sms`
+    loaded it on the SMS core, `polycore-gg-sound.gg` switched to GG, **Same
+    ROM** created the partner and **Link starten** connected; a GG UART byte
+    showed `main: 1 sent / 0 received · partner: 0 sent / 1 received` and
+    clicking **Reset stats** reset the line to `0 sent / 0 received` while
+    staying connected.
+  - **GBC System + shelf** (`out/round12-gbc-shelf.png`): toggling GBC color
+    correction live on `cgb_basic.gb` gave `Color correction on`,
+    `Save state v5 · PGB1`, `Speed Normal Speed`, and the Save states panel
+    showed `Save states v5 · Stored in this browser`.
+  - **GB double speed** (`out/round12-gb-double-speed.png`):
+    `double_speed_test.gb` loaded from the link quick grid as GBC (CGB header
+    flag), ran with `KEY1 $FE`, `MODE CGB 2×` and System rows `Speed Double
+    Speed`, `Color correction on`, `Save state v5 · PGB1`.
+  - **`gg-test.html`** (`out/round12-gg-test-live.png`): `polycore-gg-sound.gg`
+    stayed on the same core object while PAL, SMS1 quirks, ghosting
+    (strength 0.50) and 3D glasses were toggled; the status block updated to
+    `region: PAL`, `313 lines/frame`, `SMS1 quirks on`, `ghosting on 0.50`,
+    `3D glasses on` without a ROM reload.
 - Round 11: `npm test --prefix frontend`: 227 tests, all passing (Node 24, no
   packages). Root `npm test`: 506 tests, all passing (NES incl. round 6 after
   the merge, GB/GBC, SMS/GG core tests incl. SMS/GG round 4/5, shared core,

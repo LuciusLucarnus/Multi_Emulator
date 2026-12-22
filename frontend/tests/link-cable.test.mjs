@@ -220,6 +220,24 @@ test('LinkCable couples two Game Gear adapters and reports send/receive counters
   assert.equal(link.stats.lastFromMain.received, 0x3c);
   assert.equal(link.stats.lastFromPartner.sent, 0x3c);
 
+  // Round 12: reset stats re-bases the absolute adapter counters, so no old
+  // transfer is counted again and the next transfer counts from 1.
+  link.resetStats();
+  assert.deepEqual(link.stats, createEmptyLinkStats());
+  for (let i = 0; i < 2; i++) link.runFramePair(0, () => main.runFrame(0));
+  assert.deepEqual(link.stats, createEmptyLinkStats());
+  assert.equal(partner.sms.ioRead(0x04), 0xa5, 'consume the old RX byte before the new transfer');
+  main.sms.ioWrite(0x03, 0x5a);
+  for (let i = 0; i < 3; i++) link.runFramePair(0, () => main.runFrame(0));
+  assert.equal(main.getSerialState().txCount, 2);
+  assert.equal(partner.getSerialState().rxCount, 2);
+  assert.equal(partner.getSerialState().lastRxByte, 0x5a);
+  assert.equal(link.stats.mainSent, 1);
+  assert.equal(link.stats.partnerReceived, 1);
+  assert.equal(link.stats.mainReceived, 0);
+  assert.equal(link.stats.partnerSent, 0);
+  assert.equal(link.stats.lastFromMain.sent, 0x5a);
+
   // Toggling disconnects both adapters and the snapshot reflects it.
   assert.equal(link.toggle(), false);
   assert.equal(link.connected, false);

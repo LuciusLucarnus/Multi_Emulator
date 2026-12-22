@@ -82,12 +82,17 @@ function makeScrollBoot() {
 function makeTestCgbBoot(dmgCompatKey0) {
   const boot = new Uint8Array(0x900);
   boot.set([0xc3, 0x00, 0x02], 0); // JP 0x0200
+  // Round 11 disables BCPS auto-increment in DMG compatibility mode, so the
+  // boot ROM selects every palette byte index explicitly (works in CGB too).
   const p = [
-    0x3e, 0x80, 0xe0, 0x68, // BCPS = 0x80
-    0xaf, 0xe0, 0x69, 0xe0, 0x69, // color 0 black
-    0x3e, 0x1f, 0xe0, 0x69, 0xaf, 0xe0, 0x69, // color 1 red
-    0x3e, 0xe0, 0xe0, 0x69, 0x3e, 0x03, 0xe0, 0x69, // color 2 green
-    0xaf, 0xe0, 0x69, 0x3e, 0x7c, 0xe0, 0x69, // color 3 blue
+    0x3e, 0x00, 0xe0, 0x68, 0x3e, 0x00, 0xe0, 0x69, // index 0: color 0 low
+    0x3e, 0x01, 0xe0, 0x68, 0x3e, 0x00, 0xe0, 0x69, // index 1: color 0 high
+    0x3e, 0x02, 0xe0, 0x68, 0x3e, 0x1f, 0xe0, 0x69, // index 2: color 1 low (red)
+    0x3e, 0x03, 0xe0, 0x68, 0x3e, 0x00, 0xe0, 0x69, // index 3: color 1 high
+    0x3e, 0x04, 0xe0, 0x68, 0x3e, 0xe0, 0xe0, 0x69, // index 4: color 2 low (green)
+    0x3e, 0x05, 0xe0, 0x68, 0x3e, 0x03, 0xe0, 0x69, // index 5: color 2 high
+    0x3e, 0x06, 0xe0, 0x68, 0x3e, 0x00, 0xe0, 0x69, // index 6: color 3 low (blue)
+    0x3e, 0x07, 0xe0, 0x68, 0x3e, 0x7c, 0xe0, 0x69, // index 7: color 3 high
     0x3e, 0x5a, 0xea, 0x00, 0xc0, // WRAM[0] = 0x5A
   ];
   if (dmgCompatKey0) p.push(0x3e, 0x04, 0xe0, 0x4c); // KEY0 = 0x04
@@ -933,12 +938,15 @@ test('apu_test produces audible square-wave samples at 44100 Hz and drains once'
   core.stepInstruction();
   assert.equal(core.drainAudio().length, 0, 'step discards queued audio');
 
-  // The DMG test ROM has the APU off: it only emits silent samples.
+  // Round 11 post-boot registers leave APU on with CH1 at the highest,
+  // inaudible frequency and minimum net level; the DMG demo emits only a
+  // tiny high-pass ripple instead of full-scale tones.
   const dmg = boot('dmg');
   dmg.runFrame(0);
   const silent = dmg.drainAudio();
   assert.ok(silent.length > 0, 'core still emits samples');
-  assert.ok(silent.every((v) => v === 0), 'silent APU gives zero samples');
+  assert.ok(silent.every((v) => Number.isFinite(v) && Math.abs(v) < 0.01), 'quiet post-boot APU ripple only');
+  assert.equal(dmg.getGraphicsSnapshot().audio.channels[0], true, 'post-boot CH1 active');
 
   // audio: false disables draining entirely.
   const muted = boot('apu', { audio: false });
@@ -1239,7 +1247,7 @@ test('DMG compatibility colour mode on CGB hardware (boot ROM and seeded palette
   assert.equal(snap.dmgCompat, true);
   assert.equal(snap.cgb, false);
   assert.equal(core.readMemory(0xc000, 1)[0], 0x5a); // boot ROM marker
-  assert.equal(core.readMemory(0xff4f, 1)[0], 0xff); // VBK disabled in compat
+  assert.equal(core.readMemory(0xff4f, 1)[0], 0xfe); // VBK disabled in compat reads $FE (round 11)
   assert.equal(core.readMemory(0xff4d, 1)[0], 0xff); // KEY1 disabled in compat
   // Boot ROM colourised CGB palette 0; BGP 0xE4 indexes it: index 2 green, 1 red.
   assert.deepEqual(pixel(core, 0, 0), GREEN);
@@ -1754,11 +1762,13 @@ test('getGraphicsSnapshot exposes serial registers, transfer state and audio sta
   const apu = boot('apu');
   apu.runFrame(0);
   const apuAudio = apu.getGraphicsSnapshot().audio;
-  assert.deepEqual(apuAudio, { powered: true, nr52: 0xf2, nr50: 0x77, nr51: 0xff, channels: [false, true, false, false] });
+  // Round 11 post-boot APU leaves CH1 active (inaudible $7FF frequency), so
+  // the apu_test ROM adds CH2 on top: NR52 $F3 with CH1 and CH2 on.
+  assert.deepEqual(apuAudio, { powered: true, nr52: 0xf3, nr50: 0x77, nr51: 0xff, channels: [true, true, false, false] });
   const wave = boot('audioWave');
   wave.runFrame(0);
   const waveAudio = wave.getGraphicsSnapshot().audio;
-  assert.deepEqual(waveAudio, { powered: true, nr52: 0xf4, nr50: 0x77, nr51: 0x44, channels: [false, false, true, false] });
+  assert.deepEqual(waveAudio, { powered: true, nr52: 0xf5, nr50: 0x77, nr51: 0x44, channels: [true, false, true, false] });
   apu.destroy();
   wave.destroy();
   slave.destroy();
@@ -2676,4 +2686,60 @@ test('round 10 MBC6 via adapter: mapper name, debug flags bits 12-14, snapshot a
   assert.deepEqual(restored.getGraphicsSnapshot().rom.mapper, { id: 'mbc6', name: 'MBC6' });
   restored.destroy();
   core.destroy();
+});
+
+test('round 12 GBC color correction: default off, live toggle, kept on reset/loadROM, not in save state', () => {
+  const hasColor = (fb, r, g, b, a = 255) => {
+    for (let i = 0; i < fb.length; i += 4) {
+      if (fb[i] === r && fb[i + 1] === g && fb[i + 2] === b && fb[i + 3] === a) return true;
+    }
+    return false;
+  };
+  const off = new GbAdapter({ system: GB, rom: ROMS.cgb, audio: false });
+  const on = new GbAdapter({ system: GB, rom: ROMS.cgb, audio: false, colorCorrection: true });
+  assert.equal(off.colorCorrection, false);
+  assert.equal(on.colorCorrection, true);
+  assert.equal(off.getDebugSnapshot().colorCorrection, false);
+  assert.equal(on.getDebugSnapshot().colorCorrection, true);
+  assert.equal(on.getGraphicsSnapshot().colorCorrection, true);
+  assert.equal(off.getGraphicsSnapshot().colorCorrection, false);
+
+  for (let i = 0; i < 2; i++) { off.runFrame(0); on.runFrame(0); }
+  const fbOff = off.getFramebuffer();
+  const fbOn = on.getFramebuffer();
+  let diff = 0;
+  for (let i = 0; i < fbOff.length; i++) if (fbOff[i] !== fbOn[i]) diff++;
+  assert.ok(diff > 1000, `corrected frame differs (${diff} bytes)`);
+  assert.equal(hasColor(fbOff, 255, 0, 0), true, 'uncorrected red stays 255,0,0');
+  assert.equal(hasColor(fbOn, 207, 0, 0), true, 'corrected red is 207,0,0');
+  assert.equal(hasColor(fbOn, 31, 191, 127), true, 'corrected green is 31,191,127');
+
+  // Live toggle off without reset: the next frame matches the uncorrected core.
+  assert.equal(on.setColorCorrection(false), false);
+  assert.equal(on.colorCorrection, false);
+  on.runFrame(0);
+  off.runFrame(0);
+  assert.deepEqual(on.getFramebuffer(), off.getFramebuffer(), 'toggling off restores uncorrected pixels without reload');
+  assert.equal(on.setColorCorrection(true), true);
+
+  // Host option survives reset and loadROM, but is not part of save states.
+  on.reset();
+  assert.equal(on.colorCorrection, true);
+  assert.equal(on.getGraphicsSnapshot().colorCorrection, true);
+  on.loadROM(ROMS.cgb);
+  assert.equal(on.colorCorrection, true);
+  const state = on.saveState();
+  assert.equal(state.version, 5);
+  assert.equal('colorCorrection' in state, false);
+  const restored = new GbAdapter({ system: GB, rom: ROMS.cgb, audio: false });
+  restored.loadState(state);
+  assert.equal(restored.colorCorrection, false);
+
+  // Plain DMG hardware is never colour-corrected even with the option on.
+  const dmgOff = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: false });
+  const dmgOn = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: false, colorCorrection: true });
+  for (let i = 0; i < 2; i++) { dmgOff.runFrame(0); dmgOn.runFrame(0); }
+  assert.equal(dmgOn.colorCorrection, true);
+  assert.deepEqual(dmgOn.getFramebuffer(), dmgOff.getFramebuffer(), 'DMG framebuffer is unaffected');
+  for (const core of [off, on, restored, dmgOff, dmgOn]) core.destroy();
 });

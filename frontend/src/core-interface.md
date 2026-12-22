@@ -522,7 +522,11 @@ when a GB/GBC core is created); the selector shows them separately as
   `shiftOut`, `timer`, `transferring`, `internalClock`, `externalClock`,
   `linked` from the adapter's JS bookkeeping), `key1` (`value`,
   `currentSpeed`, `prepare`, `cgb`), `ppuTiming` (FIFO/fetcher/timing/quirks),
-  `dma` (OAM DMA, HDMA/GDMA) and `boot` (`mapped`, `cgbActive`, `ff50`).
+  `dma` (OAM DMA, HDMA dest normalized to its VRAM offset 0x0000-0x1fff, GDMA)
+  and `boot` (`mapped`, `cgbActive`, `ff50`); the adapter-level snapshot also
+  exposes `colorCorrection` (host option) and `doubleSpeed`. Round 11 stores
+  the VRAM base bit ($8000) in the core's internal HDMA destination; the PGB5
+  parser masks it so debugger/snapshot `hdmaDest` stays the VRAM offset.
   `getGraphicsSnapshot()` merges `rom` (`mapper` incl. `mbc1m`/`mbc1Multicart`
   and MBC6, header summary, `rumbleActive`), `mbc6` (`present`,
   `flashEnabled`, `flashWriteEnabled`, `sector0Protected` from debug word
@@ -537,12 +541,15 @@ when a GB/GBC core is created); the selector shows them separately as
   frame or `null`), `imageWidth`, `imageHeight`) and `format`/`version`. The
   debugger shows Tilemap, Patterns, OAM, Palettes, LCD (incl. PPU FIFO/
   Fetcher/Mode 3/Quirks), Serial, Audio and System: ROM info (mapper incl.
-  MBC1M/round-9/MBC6, rumble bit), Save state (`v5 · PGB1`), Rumble output
-  (MBC5/MBC7), SGB (status, PAL set, attributes, MASK_EN), IR port FF56
-  (sender/receiver plus HuC1/HuC3 IR), MBC6 flash flags, MBC7 sensor X/Y and
-  EEPROM state, Camera (capture status, registers, mock image), KEY1, boot
-  ROM/FF50, OAM DMA, HDMA1–2, HDMA3–4, HDMA5 and GDMA. Returned arrays and
-  colours are copies; mutating them does not affect the core.
+  MBC1M/round-9/MBC6, rumble bit), Save state (`v5 · PGB1`, core blob
+  version 5 + JSON envelope v5), Speed (`Double Speed` / `Normal Speed`),
+  Color correction (`on` / `off`, GBC LCD formula, host option, standard off,
+  not in save states), Rumble output (MBC5/MBC7), SGB (status, PAL set,
+  attributes, MASK_EN), IR port FF56 (sender/receiver plus HuC1/HuC3 IR),
+  MBC6 flash flags, MBC7 sensor X/Y and EEPROM state, Camera (capture status,
+  registers, mock image), KEY1, boot ROM/FF50, OAM DMA, HDMA1–2, HDMA3–4,
+  HDMA5 and GDMA. Returned arrays and colours are copies; mutating them does
+  not affect the core.
 - **Save states**: JSON object with `system: 'gb'` (DMG descriptor) or `'gbc'`
   (CGB descriptor), `version: 5`, `format: 'polycore-gb-wasm'`, ROM size/hash,
   frames/ticks and the core's PGB5 blob (`PGB1` magic, version 5) as base64
@@ -551,15 +558,19 @@ when a GB/GBC core is created); the selector shows them separately as
   state, the SGB shade buffer, IR state, the round-9 mapper/camera state
   (MBC7 EEPROM and latched sensor values, Camera registers/capture counters,
   HuC1/HuC3/MMM01/TAMA5) and the round-10 MBC6 state (window registers, flash
-  state and 1 MiB flash array appended only for mapper 12). Older JSON
-  envelopes (v1–v4) and old core blobs (PGB1 v1–v4) are accepted: the core
-  verifies the checksum first and converts the legacy layout to v5; corrupt
-  or incompatible blobs are rejected without changing the running machine
-  (`save-state checksum mismatch`, `corrupt save-state`). Unknown JSON
-  versions report `Unsupported Game Boy save state version: X`. Old GB/GBC
-  slots are loadable again (the shelf no longer marks them incompatible) and
-  the shelf hint names `Save states v5`. Cartridge save RAM (including the
-  MBC3 RTC trailer) is exposed via `getSaveRam()`/`loadSaveRam()`.
+  state and 1 MiB flash array appended only for mapper 12) plus the round-11
+  double-speed state (`double_speed`, `stop_wait`, `stop_switching`); the GBC
+  colour-correction toggle is a host option and is not stored in the blob.
+  Older JSON envelopes (v1–v4) and old core blobs (PGB1 v1–v4) are accepted:
+  the core verifies the checksum first and converts the legacy layout to v5
+  (verified with the round-11 WASM build via the v1/v3 real blobs and the
+  envelope v1–v4 test); corrupt or incompatible blobs are rejected without
+  changing the running machine (`save-state checksum mismatch`, `corrupt
+  save-state`). Unknown JSON versions report `Unsupported Game Boy save state
+  version: X`. Old GB/GBC slots are loadable again (the shelf no longer marks
+  them incompatible) and the shelf hint names `Save states v5` (SMS/GG uses
+  `Save states v3`, see §9). Cartridge save RAM (including the MBC3 RTC
+  trailer) is exposed via `getSaveRam()`/`loadSaveRam()`.
 - **Serial/link cable**: the constructor option `onSerialByte(sent, received)`
   forwards the core's serial callback; `sendByte(byte)` completes a waiting
   external-clock transfer from the host; `connectSerial(other)` couples two
@@ -582,6 +593,17 @@ when a GB/GBC core is created); the selector shows them separately as
   latch/rumble/EWEN (bits 7, 8, 11), Camera regs/busy (bits 9–10), MBC6
   flash enabled / flash write enabled / sector 0 protected (word 10 bits
   12–14) and sensor X/Y (word 11 low/high 16 bits). Mapper id 12 is `mbc6`.
+  Round 11/12 adds the constructor option `colorCorrection` (default false),
+  `setColorCorrection(enabled)` and the `colorCorrection` getter, backed by
+  `_gb_set_color_correction(core, 0|1)` / `_gb_color_correction(core)`. The
+  option is re-applied after create/loadROM/reset/loadState and never leaks
+  into save states; it affects only CGB and CGB-compatibility rendering (DMG
+  pixels stay unchanged). `doubleSpeed` and `key1.currentSpeed` report CGB
+  2× mode for the System tab. `resolveRomSystem(system, bytes)` upgrades a
+  `.gb` target to GBC when the cartridge header has the CGB flag (0x0143 bit
+  7), so `.gb` double-speed ROMs run on CGB hardware in the app; the GB
+  descriptor still enables SGB (`sgb: true`), while the GBC descriptor does
+  not.
 - **Test ROM buttons**: the app's link panel offers quick-load buttons for
   the 12 round-7 GB/GBC test ROMs (`mbc5_large_test.gb`,
   `double_speed_test.gb`, `ppu_timing_test.gb`, `ppu_stat_test.gb`,
@@ -652,9 +674,17 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   `clearLightgun()`, `set3DGlasses(connected = true)`, `glasses3dInfo()`,
   `setLinkCable(connected, peerPowered = true)`, `serialLinked`, `linkPeer`,
   `connectSerial(peer)`, `disconnectSerial()` and `getSerialState()`.
-  `getGraphicsSnapshot()` and `getDebugSnapshot()` also report VDP mode
-  details (`activeLines`, `linesPerFrame`, `pal`, `sms1Quirks`,
-  `ghostStrength`), `lightgun`, `glasses3d`, `link` and PSG `channelLevels`,
+  Round 12 adds live option methods that update the running core without a
+  ROM reload: `setRegion(region)` (also `setPal(enabled)`), `setSms1Quirks`,
+  `setLcdGhosting(enabled, strength)` and `applyOptions({ region|pal,
+  sms1Quirks, lcdGhosting, ghostStrength, threeDGlasses, lightgun })`; they
+  update region/CPU clock/VDP timing, mode geometry, ghost buffer and
+  peripherals in place. The lightgun coordinates are remembered in the
+  adapter and restored after `reset()`. `getGraphicsSnapshot()` and
+  `getDebugSnapshot()` also report VDP mode details (`activeLines`,
+  `linesPerFrame`, `pal`, `sms1Quirks`, `ghostStrength`), `lightgun`,
+  `glasses3d`, `link`, `saveState: { format: 'polycore-sms-state',
+  envelopeVersion: 1, coreVersion: 3 }` and PSG `channelLevels`,
   `channelStereo`, `mix`, `lowPassHz` and `nonlinearDac`.
 - **Video/audio**: RGBA framebuffer copied into a reused
   `Uint8ClampedArray` (alpha 255), normally 256×192 (SMS) or 160×144 (GG);
@@ -699,10 +729,12 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   VDP line/dot, status flags, IRQ line), **Scroll** (R8/R9, latched Y, H/V
   lock, name table),   **PSG** (CH1–CH3 tone, CH4 noise, attenuation table, output
   level and per-channel left/right levels, GG stereo port `$06`, L/R mix,
-  DAC curve, low-pass, active register latch), **System** (seven rows: VDP
+  DAC curve, low-pass, active register latch),   **System** (eight rows: VDP
   mode 192/224/240, PAL/NTSC, SMS1 quirks on/off, GG ghosting on/off with
   strength, link cable status with mode/baud/TX/RX/peer/last bytes, lightgun
-  coordinates, 3D glasses on/off; long labels and values wrap) and **Z80**
+  coordinates, 3D glasses on/off and `Save state v3 · SMS/GG` with
+  `polycore-sms-state · JSON envelope v1 · core blob version 3`; long labels
+  and values wrap) and **Z80**
   (main/alternate registers, flags, pairs, interrupt mode, IFF1/IFF2, HALT,
   I/R, cycles). All helpers live in `debugger/src/sms-graphics.js`
   (`smsSystemRows`, `smsPsgRows`, ...).
@@ -723,15 +755,20 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   `SmsAdapter.reset()`. The Link panel offers **Same ROM**, **Load partner
   ROM…** (`.gb`, `.gbc`, `.sms`, `.gg`), the **Link starten** / **Link
   trennen** toggle, a dynamic partner canvas and a persistent sent/received
-  stats line with last bytes.
-- **Known gaps**: PAL/quirks/ghosting/3D/lightgun options are wired in the
-  adapter and exposed by `frontend/gg-test.html` and the System tab, but the
-  main app's Controls dialog has no separate toggles for them (the SMS/GG
-  demos use NTSC defaults). The Link panel's quick ROM grids cover GB/GBC
-  test ROMs; the five SMS/GG test ROMs have buttons on `gg-test.html`
-  instead. Z80 undocumented opcodes beyond IXH/IXL/DDCB and exact bus/M-cycle
-  timings are not implemented (see root README); a Z80 `HALT` is shown as a
-  status in the debugger, not as a halted emulator.
+  stats line with last bytes. `LinkCable.resetStats()` resets counters and
+  last bytes and re-bases `_serialBase` on the adapters' current absolute
+  TX/RX counters (the footer **Reset stats** button calls it without
+  disconnecting); `syncSerialStats()` subtracts that baseline and re-bases
+  when a core reset rewinds its counters. Round 12's **SMS/GG ROMs** quick
+  grid lists the five test ROMs (`polycore-sms-vdp.sms`,
+  `polycore-sms-sound.sms`, `polycore-gg-sound.gg`,
+  `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms`).
+- **Known gaps**: the main app's Controls dialog exposes PAL/NTSC, SMS1
+  quirks, GG ghosting + strength, 3D glasses and lightgun X/Y with live
+  switching (and `gg-test.html` does the same); core limitations remain:
+  Z80 undocumented opcodes beyond IXH/IXL/DDCB and exact bus/M-cycle timings
+  are not implemented (see root README); a Z80 `HALT` is shown as a status
+  in the debugger, not as a halted emulator.
 
 ## 10. Adding a real core (checklist)
 

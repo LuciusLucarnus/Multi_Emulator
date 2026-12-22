@@ -1,7 +1,7 @@
 // PolyCore frontend controller: wires systems, cores, input, audio, save
 // states, the debugger panel and the UI together.
 
-import { SYSTEMS, PHASES, findSystem, allRomExtensions, detectSystemByFilename, DEFAULT_SYSTEM_ID } from './systems.js';
+import { SYSTEMS, PHASES, findSystem, allRomExtensions, detectSystemByFilename, resolveRomSystem, DEFAULT_SYSTEM_ID } from './systems.js';
 import { computeDisplaySize, formatScale, displayAspect, pixelAspect, parLabel } from './display.js';
 import { createCore, coreIdForSystem } from './core-registry.js';
 import { buildDemoRom, DEMO_ROM_NAME } from './demo-rom.js';
@@ -15,9 +15,9 @@ import {
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel } from './save-states.js';
 import { LinkCable } from './link-cable.js';
-import { SettingsStore } from './settings.js';
+import { SettingsStore, defaultSettings } from './settings.js';
 import { AudioEngine } from './audio.js';
 import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
@@ -205,6 +205,17 @@ class App {
       linkFileInput: $('link-file-input'),
       linkToggleBtn: $('link-toggle-btn'),
       linkStats: $('link-stats'),
+      linkResetStatsBtn: $('link-reset-stats'),
+      optPal: $('opt-pal'),
+      optSms1Quirks: $('opt-sms1-quirks'),
+      optGhost: $('opt-gg-ghost'),
+      optGhostStrength: $('opt-gg-ghost-strength'),
+      optGhostStrengthValue: $('opt-gg-ghost-strength-value'),
+      opt3dGlasses: $('opt-3d-glasses'),
+      optLightgun: $('opt-lightgun'),
+      optLightgunX: $('opt-lightgun-x'),
+      optLightgunY: $('opt-lightgun-y'),
+      optGbColorCorrection: $('opt-gb-color-correction'),
       toasts: $('toasts'),
     };
     this.canvas = this.els.screen;
@@ -341,12 +352,21 @@ class App {
         this.link.disconnect();
         this._toast('Link cable disconnected', 'info');
       } else if (this.link.connect()) {
+        this._applyOptionsToCores();
+        this._drawPartnerScreen();
         this._toast('Link cable connected', 'ok');
       } else {
         this._toast('Load a partner ROM and a GB/GBC or SMS/GG game first.', 'warn');
       }
     });
     if (linkSameBtn) linkSameBtn.addEventListener('click', () => this._startSameRomPartner());
+    if (this.els.linkResetStatsBtn) {
+      this.els.linkResetStatsBtn.addEventListener('click', () => {
+        this.link.resetStats();
+        this._syncLinkUi();
+        this._toast('Link statistics reset', 'info', 1800);
+      });
+    }
     linkLoadBtn.addEventListener('click', () => linkFileInput.click());
     linkFileInput.addEventListener('change', async () => {
       const file = linkFileInput.files && linkFileInput.files[0];
@@ -366,11 +386,11 @@ class App {
     linkPanel.addEventListener('click', (event) => {
       const mainBtn = event.target.closest('[data-link-test]');
       if (mainBtn) {
-        this._startGbTestRom(mainBtn.dataset.linkTest, 'main');
+        this._startTestRom(mainBtn.dataset.linkTest, 'main');
         return;
       }
       const partnerBtn = event.target.closest('[data-link-partner-test]');
-      if (partnerBtn) this._startGbTestRom(partnerBtn.dataset.linkPartnerTest, 'partner');
+      if (partnerBtn) this._startTestRom(partnerBtn.dataset.linkPartnerTest, 'partner');
     });
     if (linkPad) {
       const release = (event) => {
@@ -429,6 +449,17 @@ class App {
   _initControlsDialog() {
     const { dialog } = this.els;
     this._renderControls();
+    const checkboxes = [
+      this.els.optPal, this.els.optSms1Quirks, this.els.optGhost, this.els.opt3dGlasses,
+      this.els.optLightgun, this.els.optGbColorCorrection,
+    ].filter(Boolean);
+    for (const el of checkboxes) el.addEventListener('change', () => this._onOptionControlChange());
+    if (this.els.optGhostStrength) {
+      this.els.optGhostStrength.addEventListener('input', () => this._onOptionControlChange({ liveStrength: true }));
+    }
+    for (const el of [this.els.optLightgunX, this.els.optLightgunY].filter(Boolean)) {
+      el.addEventListener('change', () => this._onOptionControlChange());
+    }
     this.els.controlsBtn.addEventListener('click', () => {
       this._renderControls();
       dialog.showModal();
@@ -456,6 +487,19 @@ class App {
       this.input.cancelCapture();
       this.input.setKeyMap({ ...DEFAULT_KEYMAP });
       this.input.setPadMap({ ...DEFAULT_GAMEPAD_MAP });
+      const defaults = defaultSettings();
+      this._setSetting({
+        pal: defaults.pal,
+        sms1Quirks: defaults.sms1Quirks,
+        lcdGhosting: defaults.lcdGhosting,
+        ghostStrength: defaults.ghostStrength,
+        threeDGlasses: defaults.threeDGlasses,
+        lightgunEnabled: defaults.lightgunEnabled,
+        lightgunX: defaults.lightgunX,
+        lightgunY: defaults.lightgunY,
+        gbColorCorrection: defaults.gbColorCorrection,
+      });
+      this._applyOptionsToCores();
       this._hideCaptureHint();
       this._renderControls();
       this._toast('Controls reset to defaults', 'ok');
@@ -598,6 +642,54 @@ class App {
 
   // ------------------------------------------------------------------ cores / ROMs
 
+  /** Core options derived from the persistent controls-dialog settings. */
+  _coreOptionsFor(systemId) {
+    const s = this.settings;
+    const opts = {};
+    if (systemId === 'gb' || systemId === 'gbc') {
+      // SGB hardware is DMG-based: enable it for Game Boy cores so the
+      // debugger's SGB rows (PAL set, attributes, MASK_EN) are reachable.
+      if (systemId === 'gb') opts.sgb = true;
+      opts.colorCorrection = !!s.gbColorCorrection;
+    }
+    if (systemId === 'sms' || systemId === 'gg') {
+      opts.region = s.pal ? 'pal' : 'ntsc';
+      opts.pal = !!s.pal;
+      opts.sms1Quirks = !!s.sms1Quirks;
+      opts.lcdGhosting = !!s.lcdGhosting;
+      opts.ghostStrength = s.lcdGhosting ? s.ghostStrength : null;
+      opts.threeDGlasses = !!s.threeDGlasses;
+      opts.lightgun = s.lightgunEnabled
+        ? { x: s.lightgunX, y: s.lightgunY, player: 1 }
+        : null;
+    }
+    return opts;
+  }
+
+  /** Apply the current console options live to one core. */
+  _applyCoreOptionsLive(core) {
+    if (!core) return;
+    const s = this.settings;
+    if (typeof core.applyOptions === 'function') {
+      core.applyOptions({
+        region: s.pal ? 'pal' : 'ntsc',
+        sms1Quirks: !!s.sms1Quirks,
+        lcdGhosting: !!s.lcdGhosting,
+        ghostStrength: s.lcdGhosting ? s.ghostStrength : 0,
+        threeDGlasses: !!s.threeDGlasses,
+        lightgun: s.lightgunEnabled ? { x: s.lightgunX, y: s.lightgunY, player: 1 } : null,
+      });
+    } else if (typeof core.setColorCorrection === 'function') {
+      core.setColorCorrection(!!s.gbColorCorrection);
+    }
+  }
+
+  /** Apply the current console options to the main core and link partner. */
+  _applyOptionsToCores() {
+    if (this.state.core) this._applyCoreOptionsLive(this.state.core);
+    if (this.link && this.link.partner) this._applyCoreOptionsLive(this.link.partner);
+  }
+
   async _loadDemo(system, { toast = true } = {}) {
     // Systems with a real core run their checked-in demo ROM (NES:
     // polycore-demo.nes, GB: dmg_basic.gb, GBC: cgb_basic.gb, SMS/GG:
@@ -630,7 +722,10 @@ class App {
   }
 
   async _loadRomBytes(bytes, name, { source = 'file', targetSystem = null, toastMessage = null, coreId = null } = {}) {
-    const target = targetSystem || this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
+    const target = resolveRomSystem(
+      targetSystem || this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID),
+      bytes,
+    );
     const token = ++this._loadSeq;
     let core;
     const onSerialByte = (sent, received) => {
@@ -641,9 +736,9 @@ class App {
         system: target,
         rom: bytes,
         coreId,
-        // SGB hardware is DMG-based: enable it for Game Boy cores so the
-        // debugger's SGB rows (PAL set, attributes, MASK_EN) are reachable.
-        options: { audio: true, onSerialByte, sgb: target.id === 'gb' },
+        // Console options from the controls dialog are applied when a core is
+        // created; toggling them later updates the running core live.
+        options: { ...this._coreOptionsFor(target.id), audio: true, onSerialByte },
       });
     } catch (error) {
       this._toast(`Could not start ${target.shortName}: ${error.message}`, 'error');
@@ -709,6 +804,7 @@ class App {
 
     this.panel.resetView({ keepBreakpoints: false });
     if (typeof core.setBreakpoints === 'function') core.setBreakpoints([]);
+    this._applyCoreOptionsLive(core);
     if (this.link) this.link.setMain(core, { name: romName, label: `${system.shortName} \u00b7 ${this._coreLabel(core)}` });
     if (this.link) this.link.resetStats();
 
@@ -932,6 +1028,7 @@ class App {
     this.audio.flush();
     core.reset();
     if (this.link) this.link.resetPartner();
+    this._applyOptionsToCores();
     this.state.accumulator = 0;
     this.state.fps = 0;
     this._fpsCount = 0;
@@ -1136,6 +1233,7 @@ class App {
     const mainDetail = lastMain ? ` \u00b7 main \u2192 $${hex(lastMain.sent, 2)} / \u2190 $${hex(lastMain.received, 2)}` : '';
     const partnerDetail = lastPartner ? ` \u00b7 partner \u2192 $${hex(lastPartner.sent, 2)} / \u2190 $${hex(lastPartner.received, 2)}` : '';
     this.els.linkStats.textContent = `Sent/Received \u2014 main: ${s.mainSent} sent / ${s.mainReceived} received \u00b7 partner: ${s.partnerSent} sent / ${s.partnerReceived} received${mainDetail}${partnerDetail}`;
+    if (this.els.linkResetStatsBtn) this.els.linkResetStatsBtn.disabled = !canLink;
     if (this.els.linkPad) {
       for (const btn of this.els.linkPad.querySelectorAll('[data-link-btn]')) btn.disabled = !link.partner;
     }
@@ -1168,15 +1266,18 @@ class App {
     const token = ++this._linkSeq;
     const detected = detectSystemByFilename(name);
     const mainId = this.state.system ? this.state.system.id : null;
-    const sysId = ['gb', 'gbc', 'sms', 'gg'].includes(detected)
+    let sysId = ['gb', 'gbc', 'sms', 'gg'].includes(detected)
       ? detected
       : (['gb', 'gbc', 'sms', 'gg'].includes(mainId) ? mainId : 'gb');
+    const resolved = resolveRomSystem(findSystem(sysId), bytes);
+    if (resolved) sysId = resolved.id;
     let core;
     try {
       core = await createCore({
         system: findSystem(sysId),
         rom: bytes,
         options: {
+          ...this._coreOptionsFor(sysId),
           audio: true,
           sgb: sysId === 'gb',
           onSerialByte: (sent, received) => {
@@ -1219,6 +1320,7 @@ class App {
       this._toast(`Could not start link partner: ${error.message}`, 'error');
       return false;
     }
+    this._applyCoreOptionsLive(core);
     this._drawPartnerScreen();
     this._syncLinkUi();
     this._toast(`Link partner: ${name} \u00b7 ${label}`, 'info');
@@ -1234,12 +1336,14 @@ class App {
     return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom');
   }
 
-  /** Load one of the new GB test ROMs on the main console or the link partner. */
-  async _startGbTestRom(name, target = 'main') {
+  /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms). */
+  async _startTestRom(name, target = 'main') {
     if (!name) return false;
+    const lower = name.toLowerCase();
+    const folder = lower.endsWith('.gb') || lower.endsWith('.gbc') ? 'gb/' : '';
     let bytes;
     try {
-      const response = await fetch(`../tests/roms/gb/${encodeURIComponent(name)}`, { cache: 'no-cache' });
+      const response = await fetch(`../tests/roms/${folder}${encodeURIComponent(name)}`, { cache: 'no-cache' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       bytes = new Uint8Array(await response.arrayBuffer());
     } catch (error) {
@@ -1247,9 +1351,10 @@ class App {
       return false;
     }
     if (target === 'partner') return this._loadLinkPartnerBytes(bytes, name);
+    const detectedId = detectSystemByFilename(name) || (folder ? 'gb' : 'sms');
     const ok = await this._loadRomBytes(bytes, name, {
       source: 'demo',
-      targetSystem: findSystem('gb'),
+      targetSystem: findSystem(detectedId) || findSystem('gb'),
       toastMessage: (label, actual) => `Loaded ${name} on ${actual.shortName} \u00b7 ${label}`,
     });
     if (ok) {
@@ -1257,6 +1362,11 @@ class App {
       this._drawPartnerScreen();
     }
     return ok;
+  }
+
+  /** Backwards-compatible alias for the GB-focused name used before round 12. */
+  async _startGbTestRom(name, target = 'main') {
+    return this._startTestRom(name, target);
   }
 
   // ------------------------------------------------------------------ save states
@@ -1277,7 +1387,8 @@ class App {
     const filled = slots.filter((s) => s.entry).length;
     this.els.statesCount.textContent = `${filled}/${SLOT_COUNT}`;
     const active = this.settings.slot;
-    const stateVersion = sys.id === 'gb' || sys.id === 'gbc' ? 'Save states v5 · ' : '';
+    const versionLabel = saveStateVersionLabel(sys.id);
+    const stateVersion = versionLabel ? `${versionLabel} · ` : '';
     this.els.shelfHint.textContent = `${stateVersion}Stored in this browser. F5 saves to slot ${active + 1}, F8 loads it.`;
 
     let html = '';
@@ -1418,6 +1529,7 @@ class App {
       this._toast(`Could not load slot ${slot + 1}: ${error.message}`, 'error');
       return false;
     }
+    this._applyCoreOptionsLive(core);
     this.state.accumulator = 0;
     if (this.settings.slot !== slot) this._setSetting({ slot });
     this._canvasDirty = true;
@@ -1469,6 +1581,56 @@ class App {
       </tr>`;
     }).join('');
     this.els.controlsRows.innerHTML = rows;
+    this._syncOptionControls();
+  }
+
+  /** Reflect persisted console options in the Controls dialog inputs. */
+  _syncOptionControls() {
+    const s = this.settings;
+    const e = this.els;
+    if (!e || !e.optPal) return;
+    e.optPal.checked = !!s.pal;
+    e.optSms1Quirks.checked = !!s.sms1Quirks;
+    e.optGhost.checked = !!s.lcdGhosting;
+    const pct = Math.round((Number(s.ghostStrength) || 0) * 100);
+    e.optGhostStrength.value = String(pct);
+    e.optGhostStrengthValue.textContent = (pct / 100).toFixed(2);
+    e.opt3dGlasses.checked = !!s.threeDGlasses;
+    e.optLightgun.checked = !!s.lightgunEnabled;
+    e.optLightgunX.value = String(s.lightgunX);
+    e.optLightgunY.value = String(s.lightgunY);
+    e.optGbColorCorrection.checked = !!s.gbColorCorrection;
+  }
+
+  /** Read the Controls dialog option inputs and apply them live. */
+  _onOptionControlChange({ liveStrength = false } = {}) {
+    const s = this.settings;
+    const e = this.els;
+    if (!e || !e.optPal) return;
+    const clampInt = (el, fallback, max) => {
+      const n = Math.round(Number(el && el.value));
+      return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : fallback;
+    };
+    const strengthRaw = Number(e.optGhostStrength.value);
+    const ghostStrength = Number.isFinite(strengthRaw)
+      ? Math.max(0, Math.min(1, Math.round(strengthRaw) / 100))
+      : s.ghostStrength;
+    const patch = {
+      pal: !!e.optPal.checked,
+      sms1Quirks: !!e.optSms1Quirks.checked,
+      lcdGhosting: !!e.optGhost.checked,
+      ghostStrength,
+      threeDGlasses: !!e.opt3dGlasses.checked,
+      lightgunEnabled: !!e.optLightgun.checked,
+      lightgunX: clampInt(e.optLightgunX, s.lightgunX, 255),
+      lightgunY: clampInt(e.optLightgunY, s.lightgunY, 240),
+      gbColorCorrection: !!e.optGbColorCorrection.checked,
+    };
+    this._setSetting(patch);
+    if (liveStrength) e.optGhostStrengthValue.textContent = ghostStrength.toFixed(2);
+    this._applyOptionsToCores();
+    this._updateStatus();
+    this._refreshDebugger();
   }
 
   _hideCaptureHint() {
