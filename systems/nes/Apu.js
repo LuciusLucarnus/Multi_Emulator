@@ -96,13 +96,16 @@ for (let n = 1; n < MIXER_TND_TABLE.length; n++) {
 }
 
 /**
- * Expansion-audio contribution for VRC6 and Namco 163 cartridges. These
- * channels are mixed as additional nonlinear sources after the base NES
- * mixer: VRC6 pulse1/pulse2 (0..15 each) join a pulse-like term, the VRC6
- * sawtooth (0..15) uses a TND-like term, and the signed Namco 163 average
- * (`namcoMix`, roughly -8..7) adds or subtracts a TND-weighted term. Returns
- * 0 for an absent or empty expansion object so legacy mixer callers are
- * unchanged.
+ * Expansion-audio contribution for VRC6, Namco 163, Sunsoft 5B and VRC7
+ * cartridges. These channels are mixed as additional nonlinear sources after
+ * the base NES mixer: VRC6 pulse1/pulse2 (0..15 each) join a pulse-like term,
+ * the VRC6 sawtooth (0..15) uses a TND-like term, and the signed Namco 163
+ * average (`namcoMix`, roughly -8..7) adds or subtracts a TND-weighted term.
+ * The three Sunsoft 5B pulse outputs (`sunsoftPulse1`..`sunsoftPulse3`, 0..15
+ * each; noise is already folded into them by its mixer register) join another
+ * pulse-like term. VRC7's signed FM mix (`vrc7Mix`, -15..15, or the average
+ * of `vrc7Channels`) adds or subtracts a TND-weighted term. Returns 0 for an
+ * absent or empty expansion object so legacy mixer callers are unchanged.
  */
 export function mixExpansionAudio(expansion) {
   if (!expansion || typeof expansion !== 'object') return 0;
@@ -110,6 +113,11 @@ export function mixExpansionAudio(expansion) {
   let out = 0;
   const vrc6Pulses = clamp(expansion.vrc6Pulse1, 15) + clamp(expansion.vrc6Pulse2, 15);
   if (vrc6Pulses > 0) out += 95.52 / (8128 / vrc6Pulses + 100);
+  const sunsoftPulses =
+    clamp(expansion.sunsoftPulse1, 15) +
+    clamp(expansion.sunsoftPulse2, 15) +
+    clamp(expansion.sunsoftPulse3, 15);
+  if (sunsoftPulses > 0) out += 95.52 / (8128 / sunsoftPulses + 100);
   const saw = clamp(expansion.vrc6Saw, 15);
   if (saw > 0) out += 163.67 / (24329 / saw + 100);
   let namco = Number(expansion.namcoMix);
@@ -122,6 +130,23 @@ export function mixExpansionAudio(expansion) {
     const magnitude = Math.min(16, Math.abs(namco) * 2);
     out += Math.sign(namco) * (163.67 / (24329 / magnitude + 100));
   }
+  let vrc7 = Number(expansion.vrc7Mix);
+  if (!Number.isFinite(vrc7) && Array.isArray(expansion.vrc7Channels)) {
+    let sum = 0;
+    let count = 0;
+    for (const value of expansion.vrc7Channels) {
+      const n = Number(value);
+      if (Number.isFinite(n)) {
+        sum += n;
+        count += 1;
+      }
+    }
+    vrc7 = count > 0 ? sum / count : 0;
+  }
+  if (Number.isFinite(vrc7) && vrc7 !== 0) {
+    const magnitude = Math.min(30, Math.abs(vrc7) * 2);
+    out += Math.sign(vrc7) * (163.67 / (24329 / magnitude + 100));
+  }
   return out;
 }
 
@@ -130,9 +155,10 @@ export function mixExpansionAudio(expansion) {
  * optional sixth argument is an external 8-bit PCM channel (MMC5 $5011)
  * weighted like the 7-bit DMC level. The optional seventh and eighth arguments
  * are the two MMC5 pulse outputs (0..15 each); they join the pulse sum. The
- * optional ninth argument is an expansion-audio object for VRC6/Namco 163
- * (`vrc6Pulse1`, `vrc6Pulse2`, `vrc6Saw`, `namcoMix`). Calls with five to
- * eight arguments keep the same meaning and exact legacy output.
+ * optional ninth argument is an expansion-audio object for VRC6/Namco 163/
+ * Sunsoft 5B/VRC7 (`vrc6Pulse1`, `vrc6Pulse2`, `vrc6Saw`, `namcoMix`,
+ * `sunsoftPulse1..3`, `vrc7Mix`/`vrc7Channels`). Calls with five to eight
+ * arguments keep the same meaning and exact legacy output.
  */
 export function mixChannels(
   pulse1,
@@ -1677,12 +1703,18 @@ export class Apu {
       pcm = external.pcm ?? 0;
       mmc5Pulse1 = external.pulse1 ?? 0;
       mmc5Pulse2 = external.pulse2 ?? 0;
-      const hasVrc6 =
+      const hasExpansion =
         external.vrc6Pulse1 !== undefined ||
         external.vrc6Pulse2 !== undefined ||
-        external.vrc6Saw !== undefined;
-      const hasNamco = external.namcoMix !== undefined || Array.isArray(external.namcoRaw);
-      if (hasVrc6 || hasNamco) expansion = external;
+        external.vrc6Saw !== undefined ||
+        external.namcoMix !== undefined ||
+        Array.isArray(external.namcoRaw) ||
+        external.sunsoftPulse1 !== undefined ||
+        external.sunsoftPulse2 !== undefined ||
+        external.sunsoftPulse3 !== undefined ||
+        external.vrc7Mix !== undefined ||
+        Array.isArray(external.vrc7Channels);
+      if (hasExpansion) expansion = external;
     }
     return mixChannels(
       this.pulse1.output,

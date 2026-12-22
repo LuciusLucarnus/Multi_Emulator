@@ -22,6 +22,7 @@ import { AudioEngine } from './audio.js';
 import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
+import { inspectNesRom, formatNesRomInfo } from './rom-info.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const DEMO_ROMS = {
@@ -85,6 +86,8 @@ class App {
       accumulator: 0,
       fps: 0,
       displaySize: null,
+      failedRomInfo: null,
+      failedRomName: '',
     };
     this._loadSeq = 0;
     this._fpsCount = 0;
@@ -159,6 +162,7 @@ class App {
       fileInput: $('file-input'),
       systemSelect: $('system-select'),
       systemMeta: $('system-meta'),
+      romInfo: $('rom-info'),
       openRomBtn: $('open-rom-btn'),
       demoBtn: $('demo-btn'),
       controlsBtn: $('controls-btn'),
@@ -809,6 +813,7 @@ class App {
       bytes,
     );
     const token = ++this._loadSeq;
+    const romInfo = target.id === 'nes' ? inspectNesRom(bytes) : null;
     let core;
     const onSerialByte = (sent, received) => {
       if (this.link) this.link.notifyMain(sent, received);
@@ -823,6 +828,11 @@ class App {
         options: { ...this._coreOptionsFor(target.id), audio: true, onSerialByte },
       });
     } catch (error) {
+      if (romInfo) {
+        this.state.failedRomInfo = romInfo;
+        this.state.failedRomName = name;
+        this._renderRomInfo(romInfo, name);
+      }
       this._toast(`Could not start ${target.shortName}: ${error.message}`, 'error');
       return false;
     }
@@ -872,6 +882,8 @@ class App {
     this.state.romName = romName;
     this.state.romBytes = romBytes;
     this.state.romSource = source;
+    this.state.failedRomInfo = null;
+    this.state.failedRomName = '';
     this.state.accumulator = 0;
     this.state.fps = 0;
     this._fpsCount = 0;
@@ -915,7 +927,39 @@ class App {
     }
     document.title = `${sys.shortName} · PolyCore`;
     if (this.settings.system !== sys.id) this._setSetting({ system: sys.id });
+    this._syncRomInfo();
     this._renderShelf();
+  }
+
+  /** Show a compact NES mapper/size summary (also for unsupported mappers). */
+  _syncRomInfo() {
+    const el = this.els.romInfo;
+    if (!el) return;
+    const sys = this.state.system;
+    const info = sys && sys.id === 'nes'
+      ? (this.state.failedRomInfo ?? (this.state.romBytes ? inspectNesRom(this.state.romBytes) : null))
+      : null;
+    if (!info) {
+      el.hidden = true;
+      el.textContent = '';
+      delete el.dataset.supported;
+      delete el.dataset.warning;
+      el.removeAttribute('title');
+      return;
+    }
+    const name = this.state.failedRomInfo ? this.state.failedRomName : this.state.romName;
+    this._renderRomInfo(info, name);
+  }
+
+  _renderRomInfo(info, name = '') {
+    const el = this.els.romInfo;
+    if (!el) return;
+    const text = formatNesRomInfo(info);
+    el.textContent = text;
+    el.hidden = false;
+    el.dataset.supported = info.supported ? 'true' : 'false';
+    el.dataset.warning = info.warning ? 'true' : 'false';
+    el.title = name ? `${name} · ${text}` : text;
   }
 
   async _onSystemChange(systemId) {

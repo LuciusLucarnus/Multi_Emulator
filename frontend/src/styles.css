@@ -1342,6 +1342,22 @@ body.is-muted .audio-meter-rms {
   flex: none;
 }
 
+.rom-info {
+  max-width: 430px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+
+.rom-info[data-supported="false"] {
+  color: var(--warn);
+}
+
+.rom-info[data-warning="true"] {
+  color: var(--warn);
+}
+
 .status-item {
   flex: none;
   font-variant-numeric: tabular-nums;

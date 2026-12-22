@@ -110,7 +110,7 @@ test('createCore returns a real NES core for an iNES ROM and rejects bad ROMs', 
       assert.match(error.message, /mapper 8 is not supported/);
       const list = error.message.split('supported mappers:')[1] ?? '';
       assert.match(error.message, /supported mappers:/);
-      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 19, 21, 23, 24, 25, 26, 66, 71]) {
+      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 18, 19, 21, 23, 24, 25, 26, 66, 69, 71, 85]) {
         assert.match(list, new RegExp(`(^|[^0-9])${id}([^0-9]|$)`), `supported list includes ${id}`);
       }
       assert.doesNotMatch(list, /(^|[^0-9])8([^0-9]|$)/, 'unsupported mapper 8 is not listed');
@@ -967,6 +967,9 @@ test('round 14: graphics snapshot exposes mapper name/number and cartridge info 
     ['polycore-vrc6.nes', 24, 'VRC6a', 131072, 65536, false, 0],
     ['polycore-gxrom.nes', 66, 'GxROM', 131072, 32768, false, 0],
     ['polycore-camerica.nes', 71, 'Camerica', 131072, 0, true, 8192],
+    ['polycore-mapper18.nes', 18, 'Jaleco SS88006', 262144, 131072, false, 0],
+    ['polycore-fme7.nes', 69, 'Sunsoft FME-7', 131072, 65536, false, 0],
+    ['polycore-vrc7.nes', 85, 'VRC7', 131072, 65536, false, 0],
   ];
   for (const [file, id, name, prgSize, chrSize, hasChrRam, chrRamSize] of cases) {
     const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));

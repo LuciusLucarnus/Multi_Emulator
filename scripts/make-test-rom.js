@@ -47,6 +47,12 @@
  *                               banking, mirroring and VRC6 pulse/saw audio setup
  *   - polycore-namco163.nes     mapper 19 (Namco 163), 128 KiB PRG, 64 KiB CHR:
  *                               PRG/CHR banking, sound RAM/wavetable and IRQ self-tests
+ *   - polycore-mapper18.nes     mapper 18 (Jaleco SS88006), 256 KiB PRG, 128 KiB CHR:
+ *                               nibble PRG/CHR banking, WRAM protect, mirroring and 4-bit IRQ
+ *   - polycore-fme7.nes         mapper 69 (Sunsoft FME-7/5B), 128 KiB PRG, 64 KiB CHR:
+ *                               PRG/CHR/RAM banking, mirroring, 16-bit IRQ and 5B audio setup
+ *   - polycore-vrc7.nes         mapper 85 (Konami VRC7), 128 KiB PRG, 64 KiB CHR:
+ *                               PRG/CHR banking, mirroring, VRC IRQ and 6-channel FM/patch setup
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -4667,6 +4673,1281 @@ export function buildNamco163Rom() {
   return buildInesRom(prg, buildNamco163ChrRom(), 19, true);
 }
 
+const MAPPER18_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore mapper 18 (Jaleco SS88006) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 18, 256 KiB PRG (32 x 8 KiB, banks 0-30 signature $40+bank,
+;   bank 31 code/vectors fixed at $E000-$FFFF), 128 KiB CHR (128 x 1 KiB,
+;   signature $80+bank), vertical header mirroring
+; - Registers use nibble pairs at $x000/$x001, $x002/$x003 (A2-A11 ignored):
+;   PRG0 $8000/$8001 (bank 2 and bank $12 test high nibble), PRG1 $8002/$8003
+;   (bank 5), PRG2 $9000/$9001 (bank 6), PRG RAM protect $9002 (enable + write
+;   allow), CHR R0-R7 $A000-$D003, IRQ reload nibbles $E000-$E003 (4-bit
+;   mode reload = 4), IRQ reload/ack $F000, IRQ control $F001 (%00001001 =
+;   4-bit counter + enable), mirroring $F002 (0 H, 1 V, 2 one-screen low,
+;   3 one-screen high)
+; - PRG RAM test: $9002=$03 write $5A to $6000; $9002=$01 (write-protected)
+;   write $A5, readback must stay $5A
+; - IRQ test: 4-bit countdown with reload 4; handler writes $F001=0
+;   (disable + acknowledge) and increments irqCount
+; - Mapper 18 has no expansion audio; $06=1 is the audio-NA marker (only the
+;   optional external uPD7756 ADPCM register at $F003 exists, unused here)
+; - Zero-page markers: $00 prgOk, $01 prgRamOk, $02 chrOk, $03 mirrorOk,
+;   $04 irqCount, $05 irqOk, $06 audioNa, $07 lastChr
+;   (expected: $01,$01,$01,$01,$01,$01,$01,$C1)
+; ---------------------------------------------------------------
+.equ PPUSTATUS $2002
+.equ PPUADDR   $2006
+.equ PPUDATA   $2007
+.equ prgOk       $00
+.equ prgRamOk    $01
+.equ chrOk       $02
+.equ mirrorOk    $03
+.equ irqCount    $04
+.equ irqOk       $05
+.equ audioNa     $06
+.equ lastChr     $07
+.equ ppuAddrHi   $20
+.equ ppuAddrLo   $21
+.equ ppuValue    $22
+.equ temp        $23
+.equ testFailed  $24
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017 ; inhibit APU frame IRQ during self-test
+    ; Clear 2 KiB RAM ($0000-$07FF).
+    LDX #$00
+    LDA #$00
+clrRam:
+    STA $0000,X
+    STA $0100,X
+    STA $0200,X
+    STA $0300,X
+    STA $0400,X
+    STA $0500,X
+    STA $0600,X
+    STA $0700,X
+    INX
+    BNE clrRam
+wait1:
+    LDA PPUSTATUS
+    BPL wait1
+wait2:
+    LDA PPUSTATUS
+    BPL wait2
+
+    ; --- PRG banking: $8000 bank 2 ($42), bank $12 ($52 high nibble),
+    ;     $A000 bank 5 ($45), $C000 bank 6 ($46) ---
+    LDA #$02
+    STA $8000
+    LDA #$00
+    STA $8001
+    LDA $8000
+    CMP #$42
+    BNE prgFail
+    LDA #$02
+    STA $8000
+    LDA #$01
+    STA $8001
+    LDA $8000
+    CMP #$52
+    BNE prgFail
+    LDA #$05
+    STA $8002
+    LDA #$00
+    STA $8003
+    LDA $A000
+    CMP #$45
+    BNE prgFail
+    LDA #$06
+    STA $9000
+    LDA #$00
+    STA $9001
+    LDA $C000
+    CMP #$46
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+    ; Reset the three PRG bank registers to bank 0.
+    LDA #$00
+    STA $8000
+    STA $8001
+    STA $8002
+    STA $8003
+    STA $9000
+    STA $9001
+
+    ; --- PRG RAM enable + write protect ($9002): W=1,R=1 then W=1,R=0 ---
+    LDA #$03
+    STA $9002
+    LDA #$5a
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE ramFail
+    LDA #$01
+    STA $9002
+    LDA #$a5
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE ramFail
+    LDA #$01
+    STA prgRamOk
+ramFail:
+
+    ; --- CHR banking: R0=1, R1=2, R2=3, R3=4, R4=$11, R5=$21, R6=$2F, R7=$41 ---
+    LDA #$01
+    STA $A000
+    LDA #$00
+    STA $A001
+    LDA #$02
+    STA $A002
+    LDA #$00
+    STA $A003
+    LDA #$03
+    STA $B000
+    LDA #$00
+    STA $B001
+    LDA #$04
+    STA $B002
+    LDA #$00
+    STA $B003
+    LDA #$01
+    STA $C000
+    LDA #$01
+    STA $C001
+    LDA #$01
+    STA $C002
+    LDA #$02
+    STA $C003
+    LDA #$0f
+    STA $D000
+    LDA #$02
+    STA $D001
+    LDA #$01
+    STA $D002
+    LDA #$04
+    STA $D003
+
+    LDA #$00
+    LDY #$00
+    LDX #$81
+    JSR checkPpu
+    LDA #$04
+    LDY #$00
+    LDX #$82
+    JSR checkPpu
+    LDA #$08
+    LDY #$00
+    LDX #$83
+    JSR checkPpu
+    LDA #$0c
+    LDY #$00
+    LDX #$84
+    JSR checkPpu
+    LDA #$10
+    LDY #$00
+    LDX #$91
+    JSR checkPpu
+    LDA #$14
+    LDY #$00
+    LDX #$a1
+    JSR checkPpu
+    LDA #$18
+    LDY #$00
+    LDX #$af
+    JSR checkPpu
+    LDA #$1c
+    LDY #$00
+    LDX #$c1
+    JSR checkPpu
+    LDA testFailed
+    BNE chrFail
+    LDA #$c1
+    STA lastChr
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- Mirroring: vertical=$F002 1, horizontal 0, one-screen low 2, high 3 ---
+    LDA #$01
+    STA $F002
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR writePpuAt
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR writePpuAt
+
+    ; Vertical: 2000/2800=$11, 2400/2C00=$22
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+
+    ; Horizontal: 2000/2400=$11, 2800/2C00=$22
+    LDA #$00
+    STA $F002
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+
+    ; One-screen low: all four read $11
+    LDA #$02
+    STA $F002
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+
+    ; One-screen high: all four read $22
+    LDA #$03
+    STA $F002
+    LDA #$20
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA testFailed
+    BNE mirrorFail
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+
+    ; --- 4-bit CPU-cycle IRQ: reload=4, control=%00001001 (4-bit + enable) ---
+    LDA #$04
+    STA $E000
+    LDA #$00
+    STA $E001
+    STA $E002
+    STA $E003
+    STA $F000
+    LDA #$09
+    STA $F001
+    LDA #$00
+    STA irqCount
+    CLI
+waitIrq:
+    LDA irqCount
+    BEQ waitIrq
+    SEI
+    LDA irqCount
+    CMP #$01
+    BNE irqFail
+    LDA #$01
+    STA irqOk
+irqFail:
+    ; Mapper 18 has no expansion audio.
+    LDA #$01
+    STA audioNa
+done:
+    JMP done
+
+irq:
+    PHA
+    INC irqCount
+    LDA #$00
+    STA $F001
+    PLA
+    RTI
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA PPUADDR
+    LDA ppuAddrLo
+    STA PPUADDR
+    LDA PPUDATA
+    LDA PPUDATA
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA PPUADDR
+    LDA ppuAddrLo
+    STA PPUADDR
+    LDA ppuValue
+    STA PPUDATA
+    RTS
+
+writePpuAt:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    STX ppuValue
+    JSR writePpuByte
+    RTS
+
+checkPpu:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    BEQ checkOk
+    LDA #$01
+    STA testFailed
+checkOk:
+    RTS
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+/** 128 KiB CHR-ROM for mapper 18: 128 x 1 KiB banks marked $80+bank. */
+export function buildMapper18ChrRom() {
+  return buildSignatureChrRom(128, 0x80);
+}
+
+/** Build the mapper 18 (Jaleco SS88006) test ROM: 256 KiB PRG, 128 KiB CHR. */
+export function buildMapper18Rom() {
+  const { image } = assemble6502(MAPPER18_SOURCE, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 32, 0x40);
+  return buildInesRom(prg, buildMapper18ChrRom(), 18, true);
+}
+
+const FME7_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore mapper 69 (Sunsoft FME-7 / 5B) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 69, 128 KiB PRG (16 x 8 KiB, banks 0-14 signature $40+bank,
+;   bank 15 code/vectors fixed at $E000-$FFFF), 64 KiB CHR (64 x 1 KiB,
+;   signature $80+bank), vertical header mirroring
+; - FME-7 registers: command at $8000-$9FFF, parameter at $A000-$BFFF.
+;   Cmd 0-7: CHR banks 1,2,3,4,$11,$21,$2F,$3F; cmd 8: $6000 window
+;   $C0 = RAM selected + enabled, bank 0; cmd 9/A/B: PRG banks 2/5/6 at
+;   $8000/$A000/$C000; cmd C: mirroring 0 V, 1 H, 2 one-screen low,
+;   3 one-screen high; cmd D: IRQ control ($81 = counter + IRQ enable,
+;   any write acknowledges); cmd E/F: IRQ counter low/high = $10/$00
+; - Sunsoft 5B audio ports: $C000 selects internal register (upper nibble 0),
+;   $E000 writes the value. The ROM configures three tones A/B/C
+;   (periods $040/$080/$0C0), noise period 31, mixer $18 (tones A/B/C on,
+;   noise on C only), fixed volumes A=$0E/B=$0D, envelope enabled on C
+;   (period 16, shape $08 = continue/down sawtooth). Audio registers are
+;   write-only; audioWritten=$01 marks successful configuration, and the
+;   JS tests verify the resulting 5B audioMix/APU mix.
+; - Zero-page markers: $00 prgOk, $01 prgRamOk, $02 chrOk, $03 mirrorOk,
+;   $04 irqCount, $05 irqOk, $06 audioWritten, $07 lastChr
+;   (expected: $01,$01,$01,$01,$01,$01,$01,$BF)
+; ---------------------------------------------------------------
+.equ PPUSTATUS $2002
+.equ PPUADDR   $2006
+.equ PPUDATA   $2007
+.equ prgOk          $00
+.equ prgRamOk       $01
+.equ chrOk          $02
+.equ mirrorOk       $03
+.equ irqCount       $04
+.equ irqOk          $05
+.equ audioWritten   $06
+.equ lastChr        $07
+.equ ppuAddrHi      $20
+.equ ppuAddrLo      $21
+.equ ppuValue       $22
+.equ temp           $23
+.equ testFailed     $24
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017 ; inhibit APU frame IRQ during self-test
+    ; Clear 2 KiB RAM ($0000-$07FF).
+    LDX #$00
+    LDA #$00
+clrRam:
+    STA $0000,X
+    STA $0100,X
+    STA $0200,X
+    STA $0300,X
+    STA $0400,X
+    STA $0500,X
+    STA $0600,X
+    STA $0700,X
+    INX
+    BNE clrRam
+wait1:
+    LDA PPUSTATUS
+    BPL wait1
+wait2:
+    LDA PPUSTATUS
+    BPL wait2
+
+    ; --- PRG banks: cmd 9/A/B = 2/5/6 -> $42/$45/$46 ---
+    LDA #$09
+    LDX #$02
+    JSR fmeWrite
+    LDA $8000
+    CMP #$42
+    BNE prgFail
+    LDA #$0a
+    LDX #$05
+    JSR fmeWrite
+    LDA $A000
+    CMP #$45
+    BNE prgFail
+    LDA #$0b
+    LDX #$06
+    JSR fmeWrite
+    LDA $C000
+    CMP #$46
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- $6000 window: cmd 8 param $C0 = RAM selected + enabled ---
+    LDA #$08
+    LDX #$c0
+    JSR fmeWrite
+    LDA #$5a
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE ramFail
+    LDA #$01
+    STA prgRamOk
+ramFail:
+
+    ; --- CHR banks via cmds 0-7 ---
+    LDA #$00
+    LDX #$01
+    JSR fmeWrite
+    LDA #$01
+    LDX #$02
+    JSR fmeWrite
+    LDA #$02
+    LDX #$03
+    JSR fmeWrite
+    LDA #$03
+    LDX #$04
+    JSR fmeWrite
+    LDA #$04
+    LDX #$11
+    JSR fmeWrite
+    LDA #$05
+    LDX #$21
+    JSR fmeWrite
+    LDA #$06
+    LDX #$2f
+    JSR fmeWrite
+    LDA #$07
+    LDX #$3f
+    JSR fmeWrite
+
+    LDA #$00
+    LDY #$00
+    LDX #$81
+    JSR checkPpu
+    LDA #$04
+    LDY #$00
+    LDX #$82
+    JSR checkPpu
+    LDA #$08
+    LDY #$00
+    LDX #$83
+    JSR checkPpu
+    LDA #$0c
+    LDY #$00
+    LDX #$84
+    JSR checkPpu
+    LDA #$10
+    LDY #$00
+    LDX #$91
+    JSR checkPpu
+    LDA #$14
+    LDY #$00
+    LDX #$a1
+    JSR checkPpu
+    LDA #$18
+    LDY #$00
+    LDX #$af
+    JSR checkPpu
+    LDA #$1c
+    LDY #$00
+    LDX #$bf
+    JSR checkPpu
+    LDA testFailed
+    BNE chrFail
+    LDA #$bf
+    STA lastChr
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- Mirroring cmd C: 0 V, 1 H, 2 one-screen low, 3 high ---
+    LDA #$0c
+    LDX #$00
+    JSR fmeWrite
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR writePpuAt
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR writePpuAt
+
+    ; Vertical
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+
+    ; Horizontal
+    LDA #$0c
+    LDX #$01
+    JSR fmeWrite
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+
+    ; One-screen low
+    LDA #$0c
+    LDX #$02
+    JSR fmeWrite
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+
+    ; One-screen high
+    LDA #$0c
+    LDX #$03
+    JSR fmeWrite
+    LDA #$20
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA testFailed
+    BNE mirrorFail
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+
+    ; --- 16-bit CPU-cycle IRQ: counter $0010, cmd D $81 ---
+    LDA #$0e
+    LDX #$10
+    JSR fmeWrite
+    LDA #$0f
+    LDX #$00
+    JSR fmeWrite
+    LDA #$00
+    STA irqCount
+    LDA #$0d
+    LDX #$81
+    JSR fmeWrite
+    CLI
+waitIrq:
+    LDA irqCount
+    BEQ waitIrq
+    SEI
+    LDA irqCount
+    CMP #$01
+    BNE irqFail
+    LDA #$01
+    STA irqOk
+irqFail:
+
+    ; --- Sunsoft 5B audio setup: tones A/B/C, noise, volumes, envelope ---
+    LDA #$00
+    LDX #$40
+    JSR audioWrite
+    LDA #$01
+    LDX #$00
+    JSR audioWrite
+    LDA #$02
+    LDX #$80
+    JSR audioWrite
+    LDA #$03
+    LDX #$00
+    JSR audioWrite
+    LDA #$04
+    LDX #$c0
+    JSR audioWrite
+    LDA #$05
+    LDX #$00
+    JSR audioWrite
+    LDA #$06
+    LDX #$1f
+    JSR audioWrite
+    LDA #$07
+    LDX #$18
+    JSR audioWrite
+    LDA #$08
+    LDX #$0e
+    JSR audioWrite
+    LDA #$09
+    LDX #$0d
+    JSR audioWrite
+    LDA #$0a
+    LDX #$1f
+    JSR audioWrite
+    LDA #$0b
+    LDX #$10
+    JSR audioWrite
+    LDA #$0c
+    LDX #$00
+    JSR audioWrite
+    LDA #$0d
+    LDX #$08
+    JSR audioWrite
+    ; Give the tone/noise/envelope counters a short run before the marker.
+    LDY #$20
+soundDelay:
+    DEY
+    BNE soundDelay
+    LDA #$01
+    STA audioWritten
+done:
+    JMP done
+
+irq:
+    PHA
+    INC irqCount
+    LDA #$0d
+    STA $8000
+    LDA #$00
+    STA $A000
+    PLA
+    RTI
+
+fmeWrite:
+    STA $8000
+    STX $A000
+    RTS
+
+audioWrite:
+    STA $C000
+    STX $E000
+    RTS
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA PPUADDR
+    LDA ppuAddrLo
+    STA PPUADDR
+    LDA PPUDATA
+    LDA PPUDATA
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA PPUADDR
+    LDA ppuAddrLo
+    STA PPUADDR
+    LDA ppuValue
+    STA PPUDATA
+    RTS
+
+writePpuAt:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    STX ppuValue
+    JSR writePpuByte
+    RTS
+
+checkPpu:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    BEQ checkOk
+    LDA #$01
+    STA testFailed
+checkOk:
+    RTS
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+/** 64 KiB CHR-ROM for mapper 69 FME-7: 64 x 1 KiB banks marked $80+bank. */
+export function buildFme7ChrRom() {
+  return buildSignatureChrRom(64, 0x80);
+}
+
+/** Build the Sunsoft FME-7/5B (iNES mapper 69) test ROM: 128 KiB PRG, 64 KiB CHR. */
+export function buildFme7Rom() {
+  const { image } = assemble6502(FME7_SOURCE, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 16, 0x40);
+  return buildInesRom(prg, buildFme7ChrRom(), 69, true);
+}
+
+const VRC7_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore mapper 85 (Konami VRC7) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 85, 128 KiB PRG (16 x 8 KiB, banks 0-14 signature $40+bank,
+;   bank 15 code/vectors fixed at $E000-$FFFF), 64 KiB CHR (64 x 1 KiB,
+;   signature $80+bank), vertical header mirroring
+; - Register addresses: PRG0 $8000, PRG1 $8008 and $8010 (both VRC7b A3 and
+;   VRC7a A4 wirings written), PRG2 $9000; CHR R0-R7 at $A000-$D000 and
+;   paired $x008/$x010 for odd registers; mirroring/WRAM/sound-control
+;   $E000 (bit 7 WRAM enable, bit 6 sound silence, bits 0-1 mirroring:
+;   0 vertical, 1 horizontal, 2 one-screen low, 3 high); VRC IRQ latch
+;   $E008 and $E010 = $E0, control $F000 = %00000110 (cycle mode + enable),
+;   acknowledge $F008 and $F010
+; - On the real VRC7 the FM block has 6 channels (2 operators each) and
+;   eight custom-patch registers $00-$07; "8 instruments" refers to the
+;   8-byte patch layout per instrument, not 8 channels. This ROM writes a
+;   custom patch ($21,$21,$00,$00,$F0,$F0,$0F,$0F: multiplier 1, sustain,
+;   fastest attack, 0 dB carrier) and enables all 6 channels via $9010/$9030
+;   with the NESdev 6/42-cycle inter-write delays: channels 0-5 use instrument
+;   0 (custom) and instruments 1-5, volume 0, octave 4, trigger set
+; - Zero-page markers: $00 prgOk, $01 prgRamOk, $02 chrOk, $03 mirrorOk,
+;   $04 irqCount, $05 irqOk, $06 audioWritten, $07 audioChannels ($06),
+;   $08 lastChr ($BF)
+;   (expected: $01,$01,$01,$01,$01,$01,$01,$06,$BF)
+; ---------------------------------------------------------------
+.equ PPUSTATUS $2002
+.equ PPUADDR   $2006
+.equ PPUDATA   $2007
+.equ prgOk             $00
+.equ prgRamOk          $01
+.equ chrOk             $02
+.equ mirrorOk          $03
+.equ irqCount          $04
+.equ irqOk             $05
+.equ audioWritten      $06
+.equ audioChannels     $07
+.equ lastChr           $08
+.equ ppuAddrHi         $20
+.equ ppuAddrLo         $21
+.equ ppuValue          $22
+.equ temp              $23
+.equ testFailed        $24
+
+.org $E000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017 ; inhibit APU frame IRQ during self-test
+    ; Clear 2 KiB RAM ($0000-$07FF).
+    LDX #$00
+    LDA #$00
+clrRam:
+    STA $0000,X
+    STA $0100,X
+    STA $0200,X
+    STA $0300,X
+    STA $0400,X
+    STA $0500,X
+    STA $0600,X
+    STA $0700,X
+    INX
+    BNE clrRam
+wait1:
+    LDA PPUSTATUS
+    BPL wait1
+wait2:
+    LDA PPUSTATUS
+    BPL wait2
+
+    ; --- PRG banks: $8000=2 ($42), $A000=5 ($45, both wirings), $C000=6 ($46) ---
+    LDA #$02
+    STA $8000
+    LDA $8000
+    CMP #$42
+    BNE prgFail
+    LDA #$05
+    STA $8008
+    STA $8010
+    LDA $A000
+    CMP #$45
+    BNE prgFail
+    LDA #$06
+    STA $9000
+    LDA $C000
+    CMP #$46
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- PRG RAM via $E000 bit 7 = 1 (vertical, sound not silenced) ---
+    LDA #$80
+    STA $E000
+    LDA #$5a
+    STA $6000
+    LDA $6000
+    CMP #$5a
+    BNE ramFail
+    LDA #$01
+    STA prgRamOk
+ramFail:
+
+    ; --- CHR banks R0-R7 = 1,2,3,4,$11,$21,$2F,$3F (paired writes) ---
+    LDA #$01
+    STA $A000
+    LDA #$02
+    STA $A008
+    STA $A010
+    LDA #$03
+    STA $B000
+    LDA #$04
+    STA $B008
+    STA $B010
+    LDA #$11
+    STA $C000
+    LDA #$21
+    STA $C008
+    STA $C010
+    LDA #$2f
+    STA $D000
+    LDA #$3f
+    STA $D008
+    STA $D010
+
+    LDA #$00
+    LDY #$00
+    LDX #$81
+    JSR checkPpu
+    LDA #$04
+    LDY #$00
+    LDX #$82
+    JSR checkPpu
+    LDA #$08
+    LDY #$00
+    LDX #$83
+    JSR checkPpu
+    LDA #$0c
+    LDY #$00
+    LDX #$84
+    JSR checkPpu
+    LDA #$10
+    LDY #$00
+    LDX #$91
+    JSR checkPpu
+    LDA #$14
+    LDY #$00
+    LDX #$a1
+    JSR checkPpu
+    LDA #$18
+    LDY #$00
+    LDX #$af
+    JSR checkPpu
+    LDA #$1c
+    LDY #$00
+    LDX #$bf
+    JSR checkPpu
+    LDA testFailed
+    BNE chrFail
+    LDA #$bf
+    STA lastChr
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- Mirroring via $E000 bits 0-1: V=$80, H=$81, 1low=$82, 1high=$83 ---
+    LDA #$80
+    STA $E000
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR writePpuAt
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR writePpuAt
+
+    ; Vertical
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+
+    ; Horizontal
+    LDA #$81
+    STA $E000
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+
+    ; One-screen low
+    LDA #$82
+    STA $E000
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$11
+    JSR checkPpu
+
+    ; One-screen high
+    LDA #$83
+    STA $E000
+    LDA #$20
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA #$2c
+    LDY #$00
+    LDX #$22
+    JSR checkPpu
+    LDA testFailed
+    BNE mirrorFail
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+
+    ; --- VRC cycle-mode IRQ: latch $E0, control $06, ack $F008/$F010 ---
+    LDA #$e0
+    STA $E008
+    STA $E010
+    LDA #$00
+    STA irqCount
+    LDA #$06
+    STA $F000
+    CLI
+waitIrq:
+    LDA irqCount
+    BEQ waitIrq
+    SEI
+    LDA irqCount
+    CMP #$01
+    BNE irqFail
+    LDA #$01
+    STA irqOk
+irqFail:
+
+    ; --- VRC7 FM audio setup: sound enabled (bit 6 = 0) ---
+    LDA #$80
+    STA $E000
+    ; Custom patch registers $00-$07 (sustain, multiplier 1, attack F, level 0).
+    LDA #$00
+    LDX #$21
+    JSR vrc7Write
+    LDA #$01
+    LDX #$21
+    JSR vrc7Write
+    LDA #$02
+    LDX #$00
+    JSR vrc7Write
+    LDA #$03
+    LDX #$00
+    JSR vrc7Write
+    LDA #$04
+    LDX #$f0
+    JSR vrc7Write
+    LDA #$05
+    LDX #$f0
+    JSR vrc7Write
+    LDA #$06
+    LDX #$0f
+    JSR vrc7Write
+    LDA #$07
+    LDX #$0f
+    JSR vrc7Write
+    ; Channel frequency low registers $10-$15.
+    LDA #$10
+    LDX #$80
+    JSR vrc7Write
+    LDA #$11
+    LDX #$90
+    JSR vrc7Write
+    LDA #$12
+    LDX #$a0
+    JSR vrc7Write
+    LDA #$13
+    LDX #$b0
+    JSR vrc7Write
+    LDA #$14
+    LDX #$c0
+    JSR vrc7Write
+    LDA #$15
+    LDX #$d0
+    JSR vrc7Write
+    ; Instrument/volume registers $30-$35: custom + instruments 1-5, volume 0.
+    LDA #$30
+    LDX #$00
+    JSR vrc7Write
+    LDA #$31
+    LDX #$10
+    JSR vrc7Write
+    LDA #$32
+    LDX #$20
+    JSR vrc7Write
+    LDA #$33
+    LDX #$30
+    JSR vrc7Write
+    LDA #$34
+    LDX #$40
+    JSR vrc7Write
+    LDA #$35
+    LDX #$50
+    JSR vrc7Write
+    ; Octave 4, key-on trigger bit set ($20-$25 = $18).
+    LDA #$20
+    LDX #$18
+    JSR vrc7Write
+    LDA #$21
+    LDX #$18
+    JSR vrc7Write
+    LDA #$22
+    LDX #$18
+    JSR vrc7Write
+    LDA #$23
+    LDX #$18
+    JSR vrc7Write
+    LDA #$24
+    LDX #$18
+    JSR vrc7Write
+    LDA #$25
+    LDX #$18
+    JSR vrc7Write
+    LDA #$01
+    STA audioWritten
+    LDA #$06
+    STA audioChannels
+done:
+    JMP done
+
+irq:
+    PHA
+    INC irqCount
+    LDA #$00
+    STA $F008
+    STA $F010
+    PLA
+    RTI
+
+; A = internal audio register, X = data; enforces NESdev 6/42-cycle delays.
+vrc7Write:
+    STA $9010
+    NOP
+    NOP
+    STX $9030
+    LDY #$09
+vrc7Delay:
+    DEY
+    BNE vrc7Delay
+    RTS
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA PPUADDR
+    LDA ppuAddrLo
+    STA PPUADDR
+    LDA PPUDATA
+    LDA PPUDATA
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA PPUADDR
+    LDA ppuAddrLo
+    STA PPUADDR
+    LDA ppuValue
+    STA PPUDATA
+    RTS
+
+writePpuAt:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    STX ppuValue
+    JSR writePpuByte
+    RTS
+
+checkPpu:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    BEQ checkOk
+    LDA #$01
+    STA testFailed
+checkOk:
+    RTS
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+/** 64 KiB CHR-ROM for mapper 85 VRC7: 64 x 1 KiB banks marked $80+bank. */
+export function buildVrc7ChrRom() {
+  return buildSignatureChrRom(64, 0x80);
+}
+
+/** Build the Konami VRC7 (iNES mapper 85) test ROM: 128 KiB PRG, 64 KiB CHR. */
+export function buildVrc7Rom() {
+  const { image } = assemble6502(VRC7_SOURCE, { origin: 0xe000, fill: 0xff });
+  const prg = buildFixedLastBankPrg(image, 16, 0x40);
+  return buildInesRom(prg, buildVrc7ChrRom(), 85, true);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -4692,6 +5973,9 @@ if (isMain) {
     ['polycore-vrc4.nes', buildVrc4Rom()],
     ['polycore-vrc6.nes', buildVrc6Rom()],
     ['polycore-namco163.nes', buildNamco163Rom()],
+    ['polycore-mapper18.nes', buildMapper18Rom()],
+    ['polycore-fme7.nes', buildFme7Rom()],
+    ['polycore-vrc7.nes', buildVrc7Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

@@ -27,6 +27,7 @@ import { Mapper7 } from './Mapper7.js';
 import { Mapper9 } from './Mapper9.js';
 import { Mapper10 } from './Mapper10.js';
 import { Mapper11 } from './Mapper11.js';
+import { Mapper18, SS88006_PRG_MASK, SS88006_IRQ_MASKS } from './Mapper18.js';
 import { Mapper19, NAMCO163_RAM_SIZE, NAMCO163_SAMPLE_PERIOD, NAMCO163_IRQ_MAX } from './Mapper19.js';
 import { Mapper21 } from './Mapper21.js';
 import { Mapper23 } from './Mapper23.js';
@@ -34,7 +35,9 @@ import { Mapper24 } from './Mapper24.js';
 import { Mapper25 } from './Mapper25.js';
 import { Mapper26 } from './Mapper26.js';
 import { Mapper66 } from './Mapper66.js';
+import { Mapper69, Sunsoft5bAudio, SUNSOFT5B_REGISTERS } from './Mapper69.js';
 import { Mapper71 } from './Mapper71.js';
+import { Mapper85, Vrc7Audio, Vrc7Channel } from './Mapper85.js';
 import { Vrc2Base, VRC_WIRINGS } from './Vrc2.js';
 import { Vrc6, Vrc6Audio, Vrc6Pulse, Vrc6Saw, VRC6_PULSE_DUTY_STEPS, VRC6_SAW_STEPS } from './Vrc6.js';
 import { NTSC_TIMING, PAL_TIMING, DENDY_TIMING, timingForRegion } from './Timing.js';
@@ -95,6 +98,9 @@ export {
   Mapper9,
   Mapper10,
   Mapper11,
+  Mapper18,
+  SS88006_PRG_MASK,
+  SS88006_IRQ_MASKS,
   Mapper19,
   Mapper21,
   Mapper23,
@@ -102,7 +108,13 @@ export {
   Mapper25,
   Mapper26,
   Mapper66,
+  Mapper69,
+  Sunsoft5bAudio,
+  SUNSOFT5B_REGISTERS,
   Mapper71,
+  Mapper85,
+  Vrc7Audio,
+  Vrc7Channel,
   Vrc2Base,
   VRC_WIRINGS,
   Vrc6,
