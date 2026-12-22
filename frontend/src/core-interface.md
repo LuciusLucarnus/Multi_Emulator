@@ -386,7 +386,7 @@ the old base64 string; no other core behaviour changed.
   (`registerNesRomFormat`). Invalid images throw the loader/core errors; the
   core supports mappers 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28,
   30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215 and 232
-  (NROM, MMC1, UxROM, CNROM, MMC3/MMC6 with NES 2.0 submitters 0–4 and
+  (NROM, MMC1, UxROM, CNROM, MMC3/MMC6 with NES 2.0 submitters 0–5 and
   `$A000` bit-3 four-screen, MMC5, Mapper 6 MMC3 clone, AxROM, MMC2, MMC4,
   Color Dreams, Bandai FCG, Jaleco SS88006, Namco 163, Konami VRC2/VRC4
   variants, VRC6a/VRC6b, Action 53, UNROM 512, Taito TC0190/TC0690, Tengen
@@ -405,7 +405,8 @@ the old base64 string; no other core behaviour changed.
   without a core (also for unsupported mappers) and reports mapper ID/name,
   supported flag, PRG size, CHR size (or CHR RAM size), NES 2.0 format and
   submapper, plus a short `Unknown NES 2.0 submapper N (mapper M)` warning for
-  non-zero submappers outside the known sets (mapper 4 0–4 with 1 = MMC6,
+  non-zero submappers outside the known sets (mapper 4 0–5 with 1 = MMC6 and
+  5 = T9552,
   mapper 5 0/1, mapper 11 0/1/2, mapper 16 0/4/5, mapper 21 0–4, mapper 23
   0–3, mapper 25 0–4, mapper 30 0–4, mapper 210 0/1/2 with 1 = Namco 175 and
   2 = Namco 340, mapper 215 0/1 and mapper 232 0/1 with 1 = Aladdin). The app
@@ -529,7 +530,7 @@ Known gaps:
   Jaleco SS88006, Action 53, UNROM 512, Taito TC0190/TC0690, Tengen RAMBO-1,
   Sunsoft-3/4, FME-7/5B, VRC7, Cheapocabra, Namco 175/340, Sugar Softec
   UNL-8237, GxROM, Camerica and Quattro; mapper 4 covers NES 2.0 submitters
-  0–4 including MMC6 and `$A000` bit-3 four-screen); unsupported IDs (8, 12,
+  0–5 including MMC6, T9552 and `$A000` bit-3 four-screen); unsupported IDs (8, 12,
   22, etc.) are rejected
   by the core's mapper registry with its supported-mappers error message.
   The adapter's pass-through covers all registered mappers.

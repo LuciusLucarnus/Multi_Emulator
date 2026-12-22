@@ -21,6 +21,15 @@
  * - $5007: bits 0-2 select scrambling mode 0-7 (power-up 0). Modes 1, 3 and 4
  *   permute the MMC3 register addresses and (for real $8000 bank-select
  *   writes) the low three data bits; modes 0, 2, 5, 6 and 7 are identities.
+ * - $6000/$6001/$6007 (writes only): legacy aliases of $5000/$5001/$5007.
+ *   NESdev's mapper 114 page documents that mapper 215 "extends and moves"
+ *   the old $6000/$6001 registers to $5000/$5001; BizHawk's mapper 215
+ *   keeps the old addresses writable for multicarts whose compatibility code
+ *   uses them (non-MK3 boards). The addresses are decoded exactly, not through
+ *   the $F007 mask, and reads remain ordinary PRG-RAM/open-bus reads. The
+ *   aliases share exRegs with $5000/$5001/$5007, so no additional save-state
+ *   fields are needed. Board-specific alternative $6xxx registers beyond
+ *   these aliases are not documented and are not modelled.
  * - $8000-$FFFF: scrambled MMC3-compatible registers. The implementation
  *   subclasses Mapper4 so CHR/PRG banking, $A000 mirroring, PRG-RAM handling
  *   and the scanline IRQ clocking behave like MMC3. `prgBankFor()` and
@@ -56,6 +65,13 @@ export const UNL8237_DATA_LUTS = Object.freeze([
 
 export const SUGAR_SOFTEC_OUTER_RESET = 0x0f;
 
+/** Legacy mapper-114-style register addresses kept as writes-only aliases. */
+export const SUGAR_SOFTEC_LEGACY_ALIASES = Object.freeze({
+  0x6000: 0,
+  0x6001: 1,
+  0x6007: 2,
+});
+
 export class Mapper215 extends Mapper4 {
   constructor(cartridge) {
     super(cartridge);
@@ -86,6 +102,15 @@ export class Mapper215 extends Mapper4 {
       if (reg === 0x5000) this.exRegs[0] = value;
       else if (reg === 0x5001) this.exRegs[1] = value;
       else if (reg === 0x5007) this.exRegs[2] = value & 0x07;
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(SUGAR_SOFTEC_LEGACY_ALIASES, address)) {
+      // Exact legacy aliases ($6000/$6001/$6007). Other $6xxx addresses are
+      // not registers; preserve the existing PRG-RAM pass-through for all of
+      // $6000-$7FFF, including the aliased writes (BizHawk does the same).
+      const index = SUGAR_SOFTEC_LEGACY_ALIASES[address];
+      this.exRegs[index] = index === 2 ? value & 0x07 : value;
+      super.cpuWrite(address, value);
       return;
     }
     if (address >= 0x8000) {

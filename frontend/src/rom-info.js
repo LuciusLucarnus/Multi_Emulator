@@ -46,7 +46,7 @@ export const NES_MAPPER_NAMES = Object.freeze({
 
 /** Known NES 2.0 submappers (non-zero values) for the mapper list. */
 export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
-  4: Object.freeze([0, 1, 2, 3, 4]), // 1 = MMC6, 2 = MMC3C, 3 = MC-ACC, 4 = NEC MMC3
+  4: Object.freeze([0, 1, 2, 3, 4, 5]), // 1 = MMC6, 2 = MMC3C, 3 = MC-ACC, 4 = NEC MMC3, 5 = T9552
   5: Object.freeze([0, 1]), // submapper 1 = MMC5A
   11: Object.freeze([0, 1, 2]), // submapper 2 = Color Dreams conflicts
   16: Object.freeze([0, 4, 5]), // 4 = FCG-1/2, 5 = LZ93D50 + 24C02 EEPROM
@@ -60,7 +60,7 @@ export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
 });
 
 const MAPPER_SUBNAMES = Object.freeze({
-  4: Object.freeze({ 1: 'MMC6' }),
+  4: Object.freeze({ 1: 'MMC6', 5: 'MMC3 + T9552' }),
   5: Object.freeze({ 1: 'MMC5A' }),
   21: Object.freeze({ 1: 'VRC4a', 2: 'VRC4c', 3: 'VRC2', 4: 'VRC2' }),
   23: Object.freeze({ 1: 'VRC4f', 2: 'VRC4e', 3: 'VRC2b' }),

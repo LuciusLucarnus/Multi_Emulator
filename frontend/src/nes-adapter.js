@@ -7,7 +7,7 @@
 // Bridge:
 //   - ROM loading goes through core/Cartridge.js (RomLoader + RomFormat for
 //     iNES/NES 2.0 from systems/nes/InesParser.js via registerNesRomFormat).
-//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0-7, 9-11, 16, 18, 19, 21, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; mapper 4 covers NES 2.0 submitters 0-4 including MMC6 and $A000 bit-3 four-screen).
+//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0-7, 9-11, 16, 18, 19, 21, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; mapper 4 covers NES 2.0 submitters 0-5 including MMC6, T9552 and $A000 bit-3 four-screen).
 //   - Input masks, framebuffers, save states and debugger data are translated
 //     below.
 //
@@ -58,7 +58,7 @@
 //   - Mappers: the core implements 0-7, 9, 10, 11, 16, 18, 19, 21, 23, 24,
 //     25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210,
 //     215 and 232 (NROM, MMC1, UxROM, CNROM, MMC3/MMC6 with NES 2.0 submitters
-//     0-4 and $A000 bit-3 four-screen, MMC5, MMC3 clone, AxROM, MMC2, MMC4,
+//     0-5 and $A000 bit-3 four-screen, MMC5, MMC3 clone, AxROM, MMC2, MMC4,
 //     Color Dreams, Bandai FCG, Jaleco SS88006, Namco 163, Konami VRC2/VRC4,
 //     VRC6, Action 53, UNROM 512, Taito TC0190/TC0690, Tengen RAMBO-1, GxROM,
 //     Sunsoft-3/4, Sunsoft FME-7 + 5B audio, Camerica, VRC7 FM, Cheapocabra,
@@ -211,7 +211,7 @@ export class NesAdapter {
   static coreInfo = Object.freeze({
     id: 'nes',
     name: 'NES',
-    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-7, 9-11, 16, 18, 19, 21, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; MMC6 and 4-screen subtype) from core/ + systems/nes/.',
+    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-7, 9-11, 16, 18, 19, 21, 23-26, 28, 30, 33, 48, 64, 66-69, 71, 85, 111, 158, 159, 210, 215, 232; MMC6, T9552 and 4-screen subtype) from core/ + systems/nes/.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,

@@ -67,7 +67,7 @@ export const CONTROLLER_BUTTONS = Object.freeze({
 export class Nes {
   /**
    * @param {import('./NesCartridge.js').NesCartridge} cartridge
-   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object}} [options]
+   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object, headless?: boolean}} [options]
    */
   constructor(cartridge, options = {}) {
     if (!cartridge || cartridge.system !== 'nes') {
@@ -78,8 +78,16 @@ export class Nes {
     this.region = cartridge.region === 'pal' || cartridge.region === 'dendy' ? cartridge.region : 'ntsc';
     this.timing = timingForRegion(this.region);
     this.mapper = options.mapper ?? createMapper(cartridge);
+    this.headless = options.headless === true;
     this.ram = new Uint8Array(0x800); // 2 KiB work RAM
-    this.ppu = new Ppu({ mapper: this.mapper, mirroring: cartridge.mirroring, timing: this.timing });
+    // headless: skip pixel/sprite rendering in PPU while keeping CPU/APU,
+    // frame timing, VBlank/NMI and mapper hooks (compatibility runner).
+    this.ppu = new Ppu({
+      mapper: this.mapper,
+      mirroring: cartridge.mirroring,
+      timing: this.timing,
+      headless: this.headless,
+    });
     this.apu = new Apu({ sampleRate: options.sampleRate ?? 44100, timing: this.timing });
     this.bus = new MemoryBus(0x10000);
     this.apu.readMemory = (address) => this.bus.read8(address & 0xffff);
@@ -541,6 +549,9 @@ export class Nes {
       if (++guard > 5_000_000) throw new Error('NES frame did not complete');
     }
     this.frameCount++;
+    // Headless callers do not consume audio; drop the buffered samples each
+    // frame so the APU buffer never fills (its overflow path is O(n) per sample).
+    if (this.headless) this.apu.drainSamples();
     return this.ppu.framebuffer;
   }
 

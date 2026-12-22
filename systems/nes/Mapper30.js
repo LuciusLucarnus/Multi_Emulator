@@ -33,10 +33,16 @@
  *                     $2AAA:$55, $5555:$10
  *       software ID:  $5555:$AA, $2AAA:$55, $5555:$90 (reads $8000=$BF,
  *                     $8001=$B7, other offsets $FF; exit with $F0)
- *     All erase/program operations complete immediately (reads return the
- *     final value, matching Mesen's flash model). The complete flash contents,
- *     command state, CHR RAM and register/mirroring state are JSON-serializable
- *     in saveState()/loadState(), so flash writes survive save-state roundtrips.
+ *     Erase/program operations are asynchronous like the SST39SF040: byte
+ *     program (~20 us), sector erase (~30 ms) and chip erase (~100 ms) keep
+ *     the flash busy for CPU cycles counted down through advanceCpuCycles().
+ *     While busy, flash reads return Data# polling status (DQ7 = complement of
+ *     the programmed bit for byte program, 0 during erase) with DQ6 toggling
+ *     on every read, and command writes are ignored. The operation finishes
+ *     when the busy count reaches zero. The complete flash contents, command
+ *     state, pending busy operation and CHR RAM/register/mirroring state are
+ *     JSON-serializable in saveState()/loadState(), so pending flash writes
+ *     survive save-state roundtrips.
  * - Submapper 4 has an LED register at $8000-$BFFF (bits clear = LED lit); the
  *   last written value is stored in `ledState` and in the save state.
  * - No PRG RAM, no IRQ, no expansion audio.
@@ -47,6 +53,12 @@ export const UNROM512_CHR_RAM_SIZE = 0x8000;
 export const UNROM512_MAX_PRG_SIZE = 0x80000;
 export const UNROM512_FLASH_BANK_SIZE = 0x4000;
 export const UNROM512_FLASH_SECTOR_SIZE = 0x1000;
+/** Busy durations in CPU cycles at 1.7897725 MHz (SST39SF040 class timing). */
+export const UNROM512_FLASH_TIMING = Object.freeze({
+  PROGRAM_CYCLES: 36, // ~20 us (datasheet typical 14 us, max 30 us)
+  SECTOR_ERASE_CYCLES: 53693, // ~30 ms (datasheet typical 18 ms, max 25 ms)
+  CHIP_ERASE_CYCLES: 178977, // ~100 ms (datasheet typical 70 ms, max 100 ms)
+});
 export const UNROM512_FLASH_MODES = Object.freeze({
   IDLE: 'idle',
   WRITE: 'write',
@@ -136,6 +148,10 @@ export class Mapper30 extends Mapper {
     this.flashMode = UNROM512_FLASH_MODES.IDLE;
     this.flashCycle = 0;
     this.flashSoftwareId = false;
+    this.flashBusy = false;
+    this.flashBusyCycles = 0;
+    this.flashOperation = null;
+    this.flashStatusToggle = 0;
   }
 
   defaultMirroring() {
@@ -153,6 +169,10 @@ export class Mapper30 extends Mapper {
     address &= 0xffff;
     if (address >= 0x6000 && address < 0x8000) return this.openBusByte();
     if (address < 0x8000) return 0;
+
+    // Busy flash reads return Data# polling / toggle-bit status, never array
+    // data. This applies across both PRG windows while an operation runs.
+    if (this.flashSaveEnabled && this.flashBusy) return this.flashStatusByte();
 
     // Software ID mode is only reachable when flash save is available
     // (battery bit set on submappers 0, 1, 4).
@@ -232,6 +252,10 @@ export class Mapper30 extends Mapper {
     value &= 0xff;
     const cmd = address & 0x7fff;
 
+    // Hardware ignores command writes while an internal program/erase cycle
+    // is running; only reads (status polling) are accepted.
+    if (this.flashBusy) return;
+
     if (this.flashMode === UNROM512_FLASH_MODES.IDLE) {
       if (this.flashCycle === 0) {
         if (cmd === 0x5555 && value === 0xaa) {
@@ -271,9 +295,16 @@ export class Mapper30 extends Mapper {
     }
 
     if (this.flashMode === UNROM512_FLASH_MODES.WRITE) {
-      // SST flash programming can only clear bits (AND with old contents).
-      if (address < this.flashSize) this.flash[address] &= value;
-      this.resetFlashState();
+      // Start the asynchronous byte-program cycle; the array cell is updated
+      // when the busy time has elapsed (SST flash can only clear bits).
+      this.flashMode = UNROM512_FLASH_MODES.IDLE;
+      this.flashCycle = 0;
+      if (address < this.flashSize) {
+        this.startFlashOperation(
+          { type: 'program', address, data: value },
+          UNROM512_FLASH_TIMING.PROGRAM_CYCLES,
+        );
+      }
       return;
     }
 
@@ -287,19 +318,81 @@ export class Mapper30 extends Mapper {
         if (cmd === 0x2aaa && value === 0x55) this.flashCycle = 5;
         else this.resetFlashState();
       } else if (this.flashCycle === 5) {
+        this.flashMode = UNROM512_FLASH_MODES.IDLE;
+        this.flashCycle = 0;
         if (cmd === 0x5555 && value === 0x10) {
-          this.flash.fill(0xff);
+          this.startFlashOperation(
+            { type: 'chip-erase', address: 0, data: 0 },
+            UNROM512_FLASH_TIMING.CHIP_ERASE_CYCLES,
+          );
         } else if (value === 0x30) {
           const sector = address & ~(UNROM512_FLASH_SECTOR_SIZE - 1);
           if (sector + UNROM512_FLASH_SECTOR_SIZE <= this.flashSize) {
-            this.flash.fill(0xff, sector, sector + UNROM512_FLASH_SECTOR_SIZE);
+            this.startFlashOperation(
+              { type: 'sector-erase', address: sector, data: 0 },
+              UNROM512_FLASH_TIMING.SECTOR_ERASE_CYCLES,
+            );
           }
         }
-        this.resetFlashState();
       } else {
         this.resetFlashState();
       }
     }
+  }
+
+  /** Begin an asynchronous program/erase cycle for the given CPU cycles. */
+  startFlashOperation(operation, cycles) {
+    this.flashBusy = true;
+    this.flashBusyCycles = Math.max(1, cycles | 0);
+    this.flashOperation = { ...operation };
+    this.flashStatusToggle = 0;
+  }
+
+  /** Advance the flash busy timer; completes the pending operation at zero. */
+  advanceCpuCycles(cycles = 0) {
+    const count = Number(cycles);
+    if (!this.flashBusy || !Number.isFinite(count) || count <= 0) return;
+    this.flashBusyCycles -= count;
+    if (this.flashBusyCycles > 0) return;
+    this.completeFlashOperation();
+  }
+
+  completeFlashOperation() {
+    const op = this.flashOperation;
+    if (op) {
+      if (op.type === 'program') {
+        if (op.address >= 0 && op.address < this.flashSize) {
+          this.flash[op.address] &= op.data & 0xff;
+        }
+      } else if (op.type === 'sector-erase') {
+        const sector = op.address & ~(UNROM512_FLASH_SECTOR_SIZE - 1);
+        if (sector >= 0 && sector + UNROM512_FLASH_SECTOR_SIZE <= this.flashSize) {
+          this.flash.fill(0xff, sector, sector + UNROM512_FLASH_SECTOR_SIZE);
+        }
+      } else if (op.type === 'chip-erase') {
+        this.flash.fill(0xff);
+      }
+    }
+    this.flashBusy = false;
+    this.flashBusyCycles = 0;
+    this.flashOperation = null;
+    this.flashStatusToggle = 0;
+  }
+
+  /**
+   * SST39SF040 Data# polling / toggle-bit status byte. DQ7 is the complement
+   * of the programmed DQ7 during byte program and 0 during erase. DQ6 toggles
+   * on every busy read. Low six program bits are also exposed so status reads
+   * cannot accidentally match the programmed byte.
+   */
+  flashStatusByte() {
+    const op = this.flashOperation;
+    const toggle = this.flashStatusToggle ? 0x40 : 0x00;
+    this.flashStatusToggle ^= 1;
+    if (op && op.type === 'program') {
+      return ((~op.data) & 0x80) | (op.data & 0x3f) | toggle;
+    }
+    return toggle; // erase: DQ7=0, DQ6 toggling
   }
 
   /** Return a copy of the complete flash memory. */
@@ -354,6 +447,10 @@ export class Mapper30 extends Mapper {
       flashMode: this.flashMode,
       flashCycle: this.flashCycle,
       flashSoftwareId: this.flashSoftwareId,
+      flashBusy: this.flashBusy,
+      flashBusyCycles: this.flashBusyCycles,
+      flashOperation: this.flashOperation ? { ...this.flashOperation } : null,
+      flashStatusToggle: this.flashStatusToggle,
       flash: Array.from(this.flash),
       chrRam: Array.from(this.chrRam),
     };
@@ -372,6 +469,19 @@ export class Mapper30 extends Mapper {
         : UNROM512_FLASH_MODES.IDLE;
     this.flashCycle = (state.flashCycle ?? 0) & 0x07;
     this.flashSoftwareId = !!state.flashSoftwareId;
+    const savedOp = state.flashOperation;
+    const validOp = savedOp &&
+      (savedOp.type === 'program' || savedOp.type === 'sector-erase' || savedOp.type === 'chip-erase');
+    this.flashBusy = !!state.flashBusy && validOp && Number(state.flashBusyCycles) > 0;
+    this.flashBusyCycles = this.flashBusy ? Math.max(1, Math.trunc(Number(state.flashBusyCycles))) : 0;
+    this.flashOperation = this.flashBusy
+      ? {
+          type: savedOp.type,
+          address: Math.trunc(Number(savedOp.address)) || 0,
+          data: (Math.trunc(Number(savedOp.data)) || 0) & 0xff,
+        }
+      : null;
+    this.flashStatusToggle = this.flashBusy ? (state.flashStatusToggle ? 1 : 0) : 0;
     if (state.flash) {
       const input = state.flash instanceof Uint8Array ? state.flash : Array.from(state.flash);
       this.flash.fill(0xff);

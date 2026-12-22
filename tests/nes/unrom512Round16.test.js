@@ -7,6 +7,7 @@ import {
   Mapper30,
   UNROM512_CHR_RAM_SIZE,
   UNROM512_FLASH_MODES,
+  UNROM512_FLASH_TIMING,
 } from '../../systems/nes/Mapper30.js';
 import { createMapper, isMapperSupported } from '../../systems/nes/Mapper.js';
 import { makeInesRom } from '../helpers/fixtures.js';
@@ -319,14 +320,17 @@ test('UNROM 512 flash byte program, software ID, invalid command reset and AND s
   assert.equal(mapper.flashMode, UNROM512_FLASH_MODES.WRITE);
   mapper.cpuWrite(0xc000, 0x01);
   mapper.cpuWrite(0xa000, 0x42);
+  assert.equal(mapper.flashBusy, true, 'byte program starts a busy cycle');
+  mapper.advanceCpuCycles(UNROM512_FLASH_TIMING.PROGRAM_CYCLES);
   assert.equal(mapper.flash[0x6000], 0x42);
-  assert.equal(mapper.flashMode, UNROM512_FLASH_MODES.IDLE, 'program completes immediately');
+  assert.equal(mapper.flashMode, UNROM512_FLASH_MODES.IDLE, 'program finishes after busy time');
   assert.equal(mapper.cpuRead(0xa000), 0x42, 'programmed flash is visible through PRG reads');
 
   // Programming again ANDs with the old value: $42 & $0F = $02.
   unlockFlash(mapper, 0xa0);
   mapper.cpuWrite(0xc000, 0x01);
   mapper.cpuWrite(0xa000, 0x0f);
+  mapper.advanceCpuCycles(UNROM512_FLASH_TIMING.PROGRAM_CYCLES);
   assert.equal(mapper.flash[0x6000], 0x02);
   assert.equal(mapper.cpuRead(0xa000), 0x02);
 
@@ -334,6 +338,7 @@ test('UNROM 512 flash byte program, software ID, invalid command reset and AND s
   unlockFlash(mapper, 0xa0);
   mapper.cpuWrite(0xc000, 0x00);
   mapper.cpuWrite(0x8100, 0x99);
+  mapper.advanceCpuCycles(UNROM512_FLASH_TIMING.PROGRAM_CYCLES);
   assert.equal(mapper.flash[0x0100], 0x99);
   assert.equal(mapper.cpuRead(0x8100), 0x99);
 
@@ -385,6 +390,8 @@ test('UNROM 512 flash 4 KiB sector erase, chip erase and sector isolation', () =
   mapper.cpuWrite(0xc000, 0x02);
   mapper.cpuWrite(0x9000, 0x30);
   assert.equal(mapper.flashMode, UNROM512_FLASH_MODES.IDLE);
+  assert.equal(mapper.flashBusy, true, 'sector erase starts a busy cycle');
+  mapper.advanceCpuCycles(UNROM512_FLASH_TIMING.SECTOR_ERASE_CYCLES);
   assert.ok(mapper.flash.subarray(0x9000, 0xa000).every((byte) => byte === 0xff));
   assert.equal(mapper.flash[0x8fff], 0x12, 'previous sector untouched');
   assert.equal(mapper.flash[0xa000], 0x56, 'following sector untouched');
@@ -404,6 +411,8 @@ test('UNROM 512 flash 4 KiB sector erase, chip erase and sector isolation', () =
   mapper.cpuWrite(0xaaaa, 0x55);
   mapper.cpuWrite(0xc000, 1);
   mapper.cpuWrite(0x9555, 0x10);
+  assert.equal(mapper.flashBusy, true, 'chip erase starts a busy cycle');
+  mapper.advanceCpuCycles(UNROM512_FLASH_TIMING.CHIP_ERASE_CYCLES);
   assert.equal(mapper.flash[0x100], 0xff);
   assert.equal(mapper.flash[0x9000], 0xff);
   assert.ok(mapper.flash.every((byte) => byte === 0xff), 'chip erase clears all flash');
@@ -415,6 +424,7 @@ test('UNROM 512 save state preserves full flash, CHR RAM, banks, mirroring and f
   unlockFlash(mapper, 0xa0);
   mapper.cpuWrite(0xc000, 0x01);
   mapper.cpuWrite(0xa000, 0x42); // flash[$6000]
+  mapper.advanceCpuCycles(UNROM512_FLASH_TIMING.PROGRAM_CYCLES);
   mapper.cpuWrite(0xc000, 0x21); // PRG bank 1, CHR bank 1
   mapper.ppuWrite(0x0000, 0x77);
   mapper.ppuWrite(0x1fff, 0x88);
@@ -453,6 +463,7 @@ test('UNROM 512 save state preserves full flash, CHR RAM, banks, mirroring and f
   // Finish the armed byte-program command after loading.
   restored.cpuWrite(0xc000, 0x01);
   restored.cpuWrite(0xa001, 0x66); // flash[$6001]
+  restored.advanceCpuCycles(UNROM512_FLASH_TIMING.PROGRAM_CYCLES);
   assert.equal(restored.flash[0x6001], 0x66);
 
   // A saved software-ID mode is also restored (reads still return BF/B7).
@@ -483,6 +494,7 @@ test('UNROM 512 full Nes save-state round trip keeps flash and CHR RAM modificat
   unlockFlash(sys.mapper, 0xa0);
   sys.mapper.cpuWrite(0xc000, 0x01);
   sys.mapper.cpuWrite(0xa000, 0x42);
+  sys.mapper.advanceCpuCycles(UNROM512_FLASH_TIMING.PROGRAM_CYCLES);
   sys.mapper.cpuWrite(0xc000, 0x21); // PRG bank 1, CHR bank 1
   sys.ppu.ppuBusWrite(0x0000, 0xab);
 

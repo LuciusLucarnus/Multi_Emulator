@@ -29,20 +29,33 @@ export function isInes(bytes) {
 
 const TV_SYSTEMS = ['ntsc', 'pal', 'multi', 'dendy'];
 
+// No real NES cartridge comes close to this. The cap keeps absurd NES 2.0
+// exponent-multiplier headers from turning into huge expected sizes or copies.
+const MAX_ROM_SIZE = 256 * 1024 * 1024;
+
 /** NES 2.0 ROM size field: 12-bit bank count or exponent-multiplier notation. */
-function nes2RomSize(lsb, msbNibble, unit) {
+function nes2RomSize(lsb, msbNibble, unit, kind) {
+  let size;
   if (msbNibble === 0x0f) {
     const exponent = lsb >> 2;
     const multiplier = (lsb & 0x03) * 2 + 1;
-    if (exponent > 30) throw new Error('NES 2.0 ROM size is too large');
-    return 2 ** exponent * multiplier;
+    if (exponent > 30) {
+      throw new Error(`NES 2.0 ${kind} ROM size is too large (exponent ${exponent})`);
+    }
+    size = 2 ** exponent * multiplier;
+  } else {
+    size = ((msbNibble << 8) | lsb) * unit;
   }
-  return ((msbNibble << 8) | lsb) * unit;
+  if (!Number.isSafeInteger(size) || size > MAX_ROM_SIZE) {
+    throw new Error(`NES 2.0 ${kind} ROM size is too large (${size} bytes)`);
+  }
+  return size;
 }
 
-/** NES 2.0 RAM size shift count: 64 << shift, 0 means none. */
+/** NES 2.0 RAM size shift count: 64 * 2^shift, 0 means none. */
 function nes2RamSize(shift) {
-  return shift === 0 ? 0 : 64 << shift;
+  if (!Number.isInteger(shift) || shift <= 0) return 0;
+  return 64 * 2 ** Math.min(shift, 15);
 }
 
 /**
@@ -51,7 +64,15 @@ function nes2RamSize(shift) {
  * @returns {object} parsed header and ROM data
  */
 export function parseInes(input) {
-  const bytes = toUint8Array(input);
+  if (Array.isArray(input) && input.length > MAX_ROM_SIZE) {
+    throw new Error(`ROM image is too large (${input.length} bytes)`);
+  }
+  let bytes;
+  try {
+    bytes = toUint8Array(input);
+  } catch (error) {
+    throw new TypeError(`Invalid iNES ROM input: ${error.message}`);
+  }
   if (bytes.length < INES_HEADER_SIZE) {
     throw new Error(`ROM is too small for an iNES header (${bytes.length} bytes)`);
   }
@@ -85,8 +106,8 @@ export function parseInes(input) {
     format = 'NES 2.0';
     mapper = mapperLow | ((bytes[8] & 0x0f) << 8);
     submapper = (bytes[8] >> 4) & 0x0f;
-    prgRomSize = nes2RomSize(flags4, bytes[9] & 0x0f, 16384);
-    chrRomSize = nes2RomSize(flags5, (bytes[9] >> 4) & 0x0f, 8192);
+    prgRomSize = nes2RomSize(flags4, bytes[9] & 0x0f, 16384, 'PRG');
+    chrRomSize = nes2RomSize(flags5, (bytes[9] >> 4) & 0x0f, 8192, 'CHR');
     prgRamSize = nes2RamSize(bytes[10] & 0x0f) + nes2RamSize((bytes[10] >> 4) & 0x0f);
     chrRamSize = nes2RamSize(bytes[11] & 0x0f) + nes2RamSize((bytes[11] >> 4) & 0x0f);
     consoleType = flags7 & 0x03;
@@ -96,14 +117,20 @@ export function parseInes(input) {
     chrRomSize = flags5 * 8192;
   }
 
-  if (prgRomSize === 0) throw new Error('iNES ROM has no PRG ROM');
+  if (prgRomSize === 0) throw new Error(`${format} ROM has no PRG ROM`);
+  if (!Number.isSafeInteger(prgRomSize) || !Number.isSafeInteger(chrRomSize)) {
+    throw new Error(`${format} ROM size is too large`);
+  }
   if (chrRomSize === 0 && chrRamSize === 0) chrRamSize = 8192; // CHR RAM board
 
   const trainerOffset = INES_HEADER_SIZE;
   const dataOffset = trainerOffset + (trainer ? 512 : 0);
   const expected = dataOffset + prgRomSize + chrRomSize;
+  if (!Number.isSafeInteger(expected)) {
+    throw new Error(`${format} ROM size is too large`);
+  }
   if (bytes.length < expected) {
-    throw new Error(`iNES ROM is truncated: expected ${expected} bytes, got ${bytes.length}`);
+    throw new Error(`${format} ROM is truncated: expected ${expected} bytes, got ${bytes.length}`);
   }
 
   const prgRom = bytes.slice(dataOffset, dataOffset + prgRomSize);

@@ -33,8 +33,23 @@
  * - 4: NEC MMC3: old-style IRQ that only asserts when the counter changes
  *   from non-zero to zero (or a $C001 reload forces a transition to 0).
  *   A latch of 0 therefore produces a single IRQ instead of one per
- *   scanline. Other submitters fall back to standard Sharp MMC3 behavior
- *   (including submapper 5 T9552 scrambling, which is not modelled).
+ *   scanline.
+ * - 5: T9552 (Waixing): standard Sharp MMC3 plus an external T9552 address
+ *   scrambling chip. The ROM file is stored in the $5000=$02 bank order;
+ *   power-on $5000=$00 therefore boots with scrambled PRG A14-A17 and CHR
+ *   A12-A17 until the game writes $02 to $5000. Register $5000 (mirrored
+ *   through $5FFF) uses bits 0-2: bits 0-1 select the PRG pattern (0-3,
+ *   bit 2 ignored) and bits 0-2 select the CHR pattern (0-7). Other
+ *   submitters fall back to standard Sharp MMC3 behavior.
+ *
+ * T9552 scrambling uses the documented NESdev line tables. For each MMC3
+ * output address line, the current pattern column selects the ROM file
+ * address line. Because submapper 5 files use the $02 order, pattern 2 is
+ * the identity (and pattern 6 is identical for PRG). Mapper 249 uses the
+ * $00 file order and is not part of mapper 4; only the submapper 5 order is
+ * modelled. The tables cover PRG A14-A17 and CHR A12-A17; address lines
+ * outside those ranges pass through unchanged. Scrambling applies to every
+ * MMC3 bank selection, including the fixed last/second-to-last PRG banks.
  *
  * MMC6 (NES 2.0 mapper 4 submapper 1) shares the MMC3 banking, mirroring and
  * IRQ registers with a different PRG-RAM scheme:
@@ -58,12 +73,59 @@
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
+// T9552 scrambling tables (NESdev): rows are the MMC3 output address lines
+// (PRG A14-A17, CHR A12-A17); each column is the current $5000 pattern and
+// lists the ROM file address line that the output line is rerouted to.
+// Files for mapper 4 submapper 5 use the $5000=$02 bank order, so column 2 is
+// the identity mapping. PRG patterns 4-7 alias patterns 0-3 (bit 2 ignored).
+const T9552_PRG_LINES = Object.freeze([
+  Object.freeze([17, 16, 14, 15]), // pattern 0: A14->A17, A15->A16, A16->A14, A17->A15
+  Object.freeze([16, 17, 15, 14]), // pattern 1: A14->A16, A15->A17, A16->A15, A17->A14
+  Object.freeze([14, 15, 16, 17]), // pattern 2: identity
+  Object.freeze([15, 14, 17, 16]), // pattern 3: A14->A15, A15->A14, A16->A17, A17->A16
+]);
+const T9552_CHR_LINES = Object.freeze([
+  Object.freeze([13, 17, 16, 12, 14, 15]),
+  Object.freeze([15, 14, 12, 13, 17, 16]),
+  Object.freeze([12, 13, 14, 15, 16, 17]), // pattern 2: identity
+  Object.freeze([14, 15, 13, 17, 12, 16]),
+  Object.freeze([16, 13, 17, 12, 15, 14]),
+  Object.freeze([13, 17, 12, 14, 15, 16]),
+  Object.freeze([16, 12, 14, 15, 13, 17]),
+  Object.freeze([12, 16, 17, 13, 14, 15]),
+]);
+
+/** Scramble an 8 KiB PRG bank index through T9552 lines PRG A14-A17. */
+function scrambleT9552PrgBank(bank, pattern) {
+  const lines = T9552_PRG_LINES[pattern & 3];
+  // A13 (bank bit 0) and A18+ (bit 5+) are not wired through the T9552.
+  let result = bank & ~0x1e;
+  for (let i = 0; i < 4; i++) {
+    if ((bank & (1 << (i + 1))) !== 0) result |= 1 << (lines[i] - 13);
+  }
+  return result;
+}
+
+/** Scramble a 1 KiB CHR bank index through T9552 lines CHR A12-A17. */
+function scrambleT9552ChrBank(bank, pattern) {
+  const lines = T9552_CHR_LINES[pattern & 7];
+  // A10/A11 (bank bits 0-1) are not wired through the T9552.
+  let result = bank & ~0xfc;
+  for (let i = 0; i < 6; i++) {
+    if ((bank & (1 << (i + 2))) !== 0) result |= 1 << (lines[i] - 10);
+  }
+  return result & 0xff;
+}
+
 export class Mapper4 extends Mapper {
   constructor(cartridge) {
     super(cartridge);
     this.isNes2 = cartridge.format === 'NES 2.0';
     this.submapper = this.isNes2 ? cartridge.submapper : 0;
     this.isMmc6 = cartridge.mapperId === 4 && this.isNes2 && cartridge.submapper === 1;
+    // Submapper 5 keeps the standard Sharp MMC3 core and adds the T9552
+    // scrambling chip; mmc3Variant stays 'standard' for the core behavior.
+    this.isT9552 = cartridge.mapperId === 4 && this.isNes2 && cartridge.submapper === 5;
     this.mmc3Variant = this.isMmc6
       ? 'mmc6'
       : ({ 0: 'sharp', 2: 'hardwired', 3: 'mc-acc', 4: 'nec' }[this.submapper] ?? 'standard');
@@ -100,6 +162,7 @@ export class Mapper4 extends Mapper {
     this.lastA12 = 0;
     this.mcAccPrescaler = 0;
     this.mirroringRegister = 0;
+    this.t9552Register = 0;
     this.mmc6Protect = 0;
     this.mmc3WramEnabled = !this.isNes2;
     this.mmc3WramWriteProtected = false;
@@ -157,6 +220,18 @@ export class Mapper4 extends Mapper {
     return this.cartridge.prgRom[(this.prgBankFor(address) * 0x2000 + (address & 0x1fff)) % this.cartridge.prgRom.length];
   }
 
+  /** Apply the T9552 PRG line scrambling to an MMC3 output bank index. */
+  scramblePrgBank(bank) {
+    if (!this.isT9552) return bank;
+    return scrambleT9552PrgBank(bank, this.t9552Register & 0x03);
+  }
+
+  /** Apply the T9552 CHR line scrambling to an MMC3 output bank index. */
+  scrambleChrBank(bank) {
+    if (!this.isT9552) return bank;
+    return scrambleT9552ChrBank(bank, this.t9552Register & 0x07);
+  }
+
   prgBankFor(address) {
     const last = this.prgBanks - 1;
     const secondLast = Math.max(0, last - 1);
@@ -166,7 +241,7 @@ export class Mapper4 extends Mapper {
     else if (address < 0xc000) bank = this.bankRegs[7];
     else if (address < 0xe000) bank = modeSwap ? this.bankRegs[6] : secondLast;
     else bank = last;
-    return bank % this.prgBanks;
+    return this.scramblePrgBank(bank) % this.prgBanks;
   }
 
   cpuWrite(address, value) {
@@ -177,6 +252,12 @@ export class Mapper4 extends Mapper {
       } else if (!this.isNes2 || (this.mmc3WramEnabled && !this.mmc3WramWriteProtected)) {
         this.writePrgRam(address - 0x6000, value);
       }
+      return;
+    }
+    if (this.isT9552 && (address & 0xf000) === 0x5000) {
+      // T9552 scratch register: bits 0-2 select CHR pattern, bits 0-1 the
+      // PRG pattern (bit 2 is ignored for PRG). Data bits 3-7 are ignored.
+      this.t9552Register = value & 0x07;
       return;
     }
     if (address < 0x8000) return;
@@ -242,7 +323,7 @@ export class Mapper4 extends Mapper {
     } else {
       bank = (r[1] & 0xfe) + ((address - 0x1800) >> 10);
     }
-    return bank % this.chrBanks;
+    return this.scrambleChrBank(bank) % this.chrBanks;
   }
 
   clockA12(address) {
@@ -330,6 +411,7 @@ export class Mapper4 extends Mapper {
       state.mmc3WramEnabled = this.mmc3WramEnabled;
       state.mmc3WramWriteProtected = this.mmc3WramWriteProtected;
     }
+    if (this.isT9552) state.t9552Register = this.t9552Register;
     return state;
   }
 
@@ -365,6 +447,7 @@ export class Mapper4 extends Mapper {
       this.mmc3WramEnabled = state.mmc3WramEnabled ?? true;
       this.mmc3WramWriteProtected = state.mmc3WramWriteProtected ?? false;
     }
+    if (this.isT9552) this.t9552Register = (state.t9552Register ?? 0) & 0x07;
     let mirroring;
     if (this.fourScreen) mirroring = 'four';
     else if (this.hardwiredMirroring) mirroring = this.cartridge.mirroring;

@@ -84,11 +84,18 @@ export function registerMapper(id, mapperClass) {
 
 /** Instantiate the mapper for a cartridge. Throws for unsupported mappers. */
 export function createMapper(cartridge) {
-  const MapperClass = registry.get(cartridge.mapperId);
+  if (!cartridge || typeof cartridge !== 'object') {
+    throw new TypeError('createMapper requires an NES cartridge');
+  }
+  const mapperId = cartridge.mapperId;
+  if (!Number.isInteger(mapperId) || mapperId < 0 || mapperId > 0xfff) {
+    throw new Error(`Invalid NES mapper ID: ${String(mapperId)}`);
+  }
+  const MapperClass = registry.get(mapperId);
   if (!MapperClass) {
     const supported = [...registry.keys()].sort((a, b) => a - b).join(', ');
     throw new Error(
-      `NES mapper ${cartridge.mapperId} is not supported yet (supported mappers: ${supported || 'none'})`,
+      `NES mapper ${mapperId} is not supported yet (supported mappers: ${supported || 'none'})`,
     );
   }
   return new MapperClass(cartridge);

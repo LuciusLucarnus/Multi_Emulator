@@ -242,12 +242,15 @@ function makeSpriteLine() {
 
 export class Ppu {
   /**
-   * @param {{mapper?: object, mirroring?: string, timing?: object}} [options]
+   * @param {{mapper?: object, mirroring?: string, timing?: object, headless?: boolean}} [options]
    */
   constructor(options = {}) {
     this.mapper = options.mapper ?? null;
     this.mirroring = options.mirroring ?? 'horizontal';
     this.timing = options.timing ?? NTSC_TIMING;
+    // Headless compatibility mode skips pixel rendering and sprite/OAM work;
+    // see stepDots()/tickHeadless(). Default false keeps normal emulation.
+    this.headless = options.headless === true;
     this.framebuffer = new Uint8Array(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
     for (let i = 3; i < this.framebuffer.length; i += 4) this.framebuffer[i] = 255; // opaque black
     this.vram = new Uint8Array(0x1000); // 4 KiB nametable RAM
@@ -965,7 +968,157 @@ export class Ppu {
 
   // --- Dot pipeline ---------------------------------------------------------
   stepDots(count) {
+    if (this.headless) {
+      this.stepDotsHeadless(count);
+      return;
+    }
     for (let i = 0; i < count; i++) this.tick();
+  }
+
+  /**
+   * Advance headless dots in bulk between mapper/timing event dots. Event
+   * dots use tickHeadless(); plain stretch dots only update dot/scanline,
+   * which keeps booting hundreds of frames cheap.
+   */
+  stepDotsHeadless(count) {
+    let remaining = count;
+    const preRender = this.timing.scanlinesPerFrame - 1;
+    while (remaining > 0) {
+      const scanline = this.scanline;
+      const dot = this.dot;
+      const pre = scanline === preRender;
+      const visible = scanline < 240;
+      const rendering = this.renderingEnabled();
+      const isEventDot =
+        dot === 0 ||
+        (scanline === 241 && (dot === 1 || dot === 2)) ||
+        (pre && dot === 1) ||
+        ((visible || pre) && rendering && (dot === 5 || dot === 261)) ||
+        (pre && dot >= 339) ||
+        this.renderToggleDelay > 0;
+      if (isEventDot) {
+        this.tickHeadless();
+        remaining--;
+        continue;
+      }
+      // Stop before the next event dot and before scanline/frame boundaries.
+      let run = Math.min(remaining, 341 - dot);
+      if (pre) run = Math.min(run, 339 - dot);
+      if (visible || pre) {
+        if (rendering && dot < 5) run = Math.min(run, 5 - dot);
+        if (rendering && dot < 261) run = Math.min(run, 261 - dot);
+      }
+      if (run < 1) run = 1;
+      this.dot += run;
+      remaining -= run;
+      if (this.dot >= 341) {
+        this.dot = 0;
+        this.scanline++;
+        if (this.scanline >= this.timing.scanlinesPerFrame) {
+          this.scanline = 0;
+          this.oddFrame = !this.oddFrame;
+          this.frame++;
+        }
+      }
+    }
+  }
+
+  /**
+   * Lightweight dot tick for the headless compatibility runner. It preserves
+   * PPU timing (including the NTSC odd-frame skip), VBlank/NMI edges, $2002
+   * side effects, mapper scanline callbacks and mapper-visible A12 pattern
+   * fetches. It deliberately skips pixel output, background shifters, sprite
+   * evaluation/fetch, sprite 0 hit, sprite overflow and OAM decay, so the
+   * framebuffer stays black and games that wait for sprite 0 hit will not
+   * make progress in this mode.
+   */
+  tickHeadless() {
+    const dot = this.dot;
+    const scanline = this.scanline;
+    const preRender = this.timing.scanlinesPerFrame - 1;
+    const visible = scanline < 240;
+    const pre = scanline === preRender;
+
+    if (dot === 0 && this.mapper && typeof this.mapper.onPpuScanline === 'function') {
+      this.mapper.onPpuScanline(scanline);
+    }
+    if (this.renderToggleDelay > 0) {
+      this.renderToggleDelay--;
+      if (this.renderToggleDelay === 0) this.renderBits = this.pendingRenderBits;
+    }
+    const rendering = this.renderingEnabled();
+
+    // Commit the deferred VBL NMI callback on dot 2, matching tick().
+    if (scanline === 241 && dot === 2 && this.nmiCallbackPending) {
+      this.nmiCallbackPending = false;
+      if (
+        (this.status & 0x80) !== 0 &&
+        (this.ctrl & 0x80) !== 0 &&
+        this.nmiLine &&
+        !this.nmiSuppressed &&
+        this.onNmi
+      ) {
+        this.onNmi();
+      }
+    }
+
+    // VBlank set and pre-render clear at the same hardware dots as tick().
+    if (scanline === 241 && dot === 1) {
+      if (this.vblankSuppressed || this.vblEdgeConsumed) {
+        this.status &= ~0x80;
+      } else {
+        this.status |= 0x80;
+        if (!this.nmiSuppressed) this.updateNmi();
+      }
+      this.vblankSuppressed = false;
+      this.nmiSuppressed = false;
+      this.vblEdgeConsumed = false;
+    }
+    if (pre && dot === 1) {
+      this.status &= ~0xe0;
+      this.vblankSuppressed = false;
+      this.nmiSuppressed = false;
+      this.vblEdgeConsumed = false;
+      this.updateNmi();
+    }
+
+    // Lightweight mapper A12 pattern-fetch clocking: one background table
+    // access at dot 5 and one sprite table access at dot 261 per rendered
+    // line. This keeps MMC3/MMC3-clone scanline IRQ counters advancing
+    // without running the full background/sprite fetch pipelines. The
+    // addresses are pattern-table shaped but not tile-accurate; no CHR-RAM
+    // or framebuffer data is written here.
+    if ((visible || pre) && rendering && this.mapper && typeof this.mapper.ppuRead === 'function') {
+      if (dot === 5) {
+        const bgPattern = (this.ctrl & 0x10) ? 0x1000 : 0;
+        this.mapper.ppuRead(bgPattern, { rendering: true, sprite: false });
+      } else if (dot === 261) {
+        const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
+        this.mapper.ppuRead(spPattern, { rendering: true, sprite: true });
+      }
+    }
+
+    this.dot++;
+    if (this.dot > 340) {
+      this.dot = 0;
+      this.scanline++;
+      if (this.scanline >= this.timing.scanlinesPerFrame) {
+        this.scanline = 0;
+        this.oddFrame = !this.oddFrame;
+        this.frame++;
+      }
+    } else if (
+      pre &&
+      this.dot === 340 &&
+      this.oddFrame &&
+      rendering &&
+      (!this.timing.name || this.timing.name === 'ntsc')
+    ) {
+      this.dot = 0;
+      this.scanline = 0;
+      this.oddFrame = !this.oddFrame;
+      this.frame++;
+    }
   }
 
   /** Fetch context for a background nametable/attribute/pattern access. */

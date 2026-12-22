@@ -7929,7 +7929,8 @@ const UNROM512_SOURCE = `
 ;   2000==2800 and 2400==2C00).
 ; - Flash test: SST39SF040-style erase of bank 10 sector 0 and byte program
 ;   of bank 10 offset $123 to $5A using the documented unlock sequence at
-;   $9555/$AAAA (selected via register bank 1/0), then read back.
+;   $9555/$AAAA (selected via register bank 1/0). Polls Data# status (DQ7)
+;   while the flash is busy after erase and after byte program, then reads back.
 ; - Zero-page markers: $00 prgOk, $01 chrOk, $02 mirrorOk, $03 flashOk,
 ;   $04 flashValue ($5A), $05 irqNa (1)
 ;   (expected: $01,$01,$01,$01,$5A,$01)
@@ -7948,6 +7949,7 @@ const UNROM512_SOURCE = `
 .equ ppuValue   $22
 .equ temp       $23
 .equ testFailed $24
+.equ flashRoutineLen flashRoutineEnd - flashRoutineRom
 
 .org $E000
 reset:
@@ -8067,58 +8069,18 @@ chrFail:
 mirrorFail:
 
     ; --- flash sector erase (bank 10 sector 0), then program $8123 = $5A ---
-    LDA #$01
-    STA $C000
-    LDA #$aa
-    STA $9555
-    LDA #$00
-    STA $C000
-    LDA #$55
-    STA $AAAA
-    LDA #$01
-    STA $C000
-    LDA #$80
-    STA $9555
-    LDA #$01
-    STA $C000
-    LDA #$aa
-    STA $9555
-    LDA #$00
-    STA $C000
-    LDA #$55
-    STA $AAAA
-    LDA #$0a
-    STA $C000
-    LDA #$30
-    STA $8000
-    ; program byte
-    LDA #$01
-    STA $C000
-    LDA #$aa
-    STA $9555
-    LDA #$00
-    STA $C000
-    LDA #$55
-    STA $AAAA
-    LDA #$01
-    STA $C000
-    LDA #$a0
-    STA $9555
-    LDA #$0a
-    STA $C000
-    LDA #$5a
-    STA $8123
-    LDX #$20
-flashPoll:
-    LDA $8123
-    CMP #$5a
-    BEQ flashPoll2
-    DEX
-    BNE flashPoll
-    JMP flashFail
-flashPoll2:
-    LDA $8123
-    CMP #$5a
+    ; UNROM 512 requires the flash command/polling routine to run from RAM:
+    ; while the SST39SF040 is busy, all reads from the fixed $C000 window are
+    ; status bytes too. Copy the position-independent routine to $0200.
+    LDX #$00
+copyFlashRoutine:
+    LDA flashRoutineRom,X
+    STA $0200,X
+    INX
+    CPX #flashRoutineLen
+    BNE copyFlashRoutine
+    JSR $0200
+    CMP #$01
     BNE flashFail
     LDA #$5a
     STA flashValue
@@ -8171,6 +8133,88 @@ checkPpu:
     STA testFailed
 checkOk:
     RTS
+
+; Position-independent flash self-test routine, copied to RAM at $0200 and
+; called with JSR while all PRG flash reads return status. It erases bank 10
+; sector 0, polls DQ7 until the erased $FF is readable twice, programs
+; $28123 = $5A, then polls DQ7/verifies $5A twice. Returns A=1 on success.
+flashRoutineRom:
+    LDA #$01
+    STA $C000
+    LDA #$aa
+    STA $9555
+    LDA #$00
+    STA $C000
+    LDA #$55
+    STA $AAAA
+    LDA #$01
+    STA $C000
+    LDA #$80
+    STA $9555
+    LDA #$01
+    STA $C000
+    LDA #$aa
+    STA $9555
+    LDA #$00
+    STA $C000
+    LDA #$55
+    STA $AAAA
+    LDA #$0a
+    STA $C000
+    LDA #$30
+    STA $8000
+    LDY #$00
+    LDX #$00
+flashErasePoll:
+    LDA $8000
+    BMI flashEraseDone
+flashEraseBusy:
+    DEX
+    BNE flashErasePoll
+    DEY
+    BNE flashErasePoll
+    LDA #$00
+    RTS
+flashEraseDone:
+    LDA $8000
+    CMP #$ff
+    BNE flashFailRam
+    LDA #$01
+    STA $C000
+    LDA #$aa
+    STA $9555
+    LDA #$00
+    STA $C000
+    LDA #$55
+    STA $AAAA
+    LDA #$01
+    STA $C000
+    LDA #$a0
+    STA $9555
+    LDA #$0a
+    STA $C000
+    LDA #$5a
+    STA $8123
+    LDX #$40
+flashPoll:
+    LDA $8123
+    BMI flashProgramBusy
+    CMP #$5a
+    BNE flashFailRam
+    LDA $8123
+    CMP #$5a
+    BNE flashFailRam
+    LDA #$01
+    RTS
+flashProgramBusy:
+    DEX
+    BNE flashPoll
+    LDA #$00
+    RTS
+flashFailRam:
+    LDA #$00
+    RTS
+flashRoutineEnd:
 
 .org $FFFA
     .word reset

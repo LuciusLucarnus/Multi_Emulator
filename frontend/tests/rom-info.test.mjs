@@ -133,7 +133,7 @@ test('ROM info: new mapper names and malformed/non-NES inputs', () => {
   assert.equal(nesMapperName(215, 1), 'Sugar Softec UNL-8237A');
   assert.equal(nesMapperName(232), 'Codemasters Quattro');
   assert.equal(nesMapperName(232, 1), 'Codemasters Quattro (Aladdin)');
-  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[4]], [0, 1, 2, 3, 4]);
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[4]], [0, 1, 2, 3, 4, 5]);
   assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[30]], [0, 1, 2, 3, 4]);
   assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[210]], [0, 1, 2]);
   assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[215]], [0, 1]);
@@ -157,6 +157,16 @@ test('ROM info: new mapper names and malformed/non-NES inputs', () => {
   }));
   assert.equal(mmc3Sub.unknownSubmapper, false);
   assert.equal(mmc3Sub.warning, null);
+  const mmc3T9552 = inspectNesRom(makeInesRom({
+    mapper: 4,
+    nes2: true,
+    submapper: 5,
+    prg: new Uint8Array(32768),
+    chr: new Uint8Array(8192),
+  }));
+  assert.equal(mmc3T9552.mapperName, 'MMC3 + T9552');
+  assert.equal(mmc3T9552.unknownSubmapper, false);
+  assert.equal(mmc3T9552.warning, null);
 
   assert.equal(inspectNesRom(new Uint8Array([1, 2, 3, 4])), null);
   assert.equal(inspectNesRom(new Uint8Array(16)), null);
