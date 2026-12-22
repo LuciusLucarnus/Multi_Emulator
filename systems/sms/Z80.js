@@ -222,7 +222,7 @@ export class Z80 {
     if (group === 1) {
       const bit = 1 << y;
       const z = (value & bit) === 0;
-      this.f = (this.f & FLAG.C) | 0x10 | (z ? 0x44 : 0) | (y === 7 && (value & 0x80) ? 0x80 : 0);
+      this.f = (this.f & FLAG.C) | 0x10 | (value & 0x28) | (z ? 0x44 : 0) | (y === 7 && (value & 0x80) ? 0x80 : 0);
       return { result: value, write: false };
     }
     if (group === 2) return { result: value & ~(1 << y), write: true }; // RES
@@ -237,7 +237,7 @@ export class Z80 {
         const reg = (op >> 3) & 7;
         const v = this.in8((this.b << 8) | this.c);
         if (reg !== 6) this.setR(reg, v);
-        this.f = (this.f & FLAG.C) | this.szp(v);
+        this.f = (this.f & FLAG.C) | this.szp(v) | (v & 0x28);
         return 12;
       }
       case 0x41: case 0x49: case 0x51: case 0x59: case 0x61: case 0x69: case 0x79: {
@@ -283,8 +283,8 @@ export class Z80 {
       case 0x5e: case 0x7e: this.im = 2; return 8;
       case 0x47: this.i = this.a; return 9;
       case 0x4f: this.r = this.a; return 9;
-      case 0x57: { const v = this.i; this.a = v; this.f = (this.f & FLAG.C) | (v & 0x80) | (v === 0 ? 0x40 : 0) | (this.iff2 ? 4 : 0); return 9; }
-      case 0x5f: { const v = this.r; this.a = v; this.f = (this.f & FLAG.C) | (v & 0x80) | (v === 0 ? 0x40 : 0) | (this.iff2 ? 4 : 0); return 9; }
+      case 0x57: { const v = this.i; this.a = v; this.f = (this.f & FLAG.C) | (v & 0x80) | (v === 0 ? 0x40 : 0) | (v & 0x28) | (this.iff2 ? 4 : 0); return 9; }
+      case 0x5f: { const v = this.r; this.a = v; this.f = (this.f & FLAG.C) | (v & 0x80) | (v === 0 ? 0x40 : 0) | (v & 0x28) | (this.iff2 ? 4 : 0); return 9; }
       case 0x67: { // RRD
         const hl = (this.h << 8) | this.l; const m = this.read8(hl); const al = this.a & 0x0f;
         this.write8(hl, (m >> 4) | (al << 4));
@@ -335,6 +335,16 @@ export class Z80 {
     if (rep && bc !== 0 && res !== 0) { this.pc = (this.pc - 2) & 0xffff; return 21; }
     return 16;
   }
+  // Undocumented flag behaviour for INI/IND/INIR/INDR and OUTI/OUTD/OTIR/OTDR:
+  // S,Z,5,3 from B after decrement; N = bit 7 of the transferred byte;
+  // H=C=carry of (value + C+1 / C-1 for IN, value + L after HL change for OUT);
+  // P/V = parity(((k & 7) xor B_after)).
+  blockIoFlags(value, k) {
+    const b = this.b;
+    this.f = (b & 0x80) | (b === 0 ? 0x40 : 0) | (b & 0x28) |
+      (value & 0x80 ? 0x02 : 0) | (k > 0xff ? 0x11 : 0) |
+      PARITY[((k & 7) ^ b) & 0xff];
+  }
   blockIn(op) {
     const dir = (op & 0x08) ? -1 : 1;
     const rep = (op & 0x10) !== 0;
@@ -343,7 +353,8 @@ export class Z80 {
     this.write8(hl, v);
     this.h = ((hl + dir) >> 8) & 0xff; this.l = (hl + dir) & 0xff;
     this.b = (this.b - 1) & 0xff;
-    this.f = (this.f & (FLAG.C | FLAG.H | FLAG.PV)) | (this.b & 0x80) | (this.b === 0 ? 0x40 : 0) | (v & 0x80 ? 0x02 : 0);
+    const k = v + ((this.c + dir) & 0xff);
+    this.blockIoFlags(v, k);
     if (rep && this.b !== 0) { this.pc = (this.pc - 2) & 0xffff; return 21; }
     return 16;
   }
@@ -352,10 +363,11 @@ export class Z80 {
     const rep = (op & 0x10) !== 0;
     const hl = (this.h << 8) | this.l;
     const v = this.read8(hl);
-    this.b = (this.b - 1) & 0xff;
     this.out8((this.b << 8) | this.c, v);
+    this.b = (this.b - 1) & 0xff;
     this.h = ((hl + dir) >> 8) & 0xff; this.l = (hl + dir) & 0xff;
-    this.f = (this.f & (FLAG.C | FLAG.H | FLAG.PV)) | (this.b & 0x80) | (this.b === 0 ? 0x40 : 0) | (v & 0x80 ? 0x02 : 0);
+    const k = v + this.l;
+    this.blockIoFlags(v, k);
     if (rep && this.b !== 0) { this.pc = (this.pc - 2) & 0xffff; return 21; }
     return 16;
   }
@@ -378,7 +390,9 @@ export class Z80 {
   execIndexed(idx) {
     const op = this.fetchOpcode();
     if (op === 0xcb) return this.execIndexCB(idx);
-    if (op === 0xed) return this.execED();
+    if (op === 0xed) return this.execED() + 4;
+    if (op === 0xdd) return this.execIndexed('ix') + 4;
+    if (op === 0xfd) return this.execIndexed('iy') + 4;
     const ix = () => this.getIndexReg(idx);
     const setIx = (v) => this.setIndexReg(idx, v);
     const dispAddr = () => (ix() + this.fetchDisp()) & 0xffff;
@@ -451,15 +465,17 @@ export class Z80 {
 
   execIndexCB(idx) {
     const d = this.fetchDisp();
-    const op = this.fetchOpcode();
+    // DDCB/FDCB: only the DD/FD and CB bytes are M1 (R+2); displacement and
+    // sub-opcode are normal memory reads and do not increment R.
+    const op = this.fetch8();
     const addr = (this.getIndexReg(idx) + d) & 0xffff;
     const value = this.read8(addr);
     const out = this.cbOp(op, value);
     const group = op >> 6;
     const reg = op & 7;
     if (group === 1) {
-      // BIT: documented form only tests memory; undocumented copy variants read memory.
-      return 23;
+      // BIT: tests memory only; undocumented copy variants also do not copy.
+      return 20;
     }
     this.write8(addr, out.result);
     if (reg !== 6) this.setR(reg, out.result);
@@ -582,6 +598,7 @@ export class Z80 {
       this.nmiPending = false;
       this.halted = false;
       this.iff1 = false;
+      this.r = (this.r & 0x80) | ((this.r + 1) & 0x7f);
       this.push16(this.pc);
       this.pc = 0x0066;
       return 11;
@@ -589,6 +606,7 @@ export class Z80 {
     if (this.irqLine && this.iff1) {
       this.halted = false;
       this.iff1 = false; this.iff2 = false;
+      this.r = (this.r & 0x80) | ((this.r + 1) & 0x7f);
       if (this.im === 2) {
         this.push16(this.pc);
         const addr = (this.i << 8) | 0xff;
@@ -606,10 +624,15 @@ export class Z80 {
   nmi() { this.nmiPending = true; }
   setIrq(line) { this.irqLine = !!line; }
 
+  // Interrupts are sampled at an instruction boundary before the next opcode
+  // fetch (real Z80 timing). EI enables interrupts only after the instruction
+  // that follows EI. While halted, a step without an accepted interrupt takes
+  // 4 T-states; an accepted interrupt takes 11 (NMI) / 13 (IRQ) / 19 (IM2)
+  // without an extra HALT NOP cycle.
   step() {
+    const ic = this.acceptInterrupt();
+    if (ic) { this.cycles += ic; return ic; }
     if (this.halted) {
-      const ic = this.acceptInterrupt();
-      if (ic) { this.cycles += ic; return ic; }
       this.cycles += 4;
       return 4;
     }
@@ -621,11 +644,10 @@ export class Z80 {
     else if (op === 0xdd) cycles = this.execIndexed('ix');
     else if (op === 0xfd) cycles = this.execIndexed('iy');
     else cycles = this.execMain(op, null, null);
-    if (eiAtStart) {
+    if (eiAtStart && this.eiDelay) {
       this.eiDelay = false;
       this.iff1 = true; this.iff2 = true;
     }
-    cycles += this.acceptInterrupt();
     this.cycles += cycles;
     return cycles;
   }

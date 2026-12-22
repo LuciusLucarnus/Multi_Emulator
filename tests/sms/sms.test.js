@@ -183,7 +183,7 @@ test('SMS: Game Gear Start register port $00, stereo port $06 and NMI edges', ()
   assert.equal(sys.ioRead(0x02), 0xff);
   assert.equal(sys.ioRead(0x03), 0x00);
   assert.equal(sys.ioRead(0x04), 0xff);
-  assert.equal(sys.ioRead(0x05), 0x00);
+  assert.equal(sys.ioRead(0x05), 0x04); // no link cable detected (bit 2 set)
 
   // PAL region sets NNTS bit
   const pal = new Sms(rawRom(), { model: 'gg', region: 'pal' });

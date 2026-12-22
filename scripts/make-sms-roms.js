@@ -117,7 +117,7 @@ reset:
   ld a, $04
   call writeVdpReg
   ld c, 1
-  ld a, $60
+  ld a, $00
   call writeVdpReg
   ld c, 2
   ld a, $ff
@@ -191,6 +191,10 @@ reset:
   ld a, $ff
   call psgWrite
 ${ggStereo}
+  ; Enable display and VBlank IRQ only after VRAM setup (no VRAM stall during init).
+  ld c, 1
+  ld a, $60
+  call writeVdpReg
   ei
 
 mainLoop:
@@ -329,13 +333,8 @@ ${dbBlock(SAT_DATA)}
 `;
 }
 
-function buildRom(isGG) {
-  const source = buildSource(isGG);
-  const { bytes, symbols, end } = assembleZ80(source);
-  if (end > 0x7ff0) throw new Error(`Demo code/data too large: ends at $${end.toString(16)}`);
-  const rom = new Uint8Array(0x8000).fill(0xff);
-  rom.set(bytes, 0);
-  // Standard Sega cartridge header at $7FF0.
+// Standard Sega cartridge header at $7FF0.
+function writeHeader(rom, { isGG, sizeCode = 0x0c, productCode = 0x1234 }) {
   const sig = 'TMR SEGA';
   for (let i = 0; i < 8; i++) rom[0x7ff0 + i] = sig.charCodeAt(i);
   rom[0x7ff8] = 0x00; rom[0x7ff9] = 0x00;
@@ -343,12 +342,368 @@ function buildRom(isGG) {
   for (let i = 0; i < 0x7ff0; i++) checksum = (checksum + rom[i]) & 0xffff;
   rom[0x7ffa] = checksum & 0xff;
   rom[0x7ffb] = (checksum >> 8) & 0xff;
-  rom[0x7ffc] = 0x12; // product code 1234 (BCD)
-  rom[0x7ffd] = 0x34;
+  rom[0x7ffc] = (productCode >> 8) & 0xff;
+  rom[0x7ffd] = productCode & 0xff;
   rom[0x7ffe] = 0x00; // version 0
-  // Region nibble: 4 = SMS export, 6 = GG export; size nibble C = 32 KiB.
-  rom[0x7fff] = ((isGG ? 6 : 4) << 4) | 0x0c;
+  // Region nibble: 4 = SMS export, 6 = GG export.
+  rom[0x7fff] = ((isGG ? 6 : 4) << 4) | sizeCode;
+  return checksum;
+}
+
+function buildRom(isGG) {
+  const source = buildSource(isGG);
+  const { bytes, symbols, end } = assembleZ80(source);
+  if (end > 0x7ff0) throw new Error(`Demo code/data too large: ends at $${end.toString(16)}`);
+  const rom = new Uint8Array(0x8000).fill(0xff);
+  rom.set(bytes, 0);
+  const checksum = writeHeader(rom, { isGG, sizeCode: 0x0c });
   return { rom, checksum, symbols };
+}
+
+// ---- VDP hardware test ROM: 9 sprites on a line, line IRQ and frame IRQ ----
+function buildVdpTestRom() {
+  const palette = new Array(32).fill(0);
+  palette[17] = 0x30; // sprite colour 1 = blue (SMS CRAM %00BBGGRR)
+  const tile1 = [];
+  for (let row = 0; row < 8; row++) tile1.push(0xff, 0x00, 0x00, 0x00); // solid colour 1
+  const sat = [];
+  for (let i = 0; i < 64; i++) sat.push(i < 9 ? 50 : i === 9 ? 0xd0 : 0);
+  for (let i = 0; i < 64; i++) sat.push(0);
+  for (let i = 0; i < 64; i++) {
+    if (i < 9) sat.push(8 + i * 16, 1);
+    else sat.push(0, 0);
+  }
+  const source = `
+.equ STATUS, $C010
+.equ LINE_IRQS, $C011
+.equ FRAME_IRQS, $C012
+.equ OVERFLOW_SEEN, $C013
+.equ LAST_STATUS, $C014
+
+.org $0000
+  jp reset
+.org $0038
+  jp irqHandler
+.org $0066
+  jp nmiHandler
+
+.org $0100
+reset:
+  di
+  im 1
+  ld sp, $dff0
+  ld a, $ab
+  out ($3e), a
+  xor a
+  ld (STATUS), a
+  ld (LINE_IRQS), a
+  ld (FRAME_IRQS), a
+  ld (OVERFLOW_SEEN), a
+  ld (LAST_STATUS), a
+
+  ; Mode 4 + line IRQ enable, display off during VRAM setup
+  ld c, 0
+  ld a, $14
+  call writeVdpReg
+  ld c, 1
+  xor a
+  call writeVdpReg
+  ld c, 2
+  ld a, $ff
+  call writeVdpReg
+  ld c, 5
+  ld a, $ff
+  call writeVdpReg
+  ld c, 6
+  ld a, $fb
+  call writeVdpReg
+  ld c, 7
+  xor a
+  call writeVdpReg
+  ld c, 8
+  xor a
+  call writeVdpReg
+  ld c, 9
+  xor a
+  call writeVdpReg
+  ld c, 10
+  ld a, 100
+  call writeVdpReg
+
+  ld hl, $0000
+  call setCramWrite
+  ld hl, paletteData
+  ld bc, 32
+  call copyVramBytes
+
+  ld hl, $0020
+  call setVramWrite
+  ld hl, tile1Data
+  ld bc, 32
+  call copyVramBytes
+
+  ld hl, $3f00
+  call setVramWrite
+  ld hl, satData
+  ld bc, 256
+  call copyVramBytes
+
+  ; Display on + frame IRQ enable after setup
+  ld c, 1
+  ld a, $60
+  call writeVdpReg
+  ei
+
+mainLoop:
+  halt
+  jr mainLoop
+
+irqHandler:
+  push af
+  in a, ($bf)          ; reading status clears frame/line/overflow flags
+  ld (LAST_STATUS), a
+  bit 7, a
+  jr nz, frameIrq
+  ld a, (LINE_IRQS)
+  inc a
+  ld (LINE_IRQS), a
+  jr checkOverflow
+frameIrq:
+  ld a, (FRAME_IRQS)
+  inc a
+  ld (FRAME_IRQS), a
+checkOverflow:
+  ld a, (LAST_STATUS)
+  and $40
+  jr z, irqDone
+  ld a, (OVERFLOW_SEEN)
+  inc a
+  ld (OVERFLOW_SEEN), a
+irqDone:
+  pop af
+  ei
+  reti
+
+nmiHandler:
+  retn
+
+writeVdpReg:
+  out ($bf), a
+  ld a, c
+  or $80
+  out ($bf), a
+  ret
+
+setVramWrite:
+  ld a, l
+  out ($bf), a
+  ld a, h
+  and $3f
+  or $40
+  out ($bf), a
+  ret
+
+setCramWrite:
+  ld a, l
+  out ($bf), a
+  ld a, h
+  and $3f
+  or $c0
+  out ($bf), a
+  ret
+
+copyVramBytes:
+  ld a, (hl)
+  out ($be), a
+  inc hl
+  dec bc
+  ld a, b
+  or c
+  jr nz, copyVramBytes
+  ret
+
+paletteData:
+${dbBlock(palette)}
+tile1Data:
+${dbBlock(tile1)}
+satData:
+${dbBlock(sat)}
+`;
+  const { bytes, end } = assembleZ80(source);
+  if (end > 0x7ff0) throw new Error(`VDP test ROM too large: $${end.toString(16)}`);
+  const rom = new Uint8Array(0x8000).fill(0xff);
+  rom.set(bytes, 0);
+  const checksum = writeHeader(rom, { isGG: false, sizeCode: 0x0c, productCode: 0x2001 });
+  return { rom, checksum };
+}
+
+// ---- PSG sound pattern ROM (SMS mono / GG stereo) ----
+function buildSoundRom(isGG) {
+  const stereo = isGG ? `
+  ; GG stereo: left = ch0 + ch2 (bits 4,6), right = ch1 + ch3 (bits 1,3)
+  ld a, $5a
+  out ($06), a
+` : '';
+  const source = `
+.equ TICK, $C000
+
+.org $0000
+  jp reset
+.org $0038
+  ei
+  reti
+.org $0066
+  retn
+
+.org $0100
+reset:
+  di
+  im 1
+  ld sp, $dff0
+  ld a, $ab
+  out ($3e), a
+  xor a
+  ld (TICK), a
+
+  ; VDP: mode 4, display off (no frame/line IRQ needed)
+  ld c, 0
+  ld a, $04
+  call writeVdpReg
+  ld c, 1
+  xor a
+  call writeVdpReg
+
+  ; ch0 tone $1FC, volume 0
+  ld a, $8c
+  call psgWrite
+  ld a, $1f
+  call psgWrite
+  ld a, $90
+  call psgWrite
+  ; ch1 tone $1A3, volume 5 (latched volume nibble)
+  ld a, $a3
+  call psgWrite
+  ld a, $1a
+  call psgWrite
+  ld a, $b5
+  call psgWrite
+  ; ch2 tone $0F0, volume 9
+  ld a, $c0
+  call psgWrite
+  ld a, $0f
+  call psgWrite
+  ld a, $d9
+  call psgWrite
+  ; noise channel: white noise rate 0, volume 4
+  ld a, $e4
+  call psgWrite
+  ld a, $f4
+  call psgWrite
+${stereo}
+mainLoop:
+  ld a, (TICK)
+  inc a
+  ld (TICK), a
+  and $0f
+  or $90              ; ch0 volume cycles 0..15 (tone pattern)
+  call psgWrite
+  ld bc, $0200
+
+delay:
+  dec bc
+  ld a, b
+  or c
+  jr nz, delay
+  jr mainLoop
+
+writeVdpReg:
+  out ($bf), a
+  ld a, c
+  or $80
+  out ($bf), a
+  ret
+
+psgWrite:
+  out ($7f), a
+  ret
+`;
+  const { bytes, end } = assembleZ80(source);
+  if (end > 0x7ff0) throw new Error(`Sound ROM too large: $${end.toString(16)}`);
+  const rom = new Uint8Array(0x8000).fill(0xff);
+  rom.set(bytes, 0);
+  const checksum = writeHeader(rom, {
+    isGG, sizeCode: 0x0c, productCode: isGG ? 0x2003 : 0x2002
+  });
+  return { rom, checksum };
+}
+
+// ---- Sega mapper / flash test ROM (64 KiB, 4 banks) ----
+function buildMapperTestRom() {
+  const source = `
+.org $0000
+  jp reset
+.org $0038
+  ei
+  reti
+.org $0066
+  retn
+
+.org $0100
+reset:
+  di
+  im 1
+  ld sp, $dff0
+  ld a, $ab
+  out ($3e), a
+  xor a
+  ld ($c000), a
+  ld ($c001), a
+  ld ($c002), a
+  ld ($c003), a
+
+  ; Enable cartridge RAM at $8000-$BFFF, shift 0
+  ld a, $08
+  ld ($fffc), a
+  ; Slot 1 bank 1
+  ld a, 1
+  ld ($fffe), a
+  ld a, ($4000)
+  ld ($c000), a
+  ; Slot 1 bank 2
+  ld a, 2
+  ld ($fffe), a
+  ld a, ($4000)
+  ld ($c001), a
+  ; Cartridge RAM write/read
+  ld a, $5a
+  ld ($9000), a
+  xor a
+  ld ($fffc), a
+  ld a, $08
+  ld ($fffc), a
+  ld a, ($9000)
+  ld ($c002), a
+  ; Flash write attempt with $FFFC bit 7 (slot 1 bank 1)
+  ld a, 1
+  ld ($fffe), a
+  ld a, $80
+  ld ($fffc), a
+  ld a, $7e
+  ld ($4000), a
+  ld a, ($4000)
+  ld ($c003), a
+
+done:
+  jr done
+`;
+  const { bytes, end } = assembleZ80(source);
+  if (end > 0x7ff0) throw new Error(`Mapper test ROM too large: $${end.toString(16)}`);
+  const rom = new Uint8Array(0x10000).fill(0xff);
+  rom.set(bytes, 0);
+  rom[0x4000] = 0x11; // bank 1 marker at CPU $4000 when $FFFE=1
+  rom[0x8000] = 0x22; // bank 2 marker at CPU $4000 when $FFFE=2
+  const checksum = writeHeader(rom, { isGG: false, sizeCode: 0x0d, productCode: 0x2004 });
+  return { rom, checksum };
 }
 
 mkdirSync(join(ROOT, 'tests/roms'), { recursive: true });
@@ -356,5 +711,15 @@ for (const [isGG, file] of [[false, 'polycore-sms-demo.sms'], [true, 'polycore-g
   const { rom, checksum } = buildRom(isGG);
   const outPath = join(ROOT, 'tests/roms', file);
   writeFileSync(outPath, rom);
+  console.log(`${file}: ${rom.length} bytes, checksum $${checksum.toString(16).padStart(4, '0')}`);
+}
+for (const [file, build] of [
+  ['polycore-sms-vdp.sms', buildVdpTestRom],
+  ['polycore-sms-sound.sms', () => buildSoundRom(false)],
+  ['polycore-gg-sound.gg', () => buildSoundRom(true)],
+  ['polycore-mapper-test.sms', buildMapperTestRom]
+]) {
+  const { rom, checksum } = build();
+  writeFileSync(join(ROOT, 'tests/roms', file), rom);
   console.log(`${file}: ${rom.length} bytes, checksum $${checksum.toString(16).padStart(4, '0')}`);
 }

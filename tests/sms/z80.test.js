@@ -584,7 +584,10 @@ test('Z80: NMI, IRQ (IM 0/1/2), EI delay, HALT', () => {
   assert.equal(env.cpu.step(), 4); // EI executed, IFF not yet set
   assert.equal(env.cpu.pc, 1);
   assert.equal(env.cpu.iff1, false);
-  assert.equal(env.cpu.step(), 17); // NOP (4) + IRQ accept (13)
+  assert.equal(env.cpu.step(), 4); // NOP executes, IFF set after the EI shadow
+  assert.equal(env.cpu.pc, 2);
+  assert.equal(env.cpu.iff1, true);
+  assert.equal(env.cpu.step(), 13); // IRQ accepted at the next instruction boundary
   assert.equal(env.cpu.pc, 0x0038);
   assert.equal(env.cpu.iff1, false);
   assert.equal(env.mem[0xdfee], 0x02);
