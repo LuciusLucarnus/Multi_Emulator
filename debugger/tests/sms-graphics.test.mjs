@@ -12,6 +12,7 @@ import {
   smsScrollRows,
   smsPsgRows,
   smsZ80Rows,
+  smsSystemRows,
 } from '../src/sms-graphics.js';
 
 function mode4Fixture() {
@@ -301,6 +302,61 @@ test('smsPsgRows lists all four SN76489 channels, attenuation and GG stereo', ()
   assert.match(alt[3][2], /volume 0 \(0 dB\)/);
   assert.match(alt[5][2], /volume\/data register selected/);
   assert.deepEqual(smsPsgRows(null), [['PSG', '—', 'no PSG state']]);
+
+  // Per-channel levels and left/right routing from the adapter snapshot.
+  const leveled = rowsFixture();
+  leveled.model = 'gg';
+  leveled.psg.stereo = 0x21; // CH1 right, CH2 left
+  leveled.psg.channelLevels = [0.5, -0.4, 0, 0.2];
+  leveled.psg.mix = { left: -0.2, right: 0.4 };
+  leveled.psg.nonlinearDac = false;
+  leveled.psg.lowPassHz = 4000;
+  const lRows = smsPsgRows(leveled);
+  assert.match(lRows[0][2], /L \+0\.00 · R \+0\.50/);
+  assert.match(lRows[1][2], /L −0\.40 · R \+0\.00/);
+  assert.match(lRows[2][2], /L \+0\.00 · R \+0\.00/);
+  assert.match(lRows[3][2], /L \+0\.00 · R \+0\.00/);
+  assert.match(lRows[4][2], /mix L −0\.20 · R \+0\.40 · linear DAC · low-pass 4000 Hz/);
+});
+
+test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun and 3D glasses', () => {
+  const gfx = rowsFixture();
+  gfx.region = 'pal';
+  gfx.width = 256;
+  gfx.height = 224;
+  gfx.vdpState = { ...gfx.vdpState, activeLines: 224, linesPerFrame: 313, sms1Quirks: true, ghostStrength: 0.35, lcdGhosting: true };
+  gfx.link = {
+    model: 'gg', connected: true, linked: true, peerPowered: true, serialEnabled: true,
+    baud: 4800, txCount: 3, rxCount: 2, txBusy: false, lastTxByte: 0xa5, lastRxByte: 0x3c,
+  };
+  gfx.lightgun = { x: 120, y: 80, player: 2, enabled: true };
+  gfx.glasses3d = { connected: true, state: 1, leftOpen: true, rightOpen: false };
+  const rows = smsSystemRows(gfx);
+  assert.deepEqual(rows.map((r) => r[0]), ['VDP mode', 'PAL / NTSC', 'SMS1 quirks', 'GG ghosting', 'Link cable', 'Lightgun', '3D glasses']);
+  assert.equal(rows[0][1], '224 lines');
+  assert.match(rows[0][2], /Mode 4 · 192\/224\/240-line modes · 313 lines per frame · framebuffer 256×224/);
+  assert.equal(rows[1][1], 'PAL');
+  assert.match(rows[1][2], /PAL: 313 lines\/frame, 3\.546893 MHz CPU clock/);
+  assert.equal(rows[2][1], 'on');
+  assert.equal(rows[3][1], 'on · strength 0.35');
+  assert.match(rows[3][2], /LCD ghosting on · strength 0\.35/);
+  assert.equal(rows[4][1], 'connected · peer linked');
+  assert.match(rows[4][2], /Gear-to-Gear 8N1 \(GG\) · 4800 baud · serial enabled · TX 3 · RX 2 · TX idle · peer powered · peer linked · last TX \$A5 · last RX \$3C/);
+  assert.equal(rows[5][1], 'X 120 · Y 80 · P2');
+  assert.match(rows[5][2], /light gun at \(120, 80\) player 2 · TH pulse on hit/);
+  assert.equal(rows[6][1], 'on');
+  assert.match(rows[6][2], /SegaScope 3-D adapter connected · shutter state 1 · left lens open/);
+
+  const off = rowsFixture();
+  const offRows = smsSystemRows(off);
+  assert.equal(offRows[0][1], '192 lines');
+  assert.equal(offRows[1][1], 'NTSC');
+  assert.equal(offRows[2][1], 'off');
+  assert.equal(offRows[3][1], 'off');
+  assert.equal(offRows[4][1], 'disconnected');
+  assert.equal(offRows[5][1], 'off');
+  assert.equal(offRows[6][1], 'off');
+  assert.deepEqual(smsSystemRows(null), [['System', '—', 'no system state']]);
 });
 
 test('smsZ80Rows shows main/alternate registers, flags and interrupt status', () => {

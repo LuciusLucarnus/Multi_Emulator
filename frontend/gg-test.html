@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolyCore – Sega Master System / Game Gear test page</title>
+<style>
+  body { margin: 24px; background: #14161a; color: #e6e8ec; font: 14px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  p { margin: 0 0 14px; color: #9aa3b2; max-width: 860px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+  button { background: #2a2f39; color: #e6e8ec; border: 1px solid #3d4553; border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #343b47; }
+  #screen { width: 512px; height: 384px; max-width: 100%; object-fit: contain; image-rendering: pixelated; background: #000; border: 1px solid #3d4553; border-radius: 4px; display: block; }
+  #status { background: #1c2027; border: 1px solid #2c3340; border-radius: 6px; padding: 10px 12px; margin: 14px 0 0; white-space: pre-wrap; max-width: 860px; }
+  label { display: flex; align-items: center; gap: 6px; color: #9aa3b2; }
+  input[type=number], input[type=file] { background: #1c2027; color: #e6e8ec; border: 1px solid #3d4553; border-radius: 6px; padding: 4px 6px; font: inherit; width: 72px; }
+  input[type=range] { width: 110px; }
+</style>
+</head>
+<body>
+<h1>Sega Master System / Game Gear core (JavaScript) — browser test page</h1>
+<p>Standalone smoke-test page for <code>frontend/src/sms-adapter.js</code> and <code>systems/sms/</code>. Keys: arrows = d-pad, X = button 1, Z = button 2, Enter = Pause (SMS) / Start (GG).</p>
+<div class="row">
+  <button data-rom="polycore-sms-demo.sms">polycore-sms-demo.sms</button>
+  <button data-rom="polycore-gg-demo.gg">polycore-gg-demo.gg</button>
+  <button data-rom="polycore-sms-vdp.sms">polycore-sms-vdp.sms</button>
+  <button data-rom="polycore-sms-sound.sms">polycore-sms-sound.sms</button>
+  <button data-rom="polycore-gg-sound.gg">polycore-gg-sound.gg</button>
+  <button data-rom="polycore-sms-psg-ramp.sms">polycore-sms-psg-ramp.sms</button>
+  <button data-rom="polycore-mapper-test.sms">polycore-mapper-test.sms</button>
+  <button id="pause">Pause / Run</button>
+  <button id="reset">Reset</button>
+</div>
+<div class="row">
+  <label><input type="checkbox" id="pal"> PAL (313 lines)</label>
+  <label><input type="checkbox" id="quirks"> SMS1 quirks</label>
+  <label><input type="checkbox" id="ghost"> GG ghosting</label>
+  <label>Strength <input type="range" id="ghostStrength" min="0" max="100" value="25"> <span id="ghostStrengthValue">0.25</span></label>
+  <label><input type="checkbox" id="glasses"> 3D glasses</label>
+  <label><input type="checkbox" id="lgOn"> Lightgun X <input type="number" id="lgX" value="120" min="0" max="255"> Y <input type="number" id="lgY" value="80" min="0" max="191"></label>
+</div>
+<canvas id="screen" width="256" height="192"></canvas>
+<pre id="status">loading Sega Master System demo…</pre>
+<script type="module">
+import { SmsAdapter, dacCurve } from './src/sms-adapter.js';
+import { findSystem } from './src/systems.js';
+import { INPUT_BITS } from './src/input.js';
+
+const statusEl = document.getElementById('status');
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+const palEl = document.getElementById('pal');
+const quirksEl = document.getElementById('quirks');
+const ghostEl = document.getElementById('ghost');
+const ghostStrengthEl = document.getElementById('ghostStrength');
+const ghostStrengthValueEl = document.getElementById('ghostStrengthValue');
+const glassesEl = document.getElementById('glasses');
+const lgOnEl = document.getElementById('lgOn');
+const lgXEl = document.getElementById('lgX');
+const lgYEl = document.getElementById('lgY');
+
+const KEY_BITS = {
+  ArrowUp: INPUT_BITS.UP,
+  ArrowDown: INPUT_BITS.DOWN,
+  ArrowLeft: INPUT_BITS.LEFT,
+  ArrowRight: INPUT_BITS.RIGHT,
+  KeyX: INPUT_BITS.A,
+  KeyZ: INPUT_BITS.B,
+  Enter: INPUT_BITS.START,
+};
+const held = new Set();
+window.addEventListener('keydown', (event) => {
+  if (KEY_BITS[event.code]) { held.add(event.code); event.preventDefault(); }
+});
+window.addEventListener('keyup', (event) => held.delete(event.code));
+function currentMask() {
+  let mask = 0;
+  for (const code of held) mask |= KEY_BITS[code];
+  return mask;
+}
+
+let core = null;
+let romName = '';
+let running = true;
+let audioSamples = 0;
+let lastTime = 0;
+let accumulator = 0;
+
+const hex = (value, digits) => (value >>> 0).toString(16).toUpperCase().padStart(digits, '0');
+const signed = (v) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)}`;
+
+function options() {
+  return {
+    audio: true,
+    region: palEl.checked ? 'pal' : 'ntsc',
+    sms1Quirks: quirksEl.checked,
+    lcdGhosting: ghostEl.checked,
+    ghostStrength: ghostEl.checked ? Number(ghostStrengthEl.value) / 100 : null,
+    threeDGlasses: glassesEl.checked,
+  };
+}
+
+function applyLightgun() {
+  if (!core) return;
+  if (lgOnEl.checked) core.setLightgun(Number(lgXEl.value), Number(lgYEl.value));
+  else core.clearLightgun();
+}
+
+function draw() {
+  if (!core) return;
+  const size = core.getScreenSize();
+  if (canvas.width !== size.width || canvas.height !== size.height) {
+    canvas.width = size.width;
+    canvas.height = size.height;
+    canvas.style.aspectRatio = `${size.width} / ${size.height}`;
+    canvas.style.height = 'auto';
+  }
+  const fb = core.getFramebuffer();
+  const img = ctx.createImageData(size.width, size.height);
+  img.data.set(fb);
+  ctx.putImageData(img, 0, 0);
+}
+
+function update() {
+  if (!core) return;
+  const snap = core.getDebugSnapshot();
+  const gfx = core.getGraphicsSnapshot();
+  const v = gfx.vdpState;
+  const r = snap.registers;
+  const psg = gfx.psg;
+  const routes = [0, 1, 2, 3].map((ch) => {
+    if (gfx.model !== 'gg') return `CH${ch + 1} mono`;
+    const right = (psg.stereo >> ch) & 1;
+    const left = (psg.stereo >> (ch + 4)) & 1;
+    return `CH${ch + 1} ${left && right ? 'L+R' : left ? 'L' : right ? 'R' : 'off'}`;
+  }).join(' · ');
+  const levels = (psg.channelLevels || []).map((level, ch) => `CH${ch + 1} ${signed(level)}`).join(' · ');
+  const linkText = gfx.link
+    ? `${gfx.link.connected ? 'connected' : 'disconnected'}${gfx.link.linked ? ' · peer linked' : ''} · ${gfx.link.baud} baud · TX ${gfx.link.txCount} / RX ${gfx.link.rxCount}`
+    : 'n/a';
+  statusEl.textContent = [
+    `ROM: ${romName} (${snap.romSize} bytes, ${snap.romHash})`,
+    `core: ${snap.coreName} (${core.coreInfo.name}) | model: ${snap.model.toUpperCase()} | region: ${snap.region.toUpperCase()} | mapper: ${snap.mapper.name}`,
+    `video: VDP mode ${gfx.mode} · ${v.activeLines} lines · ${v.linesPerFrame} lines/frame · framebuffer ${gfx.width}×${gfx.height} · PAL ${v.pal.toUpperCase()} | SMS1 quirks ${v.sms1Quirks ? 'on' : 'off'} | ghosting ${v.ghostStrength > 0 ? `on ${v.ghostStrength.toFixed(2)}` : 'off'}`,
+    `audio: ${gfx.model === 'gg' ? 'Game Gear stereo (separate L/R)' : 'Master System mono'} | samples drained: ${audioSamples} | ${routes}`,
+    `PSG levels: ${levels} | mix L ${signed(psg.mix.left)} · R ${signed(psg.mix.right)} | DAC ${psg.nonlinearDac ? `nonlinear (dacCurve(0.5)=${dacCurve(0.5).toFixed(3)})` : 'linear'} | low-pass ${psg.lowPassHz} Hz`,
+    `system: lightgun ${gfx.lightgun ? `X ${gfx.lightgun.x} · Y ${gfx.lightgun.y} · P${gfx.lightgun.player}` : 'off'} | 3D glasses ${gfx.glasses3d.connected ? `on (state ${gfx.glasses3d.state}, ${gfx.glasses3d.leftOpen ? 'left open' : gfx.glasses3d.rightOpen ? 'right open' : 'closed'})` : 'off'} | link ${linkText}`,
+    `frames: ${snap.frames} | ticks: ${snap.ticks} | PC:$${hex(r.PC, 4)} SP:$${hex(r.SP, 4)} A:$${hex(r.A, 2)} F:$${hex(r.F, 2)} | inputMask: 0x${hex(snap.inputMask, 3)}`,
+  ].join('\n');
+}
+
+async function boot(name = 'polycore-sms-demo.sms') {
+  statusEl.textContent = `loading ${name}…`;
+  const response = await fetch(`../tests/roms/${name}`);
+  if (!response.ok) throw new Error(`cannot load ${name}: HTTP ${response.status}`);
+  const rom = new Uint8Array(await response.arrayBuffer());
+  if (core) core.destroy();
+  const system = findSystem(name.toLowerCase().endsWith('.gg') ? 'gg' : 'sms');
+  core = new SmsAdapter({ system, rom, ...options() });
+  romName = name;
+  audioSamples = 0;
+  accumulator = 0;
+  lastTime = 0;
+  applyLightgun();
+  draw();
+  update();
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!core || !running) { lastTime = now; return; }
+  if (!lastTime) lastTime = now;
+  accumulator += Math.min(100, now - lastTime);
+  lastTime = now;
+  const stepMs = 1000 / (core.fps || 59.9228);
+  let ran = 0;
+  while (accumulator >= stepMs && ran < 4) {
+    core.runFrame(currentMask());
+    audioSamples += core.drainAudioStereo().left.length;
+    accumulator -= stepMs;
+    ran += 1;
+  }
+  if (ran > 0) { draw(); update(); }
+}
+
+for (const button of document.querySelectorAll('button[data-rom]')) {
+  button.addEventListener('click', () => {
+    boot(button.dataset.rom).catch((error) => { statusEl.textContent = `error: ${error.message}`; });
+  });
+}
+document.getElementById('pause').addEventListener('click', () => { running = !running; });
+document.getElementById('reset').addEventListener('click', () => {
+  if (!core) return;
+  core.reset();
+  audioSamples = 0;
+  accumulator = 0;
+  draw();
+  update();
+});
+ghostStrengthEl.addEventListener('input', () => {
+  ghostStrengthValueEl.textContent = (Number(ghostStrengthEl.value) / 100).toFixed(2);
+});
+for (const el of [palEl, quirksEl, ghostEl, glassesEl]) {
+  el.addEventListener('change', () => { if (romName) boot(romName).catch((error) => { statusEl.textContent = `error: ${error.message}`; }); });
+}
+for (const el of [lgOnEl, lgXEl, lgYEl]) el.addEventListener('change', () => { applyLightgun(); update(); });
+
+window.ggTest = {
+  get core() { return core; },
+  boot,
+  snapshot: () => (core ? core.getDebugSnapshot() : null),
+  graphics: () => (core ? core.getGraphicsSnapshot() : null),
+  setRunning: (value) => { running = !!value; },
+  currentMask,
+  audioSamples: () => audioSamples,
+};
+
+try {
+  await boot('polycore-sms-demo.sms');
+  requestAnimationFrame(frame);
+} catch (error) {
+  statusEl.textContent = `error: ${error.message}`;
+}
+</script>
+</body>
+</html>

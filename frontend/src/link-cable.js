@@ -1,6 +1,8 @@
 // Link cable glue: couples the main GB/GBC core with a second partner core
-// over the serial port (GbAdapter.connectSerial/disconnectSerial). DOM-free so
-// Node tests can drive it with two real GbAdapter instances.
+// over the serial port (GbAdapter.connectSerial/disconnectSerial) or couples
+// two SMS/GG adapters through their Gear-to-Gear link (SmsAdapter has the same
+// connectSerial/disconnectSerial interface). DOM-free so Node tests can drive
+// it with real GB or SMS/GG adapters.
 //
 // Scheduling: the two coupled cores exchange serial bits inside their
 // execution. Running one whole frame of the internal-clock side before the
@@ -75,7 +77,7 @@ export class LinkCable {
   /** Attach a second GB/GBC adapter as the link partner (replaces the old one). */
   setPartner(core, { name = '', label = '' } = {}) {
     if (!core || typeof core.connectSerial !== 'function') {
-      throw new TypeError('Link partner must be a GB/GBC core');
+      throw new TypeError('Link partner must be a GB/GBC core or SMS/GG core');
     }
     this.disconnect();
     const old = this.partner;
@@ -185,6 +187,10 @@ export class LinkCable {
 
   /** onSerialByte callback for the main core: (sent by main, received by main). */
   notifyMain(sent, received) {
+    if (this.main && typeof this.main.getSerialState === 'function') {
+      this.syncSerialStats();
+      return;
+    }
     this.stats.mainSent += 1;
     this.stats.mainReceived += 1;
     this.stats.lastFromMain = { sent: sent & 0xff, received: received & 0xff };
@@ -193,10 +199,39 @@ export class LinkCable {
 
   /** onSerialByte callback for the partner core: (sent by partner, received). */
   notifyPartner(sent, received) {
+    if (this.partner && typeof this.partner.getSerialState === 'function') {
+      this.syncSerialStats();
+      return;
+    }
     this.stats.partnerSent += 1;
     this.stats.partnerReceived += 1;
     this.stats.lastFromPartner = { sent: sent & 0xff, received: received & 0xff };
     this._notify();
+  }
+
+  /** Sync counters/last bytes from adapters that expose getSerialState() (SMS/GG). */
+  syncSerialStats() {
+    const read = (core) => (core && typeof core.getSerialState === 'function' ? core.getSerialState() : null);
+    const main = read(this.main);
+    const partner = read(this.partner);
+    if (!main && !partner) return;
+    let changed = false;
+    const apply = (state, sentKey, recvKey, lastKey) => {
+      if (!state) return;
+      const sent = state.txCount | 0;
+      const received = state.rxCount | 0;
+      if (sent === this.stats[sentKey] && received === this.stats[recvKey]) return;
+      this.stats[sentKey] = sent;
+      this.stats[recvKey] = received;
+      this.stats[lastKey] = {
+        sent: state.lastTxByte !== undefined && state.lastTxByte !== null ? state.lastTxByte & 0xff : 0,
+        received: state.lastRxByte !== undefined && state.lastRxByte !== null ? state.lastRxByte & 0xff : 0,
+      };
+      changed = true;
+    };
+    apply(main, 'mainSent', 'mainReceived', 'lastFromMain');
+    apply(partner, 'partnerSent', 'partnerReceived', 'lastFromPartner');
+    if (changed) this._notify();
   }
 
   setPartnerMask(mask) {
@@ -243,9 +278,12 @@ export class LinkCable {
     if (lockstep) {
       const result = main.runFrameLockstep(this.partner, mainMask, this.partnerMask, LINK_SLICE_CYCLES);
       if (typeof this.partner.drainAudio === 'function') this.partner.drainAudio();
+      this.syncSerialStats();
       return result;
     }
     if (this.partner) this.runPartnerFrame();
-    return runMain();
+    const result = runMain();
+    this.syncSerialStats();
+    return result;
   }
 }

@@ -54,12 +54,18 @@ conversion (real v1 and v3 blobs load through the core converter), serial host
 `sendByte`/`onSerialByte`, two coupled adapters, SM83 registers and
 disassembler, registry entries), the
 SMS/GG adapter (model selection `sms`/`gg`, demo ROMs, rejection of foreign
-formats, frame timing and cycles, SMS mono / GG stereo-to-mono audio, input
-including SMS Pause and GG Start NMI edges, save-state envelope v1 with
-model/length validation, side-effect-free graphics/debug snapshots,
-breakpoints/stepping, Z80 disassembler, registry entries), the
+formats, frame timing and cycles, SMS mono and separated GG left/right audio
+with interleaved `drainAudio()` parity, round-4/5 options and APIs such as
+PAL, `sms1Quirks`, 224/240-line modes with dynamic framebuffer resizing,
+`lcdGhosting`/`ghostStrength`, lightgun coordinates, 3D glasses, `dacCurve`
+and `psgNonlinearDac`, GG serial and link state, input including SMS Pause and
+GG Start NMI edges, save-state envelope v1 with model/length validation,
+side-effect-free graphics/debug snapshots including link/lightgun/3D and
+per-channel PSG levels, breakpoints/stepping, Z80 disassembler, registry
+entries), the
 link cable (`LinkCable`: coupling, lockstep frames, partner input mask,
-transfer stats), the Mock-8 CPU/audio/renderer/save
+transfer stats, two coupled SMS/GG adapters with serial send/receive
+counters), the Mock-8 CPU/audio/renderer/save
 states/disassembler, the demo ROM assembler and program, display sizing, input
 mapping, save-state storage, settings, the audio engine wrapper and the
 debugger format, NES graphics helpers (including tilemap rendering),
@@ -144,6 +150,26 @@ headless browser; see "Verified" below.
   visible "Rumble output" checkbox that gates the host vibration
   (`navigator.vibrate`), and its Rumble status holds ON for 900 ms after a
   pulse so `rumble_test.gb` stays visibly ON over several frames.
+- Link cable (SMS/GG): the same panel couples two SMS or GG cores. **Same
+  ROM** loads the current ROM into the partner instance, **Load partner
+  ROM…** accepts `.gb`, `.gbc`, `.sms` and `.gg` files, and the toggle button
+  reads **Link starten** (or **Link trennen** while connected). Starting the
+  link resets both cores together; the partner canvas resizes to 256×192
+  (SMS) or 160×144 (GG), and the stats line always shows sent/received bytes
+  per side plus the last bytes. Counters are read from the adapters through
+  `LinkCable.syncSerialStats()` without double counting.
+- SMS/GG audio and debugger: Game Gear stereo is kept as separate left and
+  right channels (`AudioEngine.pushStereo`), never averaged to mono; the PSG
+  debug tab lists left/right levels for every channel plus mix, DAC curve and
+  low-pass. The SMS/GG debugger also has a **System** tab with VDP mode
+  (192/224/240), PAL/NTSC, SMS1 quirks, GG ghosting and strength, link cable
+  status, lightgun coordinates and 3D glasses state; long labels wrap.
+- SMS/GG test page: `gg-test.html` is a standalone smoke-test page with
+  buttons for `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`,
+  `polycore-gg-sound.gg`, `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms`
+  (plus the SMS/GG demos), options for PAL, SMS1 quirks, GG ghosting +
+  strength, 3D glasses and lightgun, and a status block with VDP geometry,
+  PSG per-channel levels, L/R mix, DAC curve, low-pass and link state.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
@@ -196,8 +222,11 @@ headless browser; see "Verified" below.
     reload), Line IRQ (line IRQ enabled/pending, down-counter/reload, VDP
     line/dot, VBlank IRQ, status flags, IRQ line), Scroll (R8/R9, latched Y,
     H/V scroll locks, name table base), PSG (CH1–CH3 tone period/volume in dB
-    and output level, CH4 noise mode/rate/LFSR/volume, GG stereo port `$06`,
-    active register latch, clock accumulator) and Z80 (main and alternate
+    and output level, GG stereo port `$06`, active register latch, clock
+    accumulator, per-channel L/R levels and L/R mix with DAC curve and
+    low-pass), System (VDP mode 192/224/240, PAL/NTSC, SMS1 quirks, GG
+    ghosting with strength, link cable status with baud/TX/RX/peer/last
+    bytes, lightgun coordinates, 3D glasses) and Z80 (main and alternate
     registers, pairs, flags, IM/IFF/IRQ/NMI/EI-delay/HALT, I/R, cycles). The
     data comes side-effect free from `getGraphicsSnapshot()` (`kind: 'sms'`)
     via `debugger/src/sms-graphics.js`.
@@ -226,6 +255,7 @@ gamepad button, `Esc` cancels.
 ```
 frontend/
   index.html            page shell (dark UI)
+  gg-test.html          standalone SMS/GG test page (test ROMs, options, status)
   serve.mjs             tiny static server (repo root: /frontend/, /debugger/,
                         /core/, /systems/, /tests/roms/)
   src/
@@ -238,7 +268,7 @@ frontend/
     gb-adapter.js       bridges the core interface <-> systems/gb/ WASM core (DMG/CGB)
     sms-adapter.js      bridges the core interface <-> systems/sms/ core (SMS/GG)
     sms-disasm.js       Z80 disassembler (main, CB, ED, DD/FD, DDCB/FDCB)
-    link-cable.js       couples two GB/GBC cores over serial (lockstep frames, stats)
+    link-cable.js       couples two GB/GBC or SMS/GG cores over serial (lockstep frames, stats)
     gb-disasm.js        SM83 disassembler
     mock-core.js        Mock-8 reference core (CPU, memory, audio, save states, debug)
     mock-renderer.js    software renderer for the mock core framebuffer
@@ -280,6 +310,40 @@ debugger/
 
 ## Verified
 
+- Round 11: `npm test --prefix frontend`: 227 tests, all passing (Node 24, no
+  packages). Root `npm test`: 495 tests, all passing (NES, GB/GBC, SMS/GG core
+  tests incl. SMS/GG round 4/5, shared core, frontend and debugger). `npm run
+  build` succeeds (136 files, 15729.8 KiB). Browser check with real Chromium
+  screenshots (saved under `out/`):
+  - **SMS System tab** (`out/round11-sms-system.png`): `polycore-sms-demo.sms`
+    showed VDP mode `192 lines` (Mode 4 · 192/224/240-line modes · 262 lines
+    per frame · 256×192), PAL/NTSC `NTSC`, SMS1 quirks `off`, GG ghosting
+    `off`, link cable `disconnected`, lightgun `off` and 3D glasses `off`;
+    each row's long description wrapped inside the panel.
+  - **GG System + PSG** (`out/round11-gg-psg.png`, `out/round11-gg-link.png`):
+    `polycore-gg-demo.gg` showed all seven System rows (VDP geometry 160×144,
+    PAL/NTSC, quirks, GG ghosting, link cable GG 8N1, lightgun, 3D glasses)
+    and the PSG tab listed CH1 `L +0.00 · R −1.00`, CH2 `L +0.82 · R +0.00`,
+    CH3/CH4 `L +0.00 · R +0.00` and Stereo `$21` with `mix L +0.21 · R
+    −0.25 · nonlinear DAC curve · low-pass 8000 Hz`.
+  - **Link panel** (`out/round11-link-start.png`, `out/round11-link-stats.png`):
+    after clicking **Same ROM** the partner showed `polycore-gg-demo.gg` on a
+    160×144 canvas and the button read **Link starten**; clicking it showed
+    `Connected`, switched the button to **Link trennen**, linked both cores
+    and reset them together. After enabling the GG UART and sending `$A5`
+    from the main core, the stats line read `main: 1 sent / 0 received ·
+    partner: 0 sent / 1 received · main → $A5 / ← $00 · partner → $00 / ←
+    $A5`, and the System tab row showed `connected · peer linked` with `TX 1`.
+  - **`gg-test.html`** (`out/round11-gg-test.png`): the page showed all seven
+    ROM buttons (including the five required `polycore-sms-vdp.sms`,
+    `polycore-sms-sound.sms`, `polycore-gg-sound.gg`,
+    `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms`); each required
+    ROM loaded with its own ROM hash and frame/audio progress. With PAL, SMS1
+    quirks, GG ghosting `0.35`, 3D glasses and lightgun `110/70` enabled, the
+    status read `region: PAL`, `313 lines/frame`, `SMS1 quirks on`, `ghosting
+    on 0.35`, `lightgun X 110 · Y 70 · P1`, `3D glasses on`, GG stereo `CH1 R
+    · CH2 L`, `PSG levels: CH1 +1.00 · CH2 −0.82 ...`, `mix L −0.21 · R
+    +0.25` and `DAC nonlinear (dacCurve(0.5)=0.688)`.
 - Round 10: `npm test --prefix frontend`: 221 tests, all passing (Node 24, no
   packages). Root `npm test`: 489 tests, all passing (NES, GB/GBC, SMS/GG core
   tests incl. SMS/GG round 5, shared core, frontend and debugger). `npm run build` succeeds

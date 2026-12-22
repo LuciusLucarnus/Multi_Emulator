@@ -122,7 +122,7 @@
 
   <div class="link-panel" id="link-panel" role="dialog" aria-label="Link cable" hidden>
     <div class="link-head"><span class="link-title">Link cable</span><span class="link-status" id="link-status" data-state="off">No partner</span></div>
-    <p class="link-hint" id="link-hint">Couple two GB/GBC cores over the serial port. Connect resets both cores so they start together.</p>
+    <p class="link-hint" id="link-hint">Couple two GB/GBC or SMS/GG cores. "Link starten" resets both cores so they start together.</p>
     <div class="link-row"><span class="link-label">This console</span><span class="link-value" id="link-main-name">-</span></div>
     <div class="link-row"><span class="link-label">GB test ROMs</span><div class="link-btns">
       <button type="button" class="btn btn-small" data-link-test="serial_link_master.gb" title="Load serial_link_master.gb on this console">Master</button>
@@ -175,19 +175,20 @@
         </div>
       </div>
       <div class="link-btns">
+        <button type="button" class="btn btn-small" id="link-same-btn" title="Start a second instance with the same ROM" disabled>Same ROM</button>
         <button type="button" class="btn btn-small" id="link-load-btn">Load partner ROM…</button>
         <button type="button" class="btn btn-small" data-link-partner-test="serial_link_slave.gb" title="Load serial_link_slave.gb on the partner">Slave ROM</button>
         <button type="button" class="btn btn-small" data-link-partner-test="serial_link_master.gb" title="Load serial_link_master.gb on the partner">Master ROM</button>
       </div>
     </div>
     <div class="link-foot">
-      <button type="button" class="btn btn-primary btn-small" id="link-toggle-btn" aria-pressed="false" disabled>Connect</button>
+      <button type="button" class="btn btn-primary btn-small" id="link-toggle-btn" aria-pressed="false" disabled>Link starten</button>
       <span class="link-stats" id="link-stats">No transfers</span>
     </div>
   </div>
 
   <input type="file" id="file-input" hidden>
-  <input type="file" id="link-file-input" accept=".gb,.gbc" hidden>
+  <input type="file" id="link-file-input" accept=".gb,.gbc,.sms,.gg" hidden>
 
   <dialog class="modal" id="controls-dialog" aria-labelledby="controls-title">
     <div class="modal-card">

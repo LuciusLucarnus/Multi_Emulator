@@ -61,6 +61,7 @@ import {
   smsScrollRows,
   smsPsgRows,
   smsZ80Rows,
+  smsSystemRows,
   SMS_VRAM_SIZE,
 } from './sms-graphics.js';
 
@@ -269,6 +270,7 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="scroll" aria-selected="false">Scroll</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="psg" aria-selected="false">PSG</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="z80" aria-selected="false">Z80</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="system" aria-selected="false">System</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="vram" role="tabpanel" hidden>
         <div class="dbg-gfx-nt-bar">
@@ -311,6 +313,10 @@ const TEMPLATE = `
       <div class="dbg-gfx-pane" data-dbg-sms-pane="z80" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-z80 role="table" aria-label="Z80 registers, flags and interrupt status"></div>
         <p class="dbg-hint">Z80 main/alternate registers, flags, interrupt mode (IM), IFF1/IFF2, HALT and IRQ/NMI lines.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="system" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-sms-system role="table" aria-label="SMS/GG system: VDP mode, PAL/NTSC, SMS1 quirks, GG ghosting, link cable, lightgun and 3D glasses"></div>
+        <p class="dbg-hint">VDP output mode (192/224/240 lines), PAL/NTSC timing, SMS1 quirks, Game Gear LCD ghosting, Gear-to-Gear link cable, Lightgun and SegaScope 3-D glasses.</p>
       </div>
     </section>
 
@@ -479,6 +485,7 @@ export class DebuggerPanel {
       smsScroll: q('[data-dbg-sms-scroll]'),
       smsPsg: q('[data-dbg-sms-psg]'),
       smsZ80: q('[data-dbg-sms-z80]'),
+      smsSystem: q('[data-dbg-sms-system]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
@@ -822,6 +829,7 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.smsScroll, smsScrollRows(gfx));
       this._renderSmsRows(this.els.smsPsg, smsPsgRows(gfx));
       this._renderSmsRows(this.els.smsZ80, smsZ80Rows(gfx));
+      this._renderSmsRows(this.els.smsSystem, smsSystemRows(gfx));
       this._applySmsTab();
       return;
     }

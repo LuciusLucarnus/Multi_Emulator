@@ -201,6 +201,7 @@ class App {
       linkScreen: $('link-screen'),
       linkPad: $('link-pad'),
       linkLoadBtn: $('link-load-btn'),
+      linkSameBtn: $('link-same-btn'),
       linkFileInput: $('link-file-input'),
       linkToggleBtn: $('link-toggle-btn'),
       linkStats: $('link-stats'),
@@ -330,10 +331,10 @@ class App {
   }
 
   _initLink() {
-    const { linkBtn, linkPanel, linkToggleBtn, linkLoadBtn, linkFileInput, linkPad } = this.els;
+    const { linkBtn, linkPanel, linkToggleBtn, linkLoadBtn, linkSameBtn, linkFileInput, linkPad } = this.els;
     if (!linkBtn || !linkPanel) return;
     linkBtn.disabled = true;
-    linkBtn.title = 'Link cable: couple two GB/GBC cores over the serial port';
+    linkBtn.title = 'Link cable: couple two GB/GBC or SMS/GG cores over the serial port';
     linkBtn.addEventListener('click', () => this._toggleLinkPanel());
     linkToggleBtn.addEventListener('click', () => {
       if (this.link.connected) {
@@ -342,9 +343,10 @@ class App {
       } else if (this.link.connect()) {
         this._toast('Link cable connected', 'ok');
       } else {
-        this._toast('Load a partner ROM and a GB/GBC game first.', 'warn');
+        this._toast('Load a partner ROM and a GB/GBC or SMS/GG game first.', 'warn');
       }
     });
+    if (linkSameBtn) linkSameBtn.addEventListener('click', () => this._startSameRomPartner());
     linkLoadBtn.addEventListener('click', () => linkFileInput.click());
     linkFileInput.addEventListener('change', async () => {
       const file = linkFileInput.files && linkFileInput.files[0];
@@ -859,12 +861,21 @@ class App {
 
   _pumpAudio() {
     const core = this.state.core;
-    if (!core || typeof core.drainAudio !== 'function') return;
-    const samples = core.drainAudio();
-    if (samples && samples.length) {
-      const rate = typeof core.getAudioSampleRate === 'function' ? core.getAudioSampleRate() : 44100;
-      this.audio.push(samples, rate);
+    if (!core) return;
+    const rate = typeof core.getAudioSampleRate === 'function' ? core.getAudioSampleRate() : 44100;
+    if (typeof core.drainAudioStereo === 'function') {
+      const stereo = core.drainAudioStereo();
+      if (!stereo) return;
+      if (stereo.mono) {
+        if (stereo.left && stereo.left.length) this.audio.push(stereo.left, rate);
+      } else if (stereo.left && stereo.right && stereo.left.length) {
+        this.audio.pushStereo(stereo.left, stereo.right, rate);
+      }
+      return;
     }
+    if (typeof core.drainAudio !== 'function') return;
+    const samples = core.drainAudio();
+    if (samples && samples.length) this.audio.push(samples, rate);
   }
 
   _stepFrame() {
@@ -996,7 +1007,26 @@ class App {
   }
 
   _renderCanvas() {
-    if (!this.state.core || !this.imageData) return;
+    const core = this.state.core;
+    if (!core) return;
+    const size = typeof core.getScreenSize === 'function' ? core.getScreenSize() : { width: this.canvas.width, height: this.canvas.height };
+    if (!this.imageData || this.canvas.width !== size.width || this.canvas.height !== size.height) {
+      this.canvas.width = size.width;
+      this.canvas.height = size.height;
+      this.canvas.setAttribute('aria-label', `${this.state.system ? this.state.system.name : 'Emulator'} screen, ${size.width} by ${size.height} pixels`);
+      this.ctx.imageSmoothingEnabled = false;
+      if (this.state.system) {
+        const label = this._coreLabel(core);
+        const s = this.state.system.screen;
+        this.els.systemMeta.textContent = `${this.state.system.shortName} · ${size.width}×${size.height} · PAR ${parLabel(s)} · ${label}`;
+      }
+      this.imageData = null;
+      this._layoutCanvas();
+    }
+    if (!this.imageData) {
+      const fb = core.getFramebuffer();
+      this.imageData = new ImageData(fb, size.width, size.height);
+    }
     this.ctx.putImageData(this.imageData, 0, 0);
     this._canvasDirty = false;
   }
@@ -1052,7 +1082,7 @@ class App {
     if (!panel) return;
     const show = typeof force === 'boolean' ? force : panel.hidden;
     if (show && !this.link.canLink()) {
-      this._toast('Link cable needs a GB or GBC game on the main screen.', 'warn');
+      this._toast('Link cable needs a GB/GBC or SMS/GG game on the main screen.', 'warn');
       return;
     }
     panel.hidden = !show;
@@ -1079,34 +1109,33 @@ class App {
     if (!canLink && this.els.linkPanel && !this.els.linkPanel.hidden) this._toggleLinkPanel(false);
     this.els.linkBtn.disabled = !canLink;
     this.els.linkBtn.title = canLink
-      ? 'Link cable: couple two GB/GBC cores over the serial port'
-      : 'Link cable needs a GB or GBC game on the main screen';
+      ? 'Link cable: couple two GB/GBC or SMS/GG cores over the serial port'
+      : 'Link cable needs a GB/GBC or SMS/GG game on the main screen';
     if (!this.els.linkPanel) return;
     const mainName = this.state.core
       ? `${this.state.romName || 'ROM'}${link.mainLabel ? ` \u00b7 ${link.mainLabel}` : ''}`
       : 'No ROM';
     const partnerName = link.partner
-      ? `${link.partnerName || 'partner.gb'}${link.partnerLabel ? ` \u00b7 ${link.partnerLabel}` : ''}`
+      ? `${link.partnerName || 'partner.rom'}${link.partnerLabel ? ` \u00b7 ${link.partnerLabel}` : ''}`
       : 'No ROM loaded';
     this.els.linkMainName.textContent = mainName;
     this.els.linkPartnerName.textContent = partnerName;
     this.els.linkHint.textContent = canLink
-      ? 'Couple two GB/GBC cores over the serial port. Connect resets both cores so they start together.'
-      : 'Link cable needs a GB or GBC game on the main screen.';
+      ? 'Couple two GB/GBC or SMS/GG cores. "Link starten" resets both cores so they start together.'
+      : 'Link cable needs a GB/GBC or SMS/GG game on the main screen.';
     this.els.linkStatus.textContent = link.connected ? 'Connected' : link.partner ? 'Disconnected' : 'No partner';
     this.els.linkStatus.dataset.state = link.connected ? 'on' : 'off';
     const toggle = this.els.linkToggleBtn;
     toggle.disabled = !canLink || !link.partner;
-    toggle.textContent = link.connected ? 'Disconnect' : 'Connect';
+    toggle.textContent = link.connected ? 'Link trennen' : 'Link starten';
     toggle.setAttribute('aria-pressed', String(link.connected));
+    if (this.els.linkSameBtn) this.els.linkSameBtn.disabled = !canLink || !this.state.romBytes;
     const s = link.stats;
-    if (s.mainSent || s.partnerSent) {
-      const last = s.lastFromMain;
-      const detail = last ? ` \u00b7 main sent $${hex(last.sent, 2)} / received $${hex(last.received, 2)}` : '';
-      this.els.linkStats.textContent = `Transfers: ${s.mainSent} main, ${s.partnerSent} partner${detail}`;
-    } else {
-      this.els.linkStats.textContent = link.connected ? 'Connected \u00b7 no transfers yet' : 'No transfers';
-    }
+    const lastMain = s.lastFromMain;
+    const lastPartner = s.lastFromPartner;
+    const mainDetail = lastMain ? ` \u00b7 main \u2192 $${hex(lastMain.sent, 2)} / \u2190 $${hex(lastMain.received, 2)}` : '';
+    const partnerDetail = lastPartner ? ` \u00b7 partner \u2192 $${hex(lastPartner.sent, 2)} / \u2190 $${hex(lastPartner.received, 2)}` : '';
+    this.els.linkStats.textContent = `Sent/Received \u2014 main: ${s.mainSent} sent / ${s.mainReceived} received \u00b7 partner: ${s.partnerSent} sent / ${s.partnerReceived} received${mainDetail}${partnerDetail}`;
     if (this.els.linkPad) {
       for (const btn of this.els.linkPad.querySelectorAll('[data-link-btn]')) btn.disabled = !link.partner;
     }
@@ -1118,9 +1147,17 @@ class App {
       this._linkDirty = false;
       return;
     }
+    const size = typeof partner.getScreenSize === 'function' ? partner.getScreenSize() : { width: 160, height: 144 };
     const fb = partner.getFramebuffer();
+    if (this.els.linkScreen.width !== size.width || this.els.linkScreen.height !== size.height) {
+      this.els.linkScreen.width = size.width;
+      this.els.linkScreen.height = size.height;
+      this.els.linkScreen.style.width = `${size.width}px`;
+      this.els.linkScreen.style.height = `${size.height}px`;
+      this._linkImageData = null;
+    }
     if (!this._linkImageData || this._linkImageData.data.length !== fb.length) {
-      this._linkImageData = new ImageData(fb, 160, 144);
+      this._linkImageData = new ImageData(fb, size.width, size.height);
     }
     this.linkCtx.putImageData(this._linkImageData, 0, 0);
     this._linkDirty = false;
@@ -1129,7 +1166,11 @@ class App {
   async _loadLinkPartnerBytes(bytes, name) {
     if (!bytes || !bytes.length) return false;
     const token = ++this._linkSeq;
-    const sysId = detectSystemByFilename(name) === 'gbc' ? 'gbc' : 'gb';
+    const detected = detectSystemByFilename(name);
+    const mainId = this.state.system ? this.state.system.id : null;
+    const sysId = ['gb', 'gbc', 'sms', 'gg'].includes(detected)
+      ? detected
+      : (['gb', 'gbc', 'sms', 'gg'].includes(mainId) ? mainId : 'gb');
     let core;
     try {
       core = await createCore({
@@ -1161,10 +1202,10 @@ class App {
       } catch {
         // ignore
       }
-      this._toast('Link partner needs a GB or GBC ROM.', 'error');
+      this._toast('Link partner needs a GB/GBC or SMS/GG ROM.', 'error');
       return false;
     }
-    const matched = this._matchSystemToCore(core, findSystem(sysId)) || findSystem('gb');
+    const matched = this._matchSystemToCore(core, findSystem(sysId)) || findSystem(sysId) || findSystem('gb');
     const label = `${matched.shortName} \u00b7 ${this._coreLabel(core)}`;
     this._linkImageData = null;
     try {
@@ -1182,6 +1223,15 @@ class App {
     this._syncLinkUi();
     this._toast(`Link partner: ${name} \u00b7 ${label}`, 'info');
     return true;
+  }
+
+  /** Start a second instance of the current ROM as the link partner. */
+  async _startSameRomPartner() {
+    if (!this.state.romBytes || !this.state.romBytes.length) {
+      this._toast('Load a ROM on the main screen first.', 'warn');
+      return false;
+    }
+    return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom');
   }
 
   /** Load one of the new GB test ROMs on the main console or the link partner. */

@@ -642,12 +642,32 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   `$00` port), both edge-triggered with NMI; `Y`, `Select`, `L`, `R` are
   ignored. The frontend controls dialog labels the buttons for SMS/GG as
   `1 (A)`, `2 (B)` and `Pause` / `Start`.
+- **Round-4/5 options and peripherals**: the constructor accepts `region:
+  'ntsc' | 'pal'` (alias `pal: true`), `sms1Quirks` (alias `quirkSms1`),
+  `lcdGhosting` (boolean or numeric strength), `ghostStrength`,
+  `threeDGlasses` (alias `glasses3d`), `psgLowPassHz`, `psgNonlinearDac`
+  (alias `dacCurve`; `dacCurve` is also re-exported from the adapter),
+  `tvTuner`, `mapper`, `flash`, `cartRam`, `battery`, `vramStall` and
+  `stallCycles`. Methods: `setLightgun(x, y, player = 1)`,
+  `clearLightgun()`, `set3DGlasses(connected = true)`, `glasses3dInfo()`,
+  `setLinkCable(connected, peerPowered = true)`, `serialLinked`, `linkPeer`,
+  `connectSerial(peer)`, `disconnectSerial()` and `getSerialState()`.
+  `getGraphicsSnapshot()` and `getDebugSnapshot()` also report VDP mode
+  details (`activeLines`, `linesPerFrame`, `pal`, `sms1Quirks`,
+  `ghostStrength`), `lightgun`, `glasses3d`, `link` and PSG `channelLevels`,
+  `channelStereo`, `mix`, `lowPassHz` and `nonlinearDac`.
 - **Video/audio**: RGBA framebuffer copied into a reused
-  `Uint8ClampedArray` (alpha 255), size 256×192 (SMS) or 160×144 (GG). The
-  PSG runs at 44100 Hz (or the `sampleRate` option); the core emits mono for
-  SMS and stereo-interleaved samples for GG, which the adapter averages to
-  mono for the frontend's `drainAudio()`. `options.audio = false` discards
-  the sample buffer after each frame/step (used by tests).
+  `Uint8ClampedArray` (alpha 255), normally 256×192 (SMS) or 160×144 (GG);
+  the 224-/240-line VDP modes resize it dynamically to 256×224 / 256×240
+  (SMS1 quirks keep 192 lines; GG stays cropped at 160×144). The PSG runs at
+  44100 Hz (or the `sampleRate` option); the core emits mono for SMS and
+  stereo-interleaved samples for GG. `drainAudio()` returns the raw order
+  (SMS mono, GG interleaved L/R), while `drainAudioStereo()` splits GG into
+  separate `{ left, right, mono: false }` arrays for
+  `AudioEngine.pushStereo(left, right, rate)`; SMS yields `{ left, right,
+  mono: true }` with equal channels. No mono averaging happens.
+  `options.audio = false` discards the sample buffer after each frame/step
+  (used by tests).
 - **Debugger/CPU**: `getDebugSnapshot()` returns `arch: 'z80'`, `core: 'sms'`,
   `coreName: 'SMS/GG Z80'`, `model`, `region`, Z80 registers/flags/pairs,
   alternate registers, IM/IFF1/IFF2/HALT/EI-delay/IRQ/NMI status, VDP/PSG/
@@ -661,10 +681,14 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   (16 bytes), `mode`, `mode4`, `displayOn`, `satBase`, `vdpState` (line, dot,
   line/frame pending, overflow/collision), `scroll` (x, y, latched y, H/V
   locks, name base), `lineIrq` (enabled, pending, line counter, reload,
-  frame pending, VBlank enabled, IRQ line), `psg` (3 tone registers, 4 volumes,
-  noise, stereo, channel outputs, LFSR, latch, clock accumulator), `z80`
+  frame pending, VBlank enabled, IRQ line),   `psg` (3 tone registers, 4 volumes,
+  noise, stereo, channel outputs and `channelLevels`, `channelStereo`,
+  `mix`, `lowPassHz`, `nonlinearDac`, LFSR, latch, clock accumulator), `z80`
   (registers, flags, alternate set, pairs, interrupt block, cycles), `mapper`
-  (ROM/RAM banking and sizes) and `rom` (model, size, header summary). The
+  (ROM/RAM banking and sizes), `rom` (model, size, header summary),
+  `lightgun` (x, y, player, enabled or null), `glasses3d` (connected, shutter
+  state, which lens is open) and `link` (model, connected, peer powered,
+  linked, serial enabled, baud, TX/RX counters, busy, last TX/RX bytes). The
   debugger's "PPU Graphics" section adds a third tab bar for SMS/GG:
   **VRAM** (16 KiB in 256-byte pages, Prev/Next), **CRAM** (32 colour
   swatches with SMS 6-bit / GG 12-bit RGB hex and register values),
@@ -673,10 +697,15 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   mode, display, IRQ enables, table bases, SAT size, backdrop, scroll, line
   IRQ reload), **Line IRQ** (enabled/pending, counter, reload, frame IRQ,
   VDP line/dot, status flags, IRQ line), **Scroll** (R8/R9, latched Y, H/V
-  lock, name table), **PSG** (CH1–CH3 tone, CH4 noise, attenuation table and
-  mixed output level, GG stereo port `$06`, active register latch) and **Z80**
+  lock, name table),   **PSG** (CH1–CH3 tone, CH4 noise, attenuation table, output
+  level and per-channel left/right levels, GG stereo port `$06`, L/R mix,
+  DAC curve, low-pass, active register latch), **System** (seven rows: VDP
+  mode 192/224/240, PAL/NTSC, SMS1 quirks on/off, GG ghosting on/off with
+  strength, link cable status with mode/baud/TX/RX/peer/last bytes, lightgun
+  coordinates, 3D glasses on/off; long labels and values wrap) and **Z80**
   (main/alternate registers, flags, pairs, interrupt mode, IFF1/IFF2, HALT,
-  I/R, cycles). All helpers live in `debugger/src/sms-graphics.js`.
+  I/R, cycles). All helpers live in `debugger/src/sms-graphics.js`
+  (`smsSystemRows`, `smsPsgRows`, ...).
 - **Save states**: a plain JSON envelope
   `{ format: 'polycore-sms-state', version: 1, system, model, region, romSize,
   romHash, core: Sms.saveState() }`. `loadState` validates the format, version,
@@ -687,12 +716,22 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   state from the other model throws `Save state is for Game Gear, not Master
   System` (or vice versa). Restoring re-renders the framebuffer so the paused
   picture updates immediately, and breakpoints survive.
-- **Known gaps**: PAL timing is not selectable in the app UI (the adapter
-  keeps the region option); Game Gear stereo is mixed to mono for the
-  frontend audio engine; there are no SMS/GG test-ROM quick-load buttons (the
-  built-in demos cover both); Z80 undocumented opcodes beyond IXH/IXL/DDCB and
-  exact bus/M-cycle timings are not implemented (see root README); a Z80
-  `HALT` is shown as a status in the debugger, not as a halted emulator.
+- **Link cable**: `SmsAdapter` implements the same serial host interface as
+  `GbAdapter`. `LinkCable` accepts SMS/GG adapters on either side, polls
+  their TX/RX counters in `syncSerialStats()` (without double counting),
+  resets both cores on connect and restores the stored peer after
+  `SmsAdapter.reset()`. The Link panel offers **Same ROM**, **Load partner
+  ROM…** (`.gb`, `.gbc`, `.sms`, `.gg`), the **Link starten** / **Link
+  trennen** toggle, a dynamic partner canvas and a persistent sent/received
+  stats line with last bytes.
+- **Known gaps**: PAL/quirks/ghosting/3D/lightgun options are wired in the
+  adapter and exposed by `frontend/gg-test.html` and the System tab, but the
+  main app's Controls dialog has no separate toggles for them (the SMS/GG
+  demos use NTSC defaults). The Link panel's quick ROM grids cover GB/GBC
+  test ROMs; the five SMS/GG test ROMs have buttons on `gg-test.html`
+  instead. Z80 undocumented opcodes beyond IXH/IXL/DDCB and exact bus/M-cycle
+  timings are not implemented (see root README); a Z80 `HALT` is shown as a
+  status in the debugger, not as a halted emulator.
 
 ## 10. Adding a real core (checklist)
 
