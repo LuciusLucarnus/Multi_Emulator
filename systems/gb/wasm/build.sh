@@ -32,6 +32,7 @@ mkdir -p wasm
 
 EXPORTS='_gb_create,_gb_destroy,_gb_set_callbacks,_gb_load_rom,_gb_reset,_gb_bus_read,_gb_bus_write'
 EXPORTS+=',_gb_set_boot_rom,_gb_boot_rom_active,_gb_set_hardware_mode,_gb_is_hardware_cgb,_gb_is_dmg_compat'
+EXPORTS+=',_gb_set_color_correction,_gb_color_correction'
 EXPORTS+=',_gb_set_serial_callback,_gb_serial_send_byte,_gb_serial_connect,_gb_serial_disconnect'
 EXPORTS+=',_gb_rumble_active,_gb_set_rumble_callback'
 EXPORTS+=',_gb_set_sgb,_gb_sgb_hardware,_gb_sgb_active,_gb_sgb_palette,_gb_sgb_attribute'

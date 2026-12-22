@@ -46,6 +46,15 @@ public:
     bool has_boot_rom() const { return !dmg_boot_.empty() || !cgb_boot_.empty(); }
     bool boot_rom_active() const { return boot_enabled_; }
 
+    // Optional GBC LCD colour correction (host setting, default off).
+    void set_color_correction(bool enabled) { ppu_.set_color_correction(enabled); }
+    bool color_correction() const { return ppu_.color_correction(); }
+
+    // Internal VRAM DMA address registers (updated per byte and preserved
+    // after completion/cancel; HDMA1-4 themselves are write-only).
+    uint16_t hdma_source() const { return hdma_source_; }
+    uint16_t hdma_dest() const { return hdma_dest_; }
+
     // Hardware mode: 0 = auto (CGB if the cartridge supports CGB, else DMG),
     // 1 = DMG, 2 = CGB. A DMG cartridge on CGB hardware runs in DMG
     // compatibility mode. Returns false on invalid mode or a CGB-only

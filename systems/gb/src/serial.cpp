@@ -46,7 +46,8 @@ void Serial::start_transfer() {
 }
 
 void Serial::write_sc(uint8_t value) {
-    const uint8_t next = uint8_t(value & 0x83);
+    // SC bit 1 (CGB fast clock) is only writable on CGB hardware.
+    const uint8_t next = uint8_t(value & (cgb_ ? 0x83 : 0x81));
     const bool was_active = bits_left_ != 0;
     const bool was_internal = (sc_ & 0x01) != 0;
     if ((next & 0x80) == 0) {

@@ -26,6 +26,9 @@ public:
     // sequencer delay quirk). The machine feeds this before the NR52 write.
     void set_div_apu_level(bool high) { div_high_ = high; }
     void reset();
+    // Applies the documented post-boot register state (Pan Docs, PC=$0100)
+    // for machines started without a boot ROM.
+    void apply_post_boot_state();
 
     // Advance by base-clock cycles (4.194304 MHz).
     void tick(int base_cycles);

@@ -57,8 +57,9 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     wy_ = 0;
     wx_ = 0;
     vbk_ = 0;
-    bcps_ = 0;
-    ocps_ = 0;
+    // Pan Docs post-boot BCPS/OCPS: $C0 read (auto-increment set, index 0).
+    bcps_ = post_boot ? 0x80 : 0;
+    ocps_ = post_boot ? 0x80 : 0;
     opri_ = 0;
 
     line_ = 0;
@@ -184,15 +185,19 @@ uint8_t PPU::read_reg(uint8_t reg) {
         case 0x4B:
             return wx_;
         case 0x4F:
-            return cgb_ ? uint8_t(0xFE | (vbk_ & 1)) : 0xFF;
+            // Pan Docs: VBK always reads $FE in Non-CGB mode on CGB hardware.
+            return cgb_ ? uint8_t(0xFE | (vbk_ & 1)) : (compat_ ? 0xFE : 0xFF);
         case 0x68:
-            return (cgb_ || compat_) ? uint8_t(0x40 | bcps_) : 0xFF;
+            // BGPI/BCPS is CGB-only and always reads $FF in Non-CGB mode.
+            return cgb_ ? uint8_t(0x40 | bcps_) : 0xFF;
         case 0x69:
+            // BGPD keeps working in DMG compatibility mode (without
+            // auto-increment); plain DMG hardware has no palette RAM.
             if (!(cgb_ || compat_)) return 0xFF;
             if (lcd_enabled() && mode_ == 3) return 0xFF;
             return bg_cram_[bcps_ & 0x3F];
         case 0x6A:
-            return (cgb_ || compat_) ? uint8_t(0x40 | ocps_) : 0xFF;
+            return cgb_ ? uint8_t(0x40 | ocps_) : 0xFF;
         case 0x6B:
             if (!(cgb_ || compat_)) return 0xFF;
             if (lcd_enabled() && mode_ == 3) return 0xFF;
@@ -304,14 +309,16 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             if (cgb_) vbk_ = uint8_t(value & 1);
             break;
         case 0x68:
+            // Writes still set the index on CGB hardware in DMG compatibility
+            // mode; the read-back is $FF and auto-increment is disabled.
             if (cgb_ || compat_) bcps_ = uint8_t(value & 0xBF);
             break;
         case 0x69: {
             const bool blocked = lcd_enabled() && mode_ == 3;
             if (!blocked && (cgb_ || compat_)) bg_cram_[bcps_ & 0x3F] = value;
             // Auto-increment happens after every write, even if the write was
-            // blocked; it is only active on CGB hardware.
-            if ((cgb_ || compat_) && (bcps_ & 0x80)) {
+            // blocked, but only in full CGB mode.
+            if (cgb_ && (bcps_ & 0x80)) {
                 bcps_ = uint8_t((bcps_ & 0x80) | ((bcps_ + 1) & 0x3F));
             }
             break;
@@ -322,7 +329,7 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
         case 0x6B: {
             const bool blocked = lcd_enabled() && mode_ == 3;
             if (!blocked && (cgb_ || compat_)) obj_cram_[ocps_ & 0x3F] = value;
-            if ((cgb_ || compat_) && (ocps_ & 0x80)) {
+            if (cgb_ && (ocps_ & 0x80)) {
                 ocps_ = uint8_t((ocps_ & 0x80) | ((ocps_ + 1) & 0x3F));
             }
             break;
@@ -785,6 +792,16 @@ uint32_t PPU::cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) co
     return rgb555_to_rgb(color);
 }
 
+uint32_t PPU::correct_color(uint32_t argb) const {
+    const uint32_t r = (argb >> 16) & 0xFF;
+    const uint32_t g = (argb >> 8) & 0xFF;
+    const uint32_t b = argb & 0xFF;
+    const uint32_t nr = (26 * r + 4 * g + 2 * b) >> 5;
+    const uint32_t ng = (24 * g + 8 * b) >> 5;
+    const uint32_t nb = (16 * g + 16 * b) >> 5;
+    return 0xFF000000u | (nr << 16) | (ng << 8) | nb;
+}
+
 uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj, uint8_t* shade_out) const {
     const bool lcdc0 = (lcdc_ & 0x01) != 0;
     const bool bg_draw = cgb_ ? true : lcdc0;
@@ -804,6 +821,7 @@ uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj, uint8_t* shade_o
     }
     if ((lcdc_ & 0x02) == 0 || !obj.valid) {
         if (shade_out) *shade_out = shade;
+        if (color_correction_ && (cgb_ || compat_)) out = correct_color(out);
         return out;
     }
     uint8_t obp = obj.palette ? obp1_ : obp0_;
@@ -837,7 +855,9 @@ uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj, uint8_t* shade_o
     }
     if (obj_on_top) shade = obj_shade;
     if (shade_out) *shade_out = shade;
-    return obj_on_top ? obj_color : out;
+    uint32_t result = obj_on_top ? obj_color : out;
+    if (color_correction_ && (cgb_ || compat_)) result = correct_color(result);
+    return result;
 }
 
 void PPU::step_mode3_dot() {

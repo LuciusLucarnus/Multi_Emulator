@@ -123,6 +123,14 @@ int gb_set_hardware_mode(GbCore* core, int mode) {
     return 1;
 }
 
+void gb_set_color_correction(GbCore* core, int enabled) {
+    if (core) core->gb.set_color_correction(enabled != 0);
+}
+
+int gb_color_correction(const GbCore* core) {
+    return core && core->gb.color_correction() ? 1 : 0;
+}
+
 void gb_set_serial_callback(GbCore* core, void* user, GbSerialCallback callback) {
     if (!core) return;
     core->serial_user = user;
