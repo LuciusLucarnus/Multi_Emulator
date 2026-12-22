@@ -9,8 +9,10 @@
  * - CHR: two 4 KiB windows with two latched 4 KiB banks each, exactly like
  *   MMC2. Unlike MMC2, both latches react to the full tile-row ranges:
  *   PPU $0FD8-$0FDF / $0FE8-$0FEF switch the left latch to $FD/$FE and
- *   $1FD8-$1FDF / $1FE8-$1FEF switch the right latch. The triggering read
- *   still uses the old bank.
+ *   $1FD8-$1FDF / $1FE8-$1FEF switch the right latch. Per NESdev, MAME and
+ *   Nintendulator the latch updates after the triggering byte is fetched, so
+ *   the trigger read still returns the old bank and the next read uses the
+ *   new bank. All 8 bytes of a $FD/$FE tile come from the old bank.
  * - $F000-$FFFF bit 0 selects vertical (0) or horizontal (1) mirroring.
  *
  * Register bank numbers are 5 bits and wrap modulo the available 4 KiB CHR
@@ -96,7 +98,7 @@ export class Mapper10 extends Mapper {
     return this.rightBanks[this.rightLatch] % this.chrBanks;
   }
 
-  /** Apply MMC4 latch rules after a PPU pattern byte was fetched. */
+  /** Apply MMC4 latch rules after a PPU pattern byte was fetched (next read uses new bank). */
   observePpuRead(address) {
     address &= 0x1fff;
     if (address >= 0x0fd8 && address <= 0x0fdf) this.leftLatch = 0;

@@ -282,7 +282,7 @@ test('scanline 0 never shows sprites; a sprite with OAM Y=0 appears on scanline 
   assert.deepEqual(pixelAt(ppu.framebuffer, 30, 9), paletteRgb(NES_PALETTE_RGB, BLACK), 'sprite ends after 8 lines');
 });
 
-test('NMI fires exactly at scanline 241 dot 1 and not before', () => {
+test('NMI edge occurs at scanline 241 dot 1 and the callback commits on dot 2', () => {
   const { ppu } = createPpuFixture();
   let nmiCount = 0;
   ppu.onNmi = () => nmiCount++;
@@ -294,9 +294,13 @@ test('NMI fires exactly at scanline 241 dot 1 and not before', () => {
   ppu.stepDots(1); // process dot 0 -> now at dot 1, still not processed
   assert.equal(ppu.dot, 1);
   assert.equal(nmiCount, 0);
-  ppu.tick(); // processes dot 1: vblank set + NMI
-  assert.equal(nmiCount, 1);
+  ppu.tick(); // processes dot 1: vblank set, NMI line low, callback pending through dot 2
+  assert.equal(nmiCount, 0, 'dot-2 $2002 read must still be able to suppress the callback');
+  assert.equal(ppu.nmiLine, true);
+  assert.equal(ppu.nmiCallbackPending, true);
   assert.ok(ppu.status & 0x80);
+  ppu.tick(); // processes dot 2: commits the callback
+  assert.equal(nmiCount, 1);
 });
 
 test('rendering disabled: backlog colour and palette hack work per pixel in the dot pipeline', () => {

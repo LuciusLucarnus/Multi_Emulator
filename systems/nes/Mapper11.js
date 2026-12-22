@@ -7,10 +7,16 @@
  * - Bits 2-3 are the CIC lockout-defeat charge pump and are ignored.
  * - Mirroring is hardwired from the iNES header; no PRG RAM, IRQ or audio.
  *
- * The commercial COLORDREAMS board has AND-type bus conflicts: the applied
- * latch value is the written value ANDed with the ROM byte at the write
- * address. That behaviour is modelled here (a write-safe test ROM uses
- * table bytes that equal the value being written).
+ * Bus conflicts follow the NESdev Color Dreams submapper rules for NES 2.0:
+ * - submapper 2: AND-type bus conflicts; the applied latch value is the
+ *   written value ANDed with the ROM byte at the write address (commercial
+ *   boards).
+ * - submapper 1: no bus conflicts (e.g. Free Fall prototype boards that
+ *   disable PRG-ROM during writes).
+ * - submapper 0 (and unknown): NESdev safety default, no bus conflicts.
+ * For legacy iNES 1.0 headers (no submapper field) the commercial AND-type
+ * conflict model is kept, matching the existing PolyCore test ROMs (which
+ * use conflict-safe table writes, so both models agree).
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -27,6 +33,11 @@ export class Mapper11 extends Mapper {
     }
     this.prgBanks = prgLength / 32768;
     this.chrBanks = cartridge.hasChrRam ? 1 : cartridge.chrRom.length / 8192;
+    // NES 2.0 specifies Color Dreams conflict behavior per submapper; iNES 1.0
+    // keeps the commercial AND-conflict board behavior for compatibility.
+    this.busConflicts = cartridge.format === 'NES 2.0'
+      ? cartridge.submapper === 2
+      : true;
     this.reset();
   }
 
@@ -44,7 +55,7 @@ export class Mapper11 extends Mapper {
   cpuWrite(address, value) {
     if (address < 0x8000) return;
     value &= 0xff;
-    value &= this.cpuRead(address) & 0xff; // AND-type bus conflicts
+    if (this.busConflicts) value &= this.cpuRead(address) & 0xff; // AND-type bus conflicts
     this.prgBank = (value & 0x03) % this.prgBanks;
     this.chrBank = ((value >> 4) & 0x0f) % this.chrBanks;
   }

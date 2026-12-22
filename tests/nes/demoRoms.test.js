@@ -326,7 +326,7 @@ test('APU timing ROM: frame/DMC IRQs, $4015 status, DMC DMA, length/sweep and vo
   assert.ok(samples.length > 2000, `audio samples produced (${samples.length})`);
   const max = Math.max(...samples);
   const min = Math.min(...samples);
-  assert.ok(max > 0.35, `ample filtered mixer output (max ${max})`);
+  assert.ok(max > 0.2, `ample filtered mixer output through the full Round 12 chain (max ${max})`);
   assert.ok(max - min > 0.2, `amplitude varies over time (min ${min}, max ${max})`);
   assert.ok(new Set(samples.map((s) => Math.round(s * 200))).size > 10, 'many distinct amplitude levels');
 });

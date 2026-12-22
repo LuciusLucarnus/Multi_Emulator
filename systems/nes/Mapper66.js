@@ -8,7 +8,10 @@
  * - Mirroring is hardwired from the iNES header; no PRG RAM, IRQ or audio.
  *
  * GNROM/MHROM have AND-type bus conflicts: the latch receives the written
- * value ANDed with the ROM byte at the write address. This is modelled here.
+ * value ANDed with the ROM byte at the write address (read through the
+ * currently mapped PRG bank). NES 2.0 defines no bus-conflict submapper
+ * variants for mapper 66, so conflicts are always enabled. A write-safe ROM
+ * uses table bytes that equal the value being written.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -25,6 +28,7 @@ export class Mapper66 extends Mapper {
     }
     this.prgBanks = prgLength / 32768;
     this.chrBanks = cartridge.hasChrRam ? 1 : cartridge.chrRom.length / 8192;
+    this.busConflicts = true; // GNROM/MHROM always have AND-type bus conflicts
     this.reset();
   }
 
@@ -42,7 +46,7 @@ export class Mapper66 extends Mapper {
   cpuWrite(address, value) {
     if (address < 0x8000) return;
     value &= 0xff;
-    value &= this.cpuRead(address) & 0xff; // AND-type bus conflicts
+    if (this.busConflicts) value &= this.cpuRead(address) & 0xff; // AND-type bus conflicts
     this.prgBank = ((value >> 4) & 0x03) % this.prgBanks;
     this.chrBank = (value & 0x03) % this.chrBanks;
   }

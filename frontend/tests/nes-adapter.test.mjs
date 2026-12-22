@@ -1007,3 +1007,220 @@ test('round 13: MMC5 snapshot exposes ExRAM, PRG/CHR bank registers, split, IRQ 
   // The test ROM uses the MMC5 pulse/PCM channels, so the mixer sees PCM.
   assert.ok(gfx.apuMixer.peaks.pcm > 0 || mc.pcm.level > 0, 'MMC5 PCM activity is visible');
 });
+
+// ------------------------------------------------------------------ round 12 zapper afterglow in NesAdapter
+
+/** White-screen NROM that continuously polls $4017 and records the longest lit run in $22/$23. */
+function makeZapperWhiteRom() {
+  return assembleNesRom(
+    'reset:\n' +
+      '  SEI\n' +
+      '  CLD\n' +
+      '  LDX #$FF\n' +
+      '  TXS\n' +
+      '  LDA #$00\n' +
+      '  STA $2000\n' +
+      '  STA $2001\n' +
+      'wait1:\n' +
+      '  LDA $2002\n' +
+      '  BPL wait1\n' +
+      'wait2:\n' +
+      '  LDA $2002\n' +
+      '  BPL wait2\n' +
+      '  LDA #$3F\n' +
+      '  STA $2006\n' +
+      '  LDA #$00\n' +
+      '  STA $2006\n' +
+      '  LDA #$30\n' +
+      '  STA $2007\n' +
+      '  LDA #$00\n' +
+      '  STA $2005\n' +
+      '  STA $2005\n' +
+      '  LDA #$1E\n' +
+      '  STA $2001\n' +
+      'loop:\n' +
+      '  LDA $4017\n' +
+      '  STA $10\n' +
+      '  AND #$08\n' +
+      '  BNE dark\n' +
+      '  INC $20\n' +
+      '  BNE nohi\n' +
+      '  INC $21\n' +
+      'nohi:\n' +
+      '  JMP loop\n' +
+      'dark:\n' +
+      '  LDA $21\n' +
+      '  CMP $23\n' +
+      '  BCC skip\n' +
+      '  BNE greater\n' +
+      '  LDA $20\n' +
+      '  CMP $22\n' +
+      '  BCC skip\n' +
+      'greater:\n' +
+      '  LDA $20\n' +
+      '  STA $22\n' +
+      '  LDA $21\n' +
+      '  STA $23\n' +
+      'skip:\n' +
+      '  LDA #$00\n' +
+      '  STA $20\n' +
+      '  STA $21\n' +
+      '  JMP loop\n',
+  );
+}
+
+function whiteScreenBrightness(core, x = 100, y = 40) {
+  const fb = core.getFramebuffer();
+  const offset = ((y * 256) + x) * 4;
+  return Math.max(fb[offset], fb[offset + 1], fb[offset + 2]);
+}
+
+test('round 12: NES adapter exposes zapper afterglow across frames and follows persistence options', async () => {
+  const { rom } = makeZapperWhiteRom();
+  const core = await createCore({ system: NES, rom, options: { audio: false } });
+  assert.deepEqual(core.getInputDevices(), ['standard', 'standard']);
+  assert.equal(core.getZapperState(1).active, false);
+
+  core.setZapper({ x: 100, y: 40, persistence: 26, trigger: true });
+  assert.deepEqual(core.getInputDevices(), ['standard', 'zapper']);
+  assert.equal(core.getZapper(1), core.nes.input.zappers[1], 'live Zapper object is forwarded');
+  const initial = core.getZapperState(1);
+  assert.equal(initial.x, 100);
+  assert.equal(initial.y, 40);
+  assert.equal(initial.trigger, true);
+  assert.equal(initial.persistence, 26);
+  assert.equal(initial.afterglow, 26);
+  assert.ok(initial.decayTauLines > 0);
+  assert.equal(initial.lastPpuTime, null);
+
+  // The demo-style input mask must not disturb the port-1 zapper device.
+  for (let i = 0; i < 4; i++) core.runFrame(INPUT_BITS.RIGHT | INPUT_BITS.A);
+  assert.deepEqual(core.getInputDevices(), ['standard', 'zapper']);
+  assert.ok(whiteScreenBrightness(core) >= 200, 'target pixel is white in the framebuffer');
+  const [lo, hi] = core.readMemory(0x22, 2);
+  const lit26 = lo | (hi << 8);
+  assert.ok(lit26 > 50, `26-line afterglow keeps the light bit active for many reads (${lit26})`);
+  const latest = core.readMemory(0x10, 1)[0];
+  assert.equal(latest & 0x10, 0x10, 'trigger bit reaches $4017 bit 4');
+  const state = core.getZapperState();
+  assert.equal(state.port, 1);
+  assert.equal(state.active, true);
+  assert.equal(state.x, 100);
+  assert.equal(state.trigger, true);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.inputDevices, ['standard', 'zapper']);
+  assert.equal(snap.zappers[1].persistence, 26);
+
+  // Persistence 0 leaves only the direct beam window, so the long lit run vanishes.
+  core.setZapper({ x: 100, y: 40, persistence: 0, trigger: true });
+  core.reset();
+  assert.equal(core.getZapperState(1).afterglow, 0);
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  const [lo0, hi0] = core.readMemory(0x22, 2);
+  const lit0 = lo0 | (hi0 << 8);
+  assert.ok(lit0 < 20, `direct-window-only mode has only short lit runs (${lit0})`);
+  assert.ok(lit0 < lit26, 'analog afterglow extends the lit run');
+
+  // Intermediate persistence gives an intermediate afterglow length.
+  core.setZapper({ x: 100, y: 40, persistence: 8, trigger: true });
+  core.reset();
+  for (let i = 0; i < 4; i++) core.runFrame(0);
+  const [lo8, hi8] = core.readMemory(0x22, 2);
+  const lit8 = lo8 | (hi8 << 8);
+  assert.ok(lit8 > lit0, `8-line afterglow exceeds direct-only (${lit8} > ${lit0})`);
+  assert.ok(lit8 < lit26, `8-line afterglow is shorter than 26 lines (${lit8} < ${lit26})`);
+});
+
+test('round 12: NES adapter applyOptions lightgun, reset/loadROM and save-state keep zapper afterglow', async () => {
+  const { rom } = makeZapperWhiteRom();
+  const core = await createCore({ system: NES, rom, options: { audio: false } });
+
+  // Controls-dialog lightgun option wires straight into NES port 1 (player 1).
+  core.applyOptions({ lightgun: { x: 120, y: 80, player: 1, persistence: 20 } });
+  assert.deepEqual(core.getInputDevices(), ['standard', 'zapper']);
+  let zs = core.getZapperState(1);
+  assert.equal(zs.x, 120);
+  assert.equal(zs.y, 80);
+  assert.equal(zs.persistence, 20);
+  assert.equal(zs.active, true);
+  core.applyOptions({ lightgun: { x: 130, y: 90, player: 1 } });
+  zs = core.getZapperState(1);
+  assert.equal(zs.x, 130);
+  assert.equal(zs.y, 90);
+  assert.equal(zs.persistence, 20, 'reposition keeps analog afterglow setting');
+  core.applyOptions({ lightgun: null });
+  assert.deepEqual(core.getInputDevices(), ['standard', 'standard']);
+  assert.equal(core.getZapperState(1).active, false);
+
+  // A manually configured zapper is not cleared by unrelated option updates
+  // that carry lightgun: null.
+  core.setZapper({ x: 100, y: 40, persistence: 1000, trigger: true });
+  core.applyOptions({ region: 'ntsc', lightgun: null });
+  assert.deepEqual(core.getInputDevices(), ['standard', 'zapper']);
+
+  // With 1000-line persistence the capacitor still holds a visible charge at
+  // frame end, so the adapter state and save-state show the analog afterglow.
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const charged = core.getZapperState(1);
+  assert.ok(charged.voltage > 0.1, `capacitor holds charge at frame end (${charged.voltage})`);
+  assert.equal(charged.light, true, 'afterglow keeps the light bit active');
+  const saved = JSON.parse(JSON.stringify(core.saveState()));
+  assert.equal(saved.inputState.devices[1], 'zapper');
+  assert.equal(saved.inputState.zappers[1].persistence, 1000);
+  assert.equal(saved.inputState.zappers[1].voltage, charged.voltage);
+
+  // reset() keeps the device/pose/afterglow configuration but drops charge.
+  core.reset();
+  assert.deepEqual(core.getInputDevices(), ['standard', 'zapper']);
+  const resetState = core.getZapperState(1);
+  assert.equal(resetState.x, 100);
+  assert.equal(resetState.y, 40);
+  assert.equal(resetState.persistence, 1000);
+  assert.equal(resetState.trigger, true);
+  assert.equal(resetState.voltage, 0);
+  assert.equal(resetState.lastPpuTime, null);
+  assert.equal(resetState.light, false);
+
+  // Restore an earlier charge from the save state and rebuild the config.
+  core.setZapper({ x: 5, y: 5, persistence: 0 });
+  core.loadState(saved);
+  const restored = core.getZapperState(1);
+  assert.equal(restored.active, true);
+  assert.equal(restored.x, 100);
+  assert.equal(restored.y, 40);
+  assert.equal(restored.persistence, 1000);
+  assert.equal(restored.trigger, true);
+  assert.ok(Math.abs(restored.voltage - charged.voltage) < 1e-12, 'voltage is restored');
+  assert.equal(restored.lastPpuTime, charged.lastPpuTime);
+  assert.equal(restored.light, true);
+
+  // loadROM re-applies port/pose/persistence to a fresh core without old charge.
+  core.loadROM(rom);
+  assert.deepEqual(core.getInputDevices(), ['standard', 'zapper']);
+  const fresh = core.getZapperState(1);
+  assert.equal(fresh.x, 100);
+  assert.equal(fresh.y, 40);
+  assert.equal(fresh.persistence, 1000);
+  assert.equal(fresh.trigger, true);
+  assert.equal(fresh.voltage, 0);
+  assert.equal(fresh.lastPpuTime, null);
+  for (let i = 0; i < 3; i++) core.runFrame(0);
+  const recharged = core.getZapperState(1);
+  assert.ok(recharged.voltage > 0.1);
+  assert.equal(recharged.light, true);
+
+  // Constructor options configure the same analog zapper path directly.
+  const configured = new NesAdapter({
+    system: NES,
+    rom,
+    inputDevices: ['standard', 'zapper'],
+    zapper: { x: 70, y: 50, persistence: 12, trigger: true },
+  });
+  const cz = configured.getZapperState(1);
+  assert.deepEqual(configured.getInputDevices(), ['standard', 'zapper']);
+  assert.equal(cz.x, 70);
+  assert.equal(cz.y, 50);
+  assert.equal(cz.persistence, 12);
+  assert.equal(cz.trigger, true);
+  assert.equal(configured.getInputState().zappers[1].persistence, 12);
+});

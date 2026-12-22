@@ -291,6 +291,8 @@ interface CpuSnapshot {
   romHash?: string;            // hex string, e.g. 'A1B2C3D4'
   memorySize?: number;
   // NES adapter extras (read-only summaries): mapper { id, name }, region,
+  // inputDevices, zappers [{ port, active, device, x, y, trigger, persistence,
+  // afterglow, decayTauLines, voltage, light, bits, ... }],
   // ppu { scanline, dot, frame, ctrl, mask, status, v, t, x, w, mirroring }.
   // halted/haltReason mirror the real CPU state (JAM/KIL halt); BRK is not a halt.
   // SMS/GG adapter extras: model, region, z80Halted, alt, pairs, interrupt
@@ -396,6 +398,29 @@ the old base64 string; no other core behaviour changed.
   stays true (0 cycles per call) until `reset()`.
 - **Input** maps the 12-bit frontend mask to the NES controller byte via
   `setController(0, byte)`; X/Y/L/R have no NES equivalent and are ignored.
+  The adapter also exposes the core's selectable input devices (Round 11/12):
+  `setInputDevice(port, type)` / `setInputDevices(devices)` / `setFourScore()`,
+  `getInputDevices()` and `getInputState()` (`standard`, `none`, `fourScore`,
+  `zapper`; Four Score uses controllers 0..3). `setZapper(x, y, options)` (or
+  the object overload / `setLightgun()` alias) configures the Zapper on port 1
+  by default (player 1 → port 1, player 2 → port 0), with `persistence` /
+  `whiteLines` / `decayLines` / `afterglow` in scanlines (default 26, 0 = direct
+  beam window only), `trigger`, `windowDots`, `radius`, `lightThreshold` and
+  `enabled`; `setZapperTrigger(pressed, port)` drives the half-pull bit and
+  `clearZapper(port?)` restores standard controllers. The analog afterglow
+  state is observable through `getZapper(port?)` (live `Zapper` object) and
+  side-effect-free `getZapperState(port?)` (`voltage`, `lastPpuTime`,
+  `decayTauLines`, `afterglow`, `light` bit, `bits`); the debug snapshot adds
+  `inputDevices` and `zappers`. `applyOptions({ inputDevices, zapper, lightgun })`
+  applies live options: the Controls dialog's `lightgun` object enables the
+  Zapper on port 1 (player 1) and updates its coordinates, and `lightgun: null`
+  clears a Zapper previously enabled that way. Manual zapper configurations
+  survive unrelated `applyOptions` calls. The per-frame input mask never
+  overwrites the port-1 zapper device; `reset()` keeps device/pose/persistence
+  but drops capacitor charge, `loadROM()` re-applies the device/zapper
+  configuration to the fresh core, and `saveState()` / `loadState()` include
+  `inputState.zappers[]` with `persistence`, `voltage` and `lastPpuTime` so the
+  analog afterglow resumes exactly.
 - **Video**: the PPU RGBA framebuffer is copied into a reused
   `Uint8ClampedArray` (alpha 255). **Audio**: `apu.drainSamples()` at the APU
   sample rate (44100 Hz, or the `sampleRate` option).

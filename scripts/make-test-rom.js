@@ -39,6 +39,8 @@
  *                               mid-frame grayscale + X-scroll split for screenshot timing
  *   - polycore-round11.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: OAMADDR
  *                               refresh-bug copy and 600 ms PPU open-bus decay self-test
+ *   - polycore-round12.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: NTSC 2C02G
+ *                               OAMADDR-write row-corruption self-test
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -3123,44 +3125,52 @@ wait1:
 wait2:
     LDA PPUSTATUS
     BPL wait2
-    ; Fill OAM with hidden sprites ($F0).
-    LDA #$00
-    STA OAMADDR
+    ; Build a 256-byte OAM image in RAM page $02 and send it via OAM DMA.
+    ; OAMADDR is still 0 after reset, so no $2003 write is needed here
+    ; (avoids the 2C02G OAMADDR-write row corruption).
     LDX #$00
     LDA #$F0
-oamClear:
-    STA OAMDATA
+fillOamPage:
+    STA $0200,X
     INX
-    BNE oamClear
+    BNE fillOamPage
     ; Sprite row $10: Y=20, tile=3, attr=0, X=40, then four hidden slots.
-    LDA #$10
-    STA OAMADDR
     LDA #20
-    STA OAMDATA
+    STA $0210
     LDA #$03
-    STA OAMDATA
+    STA $0211
     LDA #$00
-    STA OAMDATA
+    STA $0212
     LDA #40
-    STA OAMDATA
-    LDA #$F0
-    STA OAMDATA
-    STA OAMDATA
-    STA OAMDATA
-    STA OAMDATA
+    STA $0213
+    LDA #$02
+    STA $4014
     ; Enable NMI for frame counting and enable rendering.
     LDA #$80
     STA PPUCTRL
     LDA #$1E
     STA PPUMASK
-    ; Keep OAMADDR nonzero during visible sprite evaluation (dots 65-256)
-    ; until two frames have been rendered.
-renderLoop:
+    ; Wait for vblank NMI 1, then delay to visible line 0 dot ~20-60 and
+    ; write OAMADDR=$10 once on a safe rendering dot (no row corruption).
+waitNmi1:
+    LDA frameCounter
+    CMP #$01
+    BCC waitNmi1
+    LDY #$03
+delayOuter:
+    LDX #$9C
+delayInner:
+    DEX
+    BNE delayInner
+    DEY
+    BNE delayOuter
     LDA #$10
     STA OAMADDR
+    ; Let the rest of the rendered frame run until the next vblank NMI.
+waitNmi2:
     LDA frameCounter
     CMP #$02
-    BCC renderLoop
+    BCC waitNmi2
     ; Turn rendering off (4-dot toggle delay) and wait a few cycles.
     LDA #$00
     STA PPUMASK
@@ -3260,6 +3270,87 @@ export function buildRound11Rom() {
   return buildInesRom(prg, new Uint8Array(8192), 0, true);
 }
 
+const ROUND12_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Round 12 diagnostic ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 0 (NROM), 16 KiB PRG, 8 KiB blank CHR
+; - NTSC 2C02G OAMADDR-write row corruption: fills OAM via OAM DMA with the
+;   byte index (OAM[i] = i, OAMADDR wraps to 0, PPU open bus ends at $FF).
+;   Writing OAMADDR=$20 copies row 0 ($00..$07) over the open-bus row 31
+;   and destination row 4; writing OAMADDR=$60 then copies row 4 over
+;   destination row 12 (OAM[$60..$67] = $00..$07). OAM[$60] is read back
+;   without another OAMADDR write: $00 means corruption happened, $60 means
+;   the row was left untouched.
+; - Results in zero page: $00 corruptVal (expect $00), $01 oamCorruptOk ($01)
+; ---------------------------------------------------------------
+.equ OAMADDR   $2003
+.equ OAMDATA   $2004
+.equ OAMDMA    $4014
+.equ corruptVal   $00
+.equ oamCorruptOk $01
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    ; Clear zero page $00-$1F.
+    LDX #$1F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+    ; Fill RAM page $02 with OAM[i] = i.
+    LDX #$00
+    TXA
+fillPage:
+    STA $0200,X
+    INX
+    BNE fillPage
+    ; OAM DMA copies page $02 to OAM; OAMADDR wraps to 0, open bus = $FF.
+    LDA #$02
+    STA OAMDMA
+    ; Write OAMADDR=$20: source row 0 -> open-bus row 31 -> dest row 4.
+    LDA #$20
+    STA OAMADDR
+    ; Write OAMADDR=$60: source row 4 -> open-bus row 4 -> dest row 12.
+    LDA #$60
+    STA OAMADDR
+    ; Read OAM[$60] directly (OAMADDR is already $60; reads do not increment).
+    LDA OAMDATA
+    STA corruptVal
+    ; If the destination row still contains its original $60 byte, corruption
+    ; did not happen.
+    LDA corruptVal
+    BNE corruptFail
+    LDA #$01
+    STA oamCorruptOk
+corruptFail:
+done:
+    JMP done
+
+nmi:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word reset
+`;
+
+/** Build the Round 12 diagnostic ROM (NROM, OAMADDR-write row corruption). */
+export function buildRound12Rom() {
+  const { image } = assemble6502(ROUND12_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length > 0x4000) throw new Error(`Round 12 PRG too large: ${image.length} bytes`);
+  const prg = new Uint8Array(0x4000);
+  prg.fill(0xff);
+  prg.set(image);
+  return buildInesRom(prg, new Uint8Array(8192), 0, true);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -3281,6 +3372,7 @@ if (isMain) {
     ['polycore-camerica.nes', buildCamericaRom()],
     ['polycore-sprite0.nes', buildSprite0Rom()],
     ['polycore-round11.nes', buildRound11Rom()],
+    ['polycore-round12.nes', buildRound12Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

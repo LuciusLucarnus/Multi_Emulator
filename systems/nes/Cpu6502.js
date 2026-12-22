@@ -342,6 +342,8 @@ export class Cpu6502 extends CpuBase {
     this.brkAddress = 0;
     /** Absolute CPU cycle of the write currently on the bus (used by APU writes). */
     this.currentWriteCycle = null;
+    /** Absolute CPU cycle of the data read currently on the bus (DMC $2007 conflicts). */
+    this.currentReadCycle = null;
     /** Absolute CPU cycle of the most recent CPU write cycle. */
     this.lastWriteCycle = null;
     /** Rolling per-cycle CPU bus types: 1 = write (PUT), 0 = read (GET). */
@@ -382,6 +384,7 @@ export class Cpu6502 extends CpuBase {
     this.brkHit = false;
     this.brkAddress = 0;
     this.currentWriteCycle = null;
+    this.currentReadCycle = null;
     this.lastWriteCycle = null;
     this.busTraceRing.fill(0);
     this.busTraceStartCycle = 0;
@@ -515,6 +518,7 @@ export class Cpu6502 extends CpuBase {
   step() {
     this.brkHit = false;
     this.currentWriteCycle = null;
+    this.currentReadCycle = null;
     if (this.halted) return 0;
     if (this.nmiPending) {
       this.nmiPending = false;
@@ -613,7 +617,11 @@ export class Cpu6502 extends CpuBase {
       this.haltReason = 'halt';
       cycles = 2;
     } else if (READ_OPS.has(name)) {
-      if (op.mode !== 'imm') operand = this.read8(addr);
+      if (op.mode !== 'imm') {
+        this.currentReadCycle = instructionStartCycle + cycles - 1;
+        operand = this.read8(addr);
+        this.currentReadCycle = null;
+      }
       this.executeReadOp(name, operand);
     } else if (WRITE_OPS.has(name)) {
       const value =
@@ -632,7 +640,9 @@ export class Cpu6502 extends CpuBase {
         const result = this.modify(name, this.a);
         this.a = result;
       } else {
+        this.currentReadCycle = instructionStartCycle + cycles - 3;
         const value = this.read8(addr);
+        this.currentReadCycle = null;
         const result = this.modify(name, value);
         this.currentWriteCycle = instructionStartCycle + cycles - 1;
         this.lastWriteCycle = this.currentWriteCycle;
@@ -641,7 +651,9 @@ export class Cpu6502 extends CpuBase {
       }
     } else if (COMBINED_RMW[name]) {
       const { modify, read } = COMBINED_RMW[name];
+      this.currentReadCycle = instructionStartCycle + cycles - 3;
       const value = this.read8(addr);
+      this.currentReadCycle = null;
       const result = this.modify(modify, value);
       this.currentWriteCycle = instructionStartCycle + cycles - 1;
       this.lastWriteCycle = this.currentWriteCycle;
@@ -1040,6 +1052,7 @@ export class Cpu6502 extends CpuBase {
     this.brkHit = false;
     this.brkAddress = 0;
     this.currentWriteCycle = null;
+    this.currentReadCycle = null;
     this.lastWriteCycle = state.lastWriteCycle ?? null;
     this.busTraceRing.fill(0);
     this.busTraceStartCycle = this.cycles;

@@ -102,7 +102,7 @@ test('NMI fires once per frame on the rising edge of vblank + NMI enable', () =>
   let nmiCount = 0;
   ppu.onNmi = () => nmiCount++;
   ppu.writeReg(0, 0x80);
-  ppu.stepDots(241 * 341 + 2);
+  ppu.stepDots(241 * 341 + 3);
   assert.equal(nmiCount, 1);
   ppu.stepDots(341 * 2);
   assert.equal(nmiCount, 1, 'NMI does not retrigger while vblank stays set');
@@ -131,7 +131,7 @@ test('$2002 read returns status, clears vblank/NMI and resets the write latch', 
   ppu.onNmi = () => nmiCount++;
   ppu.writeReg(0, 0x80);
   ppu.writeReg(5, 0x15); // open bus low bits = 0x15
-  ppu.stepDots(241 * 341 + 2);
+  ppu.stepDots(241 * 341 + 3);
   assert.equal(nmiCount, 1);
   const value = ppu.readReg(2);
   assert.equal(value, 0x80 | 0x15);
@@ -477,7 +477,9 @@ test('rendering disabled shows the backdrop colour or the palette-hack colour', 
 
 test('OAMDATA ($2004) reads/writes and OAMADDR wrapping', () => {
   const { ppu } = createPpuFixture();
-  ppu.writeReg(3, 0xfe);
+  // Set OAMADDR directly; the 2C02G $2003 write row corruption is covered in
+  // ppuRound12.test.js and would otherwise overwrite the bytes under test.
+  ppu.oamAddr = 0xfe;
   ppu.writeReg(4, 0x11);
   ppu.writeReg(4, 0x22);
   ppu.writeReg(4, 0x33);
@@ -485,7 +487,7 @@ test('OAMDATA ($2004) reads/writes and OAMADDR wrapping', () => {
   assert.equal(ppu.oam[0xfe], 0x11);
   assert.equal(ppu.oam[0xff], 0x22);
   assert.equal(ppu.oam[0x00], 0x33);
-  ppu.writeReg(3, 0xff);
+  ppu.oamAddr = 0xff;
   assert.equal(ppu.readReg(4), 0x22);
 });
 

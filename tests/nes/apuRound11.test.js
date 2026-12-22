@@ -101,7 +101,7 @@ test('Round 11 APU output path: default RC filter, raw bypass, model switch and 
   assert.ok(rawLevel > 0.3);
   assert.ok(rawSamples.every((v) => Math.abs(v - rawLevel) < 1e-6), 'bypass keeps constant raw DAC level');
   assert.ok(filteredSamples[0] > 0.2, 'filter passes the initial step');
-  assert.ok(Math.max(...filteredSamples) > 0.3, 'filtered transient remains audible');
+  assert.ok(Math.max(...filteredSamples) > 0.25, 'filtered transient remains audible through the full Round 12 chain');
   assert.ok(Math.abs(filteredSamples[filteredSamples.length - 1]) < 0.02, 'high-pass removes the DC level');
 
   const famicom = configureDc({ rcFilter: 'famicom' });

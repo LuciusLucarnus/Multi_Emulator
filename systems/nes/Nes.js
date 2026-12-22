@@ -110,7 +110,7 @@ export class Nes {
       0x2000,
       0x3fff,
       {
-        read: (offset) => this.ppu.readReg(offset & 7),
+        read: (offset) => this.readPpuReg(offset & 7),
         write: (offset, _address, value) => this.ppu.writeReg(offset & 7, value),
       },
       'ppu',
@@ -165,6 +165,29 @@ export class Nes {
     this.ppu.reset();
     this.apu.reset();
     this.cpu.reset();
+  }
+
+  /**
+   * PPU register read with the 2A03 DMC register-conflict model. When a DMC
+   * DMA halts the CPU on the same cycle as a PPUDATA ($2007) read, the halted
+   * CPU repeats its read on every no-op DMA cycle (halt, dummy, optional
+   * alignment), then performs the actual read after the DMA get. PPU sees
+   * 3 or 4 $2007 reads in total: the first 2 or 3 are extra read-buffer and
+   * VRAM-address increments, and the last one returns the CPU value.
+   */
+  readPpuReg(reg) {
+    if (reg === 7 && this.cpu && Number.isFinite(this.cpu.currentReadCycle)) {
+      const cycle = Math.floor(this.cpu.currentReadCycle);
+      const predicted = this.apu.predictDmcDmaAt(cycle);
+      if (predicted && predicted.cycles >= 1) {
+        const totalReads = predicted.cycles;
+        let value = 0;
+        for (let i = 0; i < totalReads; i++) value = this.ppu.readReg(7);
+        this.apu.dmc.noteRegisterReadConflict(cycle, totalReads);
+        return value;
+      }
+    }
+    return this.ppu.readReg(reg);
   }
 
   readIo(address) {

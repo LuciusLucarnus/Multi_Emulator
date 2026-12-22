@@ -274,7 +274,10 @@ test('Round 11 PPU conflicts: $2002 VBL race suppresses the flag and NMI', () =>
   early.stepDots(341 * 262 - 1);
   assert.equal(early.scanline, 241);
   assert.equal(early.dot, 1);
-  early.tick();
+  early.tick(); // dot 1: edge pending until dot 2
+  assert.equal(earlyNmi, 0);
+  assert.equal(early.nmiCallbackPending, true);
+  early.tick(); // dot 2: commits NMI normally
   assert.equal(earlyNmi, 1, 'next frame NMI fires normally');
 
   // Read on the VBL dot itself: reads set, clears the flag, suppresses NMI.

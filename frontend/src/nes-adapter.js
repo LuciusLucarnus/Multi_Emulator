@@ -24,7 +24,12 @@
 //     0x12, ...) really freeze the CPU: isHalted() is true, runFrame returns
 //     stopped:'halt' with 0 cycles until reset().
 //   - Controller: NES has A/B/Select/Start/Up/Down/Left/Right only; the
-//     frontend's X/Y/L/R bits are ignored on this core.
+//     frontend's X/Y/L/R bits are ignored on this core. Ports can be switched
+//     to standard/none/fourScore/zapper via setInputDevice(s); setZapper /
+//     setLightgun / applyOptions({lightgun}) configure the NES Zapper with its
+//     analog afterglow (persistence in scanlines, default 26) and keep that
+//     configuration across reset/loadROM. getZapper()/getZapperState() expose
+//     the live sensor state and save-states carry it.
 //   - Memory viewer: $0000-$1FFF (RAM mirrors) and $4020-$FFFF (cartridge:
 //     PRG-ROM, PRG-RAM) are read without side effects. $2000-$401F (PPU,
 //     APU and IO registers) are read through the CPU bus, so reading them can
@@ -207,9 +212,10 @@ export class NesAdapter {
   });
 
   /**
-   * @param {{ system: object, rom?: Uint8Array|null, sampleRate?: number, audio?: boolean }} options
+   * @param {{ system: object, rom?: Uint8Array|null, sampleRate?: number, audio?: boolean,
+   *   inputDevices?: object|string[], zapper?: object, lightgun?: object|null }} options
    */
-  constructor({ system, rom = null, sampleRate = 44100 } = {}) {
+  constructor({ system, rom = null, sampleRate = 44100, ...options } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('NesAdapter needs a system descriptor');
     this.coreInfo = NesAdapter.coreInfo;
     this.system = system;
@@ -217,12 +223,19 @@ export class NesAdapter {
     this.breakpoints = new Set();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this.inputDevicesConfig = ['standard', 'standard'];
+    this.zapperConfigs = [null, null];
+    this._lightgunApplied = false;
+    this._lightgunPort = null;
     this.fb = new Uint8ClampedArray(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
     this.nes = null;
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
     if (!rom) throw new Error('NES core needs an iNES ROM image (load a .nes file or the demo)');
     this.loadROM(rom);
+    if (options.inputDevices !== undefined) this.setInputDevices(options.inputDevices);
+    if (options.zapper !== undefined) this.applyOptions({ zapper: options.zapper });
+    if (options.lightgun !== undefined) this.applyOptions({ lightgun: options.lightgun });
   }
 
   // --- ROM / reset -----------------------------------------------------------
@@ -234,6 +247,7 @@ export class NesAdapter {
     const nes = new Nes(cartridge, { sampleRate: this.sampleRate });
     this.cartridge = cartridge;
     this.nes = nes;
+    this._applyInputConfig();
     this.romBytes = bytes.slice();
     this.romHash = hashHex(fnv1a32(this.romBytes));
     this.ignoreBreakpoint = -1;
@@ -245,11 +259,185 @@ export class NesAdapter {
 
   reset() {
     this.nes.reset();
+    this._syncConfigFromInput();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
     this._syncFramebuffer();
+  }
+
+  // --- input devices / Zapper ------------------------------------------------
+
+  /** Store the portable zapper placement/sensor configuration (no charge state). */
+  _syncConfigFromInput() {
+    this.inputDevicesConfig = this.nes.getInputDevices();
+    this.zapperConfigs = [null, null];
+    for (let port = 0; port < 2; port++) {
+      if (this.inputDevicesConfig[port] !== 'zapper') continue;
+      const z = this.nes.input.zappers[port];
+      this.zapperConfigs[port] = {
+        port,
+        x: z.x,
+        y: z.y,
+        trigger: z.trigger,
+        enabled: z.enabled,
+        windowDots: z.windowDots,
+        radius: z.radius,
+        lightThreshold: z.lightThreshold,
+        persistence: z.persistence,
+      };
+    }
+  }
+
+  /** Re-apply the adapter's input devices and zapper settings to a fresh core. */
+  _applyInputConfig() {
+    this.nes.setInputDevices(this.inputDevicesConfig);
+    for (let port = 0; port < 2; port++) {
+      const cfg = this.zapperConfigs[port];
+      if (!cfg) continue;
+      this.nes.setZapper(cfg.x, cfg.y, { ...cfg, port });
+    }
+  }
+
+  /** Select an input device for port 0/1 ('standard', 'none', 'fourScore', 'zapper'). */
+  setInputDevice(port, type) {
+    this.nes.setInputDevice(port, type);
+    this._syncConfigFromInput();
+    return this;
+  }
+
+  /** Configure both input ports, e.g. { port0: 'standard', port1: 'zapper' } or ['standard', 'zapper']. */
+  setInputDevices(devices) {
+    this.nes.setInputDevices(devices);
+    this._syncConfigFromInput();
+    return this;
+  }
+
+  setFourScore(enabled = true) {
+    this.nes.setFourScore(enabled);
+    this._syncConfigFromInput();
+    return this;
+  }
+
+  getInputDevices() {
+    return this.nes.getInputDevices();
+  }
+
+  getInputState() {
+    return this.nes.getInputState();
+  }
+
+  /**
+   * Configure the NES Zapper/Lightgun (default port 1, the NES Zapper port).
+   * Accepts `(x, y, options)` or a single options object; analog afterglow is
+   * controlled by `persistence` (aliases whiteLines/decayLines/afterglow,
+   * default 26 scanlines, 0 = direct beam window only).
+   */
+  setZapper(x = 0, y = 0, options = {}) {
+    let opts = options;
+    let px = x;
+    let py = y;
+    if (px !== null && typeof px === 'object') {
+      opts = px;
+      px = opts.x ?? 0;
+      py = opts.y ?? 0;
+    } else if (typeof opts === 'boolean') {
+      opts = { trigger: opts };
+    } else if (opts === null || typeof opts !== 'object') {
+      opts = {};
+    }
+    let port = opts.port;
+    if (port === undefined) port = opts.player === 2 ? 0 : 1;
+    if (port !== 0 && port !== 1) throw new RangeError('NES controller port must be 0 or 1');
+    this.nes.setZapper(Number.isFinite(Number(px)) ? Math.trunc(Number(px)) : 0,
+      Number.isFinite(Number(py)) ? Math.trunc(Number(py)) : 0, { ...opts, port });
+    this._syncConfigFromInput();
+    return this;
+  }
+
+  /** Alias matching the SMS/GG lightgun naming; player 1 maps to Zapper port 1. */
+  setLightgun(x = 0, y = 0, options = {}) {
+    if (typeof options === 'number') return this.setZapper(x, y, { player: options });
+    return this.setZapper(x, y, options);
+  }
+
+  setZapperTrigger(pressed, port = null) {
+    this.nes.setZapperTrigger(pressed, port);
+    this._syncConfigFromInput();
+    return this;
+  }
+
+  /** Restore standard controllers on one port (or all Zapper ports when port = null). */
+  clearZapper(port = null) {
+    if (port === null) {
+      const devices = this.nes.getInputDevices();
+      for (let p = 0; p < 2; p++) {
+        if (devices[p] === 'zapper') this.nes.setInputDevice(p, 'standard');
+      }
+    } else {
+      if (port !== 0 && port !== 1) throw new RangeError('NES controller port must be 0 or 1');
+      if (this.nes.getInputDevice(port) === 'zapper') this.nes.setInputDevice(port, 'standard');
+    }
+    this._syncConfigFromInput();
+    return this;
+  }
+
+  _resolveZapperPort(port) {
+    if (port === null || port === undefined) {
+      const devices = this.nes.getInputDevices();
+      if (devices[1] === 'zapper') return 1;
+      if (devices[0] === 'zapper') return 0;
+      return 1;
+    }
+    if (port !== 0 && port !== 1) throw new RangeError('NES controller port must be 0 or 1');
+    return port;
+  }
+
+  /** Live Zapper object for direct afterglow inspection (voltage, lastPpuTime, ...). */
+  getZapper(port = null) {
+    return this.nes.input.zappers[this._resolveZapperPort(port)];
+  }
+
+  /** Side-effect-free Zapper state including analog afterglow and current light bit. */
+  getZapperState(port = null) {
+    const p = this._resolveZapperPort(port);
+    const z = this.nes.input.zappers[p];
+    const device = this.nes.getInputDevice(p);
+    const bits = z.peek(this.nes.ppu);
+    return {
+      port: p,
+      active: device === 'zapper',
+      device,
+      ...z.saveState(),
+      afterglow: z.persistence,
+      decayTauLines: z.decayTauLines,
+      light: (bits & 0x08) === 0,
+      bits,
+    };
+  }
+
+  /** Apply live console options; forwards lightgun/zapper settings to the NES input layer. */
+  applyOptions(options = {}) {
+    if ('inputDevices' in options) this.setInputDevices(options.inputDevices);
+    if ('zapper' in options) {
+      const z = options.zapper;
+      if (z && typeof z === 'object' && z.enabled !== false) this.setZapper(z);
+      else this.clearZapper(z && typeof z === 'object' && z.port !== undefined ? z.port : null);
+    }
+    if ('lightgun' in options) {
+      const lg = options.lightgun;
+      if (lg && lg.enabled !== false) {
+        this.setLightgun(lg);
+        this._lightgunApplied = true;
+        this._lightgunPort = lg.port === 0 || lg.port === 1 ? lg.port : (lg.player === 2 ? 0 : 1);
+      } else if (this._lightgunApplied) {
+        this.clearZapper(this._lightgunPort);
+        this._lightgunApplied = false;
+        this._lightgunPort = null;
+      }
+    }
+    return this;
   }
 
   /** Normalised channel levels (0..1, mix up to ~1.05) from the live APU/MMC5. */
@@ -456,6 +644,7 @@ export class NesAdapter {
       throw new Error('NES save state is incomplete');
     }
     this.nes.deserializeState(state);
+    this._syncConfigFromInput();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
     this.apuHistory = [];
@@ -555,6 +744,8 @@ export class NesAdapter {
       halted: this.isHalted(),
       haltReason: this.isHalted() ? (cpu.haltReason === 'brk' ? 'brk' : 'halt') : null,
       inputMask: this.inputMask,
+      inputDevices: this.nes.getInputDevices(),
+      zappers: [this.getZapperState(0), this.getZapperState(1)],
       romSize: this.romBytes.length,
       romHash: this.romHash,
       memorySize: NES_ADAPTER_MEMORY_SIZE,

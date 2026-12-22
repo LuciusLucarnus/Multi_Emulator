@@ -76,6 +76,28 @@ export const RENDER_TOGGLE_DELAY_DOTS = 4;
 export const PPU_OPEN_BUS_DECAY_MS = 600;
 export const PPU_OPEN_BUS_DECAY_DOTS = Math.round((PPU_OPEN_BUS_DECAY_MS / 1000) * 5369318);
 
+/**
+ * OAM DRAM decay: a row that is not refreshed for about 3000 CPU cycles
+ * (~1.676 ms, matching Mesen's conservative hardware estimate) loses its
+ * contents. NTSC refreshes all rows on every rendered scanline; vblank alone
+ * (20 scanlines, ~6820 dots) is shorter than this window, so OAM survives a
+ * normal vblank. With rendering off only the row selected by OAMADDR is
+ * refreshed every dot. PAL (2C07) additionally forces a refresh during
+ * scanlines 265-310, incrementing OAMADDR every 2 dots (dots 2,4,...,340).
+ * The deterministic decay pattern is the byte's own address (attribute lane
+ * bit 2-4 masked as on hardware), matching Mesen's decay value model.
+ */
+export const OAM_DECAY_MS = 1.676;
+export const OAM_DECAY_DOTS = Math.round((OAM_DECAY_MS / 1000) * 5369318);
+export const PAL_OAM_REFRESH_FIRST_SCANLINE = 265;
+export const PAL_OAM_REFRESH_LAST_SCANLINE = 310;
+
+/** Deterministic byte value left in a decayed OAM cell at `address`. */
+export function oamDecayByte(address) {
+  const addr = address & 0xff;
+  return (addr & 0x03) === 0x02 ? addr & 0xe3 : addr;
+}
+
 // Framebuffer save-state helpers. New states store the framebuffer as NES
 // palette indices with run-length encoding (a 2-byte pair per run, base64),
 // old states used plain base64 of the 245,760 RGBA bytes and still load.
@@ -245,6 +267,8 @@ export class Ppu {
     this.renderToggleDelay = 0;
     this.status = 0;
     this.oamAddr = 0;
+    // OAM DRAM decay timers per 8-byte row (PPU dots since last refresh).
+    this.oamDecayTimers = new Uint32Array(32);
     this.v = 0; // current VRAM address (15 bits)
     this.t = 0; // temporary VRAM address (15 bits)
     this.x = 0; // fine X scroll (3 bits)
@@ -257,6 +281,9 @@ export class Ppu {
     this.vblankSuppressed = false;
     this.nmiSuppressed = false;
     this.vblEdgeConsumed = false;
+    // VBL NMI callback is committed when dot 2 is processed, so a $2002 read
+    // on dot 2 can still pull the line back before the CPU sees the edge.
+    this.nmiCallbackPending = false;
     this.scanline = 0;
     this.dot = 0;
     this.frame = 0;
@@ -296,7 +323,10 @@ export class Ppu {
     this.skipCoarseXIncrementDot = -1;
     this.skipFineYIncrement = false;
     this.earlyNametableOverride = null;
+    this.earlyCoarseXOverride = null;
     this.fineXGlitch = null;
+    // $2006 second-write early open-bus sliver: v low byte for one fetch dot.
+    this.ppuAddrGlitch = null;
   }
 
   /**
@@ -355,6 +385,84 @@ export class Ppu {
   isRenderingLine() {
     if (!this.renderingEnabled()) return false;
     return this.scanline < 240 || this.scanline === this.timing.scanlinesPerFrame - 1;
+  }
+
+  /** PAL 2C07 timing (forced OAM refresh, no OAMADDR write row corruption). */
+  isPalTiming() {
+    return !!this.timing && this.timing.name === 'pal';
+  }
+
+  /** PAL 2C07 forced OAM refresh runs on scanlines 265-310. */
+  isPalOamRefreshActive() {
+    return (
+      this.isPalTiming() &&
+      this.scanline >= PAL_OAM_REFRESH_FIRST_SCANLINE &&
+      this.scanline <= PAL_OAM_REFRESH_LAST_SCANLINE
+    );
+  }
+
+  /** Reset the DRAM decay timer for one 8-byte OAM row. */
+  refreshOamRow(row) {
+    this.oamDecayTimers[row & 31] = 0;
+  }
+
+  /** Apply the deterministic decay pattern to one OAM row. */
+  decayOamRow(row) {
+    const base = (row & 31) * 8;
+    for (let i = 0; i < 8; i++) this.oam[base + i] = oamDecayByte(base + i);
+  }
+
+  /**
+   * Advance OAM DRAM retention by one PPU dot. Rendered scanlines refresh all
+   * rows; PAL forced-refresh scanlines also refresh all rows. Otherwise the
+   * row selected by OAMADDR is accessed every dot and stays fresh while all
+   * other rows decay once their timer reaches OAM_DECAY_DOTS.
+   */
+  stepOamDecay(palRefresh = false) {
+    const timers = this.oamDecayTimers;
+    if ((this.renderingEnabled() && this.isRenderingLine()) || palRefresh) {
+      timers.fill(0);
+      return;
+    }
+    const activeRow = (this.oamAddr >> 3) & 31;
+    for (let row = 0; row < 32; row++) {
+      if (row === activeRow) {
+        timers[row] = 0;
+        continue;
+      }
+      if (timers[row] < OAM_DECAY_DOTS) {
+        timers[row] += 1;
+        if (timers[row] === OAM_DECAY_DOTS) this.decayOamRow(row);
+      }
+    }
+  }
+
+  /** Copy one 8-byte OAM row over another (2C02G OAMADDR corruption). */
+  copyOamRow(sourceRow, destRow) {
+    const src = (sourceRow & 31) * 8;
+    const dst = (destRow & 31) * 8;
+    if (src === dst) {
+      this.refreshOamRow(destRow);
+      return;
+    }
+    this.oam.copyWithin(dst, src, src + 8);
+    this.refreshOamRow(sourceRow);
+    this.refreshOamRow(destRow);
+  }
+
+  /** Worst-case NTSC 2C02G alignment condition for $2003 write row corruption. */
+  shouldCorruptOamAddrWrite() {
+    if (this.isPalTiming()) return false;
+    if (!this.renderingEnabled()) return true;
+    if (this.scanline >= 240) return true;
+    return this.dot < 257 && (this.dot & 1) === 1;
+  }
+
+  /** v with the current-dot $2006 early-write sliver applied for fetches. */
+  glitchVForDot(dot = this.dot) {
+    const glitch = this.ppuAddrGlitch;
+    if (!glitch || glitch.dot !== dot || glitch.scanline !== this.scanline) return this.v;
+    return (this.v & ~0xff) | (glitch.low & 0xff);
   }
 
   /** Dots where the background fetch pipeline naturally increments coarse X. */
@@ -500,9 +608,16 @@ export class Ppu {
     const line = (this.status & 0x80) !== 0 && (this.ctrl & 0x80) !== 0;
     if (line && !this.nmiLine) {
       this.nmiLine = true;
-      if (this.onNmi) this.onNmi();
+      if (this.scanline === 241 && this.dot === 1) {
+        // VBL edge at dot 1: keep the callback pending through dot 2 so a
+        // $2002 read on dot 2 can still pull the line back before the CPU sees it.
+        this.nmiCallbackPending = true;
+      } else if (this.onNmi) {
+        this.onNmi();
+      }
     } else if (!line) {
       this.nmiLine = false;
+      this.nmiCallbackPending = false;
     }
   }
 
@@ -554,6 +669,7 @@ export class Ppu {
           this.vblEdgeConsumed = true;
         } else if (this.scanline === 241 && this.dot === 2) {
           this.nmiSuppressed = true;
+          this.nmiCallbackPending = false;
         }
         const result = (this.status & 0xe0) | (this.openBus & 0x1f);
         this.status &= ~0x80;
@@ -565,6 +681,7 @@ export class Ppu {
       }
       case 4: {
         const result = this.peekOamDataBus();
+        if (!this.renderingEnabled()) this.refreshOamRow(this.oamAddr >> 3);
         this.openBus = result;
         return result;
       }
@@ -645,15 +762,30 @@ export class Ppu {
         break;
       }
       case 3:
+        // 2C02G NTSC OAMADDR write row corruption (worst-case alignment):
+        // copy the old OAMADDR row to the open-bus row, then that row to the
+        // destination row selected by the written value.
+        if (this.shouldCorruptOamAddrWrite()) {
+          const sourceRow = (this.oamAddr >> 3) & 31;
+          const openBusRow = ((previousOpenBus ?? 0) >> 3) & 31;
+          const destRow = (value >> 3) & 31;
+          this.copyOamRow(sourceRow, openBusRow);
+          this.copyOamRow(openBusRow, destRow);
+        }
         this.oamAddr = value;
+        this.refreshOamRow(value >> 3);
         break;
       case 4:
-        if (this.isRenderingLine()) {
+        if (this.isPalOamRefreshActive()) {
+          // PAL forced refresh: OAM cannot be written during scanlines 265-310.
+          break;
+        } else if (this.isRenderingLine()) {
           // OAMDATA writes during rendering do not change OAM and bump only
           // the sprite-index portion of OAMADDR (glitchy increment).
           this.oamAddr = ((this.oamAddr + 4) & 0xfc) | (this.oamAddr & 0x03);
         } else {
           this.oam[this.oamAddr & 0xff] = value;
+          this.refreshOamRow(this.oamAddr >> 3);
           this.oamAddr = (this.oamAddr + 1) & 0xff;
         }
         break;
@@ -663,6 +795,11 @@ export class Ppu {
           // the current rendering pixel, then the intended value next dot.
           if (this.isRenderingLine() && this.scanline < 240 && this.dot >= 1 && this.dot <= 256) {
             this.fineXGlitch = { dot: this.dot, x: previousOpenBus & 7 };
+          }
+          // Dot 257/258 glitch: the horizontal reload captures the open-bus
+          // coarse X ((address high byte) >> 3) instead of the intended t.
+          if (this.isRenderingLine() && this.dot === 257) {
+            this.earlyCoarseXOverride = (previousOpenBus >> 3) & 0x1f;
           }
           this.t = (this.t & ~0x001f) | (value >> 3);
           this.x = value & 0x07;
@@ -675,10 +812,22 @@ export class Ppu {
       case 6:
         if (this.w === 0) {
           this.t = (this.t & 0x00ff) | ((value & 0x3f) << 8);
+          // Dot 257/258 glitch: first PPUADDR write updates the nametable
+          // bits in t, so the reload captures open-bus bits 2-3 as N.
+          if (this.isRenderingLine() && this.dot === 257) {
+            this.earlyNametableOverride = ((previousOpenBus >> 2) & 0x03) << 10;
+          }
           this.w = 1;
         } else {
           this.t = (this.t & 0x7f00) | value;
+          const fetchDot =
+            (this.dot >= 1 && this.dot <= 256) || (this.dot >= 321 && this.dot <= 336);
+          const sliver =
+            this.isRenderingLine() && fetchDot
+              ? { dot: this.dot, scanline: this.scanline, low: previousOpenBus & 0xff }
+              : null;
           this.applyTToVWrite();
+          if (sliver) this.ppuAddrGlitch = sliver;
           this.w = 0;
         }
         break;
@@ -854,6 +1003,30 @@ export class Ppu {
     const pre = this.scanline === preRender;
     const rendering = this.renderingEnabled();
 
+    // Commit a deferred VBL NMI callback on dot 2 unless a $2002 read on
+    // dot 2 suppressed it (readReg clears nmiCallbackPending).
+    if (this.scanline === 241 && this.dot === 2 && this.nmiCallbackPending) {
+      this.nmiCallbackPending = false;
+      if (
+        (this.status & 0x80) !== 0 &&
+        (this.ctrl & 0x80) !== 0 &&
+        this.nmiLine &&
+        !this.nmiSuppressed &&
+        this.onNmi
+      ) {
+        this.onNmi();
+      }
+    }
+
+    // PAL 2C07 forced OAM refresh increments OAMADDR on even dots 2..340 of
+    // scanlines 265-310 (never dot 0). Rows touched by rendering or forced
+    // refresh stay fresh; other rows decay after OAM_DECAY_DOTS.
+    const palRefresh = this.isPalOamRefreshActive();
+    if (palRefresh && this.dot >= 2 && (this.dot & 1) === 0) {
+      this.oamAddr = (this.oamAddr + 1) & 0xff;
+    }
+    this.stepOamDecay(palRefresh);
+
     // Status flags at their hardware dots (with $2002 VBL race suppression).
     if (this.scanline === 241 && this.dot === 1) {
       if (this.vblankSuppressed || this.vblEdgeConsumed) {
@@ -936,6 +1109,10 @@ export class Ppu {
             this.v = (this.v & ~0x0c00) | this.earlyNametableOverride;
             this.earlyNametableOverride = null;
           }
+          if (this.earlyCoarseXOverride !== null) {
+            this.v = (this.v & ~0x001f) | this.earlyCoarseXOverride;
+            this.earlyCoarseXOverride = null;
+          }
         }
         if (pre && this.dot >= 280 && this.dot <= 304) this.copyVertical();
 
@@ -951,6 +1128,13 @@ export class Ppu {
     }
 
     if (this.fineXGlitch && this.fineXGlitch.dot === this.dot) this.fineXGlitch = null;
+    if (
+      this.ppuAddrGlitch &&
+      this.ppuAddrGlitch.dot === this.dot &&
+      this.ppuAddrGlitch.scanline === this.scanline
+    ) {
+      this.ppuAddrGlitch = null;
+    }
     this.dot++;
     if (this.dot > 340) {
       this.dot = 0;
@@ -990,15 +1174,18 @@ export class Ppu {
       return;
     }
 
-    const fineY = (this.v >> 12) & 7;
+    // $2006 second-write early open-bus sliver: the current dot's background
+    // fetch sees the open-bus low byte of v instead of the written address.
+    const fetchV = this.glitchVForDot(dot);
+    const fineY = (fetchV >> 12) & 7;
     const bgPattern = (this.ctrl & 0x10) ? 0x1000 : 0;
 
     if (phase === 1) {
-      this.fetchTileId = this.readNametable(0x2000 | (this.v & 0x0fff), this.backgroundFetchContext(dot, false));
+      this.fetchTileId = this.readNametable(0x2000 | (fetchV & 0x0fff), this.backgroundFetchContext(dot, false));
     } else if (phase === 3) {
-      const attrAddress = 0x23c0 | (this.v & 0x0c00) | ((this.v >> 4) & 0x38) | ((this.v >> 2) & 0x07);
+      const attrAddress = 0x23c0 | (fetchV & 0x0c00) | ((fetchV >> 4) & 0x38) | ((fetchV >> 2) & 0x07);
       const attr = this.readNametable(attrAddress, this.backgroundFetchContext(dot, true));
-      const shift = ((this.v >> 4) & 4) | (this.v & 2);
+      const shift = ((fetchV >> 4) & 4) | (fetchV & 2);
       this.fetchAttrPal = (attr >> shift) & 3;
     } else if (phase === 5) {
       const address = bgPattern + this.fetchTileId * 16 + fineY;
@@ -1505,6 +1692,7 @@ export class Ppu {
       vblankSuppressed: this.vblankSuppressed,
       nmiSuppressed: this.nmiSuppressed,
       vblEdgeConsumed: this.vblEdgeConsumed,
+      nmiCallbackPending: this.nmiCallbackPending,
       scanline: this.scanline,
       dot: this.dot,
       frame: this.frame,
@@ -1533,7 +1721,10 @@ export class Ppu {
       skipCoarseXIncrementDot: this.skipCoarseXIncrementDot,
       skipFineYIncrement: this.skipFineYIncrement,
       earlyNametableOverride: this.earlyNametableOverride,
+      earlyCoarseXOverride: this.earlyCoarseXOverride,
       fineXGlitch: this.fineXGlitch,
+      ppuAddrGlitch: this.ppuAddrGlitch,
+      oamDecayTimers: Array.from(this.oamDecayTimers),
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
       oam: Array.from(this.oam),
@@ -1560,6 +1751,7 @@ export class Ppu {
     this.vblankSuppressed = state.vblankSuppressed ?? false;
     this.nmiSuppressed = state.nmiSuppressed ?? false;
     this.vblEdgeConsumed = state.vblEdgeConsumed ?? false;
+    this.nmiCallbackPending = state.nmiCallbackPending ?? false;
     this.scanline = state.scanline;
     this.dot = state.dot;
     this.frame = state.frame;
@@ -1591,7 +1783,15 @@ export class Ppu {
     this.skipCoarseXIncrementDot = state.skipCoarseXIncrementDot ?? -1;
     this.skipFineYIncrement = state.skipFineYIncrement ?? false;
     this.earlyNametableOverride = state.earlyNametableOverride ?? null;
+    this.earlyCoarseXOverride = state.earlyCoarseXOverride ?? null;
     this.fineXGlitch = state.fineXGlitch ?? null;
+    this.ppuAddrGlitch = state.ppuAddrGlitch ?? null;
+    this.oamDecayTimers.fill(0);
+    if (Array.isArray(state.oamDecayTimers)) {
+      for (let i = 0; i < 32 && i < state.oamDecayTimers.length; i++) {
+        this.oamDecayTimers[i] = Math.max(0, Math.min(OAM_DECAY_DOTS, Number(state.oamDecayTimers[i]) || 0));
+      }
+    }
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);
