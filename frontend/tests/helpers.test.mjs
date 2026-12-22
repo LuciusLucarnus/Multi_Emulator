@@ -321,17 +321,19 @@ class FakeCtx {
   }
 
   createBuffer(channels, length, sampleRate) {
+    const channelData = Array.from({ length: channels }, () => new Float32Array(length));
     const buffer = {
       channels,
       length,
       sampleRate,
-      data: new Float32Array(length),
+      data: channelData[0],
+      channelData,
       copyToChannel(src, channel) {
-        assert.equal(channel, 0);
-        this.data.set(src);
+        assert.ok(channel >= 0 && channel < channels, `channel ${channel} of ${channels}`);
+        channelData[channel].set(src);
       },
-      getChannelData() {
-        return this.data;
+      getChannelData(channel = 0) {
+        return channelData[channel];
       },
     };
     this.buffers.push(buffer);
@@ -438,6 +440,30 @@ test('AudioEngine queues sample blocks in order and flushes on demand', async ()
   ctx.sources[3].onended?.();
   engine.flush();
   assert.equal(ctx.sources[3].disconnected, true);
+});
+
+test('AudioEngine.pushStereo schedules separate left and right channels', async () => {
+  let ctx = null;
+  const engine = new AudioEngine({ volume: 1, muted: false, createContext: () => { ctx = new FakeCtx(); return ctx; } });
+  assert.equal(engine.pushStereo(new Float32Array([0.1]), new Float32Array([0.2])), false, 'no context yet');
+  await engine.unlock();
+  ctx.currentTime = 1;
+  const left = new Float32Array([0.1, -0.2, 0.3]);
+  const right = new Float32Array([0.4, 0.5, -0.6]);
+  assert.equal(engine.pushStereo(left, right, 48000), true);
+  assert.equal(ctx.sources.length, 1);
+  const buffer = ctx.sources[0].buffer;
+  assert.equal(buffer.channels, 2);
+  assert.equal(buffer.length, 3);
+  assert.equal(buffer.sampleRate, 48000);
+  assert.deepEqual([...buffer.getChannelData(0)], [...left].map((v) => Math.fround(v)));
+  assert.deepEqual([...buffer.getChannelData(1)], [...right].map((v) => Math.fround(v)));
+  assert.equal(ctx.sources[0].startedAt, 1.06);
+  // Invalid stereo blocks are rejected without scheduling a source.
+  assert.equal(engine.pushStereo(left, new Float32Array(2), 48000), false);
+  assert.equal(engine.pushStereo(null, right, 48000), false);
+  assert.equal(engine.pushStereo(new Float32Array(0), new Float32Array(0), 48000), false);
+  assert.equal(ctx.sources.length, 1);
 });
 
 test('AudioEngine respects browser autoplay rules and missing AudioContext', async () => {

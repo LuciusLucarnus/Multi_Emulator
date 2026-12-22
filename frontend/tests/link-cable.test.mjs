@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { GbAdapter } from '../src/gb-adapter.js';
+import { SmsAdapter } from '../src/sms-adapter.js';
 import { LinkCable, createEmptyLinkStats, LINK_SLICE_CYCLES } from '../src/link-cable.js';
 import { findSystem } from '../src/systems.js';
 
@@ -10,6 +11,7 @@ const GB = findSystem('gb');
 const romUrl = (name) => new URL(`../../tests/roms/gb/${name}`, import.meta.url);
 const MASTER = new Uint8Array(readFileSync(romUrl('serial_link_master.gb')));
 const SLAVE = new Uint8Array(readFileSync(romUrl('serial_link_slave.gb')));
+const GG_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-gg-demo.gg', import.meta.url)));
 
 test('LinkCable couples master and slave cores and exchanges both test bytes', () => {
   let link;
@@ -167,4 +169,78 @@ test('LinkCable edge cases: missing parts, standalone partner, input mask, repla
   assert.equal(slave2.core, 0);
   main.destroy();
   main2.destroy();
+});
+
+test('LinkCable couples two Game Gear adapters and reports send/receive counters', () => {
+  const link = new LinkCable();
+  const main = new SmsAdapter({ system: findSystem('gg'), rom: GG_ROM, audio: false });
+  const partner = new SmsAdapter({ system: findSystem('gg'), rom: GG_ROM, audio: false });
+  assert.equal(main.serialLinked, false);
+  link.setMain(main, { name: 'polycore-gg-demo.gg', label: 'GG' });
+  link.setPartner(partner, { name: 'polycore-gg-demo.gg', label: 'GG' });
+  assert.equal(link.canLink(), true);
+  assert.equal(link.connect(), true);
+  assert.equal(link.connected, true);
+  assert.equal(main.serialLinked, true);
+  assert.equal(partner.serialLinked, true);
+  assert.equal(main.linkPeer, partner);
+  assert.equal(partner.linkPeer, main);
+  const state = main.getSerialState();
+  assert.equal(state.connected, true);
+  assert.equal(state.linked, true);
+  assert.equal(state.model, 'gg');
+  assert.equal(main.getGraphicsSnapshot().link.connected, true);
+  assert.equal(main.getDebugSnapshot().link.linked, true);
+
+  // Enable the GG UART and send one byte from the main console.
+  main.sms.ioWrite(0x05, 0x30);
+  partner.sms.ioWrite(0x05, 0x30);
+  main.sms.ioWrite(0x03, 0xa5);
+  assert.equal(main.getSerialState().txCount, 1);
+  for (let i = 0; i < 3; i++) {
+    const result = link.runFramePair(0, () => main.runFrame(0));
+    assert.equal(result.stopped, 'frame');
+  }
+  assert.equal(partner.getSerialState().rxCount, 1);
+  assert.equal(partner.getSerialState().lastRxByte, 0xa5);
+  assert.equal(link.stats.mainSent, 1);
+  assert.equal(link.stats.mainReceived, 0);
+  assert.equal(link.stats.partnerSent, 0);
+  assert.equal(link.stats.partnerReceived, 1);
+  assert.equal(link.stats.lastFromMain.sent, 0xa5);
+  assert.equal(link.stats.lastFromPartner.received, 0xa5);
+
+  // A response byte from the partner shows up in the partner receive counter.
+  partner.sms.ioWrite(0x03, 0x3c);
+  for (let i = 0; i < 3; i++) link.runFramePair(0, () => main.runFrame(0));
+  assert.equal(main.getSerialState().rxCount, 1);
+  assert.equal(main.getSerialState().lastRxByte, 0x3c);
+  assert.equal(link.stats.partnerSent, 1);
+  assert.equal(link.stats.mainReceived, 1);
+  assert.equal(link.stats.lastFromMain.received, 0x3c);
+  assert.equal(link.stats.lastFromPartner.sent, 0x3c);
+
+  // Toggling disconnects both adapters and the snapshot reflects it.
+  assert.equal(link.toggle(), false);
+  assert.equal(link.connected, false);
+  assert.equal(main.serialLinked, false);
+  assert.equal(partner.serialLinked, false);
+  assert.equal(main.linkPeer, null);
+  assert.equal(main.getGraphicsSnapshot().link.connected, false);
+
+  // setLinkCable delegates directly and a manual peer works without LinkCable.
+  main.setLinkCable(true, false);
+  assert.equal(main.getSerialState().connected, true);
+  assert.equal(main.getSerialState().peerPowered, false);
+  main.setLinkCable(false);
+  assert.equal(main.getSerialState().connected, false);
+  main.connectSerial(partner);
+  assert.equal(main.serialLinked, true);
+  assert.equal(partner.serialLinked, true);
+  assert.throws(() => main.connectSerial(main), /itself/);
+  assert.throws(() => main.connectSerial(null), /another SmsAdapter/);
+  main.disconnectSerial();
+  assert.equal(partner.serialLinked, false);
+  main.destroy();
+  partner.destroy();
 });

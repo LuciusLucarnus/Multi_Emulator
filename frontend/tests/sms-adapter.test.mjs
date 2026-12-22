@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { SmsAdapter, toSmsButtons, detectForeignRom, SMS_ADAPTER_MEMORY_SIZE } from '../src/sms-adapter.js';
+import { SmsAdapter, toSmsButtons, detectForeignRom, SMS_ADAPTER_MEMORY_SIZE, dacCurve } from '../src/sms-adapter.js';
 import { disassembleZ80, disassembleAroundZ80 } from '../src/sms-disasm.js';
 import { createCore, coreIdForSystem, hasRealCore, CORE_FACTORIES } from '../src/core-registry.js';
 import { findSystem } from '../src/systems.js';
@@ -168,17 +168,39 @@ test('runFrame advances frames and ticks, renders a picture and mixes audio', ()
     for (let i = 0; i < fb.length; i++) if (fb[i] !== before[i]) { changed = true; break; }
     assert.equal(changed, true, `${id}: scrolling changes the picture`);
 
-    const samples = core.drainAudio();
-    assert.ok(samples instanceof Float32Array);
-    // Eight frames were rendered before this drain (~736 mono samples each).
-    assert.ok(samples.length > 5800 && samples.length < 6000, `${id}: mono samples for 8 frames (${samples.length})`);
-    let peak = 0;
-    for (const v of samples) {
-      assert.ok(Number.isFinite(v));
-      peak = Math.max(peak, Math.abs(v));
+    if (id === 'sms') {
+      const samples = core.drainAudio();
+      assert.ok(samples instanceof Float32Array);
+      // Eight frames were rendered before this drain (~736 mono samples each).
+      assert.ok(samples.length > 5800 && samples.length < 6000, `${id}: mono samples for 8 frames (${samples.length})`);
+      let peak = 0;
+      for (const v of samples) {
+        assert.ok(Number.isFinite(v));
+        peak = Math.max(peak, Math.abs(v));
+      }
+      assert.ok(peak > 0.1, `${id}: audio peak ${peak}`);
+      assert.equal(core.drainAudio().length, 0, 'drainAudio empties the queue');
+      const stereo = core.drainAudioStereo();
+      assert.equal(stereo.left.length, 0, 'drainAudioStereo shares the same queue');
+    } else {
+      // Game Gear keeps left and right separate; no mono averaging.
+      const stereo = core.drainAudioStereo();
+      assert.equal(stereo.mono, false);
+      assert.ok(stereo.left instanceof Float32Array && stereo.right instanceof Float32Array);
+      assert.ok(stereo.left.length > 5800 && stereo.left.length < 6000, `${id}: stereo frames (${stereo.left.length})`);
+      assert.equal(stereo.right.length, stereo.left.length);
+      let peakL = 0, peakR = 0, differs = false;
+      for (let i = 0; i < stereo.left.length; i++) {
+        const l = stereo.left[i], r = stereo.right[i];
+        assert.ok(Number.isFinite(l) && Number.isFinite(r));
+        peakL = Math.max(peakL, Math.abs(l));
+        peakR = Math.max(peakR, Math.abs(r));
+        if (l !== r) differs = true;
+      }
+      assert.ok(peakL > 0.1 && peakR > 0.1, `${id}: stereo peaks ${peakL}/${peakR}`);
+      assert.equal(differs, true, 'left and right channels differ on the stereo demo');
+      assert.equal(core.drainAudioStereo().left.length, 0, 'drainAudioStereo empties the queue');
     }
-    assert.ok(peak > 0.1, `${id}: audio peak ${peak}`);
-    assert.equal(core.drainAudio().length, 0, 'drainAudio empties the queue');
   }
 });
 
@@ -475,6 +497,108 @@ test('breakpoints, single-instruction stepping and disassembly work on the Z80 p
   assert.equal(snap.pairs.IY, snap.registers.IY);
   assert.equal(snap.pairs["AF'"], ((snap.alt.A << 8) | snap.alt.F) & 0xffff);
   assert.equal(snap.alt.B, ((snap.pairs["BC'"] >> 8) & 0xff));
+});
+
+test('round 4/5 core options and peripheral APIs pass through the adapter', () => {
+  const sms = new SmsAdapter({
+    system: findSystem('sms'), rom: SMS_ROM, audio: false, region: 'pal', sms1Quirks: true,
+    lcdGhosting: true, ghostStrength: 0.4, threeDGlasses: true,
+    psgLowPassHz: 0, psgNonlinearDac: false,
+  });
+  assert.equal(sms.region, 'pal');
+  let g = sms.getGraphicsSnapshot();
+  assert.equal(g.region, 'pal');
+  assert.equal(g.vdpState.pal, 'pal');
+  assert.equal(g.vdpState.linesPerFrame, 313);
+  assert.equal(g.vdpState.sms1Quirks, true);
+  assert.equal(g.vdpState.lcdGhosting, true);
+  assert.equal(g.vdpState.ghostStrength, 0.4);
+  assert.equal(g.psg.lowPassHz, 0);
+  assert.equal(g.psg.nonlinearDac, false);
+  assert.equal(g.glasses3d.connected, true);
+  assert.equal(g.lightgun, null);
+  let snap = sms.getDebugSnapshot();
+  assert.equal(snap.region, 'pal');
+  assert.equal(snap.vdp.pal, 'pal');
+  assert.equal(snap.vdp.sms1Quirks, true);
+  assert.equal(snap.vdp.ghostStrength, 0.4);
+  assert.equal(snap.glasses3d.connected, true);
+  assert.equal(snap.psg.nonlinearDac, false);
+  assert.ok(Math.abs(snap.psg.channelLevels[0]) <= 1);
+
+  sms.setLightgun(120, 80, 2);
+  g = sms.getGraphicsSnapshot();
+  assert.deepEqual(g.lightgun, { x: 120, y: 80, player: 2, enabled: true });
+  assert.equal(g.vdpState.sms1Quirks, true);
+  assert.equal(sms.sms.vdp.lightgun.player, 2);
+  sms.clearLightgun();
+  assert.equal(sms.getGraphicsSnapshot().lightgun, null);
+
+  sms.set3DGlasses(false);
+  assert.equal(sms.getGraphicsSnapshot().glasses3d.connected, false);
+  sms.set3DGlasses(true);
+  assert.equal(sms.getGraphicsSnapshot().glasses3d.connected, true);
+  assert.equal(sms.glasses3dInfo().connected, true);
+
+  // PAL alias and numeric lcdGhosting/strength also work.
+  const gg = new SmsAdapter({ system: findSystem('gg'), rom: GG_ROM, audio: false, pal: true, lcdGhosting: 0.3 });
+  assert.equal(gg.getGraphicsSnapshot().region, 'pal');
+  assert.equal(gg.getGraphicsSnapshot().vdpState.ghostStrength, 0.3);
+  const ggStrength = new SmsAdapter({ system: findSystem('gg'), rom: GG_ROM, audio: false, ghostStrength: 0.6 });
+  assert.equal(ggStrength.getGraphicsSnapshot().vdpState.lcdGhosting, true);
+  assert.ok(Math.abs(ggStrength.getGraphicsSnapshot().vdpState.ghostStrength - 0.6) < 1e-9);
+
+  // dacCurve is re-exported and the nonlinear DAC option toggles it.
+  assert.equal(typeof dacCurve, 'function');
+  assert.equal(dacCurve(0), 0);
+  assert.equal(dacCurve(1), 1);
+  assert.equal(dacCurve(-1), -1);
+  assert.ok(Math.abs(dacCurve(0.5) - 0.5 * (1.5 - 0.5 * 0.25)) < 1e-12);
+  assert.ok(Math.abs(dacCurve(0.5) - 0.6875) < 1e-12);
+  assert.equal(ggStrength.getGraphicsSnapshot().psg.nonlinearDac, true);
+});
+
+test('224/240-line VDP modes resize the adapter framebuffer; SMS1 quirks keep 192 lines', () => {
+  const core = makeAdapter('sms');
+  const setReg = (reg, val) => { core.sms.ioWrite(0xbf, val); core.sms.ioWrite(0xbf, 0x80 | reg); };
+  setReg(0, 0x06);
+  setReg(1, 0x50); // 224 lines
+  let size = core.getScreenSize();
+  let g = core.getGraphicsSnapshot();
+  assert.deepEqual(size, { width: 256, height: 224 });
+  assert.equal(g.vdpState.activeLines, 224);
+  assert.equal(g.height, 224);
+  assert.equal(core.getFramebuffer().length, 256 * 224 * 4);
+  assert.equal(g.vdpState.sms1Quirks, false);
+  setReg(1, 0x48); // 240 lines
+  size = core.getScreenSize();
+  g = core.getGraphicsSnapshot();
+  assert.deepEqual(size, { width: 256, height: 240 });
+  assert.equal(g.vdpState.activeLines, 240);
+  assert.equal(core.getFramebuffer().length, 256 * 240 * 4);
+
+  const quirks = makeAdapter('sms', null, { sms1Quirks: true });
+  const setQ = (reg, val) => { quirks.sms.ioWrite(0xbf, val); quirks.sms.ioWrite(0xbf, 0x80 | reg); };
+  setQ(0, 0x06);
+  setQ(1, 0x50);
+  assert.equal(quirks.getGraphicsSnapshot().vdpState.activeLines, 192);
+  assert.deepEqual(quirks.getScreenSize(), { width: 256, height: 192 });
+});
+
+test('GG drainAudio keeps interleaved stereo identical to drainAudioStereo', () => {
+  const a = new SmsAdapter({ system: findSystem('gg'), rom: GG_ROM, audio: true });
+  const b = new SmsAdapter({ system: findSystem('gg'), rom: GG_ROM, audio: true });
+  runFrames(a, 8);
+  runFrames(b, 8);
+  const raw = a.drainAudio();
+  const stereo = b.drainAudioStereo();
+  assert.ok(raw instanceof Float32Array);
+  assert.equal(raw.length, stereo.left.length * 2, 'interleaved L/R stereo, not a mono downmix');
+  for (let i = 0; i < stereo.left.length; i++) {
+    assert.equal(raw[i * 2], stereo.left[i]);
+    assert.equal(raw[i * 2 + 1], stereo.right[i]);
+  }
+  assert.notDeepEqual([...stereo.left], [...stereo.right]);
 });
 
 test('Z80 disassembler decodes main, CB, ED, DD/FD and DDCB/FDCB forms', () => {

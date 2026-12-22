@@ -86,14 +86,33 @@ export class AudioEngine {
    * @param {number} sampleRate sample rate of the core
    */
   push(samples, sampleRate = 44100) {
-    if (!this.ctx || !this.gain || this.ctx.state !== 'running' || !samples || samples.length === 0) return false;
+    if (!samples) return false;
+    return this._schedule(1, [samples], sampleRate);
+  }
+
+  /**
+   * Schedule one stereo block with separate left/right channels (-1..1).
+   * @param {Float32Array} left
+   * @param {Float32Array} right
+   * @param {number} sampleRate sample rate of the core
+   */
+  pushStereo(left, right, sampleRate = 44100) {
+    if (!left || !right || left.length === 0 || left.length !== right.length) return false;
+    return this._schedule(2, [left, right], sampleRate);
+  }
+
+  _schedule(channels, data, sampleRate = 44100) {
+    const length = data[0] ? data[0].length : 0;
+    if (!this.ctx || !this.gain || this.ctx.state !== 'running' || length === 0) return false;
     const ctx = this.ctx;
     let source;
     let buffer;
     try {
-      buffer = ctx.createBuffer(1, samples.length, sampleRate || 44100);
-      if (typeof buffer.copyToChannel === 'function') buffer.copyToChannel(samples, 0);
-      else buffer.getChannelData(0).set(samples);
+      buffer = ctx.createBuffer(channels, length, sampleRate || 44100);
+      for (let ch = 0; ch < channels; ch++) {
+        if (typeof buffer.copyToChannel === 'function') buffer.copyToChannel(data[ch], ch);
+        else buffer.getChannelData(ch).set(data[ch]);
+      }
       source = ctx.createBufferSource();
       source.buffer = buffer;
       source.connect(this.gain);
@@ -109,7 +128,7 @@ export class AudioEngine {
     } catch {
       return false;
     }
-    this.nextTime = startAt + samples.length / (sampleRate || 44100);
+    this.nextTime = startAt + length / (sampleRate || 44100);
     this._sources.add(source);
     source.onended = () => {
       this._sources.delete(source);

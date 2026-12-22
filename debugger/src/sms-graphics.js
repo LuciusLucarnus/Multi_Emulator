@@ -174,42 +174,115 @@ export function smsPsgRows(gfx) {
   if (!gfx || !gfx.psg) return [['PSG', '—', 'no PSG state']];
   const p = gfx.psg;
   const rows = [];
+  const signed = (v) => {
+    const n = Number.isFinite(v) ? v : 0;
+    return `${n < 0 ? '−' : '+'}${Math.abs(n).toFixed(2)}`;
+  };
+  const stereo = p.stereo ?? 0xff;
+  const levels = Array.isArray(p.channelLevels) ? p.channelLevels : null;
+  const routeFor = (ch) => {
+    if (gfx.model !== 'gg') return { left: true, right: true };
+    return { left: ((stereo >> (ch + 4)) & 1) !== 0, right: ((stereo >> ch) & 1) !== 0 };
+  };
+  const sideText = (ch, actual) => {
+    const route = routeFor(ch);
+    const l = route.left ? actual : 0;
+    const r = route.right ? actual : 0;
+    return `L ${signed(l)} · R ${signed(r)}`;
+  };
   for (let ch = 0; ch < 3; ch++) {
     const period = (p.tone?.[ch] ?? 0) & 0x3ff;
     const vol = (p.volume?.[ch] ?? 15) & 0x0f;
     const level = ATTENUATION_TABLE[vol] / 32767;
-    const sign = (p.toneOutput?.[ch] ?? 1) >= 0 ? '+' : '−';
+    const signRaw = (p.toneOutput?.[ch] ?? 1) >= 0 ? 1 : -1;
+    const sign = signRaw > 0 ? '+' : '−';
+    const actual = levels && Number.isFinite(levels[ch]) ? levels[ch] : signRaw * level;
     const att = vol === 15 ? 'mute' : vol === 0 ? '0 dB' : `-${vol * 2} dB`;
     rows.push([
       `CH${ch + 1} Tone`,
       `$${hex3(period)}`,
-      `period ${period} · volume ${vol} (${att}) · output ${sign}${level.toFixed(2)} · ${vol < 15 ? 'on' : 'off'}`,
+      `period ${period} · volume ${vol} (${att}) · output ${sign}${level.toFixed(2)} · ${vol < 15 ? 'on' : 'off'} · ${sideText(ch, actual)}`,
     ]);
   }
   const noise = (p.noise ?? 0) & 0x07;
   const vol4 = (p.volume?.[3] ?? 15) & 0x0f;
   const level4 = ATTENUATION_TABLE[vol4] / 32767;
-  const sign4 = (p.noiseOutput ?? -1) >= 0 ? '+' : '−';
+  const sign4Raw = (p.noiseOutput ?? -1) >= 0 ? 1 : -1;
+  const sign4 = sign4Raw > 0 ? '+' : '−';
+  const actual4 = levels && Number.isFinite(levels[3]) ? levels[3] : sign4Raw * level4;
   const rate = ['$10', '$20', '$40', 'tone 2'][noise & 3];
   const mode = (noise & 4) ? 'white' : 'periodic';
   const att4 = vol4 === 15 ? 'mute' : vol4 === 0 ? '0 dB' : `-${vol4 * 2} dB`;
   rows.push([
     'CH4 Noise',
     `mode ${noise}`,
-    `${mode} noise · shift rate ${rate} · LFSR $${hex4(p.lfsr ?? 0)} · volume ${vol4} (${att4}) · output ${sign4}${level4.toFixed(2)} · ${vol4 < 15 ? 'on' : 'off'}`,
+    `${mode} noise · shift rate ${rate} · LFSR $${hex4(p.lfsr ?? 0)} · volume ${vol4} (${att4}) · output ${sign4}${level4.toFixed(2)} · ${vol4 < 15 ? 'on' : 'off'} · ${sideText(3, actual4)}`,
   ]);
+  const mix = p.mix && Number.isFinite(p.mix.left) && Number.isFinite(p.mix.right)
+    ? p.mix : { left: 0, right: 0 };
+  const dac = p.nonlinearDac === false ? 'linear DAC' : 'nonlinear DAC curve';
+  const filter = `low-pass ${p.lowPassHz ?? 8000} Hz`;
   if (gfx.model === 'gg') {
     const route = [0, 1, 2, 3].map((ch) => {
-      const right = (p.stereo >> ch) & 1;
-      const left = (p.stereo >> (ch + 4)) & 1;
+      const right = (stereo >> ch) & 1;
+      const left = (stereo >> (ch + 4)) & 1;
       return `CH${ch + 1} ${left && right ? 'L+R' : left ? 'L' : right ? 'R' : 'off'}`;
     }).join(' · ');
-    rows.push(['Stereo', `$${hex2(p.stereo ?? 0)}`, `GG port $06: ${route}`]);
+    rows.push(['Stereo', `$${hex2(p.stereo ?? 0)}`, `GG port $06: ${route} · mix L ${signed(mix.left)} · R ${signed(mix.right)} · ${dac} · ${filter}`]);
   } else {
-    rows.push(['Stereo', 'mono', 'Master System: all four channels mixed to mono']);
+    rows.push(['Stereo', 'mono', `Master System: all four channels mixed to mono · mix L ${signed(mix.left)} · R ${signed(mix.right)} · ${dac} · ${filter}`]);
   }
   rows.push(['Latch', `ch ${(p.latchedChannel ?? 0) + 1}`, `${p.latchedType ? 'volume/data' : 'tone/noise'} register selected · clock accumulator ${p.clockAcc ?? 0}`]);
   return rows;
+}
+
+/** Rows for the System tab: VDP lines/mode, PAL/NTSC, quirks, ghosting, link, lightgun, 3D glasses. */
+export function smsSystemRows(gfx) {
+  if (!gfx || (!gfx.vdpState && !gfx.registers && !gfx.psg)) return [['System', '—', 'no system state']];
+  const v = gfx.vdpState || {};
+  const activeLines = v.activeLines ?? gfx.height ?? 192;
+  const region = gfx.region === 'pal' ? 'PAL' : 'NTSC';
+  const linesPerFrame = v.linesPerFrame ?? (region === 'PAL' ? 313 : 262);
+  const width = gfx.width ?? (gfx.model === 'gg' ? 160 : 256);
+  const height = gfx.height ?? (gfx.model === 'gg' ? 144 : activeLines);
+  const quirks = !!(v.sms1Quirks ?? v.quirkSms1);
+  const ghost = Number(v.ghostStrength ?? 0) || 0;
+  const ghostOn = ghost > 0 || !!v.lcdGhosting;
+  const link = gfx.link || {};
+  const lightgun = gfx.lightgun || null;
+  const glasses = gfx.glasses3d || { connected: false, state: 0, leftOpen: false, rightOpen: false };
+  const linkValue = link.connected
+    ? (link.linked ? 'connected · peer linked' : 'connected · standalone')
+    : 'disconnected';
+  const linkDesc = [
+    `Gear-to-Gear 8N1${link.model ? ` (${String(link.model).toUpperCase()})` : ''}`,
+    `${link.baud ?? 4800} baud`,
+    link.serialEnabled === false ? 'serial disabled' : 'serial enabled',
+    `TX ${link.txCount ?? 0} · RX ${link.rxCount ?? 0}`,
+    link.txBusy ? 'TX busy' : 'TX idle',
+    link.peerPowered === false ? 'peer unpowered' : 'peer powered',
+    `peer ${link.linked ? 'linked' : 'not linked'}`,
+    link.lastTxByte !== undefined && link.lastTxByte !== null ? `last TX $${hex2(link.lastTxByte)}` : null,
+    link.lastRxByte !== undefined && link.lastRxByte !== null ? `last RX $${hex2(link.lastRxByte)}` : null,
+  ].filter(Boolean).join(' · ');
+  const lgValue = lightgun ? `X ${lightgun.x} · Y ${lightgun.y} · P${lightgun.player}` : 'off';
+  const lgDesc = lightgun
+    ? `light gun at (${lightgun.x}, ${lightgun.y}) player ${lightgun.player} · TH pulse on hit`
+    : 'no lightgun position set (setLightgun(x, y))';
+  const shutter = glasses.connected
+    ? (glasses.leftOpen ? 'left lens open' : glasses.rightOpen ? 'right lens open' : 'closed')
+    : 'closed';
+  return [
+    ['VDP mode', `${activeLines} lines`, `Mode ${gfx.mode ?? 4} · 192/224/240-line modes · ${linesPerFrame} lines per frame · framebuffer ${width}×${height}`],
+    ['PAL / NTSC', region, `${region === 'PAL' ? 'PAL: 313 lines/frame, 3.546893 MHz CPU clock' : 'NTSC: 262 lines/frame, 3.579545 MHz CPU clock'} · VDP ${region}`],
+    ['SMS1 quirks', quirks ? 'on' : 'off', 'SMS1 mode quirks: R2 bit-10 name-table mask, sprite zoom bug, no 224/240-line modes'],
+    ['GG ghosting', ghostOn ? `on · strength ${ghost.toFixed(2)}` : 'off', ghostOn
+      ? `LCD ghosting on · strength ${ghost.toFixed(2)} (temporal blend with previous frame)`
+      : 'LCD ghosting off · strength 0.00 (no temporal blend)'],
+    ['Link cable', linkValue, linkDesc],
+    ['Lightgun', lgValue, lgDesc],
+    ['3D glasses', glasses.connected ? 'on' : 'off', `SegaScope 3-D adapter ${glasses.connected ? 'connected' : 'disconnected'} · shutter state ${glasses.state ?? 0} · ${shutter} · $FFF8–$FFFB`],
+  ];
 }
 
 /** Rows for the Z80 tab: registers, alternate set, flags and interrupts. */

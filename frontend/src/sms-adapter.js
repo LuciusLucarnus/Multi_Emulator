@@ -13,17 +13,26 @@
 //   - The frontend's 12-bit mask maps to the Sega joystick (A -> button 1,
 //     B -> button 2, START -> Pause on SMS or Start on Game Gear; X/Y/L/R and
 //     SELECT are ignored). Pause/Start trigger the core's edge-detected NMI.
-//   - Audio: SMS is mono; the Game Gear core emits interleaved stereo
-//     (L, R, L, R ...) which is downmixed to mono here because the frontend
-//     audio engine takes mono samples.
-//   - getGraphicsSnapshot() returns copies of VRAM, CRAM, VDP/PSG/Z80 state
-//     and ROM info without side effects; the debugger renders the VDP, PSG
-//     and Z80 tabs from it. getDebugSnapshot() returns arch: 'z80'.
+//   - Audio: SMS is mono; the Game Gear core emits stereo (L, R per sample).
+//     `drainAudio()` returns the raw core order (mono SMS, interleaved L/R for
+//     GG) and `drainAudioStereo()` splits GG into separate left/right arrays
+//     for the stereo frontend audio engine. No downmix happens here.
+//   - getGraphicsSnapshot() returns copies of VRAM, CRAM, VDP/PSG/Z80 state,
+//     link cable, lightgun, 3D glasses and ROM info without side effects; the
+//     debugger renders the VDP, PSG, Z80 and System tabs from it.
+//     getDebugSnapshot() returns arch: 'z80'.
+//   - Round-4/5 core options and APIs are passed through: sms1Quirks, PAL
+//     region, 224/240-line VDP modes, lcdGhosting/ghostStrength,
+//     threeDGlasses, setLightgun(x, y), setLinkCable/connectLink link peer,
+//     psgLowPassHz/psgNonlinearDac (dacCurve) and vramStall/stallCycles.
 
 import { Sms, parseSmsRom, SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL } from '../../systems/sms/index.js';
+import { dacCurve } from '../../systems/sms/Psg.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 import { disassembleZ80, disassembleAroundZ80 } from './sms-disasm.js';
+
+export { dacCurve };
 
 export const SMS_ADAPTER_MEMORY_SIZE = 0x10000;
 
@@ -97,9 +106,29 @@ export class SmsAdapter {
 
   /**
    * @param {{ system: object, rom?: Uint8Array|null, model?: 'sms'|'gg'|null,
-   *           region?: 'ntsc'|'pal', audio?: boolean, sampleRate?: number }} options
+   *           region?: 'ntsc'|'pal'|null, pal?: boolean|null,
+   *           audio?: boolean, sampleRate?: number,
+   *           sms1Quirks?: boolean, quirkSms1?: boolean|null,
+   *           lcdGhosting?: boolean|number, ghostStrength?: number|null,
+   *           threeDGlasses?: boolean, glasses3d?: boolean|null,
+   *           psgLowPassHz?: number|null, psgNonlinearDac?: boolean|null,
+   *           dacCurve?: boolean|null, vramStall?: boolean|null,
+   *           stallCycles?: number|null, tvTuner?: boolean,
+   *           mapper?: 'sega'|'codemasters'|null, flash?: boolean,
+   *           cartRam?: boolean|null, battery?: boolean|null,
+   *           onSerialByte?: ((sent: number, received: number) => void)|null }} options
    */
-  constructor({ system, rom = null, model = null, region = 'ntsc', audio = true, sampleRate = 44100 } = {}) {
+  constructor({
+    system, rom = null, model = null, region = null, pal = null,
+    audio = true, sampleRate = 44100,
+    sms1Quirks = false, quirkSms1 = null,
+    lcdGhosting = false, ghostStrength = null,
+    threeDGlasses = false, glasses3d = null,
+    psgLowPassHz = null, psgNonlinearDac = null, dacCurve: dacCurveOption = null,
+    vramStall = null, stallCycles = null, tvTuner = false,
+    mapper = null, flash = false, cartRam = null, battery = null,
+    onSerialByte = null,
+  } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('SmsAdapter needs a system descriptor');
     if (model !== null && model !== undefined && model !== 'sms' && model !== 'gg') {
       throw new Error(`model must be "sms" or "gg" (got ${String(model)})`);
@@ -107,9 +136,31 @@ export class SmsAdapter {
     this.coreInfo = SmsAdapter.coreInfo;
     this.system = system;
     this.modelOption = model ?? null;
-    this.region = region === 'pal' ? 'pal' : 'ntsc';
+    this.region = region === 'pal' || pal === true ? 'pal' : 'ntsc';
     this.audio = audio !== false;
     this.sampleRate = sampleRate || 44100;
+    this.onSerialByte = typeof onSerialByte === 'function' ? onSerialByte : null;
+    const ghostOpt = (lcdGhosting === false || lcdGhosting === null || lcdGhosting === undefined)
+      && ghostStrength !== null && ghostStrength !== undefined && Number(ghostStrength) > 0
+      ? true : lcdGhosting;
+    const nonlinear = dacCurveOption !== null ? dacCurveOption : psgNonlinearDac;
+    this.romOptions = { region: this.region };
+    if (mapper) this.romOptions.mapper = mapper;
+    if (flash) this.romOptions.flash = true;
+    if (cartRam !== null && cartRam !== undefined) this.romOptions.cartRam = !!cartRam;
+    if (battery !== null && battery !== undefined) this.romOptions.battery = !!battery;
+    this.coreOptions = {
+      ...this.romOptions,
+      sms1Quirks: !!(quirkSms1 !== null ? quirkSms1 : sms1Quirks),
+      lcdGhosting: ghostOpt,
+      ghostStrength: ghostStrength !== null && ghostStrength !== undefined ? Number(ghostStrength) : undefined,
+      threeDGlasses: !!(threeDGlasses || glasses3d),
+      psgLowPassHz: psgLowPassHz !== null && psgLowPassHz !== undefined ? Number(psgLowPassHz) : undefined,
+      psgNonlinearDac: nonlinear !== null && nonlinear !== undefined ? !!nonlinear : undefined,
+      vramStall: vramStall !== null && vramStall !== undefined ? !!vramStall : undefined,
+      stallCycles: stallCycles !== null && stallCycles !== undefined ? Number(stallCycles) : undefined,
+      tvTuner: !!tvTuner,
+    };
     this.breakpoints = new Set();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
@@ -118,6 +169,9 @@ export class SmsAdapter {
     this.header = null;
     this.romBytes = new Uint8Array(0);
     this.romHash = '';
+    this._serialPeer = null;
+    this._serialTxSeen = 0;
+    this._serialRxSeen = 0;
     if (!rom) throw new Error('SMS/GG core needs a Sega Master System or Game Gear ROM image (.sms/.gg)');
     this.loadROM(rom);
   }
@@ -132,11 +186,12 @@ export class SmsAdapter {
     if (foreign) {
       throw new Error(`Unsupported ROM format: looks like a ${foreign}, not a Master System / Game Gear ROM`);
     }
-    const parsed = parseSmsRom(bytes, { region: this.region });
+    if (this._serialPeer) this.disconnectSerial();
+    const parsed = parseSmsRom(bytes, this.romOptions);
     let model = this.modelOption;
     if (!model) model = parsed.header ? parsed.header.model : (this.system && this.system.id === 'gg' ? 'gg' : 'sms');
-    const cartridge = parseSmsRom(bytes, { model, region: this.region });
-    const sys = new Sms(cartridge, { model, region: this.region, sampleRate: this.sampleRate });
+    const cartridge = parseSmsRom(bytes, { ...this.romOptions, model });
+    const sys = new Sms(cartridge, { ...this.coreOptions, model, region: this.region, sampleRate: this.sampleRate });
     this.model = model;
     this.cartridge = cartridge;
     this.header = cartridge.header;
@@ -147,14 +202,122 @@ export class SmsAdapter {
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
     this.breakpoints = new Set();
+    this._serialTxSeen = 0;
+    this._serialRxSeen = 0;
     this._syncFramebuffer();
   }
 
   reset() {
+    const peer = this._serialPeer;
+    const linked = !!(peer && this.sms && peer.sms && this.sms.linkPeer === peer.sms);
     this.sms.reset();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this._serialTxSeen = 0;
+    this._serialRxSeen = 0;
+    if (linked && peer.sms) this.sms.connectLink(peer.sms);
     this._syncFramebuffer();
+  }
+
+  destroy() {
+    if (this.sms && this._serialPeer) this.disconnectSerial();
+  }
+
+  // --- round 4/5 peripherals and link cable ---------------------------------
+
+  setLightgun(x, y, player = 1) { this.sms.setLightgun(x, y, player); }
+  clearLightgun() { this.sms.clearLightgun(); }
+  set3DGlasses(connected = true) { this.sms.set3DGlasses(connected); }
+  glasses3dInfo() { return this.sms.glasses3dInfo(); }
+  setLinkCable(connected, peerPowered = true) { this.sms.setLinkCable(connected, peerPowered); }
+
+  /** Adapter peer coupled through connectSerial/connectLink (or null). */
+  get linkPeer() { return this._serialPeer; }
+
+  get serialLinked() {
+    return !!(this._serialPeer && this._serialPeer.sms && this.sms
+      && (this._serialPeer.sms === this.sms || this.sms.linkPeer === this._serialPeer.sms));
+  }
+
+  /** Couple two SMS/GG adapters (Gear-to-Gear 8N1 link between the cores). */
+  connectSerial(other) {
+    if (!this.sms) throw new Error('SMS/GG core is destroyed');
+    if (!other || !other.sms) throw new TypeError('connectSerial needs another SmsAdapter');
+    if (other === this) throw new Error('cannot connect an SMS/GG core to itself');
+    const oldPeer = this._serialPeer;
+    if (oldPeer && oldPeer !== other && oldPeer._serialPeer === this) oldPeer._serialPeer = null;
+    const otherOld = other._serialPeer;
+    if (otherOld && otherOld !== this && otherOld._serialPeer === other) otherOld._serialPeer = null;
+    this.sms.connectLink(other.sms);
+    this._serialPeer = other;
+    other._serialPeer = this;
+    this._serialTxSeen = this.sms.linkCable.txCount;
+    this._serialRxSeen = this.sms.linkCable.rxCount;
+    other._serialTxSeen = other.sms.linkCable.txCount;
+    other._serialRxSeen = other.sms.linkCable.rxCount;
+    return true;
+  }
+
+  /** Alias for connectSerial, also accepts a raw Sms core. */
+  connectLink(peer) {
+    if (peer instanceof SmsAdapter) return this.connectSerial(peer);
+    if (peer && peer.vdp && peer.cpu && peer.linkCable) { this.sms.connectLink(peer); return true; }
+    throw new TypeError('connectLink needs another SmsAdapter or Sms core');
+  }
+
+  disconnectSerial() {
+    if (!this.sms) return false;
+    const peer = this._serialPeer;
+    this.sms.disconnectLink();
+    if (peer && peer._serialPeer === this) peer._serialPeer = null;
+    this._serialPeer = null;
+    return true;
+  }
+
+  disconnectLink() { return this.disconnectSerial(); }
+
+  /** Side-effect-free snapshot of the Gear-to-Gear link and counters. */
+  getSerialState() {
+    const sys = this.sms;
+    if (!sys) return null;
+    const lc = sys.linkCable;
+    return {
+      model: sys.model,
+      connected: !!lc.connected,
+      peerPowered: lc.peerPowered !== false,
+      linked: this.serialLinked && !!lc.connected,
+      peer: !!this._serialPeer,
+      serialEnabled: sys.serialEnabled(),
+      baud: sys.serialBaud(),
+      txBusy: sys.serialTxBusy(),
+      txCount: lc.txCount | 0,
+      rxCount: lc.rxCount | 0,
+      rxFull: !!lc.rxFull,
+      rxByte: lc.rxByte & 0xff,
+      lastTxByte: sys.ggRegs ? sys.ggRegs[3] & 0xff : 0,
+      lastRxByte: lc.lastRxFrame ? lc.lastRxFrame.byte & 0xff : null,
+      frer: !!lc.frer,
+      framingErrors: lc.framingErrors | 0,
+      overrunErrors: lc.overrunErrors | 0,
+    };
+  }
+
+  _trackSerial() {
+    if (!this.onSerialByte || !this.sms) return;
+    const lc = this.sms.linkCable;
+    const tx = lc.txCount | 0;
+    const rx = lc.rxCount | 0;
+    const dTx = Math.max(0, tx - this._serialTxSeen);
+    const dRx = Math.max(0, rx - this._serialRxSeen);
+    this._serialTxSeen = tx;
+    this._serialRxSeen = rx;
+    const n = Math.max(dTx, dRx);
+    if (!n) return;
+    const sentByte = this.sms.ggRegs ? this.sms.ggRegs[3] & 0xff : 0;
+    const receivedByte = lc.lastRxFrame ? lc.lastRxFrame.byte & 0xff : 0;
+    for (let i = 0; i < n; i++) {
+      this.onSerialByte(dTx > i ? sentByte : 0, dRx > i ? receivedByte : 0);
+    }
   }
 
   /** Z80 HALT waits for interrupts and keeps running; it is not a fatal stop. */
@@ -209,6 +372,7 @@ export class SmsAdapter {
     }
     if (stopped === 'frame') sys.frames += 1;
     if (!this.audio) sys.drainSamples();
+    this._trackSerial();
     this._syncFramebuffer();
     return {
       stopped,
@@ -226,6 +390,7 @@ export class SmsAdapter {
     const cycles = sys.step();
     sys.drainSamples(); // discard samples produced while paused/stepping
     this.ignoreBreakpoint = -1;
+    this._trackSerial();
     this._syncFramebuffer();
     const cpu = sys.cpu;
     const line = disassembleZ80((address) => this._readByte(address), cpu.pc & 0xffff);
@@ -261,7 +426,10 @@ export class SmsAdapter {
   // --- video / audio ---------------------------------------------------------
 
   _syncFramebuffer() {
-    if (this.sms) this.fb.set(this.sms.framebuffer);
+    if (!this.sms) return;
+    const fb = this.sms.framebuffer;
+    if (!this.fb || this.fb.length !== fb.length) this.fb = new Uint8ClampedArray(fb.length);
+    this.fb.set(fb);
   }
 
   getFramebuffer() {
@@ -273,13 +441,26 @@ export class SmsAdapter {
     return { width: this.sms.width, height: this.sms.height };
   }
 
+  /** Raw core sample order: mono for SMS, interleaved L/R for Game Gear. */
   drainAudio() {
+    return this.sms.drainSamples();
+  }
+
+  /** Split samples into separate left/right channels (no mono downmix). */
+  drainAudioStereo() {
     const raw = this.sms.drainSamples();
-    if (this.sms.model !== 'gg') return raw;
+    if (this.sms.model !== 'gg') {
+      const left = Float32Array.from(raw);
+      return { left, right: Float32Array.from(left), mono: true };
+    }
     const pairs = raw.length >> 1;
-    const out = new Float32Array(pairs);
-    for (let i = 0; i < pairs; i++) out[i] = (raw[i * 2] + raw[i * 2 + 1]) * 0.5;
-    return out;
+    const left = new Float32Array(pairs);
+    const right = new Float32Array(pairs);
+    for (let i = 0; i < pairs; i++) {
+      left[i] = raw[i * 2];
+      right[i] = raw[i * 2 + 1];
+    }
+    return { left, right, mono: false };
   }
 
   getAudioSampleRate() {
@@ -334,8 +515,13 @@ export class SmsAdapter {
     } catch (error) {
       throw new Error(`Invalid SMS/GG save state: ${error.message}`);
     }
+    const peer = this._serialPeer;
+    this._serialPeer = null;
+    if (peer && peer._serialPeer === this) peer._serialPeer = null;
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this._serialTxSeen = 0;
+    this._serialRxSeen = 0;
     this._syncFramebuffer();
   }
 
@@ -434,6 +620,9 @@ export class SmsAdapter {
       system: this.system ? this.system.id : this.model,
       model: this.model,
       region: sys.region,
+      lightgun: vdp.lightgun ? { ...vdp.lightgun } : null,
+      glasses3d: sys.glasses3dInfo(),
+      link: this.getSerialState(),
       registers: z.registers,
       flags: z.flags,
       pairs: z.pairs,
@@ -466,6 +655,9 @@ export class SmsAdapter {
         linesPerFrame: vdp.linesPerFrame,
         dotsPerLine: vdp.dotsPerLine,
         activeLines: vdp.activeLines,
+        pal: vdp.pal,
+        sms1Quirks: !!vdp.quirkSms1,
+        ghostStrength: vdp.ghostStrength,
         regs,
         scrollX: regs[8],
         scrollY: regs[9],
@@ -482,6 +674,11 @@ export class SmsAdapter {
         noise: psg.noise,
         stereo: psg.stereo,
         lfsr: psg.lfsr,
+        lowPassHz: psg.lowPassHz,
+        nonlinearDac: psg.nonlinearDac !== false,
+        channelLevels: [0, 1, 2, 3].map((ch) => psg.channelOutput(ch)),
+        channelStereo: [0, 1, 2, 3].map((ch) => psg.channelStereo(ch)),
+        mix: psg.mixStereo(),
       },
     };
   }
@@ -517,6 +714,9 @@ export class SmsAdapter {
       vdpState: {
         line: vdp.line, dot: vdp.dot, frame: vdp.frame, framesRendered: vdp.framesRendered,
         linesPerFrame: vdp.linesPerFrame, dotsPerLine: vdp.dotsPerLine, activeLines: vdp.activeLines,
+        pal: vdp.pal, sms1Quirks: !!vdp.quirkSms1, ghostStrength: vdp.ghostStrength,
+        lcdGhosting: vdp.ghostStrength > 0, nametableHeight: vdp.nametableHeight,
+        vramStall: vdp.vramStall !== false, stallCyclesPerAccess: vdp.stallCyclesPerAccess,
         framePending: !!vdp.framePending, linePending: !!vdp.linePending,
         overflowFlag: !!vdp.overflowFlag, collisionFlag: !!vdp.collisionFlag,
         lineCounter: vdp.lineCounter, scrollYLatch: vdp.scrollYLatch,
@@ -539,11 +739,19 @@ export class SmsAdapter {
         vblankEnabled,
         irqLine: !!vdp.irqPending(),
       },
+      lightgun: vdp.lightgun ? { ...vdp.lightgun } : null,
+      glasses3d: sys.glasses3dInfo(),
+      link: this.getSerialState(),
       psg: {
         tone: psg.tone.slice(),
         volume: psg.volume.slice(),
         noise: psg.noise & 0x07,
         stereo: psg.stereo & 0xff,
+        lowPassHz: psg.lowPassHz,
+        nonlinearDac: psg.nonlinearDac !== false,
+        channelLevels: [0, 1, 2, 3].map((ch) => psg.channelOutput(ch)),
+        channelStereo: [0, 1, 2, 3].map((ch) => psg.channelStereo(ch)),
+        mix: psg.mixStereo(),
         toneOutput: psg.toneOutput.slice(),
         toneCounter: psg.toneCounter.slice(),
         noiseOutput: psg.noiseOutput,
