@@ -22,6 +22,7 @@ import './Mapper1.js';
 import './Mapper2.js';
 import './Mapper3.js';
 import './Mapper4.js';
+import './Mapper5.js';
 
 export const CONTROLLER_BUTTONS = Object.freeze({
   A: 0x01,
@@ -52,6 +53,8 @@ export class Nes {
     this.ppu = new Ppu({ mapper: this.mapper, mirroring: cartridge.mirroring, timing: this.timing });
     this.apu = new Apu({ sampleRate: options.sampleRate ?? 44100, timing: this.timing });
     this.apu.readMemory = (address) => this.bus.read8(address & 0xffff);
+    if (this.mapper) this.mapper.ppu = this.ppu;
+    this.apu.externalAudio = () => (this.mapper && this.mapper.audioLevel !== undefined ? this.mapper.audioLevel : 0);
     this.mapper.onMirroring = (mirroring) => this.ppu.setMirroring(mirroring);
     this.bus = new MemoryBus(0x10000);
     this.cpu = new Cpu6502(this.bus, { decimalMode: false });
@@ -160,6 +163,7 @@ export class Nes {
 
   /** OAM DMA: copy 256 bytes from CPU page $xx00 to OAM. */
   oamDma(page) {
+    if (this.mapper && typeof this.mapper.onOamDma === 'function') this.mapper.onOamDma();
     const base = (page & 0xff) << 8;
     for (let i = 0; i < 256; i++) {
       this.ppu.oam[(this.ppu.oamAddr + i) & 0xff] = this.bus.read8((base + i) & 0xffff);
@@ -228,7 +232,16 @@ export class Nes {
     this.controllers[port] = buttons & 0xff;
   }
 
-  /** Execute one CPU instruction (plus 3 PPU dots per CPU cycle). */
+  /** Advance PPU and APU by CPU cycles without executing a CPU instruction. */
+  advanceTiming(cycles) {
+    const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
+    const wholeDots = Math.floor(ppuDots + 1e-9);
+    this.ppuDotRemainder = ppuDots - wholeDots;
+    this.ppu.stepDots(wholeDots);
+    this.apu.step(cycles);
+  }
+
+  /** Execute one CPU instruction (plus PPU dots and any DMA stalls). */
   step() {
     this.cpu.setIrq(this.apu.irqLine || this.mapper.irqLine);
     let cycles = this.cpu.step();
@@ -236,11 +249,19 @@ export class Nes {
       cycles += this.dmaCycles;
       this.dmaCycles = 0;
     }
-    const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
-    const wholeDots = Math.floor(ppuDots + 1e-9);
-    this.ppuDotRemainder = ppuDots - wholeDots;
-    this.ppu.stepDots(wholeDots);
-    this.apu.step(cycles);
+    this.advanceTiming(cycles);
+
+    // DMC DMA halts the CPU for 3 or 4 cycles (halt/dummy/alignment/get).
+    // The APU reports those stolen cycles; charge them to the CPU/PPU/APU
+    // timeline without executing another instruction.
+    let dmcStalls = this.apu.takeCpuStallCycles();
+    let guard = 0;
+    while (dmcStalls > 0 && guard++ < 16) {
+      cycles += dmcStalls;
+      this.cpu.cycles += dmcStalls;
+      this.advanceTiming(dmcStalls);
+      dmcStalls = this.apu.takeCpuStallCycles();
+    }
     return cycles;
   }
 

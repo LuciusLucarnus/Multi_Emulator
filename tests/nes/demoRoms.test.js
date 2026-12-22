@@ -5,13 +5,15 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RomLoader } from '../../core/Cartridge.js';
 import { NES_PALETTE_RGB, Nes, registerNesRomFormat } from '../../systems/nes/index.js';
-import { buildMmc1Rom, buildMmc3Rom, buildScrollYRom } from '../../scripts/make-test-rom.js';
+import { buildApuTimingRom, buildMmc1Rom, buildMmc3Rom, buildMmc5Rom, buildScrollYRom } from '../../scripts/make-test-rom.js';
 import { bytesEqual, paletteRgb, pixelAt } from '../helpers/fixtures.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MMC1_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc1-scroll.nes');
 const MMC3_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc3.nes');
 const SCROLL_Y_PATH = join(ROOT, 'tests', 'roms', 'polycore-scroll-y.nes');
+const APU_TIMING_PATH = join(ROOT, 'tests', 'roms', 'polycore-apu-timing.nes');
+const MMC5_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc5.nes');
 
 const BLUE = 0x12;
 const WHITE = 0x30;
@@ -247,6 +249,71 @@ test('MMC3 demo: PRG bank R6 switches $8000 to bank 1 at frame 30', () => {
   assert.equal(typeof nmiOpcode, 'number');
 });
 
+test('APU timing ROM image is valid iNES NROM with blank CHR and matches the generator', () => {
+  const { cartridge, bytes, sys } = loadRom(APU_TIMING_PATH, 'PolyCore APU Timing');
+  assert.equal(bytes[0], 0x4e);
+  assert.equal(bytes[1], 0x45);
+  assert.equal(bytes[2], 0x53);
+  assert.equal(bytes[3], 0x1a);
+  assert.equal(bytes[4], 1, 'one 16 KiB PRG bank');
+  assert.equal(bytes[5], 1, 'one 8 KiB CHR bank');
+  assert.equal(bytes[6], 0x00, 'horizontal mirroring, mapper 0');
+  assert.equal(bytes[7], 0x00, 'iNES 1.0');
+  assert.equal(cartridge.header.mapper, 0);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.mirroring, 'horizontal');
+  assert.equal(cartridge.prgRom.length, 16384);
+  assert.equal(cartridge.chrRom.length, 8192);
+  assert.equal(sys.mapper.name, 'NROM');
+  assert.equal(bytes.length, 16 + 16384 + 8192);
+  assert.equal(bytesEqual(buildApuTimingRom(), bytes), true, 'checked-in ROM is up to date with the generator');
+  assert.equal(cartridge.chrRom.every((byte) => byte === 0), true, 'CHR is blank (no PPU output needed)');
+  // DMC sample data at CPU $D000 = PRG offset $1000: 16 zeros then 17 $FF bytes.
+  const sample = cartridge.prgRom.subarray(0x1000, 0x1021);
+  assert.equal(sample.subarray(0, 16).every((byte) => byte === 0), true, 'first 16 DMC bytes are zero');
+  assert.equal(sample.subarray(16).every((byte) => byte === 0xff), true, 'remaining 17 DMC bytes are $FF');
+});
+
+test('APU timing ROM: frame/DMC IRQs, $4015 status, DMC DMA, length/sweep and volume ramp run together', () => {
+  const { sys } = loadRom(APU_TIMING_PATH, 'PolyCore APU Timing');
+  for (let i = 0; i < 4; i++) sys.runFrame();
+
+  // Zero-page counters from the ROM's IRQ handler (see scripts/make-test-rom.js).
+  assert.equal(sys.ram[0x05], 1, 'initDone marker set before CLI');
+  assert.ok(sys.ram[0x00] >= 2, `frame IRQs counted (${sys.ram[0x00]})`);
+  assert.equal(sys.ram[0x01], 1, 'DMC sample-end IRQ counted exactly once');
+  assert.ok(sys.ram[0x02] >= 3, `total IRQs counted (${sys.ram[0x02]})`);
+  assert.equal(sys.ram[0x06] & 0xc0, 0xc0, '$4015 reads saw both frame IRQ ($40) and DMC IRQ ($80)');
+  assert.equal(sys.ram[0x06] & 0x0f, 0x0f, '$4015 also reported all four length channels active');
+  assert.ok(sys.ram[0x07] >= 2, `pulse volume ramp wrapped ${sys.ram[0x07]} times`);
+
+  // DMC read 33 bytes at rate $F from $D000 and stopped after the sample-end IRQ.
+  assert.equal(sys.apu.dmc.currentAddress, 0xd021, 'address advanced past the 33-byte sample');
+  assert.equal(sys.apu.dmc.bytesRemaining, 0);
+  assert.equal(sys.apu.dmc.enabled, false, 'IRQ handler disabled DMC via $4015');
+  assert.equal(sys.apu.dmc.irqFlag, false);
+  assert.ok(sys.apu.dmc.dmaStallCyclesTotal >= 131, `DMC DMA stalls charged (${sys.apu.dmc.dmaStallCyclesTotal})`);
+  assert.equal(sys.apu.frameIrq, false, 'handler read acknowledged the frame IRQ');
+
+  // Length counters: pulse 1 runs without halt and counts down; halted channels keep 254.
+  assert.ok(sys.apu.pulse1.length.value < 254 && sys.apu.pulse1.length.value > 200);
+  assert.equal(sys.apu.pulse2.length.value, 254, 'pulse 2 halt keeps its length counter loaded');
+  assert.equal(sys.apu.triangle.length.value, 254, 'triangle halt keeps its length counter loaded');
+  assert.equal(sys.apu.noise.length.value, 254, 'noise halt keeps its length counter loaded');
+  // Sweep: pulse 1 adds (period grows), pulse 2 negates (period shrinks).
+  assert.ok(sys.apu.pulse1.period > 0x100, `pulse 1 sweep add period ${sys.apu.pulse1.period}`);
+  assert.ok(sys.apu.pulse2.period < 0x180, `pulse 2 sweep negate period ${sys.apu.pulse2.period}`);
+
+  // Mixer output contains a non-trivial amplitude ramp from the ROM's pulse writes.
+  const samples = sys.apu.drainSamples();
+  assert.ok(samples.length > 2000, `audio samples produced (${samples.length})`);
+  const max = Math.max(...samples);
+  const min = Math.min(...samples);
+  assert.ok(max > 0.5, `ample mixer output (max ${max})`);
+  assert.ok(max - min > 0.2, `amplitude varies over time (min ${min}, max ${max})`);
+  assert.ok(new Set(samples.map((s) => Math.round(s * 200))).size > 10, 'many distinct amplitude levels');
+});
+
 test('scroll-Y demo ROM image is valid iNES NROM with horizontal mirroring and matches the generator', () => {
   const { cartridge, bytes, sys } = loadRom(SCROLL_Y_PATH, 'PolyCore Scroll Y Demo');
   assert.equal(bytes[0], 0x4e);
@@ -306,4 +373,97 @@ test('scroll-Y demo: every frame crosses the 240-line boundary into NT2 row 0 wi
     sys.runFrame();
     assert.ok(sys.ram[0x00] >= 0 && sys.ram[0x00] < 240, `scrollY in range (${sys.ram[0x00]})`);
   }
+});
+
+test('MMC5 ROM image is NES 2.0 mapper 5 submapper 1, matches the generator and has PRG/PRG-RAM', () => {
+  const { cartridge, bytes, sys } = loadRom(MMC5_PATH, 'PolyCore MMC5');
+  assert.equal(bytes[0], 0x4e);
+  assert.equal(bytes[1], 0x45);
+  assert.equal(bytes[2], 0x53);
+  assert.equal(bytes[3], 0x1a);
+  assert.equal(bytes[4], 4, 'four 16 KiB PRG banks (64 KiB)');
+  assert.equal(bytes[5], 2, 'two 8 KiB CHR banks (16 KiB)');
+  assert.equal(bytes[6], 0x50, 'horizontal mirroring, mapper 5 low nibble');
+  assert.equal(bytes[7], 0x08, 'NES 2.0 identifier, mapper high nibble 0');
+  assert.equal(bytes[8], 0x10, 'mapper bits 8-11 = 0, submapper 1 (MMC5A)');
+  assert.equal(bytes[10], 10, '64 KiB volatile PRG-RAM');
+  assert.equal(cartridge.header.mapper, 5);
+  assert.equal(cartridge.header.format, 'NES 2.0');
+  assert.equal(cartridge.header.submapper, 1);
+  assert.equal(cartridge.header.prgRamSize, 65536);
+  assert.equal(cartridge.prgRom.length, 65536);
+  assert.equal(cartridge.chrRom.length, 16384);
+  assert.equal(cartridge.prgRam.length, 65536);
+  assert.equal(sys.mapper.name, 'MMC5');
+  assert.equal(sys.mapper.variant, 'MMC5A');
+  assert.equal(sys.mapper.isMmc5a, true);
+  assert.equal(bytes.length, 16 + 65536 + 16384);
+  assert.equal(bytesEqual(buildMmc5Rom(), bytes), true, 'checked-in ROM is up to date with the generator');
+  for (let bank = 0; bank <= 6; bank++) {
+    assert.equal(cartridge.prgRom[bank * 0x2000], 0xb0 + bank, `PRG bank ${bank} signature`);
+  }
+  assert.equal(cartridge.prgRom[0xe000], 0x78, 'bank 7 starts with the reset code (SEI)');
+});
+
+test('MMC5 ROM: PRG/CHR/ExRAM/multiplier/IRQ/PCM self-tests and split/extended-attribute screen', () => {
+  const { cartridge, sys } = loadRom(MMC5_PATH, 'PolyCore MMC5');
+  for (let i = 0; i < 6; i++) sys.runFrame();
+  const mapper = sys.mapper;
+
+  // Self-test markers written to zero-page RAM by the ROM.
+  assert.equal(sys.ram[0x00], 0x0f, 'PRG modes 0-3 signatures matched (bits 0-3)');
+  assert.equal(sys.ram[0x01], 1, 'PRG-RAM bank switch, wrap and write-protect tests passed');
+  assert.equal(sys.ram[0x0a], 1, 'PRG-RAM mapped into the $8000 window works');
+  assert.equal(sys.ram[0x02], 1, '8x8 multiplier 173*211=$8E97 passed');
+  assert.equal(sys.ram[0x03], 1, 'ExRAM CPU mode 2 read/write and mode 3 read-only passed');
+  assert.equal(sys.ram[0x08], 3, '$5015 stored enable bits 0-1');
+  assert.equal(sys.ram[0x09], 0, '$5015 cleared back to 0');
+  assert.equal(sys.ram[0x07], 0x81, '$5010 returned PCM IRQ pending + MMC5A revision bit');
+  assert.equal(mapper.audioLevel, 0x80, 'PCM DAC level restored to $80 and routed to the APU mixer');
+  assert.equal(mapper.soundEnable, 0, '$5015 final state');
+
+  // Scanline IRQ once per frame at $5203=80; handler acknowledges $5204.
+  assert.ok(sys.ram[0x04] >= 3, `scanline IRQs counted (${sys.ram[0x04]})`);
+  assert.equal(sys.ram[0x05], 0xc0, '$5204 read saw pending ($80) and in-frame ($40)');
+  assert.equal(sys.ram[0x06], 0x01, '$5010 read cleared PCM IRQ and reported revision bit only');
+  assert.equal(mapper.irqEnabled, true);
+  assert.equal(mapper.irqPending, false, 'IRQ handler acknowledged pending flag');
+
+  // Final mapper state: mode 3 with ROM banks 0/2/3 in $8000-$DFFF and bank 7 at $E000.
+  assert.equal(mapper.prgMode, 3);
+  assert.equal(mapper.prgBankFor(0x8000), 0);
+  assert.equal(mapper.prgBankFor(0xa000), 2);
+  assert.equal(mapper.prgBankFor(0xc000), 3);
+  assert.equal(mapper.prgBankFor(0xe000), 7);
+  assert.equal(mapper.prgMode, 3);
+  assert.deepEqual(Array.from(mapper.ntMap), [0, 0, 0, 0]);
+  assert.equal(mapper.exramMode, 1, 'extended attribute mode active');
+  assert.equal(mapper.splitEnabled, true);
+  assert.equal(mapper.splitRight, true);
+  assert.equal(mapper.splitThreshold, 16);
+  assert.equal(mapper.splitScroll, 0);
+  assert.equal(mapper.splitBank, 3);
+  assert.equal(mapper.highChr, 0);
+  assert.equal(mapper.exram[16], 1, 'split nametable region contains tile 1');
+  assert.equal(mapper.exram[0x3c0], 0, 'split attribute table zeroed to palette 0');
+  // PRG-RAM contents persisted in the cartridge buffer.
+  assert.equal(cartridge.prgRam[5 * 0x2000], 0x5a, 'PRG-RAM bank 5 $6000');
+  assert.equal(cartridge.prgRam[5 * 0x2000 + 0x1fff], 0xa5, 'PRG-RAM bank 5 $7FFF');
+  assert.equal(cartridge.prgRam[6 * 0x2000], 0, 'PRG-RAM bank 6 is separate');
+  assert.equal(cartridge.prgRam[2 * 0x2000], 0x69, 'PRG-RAM bank 2 written through $8000 window');
+
+  // Framebuffer: left half extended attributes from ExRAM (palette = row & 3,
+  // CHR 4 KiB bank = col & 3); right half vertical split using CHR bank 3 tile 1.
+  const fb = sys.ppu.framebuffer;
+  assert.deepEqual(pixelAt(fb, 4, 4), rgb(WHITE), 'row 0 col 0: palette 0, bank 0 colour 1');
+  assert.deepEqual(pixelAt(fb, 12, 4), rgb(RED), 'row 0 col 1: palette 0, bank 1 colour 2');
+  assert.deepEqual(pixelAt(fb, 20, 4), rgb(BLUE), 'row 0 col 2: palette 0, bank 2 colour 3');
+  assert.deepEqual(pixelAt(fb, 4, 12), rgb(GREEN), 'row 1 col 0: palette 1, bank 0 colour 1');
+  assert.deepEqual(pixelAt(fb, 4, 20), rgb(0x21), 'row 2 col 0: palette 2, bank 0 colour 1');
+  assert.deepEqual(pixelAt(fb, 4, 28), rgb(RED), 'row 3 col 0: palette 3, bank 0 colour 1');
+  assert.deepEqual(pixelAt(fb, 132, 4), rgb(BLUE), 'right split col 16 row 0: bank 3 tile 1 palette 0 colour 3');
+  assert.deepEqual(pixelAt(fb, 132, 12), rgb(BLUE), 'right split col 16 row 1');
+  assert.deepEqual(pixelAt(fb, 132, 20), rgb(BLUE), 'right split col 16 row 2');
+  assert.deepEqual(pixelAt(fb, 252, 28), rgb(BLUE), 'right split last tile col 31');
+  assert.deepEqual(pixelAt(fb, 127, 4), rgb(BLUE), 'left col 15 row 0: bank 3 colour 3');
 });

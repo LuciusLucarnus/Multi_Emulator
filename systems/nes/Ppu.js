@@ -307,19 +307,42 @@ export class Ppu {
     this.palette[this.paletteIndex(address)] = value & 0x3f;
   }
 
+  /** Read a nametable/attribute byte, routing through mapper substitutions when present. */
+  readNametable(address, context = {}) {
+    if (this.mapper && typeof this.mapper.ppuReadNametable === 'function') {
+      return this.mapper.ppuReadNametable(address, context) & 0xff;
+    }
+    return this.vram[this.ntIndex(address)];
+  }
+
+  /** Write a nametable/attribute byte, routing through mapper mappings when present. */
+  writeNametable(address, value, context = {}) {
+    if (this.mapper && typeof this.mapper.ppuWriteNametable === 'function') {
+      this.mapper.ppuWriteNametable(address, value, context);
+      return;
+    }
+    this.vram[this.ntIndex(address)] = value & 0xff;
+  }
+
   ppuBusRead(address) {
     address &= 0x3fff;
-    if (address < 0x2000) return this.mapper ? this.mapper.ppuRead(address) : 0;
-    if (address < 0x3f00) return this.vram[this.ntIndex(address)];
+    if (address < 0x2000) return this.mapper ? this.mapper.ppuRead(address, { rendering: false, sprite: false }) : 0;
+    if (address < 0x3f00) {
+      return this.readNametable(address, {
+        rendering: false,
+        sprite: false,
+        attribute: (address & 0x03ff) >= 0x03c0,
+      });
+    }
     return this.paletteRead(address);
   }
 
   ppuBusWrite(address, value) {
     address &= 0x3fff;
     if (address < 0x2000) {
-      if (this.mapper) this.mapper.ppuWrite(address, value);
+      if (this.mapper) this.mapper.ppuWrite(address, value, { rendering: false, sprite: false });
     } else if (address < 0x3f00) {
-      this.vram[this.ntIndex(address)] = value & 0xff;
+      this.writeNametable(address, value & 0xff, { rendering: false, sprite: false });
     } else {
       this.paletteWrite(address, value);
     }
@@ -345,6 +368,7 @@ export class Ppu {
         this.w = 0;
         this.openBus = result;
         this.updateNmi();
+        if (this.mapper && typeof this.mapper.onPpuStatusRead === 'function') this.mapper.onPpuStatusRead(result);
         return result;
       }
       case 4: {
@@ -490,7 +514,31 @@ export class Ppu {
     for (let i = 0; i < count; i++) this.tick();
   }
 
+  /** Fetch context for a background nametable/attribute/pattern access. */
+  backgroundFetchContext(dot, attribute = false) {
+    const prefetch = dot >= 321;
+    let scanline = this.scanline;
+    if (prefetch) {
+      scanline = this.scanline + 1;
+      if (scanline >= 240) scanline = 0;
+    }
+    // The PPU fetches two tiles ahead: visible dots 1-8 fetch screen tile 2,
+    // while the last two visible fetches (dots 241-256) fetch tiles 32/33.
+    const tileColumn = prefetch ? (dot - 321) >> 3 : ((dot - 1) >> 3) + 2;
+    return {
+      rendering: true,
+      sprite: false,
+      attribute,
+      scanline,
+      tileColumn,
+      dot,
+    };
+  }
+
   tick() {
+    if (this.dot === 0 && this.mapper && typeof this.mapper.onPpuScanline === 'function') {
+      this.mapper.onPpuScanline(this.scanline);
+    }
     const preRender = this.timing.scanlinesPerFrame - 1;
     const visible = this.scanline < 240;
     const pre = this.scanline === preRender;
@@ -579,18 +627,22 @@ export class Ppu {
     const bgPattern = (this.ctrl & 0x10) ? 0x1000 : 0;
 
     if (phase === 1) {
-      this.fetchTileId = this.vram[this.ntIndex(0x2000 | (this.v & 0x0fff))];
+      this.fetchTileId = this.readNametable(0x2000 | (this.v & 0x0fff), this.backgroundFetchContext(dot, false));
     } else if (phase === 3) {
       const attrAddress = 0x23c0 | (this.v & 0x0c00) | ((this.v >> 4) & 0x38) | ((this.v >> 2) & 0x07);
-      const attr = this.vram[this.ntIndex(attrAddress)];
+      const attr = this.readNametable(attrAddress, this.backgroundFetchContext(dot, true));
       const shift = ((this.v >> 4) & 4) | (this.v & 2);
       this.fetchAttrPal = (attr >> shift) & 3;
     } else if (phase === 5) {
       const address = bgPattern + this.fetchTileId * 16 + fineY;
-      this.fetchTileLow = this.mapper ? this.mapper.ppuRead(address) & 0xff : 0;
+      this.fetchTileLow = this.mapper
+        ? this.mapper.ppuRead(address, this.backgroundFetchContext(dot, false)) & 0xff
+        : 0;
     } else if (phase === 7) {
       const address = bgPattern + this.fetchTileId * 16 + fineY + 8;
-      this.fetchTileHigh = this.mapper ? this.mapper.ppuRead(address) & 0xff : 0;
+      this.fetchTileHigh = this.mapper
+        ? this.mapper.ppuRead(address, this.backgroundFetchContext(dot, false)) & 0xff
+        : 0;
     } else if (phase === 0) {
       this.incrementCoarseX();
     }
@@ -700,9 +752,9 @@ export class Ppu {
       slot.lowAddr = address & 0x1fff;
       slot.highAddr = (address + 8) & 0x1fff;
     } else if (phase === 4) {
-      slot.low = this.mapper ? this.mapper.ppuRead(slot.lowAddr) & 0xff : 0;
+      slot.low = this.mapper ? this.mapper.ppuRead(slot.lowAddr, { rendering: true, sprite: true }) & 0xff : 0;
     } else if (phase === 5) {
-      slot.high = this.mapper ? this.mapper.ppuRead(slot.highAddr) & 0xff : 0;
+      slot.high = this.mapper ? this.mapper.ppuRead(slot.highAddr, { rendering: true, sprite: true }) & 0xff : 0;
     }
   }
 

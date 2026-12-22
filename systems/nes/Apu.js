@@ -9,12 +9,19 @@
  * - frame sequencer ($4017, exact 4-step / 5-step event schedule, frame IRQ)
  * - status register ($4015) and a downsampled mono sample buffer
  *
- * Mixing uses the common nonlinear approximations for pulse and TND (with the
- * DMC level included in the TND term).
+ * Mixing uses the Nesdev nonlinear formulas for pulse and TND (with the DMC
+ * level included in the TND term), without the analog high-/low-pass filters.
  *
- * Known simplifications: the 3/4 CPU cycle delay after a $4017 write before the
- * sequencer resets is modelled as an immediate reset, and DMC DMA stalls (1-4
- * cycles per fetched byte) are not emulated.
+ * Frame counter writes take effect after the hardware reset delay (3 or 4 CPU
+ * cycles, depending on APU phase); the 4-step frame IRQ flag pulses across
+ * the final three CPU cycles and reading $4015 clears only the frame flag.
+ * DMC fetches go through a scheduled DMA transaction (load/reload alignment),
+ * not through a synchronous memory read, and expose their CPU stall cycles.
+ *
+ * Known simplifications: CPU bus cycles are not exposed to the APU, so DMC
+ * halt alignment uses CPU cycle parity rather than the exact CPU read/write
+ * cycle type, and DMC DMA/OAM DMA overlap and register-conflict side effects
+ * are not modelled.
  */
 import { Clock, Timer } from '../../core/Clock.js';
 import { NTSC_TIMING } from './Timing.js';
@@ -41,26 +48,36 @@ export const NOISE_PERIOD_TABLE = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380
 /** NTSC DMC playback rate periods in CPU cycles. */
 export const DMC_RATE_TABLE = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
 
-// Frame sequencer event times (CPU cycles from the start of a sequence).
+// Frame sequencer nominal event times (CPU cycles from the start of a
+// sequencer run, as listed by Nesdev). Writes to $4017 shift the first step
+// by the 3/4-cycle reset delay plus the APU phase alignment below.
 export const FRAME_SEQUENCER_4_STEP = Object.freeze([7457, 14913, 22371, 29829]);
 export const FRAME_SEQUENCER_4_STEP_PERIOD = 29830;
 export const FRAME_SEQUENCER_5_STEP = Object.freeze([7457, 14913, 22371, 37281]);
 export const FRAME_SEQUENCER_5_STEP_PERIOD = 37282;
 
-const FRAME_EVENTS = {
-  mode4: [
-    { at: 7457, quarter: true, half: false, irq: false },
-    { at: 14913, quarter: true, half: true, irq: false },
-    { at: 22371, quarter: true, half: false, irq: false },
-    { at: 29829, quarter: true, half: true, irq: true },
-  ],
-  mode5: [
-    { at: 7457, quarter: true, half: false, irq: false },
-    { at: 14913, quarter: true, half: true, irq: false },
-    { at: 22371, quarter: true, half: false, irq: false },
-    { at: 37281, quarter: true, half: true, irq: false },
-  ],
-};
+// Event-to-event intervals starting at step 1. The 4-step sequence sums to
+// 29830 CPU cycles, the 5-step sequence to 37282 (NTSC timing).
+const FRAME_INTERVALS_4 = [7456, 7458, 7458, 7458];
+const FRAME_INTERVALS_5 = [7456, 7458, 7456, 7454, 7458];
+
+/**
+ * Nesdev nonlinear APU mixer, exposed for tests and callers. The optional
+ * sixth argument is an external 8-bit PCM channel (MMC5 $5011) added to the
+ * TND term with the same full-scale weight as the 7-bit DMC level.
+ */
+export function mixChannels(pulse1, pulse2, triangle, noise, dmc, pcm = 0) {
+  const pulse = pulse1 + pulse2;
+  const pulseOut = pulse === 0 ? 0 : 95.88 / (8128 / pulse + 100);
+  const tnd = triangle / 8227 + noise / 12241 + dmc / 22638 + ((pcm & 0xff) / 255) * (127 / 22638);
+  const tndOut = tnd === 0 ? 0 : 159.79 / (1 / tnd + 100);
+  return pulseOut + tndOut;
+}
+
+export const MIXER_PULSE_SCALE = 8128;
+export const MIXER_TND_TRIANGLE_SCALE = 8227;
+export const MIXER_TND_NOISE_SCALE = 12241;
+export const MIXER_TND_DMC_SCALE = 22638;
 
 function setTimerPeriod(timer, period) {
   timer.period = period;
@@ -543,6 +560,15 @@ export class DmcChannel {
     this.shiftRegister = 0;
     this.bitsRemaining = 0;
     this.irqFlag = false;
+    // DMC memory-reader DMA transaction. Load DMAs (after $4015) and reload
+    // DMAs (after the output unit empties the buffer) schedule separately.
+    this.dmaPending = false;
+    this.dmaType = null;
+    this.dmaReadyAt = null;
+    this.dmaActive = false;
+    this.dmaFetchAt = null;
+    this.lastDmaCycles = 0;
+    this.dmaStallCyclesTotal = 0;
     this.timer.period = DMC_RATE_TABLE[0];
     this.timer.elapsed = 0;
   }
@@ -576,17 +602,24 @@ export class DmcChannel {
     }
   }
 
+  cancelDma() {
+    this.dmaPending = false;
+    this.dmaType = null;
+    this.dmaReadyAt = null;
+    this.dmaActive = false;
+    this.dmaFetchAt = null;
+  }
+
   setEnabled(enabled) {
     if (!enabled) {
       this.enabled = false;
       this.bytesRemaining = 0;
+      this.cancelDma();
       return;
     }
     this.enabled = true;
-    if (this.bytesRemaining === 0) {
-      this.restartSample();
-      this.fillBuffer();
-    }
+    if (this.bytesRemaining === 0) this.restartSample();
+    this.requestBufferFetch('load');
   }
 
   restartSample() {
@@ -598,9 +631,57 @@ export class DmcChannel {
     return this.apu.readMemory ? this.apu.readMemory(addr) & 0xff : 0;
   }
 
-  /** Memory reader: fill the 1-byte sample buffer if it is empty and bytes remain. */
+  /** Queue a DMC DMA fetch when the sample buffer is empty and bytes remain. */
+  requestBufferFetch(type = 'reload') {
+    if (!this.enabled || this.bufferValid || this.bytesRemaining === 0) return false;
+    if (this.dmaPending || this.dmaActive) return false;
+    const now = this.apu.clock.cycles;
+    let readyAt;
+    if (type === 'load') {
+      // The load DMA tries to halt on a get cycle during the 2nd APU cycle
+      // after the $4015 write: 3 or 4 CPU cycles later, landing on get.
+      const delay = (now & 1) === 0 ? 4 : 3;
+      readyAt = now + delay;
+    } else {
+      // Reload DMAs wait for the next put cycle before starting the halt.
+      readyAt = now + ((now & 1) === 0 ? 1 : 2);
+    }
+    this.dmaPending = true;
+    this.dmaType = type;
+    this.dmaReadyAt = readyAt;
+    this.dmaActive = false;
+    this.dmaFetchAt = null;
+    return true;
+  }
+
+  /** Compatibility helper: request a refill instead of reading synchronously. */
   fillBuffer() {
-    if (this.bufferValid || this.bytesRemaining === 0) return;
+    return this.requestBufferFetch('reload');
+  }
+
+  /** Start the halt/dummy/alignment/get transaction at its scheduled cycle. */
+  startDma(at) {
+    this.dmaPending = false;
+    this.dmaType = null;
+    this.dmaReadyAt = null;
+    this.dmaActive = true;
+    // Get cycles are even CPU cycles in this model. A halt on a get cycle
+    // needs halt + dummy + get (3 cycles); a halt on a put cycle needs an
+    // extra alignment cycle before the get (4 cycles).
+    const getCycle = (at & 1) === 0;
+    const cycles = getCycle ? 3 : 4;
+    this.dmaFetchAt = at + cycles - 1;
+    this.lastDmaCycles = cycles;
+    this.dmaStallCyclesTotal += cycles;
+    this.apu.cpuStallCycles = (this.apu.cpuStallCycles ?? 0) + cycles;
+    return cycles;
+  }
+
+  /** Complete the memory read after the DMA stall cycles have elapsed. */
+  completeDmaFetch() {
+    this.dmaActive = false;
+    this.dmaFetchAt = null;
+    if (!this.enabled || this.bytesRemaining === 0 || this.bufferValid) return false;
     this.sampleBuffer = this.read(this.currentAddress);
     this.bufferValid = true;
     this.currentAddress++;
@@ -613,17 +694,18 @@ export class DmcChannel {
         this.irqFlag = true;
       }
     }
+    return true;
   }
 
   clockTimer() {
-    // Output unit: start a new byte cycle when the shifter is empty.
+    // Output unit: start a new byte cycle when the shifter is empty. It only
+    // checks the 1-byte buffer at timer clocks; a DMA fills it asynchronously.
     if (this.bitsRemaining === 0) {
-      if (!this.bufferValid) this.fillBuffer();
       if (!this.bufferValid) return;
       this.shiftRegister = this.sampleBuffer;
       this.bufferValid = false;
       this.bitsRemaining = 8;
-      this.fillBuffer();
+      if (this.enabled && this.bytesRemaining > 0) this.requestBufferFetch('reload');
     }
 
     if (this.shiftRegister & 1) {
@@ -633,18 +715,6 @@ export class DmcChannel {
     }
     this.shiftRegister >>= 1;
     this.bitsRemaining--;
-
-    // If all eight bits are spent, load the next buffered byte right away so
-    // consecutive bytes play without a gap.
-    if (this.bitsRemaining === 0) {
-      if (!this.bufferValid) this.fillBuffer();
-      if (this.bufferValid) {
-        this.shiftRegister = this.sampleBuffer;
-        this.bufferValid = false;
-        this.bitsRemaining = 8;
-        this.fillBuffer();
-      }
-    }
   }
 
   saveState() {
@@ -663,6 +733,13 @@ export class DmcChannel {
       shiftRegister: this.shiftRegister,
       bitsRemaining: this.bitsRemaining,
       irqFlag: this.irqFlag,
+      dmaPending: this.dmaPending,
+      dmaType: this.dmaType,
+      dmaReadyAt: this.dmaReadyAt,
+      dmaActive: this.dmaActive,
+      dmaFetchAt: this.dmaFetchAt,
+      lastDmaCycles: this.lastDmaCycles,
+      dmaStallCyclesTotal: this.dmaStallCyclesTotal,
       timerPeriod: this.timer.period,
       timerElapsed: this.timer.elapsed,
     };
@@ -671,6 +748,13 @@ export class DmcChannel {
   loadState(state) {
     const { timerPeriod, timerElapsed, ...fields } = state;
     Object.assign(this, fields);
+    this.dmaPending = state.dmaPending ?? false;
+    this.dmaType = state.dmaType ?? null;
+    this.dmaReadyAt = state.dmaReadyAt ?? null;
+    this.dmaActive = state.dmaActive ?? false;
+    this.dmaFetchAt = state.dmaFetchAt ?? null;
+    this.lastDmaCycles = state.lastDmaCycles ?? 0;
+    this.dmaStallCyclesTotal = state.dmaStallCyclesTotal ?? 0;
     this.timer.period = timerPeriod;
     this.timer.elapsed = timerElapsed;
   }
@@ -689,12 +773,19 @@ export class Apu {
     this.clock = new Clock(this.timing.cpuFrequency);
     /** Hook for DMC sample fetches, wired by Nes to the CPU bus. */
     this.readMemory = null;
+    /** CPU stall cycles reported by DMC DMA transactions, consumed by Nes. */
+    this.cpuStallCycles = 0;
+    /** Optional external audio level callback (0..255), wired by Nes for MMC5 PCM. */
+    this.externalAudio = null;
     this.pulse1 = new PulseChannel(this, true);
     this.pulse2 = new PulseChannel(this, false);
     this.triangle = new TriangleChannel(this);
     this.noise = new NoiseChannel(this);
     this.dmc = new DmcChannel(this);
-    this.frameTimer = this.clock.addTimer(FRAME_SEQUENCER_4_STEP[0], () => this.clockFrameSequencer());
+    // The frame sequencer is driven cycle-exactly by Apu.step(), not by a
+    // generic Clock timer, so its 3/4-cycle reset delay and the three-cycle
+    // IRQ window can be scheduled on exact CPU cycles.
+    this.frameTimer = { period: FRAME_SEQUENCER_4_STEP_PERIOD, elapsed: 0 };
     this.sampleTimer = this.clock.addTimer(this.timing.cpuFrequency / this.sampleRate, () => this.pushSample());
     this.sampleBuffer = [];
 
@@ -719,6 +810,14 @@ export class Apu {
     this.frameIrqInhibit = false;
     this.frameIrq = false;
     this.frameStep = 0;
+    this.framePendingValue = null;
+    this.framePendingFireAt = null;
+    this.frameEventAt = null;
+    this.frameIrqPreAt = null;
+    this.frameIrqPostAt = null;
+    this.frameResetAt = 0;
+    this.frameTimerElapsed = 0;
+    this.cpuStallCycles = 0;
     this.sampleBuffer.length = 0;
 
     this.freshPulse(this.pulse1);
@@ -743,10 +842,13 @@ export class Apu {
     setTimerPeriod(this.noise.timer, NOISE_PERIOD_TABLE[0]);
 
     this.dmc.reset();
-    this.frameTimer.period = FRAME_SEQUENCER_4_STEP[0];
+    this.frameTimer.period = FRAME_SEQUENCER_4_STEP_PERIOD;
     this.frameTimer.elapsed = 0;
     this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
     this.sampleTimer.elapsed = 0;
+    // Power-on acts like a 4-step sequence anchored one cycle past reset so
+    // its nominal schedule starts at 7457/14913/22371/29829.
+    this.resetFrameSequencer(1, false, { enablePreIrq: false });
   }
 
   /** True when the APU asserts the CPU IRQ line. */
@@ -754,9 +856,74 @@ export class Apu {
     return (this.frameIrq && !this.frameIrqInhibit) || this.dmc.irqFlag;
   }
 
-  /** Advance the APU by a number of CPU cycles. */
+  /** Consume and return CPU stall cycles raised by DMC DMA since the last call. */
+  takeCpuStallCycles() {
+    const stalls = this.cpuStallCycles;
+    this.cpuStallCycles = 0;
+    return stalls;
+  }
+
+  /** Advance the APU by a number of CPU cycles, processing exact events. */
   step(cycles) {
-    if (cycles > 0) this.clock.tick(cycles);
+    if (!(cycles > 0)) return;
+    let remaining = cycles;
+    let guard = 0;
+    while (remaining > 0) {
+      const now = this.clock.cycles;
+      const target = now + remaining;
+      let next = target;
+      const consider = (time) => {
+        if (Number.isFinite(time) && time > now && time < next) next = time;
+      };
+      consider(this.framePendingFireAt);
+      consider(this.frameEventAt);
+      consider(this.frameIrqPreAt);
+      consider(this.frameIrqPostAt);
+      if (this.dmc.dmaPending) consider(this.dmc.dmaReadyAt);
+      if (this.dmc.dmaActive) consider(this.dmc.dmaFetchAt);
+      // Split long steps at the DMC timer so its callback sees the exact cycle.
+      if (this.dmc.timer.enabled) {
+        let due = this.dmc.timer.period - this.dmc.timer.elapsed;
+        if (due <= 0) due = this.dmc.timer.period;
+        consider(now + due);
+      }
+
+      const delta = next - now;
+      if (!(delta > 0)) break;
+      this.clock.tick(delta);
+      remaining -= delta;
+      const t = this.clock.cycles;
+
+      if (Number.isFinite(this.framePendingFireAt) && this.framePendingFireAt <= t) {
+        const value = this.framePendingValue;
+        this.framePendingValue = null;
+        this.framePendingFireAt = null;
+        this.resetFrameSequencer(t, (value & 0x80) !== 0, { enablePreIrq: true });
+      }
+
+      if (this.dmc.dmaPending && this.dmc.dmaReadyAt <= t) {
+        this.dmc.startDma(this.dmc.dmaReadyAt);
+      }
+      if (this.dmc.dmaActive && this.dmc.dmaFetchAt <= t) {
+        this.dmc.completeDmaFetch();
+      }
+
+      if (Number.isFinite(this.frameIrqPreAt) && this.frameIrqPreAt <= t) {
+        if (!this.frameMode5 && !this.frameIrqInhibit) this.frameIrq = true;
+        this.frameIrqPreAt = null;
+      }
+      if (Number.isFinite(this.frameEventAt) && this.frameEventAt <= t) {
+        this.processFrameEvent(this.frameEventAt);
+      }
+      if (Number.isFinite(this.frameIrqPostAt) && this.frameIrqPostAt <= t) {
+        if (!this.frameMode5 && !this.frameIrqInhibit) this.frameIrq = true;
+        this.frameIrqPostAt = null;
+      }
+
+      this.frameTimerElapsed = Math.max(0, this.clock.cycles - this.frameResetAt);
+      this.frameTimer.elapsed = this.frameTimerElapsed;
+      if (++guard > cycles * 8 + 1000) break;
+    }
   }
 
   writeReg(address, value) {
@@ -807,41 +974,68 @@ export class Apu {
   }
 
   writeFrameCounter(value) {
-    this.frameMode5 = (value & 0x80) !== 0;
+    // Interrupt inhibit takes effect immediately; mode and sequencer reset
+    // are applied 3 or 4 CPU cycles later (APU phase alignment).
     this.frameIrqInhibit = (value & 0x40) !== 0;
     if (this.frameIrqInhibit) this.frameIrq = false;
+    const now = this.clock.cycles;
+    this.framePendingValue = value & 0xff;
+    this.framePendingFireAt = now + ((now & 1) === 0 ? 3 : 4);
+  }
+
+  resetFrameSequencer(resetTime, mode5, { enablePreIrq = true } = {}) {
+    this.frameMode5 = !!mode5;
     this.frameStep = 0;
-    this.frameTimer.period = FRAME_SEQUENCER_4_STEP[0];
+    this.frameResetAt = resetTime;
+    this.frameEventAt = resetTime + 7456;
+    this.frameIrqPostAt = null;
+    this.frameIrqPreAt = !this.frameMode5 && enablePreIrq ? resetTime + 29827 : null;
+    this.frameTimer.period = this.frameMode5 ? FRAME_SEQUENCER_5_STEP_PERIOD : FRAME_SEQUENCER_4_STEP_PERIOD;
     this.frameTimer.elapsed = 0;
+    this.frameTimerElapsed = 0;
     if (this.frameMode5) {
-      // In 5-step mode the write immediately clocks quarter + half frame.
+      // Writing bit 7 set clocks quarter + half frame once after the reset.
       this.clockQuarterFrame();
       this.clockHalfFrame();
     }
   }
 
-  clockFrameSequencer() {
-    const events = this.frameMode5 ? FRAME_EVENTS.mode5 : FRAME_EVENTS.mode4;
-    const index = this.frameStep;
-    const event = events[index];
-    if (!event) {
-      this.frameStep = 0;
-      this.frameTimer.period = events[0].at;
-      return;
+  processFrameEvent(at) {
+    const mode5 = this.frameMode5;
+    const step = this.frameStep;
+    if (mode5) {
+      if (step === 0) {
+        this.clockQuarterFrame();
+      } else if (step === 1) {
+        this.clockQuarterFrame();
+        this.clockHalfFrame();
+      } else if (step === 2) {
+        this.clockQuarterFrame();
+      } else if (step === 4) {
+        this.clockQuarterFrame();
+        this.clockHalfFrame();
+      }
+    } else if (step === 0) {
+      this.clockQuarterFrame();
+    } else if (step === 1) {
+      this.clockQuarterFrame();
+      this.clockHalfFrame();
+    } else if (step === 2) {
+      this.clockQuarterFrame();
+    } else if (step === 3) {
+      this.clockQuarterFrame();
+      this.clockHalfFrame();
+      if (!this.frameIrqInhibit) this.frameIrq = true;
+      this.frameIrqPostAt = at + 1;
+      this.frameIrqPreAt = at + FRAME_SEQUENCER_4_STEP_PERIOD - 1;
     }
-    if (event.quarter) this.clockQuarterFrame();
-    if (event.half) this.clockHalfFrame();
-    if (event.irq && !this.frameIrqInhibit) this.frameIrq = true;
+    const intervals = mode5 ? FRAME_INTERVALS_5 : FRAME_INTERVALS_4;
+    this.frameEventAt = at + intervals[step];
+    this.frameStep = (step + 1) % intervals.length;
+  }
 
-    const next = events[index + 1];
-    if (next) {
-      this.frameStep = index + 1;
-      this.frameTimer.period = next.at - event.at;
-    } else {
-      const period = this.frameMode5 ? FRAME_SEQUENCER_5_STEP_PERIOD : FRAME_SEQUENCER_4_STEP_PERIOD;
-      this.frameStep = 0;
-      this.frameTimer.period = period + events[0].at - event.at;
-    }
+  clockFrameSequencer() {
+    this.processFrameEvent(this.clock.cycles);
   }
 
   clockQuarterFrame() {
@@ -862,11 +1056,15 @@ export class Apu {
 
   /** Current mixed output, roughly 0..1. */
   mix() {
-    const pulse = this.pulse1.output + this.pulse2.output;
-    const pulseOut = pulse === 0 ? 0 : 95.88 / (8128 / pulse + 100);
-    const tnd = this.triangle.output / 8227 + this.noise.output / 12241 + this.dmc.output / 22638;
-    const tndOut = tnd === 0 ? 0 : 159.79 / (1 / tnd + 100);
-    return pulseOut + tndOut;
+    const pcm = typeof this.externalAudio === 'function' ? this.externalAudio() : 0;
+    return mixChannels(
+      this.pulse1.output,
+      this.pulse2.output,
+      this.triangle.output,
+      this.noise.output,
+      this.dmc.output,
+      pcm,
+    );
   }
 
   pushSample() {
@@ -890,9 +1088,16 @@ export class Apu {
       frameIrqInhibit: this.frameIrqInhibit,
       frameIrq: this.frameIrq,
       frameStep: this.frameStep,
-      frameTimerElapsed: this.frameTimer.elapsed,
+      framePendingValue: this.framePendingValue,
+      framePendingFireAt: this.framePendingFireAt,
+      frameEventAt: this.frameEventAt,
+      frameIrqPreAt: this.frameIrqPreAt,
+      frameIrqPostAt: this.frameIrqPostAt,
+      frameResetAt: this.frameResetAt,
+      frameTimerElapsed: Math.max(0, this.clock.cycles - this.frameResetAt),
       frameTimerPeriod: this.frameTimer.period,
       sampleTimerElapsed: this.sampleTimer.elapsed,
+      cpuStallCycles: this.cpuStallCycles,
       pulse1: this.pulse1.saveState(),
       pulse2: this.pulse2.saveState(),
       triangle: this.triangle.saveState(),
@@ -907,15 +1112,34 @@ export class Apu {
     this.frameIrqInhibit = state.frameIrqInhibit;
     this.frameIrq = state.frameIrq;
     this.frameStep = state.frameStep;
-    this.frameTimer.elapsed = state.frameTimerElapsed;
-    this.frameTimer.period = state.frameTimerPeriod ?? FRAME_SEQUENCER_4_STEP[0];
+    this.frameTimerElapsed = state.frameTimerElapsed ?? 0;
+    this.frameTimer.period = state.frameTimerPeriod ?? FRAME_SEQUENCER_4_STEP_PERIOD;
+    this.frameTimer.elapsed = this.frameTimerElapsed;
     this.sampleTimer.elapsed = state.sampleTimerElapsed;
     this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
+    this.cpuStallCycles = state.cpuStallCycles ?? 0;
     this.pulse1.loadState(state.pulse1);
     this.pulse2.loadState(state.pulse2);
     this.triangle.loadState(state.triangle);
     this.noise.loadState(state.noise);
     if (state.dmc) this.dmc.loadState(state.dmc);
+
+    if (Number.isFinite(state.frameEventAt)) {
+      this.framePendingValue = state.framePendingValue ?? null;
+      this.framePendingFireAt = state.framePendingFireAt ?? null;
+      this.frameEventAt = state.frameEventAt;
+      this.frameIrqPreAt = state.frameIrqPreAt ?? null;
+      this.frameIrqPostAt = state.frameIrqPostAt ?? null;
+      this.frameResetAt = state.frameResetAt ?? this.clock.cycles;
+    } else {
+      // Legacy save state without the cycle-exact frame schedule: restart
+      // the sequencer at the saved position instead of dropping events.
+      this.framePendingValue = null;
+      this.framePendingFireAt = null;
+      this.frameResetAt = this.clock.cycles;
+      this.resetFrameSequencer(this.clock.cycles, this.frameMode5, { enablePreIrq: false });
+      this.frameStep = Math.min(state.frameStep ?? 0, this.frameMode5 ? 4 : 3);
+    }
     this.sampleBuffer.length = 0;
   }
 }

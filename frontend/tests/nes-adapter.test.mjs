@@ -104,7 +104,7 @@ test('createCore returns a real NES core for an iNES ROM and rejects bad ROMs', 
 
   assert.throws(() => new NesAdapter({ system: NES, rom: new Uint8Array([1, 2, 3]) }), /Unknown ROM format/);
   assert.throws(() => new NesAdapter({ system: NES }), /needs an iNES ROM/);
-  await assert.rejects(() => createCore({ system: NES, rom: makeInesRom({ mapper: 5 }) }), /mapper 5 is not supported/);
+  await assert.rejects(() => createCore({ system: NES, rom: makeInesRom({ mapper: 6 }) }), /mapper 6 is not supported/);
   // Custom sample rate is honoured.
   const custom = new NesAdapter({ system: NES, rom: DEMO_ROM, sampleRate: 48000 });
   assert.equal(custom.getAudioSampleRate(), 48000);
