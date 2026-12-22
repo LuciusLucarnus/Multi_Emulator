@@ -838,4 +838,29 @@ void CPU::serialize(StateIO& s) {
     s.value(stop_wait);
 }
 
+void CPU::deserialize_legacy(StateIO& s, int layout) {
+    s.value(a);
+    s.value(f);
+    s.value(b);
+    s.value(c);
+    s.value(d);
+    s.value(e);
+    s.value(h);
+    s.value(l);
+    s.value(sp);
+    s.value(pc);
+    s.boolean(ime);
+    s.boolean(ei_pending);
+    s.boolean(halted);
+    s.boolean(halt_bug);
+    s.boolean(locked);
+    if (layout == 4) {
+        s.boolean(stop_halt);
+        s.value(stop_wait);
+    } else {
+        stop_halt = false;
+        stop_wait = 0;
+    }
+}
+
 }  // namespace polycore::gb

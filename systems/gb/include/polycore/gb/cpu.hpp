@@ -84,6 +84,8 @@ public:
     }
 
     void serialize(StateIO& s);
+    // Loads the CPU part of save-state layouts 1/2/31-33/4.
+    void deserialize_legacy(StateIO& s, int layout);
 
 private:
     GBBus& bus_;

@@ -245,6 +245,9 @@ private:
     uint8_t hdma5_status() const;
     void apply_sgb_frame();
     void serialize(StateIO& s);
+    // Reads the whole body of an old save-state layout (v1-v4) into the
+    // current machine members. Layouts: 1, 2, 31/32/33 (v3 variants), 4.
+    void deserialize_legacy(StateIO& s, int layout);
     static uint32_t state_checksum(const uint8_t* data, size_t len);
 };
 

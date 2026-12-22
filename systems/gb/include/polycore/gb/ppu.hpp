@@ -109,6 +109,8 @@ public:
     bool dmg_glitch_frame() const { return dmg_render_glitch_ != 0; }
 
     void serialize(StateIO& s);
+    // Loads PPU state from old layouts 1/2/31-33/4 (round 1-8 formats).
+    void deserialize_legacy(StateIO& s, int layout);
 
 private:
     IrqSink* irq_;

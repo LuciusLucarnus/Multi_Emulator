@@ -948,15 +948,15 @@ GB_TEST(system_rom_file_loading_and_reset) {
     CHECK(!error.empty());
     CHECK(!gb.loaded());
 
-    // Unsupported cartridge type (MBC6, 0x20) is rejected with a hex type
-    std::vector<uint8_t> mbc6(32768, 0xFF);
-    mbc6[0x147] = 0x20;
-    mbc6[0x148] = 0x00;
-    mbc6[0x149] = 0x00;
+    // Unsupported cartridge type (0x21) is rejected with a hex type
+    std::vector<uint8_t> badtype(32768, 0xFF);
+    badtype[0x147] = 0x21;
+    badtype[0x148] = 0x00;
+    badtype[0x149] = 0x00;
     error.clear();
-    CHECK(!gb.load_rom(mbc6, &error));
+    CHECK(!gb.load_rom(badtype, &error));
     CHECK(error.find("unsupported") != std::string::npos);
-    CHECK(error.find("0x20") != std::string::npos);
+    CHECK(error.find("0x21") != std::string::npos);
 
     CHECK(gb.load_rom(rom, &error));
     gb.write(0xC000, 0x42);
@@ -2025,15 +2025,14 @@ GB_TEST(system_save_state_version_5_and_serial_roundtrip) {
     CHECK(state.size() > 8);
     CHECK_EQ(int(state[4]), 5);  // PGB1 version 5
 
-    // Versions 1-4 are rejected with a clear message.
+    // A v5 layout relabelled as v1-4 fails the checksum before any legacy
+    // conversion and leaves the machine state unchanged.
     for (uint32_t old_version = 1; old_version <= 4; ++old_version) {
         std::vector<uint8_t> old = state;
         old[4] = uint8_t(old_version);
         error.clear();
         CHECK(!gb.load_state(old, &error));
-        const std::string expected = "save-state version " + std::to_string(old_version);
-        CHECK(error.find(expected) != std::string::npos);
-        CHECK(error.find("current version 5") != std::string::npos);
+        CHECK(error.find("checksum mismatch") != std::string::npos);
         CHECK(gb.save_state() == state);
     }
 

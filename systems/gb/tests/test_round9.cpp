@@ -1244,9 +1244,9 @@ GB_TEST(system_adapter_round9_api) {
             gb_save_state(core, blob.data(), blob.size());
             CHECK_EQ(int(blob[4]), 5);
             std::vector<uint8_t> old = blob;
-            old[4] = 4;
+            old[4] = 4;  // v5 layout relabelled as v4 -> checksum mismatch
             CHECK_EQ(gb_load_state(core, old.data(), old.size()), 0);
-            CHECK(std::string(gb_last_error(core)).find("current version 5") != std::string::npos);
+            CHECK(std::string(gb_last_error(core)).find("checksum mismatch") != std::string::npos);
             CHECK_EQ(gb_load_state(core, blob.data(), blob.size()), 1);
             gb_destroy(core);
         }

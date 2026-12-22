@@ -168,6 +168,7 @@ size_t mapper_max_rom_banks(Mapper mapper) {
         case Mapper::MBC3: return 128;     // 2 MiB
         case Mapper::MBC5: return 512;     // 8 MiB
         case Mapper::MBC7: return 128;     // 2 MiB (7-bit ROM bank)
+        case Mapper::MBC6: return 64;      // 1 MiB (7-bit 8 KiB banks)
         case Mapper::HuC1: return 128;     // 2 MiB
         case Mapper::HuC3: return 128;     // 2 MiB
         case Mapper::MMM01: return 64;     // 1 MiB
@@ -185,6 +186,7 @@ size_t mapper_max_ram_bytes(Mapper mapper) {
         case Mapper::MBC3: return 32768;
         case Mapper::MBC5: return 131072;
         case Mapper::MBC7: return 0;  // A000-AFFF is the register window, no cart RAM
+        case Mapper::MBC6: return 32768;  // 4 x 8 KiB (two 4 KiB windows)
         case Mapper::HuC1: return 32768;
         case Mapper::HuC3: return 32768;
         case Mapper::MMM01: return 32768;
@@ -202,6 +204,7 @@ const char* mapper_name(Mapper mapper) {
         case Mapper::MBC3: return "MBC3";
         case Mapper::MBC5: return "MBC5";
         case Mapper::MBC7: return "MBC7";
+        case Mapper::MBC6: return "MBC6";
         case Mapper::HuC1: return "HuC1";
         case Mapper::HuC3: return "HuC3";
         case Mapper::MMM01: return "MMM01";
@@ -294,6 +297,23 @@ void Cartridge::reset_runtime() {
     mbc7_ee_cs_ = false;
     mbc7_ee_clk_ = false;
 
+    mbc6_ram_a_ = 0;
+    mbc6_ram_b_ = 0;
+    mbc6_flash_enable_ = false;
+    mbc6_flash_write_enable_ = false;
+    mbc6_bank_a_ = 0;
+    mbc6_bank_b_ = 0;
+    mbc6_flash_a_ = false;
+    mbc6_flash_b_ = false;
+    mbc6_flash_mode_ = kMbc6ModeArray;
+    mbc6_flash_state_ = 0;
+    mbc6_sector0_protected_ = false;
+    mbc6_prog_page_ = 0;
+    mbc6_prog_count_ = 0;
+    std::memset(mbc6_prog_buf_, 0, sizeof(mbc6_prog_buf_));
+    std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+    std::memset(mbc6_hidden_, 0xFF, sizeof(mbc6_hidden_));
+
     huc1_ir_mode_ = false;
     huc1_ir_led_ = false;
     huc1_ir_light_ = false;
@@ -378,6 +398,7 @@ void Cartridge::unload() {
     header_offset_ = 0;
     rom_.clear();
     ram_.clear();
+    mbc6_flash_.clear();
     rom_banks_ = 0;
     ram_banks_ = 0;
     reset_runtime();
@@ -472,6 +493,11 @@ void Cartridge::parse_header() {
             header_.has_ram = (header_.cart_type == 0x1A || header_.cart_type == 0x1B ||
                                header_.cart_type == 0x1D || header_.cart_type == 0x1E);
             header_.has_battery = (header_.cart_type == 0x1B || header_.cart_type == 0x1E);
+            break;
+        case 0x20:  // MBC6 + RAM + battery (+ 1 MiB flash)
+            mapper_ = Mapper::MBC6;
+            header_.has_ram = true;
+            header_.has_battery = true;
             break;
         case 0x22:  // MBC7 + accelerometer + rumble + EEPROM + battery
             mapper_ = Mapper::MBC7;
@@ -631,6 +657,8 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     size_t ram_bytes = 0;
     if (mapper_ == Mapper::MBC2) {
         ram_bytes = 512;
+    } else if (mapper_ == Mapper::MBC6) {
+        ram_bytes = kMbc6RamSize;  // fixed 32 KiB (4 x 8 KiB)
     } else if (mapper_ == Mapper::MBC7 || mapper_ == Mapper::TAMA5) {
         ram_bytes = 0;  // internal register window / internal 32-byte memory
     } else if (header_.has_ram) {
@@ -657,6 +685,7 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     if (ram_banks_ == 0 && ram_bytes > 0) ram_banks_ = 1;
 
     reset_runtime();
+    if (mapper_ == Mapper::MBC6) mbc6_flash_.assign(kMbc6FlashSize, 0xFF);
     // RAM-only carts (ROM+RAM) have no enable register.
     if (mapper_ == Mapper::RomOnly && !ram_.empty()) ram_enable_ = true;
 
@@ -738,6 +767,9 @@ uint16_t Cartridge::map_high_bank() const {
         case Mapper::MBC7:
             bank = rom_bank_ & 0x7F;
             break;
+        case Mapper::MBC6:
+            bank = mbc6_bank_a_ & 0x7F;
+            break;
         case Mapper::HuC3:
             bank = bank1_ & 0x7F;  // bank 0 is selectable
             break;
@@ -788,6 +820,8 @@ uint8_t Cartridge::ram_bank_selected() const {
         }
         case Mapper::Camera:
             return uint8_t(ram_bank_ & 0x0F);
+        case Mapper::MBC6:
+            return uint8_t(mbc6_ram_a_ & 0x07);
         case Mapper::RomOnly:
         default:
             return 0;
@@ -801,6 +835,10 @@ uint8_t Cartridge::ram_bank_selected() const {
 uint8_t Cartridge::read(uint16_t addr) const {
     if (!loaded_) return 0xFF;
     const uint16_t a = uint16_t(addr & 0x7FFF);
+    if (mapper_ == Mapper::MBC6) {
+        if (a < 0x4000) return a < rom_.size() ? rom_[a] : 0xFF;
+        return mbc6_read_window(a, a >= 0x6000);
+    }
     const uint16_t bank = (a & 0x4000) ? map_high_bank() : map_low_bank();
     const size_t index = (static_cast<size_t>(bank) << 14) | (a & 0x3FFF);
     return index < rom_.size() ? rom_[index] : 0xFF;
@@ -825,6 +863,12 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
     const uint16_t offset = uint16_t(addr & 0x1FFF);
 
     switch (mapper_) {
+        case Mapper::MBC6: {
+            if (!ram_enable_ || ram_.empty()) return 0xFF;
+            const size_t page = (offset < 0x1000) ? (mbc6_ram_a_ & 0x07) : (mbc6_ram_b_ & 0x07);
+            const size_t index = ((page << 12) | (offset & 0x0FFF)) & (ram_.size() - 1);
+            return ram_[index];
+        }
         case Mapper::MBC7: {
             // Both enable gates must be open to reach the register window.
             if (!(mbc7_enable1_ && mbc7_enable2_)) return 0xFF;
@@ -934,6 +978,13 @@ void Cartridge::write_ram(uint16_t addr, uint8_t value) {
     const uint16_t offset = uint16_t(addr & 0x1FFF);
 
     switch (mapper_) {
+        case Mapper::MBC6: {
+            if (!ram_enable_ || ram_.empty()) return;
+            const size_t page = (offset < 0x1000) ? (mbc6_ram_a_ & 0x07) : (mbc6_ram_b_ & 0x07);
+            const size_t index = ((page << 12) | (offset & 0x0FFF)) & (ram_.size() - 1);
+            ram_[index] = value;
+            return;
+        }
         case Mapper::MBC7:
             if (!(mbc7_enable1_ && mbc7_enable2_)) return;
             if (offset >= 0x1000) return;
@@ -1248,6 +1299,31 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             }
             // 0x6000-0x7FFF: unused on MBC5
             break;
+        case Mapper::MBC6:
+            if (a < 0x0400) {
+                ram_enable_ = ((value & 0x0F) == 0x0A);
+            } else if (a < 0x0800) {
+                mbc6_ram_a_ = uint8_t(value & 0x07);
+            } else if (a < 0x0C00) {
+                mbc6_ram_b_ = uint8_t(value & 0x07);
+            } else if (a < 0x1000) {
+                mbc6_flash_enable_ = (value & 0x01) != 0;
+            } else if (a < 0x1400) {
+                mbc6_flash_write_enable_ = (value & 0x01) != 0;
+            } else if (a < 0x2800) {
+                mbc6_bank_a_ = uint8_t(value & 0x7F);
+            } else if (a < 0x3000) {
+                mbc6_flash_a_ = (value & 0x08) != 0;
+            } else if (a < 0x3800) {
+                mbc6_bank_b_ = uint8_t(value & 0x7F);
+            } else if (a < 0x4000) {
+                mbc6_flash_b_ = (value & 0x08) != 0;
+            } else if (a < 0x6000) {
+                if (mbc6_flash_a_ && mbc6_flash_enable_) mbc6_write_flash(a, false, value);
+            } else {
+                if (mbc6_flash_b_ && mbc6_flash_enable_) mbc6_write_flash(a, true, value);
+            }
+            break;
         case Mapper::MBC7:
             if (a < 0x2000) {
                 mbc7_enable1_ = ((value & 0x0F) == 0x0A);
@@ -1278,6 +1354,198 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
 void Cartridge::update_rumble(bool before) {
     const bool after = rumble_active();
     if (after != before && rumble_callback_) rumble_callback_(after);
+}
+
+// ---------------------------------------------------------------------------
+// MBC6: dual ROM/flash windows, 1 MiB flash and 32 KiB RAM
+// ---------------------------------------------------------------------------
+
+uint8_t Cartridge::mbc6_read_window(uint16_t addr, bool window_b) const {
+    const uint8_t bank = uint8_t((window_b ? mbc6_bank_b_ : mbc6_bank_a_) & 0x7F);
+    const uint16_t off = uint16_t(addr & 0x1FFF);
+    if (!(window_b ? mbc6_flash_b_ : mbc6_flash_a_)) {
+        if (rom_.empty()) return 0xFF;
+        const size_t rom8k = rom_.size() / 0x2000u;
+        if (rom8k == 0) return 0xFF;
+        size_t b = size_t(bank) & 0x7F;
+        if ((rom8k & (rom8k - 1)) == 0) b &= rom8k - 1;
+        else b %= rom8k;
+        const size_t index = b * 0x2000u + off;
+        return index < rom_.size() ? rom_[index] : 0xFF;
+    }
+    if (!mbc6_flash_enable_ || mbc6_flash_.empty()) return 0xFF;
+    const size_t flash_offset = (size_t(bank) << 13) | off;
+    if (flash_offset >= mbc6_flash_.size()) return 0xFF;
+    switch (mbc6_flash_mode_) {
+        case kMbc6ModeId:
+            return (flash_offset & 1u) ? 0x81 : 0xC2;  // Macronix MX29F008TC ID
+        case kMbc6ModeStatus:
+            return uint8_t(0x80 | (mbc6_sector0_protected_ ? 0x02 : 0x00));
+        case kMbc6ModeHiddenRead:
+            return mbc6_hidden_[flash_offset & (kMbc6HiddenSize - 1)];
+        default:
+            return mbc6_flash_[flash_offset];
+    }
+}
+
+void Cartridge::mbc6_flash_erase_sector(uint32_t flash_offset) {
+    if (mbc6_flash_.empty()) return;
+    const uint32_t sector = (flash_offset / 0x20000u) & 0x07u;  // 128 KiB sectors
+    if (sector == 0 && (mbc6_sector0_protected_ || !mbc6_flash_write_enable_)) return;
+    const size_t start = size_t(sector) * 0x20000u;
+    if (start + 0x20000u > mbc6_flash_.size()) return;
+    std::fill(mbc6_flash_.begin() + start, mbc6_flash_.begin() + start + 0x20000u, 0xFF);
+}
+
+void Cartridge::mbc6_flash_erase_chip() {
+    if (mbc6_flash_.empty()) return;
+    for (uint32_t sector = 0; sector < 8; ++sector) {
+        if (sector == 0 && (mbc6_sector0_protected_ || !mbc6_flash_write_enable_)) continue;
+        const size_t start = size_t(sector) * 0x20000u;
+        std::fill(mbc6_flash_.begin() + start, mbc6_flash_.begin() + start + 0x20000u, 0xFF);
+    }
+}
+
+void Cartridge::mbc6_flash_commit_program() {
+    const bool hidden = mbc6_flash_mode_ == kMbc6ModeHiddenProgram;
+    if (hidden) {
+        if (mbc6_flash_write_enable_) {
+            for (size_t i = 0; i < 128; ++i) {
+                const size_t target = size_t(mbc6_prog_page_ & 0x80u) + i;
+                if (mbc6_prog_mask_[i] && target < kMbc6HiddenSize) {
+                    mbc6_hidden_[target] &= mbc6_prog_buf_[i];
+                }
+            }
+        }
+    } else if (mbc6_prog_page_ + 128 <= mbc6_flash_.size()) {
+        const uint32_t sector = mbc6_prog_page_ / 0x20000u;
+        const bool allowed = sector != 0 ||
+                             (mbc6_flash_write_enable_ && !mbc6_sector0_protected_);
+        if (allowed) {
+            for (size_t i = 0; i < 128; ++i) {
+                if (mbc6_prog_mask_[i]) {
+                    mbc6_flash_[size_t(mbc6_prog_page_) + i] &= mbc6_prog_buf_[i];
+                }
+            }
+        }
+    }
+    mbc6_flash_mode_ = kMbc6ModeStatus;
+    mbc6_flash_state_ = 0;
+    mbc6_prog_count_ = 0;
+    std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+}
+
+void Cartridge::mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value) {
+    const uint8_t bank = uint8_t((window_b ? mbc6_bank_b_ : mbc6_bank_a_) & 0x7F);
+    const uint16_t off = uint16_t(addr & 0x1FFF);
+    const uint32_t flash_offset = (uint32_t(bank) << 13) | off;
+    if (value == 0xF0) {
+        mbc6_flash_mode_ = kMbc6ModeArray;
+        mbc6_flash_state_ = 0;
+        mbc6_prog_count_ = 0;
+        std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+        return;
+    }
+    if (mbc6_flash_mode_ == kMbc6ModeProgram || mbc6_flash_mode_ == kMbc6ModeHiddenProgram) {
+        if (mbc6_prog_count_ >= 128) {
+            mbc6_flash_commit_program();
+            return;
+        }
+        const bool hidden = mbc6_flash_mode_ == kMbc6ModeHiddenProgram;
+        const uint32_t page = hidden ? (flash_offset & 0x80u) : (flash_offset & ~0x7Fu);
+        const uint16_t index = uint16_t(flash_offset & 0x7Fu);
+        if (mbc6_prog_count_ == 0) {
+            mbc6_prog_page_ = page;
+            std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+        }
+        if (page == mbc6_prog_page_) {
+            mbc6_prog_buf_[index] = value;
+            if (!mbc6_prog_mask_[index]) {
+                mbc6_prog_mask_[index] = true;
+                ++mbc6_prog_count_;
+            }
+        }
+        return;
+    }
+    if (mbc6_flash_mode_ == kMbc6ModeId || mbc6_flash_mode_ == kMbc6ModeStatus ||
+        mbc6_flash_mode_ == kMbc6ModeHiddenRead) {
+        return;  // wait for the 0xF0 exit command
+    }
+    switch (mbc6_flash_state_) {
+        case 0:
+            if (off == 0x1555 && value == 0xAA) mbc6_flash_state_ = 1;
+            break;
+        case 1:
+            if (off == 0x0AAA && value == 0x55) mbc6_flash_state_ = 2;
+            else if (off == 0x1555 && value == 0xAA) mbc6_flash_state_ = 1;
+            else mbc6_flash_state_ = 0;
+            break;
+        case 2:
+            mbc6_flash_state_ = 0;
+            if (off != 0x1555) break;
+            if (value == 0x90) {
+                mbc6_flash_mode_ = kMbc6ModeId;
+            } else if (value == 0xA0) {
+                mbc6_flash_mode_ = kMbc6ModeProgram;
+                mbc6_prog_count_ = 0;
+                mbc6_prog_page_ = 0xFFFFFFFFu;
+                std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+            } else if (value == 0x80) {
+                mbc6_flash_state_ = 3;
+            } else if (value == 0x60) {
+                mbc6_flash_state_ = 5;
+            }
+            break;
+        case 3:
+            mbc6_flash_state_ = (off == 0x1555 && value == 0xAA) ? 4 : 0;
+            break;
+        case 4:
+            mbc6_flash_state_ = (off == 0x0AAA && value == 0x55) ? 6 : 0;
+            break;
+        case 6:
+            mbc6_flash_state_ = 0;
+            if (value == 0x30) {
+                mbc6_flash_erase_sector(flash_offset);
+                mbc6_flash_mode_ = kMbc6ModeStatus;
+            } else if (value == 0x10) {
+                mbc6_flash_erase_chip();
+                mbc6_flash_mode_ = kMbc6ModeStatus;
+            }
+            break;
+        case 5:
+            mbc6_flash_state_ = (off == 0x1555 && value == 0xAA) ? 7 : 0;
+            break;
+        case 7:
+            mbc6_flash_state_ = (off == 0x0AAA && value == 0x55) ? 8 : 0;
+            break;
+        case 8:
+            mbc6_flash_state_ = 0;
+            if (value == 0x04) {
+                if (mbc6_flash_write_enable_) std::memset(mbc6_hidden_, 0xFF, sizeof(mbc6_hidden_));
+                mbc6_flash_mode_ = kMbc6ModeStatus;
+            } else if (value == 0x77) {
+                mbc6_flash_mode_ = kMbc6ModeHiddenRead;
+            } else if (value == 0xE0) {
+                if (mbc6_flash_write_enable_) {
+                    mbc6_flash_mode_ = kMbc6ModeHiddenProgram;
+                    mbc6_prog_count_ = 0;
+                    mbc6_prog_page_ = 0xFFFFFFFFu;
+                    std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+                } else {
+                    mbc6_flash_mode_ = kMbc6ModeStatus;
+                }
+            } else if (value == 0x40) {
+                if (mbc6_flash_write_enable_) mbc6_sector0_protected_ = false;
+                mbc6_flash_mode_ = kMbc6ModeStatus;
+            } else if (value == 0x20) {
+                if (mbc6_flash_write_enable_) mbc6_sector0_protected_ = true;
+                mbc6_flash_mode_ = kMbc6ModeStatus;
+            }
+            break;
+        default:
+            mbc6_flash_state_ = 0;
+            break;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1727,6 +1995,9 @@ size_t Cartridge::save_ram_size() const {
     if (!loaded_) return 0;
     if (mapper_ == Mapper::MBC7) return kMbc7EepromSize;
     if (mapper_ == Mapper::TAMA5) return kTama5MemorySize;
+    if (mapper_ == Mapper::MBC6) {
+        return ram_.size() + kMbc6FlashSize + kMbc6HiddenSize + 1;
+    }
     const bool trailer = header_.has_rtc && mapper_ != Mapper::TAMA5;
     return ram_.size() + (trailer ? kRtcTrailerSize : 0);
 }
@@ -1735,6 +2006,15 @@ std::vector<uint8_t> Cartridge::export_save_ram() {
     if (mapper_ == Mapper::MBC7) return eeprom_bytes();
     if (mapper_ == Mapper::TAMA5) {
         return std::vector<uint8_t>(tama5_mem_, tama5_mem_ + kTama5MemorySize);
+    }
+    if (mapper_ == Mapper::MBC6) {
+        std::vector<uint8_t> out;
+        out.reserve(ram_.size() + kMbc6FlashSize + kMbc6HiddenSize + 1);
+        out.insert(out.end(), ram_.begin(), ram_.end());
+        out.insert(out.end(), mbc6_flash_.begin(), mbc6_flash_.end());
+        out.insert(out.end(), mbc6_hidden_, mbc6_hidden_ + kMbc6HiddenSize);
+        out.push_back(mbc6_sector0_protected_ ? 1 : 0);
+        return out;
     }
     std::vector<uint8_t> out = ram_;
     if (!header_.has_rtc) return out;
@@ -1775,6 +2055,23 @@ bool Cartridge::import_save_ram(const std::vector<uint8_t>& data) {
     }
     if (mapper_ == Mapper::TAMA5) {
         std::memcpy(tama5_mem_, data.data(), kTama5MemorySize);
+        return true;
+    }
+    if (mapper_ == Mapper::MBC6) {
+        const size_t need = ram_.size() + kMbc6FlashSize + kMbc6HiddenSize + 1;
+        if (data.size() != need) return false;
+        size_t pos = 0;
+        std::memcpy(ram_.data(), data.data() + pos, ram_.size());
+        pos += ram_.size();
+        mbc6_flash_.assign(data.begin() + long(pos), data.begin() + long(pos + kMbc6FlashSize));
+        pos += kMbc6FlashSize;
+        std::memcpy(mbc6_hidden_, data.data() + pos, kMbc6HiddenSize);
+        pos += kMbc6HiddenSize;
+        mbc6_sector0_protected_ = (data[pos] & 1) != 0;
+        mbc6_flash_mode_ = kMbc6ModeArray;
+        mbc6_flash_state_ = 0;
+        mbc6_prog_count_ = 0;
+        std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
         return true;
     }
     uint32_t seconds = 0;
@@ -1953,6 +2250,164 @@ void Cartridge::serialize(StateIO& s) {
     s.value(cam_total_);
     s.value(cam_rejections_);
     s.value(cam_last_rejected_);
+
+    // Round 10: MBC6 window registers, flash state machine and flash data.
+    // Written only for MBC6 carts so old non-MBC6 v5 save-states stay valid.
+    if (mapper_ == Mapper::MBC6) {
+        s.value(mbc6_ram_a_);
+        s.value(mbc6_ram_b_);
+        s.boolean(mbc6_flash_enable_);
+        s.boolean(mbc6_flash_write_enable_);
+        s.value(mbc6_bank_a_);
+        s.value(mbc6_bank_b_);
+        s.boolean(mbc6_flash_a_);
+        s.boolean(mbc6_flash_b_);
+        s.value(mbc6_flash_mode_);
+        s.value(mbc6_flash_state_);
+        s.boolean(mbc6_sector0_protected_);
+        s.value(mbc6_prog_page_);
+        s.value(mbc6_prog_count_);
+        s.array(mbc6_prog_buf_);
+        s.array(mbc6_prog_mask_);
+        s.raw(mbc6_hidden_, sizeof(mbc6_hidden_));
+        if (s.reading()) {
+            std::vector<uint8_t> tmp;
+            s.vector(tmp);
+            if (!s.ok()) return;
+            if (tmp.size() != kMbc6FlashSize) {
+                s.fail();
+                return;
+            }
+            mbc6_flash_ = std::move(tmp);
+        } else {
+            s.vector(mbc6_flash_);
+        }
+    }
+}
+
+void Cartridge::deserialize_legacy(StateIO& s, int layout) {
+    // Common mapper registers present in every layout since version 1.
+    s.boolean(ram_enable_);
+    s.value(bank1_);
+    s.value(bank2_);
+    s.value(banking_mode_);
+    s.value(rom_bank_);
+    s.value(ram_bank_);
+    s.value(rtc_latch_prev_);
+    if (layout == 4) {
+        s.boolean(mbc7_enable1_);
+        s.boolean(mbc7_enable2_);
+        s.value(mbc7_x_);
+        s.value(mbc7_y_);
+        s.value(mbc7_eeprom_);
+    } else {
+        mbc7_enable1_ = false;
+        mbc7_enable2_ = false;
+        mbc7_x_ = 0x8000;
+        mbc7_y_ = 0x8000;
+        mbc7_eeprom_ = 0;
+    }
+
+    if (s.reading()) {
+        std::vector<uint8_t> tmp;
+        s.vector(tmp);
+        if (!s.ok()) return;
+        if (tmp.size() != ram_.size()) {
+            s.fail();
+            return;
+        }
+        ram_ = std::move(tmp);
+    } else {
+        s.vector(ram_);
+    }
+    rtc_.serialize(s);
+
+    // Round 9 state did not exist in layouts 1-4: reset to the defaults.
+    mbc7_latched_ = false;
+    mbc7_rumble_ = false;
+    accel_x_ = 0x81D0;
+    accel_y_ = 0x81D0;
+    for (uint16_t& w : mbc7_ee_words_) w = 0xFFFF;
+    mbc7_ee_ewen_ = false;
+    mbc7_ee_addr_ = 0;
+    mbc7_ee_reset_interface();
+    mbc7_ee_cs_ = (mbc7_eeprom_ & 0x80) != 0;
+    mbc7_ee_clk_ = (mbc7_eeprom_ & 0x40) != 0;
+
+    huc1_ir_mode_ = false;
+    huc1_ir_led_ = false;
+    huc1_ir_light_ = false;
+
+    huc3_mode_ = 0;
+    huc3_cmd_ = 0;
+    huc3_arg_ = 0;
+    huc3_result_ = 0;
+    huc3_index_ = 0;
+    std::memset(huc3_regs_, 0, sizeof(huc3_regs_));
+    huc3_rtc_seconds_ = 0;
+    huc3_rtc_base_host_ = host_now();
+    huc3_ir_led_ = false;
+    huc3_ir_light_ = false;
+
+    mmm01_mapped_ = false;
+    mmm01_ram_mask_ = 0;
+    mmm01_bank_low_ = 0;
+    mmm01_bank_mid_ = 0;
+    mmm01_ram_low_ = 0;
+    mmm01_ram_high_ = 0;
+    mmm01_bank_high_ = 0;
+    mmm01_we_disable_ = 0;
+    mmm01_mode_ = 0;
+    mmm01_mask_ = 0;
+    mmm01_mux_ = 0;
+
+    tama5_reg_ = 0;
+    tama5_data_in_low_ = 0;
+    tama5_data_in_high_ = 0;
+    tama5_cmd_high_ = 0;
+    tama5_out_low_ = 0;
+    tama5_out_high_ = 0;
+    tama5_bank_low_ = 1;
+    tama5_bank_high_ = 0;
+    std::memset(tama5_mem_, 0, sizeof(tama5_mem_));
+    std::memset(tama5_rtc_pages_, 0, sizeof(tama5_rtc_pages_));
+    tama5_rtc_regsel_ = 0;
+    tama5_rtc_value_ = 0;
+    tama5_timer_enabled_ = true;
+    tama5_alarm_enabled_ = false;
+    tama5_rtc_base_host_ = host_now();
+    tama5_rtc_seconds_ = tama5_rtc_base_host_;
+    tama5_rejections_ = 0;
+    tama5_last_rejected_ = 0;
+
+    std::memset(cam_regs_, 0, sizeof(cam_regs_));
+    std::memset(cam_latched_, 0, sizeof(cam_latched_));
+    cam_busy_ = false;
+    cam_paused_ = false;
+    cam_remaining_ = 0;
+    cam_total_ = 0;
+    cam_rejections_ = 0;
+    cam_last_rejected_ = 0;
+
+    mbc6_ram_a_ = 0;
+    mbc6_ram_b_ = 0;
+    mbc6_flash_enable_ = false;
+    mbc6_flash_write_enable_ = false;
+    mbc6_bank_a_ = 0;
+    mbc6_bank_b_ = 0;
+    mbc6_flash_a_ = false;
+    mbc6_flash_b_ = false;
+    mbc6_flash_mode_ = kMbc6ModeArray;
+    mbc6_flash_state_ = 0;
+    mbc6_sector0_protected_ = false;
+    mbc6_prog_page_ = 0;
+    mbc6_prog_count_ = 0;
+    std::memset(mbc6_prog_buf_, 0, sizeof(mbc6_prog_buf_));
+    std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+    std::memset(mbc6_hidden_, 0xFF, sizeof(mbc6_hidden_));
+    if (mapper_ == Mapper::MBC6 && mbc6_flash_.empty()) {
+        mbc6_flash_.assign(kMbc6FlashSize, 0xFF);
+    }
 }
 
 }  // namespace polycore::gb

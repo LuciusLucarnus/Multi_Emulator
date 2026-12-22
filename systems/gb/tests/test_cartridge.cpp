@@ -137,6 +137,7 @@ GB_TEST(cart_type_and_size_mapping) {
         {0x1C, Mapper::MBC5, false, false, false, true},
         {0x1D, Mapper::MBC5, true, false, false, true},
         {0x1E, Mapper::MBC5, true, true, false, true},
+        {0x20, Mapper::MBC6, true, true, false, false},
         {0x22, Mapper::MBC7, false, true, false, true},
         {0x0B, Mapper::MMM01, false, false, false, false},
         {0x0C, Mapper::MMM01, true, false, false, false},
@@ -159,8 +160,8 @@ GB_TEST(cart_type_and_size_mapping) {
         CHECK_EQ(cart.header().has_rumble, c.rumble);
     }
 
-    // Unsupported cartridge types (MBC6 and unknown types)
-    const uint8_t unsupported[] = {0x04, 0x20, 0x21, 0x30};
+    // Unsupported cartridge types (unknown types)
+    const uint8_t unsupported[] = {0x04, 0x21, 0x30};
     for (uint8_t type : unsupported) {
         CHECK(!cart.load(make_rom(32768, type, 0x00, 0x00, 0x00), &err));
         CHECK(err.find("unsupported") != std::string::npos);

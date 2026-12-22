@@ -1072,4 +1072,156 @@ void PPU::serialize(StateIO& s) {
     s.raw(dmg_colors_, sizeof(dmg_colors_));
 }
 
+void PPU::deserialize_legacy(StateIO& s, int layout) {
+    const bool has_scan = (layout == 32 || layout == 33 || layout == 4);
+    const bool has_fifo = (layout == 33 || layout == 4);
+    s.boolean(cgb_);
+    if (layout == 1) {
+        compat_ = false;
+    } else {
+        s.boolean(compat_);
+    }
+    s.value(lcdc_);
+    s.value(stat_);
+    s.value(scy_);
+    s.value(scx_);
+    s.value(lyc_);
+    s.value(bgp_);
+    s.value(obp0_);
+    s.value(obp1_);
+    s.value(wy_);
+    s.value(wx_);
+    s.value(vbk_);
+    s.value(bcps_);
+    s.value(ocps_);
+    s.value(opri_);
+
+    s.value(line_);
+    s.value(dot_);
+    s.value(mode_);
+    s.value(stat_line_);
+    s.value(window_line_);
+    if (layout == 1) {
+        render_win_line_ = window_line_;
+    } else {
+        s.value(render_win_line_);
+    }
+    s.value(frame_complete_);
+    s.value(mode0_event_);
+
+    if (has_scan) {
+        s.value(scan_count_);
+        s.value(scan_index_);
+        s.raw(scan_sprites_, sizeof(scan_sprites_));
+        s.value(line_count_);
+        s.raw(line_oam_, sizeof(line_oam_));
+        s.raw(line_oam_index_, sizeof(line_oam_index_));
+        s.raw(fetch_order_, sizeof(fetch_order_));
+        s.value(fetch_count_);
+        s.value(fetch_pos_);
+        s.value(sprite_fetch_count_);
+        s.value(last_sprite_fetch_oam_);
+        s.value(bg_fetcher_step_);
+        if (layout == 32) {
+            uint8_t old_phase = 0;
+            s.value(old_phase);  // removed in round 7 (dot parity in fetch step)
+        }
+        s.value(window_started_);
+        s.value(window_line_counted_);
+        s.value(pixel_x_);
+        s.value(first_pixel_dot_);
+        s.value(stall_dots_);
+        s.value(mode3_length_);
+        s.value(stat_write_value_);
+        s.value(stat_write_ticks_);
+    } else {
+        scan_count_ = 0;
+        scan_index_ = 0;
+        std::memset(scan_sprites_, 0, sizeof(scan_sprites_));
+        line_count_ = 0;
+        std::memset(line_oam_, 0, sizeof(line_oam_));
+        std::memset(line_oam_index_, 0, sizeof(line_oam_index_));
+        std::memset(fetch_order_, 0, sizeof(fetch_order_));
+        fetch_count_ = 0;
+        fetch_pos_ = 0;
+        sprite_fetch_count_ = 0;
+        last_sprite_fetch_oam_ = 0xFF;
+        bg_fetcher_step_ = 0;
+        window_started_ = 0;
+        window_line_counted_ = 0;
+        pixel_x_ = 0;
+        first_pixel_dot_ = int16_t(kMode2End + 12);
+        stall_dots_ = 0;
+        mode3_length_ = 172;
+        stat_write_value_ = 0;
+        stat_write_ticks_ = 0;
+    }
+
+    if (has_fifo) {
+        s.value(bg_fifo_head_);
+        s.value(bg_fifo_count_);
+        s.value(bg_discard_);
+        s.raw(bg_fifo_, sizeof(bg_fifo_));
+        s.value(obj_fifo_count_);
+        s.raw(obj_fifo_, sizeof(obj_fifo_));
+        s.value(sprite_pending_valid_);
+        s.value(sprite_pending_sx_);
+        s.raw(sprite_pending_, sizeof(sprite_pending_));
+        s.value(bg_fetcher_timer_);
+        s.value(bg_fetch_window_);
+        s.value(bg_fetch_offset_);
+        s.value(win_fetch_offset_);
+        s.value(bg_fetch_tile_);
+        s.value(bg_fetch_attr_);
+        s.value(bg_fetch_bank_);
+        s.value(bg_fetch_lo_);
+        s.value(bg_fetch_hi_);
+        s.value(bg_fetch_row_addr_);
+        s.value(lcd_first_frame_);
+        s.value(lcd_off_glitch_);
+        s.value(lcd_off_held_);
+        s.value(dmg_render_glitch_);
+        s.value(dmg_off_midframe_);
+        s.value(lcd_off_dots_);
+    } else {
+        bg_fifo_head_ = 0;
+        bg_fifo_count_ = 0;
+        bg_discard_ = 0;
+        std::memset(bg_fifo_, 0, sizeof(bg_fifo_));
+        obj_fifo_count_ = 0;
+        std::memset(obj_fifo_, 0, sizeof(obj_fifo_));
+        sprite_pending_valid_ = 0;
+        sprite_pending_sx_ = 0;
+        std::memset(sprite_pending_, 0, sizeof(sprite_pending_));
+        bg_fetcher_timer_ = 2;
+        bg_fetch_window_ = 0;
+        bg_fetch_offset_ = 0;
+        win_fetch_offset_ = 0;
+        bg_fetch_tile_ = 0;
+        bg_fetch_attr_ = 0;
+        bg_fetch_bank_ = 0;
+        bg_fetch_lo_ = 0;
+        bg_fetch_hi_ = 0;
+        bg_fetch_row_addr_ = 0;
+        lcd_first_frame_ = 0;
+        lcd_off_glitch_ = 0;
+        lcd_off_held_ = 0;
+        dmg_render_glitch_ = 0;
+        dmg_off_midframe_ = 0;
+        lcd_off_dots_ = 0;
+    }
+
+    s.raw(vram_, sizeof(vram_));
+    s.raw(oam_, sizeof(oam_));
+    s.raw(bg_cram_, sizeof(bg_cram_));
+    s.raw(obj_cram_, sizeof(obj_cram_));
+    s.raw(framebuffer_, sizeof(framebuffer_));
+    if (layout == 4) {
+        s.raw(sgb_shade_, sizeof(sgb_shade_));
+    } else {
+        std::memset(sgb_shade_, 0, sizeof(sgb_shade_));
+    }
+    s.raw(dmg_colors_, sizeof(dmg_colors_));
+}
+
 }  // namespace polycore::gb
