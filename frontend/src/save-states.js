@@ -6,13 +6,6 @@
 export const SLOT_COUNT = 4;
 export const SAVE_PREFIX = 'polycore.v1.state';
 
-/** True for GB/GBC save states from the old core formats (JSON/envelope v1-v4, current is v5). */
-export function isLegacyGbState(state) {
-  if (!state || typeof state !== 'object') return false;
-  if (state.system !== 'gb' && state.system !== 'gbc') return false;
-  return state.version >= 1 && state.version <= 4;
-}
-
 export class SaveStateError extends Error {
   constructor(message, code = 'storage') {
     super(message);

@@ -88,10 +88,11 @@ export function gbPpuTimingRows(gfx) {
 
 /**
  * Rows for the debugger's GB System tab: [name, value, description].
- * Combines ROM info (mapper incl. MBC1M/round-9, rumble), KEY1 double-speed
- * state, boot ROM (FF50), OAM/HDMA/GDMA registers and the round-8/9 blocks
- * (SGB PAL set/attributes/MASK_EN, GBC IR port FF56, HuC1/HuC3 IR, MBC7
- * sensor/EEPROM, Camera capture/registers/mock image) from getGraphicsSnapshot().
+ * Combines ROM info (mapper incl. MBC1M/round-9/MBC6, save-state version,
+ * rumble), KEY1 double-speed state, boot ROM (FF50), OAM/HDMA/GDMA registers
+ * and the round-8/9/10 blocks (SGB PAL set/attributes/MASK_EN, GBC IR port
+ * FF56, HuC1/HuC3 IR, MBC6 flash flags, MBC7 sensor/EEPROM, Camera
+ * capture/registers/mock image) from getGraphicsSnapshot().
  */
 export function gbSystemRows(gfx) {
   if (!gfx) return [['System', '—', 'no state']];
@@ -123,13 +124,23 @@ export function gbSystemRows(gfx) {
   const keyDesc = k.cgb
     ? `${k.currentSpeed ? 'double speed (KEY1.7 = 1)' : 'normal speed (KEY1.7 = 0)'} · prepare ${k.prepare ? 'armed' : 'clear'}`
     : 'DMG: KEY1 reads $FF';
+  const stateVersion = Number.isFinite(gfx.version) ? gfx.version : 5;
   const rows = [
     ['Mapper', mapper.name, `ROM info · id ${mapper.id} · ${flags.join(' · ')}`],
+    ['Save state', `v${stateVersion} · PGB1`, `format ${gfx.format || 'pgb5'} · PGB1 core blob, JSON envelope v${stateVersion} · legacy v1–v4 blobs are converted on load`],
     ['Rumble', rumbleText, rumbleDesc],
     ['KEY1', `$${hex2(k.value)}`, keyDesc],
   ];
   if (b) {
     rows.push(['Boot ROM', b.mapped ? 'mapped' : 'unmapped', `FF50 $${hex2(b.ff50)} · ${b.mapped ? `${b.cgbActive ? 'CGB' : 'DMG'} boot ROM visible at $0000-$00FF` : 'boot ROM unmapped after FF50 write'}`]);
+  }
+  const mbc6 = gfx.mbc6;
+  if (mbc6 && mbc6.present) {
+    rows.push([
+      'MBC6 flash',
+      `flash ${mbc6.flashEnabled ? 'on' : 'off'} · write ${mbc6.flashWriteEnabled ? 'on' : 'off'} · sector 0 ${mbc6.sector0Protected ? 'protected' : 'unprotected'}`,
+      'MBC6 flash windows (1 MiB, ROM/Flash select) · enable 0x0C00 · write /WP 0x1000 · sector 0 protect (debug word [10] bits 12–14)',
+    ]);
   }
 
   const sgb = gfx.sgb;

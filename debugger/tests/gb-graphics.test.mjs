@@ -520,26 +520,28 @@ test('gbSystemRows shows ROM info mapper/rumble, KEY1, boot ROM FF50 and DMA reg
       hdma5: 0x03,
     },
   });
-  assert.deepEqual(active.map((r) => r[0]), ['Mapper', 'Rumble', 'KEY1', 'Boot ROM', 'OAM DMA', 'HDMA1-2', 'HDMA3-4', 'HDMA5', 'GDMA']);
+  assert.deepEqual(active.map((r) => r[0]), ['Mapper', 'Save state', 'Rumble', 'KEY1', 'Boot ROM', 'OAM DMA', 'HDMA1-2', 'HDMA3-4', 'HDMA5', 'GDMA']);
   assert.equal(active[0][1], 'MBC5');
   assert.match(active[0][2], /id mbc5 · cart \$1E · CGB flag \$80 · 512 ROM banks · 128 KiB RAM · battery/);
   assert.doesNotMatch(active[0][2], /RTC/);
-  assert.equal(active[1][1], 'on');
-  assert.match(active[1][2], /Rumble output · MBC5 \(RAM-bank bit 3\) · header rumble bit set · motor on/);
-  assert.equal(active[2][1], '$FE');
-  assert.match(active[2][2], /double speed \(KEY1\.7 = 1\) · prepare clear/);
-  assert.equal(active[3][1], 'mapped');
-  assert.match(active[3][2], /FF50 \$00 · DMG boot ROM visible/);
-  assert.equal(active[4][1], 'running');
-  assert.match(active[4][2], /FF46 source \$C000 · index 16\/160 · 144 bytes left/);
-  assert.equal(active[5][1], '$C0 $20');
-  assert.match(active[5][2], /source \$C020/);
-  assert.equal(active[6][1], '$19 $20');
-  assert.match(active[6][2], /dest \$1920/);
-  assert.equal(active[7][1], '$03');
-  assert.match(active[7][2], /GDMA active · 4 block\(s\) left/);
-  assert.equal(active[8][1], 'active');
-  assert.match(active[8][2], /block byte 5\/16/);
+  assert.equal(active[1][1], 'v5 · PGB1');
+  assert.match(active[1][2], /format pgb5 · PGB1 core blob, JSON envelope v5 · legacy v1–v4 blobs are converted on load/);
+  assert.equal(active[2][1], 'on');
+  assert.match(active[2][2], /Rumble output · MBC5 \(RAM-bank bit 3\) · header rumble bit set · motor on/);
+  assert.equal(active[3][1], '$FE');
+  assert.match(active[3][2], /double speed \(KEY1\.7 = 1\) · prepare clear/);
+  assert.equal(active[4][1], 'mapped');
+  assert.match(active[4][2], /FF50 \$00 · DMG boot ROM visible/);
+  assert.equal(active[5][1], 'running');
+  assert.match(active[5][2], /FF46 source \$C000 · index 16\/160 · 144 bytes left/);
+  assert.equal(active[6][1], '$C0 $20');
+  assert.match(active[6][2], /source \$C020/);
+  assert.equal(active[7][1], '$19 $20');
+  assert.match(active[7][2], /dest \$1920/);
+  assert.equal(active[8][1], '$03');
+  assert.match(active[8][2], /GDMA active · 4 block\(s\) left/);
+  assert.equal(active[9][1], 'active');
+  assert.match(active[9][2], /block byte 5\/16/);
 
   const idle = gbSystemRows({
     cgb: false,
@@ -579,16 +581,17 @@ test('gbSystemRows shows ROM info mapper/rumble, KEY1, boot ROM FF50 and DMA reg
       hdma5: 0xff,
     },
   });
-  assert.equal(idle[1][1], 'n/a');
-  assert.match(idle[1][2], /Rumble output · header rumble bit clear · cartridge has no rumble motor/);
-  assert.equal(idle[2][1], '$FF');
-  assert.match(idle[2][2], /DMG: KEY1 reads \$FF/);
-  assert.equal(idle[3][1], 'unmapped');
-  assert.match(idle[3][2], /FF50 \$01 · boot ROM unmapped/);
-  assert.equal(idle[4][1], 'idle');
-  assert.equal(idle[7][1], '$FF');
-  assert.match(idle[7][2], /inactive · bit 7 = 1 \(ready\)/);
-  assert.equal(idle[8][1], 'idle');
+  assert.equal(idle[1][1], 'v5 · PGB1');
+  assert.equal(idle[2][1], 'n/a');
+  assert.match(idle[2][2], /Rumble output · header rumble bit clear · cartridge has no rumble motor/);
+  assert.equal(idle[3][1], '$FF');
+  assert.match(idle[3][2], /DMG: KEY1 reads \$FF/);
+  assert.equal(idle[4][1], 'unmapped');
+  assert.match(idle[4][2], /FF50 \$01 · boot ROM unmapped/);
+  assert.equal(idle[5][1], 'idle');
+  assert.equal(idle[8][1], '$FF');
+  assert.match(idle[8][2], /inactive · bit 7 = 1 \(ready\)/);
+  assert.equal(idle[9][1], 'idle');
   assert.deepEqual(gbSystemRows(null), [['System', '—', 'no state']]);
 });
 
@@ -733,6 +736,36 @@ test('gbSystemRows shows round-8/9 fields: MBC1M, rumble output, SGB, IR, MBC7 a
   assert.equal(px[4 * 14000], 255);
   assert.equal(px[4 * 14000 + 3], 255);
   assert.deepEqual([...gbCameraPixels(null).slice(0, 4)], [0, 0, 0, 0]);
+});
+
+test('gbSystemRows names MBC6, shows flash flags from word 10 bits 12-14 and the v5 save-state format', () => {
+  const make = (mbc6) => Object.fromEntries(gbSystemRows({
+    version: 5,
+    format: 'pgb5',
+    rom: {
+      mapper: { id: 'mbc6', name: 'MBC6' },
+      cartType: 0x20,
+      cgbFlag: 0x00,
+      battery: true,
+      rtc: false,
+      rumble: false,
+      romBanks: 64,
+      ramSize: 32768,
+      rumbleActive: false,
+    },
+    mbc6,
+  }).map((r) => [r[0], r]));
+  const rows = make({ present: true, flashEnabled: true, flashWriteEnabled: true, sector0Protected: false });
+  assert.equal(rows.Mapper[1], 'MBC6');
+  assert.match(rows.Mapper[2], /id mbc6 · cart \$20 · CGB flag \$00 · 64 ROM banks · 32 KiB RAM/);
+  assert.equal(rows['Save state'][1], 'v5 · PGB1');
+  assert.match(rows['Save state'][2], /format pgb5 · PGB1 core blob, JSON envelope v5/);
+  assert.equal(rows['MBC6 flash'][1], 'flash on · write on · sector 0 unprotected');
+  assert.match(rows['MBC6 flash'][2], /debug word \[10\] bits 12–14/);
+  const protectedRows = make({ present: true, flashEnabled: false, flashWriteEnabled: false, sector0Protected: true });
+  assert.equal(protectedRows['MBC6 flash'][1], 'flash off · write off · sector 0 protected');
+  const absent = make({ present: false, flashEnabled: false, flashWriteEnabled: false, sector0Protected: false });
+  assert.equal(absent['MBC6 flash'], undefined);
 });
 
 test('gbSystemRows always reports SGB status: off row without SGB hardware, full rows with hardware', () => {
