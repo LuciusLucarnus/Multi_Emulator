@@ -27,6 +27,16 @@
  *   - polycore-mmc2.nes         mapper 9 (MMC2), 64 KiB PRG (8 x 8 KiB), 32 KiB CHR
  *                               (8 x 4 KiB): PRG switching, fixed banks, CHR latches via
  *                               $0FD8/$0FE8/$1FD8/$1FE8 PPU reads and mirroring
+ *   - polycore-mmc4.nes         mapper 10 (MMC4), 64 KiB PRG, 32 KiB CHR: 16 KiB PRG
+ *                               banks, PRG RAM, full-range CHR latch triggers, mirroring
+ *   - polycore-colordreams.nes  mapper 11 (Color Dreams), 128 KiB PRG, 32 KiB CHR:
+ *                               32 KiB PRG / 8 KiB CHR banks with AND bus conflicts
+ *   - polycore-gxrom.nes        mapper 66 (GxROM), 128 KiB PRG, 32 KiB CHR: nibble
+ *                               PRG/CHR latch with AND bus conflicts
+ *   - polycore-camerica.nes     mapper 71 (Camerica), 128 KiB PRG, 8 KiB CHR RAM:
+ *                               16 KiB PRG banking, fixed last bank, Fire Hawk mirroring
+ *   - polycore-sprite0.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: sprite-0 hit
+ *                               mid-frame grayscale + X-scroll split for screenshot timing
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -2330,6 +2340,663 @@ done:
     .word reset
 `;
 
+const MMC4_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore MMC4 (mapper 10) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 10, 64 KiB PRG (4 x 16 KiB), 32 KiB CHR (8 x 4 KiB)
+; - $8000-$BFFF: 16 KiB switchable PRG bank selected by $A000 bits 0-3;
+;   bank 3 (code + vectors) is fixed to the last 16 KiB at $8000-$FFFF
+; - $6000-$7FFF: 8 KiB PRG RAM
+; - CHR registers: $B000=4, $C000=5 (left), $D000=6, $E000=7 (right)
+; - Full-range MMC4 latches: $0FD8-$0FDF / $0FE8-$0FEF switch the left
+;   latch to $FD/$FE; $1FD8-$1FDF / $1FE8-$1FEF switch the right latch
+; - $F000=1 sets horizontal mirroring
+; ---------------------------------------------------------------
+.equ fixedC000  $00
+.equ prgBank1   $01
+.equ prgBank2   $02
+.equ prgBank0   $03
+.equ prgRamOk   $04
+.equ chrFdLeft  $05
+.equ chrFeLeft  $06
+.equ chrFdRight $07
+.equ chrFeRight $08
+
+.org $C000
+    .byte $a3           ; fixed-bank signature at $C000
+.org $C010
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+
+    ; --- fixed last 16 KiB bank at $C000 ---
+    LDA $C000
+    STA fixedC000
+
+    ; --- switchable 16 KiB PRG bank at $8000 via $A000 ---
+    LDA #$01
+    STA $A000
+    LDA $8000
+    STA prgBank1
+    LDA #$02
+    STA $A000
+    LDA $8000
+    STA prgBank2
+    LDA #$00
+    STA $A000
+    LDA $8000
+    STA prgBank0
+
+    ; --- 8 KiB PRG RAM at $6000 ---
+    LDA #$5a
+    STA $6000
+    LDA $6000
+    STA prgRamOk
+
+    ; --- CHR bank registers ---
+    LDA #$04
+    STA $B000
+    LDA #$05
+    STA $C000
+    LDA #$06
+    STA $D000
+    LDA #$07
+    STA $E000
+
+    ; --- left latch $0FD9 (inside $0FD8-$0FDF) -> $FD bank 4 ---
+    LDA #$0f
+    STA $2006
+    LDA #$d9
+    STA $2006
+    LDA $2007
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA chrFdLeft
+
+    ; --- left latch $0FEA (inside $0FE8-$0FEF) -> $FE bank 5 ---
+    LDA #$0f
+    STA $2006
+    LDA #$ea
+    STA $2006
+    LDA $2007
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA chrFeLeft
+
+    ; --- right latch $1FDB (inside $1FD8-$1FDF) -> $FD bank 6 ---
+    LDA #$1f
+    STA $2006
+    LDA #$db
+    STA $2006
+    LDA $2007
+    LDA #$10
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA chrFdRight
+
+    ; --- right latch $1FEC (inside $1FE8-$1FEF) -> $FE bank 7 ---
+    LDA #$1f
+    STA $2006
+    LDA #$ec
+    STA $2006
+    LDA $2007
+    LDA #$10
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA chrFeRight
+
+    ; --- mirroring: $F000 bit 0 = 1 -> horizontal ---
+    LDA #$01
+    STA $F000
+done:
+    JMP done
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+const COLOR_DREAMS_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Color Dreams (mapper 11) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 11, 128 KiB PRG (4 x 32 KiB), 32 KiB CHR (4 x 8 KiB)
+; - Entire $8000-$FFFF is one 32 KiB PRG bank; the same code lives in every
+;   bank, byte $8000 is the bank signature ($A0-$A3)
+; - Write $8000-$FFFF: CCCC LLPP, bits 7-4 CHR 8 KiB bank, bits 1-0 PRG
+;   32 KiB bank; AND bus conflict with the ROM byte at the write address
+;   (the table bytes equal the values written)
+; ---------------------------------------------------------------
+.equ prgOk      $00
+.equ chrOk      $01
+.equ sign2      $02
+.equ lastSign   $03
+.equ lastChr    $04
+
+.org $8000
+    .byte $00           ; patched to $A0-$A3 per PRG bank
+.org $8100
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+
+    LDA $8000
+    CMP #$a0
+    BNE done
+
+    ; --- PRG bank 1 + CHR bank 1 (0x11) ---
+    LDX #$01
+    LDA bankTable,X
+    STA bankTable,X
+    LDA $8000
+    CMP #$a1
+    BNE done
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA lastChr
+    CMP #$51
+    BNE done
+
+    ; --- PRG bank 2 + CHR bank 2 (0x22) ---
+    LDX #$02
+    LDA bankTable,X
+    STA bankTable,X
+    LDA $8000
+    STA sign2
+    CMP #$a2
+    BNE done
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA lastChr
+    CMP #$52
+    BNE done
+    LDA #$01
+    STA prgOk
+    STA chrOk
+
+    ; --- back to PRG bank 0 + CHR bank 0 (0x00) ---
+    LDX #$00
+    LDA bankTable,X
+    STA bankTable,X
+    LDA $8000
+    STA lastSign
+done:
+    JMP done
+
+bankTable:
+    .byte $00, $11, $22, $33
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+const GXROM_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore GxROM (mapper 66) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 66, 128 KiB PRG (4 x 32 KiB), 32 KiB CHR (4 x 8 KiB)
+; - Entire $8000-$FFFF is one 32 KiB PRG bank; code is duplicated in every
+;   bank, byte $8000 is the bank signature ($B0-$B3)
+; - Write $8000-$FFFF: xxPP xxCC, bits 5-4 PRG 32 KiB bank, bits 1-0 CHR
+;   8 KiB bank; AND bus conflict with the ROM byte at the write address
+;   (table bytes equal written values)
+; ---------------------------------------------------------------
+.equ prgOk      $00
+.equ chrOk      $01
+.equ sign3      $02
+.equ lastChr    $03
+.equ lastSign   $04
+
+.org $8000
+    .byte $00           ; patched to $B0-$B3 per PRG bank
+.org $8100
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+
+    LDA $8000
+    CMP #$b0
+    BNE done
+
+    ; --- PRG bank 1 + CHR bank 1 (0x11) ---
+    LDX #$01
+    LDA bankTable,X
+    STA bankTable,X
+    LDA $8000
+    CMP #$b1
+    BNE done
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$61
+    BNE done
+
+    ; --- PRG bank 2 + CHR bank 2 (0x22) ---
+    LDX #$02
+    LDA bankTable,X
+    STA bankTable,X
+    LDA $8000
+    CMP #$b2
+    BNE done
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$62
+    BNE done
+
+    ; --- PRG bank 3 + CHR bank 0 (0x30) ---
+    LDX #$03
+    LDA bankTable,X
+    STA bankTable,X
+    LDA $8000
+    STA sign3
+    CMP #$b3
+    BNE done
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA lastChr
+    CMP #$60
+    BNE done
+    LDA #$01
+    STA prgOk
+    STA chrOk
+
+    ; --- back to PRG bank 0 + CHR bank 0 (0x00) ---
+    LDX #$00
+    LDA bankTable,X
+    STA bankTable,X
+    LDA $8000
+    STA lastSign
+done:
+    JMP done
+
+bankTable:
+    .byte $00, $11, $22, $30
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+const CAMERICA_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Camerica (mapper 71) test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 71, 128 KiB PRG (8 x 16 KiB), 8 KiB CHR RAM
+; - $C000-$FFFF fixed to the last 16 KiB bank (code + vectors)
+; - Writes $C000-$FFFF bits 0-3 select the 16 KiB PRG bank at $8000-$BFFF
+; - Writes $9000-$9FFF bit 4 select single-screen mirroring (Fire Hawk)
+; - CHR RAM write/read through PPU $2007
+; ---------------------------------------------------------------
+.equ prgOk      $00
+.equ chrOk      $01
+.equ sign2      $02
+.equ finalBank  $03
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+
+    LDA $8000
+    CMP #$a0
+    BNE prg_done
+
+    ; --- 16 KiB PRG bank 1 at $8000 via $C000 ---
+    LDA #$01
+    STA $C000
+    LDA $8000
+    CMP #$a1
+    BNE prg_done
+
+    ; --- 16 KiB PRG bank 2 ---
+    LDA #$02
+    STA $C000
+    LDA $8000
+    STA sign2
+    CMP #$a2
+    BNE prg_done
+    LDA #$01
+    STA prgOk
+prg_done:
+
+    ; --- fixed 8 KiB CHR RAM write/read ---
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA #$5a
+    STA $2007
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$5a
+    BNE chr_done
+    LDA #$01
+    STA chrOk
+chr_done:
+
+    ; --- back to PRG bank 0, then single-screen mirroring high page ---
+    LDA #$00
+    STA $C000
+    LDA $8000
+    STA finalBank
+    LDA #$10
+    STA $9000
+    ; Writes to $8000-$8FFF must not touch the Fire Hawk latch.
+    LDA #$00
+    STA $8000
+done:
+    JMP done
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+/** 32 KiB CHR-ROM for the MMC4 ROM: eight 4 KiB banks marked $40+bank. */
+export function buildMmc4ChrRom() {
+  const chr = new Uint8Array(32768);
+  for (let bank = 0; bank < 8; bank++) chr.fill((0x40 + bank) & 0xff, bank * 0x1000, (bank + 1) * 0x1000);
+  return chr;
+}
+
+/** Build the MMC4 (mapper 10) test ROM: 64 KiB PRG (4 x 16 KiB), 32 KiB CHR. */
+export function buildMmc4Rom() {
+  const { image } = assemble6502(MMC4_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length !== 0x4000) throw new Error(`MMC4 PRG image is ${image.length} bytes, expected 16384`);
+  const prg = new Uint8Array(0x10000);
+  prg.fill(0xff);
+  prg.set(image, 0xc000); // fixed last 16 KiB bank at $C000
+  prg[0x0000] = 0xa0; // bank 0 data signature at $8000
+  prg[0x4000] = 0xa1; // bank 1 data signature at $8000
+  prg[0x8000] = 0xa2; // bank 2 data signature at $8000
+  return buildInesRom(prg, buildMmc4ChrRom(), 10, false);
+}
+
+/** 32 KiB CHR-ROM for the Color Dreams ROM: four 8 KiB banks marked $50+bank. */
+export function buildColorDreamsChrRom() {
+  const chr = new Uint8Array(32768);
+  for (let bank = 0; bank < 4; bank++) chr.fill((0x50 + bank) & 0xff, bank * 0x2000, (bank + 1) * 0x2000);
+  return chr;
+}
+
+/** Build the Color Dreams (mapper 11) test ROM: 128 KiB PRG, 32 KiB CHR. */
+export function buildColorDreamsRom() {
+  const { image } = assemble6502(COLOR_DREAMS_SOURCE, { origin: 0x8000, fill: 0xff });
+  if (image.length !== 0x8000) throw new Error(`Color Dreams PRG image is ${image.length} bytes, expected 32768`);
+  const prg = new Uint8Array(0x20000);
+  for (let bank = 0; bank < 4; bank++) {
+    const copy = Uint8Array.from(image);
+    copy[0] = 0xa0 + bank;
+    prg.set(copy, bank * 0x8000);
+  }
+  return buildInesRom(prg, buildColorDreamsChrRom(), 11, true);
+}
+
+/** 32 KiB CHR-ROM for the GxROM ROM: four 8 KiB banks marked $60+bank. */
+export function buildGxromChrRom() {
+  const chr = new Uint8Array(32768);
+  for (let bank = 0; bank < 4; bank++) chr.fill((0x60 + bank) & 0xff, bank * 0x2000, (bank + 1) * 0x2000);
+  return chr;
+}
+
+/** Build the GxROM (mapper 66) test ROM: 128 KiB PRG, 32 KiB CHR. */
+export function buildGxromRom() {
+  const { image } = assemble6502(GXROM_SOURCE, { origin: 0x8000, fill: 0xff });
+  if (image.length !== 0x8000) throw new Error(`GxROM PRG image is ${image.length} bytes, expected 32768`);
+  const prg = new Uint8Array(0x20000);
+  for (let bank = 0; bank < 4; bank++) {
+    const copy = Uint8Array.from(image);
+    copy[0] = 0xb0 + bank;
+    prg.set(copy, bank * 0x8000);
+  }
+  return buildInesRom(prg, buildGxromChrRom(), 66, true);
+}
+
+const SPRITE0_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore sprite-0 timing test ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, vertical mirroring
+; - Background: 960 tiles of tile 1 (4 px colour 1, 4 px colour 2 stripes),
+;   palette backdrop $0F, colour 1 $12, colour 2 $30, colour 3 $16
+; - Sprite 0: ball tile 3 at X=100, Y=79 (first opaque pixel x=103, y=80)
+; - Main loop polls $2002.40 for sprite-0 hit, then sets grayscale ($2001=$1F)
+;   and fine-X scroll 4 ($2005) for the rest of the frame. The NMI restores
+;   colour and scroll 0 during vblank. The frame therefore records the exact
+;   sprite-0 hit and poll response dot in the row-80 grayscale boundary and
+;   the lower-field scroll split in the frame screenshot.
+; ---------------------------------------------------------------
+.equ PPUCTRL   $2000
+.equ PPUMASK   $2001
+.equ PPUSTATUS $2002
+.equ OAMADDR   $2003
+.equ PPUSCROLL $2005
+.equ PPUADDR   $2006
+.equ PPUDATA   $2007
+.equ OAMDMA    $4014
+.equ frameFlag $00
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA PPUCTRL
+    STA PPUMASK
+    ; Wait two vblanks for PPU warm-up.
+wait1:
+    LDA PPUSTATUS
+    BPL wait1
+wait2:
+    LDA PPUSTATUS
+    BPL wait2
+
+    ; Clear OAM shadow $0200-$02FF to Y=$F0 (hidden).
+    LDA #$F0
+    LDX #$00
+clearOam:
+    STA $0200,X
+    INX
+    BNE clearOam
+    ; Sprite 0: Y=79, tile 3, attr 0, X=100.
+    LDA #79
+    STA $0200
+    LDA #$03
+    STA $0201
+    LDA #$00
+    STA $0202
+    LDA #100
+    STA $0203
+
+    ; Palette $3F00-$3F1F.
+    LDA #$3F
+    STA PPUADDR
+    LDA #$00
+    STA PPUADDR
+    LDX #$00
+palLoop:
+    LDA paletteData,X
+    STA PPUDATA
+    INX
+    CPX #32
+    BNE palLoop
+
+    ; Fill nametable 0 with 960 tile 1 entries.
+    LDA #$20
+    STA PPUADDR
+    LDA #$00
+    STA PPUADDR
+    LDX #$03
+ntOuter:
+    LDA #$01
+    LDY #$00
+ntInner:
+    STA PPUDATA
+    INY
+    BNE ntInner
+    DEX
+    BNE ntOuter
+    LDX #$C0
+    LDA #$01
+ntTail:
+    STA PPUDATA
+    DEX
+    BNE ntTail
+    ; 64 attribute bytes at $23C0: all 0.
+    LDX #$40
+    LDA #$00
+attrLoop:
+    STA PPUDATA
+    DEX
+    BNE attrLoop
+
+    ; Upload OAM and set scroll 0,0.
+    LDA #$00
+    STA OAMADDR
+    LDA #$02
+    STA OAMDMA
+    LDA #$00
+    STA PPUSCROLL
+    STA PPUSCROLL
+    LDA #$1E
+    STA PPUMASK
+    LDA #$80
+    STA PPUCTRL
+
+main:
+    LDA #$00
+    STA frameFlag
+waitFrame:
+    LDA frameFlag
+    BEQ waitFrame
+waitClear:
+    LDA PPUSTATUS
+    AND #$40
+    BNE waitClear
+waitHit:
+    LDA PPUSTATUS
+    AND #$40
+    BEQ waitHit
+    ; Sprite-0 hit detected: grayscale and fine-X split for the rest of the frame.
+    LDA #$1F
+    STA PPUMASK
+    LDA #$04
+    STA PPUSCROLL
+    LDA #$00
+    STA PPUSCROLL
+    JMP main
+
+nmi:
+    PHA
+    LDA #$1E
+    STA PPUMASK
+    LDA #$00
+    STA PPUSCROLL
+    STA PPUSCROLL
+    LDA #$01
+    STA frameFlag
+    PLA
+    RTI
+
+paletteData:
+    .byte $0F, $12, $30, $16, $0F, $12, $30, $16
+    .byte $0F, $12, $30, $16, $0F, $12, $30, $16
+    .byte $0F, $16, $30, $12, $0F, $16, $30, $12
+    .byte $0F, $16, $30, $12, $0F, $16, $30, $12
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word reset
+`;
+
+/** 8 KiB CHR-ROM for the sprite-0 timing ROM: striped tile 1, ball tile 3. */
+export function buildSprite0ChrRom() {
+  const chr = new Uint8Array(8192);
+  writeTileAt(chr, 1 * 16, new Array(8).fill(0xf0), new Array(8).fill(0x0f));
+  writeTileAt(chr, 3 * 16, BALL_LOW, BALL_HIGH);
+  return chr;
+}
+
+/** Build the sprite-0 timing test ROM (mapper 0, 16 KiB PRG, 8 KiB CHR). */
+export function buildSprite0Rom() {
+  const { image } = assemble6502(SPRITE0_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length > 0x4000) throw new Error(`Sprite-0 PRG too large: ${image.length} bytes`);
+  const prg = new Uint8Array(0x4000);
+  prg.fill(0xff);
+  prg.set(image);
+  return buildInesRom(prg, buildSprite0ChrRom(), 0, true);
+}
+
+/** Build the Camerica (mapper 71) test ROM: 128 KiB PRG (8 x 16 KiB), CHR RAM. */
+export function buildCamericaRom() {
+  const { image } = assemble6502(CAMERICA_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length !== 0x4000) throw new Error(`Camerica PRG image is ${image.length} bytes, expected 16384`);
+  const prg = new Uint8Array(0x20000);
+  prg.fill(0xff);
+  prg.set(image, 0x1c000); // fixed last 16 KiB bank at $C000
+  prg[0x0000] = 0xa0; // bank 0 signature at $8000
+  prg[0x4000] = 0xa1; // bank 1 signature at $8000
+  prg[0x8000] = 0xa2; // bank 2 signature at $8000
+  return buildInesRom(prg, new Uint8Array(0), 71, false);
+}
+
 /** 16 KiB CHR-ROM for the mapper 6 ROM: each 1 KiB bank holds its marker byte. */
 export function buildMapper6ChrRom() {
   const chr = new Uint8Array(16384);
@@ -2412,6 +3079,11 @@ if (isMain) {
     ['polycore-mapper6.nes', buildMapper6Rom()],
     ['polycore-axrom.nes', buildAxromRom()],
     ['polycore-mmc2.nes', buildMmc2Rom()],
+    ['polycore-mmc4.nes', buildMmc4Rom()],
+    ['polycore-colordreams.nes', buildColorDreamsRom()],
+    ['polycore-gxrom.nes', buildGxromRom()],
+    ['polycore-camerica.nes', buildCamericaRom()],
+    ['polycore-sprite0.nes', buildSprite0Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

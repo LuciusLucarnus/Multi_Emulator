@@ -41,7 +41,33 @@ export function gbSerialRows(serial) {
  * `audio` is the side-effect-free APU block from getGraphicsSnapshot()
  * (powered, nr52, nr50, nr51, channels[4]).
  */
-export function gbAudioRows(audio) {
+/** Rows for the CGB PCM12/PCM34 taps and the audible output level. */
+export function gbPcmRows(pcm, cgb, output) {
+  const rows = [];
+  if (cgb) {
+    const pcm12 = (pcm && pcm.pcm12 !== undefined ? pcm.pcm12 : 0xff) & 0xff;
+    const pcm34 = (pcm && pcm.pcm34 !== undefined ? pcm.pcm34 : 0xff) & 0xff;
+    rows.push(['PCM12', `$${hex2(pcm12)}`, `FF76 read-only CGB direct taps: CH2 $${hex2(pcm12 >> 4)} / CH1 $${hex2(pcm12 & 0x0f)} · independent of NR50/NR51`]);
+    rows.push(['PCM34', `$${hex2(pcm34)}`, `FF77 read-only CGB direct taps: CH4 $${hex2(pcm34 >> 4)} / CH3 $${hex2(pcm34 & 0x0f)} · independent of NR50/NR51`]);
+  } else {
+    rows.push(['PCM12/34', '$FF', 'DMG: the CGB PCM12/PCM34 taps are not present and read $FF']);
+  }
+  if (output && typeof output === 'object') {
+    const peak = Math.max(0, Math.min(1, Number(output.lastPeak) || 0));
+    const rms = Math.max(0, Math.min(1, Number(output.lastRms) || 0));
+    const pending = Math.max(0, Math.floor(Number(output.pendingFrames) || 0));
+    const peakPct = Math.round(peak * 100);
+    const rmsPct = Math.round(rms * 100);
+    rows.push([
+      'Audio output',
+      `Peak ${peakPct}% · RMS ${rmsPct}%`,
+      `${peak > 0.001 ? 'audible signal' : 'silent'} · last drained host block · ${pending} sample frame(s) queued · CGB PCM/DAC mixed to the host output`,
+    ]);
+  }
+  return rows;
+}
+
+export function gbAudioRows(audio, extra = null) {
   if (!audio) return [['Audio', '—', 'no APU state']];
   const active = Array.isArray(audio.channels) ? audio.channels : [false, false, false, false];
   const names = [0, 1, 2, 3].filter((i) => active[i]).map((i) => `CH${i + 1}`);
@@ -54,12 +80,16 @@ export function gbAudioRows(audio) {
     const route = left && right ? 'L+R' : left ? 'L' : right ? 'R' : 'off';
     return `CH${i + 1} ${route}`;
   }).join(' · ');
-  return [
+  const rows = [
     ['NR52', `$${hex2(audio.nr52 ?? 0)}`, `APU ${audio.powered ? 'on' : 'off'} · ${channels}`],
     ['Channels', names.length ? names.join(' ') : '—', names.length ? `${names.join(', ')} active` : 'no channel active'],
     ['NR50', `$${hex2(nr50)}`, `master volume left ${(nr50 >> 4) & 7} · right ${nr50 & 7}`],
     ['NR51', `$${hex2(nr51)}`, `panning: ${pan}`],
   ];
+  if (extra && typeof extra === 'object' && ('pcm' in extra || 'audioOutput' in extra || 'cgb' in extra)) {
+    rows.push(...gbPcmRows(extra.pcm, !!extra.cgb, extra.audioOutput));
+  }
+  return rows;
 }
 
 /**

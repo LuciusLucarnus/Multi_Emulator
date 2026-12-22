@@ -1546,6 +1546,217 @@ def make_apu_quirks_test():
                      ram_size_code=0x00, cgb_flag=0x00, code=code)
 
 
+def make_apu_amp_lfsr_test():
+    """DMG ROM: amplitude/panning phases plus 15-bit and 7-bit noise phases,
+    each held for a fixed delay so the C++ test can capture 44.1 kHz audio per
+    phase. Prints APU3OK on success. Markers: C000 = phase 1..5, C001 = result."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ldh_to(0x26)            # APU off
+    a.ld_a_n(0x80); a.ldh_to(0x26)  # APU on
+    a.xor_a()
+    a.ld_nn_a(0xC000)         # phase marker
+    a.ld_nn_a(0xC001)         # result marker
+
+    # Phase 1: CH2 square, 50% duty, max volume/panning both sides.
+    a.ld_a_n(1); a.ld_nn_a(0xC000)
+    a.ld_a_n(0x77); a.ldh_to(0x24)  # NR50 max L/R
+    a.ld_a_n(0x22); a.ldh_to(0x25)  # NR51: CH2 both sides
+    a.ld_a_n(0x80); a.ldh_to(0x16)  # NR21: 50% duty
+    a.ld_a_n(0xF0); a.ldh_to(0x17)  # NR22: volume 15, DAC on
+    a.xor_a(); a.ldh_to(0x18)       # NR23 low = 0
+    a.ld_a_n(0x86); a.ldh_to(0x19)  # NR24: trigger, freq 0x600
+    a.call("delay_phase")
+
+    # Phase 2: same square only on the left (left vol 7, right vol 0).
+    a.ld_a_n(2); a.ld_nn_a(0xC000)
+    a.ld_a_n(0x70); a.ldh_to(0x24)
+    a.ld_a_n(0x20); a.ldh_to(0x25)  # CH2 left only
+    a.call("delay_phase")
+
+    # Phase 3: CH4 noise, 15-bit mode (NR43 = 0x50).
+    a.ld_a_n(3); a.ld_nn_a(0xC000)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0x88); a.ldh_to(0x25)  # CH4 both sides (CH2 no longer panned)
+    a.xor_a(); a.ldh_to(0x17)       # CH2 DAC off (fades unrouted)
+    a.xor_a(); a.ldh_to(0x20)       # NR41 length
+    a.ld_a_n(0xF0); a.ldh_to(0x21)  # NR42 volume 15, DAC on
+    a.ld_a_n(0x50); a.ldh_to(0x22)  # NR43: shift 5, divider 0, 15-bit
+    a.ld_a_n(0x80); a.ldh_to(0x23)  # trigger
+    a.ldh_from(0x26); a.and_n(0x08); a.jp_z("fail")
+    a.call("delay_phase")
+
+    # Phase 4: CH4 noise, 7-bit mode (NR43 = 0x58), retriggered.
+    a.ld_a_n(4); a.ld_nn_a(0xC000)
+    a.ld_a_n(0x58); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)
+    a.ldh_from(0x26); a.and_n(0x08); a.jp_z("fail")
+    a.call("delay_phase")
+
+    # Silence and finish.
+    a.xor_a(); a.ldh_to(0x21)       # CH4 DAC off
+    a.ld_a_n(5); a.ld_nn_a(0xC000)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC001)
+    for ch in "APU3OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC001)
+    for ch in "APU3NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("delay_phase")
+    a.ld_b_n(64)
+    a.label("d_outer")
+    a.ld_c_n(255)
+    a.label("d_inner")
+    a.dec_c()
+    a.jr_nz("d_inner")
+    a.dec_b()
+    a.jr_nz("d_outer")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APU3", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def _link_echo_handler():
+    """Serial IRQ handler at 0x0300 shared by both echo ROMs.
+    It checks SB against C001, increments C000 and requests a re-arm in C004
+    (C010 = 0x5A after 8 bytes, C002 = 1 on mismatch)."""
+    h = Asm(org=0x300)
+    h.ldh_from(0x01)          # received byte
+    h.ld_nn_a(0xC003)         # last received byte
+    h.ld_b_a()
+    h.ld_a_nn(0xC001)         # expected byte
+    h.cp_b()
+    h.jr_z("rx_ok")
+    h.ld_a_n(1)
+    h.ld_nn_a(0xC002)         # mismatch flag
+    h.label("rx_ok")
+    h.ld_a_nn(0xC000)
+    h.inc_a()
+    h.ld_nn_a(0xC000)
+    h.cp_n(8)
+    h.jr_nz("not_done")
+    h.ld_a_n(0x5A)
+    h.ld_nn_a(0xC010)         # all 8 bytes received
+    h.jp("handler_end")
+    h.label("not_done")
+    h.ld_a_nn(0xC001)
+    h.add_a_n(0x11)
+    h.ld_nn_a(0xC001)         # next expected/sent byte
+    h.ld_a_n(1)
+    h.ld_nn_a(0xC004)         # main loop arms the next transfer
+    h.label("handler_end")
+    h.reti()
+    return h.link()
+
+
+def make_link_echo(master, cgb_double=False):
+    """Link echo loop ROM (master = internal clock, slave = external clock).
+    Both sides exchange 8 bytes in full duplex: 0x40, 0x51, 0x62, 0x73,
+    0x84, 0x95, 0xA6, 0xB7. Interrupts handle receive/check; the main loop
+    re-arms the next byte (the slave echoes by preloading the same sequence).
+    cgb_double=True makes a CGB ROM that switches to double speed and uses
+    the CGB fast serial clock (SC=0x83, 524288 Hz) on the master.
+    Markers: C000 count, C001 expected, C002 mismatch, C003 last RX,
+    C004 re-arm request, C010 done, C011 result (0x5A ok, 0xEE fail)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    if cgb_double:
+        # Switch to CGB double speed via KEY1 prepare + STOP.
+        a.ldh_from(0x4D)
+        a.and_n(0x81)
+        a.cp_n(0x00)
+        a.jp_nz("fail")
+        a.ld_a_n(0x01)
+        a.ldh_to(0x4D)
+        a.ld_a_n(0x42)
+        a.ldh_to(0x04)            # arbitrary DIV; STOP resets it
+        a.db(0x10, 0x00)          # STOP + padding
+        a.ldh_from(0x4D)
+        a.and_n(0x81)
+        a.cp_n(0x80)
+        a.jp_nz("fail")
+        a.xor_a()
+    a.ld_nn_a(0xC000)         # count
+    a.ld_nn_a(0xC002)         # mismatch
+    a.ld_nn_a(0xC004)         # arm pending
+    a.ld_nn_a(0xC010)         # done
+    a.ld_nn_a(0xC011)         # result
+    a.ld_a_n(0x40)
+    a.ld_nn_a(0xC001)         # first expected/sent byte
+    a.xor_a()
+    a.ldh_to(0x0F)            # clear IF
+    a.ld_a_n(0x08)            # IE: serial interrupt only
+    a.ld_nn_a(0xFFFF)
+    if master:
+        # Let the slave arm its first external-clock transfer first.
+        a.ld_b_n(128)
+        a.label("start_delay")
+        a.dec_b()
+        a.jr_nz("start_delay")
+
+    a.ld_a_n(0x40); a.ldh_to(0x01)
+    a.ld_a_n((0x83 if cgb_double else 0x81) if master else 0x80)
+    a.ldh_to(0x02)
+    a.ei()
+    a.label("main_loop")
+    a.halt()
+    a.nop()
+    a.ld_a_nn(0xC010)
+    a.or_a()
+    a.jr_nz("finish")
+    a.ld_a_nn(0xC004)
+    a.or_a()
+    a.jr_z("main_loop")
+    a.xor_a(); a.ld_nn_a(0xC004)
+    if master:
+        # Turnaround gap so the slave has re-armed before the next byte.
+        a.ld_b_n(128)
+        a.label("gap")
+        a.dec_b()
+        a.jr_nz("gap")
+    a.ld_a_nn(0xC001)
+    a.ldh_to(0x01)
+    a.ld_a_n((0x83 if cgb_double else 0x81) if master else 0x80)
+    a.ldh_to(0x02)
+    a.jr("main_loop")
+    a.label("finish")
+    a.di()
+    a.ld_a_nn(0xC010); a.cp_n(0x5A); a.jr_nz("fail")
+    a.ld_a_nn(0xC002); a.or_a(); a.jr_nz("fail")
+    a.ld_a_nn(0xC000); a.cp_n(8); a.jr_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC011)
+    a.jr("stop")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC011)
+    a.label("stop")
+    a.jr("stop")
+    code = a.link()
+    if cgb_double:
+        title = "LINK CGB M" if master else "LINK CGB S"
+    else:
+        title = "LINK ECHO M" if master else "LINK ECHO S"
+    return build_rom(32768, title=title, cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80 if cgb_double else 0x00,
+                     code=code, extra={0x58: bytes([0xC3, 0x00, 0x03])},
+                     blobs={0x300: _link_echo_handler()})
+
+
 def make_oam_dma_test():
     """DMG ROM: OAM DMA microtiming/bus conflict. Only VRAM/OAM conflict;
     ROM/WRAM/IO stay accessible and the DMA reads its source live."""
@@ -2569,36 +2780,51 @@ def make_mbc1m_test():
 
 
 def make_huc1_test():
-    """HuC1 (type 0xFF): MBC1 banking, 32 KiB RAM banking and IR stub."""
+    """HuC1 (type 0xFF): 6-bit ROM banking, fixed low window, always-on 4-bank
+    RAM, 0x6000 ignored and IR mode via low nibble 0x0E."""
     a = Asm()
     a.di()
     a.ld_sp_nn(0xFFFE)
-    # MBC1-style ROM banking: bank 2, 0 -> 1, bank 3.
+    # Lower window is fixed bank 0; upper window starts at bank 1.
+    a.ld_a_nn(0x1000); a.cp_n(0); a.jp_nz("fail")
+    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    # 6-bit BANK1: bank 2, bank 0 (selectable), bank 3.
     a.ld_a_n(2); a.ld_nn_a(0x2000)
     a.ld_a_nn(0x5000); a.cp_n(2); a.jp_nz("fail")
+    a.ld_a_nn(0x1000); a.cp_n(0); a.jp_nz("fail")
     a.ld_a_n(0); a.ld_nn_a(0x2000)
-    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_nn(0x5000); a.cp_n(0); a.jp_nz("fail")
     a.ld_a_n(3); a.ld_nn_a(0x2000)
+    a.ld_a_n(1); a.ld_nn_a(0x4000)   # BANK2 does not change ROM banking
     a.ld_a_nn(0x5000); a.cp_n(3); a.jp_nz("fail")
-    # MBC1 mode 1: RAM bank 0 and 2 are distinct.
-    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
-    a.ld_a_n(1); a.ld_nn_a(0x6000)
+    a.ld_a_nn(0x1000); a.cp_n(0); a.jp_nz("fail")
+    # Bit 5 of BANK1 is honored: 0x20 & 3 = bank 0, not the old 5-bit bank 1.
+    a.ld_a_n(0x20); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(0); a.jp_nz("fail")
+    a.ld_a_n(1); a.ld_nn_a(0x2000)
+    # RAM is always accessible, without a 0x0000 enable write; BANK2 selects
+    # 4 banks and 0x6000 is ignored.
     a.xor_a(); a.ld_nn_a(0x4000)
     a.ld_a_n(0x11); a.ld_nn_a(0xA000)
     a.ld_a_n(2); a.ld_nn_a(0x4000)
     a.ld_a_n(0x22); a.ld_nn_a(0xA000)
+    a.ld_a_n(3); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x33); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0A); a.ld_nn_a(0x6000)  # ignored
+    a.ld_a_nn(0xA000); a.cp_n(0x33); a.jp_nz("fail")
     a.xor_a(); a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
     a.ld_a_n(2); a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
-    a.xor_a(); a.ld_nn_a(0x6000)
     # IR mode (write 0x0E): host sets light=1, so reads return 0xC1.
     a.ld_a_n(0x0E); a.ld_nn_a(0x0000)
     a.ld_a_nn(0xA000); a.cp_n(0xC1); a.jp_nz("fail")
     a.ld_a_n(0x01); a.ld_nn_a(0xA123)   # LED on; address bits are ignored
     a.ld_a_nn(0xA001); a.cp_n(0xC1); a.jp_nz("fail")
-    # Back to RAM mode: bank 0 still holds 0x11 (mode 0 selects bank 0).
-    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    # Back to RAM with any other value (0x00); select RAM bank 0 again, which
+    # still holds 0x11.
+    a.xor_a(); a.ld_nn_a(0x0000)
+    a.xor_a(); a.ld_nn_a(0x4000)
     a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
     a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
     for ch in "HUC1OK":
@@ -2616,8 +2842,145 @@ def make_huc1_test():
     code = a.link()
     markers = {bank: (0x1000, bank & 0xFF) for bank in range(4)}
     return build_rom(65536, title="POLYCORE HUC1", cart_type=0xFF, rom_size_code=0x01,
-                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x700,
+                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x780,
                      markers=markers)
+
+
+def make_timer_corners_test():
+    """Timer corner cases: DIV reset falling edge with selected source,
+    TAC disable/enable edges and TIMA overflow/reload via a TAC edge."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x0F)             # clear IF
+    a.ldh_to(0x07)             # TAC off
+    a.ld_a_n(0x42)
+    a.ldh_to(0x06)          # TMA = 0x42
+    a.ld_a_n(0xFF)
+    a.ldh_to(0x05)          # TIMA = 0xFF
+    # Mode 0 (bit 9, period 1024): wait until the selected source is high,
+    # then reset DIV for a falling edge that overflows TIMA.
+    a.xor_a(); a.ldh_to(0x04)
+    a.ld_a_n(0x04); a.ldh_to(0x07)
+    a.label("poll1")
+    a.ldh_from(0x04); a.and_n(0x02); a.jr_z("poll1")
+    a.xor_a(); a.ldh_to(0x04)  # falling edge: 0xFF -> 0x00, reload pending
+    for _ in range(4):
+        a.nop()
+    a.ldh_from(0x0F); a.and_n(0x04); a.jp_z("fail")
+    a.ldh_from(0x05); a.cp_n(0x42); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x0F)  # clear IF
+
+    # Disabling TAC while the selected bit is high increments TIMA once.
+    a.label("poll2")
+    a.ldh_from(0x04); a.and_n(0x02); a.jr_z("poll2")
+    a.xor_a(); a.ldh_to(0x05)  # TIMA = 0 while source is high
+    a.xor_a(); a.ldh_to(0x07)     # disable -> falling edge -> TIMA = 1
+    a.ldh_from(0x05); a.cp_n(0x01); a.jp_nz("fail")
+
+    # Enabling while the selected bit is high is a rising edge (no tick);
+    # disabling afterwards ticks once.
+    a.xor_a(); a.ldh_to(0x04)
+    a.label("poll3")
+    a.ldh_from(0x04); a.and_n(0x02); a.jr_z("poll3")
+    a.xor_a(); a.ldh_to(0x05)
+    a.ld_a_n(0x04); a.ldh_to(0x07)
+    a.ldh_from(0x05); a.cp_n(0x00); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x07)
+    a.ldh_from(0x05); a.cp_n(0x01); a.jp_nz("fail")
+
+    # TAC falling edge when TIMA=0xFF overflows, then reloads TMA and sets
+    # the timer interrupt flag after the 4-T-cycle delay.
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_a_n(0x5A); a.ldh_to(0x06)  # TMA = 0x5A
+    a.xor_a(); a.ldh_to(0x04)
+    a.ld_a_n(0x04); a.ldh_to(0x07)
+    a.label("poll4")
+    a.ldh_from(0x04); a.and_n(0x02); a.jr_z("poll4")
+    a.ld_a_n(0xFF); a.ldh_to(0x05)
+    a.xor_a(); a.ldh_to(0x07)  # disable -> overflow
+    for _ in range(4):
+        a.nop()
+    a.ldh_from(0x0F); a.and_n(0x04); a.jp_z("fail")
+    a.ldh_from(0x05); a.cp_n(0x5A); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x0F)
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "TIMEROK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "TIMERNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE TIMER", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
+
+
+def make_lyc_vblank_test():
+    """LY/LYC edge cases: LYC match on VBlank lines 150/153, LYC=0 match in
+    VBlank line 153 and STAT edge behaviour during the first frame."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x0F)
+    # LYC = 150: must raise a STAT interrupt in VBlank line 150.
+    a.ld_a_n(150); a.ldh_to(0x45)
+    a.ld_a_n(0x40); a.ldh_to(0x41)
+    for _ in range(4):
+        a.nop()
+    a.xor_a(); a.ldh_to(0x0F)
+    a.label("wait150")
+    a.ldh_from(0x0F); a.and_n(0x02); a.jr_z("wait150")
+    a.ldh_from(0x44); a.cp_n(150); a.jp_nz("fail")
+    a.ldh_from(0x41); a.and_n(0x04); a.jp_z("fail")
+
+    # LYC = 153: match happens at the start of line 153 (mode 1).
+    a.ld_a_n(153); a.ldh_to(0x45)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.label("wait153")
+    a.ldh_from(0x0F); a.and_n(0x02); a.jr_z("wait153")
+    for _ in range(4):
+        a.nop()
+    a.ldh_from(0x44); a.cp_n(0); a.jp_nz("fail")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(1); a.jp_nz("fail")
+
+    # Wait for line 1, set LYC = 0 and check the match arrives early during
+    # line 153 (LY reads 0, still in VBlank mode 1), not at line 0 OAM scan.
+    a.label("wait_line1")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("wait_line1")
+    a.xor_a(); a.ldh_to(0x45)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.label("wait0")
+    a.ldh_from(0x0F); a.and_n(0x02); a.jr_z("wait0")
+    for _ in range(4):
+        a.nop()
+    a.ldh_from(0x44); a.cp_n(0); a.jp_nz("fail")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(1); a.jp_nz("fail")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "LYCOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "LYCNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE LYC", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code)
 
 
 def make_huc3_test():
@@ -3183,6 +3546,11 @@ def main():
         "ppu_timing_test.gb": make_ppu_timing_test(),
         "ppu_stat_test.gb": make_ppu_stat_test(),
         "apu_quirks_test.gb": make_apu_quirks_test(),
+        "apu_amp_lfsr_test.gb": make_apu_amp_lfsr_test(),
+        "link_echo_master.gb": make_link_echo(True),
+        "link_echo_slave.gb": make_link_echo(False),
+        "link_echo_cgb_master.gb": make_link_echo(True, True),
+        "link_echo_cgb_slave.gb": make_link_echo(False, True),
         "oam_dma_test.gb": make_oam_dma_test(),
         "hdma_gdma_test.gb": make_hdma_gdma_test(),
         "boot_state_test.gb": make_boot_state_test(),
@@ -3196,6 +3564,8 @@ def main():
         "stop_test.gb": make_stop_test(),
         "mbc1m_test.gb": make_mbc1m_test(),
         "huc1_test.gb": make_huc1_test(),
+        "timer_corners_test.gb": make_timer_corners_test(),
+        "lyc_vblank_test.gb": make_lyc_vblank_test(),
         "huc3_test.gb": make_huc3_test(),
         "mmm01_test.gb": make_mmm01_test(),
         "tama5_test.gb": make_tama5_test(),

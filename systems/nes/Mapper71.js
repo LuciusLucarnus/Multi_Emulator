@@ -1,24 +1,18 @@
 /**
- * PolyCore – NES mapper 71 (Camerica / Codemasters, BF909x).
+ * PolyCore – NES mapper 71 (Camerica / Codemasters).
  *
- * PRG:
- * - CPU $8000-$BFFF: 16 KiB switchable PRG ROM bank from writes to
- *   $C000-$FFFF, bits 0-3 for the common BF9093 (Fire Hawk's BF9097 uses
- *   bits 0-2; bank numbers wrap modulo the available 16 KiB banks).
- * - CPU $C000-$FFFF: fixed to the last 16 KiB PRG ROM bank.
- * - No PRG RAM/IRQ/audio; bus conflicts are not present.
+ * A UxROM-like board with a hardwired 8 KiB CHR RAM:
+ * - A write to $C000-$FFFF selects the 16 KiB PRG ROM bank at $8000-$BFFF
+ *   (bits 0-3); $C000-$FFFF is fixed to the last 16 KiB PRG ROM bank.
+ * - A write to $9000-$9FFF (Fire Hawk / BF9097 mirroring latch) selects
+ *   single-screen mirroring from bit 4: 0 = lower page, 1 = upper page.
+ *   Writes to $8000-$8FFF and $A000-$BFFF are ignored; games that write $00
+ *   to $8000 on startup keep their header mirroring until $9000-$9FFF is hit.
+ * - No PRG RAM, no bus conflicts, no IRQ/audio; CHR is fixed 8 KiB RAM.
  *
- * CHR:
- * - 8 KiB fixed CHR RAM (or fixed CHR ROM if a cartridge provides it).
- *
- * Mirroring:
- * - Fixed horizontal/vertical from the cartridge header by default.
- * - NES 2.0 submapper 1 is Fire Hawk (BF9097): writes to $9000-$9FFF set
- *   mapper-controlled 1-screen mirroring from bit 0. As on FCEUX, mirroring
- *   stays at the header value until the first write in that range, so games
- *   that only write $00 to $8000 on startup are not affected.
- *
- * The CIC stun latch ($E000-$FFFF A0) is not modelled.
+ * The newer mirroring latch is decoded unconditionally (as is common for
+ * iNES mapper 71 without NES 2.0 submapper data) because other Camerica
+ * games never write to $9000-$9FFF.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -27,22 +21,20 @@ export class Mapper71 extends Mapper {
     super(cartridge);
     this.name = 'Camerica';
     const prgLength = cartridge.prgRom.length;
-    if (prgLength === 0 || prgLength % 16384 !== 0) {
-      throw new Error(`Camerica needs PRG ROM in 16 KiB banks, got ${prgLength} bytes`);
+    if (prgLength < 32768 || prgLength % 16384 !== 0) {
+      throw new Error(`Camerica needs at least 32 KiB PRG ROM in 16 KiB banks, got ${prgLength} bytes`);
     }
-    if (!cartridge.hasChrRam && (cartridge.chrRom.length === 0 || cartridge.chrRom.length % 8192 !== 0)) {
-      throw new Error(`Camerica needs CHR RAM or 8 KiB CHR ROM, got ${cartridge.chrRom.length} bytes`);
+    if (!cartridge.hasChrRam && cartridge.chrRom.length === 0) {
+      throw new Error('Camerica needs 8 KiB CHR RAM or CHR ROM');
     }
     this.prgBanks = prgLength / 16384;
-    this.fireHawk = (cartridge.submapper ?? 0) === 1;
     this.reset();
   }
 
   reset() {
     this.prgBank = 0;
-    this.nametablePage = 0;
-    this.mirroringControlled = false;
-    this.restoreMirroring(this.cartridge.mirroring === 'single-high' ? 'single-high' : this.cartridge.mirroring);
+    this.mirrorLatch = null;
+    this.restoreMirroring(this.cartridge.mirroring);
   }
 
   cpuRead(address) {
@@ -58,24 +50,21 @@ export class Mapper71 extends Mapper {
   }
 
   cpuWrite(address, value) {
-    value &= 0xff;
     if (address < 0x8000) return;
-    if (this.fireHawk && address >= 0x9000 && address < 0xa000) {
-      this.nametablePage = value & 0x01;
-      this.mirroringControlled = true;
-      this.setMirroring(this.nametablePage ? 'single-high' : 'single');
-    }
+    value &= 0xff;
     if (address >= 0xc000) {
-      const mask = this.fireHawk ? 0x07 : 0x0f;
-      this.prgBank = (value & mask) % this.prgBanks;
+      this.prgBank = (value & 0x0f) % this.prgBanks;
+      return;
+    }
+    if (address >= 0x9000 && address < 0xa000) {
+      this.mirrorLatch = (value >> 4) & 1;
+      this.setMirroring(this.mirrorLatch ? 'single-high' : 'single');
     }
   }
 
   ppuRead(address) {
     address &= 0x1fff;
-    if (this.cartridge.hasChrRam) {
-      return this.cartridge.chrRam[address % this.cartridge.chrRam.length];
-    }
+    if (this.cartridge.hasChrRam) return this.cartridge.chrRam[address % this.cartridge.chrRam.length];
     return this.cartridge.chrRom[address % this.cartridge.chrRom.length];
   }
 
@@ -86,19 +75,13 @@ export class Mapper71 extends Mapper {
   }
 
   saveState() {
-    return {
-      prgBank: this.prgBank,
-      nametablePage: this.nametablePage,
-      mirroringControlled: this.mirroringControlled,
-      mirroring: this.mirroring,
-    };
+    return { prgBank: this.prgBank, mirrorLatch: this.mirrorLatch, mirroring: this.mirroring };
   }
 
   loadState(state) {
     if (!state) return;
     this.prgBank = (state.prgBank ?? 0) % this.prgBanks;
-    this.nametablePage = state.nametablePage ?? 0;
-    this.mirroringControlled = state.mirroringControlled ?? false;
+    this.mirrorLatch = state.mirrorLatch ?? null;
     this.restoreMirroring(state.mirroring ?? this.cartridge.mirroring);
   }
 }

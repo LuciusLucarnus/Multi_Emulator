@@ -30,6 +30,11 @@ import {
   nesTileAt,
   paletteSwatch,
   backgroundPaletteColors,
+  apuLevelPercent,
+  apuMixerSummary,
+  mmc5SummaryRows,
+  mmc5ExramPage as mmc5ExramPageData,
+  nesSystemRows,
   PATTERN_SIZE,
   TILEMAP_WIDTH,
   TILEMAP_HEIGHT,
@@ -143,6 +148,9 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="patterns" aria-selected="false">Patterns</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="oam" aria-selected="false">OAM</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="palette" aria-selected="false">Palette</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="mmc5" aria-selected="false">MMC5</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="system" aria-selected="false">System</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="apumixer" aria-selected="false">APU Mixer</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="nametable" role="tabpanel">
         <div class="dbg-gfx-nt-bar">
@@ -192,6 +200,29 @@ const TEMPLATE = `
           <div class="dbg-palette-col"><h4>Sprites</h4><div data-dbg-pal-sp></div></div>
         </div>
         <p class="dbg-hint">NES colour index per swatch; BG 0 colour 0 is the backdrop.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="mmc5" role="tabpanel" hidden>
+        <div class="dbg-gfx-nt-bar">
+          <span data-dbg-mmc5-exram-meta>1 KiB ExRAM &#183; $5C00-$5FFF</span>
+          <div class="dbg-gfx-nt-controls">
+            <div class="dbg-seg" role="group" aria-label="ExRAM page">
+              <button type="button" class="dbg-seg-btn" data-dbg-mmc5-exram-prev aria-label="Previous 256 ExRAM bytes">Prev</button>
+              <button type="button" class="dbg-seg-btn" data-dbg-mmc5-exram-next aria-label="Next 256 ExRAM bytes">Next</button>
+            </div>
+          </div>
+        </div>
+        <div class="dbg-lcd dbg-mmc5-rows" data-dbg-mmc5-rows role="table" aria-label="MMC5 ExRAM, PRG/CHR bank registers, split and IRQ status"></div>
+        <div class="dbg-hex dbg-gfx-scroll" data-dbg-mmc5-exram role="grid" aria-label="MMC5 ExRAM hex viewer"></div>
+        <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, vertical split line/row and scanline/PCM IRQ status. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="system" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-nes-system role="table" aria-label="NES system: mapper, cartridge, PRG/CHR memory, mirroring and scroll"></div>
+        <p class="dbg-hint">Mapper name and number, cartridge format, PRG/CHR memory sizes, mirroring and PPU scroll from the live core, read without side effects.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="apumixer" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
+        <div class="dbg-apu-mixer" data-dbg-apu-mixer role="table" aria-label="APU channel levels of the last frames"></div>
+        <p class="dbg-hint">Channel peaks per frame (Pulse 1/2, Triangle, Noise, DMC, MMC5 PCM and the mixed output, 0-100 %) of the last 60 frames, sampled from the live APU without side effects. The rightmost bar is the newest frame.</p>
       </div>
 
       <div class="dbg-tabs dbg-gb-tabs" data-dbg-gb-tabs role="tablist" aria-label="Game Boy graphics views" hidden>
@@ -388,6 +419,7 @@ export class DebuggerPanel {
     this.ntBank = 0;
     this.ntSprites = true;
     this.ntClick = null;
+    this.mmc5ExramPage = 0;
     this.lastGfx = null;
     this._status = { state: 'paused', detail: '' };
     this._build();
@@ -450,6 +482,14 @@ export class DebuggerPanel {
       oamMeta: q('[data-dbg-gfx-oam-meta]'),
       palBg: q('[data-dbg-pal-bg]'),
       palSp: q('[data-dbg-pal-sp]'),
+      mmc5Rows: q('[data-dbg-mmc5-rows]'),
+      nesSystem: q('[data-dbg-nes-system]'),
+      mmc5Exram: q('[data-dbg-mmc5-exram]'),
+      mmc5ExramMeta: q('[data-dbg-mmc5-exram-meta]'),
+      mmc5ExramPrev: q('[data-dbg-mmc5-exram-prev]'),
+      mmc5ExramNext: q('[data-dbg-mmc5-exram-next]'),
+      apuMixer: q('[data-dbg-apu-mixer]'),
+      apuMixerMeta: q('[data-dbg-apu-mixer-meta]'),
       gbTabsList: [...this.root.querySelectorAll('[data-dbg-gb-tab]')],
       gbPanes: [...this.root.querySelectorAll('[data-dbg-gb-pane]')],
       gbMapButtons: [...this.root.querySelectorAll('[data-dbg-gb-map]')],
@@ -557,6 +597,18 @@ export class DebuggerPanel {
     }
     this.els.smsVramPrev.addEventListener('click', () => this._pageSmsVram(-1));
     this.els.smsVramNext.addEventListener('click', () => this._pageSmsVram(1));
+    if (this.els.mmc5ExramPrev) {
+      this.els.mmc5ExramPrev.addEventListener('click', () => {
+        this.mmc5ExramPage = Math.max(0, this.mmc5ExramPage - 1);
+        if (this._isNesGfx(this.lastGfx)) this._renderMmc5(this.lastGfx);
+      });
+    }
+    if (this.els.mmc5ExramNext) {
+      this.els.mmc5ExramNext.addEventListener('click', () => {
+        this.mmc5ExramPage += 1;
+        if (this._isNesGfx(this.lastGfx)) this._renderMmc5(this.lastGfx);
+      });
+    }
 
     // Nametable view (hex / tilemap), bank ($2000-$27FF / four-screen $2800-$2FFF)
     // and sprite overlay; click a tilemap pixel to inspect a background tile.
@@ -842,6 +894,9 @@ export class DebuggerPanel {
     this._renderPatterns(gfx);
     this._renderOam(gfx);
     this._renderPalette(gfx);
+    this._renderMmc5(gfx);
+    this._renderNesSystem(gfx);
+    this._renderApuMixer(gfx);
     this._applyGfxTab();
   }
 
@@ -1144,7 +1199,7 @@ export class DebuggerPanel {
 
   _renderGbAudio(gfx) {
     if (!this.els.gbAudio) return;
-    this.els.gbAudio.innerHTML = gbAudioRows(gfx.audio).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
+    this.els.gbAudio.innerHTML = gbAudioRows(gfx.audio, gfx).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
   }
 
   _renderGbSystem(gfx) {
@@ -1198,6 +1253,71 @@ export class DebuggerPanel {
         + `<span class="dbg-oam-flags" title="P = palette, H = flip horizontal, V = flip vertical, BG = behind background">${flags.join(' ')}</span></div>`;
     }
     this.els.oam.innerHTML = html;
+  }
+
+  _renderMmc5(gfx) {
+    if (!this.els.mmc5Rows) return;
+    const mc = gfx.mmc5 || null;
+    this.els.mmc5Rows.innerHTML = mmc5SummaryRows(mc).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
+    if (!mc) {
+      this.mmc5ExramPage = 0;
+      if (this.els.mmc5Exram) this.els.mmc5Exram.innerHTML = '';
+      if (this.els.mmc5ExramMeta) this.els.mmc5ExramMeta.textContent = 'No MMC5 cartridge loaded';
+      if (this.els.mmc5ExramPrev) this.els.mmc5ExramPrev.disabled = true;
+      if (this.els.mmc5ExramNext) this.els.mmc5ExramNext.disabled = true;
+      return;
+    }
+    const page = mmc5ExramPageData(mc.exram, this.mmc5ExramPage);
+    if (this.els.mmc5ExramPrev) this.els.mmc5ExramPrev.disabled = page.page <= 0;
+    if (this.els.mmc5ExramNext) this.els.mmc5ExramNext.disabled = page.page >= page.pages - 1;
+    if (this.els.mmc5ExramMeta) {
+      const end = Math.max(page.start, page.end - 1);
+      this.els.mmc5ExramMeta.textContent = `1 KiB ExRAM · $5C00-$5FFF · page ${page.page + 1}/${page.pages} · $${hex(page.start, 4)}-$${hex(end, 4)}`;
+    }
+    if (this.els.mmc5Exram) {
+      let html = '';
+      for (const row of page.rows) {
+        html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(row.address, 4)}</span><span class="dbg-hex-bytes">`;
+        for (const byte of row.bytes) html += `<span class="dbg-hex-byte">${hex(byte, 2)}</span>`;
+        html += '</span></div>';
+      }
+      this.els.mmc5Exram.innerHTML = html;
+    }
+  }
+
+  _renderNesSystem(gfx) {
+    if (!this.els.nesSystem) return;
+    this.els.nesSystem.innerHTML = nesSystemRows(gfx).map(([name, value, desc]) =>
+      `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
+  }
+
+  _renderApuMixer(gfx) {
+    const host = this.els.apuMixer;
+    if (!host) return;
+    const summary = apuMixerSummary(gfx.apuMixer);
+    if (this.els.apuMixerMeta) {
+      this.els.apuMixerMeta.textContent = summary.frames > 0
+        ? `${summary.frames}/${summary.window} frames · channel peaks (0–100 %)`
+        : 'No frame history yet · run a frame to sample the APU';
+    }
+    if (!summary.rows.length) {
+      host.innerHTML = '<div class="dbg-apu-empty">No APU mixer data yet.</div>';
+      return;
+    }
+    let html = '';
+    for (const row of summary.rows) {
+      let bars = '';
+      for (let i = 0; i < row.levels.length; i++) {
+        const pct = apuLevelPercent(row.id, row.levels[i]);
+        bars += `<span class="dbg-apu-bar" data-dbg-apu-bar="${i}" style="height:${Math.max(2, pct)}%" title="${esc(row.label)} · frame ${i + 1}/${row.levels.length} · ${pct}%"></span>`;
+      }
+      html += `<div class="dbg-apu-row" role="row" data-dbg-apu-channel="${row.id}">`
+        + `<span class="dbg-apu-name">${esc(row.label)}</span>`
+        + `<span class="dbg-apu-bars" aria-label="${esc(row.label)} levels of the last ${row.levels.length} frames">${bars}</span>`
+        + `<span class="dbg-apu-value">${row.lastPct}%<span class="dbg-apu-peak">peak ${row.peakPct}%</span></span>`
+        + '</div>';
+    }
+    host.innerHTML = html;
   }
 
   _renderPalette(gfx) {

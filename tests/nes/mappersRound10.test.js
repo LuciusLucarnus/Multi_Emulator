@@ -232,8 +232,15 @@ test('MMC4 (mapper 10): CHR RAM mapping, latch trigger on read and validation er
 
 // --- Mapper 11 (Color Dreams) ---------------------------------------------
 
-test('Color Dreams (mapper 11): 32 KiB PRG / 8 KiB CHR banking, mirroring and save state', () => {
+test('Color Dreams (mapper 11): 32 KiB PRG / 8 KiB CHR banking, AND bus conflicts, mirroring and save state', () => {
   const prg = patternPrg(0x20000, 0x8000); // four 32 KiB banks
+  for (let bank = 0; bank < 4; bank++) {
+    const base = bank * 0x8000;
+    prg[base + 0x1000] = 0x21; // CPU $9000
+    prg[base + 0x1001] = 0xf3; // CPU $9001
+    prg[base + 0x1002] = 0x32; // CPU $9002
+    prg[base + 0x1003] = 0x10; // CPU $9003
+  }
   const chr = markerChr8(128); // sixteen 8 KiB banks
   const cartridge = cartridgeFor({ mapper: 11, prg, chr, mirroring: 'vertical' });
   const mapper = new Mapper11(cartridge);
@@ -242,28 +249,29 @@ test('Color Dreams (mapper 11): 32 KiB PRG / 8 KiB CHR banking, mirroring and sa
 
   assert.equal(mapper.prgBank, 0);
   assert.equal(mapper.chrBank, 0);
-  assert.equal(mapper.busConflicts, false, 'submapper 0 defaults to no bus conflicts');
   assert.equal(mapper.cpuRead(0x8000), prg[0x0000]);
   assert.equal(mapper.ppuRead(0x0000), 0x30);
 
-  // Bits 0-1 PRG bank, bits 4-7 CHR bank; latch writes anywhere in $8000-$FFFF.
-  mapper.cpuWrite(0x8000, 0x21);
+  // Conflict-safe table writes: value AND ROM byte gives bits 0-1 PRG, 4-7 CHR.
+  mapper.cpuWrite(0x9000, 0x21);
   assert.equal(mapper.prgBank, 1);
   assert.equal(mapper.chrBank, 2);
   assert.equal(mapper.cpuRead(0x8000), prg[1 * 0x8000]);
   assert.equal(mapper.cpuRead(0xffff), prg[1 * 0x8000 + 0x7fff]);
   assert.equal(mapper.ppuRead(0x0000), 0x32);
   assert.equal(mapper.ppuRead(0x1fff), 0x32);
-  assert.equal(mapper.chrBankFor(0x0000), 2);
 
-  mapper.cpuWrite(0xffff, 0xf3);
+  mapper.cpuWrite(0x9001, 0xf3);
   assert.equal(mapper.prgBank, 3);
   assert.equal(mapper.chrBank, 15);
   assert.equal(mapper.cpuRead(0x8000), prg[3 * 0x8000]);
   assert.equal(mapper.ppuRead(0x1234), 0x3f);
-  mapper.cpuWrite(0xb000, 0x00);
+  mapper.cpuWrite(0x9002, 0x32);
+  assert.equal(mapper.prgBank, 2);
+  assert.equal(mapper.chrBank, 3);
+  mapper.cpuWrite(0x9003, 0x10);
   assert.equal(mapper.prgBank, 0);
-  assert.equal(mapper.chrBank, 0);
+  assert.equal(mapper.chrBank, 1);
 
   // Mirroring is fixed from the header; latch writes do not change it.
   assert.equal(mapper.mirroring, 'vertical');
@@ -275,7 +283,7 @@ test('Color Dreams (mapper 11): 32 KiB PRG / 8 KiB CHR banking, mirroring and sa
   assert.equal(mapper.cpuRead(0x6000), 0);
 
   // Save state round-trip.
-  mapper.cpuWrite(0x8000, 0x32);
+  mapper.cpuWrite(0x9002, 0x32);
   const state = mapper.saveState();
   const fresh = new Mapper11(cartridge);
   fresh.loadState(state);
@@ -286,47 +294,44 @@ test('Color Dreams (mapper 11): 32 KiB PRG / 8 KiB CHR banking, mirroring and sa
   assert.equal(fresh.ppuRead(0x0000), 0x33);
 
   // Wrap modulo available banks for smaller ROMs.
+  const smallPrg = patternPrg(0x10000, 0x8000);
+  smallPrg[0x1000] = 0xf3;
+  smallPrg[0x8000 + 0x1000] = 0xf3;
   const small = new Mapper11(
-    cartridgeFor({ mapper: 11, prg: patternPrg(0x10000, 0x8000), chr: markerChr(16), mirroring: 'horizontal' }),
+    cartridgeFor({ mapper: 11, prg: smallPrg, chr: markerChr(16), mirroring: 'horizontal' }),
   );
-  small.cpuWrite(0x8000, 0xf3);
+  small.cpuWrite(0x9000, 0xf3);
   assert.equal(small.prgBank, 1, 'PRG bank 3 wraps to 1 of 2 banks');
   assert.equal(small.chrBank, 1, 'CHR bank 15 wraps to 1 of 2 banks');
   assert.equal(small.mirroring, 'horizontal');
 });
 
-test('Color Dreams (mapper 11): submapper bus conflicts, CHR RAM and validation', () => {
+test('Color Dreams (mapper 11): AND bus conflicts, CHR RAM and validation', () => {
   const prg = new Uint8Array(0x20000);
   prg.fill(0xff);
-  prg[0x0100] = 0x21; // bank 0, CPU $8100
-  prg[0x0200] = 0xf0; // bank 0, CPU $8200
+  for (let bank = 0; bank < 4; bank++) {
+    const base = bank * 0x8000;
+    prg[base + 0x100] = 0x21; // CPU $8100
+    prg[base + 0x200] = 0xf0; // CPU $8200
+  }
   const chr = markerChr8(128);
 
-  const safe = new Mapper11(cartridgeFor({ mapper: 11, prg, chr, submapper: 0 }));
-  safe.cpuWrite(0x8100, 0x3f);
-  assert.equal(safe.prgBank, 3, 'submapper 0: written value wins');
-  assert.equal(safe.chrBank, 3);
-
-  const noConflict = new Mapper11(cartridgeFor({ mapper: 11, prg, chr, submapper: 1, nes2: true }));
-  assert.equal(noConflict.busConflicts, false);
-  noConflict.cpuWrite(0x8100, 0x3f);
-  assert.equal(noConflict.prgBank, 3);
-  assert.equal(noConflict.chrBank, 3);
-
-  const conflicted = new Mapper11(cartridgeFor({ mapper: 11, prg, chr, submapper: 2, nes2: true }));
-  assert.equal(conflicted.busConflicts, true);
-  conflicted.cpuWrite(0x8100, 0x3f);
+  const mapper = new Mapper11(cartridgeFor({ mapper: 11, prg, chr }));
+  mapper.cpuWrite(0x8100, 0x3f);
   assert.equal(0x3f & 0x21, 0x21);
-  assert.equal(conflicted.prgBank, 1);
-  assert.equal(conflicted.chrBank, 2);
-  conflicted.cpuWrite(0x8000, 0x00); // back to bank 0 (0x00 & 0xff = 0)
-  assert.equal(conflicted.prgBank, 0);
-  conflicted.cpuWrite(0x8200, 0x33);
-  assert.equal(conflicted.prgBank, 0, '0x33 & 0xf0 = 0x30 -> PRG bits 0');
-  assert.equal(conflicted.chrBank, 3, '0x30 bits 4-7 = 3 -> CHR bank 3');
+  assert.equal(mapper.prgBank, 1);
+  assert.equal(mapper.chrBank, 2);
+  mapper.cpuWrite(0x8000, 0x00);
+  assert.equal(mapper.prgBank, 0);
+  mapper.cpuWrite(0x8200, 0x33);
+  assert.equal(0x33 & 0xf0, 0x30);
+  assert.equal(mapper.prgBank, 0, '0x33 & 0xf0 = 0x30 -> PRG bits 0');
+  assert.equal(mapper.chrBank, 3, '0x30 bits 4-7 = 3 -> CHR bank 3');
 
   // CHR RAM fallback.
-  const ramCart = cartridgeFor({ mapper: 11, prg: patternPrg(0x10000, 0x8000), chr: new Uint8Array(0) });
+  const ramPrg = new Uint8Array(0x10000);
+  ramPrg.fill(0xff);
+  const ramCart = cartridgeFor({ mapper: 11, prg: ramPrg, chr: new Uint8Array(0) });
   assert.equal(ramCart.hasChrRam, true);
   const ramMapper = new Mapper11(ramCart);
   ramMapper.cpuWrite(0x8000, 0x10);
@@ -346,8 +351,15 @@ test('Color Dreams (mapper 11): submapper bus conflicts, CHR RAM and validation'
 
 // --- Mapper 66 (GxROM) -----------------------------------------------------
 
-test('GxROM (mapper 66): 32 KiB PRG / 8 KiB CHR latch, fixed mirroring, optional conflicts and save state', () => {
+test('GxROM (mapper 66): 32 KiB PRG / 8 KiB CHR latch, fixed mirroring, AND conflicts and save state', () => {
   const prg = patternPrg(0x20000, 0x8000); // four 32 KiB banks
+  for (let bank = 0; bank < 4; bank++) {
+    const base = bank * 0x8000;
+    prg[base + 0x1000] = 0x23; // CPU $9000
+    prg[base + 0x1001] = 0x10; // CPU $9001
+    prg[base + 0x1002] = 0xcc; // CPU $9002
+    prg[base + 0x1003] = 0x32; // CPU $9003
+  }
   const chr = markerChr8(32); // four 8 KiB banks
   const cartridge = cartridgeFor({ mapper: 66, prg, chr, mirroring: 'horizontal' });
   const mapper = new Mapper66(cartridge);
@@ -359,23 +371,22 @@ test('GxROM (mapper 66): 32 KiB PRG / 8 KiB CHR latch, fixed mirroring, optional
   assert.equal(mapper.cpuRead(0x8000), prg[0x0000]);
   assert.equal(mapper.ppuRead(0x0000), 0x30);
 
-  // Bits 4-5 = PRG bank, bits 0-1 = CHR bank; writes anywhere in $8000-$FFFF.
-  mapper.cpuWrite(0x8000, 0x23);
+  // Bits 4-5 = PRG bank, bits 0-1 = CHR bank; latch writes mirror through $8000-$FFFF.
+  mapper.cpuWrite(0x9000, 0x23);
   assert.equal(mapper.prgBank, 2);
   assert.equal(mapper.chrBank, 3);
   assert.equal(mapper.cpuRead(0x8000), prg[2 * 0x8000]);
   assert.equal(mapper.cpuRead(0xffff), prg[2 * 0x8000 + 0x7fff]);
   assert.equal(mapper.ppuRead(0x0000), 0x33);
   assert.equal(mapper.ppuRead(0x1fff), 0x33);
-  assert.equal(mapper.chrBankFor(0x0000), 3);
 
-  mapper.cpuWrite(0xffff, 0x10);
+  mapper.cpuWrite(0x9001, 0x10);
   assert.equal(mapper.prgBank, 1);
   assert.equal(mapper.chrBank, 0);
   assert.equal(mapper.cpuRead(0x8000), prg[1 * 0x8000]);
 
   // Bits 6-7 and 2-3 are ignored.
-  mapper.cpuWrite(0x8000, 0xcc);
+  mapper.cpuWrite(0x9002, 0xcc);
   assert.equal(mapper.prgBank, 0);
   assert.equal(mapper.chrBank, 0);
 
@@ -386,21 +397,22 @@ test('GxROM (mapper 66): 32 KiB PRG / 8 KiB CHR latch, fixed mirroring, optional
   assert.equal(mapper.cpuRead(0x6000), 0);
 
   // Wrap for smaller carts.
+  const smallPrg = patternPrg(0x10000, 0x8000);
+  smallPrg[0x1000] = 0x33;
+  smallPrg[0x8000 + 0x1000] = 0x33;
   const small = new Mapper66(
-    cartridgeFor({ mapper: 66, prg: patternPrg(0x10000, 0x8000), chr: markerChr(16), mirroring: 'vertical' }),
+    cartridgeFor({ mapper: 66, prg: smallPrg, chr: markerChr(16), mirroring: 'vertical' }),
   );
-  small.cpuWrite(0x8000, 0x33);
+  small.cpuWrite(0x9000, 0x33);
   assert.equal(small.prgBank, 1, 'PRG bank 3 wraps to 1 of 2');
   assert.equal(small.chrBank, 1, 'CHR bank 3 wraps to 1 of 2');
   assert.equal(small.mirroring, 'vertical');
 
-  // Optional AND-type bus conflict mode.
+  // AND-type bus conflicts: written value AND mapped ROM byte.
   const conflictPrg = new Uint8Array(0x20000);
   conflictPrg.fill(0xff);
-  conflictPrg[0x0100] = 0x23;
-  conflictPrg[2 * 0x8000 + 0x0100] = 0x23;
+  for (let bank = 0; bank < 4; bank++) conflictPrg[bank * 0x8000 + 0x100] = 0x23;
   const conflict = new Mapper66(cartridgeFor({ mapper: 66, prg: conflictPrg, chr }));
-  conflict.busConflicts = true;
   conflict.cpuWrite(0x8100, 0x33);
   assert.equal(conflict.prgBank, 2);
   assert.equal(conflict.chrBank, 3);
@@ -409,7 +421,7 @@ test('GxROM (mapper 66): 32 KiB PRG / 8 KiB CHR latch, fixed mirroring, optional
   assert.equal(conflict.chrBank, 0);
 
   // Save state round-trip.
-  mapper.cpuWrite(0x8000, 0x32);
+  mapper.cpuWrite(0x9003, 0x32);
   const state = mapper.saveState();
   const fresh = new Mapper66(cartridge);
   fresh.loadState(state);
@@ -420,7 +432,9 @@ test('GxROM (mapper 66): 32 KiB PRG / 8 KiB CHR latch, fixed mirroring, optional
   assert.equal(fresh.ppuRead(0x0000), 0x32);
 
   // CHR RAM fallback.
-  const ramCart = cartridgeFor({ mapper: 66, prg: patternPrg(0x10000, 0x8000), chr: new Uint8Array(0) });
+  const ramPrg = new Uint8Array(0x10000);
+  ramPrg.fill(0xff);
+  const ramCart = cartridgeFor({ mapper: 66, prg: ramPrg, chr: new Uint8Array(0) });
   const ramMapper = new Mapper66(ramCart);
   ramMapper.cpuWrite(0x8000, 0x01);
   ramMapper.ppuWrite(0x0200, 0x77);
@@ -446,7 +460,7 @@ test('Camerica (mapper 71): 16 KiB bank switch at $C000, fixed last bank, CHR RA
   const mirrorChanges = [];
   mapper.onMirroring = (m) => mirrorChanges.push(m);
 
-  assert.equal(mapper.fireHawk, false);
+  assert.equal(mapper.mirrorLatch, null);
   assert.equal(mapper.prgBank, 0);
   assert.equal(mapper.prgBankFor(0x8000), 0);
   assert.equal(mapper.prgBankFor(0xc000), 7);
@@ -455,7 +469,7 @@ test('Camerica (mapper 71): 16 KiB bank switch at $C000, fixed last bank, CHR RA
   assert.equal(mapper.cpuRead(0xc000), prg[7 * 0x4000]);
   assert.equal(mapper.cpuRead(0xffff), prg[7 * 0x4000 + 0x3fff]);
 
-  // Bank select lives at $C000-$FFFF; writes at $8000-$BFFF are ignored for non-Fire Hawk.
+  // Bank select lives at $C000-$FFFF; writes at $8000-$BFFF never change the bank.
   mapper.cpuWrite(0x8000, 0x05);
   assert.equal(mapper.prgBank, 0);
   mapper.cpuWrite(0xbfff, 0x05);
@@ -470,10 +484,15 @@ test('Camerica (mapper 71): 16 KiB bank switch at $C000, fixed last bank, CHR RA
   mapper.cpuWrite(0xc000, 0x10);
   assert.equal(mapper.prgBank, 0, 'only bits 0-3 select the bank');
 
-  // Fixed header mirroring; $9000 writes only matter for Fire Hawk.
-  mapper.cpuWrite(0x9000, 0x01);
+  // Header mirroring applies until the optional Fire Hawk latch at $9000-$9FFF is written.
   assert.equal(mapper.mirroring, 'vertical');
-  assert.deepEqual(mirrorChanges, []);
+  mapper.cpuWrite(0x9000, 0x10);
+  assert.equal(mapper.mirrorLatch, 1);
+  assert.equal(mapper.mirroring, 'single-high');
+  mapper.cpuWrite(0x9fff, 0x01);
+  assert.equal(mapper.mirrorLatch, 0);
+  assert.equal(mapper.mirroring, 'single');
+  assert.deepEqual(mirrorChanges, ['single-high', 'single']);
 
   // No PRG RAM, fixed 8 KiB CHR RAM.
   mapper.cpuWrite(0x6000, 0x55);
@@ -487,11 +506,16 @@ test('Camerica (mapper 71): 16 KiB bank switch at $C000, fixed last bank, CHR RA
 
   // Save state round-trip.
   mapper.cpuWrite(0xc000, 0x06);
+  mapper.cpuWrite(0x9000, 0x10);
   const state = mapper.saveState();
   const fresh = new Mapper71(cartridge);
+  const restored = [];
+  fresh.onMirroring = (m) => restored.push(m);
   fresh.loadState(state);
   assert.equal(fresh.prgBank, 6);
-  assert.equal(fresh.mirroring, 'vertical');
+  assert.equal(fresh.mirrorLatch, 1);
+  assert.equal(fresh.mirroring, 'single-high');
+  assert.deepEqual(restored, ['single-high']);
   assert.equal(fresh.cpuRead(0x8000), prg[6 * 0x4000]);
   assert.equal(fresh.cpuRead(0xc000), prg[7 * 0x4000]);
 
@@ -508,35 +532,27 @@ test('Camerica (mapper 71): 16 KiB bank switch at $C000, fixed last bank, CHR RA
   assert.throws(() => new Mapper71(badPrgCart), /16 KiB/);
 });
 
-test('Camerica (mapper 71): Fire Hawk submapper 1 one-screen mirroring and 3-bit bank select', () => {
-  const prg = patternPrg(0x20000, 0x4000); // eight 16 KiB banks
-  const cartridge = cartridgeFor({ mapper: 71, prg, chr: new Uint8Array(0), mirroring: 'horizontal', submapper: 1, nes2: true });
+test('Camerica (mapper 71): $9000-$9FFF mirroring latch, ignored ranges and save state', () => {
+  const prg = patternPrg(0x20000, 0x4000);
+  const cartridge = cartridgeFor({ mapper: 71, prg, chr: new Uint8Array(0), mirroring: 'horizontal' });
   const mapper = new Mapper71(cartridge);
   const mirrorChanges = [];
   mapper.onMirroring = (m) => mirrorChanges.push(m);
 
-  assert.equal(mapper.fireHawk, true);
-  // Header mirroring applies until the first $9000-$9FFF write.
   assert.equal(mapper.mirroring, 'horizontal');
-  mapper.cpuWrite(0x8000, 0x01);
-  assert.equal(mapper.mirroring, 'horizontal');
-  mapper.cpuWrite(0x9000, 0x01);
-  assert.equal(mapper.nametablePage, 1);
-  assert.equal(mapper.mirroringControlled, true);
+  mapper.cpuWrite(0x9000, 0x10);
   assert.equal(mapper.mirroring, 'single-high');
   mapper.cpuWrite(0x9fff, 0x00);
-  assert.equal(mapper.nametablePage, 0);
   assert.equal(mapper.mirroring, 'single');
+  mapper.cpuWrite(0x8fff, 0x10);
+  mapper.cpuWrite(0xa000, 0x10);
+  mapper.cpuWrite(0xbfff, 0x10);
+  assert.equal(mapper.mirroring, 'single', 'writes outside $9000-$9FFF do not touch mirroring');
   assert.deepEqual(mirrorChanges, ['single-high', 'single']);
 
-  // Fire Hawk's BF9097 exposes only bank bits 0-2.
-  mapper.cpuWrite(0xc000, 0x0f);
-  assert.equal(mapper.prgBank, 7, '0x0f & 0x07 = bank 7');
-  assert.equal(mapper.cpuRead(0x8000), prg[7 * 0x4000]);
-  assert.equal(mapper.cpuRead(0xc000), prg[7 * 0x4000]);
-
-  // Save state keeps the single-screen page and mirroring.
-  mapper.cpuWrite(0x9000, 0x01);
+  mapper.cpuWrite(0xc123, 0x0f);
+  assert.equal(mapper.prgBank, 7);
+  mapper.cpuWrite(0x9000, 0x10);
   mapper.cpuWrite(0xc000, 0x02);
   const state = mapper.saveState();
   const fresh = new Mapper71(cartridge);
@@ -544,8 +560,7 @@ test('Camerica (mapper 71): Fire Hawk submapper 1 one-screen mirroring and 3-bit
   fresh.onMirroring = (m) => restored.push(m);
   fresh.loadState(state);
   assert.equal(fresh.prgBank, 2);
-  assert.equal(fresh.nametablePage, 1);
-  assert.equal(fresh.mirroringControlled, true);
+  assert.equal(fresh.mirrorLatch, 1);
   assert.equal(fresh.mirroring, 'single-high');
   assert.deepEqual(restored, ['single-high']);
   assert.equal(fresh.cpuRead(0x8000), prg[2 * 0x4000]);

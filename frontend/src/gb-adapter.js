@@ -36,16 +36,18 @@
 //     captures receive a deterministic 128x112 mock image (4 levels) through
 //     the core's camera callback, kept for the debugger.
 //   - Save states: the core's PGB1 blob (version 5: CPU incl. STOP state, PPU
-//     incl. framebuffer and SGB shade buffer, APU incl. pending audio samples,
-//     WRAM/VRAM/OAM, HRAM, timer, joypad, serial shifter/timer/SC/SB, SGB and
-//     IR state, cartridge RAM/RTC plus MBC7/HuC1/HuC3/MMM01/TAMA5/Camera/MBC6
-//     state) is base64-encoded in a JSON object (version 5) together with
-//     frames/ticks. Legacy core blobs (PGB1 version 1-4) and older JSON
-//     envelopes (version 1-4) are accepted: the core verifies the checksum and
-//     converts the old layouts to v5. Corrupt or incompatible states are
-//     rejected without changing the running machine; breakpoints are owned by
-//     the frontend and stay untouched. After loadState() the picture and audio
-//     queue are immediately restored.
+//     incl. framebuffer and SGB shade buffer, APU incl. DAC fade state and
+//     pending audio samples, WRAM/VRAM/OAM, HRAM, timer, joypad, serial
+//     shifter/timer/SC/SB, SGB and IR state, cartridge RAM/RTC plus
+//     MBC7/HuC1/HuC3/MMM01/TAMA5/Camera/MBC6 state) is base64-encoded in a JSON
+//     object (version 5) together with frames/ticks. Legacy core blobs (PGB1
+//     version 1-4) and older JSON envelopes (version 1-4) are accepted: the
+//     core verifies the checksum and converts the old layouts to v5. Round-12
+//     v5 blobs (before the 40-byte DAC fade/HPF fields in the APU block) are
+//     upgraded by migrateGbV5StateBlob() before they reach the core. Corrupt or
+//     incompatible states are rejected without changing the running machine;
+//     breakpoints are owned by the frontend and stay untouched. After
+//     loadState() the picture and audio queue are immediately restored.
 //   - Save RAM: getSaveRam()/loadSaveRam() expose the battery save image:
 //     cartridge RAM plus a 16-byte MBC3 RTC trailer ("RTC1") for RTC carts.
 //   - Serial link: option `onSerialByte(sent, received)` receives every
@@ -53,6 +55,10 @@
 //     external-clock transfer with a host byte; connectSerial(other) couples
 //     two adapters bit-for-bit (internal clock master / external clock slave);
 //     disconnectSerial() uncouples and updates the linked flag on both sides.
+//     connectSerialRing(others) couples 2-4 adapters in a native C++ ring and
+//     cableDelay / setSerialCableDelay() call the native cable-delay API
+//     (gb_serial_connect_ring, gb_set_serial_cable_delay) directly; there is
+//     no JS byte bridge.
 //   - DMG/CGB: the system descriptor decides the save-state/system tag ('gb'
 //     for DMG, 'gbc' for CGB); the core still detects the CGB flag from the
 //     ROM header (snapshot.cgb/header.cgbFlag) and the frontend selects the
@@ -81,6 +87,12 @@ export const GB_SCREEN_WIDTH = 160;
 export const GB_SCREEN_HEIGHT = 144;
 export const GB_SAMPLE_RATE = 44100;
 export const GB_CYCLES_PER_FRAME = 70224;
+export const GB_CABLE_DELAY_MAX = 65535;
+
+function normalizeCableDelay(ticks) {
+  const n = Math.round(Number(ticks));
+  return Number.isFinite(n) ? Math.max(0, Math.min(GB_CABLE_DELAY_MAX, n)) : 0;
+}
 
 // Frontend input bit -> core joypad mask bits (see systems/gb/include/polycore/gb/joypad.hpp).
 const GB_BUTTON_BITS = [
@@ -152,10 +164,10 @@ export class GbAdapter {
   /**
    * @param {{ system: object, rom?: Uint8Array|null, audio?: boolean,
    *           bootRom?: Uint8Array|null, hardware?: 'auto'|'dmg'|'cgb',
-   *           sgb?: boolean, colorCorrection?: boolean,
+   *           sgb?: boolean, colorCorrection?: boolean, cableDelay?: number,
    *           onSerialByte?: ((sent: number, received: number) => void)|null }} options
    */
-  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', sgb = false, colorCorrection = false, onSerialByte = null } = {}) {
+  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', sgb = false, colorCorrection = false, cableDelay = 0, onSerialByte = null } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('GbAdapter needs a system descriptor');
     const hardwareMode = GB_HARDWARE_MODES[hardware];
     if (hardwareMode === undefined) {
@@ -180,6 +192,10 @@ export class GbAdapter {
     this._serialCallback = null;
     this._serialCallbackPtr = 0;
     this._serialPeer = null;
+    this._serialRing = null;
+    this._cableDelay = normalizeCableDelay(cableDelay);
+    this._lastAudioPeak = 0;
+    this._lastAudioRms = 0;
     this._cameraCallback = null;
     this._cameraCallbackPtr = 0;
     this._cameraImage = null;
@@ -190,6 +206,7 @@ export class GbAdapter {
     if (!this.core) throw new Error('GB core could not be created');
     try {
       this._syncColorCorrection();
+      this._syncCableDelay();
       // SGB hardware is DMG-based; an explicit hardware mode below overrides it.
       if (this.sgb && !wasm._gb_set_sgb(this.core, 1)) {
         throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the SGB mode');
@@ -197,13 +214,11 @@ export class GbAdapter {
       if (hardwareMode !== 0 && !wasm._gb_set_hardware_mode(this.core, hardwareMode)) {
         throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the hardware mode');
       }
-      if (this.onSerialByte) {
-        this._serialCallback = (user, sent, received) => {
-          this.onSerialByte(sent & 0xff, received & 0xff);
-        };
-        this._serialCallbackPtr = wasm.addFunction(this._serialCallback, 'viii');
-        wasm._gb_set_serial_callback(this.core, 0, this._serialCallbackPtr);
-      }
+      this._serialCallback = (user, sent, received) => {
+        this._emitSerialByte(sent & 0xff, received & 0xff);
+      };
+      this._serialCallbackPtr = wasm.addFunction(this._serialCallback, 'viii');
+      wasm._gb_set_serial_callback(this.core, 0, this._serialCallbackPtr);
       // Game Boy Camera mock: fill 128x112 pixel levels (0..3) with the same
       // deterministic block pattern as the core's default mock image.
       this._cameraCallback = (user, ptr, width, height) => {
@@ -230,6 +245,10 @@ export class GbAdapter {
       this.core = 0;
       throw err;
     }
+  }
+
+  _emitSerialByte(sent, received) {
+    if (typeof this.onSerialByte === 'function') this.onSerialByte(sent & 0xff, received & 0xff);
   }
 
   /** Host option: GBC LCD colour correction (standard off, not in save states). */
@@ -305,11 +324,15 @@ export class GbAdapter {
     this._syncFramebuffer();
   }
 
+  _syncCableDelay() {
+    if (this.core && typeof this.w._gb_set_serial_cable_delay === 'function') {
+      this.w._gb_set_serial_cable_delay(this.core, this._cableDelay);
+    }
+  }
+
   /** Free the native core object. Optional (the adapter is usable without calling it). */
   destroy() {
-    const peer = this._serialPeer;
-    if (peer && peer._serialPeer === this) peer._serialPeer = null;
-    this._serialPeer = null;
+    if (this.core) this._detachNativeLinksFor(this);
     if (this.core) {
       this.w._gb_destroy(this.core);
       this.core = 0;
@@ -337,37 +360,129 @@ export class GbAdapter {
     return this.w._gb_serial_send_byte(this.core, byte & 0xff) !== 0;
   }
 
-  /** True while this adapter is coupled to a serial partner. */
+  /** True while this adapter is coupled to a serial partner or ring. */
   get serialLinked() {
-    return this._serialPeer !== null;
+    return this._serialPeer !== null || (Array.isArray(this._serialRing) && this._serialRing.length >= 2);
+  }
+
+  /** Direct partner adapter for a pair link (null for a ring). */
+  get linkPeer() {
+    return this._serialPeer;
+  }
+
+  /** Cable delay in T-cycles (clock-edge delay for the clock-emitting port). */
+  get serialCableDelay() {
+    return this._cableDelay;
+  }
+
+  /** Set the cable delay live in the core (kept when reconnecting; host option). */
+  setSerialCableDelay(ticks = 0) {
+    const n = normalizeCableDelay(ticks);
+    this._cableDelay = n;
+    this._syncCableDelay();
+    return n;
+  }
+
+  /** Ring membership (array) while connected in a native ring, else null. */
+  get serialRing() {
+    return this._serialRing;
+  }
+
+  /** Uncouple a member from an old native pair/ring and clear the JS flags on
+   * every old counterpart. The C++ Serial connection is cleared as well. */
+  _detachNativeLinksFor(member) {
+    if (!member || !member.core) return;
+    const ring = member._serialRing;
+    const peer = member._serialPeer;
+    member.w._gb_serial_disconnect(member.core);
+    if (ring) {
+      for (const other of ring) {
+        if (other._serialRing === ring) other._serialRing = null;
+        if (other._serialPeer === member) other._serialPeer = null;
+      }
+    }
+    if (peer && peer._serialPeer === member) peer._serialPeer = null;
+    member._serialPeer = null;
+    member._serialRing = null;
   }
 
   /** Couple two GB adapters bit-for-bit (full duplex: internal-clock master
    * on one side, external-clock slave on the other). Any previous partner of
-   * either side is uncoupled. */
+   * either side is uncoupled. The cable delay runs natively in the core. */
   connectSerial(other) {
     if (!this.core) throw new Error('GB core is destroyed');
     if (!other || !other.core) throw new TypeError('connectSerial needs another GbAdapter');
     if (other === this) throw new Error('cannot connect a GB core to itself');
+    const delay = Math.max(this._cableDelay, other._cableDelay || 0);
+    this._detachNativeLinksFor(this);
+    this._detachNativeLinksFor(other);
+    this.w._gb_set_serial_cable_delay(this.core, delay);
+    other.w._gb_set_serial_cable_delay(other.core, delay);
     const ok = this.w._gb_serial_connect(this.core, other.core) !== 0;
     if (!ok) return false;
-    const oldPeer = this._serialPeer;
-    if (oldPeer && oldPeer !== other) oldPeer._serialPeer = null;
-    const otherOld = other._serialPeer;
-    if (otherOld && otherOld !== this) otherOld._serialPeer = null;
     this._serialPeer = other;
     other._serialPeer = this;
+    this._serialRing = null;
+    other._serialRing = null;
     return true;
   }
 
-  /** Uncouple from the serial partner (both sides become unlinked). */
+  /** Couple 2-4 adapters in a ring (this adapter is port 0) through the native
+   * C++ ring API. Each port sends to the next and receives from the previous
+   * one; one port uses the internal clock, the others external clock. Returns
+   * true when linked. */
+  connectSerialRing(others) {
+    if (!this.core) throw new Error('GB core is destroyed');
+    const rest = Array.isArray(others) ? others : [others];
+    const members = [this, ...rest];
+    if (members.length < 2 || members.length > 4) {
+      throw new RangeError('Serial ring needs 2 to 4 GB adapters');
+    }
+    const seen = new Set();
+    for (const member of members) {
+      if (!member || !member.core) throw new TypeError('connectSerial needs another GbAdapter');
+      if (seen.has(member)) throw new Error('cannot connect a GB core to itself');
+      seen.add(member);
+    }
+    if (members.length === 2) return this.connectSerial(members[1]);
+    const delay = Math.max(...members.map((m) => m._cableDelay || 0));
+    for (const member of members) this._detachNativeLinksFor(member);
+    for (const member of members) member.w._gb_set_serial_cable_delay(member.core, delay);
+    const w = this.w;
+    const count = members.length - 1;
+    const ptr = w._malloc(count * 4) >>> 0;
+    if (!ptr) throw new Error('out of memory while connecting the serial ring');
+    let ok = false;
+    try {
+      for (let i = 0; i < count; i++) w.HEAPU32[(ptr >> 2) + i] = members[i + 1].core;
+      ok = w._gb_serial_connect_ring(this.core, ptr, count) !== 0;
+    } finally {
+      w._free(ptr);
+    }
+    if (!ok) return false;
+    for (const member of members) {
+      member._serialRing = members;
+      member._serialPeer = null;
+    }
+    return true;
+  }
+
+  /** Uncouple from the serial partner/ring (all sides become unlinked). */
   disconnectSerial() {
     if (!this.core) return false;
+    const ring = this._serialRing;
     const peer = this._serialPeer;
     const ok = this.w._gb_serial_disconnect(this.core) !== 0;
     if (ok) {
+      if (ring) {
+        for (const other of ring) {
+          if (other._serialRing === ring) other._serialRing = null;
+          if (other._serialPeer === this) other._serialPeer = null;
+        }
+      }
       if (peer && peer._serialPeer === this) peer._serialPeer = null;
       this._serialPeer = null;
+      this._serialRing = null;
     }
     return ok;
   }
@@ -413,6 +528,8 @@ export class GbAdapter {
     this.ticks = 0;
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this._lastAudioPeak = 0;
+    this._lastAudioRms = 0;
     this._syncColorCorrection();
     this._syncFramebuffer();
   }
@@ -628,11 +745,19 @@ export class GbAdapter {
     const ptr = w._gb_audio_data(core) >>> 1;
     const samples = w.HEAPU16;
     const out = new Float32Array(count);
+    let peak = 0;
+    let sumSq = 0;
     for (let i = 0; i < count; i++) {
       const left = (samples[ptr + i * 2] << 16) >> 16;
       const right = (samples[ptr + i * 2 + 1] << 16) >> 16;
-      out[i] = ((left + right) / 2) / 32768;
+      const value = ((left + right) / 2) / 32768;
+      out[i] = value;
+      const abs = Math.abs(value);
+      if (abs > peak) peak = abs;
+      sumSq += value * value;
     }
+    this._lastAudioPeak = peak;
+    this._lastAudioRms = count ? Math.sqrt(sumSq / count) : 0;
     w._gb_clear_audio(core);
     return out;
   }
@@ -694,6 +819,15 @@ export class GbAdapter {
       throw new Error('Game Boy save state has invalid data');
     }
     if (bytes.length === 0) throw new Error('Game Boy save state is incomplete');
+    let mapperId = 0;
+    try {
+      mapperId = this.getDebugSnapshot().mapper.id === 'mbc6' ? 12 : 0;
+    } catch {
+      mapperId = 0;
+    }
+    // Round-12 v5 blobs predate the 40-byte DAC fade/HPF fields in the APU
+    // block; upgrade them before the core parses the current v5 layout.
+    bytes = migrateGbV5StateBlob(bytes, { mapperId });
 
     const w = this.w;
     const core = this.core;
@@ -959,10 +1093,21 @@ export class GbAdapter {
     const gfx = parsePgb5Graphics(this._readStateBlob(), { mapperId: snap.mapper.id === 'mbc6' ? 12 : 0 });
     // The PPU state is authoritative: a CGB ROM loaded under the 'gb' descriptor is still CGB.
     gfx.system = gfx.cgb ? 'gbc' : 'gb';
-    gfx.serial.linked = this._serialPeer !== null;
+    gfx.serial.linked = this.serialLinked;
     gfx.colorCorrection = this.colorCorrection;
     const w = this.w;
     const core = this.core;
+    // Round 13 CGB PCM12/PCM34 taps (read-only; DMG reads $FF) and the last
+    // drained audio level for the debugger's audible-output check. Kept next
+    // to (not inside) gfx.audio so existing audio snapshots stay unchanged.
+    gfx.pcm = gfx.cgb
+      ? { pcm12: w._gb_pcm(core, 0x76) & 0xff, pcm34: w._gb_pcm(core, 0x77) & 0xff }
+      : null;
+    gfx.audioOutput = {
+      pendingFrames: w._gb_audio_frames(core) >>> 0,
+      lastPeak: this._lastAudioPeak,
+      lastRms: this._lastAudioRms,
+    };
     gfx.rom = {
       mapper: snap.mapper,
       cartType: snap.header.cartType,
@@ -1064,6 +1209,9 @@ export class GbAdapter {
 // checksum. MBC6 carts append window registers, flash state, 128-byte
 // program buffers, 256 hidden bytes and the 1 MiB flash vector (+4-byte count)
 // to the cartridge block, shifting everything after it.
+// Round 13 keeps version 5 but inserts 40 bytes of DAC level/fade fields after
+// sum_cycles_ in the APU block (before the sample count); round-12 v5 blobs
+// are upgraded by migrateGbV5StateBlob() before loading.
 const PGB_MAGIC = 0x31424750; // "PGB1"
 const GB_STATE_VERSION = 5;
 const PGB5_PPU_BASE = 847; // 16 header + 811 cart + 20 CPU; + cartridge RAM size
@@ -1079,8 +1227,11 @@ const PGB5_PPU_OAM = PGB5_PPU_VRAM + 0x4000;
 const PGB5_PPU_BG_CRAM = PGB5_PPU_OAM + 0xa0;
 const PGB5_PPU_OBJ_CRAM = PGB5_PPU_BG_CRAM + 0x40;
 const PGB5_PPU_DMG_COLORS = PGB5_PPU_OBJ_CRAM + 0x40 + 160 * 144 * 4 + 160 * 144;
-const PGB5_APU_SIZE = 202; // fixed part before the pending samples
-const PGB5_APU_SAMPLES = 198; // offset of the u32 sample count inside the APU block
+const PGB5_APU_OLD_SIZE = 202; // round 1-12 fixed part before pending samples
+const PGB5_APU_OLD_SAMPLES = 198; // old sample-count offset inside the APU block
+const PGB5_APU_ADDED_BYTES = 40; // round 13: 4*i32 + 4*i32 + 4*u16 DAC fade fields
+const PGB5_APU_SIZE = PGB5_APU_OLD_SIZE + PGB5_APU_ADDED_BYTES; // 242
+const PGB5_APU_SAMPLES = PGB5_APU_OLD_SAMPLES + PGB5_APU_ADDED_BYTES; // 238
 const PGB5_APU_NR = 3; // offset of nr_[0x20] (FF10..FF2F)
 const PGB5_APU_CH_ON = [72, 105, 138, 154]; // CH1..CH4 .on offsets (round 6 APU layout)
 const PGB5_TIMER_SIZE = 7; // counter u16, tima, tma, tac, overflow_delay, prev_signal
@@ -1102,6 +1253,62 @@ function pgbI16(bytes, offset) {
 
 function pgbI32(bytes, offset) {
   return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) | 0;
+}
+
+function pgbV5ApuBase(bytes, mapperExtra = 0) {
+  const ramSize = pgbU32(bytes, 12);
+  return PGB5_PPU_BASE + ramSize + mapperExtra + PGB5_PPU_SIZE;
+}
+
+// A PGB5 layout candidate is plausible when the sample count and every offset
+// derived from it stay in bounds and the following WRAM vector has size 0x8000.
+function pgbV5LayoutValid(bytes, apuBase, fixedSize, sampleOffset) {
+  if (apuBase < 16 || apuBase + fixedSize + PGB5_TIMER_SIZE + PGB5_SERIAL_SIZE + PGB5_JOYPAD_SIZE + 4 > bytes.length - 4) return false;
+  const sampleCount = pgbU32(bytes, apuBase + sampleOffset);
+  if (sampleCount > (1 << 20)) return false;
+  const serial = apuBase + fixedSize + sampleCount * 2 + PGB5_TIMER_SIZE;
+  const machine = serial + PGB5_SERIAL_SIZE + PGB5_JOYPAD_SIZE;
+  if (machine + 4 > bytes.length - 4) return false;
+  return pgbU32(bytes, machine) === 0x8000;
+}
+
+function pgbV5ChecksumValid(bytes) {
+  if (bytes.length < 24) return false;
+  const stored = pgbU32(bytes, bytes.length - 4);
+  return fnv1a32(bytes.subarray(0, bytes.length - 4)) === stored;
+}
+
+/** Upgrade a round-12 PGB1 version-5 state blob (APU without the 40-byte DAC
+ * fade/HPF fields) to the current round-13 v5 layout by inserting 40 zero
+ * bytes between the APU fixed part and the pending samples and rewriting the
+ * trailing FNV-1a checksum. Blobs that already use the new layout, other
+ * versions or blobs with an invalid checksum are returned unchanged. */
+export function migrateGbV5StateBlob(bytes, { mapperId = 0 } = {}) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 24) return bytes;
+  if (pgbU32(bytes, 0) !== PGB_MAGIC || pgbU32(bytes, 4) !== GB_STATE_VERSION) return bytes;
+  if (!pgbV5ChecksumValid(bytes)) return bytes;
+  const extras = mapperId === 12 ? [PGB5_MBC6_EXTRA, 0] : [0, PGB5_MBC6_EXTRA];
+  for (const extra of extras) {
+    const apuBase = pgbV5ApuBase(bytes, extra);
+    if (pgbV5LayoutValid(bytes, apuBase, PGB5_APU_SIZE, PGB5_APU_SAMPLES)) return bytes;
+  }
+  for (const extra of extras) {
+    const apuBase = pgbV5ApuBase(bytes, extra);
+    if (!pgbV5LayoutValid(bytes, apuBase, PGB5_APU_OLD_SIZE, PGB5_APU_OLD_SAMPLES)) continue;
+    const insertAt = apuBase + PGB5_APU_OLD_SAMPLES;
+    const out = new Uint8Array(bytes.length + PGB5_APU_ADDED_BYTES);
+    out.set(bytes.subarray(0, insertAt), 0);
+    // out[insertAt .. insertAt + 39] stays zero (DAC offsets/fade counters).
+    out.set(bytes.subarray(insertAt, bytes.length - 4), insertAt + PGB5_APU_ADDED_BYTES);
+    const bodyLen = out.length - 4;
+    const checksum = fnv1a32(out.subarray(0, bodyLen));
+    out[bodyLen] = checksum & 0xff;
+    out[bodyLen + 1] = (checksum >>> 8) & 0xff;
+    out[bodyLen + 2] = (checksum >>> 16) & 0xff;
+    out[bodyLen + 3] = (checksum >>> 24) & 0xff;
+    return out;
+  }
+  return bytes;
 }
 
 /** Parse the PPU, APU/audio, serial and DMA/boot blocks of a PGB5 blob.
@@ -1216,9 +1423,16 @@ export function parsePgb5Graphics(bytes, { mapperId = 0 } = {}) {
 
   // APU block: powered, fs_step, fs_skip, nr[0x20], wave_ram[16],
   // wave_window, vin_level, high-pass caps, CH1 (33), CH2 (33), CH3 (16),
-  // CH4 (20), accumulators, then the pending samples.
+  // CH4 (20), accumulators, [round 13: DAC fade/offset fields], then the
+  // pending samples. Detect the round-12 v5 layout for read-only snapshots
+  // (loadState migrates old blobs before the core sees them).
   const apu = ppuEnd;
-  if (bytes.length < apu + PGB5_APU_SIZE) throw new Error('PGB5 state is truncated');
+  const apuNew = pgbV5LayoutValid(bytes, apu, PGB5_APU_SIZE, PGB5_APU_SAMPLES);
+  const apuOld = !apuNew && pgbV5LayoutValid(bytes, apu, PGB5_APU_OLD_SIZE, PGB5_APU_OLD_SAMPLES);
+  const apuLayout = apuOld
+    ? { fixed: PGB5_APU_OLD_SIZE, samples: PGB5_APU_OLD_SAMPLES, legacyApu: true }
+    : { fixed: PGB5_APU_SIZE, samples: PGB5_APU_SAMPLES, legacyApu: false };
+  if (bytes.length < apu + apuLayout.fixed) throw new Error('PGB5 state is truncated');
   const powered = bytes[apu] !== 0;
   const nr = apu + PGB5_APU_NR;
   const active = PGB5_APU_CH_ON.map((offset) => powered && bytes[apu + offset] !== 0);
@@ -1232,9 +1446,9 @@ export function parsePgb5Graphics(bytes, { mapperId = 0 } = {}) {
   };
 
   // Serial block sits after APU samples + timer (forward parse, bounds-checked).
-  const sampleCount = pgbU32(bytes, apu + PGB5_APU_SAMPLES);
+  const sampleCount = pgbU32(bytes, apu + apuLayout.samples);
   if (sampleCount > (1 << 20)) throw new Error('PGB5 state is corrupt');
-  const serial = apu + PGB5_APU_SIZE + sampleCount * 2 + PGB5_TIMER_SIZE;
+  const serial = apu + apuLayout.fixed + sampleCount * 2 + PGB5_TIMER_SIZE;
   if (serial + PGB5_SERIAL_SIZE + PGB5_JOYPAD_SIZE + 4 > bytes.length) throw new Error('PGB5 state is truncated');
   const scStored = bytes[serial + 1];
   const bitsLeft = bytes[serial + 2];
@@ -1338,5 +1552,6 @@ export function parsePgb5Graphics(bytes, { mapperId = 0 } = {}) {
     },
     serial: serialState,
     audio,
+    apuLayout: apuLayout.legacyApu ? 'round12' : 'round13',
   };
 }

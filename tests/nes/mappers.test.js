@@ -12,6 +12,10 @@ import {
   Mapper6,
   Mapper7,
   Mapper9,
+  Mapper10,
+  Mapper11,
+  Mapper66,
+  Mapper71,
   createMapper,
   isMapperSupported,
   supportedMappers,
@@ -44,7 +48,7 @@ function mmc1Write(mapper, address, value) {
 
 test('mappers 0-7, 9, 10, 11, 66 and 71 are registered; mapper 8 is still unsupported', () => {
   assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 66, 71]);
-  for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9]) assert.equal(isMapperSupported(id), true);
+  for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 66, 71]) assert.equal(isMapperSupported(id), true);
   assert.equal(isMapperSupported(8), false);
   assert.equal(createMapper(cartridgeFor({ mapper: 1, prg: new Uint8Array(65536) })).name, 'MMC1');
   assert.equal(createMapper(cartridgeFor({ mapper: 2, prg: new Uint8Array(65536), chr: new Uint8Array(0) })).name, 'UxROM');
@@ -55,6 +59,14 @@ test('mappers 0-7, 9, 10, 11, 66 and 71 are registered; mapper 8 is still unsupp
   assert.equal(createMapper(cartridgeFor({ mapper: 6, prg: patternPrg(65536), chr: patternChr(16384) })).name, 'MMC3 clone');
   assert.equal(createMapper(cartridgeFor({ mapper: 7, prg: patternPrg(32768), chr: new Uint8Array(0) })).name, 'AxROM');
   assert.equal(createMapper(cartridgeFor({ mapper: 9, prg: patternPrg(32768), chr: patternChr(16384) })).name, 'MMC2');
+  assert.equal(createMapper(cartridgeFor({ mapper: 10, prg: patternPrg(65536), chr: patternChr(16384) })).name, 'MMC4');
+  assert.equal(createMapper(cartridgeFor({ mapper: 11, prg: patternPrg(65536), chr: patternChr(16384) })).name, 'Color Dreams');
+  assert.equal(createMapper(cartridgeFor({ mapper: 66, prg: patternPrg(65536), chr: patternChr(16384) })).name, 'GxROM');
+  assert.equal(createMapper(cartridgeFor({ mapper: 71, prg: patternPrg(65536), chr: new Uint8Array(0) })).name, 'Camerica');
+  assert.ok(new Mapper10(cartridgeFor({ mapper: 10, prg: patternPrg(65536), chr: patternChr(16384) })) instanceof Mapper10);
+  assert.ok(new Mapper11(cartridgeFor({ mapper: 11, prg: patternPrg(65536), chr: patternChr(16384) })) instanceof Mapper11);
+  assert.ok(new Mapper66(cartridgeFor({ mapper: 66, prg: patternPrg(65536), chr: patternChr(16384) })) instanceof Mapper66);
+  assert.ok(new Mapper71(cartridgeFor({ mapper: 71, prg: patternPrg(65536), chr: new Uint8Array(0) })) instanceof Mapper71);
   assert.ok(new Mapper6(cartridgeFor({ mapper: 6, prg: patternPrg(65536), chr: patternChr(16384) })) instanceof Mapper6);
   assert.ok(new Mapper7(cartridgeFor({ mapper: 7, prg: patternPrg(32768), chr: new Uint8Array(0) })) instanceof Mapper7);
   assert.ok(new Mapper9(cartridgeFor({ mapper: 9, prg: patternPrg(32768), chr: patternChr(16384) })) instanceof Mapper9);

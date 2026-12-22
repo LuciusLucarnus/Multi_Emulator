@@ -132,6 +132,10 @@ public:
     bool serial_send_byte(uint8_t value) { return serial_.send_byte(value); }
     void connect_serial(GameBoy& other) { serial_.connect(&other.serial_); }
     void disconnect_serial() { serial_.disconnect(); }
+    // Couple 3-4 machines in a link ring (same order as connect_ring()).
+    static void connect_serial_ring(std::initializer_list<GameBoy*> devices);
+    void set_serial_cable_delay(int t_cycles) { serial_.set_cable_delay(t_cycles); }
+    int serial_cable_delay() const { return serial_.cable_delay(); }
 
     // GBC infrared port (FF56): couples two CGB instances in the same
     // process. The LED/receiver latch is sampled at the base clock; the
@@ -253,7 +257,7 @@ private:
     void abort_hdma();
     uint8_t hdma5_status() const;
     void apply_sgb_frame();
-    void serialize(StateIO& s);
+    void serialize(StateIO& s, bool round12_v5 = false);
     // Reads the whole body of an old save-state layout (v1-v4) into the
     // current machine members. Layouts: 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);

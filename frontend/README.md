@@ -39,7 +39,9 @@ Logic tests use Node's built-in test runner (`node:test`), no packages needed.
 They cover the real NES adapter (ROM loading via `core/Cartridge.js`, frame
 budget, input mapping, framebuffer, 6502 debugger snapshot/disassembler,
 side-effect-free `readMemory` for `$2000-$401F`, breakpoints, BRK/JAM halt
-handling, graphics snapshot including the four-screen nametable bank, compact
+handling, graphics snapshot including the four-screen nametable bank, the MMC5
+block (ExRAM, PRG/CHR registers, split, IRQ, PCM) and the 60-frame APU mixer
+history (reset/loadState behaviour), compact
 save states with palette-index RLE plus legacy base64 states, reset/loadROM,
 Mock-8 fallback for systems without a real core), the real GB/GBC adapter
 (WASM core, DMG/CGB detection, MBC1/MBC2/MBC3 (+RTC)/MBC5 incl. 9-bit MBC5
@@ -49,9 +51,15 @@ graphics/audio/serial snapshots (incl. the MBC6 flash tail), SGB option and
 PAL/attribute/MASK_EN debug fields, MBC5/MBC7 rumble output, GBC IR port FF56,
 MBC7 sensor/EEPROM and Camera capture/registers/mock image, KEY1, PPU
 FIFO/fetcher/timing, DMA/HDMA, boot ROM/FF50 and ROM-info snapshots,
-version-5 save states incl. v5 round-trips for MBC7/MBC6 and legacy v1–v4
-conversion (real v1 and v3 blobs load through the core converter), serial host
-`sendByte`/`onSerialByte`, two coupled adapters, SM83 registers and
+version-5 save states incl. v5 round-trips for MBC7/MBC6, legacy v1–v4
+conversion (real v1 and v3 blobs load through the core converter) and round-12
+v5 blob migration (DMG + MBC6, checksum refresh, corrupt blobs still rejected),
+CGB PCM12/PCM34 taps and `gb_pcm` WASM export, audible output peak
+(apu_amp_lfsr_test.gb), serial host `sendByte`/`onSerialByte`, two coupled
+adapters, 3- and 4-core link rings with per-pair statistics, native WASM
+`gb_serial_connect_ring`/`gb_set_serial_cable_delay` cable-delay ring and CGB
+double-speed/DMG hint helper,
+SM83 registers and
 disassembler, registry entries), the
 SMS/GG adapter (model selection `sms`/`gg`, demo ROMs, rejection of foreign
 formats, frame timing and cycles, SMS mono and separated GG left/right audio
@@ -68,7 +76,9 @@ registry entries), GB GBC colour correction (default off, live toggle,
 CGB-only pixel differences, DMG unaffected, kept across reset/loadROM, not
 in save states, legacy v1–v4 blob converter), the
 link cable (`LinkCable`: coupling, lockstep frames, partner input mask,
-transfer stats, two coupled SMS/GG adapters with serial send/receive
+transfer stats, 2–4 core ring selection/slots, pair/member statistics, native
+WASM cable-delay ring (no JS byte bridge), two coupled SMS/GG adapters with
+serial send/receive
 counters, `resetStats()` with absolute-counter baseline), the Mock-8
 CPU/audio/renderer/save
 states/disassembler, the demo ROM assembler and program, display sizing, input
@@ -77,8 +87,9 @@ mapping, save-state storage, save-state version labels (GB v5 / SMS/GG v3), sett
 `resolveRomSystem` (CGB-flagged `.gb` -> GBC), the audio engine wrapper and
 the debugger format, NES graphics helpers (including tilemap rendering),
 GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD incl. PPU pipeline, serial,
-audio, system/ROM-info plus save-state version, SGB, IR, MBC6, MBC7 and
-Camera rows, and camera pixel conversion) and SMS/GG helpers (SMS/GG CRAM colours,
+audio incl. PCM12/PCM34 and Audio output rows, system/ROM-info plus save-state
+version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
+NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
 Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
@@ -98,8 +109,10 @@ headless browser; see "Verified" below.
   and a DMG ROM selects GB; SMS/GG follow the model the core detects from the
   Sega header (or the descriptor for headerless ROMs).
 - ROM drag & drop anywhere on the window, plus "Open ROM" file picker and a
-  built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mappers 0–4: NROM, MMC1,
-  UxROM, CNROM, MMC3) run on the real NES core; GB/GBC ROMs (`.gb`, `.gbc`,
+  built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mappers 0–7, 9, 10, 11, 66
+  and 71: NROM, MMC1, UxROM, CNROM, MMC3, MMC3 clone, AxROM, MMC2, MMC4,
+  Color Dreams, GxROM, Camerica; MMC5/MMC5A) run on the real NES core; GB/GBC
+  ROMs (`.gb`, `.gbc`,
   MBC1/MBC3/MBC5) run on the real WASM core; SMS/GG ROMs (`.sms`, `.gg`, Z80 +
   VDP + SN76489 PSG + Sega mapper) run on the real JS core. Foreign formats
   (NES, GB/GBC, Mega Drive) and empty/too-small files are rejected with a
@@ -130,7 +143,12 @@ headless browser; see "Verified" below.
   flash tail); slots are kept per system. Old GB/GBC slots with envelope
   v1–v4 and core blobs v1–v4 are accepted: the core verifies the checksum
   first and converts the legacy layout to v5; corrupt or incompatible blobs
-  are rejected without changing the running machine. The shelf hint names
+  are rejected without changing the running machine. Round-12 v5 PGB1 blobs
+  (without the 40-byte DAC fade/HPF block at `apuBase + 198`) are detected by
+  `parsePgb5Graphics` (`apuLayout: 'round12'`) and migrated by
+  `migrateGbV5StateBlob` before the checksum is verified; MBC6 blobs with the
+  1 MiB flash tail are recognised automatically, and current round-13 v5
+  blobs still load unchanged. The shelf hint names
   `Save states v5` (GB/GBC) or `Save states v3` (SMS/GG) via
   `saveStateVersionLabel()`; old GB slots are no longer marked incompatible.
   SMS/GG states use the versioned envelope `{ format: 'polycore-sms-state',
@@ -163,6 +181,40 @@ headless browser; see "Verified" below.
   visible "Rumble output" checkbox that gates the host vibration
   (`navigator.vibrate`), and its Rumble status holds ON for 900 ms after a
   pulse so `rumble_test.gb` stays visibly ON over several frames.
+- Test ROM selection round 14: the topbar **Test ROMs…** select
+  (`#test-rom-select`) is reachable on every system, including NES, and loads
+  the Round-14 GB ROMs `lyc_vblank_test.gb`/`timer_corners_test.gb` or the NES
+  mapper test ROMs `polycore-mapper6.nes` (MMC3-Klon), `polycore-axrom.nes`
+  (AxROM), `polycore-mmc2.nes` (MMC2), `polycore-mmc4.nes` (MMC4),
+  `polycore-colordreams.nes` (Color Dreams), `polycore-gxrom.nes` (GxROM)
+  and `polycore-camerica.nes` (Camerica). The link panel has a matching
+  **Round 14 ROMs** row, and `gb-test.html` has buttons for both new GB ROMs
+  (37 ROM buttons in total).
+- Link cable (GB/GBC) round 13/14: a **Ring** selector links 2, 3 or 4 GB/GBC
+  cores; the **Cores** list shows one row per partner (core 2–4) with **Load
+  ROM**, **Show** (switches the partner preview/pad to that core) and
+  **Remove**. The **Link delay** slider (0–512 T, step 16) sets
+  `linkCableDelay` in settings (0–65535) and applies live to all linked cores;
+  since round 14, non-zero delay and 3-/4-core rings call the native WASM
+  exports `gb_set_serial_cable_delay` and `gb_serial_connect_ring` directly
+  (`JsSerialRingBridge` is gone); `LinkCable` counts ring edges natively in
+  the member callback. Each ring edge has its own pair statistics row (2 cores
+  = 1 pair, 3 cores = 3 pairs, 4 cores = 4 pairs) with direction, last bytes
+  and total; member statistics are also shown in the footer. A **Round 13
+  ROMs** grid loads `apu_amp_lfsr_test.gb`, `apu_quirks_test.gb`,
+  `link_echo_cgb_master.gb` and `link_echo_cgb_slave.gb`, the **Round 14
+  ROMs** grid loads `lyc_vblank_test.gb` and `timer_corners_test.gb`, and the
+  partner row has a **CGB Slave** button. When the main CGB core runs in
+  double speed with a DMG partner, the panel shows the **Doppeltempo-Hinweis**:
+  the CGB fast clock (SC.1=1) is 524288 Hz, above the DMG 500 kHz limit, so
+  the DMG partner is not clocked and the CGB master reads `$FF`.
+- GB/GBC audio debugger round 13/14: the Audio tab adds **PCM12**/**PCM34**
+  (`FF76`/`FF77`, read-only CGB direct taps for CH1–CH4; DMG shows `$FF`; read
+  since round 14 through the WASM export `gb_pcm`) and an **Audio output** row
+  with the last drained host block's Peak/RMS and queued sample frames. The
+  CGB PCM/DAC signal is mixed into the normal host audio path and can be
+  checked audibly with `apu_amp_lfsr_test.gb` or a CGB ROM with active PCM
+  channels.
 - Link cable (SMS/GG): the same panel couples two SMS or GG cores. **Same
   ROM** loads the current ROM into the partner instance, **Load partner
   ROM…** accepts `.gb`, `.gbc`, `.sms` and `.gg` files, and the toggle button
@@ -193,7 +245,13 @@ headless browser; see "Verified" below.
   PAL/quirks/ghosting/strength/3D changes apply live through
   `SmsAdapter.applyOptions` without booting or reloading the ROM.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
-  (Web Audio starts on the first click or key press).
+  (Web Audio starts on the first click or key press). Since round 14 the
+  `AudioEngine` compensates device latency (`baseLatency + outputLatency`,
+  clamped to 500 ms) with a scheduling lead of `max(10 ms, 60 ms − latency)`,
+  analyses every queued mono/stereo block for Peak/RMS and resets both on
+  `flush()`. The transport bar shows a small **Peak/RMS** meter (`#audio-meter`,
+  two bars plus percentages, tooltip with the WebAudio latency in ms), so
+  audible output is visible for every core.
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
   with N/V/D/I/Z/C flags; GB/GBC: SM83 A/B/C/D/E/H/L/F + PC/SP, pairs BC/DE/HL,
   flags Z/N/H/C and a Mode counter DMG/CGB; SMS/GG: Z80 A/F/B/C/D/E/H/L +
@@ -215,7 +273,18 @@ headless browser; see "Verified" below.
     nametable/bank and tile coordinates); the Hex view keeps the bank switch
     between `$2000-$27FF` and the four-screen bank `$2800-$2FFF`. Also
     Patterns (both 4 KiB banks as 128×128 previews), OAM (64 sprites with
-    X/Y/tile/flags) and Palette (BG 0–3 + SPR 0–3 swatches).
+    X/Y/tile/flags), Palette (BG 0–3 + SPR 0–3 swatches), **MMC5** (1 KiB
+    ExRAM as 256-byte hex pages with Prev/Next; PRG `$5114`–`$5117` and
+    `$8000`–`$E000` slots with RAM/ROM bank and write protect; CHR
+    `$5120`–`$512B` plus `$5130`; vertical split line/threshold/bank/active;
+    IRQ `$5203`/`$5204`/PCM IRQ; PCM/multiplier; nametable mapping) and
+    **APU Mixer** (per-frame bars for the last 60 frames for Pulse 1/2,
+    Triangle, Noise, DMC, MMC5 PCM and Mix, with current level and peak %)
+    and **System** (round 14: `Mapper MMC4 · #10` style mapper name/number,
+    iNES format, PRG/CHR ROM/RAM sizes, PRG RAM, mirroring, scroll X/Y and
+    sprite size, from `gfx.mapper`/`gfx.cartridge` through `nesSystemRows()`).
+    Both read `gfx.mmc5` and `gfx.apuMixer` from the side-effect-free NES
+    snapshot; the mixer history resets on loadROM/reset/loadState.
   - **GB/GBC**: Tilemap (32×32 map, BG/WIN switch, scroll viewport or window
     outline in cyan, CGB attributes), Patterns (`$8000` unsigned and `$8800`
     signed, 128×128 tiles with palette colours), OAM (40 sprites with Y, X,
@@ -300,7 +369,7 @@ frontend/
     display.js          aspect ratio + pixel-crisp canvas sizing helpers
     save-states.js      localStorage save slots
     settings.js         persisted settings
-    audio.js            Web Audio wrapper (gain/mute, sample queue)
+    audio.js            Web Audio wrapper (gain/mute, sample queue, latency compensation, Peak/RMS analysis)
     bytes.js            base64/FNV-1a helpers
     storage.js          localStorage probing + memory fallback
   tests/                node:test logic tests
@@ -332,6 +401,71 @@ debugger/
 
 ## Verified
 
+- Round 14: `npm test --prefix frontend`: 244 tests, all passing (Node 24, no
+  packages). Root `npm test`: 589 tests, all passing (GB/GBC round-14 merge
+  `cc82109`, NES mapper 6/7/9/10/11/66/71 tests, SMS/GG, shared core, frontend
+  and debugger); `make -C systems/gb -j4 test`: 211 tests / 22968 checks, all
+  passing. `npm run build` succeeds (229 files, 32973.7 KiB). Browser check with
+  real Chromium screenshots (saved under `out/`):
+  - **NES System tab** (`out/round14-nes-mmc4-system.png`,
+    `out/round14-nes-camerica-system.png`): all seven mapper ROMs loaded from
+    the topbar **Test ROMs…** select; the System tab showed `MMC3 clone · #6`,
+    `AxROM · #7`, `MMC2 · #9`, `MMC4 · #10`, `Color Dreams · #11`, `GxROM ·
+    #66` and `Camerica · #71` with iNES format, PRG/CHR sizes, PRG RAM,
+    mirroring, scroll and sprite size; MMC4 showed `64 KiB PRG · CHR ROM
+    32 KiB` and `PRG RAM 8 KiB`, Camerica `128 KiB PRG · CHR RAM 8 KiB` and
+    `single-screen high`.
+  - **Link panel & test ROM select** (`out/round14-link-panel.png`,
+    `out/round14-link-panel-roms.png`): the panel kept the old GB test ROM
+    rows, Round 7, SMS/GG, Round 8–10 and Round 13 grids and added **Round 14
+    ROMs** plus the partner column; `out/round14-link-panel-roms.png` includes
+    `lyc_vblank_test.gb` and `timer_corners_test.gb`.
+  - **Audio meter** (`out/round14-audio-meter.png`): on `cgb_basic.gb` with
+    CH2 enabled (`$FF17=$F0`, `$FF19=$86`, NR50/NR51 on), `AudioContext.state`
+    was `running`, `baseLatency=0.01`, `outputLatency=0.01`, `leadTime=0.05`
+    and the transport meter showed **PEAK 47% / RMS 11%** (`lastPeak≈0.474`,
+    `lastRms≈0.107`, tooltip `Peak 47% · RMS 11% · WebAudio latency 10 ms`);
+    the GB **Audio output** row matched the same block.
+  - **Save state & `gb-test.html`**: on `polycore-camerica.nes` slot 1 saved
+    and loaded through the shelf (`save=true`, `load=true`, registers/PC
+    restored); `gb-test.html` listed 37 ROM buttons and loaded old
+    `mbc6_test.gb` (`mapper: MBC6`) and new `timer_corners_test.gb`
+    (`mapper: ROM-only`).
+- Round 13: `npm test --prefix frontend`: 241 tests, all passing (Node 24, no
+  packages). Root `npm test`: 577 tests, all passing (GB/GBC incl. round-12/13
+  core merge, NES Runde 9 merged from `main`, SMS/GG, shared core, frontend
+  and debugger). `npm run build` succeeds (153 files, 16514.6 KiB). Browser check with real
+  Chromium screenshots (saved under `out/`):
+  - **Link ring** (`out/round13-link-ring.png`): the Link panel showed the
+    Ring selector at `4 cores`, Delay `128 T`, the Cores list with Core 2–4
+    each loaded with `serial_link_slave.gb`, and `Connected`; the main
+    `serial_link_master.gb` and all three partners exchanged bytes over the
+    bridge (`main: 8 sent / 8 received · partner: 2 sent / 2 received · core
+    3: 2 sent / 2 received · core 4: 2 sent / 2 received`), all four pair rows
+    showed `total 8`, and the ROM markers were `5a`, `5a`, `ee`, `ee`.
+  - **Double-speed hint** (`out/round13-link-speed-hint.png`): with
+    `link_echo_cgb_master.gb` (CGB, KEY1 double speed, `MODE CGB 2×`) linked
+    to `dmg_basic.gb` (DMG), the panel showed the Doppeltempo-Hinweis text
+    (524288 Hz over the DMG 500 kHz limit, partner not clocked, master reads
+    `$FF`); with a CGB partner the hint stayed hidden.
+  - **GB Audio tab** (`out/round13-gb-audio-pcm.png`): on `cgb_basic.gb` with
+    CH2 enabled, the Audio tab showed `PCM12 $F0` (`CH2 $0F / CH1 $00`),
+    `PCM34 $00`, and `Audio output Peak 47% · RMS 12%` with `audible signal`
+    and `0 sample frame(s) queued`; `gfx.pcm` matched `$F0`/`$00` and
+    `gfx.audioOutput.lastPeak` was ≈0.47.
+  - **NES MMC5** (`out/round13-nes-mmc5.png`,
+    `out/round13-nes-mmc5-split-irq.png`, `out/round13-nes-mmc5-exram.png`):
+    `polycore-mmc5.nes` showed Mapper `MMC5A · PRG 4×8 KiB`, PRG regs
+    `$5114=$80 $5115=$82 $5116=$83 $5117=$87`, PRG slots
+    `$8000:ROM#0 $A000:ROM#2 $C000:ROM#3 $E000:ROM#7`, CHR regs
+    `$5120`–`$512B`, Split `right side` (threshold 16, bank 3, ExRAM row 0),
+    IRQ clear (target 80, `$5204=$40`) and PCM `$80`/multiplier `173×211=36503`;
+    the ExRAM hex viewer showed the 1 KiB in 4 pages with Prev/Next (`page
+    1/4`, bytes `00 01 02 03 ...`) and Next switched pages.
+  - **NES APU Mixer** (`out/round13-nes-apu-mixer.png`,
+    `out/round13-nes-apu-mixer-mmc5.png`): `polycore-apu-timing.nes` showed
+    `60/60 frames`, Triangle 100%, Noise 53%, DMC 99% and Mix 71% bars plus
+    peak percentages; `polycore-mmc5.nes` showed MMC5 PCM 50% and Mix 35%.
 - Round 12: `npm test --prefix frontend`: 231 tests, all passing (Node 24, no
   packages). Root `npm test`: 535 tests, all passing (NES round 7/8 merged
   from `main`, GB/GBC, SMS/GG, shared core, frontend and debugger).

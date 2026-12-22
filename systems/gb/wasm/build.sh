@@ -5,17 +5,27 @@
 #   systems/gb/wasm/gb_core.mjs   ES module glue (default export: createGbCore)
 #   systems/gb/wasm/gb_core.wasm  WebAssembly binary
 #
-# Needs Emscripten (em++) on PATH, or an emsdk checkout in $EMSDK / ~/emsdk:
-#   git clone https://github.com/emscripten-core/emsdk.git ~/emsdk
-#   ~/emsdk/emsdk install latest && ~/emsdk/emsdk activate latest
-#   source ~/emsdk/emsdk_env.sh
-#   systems/gb/wasm/build.sh
+# Emscripten is taken from PATH, $EMSDK or ~/emsdk when already installed.
+# Otherwise the script bootstraps a pinned emsdk into a per-user cache
+# (default: ${XDG_CACHE_HOME:-$HOME/.cache}/polycore-emsdk) and activates the
+# pinned SDK version:
+#   EMSDK_VERSION=3.1.74 (override with the EMSDK_VERSION env var)
+#   EMSDK_COMMIT=<pinned emsdk checkout> (override with EMSDK_COMMIT)
+#   POLYCORE_EMSDK_DIR=<cache dir> (override with POLYCORE_EMSDK_DIR)
+# Needs git, python3, curl/wget and network access only for the first run.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."   # systems/gb
 
+EMSDK_VERSION="${EMSDK_VERSION:-3.1.74}"
+EMSDK_COMMIT="${EMSDK_COMMIT:-8a318c8b9a41a21936328f0fdff3498d46b7b518}"
+EMSDK_CACHE="${POLYCORE_EMSDK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/polycore-emsdk}"
+
 if ! command -v emcc >/dev/null 2>&1; then
-  for env_script in "${EMSDK:-$HOME/emsdk}/emsdk_env.sh" "$HOME/emsdk/emsdk_env.sh"; do
+  for env_script in \
+    "${EMSDK:-$HOME/emsdk}/emsdk_env.sh" \
+    "$HOME/emsdk/emsdk_env.sh" \
+    "$EMSDK_CACHE/emsdk_env.sh"; do
     if [ -f "$env_script" ]; then
       # shellcheck disable=SC1090
       source "$env_script" >/dev/null 2>&1 || true
@@ -23,8 +33,28 @@ if ! command -v emcc >/dev/null 2>&1; then
     fi
   done
 fi
+
 if ! command -v emcc >/dev/null 2>&1; then
-  echo "build.sh: em++ not found. Install Emscripten (emsdk) first, see the header of this script." >&2
+  echo "build.sh: Emscripten not found; bootstrapping emsdk $EMSDK_VERSION in $EMSDK_CACHE" >&2
+  if [ ! -d "$EMSDK_CACHE/.git" ]; then
+    git clone https://github.com/emscripten-core/emsdk.git "$EMSDK_CACHE" >&2
+  fi
+  if [ -n "$EMSDK_COMMIT" ]; then
+    if ! git -C "$EMSDK_CACHE" cat-file -e "$EMSDK_COMMIT^{commit}" 2>/dev/null; then
+      git -C "$EMSDK_CACHE" fetch --depth=1 origin "$EMSDK_COMMIT" >&2 || true
+    fi
+    if git -C "$EMSDK_CACHE" cat-file -e "$EMSDK_COMMIT^{commit}" 2>/dev/null; then
+      git -C "$EMSDK_CACHE" checkout --detach "$EMSDK_COMMIT" >&2
+    fi
+  fi
+  "$EMSDK_CACHE/emsdk" install "$EMSDK_VERSION" >&2
+  "$EMSDK_CACHE/emsdk" activate "$EMSDK_VERSION" >&2
+  # shellcheck disable=SC1091
+  source "$EMSDK_CACHE/emsdk_env.sh" >/dev/null 2>&1 || true
+fi
+
+if ! command -v emcc >/dev/null 2>&1; then
+  echo "build.sh: em++ still not found after Emscripten bootstrap." >&2
   exit 1
 fi
 
@@ -33,7 +63,7 @@ mkdir -p wasm
 EXPORTS='_gb_create,_gb_destroy,_gb_set_callbacks,_gb_load_rom,_gb_reset,_gb_bus_read,_gb_bus_write'
 EXPORTS+=',_gb_set_boot_rom,_gb_boot_rom_active,_gb_set_hardware_mode,_gb_is_hardware_cgb,_gb_is_dmg_compat'
 EXPORTS+=',_gb_set_color_correction,_gb_color_correction'
-EXPORTS+=',_gb_set_serial_callback,_gb_serial_send_byte,_gb_serial_connect,_gb_serial_disconnect'
+EXPORTS+=',_gb_set_serial_callback,_gb_serial_send_byte,_gb_serial_connect,_gb_serial_connect_ring,_gb_serial_disconnect,_gb_set_serial_cable_delay,_gb_pcm'
 EXPORTS+=',_gb_rumble_active,_gb_set_rumble_callback'
 EXPORTS+=',_gb_set_sgb,_gb_sgb_hardware,_gb_sgb_active,_gb_sgb_palette,_gb_sgb_attribute'
 EXPORTS+=',_gb_sgb_mask_mode,_gb_sgb_sound,_gb_sgb_command_count,_gb_sgb_last_command,_gb_mbc1_multicart'

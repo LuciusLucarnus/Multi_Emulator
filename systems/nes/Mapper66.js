@@ -1,17 +1,14 @@
 /**
  * PolyCore – NES mapper 66 (GxROM: GNROM / MHROM).
  *
- * - CPU $8000-$FFFF: one switchable 32 KiB PRG ROM bank selected by bits 4-5
- *   of the latch written to $8000-$FFFF (bank numbers wrap).
- * - PPU $0000-$1FFF: one switchable 8 KiB CHR ROM bank selected by bits 0-1
- *   (wrap); CHR RAM uses the same banking.
- * - Mirroring is fixed from the header; no PRG RAM, IRQ or audio.
+ * One bank latch at $8000-$FFFF:
+ * - Bits 5-4 select the 32 KiB PRG ROM bank at CPU $8000-$FFFF.
+ * - Bits 1-0 select the 8 KiB CHR ROM bank at PPU $0000-$1FFF.
+ * - Bits 7-6 and 3-2 are unused. Bank numbers wrap modulo the available banks.
+ * - Mirroring is hardwired from the iNES header; no PRG RAM, IRQ or audio.
  *
- * Simplification: real GNROM/MHROM boards have AND-type bus conflicts. Like
- * the existing Mapper2/Mapper7 cores, bank writes use the written value
- * directly; software that uses conflict-safe alias tables still works. Set
- * `mapper.busConflicts = true` to AND the written value with the mapped PRG
- * ROM byte at the write address (the `$6000-$7FFF` range is always ignored).
+ * GNROM/MHROM have AND-type bus conflicts: the latch receives the written
+ * value ANDed with the ROM byte at the write address. This is modelled here.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -20,17 +17,14 @@ export class Mapper66 extends Mapper {
     super(cartridge);
     this.name = 'GxROM';
     const prgLength = cartridge.prgRom.length;
-    if (prgLength === 0 || prgLength % 32768 !== 0) {
+    if (prgLength < 32768 || prgLength % 32768 !== 0) {
       throw new Error(`GxROM needs PRG ROM in 32 KiB banks, got ${prgLength} bytes`);
     }
     if (!cartridge.hasChrRam && (cartridge.chrRom.length === 0 || cartridge.chrRom.length % 8192 !== 0)) {
       throw new Error(`GxROM needs CHR ROM in 8 KiB banks or CHR RAM, got ${cartridge.chrRom.length} bytes`);
     }
     this.prgBanks = prgLength / 32768;
-    this.chrBanks = cartridge.hasChrRam
-      ? Math.max(1, Math.floor(cartridge.chrRam.length / 8192))
-      : cartridge.chrRom.length / 8192;
-    this.busConflicts = false;
+    this.chrBanks = cartridge.hasChrRam ? 1 : cartridge.chrRom.length / 8192;
     this.reset();
   }
 
@@ -42,48 +36,32 @@ export class Mapper66 extends Mapper {
 
   cpuRead(address) {
     if (address < 0x8000) return 0;
-    const offset = address - 0x8000;
-    return this.cartridge.prgRom[(this.prgBank * 0x8000 + offset) % this.cartridge.prgRom.length];
+    return this.cartridge.prgRom[(this.prgBank * 0x8000 + (address - 0x8000)) % this.cartridge.prgRom.length];
   }
 
   cpuWrite(address, value) {
     if (address < 0x8000) return;
     value &= 0xff;
-    if (this.busConflicts) {
-      const offset = (this.prgBank * 0x8000 + (address - 0x8000)) % this.cartridge.prgRom.length;
-      value &= this.cartridge.prgRom[offset];
-    }
+    value &= this.cpuRead(address) & 0xff; // AND-type bus conflicts
     this.prgBank = ((value >> 4) & 0x03) % this.prgBanks;
     this.chrBank = (value & 0x03) % this.chrBanks;
   }
 
-  chrBankFor(address) {
-    address &= 0x1fff;
-    return this.chrBank % this.chrBanks;
-  }
-
   ppuRead(address) {
     address &= 0x1fff;
+    if (this.cartridge.hasChrRam) return this.cartridge.chrRam[address % this.cartridge.chrRam.length];
     const offset = this.chrBank * 0x2000 + address;
-    if (this.cartridge.hasChrRam) {
-      return this.cartridge.chrRam[offset % this.cartridge.chrRam.length];
-    }
     return this.cartridge.chrRom[offset % this.cartridge.chrRom.length];
   }
 
   ppuWrite(address, value) {
     if (!this.cartridge.hasChrRam) return;
     address &= 0x1fff;
-    const offset = this.chrBank * 0x2000 + address;
-    this.cartridge.chrRam[offset % this.cartridge.chrRam.length] = value & 0xff;
+    this.cartridge.chrRam[address % this.cartridge.chrRam.length] = value & 0xff;
   }
 
   saveState() {
-    return {
-      prgBank: this.prgBank,
-      chrBank: this.chrBank,
-      mirroring: this.mirroring,
-    };
+    return { prgBank: this.prgBank, chrBank: this.chrBank, mirroring: this.mirroring };
   }
 
   loadState(state) {

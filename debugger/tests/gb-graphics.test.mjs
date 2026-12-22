@@ -11,6 +11,7 @@ import {
   gbPaletteColors,
   gbSerialRows,
   gbAudioRows,
+  gbPcmRows,
   gbPpuTimingRows,
   gbSystemRows,
   gbCameraPixels,
@@ -793,4 +794,41 @@ test('gbSystemRows always reports SGB status: off row without SGB hardware, full
   assert.equal(off.find((r) => r[0] === 'SGB MASK_EN'), undefined);
   const noSgb = gbSystemRows({ rom: { mapper: { id: 'rom-only', name: 'ROM-only' }, romBanks: 2, ramSize: 0 } });
   assert.equal(noSgb.find((r) => r[0] === 'SGB'), undefined);
+});
+
+test('gbPcmRows and gbAudioRows report CGB PCM12/PCM34 taps, DMG $FF and the drained output level', () => {
+  const cgbRows = gbPcmRows({ pcm12: 0xf0, pcm34: 0x5a }, true, { lastPeak: 0.5, lastRms: 0.25, pendingFrames: 3 });
+  assert.deepEqual(cgbRows.map((r) => r[0]), ['PCM12', 'PCM34', 'Audio output']);
+  assert.equal(cgbRows[0][1], '$F0');
+  assert.match(cgbRows[0][2], /CH2 \$0F \/ CH1 \$00/);
+  assert.equal(cgbRows[1][1], '$5A');
+  assert.match(cgbRows[1][2], /CH4 \$05 \/ CH3 \$0A/);
+  assert.equal(cgbRows[2][1], 'Peak 50% · RMS 25%');
+  assert.match(cgbRows[2][2], /audible signal/);
+  assert.match(cgbRows[2][2], /3 sample frame\(s\) queued/);
+
+  const dmgRows = gbPcmRows(null, false, null);
+  assert.equal(dmgRows.length, 1);
+  assert.equal(dmgRows[0][0], 'PCM12/34');
+  assert.equal(dmgRows[0][1], '$FF');
+  assert.match(dmgRows[0][2], /DMG/);
+  const silent = gbPcmRows({}, true, { lastPeak: 0, lastRms: 0, pendingFrames: 0 });
+  assert.match(silent[2][2], /silent/);
+  assert.match(silent[1][1], /\$FF/, 'missing taps fall back to $FF');
+
+  const audio = {
+    powered: true,
+    nr52: 0x80,
+    nr50: 0x77,
+    nr51: 0xff,
+    channels: [true, false, true, false],
+  };
+  const plain = gbAudioRows(audio);
+  assert.deepEqual(plain.map((r) => r[0]), ['NR52', 'Channels', 'NR50', 'NR51'], 'legacy call shape stays unchanged');
+  const extended = gbAudioRows(audio, { cgb: true, pcm: { pcm12: 0xf0, pcm34: 0x00 }, audioOutput: { lastPeak: 0.75, lastRms: 0.5, pendingFrames: 1 } });
+  assert.deepEqual(extended.map((r) => r[0]), ['NR52', 'Channels', 'NR50', 'NR51', 'PCM12', 'PCM34', 'Audio output']);
+  assert.equal(extended[6][1], 'Peak 75% · RMS 50%');
+  const dmgExtended = gbAudioRows(audio, { cgb: false, pcm: null, audioOutput: { lastPeak: 0, lastRms: 0, pendingFrames: 0 } });
+  assert.equal(dmgExtended.find((r) => r[0] === 'PCM12/34')[1], '$FF');
+  assert.ok(dmgExtended.some((r) => r[0] === 'Audio output'));
 });

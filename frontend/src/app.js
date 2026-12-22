@@ -16,7 +16,7 @@ import {
   padButtonLabel,
 } from './input.js';
 import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel } from './save-states.js';
-import { LinkCable } from './link-cable.js';
+import { LinkCable, isCgbDoubleSpeedWithDmgPartner } from './link-cable.js';
 import { SettingsStore, defaultSettings } from './settings.js';
 import { AudioEngine } from './audio.js';
 import { getBrowserStorage } from './storage.js';
@@ -98,6 +98,8 @@ class App {
     this._linkImageData = null;
     this._linkDirty = false;
     this._linkSeq = 0;
+    this._linkSlot = 0;
+    this._linkLoadSlot = 0;
     this._badSlots = new Set();
   }
 
@@ -177,6 +179,12 @@ class App {
       muteIcon: $('mute-icon'),
       volumeSlider: $('volume-slider'),
       volumeValue: $('volume-value'),
+      testRomSelect: $('test-rom-select'),
+      audioMeter: $('audio-meter'),
+      audioMeterPeak: $('audio-meter-peak'),
+      audioMeterRms: $('audio-meter-rms'),
+      audioMeterPeakValue: $('audio-meter-peak-value'),
+      audioMeterRmsValue: $('audio-meter-rms-value'),
       romName: $('rom-name'),
       statusbar: $('statusbar'),
       statusText: $('status-text'),
@@ -206,6 +214,13 @@ class App {
       linkToggleBtn: $('link-toggle-btn'),
       linkStats: $('link-stats'),
       linkResetStatsBtn: $('link-reset-stats'),
+      linkRingSize: $('link-ring-size'),
+      linkRingNote: $('link-ring-note'),
+      linkDelaySlider: $('link-delay-slider'),
+      linkDelayValue: $('link-delay-value'),
+      linkCoreList: $('link-core-list'),
+      linkSpeedHint: $('link-speed-hint'),
+      linkPairStats: $('link-pair-stats'),
       optPal: $('opt-pal'),
       optSms1Quirks: $('opt-sms1-quirks'),
       optGhost: $('opt-gg-ghost'),
@@ -301,6 +316,13 @@ class App {
 
   _initFilePicker() {
     this.els.fileInput.accept = allRomExtensions().join(',');
+    if (this.els.testRomSelect) {
+      this.els.testRomSelect.addEventListener('change', () => {
+        const name = this.els.testRomSelect.value;
+        this.els.testRomSelect.value = '';
+        if (name) this._startTestRom(name, 'main');
+      });
+    }
     this.els.openRomBtn.addEventListener('click', () => this.els.fileInput.click());
     this.els.demoBtn.addEventListener('click', () => {
       const system = this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
@@ -360,6 +382,25 @@ class App {
       }
     });
     if (linkSameBtn) linkSameBtn.addEventListener('click', () => this._startSameRomPartner());
+    if (this.els.linkRingSize) {
+      this.els.linkRingSize.addEventListener('change', () => {
+        this.link.setRingSize(Number(this.els.linkRingSize.value));
+        this._syncLinkUi();
+        this._drawPartnerScreen();
+      });
+    }
+    if (this.els.linkDelaySlider) {
+      this.els.linkDelaySlider.addEventListener('input', () => {
+        const value = Math.max(0, Math.min(65535, Math.round(Number(this.els.linkDelaySlider.value) || 0)));
+        this._setSetting({ linkCableDelay: value });
+        if (this.els.linkDelayValue) this.els.linkDelayValue.textContent = `${value} T`;
+        this._applyCoreOptionsLive(this.state.core);
+        if (this.link) for (const core of this.link.getMemberCores()) if (core !== this.state.core) this._applyCoreOptionsLive(core);
+      });
+      this.els.linkDelaySlider.addEventListener('change', () => {
+        this._syncLinkDelayUi();
+      });
+    }
     if (this.els.linkResetStatsBtn) {
       this.els.linkResetStatsBtn.addEventListener('click', () => {
         this.link.resetStats();
@@ -384,6 +425,37 @@ class App {
       }
     });
     linkPanel.addEventListener('click', (event) => {
+      const loadSlotBtn = event.target.closest('[data-link-slot-load]');
+      if (loadSlotBtn) {
+        const slot = Number(loadSlotBtn.dataset.linkSlotLoad);
+        this._linkSlot = slot;
+        this._linkLoadSlot = slot;
+        if (this.link) this.link.activeSlot = slot;
+        linkFileInput.click();
+        return;
+      }
+      const removeSlotBtn = event.target.closest('[data-link-slot-remove]');
+      if (removeSlotBtn) {
+        const slot = Number(removeSlotBtn.dataset.linkSlotRemove);
+        const before = this.link.getPartnerSlot(slot);
+        if (this.link.removePartner(slot)) {
+          this._linkImageData = null;
+          this._syncLinkUi();
+          this._drawPartnerScreen();
+          this._toast(`Link core ${slot + 2} removed${before && before.name ? ` (${before.name})` : ''}`, 'info', 1800);
+        }
+        return;
+      }
+      const selectSlotBtn = event.target.closest('[data-link-slot-select]');
+      if (selectSlotBtn) {
+        const slot = Number(selectSlotBtn.dataset.linkSlotSelect);
+        this.link.activeSlot = slot;
+        this._linkSlot = slot;
+        this._linkImageData = null;
+        this._syncLinkUi();
+        this._drawPartnerScreen();
+        return;
+      }
       const mainBtn = event.target.closest('[data-link-test]');
       if (mainBtn) {
         this._startTestRom(mainBtn.dataset.linkTest, 'main');
@@ -397,7 +469,7 @@ class App {
         const btn = event.target.closest('[data-link-btn]');
         if (!btn) return;
         const bit = LINK_PAD_BITS[btn.dataset.linkBtn];
-        if (bit) this.link.pressPartnerBit(bit, false);
+        if (bit) this.link.pressPartnerBit(bit, false, this._activeLinkSlot());
         btn.classList.remove('is-down');
       };
       linkPad.addEventListener('pointerdown', (event) => {
@@ -405,7 +477,7 @@ class App {
         if (!btn) return;
         event.preventDefault();
         const bit = LINK_PAD_BITS[btn.dataset.linkBtn];
-        if (bit) this.link.pressPartnerBit(bit, true);
+        if (bit) this.link.pressPartnerBit(bit, true, this._activeLinkSlot());
         btn.classList.add('is-down');
         try {
           btn.setPointerCapture(event.pointerId);
@@ -498,8 +570,10 @@ class App {
         lightgunX: defaults.lightgunX,
         lightgunY: defaults.lightgunY,
         gbColorCorrection: defaults.gbColorCorrection,
+        linkCableDelay: defaults.linkCableDelay,
       });
       this._applyOptionsToCores();
+      this._syncLinkUi();
       this._hideCaptureHint();
       this._renderControls();
       this._toast('Controls reset to defaults', 'ok');
@@ -651,6 +725,7 @@ class App {
       // debugger's SGB rows (PAL set, attributes, MASK_EN) are reachable.
       if (systemId === 'gb') opts.sgb = true;
       opts.colorCorrection = !!s.gbColorCorrection;
+      opts.cableDelay = Math.max(0, Math.min(65535, Math.round(Number(s.linkCableDelay) || 0)));
     }
     if (systemId === 'sms' || systemId === 'gg') {
       opts.region = s.pal ? 'pal' : 'ntsc';
@@ -682,12 +757,19 @@ class App {
     } else if (typeof core.setColorCorrection === 'function') {
       core.setColorCorrection(!!s.gbColorCorrection);
     }
+    if (typeof core.setSerialCableDelay === 'function') {
+      core.setSerialCableDelay(Math.max(0, Math.min(65535, Math.round(Number(s.linkCableDelay) || 0))));
+    }
   }
 
-  /** Apply the current console options to the main core and link partner. */
+  /** Apply the current console options to the main core and all link cores. */
   _applyOptionsToCores() {
     if (this.state.core) this._applyCoreOptionsLive(this.state.core);
-    if (this.link && this.link.partner) this._applyCoreOptionsLive(this.link.partner);
+    if (this.link) {
+      for (const core of this.link.getMemberCores()) {
+        if (core !== this.state.core) this._applyCoreOptionsLive(core);
+      }
+    }
   }
 
   async _loadDemo(system, { toast = true } = {}) {
@@ -783,6 +865,7 @@ class App {
 
   _adoptCore(core, system, romName, romBytes, source) {
     this.audio.flush();
+    this._updateAudioMeter();
     this.input.releaseAll();
     this.state.core = core;
     this.state.system = system;
@@ -901,6 +984,7 @@ class App {
     this.state.statusDetail = detail;
     if (status !== 'running') {
       this.audio.flush();
+      this._updateAudioMeter();
       this.state.accumulator = 0;
     }
     const running = status === 'running';
@@ -967,11 +1051,30 @@ class App {
       } else if (stereo.left && stereo.right && stereo.left.length) {
         this.audio.pushStereo(stereo.left, stereo.right, rate);
       }
+      this._updateAudioMeter();
       return;
     }
     if (typeof core.drainAudio !== 'function') return;
     const samples = core.drainAudio();
     if (samples && samples.length) this.audio.push(samples, rate);
+    this._updateAudioMeter();
+  }
+
+  /** Show the core audio block's Peak/RMS in the transport meter. */
+  _updateAudioMeter() {
+    const meter = this.els.audioMeter;
+    if (!meter) return;
+    const clamp = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+    const peak = Math.round(clamp(this.audio.lastPeak) * 100);
+    const rms = Math.round(clamp(this.audio.lastRms) * 100);
+    if (this.els.audioMeterPeak) this.els.audioMeterPeak.style.width = `${peak}%`;
+    if (this.els.audioMeterRms) this.els.audioMeterRms.style.width = `${rms}%`;
+    if (this.els.audioMeterPeakValue) this.els.audioMeterPeakValue.textContent = `${peak}%`;
+    if (this.els.audioMeterRmsValue) this.els.audioMeterRmsValue.textContent = `${rms}%`;
+    meter.setAttribute('aria-valuenow', String(peak));
+    meter.setAttribute('aria-valuetext', `Peak ${peak} percent, RMS ${rms} percent`);
+    const latencyMs = Math.round(this.audio.outputLatency * 1000);
+    meter.title = `Core audio level (before volume): Peak ${peak}% · RMS ${rms}% · WebAudio latency ${latencyMs} ms${this.audio.ctx ? '' : ' · click or press a key to unlock audio'}`;
   }
 
   _stepFrame() {
@@ -1026,6 +1129,7 @@ class App {
     const core = this.state.core;
     if (!core) return;
     this.audio.flush();
+    this._updateAudioMeter();
     core.reset();
     if (this.link) this.link.resetPartner();
     this._applyOptionsToCores();
@@ -1193,9 +1297,91 @@ class App {
   }
 
   _clearLinkPad() {
-    if (this.link) this.link.setPartnerMask(0);
+    if (this.link) {
+      for (let slot = 0; slot < 3; slot++) this.link.setPartnerMask(0, slot);
+    }
     if (this.els.linkPad) {
       for (const btn of this.els.linkPad.querySelectorAll('[data-link-btn]')) btn.classList.remove('is-down');
+    }
+  }
+
+  _activeLinkSlot() {
+    const slot = Number.isInteger(this._linkSlot) ? this._linkSlot : 0;
+    return Math.max(0, Math.min(2, slot));
+  }
+
+  _syncLinkDelayUi() {
+    const slider = this.els.linkDelaySlider;
+    if (!slider) return;
+    const delay = Math.max(0, Math.min(65535, Math.round(Number(this.settings.linkCableDelay) || 0)));
+    slider.value = String(Math.min(512, delay));
+    if (this.els.linkDelayValue) this.els.linkDelayValue.textContent = `${delay} T`;
+    slider.title = `Link cable clock-edge delay: ${delay} T-cycles (0 = immediate coupling)`;
+  }
+
+  _renderLinkCores() {
+    const host = this.els.linkCoreList;
+    if (!host || !this.link) return;
+    const canRing = this.link.canRing();
+    const count = canRing ? Math.max(1, Math.min(3, (Number(this.link.ringTarget) || 2) - 1)) : 1;
+    const slots = this.link.getPartnerSlots();
+    const active = this._activeLinkSlot();
+    let html = '';
+    for (let slot = 0; slot < count; slot++) {
+      const entry = slots[slot] || { core: null, name: '', label: '' };
+      const canLoad = slot === 0 || !!(slots[slot - 1] && slots[slot - 1].core);
+      const isActive = slot === active;
+      const name = entry.core
+        ? `${entry.name || 'partner.rom'}${entry.label ? ` \u00b7 ${entry.label}` : ''}`
+        : 'No ROM loaded';
+      html += `<div class="link-core${isActive ? ' is-active' : ''}">
+        <span class="link-core-tag">Core ${slot + 2}</span>
+        <span class="link-core-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+        <span class="link-core-actions">
+          <button type="button" class="link-core-btn" data-link-slot-load="${slot}" ${canLoad ? '' : 'disabled'} title="Load a GB/GBC or SMS/GG ROM into core ${slot + 2}">Load ROM</button>
+          ${entry.core ? `<button type="button" class="link-core-btn" data-link-slot-select="${slot}" title="Show core ${slot + 2} on the preview screen and pad">Show</button>` : ''}
+          ${entry.core ? `<button type="button" class="link-core-btn" data-link-slot-remove="${slot}" title="Remove core ${slot + 2} from the link">Remove</button>` : ''}
+        </span>
+      </div>`;
+    }
+    host.innerHTML = html;
+  }
+
+  _syncLinkSpeedHint() {
+    const hint = this.els.linkSpeedHint;
+    if (!hint || !this.link) return;
+    let show = false;
+    let partnerCoreNumber = 0;
+    try {
+      const mainCore = this.state.core;
+      const mainGfx = mainCore && typeof mainCore.getGraphicsSnapshot === 'function'
+        ? mainCore.getGraphicsSnapshot()
+        : null;
+      const partnerGfxs = [];
+      const partnerNumbers = [];
+      for (const entry of this.link.getPartnerSlots()) {
+        if (!entry.core) continue;
+        try {
+          const partnerGfx = typeof entry.core.getGraphicsSnapshot === 'function' ? entry.core.getGraphicsSnapshot() : null;
+          if (partnerGfx) {
+            partnerGfxs.push(partnerGfx);
+            partnerNumbers.push(entry.slot + 2);
+          }
+        } catch {
+          // ignore partner snapshot errors
+        }
+      }
+      if (isCgbDoubleSpeedWithDmgPartner(mainGfx, partnerGfxs)) {
+        const dmgIndex = partnerGfxs.findIndex((gfx) => gfx && gfx.cgb === false);
+        show = true;
+        partnerCoreNumber = dmgIndex >= 0 ? partnerNumbers[dmgIndex] : 2;
+      }
+    } catch {
+      show = false;
+    }
+    hint.hidden = !show;
+    if (show) {
+      hint.textContent = `Doppeltempo-Hinweis: CGB ${this.state.romName || 'ROM'} läuft im Doppeltempo mit DMG-Partner (Core ${partnerCoreNumber}). Bei CGB-Schnelltakt (SC.1=1) sind das 524288 Hz – über der 500-kHz-Grenze des DMG. Der DMG-Partner wird dann nicht getaktet und der CGB-Master liest $FF.`;
     }
   }
 
@@ -1203,27 +1389,46 @@ class App {
     if (!this.link || !this.els.linkBtn) return;
     const link = this.link;
     const canLink = link.canLink();
+    const canRing = link.canRing();
     if (!canLink && this.els.linkPanel && !this.els.linkPanel.hidden) this._toggleLinkPanel(false);
     this.els.linkBtn.disabled = !canLink;
     this.els.linkBtn.title = canLink
-      ? 'Link cable: couple two GB/GBC or SMS/GG cores over the serial port'
+      ? 'Link cable: couple up to 4 GB/GBC cores (ring) or two SMS/GG cores over the serial port'
       : 'Link cable needs a GB/GBC or SMS/GG game on the main screen';
     if (!this.els.linkPanel) return;
+    const ringCount = canRing ? Math.max(1, Math.min(3, (Number(link.ringTarget) || 2) - 1)) : 1;
+    if (!Number.isInteger(link.activeSlot) || link.activeSlot < 0 || link.activeSlot >= Math.max(ringCount, link.partnerCount)) link.activeSlot = 0;
+    this._linkSlot = link.activeSlot;
+    const activeEntry = link.getPartnerSlot(this._activeLinkSlot());
+    const partner = activeEntry && activeEntry.core ? activeEntry.core : null;
     const mainName = this.state.core
       ? `${this.state.romName || 'ROM'}${link.mainLabel ? ` \u00b7 ${link.mainLabel}` : ''}`
       : 'No ROM';
-    const partnerName = link.partner
-      ? `${link.partnerName || 'partner.rom'}${link.partnerLabel ? ` \u00b7 ${link.partnerLabel}` : ''}`
-      : 'No ROM loaded';
+    const partnerName = partner
+      ? `Core ${this._activeLinkSlot() + 2}: ${activeEntry.name || 'partner.rom'}${activeEntry.label ? ` \u00b7 ${activeEntry.label}` : ''}`
+      : `Core ${this._activeLinkSlot() + 2}: No ROM loaded`;
     this.els.linkMainName.textContent = mainName;
     this.els.linkPartnerName.textContent = partnerName;
     this.els.linkHint.textContent = canLink
-      ? 'Couple two GB/GBC or SMS/GG cores. "Link starten" resets both cores so they start together.'
+      ? (canRing
+        ? 'Couple 2–4 GB/GBC cores as a ring (core 1 = main, then partners in order). "Link starten" resets all linked cores so they start together.'
+        : 'Couple two SMS/GG cores. "Link starten" resets both cores so they start together.')
       : 'Link cable needs a GB/GBC or SMS/GG game on the main screen.';
     this.els.linkStatus.textContent = link.connected ? 'Connected' : link.partner ? 'Disconnected' : 'No partner';
     this.els.linkStatus.dataset.state = link.connected ? 'on' : 'off';
+    if (this.els.linkRingSize) {
+      this.els.linkRingSize.value = String(canRing ? Math.max(2, Math.min(4, Number(link.ringTarget) || 2)) : 2);
+      this.els.linkRingSize.disabled = !canRing;
+    }
+    if (this.els.linkRingNote) {
+      this.els.linkRingNote.textContent = canRing
+        ? `Core 1 + ${ringCount} partner${ringCount === 1 ? '' : 's'} · select a core to load/preview`
+        : 'SMS/GG: pair only (2 cores)';
+    }
+    this._syncLinkDelayUi();
+    this._renderLinkCores();
     const toggle = this.els.linkToggleBtn;
-    toggle.disabled = !canLink || !link.partner;
+    toggle.disabled = !canLink || !link.isReady();
     toggle.textContent = link.connected ? 'Link trennen' : 'Link starten';
     toggle.setAttribute('aria-pressed', String(link.connected));
     if (this.els.linkSameBtn) this.els.linkSameBtn.disabled = !canLink || !this.state.romBytes;
@@ -1232,15 +1437,42 @@ class App {
     const lastPartner = s.lastFromPartner;
     const mainDetail = lastMain ? ` \u00b7 main \u2192 $${hex(lastMain.sent, 2)} / \u2190 $${hex(lastMain.received, 2)}` : '';
     const partnerDetail = lastPartner ? ` \u00b7 partner \u2192 $${hex(lastPartner.sent, 2)} / \u2190 $${hex(lastPartner.received, 2)}` : '';
-    this.els.linkStats.textContent = `Sent/Received \u2014 main: ${s.mainSent} sent / ${s.mainReceived} received \u00b7 partner: ${s.partnerSent} sent / ${s.partnerReceived} received${mainDetail}${partnerDetail}`;
+    let statsText = `Sent/Received \u2014 main: ${s.mainSent} sent / ${s.mainReceived} received \u00b7 partner: ${s.partnerSent} sent / ${s.partnerReceived} received${mainDetail}${partnerDetail}`;
+    if (link.memberStats && link.memberStats.length > 2) {
+      for (let i = 2; i < link.memberStats.length; i++) {
+        const ms = link.memberStats[i];
+        statsText += ` \u00b7 core ${i + 1}: ${ms.sent} sent / ${ms.received} received`;
+      }
+    }
+    this.els.linkStats.textContent = statsText;
+    if (this.els.linkPairStats) {
+      if (!link.partner) {
+        this.els.linkPairStats.innerHTML = '';
+      } else {
+        this.els.linkPairStats.innerHTML = link.pairStats.map((pair) => {
+          const aName = `Core ${pair.a + 1}`;
+          const bName = `Core ${pair.b + 1}`;
+          const aDetail = pair.lastA !== null && pair.lastA !== undefined ? ` ($${hex(pair.lastA, 2)})` : '';
+          const bDetail = pair.lastB !== null && pair.lastB !== undefined ? ` ($${hex(pair.lastB, 2)})` : '';
+          return `<div class="link-pair">
+            <span class="link-pair-label">${aName} \u2194 ${bName}</span>
+            <span class="link-pair-stat">${aName} \u2192 ${bName}: <b>${pair.aToB}</b>${aDetail}</span>
+            <span class="link-pair-stat">${bName} \u2192 ${aName}: <b>${pair.bToA}</b>${bDetail}</span>
+            <span class="link-pair-stat">total <b>${pair.transfers}</b></span>
+          </div>`;
+        }).join('');
+      }
+    }
     if (this.els.linkResetStatsBtn) this.els.linkResetStatsBtn.disabled = !canLink;
     if (this.els.linkPad) {
-      for (const btn of this.els.linkPad.querySelectorAll('[data-link-btn]')) btn.disabled = !link.partner;
+      for (const btn of this.els.linkPad.querySelectorAll('[data-link-btn]')) btn.disabled = !partner;
     }
+    this._syncLinkSpeedHint();
   }
 
   _drawPartnerScreen() {
-    const partner = this.link && this.link.partner;
+    const entry = this.link ? this.link.getPartnerSlot(this._activeLinkSlot()) : null;
+    const partner = entry && entry.core ? entry.core : null;
     if (!partner || !this.linkCtx || !this.els.linkPanel || this.els.linkPanel.hidden) {
       this._linkDirty = false;
       return;
@@ -1261,7 +1493,7 @@ class App {
     this._linkDirty = false;
   }
 
-  async _loadLinkPartnerBytes(bytes, name) {
+  async _loadLinkPartnerBytes(bytes, name, { slot = null } = {}) {
     if (!bytes || !bytes.length) return false;
     const token = ++this._linkSeq;
     const detected = detectSystemByFilename(name);
@@ -1271,6 +1503,20 @@ class App {
       : (['gb', 'gbc', 'sms', 'gg'].includes(mainId) ? mainId : 'gb');
     const resolved = resolveRomSystem(findSystem(sysId), bytes);
     if (resolved) sysId = resolved.id;
+    // Pick the requested/selected partner slot; without earlier cores filled
+    // fall back to the first free slot so rings grow in order (core 1 -> 2 -> 3 -> 4).
+    const entries = this.link ? this.link.getPartnerSlots() : [];
+    let targetSlot = Number.isInteger(slot) ? slot : this._activeLinkSlot();
+    targetSlot = Math.max(0, Math.min(2, targetSlot));
+    const previousFilled = targetSlot === 0 || !!(entries[targetSlot - 1] && entries[targetSlot - 1].core);
+    if (!previousFilled) targetSlot = Math.max(0, Math.min(2, this.link ? this.link.partnerCount : 0));
+    if (this.link && this.link.partnerCount >= 3 && !(entries[targetSlot] && entries[targetSlot].core)) targetSlot = 2;
+    let coreRef = null;
+    const onSerialByte = (sent, received) => {
+      if (!this.link || !coreRef) return;
+      const index = this.link.getPartnerSlots().findIndex((entry) => entry.core === coreRef);
+      if (index >= 0) this.link.notifyMember(index + 1, sent, received);
+    };
     let core;
     try {
       core = await createCore({
@@ -1280,15 +1526,14 @@ class App {
           ...this._coreOptionsFor(sysId),
           audio: true,
           sgb: sysId === 'gb',
-          onSerialByte: (sent, received) => {
-            if (this.link) this.link.notifyPartner(sent, received);
-          },
+          onSerialByte,
         },
       });
     } catch (error) {
       this._toast(`Could not start link partner: ${error.message}`, 'error');
       return false;
     }
+    coreRef = core;
     if (token !== this._linkSeq) {
       try {
         core.destroy?.();
@@ -1310,7 +1555,7 @@ class App {
     const label = `${matched.shortName} \u00b7 ${this._coreLabel(core)}`;
     this._linkImageData = null;
     try {
-      this.link.setPartner(core, { name, label });
+      this.link.setPartnerAt(targetSlot, core, { name, label });
     } catch (error) {
       try {
         core.destroy?.();
@@ -1320,10 +1565,12 @@ class App {
       this._toast(`Could not start link partner: ${error.message}`, 'error');
       return false;
     }
+    this.link.activeSlot = targetSlot;
+    this._linkSlot = targetSlot;
     this._applyCoreOptionsLive(core);
     this._drawPartnerScreen();
     this._syncLinkUi();
-    this._toast(`Link partner: ${name} \u00b7 ${label}`, 'info');
+    this._toast(`Link core ${targetSlot + 2}: ${name} \u00b7 ${label}`, 'info');
     return true;
   }
 
@@ -1333,7 +1580,7 @@ class App {
       this._toast('Load a ROM on the main screen first.', 'warn');
       return false;
     }
-    return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom');
+    return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom', { slot: this._activeLinkSlot() });
   }
 
   /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms). */
@@ -1350,7 +1597,7 @@ class App {
       this._toast(`Could not load ${name}: ${error.message}`, 'error');
       return false;
     }
-    if (target === 'partner') return this._loadLinkPartnerBytes(bytes, name);
+    if (target === 'partner') return this._loadLinkPartnerBytes(bytes, name, { slot: this._activeLinkSlot() });
     const detectedId = detectSystemByFilename(name) || (folder ? 'gb' : 'sms');
     const ok = await this._loadRomBytes(bytes, name, {
       source: 'demo',
@@ -1519,6 +1766,7 @@ class App {
     if (entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash) mismatch = true;
     const wasRunning = this.state.status === 'running';
     this.audio.flush();
+    this._updateAudioMeter();
     try {
       core.loadState(entry.state);
     } catch (error) {
@@ -1726,6 +1974,7 @@ class App {
         this._fpsCount = 0;
         this._fpsWindowStart = now;
         this._updateStatus();
+        if (this.els.linkPanel && !this.els.linkPanel.hidden) this._syncLinkSpeedHint();
       }
     };
 

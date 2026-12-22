@@ -1,28 +1,22 @@
 /**
  * PolyCore – NES mapper 10 (MMC4 / FxROM).
  *
- * PRG:
- * - CPU $6000-$7FFF: fixed 8 KiB PRG RAM.
- * - CPU $8000-$BFFF: 16 KiB switchable PRG ROM bank selected by $A000-$AFFF
- *   bits 0-3 (bank numbers wrap modulo the available 16 KiB banks).
- * - CPU $C000-$FFFF: fixed to the last 16 KiB PRG ROM bank.
+ * MMC4 shares the MMC2 CHR-latch register set ($B000-$E000 and $F000
+ * mirroring) but uses 16 KiB PRG banks:
+ * - $A000-$AFFF bits 0-3 select the 16 KiB PRG ROM bank at $8000-$BFFF.
+ * - $C000-$FFFF is fixed to the last 16 KiB PRG ROM bank.
+ * - $6000-$7FFF exposes 8 KiB PRG RAM.
+ * - CHR: two 4 KiB windows with two latched 4 KiB banks each, exactly like
+ *   MMC2. Unlike MMC2, both latches react to the full tile-row ranges:
+ *   PPU $0FD8-$0FDF / $0FE8-$0FEF switch the left latch to $FD/$FE and
+ *   $1FD8-$1FDF / $1FE8-$1FEF switch the right latch. The triggering read
+ *   still uses the old bank.
+ * - $F000-$FFFF bit 0 selects vertical (0) or horizontal (1) mirroring.
  *
- * CHR:
- * - Two 4 KiB windows with two latched 4 KiB banks each, as on MMC2:
- *   $B000 (FD) / $C000 (FE) for PPU $0000-$0FFF and $D000 (FD) / $E000 (FE)
- *   for PPU $1000-$1FFF. Bank registers use 5 bits and wrap modulo the
- *   available 4 KiB CHR banks; CHR RAM uses the same mapping.
- * - PPU reads $0FD8-$0FDF / $0FE8-$0FEF switch the left latch to FD / FE;
- *   reads $1FD8-$1FDF / $1FE8-$1FEF switch the right latch to FD / FE.
- *   The triggering read still uses the old bank; the latch changes after the
- *   byte is returned. Both latches reset to FE.
- *
- * Mirroring:
- * - $F000-$FFFF bit 0: 0 = vertical, 1 = horizontal.
- *
- * No IRQ, no expansion audio, no bus conflicts (ASIC mapper). Save states
- * carry PRG/CHR bank registers, latches and mirroring; PRG RAM is saved by
- * the cartridge snapshot.
+ * Register bank numbers are 5 bits and wrap modulo the available 4 KiB CHR
+ * banks. CHR RAM, if present, uses the same mapping for reads and writes
+ * (writes never trigger latches). No IRQ, no expansion audio, no bus
+ * conflicts.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -31,8 +25,8 @@ export class Mapper10 extends Mapper {
     super(cartridge);
     this.name = 'MMC4';
     const prgLength = cartridge.prgRom.length;
-    if (prgLength === 0 || prgLength % 16384 !== 0) {
-      throw new Error(`MMC4 needs PRG ROM in 16 KiB banks, got ${prgLength} bytes`);
+    if (prgLength < 32768 || prgLength % 16384 !== 0) {
+      throw new Error(`MMC4 needs at least 32 KiB PRG ROM in 16 KiB banks, got ${prgLength} bytes`);
     }
     if (!cartridge.hasChrRam && (cartridge.chrRom.length === 0 || cartridge.chrRom.length % 4096 !== 0)) {
       throw new Error(`MMC4 needs CHR ROM in 4 KiB banks or CHR RAM, got ${cartridge.chrRom.length} bytes`);
@@ -56,11 +50,8 @@ export class Mapper10 extends Mapper {
   cpuRead(address) {
     if (address >= 0x6000 && address < 0x8000) return this.readPrgRam(address - 0x6000);
     if (address < 0x8000) return 0;
-    if (address < 0xc000) {
-      return this.cartridge.prgRom[(this.prgBank * 0x4000 + (address & 0x3fff)) % this.cartridge.prgRom.length];
-    }
-    const last = this.prgBanks - 1;
-    return this.cartridge.prgRom[(last * 0x4000 + (address & 0x3fff)) % this.cartridge.prgRom.length];
+    const bank = this.prgBankFor(address);
+    return this.cartridge.prgRom[(bank * 0x4000 + (address & 0x3fff)) % this.cartridge.prgRom.length];
   }
 
   prgBankFor(address) {

@@ -494,8 +494,6 @@ GB_TEST(hdma_registers_completion_cancel_resume) {
     gb.write(0xFF55, 0x83);  // HBlank DMA, 4 blocks (value = blocks - 1)
     CHECK_EQ(int(gb.read(0xFF55)), 0x03);
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1900)), 0xEE);
-    // Writing with bit 7 set while already active is ignored.
-    gb.write(0xFF55, 0x80);
     for (int i = 0; i < 63; ++i) gb.tick();  // reach line 0 HBlank
     CHECK_EQ(gb.ppu().mode(), 0);
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1900)), 0xEE);

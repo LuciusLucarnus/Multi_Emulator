@@ -218,9 +218,6 @@ test('Round 10 DMC DMA integration: Nes CPU bus trace anchors $4015 loads and cl
   ].join('\n');
   const { rom } = assembleNesRom(source);
   const sys = new Nes(new NesCartridge(parseInes(rom)));
-  // These are the two lines Nes.js has to wire in Round 10.
-  sys.apu.setBusPhaseSource((cycle) => sys.cpu.busCycleAt(cycle));
-  sys.apu.setCpuCycleProvider(() => sys.cpu.currentWriteCycle);
 
   let writeAnchor = null;
   for (let i = 0; i < 30; i++) {
@@ -257,8 +254,6 @@ test('Round 10 DMC DMA integration: Nes CPU bus trace anchors $4015 loads and cl
     '  JMP loop',
   ].join('\n');
   const collision = new Nes(new NesCartridge(parseInes(assembleNesRom(collisionSource).rom)));
-  collision.apu.setBusPhaseSource((cycle) => collision.cpu.busCycleAt(cycle));
-  collision.apu.setCpuCycleProvider(() => collision.cpu.currentWriteCycle);
   const collisionReads = [];
   const origRead = collision.apu.readMemory;
   collision.apu.readMemory = (address) => {
