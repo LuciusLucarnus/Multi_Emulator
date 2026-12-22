@@ -1020,10 +1020,22 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     return fail("corrupt save-state");
 }
 
+void GameBoy::connect_serial(GameBoy& other) {
+    if (!serial_cable_delay_explicit_) serial_.set_cable_delay(Serial::kDefaultLinkDelay);
+    if (!other.serial_cable_delay_explicit_) {
+        other.serial_.set_cable_delay(Serial::kDefaultLinkDelay);
+    }
+    serial_.connect(&other.serial_);
+}
+
 void GameBoy::connect_serial_ring(std::initializer_list<GameBoy*> devices) {
     std::vector<Serial*> ports;
     for (GameBoy* gb : devices) {
-        if (gb) ports.push_back(&gb->serial_);
+        if (!gb) continue;
+        if (!gb->serial_cable_delay_explicit_) {
+            gb->serial_.set_cable_delay(Serial::kDefaultLinkDelay);
+        }
+        ports.push_back(&gb->serial_);
     }
     Serial::connect_ring(ports);
 }

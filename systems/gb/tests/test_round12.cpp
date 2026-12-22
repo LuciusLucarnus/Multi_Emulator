@@ -802,6 +802,9 @@ GB_TEST(round12_link_byte_timing_and_irq) {
     CHECK_MSG(slave.load_rom(rom, &error), error);
     master.write(0xFF0F, 0x00);
     slave.write(0xFF0F, 0x00);
+    // Exact timing test: disable the default 8-T link delay explicitly.
+    master.set_serial_cable_delay(0);
+    slave.set_serial_cable_delay(0);
     master.connect_serial(slave);
 
     master.write(0xFF01, 0x96);

@@ -6,8 +6,15 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`, Runde 16 (Runde-15-Punkte: OAM-DMA-
-Busmodell, CPU-/Joypad-Randfälle, MBC3-RTC, MBC5-Rumble). Runde 16 brachte
+Stand: Branch `freebuff/gb-core`, Runde 17. Runde 17 brachte bankgenaue
+MBC6-Flash-Freigabesequenzen und Status auch in den Programmiermodi,
+korrigierte MMM01-RAM-Masken-/Mode-0-/Mode-Lock-Semantik, die Randfall-ROMs
+`mbc7_edge_test.gb` und `mmm01_lock_test.gb`, eine Standard-Kabelverzögerung
+von 8 T-Cycles zwischen gekoppelten GameBoy-Kernen (explizit überschreibbar),
+den Game-Boy-Kompatibilitätslauf `tools/compat.mjs` (300 Frames pro ROM,
+Tabelle, JSON, Exitcodes) sowie eine ehrliche Einordnung, welche Mapperteile
+nur aus Pan Docs/Community-Wissen abgeleitet und nicht an Hardware geprüft
+sind. Runde 16 brachte
 PPU-Randfälle (FIFO-nahes Umschalten Sprites→Fenster mid-scanline, WY-Latch,
 WX-Änderungen/Retrigger, Fenster-Innenzähler pro sichtbarer Zeile, LCD-
 Off/On ohne Altlasten, VRAM/OAM-Zugriff bei LCD-Off), den vollständigen SGB-
@@ -96,6 +103,7 @@ systems/gb/
 │   └── state.hpp                binärer (De-)Serializer für Save-States
 ├── src/                         Implementierung (*.cpp)
 ├── tools/gb_runner.cpp          Headless-Runner: ROM laden, N Frames, optional PPM
+├── tools/compat.mjs             Kompatibilitätslauf über einen ROM-Ordner (WASM, 300 Frames)
 ├── tools/make_test_roms.py      erzeugt die eigenen Test-ROMs (Python 3)
 └── tests/
     ├── test_framework.hpp       winziges eigenes Test-Framework
@@ -118,6 +126,7 @@ systems/gb/
     ├── test_round14_exports.cpp Runde-14-Exporte: gb_serial_connect_ring, gb_set_serial_cable_delay, gb_pcm
     ├── test_round15.cpp         OAM-DMA-Bus/Timing/PPU/HDMA, CPU-/Joypad-Randfälle, RTC-/MBC5-Rumble-State, neue ROMs
     ├── test_round16.cpp         PPU-Randfälle, SGB-Befehle $00–$19, MBC1-Varianten/Bank 0, RAM-Header, neue ROMs
+    ├── test_round17.cpp         MBC6-Unlock/Status, MMM01-Modus/Maske, MBC7-Randfälle, Link-Standarddelay, neue ROMs
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -541,16 +550,24 @@ wird:
   4096 T, SB-Tausch und IF-Bit auf beiden Kernen) sowie dem Interrupt-Echo-
   ROM `link_echo_master.gb`/`link_echo_slave.gb` (8 Bytes Senden/Empfangen in
   Schleife, IRQ-Handler prüft und armt neu).
-- Runde 13 Linkkabel-Optionen: `Serial::set_cable_delay(ticks)` bzw.
+- Runde 13/17 Linkkabel-Optionen: `Serial::set_cable_delay(ticks)` bzw.
   `GameBoy::set_serial_cable_delay(ticks)` verzögert die vom taktgebenden
-  Port gesendeten Taktflanken in `Serial::tick()`-Einheiten (Default 0 =
-  sofortige Kopplung); bis zu 64 Flanken sind gleichzeitig unterwegs.
-  Taktflanken, die einen noch nicht scharfen Slave erreichen (SC.7 nicht
-  gesetzt), werden bis zu einem Byte (8 Bits) gepuffert und beim Arming
-  sofort abgearbeitet. `Serial::connect_ring()` /
-  `GameBoy::connect_serial_ring()` koppelt 3–4 Kerne in einem Ring: Port i
-  sendet an (i+1) mod N und empfängt von (i+N−1) mod N; ein Port liefert
-  den internen Takt, die übrigen stehen auf Extern-Takt.
+  Port gesendeten Taktflanken in `Serial::tick()`-Einheiten. Low-Level
+  (`Serial::connect`) ist der Default 0; `GameBoy::connect_serial()` und
+  `connect_serial_ring()` setzen ohne explizite Vorgabe
+  `Serial::kDefaultLinkDelay = 8` T-Cycles (zwei M-Cycles) auf beiden/
+  allen Seiten. Dieser Wert ist eine geschätzte Kabel-/Logik-Latenz, keine
+  Hardware-Messung, und kurz genug für den schnellsten CGB-Takt (16 T pro
+  Bit). `set_serial_cable_delay(0)` setzt die Verzögerung explizit außer
+  Kraft; die C-API `gb_set_serial_cable_delay` setzt denselben Schalter.
+  (Das Frontend setzt seine eigene Option weiterhin explizit.) Bis zu 64
+  Flanken sind gleichzeitig unterwegs. Taktflanken, die einen noch nicht
+  scharfen Slave erreichen (SC.7 nicht gesetzt), werden bis zu einem Byte
+  (8 Bits) gepuffert und beim Arming sofort abgearbeitet.
+  `Serial::connect_ring()` / `GameBoy::connect_serial_ring()` koppelt 3–4
+  Kerne in einem Ring: Port i sendet an (i+1) mod N und empfängt von
+  (i+N−1) mod N; ein Port liefert den internen Takt, die übrigen stehen
+  auf Extern-Takt.
 - CGB-Schnelltakt mit DMG-Partner nach Pan Docs: 262144 Hz (SC.1 = 1,
   Normalgeschwindigkeit) liegt unter der dokumentierten DMG-Grenze von
   500 kHz für externe Takte und tauscht Bytes korrekt mit einem DMG-Slave
@@ -655,7 +672,7 @@ wird:
   über Bit 3 des gespeicherten RAM-Bankwerts geladen. Nach erfolgreichem
   `load_state` meldet der Core den wiederhergestellten Motorzustand über
   den Rumble-Callback. MBC7-Rumble ist im MBC7-Eintrag beschrieben.
-- MBC7 (Typ 0x22, komplett): 7-Bit-ROM-Bank (128 Bänke, Bank 0 erlaubt),
+- MBC7 (Typ 0x22, weitgehend implementiert, teils geschätzt): 7-Bit-ROM-Bank (128 Bänke, Bank 0 erlaubt),
   16-Bank-Registerfenster A000–AFFF statt Cart-RAM (`ram_bytes = 0`),
   freigeschaltet nur wenn 0x0000 = 0x0A und 0x4000 Bit 6/3-Muster 0x40
   bzw. 0x48 geschrieben wurde (Maske 0xF7); ein Schließen von Gate 1 (Wert
@@ -676,8 +693,12 @@ wird:
   ERASE (`11`), EWEN (`0011`), EWDS (`0000`), ERAL (`0010`), WRAL (`0001` +
   16 Datenbits); Schreiben/Erase nur mit EWEN. Register 9–F und B000–BFFF
   liefern 0xFF. Header setzt Rumble/Batterie/RAM-Flags, Mapper-ID 6,
-  Debug-Bit 9 und Debug-Wort `[11]` = X | Y<<16.
-- MBC6 (Typ 0x20, komplett): 64 ROM-Bänke (1 MiB, 8 KiB-Bänke, 7-Bit-
+  Debug-Bit 9 und Debug-Wort `[11]` = X | Y<<16. **Geschätzt/unbestätigt
+  (nicht Pan Docs):** Bank-0-Abbildung im High-Fenster (Pan Docs nennt sie
+  unbestätigt), Rumble-Bit 3 in 0x4000 (Pan Docs nennt es nicht; Header-Typ
+  0x22/Community), Enable2-Muster außer 0x40/0x48 (Maske 0xF7), sofortige
+  EEPROM-/Erase-Timings ohne Busy-Phase; der Sensor liefert nur Host-Werte.
+- MBC6 (Typ 0x20, weitgehend implementiert, Flash-Timing geschätzt): 64 ROM-Bänke (1 MiB, 8 KiB-Bänke, 7-Bit-
   Register), zwei unabhängige 8 KiB-Fenster 0x4000–0x5FFF (A) und
   0x6000–0x7FFF (B), je Bank-A/B-Register (0x1400–0x27FF bzw.
   0x3000–0x37FF) und Flash-Select (0x2800–0x2FFF bzw. 0x3800–0x3FFF,
@@ -686,12 +707,18 @@ wird:
   Schreiben in Sektor 0 und Hidden; Sektoren 1–7 sind ohne /WP schreibbar).
   RAM: 32 KiB (4×8 KiB) als 8×4-KiB-Seiten, Freigabe 0x0000 Low-Nibble
   0x0A, Bank A 0x0400–0x07FF für 0xA000–0xAFFF, Bank B 0x0800–0x0BFF
-  für 0xB000–0xBFFF (je 3 Bit, 4 KiB). Flash-Kommandos über Fenster-Offsets
-  0x1555/0x0AAA (AA/55), 0xF0 Reset, 0x90 ID (C2 81), 0xA0 128-Byte-Page-
-  Programmierung mit Extra-Commit-Write und AND-Semantik, 0x80/0x30
-  Sektor-Erase, 0x80/0x10 Chip-Erase, 0x60-Präfix für 0x20/0x40 Protect/
-  Unprotect Sektor 0, 0x77 Hidden-Read, 0xE0 Hidden-Programm (2×128 Byte)
-  und 0x04 Hidden-Erase; Status 0x80 | (Sektor-0-Protect ? 0x02 : 0).
+  für 0xB000–0xBFFF (je 3 Bit, 4 KiB). Flash-Kommandos sind bankgenau
+  qualifiziert (Pan Docs): Unlock 0xAA bei Flash-Offset 0x5555 = Bank 2
+  (CPU 0x5555/0x7555) und 0x55 bei Flash-Offset 0x2AAA = Bank 1
+  (CPU 0x4AAA/0x6AAA), Kommando bei 0x5555; 0xF0 Reset, 0x90 ID (C2 81),
+  0xA0 128-Byte-Page-Programmierung mit Extra-Commit-Write und AND-Semantik,
+  0x80/0x30 Sektor-Erase, 0x80/0x10 Chip-Erase, 0x60-Präfix für 0x20/0x40
+  Protect/Unprotect Sektor 0, 0x77 Hidden-Read, 0xE0 Hidden-Programm
+  (2×128 Byte) und 0x04 Hidden-Erase; Status 0x80 | (Sektor-0-Protect ?
+  0x02 : 0) wird auch im Page-Programm- und Hidden-Programm-Modus geliefert.
+  **Geschätzt:** Programmieren/Erase wirkt sofort (keine echten Busy-/
+  Timeout-Bits, keine CFI-/JEDEC-Feinmodi, kein Lock anderer Sektoren,
+  keine Spannungs-/Timing-Nachbildung); nicht an Hardware gemessen.
   Hidden-Block: 256 Byte. Save-Datei: 32 KiB RAM + 1 MiB Flash + 256 B
   Hidden + 1 Byte Protect-Flag (1.081.601 Byte); Save-State enthält
   Register, Flash-Modi inkl. Programmpuffer, Hidden und Flash. Header setzt
@@ -708,7 +735,10 @@ wird:
   FFxx-Register; Register-Port liegt im Cart-RAM-Fenster): Lesen liefert
   `0xC0 | Empfängerlicht`, Schreiben setzt Bit 0 = LED. Zustand
   (`huc1_ir_mode/led/light`, Setter für das Empfängerlicht) steckt im
-  Save-State; Sender sendet keine echten IR-Impulse.
+  Save-State; Sender sendet keine echten IR-Impulse. **Geschätzt:** exakte
+  IR-Bitdecodierung (nur Low-Nibble 0x0E, LED-Bit 0, Licht-Bit 0),
+  eventuelle obere Bank-Bits/Spiegelungen und das Ignorieren von 0x6000
+  stammen aus Pan Docs/Community-Wissen, nicht aus Hardware-Messungen.
 - HuC3 (Typ 0xFE): 7-Bit-ROM-Bank (Bank 0 erlaubt), 4-Bit-RAM-Bank
   (32 KiB), Mode-Register in 0x0000–0x1FFF: 0x00 Read-only-RAM,
   0x0A Read/Write-RAM, 0x0B Command-Write (Mailbox: High-Nibble 0–7 =
@@ -728,13 +758,18 @@ wird:
   gespiegelt, Daten `& 0x7F`: 0x0000 Maske Bits 5–4 + Mapping-Enable Bit 6
   (+ RAM-Enable Low-Nibble 0x0A), 0x2000 Bank-Low 5 Bit (+ Bank-Mid Bits
   6–5 vorm Mapping), 0x4000 RAM-Low 2 Bit (+ RAM-High Bits 3–2, Bank-High
-  Bits 5–4, WE-Disable Bit 6 vorm Mapping), 0x6000 Mode Bit 0 (+ Maske
-  Bits 5–2, Mux Bit 6 vorm Mapping). Nach dem Mapping sind Bank-High/Mid,
-  Maske, Mux und WE-Disable gesperrt. High-Fenster nutzt die Bank-0→1-Regel
-  (Low-Bits außerhalb der Maske = 0 → Bank | 1). Images über 1 MiB werden
-  mit MMM01-Fehlermeldung abgelehnt; der Mux-Modus wird nur gespeichert,
-  nicht vollständig modelliert.
-- TAMA5 (Typ 0xFD, Grundgerüst ohne volles EEPROM): Ports A000 (Daten)
+  Bits 5–4, WE-Disable Bit 6 vorm Mapping), 0x6000 Mode Bit 0 (+ Game-Maske
+  Bits 5–2, Mux Bit 6 vorm Mapping). Die RAM-Maske (0x0000 Bits 5–4) lässt
+  maskierte RAM-Bank-Low-Bits beim Schreiben unverändert; Mode 0 sperrt die
+  unmaskierten Low-Bits (nur maskierte Low-Bits wirken, RAM-High bleibt).
+  Der Mode-Write-Lock (WE-Disable Bit 6) friert das Mode-Register ein.
+  Nach dem Mapping sind Bank-High/Mid, Masken, Mux und WE-Disable gesperrt.
+  High-Fenster nutzt die Bank-0→1-Regel (Low-Bits außerhalb der Maske = 0
+  → Bank | 1). Images über 1 MiB werden mit MMM01-Fehlermeldung abgelehnt;
+  der Mux-Modus wird nur gespeichert, nicht modelliert. **Grundverhalten
+  (Erkennung, Mapping, Banken, RAM, Modus, Masken) aus Pan Docs; Mux,
+  exakte unmapped Sonderfälle und >1 MiB sind Grenzen.**
+- TAMA5 (Typ 0xFD, Erkennung + Grundgerüst ohne volles EEPROM; **nicht in Pan Docs, alles aus Community-WIP abgeleitet und geschätzt**): Ports A000 (Daten)
   und A001 (Registerwahl), dekodiert über `addr & 0xC001` (A100/A101 usw.
   spiegeln), High-Nibble immer `0xF`, Status-Register 0x0A = 0xF1 (ready),
   Register-Read liefert `0xF0 | reg`. Register: 0/1 ROM-Bank (4 Bit low +
@@ -749,7 +784,9 @@ wird:
   Sekunden/Minuten/Stunden/Wochentag/Tag/Monat/Jahr in BCD-Nibbles;
   Schreiben setzt die Uhr. Unbekannte Modes (3, 5–7) und unbekannte
   MCU-Kommandos werden gezählt (`tama5_rejections`, `tama5_last_rejected`)
-  und klar abgelehnt; kein vollständiger EEPROM-Support.
+  und klar abgelehnt; kein vollständiger EEPROM-Support. Nicht an Hardware
+  geprüft; die Erkennung verhindert nur, dass solche Module als kaputt
+  gemeldet werden.
 - Game Boy Camera (Typ 0xFC, Grundgerüst): 6-Bit-ROM-Bank (64 Bänke,
   1 MiB, Bank 0 erlaubt), 16 RAM-Bänke (128 KiB), Bank-Register 0x4000:
   Low-4-Bit = RAM-Bank, Bit 4 = Camera-Registerfenster A000–BFFF (alle
@@ -780,6 +817,38 @@ wird:
   (128 Worte little-endian), TAMA5 die 32-Byte-Memory; Camera speichert
   die 128 KiB RAM (inkl. Bilddaten). Andere Mapper speichern reine
   RAM-Bytes, MBC3+RTC ohne RAM nur den 16-Byte-Trailer.
+
+### Hardware-Nähe der Mapper (Runde 17)
+Diese Einordnung sagt ehrlich, was belegt und was nur geschätzt ist. Es
+gibt keine Hardware-Captures und keine kommerziellen ROMs im Repo; getestet
+wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
+- **MBC6 (Pan Docs):** Banken beider Fenster, RAM-Seiten, Flash-Freigabe,
+  `/WP`, bankgenaue Unlock-Sequenz (Bank 2/1), ID C2/81, Status (auch in
+  Programmiermodi), Page-Programm mit AND/Commit, Sektor-/Chip-Erase,
+  Sector-0-Protect/Unprotect, Hidden-Read/-Programm/-Erase und Save-Datei
+  sind modelliert. **Nur geschätzt:** sofortige Flash-Operationen ohne
+  Busy-/Timeout-Timing, kein CFI oder JEDEC-Modus jenseits der Kommandos,
+  kein Lock anderer Sektoren, keine echte Spannungs-/Schaltzeit-Nachbildung.
+- **MBC7 (Pan Docs + Schätzung):** Dual-Gate, Registerfenster A000–AFFF,
+  Latch/Clear, 93C56-Befehlssatz und Save-Datei sind implementiert.
+  **Nur geschätzt/unbestätigt:** ROM-Bank-0-Verhalten im High-Fenster,
+  Rumble-Bit 3 in 0x4000 (nicht in Pan Docs), Enable2-Muster außer
+  0x40/0x48, sofortige EEPROM-/Erase-Zeiten ohne Busy; der Sensor kommt aus
+  dem Host-Callback, nicht aus Physik.
+- **HuC1 (Pan Docs + Schätzung):** festes Low-Fenster Bank 0, 6-Bit-BANK1,
+  4 RAM-Bänke ohne Enable-Gate, 0x6000 ignoriert, IR-Mode über Low-Nibble
+  0x0E und Licht/LED-Bits sind umgesetzt. **Nur geschätzt:** exakte
+  IR-Bitdecodierung, eventuelle obere Bank-Bits/Spiegelungen; IR ist ein
+  logischer Zustand, keine Impulsübertragung.
+- **MMM01 (Pan Docs + Grundverhalten):** Footer-Header-Erkennung,
+  Boot-Mapping, Bank-Bits, Game-/RAM-Masken, Mode 0/1, Mode-Write-Lock und
+  RAM-Banking sind umgesetzt. **Nicht modelliert:** Mux-Modus (nur
+  gespeichert), exakte unmapped Sonderfälle, mehr als 1 MiB; ungetestet an
+  realer Hardware.
+- **TAMA5 (Community-WIP, kein Pan-Docs-Kapitel):** Erkennung, 4-Bit-Ports,
+  ROM-Banken, 32-Byte-Memory, RTC-Seiten, MCU-Kommandos und Ablehnungen
+  sind ein Grundgerüst. **Alles geschätzt**, kein volles EEPROM, kein
+  Hardware-Nachweis.
 
 ### Super Game Boy (SGB)
 - Der SGB-Empfänger (`sgb.hpp/cpp`) beobachtet die P1-Schreibzugriffe der
@@ -835,13 +904,13 @@ wird:
   Save-States; beim Laden wird der Callback einmal mit dem wiederhergestellten
   Zustand aufgerufen. Der Callback selbst ist Host-Verdrahtung und nicht Teil
   des Save-States.
-- MBC7 (0x22): kompletter Mapper mit Banking, dualem Enable-Gate,
-  Registerfenster, Beschleunigungssensor (Callback/Getter, Latch/Clear),
-  93C56-EEPROM mit echtem Befehlssatz (READ/Sequential Read, WRITE, ERASE,
-  EWEN, EWDS, ERAL, WRAL) und Rumble-Bit in 0x4000; Details unter
-  Cartridges. Der Sensor-Callback und die Rumble-/EEPROM-Pins sind
-  Host-Verdrahtung bzw. Zustand: Callback nicht im Save-State, EEPROM und
-  Latch/Rumble/EWEN schon.
+- MBC7 (0x22): weitgehend implementierter Mapper mit Banking, dualem
+  Enable-Gate, Registerfenster, Beschleunigungssensor (Callback/Getter,
+  Latch/Clear), 93C56-EEPROM mit Befehlssatz (READ/Sequential Read, WRITE,
+  ERASE, EWEN, EWDS, ERAL, WRAL) und Rumble-Bit in 0x4000; Details und
+  Schätzstatus unter Cartridges/Hardware-Nähe. Der Sensor-Callback und die
+  Rumble-/EEPROM-Pins sind Host-Verdrahtung bzw. Zustand: Callback nicht im
+  Save-State, EEPROM und Latch/Rumble/EWEN schon.
 - `rumble_test.gb`: MBC5+Rumble mit sichtbarer Statusanzeige (BG-Text
   `MOTOR ON`/`MOTOR OFF` aus selbst generierten 8×8-Font-Tiles, invertierte
   BGP-Palette bei Motor an, normale Palette bei aus). Der Motor bleibt beim
@@ -1036,7 +1105,9 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `gb_serial_connect_ring` und `gb_set_serial_cable_delay` (inkl.
   Ring-Validierung, Delay 128 T, Marker und Disconnect), PCM12/PCM34,
   CGB-Doppeltempo-Echo-ROMs, die 3-/4-Kern-Ringe im Frontend
-  (`link-cable.test.mjs`) und die Runde-14-ROMs.
+  (`link-cable.test.mjs`) und die Runde-14-ROMs. Runde 17 ergänzt
+  `tests/gb/compatRunner.test.js` (alle 53 eigenen ROMs × 300 Frames durch
+  `tools/compat.mjs`, synthetische Fehlerfälle und CLI-Exitcodes).
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -1051,8 +1122,9 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mbc7_test.gb` und `camera_test.gb` (SGB kann ohne Boot-ROM per Schalter
   aktiviert werden, IR braucht zwei gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die einundfünfzig ROMs
-  nach `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die dreiundfünfzig ROMs
+  nach `tests/roms/gb/` (eingecheckt für JS-Tests, Browser-Testseite und den
+  Kompatibilitätslauf).
 
 ## Build, Tests, Runner
 
@@ -1080,14 +1152,36 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **232 Tests, 24821
+Kompatibilitätslauf über einen Ordner eigener ROMs (wie beim NES):
+
+```sh
+node systems/gb/tools/compat.mjs tests/roms/gb   # vom Repo-Root
+node tools/compat.mjs ../../tests/roms/gb        # aus systems/gb
+node systems/gb/tools/compat.mjs <ordner> [--frames N] [--json] [--stop-on-error]
+```
+
+`tools/compat.mjs` lädt jede `.gb`/`.gbc`-Datei im Ordner über die
+C-API des eingecheckten WASM-Cores, lässt sie standardmäßig **300 Frames**
+laufen und gibt eine Tabelle `File | Mapper | Result | Errors` mit
+Zusammenfassung aus. Ergebnisse: `OK`, `FAIL` (Ladefehler, abgeschnittene/
+ungültige Datei, CPU-Lock durch undefinierten Opcode, Endlosschleife im
+Reset-Bereich `$0100–$010F`) und `UNSUPPORTED` (gültiger Header, aber nicht
+implementierter Cartridge-Typ). Optionen: `--frames N`, `--json` (Liste
+`{file, mapper, result, errors}`), `--stop-on-error`, `--help`. Exitcodes:
+0 = alles OK, 1 = mindestens ein FAIL/UNSUPPORTED, 2 = Aufruf-/Ordnerfehler.
+Der Lauf ist ein Smoke-Test (kein Gameplay-/Pixel-/Audio-Vergleich) und
+läuft sequenziell; der JS-Test lässt alle 53 eigenen ROMs 300 Frames durch
+und erwartet 53× OK.
+
+Aktueller Teststand (frischer Build, `make -j4 test`): **236 Tests, 24927
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (209152 Byte, `gb_core.mjs` 28474 Byte).
-`npm test --prefix frontend`: **259 Tests, alle grün** (inkl. Runde-13/14/15-
-Adapter-, Link-Ring-, Audio-, ROM-Info-, Touch- und SGB-Tests); Root `npm test`:
-**864 Tests, alle grün** (nach Merge Runde 15+16 als `865c349` auf `main`, NES-Runde 19).
+`wasm/gb_core.wasm` neu gebaut (186102 Byte, `gb_core.mjs` 17152 Byte).
+Root `npm test`: **893 Tests, alle grün** (inkl. der drei neuen GB-Compat-
+Tests in `tests/gb/compatRunner.test.js`; 53 eigene ROMs × 300 Frames);
+`npm test --prefix frontend`: **267 Tests, alle grün** (unverändert, keine
+Frontend-Dateien in Runde 17 angefasst).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -1181,9 +1275,10 @@ Testabdeckung:
   sechs neuen ROMs und die Runde-9-C-API (Time-/Accel-/Camera-Callbacks,
   Debug-Wörter `[10]`/`[11]`, v5-Ablehnung kaputter Legacy-Checksummen).
 - `test_round10.cpp`: MBC6-Mapper (Banking beider Fenster, ROM/Flash-Auswahl,
-  32 KiB RAM in 4-KiB-Fenster, Flash-Freigabe/`/WP`, ID C2/81, Page-Programm
-  mit AND und Commit, Sektor-/Chip-Erase, Protect/Unprotect Sektor 0,
-  Hidden-Read/Programm/Erase, Save-Datei-Export/Import, Save-State-Roundtrip)
+  32 KiB RAM in 4-KiB-Fenster, Flash-Freigabe/`/WP`, bankgenaue Unlock-
+  Sequenz inkl. falscher Bank und Fenster B, Status auch im Programm-Modus,
+  ID C2/81, Page-Programm mit AND und Commit, Sektor-/Chip-Erase,
+  Protect/Unprotect Sektor 0, Hidden-Read/Programm/Erase, Save-Datei-Export/Import, Save-State-Roundtrip)
   mit `mbc6_test.gb` bis `MBC6OK` inkl. Adapter-ID 12; Legacy-Konverter
   v1/v2/v3 (drei Layouts)/v4 → v5 mit exakt aufgebauten Blobs (CPU, WRAM/
   HRAM, Cart-RAM/RTC, PPU, APU, Timer, Serial, Joypad, Hardware, SGB),
@@ -1268,6 +1363,17 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   neu berechneter Prüfsumme, Nicht-Rumble-MBC5 unverändert) sowie die drei
   neuen ROMs `dma_corners_test.gb`, `cgb_dma_corners_test.gb` und
   `joypad_corners_test.gb`.
+- `test_round17.cpp`: Runde 17: aktualisierte/neue ROMs (`mbc6_test.gb`,
+  `mbc7_edge_test.gb`, `mmm01_test.gb`, `mmm01_lock_test.gb`) im kompletten
+  GameBoy; MBC6-Unlock über CPU-Schreibzugriffe (falsche Bank wirkungslos,
+  Bank 2/1 öffnet ID-Modus, Status im Programmiermodus); MBC7-Gates,
+  Enable2-Muster, Latch/Clear mit Host-Callback, Rumble-Wechsel,
+  WRITE/EWEN/EWDS/ERASE/WRAL/ERAL; Standard-Kabeldelay 8 T-Cycles zwischen
+  zwei GameBoy-Kernen (Master bei 4096 T fertig, Slave eine Flanke später)
+  und expliziter Override 0. Dazu `tests/gb/compatRunner.test.js`: drei
+  Node-Tests für Default 300 Frames, alle 53 ROMs 300 Frames OK, synthetische
+  FAIL/UNSUPPORTED-Fälle (zu klein, CPU-Lock, Reset-Loop, Typ 0x99),
+  Stop-on-Error, Ordnerfehler und CLI-Exitcodes 0/1/2.
 - `test_round16.cpp`: Runde 16: PPU (VRAM/OAM-Zugriff bei LCD-Off, LCD-Off
   mitten im Frame setzt LY/Mode/STAT zurück, erster Frame nach LCD-On ohne
   Altlasten, WY-Latch und WX-Änderungen/Retrigger mid-scanline, FIFO-nahes
@@ -1310,8 +1416,8 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-einundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
-für die JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
+dreiundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+für die JS-Tests, die Browser-Testseite und den Kompatibilitätslauf liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
 Byte-Arrays im C++-Testcode bzw. im JS-Test):
@@ -1359,11 +1465,13 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `timer_corners_test.gb` | DMG (ROM-only): Timer-Eckenfälle über DIV-Polling – DIV-Reset-Fallflanke auf Modus 0 (TIMA 0xFF → Overflow → Reload/IRQ), TAC-Disable-Flanke, Enable bei hohem Signal ohne Increment, TAC-Flanke mit TIMA=0xFF → Overflow/Reload TMA; Marker 0xC010=0x5A, `TIMEROK`/`TIMERNO` |
 | `lyc_vblank_test.gb` | DMG (ROM-only): LY/LYC-Eckenfälle – STAT-LYC-IRQ auf Zeile 150 und 153, LY=153 → LY=0 bei Dot 4, LYC=0-Match noch in Zeile 153 (Modus 1) statt bei Zeile 0; Marker 0xC010=0x5A, `LYCOK`/`LYCNO` |
 | `huc3_test.gb` | 64 KiB HuC3 (0xFE): Bank 2/0, RAM-Bänke 0/2, Mode-0-Read-only, Semaphore, RTC-Latch/Read (Index + Kommando 0x10), Schreiben 45 min/2 Tage (0x30..), Apply 0x61, IR-Stub, Marker 0xC010=0x5A, `HUC3OK`/`HUC3NO` |
-| `mmm01_test.gb` | 512 KiB MMM01 mit Footer-Header (Bänke 30/31 booten), Boot-Loader kopiert die Routine nach WRAM 0xC200: Boot-Mapping, Config vor Mapping, Unlock 0x40, Bank-Low/Bank-0-Regel, RAM-Bank 5/4, Marker 0xC010=0x5A, `MMM01OK`/`MMM01NO` |
+| `mmm01_test.gb` | 512 KiB MMM01 mit Footer-Header (Bänke 30/31 booten), Boot-Loader kopiert die Routine nach WRAM 0xC200: Boot-Mapping, Config vor Mapping, Unlock 0x40, Bank-Low/Bank-0-Regel, Mode 0 sperrt RAM-Low (Bank 4), Mode 1 erlaubt Bank 5, Marker 0xC010=0x5A, `MMM01OK`/`MMM01NO` |
+| `mmm01_lock_test.gb` | 512 KiB MMM01 mit Footer-Header: RAM-Bank-Maske (Bit 0) erhält gesperrte Low-Bits beim Schreiben, Mode-0 sperrt unmaskierte Low-Bits, Mode-Write-Lock (Bit 6 vor Mapping) verhindert Mode-1-Umschaltung, Bank-4/5-Marker, `MMM01LK`/`MMM01LN` |
 | `tama5_test.gb` | 64 KiB TAMA5 (0xFD): Status 0xF1, ROM-Bänke 2/3/1 über Register 0/1, 32-Byte-Memory Write/Read, RTC-Timer (2000-01-02 03:04:05 UTC), Alarm-/Free-Page, MCU Get/Set Minutes, zwei Ablehnungen (Mode 3, Kommando 0x43), Marker 0xC010=0x5A, `TAMA5OK`/`TAMA5NO` |
 | `mbc7_test.gb` | 256 KiB MBC7 (0x22): Clear/Latch mit Host-Sensorwerten 0x1234/0xABCD, Rumble 0x48/0x40, 93C56 EWEN, WRITE 0xCAFE an Wort 5, READ zurück, Marker 0xC010=0x5A, `MBC7OK`/`MBC7NO` |
+| `mbc7_edge_test.gb` | 256 KiB MBC7 (0x22): geschlossene Gates/Falschwerte 0x41/0x50, Enable1 allein, Latch/Clear mit Default 0x81D0, EWDS blockiert WRITE/ERASE/WRAL/ERAL, EWEN+WRITE/ERASE, WRAL 0xA55A, ERAL, Wort 0/1/127, Marker 0xC010=0x5A, `MBC7EOK`/`MBC7ENO` |
 | `camera_test.gb` | 1 MiB Game Boy Camera (0xFC): Capture mit N=1/Exposure 0 (32446 M-Cycles), 0x80-gespiegelte Register, SRAM-Bank 0 nach Capture, Bytes A100/A101/AEFF nach C000–C002, Marker 0xC010=0x5A, `CAMERAOK` |
-| `mbc6_test.gb` | 1 MiB MBC6 (0x20): ROM-Bänke beider Fenster inkl. Bank 0x7F, RAM-A/B-Bänke in 4-KiB-Fenstern, Flash-Freigabe, ID C2/81, Page-Programmierung mit AND, Sektor-Erase, `/WP`-Schutz für Sektor 0, Protect/Unprotect und Erase, Marker 0xC010=0x5A/0xEE, `MBC6OK`/`MBC6NO` |
+| `mbc6_test.gb` | 1 MiB MBC6 (0x20): ROM-Bänke beider Fenster inkl. Bank 0x7F, RAM-A/B-Bänke in 4-KiB-Fenstern, Flash-Freigabe, falsche Bank-Unlock abgelehnt, bankgenaue AA/55-Sequenz (Bank 2/1), ID C2/81, Status auch im Page-Programm-Modus, Page-Programmierung mit AND, Sektor-Erase, `/WP`-Schutz für Sektor 0, Protect/Unprotect und Erase, Marker 0xC010=0x5A/0xEE, `MBC6OK`/`MBC6NO` |
 | `sgb_round16_test.gb` | DMG mit SGB-Flag 0x03: sendet zehn erweiterte Befehle (ATRC_EN, TEST_EN, DATA_SND, JUMP, CHR_TRN, PCT_TRN, ATTR_SET, OBJ_TRN, PAL_PRI, MLT_REQ), prüft die P1-Spieler-IDs 0xF/0xE, Marker 0xC010=0x5A, `SGBNEW`/`SGBNO`; braucht aktiven SGB-Modus (`set_sgb(true)` oder Boot-ROM) |
 | `ppu_round16_test.gb` | DMG: VRAM/OAM-Schreib-/Lesezugriff bei LCD-Off, LCD-Off mitten im Frame (LY/Mode zurück), Window-Schreibzugriffe, sauberer erster Frame nach LCD-On; Marker 0xC010=0x5A, `PPU16OK`/`PPU16NO` |
 | `mbc1_2x512_test.gb` | 1 MiB MBC1 mit zwei 512-KiB-Spielen (Header in Bank 0/0x20): Mode-0-/Mode-1-Banking und Bank-0-Abbildung (low fest/High mit BANK2), Marker 0xC010=0x5A, `MBC1VOK`/`MBC1VNO` |
@@ -1407,28 +1515,30 @@ Es sind keine kommerziellen ROMs im Repo und es wurden keine kommerziellen
 ROMs vermessen; das ist eine Einschätzung nach Mapper- und Feature-Klassen:
 
 - **Sehr wahrscheinlich spielbar:** DMG-/CGB-Titel mit ROM-only, MBC1 (inkl.
-  4-MBit-Modus und MBC1M-Multicarts), MBC2, MBC3 ohne RTC, MBC5, HuC1
-  (RAM-Banking) und HuC3 (Banking, RAM, RTC über Host-Zeit) sowie MMM01
-  (Footer-Header, Banking, RAM), sofern sie keine Hardware-Tricks oder
-  Spezialhardware nutzen – also die große Masse der klassischen Puzzle-,
-  Plattform-, Action- und Rollenspiel-Titel, auch CGB-Titel mit Doppeltempo.
-  Batterie-RAM und Save-States funktionieren.
-- **Wahrscheinlich mit Einschränkungen:** MBC3+RTC- und HuC3-RTC-Titel (Uhr
-  läuft über Host-Zeit, `.sav`-Trailer ist ein eigenes Format), HuC1-IR-Titel
-  (nur Stub mit LED/Licht-Zustand), MBC6-Titel (Flash-Kommandos, 32 KiB RAM,
-  Hidden-Block und Sektor-0-Schutz sind vorhanden; Flash-Programmieren/Erase
-  ist deterministisch ohne Busy-/Timing-Zustände), MBC7-Titel (Sensor kommt vom Host-Callback
-  bzw. gespeicherten Werten, 93C56-EEPROM und Rumble-Bit vorhanden),
-  TAMA5-Titel (Grundgerüst: Banking, 32-Byte-Memory, RTC-Timer/Alarm/freie
-  Pages, MCU-Kommandos; kein volles EEPROM, unbekannte Modes werden
-  abgelehnt), Game-Boy-Camera-Titel (Mapper, Register, Capture-Ablauf,
-  Mock-Bild-Callback; keine echte Sensor-/Threshold-Matrix), Rumble-Titel
-  (MBC5/MBC7 liefern den Motorzustand per Getter/Callback an den Host),
-  SGB-enhanced Titel (Erkennung und Paletten/Attribute/MASK_EN funktionieren,
-  brauchen aber eine vom Nutzer gelieferte Boot-ROM; SGB-Sound bleibt
-  stumm), IR-Titel (nur mit zwei gekoppelten CGB-Kernen im selben Prozess)
-  und Titel, die exakte FIFO-/Busphasen oder weitere nicht modellierte
-  Hardwarefehler ausnutzen.
+  4-MBit-Modus und MBC1M-Multicarts), MBC2, MBC3 ohne RTC, MBC5 und HuC3
+  (Banking, RAM, RTC über Host-Zeit; IR nur Stub), sofern sie keine
+  Hardware-Tricks oder Spezialhardware nutzen – also die große Masse der
+  klassischen Puzzle-, Plattform-, Action- und Rollenspiel-Titel, auch
+  CGB-Titel mit Doppeltempo. Batterie-RAM und Save-States funktionieren.
+- **Wahrscheinlich mit Einschränkungen (teils geschätzt):** MBC3+RTC- und
+  HuC3-RTC-Titel (Uhr über Host-Zeit, `.sav`-Trailer eigenes Format),
+  HuC1-Titel (RAM-Banking; IR nur logischer Stub ohne Impulse), MMM01-Titel
+  (Footer-Header, Banking, RAM, Mode/Masken; Mux nur gespeichert, max.
+  1 MiB), MBC6-Titel (bankgenaue Flash-Kommandos, 32 KiB RAM, Hidden-Block,
+  Sektor-0-Schutz; Flash wirkt sofort ohne Busy/Timing, kein CFI/Lock
+  anderer Sektoren), MBC7-Titel (Sensor vom Host-Callback, 93C56-EEPROM und
+  Rumble-Bit vorhanden; Bank 0/Rumble-Bit/Enable2-Muster geschätzt, EEPROM
+  ohne Busy), TAMA5-Titel (Grundgerüst aus Community-WIP: Banking,
+  32-Byte-Memory, RTC-Timer/Alarm/Free-Pages, MCU-Kommandos; kein volles
+  EEPROM, unbekannte Modes werden abgelehnt; nicht in Pan Docs), Game-Boy-
+  Camera-Titel (Mapper, Register, Capture-Ablauf, Mock-Bild-Callback; keine
+  echte Sensor-/Threshold-Matrix), Rumble-Titel (MBC5/MBC7 liefern den
+  Motorzustand per Getter/Callback an den Host), SGB-enhanced Titel
+  (Erkennung und Paletten/Attribute/MASK_EN funktionieren, brauchen aber
+  eine vom Nutzer gelieferte Boot-ROM; SGB-Sound bleibt stumm), IR-Titel
+  (nur mit zwei gekoppelten CGB-Kernen im selben Prozess) und Titel, die
+  exakte FIFO-/Busphasen oder weitere nicht modellierte Hardwarefehler
+  ausnutzen.
 - **Bedingt / mit Glitches:** Titel, die exakte FIFO-/Busphasen oder
   undocumented Quirks außerhalb der oben modellierten Punkte benötigen,
   sowie ROMs mit Nicht-Standard-Größen über dem Mapper-Limit (werden
@@ -1443,7 +1553,9 @@ Pixel-FIFO-Push-Timing in Randfällen, vollständige LCD-Off-Glitch-Muster),
 vollständiges TAMA5-EEPROM, echte HuC1/HuC3-IR-Übertragung,
 MMM01-Mux-Vollmodellierung, echte Camera-Sensorik, SGB-Boot-ROM/Sound, IR
 jenseits zweier gekoppelter Kerne, RTC ohne Host-Zeitbasis sowie Link-Kabel
-jenseits zweier gekoppelter Instanzen.
+jenseits zweier gekoppelter Instanzen. Bei MBC6, MBC7, HuC1, MMM01 und
+TAMA5 ist der Schätzstatus oben unter „Hardware-Nähe der Mapper“ und in
+den bekannten Grenzen aufgeführt.
 
 ## Bekannte Grenzen / offene Punkte
 
@@ -1548,7 +1660,11 @@ jenseits zweier gekoppelter Instanzen.
   IRQ; 3–4 Kerne als Ring `connect_ring`/`connect_serial_ring`). Die
   Kabelverzögerung ist eine Option in `Serial::tick()`-Einheiten und
   verzögert die Taktflanken vom taktgebenden Port zum Partner; der
-  Datenrückweg wird nicht separat verzögert. Bis zu 8 Taktflanken werden
+  Datenrückweg wird nicht separat verzögert. `Serial::set_cable_delay`
+  (Low-Level) hat Default 0; `GameBoy::connect_serial()`/`connect_serial_ring()`
+  setzen ohne explizite Vorgabe 8 T-Cycles (geschätzte Kabel-/Logik-Latenz,
+  nicht gemessen; kurz genug für den schnellsten CGB-Takt mit 16 T/Bit),
+  `set_serial_cable_delay(0)` überschreibt sie. Bis zu 8 Taktflanken werden
   gepuffert, wenn der Slave noch nicht scharf ist. Das Echo-ROM tauscht 8
   feste Bytes interruptgesteuert in einer Schleife (Master mit Warteabstand,
   Slave vorab extern armend); es ist ein Minimal-Linkprogramm, kein
@@ -1574,18 +1690,21 @@ jenseits zweier gekoppelter Instanzen.
   Registerfenster, Sensor-Callback/Getter, 93C56-EEPROM, Rumble-Bit), HuC1
   (festes Low-Fenster, 6-Bit-BANK1, 4-Bank-RAM ohne Gate, IR-Stub im Fenster
   A000–BFFF), HuC3 (Banking, Mode-/RTC-/
-  IR-Register, Host-Zeit), MMM01 (Footer-Header, Boot-Mapping, Unlock- und
-  Maskenregister, bis 1 MiB), TAMA5 (4-Bit-Ports, ROM-Banken, 32-Byte-Memory,
+  IR-Register, Host-Zeit), MMM01 (Footer-Header, Boot-Mapping, Banken,
+  Game-/RAM-Masken, Mode 0/1, Mode-Write-Lock, bis 1 MiB), TAMA5 (Erkennung
+  + Grundgerüst: 4-Bit-Ports, ROM-Banken, 32-Byte-Memory,
   RTC-Timer/Alarm/Free-Pages, MCU-Kommandos, Ablehnung unbekannter Modes),
-  MBC6 (1 MiB Flash, 32 KiB RAM, Hidden-Block, Schreibmodus-/Bank-Register)
-  und Game Boy Camera (64 ROM-Bänke, 128 KiB RAM, Camera-Registerfenster,
-  Capture-Ablauf mit Mock-Bild-Callback). Abgelehnt werden nur noch
-  unbekannte Typen (Hex-Typ in der Fehlermeldung). Bekannte Grenzen: HuC1
-  hat kein FFxx-Register (IR liegt wie beim Original im Cart-RAM-Fenster
-  A000–BFFF, nur Zustand/LED/Licht, keine echten IR-Impulse); MMM01-Mux
-  wird nur gespeichert, die 1-MiB-Grenze kappt Bank-High-Bits per Wrap;
-  TAMA5 hat kein volles EEPROM und lehnt unbekannte Modes (3, 5–7) sowie
-  unbekannte MCU-Kommandos gezählt ab; die Camera modelliert keine echte
+  MBC6 (bankgenaue Flash-Kommandos, 1 MiB Flash, 32 KiB RAM, Hidden-Block,
+  Schreibmodus-/Bank-Register) und Game Boy Camera (64 ROM-Bänke, 128 KiB
+  RAM, Camera-Registerfenster, Capture-Ablauf mit Mock-Bild-Callback).
+  Abgelehnt werden nur noch unbekannte Typen (Hex-Typ in der Fehlermeldung).
+  Bekannte Grenzen: HuC1 hat kein FFxx-Register (IR liegt wie beim Original
+  im Cart-RAM-Fenster A000–BFFF, nur Zustand/LED/Licht, keine echten
+  IR-Impulse; Bitdecodierung/Bankdetails geschätzt); MMM01-Mux wird nur
+  gespeichert, die 1-MiB-Grenze kappt Bank-High-Bits per Wrap; TAMA5 ist
+  nicht in Pan Docs, alles ist aus Community-WIP abgeleitet/geschätzt, es
+  gibt kein volles EEPROM und unbekannte Modes (3, 5–7) sowie unbekannte
+  MCU-Kommandos werden gezählt abgelehnt; die Camera modelliert keine echte
   Sensor-/Threshold-Matrix und rendert 2-bpp-Tiles in SRAM Bank 0.
   RTC-Zustand steckt für MBC3 und HuC3 im `.sav`-Trailer (eigenes Format,
   kein Standard-Emulator-Save) und im Save-State; TAMA5 speichert die
@@ -1593,10 +1712,14 @@ jenseits zweier gekoppelter Instanzen.
   verlangt gültige Header in Slot 0/1, identische nichtleere Logos, gültige
   oder gelöschte Slots 2/3 und lehnt Spiegel-Overdumps ab; exotische
   1-MiB-Images ohne diese Merkmale laufen als normales MBC1. MBC6 ist mit
-  Banking beider Fenster, 32 KiB RAM, 1 MiB Flash inkl. ID/Status/
-  Page-Programm/Erase/Hidden/Protect und Save-Datei komplett; Flash-Busy-
-  Zeiten und JEDEC-Modi jenseits der genannten Kommandos (z. B. CFI, Lock
-  anderer Sektoren) sind nicht modelliert, Programmieren/Erase wirkt sofort.
+  Banking beider Fenster, bankgenauer Unlock-Sequenz (Bank 2/1), Status in
+  allen Modi, 32 KiB RAM, 1 MiB Flash inkl. ID/Page-Programm/Erase/Hidden/
+  Protect und Save-Datei weitgehend komplett; Flash-Busy-Zeiten und
+  JEDEC-Modi jenseits der genannten Kommandos (z. B. CFI, Lock anderer
+  Sektoren) sind nicht modelliert, Programmieren/Erase wirkt sofort.
+  MBC7-Grenzen: Bank-0-Abbildung im High-Fenster ist laut Pan Docs
+  unbestätigt, Rumble-Bit 3 in 0x4000 und Enable2-Muster außer 0x40/0x48
+  sind geschätzt; das EEPROM ist synchron ohne Busy-Phasen.
 - **SGB**: Mit Boot-ROM akzeptiert der Empfänger Header-Pakete nur während
   der gemappten DMG-Boot-ROM und Kommandos erst nach erfolgreichem Handshake
   (SGB-Flag 0x03, Licensee 0x33, Checksummen); ohne Boot-ROM aktiviert
@@ -1610,13 +1733,15 @@ jenseits zweier gekoppelter Instanzen.
   Nicht enthalten: SGB-Boot-ROM/Firmware und SNES-seitige Bildaufbereitung.
 - **Rumble/MBC7**: MBC5- und MBC7-Rumble liefern den Motorzustand und einen
   Wechsel-Callback an den Host; die eigentliche Haptik macht der Host.
-  MBC7 ist komplett: Banking, Gates, Registerfenster, Beschleunigungssensor
-  mit Latch/Clear und Host-Callback/Getter, 93C56-EEPROM mit echtem
-  Befehlssatz (EWEN/EWDS-Schutz, READ mit Sequential Read, WRITE, ERASE,
-  ERAL, WRAL) und Rumble-Bit. Grenzen: Der Sensor liefert nur die vom Host
-  gesetzten Werte (keine physikalische Simulation); das EEPROM ist ein
-  synchrones 128×16-Bit-Modell ohne Schreibzeiten/Busy-Phasen (DO ist im
-  Leerlauf 1); nicht angeschlossene Bereiche liefern 0xFF.
+  MBC7 ist weitgehend implementiert (Banking, Gates, Registerfenster,
+  Beschleunigungssensor mit Latch/Clear und Host-Callback/Getter,
+  93C56-EEPROM mit Befehlssatz EWEN/EWDS-Schutz, READ mit Sequential Read,
+  WRITE, ERASE, ERAL, WRAL und Rumble-Bit). Grenzen/Schätzung: Der Sensor
+  liefert nur die vom Host gesetzten Werte (keine physikalische Simulation);
+  das EEPROM ist ein synchrones 128×16-Bit-Modell ohne Schreibzeiten/
+  Busy-Phasen (DO im Leerlauf 1); ROM-Bank 0 im High-Fenster, Rumble-Bit 3
+  in 0x4000 und Enable2-Muster außer 0x40/0x48 sind geschätzt/nicht in Pan
+  Docs; nicht angeschlossene Bereiche liefern 0xFF.
 - **GBC-IR**: Nur zwei volle CGB-Kerne im selben Prozess, gekoppelt über
   `connect_infrared`/`gb_ir_connect`; der Empfänger latcht den Peer-LED-Pegel
   pro Basis-Dot. Keine elektrische Verzögerung, kein DMG-Kompatibilitäts- oder

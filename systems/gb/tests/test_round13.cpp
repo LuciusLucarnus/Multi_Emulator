@@ -482,6 +482,9 @@ GB_TEST(round13_link_multiplayer_ring) {
         }
         if (n == 3) GameBoy::connect_serial_ring({&gb0, &gb1, &gb2});
         else GameBoy::connect_serial_ring({&gb0, &gb1, &gb2, &gb3});
+        for (int i = 0; i < n; ++i) {
+            CHECK_EQ(devs[i]->serial_cable_delay(), Serial::kDefaultLinkDelay);
+        }
         // Slaves arm first, then the master starts the internal clock.
         for (int i = 1; i < n; ++i) devs[i]->write(0xFF02, 0x80);
         devs[0]->write(0xFF02, 0x81);
@@ -489,6 +492,12 @@ GB_TEST(round13_link_multiplayer_ring) {
         for (int i = 1; i < n; ++i) CHECK(devs[i]->serial().external_clock_pending());
 
         for (int tick = 0; tick < 1024; ++tick) {
+            for (int i = 0; i < n; ++i) devs[i]->tick();
+        }
+        // The clock master is done; the last edge is still on the cable.
+        CHECK(!devs[0]->serial().transferring());
+        for (int i = 1; i < n; ++i) CHECK(devs[i]->serial().transferring());
+        for (int tick = 0; tick < 2; ++tick) {
             for (int i = 0; i < n; ++i) devs[i]->tick();
         }
         for (int i = 0; i < n; ++i) {
@@ -524,6 +533,8 @@ GB_TEST(round13_link_cgb_fast_with_dmg_partner) {
     CHECK(!dmg.is_cgb());
     dmg.write(0xFF0F, 0x00);
     cgb.write(0xFF0F, 0x00);
+    cgb.set_serial_cable_delay(0);
+    dmg.set_serial_cable_delay(0);
     cgb.connect_serial(dmg);
     cgb.write(0xFF01, 0x9A);
     dmg.write(0xFF01, 0x2B);
@@ -565,6 +576,8 @@ GB_TEST(round13_link_cgb_fast_with_dmg_partner) {
     CHECK_MSG(dmg2.load_rom(dmg_rom, &error), error);
     dmg2.write(0xFF0F, 0x00);
     fast.write(0xFF0F, 0x00);
+    fast.set_serial_cable_delay(0);
+    dmg2.set_serial_cable_delay(0);
     fast.connect_serial(dmg2);
     fast.write(0xFF01, 0xC3);
     dmg2.write(0xFF01, 0x5A);
@@ -600,6 +613,8 @@ GB_TEST(round13_link_two_cgb_double_speed) {
     CHECK(slave.double_speed());
     master.write(0xFF0F, 0x00);
     slave.write(0xFF0F, 0x00);
+    master.set_serial_cable_delay(0);
+    slave.set_serial_cable_delay(0);
     master.connect_serial(slave);
     master.write(0xFF01, 0xA6);
     slave.write(0xFF01, 0x39);
