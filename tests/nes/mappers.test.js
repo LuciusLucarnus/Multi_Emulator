@@ -47,8 +47,8 @@ function mmc1Write(mapper, address, value) {
 }
 
 test('mappers 0-7, 9, 10, 11, 66 and 71 are registered; mapper 8 is still unsupported', () => {
-  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 75, 78, 85, 111, 158, 159, 210, 215, 232]);
-  for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 75, 78, 85, 111, 158, 159, 210, 215, 232]) assert.equal(isMapperSupported(id), true);
+  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 34, 48, 64, 66, 67, 68, 69, 71, 75, 78, 79, 85, 111, 158, 159, 210, 215, 232]);
+  for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 34, 48, 64, 66, 67, 68, 69, 71, 75, 78, 79, 85, 111, 158, 159, 210, 215, 232]) assert.equal(isMapperSupported(id), true);
   assert.equal(isMapperSupported(8), false);
   assert.equal(createMapper(cartridgeFor({ mapper: 1, prg: new Uint8Array(65536) })).name, 'MMC1');
   assert.equal(createMapper(cartridgeFor({ mapper: 2, prg: new Uint8Array(65536), chr: new Uint8Array(0) })).name, 'UxROM');

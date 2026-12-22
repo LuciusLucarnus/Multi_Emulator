@@ -10,9 +10,13 @@
  * - status register ($4015) and a downsampled mono sample buffer
  *
  * Mixing uses the NESdev hardware-measured lookup tables for pulse and TND
- * (blargg's DAC measurements, the 31/203-entry LUT form with the adjusted
- * numerators 95.52 and 163.67). MMC5 pulse and PCM levels join the corresponding
- * lookup-table groups; the analog filter chain is applied by sample().
+ * (blargg's DAC measurements: pulse 95.52 / (8128 / n + 100), TND
+ * 163.67 / (24329 / n + 100) with n = 3*triangle + 2*noise + dmc). The
+ * nonlinear curve compresses simultaneous channels instead of adding them
+ * linearly; linearMixChannels() keeps the NESdev linear approximation only
+ * as a reference for the before/after level table. MMC5 pulse and PCM levels
+ * join the corresponding lookup-table groups; the analog filter chain is
+ * applied by sample().
  *
  * Frame counter: NTSC 4-step clocks at 7457/14913/22371/29829 with the IRQ
  * flag set across the three consecutive CPU cycles 29828-29830 (power-on
@@ -180,17 +184,52 @@ export function mixChannels(
   mmc5Pulse2 = 0,
   expansion = null,
 ) {
-  const pulse = Math.max(0, Math.min(MIXER_PULSE_TABLE.length - 1, Math.round(pulse1 + pulse2 + mmc5Pulse1 + mmc5Pulse2)));
+  const safe = (value) => (Number.isFinite(value) ? value : 0);
+  const clampLevel = (value, max) => Math.max(0, Math.min(max, Math.round(safe(value))));
+  const pulse = Math.max(
+    0,
+    Math.min(
+      MIXER_PULSE_TABLE.length - 1,
+      Math.round(safe(pulse1) + safe(pulse2) + safe(mmc5Pulse1) + safe(mmc5Pulse2)),
+    ),
+  );
   const expansionOut = mixExpansionAudio(expansion);
   const pulseOut = MIXER_PULSE_TABLE[pulse] + expansionOut;
-  const tndBase = 3 * triangle + 2 * noise + dmc + ((pcm & 0xff) / 255) * MIXER_PCM_UNITS;
+  const triangleLevel = clampLevel(triangle, 15);
+  const noiseLevel = clampLevel(noise, 15);
+  const dmcLevel = clampLevel(dmc, 127);
+  const tndBase =
+    3 * triangleLevel +
+    2 * noiseLevel +
+    dmcLevel +
+    ((pcm & 0xff) / 255) * MIXER_PCM_UNITS;
   if (!(tndBase > 0)) return pulseOut;
-  let index = Math.max(1, Math.min(MIXER_MAX_TND_INDEX, tndBase));
+  const index = Math.min(MIXER_MAX_TND_INDEX, tndBase);
   const low = Math.floor(index);
   const frac = index - low;
   const high = Math.min(MIXER_TND_TABLE.length - 1, low + 1);
   const tndOut = MIXER_TND_TABLE[low] * (1 - frac) + MIXER_TND_TABLE[high] * frac;
   return pulseOut + tndOut;
+}
+
+/**
+ * NESdev linear approximation of the APU mixer, kept as a reference for the
+ * before/after level table and for tests. The real audio path uses the
+ * nonlinear lookup curve in mixChannels().
+ *
+ *   pulse_out = 0.00752 * (pulse1 + pulse2)
+ *   tnd_out   = 0.00851 * triangle + 0.00494 * noise + 0.00335 * dmc
+ */
+export function linearMixChannels(pulse1, pulse2, triangle, noise, dmc) {
+  const safe = (value) => (Number.isFinite(value) ? value : 0);
+  const clamp = (value, max) => Math.max(0, Math.min(max, safe(value)));
+  const pulse = Math.min(30, clamp(pulse1, 15) + clamp(pulse2, 15));
+  return (
+    0.00752 * pulse +
+    0.00851 * clamp(triangle, 15) +
+    0.00494 * clamp(noise, 15) +
+    0.00335 * clamp(dmc, 127)
+  );
 }
 
 // Legacy formula scales kept as exported constants for callers/tests that refer

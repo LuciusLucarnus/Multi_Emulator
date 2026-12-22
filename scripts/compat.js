@@ -260,8 +260,16 @@ function folderForRelativePath(file) {
 /**
  * Run the compatibility checks for one ROM file. Never throws: load, parse,
  * mapper and boot errors are recorded in the returned result object.
+ * The returned result records its wall-clock run time in `elapsedMs`.
  */
 export function runCompatFile(filePath, options = {}) {
+  const startedAt = performance.now();
+  const result = runCompatFileInner(filePath, options);
+  result.elapsedMs = Math.max(0, performance.now() - startedAt);
+  return result;
+}
+
+function runCompatFileInner(filePath, options = {}) {
   const frames = normalizedFrames(options.frames);
   const pngPath = options.pngPath ? resolve(options.pngPath) : null;
   const file = options.relativePath ?? basename(filePath);
@@ -476,6 +484,7 @@ function failedWorkerResult(filePath, message, relativePath, folder) {
     errors: [message],
     framesRun: 0,
     resetVector: null,
+    elapsedMs: 0,
   };
 }
 
@@ -591,7 +600,11 @@ export function summarizeCompat(results) {
   return summary;
 }
 
-/** Short per-folder totals (folder '.', 'sub' or 'sub/nested'). */
+/**
+ * Per-folder totals (folder '.', 'sub' or 'sub/nested'). When results carry
+ * `elapsedMs`, each summary also records the summed run time and the slowest
+ * and fastest ROM of that folder.
+ */
 export function summarizeCompatByFolder(results) {
   const folders = new Map();
   for (const result of results) {
@@ -605,6 +618,19 @@ export function summarizeCompatByFolder(results) {
     if (result.result === 'OK') summary.ok += 1;
     else if (result.result === 'UNSUPPORTED') summary.unsupported += 1;
     else summary.fail += 1;
+    const elapsed = Number(result.elapsedMs);
+    if (Number.isFinite(elapsed) && elapsed >= 0) {
+      const file = result.file ?? '-';
+      if (!Number.isFinite(summary.totalMs)) {
+        summary.totalMs = elapsed;
+        summary.slowest = { file, ms: elapsed };
+        summary.fastest = { file, ms: elapsed };
+      } else {
+        summary.totalMs += elapsed;
+        if (elapsed > summary.slowest.ms) summary.slowest = { file, ms: elapsed };
+        if (elapsed < summary.fastest.ms) summary.fastest = { file, ms: elapsed };
+      }
+    }
   }
   return [...folders.values()].sort(
     (a, b) => a.folder.toLowerCase().localeCompare(b.folder.toLowerCase()) || a.folder.localeCompare(b.folder),
@@ -618,9 +644,14 @@ export function formatCompatFolderSummary(results) {
   const width = Math.max(6, ...summaries.map((summary) => summary.folder.length));
   const lines = ['Folder summary:'];
   for (const summary of summaries) {
-    lines.push(
-      `  ${summary.folder.padEnd(width)}  ${summary.total} ROM(s): ${summary.ok} OK, ${summary.fail} FAIL, ${summary.unsupported} UNSUPPORTED`,
-    );
+    let line = `  ${summary.folder.padEnd(width)}  ${summary.total} ROM(s): ${summary.ok} OK, ${summary.fail} FAIL, ${summary.unsupported} UNSUPPORTED`;
+    if (Number.isFinite(summary.totalMs)) {
+      line +=
+        `; ${(summary.totalMs / 1000).toFixed(1)} s total` +
+        `; slowest ${summary.slowest.file} (${summary.slowest.ms.toFixed(1)} ms)` +
+        `; fastest ${summary.fastest.file} (${summary.fastest.ms.toFixed(1)} ms)`;
+    }
+    lines.push(line);
   }
   return lines.join('\n');
 }

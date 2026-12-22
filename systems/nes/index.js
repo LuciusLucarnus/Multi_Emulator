@@ -26,7 +26,12 @@ import {
   PAL_FRAME_SEQUENCER_4_STEP_PERIOD,
   PAL_FRAME_SEQUENCER_5_STEP_PERIOD,
   mixChannels,
+  linearMixChannels,
   mixExpansionAudio,
+  MIXER_PULSE_TABLE,
+  MIXER_TND_TABLE,
+  MIXER_PCM_UNITS,
+  MIXER_MAX_TND_INDEX,
 } from './Apu.js';
 import { Mapper, createMapper, registerMapper, supportedMappers, isMapperSupported } from './Mapper.js';
 import { Mapper0 } from './Mapper0.js';
@@ -66,6 +71,13 @@ import { Mapper26 } from './Mapper26.js';
 import { Mapper28, ACTION53_CHR_RAM_SIZE, ACTION53_MIRRORING, ACTION53_BANK_SIZE_MASKS } from './Mapper28.js';
 import { Mapper30, UNROM512_CHR_RAM_SIZE, UNROM512_MAX_PRG_SIZE, UNROM512_FLASH_BANK_SIZE, UNROM512_FLASH_SECTOR_SIZE, UNROM512_FLASH_TIMING, UNROM512_FLASH_MODES } from './Mapper30.js';
 import { Mapper33, TaitoBankingBase } from './Mapper33.js';
+import {
+  Mapper34,
+  MAPPER34_PRG_BANK_SIZE,
+  MAPPER34_NINA_CHR_BANK_SIZE,
+  MAPPER34_MAX_PRG_SIZE,
+  MAPPER34_MAX_CHR_SIZE,
+} from './Mapper34.js';
 import { Mapper48, TC0690_IRQ_DELAY_CYCLES } from './Mapper48.js';
 import { Mapper64, RAMBO1_IRQ_DELAY, RAMBO1_PRESCALER_MASK } from './Mapper64.js';
 import { Mapper66 } from './Mapper66.js';
@@ -101,6 +113,15 @@ import {
   IREM78_MAX_PRG_SIZE,
   IREM78_MAX_CHR_SIZE,
 } from './Mapper78.js';
+import {
+  Mapper79,
+  MAPPER79_PRG_BANK_SIZE,
+  MAPPER79_CHR_BANK_SIZE,
+  MAPPER79_MAX_PRG_SIZE,
+  MAPPER79_MAX_CHR_SIZE,
+  MAPPER79_REGISTER_MASK,
+  MAPPER79_REGISTER_VALUE,
+} from './Mapper79.js';
 import {
   Mapper85,
   Vrc7Audio,
@@ -181,7 +202,12 @@ export {
   DmcChannel,
   DMC_RATE_TABLE,
   mixChannels,
+  linearMixChannels,
   mixExpansionAudio,
+  MIXER_PULSE_TABLE,
+  MIXER_TND_TABLE,
+  MIXER_PCM_UNITS,
+  MIXER_MAX_TND_INDEX,
   RewindBuffer,
   DEFAULT_REWIND_SECONDS,
   InputRecording,
@@ -241,6 +267,11 @@ export {
   UNROM512_FLASH_MODES,
   Mapper33,
   TaitoBankingBase,
+  Mapper34,
+  MAPPER34_PRG_BANK_SIZE,
+  MAPPER34_NINA_CHR_BANK_SIZE,
+  MAPPER34_MAX_PRG_SIZE,
+  MAPPER34_MAX_CHR_SIZE,
   Mapper48,
   TC0690_IRQ_DELAY_CYCLES,
   Mapper64,
@@ -276,6 +307,13 @@ export {
   IREM78_CHR_BANK_SIZE,
   IREM78_MAX_PRG_SIZE,
   IREM78_MAX_CHR_SIZE,
+  Mapper79,
+  MAPPER79_PRG_BANK_SIZE,
+  MAPPER79_CHR_BANK_SIZE,
+  MAPPER79_MAX_PRG_SIZE,
+  MAPPER79_MAX_CHR_SIZE,
+  MAPPER79_REGISTER_MASK,
+  MAPPER79_REGISTER_VALUE,
   Mapper85,
   Vrc7Audio,
   Vrc7Channel,

@@ -98,6 +98,11 @@
  *                               PRG/CHR banking (5-bit 4 KiB CHR), mirroring test
  *   - polycore-irem.nes         mapper 78 NES 2.0 submapper 3 (Irem Holy Diver), 128 KiB PRG,
  *                               128 KiB CHR: bus-conflict bank select, PRG/CHR/mirroring test
+ *   - polycore-bnrom.nes        mapper 34 NES 2.0 submapper 2 (BNROM), 128 KiB PRG,
+ *                               8 KiB CHR RAM: 32 KiB PRG banks and AND bus conflicts
+ *   - polycore-nina03.nes       mapper 79 (AVE NINA-03/06), 64 KiB PRG, 64 KiB CHR:
+ *                               $4100-$5FFF register, 32 KiB PRG / 8 KiB CHR banks and
+ *                               CNROM-style $8000-$FFFF fallback with AND bus conflicts
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -5707,6 +5712,371 @@ export function buildIremRom() {
   const { image } = assemble6502(buildIremTestSource(), { origin: 0xc000, fill: 0xff });
   const prg = buildFixedLastFull16kBankPrg(image, 8, 0x40);
   return buildNes2RomWithSubmapper(prg, buildIremChrRom(), 78, 3, false, 0);
+}
+
+/** BNROM (iNES mapper 34 NES 2.0 submapper 2) test source. */
+function buildBnromTestSource() {
+  return `
+; ---------------------------------------------------------------
+; PolyCore BNROM (iNES mapper 34, NES 2.0 submapper 2) test ROM - original homebrew (CC0-1.0)
+;
+; - NES 2.0 mapper 34 submapper 2 (BNROM): 128 KiB PRG (4 x 32 KiB,
+;   marker $40+bank at $8000, identical code at $C000-$FFFF), 8 KiB CHR RAM,
+;   vertical mirroring
+; - Writes to $8000-$FFFF latch (write AND PRG-ROM byte) & $03; AND-type
+;   bus conflicts
+; - Tests bus-conflict-safe table writes (bank bytes equal the value) and
+;   conflicting writes (bank marker $40/$41 masks the written value)
+; - Tests unbanked CHR RAM via PPU $2006/$2007 at $0000 and $1FFF
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 conflictOk,
+;   $03 chrOk
+; ---------------------------------------------------------------
+.equ fixedBank  $00
+.equ prgOk      $01
+.equ conflictOk $02
+.equ chrOk      $03
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA fixedMarker
+    STA fixedBank
+
+    ; --- PRG banking with bus-conflict-safe table writes ---
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDA #$01
+    STA busSafe+1
+    LDA $8000
+    CMP #$41
+    BNE prgFail
+    LDA #$02
+    STA busSafe+2
+    LDA $8000
+    CMP #$42
+    BNE prgFail
+    LDA #$03
+    STA busSafe+3
+    LDA $8000
+    CMP #$43
+    BNE prgFail
+    LDA #$00
+    STA busSafe+0
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- AND bus conflicts: $8000 holds $40+bank ---
+    LDA #$03
+    STA $8000           ; bank 0: $03 & $40 = 0, stays bank 0
+    LDA $8000
+    CMP #$40
+    BNE conflictFail
+    LDA #$01
+    STA busSafe+1
+    LDA #$03
+    STA $8000           ; bank 1: $03 & $41 = 1, stays bank 1
+    LDA $8000
+    CMP #$41
+    BNE conflictFail
+    LDA #$02
+    STA $8000           ; bank 1: $02 & $41 = 0, switches to bank 0
+    LDA $8000
+    CMP #$40
+    BNE conflictFail
+    LDA #$01
+    STA conflictOk
+conflictFail:
+
+    ; --- unbanked 8 KiB CHR RAM at PPU $0000 and $1FFF ---
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA #$5A
+    STA $2007
+    LDA #$1F
+    STA $2006
+    LDA #$FF
+    STA $2006
+    LDA #$A5
+    STA $2007
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$5A
+    BNE chrFail
+    LDA #$1F
+    STA $2006
+    LDA #$FF
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$A5
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+chrFail:
+
+done:
+    JMP done
+
+fixedMarker:
+    .byte $5e
+busSafe:
+    .byte $00, $01, $02, $03
+
+nmi:
+    RTI
+irq:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+}
+
+function buildBnromPrg(image) {
+  const bankSize = 32768;
+  if (image.length !== 16384) {
+    throw new Error(`BNROM code image is ${image.length} bytes, expected 16384`);
+  }
+  const prg = new Uint8Array(4 * bankSize);
+  prg.fill(0xff);
+  for (let bank = 0; bank < 4; bank++) {
+    prg[bank * bankSize] = (0x40 + bank) & 0xff;
+    prg.set(image, bank * bankSize + 0x4000);
+  }
+  return prg;
+}
+
+/** Build the mapper 34 NES 2.0 submapper 2 (BNROM) test ROM. */
+export function buildBnromRom() {
+  const { image } = assemble6502(buildBnromTestSource(), { origin: 0xc000, fill: 0xff });
+  return buildNes2RomWithSubmapper(buildBnromPrg(image), new Uint8Array(0), 34, 2, true, 0);
+}
+
+/** AVE NINA-03/06 (iNES mapper 79) test source. */
+function buildNina03TestSource() {
+  const hex = (value) => value.toString(16).padStart(2, '0');
+  const ppuCheck = (hi, lo, expected) => `    LDA #$${hex(hi)}
+    STA ppuAddrHi
+    LDA #$${hex(lo)}
+    STA ppuAddrLo
+    LDX #$${hex(expected)}
+    JSR checkPpu
+`;
+  return `
+; ---------------------------------------------------------------
+; PolyCore NINA-03/06 (iNES mapper 79) test ROM - original homebrew (CC0-1.0)
+;
+; - iNES mapper 79 (AVE NINA-03/06): 64 KiB PRG (2 x 32 KiB, marker
+;   $50+bank at $8000, identical code at $C000-$FFFF), 64 KiB CHR
+;   (8 x 8 KiB marked $80+bank), vertical mirroring
+; - Register addresses matching (address & $E100) == $4100, data ....PCCC:
+;   bit 3 = 32 KiB PRG bank, bits 0-2 = 8 KiB CHR bank; no bus conflicts
+; - Tests bank switches via $5F00/$4500/$4300/$4100 and invalid addresses
+;   ($4000/$4200/$5E00/$6000) that must not change the latch
+; - Tests the $8000-$FFFF compatibility latch: same bits latched with AND
+;   bus conflicts (write AND PRG-ROM byte)
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 chrOk,
+;   $03 conflictOk, $04 lastChr ($86)
+; ---------------------------------------------------------------
+.equ fixedBank  $00
+.equ prgOk      $01
+.equ chrOk      $02
+.equ conflictOk $03
+.equ lastChr    $04
+.equ ppuAddrHi  $20
+.equ ppuAddrLo  $21
+.equ ppuValue   $22
+.equ temp       $23
+.equ error      $2f
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA fixedMarker
+    STA fixedBank
+
+    ; --- hardware register in expansion space: .... PCCC ---
+    LDA $8000
+    CMP #$50
+    BNE prgFail
+    LDA #$0b
+    STA $5F00           ; PRG bank 1, CHR bank 3
+    LDA $8000
+    CMP #$51
+    BNE prgFail
+    LDA #$05
+    STA $4500           ; PRG bank 0, CHR bank 5
+    LDA $8000
+    CMP #$50
+    BNE prgFail
+    ; Invalid register addresses must not change the latch.
+    LDA #$09
+    STA $4000
+    STA $4200
+    STA $5E00
+    STA $6000
+    LDA $8000
+    CMP #$50
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- CHR banks via PPU $2007 ---
+    LDA #$00
+    STA error
+${ppuCheck(0x00, 0x00, 0x85)}${ppuCheck(0x1f, 0xff, 0x85)}    LDA #$0f
+    STA $4300           ; PRG bank 1, CHR bank 7
+    LDA $8000
+    CMP #$51
+    BNE chrFail
+${ppuCheck(0x00, 0x00, 0x87)}${ppuCheck(0x1f, 0xff, 0x87)}    LDA #$00
+    STA $4100
+    LDA $8000
+    CMP #$50
+    BNE chrFail
+${ppuCheck(0x00, 0x00, 0x80)}    LDA error
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- $8000-$FFFF compatibility latch with AND bus conflicts ---
+    LDA #$00
+    STA error
+    LDA #$ff
+    STA safeByte        ; $FF & $02 = $02: PRG 0, CHR 2
+${ppuCheck(0x00, 0x00, 0x82)}    LDA #$03
+    STA conflictFour    ; $03 & $04 = $00: PRG 0, CHR 0
+${ppuCheck(0x00, 0x00, 0x80)}    LDA #$07
+    STA conflictSix     ; $07 & $06 = $06: PRG 0, CHR 6
+${ppuCheck(0x00, 0x00, 0x86)}    LDA #$0b
+    STA fullFF          ; $0B & $FF = $0B: PRG 1, CHR 3
+    LDA $8000
+    CMP #$51
+    BNE conflictFail
+${ppuCheck(0x00, 0x00, 0x83)}    LDA #$00
+    STA $4300           ; back via the real register: PRG 0, CHR 0
+    LDA $8000
+    CMP #$50
+    BNE conflictFail
+${ppuCheck(0x00, 0x00, 0x80)}    LDA error
+    BNE conflictFail
+    LDA #$01
+    STA conflictOk
+conflictFail:
+    LDA #$86
+    STA lastChr
+
+done:
+    JMP done
+
+fixedMarker:
+    .byte $5e
+safeByte:
+    .byte $02
+conflictFour:
+    .byte $04
+conflictSix:
+    .byte $06
+fullFF:
+    .byte $ff
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+checkPpu:
+    STX temp
+    JSR readPpuByte
+    CMP temp
+    BEQ checkPpuOk
+    LDA #$01
+    STA error
+checkPpuOk:
+    RTS
+
+nmi:
+    RTI
+irq:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+}
+
+function buildNina03Prg(image) {
+  const bankSize = 32768;
+  if (image.length !== 16384) {
+    throw new Error(`NINA-03/06 code image is ${image.length} bytes, expected 16384`);
+  }
+  const prg = new Uint8Array(2 * bankSize);
+  prg.fill(0xff);
+  for (let bank = 0; bank < 2; bank++) {
+    prg[bank * bankSize] = (0x50 + bank) & 0xff;
+    prg.set(image, bank * bankSize + 0x4000);
+  }
+  return prg;
+}
+
+/** 64 KiB CHR-ROM for mapper 79 NINA-03/06: 8 x 8 KiB banks marked $80+bank. */
+export function buildNina03ChrRom() {
+  return buildSignatureChrBanks(8, 8192, 0x80);
+}
+
+/** Build the mapper 79 (AVE NINA-03/06) test ROM. */
+export function buildNina03Rom() {
+  const { image } = assemble6502(buildNina03TestSource(), { origin: 0xc000, fill: 0xff });
+  return buildInesRom(buildNina03Prg(image), buildNina03ChrRom(), 79, true);
 }
 
 /** 64 KiB CHR-ROM for mapper 23 VRC4: 64 x 1 KiB banks marked $80+bank. */
@@ -11542,6 +11912,8 @@ if (isMain) {
     ['polycore-mmc3-4screen.nes', buildMmc3FourScreenRom()],
     ['polycore-vrc1.nes', buildVrc1Rom()],
     ['polycore-irem.nes', buildIremRom()],
+    ['polycore-bnrom.nes', buildBnromRom()],
+    ['polycore-nina03.nes', buildNina03Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);
