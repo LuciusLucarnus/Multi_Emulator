@@ -36,6 +36,8 @@ test('hardware test ROMs: files, headers and checksums', () => {
   checkHeader(join(ROMS, 'polycore-sms-sound.sms'), 'sms', 0x0c, 2002, 0x8000);
   checkHeader(join(ROMS, 'polycore-gg-sound.gg'), 'gg', 0x0c, 2003, 0x8000);
   checkHeader(join(ROMS, 'polycore-mapper-test.sms'), 'sms', 0x0d, 2004, 0x10000);
+  checkHeader(join(ROMS, 'polycore-sms-psg-ramp.sms'), 'sms', 0x0c, 2005, 0x8000);
+  assert.equal(parseSmsRom(readFileSync(join(ROMS, 'polycore-sms-psg-ramp.sms'))).battery, false);
 });
 
 test('VDP test ROM: 9-sprite line overflow, line IRQ and frame IRQ counters', () => {
@@ -127,6 +129,45 @@ test('GG sound test ROM: per-channel stereo pattern produces distinct L/R', () =
   assert.ok(maxL > 0.05, `left peak ${maxL}`);
   assert.ok(maxR > 0.05, `right peak ${maxR}`);
   assert.ok(differing > 100, `stereo pairs differing: ${differing}`);
+});
+
+test('PSG ramp test ROM: all 16 volume steps, noise mode pattern and filtered samples', () => {
+  const data = readFileSync(join(ROMS, 'polycore-sms-psg-ramp.sms'));
+  const sys = createSmsSystem(data);
+  const vols = new Set();
+  const noiseModes = new Set();
+  const targetFrame = sys.vdp.frame + 4;
+  while (sys.vdp.frame < targetFrame) {
+    sys.step();
+    vols.add(sys.psg.volume[0]);
+    noiseModes.add(sys.psg.noise & 4);
+  }
+  for (let v = 0; v < 16; v++) assert.ok(vols.has(v), `ramp volume ${v} seen: ${[...vols]}`);
+  assert.ok(noiseModes.has(0), 'periodic noise mode seen');
+  assert.ok(noiseModes.has(4), 'white noise mode seen');
+  assert.equal(sys.psg.tone[0], 15);
+  assert.equal(sys.psg.volume[1], 15);
+  assert.equal(sys.psg.volume[2], 15);
+  assert.equal(sys.psg.volume[3], 0);
+  assert.equal(sys.psg.nonlinearDac, true);
+  assert.equal(sys.psg.lowPassHz, 8000);
+
+  sys.drainSamples();
+  sys.runFrame();
+  const samples = sys.drainSamples();
+  assert.ok(samples.length > 700);
+  for (const s of samples) assert.ok(Number.isFinite(s) && Math.abs(s) <= 1);
+  let peak = 0;
+  for (const s of samples) peak = Math.max(peak, Math.abs(s));
+  assert.ok(peak > 0.1, `peak ${peak}`);
+
+  // With the filter disabled the raw unfiltered samples differ from the filtered run.
+  const rawSys = createSmsSystem(data, { psgLowPassHz: 0, psgNonlinearDac: false });
+  for (let i = 0; i < 4; i++) rawSys.runFrame();
+  rawSys.drainSamples();
+  rawSys.runFrame();
+  const rawSamples = rawSys.drainSamples();
+  assert.ok(Math.abs(rawSamples[0] - samples[0]) > 1e-6);
 });
 
 test('Mapper test ROM: bank switching, cart RAM and flash write enable', () => {

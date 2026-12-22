@@ -5,6 +5,8 @@
 // 2 dB-per-step table (0 = full volume, 15 = silence).
 // Note: the SN76489 has no ADSR hardware. "Envelopes" are the 4-bit attenuation
 // levels (16 steps, table below), driven by software writing the volume register.
+// Round 5 adds an optional nonlinear DAC curve per channel and a one-pole low-pass
+// filter on the mixed output used by Sms.accumulateSamples().
 
 export const ATTENUATION_TABLE = [
   32767, 26028, 20675, 16422, 13045, 10362, 8231, 6568,
@@ -21,6 +23,14 @@ export function lfsrShift(lfsr, white) {
 }
 
 // Deterministic LFSR test pattern (starting from reset state $8000).
+// Odd, monotonic soft-compression curve approximating the nonlinear per-channel
+// DAC: 0 -> 0, +/-1 -> +/-1, intermediate levels are pulled upward.
+export function dacCurve(v) {
+  if (v >= 1) return 1;
+  if (v <= -1) return -1;
+  return v * (1.5 - 0.5 * v * v);
+}
+
 export function lfsrTestPattern(mode = 'white', steps = 16) {
   const white = mode !== 'periodic';
   let lfsr = 0x8000;
@@ -33,7 +43,9 @@ export function lfsrTestPattern(mode = 'white', steps = 16) {
 }
 
 export class Psg {
-  constructor() {
+  constructor(options = {}) {
+    this.lowPassHz = options.lowPassHz ?? 8000;
+    this.nonlinearDac = options.nonlinearDac !== false;
     this.reset();
   }
 
@@ -51,6 +63,9 @@ export class Psg {
     this.stereo = 0xff; // GG: bits 0-3 right, bits 4-7 left (1 = channel audible)
     this.clockAcc = 0; // T-states inside the current 16-T PSG tick
     this.tStates = 0;
+    this.filterLeft = 0;
+    this.filterRight = 0;
+    this.filterMono = 0;
   }
 
   write(value) {
@@ -152,9 +167,10 @@ export class Psg {
   }
 
   channelOutput(ch) {
-    const out = ch < 3
-      ? this.toneOutput[ch] * this.channelLevel(ch)
-      : this.noiseOutput * this.channelLevel(3);
+    const sign = ch < 3 ? this.toneOutput[ch] : this.noiseOutput;
+    const level = this.channelLevel(ch < 3 ? ch : 3);
+    const linear = sign * level;
+    const out = this.nonlinearDac ? dacCurve(linear) : linear;
     return out + 0; // normalize -0 from silenced negative channels
   }
 
@@ -182,7 +198,32 @@ export class Psg {
 
   mix() {
     const s = this.mixStereo();
-    return (s.left + s.right) / 2;
+    return (s.left + s.right) / 2 + 0;
+  }
+
+  filterAlpha(sampleRate) {
+    if (!(this.lowPassHz > 0) || !(sampleRate > 0)) return 1;
+    return 1 - Math.exp(-2 * Math.PI * this.lowPassHz / sampleRate);
+  }
+
+  // One-pole low-pass filter applied to the stereo mix at the output sample
+  // rate. The filter state lives in the PSG and is part of the save state.
+  sampleStereo(sampleRate = 44100) {
+    const raw = this.mixStereo();
+    if (!(this.lowPassHz > 0) || !(sampleRate > 0)) return raw;
+    const a = this.filterAlpha(sampleRate);
+    this.filterLeft += a * (raw.left - this.filterLeft);
+    this.filterRight += a * (raw.right - this.filterRight);
+    return { left: this.filterLeft + 0, right: this.filterRight + 0 };
+  }
+
+  sampleMono(sampleRate = 44100) {
+    const s = this.mixStereo();
+    const raw = (s.left + s.right) / 2;
+    if (!(this.lowPassHz > 0) || !(sampleRate > 0)) return raw + 0;
+    const a = this.filterAlpha(sampleRate);
+    this.filterMono += a * (raw - this.filterMono);
+    return this.filterMono + 0;
   }
 
   saveState() {
@@ -191,7 +232,9 @@ export class Psg {
       latchedChannel: this.latchedChannel, latchedType: this.latchedType,
       toneCounter: this.toneCounter.slice(), toneOutput: this.toneOutput.slice(),
       noiseCounter: this.noiseCounter, lfsr: this.lfsr, noiseOutput: this.noiseOutput,
-      stereo: this.stereo, clockAcc: this.clockAcc, tStates: this.tStates
+      stereo: this.stereo, clockAcc: this.clockAcc, tStates: this.tStates,
+      lowPassHz: this.lowPassHz, nonlinearDac: this.nonlinearDac,
+      filterLeft: this.filterLeft, filterRight: this.filterRight, filterMono: this.filterMono
     };
   }
   loadState(s) {
@@ -200,6 +243,11 @@ export class Psg {
     this.toneCounter = s.toneCounter.slice(); this.toneOutput = s.toneOutput.slice();
     this.noiseCounter = s.noiseCounter; this.lfsr = s.lfsr; this.noiseOutput = s.noiseOutput;
     this.stereo = s.stereo; this.clockAcc = s.clockAcc; this.tStates = s.tStates ?? 0;
+    this.lowPassHz = s.lowPassHz ?? 8000;
+    this.nonlinearDac = s.nonlinearDac !== false;
+    this.filterLeft = s.filterLeft ?? 0;
+    this.filterRight = s.filterRight ?? 0;
+    this.filterMono = s.filterMono ?? 0;
   }
 }
 

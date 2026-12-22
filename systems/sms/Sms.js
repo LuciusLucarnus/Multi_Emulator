@@ -2,7 +2,8 @@
 // Model option: 'sms' (256x192, mono PSG, Pause button NMI) or
 // 'gg' (160x144 crop, stereo PSG port $06, Start button register port $00 / NMI).
 // Options: region 'ntsc'|'pal', mapper 'sega'|'codemasters', flash, cartRam,
-// sms1Quirks, lcdGhosting, ghostStrength, vramStall, stallCycles, tvTuner.
+// battery, sms1Quirks, lcdGhosting, ghostStrength, vramStall, stallCycles,
+// tvTuner, threeDGlasses, psgLowPassHz, psgNonlinearDac.
 
 import { Z80 } from './Z80.js';
 import { Vdp } from './Vdp.js';
@@ -18,6 +19,35 @@ export const CPU_CLOCK_NTSC = 3579545;
 export const CPU_CLOCK_PAL = 3546893;
 
 const HEADER_SIG = 'TMR SEGA';
+
+// Sega product-code convention: a second digit of 5 (55xx, 75xx, 95xx) marks
+// a Plus cartridge with battery-backed RAM.
+export function detectBattery(productCode) {
+  const s = String(productCode | 0).padStart(4, '0').slice(-4);
+  return /^[579]5/.test(s);
+}
+
+function freshLinkCable() {
+  return {
+    connected: false, peerPowered: true, rxFull: false, rxByte: 0, frer: false,
+    txEnd: 0, rxQueue: [], txCount: 0, rxCount: 0, framingErrors: 0,
+    overrunErrors: 0, lastRxFrame: null
+  };
+}
+
+function cloneLinkCable(lc = {}) {
+  const src = { ...freshLinkCable(), ...lc };
+  return {
+    ...src,
+    rxQueue: (src.rxQueue || []).map((f) => ({
+      ...f,
+      bits: f.bits ? f.bits.slice() : [],
+      sampleTimes: f.sampleTimes ? f.sampleTimes.slice() : [],
+      bitsSeen: f.bitsSeen ? f.bitsSeen.slice() : []
+    })),
+    lastRxFrame: src.lastRxFrame ? { ...src.lastRxFrame, bits: (src.lastRxFrame.bits || []).slice() } : null
+  };
+}
 
 export function detectCodemasters(bytes) {
   if (bytes.length < 0x8000) return false;
@@ -47,15 +77,16 @@ export function parseSmsRom(input, options = {}) {
       const regionCode = (regionByte >> 4) & 0x0f;
       const sizeCode = regionByte & 0x0f;
       const checksum = bytes[0x7ffa] | (bytes[0x7ffb] << 8);
-      const productCode = (bytes[0x7ffe] << 8) | bytes[0x7ffd];
+      const productCode = ((bytes[0x7ffc] >> 4) & 0x0f) * 1000 + (bytes[0x7ffc] & 0x0f) * 100 +
+        ((bytes[0x7ffd] >> 4) & 0x0f) * 10 + (bytes[0x7ffd] & 0x0f);
       header = {
         signature: sig,
         checksum,
-        productCode: ((bytes[0x7ffc] >> 4) & 0x0f) * 1000 + (bytes[0x7ffc] & 0x0f) * 100 +
-          ((bytes[0x7ffd] >> 4) & 0x0f) * 10 + (bytes[0x7ffd] & 0x0f),
+        productCode,
         version: bytes[0x7ffe] & 0x0f,
         regionCode,
         sizeCode,
+        battery: detectBattery(productCode),
         model: (regionCode === 5 || regionCode === 6 || regionCode === 7) ? 'gg' : 'sms',
         region: (regionCode === 3 || regionCode === 5) ? 'jp' : 'export',
         title: 'SMS'
@@ -68,6 +99,7 @@ export function parseSmsRom(input, options = {}) {
   const detectedMapper = detectCodemasters(bytes) ? 'codemasters' : 'sega';
   const mapper = options.mapper === 'codemasters' || options.mapper === 'sega'
     ? options.mapper : detectedMapper;
+  const battery = options.battery !== undefined ? !!options.battery : !!(header && header.battery);
   if (header) header.mapper = mapper;
   return {
     system: 'sms',
@@ -75,6 +107,7 @@ export function parseSmsRom(input, options = {}) {
     header,
     model,
     mapper,
+    battery,
     codemasters: detectedMapper === 'codemasters',
     region: options.region === 'pal' ? 'pal' : 'ntsc'
   };
@@ -94,8 +127,10 @@ export class Sms {
     this.mapperKind = options.mapper === 'codemasters' || options.mapper === 'sega'
       ? options.mapper : (cartridge.mapper || 'sega');
 
+    this.battery = options.battery !== undefined ? !!options.battery
+      : !!(cartridge.battery ?? cartridge.header?.battery);
     const MapperClass = this.mapperKind === 'codemasters' ? CodemastersMapper : SegaMapper;
-    this.mapper = new MapperClass(cartridge.prgRom, options);
+    this.mapper = new MapperClass(cartridge.prgRom, { ...options, battery: this.battery });
     this.vdp = new Vdp({
       model: this.model, region: this.region,
       sms1Quirks: options.sms1Quirks ?? options.quirkSms1,
@@ -104,7 +139,7 @@ export class Sms {
       lcdGhosting: options.lcdGhosting,
       ghostStrength: options.ghostStrength
     });
-    this.psg = new Psg();
+    this.psg = new Psg({ lowPassHz: options.psgLowPassHz, nonlinearDac: options.psgNonlinearDac });
     this.cpu = new Z80({
       read8: (addr) => this.read8(addr),
       write8: (addr, val) => this.write8(addr, val),
@@ -121,13 +156,18 @@ export class Sms {
     this.pausePressed = false;
     this.startPressed = false;
     this.ggRegs = new Uint8Array([0xc0, 0x7f, 0xff, 0x00, 0xff, 0x00, 0xff]);
-    this.linkCable = { connected: false, peerPowered: true, rxFull: false, rxByte: 0 };
+    this.linkPeer = null;
+    this.linkCable = freshLinkCable();
     this.tvTuner = !!options.tvTuner;
+    this.threeDGlasses = options.threeDGlasses === true || options.glasses3d === true;
+    this.glasses3dState = 0;
     this.frames = 0;
     this.reset();
   }
 
   reset() {
+    if (this.linkPeer && this.linkPeer.linkPeer === this) this.linkPeer.linkPeer = null;
+    this.linkPeer = null;
     this.mapper.reset();
     this.vdp.reset();
     this.psg.reset();
@@ -141,7 +181,8 @@ export class Sms {
     this.pausePressed = false;
     this.startPressed = false;
     this.ggRegs = new Uint8Array([0xc0, 0x7f, 0xff, 0x00, 0xff, 0x00, 0xff]);
-    this.linkCable = { connected: false, peerPowered: true, rxFull: false, rxByte: 0 };
+    this.linkCable = freshLinkCable();
+    this.glasses3dState = 0;
     this.frames = 0;
   }
 
@@ -171,13 +212,20 @@ export class Sms {
   setPause(pressed) {
     pressed = !!pressed;
     if (pressed && !this.pausePressed) this.cpu.nmi();
+    else if (!pressed && this.pausePressed) this.cpu.releaseNmi();
     this.pausePressed = pressed;
   }
 
   setStart(pressed) {
     pressed = !!pressed;
     if (pressed && !this.startPressed) this.cpu.nmi();
+    else if (!pressed && this.startPressed) this.cpu.releaseNmi();
     this.startPressed = pressed;
+  }
+
+  pulseNmi() {
+    this.cpu.setNmi(true);
+    this.cpu.setNmi(false); // release the line so the next event is a new falling edge
   }
 
   // Gear-to-Gear link cable detection (Game Gear serial status port $05 bit 2).
@@ -186,7 +234,36 @@ export class Sms {
     this.linkCable.peerPowered = peerPowered !== false;
     if (!this.linkCable.connected || !this.linkCable.peerPowered) {
       this.linkCable.rxFull = false;
+      this.linkCable.rxQueue = [];
+    } else {
+      this.linkCable.frer = false;
     }
+  }
+
+  // Couple two Game Gear cores with a full serial Gear-to-Gear link.
+  connectLink(peer) {
+    if (!peer || peer === this) return this;
+    if (this.linkPeer && this.linkPeer !== peer && this.linkPeer.linkPeer === this) {
+      this.linkPeer.linkPeer = null;
+    }
+    this.linkPeer = peer;
+    peer.linkPeer = this;
+    this.setLinkCable(true, true);
+    peer.setLinkCable(true, true);
+    return this;
+  }
+
+  static link(a, b) { return a.connectLink(b); }
+
+  disconnectLink() {
+    const peer = this.linkPeer;
+    this.linkPeer = null;
+    if (peer && peer.linkPeer === this) {
+      peer.linkPeer = null;
+      peer.setLinkCable(false);
+    }
+    this.setLinkCable(false);
+    return this;
   }
 
   // TV tuner cartridge sense: /TV halts the CPU/VDP and pulls the cartridge
@@ -199,6 +276,36 @@ export class Sms {
   ramDisabled() { return (this.memoryControl & 0x10) !== 0; }
   cartridgeDisabled() { return this.model !== 'gg' && (this.memoryControl & 0x40) !== 0; }
   ioDisabled() { return this.model !== 'gg' && (this.memoryControl & 0x04) !== 0; }
+  // Port $3E bits are active low. Expansion/card bits only exist on SMS1;
+  // without expansion/card media (and without a BIOS ROM) they stay state-only
+  // and never mask the cartridge fallback in this core.
+  expansionEnabled() { return this.model !== 'gg' && (this.memoryControl & 0x80) === 0; }
+  cardEnabled() { return this.model !== 'gg' && (this.memoryControl & 0x20) === 0; }
+  biosEnabled() { return (this.memoryControl & 0x08) === 0; }
+  cartridgeEnabled() { return !this.cartridgeDisabled(); }
+  ramEnabled() { return !this.ramDisabled(); }
+  ioEnabled() { return !this.ioDisabled(); }
+  port3EState() {
+    return {
+      expansionEnabled: this.expansionEnabled(),
+      cartridgeEnabled: this.cartridgeEnabled(),
+      cardEnabled: this.cardEnabled(),
+      ramEnabled: this.ramEnabled(),
+      biosEnabled: this.biosEnabled(),
+      ioEnabled: this.ioEnabled()
+    };
+  }
+
+  // SegaScope 3-D glasses adapter (card-slot bus listener, option).
+  set3DGlasses(connected = true) { this.threeDGlasses = !!connected; }
+  glasses3dInfo() {
+    const state = this.glasses3dState & 1;
+    return { connected: this.threeDGlasses, state,
+      leftOpen: this.threeDGlasses && state === 1, rightOpen: this.threeDGlasses && state === 0 };
+  }
+
+  setLightgun(x, y, player = 1) { this.vdp.setLightgun(x, y, player); }
+  clearLightgun() { this.vdp.clearLightgun(); }
   cartRamOverlay() {
     return this.mapperKind === 'sega' && (this.mapper.fffc & 0x10) !== 0 && this.mapper.hasCartRam;
   }
@@ -220,6 +327,11 @@ export class Sms {
 
   write8(addr, val) {
     addr &= 0xffff; val &= 0xff;
+    // The 3-D adapter listens to the bus directly, so RAM/BIOS gating does not
+    // matter; RAM still mirrors the value at $DFF8-$DFFB/$FFF8-$FFFB.
+    if (this.threeDGlasses && addr >= 0xfff8 && addr <= 0xfffb) {
+      this.glasses3dState = val & 1;
+    }
     if (addr < 0xc000) {
       if (this.cartridgeDisabled()) return;
       this.mapper.write(addr, val);
@@ -245,15 +357,19 @@ export class Sms {
       }
       if (p === 3) return this.ggRegs[3];
       if (p === 4) {
-        const val = this.linkCable.rxFull ? this.linkCable.rxByte : this.ggRegs[4];
-        this.linkCable.rxFull = false;
-        return val;
+        if (this.linkCable.rxFull) {
+          const val = this.linkCable.rxByte;
+          this.linkCable.rxFull = false;
+          return val;
+        }
+        return this.ggRegs[4];
       }
       if (p === 5) {
-        let v = this.ggRegs[5] & 0xfb; // clear status bits computed below
-        if (!this.linkCable.connected || !this.linkCable.peerPowered) v |= 0x04;
-        if (this.linkCable.rxFull) v |= 0x02; else v &= ~0x02;
-        v &= ~0x01; // TX buffer always free in this model
+        let v = this.ggRegs[5] & 0xf8; // keep baud/enable/NMI bits, compute status
+        if (this.serialTxBusy()) v |= 0x01; // TXFL: send buffer occupied
+        if (this.linkCable.rxFull) v |= 0x02; // RXRD: receive data ready
+        if (!this.linkCable.connected || !this.linkCable.peerPowered || this.linkCable.frer) v |= 0x04;
+        this.linkCable.frer = false; // sticky framing error clears after status read
         return v;
       }
       if (p === 6) return this.psg.stereo;
@@ -281,14 +397,7 @@ export class Sms {
       if (p === 6) {
         this.psg.setStereo(val);
       } else if (p === 3) {
-        // Serial transmit: a connected, powered peer with Gear-to-Gear enabled
-        // (status bits 4 and 5 set) acknowledges by filling the receive buffer.
-        const cfg = this.ggRegs[5];
-        if (this.linkCable.connected && this.linkCable.peerPowered &&
-            (cfg & 0x30) === 0x30) {
-          this.linkCable.rxByte = val;
-          this.linkCable.rxFull = true;
-        }
+        this.startSerialTx(val);
       }
       return;
     }
@@ -329,6 +438,86 @@ export class Sms {
 
   ioWrite(port, val) { this.write8io(port, val); }
 
+  // ---- Gear-to-Gear serial link ----
+  // 8N1 UART: start bit 0, 8 data bits LSB first, stop bit 1. Bits are sampled
+  // at their centre (0.5, 1.5 ... 9.5 bit times); the byte becomes available
+  // when the stop bit is sampled. Baud rates come from port $05 bits 7-6.
+  serialBaud() { return [4800, 2400, 1200, 300][(this.ggRegs[5] >> 6) & 3]; }
+  serialEnabled() { return this.model === 'gg' && (this.ggRegs[5] & 0x30) === 0x30; }
+  serialTxBusy() { return this.cpu.cycles < this.linkCable.txEnd; }
+
+  startSerialTx(val) {
+    val &= 0xff;
+    if (!this.serialEnabled() || this.serialTxBusy()) return false;
+    const bitTime = this.cpuClock / this.serialBaud();
+    const start = this.cpu.cycles;
+    this.linkCable.txEnd = start + Math.ceil(bitTime * 10);
+    const peer = this.linkPeer;
+    if (peer && peer !== this && peer.model === 'gg' &&
+        this.linkCable.connected && this.linkCable.peerPowered) {
+      const bits = [0];
+      for (let i = 0; i < 8; i++) bits.push((val >> i) & 1);
+      bits.push(1);
+      const sampleTimes = bits.map((_, i) => start + (0.5 + i) * bitTime);
+      peer.linkCable.rxQueue.push({
+        bits, sampleTimes, byte: val, shift: 0, next: 0,
+        bitsSeen: [], startOk: undefined, stopOk: undefined
+      });
+    }
+    this.linkCable.txCount++;
+    return true;
+  }
+
+  advanceSerial(now = this.cpu.cycles) {
+    if (this.model !== 'gg') return;
+    const lc = this.linkCable;
+    while (lc.rxQueue.length) {
+      const f = lc.rxQueue[0];
+      if (!f.bitsSeen) f.bitsSeen = [];
+      while (f.next < f.bits.length && f.sampleTimes[f.next] <= now) {
+        const idx = f.next;
+        const bit = f.bits[idx] ? 1 : 0;
+        f.bitsSeen.push(bit);
+        if (idx === 0) f.startOk = bit === 0;
+        else if (idx <= 8) { if (bit) f.shift = ((f.shift || 0) | (1 << (idx - 1))) & 0xff; }
+        else f.stopOk = bit === 1;
+        f.next++;
+      }
+      if (f.next >= f.bits.length) {
+        lc.rxQueue.shift();
+        this.finishSerialFrame(f);
+      } else break;
+    }
+  }
+
+  finishSerialFrame(f) {
+    const lc = this.linkCable;
+    const startOk = f.startOk === true;
+    const stopOk = f.stopOk === true;
+    const byte = (f.shift ?? 0) & 0xff;
+    const bits = f.bitsSeen.slice();
+    lc.lastRxFrame = {
+      byte, bits, startBit: bits[0], stopBit: bits[bits.length - 1],
+      startOk, stopOk, error: !(startOk && stopOk)
+    };
+    if (!lc.connected || !lc.peerPowered) return;
+    if (!this.serialEnabled()) return;
+    if (!startOk || !stopOk) {
+      lc.frer = true;
+      lc.framingErrors++;
+      return;
+    }
+    if (lc.rxFull) {
+      lc.frer = true;
+      lc.overrunErrors++;
+      return;
+    }
+    lc.rxByte = byte;
+    lc.rxFull = true;
+    lc.rxCount++;
+    if (this.ggRegs[5] & 0x08) this.pulseNmi();
+  }
+
   readPortDC() {
     let v = 0xff;
     const p1 = this.buttons1, p2 = this.buttons2;
@@ -357,8 +546,8 @@ export class Sms {
       if (this.trLevelB(this.ioControl) === 0) v &= ~0x08;
     }
     if (this.tvTuner) v &= ~0x20; // cartridge CONT pin pulled low for detection
-    if (this.thLevel(this.ioControl, 1) === 0) v &= ~0x40;
-    if (this.thLevel(this.ioControl, 3) === 0) v &= ~0x80;
+    if (this.thLevel(this.ioControl, 1) === 0 || this.vdp.lightgunActive(1)) v &= ~0x40;
+    if (this.thLevel(this.ioControl, 3) === 0 || this.vdp.lightgunActive(2)) v &= ~0x80;
     return v;
   }
 
@@ -381,6 +570,7 @@ export class Sms {
     this.psg.step(total);
     this.cpu.setIrq(this.vdp.irqPending());
     this.accumulateSamples(total);
+    this.advanceSerial(this.cpu.cycles);
     return total;
   }
 
@@ -390,10 +580,10 @@ export class Sms {
     while (this.sampleAcc >= this.cpuClock) {
       this.sampleAcc -= this.cpuClock;
       if (this.model === 'gg') {
-        const s = this.psg.mixStereo();
+        const s = this.psg.sampleStereo(this.sampleRate);
         this.sampleBuffer.push(s.left, s.right);
       } else {
-        this.sampleBuffer.push(this.psg.mix());
+        this.sampleBuffer.push(this.psg.sampleMono(this.sampleRate));
       }
       if (this.sampleBuffer.length > 131072) this.sampleBuffer.splice(0, 4096);
     }
@@ -419,10 +609,11 @@ export class Sms {
   saveState() {
     const c = this.cpu;
     return {
-      version: 2,
+      version: 3,
       model: this.model,
       region: this.region,
       mapperKind: this.mapperKind,
+      battery: this.battery,
       width: this.vdp.width,
       height: this.vdp.height,
       cpu: {
@@ -430,7 +621,8 @@ export class Sms {
         a2: c.a2, f2: c.f2, b2: c.b2, c2: c.c2, d2: c.d2, e2: c.e2, h2: c.h2, l2: c.l2,
         ix: c.ix, iy: c.iy, sp: c.sp, pc: c.pc, i: c.i, r: c.r,
         iff1: c.iff1, iff2: c.iff2, im: c.im, halted: c.halted,
-        eiDelay: c.eiDelay, irqLine: c.irqLine, nmiPending: c.nmiPending, cycles: c.cycles
+        eiDelay: c.eiDelay, irqLine: c.irqLine, nmiPending: c.nmiPending,
+        nmiLine: c.nmiLine, cycles: c.cycles
       },
       vdp: this.vdp.saveState(),
       psg: this.psg.saveState(),
@@ -445,8 +637,10 @@ export class Sms {
       pausePressed: this.pausePressed,
       startPressed: this.startPressed,
       ggRegs: Array.from(this.ggRegs),
-      linkCable: { ...this.linkCable },
+      linkCable: cloneLinkCable(this.linkCable),
       tvTuner: this.tvTuner,
+      threeDGlasses: this.threeDGlasses,
+      glasses3dState: this.glasses3dState,
       frames: this.frames
     };
   }
@@ -454,9 +648,11 @@ export class Sms {
   loadState(state) {
     const c = this.cpu;
     Object.assign(c, state.cpu);
+    if (state.cpu.nmiLine === undefined) c.nmiLine = false;
     this.vdp.loadState(state.vdp);
     this.psg.loadState(state.psg);
     this.mapper.loadState(state.mapper);
+    this.battery = state.battery !== undefined ? !!state.battery : this.battery;
     this.sampleRate = state.sampleRate;
     this.sampleBuffer = state.sampleBuffer.slice();
     this.sampleAcc = state.sampleAcc;
@@ -467,9 +663,12 @@ export class Sms {
     this.pausePressed = state.pausePressed;
     this.startPressed = state.startPressed;
     this.ggRegs = new Uint8Array(state.ggRegs);
-    this.linkCable = state.linkCable ? { ...state.linkCable }
-      : { connected: false, peerPowered: true, rxFull: false, rxByte: 0 };
+    if (this.linkPeer && this.linkPeer.linkPeer === this) this.linkPeer.linkPeer = null;
+    this.linkPeer = null;
+    this.linkCable = cloneLinkCable(state.linkCable || {});
     this.tvTuner = !!state.tvTuner;
+    if (state.threeDGlasses !== undefined) this.threeDGlasses = !!state.threeDGlasses;
+    this.glasses3dState = state.glasses3dState ?? 0;
     this.frames = state.frames;
   }
 }

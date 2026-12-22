@@ -79,31 +79,39 @@ test('Game Gear: option lcdGhosting/ghostStrength wired through Sms', () => {
   assert.equal(sys3.vdp.ghostStrength, 0);
 });
 
-test('Game Gear: link cable detection and serial status/shift register', () => {
-  const sys = new Sms(ggRom(), { model: 'gg' });
+test('Game Gear: link cable detection and serial status with two linked cores', () => {
+  const a = new Sms(ggRom(), { model: 'gg' });
+  const b = new Sms(ggRom(), { model: 'gg' });
   // No cable: status bit 2 (error/peer not powered) is set.
-  assert.equal(sys.ioRead(0x05) & 0x04, 0x04);
-  sys.setLinkCable(true, false);
-  assert.equal(sys.ioRead(0x05) & 0x04, 0x04);
-  sys.setLinkCable(true, true);
-  assert.equal(sys.ioRead(0x05) & 0x04, 0);
-  assert.equal(sys.ioRead(0x05) & 0x01, 0); // TX buffer empty
-  assert.equal(sys.ioRead(0x05) & 0x02, 0); // no RX byte yet
+  assert.equal(a.ioRead(0x05) & 0x04, 0x04);
+  a.setLinkCable(true, false);
+  assert.equal(a.ioRead(0x05) & 0x04, 0x04);
+  a.setLinkCable(true, true);
+  assert.equal(a.ioRead(0x05) & 0x04, 0);
+  assert.equal(a.ioRead(0x05) & 0x01, 0); // TX buffer ready
+  assert.equal(a.ioRead(0x05) & 0x02, 0); // no RX byte yet
 
-  // Gear-to-Gear serial enabled (bits 4 and 5): TX fills RX buffer on peer.
-  sys.ioWrite(0x05, 0x30);
-  assert.equal(sys.ioRead(0x05), 0x30);
-  sys.ioWrite(0x03, 0x42);
-  assert.equal(sys.ioRead(0x05), 0x32); // RX full flag set
-  assert.equal(sys.ioRead(0x04), 0x42);
-  assert.equal(sys.ioRead(0x04), 0xff); // buffer empty: register value
-  assert.equal(sys.ioRead(0x05), 0x30);
+  // Gear-to-Gear serial enabled (bits 4 and 5): real 8N1 frame to the peer.
+  a.connectLink(b);
+  a.ioWrite(0x05, 0x30);
+  b.ioWrite(0x05, 0x30);
+  assert.equal(a.ioRead(0x05), 0x30);
+  a.ioWrite(0x03, 0x42);
+  assert.equal(a.ioRead(0x05) & 0x01, 0x01); // TXFL busy during the frame
+  b.step();
+  assert.equal(b.ioRead(0x05) & 0x02, 0); // not delivered before the stop bit
+  for (let i = 0; i < 900 && b.cpu.cycles < 9000; i++) { a.step(); b.step(); }
+  assert.equal(b.ioRead(0x05) & 0x02, 0x02); // RXRD set after stop bit
+  assert.equal(a.ioRead(0x05) & 0x01, 0); // TXFL cleared after 10 bits
+  assert.equal(b.ioRead(0x04), 0x42);
+  assert.equal(b.ioRead(0x04), 0xff); // buffer empty: register value
+  assert.equal(b.ioRead(0x05) & 0x02, 0);
 
   // Disconnected: no receive, error bit returns.
-  sys.setLinkCable(false);
-  sys.ioWrite(0x03, 0x99);
-  assert.equal(sys.ioRead(0x05) & 0x04, 0x04);
-  assert.equal(sys.ioRead(0x05) & 0x02, 0);
+  a.disconnectLink();
+  a.ioWrite(0x03, 0x99);
+  assert.equal(a.ioRead(0x05) & 0x04, 0x04);
+  assert.equal(a.ioRead(0x05) & 0x02, 0);
 });
 
 test('Game Gear: TV tuner detection on port $DD bit 5 and CPU halt', () => {

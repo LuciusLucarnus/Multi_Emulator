@@ -637,6 +637,98 @@ psgWrite:
   return { rom, checksum };
 }
 
+// ---- PSG volume-ramp and noise-pattern ROM ----
+// Channel 0 ramps through all 16 attenuation steps; the noise channel alternates
+// between periodic ($E0) and white ($E4) mode every 16 ramp steps.
+function buildPsgRampRom() {
+  const source = `
+.equ TICK, $C000
+
+.org $0000
+  jp reset
+.org $0038
+  ei
+  reti
+.org $0066
+  retn
+
+.org $0100
+reset:
+  di
+  im 1
+  ld sp, $dff0
+  ld a, $ab
+  out ($3e), a
+  xor a
+  ld (TICK), a
+
+  ; VDP mode 4, display off (no interrupts needed)
+  ld c, 0
+  ld a, $04
+  call writeVdpReg
+  ld c, 1
+  xor a
+  call writeVdpReg
+
+  ; ch0 tone 15, ch1/ch2 silent, ch3 noise full volume
+  ld a, $8f
+  call psgWrite
+  ld a, $00
+  call psgWrite
+  ld a, $bf
+  call psgWrite
+  ld a, $df
+  call psgWrite
+  ld a, $e0
+  call psgWrite
+  ld a, $f0
+  call psgWrite
+
+mainLoop:
+  ld a, (TICK)
+  inc a
+  ld (TICK), a
+  ld b, a
+  and $0f
+  or $90              ; ch0 volume cycles 0..15 -> 2 dB ramp
+  call psgWrite
+  ld a, b
+  and $10
+  jr nz, whiteNoise
+  ld a, $e0           ; periodic noise, rate 0
+  jr noiseWrite
+whiteNoise:
+  ld a, $e4           ; white noise, rate 0
+noiseWrite:
+  call psgWrite
+  ld bc, $0100
+
+delay:
+  dec bc
+  ld a, b
+  or c
+  jr nz, delay
+  jr mainLoop
+
+writeVdpReg:
+  out ($bf), a
+  ld a, c
+  or $80
+  out ($bf), a
+  ret
+
+psgWrite:
+  out ($7f), a
+  ret
+`;
+  const { bytes, end } = assembleZ80(source);
+  if (end > 0x7ff0) throw new Error(`PSG ramp ROM too large: $${end.toString(16)}`);
+  const rom = new Uint8Array(0x8000).fill(0xff);
+  rom.set(bytes, 0);
+  const checksum = writeHeader(rom, { isGG: false, sizeCode: 0x0c, productCode: 0x2005 });
+  return { rom, checksum };
+}
+
 // ---- Sega mapper / flash test ROM (64 KiB, 4 banks) ----
 function buildMapperTestRom() {
   const source = `
@@ -717,6 +809,7 @@ for (const [file, build] of [
   ['polycore-sms-vdp.sms', buildVdpTestRom],
   ['polycore-sms-sound.sms', () => buildSoundRom(false)],
   ['polycore-gg-sound.gg', () => buildSoundRom(true)],
+  ['polycore-sms-psg-ramp.sms', buildPsgRampRom],
   ['polycore-mapper-test.sms', buildMapperTestRom]
 ]) {
   const { rom, checksum } = build();

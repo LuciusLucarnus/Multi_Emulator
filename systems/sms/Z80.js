@@ -1,7 +1,7 @@
 // Z80 CPU core (documented instruction set + CB/DD/FD/ED/DDCB/FDCB).
 // Pure ES module, no dependencies. Cycle counts are T-states.
 
-export const FLAG = { C: 0x01, N: 0x02, PV: 0x04, H: 0x10, Z: 0x40, S: 0x80 };
+export const FLAG = { C: 0x01, N: 0x02, PV: 0x04, X: 0x08, H: 0x10, Y: 0x20, Z: 0x40, S: 0x80 };
 
 const PARITY = new Uint8Array(256);
 for (let i = 0; i < 256; i++) {
@@ -32,16 +32,66 @@ export class Z80 {
     this.eiDelay = false;
     this.irqLine = false;
     this.nmiPending = false;
+    this.nmiLine = false; // true while /NMI is held low (active edge consumed)
     this.cycles = 0;
+    this.lastMCycles = [];
+    this.lastContention = 0;
+    this._recording = false;
+    this._suppressLog = false;
   }
 
   // ---- bus helpers ----
-  read8(addr) { return this.bus.read8(addr & 0xffff) & 0xff; }
-  write8(addr, val) { this.bus.write8(addr & 0xffff, val & 0xff); }
-  in8(port) { return this.bus.in8(port & 0xffff) & 0xff; }
-  out8(port, val) { this.bus.out8(port & 0xffff, val & 0xff); }
+  // Every bus access is recorded as an M-cycle in lastMCycles while an
+  // instruction is stepped: M1=4T, memory read/write=3T, I/O=4T. An optional
+  // bus.contend(addr, kind) callback may return extra wait T-states for that
+  // bus cycle (never for internal/INT cycles). Leftover T-states are recorded
+  // as an INT cycle so the trace always sums to the returned cycle count.
+  logCycle(kind, addr, tStates) {
+    if (!this._recording || this._suppressLog) return;
+    let extra = 0;
+    if (this.bus && typeof this.bus.contend === 'function') {
+      const c = this.bus.contend(addr & 0xffff, kind);
+      if (typeof c === 'number' && c > 0 && Number.isFinite(c)) extra = Math.floor(c);
+    }
+    const entry = { kind, addr: addr & 0xffff, tStates: tStates + extra };
+    if (extra) { entry.baseTStates = tStates; entry.contention = extra; }
+    this.lastMCycles.push(entry);
+    this.lastContention += extra;
+  }
+  read8(addr) {
+    const a = addr & 0xffff;
+    const v = this.bus.read8(a) & 0xff;
+    this.logCycle('MR', a, 3);
+    return v;
+  }
+  write8(addr, val) {
+    const a = addr & 0xffff;
+    this.bus.write8(a, val & 0xff);
+    this.logCycle('MW', a, 3);
+  }
+  in8(port) {
+    const p = port & 0xffff;
+    const v = this.bus.in8(p) & 0xff;
+    this.logCycle('IOR', p, 4);
+    return v;
+  }
+  out8(port, val) {
+    const p = port & 0xffff;
+    this.bus.out8(p, val & 0xff);
+    this.logCycle('IOW', p, 4);
+  }
   fetch8() { const v = this.read8(this.pc); this.pc = (this.pc + 1) & 0xffff; return v; }
-  fetchOpcode() { this.r = (this.r & 0x80) | ((this.r + 1) & 0x7f); return this.fetch8(); }
+  fetchOpcode() {
+    const addr = this.pc;
+    this.r = (this.r & 0x80) | ((this.r + 1) & 0x7f);
+    const prev = this._suppressLog;
+    this._suppressLog = true;
+    const v = this.read8(addr);
+    this._suppressLog = prev;
+    this.pc = (this.pc + 1) & 0xffff;
+    this.logCycle('M1', addr, 4);
+    return v;
+  }
   fetch16() { const lo = this.fetch8(); const hi = this.fetch8(); return lo | (hi << 8); }
   fetchDisp() { const d = this.fetch8(); return d < 0x80 ? d : d - 256; }
   push16(v) {
@@ -108,7 +158,8 @@ export class Z80 {
 
   // ---- flag helpers ----
   getFlag(m) { return (this.f & m) !== 0; }
-  szp(v) { return (v & 0x80) | (v === 0 ? 0x40 : 0) | PARITY[v & 0xff]; }
+  // S, Z, P/V and the undocumented X/Y bits (bits 3 and 5) come from v.
+  szp(v) { return (v & 0x80) | (v === 0 ? 0x40 : 0) | (v & 0x28) | PARITY[v & 0xff]; }
   cond(i) {
     switch (i) {
       case 0: return !this.getFlag(FLAG.Z);
@@ -127,14 +178,14 @@ export class Z80 {
     const h = (a & 0x0f) + (v & 0x0f) + carry > 0x0f;
     const ov = (~(a ^ v) & (a ^ r) & 0x80) !== 0;
     this.a = r;
-    this.f = (r & 0x80) | (r === 0 ? 0x40 : 0) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | (res > 0xff ? 0x01 : 0);
+    this.f = (r & 0x80) | (r === 0 ? 0x40 : 0) | (r & 0x28) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | (res > 0xff ? 0x01 : 0);
   }
   aluSub(v, carry = 0, store = true) {
     const a = this.a, res = a - v - carry, r = res & 0xff;
     const h = (a & 0x0f) - (v & 0x0f) - carry < 0;
     const ov = ((a ^ v) & (a ^ r) & 0x80) !== 0;
     if (store) this.a = r;
-    this.f = (r & 0x80) | (r === 0 ? 0x40 : 0) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | 0x02 | (res < 0 ? 0x01 : 0);
+    this.f = (r & 0x80) | (r === 0 ? 0x40 : 0) | (r & 0x28) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | 0x02 | (res < 0 ? 0x01 : 0);
   }
   aluAnd(v) { this.a &= v; this.f = this.szp(this.a) | 0x10; }
   aluXor(v) { this.a ^= v; this.f = this.szp(this.a); }
@@ -153,12 +204,12 @@ export class Z80 {
   }
   inc8(v) {
     const r = (v + 1) & 0xff;
-    this.f = (this.f & FLAG.C) | (r & 0x80) | (r === 0 ? 0x40 : 0) | ((v & 0x0f) === 0x0f ? 0x10 : 0) | (v === 0x7f ? 0x04 : 0);
+    this.f = (this.f & FLAG.C) | (r & 0x80) | (r === 0 ? 0x40 : 0) | (r & 0x28) | ((v & 0x0f) === 0x0f ? 0x10 : 0) | (v === 0x7f ? 0x04 : 0);
     return r;
   }
   dec8(v) {
     const r = (v - 1) & 0xff;
-    this.f = (this.f & FLAG.C) | (r & 0x80) | (r === 0 ? 0x40 : 0) | ((v & 0x0f) === 0 ? 0x10 : 0) | (v === 0x80 ? 0x04 : 0) | 0x02;
+    this.f = (this.f & FLAG.C) | (r & 0x80) | (r === 0 ? 0x40 : 0) | (r & 0x28) | ((v & 0x0f) === 0 ? 0x10 : 0) | (v === 0x80 ? 0x04 : 0) | 0x02;
     return r;
   }
   add16(a, b, idx) {
@@ -166,7 +217,7 @@ export class Z80 {
     const r = res & 0xffff;
     const h = ((a & 0x0fff) + (b & 0x0fff)) > 0x0fff;
     const c = res > 0xffff;
-    this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (h ? 0x10 : 0) | (c ? 0x01 : 0);
+    this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | ((r >> 8) & 0x28) | (h ? 0x10 : 0) | (c ? 0x01 : 0);
     this.setRP(2, r, idx);
   }
   adc16(a, b, idx, sub = false) {
@@ -178,14 +229,14 @@ export class Z80 {
       ov = ((a ^ b) & (a ^ r) & 0x8000) !== 0;
       c = res < 0;
       this.setRP(2, r, idx);
-      this.f = (r & 0x8000 ? 0x80 : 0) | (r === 0 ? 0x40 : 0) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | 0x02 | (c ? 0x01 : 0);
+      this.f = (r & 0x8000 ? 0x80 : 0) | (r === 0 ? 0x40 : 0) | ((r >> 8) & 0x28) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | 0x02 | (c ? 0x01 : 0);
     } else {
       res = a + b + cy; r = res & 0xffff;
       h = (a & 0x0fff) + (b & 0x0fff) + cy > 0x0fff;
       ov = (~(a ^ b) & (a ^ r) & 0x8000) !== 0;
       c = res > 0xffff;
       this.setRP(2, r, idx);
-      this.f = (r & 0x8000 ? 0x80 : 0) | (r === 0 ? 0x40 : 0) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | (c ? 0x01 : 0);
+      this.f = (r & 0x8000 ? 0x80 : 0) | (r === 0 ? 0x40 : 0) | (r >> 8 & 0x28) | (h ? 0x10 : 0) | (ov ? 0x04 : 0) | (c ? 0x01 : 0);
     }
   }
   daa() {
@@ -196,7 +247,7 @@ export class Z80 {
     const r = this.getFlag(FLAG.N) ? (a - corr) & 0xff : (a + corr) & 0xff;
     const h = ((a ^ r) & 0x10) !== 0;
     this.a = r;
-    this.f = (r & 0x80) | (r === 0 ? 0x40 : 0) | (h ? 0x10 : 0) | PARITY[r] | (this.getFlag(FLAG.N) ? 2 : 0) | (c ? 1 : 0);
+    this.f = (r & 0x80) | (r === 0 ? 0x40 : 0) | (r & 0x28) | (h ? 0x10 : 0) | PARITY[r] | (this.getFlag(FLAG.N) ? 2 : 0) | (c ? 1 : 0);
   }
 
   // CB-prefix operation. Returns { result, write } and updates flags.
@@ -237,7 +288,7 @@ export class Z80 {
         const reg = (op >> 3) & 7;
         const v = this.in8((this.b << 8) | this.c);
         if (reg !== 6) this.setR(reg, v);
-        this.f = (this.f & FLAG.C) | this.szp(v) | (v & 0x28);
+        this.f = (this.f & FLAG.C) | this.szp(v);
         return 12;
       }
       case 0x41: case 0x49: case 0x51: case 0x59: case 0x61: case 0x69: case 0x79: {
@@ -316,7 +367,7 @@ export class Z80 {
     this.d = ((de + dir) >> 8) & 0xff; this.e = (de + dir) & 0xff;
     let bc = (((this.b << 8) | this.c) - 1) & 0xffff;
     this.b = bc >> 8; this.c = bc & 0xff;
-    this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.C)) | (bc !== 0 ? 0x04 : 0);
+    this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.C)) | (this.a & 0x28) | (bc !== 0 ? 0x04 : 0);
     if (rep && bc !== 0) { this.pc = (this.pc - 2) & 0xffff; return 21; }
     return 16;
   }
@@ -331,7 +382,7 @@ export class Z80 {
     const res = (this.a - v) & 0xff;
     const h = (this.a & 0x0f) - (v & 0x0f) < 0;
     const c = this.a < v;
-    this.f = (this.f & FLAG.C) | (res & 0x80) | (res === 0 ? 0x40 : 0) | (h ? 0x10 : 0) | (bc !== 0 ? 0x04 : 0) | 0x02 | (c ? 0x01 : 0);
+    this.f = (this.f & FLAG.C) | (res & 0x80) | (res === 0 ? 0x40 : 0) | (res & 0x28) | (h ? 0x10 : 0) | (bc !== 0 ? 0x04 : 0) | 0x02 | (c ? 0x01 : 0);
     if (rep && bc !== 0 && res !== 0) { this.pc = (this.pc - 2) & 0xffff; return 21; }
     return 16;
   }
@@ -414,7 +465,7 @@ export class Z80 {
       case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x77: {
         const a = dispAddr(); this.write8(a, this.getR(op & 7)); return 19;
       }
-      case 0x76: this.halted = true; return 4;
+      case 0x76: this.halted = true; return 8; // DD/FD prefix + HALT (two M1)
       case 0x86: case 0x8e: case 0x96: case 0x9e: case 0xa6: case 0xae: case 0xb6: case 0xbe: {
         const a = dispAddr(); this.aluOp((op >> 3) & 7, this.read8(a)); return 19;
       }
@@ -538,14 +589,14 @@ export class Z80 {
         if (r === 6) { this.write8((this.h << 8) | this.l, n); return 10; }
         this.setR(r, n); return 7;
       }
-      case 0x07: { const c = this.a >> 7; this.a = ((this.a << 1) | c) & 0xff; this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (c ? 1 : 0); return 4; }
-      case 0x0f: { const c = this.a & 1; this.a = (this.a >> 1) | (c << 7); this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (c ? 1 : 0); return 4; }
-      case 0x17: { const c = this.a >> 7; this.a = ((this.a << 1) | (this.getFlag(FLAG.C) ? 1 : 0)) & 0xff; this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (c ? 1 : 0); return 4; }
-      case 0x1f: { const c = this.a & 1; this.a = (this.a >> 1) | (this.getFlag(FLAG.C) ? 0x80 : 0); this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (c ? 1 : 0); return 4; }
+      case 0x07: { const c = this.a >> 7; this.a = ((this.a << 1) | c) & 0xff; this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (this.a & 0x28) | (c ? 1 : 0); return 4; }
+      case 0x0f: { const c = this.a & 1; this.a = (this.a >> 1) | (c << 7); this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (this.a & 0x28) | (c ? 1 : 0); return 4; }
+      case 0x17: { const c = this.a >> 7; this.a = ((this.a << 1) | (this.getFlag(FLAG.C) ? 1 : 0)) & 0xff; this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (this.a & 0x28) | (c ? 1 : 0); return 4; }
+      case 0x1f: { const c = this.a & 1; this.a = (this.a >> 1) | (this.getFlag(FLAG.C) ? 0x80 : 0); this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (this.a & 0x28) | (c ? 1 : 0); return 4; }
       case 0x27: this.daa(); return 4;
-      case 0x2f: this.a = (~this.a) & 0xff; this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV | FLAG.C)) | 0x12; return 4;
-      case 0x37: this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | 0x01; return 4;
-      case 0x3f: { const c = this.getFlag(FLAG.C); this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (c ? 0x10 : 0) | (c ? 0 : 0x01); return 4; }
+      case 0x2f: this.a = (~this.a) & 0xff; this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV | FLAG.C)) | (this.a & 0x28) | 0x12; return 4;
+      case 0x37: this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (this.a & 0x28) | 0x01; return 4;
+      case 0x3f: { const c = this.getFlag(FLAG.C); this.f = (this.f & (FLAG.S | FLAG.Z | FLAG.PV)) | (this.a & 0x28) | (c ? 0x10 : 0) | (c ? 0 : 0x01); return 4; }
       case 0xc0: case 0xc8: case 0xd0: case 0xd8: case 0xe0: case 0xe8: case 0xf0: case 0xf8:
         if (this.cond((op >> 3) & 7)) { this.pc = this.pop16(); return 11; } return 5;
       case 0xc9: case 0xd9: if (op === 0xc9) { this.pc = this.pop16(); return 10; } else { const t = this.b; this.b = this.b2; this.b2 = t; const t2 = this.c; this.c = this.c2; this.c2 = t2; const t3 = this.d; this.d = this.d2; this.d2 = t3; const t4 = this.e; this.e = this.e2; this.e2 = t4; const t5 = this.h; this.h = this.h2; this.h2 = t5; const t6 = this.l; this.l = this.l2; this.l2 = t6; return 4; }
@@ -621,8 +672,30 @@ export class Z80 {
     }
     return 0;
   }
-  nmi() { this.nmiPending = true; }
+  // /NMI is edge-triggered: only a high-to-low transition (line released,
+  // then asserted) sets nmiPending. Holding the line low does not queue a
+  // second NMI, even after the first one has been accepted.
+  setNmi(asserted) {
+    asserted = !!asserted;
+    if (asserted && !this.nmiLine) this.nmiPending = true;
+    this.nmiLine = asserted;
+  }
+  nmi() { this.setNmi(true); }
+  releaseNmi() { this.setNmi(false); }
   setIrq(line) { this.irqLine = !!line; }
+
+  // Finish one instruction: leftover T-states become an internal (INT) cycle;
+  // contention wait states added to bus cycles increase the returned total.
+  finishCycles(nominal) {
+    let nominalBus = 0;
+    for (const e of this.lastMCycles) nominalBus += e.tStates - (e.contention || 0);
+    const rem = nominal - nominalBus;
+    if (rem > 0) this.lastMCycles.push({ kind: 'INT', addr: 0, tStates: rem });
+    this._recording = false;
+    const total = nominal + this.lastContention;
+    this.cycles += total;
+    return total;
+  }
 
   // Interrupts are sampled at an instruction boundary before the next opcode
   // fetch (real Z80 timing). EI enables interrupts only after the instruction
@@ -630,9 +703,14 @@ export class Z80 {
   // 4 T-states; an accepted interrupt takes 11 (NMI) / 13 (IRQ) / 19 (IM2)
   // without an extra HALT NOP cycle.
   step() {
+    this.lastMCycles = [];
+    this.lastContention = 0;
+    this._recording = true;
     const ic = this.acceptInterrupt();
-    if (ic) { this.cycles += ic; return ic; }
+    if (ic) return this.finishCycles(ic);
     if (this.halted) {
+      this._recording = false;
+      this.lastMCycles.push({ kind: 'INT', addr: 0, tStates: 4 });
       this.cycles += 4;
       return 4;
     }
@@ -648,8 +726,7 @@ export class Z80 {
       this.eiDelay = false;
       this.iff1 = true; this.iff2 = true;
     }
-    this.cycles += cycles;
-    return cycles;
+    return this.finishCycles(cycles);
   }
 }
 

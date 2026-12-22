@@ -62,11 +62,11 @@ test('Z80: 8-bit ALU flags', () => {
 
   r = op([0x90], (e) => { e.cpu.a = 0x10; e.cpu.b = 0x01; }); // SUB B
   assert.equal(r.cpu.a, 0x0f);
-  assert.equal(r.cpu.f, FLAG.H | FLAG.N);
+  assert.equal(r.cpu.f, FLAG.H | FLAG.N | FLAG.X);
 
   r = op([0x98], (e) => { e.cpu.a = 0x00; e.cpu.b = 0x00; e.cpu.f = FLAG.C; }); // SBC A,B
   assert.equal(r.cpu.a, 0xff);
-  assert.equal(r.cpu.f, FLAG.S | FLAG.H | FLAG.N | FLAG.C);
+  assert.equal(r.cpu.f, FLAG.S | FLAG.H | FLAG.N | FLAG.C | FLAG.X | FLAG.Y);
 
   r = op([0xb8], (e) => { e.cpu.a = 0x80; e.cpu.b = 0x80; }); // CP B
   assert.equal(r.cpu.a, 0x80);
@@ -102,7 +102,7 @@ test('Z80: INC/DEC, DAA, CPL, SCF, CCF', () => {
 
   r = op([0x3d], (e) => { e.cpu.a = 0x80; e.cpu.f = 0; }); // DEC A
   assert.equal(r.cpu.a, 0x7f);
-  assert.equal(r.cpu.f, FLAG.H | FLAG.PV | FLAG.N);
+  assert.equal(r.cpu.f, FLAG.H | FLAG.PV | FLAG.N | FLAG.X | FLAG.Y);
 
   r = op([0x34], (e) => { e.cpu.h = 0x20; e.cpu.l = 0x00; e.mem[0x2000] = 0x0f; e.cpu.f = FLAG.C; }); // INC (HL)
   assert.equal(r.mem[0x2000], 0x10);
@@ -122,7 +122,7 @@ test('Z80: INC/DEC, DAA, CPL, SCF, CCF', () => {
 
   r = op([0x2f], (e) => { e.cpu.a = 0x55; e.cpu.f = FLAG.Z | FLAG.C; }); // CPL
   assert.equal(r.cpu.a, 0xaa);
-  assert.equal(r.cpu.f, FLAG.Z | FLAG.C | FLAG.H | FLAG.N);
+  assert.equal(r.cpu.f, FLAG.Z | FLAG.C | FLAG.H | FLAG.N | FLAG.X | FLAG.Y);
 
   r = op([0x37], (e) => { e.cpu.f = FLAG.Z | FLAG.S; }); // SCF
   assert.equal(r.cpu.f, FLAG.Z | FLAG.S | FLAG.C);
@@ -144,7 +144,7 @@ test('Z80: 16-bit arithmetic, loads, exchange and stack', () => {
 
   r = op([0xed, 0x52], (e) => { e.cpu.h = 0; e.cpu.l = 0; e.cpu.d = 0; e.cpu.e = 1; }); // SBC HL,DE
   assert.equal((r.cpu.h << 8) | r.cpu.l, 0xffff);
-  assert.equal(r.cpu.f, FLAG.S | FLAG.H | FLAG.N | FLAG.C);
+  assert.equal(r.cpu.f, FLAG.S | FLAG.H | FLAG.N | FLAG.C | FLAG.X | FLAG.Y);
 
   r = op([0x23]); assert.equal(r.cycles, 6);
   r = op([0x2b], (e) => { e.cpu.h = 0; e.cpu.l = 0; });
@@ -440,7 +440,7 @@ test('Z80: ED I/O, block I/O, NEG, RRD/RLD, IM/LD I,R', () => {
   // NEG
   let r = op([0xed, 0x44], (e) => { e.cpu.a = 0x01; });
   assert.equal(r.cpu.a, 0xff);
-  assert.equal(r.cpu.f, FLAG.S | FLAG.H | FLAG.N | FLAG.C);
+  assert.equal(r.cpu.f, FLAG.S | FLAG.H | FLAG.N | FLAG.C | FLAG.X | FLAG.Y);
   assert.equal(r.cycles, 8);
   r = op([0xed, 0x44], (e) => { e.cpu.a = 0x00; });
   assert.equal(r.cpu.a, 0);
