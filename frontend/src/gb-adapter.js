@@ -1090,7 +1090,10 @@ export class GbAdapter {
     const snap = this.getDebugSnapshot();
     // MBC6 v5 blobs append a ~1 MiB flash tail to the cartridge block, so the
     // PPU/APU offsets shift by that amount for mapper 12 only.
-    const gfx = parsePgb5Graphics(this._readStateBlob(), { mapperId: snap.mapper.id === 'mbc6' ? 12 : 0 });
+    const gfx = parsePgb5Graphics(this._readStateBlob(), {
+      mapperId: snap.mapper.id === 'mbc6' ? 12 : 0,
+      mbc5Rumble: snap.mapper.id === 'mbc5' && snap.header.rumble,
+    });
     // The PPU state is authoritative: a CGB ROM loaded under the 'gb' descriptor is still CGB.
     gfx.system = gfx.cgb ? 'gbc' : 'gb';
     gfx.serial.linked = this.serialLinked;
@@ -1216,7 +1219,8 @@ const PGB_MAGIC = 0x31424750; // "PGB1"
 const GB_STATE_VERSION = 5;
 const PGB5_PPU_BASE = 847; // 16 header + 811 cart + 20 CPU; + cartridge RAM size
 const PGB5_MBC6_EXTRA = 1049108; // round-10 MBC6 cart tail (11 + 4 + 1 + 128 + 128 + 256 + 4 + 1048576)
-const PGB5_PPU_SIZE = 132226; // serialized PPU fields + VRAM/OAM/palette/framebuffer/SGB shades/DMG colours
+const PGB5_MBC5_RUMBLE_EXTRA = 1; // round-15 explicit MBC5 rumble motor byte on rumble carts
+const PGB5_PPU_SIZE = 132229; // serialized PPU fields + VRAM/OAM/palette/framebuffer/SGB shades/DMG colours (round 16: +3 WY/WX glitch latches)
 // Game Boy Camera registers/capture in the cartridge block (round 9).
 const PGB5_CAMERA_REGS = 704; // cam_regs[0x36], cam_latched[0x36], busy, paused, remaining, total, rejections, lastRejected
 // PPU block offsets (relative to PPU base): 16 header bytes (cgb, compat,
@@ -1313,7 +1317,7 @@ export function migrateGbV5StateBlob(bytes, { mapperId = 0 } = {}) {
 
 /** Parse the PPU, APU/audio, serial and DMA/boot blocks of a PGB5 blob.
  * `mapperId` 12 (MBC6) skips the round-10 MBC6 flash tail in the cart block. */
-export function parsePgb5Graphics(bytes, { mapperId = 0 } = {}) {
+export function parsePgb5Graphics(bytes, { mapperId = 0, mbc5Rumble = false } = {}) {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('PGB5 state must be a Uint8Array');
   if (bytes.length < 24) throw new Error('PGB5 state is too small');
   if (pgbU32(bytes, 0) !== PGB_MAGIC) throw new Error('not a PolyCore GB save state');
@@ -1322,7 +1326,7 @@ export function parsePgb5Graphics(bytes, { mapperId = 0 } = {}) {
     throw new Error(`unsupported GB save-state version ${version} (current version ${GB_STATE_VERSION})`);
   }
   const ramSize = pgbU32(bytes, 12);
-  const base = PGB5_PPU_BASE + ramSize + (mapperId === 12 ? PGB5_MBC6_EXTRA : 0);
+  const base = PGB5_PPU_BASE + ramSize + (mapperId === 12 ? PGB5_MBC6_EXTRA : 0) + (mbc5Rumble ? PGB5_MBC5_RUMBLE_EXTRA : 0);
   const ppuEnd = base + PGB5_PPU_SIZE;
   if (bytes.length < ppuEnd) throw new Error('PGB5 state is truncated');
 

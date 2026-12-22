@@ -1071,39 +1071,40 @@ GB_TEST(system_oam_dma_bus_conflict) {
     gb.write(0xFF80, 0x11);
 
     gb.write(0xFF46, 0xC2);  // start DMA (1 M-cycle startup delay)
-    gb.tick();               // delay consumed; first byte transfer next
-    // OAM DMA conflicts only with VRAM and OAM accesses; ROM, WRAM, IO,
-    // HRAM and IE remain accessible.
-    CHECK_EQ(int(gb.read(0xC200)), 0x00);
-    CHECK_EQ(int(gb.read(0x0100)), int(rom[0x0100]));
-    CHECK_EQ(int(gb.read(0xFF46)), 0xC2);
-    CHECK_EQ(int(gb.read(0x8000)), 0xFF);  // VRAM conflict
-    CHECK_EQ(int(gb.read(0xFE00)), 0xFF);  // OAM conflict
+    gb.tick();               // delay consumed; transfer owns the bus now
+    // DMG with a WRAM source: only HRAM and FF46 stay accessible; ROM,
+    // WRAM, VRAM, OAM and the other IO/IE addresses conflict.
+    CHECK_EQ(int(gb.read(0xC200)), 0xFF);
+    CHECK_EQ(int(gb.read(0x0100)), 0xFF);
+    CHECK_EQ(int(gb.read(0xFE00)), 0xFF);
+    CHECK_EQ(int(gb.read(0x8000)), 0xFF);
+    CHECK_EQ(int(gb.read(0xFFFF)), 0xFF);
+    CHECK_EQ(int(gb.read(0xFF47)), 0xFF);
+    CHECK_EQ(int(gb.read(0xFF46)), 0xC2);  // FF46 readback works
     gb.write(0x8000, 0x55);   // VRAM write ignored
     gb.write(0xFE05, 0x66);   // OAM write ignored
-    gb.write(0xC300, 0x99);   // WRAM write works
-    gb.write(0xFF47, 0x00);   // IO write works
-    CHECK_EQ(int(gb.read(0xC300)), 0x99);
-    CHECK_EQ(int(gb.read(0xFF47)), 0x00);
-    // HRAM and IE stay accessible.
-    gb.write(0xFF80, 0x77);
+    gb.write(0xC300, 0x99);   // WRAM write ignored
+    gb.write(0xFF47, 0x00);   // IO write ignored
+    gb.write(0xFFFF, 0x1F);   // IE write ignored
+    gb.write(0xFF80, 0x77);   // HRAM stays accessible
+    gb.write(0xFF90, 0x88);
     CHECK_EQ(int(gb.read(0xFF80)), 0x77);
-    gb.write(0xFFFF, 0x1F);
-    CHECK_EQ(int(gb.read(0xFFFF)), 0x1F);
+    CHECK_EQ(int(gb.read(0xFF90)), 0x88);
 
     // The DMA engine still reads its source correctly (bypasses the conflict).
     for (int i = 0; i < 160; ++i) gb.tick();
-    CHECK(gb.read(0xFFFF) == 0x1F);
+    CHECK(!gb.oam_dma_active());
     CHECK_EQ(int(gb.ppu().read_oam(0x0000)), 0x00);
     CHECK_EQ(int(gb.ppu().read_oam(0x0001)), 0x01);
     CHECK_EQ(int(gb.ppu().read_oam(0x0005)), 0x05);  // dropped write FE05 did not land
     CHECK_EQ(int(gb.ppu().read_oam(0x009F)), 0x9F);
-    // Access is back; dropped VRAM write did not land, WRAM/IO writes did.
+    // Access is back; dropped writes did not land.
     CHECK_EQ(int(gb.read(0x8000)), 0x00);
     CHECK_EQ(int(gb.read(0xC200)), 0x00);
     CHECK_EQ(int(gb.read(0xC201)), 0x01);
-    CHECK_EQ(int(gb.read(0xC300)), 0x99);
-    CHECK_EQ(int(gb.read(0xFF47)), 0x00);
+    CHECK_EQ(int(gb.read(0xC300)), 0x55);
+    CHECK_EQ(int(gb.read(0xFF47)), 0xFC);  // post-boot BGP stayed unchanged
+    CHECK_EQ(int(gb.read(0xFFFF)), 0x00);
 }
 
 GB_TEST(system_oam_dma_microtiming) {
@@ -1124,22 +1125,27 @@ GB_TEST(system_oam_dma_microtiming) {
     // startup delay and no byte has been copied yet.
     CHECK_EQ(int(gb.ppu().read_oam(0x0000)), 0x00);
     CHECK_EQ(int(gb.read(0x8000)), 0x11);
+    CHECK(!gb.oam_dma_active());
     gb.tick();  // startup M-cycle ends; still no byte copied
     CHECK_EQ(int(gb.ppu().read_oam(0x0000)), 0x00);
+    CHECK(gb.oam_dma_active());
     CHECK_EQ(int(gb.read(0x8000)), 0xFF);  // conflict is now active
     gb.tick();  // first byte (index 0) copied
     CHECK_EQ(int(gb.ppu().read_oam(0x0000)), 0xAB);
     CHECK_EQ(int(gb.ppu().read_oam(0x0001)), 0x00);
-    gb.write(0xC201, 0xAA);  // WRAM is accessible and DMA reads it live
-    gb.tick();  // index 1 reads the modified source byte
-    CHECK_EQ(int(gb.ppu().read_oam(0x0001)), 0xAA);
+    gb.write(0xC201, 0xAA);  // WRAM is on the DMA bus: write ignored
+    CHECK_EQ(int(gb.read(0xC201)), 0xFF);
+    gb.tick();  // index 1 still reads the original source byte
+    CHECK_EQ(int(gb.ppu().read_oam(0x0001)), 0xCD);
     for (int i = 0; i < 158; ++i) gb.tick();
+    CHECK(!gb.oam_dma_active());
     CHECK_EQ(int(gb.ppu().read_oam(0x0000)), 0xAB);
-    CHECK_EQ(int(gb.ppu().read_oam(0x0001)), 0xAA);
+    CHECK_EQ(int(gb.ppu().read_oam(0x0001)), 0xCD);
     CHECK_EQ(int(gb.ppu().read_oam(0x0002)), 0x02);
     CHECK_EQ(int(gb.ppu().read_oam(0x009F)), 0x9F);
     CHECK_EQ(int(gb.ppu().read_oam(0x0005)), 0x05);
     CHECK_EQ(int(gb.read(0x8000)), 0x11);  // no conflict after completion
+    CHECK_EQ(int(gb.read(0xC201)), 0xCD);  // ignored write never landed
 }
 
 // ---------------------------------------------------------------------------

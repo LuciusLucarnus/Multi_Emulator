@@ -178,20 +178,27 @@ GB_TEST(cart_type_and_size_mapping) {
     CHECK(!cart.load(std::vector<uint8_t>(0x100, 0x00), &err));
     CHECK(!err.empty());
 
-    // RAM size codes on MBC5 (all valid: none, 2, 8, 32, 128, 64 KiB);
-    // code 0 with a RAM-capable type falls back to 8 KiB.
-    const size_t expected_ram[] = {8192, 2048, 8192, 32768, 131072, 65536};
-    for (int code = 0; code <= 5; ++code) {
+    // RAM size codes on MBC5 (all valid: none, 2, 8, 32, 128, 64 KiB plus
+    // the non-standard 16 KiB code 0x06); code 0 with a RAM-capable type
+    // falls back to 8 KiB.
+    const size_t expected_ram[] = {8192, 2048, 8192, 32768, 131072, 65536, 16384};
+    for (int code = 0; code <= 6; ++code) {
         std::vector<uint8_t> rom = make_rom(32768, 0x1B, 0x00, 0x00, uint8_t(code), "RAMTEST");
         CHECK(cart.load(rom, &err));
         CHECK_EQ(cart.ram().size(), expected_ram[code]);
     }
 
-    // MBC1 supports at most 32 KiB RAM; codes 4/5 are rejected cleanly.
+    // MBC1 supports at most 32 KiB RAM; codes 4/5 are rejected cleanly,
+    // while 16 KiB (code 0x06) fits.
     for (int code = 0; code <= 3; ++code) {
         std::vector<uint8_t> rom = make_rom(32768, 0x03, 0x00, 0x00, uint8_t(code), "RAMTEST");
         CHECK(cart.load(rom, &err));
         CHECK_EQ(cart.ram().size(), expected_ram[code]);
+    }
+    {
+        std::vector<uint8_t> rom = make_rom(32768, 0x03, 0x00, 0x00, 0x06, "RAM16K");
+        CHECK(cart.load(rom, &err));
+        CHECK_EQ(cart.ram().size(), size_t(16384));
     }
     for (int code = 4; code <= 5; ++code) {
         CHECK(!cart.load(make_rom(32768, 0x03, 0x00, 0x00, uint8_t(code), "BIGRAM"), &err));
@@ -230,8 +237,8 @@ GB_TEST(cart_header_size_validation) {
         CHECK(!cart.loaded());
     }
 
-    // Invalid RAM size codes
-    for (uint8_t code : {uint8_t(0x06), uint8_t(0x07), uint8_t(0xFF)}) {
+    // Invalid RAM size codes (0x06 is the non-standard 16 KiB size)
+    for (uint8_t code : {uint8_t(0x07), uint8_t(0x08), uint8_t(0xFF)}) {
         CHECK(!cart.load(make_rom(32768, 0x03, 0x00, 0x00, code, "BADRAM"), &err));
         CHECK(err.find("invalid RAM size code") != std::string::npos);
         CHECK(!cart.loaded());

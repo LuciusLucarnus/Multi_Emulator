@@ -76,6 +76,7 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     fetch_pos_ = 0;
     sprite_fetch_count_ = 0;
     last_sprite_fetch_oam_ = 0xFF;
+    oam_dma_active_ = false;
     bg_fetcher_step_ = 0;
     bg_fetcher_timer_ = 2;
     bg_fetch_window_ = 0;
@@ -89,6 +90,9 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     bg_fetch_row_addr_ = 0;
     window_started_ = 0;
     window_line_counted_ = 0;
+    wy_triggered_ = 0;
+    window_wx_pending_ = 0;
+    bg_glitch_pixel_pending_ = 0;
     pixel_x_ = 0;
     first_pixel_dot_ = int16_t(kMode2End + 12);
     stall_dots_ = 0;
@@ -282,6 +286,7 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
                 window_line_ = 0;
                 render_win_line_ = 0;
                 reset_oam_scan();
+                wy_triggered_ = (wy_ == 0) ? 1 : 0;
                 mode_ = 2;
                 update_stat_irq();
             }
@@ -302,9 +307,14 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
         case 0x4A:
             wy_ = value;
             break;
-        case 0x4B:
+        case 0x4B: {
+            const uint8_t old_wx = wx_;
             wx_ = value;
+            if (lcd_enabled() && mode_ == 3 && window_started_ && value != old_wx) {
+                window_wx_pending_ = 1;
+            }
             break;
+        }
         case 0x4F:
             if (cgb_) vbk_ = uint8_t(value & 1);
             break;
@@ -434,6 +444,8 @@ void PPU::reset_oam_scan() {
     win_fetch_offset_ = 0;
     window_started_ = 0;
     window_line_counted_ = 0;
+    window_wx_pending_ = 0;
+    bg_glitch_pixel_pending_ = 0;
     pixel_x_ = 0;
     first_pixel_dot_ = int16_t(kMode2End + 12);
     stall_dots_ = 0;
@@ -448,12 +460,20 @@ void PPU::reset_oam_scan() {
     for (auto& p : obj_fifo_) p = ObjPixel{};
 }
 
+void PPU::latch_wy_condition() {
+    if (line_ < kHeight && wy_ == uint8_t(line_)) wy_triggered_ = 1;
+}
+
 void PPU::start_lcd() {
     line_ = 0;
     dot_ = 0;
     window_line_ = 0;
     render_win_line_ = 0;
     reset_oam_scan();
+    wy_triggered_ = 0;
+    latch_wy_condition();
+    frame_complete_ = 0;
+    mode0_event_ = 0;
     mode_ = 2;
     lcd_first_frame_ = 1;
     lcd_off_held_ = 0;
@@ -461,6 +481,9 @@ void PPU::start_lcd() {
     lcd_off_dots_ = 0;
     dmg_render_glitch_ = dmg_off_midframe_;
     dmg_off_midframe_ = 0;
+    // First frame after LCD-on starts from a clean picture: no pixels from
+    // before the LCD-off survive in the panel or the pipeline.
+    blank_framebuffer();
     update_stat_irq();
 }
 
@@ -469,6 +492,9 @@ void PPU::stop_lcd() {
     dot_ = 0;
     window_line_ = 0;
     render_win_line_ = 0;
+    wy_triggered_ = 0;
+    window_wx_pending_ = 0;
+    bg_glitch_pixel_pending_ = 0;
     reset_oam_scan();
     mode_ = 0;
     stat_line_ = 0;
@@ -516,6 +542,7 @@ void PPU::advance_line() {
         line_ = kHeight;
         window_line_ = 0;
         render_win_line_ = 0;
+        wy_triggered_ = 0;
         reset_oam_scan();
         set_mode(1);
         if (lcd_first_frame_) {
@@ -530,12 +557,14 @@ void PPU::advance_line() {
     } else if (line_ < kHeight) {
         ++line_;
         reset_oam_scan();
+        latch_wy_condition();
         set_mode(2);
     } else {
         ++line_;
         if (line_ > 153) {
             line_ = 0;
             reset_oam_scan();
+            latch_wy_condition();
             set_mode(2);
         } else {
             // VBlank lines 145-153 also compare LY with LYC (e.g. LYC=153,
@@ -550,6 +579,9 @@ void PPU::scan_oam_to(int target_dot) {
     while (scan_index_ < 40 && int(scan_index_) * 2 + 2 <= target_dot) {
         const int i = scan_index_++;
         if (scan_count_ >= 10) continue;
+        // OAM DMA outranks the PPU: OAM reads return $FF, which makes every
+        // scanned object appear off-screen while the transfer is active.
+        if (oam_dma_active_) continue;
         const int top = int(oam_[i * 4]) - 16;
         if (line_ >= top && line_ < top + h) {
             const int slot = scan_count_++;
@@ -602,6 +634,8 @@ void PPU::begin_mode3() {
     last_sprite_fetch_oam_ = 0xFF;
     window_started_ = 0;
     window_line_counted_ = 0;
+    window_wx_pending_ = 0;
+    bg_glitch_pixel_pending_ = 0;
     render_win_line_ = window_line_;
     pixel_x_ = 0;
     stall_dots_ = 0;
@@ -707,9 +741,11 @@ void PPU::start_sprite_fetch(int slot) {
     const int sprite_height = (lcdc_ & 0x04) ? 16 : 8;
     const int sy = int(o[0]) - 16;
     int row = line_ - sy;
-    const uint8_t attr = o[3];
+    // OAM DMA makes the mode-3 OAM reads return $FF: sprites already found
+    // in mode 2 keep their position, but tile index and attributes corrupt.
+    const uint8_t attr = oam_dma_active_ ? 0xFF : o[3];
     if (attr & 0x40) row = sprite_height - 1 - row;
-    uint8_t tile_index = o[2];
+    uint8_t tile_index = oam_dma_active_ ? 0xFF : o[2];
     if (sprite_height == 16) {
         tile_index = uint8_t((tile_index & 0xFE) | (row >= 8 ? 1 : 0));
     }
@@ -889,11 +925,14 @@ void PPU::step_mode3_dot() {
     const int target = int(first_pixel_dot_) + int(pixel_x_);
     if (int(dot_) <= target) return;
 
-    // Window start: once per scanline, costs a 6-dot fetch penalty. The
-    // window line counter only advances when the first window pixel is
-    // actually emitted (a WX >= 167 never starts the window at all).
-    if (!window_started_ && (lcdc_ & 0x20) != 0 && line_ >= int(wy_) &&
-        (int(pixel_x_) + 7) >= int(wx_)) {
+    // Window start: once per scanline after the WY==LY condition latched at
+    // the start of a line, at X = WX-7 (WX 0..7 all start at X=0). A WX
+    // changed backwards past its trigger point misses the window until the
+    // next line; it does not start late. Sprite fetches already in flight are
+    // kept (OBJ FIFO untouched) and happen before the next pixel is emitted.
+    const bool wx_at_trigger = (int(pixel_x_) + 7 == int(wx_)) ||
+                               (pixel_x_ == 0 && wx_ <= 7);
+    if (!window_started_ && (lcdc_ & 0x20) != 0 && wy_triggered_ && wx_at_trigger) {
         window_started_ = 1;
         window_line_counted_ = 0;
         bg_fifo_head_ = 0;
@@ -902,6 +941,15 @@ void PPU::step_mode3_dot() {
         init_bg_fetcher(true);
         stall_dots_ = 6;
         return;
+    }
+
+    // Mid-scanline WX change after the window started: when the new WX
+    // reaches its trigger position, hardware inserts one BG colour-0 pixel
+    // (lowest priority) without popping the BG FIFO, shifting the rest of
+    // the line one pixel to the right. The OBJ FIFO is popped normally.
+    if (window_started_ && window_wx_pending_ && wx_at_trigger) {
+        bg_glitch_pixel_pending_ = 1;
+        window_wx_pending_ = 0;
     }
 
     // Sprite fetches: sorted by X (ties by OAM index), 6-dot fetch penalty.
@@ -920,8 +968,16 @@ void PPU::step_mode3_dot() {
     }
 
     if (bg_fifo_count_ == 0) return;
-    BgPixel bg = bg_fifo_[bg_fifo_head_];
-    pop_bg();
+    BgPixel bg;
+    bool glitch_pixel = false;
+    if (bg_glitch_pixel_pending_) {
+        bg_glitch_pixel_pending_ = 0;
+        bg = BgPixel{0, 0, 0};
+        glitch_pixel = true;
+    } else {
+        bg = bg_fifo_[bg_fifo_head_];
+        pop_bg();
+    }
     ObjPixel obj;
     if (obj_fifo_count_ > 0) {
         obj = obj_fifo_[0];
@@ -929,7 +985,8 @@ void PPU::step_mode3_dot() {
     } else {
         obj = ObjPixel{};
     }
-    if (window_started_ && !window_line_counted_ && bg_fetch_window_) {
+    if (!glitch_pixel && window_started_ && !window_line_counted_ &&
+        bg_fetch_window_) {
         window_line_counted_ = 1;
         window_line_ = uint8_t(window_line_ + 1);
     }
@@ -1012,7 +1069,7 @@ void PPU::tick(int dots) {
     }
 }
 
-void PPU::serialize(StateIO& s) {
+void PPU::serialize(StateIO& s, bool legacy_round16) {
     s.boolean(cgb_);
     s.boolean(compat_);
     s.value(lcdc_);
@@ -1094,6 +1151,19 @@ void PPU::serialize(StateIO& s) {
     s.raw(framebuffer_, sizeof(framebuffer_));
     s.raw(sgb_shade_, sizeof(sgb_shade_));
     s.raw(dmg_colors_, sizeof(dmg_colors_));
+
+    // Round 16: latched WY condition and WX-glitch pixel pipeline state.
+    if (legacy_round16) {
+        if (s.reading()) {
+            wy_triggered_ = (line_ < kHeight && line_ >= int(wy_)) ? 1 : 0;
+            window_wx_pending_ = 0;
+            bg_glitch_pixel_pending_ = 0;
+        }
+    } else {
+        s.value(wy_triggered_);
+        s.value(window_wx_pending_);
+        s.value(bg_glitch_pixel_pending_);
+    }
 }
 
 void PPU::deserialize_legacy(StateIO& s, int layout) {
@@ -1246,6 +1316,9 @@ void PPU::deserialize_legacy(StateIO& s, int layout) {
         std::memset(sgb_shade_, 0, sizeof(sgb_shade_));
     }
     s.raw(dmg_colors_, sizeof(dmg_colors_));
+    wy_triggered_ = (line_ < kHeight && line_ >= int(wy_)) ? 1 : 0;
+    window_wx_pending_ = 0;
+    bg_glitch_pixel_pending_ = 0;
 }
 
 }  // namespace polycore::gb

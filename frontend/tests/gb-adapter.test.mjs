@@ -2129,15 +2129,18 @@ test('round 8 SGB: boot-ROM handshake, packets, palettes/attributes and frame', 
   assert.equal(rawLoadState(core, blob), 1);
   rawWasm._gb_destroy(core);
 
-  // Without a boot ROM the SGB handshake never completes.
+  // Without a boot ROM an explicit gb_set_sgb(1) enables SGB directly and
+  // accepts commands without the header handshake (round 16).
   const noBoot = rawWasm._gb_create() >>> 0;
   assert.equal(rawWasm._gb_set_sgb(noBoot, 1), 1);
   rawLoadRomInto(noBoot, ROMS.sgb);
+  assert.equal(rawWasm._gb_sgb_active(noBoot), 1);
   rawRunFrame(noBoot);
   rawRunFrame(noBoot);
   rawRunFrame(noBoot);
-  assert.equal(rawWasm._gb_sgb_active(noBoot), 0);
-  assert.equal(rawWasm._gb_sgb_command_count(noBoot), 0);
+  assert.equal(rawWasm._gb_sgb_active(noBoot), 1);
+  assert.equal(rawWasm._gb_sgb_command_count(noBoot), 9);
+  assert.equal(rawWasm._gb_sgb_last_command(noBoot), 0x17);
   rawWasm._gb_destroy(noBoot);
 });
 
@@ -2833,7 +2836,7 @@ test('round 13: CGB PCM12/PCM34 taps, audible output level and round-12 v5 state
   };
   const readU32 = (bytes, off) => (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)) >>> 0;
   const ramSize = readU32(current, 12);
-  const apuBase = 847 + ramSize + 132226;
+  const apuBase = 847 + ramSize + 132229;
   const oldBlob = stripToRound12(current, apuBase);
   assert.equal(parsePgb5Graphics(oldBlob).apuLayout, 'round12', 'old v5 guest layout is recognised');
   assert.equal(parsePgb5Graphics(oldBlob).serial.linked, false);
@@ -2865,7 +2868,7 @@ test('round 13: CGB PCM12/PCM34 taps, audible output level and round-12 v5 state
   const mbc6State = mbc6.saveState();
   const mbc6Current = base64ToBytes(mbc6State.state);
   const mbc6Ram = readU32(mbc6Current, 12);
-  const mbc6Apu = 847 + mbc6Ram + 1049108 + 132226;
+  const mbc6Apu = 847 + mbc6Ram + 1049108 + 132229;
   const mbc6Old = stripToRound12(mbc6Current, mbc6Apu);
   assert.equal(parsePgb5Graphics(mbc6Old, { mapperId: 12 }).apuLayout, 'round12');
   assert.equal(migrateGbV5StateBlob(mbc6Old).length, mbc6Current.length);

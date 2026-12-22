@@ -136,12 +136,17 @@ void Rtc::persist_import(uint32_t seconds, uint8_t flags, uint32_t saved_host) {
 }
 
 void Rtc::serialize(StateIO& s) {
+    // Capture elapsed host time into seconds_ before saving: a running RTC
+    // that was never latched/read must not lose the time since its last sync.
+    if (!s.reading()) sync();
     s.value(seconds_);
     s.value(halt_);
     s.value(carry_);
     s.array(latched_);
     if (s.reading() && s.ok()) {
-        // Resume counting from the saved time at load time.
+        // Resume counting from the saved time at load time: host time that
+        // passed between saving and loading is not counted, time after the
+        // load is (the usual save-state "continue running" semantics).
         base_host_ = host_now();
     }
 }
@@ -274,6 +279,7 @@ void Cartridge::reset_runtime() {
     banking_mode_ = 0;
     rom_bank_ = 1;
     ram_bank_ = 0;
+    mbc5_rumble_ = false;
     rtc_latch_prev_ = 0xFF;
     if (!ram_.empty()) std::fill(ram_.begin(), ram_.end(), 0);
 
@@ -392,7 +398,7 @@ void Cartridge::set_time_source(std::function<uint32_t()> source) {
 
 void Cartridge::unload() {
     loaded_ = false;
-    mbc1_multicart_ = false;
+    mbc1_multicart_ = Mbc1Multicart::None;
     mapper_ = Mapper::RomOnly;
     header_ = CartridgeHeader();
     header_offset_ = 0;
@@ -594,12 +600,13 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     rom_banks_ = banks;
     rom_.resize(rom_banks_ * 0x4000u, 0xFF);
 
-    // MBC1 multicart detection (BGB/SameBoy heuristic): 1 MiB MBC1 image with
-    // four 256 KiB slots; slots 0 and 1 must carry valid headers and the same
-    // 48-byte logo/signature (0x104-0x133); slots 2 and 3 either repeat that
-    // header or have an erased 0xFF header block. Mirrored overdumps are
-    // rejected.
-    mbc1_multicart_ = false;
+    // MBC1 multicart detection (BGB/SameBoy heuristic): 1 MiB MBC1 image.
+    // Variant 1 (MBC1M): four 256 KiB slots; slots 0 and 1 must carry valid
+    // headers and the same 48-byte logo/signature (0x104-0x133); slots 2 and
+    // 3 either repeat that header or have an erased 0xFF header block.
+    // Variant 2: two 512 KiB games with valid headers/logo at banks 0 and
+    // 0x20 (offsets 0 and 0x80000). Mirrored overdumps are rejected.
+    mbc1_multicart_ = Mbc1Multicart::None;
     if (mapper_ == Mapper::MBC1 && rom_banks_ == 64) {
         const uint8_t* base = rom_.data();
         bool has_logo_data = false;
@@ -635,7 +642,15 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
                         erased_header(3 * slot_bytes);
         bool mirrored = std::memcmp(base + 0x150, base + slot_bytes + 0x150,
                                     slot_bytes - 0x150) == 0;
-        if (slot0_1_ok && slot2_ok && slot3_ok && !mirrored) mbc1_multicart_ = true;
+        if (slot0_1_ok && slot2_ok && slot3_ok && !mirrored) {
+            mbc1_multicart_ = Mbc1Multicart::Four256K;
+        } else if (has_logo_data && header_valid(0) && header_valid(0x80000) &&
+                   same_logo(0x80000) && !mirrored &&
+                   std::memcmp(base, base + 0x80000, 0x80000) != 0) {
+            // Two distinct 512 KiB games with headers at banks 0 and 0x20;
+            // plain 2x/4x overdumps are rejected above.
+            mbc1_multicart_ = Mbc1Multicart::Two512K;
+        }
     }
 
     // External RAM size: validate RAM size code, apply MBC2's fixed 512-byte
@@ -648,6 +663,7 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
         case 0x03: declared_ram = 32 * 1024; break;
         case 0x04: declared_ram = 128 * 1024; break;
         case 0x05: declared_ram = 64 * 1024; break;
+        case 0x06: declared_ram = 16 * 1024; break;  // non-standard 16 KiB header
         default: {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "invalid RAM size code 0x%02X", header_.ram_size_code);
@@ -674,7 +690,8 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
             char buf[128];
             std::snprintf(buf, sizeof(buf), "RAM size %zu KiB exceeds %s maximum of %zu KiB",
                           ram_bytes / 1024u,
-                          mapper_ == Mapper::MBC1 && mbc1_multicart_ ? "MBC1 multicart"
+                          mapper_ == Mapper::MBC1 && mbc1_multicart_ != Mbc1Multicart::None
+                              ? "MBC1 multicart"
                                                                      : mapper_name(mapper_),
                           max_ram / 1024u);
             return fail(buf);
@@ -708,8 +725,9 @@ uint16_t Cartridge::map_low_bank() const {
         case Mapper::MBC1: {
             uint16_t bank = 0;
             if (banking_mode_) {
-                bank = mbc1_multicart_ ? uint16_t(uint16_t(bank2_) << 4)
-                                       : uint16_t(uint16_t(bank2_) << 5);
+                bank = mbc1_multicart_ == Mbc1Multicart::Four256K
+                           ? uint16_t(uint16_t(bank2_) << 4)
+                           : uint16_t(uint16_t(bank2_) << 5);
             }
             return mask_rom_bank(bank);
         }
@@ -744,12 +762,15 @@ uint16_t Cartridge::map_high_bank() const {
             bank = 1;
             break;
         case Mapper::MBC1: {
-            uint16_t b = mbc1_multicart_
+            uint16_t b = mbc1_multicart_ == Mbc1Multicart::Four256K
                              ? uint16_t((uint16_t(bank2_) << 4) | (bank1_ & 0x0F))
                              : uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
-            // 00 -> 01 translation still uses the full 5-bit BANK1 register,
-            // even on MBC1 multicarts (where bit 4 is not wired to the ROM).
-            if ((bank1_ & 0x1F) == 0) b |= 0x01;
+            // Bank 0 is never mapped in the high window: if the full 5-bit
+            // BANK1 register is 0 the effective bank is incremented. This
+            // applies in mode 0 and mode 1 and for all wiring variants
+            // (bank 0 of games $10/$20/$30 maps to $11/$21/$31 on MBC1M;
+            // bank 0 of the 512 KiB halves maps to $01/$21 on standard MBC1).
+            if ((bank1_ & 0x1F) == 0) b = uint16_t(b + 1);
             bank = b;
             break;
         }
@@ -1277,7 +1298,9 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             } else if (a < 0x6000) {
                 ram_bank_ = value;
             } else {
-                if (rtc_latch_prev_ == 0x00 && value == 0x01 && header_.has_rtc) {
+                // Latch on a 0 -> 1 transition of bit 0 (higher bits ignored).
+                if ((rtc_latch_prev_ & 0x01) == 0x00 && (value & 0x01) == 0x01 &&
+                    header_.has_rtc) {
                     rtc_.latch();
                 }
                 rtc_latch_prev_ = value;
@@ -1293,8 +1316,11 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             } else if (a < 0x6000) {
                 // Bit 3 is the rumble motor on rumble carts; ram_bank_selected()
                 // masks it out for those carts (and keeps all 4 bits otherwise).
+                // The motor output is kept in its own state field so save-states
+                // restore it explicitly instead of deriving it from ram_bank_.
                 const bool before = rumble_active();
                 ram_bank_ = uint8_t(value & 0x0F);
+                mbc5_rumble_ = header_.has_rumble && ((value & 0x08) != 0);
                 update_rumble(before);
             }
             // 0x6000-0x7FFF: unused on MBC5
@@ -2110,7 +2136,7 @@ bool Cartridge::import_save_ram(const std::vector<uint8_t>& data) {
 // Save-state serialization
 // ---------------------------------------------------------------------------
 
-void Cartridge::serialize(StateIO& s) {
+void Cartridge::serialize(StateIO& s, bool legacy_mbc5_rumble) {
     s.boolean(ram_enable_);
     s.value(bank1_);
     s.value(bank2_);
@@ -2284,6 +2310,18 @@ void Cartridge::serialize(StateIO& s) {
             s.vector(mbc6_flash_);
         }
     }
+
+    // Round 15: explicit MBC5 rumble motor state, appended only for MBC5
+    // rumble carts. Old v5 states (before this field) are loaded through the
+    // legacy_mbc5_rumble fallback, which derives the motor from ram_bank_
+    // bit 3 just like the previous core did.
+    if (mapper_ == Mapper::MBC5 && header_.has_rumble) {
+        if (legacy_mbc5_rumble) {
+            if (s.reading()) mbc5_rumble_ = (ram_bank_ & 0x08) != 0;
+        } else {
+            s.boolean(mbc5_rumble_);
+        }
+    }
 }
 
 void Cartridge::deserialize_legacy(StateIO& s, int layout) {
@@ -2294,6 +2332,8 @@ void Cartridge::deserialize_legacy(StateIO& s, int layout) {
     s.value(banking_mode_);
     s.value(rom_bank_);
     s.value(ram_bank_);
+    mbc5_rumble_ = header_.has_rumble && mapper_ == Mapper::MBC5 &&
+                   ((ram_bank_ & 0x08) != 0);
     s.value(rtc_latch_prev_);
     if (layout == 4) {
         s.boolean(mbc7_enable1_);

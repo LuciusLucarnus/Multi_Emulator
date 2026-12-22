@@ -6,15 +6,31 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `freebuff/gb-core`, Runde 14 (Runde-13-Punkte: CGB-PCM12/
-PCM34 als direkte Digital-Taps, DAC-Off mit kurzer 1024-Takt-Rampe statt
-Sprung auf 0, modellspezifischer Hochpass (DMG 0.999958 / CGB 0.998943) mit
-DC-Abfall und Box-Filter über exakte Basistakt-Fenster in Normal- und
-Doppeltempo; Serial mit konfigurierbarer Kabelverzögerung, gepufferten
-Taktflanken vor dem Arming, 3-/4-Kern-Ring und CGB-Schnelltakt mit
-DMG-Partner nach Pan Docs (262144 Hz läuft, 524288 Hz im Doppeltempo über
-der 500-kHz-Grenze); CGB-Doppeltempo-Echo-ROMs
-`link_echo_cgb_master.gb`/`link_echo_cgb_slave.gb`).
+Stand: Branch `freebuff/gb-core`, Runde 16 (Runde-15-Punkte: OAM-DMA-
+Busmodell, CPU-/Joypad-Randfälle, MBC3-RTC, MBC5-Rumble). Runde 16 brachte
+PPU-Randfälle (FIFO-nahes Umschalten Sprites→Fenster mid-scanline, WY-Latch,
+WX-Änderungen/Retrigger, Fenster-Innenzähler pro sichtbarer Zeile, LCD-
+Off/On ohne Altlasten, VRAM/OAM-Zugriff bei LCD-Off), den vollständigen SGB-
+Befehlssatz `$00`–`$19` inkl. Paletten-/Attributdateien, Border-Übertragung,
+vier SGB-Sound-Einheiten als zusätzliche Audiomischquelle und Multiplayer-
+Befehlen, MBC1-Multicart mit zwei 512-KiB-Bänken und Bank-0-Abbildung in
+allen vier Modes, RAM-Header-Größen 2/8/16/32/128 KiB inkl. falsch
+deklarierter Größen sowie die neuen ROMs `sgb_round16_test.gb`,
+`ppu_round16_test.gb`, `mbc1_2x512_test.gb` und `ram16_test.gb`. Runde 15 brachte das
+hardwaregetreue OAM-DMA-Busmodell (DMG: VRAM-Quelle sperrt nur VRAM/OAM,
+sonst sind außer HRAM und `$FF46` alle Bereiche gesperrt; CGB: getrennte
+Busse für Cartridge, VRAM und WRAM; OAM-Ziel immer gesperrt; PPU liest
+während DMA `$FF` und überspringt/verfälscht Sprites; CPU-Write mit exakt
+1 Setup- plus 160 Transfer-M-Cycles; Abbruch/Neustart per `$FF46`; parallele
+HDMA-/OAM-DMA-Transfers), CPU-Randfälle (HALT-Bug mit offenem IE, STOP als
+Low-Power-Halt inkl. DIV-Reset und Joypad-Wake, Interrupt-Latenz exakt
+5 M-Cycles, EI-Verzögerung inkl. EI;HALT und doppelte IRQs pro Flanke),
+Joypad-Randfälle (alle vier Richtungen und Tasten gleichzeitig, P1-Schreib-
+logik Bits 4/5, abgezogenes Kabel), MBC3-RTC (Latch auf Bit-0-Flanke,
+Halt-Bit, Tag-511-Überlauf, Save-State mit laufender Uhr und Nachlauf ab
+Laden), MBC5-Rumble mit eigenem Motorzustand im Save-State plus
+Legacy-v5-Fallback sowie die neuen ROMs `dma_corners_test.gb`,
+`cgb_dma_corners_test.gb` und `joypad_corners_test.gb`.
 Runde 14 brachte die Rückwärtskompatibilität von Save-State v5 zu Runde 12
 (fehlende DAC-Fade-Felder werden mit inaktivem Fade-Zustand belegt, Test mit
 eingefrorenem Runde-12-Blob `tests/fixtures/round12_v5_state.bin`),
@@ -74,7 +90,7 @@ systems/gb/
 │   ├── timer.hpp                DIV/TIMA/TMA/TAC
 │   ├── serial.hpp               Serial-Port (Link-Kabel: SB/SC, Takt, Host-Kopplung)
 │   ├── joypad.hpp               P1/JOYP + Joypad-IRQ, Wake-Edge
-│   ├── sgb.hpp                  Super-Game-Boy-Empfänger (P1-Pakete, Paletten, Attribute)
+│   ├── sgb.hpp                  Super-Game-Boy-Empfänger (P1-Pakete, Befehle $00–$19, Paletten, Attribute, Border, Sound)
 │   ├── cartridge.hpp            Header, ROM-only, MBC1/MBC1M, MBC2, MBC3 (+RTC), MBC5, MBC6, MBC7,
 │   │                            HuC1, HuC3, MMM01, TAMA5, Game Boy Camera
 │   └── state.hpp                binärer (De-)Serializer für Save-States
@@ -99,7 +115,9 @@ systems/gb/
     ├── test_round12.cpp         APU-Bausteine exakt, Amplituden-/LFSR-ROM, Link-Timing/-IRQ/-Echo-ROM
     ├── test_round13.cpp         PCM12/34, DAC-Fade/HPF/Box-Filter, Link-Delay/Buffer/Ring, CGB-Doppeltempo-Link
     ├── test_round14.cpp         Save-State-v5-Runde-12-Fixture, Timer-/PPU-Randfälle, HDMA-Neustart, HuC1/MBC7, neue ROMs
-    ├── test_round15.cpp         Runde-14-Exporte: gb_serial_connect_ring, gb_set_serial_cable_delay, gb_pcm
+    ├── test_round14_exports.cpp Runde-14-Exporte: gb_serial_connect_ring, gb_set_serial_cable_delay, gb_pcm
+    ├── test_round15.cpp         OAM-DMA-Bus/Timing/PPU/HDMA, CPU-/Joypad-Randfälle, RTC-/MBC5-Rumble-State, neue ROMs
+    ├── test_round16.cpp         PPU-Randfälle, SGB-Befehle $00–$19, MBC1-Varianten/Bank 0, RAM-Header, neue ROMs
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -110,23 +128,47 @@ systems/gb/
   M-Cycle, alle Flags (Z, N, H, C), DAA, 8-/16-Bit-Arithmetik, Sprünge,
   Aufrufe, Stapel, `LD HL, SP+e8`, `ADD SP, e8`.
 - Interrupts: IE/IF, IME, Priorität, Vektor `0x40 + 8*bit`, 20 T-Cycles
-  Ausführungszeit, `RETI`, `EI`-Verzögerung (greift nach dem Folgebefehl),
-  `EI; HALT`-Sonderfall, HALT-Bug, Aufwachen aus HALT mit IME=0.
+  (5 M-Cycles; IF-Bit wird am Ende des 5. M-Cycles quittiert), `RETI`,
+  `EI`-Verzögerung (greift nach dem Folgebefehl), `EI; HALT`-Sonderfall,
+  HALT-Bug bei IME=0 und offenem IE/IF, Aufwachen aus HALT mit IME=0.
+  STOP: auf DMG/inaktiviertem CGB ein Low-Power-Halt bis zur Joypad-Flanke
+  (DIV wird zurückgesetzt, Timer/Divider stehen; Interrupts werden im Halt
+  nicht angenommen, ein alter Wake-Edge wird verworfen), auf CGB mit
+  KEY1-Prepare die 2050-M-Cycle-Wartezeit; doppelte IRQ-Anforderungen auf
+  derselben Eingabe-Flanke werden nur einmal quittiert.
 - Undefinierte Opcodes sperren die CPU (Lock-Zustand, 1 M-Cycle pro Schritt).
 
 ### Speicher und IO
 - Vollständige Speicherkarte: ROM, VRAM (2 Bänke im CGB), externe RAM,
   WRAM (8 Bänke im CGB über SVBK, Echo-RAM), OAM, IO, HRAM, IE; OAM-Reads
   laufen im DMG-Mode-2-Quirk über den Korruptionspfad.
-- OAM-DMA (FF46): Die DMA startet nach dem aktuellen Buszugriff (1 M-Cycle
-  Startup-Verzögerung), danach 160 Bytes im Takt von 1 Byte pro M-Cycle an
-  der M-Cycle-Grenze (am Ende des jeweiligen CPU-Ticks).
-  Während der Übertragung (Delay vorbei, Bytes offen) besteht der
-  Buskonflikt nur für VRAM (0x8000–0x9FFF) und OAM (0xFE00–0xFEA0): CPU-
-  Lesezugriffe dorthin liefern 0xFF, Schreibzugriffe werden verworfen. ROM,
-  WRAM, IO, HRAM und IE bleiben zugänglich; die DMA liest ihre Quelle pro
-  Byte live (Änderungen am Quell-WRAM während der Übertragung wirken auf
-  noch nicht kopierte Bytes) und umgeht selbst die OAM-Sperren.
+- OAM-DMA (FF46): Die DMA startet nach dem aktuellen Buszugriff mit genau
+  1 Startup-M-Cycle und 160 Transfer-M-Cycles (1 Byte pro M-Cycle an der
+  M-Cycle-Grenze). Ein CPU-Write auf `$FF46` (z. B. per `LDH ($46),A`) hält
+  eine zusätzliche Setup-Runde zurück, sodass die Transferdauer nach der
+  Instruktion exakt 1 + 160 M-Cycles beträgt; ein Host-/Debug-Write nutzt
+  dieselbe 161-Tick-Grenze. Während der Übertragung (Delay vorbei, Bytes
+  offen) gilt das Busmodell von Pan Docs/GBCTR:
+  - Das OAM-Ziel (`$FE00–$FE9F`) ist immer gesperrt (Lesen 0xFF, Schreiben
+    verworfen).
+  - DMG ohne VRAM-Quelle: außer HRAM (`$FF80–$FFFE`) und `$FF46` ist der
+    gesamte Speicher- und IO-Bereich gesperrt; ROM, WRAM, VRAM, OAM und IO
+    liefern 0xFF, Schreibzugriffe werden verworfen. `$FF46` bleibt lesbar
+    und ein erneuter Write bricht den laufenden Transfer ab und startet
+    einen neuen (1 Setup + 160 M-Cycles).
+  - DMG mit VRAM-Quelle (`$80–$9F`): nur VRAM und OAM sind gesperrt; ROM,
+    WRAM und IO bleiben zugänglich.
+  - CGB (auch DMG-Kompatibilitätsmodus): Cartridge-Quellen (`$00–$7F` bzw.
+    `$A0–$BF`) sperren den Cartridge-Bus (`$0000–$7FFF`, `$A000–$BFFF`),
+    VRAM-Quellen sperren VRAM, WRAM-/Echo-Quellen (`$C0–$FF`) sperren
+    `$C000–$FDFF`; die jeweils anderen Busse und IO/HRAM bleiben nutzbar.
+  Die DMA liest ihre Quelle pro Byte (ohne den eigenen Buskonflikt zu
+  beachten) und schreibt OAM vorbei an den PPU-Sperren; bei aktivem DMA
+  liest die PPU OAM-Inhalte als `$FF`: Mode 2 überspringt alle Sprites,
+  Mode 3 verfälscht Tile-Index/Attribute bereits ausgewählter Sprites auf
+  `$FF`. OAM-DMA und HBlank-/GDMA-HDMA sind getrennte Engines und können
+  gleichzeitig laufen; ein Start mitten im HBlank verschiebt die
+  PPU-Zeitachse nicht.
 - CGB: KEY1 (FF4D) + STOP für den doppelten CPU-Takt (Details siehe
   CGB-Doppeltempo; PPU/APU laufen weiter im Basistakt), KEY0 (FF4C,
   Schreibzugriff akzeptiert; Kompatibilitätsmodus wird beim Reset aus
@@ -298,9 +340,12 @@ wird:
   OBJ-Pixel (Farbindex 0) werden übersprungen. 8x8/8x16, X-/Y-Flip, max. 10
   Sprites pro Zeile, OBJ-hinter-BG-Bit, Palette 0/1 (DMG) bzw. 8 Paletten
   (CGB); Fetch-Reihenfolge und -Zähler bleiben abfragbar.
-- Window: Start bei `pixel_x + 7 >= WX`, leert den BG-FIFO und kostet 6 Dots
-  Stall; WX ≥ 167 startet nie. Der Window-Zeilenzähler wird erst beim ersten
-  tatsächlich emittierten Window-Pixel erhöht, nicht schon beim Start.
+- Window: WY wird pro Zeile/Frame gelatcht; Start bei `pixel_x + 7 == WX`
+  (bei `WX <= 7` ab Pixel 0), leert den BG-FIFO und kostet 6 Dots Stall;
+  WX ≥ 167 startet nie. WX-Änderungen mitten in der Zeile können das Fenster
+  erneut auslösen (inkl. Glitch-Pixel). Der Window-Zeilenzähler folgt den
+  tatsächlich angezeigten Fensterzeilen und wird nicht schon beim Start
+  erhöht.
 - Mid-Scanline: Die FIFO-Pipeline emittiert Pixel dotgenau nacheinander;
   bereits gezeichnete Pixel werden nie neu gerendert. Wegen des Datenlatch
   wirken Schreibzugriffe auf SCX/SCY/WX/WY/LCDC/BGP/OBP/Paletten/OPRI/VRAM
@@ -326,7 +371,8 @@ wird:
 - LCD ein/aus: LCDC-Bit 7 mitten im Frame gestartet, beginnt ein neuer Frame
   bei Zeile 0/Mode 2; der erste Frame nach dem Einschalten wird beim VBlank
   weiß geschrieben (LCD-On-Blanking). Beim Ausschalten werden Mode 0/1 und STAT
-  zurückgesetzt, LY/Mode sind 0, VRAM/OAM sind frei, und die Frame-Länge ist
+  zurückgesetzt, LY/Mode sind 0, FIFO-/Fenster-/Sprite-Scan-Zustand werden
+  verworfen, VRAM/OAM sind frei, und die Frame-Länge ist
   weiterhin ein Nominal-Frame (70224 Dots). DMG: Ein Ausschalten mitten im
   Frame führt zu einem Glitch-Frame mit abwechselnden schwarzen Zeilen
   (`dmg_glitch_frame`); CGB/Compat halten das letzte Bild für 70224 Dots
@@ -530,11 +576,13 @@ wird:
   abgelehnt: sonstige unbekannte Typen.
 - Header-Validierung beim Laden: ROM-Größen aus dem Header-Code 0x00–0x08
   (32 KiB–8 MiB) und 0x52/0x53/0x54 (72/80/96 Bänke = 1,125/1,25/1,5 MiB,
-  nicht auf Zweierpotenz gerundet); RAM-Codes 0x00–0x05 (0/2/8/32/64/128 KiB).
-  Ungültige Codes, ROM- oder RAM-Größen über dem Mapper-Limit und RAM-Codes
-  außerhalb 0x00–0x05 werden mit klarer Fehlermeldung abgelehnt (Laden
-  schlägt fehl, der Core bleibt entladen); die Meldung nennt Code, Größe
-  und Mapper.
+  nicht auf Zweierpotenz gerundet); RAM-Codes 0x00–0x06 (0/2/8/16/32/64/128 KiB,
+  0x06 = 16 KiB). Falsch deklarierte Größen: RAM-fähige Typen mit Code 0x00
+  erhalten 8 KiB, Nicht-RAM-Typen ignorieren einen RAM-Code und legen keinen
+  RAM an, MBC2 hat immer die festen 512 Byte. Ungültige Codes, ROM- oder
+  RAM-Größen über dem Mapper-Limit und RAM-Codes außerhalb 0x00–0x06 werden
+  mit klarer Fehlermeldung abgelehnt (Laden schlägt fehl, der Core bleibt
+  entladen); die Meldung nennt Code, Größe und Mapper.
 - Mapper-Limits: ROM-only max. 32 KiB ROM/8 KiB RAM; MBC1 max. 2 MiB
   (128 Bänke)/32 KiB RAM, ab 1 MiB ROM nur 8 KiB RAM; MBC2 max. 256 KiB
   (16 Bänke) + fest 512 Byte RAM;   MBC3 max. 2 MiB/32 KiB RAM;   MBC5 max.
@@ -563,24 +611,33 @@ wird:
   Mode 0 hält RAM auf Bank 0. Bei 1–2-MiB-MBC1-Carts liegen die
   BANK2-Bits 5–6 am High-Fenster an und im Mode 1 mappt das Low-Fenster
   BANK2-Bänke; dafür sind nur 8 KiB RAM zulässig (mehr wird abgelehnt).
-- MBC1-Multicart (MBC1M): 1-MiB-Bild (64 Bänke) mit vier 256-KiB-Slots.
-  Erkennung: Slots 0 und 1 (Bänke 0 und 0x10) müssen eine gültige
-  Header-Checksumme und dieselben 48 Logo-/Signatur-Bytes (0x104–0x133)
-  tragen, die nicht komplett 0x00/0xFF sein dürfen; Slots 2 und 3 (Bänke
-  0x20/0x30) müssen entweder denselben gültigen Header oder einen komplett
-  auf 0xFF gelöschten Headerbereich 0x100–0x14F haben. Gespiegelte
-  Overdumps (Slot 1 byteidentisch zu Slot 0 ab 0x150) werden abgelehnt.
-  Nur bei bestandenem Check gilt MBC1M-Mapping: BANK1 nur 4 Bit, BANK2
-  auf Bits 4–5, die 00→01-Prüfung nutzt weiter die vollen 5 Bit,
-  Low-Fenster im Mode 1 nutzt BANK2<<4, max. 8 KiB RAM. Sonst bleibt es
-  beim normalen MBC1-Banking (BANK2 auf Bits 5–6).
-- MBC1-Multicart und 4-MBit-Modus sind nicht Teil des Save-States-Flags:
-  die Erkennung läuft beim Laden deterministisch aus dem ROM.
+- MBC1-Multicart: erkennt zwei Varianten im 1-MiB-Bild (64 Bänke).
+  MBC1M mit vier 256-KiB-Slots: Slots 0 und 1 (Bänke 0 und 0x10) müssen eine
+  gültige Header-Checksumme und dieselben 48 Logo-/Signatur-Bytes
+  (0x104–0x133) tragen, die nicht komplett 0x00/0xFF sein dürfen; Slots 2
+  und 3 (Bänke 0x20/0x30) müssen entweder denselben gültigen Header oder
+  einen komplett auf 0xFF gelöschten Headerbereich 0x100–0x14F haben.
+  Zwei-512-KiB-Variante: gültige Header/Logo in Bank 0 und Bank 0x20 sowie
+  unterschiedliche Low-Hälften ab 0x80000. Gespiegelte Overdumps werden in
+  beiden Fällen abgelehnt. `mbc1_multicart_variant()` /
+  `gb_mbc1_multicart_variant()` liefert 0/4/2 (aus/ vier 256 KiB/ zwei
+  512 KiB). MBC1M: BANK1 nur 4 Bit, BANK2 auf Bits 4–5, Low-Fenster im Mode 1
+  BANK2<<4, max. 8 KiB RAM; Zwei-512-KiB: Standard-MBC1-Banking (BANK1
+  5 Bit, BANK2 auf Bits 5–6), max. 8 KiB RAM. Die Bank-0-Regel (voller
+  5-Bit-BANK1 = 0 → effektive Bank +1) gilt in Mode 0 und Mode 1 und in
+  beiden Varianten; die Bank-0-Abbildung ist für alle vier Kombinationen
+  (Mode 0/1 × BANK2 0/1) geprüft. Sonst bleibt es beim normalen
+  MBC1-Banking.
+- MBC1-Multicart-Variante und 4-MBit-Modus sind nicht Teil des Save-State-
+  Flags: die Erkennung läuft beim Laden deterministisch aus dem ROM.
 - MBC3: 7-Bit-ROM-Bank (0 → 1), RAM-Bank 0–7 (maskiert) oder RTC-Register
-  0x08–0x0C, RAM/RTC-Enable, Latch über 0x00→0x01. RTC mit injizierbarer
-  Zeitquelle (Tests), Sekunden/Minuten/Stunden, 9-Bit-Tageszähler,
-  Halt-Bit, Carry-Bit und 512-Tage-Überlauf; Latch kopiert die Zeit in die
-  Leseregister, Schreiben setzt die Uhr.
+  0x08–0x0C, RAM/RTC-Enable, Latch auf der 0→1-Flanke von Bit 0 des
+  0x6000-Registers (andere Bits und ein wiederholtes 1 lösen nicht aus).
+  RTC mit injizierbarer Zeitquelle (Tests), Sekunden/Minuten/Stunden,
+  9-Bit-Tageszähler, Halt-Bit, Carry-Bit und 512-Tage-Überlauf (Tag 511 +
+  1 Tag → Tag 0 + Carry); Latch kopiert die Zeit in die Leseregister,
+  Schreiben setzt die Uhr. Save-States synchronisieren eine laufende Uhr
+  vor dem Speichern und zählen nach dem Laden ab dem Ladepunkt weiter.
 - MBC5: 9-Bit-ROM-Bank (0x2000–0x2FFF = Low 8 Bit, 0x3000–0x3FFF nur
   Bit 0 = Bit 8), Bank 0 im oberen Bereich erlaubt; Low-Fenster bleibt fest
   auf Bank 0; 4-Bit-RAM-Bank (0x4000–0x5FFF, maskiert auf vorhandene Bänke).
@@ -592,8 +649,12 @@ wird:
   Motorzustand, bei jedem Wechsel feuert ein optionaler Callback
   (`set_rumble_callback`, C-API `gb_set_rumble_callback` mit User-Pointer,
   WASM-Export). Bei Nicht-Rumble-Typen bleibt Bit 3 ein normales RAM-Bank-
-  Bit ohne Rumble. Der rohe 4-Bit-Wert steckt im Save-State (Version 5);
-  MBC7-Rumble ist im MBC7-Eintrag beschrieben.
+  Bit ohne Rumble. Der Motorzustand liegt in einem eigenen Feld
+  `mbc5_rumble_` und wird im Save-State (Version 5) für MBC5-Rumble-Carts
+  als zusätzliches Byte angehängt; alte v5-States ohne dieses Byte werden
+  über Bit 3 des gespeicherten RAM-Bankwerts geladen. Nach erfolgreichem
+  `load_state` meldet der Core den wiederhergestellten Motorzustand über
+  den Rumble-Callback. MBC7-Rumble ist im MBC7-Eintrag beschrieben.
 - MBC7 (Typ 0x22, komplett): 7-Bit-ROM-Bank (128 Bänke, Bank 0 erlaubt),
   16-Bank-Registerfenster A000–AFFF statt Cart-RAM (`ram_bytes = 0`),
   freigeschaltet nur wenn 0x0000 = 0x0A und 0x4000 Bit 6/3-Muster 0x40
@@ -724,42 +785,56 @@ wird:
 - Der SGB-Empfänger (`sgb.hpp/cpp`) beobachtet die P1-Schreibzugriffe der
   DMG-Hardware: JOYP-Select-Übergänge 1/2 senden Bits (LSB first) mit
   Stop-Bit und Reset-Puls (beide Leitungen low), 128 Bits = 16-Byte-Paket.
-- Erkennung nur über den Boot-ROM-Pfad: Während die DMG-Boot-ROM gemappt
-  ist, werden die Header-Pakete F1/F3/F5/F7/F9/FB (je 14 Inhaltsbytes plus
-  Checksumme = Summe der 14 Bytes) gesammelt. Das letzte Paket muss SGB-Flag
-  0x03 (Header 0x146) und Old-Licensee 0x33 (0x14B) tragen; eine falsche
-  Checksumme oder ein falsches Flag/Licensee deaktiviert den Empfänger
-  dauerhaft (`commands_disabled()`). Ohne Boot-ROM bzw. ohne erfolgreichen
-  Header werden keine Kommandos angenommen. Es ist keine SGB-Firmware und
-  keine Boot-ROM im Repo; die Tests bauen ihre 256-Byte-Mini-Boot-ROM inline.
-- Kommandos: PAL01/PAL23/PAL03/PAL12 (4 Paletten × 4 Farben, BGR555 LE,
-  Farbe 0 geteilt), ATTR_BLK (bis 0x12 Datensätze à 6 Byte, inside/middle/
-  outside, Auto-Middle bei nur inside oder nur outside, 2-Paket-fähig),
-  ATTR_LIN (horizontal/vertikal, Zeilen außerhalb 0–17/0–19 ignoriert),
-  ATTR_DIV (oben/links, Linie, unten/rechts, horizontal/vertikal),
-  ATTR_CHR (x/y, Anzahl, Richtung, 2-Bit-Sets MSB-first im Byte, Umbruch
-  an Zeilen-/Spaltenende, Start außerhalb ignoriert), SOUND (Bytes A, B,
-  Attribute, Music werden gespeichert und quittiert, Ausgabe bleibt stumm)
-  und MASK_EN (0 Farbmodus, 1 Freeze, 2 Schwarz, 3 Farbe 0). Unbekannte
-  oder längelose Kommandos werden ignoriert und gezählt.
+- Erkennung: Über den Boot-ROM-Pfad werden während gemappter DMG-Boot-ROM die
+  Header-Pakete F1/F3/F5/F7/F9/FB (je 14 Inhaltsbytes plus Checksumme) ge-
+  sammelt; das letzte Paket muss SGB-Flag 0x03 und Old-Licensee 0x33 tragen,
+  sonst wird der Empfänger dauerhaft deaktiviert. Ohne Boot-ROM bleibt SGB
+  standardmäßig aus; `GameBoy::set_sgb(true)` bzw. `gb_set_sgb(core, 1)`
+  aktiviert SGB direkt über `enable_without_boot()` und akzeptiert Kommandos
+  ohne Header-Pakete (`header_ok()`/`commands_disabled()` bleiben false).
+  Es ist keine SGB-Firmware und keine Boot-ROM im Repo; die Tests bauen ihre
+  256-Byte-Mini-Boot-ROM inline.
+- Kommandos `$00`–`$19`: PAL01/PAL23/PAL03/PAL12 und PAL_SET (4 Paletten ×
+  4 Farben, BGR555 LE, Farbe 0 geteilt, Systempaletten-IDs), PAL_TRN (512
+  Systempaletten aus VRAM), PAL_PRI, ATTR_BLK (bis 0x12 Datensätze à 6 Byte,
+  inside/middle/outside, Auto-Middle, 2-Paket-fähig), ATTR_LIN, ATTR_DIV,
+  ATTR_CHR, ATTR_TRN (45 Attributdateien à 90 Byte aus VRAM), ATTR_SET
+  (Datei anwenden, optional Maske aufheben), ATRC_EN (Attract-Disable), TEST_EN
+  (Testmodus-Flag), ICON_EN (Icon-Disable-Flag), SOUND (A, B, Attribute,
+  Music), SOU_TRN (Sound-Transfer in den VRAM-Puffer), DATA_SND/DATA_TRN
+  (Datenbytes/Transferadresse), JUMP (Ziel-PC/NMI), CHR_TRN (2×4 KiB
+  Zeichensatz-Hälften aus VRAM), PCT_TRN (4 KiB Border-Daten aus VRAM),
+  MLT_REQ (1/2/4 Spieler), OBJ_TRN (Prototyp-Control und vier Paletten-IDs),
+  MASK_EN (0 Farbmodus, 1 Freeze, 2 Schwarz, 3 Farbe 0). Unbekannte oder
+  längelose Kommandos werden ignoriert und gezählt.
 - Wiedergabe: Die PPU führt pro Pixel zusätzlich den 2-Bit-DMG-Schatten
   (`sgb_shade_`). Am Frame-Ende färbt `GameBoy::apply_sgb_frame()` über die
   20×18-Tile-Attributkarte und die vier Paletten ein (BGR555 → RGB888 mit
   `(v<<3)|(v>>2)`), hält bei MASK_EN 1 das letzte SGB-Bild (`sgb_display_`),
-  füllt bei 2 schwarz bzw. bei 3 mit Farbe 0. SGB-Hardware ist DMG-basiert
-  (KEY1/FF56 wie DMG); SGB-Sound wird nicht erzeugt. Ohne Boot-ROM-Handshake
-  bleibt der SGB-Empfänger inaktiv und der Frame entspricht exakt dem
-  DMG-Bild (auch wenn die Cartridge P1-Kommandos sendet); mit Handshake sind
-  Paket-/Kommandozähler, Paletten, Attribute und Frames zwischen zwei
-  identischen Instanzen byteidentisch (Tests
-  `sgb_palette_set_attributes_mask_extended` und
-  `sgb_handshake_deterministic_and_fallback`).
+  füllt bei 2 schwarz bzw. bei 3 mit Farbe 0. Border-Daten aus CHR_TRN/PCT_TRN
+  werden gespeichert und sind abfragbar, aber nicht als SNES-Rahmen um das
+  Bild zusammengesetzt. SGB-Hardware ist DMG-basiert (KEY1/FF56 wie DMG).
+  SGB-Sound: SOUND/Attribute/SOU_TRN betreiben bis zu vier Sound-Einheiten;
+  `Sgb::mix_audio()` mischt sie als zusätzliche Quelle auf die 44,1-kHz-APU-
+  Stereosamples (gleicher Puffer, gleiche Abtastrate, Sample-genau pro
+  APU-Sample statt eigener Phase). Multiplayer: MLT_REQ schaltet zwischen
+  1/2/4 Spielern um, ein Select-Übergang schaltet den aktiven Spieler zyklisch
+  weiter, `GameBoy::set_sgb_player_buttons(player, mask)` setzt Knöpfe pro
+  Spieler, und bei abgewählten Gruppen meldet das P1-Nibble die aktive ID
+  (`0xF` = Spieler 1 bis `0xC` = Spieler 4). Ohne aktivierten SGB-Modus
+  bleibt der Frame exakt das DMG-Bild; mit Handshake bzw. `set_sgb(true)` sind
+  Paket-/Kommandozähler, Paletten, Attribute, Soundzustand und Frames zwischen
+  zwei identischen Instanzen byteidentisch (Tests
+  `sgb_palette_set_attributes_mask_extended`,
+  `sgb_handshake_deterministic_and_fallback` und `sgb_extended_commands_and_border`).
 
 ### Rumble und MBC7
 - MBC5-Rumble: Bit 3 im 0x4000–0x5FFF-Register treibt `rumble_active()`, ein
   Callback wird nur bei echten Ausgangswechseln gerufen (nicht bei erneutem
-  Schreiben desselben Werts). Der Callback ist Host-Verdrahtung und nicht
-  Teil des Save-States.
+  Schreiben desselben Werts). Der Motorzustand ist als eigenes Feld Teil des
+  Save-States; beim Laden wird der Callback einmal mit dem wiederhergestellten
+  Zustand aufgerufen. Der Callback selbst ist Host-Verdrahtung und nicht Teil
+  des Save-States.
 - MBC7 (0x22): kompletter Mapper mit Banking, dualem Enable-Gate,
   Registerfenster, Beschleunigungssensor (Callback/Getter, Latch/Clear),
   93C56-EEPROM mit echtem Befehlssatz (READ/Sequential Read, WRITE, ERASE,
@@ -805,8 +880,14 @@ wird:
   Fetcher-Phase, Sprite-Fetch-Reihenfolge und STAT-Write-Quirk-Timer, APU
   inkl. Wave-Zugriffsfenster, VIN-Pegel und HPF-Kondensatorwerten,
   CGB-/Hardware-Modus, Boot-ROM-Mapping-Flags, Doppeltempo, SGB-Empfänger
-  plus Paletten/Attributkarte/SGB-Bildpuffer/SGB-Hardware-Flag,
-  IR-Register RP und IR-Licht-Latch, RTC). Runde 9 ergänzt: MBC7-Sensor-
+  plus Paletten/Attributkarte/SGB-Bildpuffer/SGB-Hardware-Flag, Runde 16:
+  Systempaletten, Attributdateien, Border-/Transferdaten, Sound-Register und
+  vier Sound-Einheiten inkl. Phase/Amplituden, Multiplayer-Status und
+  Transferzähler, IR-Register RP und IR-Licht-Latch, RTC). Runde 15 ergänzt: RTC speichert
+  vor dem Schreiben die nachgeholte Host-Zeit und setzt beim Laden die
+  Zeitbasis auf den Ladepunkt; MBC5-Rumble hängt ein eigenes Motorbyte an
+  (Nicht-Rumble-States bleiben byteidentisch, alte v5-Rumble-States werden
+  über den Legacy-Fallback geladen). Runde 9 ergänzt: MBC7-Sensor-
   Latch/EWEN/EEPROM-Worte, HuC1-IR- und HuC3-Kommando-/RTC-Zustand mit
   Host-Zeitoffset, MMM01-Register/Mapping, TAMA5-Register/Memory/RTC-Pages/
   Ablehnungszähler mit Host-Zeitoffset sowie Camera-Register/Capture-Zähler;
@@ -967,10 +1048,10 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   live angezeigt; die Runde-8-Buttons laden `sgb_test.gb`, `rumble_test.gb`,
   `ir_test.gb`, `stop_test.gb` und `mbc1m_test.gb`, die Runde-9-Buttons
   `huc1_test.gb`, `huc3_test.gb`, `mmm01_test.gb`, `tama5_test.gb`,
-  `mbc7_test.gb` und `camera_test.gb` (SGB braucht eine Boot-ROM, IR zwei
-  gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
+  `mbc7_test.gb` und `camera_test.gb` (SGB kann ohne Boot-ROM per Schalter
+  aktiviert werden, IR braucht zwei gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die vierundvierzig ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die einundfünfzig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests und Browser-Testseite).
 
 ## Build, Tests, Runner
@@ -999,11 +1080,11 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **211 Tests, 22968
+Aktueller Teststand (frischer Build, `make -j4 test`): **231 Tests, 24784
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (195117 Byte, `gb_core.mjs` 28291 Byte).
+`wasm/gb_core.wasm` neu gebaut (209152 Byte, `gb_core.mjs` 28474 Byte).
 `npm test --prefix frontend`: **244 Tests, alle grün** (inkl. Runde-13/14-
 Adapter-, Link-Ring- und Audio-Tests); Root `npm test`: **589 Tests, alle
 grün**.
@@ -1149,7 +1230,7 @@ Testabdeckung:
   CGB-Schnelltakt mit DMG-Partner (262144 Hz klappt, 524288 Hz im
   Doppeltempo taktet DMG nicht), zwei CGB-Kerne im Doppeltempo (genau 32
   M-Cycles für ein Schnelltakt-Byte) und die CGB-Doppeltempo-Echo-ROMs.
-- `test_round15.cpp`: Runde-14-Exporte: `gb_serial_connect_ring` (gültige
+- `test_round14_exports.cpp`: Runde-14-Exporte: `gb_serial_connect_ring` (gültige
   Ringe 2–4 Kerne, ungültige Eingaben/NULL, Port-0-Identität), Markeraustausch
   über den Ring, `gb_set_serial_cable_delay` (Klemme 0–65535, Rückgabe,
   Delay 128 T verändert den Bytezeitpunkt), `gb_pcm` (`$76`/`$77` CGB-Werte,
@@ -1172,6 +1253,34 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   EWEN-Schutz, Leading-Zeros, Dummy-0, Sequential Read, CS-Abbruch, ERAL/
   WRAL, Save-State mitten in der READ-Datenphase) sowie die System-ROMs
   `timer_corners_test.gb` und `lyc_vblank_test.gb`.
+- `test_round15.cpp`: Runde 15: OAM-DMA (exakte 161 M-Cycles für Host und
+  CPU, Restart/Abbruch per FF46, DMG- und CGB-Buskonflikte inkl. VRAM-,
+  ROM- und WRAM-Quellen, PPU Mode-2-Hide/Mode-3-Korruption, Start mitten im
+  HBlank mit exakter Dot-Zeitachse, parallele OAM-DMA-/HBlank-HDMA-
+  Transfers), CPU (HALT-Bug mit offenem IE, HALT mit IF=0, STOP-Halt mit
+  DIV-Reset/Timer-Freeze/stale Wake-Edge/Joypad-Wake, Interrupt-Latenz mit
+  Bus-Log über 5 M-Cycles, EI;NOP/EI;DI/EI;HALT, doppelte IRQs auf einer
+  Flanke), Joypad (P1-Schreiblogik inkl. Bits 4/5, abgezogenes Kabel, alle
+  vier Richtungen und Tasten gleichzeitig, Flanken/Wake-Edge/Save-State),
+  MBC3-RTC (Latch-Bitflanke, Halt, Tag-511-Überlauf, Save-State laufender
+  und angehaltener Uhr, Nachlauf ab Laden, System-Roundtrip) und MBC5-
+  Rumble (eigenes Motorbyte, Callback beim Laden, Legacy-v5-Fallback mit
+  neu berechneter Prüfsumme, Nicht-Rumble-MBC5 unverändert) sowie die drei
+  neuen ROMs `dma_corners_test.gb`, `cgb_dma_corners_test.gb` und
+  `joypad_corners_test.gb`.
+- `test_round16.cpp`: Runde 16: PPU (VRAM/OAM-Zugriff bei LCD-Off, LCD-Off
+  mitten im Frame setzt LY/Mode/STAT zurück, erster Frame nach LCD-On ohne
+  Altlasten, WY-Latch und WX-Änderungen/Retrigger mid-scanline, FIFO-nahes
+  Sprites→Fenster-Umschalten, Fenster-Zeilenzähler über angezeigte Zeilen),
+  SGB (Befehle $00–$19 inkl. Paletten-/Attributdateien, ATTR_SET/ATTR_TRN,
+  Border CHR_TRN/PCT_TRN, SOU_TRN/DATA_SND/DATA_TRN/JUMP, MLT_REQ mit
+  P1-Spieler-IDs, OBJ_TRN/PAL_PRI, vier Sound-Einheiten im Audiomix), MBC1-
+  Multicart-Varianten (vier 256 KiB und zwei 512 KiB, Bank-0-Abbildung in
+  allen vier Mode-/BANK2-Kombinationen, Variantengetter/C-API), RAM-Header-
+  Größen 2/8/16/32/64/128 KiB inkl. Code 0x06 und falsch deklarierter Größen
+  (Code 0 bei RAM-Typ, RAM-Code bei Nicht-RAM-Typ, MBC2 fest) sowie die vier
+  neuen ROMs `sgb_round16_test.gb`, `ppu_round16_test.gb`,
+  `mbc1_2x512_test.gb` und `ram16_test.gb`.
 - `test_system.cpp`: komplette Maschine mit den unten beschriebenen
   Test-ROMs, Post-Boot-Zustand, Joypad-Eingaben, Doppeltempo (ROM-Test,
   CPU-Cycles/Befehle pro Frame ~2×, Timer/DIV pro PPU-Dot 2×, Serial-Transfers
@@ -1179,8 +1288,8 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   DMG ignoriert), MBC5-8-MiB-ROM/128-KiB-RAM-Test, progressives GDMA/HDMA
   (Start-Delay, 2 Bytes/M-Cycle normal bzw. 1 Byte/M-Cycle doppelt, Pause
   8/16 M-Cycles pro Block, HBlank-Start, Ziel-Bank), WRAM-Bänke,
-  OAM-DMA-Mikrotiming (Buskonflikt nur VRAM/OAM, ROM/WRAM/IO zugänglich,
-  Quell-WRAM live, verworfene VRAM/OAM-Writes) und Buskonflikt-Test,
+  OAM-DMA-Mikrotiming (DMG-Busblockade außer HRAM/FF46, Quell-WRAM nicht
+  mehr live lesbar, verworfene VRAM/OAM-Writes) und Buskonflikt-Test,
   Save-State v5 (Bild/PPU/Audio-Samples sofort, Serial-Transfer mitten im
   Transfer, STOP-Wartezeit, Legacy-v1–v4-Ablehnung bei kaputter Prüfsumme),
   Boot-ROM-Pfad DMG/CGB
@@ -1201,7 +1310,7 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-vierundvierzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+einundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests und die Browser-Testseite liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -1231,7 +1340,10 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `ppu_stat_test.gb` | DMG: STAT-Write=0 in Mode 2 löst den DMG-Quirk-IRQ aus (IF Bit 1), in Mode 3 bei LY≠LYC nicht; `STATOK`/`STATNO` |
 | `apu_quirks_test.gb` | DMG: NR52-Power-Bits, Sweep-Overflow deaktiviert CH1 (und neuer Trigger bei niedriger Frequenz reaktiviert), DMG-Wave-Retrigger-Korruption (Byte 0 = Byte 3), DMG-Wave-Zugriffsfenster liefert das aktuelle Byte statt 0xFF; `APU2OK`/`APU2NO` |
 | `apu_amp_lfsr_test.gb` | DMG ohne LCD, vier Phasen mit Marker 0xC000: CH2-Rechteck max. Stereo, CH2 nur links, CH4-Rauschen 15-bit (NR43=0x50), CH4-Rauschen 7-bit (NR43=0x58); C++-Test misst Audio pro Phase (Amplitude, Stereo/Links-Panning, LFSR-Rauschen) und prüft `APU3OK`, Marker 0xC001=0x5A |
-| `oam_dma_test.gb` | DMG: OAM-DMA nur mit VRAM/OAM-Konflikt, ROM/WRAM/IO bleiben zugänglich, Quell-WRAM live geändert (0xC250 → OAM 0x50 = 0x5A), verworfener VRAM-/OAM-Write, nach Ende alle Bytes kopiert; `DMAOK`/`DMANO` |
+| `oam_dma_test.gb` | DMG: OAM-DMA aus HRAM gestartet (FF46, Busblockade außer HRAM/FF46: ROM/WRAM/VRAM/OAM/IO liefern 0xFF, Writes verworfen), Byte 0x50 = 0x5A aus Quell-WRAM, nach Ende alle 160 Bytes in OAM, verworfene Writes ohne Wirkung; `DMAOK`/`DMANO` |
+| `dma_corners_test.gb` | DMG: OAM-DMA-Neustart per FF46 mitten im Transfer (neue Quelle C3, alte Bytes restlos überschrieben), FF46-Readback; Phase 2 mit VRAM-Quelle 0x80 (nur VRAM/OAM gesperrt, ROM/WRAM/IO les- und schreibbar, verworfener VRAM-Write), Marker 0xC010=0x5A, `DMA2OK`/`DMA2NO` |
+| `cgb_dma_corners_test.gb` | CGB (Flag 0x80): OAM-DMA aus WRAM während HBlank-HDMA (CGB-Busregel: WRAM blockiert, ROM/IO nutzbar), beide Engines vollständig (OAM 0..159, VRAM 0x9800/0x9810), zweiter HDMA-Block per LCD-on, Marker 0xC010=0x5A, `CGBDOK`/`CGBDNO` |
+| `joypad_corners_test.gb` | DMG: P1-Schreiblogik (Bits 4/5 latchen, Bits 0–3/6–7 ignoriert), abgezogenes Kabel (alle Linien hoch, kein IRQ), wartet auf alle vier Richtungen und Tasten gleichzeitig (P1=$C0), prüft IF-Bit 4 und dass Halten keinen zweiten IRQ auslöst; Marker 0xC010=0x5A, `JOY2OK`/`JOY2NO` |
 | `hdma_gdma_test.gb` | CGB: GDMA 2 Blöcke plus 1 Block in VRAM-Bank 1 (VBK-Isolation), HBlank-HDMA 2 Blöcke über zwei HBlanks (FF55 aktiv 0x01, dann 0xFF), Ziel 0x9900/0x9900+kopiert; `HDMAOK`/`HDMANO` |
 | `boot_state_test.gb` | Cartridge für den 256-Byte-Scroll-Boot: prüft HRAM-Marker 0x5A, LY≥2, SCX=SCY=8, LCDC=0x91, BGP=0xE4; `BOOTOK`/`BOOTNO` (Boot-ROM selbst wird nur inline im Testcode erzeugt, nicht im Repo) |
 | `ppu_fifo_test.gb` | DMG: testet das 8-Pixel-FIFO mit Datenlatch (VRAM-Änderung nach dem Fetch verändert bereits gepufferte Pixel nicht), Window-Zeilenzähler (WX per LYC-Handler erst ab Zeile 1, Zeile 0 bleibt BG) und OBJ-FIFO-Overlap mit DMG-X-Priorität; `FIFOOK` |
@@ -1252,7 +1364,11 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `mbc7_test.gb` | 256 KiB MBC7 (0x22): Clear/Latch mit Host-Sensorwerten 0x1234/0xABCD, Rumble 0x48/0x40, 93C56 EWEN, WRITE 0xCAFE an Wort 5, READ zurück, Marker 0xC010=0x5A, `MBC7OK`/`MBC7NO` |
 | `camera_test.gb` | 1 MiB Game Boy Camera (0xFC): Capture mit N=1/Exposure 0 (32446 M-Cycles), 0x80-gespiegelte Register, SRAM-Bank 0 nach Capture, Bytes A100/A101/AEFF nach C000–C002, Marker 0xC010=0x5A, `CAMERAOK` |
 | `mbc6_test.gb` | 1 MiB MBC6 (0x20): ROM-Bänke beider Fenster inkl. Bank 0x7F, RAM-A/B-Bänke in 4-KiB-Fenstern, Flash-Freigabe, ID C2/81, Page-Programmierung mit AND, Sektor-Erase, `/WP`-Schutz für Sektor 0, Protect/Unprotect und Erase, Marker 0xC010=0x5A/0xEE, `MBC6OK`/`MBC6NO` |
-| `timing_test.gb` | DMG-Timing-Probe: 1024 T-Cycles Instruktionsmix über TIMA (16-Cycle-Ticks), OAM-DMA-Dauer und Buskonflikt über VRAM-Marker, HALT-Bug mit pending IRQ und IME=0 (`INC A` doppelt), VBlank-Frame-Grenze mit LY=144; Messwerte in 0xC020–0xC026, Marker 0xC010=0x5A/0xEE, `TIMINGOK`/`TIMINGNO` |
+| `sgb_round16_test.gb` | DMG mit SGB-Flag 0x03: sendet zehn erweiterte Befehle (ATRC_EN, TEST_EN, DATA_SND, JUMP, CHR_TRN, PCT_TRN, ATTR_SET, OBJ_TRN, PAL_PRI, MLT_REQ), prüft die P1-Spieler-IDs 0xF/0xE, Marker 0xC010=0x5A, `SGBNEW`/`SGBNO`; braucht aktiven SGB-Modus (`set_sgb(true)` oder Boot-ROM) |
+| `ppu_round16_test.gb` | DMG: VRAM/OAM-Schreib-/Lesezugriff bei LCD-Off, LCD-Off mitten im Frame (LY/Mode zurück), Window-Schreibzugriffe, sauberer erster Frame nach LCD-On; Marker 0xC010=0x5A, `PPU16OK`/`PPU16NO` |
+| `mbc1_2x512_test.gb` | 1 MiB MBC1 mit zwei 512-KiB-Spielen (Header in Bank 0/0x20): Mode-0-/Mode-1-Banking und Bank-0-Abbildung (low fest/High mit BANK2), Marker 0xC010=0x5A, `MBC1VOK`/`MBC1VNO` |
+| `ram16_test.gb` | MBC5 mit Header-RAM-Code 0x06 (16 KiB): RAM-Enable, Bänke 0/1 schreiben/lesen, Marker 0xC010=0x5A, `RAM16OK`/`RAM16NO` |
+| `timing_test.gb` | DMG-Timing-Probe: 1024 T-Cycles Instruktionsmix über TIMA (16-Cycle-Ticks), OAM-DMA aus HRAM mit Poll-Routine und VRAM-Marker (Dauer/Buskonflikt), HALT-Bug mit pending IRQ und IME=0 (`INC A` doppelt), VBlank-Frame-Grenze mit LY=144; Messwerte in 0xC020–0xC026, Marker 0xC010=0x5A/0xEE, `TIMINGOK`/`TIMINGNO` |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM; `boot_state_test.gb` wird im Test mit
@@ -1335,9 +1451,10 @@ jenseits zweier gekoppelter Instanzen.
   TAC=0x05 (16 T-Cycles pro TIMA-Tick) einen 1024-Cycle-Instruktionsmix aus
   64×(`LD A,d8` 8 + `LD (HL),A` 8): Ergebnis 65 Ticks (64 erwartet, +1 durch
   Timer-Phasenlage beim Start/Read), eingefroren 67. OAM-DMA aus WRAM mit
-  LCD aus: 44 Ticks bis der VRAM-Marker nach dem DMA wieder lesbar ist
-  (DMA 1 Startup-M-Cycle + 160 Kopier-M-Cycles = 644 T-Cycles plus
-  Poll-/Read-Overhead), 17 Poll-Iterationen; OAM-Byte 0 korrekt kopiert.
+  LCD aus (Poll-Routine in HRAM): 47 Ticks bis der VRAM-Marker nach dem DMA
+  wieder lesbar ist (DMA 1 Startup-M-Cycle + 160 Kopier-M-Cycles = 644
+  T-Cycles plus Poll-/Read-Overhead), 17 Poll-Iterationen; OAM-Byte 0
+  korrekt kopiert.
   HALT-Bug mit IE=IF=Timer und IME=0: `INC A` wird doppelt ausgeführt (A=2).
   VBlank-Rahmen: 1254 Iterationen × 56 Cycles = 70224 T-Cycles, LY=144 bei
   Erkennung. Keine Abweichung zu den bestehenden CPU-/Timer-/DMA-Modellen
@@ -1373,14 +1490,21 @@ jenseits zweier gekoppelter Instanzen.
   FIFO-/Push-Randfälle und die vollständige zyklusgenaue LCD-Off-Glitch-
   Sequenz (nur alternierende schwarze Zeilen im Folgeframe) sind Näherungen;
   ein LY-Write setzt Scanline/Window/Mode 2 zurück.
-- **OAM-DMA**: 1 M-Cycle Startup nach dem aktuellen Zugriff, danach 1 Byte
-  pro M-Cycle an der M-Cycle-Grenze. Buskonflikt nur für VRAM/OAM (Lesen
-  0xFF, Schreiben verworfen); ROM, WRAM, IO, HRAM und IE bleiben zugänglich,
-  die DMA liest ihre Quelle pro Byte live. Grenzen: Der DMA-Zugriff liegt am
-  M-Cycle-Ende des CPU-Ticks (keine feinere Sub-M-Cycle-Phase zwischen
-  CPU-Zugriff und DMA-Byte); OAM-Korruption durch gleichzeitige PPU-OAM-
-  Zugriffe ist über den Mode-2-Quirk abgedeckt, nicht als eigene Kollisions-
-  simulation.
+- **OAM-DMA**: 1 Setup- plus 160 Transfer-M-Cycles (CPU-Write mit einem
+  zusätzlichen Setup-Tick, sodass die Dauer nach der Instruktion exakt 161
+  M-Cycles beträgt); Buskonflikt nach Hardwaremodell (DMG: VRAM-Quelle nur
+  VRAM/OAM, sonst alles außer HRAM/FF46; CGB: Cartridge/VRAM/WRAM getrennt,
+  OAM-Ziel immer gesperrt; Schreiben in konfliktbehaftete Bereiche wird
+  verworfen, FF46 bleibt für Abbruch/Neustart schreibbar). Die DMA liest
+  ihre Quelle pro Byte, die PPU liest währenddessen `$FF` (Mode-2-Sprites
+  werden übersprungen, Mode-3-Tile/Attr bereits gewählter Sprites werden
+  `$FF`). Grenzen: Ein erneuter FF46-Write bricht den laufenden Transfer
+  sofort ab und startet einen neuen mit frischem Setup (nicht das um einen
+  M-Cycle verzögerte Restart-Timing mancher Mesen-/Mooneye-Szenarien); der
+  DMA-Zugriff liegt am M-Cycle-Ende des CPU-Ticks (keine Sub-M-Cycle-Phase
+  zwischen CPU-Zugriff und DMA-Byte). Die OAM-DMA-/HDMA-Koexistenz ist als
+  parallele Ausführung zweier unabhängiger Engines mit ihren jeweiligen
+  Busregeln modelliert, ohne gemeinsame Sub-Dot-Busarbitrierung.
 - **HDMA/GDMA**: Per-Dot 1 Byte pro 2 Basis-Dots (2 Bytes/Normal-M-Cycle,
   1 Byte/Doppeltempo-M-Cycle) auf der Dot-Grenze, Startup-Tick nach dem
   Start-Write, HBlank-Start an der Mode-0-Kante mit eigenem Startup-Tick
@@ -1473,12 +1597,17 @@ jenseits zweier gekoppelter Instanzen.
   Page-Programm/Erase/Hidden/Protect und Save-Datei komplett; Flash-Busy-
   Zeiten und JEDEC-Modi jenseits der genannten Kommandos (z. B. CFI, Lock
   anderer Sektoren) sind nicht modelliert, Programmieren/Erase wirkt sofort.
-- **SGB**: Der Empfänger akzeptiert Header-Pakete nur während einer
-  gemappten DMG-Boot-ROM und Kommandos erst nach erfolgreichem Handshake
-  (SGB-Flag 0x03, Licensee 0x33, Checksummen). Ohne passende Boot-ROM bleibt
-  es bei normalem DMG-Bild. Nicht enthalten: SGB-Boot-ROM/Firmware,
-  SGB-Soundausgabe, SNES-seitige Rahmen/Randmasken und Multiplayer; die
-  Farbwiedergabe nutzt den 2-Bit-DMG-Schatten der PPU.
+- **SGB**: Mit Boot-ROM akzeptiert der Empfänger Header-Pakete nur während
+  der gemappten DMG-Boot-ROM und Kommandos erst nach erfolgreichem Handshake
+  (SGB-Flag 0x03, Licensee 0x33, Checksummen); ohne Boot-ROM aktiviert
+  `set_sgb(true)` den Modus explizit und akzeptiert Kommandos direkt. Die
+  Farbwiedergabe nutzt den 2-Bit-DMG-Schatten der PPU. SGB-Sound ist eine
+  zusätzliche Mischquelle aus vier einfachen Rechteck-Einheiten auf den
+  APU-Samples, keine exakte SNES-Sound-Emulation; Border-Daten aus
+  CHR_TRN/PCT_TRN werden gespeichert, aber nicht als Rahmen gerendert;
+  Multiplayer bildet Spieler-IDs/Knopfmasken im selben Kern ab (kein echtes
+  Vier-Spieler-Linkkabel), OBJ_TRN ist nur ein gespeicherter Prototyp.
+  Nicht enthalten: SGB-Boot-ROM/Firmware und SNES-seitige Bildaufbereitung.
 - **Rumble/MBC7**: MBC5- und MBC7-Rumble liefern den Motorzustand und einen
   Wechsel-Callback an den Host; die eigentliche Haptik macht der Host.
   MBC7 ist komplett: Banking, Gates, Registerfenster, Beschleunigungssensor

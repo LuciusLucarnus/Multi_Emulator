@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "polycore/gb/state.hpp"
 
@@ -8,22 +9,35 @@ namespace polycore::gb {
 
 // Super Game Boy (SGB) host side: the SNES-side receiver that watches the
 // Game Boy's JOYP (P1) register, decodes SGB packets (bit-banged by the boot
-// ROM / game code) and keeps the SGB colour state: 4 palettes, the 20x18
-// tile attribute map, MASK_EN mode and the (muted) SOUND registers.
+// ROM / game code) and implements the command set $00-$19 (palettes, tile
+// attributes, attribute files, border, sound, VRAM transfers, multiplayer
+// and the prototype OBJ command).
 //
-// SGB detection uses the real boot-ROM path: header packets F1/F3/F5/F7/F9/FB
-// are only accepted while a DMG boot ROM is mapped. The boot ROM must send
-// the cartridge header; no SGB firmware is bundled. Without a boot ROM no
-// SGB commands are accepted.
+// SGB detection normally uses the real boot-ROM path: header packets
+// F1/F3/F5/F7/F9/FB are only accepted while a DMG boot ROM is mapped. No SGB
+// firmware is bundled. Without a boot ROM the host must explicitly enable
+// SGB mode with GameBoy::set_sgb(true); the receiver then accepts commands
+// directly (commands_disabled()/header_ok() stay false).
 class Sgb {
 public:
     static constexpr int kMaxPackets = 7;
     static constexpr int kPacketBits = 128;
     static constexpr int kPacketBytes = 16;
     static constexpr int kMaxCommandBytes = kMaxPackets * kPacketBytes;  // 112
+    static constexpr int kSystemPalettes = 512;
+    static constexpr int kAttrFiles = 45;
+    static constexpr int kAttrFileBytes = 90;  // 18 lines x 5 bytes
+    static constexpr int kSoundUnits = 4;
 
     Sgb();
     void reset();
+
+    // Explicit user switch: enable SGB mode without a boot ROM handshake.
+    void enable_without_boot();
+
+    // Optional pointer to the current VRAM bank 0 (0x8000-0x9FFF). SGB VRAM
+    // transfers read the first 4 KiB (0x8000-0x8FFF) synchronously.
+    void set_vram_source(const uint8_t* vram) { vram_source_ = vram; }
 
     // One JOYP (FF00) write. `old_joyp` is the P1 value read before the write
     // (select bits 4-5), `value` is the written byte. `boot_phase` is true
@@ -38,8 +52,9 @@ public:
     uint32_t ignored_commands() const { return ignored_commands_; }
     uint8_t last_command() const { return last_command_; }
 
-    // Palettes: 4 palettes x 4 colours, raw SNES BGR555 values.
+    // Palettes: 4 active palettes x 4 colours, raw SNES BGR555 values.
     uint16_t palette_color(int palette, int color) const;
+    uint16_t system_palette_color(int palette, int color) const;
     uint8_t attribute_tile(int tx, int ty) const;
     uint8_t attribute_pixel(int x, int y) const;
     uint8_t mask_mode() const { return mask_mode_; }
@@ -48,6 +63,50 @@ public:
     uint8_t sound_attr() const { return sound_attr_; }
     uint8_t sound_music() const { return sound_music_; }
 
+    // Extended command state.
+    uint8_t attraction_disabled() const { return attr_control_; }
+    uint8_t test_mode() const { return test_mode_; }
+    uint8_t icon_disable() const { return icon_disable_; }
+    uint8_t palette_priority() const { return palette_priority_; }
+    uint8_t multiplayer_players() const { return multiplayer_players_; }
+    uint8_t active_player() const { return active_player_; }
+    bool border_valid() const { return border_valid_ != 0; }
+    uint8_t chr_transfer_mask() const { return chr_transfer_mask_; }
+    uint32_t palette_transfer_count() const { return pal_trn_count_; }
+    uint32_t attribute_transfer_count() const { return attr_trn_count_; }
+    uint32_t chr_transfer_count() const { return chr_trn_count_; }
+    uint32_t pct_transfer_count() const { return pct_trn_count_; }
+    uint32_t sound_transfer_count() const { return sou_trn_count_; }
+    uint32_t data_transfer_count() const { return data_trn_count_; }
+    uint32_t jump_count() const { return jump_count_; }
+    uint32_t jump_pc() const { return jump_pc_; }
+    uint32_t jump_nmi() const { return jump_nmi_; }
+    uint32_t data_snd_address() const { return data_snd_address_; }
+    uint8_t data_snd_count() const { return data_snd_count_; }
+    uint8_t data_snd_byte(int index) const;
+    uint32_t data_transfer_address() const { return data_trn_address_; }
+    uint8_t data_transfer_byte(int index) const;
+    uint8_t sound_transfer_byte(int index) const;
+    bool obj_trn_enabled() const { return (obj_trn_control_ & 1) != 0; }
+    bool obj_trn_change_colors() const { return (obj_trn_control_ & 2) != 0; }
+    uint16_t obj_trn_palette_id(int index) const;
+    uint8_t attribute_file_byte(int file, int line, int column) const;
+
+    // Border (CHR_TRN tiles + PCT_TRN map and palettes, 256x224).
+    uint16_t border_map_entry(int tx, int ty) const;
+    uint16_t border_palette_color(int palette, int color) const;
+    uint32_t border_pixel(int x, int y) const;
+
+    // SGB sound: four square-wave units (A: units 0/1, B: units 2/3) mixed
+    // into the APU sample stream as an additional source.
+    int sound_active_units() const;
+    int sound_unit_amplitude(int unit) const;
+    void mix_audio(int base_cycles, std::vector<int16_t>& samples, size_t start_index);
+
+    // Multiplayer joypad state (four button masks, MLT_REQ).
+    void set_player_buttons(int player, uint8_t mask);
+    uint8_t player_buttons(int player) const;
+
     // Colours the DMG frame according to the attribute map and palettes
     // (MASK_EN disabled mode). `shades` is 160*144 2-bit DMG shades,
     // `out` is 160*144 pixels in 0xAARRGGBB.
@@ -55,9 +114,19 @@ public:
     uint32_t color0_argb() const;
     static uint32_t sgb_color_to_argb(uint16_t bgr555);
 
-    void serialize(StateIO& s);
+    void serialize(StateIO& s, bool legacy_round16 = false);
 
 private:
+    struct SoundUnit {
+        uint8_t active = 0;
+        uint8_t duty = 0;
+        uint32_t phase = 0;
+        uint32_t phase_step = 0;
+        int32_t amp = 0;
+        int32_t amp_step = 0;
+        uint32_t decay_left = 0;
+    };
+
     // Packet receiver
     bool ready_for_write_ = false;
     bool ready_for_stop_ = false;
@@ -82,6 +151,42 @@ private:
     uint32_t accepted_commands_ = 0;
     uint32_t ignored_commands_ = 0;
 
+    // Extended (round 16) host state.
+    const uint8_t* vram_source_ = nullptr;
+    uint16_t system_palettes_[kSystemPalettes][4] = {};
+    uint8_t atf_data_[kAttrFiles][kAttrFileBytes] = {};
+    uint8_t chr_data_[2][4096] = {};
+    uint8_t pct_data_[4096] = {};
+    uint8_t sou_data_[4096] = {};
+    uint8_t data_trn_data_[4096] = {};
+    uint32_t data_trn_address_ = 0;
+    uint8_t attr_control_ = 0;
+    uint8_t test_mode_ = 0;
+    uint8_t icon_disable_ = 0;
+    uint8_t palette_priority_ = 0;
+    uint8_t multiplayer_players_ = 1;
+    uint8_t active_player_ = 0;
+    uint8_t player_buttons_[4] = {};
+    uint8_t data_snd_count_ = 0;
+    uint32_t data_snd_address_ = 0;
+    uint8_t data_snd_data_[11] = {};
+    uint8_t obj_trn_control_ = 0;
+    uint16_t obj_trn_palette_ids_[4] = {};
+    uint32_t jump_pc_ = 0;
+    uint32_t jump_nmi_ = 0;
+    uint32_t jump_count_ = 0;
+    uint32_t pal_trn_count_ = 0;
+    uint32_t attr_trn_count_ = 0;
+    uint32_t chr_trn_count_ = 0;
+    uint32_t pct_trn_count_ = 0;
+    uint32_t sou_trn_count_ = 0;
+    uint32_t data_trn_count_ = 0;
+    uint8_t chr_transfer_mask_ = 0;
+    uint8_t border_valid_ = 0;
+    SoundUnit sound_units_[kSoundUnits];
+    uint32_t sound_sample_acc_ = 0;
+
+    void reset_extended_state();
     void command_ready(bool boot_phase);
     void execute_command(uint8_t header, int total_bytes);
     void palette_command(int first, int second);
@@ -89,6 +194,10 @@ private:
     void attr_lin(const uint8_t* data, int len);
     void attr_div(const uint8_t* data, int len);
     void attr_chr(const uint8_t* data, int len);
+    void apply_atf(int index);
+    void update_sound_state();
+    void copy_vram(uint8_t* dest, size_t offset, size_t bytes);
+    uint16_t border_entry_at(int tx, int ty) const;
 };
 
 }  // namespace polycore::gb

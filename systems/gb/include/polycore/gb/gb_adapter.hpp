@@ -114,9 +114,9 @@ int gb_rumble_active(const GbCore* core);
 void gb_set_rumble_callback(GbCore* core, void* user, GbRumbleCallback callback);
 
 /* ---- Super Game Boy ---- */
-/* Enables SGB hardware (DMG-based). Commands are accepted only after a
- * user-supplied DMG boot ROM sent a valid header handshake; no SGB firmware
- * is bundled. Returns 1 on success. */
+/* Enables SGB hardware (DMG-based). Without a boot ROM, enabling accepts
+ * commands directly; with a user-supplied DMG boot ROM commands require a
+ * valid header handshake. No SGB firmware is bundled. Returns 1 on success. */
 int gb_set_sgb(GbCore* core, int enabled);
 int gb_sgb_hardware(const GbCore* core);
 int gb_sgb_active(const GbCore* core);
@@ -125,14 +125,17 @@ int gb_sgb_palette(const GbCore* core, int palette, int color);
 /* Tile attribute palette (0-3) at tile coordinates, or -1 when out of range. */
 int gb_sgb_attribute(const GbCore* core, int tile_x, int tile_y);
 int gb_sgb_mask_mode(const GbCore* core);
-/* Packed SOUND registers: A | B<<8 | attributes<<16 | music<<24 (muted). */
+/* Packed SOUND registers: A | B<<8 | attributes<<16 | music<<24.
+ * Active SGB sound units are mixed into the audio output. */
 uint32_t gb_sgb_sound(const GbCore* core);
 uint32_t gb_sgb_command_count(const GbCore* core);
 int gb_sgb_last_command(const GbCore* core);
 
 /* ---- cartridge helpers ---- */
-/* True when the loaded 1 MiB MBC1 image passed the MBC1M layout checks. */
+/* True when the loaded 1 MiB MBC1 image passed the multicart checks. */
 int gb_mbc1_multicart(const GbCore* core);
+/* 0 = none, 2 = two 512 KiB banks, 4 = four 256 KiB MBC1M slots. */
+int gb_mbc1_multicart_variant(const GbCore* core);
 
 /* ---- host clock for cartridge RTCs (MBC3, HuC3, TAMA5) ---- */
 /* Pass NULL to restore the system clock. */

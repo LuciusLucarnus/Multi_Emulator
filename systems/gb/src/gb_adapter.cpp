@@ -253,6 +253,15 @@ int gb_sgb_last_command(const GbCore* core) {
 int gb_mbc1_multicart(const GbCore* core) {
     return core && core->gb.mbc1_multicart() ? 1 : 0;
 }
+// 0 = none, 2 = two 512 KiB banks, 4 = four 256 KiB MBC1M slots.
+int gb_mbc1_multicart_variant(const GbCore* core) {
+    if (!core) return 0;
+    switch (core->gb.cartridge().mbc1_multicart_variant()) {
+        case polycore::gb::Cartridge::Mbc1Multicart::Four256K: return 4;
+        case polycore::gb::Cartridge::Mbc1Multicart::Two512K: return 2;
+        default: return 0;
+    }
+}
 
 void gb_set_time_source(GbCore* core, void* user, GbTimeCallback callback) {
     if (!core) return;

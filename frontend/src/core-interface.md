@@ -583,17 +583,18 @@ when a GB/GBC core is created); the selector shows them separately as
   mapper/camera state; camera registers at offset `704 + ramSize`; MBC6 carts
   append a 1,049,108-byte tail: window registers, flash state, 128-byte
   program buffers, 256 hidden bytes and the 1 MiB flash vector), 20-byte
-  CPU block, PPU block at `847 + ramSize` (+ `1049108` for mapper 12) (132226
-  bytes: CGB/compat flags,
+  CPU block, PPU block at `847 + ramSize` (+ `1049108` for mapper 12, +
+  `1` for MBC5 rumble carts from round 15) (132229 bytes from round 16: CGB/compat flags,
   14 LCD registers, line/dot/mode, OAM scan and latched sprites, mode-3
   timing, round-7 FIFOs/fetcher/LCD-quirk counters, `vram` 16 KiB incl. bank
   1, `oam` 160 bytes, `bgCram`/`objCram` 64 bytes each, framebuffer
-  160×144×4, round-8 2-bit SGB shade buffer (23040 bytes), `dmgColors` 4 RGB
-  triples), APU block (202-byte fixed part: powered, frame-sequencer step,
-  NR10–NR51, wave RAM/window, VIN, Q24 caps, CH1–CH4, accumulators, then
-  pending samples), 7-byte timer, 6-byte serial, 4-byte joypad, WRAM/HRAM,
-  system flags, DMA state and round-8 state (total 259001 bytes for DMG,
-  390073 with a camera cart). The snapshot adds `audio` (`powered`, `nr52`,
+  160×144×4, round-8 2-bit SGB shade buffer (23040 bytes),   `dmgColors` 4 RGB
+  triples, plus round-16 `wyTriggered`/`windowWxPending`/
+  `bgGlitchPixelPending` bytes), APU block (242-byte fixed part from round 13:
+  powered, frame-sequencer step, NR10–NR51, wave RAM/window, VIN, Q24 caps,
+  CH1–CH4, accumulators, DAC fade/HPF fields, then pending samples), 7-byte
+  timer, 6-byte serial, 4-byte joypad, WRAM/HRAM, system flags, DMA state,
+  round-8 state and the extended round-16 SGB registers. The snapshot adds `audio` (`powered`, `nr52`,
   `nr50`, `nr51`, `channels[4]`), `serial` (`sb`, `sc`, `scStored`, `bitsLeft`,
   `shiftOut`, `timer`, `transferring`, `internalClock`, `externalClock`,
   `linked` from the adapter's JS bookkeeping), `key1` (`value`,
@@ -656,7 +657,7 @@ when a GB/GBC core is created); the selector shows them separately as
   `Save states v3`, see §9). Cartridge save RAM (including the MBC3 RTC
   trailer) is exposed via `getSaveRam()`/`loadSaveRam()`. Round-12 v5 blobs
   (PGB1 v5 before the 40-byte DAC fade/HPF block at `apuBase + 198`, i.e.
-  `apuBase = 847 + ramSize + (mapper 12 ? 1049108 : 0) + 132226`) are migrated
+  `apuBase = 847 + ramSize + (mapper 12 ? 1049108 : 0) + (MBC5 rumble ? 1 : 0) + 132229`) are migrated
   in `loadState` before core loading: `parsePgb5Graphics(bytes, { mapperId })`
   reports `apuLayout: 'round12' | 'round13'`, and `migrateGbV5StateBlob(bytes,
   { mapperId })` inserts 40 zero bytes at `apuBase + 198`, shifts the tail and

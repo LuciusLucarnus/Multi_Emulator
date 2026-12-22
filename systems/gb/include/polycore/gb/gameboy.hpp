@@ -54,6 +54,8 @@ public:
     // after completion/cancel; HDMA1-4 themselves are write-only).
     uint16_t hdma_source() const { return hdma_source_; }
     uint16_t hdma_dest() const { return hdma_dest_; }
+    // True while an OAM DMA byte transfer owns the bus (startup delay over).
+    bool oam_dma_active() const { return dma_remaining_ != 0 && dma_delay_ == 0; }
 
     // Hardware mode: 0 = auto (CGB if the cartridge supports CGB, else DMG),
     // 1 = DMG, 2 = CGB. A DMG cartridge on CGB hardware runs in DMG
@@ -64,14 +66,17 @@ public:
     bool hardware_cgb() const { return hardware_cgb_; }
     bool dmg_compat() const { return dmg_compat_; }
 
-    // Super Game Boy hardware (DMG-based). SGB commands are only accepted
-    // after a DMG boot ROM sent the valid header handshake (no SGB firmware
-    // is bundled; without a boot ROM the machine is plain DMG).
+    // Super Game Boy hardware (DMG-based). With a DMG boot ROM, commands are
+    // accepted after the valid header handshake. Without a boot ROM, SGB mode
+    // is active only when the user explicitly enables it with set_sgb(true);
+    // the default machine stays plain DMG.
     bool set_sgb(bool enabled, std::string* error = nullptr);
     bool sgb_hardware() const { return sgb_hardware_; }
     bool sgb_active() const { return sgb_hardware_ && sgb_.active(); }
     Sgb& sgb() { return sgb_; }
     const Sgb& sgb() const { return sgb_; }
+    // Multiplayer input: player 0..3 button masks (MLT_REQ).
+    void set_sgb_player_buttons(int player, uint8_t mask);
 
     const CartridgeHeader& header() const { return cart_.header(); }
     Mapper mapper() const { return cart_.mapper(); }
@@ -233,10 +238,31 @@ private:
         return boot_cgb_active_ ? cgb_boot_ : dmg_boot_;
     }
     bool dma_bus_conflict(uint16_t addr) const {
-        if (dma_remaining_ == 0 || dma_delay_ != 0) return false;
-        // OAM DMA only conflicts with VRAM and OAM accesses; ROM, WRAM, IO,
-        // HRAM and IE remain accessible to the CPU.
-        return (addr >= 0x8000 && addr < 0xA000) || (addr >= 0xFE00 && addr < 0xFEA0);
+        if (!oam_dma_active()) return false;
+        // The destination OAM area is always blocked while bytes move.
+        if (addr >= 0xFE00 && addr < 0xFEA0) return true;
+        const uint8_t src = dma_source_;
+        if (hardware_cgb_) {
+            // CGB: cartridge, WRAM and VRAM are separate buses. Only the bus
+            // the DMA reads from conflicts (plus OAM above).
+            if (src < 0x80 || (src >= 0xA0 && src <= 0xBF)) {
+                return addr < 0x8000 || (addr >= 0xA000 && addr < 0xC000);
+            }
+            if (src >= 0x80 && src <= 0x9F) {
+                return addr >= 0x8000 && addr < 0xA000;
+            }
+            // WRAM source (C000-DFFF, including the echo region / invalid
+            // FE-FF source pages handled as WRAM): block WRAM and echo RAM.
+            return addr >= 0xC000 && addr < 0xFE00;
+        }
+        // DMG: a VRAM-sourced DMA only owns the VRAM bus. All other sources
+        // block the whole external/WRAM/VRAM/IO map; only HRAM and the FF46
+        // register itself (readback/restart) stay accessible.
+        if (src >= 0x80 && src <= 0x9F) {
+            return addr >= 0x8000 && addr < 0xA000;
+        }
+        if (addr == 0xFF46) return false;
+        return !(addr >= 0xFF80 && addr <= 0xFFFE);
     }
     uint8_t read_raw(uint16_t addr);
     void write_raw(uint16_t addr, uint8_t value);
@@ -257,7 +283,9 @@ private:
     void abort_hdma();
     uint8_t hdma5_status() const;
     void apply_sgb_frame();
-    void serialize(StateIO& s, bool round12_v5 = false);
+    void sync_sgb_buttons();
+    void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,
+                   bool legacy_round16 = false);
     // Reads the whole body of an old save-state layout (v1-v4) into the
     // current machine members. Layouts: 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);
