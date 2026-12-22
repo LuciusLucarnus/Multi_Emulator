@@ -37,6 +37,9 @@
  *                               16 KiB PRG banking, fixed last bank, Fire Hawk mirroring
  *   - polycore-sprite0.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: sprite-0 hit
  *                               mid-frame grayscale + X-scroll split for screenshot timing
+ *   - polycore-example.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: small example game
+ *                               with colored background, moving sprite-0 ball and split
+ *                               (runner screenshot / golden frame 12)
  *   - polycore-round11.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: OAMADDR
  *                               refresh-bug copy and 600 ms PPU open-bus decay self-test
  *   - polycore-round12.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: NTSC 2C02G
@@ -3028,6 +3031,237 @@ export function buildSprite0Rom() {
   prg.fill(0xff);
   prg.set(image);
   return buildInesRom(prg, buildSprite0ChrRom(), 0, true);
+}
+
+const EXAMPLE_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore example game ROM - original homebrew (CC0-1.0)
+;
+; - Mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, vertical mirroring
+; - Visible scene: dense colored tile pattern (tile 1) over a striped
+;   floor (tile 2), with palette blocks changed every 2x2 tiles via
+;   the attribute table (palettes 1, 2 and 3).
+; - Sprite 0 is a ball (tile 3) that moves 4 px right per NMI and wraps
+;   from X=228 to X=16. Main waits for sprite-0 hit ($2002 bit 6),
+;   increments hitCount ($10), then switches to grayscale ($2001=$1F)
+;   and fine-X scroll 4 ($2005) for the rest of the frame. The NMI
+;   restores color and scroll 0, moves the sprite, runs OAM DMA and
+;   increments frameCounter ($11). spriteX ($12) mirrors OAM X at $0203.
+; - Zero-page markers: $10 hitCount, $11 frameCounter, $12 spriteX.
+; ---------------------------------------------------------------
+.equ PPUCTRL   $2000
+.equ PPUMASK   $2001
+.equ PPUSTATUS $2002
+.equ OAMADDR   $2003
+.equ PPUSCROLL $2005
+.equ PPUADDR   $2006
+.equ PPUDATA   $2007
+.equ OAMDMA    $4014
+.equ frameFlag    $00
+.equ hitCount     $10
+.equ frameCounter $11
+.equ spriteX      $12
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA PPUCTRL
+    STA PPUMASK
+    STA $4010
+    ; Clear zero page $00-$1F.
+    LDX #$1F
+    LDA #$00
+clearZp:
+    STA $00,X
+    DEX
+    BPL clearZp
+wait1:
+    LDA PPUSTATUS
+    BPL wait1
+wait2:
+    LDA PPUSTATUS
+    BPL wait2
+
+    ; Clear OAM shadow $0200-$02FF to Y=$F0 (hidden).
+    LDA #$F0
+    LDX #$00
+clearOam:
+    STA $0200,X
+    INX
+    BNE clearOam
+    ; Sprite 0: Y=95 (rows 96-103), tile 3 (ball), attr 0, X=64.
+    LDA #95
+    STA $0200
+    LDA #$03
+    STA $0201
+    LDA #$00
+    STA $0202
+    LDA #64
+    STA $0203
+    STA spriteX
+
+    ; Palette $3F00-$3F1F.
+    LDA #$3F
+    STA PPUADDR
+    LDA #$00
+    STA PPUADDR
+    LDX #$00
+palLoop:
+    LDA paletteData,X
+    STA PPUDATA
+    INX
+    CPX #32
+    BNE palLoop
+
+    ; Nametable 0: rows 0-23 tile 1 (768 bytes), rows 24-29 tile 2 (192 bytes).
+    LDA #$20
+    STA PPUADDR
+    LDA #$00
+    STA PPUADDR
+    LDX #$03
+    LDA #$01
+ntTop:
+    LDY #$00
+ntTopInner:
+    STA PPUDATA
+    INY
+    BNE ntTopInner
+    DEX
+    BNE ntTop
+    LDX #192
+    LDA #$02
+ntFloor:
+    STA PPUDATA
+    DEX
+    BNE ntFloor
+    ; 64 attribute bytes at $23C0 from attrData.
+    LDX #$00
+attrLoop:
+    LDA attrData,X
+    STA PPUDATA
+    INX
+    CPX #64
+    BNE attrLoop
+
+    ; Upload OAM, set scroll 0,0, enable rendering and NMI.
+    LDA #$00
+    STA OAMADDR
+    LDA #$02
+    STA OAMDMA
+    LDA #$00
+    STA PPUSCROLL
+    STA PPUSCROLL
+    LDA #$1E
+    STA PPUMASK
+    LDA #$80
+    STA PPUCTRL
+
+main:
+    LDA #$00
+    STA frameFlag
+waitFrame:
+    LDA frameFlag
+    BEQ waitFrame
+waitClear:
+    LDA PPUSTATUS
+    AND #$40
+    BNE waitClear
+waitHit:
+    LDA PPUSTATUS
+    AND #$40
+    BEQ waitHit
+    INC hitCount
+    LDA #$1F
+    STA PPUMASK
+    LDA #$04
+    STA PPUSCROLL
+    LDA #$00
+    STA PPUSCROLL
+    JMP main
+
+nmi:
+    PHA
+    TXA
+    PHA
+    LDA #$1E
+    STA PPUMASK
+    LDA #$00
+    STA PPUSCROLL
+    STA PPUSCROLL
+    INC frameCounter
+    LDA spriteX
+    CLC
+    ADC #$04
+    CMP #$E8
+    BCC keepX
+    LDA #$10
+keepX:
+    STA spriteX
+    STA $0203
+    LDA #$00
+    STA OAMADDR
+    LDA #$02
+    STA OAMDMA
+    LDA #$01
+    STA frameFlag
+    PLA
+    TAX
+    PLA
+    RTI
+
+paletteData:
+    .byte $0F, $01, $20, $30, $0F, $1A, $2A, $30
+    .byte $0F, $27, $12, $37, $0F, $16, $28, $30
+    .byte $0F, $16, $30, $12, $0F, $16, $30, $12
+    .byte $0F, $16, $30, $12, $0F, $16, $30, $12
+
+attrData:
+    .byte $55, $AA, $FF, $55, $AA, $FF, $55, $AA
+    .byte $AA, $FF, $55, $AA, $FF, $55, $AA, $FF
+    .byte $FF, $55, $AA, $FF, $55, $AA, $FF, $55
+    .byte $55, $AA, $FF, $55, $AA, $FF, $55, $AA
+    .byte $AA, $FF, $55, $AA, $FF, $55, $AA, $FF
+    .byte $FF, $55, $AA, $FF, $55, $AA, $FF, $55
+    .byte $AA, $55, $AA, $55, $AA, $55, $AA, $55
+    .byte $55, $AA, $55, $AA, $55, $AA, $55, $AA
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word reset
+`;
+
+/** 8 KiB CHR-ROM for the example game: textured brick, striped floor, ball. */
+export function buildExampleChrRom() {
+  const chr = new Uint8Array(8192);
+  writeTileAt(
+    chr,
+    1 * 16,
+    [0xaa, 0xaa, 0xaa, 0xaa, 0x55, 0x55, 0x55, 0x55],
+    [0x55, 0x55, 0x55, 0x55, 0xaa, 0xaa, 0xaa, 0xaa],
+  );
+  writeTileAt(
+    chr,
+    2 * 16,
+    [0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55],
+    [0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa],
+  );
+  writeTileAt(chr, 3 * 16, BALL_LOW, BALL_HIGH);
+  return chr;
+}
+
+/** Build the small example game ROM (mapper 0, 16 KiB PRG, 8 KiB CHR). */
+export function buildExampleRom() {
+  const { image } = assemble6502(EXAMPLE_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length > 0x4000) throw new Error(`Example PRG too large: ${image.length} bytes`);
+  const prg = new Uint8Array(0x4000);
+  prg.fill(0xff);
+  prg.set(image);
+  return buildInesRom(prg, buildExampleChrRom(), 0, true);
 }
 
 /** Build the Camerica (mapper 71) test ROM: 128 KiB PRG (8 x 16 KiB), CHR RAM. */
@@ -10299,6 +10533,7 @@ if (isMain) {
     ['polycore-gxrom.nes', buildGxromRom()],
     ['polycore-camerica.nes', buildCamericaRom()],
     ['polycore-sprite0.nes', buildSprite0Rom()],
+    ['polycore-example.nes', buildExampleRom()],
     ['polycore-round11.nes', buildRound11Rom()],
     ['polycore-round12.nes', buildRound12Rom()],
     ['polycore-vrc4.nes', buildVrc4Rom()],

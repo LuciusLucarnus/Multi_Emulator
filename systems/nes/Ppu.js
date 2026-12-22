@@ -242,15 +242,20 @@ function makeSpriteLine() {
 
 export class Ppu {
   /**
-   * @param {{mapper?: object, mirroring?: string, timing?: object, headless?: boolean}} [options]
+   * @param {{mapper?: object, mirroring?: string, timing?: object, headless?: boolean, renderPixels?: boolean}} [options]
    */
   constructor(options = {}) {
     this.mapper = options.mapper ?? null;
     this.mirroring = options.mirroring ?? 'horizontal';
     this.timing = options.timing ?? NTSC_TIMING;
-    // Headless compatibility mode skips pixel rendering and sprite/OAM work;
-    // see stepDots()/tickHeadless(). Default false keeps normal emulation.
+    // Headless compatibility mode runs the full PPU pipeline (background and
+    // sprite fetches, sprite evaluation/overflow, sprite-0 hit, mapper PPU
+    // reads, open-bus decay and OAM decay) and only skips writing RGB pixels
+    // to the framebuffer. Set renderPixels=true in headless mode to render the
+    // framebuffer too (used for screenshots). Default false keeps normal
+    // emulation unchanged.
     this.headless = options.headless === true;
+    this.renderPixels = options.renderPixels === true;
     this.framebuffer = new Uint8Array(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
     for (let i = 3; i < this.framebuffer.length; i += 4) this.framebuffer[i] = 255; // opaque black
     this.vram = new Uint8Array(0x1000); // 4 KiB nametable RAM
@@ -968,157 +973,7 @@ export class Ppu {
 
   // --- Dot pipeline ---------------------------------------------------------
   stepDots(count) {
-    if (this.headless) {
-      this.stepDotsHeadless(count);
-      return;
-    }
     for (let i = 0; i < count; i++) this.tick();
-  }
-
-  /**
-   * Advance headless dots in bulk between mapper/timing event dots. Event
-   * dots use tickHeadless(); plain stretch dots only update dot/scanline,
-   * which keeps booting hundreds of frames cheap.
-   */
-  stepDotsHeadless(count) {
-    let remaining = count;
-    const preRender = this.timing.scanlinesPerFrame - 1;
-    while (remaining > 0) {
-      const scanline = this.scanline;
-      const dot = this.dot;
-      const pre = scanline === preRender;
-      const visible = scanline < 240;
-      const rendering = this.renderingEnabled();
-      const isEventDot =
-        dot === 0 ||
-        (scanline === 241 && (dot === 1 || dot === 2)) ||
-        (pre && dot === 1) ||
-        ((visible || pre) && rendering && (dot === 5 || dot === 261)) ||
-        (pre && dot >= 339) ||
-        this.renderToggleDelay > 0;
-      if (isEventDot) {
-        this.tickHeadless();
-        remaining--;
-        continue;
-      }
-      // Stop before the next event dot and before scanline/frame boundaries.
-      let run = Math.min(remaining, 341 - dot);
-      if (pre) run = Math.min(run, 339 - dot);
-      if (visible || pre) {
-        if (rendering && dot < 5) run = Math.min(run, 5 - dot);
-        if (rendering && dot < 261) run = Math.min(run, 261 - dot);
-      }
-      if (run < 1) run = 1;
-      this.dot += run;
-      remaining -= run;
-      if (this.dot >= 341) {
-        this.dot = 0;
-        this.scanline++;
-        if (this.scanline >= this.timing.scanlinesPerFrame) {
-          this.scanline = 0;
-          this.oddFrame = !this.oddFrame;
-          this.frame++;
-        }
-      }
-    }
-  }
-
-  /**
-   * Lightweight dot tick for the headless compatibility runner. It preserves
-   * PPU timing (including the NTSC odd-frame skip), VBlank/NMI edges, $2002
-   * side effects, mapper scanline callbacks and mapper-visible A12 pattern
-   * fetches. It deliberately skips pixel output, background shifters, sprite
-   * evaluation/fetch, sprite 0 hit, sprite overflow and OAM decay, so the
-   * framebuffer stays black and games that wait for sprite 0 hit will not
-   * make progress in this mode.
-   */
-  tickHeadless() {
-    const dot = this.dot;
-    const scanline = this.scanline;
-    const preRender = this.timing.scanlinesPerFrame - 1;
-    const visible = scanline < 240;
-    const pre = scanline === preRender;
-
-    if (dot === 0 && this.mapper && typeof this.mapper.onPpuScanline === 'function') {
-      this.mapper.onPpuScanline(scanline);
-    }
-    if (this.renderToggleDelay > 0) {
-      this.renderToggleDelay--;
-      if (this.renderToggleDelay === 0) this.renderBits = this.pendingRenderBits;
-    }
-    const rendering = this.renderingEnabled();
-
-    // Commit the deferred VBL NMI callback on dot 2, matching tick().
-    if (scanline === 241 && dot === 2 && this.nmiCallbackPending) {
-      this.nmiCallbackPending = false;
-      if (
-        (this.status & 0x80) !== 0 &&
-        (this.ctrl & 0x80) !== 0 &&
-        this.nmiLine &&
-        !this.nmiSuppressed &&
-        this.onNmi
-      ) {
-        this.onNmi();
-      }
-    }
-
-    // VBlank set and pre-render clear at the same hardware dots as tick().
-    if (scanline === 241 && dot === 1) {
-      if (this.vblankSuppressed || this.vblEdgeConsumed) {
-        this.status &= ~0x80;
-      } else {
-        this.status |= 0x80;
-        if (!this.nmiSuppressed) this.updateNmi();
-      }
-      this.vblankSuppressed = false;
-      this.nmiSuppressed = false;
-      this.vblEdgeConsumed = false;
-    }
-    if (pre && dot === 1) {
-      this.status &= ~0xe0;
-      this.vblankSuppressed = false;
-      this.nmiSuppressed = false;
-      this.vblEdgeConsumed = false;
-      this.updateNmi();
-    }
-
-    // Lightweight mapper A12 pattern-fetch clocking: one background table
-    // access at dot 5 and one sprite table access at dot 261 per rendered
-    // line. This keeps MMC3/MMC3-clone scanline IRQ counters advancing
-    // without running the full background/sprite fetch pipelines. The
-    // addresses are pattern-table shaped but not tile-accurate; no CHR-RAM
-    // or framebuffer data is written here.
-    if ((visible || pre) && rendering && this.mapper && typeof this.mapper.ppuRead === 'function') {
-      if (dot === 5) {
-        const bgPattern = (this.ctrl & 0x10) ? 0x1000 : 0;
-        this.mapper.ppuRead(bgPattern, { rendering: true, sprite: false });
-      } else if (dot === 261) {
-        const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
-        this.mapper.ppuRead(spPattern, { rendering: true, sprite: true });
-      }
-    }
-
-    this.dot++;
-    if (this.dot > 340) {
-      this.dot = 0;
-      this.scanline++;
-      if (this.scanline >= this.timing.scanlinesPerFrame) {
-        this.scanline = 0;
-        this.oddFrame = !this.oddFrame;
-        this.frame++;
-      }
-    } else if (
-      pre &&
-      this.dot === 340 &&
-      this.oddFrame &&
-      rendering &&
-      (!this.timing.name || this.timing.name === 'ntsc')
-    ) {
-      this.dot = 0;
-      this.scanline = 0;
-      this.oddFrame = !this.oddFrame;
-      this.frame++;
-    }
   }
 
   /** Fetch context for a background nametable/attribute/pattern access. */
@@ -1203,7 +1058,8 @@ export class Ppu {
     if (visible || pre) {
       if (rendering) {
         if (visible && this.dot >= 1 && this.dot <= 256) {
-          this.outputPixel(this.dot - 1);
+          if (this.headless && !this.renderPixels) this.evaluatePixel(this.dot - 1);
+          else this.outputPixel(this.dot - 1);
         }
         if (
           this.dot >= 1 &&
@@ -1276,7 +1132,9 @@ export class Ppu {
           this.spriteFetchTick(this.dot);
         }
       } else if (visible && this.dot >= 1 && this.dot <= 256) {
-        this.outputPixel(this.dot - 1);
+        // Rendering disabled: no sprite-0 hit is possible. Headless only needs
+        // the palette hack when it actually renders pixels for a screenshot.
+        if (!this.headless || this.renderPixels) this.outputPixel(this.dot - 1);
       }
     }
 
@@ -1592,13 +1450,13 @@ export class Ppu {
     }
   }
 
-  /** Emit one visible pixel (x = 0..255) from the current pipeline state. */
-  outputPixel(x) {
-    const fb = this.framebuffer;
-    const rowOffset = this.scanline * SCREEN_WIDTH * 4 + x * 4;
-    const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
-    const palette = this.palette;
-    const rgb = NES_PALETTE_RGB;
+  /**
+   * Evaluate one visible pixel (x = 0..255) from the current pipeline state.
+   * Returns the palette index and applies the sprite-0 hit side effect, but
+   * does not write the framebuffer. Both normal rendering and the headless
+   * path share this so sprite-0 timing is identical in both modes.
+   */
+  evaluatePixel(x) {
     let colorIndex = 0;
 
     if (!this.renderingEnabled()) {
@@ -1606,55 +1464,70 @@ export class Ppu {
         // "Background palette hack": v points into palette RAM.
         colorIndex = this.paletteIndex(this.v & 0x1f);
       }
-    } else {
-      const bgEnabled = (this.renderBits & 0x08) !== 0;
-      const spEnabled = (this.renderBits & 0x10) !== 0;
-      const showBgLeft = (this.mask & 0x02) !== 0;
-      const showSpLeft = (this.mask & 0x04) !== 0;
-      const fineX =
-        this.fineXGlitch && this.fineXGlitch.dot === this.dot ? this.fineXGlitch.x : this.x;
-      let bgPixel = 0;
-      let bgPal = 0;
-      if (bgEnabled && (x >= 8 || showBgLeft)) {
-        const bit = 15 - (fineX & 7);
-        const pixel =
-          ((this.bgShiftLow >> bit) & 1) | (((this.bgShiftHigh >> bit) & 1) << 1);
-        if (pixel !== 0) {
-          bgPixel = pixel;
-          bgPal =
-            ((this.atShiftLow >> bit) & 1) | (((this.atShiftHigh >> bit) & 1) << 1);
-          colorIndex = bgPal * 4 + bgPixel;
-        }
-      }
+      return colorIndex;
+    }
 
-      if (spEnabled && (x >= 8 || showSpLeft)) {
-        for (let s = 0; s < this.lineSprites.length; s++) {
-          const sprite = this.lineSprites[s];
-          if (sprite.index === 0xff) continue;
-          const dx = x - sprite.x;
-          if (dx < 0 || dx > 7) continue;
-          const bit = (sprite.attr & 0x40) ? dx : 7 - dx;
-          const pixel = ((sprite.low >> bit) & 1) | (((sprite.high >> bit) & 1) << 1);
-          if (pixel === 0) continue;
-          if (
-            sprite.index === 0 &&
-            bgPixel !== 0 &&
-            x < 255 &&
-            bgEnabled &&
-            (x >= 8 || (showBgLeft && showSpLeft))
-          ) {
-            this.status |= 0x40; // sprite 0 hit
-          }
-          if (!(sprite.attr & 0x20) || bgPixel === 0) {
-            colorIndex = 0x10 + (sprite.attr & 3) * 4 + pixel;
-          }
-          break; // first opaque sprite pixel wins (even if behind BG)
-        }
+    const bgEnabled = (this.renderBits & 0x08) !== 0;
+    const spEnabled = (this.renderBits & 0x10) !== 0;
+    const showBgLeft = (this.mask & 0x02) !== 0;
+    const showSpLeft = (this.mask & 0x04) !== 0;
+    const fineX =
+      this.fineXGlitch && this.fineXGlitch.dot === this.dot ? this.fineXGlitch.x : this.x;
+    let bgPixel = 0;
+    let bgPal = 0;
+    if (bgEnabled && (x >= 8 || showBgLeft)) {
+      const bit = 15 - (fineX & 7);
+      const pixel =
+        ((this.bgShiftLow >> bit) & 1) | (((this.bgShiftHigh >> bit) & 1) << 1);
+      if (pixel !== 0) {
+        bgPixel = pixel;
+        bgPal =
+          ((this.atShiftLow >> bit) & 1) | (((this.atShiftHigh >> bit) & 1) << 1);
+        colorIndex = bgPal * 4 + bgPixel;
       }
     }
 
-    const color = palette[colorIndex] & greyscaleMask;
-    const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2], color);
+    if (spEnabled && (x >= 8 || showSpLeft)) {
+      for (let s = 0; s < this.lineSprites.length; s++) {
+        const sprite = this.lineSprites[s];
+        if (sprite.index === 0xff) continue;
+        const dx = x - sprite.x;
+        if (dx < 0 || dx > 7) continue;
+        const bit = (sprite.attr & 0x40) ? dx : 7 - dx;
+        const pixel = ((sprite.low >> bit) & 1) | (((sprite.high >> bit) & 1) << 1);
+        if (pixel === 0) continue;
+        if (
+          sprite.index === 0 &&
+          bgPixel !== 0 &&
+          x < 255 &&
+          bgEnabled &&
+          (x >= 8 || (showBgLeft && showSpLeft))
+        ) {
+          this.status |= 0x40; // sprite 0 hit
+        }
+        if (!(sprite.attr & 0x20) || bgPixel === 0) {
+          colorIndex = 0x10 + (sprite.attr & 3) * 4 + pixel;
+        }
+        break; // first opaque sprite pixel wins (even if behind BG)
+      }
+    }
+
+    return colorIndex;
+  }
+
+  /** Emit one visible pixel (x = 0..255) from the current pipeline state. */
+  outputPixel(x) {
+    const colorIndex = this.evaluatePixel(x);
+    const fb = this.framebuffer;
+    const rowOffset = this.scanline * SCREEN_WIDTH * 4 + x * 4;
+    const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
+    const color = this.palette[colorIndex] & greyscaleMask;
+    const [r, g, b] = this.applyEmphasis(
+      NES_PALETTE_RGB[color * 3],
+      NES_PALETTE_RGB[color * 3 + 1],
+      NES_PALETTE_RGB[color * 3 + 2],
+      color,
+    );
     fb[rowOffset] = r;
     fb[rowOffset + 1] = g;
     fb[rowOffset + 2] = b;

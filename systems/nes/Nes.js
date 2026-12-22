@@ -67,7 +67,7 @@ export const CONTROLLER_BUTTONS = Object.freeze({
 export class Nes {
   /**
    * @param {import('./NesCartridge.js').NesCartridge} cartridge
-   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object, headless?: boolean}} [options]
+   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object, headless?: boolean, renderPixels?: boolean}} [options]
    */
   constructor(cartridge, options = {}) {
     if (!cartridge || cartridge.system !== 'nes') {
@@ -79,14 +79,18 @@ export class Nes {
     this.timing = timingForRegion(this.region);
     this.mapper = options.mapper ?? createMapper(cartridge);
     this.headless = options.headless === true;
+    this.renderPixels = options.renderPixels === true;
     this.ram = new Uint8Array(0x800); // 2 KiB work RAM
-    // headless: skip pixel/sprite rendering in PPU while keeping CPU/APU,
-    // frame timing, VBlank/NMI and mapper hooks (compatibility runner).
+    // headless: run the full PPU pipeline (timing, VBlank/NMI, mapper hooks,
+    // sprite evaluation/overflow, sprite-0 hit, open-bus/OAM decay) but skip
+    // framebuffer pixel writes. renderPixels=true keeps pixel output for
+    // screenshots while still using headless audio draining.
     this.ppu = new Ppu({
       mapper: this.mapper,
       mirroring: cartridge.mirroring,
       timing: this.timing,
       headless: this.headless,
+      renderPixels: this.renderPixels,
     });
     this.apu = new Apu({ sampleRate: options.sampleRate ?? 44100, timing: this.timing });
     this.bus = new MemoryBus(0x10000);

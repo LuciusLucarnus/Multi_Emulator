@@ -9,20 +9,21 @@
  * IRQ lines that never stop asserting. It does not check gameplay or pixels.
  *
  * Usage:
- *   npm run compat -- <folder> [--frames N] [--jobs N]
- *   node scripts/compat.js <folder> [--frames N] [--jobs N]
+ *   npm run compat -- <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
+ *   node scripts/compat.js <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
  *
  * Exit codes:
  *   0  every ROM booted OK
  *   1  at least one ROM failed or used an unsupported mapper
  *   2  usage error, missing folder or folder without .nes files
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableParallelism, cpus } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { Nes, NesCartridge, parseInes } from '../systems/nes/index.js';
+import { encodePngRgba } from './png.js';
 
 export const DEFAULT_BOOT_FRAMES = 300;
 export const IRQ_STUCK_FRAMES = 2;
@@ -39,17 +40,24 @@ export class CompatUsageError extends Error {
 const HELP = `PolyCore compatibility runner
 
 Usage:
-  npm run compat -- <folder> [--frames N] [--jobs N]
-  node scripts/compat.js <folder> [--frames N] [--jobs N]
+  npm run compat -- <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
+  node scripts/compat.js <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
 
 Boots every .nes file in <folder> headless for N frames (default ${DEFAULT_BOOT_FRAMES})
 and prints a table with file, mapper, result and recorded errors.
 Files are processed in sorted filename order.
 
 Options:
-  --frames N   Number of frames to boot each ROM (default ${DEFAULT_BOOT_FRAMES})
-  --jobs N     Number of parallel workers (default up to 4)
-  --help       Show this help
+  --frames N          Number of frames to boot each ROM (default ${DEFAULT_BOOT_FRAMES})
+  --jobs N            Number of parallel workers (default up to 4)
+  --png <target>      Write the PNG of frame N (the final boot frame). With one ROM,
+                      <target> is the file path (or an existing/trailing-slash
+                      directory); with multiple ROMs, <target> is an output
+                      directory and each ROM becomes <rom-name>.png.
+  --json              Print the results table as JSON on stdout:
+                      [{ "file", "mapper", "result", "errors" }, ...]
+  --stop-on-error     Stop at the first FAIL/UNSUPPORTED ROM (sequential)
+  --help              Show this help
 
 Results:
   OK           ROM loaded and booted without detected problems
@@ -83,6 +91,57 @@ function normalizedConcurrency(value) {
     throw new CompatUsageError(`--jobs must be a positive integer (got ${value})`);
   }
   return jobs;
+}
+
+function normalizedPngTarget(value) {
+  if (value === undefined || value === null) return null;
+  const target = String(value);
+  if (target.length === 0) throw new CompatUsageError('--png needs a non-empty target path');
+  return target;
+}
+
+function isDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function pathExists(path) {
+  try {
+    statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Map a --png target to one output file per ROM. A single ROM may use an exact
+ * file path; multiple ROMs (or an existing directory / trailing separator) use
+ * <target>/<rom-basename>.png.
+ */
+export function resolvePngPaths(files, target) {
+  const raw = normalizedPngTarget(target);
+  if (raw === null) return null;
+  const resolvedTarget = resolve(raw);
+  const trailingSeparator = /[\\/]$/.test(raw);
+  const targetIsDirectory = trailingSeparator || isDirectory(resolvedTarget);
+  if (files.length === 1 && !targetIsDirectory) {
+    return [resolvedTarget];
+  }
+  if (pathExists(resolvedTarget) && !isDirectory(resolvedTarget)) {
+    throw new CompatUsageError(`--png target for multiple ROMs must be a directory: ${resolvedTarget}`);
+  }
+  try {
+    mkdirSync(resolvedTarget, { recursive: true });
+  } catch (error) {
+    throw new CompatUsageError(`Cannot create PNG directory ${resolvedTarget}: ${error.message}`);
+  }
+  return files.map((file) =>
+    join(resolvedTarget, `${basename(file).replace(/\.nes$/i, '')}.png`),
+  );
 }
 
 function hex16(value) {
@@ -143,6 +202,7 @@ export function listRomFiles(folder) {
  */
 export function runCompatFile(filePath, options = {}) {
   const frames = normalizedFrames(options.frames);
+  const pngPath = options.pngPath ? resolve(options.pngPath) : null;
   const file = basename(filePath);
   const result = {
     file,
@@ -189,7 +249,9 @@ export function runCompatFile(filePath, options = {}) {
   let sys;
   try {
     const cartridge = new NesCartridge(parsed);
-    sys = new Nes(cartridge, { headless: true });
+    // PNG runs keep the headless audio/runner path but enable pixel output so
+    // the final frame is a real rendered image.
+    sys = new Nes(cartridge, { headless: true, renderPixels: Boolean(pngPath) });
   } catch (error) {
     const message = error?.message || String(error);
     if (/not supported|unsupported mapper/i.test(message)) {
@@ -314,6 +376,19 @@ export function runCompatFile(filePath, options = {}) {
   }
 
   result.result = errors.length === 0 ? 'OK' : 'FAIL';
+
+  if (result.result === 'OK' && pngPath) {
+    try {
+      const png = encodePngRgba(sys.width, sys.height, sys.ppu.framebuffer);
+      mkdirSync(dirname(pngPath), { recursive: true });
+      writeFileSync(pngPath, png);
+      result.screenshot = pngPath;
+    } catch (error) {
+      errors.push(`Cannot write PNG ${pngPath}: ${error?.message || String(error)}`);
+      result.result = 'FAIL';
+    }
+  }
+
   return result;
 }
 
@@ -333,7 +408,7 @@ function failedWorkerResult(filePath, message) {
   };
 }
 
-function runFileInWorker(filePath, frames) {
+function runFileInWorker(filePath, frames, pngPath) {
   return new Promise((resolvePromise) => {
     let settled = false;
     const finish = (result) => {
@@ -344,7 +419,7 @@ function runFileInWorker(filePath, frames) {
     let worker;
     try {
       worker = new Worker(new URL(import.meta.url), {
-        workerData: { __compatWorker: true, filePath, frames },
+        workerData: { __compatWorker: true, filePath, frames, pngPath },
         // Start with clean worker flags: inherited eval/stdin/test flags can be
         // rejected by Worker or break loading the script file URL.
         execArgv: [],
@@ -375,11 +450,30 @@ function runFileInWorker(filePath, frames) {
  */
 export async function runCompatFolder(folder, options = {}) {
   const frames = normalizedFrames(options.frames);
-  const concurrency = Math.min(normalizedConcurrency(options.concurrency ?? options.jobs), 16);
+  const stopOnError = options.stopOnError === true;
+  const requestedConcurrency = normalizedConcurrency(options.concurrency ?? options.jobs);
+  const concurrency = Math.min(stopOnError ? 1 : requestedConcurrency, 16);
   const files = listRomFiles(folder);
   if (files.length === 0) return [];
+  const pngTarget = options.png ?? options.pngPath ?? null;
+  const pngPaths = pngTarget !== null ? resolvePngPaths(files, pngTarget) : null;
+  const fileOptions = (index) => ({
+    frames,
+    ...(pngPaths ? { pngPath: pngPaths[index] } : {}),
+  });
+
+  if (stopOnError) {
+    const results = [];
+    for (let index = 0; index < files.length; index++) {
+      const result = runCompatFile(files[index], fileOptions(index));
+      results.push(result);
+      if (result.result !== 'OK') break;
+    }
+    return results;
+  }
+
   if (concurrency <= 1 || files.length === 1) {
-    return files.map((file) => runCompatFile(file, { frames }));
+    return files.map((file, index) => runCompatFile(file, fileOptions(index)));
   }
 
   const results = new Array(files.length);
@@ -390,7 +484,11 @@ export async function runCompatFolder(folder, options = {}) {
       const index = nextIndex;
       nextIndex += 1;
       if (index >= files.length) return;
-      results[index] = await runFileInWorker(files[index], frames);
+      results[index] = await runFileInWorker(
+        files[index],
+        frames,
+        pngPaths ? pngPaths[index] : null,
+      );
     }
   };
   await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
@@ -405,6 +503,19 @@ export function summarizeCompat(results) {
     else summary.fail += 1;
   }
   return summary;
+}
+
+export function formatCompatJson(results) {
+  return JSON.stringify(
+    results.map((result) => ({
+      file: result.file ?? '-',
+      mapper: result.mapper ?? '-',
+      result: result.result ?? 'FAIL',
+      errors: Array.isArray(result.errors) ? result.errors : [],
+    })),
+    null,
+    2,
+  );
 }
 
 export function formatCompatTable(results) {
@@ -438,22 +549,32 @@ function parseArgs(argv) {
     folder: null,
     frames: DEFAULT_BOOT_FRAMES,
     concurrency: defaultConcurrency(),
+    png: null,
+    json: false,
+    stopOnError: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       options.help = true;
-    } else if (arg === '--frames' || arg === '--jobs' || arg === '--concurrency') {
+    } else if (arg === '--json') {
+      options.json = true;
+    } else if (arg === '--stop-on-error') {
+      options.stopOnError = true;
+    } else if (arg === '--frames' || arg === '--jobs' || arg === '--concurrency' || arg === '--png') {
       const value = argv[++i];
       if (value === undefined || value.startsWith('--')) {
         throw new CompatUsageError(`${arg} needs a value`);
       }
       if (arg === '--frames') options.frames = normalizedFrames(value);
+      else if (arg === '--png') options.png = normalizedPngTarget(value);
       else options.concurrency = normalizedConcurrency(value);
     } else if (arg.startsWith('--frames=')) {
       options.frames = normalizedFrames(arg.slice('--frames='.length));
     } else if (arg.startsWith('--jobs=') || arg.startsWith('--concurrency=')) {
       options.concurrency = normalizedConcurrency(arg.slice(arg.indexOf('=') + 1));
+    } else if (arg.startsWith('--png=')) {
+      options.png = normalizedPngTarget(arg.slice('--png='.length));
     } else if (arg.startsWith('-')) {
       throw new CompatUsageError(`unknown option: ${arg}`);
     } else if (options.folder === null) {
@@ -487,32 +608,48 @@ export async function main(argv = process.argv.slice(2)) {
   let files;
   try {
     files = listRomFiles(options.folder);
+    if (options.png !== null) resolvePngPaths(files, options.png);
   } catch (error) {
     console.error(`compat: ${error.message}`);
     return 2;
   }
 
-  console.log(
-    `Compat boot: ${resolve(options.folder)} (${files.length} ROM(s), ${options.frames} frame(s) each, ` +
-      `jobs=${Math.min(options.concurrency, files.length)})`,
-  );
+  const jobs = options.stopOnError ? 1 : Math.min(options.concurrency, files.length);
+  if (!options.json) {
+    console.log(
+      `Compat boot: ${resolve(options.folder)} (${files.length} ROM(s), ${options.frames} frame(s) each, ` +
+        `jobs=${jobs})`,
+    );
+  }
   let results;
   try {
     results = await runCompatFolder(options.folder, {
       frames: options.frames,
       concurrency: options.concurrency,
+      stopOnError: options.stopOnError,
+      ...(options.png !== null ? { png: options.png } : {}),
     });
   } catch (error) {
     console.error(`compat: ${error?.message || String(error)}`);
     return 2;
   }
-  console.log(formatCompatTable(results));
+  if (options.json) {
+    console.log(formatCompatJson(results));
+  } else {
+    console.log(formatCompatTable(results));
+    for (const result of results) {
+      if (result.screenshot) console.log(`PNG: ${result.screenshot}`);
+    }
+  }
   return results.every((result) => result.result === 'OK') ? 0 : 1;
 }
 
 const isWorker = !isMainThread && workerData?.__compatWorker;
 if (isWorker) {
-  const result = runCompatFile(workerData.filePath, { frames: workerData.frames });
+  const result = runCompatFile(workerData.filePath, {
+    frames: workerData.frames,
+    pngPath: workerData.pngPath ?? undefined,
+  });
   parentPort.postMessage(result);
 } else {
   const entry = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : null;
