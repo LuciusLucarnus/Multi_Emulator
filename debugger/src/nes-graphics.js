@@ -103,6 +103,28 @@ export function nesReadNametable(gfx, nt, offset) {
 }
 
 /**
+ * Vertical tile position for a visible scanline. Coarse Y wraps from row 29
+ * (240 lines) to row 0 and toggles the vertical nametable bit; rows 30/31 are
+ * attribute data and are only reached when Y 240..255 is written explicitly
+ * (then coarse Y wraps 31->0 without toggling the nametable).
+ */
+function nesVerticalTile(scrollY, baseNtY, screenY) {
+  if (scrollY < 240) {
+    let y = scrollY + screenY;
+    let ntY = baseNtY;
+    if (y >= 240) {
+      y -= 240;
+      ntY ^= 1;
+    }
+    return { ntY, row: y >> 3, fineY: y & 7, localY: y };
+  }
+  const y = scrollY + screenY;
+  const row = (y >> 3) & 31;
+  const fineY = y & 7;
+  return { ntY: baseNtY, row, fineY, localY: (row << 3) | fineY };
+}
+
+/**
  * Decode one background tile on the 256x240 screen at (screenX, screenY):
  * world position after scroll, logical nametable, tile index, palette and raw
  * attribute byte. Uses the same scroll and mirroring rules as renderNesScreen.
@@ -112,16 +134,13 @@ export function nesTileAt(gfx, screenX, screenY) {
   const y = Math.max(0, Math.min(SCREEN_HEIGHT - 1, Math.floor(screenY)));
   const scrollX = gfx.scrollX ?? 0;
   const scrollY = gfx.scrollY ?? 0;
+  const baseNtY = gfx.scrollNtY ?? 0;
   const worldX = (((gfx.scrollNtX ?? 0) * 256 + scrollX + x) % 512 + 512) % 512;
-  // The PPU's coarse-Y counter wraps from 31 to 0 and toggles NT Y, so one
-  // nametable is 32 tile rows (256 px) tall in the current core.
-  const worldY = (((gfx.scrollNtY ?? 0) * 256 + scrollY + y) % 512 + 512) % 512;
+  const worldY = (((baseNtY * 256 + scrollY + y) % 512) + 512) % 512;
   const ntX = worldX >= 256 ? 1 : 0;
-  const ntY = worldY >= 256 ? 1 : 0;
   const localX = worldX - ntX * 256;
-  const localY = worldY - ntY * 256;
   const col = localX >> 3;
-  const row = localY >> 3;
+  const { ntY, row, fineY, localY } = nesVerticalTile(scrollY, baseNtY, y);
   const nametable = (ntY << 1) | ntX;
   const tile = nesReadNametable(gfx, nametable, row * 32 + col);
   const attr = nesReadNametable(gfx, nametable, 0x3c0 + ((row >> 2) << 3) + (col >> 2));
@@ -177,8 +196,7 @@ export function renderNesScreen(gfx, { sprites = true } = {}) {
   const scrollX = gfx.scrollX ?? 0;
   const scrollY = gfx.scrollY ?? 0;
   const baseX = (gfx.scrollNtX ?? 0) * 256 + scrollX;
-  // Matches Ppu.incrementCoarseY(): 32 tile rows (256 px) per nametable.
-  const baseY = (gfx.scrollNtY ?? 0) * 256 + scrollY;
+  const baseNtY = gfx.scrollNtY ?? 0;
 
   // Per-column horizontal scroll mapping (constant for every scanline).
   const colNtX = new Uint8Array(SCREEN_WIDTH);
@@ -193,11 +211,7 @@ export function renderNesScreen(gfx, { sprites = true } = {}) {
   }
 
   for (let y = 0; y < SCREEN_HEIGHT; y++) {
-    const worldY = ((baseY + y) % 512 + 512) % 512;
-    const ntY = worldY >= 256 ? 1 : 0;
-    const localY = worldY - ntY * 256;
-    const row = localY >> 3;
-    const fineY = localY & 7;
+    const { ntY, row, fineY } = nesVerticalTile(scrollY, baseNtY, y);
     const attrRow = (row >> 2) << 3;
 
     // Sprite evaluation for this scanline: first 8 sprites in OAM range.

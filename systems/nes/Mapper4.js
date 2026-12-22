@@ -15,6 +15,8 @@
  *
  * The secondary-OAM/CPU-cycle accuracy of the real MMC3 counter revision
  * filter is not modelled; every A12 rising edge clocks the counter once.
+ * Four-screen cartridges use the PPU's 4 KiB nametable RAM as four independent
+ * screens and ignore $A000 mirroring writes.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 

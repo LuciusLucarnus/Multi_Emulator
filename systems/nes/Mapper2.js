@@ -6,7 +6,8 @@
  * - CHR: 8 KiB CHR RAM is typical; CHR ROM is read-only if present.
  * - PRG RAM at $6000-$7FFF is always enabled.
  *
- * Bus conflicts are not modelled (the written value wins).
+ * PRG bank numbers wrap modulo the number of 16 KiB banks; bus conflicts are
+ * not modelled (the written value wins).
  */
 import { Mapper, registerMapper } from './Mapper.js';
 

@@ -8,6 +8,8 @@
  *                               sprites, PRG/CHR bank switching at runtime
  *   - polycore-mmc3.nes         mapper 4 (MMC3), 32 KiB PRG, 16 KiB CHR, scrolling,
  *                               sprites, CHR banking and an IRQ-driven CHR split
+ *   - polycore-scroll-y.nes     mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, horizontal
+ *                               mirroring, vertical scroll over the 240-line boundary
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -18,6 +20,171 @@ import { fileURLToPath } from 'node:url';
 import { assemble6502 } from './asm6502.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+export const SCROLL_Y_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore vertical scroll demo ROM - original homebrew test program (CC0-1.0)
+;
+; - Mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, horizontal mirroring
+; - NT0 ($2000): 960 tiles of tile 1 (blue), attributes $03
+; - NT2 ($2800): 960 tiles of tile 2 (white), attributes $03
+; - NMI writes X=0 and scroll Y (0..239) to $2005 and advances Y one pixel,
+;   wrapping 239->0. Starting at Y=232 crosses the 240-line boundary after a
+;   few frames; every frame with Y>0 shows the bottom of NT0 and the top of
+;   NT2 row 0 through the coarse-Y wrap. Attribute byte $03 is tile 3 (red)
+;   if mistakenly fetched as a tile.
+; ---------------------------------------------------------------
+.equ PPUCTRL   $2000
+.equ PPUMASK   $2001
+.equ PPUSTATUS $2002
+.equ PPUSCROLL $2005
+.equ PPUADDR   $2006
+.equ PPUDATA   $2007
+
+.equ scrollY   $00
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    INX
+    STX PPUCTRL
+    STX PPUMASK
+    STX $4010
+
+reset_vblank1:
+    BIT PPUSTATUS
+    BPL reset_vblank1
+
+    ; clear 2 KiB RAM
+    LDA #$00
+    TAX
+reset_clearram:
+    STA $0000,X
+    STA $0100,X
+    STA $0200,X
+    STA $0300,X
+    STA $0400,X
+    STA $0500,X
+    STA $0600,X
+    STA $0700,X
+    INX
+    BNE reset_clearram
+
+reset_vblank2:
+    BIT PPUSTATUS
+    BPL reset_vblank2
+
+    ; palette: every group maps colour 1=white, 2=red, 3=blue
+    LDA #$3F
+    STA PPUADDR
+    LDA #$00
+    STA PPUADDR
+    LDX #$00
+reset_palette:
+    LDA paletteData,X
+    STA PPUDATA
+    INX
+    CPX #$20
+    BNE reset_palette
+
+    ; nametable 0 ($2000): 960 tiles of tile 1 (blue), attributes $03
+    LDA #$20
+    STA PPUADDR
+    LDA #$00
+    STA PPUADDR
+    LDA #$01
+    JSR fillNametable
+    LDA #$03
+    LDX #$40
+reset_attr0:
+    STA PPUDATA
+    DEX
+    BNE reset_attr0
+
+    ; nametable 2 ($2800, second physical bank with horizontal mirroring):
+    ; 960 tiles of tile 2 (white), attributes $03
+    LDA #$28
+    STA PPUADDR
+    LDA #$00
+    STA PPUADDR
+    LDA #$02
+    JSR fillNametable
+    LDA #$03
+    LDX #$40
+reset_attr2:
+    STA PPUDATA
+    DEX
+    BNE reset_attr2
+
+    ; start near the bottom of NT0 (232 = row 29, line 0)
+    LDA #232
+    STA scrollY
+    LDA #$00
+    STA PPUSCROLL
+    LDA #232
+    STA PPUSCROLL
+    LDA #$80            ; NMI on, 8x8 sprites, pattern table 0
+    STA PPUCTRL
+    LDA #$0A            ; background on, show left 8 pixels
+    STA PPUMASK
+
+main:
+    JMP main
+
+; A = tile id, nametable address already written to $2006
+fillNametable:
+    LDY #$00
+    LDX #$03
+fillNametable_pages:
+    STA PPUDATA
+    INY
+    BNE fillNametable_pages
+    DEX
+    BNE fillNametable_pages
+    LDY #$C0
+fillNametable_rest:
+    STA PPUDATA
+    DEY
+    BNE fillNametable_rest
+    RTS
+
+nmi:
+    PHA
+    LDA #$00
+    STA PPUSCROLL
+    LDA scrollY
+    STA PPUSCROLL
+    INC scrollY
+    LDA scrollY
+    CMP #240
+    BCC nmi_done
+    LDA #$00
+    STA scrollY
+nmi_done:
+    PLA
+    RTI
+
+irq:
+    RTI
+
+paletteData:
+    .byte $0F, $30, $16, $12
+    .byte $0F, $30, $16, $12
+    .byte $0F, $30, $16, $12
+    .byte $0F, $30, $16, $12
+    .byte $0F, $30, $16, $12
+    .byte $0F, $30, $16, $12
+    .byte $0F, $30, $16, $12
+    .byte $0F, $30, $16, $12
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
 
 export const DEMO_SOURCE = `
 ; ---------------------------------------------------------------
@@ -909,6 +1076,25 @@ function rimSet(rom, prg, chr) {
   rom.set(chr, 16 + prg.length);
 }
 
+/** 8 KiB CHR for the vertical scroll ROM: tile 1 blue, tile 2 white, tile 3 red. */
+export function buildScrollYChrRom() {
+  const chr = new Uint8Array(8192);
+  writeTileAt(chr, 1 * 16, ...solidTile(3));
+  writeTileAt(chr, 2 * 16, ...solidTile(1));
+  writeTileAt(chr, 3 * 16, ...solidTile(2));
+  return chr;
+}
+
+/** Build the vertical scroll test ROM (mapper 0, 16 KiB PRG, 8 KiB CHR, horizontal mirroring). */
+export function buildScrollYRom() {
+  const { image } = assemble6502(SCROLL_Y_SOURCE, { origin: 0xc000, fill: 0xff });
+  if (image.length > 0x4000) throw new Error(`Scroll-Y PRG too large: ${image.length} bytes`);
+  const prg = new Uint8Array(0x4000);
+  prg.fill(0xff);
+  prg.set(image);
+  return buildInesRom(prg, buildScrollYChrRom(), 0, false);
+}
+
 /** Build the classic NROM demo ROM (mapper 0, 16 KiB PRG, 8 KiB CHR). */
 export function buildDemoRom() {
   const { image } = assemble6502(DEMO_SOURCE, { origin: 0xc000, fill: 0xff });
@@ -979,6 +1165,7 @@ if (isMain) {
     ['polycore-demo.nes', buildDemoRom()],
     ['polycore-mmc1-scroll.nes', buildMmc1Rom()],
     ['polycore-mmc3.nes', buildMmc3Rom()],
+    ['polycore-scroll-y.nes', buildScrollYRom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);
