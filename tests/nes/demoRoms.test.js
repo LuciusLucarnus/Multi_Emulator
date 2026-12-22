@@ -5,12 +5,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RomLoader } from '../../core/Cartridge.js';
 import { NES_PALETTE_RGB, Nes, registerNesRomFormat } from '../../systems/nes/index.js';
-import { buildMmc1Rom, buildMmc3Rom } from '../../scripts/make-test-rom.js';
+import { buildMmc1Rom, buildMmc3Rom, buildScrollYRom } from '../../scripts/make-test-rom.js';
 import { bytesEqual, paletteRgb, pixelAt } from '../helpers/fixtures.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MMC1_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc1-scroll.nes');
 const MMC3_PATH = join(ROOT, 'tests', 'roms', 'polycore-mmc3.nes');
+const SCROLL_Y_PATH = join(ROOT, 'tests', 'roms', 'polycore-scroll-y.nes');
 
 const BLUE = 0x12;
 const WHITE = 0x30;
@@ -244,4 +245,65 @@ test('MMC3 demo: PRG bank R6 switches $8000 to bank 1 at frame 30', () => {
   assert.equal(sys.mapper.prgBankFor(0xe000), 3);
   const nmiOpcode = sys.bus.read8(0xe000);
   assert.equal(typeof nmiOpcode, 'number');
+});
+
+test('scroll-Y demo ROM image is valid iNES NROM with horizontal mirroring and matches the generator', () => {
+  const { cartridge, bytes, sys } = loadRom(SCROLL_Y_PATH, 'PolyCore Scroll Y Demo');
+  assert.equal(bytes[0], 0x4e);
+  assert.equal(bytes[1], 0x45);
+  assert.equal(bytes[2], 0x53);
+  assert.equal(bytes[3], 0x1a);
+  assert.equal(bytes[4], 1, 'one 16 KiB PRG bank');
+  assert.equal(bytes[5], 1, 'one 8 KiB CHR bank');
+  assert.equal(bytes[6], 0x00, 'horizontal mirroring, mapper 0');
+  assert.equal(bytes[7], 0x00, 'iNES 1.0');
+  assert.equal(cartridge.header.mapper, 0);
+  assert.equal(cartridge.header.format, 'iNES');
+  assert.equal(cartridge.mirroring, 'horizontal');
+  assert.equal(cartridge.prgRom.length, 16384);
+  assert.equal(cartridge.chrRom.length, 8192);
+  assert.equal(sys.mapper.name, 'NROM');
+  assert.equal(bytes.length, 16 + 16384 + 8192);
+  assert.equal(bytesEqual(buildScrollYRom(), bytes), true, 'checked-in ROM is up to date with the generator');
+});
+
+test('scroll-Y demo: every frame crosses the 240-line boundary into NT2 row 0 without attribute rows', () => {
+  const { sys } = loadRom(SCROLL_Y_PATH, 'PolyCore Scroll Y Demo');
+  for (let i = 0; i < 5; i++) sys.runFrame();
+  assert.equal(sys.ppu.ctrl, 0x80, 'setup enabled NMI');
+  assert.equal(sys.ppu.mask, 0x0a, 'setup enabled background');
+
+  const blue = rgb(BLUE);
+  const white = rgb(WHITE);
+  const decodeScrollY = (t) => (((t >> 5) & 0x1f) << 3) | ((t >> 12) & 7);
+
+  let saw239 = false;
+  let sawWrap = false;
+  const seen = [];
+  for (let frame = 0; frame < 16; frame++) {
+    const shownY = decodeScrollY(sys.ppu.t);
+    assert.ok(shownY >= 0 && shownY < 240, `valid Y scroll (${shownY})`);
+    sys.runFrame();
+    const fb = sys.ppu.framebuffer;
+    const firstWhite = shownY === 0 ? 240 : 240 - shownY;
+    for (let y = 0; y < 240; y++) {
+      const expected = y < firstWhite ? blue : white;
+      assert.deepEqual(
+        pixelAt(fb, 16, y),
+        expected,
+        `scroll ${shownY}, line ${y}: expected ${y < firstWhite ? 'NT0' : 'NT2 row 0'}`,
+      );
+    }
+    seen.push(shownY);
+    if (shownY === 239) saw239 = true;
+    if (saw239 && shownY === 0) sawWrap = true;
+  }
+  assert.ok(saw239, `scroll reached 239 (seen: ${seen.join(',')})`);
+  assert.ok(sawWrap, `scroll wrapped 239 -> 0 (seen: ${seen.join(',')})`);
+
+  // The ROM keeps its scroll variable in 0..239 after every NMI.
+  for (let i = 0; i < 12; i++) {
+    sys.runFrame();
+    assert.ok(sys.ram[0x00] >= 0 && sys.ram[0x00] < 240, `scrollY in range (${sys.ram[0x00]})`);
+  }
 });

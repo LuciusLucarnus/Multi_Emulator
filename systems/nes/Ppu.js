@@ -266,7 +266,13 @@ export class Ppu {
     return (this.mask & 0x18) !== 0;
   }
 
-  /** Map a nametable address ($2000-$3EFF) to an index in the 4 KiB VRAM. */
+  /**
+   * Map a nametable address ($2000-$3EFF) to an index in the 4 KiB VRAM.
+   * Nametable and attribute fetches always use this path; mappers 0-4 select
+   * mirroring here (MMC1 control / MMC3 $A000 update it via onMirroring).
+   * Approximation: four-screen uses the same 4 KiB array instead of separate
+   * cartridge VRAM, and open-bus/CPU-cycle collisions are not modelled.
+   */
   ntIndex(address) {
     const value = address & 0x0fff;
     const table = (value >> 10) & 3;
@@ -457,11 +463,17 @@ export class Ppu {
   }
 
   incrementCoarseY() {
-    if ((this.v & 0x03e0) === 0x03e0) {
+    const coarseY = (this.v >> 5) & 0x1f;
+    if (coarseY === 29) {
+      // Row 29 is the last tile row (240 lines); rows 30/31 hold the attribute
+      // table. Wrap to row 0 and switch the vertical nametable.
+      this.v = (this.v & ~0x03e0) ^ 0x0800;
+    } else if (coarseY === 31) {
+      // Defensive hardware case: out-of-bounds coarse Y 31 wraps to 0 without
+      // switching the vertical nametable.
       this.v &= ~0x03e0;
-      this.v ^= 0x0800;
     } else {
-      this.v = (this.v + 0x0020) & 0x7fff;
+      this.v = (this.v & ~0x03e0) | (((coarseY + 1) & 0x1f) << 5);
     }
   }
 

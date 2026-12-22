@@ -6,7 +6,8 @@
  * - CHR RAM (when the header has no CHR ROM): 8 KiB fixed, writes ignored
  *   for banking.
  *
- * Bus conflicts are not modelled (the written value wins).
+ * CHR bank numbers are wrapped modulo the number of 8 KiB banks; bus conflicts
+ * are not modelled (the written value wins).
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
