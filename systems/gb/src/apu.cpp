@@ -92,6 +92,7 @@ void APU::reset() {
     sum_left_ = 0;
     sum_right_ = 0;
     sum_cycles_ = 0;
+    clear_dac_state();
 }
 
 void APU::apply_post_boot_state() {
@@ -148,6 +149,7 @@ void APU::apply_post_boot_state() {
     sum_left_ = 0;
     sum_right_ = 0;
     sum_cycles_ = 0;
+    clear_dac_state();
 }
 
 void APU::power_off() {
@@ -170,10 +172,12 @@ void APU::power_off() {
         ch4_.length = len4;
     }
     wave_window_ = 0;
+    clear_dac_state();
 }
 
 void APU::power_on() {
     powered_ = true;
+    clear_dac_state();
     fs_step_ = 0;
     fs_skip_ = 0;
     if (div_high_) {
@@ -219,6 +223,16 @@ uint8_t APU::read(uint8_t reg) const {
         return v;
     }
     return uint8_t(nr_[off] | kReadMasks[off]);
+}
+
+uint8_t APU::read_pcm(uint8_t reg) const {
+    if (!cgb_ || (reg != 0x76 && reg != 0x77)) return 0xFF;
+    auto digital = [this](int index) -> uint8_t {
+        if (!powered_ || !channel_enabled(index)) return 0;
+        return uint8_t(channel_digital(index) & 0x0F);
+    };
+    if (reg == 0x76) return uint8_t(digital(0) | (digital(1) << 4));
+    return uint8_t(digital(2) | (digital(3) << 4));
 }
 
 void APU::write(uint8_t reg, uint8_t value) {
@@ -267,14 +281,22 @@ void APU::write(uint8_t reg, uint8_t value) {
             nr_[1] = value;
             ch1_.length = 64 - (value & 0x3F);
             break;
-        case 0x02:  // NR12
+        case 0x02: {  // NR12
             if (ch1_.on) {
                 zombie_write(ch1_.volume, ch1_.env_period, ch1_.env_raise, ch1_.env_stopped, value);
             }
             nr_[2] = value;
-            ch1_.dac = (value & 0xF8) != 0 ? 1 : 0;
-            if (!ch1_.dac) ch1_.on = 0;
+            const bool old_dac = ch1_.dac != 0;
+            const bool new_dac = (value & 0xF8) != 0;
+            ch1_.dac = new_dac ? 1 : 0;
+            if (!new_dac) {
+                if (old_dac) start_dac_fade(0);
+                ch1_.on = 0;
+            } else if (!old_dac) {
+                dac_fade_left_[0] = 0;
+            }
             break;
+        }
         case 0x03:  // NR13
             nr_[3] = value;
             ch1_.freq = (ch1_.freq & 0x700) | value;
@@ -293,14 +315,22 @@ void APU::write(uint8_t reg, uint8_t value) {
             nr_[6] = value;
             ch2_.length = 64 - (value & 0x3F);
             break;
-        case 0x07:  // NR22
+        case 0x07: {  // NR22
             if (ch2_.on) {
                 zombie_write(ch2_.volume, ch2_.env_period, ch2_.env_raise, ch2_.env_stopped, value);
             }
             nr_[7] = value;
-            ch2_.dac = (value & 0xF8) != 0 ? 1 : 0;
-            if (!ch2_.dac) ch2_.on = 0;
+            const bool old_dac = ch2_.dac != 0;
+            const bool new_dac = (value & 0xF8) != 0;
+            ch2_.dac = new_dac ? 1 : 0;
+            if (!new_dac) {
+                if (old_dac) start_dac_fade(1);
+                ch2_.on = 0;
+            } else if (!old_dac) {
+                dac_fade_left_[1] = 0;
+            }
             break;
+        }
         case 0x08:  // NR23
             nr_[8] = value;
             ch2_.freq = (ch2_.freq & 0x700) | value;
@@ -315,11 +345,19 @@ void APU::write(uint8_t reg, uint8_t value) {
             if (trigger) trigger_square(ch2_, false);
             break;
         }
-        case 0x0A:  // NR30
+        case 0x0A: {  // NR30
             nr_[0x0A] = uint8_t(value & 0x80);
-            ch3_.dac = (value & 0x80) != 0 ? 1 : 0;
-            if (!ch3_.dac) ch3_.on = 0;
+            const bool old_dac = ch3_.dac != 0;
+            const bool new_dac = (value & 0x80) != 0;
+            ch3_.dac = new_dac ? 1 : 0;
+            if (!new_dac) {
+                if (old_dac) start_dac_fade(2);
+                ch3_.on = 0;
+            } else if (!old_dac) {
+                dac_fade_left_[2] = 0;
+            }
             break;
+        }
         case 0x0B:  // NR31
             nr_[0x0B] = value;
             ch3_.length = 256 - value;
@@ -345,14 +383,22 @@ void APU::write(uint8_t reg, uint8_t value) {
             nr_[0x10] = uint8_t(value & 0x3F);
             ch4_.length = 64 - (value & 0x3F);
             break;
-        case 0x11:  // NR42
+        case 0x11: {  // NR42
             if (ch4_.on) {
                 zombie_write(ch4_.volume, ch4_.env_period, ch4_.env_raise, ch4_.env_stopped, value);
             }
             nr_[0x11] = value;
-            ch4_.dac = (value & 0xF8) != 0 ? 1 : 0;
-            if (!ch4_.dac) ch4_.on = 0;
+            const bool old_dac = ch4_.dac != 0;
+            const bool new_dac = (value & 0xF8) != 0;
+            ch4_.dac = new_dac ? 1 : 0;
+            if (!new_dac) {
+                if (old_dac) start_dac_fade(3);
+                ch4_.on = 0;
+            } else if (!old_dac) {
+                dac_fade_left_[3] = 0;
+            }
             break;
+        }
         case 0x12:  // NR43
             nr_[0x12] = value;
             break;
@@ -658,30 +704,23 @@ uint8_t APU::channel_digital(int index) const {
     }
 }
 
-void APU::add_channel(int index, bool active, int digital, int32_t& left, int32_t& right) const {
-    if (!active) return;
-    // Linear DAC shared by all four channels: digital 0..15 maps to analog
-    // +15..-15 (the real DAC has a negative slope, center at 7.5).
-    const int32_t analog = 15 - 2 * digital;
-    const uint8_t pan = nr_[0x15];
-    if (pan & (0x10u << index)) left += analog;
-    if (pan & (0x01u << index)) right += analog;
+void APU::clear_dac_state() {
+    for (int i = 0; i < 4; ++i) {
+        dac_level_q_[i] = 0;
+        dac_fade_start_q_[i] = 0;
+        dac_fade_left_[i] = 0;
+    }
 }
 
-void APU::mix_cycle(int32_t& left, int32_t& right) const {
-    left = 0;
-    right = 0;
-    if (!powered_) return;
-    const bool dac[4] = {ch1_.dac != 0, ch2_.dac != 0, ch3_.dac != 0, ch4_.dac != 0};
-    for (int i = 0; i < 4; ++i) {
-        if (!dac[i]) continue;
-        const int digital = channel_enabled(i) ? int(channel_digital(i)) : 0;
-        add_channel(i, true, digital, left, right);
-    }
-    const int vol_l = ((nr_[0x14] >> 4) & 7) + 1;
-    const int vol_r = (nr_[0x14] & 7) + 1;
-    left *= vol_l;
-    right *= vol_r;
+void APU::start_dac_fade(int index) {
+    // Capture the channel's current analog output (digital 0..15 maps to
+    // +15..-15, negative slope) and ramp it to analog 0 (digital 7.5) in a
+    // short linear DAC-off fade instead of cutting it off at once.
+    const int digital = channel_enabled(index) ? int(channel_digital(index)) : 0;
+    const int32_t analog = 15 - 2 * digital;
+    dac_level_q_[index] = analog << 16;
+    dac_fade_start_q_[index] = analog << 16;
+    dac_fade_left_[index] = uint16_t(kDacFadeCycles);
 }
 
 void APU::tick(int base_cycles) {
@@ -701,8 +740,9 @@ void APU::tick(int base_cycles) {
     const uint8_t wave_code = uint8_t((nr_[0x0C] >> 5) & 3);
     constexpr double kFullScale = 32767.0;
     constexpr double kDenom = 4.0 * 15.0 * 8.0;
-    // High-pass coefficient per 4.194304 MHz base cycle: 0.999958 in Q24.
-    constexpr int64_t kHpfCoeff = 16776511;
+    // High-pass coefficient per 4.194304 MHz base cycle in Q24: DMG 0.999958,
+    // MGB/CGB 0.998943 (Pan Docs; the CGB HPF is more aggressive).
+    const int64_t kHpfCoeff = cgb_ ? 16759482 : 16776511;
 
     for (int i = 0; i < base_cycles; ++i) {
         if (powered) {
@@ -711,55 +751,77 @@ void APU::tick(int base_cycles) {
             clock_wave();
             clock_noise();
         }
-        int32_t l = 0;
-        int32_t r = 0;
+        int64_t l_q = 0;
+        int64_t r_q = 0;
         bool dac_on = false;
         if (powered) {
-            dac_on = ch1_.dac || ch2_.dac || ch3_.dac || ch4_.dac;
-            // Inline linear-DAC mix for the four channels (same math as
-            // mix_cycle/add_channel: digital 0..15 -> analog +15..-15).
+            int32_t analog_q[4] = {0, 0, 0, 0};
             // Each enabled DAC is always in the mixer; an inactive channel
             // emits digital 0 (analog +15) until the HPF removes the DC.
             if (ch1_.dac) {
                 const int32_t digital = ch1_.on ? (duty1[ch1_.duty_pos] ? ch1_.volume : 0) : 0;
-                const int32_t analog = 15 - 2 * digital;
-                if (pan & 0x10) l += analog;
-                if (pan & 0x01) r += analog;
+                analog_q[0] = (15 - 2 * digital) << 16;
+                dac_level_q_[0] = analog_q[0];
+                dac_on = true;
+            } else if (dac_fade_left_[0] > 0) {
+                const uint16_t left = --dac_fade_left_[0];
+                analog_q[0] = left ? int32_t((int64_t(dac_fade_start_q_[0]) * left) / kDacFadeCycles) : 0;
+                dac_level_q_[0] = analog_q[0];
+                dac_on = true;
             }
             if (ch2_.dac) {
                 const int32_t digital = ch2_.on ? (duty2[ch2_.duty_pos] ? ch2_.volume : 0) : 0;
-                const int32_t analog = 15 - 2 * digital;
-                if (pan & 0x20) l += analog;
-                if (pan & 0x02) r += analog;
+                analog_q[1] = (15 - 2 * digital) << 16;
+                dac_level_q_[1] = analog_q[1];
+                dac_on = true;
+            } else if (dac_fade_left_[1] > 0) {
+                const uint16_t left = --dac_fade_left_[1];
+                analog_q[1] = left ? int32_t((int64_t(dac_fade_start_q_[1]) * left) / kDacFadeCycles) : 0;
+                dac_level_q_[1] = analog_q[1];
+                dac_on = true;
             }
             if (ch3_.dac) {
                 const int digital = ch3_.on ? (wave_code == 1 ? ch3_.sample
                                     : wave_code == 2 ? (ch3_.sample >> 1)
                                     : wave_code == 3 ? (ch3_.sample >> 2) : 0) : 0;
-                const int32_t analog = 15 - 2 * digital;
-                if (pan & 0x40) l += analog;
-                if (pan & 0x04) r += analog;
+                analog_q[2] = (15 - 2 * digital) << 16;
+                dac_level_q_[2] = analog_q[2];
+                dac_on = true;
+            } else if (dac_fade_left_[2] > 0) {
+                const uint16_t left = --dac_fade_left_[2];
+                analog_q[2] = left ? int32_t((int64_t(dac_fade_start_q_[2]) * left) / kDacFadeCycles) : 0;
+                dac_level_q_[2] = analog_q[2];
+                dac_on = true;
             }
             if (ch4_.dac) {
                 const int32_t digital = ch4_.on ? int32_t((ch4_.lfsr & 1) ? ch4_.volume : 0) : 0;
-                const int32_t analog = 15 - 2 * digital;
-                if (pan & 0x80) l += analog;
-                if (pan & 0x08) r += analog;
+                analog_q[3] = (15 - 2 * digital) << 16;
+                dac_level_q_[3] = analog_q[3];
+                dac_on = true;
+            } else if (dac_fade_left_[3] > 0) {
+                const uint16_t left = --dac_fade_left_[3];
+                analog_q[3] = left ? int32_t((int64_t(dac_fade_start_q_[3]) * left) / kDacFadeCycles) : 0;
+                dac_level_q_[3] = analog_q[3];
+                dac_on = true;
+            }
+            for (int ch = 0; ch < 4; ++ch) {
+                if (pan & (0x10u << ch)) l_q += analog_q[ch];
+                if (pan & (0x01u << ch)) r_q += analog_q[ch];
             }
             // VIN is mixed in before the master volume control.
-            if (vin_l) l += vin_level_;
-            if (vin_r) r += vin_level_;
-            l *= vol_l;
-            r *= vol_r;
+            if (vin_l) l_q += int64_t(vin_level_) << 16;
+            if (vin_r) r_q += int64_t(vin_level_) << 16;
+            l_q *= vol_l;
+            r_q *= vol_r;
         }
         int64_t out_l_q = 0;
         int64_t out_r_q = 0;
         if (dac_on) {
             // Pan Docs high-pass filter, once per base cycle:
-            //   out = in - capacitor; capacitor = in - out * 0.999958
+            //   out = in - capacitor; capacitor = in - out * coeff
             // The capacitor and output are kept in Q16 mixer units.
-            const int64_t in_l = int64_t(l) << 16;
-            const int64_t in_r = int64_t(r) << 16;
+            const int64_t in_l = l_q;
+            const int64_t in_r = r_q;
             out_l_q = in_l - hpf_cap_l_;
             out_r_q = in_r - hpf_cap_r_;
             hpf_cap_l_ = in_l - ((out_l_q * kHpfCoeff) >> 24);
@@ -816,6 +878,9 @@ void APU::serialize(StateIO& s) {
     s.value(sum_left_);
     s.value(sum_right_);
     s.value(sum_cycles_);
+    s.array(dac_level_q_);
+    s.array(dac_fade_start_q_);
+    s.array(dac_fade_left_);
     // Pending output samples are part of the state: after loading, the
     // audio queue is immediately identical (no silence gap, no loss).
     uint32_t count = static_cast<uint32_t>(samples_.size());
@@ -922,6 +987,7 @@ void APU::deserialize_legacy(StateIO& s, int layout) {
         ch4_.env_raise = 0;
         ch4_.env_stopped = 0;
     }
+    clear_dac_state();  // legacy layouts have no DAC-off fade state
     s.value(sample_acc_);
     s.value(sum_left_);
     s.value(sum_right_);

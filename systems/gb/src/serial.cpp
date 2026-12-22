@@ -1,6 +1,13 @@
 #include "polycore/gb/serial.hpp"
 
+#include <algorithm>
+
 namespace polycore::gb {
+
+namespace {
+constexpr size_t kMaxBufferedEdges = 8;  // one byte of clock edges
+constexpr size_t kMaxInflightEdges = 64;
+}  // namespace
 
 Serial::Serial(IrqSink* irq) : irq_(irq) { reset(); }
 
@@ -13,12 +20,28 @@ void Serial::reset() {
     shift_out_ = 0;
     timer_ = 0;
     log_.clear();
-    // Callbacks and the link peer are host connections and survive a reset.
+    clear_link_buffers();
+    // Callbacks, cable delay, double-speed setting and the link peer/ring are
+    // host connections and survive a reset.
+}
+
+void Serial::clear_link_buffers() {
+    inflight_.clear();
+    buffered_.clear();
+}
+
+void Serial::clear_ring() {
+    if (ring_.empty()) return;
+    std::vector<Serial*> members = ring_;
+    ring_.clear();
+    for (Serial* p : members) {
+        if (p) p->ring_.clear();
+    }
 }
 
 void Serial::connect(Serial* peer) {
     if (peer == this) peer = nullptr;
-    if (peer_ == peer) return;
+    if (peer_ == peer && ring_.empty()) return;
     disconnect();
     if (!peer) return;
     peer->disconnect();
@@ -26,10 +49,39 @@ void Serial::connect(Serial* peer) {
     peer->peer_ = this;
 }
 
+void Serial::connect_ring(std::initializer_list<Serial*> ports) {
+    connect_ring(std::vector<Serial*>(ports));
+}
+
+void Serial::connect_ring(const std::vector<Serial*>& ports) {
+    std::vector<Serial*> list;
+    for (Serial* p : ports) {
+        if (p && std::find(list.begin(), list.end(), p) == list.end()) list.push_back(p);
+    }
+    if (list.size() < 2) return;
+    // Drop every old connection (including rings and pending edges).
+    for (Serial* p : list) p->disconnect();
+    for (Serial* p : list) p->ring_ = list;
+}
+
 void Serial::disconnect() {
+    clear_link_buffers();
     if (peer_) {
-        if (peer_->peer_ == this) peer_->peer_ = nullptr;
+        if (peer_->peer_ == this) {
+            peer_->peer_ = nullptr;
+            peer_->clear_link_buffers();
+        }
         peer_ = nullptr;
+    }
+    if (!ring_.empty()) {
+        std::vector<Serial*> members = ring_;
+        ring_.clear();
+        for (Serial* p : members) {
+            if (p) {
+                p->ring_.clear();
+                p->clear_link_buffers();
+            }
+        }
     }
 }
 
@@ -62,6 +114,8 @@ void Serial::write_sc(uint8_t value) {
     sc_ = next;
     if (!was_active) {
         start_transfer();
+        // Clock edges that arrived before the slave was armed are applied now.
+        if ((sc_ & 0x01) == 0) drain_buffered_edges();
         return;
     }
     // Writing SC during an active transfer keeps the remaining bits but
@@ -71,6 +125,7 @@ void Serial::write_sc(uint8_t value) {
         timer_ = int16_t(bit_period());
     } else if (!now_internal && was_internal) {
         timer_ = 0;
+        drain_buffered_edges();
     }
 }
 
@@ -100,17 +155,101 @@ uint8_t Serial::clock_from_peer(uint8_t in_bit) {
     return out_bit;
 }
 
+bool Serial::link_clock_allowed(const Serial* peer) const {
+    // Pan Docs: DMG external-clock inputs recognize up to 500 kHz. A CGB
+    // master in fast mode and normal speed clocks at 262144 Hz (works with a
+    // DMG partner), but in double speed it reaches 524288 Hz, above the DMG
+    // limit. In that one combination the DMG partner is not clocked.
+    if (peer && peer->cgb_) return true;
+    if (cgb_ && (sc_ & 0x02) && double_speed_) return false;
+    return true;
+}
+
+void Serial::schedule_clock_edge(uint8_t in_bit, int delay) {
+    if (delay <= 0) {
+        deliver_clock_edge(in_bit);
+        return;
+    }
+    if (inflight_.size() >= kMaxInflightEdges) return;
+    ClockEdge edge;
+    edge.bit = in_bit;
+    edge.delay = delay;
+    inflight_.push_back(edge);
+}
+
+void Serial::deliver_clock_edge(uint8_t in_bit) {
+    if (external_clock_pending()) {
+        const uint8_t out_bit = uint8_t((sb_ >> 7) & 1);
+        shift_bit(in_bit, out_bit);
+        if (bits_left_ == 0) complete_transfer();
+    } else if (buffered_.size() < kMaxBufferedEdges) {
+        // The port is not armed yet: keep the clock edge for later.
+        buffered_.push_back(in_bit);
+    }
+}
+
+void Serial::advance_edges(int t_cycles) {
+    size_t i = 0;
+    while (i < inflight_.size()) {
+        inflight_[i].delay -= t_cycles;
+        if (inflight_[i].delay <= 0) {
+            const uint8_t bit = inflight_[i].bit;
+            inflight_.erase(inflight_.begin() + std::ptrdiff_t(i));
+            deliver_clock_edge(bit);
+        } else {
+            ++i;
+        }
+    }
+}
+
+void Serial::drain_buffered_edges() {
+    while (!buffered_.empty() && external_clock_pending()) {
+        const uint8_t bit = buffered_.front();
+        buffered_.erase(buffered_.begin());
+        deliver_clock_edge(bit);
+    }
+}
+
 void Serial::skip_bit_internal() {
     const uint8_t out_bit = uint8_t((sb_ >> 7) & 1);
     uint8_t in_bit = 1;  // no partner / partner idle: line floats high
-    if (peer_ && peer_->external_clock_pending()) {
-        in_bit = peer_->clock_from_peer(out_bit);
+    if (!ring_.empty()) {
+        // Ring: capture every port's outgoing bit before any port shifts.
+        const size_t n = ring_.size();
+        std::vector<uint8_t> out_bits(n, 1);
+        size_t self_index = n;
+        for (size_t i = 0; i < n; ++i) {
+            Serial* p = ring_[i];
+            if (p == this) self_index = i;
+            if (p == this) out_bits[i] = out_bit;
+            else if (p->external_clock_pending()) out_bits[i] = uint8_t((p->sb_ >> 7) & 1);
+            else out_bits[i] = 1;  // silent external port drives the line high
+        }
+        if (self_index < n) {
+            in_bit = out_bits[(self_index + n - 1) % n];
+            for (size_t i = 0; i < n; ++i) {
+                if (i == self_index) continue;
+                Serial* target = ring_[i];
+                if (!link_clock_allowed(target)) continue;
+                target->schedule_clock_edge(out_bits[(i + n - 1) % n], cable_delay_);
+            }
+        }
+    } else if (peer_) {
+        if (link_clock_allowed(peer_)) {
+            if (peer_->external_clock_pending()) {
+                in_bit = uint8_t((peer_->sb_ >> 7) & 1);
+            }
+            peer_->schedule_clock_edge(out_bit, cable_delay_);
+        }
     }
     shift_bit(in_bit, out_bit);
     if (bits_left_ == 0) complete_transfer();
 }
 
 void Serial::tick(int t_cycles) {
+    if (t_cycles <= 0) return;
+    if (!inflight_.empty()) advance_edges(t_cycles);
+    if (external_clock_pending() && !buffered_.empty()) drain_buffered_edges();
     if (bits_left_ == 0 || (sc_ & 0x01) == 0) return;  // idle or external clock
     timer_ = int16_t(timer_ - t_cycles);
     while (bits_left_ > 0 && timer_ <= 0) {
@@ -135,9 +274,13 @@ void Serial::serialize(StateIO& s) {
     s.value(bits_left_);
     s.value(shift_out_);
     s.value(timer_);
-    // The log, callback and link peer are host state, not machine state;
-    // loading a state starts a fresh log.
-    if (s.reading()) log_.clear();
+    // The log, callback, link peer/ring, cable delay and pending link edges
+    // are host state, not machine state; loading starts a fresh log and drops
+    // stale link edges.
+    if (s.reading()) {
+        log_.clear();
+        clear_link_buffers();
+    }
 }
 
 }  // namespace polycore::gb

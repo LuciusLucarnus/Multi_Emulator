@@ -17,6 +17,7 @@ class APU {
 public:
     static constexpr int kSampleRate = 44100;
     static constexpr int kBaseClock = 4194304;
+    static constexpr int kDacFadeCycles = 1024;  // DAC-off ramp to analog 0
 
     explicit APU(IrqSink* irq = nullptr);
 
@@ -37,6 +38,10 @@ public:
 
     uint8_t read(uint8_t reg) const;  // reg = offset from 0xFF00 (0x10..0x3F)
     void write(uint8_t reg, uint8_t value);
+    // CGB-only PCM12 (0x76) / PCM34 (0x77): read-only direct taps of the
+    // channel digital outputs (low nibble = first channel, high = second).
+    // DMG returns 0xFF; writes are ignored.
+    uint8_t read_pcm(uint8_t reg) const;
 
     std::vector<int16_t>& samples() { return samples_; }
     const std::vector<int16_t>& samples() const { return samples_; }
@@ -66,6 +71,9 @@ public:
     uint8_t wave_position() const { return ch3_.pos; }
     uint8_t wave_sample() const { return ch3_.sample; }
     uint16_t noise_lfsr() const { return ch4_.lfsr; }
+    int dac_fade_remaining(int index) const {
+        return (index >= 0 && index < 4) ? dac_fade_left_[index] : 0;
+    }
     int channel_timer(int index) const {
         if (index == 0) return ch1_.timer;
         if (index == 1) return ch2_.timer;
@@ -149,6 +157,11 @@ private:
     int64_t sum_left_ = 0;     // accumulated high-passed Q16 output per cycle
     int64_t sum_right_ = 0;
     uint32_t sum_cycles_ = 0;
+    // Per-channel analog DAC output in Q16 units (-15..+15 << 16). When a DAC
+    // is turned off it fades linearly to analog 0 over kDacFadeCycles.
+    int32_t dac_level_q_[4] = {};
+    int32_t dac_fade_start_q_[4] = {};
+    uint16_t dac_fade_left_[4] = {};
 
     void power_off();
     void power_on();
@@ -170,8 +183,8 @@ private:
     void clock_square(SquareChannel& ch);
     void clock_wave();
     void clock_noise();
-    void add_channel(int index, bool active, int digital, int32_t& left, int32_t& right) const;
-    void mix_cycle(int32_t& left, int32_t& right) const;
+    void start_dac_fade(int index);
+    void clear_dac_state();
 };
 
 }  // namespace polycore::gb

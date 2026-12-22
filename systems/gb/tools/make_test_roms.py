@@ -1579,9 +1579,9 @@ def make_apu_amp_lfsr_test():
 
     # Phase 3: CH4 noise, 15-bit mode (NR43 = 0x50).
     a.ld_a_n(3); a.ld_nn_a(0xC000)
-    a.xor_a(); a.ldh_to(0x17)       # CH2 DAC off
     a.ld_a_n(0x77); a.ldh_to(0x24)
-    a.ld_a_n(0x88); a.ldh_to(0x25)  # CH4 both sides
+    a.ld_a_n(0x88); a.ldh_to(0x25)  # CH4 both sides (CH2 no longer panned)
+    a.xor_a(); a.ldh_to(0x17)       # CH2 DAC off (fades unrouted)
     a.xor_a(); a.ldh_to(0x20)       # NR41 length
     a.ld_a_n(0xF0); a.ldh_to(0x21)  # NR42 volume 15, DAC on
     a.ld_a_n(0x50); a.ldh_to(0x22)  # NR43: shift 5, divider 0, 15-bit
@@ -1662,11 +1662,13 @@ def _link_echo_handler():
     return h.link()
 
 
-def make_link_echo(master):
+def make_link_echo(master, cgb_double=False):
     """Link echo loop ROM (master = internal clock, slave = external clock).
     Both sides exchange 8 bytes in full duplex: 0x40, 0x51, 0x62, 0x73,
     0x84, 0x95, 0xA6, 0xB7. Interrupts handle receive/check; the main loop
     re-arms the next byte (the slave echoes by preloading the same sequence).
+    cgb_double=True makes a CGB ROM that switches to double speed and uses
+    the CGB fast serial clock (SC=0x83, 524288 Hz) on the master.
     Markers: C000 count, C001 expected, C002 mismatch, C003 last RX,
     C004 re-arm request, C010 done, C011 result (0x5A ok, 0xEE fail)."""
     a = Asm()
@@ -1674,6 +1676,22 @@ def make_link_echo(master):
     a.ld_sp_nn(0xFFFE)
     a.xor_a()
     a.ldh_to(0x40)            # LCD off
+    if cgb_double:
+        # Switch to CGB double speed via KEY1 prepare + STOP.
+        a.ldh_from(0x4D)
+        a.and_n(0x81)
+        a.cp_n(0x00)
+        a.jp_nz("fail")
+        a.ld_a_n(0x01)
+        a.ldh_to(0x4D)
+        a.ld_a_n(0x42)
+        a.ldh_to(0x04)            # arbitrary DIV; STOP resets it
+        a.db(0x10, 0x00)          # STOP + padding
+        a.ldh_from(0x4D)
+        a.and_n(0x81)
+        a.cp_n(0x80)
+        a.jp_nz("fail")
+        a.xor_a()
     a.ld_nn_a(0xC000)         # count
     a.ld_nn_a(0xC002)         # mismatch
     a.ld_nn_a(0xC004)         # arm pending
@@ -1693,7 +1711,7 @@ def make_link_echo(master):
         a.jr_nz("start_delay")
 
     a.ld_a_n(0x40); a.ldh_to(0x01)
-    a.ld_a_n(0x81 if master else 0x80)
+    a.ld_a_n((0x83 if cgb_double else 0x81) if master else 0x80)
     a.ldh_to(0x02)
     a.ei()
     a.label("main_loop")
@@ -1714,7 +1732,7 @@ def make_link_echo(master):
         a.jr_nz("gap")
     a.ld_a_nn(0xC001)
     a.ldh_to(0x01)
-    a.ld_a_n(0x81 if master else 0x80)
+    a.ld_a_n((0x83 if cgb_double else 0x81) if master else 0x80)
     a.ldh_to(0x02)
     a.jr("main_loop")
     a.label("finish")
@@ -1729,10 +1747,13 @@ def make_link_echo(master):
     a.label("stop")
     a.jr("stop")
     code = a.link()
-    title = "LINK ECHO M" if master else "LINK ECHO S"
+    if cgb_double:
+        title = "LINK CGB M" if master else "LINK CGB S"
+    else:
+        title = "LINK ECHO M" if master else "LINK ECHO S"
     return build_rom(32768, title=title, cart_type=0x00, rom_size_code=0x00,
-                     ram_size_code=0x00, cgb_flag=0x00, code=code,
-                     extra={0x58: bytes([0xC3, 0x00, 0x03])},
+                     ram_size_code=0x00, cgb_flag=0x80 if cgb_double else 0x00,
+                     code=code, extra={0x58: bytes([0xC3, 0x00, 0x03])},
                      blobs={0x300: _link_echo_handler()})
 
 
@@ -3376,6 +3397,8 @@ def main():
         "apu_amp_lfsr_test.gb": make_apu_amp_lfsr_test(),
         "link_echo_master.gb": make_link_echo(True),
         "link_echo_slave.gb": make_link_echo(False),
+        "link_echo_cgb_master.gb": make_link_echo(True, True),
+        "link_echo_cgb_slave.gb": make_link_echo(False, True),
         "oam_dma_test.gb": make_oam_dma_test(),
         "hdma_gdma_test.gb": make_hdma_gdma_test(),
         "boot_state_test.gb": make_boot_state_test(),
