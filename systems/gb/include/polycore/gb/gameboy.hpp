@@ -135,11 +135,16 @@ public:
     // (internal-clock master on one side, external-clock slave on the other).
     void set_serial_callbacks(Serial::Callbacks callbacks) { serial_.set_callbacks(callbacks); }
     bool serial_send_byte(uint8_t value) { return serial_.send_byte(value); }
-    void connect_serial(GameBoy& other) { serial_.connect(&other.serial_); }
+    // A link uses Serial::kDefaultLinkDelay (8 T-cycles) on each side unless
+    // set_serial_cable_delay() was called explicitly on that machine.
+    void connect_serial(GameBoy& other);
     void disconnect_serial() { serial_.disconnect(); }
     // Couple 3-4 machines in a link ring (same order as connect_ring()).
     static void connect_serial_ring(std::initializer_list<GameBoy*> devices);
-    void set_serial_cable_delay(int t_cycles) { serial_.set_cable_delay(t_cycles); }
+    void set_serial_cable_delay(int t_cycles) {
+        serial_cable_delay_explicit_ = true;
+        serial_.set_cable_delay(t_cycles);
+    }
     int serial_cable_delay() const { return serial_.cable_delay(); }
 
     // GBC infrared port (FF56): couples two CGB instances in the same
@@ -180,6 +185,7 @@ private:
     APU apu_;
     Timer timer_;
     Serial serial_;
+    bool serial_cable_delay_explicit_ = false;
     Joypad joypad_;
     Sgb sgb_;
     GameBoy* ir_peer_ = nullptr;

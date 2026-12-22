@@ -533,20 +533,66 @@ GB_TEST(cart_mmm01_boot_mapping_and_ram) {
     ram_cart.write_control(0x0000, 0x4A);  // mapping enable + RAM enable
     CHECK(ram_cart.mmm01_mapped());
     CHECK(ram_cart.ram_enabled());
-    ram_cart.write_control(0x4000, 0x01);  // low 2 bits -> bank 5
-    CHECK_EQ(int(ram_cart.ram_bank_selected()), 5);
+    // Mode 0 blocks unmasked RAM bank low bits: low=1 still selects bank 4.
+    ram_cart.write_control(0x4000, 0x01);
+    CHECK_EQ(int(ram_cart.ram_bank_selected()), 4);
     ram_cart.write_ram(0xA000, 0x5A);
+    ram_cart.write_control(0x4000, 0x00);
+    CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0x5A);
+    // Mode 1 enables the low bits: bank 5 is separate from bank 4.
+    ram_cart.write_control(0x6000, 0x01);
+    ram_cart.write_control(0x4000, 0x01);
+    CHECK_EQ(int(ram_cart.ram_bank_selected()), 5);
+    CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0x00);
+    ram_cart.write_ram(0xA000, 0x33);
     ram_cart.write_control(0x4000, 0x00);  // bank 4
     CHECK_EQ(int(ram_cart.ram_bank_selected()), 4);
-    CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0x00);
-    ram_cart.write_control(0x4000, 0x01);
     CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0x5A);
+    ram_cart.write_control(0x4000, 0x01);  // bank 5
+    CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0x33);
     ram_cart.write_control(0x0000, 0x40);  // RAM disabled
     CHECK(!ram_cart.ram_enabled());
     CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0xFF);
     ram_cart.write_ram(0xA000, 0x00);
     ram_cart.write_control(0x0000, 0x4A);
-    CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0x5A);
+    CHECK_EQ(int(ram_cart.read_ram(0xA000)), 0x33);
+
+    // RAM bank low mask (0x0000 bits 5-4): bit 0 locked at 1 is preserved.
+    Cartridge ram_mask_cart;
+    std::vector<uint8_t> rom_r = make_mmm01_rom(1024u * 1024u, 0x0D, 0x05, 0x03);
+    mark_banks(rom_r, 64);
+    CHECK_MSG(ram_mask_cart.load(rom_r, &error), error);
+    ram_mask_cart.write_control(0x4000, 0x01);  // RAM low = 1 before masking
+    ram_mask_cart.write_control(0x0000, 0x10);  // mask bit 0
+    ram_mask_cart.write_control(0x2000, 0x00);
+    ram_mask_cart.write_control(0x6000, 0x00);
+    ram_mask_cart.write_control(0x0000, 0x5A);  // map + RAM enable, mask=1
+    CHECK(ram_mask_cart.mmm01_mapped());
+    CHECK(ram_mask_cart.ram_enabled());
+    CHECK_EQ(int(ram_mask_cart.ram_bank_selected()), 1);  // mode 0 keeps masked bit
+    ram_mask_cart.write_control(0x6000, 0x01);
+    ram_mask_cart.write_control(0x4000, 0x00);  // masked low bit stays 1
+    CHECK_EQ(int(ram_mask_cart.ram_bank_selected()), 1);
+    ram_mask_cart.write_control(0x4000, 0x02);  // bit 1 writable -> 3
+    CHECK_EQ(int(ram_mask_cart.ram_bank_selected()), 3);
+    ram_mask_cart.write_control(0x4000, 0x00);
+    CHECK_EQ(int(ram_mask_cart.ram_bank_selected()), 1);
+    ram_mask_cart.write_control(0x6000, 0x00);  // mode 0 again: masked bit kept
+    CHECK_EQ(int(ram_mask_cart.ram_bank_selected()), 1);
+
+    // Mode write lock (0x4000 bit 6 set before mapping) freezes the mode.
+    Cartridge lock_cart;
+    std::vector<uint8_t> rom_l = make_mmm01_rom(1024u * 1024u, 0x0D, 0x05, 0x03);
+    mark_banks(rom_l, 64);
+    CHECK_MSG(lock_cart.load(rom_l, &error), error);
+    lock_cart.write_control(0x4000, 0x45);  // lock bit 6, RAM high=1, RAM low=1
+    lock_cart.write_control(0x2000, 0x00);
+    lock_cart.write_control(0x6000, 0x00);
+    lock_cart.write_control(0x0000, 0x4A);  // map + RAM enable
+    lock_cart.write_control(0x6000, 0x01);  // ignored by the write lock
+    CHECK_EQ(int(lock_cart.ram_bank_selected()), 4);  // still mode 0
+    lock_cart.write_control(0x6000, 0x00);
+    CHECK_EQ(int(lock_cart.ram_bank_selected()), 4);
 
     // Mask register: mask 0x0F protects low bits 4..1 (0x1E).
     Cartridge mask_cart;

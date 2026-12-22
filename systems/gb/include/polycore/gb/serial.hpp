@@ -31,6 +31,12 @@ namespace polycore::gb {
 // delays delivery of clock edges to the other port(s).
 class Serial {
 public:
+    // Default propagation delay used by GameBoy::connect_serial()/ring()
+    // unless the host sets a delay explicitly. 8 T-cycles (two M-cycles) is
+    // an estimated cable/logic latency, not a measured hardware value; it is
+    // short enough for the fastest CGB clock (16 T per bit).
+    static constexpr int kDefaultLinkDelay = 8;
+
     struct Callbacks {
         void* user = nullptr;
         // Called for each completed 8-bit transfer: sent = byte shifted out,
@@ -73,8 +79,9 @@ public:
     // (or the port is coupled to a peer that drives the clock).
     bool send_byte(uint8_t value);
 
-    // Host interface: cable delay in Serial::tick() ticks (default 0). The
-    // clock-emitting port delays each edge sent to its peer(s) by this amount.
+    // Host interface: cable delay in Serial::tick() ticks (low-level default
+    // 0; GameBoy links default to kDefaultLinkDelay). The clock-emitting port
+    // delays each edge sent to its peer(s) by this amount.
     void set_cable_delay(int t_cycles) { cable_delay_ = t_cycles < 0 ? 0 : t_cycles; }
     int cable_delay() const { return cable_delay_; }
 

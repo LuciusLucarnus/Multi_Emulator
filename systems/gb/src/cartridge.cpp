@@ -842,7 +842,11 @@ uint8_t Cartridge::ram_bank_selected() const {
             // On rumble carts bit 3 drives the motor, not the RAM chip.
             return header_.has_rumble ? uint8_t(ram_bank_ & 0x07) : uint8_t(ram_bank_ & 0x0F);
         case Mapper::MMM01: {
-            const uint8_t low = uint8_t(uint8_t(mmm01_ram_low_) & uint8_t(~mmm01_ram_mask_) & 0x03);
+            // Masked low bits keep their stored value; mode 0 blocks the
+            // unmasked low bits (they read as 0) while RAM high/mask stay.
+            const uint8_t low = mmm01_mode_ == 0
+                                    ? uint8_t(mmm01_ram_low_ & mmm01_ram_mask_ & 0x03)
+                                    : uint8_t(mmm01_ram_low_ & 0x03);
             return uint8_t(((mmm01_ram_high_ & 0x03) << 2) | low);
         }
         case Mapper::Camera:
@@ -1262,16 +1266,19 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
                     if (!mmm01_mapped_) mmm01_bank_mid_ = uint8_t((v >> 5) & 0x03);
                     break;
                 case 0x4000:
-                case 0x5000:
-                    mmm01_ram_low_ = uint8_t(v & 0x03);
+                case 0x5000: {
+                    // Writes to masked RAM bank low bits are blocked.
+                    const uint8_t writable = uint8_t(~mmm01_ram_mask_ & 0x03);
+                    mmm01_ram_low_ = uint8_t((mmm01_ram_low_ & ~writable) | (v & writable));
                     if (!mmm01_mapped_) {
                         mmm01_ram_high_ = uint8_t((v >> 2) & 0x03);
                         mmm01_bank_high_ = uint8_t((v >> 4) & 0x03);
                         mmm01_we_disable_ = uint8_t((v >> 6) & 0x01);
                     }
                     break;
+                }
                 default:  // 0x6000/0x7000
-                    mmm01_mode_ = uint8_t(v & 0x01);
+                    if (!mmm01_we_disable_) mmm01_mode_ = uint8_t(v & 0x01);
                     if (!mmm01_mapped_) {
                         mmm01_mask_ = uint8_t((v >> 2) & 0x0F);
                         mmm01_mux_ = uint8_t((v >> 6) & 0x01);
@@ -1407,6 +1414,10 @@ uint8_t Cartridge::mbc6_read_window(uint16_t addr, bool window_b) const {
         case kMbc6ModeId:
             return (flash_offset & 1u) ? 0x81 : 0xC2;  // Macronix MX29F008TC ID
         case kMbc6ModeStatus:
+        case kMbc6ModeProgram:
+        case kMbc6ModeHiddenProgram:
+            // Immediate operations: status is ready (bit 7) also while a
+            // page is being collected in the program modes.
             return uint8_t(0x80 | (mbc6_sector0_protected_ ? 0x02 : 0x00));
         case kMbc6ModeHiddenRead:
             return mbc6_hidden_[flash_offset & (kMbc6HiddenSize - 1)];
@@ -1498,18 +1509,22 @@ void Cartridge::mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value) {
         mbc6_flash_mode_ == kMbc6ModeHiddenRead) {
         return;  // wait for the 0xF0 exit command
     }
+    // Pan Docs MBC6 flash unlock addresses are bank-qualified flash offsets:
+    // $5555 = bank 2 at $5555/$7555 and $2AAA = bank 1 at $4AAA/$6AAA.
+    const bool at_5555 = flash_offset == 0x5555u;
+    const bool at_2aaa = flash_offset == 0x2AAAu;
     switch (mbc6_flash_state_) {
         case 0:
-            if (off == 0x1555 && value == 0xAA) mbc6_flash_state_ = 1;
+            if (at_5555 && value == 0xAA) mbc6_flash_state_ = 1;
             break;
         case 1:
-            if (off == 0x0AAA && value == 0x55) mbc6_flash_state_ = 2;
-            else if (off == 0x1555 && value == 0xAA) mbc6_flash_state_ = 1;
+            if (at_2aaa && value == 0x55) mbc6_flash_state_ = 2;
+            else if (at_5555 && value == 0xAA) mbc6_flash_state_ = 1;
             else mbc6_flash_state_ = 0;
             break;
         case 2:
             mbc6_flash_state_ = 0;
-            if (off != 0x1555) break;
+            if (!at_5555) break;
             if (value == 0x90) {
                 mbc6_flash_mode_ = kMbc6ModeId;
             } else if (value == 0xA0) {
@@ -1524,10 +1539,10 @@ void Cartridge::mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value) {
             }
             break;
         case 3:
-            mbc6_flash_state_ = (off == 0x1555 && value == 0xAA) ? 4 : 0;
+            mbc6_flash_state_ = (at_5555 && value == 0xAA) ? 4 : 0;
             break;
         case 4:
-            mbc6_flash_state_ = (off == 0x0AAA && value == 0x55) ? 6 : 0;
+            mbc6_flash_state_ = (at_2aaa && value == 0x55) ? 6 : 0;
             break;
         case 6:
             mbc6_flash_state_ = 0;
@@ -1540,13 +1555,14 @@ void Cartridge::mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value) {
             }
             break;
         case 5:
-            mbc6_flash_state_ = (off == 0x1555 && value == 0xAA) ? 7 : 0;
+            mbc6_flash_state_ = (at_5555 && value == 0xAA) ? 7 : 0;
             break;
         case 7:
-            mbc6_flash_state_ = (off == 0x0AAA && value == 0x55) ? 8 : 0;
+            mbc6_flash_state_ = (at_2aaa && value == 0x55) ? 8 : 0;
             break;
         case 8:
             mbc6_flash_state_ = 0;
+            if (!at_5555) break;
             if (value == 0x04) {
                 if (mbc6_flash_write_enable_) std::memset(mbc6_hidden_, 0xFF, sizeof(mbc6_hidden_));
                 mbc6_flash_mode_ = kMbc6ModeStatus;

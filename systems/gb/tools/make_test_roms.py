@@ -3639,14 +3639,21 @@ def make_mmm01_test():
     # Bank 0 -> 1 rule in the high window.
     main.xor_a(); main.ld_nn_a(0x2000)
     main.ld_a_nn(0x5000); main.cp_n(1); main.jp_nz("fail")
-    # RAM: enable, bank = high(1)<<2 | low(1) = 5; bank 4 stays zero.
+    # RAM: enable; mode 0 blocks unmasked low bits (high=1 -> bank 4).
     main.ld_a_n(0x0A); main.ld_nn_a(0x0000)
     main.ld_a_n(1); main.ld_nn_a(0x4000)
     main.ld_a_n(0x5A); main.ld_nn_a(0xA000)
     main.xor_a(); main.ld_nn_a(0x4000)
-    main.ld_a_nn(0xA000); main.cp_n(0); main.jp_nz("fail")
-    main.ld_a_n(1); main.ld_nn_a(0x4000)
     main.ld_a_nn(0xA000); main.cp_n(0x5A); main.jp_nz("fail")
+    # Mode 1 enables the low bits: bank 5 is separate from bank 4.
+    main.ld_a_n(1); main.ld_nn_a(0x6000)
+    main.ld_a_n(1); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0); main.jp_nz("fail")
+    main.ld_a_n(0x33); main.ld_nn_a(0xA000)
+    main.xor_a(); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0x5A); main.jp_nz("fail")
+    main.ld_a_n(1); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0x33); main.jp_nz("fail")
     main.ld_a_n(0x5A); main.ld_nn_a(0xC010)
     for ch in "MMM01OK":
         main.ld_a_n(ord(ch))
@@ -3898,13 +3905,22 @@ def make_mbc6_test():
         a.cp_n(value)
         a.jp_nz("fail")
 
-    def unlock(value, addr=0x5555):
-        a.ld_a_n(0xAA); a.ld_nn_a(0x5555)
-        a.ld_a_n(0x55); a.ld_nn_a(0x4AAA)
+    def select_bank(bank):
+        a.ld_a_n(bank); a.ld_nn_a(0x2000)
+
+    # Bank-qualified flash unlock: 0xAA at flash offset 0x5555 (bank 2),
+    # 0x55 at 0x2AAA (bank 1), command at 0x5555 or a chosen flash bank.
+    def unlock(value, addr=0x5555, bank=0x02):
+        select_bank(0x02); a.ld_a_n(0xAA); a.ld_nn_a(0x5555)
+        select_bank(0x01); a.ld_a_n(0x55); a.ld_nn_a(0x4AAA)
+        select_bank(0x02 if addr == 0x5555 else bank)
         a.ld_a_n(value); a.ld_nn_a(addr)
 
-    def program_page(value, tag):
+    def program_page(value, tag, bank=0x10):
         unlock(0xA0)
+        select_bank(bank)
+        # Status is also readable while the page is collected.
+        a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_z("fail")
         a.ld_hl_nn(0x4000)
         a.ld_b_n(128)
         a.ld_a_n(value)
@@ -3956,6 +3972,15 @@ def make_mbc6_test():
     a.ld_a_n(0x01); a.ld_nn_a(0x0C00)
     expect(0x4000, 0xFF)       # erased array
 
+    # Wrong-bank unlock must not enter ID mode.
+    select_bank(0x10)
+    a.ld_a_n(0xAA); a.ld_nn_a(0x5555)
+    select_bank(0x01)
+    a.ld_a_n(0x55); a.ld_nn_a(0x4AAA)
+    select_bank(0x02)
+    a.ld_a_n(0x90); a.ld_nn_a(0x5555)
+    expect(0x4000, 0xFF)
+
     # ID mode: Macronix ID C2/81.
     unlock(0x90)
     expect(0x4000, 0xC2)
@@ -3976,22 +4001,22 @@ def make_mbc6_test():
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0x0C)
 
-    # Erase sector 1.
+    # Erase sector 1 (final command address in bank 0x10 -> sector 1).
     unlock(0x80)
-    unlock(0x30, 0x4000)
+    unlock(0x30, 0x4000, 0x10)
     a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_z("fail")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0xFF)
 
     # Sector 0 is protected by /WP (register 0x1000 = 0).
     a.ld_a_n(0x00); a.ld_nn_a(0x2000)
-    program_page(0x00, "c")
+    program_page(0x00, "c", 0x00)
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0xFF)
 
     # With /WP enabled programming succeeds.
     a.ld_a_n(0x01); a.ld_nn_a(0x1000)
-    program_page(0x00, "d")
+    program_page(0x00, "d", 0x00)
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0x00)
 
@@ -4001,7 +4026,7 @@ def make_mbc6_test():
     a.ld_a_nn(0x4000); a.and_n(0x02); a.jp_z("fail")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     unlock(0x80)
-    unlock(0x30, 0x4000)
+    unlock(0x30, 0x4000, 0x00)
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0x00)
 
@@ -4011,7 +4036,7 @@ def make_mbc6_test():
     a.ld_a_nn(0x4000); a.and_n(0x02); a.jp_nz("fail")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     unlock(0x80)
-    unlock(0x30, 0x4000)
+    unlock(0x30, 0x4000, 0x00)
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0xFF)
 
@@ -4036,6 +4061,208 @@ def make_mbc6_test():
     return build_rom(1048576, title="POLYCORE MBC6", cart_type=0x20, rom_size_code=0x05,
                      ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x800,
                      blobs=blobs)
+
+
+def make_mbc7_edge_test():
+    """MBC7 edge cases: gate values, latch clear, EWEN/EWDS, WRAL/ERAL."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def expect(addr, value):
+        a.ld_a_nn(addr); a.cp_n(value); a.jp_nz("fail")
+
+    def send_cmd(bits11):
+        de = bits11 << 5
+        a.call("ee_start")
+        a.ld_d_n((de >> 8) & 0xFF); a.ld_e_n(de & 0xFF)
+        a.ld_b_n(11); a.call("ee_send")
+
+    def ee_write_word(addr, word):
+        send_cmd(0x500 | addr)
+        a.ld_d_n((word >> 8) & 0xFF); a.ld_e_n(word & 0xFF)
+        a.ld_b_n(16); a.call("ee_send")
+        a.xor_a(); a.ld_nn_a(0xA080)
+
+    def ee_read_check(addr, word):
+        send_cmd(0x600 | addr)
+        a.xor_a(); a.ld_d_a(); a.ld_e_a()
+        a.ld_b_n(16); a.call("ee_read")
+        a.xor_a(); a.ld_nn_a(0xA080)
+        a.ld_a_d(); a.cp_n((word >> 8) & 0xFF); a.jp_nz("fail")
+        a.ld_a_e(); a.cp_n(word & 0xFF); a.jp_nz("fail")
+
+    # Closed gates: register window reads 0xFF, latch writes are ignored.
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+    expect(0xA020, 0xFF)
+    # Enable1 alone does not open the window.
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+    expect(0xA020, 0xFF)
+    # Enable2 must be 0x40 (with optional rumble bit 3); 0x41 stays closed.
+    a.ld_a_n(0x41); a.ld_nn_a(0x4000)
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+    expect(0xA020, 0xFF)
+    a.ld_a_n(0x48); a.ld_nn_a(0x4000)
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+    expect(0xA020, 0xD0); expect(0xA030, 0x81)
+    expect(0xA040, 0xD0); expect(0xA050, 0x81)
+    # Clear resets both latched halves to 0x8000 and releases the latch.
+    a.ld_a_n(0x55); a.ld_nn_a(0xA000)
+    expect(0xA020, 0x00); expect(0xA030, 0x80)
+    expect(0xA040, 0x00); expect(0xA050, 0x80)
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+    expect(0xA030, 0x81); expect(0xA050, 0x81)
+    # Any other enable2 value closes the window again; 0x40 reopens it.
+    a.ld_a_n(0x50); a.ld_nn_a(0x4000)
+    expect(0xA020, 0xFF)
+    a.ld_a_n(0x40); a.ld_nn_a(0x4000)
+    expect(0xA030, 0x81)
+
+    # EEPROM starts write-disabled: WRITE is ignored and reads 0xFFFF.
+    ee_write_word(1, 0x1234)
+    ee_read_check(1, 0xFFFF)
+    # EWEN, WRITE word 1 = 0x1234, READ back.
+    send_cmd(0x4C0)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    ee_write_word(1, 0x1234)
+    ee_read_check(1, 0x1234)
+    # EWDS blocks ERASE.
+    send_cmd(0x400)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    send_cmd(0x700 | 1)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    ee_read_check(1, 0x1234)
+    # EWEN enables ERASE of word 1.
+    send_cmd(0x4C0)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    send_cmd(0x700 | 1)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    ee_read_check(1, 0xFFFF)
+    # WRAL writes every word with 0xA55A.
+    send_cmd(0x440)
+    a.ld_d_n(0xA5); a.ld_e_n(0x5A); a.ld_b_n(16); a.call("ee_send")
+    a.xor_a(); a.ld_nn_a(0xA080)
+    ee_read_check(0, 0xA55A)
+    ee_read_check(127, 0xA55A)
+    # EWDS blocks WRAL and ERAL.
+    send_cmd(0x400)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    send_cmd(0x440)
+    a.ld_d_n(0x00); a.ld_e_n(0x00); a.ld_b_n(16); a.call("ee_send")
+    a.xor_a(); a.ld_nn_a(0xA080)
+    ee_read_check(0, 0xA55A)
+    send_cmd(0x480)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    ee_read_check(127, 0xA55A)
+    # EWEN + ERAL clears every word.
+    send_cmd(0x4C0)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    send_cmd(0x480)
+    a.xor_a(); a.ld_nn_a(0xA080)
+    ee_read_check(127, 0xFFFF)
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC7EOK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC7ENO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("ee_start")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080); a.ret()
+
+    a.label("ee_send")
+    a.ld_a_d(); a.and_n(0x80); a.jr_z("ees_zero")
+    a.ld_a_n(0x82); a.jr("ees_low")
+    a.label("ees_zero")
+    a.ld_a_n(0x80)
+    a.label("ees_low")
+    a.ld_nn_a(0xA080)
+    a.or_n(0x40); a.ld_nn_a(0xA080)
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.sla_e(); a.rl_d()
+    a.dec_b(); a.jr_nz("ee_send")
+    a.ret()
+
+    a.label("ee_read")
+    a.ld_a_n(0xC0); a.ld_nn_a(0xA080)
+    a.ld_a_nn(0xA080); a.and_n(0x01); a.jr_z("eer_zero")
+    a.sla_e(); a.rl_d(); a.inc_e(); a.jr("eer_clk")
+    a.label("eer_zero")
+    a.sla_e(); a.rl_d()
+    a.label("eer_clk")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.dec_b(); a.jr_nz("ee_read")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(262144, title="POLYCORE MBC7E", cart_type=0x22, rom_size_code=0x03,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x1000)
+
+
+def make_mmm01_lock_test():
+    """MMM01 mode write lock, RAM bank mask and mode-0 low-bit blocking."""
+    footer = 512 * 1024 - 0x8000
+    main = Asm(org=0xC200)
+    main.di()
+    main.ld_sp_nn(0xFFFE)
+    main.ld_a_nn(0x1000); main.cp_n(30); main.jp_nz("fail")
+    main.ld_a_nn(0x5000); main.cp_n(31); main.jp_nz("fail")
+    # Before mapping: lock bit 6, RAM high=1 (bits 3-2), RAM low=1.
+    main.ld_a_n(0x45); main.ld_nn_a(0x4000)
+    # RAM bank low mask bit 0 = 1 (0x0000 bits 5-4), still unmapped.
+    main.ld_a_n(0x10); main.ld_nn_a(0x0000)
+    main.xor_a(); main.ld_nn_a(0x2000)
+    main.xor_a(); main.ld_nn_a(0x6000)  # mode 0, game mask 0
+    # Map + RAM enable + preserve mask=1 -> high bank 4, masked low 1 = bank 5.
+    main.ld_a_n(0x5A); main.ld_nn_a(0x0000)
+    main.ld_a_n(0x77); main.ld_nn_a(0xA000)
+    # Masked low bit 0 stays 1 when low=0 is written -> still bank 5.
+    main.xor_a(); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0x77); main.jp_nz("fail")
+    # Mode 1 write is blocked by the write lock; the cart stays in mode 0.
+    main.ld_a_n(0x01); main.ld_nn_a(0x6000)
+    # Low=2: masked bit 0 stays 1 -> stored 3, mode 0 sees only bit 0 (bank 5).
+    main.ld_a_n(0x02); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0x77); main.jp_nz("fail")
+    main.ld_a_n(0x5A); main.ld_nn_a(0xC010)
+    for ch in "MMM01LK":
+        main.ld_a_n(ord(ch)); main.call("serial_putc")
+    main.jp("done")
+    main.label("fail")
+    main.ld_a_n(0xEE); main.ld_nn_a(0xC010)
+    for ch in "MMM01LN":
+        main.ld_a_n(ord(ch)); main.call("serial_putc")
+    main.label("done")
+    main.jp("done")
+    emit_serial_putc(main)
+    main_code = main.link()
+
+    loader = Asm()
+    loader.di()
+    loader.ld_sp_nn(0xFFFE)
+    loader.ld_hl_nn(0x0800)
+    loader.ld_de_nn(0xC200)
+    loader.ld_bc_nn(len(main_code))
+    loader.label("copy")
+    loader.ld_a_hl_inc()
+    loader.ld_de_a()
+    loader.inc_de()
+    loader.dec_bc()
+    loader.ld_a_b(); loader.or_c(); loader.jr_nz("copy")
+    loader.db(0xC3); loader.dw(0xC200)
+    loader_code = loader.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(32)}
+    return build_rom(512 * 1024, title="POLYCORE MMM01L", cart_type=0x0D, rom_size_code=0x04,
+                     ram_size_code=0x03, cgb_flag=0x00, code=loader_code, code_limit=0x700,
+                     markers=markers, blobs={footer + 0x800: main_code},
+                     header_offset=footer)
 
 
 def main():
@@ -4091,7 +4318,9 @@ def main():
         "tama5_test.gb": make_tama5_test(),
         "camera_test.gb": make_camera_test(),
         "mbc7_test.gb": make_mbc7_test(),
+        "mbc7_edge_test.gb": make_mbc7_edge_test(),
         "mbc6_test.gb": make_mbc6_test(),
+        "mmm01_lock_test.gb": make_mmm01_lock_test(),
         "timing_test.gb": make_timing_test(),
     }
     for name, data in roms.items():
