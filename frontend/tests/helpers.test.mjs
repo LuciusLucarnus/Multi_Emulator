@@ -164,6 +164,7 @@ test('detectSystemByFilename maps unambiguous extensions and ignores ambiguous o
 test('defaultSettings and sanitizeSettings merge and validate values', () => {
   const base = defaultSettings();
   assert.equal(base.system, 'nes');
+  assert.equal(base.sgb, true);
   assert.equal(base.volume, 0.7);
   assert.equal(base.muted, false);
   assert.equal(base.debuggerOpen, null);
@@ -192,6 +193,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
 
   const clean = sanitizeSettings({
     system: 'gb',
+    sgb: false,
     volume: 0.25,
     muted: true,
     debuggerOpen: true,
@@ -224,6 +226,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(clean.lightgunX, 200);
   assert.equal(clean.lightgunY, 150);
   assert.equal(clean.gbColorCorrection, true);
+  assert.equal(clean.sgb, false);
   assert.equal(clean.linkCableDelay, 512);
   assert.equal(clean.keyMap.a, 'KeyK');
   assert.equal(clean.keyMap.b, 'KeyZ');
@@ -260,6 +263,8 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(badOpts.lightgunX, 120);
   assert.equal(badOpts.lightgunY, 80);
   assert.equal(badOpts.gbColorCorrection, false);
+  assert.equal(sanitizeSettings({ sgb: 'yes' }).sgb, true);
+  assert.equal(sanitizeSettings({ sgb: false }).sgb, false);
   assert.equal(sanitizeSettings({ ghostStrength: -1 }).ghostStrength, 0);
   assert.equal(sanitizeSettings({ ghostStrength: Number.NaN }).ghostStrength, 0.25);
   // Link cable delay: 0..65535 T-cycles, wrong types fall back to 0.

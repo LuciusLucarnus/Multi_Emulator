@@ -24,6 +24,7 @@ export function defaultSettings() {
     lightgunX: 120,
     lightgunY: 80,
     gbColorCorrection: false,
+    sgb: true, // Super Game Boy mode for DMG Game Boy cores (round 16: works without a boot ROM)
     linkCableDelay: 0, // GB link cable clock-edge delay in T-cycles (host option)
     keyMap: { ...DEFAULT_KEYMAP },
     padMap: { ...DEFAULT_GAMEPAD_MAP },
@@ -51,6 +52,7 @@ export function sanitizeSettings(raw) {
   if (Number.isInteger(raw.lightgunX) && raw.lightgunX >= 0 && raw.lightgunX <= 255) out.lightgunX = raw.lightgunX;
   if (Number.isInteger(raw.lightgunY) && raw.lightgunY >= 0 && raw.lightgunY <= 240) out.lightgunY = raw.lightgunY;
   if (typeof raw.gbColorCorrection === 'boolean') out.gbColorCorrection = raw.gbColorCorrection;
+  if (typeof raw.sgb === 'boolean') out.sgb = raw.sgb;
   if (typeof raw.linkCableDelay === 'number' && Number.isFinite(raw.linkCableDelay)) {
     out.linkCableDelay = Math.max(0, Math.min(65535, Math.round(raw.linkCableDelay)));
   }

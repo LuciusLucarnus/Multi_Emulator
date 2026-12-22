@@ -8,6 +8,12 @@ import {
   formatNesRomSize,
   NES_KNOWN_SUBMMAPPERS,
   NES_MAPPER_NAMES,
+  inspectGbRom,
+  formatGbRomInfo,
+  inspectSmsRom,
+  formatSmsRomInfo,
+  inspectRom,
+  formatRomInfo,
 } from '../src/rom-info.js';
 import { makeInesRom } from '../../tests/helpers/fixtures.js';
 
@@ -214,5 +220,84 @@ test('ROM info: topbar test ROM selector lists homebrew, Namco, Quattro and MMC3
     ['polycore-mmc3-4screen.nes', 'Mapper 4 · MMC3 4-Screen'],
   ]) {
     assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+  }
+});
+
+test('ROM info: Game Boy headers report mapper, support flag, PRG/RAM sizes and warnings', () => {
+  const mbc5 = inspectGbRom(new Uint8Array(readFileSync(new URL('../../tests/roms/gb/mbc5_test.gb', import.meta.url))));
+  assert.equal(mbc5.system, 'gb');
+  assert.equal(mbc5.mapperId, 3);
+  assert.equal(mbc5.mapperName, 'MBC5');
+  assert.equal(mbc5.supported, true);
+  assert.equal(mbc5.cartType, 0x1b);
+  assert.equal(mbc5.prgSize, 512 * 1024);
+  assert.equal(mbc5.ramSize, 32 * 1024);
+  assert.equal(mbc5.title, 'POLYCORE MBC5');
+  assert.equal(mbc5.cgb, false);
+  assert.equal(mbc5.warning, null);
+  const text = formatGbRomInfo(mbc5);
+  assert.match(text, /Mapper #3 · MBC5/);
+  assert.match(text, /supported/);
+  assert.match(text, /PRG 512 KiB/);
+  assert.match(text, /CHR —/);
+  assert.match(text, /RAM 32 KiB/);
+  assert.match(text, /type 0x1B/);
+
+  const cgb = inspectGbRom(new Uint8Array(readFileSync(new URL('../../tests/roms/gb/cgb_basic.gb', import.meta.url))));
+  assert.equal(cgb.cgb, true);
+  assert.equal(formatRomInfo(cgb), formatGbRomInfo(cgb));
+  const sgb = inspectGbRom(new Uint8Array(readFileSync(new URL('../../tests/roms/gb/sgb_round16_test.gb', import.meta.url))));
+  assert.equal(sgb.sgb, true);
+
+  const unknown = new Uint8Array(0x150);
+  unknown[0x147] = 0x99;
+  unknown[0x148] = 0x00;
+  unknown[0x149] = 0x02;
+  const bad = inspectGbRom(unknown);
+  assert.equal(bad.mapperId, 5);
+  assert.equal(bad.mapperName, 'Unsupported');
+  assert.equal(bad.supported, false);
+  assert.equal(bad.warning, 'Unknown cartridge type 0x99');
+  assert.match(formatGbRomInfo(bad), /not supported/);
+  assert.match(formatGbRomInfo(bad), /Unknown cartridge type 0x99/);
+  assert.equal(inspectGbRom(new Uint8Array(16)), null);
+});
+
+test('ROM info: SMS/GG headers and generic inspectRom/formatRomInfo dispatch', () => {
+  const sms = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-sms-demo.sms', import.meta.url))));
+  assert.equal(sms.system, 'sms');
+  assert.equal(sms.mapperId, 0);
+  assert.equal(sms.mapperName, 'Sega mapper');
+  assert.equal(sms.supported, true);
+  assert.equal(sms.header, true);
+  assert.equal(sms.prgSize, 32768);
+  assert.match(formatSmsRomInfo(sms), /Mapper #0 · Sega mapper/);
+  assert.match(formatSmsRomInfo(sms), /PRG 32 KiB/);
+  const gg = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-gg-demo.gg', import.meta.url))), 'gg');
+  assert.equal(gg.format, 'GG');
+  assert.equal(gg.supported, true);
+
+  const nesBytes = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-example.nes', import.meta.url)));
+  assert.equal(inspectRom('nes', nesBytes).mapperName, 'NROM');
+  assert.equal(inspectRom('gb', new Uint8Array(readFileSync(new URL('../../tests/roms/gb/mbc5_test.gb', import.meta.url)))).mapperName, 'MBC5');
+  assert.equal(inspectRom('gg', new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-gg-demo.gg', import.meta.url)))).format, 'GG');
+  assert.equal(inspectRom('mock', nesBytes), null);
+  assert.equal(formatRomInfo(null), '');
+});
+
+test('ROM info: topbar ROM selector and mobile/SGB controls are present', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const file of [
+    'polycore-example.nes', 'dma_corners_test.gb', 'cgb_dma_corners_test.gb',
+    'joypad_corners_test.gb', 'ppu_round16_test.gb', 'ram16_test.gb',
+    'sgb_round16_test.gb', 'mbc1_2x512_test.gb',
+  ]) {
+    assert.ok(html.includes(`<option value="${file}">`), `${file} option present`);
+  }
+  for (const id of ['touch-controls', 'fullscreen-btn', 'play-toolbar', 'opt-gb-sgb', 'gamepad-status']) {
+    assert.ok(html.includes(`id="${id}"`), `${id} present`);
+  }
+  for (const action of ['up', 'down', 'left', 'right', 'a', 'b', 'start', 'select']) {
+    assert.ok(html.includes(`data-touch="${action}"`), `${action} touch button present`);
   }
 });

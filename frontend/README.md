@@ -109,7 +109,11 @@ headless browser; see "Verified" below.
   and a DMG ROM selects GB; SMS/GG follow the model the core detects from the
   Sega header (or the descriptor for headerless ROMs).
 - ROM drag & drop anywhere on the window, plus "Open ROM" file picker and a
-  built-in demo. NES ROMs (`.nes`, iNES/NES 2.0, mappers 0–7, 9, 10, 11, 66
+  built-in demo. The status line (`#rom-info`) reports mapper ID, mapper name,
+  supported/not supported and PRG/CHR sizes (plus ROM/RAM sizes and cartridge
+  type for GB/GBC and SMS/GG) for every loaded file, including unsupported
+  mappers (which stay visible as `not supported` with a readable error toast).
+  NES ROMs (`.nes`, iNES/NES 2.0, mappers 0–7, 9, 10, 11, 66
   and 71: NROM, MMC1, UxROM, CNROM, MMC3, MMC3 clone, AxROM, MMC2, MMC4,
   Color Dreams, GxROM, Camerica; MMC5/MMC5A) run on the real NES core; GB/GBC
   ROMs (`.gb`, `.gbc`,
@@ -124,11 +128,17 @@ headless browser; see "Verified" below.
   extensions switch the system automatically. Files never leave the browser.
 - Canvas with aspect-correct, pixel-crisp scaling (whole-number vertical
   scale when it fits, `image-rendering: pixelated`).
-- Keyboard and gamepad input with remapping (Controls dialog), swap on
-  conflict, gamepad axis d-pad, stored in localStorage.
+- Keyboard, Gamepad API and touch controls: remapping in the Controls dialog
+  (with gamepad status and connect/disconnect toasts), swap on conflict,
+  gamepad axis d-pad, stored in localStorage. Large on-screen touch buttons for
+  D-pad, A/B and Select/Start use multi-touch pointer capture; in landscape they
+  sit as overlays left and right of the picture. Fullscreen button enters a
+  play view (`requestFullscreen` + landscape orientation lock, CSS fallback for
+  browsers without element fullscreen) with Pause/Reset/Exit and Escape exit.
+  `?rom=<test-rom>` in the URL loads a built-in test ROM on start.
 - **Console options** in the Controls dialog: PAL/NTSC, SMS1 quirks, GG
-  ghosting with strength slider, 3D glasses, lightgun X/Y and GBC colour
-  correction (default off). They are saved in settings, passed to main and
+  ghosting with strength slider, 3D glasses, lightgun X/Y, GB SGB mode
+  (default on, toggles live) and GBC colour correction (default off). They are saved in settings, passed to main and
   link-partner cores, applied live without reloading the ROM (same core
   object/frame counter) and reset by **Reset to defaults**.
 - Pause / step frame / reset, plus save states (4 slots per system with
@@ -181,6 +191,14 @@ headless browser; see "Verified" below.
   visible "Rumble output" checkbox that gates the host vibration
   (`navigator.vibrate`), and its Rumble status holds ON for 900 ms after a
   pulse so `rumble_test.gb` stays visibly ON over several frames.
+- Test ROM selection round 15: the topbar **Test ROMs…** select also includes
+  the example ROM `polycore-example.nes`, the GB round-15/16 ROMs
+  (`dma_corners_test.gb`, `cgb_dma_corners_test.gb`, `joypad_corners_test.gb`,
+  `ppu_round16_test.gb`, `ram16_test.gb`, `sgb_round16_test.gb`,
+  `mbc1_2x512_test.gb`) and the NES test ROMs through round 19 (e.g.
+  `polycore-vrc7.nes`, `polycore-action53.nes`, `polycore-cheapocabra.nes`,
+  `polycore-sugar8237.nes`, `polycore-quattro.nes`). The link panel keeps its
+  earlier grids. `?rom=polycore-example.nes` loads that ROM directly on start.
 - Test ROM selection round 14: the topbar **Test ROMs…** select
   (`#test-rom-select`) is reachable on every system, including NES, and loads
   the Round-14 GB ROMs `lyc_vblank_test.gb`/`timer_corners_test.gb` or the NES
@@ -401,6 +419,39 @@ debugger/
 
 ## Verified
 
+- Round 15: `npm test --prefix frontend`: 259 tests, all passing (Node 24, no
+  packages; 5 new tests for GB/SMS/normal ROM-info, touch mask input and the
+  SGB setting/adapter). Root `npm test`: 864 tests, all passing (GB/GBC round
+  15+16 merge `865c349`, NES round 19, frontend and debugger);
+  `make -C systems/gb -j4 test`: 232 tests / 24821 checks, all passing.
+  `npm run build` succeeds (220 files, 23334.6 KiB; hidden files and `build/`
+  folders filtered). Hosted preview: **https://polycore-q9ounq-preview.freebuff.site/?rom=polycore-example.nes**
+  (Cloudflare Worker `scripts/sites-worker.js` + `deploy.json`, assets from
+  `dist/`). Browser check with Chromium (desktop and 844×390 mobile landscape;
+  screenshots `out/round15-example-ui.png`, `out/round15-mobile-landscape.png`):
+  - **Example ROM & info line**: `?rom=polycore-example.nes` loaded and ran
+    (`Mapper #0 · NROM · supported · PRG 16 KiB · CHR 8 KiB`), 57 test-ROM
+    options present; the deployed preview loaded the NES core and the same ROM
+    over HTTPS with no console errors.
+  - **Own ROMs**: file picker loaded `polycore-mmc4.nes` (`Mapper #10 · MMC4 ·
+    supported · PRG 64 KiB · CHR 32 KiB`), drag and drop loaded
+    `mbc5_test.gb` (`Mapper #3 · MBC5 · PRG 512 KiB · RAM 32 KiB · type 0x1B`),
+    and a synthetic mapper-8 file showed `Mapper #8 · Unknown mapper · not
+    supported · PRG 16 KiB · CHR 8 KiB` with the core's supported-mapper
+    error toast.
+  - **Mobile/fullscreen**: touch pad produced input mask `24` (Right+A) and
+    returned to `0` on release; in 844×390 landscape the D-pad sat at the left
+    (x=14), A/B at the right (x=698), Select/Start bottom-right, canvas
+    centered; fullscreen entered `is-play-view` with only Pause/Reset/Exit
+    visible and exited cleanly. The SGB checkbox toggled
+    `sgb.hardware/active` live on `sgb_round16_test.gb`.
+  - **Gamepad**: a synthetic standard-mapped pad yielded mask `24` for D-pad
+    Right + A, reported `Gamepad: Test Pad (STANDARD GAMEPAD)` and showed the
+    connect toast.
+  - **Hosted preview**: `sites inspect` confirmed the preview environment
+    published; `/`, the example ROM, `sgb_round16_test.gb`, `gb_core.wasm` and
+    `rom-info.js` returned 200, and the deployed page loaded the example ROM,
+    ran the GB/SGB ROM and toggled SGB live.
 - Round 14: `npm test --prefix frontend`: 244 tests, all passing (Node 24, no
   packages). Root `npm test`: 589 tests, all passing (GB/GBC round-14 merge
   `cc82109`, NES mapper 6/7/9/10/11/66/71 tests, SMS/GG, shared core, frontend

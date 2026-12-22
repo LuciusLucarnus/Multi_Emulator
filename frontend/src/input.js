@@ -246,6 +246,7 @@ export class InputManager {
     this.padMap = sanitizePadMap(padMap);
     this.onChange = onChange;
     this.codesDown = new Set();
+    this.touchMask = 0;
     this._capture = null;
     this._target = target || (typeof window !== 'undefined' ? window : null);
     this._getGamepads = getGamepads || (() => {
@@ -299,6 +300,12 @@ export class InputManager {
 
   releaseAll() {
     this.codesDown.clear();
+    this.touchMask = 0;
+  }
+
+  /** On-screen touch buttons OR their button bits into getMask(). */
+  setTouchMask(mask) {
+    this.touchMask = Number(mask) & 0xfff;
   }
 
   _handleKeyDown(event) {
@@ -414,7 +421,7 @@ export class InputManager {
   /** Current input bitmask from keyboard and the first connected gamepad. */
   getMask() {
     if (this.capturing) return 0;
-    let mask = keyMaskFromCodes(this.codesDown, this.keyMap);
+    let mask = keyMaskFromCodes(this.codesDown, this.keyMap) | this.touchMask;
     const snap = this.pollGamepads();
     if (snap) mask |= padMaskFromSnapshot(snap, this.padMap);
     return mask;

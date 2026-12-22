@@ -180,6 +180,29 @@ test('padMaskFromSnapshot reads buttons, triggers and analog stick direction', (
   assert.equal(padMaskFromSnapshot(padSnapshot({ buttons: { 5: 1 } }), custom), INPUT_BITS.A);
 });
 
+test('InputManager ORs the on-screen touch mask with keyboard and gamepad input', async () => {
+  const target = fakeTarget();
+  const manager = new InputManager({ target, getGamepads: () => [] });
+  assert.equal(manager.getMask(), 0);
+  manager.setTouchMask(INPUT_BITS.A | INPUT_BITS.LEFT);
+  assert.equal(manager.getMask(), INPUT_BITS.A | INPUT_BITS.LEFT);
+  target.dispatch('keydown', keyEvent('KeyX'));
+  assert.equal(manager.getMask(), INPUT_BITS.A | INPUT_BITS.LEFT);
+  target.dispatch('keydown', keyEvent('ArrowUp'));
+  assert.equal(manager.getMask(), INPUT_BITS.A | INPUT_BITS.LEFT | INPUT_BITS.UP);
+  manager.setTouchMask(INPUT_BITS.B);
+  assert.equal(manager.getMask(), INPUT_BITS.A | INPUT_BITS.B | INPUT_BITS.UP, 'A stays from the keyboard, B comes from touch');
+  manager.releaseAll();
+  assert.equal(manager.getMask() & INPUT_BITS.B, 0, 'releaseAll clears touch bits');
+  // Touch input is suppressed while a remap capture is active.
+  manager.setTouchMask(INPUT_BITS.START);
+  const pending = manager.captureKey('a');
+  assert.equal(manager.getMask(), 0);
+  manager.cancelCapture();
+  assert.equal(await pending, null);
+  manager.destroy();
+});
+
 test('keyLabel and padButtonLabel produce readable names', () => {
   assert.equal(keyLabel('KeyX'), 'X');
   assert.equal(keyLabel('KeyA'), 'A');

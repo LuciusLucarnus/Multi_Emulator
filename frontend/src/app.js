@@ -22,7 +22,7 @@ import { AudioEngine } from './audio.js';
 import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
-import { inspectNesRom, formatNesRomInfo } from './rom-info.js';
+import { inspectRom, formatRomInfo } from './rom-info.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const DEMO_ROMS = {
@@ -50,10 +50,23 @@ const ICONS = {
   upload: svg('<path d="M8 10.5V2.8M4.8 5.8L8 2.6l3.2 3.2M2.8 10.5v1.7a1.3 1.3 0 0 0 1.3 1.3h7.8a1.3 1.3 0 0 0 1.3-1.3v-1.7"/>'),
   link: svg('<path d="M6.6 9.4l2.8-2.8"/><path d="M7.2 4.4l1.1-1.1a2.5 2.5 0 0 1 3.5 3.5L10.7 7.9"/><path d="M8.8 11.6l-1.1 1.1a2.5 2.5 0 0 1-3.5-3.5l1.1-1.1"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
+  fullscreen: svg('<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>'),
 };
 
 // Partner pad buttons in the link cable panel -> frontend input bits.
 const LINK_PAD_BITS = {
+  up: INPUT_BITS.UP,
+  down: INPUT_BITS.DOWN,
+  left: INPUT_BITS.LEFT,
+  right: INPUT_BITS.RIGHT,
+  a: INPUT_BITS.A,
+  b: INPUT_BITS.B,
+  start: INPUT_BITS.START,
+  select: INPUT_BITS.SELECT,
+};
+
+// On-screen touch buttons -> frontend input bits.
+const TOUCH_BITS = {
   up: INPUT_BITS.UP,
   down: INPUT_BITS.DOWN,
   left: INPUT_BITS.LEFT,
@@ -122,6 +135,9 @@ class App {
     this._initResize();
     this._initAudioUnlock();
     this._initControlsDialog();
+    this._initTouchControls();
+    this._initFullscreen();
+    this._initGamepadStatus();
     this._initDebugger();
     this._initTransport();
     this.link = new LinkCable({ onChange: () => this._syncLinkUi() });
@@ -141,7 +157,9 @@ class App {
     });
 
     const startSystem = findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
-    this._loadDemo(startSystem, { toast: false });
+    const previewRom = new URLSearchParams(window.location.search).get('rom');
+    if (previewRom) this._startTestRom(previewRom, 'main');
+    else this._loadDemo(startSystem, { toast: false });
     this._startLoop();
   }
 
@@ -166,6 +184,12 @@ class App {
       openRomBtn: $('open-rom-btn'),
       demoBtn: $('demo-btn'),
       controlsBtn: $('controls-btn'),
+      fullscreenBtn: $('fullscreen-btn'),
+      touchControls: $('touch-controls'),
+      playPauseBtn: $('play-pause-btn'),
+      playResetBtn: $('play-reset-btn'),
+      exitFullscreenBtn: $('exit-fullscreen-btn'),
+      playRomName: $('play-rom-name'),
       debugToggle: $('debugger-toggle'),
       dock: $('debugger-dock'),
       dockScrim: $('dock-scrim'),
@@ -234,7 +258,9 @@ class App {
       optLightgun: $('opt-lightgun'),
       optLightgunX: $('opt-lightgun-x'),
       optLightgunY: $('opt-lightgun-y'),
+      optGbSgb: $('opt-gb-sgb'),
       optGbColorCorrection: $('opt-gb-color-correction'),
+      gamepadStatus: $('gamepad-status'),
       toasts: $('toasts'),
     };
     this.canvas = this.els.screen;
@@ -527,7 +553,7 @@ class App {
     this._renderControls();
     const checkboxes = [
       this.els.optPal, this.els.optSms1Quirks, this.els.optGhost, this.els.opt3dGlasses,
-      this.els.optLightgun, this.els.optGbColorCorrection,
+      this.els.optLightgun, this.els.optGbSgb, this.els.optGbColorCorrection,
     ].filter(Boolean);
     for (const el of checkboxes) el.addEventListener('change', () => this._onOptionControlChange());
     if (this.els.optGhostStrength) {
@@ -538,6 +564,7 @@ class App {
     }
     this.els.controlsBtn.addEventListener('click', () => {
       this._renderControls();
+      this._updateGamepadStatus?.();
       dialog.showModal();
     });
     const close = () => {
@@ -574,6 +601,7 @@ class App {
         lightgunX: defaults.lightgunX,
         lightgunY: defaults.lightgunY,
         gbColorCorrection: defaults.gbColorCorrection,
+        sgb: defaults.sgb,
         linkCableDelay: defaults.linkCableDelay,
       });
       this._applyOptionsToCores();
@@ -607,6 +635,11 @@ class App {
       }
       if (this.input.capturing || this.els.dialog.open || typing || mod || event.altKey) return;
 
+      if (event.code === 'Escape' && document.body.classList.contains('is-mobile-play')) {
+        event.preventDefault();
+        this._exitPlayView();
+        return;
+      }
       if (event.code === 'Escape' && !this.els.statesPopover.hidden) {
         this._toggleShelf(false);
         return;
@@ -727,7 +760,7 @@ class App {
     if (systemId === 'gb' || systemId === 'gbc') {
       // SGB hardware is DMG-based: enable it for Game Boy cores so the
       // debugger's SGB rows (PAL set, attributes, MASK_EN) are reachable.
-      if (systemId === 'gb') opts.sgb = true;
+      if (systemId === 'gb') opts.sgb = s.sgb !== false;
       opts.colorCorrection = !!s.gbColorCorrection;
       opts.cableDelay = Math.max(0, Math.min(65535, Math.round(Number(s.linkCableDelay) || 0)));
     }
@@ -760,6 +793,16 @@ class App {
       });
     } else if (typeof core.setColorCorrection === 'function') {
       core.setColorCorrection(!!s.gbColorCorrection);
+    }
+    if (core.sgb !== undefined && core.system && core.system.id === 'gb' && typeof core.setSgb === 'function') {
+      const wantSgb = s.sgb !== false;
+      if (!!core.sgb !== wantSgb) {
+        try {
+          core.setSgb(wantSgb);
+        } catch {
+          // keep the previous SGB mode if the core rejects the toggle
+        }
+      }
     }
     if (typeof core.setSerialCableDelay === 'function') {
       core.setSerialCableDelay(Math.max(0, Math.min(65535, Math.round(Number(s.linkCableDelay) || 0))));
@@ -813,7 +856,7 @@ class App {
       bytes,
     );
     const token = ++this._loadSeq;
-    const romInfo = target.id === 'nes' ? inspectNesRom(bytes) : null;
+    const romInfo = inspectRom(target.id, bytes);
     let core;
     const onSerialByte = (sent, received) => {
       if (this.link) this.link.notifyMain(sent, received);
@@ -877,6 +920,7 @@ class App {
     this.audio.flush();
     this._updateAudioMeter();
     this.input.releaseAll();
+    this._releaseAllTouch();
     this.state.core = core;
     this.state.system = system;
     this.state.romName = romName;
@@ -925,19 +969,20 @@ class App {
     if (this.els.romName.parentElement) {
       this.els.romName.parentElement.title = `${this.state.romName} · ${label}`;
     }
+    if (this.els.playRomName) this.els.playRomName.textContent = `${sys.shortName} · ${this.state.romName || ''}`;
     document.title = `${sys.shortName} · PolyCore`;
     if (this.settings.system !== sys.id) this._setSetting({ system: sys.id });
     this._syncRomInfo();
     this._renderShelf();
   }
 
-  /** Show a compact NES mapper/size summary (also for unsupported mappers). */
+  /** Show a compact mapper/size summary for NES, GB/GBC and SMS/GG (also for unsupported mappers). */
   _syncRomInfo() {
     const el = this.els.romInfo;
     if (!el) return;
     const sys = this.state.system;
-    const info = sys && sys.id === 'nes'
-      ? (this.state.failedRomInfo ?? (this.state.romBytes ? inspectNesRom(this.state.romBytes) : null))
+    const info = sys
+      ? (this.state.failedRomInfo ?? (this.state.romBytes ? inspectRom(sys.id, this.state.romBytes) : null))
       : null;
     if (!info) {
       el.hidden = true;
@@ -954,7 +999,7 @@ class App {
   _renderRomInfo(info, name = '') {
     const el = this.els.romInfo;
     if (!el) return;
-    const text = formatNesRomInfo(info);
+    const text = formatRomInfo(info);
     el.textContent = text;
     el.hidden = false;
     el.dataset.supported = info.supported ? 'true' : 'false';
@@ -1040,6 +1085,10 @@ class App {
       : detail === 'brk' ? 'BRK' : 'Halted';
     this.els.statusText.textContent = text;
     this.els.playIcon.innerHTML = running ? ICONS.pause : ICONS.play;
+    if (this.els.playPauseBtn) {
+      this.els.playPauseBtn.textContent = running ? 'Pause' : 'Resume';
+      this.els.playPauseBtn.disabled = halted;
+    }
     this.els.playBtn.setAttribute('aria-label', running ? 'Pause' : 'Resume');
     this.els.playBtn.title = running ? 'Pause (P)' : halted ? 'CPU is halted — reset to run' : 'Resume (P)';
     this.els.playBtn.disabled = halted;
@@ -1569,7 +1618,6 @@ class App {
         options: {
           ...this._coreOptionsFor(sysId),
           audio: true,
-          sgb: sysId === 'gb',
           onSerialByte,
         },
       });
@@ -1891,6 +1939,7 @@ class App {
     e.optLightgun.checked = !!s.lightgunEnabled;
     e.optLightgunX.value = String(s.lightgunX);
     e.optLightgunY.value = String(s.lightgunY);
+    if (e.optGbSgb) e.optGbSgb.checked = s.sgb !== false;
     e.optGbColorCorrection.checked = !!s.gbColorCorrection;
   }
 
@@ -1917,6 +1966,7 @@ class App {
       lightgunX: clampInt(e.optLightgunX, s.lightgunX, 255),
       lightgunY: clampInt(e.optLightgunY, s.lightgunY, 240),
       gbColorCorrection: !!e.optGbColorCorrection.checked,
+      sgb: e.optGbSgb ? !!e.optGbSgb.checked : s.sgb,
     };
     this._setSetting(patch);
     if (liveStrength) e.optGhostStrengthValue.textContent = ghostStrength.toFixed(2);
@@ -1956,6 +2006,172 @@ class App {
       const bound = type === 'key' ? keyLabel(result) : padButtonLabel(result);
       this._toast(`${label} bound to ${bound}`, 'ok', 1800);
     }
+  }
+
+  // ------------------------------------------------------------------ touch controls / fullscreen / gamepad
+
+  _initTouchControls() {
+    const host = this.els.touchControls;
+    if (!host) return;
+    this._touchPointers = new Map();
+    this._touchCounts = new Map();
+    const press = (event) => {
+      const btn = event.target.closest && event.target.closest('[data-touch]');
+      if (!btn) return;
+      event.preventDefault();
+      try {
+        btn.setPointerCapture(event.pointerId);
+      } catch {
+        // pointer capture is best effort
+      }
+      const id = btn.dataset.touch;
+      const previous = this._touchPointers.get(event.pointerId);
+      if (previous === id) return;
+      if (previous) this._releaseTouchPointer(event.pointerId);
+      this._touchPointers.set(event.pointerId, id);
+      this._touchCounts.set(id, (this._touchCounts.get(id) || 0) + 1);
+      btn.classList.add('is-down');
+      this._syncTouchMask();
+    };
+    const release = (event) => this._releaseTouchPointer(event.pointerId);
+    host.addEventListener('pointerdown', press);
+    host.addEventListener('pointerup', release);
+    host.addEventListener('pointercancel', release);
+    host.addEventListener('lostpointercapture', release);
+    host.addEventListener('contextmenu', (event) => event.preventDefault());
+    window.addEventListener('blur', () => this._releaseAllTouch());
+  }
+
+  _releaseTouchPointer(pointerId) {
+    const id = this._touchPointers.get(pointerId);
+    if (!id) return;
+    this._touchPointers.delete(pointerId);
+    const count = Math.max(0, (this._touchCounts.get(id) || 1) - 1);
+    if (count === 0) {
+      this._touchCounts.delete(id);
+      if (this.els.touchControls) {
+        for (const btn of this.els.touchControls.querySelectorAll('[data-touch]')) {
+          if (btn.dataset.touch === id) btn.classList.remove('is-down');
+        }
+      }
+    } else {
+      this._touchCounts.set(id, count);
+    }
+    this._syncTouchMask();
+  }
+
+  _releaseAllTouch() {
+    if (this._touchPointers) this._touchPointers.clear();
+    if (this._touchCounts) this._touchCounts.clear();
+    if (this.els && this.els.touchControls) {
+      for (const btn of this.els.touchControls.querySelectorAll('.is-down')) btn.classList.remove('is-down');
+    }
+    if (this.input) this.input.setTouchMask(0);
+  }
+
+  _syncTouchMask() {
+    let mask = 0;
+    for (const [id, count] of this._touchCounts) {
+      if (count > 0 && TOUCH_BITS[id]) mask |= TOUCH_BITS[id];
+    }
+    this.input.setTouchMask(mask);
+  }
+
+  _initFullscreen() {
+    if (this.els.fullscreenBtn) this.els.fullscreenBtn.addEventListener('click', () => this._togglePlayView());
+    if (this.els.exitFullscreenBtn) this.els.exitFullscreenBtn.addEventListener('click', () => this._exitPlayView());
+    if (this.els.playPauseBtn) this.els.playPauseBtn.addEventListener('click', () => this._togglePause());
+    if (this.els.playResetBtn) this.els.playResetBtn.addEventListener('click', () => this._resetConsole());
+    document.addEventListener('fullscreenchange', () => this._syncPlayView());
+    window.addEventListener('orientationchange', () => setTimeout(() => this._layoutCanvas(), 160));
+  }
+
+  _playViewActive() {
+    return !!(document.fullscreenElement || document.body.classList.contains('is-mobile-play'));
+  }
+
+  async _togglePlayView() {
+    if (this._playViewActive()) {
+      await this._exitPlayView();
+      return;
+    }
+    const root = document.getElementById('app');
+    let entered = false;
+    if (root && typeof root.requestFullscreen === 'function') {
+      try {
+        await root.requestFullscreen({ navigationUI: 'hide' });
+        entered = true;
+      } catch {
+        entered = false;
+      }
+    }
+    if (!entered) {
+      // CSS full-window fallback (e.g. iPhone Safari without element fullscreen).
+      document.body.classList.add('is-mobile-play');
+    }
+    this._syncPlayView();
+    try {
+      const orientation = typeof screen !== 'undefined' ? screen.orientation : null;
+      if (orientation && typeof orientation.lock === 'function') {
+        const pending = orientation.lock('landscape');
+        if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+      }
+    } catch {
+      // orientation lock is best effort
+    }
+  }
+
+  async _exitPlayView() {
+    document.body.classList.remove('is-mobile-play');
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // ignore
+      }
+    }
+    this._syncPlayView();
+  }
+
+  _syncPlayView() {
+    const active = this._playViewActive();
+    document.body.classList.toggle('is-play-view', active);
+    if (this.els.fullscreenBtn) {
+      this.els.fullscreenBtn.setAttribute('aria-pressed', String(active));
+      this.els.fullscreenBtn.title = active ? 'Exit fullscreen view' : 'Fullscreen / mobile landscape view';
+      this.els.fullscreenBtn.setAttribute('aria-label', active ? 'Exit fullscreen view' : 'Fullscreen play view');
+    }
+    if (!active) {
+      try {
+        const orientation = typeof screen !== 'undefined' ? screen.orientation : null;
+        if (orientation && typeof orientation.unlock === 'function') orientation.unlock();
+      } catch {
+        // ignore
+      }
+    }
+    requestAnimationFrame(() => this._layoutCanvas());
+  }
+
+  _initGamepadStatus() {
+    const update = () => {
+      const el = this.els.gamepadStatus;
+      if (!el || !this.input) return;
+      const pad = this.input.pollGamepads();
+      el.textContent = pad
+        ? `Gamepad: ${pad.id}`
+        : 'Gamepad: none detected. Connect a controller and press a button.';
+      el.dataset.connected = pad ? 'true' : 'false';
+    };
+    this._updateGamepadStatus = update;
+    window.addEventListener('gamepadconnected', (event) => {
+      update();
+      this._toast(`Gamepad connected: ${event.gamepad?.id || 'controller'}`, 'ok', 2200);
+    });
+    window.addEventListener('gamepaddisconnected', () => {
+      update();
+      this._toast('Gamepad disconnected', 'info', 1800);
+    });
+    update();
   }
 
   // ------------------------------------------------------------------ main loop

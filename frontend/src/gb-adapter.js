@@ -268,6 +268,16 @@ export class GbAdapter {
   }
 
   /** Toggle GBC LCD colour correction live without resetting the machine. */
+  /** Toggle Super Game Boy hardware on a DMG core (resets the loaded game, like power-cycling SGB). */
+  setSgb(enabled = true) {
+    const on = enabled === true;
+    if (this.sgb === on) return;
+    if (!wasm._gb_set_sgb(this.core, on ? 1 : 0)) {
+      throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the SGB mode');
+    }
+    this.sgb = on;
+  }
+
   setColorCorrection(enabled = true) {
     if (!this.core) throw new Error('GB core is destroyed');
     this._colorCorrection = enabled === true;

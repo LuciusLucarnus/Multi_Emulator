@@ -1080,14 +1080,14 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **231 Tests, 24784
+Aktueller Teststand (frischer Build, `make -j4 test`): **232 Tests, 24821
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
 `wasm/gb_core.wasm` neu gebaut (209152 Byte, `gb_core.mjs` 28474 Byte).
-`npm test --prefix frontend`: **244 Tests, alle grün** (inkl. Runde-13/14-
-Adapter-, Link-Ring- und Audio-Tests); Root `npm test`: **589 Tests, alle
-grün**.
+`npm test --prefix frontend`: **259 Tests, alle grün** (inkl. Runde-13/14/15-
+Adapter-, Link-Ring-, Audio-, ROM-Info-, Touch- und SGB-Tests); Root `npm test`:
+**864 Tests, alle grün** (nach Merge Runde 15+16 als `865c349` auf `main`, NES-Runde 19).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),

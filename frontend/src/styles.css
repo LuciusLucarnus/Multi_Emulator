@@ -345,6 +345,14 @@ button {
   flex-direction: column;
 }
 
+.play-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .stage {
   position: relative;
   flex: 1;
@@ -1687,6 +1695,259 @@ body.is-muted .audio-meter-rms {
   background: var(--bg);
   color: var(--text);
   font-size: 14px;
+}
+
+/* ---------------------------------------------------------------- touch, fullscreen, mobile play */
+
+.touch-controls {
+  display: none;
+}
+
+.play-toolbar {
+  display: none;
+}
+
+body.is-play-view .topbar,
+body.is-play-view .transport,
+body.is-play-view .statusbar,
+body.is-play-view .dock,
+body.is-play-view .dock-scrim,
+body.is-play-view .link-panel,
+body.is-play-view .toasts {
+  display: none !important;
+}
+
+#app:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  background: #000;
+}
+
+body.is-mobile-play #app {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  background: #000;
+}
+
+body.is-play-view .workspace {
+  display: flex;
+}
+
+body.is-play-view .stage-col {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+}
+
+body.is-play-view .stage-inner {
+  inset: 8px;
+}
+
+body.is-play-view .play-toolbar {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  left: max(8px, env(safe-area-inset-left));
+  right: max(8px, env(safe-area-inset-right));
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+body.is-play-view .play-btn {
+  pointer-events: auto;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: rgba(10, 12, 15, 0.78);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  touch-action: manipulation;
+}
+
+body.is-play-view .play-btn:disabled {
+  opacity: 0.4;
+}
+
+body.is-play-view .play-rom {
+  display: none;
+}
+
+body.is-play-view .play-exit {
+  margin-left: auto;
+}
+
+.gamepad-status[data-connected="true"] {
+  color: var(--ok);
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .touch-controls {
+    --touch-size: clamp(46px, 12vw, 60px);
+    position: relative;
+    z-index: 24;
+    flex: none;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    padding: 10px max(14px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    border-top: 1px solid var(--line);
+    background: #0c0f14;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .touch-dpad {
+    justify-self: start;
+    display: grid;
+    grid-template-columns: repeat(3, var(--touch-size));
+    grid-template-rows: repeat(3, var(--touch-size));
+    grid-template-areas:
+      ". up ."
+      "left . right"
+      ". down .";
+    gap: 4px;
+  }
+
+  .touch-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    font-family: var(--mono);
+    font-weight: 700;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: background 60ms linear, border-color 60ms linear, transform 60ms linear, color 60ms linear;
+  }
+
+  .touch-btn.is-down,
+  .touch-btn:active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    transform: scale(0.96);
+  }
+
+  .touch-dir {
+    width: var(--touch-size);
+    height: var(--touch-size);
+    border-radius: 14px;
+    font-size: 15px;
+  }
+
+  .touch-up { grid-area: up; }
+  .touch-down { grid-area: down; }
+  .touch-left { grid-area: left; }
+  .touch-right { grid-area: right; }
+
+  .touch-middle {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .touch-small {
+    width: calc(var(--touch-size) * 1.4);
+    height: 28px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    letter-spacing: 0.05em;
+  }
+
+  .touch-actions {
+    justify-self: end;
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .touch-ab {
+    width: calc(var(--touch-size) * 1.2);
+    height: calc(var(--touch-size) * 1.2);
+    border-radius: 50%;
+    font-size: 21px;
+  }
+
+  .touch-b {
+    margin-top: calc(var(--touch-size) * 0.45);
+  }
+}
+
+/* Phone / tablet landscape (and narrow desktop windows): overlay controls left/right. */
+@media (pointer: coarse) and (orientation: landscape), (max-width: 860px) and (orientation: landscape) {
+  .touch-controls {
+    --touch-size: clamp(48px, 13vh, 66px);
+    position: absolute;
+    inset: 0;
+    z-index: 24;
+    grid-template-columns: 1fr auto 1fr;
+    padding: 0 max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
+    border-top: 0;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .touch-dpad {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .touch-actions {
+    grid-column: 3;
+    justify-self: end;
+  }
+
+  .touch-dpad,
+  .touch-actions,
+  .touch-middle {
+    pointer-events: auto;
+  }
+
+  .touch-middle {
+    position: absolute;
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    flex-direction: row;
+    gap: 6px;
+  }
+
+  .stage-inner,
+  body.is-play-view .stage-inner {
+    left: clamp(150px, 24vw, 230px);
+    right: clamp(150px, 24vw, 230px);
+    top: 8px;
+    bottom: 8px;
+  }
+}
+
+@media (max-width: 640px) {
+  .rom-info {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 46vw;
+  }
 }
 
 /* ---------------------------------------------------------------- responsive */

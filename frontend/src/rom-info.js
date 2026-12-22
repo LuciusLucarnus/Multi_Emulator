@@ -3,6 +3,7 @@
 // for ROMs whose mapper is not supported yet (and therefore cannot start).
 import { toUint8Array } from '../../core/Cartridge.js';
 import { parseInes, isMapperSupported } from '../../systems/nes/index.js';
+import { parseSmsRom } from '../../systems/sms/index.js';
 
 /** Display names for the mappers known to PolyCore. */
 export const NES_MAPPER_NAMES = Object.freeze({
@@ -133,4 +134,164 @@ export function formatNesRomInfo(info) {
   if (info.format === 'NES 2.0' && info.submapper) parts.push(`submapper ${info.submapper}`);
   if (info.warning) parts.push(`⚠ ${info.warning}`);
   return parts.join(' · ');
+}
+
+// Game Boy cartridge type -> PolyCore mapper id/name (same ids as the GB
+// core's gb_debug_u32()[5]). Ads with unknown types report mapper #5.
+const GB_CART_TYPES = Object.freeze({
+  0x00: { id: 0, name: 'ROM-only' },
+  0x01: { id: 1, name: 'MBC1' },
+  0x02: { id: 1, name: 'MBC1' },
+  0x03: { id: 1, name: 'MBC1' },
+  0x05: { id: 4, name: 'MBC2' },
+  0x06: { id: 4, name: 'MBC2' },
+  0x08: { id: 0, name: 'ROM-only' },
+  0x09: { id: 0, name: 'ROM-only' },
+  0x0b: { id: 9, name: 'MMM01' },
+  0x0c: { id: 9, name: 'MMM01' },
+  0x0d: { id: 9, name: 'MMM01' },
+  0x0f: { id: 2, name: 'MBC3' },
+  0x10: { id: 2, name: 'MBC3' },
+  0x11: { id: 2, name: 'MBC3' },
+  0x12: { id: 2, name: 'MBC3' },
+  0x13: { id: 2, name: 'MBC3' },
+  0x19: { id: 3, name: 'MBC5' },
+  0x1a: { id: 3, name: 'MBC5' },
+  0x1b: { id: 3, name: 'MBC5' },
+  0x1c: { id: 3, name: 'MBC5' },
+  0x1d: { id: 3, name: 'MBC5' },
+  0x1e: { id: 3, name: 'MBC5' },
+  0x20: { id: 12, name: 'MBC6' },
+  0x22: { id: 6, name: 'MBC7' },
+  0xfc: { id: 11, name: 'Game Boy Camera' },
+  0xfd: { id: 10, name: 'TAMA5' },
+  0xfe: { id: 8, name: 'HuC3' },
+  0xff: { id: 7, name: 'HuC1' },
+});
+
+const GB_ROM_SIZE_CODES = Object.freeze({
+  0x00: 32 * 1024,
+  0x01: 64 * 1024,
+  0x02: 128 * 1024,
+  0x03: 256 * 1024,
+  0x04: 512 * 1024,
+  0x05: 1024 * 1024,
+  0x06: 2 * 1024 * 1024,
+  0x07: 4 * 1024 * 1024,
+  0x08: 8 * 1024 * 1024,
+  0x52: 72 * 16 * 1024,
+  0x53: 80 * 16 * 1024,
+  0x54: 96 * 16 * 1024,
+});
+
+const GB_RAM_SIZES = Object.freeze([0, 2048, 8192, 32768, 131072, 65536]);
+
+/**
+ * Inspect a Game Boy / Game Boy Color image from its 0x150-byte header.
+ * Works without the Nintendo logo (homebrew and PolyCore test ROMs omit it).
+ * Returns null for files too small to carry a GB header.
+ */
+export function inspectGbRom(input) {
+  const bytes = toUint8Array(input);
+  if (bytes.length < 0x150) return null;
+  const cartType = bytes[0x147];
+  const entry = GB_CART_TYPES[cartType];
+  const mapperId = entry ? entry.id : 5;
+  const mapperName = entry ? entry.name : 'Unsupported';
+  const supported = !!entry;
+  const romSizeCode = bytes[0x148];
+  const prgSize = GB_ROM_SIZE_CODES[romSizeCode] ?? bytes.length;
+  const ramSize = GB_RAM_SIZES[bytes[0x149]] ?? 0;
+  const cgbFlag = bytes[0x143];
+  const cgb = (cgbFlag & 0x80) !== 0;
+  let title = '';
+  for (let i = 0x134; i < 0x144; i++) {
+    const c = bytes[i];
+    if (c === 0) break;
+    if (c >= 0x20 && c < 0x7f) title += String.fromCharCode(c);
+  }
+  const warning = entry ? null : `Unknown cartridge type 0x${cartType.toString(16).padStart(2, '0').toUpperCase()}`;
+  return {
+    system: 'gb',
+    format: 'GB',
+    mapperId,
+    mapperName,
+    supported,
+    cartType,
+    title,
+    cgb,
+    sgb: bytes[0x146] === 0x03 && !cgb,
+    prgSize,
+    chrSize: 0,
+    hasChrRam: false,
+    ramSize,
+    warning,
+  };
+}
+
+/** One-line summary for Game Boy / Game Boy Color ROMs. */
+export function formatGbRomInfo(info) {
+  if (!info) return '';
+  const parts = [
+    `Mapper #${info.mapperId} · ${info.mapperName}`,
+    info.supported ? 'supported' : 'not supported',
+    `PRG ${formatNesRomSize(info.prgSize)}`,
+    'CHR —',
+    `RAM ${formatNesRomSize(info.ramSize)}`,
+  ];
+  if (Number.isInteger(info.cartType)) parts.push(`type 0x${info.cartType.toString(16).padStart(2, '0').toUpperCase()}`);
+  if (info.warning) parts.push(`⚠ ${info.warning}`);
+  return parts.join(' · ');
+}
+
+/** Inspect a Master System / Game Gear image without starting a core. */
+export function inspectSmsRom(input, systemId = 'sms') {
+  const bytes = toUint8Array(input);
+  if (!bytes.length) return null;
+  const cart = parseSmsRom(bytes, { model: systemId === 'gg' ? 'gg' : 'sms' });
+  const sega = cart.mapper === 'sega';
+  return {
+    system: 'sms',
+    format: systemId === 'gg' ? 'GG' : 'SMS',
+    mapperId: sega ? 0 : 1,
+    mapperName: sega ? 'Sega mapper' : 'Codemasters',
+    supported: true,
+    title: cart.header ? cart.header.title : '',
+    header: !!cart.header,
+    prgSize: bytes.length,
+    chrSize: 0,
+    hasChrRam: false,
+    ramSize: cart.battery ? 8192 : 0,
+    warning: cart.header ? null : 'No TMR SEGA header',
+  };
+}
+
+/** One-line summary for SMS / Game Gear ROMs. */
+export function formatSmsRomInfo(info) {
+  if (!info) return '';
+  const parts = [
+    `Mapper #${info.mapperId} · ${info.mapperName}`,
+    info.supported ? 'supported' : 'not supported',
+    `PRG ${formatNesRomSize(info.prgSize)}`,
+    'CHR —',
+  ];
+  if (info.ramSize) parts.push(`RAM ${formatNesRomSize(info.ramSize)}`);
+  if (info.warning) parts.push(`⚠ ${info.warning}`);
+  return parts.join(' · ');
+}
+
+/** Inspect a ROM for any supported system (null for systems without a parser). */
+export function inspectRom(systemId, input) {
+  if (systemId === 'nes') return inspectNesRom(input);
+  if (systemId === 'gb' || systemId === 'gbc') return inspectGbRom(input);
+  if (systemId === 'sms' || systemId === 'gg') return inspectSmsRom(input, systemId);
+  return null;
+}
+
+/** Format any ROM info object for the #rom-info status line. */
+export function formatRomInfo(info) {
+  if (!info) return '';
+  if (info.system === 'gb') return formatGbRomInfo(info);
+  if (info.system === 'sms') return formatSmsRomInfo(info);
+  return formatNesRomInfo(info);
 }

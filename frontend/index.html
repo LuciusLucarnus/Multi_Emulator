@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0a0c0f">
   <title>PolyCore</title>
@@ -39,8 +39,17 @@
       <div class="topbar-actions">
         <div class="select-wrap test-rom-wrap">
           <label class="sr-only" for="test-rom-select">Test ROM</label>
-          <select id="test-rom-select" class="test-rom-select" aria-label="Load test ROM" title="Load a PolyCore test ROM (NES mapper ROMs, Game Boy test ROMs)">
-            <option value="">Test ROMs…</option>
+          <select id="test-rom-select" class="test-rom-select" aria-label="Load test ROM" title="Load a PolyCore example or test ROM (NES, Game Boy, SMS/GG)">
+            <option value="">ROMs…</option>
+            <optgroup label="Beispiel &amp; Demo">
+              <option value="polycore-example.nes">Beispiel · polycore-example.nes (NROM, bewegte Kugel + Sprite-0-Split)</option>
+              <option value="polycore-demo.nes">polycore-demo.nes</option>
+              <option value="polycore-round11.nes">polycore-round11.nes</option>
+              <option value="polycore-round12.nes">polycore-round12.nes</option>
+              <option value="polycore-apu-timing.nes">polycore-apu-timing.nes</option>
+              <option value="polycore-sprite0.nes">polycore-sprite0.nes</option>
+              <option value="polycore-scroll-y.nes">polycore-scroll-y.nes</option>
+            </optgroup>
             <optgroup label="NES mapper test ROMs">
               <option value="polycore-mapper6.nes">Mapper 6 · MMC3 clone (polycore-mapper6.nes)</option>
               <option value="polycore-axrom.nes">Mapper 7 · AxROM (polycore-axrom.nes)</option>
@@ -70,9 +79,31 @@
               <option value="polycore-quattro.nes">Mapper 232 · Codemasters Quattro (polycore-quattro.nes)</option>
               <option value="polycore-mmc3-4screen.nes">Mapper 4 · MMC3 4-Screen (polycore-mmc3-4screen.nes)</option>
             </optgroup>
-            <optgroup label="Game Boy test ROMs">
-              <option value="lyc_vblank_test.gb">lyc_vblank_test.gb</option>
-              <option value="timer_corners_test.gb">timer_corners_test.gb</option>
+            <optgroup label="Game Boy test ROMs (Runde 13–16)">
+              <option value="apu_amp_lfsr_test.gb">apu_amp_lfsr_test.gb (CH2/CH4 Amplitude/LFSR)</option>
+              <option value="apu_quirks_test.gb">apu_quirks_test.gb</option>
+              <option value="double_speed_test.gb">double_speed_test.gb</option>
+              <option value="link_echo_cgb_master.gb">link_echo_cgb_master.gb</option>
+              <option value="link_echo_cgb_slave.gb">link_echo_cgb_slave.gb</option>
+              <option value="lyc_vblank_test.gb">lyc_vblank_test.gb (Runde 14)</option>
+              <option value="timer_corners_test.gb">timer_corners_test.gb (Runde 14)</option>
+              <option value="dma_corners_test.gb">dma_corners_test.gb (Runde 15 OAM-DMA)</option>
+              <option value="cgb_dma_corners_test.gb">cgb_dma_corners_test.gb (Runde 15 CGB-DMA)</option>
+              <option value="joypad_corners_test.gb">joypad_corners_test.gb (Runde 15 Joypad)</option>
+              <option value="oam_dma_test.gb">oam_dma_test.gb</option>
+              <option value="ppu_round16_test.gb">ppu_round16_test.gb (Runde 16 PPU)</option>
+              <option value="ram16_test.gb">ram16_test.gb (Runde 16 RAM-Header)</option>
+              <option value="sgb_round16_test.gb">sgb_round16_test.gb (Runde 16 SGB-Befehle)</option>
+              <option value="mbc1_2x512_test.gb">mbc1_2x512_test.gb (Runde 16 MBC1-Varianten)</option>
+              <option value="sgb_test.gb">sgb_test.gb</option>
+              <option value="mbc6_test.gb">mbc6_test.gb</option>
+            </optgroup>
+            <optgroup label="SMS / Game Gear test ROMs">
+              <option value="polycore-sms-demo.sms">polycore-sms-demo.sms</option>
+              <option value="polycore-sms-vdp.sms">polycore-sms-vdp.sms</option>
+              <option value="polycore-sms-sound.sms">polycore-sms-sound.sms</option>
+              <option value="polycore-gg-demo.gg">polycore-gg-demo.gg</option>
+              <option value="polycore-mapper-test.sms">polycore-mapper-test.sms</option>
             </optgroup>
           </select>
           <svg class="select-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.25L6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -81,12 +112,14 @@
         <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Load built-in demo" title="Reload the built-in demo (real NES/GB/GBC ROMs, Mock-8 fallback for other systems)"><span class="icon" data-icon="cpu"></span><span class="btn-label">Demo</span></button>
         <span class="topbar-sep" aria-hidden="true"></span>
         <button type="button" class="btn" id="controls-btn" aria-label="Controls and remapping" aria-haspopup="dialog" title="Keyboard and gamepad bindings"><span class="icon" data-icon="sliders"></span><span class="btn-label">Controls</span></button>
+        <button type="button" class="btn" id="fullscreen-btn" aria-label="Fullscreen play view" aria-pressed="false" title="Fullscreen / mobile landscape view"><span class="icon" data-icon="fullscreen"></span><span class="btn-label">Fullscreen</span></button>
         <button type="button" class="btn btn-toggle" id="debugger-toggle" aria-label="Toggle debugger" aria-pressed="false" aria-controls="debugger-dock" title="Toggle debugger (`)"><span class="icon" data-icon="bug"></span><span class="btn-label">Debugger</span></button>
       </div>
     </header>
 
     <main class="workspace" id="workspace">
       <section class="stage-col" aria-label="Emulation area">
+        <div class="play-area" id="play-area">
         <div class="stage" id="stage" tabindex="-1">
           <div class="stage-inner" id="stage-inner">
             <canvas id="screen" width="256" height="240" aria-label="Emulator screen"></canvas>
@@ -99,6 +132,24 @@
               <em>Use only ROMs you legally own.</em>
             </div>
           </div>
+        </div>
+
+        <div class="touch-controls" id="touch-controls" aria-label="On-screen controls">
+          <div class="touch-dpad" role="group" aria-label="Directional pad">
+            <button type="button" class="touch-btn touch-dir touch-up" data-touch="up" aria-label="Up">&#9650;</button>
+            <button type="button" class="touch-btn touch-dir touch-left" data-touch="left" aria-label="Left">&#9664;</button>
+            <button type="button" class="touch-btn touch-dir touch-right" data-touch="right" aria-label="Right">&#9654;</button>
+            <button type="button" class="touch-btn touch-dir touch-down" data-touch="down" aria-label="Down">&#9660;</button>
+          </div>
+          <div class="touch-middle" role="group" aria-label="Menu buttons">
+            <button type="button" class="touch-btn touch-small" data-touch="select" aria-label="Select">SELECT</button>
+            <button type="button" class="touch-btn touch-small" data-touch="start" aria-label="Start">START</button>
+          </div>
+          <div class="touch-actions" role="group" aria-label="Action buttons">
+            <button type="button" class="touch-btn touch-ab touch-b" data-touch="b" aria-label="B">B</button>
+            <button type="button" class="touch-btn touch-ab touch-a" data-touch="a" aria-label="A">A</button>
+          </div>
+        </div>
         </div>
 
         <div class="transport" role="toolbar" aria-label="Emulation controls">
@@ -163,6 +214,13 @@
       <aside class="dock" id="debugger-dock" aria-label="Debugger" hidden></aside>
       <button type="button" class="dock-scrim" id="dock-scrim" tabindex="-1" aria-label="Close debugger"></button>
     </main>
+
+    <div class="play-toolbar" id="play-toolbar" role="toolbar" aria-label="Fullscreen controls">
+      <button type="button" class="play-btn" id="play-pause-btn" aria-label="Pause">Pause</button>
+      <button type="button" class="play-btn" id="play-reset-btn" aria-label="Reset console">Reset</button>
+      <span class="play-rom" id="play-rom-name"></span>
+      <button type="button" class="play-btn play-exit" id="exit-fullscreen-btn" aria-label="Exit fullscreen view">Exit</button>
+    </div>
   </div>
 
   <div class="link-panel" id="link-panel" role="dialog" aria-label="Link cable" hidden>
@@ -298,12 +356,19 @@
           </div>
         </div>
         <div class="controls-options-group">
+          <h3>Game Boy</h3>
+          <div class="controls-options-grid">
+            <label class="opt-check"><input type="checkbox" id="opt-gb-sgb" checked> Super Game Boy (SGB)</label>
+          </div>
+        </div>
+        <div class="controls-options-group">
           <h3>Game Boy Color</h3>
           <div class="controls-options-grid">
             <label class="opt-check"><input type="checkbox" id="opt-gb-color-correction"> GBC color correction (standard off)</label>
           </div>
         </div>
         <p class="controls-options-hint">Changes apply live to the active console; no ROM reload.</p>
+        <p class="controls-options-hint gamepad-status" id="gamepad-status">Gamepad: none detected. Connect a controller and press a button.</p>
       </section>
       <div class="controls-capture-hint" id="capture-hint" hidden>
         <span data-capture-text></span>

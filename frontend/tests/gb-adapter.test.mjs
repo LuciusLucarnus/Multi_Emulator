@@ -2879,3 +2879,25 @@ test('round 13: CGB PCM12/PCM34 taps, audible output level and round-12 v5 state
 
   for (const adapter of [cgb, dmg, amp, a, b, c, mbc6, mbc6Fresh]) adapter.destroy();
 });
+
+test('adapter setSgb toggles Super Game Boy hardware live and resets the DMG core', () => {
+  const adapter = new GbAdapter({ system: GB, rom: ROMS.sgb, audio: false });
+  assert.equal(adapter.sgb, false);
+  assert.deepEqual(adapter.getDebugSnapshot().sgb, { hardware: false, active: false });
+  adapter.runFrame(0);
+  adapter.w._gb_bus_write(adapter.core, 0xc123, 0x5a);
+  assert.equal(adapter.readMemory(0xc123, 1)[0], 0x5a);
+  adapter.setSgb(true);
+  assert.equal(adapter.sgb, true);
+  assert.deepEqual(adapter.getDebugSnapshot().sgb, { hardware: true, active: true });
+  assert.equal(adapter.readMemory(0xc123, 1)[0], 0x00, 'core reset clears WRAM');
+  adapter.setSgb(true); // no-op when already on
+  adapter.w._gb_bus_write(adapter.core, 0xc123, 0x5a);
+  adapter.setSgb(true);
+  assert.equal(adapter.readMemory(0xc123, 1)[0], 0x5a, 'same mode does not reset');
+  assert.equal(adapter.sgb, true);
+  adapter.setSgb(false);
+  assert.equal(adapter.sgb, false);
+  assert.deepEqual(adapter.getDebugSnapshot().sgb, { hardware: false, active: false });
+  adapter.destroy();
+});

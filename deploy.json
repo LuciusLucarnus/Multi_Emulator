@@ -1,0 +1,13 @@
+{
+  "entrypoint": "sites-worker.js",
+  "compatibilityDate": "2026-12-22",
+  "modules": [
+    {
+      "name": "sites-worker.js",
+      "type": "esm",
+      "path": "scripts/sites-worker.js"
+    }
+  ],
+  "assetsDirectory": "dist",
+  "spa": false
+}
