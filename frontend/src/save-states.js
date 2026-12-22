@@ -6,6 +6,15 @@
 export const SLOT_COUNT = 4;
 export const SAVE_PREFIX = 'polycore.v1.state';
 
+/** Core save-state versions shown in the UI for each real-core system. */
+export const SAVE_STATE_VERSIONS = Object.freeze({ gb: 5, gbc: 5, sms: 3, gg: 3 });
+
+/** "Save states vN" for systems with a versioned blob, otherwise an empty string. */
+export function saveStateVersionLabel(systemId) {
+  const version = SAVE_STATE_VERSIONS[systemId];
+  return version ? `Save states v${version}` : '';
+}
+
 export class SaveStateError extends Error {
   constructor(message, code = 'storage') {
     super(message);

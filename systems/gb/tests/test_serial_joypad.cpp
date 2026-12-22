@@ -272,7 +272,12 @@ GB_TEST(serial_serialize_mid_transfer) {
 GB_TEST(joypad_selection_and_irq) {
     TestIrqSink irq;
     Joypad j(&irq);
-    CHECK_EQ(j.read(), 0xFF);  // select = 0x30: no group selected, inputs high
+    CHECK_EQ(j.read(), 0xCF);  // post-boot select = 0x00: both groups, none pressed
+    CHECK_EQ(irq.count, 0);
+
+    // Deselect both groups: inputs read high
+    j.write(0x30);
+    CHECK_EQ(j.read(), 0xFF);
 
     // Select both groups (bits 4 and 5 low): no button pressed
     j.write(0x00);

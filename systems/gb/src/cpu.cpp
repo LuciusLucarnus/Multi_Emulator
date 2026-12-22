@@ -6,7 +6,7 @@ CPU::CPU(GBBus& bus) : bus_(bus) {
     set_post_boot_registers(false);
 }
 
-void CPU::set_post_boot_registers(bool cgb) {
+void CPU::set_post_boot_registers(bool cgb, bool compat) {
     if (cgb) {
         a = 0x11;
         f = 0x80;
@@ -16,6 +16,18 @@ void CPU::set_post_boot_registers(bool cgb) {
         e = 0x56;
         h = 0x00;
         l = 0x0D;
+    } else if (compat) {
+        // CGB hardware in DMG compatibility mode (Pan Docs): A=$11, F=$80,
+        // C=$00, D=$00, E=$08. B and HL depend on the cartridge header/boot
+        // ROM; without a boot ROM use deterministic B=$00 and HL=$007C.
+        a = 0x11;
+        f = 0x80;
+        b = 0x00;
+        c = 0x00;
+        d = 0x00;
+        e = 0x08;
+        h = 0x00;
+        l = 0x7C;
     } else {
         a = 0x01;
         f = 0xB0;
@@ -38,8 +50,8 @@ void CPU::set_post_boot_registers(bool cgb) {
     cycles_ = 0;
 }
 
-void CPU::reset(bool cgb) {
-    set_post_boot_registers(cgb);
+void CPU::reset(bool cgb, bool compat) {
+    set_post_boot_registers(cgb, compat);
 }
 
 void CPU::power_on_reset() {

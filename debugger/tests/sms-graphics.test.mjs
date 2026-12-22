@@ -332,7 +332,7 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   gfx.lightgun = { x: 120, y: 80, player: 2, enabled: true };
   gfx.glasses3d = { connected: true, state: 1, leftOpen: true, rightOpen: false };
   const rows = smsSystemRows(gfx);
-  assert.deepEqual(rows.map((r) => r[0]), ['VDP mode', 'PAL / NTSC', 'SMS1 quirks', 'GG ghosting', 'Link cable', 'Lightgun', '3D glasses']);
+  assert.deepEqual(rows.map((r) => r[0]), ['VDP mode', 'PAL / NTSC', 'SMS1 quirks', 'GG ghosting', 'Link cable', 'Lightgun', '3D glasses', 'Save state']);
   assert.equal(rows[0][1], '224 lines');
   assert.match(rows[0][2], /Mode 4 · 192\/224\/240-line modes · 313 lines per frame · framebuffer 256×224/);
   assert.equal(rows[1][1], 'PAL');
@@ -346,6 +346,8 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   assert.match(rows[5][2], /light gun at \(120, 80\) player 2 · TH pulse on hit/);
   assert.equal(rows[6][1], 'on');
   assert.match(rows[6][2], /SegaScope 3-D adapter connected · shutter state 1 · left lens open/);
+  assert.equal(rows[7][1], 'v3 · SMS/GG');
+  assert.match(rows[7][2], /format polycore-sms-state · JSON envelope v1 · core blob version 3 · SMS and GG states are not interchangeable/);
 
   const off = rowsFixture();
   const offRows = smsSystemRows(off);
@@ -356,6 +358,7 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   assert.equal(offRows[4][1], 'disconnected');
   assert.equal(offRows[5][1], 'off');
   assert.equal(offRows[6][1], 'off');
+  assert.equal(offRows[7][1], 'v3 · SMS/GG');
   assert.deepEqual(smsSystemRows(null), [['System', '—', 'no system state']]);
 });
 

@@ -54,7 +54,7 @@ void GameBoy::reset() {
 
     wram_.assign(0x8000, 0x00);
     std::memset(hram_, 0, sizeof(hram_));
-    wram_bank_ = 1;
+    wram_bank_ = 0;  // SVBK bits 0-2: 0 selects bank 1 (post-boot $F8)
     if_ = boot_enabled_ ? 0x00 : 0x01;
     ie_ = 0x00;
 
@@ -63,8 +63,8 @@ void GameBoy::reset() {
     dma_remaining_ = 0;
     dma_delay_ = 0;
 
-    hdma_source_ = 0;
-    hdma_dest_ = 0;
+    hdma_source_ = 0x0000;
+    hdma_dest_ = 0x8000;
     hdma_blocks_ = 0x7F;
     hdma_active_ = 0;
     hdma_gdma_ = 0;
@@ -81,13 +81,16 @@ void GameBoy::reset() {
     apu_.set_cgb(cgb_);
     apu_.set_div_apu_level(false);
     apu_.reset();
-    if (!boot_enabled_) apu_.write(0x26, 0x80);  // post-boot: APU powered on
+    if (!boot_enabled_) apu_.apply_post_boot_state();
     timer_.reset(!boot_enabled_);
     serial_.set_cgb(cgb_);
     serial_.reset();
+    // Post-boot SC is $7E on DMG hardware and $7F on CGB hardware (also in
+    // DMG compatibility mode: bit 0 reads 1, bit 1 is the CGB fast-clock bit).
+    if (!boot_enabled_ && hardware_cgb_) serial_.write_sc(0x03);
     joypad_.reset();
     if (boot_enabled_) cpu_.power_on_reset();
-    else cpu_.reset(hardware_cgb_);
+    else cpu_.reset(cgb_, dmg_compat_);
     instruction_count_ = 0;
     fs_prev_ = uint8_t((timer_.system_counter() >> 12) & 1);
 }
@@ -238,13 +241,17 @@ void GameBoy::set_button(uint8_t mask, bool pressed) {
 uint8_t GameBoy::read_wram(uint16_t addr) {
     // Covers C000-DFFF and echo E000-FDFF (same 8 KiB window).
     const uint16_t off = uint16_t(addr & 0x1FFF);
-    const int bank = (off < 0x1000) ? 0 : (cgb_ ? (wram_bank_ & 7) : 1);
+    int bank = 1;
+    if (cgb_ && off >= 0x1000) bank = (wram_bank_ & 7) ? (wram_bank_ & 7) : 1;
+    if (off < 0x1000) bank = 0;
     return wram_[size_t(bank) * 0x1000 + (off & 0x0FFF)];
 }
 
 void GameBoy::write_wram(uint16_t addr, uint8_t value) {
     const uint16_t off = uint16_t(addr & 0x1FFF);
-    const int bank = (off < 0x1000) ? 0 : (cgb_ ? (wram_bank_ & 7) : 1);
+    int bank = 1;
+    if (cgb_ && off >= 0x1000) bank = (wram_bank_ & 7) ? (wram_bank_ & 7) : 1;
+    if (off < 0x1000) bank = 0;
     wram_[size_t(bank) * 0x1000 + (off & 0x0FFF)] = value;
 }
 
@@ -341,11 +348,14 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
         case 0x52:  // HDMA2: source low (low 4 bits ignored)
             if (cgb_) hdma_source_ = uint16_t((hdma_source_ & 0xFF00) | (value & 0xF0));
             break;
-        case 0x53:  // HDMA3: dest high (bits 5-7 ignored)
-            if (cgb_) hdma_dest_ = uint16_t(((value & 0x1F) << 8) | (hdma_dest_ & 0x00F0));
+        case 0x53:  // HDMA3: dest high (bits 5-7 ignored; VRAM range 8000-9F00)
+            if (cgb_) {
+                hdma_dest_ = uint16_t(0x8000 | ((value & 0x1F) << 8) |
+                                      (hdma_dest_ & 0x00F0));
+            }
             break;
         case 0x54:  // HDMA4: dest low (low 4 bits ignored)
-            if (cgb_) hdma_dest_ = uint16_t((hdma_dest_ & 0x1F00) | (value & 0xF0));
+            if (cgb_) hdma_dest_ = uint16_t((hdma_dest_ & 0x9F00) | (value & 0xF0));
             break;
         case 0x56:  // RP infrared (CGB only)
             if (cgb_) rp_ = uint8_t(value & 0xC1);
@@ -389,11 +399,8 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             }
             break;
         }
-        case 0x70:  // SVBK
-            if (cgb_) {
-                wram_bank_ = uint8_t(value & 7);
-                if (wram_bank_ == 0) wram_bank_ = 1;
-            }
+        case 0x70:  // SVBK: raw 3-bit value, 0 selects bank 1
+            if (cgb_) wram_bank_ = uint8_t(value & 7);
             break;
         default:
             break;
@@ -575,9 +582,13 @@ void GameBoy::tick_hdma(int base_cycles) {
 void GameBoy::cpu_stop() {
     // A stale joypad edge from before STOP must not end the halt immediately.
     joypad_.take_wake_edge();
+    // STOP resets DIV and freezes timer/divider until STOP ends. The reset can
+    // trigger the TIMA falling-edge increment if the selected bit was high.
+    timer_.write(0, 0);
+    fs_prev_ = 0;
     if (cgb_ && (key1_prepare_ & 1)) {
-        // CGB speed switch: the CPU stops for 2050 M-cycles (8200 T-cycles)
-        // before the speed changes; DIV/timer are frozen during the wait.
+        // CGB speed switch: the CPU stops for 2050 M-cycles (8200 normal
+        // T-cycles) before the speed changes; timer and divider stay frozen.
         stop_switching_ = true;
         cpu_.begin_stop_wait(2050);
     } else {
@@ -593,7 +604,6 @@ void GameBoy::cpu_stop_wait_done() {
     if (cgb_) {
         double_speed_ = !double_speed_;
         key1_prepare_ = 0;
-        timer_.write(0, 0);  // DIV reset on speed switch
         const int fs_bit = double_speed_ ? 13 : 12;
         fs_prev_ = uint8_t((timer_.system_counter() >> fs_bit) & 1);
     }
@@ -637,9 +647,11 @@ void GameBoy::tick() {
         // The IR receiver latches the peer's LED at the base-clock rate,
         // independent of the CPU speed mode.
         if (ir_peer_) ir_in_light_ = (ir_peer_->rp_ & 1) != 0;
-        if (!skip_hdma) tick_hdma_dot();
+        // HBlank HDMA pauses while the CPU is halted (Pan Docs).
+        if (!skip_hdma && !(cpu_.halted && !hdma_gdma_)) tick_hdma_dot();
     }
-    if (ppu_.take_mode0_event() && hdma_active_ && !hdma_gdma_) {
+    const bool mode0 = ppu_.take_mode0_event();
+    if (mode0 && hdma_active_ && !hdma_gdma_ && !cpu_.halted) {
         start_hdma_block();
         // The HBlank edge was seen at the end of this M-cycle; the startup
         // M-cycle is already over, so transfer starts with the next tick.

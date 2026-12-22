@@ -94,6 +94,62 @@ void APU::reset() {
     sum_cycles_ = 0;
 }
 
+void APU::apply_post_boot_state() {
+    // Register values documented by Pan Docs after the boot ROM hands off at
+    // PC=$0100. CH1 is left active with an inaudible 0x7FF frequency; the
+    // other channels are off (NR52 reads $F1).
+    powered_ = true;
+    fs_step_ = 0;
+    fs_skip_ = 0;
+    wave_window_ = 0;
+    std::memset(nr_, 0, sizeof(nr_));
+    nr_[0x00] = 0x00;  // NR10 reads $80
+    nr_[0x01] = 0x80;  // NR11 reads $BF (duty 50%)
+    nr_[0x02] = 0xF3;  // NR12
+    nr_[0x03] = 0xFF;  // NR13 (write-only)
+    nr_[0x04] = 0x07;  // NR14 reads $BF
+    nr_[0x06] = 0x00;  // NR21 reads $3F
+    nr_[0x07] = 0x00;  // NR22
+    nr_[0x08] = 0xFF;  // NR23 (write-only)
+    nr_[0x09] = 0x07;  // NR24 reads $BF
+    nr_[0x0A] = 0x00;  // NR30 reads $7F
+    nr_[0x0B] = 0xFF;  // NR31
+    nr_[0x0C] = 0x00;  // NR32 reads $9F
+    nr_[0x0D] = 0xFF;  // NR33 (write-only)
+    nr_[0x0E] = 0x07;  // NR34 reads $BF
+    nr_[0x10] = 0xFF;  // NR41 (write-only)
+    nr_[0x11] = 0x00;  // NR42
+    nr_[0x12] = 0x00;  // NR43
+    nr_[0x13] = 0x07;  // NR44 reads $BF
+    nr_[0x14] = 0x77;  // NR50
+    nr_[0x15] = 0xF3;  // NR51
+
+    ch1_ = SquareChannel();
+    ch2_ = SquareChannel();
+    ch3_ = WaveChannel();
+    ch4_ = NoiseChannel();
+    ch1_.on = 1;
+    ch1_.dac = 1;
+    ch1_.volume = 0x0F;
+    ch1_.length = 64;
+    ch1_.timer = 4;
+    ch1_.env_timer = 3;
+    ch1_.env_period = 3;
+    ch1_.freq = 0x7FF;
+    ch1_.sweep_enabled = 0;
+    ch2_.length = 64;
+    ch3_.length = 1;
+    ch4_.length = 1;
+    ch4_.lfsr = 0x0000;
+    samples_.clear();
+    sample_acc_ = 0;
+    hpf_cap_l_ = 0;
+    hpf_cap_r_ = 0;
+    sum_left_ = 0;
+    sum_right_ = 0;
+    sum_cycles_ = 0;
+}
+
 void APU::power_off() {
     powered_ = false;
     std::memset(nr_, 0, sizeof(nr_));

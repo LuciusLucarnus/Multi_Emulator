@@ -152,10 +152,10 @@ export class GbAdapter {
   /**
    * @param {{ system: object, rom?: Uint8Array|null, audio?: boolean,
    *           bootRom?: Uint8Array|null, hardware?: 'auto'|'dmg'|'cgb',
-   *           sgb?: boolean,
+   *           sgb?: boolean, colorCorrection?: boolean,
    *           onSerialByte?: ((sent: number, received: number) => void)|null }} options
    */
-  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', sgb = false, onSerialByte = null } = {}) {
+  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', sgb = false, colorCorrection = false, onSerialByte = null } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('GbAdapter needs a system descriptor');
     const hardwareMode = GB_HARDWARE_MODES[hardware];
     if (hardwareMode === undefined) {
@@ -175,6 +175,7 @@ export class GbAdapter {
     this.bootRom = null;
     this.hardware = hardware;
     this.sgb = sgb === true;
+    this._colorCorrection = colorCorrection === true;
     this.onSerialByte = typeof onSerialByte === 'function' ? onSerialByte : null;
     this._serialCallback = null;
     this._serialCallbackPtr = 0;
@@ -188,6 +189,7 @@ export class GbAdapter {
     this.core = wasm._gb_create() >>> 0;
     if (!this.core) throw new Error('GB core could not be created');
     try {
+      this._syncColorCorrection();
       // SGB hardware is DMG-based; an explicit hardware mode below overrides it.
       if (this.sgb && !wasm._gb_set_sgb(this.core, 1)) {
         throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the SGB mode');
@@ -228,6 +230,33 @@ export class GbAdapter {
       this.core = 0;
       throw err;
     }
+  }
+
+  /** Host option: GBC LCD colour correction (standard off, not in save states). */
+  _syncColorCorrection() {
+    if (!this.core) return;
+    if (typeof this.w._gb_set_color_correction === 'function') {
+      this.w._gb_set_color_correction(this.core, this._colorCorrection ? 1 : 0);
+    }
+  }
+
+  /** Current colour-correction state from the core (or the cached option). */
+  get colorCorrection() {
+    if (this.core && typeof this.w._gb_color_correction === 'function') {
+      return this.w._gb_color_correction(this.core) !== 0;
+    }
+    return this._colorCorrection;
+  }
+
+  /** Toggle GBC LCD colour correction live without resetting the machine. */
+  setColorCorrection(enabled = true) {
+    if (!this.core) throw new Error('GB core is destroyed');
+    this._colorCorrection = enabled === true;
+    if (typeof this.w._gb_set_color_correction !== 'function') {
+      throw new Error('GB WASM build lacks gb_set_color_correction');
+    }
+    this.w._gb_set_color_correction(this.core, this._colorCorrection ? 1 : 0);
+    return this.colorCorrection;
   }
 
   /** Push a boot ROM image (or null/empty to clear) into the core. */
@@ -272,6 +301,7 @@ export class GbAdapter {
     this.ticks = 0;
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this._syncColorCorrection();
     this._syncFramebuffer();
   }
 
@@ -369,6 +399,7 @@ export class GbAdapter {
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
     w._gb_set_buttons(core, 0);
+    this._syncColorCorrection();
     this._syncFramebuffer();
   }
 
@@ -382,6 +413,7 @@ export class GbAdapter {
     this.ticks = 0;
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this._syncColorCorrection();
     this._syncFramebuffer();
   }
 
@@ -683,6 +715,7 @@ export class GbAdapter {
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
     w._gb_set_buttons(core, 0);
+    this._syncColorCorrection();
     this._syncFramebuffer();
   }
 
@@ -854,6 +887,7 @@ export class GbAdapter {
       dmgCompat: (status & 0x400) !== 0,
       hardwareCgb: (status & 0x800) !== 0,
       doubleSpeed: (status & 0x40) !== 0,
+      colorCorrection: this.colorCorrection,
       ppu: {
         mode: ppuWord & 0xff,
         line: (ppuWord >>> 8) & 0xff,
@@ -926,6 +960,7 @@ export class GbAdapter {
     // The PPU state is authoritative: a CGB ROM loaded under the 'gb' descriptor is still CGB.
     gfx.system = gfx.cgb ? 'gbc' : 'gb';
     gfx.serial.linked = this._serialPeer !== null;
+    gfx.colorCorrection = this.colorCorrection;
     const w = this.w;
     const core = this.core;
     gfx.rom = {
@@ -1240,7 +1275,9 @@ export function parsePgb5Graphics(bytes, { mapperId = 0 } = {}) {
   const oamDelay = bytes[dmaOff + 3];
   const h = dmaOff + 4;
   const hdmaSource = pgbU16(bytes, h);
-  const hdmaDest = pgbU16(bytes, h + 2);
+  // Round 11 stores the VRAM base bit ($8000) in the internal destination;
+  // expose the VRAM offset (0x0000-0x1fff) like the HDMA3/HDMA4 registers.
+  const hdmaDest = pgbU16(bytes, h + 2) & 0x1fff;
   const hdmaBlocks = bytes[h + 4];
   const hdmaActive = bytes[h + 5] !== 0;
   const hdmaGdma = bytes[h + 6] !== 0;

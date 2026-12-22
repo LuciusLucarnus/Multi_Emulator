@@ -198,11 +198,24 @@ document.getElementById('reset').addEventListener('click', () => {
   draw();
   update();
 });
+function applyOptionsLive() {
+  if (!core) return;
+  core.applyOptions({
+    region: palEl.checked ? 'pal' : 'ntsc',
+    sms1Quirks: quirksEl.checked,
+    lcdGhosting: ghostEl.checked,
+    ghostStrength: ghostEl.checked ? Number(ghostStrengthEl.value) / 100 : 0,
+    threeDGlasses: glassesEl.checked,
+  });
+  draw();
+  update();
+}
 ghostStrengthEl.addEventListener('input', () => {
   ghostStrengthValueEl.textContent = (Number(ghostStrengthEl.value) / 100).toFixed(2);
+  if (ghostEl.checked) applyOptionsLive();
 });
 for (const el of [palEl, quirksEl, ghostEl, glassesEl]) {
-  el.addEventListener('change', () => { if (romName) boot(romName).catch((error) => { statusEl.textContent = `error: ${error.message}`; }); });
+  el.addEventListener('change', applyOptionsLive);
 }
 for (const el of [lgOnEl, lgXEl, lgYEl]) el.addEventListener('change', () => { applyLightgun(); update(); });
 

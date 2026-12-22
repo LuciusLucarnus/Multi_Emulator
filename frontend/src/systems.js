@@ -293,3 +293,14 @@ export function detectSystemByFilename(filename) {
   if (dot < 0) return null;
   return EXTENSION_TO_SYSTEM.get(lower.slice(dot)) ?? null;
 }
+
+/**
+ * Upgrade a GB target to GBC when a .gb image carries the CGB header flag
+ * (bit 7 of 0x0143). The GB target enables SGB (DMG-based), which would hide
+ * CGB hardware features such as double speed and colour correction.
+ */
+export function resolveRomSystem(system, bytes) {
+  if (!system || system.id !== 'gb' || !bytes || bytes.length <= 0x143) return system;
+  if ((bytes[0x143] & 0x80) === 0) return system;
+  return findSystem('gbc') || system;
+}

@@ -143,6 +143,13 @@
       <button type="button" class="btn btn-small link-test-btn" data-link-test="lcd_glitch_test.gb" title="Load lcd_glitch_test.gb on this console">lcd_glitch_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="dma_bus_test.gb" title="Load dma_bus_test.gb on this console">dma_bus_test.gb</button>
     </div></div>
+    <div class="link-row link-row-wide"><span class="link-label">SMS/GG ROMs</span><div class="link-test-grid">
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-sms-vdp.sms" title="Load polycore-sms-vdp.sms on this console">polycore-sms-vdp.sms</button>
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-sms-sound.sms" title="Load polycore-sms-sound.sms on this console">polycore-sms-sound.sms</button>
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-gg-sound.gg" title="Load polycore-gg-sound.gg on this console">polycore-gg-sound.gg</button>
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-sms-psg-ramp.sms" title="Load polycore-sms-psg-ramp.sms on this console">polycore-sms-psg-ramp.sms</button>
+      <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-mapper-test.sms" title="Load polycore-mapper-test.sms on this console">polycore-mapper-test.sms</button>
+    </div></div>
     <div class="link-row"><span class="link-label">Round 8–10 ROMs</span><div class="link-test-grid">
       <button type="button" class="btn btn-small link-test-btn" data-link-test="sgb_test.gb" title="Load sgb_test.gb on this console">sgb_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="rumble_test.gb" title="Load rumble_test.gb on this console">rumble_test.gb</button>
@@ -184,6 +191,7 @@
     <div class="link-foot">
       <button type="button" class="btn btn-primary btn-small" id="link-toggle-btn" aria-pressed="false" disabled>Link starten</button>
       <span class="link-stats" id="link-stats">No transfers</span>
+      <button type="button" class="btn btn-small" id="link-reset-stats" title="Reset link transfer statistics">Reset stats</button>
     </div>
   </div>
 
@@ -207,6 +215,28 @@
           <tbody id="controls-rows"></tbody>
         </table>
       </div>
+      <section class="controls-options" id="controls-options" aria-label="Console options">
+        <div class="controls-options-group">
+          <h3>SMS / Game Gear</h3>
+          <div class="controls-options-grid">
+            <label class="opt-check"><input type="checkbox" id="opt-pal"> PAL (313 lines)</label>
+            <label class="opt-check"><input type="checkbox" id="opt-sms1-quirks"> SMS1 quirks</label>
+            <label class="opt-check"><input type="checkbox" id="opt-gg-ghost"> GG ghosting</label>
+            <label class="opt-range">Strength <input type="range" id="opt-gg-ghost-strength" min="0" max="100" step="1" value="25"> <span id="opt-gg-ghost-strength-value">0.25</span></label>
+            <label class="opt-check"><input type="checkbox" id="opt-3d-glasses"> 3D glasses</label>
+            <label class="opt-check"><input type="checkbox" id="opt-lightgun"> Lightgun</label>
+            <label class="opt-num">X <input type="number" id="opt-lightgun-x" min="0" max="255" step="1" value="120"></label>
+            <label class="opt-num">Y <input type="number" id="opt-lightgun-y" min="0" max="240" step="1" value="80"></label>
+          </div>
+        </div>
+        <div class="controls-options-group">
+          <h3>Game Boy Color</h3>
+          <div class="controls-options-grid">
+            <label class="opt-check"><input type="checkbox" id="opt-gb-color-correction"> GBC color correction (standard off)</label>
+          </div>
+        </div>
+        <p class="controls-options-hint">Changes apply live to the active console; no ROM reload.</p>
+      </section>
       <div class="controls-capture-hint" id="capture-hint" hidden>
         <span data-capture-text></span>
         <button type="button" class="btn btn-small" id="capture-cancel">Cancel</button>

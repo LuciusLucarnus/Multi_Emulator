@@ -14,6 +14,16 @@ export function defaultSettings() {
     muted: false,
     debuggerOpen: null, // null = auto (open on wide screens)
     slot: 0,
+    // Console options (applied live, stored globally like the key maps).
+    pal: false,
+    sms1Quirks: false,
+    lcdGhosting: false,
+    ghostStrength: 0.25,
+    threeDGlasses: false,
+    lightgunEnabled: false,
+    lightgunX: 120,
+    lightgunY: 80,
+    gbColorCorrection: false,
     keyMap: { ...DEFAULT_KEYMAP },
     padMap: { ...DEFAULT_GAMEPAD_MAP },
   };
@@ -29,6 +39,17 @@ export function sanitizeSettings(raw) {
   if (typeof raw.muted === 'boolean') out.muted = raw.muted;
   if (raw.debuggerOpen === null || typeof raw.debuggerOpen === 'boolean') out.debuggerOpen = raw.debuggerOpen;
   if (Number.isInteger(raw.slot) && raw.slot >= 0 && raw.slot < SLOT_COUNT) out.slot = raw.slot;
+  if (typeof raw.pal === 'boolean') out.pal = raw.pal;
+  if (typeof raw.sms1Quirks === 'boolean') out.sms1Quirks = raw.sms1Quirks;
+  if (typeof raw.lcdGhosting === 'boolean') out.lcdGhosting = raw.lcdGhosting;
+  if (typeof raw.ghostStrength === 'number' && Number.isFinite(raw.ghostStrength)) {
+    out.ghostStrength = Math.min(1, Math.max(0, raw.ghostStrength));
+  }
+  if (typeof raw.threeDGlasses === 'boolean') out.threeDGlasses = raw.threeDGlasses;
+  if (typeof raw.lightgunEnabled === 'boolean') out.lightgunEnabled = raw.lightgunEnabled;
+  if (Number.isInteger(raw.lightgunX) && raw.lightgunX >= 0 && raw.lightgunX <= 255) out.lightgunX = raw.lightgunX;
+  if (Number.isInteger(raw.lightgunY) && raw.lightgunY >= 0 && raw.lightgunY <= 240) out.lightgunY = raw.lightgunY;
+  if (typeof raw.gbColorCorrection === 'boolean') out.gbColorCorrection = raw.gbColorCorrection;
   out.keyMap = sanitizeKeyMap(raw.keyMap);
   out.padMap = sanitizePadMap(raw.padMap);
   return out;

@@ -23,8 +23,9 @@ public:
     explicit CPU(GBBus& bus);
 
     // Sets the post-boot register values (Game Boy without boot ROM).
-    void reset(bool cgb);
-    void set_post_boot_registers(bool cgb);
+    // cgb = full CGB mode, compat = CGB hardware in DMG compatibility mode.
+    void reset(bool cgb, bool compat = false);
+    void set_post_boot_registers(bool cgb, bool compat = false);
     // Power-on state used when a boot ROM is mapped (PC = 0, registers 0).
     void power_on_reset();
 

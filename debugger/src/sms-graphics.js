@@ -272,6 +272,9 @@ export function smsSystemRows(gfx) {
   const shutter = glasses.connected
     ? (glasses.leftOpen ? 'left lens open' : glasses.rightOpen ? 'right lens open' : 'closed')
     : 'closed';
+  const state = gfx.saveState || {};
+  const coreVersion = state.coreVersion ?? 3;
+  const envelopeVersion = state.envelopeVersion ?? 1;
   return [
     ['VDP mode', `${activeLines} lines`, `Mode ${gfx.mode ?? 4} · 192/224/240-line modes · ${linesPerFrame} lines per frame · framebuffer ${width}×${height}`],
     ['PAL / NTSC', region, `${region === 'PAL' ? 'PAL: 313 lines/frame, 3.546893 MHz CPU clock' : 'NTSC: 262 lines/frame, 3.579545 MHz CPU clock'} · VDP ${region}`],
@@ -282,6 +285,7 @@ export function smsSystemRows(gfx) {
     ['Link cable', linkValue, linkDesc],
     ['Lightgun', lgValue, lgDesc],
     ['3D glasses', glasses.connected ? 'on' : 'off', `SegaScope 3-D adapter ${glasses.connected ? 'connected' : 'disconnected'} · shutter state ${glasses.state ?? 0} · ${shutter} · $FFF8–$FFFB`],
+    ['Save state', `v${coreVersion} · SMS/GG`, `format ${state.format || 'polycore-sms-state'} · JSON envelope v${envelopeVersion} · core blob version ${coreVersion} · SMS and GG states are not interchangeable`],
   ];
 }
 

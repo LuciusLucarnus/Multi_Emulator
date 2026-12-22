@@ -116,6 +116,7 @@ export class SmsAdapter {
    *           stallCycles?: number|null, tvTuner?: boolean,
    *           mapper?: 'sega'|'codemasters'|null, flash?: boolean,
    *           cartRam?: boolean|null, battery?: boolean|null,
+   *           lightgun?: { x: number, y: number, player?: 1|2 }|null,
    *           onSerialByte?: ((sent: number, received: number) => void)|null }} options
    */
   constructor({
@@ -127,6 +128,7 @@ export class SmsAdapter {
     psgLowPassHz = null, psgNonlinearDac = null, dacCurve: dacCurveOption = null,
     vramStall = null, stallCycles = null, tvTuner = false,
     mapper = null, flash = false, cartRam = null, battery = null,
+    lightgun = null,
     onSerialByte = null,
   } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('SmsAdapter needs a system descriptor');
@@ -172,8 +174,12 @@ export class SmsAdapter {
     this._serialPeer = null;
     this._serialTxSeen = 0;
     this._serialRxSeen = 0;
+    this._lightgun = null;
     if (!rom) throw new Error('SMS/GG core needs a Sega Master System or Game Gear ROM image (.sms/.gg)');
     this.loadROM(rom);
+    if (lightgun && lightgun.enabled !== false) {
+      this.setLightgun(lightgun.x ?? lightgun[0], lightgun.y ?? lightgun[1], lightgun.player ?? 1);
+    }
   }
 
   // --- ROM / reset -----------------------------------------------------------
@@ -204,6 +210,7 @@ export class SmsAdapter {
     this.breakpoints = new Set();
     this._serialTxSeen = 0;
     this._serialRxSeen = 0;
+    this._lightgun = null;
     this._syncFramebuffer();
   }
 
@@ -216,6 +223,7 @@ export class SmsAdapter {
     this._serialTxSeen = 0;
     this._serialRxSeen = 0;
     if (linked && peer.sms) this.sms.connectLink(peer.sms);
+    if (this._lightgun) this.sms.setLightgun(this._lightgun.x, this._lightgun.y, this._lightgun.player);
     this._syncFramebuffer();
   }
 
@@ -225,10 +233,93 @@ export class SmsAdapter {
 
   // --- round 4/5 peripherals and link cable ---------------------------------
 
-  setLightgun(x, y, player = 1) { this.sms.setLightgun(x, y, player); }
-  clearLightgun() { this.sms.clearLightgun(); }
+  setLightgun(x, y, player = 1) {
+    this.sms.setLightgun(x, y, player);
+    const lg = this.sms.vdp.lightgun;
+    if (lg) this._lightgun = { x: lg.x, y: lg.y, player: lg.player };
+  }
+  clearLightgun() { this._lightgun = null; this.sms.clearLightgun(); }
   set3DGlasses(connected = true) { this.sms.set3DGlasses(connected); }
   glasses3dInfo() { return this.sms.glasses3dInfo(); }
+
+  /** Live PAL/NTSC switch (no ROM reload; updates CPU clock, VDP timing and fps). */
+  setRegion(region) {
+    this.region = region === 'pal' || region === true ? 'pal' : 'ntsc';
+    this.romOptions.region = this.region;
+    this.coreOptions.region = this.region;
+    if (this.sms) {
+      const sys = this.sms;
+      sys.region = this.region;
+      sys.cpuClock = this.region === 'pal' ? CPU_CLOCK_PAL : CPU_CLOCK_NTSC;
+      sys.vdp.pal = this.region;
+      sys.vdp.linesPerFrame = this.region === 'pal' ? 313 : 262;
+      if (sys.vdp.line >= sys.vdp.linesPerFrame) sys.vdp.line = 0;
+      if (sys.vdp.lightgun) sys.setLightgun(sys.vdp.lightgun.x, sys.vdp.lightgun.y, sys.vdp.lightgun.player);
+      this._syncFramebuffer();
+    }
+    return this.region;
+  }
+
+  setPal(enabled = true) { return this.setRegion(enabled === true || enabled === 'pal' ? 'pal' : 'ntsc'); }
+
+  /** Live SMS1 quirks switch; recomputes the VDP mode geometry. */
+  setSms1Quirks(enabled = true) {
+    const on = enabled === true;
+    this.coreOptions.sms1Quirks = on;
+    if (this.sms) {
+      this.sms.vdp.quirkSms1 = on;
+      this.sms.vdp.syncMode();
+      this._syncFramebuffer();
+    }
+    return on;
+  }
+
+  /** Live GG LCD ghosting switch/strength (0 disables it and frees the buffer). */
+  setLcdGhosting(enabled = false, strength = null) {
+    let value;
+    if (typeof enabled === 'number') value = enabled;
+    else if (enabled) value = strength === null || strength === undefined ? 0.25 : Number(strength);
+    else value = 0;
+    value = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+    this.coreOptions.lcdGhosting = value > 0;
+    this.coreOptions.ghostStrength = value;
+    if (this.sms) {
+      const vdp = this.sms.vdp;
+      vdp.ghostStrength = value;
+      if (value > 0) {
+        if (!vdp.ghostBuffer || vdp.ghostBuffer.length !== vdp.framebuffer.length) {
+          vdp.ghostBuffer = new Uint8ClampedArray(vdp.framebuffer.length);
+        }
+      } else {
+        vdp.ghostBuffer = null;
+      }
+    }
+    return value;
+  }
+
+  /** Apply a bundle of round-4/5 options live to the running core. */
+  applyOptions(options = {}) {
+    if ('region' in options || 'pal' in options) {
+      this.setRegion('region' in options ? options.region : options.pal);
+    }
+    if ('sms1Quirks' in options || 'quirkSms1' in options) {
+      this.setSms1Quirks(options.sms1Quirks ?? options.quirkSms1);
+    }
+    if ('lcdGhosting' in options) {
+      this.setLcdGhosting(options.lcdGhosting, 'ghostStrength' in options ? options.ghostStrength : null);
+    } else if ('ghostStrength' in options) {
+      this.setLcdGhosting(Number(options.ghostStrength) > 0, options.ghostStrength);
+    }
+    if ('threeDGlasses' in options || 'glasses3d' in options) {
+      this.set3DGlasses(!!(options.threeDGlasses ?? options.glasses3d));
+    }
+    if ('lightgun' in options) {
+      const lg = options.lightgun;
+      if (lg && lg.enabled !== false) this.setLightgun(lg.x, lg.y, lg.player ?? 1);
+      else this.clearLightgun();
+    }
+    return this;
+  }
   setLinkCable(connected, peerPowered = true) { this.sms.setLinkCable(connected, peerPowered); }
 
   /** Adapter peer coupled through connectSerial/connectLink (or null). */
@@ -762,6 +853,11 @@ export class SmsAdapter {
         clockAcc: psg.clockAcc,
       },
       z80: z,
+      saveState: {
+        format: 'polycore-sms-state',
+        envelopeVersion: 1,
+        coreVersion: 3,
+      },
       mapper: {
         fffc: sys.mapper.fffc, fffd: sys.mapper.fffd, fffe: sys.mapper.fffe, ffff: sys.mapper.ffff,
       },

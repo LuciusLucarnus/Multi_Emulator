@@ -36,6 +36,9 @@ export class LinkCable {
     this.connected = false;
     this.partnerMask = 0;
     this.stats = createEmptyLinkStats();
+    // Adapter counter snapshots taken when stats are reset; SMS/GG adapters
+    // report absolute TX/RX counters, so new transfers are measured from here.
+    this._serialBase = { mainSent: 0, mainReceived: 0, partnerSent: 0, partnerReceived: 0 };
     this.onChange = onChange;
   }
 
@@ -118,6 +121,15 @@ export class LinkCable {
 
   resetStats() {
     this.stats = createEmptyLinkStats();
+    const read = (core) => (core && typeof core.getSerialState === 'function' ? core.getSerialState() : null);
+    const main = read(this.main);
+    const partner = read(this.partner);
+    this._serialBase = {
+      mainSent: main ? main.txCount | 0 : 0,
+      mainReceived: main ? main.rxCount | 0 : 0,
+      partnerSent: partner ? partner.txCount | 0 : 0,
+      partnerReceived: partner ? partner.rxCount | 0 : 0,
+    };
   }
 
   /**
@@ -220,9 +232,14 @@ export class LinkCable {
       if (!state) return;
       const sent = state.txCount | 0;
       const received = state.rxCount | 0;
-      if (sent === this.stats[sentKey] && received === this.stats[recvKey]) return;
-      this.stats[sentKey] = sent;
-      this.stats[recvKey] = received;
+      // A core reset can rewind its counters; re-base so counters never go negative.
+      if (sent < this._serialBase[sentKey]) this._serialBase[sentKey] = sent;
+      if (received < this._serialBase[recvKey]) this._serialBase[recvKey] = received;
+      const dSent = Math.max(0, sent - this._serialBase[sentKey]);
+      const dRecv = Math.max(0, received - this._serialBase[recvKey]);
+      if (dSent === this.stats[sentKey] && dRecv === this.stats[recvKey]) return;
+      this.stats[sentKey] = dSent;
+      this.stats[recvKey] = dRecv;
       this.stats[lastKey] = {
         sent: state.lastTxByte !== undefined && state.lastTxByte !== null ? state.lastTxByte & 0xff : 0,
         received: state.lastRxByte !== undefined && state.lastRxByte !== null ? state.lastRxByte & 0xff : 0,

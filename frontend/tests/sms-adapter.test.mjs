@@ -558,6 +558,78 @@ test('round 4/5 core options and peripheral APIs pass through the adapter', () =
   assert.equal(ggStrength.getGraphicsSnapshot().psg.nonlinearDac, true);
 });
 
+test('round 12 live options switch PAL/quirks/ghosting/3D/lightgun without reloading the ROM', () => {
+  const sms = makeAdapter('sms');
+  const sys = sms.sms;
+  const hash = sms.romHash;
+  sms.runFrame(0);
+  const frames = sms.frames;
+  const ntscFps = sms.fps;
+  assert.equal(sms.region, 'ntsc');
+
+  // PAL live: same core object, no ROM reload or frame reset.
+  sms.setPal(true);
+  assert.equal(sms.sms, sys);
+  assert.equal(sms.romHash, hash);
+  assert.equal(sms.frames, frames);
+  let g = sms.getGraphicsSnapshot();
+  assert.equal(g.region, 'pal');
+  assert.equal(g.vdpState.pal, 'pal');
+  assert.equal(g.vdpState.linesPerFrame, 313);
+  assert.equal(sms.getDebugSnapshot().region, 'pal');
+  assert.ok(sms.fps < ntscFps, `PAL fps ${sms.fps} < NTSC fps ${ntscFps}`);
+  sms.setRegion('ntsc');
+  assert.equal(sms.getGraphicsSnapshot().vdpState.linesPerFrame, 262);
+  sms.applyOptions({ region: 'pal' });
+  assert.equal(sms.getGraphicsSnapshot().vdpState.linesPerFrame, 313);
+
+  // SMS1 quirks live: a 224-line VDP mode snaps back to 192 lines.
+  const setReg = (reg, val) => { sms.sms.ioWrite(0xbf, val); sms.sms.ioWrite(0xbf, 0x80 | reg); };
+  setReg(0, 0x06);
+  setReg(1, 0x50);
+  assert.equal(sms.getGraphicsSnapshot().vdpState.activeLines, 224);
+  sms.setSms1Quirks(true);
+  assert.equal(sms.sms, sys);
+  g = sms.getGraphicsSnapshot();
+  assert.equal(g.vdpState.sms1Quirks, true);
+  assert.equal(g.vdpState.activeLines, 192);
+  assert.deepEqual(sms.getScreenSize(), { width: 256, height: 192 });
+  sms.setSms1Quirks(false);
+  assert.equal(sms.getGraphicsSnapshot().vdpState.activeLines, 224);
+
+  // GG LCD ghosting live and strength 0 frees the buffer.
+  sms.setLcdGhosting(true, 0.5);
+  g = sms.getGraphicsSnapshot();
+  assert.equal(g.vdpState.lcdGhosting, true);
+  assert.equal(g.vdpState.ghostStrength, 0.5);
+  assert.ok(sms.sms.vdp.ghostBuffer instanceof Uint8ClampedArray);
+  sms.setLcdGhosting(false);
+  g = sms.getGraphicsSnapshot();
+  assert.equal(g.vdpState.lcdGhosting, false);
+  assert.equal(g.vdpState.ghostStrength, 0);
+  assert.equal(sms.sms.vdp.ghostBuffer, null);
+
+  // Option bundle incl. 3D glasses and lightgun, plus save-state metadata.
+  sms.applyOptions({
+    region: 'pal', sms1Quirks: true, lcdGhosting: true, ghostStrength: 0.4,
+    threeDGlasses: true, lightgun: { x: 13, y: 42, player: 2 },
+  });
+  g = sms.getGraphicsSnapshot();
+  assert.equal(g.region, 'pal');
+  assert.equal(g.vdpState.sms1Quirks, true);
+  assert.equal(g.vdpState.lcdGhosting, true);
+  assert.equal(g.vdpState.ghostStrength, 0.4);
+  assert.equal(g.glasses3d.connected, true);
+  assert.deepEqual(g.lightgun, { x: 13, y: 42, player: 2, enabled: true });
+  assert.deepEqual(g.saveState, { format: 'polycore-sms-state', envelopeVersion: 1, coreVersion: 3 });
+  assert.equal(sms.saveState().version, 1);
+
+  // Lightgun survives reset(); the rest of the core state starts fresh.
+  sms.reset();
+  assert.deepEqual(sms.getGraphicsSnapshot().lightgun, { x: 13, y: 42, player: 2, enabled: true });
+  sms.destroy();
+});
+
 test('224/240-line VDP modes resize the adapter framebuffer; SMS1 quirks keep 192 lines', () => {
   const core = makeAdapter('sms');
   const setReg = (reg, val) => { core.sms.ioWrite(0xbf, val); core.sms.ioWrite(0xbf, 0x80 | reg); };
