@@ -151,10 +151,37 @@ int gb_serial_connect(GbCore* core, GbCore* peer) {
     return 1;
 }
 
+int gb_serial_connect_ring(GbCore* core, GbCore* const* peers, int count) {
+    if (!core || !peers || count < 1 || count > 3) return 0;
+    std::vector<polycore::gb::Serial*> ports;
+    ports.reserve(size_t(count) + 1);
+    ports.push_back(&core->gb.serial());
+    for (int i = 0; i < count; ++i) {
+        GbCore* peer = peers[i];
+        if (!peer || peer == core) return 0;
+        if (std::find(ports.begin(), ports.end(), &peer->gb.serial()) != ports.end()) return 0;
+        ports.push_back(&peer->gb.serial());
+    }
+    polycore::gb::Serial::connect_ring(ports);
+    return 1;
+}
+
 int gb_serial_disconnect(GbCore* core) {
     if (!core) return 0;
     core->gb.disconnect_serial();
     return 1;
+}
+
+int gb_set_serial_cable_delay(GbCore* core, int t_cycles) {
+    if (!core) return 0;
+    const int clamped = t_cycles < 0 ? 0 : (t_cycles > 65535 ? 65535 : t_cycles);
+    core->gb.set_serial_cable_delay(clamped);
+    return 1;
+}
+
+int gb_pcm(const GbCore* core, int reg) {
+    if (!core || (reg != 0x76 && reg != 0x77)) return -1;
+    return int(core->gb.apu().read_pcm(uint8_t(reg)));
 }
 
 int gb_rumble_active(const GbCore* core) {

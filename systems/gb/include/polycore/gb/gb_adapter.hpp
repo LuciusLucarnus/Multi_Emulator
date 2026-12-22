@@ -95,7 +95,18 @@ int gb_serial_send_byte(GbCore* core, uint8_t value);
 /* Couple two cores bit-for-bit (internal-clock side clocks the peer's
  * external-clock transfer, full duplex). Returns 1 on success. */
 int gb_serial_connect(GbCore* core, GbCore* peer);
+/* Couple 2-4 cores in a ring: core is port 0, peers[] are ports 1..count
+ * (count 1..3). Each port sends to the next and receives from the previous.
+ * Returns 1 on success, 0 on invalid arguments. */
+int gb_serial_connect_ring(GbCore* core, GbCore* const* peers, int count);
 int gb_serial_disconnect(GbCore* core);
+/* Cable delay in T-cycles (clamped to 0..65535). Returns 1 on success. */
+int gb_set_serial_cable_delay(GbCore* core, int t_cycles);
+
+/* ---- CGB PCM12/PCM34 digital taps (FF76/FF77) ---- */
+/* Returns the PCM byte 0..255 for reg 0x76 or 0x77 (DMG reads 0xFF),
+ * or -1 for a NULL core / unsupported register. */
+int gb_pcm(const GbCore* core, int reg);
 
 /* ---- rumble haptics (MBC5 rumble carts) ---- */
 /* Rumble output getter and change callback; pass NULL to clear. */

@@ -50,9 +50,10 @@
 //   - Disassembler: uses the OPCODES table (151 official + 105 unofficial
 //     opcodes) from systems/nes/Cpu6502.js; JAM/KIL decode as 'JAM' and the
 //     other unofficial opcodes use their real names and lengths.
-//   - Mappers: the core implements mappers 0-4 (NROM, MMC1, UxROM, CNROM,
-//     MMC3) and the adapter passes them through; mapper 5+ fail with the
-//     core's "mapper N is not supported" error.
+//   - Mappers: the core implements 0-7, 9, 10, 11, 66 and 71 (NROM, MMC1,
+//     UxROM, CNROM, MMC3, MMC5, MMC3 clone, AxROM, MMC2, MMC4, Color Dreams,
+//     GxROM, Camerica) and the adapter passes them through; other mappers
+//     fail with the core's "mapper N is not supported" error.
 
 import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
 import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB } from '../../systems/nes/index.js';
@@ -582,7 +583,12 @@ export class NesAdapter {
    * without touching PPU registers or v/t/x/w.
    */
   getGraphicsSnapshot() {
-    const ppu = this.nes.ppu;
+    const sys = this.nes;
+    const ppu = sys.ppu;
+    const mapper = sys.mapper;
+    const cart = this.cartridge;
+    const mapperId = cart && Number.isFinite(cart.mapperId) ? cart.mapperId : (mapper && Number.isFinite(mapper.id) ? mapper.id : null);
+    const mapperName = mapper && mapper.name ? mapper.name : (mapperId === null ? 'Unknown' : `Mapper ${mapperId}`);
     const nametables = new Uint8Array(2048);
     for (let i = 0; i < nametables.length; i++) nametables[i] = ppu.vram[i];
     const nametables2 = new Uint8Array(2048);
@@ -612,6 +618,20 @@ export class NesAdapter {
       scrollY: (((ppu.t >> 5) & 0x1f) << 3) | ((ppu.t >> 12) & 7),
       scrollNtX: (ppu.t >> 10) & 1,
       scrollNtY: (ppu.t >> 11) & 1,
+      mapper: { id: mapperId, name: mapperName },
+      cartridge: cart ? {
+        format: cart.format || 'iNES',
+        submapper: cart.submapper ?? 0,
+        mapperId,
+        mapperName,
+        prgRomSize: cart.prgRom ? cart.prgRom.length : 0,
+        chrRomSize: cart.chrRom ? cart.chrRom.length : 0,
+        prgRamSize: cart.prgRamSize ?? (cart.prgRam ? cart.prgRam.length : 0),
+        chrRamSize: cart.chrRamSize ?? 0,
+        hasChrRam: !!cart.hasChrRam,
+        battery: !!cart.battery,
+        fourScreen: !!(cart.header && cart.header.fourScreen),
+      } : null,
       mmc5: this._mmc5Snapshot(),
       apuMixer: this._apuMixerSnapshot(),
     };

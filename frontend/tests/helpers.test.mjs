@@ -370,6 +370,8 @@ class FakeCtx {
     this.state = 'suspended';
     this.resumeState = resumeState;
     this.currentTime = 1;
+    this.baseLatency = 0;
+    this.outputLatency = 0;
     this.destination = { name: 'destination' };
     this.gains = [];
     this.sources = [];
@@ -534,6 +536,65 @@ test('AudioEngine.pushStereo schedules separate left and right channels', async 
   assert.equal(engine.pushStereo(null, right, 48000), false);
   assert.equal(engine.pushStereo(new Float32Array(0), new Float32Array(0), 48000), false);
   assert.equal(ctx.sources.length, 1);
+});
+
+test('AudioEngine compensates output latency and records Peak/RMS of each block', async () => {
+  let ctx = null;
+  const engine = new AudioEngine({ volume: 1, muted: false, createContext: () => { ctx = new FakeCtx(); return ctx; } });
+  assert.equal(engine.outputLatency, 0);
+  assert.equal(engine.leadTime, 0.06);
+  assert.equal(engine.lastPeak, 0);
+  assert.equal(engine.lastRms, 0);
+  await engine.unlock();
+  ctx.currentTime = 1;
+  ctx.baseLatency = 0.02;
+  ctx.outputLatency = 0.03;
+  assert.ok(Math.abs(engine.outputLatency - 0.05) < 1e-9);
+  assert.ok(Math.abs(engine.leadTime - 0.01) < 1e-9);
+
+  const block = new Float32Array([0.5, -0.5, 0.25, 0]);
+  assert.equal(engine.push(block, 48000), true);
+  assert.ok(Math.abs(ctx.sources[0].startedAt - 1.01) < 1e-9, '60 ms lead minus 50 ms output latency');
+  assert.ok(Math.abs(engine.lastPeak - 0.5) < 1e-9);
+  assert.ok(Math.abs(engine.lastRms - 0.375) < 1e-6);
+
+  // A second block scheduled in the same instant continues seamlessly.
+  assert.equal(engine.push(new Float32Array([0.25, 0.25]), 48000), true);
+  assert.ok(ctx.sources[1].startedAt > ctx.sources[0].startedAt);
+  assert.ok(Math.abs(engine.lastPeak - 0.25) < 1e-9);
+
+  // Stereo blocks analyse both channels and keep the same latency-compensated lead.
+  ctx.currentTime = 2;
+  assert.equal(engine.pushStereo(new Float32Array([0.2, -0.2]), new Float32Array([0.4, -0.4]), 48000), true);
+  assert.ok(Math.abs(ctx.sources[2].startedAt - 2.01) < 1e-9);
+  assert.ok(Math.abs(engine.lastPeak - 0.4) < 1e-6);
+  assert.ok(Math.abs(engine.lastRms - Math.sqrt(0.1)) < 1e-6);
+
+  // Very high reported latency never schedules in the past; a stall resets the queue.
+  ctx.currentTime = 3;
+  ctx.baseLatency = 0.4;
+  ctx.outputLatency = 0.3;
+  assert.equal(engine.outputLatency, 0.5, 'latency clamped to 500 ms');
+  assert.equal(engine.leadTime, 0.01, 'lead never drops below 10 ms');
+  assert.equal(engine.push(new Float32Array([0.1]), 48000), true);
+  assert.ok(Math.abs(ctx.sources[3].startedAt - 3.01) < 1e-9);
+  ctx.currentTime = 9;
+  assert.equal(engine.push(new Float32Array([0.1]), 48000), true);
+  assert.ok(Math.abs(ctx.sources[4].startedAt - 9.01) < 1e-9, 'stall drops the backlog and re-arms');
+
+  // Flush clears both the queue and the displayed level.
+  engine.flush();
+  assert.equal(engine.lastPeak, 0);
+  assert.equal(engine.lastRms, 0);
+
+  // Blocks are analysed even before the context is unlocked (the meter shows
+  // that the core produces signal while the browser still waits for a gesture).
+  const locked = new AudioEngine({ createContext: () => null });
+  assert.equal(locked.push(new Float32Array([0.75, 0.75])), false);
+  assert.equal(locked.lastPeak, 0.75);
+  assert.equal(locked.lastRms, 0.75);
+  assert.equal(locked.push(null), false);
+  assert.equal(locked.lastPeak, 0.75);
 });
 
 test('AudioEngine respects browser autoplay rules and missing AudioContext', async () => {

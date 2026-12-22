@@ -55,11 +55,10 @@
 //     external-clock transfer with a host byte; connectSerial(other) couples
 //     two adapters bit-for-bit (internal clock master / external clock slave);
 //     disconnectSerial() uncouples and updates the linked flag on both sides.
-//     Round 13 adds cableDelay (ticks) and connectSerialRing(others) for 3-4
-//     core rings. The checked-in WASM builds expose the C++ pair link but not
-//     the round-13 ring/cable-delay C API, so rings and non-zero delays use a
-//     JS byte-level bridge over the existing host serial interface (full
-//     duplex, one master clock, buffered unarmed slave bytes).
+//     connectSerialRing(others) couples 2-4 adapters in a native C++ ring and
+//     cableDelay / setSerialCableDelay() call the native cable-delay API
+//     (gb_serial_connect_ring, gb_set_serial_cable_delay) directly; there is
+//     no JS byte bridge.
 //   - DMG/CGB: the system descriptor decides the save-state/system tag ('gb'
 //     for DMG, 'gbc' for CGB); the core still detects the CGB flag from the
 //     ROM header (snapshot.cgb/header.cgbFlag) and the frontend selects the
@@ -93,144 +92,6 @@ export const GB_CABLE_DELAY_MAX = 65535;
 function normalizeCableDelay(ticks) {
   const n = Math.round(Number(ticks));
   return Number.isFinite(n) ? Math.max(0, Math.min(GB_CABLE_DELAY_MAX, n)) : 0;
-}
-
-/** JS host-side serial ring for 3-4 GB cores and/or non-zero cable delay.
- * The core's round-13 C++ ring/delay API is not exported by the checked-in
- * WASM build; this bridge implements the same byte-level routing with the
- * existing serial send/receive host interface. One member generates the
- * internal clock; its completed byte is captured together with every other
- * member's outgoing SB byte and delivered to successor ports (with optional
- * delay in T-cycles). */
-class JsSerialRingBridge {
-  constructor(members, delay = 0) {
-    this.members = members;
-    this.delay = normalizeCableDelay(delay);
-    this._handling = false;
-    for (const member of members) {
-      member._serialBridge = this;
-      member._serialRing = members;
-      member._serialPeer = null;
-      member._serialPending = [];
-    }
-  }
-
-  _index(member) {
-    return this.members.indexOf(member);
-  }
-
-  _readSb(member) {
-    return member.w._gb_bus_read(member.core, 0xff01) & 0xff;
-  }
-
-  _writeSb(member, value) {
-    member.w._gb_bus_write(member.core, 0xff01, value & 0xff);
-  }
-
-  _armedExternal(member) {
-    if (!member.core) return false;
-    const sc = member.w._gb_bus_read(member.core, 0xff02) & 0xff;
-    return (sc & 0x80) !== 0 && (sc & 0x01) === 0;
-  }
-
-  onTransfer(member, sent, received) {
-    if (!this.members.includes(member)) {
-      member._emitSerialByte(sent, received);
-      return;
-    }
-    const sc = member.core ? (member.w._gb_bus_read(member.core, 0xff02) & 0xff) : 0;
-    if ((sc & 0x01) === 0 || this._handling) {
-      // External-clock completion (delivered byte) or nested callback.
-      member._emitSerialByte(sent, received);
-      return;
-    }
-    this._handling = true;
-    try {
-      const n = this.members.length;
-      const index = this._index(member);
-      const outgoing = this.members.map((m, i) => (i === index ? sent & 0xff : (m.core ? this._readSb(m) : 0xff)));
-      if (typeof member.onSerialRound === 'function') {
-        try {
-          member.onSerialRound(outgoing, this.members);
-        } catch {
-          // statistics hooks must never break a serial transfer
-        }
-      }
-      const incomingFor = (i) => outgoing[(i - 1 + n) % n];
-      const masterIn = incomingFor(index);
-      // Patch the master's SB before complete_transfer() raises the serial IRQ.
-      if (member.core) this._writeSb(member, masterIn);
-      member._emitSerialByte(sent, masterIn);
-      for (let step = 1; step < n; step++) {
-        const j = (index + step) % n;
-        this._schedule(this.members[j], incomingFor(j));
-      }
-    } finally {
-      this._handling = false;
-    }
-  }
-
-  _schedule(target, byte) {
-    if (!target || !target.core) return;
-    if (this.delay <= 0) {
-      if (this._deliver(target, byte)) return;
-      if (target._serialPending.length >= 8) target._serialPending.shift();
-      target._serialPending.push({ byte: byte & 0xff, remaining: 0 });
-      return;
-    }
-    if (target._serialPending.length >= 8) target._serialPending.shift();
-    target._serialPending.push({ byte: byte & 0xff, remaining: this.delay });
-  }
-
-  _deliver(target, byte) {
-    if (!this._armedExternal(target)) return false;
-    return target.w._gb_serial_send_byte(target.core, byte & 0xff) !== 0;
-  }
-
-  drain() {
-    for (const member of this.members) {
-      if (!member.core) continue;
-      while (member._serialPending.length && member._serialPending[0].remaining <= 0 && this._armedExternal(member)) {
-        const item = member._serialPending[0];
-        if (member.w._gb_serial_send_byte(member.core, item.byte & 0xff) === 0) break;
-        member._serialPending.shift();
-      }
-    }
-  }
-
-  advance(cycles) {
-    const n = Math.max(0, Math.floor(cycles));
-    if (!n) {
-      this.drain();
-      return;
-    }
-    for (const member of this.members) {
-      for (const item of member._serialPending) {
-        if (item.remaining > 0) item.remaining = Math.max(0, item.remaining - n);
-      }
-    }
-    this.drain();
-  }
-
-  clearPending() {
-    for (const member of this.members) member._serialPending = [];
-  }
-
-  setDelay(ticks) {
-    this.delay = normalizeCableDelay(ticks);
-  }
-
-  disconnect() {
-    for (const member of this.members) {
-      if (member._serialBridge === this) {
-        member._serialBridge = null;
-        member._serialRing = null;
-        member._serialPeer = null;
-        member._serialPending = [];
-      }
-    }
-    this.members = [];
-  }
 }
 
 // Frontend input bit -> core joypad mask bits (see systems/gb/include/polycore/gb/joypad.hpp).
@@ -331,10 +192,7 @@ export class GbAdapter {
     this._serialCallback = null;
     this._serialCallbackPtr = 0;
     this._serialPeer = null;
-    this._serialBridge = null;
     this._serialRing = null;
-    this._serialPending = [];
-    this.onSerialRound = null;
     this._cableDelay = normalizeCableDelay(cableDelay);
     this._lastAudioPeak = 0;
     this._lastAudioRms = 0;
@@ -348,6 +206,7 @@ export class GbAdapter {
     if (!this.core) throw new Error('GB core could not be created');
     try {
       this._syncColorCorrection();
+      this._syncCableDelay();
       // SGB hardware is DMG-based; an explicit hardware mode below overrides it.
       if (this.sgb && !wasm._gb_set_sgb(this.core, 1)) {
         throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the SGB mode');
@@ -355,13 +214,7 @@ export class GbAdapter {
       if (hardwareMode !== 0 && !wasm._gb_set_hardware_mode(this.core, hardwareMode)) {
         throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the hardware mode');
       }
-      // Always install the callback so the JS serial ring bridge also works
-      // for adapters created without an onSerialByte listener.
       this._serialCallback = (user, sent, received) => {
-        if (this._serialBridge) {
-          this._serialBridge.onTransfer(this, sent & 0xff, received & 0xff);
-          return;
-        }
         this._emitSerialByte(sent & 0xff, received & 0xff);
       };
       this._serialCallbackPtr = wasm.addFunction(this._serialCallback, 'viii');
@@ -471,12 +324,15 @@ export class GbAdapter {
     this._syncFramebuffer();
   }
 
+  _syncCableDelay() {
+    if (this.core && typeof this.w._gb_set_serial_cable_delay === 'function') {
+      this.w._gb_set_serial_cable_delay(this.core, this._cableDelay);
+    }
+  }
+
   /** Free the native core object. Optional (the adapter is usable without calling it). */
   destroy() {
-    if (this._serialBridge) this._serialBridge.disconnect();
-    const peer = this._serialPeer;
-    if (peer && peer._serialPeer === this) peer._serialPeer = null;
-    this._serialPeer = null;
+    if (this.core) this._detachNativeLinksFor(this);
     if (this.core) {
       this.w._gb_destroy(this.core);
       this.core = 0;
@@ -506,7 +362,7 @@ export class GbAdapter {
 
   /** True while this adapter is coupled to a serial partner or ring. */
   get serialLinked() {
-    return this._serialPeer !== null || this._serialBridge !== null;
+    return this._serialPeer !== null || (Array.isArray(this._serialRing) && this._serialRing.length >= 2);
   }
 
   /** Direct partner adapter for a pair link (null for a ring). */
@@ -519,86 +375,62 @@ export class GbAdapter {
     return this._cableDelay;
   }
 
-  /** Set the cable delay live (kept when reconnecting; host option). */
+  /** Set the cable delay live in the core (kept when reconnecting; host option). */
   setSerialCableDelay(ticks = 0) {
     const n = normalizeCableDelay(ticks);
     this._cableDelay = n;
-    if (this._serialBridge) this._serialBridge.setDelay(n);
+    this._syncCableDelay();
     return n;
   }
 
-  /** Ring membership (array) while connected in a JS ring, else null. */
+  /** Ring membership (array) while connected in a native ring, else null. */
   get serialRing() {
     return this._serialRing;
   }
 
-  /** Underlying JS serial bridge while a ring or non-zero delay is active. */
-  get serialBridge() {
-    return this._serialBridge;
-  }
-
-  _disconnectExistingLink() {
-    if (this._serialBridge) {
-      this._serialBridge.disconnect();
-      return;
-    }
-    if (this._serialPeer) {
-      const peer = this._serialPeer;
-      if (peer._serialPeer === this) {
-        peer.w._gb_serial_disconnect(peer.core);
-        peer._serialPeer = null;
+  /** Uncouple a member from an old native pair/ring and clear the JS flags on
+   * every old counterpart. The C++ Serial connection is cleared as well. */
+  _detachNativeLinksFor(member) {
+    if (!member || !member.core) return;
+    const ring = member._serialRing;
+    const peer = member._serialPeer;
+    member.w._gb_serial_disconnect(member.core);
+    if (ring) {
+      for (const other of ring) {
+        if (other._serialRing === ring) other._serialRing = null;
+        if (other._serialPeer === member) other._serialPeer = null;
       }
-      this.w._gb_serial_disconnect(this.core);
-      this._serialPeer = null;
     }
-  }
-
-  _connectBridge(members, delay) {
-    const seen = new Set();
-    for (const member of members) {
-      if (!member || !member.core) throw new TypeError('connectSerial needs another GbAdapter');
-      if (seen.has(member)) throw new Error('cannot connect a GB core to itself');
-      seen.add(member);
-    }
-    // Drop old links on every member first (pair or ring).
-    for (const member of members) {
-      if (member._serialBridge) member._serialBridge.disconnect();
-      for (const other of members) {
-        if (other !== member && member._serialPeer === other) member._disconnectExistingLink();
-      }
-      if (member._serialPeer && !members.includes(member._serialPeer)) member._disconnectExistingLink();
-    }
-    new JsSerialRingBridge(members, delay);
-    return true;
+    if (peer && peer._serialPeer === member) peer._serialPeer = null;
+    member._serialPeer = null;
+    member._serialRing = null;
   }
 
   /** Couple two GB adapters bit-for-bit (full duplex: internal-clock master
    * on one side, external-clock slave on the other). Any previous partner of
-   * either side is uncoupled. With a non-zero cable delay the pair runs over
-   * the JS byte bridge so the clock edge delay can be applied. */
+   * either side is uncoupled. The cable delay runs natively in the core. */
   connectSerial(other) {
     if (!this.core) throw new Error('GB core is destroyed');
     if (!other || !other.core) throw new TypeError('connectSerial needs another GbAdapter');
     if (other === this) throw new Error('cannot connect a GB core to itself');
     const delay = Math.max(this._cableDelay, other._cableDelay || 0);
-    if (delay > 0) return this._connectBridge([this, other], delay);
-    this._disconnectExistingLink();
-    if (other._serialBridge) other._serialBridge.disconnect();
-    if (other._serialPeer && other._serialPeer !== this) other._disconnectExistingLink();
+    this._detachNativeLinksFor(this);
+    this._detachNativeLinksFor(other);
+    this.w._gb_set_serial_cable_delay(this.core, delay);
+    other.w._gb_set_serial_cable_delay(other.core, delay);
     const ok = this.w._gb_serial_connect(this.core, other.core) !== 0;
     if (!ok) return false;
-    const oldPeer = this._serialPeer;
-    if (oldPeer && oldPeer !== other) oldPeer._serialPeer = null;
-    const otherOld = other._serialPeer;
-    if (otherOld && otherOld !== this) otherOld._serialPeer = null;
     this._serialPeer = other;
     other._serialPeer = this;
+    this._serialRing = null;
+    other._serialRing = null;
     return true;
   }
 
-  /** Couple 2-4 adapters in a ring (this adapter is port 0). Each port sends
-   * to the next and receives from the previous one; one port uses the
-   * internal clock, the others external clock. Returns true when linked. */
+  /** Couple 2-4 adapters in a ring (this adapter is port 0) through the native
+   * C++ ring API. Each port sends to the next and receives from the previous
+   * one; one port uses the internal clock, the others external clock. Returns
+   * true when linked. */
   connectSerialRing(others) {
     if (!this.core) throw new Error('GB core is destroyed');
     const rest = Array.isArray(others) ? others : [others];
@@ -606,25 +438,51 @@ export class GbAdapter {
     if (members.length < 2 || members.length > 4) {
       throw new RangeError('Serial ring needs 2 to 4 GB adapters');
     }
-    const delay = Math.max(...members.map((m) => (m && m._cableDelay) || 0));
-    if (members.length === 2 && delay <= 0) return this.connectSerial(members[1]);
-    return this._connectBridge(members, delay);
+    const seen = new Set();
+    for (const member of members) {
+      if (!member || !member.core) throw new TypeError('connectSerial needs another GbAdapter');
+      if (seen.has(member)) throw new Error('cannot connect a GB core to itself');
+      seen.add(member);
+    }
+    if (members.length === 2) return this.connectSerial(members[1]);
+    const delay = Math.max(...members.map((m) => m._cableDelay || 0));
+    for (const member of members) this._detachNativeLinksFor(member);
+    for (const member of members) member.w._gb_set_serial_cable_delay(member.core, delay);
+    const w = this.w;
+    const count = members.length - 1;
+    const ptr = w._malloc(count * 4) >>> 0;
+    if (!ptr) throw new Error('out of memory while connecting the serial ring');
+    let ok = false;
+    try {
+      for (let i = 0; i < count; i++) w.HEAPU32[(ptr >> 2) + i] = members[i + 1].core;
+      ok = w._gb_serial_connect_ring(this.core, ptr, count) !== 0;
+    } finally {
+      w._free(ptr);
+    }
+    if (!ok) return false;
+    for (const member of members) {
+      member._serialRing = members;
+      member._serialPeer = null;
+    }
+    return true;
   }
 
-  /** Uncouple from the serial partner/ring (both sides become unlinked). */
+  /** Uncouple from the serial partner/ring (all sides become unlinked). */
   disconnectSerial() {
     if (!this.core) return false;
-    if (this._serialBridge) {
-      const had = this._serialBridge.members.length > 0;
-      this._serialBridge.disconnect();
-      this._serialPending = [];
-      return had;
-    }
+    const ring = this._serialRing;
     const peer = this._serialPeer;
     const ok = this.w._gb_serial_disconnect(this.core) !== 0;
     if (ok) {
+      if (ring) {
+        for (const other of ring) {
+          if (other._serialRing === ring) other._serialRing = null;
+          if (other._serialPeer === this) other._serialPeer = null;
+        }
+      }
       if (peer && peer._serialPeer === this) peer._serialPeer = null;
       this._serialPeer = null;
+      this._serialRing = null;
     }
     return ok;
   }
@@ -672,7 +530,6 @@ export class GbAdapter {
     this.inputMask = 0;
     this._lastAudioPeak = 0;
     this._lastAudioRms = 0;
-    if (this._serialBridge) this._serialBridge.clearPending();
     this._syncColorCorrection();
     this._syncFramebuffer();
   }
@@ -733,7 +590,6 @@ export class GbAdapter {
 
     this.frames += 1;
     this.ticks += cycles;
-    if (this._serialBridge) this._serialBridge.drain();
     this._syncFramebuffer();
     return { stopped, breakpoint, cycles, instructions, frames: this.frames, ticks: this.ticks };
   }
@@ -765,7 +621,6 @@ export class GbAdapter {
       if (guard > 1_000_000) throw new Error('GB slice did not advance');
     }
     this.ticks += total;
-    if (this._serialBridge) this._serialBridge.drain();
     return total;
   }
 
@@ -791,7 +646,6 @@ export class GbAdapter {
       const n = Math.min(width, GB_CYCLES_PER_FRAME - t);
       partner.runSlice(pmask, n);
       cycles += this.runSlice(mask, n);
-      if (this._serialBridge) this._serialBridge.advance(n);
       if (this.isHalted()) {
         stopped = 'halt';
         break;
@@ -1247,7 +1101,7 @@ export class GbAdapter {
     // drained audio level for the debugger's audible-output check. Kept next
     // to (not inside) gfx.audio so existing audio snapshots stay unchanged.
     gfx.pcm = gfx.cgb
-      ? { pcm12: this._readByte(0xff76), pcm34: this._readByte(0xff77) }
+      ? { pcm12: w._gb_pcm(core, 0x76) & 0xff, pcm34: w._gb_pcm(core, 0x77) & 0xff }
       : null;
     gfx.audioOutput = {
       pendingFrames: w._gb_audio_frames(core) >>> 0,

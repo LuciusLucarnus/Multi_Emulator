@@ -2780,6 +2780,17 @@ test('round 13: CGB PCM12/PCM34 taps, audible output level and round-12 v5 state
   assert.equal(dmg.w._gb_bus_read(dmg.core, 0xff76) & 0xff, 0xff, 'DMG FF76 reads $FF');
   assert.equal(dmg.w._gb_bus_read(dmg.core, 0xff77) & 0xff, 0xff, 'DMG FF77 reads $FF');
 
+  // Round 14: direct WASM PCM exports (gb_pcm) replace the JS register bridge.
+  assert.equal(typeof w._gb_pcm, 'function', '_gb_pcm WASM export is present');
+  assert.equal(typeof w._gb_serial_connect_ring, 'function', '_gb_serial_connect_ring WASM export is present');
+  assert.equal(typeof w._gb_set_serial_cable_delay, 'function', '_gb_set_serial_cable_delay WASM export is present');
+  assert.equal(w._gb_pcm(core, 0x76), 0xf0, 'CGB PCM12 tap returns $F0');
+  assert.equal(w._gb_pcm(core, 0x77), pcmGfx.pcm.pcm34 & 0xff, 'CGB PCM34 tap matches snapshot');
+  assert.equal(w._gb_pcm(core, 0x9999), -1, 'invalid PCM register returns -1');
+  assert.equal(w._gb_pcm(0, 0x76), -1, 'null core returns -1');
+  assert.equal(dmg.w._gb_pcm(dmg.core, 0x76), 0xff, 'DMG PCM12 tap reads $FF');
+  assert.equal(dmg.w._gb_pcm(dmg.core, 0x77), 0xff, 'DMG PCM34 tap reads $FF');
+
   // Audible output: the amplitude/LFSR test ROM produces non-silent audio and
   // the side-effect-free snapshot reports the last drained level.
   const amp = new GbAdapter({ system: GB, rom: ROMS.amp, audio: true });

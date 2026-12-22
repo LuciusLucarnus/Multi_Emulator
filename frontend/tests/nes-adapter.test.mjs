@@ -935,6 +935,35 @@ test('round 13: APU mixer history keeps 60 frames of channel peaks and resets wi
   assert.equal(mixer.peaks.pcm, 0);
 });
 
+test('round 14: graphics snapshot exposes mapper name/number and cartridge info for the System tab', async () => {
+  const cases = [
+    ['polycore-mmc4.nes', 10, 'MMC4', 65536, 32768, false, 0],
+    ['polycore-colordreams.nes', 11, 'Color Dreams', 131072, 32768, false, 0],
+    ['polycore-gxrom.nes', 66, 'GxROM', 131072, 32768, false, 0],
+    ['polycore-camerica.nes', 71, 'Camerica', 131072, 0, true, 8192],
+  ];
+  for (const [file, id, name, prgSize, chrSize, hasChrRam, chrRamSize] of cases) {
+    const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));
+    const core = await bootDemo({ rom });
+    for (let i = 0; i < 2; i++) core.runFrame(0);
+    const gfx = core.getGraphicsSnapshot();
+    assert.equal(gfx.mapper.id, id, `${file} mapper id`);
+    assert.equal(gfx.mapper.name, name, `${file} mapper name`);
+    assert.equal(gfx.cartridge.mapperId, id);
+    assert.equal(gfx.cartridge.mapperName, name);
+    assert.equal(gfx.cartridge.format, 'iNES');
+    assert.equal(gfx.cartridge.prgRomSize, prgSize);
+    assert.equal(gfx.cartridge.chrRomSize, chrSize);
+    assert.equal(gfx.cartridge.hasChrRam, hasChrRam);
+    assert.equal(gfx.cartridge.chrRamSize, chrRamSize);
+    assert.equal(core.getDebugSnapshot().mapper.name, name);
+  }
+  const demo = await bootDemo();
+  assert.equal(demo.getGraphicsSnapshot().mapper.id, 0);
+  assert.equal(demo.getGraphicsSnapshot().mapper.name, 'NROM');
+  assert.equal(demo.getGraphicsSnapshot().cartridge.prgRomSize, 16384);
+});
+
 test('round 13: MMC5 snapshot exposes ExRAM, PRG/CHR bank registers, split, IRQ and PCM', async () => {
   const demo = await bootDemo();
   assert.equal(demo.getGraphicsSnapshot().mmc5, null, 'non-MMC5 mapper has no MMC5 block');

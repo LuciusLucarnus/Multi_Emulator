@@ -179,6 +179,12 @@ class App {
       muteIcon: $('mute-icon'),
       volumeSlider: $('volume-slider'),
       volumeValue: $('volume-value'),
+      testRomSelect: $('test-rom-select'),
+      audioMeter: $('audio-meter'),
+      audioMeterPeak: $('audio-meter-peak'),
+      audioMeterRms: $('audio-meter-rms'),
+      audioMeterPeakValue: $('audio-meter-peak-value'),
+      audioMeterRmsValue: $('audio-meter-rms-value'),
       romName: $('rom-name'),
       statusbar: $('statusbar'),
       statusText: $('status-text'),
@@ -310,6 +316,13 @@ class App {
 
   _initFilePicker() {
     this.els.fileInput.accept = allRomExtensions().join(',');
+    if (this.els.testRomSelect) {
+      this.els.testRomSelect.addEventListener('change', () => {
+        const name = this.els.testRomSelect.value;
+        this.els.testRomSelect.value = '';
+        if (name) this._startTestRom(name, 'main');
+      });
+    }
     this.els.openRomBtn.addEventListener('click', () => this.els.fileInput.click());
     this.els.demoBtn.addEventListener('click', () => {
       const system = this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
@@ -852,6 +865,7 @@ class App {
 
   _adoptCore(core, system, romName, romBytes, source) {
     this.audio.flush();
+    this._updateAudioMeter();
     this.input.releaseAll();
     this.state.core = core;
     this.state.system = system;
@@ -970,6 +984,7 @@ class App {
     this.state.statusDetail = detail;
     if (status !== 'running') {
       this.audio.flush();
+      this._updateAudioMeter();
       this.state.accumulator = 0;
     }
     const running = status === 'running';
@@ -1036,11 +1051,30 @@ class App {
       } else if (stereo.left && stereo.right && stereo.left.length) {
         this.audio.pushStereo(stereo.left, stereo.right, rate);
       }
+      this._updateAudioMeter();
       return;
     }
     if (typeof core.drainAudio !== 'function') return;
     const samples = core.drainAudio();
     if (samples && samples.length) this.audio.push(samples, rate);
+    this._updateAudioMeter();
+  }
+
+  /** Show the core audio block's Peak/RMS in the transport meter. */
+  _updateAudioMeter() {
+    const meter = this.els.audioMeter;
+    if (!meter) return;
+    const clamp = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+    const peak = Math.round(clamp(this.audio.lastPeak) * 100);
+    const rms = Math.round(clamp(this.audio.lastRms) * 100);
+    if (this.els.audioMeterPeak) this.els.audioMeterPeak.style.width = `${peak}%`;
+    if (this.els.audioMeterRms) this.els.audioMeterRms.style.width = `${rms}%`;
+    if (this.els.audioMeterPeakValue) this.els.audioMeterPeakValue.textContent = `${peak}%`;
+    if (this.els.audioMeterRmsValue) this.els.audioMeterRmsValue.textContent = `${rms}%`;
+    meter.setAttribute('aria-valuenow', String(peak));
+    meter.setAttribute('aria-valuetext', `Peak ${peak} percent, RMS ${rms} percent`);
+    const latencyMs = Math.round(this.audio.outputLatency * 1000);
+    meter.title = `Core audio level (before volume): Peak ${peak}% · RMS ${rms}% · WebAudio latency ${latencyMs} ms${this.audio.ctx ? '' : ' · click or press a key to unlock audio'}`;
   }
 
   _stepFrame() {
@@ -1095,6 +1129,7 @@ class App {
     const core = this.state.core;
     if (!core) return;
     this.audio.flush();
+    this._updateAudioMeter();
     core.reset();
     if (this.link) this.link.resetPartner();
     this._applyOptionsToCores();
@@ -1731,6 +1766,7 @@ class App {
     if (entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash) mismatch = true;
     const wasRunning = this.state.status === 'running';
     this.audio.flush();
+    this._updateAudioMeter();
     try {
       core.loadState(entry.state);
     } catch (error) {

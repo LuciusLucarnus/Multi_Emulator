@@ -34,6 +34,7 @@ import {
   apuMixerSummary,
   mmc5SummaryRows,
   mmc5ExramPage as mmc5ExramPageData,
+  nesSystemRows,
   PATTERN_SIZE,
   TILEMAP_WIDTH,
   TILEMAP_HEIGHT,
@@ -148,6 +149,7 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="oam" aria-selected="false">OAM</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="palette" aria-selected="false">Palette</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="mmc5" aria-selected="false">MMC5</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="system" aria-selected="false">System</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="apumixer" aria-selected="false">APU Mixer</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="nametable" role="tabpanel">
@@ -212,6 +214,10 @@ const TEMPLATE = `
         <div class="dbg-lcd dbg-mmc5-rows" data-dbg-mmc5-rows role="table" aria-label="MMC5 ExRAM, PRG/CHR bank registers, split and IRQ status"></div>
         <div class="dbg-hex dbg-gfx-scroll" data-dbg-mmc5-exram role="grid" aria-label="MMC5 ExRAM hex viewer"></div>
         <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, vertical split line/row and scanline/PCM IRQ status. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="system" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-nes-system role="table" aria-label="NES system: mapper, cartridge, PRG/CHR memory, mirroring and scroll"></div>
+        <p class="dbg-hint">Mapper name and number, cartridge format, PRG/CHR memory sizes, mirroring and PPU scroll from the live core, read without side effects.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="apumixer" role="tabpanel" hidden>
         <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
@@ -477,6 +483,7 @@ export class DebuggerPanel {
       palBg: q('[data-dbg-pal-bg]'),
       palSp: q('[data-dbg-pal-sp]'),
       mmc5Rows: q('[data-dbg-mmc5-rows]'),
+      nesSystem: q('[data-dbg-nes-system]'),
       mmc5Exram: q('[data-dbg-mmc5-exram]'),
       mmc5ExramMeta: q('[data-dbg-mmc5-exram-meta]'),
       mmc5ExramPrev: q('[data-dbg-mmc5-exram-prev]'),
@@ -888,6 +895,7 @@ export class DebuggerPanel {
     this._renderOam(gfx);
     this._renderPalette(gfx);
     this._renderMmc5(gfx);
+    this._renderNesSystem(gfx);
     this._renderApuMixer(gfx);
     this._applyGfxTab();
   }
@@ -1275,6 +1283,12 @@ export class DebuggerPanel {
       }
       this.els.mmc5Exram.innerHTML = html;
     }
+  }
+
+  _renderNesSystem(gfx) {
+    if (!this.els.nesSystem) return;
+    this.els.nesSystem.innerHTML = nesSystemRows(gfx).map(([name, value, desc]) =>
+      `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
   }
 
   _renderApuMixer(gfx) {

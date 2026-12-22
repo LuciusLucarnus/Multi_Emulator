@@ -374,6 +374,46 @@ function hex2(value) {
   return (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
 }
 
+function hex4(value) {
+  return (value & 0xffff).toString(16).toUpperCase().padStart(4, '0');
+}
+
+/** Rows for the debugger's NES System tab: [name, value, description]. */
+export function nesSystemRows(gfx) {
+  if (!gfx) return [['System', '—', 'No NES graphics snapshot available.']];
+  const mapper = gfx.mapper || {};
+  const cart = gfx.cartridge || {};
+  const id = Number.isFinite(mapper.id) ? mapper.id : (Number.isFinite(cart.mapperId) ? cart.mapperId : null);
+  const name = mapper.name || cart.mapperName || (id === null ? 'Unknown' : `Mapper ${id}`);
+  const idText = id === null ? '?' : String(id);
+  const format = cart.format || 'iNES';
+  const submapper = Number.isFinite(cart.submapper) ? cart.submapper : 0;
+  const prgSize = Number.isFinite(cart.prgRomSize) ? cart.prgRomSize : 0;
+  const chrSize = Number.isFinite(cart.chrRomSize) ? cart.chrRomSize : 0;
+  const prgRamSize = Number.isFinite(cart.prgRamSize) ? cart.prgRamSize : 0;
+  const chrRamSize = Number.isFinite(cart.chrRamSize) ? cart.chrRamSize : 0;
+  const hasChrRam = cart.hasChrRam ?? chrSize === 0;
+  const kib = (bytes) => `${Math.round(bytes / 1024)} KiB`;
+  let mirroring = gfx.mirroring || 'unknown';
+  switch (mirroring) {
+    case 'single-high': mirroring = 'single-screen high'; break;
+    case 'single':
+    case 'single-low': mirroring = 'single-screen'; break;
+    case 'four': mirroring = 'four-screen'; break;
+    default: break;
+  }
+  const chrText = hasChrRam ? `CHR RAM ${kib(chrRamSize)}` : `CHR ROM ${kib(chrSize)}`;
+  const mapperDesc = `iNES mapper ${idText}${submapper ? ` · submapper ${submapper}` : ''} · ${format}${cart.fourScreen ? ' · four-screen header' : ''}`;
+  return [
+    ['Mapper', `${name} · #${idText}`, mapperDesc],
+    ['ROM', `${kib(prgSize)} PRG · ${chrText}`, `${format} cartridge${cart.battery ? ' · battery-backed PRG RAM' : ''}`],
+    ['PRG RAM', kib(prgRamSize), `Cartridge work RAM at $6000-$7FFF (${prgRamSize} bytes)`],
+    ['Mirroring', mirroring, `Nametable arrangement at $2000-$2FFF · PPU ctrl $${hex2(gfx.ctrl ?? 0)} · mask $${hex2(gfx.mask ?? 0)}`],
+    ['Scroll', `X ${gfx.scrollX ?? 0} · Y ${gfx.scrollY ?? 0}`, `Coarse nametable ${gfx.scrollNtX ?? 0},${gfx.scrollNtY ?? 0} · background table $${hex4(gfx.backgroundTable ?? 0)} · sprite table $${hex4(gfx.spriteTable ?? 0)}`],
+    ['Sprites', `${gfx.spriteHeight ?? 8} px`, `${gfx.spriteHeight === 16 ? '8×16' : '8×8'} sprites · OAM ${gfx.oam ? gfx.oam.length : 0} bytes`],
+  ];
+}
+
 /** Format one 256-byte ExRAM page as 16 hex rows ({address, bytes[16]}). */
 export function mmc5ExramPage(exram, page = 0) {
   const data = exram || new Uint8Array(0);

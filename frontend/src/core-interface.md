@@ -614,22 +614,19 @@ when a GB/GBC core is created); the selector shows them separately as
   constructor option `cableDelay` (0..65535 T-cycles, `GB_CABLE_DELAY_MAX`),
   `setSerialCableDelay(ticks)`/`serialCableDelay`, `connectSerialRing(others)`
   (2–4 adapters; each port sends to the next and receives from the previous,
-  one internal-clock member), `serialBridge`, `serialRing` and the optional
-  `onSerialRound(outgoing, members)` callback. Because the checked-in WASM
-  build exports neither `gb_serial_connect_ring` nor
-  `gb_set_serial_cable_delay` nor `gb_pcm`, 3-/4-core rings and non-zero
-  delays run over `JsSerialRingBridge`, which routes outgoing SB bytes between
-  the cores with the existing host serial functions (`_gb_bus_read`,
-  `_gb_bus_write`, `_gb_serial_send_byte`, `_gb_serial_connect`) and applies
-  the delay in T-cycles; a zero-delay pair still uses the C++ pair link.
+  one internal-clock member) and `serialRing`. Round 14 adds real WASM
+  exports `gb_serial_connect_ring`, `gb_set_serial_cable_delay` and `gb_pcm`:
+  pairs, 3-/4-core rings and non-zero delays run directly through the native
+  ring/cable-delay exports (no JS byte bridge), and the PCM taps read
+  `gb_pcm` directly.
 - **LinkCable ring** (`frontend/src/link-cable.js`): `ringTarget` (2–4),
   `setRingSize(n)`, `addPartner(core)`, `setPartnerAt(slot, core)`,
   `removePartner(slot)`, `clearPartners()`, `getPartnerSlots()`,
   `getMemberCores()`, `isReady()`; `pairStats` has one entry per ring edge
   (2 cores = 1 pair, 3 = 3, 4 = 4) with `aToB`, `bToA`, `transfers`, `lastA`,
   `lastB`, and `memberStats` tracks each member. `notifyMember(index, sent,
-  received)` feeds per-member stats; bridge-backed links report each round
-  through `onSerialRound` so every ring edge is counted once.
+  received)` feeds per-member stats; member byte pairs are reported once so
+  every ring edge is counted exactly once.
   `isCgbDoubleSpeedWithDmgPartner(mainGfx, partnerGfxList)` is the pure helper
   behind the app's Doppeltempo-Hinweis (CGB double speed + DMG partner).
 - **Round 8/9/10 options and getters**: constructor option `sgb: true` enables

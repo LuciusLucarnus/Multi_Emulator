@@ -15,6 +15,7 @@ import {
   apuMixerSummary,
   mmc5ExramPage,
   mmc5SummaryRows,
+  nesSystemRows,
   PATTERN_SIZE,
   SCREEN_WIDTH,
   SCREEN_HEIGHT,
@@ -478,6 +479,56 @@ test('APU mixer helpers convert levels to bars and summarise history rows', () =
   assert.equal(mix.peak, 0.9, 'peak falls back to the history maximum');
   assert.equal(mix.peakPct, 90);
   assert.equal(mix.currentPct, 60);
+});
+
+test('nesSystemRows formats mapper name/number, cartridge sizes, mirroring and scroll', () => {
+  const absent = nesSystemRows(null);
+  assert.equal(absent[0][0], 'System');
+  assert.equal(absent[0][1], '—');
+  const rows = Object.fromEntries(nesSystemRows({
+    mirroring: 'horizontal',
+    ctrl: 0x90,
+    mask: 0x1e,
+    scrollX: 12,
+    scrollY: 34,
+    scrollNtX: 1,
+    scrollNtY: 0,
+    backgroundTable: 0x1000,
+    spriteTable: 0x0000,
+    spriteHeight: 8,
+    oam: new Uint8Array(256),
+    mapper: { id: 10, name: 'MMC4' },
+    cartridge: {
+      format: 'iNES', submapper: 0, mapperId: 10, mapperName: 'MMC4',
+      prgRomSize: 65536, chrRomSize: 32768, prgRamSize: 8192, chrRamSize: 0,
+      hasChrRam: false, battery: false, fourScreen: false,
+    },
+  }).map((row) => [row[0], row]));
+  assert.equal(rows.Mapper[1], 'MMC4 · #10');
+  assert.match(rows.Mapper[2], /iNES mapper 10/);
+  assert.equal(rows.ROM[1], '64 KiB PRG · CHR ROM 32 KiB');
+  assert.equal(rows['PRG RAM'][1], '8 KiB');
+  assert.equal(rows.Mirroring[1], 'horizontal');
+  assert.match(rows.Mirroring[2], /ctrl \$90/);
+  assert.equal(rows.Scroll[1], 'X 12 · Y 34');
+  assert.match(rows.Scroll[2], /Coarse nametable 1,0/);
+  assert.equal(rows.Sprites[1], '8 px');
+
+  const camerica = Object.fromEntries(nesSystemRows({
+    mirroring: 'single-high',
+    mapper: { id: 71, name: 'Camerica' },
+    cartridge: {
+      format: 'iNES', submapper: 1, mapperId: 71, mapperName: 'Camerica',
+      prgRomSize: 131072, chrRomSize: 0, prgRamSize: 8192, chrRamSize: 8192,
+      hasChrRam: true, battery: true, fourScreen: false,
+    },
+  }).map((row) => [row[0], row]));
+  assert.equal(camerica.Mapper[1], 'Camerica · #71');
+  assert.match(camerica.Mapper[2], /submapper 1/);
+  assert.equal(camerica.ROM[1], '128 KiB PRG · CHR RAM 8 KiB');
+  assert.match(camerica.ROM[2], /battery-backed PRG RAM/);
+  assert.equal(camerica.Mirroring[1], 'single-screen high');
+  assert.equal(camerica.Sprites[1], '8 px');
 });
 
 test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and IRQ', () => {

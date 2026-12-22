@@ -6,8 +6,9 @@
 // Scheduling: coupled GB cores run in 256-cycle slices so a master never
 // clocks a whole transfer before the external-clock side has armed. A pair
 // uses GbAdapter.runFrameLockstep(); rings of 3-4 cores use the same slicing
-// loop here (partners first, then the internal-clock main core, then cable
-// delay advance). Standalone/unlinked partner frames use runFrame().
+// loop here (partners first, then the internal-clock main core). Ring routing
+// and cable delay run natively in the C++ core via gb_serial_connect_ring and
+// gb_set_serial_cable_delay. Standalone/unlinked partner frames use runFrame().
 
 export const LINK_SLICE_CYCLES = 256;
 export const LINK_MAX_CORES = 4;
@@ -78,8 +79,6 @@ export class LinkCable {
     // Adapter counter snapshots taken when stats are reset; SMS/GG adapters
     // report absolute TX/RX counters, so new transfers are measured from here.
     this._serialBase = { mainSent: 0, mainReceived: 0, partnerSent: 0, partnerReceived: 0 };
-    this._roundHook = null;
-    this._pairRounds = false;
     this.onChange = onChange;
   }
 
@@ -362,16 +361,6 @@ export class LinkCable {
     if (!ok) return false;
     this.connected = true;
     for (const slot of this._slots) if (slot) slot.mask = 0;
-    // Bridge-backed links (rings or non-zero delay) report each transfer round
-    // so per-pair statistics count every ring edge once.
-    if (this.main && this.main.serialBridge) {
-      this._pairRounds = true;
-      this._roundHook = (outgoing) => this._recordRound(outgoing);
-      this.main.onSerialRound = this._roundHook;
-    } else {
-      this._pairRounds = false;
-      this._roundHook = null;
-    }
     for (const core of [this.main, ...partnerCores]) {
       try {
         core.reset?.();
@@ -392,11 +381,6 @@ export class LinkCable {
   /** Uncouple all cores (all sides become unlinked). Returns true if it was connected. */
   disconnect() {
     const was = this.connected;
-    if (this.main && this._roundHook && this.main.onSerialRound === this._roundHook) {
-      this.main.onSerialRound = null;
-    }
-    this._roundHook = null;
-    this._pairRounds = false;
     const cores = [this.main, ...this._slots.map((slot) => (slot ? slot.core : null))].filter(Boolean);
     for (const core of cores) {
       if (typeof core.disconnectSerial !== 'function') continue;
@@ -457,9 +441,17 @@ export class LinkCable {
       this.stats.partnerReceived += 1;
       this.stats.lastFromPartner = { sent: byteSent, received: byteReceived };
     }
-    if (!this._pairRounds && cores.filter(Boolean).length >= 2) {
-      if (index === 0) this._recordPairByte(0, 1, byteSent);
-      else if (index === 1) this._recordPairByte(1, 0, byteSent);
+    // Native ring routing: member i sends to its successor (i + 1) mod n.
+    // Every completed member transfer counts the edge once.
+    const loaded = cores.filter(Boolean).length;
+    let ringCount = loaded;
+    if (this.connected) {
+      const connectedSlots = this._targetSlots().filter((slot) => slot && slot.core).length;
+      ringCount = Math.min(LINK_MAX_CORES, 1 + connectedSlots);
+    }
+    if (ringCount >= 2 && index < ringCount) {
+      const to = (index + 1) % ringCount;
+      this._recordPairByte(index, to, byteSent);
     }
     this._notify();
   }
@@ -481,21 +473,6 @@ export class LinkCable {
       pair.lastB = byte & 0xff;
     }
     pair.transfers += 1;
-  }
-
-  /** One full-duplex transfer round from the bridge: member i sends outgoing[i]
-   * to member (i + 1) mod n. Counts every ring edge once per round. */
-  _recordRound(outgoing) {
-    if (!Array.isArray(outgoing) || outgoing.length < 2) return;
-    const n = Math.min(LINK_MAX_CORES, outgoing.length);
-    if (this.pairStats.length !== createEmptyPairStats(n).length || this.pairStats.some((pair) => pair.a >= n || pair.b >= n)) {
-      this.pairStats = createEmptyPairStats(n);
-    }
-    for (let i = 0; i < n; i++) {
-      const to = (i + 1) % n;
-      this._recordPairByte(i, to, outgoing[i] & 0xff);
-    }
-    this._notify();
   }
 
   /** Sync counters/last bytes from adapters that expose getSerialState() (SMS/GG). */
@@ -581,8 +558,6 @@ export class LinkCable {
         partnerCores[i].runSlice(masks[i + 1], n);
       }
       cycles += main.runSlice(masks[0], n);
-      const bridge = main.serialBridge;
-      if (bridge) bridge.advance(n);
       if (typeof main.isHalted === 'function' && main.isHalted()) {
         stopped = 'halt';
         break;

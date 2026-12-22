@@ -268,7 +268,7 @@ test('LinkCable couples two Game Gear adapters and reports send/receive counters
 });
 
 // ------------------------------------------------------------------ round 13
-test('round 13: cable delay uses the JS byte bridge and per-pair statistics count both directions', () => {
+test('round 13/14: cable delay runs natively in WASM and per-pair statistics count both directions', () => {
   let link;
   link = new LinkCable();
   const main = new GbAdapter({
@@ -285,7 +285,10 @@ test('round 13: cable delay uses the JS byte bridge and per-pair statistics coun
   link.setMain(main, { name: 'master.gb' });
   link.setPartner(partner, { name: 'slave.gb' });
   assert.equal(link.connect(), true);
-  assert.ok(main.serialBridge, 'non-zero cable delay runs over the JS serial bridge');
+  assert.equal(main.serialBridge, undefined, 'the JS serial bridge is gone');
+  assert.equal(main.serialRing, null, 'a pair link does not use the ring array');
+  assert.equal(typeof main.w._gb_serial_connect_ring, 'function');
+  assert.equal(typeof main.w._gb_set_serial_cable_delay, 'function');
   assert.equal(main.serialLinked, true);
   assert.equal(partner.serialLinked, true);
   for (let i = 0; i < 10; i++) link.runFramePair(0, () => main.runFrame(0));
@@ -296,12 +299,12 @@ test('round 13: cable delay uses the JS byte bridge and per-pair statistics coun
   assert.equal(main.getGraphicsSnapshot().serial.linked, true);
   assert.equal(partner.getGraphicsSnapshot().serial.linked, true);
   assert.equal(link.pairStats.length, 1);
-  assert.equal(link.pairStats[0].aToB, 8);
-  assert.equal(link.pairStats[0].bToA, 8);
-  assert.equal(link.pairStats[0].transfers, 16);
+  assert.equal(link.pairStats[0].aToB, 8, 'master sends 2 data bytes and 6 LINKOK bytes');
+  assert.equal(link.pairStats[0].bToA, 2, 'slave answers the two data bytes');
+  assert.equal(link.pairStats[0].transfers, 10);
   assert.ok(Number.isInteger(link.pairStats[0].lastA) && link.pairStats[0].lastA >= 0 && link.pairStats[0].lastA <= 0xff);
   assert.ok(Number.isInteger(link.pairStats[0].lastB) && link.pairStats[0].lastB >= 0 && link.pairStats[0].lastB <= 0xff);
-  // Live delay change on an active bridge keeps the link usable.
+  // Live delay change on an active native link keeps the link usable.
   assert.equal(main.setSerialCableDelay(256), 256);
   for (let i = 0; i < 2; i++) link.runFramePair(0, () => main.runFrame(0));
   assert.equal(main.serialLinked, true);
@@ -350,15 +353,22 @@ test('round 13: 3- and 4-core link rings exchange bytes and keep per-pair statis
     assert.deepEqual([...cores[0].readMemory(0xc000, 2)], [0xa1, 0xa2]);
     assert.deepEqual([...cores[1].readMemory(0xc000, 2)], [0x31, 0x32]);
     for (let i = 2; i < count; i++) assert.deepEqual([...cores[i].readMemory(0xc000, 2)], [0xa1, 0xa2]);
-    // Every ring edge (0->1, 1->2, ..., n-1->0) carried 8 bytes.
+    // Native ring routing: the master sends 8 bytes to port 1 (2 data bytes
+    // plus 6 LINKOK status bytes); the first slave answers 2 bytes which then
+    // travel around the rest of the ring (edges 1->2 ... n-1->0).
     const firstPair = link.pairStats.find((p) => p.a === 0 && p.b === 1);
     assert.equal(firstPair.aToB, 8);
     assert.equal(firstPair.bToA, 0);
-    for (const pair of link.pairStats) {
-      assert.equal(pair.transfers, 8, `pair ${pair.a}-${pair.b} count`);
+    assert.equal(firstPair.lastA, 0x4b, 'last master byte is the final LINKOK character K');
+    for (let i = 1; i < count - 1; i++) {
+      const pair = link.pairStats.find((p) => p.a === i && p.b === i + 1);
+      assert.equal(pair.transfers, 2, `pair ${i}-${i + 1} count`);
+      assert.equal(pair.aToB, 2, `pair ${i}-${i + 1} direction`);
+      assert.equal(pair.lastA, 0xa2);
     }
     const wrapPair = link.pairStats.find((p) => p.a === 0 && p.b === count - 1);
-    assert.equal(wrapPair.bToA, 8, 'wrap edge n-1 -> 0 runs bToA');
+    assert.equal(wrapPair.transfers, 2, 'wrap edge count');
+    assert.equal(wrapPair.bToA, 2, 'wrap edge n-1 -> 0 runs bToA');
     assert.equal(wrapPair.lastB, 0xa2);
     link.resetStats();
     for (const pair of link.pairStats) assert.equal(pair.transfers, 0);

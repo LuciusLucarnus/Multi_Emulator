@@ -1,6 +1,13 @@
-// Thin Web Audio wrapper: queues mono Float32 samples from the core, applies
-// volume / mute through a GainNode. The AudioContext is created lazily on the
-// first user gesture so browser autoplay rules are respected.
+// Thin Web Audio wrapper: queues mono/stereo Float32 samples from the core,
+// applies volume / mute through a GainNode and compensates the device output
+// latency (AudioContext.baseLatency + outputLatency) when scheduling.
+// The AudioContext is created lazily on the first user gesture so browser
+// autoplay rules are respected.
+
+const JITTER_LEAD = 0.06; // seconds of scheduling lead that absorbs frame jitter
+const MIN_LEAD = 0.01; // never schedule closer to "now" than this
+const MAX_BACKLOG = 0.75; // drop queued audio after a long stall
+const MAX_LATENCY = 0.5; // clamp bogus latency values reported by browsers
 
 function clamp01(value) {
   return Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
@@ -18,6 +25,9 @@ export class AudioEngine {
     this.gain = null;
     this.nextTime = 0;
     this._sources = new Set();
+    /** Peak and RMS of the most recent block handed to push/pushStereo (0..1). */
+    this.lastPeak = 0;
+    this.lastRms = 0;
   }
 
   get gainValue() {
@@ -26,6 +36,24 @@ export class AudioEngine {
 
   get running() {
     return !!this.ctx && this.ctx.state === 'running';
+  }
+
+  /** Device output latency reported by the AudioContext (base + output), clamped. */
+  get outputLatency() {
+    const ctx = this.ctx;
+    if (!ctx) return 0;
+    const base = Number.isFinite(ctx.baseLatency) ? Math.max(0, ctx.baseLatency) : 0;
+    const output = Number.isFinite(ctx.outputLatency) ? Math.max(0, ctx.outputLatency) : 0;
+    return Math.min(MAX_LATENCY, base + output);
+  }
+
+  /**
+   * Scheduling lead: the 60 ms jitter buffer minus the reported output
+   * latency, so the sound reaches the speakers in line with the frame that
+   * produced it. Never falls below 10 ms so new blocks stay in the future.
+   */
+  get leadTime() {
+    return Math.max(MIN_LEAD, JITTER_LEAD - this.outputLatency);
   }
 
   setVolume(value) {
@@ -80,6 +108,23 @@ export class AudioEngine {
     return this.running;
   }
 
+  _analyze(channels) {
+    let peak = 0;
+    let sumSq = 0;
+    let count = 0;
+    for (const data of channels) {
+      for (let i = 0; i < data.length; i++) {
+        const value = Number.isFinite(data[i]) ? data[i] : 0;
+        const abs = Math.abs(value);
+        if (abs > peak) peak = abs;
+        sumSq += value * value;
+        count += 1;
+      }
+    }
+    this.lastPeak = Math.min(1, peak);
+    this.lastRms = count > 0 ? Math.min(1, Math.sqrt(sumSq / count)) : 0;
+  }
+
   /**
    * Schedule one block of mono samples (-1..1).
    * @param {Float32Array} samples
@@ -87,6 +132,7 @@ export class AudioEngine {
    */
   push(samples, sampleRate = 44100) {
     if (!samples) return false;
+    this._analyze([samples]);
     return this._schedule(1, [samples], sampleRate);
   }
 
@@ -98,6 +144,7 @@ export class AudioEngine {
    */
   pushStereo(left, right, sampleRate = 44100) {
     if (!left || !right || left.length === 0 || left.length !== right.length) return false;
+    this._analyze([left, right]);
     return this._schedule(2, [left, right], sampleRate);
   }
 
@@ -120,8 +167,11 @@ export class AudioEngine {
       return false;
     }
     const now = ctx.currentTime;
-    if (this.nextTime < now + 0.02) this.nextTime = now + 0.06;
-    if (this.nextTime > now + 0.75) this.nextTime = now + 0.06; // drop backlog after a stall
+    const lead = this.leadTime;
+    // Build / rebuild the jitter buffer when the queue is empty or has run
+    // dry. The threshold scales with the (possibly latency-compensated) lead.
+    if (this.nextTime < now + lead * 0.5) this.nextTime = now + lead;
+    if (this.nextTime > now + MAX_BACKLOG) this.nextTime = now + lead; // drop backlog after a stall
     const startAt = this.nextTime;
     try {
       source.start(startAt);
@@ -157,5 +207,7 @@ export class AudioEngine {
     }
     this._sources.clear();
     this.nextTime = 0;
+    this.lastPeak = 0;
+    this.lastRms = 0;
   }
 }

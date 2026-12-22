@@ -27,6 +27,9 @@ mit Bit 7 = 1 und neuer Blockzahl aus Mode 0/Mode 2, korrigiertes HuC1-
 Banking (festes Low-Fenster, 6-Bit-BANK1, immer aktives 4-Bank-RAM, IR über
 Low-Nibble 0x0E) und MBC7-Gate-Reset (Gate 1 schließt Gate 2), dazu neue
 ROMs `timer_corners_test.gb` und `lyc_vblank_test.gb`.
+Für das Frontend (Runde 14) sind Ring, Kabelverzögerung und PCM jetzt echte
+C-API-/WASM-Exporte (`gb_serial_connect_ring`, `gb_set_serial_cable_delay`,
+`gb_pcm`); die JS-Byte-Bridge im Frontend ist entfernt.
 Runde 13 brachte PCM12/PCM34 als direkte Digital-Taps, DAC-Off-Rampe,
 HPF/Box-Filter, Link-Delay/Buffer/Ring und CGB-Doppeltempo-Link.
 Runde 12 brachte die APU-Härtung gegen Pan Docs (Frame-Sequencer-Raten
@@ -96,6 +99,7 @@ systems/gb/
     ├── test_round12.cpp         APU-Bausteine exakt, Amplituden-/LFSR-ROM, Link-Timing/-IRQ/-Echo-ROM
     ├── test_round13.cpp         PCM12/34, DAC-Fade/HPF/Box-Filter, Link-Delay/Buffer/Ring, CGB-Doppeltempo-Link
     ├── test_round14.cpp         Save-State-v5-Runde-12-Fixture, Timer-/PPU-Randfälle, HDMA-Neustart, HuC1/MBC7, neue ROMs
+    ├── test_round15.cpp         Runde-14-Exporte: gb_serial_connect_ring, gb_set_serial_cable_delay, gb_pcm
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -859,7 +863,7 @@ bleibt unverändert.
 | Farbkorrektur (Host) | `gb_set_color_correction(core, 0/1)` (Standard 0 = aus), `gb_color_correction(core)`; CGB/Kompatibilität, nicht im Save-State |
 | Save-State | `gb_save_state` (Größe abfragen oder schreiben), `gb_load_state` |
 | Batterie-RAM (`.sav`) | `gb_get_save_ram_size`, `gb_read_save_ram` (inkl. RTC-Trailer, synchronisiert die Uhr), `gb_write_save_ram` |
-| Serial-Link | `gb_set_serial_callback`, `gb_serial_send_byte`, `gb_serial_connect`, `gb_serial_disconnect` |
+| Serial-Link | `gb_set_serial_callback`, `gb_serial_send_byte`, `gb_serial_connect`, `gb_serial_connect_ring`, `gb_serial_disconnect`, `gb_set_serial_cable_delay` |
 | SGB | `gb_set_sgb`, `gb_sgb_hardware`, `gb_sgb_active`, `gb_sgb_palette`, `gb_sgb_attribute`, `gb_sgb_mask_mode`, `gb_sgb_sound`, `gb_sgb_command_count`, `gb_sgb_last_command` |
 | Rumble / MBC7 | `gb_rumble_active`, `gb_set_rumble_callback` (User-Pointer + `GbRumbleCallback`) |
 | Host-Zeit | `gb_set_time_source(core, user, GbTimeCallback)` (MBC3, HuC3, TAMA5; NULL = Systemuhr) |
@@ -870,7 +874,7 @@ bleibt unverändert.
 | Game Boy Camera | `gb_camera_active/remaining/total/rejections/last_rejected`, `gb_set_camera_image_callback` (User-Pointer + `GbCameraCallback(pixels, 128, 112)`) |
 | IR | `gb_ir_connect(core, peer)`, `gb_ir_disconnect(core)` |
 | MBC1M | `gb_mbc1_multicart(core)`; Debug-Wort `[9]` führt Runde-8-Flags (Rumble, SGB, MBC1M, STOP-Wait/-Halt, IR-LED/-Licht, MBC7); Debug-Wort `[10]` Runde-9-Flags (HuC1/HuC3-IR, MMM01 gemappt, MBC7-Latch/Rumble/EWEN, Camera-Register/Busy) sowie Runde-10-Bits 12–14 (MBC6: Flash aktiv, Schreibfreigabe/`/WP`, Sektor-0-Protect); `[11]` = MBC7-X|Y<<16; Mapper-IDs in `[5]`: 6 MBC7, 7 HuC1, 8 HuC3, 9 MMM01, 10 TAMA5, 11 Camera, 12 MBC6 |
-| Video/Audio-Puffer (WASM) | `gb_framebuffer` (160×144, 0xAARRGGBB), `gb_audio_data`, `gb_audio_frames`, `gb_clear_audio` |
+| Video/Audio-Puffer (WASM) | `gb_framebuffer` (160×144, 0xAARRGGBB), `gb_audio_data`, `gb_audio_frames`, `gb_clear_audio`, `gb_pcm` (`$76`/`$77` → 0–255, DMG `$FF`, ungültig/NULL −1) |
 | Frame-Schleife/Debugger | `gb_frame_complete`, `gb_clear_frame_complete`, `gb_frame_budget`, `gb_instruction_count`, `gb_debug_u32` (gepackte Register-/Status-Wörter) |
 
 ## WebAssembly und JS-Adapter
@@ -879,11 +883,16 @@ Der Core läuft im Browser über Emscripten-WASM und erfüllt die JS-Core-
 Schnittstelle aus `frontend/src/core-interface.md`:
 
 - **Build**: `systems/gb/wasm/build.sh` (bzw. `make wasm` im Core-Verzeichnis)
-  baut mit `em++` (Emscripten, `-O2`, `-flto`, `MODULARIZE`/`EXPORT_ES6`,
+  baut mit `em++` (Emscripten 3.1.74, `-O2`, `-flto`, `MODULARIZE`/`EXPORT_ES6`,
   `ALLOW_MEMORY_GROWTH`) die Dateien `systems/gb/wasm/gb_core.mjs` und
   `systems/gb/wasm/gb_core.wasm`. Beide sind eingecheckt, damit das Frontend
-  sie ohne Build-Schritt laden kann. `wasm/build.sh` findet `emcc`/`em++` im
-  `PATH` oder in `$EMSDK` / `~/emsdk`.
+  sie ohne Build-Schritt laden kann. `EXPORTS` enthält neben den bisherigen
+  Funktionen die Runde-14-Exporte `gb_serial_connect_ring`,
+  `gb_set_serial_cable_delay` und `gb_pcm`. Das Skript sucht `emcc`/`em++` in
+  `PATH`, `$EMSDK`, `~/emsdk` und dem Cache; fehlt Emscripten, bootstrappt es
+  reproduzierbar **3.1.74** (Commit `8a318c8b9a41a21936328f0fdff3498d46b7b518`)
+  nach `${XDG_CACHE_HOME:-$HOME/.cache}/polycore-emsdk` (oder
+  `POLYCORE_EMSDK_DIR`), damit `make wasm` ohne Handinstallation läuft.
 - **Adapter**: `frontend/src/gb-adapter.js` (`GbAdapter`, `coreInfo.id = 'gb'`,
   `mock: false`) lädt das WASM-Modul beim Import (Top-Level-Await), der
   Konstruktor bleibt synchron. Er bietet: Systemdeskriptor, Lebenszyklus
@@ -893,8 +902,11 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   sofort nach dem Laden; v1–v4 werden im Core nach v5 konvertiert), Save-RAM
   (`getSaveRam`/`loadSaveRam`, inkl. RTC-Trailer), Serial-Option
   `onSerialByte(sent, received)`, `sendByte(byte)` (Host schließt einen
-  Extern-Takt-Transfer ab), `connectSerial(other)`/`disconnectSerial()`
-  (zwei Adapter Bit für Bit gekoppelt), Boot-ROM-Option `bootRom`
+  Extern-Takt-Transfer ab),   `connectSerial(other)`/`disconnectSerial()`/`connectSerialRing(peers)`
+  (zwei Adapter oder Ring bis 4 Kerne Bit für Bit gekoppelt, direkt über
+  `gb_serial_connect_ring`; Kabelverzögerung direkt über
+  `gb_set_serial_cable_delay`, keine JS-Byte-Bridge mehr), PCM-Taps direkt
+  über `gb_pcm`, Boot-ROM-Option `bootRom`
   (256/2304 Byte) und `loadBootRom()`, Hardware-Option
   `hardware: 'auto' | 'dmg' | 'cgb'`, Input-Maske (`toGbButtons`:
   Frontend-Bits → Joypad-Bits, X/Y/L/R werden ignoriert), Breakpoints,
@@ -939,7 +951,11 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   Prüf-ROM. Runde 11 exportiert zusätzlich `gb_set_color_correction` und
   `gb_color_correction` (Standard aus) und prüft `gbc_quality_test.gb`
   (DIV/TIMA in beiden Takten, GDMA/HBlank-HDMA im Doppeltempo) über die
-  C++-Tests; die JS-Testdateien bleiben in dieser Runde unverändert.
+  C++-Tests. Runde 13/14 prüft zusätzlich die nativen Exporte `gb_pcm`,
+  `gb_serial_connect_ring` und `gb_set_serial_cable_delay` (inkl.
+  Ring-Validierung, Delay 128 T, Marker und Disconnect), PCM12/PCM34,
+  CGB-Doppeltempo-Echo-ROMs, die 3-/4-Kern-Ringe im Frontend
+  (`link-cable.test.mjs`) und die Runde-14-ROMs.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -983,17 +999,14 @@ Er lädt das ROM, führt N Frames aus und gibt Titel, Mapper, DMG/CGB-Modus,
 durchschnittliche Cycles pro Frame, Serial-Ausgabe und Audio-Framezahl aus;
 optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **210 Tests, 22931
+Aktueller Teststand (frischer Build, `make -j4 test`): **211 Tests, 22968
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (172375 Byte, `gb_core.mjs` 16884 Byte).
-`npm test --prefix frontend` (Frontend in dieser Runde nicht angefasst):
-**160 von 163 Tests grün** (Stand Runde 11); die 3 alten Tests in
-`frontend/tests/gb-adapter.test.mjs` erwarten noch die frühere Ablehnung
-von v1–v4 (`save-state version N is not supported`) statt Konverter bzw.
-`save-state checksum mismatch`; das ist Sache des Frontend-Chats (siehe
-offene Punkte).
+`wasm/gb_core.wasm` neu gebaut (195117 Byte, `gb_core.mjs` 28291 Byte).
+`npm test --prefix frontend`: **244 Tests, alle grün** (inkl. Runde-13/14-
+Adapter-, Link-Ring- und Audio-Tests); Root `npm test`: **589 Tests, alle
+grün**.
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -1136,6 +1149,11 @@ Testabdeckung:
   CGB-Schnelltakt mit DMG-Partner (262144 Hz klappt, 524288 Hz im
   Doppeltempo taktet DMG nicht), zwei CGB-Kerne im Doppeltempo (genau 32
   M-Cycles für ein Schnelltakt-Byte) und die CGB-Doppeltempo-Echo-ROMs.
+- `test_round15.cpp`: Runde-14-Exporte: `gb_serial_connect_ring` (gültige
+  Ringe 2–4 Kerne, ungültige Eingaben/NULL, Port-0-Identität), Markeraustausch
+  über den Ring, `gb_set_serial_cable_delay` (Klemme 0–65535, Rückgabe,
+  Delay 128 T verändert den Bytezeitpunkt), `gb_pcm` (`$76`/`$77` CGB-Werte,
+  DMG `$FF`, ungültige Register/NULL −1) und Disconnect.
 - `test_round14.cpp`: Runde 14: Save-State-v5-Rückwärtskompatibilität mit
   eingefrorenem Runde-12-Blob (Laden, Resave exakt +40 Byte, Roundtrip,
   laufende Audio-Erzeugung, kaputter/überhängender v5-State wird abgelehnt
@@ -1495,21 +1513,21 @@ jenseits zweier gekoppelter Instanzen.
   befindliche Taktflanken, Rumble-/Accelerometer-/Camera-Callback
   (Host-Verdrahtung) sowie die Callback-freie Host-Zeitbasis (MBC3 zählt ab
   Ladepunkt weiter, HuC3/TAMA5 addieren die vergangene Host-Zeit).
-- **Frontend-Anbindung**: Die WASM-Brücke und der JS-Adapter sind fertig
-  (`frontend/src/gb-adapter.js`, `frontend/gb-test.html`), aber weiterhin
-  nicht in `frontend/src/core-registry.js` registriert (macht der
-  Frontend-Chat). Audio wird im Adapter mono gemischt; feste 44,1 kHz (kein
-  abweichender `sampleRate`-Parameter). Offen im Frontend-Chat: Option
-  `sgb: true` in der Haupt-App verdrahten und die drei alten JS-Tests, die
-  noch die Ablehnung von Save-State v1–v4 statt der Konvertierung bzw.
-  `save-state checksum mismatch` erwarten, auf den neuen Kern anpassen.
-  Die überarbeitete `rumble_test.gb` läuft mit den bestehenden JS-Tests
-  (`rawRunUntil` max. 10 Frames, Events `[1,0,1,0]`).
-- **Browser-Test**: Geprüft wird die Testseite `frontend/gb-test.html`
-  (Bild, Eingabe, ROM-/Boot-ROM-Auswahl inkl. MBC5-large und Doppeltempo,
-  Hardware-Umschalter, Audio-Zähler), nicht die vollständige App mit
-  Debugger-Panel, Save-State-Slots und Web-Audio-Ausgabe (dafür fehlt die
-  Registrierung in `core-registry.js`).
+- **Frontend-Anbindung (Runde 14)**: Der Core ist in `frontend/src/core-registry.js`
+  registriert und läuft in der Haupt-App samt Debugger, Save-State-Slots und
+  WebAudio-Ausgabe (Latenzausgleich + Peak/RMS-Pegelanzeige).
+  `frontend/src/gb-adapter.js` nutzt `gb_serial_connect_ring`,
+  `gb_set_serial_cable_delay` und `gb_pcm` direkt; die frühere
+  `JsSerialRingBridge` ist entfernt. Audio wird im Adapter mono gemischt;
+  feste 44,1 kHz (kein abweichender `sampleRate`-Parameter). Die Option
+  `sgb: true` ist in der Haupt-App verdrahtet; die JS-Tests decken
+  Save-State-Konvertierung v1–v4, Runde-12-Migration und Link-Ring ab.
+- **Browser-Test**: Geprüft sind die Haupt-App (CGB-Bild, CH2-Audio mit
+  `Peak 47% · RMS 11%`, Debugger-System-/Audio-Tab, Save-State-Slot,
+  Link-Panel mit Round-13-/Round-14-ROMs) und `frontend/gb-test.html`
+  (37 ROM-Knöpfe inkl. `mbc6_test.gb`, `lyc_vblank_test.gb` und
+  `timer_corners_test.gb`). Screenshots: `out/round14-audio-meter.png`,
+  `out/round14-link-panel.png`, `out/round14-link-panel-roms.png`.
 
 ## Rechtliches
 
