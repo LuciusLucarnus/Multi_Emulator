@@ -12,7 +12,7 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 **Phase 1, klassisch**
 
-- NES – **Runde 18 fertig** (Mapper 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215 und 232 inkl. UNROM 512 mit Flash-Busy-Timing, Action 53, Cheapocabra, Quattro, Namco 175/340, Sugar Softec UNL-8237, Bandai FCG, Tengen RAMBO-1, Sunsoft-3/4, Taito TC0190/TC0690, Jaleco SS88006, Sunsoft FME-7/5B-Audio inkl. Filter und I/O-Ports, VRC7-FM, VRC2/VRC4, VRC6-Audio und Namco 163, Mapper 4 mit NES-2.0-Submappern 0–5 inkl. T9552 und 4-Screen-Bit, MMC5, PPU-Pipeline, vollständiger Headless-Pfad (Sprite-0/Overflow, MMC2/MMC4-Latches, Open-Bus-Decay), Kompatibilitäts-Runner `npm run compat` mit `--png`/`--json`/`--stop-on-error`, Beispielspiel `polycore-example.nes` mit Golden-Screenshot, APU-Busphasen/Mixer inkl. Expansions-Audio, Four Score/Zapper, OAMADDR-Refresh-Bug/Toggle-Delay/Open-Bus-Decay, DMC-/OAM-DMA-Überlappung, APU-RC-Filter, Zapper-Nachwirkung inkl. Frontend-Adapter, PPU-Early-Write-/Coarse-X-Konflikte, OAMADDR-Zeilenkorruption/OAM-Decay, vollständige RC-Kette, Test-ROM-Auswahl inkl. Sprite-0-Screenshot, System-Tab mit Mapper-Name, ROM-Info inkl. NES-2.0-Submapper-Warnung; siehe Status)
+- NES – **Runde 19 fertig** (Mapper 0–7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 28, 30, 33, 48, 64, 66, 67, 68, 69, 71, 85, 111, 158, 159, 210, 215 und 232 inkl. UNROM 512 mit Flash-Busy-Timing, Action 53, Cheapocabra, Quattro, Namco 175/340, Sugar Softec UNL-8237, Bandai FCG, Tengen RAMBO-1, Sunsoft-3/4, Taito TC0190/TC0690, Jaleco SS88006, Sunsoft FME-7/5B-Audio inkl. Filter und I/O-Ports, VRC7-FM, VRC2/VRC4, VRC6-Audio und Namco 163, Mapper 4 mit NES-2.0-Submappern 0–5 inkl. T9552 und 4-Screen-Bit, MMC5, PPU-Pipeline, vollständiger Headless-Pfad (Sprite-0/Overflow, MMC2/MMC4-Latches, Open-Bus-Decay), Kompatibilitäts-Runner `npm run compat` mit `--png`/`--json`/`--stop-on-error`, Beispielspiel `polycore-example.nes` mit Golden-Screenshot, APU-Busphasen/Mixer inkl. Expansions-Audio, Four Score/Zapper, OAMADDR-Refresh-Bug/Toggle-Delay/Open-Bus-Decay, DMC-/OAM-DMA-Überlappung, APU-RC-Filter, Zapper-Nachwirkung inkl. Frontend-Adapter, PPU-Early-Write-/Coarse-X-Konflikte, OAMADDR-Zeilenkorruption/OAM-Decay, vollständige RC-Kette, Test-ROM-Auswahl inkl. Sprite-0-Screenshot, System-Tab mit Mapper-Name, ROM-Info inkl. NES-2.0-Submapper-Warnung, Headless-Benchmark `npm run bench` und beschleunigter PPU-/CPU-/APU-Pfad ohne Allokationen pro Dot/Scanline; siehe Status)
 - Game Boy / Game Boy Color – **Runde 14 fertig** (echter WASM-Kern, DMG/CGB, MBC1/MBC2/MBC3/MBC5/MBC6/MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7, Camera, SGB, Rumble, IR, GBC-Farbkorrektur, Doppeltempo, HDMA, CGB-PCM12/PCM34, native WASM-Exporte für Ring/Kabelverzögerung/PCM, Link-Ring bis 4 Kerne, Save-State v5 inkl. Runde-12-Migration, Debugger; siehe Status)
 - Master System / Game Gear – **Runde 5 (Kern) / Runde 12 (Frontend) fertig** (hardwarenaher eigener JS-Kern, im Frontend registriert, Debugger-Tabs inkl. System-Tab, Live-Optionen im Controls-Dialog, GG-Stereo, Link-Kabel mit Statistik-Reset, Testseite; siehe Status)
 - SNES
@@ -47,6 +47,63 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 - Nintendo Switch
 
 Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste der fertigen Systeme, wenn seine Tests laufen.
+
+## Status – Runde 19 (NES: Headless-Benchmark und schneller PPU-/CPU-Pfad)
+
+Runde 19 baut auf `main` (Basis `1cfa85e`) auf und macht den vollständigen Headless-Pfad aus Runde 18 alltagstauglich, ohne Genauigkeit zu verlieren. `systems/gb/`, `systems/sms/` und `debugger/` blieben unverändert; `frontend/` wurde nicht geändert; keine fremden ROMs/Boot-ROMs; alle 38 Test-ROMs bleiben bytegleich.
+
+**Benchmark (`scripts/bench.js`, `npm run bench`):** läuft alle `.nes` in `tests/roms` (38 ROMs) headless über je 300 Frames und gibt pro ROM Mapper, Millisekunden und FPS sowie gesamt Frames/Sekunden aus. Optionen: `--frames N`, `--roms <ordner>`, `--json`, `--help`. Identische Messung auf der Build-Maschine für Basis `1cfa85e` und Runde 19:
+- `polycore-demo.nes`, 300 Frames headless: **3.879,2 ms / 77,3 FPS → 2.117,7 ms / 141,7 FPS** (deutlich unter 5 s, Faktor ~1,8).
+- Alle 38 ROMs × 300 Frames (11.400 Frames): **82,4 FPS → 120,8 FPS** gesamt; langsamste ROM nachher `polycore-vrc7.nes` mit 87,7 FPS, damit liegen alle 38 über dem Echtzeitbedarf von 60 FPS.
+
+| ROM | Vorher (FPS) | Nachher (FPS) |
+| --- | ---: | ---: |
+| `polycore-action53.nes` | 92.5 | 120.9 |
+| `polycore-apu-timing.nes` | 88.0 | 136.5 |
+| `polycore-axrom.nes` | 92.3 | 129.9 |
+| `polycore-bandai-fcg.nes` | 86.9 | 126.3 |
+| `polycore-camerica.nes` | 95.4 | 123.2 |
+| `polycore-cheapocabra.nes` | 94.4 | 123.0 |
+| `polycore-colordreams.nes` | 92.8 | 121.8 |
+| `polycore-demo.nes` | 77.3 | 141.7 |
+| `polycore-example.nes` | 72.1 | 140.8 |
+| `polycore-fme7.nes` | 86.3 | 111.4 |
+| `polycore-gxrom.nes` | 80.9 | 121.3 |
+| `polycore-mapper18.nes` | 75.3 | 118.2 |
+| `polycore-mapper6.nes` | 86.6 | 116.1 |
+| `polycore-mmc1-scroll.nes` | 68.4 | 135.7 |
+| `polycore-mmc2.nes` | 87.2 | 119.7 |
+| `polycore-mmc3-4screen.nes` | 83.2 | 118.1 |
+| `polycore-mmc3.nes` | 71.1 | 134.0 |
+| `polycore-mmc4.nes` | 83.8 | 117.6 |
+| `polycore-mmc5.nes` | 67.2 | 120.0 |
+| `polycore-mmc5a.nes` | 81.3 | 116.9 |
+| `polycore-namco163.nes` | 82.1 | 114.1 |
+| `polycore-namco175.nes` | 80.6 | 117.5 |
+| `polycore-namco340.nes` | 87.8 | 119.3 |
+| `polycore-quattro.nes` | 81.5 | 120.3 |
+| `polycore-rambo1.nes` | 85.5 | 118.0 |
+| `polycore-round11.nes` | 83.3 | 122.1 |
+| `polycore-round12.nes` | 89.9 | 125.5 |
+| `polycore-scroll-y.nes` | 70.4 | 133.3 |
+| `polycore-sprite0.nes` | 73.2 | 136.3 |
+| `polycore-sugar8237.nes` | 82.1 | 113.3 |
+| `polycore-sunsoft3.nes` | 87.2 | 119.9 |
+| `polycore-sunsoft4.nes` | 84.8 | 119.8 |
+| `polycore-tc0190.nes` | 91.2 | 119.3 |
+| `polycore-tc0690.nes` | 81.1 | 117.7 |
+| `polycore-unrom512.nes` | 86.6 | 116.2 |
+| `polycore-vrc4.nes` | 84.9 | 116.0 |
+| `polycore-vrc6.nes` | 82.3 | 110.6 |
+| `polycore-vrc7.nes` | 76.9 | 87.7 |
+
+**Optimierungen:**
+- **PPU:** Sekundär-OAM und die acht Line-Sprite-Slots sind flache TypedArrays (`Uint8Array`/`Uint16Array`) statt Objekt-Arrays; `initSpriteLine`, Sprite-Evaluation, Sprite-Fetch und Hintergrund-Tile-Fetch kommen ohne Allokationen pro Dot/Scanline aus. Fetch-Kontexte für Hintergrund, Sprites und CPU-Bus werden wiederverwendet, `startSpriteEvaluation` kopiert per `copyWithin`, `renderScanline` nutzt wiederverwendete Puffer. Die RGB-Ausgabe nutzt eine vorberechnete Emphasis-Tabelle (`EMPHASIS_RGB`) statt eines Arrays pro Pixel; der Framebuffer bleibt ein flaches `Uint8Array`. Im Headless-Standardpfad prüft `checkSprite0Hit` nur den CPU-sichtbaren Sprite-0-Hit (gleiches Dot-Timing, keine Paletten-/Farbauswahl); `evaluatePixel`/`outputPixel` bleiben für `renderPixels` und den normalen Pfad exakt erhalten.
+- **CPU:** Opcode-Klassifikation und Bus-Trace-Bitmuster (Read/Write pro Zyklus) werden einmalig pro Opcode vorberechnet, statt pro Befehl `Set.has`, String-Joins und temporäre Arrays zu erzeugen; Branch-Bedingungen laufen ohne Objekt-Allokation, Bus-Traces werden als Bits in den Ring geschrieben. Zyklus-, Page-Cross-, Interrupt- und Busphasen-Verhalten bleiben identisch.
+- **System/APU/Clock:** `Nes.advanceTiming` nutzt einen Integer-Fastpath für 3 PPU-Dots pro CPU-Zyklus, einen gecachten Mapper-`advanceCpuCycles`-Hook und direkte Open-Bus-Decay-Aktualisierung; `Apu.step` kommt ohne Closure pro Befehl aus; `Clock.tick` kopiert die Timer-Liste nicht mehr per Spread, sondern nutzt eine gecachte Reihenfolge (Timer, die während eines Ticks hinzugefügt/entfernt werden, verhalten sich weiter exakt).
+- **Headless:** Die schnelle Variante lässt weiterhin nur die RGB-Ausgabe weg und läuft durch die volle Pipeline; `renderPixels: true` rendert Pixel für Screenshots/Golden-Bilder unverändert.
+
+**Tests:** `npm test`: **859 Tests, alle grün**; Golden-Bild `tests/roms/polycore-example-frame12.png`, `sprite0Screenshot`, `headlessRound18`, `compatRunner`-Golden sowie die Headless-gegen-gerendert-Vergleiche bleiben exakt; `npm run roms`: **38 ROMs**, alle unverändert; `npm run build`: **214 Dateien, 22015.5 KiB**.
 
 ## Status – Runde 18 (NES: exakter Headless-Pfad, Runner mit PNG/JSON/stop-on-error und Beispielspiel mit Golden-Screenshot)
 
@@ -567,6 +624,7 @@ npm run preview   # dist/ unter http://localhost:3000 ausliefern
 npm run roms      # NES-Demo-Test-ROMs neu aus dem Quelltext bauen
 npm run roms:sms  # SMS- und Game-Gear-Demo-ROMs neu aus dem Quelltext bauen
 npm run compat -- <ordner>  # eigene NES-ROMs headless booten und prüfen
+npm run bench     # 38 Test-ROMs × 300 Frames headless, FPS pro ROM und gesamt
 ```
 
 Andere Ports gehen über `--port`, z. B. `node scripts/serve.js --port 8080`.
@@ -597,6 +655,18 @@ Die PNG-Datei öffnest du im Bildbetrachter oder Browser, z. B. unter Windows `s
 
 **JSON und schnelle Fehlersuche:** `--json` schreibt nur die Tabelle als JSON-Array `[{ "file", "mapper", "result", "errors" }, ...]` auf stdout. Für reines JSON in einer Datei `npm run --silent compat -- meine-roms --json > bericht.json` (oder direkt `node scripts/compat.js meine-roms --json > bericht.json`) nutzen, weil `npm run` sonst sein eigenes Banner voranstellt. `--stop-on-error` bricht beim ersten `FAIL` oder `UNSUPPORTED` ab und läuft dafür sequenziell in sortierter Reihenfolge. Der Runner bleibt ein Boot-Smoke-Test (kein Gameplay-/Pixelvergleich außer dem explizit angeforderten PNG); Supported-Mapper stehen in der README-Tabelle, nicht unterstützte IDs werden sauber als `UNSUPPORTED` gemeldet, statt den Lauf abzubrechen.
 
+### Headless-Benchmark (`npm run bench`)
+
+`npm run bench` startet alle `.nes`-Dateien in `tests/roms` (aktuell 38 Test-ROMs) jeweils frisch mit `new Nes(cartridge, { headless: true })` und lässt sie 300 Frames laufen. Ausgegeben werden pro ROM Mapper, Laufzeit in Millisekunden und FPS sowie eine Gesamtzeile über alle ROMs/Frames. Die Messung ist sequenziell und deterministisch sortiert.
+
+```bash
+npm run bench
+npm run bench -- --frames 120 --roms tests/roms
+npm run --silent bench -- --json > bench.json   # reines JSON (ohne npm-Banner)
+```
+
+Optionen: `--frames N` (Standard 300), `--roms <ordner>` (Standard `tests/roms`), `--json`, `--help`. Fehler beenden das Skript mit Exit-Code 2 (Aufruffehler) bzw. 1 (Laufzeitfehler). Die Ergebnisse für Basis `1cfa85e` und Runde 19 stehen im Status oben.
+
 ### Steuerung im Frontend
 
 | Taste | NES / Game Boy / SMS / GG |
@@ -617,7 +687,7 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 - `frontend/` – Bedienoberfläche (Web): `index.html`, `serve.mjs`, `src/` mit `app.js`, `nes-adapter.js`/`gb-adapter.js`/`sms-adapter.js` (Brücken zu NES, Game Boy/Color bzw. Master System/Game Gear), `gb-disasm.js`/`sms-disasm.js` (SM83- bzw. Z80-Disassembler), `link-cable.js` (Kopplung zweier GB/GBC-Kerne samt Lockstep und Statistik), `core-registry.js` (NES, GB, GBC, SMS, GG → echte Kerne, sonst Mock-8), `mock-core.js`, `input.js`, `audio.js`, `save-states.js`, `display.js`; Tests unter `frontend/tests/`
 - `debugger/` – eigenständiges Debugger-Panel: `src/debugger-panel.js`, `debugger.css`, Formatierung, `src/nes-graphics.js` (NES-Grafik-Helfer inkl. Tilemap-Rendering), `src/gb-graphics.js` (GB/GBC-Grafik-Helfer) und `src/sms-graphics.js` (SMS/GG-VDP-, PSG- und Z80-Helfer); Tests unter `debugger/tests/`
 - `tests/` – Unit-Tests, Hilfsdateien und die selbst erzeugten Test-ROMs unter `tests/roms/`
-- `scripts/` – Mini-6502-Assembler (`asm6502.js`), NES-Test-ROM-Generator (`make-test-rom.js`), Mini-Z80-Assembler (`asmz80.js`), SMS-/GG-Test-ROM-Generator (`make-sms-roms.js`), statischer Server (`serve.js`) und Build (`build.js`)
+- `scripts/` – Mini-6502-Assembler (`asm6502.js`), NES-Test-ROM-Generator (`make-test-rom.js`), Mini-Z80-Assembler (`asmz80.js`), SMS-/GG-Test-ROM-Generator (`make-sms-roms.js`), Kompatibilitäts-Runner (`compat.js`), Headless-Benchmark (`bench.js`), statischer Server (`serve.js`) und Build (`build.js`)
 
 ### Warum dieser Stack?
 
@@ -648,10 +718,10 @@ Gamepads mit Standardbelegung werden automatisch erkannt (Steuerkreuz oder Analo
 
 ## Tests
 
-`npm test` führt alle Tests im Repository aus (`node --test`, 567 Tests):
+`npm test` führt alle Tests im Repository aus (`node --test`, 859 Tests):
 
 - `tests/core/` – MemoryBus, Clock/Timer, Save-State-Format
-- `tests/nes/` – CPU (alle offiziellen und inoffiziellen Opcodes, Adressierungsarten, Interrupts, BCD, BRK/JAM), iNES-/NES-2.0-Parser, Mapper 0–7 und 9 samt Nametable-/Attribut-/Pattern-Probe, MMC5 (PRG-/CHR-Modes, PRG-RAM-Bänke/Protect, Submapper, ExRAM inkl. Extended Attributes, Vertical Split, Scanline-IRQ, Multiplier, PCM/Mixer, Save-State, seit Runde 9 Pulse/`$5015`/Mixer, MMC5A-Ports und 16-Bit-Timer, Open Bus), PPU (Rendering, Sprites inklusive 8×16-Flip/Priority/Overflow-Diagonal-Bug, Flags, Emphasis, Mid-Scanline-Scroll/-Maske, Save-State inklusive kompaktem RLE-Framebuffer und Legacy-Base64, Dot-Pipeline/Mid-Scanline-Timing, Coarse-Y-/Coarse-X-Umbrüche über die 240-/256-Pixel-Grenzen), APU (Kanäle, Hüllkurven, Sample-Puffer, DMC, Frame-Sequencer inklusive 5-Step-Write-Clock und IRQ-Fenster, Sweep-Unit, Length-Halt, DMC-DMA-Stalls, Runde-7-Timing/DMA/Mixer), System-Integration und Demo-ROMs, seit Runde 17 Kompatibilitäts-Runner (eigene 38 ROMs inkl. Beispielspiel, kaputte Header, unbekannte Mapper, Reset-Loop, IRQ-Storm, JAM, `--png`/`--json`/`--stop-on-error`, Golden-PNG-Vergleich), seit Runde 18 vollständiger Headless-PPU-Pfad (Sprite-0/Overflow, MMC2/MMC4-Latches, Open-Bus-Decay), Mapper-4-Submapper 5 (T9552), Mapper-215-Aliase, UNROM-512-Busy-Timing und Header-Robustheit
+- `tests/nes/` – CPU (alle offiziellen und inoffiziellen Opcodes, Adressierungsarten, Interrupts, BCD, BRK/JAM), iNES-/NES-2.0-Parser, Mapper 0–7 und 9 samt Nametable-/Attribut-/Pattern-Probe, MMC5 (PRG-/CHR-Modes, PRG-RAM-Bänke/Protect, Submapper, ExRAM inkl. Extended Attributes, Vertical Split, Scanline-IRQ, Multiplier, PCM/Mixer, Save-State, seit Runde 9 Pulse/`$5015`/Mixer, MMC5A-Ports und 16-Bit-Timer, Open Bus), PPU (Rendering, Sprites inklusive 8×16-Flip/Priority/Overflow-Diagonal-Bug, Flags, Emphasis, Mid-Scanline-Scroll/-Maske, Save-State inklusive kompaktem RLE-Framebuffer und Legacy-Base64, Dot-Pipeline/Mid-Scanline-Timing, Coarse-Y-/Coarse-X-Umbrüche über die 240-/256-Pixel-Grenzen), APU (Kanäle, Hüllkurven, Sample-Puffer, DMC, Frame-Sequencer inklusive 5-Step-Write-Clock und IRQ-Fenster, Sweep-Unit, Length-Halt, DMC-DMA-Stalls, Runde-7-Timing/DMA/Mixer), System-Integration und Demo-ROMs, seit Runde 17 Kompatibilitäts-Runner (eigene 38 ROMs inkl. Beispielspiel, kaputte Header, unbekannte Mapper, Reset-Loop, IRQ-Storm, JAM, `--png`/`--json`/`--stop-on-error`, Golden-PNG-Vergleich), seit Runde 18 vollständiger Headless-PPU-Pfad (Sprite-0/Overflow, MMC2/MMC4-Latches, Open-Bus-Decay), Mapper-4-Submapper 5 (T9552), Mapper-215-Aliase, UNROM-512-Busy-Timing und Header-Robustheit; seit Runde 19 Headless-Benchmark über alle 38 ROMs sowie Geschwindigkeits-/Allokationsoptimierungen in PPU, CPU, APU, Clock und `Nes.advanceTiming` (alle 859 Tests unverändert grün)
 - `tests/helpers/` – Test-Hilfen (iNES-ROM-Bau, 6502-Assembler-Fixtures)
 - `tests/sms/` – 108 Tests für den SMS-/GG-Kern (Z80 inklusive SLL/IXH/IXL/DDCB-FDCB/INI-OUTI-Flags/Timing/R/X-Y/ED-NOPs/NMI-Flanke/M-Zyklen/Contention, VDP dot-genau/Sprites/Stall/IRQs/Status-Latches/Overflow-Reset/Midline-Glitches/PAL+224/240/Quirks/Ghosting/Lightgun/3D-Brille, PSG-T-State/LFSR/Stereo/Dämpfung/DAC-Kurve/Tiefpass, Sega-/Codemasters-Mapper/Flash/Batterie/Memory-Control/$3E, System-I/O/GG-Link 8N1 mit zwei Kernen/TV, Save-State-Roundtrip v3, Demo- und Runde-4/5-Test-ROMs)
 - `frontend/tests/` – Frontend-Logik inkl. Adapter zum echten NES-Kern (ROM-Laden, Frame-Budget, Eingabe, Framebuffer, Debugger-Snapshot, 6502-Disassembler, seiteneffektfreier Speicherzugriff, Breakpoints, BRK/JAM-Halt, Grafik-Snapshot mit Scroll/Mirroring/Bänken und Pixelvergleich der Tilemap mit dem PPU-Framebuffer, kompakte Save-States plus Legacy-Format, Mock-Fallback), GB/GBC-Adapter (WASM, DMG/CGB, Mapper inkl. MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7, MBC6, Camera und großer MBC5-ROMs, Audio, Save-States v5 inkl. Konverter für v1–v4, SGB, Rumble, IR-Port, MBC6-Flashflags, MBC7-Sensor/EEPROM, Camera, Serial-Host und gekoppelte Adapter, LinkCable mit Lockstep/Statistik, SM83-Disassembler, seiteneffektfreier Grafik-Snapshot mit VRAM/OAM/Paletten/Registern, Serial-/Audio-Status sowie KEY1, PPU-FIFO/Fetcher, DMA/HDMA, Boot-ROM/FF50 und ROM-Info), SMS/GG-Adapter (Modellwahl sms/gg, Demo-ROMs, Fremdformat-Ablehnung, Frame-Takt, Audio-Downmix, Eingabe inkl. Pause/Start-NMI, Save-State-Umschlag v1 mit Modell-/Längenprüfung, seiteneffektfreie Snapshots, Breakpoints/Stepping, Z80-Disassembler, Registry) und Mock-8-Referenzkern

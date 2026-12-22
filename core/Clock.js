@@ -50,6 +50,10 @@ export class Clock {
     this.cycles = 0;
     /** @type {Set<Timer>} */
     this.timers = new Set();
+    /** Cached iteration order; rebuilt only when timers are added/removed. */
+    this._timerSnapshot = null;
+    this._tickDepth = 0;
+    this._addedDuringTick = null;
   }
 
   /**
@@ -59,19 +63,40 @@ export class Clock {
   addTimer(periodOrTimer, onExpire = null) {
     const timer = periodOrTimer instanceof Timer ? periodOrTimer : new Timer(periodOrTimer, onExpire);
     this.timers.add(timer);
+    timer._clockRemoved = false;
+    if (this._tickDepth > 0) {
+      timer._clockAddedDuringTick = true;
+      if (this._addedDuringTick === null) this._addedDuringTick = [];
+      this._addedDuringTick.push(timer);
+    } else {
+      timer._clockAddedDuringTick = false;
+    }
+    this._timerSnapshot = null;
     return timer;
   }
 
   removeTimer(timer) {
+    timer._clockRemoved = true;
+    this._timerSnapshot = null;
     return this.timers.delete(timer);
   }
 
   tick(cycles = 1) {
     if (cycles < 0) throw new RangeError('Clock.tick cycles must be >= 0');
     this.cycles += cycles;
-    for (const timer of [...this.timers]) {
-      // Timers added during this tick start on the next tick; removed timers are skipped.
-      if (this.timers.has(timer)) timer.tick(cycles);
+    const snapshot = this._timerSnapshot || (this._timerSnapshot = Array.from(this.timers));
+    this._tickDepth++;
+    for (let i = 0; i < snapshot.length; i++) {
+      const timer = snapshot[i];
+      // Timers removed during this tick are skipped; timers added during
+      // this tick start on the next tick and are skipped here.
+      if (!timer._clockRemoved && !timer._clockAddedDuringTick) timer.tick(cycles);
+    }
+    this._tickDepth--;
+    if (this._tickDepth === 0 && this._addedDuringTick !== null) {
+      const added = this._addedDuringTick;
+      for (let i = 0; i < added.length; i++) added[i]._clockAddedDuringTick = false;
+      this._addedDuringTick = null;
     }
     return this.cycles;
   }
@@ -83,6 +108,7 @@ export class Clock {
 
   reset() {
     this.cycles = 0;
+    this._timerSnapshot = null;
     for (const timer of this.timers) timer.reset();
   }
 }

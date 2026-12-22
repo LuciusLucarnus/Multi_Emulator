@@ -16,6 +16,7 @@
     "preview": "node scripts/serve.js --root dist",
     "roms": "node scripts/make-test-rom.js",
     "roms:sms": "node scripts/make-sms-roms.js",
-    "compat": "node scripts/compat.js"
+    "compat": "node scripts/compat.js",
+    "bench": "node scripts/bench.js"
   }
 }

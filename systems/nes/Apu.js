@@ -1492,21 +1492,31 @@ export class Apu {
       const now = this.clock.cycles;
       const target = now + remaining;
       let next = target;
-      const consider = (time) => {
-        if (Number.isFinite(time) && time > now && time < next) next = time;
-      };
-      consider(this.framePendingFireAt);
-      consider(this.frameEventAt);
-      consider(this.frameIrqPreAt);
-      consider(this.frameIrqPostAt);
-      if (Number.isFinite(this.dmc.abortPendingAt)) consider(this.dmc.abortPendingAt);
-      if (this.dmc.dmaPending) consider(this.dmc.dmaReadyAt);
-      if (this.dmc.dmaActive) consider(this.dmc.dmaFetchAt);
+      let time = this.framePendingFireAt;
+      if (time > now && time < next) next = time;
+      time = this.frameEventAt;
+      if (time > now && time < next) next = time;
+      time = this.frameIrqPreAt;
+      if (time > now && time < next) next = time;
+      time = this.frameIrqPostAt;
+      if (time > now && time < next) next = time;
+      const dmc = this.dmc;
+      time = dmc.abortPendingAt;
+      if (time > now && time < next) next = time;
+      if (dmc.dmaPending) {
+        time = dmc.dmaReadyAt;
+        if (time > now && time < next) next = time;
+      }
+      if (dmc.dmaActive) {
+        time = dmc.dmaFetchAt;
+        if (time > now && time < next) next = time;
+      }
       // Split long steps at the DMC timer so its callback sees the exact cycle.
-      if (this.dmc.timer.enabled) {
-        let due = this.dmc.timer.period - this.dmc.timer.elapsed;
-        if (due <= 0) due = this.dmc.timer.period;
-        consider(now + due);
+      if (dmc.timer.enabled) {
+        let due = dmc.timer.period - dmc.timer.elapsed;
+        if (due <= 0) due = dmc.timer.period;
+        time = now + due;
+        if (time > now && time < next) next = time;
       }
 
       const delta = next - now;
@@ -1515,35 +1525,35 @@ export class Apu {
       remaining -= delta;
       const t = this.clock.cycles;
 
-      if (Number.isFinite(this.framePendingFireAt) && this.framePendingFireAt <= t) {
+      if (this.framePendingFireAt !== null && this.framePendingFireAt <= t) {
         const value = this.framePendingValue;
         this.framePendingValue = null;
         this.framePendingFireAt = null;
         this.resetFrameSequencer(t, (value & 0x80) !== 0, { enablePreIrq: true });
       }
 
-      if (Number.isFinite(this.dmc.abortPendingAt) && this.dmc.abortPendingAt <= t) {
-        this.dmc.completeAbortedDma(this.dmc.abortPendingAt);
+      if (dmc.abortPendingAt !== null && dmc.abortPendingAt <= t) {
+        dmc.completeAbortedDma(dmc.abortPendingAt);
       }
-      if (this.dmc.dmaPending && this.dmc.dmaReadyAt <= t) {
-        this.dmc.startDma(this.dmc.dmaReadyAt);
+      if (dmc.dmaPending && dmc.dmaReadyAt <= t) {
+        dmc.startDma(dmc.dmaReadyAt);
       }
-      if (this.dmc.dmaActive && this.dmc.dmaFetchAt <= t) {
-        this.dmc.completeDmaFetch();
+      if (dmc.dmaActive && dmc.dmaFetchAt <= t) {
+        dmc.completeDmaFetch();
       }
 
       // The flag is set on the pre cycle, on the step-4 cycle and on the post
       // cycle (three consecutive CPU cycles). With interrupt inhibit set, the
       // readable flag still appears during the first two cycles and is
       // cleared on the post cycle (Mesen / AccuracyCoin behavior).
-      if (Number.isFinite(this.frameIrqPreAt) && this.frameIrqPreAt <= t) {
+      if (this.frameIrqPreAt !== null && this.frameIrqPreAt <= t) {
         if (!this.frameMode5) this.frameIrq = true;
         this.frameIrqPreAt = null;
       }
-      if (Number.isFinite(this.frameEventAt) && this.frameEventAt <= t) {
+      if (this.frameEventAt !== null && this.frameEventAt <= t) {
         this.processFrameEvent(this.frameEventAt);
       }
-      if (Number.isFinite(this.frameIrqPostAt) && this.frameIrqPostAt <= t) {
+      if (this.frameIrqPostAt !== null && this.frameIrqPostAt <= t) {
         if (!this.frameMode5) {
           this.frameIrq = true;
           if (this.frameIrqInhibit) this.frameIrq = false;

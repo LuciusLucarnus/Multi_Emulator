@@ -408,6 +408,19 @@ export class Cpu6502 extends CpuBase {
     this.busTraceStartCycle = Math.max(this.busTraceStartCycle, this.busTraceEndCycle - 4096);
   }
 
+  /** Record a precomputed per-cycle bus trace (0 = read, 1 = write). */
+  recordBusTraceBits(trace, startCycle) {
+    const count = trace.length;
+    if (count === 0) return;
+    let index = startCycle & 0x0fff;
+    for (let i = 0; i < count; i++) {
+      this.busTraceRing[index] = trace[i];
+      index = (index + 1) & 0x0fff;
+    }
+    this.busTraceEndCycle = startCycle + count;
+    this.busTraceStartCycle = Math.max(this.busTraceStartCycle, this.busTraceEndCycle - 4096);
+  }
+
   /**
    * Actual CPU bus type for a recent absolute CPU cycle: 'read', 'write' or
    * undefined when the cycle is outside the recorded history.
@@ -524,13 +537,13 @@ export class Cpu6502 extends CpuBase {
       this.nmiPending = false;
       const startCycle = this.cycles;
       const cycles = this.interrupt(0xfffa, false);
-      this.recordBusTrace('RRWWWRR', startCycle);
+      this.recordBusTraceBits(INTERRUPT_BUS_TRACE, startCycle);
       return this.endInstruction(cycles);
     }
     if (this.irqLine && !this.getFlag(FLAG.I)) {
       const startCycle = this.cycles;
       const cycles = this.interrupt(0xfffe, false);
-      this.recordBusTrace('RRWWWRR', startCycle);
+      this.recordBusTraceBits(INTERRUPT_BUS_TRACE, startCycle);
       return this.endInstruction(cycles);
     }
 
@@ -610,32 +623,33 @@ export class Cpu6502 extends CpuBase {
     if (pageCrossed && op.pageCross) cycles += 1;
 
     // --- Memory-address instructions ---
-    if (name === 'JAM') {
+    const kind = op.kind;
+    if (kind === 'jam') {
       // Illegal JAM/KIL opcodes freeze the CPU; PC stays on the opcode.
       this.pc = instructionAddress;
       this.halted = true;
       this.haltReason = 'halt';
       cycles = 2;
-    } else if (READ_OPS.has(name)) {
+    } else if (kind === 'read') {
       if (op.mode !== 'imm') {
         this.currentReadCycle = instructionStartCycle + cycles - 1;
         operand = this.read8(addr);
         this.currentReadCycle = null;
       }
       this.executeReadOp(name, operand);
-    } else if (WRITE_OPS.has(name)) {
+    } else if (kind === 'write') {
       const value =
         name === 'STA' ? this.a : name === 'STX' ? this.x : name === 'STY' ? this.y : this.a & this.x;
       this.currentWriteCycle = instructionStartCycle + cycles - 1;
       this.lastWriteCycle = this.currentWriteCycle;
       this.write8(addr, value);
       this.currentWriteCycle = null;
-    } else if (name === 'SHA' || name === 'SHX' || name === 'SHY' || name === 'TAS') {
+    } else if (kind === 'unstable') {
       this.currentWriteCycle = instructionStartCycle + cycles - 1;
       this.lastWriteCycle = this.currentWriteCycle;
       this.unstableStore(name, addr, addrHighBase, pageCrossed);
       this.currentWriteCycle = null;
-    } else if (RMW_OPS.has(name)) {
+    } else if (kind === 'rmw') {
       if (op.mode === 'acc') {
         const result = this.modify(name, this.a);
         this.a = result;
@@ -649,23 +663,23 @@ export class Cpu6502 extends CpuBase {
         this.write8(addr, result);
         this.currentWriteCycle = null;
       }
-    } else if (COMBINED_RMW[name]) {
-      const { modify, read } = COMBINED_RMW[name];
+    } else if (kind === 'combined') {
+      const combined = op.combined;
       this.currentReadCycle = instructionStartCycle + cycles - 3;
       const value = this.read8(addr);
       this.currentReadCycle = null;
-      const result = this.modify(modify, value);
+      const result = this.modify(combined.modify, value);
       this.currentWriteCycle = instructionStartCycle + cycles - 1;
       this.lastWriteCycle = this.currentWriteCycle;
       this.write8(addr, result);
       this.currentWriteCycle = null;
-      this.executeReadOp(read, result);
-    } else if (name === 'JMP') {
+      this.executeReadOp(combined.read, result);
+    } else if (kind === 'jmp') {
       this.pc = addr;
-    } else if (name === 'JSR') {
+    } else if (kind === 'jsr') {
       this.push16((this.pc - 1) & 0xffff);
       this.pc = addr;
-    } else if (name === 'BRK') {
+    } else if (kind === 'brk') {
       this.pc = (this.pc + 1) & 0xffff; // skip padding byte
       cycles = this.interrupt(0xfffe, true);
       this.brkHit = true;
@@ -674,8 +688,9 @@ export class Cpu6502 extends CpuBase {
       cycles = this.executeImplied(op, operand, cycles);
     }
 
-    const pattern = name === 'BRK' ? 'RRWWWRR' : Cpu6502.buildBusCyclePattern(name, op.mode, cycles);
-    this.recordBusTrace(pattern, instructionStartCycle);
+    let trace = op.busTrace;
+    if (op.busTrace.length !== cycles) trace = READ_BUS_TRACES[cycles];
+    this.recordBusTraceBits(trace, instructionStartCycle);
     return this.endInstruction(cycles);
   }
 
@@ -995,17 +1010,34 @@ export class Cpu6502 extends CpuBase {
       case 'BCS':
       case 'BNE':
       case 'BEQ': {
-        const conditions = {
-          BPL: !this.getFlag(FLAG.N),
-          BMI: this.getFlag(FLAG.N),
-          BVC: !this.getFlag(FLAG.V),
-          BVS: this.getFlag(FLAG.V),
-          BCC: !this.getFlag(FLAG.C),
-          BCS: this.getFlag(FLAG.C),
-          BNE: !this.getFlag(FLAG.Z),
-          BEQ: this.getFlag(FLAG.Z),
-        };
-        if (conditions[op.name]) {
+        let taken;
+        switch (op.name) {
+          case 'BPL':
+            taken = (this.p & FLAG.N) === 0;
+            break;
+          case 'BMI':
+            taken = (this.p & FLAG.N) !== 0;
+            break;
+          case 'BVC':
+            taken = (this.p & FLAG.V) === 0;
+            break;
+          case 'BVS':
+            taken = (this.p & FLAG.V) !== 0;
+            break;
+          case 'BCC':
+            taken = (this.p & FLAG.C) === 0;
+            break;
+          case 'BCS':
+            taken = (this.p & FLAG.C) !== 0;
+            break;
+          case 'BNE':
+            taken = (this.p & FLAG.Z) === 0;
+            break;
+          default:
+            taken = (this.p & FLAG.Z) !== 0;
+            break;
+        }
+        if (taken) {
           const target = (this.pc + CpuBase.signExtend8(operand)) & 0xffff;
           cycles += 1;
           if ((this.pc & 0xff00) !== (target & 0xff00)) cycles += 1;
@@ -1059,4 +1091,33 @@ export class Cpu6502 extends CpuBase {
     this.busTraceEndCycle = this.cycles;
     if (typeof state.decimalMode === 'boolean') this.decimalMode = state.decimalMode;
   }
+}
+
+// Per-opcode classification and precomputed CPU bus traces (0 = read, 1 = write).
+// Building these once avoids Set lookups, string joins and temporary arrays on
+// every executed instruction.
+const INTERRUPT_BUS_TRACE = Uint8Array.of(0, 0, 1, 1, 1, 0, 0);
+const READ_BUS_TRACES = Array.from({ length: 16 }, (_, length) => new Uint8Array(length));
+
+function traceFromPattern(pattern) {
+  const trace = new Uint8Array(pattern.length);
+  for (let i = 0; i < pattern.length; i++) trace[i] = pattern.charCodeAt(i) === 0x57 ? 1 : 0;
+  return trace;
+}
+
+for (const op of OPCODES) {
+  const name = op.name;
+  let kind = 'implied';
+  if (name === 'JAM') kind = 'jam';
+  else if (name === 'JMP') kind = 'jmp';
+  else if (name === 'JSR') kind = 'jsr';
+  else if (name === 'BRK') kind = 'brk';
+  else if (READ_OPS.has(name)) kind = 'read';
+  else if (WRITE_OPS.has(name)) kind = 'write';
+  else if (name === 'SHA' || name === 'SHX' || name === 'SHY' || name === 'TAS') kind = 'unstable';
+  else if (RMW_OPS.has(name)) kind = 'rmw';
+  else if (COMBINED_RMW[name]) kind = 'combined';
+  op.kind = kind;
+  op.combined = COMBINED_RMW[name] ?? null;
+  op.busTrace = traceFromPattern(Cpu6502.buildBusCyclePattern(name, op.mode, op.cycles));
 }

@@ -98,6 +98,54 @@ export function oamDecayByte(address) {
   return (addr & 0x03) === 0x02 ? addr & 0xe3 : addr;
 }
 
+const EMPTY_CONTEXT = Object.freeze({
+  rendering: false,
+  sprite: false,
+  attribute: false,
+  scanline: 0,
+  tileColumn: 0,
+  dot: 0,
+});
+
+// Precomputed RGB output for all 8 emphasis combinations and 64 palette
+// values (including greyscale-masked values). Avoids temporary arrays in the
+// per-pixel output path while keeping applyEmphasis() unchanged for callers.
+const EMPHASIS_RGB = (() => {
+  const table = new Uint8Array(8 * 64 * 3);
+  for (let emphasis = 0; emphasis < 8; emphasis++) {
+    for (let color = 0; color < 64; color++) {
+      let r = NES_PALETTE_RGB[color * 3];
+      let g = NES_PALETTE_RGB[color * 3 + 1];
+      let b = NES_PALETTE_RGB[color * 3 + 2];
+      if ((color & 0x0f) <= 0x0d && emphasis !== 0) {
+        let rr = r;
+        let gg = g;
+        let bb = b;
+        if (emphasis & 1) {
+          gg *= 0.84;
+          bb *= 0.84;
+        }
+        if (emphasis & 2) {
+          rr *= 0.84;
+          bb *= 0.84;
+        }
+        if (emphasis & 4) {
+          rr *= 0.84;
+          gg *= 0.84;
+        }
+        r = Math.trunc(rr);
+        g = Math.trunc(gg);
+        b = Math.trunc(bb);
+      }
+      const offset = (emphasis * 64 + color) * 3;
+      table[offset] = r;
+      table[offset + 1] = g;
+      table[offset + 2] = b;
+    }
+  }
+  return table;
+})();
+
 // Framebuffer save-state helpers. New states store the framebuffer as NES
 // palette indices with run-length encoding (a 2-byte pair per run, base64),
 // old states used plain base64 of the 245,760 RGBA bytes and still load.
@@ -232,14 +280,6 @@ function decodeFramebuffer(value, framebuffer) {
   throw new Error(INVALID_FRAMEBUFFER);
 }
 
-function makeInactiveSpriteSlot() {
-  return { index: 0xff, x: 0, attr: 0, low: 0, high: 0, lowAddr: 0, highAddr: 0 };
-}
-
-function makeSpriteLine() {
-  return Array.from({ length: 8 }, makeInactiveSpriteSlot);
-}
-
 export class Ppu {
   /**
    * @param {{mapper?: object, mirroring?: string, timing?: object, headless?: boolean, renderPixels?: boolean}} [options]
@@ -263,7 +303,105 @@ export class Ppu {
     this.oam = new Uint8Array(256);
     /** @type {(() => void) | null} called on the rising edge of the NMI line */
     this.onNmi = null;
+    // Reusable fetch contexts (no per-fetch object allocations).
+    this.bgContext = { rendering: true, sprite: false, attribute: false, scanline: 0, tileColumn: 0, dot: 0 };
+    this.spriteContext = { rendering: true, sprite: true, attribute: false, scanline: 0, tileColumn: 0, dot: 0 };
+    this.spritePatternContext = { rendering: true, sprite: true, attribute: false, scanline: 0, tileColumn: 0, dot: 0 };
+    this.busReadContext = { rendering: false, sprite: false, attribute: false, scanline: 0, tileColumn: 0, dot: 0 };
+    // Flat sprite storage: secondary OAM and the eight fetched line slots.
+    this._secIndex = new Uint8Array(8);
+    this._secY = new Uint8Array(8);
+    this._secTile = new Uint8Array(8);
+    this._secAttr = new Uint8Array(8);
+    this._secX = new Uint8Array(8);
+    this._secRow = new Uint8Array(8);
+    this._secCount = 0;
+    this._lineIndex = new Uint8Array(8);
+    this._lineX = new Uint8Array(8);
+    this._lineAttr = new Uint8Array(8);
+    this._lineLow = new Uint8Array(8);
+    this._lineHigh = new Uint8Array(8);
+    this._lineLowAddr = new Uint16Array(8);
+    this._lineHighAddr = new Uint16Array(8);
+    this._lineHasSprite0 = false;
+    this._oamDecayDirty = false;
+    // Reusable buffers for the immediate renderScanline() helper.
+    this._renderBgPixel = new Uint8Array(SCREEN_WIDTH);
+    this._renderBgPal = new Uint8Array(SCREEN_WIDTH);
+    this._renderPatternLow = new Uint8Array(33);
+    this._renderPatternHigh = new Uint8Array(33);
+    this._renderAttrPalette = new Uint8Array(33);
+    this._renderSpriteIndex = new Uint8Array(8);
+    this._renderSpriteAttr = new Uint8Array(8);
+    this._renderSpriteX = new Uint8Array(8);
+    this._renderSpriteLow = new Uint8Array(8);
+    this._renderSpriteHigh = new Uint8Array(8);
     this.reset();
+  }
+
+  /** Legacy object-array view of secondary OAM (tests/debugging/save states). */
+  get secondary() {
+    const count = this._secCount;
+    const out = new Array(count);
+    for (let i = 0; i < count; i++) {
+      out[i] = {
+        index: this._secIndex[i],
+        y: this._secY[i],
+        tile: this._secTile[i],
+        attr: this._secAttr[i],
+        x: this._secX[i],
+        row: this._secRow[i],
+      };
+    }
+    return out;
+  }
+
+  set secondary(value) {
+    const count = Array.isArray(value) ? Math.min(value.length, 8) : 0;
+    for (let i = 0; i < count; i++) {
+      const sprite = value[i] ?? {};
+      this._secIndex[i] = (sprite.index ?? 0) & 0xff;
+      this._secY[i] = (sprite.y ?? 0) & 0xff;
+      this._secTile[i] = (sprite.tile ?? 0) & 0xff;
+      this._secAttr[i] = (sprite.attr ?? 0) & 0xff;
+      this._secX[i] = (sprite.x ?? 0) & 0xff;
+      this._secRow[i] = (sprite.row ?? 0) & 0xff;
+    }
+    this._secCount = count;
+  }
+
+  /** Legacy object-array view of the eight current-line sprite slots. */
+  get lineSprites() {
+    const out = new Array(8);
+    for (let i = 0; i < 8; i++) {
+      out[i] = {
+        index: this._lineIndex[i],
+        x: this._lineX[i],
+        attr: this._lineAttr[i],
+        low: this._lineLow[i],
+        high: this._lineHigh[i],
+        lowAddr: this._lineLowAddr[i],
+        highAddr: this._lineHighAddr[i],
+      };
+    }
+    return out;
+  }
+
+  set lineSprites(value) {
+    let hasSprite0 = false;
+    for (let i = 0; i < 8; i++) {
+      const slot = Array.isArray(value) ? value[i] : null;
+      const index = slot ? (slot.index ?? 0) & 0xff : 0xff;
+      this._lineIndex[i] = index;
+      this._lineX[i] = slot ? (slot.x ?? 0) & 0xff : 0;
+      this._lineAttr[i] = slot ? (slot.attr ?? 0) & 0xff : 0;
+      this._lineLow[i] = slot ? (slot.low ?? 0) & 0xff : 0;
+      this._lineHigh[i] = slot ? (slot.high ?? 0) & 0xff : 0;
+      this._lineLowAddr[i] = slot ? (slot.lowAddr ?? 0) & 0x1fff : 0;
+      this._lineHighAddr[i] = slot ? (slot.highAddr ?? 0) & 0x1fff : 0;
+      if (index === 0) hasSprite0 = true;
+    }
+    this._lineHasSprite0 = hasSprite0;
   }
 
   reset() {
@@ -308,8 +446,9 @@ export class Ppu {
     this.fetchTileHigh = 0;
 
     // Sprite evaluation (secondary OAM for the next scanline) and fetch.
-    this.secondary = [];
-    this.lineSprites = makeSpriteLine();
+    this._secCount = 0;
+    this.lineSprites = null;
+    this._oamDecayDirty = false;
     this.evalIndex = 0;
     this.evalSlots = 0;
     this.evalM = 0;
@@ -428,8 +567,11 @@ export class Ppu {
    */
   stepOamDecay(palRefresh = false) {
     const timers = this.oamDecayTimers;
-    if ((this.renderingEnabled() && this.isRenderingLine()) || palRefresh) {
-      timers.fill(0);
+    if (((this.renderBits & 0x18) !== 0 && (this.scanline < 240 || this.scanline === this.timing.scanlinesPerFrame - 1)) || palRefresh) {
+      if (this._oamDecayDirty) {
+        timers.fill(0);
+        this._oamDecayDirty = false;
+      }
       return;
     }
     const activeRow = (this.oamAddr >> 3) & 31;
@@ -443,6 +585,7 @@ export class Ppu {
         if (timers[row] === OAM_DECAY_DOTS) this.decayOamRow(row);
       }
     }
+    this._oamDecayDirty = true;
   }
 
   /** Copy one 8-byte OAM row over another (2C02G OAMADDR corruption). */
@@ -572,7 +715,7 @@ export class Ppu {
   }
 
   /** Read a nametable/attribute byte, routing through mapper substitutions when present. */
-  readNametable(address, context = {}) {
+  readNametable(address, context = EMPTY_CONTEXT) {
     if (this.mapper && typeof this.mapper.ppuReadNametable === 'function') {
       return this.mapper.ppuReadNametable(address, context) & 0xff;
     }
@@ -580,7 +723,7 @@ export class Ppu {
   }
 
   /** Write a nametable/attribute byte, routing through mapper mappings when present. */
-  writeNametable(address, value, context = {}) {
+  writeNametable(address, value, context = EMPTY_CONTEXT) {
     if (this.mapper && typeof this.mapper.ppuWriteNametable === 'function') {
       this.mapper.ppuWriteNametable(address, value, context);
       return;
@@ -590,13 +733,20 @@ export class Ppu {
 
   ppuBusRead(address) {
     address &= 0x3fff;
-    if (address < 0x2000) return this.mapper ? this.mapper.ppuRead(address, { rendering: false, sprite: false }) : 0;
+    if (address < 0x2000) {
+      if (!this.mapper) return 0;
+      const context = this.busReadContext;
+      context.rendering = false;
+      context.sprite = false;
+      context.attribute = false;
+      return this.mapper.ppuRead(address, context);
+    }
     if (address < 0x3f00) {
-      return this.readNametable(address, {
-        rendering: false,
-        sprite: false,
-        attribute: (address & 0x03ff) >= 0x03c0,
-      });
+      const context = this.busReadContext;
+      context.rendering = false;
+      context.sprite = false;
+      context.attribute = (address & 0x03ff) >= 0x03c0;
+      return this.readNametable(address, context);
     }
     return this.paletteRead(address);
   }
@@ -604,9 +754,19 @@ export class Ppu {
   ppuBusWrite(address, value) {
     address &= 0x3fff;
     if (address < 0x2000) {
-      if (this.mapper) this.mapper.ppuWrite(address, value, { rendering: false, sprite: false });
+      if (this.mapper) {
+        const context = this.busReadContext;
+        context.rendering = false;
+        context.sprite = false;
+        context.attribute = false;
+        this.mapper.ppuWrite(address, value, context);
+      }
     } else if (address < 0x3f00) {
-      this.writeNametable(address, value & 0xff, { rendering: false, sprite: false });
+      const context = this.busReadContext;
+      context.rendering = false;
+      context.sprite = false;
+      context.attribute = false;
+      this.writeNametable(address, value & 0xff, context);
     } else {
       this.paletteWrite(address, value);
     }
@@ -641,24 +801,26 @@ export class Ppu {
       if (!visible) return 0xff;
       const secondaryFull = this.evalSlots >= 8;
       if (secondaryFull && ((dot - 65) & 1) === 0 && !this.evalOverflow && this.evalOverflowRemaining === 0) {
-        return this.secondary.length > 0 ? this.secondary[0].y : 0xff;
+        return this._secCount > 0 ? this._secY[0] : 0xff;
       }
       if (((dot - 65) & 1) === 1) {
         // Odd dot: primary OAM byte read into the OAM latch.
         const index = (this.evalIndex * 4 + this.evalOffset + this.evalM) & 0xff;
         return this.oam[index];
       }
-      return this.secondary.length > 0 ? this.secondary[0].y : 0xff;
+      return this._secCount > 0 ? this._secY[0] : 0xff;
     }
     if (dot >= 257 && dot <= 320) {
       const slotIndex = (dot - 257) >> 3;
       const phase = (dot - 257) & 7;
-      const sprite = this.secondary[slotIndex];
-      if (!sprite) return 0xff;
+      if (slotIndex >= this._secCount) return 0xff;
       const byte = phase < 4 ? phase : 3;
-      return [sprite.y, sprite.tile, sprite.attr, sprite.x][byte] & 0xff;
+      if (byte === 0) return this._secY[slotIndex];
+      if (byte === 1) return this._secTile[slotIndex];
+      if (byte === 2) return this._secAttr[slotIndex];
+      return this._secX[slotIndex];
     }
-    return this.secondary.length > 0 ? this.secondary[0].y : 0xff;
+    return this._secCount > 0 ? this._secY[0] : 0xff;
   }
 
   /** CPU read from $2000-$2007 (already mirrored to 0-7). */
@@ -987,21 +1149,29 @@ export class Ppu {
     // The PPU fetches two tiles ahead: visible dots 1-8 fetch screen tile 2,
     // while the last two visible fetches (dots 241-256) fetch tiles 32/33.
     const tileColumn = prefetch ? (dot - 321) >> 3 : ((dot - 1) >> 3) + 2;
-    return {
-      rendering: true,
-      sprite: false,
-      attribute,
-      scanline,
-      tileColumn,
-      dot,
-    };
+    const context = this.bgContext;
+    context.rendering = true;
+    context.sprite = false;
+    context.attribute = attribute;
+    context.scanline = scanline;
+    context.tileColumn = tileColumn;
+    context.dot = dot;
+    return context;
   }
 
   tick() {
     if (this.dot === 0 && this.mapper && typeof this.mapper.onPpuScanline === 'function') {
       this.mapper.onPpuScanline(this.scanline);
     }
-    this.stepOpenBusDecay(1);
+    if (this._openBus === 0) {
+      this._openBusDecay = 0;
+    } else {
+      this._openBusDecay += 1;
+      if (this._openBusDecay >= PPU_OPEN_BUS_DECAY_DOTS) {
+        this._openBus = 0;
+        this._openBusDecay = 0;
+      }
+    }
     if (this.renderToggleDelay > 0) {
       this.renderToggleDelay--;
       if (this.renderToggleDelay === 0) this.renderBits = this.pendingRenderBits;
@@ -1009,7 +1179,7 @@ export class Ppu {
     const preRender = this.timing.scanlinesPerFrame - 1;
     const visible = this.scanline < 240;
     const pre = this.scanline === preRender;
-    const rendering = this.renderingEnabled();
+    const rendering = (this.renderBits & 0x18) !== 0;
 
     // Commit a deferred VBL NMI callback on dot 2 unless a $2002 read on
     // dot 2 suppressed it (readReg clears nmiCallbackPending).
@@ -1029,7 +1199,12 @@ export class Ppu {
     // PAL 2C07 forced OAM refresh increments OAMADDR on even dots 2..340 of
     // scanlines 265-310 (never dot 0). Rows touched by rendering or forced
     // refresh stay fresh; other rows decay after OAM_DECAY_DOTS.
-    const palRefresh = this.isPalOamRefreshActive();
+    const timingName = this.timing && this.timing.name;
+    const palRefresh = !!(
+      timingName === 'pal' &&
+      this.scanline >= PAL_OAM_REFRESH_FIRST_SCANLINE &&
+      this.scanline <= PAL_OAM_REFRESH_LAST_SCANLINE
+    );
     if (palRefresh && this.dot >= 2 && (this.dot & 1) === 0) {
       this.oamAddr = (this.oamAddr + 1) & 0xff;
     }
@@ -1058,7 +1233,7 @@ export class Ppu {
     if (visible || pre) {
       if (rendering) {
         if (visible && this.dot >= 1 && this.dot <= 256) {
-          if (this.headless && !this.renderPixels) this.evaluatePixel(this.dot - 1);
+          if (this.headless && !this.renderPixels) this.checkSprite0Hit(this.dot - 1);
           else this.outputPixel(this.dot - 1);
         }
         if (
@@ -1076,7 +1251,7 @@ export class Ppu {
         if (this.dot === 257) this.reloadBackgroundShifters();
         if (visible) {
           if (this.dot === 1) {
-            this.secondary = [];
+            this._secCount = 0;
             this.evalIndex = 0;
             this.evalSlots = 0;
             this.evalM = 0;
@@ -1090,11 +1265,11 @@ export class Ppu {
             this.evalFirstSlotZero = false;
           }
           if (this.dot === 65 && !this.evalStarted) this.startSpriteEvaluation();
-          if (this.dot >= 65 && this.dot <= 256) this.spriteEvaluateTick(this.dot);
+          if (this.dot >= 65 && this.dot <= 256 && (this.dot & 1) === 1) this.spriteEvaluateTick(this.dot);
         } else if (this.dot === 1) {
           // The pre-render line does not evaluate sprites, so scanline 0
           // never shows sprites (OAM Y+1 can only reach scanline 1).
-          this.secondary = [];
+          this._secCount = 0;
           this.evalSlots = 0;
           this.evalM = 0;
           this.evalIndex = 64;
@@ -1129,7 +1304,10 @@ export class Ppu {
         if (this.dot >= 257 && this.dot <= 320) {
           // OAMADDR is forced to 0 during each sprite tile fetch slot.
           this.oamAddr = 0;
-          this.spriteFetchTick(this.dot);
+          const spritePhase = (this.dot - 257) & 7;
+          if (spritePhase === 0 || spritePhase === 1 || spritePhase === 3 || spritePhase === 4 || spritePhase === 6) {
+            this.spriteFetchTick(this.dot);
+          }
         }
       } else if (visible && this.dot >= 1 && this.dot <= 256) {
         // Rendering disabled: no sprite-0 hit is possible. Headless only needs
@@ -1187,39 +1365,58 @@ export class Ppu {
 
     // $2006 second-write early open-bus sliver: the current dot's background
     // fetch sees the open-bus low byte of v instead of the written address.
-    const fetchV = this.glitchVForDot(dot);
+    const glitch = this.ppuAddrGlitch;
+    const fetchV =
+      glitch && glitch.dot === dot && glitch.scanline === this.scanline
+        ? (this.v & ~0xff) | (glitch.low & 0xff)
+        : this.v;
     const fineY = (fetchV >> 12) & 7;
     const bgPattern = (this.ctrl & 0x10) ? 0x1000 : 0;
+    let context = null;
+    if ((phase & 1) === 1) {
+      const prefetch = dot >= 321;
+      let ctxScanline = this.scanline;
+      if (prefetch) {
+        ctxScanline += 1;
+        if (ctxScanline >= 240) ctxScanline = 0;
+      }
+      context = this.bgContext;
+      context.rendering = true;
+      context.sprite = false;
+      context.attribute = phase === 3;
+      context.scanline = ctxScanline;
+      context.tileColumn = prefetch ? (dot - 321) >> 3 : ((dot - 1) >> 3) + 2;
+      context.dot = dot;
+    }
 
     if (phase === 1) {
-      this.fetchTileId = this.readNametable(0x2000 | (fetchV & 0x0fff), this.backgroundFetchContext(dot, false));
+      this.fetchTileId = this.readNametable(0x2000 | (fetchV & 0x0fff), context);
     } else if (phase === 3) {
       const attrAddress = 0x23c0 | (fetchV & 0x0c00) | ((fetchV >> 4) & 0x38) | ((fetchV >> 2) & 0x07);
-      const attr = this.readNametable(attrAddress, this.backgroundFetchContext(dot, true));
+      const attr = this.readNametable(attrAddress, context);
       const shift = ((fetchV >> 4) & 4) | (fetchV & 2);
       this.fetchAttrPal = (attr >> shift) & 3;
     } else if (phase === 5) {
       const address = bgPattern + this.fetchTileId * 16 + fineY;
-      this.fetchTileLow = this.mapper
-        ? this.mapper.ppuRead(address, this.backgroundFetchContext(dot, false)) & 0xff
-        : 0;
+      this.fetchTileLow = this.mapper ? this.mapper.ppuRead(address, context) & 0xff : 0;
     } else if (phase === 7) {
       const address = bgPattern + this.fetchTileId * 16 + fineY + 8;
-      this.fetchTileHigh = this.mapper
-        ? this.mapper.ppuRead(address, this.backgroundFetchContext(dot, false)) & 0xff
-        : 0;
+      this.fetchTileHigh = this.mapper ? this.mapper.ppuRead(address, context) & 0xff : 0;
     } else if (phase === 0) {
       if (this.skipCoarseXIncrementDot === dot) this.skipCoarseXIncrementDot = -1;
       else this.incrementCoarseX();
     }
 
-    if (phase === 1 && (fetchRegion || prefetchRegion)) {
+    if (phase === 1) {
       // Reload happens before the shift on these dots: the latches hold the
       // tile fetched during the previous eight dots.
-      if (dot > 1 && dot !== 337) this.reloadBackgroundShifters();
+      if (dot > 1) this.reloadBackgroundShifters();
     }
 
-    this.shiftBackground();
+    this.bgShiftLow = (this.bgShiftLow << 1) & 0xffff;
+    this.bgShiftHigh = ((this.bgShiftHigh << 1) | 1) & 0xffff;
+    this.atShiftLow = (this.atShiftLow << 1) & 0xffff;
+    this.atShiftHigh = (this.atShiftHigh << 1) & 0xffff;
   }
 
   reloadBackgroundShifters() {
@@ -1268,8 +1465,7 @@ export class Ppu {
     this.evalOamAddr = startAddr;
     if (startAddr !== 0) {
       const source = startAddr & 0xf8;
-      const row = this.oam.slice(source, source + 8);
-      this.oam.set(row, 0);
+      this.oam.copyWithin(0, source, source + 8);
       this.evalFirstSlotZero = true;
     } else {
       this.evalFirstSlotZero = false;
@@ -1317,20 +1513,22 @@ export class Ppu {
         return;
       }
       const index = this.evalIndex;
-      const addr = this.evalOamAddress(index, 0);
-      const y = this.oam[addr];
+      const baseAddr = (index * 4 + this.evalOffset) & 0xff;
+      const y = this.oam[baseAddr];
       const row = nextY - (y + 1);
-      this.evalOamAddr = addr;
+      this.evalOamAddr = baseAddr;
       if (row >= 0 && row < spriteHeight) {
-        const reportedIndex = this.evalFirstSlotZero && this.secondary.length === 0 ? 0 : index;
-        this.secondary.push({
-          index: reportedIndex,
-          y,
-          tile: this.oam[this.evalOamAddress(index, 1)],
-          attr: this.oam[this.evalOamAddress(index, 2)],
-          x: this.oam[this.evalOamAddress(index, 3)],
-          row,
-        });
+        const slot = this._secCount;
+        const reportedIndex = this.evalFirstSlotZero && slot === 0 ? 0 : index;
+        if (slot < 8) {
+          this._secIndex[slot] = reportedIndex;
+          this._secY[slot] = y;
+          this._secTile[slot] = this.oam[(baseAddr + 1) & 0xff];
+          this._secAttr[slot] = this.oam[(baseAddr + 2) & 0xff];
+          this._secX[slot] = this.oam[(baseAddr + 3) & 0xff];
+          this._secRow[slot] = row;
+          this._secCount = slot + 1;
+        }
         this.evalSlots++;
         if (this.evalSlots === 8) this.evalM = 0;
       }
@@ -1391,13 +1589,27 @@ export class Ppu {
 
   /** Prepare the eight sprite slots for the next scanline. */
   initSpriteLine() {
-    this.lineSprites = makeSpriteLine();
     const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
-    for (const slot of this.lineSprites) {
+    const lowAddr = spPattern + 0x0ff0;
+    const highAddr = spPattern + 0x0ff8;
+    const lineIndex = this._lineIndex;
+    const lineX = this._lineX;
+    const lineAttr = this._lineAttr;
+    const lineLow = this._lineLow;
+    const lineHigh = this._lineHigh;
+    const lineLowAddr = this._lineLowAddr;
+    const lineHighAddr = this._lineHighAddr;
+    for (let i = 0; i < 8; i++) {
       // Empty slots still read the pattern table so A12 toggles for MMC3.
-      slot.lowAddr = spPattern + 0x0ff0;
-      slot.highAddr = spPattern + 0x0ff8;
+      lineIndex[i] = 0xff;
+      lineX[i] = 0;
+      lineAttr[i] = 0;
+      lineLow[i] = 0;
+      lineHigh[i] = 0;
+      lineLowAddr[i] = lowAddr;
+      lineHighAddr[i] = highAddr;
     }
+    this._lineHasSprite0 = false;
   }
 
   /** Fetch sprite pattern bytes during dots 257-320. */
@@ -1405,48 +1617,61 @@ export class Ppu {
     const slotIndex = (dot - 257) >> 3;
     const phase = (dot - 257) & 7;
     if (slotIndex < 0 || slotIndex > 7) return;
-    const slot = this.lineSprites[slotIndex];
+    const lineIndex = this._lineIndex;
+    const lineX = this._lineX;
+    const lineAttr = this._lineAttr;
+    const lineLow = this._lineLow;
+    const lineHigh = this._lineHigh;
+    const lineLowAddr = this._lineLowAddr;
+    const lineHighAddr = this._lineHighAddr;
     if (phase === 0) {
-      const sprite = this.secondary[slotIndex];
-      if (!sprite) return;
+      if (slotIndex >= this._secCount) return;
+      const secAttr = this._secAttr[slotIndex];
+      const secTile = this._secTile[slotIndex];
       const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
-      let row = sprite.row;
-      if (sprite.attr & 0x80) row = spriteHeight - 1 - row;
+      let row = this._secRow[slotIndex];
+      if (secAttr & 0x80) row = spriteHeight - 1 - row;
       let address;
       if (spriteHeight === 8) {
         const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
-        address = spPattern + sprite.tile * 16 + row;
+        address = spPattern + secTile * 16 + row;
       } else {
-        const table = (sprite.tile & 1) ? 0x1000 : 0;
-        let tileIndex = sprite.tile & 0xfe;
+        const table = (secTile & 1) ? 0x1000 : 0;
+        let tileIndex = secTile & 0xfe;
         if (row >= 8) {
           tileIndex += 1;
           row -= 8;
         }
         address = table + tileIndex * 16 + row;
       }
-      slot.index = sprite.index;
-      slot.x = sprite.x;
-      slot.attr = sprite.attr;
-      slot.lowAddr = address & 0x1fff;
-      slot.highAddr = (address + 8) & 0x1fff;
+      const index = this._secIndex[slotIndex];
+      lineIndex[slotIndex] = index;
+      lineX[slotIndex] = this._secX[slotIndex];
+      lineAttr[slotIndex] = secAttr;
+      lineLowAddr[slotIndex] = address & 0x1fff;
+      lineHighAddr[slotIndex] = (address + 8) & 0x1fff;
+      if (index === 0) this._lineHasSprite0 = true;
     } else if (phase === 1 || phase === 3) {
       // Garbage nametable fetches for each sprite slot (MMC5 counts the
       // three consecutive nametable reads on the pre-render line).
       const nextY = this.scanline + 1;
-      this.readNametable(0x2000 | (this.v & 0x0fff), {
-        rendering: true,
-        sprite: true,
-        attribute: false,
-        scanline: nextY % 240,
-        tileColumn: 0,
-        dot,
-      });
+      const context = this.spriteContext;
+      context.rendering = true;
+      context.sprite = true;
+      context.attribute = false;
+      context.scanline = nextY % 240;
+      context.tileColumn = 0;
+      context.dot = dot;
+      this.readNametable(0x2000 | (this.v & 0x0fff), context);
     } else if (phase === 4) {
       // Low pattern plane is read on dot 261+8n, high plane on dot 263+8n.
-      slot.low = this.mapper ? this.mapper.ppuRead(slot.lowAddr, { rendering: true, sprite: true }) & 0xff : 0;
+      lineLow[slotIndex] = this.mapper
+        ? this.mapper.ppuRead(lineLowAddr[slotIndex], this.spritePatternContext) & 0xff
+        : 0;
     } else if (phase === 6) {
-      slot.high = this.mapper ? this.mapper.ppuRead(slot.highAddr, { rendering: true, sprite: true }) & 0xff : 0;
+      lineHigh[slotIndex] = this.mapper
+        ? this.mapper.ppuRead(lineHighAddr[slotIndex], this.spritePatternContext) & 0xff
+        : 0;
     }
   }
 
@@ -1488,16 +1713,22 @@ export class Ppu {
     }
 
     if (spEnabled && (x >= 8 || showSpLeft)) {
-      for (let s = 0; s < this.lineSprites.length; s++) {
-        const sprite = this.lineSprites[s];
-        if (sprite.index === 0xff) continue;
-        const dx = x - sprite.x;
+      const lineIndex = this._lineIndex;
+      const lineX = this._lineX;
+      const lineAttr = this._lineAttr;
+      const lineLow = this._lineLow;
+      const lineHigh = this._lineHigh;
+      for (let s = 0; s < 8; s++) {
+        const index = lineIndex[s];
+        if (index === 0xff) continue;
+        const dx = x - lineX[s];
         if (dx < 0 || dx > 7) continue;
-        const bit = (sprite.attr & 0x40) ? dx : 7 - dx;
-        const pixel = ((sprite.low >> bit) & 1) | (((sprite.high >> bit) & 1) << 1);
+        const attr = lineAttr[s];
+        const bit = (attr & 0x40) ? dx : 7 - dx;
+        const pixel = ((lineLow[s] >> bit) & 1) | (((lineHigh[s] >> bit) & 1) << 1);
         if (pixel === 0) continue;
         if (
-          sprite.index === 0 &&
+          index === 0 &&
           bgPixel !== 0 &&
           x < 255 &&
           bgEnabled &&
@@ -1505,14 +1736,54 @@ export class Ppu {
         ) {
           this.status |= 0x40; // sprite 0 hit
         }
-        if (!(sprite.attr & 0x20) || bgPixel === 0) {
-          colorIndex = 0x10 + (sprite.attr & 3) * 4 + pixel;
+        if (!(attr & 0x20) || bgPixel === 0) {
+          colorIndex = 0x10 + (attr & 3) * 4 + pixel;
         }
         break; // first opaque sprite pixel wins (even if behind BG)
       }
     }
 
     return colorIndex;
+  }
+
+  /**
+   * Fast headless sprite-0 hit check for one visible pixel. Headless mode
+   * without pixel output only needs the sprite-0 hit side effect, not the
+   * final palette index, so it skips background palette and sprite colour
+   * selection while keeping the hit timing identical.
+   */
+  checkSprite0Hit(x) {
+    if (!this._lineHasSprite0) return;
+    const renderBits = this.renderBits;
+    if ((renderBits & 0x08) === 0 || (renderBits & 0x10) === 0) return;
+    if (x >= 255) return;
+    const mask = this.mask;
+    if (x < 8 && ((mask & 0x02) === 0 || (mask & 0x04) === 0)) return;
+    const lineIndex = this._lineIndex;
+    const lineX = this._lineX;
+    const lineAttr = this._lineAttr;
+    const lineLow = this._lineLow;
+    const lineHigh = this._lineHigh;
+    let sprite0Opaque = false;
+    for (let s = 0; s < 8; s++) {
+      const index = lineIndex[s];
+      if (index === 0xff) continue;
+      const dx = x - lineX[s];
+      if (dx < 0 || dx > 7) continue;
+      const attr = lineAttr[s];
+      const bit = (attr & 0x40) ? dx : 7 - dx;
+      const pixel = ((lineLow[s] >> bit) & 1) | (((lineHigh[s] >> bit) & 1) << 1);
+      if (pixel === 0) continue;
+      if (index === 0) sprite0Opaque = true;
+      break;
+    }
+    if (!sprite0Opaque) return;
+    const fineX =
+      this.fineXGlitch && this.fineXGlitch.dot === this.dot ? this.fineXGlitch.x : this.x;
+    const bit = 15 - (fineX & 7);
+    const bgPixel =
+      ((this.bgShiftLow >> bit) & 1) | (((this.bgShiftHigh >> bit) & 1) << 1);
+    if (bgPixel !== 0) this.status |= 0x40;
   }
 
   /** Emit one visible pixel (x = 0..255) from the current pipeline state. */
@@ -1522,15 +1793,15 @@ export class Ppu {
     const rowOffset = this.scanline * SCREEN_WIDTH * 4 + x * 4;
     const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
     const color = this.palette[colorIndex] & greyscaleMask;
-    const [r, g, b] = this.applyEmphasis(
-      NES_PALETTE_RGB[color * 3],
-      NES_PALETTE_RGB[color * 3 + 1],
-      NES_PALETTE_RGB[color * 3 + 2],
-      color,
-    );
-    fb[rowOffset] = r;
-    fb[rowOffset + 1] = g;
-    fb[rowOffset + 2] = b;
+    let emphasis = (this.mask >> 5) & 7;
+    const timingName = this.timing && this.timing.name;
+    if (emphasis !== 0 && timingName && timingName !== 'ntsc') {
+      emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
+    }
+    const offset = (emphasis * 64 + color) * 3;
+    fb[rowOffset] = EMPHASIS_RGB[offset];
+    fb[rowOffset + 1] = EMPHASIS_RGB[offset + 1];
+    fb[rowOffset + 2] = EMPHASIS_RGB[offset + 2];
     fb[rowOffset + 3] = 255;
   }
 
@@ -1549,7 +1820,12 @@ export class Ppu {
     const showSpLeft = (this.mask & 0x04) !== 0;
     const greyscaleMask = (this.mask & 0x01) ? 0x30 : 0x3f;
     const palette = this.palette;
-    const rgb = NES_PALETTE_RGB;
+
+    let emphasis = (this.mask >> 5) & 7;
+    const timingName = this.timing && this.timing.name;
+    if (emphasis !== 0 && timingName && timingName !== 'ntsc') {
+      emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
+    }
 
     if (!bgEnabled && !spEnabled) {
       let colorIndex = 0;
@@ -1557,7 +1833,10 @@ export class Ppu {
         colorIndex = this.paletteIndex(this.v & 0x1f);
       }
       const color = palette[colorIndex] & greyscaleMask;
-      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2], color);
+      const base = (emphasis * 64 + color) * 3;
+      const r = EMPHASIS_RGB[base];
+      const g = EMPHASIS_RGB[base + 1];
+      const b = EMPHASIS_RGB[base + 2];
       for (let x = 0; x < SCREEN_WIDTH; x++) {
         const offset = rowOffset + x * 4;
         fb[offset] = r;
@@ -1568,8 +1847,10 @@ export class Ppu {
       return;
     }
 
-    const bgPixel = new Uint8Array(SCREEN_WIDTH);
-    const bgPal = new Uint8Array(SCREEN_WIDTH);
+    const bgPixel = this._renderBgPixel;
+    const bgPal = this._renderBgPal;
+    bgPixel.fill(0);
+    bgPal.fill(0);
     if (bgEnabled) {
       const fineX = this.x & 7;
       const coarseX0 = this.v & 0x1f;
@@ -1586,9 +1867,9 @@ export class Ppu {
         ntY ^= 1;
       }
 
-      const patternLow = new Uint8Array(33);
-      const patternHigh = new Uint8Array(33);
-      const attrPalette = new Uint8Array(33);
+      const patternLow = this._renderPatternLow;
+      const patternHigh = this._renderPatternHigh;
+      const attrPalette = this._renderAttrPalette;
       for (let i = 0; i < 33; i++) {
         let col = coarseX0 + i;
         let ntX = baseNtX;
@@ -1622,13 +1903,18 @@ export class Ppu {
 
     const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
     const spPattern = (this.ctrl & 0x08) ? 0x1000 : 0;
-    const activeSprites = [];
+    const spriteIndex = this._renderSpriteIndex;
+    const spriteAttr = this._renderSpriteAttr;
+    const spriteX = this._renderSpriteX;
+    const spriteLow = this._renderSpriteLow;
+    const spriteHigh = this._renderSpriteHigh;
+    let activeCount = 0;
     if (spEnabled) {
       for (let i = 0; i < 64; i++) {
         const spriteY = this.oam[i * 4];
         let row = y - (spriteY + 1);
         if (row < 0 || row >= spriteHeight) continue;
-        if (activeSprites.length === 8) {
+        if (activeCount === 8) {
           // Overflow flag is set by the buggy full OAM scan below.
           break;
         }
@@ -1648,13 +1934,12 @@ export class Ppu {
           }
           address = table + tileIndex * 16 + row;
         }
-        activeSprites.push({
-          index: i,
-          attr,
-          sx,
-          low: this.mapper ? this.mapper.ppuRead(address) : 0,
-          high: this.mapper ? this.mapper.ppuRead(address + 8) : 0,
-        });
+        spriteIndex[activeCount] = i;
+        spriteAttr[activeCount] = attr;
+        spriteX[activeCount] = sx;
+        spriteLow[activeCount] = this.mapper ? this.mapper.ppuRead(address) : 0;
+        spriteHigh[activeCount] = this.mapper ? this.mapper.ppuRead(address + 8) : 0;
+        activeCount++;
       }
     }
     if ((bgEnabled || spEnabled) && this.spriteOverflowOnScanline(y)) this.status |= 0x20;
@@ -1664,16 +1949,16 @@ export class Ppu {
       const opaqueBg = bgPixel[x] !== 0;
       if (opaqueBg) colorIndex = bgPal[x] * 4 + bgPixel[x];
 
-      if (spEnabled && activeSprites.length > 0 && (x >= 8 || showSpLeft)) {
-        for (let s = 0; s < activeSprites.length; s++) {
-          const sprite = activeSprites[s];
-          const dx = x - sprite.sx;
+      if (spEnabled && activeCount > 0 && (x >= 8 || showSpLeft)) {
+        for (let s = 0; s < activeCount; s++) {
+          const dx = x - spriteX[s];
           if (dx < 0 || dx > 7) continue;
-          const bit = (sprite.attr & 0x40) ? dx : 7 - dx;
-          const pixel = ((sprite.low >> bit) & 1) | (((sprite.high >> bit) & 1) << 1);
+          const attr = spriteAttr[s];
+          const bit = (attr & 0x40) ? dx : 7 - dx;
+          const pixel = ((spriteLow[s] >> bit) & 1) | (((spriteHigh[s] >> bit) & 1) << 1);
           if (pixel === 0) continue;
           if (
-            sprite.index === 0 &&
+            spriteIndex[s] === 0 &&
             opaqueBg &&
             x < 255 &&
             bgEnabled &&
@@ -1681,8 +1966,8 @@ export class Ppu {
           ) {
             this.status |= 0x40; // sprite 0 hit
           }
-          if (!(sprite.attr & 0x20) || !opaqueBg) {
-            colorIndex = 0x10 + (sprite.attr & 3) * 4 + pixel;
+          if (!(attr & 0x20) || !opaqueBg) {
+            colorIndex = 0x10 + (attr & 3) * 4 + pixel;
           }
           break;
         }
@@ -1690,10 +1975,10 @@ export class Ppu {
 
       const color = palette[colorIndex] & greyscaleMask;
       const offset = rowOffset + x * 4;
-      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2], color);
-      fb[offset] = r;
-      fb[offset + 1] = g;
-      fb[offset + 2] = b;
+      const rgbOffset = (emphasis * 64 + color) * 3;
+      fb[offset] = EMPHASIS_RGB[rgbOffset];
+      fb[offset + 1] = EMPHASIS_RGB[rgbOffset + 1];
+      fb[offset + 2] = EMPHASIS_RGB[rgbOffset + 2];
       fb[offset + 3] = 255;
     }
   }
@@ -1731,8 +2016,8 @@ export class Ppu {
       fetchAttrPal: this.fetchAttrPal,
       fetchTileLow: this.fetchTileLow,
       fetchTileHigh: this.fetchTileHigh,
-      secondary: this.secondary.map((sprite) => ({ ...sprite })),
-      lineSprites: this.lineSprites.map((slot) => ({ ...slot })),
+      secondary: this.secondary,
+      lineSprites: this.lineSprites,
       evalIndex: this.evalIndex,
       evalSlots: this.evalSlots,
       evalM: this.evalM,
@@ -1790,10 +2075,8 @@ export class Ppu {
     this.fetchAttrPal = state.fetchAttrPal ?? 0;
     this.fetchTileLow = state.fetchTileLow ?? 0;
     this.fetchTileHigh = state.fetchTileHigh ?? 0;
-    this.secondary = state.secondary ? state.secondary.map((sprite) => ({ ...sprite })) : [];
-    this.lineSprites = state.lineSprites
-      ? state.lineSprites.map((slot) => ({ ...slot }))
-      : makeSpriteLine();
+    this.secondary = Array.isArray(state.secondary) ? state.secondary : null;
+    this.lineSprites = Array.isArray(state.lineSprites) ? state.lineSprites : null;
     this.evalIndex = state.evalIndex ?? 64;
     this.evalSlots = state.evalSlots ?? 0;
     this.evalM = state.evalM ?? 0;
@@ -1818,6 +2101,7 @@ export class Ppu {
         this.oamDecayTimers[i] = Math.max(0, Math.min(OAM_DECAY_DOTS, Number(state.oamDecayTimers[i]) || 0));
       }
     }
+    this._oamDecayDirty = true;
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);

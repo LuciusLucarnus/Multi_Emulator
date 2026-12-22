@@ -11,7 +11,7 @@
  * Controller button bits (shift order A, B, Select, Start, Up, Down, Left, Right):
  *   0x01 A, 0x02 B, 0x04 Select, 0x08 Start, 0x10 Up, 0x20 Down, 0x40 Left, 0x80 Right
  */
-import { MemoryBus } from '../../core/MemoryBus.js';
+import { MemoryBus, OPEN_BUS_DECAY_CYCLES } from '../../core/MemoryBus.js';
 import { Cpu6502 } from './Cpu6502.js';
 import { Ppu, SCREEN_WIDTH, SCREEN_HEIGHT } from './Ppu.js';
 import { Apu } from './Apu.js';
@@ -78,6 +78,7 @@ export class Nes {
     this.region = cartridge.region === 'pal' || cartridge.region === 'dendy' ? cartridge.region : 'ntsc';
     this.timing = timingForRegion(this.region);
     this.mapper = options.mapper ?? createMapper(cartridge);
+    this._hasMapperAdvance = !!(this.mapper && typeof this.mapper.advanceCpuCycles === 'function');
     this.headless = options.headless === true;
     this.renderPixels = options.renderPixels === true;
     this.ram = new Uint8Array(0x800); // 2 KiB work RAM
@@ -484,22 +485,37 @@ export class Nes {
 
   /** Advance PPU, APU and mapper timers by CPU cycles without executing a CPU instruction. */
   advanceTiming(cycles) {
-    const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
-    const wholeDots = Math.floor(ppuDots + 1e-9);
-    this.ppuDotRemainder = ppuDots - wholeDots;
+    let wholeDots;
+    if (this.timing.ppuDotsPerCpuCycle === 3 && this.ppuDotRemainder === 0) {
+      wholeDots = cycles * 3;
+    } else {
+      const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
+      wholeDots = Math.floor(ppuDots + 1e-9);
+      this.ppuDotRemainder = ppuDots - wholeDots;
+    }
     this.ppu.stepDots(wholeDots);
-    if (this.mapper && typeof this.mapper.advanceCpuCycles === 'function') {
+    if (this._hasMapperAdvance) {
       this.mapper.advanceCpuCycles(cycles);
     }
-    if (this.bus && typeof this.bus.stepOpenBusDecay === 'function') {
-      this.bus.stepOpenBusDecay(cycles);
+    const bus = this.bus;
+    if (bus) {
+      if (bus._openBusValue !== 0) {
+        bus.openBusDecayCycles += cycles;
+        if (bus.openBusDecayCycles >= OPEN_BUS_DECAY_CYCLES) {
+          bus._openBusValue = 0;
+          bus.openBusDecayCycles = 0;
+        }
+      } else if (bus.openBusDecayCycles !== 0) {
+        bus.openBusDecayCycles = 0;
+      }
     }
     this.apu.step(cycles);
   }
 
   /** Execute one CPU instruction (plus PPU dots and any DMA stalls). */
   step() {
-    this.cpu.setIrq(this.apu.irqLine || this.mapper.irqLine);
+    const apu = this.apu;
+    this.cpu.irqLine = !!((apu.frameIrq && !apu.frameIrqInhibit) || apu.dmc.irqFlag || this.mapper.irqLine);
     let cycles = this.cpu.step();
     if (this.oamDmaTx) {
       // CPU-triggered OAM DMA: first finish the instruction's own cycles,
@@ -533,7 +549,8 @@ export class Nes {
     // DMC DMA halts the CPU for 3 or 4 cycles (halt/dummy/alignment/get).
     // The APU reports those stolen cycles; charge them to the CPU/PPU/APU
     // timeline without executing another instruction.
-    let dmcStalls = this.apu.takeCpuStallCycles();
+    let dmcStalls = apu.cpuStallCycles;
+    if (dmcStalls > 0) apu.cpuStallCycles = 0;
     let guard = 0;
     while (dmcStalls > 0 && guard++ < 16) {
       cycles += dmcStalls;
