@@ -1102,3 +1102,36 @@
     transition: none;
   }
 }
+
+/* GB System tab: Game Boy Camera mock image preview */
+.dbg-camera-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+}
+.dbg-camera-preview .dbg-meta {
+  white-space: normal;
+}
+.dbg-camera-preview[hidden] {
+  display: none;
+}
+.dbg-camera-canvas {
+  width: 256px;
+  height: 224px;
+  image-rendering: pixelated;
+  background: #000;
+  border: 1px solid #3d4553;
+  border-radius: 4px;
+}
+
+/* GB System tab: longer labels/values wrap instead of overlapping the description */
+[data-dbg-gb-system] .dbg-lcd-row {
+  grid-template-columns: 17ch 20ch minmax(0, 1fr);
+}
+[data-dbg-gb-system] .dbg-lcd-name,
+[data-dbg-gb-system] .dbg-lcd-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

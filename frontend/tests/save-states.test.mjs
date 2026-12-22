@@ -11,11 +11,13 @@ test('constants match the UI contract', () => {
   assert.equal(SAVE_PREFIX, 'polycore.v1.state');
 });
 
-test('isLegacyGbState flags only old GB/GBC save-state envelopes (v1/v2)', () => {
-  assert.equal(isLegacyGbState({ system: 'gb', version: 1, state: 'x' }), true);
-  assert.equal(isLegacyGbState({ system: 'gbc', version: 2, state: 'x' }), true);
-  assert.equal(isLegacyGbState({ system: 'gb', version: 3, state: 'x' }), false);
-  assert.equal(isLegacyGbState({ system: 'gbc', version: 3, state: 'x' }), false);
+test('isLegacyGbState flags only old GB/GBC save-state envelopes (v1-v4)', () => {
+  for (const version of [1, 2, 3, 4]) {
+    assert.equal(isLegacyGbState({ system: 'gb', version, state: 'x' }), true);
+    assert.equal(isLegacyGbState({ system: 'gbc', version, state: 'x' }), true);
+  }
+  assert.equal(isLegacyGbState({ system: 'gb', version: 5, state: 'x' }), false);
+  assert.equal(isLegacyGbState({ system: 'gbc', version: 5, state: 'x' }), false);
   assert.equal(isLegacyGbState({ system: 'nes', version: 1, state: 'x' }), false);
   assert.equal(isLegacyGbState({ system: 'gb' }), false);
   assert.equal(isLegacyGbState(null), false);

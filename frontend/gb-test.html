@@ -72,6 +72,10 @@
       <option value="cgb">CGB</option>
     </select>
   </label>
+  <label>Rumble output:
+    <input type="checkbox" id="rumbleOutput" checked>
+  </label>
+  <span id="rumbleState" class="hint">Rumble: off</span>
 </div>
 <canvas id="screen" width="160" height="144"></canvas>
 <pre id="status">loading WebAssembly core…</pre>
@@ -126,6 +130,19 @@ const bootFileEl = document.getElementById('bootFile');
 let audioSamples = 0;
 let lastTime = 0;
 let accumulator = 0;
+let rumbleOn = false;
+const rumbleEl = document.getElementById('rumbleOutput');
+const rumbleStateEl = document.getElementById('rumbleState');
+
+function updateRumble(active) {
+  const enabled = !!(rumbleEl && rumbleEl.checked);
+  if (rumbleStateEl) rumbleStateEl.textContent = `Rumble: ${active ? 'ON' : 'off'}${active ? (enabled ? ' · host output active' : ' · host output muted') : ''}`;
+  if (active === rumbleOn) return;
+  rumbleOn = active;
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try { navigator.vibrate(active && enabled ? 120 : 0); } catch { /* browser may block vibration */ }
+  }
+}
 
 const hex = (value, digits) => value.toString(16).toUpperCase().padStart(digits, '0');
 
@@ -144,10 +161,12 @@ function update() {
     `ROM: ${romName} (${snap.romSize} bytes, ${snap.romHash})`,
     `core: ${snap.coreName} (${core.coreInfo.name}) | mapper: ${snap.mapper.name} | mode: ${snap.cgb ? (snap.doubleSpeed ? 'CGB double speed' : 'CGB') : 'DMG'}`,
     `boot ROM: ${snap.bootRomActive ? 'mapped' : 'off'} | hardware: ${snap.hardwareCgb ? 'CGB' : 'DMG'}${snap.dmgCompat ? ' (DMG compat colour)' : ''} | save RAM: ${core.getSaveRam().length} B${snap.header.rtc ? ' (incl. RTC trailer)' : ''}`,
+    `rumble: ${snap.rumbleActive ? 'ON' : 'off'} | SGB: ${snap.sgb.active ? 'active' : snap.sgb.hardware ? 'standby' : 'off'} | IR: sender ${snap.ir.ledOn ? 'on' : 'off'} / receiver ${snap.ir.receivingLight ? 'light' : 'dark'}`,
     `frames: ${snap.frames} | ticks: ${snap.ticks} | instructions: ${snap.instructions} | halted: ${core.isHalted()} | inputMask: 0x${hex(snap.inputMask, 3)}`,
     `PC:$${hex(r.PC, 4)} SP:$${hex(r.SP, 4)} AF:$${hex(r.A, 2)}${hex(r.F, 2)} BC:$${hex(r.B, 2)}${hex(r.C, 2)} DE:$${hex(r.D, 2)}${hex(r.E, 2)} HL:$${hex(r.H, 2)}${hex(r.L, 2)} Z:${snap.flags.z} N:${snap.flags.n} H:${snap.flags.h} C:${snap.flags.c}`,
     `PPU: mode ${snap.ppu.mode} line ${snap.ppu.line} dot ${snap.ppu.dot} LCD ${snap.ppu.lcdOn ? 'on' : 'off'} | pixel(0,0) rgb(${fb[0]},${fb[1]},${fb[2]}) alpha ${fb[3]} | audio samples drained: ${audioSamples}`,
   ].join('\n');
+  updateRumble(!!snap.rumbleActive);
   const lines = core.disassembleAround(r.PC, 2, 5);
   disasmEl.textContent = lines
     .map((line) => `${line.address === r.PC ? '>' : ' '} $${hex(line.address, 4)}  ${line.bytes.map((b) => hex(b, 2)).join(' ').padEnd(9)} ${line.text}`)
@@ -263,6 +282,10 @@ window.gbTest = {
   currentMask,
   setRunning: (value) => {
     running = !!value;
+  },
+  setRumbleOutput: (value) => {
+    if (rumbleEl) rumbleEl.checked = !!value;
+    updateRumble(rumbleOn);
   },
   loadBootRom: (bytes) => {
     if (!core) throw new Error('no core loaded');

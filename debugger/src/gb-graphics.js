@@ -88,8 +88,10 @@ export function gbPpuTimingRows(gfx) {
 
 /**
  * Rows for the debugger's GB System tab: [name, value, description].
- * Combines ROM info (mapper, rumble), KEY1 double-speed state, boot ROM
- * (FF50) and OAM/HDMA/GDMA registers from getGraphicsSnapshot().
+ * Combines ROM info (mapper incl. MBC1M/round-9, rumble), KEY1 double-speed
+ * state, boot ROM (FF50), OAM/HDMA/GDMA registers and the round-8/9 blocks
+ * (SGB PAL set/attributes/MASK_EN, GBC IR port FF56, HuC1/HuC3 IR, MBC7
+ * sensor/EEPROM, Camera capture/registers/mock image) from getGraphicsSnapshot().
  */
 export function gbSystemRows(gfx) {
   if (!gfx) return [['System', '—', 'no state']];
@@ -108,8 +110,16 @@ export function gbSystemRows(gfx) {
   flags.push(`${ramText} RAM`);
   if (rom.battery) flags.push('battery');
   if (rom.rtc) flags.push('RTC');
-  const rumbleText = rom.rumbleActive ? 'on' : (rom.rumble ? 'off' : 'n/a');
-  const rumbleDesc = `ROM info · header rumble bit ${rom.rumble ? 'set' : 'clear'} · ${rom.rumbleActive ? 'motor on (MBC5 RAM bank bit 3 set)' : rom.rumble ? 'motor off (RAM bank bit 3 clear)' : 'cartridge has no rumble motor'}`;
+  if (rom.mbc1Multicart) flags.push('multicart (MBC1M layout)');
+
+  const rum = gfx.rumble || null;
+  const rumbleActive = rum ? !!rum.active : !!rom.rumbleActive;
+  const rumbleMotor = rum && (rum.mbc5 || rum.mbc7)
+    ? (rum.mbc7 ? 'MBC7 (0x4000 bit 3)' : 'MBC5 (RAM-bank bit 3)')
+    : (mapper.id === 'mbc5' ? 'MBC5 (RAM-bank bit 3)' : mapper.id === 'mbc7' ? 'MBC7 (0x4000 bit 3)' : null);
+  const hasRumble = !!(rom.rumble || rumbleMotor);
+  const rumbleText = rumbleActive ? 'on' : (hasRumble ? 'off' : 'n/a');
+  const rumbleDesc = `Rumble output · ${rumbleMotor ? `${rumbleMotor} · ` : ''}header rumble bit ${rom.rumble ? 'set' : 'clear'} · ${rumbleActive ? 'motor on' : hasRumble ? 'motor off' : 'cartridge has no rumble motor'}`;
   const keyDesc = k.cgb
     ? `${k.currentSpeed ? 'double speed (KEY1.7 = 1)' : 'normal speed (KEY1.7 = 0)'} · prepare ${k.prepare ? 'armed' : 'clear'}`
     : 'DMG: KEY1 reads $FF';
@@ -121,6 +131,69 @@ export function gbSystemRows(gfx) {
   if (b) {
     rows.push(['Boot ROM', b.mapped ? 'mapped' : 'unmapped', `FF50 $${hex2(b.ff50)} · ${b.mapped ? `${b.cgbActive ? 'CGB' : 'DMG'} boot ROM visible at $0000-$00FF` : 'boot ROM unmapped after FF50 write'}`]);
   }
+
+  const sgb = gfx.sgb;
+  if (sgb && (sgb.hardware || sgb.active)) {
+    const MASK_MODES = ['0 · colour mode', '1 · freeze', '2 · black', '3 · colour 0'];
+    const palettes = Array.isArray(sgb.palettes) ? sgb.palettes : [];
+    const attr = sgb.attributes || new Uint8Array(20 * 18);
+    const counts = [0, 0, 0, 0];
+    for (let i = 0; i < attr.length; i++) counts[attr[i] & 3]++;
+    const palText = palettes.map((p, i) => `P${i} ${p.map((c) => hex4(c)).join(' ')}`).join(' · ');
+    const row0 = Array.from(attr.slice(0, 20)).join('');
+    const commands = sgb.commandCount ?? 0;
+    rows.push(
+      ['SGB', sgb.active ? 'active' : 'standby', `hardware ${sgb.hardware ? 'on' : 'off'} · ${commands} command${commands === 1 ? '' : 's'} · last $${hex2(sgb.lastCommand ?? 0)} · sound $${hex4((sgb.sound ?? 0) >>> 16)}${hex4(sgb.sound ?? 0)}`],
+      ['SGB PAL', `${palettes.length} × 4 colours`, `PAL set (BGR555) · ${palText || '—'}`],
+      ['SGB ATTR', `20×18 · P0 ${counts[0]} P1 ${counts[1]} P2 ${counts[2]} P3 ${counts[3]}`, `tile attribute map (palette 0-3 per 8×8 tile) · row 0: ${row0}`],
+      ['SGB MASK_EN', MASK_MODES[sgb.maskMode & 3] ?? `$${hex2(sgb.maskMode ?? 0)}`, 'MASK_EN 0 colour / 1 freeze last frame / 2 black / 3 colour 0'],
+    );
+  } else if (sgb) {
+    rows.push(['SGB', 'off', 'hardware off · no SGB commands (adapter option sgb: true, DMG-based, requires a DMG boot ROM handshake)']);
+  }
+
+  const ir = gfx.ir;
+  if (ir) {
+    rows.push(['IR port (FF56)', `sender ${ir.ledOn ? 'on' : 'off'} · receiver ${ir.receivingLight ? 'light' : 'dark'}`, 'GBC infrared · sender = RP bit 0 (LED), receiver = latched incoming light (FF56 bit 1) · CGB only, $FF on DMG']);
+    if (ir.huc1 && (mapper.id === 'huc1' || ir.huc1.mode || ir.huc1.led || ir.huc1.light)) {
+      rows.push(['HuC1 IR', `mode ${ir.huc1.mode ? 'IR' : 'RAM'} · LED ${ir.huc1.led ? 'on' : 'off'} · light ${ir.huc1.light ? 'yes' : 'no'}`, 'HuC1 IR stub in the $A000-$BFFF window (low nibble $0E enables IR, $0A returns to RAM)']);
+    }
+    if (ir.huc3 && (mapper.id === 'huc3' || ir.huc3.mode || ir.huc3.led || ir.huc3.light)) {
+      rows.push(['HuC3 IR', `mode ${ir.huc3.mode ? 'IR' : 'RAM'} · LED ${ir.huc3.led ? 'on' : 'off'} · light ${ir.huc3.light ? 'yes' : 'no'}`, 'HuC3 IR stub (mode register $0E, $C0 | light, write bit 0 = LED)']);
+    }
+  }
+
+  if (gfx.mbc7 && gfx.mbc7.present) {
+    const m = gfx.mbc7;
+    const ee = m.eeprom || new Uint8Array(0);
+    const words = [];
+    for (let i = 0; i + 1 < ee.length; i += 2) {
+      const word = ee[i] | (ee[i + 1] << 8);
+      if (word !== 0) words.push(`w${i >> 1}=$${hex4(word)}`);
+    }
+    rows.push(
+      ['MBC7 sensor', `X $${hex4(m.accelX ?? 0)} · Y $${hex4(m.accelY ?? 0)}`, `accelerometer X/Y (16-bit raw, neutral $81D0) · ${m.latched ? 'latched' : 'not latched'} · latch on register 1 = $AA, clear on $55`],
+      ['MBC7 EEPROM', `${m.eepromSize ?? ee.length} bytes · EWEN ${m.eepromEwen ? 'on' : 'off'}`, `93C56 128×16 bit (256-byte view) · ${words.length ? `${words.length} non-zero word${words.length === 1 ? '' : 's'}: ${words.slice(0, 4).join(' ')}${words.length > 4 ? ' …' : ''}` : 'all words $0000'}`],
+    );
+  }
+
+  if (gfx.camera && gfx.camera.present) {
+    const cam = gfx.camera;
+    const regs = cam.registers || new Uint8Array(0);
+    const exposure = ((regs[2] ?? 0) << 8) | (regs[3] ?? 0);
+    let imageDesc = 'no capture yet (mock image is taken when a capture finishes)';
+    if (cam.image) {
+      const hist = [0, 0, 0, 0];
+      for (let i = 0; i < cam.image.length; i++) hist[cam.image[i] & 3]++;
+      imageDesc = `last capture mock · 4 levels · histogram 0:${hist[0]} 1:${hist[1]} 2:${hist[2]} 3:${hist[3]}`;
+    }
+    rows.push(
+      ['Camera', `capture ${cam.busy ? 'busy' : 'idle'} · ${cam.remaining ?? 0}/${cam.total ?? 0}`, `regs ${cam.regsSelected ? 'selected ($A000-$BFFF)' : 'deselected (SRAM)'} · rejections ${cam.rejections ?? 0}${cam.lastRejected ? ` (last $${hex2(cam.lastRejected)})` : ''}`],
+      ['Camera regs', `reg0 $${hex2(regs[0] ?? 0)} · exp $${hex4(exposure)}`, `reg1 $${hex2(regs[1] ?? 0)} (invert ${(regs[1] ?? 0) & 0x80 ? 'on' : 'off'}) · exposure $${hex4(exposure)} · capture ${(regs[0] ?? 0) & 1 ? 'start' : 'stop'} · invert ${(regs[0] ?? 0) & 2 ? 'on' : 'off'} · regs ${regs.length ? Array.from(regs.slice(0, 8)).map((v) => hex2(v)).join(' ') : '—'}`],
+      ['Camera mock image', cam.image ? `${cam.imageWidth ?? 128}×${cam.imageHeight ?? 112} · 4 levels` : 'none', imageDesc],
+    );
+  }
+
   if (d) {
     rows.push(
       ['OAM DMA', d.oamActive ? 'running' : 'idle', `FF46 source $${hex2(d.oamSource)}00 · index ${d.oamIndex}/160 · ${d.oamRemaining} bytes left · start delay ${d.oamDelay}`],
@@ -131,6 +204,25 @@ export function gbSystemRows(gfx) {
     );
   }
   return rows;
+}
+
+/**
+ * Convert a 128×112 Game Boy Camera mock image (pixel levels 0..3, row-major)
+ * into RGBA pixels for the debugger preview: level 0 = lightest, 3 = darkest.
+ */
+export function gbCameraPixels(image, width = 128, height = 112) {
+  const out = new Uint8ClampedArray(width * height * 4);
+  const shades = [255, 170, 85, 0];
+  const count = Math.min(image ? image.length : 0, width * height);
+  for (let i = 0; i < count; i++) {
+    const v = shades[(image[i] ?? 0) & 3];
+    const o = i * 4;
+    out[o] = v;
+    out[o + 1] = v;
+    out[o + 2] = v;
+    out[o + 3] = 255;
+  }
+  return out;
 }
 
 /** RGB555 (two little-endian bytes) -> [r, g, b], matching the GB core. */

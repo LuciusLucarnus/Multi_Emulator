@@ -43,11 +43,15 @@ handling, graphics snapshot including the four-screen nametable bank, compact
 save states with palette-index RLE plus legacy base64 states, reset/loadROM,
 Mock-8 fallback for systems without a real core), the real GB/GBC adapter
 (WASM core, DMG/CGB detection, MBC1/MBC2/MBC3 (+RTC)/MBC5 incl. 9-bit MBC5
-ROM banks and 128 KiB save RAM, double speed, audio, PGB3
-graphics/audio/serial snapshots, KEY1, PPU FIFO/fetcher/timing, DMA/HDMA,
-boot ROM/FF50 and ROM-info snapshots, version-3 save states and the clear
-rejection of old v1/v2 states, serial host `sendByte`/`onSerialByte`, two
-coupled adapters, SM83 registers and disassembler, registry entries), the
+ROM banks and 128 KiB save RAM, MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7 and
+Game Boy Camera mapper names, double speed, audio, PGB5
+graphics/audio/serial snapshots, SGB option and PAL/attribute/MASK_EN debug
+fields, MBC5/MBC7 rumble output, GBC IR port FF56, MBC7 sensor/EEPROM and
+Camera capture/registers/mock image, KEY1, PPU FIFO/fetcher/timing, DMA/HDMA,
+boot ROM/FF50 and ROM-info snapshots, version-5 save states incl. v5
+round-trips for MBC7 and the clear rejection of old v1–v4 states, serial host
+`sendByte`/`onSerialByte`, two coupled adapters, SM83 registers and
+disassembler, registry entries), the
 SMS/GG adapter (model selection `sms`/`gg`, demo ROMs, rejection of foreign
 formats, frame timing and cycles, SMS mono / GG stereo-to-mono audio, input
 including SMS Pause and GG Start NMI edges, save-state envelope v1 with
@@ -59,7 +63,8 @@ states/disassembler, the demo ROM assembler and program, display sizing, input
 mapping, save-state storage, settings, the audio engine wrapper and the
 debugger format, NES graphics helpers (including tilemap rendering),
 GB/GBC helpers (tilemap, patterns, OAM, palettes, LCD incl. PPU pipeline, serial,
-audio and system/ROM-info rows) and SMS/GG helpers (SMS/GG CRAM colours,
+audio, system/ROM-info plus SGB, IR, MBC7 and Camera rows, and camera pixel
+conversion) and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
 Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
@@ -100,11 +105,12 @@ headless browser; see "Verified" below.
   encoding (`nes-palette-rle-v1`, fallback to raw base64 for non-palette
   pixels) plus the PPU position, so loading while paused shows the saved
   picture immediately; old raw-base64 framebuffer states and states without a
-  framebuffer still load. GB/GBC states use the core's PGB3 blob (PGB1
-  magic, version 3, tagged `gb` or `gbc`); slots are kept per system. Old
-  GB/GBC slots with v1/v2 are rejected before the core runs with a clear
-  message (`Game Boy save-state version N is no longer supported (current
-  version 3). The slot was left unchanged.`); the shelf marks them
+  framebuffer still load. GB/GBC states use the core's PGB5 blob (PGB1
+  magic, version 5, tagged `gb` or `gbc`, including STOP state, SGB shade
+  buffer, IR state and the round-9 mapper/camera state); slots are kept per
+  system. Old GB/GBC slots with v1–v4 are rejected before the core runs with a
+  clear message (`Game Boy save-state version N is no longer supported
+  (current version 5). The slot was left unchanged.`); the shelf marks them
   `incompatible (old GB save vN) — overwrite or delete`, hides Load and
   offers Overwrite/Delete, and a rejected load leaves slot and core intact.
   SMS/GG states use the versioned envelope `{ format: 'polycore-sms-state',
@@ -126,7 +132,11 @@ headless browser; see "Verified" below.
   framebuffer sync per frame) over the serial port; Connect resets both cores
   so serial ROMs start together and the partner runs while the main game
   runs. All new and existing GB test ROMs are also available as buttons on
-  `gb-test.html`.
+  `gb-test.html`, including the round-8/9 ROMs (`sgb_test.gb`, `rumble_test.gb`,
+  `ir_test.gb`, `stop_test.gb`, `mbc1m_test.gb`, `huc1_test.gb`, `huc3_test.gb`,
+  `mmm01_test.gb`, `tama5_test.gb`, `mbc7_test.gb`, `camera_test.gb`); the page
+  also has a visible "Rumble output" checkbox that gates the host vibration
+  (`navigator.vibrate`) and shows live rumble/SGB/IR status.
 - Volume slider and mute, with a small chiptune audio unit in the mock core
   (Web Audio starts on the first click or key press).
 - Toggleable debugger dock: CPU registers and flags (NES: 6502 A/X/Y/P/PC/SP
@@ -160,10 +170,14 @@ headless browser; see "Verified" below.
     length/pixel position, sprite fetches and LCD quirk state), Serial (SB, SC
     with clock/fast-clock note, running transfer or idle, linked yes/no),
     Audio (NR52, active channels, NR50, NR51) and System (ROM info with mapper
-    type and rumble bit, KEY1 double-speed state, boot ROM/FF50, OAM DMA and
-    HDMA1–2, HDMA3–4, HDMA5 and GDMA registers). The data comes from a
-    side-effect-free `PGB3` peek of the live WASM core via
-    `getGraphicsSnapshot()`; `PGB1` magic, version 3.
+    type incl. MBC1M/HuC1/HuC3/MMM01/TAMA5/MBC7/Camera and rumble bit, Rumble
+    output for MBC5/MBC7, SGB status with PAL set, 20×18 attributes and
+    MASK_EN, IR port FF56 sender/receiver plus HuC1/HuC3 IR, MBC7 sensor X/Y
+    and EEPROM state with EWEN/words, Camera capture status, registers and a
+    rendered 128×112 mock image, KEY1 double-speed state, boot ROM/FF50, OAM
+    DMA and HDMA1–2, HDMA3–4, HDMA5 and GDMA registers). The data comes from a
+    side-effect-free `PGB5` peek of the live WASM core via
+    `getGraphicsSnapshot()`; `PGB1` magic, version 5.
   - **SMS/GG**: the "PPU Graphics" section gets a third tab bar with VRAM
     (16 KiB in 256-byte pages, Prev/Next), CRAM (32 colours with SMS 6-bit or
     GG 12-bit RGB hex and register bytes), Sprites (Mode-4 64-entry or TMS
@@ -223,7 +237,7 @@ frontend/
     demo-rom.js         two-pass assembler + built-in demo ROM
     input.js            button bits, key/pad maps, remapping, InputManager
     display.js          aspect ratio + pixel-crisp canvas sizing helpers
-    save-states.js      localStorage save slots (incl. legacy GB v1/v2 detection)
+    save-states.js      localStorage save slots (incl. legacy GB v1–v4 detection)
     settings.js         persisted settings
     audio.js            Web Audio wrapper (gain/mute, sample queue)
     bytes.js            base64/FNV-1a helpers
@@ -257,6 +271,37 @@ debugger/
 
 ## Verified
 
+- Round 9: `npm test --prefix frontend`: 219 tests, all passing (Node 24, no
+  packages). Root `npm test`: 425 tests, all passing (NES, GB/GBC, SMS/GG core
+  tests, shared core, frontend and debugger). `npm run build` succeeds
+  (128 files, 14327.8 KiB). Browser check with real Chromium screenshots
+  (saved under `out/`):
+  - **GB demo + System tab** (`out/round9-debugger-system.png`): `dmg_basic.gb`
+    ran on the real WASM core; the debugger System tab showed Mapper
+    `ROM-only`, Rumble `n/a`, SGB `off`, IR port (FF56) `sender off ·
+    receiver dark`, KEY1 `$FF`, Boot ROM `unmapped`, and idle OAM/HDMA/GDMA
+    rows; values wrap cleanly beside their descriptions.
+  - **MBC7** (`out/round9-debugger-mbc7.png`, `out/round9-gbtest-mbc7.png`):
+    uploading `mbc7_test.gb` showed Mapper `MBC7` (`cart $22 · 16 ROM banks ·
+    battery`), Rumble `off` (`MBC7 (0x4000 bit 3) · header rumble bit set ·
+    motor off`), MBC7 sensor `X $81D0 · Y $81D0` (`latched`) and MBC7 EEPROM
+    `256 bytes · EWEN off`. On `gb-test.html` the mapper line read
+    `mapper: MBC7`, save RAM 256 B; after `setAccelerometer(0x1234, 0xabcd)`
+    and Reset, RAM `$C000` was `34 12 CD AB CA FE`, the sensor reported
+    `X $1234 · Y $ABCD`, EWEN was on and EEPROM word 5 was `$CAFE`
+    (bytes `FE CA`).
+  - **Camera** (`out/round9-debugger-camera-rows.png`,
+    `out/round9-debugger-camera.png`, `out/round9-gbtest-camera.png`,
+    `out/round9-gbtest-camera-status.png`): uploading `camera_test.gb`
+    showed Mapper `Game Boy Camera` (`cart $FC · 128 KiB RAM · battery`),
+    Camera `capture idle · 0/32446` (`regs deselected (SRAM) · rejections 0`),
+    Camera regs `reg0 $03 · exp $0000` (`reg1 $80 (invert on)`, capture start,
+    invert on) and Camera mock image `128×112 · 4 levels` (histogram
+    `0:3584 1:3584 2:3584 3:3584`). The preview canvas rendered the 4-level
+    block pattern (white/grey/dark/black pixels) with its caption below. The
+    `gb-test.html` status showed `mapper: Game Boy Camera`, `save RAM: 131072
+    B`, the Rumble/SGB/IR line, and the test page screenshot shows the visible
+    "Rumble output" checkbox next to the new round-8/9 ROM buttons.
 - Round 8: `npm test --prefix frontend`: 201 tests, all passing (Node 24, no
   packages). Root `npm test`: 407 tests, all passing (NES, GB/GBC, SMS/GG core
   tests, shared core, frontend and debugger). `npm run build` succeeds

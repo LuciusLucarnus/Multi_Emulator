@@ -13,6 +13,7 @@ import {
   gbAudioRows,
   gbPpuTimingRows,
   gbSystemRows,
+  gbCameraPixels,
   rgb555ToRgb,
   gbTileDataOffset,
   gbMapBase,
@@ -524,7 +525,7 @@ test('gbSystemRows shows ROM info mapper/rumble, KEY1, boot ROM FF50 and DMA reg
   assert.match(active[0][2], /id mbc5 · cart \$1E · CGB flag \$80 · 512 ROM banks · 128 KiB RAM · battery/);
   assert.doesNotMatch(active[0][2], /RTC/);
   assert.equal(active[1][1], 'on');
-  assert.match(active[1][2], /header rumble bit set · motor on \(MBC5 RAM bank bit 3 set\)/);
+  assert.match(active[1][2], /Rumble output · MBC5 \(RAM-bank bit 3\) · header rumble bit set · motor on/);
   assert.equal(active[2][1], '$FE');
   assert.match(active[2][2], /double speed \(KEY1\.7 = 1\) · prepare clear/);
   assert.equal(active[3][1], 'mapped');
@@ -579,7 +580,7 @@ test('gbSystemRows shows ROM info mapper/rumble, KEY1, boot ROM FF50 and DMA reg
     },
   });
   assert.equal(idle[1][1], 'n/a');
-  assert.match(idle[1][2], /header rumble bit clear · cartridge has no rumble motor/);
+  assert.match(idle[1][2], /Rumble output · header rumble bit clear · cartridge has no rumble motor/);
   assert.equal(idle[2][1], '$FF');
   assert.match(idle[2][2], /DMG: KEY1 reads \$FF/);
   assert.equal(idle[3][1], 'unmapped');
@@ -589,4 +590,164 @@ test('gbSystemRows shows ROM info mapper/rumble, KEY1, boot ROM FF50 and DMA reg
   assert.match(idle[7][2], /inactive · bit 7 = 1 \(ready\)/);
   assert.equal(idle[8][1], 'idle');
   assert.deepEqual(gbSystemRows(null), [['System', '—', 'no state']]);
+});
+
+test('gbSystemRows shows round-8/9 fields: MBC1M, rumble output, SGB, IR, MBC7 and Camera', () => {
+  const rows = gbSystemRows({
+    rom: {
+      mapper: { id: 'mbc1m', name: 'MBC1M' },
+      cartType: 0x01,
+      cgbFlag: 0x00,
+      battery: false,
+      rtc: false,
+      rumble: false,
+      romBanks: 64,
+      ramSize: 8192,
+      mbc1Multicart: true,
+      rumbleActive: false,
+    },
+    key1: { value: 0xff, currentSpeed: false, prepare: false, cgb: false },
+    sgb: {
+      hardware: true,
+      active: true,
+      maskMode: 1,
+      commandCount: 9,
+      lastCommand: 0x17,
+      sound: 0x44332211,
+      palettes: [
+        [0, 0x7c00, 0x7fff, 0x03e0],
+        [0x001f, 0x03ff, 0x7fe0, 0],
+        [0, 0x7fff, 0, 0],
+        [0, 0x7fe0, 0, 0x03ff],
+      ],
+      attributes: (() => {
+        const a = new Uint8Array(20 * 18);
+        a[0] = 0;
+        a[1] = 1;
+        a[2] = 2;
+        a[3] = 3;
+        return a;
+      })(),
+    },
+    ir: {
+      ledOn: true,
+      receivingLight: true,
+      huc1: { mode: false, led: false, light: false },
+      huc3: { mode: false, led: false, light: false },
+    },
+  });
+  const byName = Object.fromEntries(rows.map((r) => [r[0], r]));
+  assert.equal(rows[0][0], 'Mapper');
+  assert.equal(rows[0][1], 'MBC1M');
+  assert.match(rows[0][2], /id mbc1m · cart \$01 · CGB flag \$00 · 64 ROM banks · 8 KiB RAM · multicart \(MBC1M layout\)/);
+  assert.equal(byName.SGB[1], 'active');
+  assert.match(byName.SGB[2], /hardware on · 9 commands · last \$17 · sound \$44332211/);
+  assert.equal(byName['SGB PAL'][1], '4 × 4 colours');
+  assert.match(byName['SGB PAL'][2], /PAL set \(BGR555\) · P0 0000 7C00 7FFF 03E0 · P1 001F 03FF 7FE0 0000/);
+  assert.equal(byName['SGB ATTR'][1], '20×18 · P0 357 P1 1 P2 1 P3 1');
+  assert.match(byName['SGB ATTR'][2], /row 0: 01230000000000000000/);
+  assert.equal(byName['SGB MASK_EN'][1], '1 · freeze');
+  assert.equal(byName['IR port (FF56)'][1], 'sender on · receiver light');
+  assert.match(byName['IR port (FF56)'][2], /sender = RP bit 0 \(LED\), receiver = latched incoming light/);
+  assert.equal(byName['HuC1 IR'], undefined);
+  assert.equal(byName['Camera'], undefined);
+  assert.equal(byName['MBC7 sensor'], undefined);
+
+  // MBC7 sensor/EEPROM + HuC1/HuC3 IR + Camera rows in one system snapshot.
+  const eeprom = new Uint8Array(256);
+  eeprom[10] = 0xfe;
+  eeprom[11] = 0xca;
+  const image = new Uint8Array(128 * 112);
+  image[0] = 1;
+  image[1] = 2;
+  image[2] = 3;
+  const regs = new Uint8Array(0x36);
+  regs[0] = 0x03;
+  regs[1] = 0x80;
+  const full = gbSystemRows({
+    rom: {
+      mapper: { id: 'mbc7', name: 'MBC7' },
+      cartType: 0x22,
+      cgbFlag: 0x00,
+      battery: true,
+      rtc: false,
+      rumble: true,
+      romBanks: 16,
+      ramSize: 0,
+      mbc1Multicart: false,
+      rumbleActive: true,
+    },
+    key1: { value: 0xff, currentSpeed: false, prepare: false, cgb: false },
+    rumble: { active: true, mbc5: false, mbc7: true, header: true },
+    ir: {
+      ledOn: false,
+      receivingLight: false,
+      huc1: { mode: false, led: true, light: true },
+      huc3: { mode: true, led: true, light: true },
+    },
+    mbc7: {
+      present: true,
+      latched: true,
+      rumble: true,
+      eepromEwen: true,
+      eepromSize: 256,
+      eeprom,
+      accelX: 0x1234,
+      accelY: 0xabcd,
+    },
+    camera: {
+      present: true,
+      regsSelected: false,
+      busy: false,
+      remaining: 0,
+      total: 32446,
+      rejections: 2,
+      lastRejected: 0x40,
+      registers: regs,
+      latched: regs,
+      image,
+      imageWidth: 128,
+      imageHeight: 112,
+    },
+  });
+  const fullByName = Object.fromEntries(full.map((r) => [r[0], r]));
+  assert.equal(fullByName.Rumble[1], 'on');
+  assert.match(fullByName.Rumble[2], /MBC7 \(0x4000 bit 3\) · header rumble bit set · motor on/);
+  assert.equal(fullByName['HuC1 IR'][1], 'mode RAM · LED on · light yes');
+  assert.equal(fullByName['HuC3 IR'][1], 'mode IR · LED on · light yes');
+  assert.equal(fullByName['MBC7 sensor'][1], 'X $1234 · Y $ABCD');
+  assert.match(fullByName['MBC7 sensor'][2], /neutral \$81D0\) · latched · latch on register 1 = \$AA, clear on \$55/);
+  assert.equal(fullByName['MBC7 EEPROM'][1], '256 bytes · EWEN on');
+  assert.match(fullByName['MBC7 EEPROM'][2], /93C56 128×16 bit \(256-byte view\) · 1 non-zero word: w5=\$CAFE/);
+  assert.equal(fullByName.Camera[1], 'capture idle · 0/32446');
+  assert.match(fullByName.Camera[2], /regs deselected \(SRAM\) · rejections 2 \(last \$40\)/);
+  assert.equal(fullByName['Camera regs'][1], 'reg0 $03 · exp $0000');
+  assert.match(fullByName['Camera regs'][2], /reg1 \$80 \(invert on\)/);
+  assert.equal(fullByName['Camera mock image'][1], '128×112 · 4 levels');
+  assert.match(fullByName['Camera mock image'][2], /histogram 0:14333 1:1 2:1 3:1/);
+
+  // Level -> greyscale RGBA (0 lightest .. 3 darkest), remaining pixels level 0.
+  const px = gbCameraPixels(image);
+  assert.equal(px.length, 128 * 112 * 4);
+  assert.deepEqual([...px.slice(0, 16)], [170, 170, 170, 255, 85, 85, 85, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+  assert.equal(px[4 * 14000], 255);
+  assert.equal(px[4 * 14000 + 3], 255);
+  assert.deepEqual([...gbCameraPixels(null).slice(0, 4)], [0, 0, 0, 0]);
+});
+
+test('gbSystemRows always reports SGB status: off row without SGB hardware, full rows with hardware', () => {
+  const off = gbSystemRows({
+    rom: { mapper: { id: 'rom-only', name: 'ROM-only' }, romBanks: 2, ramSize: 0 },
+    sgb: { hardware: false, active: false, maskMode: 0, commandCount: 0, lastCommand: 0, sound: 0, palettes: [], attributes: [] },
+  });
+  assert.deepEqual(off.find((r) => r[0] === 'SGB'), [
+    'SGB',
+    'off',
+    'hardware off · no SGB commands (adapter option sgb: true, DMG-based, requires a DMG boot ROM handshake)',
+  ]);
+  assert.equal(off.find((r) => r[0] === 'SGB PAL'), undefined);
+  assert.equal(off.find((r) => r[0] === 'SGB ATTR'), undefined);
+  assert.equal(off.find((r) => r[0] === 'SGB MASK_EN'), undefined);
+  const noSgb = gbSystemRows({ rom: { mapper: { id: 'rom-only', name: 'ROM-only' }, romBanks: 2, ramSize: 0 } });
+  assert.equal(noSgb.find((r) => r[0] === 'SGB'), undefined);
 });

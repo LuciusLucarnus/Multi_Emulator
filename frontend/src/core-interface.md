@@ -245,10 +245,10 @@ non-palette pixels) plus the PPU position (`scanline`, `dot`, `frame`,
 `oddFrame`, `v`, `t`, `x`, `w`). States from earlier rounds with a raw base64
 string (245,760 RGBA bytes) still load, as do states without `ppu.framebuffer`:
 the PPU/CPU state is restored and the current pixels remain until the next
-frame is rendered. The GB adapter stores the core's PGB3 blob (PGB1 magic,
-version 3) as base64 (`format: 'polycore-gb-wasm'`, `version: 3`) with
+frame is rendered. The GB adapter stores the core's PGB5 blob (PGB1 magic,
+version 5) as base64 (`format: 'polycore-gb-wasm'`, `version: 5`) with
 `system: 'gb'` or `'gbc'`; `loadState` accepts both tags on either descriptor
-and rejects old v1/v2 states before calling the core (see §8).
+and rejects old v1–v4 states before calling the core (see §8).
 
 ### Debugger
 
@@ -463,8 +463,8 @@ Known gaps:
   can therefore show attribute-table rows as tiles. The Hex view keeps the
   raw bank switch (`$2000-$27FF` / four-screen `$2800-$2FFF`).
 - NES save states are compact (≈40 KB per slot in the browser versus ≈360 KB
-  with the old raw-base64 framebuffer); GB/GBC slots store the core's PGB3
-  blob (PGB1 magic, version 3).
+  with the old raw-base64 framebuffer); GB/GBC slots store the core's PGB5
+  blob (PGB1 magic, version 5).
 - The BRK status/toast is transient (1.6 s); the emulation keeps running and
   the debugger status returns to RUNNING.
 - A JAM/KIL instruction itself costs 2 cycles and then freezes the CPU
@@ -499,65 +499,88 @@ when a GB/GBC core is created); the selector shows them separately as
   a locked CPU); `readMemory` uses the core bus read (`_gb_bus_read`).
 - **Graphics/Audio/Serial/System** (`getGraphicsSnapshot()`): side-effect-free
   copies from the live core without changing core code or reading registers
-  through the bus. `_gb_save_state` serializes the machine into the PGB3 blob
-  (PGB1 magic, version 3, no state change); the adapter parses the blocks in
-  JS. `gfx.format = 'pgb3'`, `gfx.version = 3`. The PPU block starts at offset
-  `56 + cartridge RAM size` (338 bytes of state: CGB/compat flags, 14 LCD
-  registers, line/dot/mode, OAM scan and latched sprites, mode 3 timing and
-  the round-7 pixel FIFOs, fetcher latches and LCD quirk counters; then `vram`
-  16 KiB incl. CGB bank 1, `oam` 160 bytes, `bgCram`/`objCram` 64 bytes each,
-  framebuffer 160×144×4, `dmgColors` 4 RGB triples; PPU block 109186 bytes),
-  followed by the APU block (powered, frame-sequencer step, registers
-  NR10–NR51, wave RAM, wave window, VIN level, Q24 high-pass caps, channels
-  CH1–CH4, accumulators, pending samples) and the timer, serial, joypad,
-  WRAM/HRAM, system flags, OAM/HDMA DMA state blocks. The snapshot adds
-  `audio` (`powered`, `nr52`, `nr50`, `nr51`, `channels[4]` from the APU
-  state), `serial` (`sb`, `sc`, `scStored`, `bitsLeft`, `shiftOut`, `timer`,
-  `transferring`, `internalClock`, `externalClock`, `linked`; `linked` comes
-  from the adapter's JS bookkeeping of `connectSerial`/`disconnectSerial`
-  because the peer is host state and not part of the core state), `key1`
-  (`value`, `currentSpeed`, `prepare`, `cgb`), `ppuTiming` (BG/OBJ FIFO
-  counts and head, fetcher step/timer/tile/attr/bank/offsets, pixel position,
-  mode 3 length, stall dots, sprite fetch counters, window/line state, LCD
-  first-frame/off-glitch/held/DMG-glitch flags and off dots), `dma` (OAM DMA
-  source/index/remaining/delay, HDMA source/dest blocks/active/GDMA/busy/start
-  delay/block position/dot phase, derived HDMA1–HDMA5 register values) and
-  `boot` (`mapped`, `cgbActive`, `ff50`); `getGraphicsSnapshot()` also merges
-  `rom` (`mapper`, header summary, `rumbleActive` from the MBC5 RAM-bank
-  bit 3). The debugger shows Tilemap (BG/WIN 32×32 map with scroll/window
-  outline and CGB attributes), Patterns (`$8000`/`$8800`, 128×128), OAM (40
-  sprites: Y, X, tile, flags, size), Palettes (DMG BGP/OBP0/OBP1 mapping; CGB
-  8 BG + 8 OBJ palettes × 4 RGB555 colours), LCD registers plus PPU FIFO/
-  Fetcher/Mode 3/Quirks rows, Serial (SB, SC, running transfer or idle, linked
-  yes/no; SC bit 1 is labelled CGB fast clock only when the stored SC value
-  has it set), Audio (NR52, active channels, NR50/NR51) and System (ROM info
-  with mapper type and rumble bit, KEY1 double speed, boot ROM/FF50, OAM DMA,
-  HDMA1–2, HDMA3–4, HDMA5 and GDMA). Returned arrays and colours are copies;
-  mutating them does not affect the core.
+  through the bus. `_gb_save_state` serializes the machine into the PGB5 blob
+  (PGB1 magic, version 5, no state change); the adapter parses the blocks in
+  JS. `gfx.format = 'pgb5'`, `gfx.version = 5`. Layout (round 9): 16-byte
+  header, cartridge block (811 bytes + cartridge RAM, incl. RTC and round-9
+  mapper/camera state; camera registers at offset `704 + ramSize`), 20-byte
+  CPU block, PPU block at `847 + ramSize` (132226 bytes: CGB/compat flags,
+  14 LCD registers, line/dot/mode, OAM scan and latched sprites, mode-3
+  timing, round-7 FIFOs/fetcher/LCD-quirk counters, `vram` 16 KiB incl. bank
+  1, `oam` 160 bytes, `bgCram`/`objCram` 64 bytes each, framebuffer
+  160×144×4, round-8 2-bit SGB shade buffer (23040 bytes), `dmgColors` 4 RGB
+  triples), APU block (202-byte fixed part: powered, frame-sequencer step,
+  NR10–NR51, wave RAM/window, VIN, Q24 caps, CH1–CH4, accumulators, then
+  pending samples), 7-byte timer, 6-byte serial, 4-byte joypad, WRAM/HRAM,
+  system flags, DMA state and round-8 state (total 259001 bytes for DMG,
+  390073 with a camera cart). The snapshot adds `audio` (`powered`, `nr52`,
+  `nr50`, `nr51`, `channels[4]`), `serial` (`sb`, `sc`, `scStored`, `bitsLeft`,
+  `shiftOut`, `timer`, `transferring`, `internalClock`, `externalClock`,
+  `linked` from the adapter's JS bookkeeping), `key1` (`value`,
+  `currentSpeed`, `prepare`, `cgb`), `ppuTiming` (FIFO/fetcher/timing/quirks),
+  `dma` (OAM DMA, HDMA/GDMA) and `boot` (`mapped`, `cgbActive`, `ff50`).
+  `getGraphicsSnapshot()` merges `rom` (`mapper` incl. `mbc1m`/`mbc1Multicart`,
+  header summary, `rumbleActive`), `sgb` (`hardware`, `active`, `maskMode`,
+  `commandCount`, `lastCommand`, `sound`, `palettes[4][4]` BGR555,
+  `attributes` 20×18), `rumble` (`active`, `mbc5`, `mbc7`, `header`), `ir`
+  (`ledOn`, `receivingLight`, `huc1`/`huc3` each `{mode, led, light}` from the
+  getters), `mbc7` (`present`, `latched`, `rumble`, `eepromEwen`,
+  `eepromSize`, `eeprom` copy, `accelX`, `accelY`), `camera` (`present`,
+  `regsSelected`, `busy`, `remaining`, `total`, `rejections`, `lastRejected`,
+  `registers`, `latched`, `image` (copy of the last 128×112 level-0..3 mock
+  frame or `null`), `imageWidth`, `imageHeight`) and `format`/`version`. The
+  debugger shows Tilemap, Patterns, OAM, Palettes, LCD (incl. PPU FIFO/
+  Fetcher/Mode 3/Quirks), Serial, Audio and System: ROM info (mapper, MBC1M,
+  rumble bit), Rumble output (MBC5/MBC7), SGB (status, PAL set, attributes,
+  MASK_EN), IR port FF56 (sender/receiver plus HuC1/HuC3 IR), MBC7 sensor X/Y
+  and EEPROM state, Camera (capture status, registers, mock image), KEY1,
+  boot ROM/FF50, OAM DMA, HDMA1–2, HDMA3–4, HDMA5 and GDMA. Returned arrays
+  and colours are copies; mutating them does not affect the core.
 - **Save states**: JSON object with `system: 'gb'` (DMG descriptor) or `'gbc'`
-  (CGB descriptor), `version: 3`, `format: 'polycore-gb-wasm'`, ROM size/hash,
-  frames/ticks and the core's PGB3 blob (`PGB1` magic, version 3) as base64
+  (CGB descriptor), `version: 5`, `format: 'polycore-gb-wasm'`, ROM size/hash,
+  frames/ticks and the core's PGB5 blob (`PGB1` magic, version 5) as base64
   `state`; `loadState` accepts both `gb` and `gbc` tags and restores the
-  framebuffer and pending audio immediately. Old v1/v2 envelopes (and v1/v2
-  blobs) are rejected before the core runs with `Game Boy save-state version
-  N is no longer supported (current version 3). The slot was left unchanged.`;
-  unknown JSON versions still report `Unsupported Game Boy save state
-  version: X`. The frontend marks such slots as incompatible in the shelf and
-  never treats a rejected slot as valid. Cartridge save RAM (including the
-  MBC3 RTC trailer) is exposed via `getSaveRam()`/`loadSaveRam()`.
+  framebuffer and pending audio immediately. The v5 blob also carries STOP
+  state, the SGB shade buffer, IR state and the round-9 mapper/camera state
+  (MBC7 EEPROM and latched sensor values, Camera registers/capture counters,
+  HuC1/HuC3/MMM01/TAMA5). Old v1–v4 envelopes (and v1–v4 blobs) are rejected
+  before the core runs with `Game Boy save-state version N is no longer
+  supported (current version 5). The slot was left unchanged.`; unknown JSON
+  versions still report `Unsupported Game Boy save state version: X`. The
+  frontend marks such slots as incompatible in the shelf (`isLegacyGbState`
+  covers v1–v4) and never treats a rejected slot as valid. Cartridge save RAM
+  (including the MBC3 RTC trailer) is exposed via `getSaveRam()`/
+  `loadSaveRam()`.
 - **Serial/link cable**: the constructor option `onSerialByte(sent, received)`
   forwards the core's serial callback; `sendByte(byte)` completes a waiting
   external-clock transfer from the host; `connectSerial(other)` couples two
   `GbAdapter`s bit-for-bit full duplex and throws on a missing/foreign/self
   peer; `disconnectSerial()` uncouples both sides. `destroy()` drops the peer
   reference. `serialLinked` reports the current coupling.
+- **Round 8/9 options and getters**: constructor option `sgb: true` enables
+  the SGB receiver via `_gb_set_sgb` (DMG-based; commands need a user-supplied
+  DMG boot ROM handshake; `bootRom` stays 256 bytes DMG / 2304 bytes CGB).
+  The camera callback is registered internally and receives the deterministic
+  128×112 level-0..3 mock image; `setAccelerometer(x, y)` sets raw MBC7 X/Y
+  for the next latch (neutral `$81D0`); `destroy()` removes the callback.
+  The debugger fields come from packed debug words [9]–[11] and the round-9
+  getters: SGB hardware/active (bit 0–2), rumble (bit 0), MBC1M (bit 3),
+  STOP state (bits 4–6), IR sender/receiver (bits 7–8), MBC7 (bit 9 and word
+  10), HuC1/HuC3 IR (word 10 bits 0–5), MMM01 mapped (bit 6), MBC7
+  latch/rumble/EWEN (bits 7, 8, 11), Camera regs/busy (bits 9–10) and sensor
+  X/Y (word 11 low/high 16 bits).
 - **Test ROM buttons**: the app's link panel offers quick-load buttons for
   the 12 round-7 GB/GBC test ROMs (`mbc5_large_test.gb`,
   `double_speed_test.gb`, `ppu_timing_test.gb`, `ppu_stat_test.gb`,
   `apu_quirks_test.gb`, `oam_dma_test.gb`, `hdma_gdma_test.gb`,
   `boot_state_test.gb`, `ppu_fifo_test.gb`, `oam_bug_test.gb`,
-  `lcd_glitch_test.gb`, `dma_bus_test.gb`); `gb-test.html` has buttons for
-  these and all earlier GB test ROMs. They fetch from `tests/roms/gb/`.
+  `lcd_glitch_test.gb`, `dma_bus_test.gb`). `gb-test.html` has buttons for
+  all GB/GBC test ROMs including the round-8/9 ROMs `sgb_test.gb`,
+  `rumble_test.gb`, `ir_test.gb`, `stop_test.gb`, `mbc1m_test.gb`,
+  `huc1_test.gb`, `huc3_test.gb`, `mmm01_test.gb`, `tama5_test.gb`,
+  `mbc7_test.gb` and `camera_test.gb`, plus a visible Rumble output toggle
+  (host vibration is only driven when the toggle is on). They fetch from
+  `tests/roms/gb/`.
 - **Lockstep helpers**: `runSlice(inputMask, cycles)` runs instructions for at
   most `cycles` T-cycles without framebuffer sync (audio is still drained);
   `runFrameLockstep(partner, mainMask, partnerMask, slice = 256)` runs a

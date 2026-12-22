@@ -6,6 +6,7 @@ import { GbAdapter, toGbButtons } from '../src/gb-adapter.js';
 import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
 import { base64ToBytes, bytesToBase64, fnv1a32, hashHex } from '../src/bytes.js';
+import createGbCore from '../../systems/gb/wasm/gb_core.mjs';
 
 const GB = findSystem('gb');
 const romUrl = (name) => new URL(`../../tests/roms/gb/${name}`, import.meta.url);
@@ -33,6 +34,17 @@ const ROMS = {
   oamBug: new Uint8Array(readFileSync(romUrl('oam_bug_test.gb'))),
   lcdGlitch: new Uint8Array(readFileSync(romUrl('lcd_glitch_test.gb'))),
   dmaBus: new Uint8Array(readFileSync(romUrl('dma_bus_test.gb'))),
+  sgb: new Uint8Array(readFileSync(romUrl('sgb_test.gb'))),
+  rumble: new Uint8Array(readFileSync(romUrl('rumble_test.gb'))),
+  ir: new Uint8Array(readFileSync(romUrl('ir_test.gb'))),
+  stop: new Uint8Array(readFileSync(romUrl('stop_test.gb'))),
+  mbc1m: new Uint8Array(readFileSync(romUrl('mbc1m_test.gb'))),
+  huc1: new Uint8Array(readFileSync(romUrl('huc1_test.gb'))),
+  huc3: new Uint8Array(readFileSync(romUrl('huc3_test.gb'))),
+  mmm01: new Uint8Array(readFileSync(romUrl('mmm01_test.gb'))),
+  tama5: new Uint8Array(readFileSync(romUrl('tama5_test.gb'))),
+  camera: new Uint8Array(readFileSync(romUrl('camera_test.gb'))),
+  mbc7: new Uint8Array(readFileSync(romUrl('mbc7_test.gb'))),
 };
 
 // Original test boot ROMs (same byte sequences as systems/gb/tests/test_system.cpp).
@@ -272,8 +284,8 @@ test('getGraphicsSnapshot reads live DMG PPU state, VRAM, OAM and palettes witho
   const gfx = core.getGraphicsSnapshot();
 
   assert.equal(gfx.kind, 'gb');
-  assert.equal(gfx.format, 'pgb3');
-  assert.equal(gfx.version, 3);
+  assert.equal(gfx.format, 'pgb5');
+  assert.equal(gfx.version, 5);
   assert.equal(gfx.cgb, false);
   assert.equal(gfx.system, 'gb');
   assert.equal(gfx.vram instanceof Uint8Array, true);
@@ -487,11 +499,11 @@ test('double speed ROM switches via KEY1/STOP, measures ~2x CPU rate and reports
   assert.ok(normal > 1200 && normal < 2200, `normal loop count ${normal}`);
   assert.ok(dual > normal * 1.7 && dual < normal * 2.3, `double loop count ${dual} vs ${normal}`);
 
-  // Double speed is part of the save-state blob (still PGB1 version 3).
+  // Double speed is part of the save-state blob (PGB1 version 5).
   const state = core.saveState();
   const blob = base64ToBytes(state.state);
   assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
-  assert.equal(blob[4], 3);
+  assert.equal(blob[4], 5);
   core.loadState(state);
   assert.equal(core.getDebugSnapshot().doubleSpeed, true);
 });
@@ -790,7 +802,7 @@ test('save state is plain JSON, round-trips through JSON and restores pixels, re
   const saved = core.saveState();
 
   assert.equal(saved.system, 'gb');
-  assert.equal(saved.version, 3);
+  assert.equal(saved.version, 5);
   assert.equal(saved.format, 'polycore-gb-wasm');
   assert.equal(saved.romSize, ROMS.dmg.length);
   assert.equal(saved.romHash, hashHex(fnv1a32(ROMS.dmg)));
@@ -1196,18 +1208,18 @@ test('MBC3 RTC: .sav trailer and host-time catch-up on load', () => {
 
 // ------------------------------------------------------------------ save-state v3 audio/frame
 
-test('save-state blob is PGB1 version 3 and old versions 1/2 are rejected', () => {
+test('save-state blob is PGB1 version 5 and old versions 1-4 are rejected', () => {
   const core = boot('dmg');
   const state = core.saveState();
   const blob = base64ToBytes(state.state);
   assert.equal(String.fromCharCode(blob[0], blob[1], blob[2], blob[3]), 'PGB1');
-  assert.equal(blob[4], 3);
-  for (const version of [1, 2]) {
+  assert.equal(blob[4], 5);
+  for (const version of [1, 2, 3, 4]) {
     const old = Uint8Array.from(blob);
     old[4] = version;
     assert.throws(
       () => core.loadState({ ...state, state: bytesToBase64(old) }),
-      new RegExp(`version ${version}.*current version 3`),
+      new RegExp(`version ${version}.*current version 5`),
     );
   }
   core.loadState(state); // current version still loads
@@ -1679,53 +1691,43 @@ test('getGraphicsSnapshot exposes KEY1, PPU pipeline, DMA, boot ROM and ROM info
   booted.destroy();
 });
 
-test('old GB save-state envelopes v1/v2 are rejected clearly and leave the core untouched', () => {
+test('old GB save-state envelopes v1-v4 are rejected clearly and leave the core untouched', () => {
   const core = boot('dmg');
   core.runFrame(0);
   core.runFrame(0);
   const state = core.saveState();
-  assert.equal(state.version, 3);
+  assert.equal(state.version, 5);
   const snapBefore = core.getDebugSnapshot();
   const fbBefore = Array.from(core.getFramebuffer());
 
-  // Slots from the round-4 adapter carry JSON/envelope version 1; version 2 is the intermediate format.
-  for (const version of [1, 2]) {
+  // Slots from earlier adapter rounds carry JSON/envelope versions 1-4.
+  for (const version of [1, 2, 3, 4]) {
     assert.throws(
       () => core.loadState({ ...state, version }),
-      new RegExp(`version ${version} is no longer supported.*current version 3`),
+      new RegExp(`version ${version} is no longer supported.*current version 5`),
     );
   }
-  // A v2 blob hidden behind the current envelope is rejected before the core runs.
-  const oldBlob = base64ToBytes(state.state);
-  oldBlob[4] = 2;
-  assert.throws(
-    () => core.loadState({ ...state, state: bytesToBase64(oldBlob) }),
-    /version 2 is no longer supported.*current version 3/,
-  );
+  // Old core blobs hidden behind the current envelope are rejected before the core runs.
+  for (const version of [1, 2, 3, 4]) {
+    const oldBlob = base64ToBytes(state.state);
+    oldBlob[4] = version;
+    assert.throws(
+      () => core.loadState({ ...state, state: bytesToBase64(oldBlob) }),
+      new RegExp(`version ${version} is no longer supported.*current version 5`),
+    );
+  }
 
   // Nothing changed: registers, framebuffer, running frame and the slot payload itself.
   assert.deepEqual(core.getDebugSnapshot(), snapBefore);
   assert.deepEqual(Array.from(core.getFramebuffer()), fbBefore);
-  assert.equal(core.getGraphicsSnapshot().format, 'pgb3');
-  assert.equal(state.version, 3);
+  assert.equal(core.getGraphicsSnapshot().format, 'pgb5');
+  assert.equal(state.version, 5);
   assert.equal(state.state, bytesToBase64(base64ToBytes(state.state)));
   assert.equal(core.runFrame(0).stopped, 'frame');
 
-  // The current v3 state still loads.
+  // The current v5 state still loads.
   core.loadState(state);
   assert.equal(core.getDebugSnapshot().frames, state.frames);
-});
-
-  // Continuing from the restored state is deterministic, including audio.
-  const r1 = dmg.runFrame(INPUT_BITS.B);
-  const audio1 = dmg.drainAudio();
-  const fb1 = Array.from(dmg.getFramebuffer());
-  dmg.loadState(state2);
-  const r2 = dmg.runFrame(INPUT_BITS.B);
-  const audio2 = dmg.drainAudio();
-  assert.deepEqual(r2, r1);
-  assert.deepEqual(audio2, audio1);
-  assert.deepEqual(Array.from(dmg.getFramebuffer()), fb1);
 });
 
 // ------------------------------------------------------------------ round 8 peripherals
@@ -2017,7 +2019,8 @@ test('round 8 MBC1M: hardened detection, serial ROM and raw debug flags', () => 
   assert.equal(runUntilSerial(core, serial, 'MBC1MOK', 10), 'MBC1MOK');
   assert.equal(core.readMemory(0xc010, 1)[0], 0x5a);
   assert.equal(core.readMemory(0x4800, 1)[0], 0x0f);
-  assert.deepEqual(core.getDebugSnapshot().mapper, { id: 'mbc1', name: 'MBC1' });
+  assert.deepEqual(core.getDebugSnapshot().mapper, { id: 'mbc1m', name: 'MBC1M' });
+  assert.equal(core.getDebugSnapshot().mbc1Multicart, true);
   core.destroy();
 
   const raw = rawLoadRom(ROMS.mbc1m);
@@ -2218,4 +2221,192 @@ test('round 9 Game Boy Camera: mock image callback, capture timing and rejection
   rawWasm._gb_set_camera_image_callback(raw, 0, 0);
   rawWasm.removeFunction(cameraFn);
   rawWasm._gb_destroy(raw);
+});
+
+// ------------------------------------------------------------------ round 8/9: adapter mappers, v5 state and debugger fields
+
+test('adapter reports MBC1M, HuC1, HuC3, MMM01, TAMA5, MBC7 and Camera mapper names', () => {
+  const cases = [
+    ['mbc1m', 'mbc1m', 'MBC1M'],
+    ['huc1', 'huc1', 'HuC1'],
+    ['huc3', 'huc3', 'HuC3'],
+    ['mmm01', 'mmm01', 'MMM01'],
+    ['tama5', 'tama5', 'TAMA5'],
+    ['mbc7', 'mbc7', 'MBC7'],
+    ['camera', 'camera', 'Game Boy Camera'],
+  ];
+  for (const [rom, id, name] of cases) {
+    const core = new GbAdapter({ system: GB, rom: ROMS[rom] });
+    const snap = core.getDebugSnapshot();
+    assert.deepEqual(snap.mapper, { id, name }, `${rom} mapper name`);
+    assert.equal(snap.mapper.name.startsWith('Unknown'), false);
+    if (rom === 'mbc1m') assert.equal(snap.mbc1Multicart, true);
+    const gfx = core.getGraphicsSnapshot();
+    assert.deepEqual(gfx.rom.mapper, { id, name });
+    core.destroy();
+  }
+});
+
+test('round 8 SGB via adapter: option, boot handshake and debugger fields (PAL set, attributes, MASK_EN)', () => {
+  const sgb = new GbAdapter({ system: GB, rom: ROMS.sgb, sgb: true, bootRom: makeSgbBoot() });
+  let done = false;
+  for (let i = 0; i < 25 && !done; i++) {
+    sgb.runFrame(0);
+    done = sgb.readMemory(0xc010, 1)[0] === 0x5a;
+  }
+  assert.equal(done, true);
+  sgb.runFrame(0);
+  const snap = sgb.getDebugSnapshot();
+  assert.deepEqual(snap.sgb, { hardware: true, active: true });
+  const gfx = sgb.getGraphicsSnapshot();
+  assert.equal(gfx.sgb.hardware, true);
+  assert.equal(gfx.sgb.active, true);
+  assert.equal(gfx.sgb.maskMode, 0);
+  assert.equal(gfx.sgb.commandCount, 9);
+  assert.equal(gfx.sgb.lastCommand, 0x17);
+  assert.equal(gfx.sgb.sound, 0x44332211);
+  assert.equal(gfx.sgb.palettes.length, 4);
+  assert.equal(gfx.sgb.palettes[0].length, 4);
+  assert.equal(gfx.sgb.palettes[0][1], 0x7c00);
+  assert.equal(gfx.sgb.palettes[0][2], 0x7fff);
+  assert.equal(gfx.sgb.palettes[0][3], 0x03e0);
+  assert.equal(gfx.sgb.palettes[1][0], 0x001f);
+  assert.equal(gfx.sgb.palettes[1][1], 0x03ff);
+  assert.equal(gfx.sgb.palettes[3][3], 0x03ff);
+  assert.equal(gfx.sgb.attributes.length, 20 * 18);
+  assert.equal(gfx.sgb.attributes[0], 0);
+  assert.equal(gfx.sgb.attributes[1], 1);
+  assert.equal(gfx.sgb.attributes[2], 2);
+  assert.equal(gfx.sgb.attributes[3], 3);
+  assert.equal(gfx.sgb.attributes[5 * 20 + 6], 3);
+  assert.equal(gfx.sgb.attributes[5 * 20 + 7], 0);
+  assert.equal(gfx.sgb.attributes[1 * 20 + 8], 3);
+  assert.equal(gfx.sgb.attributes[4 * 20 + 9], 1);
+  sgb.destroy();
+
+  // Without the option the SGB hardware stays off.
+  const plain = new GbAdapter({ system: GB, rom: ROMS.sgb });
+  assert.deepEqual(plain.getDebugSnapshot().sgb, { hardware: false, active: false });
+  plain.destroy();
+});
+
+test('round 8 rumble and IR port fields: MBC5 output, FF56 sender/receiver and save-state v5', () => {
+  const events = [];
+  const rumble = new GbAdapter({ system: GB, rom: ROMS.rumble, onSerialByte: (b) => events.push(b) });
+  assert.deepEqual(rumble.getDebugSnapshot().mapper, { id: 'mbc5', name: 'MBC5' });
+  assert.equal(rumble.getDebugSnapshot().header.rumble, true);
+  let sawOn = false;
+  for (let i = 0; i < 2000; i++) {
+    rumble.runSlice(0, 32);
+    if (rumble.getDebugSnapshot().rumbleActive) sawOn = true;
+    if (rumble.readMemory(0xc010, 1)[0] === 0x5a) break;
+  }
+  assert.equal(sawOn, true, 'MBC5 rumble output was on during the ROM');
+  assert.equal(rumble.getDebugSnapshot().rumbleActive, false);
+  const rumbleGfx = rumble.getGraphicsSnapshot();
+  assert.deepEqual(rumbleGfx.rumble, { active: false, mbc5: true, mbc7: false, header: true });
+  assert.equal(rumbleGfx.rom.rumbleActive, false);
+  rumble.destroy();
+
+  const cgb = new GbAdapter({ system: GB, rom: ROMS.cgb });
+  assert.deepEqual(cgb.getDebugSnapshot().ir, { ledOn: false, receivingLight: false });
+  const gfx = cgb.getGraphicsSnapshot();
+  assert.equal(gfx.ir.ledOn, false);
+  assert.equal(gfx.ir.receivingLight, false);
+  assert.deepEqual(gfx.ir.huc1, { mode: false, led: false, light: false });
+  assert.deepEqual(gfx.ir.huc3, { mode: false, led: false, light: false });
+  assert.equal(cgb.saveState().version, 5);
+  cgb.destroy();
+});
+
+test('round 9 MBC7 via adapter: sensor X/Y, rumble flag, EEPROM state and v5 save-state roundtrip', () => {
+  const core = new GbAdapter({ system: GB, rom: ROMS.mbc7 });
+  assert.deepEqual(core.getDebugSnapshot().mapper, { id: 'mbc7', name: 'MBC7' });
+  core.setAccelerometer(0x1234, 0xabcd);
+  let done = false;
+  for (let i = 0; i < 10 && !done; i++) {
+    core.runFrame(0);
+    done = core.readMemory(0xc010, 1)[0] === 0x5a;
+  }
+  assert.equal(done, true);
+  assert.deepEqual([...core.readMemory(0xc000, 6)], [0x34, 0x12, 0xcd, 0xab, 0xca, 0xfe]);
+  const snap = core.getDebugSnapshot();
+  assert.deepEqual(snap.mbc7, {
+    present: true,
+    latched: true,
+    rumble: false,
+    eepromEwen: true,
+    accelX: 0x1234,
+    accelY: 0xabcd,
+  });
+  const gfx = core.getGraphicsSnapshot();
+  assert.equal(gfx.mbc7.present, true);
+  assert.equal(gfx.mbc7.latched, true);
+  assert.equal(gfx.mbc7.rumble, false);
+  assert.equal(gfx.mbc7.eepromEwen, true);
+  assert.equal(gfx.mbc7.eepromSize, 256);
+  assert.equal(gfx.mbc7.eeprom.length, 256);
+  assert.equal(gfx.mbc7.eeprom[10], 0xfe);
+  assert.equal(gfx.mbc7.eeprom[11], 0xca);
+  assert.equal(gfx.mbc7.accelX, 0x1234);
+  assert.equal(gfx.mbc7.accelY, 0xabcd);
+  assert.deepEqual(gfx.rumble, { active: false, mbc5: false, mbc7: false, header: true });
+  assert.equal(gfx.camera.present, false);
+
+  // Save-state v5 restores the latched sensor values and the EEPROM contents.
+  const state = core.saveState();
+  assert.equal(state.version, 5);
+  assert.equal(base64ToBytes(state.state)[4], 5);
+  core.runFrame(0);
+  const restored = new GbAdapter({ system: GB, rom: ROMS.mbc7 });
+  restored.loadState(state);
+  const rsnap = restored.getDebugSnapshot();
+  assert.equal(rsnap.mbc7.latched, true);
+  assert.equal(rsnap.mbc7.eepromEwen, true);
+  assert.equal(rsnap.mbc7.accelX, 0x1234);
+  assert.equal(rsnap.mbc7.accelY, 0xabcd);
+  const rgfx = restored.getGraphicsSnapshot();
+  assert.equal(rgfx.mbc7.eeprom[10], 0xfe);
+  assert.equal(rgfx.mbc7.eeprom[11], 0xca);
+  restored.destroy();
+  core.destroy();
+});
+
+test('round 9 Camera via adapter: capture status, registers, mock image and mapper name', () => {
+  const cam = new GbAdapter({ system: GB, rom: ROMS.camera });
+  assert.deepEqual(cam.getDebugSnapshot().mapper, { id: 'camera', name: 'Game Boy Camera' });
+  let done = false;
+  for (let i = 0; i < 14 && !done; i++) {
+    cam.runFrame(0);
+    done = cam.readMemory(0xc010, 1)[0] === 0x5a;
+  }
+  assert.equal(done, true);
+  const snap = cam.getDebugSnapshot();
+  assert.equal(snap.camera.busy, false);
+  assert.equal(snap.camera.regsSelected, false);
+  const gfx = cam.getGraphicsSnapshot();
+  assert.equal(gfx.camera.present, true);
+  assert.equal(gfx.camera.busy, false);
+  assert.equal(gfx.camera.regsSelected, false);
+  assert.equal(gfx.camera.total, 32446);
+  assert.equal(gfx.camera.remaining, 0);
+  assert.equal(gfx.camera.rejections, 0);
+  assert.equal(gfx.camera.lastRejected, 0);
+  assert.equal(gfx.camera.registers.length, 0x36);
+  assert.equal(gfx.camera.registers[0], 0x03);
+  assert.equal(gfx.camera.registers[1], 0x80);
+  assert.equal(gfx.camera.imageWidth, 128);
+  assert.equal(gfx.camera.imageHeight, 112);
+  assert.equal(gfx.camera.image instanceof Uint8Array, true);
+  assert.equal(gfx.camera.image.length, 128 * 112);
+  // Deterministic mock block pattern: ((x/16) + (y/16)) & 3.
+  assert.equal(gfx.camera.image[0], 0);
+  assert.equal(gfx.camera.image[16], 1);
+  assert.equal(gfx.camera.image[16 * 128], 1);
+  assert.equal(gfx.camera.image[16 * 128 + 16], 2);
+  assert.equal(gfx.camera.image[48 * 128 + 48], 2);
+  // Returned image is a copy.
+  gfx.camera.image.fill(3);
+  assert.equal(cam.getGraphicsSnapshot().camera.image[0], 0);
+  cam.destroy();
 });

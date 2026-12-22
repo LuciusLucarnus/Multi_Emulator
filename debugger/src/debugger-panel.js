@@ -46,6 +46,7 @@ import {
   gbAudioRows,
   gbPpuTimingRows,
   gbSystemRows,
+  gbCameraPixels,
   GB_TILEMAP_WIDTH,
   GB_TILEMAP_HEIGHT,
   GB_PATTERN_SIZE,
@@ -251,8 +252,12 @@ const TEMPLATE = `
         <p class="dbg-hint">NR52, active channels, NR50 master volume and NR51 panning, read from the APU state without side effects.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gb-pane="system" role="tabpanel" hidden>
-        <div class="dbg-lcd" data-dbg-gb-system role="table" aria-label="Game Boy ROM info, KEY1, DMA and boot ROM status"></div>
-        <p class="dbg-hint">ROM info (mapper, rumble), KEY1 double speed, boot ROM (FF50) and OAM/HDMA/GDMA registers, parsed read-only from the core state.</p>
+        <div class="dbg-lcd" data-dbg-gb-system role="table" aria-label="Game Boy system status: mapper, rumble, SGB, IR, MBC7, Camera, KEY1, DMA and boot ROM"></div>
+        <div class="dbg-camera-preview" data-dbg-gb-camera-wrap hidden>
+          <canvas class="dbg-camera-canvas" data-dbg-gb-camera width="128" height="112" aria-label="Game Boy Camera mock image (128x112, 4 levels)"></canvas>
+          <span class="dbg-meta">Game Boy Camera mock image · 128&#215;112 · 4 levels</span>
+        </div>
+        <p class="dbg-hint">ROM info (mapper, rumble), KEY1 double speed, boot ROM (FF50), OAM/HDMA/GDMA registers, plus SGB status (PAL set, attributes, MASK_EN), the GBC IR port (FF56), MBC7 sensor/EEPROM and the Camera capture/registers/mock image, read from the debug words and core getters.</p>
       </div>
 
       <div class="dbg-tabs dbg-sms-tabs" data-dbg-sms-tabs role="tablist" aria-label="Master System / Game Gear views" hidden>
@@ -455,6 +460,8 @@ export class DebuggerPanel {
       gbSerial: q('[data-dbg-gb-serial]'),
       gbAudio: q('[data-dbg-gb-audio]'),
       gbSystem: q('[data-dbg-gb-system]'),
+      gbCamera: q('[data-dbg-gb-camera]'),
+      gbCameraWrap: q('[data-dbg-gb-camera-wrap]'),
       smsTabs: q('[data-dbg-sms-tabs]'),
       smsTabsList: [...this.root.querySelectorAll('[data-dbg-sms-tab]')],
       smsPanes: [...this.root.querySelectorAll('[data-dbg-sms-pane]')],
@@ -1135,6 +1142,20 @@ export class DebuggerPanel {
   _renderGbSystem(gfx) {
     if (!this.els.gbSystem) return;
     this.els.gbSystem.innerHTML = gbSystemRows(gfx).map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${name}</span><span class="dbg-lcd-value">${value}</span><span class="dbg-lcd-desc">${desc}</span></div>`).join('');
+    const cam = gfx && gfx.camera;
+    const image = cam && cam.present ? cam.image : null;
+    if (this.els.gbCameraWrap) this.els.gbCameraWrap.hidden = !image;
+    const canvas = this.els.gbCamera;
+    if (image && canvas && typeof canvas.getContext === 'function') {
+      const ctx = canvas.getContext('2d');
+      if (ctx && typeof ctx.createImageData === 'function') {
+        const width = canvas.width || 128;
+        const height = canvas.height || 112;
+        const img = ctx.createImageData(width, height);
+        img.data.set(gbCameraPixels(image, width, height));
+        ctx.putImageData(img, 0, 0);
+      }
+    }
   }
 
   _renderPatterns(gfx) {

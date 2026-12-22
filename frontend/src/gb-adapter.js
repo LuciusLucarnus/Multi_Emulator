@@ -31,14 +31,19 @@
 //   - Hardware: option `hardware: 'auto' | 'dmg' | 'cgb'` (auto = CGB for
 //     CGB-capable cartridges, else DMG). DMG cartridges on CGB hardware run
 //     in DMG compatibility colour mode (BGP/OBP index CGB palette RAM).
-//   - Save states: the core's PGB3 blob (version 3: CPU, PPU incl. framebuffer,
-//     APU incl. pending audio samples, WRAM/VRAM/OAM, HRAM, timer, joypad,
-//     serial shifter/timer/SC/SB, cartridge RAM/RTC) is base64-encoded in a
-//     JSON object (version 3) together with frames/ticks. Old slots (JSON
-//     version 1/2 or core blob version 1/2) are rejected with a clear error
-//     before the core is touched; breakpoints are owned by the frontend and
-//     stay untouched. After loadState() the picture and audio queue are
-//     immediately restored.
+//   - Super Game Boy: option `sgb: true` enables the SGB receiver (DMG-based;
+//     commands need a user-supplied DMG boot ROM handshake). Cartridge camera
+//     captures receive a deterministic 128x112 mock image (4 levels) through
+//     the core's camera callback, kept for the debugger.
+//   - Save states: the core's PGB1 blob (version 5: CPU incl. STOP state, PPU
+//     incl. framebuffer and SGB shade buffer, APU incl. pending audio samples,
+//     WRAM/VRAM/OAM, HRAM, timer, joypad, serial shifter/timer/SC/SB, SGB and
+//     IR state, cartridge RAM/RTC plus MBC7/HuC1/HuC3/MMM01/TAMA5/Camera state)
+//     is base64-encoded in a JSON object (version 5) together with frames/ticks.
+//     Old slots (JSON version 1-4 or core blob version 1-4) are rejected with a
+//     clear error before the core is touched; breakpoints are owned by the
+//     frontend and stay untouched. After loadState() the picture and audio
+//     queue are immediately restored.
 //   - Save RAM: getSaveRam()/loadSaveRam() expose the battery save image:
 //     cartridge RAM plus a 16-byte MBC3 RTC trailer ("RTC1") for RTC carts.
 //   - Serial link: option `onSerialByte(sent, received)` receives every
@@ -54,7 +59,9 @@
 //     the C API and returns the 8-bit layout (A,B,C,D,E,F,H,L + PC/SP, pairs
 //     BC/DE/HL, flags Z/N/H/C; the panel shows Z/N/H/C and the DMG/CGB mode)
 //     plus extras: IME, EI pending, HALT/HALT bug, locked, CGB mode, double
-//     speed, PPU position, mapper, effective hardware (CGB / DMG compatibility),
+//     speed, PPU position, mapper (incl. MBC1M and the round-9 mappers), SGB,
+//     rumble, GBC IR port (FF56), STOP state, MBC7 sensor/EEPROM, Camera and
+//     HuC1/HuC3/MMM01 flags, effective hardware (CGB / DMG compatibility),
 //     boot ROM mapping and cartridge header summary. readMemory() uses the bus
 //     read (same access as the CPU, no write side effects).
 //   - Disassembler: own SM83 decoder in gb-disasm.js (all base + CB opcodes,
@@ -101,6 +108,12 @@ const GB_MAPPERS = [
   { id: 'mbc5', name: 'MBC5' },
   { id: 'mbc2', name: 'MBC2' },
   { id: 'unsupported', name: 'Unsupported' },
+  { id: 'mbc7', name: 'MBC7' },
+  { id: 'huc1', name: 'HuC1' },
+  { id: 'huc3', name: 'HuC3' },
+  { id: 'mmm01', name: 'MMM01' },
+  { id: 'tama5', name: 'TAMA5' },
+  { id: 'camera', name: 'Game Boy Camera' },
 ];
 
 const GB_HARDWARE_MODES = { auto: 0, dmg: 1, cgb: 2 };
@@ -119,7 +132,7 @@ export class GbAdapter {
   static coreInfo = Object.freeze({
     id: 'gb',
     name: 'Game Boy / Color',
-    description: 'Real Game Boy / Game Boy Color core (SM83 CPU, PPU, APU, MBC1/MBC2/MBC3/MBC5, boot ROM support) from systems/gb/, compiled to WebAssembly.',
+    description: 'Real Game Boy / Game Boy Color core (SM83 CPU, PPU, APU, MBC1/MBC2/MBC3/MBC5/MBC7/HuC1/HuC3/MMM01/TAMA5/Camera, SGB, IR, boot ROM support) from systems/gb/, compiled to WebAssembly.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,
@@ -135,9 +148,10 @@ export class GbAdapter {
   /**
    * @param {{ system: object, rom?: Uint8Array|null, audio?: boolean,
    *           bootRom?: Uint8Array|null, hardware?: 'auto'|'dmg'|'cgb',
+   *           sgb?: boolean,
    *           onSerialByte?: ((sent: number, received: number) => void)|null }} options
    */
-  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', onSerialByte = null } = {}) {
+  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', sgb = false, onSerialByte = null } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('GbAdapter needs a system descriptor');
     const hardwareMode = GB_HARDWARE_MODES[hardware];
     if (hardwareMode === undefined) {
@@ -156,16 +170,24 @@ export class GbAdapter {
     this.romHash = '';
     this.bootRom = null;
     this.hardware = hardware;
+    this.sgb = sgb === true;
     this.onSerialByte = typeof onSerialByte === 'function' ? onSerialByte : null;
     this._serialCallback = null;
     this._serialCallbackPtr = 0;
     this._serialPeer = null;
+    this._cameraCallback = null;
+    this._cameraCallbackPtr = 0;
+    this._cameraImage = null;
     this.core = 0;
     this.w = wasm;
     if (!rom) throw new Error('GB core needs a ROM image (.gb/.gbc)');
     this.core = wasm._gb_create() >>> 0;
     if (!this.core) throw new Error('GB core could not be created');
     try {
+      // SGB hardware is DMG-based; an explicit hardware mode below overrides it.
+      if (this.sgb && !wasm._gb_set_sgb(this.core, 1)) {
+        throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the SGB mode');
+      }
       if (hardwareMode !== 0 && !wasm._gb_set_hardware_mode(this.core, hardwareMode)) {
         throw new Error(wasm.UTF8ToString(wasm._gb_last_error(this.core)) || 'GB core rejected the hardware mode');
       }
@@ -176,12 +198,27 @@ export class GbAdapter {
         this._serialCallbackPtr = wasm.addFunction(this._serialCallback, 'viii');
         wasm._gb_set_serial_callback(this.core, 0, this._serialCallbackPtr);
       }
+      // Game Boy Camera mock: fill 128x112 pixel levels (0..3) with the same
+      // deterministic block pattern as the core's default mock image.
+      this._cameraCallback = (user, ptr, width, height) => {
+        const heap = this.w.HEAPU8;
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) heap[ptr + y * width + x] = ((x >> 4) + (y >> 4)) & 3;
+        }
+        this._cameraImage = heap.slice(ptr, ptr + width * height);
+      };
+      this._cameraCallbackPtr = wasm.addFunction(this._cameraCallback, 'viiii');
+      wasm._gb_set_camera_image_callback(this.core, 0, this._cameraCallbackPtr);
       if (bootRom !== null && bootRom !== undefined) this._applyBootRom(bootRom);
       this.loadROM(rom);
     } catch (err) {
       if (this._serialCallbackPtr) {
         wasm.removeFunction(this._serialCallbackPtr);
         this._serialCallbackPtr = 0;
+      }
+      if (this._cameraCallbackPtr) {
+        wasm.removeFunction(this._cameraCallbackPtr);
+        this._cameraCallbackPtr = 0;
       }
       wasm._gb_destroy(this.core);
       this.core = 0;
@@ -248,6 +285,12 @@ export class GbAdapter {
       this._serialCallbackPtr = 0;
       this._serialCallback = null;
     }
+    if (this._cameraCallbackPtr) {
+      this.w.removeFunction(this._cameraCallbackPtr);
+      this._cameraCallbackPtr = 0;
+      this._cameraCallback = null;
+    }
+    this._cameraImage = null;
   }
 
   // --- serial link host interface -------------------------------------------
@@ -564,7 +607,7 @@ export class GbAdapter {
 
   // --- save states -----------------------------------------------------------
 
-  /** Raw PGB3 save-state blob straight from the core (read-only snapshot). */
+  /** Raw PGB1 v5 save-state blob straight from the core (read-only snapshot). */
   _readStateBlob() {
     const w = this.w;
     const core = this.core;
@@ -602,7 +645,7 @@ export class GbAdapter {
       throw new Error('Game Boy save state is incomplete');
     }
     if (state.version !== undefined && state.version !== GB_STATE_VERSION) {
-      if (state.version === 1 || state.version === 2) {
+      if (state.version >= 1 && state.version <= 4) {
         throw new Error(`Game Boy save-state version ${state.version} is no longer supported (current version ${GB_STATE_VERSION}). The slot was left unchanged.`);
       }
       throw new Error(`Unsupported Game Boy save state version: ${state.version}`);
@@ -614,11 +657,11 @@ export class GbAdapter {
       throw new Error('Game Boy save state has invalid data');
     }
     if (bytes.length === 0) throw new Error('Game Boy save state is incomplete');
-    // Reject old core blobs (versions 1/2) before touching the core so an
+    // Reject old core blobs (versions 1-4) before touching the core so an
     // incompatible slot cannot change or corrupt the running machine.
     if (bytes.length >= 8 && pgbU32(bytes, 0) === PGB_MAGIC) {
       const blobVersion = pgbU32(bytes, 4);
-      if (blobVersion === 1 || blobVersion === 2) {
+      if (blobVersion >= 1 && blobVersion <= 4) {
         throw new Error(`Game Boy save-state version ${blobVersion} is no longer supported (current version ${GB_STATE_VERSION}). The slot was left unchanged.`);
       }
     }
@@ -689,6 +732,12 @@ export class GbAdapter {
 
   // --- debugger --------------------------------------------------------------
 
+  /** Set the raw MBC7 accelerometer X/Y values used on the next latch (neutral $81D0). */
+  setAccelerometer(x, y) {
+    if (!this.core) throw new Error('GB core is destroyed');
+    this.w._gb_set_mbc7_accel(this.core, x & 0xffff, y & 0xffff);
+  }
+
   getMemorySize() {
     return GB_ADAPTER_MEMORY_SIZE;
   }
@@ -747,6 +796,9 @@ export class GbAdapter {
     const ppuWord = d[ptr + 4] >>> 0;
     const mapperId = d[ptr + 5] >>> 0;
     const header = d[ptr + 8] >>> 0;
+    const flags = d[ptr + 9] >>> 0;
+    const flags2 = d[ptr + 10] >>> 0;
+    const accel = d[ptr + 11] >>> 0;
 
     const a = w0 & 0xff;
     const f = (w0 >>> 8) & 0xff;
@@ -759,7 +811,18 @@ export class GbAdapter {
     const sp = w2 & 0xffff;
     const pc = (w2 >>> 16) & 0xffff;
     const locked = (status & 0x10) !== 0;
-    const mapper = GB_MAPPERS[mapperId] || { id: `unknown-${mapperId}`, name: `Unknown (${mapperId})` };
+    const mbc1Multicart = (flags & 0x08) !== 0;
+    let mapper = GB_MAPPERS[mapperId] || { id: `unknown-${mapperId}`, name: `Unknown (${mapperId})` };
+    if (mapperId === 1 && mbc1Multicart) mapper = { id: 'mbc1m', name: 'MBC1M' };
+    const headerInfo = {
+      cgbFlag: header & 0xff,
+      cartType: (header >>> 8) & 0xff,
+      battery: (header & (1 << 16)) !== 0,
+      rtc: (header & (1 << 17)) !== 0,
+      rumble: (header & (1 << 18)) !== 0,
+      romBanks: d[ptr + 6] >>> 0,
+      ramSize: d[ptr + 7] >>> 0,
+    };
 
     return {
       core: 'gb',
@@ -800,32 +863,66 @@ export class GbAdapter {
         dot: (ppuWord >>> 16) & 0x1ff,
         lcdOn: (status & 0x80) !== 0,
       },
-      header: {
-        cgbFlag: header & 0xff,
-        cartType: (header >>> 8) & 0xff,
-        battery: (header & (1 << 16)) !== 0,
-        rtc: (header & (1 << 17)) !== 0,
-        rumble: (header & (1 << 18)) !== 0,
-        romBanks: d[ptr + 6] >>> 0,
-        ramSize: d[ptr + 7] >>> 0,
+      header: headerInfo,
+      // Round 8/9 debug words [9], [10], [11] (see gb_adapter.hpp).
+      mbc1Multicart,
+      sgb: {
+        hardware: (flags & 0x02) !== 0,
+        active: (flags & 0x04) !== 0,
+      },
+      stop: {
+        speedSwitchWait: (flags & 0x10) !== 0,
+        lowPowerHalt: (flags & 0x20) !== 0,
+        speedSwitchPending: (flags & 0x40) !== 0,
+      },
+      rumbleActive: (flags & 0x01) !== 0,
+      ir: {
+        ledOn: (flags & 0x80) !== 0,
+        receivingLight: (flags & 0x100) !== 0,
+      },
+      huc1: {
+        irMode: (flags2 & 0x01) !== 0,
+        led: (flags2 & 0x02) !== 0,
+        light: (flags2 & 0x04) !== 0,
+      },
+      huc3: {
+        irMode: (flags2 & 0x08) !== 0,
+        led: (flags2 & 0x10) !== 0,
+        light: (flags2 & 0x20) !== 0,
+      },
+      mmm01: { mapped: (flags2 & 0x40) !== 0 },
+      mbc7: {
+        present: mapperId === 6,
+        latched: (flags2 & 0x80) !== 0,
+        rumble: (flags2 & 0x100) !== 0,
+        eepromEwen: (flags2 & 0x800) !== 0,
+        accelX: accel & 0xffff,
+        accelY: (accel >>> 16) & 0xffff,
+      },
+      camera: {
+        regsSelected: (flags2 & 0x200) !== 0,
+        busy: (flags2 & 0x400) !== 0,
       },
     };
   }
 
   /**
    * Live debugger snapshot read without side effects. The WASM C API only
-   * exposes packed debug words, so this peeks at the core's existing PGB3
+   * exposes packed debug words, so this peeks at the core's existing PGB1 v5
    * state blob (`gb_save_state`, which serializes without changing machine
    * state) and reads the PPU block (VRAM both banks, OAM, palette RAM, DMG
-   * shades, LCD registers), the APU registers/channels and the serial block.
-   * No core code is changed and no registers are read through the bus.
+   * shades, LCD registers), the APU registers/channels, the serial block and
+   * the Camera registers. SGB, IR, MBC7 and Camera status come from the
+   * round-8/9 debug words and getters.
    */
   getGraphicsSnapshot() {
-    const gfx = parsePgb3Graphics(this._readStateBlob());
+    const gfx = parsePgb5Graphics(this._readStateBlob());
     // The PPU state is authoritative: a CGB ROM loaded under the 'gb' descriptor is still CGB.
     gfx.system = gfx.cgb ? 'gbc' : 'gb';
     gfx.serial.linked = this._serialPeer !== null;
     const snap = this.getDebugSnapshot();
+    const w = this.w;
+    const core = this.core;
     gfx.rom = {
       mapper: snap.mapper,
       cartType: snap.header.cartType,
@@ -835,37 +932,115 @@ export class GbAdapter {
       rumble: snap.header.rumble,
       romBanks: snap.header.romBanks,
       ramSize: snap.header.ramSize,
-      // MBC5 RAM-bank register bit 3 drives the rumble motor on rumble carts.
-      rumbleActive: !!snap.header.rumble && snap.mapper.id === 'mbc5' && ((gfx.cart?.ramBank ?? 0) & 0x08) !== 0,
+      mbc1Multicart: snap.mbc1Multicart,
+      // Motor output (MBC5 RAM-bank bit 3 or MBC7 bit 3) from debug word [9].
+      rumbleActive: snap.rumbleActive,
+    };
+
+    // Super Game Boy: PAL set (4 x 4 BGR555), 20 x 18 tile attributes, MASK_EN.
+    const palettes = [];
+    for (let p = 0; p < 4; p++) {
+      const colors = [];
+      for (let c = 0; c < 4; c++) colors.push(w._gb_sgb_palette(core, p, c) & 0x7fff);
+      palettes.push(colors);
+    }
+    const attributes = new Uint8Array(20 * 18);
+    for (let ty = 0; ty < 18; ty++) {
+      for (let tx = 0; tx < 20; tx++) attributes[ty * 20 + tx] = w._gb_sgb_attribute(core, tx, ty) & 3;
+    }
+    gfx.sgb = {
+      hardware: snap.sgb.hardware,
+      active: snap.sgb.active,
+      maskMode: w._gb_sgb_mask_mode(core) & 3,
+      commandCount: w._gb_sgb_command_count(core) >>> 0,
+      lastCommand: w._gb_sgb_last_command(core) & 0xff,
+      sound: w._gb_sgb_sound(core) >>> 0,
+      palettes,
+      attributes,
+    };
+
+    gfx.rumble = {
+      active: snap.rumbleActive,
+      mbc5: snap.mapper.id === 'mbc5',
+      mbc7: snap.mbc7.rumble,
+      header: snap.header.rumble,
+    };
+
+    gfx.ir = {
+      ledOn: snap.ir.ledOn,
+      receivingLight: snap.ir.receivingLight,
+      huc1: {
+        mode: w._gb_huc1_ir_mode(core) !== 0,
+        led: w._gb_huc1_ir_led(core) !== 0,
+        light: w._gb_huc1_ir_light(core) !== 0,
+      },
+      huc3: {
+        mode: w._gb_huc3_ir_mode(core) !== 0,
+        led: w._gb_huc3_ir_led(core) !== 0,
+        light: w._gb_huc3_ir_light(core) !== 0,
+      },
+    };
+
+    const eepromSize = w._gb_mbc7_eeprom_size(core) >>> 0;
+    const eeprom = new Uint8Array(eepromSize);
+    for (let i = 0; i < eepromSize; i++) eeprom[i] = w._gb_mbc7_eeprom_byte(core, i) & 0xff;
+    gfx.mbc7 = {
+      present: snap.mbc7.present,
+      latched: snap.mbc7.latched,
+      rumble: snap.mbc7.rumble,
+      eepromEwen: snap.mbc7.eepromEwen,
+      eepromSize,
+      eeprom,
+      accelX: snap.mbc7.accelX,
+      accelY: snap.mbc7.accelY,
+    };
+
+    gfx.camera = {
+      present: snap.mapper.id === 'camera',
+      regsSelected: snap.camera.regsSelected,
+      busy: w._gb_camera_active(core) !== 0,
+      remaining: w._gb_camera_remaining(core) >>> 0,
+      total: w._gb_camera_total(core) >>> 0,
+      rejections: w._gb_camera_rejections(core) >>> 0,
+      lastRejected: w._gb_camera_last_rejected(core) & 0xff,
+      registers: gfx.camera.regs,
+      latched: gfx.camera.latched,
+      image: this._cameraImage ? this._cameraImage.slice() : null,
+      imageWidth: 128,
+      imageHeight: 112,
     };
     return gfx;
   }
 }
 
-// PGB3 layout (systems/gb/src/gameboy.cpp, version 3): 16-byte header,
-// cartridge block (8 bytes + RAM vector + 11 bytes RTC), 17-byte CPU block,
-// PPU block (PPU::serialize, incl. round-7 FIFO/fetcher state), APU block
-// (fixed part + pending samples vector), 7-byte timer, 6-byte serial block,
-// 3-byte joypad, then WRAM/HRAM/system/DMA state and the checksum.
+// PGB1 v5 layout (systems/gb/src/gameboy.cpp, version 5): 16-byte header,
+// cartridge block (15 bytes + RAM vector + 11 bytes RTC + 781 bytes round-9
+// mapper state), 20-byte CPU block, PPU block (PPU::serialize, incl. round-7
+// FIFO/fetcher state and the round-8 2-bit SGB shade buffer), APU block (fixed
+// part + pending samples vector), 7-byte timer, 6-byte serial block, 4-byte
+// joypad (incl. wake_edge), then WRAM/HRAM/system/DMA/round-8 state and the
+// checksum.
 const PGB_MAGIC = 0x31424750; // "PGB1"
-const GB_STATE_VERSION = 3;
-const PGB3_PPU_BASE = 56; // 16 header + 23 cart + 17 CPU; + cartridge RAM size
-const PGB3_PPU_SIZE = 109186; // serialized PPU fields + VRAM/OAM/palette/framebuffer/DMG colours
+const GB_STATE_VERSION = 5;
+const PGB5_PPU_BASE = 847; // 16 header + 811 cart + 20 CPU; + cartridge RAM size
+const PGB5_PPU_SIZE = 132226; // serialized PPU fields + VRAM/OAM/palette/framebuffer/SGB shades/DMG colours
+// Game Boy Camera registers/capture in the cartridge block (round 9).
+const PGB5_CAMERA_REGS = 704; // cam_regs[0x36], cam_latched[0x36], busy, paused, remaining, total, rejections, lastRejected
 // PPU block offsets (relative to PPU base): 16 header bytes (cgb, compat,
 // 14 registers), timing words, OAM scan/latches, round-5 mode 3 state and the
 // round-7 pixel FIFOs, fetcher latches and LCD quirk counters.
-const PGB3_PPU_VRAM = 338;
-const PGB3_PPU_OAM = PGB3_PPU_VRAM + 0x4000;
-const PGB3_PPU_BG_CRAM = PGB3_PPU_OAM + 0xa0;
-const PGB3_PPU_OBJ_CRAM = PGB3_PPU_BG_CRAM + 0x40;
-const PGB3_PPU_DMG_COLORS = PGB3_PPU_OBJ_CRAM + 0x40 + 160 * 144 * 4;
-const PGB3_APU_SIZE = 202; // fixed part before the pending samples
-const PGB3_APU_SAMPLES = 198; // offset of the u32 sample count inside the APU block
-const PGB3_APU_NR = 3; // offset of nr_[0x20] (FF10..FF2F)
-const PGB3_APU_CH_ON = [72, 105, 138, 154]; // CH1..CH4 .on offsets (round 6 APU layout)
-const PGB3_TIMER_SIZE = 7; // counter u16, tima, tma, tac, overflow_delay, prev_signal
-const PGB3_SERIAL_SIZE = 6; // sb, sc, bits_left, shift_out, timer i16
-const PGB3_JOYPAD_SIZE = 3; // select, buttons, line_low
+const PGB5_PPU_VRAM = 338;
+const PGB5_PPU_OAM = PGB5_PPU_VRAM + 0x4000;
+const PGB5_PPU_BG_CRAM = PGB5_PPU_OAM + 0xa0;
+const PGB5_PPU_OBJ_CRAM = PGB5_PPU_BG_CRAM + 0x40;
+const PGB5_PPU_DMG_COLORS = PGB5_PPU_OBJ_CRAM + 0x40 + 160 * 144 * 4 + 160 * 144;
+const PGB5_APU_SIZE = 202; // fixed part before the pending samples
+const PGB5_APU_SAMPLES = 198; // offset of the u32 sample count inside the APU block
+const PGB5_APU_NR = 3; // offset of nr_[0x20] (FF10..FF2F)
+const PGB5_APU_CH_ON = [72, 105, 138, 154]; // CH1..CH4 .on offsets (round 6 APU layout)
+const PGB5_TIMER_SIZE = 7; // counter u16, tima, tma, tac, overflow_delay, prev_signal
+const PGB5_SERIAL_SIZE = 6; // sb, sc, bits_left, shift_out, timer i16
+const PGB5_JOYPAD_SIZE = 4; // select, buttons, line_low, wake_edge (round 8)
 
 function pgbU16(bytes, offset) {
   return (bytes[offset] | (bytes[offset + 1] << 8)) & 0xffff;
@@ -884,19 +1059,19 @@ function pgbI32(bytes, offset) {
   return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) | 0;
 }
 
-/** Parse the PPU, APU/audio, serial and DMA/boot blocks of a PGB3 blob. */
-export function parsePgb3Graphics(bytes) {
-  if (!(bytes instanceof Uint8Array)) throw new TypeError('PGB3 state must be a Uint8Array');
-  if (bytes.length < 24) throw new Error('PGB3 state is too small');
+/** Parse the PPU, APU/audio, serial and DMA/boot blocks of a PGB5 blob. */
+export function parsePgb5Graphics(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError('PGB5 state must be a Uint8Array');
+  if (bytes.length < 24) throw new Error('PGB5 state is too small');
   if (pgbU32(bytes, 0) !== PGB_MAGIC) throw new Error('not a PolyCore GB save state');
   const version = pgbU32(bytes, 4);
   if (version !== GB_STATE_VERSION) {
     throw new Error(`unsupported GB save-state version ${version} (current version ${GB_STATE_VERSION})`);
   }
   const ramSize = pgbU32(bytes, 12);
-  const base = PGB3_PPU_BASE + ramSize;
-  const ppuEnd = base + PGB3_PPU_SIZE;
-  if (bytes.length < ppuEnd) throw new Error('PGB3 state is truncated');
+  const base = PGB5_PPU_BASE + ramSize;
+  const ppuEnd = base + PGB5_PPU_SIZE;
+  if (bytes.length < ppuEnd) throw new Error('PGB5 state is truncated');
 
   const cgb = bytes[base] !== 0;
   const compat = bytes[base + 1] !== 0;
@@ -933,7 +1108,7 @@ export function parsePgb3Graphics(bytes) {
   };
   const dmgColors = [];
   for (let i = 0; i < 4; i++) {
-    const value = pgbU32(bytes, base + PGB3_PPU_DMG_COLORS + i * 4);
+    const value = pgbU32(bytes, base + PGB5_PPU_DMG_COLORS + i * 4);
     dmgColors.push([(value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
   }
 
@@ -970,7 +1145,7 @@ export function parsePgb3Graphics(bytes) {
   };
 
   // Salvage-able cartridge registers (the RAM bank register also carries the
-  // MBC5 rumble bit 3; the header bit is added by the adapter).
+  // MBC5/MBC7 rumble bit 3; the header bit is added by the adapter).
   const cart = {
     ramEnabled: bytes[16] !== 0,
     bank1: bytes[17],
@@ -979,15 +1154,28 @@ export function parsePgb3Graphics(bytes) {
     romBank: pgbU16(bytes, 20),
     ramBank: bytes[22],
   };
+  // Game Boy Camera registers and capture counters (cartridge block, round 9).
+  const cam = ramSize + PGB5_CAMERA_REGS;
+  if (bytes.length < cam + 0x36 * 2 + 11) throw new Error('PGB5 state is truncated');
+  const camera = {
+    regs: bytes.slice(cam, cam + 0x36),
+    latched: bytes.slice(cam + 0x36, cam + 0x6c),
+    busy: bytes[cam + 0x6c] !== 0,
+    paused: bytes[cam + 0x6d] !== 0,
+    remaining: pgbU32(bytes, cam + 0x6e),
+    total: pgbU32(bytes, cam + 0x72),
+    rejections: pgbU32(bytes, cam + 0x76),
+    lastRejected: bytes[cam + 0x7a],
+  };
 
   // APU block: powered, fs_step, fs_skip, nr[0x20], wave_ram[16],
   // wave_window, vin_level, high-pass caps, CH1 (33), CH2 (33), CH3 (16),
   // CH4 (20), accumulators, then the pending samples.
   const apu = ppuEnd;
-  if (bytes.length < apu + PGB3_APU_SIZE) throw new Error('PGB3 state is truncated');
+  if (bytes.length < apu + PGB5_APU_SIZE) throw new Error('PGB5 state is truncated');
   const powered = bytes[apu] !== 0;
-  const nr = apu + PGB3_APU_NR;
-  const active = PGB3_APU_CH_ON.map((offset) => powered && bytes[apu + offset] !== 0);
+  const nr = apu + PGB5_APU_NR;
+  const active = PGB5_APU_CH_ON.map((offset) => powered && bytes[apu + offset] !== 0);
   const nr52 = (0x70 | (powered ? 0x80 : 0) | (active[0] ? 1 : 0) | (active[1] ? 2 : 0) | (active[2] ? 4 : 0) | (active[3] ? 8 : 0)) & 0xff;
   const audio = {
     powered,
@@ -998,10 +1186,10 @@ export function parsePgb3Graphics(bytes) {
   };
 
   // Serial block sits after APU samples + timer (forward parse, bounds-checked).
-  const sampleCount = pgbU32(bytes, apu + PGB3_APU_SAMPLES);
-  if (sampleCount > (1 << 20)) throw new Error('PGB3 state is corrupt');
-  const serial = apu + PGB3_APU_SIZE + sampleCount * 2 + PGB3_TIMER_SIZE;
-  if (serial + PGB3_SERIAL_SIZE + PGB3_JOYPAD_SIZE + 4 > bytes.length) throw new Error('PGB3 state is truncated');
+  const sampleCount = pgbU32(bytes, apu + PGB5_APU_SAMPLES);
+  if (sampleCount > (1 << 20)) throw new Error('PGB5 state is corrupt');
+  const serial = apu + PGB5_APU_SIZE + sampleCount * 2 + PGB5_TIMER_SIZE;
+  if (serial + PGB5_SERIAL_SIZE + PGB5_JOYPAD_SIZE + 4 > bytes.length) throw new Error('PGB5 state is truncated');
   const scStored = bytes[serial + 1];
   const bitsLeft = bytes[serial + 2];
   const transferring = (scStored & 0x80) !== 0 && bitsLeft > 0;
@@ -1021,14 +1209,14 @@ export function parsePgb3Graphics(bytes) {
   // Machine block after joypad: WRAM vector, HRAM, system flags, OAM/HDMA DMA
   // state and the frame-sequencer edge. Parse forward so a layout change fails
   // loudly instead of returning shifted values.
-  let cursor = serial + PGB3_SERIAL_SIZE + PGB3_JOYPAD_SIZE;
+  let cursor = serial + PGB5_SERIAL_SIZE + PGB5_JOYPAD_SIZE;
   const wramSize = pgbU32(bytes, cursor);
-  if (wramSize > (1 << 20)) throw new Error('PGB3 state is corrupt');
+  if (wramSize > (1 << 20)) throw new Error('PGB5 state is corrupt');
   cursor += 4 + wramSize + 127; // wram vector, HRAM
   // wram_bank, if, ie, cgb, hardware_cgb, dmg_compat, requested_hardware,
   // boot_enabled, boot_cgb_active, double_speed, key1_prepare
   const machineEnd = cursor + 11 + 4 + 13 + 1 + 4;
-  if (machineEnd > bytes.length) throw new Error('PGB3 state is truncated');
+  if (machineEnd > bytes.length) throw new Error('PGB5 state is truncated');
   const m = cursor;
   const bootMapped = bytes[m + 7] !== 0;
   const bootCgbActive = bytes[m + 8] !== 0;
@@ -1054,18 +1242,19 @@ export function parsePgb3Graphics(bytes) {
 
   return {
     kind: 'gb',
-    format: 'pgb3',
+    format: 'pgb5',
     version,
     cgb,
     dmgCompat: compat,
     registers,
-    vram: bytes.slice(base + PGB3_PPU_VRAM, base + PGB3_PPU_VRAM + 0x4000),
-    oam: bytes.slice(base + PGB3_PPU_OAM, base + PGB3_PPU_OAM + 0xa0),
-    bgCram: bytes.slice(base + PGB3_PPU_BG_CRAM, base + PGB3_PPU_BG_CRAM + 0x40),
-    objCram: bytes.slice(base + PGB3_PPU_OBJ_CRAM, base + PGB3_PPU_OBJ_CRAM + 0x40),
+    vram: bytes.slice(base + PGB5_PPU_VRAM, base + PGB5_PPU_VRAM + 0x4000),
+    oam: bytes.slice(base + PGB5_PPU_OAM, base + PGB5_PPU_OAM + 0xa0),
+    bgCram: bytes.slice(base + PGB5_PPU_BG_CRAM, base + PGB5_PPU_BG_CRAM + 0x40),
+    objCram: bytes.slice(base + PGB5_PPU_OBJ_CRAM, base + PGB5_PPU_OBJ_CRAM + 0x40),
     dmgColors,
     ppuTiming,
     cart,
+    camera,
     key1: {
       value: key1Value,
       currentSpeed: doubleSpeed,
