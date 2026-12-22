@@ -9,6 +9,92 @@ export const SCREEN_HEIGHT = 240;
 export const TILEMAP_WIDTH = SCREEN_WIDTH;
 export const TILEMAP_HEIGHT = SCREEN_HEIGHT;
 
+// Measured 2C02 emphasis attenuation used by the NES core (Ppu.js).
+export const NES_EMPHASIS_ATTENUATION = 0.84;
+
+function isPalRegion(region) {
+  return region === 'pal' || region === 'dendy';
+}
+
+/**
+ * Decode the PPUMASK colour control bits: bit 0 = grayscale, bits 5-7 =
+ * red/green/blue emphasis (bits 5 and 6 swap on PAL/Dendy).
+ */
+export function nesColorControl(mask = 0, region = 'ntsc') {
+  const value = Number(mask) & 0xff;
+  const swap = isPalRegion(region);
+  const bit = (kind) => nesColorBit(kind, swap ? 'pal' : 'ntsc');
+  return {
+    mask: value,
+    region: swap ? 'pal' : 'ntsc',
+    palSwap: swap,
+    grayscale: (value & 0x01) !== 0,
+    red: (value & bit('red')) !== 0,
+    green: (value & bit('green')) !== 0,
+    blue: (value & bit('blue')) !== 0,
+  };
+}
+
+/** PPUMASK bit for one colour-control switch ('gray'/'grayscale', 'red', 'green', 'blue'). */
+export function nesColorBit(kind, region = 'ntsc') {
+  const swap = isPalRegion(region);
+  if (kind === 'gray' || kind === 'grayscale' || kind === 'greyscale') return 0x01;
+  if (kind === 'red') return swap ? 0x40 : 0x20;
+  if (kind === 'green') return swap ? 0x20 : 0x40;
+  if (kind === 'blue') return 0x80;
+  return 0;
+}
+
+/**
+ * Output RGB for one NES colour index (0-63) after the PPUMASK grayscale mask
+ * and emphasis attenuation, matching the core's EMPHASIS_RGB table: grayscale
+ * masks to $30 first; each active emphasis bit darkens the other two channels
+ * by 16 % (0.84); columns $xE/$xF are unaffected; PAL/Dendy swaps red/green.
+ */
+export function nesOutputRgb(paletteRgb, color, mask = 0, region = 'ntsc') {
+  const raw = (Number(color) || 0) & 0x3f;
+  const value = Number(mask) & 0xff;
+  const lookup = ((value & 0x01) ? raw & 0x30 : raw) & 0x3f;
+  let r = paletteRgb[lookup * 3] ?? 0;
+  let g = paletteRgb[lookup * 3 + 1] ?? 0;
+  let b = paletteRgb[lookup * 3 + 2] ?? 0;
+  let emphasis = (value >> 5) & 7;
+  if (emphasis !== 0 && (lookup & 0x0f) <= 0x0d) {
+    if (isPalRegion(region)) emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
+    let rr = r;
+    let gg = g;
+    let bb = b;
+    if (emphasis & 1) {
+      gg *= NES_EMPHASIS_ATTENUATION;
+      bb *= NES_EMPHASIS_ATTENUATION;
+    }
+    if (emphasis & 2) {
+      rr *= NES_EMPHASIS_ATTENUATION;
+      bb *= NES_EMPHASIS_ATTENUATION;
+    }
+    if (emphasis & 4) {
+      rr *= NES_EMPHASIS_ATTENUATION;
+      gg *= NES_EMPHASIS_ATTENUATION;
+    }
+    r = Math.trunc(rr);
+    g = Math.trunc(gg);
+    b = Math.trunc(bb);
+  }
+  return [r, g, b];
+}
+
+/** 64-entry RGB output table with grayscale/emphasis applied (for previews). */
+export function nesOutputPalette(paletteRgb, mask = 0, region = 'ntsc') {
+  const out = new Uint8Array(64 * 3);
+  for (let color = 0; color < 64; color++) {
+    const [r, g, b] = nesOutputRgb(paletteRgb, color, mask, region);
+    out[color * 3] = r;
+    out[color * 3 + 1] = g;
+    out[color * 3 + 2] = b;
+  }
+  return out;
+}
+
 /** Decode the 256-byte OAM page into 64 sprite entries. */
 export function decodeOam(oam) {
   const sprites = [];
@@ -178,19 +264,20 @@ export function renderNesScreen(gfx, { sprites = true } = {}) {
   const palette = gfx.palette ?? new Uint8Array(32);
   const paletteRgb = gfx.paletteRgb ?? new Uint8Array(192);
   const mask = gfx.mask ?? 0x1e;
+  const region = gfx.region ?? 'ntsc';
   const bgEnabled = (mask & 0x08) !== 0;
   const spritesEnabled = sprites && (mask & 0x10) !== 0;
   const showBgLeft = (mask & 0x02) !== 0;
   const showSpLeft = (mask & 0x04) !== 0;
-  const greyMask = (mask & 0x01) ? 0x30 : 0x3f;
   const bgPattern = gfx.backgroundTable === 0x1000 ? 0x1000 : 0;
   const spPattern = gfx.spriteTable === 0x1000 ? 0x1000 : 0;
   const spriteHeight = gfx.spriteHeight === 16 ? 16 : 8;
+  const outputPalette = nesOutputPalette(paletteRgb, mask, region);
 
   const colors = [];
   for (let ci = 0; ci < 32; ci++) {
-    const color = ((palette[ci] ?? 0) & 0x3f) & greyMask;
-    colors.push([paletteRgb[color * 3] ?? 0, paletteRgb[color * 3 + 1] ?? 0, paletteRgb[color * 3 + 2] ?? 0]);
+    const color = (palette[ci] ?? 0) & 0x3f;
+    colors.push([outputPalette[color * 3], outputPalette[color * 3 + 1], outputPalette[color * 3 + 2]]);
   }
 
   const scrollX = gfx.scrollX ?? 0;
@@ -294,15 +381,11 @@ export function renderNesScreen(gfx, { sprites = true } = {}) {
   return out;
 }
 
-/** RGB triple and NES colour index of one folded palette entry (0-31). */
-export function paletteSwatch(palette, index, paletteRgb) {
+/** RGB triple and NES colour index of one folded palette entry (0-31), with optional PPUMASK colour control. */
+export function paletteSwatch(palette, index, paletteRgb, { mask = 0, region = 'ntsc' } = {}) {
   const nes = (palette[index & 31] ?? 0) & 0x3f;
-  return {
-    nes,
-    r: paletteRgb[nes * 3] ?? 0,
-    g: paletteRgb[nes * 3 + 1] ?? 0,
-    b: paletteRgb[nes * 3 + 2] ?? 0,
-  };
+  const [r, g, b] = nesOutputRgb(paletteRgb, nes, mask, region);
+  return { nes, r, g, b };
 }
 
 /** Pattern table preview colours: background palette 0 (entries 0..3). */

@@ -72,6 +72,16 @@
 //     formatNesRomInfo(info) and nesMapperName(id, submapper) for the status
 //     bar line (#rom-info): mapper ID/name, supported flag, PRG/CHR sizes and
 //     a warning for unknown NES 2.0 submappers, also on unsupported ROMs.
+//   - Rewind: the core's RewindBuffer is enabled (default 5 s, configurable via
+//     `rewind` / `rewindSeconds` / `rewindFrames`). runFrame() captures one
+//     snapshot at each completed frame, getRewindInfo() exposes capacity,
+//     usage, seconds and fixedFrames (plus fps), rewindFrames(n) steps back
+//     and syncs the framebuffer, and setRewindOptions() reconfigures the
+//     buffer live.
+//   - PPU colour control: setPpuMask(value) writes PPUMASK ($2001) through the
+//     core's register path, so the debugger's emphasis/grayscale switches show
+//     exactly what the core renders. getGraphicsSnapshot() also reports the
+//     cartridge region (ntsc/pal/dendy) for the PAL red/green swap.
 
 import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
 import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB } from '../../systems/nes/index.js';
@@ -95,6 +105,30 @@ function clamp01(value) {
 
 const romLoader = new RomLoader();
 registerNesRomFormat(romLoader);
+
+/** Normalise a rewind option object ({ seconds, capacity, frames }); null/undefined/false pass through. */
+function normalizeRewindConfig(value) {
+  if (value === false || value === null || value === undefined) return value;
+  if (value === true) return {};
+  if (typeof value !== 'object') return undefined;
+  const out = {};
+  if (Number.isFinite(Number(value.seconds))) out.seconds = Math.max(0, Number(value.seconds));
+  if (Number.isFinite(Number(value.capacity))) out.capacity = Math.floor(Number(value.capacity));
+  if (Number.isFinite(Number(value.frames))) out.frames = Math.floor(Number(value.frames));
+  return out;
+}
+
+function rewindConfigFromOptions({ rewind, rewindSeconds, rewindFrames } = {}) {
+  if (rewind === false) return false;
+  if (rewind && typeof rewind === 'object') return normalizeRewindConfig(rewind);
+  if (rewind === true) return {};
+  if (Number.isFinite(Number(rewindFrames))) return { frames: Math.floor(Number(rewindFrames)) };
+  if (Number.isFinite(Number(rewindSeconds))) {
+    const seconds = Number(rewindSeconds);
+    return seconds === 0 ? false : { seconds };
+  }
+  return undefined;
+}
 
 // Frontend input bit -> NES controller byte (A, B, Select, Start, Up, Down, Left, Right).
 const NES_BUTTON_BITS = [
@@ -221,6 +255,7 @@ export class NesAdapter {
       disassembleAround: true,
       stepInstruction: true,
       graphics: true,
+      rewind: true,
     }),
   });
 
@@ -228,11 +263,12 @@ export class NesAdapter {
    * @param {{ system: object, rom?: Uint8Array|null, sampleRate?: number, audio?: boolean,
    *   inputDevices?: object|string[], zapper?: object, lightgun?: object|null }} options
    */
-  constructor({ system, rom = null, sampleRate = 44100, ...options } = {}) {
+  constructor({ system, rom = null, sampleRate = 44100, rewind, rewindSeconds, rewindFrames, ...options } = {}) {
     if (!system || typeof system !== 'object') throw new TypeError('NesAdapter needs a system descriptor');
     this.coreInfo = NesAdapter.coreInfo;
     this.system = system;
     this.sampleRate = sampleRate;
+    this.rewindConfig = rewindConfigFromOptions({ rewind, rewindSeconds, rewindFrames });
     this.breakpoints = new Set();
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
@@ -257,7 +293,10 @@ export class NesAdapter {
     const bytes = toUint8Array(rom);
     if (bytes.length === 0) throw new Error('ROM file is empty');
     const cartridge = romLoader.load(bytes);
-    const nes = new Nes(cartridge, { sampleRate: this.sampleRate });
+    const nesOptions = { sampleRate: this.sampleRate };
+    if (this.rewindConfig === false) nesOptions.rewind = false;
+    else if (this.rewindConfig !== undefined) nesOptions.rewind = { ...this.rewindConfig };
+    const nes = new Nes(cartridge, nesOptions);
     this.cartridge = cartridge;
     this.nes = nes;
     this._applyInputConfig();
@@ -509,6 +548,7 @@ export class NesAdapter {
     if (this.isHalted()) {
       // Halted cores keep producing frames without CPU cycles or audio.
       sys.frameCount += 1;
+      if (typeof sys.captureRewindState === 'function') sys.captureRewindState();
       this._syncFramebuffer();
       return {
         stopped: cpu.haltReason === 'brk' ? 'brk' : 'halt',
@@ -555,7 +595,10 @@ export class NesAdapter {
       }
       if (++guard > 5_000_000) throw new Error('NES frame did not complete');
     }
-    if (stopped === 'frame' || stopped === 'halt') sys.frameCount += 1;
+    if (stopped === 'frame' || stopped === 'halt') {
+      sys.frameCount += 1;
+      if (typeof sys.captureRewindState === 'function') sys.captureRewindState();
+    }
     if (stopped !== 'breakpoint') {
       this._trackApuPeak(apuPeaks);
       this._pushApuFrame(apuPeaks, sys.frameCount);
@@ -603,6 +646,54 @@ export class NesAdapter {
     return this.nes.fps;
   }
 
+  // --- rewind ----------------------------------------------------------------
+
+  /** Core rewind info (capacity, frames, seconds, fixedFrames) plus fps. */
+  getRewindInfo() {
+    const sys = this.nes;
+    const fps = sys ? sys.fps : 60;
+    if (!sys || typeof sys.getRewindInfo !== 'function') {
+      return { enabled: false, capacity: 0, frames: 0, canRewind: false, seconds: 0, fixedFrames: null, fps };
+    }
+    return { ...sys.getRewindInfo(), fps };
+  }
+
+  /** Step back up to `frames` captured frames; returns the frames rewound. */
+  rewindFrames(frames = 1) {
+    const sys = this.nes;
+    if (!sys || typeof sys.rewindFrames !== 'function') return 0;
+    const moved = sys.rewindFrames(frames);
+    if (moved > 0) {
+      this.inputMask = 0;
+      this.apuHistory = [];
+      this.apuCurrent = emptyApuLevels();
+      try {
+        sys.apu.drainSamples(); // drop audio from the abandoned future
+      } catch {
+        // ignore audio flush errors
+      }
+      this._syncFramebuffer();
+    }
+    return moved;
+  }
+
+  /**
+   * Reconfigure the rewind ring buffer live. Accepts { seconds, capacity,
+   * frames } or false to turn rewind off. Returns true when the config changed.
+   */
+  setRewindOptions(value) {
+    if (!this.nes) return false;
+    const next = value === false ? false : normalizeRewindConfig(value);
+    if (next === undefined) return false;
+    if (JSON.stringify(next) === JSON.stringify(this.rewindConfig)) return false;
+    this.rewindConfig = next;
+    if (next === false) this.nes.disableRewind();
+    else this.nes.enableRewind({ ...next });
+    this.inputMask = 0;
+    this._syncFramebuffer();
+    return true;
+  }
+
   // --- breakpoints -----------------------------------------------------------
 
   setBreakpoints(addresses) {
@@ -620,6 +711,13 @@ export class NesAdapter {
   }
 
   // --- video / audio ---------------------------------------------------------
+
+  /** Write PPUMASK ($2001) through the core's register path (debugger switches). */
+  setPpuMask(value) {
+    if (!this.nes || !this.nes.ppu || typeof this.nes.ppu.writeReg !== 'function') return false;
+    this.nes.ppu.writeReg(1, Number(value) & 0xff);
+    return true;
+  }
 
   _syncFramebuffer() {
     if (this.nes) this.fb.set(this.nes.ppu.framebuffer);
@@ -767,7 +865,7 @@ export class NesAdapter {
       ppu: {
         scanline: ppu.scanline,
         dot: ppu.dot,
-        frame: ppu.frame,
+          frame: ppu.frame,
         ctrl: ppu.ctrl,
         mask: ppu.mask,
         status: ppu.status,
@@ -803,6 +901,7 @@ export class NesAdapter {
     for (let i = 0; i < palette.length; i++) palette[i] = ppu.palette[ppu.paletteIndex(0x3f00 + i)] & 0x3f;
     return {
       mirroring: ppu.mirroring,
+      region: sys.region,
       chrRam: !!this.cartridge.hasChrRam,
       nametables,
       nametables2,

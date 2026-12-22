@@ -85,7 +85,21 @@ except where noted. `Core` may expose `static coreInfo` / `core.coreInfo`:
 `capabilities.graphics: true` means the core implements
 `getGraphicsSnapshot()` (see Video); the debugger then shows its "PPU
 Graphics" section (Nametable, Patterns, OAM, Palette). Cores without it
-(Mock-8, capability `false`) hide the section.
+(Mock-8, capability `false`) hide the section. `capabilities.rewind: true`
+means the core implements the optional rewind API below; the frontend then
+shows the rewind buttons and available-seconds display.
+
+### Rewind (optional, round 16)
+
+| Method | Description |
+| --- | --- |
+| `getRewindInfo?(): RewindInfo` | Snapshot of the rewind ring buffer: `{ enabled, capacity, frames, canRewind, seconds, fixedFrames }` (the adapter adds `fps`). `fixedFrames` is the configured fixed frame count or `null` for seconds-based capacity. |
+| `rewindFrames?(frames: number): number` | Step back up to `frames` captured frames, restoring CPU/APU/PPU/framebuffer; returns the number of frames moved. The adapter drops audio from the abandoned future and syncs the framebuffer. |
+| `setRewindOptions?(config)` | Live reconfiguration (`{ seconds }`, `{ frames }`, `{ capacity }` or `false`); returns whether the buffer changed. The frontend calls it when the Controls-dialog rewind length changes. |
+
+The NES adapter captures one snapshot per completed frame (`runFrame`), accepts
+`rewind`, `rewindSeconds` or `rewindFrames` in its constructor and stores the
+length as the `rewindSeconds` setting (1–30 s, default 5 s).
 
 ### ROM and reset
 
@@ -181,7 +195,8 @@ interface GraphicsSnapshot {
   palette: Uint8Array;     // NES: 32 bytes, folded ($3F10/14/18/1C mirror $3F00/04/08/0C)
   paletteRgb: Uint8Array;  // NES: 192 bytes RGB for the 64 NES colour indices
   ctrl: number;
-  mask: number;
+  mask: number;             // PPUMASK including grayscale (bit 0) and emphasis (bits 5-7)
+  region?: 'ntsc' | 'pal' | 'dendy'; // NES cartridge region (PAL/Dendy swap red/green emphasis)
   status: number;
   backgroundTable: number; // 0x0000 or 0x1000 (PPUCTRL bit 4)
   spriteTable: number;     // 0x0000 or 0x1000 (PPUCTRL bit 3)
@@ -204,7 +219,11 @@ attribute, nametable/bank and tile coordinates); Patterns as two 128×128 pixel
 previews of the 4 KiB banks drawn with background palette 0; OAM as a 64-row
 sprite table (X/Y/tile/attr and palette/flip/priority flags, off-screen entries
 dimmed); and Palette as BG 0–3 plus SPR 0–3 colour swatches with NES colour
-codes. The GB/GBC `getGraphicsSnapshot()` uses `kind: 'gb'` with `vram`,
+codes. For NES the Palette tab also has Grayscale/Red/Green/Blue switches
+(round 16): they call the adapter's optional `setPpuMask(value)` to write
+PPUMASK ($2001) into the running core, show the live register value and region,
+and render swatches/patterns/tilemap with the PPU's grayscale and emphasis
+attenuation (PAL/Dendy swap red and green emphasis). The GB/GBC `getGraphicsSnapshot()` uses `kind: 'gb'` with `vram`,
 `oam`, `bgCram`, `objCram`, `dmgColors`, `registers`, `cgb` and `system`; its
 views are described in §8. The SMS/GG `getGraphicsSnapshot()` uses
 `kind: 'sms'` with `vram`, `cram`, `registers`, `mode`, `scroll`, `lineIrq`,

@@ -23,6 +23,7 @@ import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
+import { sanitizeRewindSeconds, rewindSummary } from './rewind.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const DEMO_ROMS = {
@@ -51,6 +52,7 @@ const ICONS = {
   link: svg('<path d="M6.6 9.4l2.8-2.8"/><path d="M7.2 4.4l1.1-1.1a2.5 2.5 0 0 1 3.5 3.5L10.7 7.9"/><path d="M8.8 11.6l-1.1 1.1a2.5 2.5 0 0 1-3.5-3.5l1.1-1.1"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   fullscreen: svg('<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>'),
+  rewind: svg('<path d="M8.2 4.2L4.4 8l3.8 3.8z" fill="currentColor" stroke="none"/><path d="M12.6 4.2L8.8 8l3.8 3.8z" fill="currentColor" stroke="none"/>'),
 };
 
 // Partner pad buttons in the link cable panel -> frontend input bits.
@@ -117,6 +119,11 @@ class App {
     this._linkSlot = 0;
     this._linkLoadSlot = 0;
     this._badSlots = new Set();
+    this._rewindSources = new Set();
+    this._rewindAccumulator = 0;
+    this._rewindWarnedAt = 0;
+    this._rewindFrameStamp = 0;
+    this._lastRewindUi = 0;
   }
 
   // ------------------------------------------------------------------ init
@@ -137,6 +144,7 @@ class App {
     this._initControlsDialog();
     this._initTouchControls();
     this._initFullscreen();
+    this._initRewind();
     this._initGamepadStatus();
     this._initDebugger();
     this._initTransport();
@@ -186,8 +194,15 @@ class App {
       controlsBtn: $('controls-btn'),
       fullscreenBtn: $('fullscreen-btn'),
       touchControls: $('touch-controls'),
+      rewindBtn: $('rewind-btn'),
+      touchRewindBtn: $('touch-rewind-btn'),
+      rewindInfo: $('rewind-info'),
+      rewindIndicator: $('rewind-indicator'),
+      rewindIndicatorSeconds: $('rewind-indicator-seconds'),
       playPauseBtn: $('play-pause-btn'),
+      playRewindBtn: $('play-rewind-btn'),
       playResetBtn: $('play-reset-btn'),
+      playRewindInfo: $('play-rewind-info'),
       exitFullscreenBtn: $('exit-fullscreen-btn'),
       playRomName: $('play-rom-name'),
       debugToggle: $('debugger-toggle'),
@@ -260,6 +275,7 @@ class App {
       optLightgunY: $('opt-lightgun-y'),
       optGbSgb: $('opt-gb-sgb'),
       optGbColorCorrection: $('opt-gb-color-correction'),
+      optRewindSeconds: $('opt-rewind-seconds'),
       gamepadStatus: $('gamepad-status'),
       toasts: $('toasts'),
     };
@@ -559,7 +575,7 @@ class App {
     if (this.els.optGhostStrength) {
       this.els.optGhostStrength.addEventListener('input', () => this._onOptionControlChange({ liveStrength: true }));
     }
-    for (const el of [this.els.optLightgunX, this.els.optLightgunY].filter(Boolean)) {
+    for (const el of [this.els.optLightgunX, this.els.optLightgunY, this.els.optRewindSeconds].filter(Boolean)) {
       el.addEventListener('change', () => this._onOptionControlChange());
     }
     this.els.controlsBtn.addEventListener('click', () => {
@@ -602,6 +618,7 @@ class App {
         lightgunY: defaults.lightgunY,
         gbColorCorrection: defaults.gbColorCorrection,
         sgb: defaults.sgb,
+        rewindSeconds: defaults.rewindSeconds,
         linkCableDelay: defaults.linkCableDelay,
       });
       this._applyOptionsToCores();
@@ -642,6 +659,12 @@ class App {
       }
       if (event.code === 'Escape' && !this.els.statesPopover.hidden) {
         this._toggleShelf(false);
+        return;
+      }
+      if (event.code === 'Backspace') {
+        if (this.input.isMappedCode(event.code)) return;
+        event.preventDefault();
+        if (!event.repeat) this._startRewind('key');
         return;
       }
       if (event.repeat) return;
@@ -688,6 +711,9 @@ class App {
         default:
           break;
       }
+    });
+    window.addEventListener('keyup', (event) => {
+      if (event.code === 'Backspace') this._stopRewind('key');
     });
   }
 
@@ -757,6 +783,9 @@ class App {
   _coreOptionsFor(systemId) {
     const s = this.settings;
     const opts = {};
+    if (systemId === 'nes') {
+      opts.rewind = { seconds: sanitizeRewindSeconds(s.rewindSeconds) };
+    }
     if (systemId === 'gb' || systemId === 'gbc') {
       // SGB hardware is DMG-based: enable it for Game Boy cores so the
       // debugger's SGB rows (PAL set, attributes, MASK_EN) are reachable.
@@ -806,6 +835,18 @@ class App {
     }
     if (typeof core.setSerialCableDelay === 'function') {
       core.setSerialCableDelay(Math.max(0, Math.min(65535, Math.round(Number(s.linkCableDelay) || 0))));
+    }
+    if (typeof core.setRewindOptions === 'function') {
+      try {
+        const changed = core.setRewindOptions({ seconds: sanitizeRewindSeconds(s.rewindSeconds) });
+        if (changed && core === this.state.core) {
+          this._rewindAccumulator = 0;
+          this._updateRewindUi();
+          this._refreshDebugger();
+        }
+      } catch {
+        // keep the previous rewind buffer if the core rejects the config
+      }
     }
   }
 
@@ -917,6 +958,7 @@ class App {
   }
 
   _adoptCore(core, system, romName, romBytes, source) {
+    this._clearRewindHolds();
     this.audio.flush();
     this._updateAudioMeter();
     this.input.releaseAll();
@@ -1080,6 +1122,7 @@ class App {
     const halted = status === 'halted';
     this.els.statusbar.dataset.state = status;
     const text = status === 'running' ? 'Running'
+      : status === 'rewinding' ? 'Rewind'
       : status === 'paused' ? 'Paused'
       : status === 'breakpoint' ? (detail ? `Break · 0x${detail}` : 'Breakpoint')
       : detail === 'brk' ? 'BRK' : 'Halted';
@@ -1093,7 +1136,9 @@ class App {
     this.els.playBtn.title = running ? 'Pause (P)' : halted ? 'CPU is halted — reset to run' : 'Resume (P)';
     this.els.playBtn.disabled = halted;
     this.els.stepFrameBtn.disabled = halted;
+    document.body.classList.toggle('is-rewinding', status === 'rewinding');
     this.panel.setStatus(status, detail);
+    this._updateRewindUi();
     this._updateStatus();
   }
 
@@ -1114,6 +1159,7 @@ class App {
     this.els.statusFps.textContent = `${fps.toFixed(1)} fps`;
     this.els.statusFps.title = 'Measured frames per second';
     this.els.statusCore.textContent = this._coreLabel(core);
+    this._updateRewindUi();
   }
 
   _togglePause() {
@@ -1121,6 +1167,13 @@ class App {
     if (!this.state.core) return;
     if (status === 'halted') {
       this._toast('CPU is halted. Press Reset to run again.', 'warn');
+      return;
+    }
+    if (status === 'rewinding') {
+      this._clearRewindHolds();
+      this.state.accumulator = 0;
+      this._setRunState('running');
+      this._refreshDebugger();
       return;
     }
     if (status === 'running') {
@@ -1173,6 +1226,7 @@ class App {
   _stepFrame() {
     const core = this.state.core;
     if (!core) return;
+    if (this.state.status === 'rewinding') this._stopAllRewind();
     if (this.state.status === 'halted') {
       this._toast('CPU is halted. Press Reset to run again.', 'warn');
       return;
@@ -1197,6 +1251,7 @@ class App {
   _stepInstruction() {
     const core = this.state.core;
     if (!core) return;
+    if (this.state.status === 'rewinding') this._stopAllRewind();
     if (typeof core.stepInstruction !== 'function') {
       this._toast('This core does not support instruction stepping.', 'warn');
       return;
@@ -1221,6 +1276,7 @@ class App {
   _resetConsole() {
     const core = this.state.core;
     if (!core) return;
+    this._stopAllRewind();
     this.audio.flush();
     this._updateAudioMeter();
     core.reset();
@@ -1337,6 +1393,11 @@ class App {
       disassemble: typeof core.disassemble === 'function' ? (address, count) => core.disassemble(address, count) : null,
       disassembleAt: typeof core.disassemble === 'function' ? (address) => core.disassemble(address, 1)[0] ?? null : null,
       graphics: typeof core.getGraphicsSnapshot === 'function' ? () => core.getGraphicsSnapshot() : null,
+      setPpuMask: typeof core.setPpuMask === 'function' ? (mask) => {
+        const ok = core.setPpuMask(mask);
+        if (ok) this._canvasDirty = true;
+        return ok;
+      } : null,
       memorySize: () => (typeof core.getMemorySize === 'function' ? core.getMemorySize() : 0x10000),
     };
   }
@@ -1856,6 +1917,7 @@ class App {
     const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
     let mismatch = false;
     if (entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash) mismatch = true;
+    if (this.state.status === 'rewinding') this._stopAllRewind();
     const wasRunning = this.state.status === 'running';
     this.audio.flush();
     this._updateAudioMeter();
@@ -1941,6 +2003,7 @@ class App {
     e.optLightgunY.value = String(s.lightgunY);
     if (e.optGbSgb) e.optGbSgb.checked = s.sgb !== false;
     e.optGbColorCorrection.checked = !!s.gbColorCorrection;
+    if (e.optRewindSeconds) e.optRewindSeconds.value = String(sanitizeRewindSeconds(s.rewindSeconds));
   }
 
   /** Read the Controls dialog option inputs and apply them live. */
@@ -1967,7 +2030,9 @@ class App {
       lightgunY: clampInt(e.optLightgunY, s.lightgunY, 240),
       gbColorCorrection: !!e.optGbColorCorrection.checked,
       sgb: e.optGbSgb ? !!e.optGbSgb.checked : s.sgb,
+      rewindSeconds: Math.max(1, clampInt(e.optRewindSeconds, s.rewindSeconds, 30)),
     };
+    if (patch.rewindSeconds !== s.rewindSeconds && this.state.status === 'rewinding') this._stopAllRewind();
     this._setSetting(patch);
     if (liveStrength) e.optGhostStrengthValue.textContent = ghostStrength.toFixed(2);
     this._applyOptionsToCores();
@@ -2005,6 +2070,162 @@ class App {
     if (result !== null) {
       const bound = type === 'key' ? keyLabel(result) : padButtonLabel(result);
       this._toast(`${label} bound to ${bound}`, 'ok', 1800);
+    }
+  }
+
+  // ------------------------------------------------------------------ rewind
+
+  _initRewind() {
+    const bind = (btn, source) => {
+      if (!btn) return;
+      const press = (event) => {
+        if (btn.disabled) return;
+        event.preventDefault();
+        try {
+          btn.setPointerCapture(event.pointerId);
+        } catch {
+          // pointer capture is best effort
+        }
+        btn.classList.add('is-down');
+        this._startRewind(source);
+      };
+      const release = () => {
+        btn.classList.remove('is-down');
+        this._stopRewind(source);
+      };
+      btn.addEventListener('pointerdown', press);
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
+      btn.addEventListener('keydown', (event) => {
+        if ((event.code === 'Space' || event.code === 'Enter') && !event.repeat) {
+          event.preventDefault();
+          btn.classList.add('is-down');
+          this._startRewind(`${source}-key`);
+        }
+      });
+      btn.addEventListener('keyup', (event) => {
+        if (event.code === 'Space' || event.code === 'Enter') {
+          btn.classList.remove('is-down');
+          this._stopRewind(`${source}-key`);
+        }
+      });
+      btn.addEventListener('blur', () => {
+        btn.classList.remove('is-down');
+        this._stopRewind(`${source}-key`);
+      });
+    };
+    bind(this.els.rewindBtn, 'transport');
+    bind(this.els.touchRewindBtn, 'touch');
+    bind(this.els.playRewindBtn, 'play');
+    window.addEventListener('blur', () => this._stopAllRewind());
+    this._updateRewindUi();
+  }
+
+  _startRewind(source) {
+    const core = this.state.core;
+    if (!core) return false;
+    const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
+    if (!info || info.enabled === false) {
+      this._toast('Rewind is not available for this core.', 'warn', 1800);
+      return false;
+    }
+    const summary = rewindSummary(info, core.fps);
+    if (!summary.canRewind) {
+      const now = performance.now();
+      if (now - this._rewindWarnedAt > 1200) {
+        this._rewindWarnedAt = now;
+        this._toast('Nothing to rewind yet — run the game first.', 'info', 1600);
+      }
+      return false;
+    }
+    if (this._rewindSources.has(source)) return true;
+    this._rewindSources.add(source);
+    if (this.state.status === 'rewinding') return true;
+    this.state.accumulator = 0;
+    this._rewindAccumulator = 0;
+    this._setRunState('rewinding');
+    this._refreshDebugger();
+    return true;
+  }
+
+  _stopRewind(source) {
+    if (!this._rewindSources.has(source)) return;
+    this._rewindSources.delete(source);
+    if (this._rewindSources.size === 0 && this.state.status === 'rewinding') {
+      this.state.accumulator = 0;
+      this._setRunState('paused');
+      this._refreshDebugger();
+    }
+  }
+
+  _clearRewindHolds() {
+    this._rewindSources.clear();
+    if (!this.els) return;
+    for (const btn of [this.els.rewindBtn, this.els.touchRewindBtn, this.els.playRewindBtn]) {
+      if (btn) btn.classList.remove('is-down');
+    }
+  }
+
+  _stopAllRewind() {
+    const wasRewinding = this.state.status === 'rewinding';
+    this._clearRewindHolds();
+    if (!wasRewinding) {
+      this._rewindAccumulator = 0;
+      if (this.els) this._updateRewindUi();
+      return;
+    }
+    this._rewindAccumulator = 0;
+    this._setRunState('paused');
+    this._refreshDebugger();
+  }
+
+  /** Step the rewind buffer back `frames` captured frames; returns frames moved. */
+  _stepRewind(frames = 1) {
+    const core = this.state.core;
+    if (!core || typeof core.rewindFrames !== 'function') return 0;
+    const moved = core.rewindFrames(frames);
+    if (moved > 0) {
+      this._canvasDirty = true;
+      this._updateRewindUi();
+      const now = performance.now();
+      if (!this.els.dock.hidden && now - this._rewindFrameStamp >= 90) {
+        this._rewindFrameStamp = now;
+        this._lastDebugRefresh = now;
+        this.panel.refresh();
+      }
+      return moved;
+    }
+    const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
+    if (!info || !info.enabled || !info.canRewind) this._stopAllRewind();
+    return 0;
+  }
+
+  _updateRewindUi() {
+    const e = this.els;
+    if (!e) return;
+    const core = this.state.core;
+    const info = core && typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
+    const summary = rewindSummary(info, core ? core.fps : 60);
+    const active = this.state.status === 'rewinding';
+    if (e.rewindInfo) {
+      e.rewindInfo.hidden = !summary.supported;
+      e.rewindInfo.textContent = summary.supported ? `Rewind ${summary.text}` : '';
+      e.rewindInfo.title = summary.title;
+    }
+    if (e.playRewindInfo) {
+      e.playRewindInfo.hidden = !summary.supported;
+      e.playRewindInfo.textContent = summary.supported ? summary.text : '';
+      e.playRewindInfo.title = summary.title;
+    }
+    if (e.rewindIndicatorSeconds) e.rewindIndicatorSeconds.textContent = summary.text;
+    if (e.rewindIndicator) e.rewindIndicator.hidden = !active;
+    for (const [btn, label] of [[e.rewindBtn, 'Rewind'], [e.touchRewindBtn, 'Rewind'], [e.playRewindBtn, 'Rewind']]) {
+      if (!btn) continue;
+      btn.disabled = !summary.supported;
+      btn.title = summary.supported ? summary.title : 'Rewind is not available for this core';
+      btn.setAttribute('aria-pressed', String(active));
+      btn.setAttribute('aria-label', summary.supported ? `${label} (hold)` : `${label} unavailable`);
     }
   }
 
@@ -2214,6 +2435,19 @@ class App {
             this._canvasDirty = true;
             if (steps >= 4 && this.state.accumulator > frameMs) this.state.accumulator = 0;
           }
+        } else if (this.state.status === 'rewinding') {
+          this.state.accumulator = 0;
+          this._rewindAccumulator += dt;
+          const stepMs = 1000 / 60;
+          let steps = 0;
+          while (this._rewindAccumulator >= stepMs && steps < 6) {
+            this._rewindAccumulator -= stepMs;
+            steps += 1;
+            const moved = this._stepRewind(1);
+            if (!moved) break;
+          }
+          if (this._rewindAccumulator > stepMs * 4) this._rewindAccumulator = 0;
+          if (steps > 0) this._canvasDirty = true;
         } else {
           this.state.accumulator = 0;
         }
@@ -2221,10 +2455,15 @@ class App {
         if (this._canvasDirty) this._renderCanvas();
         if (this._linkDirty) this._drawPartnerScreen();
 
-        if (!this.els.dock.hidden && this.state.status === 'running' && now - this._lastDebugRefresh >= 120) {
+        if (!this.els.dock.hidden && (this.state.status === 'running' || this.state.status === 'rewinding') && now - this._lastDebugRefresh >= 120) {
           this._lastDebugRefresh = now;
           this.panel.refresh();
         }
+      }
+
+      if (now - this._lastRewindUi >= 250) {
+        this._lastRewindUi = now;
+        if (this.state.status === 'running' || this.state.status === 'paused') this._updateRewindUi();
       }
 
       if (now - this._fpsWindowStart >= 500) {

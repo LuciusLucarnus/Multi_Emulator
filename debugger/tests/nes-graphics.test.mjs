@@ -9,6 +9,10 @@ import {
   nesPhysicalBank,
   nesReadNametable,
   paletteSwatch,
+  nesColorControl,
+  nesColorBit,
+  nesOutputRgb,
+  nesOutputPalette,
   backgroundPaletteColors,
   APU_MIXER_CHANNELS,
   apuLevelPercent,
@@ -21,6 +25,7 @@ import {
   SCREEN_HEIGHT,
 } from '../src/nes-graphics.js';
 import { NES_PALETTE_RGB, Ppu } from '../../systems/nes/Ppu.js';
+import { PAL_TIMING } from '../../systems/nes/Timing.js';
 
 // Small deterministic RGB table: colour 0..3 -> four distinct greys.
 const RGB = new Uint8Array(64 * 3);
@@ -284,8 +289,9 @@ test('renderNesScreen matches the real PPU output for scroll, mirroring, sprites
   for (let i = 0; i < chr.length; i++) chr[i] = (i * 37 + (i >> 5) * 11 + 5) & 0xff;
   const mapper = { ppuRead: (address) => chr[address & 0x1fff], ppuWrite: () => {} };
 
-  function snapshotFromPpu(ppu) {
+  function snapshotFromPpu(ppu, region = 'ntsc') {
     return {
+      region,
       nametables: ppu.vram.slice(0, 0x800),
       nametables2: ppu.vram.slice(0x800, 0x1000),
       pattern: Uint8Array.from({ length: 0x2000 }, (_, i) => ppu.ppuBusRead(i) & 0xff),
@@ -306,7 +312,7 @@ test('renderNesScreen matches the real PPU output for scroll, mirroring, sprites
   }
 
   function runCase(options) {
-    const ppu = new Ppu({ mapper, mirroring: options.mirroring });
+    const ppu = new Ppu({ mapper, mirroring: options.mirroring, ...(options.timing ? { timing: options.timing } : {}) });
     // Four distinct nametable banks so mirroring and scroll crossing are visible.
     for (let i = 0; i < ppu.vram.length; i++) ppu.vram[i] = (i * 13 + (i >> 10) * 29 + 3) & 0xff;
     for (let i = 0; i < 32; i++) ppu.palette[i] = (i === 0 || i === 0x10) ? 0x0f : (0x01 + i * 5) & 0x3f;
@@ -332,7 +338,7 @@ test('renderNesScreen matches the real PPU output for scroll, mirroring, sprites
     while (!(ppu.scanline === 240 && ppu.dot === 0)) ppu.tick();
     assert.equal(ppu.frame, 1, 'completed exactly one rendered frame');
 
-    const rendered = renderNesScreen(snapshotFromPpu(ppu), { sprites: options.sprites !== false });
+    const rendered = renderNesScreen(snapshotFromPpu(ppu, options.region ?? 'ntsc'), { sprites: options.sprites !== false });
     assert.equal(rendered.length, ppu.framebuffer.length);
     for (let i = 0; i < rendered.length; i++) {
       if (rendered[i] !== ppu.framebuffer[i]) {
@@ -358,6 +364,89 @@ test('renderNesScreen matches the real PPU output for scroll, mirroring, sprites
   runCase({ name: 'single greyscale', mirroring: 'single', ctrl: 0x20, mask: 0x0b, t: t4, x: 1, sprites: false });
   // Greyscale applies to sprites too; left-column clipping on for BG and sprites.
   runCase({ name: 'single greyscale sprites', mirroring: 'single', ctrl: 0x20, mask: 0x1f, t: t4, x: 1 });
+  // Colour control: greyscale + red emphasis (NTSC bits 5-7), blue emphasis,
+  // and PAL where bits 5/6 are swapped. The debugger preview must match the PPU.
+  runCase({ name: 'vertical greyscale+red emphasis', mirroring: 'vertical', ctrl: 0x00, mask: 0x3f, t: t1, x: 5 });
+  runCase({ name: 'horizontal blue emphasis', mirroring: 'horizontal', ctrl: 0x38, mask: 0xb8, t: t2, x: 7 });
+  runCase({ name: 'four-screen PAL green+blue emphasis', mirroring: 'four', ctrl: 0x00, mask: 0x78, t: t3, x: 2, region: 'pal', timing: PAL_TIMING });
+  runCase({ name: 'single PAL red emphasis + greyscale', mirroring: 'single', ctrl: 0x20, mask: 0x69, t: t4, x: 1, region: 'pal', timing: PAL_TIMING });
+});
+
+test('nesColorControl decodes PPUMASK grayscale/emphasis bits and swaps red/green on PAL', () => {
+  assert.equal(nesColorBit('gray', 'ntsc'), 0x01);
+  assert.equal(nesColorBit('grayscale', 'ntsc'), 0x01);
+  assert.equal(nesColorBit('red', 'ntsc'), 0x20);
+  assert.equal(nesColorBit('green', 'ntsc'), 0x40);
+  assert.equal(nesColorBit('blue', 'ntsc'), 0x80);
+  assert.equal(nesColorBit('red', 'pal'), 0x40);
+  assert.equal(nesColorBit('green', 'pal'), 0x20);
+  assert.equal(nesColorBit('red', 'dendy'), 0x40);
+  assert.equal(nesColorBit('green', 'dendy'), 0x20);
+  assert.equal(nesColorBit('blue', 'pal'), 0x80);
+  assert.equal(nesColorBit('nope', 'ntsc'), 0);
+
+  const ntsc = nesColorControl(0x21, 'ntsc');
+  assert.equal(ntsc.grayscale, true);
+  assert.equal(ntsc.red, true);
+  assert.equal(ntsc.green, false);
+  assert.equal(ntsc.blue, false);
+  assert.equal(ntsc.palSwap, false);
+  const pal = nesColorControl(0x21, 'pal');
+  assert.equal(pal.grayscale, true);
+  assert.equal(pal.red, false, 'bit 5 is green on PAL');
+  assert.equal(pal.green, true);
+  assert.equal(pal.palSwap, true);
+  const all = nesColorControl(0xe0, 'ntsc');
+  assert.deepEqual([all.red, all.green, all.blue, all.grayscale], [true, true, true, false]);
+});
+
+test('nesOutputRgb and paletteSwatch match the core PPU grayscale and emphasis output', () => {
+  const masks = [0, 0x01, 0x20, 0x40, 0x80, 0x60, 0xe0, 0x61, 0xe1];
+  const colors = [0x00, 0x0f, 0x16, 0x21, 0x2a, 0x30, 0x3d, 0x3e, 0x3f];
+  const mapper = { ppuRead: () => 0, ppuWrite: () => {} };
+  for (const [region, timing] of [['ntsc', undefined], ['pal', PAL_TIMING]]) {
+    const ppu = new Ppu({ mapper, mirroring: 'vertical', ...(timing ? { timing } : {}) });
+    for (const mask of masks) {
+      ppu.writeReg(1, mask & 0xe1); // rendering off: forced-blank backdrop uses colour 0
+      for (const color of colors) {
+        ppu.palette[0] = color;
+        ppu.scanline = 0;
+        ppu.dot = 0;
+        ppu.stepDots(4);
+        const actual = [ppu.framebuffer[0], ppu.framebuffer[1], ppu.framebuffer[2]];
+        const expected = nesOutputRgb(NES_PALETTE_RGB, color, mask, region);
+        assert.deepEqual(actual, expected, `region ${region} mask $${mask.toString(16)} colour $${color.toString(16)}`);
+      }
+    }
+  }
+
+  // $xE/$xF colour columns ignore emphasis; grayscale masks to $30 before emphasis.
+  assert.deepEqual(nesOutputRgb(NES_PALETTE_RGB, 0x3e, 0xe0, 'ntsc'), [
+    NES_PALETTE_RGB[0x3e * 3], NES_PALETTE_RGB[0x3e * 3 + 1], NES_PALETTE_RGB[0x3e * 3 + 2],
+  ]);
+  const grey = nesOutputRgb(NES_PALETTE_RGB, 0x2a, 0x01, 'ntsc');
+  assert.deepEqual(grey, [NES_PALETTE_RGB[0x20 * 3], NES_PALETTE_RGB[0x20 * 3 + 1], NES_PALETTE_RGB[0x20 * 3 + 2]]);
+
+  // `nesOutputPalette` applies the same transform per raw colour entry.
+  const outputTable = nesOutputPalette(NES_PALETTE_RGB, 0x21, 'ntsc');
+  assert.deepEqual([...outputTable.subarray(0x2a * 3, 0x2a * 3 + 3)], nesOutputRgb(NES_PALETTE_RGB, 0x2a, 0x21, 'ntsc'));
+
+  // Palette swatches take optional { mask, region }; default stays raw.
+  const palette = new Uint8Array(32);
+  palette[0x11] = 0x2a;
+  assert.deepEqual(paletteSwatch(palette, 0x11, NES_PALETTE_RGB), {
+    nes: 0x2a,
+    r: NES_PALETTE_RGB[0x2a * 3],
+    g: NES_PALETTE_RGB[0x2a * 3 + 1],
+    b: NES_PALETTE_RGB[0x2a * 3 + 2],
+  });
+  const greySwatch = paletteSwatch(palette, 0x11, NES_PALETTE_RGB, { mask: 0x01 });
+  assert.equal(greySwatch.nes, 0x2a);
+  assert.deepEqual([greySwatch.r, greySwatch.g, greySwatch.b], [
+    NES_PALETTE_RGB[0x20 * 3], NES_PALETTE_RGB[0x20 * 3 + 1], NES_PALETTE_RGB[0x20 * 3 + 2],
+  ]);
+  const redSwatch = paletteSwatch(palette, 0x11, NES_PALETTE_RGB, { mask: 0x20 });
+  assert.deepEqual([redSwatch.r, redSwatch.g, redSwatch.b], nesOutputRgb(NES_PALETTE_RGB, 0x2a, 0x20, 'ntsc'));
 });
 
 test('nesTileAt reports tile index, palette and attribute for scrolled/mirrored tiles', () => {

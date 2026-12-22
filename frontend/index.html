@@ -128,6 +128,11 @@
           <div class="stage-inner" id="stage-inner">
             <canvas id="screen" width="256" height="240" aria-label="Emulator screen"></canvas>
           </div>
+          <div class="rewind-indicator" id="rewind-indicator" role="status" aria-live="polite" hidden>
+            <span class="rewind-indicator-icon" aria-hidden="true">&#8634;</span>
+            <span class="rewind-indicator-label">Rewind</span>
+            <span class="rewind-indicator-seconds" id="rewind-indicator-seconds">0.0 / 5.0 s</span>
+          </div>
           <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
             <div class="drop-card">
               <span class="drop-icon" data-icon="upload"></span>
@@ -146,6 +151,7 @@
             <button type="button" class="touch-btn touch-dir touch-down" data-touch="down" aria-label="Down">&#9660;</button>
           </div>
           <div class="touch-middle" role="group" aria-label="Menu buttons">
+            <button type="button" class="touch-btn touch-small touch-rewind" id="touch-rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind">&#8634;</button>
             <button type="button" class="touch-btn touch-small" data-touch="select" aria-label="Select">SELECT</button>
             <button type="button" class="touch-btn touch-small" data-touch="start" aria-label="Start">START</button>
           </div>
@@ -159,6 +165,7 @@
         <div class="transport" role="toolbar" aria-label="Emulation controls">
           <div class="transport-group">
             <button type="button" class="tbtn tbtn-primary" id="play-btn" aria-label="Pause" title="Pause / resume (P)"><span class="icon" id="play-icon" data-icon="play"></span></button>
+            <button type="button" class="tbtn" id="rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind (Backspace)"><span class="icon" data-icon="rewind"></span><span class="tbtn-label">Rewind</span></button>
             <button type="button" class="tbtn" id="step-frame-btn" aria-label="Step one frame" title="Step one frame (.)"><span class="icon" data-icon="step"></span><span class="tbtn-label">Step</span></button>
             <button type="button" class="tbtn" id="reset-btn" aria-label="Reset console" title="Reset console (F2)"><span class="icon" data-icon="reset"></span><span class="tbtn-label">Reset</span></button>
           </div>
@@ -209,6 +216,8 @@
           <span class="status-item" id="status-scale">— scale</span>
           <span class="status-sep" aria-hidden="true"></span>
           <span class="status-item" id="status-fps">60.0 fps</span>
+          <span class="status-sep" aria-hidden="true"></span>
+          <span class="status-item status-rewind" id="rewind-info" hidden></span>
           <span class="status-spacer"></span>
           <span class="status-item rom-info" id="rom-info" hidden></span>
           <span class="status-item status-core" id="status-core">real NES core</span>
@@ -220,8 +229,10 @@
     </main>
 
     <div class="play-toolbar" id="play-toolbar" role="toolbar" aria-label="Fullscreen controls">
+      <button type="button" class="play-btn" id="play-rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind">&#8634; Rewind</button>
       <button type="button" class="play-btn" id="play-pause-btn" aria-label="Pause">Pause</button>
       <button type="button" class="play-btn" id="play-reset-btn" aria-label="Reset console">Reset</button>
+      <span class="play-rewind-info" id="play-rewind-info"></span>
       <span class="play-rom" id="play-rom-name"></span>
       <button type="button" class="play-btn play-exit" id="exit-fullscreen-btn" aria-label="Exit fullscreen view">Exit</button>
     </div>
@@ -347,6 +358,12 @@
       </div>
       <section class="controls-options" id="controls-options" aria-label="Console options">
         <div class="controls-options-group">
+          <h3>NES</h3>
+          <div class="controls-options-grid">
+            <label class="opt-num">Rewind length <input type="number" id="opt-rewind-seconds" min="1" max="30" step="1" value="5" aria-label="NES rewind history length in seconds"> s</label>
+          </div>
+        </div>
+        <div class="controls-options-group">
           <h3>SMS / Game Gear</h3>
           <div class="controls-options-grid">
             <label class="opt-check"><input type="checkbox" id="opt-pal"> PAL (313 lines)</label>
@@ -380,7 +397,7 @@
       </div>
       <footer class="modal-foot">
         <button type="button" class="btn btn-ghost" id="controls-reset-btn">Reset to defaults</button>
-        <span class="shortcuts-hint">P pause · . step frame · F2 reset · F10 step instruction · ` debugger · M mute · F5 / F8 save / load state</span>
+        <span class="shortcuts-hint">P pause · Backspace rewind (hold) · . step frame · F2 reset · F10 step instruction · ` debugger · M mute · F5 / F8 save / load state</span>
         <button type="button" class="btn btn-primary" id="controls-done-btn">Done</button>
       </footer>
     </div>

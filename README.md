@@ -48,6 +48,20 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste der fertigen Systeme, wenn seine Tests laufen.
 
+## Status – Frontend-Runde 16 (Rewind, PPU-Farbkontrolle im Debugger, Test-ROMs, schmales Querformat, Vorschau)
+
+Frontend-Runde 16 baut auf `main` (`466313e`, NES-Runde 22) auf und ändert nur `frontend/`, `debugger/`, Doku und Frontend-Tests; `systems/nes/` bleibt unberührt. Keine fremden ROMs/Boot-ROMs. **Tests:** `npm test`: **890 Tests, alle grün**; `npm test --prefix frontend`: **267 Tests, alle grün** (8 neue: Rewind-Helfer/Setting, Adapter-Rewind, PPUMASK/Farbkontrolle); `npm run build`: **227 Dateien, 24622.7 KiB**.
+
+**Rewind im Frontend:** `Backspace` halten (Taste), der Transport-/Play-Toolbar-Knopf und der Touch-Knopf `↺` spulen mit 60 Frames/s zurück; die Anzeige `Rewind x.x / y.y s` wird aus `getRewindInfo()` und `fps` berechnet und folgt der im Controls-Dialog einstellbaren Länge `rewindSeconds` (1–30 s, Default 5 s, live über `setRewindOptions`). Während des Rewinds gibt es einen eigenen Zustand: Statuszeile und Debugger-Badge `REWIND` in Blau, blaue Stage-Outline, Badge `#rewind-indicator`, blau markierte Buttons; danach steht der Status auf `Paused` (gelb). Der Adapter erfasst pro Frame einen Snapshot, `rewindFrames(n)` stellt Frame, Framebuffer und APU-Zustand wieder her und leert die Audio-Historie; am ältesten Snapshot stoppt das Rewind automatisch.
+
+**PPU-Farbkontrolle im Debugger:** Der Palette-Tab hat Schalter für Grayscale, Red, Green und Blue, die echtes PPUMASK ($2001) über `NesAdapter.setPpuMask()` in den Kern schreiben. Eine Meta-Zeile zeigt `PPUMASK $xx · NTSC/PAL · …`; Swatches, Pattern-Vorschau und Tilemap rechnen Graustufen und Farbemphase wie der Kern (0,84-Abschwächung, `$xE/$xF` unverändert, PAL/Dendy tauscht Rot/Grün). `getGraphicsSnapshot()` liefert zusätzlich `region` (`ntsc`/`pal`/`dendy`); der Kern selbst blieb unverändert.
+
+**Test-ROMs:** `polycore-mapper22.nes` (Mapper 22 · VRC2a), `polycore-namco163-8ch.nes` (Mapper 19.5 · Namco 163 8ch), `polycore-vrc2b.nes` und `polycore-vrc2c.nes` waren bereits in `#test-rom-select` eingetragen; es fehlte keine Option. Beide Pflicht-ROMs wurden im Browser geladen und liefen mit passender ROM-Info.
+
+**Schmales Handy-Querformat:** Bei 568×320, 640×360, 667×375 und 844×390 (normale Ansicht und Play-View) wurden Canvas, Touch-Tasten und Play-Toolbar neu gesetzt; der Canvas überlappt weder D-Pad noch A/B, Menüzeile noch Toolbar. Ehrliche Grenzen: In der 568×320-Play-View schrumpft das Bild auf 248×203, damit Toolbar, D-Pad und Menüzeile frei bleiben; unter 640 px Breite wird die Test-ROM-Auswahl ausgeblendet, Topbar/Statuszeile kürzen Texte, die Transportleiste lässt ROM-Chip und Audio-Meter weg; Select/Start/Rewind sind 25 px hoch und das D-Pad bei 568×320 nur 42 px groß (kleiner als die empfohlenen 44 px). Geprüft wurde Headless-Chromium, kein echtes Gerät.
+
+**Vorschau:** Die gehostete Vorschau wurde neu gebaut und veröffentlicht (Cloudflare Worker `scripts/sites-worker.js` + `deploy.json` auf `dist/`, 227 Dateien): **https://polycore-q9ounq-preview.freebuff.site/?rom=polycore-example.nes**.
+
 ## Status – Runde 21 (NES: CPU-Open-Bus, Sprite-0-Timing, DMC-DMA-Zyklen, Namco-163-Submapper mit 8-Kanal-ROM und Rewind-Ringpuffer)
 
 Runde 21 baut auf `main` (Basis `f56eb41`, NES-Runde 20) auf und schließt Alltags-Genauigkeitslücken im NES-Kern; `systems/gb/`, `systems/sms/` und `debugger/` blieben unverändert. Keine fremden ROMs/Boot-ROMs. **Tests:** `npm test`: **876 Tests, alle grün** (7 neue Round-21-Tests); `npm test --prefix frontend`: **259 Tests, alle grün**; `npm run compat -- tests/roms`: **42 ROM(s): 42 OK, 0 FAIL, 0 UNSUPPORTED** (300 Frames); `npm run bench`: **42 ROMs, 12.600 Frames, 131.399,6 ms / 95,9 FPS gesamt** (unter schwankender VM-Last; `polycore-namco163-8ch.nes` 2.876,3 ms / 104,3 FPS, `polycore-unrom512.nes` als einzige unter 60 FPS bei 41,4 FPS). Die vorherige Runde 20 hatte 869 Root-Tests, 259 Frontend-Tests und 41 ROMs.

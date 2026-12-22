@@ -25,6 +25,7 @@ export function defaultSettings() {
     lightgunY: 80,
     gbColorCorrection: false,
     sgb: true, // Super Game Boy mode for DMG Game Boy cores (round 16: works without a boot ROM)
+    rewindSeconds: 5, // NES rewind history length in seconds (1..30)
     linkCableDelay: 0, // GB link cable clock-edge delay in T-cycles (host option)
     keyMap: { ...DEFAULT_KEYMAP },
     padMap: { ...DEFAULT_GAMEPAD_MAP },
@@ -53,6 +54,9 @@ export function sanitizeSettings(raw) {
   if (Number.isInteger(raw.lightgunY) && raw.lightgunY >= 0 && raw.lightgunY <= 240) out.lightgunY = raw.lightgunY;
   if (typeof raw.gbColorCorrection === 'boolean') out.gbColorCorrection = raw.gbColorCorrection;
   if (typeof raw.sgb === 'boolean') out.sgb = raw.sgb;
+  if (typeof raw.rewindSeconds === 'number' && Number.isFinite(raw.rewindSeconds)) {
+    out.rewindSeconds = Math.max(1, Math.min(30, Math.round(raw.rewindSeconds)));
+  }
   if (typeof raw.linkCableDelay === 'number' && Number.isFinite(raw.linkCableDelay)) {
     out.linkCableDelay = Math.max(0, Math.min(65535, Math.round(raw.linkCableDelay)));
   }

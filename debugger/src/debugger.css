@@ -110,6 +110,8 @@
 .dbg[data-state="halted"] .dbg-status-dot { background: var(--dbg-break); }
 .dbg[data-state="brk"] .dbg-status { color: var(--dbg-warn); border-color: rgba(255, 180, 84, 0.35); background: rgba(255, 180, 84, 0.08); }
 .dbg[data-state="brk"] .dbg-status-dot { background: var(--dbg-warn); }
+.dbg[data-state="rewinding"] .dbg-status { color: #8fc3ff; border-color: rgba(143, 195, 255, 0.35); background: rgba(143, 195, 255, 0.08); }
+.dbg[data-state="rewinding"] .dbg-status-dot { background: #8fc3ff; }
 
 .dbg-iconbtn {
   display: inline-flex;
@@ -780,6 +782,25 @@
 .dbg-seg-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.dbg-color-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.dbg-color-meta {
+  font-family: var(--dbg-mono);
+  font-size: 10.5px;
+  color: var(--dbg-text-2);
+}
+
+.dbg-color-switches {
+  flex-wrap: wrap;
 }
 
 .dbg-tilemap {

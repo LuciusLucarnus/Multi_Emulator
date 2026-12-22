@@ -29,6 +29,9 @@ import {
   renderNesScreen,
   nesTileAt,
   paletteSwatch,
+  nesColorControl,
+  nesColorBit,
+  nesOutputPalette,
   backgroundPaletteColors,
   apuLevelPercent,
   apuMixerSummary,
@@ -195,11 +198,20 @@ const TEMPLATE = `
         <div class="dbg-oam dbg-gfx-scroll" data-dbg-oam role="table" aria-label="OAM sprite table"></div>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="palette" role="tabpanel" hidden>
+        <div class="dbg-color-bar">
+          <span class="dbg-color-meta" data-dbg-color-meta>PPUMASK $00 · no colour control</span>
+          <div class="dbg-seg dbg-color-switches" role="group" aria-label="NES PPUMASK colour control">
+            <button type="button" class="dbg-seg-btn" data-dbg-color="gray" aria-pressed="false" title="Greyscale (PPUMASK bit 0): masks colours to $x0">Grayscale</button>
+            <button type="button" class="dbg-seg-btn" data-dbg-color="red" aria-pressed="false" title="Red emphasis (PPUMASK bit 5; bit 6 on PAL/Dendy)">Red</button>
+            <button type="button" class="dbg-seg-btn" data-dbg-color="green" aria-pressed="false" title="Green emphasis (PPUMASK bit 6; bit 5 on PAL/Dendy)">Green</button>
+            <button type="button" class="dbg-seg-btn" data-dbg-color="blue" aria-pressed="false" title="Blue emphasis (PPUMASK bit 7)">Blue</button>
+          </div>
+        </div>
         <div class="dbg-palettes">
           <div class="dbg-palette-col"><h4>Background</h4><div data-dbg-pal-bg></div></div>
           <div class="dbg-palette-col"><h4>Sprites</h4><div data-dbg-pal-sp></div></div>
         </div>
-        <p class="dbg-hint">NES colour index per swatch; BG 0 colour 0 is the backdrop.</p>
+        <p class="dbg-hint">Switches write PPUMASK ($2001) bits 0 and 5-7 into the live core; the next frame renders with them. Swatches, patterns and tilemap show the core's output: grayscale masks to $30 first, each emphasis bit darkens the other two channels to 84 % ($xE/$xF stay unchanged), PAL/Dendy swaps red and green.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="mmc5" role="tabpanel" hidden>
         <div class="dbg-gfx-nt-bar">
@@ -490,6 +502,8 @@ export class DebuggerPanel {
       mmc5ExramNext: q('[data-dbg-mmc5-exram-next]'),
       apuMixer: q('[data-dbg-apu-mixer]'),
       apuMixerMeta: q('[data-dbg-apu-mixer-meta]'),
+      colorMeta: q('[data-dbg-color-meta]'),
+      colorButtons: [...this.root.querySelectorAll('[data-dbg-color]')],
       gbTabsList: [...this.root.querySelectorAll('[data-dbg-gb-tab]')],
       gbPanes: [...this.root.querySelectorAll('[data-dbg-gb-pane]')],
       gbMapButtons: [...this.root.querySelectorAll('[data-dbg-gb-map]')],
@@ -647,6 +661,11 @@ export class DebuggerPanel {
       });
     }
 
+    // NES PPUMASK colour-control switches (Grayscale / Red / Green / Blue emphasis).
+    for (const btn of this.els.colorButtons) {
+      btn.addEventListener('click', () => this.toggleColorControl(btn.dataset.dbgColor));
+    }
+
     // Game Boy tilemap selector (BG / window map).
     for (const btn of this.els.gbMapButtons) {
       btn.addEventListener('click', () => {
@@ -721,6 +740,7 @@ export class DebuggerPanel {
     this.els.panel.dataset.state = state;
     let text = 'PAUSED';
     if (state === 'running') text = 'RUNNING';
+    else if (state === 'rewinding') text = 'REWIND';
     else if (state === 'brk') text = detail ? `BRK · ${detail}` : 'BRK';
     else if (state === 'breakpoint') text = detail ? `BREAK · ${detail}` : 'BREAKPOINT';
     else if (state === 'halted') text = detail === 'brk' ? 'BRK' : 'HALTED';
@@ -844,6 +864,7 @@ export class DebuggerPanel {
     }
     this.lastGfx = gfx;
     this.els.graphics.hidden = false;
+    this._canSetMask = !!(backend && typeof backend.setPpuMask === 'function');
     const gfxMeta = isGb
       ? `${gfx.cgb ? 'CGB' : 'DMG'} · LIVE VRAM/OAM`
       : isSms
@@ -1223,12 +1244,13 @@ export class DebuggerPanel {
 
   _renderPatterns(gfx) {
     const colors = backgroundPaletteColors(gfx.palette);
+    const outputPalette = nesOutputPalette(gfx.paletteRgb, gfx.mask ?? 0, gfx.region ?? 'ntsc');
     for (const bank of [0, 1]) {
       const canvas = this.els.patternCanvases[bank];
       const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
       if (ctx && typeof ctx.createImageData === 'function') {
         const img = ctx.createImageData(PATTERN_SIZE, PATTERN_SIZE);
-        img.data.set(renderPatternTable(gfx.pattern, bank, colors, gfx.paletteRgb));
+        img.data.set(renderPatternTable(gfx.pattern, bank, colors, outputPalette));
         ctx.putImageData(img, 0, 0);
       }
       const tags = [];
@@ -1320,9 +1342,42 @@ export class DebuggerPanel {
     host.innerHTML = html;
   }
 
+  /** Toggle one PPUMASK colour-control bit in the live core via the adapter. */
+  toggleColorControl(kind) {
+    const gfx = this.lastGfx;
+    if (!this._isNesGfx(gfx)) return false;
+    const backend = this.getBackend ? this.getBackend() : null;
+    if (!backend || typeof backend.setPpuMask !== 'function') return false;
+    const bit = nesColorBit(kind, gfx.region ?? 'ntsc');
+    if (!bit) return false;
+    const mask = gfx.mask ?? 0;
+    const ok = backend.setPpuMask((mask ^ bit) & 0xff);
+    if (ok) this.refresh();
+    return !!ok;
+  }
+
   _renderPalette(gfx) {
+    const mask = gfx.mask ?? 0;
+    const region = gfx.region ?? 'ntsc';
+    const control = nesColorControl(mask, region);
+    const active = [];
+    if (control.red) active.push('red');
+    if (control.green) active.push('green');
+    if (control.blue) active.push('blue');
+    if (control.grayscale) active.push('grayscale');
+    if (this.els.colorMeta) {
+      const regionLabel = region === 'pal' ? 'PAL' : region === 'dendy' ? 'Dendy' : 'NTSC';
+      this.els.colorMeta.textContent = `PPUMASK $${hex(mask, 2)} · ${regionLabel}${control.palSwap ? ' (red/green swap)' : ''} · ${active.length ? active.join(' + ') : 'no colour control'}`;
+    }
+    for (const btn of this.els.colorButtons) {
+      const kind = btn.dataset.dbgColor;
+      const on = kind === 'gray' ? control.grayscale : !!control[kind];
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.disabled = !this._canSetMask;
+    }
     const swatch = (index, label) => {
-      const { nes, r, g, b } = paletteSwatch(gfx.palette, index, gfx.paletteRgb);
+      const { nes, r, g, b } = paletteSwatch(gfx.palette, index, gfx.paletteRgb, { mask, region });
       const rgb = `rgb(${r}, ${g}, ${b})`;
       return `<div class="dbg-swatch" title="${label} · NES colour ${hex(nes, 2)} · ${rgb}">`
         + `<span class="dbg-swatch-color" style="background:${rgb}"></span>`

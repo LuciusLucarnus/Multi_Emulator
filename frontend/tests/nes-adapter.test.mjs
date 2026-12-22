@@ -955,8 +955,11 @@ test('round 13: topbar test ROM selector lists the VRC4, VRC6 and Namco 163 mapp
   for (const [file, label] of [
     ['polycore-namco163.nes', 'Mapper 19 · Namco 163'],
     ['polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'],
+    ['polycore-mapper22.nes', 'Mapper 22 · VRC2a'],
     ['polycore-vrc4.nes', 'Mapper 23 · VRC4'],
+    ['polycore-vrc2b.nes', 'Mapper 23.3 · VRC2b'],
     ['polycore-vrc6.nes', 'Mapper 24 · VRC6a'],
+    ['polycore-vrc2c.nes', 'Mapper 25.3 · VRC2c'],
   ]) {
     assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
   }
@@ -1274,4 +1277,116 @@ test('round 12: NES adapter applyOptions lightgun, reset/loadROM and save-state 
   assert.equal(cz.persistence, 12);
   assert.equal(cz.trigger, true);
   assert.equal(configured.getInputState().zappers[1].persistence, 12);
+});
+
+// ------------------------------------------------------------------ round 16: rewind / PPU colour control
+
+test('round 16: NES adapter captures rewind frames, restores state and reports getRewindInfo()', () => {
+  const core = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: { frames: 10 } });
+  let info = core.getRewindInfo();
+  assert.equal(info.enabled, true);
+  assert.equal(info.capacity, 10);
+  assert.equal(info.fixedFrames, 10);
+  assert.equal(info.frames, 1, 'constructor captures the initial state');
+  assert.equal(info.canRewind, false);
+  assert.ok(Math.abs(info.fps - core.fps) < 1e-9, 'info includes the core fps');
+  assert.equal(core.getDebugSnapshot().frames, 0);
+
+  core.runFrame(0);
+  core.runFrame(0);
+  const frame2 = fbBytes(core);
+  assert.equal(core.getDebugSnapshot().frames, 2);
+  info = core.getRewindInfo();
+  assert.equal(info.frames, 3, 'one snapshot per completed frame');
+  assert.equal(info.canRewind, true);
+  assert.ok(Math.abs(info.seconds - 2 / core.fps) < 1e-9);
+
+  core.runFrame(0);
+  core.runFrame(0);
+  assert.equal(core.getDebugSnapshot().frames, 4);
+  core.drainAudio();
+  assert.equal(core.rewindFrames(2), 2);
+  assert.equal(core.getDebugSnapshot().frames, 2, 'frame counter rewinds with the snapshot');
+  assert.deepEqual(fbBytes(core), frame2, 'framebuffer matches the frame 2 snapshot');
+  assert.equal(core.getRewindInfo().frames, 3);
+  assert.equal(core.drainAudio().length, 0, 'audio from the abandoned future is dropped');
+
+  // Stepping forward after a rewind captures new history and discards the old future.
+  core.runFrame(0);
+  assert.equal(core.getRewindInfo().frames, 4);
+  assert.equal(core.rewindFrames(100), 3, 'cannot rewind past the oldest snapshot');
+  assert.equal(core.getRewindInfo().frames, 1);
+  assert.equal(core.getRewindInfo().canRewind, false);
+  assert.equal(core.rewindFrames(1), 0);
+});
+
+test('round 16: NES adapter rewind supports live length changes, seconds and disabling', () => {
+  // Fixed frame count stays fixed across fps/region; seconds-based lengths use floor(fps * seconds).
+  const fixed = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: { frames: 5 } });
+  assert.equal(fixed.getRewindInfo().fixedFrames, 5);
+  for (let i = 0; i < 8; i++) fixed.runFrame(0);
+  assert.equal(fixed.getRewindInfo().frames, 5, 'ring buffer holds at most fixedFrames entries');
+  assert.equal(fixed.rewindFrames(100), 4);
+
+  assert.equal(fixed.setRewindOptions({ seconds: 1 }), true, 'length change is applied');
+  let info = fixed.getRewindInfo();
+  assert.equal(info.fixedFrames, null);
+  assert.equal(info.capacity, Math.floor(fixed.fps * 1));
+  assert.equal(info.frames, 1, 'reconfiguring starts a fresh history with the current frame');
+  assert.equal(fixed.setRewindOptions({ seconds: 1 }), false, 'same config is a no-op');
+
+  assert.equal(fixed.setRewindOptions(false), true);
+  assert.equal(fixed.getRewindInfo().enabled, false);
+  fixed.runFrame(0);
+  fixed.runFrame(0);
+  assert.equal(fixed.getRewindInfo().frames, 0);
+  assert.equal(fixed.rewindFrames(1), 0);
+  assert.equal(fixed.setRewindOptions({ seconds: 2 }), true, 'can be re-enabled live');
+  assert.equal(fixed.getRewindInfo().capacity, Math.floor(fixed.fps * 2));
+
+  // rewindSeconds and rewindFrames constructor shorthands.
+  const shorthand = new NesAdapter({ system: NES, rom: DEMO_ROM, rewindSeconds: 2 });
+  assert.equal(shorthand.getRewindInfo().capacity, Math.floor(shorthand.fps * 2));
+  const frames = new NesAdapter({ system: NES, rom: DEMO_ROM, rewindFrames: 3 });
+  assert.equal(frames.getRewindInfo().fixedFrames, 3);
+
+  // rewind: false turns the buffer off completely.
+  const off = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: false });
+  const offInfo = off.getRewindInfo();
+  assert.equal(offInfo.enabled, false);
+  assert.equal(offInfo.capacity, 0);
+  assert.equal(offInfo.frames, 0);
+  assert.equal(offInfo.canRewind, false);
+  off.runFrame(0);
+  off.runFrame(0);
+  assert.equal(off.getRewindInfo().frames, 0);
+  assert.equal(off.rewindFrames(1), 0);
+
+  // reset()/loadROM() clear the old history and capture the fresh state.
+  const resettable = new NesAdapter({ system: NES, rom: DEMO_ROM, rewind: { frames: 6 } });
+  for (let i = 0; i < 4; i++) resettable.runFrame(0);
+  assert.equal(resettable.getRewindInfo().frames, 5);
+  resettable.reset();
+  assert.equal(resettable.getRewindInfo().frames, 1);
+  assert.equal(resettable.getRewindInfo().canRewind, false);
+});
+
+test('round 16: NES adapter setPpuMask writes PPUMASK through the core and snapshots report the region', async () => {
+  const core = await bootDemo();
+  core.runFrame(0);
+  const before = core.getGraphicsSnapshot();
+  assert.equal(before.region, 'ntsc');
+  assert.equal(typeof before.mask, 'number');
+
+  assert.equal(core.setPpuMask(0x21), true, 'grayscale + red emphasis');
+  assert.equal(core.nes.ppu.mask, 0x21);
+  assert.equal(core.getGraphicsSnapshot().mask, 0x21);
+  assert.equal(core.getDebugSnapshot().ppu.mask, 0x21);
+  assert.equal(core.setPpuMask(0x00), true);
+  assert.equal(core.getGraphicsSnapshot().mask, 0x00);
+
+  // PAL cartridge headers are reported so the debugger swaps red/green emphasis.
+  const palRom = makeInesRom({ mapper: 0, region: 'pal' });
+  const pal = new NesAdapter({ system: NES, rom: palRom, rewind: false });
+  assert.equal(pal.getGraphicsSnapshot().region, 'pal');
 });

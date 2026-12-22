@@ -1342,6 +1342,10 @@ body.is-muted .audio-meter-rms {
 .statusbar[data-state="halted"] .status-state { color: var(--break); }
 .statusbar[data-state="brk"] .status-dot { background: var(--warn); }
 .statusbar[data-state="brk"] .status-state { color: var(--warn); }
+.statusbar[data-state="rewinding"] .status-dot { background: #8fc3ff; }
+.statusbar[data-state="rewinding"] .status-state { color: #8fc3ff; }
+
+.status-rewind { color: #9cc9ff; }
 
 .status-sep {
   width: 1px;
@@ -1707,6 +1711,49 @@ body.is-muted .audio-meter-rms {
   display: none;
 }
 
+/* Rewind: blue accent, stage outline and an on-screen badge so it is clearly
+   different from the amber Paused state (also visible in the phone play view). */
+.rewind-indicator {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid rgba(143, 195, 255, 0.55);
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.88);
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.8);
+  color: #cfe4ff;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  transform: translateX(-50%);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.rewind-indicator-icon { color: #8fc3ff; font-size: 14px; line-height: 1; }
+.rewind-indicator-seconds { color: var(--text-2); font-weight: 600; }
+
+body.is-rewinding .stage {
+  box-shadow: inset 0 0 0 2px rgba(143, 195, 255, 0.75);
+}
+
+body.is-play-view .rewind-indicator {
+  top: calc(max(8px, env(safe-area-inset-top)) + 46px);
+}
+
+.tbtn.is-down,
+.tbtn[aria-pressed="true"] {
+  border-color: rgba(143, 195, 255, 0.6);
+  background: rgba(143, 195, 255, 0.18);
+  color: #cfe4ff;
+}
+
 body.is-play-view .topbar,
 body.is-play-view .transport,
 body.is-play-view .statusbar,
@@ -1781,6 +1828,34 @@ body.is-play-view .play-btn:disabled {
 
 body.is-play-view .play-rom {
   display: none;
+}
+
+body.is-play-view .play-rewind-info {
+  padding: 5px 8px;
+  border: 1px solid rgba(143, 195, 255, 0.35);
+  border-radius: 8px;
+  background: rgba(10, 12, 15, 0.7);
+  color: #cfe4ff;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+body.is-play-view #play-rewind-btn[aria-pressed="true"] {
+  border-color: rgba(143, 195, 255, 0.7);
+  background: rgba(143, 195, 255, 0.22);
+  color: #e4f0ff;
+}
+
+.play-rewind-info {
+  display: none;
+}
+
+body.is-play-view .play-rewind-info:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
 }
 
 body.is-play-view .play-exit {
@@ -1876,6 +1951,27 @@ body.is-play-view .play-exit {
     letter-spacing: 0.05em;
   }
 
+  .touch-rewind {
+    flex: none;
+    width: calc(var(--touch-size) * 1.1);
+    border-color: rgba(143, 195, 255, 0.45);
+    color: #cfe4ff;
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .touch-rewind.is-down,
+  .touch-rewind:active,
+  .touch-rewind[aria-pressed="true"] {
+    background: rgba(143, 195, 255, 0.28);
+    border-color: rgba(143, 195, 255, 0.8);
+    color: #e4f0ff;
+  }
+
+  .touch-rewind:disabled {
+    opacity: 0.35;
+  }
+
   .touch-actions {
     justify-self: end;
     display: flex;
@@ -1933,12 +2029,55 @@ body.is-play-view .play-exit {
     gap: 6px;
   }
 
-  .stage-inner,
-  body.is-play-view .stage-inner {
-    left: clamp(150px, 24vw, 230px);
-    right: clamp(150px, 24vw, 230px);
+  body:not(.is-play-view) .stage-inner {
+    left: clamp(190px, 33vw, 230px);
+    right: clamp(190px, 33vw, 230px);
     top: 8px;
     bottom: 8px;
+  }
+
+  /* Play view keeps the canvas clear of the top toolbar and bottom menu row. */
+  body.is-play-view .stage-inner {
+    left: clamp(160px, 26vw, 230px);
+    right: clamp(160px, 26vw, 230px);
+    top: 54px;
+    bottom: 46px;
+  }
+}
+
+@media (max-height: 360px) and (orientation: landscape) {
+  .touch-controls {
+    --touch-size: clamp(42px, 13vh, 48px);
+  }
+
+  .touch-small {
+    height: 25px;
+  }
+
+  .touch-middle {
+    gap: 4px;
+  }
+
+  body:not(.is-play-view) .stage-inner {
+    left: clamp(190px, 33vw, 230px);
+    right: clamp(190px, 33vw, 230px);
+  }
+
+  body.is-play-view .stage-inner {
+    left: clamp(160px, 26vw, 230px);
+    right: clamp(160px, 26vw, 230px);
+    top: 50px;
+    bottom: 44px;
+  }
+
+  body.is-play-view .play-btn {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+
+  body.is-play-view .rewind-indicator {
+    top: calc(max(6px, env(safe-area-inset-top)) + 40px);
   }
 }
 
@@ -1951,6 +2090,12 @@ body.is-play-view .play-exit {
 }
 
 /* ---------------------------------------------------------------- responsive */
+
+@media (max-width: 420px) {
+  body.is-play-view .play-rewind-info {
+    display: none !important;
+  }
+}
 
 @media (max-width: 1199px) {
   .system-meta {

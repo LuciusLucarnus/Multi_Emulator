@@ -91,7 +91,7 @@ audio incl. PCM12/PCM34 and Audio output rows, system/ROM-info plus save-state
 version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
 NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
-Browser behaviour (canvas, input, debugger, system switching) is checked with a
+Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
@@ -342,6 +342,20 @@ headless browser; see "Verified" below.
   BRK is shown as a transient status/toast while the CPU keeps running; a
   JAM/KIL halt freezes the CPU and shows Halted.
 
+- Round 16 NES rewind and colour control: hold `Backspace` or the transport/
+  Play-toolbar/Touch rewind button to rewind 60 frames/s back through the
+  core's ring buffer; `Rewind x.x / y.y s` in the status bar and Play toolbar
+  comes from `getRewindInfo()` and follows the Controls-dialog rewind length
+  (1–30 s, default 5 s, live re-applied). Rewinding has its own blue state
+  (`REWIND` status, stage outline, badge `#rewind-indicator`, pressed buttons,
+  debugger badge) and stops on the oldest snapshot into `Paused`. The debugger
+  Palette tab has Grayscale/Red/Green/Blue switches that write real PPUMASK
+  through `setPpuMask()`; meta line, swatches, pattern previews and tilemap
+  apply grayscale/emphasis (0.84 attenuation, `$xE/$xF` unchanged, PAL/Dendy
+  red/green swap) like the PPU. The four new mapper/test ROMs
+  (`polycore-mapper22.nes`, `polycore-namco163-8ch.nes`,
+  `polycore-vrc2b.nes`, `polycore-vrc2c.nes`) are in the topbar select.
+
 ## Shortcuts
 
 | Key | Action |
@@ -419,6 +433,50 @@ debugger/
 
 ## Verified
 
+- Round 16: `npm test --prefix frontend`: 267 tests, all passing (Node 24, no
+  packages; 8 new: rewind helpers/setting, adapter rewind + live length,
+  PPUMASK write and debugger grayscale/emphasis parity). Root `npm test`: 890
+  tests, all passing (includes NES round 22 and the 8 new frontend/debugger
+  tests). `npm run build` succeeds (227 files, 24622.7 KiB; hidden files and
+  `build/` folders filtered). Hosted preview:
+  **https://polycore-q9ounq-preview.freebuff.site/?rom=polycore-example.nes**
+  (Cloudflare Worker, assets from `dist/`, republished for round 16). Browser
+  check with headless Chromium (desktop 1280×800, narrow landscape 568×320,
+  640×360, 667×375, 844×390; normal view and play/fullscreen view; screenshots
+  `out/round16-*.png`):
+  - **Rewind**: holding `Backspace` switched to `rewinding` (status `Rewind`,
+    body `is-rewinding`, badge visible, transport rewind `aria-pressed=true`)
+    and stepped frames back; on release it stopped in `paused` (badge hidden,
+    `Resume`). Changing the Controls-dialog rewind length to 2 s changed
+    `getRewindInfo().capacity` to 120 and the display to `x / 2.0 s`; with the
+    default it showed `x / 5.0 s`. The touch button produced
+    `sources=['touch']` and the same visible state; the Play-toolbar button
+    worked in fullscreen (`is-play-view`). The debugger badge showed `RUNNING`
+    → `REWIND` → `PAUSED` with blue stage outline and badge.
+  - **Debugger colour switches**: Palette-tab clicks toggled `PPUMASK` live
+    `$1E` → `$1F` (grayscale) → `$3F` (red + grayscale), updated the meta line
+    and turned swatch 0 from `rgb(0,0,0)` to `rgb(102,102,102)` to
+    `rgb(102,85,85)`; the main picture showed the core's pink/red emphasis
+    output. Unit tests compare `nesOutputRgb`/`renderNesScreen` against the
+    real `Ppu` framebuffer for every colour, several masks and NTSC/PAL.
+  - **Test ROMs**: `polycore-mapper22.nes` loaded as `Mapper #22 · VRC2a ·
+    supported · PRG 256 KiB · CHR 128 KiB`; `polycore-namco163-8ch.nes`
+    loaded and ran (`Mapper #19 · Namco 163 · supported · PRG 128 KiB · CHR
+    64 KiB · submapper 5`); both options and `polycore-vrc2b/c.nes` are present
+    in `#test-rom-select`.
+  - **Narrow landscape**: after the CSS fixes no canvas overlap with D-pad,
+    A/B, menu row or Play toolbar at 568×320, 640×360, 667×375 or 844×390
+    (measured rectangles); in play view at 568×320 the canvas is 248×203
+    between toolbar and bottom row, at 667×375 it is 293×240. Honest weak
+    spots: the rewind badge overlaps the top edge of the canvas in play view,
+    the canvas is smaller at 568×320 to stay clear, the topbar hides the test
+    ROM selector and truncates system names below 640 px, the status bar cuts
+    ROM info, the transport bar omits ROM chip/audio meter, and the small
+    touch buttons are 25 px high (D-pad 42 px at 568×320), below the usual
+    44 px touch-target guideline. Only headless Chromium viewports were tested,
+    not a physical phone.
+  - **Hosted preview**: deployed and checked over HTTPS after the final build;
+    the page loaded the NES core, the rewind display and colour switches.
 - Round 15: `npm test --prefix frontend`: 259 tests, all passing (Node 24, no
   packages; 5 new tests for GB/SMS/normal ROM-info, touch mask input and the
   SGB setting/adapter). Root `npm test`: 864 tests, all passing (GB/GBC round
