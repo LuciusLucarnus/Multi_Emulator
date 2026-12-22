@@ -40,7 +40,7 @@ function setSprite(ppu, index, y, tile, attr, x) {
   ppu.oam[index * 4 + 3] = x;
 }
 
-test('PPU Round 9: sprite overflow follows the 2C02 diagonal OAM bug and aborts after setting', () => {
+test('PPU Round 9: sprite overflow follows the 2C02 diagonal OAM bug and realigns after setting', () => {
   // False negative: 8 sprites on line 50, sprite 8 off-line, sprite 9 on-line.
   // The buggy overflow scan reads sprite 9's tile byte instead of its Y byte.
   {
@@ -77,7 +77,14 @@ test('PPU Round 9: sprite overflow follows the 2C02 diagonal OAM bug and aborts 
     assert.equal(ppu.status & 0x20, 0, 'first overflow check is the correct Y byte');
     ppu.stepDots(2); // dot 83: diagonal read of sprite 9 tile byte sets the flag
     assert.ok(ppu.status & 0x20, 'false-positive overflow via tile byte');
-    assert.equal(ppu.evalDone, true, 'overflow scan aborted after setting the flag');
+    assert.equal(ppu.evalDone, false, 'overflow scan consumes its three continuation bytes');
+    assert.equal(ppu.evalOverflow, true, 'post-overflow realignment is active');
+    assert.equal(ppu.evalOverflowRemaining, 3);
+    ppu.stepDots(6); // three evaluation ticks consume the continuation bytes
+    assert.equal(ppu.evalDone, true, 'overflow scan ends after realignment');
+    assert.equal(ppu.evalM, 0, 'OAM byte pointer realigns to the Y lane');
+    assert.equal(ppu.evalIndex, 10);
+    assert.equal(ppu.evalOamAddr, 10 * 4);
     assert.equal(ppu.secondary.length, 8);
   }
 
@@ -312,21 +319,23 @@ test('PPU Round 9: emphasis bits tint RGB output and combine with greyscale', ()
   ppu.writeReg(5, 0);
   ppu.writeReg(5, 0);
 
-  const expected = (rgb, emphasis) => {
+  const expected = (rgb, emphasis, colorIndex = BLUE) => {
     let [r, g, b] = rgb;
-    if (emphasis & 1) {
-      g = (g * 3) >> 2;
-      b = (b * 3) >> 2;
+    if ((colorIndex & 0x0f) <= 0x0d) {
+      if (emphasis & 1) {
+        g *= 0.84;
+        b *= 0.84;
+      }
+      if (emphasis & 2) {
+        r *= 0.84;
+        b *= 0.84;
+      }
+      if (emphasis & 4) {
+        r *= 0.84;
+        g *= 0.84;
+      }
     }
-    if (emphasis & 2) {
-      r = (r * 3) >> 2;
-      b = (b * 3) >> 2;
-    }
-    if (emphasis & 4) {
-      r = (r * 3) >> 2;
-      g = (g * 3) >> 2;
-    }
-    return [r, g, b, 255];
+    return [Math.trunc(r), Math.trunc(g), Math.trunc(b), 255];
   };
 
   const blue = paletteRgb(NES_PALETTE_RGB, BLUE);
@@ -350,5 +359,5 @@ test('PPU Round 9: emphasis bits tint RGB output and combine with greyscale', ()
   const grey = paletteRgb(NES_PALETTE_RGB, 0x10);
   ppu.writeReg(1, 0x2b); // grayscale + red emphasis + BG
   ppu.renderScanline(0);
-  assert.deepEqual(pixelAt(ppu.framebuffer, 0, 0), expected(grey, 1), 'greyscale and emphasis are independent');
+  assert.deepEqual(pixelAt(ppu.framebuffer, 0, 0), expected(grey, 1, 0x10), 'greyscale and emphasis are independent');
 });

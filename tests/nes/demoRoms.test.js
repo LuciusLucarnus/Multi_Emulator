@@ -306,7 +306,10 @@ test('APU timing ROM: frame/DMC IRQs, $4015 status, DMC DMA, length/sweep and vo
   assert.equal(sys.apu.dmc.bytesRemaining, 0);
   assert.equal(sys.apu.dmc.enabled, false, 'IRQ handler disabled DMC via $4015');
   assert.equal(sys.apu.dmc.irqFlag, false);
-  assert.ok(sys.apu.dmc.dmaStallCyclesTotal >= 131, `DMC DMA stalls charged (${sys.apu.dmc.dmaStallCyclesTotal})`);
+  assert.ok(
+    sys.apu.dmc.dmaStallCyclesTotal >= 130 && sys.apu.dmc.dmaStallCyclesTotal <= 33 * 4,
+    `DMC DMA stalls charged on real bus phases (${sys.apu.dmc.dmaStallCyclesTotal})`,
+  );
   assert.equal(sys.apu.frameIrq, false, 'handler read acknowledged the frame IRQ');
 
   // Length counters: pulse 1 runs without halt and counts down; halted channels keep 254.

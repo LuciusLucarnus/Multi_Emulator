@@ -24,6 +24,7 @@ test('mapper 0 (NROM) is registered', () => {
   assert.equal(isMapperSupported(7), true);
   assert.equal(isMapperSupported(8), false);
   assert.equal(isMapperSupported(9), true);
+  for (const id of [10, 11, 66, 71]) assert.equal(isMapperSupported(id), true);
   const mapper = createMapper(cartridgeFor());
   assert.ok(mapper instanceof Mapper0);
   assert.equal(mapper.name, 'NROM');

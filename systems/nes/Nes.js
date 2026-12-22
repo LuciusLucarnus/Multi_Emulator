@@ -15,6 +15,7 @@ import { MemoryBus } from '../../core/MemoryBus.js';
 import { Cpu6502 } from './Cpu6502.js';
 import { Ppu, SCREEN_WIDTH, SCREEN_HEIGHT } from './Ppu.js';
 import { Apu } from './Apu.js';
+import { InputManager } from './Input.js';
 import { timingForRegion } from './Timing.js';
 import { createMapper } from './Mapper.js';
 import './Mapper0.js';
@@ -26,6 +27,10 @@ import './Mapper5.js';
 import './Mapper6.js';
 import './Mapper7.js';
 import './Mapper9.js';
+import './Mapper10.js';
+import './Mapper11.js';
+import './Mapper66.js';
+import './Mapper71.js';
 
 export const CONTROLLER_BUTTONS = Object.freeze({
   A: 0x01,
@@ -41,7 +46,7 @@ export const CONTROLLER_BUTTONS = Object.freeze({
 export class Nes {
   /**
    * @param {import('./NesCartridge.js').NesCartridge} cartridge
-   * @param {{sampleRate?: number, mapper?: object}} [options]
+   * @param {{sampleRate?: number, mapper?: object, inputDevices?: object|string[], zapper?: object}} [options]
    */
   constructor(cartridge, options = {}) {
     if (!cartridge || cartridge.system !== 'nes') {
@@ -66,10 +71,18 @@ export class Nes {
     };
     this.mapper.onMirroring = (mirroring) => this.ppu.setMirroring(mirroring);
     this.cpu = new Cpu6502(this.bus, { decimalMode: false });
+    this.apu.setBusPhaseSource((cycle) => this.cpu.busCycleAt(cycle));
+    this.apu.setCpuCycleProvider(() => this.cpu.currentWriteCycle);
 
-    this.controllers = [0, 0];
-    this.strobe = 0;
-    this.shiftRegs = [0, 0];
+    // Input devices (standard, Four Score, Zapper) with public controller
+    // fields kept as aliases for existing callers and the frontend adapter.
+    this.input = new InputManager({
+      inputDevices: options.inputDevices,
+      zapper: options.zapper,
+    });
+    this.controllers = this.input.controllers;
+    this.strobe = this.input.strobe;
+    this.shiftRegs = this.input.shiftRegs;
     this.dmaCycles = 0;
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
@@ -134,9 +147,8 @@ export class Nes {
 
   reset() {
     this.ram.fill(0);
-    this.strobe = 0;
-    this.shiftRegs[0] = 0;
-    this.shiftRegs[1] = 0;
+    this.input.reset();
+    this.strobe = this.input.strobe;
     this.dmaCycles = 0;
     this.ppuDotRemainder = 0;
     this.frameCount = 0;
@@ -182,29 +194,17 @@ export class Nes {
   }
 
   writeStrobe(value) {
-    this.strobe = value & 1;
-    if (this.strobe) {
-      this.shiftRegs[0] = this.controllers[0];
-      this.shiftRegs[1] = this.controllers[1];
-    }
+    this.input.writeStrobe(value);
+    this.strobe = this.input.strobe;
   }
 
   readController(port) {
-    let bit;
-    if (this.strobe) {
-      bit = this.controllers[port] & 1;
-    } else {
-      const reg = this.shiftRegs[port];
-      bit = reg & 1;
-      this.shiftRegs[port] = (reg >> 1) | 0x80;
-    }
-    return 0x40 | bit;
+    return this.input.readPort(port, this.ppu);
   }
 
   /** Side-effect-free controller read: same value, shift register untouched. */
   peekController(port) {
-    const bit = this.strobe ? this.controllers[port] & 1 : this.shiftRegs[port] & 1;
-    return 0x40 | bit;
+    return this.input.peekPort(port, this.ppu);
   }
 
   /** Side-effect-free $4000-$4017 read for the debugger memory view. */
@@ -235,10 +235,73 @@ export class Nes {
     return this.mapper.cpuRead(addr) & 0xff;
   }
 
-  /** Set the button bitmask for controller port 0 or 1. */
+  /**
+   * Set the button bitmask for a controller. Standard controllers accept
+   * ports 0/1; with Four Score active controllers 0..3 (players 1..4) are
+   * valid.
+   */
   setController(port, buttons) {
-    if (port !== 0 && port !== 1) throw new RangeError('NES controller port must be 0 or 1');
+    const maxPort = this.input.isFourScore() ? 3 : 1;
+    if (!Number.isInteger(port) || port < 0 || port > maxPort) {
+      throw new RangeError('NES controller port must be 0 or 1');
+    }
     this.controllers[port] = buttons & 0xff;
+  }
+
+  /** Set a Four Score player button mask (index 0..3 = players 1..4). */
+  setFourScoreController(index, buttons) {
+    if (!Number.isInteger(index) || index < 0 || index > 3) {
+      throw new RangeError('Four Score controller index must be 0..3');
+    }
+    this.controllers[index] = buttons & 0xff;
+  }
+
+  /** Select an input device for port 0/1 ('standard', 'none', 'fourScore', 'zapper'). */
+  setInputDevice(port, type) {
+    this.input.setDevice(port, type);
+    return this;
+  }
+
+  /** Configure both ports, e.g. { port0: 'standard', port1: 'zapper' } or ['standard', 'fourScore']. */
+  setInputDevices(devices) {
+    this.input.setDevices(devices);
+    return this;
+  }
+
+  /** Enable/disable the Four Score adapter on both ports. */
+  setFourScore(enabled = true) {
+    this.input.setFourScore(enabled);
+    return this;
+  }
+
+  /** Set Zapper/Lightgun coordinates (default port 1, the NES Zapper port). */
+  setZapper(x, y, options = {}) {
+    this.input.setZapper(x, y, options);
+    return this;
+  }
+
+  /** Alias for setZapper(), mirroring the SMS/GG lightgun API naming. */
+  setLightgun(x, y, options = {}) {
+    return this.setZapper(x, y, options);
+  }
+
+  /** Set the Zapper half-pull trigger state independently of the light sensor. */
+  setZapperTrigger(pressed, port = null) {
+    this.input.setZapperTrigger(pressed, port);
+    return this;
+  }
+
+  getInputDevice(port) {
+    if (port !== 0 && port !== 1) throw new RangeError('NES controller port must be 0 or 1');
+    return this.input.devices[port];
+  }
+
+  getInputDevices() {
+    return [...this.input.devices];
+  }
+
+  getInputState() {
+    return this.input.getState();
   }
 
   /** Advance PPU, APU and mapper timers by CPU cycles without executing a CPU instruction. */
@@ -320,6 +383,7 @@ export class Nes {
       controllers: [...this.controllers],
       strobe: this.strobe,
       shiftRegs: [...this.shiftRegs],
+      inputState: this.input.saveState(),
       dmaCycles: this.dmaCycles,
       ppuDotRemainder: this.ppuDotRemainder,
       frameCount: this.frameCount,
@@ -339,9 +403,18 @@ export class Nes {
       const count = Math.min(state.ram.length, this.ram.length);
       for (let i = 0; i < count; i++) this.ram[i] = state.ram[i];
     }
-    this.controllers = [...state.controllers];
-    this.strobe = state.strobe;
-    this.shiftRegs = [...state.shiftRegs];
+    if (state.inputState) {
+      this.input.loadState(state.inputState);
+    } else {
+      this.input.loadState({
+        controllers: state.controllers,
+        strobe: state.strobe,
+        shiftRegs: state.shiftRegs,
+      });
+    }
+    this.controllers = this.input.controllers;
+    this.strobe = this.input.strobe;
+    this.shiftRegs = this.input.shiftRegs;
     this.dmaCycles = state.dmaCycles ?? 0;
     this.ppuDotRemainder = state.ppuDotRemainder ?? 0;
     this.frameCount = state.frameCount ?? 0;

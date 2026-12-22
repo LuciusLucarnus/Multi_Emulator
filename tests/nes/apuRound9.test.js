@@ -43,9 +43,9 @@ test('Round 9 frame counter: 4-step IRQ spans three CPU cycles and stays asserte
 
   // Without an acknowledge the flag stays asserted, and inhibit clears it.
   const held = new Apu();
-  stepCycles(held, 29828);
+  stepCycles(held, 29827);
   assert.equal(held.frameIrq, false);
-  stepCycles(held, 1);
+  stepCycles(held, 1); // 29828: pre-assert of the power-on IRQ window
   assert.equal(held.frameIrq, true);
   stepCycles(held, 1000);
   assert.equal(held.frameIrq, true, 'frame IRQ remains pending until $4015 read or inhibit');

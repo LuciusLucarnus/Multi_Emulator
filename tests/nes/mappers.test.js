@@ -42,8 +42,8 @@ function mmc1Write(mapper, address, value) {
   for (let bit = 0; bit < 5; bit++) mapper.cpuWrite(address, (value >> bit) & 1);
 }
 
-test('mappers 0-7 and 9 are registered; mapper 8 is still unsupported', () => {
-  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5, 6, 7, 9]);
+test('mappers 0-7, 9, 10, 11, 66 and 71 are registered; mapper 8 is still unsupported', () => {
+  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 66, 71]);
   for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9]) assert.equal(isMapperSupported(id), true);
   assert.equal(isMapperSupported(8), false);
   assert.equal(createMapper(cartridgeFor({ mapper: 1, prg: new Uint8Array(65536) })).name, 'MMC1');

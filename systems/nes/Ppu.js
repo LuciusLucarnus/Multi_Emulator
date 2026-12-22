@@ -30,13 +30,14 @@
  * - Sprite overflow flagging models the 2C02 diagonal OAM scan bug: after
  *   eight in-range sprites, the next sprite's Y is checked correctly, then a
  *   miss advances both the sprite index and the byte-within-sprite index.
- *   Once the flag is set, the remaining overflow check for that scanline is
- *   aborted (OAM corruption and the post-overflow address realignment are
- *   not modelled).
- * - Colour emphasis (PPUMASK bits 5-7 = red/green/blue on NTSC) darkens the
- *   two non-emphasized RGB channels to 75% (floor) per set bit; grayscale
- *   masking is applied first. This is a simple RGB approximation of the
- *   analog NTSC emphasis effect.
+ *   Once the flag is set, the evaluator consumes the next three OAM bytes
+ *   (wrapping m into n) and realigns the internal OAM byte pointer to the Y
+ *   lane of the next sprite before ending the scan for that line.
+ * - Colour emphasis (PPUMASK bits 5-7 = red/green/blue on NTSC, swapped on
+ *   PAL/Dendy) uses the measured 2C02 attenuation: each active emphasis bit
+ *   darkens the two non-emphasized RGB channels by 16 % (factor 0.84) per
+ *   bit, and columns $xE/$xF are unaffected. Greyscale masking ($30) is
+ *   applied first and emphasis is applied independently of it.
  * - Background fetches continue when only sprites are enabled (and vice
  *   versa); pixel output masks disabled layers.
  *
@@ -263,6 +264,13 @@ export class Ppu {
     this.evalSlots = 0;
     this.evalM = 0;
     this.evalDone = true;
+    // Post-overflow realignment state: after the overflow flag is set the
+    // 2C02 consumes three continuation OAM bytes and realigns m to 0 (the Y
+    // lane). evalOamAddr tracks the internal address used by rendering-time
+    // $2004 reads.
+    this.evalOverflow = false;
+    this.evalOverflowRemaining = 0;
+    this.evalOamAddr = 0;
   }
 
   setMapper(mapper) {
@@ -318,29 +326,44 @@ export class Ppu {
     this.palette[this.paletteIndex(address)] = value & 0x3f;
   }
 
-  /** Apply NTSC emphasis RGB attenuation (simple 75% approximation). */
-  applyEmphasis(r, g, b) {
-    const emphasis = (this.mask >> 5) & 7;
+  /**
+   * Apply the 2C02 emphasis effect to one palette RGB value.
+   *
+   * Measured 2C02 behaviour (Mesen2/NESdev): each emphasis bit leaves its own
+   * channel unchanged and multiplies the other two channels by 0.84 (floor),
+   * cumulatively for multiple bits. Columns $xE/$xF are not attenuated. The
+   * analogue tint is region-dependent: PAL and Dendy swap red and green
+   * emphasis (PPUMASK bits 5 and 6). `colorIndex` is the 6-bit palette value
+   * (after greyscale masking).
+   */
+  applyEmphasis(r, g, b, colorIndex = 0) {
+    if ((colorIndex & 0x0f) > 0x0d) return [r, g, b];
+    let emphasis = (this.mask >> 5) & 7;
     if (emphasis === 0) return [r, g, b];
+    if (this.timing && this.timing.name && this.timing.name !== 'ntsc') {
+      // Bit 5 emphasizes green and bit 6 red on PAL/Dendy.
+      emphasis = ((emphasis & 1) << 1) | ((emphasis & 2) >> 1) | (emphasis & 4);
+    }
+    const attenuation = 0.84;
     let rr = r;
     let gg = g;
     let bb = b;
     if (emphasis & 1) {
       // Emphasize red: darken green and blue.
-      gg = (gg * 3) >> 2;
-      bb = (bb * 3) >> 2;
+      gg *= attenuation;
+      bb *= attenuation;
     }
     if (emphasis & 2) {
       // Emphasize green: darken red and blue.
-      rr = (rr * 3) >> 2;
-      bb = (bb * 3) >> 2;
+      rr *= attenuation;
+      bb *= attenuation;
     }
     if (emphasis & 4) {
       // Emphasize blue: darken red and green.
-      rr = (rr * 3) >> 2;
-      gg = (gg * 3) >> 2;
+      rr *= attenuation;
+      gg *= attenuation;
     }
-    return [rr, gg, bb];
+    return [Math.trunc(rr), Math.trunc(gg), Math.trunc(bb)];
   }
 
   /** Read a nametable/attribute byte, routing through mapper substitutions when present. */
@@ -394,6 +417,38 @@ export class Ppu {
     }
   }
 
+  /** Value exposed by $2004 while rendering accesses internal OAM/secondary OAM. */
+  peekOamDataBus() {
+    if (!this.renderingEnabled()) return this.oam[this.oamAddr];
+    const visible = this.scanline < 240;
+    const pre = this.scanline === this.timing.scanlinesPerFrame - 1;
+    if (!visible && !pre) return 0xff;
+    const dot = this.dot;
+    if (dot >= 1 && dot <= 64) return 0xff; // secondary-OAM clear reads $FF
+    if (dot >= 65 && dot <= 256) {
+      if (!visible) return 0xff;
+      const secondaryFull = this.evalSlots >= 8;
+      if (secondaryFull && ((dot - 65) & 1) === 0 && !this.evalOverflow && this.evalOverflowRemaining === 0) {
+        return this.secondary.length > 0 ? this.secondary[0].y : 0xff;
+      }
+      if (((dot - 65) & 1) === 1) {
+        // Odd dot: primary OAM byte read into the OAM latch.
+        const index = (this.evalIndex * 4 + this.evalM) & 0xff;
+        return this.oam[index];
+      }
+      return this.secondary.length > 0 ? this.secondary[0].y : 0xff;
+    }
+    if (dot >= 257 && dot <= 320) {
+      const slotIndex = (dot - 257) >> 3;
+      const phase = (dot - 257) & 7;
+      const sprite = this.secondary[slotIndex];
+      if (!sprite) return 0xff;
+      const byte = phase < 4 ? phase : 3;
+      return [sprite.y, sprite.tile, sprite.attr, sprite.x][byte] & 0xff;
+    }
+    return this.secondary.length > 0 ? this.secondary[0].y : 0xff;
+  }
+
   /** CPU read from $2000-$2007 (already mirrored to 0-7). */
   readReg(reg) {
     reg &= 7;
@@ -408,7 +463,7 @@ export class Ppu {
         return result;
       }
       case 4: {
-        const result = this.oam[this.oamAddr];
+        const result = this.peekOamDataBus();
         this.openBus = result;
         return result;
       }
@@ -416,7 +471,10 @@ export class Ppu {
         const address = this.v & 0x3fff;
         let value;
         if (address >= 0x3f00) {
-          value = this.paletteRead(address);
+          // Palette reads return the 6-bit value immediately, with the top
+          // two bits supplied by PPU open bus; the buffer is refilled from
+          // the nametable shadow underneath ($2F00-$2FFF).
+          value = ((this.openBus & 0xc0) | this.paletteRead(address)) & 0xff;
           this.readBuffer = this.ppuBusRead(address - 0x1000);
         } else {
           value = this.readBuffer;
@@ -427,7 +485,7 @@ export class Ppu {
         return value;
       }
       default:
-        // Write-only registers return open bus.
+        // Write-only registers return open bus (the latch is not changed).
         return this.openBus;
     }
   }
@@ -443,10 +501,12 @@ export class Ppu {
       case 2:
         return (this.status & 0xe0) | (this.openBus & 0x1f);
       case 4:
-        return this.oam[this.oamAddr];
+        return this.peekOamDataBus();
       case 7: {
         const address = this.v & 0x3fff;
-        return address >= 0x3f00 ? this.paletteRead(address) : this.readBuffer;
+        return address >= 0x3f00
+          ? ((this.openBus & 0xc0) | this.paletteRead(address)) & 0xff
+          : this.readBuffer;
       }
       default:
         return this.openBus;
@@ -601,6 +661,13 @@ export class Ppu {
         ) {
           this.backgroundTick(this.dot);
         }
+        // Dots 337-340 perform two extra nametable fetches for tile 3 of
+        // the next scanline (the same byte fetched at dot 1). They do not
+        // change the latches, but mappers can observe them.
+        if (this.dot === 337 || this.dot === 339) {
+          this.readNametable(0x2000 | (this.v & 0x0fff), this.backgroundFetchContext(this.dot, false));
+        }
+        if (this.dot === 257) this.reloadBackgroundShifters();
         if (visible) {
           if (this.dot === 1) {
             this.secondary = [];
@@ -608,6 +675,9 @@ export class Ppu {
             this.evalSlots = 0;
             this.evalM = 0;
             this.evalDone = false;
+            this.evalOverflow = false;
+            this.evalOverflowRemaining = 0;
+            this.evalOamAddr = 0;
           }
           if (this.dot >= 65 && this.dot <= 256) this.spriteEvaluateTick(this.dot);
         } else if (this.dot === 1) {
@@ -618,6 +688,9 @@ export class Ppu {
           this.evalM = 0;
           this.evalIndex = 64;
           this.evalDone = true;
+          this.evalOverflow = false;
+          this.evalOverflowRemaining = 0;
+          this.evalOamAddr = 0;
         }
 
         if (this.dot === 256) this.incrementFineY();
@@ -640,8 +713,16 @@ export class Ppu {
         this.oddFrame = !this.oddFrame;
         this.frame++;
       }
-    } else if (pre && this.dot === 340 && this.oddFrame && rendering) {
-      // Odd frames with rendering enabled are one dot shorter.
+    } else if (
+      pre &&
+      this.dot === 340 &&
+      this.oddFrame &&
+      rendering &&
+      (!this.timing.name || this.timing.name === 'ntsc')
+    ) {
+      // Odd frames with rendering enabled are one dot shorter on NTSC: the
+      // PPU jumps from (339, pre-render) to (0, 0), dropping idle dot 340.
+      // PAL and Dendy frames keep the full 341 dots.
       this.dot = 0;
       this.scanline = 0;
       this.oddFrame = !this.oddFrame;
@@ -655,7 +736,8 @@ export class Ppu {
     const fetchRegion = dot >= 1 && dot <= 256;
     const prefetchRegion = dot >= 321 && dot <= 336;
 
-    // Dot 337 reloads the second prefetched tile; it does not shift or fetch.
+    // Dot 337 reloads the second prefetched tile into the low shift byte; it
+    // does not shift or fetch.
     if (dot === 337) {
       this.reloadBackgroundShifters();
       return;
@@ -706,8 +788,11 @@ export class Ppu {
   }
 
   shiftBackground() {
+    // The PPU shifts constant zero into the low pattern plane and constant
+    // one into the high plane; normal 8-dot reloads overwrite these bits, but
+    // rendering toggles can expose them (NESdev PPU rendering).
     this.bgShiftLow = (this.bgShiftLow << 1) & 0xffff;
-    this.bgShiftHigh = (this.bgShiftHigh << 1) & 0xffff;
+    this.bgShiftHigh = ((this.bgShiftHigh << 1) | 1) & 0xffff;
     this.atShiftLow = (this.atShiftLow << 1) & 0xffff;
     this.atShiftHigh = (this.atShiftHigh << 1) & 0xffff;
   }
@@ -732,6 +817,27 @@ export class Ppu {
     if (((dot - 65) & 1) !== 0) return;
     const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
     const nextY = this.scanline + 1;
+
+    // Post-overflow realignment: after the overflow flag is set, the next
+    // three evaluation ticks consume the remaining bytes of the offending
+    // sprite (m increments with carry into n). The final step forces m back
+    // to 0, i.e. the Y lane of the following OAM entry (NESdev sprite eval
+    // step 3a).
+    if (this.evalOverflow) {
+      // Consume the byte at the current pointer, then advance with carry.
+      this.advanceEvalPointer();
+      this.evalOverflowRemaining--;
+      if (this.evalOverflowRemaining <= 0) {
+        this.evalM = 0; // realign to the Y lane of the next sprite
+        this.evalOamAddr = (this.evalIndex << 2) & 0xff;
+        this.evalOverflow = false;
+        this.evalDone = true;
+      } else {
+        this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
+      }
+      return;
+    }
+
     if (this.evalSlots < 8) {
       if (this.evalIndex >= 64) {
         this.evalDone = true;
@@ -740,6 +846,7 @@ export class Ppu {
       const index = this.evalIndex;
       const y = this.oam[index * 4];
       const row = nextY - (y + 1);
+      this.evalOamAddr = (index * 4) & 0xff;
       if (row >= 0 && row < spriteHeight) {
         this.secondary.push({
           index,
@@ -758,14 +865,25 @@ export class Ppu {
     }
     // Eight sprites found: overflow check with the diagonal OAM bug.
     const y = this.oam[(this.evalIndex * 4 + this.evalM) & 0xff];
+    this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
     if (this.spriteYInRange(y, nextY, spriteHeight)) {
       this.status |= 0x20; // sprite overflow
-      this.evalDone = true;
+      this.evalOverflow = true;
+      this.evalOverflowRemaining = 3;
+      this.advanceEvalPointer();
+      this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
       return;
     }
     this.evalIndex = (this.evalIndex + 1) & 63;
     this.evalM = (this.evalM + 1) & 3;
+    this.evalOamAddr = ((this.evalIndex << 2) | this.evalM) & 0xff;
     if (this.evalIndex === 0) this.evalDone = true;
+  }
+
+  /** Advance the evaluation OAM pointer to the next byte with n carry. */
+  advanceEvalPointer() {
+    this.evalM = (this.evalM + 1) & 3;
+    if (this.evalM === 0) this.evalIndex = (this.evalIndex + 1) & 63;
   }
 
   /**
@@ -837,9 +955,22 @@ export class Ppu {
       slot.attr = sprite.attr;
       slot.lowAddr = address & 0x1fff;
       slot.highAddr = (address + 8) & 0x1fff;
+    } else if (phase === 1 || phase === 3) {
+      // Garbage nametable fetches for each sprite slot (MMC5 counts the
+      // three consecutive nametable reads on the pre-render line).
+      const nextY = this.scanline + 1;
+      this.readNametable(0x2000 | (this.v & 0x0fff), {
+        rendering: true,
+        sprite: true,
+        attribute: false,
+        scanline: nextY % 240,
+        tileColumn: 0,
+        dot,
+      });
     } else if (phase === 4) {
+      // Low pattern plane is read on dot 261+8n, high plane on dot 263+8n.
       slot.low = this.mapper ? this.mapper.ppuRead(slot.lowAddr, { rendering: true, sprite: true }) & 0xff : 0;
-    } else if (phase === 5) {
+    } else if (phase === 6) {
       slot.high = this.mapper ? this.mapper.ppuRead(slot.highAddr, { rendering: true, sprite: true }) & 0xff : 0;
     }
   }
@@ -904,7 +1035,7 @@ export class Ppu {
     }
 
     const color = palette[colorIndex] & greyscaleMask;
-    const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2]);
+    const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2], color);
     fb[rowOffset] = r;
     fb[rowOffset + 1] = g;
     fb[rowOffset + 2] = b;
@@ -934,7 +1065,7 @@ export class Ppu {
         colorIndex = this.paletteIndex(this.v & 0x1f);
       }
       const color = palette[colorIndex] & greyscaleMask;
-      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2]);
+      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2], color);
       for (let x = 0; x < SCREEN_WIDTH; x++) {
         const offset = rowOffset + x * 4;
         fb[offset] = r;
@@ -1067,7 +1198,7 @@ export class Ppu {
 
       const color = palette[colorIndex] & greyscaleMask;
       const offset = rowOffset + x * 4;
-      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2]);
+      const [r, g, b] = this.applyEmphasis(rgb[color * 3], rgb[color * 3 + 1], rgb[color * 3 + 2], color);
       fb[offset] = r;
       fb[offset + 1] = g;
       fb[offset + 2] = b;
@@ -1106,6 +1237,9 @@ export class Ppu {
       evalSlots: this.evalSlots,
       evalM: this.evalM,
       evalDone: this.evalDone,
+      evalOverflow: this.evalOverflow,
+      evalOverflowRemaining: this.evalOverflowRemaining,
+      evalOamAddr: this.evalOamAddr,
       vram: Array.from(this.vram),
       palette: Array.from(this.palette),
       oam: Array.from(this.oam),
@@ -1145,6 +1279,9 @@ export class Ppu {
     this.evalSlots = state.evalSlots ?? 0;
     this.evalM = state.evalM ?? 0;
     this.evalDone = state.evalDone ?? true;
+    this.evalOverflow = state.evalOverflow ?? false;
+    this.evalOverflowRemaining = state.evalOverflowRemaining ?? 0;
+    this.evalOamAddr = state.evalOamAddr ?? ((this.evalIndex << 2) | this.evalM) & 0xff;
     if (state.vram) this.vram.set(state.vram);
     if (state.palette) this.palette.set(state.palette);
     if (state.oam) this.oam.set(state.oam);

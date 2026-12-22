@@ -221,15 +221,26 @@ test('noise channel advances its LFSR and outputs through the envelope', () => {
 
 test('frame sequencer raises the frame IRQ in 4-step mode and honours the inhibit flag', () => {
   let apu = new Apu();
-  apu.step(29828);
+  apu.step(29827);
   assert.equal(apu.frameIrq, false);
-  apu.step(1); // fourth frame step at 29829 cycles
+  apu.step(1); // 29828: pre-assert of the three-cycle IRQ window
   assert.equal(apu.frameIrq, true);
   assert.equal(apu.irqLine, true);
   const status = apu.readStatus();
   assert.equal(status & 0x40, 0x40);
   assert.equal(apu.frameIrq, false, 'reading $4015 clears the frame IRQ');
   assert.equal(apu.irqLine, false);
+  apu.step(1); // 29829: fourth frame step clocks Q/H and re-asserts
+  assert.equal(apu.frameIrq, true);
+  assert.equal(apu.irqLine, true);
+  apu.step(1); // 29830: post-assert re-sets the flag
+  assert.equal(apu.frameIrq, true);
+  apu.step(1); // 29831: window is over
+  assert.equal(apu.frameIrq, true, 'flag remains latched until acknowledged');
+  assert.equal(apu.readStatus() & 0x40, 0x40);
+  assert.equal(apu.frameIrq, false);
+  apu.step(1);
+  assert.equal(apu.frameIrq, false);
 
   apu = new Apu();
   apu.writeReg(0x4017, 0x40); // inhibit frame IRQ, 4-step mode

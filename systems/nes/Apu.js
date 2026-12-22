@@ -9,19 +9,29 @@
  * - frame sequencer ($4017, exact 4-step / 5-step event schedule, frame IRQ)
  * - status register ($4015) and a downsampled mono sample buffer
  *
- * Mixing uses the Nesdev nonlinear formulas for pulse and TND (with the DMC
- * level included in the TND term), without the analog high-/low-pass filters.
+ * Mixing uses the NESdev hardware-measured lookup tables for pulse and TND
+ * (blargg's DAC measurements, the 31/203-entry LUT form with the adjusted
+ * numerators 95.52 and 163.67), without the analog high-/low-pass filters.
+ * MMC5 pulse and PCM levels join the corresponding lookup-table groups.
  *
- * Frame counter writes take effect after the hardware reset delay (3 or 4 CPU
- * cycles, depending on APU phase); the 4-step frame IRQ flag pulses across
- * the final three CPU cycles and reading $4015 clears only the frame flag.
+ * Frame counter: NTSC 4-step clocks at 7457/14913/22371/29829 with the IRQ
+ * flag set across the three consecutive CPU cycles 29828-29830 (power-on
+ * alignment); the post cycle at 29830 clears the readable flag when inhibit
+ * is set. Writes to $4017 take effect after 3 or 4 CPU cycles depending on
+ * the actual CPU write-cycle parity; 5-step writes clock quarter+half once.
  * DMC fetches go through a scheduled DMA transaction (load/reload alignment),
  * not through a synchronous memory read, and expose their CPU stall cycles.
  *
- * Known simplifications: CPU bus cycles are not exposed to the APU, so DMC
- * halt alignment uses CPU cycle parity rather than the exact CPU read/write
- * cycle type, and DMC DMA/OAM DMA overlap and register-conflict side effects
- * are not modelled.
+ * DMC DMA bus phase: the APU takes the actual CPU read/write cycle type from
+ * `busPhaseSource(cycle)` (wired by Nes to Cpu6502.busCycleAt) and the write
+ * anchor from `cpuCycleProvider` (wired to Cpu6502.currentWriteCycle). DMA
+ * halt attempts fail on CPU write cycles and retry on the next cycle; after
+ * the halt the dummy cycle and a get/put alignment determine the 3/4-cycle
+ * stall. Without a source (standalone tests) cycles are treated as reads and
+ * get/put is derived from even/odd cycles (getOnEvenCycles = true).
+ *
+ * Known simplifications: DMC DMA/OAM DMA overlap, register-conflict side
+ * effects and the two DMC stop glitches are not modelled.
  */
 import { Clock, Timer } from '../../core/Clock.js';
 import { NTSC_TIMING } from './Timing.js';
@@ -62,21 +72,46 @@ const FRAME_INTERVALS_4 = [7456, 7458, 7458, 7458];
 const FRAME_INTERVALS_5 = [7456, 7458, 7456, 7454, 7458];
 
 /**
- * Nesdev nonlinear APU mixer, exposed for tests and callers. The optional
- * sixth argument is an external 8-bit PCM channel (MMC5 $5011) added to the
- * TND term with the same full-scale weight as the 7-bit DMC level. The
- * optional seventh and eighth arguments are the two MMC5 pulse outputs
- * (0..15 each); they join the pulse sum with the same weight as the APU
- * pulse channels. Calls with five or six arguments are unchanged.
+ * Hardware-measured NES APU mixer lookup tables (NESdev APU_Mixer, derived
+ * from blargg's DAC measurements). The pulse table covers the two APU pulses
+ * plus both MMC5 pulses (0..60); the TND table covers 3*triangle + 2*noise +
+ * dmc (0..202) and is extended to include the MMC5 PCM channel's equivalent
+ * DMC weight (up to 127 additional units, 0..329). PCM levels interpolate
+ * between adjacent integer entries, which keeps the legacy 0..255 scale.
+ */
+export const MIXER_PCM_UNITS = 127;
+export const MIXER_MAX_TND_INDEX = 45 + 30 + 127 + MIXER_PCM_UNITS;
+export const MIXER_PULSE_TABLE = new Float64Array(61);
+export const MIXER_TND_TABLE = new Float64Array(MIXER_MAX_TND_INDEX + 2);
+for (let n = 1; n < MIXER_PULSE_TABLE.length; n++) {
+  MIXER_PULSE_TABLE[n] = 95.52 / (8128 / n + 100);
+}
+for (let n = 1; n < MIXER_TND_TABLE.length; n++) {
+  MIXER_TND_TABLE[n] = 163.67 / (24329 / n + 100);
+}
+
+/**
+ * Hardware-measured nonlinear APU mixer, exposed for tests and callers. The
+ * optional sixth argument is an external 8-bit PCM channel (MMC5 $5011)
+ * weighted like the 7-bit DMC level. The optional seventh and eighth arguments
+ * are the two MMC5 pulse outputs (0..15 each); they join the pulse sum. Calls
+ * with five or six arguments keep the same meaning.
  */
 export function mixChannels(pulse1, pulse2, triangle, noise, dmc, pcm = 0, mmc5Pulse1 = 0, mmc5Pulse2 = 0) {
-  const pulse = pulse1 + pulse2 + mmc5Pulse1 + mmc5Pulse2;
-  const pulseOut = pulse === 0 ? 0 : 95.88 / (8128 / pulse + 100);
-  const tnd = triangle / 8227 + noise / 12241 + dmc / 22638 + ((pcm & 0xff) / 255) * (127 / 22638);
-  const tndOut = tnd === 0 ? 0 : 159.79 / (1 / tnd + 100);
+  const pulse = Math.max(0, Math.min(MIXER_PULSE_TABLE.length - 1, Math.round(pulse1 + pulse2 + mmc5Pulse1 + mmc5Pulse2)));
+  const pulseOut = MIXER_PULSE_TABLE[pulse];
+  const tndBase = 3 * triangle + 2 * noise + dmc + ((pcm & 0xff) / 255) * MIXER_PCM_UNITS;
+  if (!(tndBase > 0)) return pulseOut;
+  let index = Math.max(1, Math.min(MIXER_MAX_TND_INDEX, tndBase));
+  const low = Math.floor(index);
+  const frac = index - low;
+  const high = Math.min(MIXER_TND_TABLE.length - 1, low + 1);
+  const tndOut = MIXER_TND_TABLE[low] * (1 - frac) + MIXER_TND_TABLE[high] * frac;
   return pulseOut + tndOut;
 }
 
+// Legacy formula scales kept as exported constants for callers/tests that refer
+// to them; the active mixer uses the lookup tables above.
 export const MIXER_PULSE_SCALE = 8128;
 export const MIXER_TND_TRIANGLE_SCALE = 8227;
 export const MIXER_TND_NOISE_SCALE = 12241;
@@ -570,6 +605,7 @@ export class DmcChannel {
     this.dmaReadyAt = null;
     this.dmaActive = false;
     this.dmaFetchAt = null;
+    this.dmaHaltAt = null;
     this.lastDmaCycles = 0;
     this.dmaStallCyclesTotal = 0;
     this.timer.period = DMC_RATE_TABLE[0];
@@ -611,6 +647,7 @@ export class DmcChannel {
     this.dmaReadyAt = null;
     this.dmaActive = false;
     this.dmaFetchAt = null;
+    this.dmaHaltAt = null;
   }
 
   setEnabled(enabled) {
@@ -638,16 +675,19 @@ export class DmcChannel {
   requestBufferFetch(type = 'reload') {
     if (!this.enabled || this.bufferValid || this.bytesRemaining === 0) return false;
     if (this.dmaPending || this.dmaActive) return false;
-    const now = this.apu.clock.cycles;
+    // A load DMA is anchored at the actual $4015 CPU write cycle (when Nes
+    // provides cpuCycleProvider); reloads are scheduled from the APU clock.
+    const now = type === 'load' ? this.apu.currentCpuCycle() : this.apu.clock.cycles;
     let readyAt;
     if (type === 'load') {
       // The load DMA tries to halt on a get cycle during the 2nd APU cycle
-      // after the $4015 write: 3 or 4 CPU cycles later, landing on get.
-      const delay = (now & 1) === 0 ? 4 : 3;
-      readyAt = now + delay;
+      // after the write: 3 or 4 CPU cycles later, landing on get.
+      readyAt = now + (this.apu.isGetCycle(now) ? 4 : 3);
     } else {
-      // Reload DMAs wait for the next put cycle before starting the halt.
-      readyAt = now + ((now & 1) === 0 ? 1 : 2);
+      // Reload DMAs are scheduled on the next put cycle.
+      let candidate = Math.floor(now) + 1;
+      while (this.apu.isGetCycle(candidate)) candidate++;
+      readyAt = candidate;
     }
     this.dmaPending = true;
     this.dmaType = type;
@@ -664,16 +704,28 @@ export class DmcChannel {
 
   /** Start the halt/dummy/alignment/get transaction at its scheduled cycle. */
   startDma(at) {
+    // A DMA halt attempt fails on CPU write cycles (PUT); retry on each
+    // following cycle until a CPU read cycle is reached. The CPU continues
+    // executing during failed attempts, so those cycles are not stalls.
+    let haltAt = Math.floor(at);
+    let guard = 0;
+    while (this.apu.cpuCycleType(haltAt) === 'write') {
+      haltAt++;
+      if (++guard > 32) {
+        this.dmaReadyAt = haltAt;
+        return false;
+      }
+    }
     this.dmaPending = false;
     this.dmaType = null;
     this.dmaReadyAt = null;
     this.dmaActive = true;
-    // Get cycles are even CPU cycles in this model. A halt on a get cycle
-    // needs halt + dummy + get (3 cycles); a halt on a put cycle needs an
-    // extra alignment cycle before the get (4 cycles).
-    const getCycle = (at & 1) === 0;
+    this.dmaHaltAt = haltAt;
+    // A halt on a get cycle needs halt + dummy + get (3 cycles); a halt on a
+    // put cycle needs an extra alignment cycle before the get (4 cycles).
+    const getCycle = this.apu.isGetCycle(haltAt);
     const cycles = getCycle ? 3 : 4;
-    this.dmaFetchAt = at + cycles - 1;
+    this.dmaFetchAt = haltAt + cycles - 1;
     this.lastDmaCycles = cycles;
     this.dmaStallCyclesTotal += cycles;
     this.apu.cpuStallCycles = (this.apu.cpuStallCycles ?? 0) + cycles;
@@ -684,8 +736,12 @@ export class DmcChannel {
   completeDmaFetch() {
     this.dmaActive = false;
     this.dmaFetchAt = null;
-    if (!this.enabled || this.bytesRemaining === 0 || this.bufferValid) return false;
+    if (!this.enabled || this.bytesRemaining === 0 || this.bufferValid) {
+      this.dmaHaltAt = null;
+      return false;
+    }
     this.sampleBuffer = this.read(this.currentAddress);
+    this.dmaHaltAt = null;
     this.bufferValid = true;
     this.currentAddress++;
     if (this.currentAddress > 0xffff) this.currentAddress = 0x8000;
@@ -741,6 +797,7 @@ export class DmcChannel {
       dmaReadyAt: this.dmaReadyAt,
       dmaActive: this.dmaActive,
       dmaFetchAt: this.dmaFetchAt,
+      dmaHaltAt: this.dmaHaltAt,
       lastDmaCycles: this.lastDmaCycles,
       dmaStallCyclesTotal: this.dmaStallCyclesTotal,
       timerPeriod: this.timer.period,
@@ -756,6 +813,7 @@ export class DmcChannel {
     this.dmaReadyAt = state.dmaReadyAt ?? null;
     this.dmaActive = state.dmaActive ?? false;
     this.dmaFetchAt = state.dmaFetchAt ?? null;
+    this.dmaHaltAt = state.dmaHaltAt ?? null;
     this.lastDmaCycles = state.lastDmaCycles ?? 0;
     this.dmaStallCyclesTotal = state.dmaStallCyclesTotal ?? 0;
     this.timer.period = timerPeriod;
@@ -778,6 +836,20 @@ export class Apu {
     this.readMemory = null;
     /** CPU stall cycles reported by DMC DMA transactions, consumed by Nes. */
     this.cpuStallCycles = 0;
+    /**
+     * Optional CPU bus-phase source `(absoluteCpuCycle) => 'read' | 'write' |
+     * undefined`, wired by Nes to Cpu6502.busCycleAt. It lets DMC DMA halt
+     * attempts fail on real CPU write cycles instead of guessing from parity.
+     */
+    this.busPhaseSource = null;
+    /**
+     * Optional provider for the absolute CPU cycle of the write currently
+     * being executed (wired to Cpu6502.currentWriteCycle). Anchors $4015 DMC
+     * load DMAs and $4017 frame-counter reset delays at the real write cycle.
+     */
+    this.cpuCycleProvider = null;
+    /** Get cycles are the first half of each APU cycle; configurable phase. */
+    this.getOnEvenCycles = true;
     /**
      * Optional external audio callback, wired by Nes for MMC5 audio. It may
      * return a numeric 8-bit PCM level (legacy) or an object
@@ -854,8 +926,52 @@ export class Apu {
     this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
     this.sampleTimer.elapsed = 0;
     // Power-on acts like a 4-step sequence anchored one cycle past reset so
-    // its nominal schedule starts at 7457/14913/22371/29829.
-    this.resetFrameSequencer(1, false, { enablePreIrq: false });
+    // its nominal schedule starts at 7457/14913/22371/29829 and the IRQ flag
+    // spans the three CPU cycles 29828-29830.
+    this.resetFrameSequencer(1, false, { enablePreIrq: true });
+  }
+
+  /** Wire a CPU bus-phase source (see constructor). */
+  setBusPhaseSource(source) {
+    this.busPhaseSource = typeof source === 'function' ? source : null;
+    return this;
+  }
+
+  /** Wire a provider for the absolute CPU cycle of a current CPU write. */
+  setCpuCycleProvider(provider) {
+    this.cpuCycleProvider = typeof provider === 'function' ? provider : null;
+    return this;
+  }
+
+  /** Absolute CPU cycle of the write being executed, or the APU clock. */
+  currentCpuCycle() {
+    const value = typeof this.cpuCycleProvider === 'function' ? this.cpuCycleProvider() : null;
+    return Number.isFinite(value) ? Math.floor(value) : this.clock.cycles;
+  }
+
+  /** True when a CPU cycle falls in the get (read-capable) half of the APU cycle. */
+  isGetCycle(cycle) {
+    return (((Math.floor(cycle) & 1) === 0) === this.getOnEvenCycles);
+  }
+
+  /** Actual CPU bus type for a cycle; standalone callers default to read. */
+  cpuCycleType(cycle) {
+    if (typeof this.busPhaseSource === 'function') {
+      const value = this.busPhaseSource(cycle);
+      if (value === 'write' || value === 'W' || value === 'w' || value === true || value === 1) return 'write';
+      if (value === 'read' || value === 'R' || value === 'r' || value === false || value === 0) return 'read';
+    }
+    return 'read';
+  }
+
+  /** Process DMC events that are already due at the current boundary. */
+  serviceDmcAt(now) {
+    if (this.dmc.dmaPending && Number.isFinite(this.dmc.dmaReadyAt) && this.dmc.dmaReadyAt <= now) {
+      this.dmc.startDma(this.dmc.dmaReadyAt);
+    }
+    if (this.dmc.dmaActive && Number.isFinite(this.dmc.dmaFetchAt) && this.dmc.dmaFetchAt <= now) {
+      this.dmc.completeDmaFetch();
+    }
   }
 
   /** True when the APU asserts the CPU IRQ line. */
@@ -875,6 +991,7 @@ export class Apu {
     if (!(cycles > 0)) return;
     let remaining = cycles;
     let guard = 0;
+    this.serviceDmcAt(this.clock.cycles);
     while (remaining > 0) {
       const now = this.clock.cycles;
       const target = now + remaining;
@@ -915,15 +1032,22 @@ export class Apu {
         this.dmc.completeDmaFetch();
       }
 
+      // The flag is set on the pre cycle, on the step-4 cycle and on the post
+      // cycle (three consecutive CPU cycles). With interrupt inhibit set, the
+      // readable flag still appears during the first two cycles and is
+      // cleared on the post cycle (Mesen / AccuracyCoin behavior).
       if (Number.isFinite(this.frameIrqPreAt) && this.frameIrqPreAt <= t) {
-        if (!this.frameMode5 && !this.frameIrqInhibit) this.frameIrq = true;
+        if (!this.frameMode5) this.frameIrq = true;
         this.frameIrqPreAt = null;
       }
       if (Number.isFinite(this.frameEventAt) && this.frameEventAt <= t) {
         this.processFrameEvent(this.frameEventAt);
       }
       if (Number.isFinite(this.frameIrqPostAt) && this.frameIrqPostAt <= t) {
-        if (!this.frameMode5 && !this.frameIrqInhibit) this.frameIrq = true;
+        if (!this.frameMode5) {
+          this.frameIrq = true;
+          if (this.frameIrqInhibit) this.frameIrq = false;
+        }
         this.frameIrqPostAt = null;
       }
 
@@ -985,7 +1109,9 @@ export class Apu {
     // are applied 3 or 4 CPU cycles later (APU phase alignment).
     this.frameIrqInhibit = (value & 0x40) !== 0;
     if (this.frameIrqInhibit) this.frameIrq = false;
-    const now = this.clock.cycles;
+    // Anchor the reset delay at the actual CPU write cycle when Nes wires
+    // cpuCycleProvider; otherwise use the APU clock (standalone tests).
+    const now = this.currentCpuCycle();
     this.framePendingValue = value & 0xff;
     this.framePendingFireAt = now + ((now & 1) === 0 ? 3 : 4);
   }
@@ -1033,7 +1159,9 @@ export class Apu {
     } else if (step === 3) {
       this.clockQuarterFrame();
       this.clockHalfFrame();
-      if (!this.frameIrqInhibit) this.frameIrq = true;
+      // The readable flag is set even while inhibited; the post cycle clears
+      // it again when inhibit is active (see step() post handling).
+      this.frameIrq = true;
       this.frameIrqPostAt = at + 1;
       this.frameIrqPreAt = at + FRAME_SEQUENCER_4_STEP_PERIOD - 1;
     }
@@ -1118,6 +1246,7 @@ export class Apu {
       frameTimerPeriod: this.frameTimer.period,
       sampleTimerElapsed: this.sampleTimer.elapsed,
       cpuStallCycles: this.cpuStallCycles,
+      getOnEvenCycles: this.getOnEvenCycles,
       pulse1: this.pulse1.saveState(),
       pulse2: this.pulse2.saveState(),
       triangle: this.triangle.saveState(),
@@ -1138,6 +1267,7 @@ export class Apu {
     this.sampleTimer.elapsed = state.sampleTimerElapsed;
     this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
     this.cpuStallCycles = state.cpuStallCycles ?? 0;
+    if (typeof state.getOnEvenCycles === 'boolean') this.getOnEvenCycles = state.getOnEvenCycles;
     this.pulse1.loadState(state.pulse1);
     this.pulse2.loadState(state.pulse2);
     this.triangle.loadState(state.triangle);

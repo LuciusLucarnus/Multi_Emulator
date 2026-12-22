@@ -433,14 +433,15 @@ test('Round 7 DMC integration: Nes.step charges DMC DMA stall cycles to the time
   assert.equal(sys.readIo(0x4015) & 0x10, 0);
 });
 
-test('Round 7 mixer: Nesdev nonlinear formulas and pulse/TND amplitude ramps', () => {
+test('Round 7 mixer: hardware-measured lookup tables and pulse/TND amplitude ramps', () => {
   assert.equal(mixViaIndex, mixChannels, 'mixer helper is exported from the NES index');
   assert.equal(mixChannels(0, 0, 0, 0, 0), 0);
 
-  const pulseFormula = (sum) => (sum === 0 ? 0 : 95.88 / (8128 / sum + 100));
+  // NESdev hardware-measured lookup-table form (blargg DAC measurements).
+  const pulseFormula = (sum) => (sum === 0 ? 0 : 95.52 / (8128 / sum + 100));
   const tndFormula = (t, n, d) => {
-    const x = t / 8227 + n / 12241 + d / 22638;
-    return x === 0 ? 0 : 159.79 / (1 / x + 100);
+    const index = 3 * t + 2 * n + d;
+    return index === 0 ? 0 : 163.67 / (24329 / index + 100);
   };
 
   // Pulse amplitude ramp: 0..30 (two channels 0..15 each).

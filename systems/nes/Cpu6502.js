@@ -340,6 +340,14 @@ export class Cpu6502 extends CpuBase {
     /** True for the step() call that executed a BRK opcode; CPU keeps running. */
     this.brkHit = false;
     this.brkAddress = 0;
+    /** Absolute CPU cycle of the write currently on the bus (used by APU writes). */
+    this.currentWriteCycle = null;
+    /** Absolute CPU cycle of the most recent CPU write cycle. */
+    this.lastWriteCycle = null;
+    /** Rolling per-cycle CPU bus types: 1 = write (PUT), 0 = read (GET). */
+    this.busTraceRing = new Uint8Array(4096);
+    this.busTraceStartCycle = 0;
+    this.busTraceEndCycle = 0;
   }
 
   /** Trigger a non-maskable interrupt (edge). */
@@ -373,9 +381,70 @@ export class Cpu6502 extends CpuBase {
     this.haltReason = null;
     this.brkHit = false;
     this.brkAddress = 0;
+    this.currentWriteCycle = null;
+    this.lastWriteCycle = null;
+    this.busTraceRing.fill(0);
+    this.busTraceStartCycle = 0;
+    this.busTraceEndCycle = 0;
     this.cycles = 0;
     this.instructions = 0;
     this.pc = this.read16(0xfffc);
+  }
+
+  /**
+   * Record the read/write type of each CPU cycle of an instruction.
+   * `pattern` has one character per cycle: 'R' (read/GET) or 'W' (write/PUT).
+   */
+  recordBusTrace(pattern, startCycle) {
+    const count = pattern.length;
+    if (count === 0) return;
+    for (let i = 0; i < count; i++) {
+      this.busTraceRing[(startCycle + i) & 0x0fff] = pattern.charCodeAt(i) === 0x57 ? 1 : 0;
+    }
+    this.busTraceEndCycle = startCycle + count;
+    this.busTraceStartCycle = Math.max(this.busTraceStartCycle, this.busTraceEndCycle - 4096);
+  }
+
+  /**
+   * Actual CPU bus type for a recent absolute CPU cycle: 'read', 'write' or
+   * undefined when the cycle is outside the recorded history.
+   */
+  busCycleAt(cycle) {
+    const index = Math.floor(cycle);
+    if (!Number.isFinite(index) || index < this.busTraceStartCycle || index >= this.busTraceEndCycle) {
+      return undefined;
+    }
+    return this.busTraceRing[index & 0x0fff] ? 'write' : 'read';
+  }
+
+  /** Build the read/write cycle pattern of a 6502 instruction. */
+  static buildBusCyclePattern(name, mode, cycles) {
+    if (!(cycles > 0)) return '';
+    const pattern = new Array(cycles).fill('R');
+    if (WRITE_OPS.has(name) || name === 'SHA' || name === 'SHX' || name === 'SHY' || name === 'TAS') {
+      pattern[cycles - 1] = 'W';
+    } else if ((RMW_OPS.has(name) && mode !== 'acc') || COMBINED_RMW[name]) {
+      if (cycles >= 2) {
+        pattern[cycles - 2] = 'W';
+        pattern[cycles - 1] = 'W';
+      }
+    } else if (name === 'PHA' || name === 'PHP') {
+      pattern[cycles - 1] = 'W';
+    } else if (name === 'JSR') {
+      // opcode, ADL, dummy read, push PCH, push PCL, ADH
+      if (cycles >= 6) {
+        pattern[3] = 'W';
+        pattern[4] = 'W';
+      } else {
+        pattern[cycles - 1] = 'W';
+      }
+    } else if (name === 'BRK' && cycles >= 5) {
+      // opcode, padding, push PCH, push PCL, push P, vector lo/hi
+      pattern[2] = 'W';
+      pattern[3] = 'W';
+      pattern[4] = 'W';
+    }
+    return pattern.join('');
   }
 
   getFlag(mask) {
@@ -445,15 +514,23 @@ export class Cpu6502 extends CpuBase {
   /** Execute one instruction and return the cycles it took. */
   step() {
     this.brkHit = false;
+    this.currentWriteCycle = null;
     if (this.halted) return 0;
     if (this.nmiPending) {
       this.nmiPending = false;
-      return this.endInstruction(this.interrupt(0xfffa, false));
+      const startCycle = this.cycles;
+      const cycles = this.interrupt(0xfffa, false);
+      this.recordBusTrace('RRWWWRR', startCycle);
+      return this.endInstruction(cycles);
     }
     if (this.irqLine && !this.getFlag(FLAG.I)) {
-      return this.endInstruction(this.interrupt(0xfffe, false));
+      const startCycle = this.cycles;
+      const cycles = this.interrupt(0xfffe, false);
+      this.recordBusTrace('RRWWWRR', startCycle);
+      return this.endInstruction(cycles);
     }
 
+    const instructionStartCycle = this.cycles;
     const instructionAddress = this.pc & 0xffff;
     const opcode = this.fetch8();
     this.lastOpcode = opcode;
@@ -541,9 +618,15 @@ export class Cpu6502 extends CpuBase {
     } else if (WRITE_OPS.has(name)) {
       const value =
         name === 'STA' ? this.a : name === 'STX' ? this.x : name === 'STY' ? this.y : this.a & this.x;
+      this.currentWriteCycle = instructionStartCycle + cycles - 1;
+      this.lastWriteCycle = this.currentWriteCycle;
       this.write8(addr, value);
+      this.currentWriteCycle = null;
     } else if (name === 'SHA' || name === 'SHX' || name === 'SHY' || name === 'TAS') {
+      this.currentWriteCycle = instructionStartCycle + cycles - 1;
+      this.lastWriteCycle = this.currentWriteCycle;
       this.unstableStore(name, addr, addrHighBase, pageCrossed);
+      this.currentWriteCycle = null;
     } else if (RMW_OPS.has(name)) {
       if (op.mode === 'acc') {
         const result = this.modify(name, this.a);
@@ -551,13 +634,19 @@ export class Cpu6502 extends CpuBase {
       } else {
         const value = this.read8(addr);
         const result = this.modify(name, value);
+        this.currentWriteCycle = instructionStartCycle + cycles - 1;
+        this.lastWriteCycle = this.currentWriteCycle;
         this.write8(addr, result);
+        this.currentWriteCycle = null;
       }
     } else if (COMBINED_RMW[name]) {
       const { modify, read } = COMBINED_RMW[name];
       const value = this.read8(addr);
       const result = this.modify(modify, value);
+      this.currentWriteCycle = instructionStartCycle + cycles - 1;
+      this.lastWriteCycle = this.currentWriteCycle;
       this.write8(addr, result);
+      this.currentWriteCycle = null;
       this.executeReadOp(read, result);
     } else if (name === 'JMP') {
       this.pc = addr;
@@ -573,6 +662,8 @@ export class Cpu6502 extends CpuBase {
       cycles = this.executeImplied(op, operand, cycles);
     }
 
+    const pattern = name === 'BRK' ? 'RRWWWRR' : Cpu6502.buildBusCyclePattern(name, op.mode, cycles);
+    this.recordBusTrace(pattern, instructionStartCycle);
     return this.endInstruction(cycles);
   }
 
@@ -919,6 +1010,7 @@ export class Cpu6502 extends CpuBase {
   saveState() {
     return {
       ...super.saveState(),
+      lastWriteCycle: this.lastWriteCycle,
       a: this.a,
       x: this.x,
       y: this.y,
@@ -947,6 +1039,11 @@ export class Cpu6502 extends CpuBase {
     this.haltReason = state.haltReason === 'halt' || state.haltReason === 'brk' ? state.haltReason : (this.halted ? 'halt' : null);
     this.brkHit = false;
     this.brkAddress = 0;
+    this.currentWriteCycle = null;
+    this.lastWriteCycle = state.lastWriteCycle ?? null;
+    this.busTraceRing.fill(0);
+    this.busTraceStartCycle = this.cycles;
+    this.busTraceEndCycle = this.cycles;
     if (typeof state.decimalMode === 'boolean') this.decimalMode = state.decimalMode;
   }
 }

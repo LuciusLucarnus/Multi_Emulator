@@ -116,26 +116,53 @@ test('frame sequencer: 5-step reset delay, exact period and no IRQ', () => {
   assert.equal(apu.irqLine, false);
 });
 
-test('frame IRQ is set at 29829, not 29828; $4015 read and inhibit clear it', () => {
+test('frame IRQ flag spans 29828-29830 on power-on; $4015 read and inhibit clear it', () => {
   const apu = new Apu();
-  apu.step(29828);
+  apu.step(29827);
   assert.equal(apu.frameIrq, false);
   assert.equal(apu.irqLine, false);
-  apu.step(1);
+  apu.step(1); // 29828: pre-assert
   assert.equal(apu.frameIrq, true);
   assert.equal(apu.irqLine, true);
+  apu.step(1); // 29829: step 4 (Q/H)
+  assert.equal(apu.frameIrq, true);
+  apu.step(1); // 29830: post-assert
+  assert.equal(apu.frameIrq, true);
+  apu.step(1); // 29831: window ends, flag remains latched
+  assert.equal(apu.frameIrq, true);
   assert.equal(apu.readStatus() & 0x40, 0x40);
   assert.equal(apu.frameIrq, false);
   assert.equal(apu.irqLine, false);
 
-  // Writing $4017 with bit 6 set clears the flag; bit 6 set before the 4th step
-  // prevents it from being set.
-  apu.step(29830 + 29829); // next IRQ point after a full period
-  assert.equal(apu.frameIrq, true);
-  apu.writeReg(0x4017, 0x40);
-  assert.equal(apu.frameIrq, false);
-  apu.step(29829);
-  assert.equal(apu.frameIrq, false);
+  // $4015 read during the window clears it; the next window cycle re-asserts.
+  const reread = new Apu();
+  reread.step(29828);
+  assert.equal(reread.frameIrq, true);
+  assert.equal(reread.readStatus() & 0x40, 0x40);
+  assert.equal(reread.frameIrq, false);
+  reread.step(1); // 29829 step 4 sets it again
+  assert.equal(reread.frameIrq, true);
+  reread.readStatus();
+  reread.step(1); // 29830 post sets it again
+  assert.equal(reread.frameIrq, true);
+
+  // With interrupt inhibit ($4017 bit 6) the readable flag still appears on
+  // the pre and step-4 cycles, then the post cycle clears it.
+  const inhibited = new Apu();
+  inhibited.writeReg(0x4017, 0x40); // write at cycle 0 even -> reset at 3
+  inhibited.step(29829); // step to 29829 (still before window at 29830)
+  assert.equal(inhibited.frameIrq, false);
+  inhibited.step(1); // 29830 pre-assert readable, IRQ line stays low
+  assert.equal(inhibited.frameIrq, true);
+  assert.equal(inhibited.irqLine, false);
+  inhibited.step(1); // 29831 step 4: flag readable, IRQ inhibited
+  assert.equal(inhibited.frameIrq, true);
+  assert.equal(inhibited.irqLine, false);
+  inhibited.step(1); // 29832 post cycle clears it because inhibit is set
+  assert.equal(inhibited.frameIrq, false);
+  assert.equal(inhibited.irqLine, false);
+  inhibited.step(29830);
+  assert.equal(inhibited.frameIrq, false);
 });
 
 test('SweepUnit: target calculation, channel 1/2 negate, overflow muting and divider reload', () => {
@@ -208,8 +235,8 @@ test('DMC: $4011 direct load drives the mixer even when idle', () => {
   assert.equal(apu.mix(), 0);
   apu.writeReg(0x4011, 0x40);
   assert.equal(apu.dmc.output, 0x40);
-  const expected = 159.79 / (1 / (64 / 22638) + 100);
-  assert.ok(Math.abs(apu.mix() - expected) < 1e-9, 'DMC level feeds the TND mixer');
+  const expected = 163.67 / (24329 / 64 + 100);
+  assert.ok(Math.abs(apu.mix() - expected) < 1e-9, 'DMC level feeds the TND mixer lookup table');
   apu.writeReg(0x4011, 0xff); // only 7 bits are stored
   assert.equal(apu.dmc.output, 0x7f);
   apu.writeReg(0x4011, 0x00);
