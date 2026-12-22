@@ -43,8 +43,8 @@ function markerChr8(kib) {
 }
 
 test('mappers 10, 11, 66 and 71 are registered and exported; mapper 8 stays unsupported', () => {
-  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 18, 19, 21, 23, 24, 25, 26, 66, 69, 71, 85]);
-  for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 18, 19, 21, 23, 24, 25, 26, 66, 69, 71, 85]) assert.equal(isMapperSupported(id), true);
+  assert.deepEqual(supportedMappers(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 33, 48, 64, 66, 67, 68, 69, 71, 85, 158, 159]);
+  for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 33, 48, 64, 66, 67, 68, 69, 71, 85, 158, 159]) assert.equal(isMapperSupported(id), true);
   assert.equal(isMapperSupported(8), false);
   assert.equal(isMapperSupported(12), false);
 

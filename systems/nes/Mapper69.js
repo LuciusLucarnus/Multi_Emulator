@@ -40,18 +40,46 @@
  *   units for the APU mixer.
  * - `audioMix` exposes `sunsoftPulse1`, `sunsoftPulse2`, `sunsoftPulse3`
  *   as final channel outputs in 0..15 units (tone/noise gating, volume and
- *   envelope already applied), plus `sunsoftNoise` (0 or 15) as a noise
- *   LFSR monitor. Noise is already folded into the pulse outputs according
- *   to register $07; do not add `sunsoftNoise` separately to the mix.
- *   `audioLevel` is the sum of the three channel outputs (0..45).
- * - The 5B audio amplifier nonlinearity/filtering and I/O ports $0E/$0F are
- *   not modelled.
+ *   envelope applied, then filtered/compressed by the amplifier model), plus
+ *   `sunsoftNoise` (0 or 15) as a raw noise LFSR monitor. Noise is already
+ *   folded into the pulse outputs according to register $07; do not add
+ *   `sunsoftNoise` separately to the mix. `audioLevel` is the sum of the
+ *   three channel outputs (0..45).
+ * - Amplifier approximation: the three linear channel levels pass through a
+ *   first-order 12 kHz low-pass filter clocked once per 16-CPU-cycle
+ *   generator tick, followed by a deterministic common-gain compressor with
+ *   a 14-unit threshold and 2.7:1 ratio, instantaneous attack and a 30 ms
+ *   exponential release (NESdev/rainwarrior measurements: a single channel
+ *   is linear up to volume 14, volume 15 and multi-channel sums compress,
+ *   and the amplifier recovers in about 30 ms). This is an approximation of
+ *   the analog amplifier; the AC-coupling high-pass is not applied because
+ *   the APU expansion contract uses unipolar 0..15 channel levels.
+ * - I/O ports A/B are YM2149F registers $0E/$0F. Register $07 bits 6/7
+ *   select output (1) or input (0) for port A/B; port output latches live in
+ *   registers $0E/$0F and unconnected inputs read high via pull-ups (0xFF).
+ *   On the 5B the CPU interface is write-only ($C000 select / $E000 data),
+ *   so CPU reads of $C000-$FFFF still return PRG ROM. The internal port
+ *   state is exposed through `readRegister()`/`readPort()` and `setPortInput()`
+ *   and is included in save states.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
 export const SUNSOFT5B_TONE_DIVIDER = 16;
 export const SUNSOFT5B_CHANNELS = 3;
 export const SUNSOFT5B_REGISTERS = 16;
+export const SUNSOFT5B_CPU_CLOCK_HZ = 1789773;
+export const SUNSOFT5B_FILTER_CUTOFF_HZ = 12000;
+export const SUNSOFT5B_COMPRESSOR_THRESHOLD = 14;
+export const SUNSOFT5B_COMPRESSOR_RATIO = 2.7;
+export const SUNSOFT5B_COMPRESSOR_RELEASE_SECONDS = 0.03;
+const SUNSOFT5B_TICK_SECONDS = SUNSOFT5B_TONE_DIVIDER / SUNSOFT5B_CPU_CLOCK_HZ;
+export const SUNSOFT5B_FILTER_ALPHA =
+  SUNSOFT5B_TICK_SECONDS /
+  (1 / (2 * Math.PI * SUNSOFT5B_FILTER_CUTOFF_HZ) + SUNSOFT5B_TICK_SECONDS);
+export const SUNSOFT5B_COMPRESSOR_RELEASE_ALPHA =
+  1 - Math.exp(-SUNSOFT5B_TICK_SECONDS / SUNSOFT5B_COMPRESSOR_RELEASE_SECONDS);
+/** Below this filter level the floating-point decay snaps to exact silence. */
+export const SUNSOFT5B_FILTER_FLOOR = 0.01;
 
 const MIRRORING_MODES = Object.freeze(['vertical', 'horizontal', 'single', 'single-high']);
 
@@ -79,6 +107,11 @@ export class Sunsoft5bAudio {
     this.envelopeLevel = 31;
     this.envelopeDirection = -1;
     this.envelopeFinished = false;
+    // Amplifier filter state (per channel 0..15) and common compressor gain.
+    this.filterState = [0, 0, 0];
+    this.compressorGain = 1;
+    // YM2149F port A/B input pin states (unconnected TTL pull-ups read high).
+    this.portInputs = [0xff, 0xff];
   }
 
   /** Write the audio register-select port ($C000-$DFFF). */
@@ -103,7 +136,10 @@ export class Sunsoft5bAudio {
     } else if (reg === 6) {
       this.registers[6] = byte & 0x1f;
     } else if (reg === 7) {
-      this.registers[7] = byte & 0x3f;
+      // Bits 0-5 are tone/noise disable; bits 6/7 are port A/B direction
+      // (1 = output, 0 = input). Keep all bits for port control; the audio
+      // path masks the mixer bits with 0x3f.
+      this.registers[7] = byte;
     } else if (reg >= 8 && reg <= 10) {
       this.registers[reg] = byte & 0x1f;
     } else if (reg === 11) {
@@ -114,9 +150,45 @@ export class Sunsoft5bAudio {
       this.registers[13] = byte & 0x0f;
       this.resetEnvelope();
     } else {
-      // Ports $0E/$0F are unused on the 5B; keep the byte for save-state/debug.
+      // Ports $0E/$0F are I/O port A/B output latches. The port pins are
+      // unconnected on the 5B, but register readback and direction follow
+      // the YM2149F (register $07 bits 6/7).
       this.registers[reg] = byte;
     }
+  }
+
+  /** Set external input pin levels for port 0 (A / $0E) or 1 (B / $0F). */
+  setPortInput(port, value) {
+    const index = port === 1 ? 1 : 0;
+    this.portInputs[index] = value & 0xff;
+  }
+
+  /** Set both port input pin bytes at once (A = $0E, B = $0F). */
+  setPortInputs(portA, portB) {
+    this.setPortInput(0, portA);
+    this.setPortInput(1, portB);
+  }
+
+  /** True when port 0 (A) / 1 (B) is programmed as an output. */
+  portIsOutput(port) {
+    const index = port === 1 ? 1 : 0;
+    const directionBit = index === 0 ? 6 : 7;
+    return ((this.registers[7] >> directionBit) & 1) === 1;
+  }
+
+  /** Read port 0 (A) / 1 (B): output latch bits for outputs, pin bits for inputs. */
+  readPort(port) {
+    const index = port === 1 ? 1 : 0;
+    if (this.portIsOutput(index)) return this.registers[14 + index] & 0xff;
+    return this.portInputs[index] & 0xff;
+  }
+
+  /** Read an internal YM2149F register (ports return their mixed pin/latch state). */
+  readRegister(register) {
+    const reg = register & 0x0f;
+    if (reg === 14) return this.readPort(0);
+    if (reg === 15) return this.readPort(1);
+    return this.registers[reg] & 0xff;
   }
 
   resetEnvelope() {
@@ -158,18 +230,49 @@ export class Sunsoft5bAudio {
     return this.channelVolume(ch);
   }
 
+  /** Apply one amplifier-model update after the 16-cycle generator tick. */
+  updateAmplifier() {
+    let sum = 0;
+    for (let ch = 0; ch < SUNSOFT5B_CHANNELS; ch++) {
+      const raw = this.channelOutput(ch);
+      let filtered = this.filterState[ch] + (raw - this.filterState[ch]) * SUNSOFT5B_FILTER_ALPHA;
+      if (filtered < SUNSOFT5B_FILTER_FLOOR) filtered = 0;
+      this.filterState[ch] = filtered;
+      sum += filtered;
+    }
+    let targetGain = 1;
+    if (sum > SUNSOFT5B_COMPRESSOR_THRESHOLD) {
+      const compressed =
+        SUNSOFT5B_COMPRESSOR_THRESHOLD +
+        (sum - SUNSOFT5B_COMPRESSOR_THRESHOLD) / SUNSOFT5B_COMPRESSOR_RATIO;
+      targetGain = compressed / sum;
+    }
+    if (targetGain < this.compressorGain) {
+      // Fast attack: compression engages immediately at a louder peak.
+      this.compressorGain = targetGain;
+    } else {
+      // Slow exponential release (~30 ms).
+      this.compressorGain +=
+        (targetGain - this.compressorGain) * SUNSOFT5B_COMPRESSOR_RELEASE_ALPHA;
+    }
+    if (Math.abs(this.compressorGain - targetGain) < 1e-9) this.compressorGain = targetGain;
+  }
+
   get audioMix() {
+    const gain = this.compressorGain;
+    const clamp = (value) => Math.max(0, Math.min(15, value));
     return {
-      sunsoftPulse1: this.channelOutput(0),
-      sunsoftPulse2: this.channelOutput(1),
-      sunsoftPulse3: this.channelOutput(2),
+      sunsoftPulse1: clamp(this.filterState[0] * gain),
+      sunsoftPulse2: clamp(this.filterState[1] * gain),
+      sunsoftPulse3: clamp(this.filterState[2] * gain),
       // Monitor only: noise is already folded into the pulse outputs by $07.
       sunsoftNoise: this.noiseOutput ? 15 : 0,
     };
   }
 
   get audioLevel() {
-    return this.channelOutput(0) + this.channelOutput(1) + this.channelOutput(2);
+    const mix = this.audioMix;
+    return mix.sunsoftPulse1 + mix.sunsoftPulse2 + mix.sunsoftPulse3;
   }
 
   clockNoise() {
@@ -243,6 +346,7 @@ export class Sunsoft5bAudio {
       this.envelopeCounter = 0;
       this.stepEnvelope();
     }
+    this.updateAmplifier();
   }
 
   /** Advance the audio generators by CPU cycles (including DMA cycles). */
@@ -274,6 +378,9 @@ export class Sunsoft5bAudio {
       envelopeLevel: this.envelopeLevel,
       envelopeDirection: this.envelopeDirection,
       envelopeFinished: this.envelopeFinished,
+      filterState: this.filterState.slice(),
+      compressorGain: this.compressorGain,
+      portInputs: this.portInputs.slice(),
     };
   }
 
@@ -301,6 +408,21 @@ export class Sunsoft5bAudio {
     this.envelopeLevel = Math.max(0, Math.min(31, state.envelopeLevel ?? 31));
     this.envelopeDirection = state.envelopeDirection === 1 ? 1 : -1;
     this.envelopeFinished = !!state.envelopeFinished;
+    if (Array.isArray(state.filterState)) {
+      this.filterState = [0, 1, 2].map((i) =>
+        Math.max(0, Math.min(15, Number(state.filterState[i]) || 0)),
+      );
+    } else {
+      this.filterState = [0, 0, 0];
+    }
+    this.compressorGain = Number.isFinite(state.compressorGain)
+      ? Math.max(0, Math.min(1, state.compressorGain))
+      : 1;
+    if (Array.isArray(state.portInputs)) {
+      this.portInputs = [0, 1].map((i) => (state.portInputs[i] ?? 0xff) & 0xff);
+    } else {
+      this.portInputs = [0xff, 0xff];
+    }
   }
 }
 

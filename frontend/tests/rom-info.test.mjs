@@ -113,6 +113,16 @@ test('ROM info: new mapper names and malformed/non-NES inputs', () => {
   assert.equal(nesMapperName(69), 'Sunsoft FME-7');
   assert.equal(nesMapperName(85), 'VRC7');
   assert.equal(NES_MAPPER_NAMES[19], 'Namco 163');
+  assert.equal(nesMapperName(16), 'Bandai FCG');
+  assert.equal(nesMapperName(159), 'Bandai FCG');
+  assert.equal(nesMapperName(64), 'Tengen RAMBO-1');
+  assert.equal(nesMapperName(158), 'Tengen RAMBO-1');
+  assert.equal(nesMapperName(67), 'Sunsoft-3');
+  assert.equal(nesMapperName(68), 'Sunsoft-4');
+  assert.equal(nesMapperName(33), 'Taito TC0190');
+  assert.equal(nesMapperName(48), 'Taito TC0690');
+  assert.equal(NES_KNOWN_SUBMMAPPERS[16].includes(4), true);
+  assert.equal(NES_KNOWN_SUBMMAPPERS[16].includes(5), true);
 
   assert.equal(inspectNesRom(new Uint8Array([1, 2, 3, 4])), null);
   assert.equal(inspectNesRom(new Uint8Array(16)), null);
@@ -131,4 +141,18 @@ test('ROM info: topbar test ROM selector lists Jaleco SS88006, FME-7 and VRC7 RO
     assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
   }
   assert.ok(html.includes('id="rom-info"'), 'ROM info element present');
+});
+
+test('ROM info: topbar test ROM selector lists Bandai FCG, RAMBO-1, Sunsoft-3/4 and Taito ROMs', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [file, label] of [
+    ['polycore-bandai-fcg.nes', 'Mapper 16 · Bandai FCG'],
+    ['polycore-rambo1.nes', 'Mapper 64 · Tengen RAMBO-1'],
+    ['polycore-sunsoft3.nes', 'Mapper 67 · Sunsoft-3'],
+    ['polycore-sunsoft4.nes', 'Mapper 68 · Sunsoft-4'],
+    ['polycore-tc0190.nes', 'Mapper 33 · Taito TC0190'],
+    ['polycore-tc0690.nes', 'Mapper 48 · Taito TC0690'],
+  ]) {
+    assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+  }
 });

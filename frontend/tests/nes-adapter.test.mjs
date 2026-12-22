@@ -110,7 +110,7 @@ test('createCore returns a real NES core for an iNES ROM and rejects bad ROMs', 
       assert.match(error.message, /mapper 8 is not supported/);
       const list = error.message.split('supported mappers:')[1] ?? '';
       assert.match(error.message, /supported mappers:/);
-      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 18, 19, 21, 23, 24, 25, 26, 66, 69, 71, 85]) {
+      for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 23, 24, 25, 26, 33, 48, 64, 66, 67, 68, 69, 71, 85, 158, 159]) {
         assert.match(list, new RegExp(`(^|[^0-9])${id}([^0-9]|$)`), `supported list includes ${id}`);
       }
       assert.doesNotMatch(list, /(^|[^0-9])8([^0-9]|$)/, 'unsupported mapper 8 is not listed');
@@ -970,6 +970,12 @@ test('round 14: graphics snapshot exposes mapper name/number and cartridge info 
     ['polycore-mapper18.nes', 18, 'Jaleco SS88006', 262144, 131072, false, 0],
     ['polycore-fme7.nes', 69, 'Sunsoft FME-7', 131072, 65536, false, 0],
     ['polycore-vrc7.nes', 85, 'VRC7', 131072, 65536, false, 0],
+    ['polycore-bandai-fcg.nes', 16, 'Bandai FCG', 131072, 65536, false, 0],
+    ['polycore-rambo1.nes', 64, 'Tengen RAMBO-1', 131072, 65536, false, 0],
+    ['polycore-sunsoft3.nes', 67, 'Sunsoft-3', 131072, 65536, false, 0],
+    ['polycore-sunsoft4.nes', 68, 'Sunsoft-4', 131072, 262144, false, 0],
+    ['polycore-tc0190.nes', 33, 'Taito TC0190', 131072, 65536, false, 0],
+    ['polycore-tc0690.nes', 48, 'Taito TC0690', 131072, 65536, false, 0],
   ];
   for (const [file, id, name, prgSize, chrSize, hasChrRam, chrRamSize] of cases) {
     const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));

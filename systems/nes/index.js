@@ -27,6 +27,7 @@ import { Mapper7 } from './Mapper7.js';
 import { Mapper9 } from './Mapper9.js';
 import { Mapper10 } from './Mapper10.js';
 import { Mapper11 } from './Mapper11.js';
+import { Mapper16, Mapper159, BandaiSerialEeprom, BANDAI_MIRRORING_MODES } from './Mapper16.js';
 import { Mapper18, SS88006_PRG_MASK, SS88006_IRQ_MASKS } from './Mapper18.js';
 import { Mapper19, NAMCO163_RAM_SIZE, NAMCO163_SAMPLE_PERIOD, NAMCO163_IRQ_MAX } from './Mapper19.js';
 import { Mapper21 } from './Mapper21.js';
@@ -34,7 +35,12 @@ import { Mapper23 } from './Mapper23.js';
 import { Mapper24 } from './Mapper24.js';
 import { Mapper25 } from './Mapper25.js';
 import { Mapper26 } from './Mapper26.js';
+import { Mapper33, TaitoBankingBase } from './Mapper33.js';
+import { Mapper48, TC0690_IRQ_DELAY_CYCLES } from './Mapper48.js';
+import { Mapper64, RAMBO1_IRQ_DELAY, RAMBO1_PRESCALER_MASK } from './Mapper64.js';
 import { Mapper66 } from './Mapper66.js';
+import { Mapper67, SUNSOFT3_MIRRORING_MODES } from './Mapper67.js';
+import { Mapper68, SUNSOFT4_MIRRORING_MODES, SUNSOFT4_MIRRORING_PAGES } from './Mapper68.js';
 import { Mapper69, Sunsoft5bAudio, SUNSOFT5B_REGISTERS } from './Mapper69.js';
 import { Mapper71 } from './Mapper71.js';
 import { Mapper85, Vrc7Audio, Vrc7Channel } from './Mapper85.js';
@@ -98,6 +104,10 @@ export {
   Mapper9,
   Mapper10,
   Mapper11,
+  Mapper16,
+  Mapper159,
+  BandaiSerialEeprom,
+  BANDAI_MIRRORING_MODES,
   Mapper18,
   SS88006_PRG_MASK,
   SS88006_IRQ_MASKS,
@@ -107,7 +117,19 @@ export {
   Mapper24,
   Mapper25,
   Mapper26,
+  Mapper33,
+  TaitoBankingBase,
+  Mapper48,
+  TC0690_IRQ_DELAY_CYCLES,
+  Mapper64,
+  RAMBO1_IRQ_DELAY,
+  RAMBO1_PRESCALER_MASK,
   Mapper66,
+  Mapper67,
+  SUNSOFT3_MIRRORING_MODES,
+  Mapper68,
+  SUNSOFT4_MIRRORING_MODES,
+  SUNSOFT4_MIRRORING_PAGES,
   Mapper69,
   Sunsoft5bAudio,
   SUNSOFT5B_REGISTERS,

@@ -17,6 +17,7 @@ export const NES_MAPPER_NAMES = Object.freeze({
   9: 'MMC2',
   10: 'MMC4',
   11: 'Color Dreams',
+  16: 'Bandai FCG',
   18: 'Jaleco SS88006',
   19: 'Namco 163',
   21: 'VRC4a/c',
@@ -24,10 +25,17 @@ export const NES_MAPPER_NAMES = Object.freeze({
   24: 'VRC6a',
   25: 'VRC4b/d',
   26: 'VRC6b',
+  33: 'Taito TC0190',
+  48: 'Taito TC0690',
+  64: 'Tengen RAMBO-1',
   66: 'GxROM',
+  67: 'Sunsoft-3',
+  68: 'Sunsoft-4',
   69: 'Sunsoft FME-7',
   71: 'Camerica',
   85: 'VRC7',
+  158: 'Tengen RAMBO-1',
+  159: 'Bandai FCG',
 });
 
 /** Known NES 2.0 submappers (non-zero values) for the mapper list. */
@@ -35,6 +43,7 @@ export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
   4: Object.freeze([0, 1]), // submapper 1 = MMC6
   5: Object.freeze([0, 1]), // submapper 1 = MMC5A
   11: Object.freeze([0, 1, 2]), // submapper 2 = Color Dreams conflicts
+  16: Object.freeze([0, 4, 5]), // 4 = FCG-1/2, 5 = LZ93D50 + 24C02 EEPROM
   21: Object.freeze([0, 1, 2, 3, 4]),
   23: Object.freeze([0, 1, 2, 3]),
   25: Object.freeze([0, 1, 2, 3, 4]),

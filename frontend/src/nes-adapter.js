@@ -7,7 +7,7 @@
 // Bridge:
 //   - ROM loading goes through core/Cartridge.js (RomLoader + RomFormat for
 //     iNES/NES 2.0 from systems/nes/InesParser.js via registerNesRomFormat).
-//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0-7, 9-11, 18, 19, 21, 23-26, 66, 69, 71, 85; mapper 4 also covers the MMC6 subtype).
+//   - Runtime state lives in systems/nes/Nes (CPU, PPU, APU, mapper 0-7, 9-11, 16, 18, 19, 21, 23-26, 33, 48, 64, 66-69, 71, 85, 158, 159; mapper 4 also covers the MMC6 subtype).
 //   - Input masks, framebuffers, save states and debugger data are translated
 //     below.
 //
@@ -55,14 +55,15 @@
 //   - Disassembler: uses the OPCODES table (151 official + 105 unofficial
 //     opcodes) from systems/nes/Cpu6502.js; JAM/KIL decode as 'JAM' and the
 //     other unofficial opcodes use their real names and lengths.
-//   - Mappers: the core implements 0-7, 9, 10, 11, 18, 19, 21, 23, 24, 25,
-//     26, 66, 69, 71 and 85 (NROM, MMC1, UxROM, CNROM, MMC3/MMC6, MMC5,
-//     MMC3 clone, AxROM, MMC2, MMC4, Color Dreams, Jaleco SS88006, Namco 163,
-//     Konami VRC2/VRC4, VRC6, GxROM, Sunsoft FME-7 + 5B audio, Camerica and
-//     VRC7 FM) and the adapter passes them through; VRC6, Namco 163, Sunsoft
-//     5B and VRC7 expansion audio is mixed by the APU. Other mappers fail with
-//     the core's "NES mapper N is not supported yet (supported mappers: ...)"
-//     error.
+//   - Mappers: the core implements 0-7, 9, 10, 11, 16, 18, 19, 21, 23, 24,
+//     25, 26, 33, 48, 64, 66, 67, 68, 69, 71, 85, 158 and 159 (NROM, MMC1,
+//     UxROM, CNROM, MMC3/MMC6, MMC5, MMC3 clone, AxROM, MMC2, MMC4, Color
+//     Dreams, Bandai FCG, Jaleco SS88006, Namco 163, Konami VRC2/VRC4, VRC6,
+//     Taito TC0190/TC0690, Tengen RAMBO-1, GxROM, Sunsoft-3/4, Sunsoft FME-7
+//     + 5B audio, Camerica and VRC7 FM) and the adapter passes them through;
+//     VRC6, Namco 163, Sunsoft 5B and VRC7 expansion audio is mixed by the
+//     APU. Other mappers fail with the core's "NES mapper N is not supported
+//     yet (supported mappers: ...)" error.
 //   - ROM info: frontend/src/rom-info.js exports inspectNesRom(bytes),
 //     formatNesRomInfo(info) and nesMapperName(id, submapper) for the status
 //     bar line (#rom-info): mapper ID/name, supported flag, PRG/CHR sizes and
@@ -206,7 +207,7 @@ export class NesAdapter {
   static coreInfo = Object.freeze({
     id: 'nes',
     name: 'NES',
-    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-7, 9-11, 18, 19, 21, 23-26, 66, 69, 71, 85; MMC6 subtype) from core/ + systems/nes/.',
+    description: 'Real NES core (6502 CPU, 2C02 PPU, APU, mappers 0-7, 9-11, 16, 18, 19, 21, 23-26, 33, 48, 64, 66-69, 71, 85, 158, 159; MMC6 subtype) from core/ + systems/nes/.',
     mock: false,
     capabilities: Object.freeze({
       debugger: true,
