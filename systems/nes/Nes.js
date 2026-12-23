@@ -56,7 +56,11 @@ import './Mapper75.js';
 import './Mapper78.js';
 import './Mapper79.js';
 import './Mapper85.js';
+import './Mapper87.js';
+import './Mapper89.js';
+import './Mapper93.js';
 import './Mapper111.js';
+import './Mapper113.js';
 import './Mapper210.js';
 import './Mapper215.js';
 import './Mapper232.js';
@@ -306,7 +310,10 @@ export class Nes {
   readIo(address) {
     switch (address) {
       case 0x4015:
-        return this.apu.readStatus();
+        // Bit 5 is open bus on the real 2A03; Apu.readStatus() only returns
+        // the status bits it drives itself (DMC IRQ, frame IRQ, DMC active,
+        // length counters).
+        return (this.apu.readStatus() & 0xdf) | (this.bus.openBusValue & 0x20);
       case 0x4016:
         return this.readController(0);
       case 0x4017:
@@ -471,7 +478,7 @@ export class Nes {
   peekIo(address) {
     switch (address) {
       case 0x4015:
-        return this.apu.peekStatus();
+        return (this.apu.peekStatus() & 0xdf) | (this.bus.openBusValue & 0x20);
       case 0x4016:
         return this.peekController(0);
       case 0x4017:

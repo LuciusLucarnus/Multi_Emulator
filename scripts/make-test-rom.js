@@ -103,6 +103,20 @@
  *   - polycore-nina03.nes       mapper 79 (AVE NINA-03/06), 64 KiB PRG, 64 KiB CHR:
  *                               $4100-$5FFF register, 32 KiB PRG / 8 KiB CHR banks and
  *                               CNROM-style $8000-$FFFF fallback with AND bus conflicts
+ *   - polycore-mapper87.nes     mapper 87 (J87), 32 KiB PRG, 32 KiB CHR: fixed PRG,
+ *                               swapped CHR bank bits in $6000-$7FFF, open-bus reads
+ *   - polycore-mapper89.nes     mapper 89 (Sunsoft-2 on Sunsoft-3), 128 KiB PRG, 128 KiB CHR:
+ *                               AND bus conflicts, PRG/CHR banks and one-screen mirroring
+ *   - polycore-mapper93.nes     mapper 93 (Sunsoft-2 on Sunsoft-3R), 128 KiB PRG, 8 KiB CHR RAM:
+ *                               AND bus conflicts, PRG banks and CHR-RAM enable
+ *   - polycore-mapper113.nes    mapper 113 (HES NTD-8), 256 KiB PRG, 128 KiB CHR:
+ *                               $4100-$5FFF register, PRG/CHR banks and mirroring, no
+ *                               $8000-$FFFF latch or bus conflicts
+ *   - polycore-ppuedge.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: PPU/CPU open-bus
+ *                               reads, sprite-0 left-column clipping and a fixed
+ *                               greyscale + red-emphasis image
+ *   - polycore-frameirq.nes     mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: APU frame-counter
+ *                               IRQ self-test (4-step, 5-step, $4017 inhibit, re-enable)
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -11863,6 +11877,1467 @@ export function buildMmc3FourScreenRom() {
   return buildNes2RomWithSubmapper(prg, chr, 4, 0, true, 0);
 }
 
+/* ------------------------------------------------------------------ */
+/* Round 25 test ROMs: mappers 87/89/93/113, PPU edge cases, frame IRQ */
+/* ------------------------------------------------------------------ */
+
+const MAPPER87_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore J87 (iNES mapper 87) test ROM - original homebrew (CC0-1.0)
+;
+; - 32 KiB fixed PRG (bank 0 signature $40 at $8000, bank 1 code at
+;   $C000), 32 KiB CHR (4 x 8 KiB marked $80+bank), vertical mirroring
+; - CHR register at $6000-$7FFF: bits 0-1 with swapped bit order
+;   (write 1 -> bank 2, write 2 -> bank 1, write 3 -> bank 3)
+; - No PRG RAM/register above $8000: writes to $8000-$FFFF are ignored,
+;   reads at $6000-$7FFF return open bus ($60 from the operand fetch)
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 chrOk,
+;   $03 openBusOk, $04 lastChr ($80)
+; ---------------------------------------------------------------
+.equ fixedBank  $00
+.equ prgOk      $01
+.equ chrOk      $02
+.equ openBusOk  $03
+.equ lastChr    $04
+.equ error      $2f
+
+.org $C000
+fixedMarker:
+    .byte $41
+.org $C010
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA fixedBankSig
+    STA fixedBank
+
+    ; fixed 32 KiB PRG: bank 0 signature at $8000, bank 1 marker at $C000
+    LDA #$00
+    STA error
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDA $C000
+    CMP #$41
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; swapped CHR bank bits and ignored writes outside $6000-$7FFF
+    LDA #$00
+    STA error
+    JSR readChr0
+    CMP #$80
+    BNE chrFail
+    LDA #$01
+    STA $6000
+    JSR readChr0
+    CMP #$82
+    BNE chrFail
+    LDA #$02
+    STA $7FFF
+    JSR readChr0
+    CMP #$81
+    BNE chrFail
+    LDA #$03
+    STA $6ABC
+    JSR readChr0
+    CMP #$83
+    BNE chrFail
+    LDA #$03
+    STA $8000
+    STA $FFFF
+    LDA #$01
+    STA $5FFF
+    JSR readChr0
+    CMP #$83
+    BNE chrFail
+    LDA #$00
+    STA $6001
+    JSR readChr0
+    CMP #$80
+    BNE chrFail
+    LDA error
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+chrFail:
+    LDA #$80
+    STA lastChr
+
+    LDA $6000
+    CMP #$60
+    BNE openFail
+    LDA #$01
+    STA openBusOk
+openFail:
+done:
+    JMP done
+
+readChr0:
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+fixedBankSig:
+    .byte $5e
+
+nmi:
+    RTI
+irq:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+
+/** Build the mapper 87 (J87) test ROM: 32 KiB PRG, 32 KiB CHR. */
+export function buildMapper87Rom() {
+  const { image } = assemble6502(MAPPER87_SOURCE, { origin: 0xc000, fill: 0xff });
+  const prg = new Uint8Array(32768);
+  prg.fill(0x40, 0, 16384);
+  prg.set(image, 16384);
+  return buildInesRom(prg, buildSignatureChrBanks(4, 8192, 0x80), 87, true);
+}
+
+/** 16 KiB PRG banks with uniform signature, $0100 table 0..255 and code in the last bank. */
+function buildBanked16kWithBusTable(image, bankCount, signatureBase) {
+  const bankSize = 16384;
+  if (image.length !== bankSize) {
+    throw new Error(`16 KiB code image is ${image.length} bytes, expected 16384`);
+  }
+  const prg = new Uint8Array(bankCount * bankSize);
+  prg.fill(0xff);
+  for (let bank = 0; bank < bankCount; bank++) {
+    prg[bank * bankSize] = (signatureBase + bank) & 0xff;
+  }
+  prg.set(image, (bankCount - 1) * bankSize);
+  // Bus-conflict test table at $9000-$90FF (bank offset $1000): byte N = N.
+  for (let bank = 0; bank < bankCount; bank++) {
+    for (let value = 0; value < 256; value++) {
+      prg[bank * bankSize + 0x1000 + value] = value;
+    }
+  }
+  return prg;
+}
+
+const MAPPER89_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Sunsoft-2 on Sunsoft-3 (iNES mapper 89) test ROM - original homebrew (CC0-1.0)
+;
+; - 128 KiB PRG (8 x 16 KiB, banks 0-6 marker $40+bank with a $00-$FF
+;   bus-conflict table at $9000, bank 7 fixed code at $C000-$FFFF),
+;   128 KiB CHR (16 x 8 KiB marked $80+bank), header vertical mirroring
+; - Register $8000-$FFFF data CPPP MCCC with AND bus conflicts:
+;   bit 7 CHR bit 3, bits 6-4 PRG bank, bit 3 mirroring (0 one-screen
+;   low, 1 one-screen high), bits 0-2 CHR bits 0-2; reset one-screen low
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 chrOk,
+;   $03 mirrorOk, $04 conflictOk, $05 lastChr ($89)
+; ---------------------------------------------------------------
+.equ fixedBank  $00
+.equ prgOk      $01
+.equ chrOk      $02
+.equ mirrorOk   $03
+.equ conflictOk $04
+.equ lastChr    $05
+.equ ppuAddrHi  $20
+.equ ppuAddrLo  $21
+.equ ppuValue   $22
+.equ temp       $23
+.equ error      $2f
+
+.org $C000
+fixedMarker:
+    .byte $47
+.org $C010
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA fixedBankSig
+    STA fixedBank
+
+    ; --- PRG banking with bus-conflict-safe writes ---
+    LDA #$00
+    STA error
+    LDA $C000
+    CMP #$47
+    BNE prgFail
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDA #$12
+    STA $9012           ; $12 & $12 = $12: PRG 1, CHR 2, one-screen low
+    LDA $8000
+    CMP #$41
+    BNE prgFail
+    LDA #$D9
+    STA $90D9           ; $D9 & $D9 = $D9: PRG 5, CHR 9, one-screen high
+    LDA $8000
+    CMP #$45
+    BNE prgFail
+    LDA $C000
+    CMP #$47
+    BNE prgFail
+    LDA error
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- CHR banking via PPU $2007 ---
+    LDA #$00
+    STA error
+    LDA #$12
+    STA $9012
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$82
+    JSR checkPpu
+    LDA #$1F
+    STA ppuAddrHi
+    LDA #$FF
+    STA ppuAddrLo
+    LDX #$82
+    JSR checkPpu
+    LDA #$D9
+    STA $90D9
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$89
+    JSR checkPpu
+    LDA #$1F
+    STA ppuAddrHi
+    LDA #$FF
+    STA ppuAddrLo
+    LDX #$89
+    JSR checkPpu
+    LDA #$12
+    STA $9012
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$82
+    JSR checkPpu
+    LDA error
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- one-screen low (1ScA) and high (1ScB) mirroring ---
+    LDA #$00
+    STA error
+    LDA #$12
+    STA $9012           ; PRG 1, CHR 2, one-screen low
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$A5
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$1A
+    STA $901A           ; PRG 1, CHR 2, one-screen high
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDA #$5A
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$5A
+    JSR checkPpu
+    LDA #$12
+    STA $9012
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$A5
+    JSR checkPpu
+    LDA #$1A
+    STA $901A
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$5A
+    JSR checkPpu
+    LDA #$12
+    STA $9012
+    LDA #$20
+    STA ppuAddrHi
+    LDA #$00
+    STA ppuAddrLo
+    LDX #$A5
+    JSR checkPpu
+    LDA error
+    BNE mirrorFail
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+
+    ; --- AND bus conflicts ---
+    LDA #$00
+    STA error
+    LDA #$FF
+    STA $9012           ; $FF & $12 = $12: PRG 1, CHR 2 (bit 7 cleared)
+    LDA $8000
+    CMP #$41
+    BNE conflictFail
+    LDA #$61
+    STA $9011           ; $61 & $11 = $01: PRG 0, CHR 1
+    LDA $8000
+    CMP #$40
+    BNE conflictFail
+    LDA #$02
+    STA $9002           ; PRG 0, CHR 2, one-screen low (safe write)
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$82
+    JSR checkPpu
+    LDA #$FF
+    STA $9012           ; $FF & $12 = $12: CHR bank 2, not bank 10
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$82
+    JSR checkPpu
+    LDA error
+    BNE conflictFail
+    LDA #$01
+    STA conflictOk
+conflictFail:
+    LDA #$89
+    STA lastChr
+
+done:
+    JMP done
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+checkPpu:
+    STX temp
+    JSR readPpuByte
+    CMP temp
+    BEQ checkPpuOk
+    LDA #$01
+    STA error
+checkPpuOk:
+    RTS
+
+fixedBankSig:
+    .byte $5e
+
+nmi:
+    RTI
+irq:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+
+/** Build the mapper 89 (Sunsoft-2 on Sunsoft-3) test ROM: 128 KiB PRG, 128 KiB CHR. */
+export function buildMapper89Rom() {
+  const { image } = assemble6502(MAPPER89_SOURCE, { origin: 0xc000, fill: 0xff });
+  const prg = buildBanked16kWithBusTable(image, 8, 0x40);
+  return buildInesRom(prg, buildSignatureChrBanks(16, 8192, 0x80), 89, true);
+}
+
+const MAPPER93_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Sunsoft-2 on Sunsoft-3R (iNES mapper 93) test ROM - original homebrew (CC0-1.0)
+;
+; - 128 KiB PRG (8 x 16 KiB, banks 0-6 marker $40+bank with a $00-$FF
+;   bus-conflict table at $9000, bank 7 fixed code at $8000-$FFFF),
+;   8 KiB CHR RAM (header CHR-ROM size 0), vertical mirroring
+; - Register $8000-$FFFF data .PPP ...E with AND bus conflicts:
+;   bits 6-4 PRG bank, bit 0 CHR-RAM enable (disabled at reset);
+;   writes/reads of CHR RAM while disabled are ignored / open bus
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 conflictOk,
+;   $03 chrOk, $04 lastPrg ($45)
+; ---------------------------------------------------------------
+.equ fixedBank  $00
+.equ prgOk      $01
+.equ conflictOk $02
+.equ chrOk      $03
+.equ lastPrg    $04
+.equ ppuAddrHi  $20
+.equ ppuAddrLo  $21
+.equ ppuValue   $22
+.equ temp       $23
+.equ error      $2f
+
+.org $C000
+fixedMarker:
+    .byte $47
+.org $C010
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA fixedBankSig
+    STA fixedBank
+
+    ; --- PRG banking without conflicts ---
+    LDA #$00
+    STA error
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDA $C000
+    CMP #$47
+    BNE prgFail
+    LDA #$51
+    STA $9051           ; $51 & $51 = $51: PRG 5, CHR RAM on
+    LDA $8000
+    CMP #$45
+    BNE prgFail
+    LDA #$21
+    STA $9021           ; PRG 2, CHR RAM on
+    LDA $8000
+    CMP #$42
+    BNE prgFail
+    LDA #$71
+    STA $9071           ; PRG 7, CHR RAM on
+    LDA $8000
+    CMP #$47
+    BNE prgFail
+    LDA #$01
+    STA $9001           ; PRG 0, CHR RAM on
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDA error
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- CHR RAM enable and disabled write/read protection ---
+    LDA #$00
+    STA error
+    LDA #$00
+    STA $9000           ; disable CHR RAM again (PRG test enabled it)
+    ; CHR RAM is disabled: this write must be ignored.
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDA #$55
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$01
+    STA $9001           ; enable CHR RAM, PRG 0
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$00
+    JSR checkPpu         ; write while disabled was ignored
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDA #$5A
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$5A
+    JSR checkPpu
+    LDA #$1F
+    STA ppuAddrHi
+    LDA #$FF
+    STA ppuAddrLo
+    LDA #$77
+    STA ppuValue
+    JSR writePpuByte
+    LDA #$00
+    STA $9000           ; disabled, PRG 0
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDA #$33
+    STA ppuValue
+    JSR writePpuByte     ; must be ignored while disabled
+    LDA #$1F
+    STA ppuAddrHi
+    LDA #$FF
+    STA ppuAddrLo
+    LDA #$11
+    STA ppuValue
+    JSR writePpuByte     ; must be ignored while disabled
+    LDA #$01
+    STA $9001           ; re-enable CHR RAM
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$5A
+    JSR checkPpu
+    LDA #$1F
+    STA ppuAddrHi
+    LDA #$FF
+    STA ppuAddrLo
+    LDX #$77
+    JSR checkPpu
+    LDA error
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+chrFail:
+
+    ; --- AND bus conflicts ---
+    LDA #$00
+    STA error
+    LDA #$FF
+    STA $9051           ; $FF & $51 = $51: PRG 5, CHR RAM on
+    LDA $8000
+    CMP #$45
+    BNE conflictFail
+    LDA #$41
+    STA $9011           ; $41 & $11 = $01: PRG 0 (not 4), CHR RAM on
+    LDA $8000
+    CMP #$40
+    BNE conflictFail
+    LDA #$FF
+    STA $9001           ; $FF & $01 = $01: PRG 0, CHR RAM on
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDX #$5A
+    JSR checkPpu
+    LDA error
+    BNE conflictFail
+    LDA #$01
+    STA conflictOk
+conflictFail:
+    LDA #$51
+    STA $9051
+    LDA $8000
+    STA lastPrg
+
+done:
+    JMP done
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+checkPpu:
+    STX temp
+    JSR readPpuByte
+    CMP temp
+    BEQ checkPpuOk
+    LDA #$01
+    STA error
+checkPpuOk:
+    RTS
+
+fixedBankSig:
+    .byte $5e
+
+nmi:
+    RTI
+irq:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+
+/** Build the mapper 93 (Sunsoft-2 on Sunsoft-3R) test ROM: 128 KiB PRG, 8 KiB CHR RAM. */
+export function buildMapper93Rom() {
+  const { image } = assemble6502(MAPPER93_SOURCE, { origin: 0xc000, fill: 0xff });
+  const prg = buildBanked16kWithBusTable(image, 8, 0x40);
+  return buildInesRom(prg, new Uint8Array(0), 93, true);
+}
+
+const MAPPER113_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore HES NTD-8 (iNES mapper 113) test ROM - original homebrew (CC0-1.0)
+;
+; - 256 KiB PRG (8 x 32 KiB, marker $40+bank at $8000, identical code
+;   at $C000-$FFFF), 128 KiB CHR (16 x 8 KiB marked $80+bank), header
+;   vertical mirroring
+; - Register addresses matching (address & $E100) == $4100, data MCPP PCCC:
+;   bit 7 mirroring (0 horizontal, 1 vertical), bits 5-3 PRG bank,
+;   bit 6 + bits 0-2 CHR bank; no bus conflicts
+; - Tests all eight PRG banks, all sixteen CHR banks, combined PRG/CHR/
+;   mirroring writes, nametable mirroring, ignored writes at $8000-$FFFF
+;   and open-bus reads in the register range
+; - Zero-page markers: $00 fixedBank ($5E), $01 prgOk, $02 chrOk,
+;   $03 mirrorOk, $04 latchIgnoreOk, $05 openBusOk, $06 lastChr ($8C)
+; ---------------------------------------------------------------
+.equ fixedBank   $00
+.equ prgOk       $01
+.equ chrOk       $02
+.equ mirrorOk    $03
+.equ latchIgnoreOk $04
+.equ openBusOk   $05
+.equ lastChr     $06
+.equ ppuAddrHi   $20
+.equ ppuAddrLo   $21
+.equ ppuValue    $22
+.equ temp        $23
+.equ error       $2f
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA fixedBankSig
+    STA fixedBank
+
+    ; --- all eight 32 KiB PRG banks via $4100/$5100/$5F00 ---
+    LDA #$00
+    STA error
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDX #$01
+prgLoop:
+    TXA
+    ASL A
+    ASL A
+    ASL A               ; bank << 3 (PRG field bits 5-3)
+    STA $4100
+    LDA $8000
+    STA temp
+    TXA
+    CLC
+    ADC #$40
+    CMP temp
+    BNE prgFail
+    INX
+    CPX #$08
+    BNE prgLoop
+    LDA #$D9
+    STA $5100           ; $5100 is a valid register address
+    LDA $8000
+    CMP #$43
+    BNE prgFail
+    LDA #$F4
+    STA $5F00           ; $5F00 is a valid register address
+    LDA $8000
+    CMP #$46
+    BNE prgFail
+    ; invalid addresses must not change the latch ($46 stays mapped)
+    LDA #$00
+    STA $4000
+    STA $4200
+    STA $4400
+    STA $5000
+    STA $5E00
+    STA $6000
+    STA $8000
+    STA $FFFF
+    LDA $8000
+    CMP #$46
+    BNE prgFail
+    LDA #$00
+    STA $4100
+    LDA $8000
+    CMP #$40
+    BNE prgFail
+    LDA error
+    BNE prgFail
+    LDA #$01
+    STA prgOk
+prgFail:
+
+    ; --- all sixteen 8 KiB CHR banks ---
+    LDA #$00
+    STA error
+    LDX #$00
+chrLoop:
+    TXA
+    AND #$07
+    STA temp
+    TXA
+    AND #$08
+    ASL A
+    ASL A
+    ASL A               ; bit 3 -> bit 6
+    ORA temp
+    STA $4100
+    LDA ppuAddrHi
+    STA $2006
+    LDA #$00
+    STA $2006
+    STA ppuAddrLo
+    LDA $2007
+    LDA $2007
+    STA ppuValue
+    TXA
+    CLC
+    ADC #$80
+    CMP ppuValue
+    BNE chrFail
+    LDA #$1F
+    STA $2006
+    LDA #$FF
+    STA $2006
+    LDA $2007
+    LDA $2007
+    STA ppuValue
+    TXA
+    CLC
+    ADC #$80
+    CMP ppuValue
+    BNE chrFail
+    INX
+    CPX #$10
+    BNE chrLoop
+    ; combined write: PRG 6, CHR 12, vertical mirroring ($F4)
+    LDA #$F4
+    STA $4100
+    LDA $8000
+    CMP #$46
+    BNE chrFail
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$8C
+    BNE chrFail
+    ; PRG 3, CHR 5, horizontal mirroring ($1D)
+    LDA #$1D
+    STA $4100
+    LDA $8000
+    CMP #$43
+    BNE chrFail
+    LDA #$00
+    STA $2006
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$85
+    BNE chrFail
+    LDA error
+    BNE chrFail
+    LDA #$01
+    STA chrOk
+    LDA #$8C
+    STA lastChr
+chrFail:
+
+    ; --- mirroring control: bit 7 0 = horizontal, 1 = vertical ---
+    LDA #$00
+    STA error
+    LDA #$00
+    STA $4100           ; PRG 0, CHR 0, horizontal
+    LDA #$20
+    LDY #$00
+    LDX #$11
+    JSR writePpuAt
+    LDA #$24
+    LDY #$00
+    LDX #$22
+    JSR writePpuAt
+    LDA #$28
+    LDY #$00
+    LDX #$33
+    JSR writePpuAt
+    LDA #$20
+    LDY #$00
+    LDX #$22           ; horizontal: $2000 mirrors $2400
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$33
+    JSR checkPpu
+    LDA #$2C
+    LDY #$00
+    LDX #$33           ; horizontal: $2C00 mirrors $2800
+    JSR checkPpu
+    LDA #$80
+    STA $4100           ; PRG 0, CHR 0, vertical
+    LDA #$20
+    LDY #$00
+    LDX #$44
+    JSR writePpuAt
+    LDA #$24
+    LDY #$00
+    LDX #$55
+    JSR writePpuAt
+    LDA #$20
+    LDY #$00
+    LDX #$44
+    JSR checkPpu
+    LDA #$28
+    LDY #$00
+    LDX #$44           ; vertical: $2800 mirrors $2000
+    JSR checkPpu
+    LDA #$24
+    LDY #$00
+    LDX #$55
+    JSR checkPpu
+    LDA #$2C
+    LDY #$00
+    LDX #$55           ; vertical: $2C00 mirrors $2400
+    JSR checkPpu
+    LDA error
+    BNE mirrorFail
+    LDA #$01
+    STA mirrorOk
+mirrorFail:
+
+    ; --- no $8000-$FFFF compatibility latch (unlike mapper 79) ---
+    LDA #$00
+    STA error
+    LDA #$00
+    STA $4100           ; PRG 0, CHR 0, horizontal
+    LDA #$47
+    STA $8000           ; would select PRG 1 with a mapper 79 latch
+    STA $FFFF
+    LDA #$3B
+    STA $8000
+    LDA #$00
+    STA ppuAddrHi
+    STA ppuAddrLo
+    LDA ppuAddrHi
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA $2007
+    LDA $2007
+    CMP #$80
+    BNE latchFail
+    LDA #$01
+    STA latchIgnoreOk
+latchFail:
+
+    ; --- open-bus reads in the register range ---
+    LDA $5F00
+    CMP #$5F
+    BNE openFail
+    LDA #$01
+    STA openBusOk
+openFail:
+
+done:
+    JMP done
+
+readPpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA $2007
+    LDA $2007
+    RTS
+
+writePpuByte:
+    LDA ppuAddrHi
+    STA $2006
+    LDA ppuAddrLo
+    STA $2006
+    LDA ppuValue
+    STA $2007
+    RTS
+
+writePpuAt:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    STX ppuValue
+    JSR writePpuByte
+    RTS
+
+checkPpu:
+    STA ppuAddrHi
+    STY ppuAddrLo
+    JSR readPpuByte
+    STX temp
+    CMP temp
+    BEQ checkPpuOk
+    LDA #$01
+    STA error
+checkPpuOk:
+    RTS
+
+fixedBankSig:
+    .byte $5e
+
+nmi:
+    RTI
+irq:
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+
+/** Build the mapper 113 (HES NTD-8) test ROM: 256 KiB PRG, 128 KiB CHR. */
+export function buildMapper113Rom() {
+  const { image } = assemble6502(MAPPER113_SOURCE, { origin: 0xc000, fill: 0xff });
+  const prg = new Uint8Array(8 * 32768);
+  prg.fill(0xff);
+  for (let bank = 0; bank < 8; bank++) {
+    prg[bank * 32768] = (0x40 + bank) & 0xff;
+    prg.set(image, bank * 32768 + 0x4000);
+  }
+  return buildInesRom(prg, buildSignatureChrBanks(16, 8192, 0x80), 113, true);
+}
+
+const PPUEDGE_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore PPU edge-case test ROM - original homebrew (CC0-1.0)
+;
+; - NROM mapper 0, 16 KiB PRG, 8 KiB CHR, vertical mirroring
+; - Self-tests: $2002 low 5 bits from PPU open bus, palette $2007 read
+;   top 2 bits from PPU open bus, CPU $4018 open bus, sprite-0 hit
+;   suppressed while the left column is hidden and set when shown
+; - Then draws a fixed static frame (palette 0F/16/2A/1E + tile
+;   pattern + one sprite) with PPUMASK = $3F (greyscale + red emphasis
+;   + BG/sprites + left columns shown) and loops forever
+; - Zero-page markers: $00 $5E, $01 ppuOpenBusOk, $02 paletteOpenBusOk,
+;   $03 cpuOpenBusOk, $04 clipNoHitOk, $05 clipHitOk, $06 sceneReady
+; ---------------------------------------------------------------
+.equ marker          $00
+.equ ppuOpenBusOk    $01
+.equ paletteOpenBusOk $02
+.equ cpuOpenBusOk    $03
+.equ clipNoHitOk     $04
+.equ clipHitOk       $05
+.equ sceneReady      $06
+.equ ppuAddrHi       $20
+.equ ppuAddrLo       $21
+.equ ppuValue        $22
+.equ temp            $23
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    STA $2003
+    STA $4010
+    STA $4015
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA #$5e
+    STA marker
+
+waitFirst:
+    LDA $2002
+    BPL waitFirst
+
+    ; --- PPU $2002 low 5 bits from PPU open bus ---
+    LDA #$1D
+    STA $2005
+    LDA $2002
+    AND #$1F
+    CMP #$1D
+    BNE ppuOpenFail
+    LDA #$01
+    STA ppuOpenBusOk
+ppuOpenFail:
+
+    ; --- palette read: top 2 bits from PPU open bus ---
+    LDA #$3F
+    STA $2006
+    LDA #$01
+    STA $2006
+    LDA #$16
+    STA $2007
+    LDA #$3F
+    STA $2006
+    LDA #$01
+    STA $2006
+    LDA #$C0
+    STA $2000
+    LDA $2007
+    CMP #$D6
+    BNE palOpenFail
+    LDA #$01
+    STA paletteOpenBusOk
+palOpenFail:
+    LDA #$00
+    STA $2000
+
+    ; --- CPU $4018 open bus ---
+    LDA $4018
+    CMP #$40
+    BNE cpuOpenFail
+    LDA #$01
+    STA cpuOpenBusOk
+cpuOpenFail:
+
+    ; --- scene: palette, solid BG, sprite 0 in the hidden left column ---
+    LDA #$3F
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDX #$00
+scenePal:
+    LDA paletteScene,X
+    STA $2007
+    INX
+    CPX #$20
+    BNE scenePal
+    LDA #$20
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA #$01
+    LDY #$03
+ntOuter:
+    LDX #$00
+ntInner:
+    STA $2007
+    INX
+    BNE ntInner
+    DEY
+    BNE ntOuter
+    LDX #$C0
+ntRest:
+    STA $2007
+    DEX
+    BNE ntRest
+    LDA #$00
+    LDX #$40
+attrLoop:
+    STA $2007
+    DEX
+    BNE attrLoop
+    ; OAM: sprite 0 at X=0, Y=9 (top line 10), tile 4 (solid); hide the rest
+    LDA #$00
+    STA $2003
+    LDA #$09
+    STA $2004
+    LDA #$04
+    STA $2004
+    LDA #$00
+    STA $2004
+    LDA #$00
+    STA $2004
+    LDA #$FF
+    LDX #$FC
+oamHide:
+    STA $2004
+    DEX
+    BNE oamHide
+
+waitClipStart:
+    LDA $2002
+    BPL waitClipStart
+    LDA #$00
+    STA $2005
+    STA $2005
+    LDA #$18
+    STA $2001
+waitClipEnd:
+    LDA $2002
+    BPL waitClipEnd
+    AND #$40
+    BNE clipWrong
+    LDA #$01
+    STA clipNoHitOk
+clipWrong:
+    LDA #$1E
+    STA $2001
+waitClipHit:
+    LDA $2002
+    BPL waitClipHit
+    AND #$40
+    BEQ clipMissed
+    LDA #$01
+    STA clipHitOk
+clipMissed:
+
+    ; --- final fixed image: greyscale + red emphasis, static tiles/sprite ---
+    LDA #$00
+    STA $2001
+    STA $2000
+    LDA #$3F
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDX #$00
+finalPal:
+    LDA paletteFinal,X
+    STA $2007
+    INX
+    CPX #$20
+    BNE finalPal
+    LDA #$20
+    STA $2006
+    LDA #$00
+    STA $2006
+    LDA #$00
+    LDY #$03
+ntClearOuter:
+    LDX #$00
+ntClearInner:
+    STA $2007
+    INX
+    BNE ntClearInner
+    DEY
+    BNE ntClearOuter
+    LDX #$C0
+ntClearRest:
+    STA $2007
+    DEX
+    BNE ntClearRest
+    LDX #$40
+attrClear:
+    STA $2007
+    DEX
+    BNE attrClear
+    LDA #$20
+    STA $2006
+    LDA #$01
+    STA $2006
+    LDA #$01
+    STA $2007
+    LDA #$02
+    STA $2007
+    LDA #$03
+    STA $2007
+    LDA #$04
+    STA $2007
+    ; OAM: sprite 0 at X=64, Y=79 (top line 80), tile 4; hide the rest
+    LDA #$00
+    STA $2003
+    LDA #$4F
+    STA $2004
+    LDA #$04
+    STA $2004
+    LDA #$00
+    STA $2004
+    LDA #$40
+    STA $2004
+    LDA #$FF
+    LDX #$FC
+oamHideFinal:
+    STA $2004
+    DEX
+    BNE oamHideFinal
+    LDA #$00
+    STA $2000
+    STA $2005
+    STA $2005
+    LDA #$3F
+    STA $2001
+    LDA #$01
+    STA sceneReady
+done:
+    JMP done
+
+nmi:
+    RTI
+irq:
+    RTI
+
+paletteScene:
+    .byte $0F, $30, $16, $12
+    .byte $0F, $2A, $1A, $30
+    .byte $0F, $28, $27, $30
+    .byte $0F, $24, $14, $30
+    .byte $0F, $16, $28, $30
+    .byte $0F, $2A, $30, $12
+    .byte $0F, $24, $30, $27
+    .byte $0F, $30, $16, $2A
+
+paletteFinal:
+    .byte $0F, $16, $2A, $1E
+    .byte $0F, $30, $16, $12
+    .byte $0F, $28, $27, $30
+    .byte $0F, $24, $14, $30
+    .byte $0F, $2A, $30, $16
+    .byte $0F, $2A, $30, $12
+    .byte $0F, $24, $30, $27
+    .byte $0F, $30, $16, $2A
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+
+/** Build the PPU edge-case test ROM: 16 KiB PRG, 8 KiB CHR, vertical mirroring. */
+export function buildPpuEdgeRom() {
+  const { image } = assemble6502(PPUEDGE_SOURCE, { origin: 0xc000, fill: 0xff });
+  const chr = new Uint8Array(8192);
+  const tile = (index, low, high) => {
+    const base = index * 16;
+    for (let row = 0; row < 8; row++) {
+      chr[base + row] = low;
+      chr[base + 8 + row] = high;
+    }
+  };
+  tile(1, 0xff, 0xff); // solid color 3
+  tile(2, 0xaa, 0x55); // alternating color 1 / color 2
+  tile(3, 0x00, 0xff); // solid color 2
+  tile(4, 0xff, 0x00); // solid color 1
+  return buildInesRom(image, chr, 0, true);
+}
+
+const FRAMEIRQ_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore APU frame-counter IRQ test ROM - original homebrew (CC0-1.0)
+;
+; - NROM mapper 0, 16 KiB PRG, 8 KiB CHR, PPU NMI used as frame clock
+; - Frames 1-8: $4017=$00 (4-step, IRQ enabled), IRQ handler increments
+;   irqCount and reads $4015 (status bit 6 visible in lastStatus)
+; - Frames 9-12: $4017=$40 inhibits the IRQ (irqCount stays constant)
+; - Frames 13-16: $4017=$80 (5-step mode) never raises an IRQ
+; - Frames 17-20: $4017=$00 re-enables 4-step IRQs; at least 3 IRQs
+; - Zero-page markers: $00 nmiCount, $01 irqCount, $02 $5E,
+;   $03 stage1, $04 inhibitOk, $05 fiveStepOk, $06 reenableOk,
+;   $07 finalIrq, $08 finalNmi (20), $09 lastStatus
+; ---------------------------------------------------------------
+.equ nmiCount   $00
+.equ irqCount   $01
+.equ marker     $02
+.equ stage1     $03
+.equ inhibitOk  $04
+.equ fiveStepOk $05
+.equ reenableOk $06
+.equ finalIrq   $07
+.equ finalNmi   $08
+.equ lastStatus $09
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    STA $4010
+    STA $4015
+    LDA #$40
+    STA $4017
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA #$5e
+    STA marker
+
+waitVblank:
+    LDA $2002
+    BPL waitVblank
+    LDA #$80
+    STA $2000          ; enable NMI as frame clock
+    LDA #$00
+    STA $4017          ; 4-step mode, frame IRQ enabled
+    CLI
+wait8:
+    LDA nmiCount
+    CMP #$08
+    BCC wait8
+    SEI
+    LDA irqCount
+    STA stage1
+    LDA #$40
+    STA $4017          ; inhibit frame IRQ
+    CLI
+wait12:
+    LDA nmiCount
+    CMP #$0C
+    BCC wait12
+    LDA irqCount
+    CMP stage1
+    BNE inhibitFail
+    LDA #$01
+    STA inhibitOk
+inhibitFail:
+    SEI
+    LDA irqCount
+    STA stage1
+    LDA #$80
+    STA $4017          ; 5-step mode: never sets the frame IRQ flag
+    CLI
+wait16:
+    LDA nmiCount
+    CMP #$10
+    BCC wait16
+    LDA irqCount
+    CMP stage1
+    BNE fiveFail
+    LDA #$01
+    STA fiveStepOk
+fiveFail:
+    SEI
+    LDA irqCount
+    STA stage1
+    LDA #$00
+    STA $4017          ; 4-step mode, frame IRQ enabled again
+    CLI
+wait20:
+    LDA nmiCount
+    CMP #$14
+    BCC wait20
+    LDA irqCount
+    SEC
+    SBC stage1
+    CMP #$03
+    BCC reenableFail
+    LDA #$01
+    STA reenableOk
+reenableFail:
+    SEI
+    LDA #$40
+    STA $4017
+    LDA irqCount
+    STA finalIrq
+    LDA nmiCount
+    STA finalNmi
+done:
+    CLI
+    JMP done
+
+nmi:
+    INC nmiCount
+    RTI
+
+irq:
+    PHA
+    TXA
+    PHA
+    LDA $4015
+    STA lastStatus
+    INC irqCount
+    PLA
+    TAX
+    PLA
+    RTI
+
+.org $FFFA
+    .word nmi
+    .word reset
+    .word irq
+`;
+
+/** Build the APU frame-counter IRQ test ROM: 16 KiB PRG, 8 KiB CHR. */
+export function buildFrameIrqRom() {
+  const { image } = assemble6502(FRAMEIRQ_SOURCE, { origin: 0xc000, fill: 0xff });
+  return buildInesRom(image, buildSignatureChrBanks(1, 8192, 0x80), 0, true);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -11914,6 +13389,12 @@ if (isMain) {
     ['polycore-irem.nes', buildIremRom()],
     ['polycore-bnrom.nes', buildBnromRom()],
     ['polycore-nina03.nes', buildNina03Rom()],
+    ['polycore-mapper87.nes', buildMapper87Rom()],
+    ['polycore-mapper89.nes', buildMapper89Rom()],
+    ['polycore-mapper93.nes', buildMapper93Rom()],
+    ['polycore-mapper113.nes', buildMapper113Rom()],
+    ['polycore-ppuedge.nes', buildPpuEdgeRom()],
+    ['polycore-frameirq.nes', buildFrameIrqRom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);
