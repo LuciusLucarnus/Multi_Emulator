@@ -54,6 +54,21 @@ export class StateCheckUsageError extends Error {
   }
 }
 
+/** Serialize a NES state to its UTF-8 JSON bytes for byte-exact comparison. */
+export function serializeStateBytes(state) {
+  const text = JSON.stringify(state);
+  return new Uint8Array(Buffer.from(text === undefined ? '' : text, 'utf8'));
+}
+
+/** Index of the first differing byte, or -1 when both byte arrays match. */
+export function firstStateDifference(a, b) {
+  const length = Math.min(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    if (a[i] !== b[i]) return i;
+  }
+  return a.length === b.length ? -1 : length;
+}
+
 function normalizedFrames(value) {
   if (value === undefined || value === null) return DEFAULT_STATE_FRAMES;
   const frames = Number(value);
@@ -115,8 +130,11 @@ export function checkRomState(filePath, options = {}) {
     const sys = new Nes(new NesCartridge(parseInes(bytes)), { headless: true, rewind: false });
     for (let frame = 0; frame < frames; frame++) sys.runFrame();
 
-    // Save through JSON so the check sees a plain, serializable state.
-    const saved = JSON.parse(JSON.stringify(sys.serializeState()));
+    // Save through JSON so the check sees a plain, serializable state and can
+    // compare the restored state byte-for-byte like the Game Boy check.
+    const savedText = JSON.stringify(sys.serializeState());
+    const saved = JSON.parse(savedText);
+    const savedBytes = new Uint8Array(Buffer.from(savedText, 'utf8'));
     const savedChecksum = hashNesState(saved);
     result.stateChecksum = savedChecksum;
 
@@ -124,9 +142,16 @@ export function checkRomState(filePath, options = {}) {
     const restored = new Nes(new NesCartridge(parseInes(bytes)), { headless: true, rewind: false });
     restored.deserializeState(saved);
     const reloaded = restored.serializeState();
+    const reloadedBytes = serializeStateBytes(reloaded);
     const reloadedChecksum = hashNesState(reloaded);
     result.reloadedChecksum = reloadedChecksum;
-    if (reloadedChecksum !== savedChecksum) {
+    const stateDiff = firstStateDifference(savedBytes, reloadedBytes);
+    if (stateDiff !== -1) {
+      errors.push(
+        `restored state differs from the saved state (byte ${stateDiff}: saved ` +
+          `${savedBytes[stateDiff] ?? 'EOF'}, restored ${reloadedBytes[stateDiff] ?? 'EOF'})`,
+      );
+    } else if (reloadedChecksum !== savedChecksum) {
       errors.push(
         `restored state checksum ${reloadedChecksum} does not match saved state ${savedChecksum}`,
       );
@@ -137,10 +162,20 @@ export function checkRomState(filePath, options = {}) {
     // Both systems must continue identically for one more frame.
     sys.runFrame();
     restored.runFrame();
-    const originalNext = hashNesState(sys.serializeState());
-    const restoredNext = hashNesState(restored.serializeState());
+    const originalNextState = sys.serializeState();
+    const restoredNextState = restored.serializeState();
+    const originalNextBytes = serializeStateBytes(originalNextState);
+    const restoredNextBytes = serializeStateBytes(restoredNextState);
+    const nextDiff = firstStateDifference(originalNextBytes, restoredNextBytes);
+    const originalNext = hashNesState(originalNextState);
+    const restoredNext = hashNesState(restoredNextState);
     result.continuedChecksum = restoredNext;
-    if (originalNext !== restoredNext) {
+    if (nextDiff !== -1) {
+      errors.push(
+        `state after the next frame differs (byte ${nextDiff}: original ` +
+          `${originalNextBytes[nextDiff] ?? 'EOF'}, restored ${restoredNextBytes[nextDiff] ?? 'EOF'})`,
+      );
+    } else if (originalNext !== restoredNext) {
       errors.push(
         `state after the next frame differs (original ${originalNext}, restored ${restoredNext})`,
       );

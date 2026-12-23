@@ -329,6 +329,12 @@ export class Ppu {
     this._lineHighAddr = new Uint16Array(8);
     this._lineHasSprite0 = false;
     this._oamDecayDirty = false;
+    // Batched OAM decay: stepDots() accumulates non-refreshing dots and
+    // applies them once per call instead of walking all 32 rows every dot.
+    this._oamDecayBatch = false;
+    this._oamDecayPending = 0;
+    this._oamDecayPendingRow = 0;
+    this._oamDecaySaturatedRow = -1;
     // Reusable buffers for the immediate renderScanline() helper.
     this._renderBgPixel = new Uint8Array(SCREEN_WIDTH);
     this._renderBgPal = new Uint8Array(SCREEN_WIDTH);
@@ -453,6 +459,10 @@ export class Ppu {
     this._secCount = 0;
     this.lineSprites = null;
     this._oamDecayDirty = false;
+    this._oamDecayBatch = false;
+    this._oamDecayPending = 0;
+    this._oamDecayPendingRow = 0;
+    this._oamDecaySaturatedRow = -1;
     this.evalIndex = 0;
     this.evalSlots = 0;
     this.evalM = 0;
@@ -554,7 +564,9 @@ export class Ppu {
 
   /** Reset the DRAM decay timer for one 8-byte OAM row. */
   refreshOamRow(row) {
+    if (this._oamDecayPending !== 0) this.flushOamDecay();
     this.oamDecayTimers[row & 31] = 0;
+    this._oamDecaySaturatedRow = -1;
   }
 
   /** Apply the deterministic decay pattern to one OAM row. */
@@ -572,24 +584,73 @@ export class Ppu {
   stepOamDecay(palRefresh = false) {
     const timers = this.oamDecayTimers;
     if (((this.renderBits & 0x18) !== 0 && (this.scanline < 240 || this.scanline === this.timing.scanlinesPerFrame - 1)) || palRefresh) {
+      if (this._oamDecayPending !== 0) this.flushOamDecay();
       if (this._oamDecayDirty) {
         timers.fill(0);
         this._oamDecayDirty = false;
+        this._oamDecaySaturatedRow = -1;
       }
       return;
     }
     const activeRow = (this.oamAddr >> 3) & 31;
+    // Fast path once every non-active row has fully decayed: each dot only
+    // keeps the active row fresh, so no per-row loop is needed.
+    if (this._oamDecaySaturatedRow === activeRow) {
+      this._oamDecayDirty = true;
+      return;
+    }
+    if (this._oamDecayBatch) {
+      if (this._oamDecayPending === 0) {
+        this._oamDecayPendingRow = activeRow;
+      } else if (this._oamDecayPendingRow !== activeRow) {
+        this.flushOamDecay();
+        this._oamDecayPendingRow = activeRow;
+      }
+      this._oamDecayPending += 1;
+      return;
+    }
+    this.advanceOamDecay(activeRow, 1);
+  }
+
+  /** Apply accumulated decay-active dots to all 32 row timers at once. */
+  flushOamDecay() {
+    const dots = this._oamDecayPending;
+    if (dots === 0) return;
+    this._oamDecayPending = 0;
+    this.advanceOamDecay(this._oamDecayPendingRow, dots);
+  }
+
+  /**
+   * Advance one or more decay-active dots with a constant active row. All
+   * other rows age together; rows that reach OAM_DECAY_DOTS decay exactly at
+   * the boundary dot and then stay saturated.
+   */
+  advanceOamDecay(activeRow, dots) {
+    const timers = this.oamDecayTimers;
+    if (this._oamDecaySaturatedRow === activeRow) {
+      this._oamDecayDirty = true;
+      return;
+    }
+    let allOthersFull = true;
     for (let row = 0; row < 32; row++) {
       if (row === activeRow) {
         timers[row] = 0;
         continue;
       }
-      if (timers[row] < OAM_DECAY_DOTS) {
-        timers[row] += 1;
-        if (timers[row] === OAM_DECAY_DOTS) this.decayOamRow(row);
+      const timer = timers[row];
+      if (timer < OAM_DECAY_DOTS) {
+        const next = timer + dots;
+        if (next >= OAM_DECAY_DOTS) {
+          timers[row] = OAM_DECAY_DOTS;
+          this.decayOamRow(row);
+        } else {
+          timers[row] = next;
+          allOthersFull = false;
+        }
       }
     }
     this._oamDecayDirty = true;
+    this._oamDecaySaturatedRow = allOthersFull ? activeRow : -1;
   }
 
   /** Copy one 8-byte OAM row over another (2C02G OAMADDR corruption). */
@@ -1154,7 +1215,12 @@ export class Ppu {
 
   // --- Dot pipeline ---------------------------------------------------------
   stepDots(count) {
+    if (count <= 0) return;
+    const wasBatch = this._oamDecayBatch;
+    this._oamDecayBatch = true;
     for (let i = 0; i < count; i++) this.tick();
+    this._oamDecayBatch = wasBatch;
+    if (!wasBatch) this.flushOamDecay();
   }
 
   /** Fetch context for a background nametable/attribute/pattern access. */
@@ -2108,6 +2174,10 @@ export class Ppu {
     this.earlyCoarseXOverride = state.earlyCoarseXOverride ?? null;
     this.fineXGlitch = state.fineXGlitch ?? null;
     this.ppuAddrGlitch = state.ppuAddrGlitch ?? null;
+    this._oamDecayBatch = false;
+    this._oamDecayPending = 0;
+    this._oamDecayPendingRow = 0;
+    this._oamDecaySaturatedRow = -1;
     this.oamDecayTimers.fill(0);
     if (Array.isArray(state.oamDecayTimers)) {
       for (let i = 0; i < 32 && i < state.oamDecayTimers.length; i++) {

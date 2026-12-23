@@ -117,6 +117,8 @@
  *                               greyscale + red-emphasis image
  *   - polycore-frameirq.nes     mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: APU frame-counter
  *                               IRQ self-test (4-step, 5-step, $4017 inhibit, re-enable)
+ *   - polycore-dmc.nes          mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: DMC direct load,
+ *                               rate $F sample playback, DMC IRQ and DMC + frame IRQ overlap
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -13338,6 +13340,180 @@ export function buildFrameIrqRom() {
   return buildInesRom(image, buildSignatureChrBanks(1, 8192, 0x80), 0, true);
 }
 
+const DMC_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore DMC channel test ROM - original homebrew (CC0-1.0)
+;
+; - NROM mapper 0, 16 KiB PRG, 8 KiB CHR
+; - $4011 direct load $40 is marked before playback starts
+; - 17-byte sample at $E000 ($4012=$80, $4013=$01), rate $F (54 cycles/bit)
+; - Phase 1: DMC IRQ off frame IRQ ($4017=$40); the sample-end IRQ reads
+;   $4015 ($80) and clears/disables DMC via $4015=$00
+; - Phase 2: 4-step frame IRQ enabled while interrupts are masked, then a
+;   second sample is played; the handler reads both flags ($C0), clears
+;   both and reads $4015 again as $00
+; - Zero-page markers: $00 $5E, $01 $A5 (direct load), $02 irqCount,
+;   $03 firstStatus, $04 secondStatus, $05 dmcOk, $06 overlapOk,
+;   $07 $D0 (final), $08 tempStatus, $09 clearStatus
+; ---------------------------------------------------------------
+.equ marker      $00
+.equ directMark  $01
+.equ irqCount    $02
+.equ firstStatus $03
+.equ secondStatus $04
+.equ dmcOk       $05
+.equ overlapOk   $06
+.equ finalMark   $07
+.equ tempStatus  $08
+.equ clearStatus $09
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $2000
+    STA $2001
+    STA $4010
+    STA $4015
+    LDA #$40
+    STA $4017          ; inhibit frame IRQ during phase 1
+    LDX #$2F
+    LDA #$00
+clrZp:
+    STA $00,X
+    DEX
+    BPL clrZp
+
+    LDA #$5e
+    STA marker
+
+    ; --- direct load $4011 = $40 ---
+    LDA #$40
+    STA $4011
+    LDA #$a5
+    STA directMark
+
+    ; --- phase 1: sample-end DMC IRQ with frame IRQ inhibited ---
+    LDA #$8f            ; IRQ on, loop off, rate $F (54 cycles/bit)
+    STA $4010
+    LDA #$80            ; sample address $E000 ($E000 >> 6 low byte)
+    STA $4012
+    LDA #$01            ; 17 bytes: (1 << 4) + 1
+    STA $4013
+    LDA #$10            ; enable DMC -> load DMA
+    STA $4015
+    CLI
+waitDmcIrq:
+    LDA irqCount
+    BEQ waitDmcIrq
+    LDA firstStatus
+    AND #$c0
+    CMP #$80
+    BNE phase2
+    LDA clearStatus
+    BNE phase2
+    LDA #$01
+    STA dmcOk
+
+    ; --- phase 2: DMC IRQ overlaps a pending 4-step frame IRQ ---
+phase2:
+    SEI
+    LDA #$00
+    STA $4017          ; 4-step frame IRQ enabled (3/4-cycle reset)
+    ; Delay ~36,000 cycles: the frame IRQ flag sets at 29,830 cycles.
+    LDY #$1c
+    LDX #$00
+waitFrameIrq:
+    DEX
+    BNE waitFrameIrq
+    DEY
+    BNE waitFrameIrq
+
+    ; Start a second sample while interrupts stay masked.
+    LDA #$8f
+    STA $4010
+    LDA #$80
+    STA $4012
+    LDA #$01
+    STA $4013
+    LDA #$10
+    STA $4015
+    ; Delay ~10,240 cycles: the sample IRQ sets after ~6,538 cycles.
+    LDY #$08
+    LDX #$00
+waitSample:
+    DEX
+    BNE waitSample
+    DEY
+    BNE waitSample
+    CLI
+waitOverlap:
+    LDA irqCount
+    CMP #$02
+    BCC waitOverlap
+    LDA secondStatus
+    AND #$c0
+    CMP #$c0
+    BNE phaseDone
+    LDA clearStatus
+    BNE phaseDone
+    LDA #$01
+    STA overlapOk
+phaseDone:
+    SEI
+    LDA #$40
+    STA $4017          ; inhibit further frame IRQs
+    LDA #$d0
+    STA finalMark
+done:
+    JMP done
+
+irq:
+    PHA
+    TXA
+    PHA
+    INC irqCount
+    LDA $4015
+    STA tempStatus
+    LDA irqCount
+    CMP #$02
+    BNE storeFirst
+    LDA tempStatus
+    STA secondStatus
+    JMP irqClear
+storeFirst:
+    LDA tempStatus
+    STA firstStatus
+irqClear:
+    LDA #$00
+    STA $4015          ; clears the DMC IRQ flag and disables DMC
+    LDA $4015          ; no frame or DMC IRQ flags remain
+    STA clearStatus
+    PLA
+    TAX
+    PLA
+    RTI
+
+.org $E000
+sampleData:
+    .byte $aa, $aa, $aa, $aa, $aa, $aa, $aa, $aa, $aa
+    .byte $aa, $aa, $aa, $aa, $aa, $aa, $aa, $aa
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+/** Build the DMC channel test ROM: 16 KiB PRG, 8 KiB CHR. */
+export function buildDmcRom() {
+  const { image } = assemble6502(DMC_SOURCE, { origin: 0xc000, fill: 0xff });
+  return buildInesRom(image, buildSignatureChrBanks(1, 8192, 0x80), 0, true);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -13395,6 +13571,7 @@ if (isMain) {
     ['polycore-mapper113.nes', buildMapper113Rom()],
     ['polycore-ppuedge.nes', buildPpuEdgeRom()],
     ['polycore-frameirq.nes', buildFrameIrqRom()],
+    ['polycore-dmc.nes', buildDmcRom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);
