@@ -912,11 +912,15 @@ export class Nes {
       busOpenBusDecay: this.bus.openBusDecayCycles,
     };
     // Version 2: tagged NES2 block with every state added after format v1.
-    state.block = createNesSaveStateBlock({
+    const blockPayload = {
       cpu: this.cpu.saveStateV2(),
       ppu: this.ppu.saveStateV2(),
       apu: this.apu.saveStateV2(),
-    });
+    };
+    if (typeof this.mapper.saveStateV2 === 'function') {
+      blockPayload.mapper = this.mapper.saveStateV2();
+    }
+    state.block = createNesSaveStateBlock(blockPayload);
     return state;
   }
 
@@ -948,6 +952,12 @@ export class Nes {
     this.cpu.loadStateV2(extension?.cpu ?? null);
     this.ppu.loadStateV2(extension?.ppu ?? null);
     this.apu.loadStateV2(extension?.apu ?? null);
+    if (extension?.mapper !== undefined) {
+      if (typeof this.mapper.loadStateV2 !== 'function') {
+        throw new Error('Invalid NES2 save-state block: mapper does not support mapper-state v1');
+      }
+      this.mapper.loadStateV2(extension.mapper);
+    }
     if (state.ram && state.ram.length) {
       const count = Math.min(state.ram.length, this.ram.length);
       for (let i = 0; i < count; i++) this.ram[i] = state.ram[i];

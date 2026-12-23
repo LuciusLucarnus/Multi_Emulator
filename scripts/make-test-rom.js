@@ -185,6 +185,7 @@ import {
 } from './round30-roms.js';
 import { ROUND31_ROMS } from './round31-roms.js';
 import { ROUND32_ROMS } from './round32-roms.js';
+import { ROUND33_ROMS } from './round33-roms.js';
 
 export {
   ROUND28_SMALL_ROMS,
@@ -198,6 +199,7 @@ export {
   ROUND30_ROMS,
   ROUND31_ROMS,
   ROUND32_ROMS,
+  ROUND33_ROMS,
   buildMapper19AudioRom,
   buildFme7LargeRom,
   buildVrc7bRom,
@@ -13993,6 +13995,7 @@ if (isMain) {
     ...ROUND30_ROMS.map(([name, build]) => [name, build()]),
     ...ROUND31_ROMS.map(([name, build]) => [name, build()]),
     ...ROUND32_ROMS.map(([name, build]) => [name, build()]),
+    ...ROUND33_ROMS.map(([name, build]) => [name, build()]),
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

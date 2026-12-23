@@ -132,6 +132,19 @@ export function validateNesSaveStateBlock(block) {
   if (payload.apu?.sampleBuffer !== undefined && !Array.isArray(payload.apu.sampleBuffer)) {
     throw new Error('Invalid NES2 save-state block: apu.sampleBuffer must be an array');
   }
+  if (payload.mapper !== undefined) {
+    if (!payload.mapper || typeof payload.mapper !== 'object' || Array.isArray(payload.mapper)) {
+      throw new Error('Invalid NES2 save-state block: mapper payload must be an object');
+    }
+    if (payload.mapper.version !== 1) {
+      throw new Error(
+        `Invalid NES2 save-state block: unsupported mapper state version ${String(payload.mapper.version)} (expected 1)`,
+      );
+    }
+    if (!payload.mapper.state || typeof payload.mapper.state !== 'object' || Array.isArray(payload.mapper.state)) {
+      throw new Error('Invalid NES2 save-state block: mapper.state must be an object');
+    }
+  }
   return payload;
 }
 

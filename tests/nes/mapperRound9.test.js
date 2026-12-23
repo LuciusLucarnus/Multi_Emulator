@@ -371,9 +371,9 @@ test('Round 9 open bus: MemoryBus tracks last byte and MMC5 unmapped/missing are
   assert.equal(sys.bus.read8(0x5c00), 0x77);
   sys.bus.write8(0x0000, 0x42);
   sys.mapper.cpuWrite(0x5104, 0);
-  sys.mapper.cpuWrite(0x5c00, 0x99); // no PPU rendering -> ignored
+  sys.mapper.cpuWrite(0x5c00, 0x99); // no PPU rendering -> hardware writes 0
   assert.equal(sys.bus.read8(0x5c00), 0x42, 'mode 0 read returns open bus');
-  assert.equal(sys.mapper.exram[0], 0x77, 'mode 0 write ignored while not rendering');
+  assert.equal(sys.mapper.exram[0], 0x00, 'mode 0 write stores 0 while not rendering (MAME/Mesen)');
   sys.mapper.cpuWrite(0x5104, 1);
   assert.equal(sys.bus.read8(0x5c00), 0x42, 'mode 1 read returns open bus');
 

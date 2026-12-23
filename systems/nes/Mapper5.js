@@ -28,10 +28,15 @@
  *   PPU nametable page to CIRAM page 0/1, ExRAM, or fill mode ($5106/$5107).
  * - Extended Attribute Mode uses each ExRAM byte at the same nametable offset
  *   for palette bits 7-6 and 4 KiB CHR bank bits 0-5; attribute fetches return
- *   the palette replicated across all four attribute fields.
+ *   the palette replicated across all four attribute fields. Extended
+ *   attributes apply per 8x8 tile; the normal PPU attribute table stays
+ *   16x16 (four tiles share one attribute byte).
  * - Vertical split ($5200-$5202) substitutes ExRAM as nametable for the left
  *   or right tile region; $5201 scrolls its rows, $5202 selects its 4 KiB CHR
  *   bank. The split row wraps 240->0 and prefetch fetches use the next line.
+ *   Split attributes are ordinary NES attribute quadrants in ExRAM
+ *   ($3C0-$3FF) shifted by the split tile row/column, and split CHR uses the
+ *   CL board wiring: CHR A19-A12 from $5202, A11-A0 from the PPU address.
  *
  * Scanline IRQ, multiplier and audio:
  * - $5203 scanline target, $5204 enable/status: bit 7 pending (cleared by a
@@ -64,7 +69,8 @@
  * pin inputs are modelled as 0; ExRAM arbitration when the CPU and PPU access
  * it at the same time is not modelled; the pulse channels use the APU pulse
  * mixer without inverted hardware polarity or an analog mixing network, and
- * the PCM DAC is a linear 8-bit value.
+ * the PCM DAC is a linear 8-bit value mapped to one DMC-equivalent 127-unit
+ * weight (the hardware low-pass/2x high-bit scaling is not modelled).
  */
 import { Mapper, registerMapper } from './Mapper.js';
 import { DUTY_TABLE, LENGTH_TABLE } from './Apu.js';
@@ -513,7 +519,10 @@ export class Mapper5 extends Mapper {
       if (this.exramMode === 2) {
         this.exram[address & 0x3ff] = value;
       } else if (this.exramMode === 0 || this.exramMode === 1) {
-        if (this.ppu && this.ppu.renderingEnabled()) this.exram[address & 0x3ff] = value;
+        // Modes 0/1: writable only while the PPU is in-frame; outside
+        // rendering hardware writes 0 (NESdev: "ignored or corruption",
+        // MAME/Mesen both write 0).
+        this.exram[address & 0x3ff] = this.exramWriteAllowed() ? value : 0;
       }
       return;
     }
@@ -670,6 +679,10 @@ export class Mapper5 extends Mapper {
       this.inFrame = true;
       this.scanlineCounter = 0;
       if (this.irqTarget === 0 || this.irqTarget >= 240) this.irqPending = false;
+    } else if (this.scanlineCounter === 239) {
+      // The detection after scanline 239 is the 241st scanline: end the
+      // frame and reset the IRQ counter/pending flag (MAME ppu_read_snoop).
+      this.resetScanlineCounter();
     } else {
       this.scanlineCounter = (this.scanlineCounter + 1) & 0xff;
       if (this.irqTarget >= 1 && this.irqTarget < 240 && this.scanlineCounter === this.irqTarget) {
@@ -753,6 +766,12 @@ export class Mapper5 extends Mapper {
     return typeof this.ppu.renderingEnabled === 'function' ? this.ppu.renderingEnabled() : (this.ppu.mask & 0x18) !== 0;
   }
 
+  /** True when a CPU ExRAM write in mode 0/1 is accepted (in-frame). */
+  exramWriteAllowed() {
+    if (this.ppu && typeof this.ppu.readNametable === 'function') return this.inFrame;
+    return this.renderingEnabled();
+  }
+
   splitActiveFor(context) {
     if (!this.splitEnabled || !context.rendering || context.sprite) return false;
     if ((this.exramMode & 0x02) !== 0) return false;
@@ -781,7 +800,18 @@ export class Mapper5 extends Mapper {
     if (rendering && this.splitActiveFor(context)) {
       const y = this.splitYFor(context.scanline);
       const tile = (context.tileColumn ?? 0) & 0x1f;
-      if (attr) return this.exram[0x3c0 | ((y >> 5) << 3) | (tile >> 2)];
+      if (attr) {
+        // Attribute table in ExRAM uses ordinary NES attribute quadrants.
+        // The split tile index (row<<5 | column) selects both the attribute
+        // byte and the 2-bit quadrant, then the palette is replicated across
+        // all four fields so the PPU's shift picks the same palette (Mesen2
+        // MMC5.h, MAME mmc5.cpp nt_r).
+        const splitTile = ((y & 0xf8) << 2) | tile;
+        const attrIndex = 0x3c0 | ((splitTile & 0x380) >> 4) | ((splitTile & 0x1f) >> 2);
+        const shift = ((splitTile >> 4) & 0x04) | (splitTile & 0x02);
+        const palette = (this.exram[attrIndex] >> shift) & 0x03;
+        return ATTRIB_BY_PALETTE[palette];
+      }
       return this.exram[((y >> 3) << 5) | tile];
     }
 
@@ -861,9 +891,9 @@ export class Mapper5 extends Mapper {
   backgroundChrAddress(address, context = {}) {
     if (context.rendering && !context.sprite) {
       if (this.splitActiveFor(context)) {
-        const y = this.splitYFor(context.scanline);
-        const offset = (address & 0x0ff8) | (y & 0x07);
-        return ((this.splitBank & 0xff) << 12) | offset;
+        // CL board wiring (NESdev MMC5_pinout, MAME mmc5.cpp): the split
+        // region's 4 KiB bank supplies CHR A19-A12, PPU A11-A0 stay intact.
+        return ((this.splitBank & 0xff) << 12) | (address & 0x0fff);
       }
       if (this.exramMode === 1 && this.renderingEnabled()) {
         const bank = (this.exByte & 0x3f) | ((this.highChr & 0x03) << 6);
@@ -926,6 +956,8 @@ export class Mapper5 extends Mapper {
       ntMatchCount: this.ntMatchCount,
       ppuIdleCounter: this.ppuIdleCounter,
       ppuMaskRendering: this.ppuMaskRendering,
+      idleClearPending: this.idleClearPending,
+      idleCyclesPrecounted: this.idleCyclesPrecounted,
       mult1: this.mult1,
       mult2: this.mult2,
       pcmValue: this.pcmValue,
@@ -976,8 +1008,8 @@ export class Mapper5 extends Mapper {
     this.ntMatchCount = state.ntMatchCount ?? 0;
     this.ppuIdleCounter = state.ppuIdleCounter ?? 0;
     this.ppuMaskRendering = state.ppuMaskRendering ?? false;
-    this.idleClearPending = false;
-    this.idleCyclesPrecounted = false;
+    this.idleClearPending = state.idleClearPending ?? false;
+    this.idleCyclesPrecounted = state.idleCyclesPrecounted ?? false;
     this.mult1 = state.mult1 ?? 0;
     this.mult2 = state.mult2 ?? 0;
     this.pcmValue = state.pcmValue ?? 0;
@@ -1007,6 +1039,23 @@ export class Mapper5 extends Mapper {
     if (state.ciram) this.ciram.set(state.ciram);
     if (state.exram) this.exram.set(state.exram);
     this.updatePrgSlots();
+  }
+
+  /**
+   * Versioned snapshot embedded in the NES2 save-state block. Old v2 states
+   * without this extension load from the top-level mapper snapshot with the
+   * legacy defaults above; new states carry every MMC5 register here too.
+   */
+  saveStateV2() {
+    return { name: this.name, version: 1, state: this.saveState() };
+  }
+
+  loadStateV2(state) {
+    if (!state) return;
+    if (state.version !== 1) {
+      throw new Error(`Invalid NES2 save-state block: unsupported MMC5 mapper state version ${String(state.version)}`);
+    }
+    if (state.state) this.loadState(state.state);
   }
 }
 

@@ -270,7 +270,7 @@ test('MMC5 ExRAM: CPU access modes 0-3, nametable mapping, fill mode and saves',
   mapper.cpuWrite(0x5104, 0);
   assert.equal(mapper.cpuRead(0x5c00), 0);
   mapper.cpuWrite(0x5c00, 0xaa);
-  assert.equal(mapper.exram[0], 0x12, 'write ignored outside rendering');
+  assert.equal(mapper.exram[0], 0x00, 'write outside rendering stores 0');
   rendering = true;
   mapper.cpuWrite(0x5c00, 0xaa);
   assert.equal(mapper.exram[0], 0xaa, 'write accepted while rendering');
@@ -385,16 +385,29 @@ test('MMC5 vertical split: $5200 threshold/side, $5201 scroll wrap, $5202 CHR ba
   assert.equal(mapper.ppuReadNametable(0x2000, left), 0x11, 'left side uses CIRAM');
   assert.equal(mapper.ppuReadNametable(0x2000, right), mapper.exram[16], 'right side uses ExRAM row 0 col 16');
   const rightAttr = { rendering: true, attribute: true, scanline: 0, tileColumn: 16 };
-  assert.equal(mapper.ppuReadNametable(0x23c0, rightAttr), mapper.exram[0x3c0 | (16 >> 2)]);
-  assert.equal(mapper.backgroundChrAddress(0x0100, { rendering: true, sprite: false, scanline: 0, tileColumn: 16 }), (3 << 12) | 0x100);
-  assert.equal(mapper.backgroundChrAddress(0x0007, { rendering: true, sprite: false, scanline: 0, tileColumn: 16 }), (3 << 12) | 0x0000, 'split row 0 replaces fine Y');
+  const splitAttrByte = mapper.exram[0x3c0 | (16 >> 2)];
+  assert.equal(
+    mapper.ppuReadNametable(0x23c0, rightAttr),
+    (splitAttrByte & 3) * 0x55,
+    'split attribute uses the selected NES attribute quadrant, replicated',
+  );
+  assert.equal(mapper.backgroundChrAddress(0x0100, { rendering: true, sprite: false, scanline: 0, tileColumn: 16 }), (3 << 12) | 0x0100);
+  assert.equal(
+    mapper.backgroundChrAddress(0x0007, { rendering: true, sprite: false, scanline: 0, tileColumn: 16 }),
+    (3 << 12) | 0x0007,
+    'CL wiring passes PPU A11-A0 (including fine Y) straight through',
+  );
 
   // Split vertical scroll: scanline 1 with $5201=8 -> row 9 (fine row 1), wraps at 240.
   mapper.cpuWrite(0x5201, 8);
   const line1 = { rendering: true, attribute: false, scanline: 1, tileColumn: 16 };
   assert.equal(mapper.splitYFor(1), 9);
   assert.equal(mapper.ppuReadNametable(0x2000, line1), mapper.exram[(1 << 5) | 16]);
-  assert.equal(mapper.backgroundChrAddress(0x0000, { rendering: true, sprite: false, scanline: 1, tileColumn: 16 }), (3 << 12) | 1, 'split row low 3 bits replace fine Y');
+  assert.equal(
+    mapper.backgroundChrAddress(0x0003, { rendering: true, sprite: false, scanline: 1, tileColumn: 16 }),
+    (3 << 12) | 0x0003,
+    'split scroll selects the ExRAM row but leaves the PPU fine Y address untouched',
+  );
   mapper.cpuWrite(0x5201, 239);
   assert.equal(mapper.splitYFor(1), 0);
   mapper.cpuWrite(0x5201, 248);
