@@ -6,7 +6,7 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `main`, Runde 25. Runde 25 schärft die APU (CH3-Trigger-Delay +6 Basistakte, Retrigger-Quellbyte `((pos+1)>>1)&15`, Wave-RAM-Zugriff beim dritten Sample über `pos>>1`, DC-Offset/HPF und Box-Filter-Grenzen) und die Doppeltempo-Umschaltung (32770 M-Cycles Pause im neuen Takt, sofortiger KEY1-Speed-Flip bei STOP, 65540/131080 Basis-Dots); dazu kommen `apu_round25_test.gb`, `double_speed_round25_test.gb`, `test_round25.cpp` und die ROM-Zählungen (83 GB-ROMs). Runde 24 schärft Kamera, SGB-Objekte, GBC-IR-Konstante und MBC30-Erkennung: Die Game Boy Camera nutzt ein belegtes Sensor-/Optikmodell (`set_camera_scene_callback`, 128×112 Lux, M64282FP-Kurven, Belichtung, Gain-Tabelle +6 dB bei G4, Edge-Kernel, Dark Level/Strom, 2 mV-rms-Rauschen als Annahme, Komparator/Invert) und einen Dither-Matrix-Helfer (`camera_build_dither_matrix`: flach, Bayer 4×4, 2×2-Blöcke); der Scene-Callback hat Vorrang vor Raw- und Legacy-Callback. SGB-Objekte laufen über einen Scanline-Renderer nach bsnes: bis 32 sichtbare Sprites, 34 8-Pixel-Sliver, umgekehrte OAM-Fetch-Reihenfolge (niedrige Indizes fallen zuerst weg, niedrigster Index gewinnt), X=256 verbraucht einen Sliver und bleibt unsichtbar, X=257..(512-Breite) wird abgelehnt, Priorität 3 sichtbar über dem GB-Bild, Prioritäten 0–2 belegen Slots bleiben transparent. Die GBC-IR-Einschwingzeit 512 Basisclocks ist als 256 Doppeltempo-CPU-Cycles (Pan Docs „a few hundred cycles“) belegt; MBC30 wird nur bei MBC3+RAM-Typen 0x10/0x12/0x13, vollständigem Bild und entweder ROM>2 MiB oder RAM-Code 0x05 bei ROM≥1 MiB erkannt. Dazu kommen drei neue Test-ROMs, `test_round24.cpp` und die ROM-Zählungen (81); Save-State bleibt `GB23` (8352 Byte). Runde 23 präzisierte die vier grob nachgebildeten Runde-22-Teile: Camera-Rohbild über die Threshold-Matrix (`set_camera_raw_callback`, 128×112 8-Bit, Zellzuordnung `cell = 4*(y&3)+(x&3)`, Komparator `sample<r0 → Farbe 3, <r1 → 2, <r2 → 1, sonst 0`, Invert Bit 3 von A004; Legacy-0..3-Callback wird auf `level*85` abgebildet und bleibt ohne Matrix direkt 2-bpp), Tilt in mg (`set_tilt_acceleration_mg`, `kTiltCountsPerG = 0x70`, Delta = round(mg*112/1000), +X/+Y erhöhen den Rohwert, Slew/Clamp und Latch 0x55/0xAA bleiben), HuC3-IR Mode-E-Read (`0x80 | (cmd&7)<<4 | result&0x0C | light`, gemeinsame Bits mit Mode C über Maske `0x7C`, Bit 1 immer 0, eigenes LED unsichtbar) und SGB-Objekte (OBJ_TRN-Control nur Bits 0–1, Paletten-IDs nur bei Control-Bit 1, `obj_palette_color(slot,color)` aus vier Systempaletten mit Wrap `(id+color/4)&0x1FF`, OAM pro Frame aus VRAM `$8F90–$8FEF` plus MSB `$8FF0–$8FF5` gelatcht, 8×8/16×16 inkl. Flips und Paletten 4–7, `obj_pixel`/`compose_frame_with_objects`, OBJ-CHR bleibt getrennt). Der Save-State-Block heißt jetzt `GB23` (GB22-Payload + `ir_delay_` + SGB-OAM = 8352 Byte; `GB22`, v5 ohne Block und v1–v4 laden weiter). Dazu kommen vier neue Test-ROMs, `test_round23.cpp` und die ROM-Zählungen (78). Runde 22 schloss die Sensorik- und Sonderhardware-Lücken: MBC30 mit 8-Bit-ROM-Bank (256 Bänke) und 8 RAM-Bänken (64 KiB), Game-Boy-Camera mit 88-Bit-Sensor-Schieberegister (8×11 Bit, ein Bit pro zwei M-Cycles), Sensorregistern A001–A005/P/M/X/A004 und Threshold-Matrix A006–A035, Tilt-Modell für MBC7 (Neigung in Q16 mit Rate, Kalibrierung, Neutral/Target, Ereigniszähler und Callback wie beim Rumble), HuC3-IR-Kopplung zweier Kerne plus Status-Handshake, TAMA5-Timer-Stopp/Start (0x40/0x41) und Alarm-Flags (0x50/0x51), bitgenaues GBC-IR-Timing (Flankenverzögerung 0–65535 Basisclocks, Enable-Settle 512 Dots bei vorhandenem Träger, Fade nach 12583 Dots) sowie SGB-Ausbau (OBJ-CHR_TRN getrennt über Bit 1, ICON_EN-Getter, ATTR_BLK inside+outside ohne Middle). Dazu kommen sieben neue Test-ROMs, `test_round22.cpp`, der versionierte Save-State-Block `GB22` am Ende des v5-Bodys (alte v5- und v1–v4-Stände laden weiter) und die angepassten ROM-Zählungen (74). Runde 21 schärft die APU (Rechteck-Sweep mit
+Stand: Branch `main`, Runde 26. Runde 26 schließt die Audio-/Erkennungsgrenzen aus Runde 25: analoge Ausgabekette mit DAC-Gleichspannungsoffset und Spanne (DMG 0,7–3,7 V, CGB 1,92–2,74 V), Pan-Docs-HPF und echtem 1-Pol-RC-Tiefpass pro Modell (6 dB/Okt, DMG 33 kHz / CGB 24 kHz, Quellen und Unsicherheit unten), exakte 1024-Basistakt-DAC-Off-Rampe, Mesen-Zombie-Envelope-Writes inkl. `value & 0xF8 == 0`, Power-On-Frame-Sequencer-Skip für beide Modelle (Mesen/SameBoy, inkl. Extra-Length-Clock während des Skips), VIN-Default 0 (schwebender Pin = Mittenpegel/Stille), Test-ROM `apu_round26_test.gb` mit 300-Frame-Audio-Hash (`0x824078A9`), neue MBC30-Regel nur aus MBC3+RAM-Typ 0x10/0x12/0x13, vollständigem Bild und ROM>2 MiB oder RAM-Code 0x05 (keine 128-KiB-Kappung mehr) sowie `test_round26.cpp`; Test-ROM-Katalog bleibt bei 83 GB-ROMs (Frontend unverändert, das neue ROM wird nur nach `systems/gb/build/roms` gebaut). Runde 25 schärfte die APU (CH3-Trigger-Delay +6 Basistakte, Retrigger-Quellbyte `((pos+1)>>1)&15`, Wave-RAM-Zugriff beim dritten Sample über `pos>>1`, DC-Offset/HPF und Box-Filter-Grenzen) und die Doppeltempo-Umschaltung (32770 M-Cycles Pause im neuen Takt, sofortiger KEY1-Speed-Flip bei STOP, 65540/131080 Basis-Dots); dazu kamen `apu_round25_test.gb`, `double_speed_round25_test.gb`, `test_round25.cpp` und die ROM-Zählungen (83 GB-ROMs). Runde 24 schärft Kamera, SGB-Objekte, GBC-IR-Konstante und MBC30-Erkennung: Die Game Boy Camera nutzt ein belegtes Sensor-/Optikmodell (`set_camera_scene_callback`, 128×112 Lux, M64282FP-Kurven, Belichtung, Gain-Tabelle +6 dB bei G4, Edge-Kernel, Dark Level/Strom, 2 mV-rms-Rauschen als Annahme, Komparator/Invert) und einen Dither-Matrix-Helfer (`camera_build_dither_matrix`: flach, Bayer 4×4, 2×2-Blöcke); der Scene-Callback hat Vorrang vor Raw- und Legacy-Callback. SGB-Objekte laufen über einen Scanline-Renderer nach bsnes: bis 32 sichtbare Sprites, 34 8-Pixel-Sliver, umgekehrte OAM-Fetch-Reihenfolge (niedrige Indizes fallen zuerst weg, niedrigster Index gewinnt), X=256 verbraucht einen Sliver und bleibt unsichtbar, X=257..(512-Breite) wird abgelehnt, Priorität 3 sichtbar über dem GB-Bild, Prioritäten 0–2 belegen Slots bleiben transparent. Die GBC-IR-Einschwingzeit 512 Basisclocks ist als 256 Doppeltempo-CPU-Cycles (Pan Docs „a few hundred cycles“) belegt; MBC30 wird nur bei MBC3+RAM-Typen 0x10/0x12/0x13, vollständigem Bild und entweder ROM>2 MiB oder RAM-Code 0x05 bei ROM≥1 MiB erkannt. Dazu kommen drei neue Test-ROMs, `test_round24.cpp` und die ROM-Zählungen (81); Save-State bleibt `GB23` (8352 Byte). Runde 23 präzisierte die vier grob nachgebildeten Runde-22-Teile: Camera-Rohbild über die Threshold-Matrix (`set_camera_raw_callback`, 128×112 8-Bit, Zellzuordnung `cell = 4*(y&3)+(x&3)`, Komparator `sample<r0 → Farbe 3, <r1 → 2, <r2 → 1, sonst 0`, Invert Bit 3 von A004; Legacy-0..3-Callback wird auf `level*85` abgebildet und bleibt ohne Matrix direkt 2-bpp), Tilt in mg (`set_tilt_acceleration_mg`, `kTiltCountsPerG = 0x70`, Delta = round(mg*112/1000), +X/+Y erhöhen den Rohwert, Slew/Clamp und Latch 0x55/0xAA bleiben), HuC3-IR Mode-E-Read (`0x80 | (cmd&7)<<4 | result&0x0C | light`, gemeinsame Bits mit Mode C über Maske `0x7C`, Bit 1 immer 0, eigenes LED unsichtbar) und SGB-Objekte (OBJ_TRN-Control nur Bits 0–1, Paletten-IDs nur bei Control-Bit 1, `obj_palette_color(slot,color)` aus vier Systempaletten mit Wrap `(id+color/4)&0x1FF`, OAM pro Frame aus VRAM `$8F90–$8FEF` plus MSB `$8FF0–$8FF5` gelatcht, 8×8/16×16 inkl. Flips und Paletten 4–7, `obj_pixel`/`compose_frame_with_objects`, OBJ-CHR bleibt getrennt). Der Save-State-Block heißt jetzt `GB23` (GB22-Payload + `ir_delay_` + SGB-OAM = 8352 Byte; `GB22`, v5 ohne Block und v1–v4 laden weiter). Dazu kommen vier neue Test-ROMs, `test_round23.cpp` und die ROM-Zählungen (78). Runde 22 schloss die Sensorik- und Sonderhardware-Lücken: MBC30 mit 8-Bit-ROM-Bank (256 Bänke) und 8 RAM-Bänken (64 KiB), Game-Boy-Camera mit 88-Bit-Sensor-Schieberegister (8×11 Bit, ein Bit pro zwei M-Cycles), Sensorregistern A001–A005/P/M/X/A004 und Threshold-Matrix A006–A035, Tilt-Modell für MBC7 (Neigung in Q16 mit Rate, Kalibrierung, Neutral/Target, Ereigniszähler und Callback wie beim Rumble), HuC3-IR-Kopplung zweier Kerne plus Status-Handshake, TAMA5-Timer-Stopp/Start (0x40/0x41) und Alarm-Flags (0x50/0x51), bitgenaues GBC-IR-Timing (Flankenverzögerung 0–65535 Basisclocks, Enable-Settle 512 Dots bei vorhandenem Träger, Fade nach 12583 Dots) sowie SGB-Ausbau (OBJ-CHR_TRN getrennt über Bit 1, ICON_EN-Getter, ATTR_BLK inside+outside ohne Middle). Dazu kommen sieben neue Test-ROMs, `test_round22.cpp`, der versionierte Save-State-Block `GB22` am Ende des v5-Bodys (alte v5- und v1–v4-Stände laden weiter) und die angepassten ROM-Zählungen (74). Runde 21 schärft die APU (Rechteck-Sweep mit
 Überlauf schaltet den Kanal ab, Hüllkurve im 64-Hz-Takt, Wave-RAM-Zugriff mit
 DMG-Fetch-Fenster und CGB-Umleitung, Schreiben nur bei ausgeschaltetem Kanal,
 NR52-Aus setzt die Register zurück, Save-State mitten im Ton), Kassetten
@@ -194,6 +194,7 @@ systems/gb/
     ├── test_round23.cpp         Camera-Grid/Tilt-mg/HuC3-Mode-E/SGB-Objekte, GB23-Block, GB22-/v5-Legacy, C-API, 4 neue ROMs
     ├── test_round24.cpp         Camera-Sensor/Dither, SGB-Scanline-Grenzen, MBC30-Heuristik, IR-Konstante, 3 neue ROMs
     ├── test_round25.cpp         APU-Wave-Delay/-RAM/Retrigger, Sweep/Envelope/Length/FS, DC/HPF/LPF, Doppeltempo-Grenzfälle, 2 neue ROMs
+    ├── test_round26.cpp         Analogkette (Offset/Spanne/1-Pol-RC/1024-Fade), Mesen-Zombie, FS-Skip, VIN-Default, 300-Frame-Audio-Hash
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -558,10 +559,16 @@ wird:
   Sequencer unmittelbar; ein Write bei niedrigem Bit nicht.
   Die Sequencer-Phase läuft auch bei
   ausgeschalteter APU weiter (ohne Kanal-Clocks); Power-On setzt die Phase
-  zurück (inkl. DIV-APU-Bit-Quirk: CGB nächster Edge Step 7 / DMG ein
-  übersprungener Edge). DMG-Length-Counter überleben Power-Off und werden
-  ausgeschaltet nicht getaktet; CGB-Length-Counter werden bei Power-On/Off
-  gelöscht.
+  auf Schritt 0 zurück. Power-On-Frame-Sequencer-Quirk für DMG und CGB
+  identisch: Ist DIV-APU beim NR52-Power-On hoch, wird der nächste
+  512-Hz-Event übersprungen (Mesen `GbApu.cpp`: `_skipFirstEventCounter =
+  bit ? 2 : 0`, Dekrement vor dem Event; SameBoy `apu.c` `skip_div_event`).
+  Der Zähler 2→1 überspringt den ersten, 1→0 führt den zweiten Event aus.
+  Ein ausstehender Skip zählt für die Extra-Length-Clock- und
+  Trigger-Length-Bedingung wie ein ungerader Schritt (Mesen
+  `ProcessLengthEnableFlag`: `((step & 1) == 1) || _skipFirstEventCounter`).
+  DMG-Length-Counter überleben Power-Off und werden ausgeschaltet nicht
+  getaktet; CGB-Length-Counter werden bei Power-On/Off gelöscht.
 - Feinquarks: Extra-Length-Clock beim NRx4-Write 0→1, wenn der nächste
   Sequencer-Schritt kein Length-Step ist; Trigger-Length-Quirk (um 1
   kürzerer Reload bei gesetztem Length-Enable und nächstem Nicht-Length-Step);
@@ -575,9 +582,18 @@ wird:
   Overflow und verwirft ein passendes Ergebnis ohne Writeback, Negate-Quirk;
   Trigger von CH1/CH2 behält
   Duty-Position und die unteren 2 Bits des Frequenztimers, Frequenz- und
-  Sweep-Änderungen wirken erst beim nächsten Timer-Reload. Zombie-Modus beim NRx2-Write auf
-  laufendem Kanal (Mesen-Regeln für Richtungswechsel/Perioden-0-Änderung,
-  `env_stopped` an den Hüllkurven-Grenzen) für CH1, CH2 und CH4; Trigger
+  Sweep-Änderungen wirken erst beim nächsten Timer-Reload. Zombie-Modus
+  exakt nach Mesen `GbEnvelope::WriteRegister` für CH1, CH2 und CH4:
+  NRx2-Writes rufen die Regel immer auf (auch bei ausgeschaltetem Kanal),
+  `period = value & 7`, `raise = (value & 8) != 0`; bei
+  `(value & 0xF8) == 0` wird nur das Volumen auf 0 gesetzt (keine
+  Richtungs-Arithmetik), `env_period`/`env_raise` werden trotzdem
+  aktualisiert. Sonst: Richtungswechsel zu Raise mit `!env_stopped &&
+  env_period == 0` → `volume ^= 0x0F`, sonst `(14 - volume) & 0x0F`;
+  Richtungswechsel zu Decrease → `(16 - volume) & 0x0F`; danach bei
+  `!env_stopped && !prevent && env_period == 0 && (period || raise)` ein
+  Schritt ±1 (`& 0x0F`). `env_timer` bleibt unverändert; `env_stopped`
+  stoppt an den Hüllkurven-Grenzen 0/15 bis zum nächsten Trigger. Trigger
   setzt Volumen, Timer, Richtung und `env_stopped` zurück. CH3 hat kein
   Hüllkurven-Register (nur NR32-Pegel) und daher keinen Zombie-Modus.
 - Länge/Envelope-Ecken: Length-Reload (64/256/64), Length-Enable-Writes
@@ -616,38 +632,79 @@ wird:
   ungleich 0 sind; CH3 wird allein von NR30-Bit 7 gesteuert (NR32-Mute
   stoppt den Kanal nicht). DAC aus stoppt den Kanal (Trigger mit
   ausgeschaltetem DAC startet nicht) und blendet seinen analogen
-  DAC-Ausgang linear über `kDacFadeCycles` = 1024 Basistakte auf analog 0
-  (digital 7,5) aus, statt sofort auf 0 zu springen; während der Rampe
-  bleibt der Kanal im Mischer/HPF. Ein aktiver DAC wird immer in den
-  Mischer eingespeist: ein inaktiver Kanal liefert digital 0 (analog +15)
-  bis der Hochpass den DC-Anteil entfernt; auch `channel_digital()` und
-  PCM12/PCM34 liefern für einen ausgeschalteten Kanal 0, und eine DAC-Off-
-  Rampe eines inaktiven Kanals startet bei analog +15 (digital 0).
+  DAC-Ausgang exakt linear über `kDacFadeCycles` = 1024 Basistakte auf
+  analog 0 (digital 7,5) aus: Der erste Tick nach dem Write nutzt
+  `1023/1024` des Startpegels, der 1024. Tick exakt `0/1024`, dann bleibt
+  der Pegel 0 (`dac_level_q()`/`dac_fade_remaining()` prüfbar). Die 1024
+  Basistakte sind Projekt-/Modellwert: Pan Docs dokumentiert, dass die
+  Fade-Zeit nicht deterministisch und modellabhängig ist, nennt aber keine
+  Zahl; SameBoy nutzt 50 µs (`DAC_DECAY_SPEED 20000`, `Core/apu.c`),
+  Mesen 100 Schritte × 250 Clocks = 25000 Clocks (`GbChannelDac.h`). Der
+  Fade-Startpegel wird vor dem Mesen-Reset des Volumens erfasst. Während
+  der Rampe bleibt der Kanal im Mischer/HPF/LPF. Ein aktiver DAC wird
+  immer in den Mischer eingespeist: ein inaktiver Kanal liefert digital 0
+  (analog +15) bis der Hochpass den DC-Anteil entfernt; auch
+  `channel_digital()` und PCM12/PCM34 liefern für einen ausgeschalteten
+  Kanal 0, und eine DAC-Off-Rampe eines inaktiven Kanals startet bei analog
+  +15 (digital 0).
 - CGB-PCM-Register: `PCM12` (FF76, low Nibble CH1, high Nibble CH2) und
   `PCM34` (FF77, low CH3, high CH4) sind read-only Direktabgriffe der
   digitalen Kanalausgänge vor DAC/Mischer, unabhängig von NR50/NR51. Bei
   inaktiver APU, ausgeschaltetem Kanal/DAC oder NR52-Power-Off liefern sie
   0; auf DMG/DMG-Kompatibilität lesen FF76/FF77 `$FF`, Writes werden
   ignoriert.
-- Mischer: Ein einziger linearer DAC für alle Kanäle, digital 0..15 →
-  analog +15..−15 (negative Steigung wie auf Hardware), Summe über NR51
-  (Bits 0–3 rechts, 4–7 links, je Kanal), VIN (NR50-Bit 7 links / Bit 3
-  rechts, Pegel `vin_level_`, Default 15, per `set_vin_level()`) wird vor der
-  NR50-Lautstärke addiert, Skalierung mit NR50 (Wert+1, 1..8, getrennt für
-  links/rechts), Vollausschlag 4×15×8 = 480. Im Ausgabepfad liegt ein
-  Hochpassfilter pro Basis-Cycle nach Pan Docs
-  (`out = in - capacitor; capacitor = in - out*coeff`, Q24-Fixpunkt) mit
-  DMG-Koeffizient 0.999958 bzw. CGB/MGB-Koeffizient 0.998943; er entfernt
-  den DC-Anteil inaktiver DACs. Sind alle DACs aus (und keine Rampe aktiv),
-  ist der Ausgang 0 und der Kondensator wird nicht geladen.
-- Ausgabe: 44100 Hz über einen Box-Filter, der die HPF-Ausgangswerte seit
-  dem letzten Sample über die exakte Anzahl Basistakt-Cycles mittelt
-  (95/96 Basistakte je Sample). Das Fenster zählt Basistakte, nicht API-
-  Aufrufe: `APU::tick(1)`, `tick(2)` (CGB-Doppeltempo-M-Cycle) und
-  `tick(4)` (Normal-M-Cycle) liefern bei gleicher Basistaktzahl identische
-  Samples und exakt `floor(cycles * 44100 / 4194304)` Frames. Der Box-Filter
-  ist eine Anti-Alias-Annahme, kein gemessener analoger Hardware-Tiefpass
-  (dessen Cutoff, Flankensteilheit und Phase nicht modelliert sind).
+- Analoger DAC/Mischer: Die modelierten DAC-Ausgangsspannungen (Gleich-
+  spannungsoffset + Spanne) stammen aus iceboy „Game Boy analog audio“
+  (`analog_audio.html`, DMG-CPU-B-Die-Analyse): DMG `0,7 V + 0,2 V ×
+  digital` = 0,7–3,7 V, Offset 2,2 V, Spanne 3,0 V; gbdev Wiki nennt als
+  DMG/MGB-VIN-Äquivalent 0,847–3,710 V. Für CGB/MGB nennt gbdev „Vin
+  Mixing“ 1,920–2,740 V (Offset 2,33 V, Spanne 0,82 V = 1/4 der DMG-Spanne);
+  das ist das CGB-Mischer-/DAC-Vollausschlagsmodell, die exakten CGB-DAC-
+  Die-Pegel sind nicht dokumentiert (Näherung). Der Mischer arbeitet mit
+  der Abweichung vom Mittenpegel, normiert digital 0..15 → analog +15..−15
+  (negative Steigung); der Gleichspannungsoffset wird vom Serien-
+  kondensator/HPF entfernt (Modell „Kondensator eingeschwungen“). Summe
+  über NR51 (Bits 0–3 rechts, 4–7 links), VIN (NR50-Bit 7 links / Bit 3
+  rechts, `vin_level_`, Default 0 = Mittenpegel/Stille; gbdev Wiki „Gameboy
+  sound hardware“: ein unverbundener VIN-Pin floatet auf mittlere
+  Versorgungsspannung; `set_vin_level()` bleibt für externe Tests) wird vor
+  der NR50-Lautstärke addiert, Skalierung mit NR50 (Wert+1, 1..8, getrennt
+  für links/rechts), Vollausschlag 4×15×8 = 480. Danach folgt der Pan-Docs-
+  Hochpass pro Basis-Cycle (`out = in - capacitor; capacitor = in - out ×
+  coeff`, Q24-Fixpunkt) mit DMG 0.999958 bzw. MGB/CGB 0.998943; er entfernt
+  den DC-Anteil inaktiver DACs.
+- Analoger Tiefpass (DMG und CGB getrennt): ein echter 1-Pol-RC-Tiefpass
+  pro Stereoseite und Basistakt, `y += alpha × (x - y)`, `alpha = 1 -
+  exp(-2π·fc/4194304)` in Q24: DMG `fc = 33 kHz` → `alpha = 0.048232910`
+  (809214), CGB `fc = 24 kHz` → `alpha = 0.035314054` (592472). Das ist
+  ein 6-dB/Okt-Filter (-20 dB/Dekade) mit 45° Phasenverzögerung bei fc,
+  kein ideales/Brick-Wall-Filter. Quellen und Unsicherheit: GBSOUND.txt
+  (Lord Nightmare, 2004) nennt für DMG/MGB/CGB nur „a lowpass filter with
+  a cutoff somewhere above 22050hz?“ (CGB zusätzlich ~60 Hz HPF); Pan Docs
+  beschreibt keinen LPF; SameBoy hat keinen analogen LPF (nur Band-Limited-
+  Sinc 15/16 bei 2 MHz + HPF); die DMG-CPU-06-/MGB-Schemata zeigen 47-nF-
+  Shunt-Kondensatoren am Ausgang (DMG C7–C9, MGB C14–C16) mit 510 Ω
+  Serienwiderständen, aber keine Verstärker-Ausgangsimpedanz, weshalb die
+  Eckfrequenz nicht aus dem Schaltplan berechenbar ist. holycater (2021,
+  96-kHz-Aufnahme) misst auf dem DMG noch Puls-Töne bis 32,765 kHz; die
+  eigene 44,1-kHz-FFT der vorhandenen psgcabal-OGG-Vergleiche
+  (`sndtest_dmg.ogg`/`sndtest_gbc.ogg`, Rauschburst 8,30–8,42 s) zeigt bei
+  beiden Modellen ca. −6 dB von 2–5 kHz auf 18–20 kHz, aber keine
+  modelltrennende Ecke unter der 22,05-kHz-Nyquistgrenze. **Die beiden
+  Cutoffs sind daher dokumentierte Modellwerte direkt oberhalb der belegten
+  Untergrenzen (DMG oberhalb des gemessenen 32,765-kHz-Tons, CGB oberhalb
+  22,05 kHz), keine gemessenen Konstanten; die exakte CGB-Ecke bleibt offen.**
+- Ausgabe: 44,1-kHz-Abtastung des kontinuierlichen LPF-Ausgangs an exakten
+  Basistakt-Zeitpunkten (`sample_acc_`, 95/96 Basistakte je Sample, keine
+  Box-Mittelung, keine Interpolation). `APU::tick(1)`, `tick(2)`
+  (CGB-Doppeltempo-M-Cycle) und `tick(4)` (Normal-M-Cycle) liefern bei
+  gleicher Basistaktzahl identische Samples und exakt
+  `floor(cycles * 44100 / 4194304)` Frames. Sind alle DACs aus (und keine
+  Rampe aktiv), ist der Ausgang 0 und HPF-Kondensator sowie LPF-Zustand
+  werden auf 0 gesetzt. Save-State v5 bleibt binärkompatibel: die alten
+  Box-Filter-Slots (`sum_left_`/`sum_right_`/`sum_cycles_`) tragen jetzt
+  LPF-L/LPF-R und einen Legacy-Marker; alte v5-Stände mit Box-Filter
+  (Marker ≠ 0) starten den LPF bei 0, das APU-Blob bleibt 242 Byte groß.
 - Das 3/4-Zyklus-Delay nach `$4017`-Writes ist NES-spezifisch: Der Game Boy
   hat kein `$4017` (APU-Frame-Counter ist hier FF26/NR52 bzw. der DIV-Bus);
   der Punkt ist daher nicht anwendbar und bewusst nicht implementiert.
@@ -676,14 +733,15 @@ wird:
   (dokumentierte Emulator-Konvention, nicht Hardware-vermessen); der
   Power-On-Frame-Sequencer-Quirk (CGB nächster Edge Step 7 / DMG ein
   übersprungener Edge) bleibt eine Näherung; Trigger-Timerecken sind für die
-  getesteten Fälle belegt; DAC-Off blendet linear über 1024 Basistakte aus
-  (Annahme); Box-LPF (95/96 Basistakte) ist Anti-Alias-Näherung, der analoge
-  Hardware-Tiefpass (Cutoff/Flankensteilheit/Phase) ist nicht modelliert;
-  VIN-Pegel Default 15 ist eine Annahme. DC-Offset: DAC-Werte 0..15 liegen
-  als analog +15..−15 an, der Pan-Docs-HPF (Koeffizient DMG 0.999958, CGB
-  0.998943) entfernt den DC-Anteil; sind alle DACs aus, ist der Ausgang 0
-  und der Kondensator wird nicht geladen.
-- Stereo-Mixer (NR50/NR51), Box-Filter-Ausgabe als 44,1-kHz-Samples
+  getesteten Fälle belegt. **Runde 26 ersetzt die alten Annahmen:** Mesen-
+  Zombie-Regeln jetzt exakt inkl. `value & 0xF8 == 0` und WriteRegister
+  auch bei ausgeschaltetem Kanal; Power-On-Skip gilt für DMG und CGB mit
+  Skip-Zähler 2 (inkl. Extra-Length-Clock); DAC-Off-Fade exakt 1024 Takte
+  (Wert selbst bleibt Projektmodell, Quellen oben); echter 1-Pol-RC-LPF
+  (DMG 33 kHz/CGB 24 kHz, Modellwerte mit Quellen/Unsicherheit oben) statt
+  Box-Filter; VIN-Default 0 (schwebender Pin = Mittenpegel) statt 15;
+  DAC-Offsets/Spanne DMG 2,2 V/3,0 V und CGB 2,33 V/0,82 V als Modell.
+- Stereo-Mixer (NR50/NR51), LPF-Ausgabe als 44,1-kHz-Samples
   (interleaved `int16_t` L/R) über `audio_samples()` bzw. Callback.
 
 ### Serial (Link-Kabel), Joypad
@@ -842,14 +900,21 @@ wird:
   1 Tag → Tag 0 + Carry); Latch kopiert die Zeit in die Leseregister,
   Schreiben setzt die Uhr. Save-States synchronisieren eine laufende Uhr
   vor dem Speichern und zählen nach dem Laden ab dem Ladepunkt weiter.
-- MBC30 (Header-Typ bleibt 0x10/0x12/0x13 mit MBC3-Verhalten; Erkennung
-  nur bei vollständigem Bild und entweder deklariertem ROM >2 MiB oder
-  RAM-Code 0x05 bei deklariertem ROM ≥1 MiB; RAM-Code 0x04 zählt nur bei
-  ROM >2 MiB und wird auf 64 KiB gekappt; Overdumps mit ≤2-MiB-Header und
-  kurze 4-MiB-Dateien bleiben MBC3): 8-Bit-ROM-Bank (0 → 1, 256 Bänke),
-  RAM-Bänke 0–7 auf 64 KiB gekappt, RTC-Selektoren 0x08–0x0C wie MBC3;
-  Mapper-ID 13 in C-API/Debug und `tools/compat.mjs`. `mbc30_test.gb`
-  prüft Bank 0x80/0xFF, alle 8 RAM-Bänke und die RTC-Auswahl;
+- MBC30 (Header-Typ bleibt 0x10/0x12/0x13 mit MBC3-Verhalten): Die
+  belastbare Regel nutzt die beiden MBC30-only-Fähigkeiten (SameBoy
+  `Core/mbc.c`: MBC3 + (`rom_size > 0x200000` || `mbc_ram_size > 0x8000`);
+  Pan Docs/gbdev: MBC3-RAM max. 32 KiB, MBC30-RAM 64 KiB): MBC3+RAM-Typ
+  0x10/0x12/0x13, **vollständiges Bild** (Datei ≥ deklarierte Größe) UND
+  (deklarierter ROM >2 MiB ODER RAM-Code 0x05 = 64 KiB; die frühere
+  ≥1-MiB-Hürde für 0x05 ist gestrichen). RAM-Code 0x04 (128 KiB) ist keine
+  gültige MBC3/MBC30-Größe und wird abgelehnt, nicht mehr auf 64 KiB
+  gekappt. 8-Bit-ROM-Bank (0 → 1, 256 Bänke), 8 RAM-Bänke (64 KiB),
+  RTC-Selektoren 0x08–0x0C wie MBC3; Mapper-ID 13 in C-API/Debug und
+  `tools/compat.mjs`. **Restunsicherheit, aus dem Header nicht auflösbar:**
+  Flashcarts/Homebrew mit MBC3-Typ und >2 MiB ROM oder 64 KiB RAM werden
+  als MBC30 erkannt, obwohl die Platine ein einfacher MBC3 sein könnte; ein
+  MBC30 mit ≤2 MiB ROM und ≤32 KiB RAM bleibt MBC3. `mbc30_test.gb` (4 MiB,
+  RAM-Code 0x05) prüft Bank 0x80/0xFF, alle 8 RAM-Bänke und die RTC-Auswahl;
   `mbc30_crystal_test.gb` (2 MiB, RAM-Code 0x05) und `mbc3_guard_test.gb`
   (2 MiB, RAM-Code 0x03) prüfen die Grenze.
 - MBC5: 9-Bit-ROM-Bank (0x2000–0x2FFF = Low 8 Bit, 0x3000–0x3FFF nur
@@ -1154,12 +1219,12 @@ wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
   OBJ_TRN ist im Retail-SGB gestubbt. GBC-IR: Enable-Settle 512 Basisclocks
   = 256 CPU-Cycles im Doppeltempo (Pan Docs „a few hundred cycles“); der
   Fade 12583 Dots bleibt der SameBoy-3-ms-Wert ohne analogen Beleg.
-  MBC30: Heuristik nur für MBC3+RAM-Typen 0x10/0x12/0x13, vollständiges
-  Bild und entweder deklarierter ROM >2 MiB oder RAM-Code 0x05 bei
-  deklariertem ROM ≥1 MiB; RAM-Code 0x04 zählt nur bei ROM >2 MiB und wird
-  auf 64 KiB gekappt; Overdumps mit ≤2-MiB-Header und kurze Dateien mit
-  4-MiB-Header bleiben MBC3. **Grenze:** keine eigene Mapper-ID in
-  Hardware, die Header-Heuristik bleibt.
+  MBC30: Runde 24 nutzte eine Heuristik für MBC3+RAM-Typen 0x10/0x12/0x13,
+  vollständiges Bild und ROM >2 MiB oder RAM-Code 0x05 bei ROM ≥1 MiB
+  (0x04 gekappt). **Runde 26 ersetzt sie** durch die Regel oben (0x05 ohne
+  ROM-Mindestgröße, 0x04 abgelehnt, SameBoy-/Pan-Docs-Begründung); die
+  Restunsicherheit bei MBC3-Flashcarts/Homebrew und kleinen MBC30-Boards
+  bleibt, weil die Hardware keine eigene Mapper-ID hat.
 
 ### Super Game Boy (SGB)
 - Der SGB-Empfänger (`sgb.hpp/cpp`) beobachtet die P1-Schreibzugriffe der
@@ -1517,6 +1582,12 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `GB23` bleibt unverändert. Runde 25 hebt die Zählungen auf 83 ROMs und
   ergänzt `systems/gb/tests/test_round25.cpp` (APU-Wave/Sweep/Envelope/
   Length/Frame-Sequencer/DC/HPF/LPF, Doppeltempo-Grenzfälle, zwei neue ROMs).
+  Runde 26 ergänzt `systems/gb/tests/test_round26.cpp` (Analogkette,
+  exakter 1024-Fade, Mesen-Zombie, FS-Skip, VIN-Default, 300-Frame-Hash) und
+  die neue MBC30-Regel in `test_round22/24/16`; der Katalog bleibt bei 83
+  GB-ROMs, weil `frontend/` in dieser Runde unberührt bleibt. Das neue ROM
+  `apu_round26_test.gb` wird vom Generator nur nach `systems/gb/build/roms`
+  geschrieben (`make test-roms-repo` überspringt es).
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -1531,9 +1602,13 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mbc7_test.gb` und `camera_test.gb` (SGB kann ohne Boot-ROM per Schalter
   aktiviert werden, IR braucht zwei gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die 83 ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die 83 Katalog-ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests, Browser-Testseite und den
-  Kompatibilitätslauf); Stand Runde 25: 83 ROMs.
+  Kompatibilitätslauf); Stand Runde 26: weiterhin 83 ROMs, weil der
+  Frontend-Katalog in dieser Runde unverändert bleibt. `mbc30_test.gb` wurde
+  auf RAM-Code 0x05 (64 KiB, neue MBC30-Regel) neu erzeugt; das neue
+  `apu_round26_test.gb` wird nur in `systems/gb/build/roms` gebaut und von
+  `test_round26.cpp` über `GB_TEST_ROM_DIR` getestet.
 
 ## Build, Tests, Runner
 
@@ -1693,6 +1768,18 @@ Runde-25-Prüfläufe: `node systems/gb/tools/statecheck.mjs` **83 OK, 0 FAIL**;
 **89 ROMs, 26700 Frames, 222480,2 ms / 120,0 FPS, P95 16,4 ms, 89/89
 innerhalb der Schwelle** (VM rund 20 % langsamer als Runde 30, Regression
 grün).
+
+Runde-26-Prüfläufe: `make -C systems/gb -j4 test` **304 Tests, 1.008.715
+Checks, 0 Fehler** (vorher 299/1.004.639); Root `npm test` **1067 Tests,
+alle grün**; `npm test --prefix frontend` **328 Tests, alle grün**;
+`node systems/gb/tools/statecheck.mjs` **83 OK, 0 FAIL**; `node
+systems/gb/tools/compat.mjs` **83 OK, 0 FAIL, 0 UNSUPPORTED**; `npm run
+roms:check` **184 Dateien = 184 Katalogeinträge (94 NES, 83 GB, 7 SMS/GG)**;
+`node systems/gb/tools/bench.mjs --compat --json` (83 Katalog-ROMs × 300
+Frames): vorher **72185,1 ms / 344,9 FPS / P95 5,878 ms**, nachher
+**47742,7 ms / 521,5 FPS / P95 3,710 ms** (die VM war im Vorher-Lauf
+stärker belastet; die Differenz ist kein belastbarer Geschwindigkeits-
+gewinn, nur der geforderte Vorher-/Nachher-Lauf).
 
 Runde-24-Prüfläufe: `node systems/gb/tools/statecheck.mjs` **81 OK, 0 FAIL**;
 `node systems/gb/tools/compat.mjs` **81 OK, 0 FAIL, 0 UNSUPPORTED**;
@@ -1955,17 +2042,32 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   deterministisches Rauschen, Exposure/Invert/Extraktion, C-API),
   SGB-Scanline-Grenzen (Priorität 3 vs 0–2, OAM-Priorität, X=256/504,
   17/18 16×16-Sprites = 34/36 Sliver, X=256-Slotverbrauch, Y-Wrap,
-  compose), MBC30-Heuristik (beide ROMs, 32 KiB+RAM 0x05 abgelehnt,
-  128 KiB auf 2 MiB abgelehnt, bogus Header abgelehnt, No-RAM bleibt MBC3,
-  4 MiB+32/128 KiB MBC30, Typ 0x12+64 KiB MBC30) und IR-Konstante.
-- `test_round25.cpp`: Runde 25: CH3-Trigger-Delay (Timer `2*(2048-freq)+6`,
+  compose), MBC30-Regel (beide ROMs; Runde 26: 32 KiB+RAM 0x05 wird MBC30,
+  128 KiB/0x04 wird abgelehnt, 4 MiB mit ≤2-MiB-Header/0x03 bleibt MBC3
+  und scheitert am ROM-Limit, bogus Header abgelehnt, No-RAM bleibt MBC3,
+  4 MiB+32 KiB MBC30, Typ 0x12+64 KiB MBC30) und IR-Konstante.
+- `test_round26.cpp`: Runde 26: Analogkette (Konstanten DMG/CGB-Offset
+  und -Spanne, 1-Pol-RC-Grenzfrequenzen, RMS-Frequenzgang DMG/CGB inkl.
+  nicht-idealer Dämpfung, exakte 1024-Basistakt-DAC-Off-Rampe Tick für
+  Tick in beide Richtungen, Save-State-Roundtrip mitten im Ton, Blob
+  weiter 242 Byte), Mesen-Zombie-Writes exhaustiv über alle 256 NR22-Werte
+  für laufende und gestoppte Hüllkurven plus CH1/CH4-Stichproben und
+  WriteRegister bei ausgeschaltetem Kanal, Power-On-FS-Skip für DMG/CGB
+  inkl. Extra-Length-Clock und Trigger-Length-Quirk (126 vs. 127 Calls),
+  VIN-Default 0 (schwebender Pin stumm, `set_vin_level(15)` weiter aktiv),
+  Test-ROM `apu_round26_test.gb` mit WRAM-Zustand, stabilem Endakkord
+  (Volumes 10/7/12) und 300-Frame-Audio-Hash `0x824078A9` über 442916
+  Samples (FNV-1a 32 über interleaved int16 L/R).
+- `test_round25.cpp`: Runde 25 (Box-LPF-Teil durch den Runde-26-RC-LPF
+  ersetzt): CH3-Trigger-Delay (Timer `2*(2048-freq)+6`,
   erster Fetch, letzter Sample-Puffer bleibt), CGB-/DMG-Wave-RAM-Mapping
   `pos >> 1` inklusive drittem Sample (FF30 liefert Byte 1), DMG-Fenster und
   Retrigger-Korruption mit Quellbyte `((pos+1)>>1)&15`, Frequenz-Grenzen;
   Sweep-Overflow/Clamp, Negate, Pace 0, Envelope-Grenzen, Length-Maxima und
   Frame-Sequencer-Zuordnung mit DIV-APU-512-Hz-Flanken normal und doppelt;
   DC-Offset/HPF (DMG- vs. CGB-Koeffizient), alle DACs aus plus VIN,
-  44,1-kHz-Box-LPF; Doppeltempo-Umschaltung mitten in der Zeile und
+  44,1-kHz-LPF (Runde 26: 1-Pol-RC-Modell statt Box-Filter);
+  Doppeltempo-Umschaltung mitten in der Zeile und
   mehrfaches Umschalten (exakte Dots, Save-State mitten im Doppeltempo-zu-
   Normal-Wait mit Version 5 und 31770 Rest-M-Cycles, CPU-/DIV/TIMA-/APU-
   Raten) sowie beide neuen ROMs inklusive gespeicherter Messwerte.
@@ -2102,6 +2204,7 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `mbc3_guard_test.gb` | 2 MiB MBC3-Typ 0x12 (ROM-Code 0x06, RAM-Code 0x03): bleibt MBC3 (kein MBC30), RAM-Maskierung 0x80→Bank 1; Marker 0xC010=0x5A, `MB30GOK`/`MB30GNO` |
 | `apu_round25_test.gb` | CGB (Flag 0x80): PCM34-Polling über CH3 (pos 1/FF30=0x35, pos 2/drittes Sample: FF30+FF35=0x97, FF35-Write ändert Byte 1→0x6A, pos 3 Sample 0x0A), DAC-Aus über Bytes 0x35/0x6A/0x4C, CH1-Sweep-Overflow; Marker 0xC010=0x5A, `APU25OK`/`APU25NO` |
 | `double_speed_round25_test.gb` | CGB (Flag 0x80): N→D/D→N/N→D mitten in Zeile LY5+50 NOPs, KEY1/DIV/LY-Sprung, CPU-Loopzählung ~2×, TIMA-Rate LY1→LY5 ~2×, CH2-Length 32 bleibt nach 4 Frames an und geht innerhalb 6 weiterer Frames aus; Messwerte in 0xC000–0xC009, Marker 0xC010=0x5A, `DSW25OK`/`DSW25NO` |
+| `apu_round26_test.gb` | CGB (Flag 0x80, nur `build/roms`): Power-On-Skip mit DIV-APU hoch (CH2-Length-Enable wird sofort extra-getaktet), Zombie-Volumes auf CH1 (0xA8→5, 0xA9→6, 0x07-DAC-Aus→0/off), CH2 (0x59→6, 0x50→10, 0xA8→5) und CH4 (0x98→6) über PCM12/PCM34, NR50=0xFF (VIN floatend = 0), 32 Frames frame-synchrone Zombie-Writes auf CH1/CH2/CH4, danach stabiler Vierkanal-Akkord (Volumes 10/7/12, Envelope-Periode 0); WRAM 0xC000–0xC005, Frame-Zähler 0xC020, Marker 0xC010=0x5A, `APU26OK`/`APU26NO` |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM; `boot_state_test.gb` wird im Test mit
@@ -2417,31 +2520,44 @@ den bekannten Grenzen aufgeführt.
   Zugriffsgrenzen der SM83-Instruktionen ausgerichtet, nicht an einer
   separaten CPU-Busphase innerhalb eines M-Cycles; exotische Sub-Dot-
   Kollisionen zwischen HDMA-Byte und PPU-Fetch werden nicht separat modelliert.
-- **APU**: Implementiert sind Hochpassfilter pro Basis-Cycle (Q24-Fixpunkt,
-  Overshoot/DC-Abfall, DAC-Gate), VIN (Pegel 15 bzw. `set_vin_level`),
+- **APU**: Implementiert sind die analoge DAC-/Mischer-Kette (DMG 0,7–3,7 V
+  Offset 2,2 V/Spanne 3,0 V, CGB 1,92–2,74 V Offset 2,33 V/Spanne 0,82 V,
+  normiert +15..−15; VIN Default 0 = schwebender Mittenpegel bzw.
+  `set_vin_level`), Pan-Docs-HPF pro Basis-Cycle (Q24-Fixpunkt, DMG
+  0.999958/CGB 0.998943), echter 1-Pol-RC-LPF pro Modell (6 dB/Okt, DMG
+  33 kHz, CGB 24 kHz, Q24, Phasenlage; kein idealer Filter) und 44,1-kHz-
+  Abtastung an exakten Basistakt-Zeitpunkten (keine Box-Mittelung, keine
+  Interpolation), exakte 1024-Takt-DAC-Off-Rampe (Projektwert; Pan Docs
+  nennt keine feste Zeit, SameBoy 50 µs, Mesen 25000 Clocks),
   Wellen-RAM-Zugriffsfenster (DMG 2 Basis-Cycles, CGB Umleitung), DMG-
   Retrigger-Korruption, Extra-Length-Clock, Trigger-Length-Quirk,
   Envelope-/Sweep-Timer-Quirks, Sweep-Overflow-disable inkl. Schritt 0 und
   zweiter Prüfung, Negate-Quirk, Frame-Sequencer-Phase bei APU aus,
-  DMG/CGB-Power-Verhalten, Zombie-Modus für CH1/CH2/CH4, DAC-Mischung auch
-  inaktiver Kanäle (digital 0 = analog +15) und die korrigierte
-  Noise-Polarität (Bit 0 = 1 → Volume). Grenzen: Der Hochpass ist eine
-  Fixpunkt-Näherung der Pan-Docs-Formel; die Ausgabe wird mit einem
-  Box-Filter über exakte Basistakt-Fenster auf feste 44,1 kHz gebracht
-  (keine Sample-Interpolation, kein zusätzliches analoges Tiefpassfilter/
-  Verstärker-Modell). Die DIV-APU-Fallflanke wird innerhalb des M-Cycles per
-  Split-Tick an der exakten Basis-Takt-Position angewandt; direkte
-  `clock_frame_sequencer()`-Aufrufe bleiben diskrete Test-Hooks. Der
-  DAC-Off-Fade ist eine deterministische lineare Rampe über 1024 Basistakte
-  auf analog 0 (Pan Docs: auf Hardware je nach Modell unterschiedlich);
-  NR52-Power-Off trennt weiterhin sofort. Die
-  CGB-PCM-Register PCM12/PCM34 (FF76/FF77) gibt es nur im vollen CGB-Modus
-  (auf DMG/DMG-Kompatibilität `$FF`). VIN ist ein konfigurierbarer Pegel
-  (kein externes Signal), die Zombie-Regeln folgen der Mesen-Tabelle, und
-  die DMG-Wellen-Korruption ist das deterministische Pan-Docs-/SameBoy-Modell
-  (`timer <= 2`, Quellbyte `((pos + 1) >> 1) & 15`, ausgerichtete
-  Vierergruppe), kein Sub-Cycle-Fetch-Timing. Der 44,1-kHz-Box-Filter ist
-  eine Anti-Alias-Annahme statt eines gemessenen analogen Tiefpasses. CH3 hat kein Hüllkurven-Register. Das
+  Power-On-Skip bei DIV-APU hoch für DMG und CGB (Skip-Zähler 2, zählt für
+  Extra-Length-Clock wie ungerader Schritt), DMG/CGB-Power-Verhalten,
+  Zombie-Modus exakt nach Mesen `GbEnvelope::WriteRegister` für CH1/CH2/CH4
+  inkl. `value & 0xF8 == 0`, Aufruf auch bei ausgeschaltetem Kanal und
+  unverändertem `env_timer`, DAC-Mischung auch inaktiver Kanäle (digital 0
+  = analog +15) und die korrigierte Noise-Polarität (Bit 0 = 1 → Volume).
+  **Grenzen:** Offset/Spanne sind gemessene/abgeleitete Modellwerte (CGB-
+  DAC-Die-Pegel nicht dokumentiert); die LPF-Eckfrequenzen 33/24 kHz sind
+  dokumentierte Modellwerte knapp oberhalb der belegten Untergrenzen
+  (GBSOUND >22,05 kHz; DMG 32,765-kHz-Ton bei 96 kHz; DMG-CPU-06 47 nF
+  Shunt ohne bekannte Ausgangsimpedanz; eigene 44,1-kHz-OGG-FFT zeigt keine
+  Ecke unter Nyquist) und nicht direkt gemessen – Cutoff/Flankensteilheit/
+  Phase der echten Hardware bleiben offen. Der Hochpass ist eine
+  Fixpunkt-Näherung der Pan-Docs-Formel. Die DIV-APU-Fallflanke wird
+  innerhalb des M-Cycles per Split-Tick an der exakten Basis-Takt-Position
+  angewandt; direkte `clock_frame_sequencer()`-Aufrufe bleiben diskrete
+  Test-Hooks. NR52-Power-Off trennt sofort. Die CGB-PCM-Register
+  PCM12/PCM34 (FF76/FF77) gibt es nur im vollen CGB-Modus (auf
+  DMG/DMG-Kompatibilität `$FF`). VIN ist ein konfigurierbarer Pegel (kein
+  externes Signal), die Zombie-Regeln folgen Mesen (dokumentierte
+  Emulator-Konvention), die DMG-Wellen-Korruption ist das deterministische
+  Pan-Docs-/SameBoy-Modell (`timer <= 2`, Quellbyte `((pos + 1) >> 1) & 15`,
+  ausgerichtete Vierergruppe), kein Sub-Cycle-Fetch-Timing. Save-State v5
+  bleibt unverändert (LPF-Zustände in den alten Box-Filter-Slots, alte
+  Box-Stände setzen den LPF auf 0). CH3 hat kein Hüllkurven-Register. Das
   3/4-Zyklus-Delay nach `$4017`-Writes gibt es auf dem Game Boy nicht
   (NES-Register) und ist daher dokumentiert nicht anwendbar.
   `clear_samples()` leert nur den Ausgabepuffer, nicht den laufenden Filter.

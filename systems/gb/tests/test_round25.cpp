@@ -1,8 +1,8 @@
 // Round 25: APU accuracy against Pan Docs / gbdev / SameBoy (CH3 trigger
 // delay and retrigger corruption, wave RAM 3rd-sample mapping, sweep/envelope/
-// length/frame-sequencer corners, DC offset/high-pass and box anti-alias
-// filter) and CGB double-speed timing (STOP wait in the new speed, KEY1,
-// DIV/TIMA and APU rates, switching mid-line and repeated switching).
+// length/frame-sequencer corners, DC offset/high-pass and analog filter) and
+// CGB double-speed timing (STOP wait in the new speed, KEY1, DIV/TIMA and APU
+// rates, switching mid-line and repeated switching).
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -492,7 +492,7 @@ GB_TEST(round25_apu_sweep_envelope_length_rules) {
 
 // ---------------------------------------------------------------------------
 // 3. DC offset, high-pass (DMG vs CGB), all-DACs-off silence, sample rate and
-//    the anti-alias box filter assumption
+//    the analog first-order RC low-pass model (DMG/CGB cutoffs)
 // ---------------------------------------------------------------------------
 GB_TEST(round25_apu_dc_hpf_lpf) {
     auto make_dc = [](APU& a, bool cgb) {
@@ -593,13 +593,19 @@ GB_TEST(round25_apu_dc_hpf_lpf) {
     cadence.tick(APU::kBaseClock);
     CHECK_EQ(int(cadence.samples().size() / 2), APU::kSampleRate);
 
-    // Box-filter assumption (95/96 base-clock cycles per output sample):
-    // a full-scale 50% CH3 square wave passes lower frequencies nearly
-    // unattenuated, ~10 kHz is ~0.8x and ~20 kHz ~0.63x RMS (theoretical box
-    // sinc: -0.75 dB / -3.2 dB near the 22.05 kHz Nyquist limit).
-    auto measure_rms = [](uint16_t freq) {
+    // Analog low-pass model: a full-scale 50% CH3 square wave passes lower
+    // frequencies nearly unattenuated, while the first-order RC pole rolls
+    // off highs (6 dB/octave, not a brick wall). The measured ratios also
+    // include each model's HPF (CGB's 0.998943 coefficient attenuates 1 kHz
+    // more than the DMG 0.999958 coefficient), so compare absolute levels and
+    // ranges rather than a direct ratio inequality. Expected model values:
+    // DMG fc=33 kHz -> ~0.91 at 10 kHz, ~0.79 at 20 kHz;
+    // CGB fc=24 kHz -> ~1.02 (HPF-shifted low reference) and ~0.84 at 20 kHz;
+    // the CGB 20 kHz absolute RMS is lower than the DMG one.
+    auto measure_rms = [](bool cgb, uint16_t freq) {
         APU a;
-        power_ap(a, false);
+        a.set_cgb(cgb);
+        a.write(0x26, 0x80);
         a.write(0x24, 0x77);
         a.write(0x25, 0x44);  // CH3 both sides
         for (int i = 0; i < 16; ++i) a.write(uint8_t(0x30 + i), 0xF0);
@@ -619,13 +625,21 @@ GB_TEST(round25_apu_dc_hpf_lpf) {
         }
         return used > 0 ? std::sqrt(sum / double(used)) : 0.0;
     };
-    const double rms_low = measure_rms(1000);   // ~1.0 kHz
-    const double rms_10k = measure_rms(1943);   // ~9.99 kHz
-    const double rms_20k = measure_rms(1996);   // ~20.17 kHz
-    CHECK(rms_low > 6500.0);
-    CHECK(rms_10k / rms_low > 0.78 && rms_10k / rms_low < 0.93);
-    CHECK(rms_20k / rms_low > 0.52 && rms_20k / rms_low < 0.72);
+    const double rms_low = measure_rms(false, 1000);   // ~1.0 kHz
+    const double rms_10k = measure_rms(false, 1943);   // ~9.99 kHz
+    const double rms_20k = measure_rms(false, 1996);   // ~20.17 kHz
+    CHECK(rms_low > 7000.0);
+    CHECK(rms_10k / rms_low > 0.86 && rms_10k / rms_low < 0.96);
+    CHECK(rms_20k / rms_low > 0.72 && rms_20k / rms_low < 0.86);
     CHECK(rms_10k > rms_20k);
+    const double cgb_low = measure_rms(true, 1000);
+    const double cgb_10k = measure_rms(true, 1943);
+    const double cgb_20k = measure_rms(true, 1996);
+    CHECK(cgb_low > 6000.0 && cgb_low < rms_low);  // aggressive CGB HPF
+    CHECK(cgb_10k / cgb_low > 0.92);
+    CHECK(cgb_20k / cgb_low > 0.75 && cgb_20k / cgb_low < 0.92);
+    CHECK(cgb_20k < rms_20k);  // lower CGB LPF corner
+    CHECK(cgb_20k > cgb_low * 0.5);  // non-ideal one-pole rolloff
 }
 
 // ---------------------------------------------------------------------------

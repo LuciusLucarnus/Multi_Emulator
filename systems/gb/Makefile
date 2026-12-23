@@ -63,8 +63,10 @@ wasm:
 
 # Refreshes the test ROM copies committed under tests/roms/gb/ for the JS
 # adapter tests and the browser test page.
+# The frontend catalog is fixed at 83 GB ROMs in round 26, so the new
+# round-26 ROM stays in build/roms only and is skipped for the repo copy.
 test-roms-repo: $(ROM_SCRIPT)
-	python3 $(ROM_SCRIPT) ../../tests/roms/gb
+	python3 $(ROM_SCRIPT) ../../tests/roms/gb --skip apu_round26_test.gb
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -828,6 +828,14 @@ GB_TEST(round16_cart_ram_header_sizes) {
             uint8_t sum = 0;
             for (uint16_t a = 0x134; a <= 0x14C; ++a) sum = uint8_t(sum - rom[a] - 1);
             rom[0x14D] = sum;
+            if (type == 0x13 && code == 5) {
+                // RAM code 0x05 (64 KiB) is the MBC30 marker; it loads as
+                // MBC30 with 8 RAM banks instead of failing the MBC3 limit.
+                CHECK_MSG(cart.load(rom, &err), err);
+                CHECK(cart.mapper() == Mapper::MBC30);
+                CHECK_EQ(cart.ram().size(), size_t(65536));
+                continue;
+            }
             CHECK(!cart.load(rom, &err));
             CHECK(err.find("RAM size") != std::string::npos);
         }

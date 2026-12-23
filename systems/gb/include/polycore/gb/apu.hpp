@@ -17,7 +17,48 @@ class APU {
 public:
     static constexpr int kSampleRate = 44100;
     static constexpr int kBaseClock = 4194304;
-    static constexpr int kDacFadeCycles = 1024;  // DAC-off ramp to analog 0
+    // DAC-off ramp to analog 0 (mid-supply). 1024 base clocks is this
+    // project's model value: Pan Docs documents that the fade time is not
+    // deterministic and varies by model, but gives no number. SameBoy uses a
+    // 50 us exponential discharge (DAC_DECAY_SPEED 20000, Core/apu.c) and
+    // Mesen fades in 100 steps x 250 clocks = 25000 clocks (GbChannelDac.h).
+    static constexpr int kDacFadeCycles = 1024;
+    // Analog DAC output model, measured in millivolts around the mid-supply
+    // DC offset (quoted in analog_audio.html / gbdev "Vin Mixing"):
+    //   DMG: 0.7 V + 0.2 V * digital (0.7..3.7 V, midpoint 2.2 V, span 3.0 V),
+    //        iceboy "Game Boy analog audio" DMG-CPU-B die analysis;
+    //        gbdev lists DMG/MGB VIN 0.847..3.710 V as equivalent range.
+    //   CGB/MGB: 1.920..2.740 V (midpoint 2.330 V, span 0.82 V), gbdev
+    //        "Vin Mixing" (CGB VIN equivalent = 1/4 of the DMG span). Used as
+    //        the CGB DAC/mixer full-scale model; exact CGB DAC die levels are
+    //        not documented and remain an approximation.
+    static constexpr int kDacOffsetDmgMv = 2200;
+    static constexpr int kDacOffsetCgbMv = 2330;
+    static constexpr int kDacSpanDmgMv = 3000;
+    static constexpr int kDacSpanCgbMv = 820;
+    // Analog output low-pass model (first-order RC, 6 dB/octave, -20 dB/dec,
+    // phase lag 45 deg at fc). It is NOT an ideal brick-wall filter and the
+    // exact corner is not documented for either model:
+    //   GBSOUND.txt (Lord Nightmare, 2004): DMG/MGB/CGB have "a lowpass filter
+    //   with a cutoff somewhere above 22050hz?" (CGB additionally ~60 Hz HPF).
+    //   DMG-CPU-06 / MGB-CPU schematics show 47 nF shunt capacitors at the
+    //   output (C7/C8/C9 DMG; C14/C15/C16 MGB) with 510 ohm series resistors;
+    //   no amplifier output impedance / exact load is documented, so the pole
+    //   cannot be computed from the schematic alone.
+    //   holycater (2021, 96 kHz capture) still measures DMG pulse tones up to
+    //   32.765 kHz; own 44.1 kHz comparison of psgcabal SNDTEST (sndtest_dmg.
+    //   ogg / sndtest_gbc.ogg, noise burst 8.30-8.42 s, FFT bands) shows both
+    //   records fall ~6 dB from 2-5 kHz to 18-20 kHz with no model-separating
+    //   corner visible below the 22.05 kHz Nyquist limit.
+    // Therefore the two cutoffs below are documented MODEL VALUES, chosen
+    // just above the known lower bounds, not measured constants:
+    //   DMG 33 kHz: above the measured 32.765 kHz tone and GBSOUND >22.05 kHz.
+    //   CGB 24 kHz: above GBSOUND >22.05 kHz, separate because the CGB output
+    //   amplifier has a different supply/mixer and its own HPF coefficient;
+    //   the exact CGB corner is unmeasured (remaining uncertainty).
+    static constexpr double kLpfCutoffDmgHz = 33000.0;
+    static constexpr double kLpfCutoffCgbHz = 24000.0;
+    static constexpr int kLpfOrder = 1;  // one RC pole, 6 dB/octave
     // CH3 trigger delay: the first fetch happens one sample period + 6 base
     // clocks after the trigger (SameBoy sample_countdown +3 at 2 MHz, SameSuite
     // channel_3_delay.asm: sample length + 3 ticks). Pan Docs only states that
@@ -55,8 +96,12 @@ public:
     bool powered() const { return powered_; }
 
     // External VIN level in the same analog units as one channel DAC sample
-    // (+15 .. -15; default +15 = digital 0). Mixed before master volume when
-    // NR50 bit 7 (left) / bit 3 (right) selects VIN.
+    // (+15 .. -15; default 0 = mid-supply / silence). gbdev Wiki "Gameboy
+    // sound hardware": an unconnected VIN pin floats to the middle of the
+    // supply rail, which is the AC-neutral level after the input capacitor,
+    // so a freshly powered machine with NR50 VIN bits set adds no DC step.
+    // Mixed before master volume when NR50 bit 7 (left) / bit 3 (right)
+    // selects VIN; set_vin_level() remains for external VIN sources/tests.
     void set_vin_level(int32_t level) { vin_level_ = level; }
     int32_t vin_level() const { return vin_level_; }
 
@@ -78,6 +123,10 @@ public:
     uint16_t noise_lfsr() const { return ch4_.lfsr; }
     int dac_fade_remaining(int index) const {
         return (index >= 0 && index < 4) ? dac_fade_left_[index] : 0;
+    }
+    // Current per-channel analog DAC level in Q16 mixer units (+15..-15 << 16).
+    int32_t dac_level_q(int index) const {
+        return (index >= 0 && index < 4) ? dac_level_q_[index] : 0;
     }
     int channel_timer(int index) const {
         if (index == 0) return ch1_.timer;
@@ -146,7 +195,10 @@ private:
     bool cgb_ = false;
     bool powered_ = false;
     uint8_t fs_step_ = 0;
-    uint8_t fs_skip_ = 0;  // DMG power-on delay: skip the next sequencer edge
+    // Power-on sequencer delay (Mesen GbApu.cpp _skipFirstEventCounter and
+    // SameBoy apu.c skip_div_event): both models set the counter to 2 when
+    // NR52 turns on while DIV-APU is high; the next sequencer event is skipped.
+    uint8_t fs_skip_ = 0;
     bool div_high_ = false;
     uint8_t nr_[0x20] = {};  // FF10..FF2F (NR10..NR52 area)
     uint8_t wave_ram_[16] = {};
@@ -159,12 +211,16 @@ private:
     std::vector<int16_t> samples_;
     uint32_t sample_acc_ = 0;
     uint8_t wave_window_ = 0;  // base cycles left in the DMG wave RAM access window
-    int32_t vin_level_ = 15;
+    int32_t vin_level_ = 0;
     int64_t hpf_cap_l_ = 0;    // Q16 mixer units (full scale = 480 << 16)
     int64_t hpf_cap_r_ = 0;
-    int64_t sum_left_ = 0;     // accumulated high-passed Q16 output per cycle
-    int64_t sum_right_ = 0;
-    uint32_t sum_cycles_ = 0;
+    // Analog low-pass filter states (Q16 mixer units), one per stereo side.
+    // The serialization slots keep the old sum_left_/sum_right_/sum_cycles_
+    // layout so v5 save-states (including the frontend adapter offsets) stay
+    // binary compatible; lpf_legacy_ is nonzero only for old box-filter blobs.
+    int64_t lpf_l_ = 0;
+    int64_t lpf_r_ = 0;
+    uint32_t lpf_legacy_ = 0;
     // Per-channel analog DAC output in Q16 units (-15..+15 << 16). When a DAC
     // is turned off it fades linearly to analog 0 over kDacFadeCycles.
     int32_t dac_level_q_[4] = {};

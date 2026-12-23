@@ -89,9 +89,9 @@ void APU::reset() {
     wave_window_ = 0;
     hpf_cap_l_ = 0;
     hpf_cap_r_ = 0;
-    sum_left_ = 0;
-    sum_right_ = 0;
-    sum_cycles_ = 0;
+    lpf_l_ = 0;
+    lpf_r_ = 0;
+    lpf_legacy_ = 0;
     clear_dac_state();
 }
 
@@ -146,9 +146,9 @@ void APU::apply_post_boot_state() {
     sample_acc_ = 0;
     hpf_cap_l_ = 0;
     hpf_cap_r_ = 0;
-    sum_left_ = 0;
-    sum_right_ = 0;
-    sum_cycles_ = 0;
+    lpf_l_ = 0;
+    lpf_r_ = 0;
+    lpf_legacy_ = 0;
     clear_dac_state();
 }
 
@@ -172,19 +172,27 @@ void APU::power_off() {
         ch4_.length = len4;
     }
     wave_window_ = 0;
+    lpf_l_ = 0;
+    lpf_r_ = 0;
     clear_dac_state();
 }
 
 void APU::power_on() {
     powered_ = true;
+    lpf_l_ = 0;
+    lpf_r_ = 0;
     clear_dac_state();
     fs_step_ = 0;
     fs_skip_ = 0;
     if (div_high_) {
-        // CGB: the next sequencer edge is an envelope step (step 7).
-        // DMG: the next sequencer edge is ignored (one step delay).
-        if (cgb_) fs_step_ = 7;
-        else fs_skip_ = 1;
+        // Power-on frame-sequencer quirk, identical on DMG and CGB: when NR52
+        // turns the APU on while DIV-APU (bit 4) is high the next 512 Hz
+        // sequencer event is skipped. Mesen GbApu.cpp sets
+        // _skipFirstEventCounter = bit ? 2 : 0 and decrements before each
+        // step (2 -> 1 skip, 1 -> 0 execute); SameBoy apu.c skip_div_event.
+        // The pending skip also counts as "odd step" for the extra length
+        // clock condition (Mesen ProcessLengthEnableFlag).
+        fs_skip_ = 2;
     }
     if (cgb_) {
         ch1_.length = 0;
@@ -293,15 +301,17 @@ void APU::write(uint8_t reg, uint8_t value) {
             ch1_.length = 64 - (value & 0x3F);
             break;
         case 0x02: {  // NR12
-            if (ch1_.on) {
-                zombie_write(ch1_.volume, ch1_.env_period, ch1_.env_raise, ch1_.env_stopped, value);
-            }
-            nr_[2] = value;
             const bool old_dac = ch1_.dac != 0;
             const bool new_dac = (value & 0xF8) != 0;
+            // Capture the fade start level before the Mesen write rule resets
+            // the volume on a DAC-off write (value & 0xF8 == 0).
+            if (!new_dac && old_dac) start_dac_fade(0);
+            // Mesen calls GbEnvelope::WriteRegister for every NR12 write,
+            // independent of whether the channel is enabled.
+            zombie_write(ch1_.volume, ch1_.env_period, ch1_.env_raise, ch1_.env_stopped, value);
+            nr_[2] = value;
             ch1_.dac = new_dac ? 1 : 0;
             if (!new_dac) {
-                if (old_dac) start_dac_fade(0);
                 ch1_.on = 0;
             } else if (!old_dac) {
                 dac_fade_left_[0] = 0;
@@ -327,15 +337,13 @@ void APU::write(uint8_t reg, uint8_t value) {
             ch2_.length = 64 - (value & 0x3F);
             break;
         case 0x07: {  // NR22
-            if (ch2_.on) {
-                zombie_write(ch2_.volume, ch2_.env_period, ch2_.env_raise, ch2_.env_stopped, value);
-            }
-            nr_[7] = value;
             const bool old_dac = ch2_.dac != 0;
             const bool new_dac = (value & 0xF8) != 0;
+            if (!new_dac && old_dac) start_dac_fade(1);
+            zombie_write(ch2_.volume, ch2_.env_period, ch2_.env_raise, ch2_.env_stopped, value);
+            nr_[7] = value;
             ch2_.dac = new_dac ? 1 : 0;
             if (!new_dac) {
-                if (old_dac) start_dac_fade(1);
                 ch2_.on = 0;
             } else if (!old_dac) {
                 dac_fade_left_[1] = 0;
@@ -395,15 +403,13 @@ void APU::write(uint8_t reg, uint8_t value) {
             ch4_.length = 64 - (value & 0x3F);
             break;
         case 0x11: {  // NR42
-            if (ch4_.on) {
-                zombie_write(ch4_.volume, ch4_.env_period, ch4_.env_raise, ch4_.env_stopped, value);
-            }
-            nr_[0x11] = value;
             const bool old_dac = ch4_.dac != 0;
             const bool new_dac = (value & 0xF8) != 0;
+            if (!new_dac && old_dac) start_dac_fade(3);
+            zombie_write(ch4_.volume, ch4_.env_period, ch4_.env_raise, ch4_.env_stopped, value);
+            nr_[0x11] = value;
             ch4_.dac = new_dac ? 1 : 0;
             if (!new_dac) {
-                if (old_dac) start_dac_fade(3);
                 ch4_.on = 0;
             } else if (!old_dac) {
                 dac_fade_left_[3] = 0;
@@ -437,7 +443,9 @@ void APU::extra_length_clock(int& length, uint8_t& on, bool old_enable, bool new
                              bool trigger) {
     // Enabling the length counter on NRx4 clocks it once immediately if the
     // next frame-sequencer step is not a length step (extra length clock).
-    if (!old_enable && new_enable && (fs_step_ & 1) && length > 0) {
+    // A pending power-on skip also counts as an odd step (Mesen
+    // ProcessLengthEnableFlag: ((step & 1) == 1) || _skipFirstEventCounter).
+    if (!old_enable && new_enable && ((fs_step_ & 1) || fs_skip_ != 0) && length > 0) {
         --length;
         if (length == 0 && !trigger) on = 0;
     }
@@ -447,14 +455,31 @@ void APU::trigger_length(int& length, int max_length, uint8_t nrx4_offset) {
     if (length != 0) return;
     length = max_length;
     // Extra length clock quirk: if length is enabled and the next sequencer
-    // step does not clock length, the reloaded counter is one shorter.
-    if ((nr_[nrx4_offset] & 0x40) && (fs_step_ & 1)) --length;
+    // step does not clock length (odd step or pending power-on skip), the
+    // reloaded counter is one shorter (Mesen ProcessLengthEnableFlag).
+    if ((nr_[nrx4_offset] & 0x40) && ((fs_step_ & 1) || fs_skip_ != 0)) --length;
 }
 
 void APU::zombie_write(uint8_t& volume, uint8_t& env_period, uint8_t& env_raise,
                        uint8_t& env_stopped, uint8_t value) {
+    // Exact Mesen GbEnvelope::WriteRegister (Core/Gameboy/APU/GbEnvelope.h);
+    // NV12/NV22/NR42 writes while the channel is on (and this function is
+    // called unconditionally for every write, like Mesen's square/noise
+    // channel register handlers):
+    //   period = value & 7; raise = value & 8 != 0;
+    //   if ((value & 0xF8) == 0): Enabled = false; Output = 0;  // no arithmetic
+    //   else: direction-change volume transformation, then period-0 step
+    //   EnvPeriod/EnvRaiseVolume are always updated; EnvTimer is untouched.
     const bool raise = (value & 0x08) != 0;
     const uint8_t period = uint8_t(value & 0x07);
+    if ((value & 0xF8) == 0) {
+        // Mesen's special DAC-off case: output volume becomes 0 without the
+        // usual direction-change arithmetic, but the envelope fields update.
+        volume = 0;
+        env_period = period;
+        env_raise = raise ? 1 : 0;
+        return;
+    }
     bool prevent = false;
     if (raise != (env_raise != 0)) {
         if (raise) {
@@ -582,10 +607,11 @@ void APU::clock_frame_sequencer() {
     // APU is powered off; the sequencer phase advances, but no channel unit
     // is clocked (DMG length counters are not clocked while off). Powering
     // on resets the sequencer phase as documented (with the DIV-APU bit quirk).
-    if (fs_skip_) {
-        fs_skip_ = 0;
-        return;
-    }
+    // Mesen GbApu.cpp ClockFrameSequencer:
+    //   if (_skipFirstEventCounter && --_skipFirstEventCounter) return;
+    // so a value of 2 skips one event (2->1) and the following event runs
+    // (1->0). SameBoy apu.c uses skip_div_event the same way.
+    if (fs_skip_ && --fs_skip_) return;
     const int step = fs_step_;
     fs_step_ = uint8_t((fs_step_ + 1) & 7);
     if (!powered_) return;
@@ -850,35 +876,44 @@ void APU::tick(int base_cycles) {
             hpf_cap_l_ = in_l - ((out_l_q * kHpfCoeff) >> 24);
             hpf_cap_r_ = in_r - ((out_r_q * kHpfCoeff) >> 24);
         }
-        // When all DACs are off the master is disconnected: output is 0 and
-        // the high-pass capacitor is not charged.
-        sum_left_ += out_l_q;
-        sum_right_ += out_r_q;
-        ++sum_cycles_;
+        // Analog output chain per base cycle: DAC code (with the model's
+        // DC offset/span, normalized here as +15..-15 around mid-supply) ->
+        // VIN adder -> master volume -> Pan Docs HPF -> analog low-pass.
+        // The DC offset (2.2 V DMG / 2.33 V CGB) is blocked by the series
+        // capacitor/HPF; the settled model therefore filters the deviation
+        // from mid-supply. The LPF is a real first-order RC pole, not an
+        // ideal/brick-wall or box anti-alias filter:
+        //   y += alpha * (x - y), alpha = 1 - exp(-2*pi*fc/base_clock)
+        // in Q24. DMG fc=33 kHz -> alpha=0.048232910 -> 809214;
+        // CGB fc=24 kHz -> alpha=0.035314054 -> 592472.
+        // See apu.hpp for the cutoff sources and their uncertainty.
+        if (dac_on) {
+            const int64_t alpha = cgb_ ? 592472 : 809214;
+            lpf_l_ += (((out_l_q - lpf_l_) * alpha) + (int64_t(1) << 23)) >> 24;
+            lpf_r_ += (((out_r_q - lpf_r_) * alpha) + (int64_t(1) << 23)) >> 24;
+        } else {
+            // All DACs off: the output amplifier is disconnected and both the
+            // HPF capacitor and the LPF state sit at 0 (silence).
+            lpf_l_ = 0;
+            lpf_r_ = 0;
+        }
         if (wave_window_ != 0 && powered) --wave_window_;
 
         sample_acc_ += uint32_t(kSampleRate);
         while (sample_acc_ >= uint32_t(kBaseClock)) {
             sample_acc_ -= uint32_t(kBaseClock);
-            int32_t out_l = 0;
-            int32_t out_r = 0;
-            if (sum_cycles_ > 0) {
-                // Box-filter the high-passed output over the cycles since the
-                // last sample, then scale to int16 with round-to-nearest.
-                const double avg_l = double(sum_left_) / double(sum_cycles_) / 65536.0;
-                const double avg_r = double(sum_right_) / double(sum_cycles_) / 65536.0;
-                out_l = int32_t(std::llround(avg_l * kFullScale / kDenom));
-                out_r = int32_t(std::llround(avg_r * kFullScale / kDenom));
-            }
+            // Sample the continuous-time LPF output at the 44.1 kHz cadence
+            // (kept exactly by sample_acc_). No box averaging is applied.
+            const double value_l = double(lpf_l_) / 65536.0;
+            const double value_r = double(lpf_r_) / 65536.0;
+            int32_t out_l = int32_t(std::llround(value_l * kFullScale / kDenom));
+            int32_t out_r = int32_t(std::llround(value_r * kFullScale / kDenom));
             if (out_l > 32767) out_l = 32767;
             if (out_l < -32768) out_l = -32768;
             if (out_r > 32767) out_r = 32767;
             if (out_r < -32768) out_r = -32768;
             samples_.push_back(int16_t(out_l));
             samples_.push_back(int16_t(out_r));
-            sum_left_ = 0;
-            sum_right_ = 0;
-            sum_cycles_ = 0;
         }
     }
 }
@@ -902,9 +937,18 @@ void APU::serialize_impl(StateIO& s, bool include_dac_fade) {
     ch3_.io(s);
     ch4_.io(s);
     s.value(sample_acc_);
-    s.value(sum_left_);
-    s.value(sum_right_);
-    s.value(sum_cycles_);
+    // Binary-compatible v5 slots (formerly box-filter sums). Old v5 states
+    // have a nonzero sum_cycles marker; their box filter is gone, so the new
+    // LPF starts from zero when such a state is loaded.
+    if (!s.reading()) lpf_legacy_ = 0;
+    s.value(lpf_l_);
+    s.value(lpf_r_);
+    s.value(lpf_legacy_);
+    if (s.reading() && lpf_legacy_ != 0) {
+        lpf_l_ = 0;
+        lpf_r_ = 0;
+        lpf_legacy_ = 0;
+    }
     if (include_dac_fade) {
         s.array(dac_level_q_);
         s.array(dac_fade_start_q_);
@@ -950,7 +994,7 @@ void APU::deserialize_legacy(StateIO& s, int layout) {
         s.value(hpf_cap_r_);
     } else {
         wave_window_ = 0;
-        vin_level_ = 15;
+        vin_level_ = 0;
         hpf_cap_l_ = 0;
         hpf_cap_r_ = 0;
     }
@@ -1021,9 +1065,12 @@ void APU::deserialize_legacy(StateIO& s, int layout) {
     }
     clear_dac_state();  // legacy layouts have no DAC-off fade state
     s.value(sample_acc_);
-    s.value(sum_left_);
-    s.value(sum_right_);
-    s.value(sum_cycles_);
+    s.value(lpf_l_);
+    s.value(lpf_r_);
+    s.value(lpf_legacy_);
+    lpf_l_ = 0;
+    lpf_r_ = 0;
+    lpf_legacy_ = 0;
     if (layout == 1) {
         samples_.clear();
         return;

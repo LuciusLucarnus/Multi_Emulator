@@ -423,57 +423,64 @@ GB_TEST(apu_trigger_length_quirk) {
 }
 
 GB_TEST(apu_frame_sequencer_delay) {
-    // Power-on with DIV APU bit high:
-    //  CGB: next edge is step 7 (envelope clock)
-    //  DMG: next edge is skipped
-    APU cgb;
-    cgb.set_cgb(true);
-    cgb.reset();
-    cgb.set_div_apu_level(true);  // level at the NR52 power-on write
-    cgb.write(0x26, 0x80);
-    CHECK_EQ(cgb.frame_step(), 7);
-    CHECK(!cgb.frame_skip_pending());
-    // CH2: volume 0, envelope up, period 1 -> step 7 raises the volume to 1.
-    cgb.write(0x16, 0x80);  // NR21
-    cgb.write(0x17, 0x09);  // NR22: volume 0, envelope up, period 1
-    cgb.write(0x19, 0x80 | 0x06);  // NR24 trigger CH2
-    CHECK_EQ(cgb.channel_volume(1), 0);
-    // Trigger at step 7 reloads the envelope timer with period + 1 (2), so
-    // the first envelope edge only decrements the timer.
-    cgb.clock_frame_sequencer();  // step 7: envelope timer 2 -> 1
-    CHECK_EQ(cgb.channel_volume(1), 0);
-    CHECK_EQ(cgb.frame_step(), 0);
-    for (int i = 0; i < 8; ++i) cgb.clock_frame_sequencer();  // steps 0..7
-    CHECK_EQ(cgb.channel_volume(1), 1);
-    CHECK_EQ(cgb.frame_step(), 0);
+    // Power-on with DIV APU bit high (Mesen _skipFirstEventCounter = 2,
+    // SameBoy skip_div_event): both models skip the next sequencer event,
+    // then start at step 0. The pending skip also counts as an odd step for
+    // the extra length clock condition.
+    for (bool is_cgb : {false, true}) {
+        APU a;
+        a.set_cgb(is_cgb);
+        a.reset();
+        a.set_div_apu_level(true);  // level at the NR52 power-on write
+        a.write(0x26, 0x80);
+        CHECK_EQ(a.frame_step(), 0);
+        CHECK(a.frame_skip_pending());
+        // CH2: volume 0, envelope up, period 1.
+        a.write(0x16, 0x80);  // NR21
+        a.write(0x17, 0x09);  // NR22: volume 0, envelope up, period 1
+        a.write(0x19, 0x80 | 0x06);  // NR24 trigger CH2
+        CHECK_EQ(a.channel_volume(1), 0);
+        a.clock_frame_sequencer();  // skipped edge (2 -> 1)
+        CHECK(a.frame_skip_pending());
+        CHECK_EQ(a.channel_volume(1), 0);
+        CHECK_EQ(a.frame_step(), 0);
+        a.clock_frame_sequencer();  // step 0 (length), counter cleared
+        CHECK(!a.frame_skip_pending());
+        CHECK_EQ(a.frame_step(), 1);
+        for (int i = 0; i < 7; ++i) a.clock_frame_sequencer();  // steps 1..7
+        CHECK_EQ(a.channel_volume(1), 1);
+        CHECK_EQ(a.frame_step(), 0);
+    }
 
-    APU dmg;
-    dmg.set_cgb(false);
-    dmg.reset();
-    dmg.set_div_apu_level(true);  // level at the NR52 power-on write
-    dmg.write(0x26, 0x80);
-    CHECK_EQ(dmg.frame_step(), 0);
-    CHECK(dmg.frame_skip_pending());
-    dmg.write(0x16, 0x80);  // NR21
-    dmg.write(0x17, 0x09);  // NR22: volume 0, envelope up, period 1
-    dmg.write(0x19, 0x80 | 0x06);  // NR24 trigger CH2
-    dmg.clock_frame_sequencer();  // skipped edge
-    CHECK(!dmg.frame_skip_pending());
-    CHECK_EQ(dmg.channel_volume(1), 0);
-    CHECK_EQ(dmg.frame_step(), 0);
-    dmg.clock_frame_sequencer();  // step 0 (length)
-    CHECK_EQ(dmg.frame_step(), 1);
-    for (int i = 0; i < 7; ++i) dmg.clock_frame_sequencer();  // steps 1..7
-    CHECK_EQ(dmg.channel_volume(1), 1);
-    CHECK_EQ(dmg.frame_step(), 0);
+    // Enabling length while the power-on skip is pending extra-clocks the
+    // counter immediately (Mesen ProcessLengthEnableFlag includes the skip
+    // counter in the non-length-step condition).
+    for (bool is_cgb : {false, true}) {
+        APU a;
+        a.set_cgb(is_cgb);
+        a.reset();
+        a.set_div_apu_level(true);
+        a.write(0x26, 0x80);
+        a.write(0x11, 0x80 | 0x3F);  // CH1 length = 1
+        a.write(0x12, 0xF0);
+        a.write(0x14, 0x80 | 0x07);  // trigger, length disabled
+        CHECK_EQ(a.read(0x26) & 0x01, 0x01);
+        a.write(0x14, 0x40 | 0x07);  // enable length: skip pending -> clock
+        CHECK_EQ(a.read(0x26) & 0x01, 0x00);
+    }
 
     // Low DIV bit: no delay on either model.
-    APU low;
-    low.reset();
-    low.set_div_apu_level(false);
-    low.write(0x26, 0x80);
-    CHECK_EQ(low.frame_step(), 0);
-    CHECK(!low.frame_skip_pending());
+    for (bool is_cgb : {false, true}) {
+        APU low;
+        low.set_cgb(is_cgb);
+        low.reset();
+        low.set_div_apu_level(false);
+        low.write(0x26, 0x80);
+        CHECK_EQ(low.frame_step(), 0);
+        CHECK(!low.frame_skip_pending());
+        low.clock_frame_sequencer();
+        CHECK_EQ(low.frame_step(), 1);
+    }
 }
 
 GB_TEST(apu_zombie_mode) {
@@ -543,6 +550,32 @@ GB_TEST(apu_zombie_mode) {
     CHECK_EQ(noise.channel_volume(3), 10);
     noise.write(0x21, 0xA8);
     CHECK_EQ(noise.channel_volume(3), 5);  // 10 ^ 0x0F
+
+    // Mesen DAC-off write (value & 0xF8 == 0): volume is forced to 0
+    // without direction-change arithmetic, while the envelope fields update
+    // and the channel disables (DAC off). Start from volume 10, down, period
+    // 0, then write 0x07 (raise bit set, period 7): 10 would warped to
+    // 10 ^ 0x0F = 5 or 14 - 10 = 4 without the special case.
+    APU dacoff;
+    dacoff.write(0x26, 0x80);
+    dacoff.write(0x16, 0x80);
+    dacoff.write(0x17, 0xA0);
+    dacoff.write(0x19, 0x80 | 0x06);
+    CHECK_EQ(dacoff.channel_volume(1), 10);
+    dacoff.write(0x17, 0x07);
+    CHECK_EQ(dacoff.channel_volume(1), 0);
+    CHECK(!dacoff.channel_enabled(1));
+    CHECK_EQ(dacoff.read(0x26) & 0x02, 0x00);
+    // The DAC-off fade starts from the pre-write output level (volume 10)
+    // and lasts exactly 1024 base clocks.
+    CHECK_EQ(dacoff.dac_fade_remaining(1), APU::kDacFadeCycles);
+    dacoff.tick(1);
+    CHECK_EQ(dacoff.dac_fade_remaining(1), APU::kDacFadeCycles - 1);
+    const int32_t start_q = (15 - 2 * 10) * 65536;  // digital 10 -> analog -5
+    CHECK_EQ(dacoff.dac_level_q(1), int32_t((int64_t(start_q) * (APU::kDacFadeCycles - 1)) / APU::kDacFadeCycles));
+    dacoff.tick(APU::kDacFadeCycles - 1);
+    CHECK_EQ(dacoff.dac_fade_remaining(1), 0);
+    CHECK_EQ(dacoff.dac_level_q(1), 0);
 
     // Zombie state is serialized (volume survives a state round trip).
     StateIO out;

@@ -519,11 +519,21 @@ GB_TEST(round24_mbc30_heuristics) {
     CHECK(!cart.load(bogus, &error));
     CHECK(error.find("MBC3 maximum") != std::string::npos);
 
-    // Tiny 32 KiB MBC3+RAM cart with 64 KiB RAM code: not MBC30 (too small
-    // to be an MBC30 board), rejected by the MBC3 RAM limit.
+    // Tiny 32 KiB MBC3+RAM cart with 64 KiB RAM code: the Pan Docs /
+    // SameBoy marker (64 KiB RAM is impossible on MBC3) classifies it as
+    // MBC30 regardless of ROM size; it loads with 8 RAM banks.
     auto tiny_ram = synthetic_rom(32u * 1024u, 0x13, 0x00, 0x05);
-    CHECK(!cart.load(tiny_ram, &error));
-    CHECK(error.find("RAM size") != std::string::npos);
+    CHECK_MSG(cart.load(tiny_ram, &error), error);
+    CHECK(cart.mapper() == Mapper::MBC30);
+    CHECK_EQ(cart.ram().size(), 64u * 1024u);
+    CHECK_EQ(cart.ram_banks(), 8u);
+
+    // MBC3+RAM (type 0x12) with 64 KiB RAM and 2 MiB ROM is MBC30 too.
+    auto crystal_type12 = synthetic_rom(2u * 1024u * 1024u, 0x12, 0x06, 0x05);
+    CHECK_MSG(cart.load(crystal_type12, &error), error);
+    CHECK(cart.mapper() == Mapper::MBC30);
+    CHECK_EQ(cart.ram().size(), 64u * 1024u);
+    CHECK(!cart.header().has_rtc);
 
     // MBC3 no-RAM header with 64 KiB RAM code and 2 MiB image: stays MBC3.
     auto no_ram = synthetic_rom(2u * 1024u * 1024u, 0x11, 0x06, 0x05);
@@ -538,18 +548,19 @@ GB_TEST(round24_mbc30_heuristics) {
     CHECK_EQ(cart.ram().size(), 32u * 1024u);
     CHECK_EQ(cart.ram_banks(), 4u);
 
-    // 4 MiB ROM with 128 KiB declaration: MBC30 maps the lower 64 KiB.
+    // 4 MiB ROM with 128 KiB declaration: classified as MBC30 by ROM size,
+    // but RAM code 0x04 is not a valid MBC3/MBC30 size and is rejected
+    // instead of being truncated to 64 KiB.
     auto big128 = synthetic_rom(4u * 1024u * 1024u, 0x10, 0x07, 0x04);
-    CHECK_MSG(cart.load(big128, &error), error);
-    CHECK(cart.mapper() == Mapper::MBC30);
-    CHECK_EQ(cart.ram().size(), 64u * 1024u);
+    CHECK(!cart.load(big128, &error));
+    CHECK(error.find("exceeds MBC30 maximum") != std::string::npos);
 
-    // MBC3+RAM (type 0x12) with 64 KiB RAM and 2 MiB ROM is MBC30 too.
-    auto crystal_type12 = synthetic_rom(2u * 1024u * 1024u, 0x12, 0x06, 0x05);
-    CHECK_MSG(cart.load(crystal_type12, &error), error);
-    CHECK(cart.mapper() == Mapper::MBC30);
-    CHECK_EQ(cart.ram().size(), 64u * 1024u);
-    CHECK(!cart.header().has_rtc);
+    // A 4 MiB overdump carrying a <=2 MiB MBC3 header and 32 KiB RAM has no
+    // MBC30 marker: it stays MBC3 and fails the 2 MiB ROM limit.
+    auto overdump = synthetic_rom(4u * 1024u * 1024u, 0x10, 0x06, 0x03);
+    CHECK(!cart.load(overdump, &error));
+    CHECK(error.find("MBC3 maximum") != std::string::npos);
+
 }
 
 // ---------------------------------------------------------------------------

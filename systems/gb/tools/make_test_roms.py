@@ -5528,7 +5528,7 @@ def make_cgb_round21_test():
 
 
 def make_mbc30_test():
-    """MBC30 (MBC3 header, 4 MiB ROM, 128 KiB RAM declaration): 8-bit ROM bank
+    """MBC30 (MBC3 header, 4 MiB ROM, RAM code 0x05 = 64 KiB): 8-bit ROM bank
     register (256 banks), 8 addressable RAM banks and RTC selector access."""
     a = Asm()
     a.di()
@@ -5548,7 +5548,7 @@ def make_mbc30_test():
     for bank in (0, 1, 2, 0x40, 0x7F, 0x80, 0xC3, 0xFF):
         expect_bank(bank)
 
-    # 8 RAM banks (64 KiB addressable out of a 128 KiB chip).
+    # 8 RAM banks (64 KiB, RAM code 0x05).
     a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
     for bank in range(8):
         a.ld_a_n(bank); a.ld_nn_a(0x4000)
@@ -5582,7 +5582,7 @@ def make_mbc30_test():
     banks = [0, 1, 2, 0x40, 0x7F, 0x80, 0xC3, 0xFF]
     markers = {bank: (0x1000, bank & 0xFF) for bank in banks}
     rom = bytearray(build_rom(4 * 1024 * 1024, title="POLYCORE MBC30", cart_type=0x10,
-                              rom_size_code=0x07, ram_size_code=0x04, cgb_flag=0x00,
+                              rom_size_code=0x07, ram_size_code=0x05, cgb_flag=0x00,
                               code=code, code_limit=0x700, markers=markers))
     for bank in banks:
         rom[bank * 0x4000 + 0x1001] = (bank >> 8) & 0xFF
@@ -6678,8 +6678,197 @@ def make_double_speed_round25_test():
                      ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x900)
 
 
+def make_apu_round26_test():
+    """Round 26 CGB APU ROM: power-on frame-sequencer skip quirk (DIV-APU
+    high -> pending skip extra-clocks a length enable), Mesen zombie envelope
+    writes on CH1/CH2 including the value & 0xF8 == 0 DAC-off case and on CH4,
+    VIN defaults (NR50=0xFF with floating VIN = mid-supply) and a multi-frame
+    zombie-write audio loop. Prints APU26OK, marker 0xC010=0x5A; WRAM
+    0xC000..0xC005 holds the checked zombie volumes (CH1: 5, 6; CH2: 6, 10,
+    5; CH4: 6), 0xC020 counts loop frames (32), then the ROM leaves a stable
+    four-channel chord (CH1/CH2/CH4 retriggered with envelope period 0,
+    volumes 10/7/12)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    # Reset the LCD and leave it on so LY polling for wait_frame works.
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+
+    # --- Power-on frame-sequencer quirk (Mesen/SameBoy skip counter) ---
+    a.xor_a(); a.ldh_to(0x26)  # APU off
+    a.label("wait_div_high")
+    a.ldh_from(0x04); a.and_n(0x10); a.jr_z("wait_div_high")
+    a.ld_a_n(0x80); a.ldh_to(0x26)  # power on while DIV-APU high -> skip
+    # CH2 length 1, trigger with length disabled, then enable length while
+    # the skip is pending: the extra length clock fires immediately and
+    # clears CH2 (without the skip quirk it would stay on until step 0).
+    a.ld_a_n(0xBF); a.ldh_to(0x16)  # duty 50%, length = 1
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x86); a.ldh_to(0x19)  # trigger, length disabled, freq 0x600
+    a.ld_a_n(0x46); a.ldh_to(0x19)  # enable length -> extra clock 1 -> 0
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+
+    # --- CH1 zombie writes ---
+    a.xor_a(); a.ldh_to(0x10)       # NR10 sweep off
+    a.ld_a_n(0x80); a.ldh_to(0x11)  # duty 50%
+    a.ld_a_n(0xA0); a.ldh_to(0x12)  # volume 10, decrease, period 0
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x86); a.ldh_to(0x14)  # trigger, freq 0x600
+    a.ldh_from(0x76); a.and_n(0x0F); a.cp_n(10); a.jp_nz("fail")
+    # 0xA8: decrease -> increase, old period 0, running -> 10 ^ 0x0F = 5.
+    a.ld_a_n(0xA8); a.ldh_to(0x12)
+    a.ldh_from(0x76); a.and_n(0x0F); a.cp_n(5); a.jp_nz("fail")
+    a.ld_a_n(5); a.ld_nn_a(0xC000)
+    # 0xA9: same raise direction, old period 0, new period 1 -> 5 + 1 = 6.
+    a.ld_a_n(0xA9); a.ldh_to(0x12)
+    a.ldh_from(0x76); a.and_n(0x0F); a.cp_n(6); a.jp_nz("fail")
+    a.ld_a_n(6); a.ld_nn_a(0xC001)
+    # 0x07: value & 0xF8 == 0 (Mesen DAC-off special): volume forced to 0
+    # without direction arithmetic, channel disabled; NR12 reads back 0x07.
+    a.ld_a_n(0x07); a.ldh_to(0x12)
+    a.ldh_from(0x12); a.cp_n(0x07); a.jp_nz("fail")
+    a.ldh_from(0x76); a.and_n(0x0F); a.cp_n(0); a.jp_nz("fail")
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # --- CH2 zombie writes ---
+    a.ld_a_n(0x80); a.ldh_to(0x16)  # duty 50%
+    a.ld_a_n(0x58); a.ldh_to(0x17)  # volume 5, increase, period 0
+    a.ld_a_n(0x86); a.ldh_to(0x19)  # trigger, freq 0x600
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0x50); a.jp_nz("fail")
+    # 0x59: same direction, old period 0 -> new period 1: 5 + 1 = 6.
+    a.ld_a_n(0x59); a.ldh_to(0x17)
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0x60); a.jp_nz("fail")
+    a.ld_a_n(6); a.ld_nn_a(0xC002)
+    # 0x50: increase -> decrease, old period 1 (non-zero): 16 - 6 = 10.
+    a.ld_a_n(0x50); a.ldh_to(0x17)
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0xA0); a.jp_nz("fail")
+    a.ld_a_n(10); a.ld_nn_a(0xC003)
+    # 0xA8: decrease -> increase, old period 0: 10 ^ 0x0F = 5, no step.
+    a.ld_a_n(0xA8); a.ldh_to(0x17)
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0x50); a.jp_nz("fail")
+    a.ld_a_n(5); a.ld_nn_a(0xC004)
+
+    # --- CH4 zombie writes (visible when LFSR bit 0 is 1) ---
+    a.xor_a(); a.ldh_to(0x20)
+    a.ld_a_n(0x90); a.ldh_to(0x21)  # volume 9, decrease, period 0
+    a.ld_a_n(0x03); a.ldh_to(0x22)  # divisor 8, shift 3 -> 64 T per LFSR
+    a.ld_a_n(0x80); a.ldh_to(0x23)  # trigger
+    a.label("wait_noise")
+    a.ldh_from(0x77); a.and_n(0xF0); a.jr_z("wait_noise")
+    a.cp_n(0x90); a.jp_nz("fail")
+    # 0x98: decrease -> increase, old period 0, running -> 9 ^ 0x0F = 6.
+    a.ld_a_n(0x98); a.ldh_to(0x21)
+    a.ldh_from(0x77); a.and_n(0xF0); a.cp_n(0x60); a.jp_nz("fail")
+    a.ld_a_n(6); a.ld_nn_a(0xC005)
+
+    # --- VIN selected on both sides, default floating level 0 ---
+    a.ld_a_n(0xFF); a.ldh_to(0x24)  # VIN L/R on, master volume 7/7
+    a.ldh_from(0x24); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_n(0xFF); a.ldh_to(0x25)  # all channels both sides
+
+    # --- Audible four-channel setup ---
+    wave = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
+            0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10]
+    for i, byte in enumerate(wave):
+        a.ld_a_n(byte); a.ldh_to(0x30 + i)
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.xor_a(); a.ldh_to(0x1B)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)  # 100%
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x87); a.ldh_to(0x1E)  # trigger, freq 0x700
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xA1); a.ldh_to(0x12)  # CH1 vol 10, decrease, period 1
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x86); a.ldh_to(0x14)  # trigger, freq 0x600
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0x79); a.ldh_to(0x17)  # CH2 vol 7, increase, period 1
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x87); a.ldh_to(0x19)  # trigger, freq 0x700
+    a.ld_a_n(0xC2); a.ldh_to(0x21)  # CH4 vol 12, decrease, period 2
+    a.ld_a_n(0x02); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)  # trigger noise
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "APU26OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.xor_a(); a.ld_nn_a(0xC020)
+
+    # 32 frames of frame-synchronous zombie NRx2 writes on CH1/CH2/CH4.
+    a.label("frame_loop")
+    a.call("wait_frame")
+    a.ld_a_nn(0xC020)
+    a.cp_n(32)
+    a.jp_z("final")
+    a.inc_a()
+    a.ld_nn_a(0xC020)
+    a.and_n(1)
+    a.jr_z("even")
+    a.ld_a_n(0xA8); a.ldh_to(0x12)
+    a.ld_a_n(0x99); a.ldh_to(0x17)
+    a.ld_a_n(0xB8); a.ldh_to(0x21)
+    a.jr("frame_loop")
+    a.label("even")
+    a.ld_a_n(0xA0); a.ldh_to(0x12)
+    a.ld_a_n(0x91); a.ldh_to(0x17)
+    a.ld_a_n(0xB0); a.ldh_to(0x21)
+    a.jr("frame_loop")
+
+    # Final stable chord: retrigger CH1/CH2/CH4 with envelope period 0 so the
+    # final register state stays audible and predictable at frame 300.
+    a.label("final")
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xA0); a.ldh_to(0x12)  # CH1 volume 10, no envelope
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x86); a.ldh_to(0x14)
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0x70); a.ldh_to(0x17)  # CH2 volume 7, no envelope
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x87); a.ldh_to(0x19)
+    a.ld_a_n(0xC0); a.ldh_to(0x21)  # CH4 volume 12, no envelope
+    a.ld_a_n(0x02); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)
+    a.ld_a_n(0xFF); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+    a.label("spun")
+    a.jr("spun")
+
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "APU26NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("wait_frame")
+    a.label("wf_leave")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_z("wf_leave")
+    a.label("wf_next")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("wf_next")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APU26", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x800)
+
+
 def main():
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
+    args = sys.argv[1:]
+    out_dir = "build/roms"
+    skip = set()
+    i = 0
+    while i < len(args):
+        if args[i] == "--skip" and i + 1 < len(args):
+            skip.add(args[i + 1])
+            i += 2
+        else:
+            out_dir = args[i]
+            i += 1
     os.makedirs(out_dir, exist_ok=True)
     roms = {
         "dmg_basic.gb": make_dmg_basic(),
@@ -6765,8 +6954,11 @@ def main():
         "mbc3_guard_test.gb": make_mbc3_guard_test(),
         "apu_round25_test.gb": make_apu_round25_test(),
         "double_speed_round25_test.gb": make_double_speed_round25_test(),
+        "apu_round26_test.gb": make_apu_round26_test(),
     }
     for name, data in roms.items():
+        if name in skip:
+            continue
         path = os.path.join(out_dir, name)
         with open(path, "wb") as f:
             f.write(data)

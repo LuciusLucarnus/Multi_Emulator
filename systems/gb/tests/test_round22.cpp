@@ -158,7 +158,7 @@ void tilt_cb(void* user, int x, int y) {
 // ---------------------------------------------------------------------------
 
 GB_TEST(round22_mbc30_banking_ram_rtc_and_state) {
-    std::vector<uint8_t> rom = make_rom(4u * 1024u * 1024u, 0x10, 0x07, 0x04, "MBC30TEST");
+    std::vector<uint8_t> rom = make_rom(4u * 1024u * 1024u, 0x10, 0x07, 0x05, "MBC30TEST");
     const uint16_t banks[] = {0, 1, 2, 0x40, 0x7F, 0x80, 0xC3, 0xFF};
     for (uint16_t b : banks) {
         rom[size_t(b) * 0x4000 + 0x1000] = uint8_t(b & 0xFF);
@@ -170,7 +170,7 @@ GB_TEST(round22_mbc30_banking_ram_rtc_and_state) {
     CHECK(cart.mapper() == Mapper::MBC30);
     CHECK(cart.is_mbc30());
     CHECK_EQ(cart.rom_banks(), size_t(256));
-    CHECK_EQ(cart.ram().size(), size_t(65536));  // 128 KiB declared, 64 KiB addressable
+    CHECK_EQ(cart.ram().size(), size_t(65536));  // RAM code 0x05 = 64 KiB MBC30
     CHECK_EQ(cart.ram_banks(), size_t(8));
     CHECK(cart.has_rtc());
     CHECK(cart.has_battery());

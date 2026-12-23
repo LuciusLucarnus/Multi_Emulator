@@ -594,16 +594,22 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     }
     parse_header();
 
-    // MBC30 detection: MBC3-compatible mapper with an 8-bit ROM bank
-    // register (256 banks / 4 MiB) and 8 RAM banks (64 KiB). Only real
-    // MBC3+RAM headers qualify (types 0x10/0x12/0x13) and the image must be
-    // complete (actual size >= declared size), so a short file with a bogus
-    // 4 MiB header stays MBC3 and fails size validation instead of being
-    // padded into an MBC30. Markers: RAM code 0x05 (64 KiB, impossible on
-    // MBC3; Japanese Pokemon Crystal) or a declared ROM above 2 MiB (e.g.
-    // 4 MiB). RAM code 0x04 (128 KiB) is not an MBC30 size; it is only
-    // accepted when the ROM itself proves MBC30, then the lower 64 KiB is
-    // mapped. A pure overdump with a <=2 MiB header is not MBC30 either.
+    // MBC30 detection: MBC30 is an MBC3-compatible mapper with an 8-bit ROM
+    // bank register (256 banks / 4 MiB) and 8 RAM banks (64 KiB). The header
+    // has no separate MBC30 type, so the rule uses the two MBC30-only
+    // capabilities (SameBoy Core/mbc.c: MBC3 + (rom_size > 0x200000 ||
+    // mbc_ram_size > 0x8000); Pan Docs/gbdev: MBC3 RAM max 32 KiB, MBC30
+    // RAM 64 KiB e.g. Japanese Pokemon Crystal with RAM code 0x05):
+    //   - valid MBC3+RAM type 0x10/0x12/0x13, AND
+    //   - complete image (actual size >= declared size, so a short dump with
+    //     a bogus 4 MiB header stays MBC3 and fails size validation), AND
+    //   - declared ROM > 2 MiB (MBC3 addressing stops at 2 MiB) OR RAM size
+    //     code 0x05 = 64 KiB (MBC3 supports at most 32 KiB).
+    // Remaining uncertainty (cannot be resolved from a header): flash carts /
+    // homebrew with an MBC3 type and >2 MiB ROM or 64 KiB RAM are classified
+    // as MBC30 even if the board is a plain MBC3; an MBC30 board wired with
+    // <=2 MiB ROM and <=32 KiB RAM is indistinguishable and stays MBC3. RAM
+    // code 0x04 (128 KiB) is not a valid MBC3/MBC30 size and is rejected.
     if (mapper_ == Mapper::MBC3 && header_.has_ram &&
         (header_.cart_type == 0x10 || header_.cart_type == 0x12 ||
          header_.cart_type == 0x13)) {
@@ -611,12 +617,8 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
         const size_t actual_bytes = rom_.size();
         const bool complete = declared_bytes != 0 && actual_bytes >= declared_bytes;
         const bool big_rom = complete && declared_bytes > 2u * 1024u * 1024u;
-        // RAM-code-only detection needs a plausible large board (>= 1 MiB
-        // declared ROM); a tiny 32 KiB test cart with code 0x05 stays MBC3
-        // and fails the 32 KiB RAM limit instead of becoming MBC30.
-        const bool big_ram = complete && header_.ram_size_code == 0x05 &&
-                             declared_bytes >= 1024u * 1024u;
-        if (big_rom || big_ram) mapper_ = Mapper::MBC30;
+        const bool ram64 = complete && header_.ram_size_code == 0x05;
+        if (big_rom || ram64) mapper_ = Mapper::MBC30;
     }
 
     if (mapper_ == Mapper::Unsupported) {
@@ -735,9 +737,6 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     } else if (header_.has_ram) {
         ram_bytes = declared_ram ? declared_ram : 8 * 1024;
     }
-    // MBC30 carts may carry a 128 KiB RAM chip (RAM code 0x04) of which only
-    // the lower 64 KiB (8 banks) are addressable through the mapper.
-    if (mapper_ == Mapper::MBC30 && ram_bytes > 65536) ram_bytes = 65536;
     if (ram_bytes > 0) {
         size_t max_ram = mapper_max_ram_bytes(mapper_);
         if (mapper_ == Mapper::MBC5 && header_.has_rumble) max_ram = 64 * 1024;
