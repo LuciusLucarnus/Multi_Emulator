@@ -1,0 +1,273 @@
+{
+  "version": 1,
+  "source": "NES-Runde 26 (Commit 0bac0f6, 53 ROMs, 300 frames per ROM)",
+  "frames": 300,
+  "thresholdPercent": 35,
+  "roms": {
+    "polycore-action53.nes": {
+      "ms": 2141.2,
+      "fps": 140.1,
+      "p95Ms": 10.1
+    },
+    "polycore-apu-timing.nes": {
+      "ms": 1560,
+      "fps": 192.3,
+      "p95Ms": 6.2
+    },
+    "polycore-axrom.nes": {
+      "ms": 2010.9,
+      "fps": 149.2,
+      "p95Ms": 10.8
+    },
+    "polycore-bandai-fcg.nes": {
+      "ms": 1806.8,
+      "fps": 166,
+      "p95Ms": 9.5
+    },
+    "polycore-bnrom.nes": {
+      "ms": 2812,
+      "fps": 106.7,
+      "p95Ms": 12.3
+    },
+    "polycore-camerica.nes": {
+      "ms": 2374.9,
+      "fps": 126.3,
+      "p95Ms": 13.4
+    },
+    "polycore-cheapocabra.nes": {
+      "ms": 2197.7,
+      "fps": 136.5,
+      "p95Ms": 10.4
+    },
+    "polycore-colordreams.nes": {
+      "ms": 1703.3,
+      "fps": 176.1,
+      "p95Ms": 6
+    },
+    "polycore-demo.nes": {
+      "ms": 2869.3,
+      "fps": 104.6,
+      "p95Ms": 14.7
+    },
+    "polycore-dmc.nes": {
+      "ms": 1784,
+      "fps": 168.2,
+      "p95Ms": 8.2
+    },
+    "polycore-example.nes": {
+      "ms": 2775.2,
+      "fps": 108.1,
+      "p95Ms": 13
+    },
+    "polycore-fme7.nes": {
+      "ms": 1985,
+      "fps": 151.1,
+      "p95Ms": 9.2
+    },
+    "polycore-frameirq.nes": {
+      "ms": 1850.5,
+      "fps": 162.1,
+      "p95Ms": 8.6
+    },
+    "polycore-gxrom.nes": {
+      "ms": 2063,
+      "fps": 145.4,
+      "p95Ms": 11.1
+    },
+    "polycore-irem.nes": {
+      "ms": 1764.6,
+      "fps": 170,
+      "p95Ms": 7.6
+    },
+    "polycore-mapper113.nes": {
+      "ms": 2179.6,
+      "fps": 137.6,
+      "p95Ms": 16.6
+    },
+    "polycore-mapper18.nes": {
+      "ms": 1881.2,
+      "fps": 159.5,
+      "p95Ms": 7.1
+    },
+    "polycore-mapper22.nes": {
+      "ms": 1953.9,
+      "fps": 153.5,
+      "p95Ms": 9.9
+    },
+    "polycore-mapper6.nes": {
+      "ms": 1801.5,
+      "fps": 166.5,
+      "p95Ms": 8.3
+    },
+    "polycore-mapper87.nes": {
+      "ms": 2063.1,
+      "fps": 145.4,
+      "p95Ms": 11.8
+    },
+    "polycore-mapper89.nes": {
+      "ms": 1727.1,
+      "fps": 173.7,
+      "p95Ms": 6.3
+    },
+    "polycore-mapper93.nes": {
+      "ms": 1819.3,
+      "fps": 164.9,
+      "p95Ms": 9.4
+    },
+    "polycore-mmc1-scroll.nes": {
+      "ms": 3261.5,
+      "fps": 92,
+      "p95Ms": 17.6
+    },
+    "polycore-mmc2.nes": {
+      "ms": 1771.6,
+      "fps": 169.3,
+      "p95Ms": 9.2
+    },
+    "polycore-mmc3-4screen.nes": {
+      "ms": 2038.4,
+      "fps": 147.2,
+      "p95Ms": 11.1
+    },
+    "polycore-mmc3.nes": {
+      "ms": 3332,
+      "fps": 90,
+      "p95Ms": 15.3
+    },
+    "polycore-mmc4.nes": {
+      "ms": 1858.2,
+      "fps": 161.4,
+      "p95Ms": 10.3
+    },
+    "polycore-mmc5.nes": {
+      "ms": 3533.6,
+      "fps": 84.9,
+      "p95Ms": 17.8
+    },
+    "polycore-mmc5a.nes": {
+      "ms": 1917.5,
+      "fps": 156.5,
+      "p95Ms": 8.2
+    },
+    "polycore-namco163-8ch.nes": {
+      "ms": 2061.6,
+      "fps": 145.5,
+      "p95Ms": 8.3
+    },
+    "polycore-namco163.nes": {
+      "ms": 1872,
+      "fps": 160.3,
+      "p95Ms": 8
+    },
+    "polycore-namco175.nes": {
+      "ms": 1624.4,
+      "fps": 184.7,
+      "p95Ms": 5.8
+    },
+    "polycore-namco340.nes": {
+      "ms": 1725.5,
+      "fps": 173.9,
+      "p95Ms": 7.1
+    },
+    "polycore-nina03.nes": {
+      "ms": 1716.3,
+      "fps": 174.8,
+      "p95Ms": 6
+    },
+    "polycore-ppuedge.nes": {
+      "ms": 2808.3,
+      "fps": 106.8,
+      "p95Ms": 10.6
+    },
+    "polycore-quattro.nes": {
+      "ms": 1752.7,
+      "fps": 171.2,
+      "p95Ms": 6.2
+    },
+    "polycore-rambo1.nes": {
+      "ms": 1786.2,
+      "fps": 168,
+      "p95Ms": 6.3
+    },
+    "polycore-round11.nes": {
+      "ms": 1827.3,
+      "fps": 164.2,
+      "p95Ms": 6.3
+    },
+    "polycore-round12.nes": {
+      "ms": 1711.7,
+      "fps": 175.3,
+      "p95Ms": 6
+    },
+    "polycore-scroll-y.nes": {
+      "ms": 2871.8,
+      "fps": 104.5,
+      "p95Ms": 12.8
+    },
+    "polycore-sprite0.nes": {
+      "ms": 2844.5,
+      "fps": 105.5,
+      "p95Ms": 11.8
+    },
+    "polycore-sugar8237.nes": {
+      "ms": 2636.1,
+      "fps": 113.8,
+      "p95Ms": 15
+    },
+    "polycore-sunsoft3.nes": {
+      "ms": 2733.8,
+      "fps": 109.7,
+      "p95Ms": 17.1
+    },
+    "polycore-sunsoft4.nes": {
+      "ms": 2328.5,
+      "fps": 128.8,
+      "p95Ms": 12.3
+    },
+    "polycore-tc0190.nes": {
+      "ms": 1935.4,
+      "fps": 155,
+      "p95Ms": 10.3
+    },
+    "polycore-tc0690.nes": {
+      "ms": 2148.5,
+      "fps": 139.6,
+      "p95Ms": 11.7
+    },
+    "polycore-unrom512.nes": {
+      "ms": 2846.8,
+      "fps": 105.4,
+      "p95Ms": 17.8
+    },
+    "polycore-vrc1.nes": {
+      "ms": 3085,
+      "fps": 97.2,
+      "p95Ms": 17.9
+    },
+    "polycore-vrc2b.nes": {
+      "ms": 2497.8,
+      "fps": 120.1,
+      "p95Ms": 14.7
+    },
+    "polycore-vrc2c.nes": {
+      "ms": 1867,
+      "fps": 160.7,
+      "p95Ms": 9.4
+    },
+    "polycore-vrc4.nes": {
+      "ms": 2506.4,
+      "fps": 119.7,
+      "p95Ms": 19
+    },
+    "polycore-vrc6.nes": {
+      "ms": 2555.2,
+      "fps": 117.4,
+      "p95Ms": 13.4
+    },
+    "polycore-vrc7.nes": {
+      "ms": 3082.1,
+      "fps": 97.3,
+      "p95Ms": 17.2
+    }
+  }
+}

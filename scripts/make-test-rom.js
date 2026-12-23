@@ -119,6 +119,10 @@
  *                               IRQ self-test (4-step, 5-step, $4017 inhibit, re-enable)
  *   - polycore-dmc.nes          mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: DMC direct load,
  *                               rate $F sample playback, DMC IRQ and DMC + frame IRQ overlap
+ *   - polycore-apu27.nes        mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR: 4-step/5-step frame
+ *                               counter, pulse length halt/restart, triangle linear control
+ *   - polycore-input27.nes      mapper 0 (NROM), 16 KiB PRG, 8 KiB CHR, opaque tile 1: 24-bit
+ *                               $4016/$4017 serial stream capture for Four Score and Zapper
  *
  * The ROMs are original work created for this repository (CC0-1.0 / public domain).
  * No copyrighted ROMs are used or downloaded.
@@ -13514,6 +13518,314 @@ export function buildDmcRom() {
   return buildInesRom(image, buildSignatureChrBanks(1, 8192, 0x80), 0, true);
 }
 
+const APU27_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Round 27 APU test ROM - original homebrew (CC0-1.0)
+;
+; - NROM mapper 0, 16 KiB PRG, 8 KiB CHR
+; - 4-step frame counter: two IRQs, $4015 frame flag $40, read clears it
+; - 5-step mode: no frame IRQ over two periods, immediate quarter+half
+;   clock on $4017=$80 advances the pulse length counter
+; - Length counter: halt flag holds the length, clearing halt expires it,
+;   writing $4003 restarts it while enabled
+; - Triangle linear counter control flag halts the triangle length
+;   counter; clearing control (with linear reload 0) lets it expire
+; - Zero-page markers:
+;   $00 $5E magic, $01 irqCount (2), $02 firstStatus ($40),
+;   $03 clearStatus (no $40), $04 secondStatus ($40), $05 irqOk,
+;   $06 fiveStepQuietOk, $07 lengthImmediateOk, $08 lengthHaltOk,
+;   $09 lengthExpireOk, $0A lengthRestartOk, $0B triangleHaltOk,
+;   $0C triangleExpireOk, $0D $D0 final
+; ---------------------------------------------------------------
+.equ marker       $00
+.equ irqCount     $01
+.equ firstStatus  $02
+.equ clearStatus  $03
+.equ secondStatus $04
+.equ irqOk        $05
+.equ fiveStepOk   $06
+.equ lenImmOk     $07
+.equ lenHaltOk    $08
+.equ lenExpireOk  $09
+.equ lenRestartOk $0a
+.equ triHaltOk    $0b
+.equ triExpireOk  $0c
+.equ finalMark    $0d
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$00
+    STA $4010
+    STA $4011
+    STA $4015
+    LDX #$2F
+    LDA #$00
+clear:
+    STA $00,X
+    DEX
+    BPL clear
+    LDA #$40
+    STA $4017        ; inhibit frame IRQ
+    LDA #$5e
+    STA marker
+    LDA #$00
+    STA $4017        ; 4-step frame IRQ enabled (delayed reset)
+    CLI
+waitIrq:
+    LDA irqCount
+    CMP #$02
+    BCC waitIrq
+    SEI
+    LDA irqCount
+    CMP #$02
+    BNE irqTestDone
+    LDA firstStatus
+    AND #$40
+    BEQ irqTestDone
+    LDA clearStatus
+    AND #$40
+    BNE irqTestDone
+    LDA secondStatus
+    AND #$40
+    BEQ irqTestDone
+    LDA #$01
+    STA irqOk
+irqTestDone:
+    ; 5-step mode: no frame IRQ over ~90k cycles
+    LDA #$80
+    STA $4017
+    CLI
+    LDY #$46
+    LDX #$00
+waitFive:
+    DEX
+    BNE waitFive
+    DEY
+    BNE waitFive
+    SEI
+    LDA irqCount
+    CMP #$02
+    BNE fiveDone
+    LDA #$01
+    STA fiveStepOk
+fiveDone:
+    ; pulse1: enabled, length index 3 = 2, no halt
+    LDA #$01
+    STA $4015
+    LDA #$00
+    STA $4000
+    STA $4001
+    STA $4002
+    LDA #$18          ; length index 3 (2), period high 0
+    STA $4003
+    LDA $4015
+    AND #$01
+    BEQ lenImmDone
+    ; $4017=$80 clocks quarter+half after the 3/4-cycle reset delay:
+    ; 2 -> 1 immediately, next half frame at +14914 cycles -> 0.
+    LDA #$80
+    STA $4017
+    LDY #$0c          ; ~15.4k cycles
+    LDX #$00
+waitImm:
+    DEX
+    BNE waitImm
+    DEY
+    BNE waitImm
+    LDA $4015
+    AND #$01
+    BNE lenImmDone
+    LDA #$01
+    STA lenImmOk
+lenImmDone:
+    ; length halt: halt bit holds length 2 across two frames
+    LDA #$20          ; pulse1 halt, duty 0, decay 0
+    STA $4000
+    LDA #$18
+    STA $4003
+    LDA $4015
+    AND #$01
+    BEQ lenHaltDone
+    LDY #$46
+    LDX #$00
+waitHalt:
+    DEX
+    BNE waitHalt
+    DEY
+    BNE waitHalt
+    LDA $4015
+    AND #$01
+    BEQ lenHaltDone
+    LDA #$01
+    STA lenHaltOk
+lenHaltDone:
+    ; clear halt: length 2 expires after two half frames
+    LDA #$00
+    STA $4000
+    LDY #$46
+    LDX #$00
+waitExpire:
+    DEX
+    BNE waitExpire
+    DEY
+    BNE waitExpire
+    LDA $4015
+    AND #$01
+    BNE lenRestartDone
+    LDA #$01
+    STA lenExpireOk
+    ; restart: writing $4003 while enabled reloads length index 3 = 2
+    LDA #$18
+    STA $4003
+    LDA $4015
+    AND #$01
+    BEQ lenRestartDone
+    LDA #$01
+    STA lenRestartOk
+lenRestartDone:
+    ; triangle: control flag halts length counter, linear reload 0
+    LDA #$04
+    STA $4015
+    LDA #$80          ; control=1, linear reload 0
+    STA $4008
+    LDA #$00
+    STA $400A
+    LDA #$28          ; length index 5 = 4, period high 0
+    STA $400B
+    LDY #$28          ; ~52k cycles: > 1 half frame
+    LDX #$00
+waitTriHalt:
+    DEX
+    BNE waitTriHalt
+    DEY
+    BNE waitTriHalt
+    LDA $4015
+    AND #$04
+    BEQ triHaltDone
+    LDA #$01
+    STA triHaltOk
+triHaltDone:
+    ; clear control and reload value: next quarter clears the linear
+    ; counter, length halt releases, four half frames expire the length
+    LDA #$00
+    STA $4008
+    LDY #$46
+    LDX #$00
+waitTriExpire:
+    DEX
+    BNE waitTriExpire
+    DEY
+    BNE waitTriExpire
+    LDA $4015
+    AND #$04
+    BNE triExpireDone
+    LDA #$01
+    STA triExpireOk
+triExpireDone:
+    LDA #$d0
+    STA finalMark
+done:
+    JMP done
+
+irq:
+    PHA
+    INC irqCount
+    LDA $4015
+    LDX irqCount
+    CPX #$01
+    BNE irqSecond
+    STA firstStatus
+    LDA $4015
+    STA clearStatus
+    JMP irqDone
+irqSecond:
+    STA secondStatus
+irqDone:
+    PLA
+    RTI
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word irq
+`;
+
+/** Build the Round 27 APU test ROM: 16 KiB PRG, 8 KiB CHR. */
+export function buildApu27Rom() {
+  const { image } = assemble6502(APU27_SOURCE, { origin: 0xc000, fill: 0xff });
+  return buildInesRom(image, buildSignatureChrBanks(1, 8192, 0x80), 0, true);
+}
+
+const INPUT27_SOURCE = `
+; ---------------------------------------------------------------
+; PolyCore Round 27 input test ROM - original homebrew (CC0-1.0)
+;
+; - NROM mapper 0, 16 KiB PRG, 8 KiB CHR
+; - Re-strobes $4016 and reads both ports 24 times per pass, storing
+;   each serial bit in zero page: $20-$37 = $4016 stream, $40-$57 =
+;   $4017 stream. Works with a Four Score (player 1+3 on $4016,
+;   player 2+4 on $4017, signature byte) or standard controllers.
+; - $01/$02 hold the raw bytes read from $4016/$4017 after the 24 bits.
+; - Does not touch PPU registers so tests can preload a picture for the
+;   Zapper light-sense reads.
+; ---------------------------------------------------------------
+.equ JOY1     $4016
+.equ JOY2     $4017
+.equ marker   $00
+.equ raw4016  $01
+.equ raw4017  $02
+.equ buf4016  $20
+.equ buf4017  $40
+
+.org $C000
+reset:
+    SEI
+    CLD
+    LDX #$FF
+    TXS
+    LDA #$5e
+    STA marker
+main:
+    LDA #$01
+    STA JOY1
+    LDA #$00
+    STA JOY1
+    LDX #$00
+readLoop:
+    LDA JOY1
+    AND #$01
+    STA buf4016,X
+    LDA JOY2
+    AND #$01
+    STA buf4017,X
+    INX
+    CPX #$18
+    BNE readLoop
+    LDA JOY1
+    STA raw4016
+    LDA JOY2
+    STA raw4017
+    JMP main
+
+.org $FFFA
+    .word reset
+    .word reset
+    .word reset
+`;
+
+/** Build the Round 27 input test ROM (opaque white tile 1 for Zapper tests). */
+export function buildInput27Rom() {
+  const { image } = assemble6502(INPUT27_SOURCE, { origin: 0xc000, fill: 0xff });
+  const chr = new Uint8Array(8192);
+  // Tile 1: solid colour 1 in every row (low bitplane $FF, high plane 0).
+  for (let row = 0; row < 8; row++) chr[16 + row] = 0xff;
+  return buildInesRom(image, chr, 0, true);
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const outDir = join(ROOT, 'tests', 'roms');
@@ -13572,6 +13884,8 @@ if (isMain) {
     ['polycore-ppuedge.nes', buildPpuEdgeRom()],
     ['polycore-frameirq.nes', buildFrameIrqRom()],
     ['polycore-dmc.nes', buildDmcRom()],
+    ['polycore-apu27.nes', buildApu27Rom()],
+    ['polycore-input27.nes', buildInput27Rom()],
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

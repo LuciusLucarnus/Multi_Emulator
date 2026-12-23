@@ -34,7 +34,7 @@ import { assembleNesRom, makeInesRom } from '../helpers/fixtures.js';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ROM_DIR = join(ROOT, 'tests', 'roms');
 const SCRIPT = join(ROOT, 'scripts', 'compat.js');
-// The runner defaults to 300 frames. For the 53-ROM regression test we use a
+// The runner defaults to 300 frames. For the 55-ROM regression test we use a
 // shorter boot so `npm test` stays fast; all own ROMs finish their self-tests
 // within 8 frames, and the reset-loop/IRQ checks still run for every frame.
 const ALL_ROM_FRAMES = 30;
@@ -79,7 +79,7 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
   const expectedFiles = readdirSync(ROM_DIR)
     .filter((name) => /\.nes$/i.test(name))
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
-  assert.equal(expectedFiles.length, 53, 'expected 53 own test ROMs');
+  assert.equal(expectedFiles.length, 55, 'expected 55 own test ROMs');
   const listed = listRomFiles(ROM_DIR).map((path) => basename(path));
   assert.deepEqual(listed, expectedFiles);
 
@@ -90,7 +90,7 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
   });
   const elapsed = performance.now() - start;
 
-  assert.equal(results.length, 53);
+  assert.equal(results.length, 55);
   assert.deepEqual(results.map((result) => result.file), expectedFiles);
   for (const result of results) {
     const parsed = parseInes(new Uint8Array(readFileSync(join(ROM_DIR, result.file))));
@@ -122,13 +122,13 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
   for (const result of results) {
     assert.ok(table.includes(result.file), `table lists ${result.file}`);
   }
-  assert.match(table, /53 ROM\(s\): 53 OK, 0 FAIL, 0 UNSUPPORTED/);
-  assert.deepEqual(summarizeCompat(results), { total: 53, ok: 53, fail: 0, unsupported: 0 });
+  assert.match(table, /55 ROM\(s\): 55 OK, 0 FAIL, 0 UNSUPPORTED/);
+  assert.deepEqual(summarizeCompat(results), { total: 55, ok: 55, fail: 0, unsupported: 0 });
   const folderSummaries = summarizeCompatByFolder(results);
   assert.equal(folderSummaries.length, 1);
   assert.equal(folderSummaries[0].folder, '.');
-  assert.equal(folderSummaries[0].total, 53);
-  assert.equal(folderSummaries[0].ok, 53);
+  assert.equal(folderSummaries[0].total, 55);
+  assert.equal(folderSummaries[0].ok, 55);
   assert.equal(folderSummaries[0].fail, 0);
   assert.equal(folderSummaries[0].unsupported, 0);
   assert.ok(folderSummaries[0].totalMs > 0, 'folder summary records the total run time');
@@ -141,11 +141,11 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
   const folderSummary = formatCompatFolderSummary(results);
   assert.match(
     folderSummary,
-    /\.\s+53 ROM\(s\): 53 OK, 0 FAIL, 0 UNSUPPORTED; \d+\.\d s total; slowest .+ \(\d+\.\d ms\); fastest .+ \(\d+\.\d ms\)/,
+    /\.\s+55 ROM\(s\): 55 OK, 0 FAIL, 0 UNSUPPORTED; \d+\.\d s total; slowest .+ \(\d+\.\d ms\); fastest .+ \(\d+\.\d ms\)/,
   );
   // Keep the worker test bounded; normally a few seconds on 4 cores.
-  assert.ok(elapsed < 90000, `53-ROM compat run took ${elapsed.toFixed(0)} ms`);
-  console.log(`compat runner: 53 ROMs x ${ALL_ROM_FRAMES} frames in ${elapsed.toFixed(0)} ms`);
+  assert.ok(elapsed < 90000, `55-ROM compat run took ${elapsed.toFixed(0)} ms`);
+  console.log(`compat runner: 55 ROMs x ${ALL_ROM_FRAMES} frames in ${elapsed.toFixed(0)} ms`);
 });
 
 test('compat runner: corrupt, unsupported, truncated, reset-loop, IRQ-storm and halted ROMs fail cleanly', async () => {

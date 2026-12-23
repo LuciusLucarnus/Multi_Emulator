@@ -913,6 +913,7 @@ export class Mapper85 extends Mapper {
       irqAckOnAck: this.irqAckOnAck,
       irqPending: this.irqPending,
       irqPrescaler: this.irqPrescaler,
+      audioCpuCycles: this.audioCpuCycles,
       audioBusyCycles: this.audioBusyCycles,
       audioRejectedWrites: this.audioRejectedWrites,
       audio: this.audio.saveState(),
@@ -936,6 +937,9 @@ export class Mapper85 extends Mapper {
     this.irqAckOnAck = !!state.irqAckOnAck;
     this.irqPending = !!state.irqPending;
     this.irqPrescaler = Number.isFinite(state.irqPrescaler) ? state.irqPrescaler : 341;
+    this.audioCpuCycles = Number.isFinite(state.audioCpuCycles)
+      ? Math.max(0, Math.trunc(state.audioCpuCycles))
+      : 0;
     this.audioBusyCycles = Number.isFinite(state.audioBusyCycles)
       ? Math.max(0, Math.trunc(state.audioBusyCycles))
       : 0;

@@ -9,10 +9,17 @@
  * average are visible. Headless mode runs the full PPU/CPU/APU pipeline and
  * only skips writing RGB pixels to the framebuffer.
  *
+ * A regression threshold compares every measured ROM against the stored
+ * reference values (default scripts/bench-reference.json, Round 26 at 300
+ * frames per ROM). A ROM fails when its FPS falls below the reference FPS
+ * minus the allowed slowdown percentage (default 35 %, override with
+ * --threshold). Failures exit with code 1; usage errors exit with code 2.
+ *
  * Usage:
  *   npm run bench
  *   npm run bench -- [--frames N] [--roms <folder>] [--json]
  *   node scripts/bench.js [--frames N] [--roms <folder>] [--json]
+ *                      [--reference <file>] [--threshold <percent>] [--no-reference]
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -23,6 +30,9 @@ export const DEFAULT_BENCH_FRAMES = 300;
 export const BENCH_SLOWEST_FRAMES = 3; // slowest frames kept per ROM
 const BENCH_SLOWEST_REPORT = 5; // slowest frames listed across the whole run
 const DEFAULT_ROM_DIR = resolve('tests/roms');
+export const DEFAULT_BENCH_REFERENCE = resolve('scripts/bench-reference.json');
+export const BENCH_REFERENCE_VERSION = 1;
+export const DEFAULT_REGRESSION_THRESHOLD_PERCENT = 35;
 
 const HELP = `PolyCore NES headless benchmark
 
@@ -31,10 +41,19 @@ Usage:
   node scripts/bench.js [--frames N] [--roms <folder>] [--json]
 
 Options:
-  --frames N       Frames to run per ROM (default ${DEFAULT_BENCH_FRAMES})
-  --roms <folder>  Folder with .nes files (default tests/roms)
-  --json           Print results as JSON
-  --help           Show this help
+  --frames N         Frames to run per ROM (default ${DEFAULT_BENCH_FRAMES})
+  --roms <folder>    Folder with .nes files (default tests/roms)
+  --json             Print results as JSON
+  --reference <file> Reference file for the regression check
+                     (default scripts/bench-reference.json)
+  --threshold <PCT>  Allowed slowdown in percent before a ROM fails (default ${DEFAULT_REGRESSION_THRESHOLD_PERCENT})
+  --no-reference     Skip the regression check
+  --help             Show this help
+
+Exit codes:
+  0  every ROM passed the regression check
+  1  at least one ROM is slower than the allowed reference threshold
+  2  usage error or invalid reference file
 `;
 
 function usageError(message) {
@@ -50,6 +69,15 @@ function parseFrames(value) {
     throw usageError(`--frames must be a positive integer (got ${value})`);
   }
   return frames;
+}
+
+function parseThresholdPercent(value) {
+  if (value === undefined || value === null) return null;
+  const percent = Number(value);
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+    throw usageError(`--threshold must be a number between 0 and 100 (got ${value})`);
+  }
+  return percent;
 }
 
 function isDirectory(path) {
@@ -159,6 +187,137 @@ export function runBenchmark(options = {}) {
   };
 }
 
+/** Load and validate a benchmark reference file (stored Round 26 values). */
+export function loadBenchReference(path = DEFAULT_BENCH_REFERENCE) {
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    throw usageError(`Reference file not found: ${path}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw usageError(`Reference file is not valid JSON: ${path}`);
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw usageError(`Reference file must contain a JSON object: ${path}`);
+  }
+  if (data.version !== BENCH_REFERENCE_VERSION) {
+    throw usageError(
+      `Unsupported reference file version ${String(data.version)} (expected ${BENCH_REFERENCE_VERSION}): ${path}`,
+    );
+  }
+  if (!Number.isInteger(data.frames) || data.frames < 1) {
+    throw usageError(`Reference file needs a positive integer frames value: ${path}`);
+  }
+  if (!data.roms || typeof data.roms !== 'object' || Array.isArray(data.roms)) {
+    throw usageError(`Reference file needs a roms object: ${path}`);
+  }
+  const roms = {};
+  for (const [file, entry] of Object.entries(data.roms)) {
+    const fps = Number(entry?.fps);
+    if (!Number.isFinite(fps) || fps <= 0) {
+      throw usageError(`Reference entry for ${file} needs a positive fps value`);
+    }
+    roms[file] = {
+      ms: Number.isFinite(Number(entry?.ms)) ? Number(entry.ms) : null,
+      fps,
+      p95Ms: Number.isFinite(Number(entry?.p95Ms)) ? Number(entry.p95Ms) : null,
+    };
+  }
+  if (Object.keys(roms).length === 0) {
+    throw usageError(`Reference file has no ROM entries: ${path}`);
+  }
+  const thresholdPercent =
+    Number.isFinite(data.thresholdPercent) && data.thresholdPercent >= 0 && data.thresholdPercent <= 100
+      ? data.thresholdPercent
+      : DEFAULT_REGRESSION_THRESHOLD_PERCENT;
+  return {
+    version: data.version,
+    source: typeof data.source === 'string' ? data.source : 'unknown reference',
+    frames: data.frames,
+    thresholdPercent,
+    roms,
+  };
+}
+
+/**
+ * Compare a benchmark report against stored reference FPS values. A ROM is a
+ * regression when its measured FPS is below reference * (1 - threshold/100).
+ * ROMs without a reference entry (for example newly added test ROMs) are
+ * listed as unreferenced and do not fail the check.
+ */
+export function compareWithReference(report, reference, options = {}) {
+  const override = parseThresholdPercent(options.threshold);
+  const thresholdPercent = override ?? reference.thresholdPercent ?? DEFAULT_REGRESSION_THRESHOLD_PERCENT;
+  const allowedFactor = 1 - thresholdPercent / 100;
+  const regressions = [];
+  const unreferenced = [];
+  let passed = 0;
+  for (const rom of report.roms) {
+    const ref = reference.roms[rom.file];
+    if (!ref) {
+      unreferenced.push(rom.file);
+      continue;
+    }
+    const allowedFps = ref.fps * allowedFactor;
+    if (rom.fps < allowedFps) {
+      regressions.push({
+        file: rom.file,
+        referenceFps: ref.fps,
+        allowedFps,
+        fps: rom.fps,
+        ratio: rom.fps / ref.fps,
+        percentSlower: (1 - rom.fps / ref.fps) * 100,
+      });
+    } else {
+      passed += 1;
+    }
+  }
+  const measured = new Set(report.roms.map((rom) => rom.file));
+  const missing = Object.keys(reference.roms).filter((file) => !measured.has(file));
+  return {
+    ok: regressions.length === 0,
+    thresholdPercent,
+    referenceFrames: reference.frames,
+    referenceSource: reference.source,
+    checked: passed + regressions.length,
+    passed,
+    failed: regressions.length,
+    regressions,
+    unreferenced,
+    missing,
+  };
+}
+
+/** Human-readable regression summary appended to the benchmark report. */
+export function formatRegressionReport(regression) {
+  if (!regression) return '';
+  const lines = [];
+  lines.push(
+    `Regression check (${regression.referenceSource}; threshold ${regression.thresholdPercent}%):`,
+  );
+  lines.push(
+    `  ${regression.passed}/${regression.checked} referenced ROM(s) within threshold, ` +
+      `${regression.failed} slower, ${regression.unreferenced.length} unreferenced`,
+  );
+  if (regression.failed > 0) {
+    lines.push('REGRESSION: ROM(s) slower than the allowed reference threshold:');
+    for (const entry of regression.regressions) {
+      lines.push(
+        `  ${entry.file}: ${entry.fps.toFixed(1)} FPS < ${entry.allowedFps.toFixed(1)} FPS allowed ` +
+          `(reference ${entry.referenceFps.toFixed(1)} FPS, ${entry.percentSlower.toFixed(1)}% slower)`,
+      );
+    }
+  }
+  if (regression.unreferenced.length > 0) {
+    lines.push(`  Unreferenced (no stored value): ${regression.unreferenced.join(', ')}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /** Format a benchmark report as the human-readable table and pacing summary. */
 export function formatBenchReport(report) {
   const nameWidth = Math.max(4, ...report.roms.map((r) => r.file.length));
@@ -190,12 +349,14 @@ export function formatBenchReport(report) {
       );
     });
   }
-  return `${lines.join('\n')}\n`;
+  const base = `${lines.join('\n')}\n`;
+  return report.regression ? `${base}${formatRegressionReport(report.regression)}` : base;
 }
 
 function main(argv) {
   const options = {};
   let json = false;
+  let noReference = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
@@ -204,24 +365,54 @@ function main(argv) {
     }
     if (arg === '--json') {
       json = true;
+    } else if (arg === '--no-reference') {
+      noReference = true;
     } else if (arg === '--frames') {
       options.frames = argv[++i];
     } else if (arg === '--roms') {
       options.roms = argv[++i];
+    } else if (arg === '--reference') {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith('--')) throw usageError('--reference needs a value');
+      options.reference = value;
+    } else if (arg === '--threshold') {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith('--')) throw usageError('--threshold needs a value');
+      options.threshold = value;
     } else if (arg.startsWith('--frames=')) {
       options.frames = arg.slice('--frames='.length);
     } else if (arg.startsWith('--roms=')) {
       options.roms = arg.slice('--roms='.length);
+    } else if (arg.startsWith('--reference=')) {
+      options.reference = arg.slice('--reference='.length);
+    } else if (arg.startsWith('--threshold=')) {
+      options.threshold = arg.slice('--threshold='.length);
     } else {
       throw usageError(`Unknown argument: ${arg}`);
     }
   }
   const report = runBenchmark(options);
+  let regression = null;
+  if (!noReference) {
+    const reference = loadBenchReference(options.reference ?? DEFAULT_BENCH_REFERENCE);
+    regression = compareWithReference(report, reference, { threshold: options.threshold });
+    report.regression = regression;
+  }
   if (json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return 0;
+  } else {
+    process.stdout.write(formatBenchReport(report));
   }
-  process.stdout.write(formatBenchReport(report));
+  if (regression && !regression.ok) {
+    for (const entry of regression.regressions) {
+      process.stderr.write(
+        `bench: regression: ${entry.file} is slower than the reference threshold ` +
+          `(${entry.fps.toFixed(1)} FPS < ${entry.allowedFps.toFixed(1)} FPS allowed, ` +
+          `reference ${entry.referenceFps.toFixed(1)} FPS, threshold ${regression.thresholdPercent}%)\n`,
+      );
+    }
+    return 1;
+  }
   return 0;
 }
 

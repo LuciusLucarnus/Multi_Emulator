@@ -670,7 +670,9 @@ test('Round 24 state check: report, CLI, errors and all own test ROMs pass', () 
       'frames',
       'path',
       'reloadedChecksum',
+      'replayChecksum',
       'result',
+      'rewindChecksum',
       'stateChecksum',
     ]);
     assert.equal(rows[0].result, 'OK');
@@ -701,13 +703,15 @@ test('Round 24 state check: report, CLI, errors and all own test ROMs pass', () 
     assert.match(badFrames.stderr, /--frames must be a positive integer/i);
 
     // Every checked-in NES test ROM passes the save/load/compare check.
-    assert.equal(listStateRomEntries(ROM_DIR).length, 53);
+    assert.equal(listStateRomEntries(ROM_DIR).length, 55);
     const allResults = runStateCheckFolder(ROM_DIR, { frames: 8 });
-    assert.equal(allResults.length, 53);
+    assert.equal(allResults.length, 55);
     for (const result of allResults) {
       assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
+      assert.match(result.rewindChecksum, /^[0-9a-f]{16}$/);
+      assert.match(result.replayChecksum, /^[0-9a-f]{16}$/);
     }
-    assert.deepEqual(summarizeStateCheck(allResults), { total: 53, ok: 53, fail: 0 });
+    assert.deepEqual(summarizeStateCheck(allResults), { total: 55, ok: 55, fail: 0 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

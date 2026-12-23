@@ -5,7 +5,11 @@
  * Boots every .nes test ROM in a folder (recursively), runs a fixed number of
  * frames, writes a save state, loads it into a fresh system with the same
  * ROM, compares the restored state, and then verifies that both systems stay
- * in lockstep for one more frame. Prints a short per-ROM report and a summary.
+ * in lockstep for one more frame. Additionally every ROM runs a rewind plus
+ * input-movie check: a short input recording is made while a rewind buffer
+ * captures each frame, the system rewinds to the start, replays the recorded
+ * inputs and must reproduce the original end state byte for byte. Prints a
+ * short per-ROM report and a summary.
  *
  * Usage:
  *   node scripts/statecheck.js [folder] [--frames N] [--json] [--help]
@@ -23,6 +27,7 @@ import { Nes, NesCartridge, hashNesState, parseInes } from '../systems/nes/index
 import { listRomEntries } from './compat.js';
 
 export const DEFAULT_STATE_FRAMES = 60;
+export const DEFAULT_REWIND_MOVIE_FRAMES = 4;
 const DEFAULT_FOLDER = resolve('tests/roms');
 
 const HELP = `PolyCore NES save-state check
@@ -34,6 +39,8 @@ Boots every .nes ROM in <folder> (default ${DEFAULT_FOLDER}) and its
 subfolders for N frames (default ${DEFAULT_STATE_FRAMES}), writes a save state,
 loads it into a fresh system with the same ROM and compares the restored
 state. Then it runs one more frame on both systems and compares again.
+Each ROM also records a short input movie (up to ${DEFAULT_REWIND_MOVIE_FRAMES} frames), rewinds to the
+starting state and replays the movie; the final state must match byte for byte.
 
 Options:
   --frames N   Frames to run before saving a state (default ${DEFAULT_STATE_FRAMES})
@@ -121,6 +128,8 @@ export function checkRomState(filePath, options = {}) {
     stateChecksum: null,
     reloadedChecksum: null,
     continuedChecksum: null,
+    rewindChecksum: null,
+    replayChecksum: null,
     errors: [],
     elapsedMs: 0,
   };
@@ -181,6 +190,77 @@ export function checkRomState(filePath, options = {}) {
       );
     }
 
+    // Rewind plus input movie: record inputs while the rewind buffer captures
+    // each frame, rewind to the start, replay the recording and require the
+    // same final state bytes as the uninterrupted forward run.
+    const requestedMovieFrames = Number.isInteger(options.movieFrames) && options.movieFrames >= 1
+      ? options.movieFrames
+      : DEFAULT_REWIND_MOVIE_FRAMES;
+    const movieFrames = Math.min(frames, requestedMovieFrames);
+    const movie = new Nes(new NesCartridge(parseInes(bytes)), {
+      headless: true,
+      rewind: { frames: movieFrames + 1 },
+    });
+    const initialBytes = serializeStateBytes(movie.serializeState());
+    const recording = movie.startInputRecording();
+    for (let frame = 0; frame < movieFrames; frame++) {
+      const buttons = [
+        (0x11 * (frame + 1)) & 0xff,
+        (0x42 ^ (frame * 0x1d)) & 0xff,
+        (0x81 >> (frame % 8)) & 0xff,
+        (0xa5 ^ (frame * 0x33)) & 0xff,
+      ];
+      for (let port = 0; port < 4; port++) movie.controllers[port] = buttons[port];
+      movie.runFrame();
+    }
+    movie.stopInputRecording();
+    if (recording.frames.length !== movieFrames) {
+      errors.push(`input movie recorded ${recording.frames.length} frame(s), expected ${movieFrames}`);
+    }
+    const forwardMovieState = movie.serializeState();
+    const forwardMovieBytes = serializeStateBytes(forwardMovieState);
+
+    const rewoundFrames = movie.rewindFrames(movieFrames);
+    const rewoundState = movie.serializeState();
+    result.rewindChecksum = hashNesState(rewoundState);
+    const rewoundBytes = serializeStateBytes(rewoundState);
+    const rewindDiff = firstStateDifference(initialBytes, rewoundBytes);
+    if (rewoundFrames !== movieFrames) {
+      errors.push(`rewind restored ${rewoundFrames} frame(s), expected ${movieFrames}`);
+    } else if (rewindDiff !== -1) {
+      errors.push(
+        `rewound state differs from the starting state (byte ${rewindDiff}: ` +
+          `start ${initialBytes[rewindDiff] ?? 'EOF'}, rewound ${rewoundBytes[rewindDiff] ?? 'EOF'})`,
+      );
+    }
+
+    movie.replayInputRecording(recording);
+    for (let frame = 0; frame < movieFrames; frame++) movie.runFrame();
+    const replayInfo = movie.getInputReplayInfo();
+    const replayedState = movie.serializeState();
+    result.replayChecksum = hashNesState(replayedState);
+    const replayedBytes = serializeStateBytes(replayedState);
+    const replayDiff = firstStateDifference(forwardMovieBytes, replayedBytes);
+    if (replayInfo.replayedFrames !== movieFrames || !replayInfo.completed) {
+      errors.push(
+        `input replay replayed ${replayInfo.replayedFrames}/${movieFrames} frames ` +
+          `(completed: ${replayInfo.completed})`,
+      );
+    }
+    if (replayInfo.mismatchCount > 0) {
+      const first = replayInfo.firstMismatch;
+      errors.push(
+        `input replay checksum mismatch on ${replayInfo.mismatchCount} frame(s)` +
+          (first ? ` (frame ${first.frame}: expected ${first.expected}, got ${first.actual})` : ''),
+      );
+    }
+    if (replayDiff !== -1) {
+      errors.push(
+        `state after rewind + input replay differs (byte ${replayDiff}: forward ` +
+          `${forwardMovieBytes[replayDiff] ?? 'EOF'}, replayed ${replayedBytes[replayDiff] ?? 'EOF'})`,
+      );
+    }
+
     if (errors.length === 0) result.result = 'OK';
   } catch (error) {
     errors.push(error?.message || String(error));
@@ -209,12 +289,13 @@ export function summarizeStateCheck(results) {
 
 /** Short text report: one table row per ROM plus the summary line. */
 export function formatStateCheckReport(results) {
-  const headers = ['File', 'Result', 'State checksum', 'After +1 frame', 'Errors'];
+  const headers = ['File', 'Result', 'State checksum', 'After +1 frame', 'Rewind+Movie', 'Errors'];
   const rows = results.map((result) => [
     result.file ?? '-',
     result.result ?? 'FAIL',
     result.stateChecksum ?? '-',
     result.continuedChecksum ?? '-',
+    result.replayChecksum ?? '-',
     result.errors && result.errors.length > 0 ? result.errors.join('; ') : '-',
   ]);
   const widths = headers.map((header, column) =>
