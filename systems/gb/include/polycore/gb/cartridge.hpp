@@ -210,6 +210,14 @@ public:
     size_t eeprom_size() const { return kMbc7EepromSize; }
     uint8_t eeprom_byte(size_t index) const;
     bool mbc7_eeprom_ewen() const { return mbc7_ee_ewen_; }
+    // 93LC56 self-timed write/erase busy cycle model (1 M-cycle per tick).
+    // WRITE/ERASE 4 ms typ, ERAL 8 ms typ, WRAL 16 ms typ.
+    static constexpr uint32_t kMbc7EeWriteBusyMCycles = 4194;
+    static constexpr uint32_t kMbc7EeEraseBusyMCycles = 4194;
+    static constexpr uint32_t kMbc7EeEralBusyMCycles = 8389;
+    static constexpr uint32_t kMbc7EeWralBusyMCycles = 16777;
+    bool mbc7_eeprom_busy() const { return mbc7_ee_busy_ != 0; }
+    uint32_t mbc7_eeprom_busy_mcycles() const { return mbc7_ee_busy_; }
 
     // HuC1 infrared stub (register window selected by writing low nibble 0xE).
     bool huc1_ir_mode() const { return huc1_ir_mode_; }
@@ -221,7 +229,20 @@ public:
     uint8_t huc3_mode() const { return huc3_mode_; }
     bool huc3_ir_mode() const { return huc3_mode_ == 0x0E; }
     bool huc3_ir_led() const { return huc3_ir_led_; }
+    // Raw receiver level (peer LED / host light) and the timed receiver
+    // output after warm-up and sustained-light fade.
     bool huc3_ir_light() const { return huc3_ir_light_; }
+    bool huc3_ir_sensed_light() const {
+        return huc3_mode_ == 0x0E && huc3_ir_warmup_ == 0 && !huc3_ir_faded_ &&
+               huc3_ir_light_;
+    }
+    bool huc3_ir_faded() const { return huc3_ir_faded_; }
+    uint32_t huc3_ir_warmup_remaining() const { return huc3_ir_warmup_; }
+    // SameBoy-derived receiver conventions (not measured hardware values):
+    // 32000 M-cycles warm-up after mode E entry, 23000..25048 M-cycles
+    // sustained light until the receiver adapts (fades).
+    static constexpr uint32_t kHuc3IrWarmupMCycles = 32000;
+    static constexpr uint32_t kHuc3IrDecayMCycles = 25048;
     void set_huc3_ir_light(bool light) { huc3_ir_light_ = light; }
     // Couple two HuC3 carts: the peer's IR LED drives this cart's receiver
     // (own LED is not seen); nullptr restores host-controlled light.
@@ -269,6 +290,19 @@ public:
     bool mbc6_flash_selected_b() const { return mbc6_flash_b_; }
     const std::vector<uint8_t>& mbc6_flash() const { return mbc6_flash_; }
     const uint8_t* mbc6_hidden() const { return mbc6_hidden_; }
+    // MBC6 flash self-timed operations (1 M-cycle per tick). The 6 ms
+    // page/sector/hidden durations follow the measured ~6 ms longest
+    // program/erase time (Nintendo Power notes / iceboy); chip erase uses a
+    // conservative 50 ms estimate. Status bit7 is 0 while busy, bit4 reports
+    // a write attempted during busy (model timeout flag).
+    static constexpr uint32_t kMbc6PageProgramBusyMCycles = 6291;  // ~6 ms
+    static constexpr uint32_t kMbc6SectorEraseBusyMCycles = 6291;  // ~6 ms
+    static constexpr uint32_t kMbc6ChipEraseBusyMCycles = 52429;   // ~50 ms
+    static constexpr uint32_t kMbc6HiddenProgramBusyMCycles = 6291;  // ~6 ms
+    static constexpr uint32_t kMbc6HiddenEraseBusyMCycles = 6291;    // ~6 ms
+    bool mbc6_flash_busy() const { return mbc6_busy_ != 0; }
+    uint32_t mbc6_flash_busy_mcycles() const { return mbc6_busy_; }
+    bool mbc6_flash_timeout() const { return mbc6_timeout_; }
 
     // Game Boy Camera state.
     bool camera_regs_selected() const { return (ram_bank_ & 0x10) != 0; }
@@ -363,6 +397,10 @@ public:
     void serialize_round22(StateIO& s);
     // Resets the round-22 extension fields to their defaults (legacy v5 load).
     void reset_round22_state();
+    // Round 27 extension payload (MBC6/MBC7 busy engines, HuC3 IR timing),
+    // stored in GameBoy's GB27 block after the unchanged GB23 payload.
+    void serialize_round27(StateIO& s);
+    void reset_round27_state();
     // Loads state layouts from save-state versions 1-4 (layout coding, see
     // GameBoy::load_state): 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);
@@ -417,6 +455,10 @@ private:
     bool mbc7_ee_do_bit_ = false;
     bool mbc7_ee_cs_ = false;
     bool mbc7_ee_clk_ = false;
+    uint32_t mbc7_ee_busy_ = 0;       // remaining M-cycles of self-timed op
+    uint8_t mbc7_ee_pending_op_ = 0;  // 0 none, 1 write, 2 erase, 3 eral, 4 wral
+    uint8_t mbc7_ee_pending_addr_ = 0;
+    uint16_t mbc7_ee_pending_word_ = 0;
 
     // Round 22 tilt sensor model state (Q16 raw-axis offsets).
     bool tilt_model_active_ = false;
@@ -447,6 +489,9 @@ private:
     bool huc3_ir_light_ = false;
     Cartridge* huc3_ir_peer_ = nullptr;  // host wiring, not serialized
     uint32_t huc3_ir_events_ = 0;
+    uint32_t huc3_ir_warmup_ = 0;  // M-cycles remaining after mode E entry
+    uint32_t huc3_ir_run_ = 0;     // continuous bright M-cycles after warm-up
+    bool huc3_ir_faded_ = false;
 
     // MMM01 registers.
     bool mmm01_mapped_ = false;
@@ -497,6 +542,10 @@ private:
     uint8_t mbc6_prog_count_ = 0;
     uint8_t mbc6_prog_buf_[128] = {};
     bool mbc6_prog_mask_[128] = {};
+    uint32_t mbc6_busy_ = 0;             // remaining M-cycles
+    uint8_t mbc6_pending_op_ = 0;        // 0 none, 1 page, 2 sector, 3 chip, 4 hidden page, 5 hidden erase
+    uint32_t mbc6_pending_offset_ = 0;
+    bool mbc6_timeout_ = false;
     std::vector<uint8_t> mbc6_flash_;
     uint8_t mbc6_hidden_[kMbc6HiddenSize] = {};
 
@@ -540,6 +589,10 @@ private:
     void mbc6_flash_commit_program();
     void mbc6_flash_erase_sector(uint32_t flash_offset);
     void mbc6_flash_erase_chip();
+    void mbc6_start_busy(uint8_t op, uint32_t pending_offset, uint32_t cycles);
+    void mbc6_apply_pending();
+    void mbc7_ee_start_busy(uint8_t op, uint8_t addr, uint16_t word, uint32_t cycles);
+    void mbc7_ee_apply_pending();
 
     void parse_header();
     uint16_t map_low_bank() const;

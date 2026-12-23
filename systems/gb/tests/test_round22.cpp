@@ -83,7 +83,8 @@ bool strip_round22(std::vector<uint8_t>& blob) {
     for (size_t i = end - 12;; --i) {
         const bool tag22 = std::memcmp(blob.data() + i, "GB22", 4) == 0;
         const bool tag23 = std::memcmp(blob.data() + i, "GB23", 4) == 0;
-        if (tag22 || tag23) {
+        const bool tag27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
+        if (tag22 || tag23 || tag27) {
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
@@ -108,8 +109,10 @@ bool strip_round22(std::vector<uint8_t>& blob) {
 bool has_gb22_tag(const std::vector<uint8_t>& blob) {
     static const char tag22[4] = {'G', 'B', '2', '2'};
     static const char tag23[4] = {'G', 'B', '2', '3'};
+    static const char tag27[4] = {'G', 'B', '2', '7'};
     return std::search(blob.begin(), blob.end(), tag22, tag22 + 4) != blob.end() ||
-           std::search(blob.begin(), blob.end(), tag23, tag23 + 4) != blob.end();
+           std::search(blob.begin(), blob.end(), tag23, tag23 + 4) != blob.end() ||
+           std::search(blob.begin(), blob.end(), tag27, tag27 + 4) != blob.end();
 }
 
 // ---- HuC3 helpers ----
@@ -567,6 +570,7 @@ GB_TEST(round22_huc3_rtc_ir_coupling_and_mbc5_rumble) {
     CHECK_EQ(int(huc3_result(cart)), 1);
     // Host-light IR mode remains available without a peer.
     huc3_mode(cart, 0x0E);
+    for (int i = 0; i < 32000; ++i) cart.tick();
     cart.set_huc3_ir_light(true);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0xE1);
     cart.write_ram(0xA000, 0x01);
@@ -585,6 +589,7 @@ GB_TEST(round22_huc3_rtc_ir_coupling_and_mbc5_rumble) {
     CHECK(a.huc3_ir_connected() && b.huc3_ir_connected());
     huc3_mode(a, 0x0E);
     huc3_mode(b, 0x0E);
+    for (int i = 0; i < 32000; ++i) { a.tick(); b.tick(); }
     a.write_ram(0xA000, 0x01);  // A LED on
     a.tick();
     b.tick();

@@ -65,20 +65,22 @@ void refresh_checksum(std::vector<uint8_t>& blob) {
 }
 
 bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& length,
-                    bool& is_round23) {
+                    bool& is_round23, bool* is_round27 = nullptr) {
     if (blob.size() < 16 + 12 + 12) return false;
     const size_t end = blob.size() - 12;  // start of the ROM1 trailer
     for (size_t i = end - 12;; --i) {
         const bool tag22 = std::memcmp(blob.data() + i, "GB22", 4) == 0;
         const bool tag23 = std::memcmp(blob.data() + i, "GB23", 4) == 0;
-        if (tag22 || tag23) {
+        const bool tag27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
+        if (tag22 || tag23 || tag27) {
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             if (ver == 1 && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
-                is_round23 = tag23;
+                is_round23 = tag23 || tag27;
+                if (is_round27) *is_round27 = tag27;
                 return true;
             }
         }
@@ -104,8 +106,11 @@ std::vector<uint8_t> make_gb22_state(const std::vector<uint8_t>& blob) {
     size_t start = 0;
     uint32_t len = 0;
     bool is23 = false;
-    if (!find_extension(blob, start, len, is23) || !is23 || len < 105) return {};
-    const uint32_t old_len = len - 105;
+    bool is27 = false;
+    if (!find_extension(blob, start, len, is23, &is27) || !is23) return {};
+    const uint32_t round27_tail = is27 ? 5855u : 0u;
+    if (len < round27_tail + 105u) return {};
+    const uint32_t old_len = len - round27_tail - 105u;
     const size_t end = blob.size() - 12;
     std::vector<uint8_t> out;
     out.insert(out.end(), blob.begin(), blob.begin() + std::ptrdiff_t(start));
@@ -512,6 +517,7 @@ GB_TEST(round23_huc3_ir_collection) {
 
     // Default command 0 / result 0: bit 7 high, bits 2-6 zero, bit 1 zero.
     mode(0x0E);
+    for (int i = 0; i < 32000; ++i) cart.tick();
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x80);
     cart.set_huc3_ir_light(true);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x81);
@@ -527,6 +533,7 @@ GB_TEST(round23_huc3_ir_collection) {
     const int mode_c = int(cart.read_ram(0xA000));
     CHECK_EQ(mode_c, 0xE1);
     mode(0x0E);
+    for (int i = 0; i < 32000; ++i) cart.tick();
     const int dark = int(cart.read_ram(0xA000));
     CHECK_EQ(dark, 0xE0);
     CHECK_EQ(dark & 0x7C, mode_c & 0x7C);
@@ -548,6 +555,7 @@ GB_TEST(round23_huc3_ir_collection) {
     const int mode_c_f = int(cart.read_ram(0xA000));
     CHECK_EQ(mode_c_f, 0x9F);
     mode(0x0E);
+    for (int i = 0; i < 32000; ++i) cart.tick();
     const int mode_e_f = int(cart.read_ram(0xA000));
     CHECK_EQ(mode_e_f, 0x9C);
     CHECK_EQ(mode_e_f & 0x7C, mode_c_f & 0x7C);
@@ -565,6 +573,7 @@ GB_TEST(round23_huc3_ir_collection) {
     b.set_huc3_ir_peer(&a);
     a.write_control(0x0000, 0x0E);
     b.write_control(0x0000, 0x0E);
+    for (int i = 0; i < 32000; ++i) { a.tick(); b.tick(); }
     a.write_ram(0xA000, 0x01);  // A LED on
     a.tick();
     b.tick();
@@ -777,8 +786,8 @@ GB_TEST(round23_save_state_gb23_and_legacy) {
     bool is23 = false;
     CHECK(find_extension(blob, start, len, is23));
     CHECK(is23);
-    CHECK_EQ(len, 8352u);
-    CHECK(std::memcmp(blob.data() + start, "GB23", 4) == 0);
+    CHECK_EQ(len, 8352u + 5855u);
+    CHECK(std::memcmp(blob.data() + start, "GB27", 4) == 0);
     CHECK_EQ(int(blob[start + 4]), 1);
     const size_t p = start + 12;
     CHECK_EQ(int(blob[p + 8247]), 0x34);  // ir_delay_ little-endian 0x1234

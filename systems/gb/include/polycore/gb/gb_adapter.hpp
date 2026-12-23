@@ -74,6 +74,12 @@ typedef void (*GbCameraSceneCallback)(void* user, float* lux, int width, int hei
 /* Host clock callback: returns unix-like seconds for cart RTCs. */
 typedef uint32_t (*GbTimeCallback)(void* user);
 
+/* Game Boy Printer image callback: called once per queued print job with
+ * the complete 160x144 2bpp tile image (20x18 tiles, 16 bytes/tile; bit 1
+ * of each colour is in the second byte of the row). The pointer is valid
+ * during the callback; use gb_printer_image_byte() afterwards. */
+typedef void (*GbPrinterCallback)(void* user, const uint8_t* image, int width, int height);
+
 /* ---- lifecycle ---- */
 GbCore* gb_create(void);
 void gb_destroy(GbCore* core);
@@ -169,6 +175,29 @@ int gb_mbc1_multicart_variant(const GbCore* core);
 /* Pass NULL to restore the system clock. */
 void gb_set_time_source(GbCore* core, void* user, GbTimeCallback callback);
 
+/* ---- Game Boy Printer (round 27, link-port device) ---- */
+/* Connect/disconnect the printer on the serial link port (host wiring). */
+void gb_set_printer_connected(GbCore* core, int connected);
+int gb_printer_connected(const GbCore* core);
+/* Image-data event callback (like the rumble callback); pass NULL to clear. */
+void gb_set_printer_callback(GbCore* core, void* user, GbPrinterCallback callback);
+uint32_t gb_printer_events(const GbCore* core);
+int gb_printer_status(const GbCore* core);
+int gb_printer_busy(const GbCore* core);
+int gb_printer_pending_bands(const GbCore* core);
+uint32_t gb_printer_packets(const GbCore* core);
+uint32_t gb_printer_packet_errors(const GbCore* core);
+uint32_t gb_printer_checksum_errors(const GbCore* core);
+int gb_printer_width(const GbCore* core);
+int gb_printer_height(const GbCore* core);
+int gb_printer_image_size(const GbCore* core);
+/* 2bpp image byte (0..5759) or -1 when out of range. */
+int gb_printer_image_byte(const GbCore* core, int index);
+/* 2-bit pixel colour (0..3) at (x, y), or -1 when out of range. */
+int gb_printer_pixel(const GbCore* core, int x, int y);
+/* Host-side printer fault inputs for the status byte. */
+void gb_set_printer_faults(GbCore* core, int battery_low, int paper_jam, int other_error);
+
 /* ---- MBC7 accelerometer, EEPROM and latch state ---- */
 int gb_mbc7_accel_x(const GbCore* core);
 int gb_mbc7_accel_y(const GbCore* core);
@@ -179,6 +208,8 @@ int gb_mbc7_eeprom_size(const GbCore* core);
 /* EEPROM byte view (256 bytes, little-endian 16-bit words); -1 if invalid. */
 int gb_mbc7_eeprom_byte(const GbCore* core, int index);
 int gb_mbc7_eeprom_ewen(const GbCore* core);
+int gb_mbc7_eeprom_busy(const GbCore* core);
+uint32_t gb_mbc7_eeprom_busy_mcycles(const GbCore* core);
 /* Tilt model: target raw axis delta relative to the calibrated neutral; the
  * axes slew there over time (default rate 1/2048 raw unit per M-cycle).
  * calibrate makes the current axis pair the new 0 g neutral. */
@@ -209,6 +240,9 @@ void gb_set_huc3_ir_light(GbCore* core, int light);
 uint32_t gb_huc3_rtc_minutes(GbCore* core);
 uint32_t gb_huc3_rtc_days(GbCore* core);
 int gb_huc3_register(const GbCore* core, int index);
+int gb_huc3_ir_sensed_light(const GbCore* core);
+int gb_huc3_ir_faded(const GbCore* core);
+uint32_t gb_huc3_ir_warmup(const GbCore* core);
 /* Couples two HuC3 cores: each cart's IR LED drives the other's receiver. */
 int gb_huc3_ir_connect(GbCore* core, GbCore* peer);
 int gb_huc3_ir_disconnect(GbCore* core);
@@ -217,6 +251,9 @@ uint32_t gb_huc3_ir_events(const GbCore* core);
 /* ---- MMM01, TAMA5 ---- */
 int gb_mmm01_mapped(const GbCore* core);
 int gb_mmm01_header_offset(const GbCore* core);
+int gb_mbc6_flash_busy(const GbCore* core);
+uint32_t gb_mbc6_flash_busy_mcycles(const GbCore* core);
+int gb_mbc6_flash_timeout(const GbCore* core);
 uint32_t gb_tama5_rejections(const GbCore* core);
 int gb_tama5_last_rejected(const GbCore* core);
 int gb_tama5_rtc_nibble(const GbCore* core, int page, int reg);

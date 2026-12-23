@@ -31,6 +31,8 @@ struct GbCore {
     GbCameraSceneCallback camera_scene_callback = nullptr;
     void* time_user = nullptr;
     GbTimeCallback time_callback = nullptr;
+    void* printer_user = nullptr;
+    GbPrinterCallback printer_callback = nullptr;
 };
 
 namespace {
@@ -340,6 +342,88 @@ void gb_set_time_source(GbCore* core, void* user, GbTimeCallback callback) {
     }
 }
 
+void gb_set_printer_connected(GbCore* core, int connected) {
+    if (core) core->gb.set_printer_connected(connected != 0);
+}
+
+int gb_printer_connected(const GbCore* core) {
+    return core && core->gb.printer_connected() ? 1 : 0;
+}
+
+void gb_set_printer_callback(GbCore* core, void* user, GbPrinterCallback callback) {
+    if (!core) return;
+    core->printer_user = user;
+    core->printer_callback = callback;
+    if (callback) {
+        core->gb.printer().set_image_callback([core](const uint8_t* image, size_t size) {
+            if (core->printer_callback) {
+                core->printer_callback(core->printer_user, image,
+                                       int(polycore::gb::Printer::kWidth),
+                                       int(polycore::gb::Printer::kHeight));
+            }
+            (void)size;
+        });
+    } else {
+        core->gb.printer().set_image_callback(nullptr);
+    }
+}
+
+uint32_t gb_printer_events(const GbCore* core) {
+    return core ? core->gb.printer().image_event_count() : 0u;
+}
+
+int gb_printer_status(const GbCore* core) {
+    return core ? int(core->gb.printer().status()) : 0;
+}
+
+int gb_printer_busy(const GbCore* core) {
+    return core && core->gb.printer().printing() ? 1 : 0;
+}
+
+int gb_printer_pending_bands(const GbCore* core) {
+    return core ? core->gb.printer().pending_bands() : 0;
+}
+
+uint32_t gb_printer_packets(const GbCore* core) {
+    return core ? core->gb.printer().packets_received() : 0u;
+}
+
+uint32_t gb_printer_packet_errors(const GbCore* core) {
+    return core ? core->gb.printer().packet_errors() : 0u;
+}
+
+uint32_t gb_printer_checksum_errors(const GbCore* core) {
+    return core ? core->gb.printer().checksum_errors() : 0u;
+}
+
+int gb_printer_width(const GbCore* core) {
+    return core ? core->gb.printer().width() : 0;
+}
+
+int gb_printer_height(const GbCore* core) {
+    return core ? core->gb.printer().height() : 0;
+}
+
+int gb_printer_image_size(const GbCore* core) {
+    return core ? core->gb.printer().image_size() : 0;
+}
+
+int gb_printer_image_byte(const GbCore* core, int index) {
+    if (!core || index < 0 || index >= core->gb.printer().image_size()) return -1;
+    return int(core->gb.printer().image_byte(index));
+}
+
+int gb_printer_pixel(const GbCore* core, int x, int y) {
+    return core ? core->gb.printer().pixel(x, y) : -1;
+}
+
+void gb_set_printer_faults(GbCore* core, int battery_low, int paper_jam, int other_error) {
+    if (!core) return;
+    core->gb.printer().set_battery_low(battery_low != 0);
+    core->gb.printer().set_paper_jam(paper_jam != 0);
+    core->gb.printer().set_other_error(other_error != 0);
+}
+
 int gb_mbc7_accel_x(const GbCore* core) {
     return core ? int(core->gb.cartridge().mbc7_accel_x()) : 0;
 }
@@ -438,6 +522,14 @@ int gb_mbc7_eeprom_ewen(const GbCore* core) {
     return core && core->gb.cartridge().mbc7_eeprom_ewen() ? 1 : 0;
 }
 
+int gb_mbc7_eeprom_busy(const GbCore* core) {
+    return core && core->gb.cartridge().mbc7_eeprom_busy() ? 1 : 0;
+}
+
+uint32_t gb_mbc7_eeprom_busy_mcycles(const GbCore* core) {
+    return core ? core->gb.cartridge().mbc7_eeprom_busy_mcycles() : 0u;
+}
+
 int gb_huc1_ir_mode(const GbCore* core) {
     return core && core->gb.cartridge().huc1_ir_mode() ? 1 : 0;
 }
@@ -483,6 +575,18 @@ int gb_huc3_register(const GbCore* core, int index) {
     return int(core->gb.cartridge().huc3_register(uint8_t(index)));
 }
 
+int gb_huc3_ir_sensed_light(const GbCore* core) {
+    return core && core->gb.cartridge().huc3_ir_sensed_light() ? 1 : 0;
+}
+
+int gb_huc3_ir_faded(const GbCore* core) {
+    return core && core->gb.cartridge().huc3_ir_faded() ? 1 : 0;
+}
+
+uint32_t gb_huc3_ir_warmup(const GbCore* core) {
+    return core ? core->gb.cartridge().huc3_ir_warmup_remaining() : 0u;
+}
+
 int gb_huc3_ir_connect(GbCore* core, GbCore* peer) {
     if (!core || !peer || core == peer) return 0;
     return core->gb.connect_huc3_ir(peer->gb) ? 1 : 0;
@@ -504,6 +608,18 @@ int gb_mmm01_mapped(const GbCore* core) {
 
 int gb_mmm01_header_offset(const GbCore* core) {
     return core ? int(core->gb.cartridge().header_offset()) : 0;
+}
+
+int gb_mbc6_flash_busy(const GbCore* core) {
+    return core && core->gb.cartridge().mbc6_flash_busy() ? 1 : 0;
+}
+
+uint32_t gb_mbc6_flash_busy_mcycles(const GbCore* core) {
+    return core ? core->gb.cartridge().mbc6_flash_busy_mcycles() : 0u;
+}
+
+int gb_mbc6_flash_timeout(const GbCore* core) {
+    return core && core->gb.cartridge().mbc6_flash_timeout() ? 1 : 0;
 }
 
 uint32_t gb_tama5_rejections(const GbCore* core) {

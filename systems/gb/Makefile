@@ -8,7 +8,7 @@ CXXFLAGS += -Iinclude -MMD -MP
 BUILD_DIR ?= build
 
 CORE_SRC := src/cpu.cpp src/timer.cpp src/serial.cpp src/joypad.cpp src/cartridge.cpp \
-            src/ppu.cpp src/apu.cpp src/sgb.cpp src/gameboy.cpp src/gb_adapter.cpp
+            src/ppu.cpp src/apu.cpp src/sgb.cpp src/gameboy.cpp src/gb_adapter.cpp src/printer.cpp
 CORE_OBJ := $(patsubst src/%.cpp,$(BUILD_DIR)/obj/%.o,$(CORE_SRC))
 
 TEST_SRC := $(wildcard tests/test_*.cpp)
@@ -66,7 +66,7 @@ wasm:
 # The frontend catalog is fixed at 83 GB ROMs in round 26, so the new
 # round-26 ROM stays in build/roms only and is skipped for the repo copy.
 test-roms-repo: $(ROM_SCRIPT)
-	python3 $(ROM_SCRIPT) ../../tests/roms/gb --skip apu_round26_test.gb
+	python3 $(ROM_SCRIPT) ../../tests/roms/gb --skip apu_round26_test.gb --skip printer_test.gb --skip printer_rle_test.gb --skip ir_burst_master.gb --skip ir_burst_slave.gb --skip mbc6_round27_test.gb --skip mbc7_round27_test.gb --skip mmm01_lock27_test.gb --skip huc3_round27_test.gb
 
 clean:
 	rm -rf $(BUILD_DIR)

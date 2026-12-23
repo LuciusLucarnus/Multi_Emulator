@@ -57,11 +57,15 @@ void mbc6_unlock(Cartridge& cart, uint8_t value, uint16_t command_addr = 0x5555,
     cart.write_control(command_addr, value);
 }
 
+void mbc6_wait(Cartridge& cart) {
+    while (cart.mbc6_flash_busy()) cart.tick();
+}
 void mbc6_program_page(Cartridge& cart, uint8_t value, uint8_t bank = 0x10) {
     mbc6_unlock(cart, 0xA0);
     cart.write_control(0x2000, bank);
     for (int i = 0; i < 128; ++i) cart.write_control(uint16_t(0x4000 + i), value);
     cart.write_control(0x407F, 0x00);  // extra write commits the 128-byte page
+    mbc6_wait(cart);
 }
 
 uint8_t mbc6_read_hidden(Cartridge& cart, uint16_t offset) {
@@ -549,6 +553,7 @@ GB_TEST(cart_mbc6_mapper_banking_and_flash) {
     cart.write_control(0x2000, 0x10);
     for (int i = 0; i < 128; ++i) cart.write_control(uint16_t(0x4000 + i), 0x3C);
     cart.write_control(0x407F, 0x00);
+    mbc6_wait(cart);
     CHECK_EQ(int(cart.mbc6_flash_mode()), Cartridge::kMbc6ModeStatus);
     CHECK((cart.read(0x4000) & 0x80) != 0);
     CHECK((cart.read(0x4000) & 0x02) == 0);
@@ -571,6 +576,7 @@ GB_TEST(cart_mbc6_mapper_banking_and_flash) {
     // Erase sector 1 only.
     mbc6_unlock(cart, 0x80);
     mbc6_unlock(cart, 0x30, 0x4000, 0x10);
+    mbc6_wait(cart);
     CHECK_EQ(int(cart.mbc6_flash_mode()), Cartridge::kMbc6ModeStatus);
     CHECK((cart.read(0x4000) & 0x80) != 0);
     cart.write_control(0x4000, 0xF0);
@@ -603,6 +609,7 @@ GB_TEST(cart_mbc6_mapper_banking_and_flash) {
     CHECK(cart.mbc6_sector0_protected());
     mbc6_unlock(cart, 0x80);
     mbc6_unlock(cart, 0x30, 0x4000, 0x00);
+    mbc6_wait(cart);
     cart.write_control(0x4000, 0xF0);
     CHECK_EQ(int(cart.read(0x4000)), 0x00);  // still programmed
 
@@ -614,6 +621,7 @@ GB_TEST(cart_mbc6_mapper_banking_and_flash) {
     CHECK(!cart.mbc6_sector0_protected());
     mbc6_unlock(cart, 0x80);
     mbc6_unlock(cart, 0x30, 0x4000, 0x00);
+    mbc6_wait(cart);
     cart.write_control(0x4000, 0xF0);
     CHECK_EQ(int(cart.read(0x4000)), 0xFF);
 
@@ -625,12 +633,14 @@ GB_TEST(cart_mbc6_mapper_banking_and_flash) {
     CHECK_EQ(int(cart.read(0x4000)), 0x80);  // ready status in hidden program mode
     for (int i = 0; i < 128; ++i) cart.write_control(uint16_t(0x4000 + i), 0x7E);
     cart.write_control(0x407F, 0x00);
+    mbc6_wait(cart);
     CHECK_EQ(int(cart.mbc6_flash_mode()), Cartridge::kMbc6ModeStatus);
     cart.write_control(0x4000, 0xF0);
     mbc6_unlock(cart, 0x60);
     mbc6_unlock(cart, 0xE0);
     for (int i = 0; i < 128; ++i) cart.write_control(uint16_t(0x4080 + i), 0x3C);
     cart.write_control(0x40FF, 0x00);
+    mbc6_wait(cart);
     cart.write_control(0x4000, 0xF0);
     CHECK_EQ(int(mbc6_read_hidden(cart, 0x0000)), 0x7E);
     CHECK_EQ(int(mbc6_read_hidden(cart, 0x007F)), 0x7E);
@@ -638,6 +648,7 @@ GB_TEST(cart_mbc6_mapper_banking_and_flash) {
     CHECK_EQ(int(mbc6_read_hidden(cart, 0x00FF)), 0x3C);
     mbc6_unlock(cart, 0x60);
     mbc6_unlock(cart, 0x04);
+    mbc6_wait(cart);
     cart.write_control(0x4000, 0xF0);
     CHECK_EQ(int(mbc6_read_hidden(cart, 0x0000)), 0xFF);
     CHECK_EQ(int(mbc6_read_hidden(cart, 0x0080)), 0xFF);
@@ -649,6 +660,7 @@ GB_TEST(cart_mbc6_mapper_banking_and_flash) {
     CHECK_EQ(int(cart.read(0x4000)), 0x55);
     mbc6_unlock(cart, 0x80);
     mbc6_unlock(cart, 0x10);
+    mbc6_wait(cart);
     cart.write_control(0x4000, 0xF0);
     cart.write_control(0x2000, 0x20);
     CHECK_EQ(int(cart.read(0x4000)), 0xFF);  // sector 2 erased by chip erase

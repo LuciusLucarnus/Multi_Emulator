@@ -13,6 +13,7 @@ GameBoy::GameBoy()
       timer_(this),
       serial_(this),
       joypad_(this) {
+    serial_.set_device(&printer_);
     init_io();
 }
 
@@ -91,6 +92,7 @@ void GameBoy::reset() {
     apu_.reset();
     if (!boot_enabled_) apu_.apply_post_boot_state();
     timer_.reset(!boot_enabled_);
+    printer_.reset();
     serial_.set_cgb(cgb_);
     serial_.set_double_speed(false);
     serial_.reset();
@@ -867,8 +869,9 @@ void GameBoy::tick() {
     // Advance PPU and HDMA per base-clock dot so HDMA byte writes land on
     // their exact dot boundary and are visible to the pixel fetcher at once.
     // Time-based cartridge peripherals (camera capture, tilt, HuC3 IR) advance
-    // every M-cycle.
+    // every M-cycle. The printer's 30 Hz print cadence runs in base clocks.
     cart_.tick();
+    if (printer_.printing()) printer_.tick(base_cycles);
     const bool ir_active = cgb_ && (ir_peer_ != nullptr || ir_inflight_count_ > 0 ||
                                     ir_enable_wait_ != 0 || ir_in_light_ || ir_faded_ ||
                                     ir_light_run_ != 0);
@@ -1008,11 +1011,13 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
-        const bool has_ext = rem >= 12 && buf.size() >= pos + 12 &&
-                             (std::memcmp(buf.data() + pos, "GB23", 4) == 0 ||
-                              std::memcmp(buf.data() + pos, "GB22", 4) == 0);
-        if (has_ext) {
-            const bool is_round23 = std::memcmp(buf.data() + pos, "GB23", 4) == 0;
+        const bool tag27 = rem >= 12 && buf.size() >= pos + 12 &&
+                           std::memcmp(buf.data() + pos, "GB27", 4) == 0;
+        const bool tag23 = rem >= 12 && buf.size() >= pos + 12 &&
+                           std::memcmp(buf.data() + pos, "GB23", 4) == 0;
+        const bool tag22 = rem >= 12 && buf.size() >= pos + 12 &&
+                           std::memcmp(buf.data() + pos, "GB22", 4) == 0;
+        if (tag27 || tag23 || tag22) {
             uint32_t tag = 0, ver = 0, len = 0;
             s.value(tag);
             s.value(ver);
@@ -1025,13 +1030,18 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (len > 0) s.raw(payload.data(), len);
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
-            if (is_round23) {
+            if (tag27) {
+                serialize_round27(ext);
+            } else if (tag23) {
                 serialize_round23(ext);
+                // Old GB23 states have no round-27 field tail.
+                reset_round27_state();
             } else {
                 serialize_round22(ext);
-                // Old GB22 states have no round-23 fields; do not leak the
+                // Old GB22 states have no round-23/27 fields; do not leak the
                 // previous machine's OAM snapshot into the restored state.
                 sgb_.reset_round23_state();
+                reset_round27_state();
             }
             if (!ext.ok() || ext.remaining() != 0) {
                 s.fail();
@@ -1043,12 +1053,13 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             reset_round22_state();
             sgb_.reset_round22_extensions();
             sgb_.reset_round23_state();
+            reset_round27_state();
         }
     } else {
         StateIO ext;
-        serialize_round23(ext);
+        serialize_round27(ext);
         std::vector<uint8_t> payload = ext.take();
-        uint32_t tag = 0x33324247u;  // "GB23"
+        uint32_t tag = 0x37324247u;  // "GB27"
         uint32_t ver = 1;
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
@@ -1084,6 +1095,29 @@ void GameBoy::serialize_round23(StateIO& s) {
     serialize_round22(s);
     s.value(ir_delay_);
     sgb_.serialize_round23(s);
+}
+
+void GameBoy::reset_round27_state() {
+    cart_.reset_round27_state();
+    printer_.reset_extension_state();
+    serial_.restore_device_state(false, 0);
+}
+
+void GameBoy::serialize_round27(StateIO& s) {
+    serialize_round23(s);
+    cart_.serialize_round27(s);
+    printer_.serialize(s);
+    uint8_t pending = serial_.device_pending() ? 1 : 0;
+    uint8_t in_byte = serial_.device_in_byte();
+    s.value(pending);
+    s.value(in_byte);
+    if (s.reading() && s.ok()) {
+        if (pending > 1) {
+            s.fail();
+            return;
+        }
+        serial_.restore_device_state(pending != 0, in_byte);
+    }
 }
 
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {

@@ -29,6 +29,18 @@ namespace polycore::gb {
 // armed in external-clock mode are buffered (up to one byte) and applied as
 // soon as SC.7 is set. A configurable cable delay (in Serial::tick() ticks)
 // delays delivery of clock edges to the other port(s).
+// Optional bit-level device on the link port (Game Boy Printer). The host
+// clocks transfers; the device supplies one response byte per internal-clock
+// transfer and receives the byte after all 8 bits shifted.
+class SerialDevice {
+public:
+    virtual ~SerialDevice() = default;
+    virtual bool device_connected() const = 0;
+    virtual uint8_t start_byte(uint8_t outgoing) = 0;
+    virtual void end_byte(uint8_t sent) = 0;
+    virtual void abort_byte() {}
+};
+
 class Serial {
 public:
     // Default propagation delay used by GameBoy::connect_serial()/ring()
@@ -48,6 +60,19 @@ public:
     ~Serial();
 
     void set_irq_sink(IrqSink* irq) { irq_ = irq; }
+    void set_device(SerialDevice* device) {
+        if (device_ == device) return;
+        device_ = device;
+        device_pending_ = false;
+    }
+    SerialDevice* device() const { return device_; }
+    // GB27 extension state for a transfer that is mid-byte during a save.
+    bool device_pending() const { return device_pending_; }
+    uint8_t device_in_byte() const { return device_in_; }
+    void restore_device_state(bool pending, uint8_t byte) {
+        device_pending_ = pending && device_ != nullptr && device_->device_connected();
+        device_in_ = byte;
+    }
     void set_cgb(bool cgb) { cgb_ = cgb; }
     // CGB double-speed mode: serial shifts twice as fast in real time (the
     // GameBoy ticks the port every CPU M-cycle, so Serial sees the same
@@ -126,6 +151,9 @@ private:
     int cable_delay_ = 0;
     Callbacks callbacks_;
     Serial* peer_ = nullptr;
+    SerialDevice* device_ = nullptr;  // host link-port device (not serialized)
+    uint8_t device_in_ = 0;
+    bool device_pending_ = false;
     std::vector<Serial*> ring_;  // shared ring membership (not serialized)
     std::vector<ClockEdge> inflight_;  // delayed cable clock edges
     std::vector<uint8_t> buffered_;    // edges received before SC.7 was set

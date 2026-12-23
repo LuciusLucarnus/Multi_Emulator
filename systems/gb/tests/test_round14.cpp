@@ -103,7 +103,10 @@ void mark_banks(std::vector<uint8_t>& rom, size_t banks, size_t offset = 0x1000)
 
 void ee_pin(Cartridge& c, uint8_t value) { c.write_ram(0xA080, value); }
 void ee_begin(Cartridge& c) { ee_pin(c, 0x80); }
-void ee_cs_off(Cartridge& c) { ee_pin(c, 0x00); }
+void ee_cs_off(Cartridge& c) {
+    ee_pin(c, 0x00);
+    while (c.mbc7_eeprom_busy()) c.tick();
+}
 void ee_send_bits(Cartridge& c, uint32_t value, int count) {
     for (int i = count - 1; i >= 0; --i) {
         const uint8_t bit = ((value >> i) & 1) ? 0x02 : 0x00;
@@ -187,12 +190,13 @@ GB_TEST(round14_save_state_round12_v5_fixture) {
     // Saving again uses the current v5 layout: 40 bytes DAC fade arrays from
     // round 13, 3 bytes PPU pipeline flags, the 28795-byte SGB extended block
     // from round 16, the 8-byte round-18 ROM-checksum trailer, the 4-byte
-    // round-19 rumble transition counter and the round-23 "GB23" extension
-    // (12-byte header + 8352-byte payload = GB22 payload + ir_delay + OBJ OAM);
-    // the result reloads to the identical state.
+    // round-19 rumble transition counter and the round-27 "GB27" extension
+    // (12-byte header + 14207-byte payload = GB23 payload + MBC6/MBC7/HuC3
+    // timing + printer + pending serial device byte); the result reloads to
+    // the identical state.
     const std::vector<uint8_t> resaved = gb.save_state();
-    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 8352);
-    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 8352, "GB23", 4) == 0);
+    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14207);
+    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14207, "GB27", 4) == 0);
     CHECK_EQ(int(resaved[4]), 5);
     GameBoy copy;
     CHECK_MSG(copy.load_rom(rom, &error), error);

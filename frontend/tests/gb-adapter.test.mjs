@@ -943,12 +943,12 @@ test('apu_test produces audible square-wave samples at 44100 Hz and drains once'
   assert.ok(pos > 100 && neg > 100, `pos ${pos} neg ${neg}`);
   assert.ok(samples.some((v) => v > 0.2), 'positive plateau');
   assert.ok(samples.some((v) => v < -0.2), 'negative plateau');
-  // The output high-pass filter overshoots the steady +/-0.25 plateau at the
-  // square-wave edges (roughly +/-0.31) instead of clipping it.
+  // The round-26 analog HPF+RC-LPF chain overshoots the steady +/-0.25
+  // plateau at the square-wave edges (roughly +0.37/-0.39) without clipping.
   const peak = Math.max(...samples);
   const trough = Math.min(...samples);
-  assert.ok(peak > 0.26 && peak <= 0.32, `high-pass positive overshoot ${peak}`);
-  assert.ok(trough < -0.26 && trough >= -0.32, `high-pass negative overshoot ${trough}`);
+  assert.ok(peak > 0.34 && peak <= 0.40, `high-pass positive overshoot ${peak}`);
+  assert.ok(trough < -0.36 && trough >= -0.42, `high-pass negative overshoot ${trough}`);
   assert.equal(core.drainAudio().length, 0, 'drain empties the buffer');
 
   // The next frame generates another slice of audio.
@@ -963,12 +963,13 @@ test('apu_test produces audible square-wave samples at 44100 Hz and drains once'
 
   // Round 11 post-boot registers leave APU on with CH1 at the highest,
   // inaudible frequency and minimum net level; the DMG demo emits only a
-  // tiny high-pass ripple instead of full-scale tones.
+  // small high-pass ripple instead of full-scale tones (round-26 analog chain
+  // raises the absolute DAC excursion to about 0.09).
   const dmg = boot('dmg');
   dmg.runFrame(0);
   const silent = dmg.drainAudio();
   assert.ok(silent.length > 0, 'core still emits samples');
-  assert.ok(silent.every((v) => Number.isFinite(v) && Math.abs(v) < 0.01), 'quiet post-boot APU ripple only');
+  assert.ok(silent.every((v) => Number.isFinite(v) && Math.abs(v) < 0.12), 'quiet post-boot APU ripple only');
   assert.equal(dmg.getGraphicsSnapshot().audio.channels[0], true, 'post-boot CH1 active');
 
   // audio: false disables draining entirely.

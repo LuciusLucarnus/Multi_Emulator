@@ -132,7 +132,10 @@ uint8_t tama_read_out(Cartridge& c, uint8_t reg) {
 // ---- MBC7 EEPROM bit-bang helpers ----
 void ee_pin(Cartridge& c, uint8_t value) { c.write_ram(0xA080, value); }
 void ee_begin(Cartridge& c) { ee_pin(c, 0x80); }
-void ee_cs_off(Cartridge& c) { ee_pin(c, 0x00); }
+void ee_cs_off(Cartridge& c) {
+    ee_pin(c, 0x00);
+    while (c.mbc7_eeprom_busy()) c.tick();
+}
 void ee_send_bits(Cartridge& c, uint32_t value, int count) {
     for (int i = count - 1; i >= 0; --i) {
         const uint8_t bit = ((value >> i) & 1) ? 0x02 : 0x00;
@@ -422,6 +425,7 @@ GB_TEST(cart_huc3_banking_rtc_and_state) {
     // IR mode 0x0E: bits 2-6 share the mode-C command/result register
     // (last command 0x62 -> command 6, result 1), bit 7 is high, bit 1 is 0.
     huc3_mode(cart, 0x0E);
+    for (int i = 0; i < 32000; ++i) cart.tick();  // receiver warm-up
     CHECK(cart.huc3_ir_mode());
     CHECK_EQ(int(cart.read_ram(0xA000)), 0xE0);
     cart.set_huc3_ir_light(true);
@@ -609,9 +613,11 @@ GB_TEST(cart_mmm01_boot_mapping_and_ram) {
     mask_cart.write_control(0x2000, 0x05);
     CHECK_EQ(int(mask_cart.rom_bank_low()), 4);
     CHECK_EQ(int(mask_cart.rom_bank_high()), 5);
+    // Masked bits 4..1 are also write-locked: writing 6 keeps the old
+    // bit 1 value and only bit 0 is writable, so the mapped low bank stays 4.
     mask_cart.write_control(0x2000, 0x06);
-    CHECK_EQ(int(mask_cart.rom_bank_low()), 6);
-    CHECK_EQ(int(mask_cart.rom_bank_high()), 7);
+    CHECK_EQ(int(mask_cart.rom_bank_low()), 4);
+    CHECK_EQ(int(mask_cart.rom_bank_high()), 5);
 
     // More than 1 MiB is rejected for MMM01.
     std::vector<uint8_t> too_big = make_mmm01_rom(2u * 1024u * 1024u, 0x0D, 0x06, 0x03);

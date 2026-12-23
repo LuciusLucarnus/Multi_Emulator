@@ -308,6 +308,10 @@ void Cartridge::reset_runtime() {
     mbc7_ee_do_bit_ = false;
     mbc7_ee_cs_ = false;
     mbc7_ee_clk_ = false;
+    mbc7_ee_busy_ = 0;
+    mbc7_ee_pending_op_ = 0;
+    mbc7_ee_pending_addr_ = 0;
+    mbc7_ee_pending_word_ = 0;
 
     mbc6_ram_a_ = 0;
     mbc6_ram_b_ = 0;
@@ -325,6 +329,10 @@ void Cartridge::reset_runtime() {
     std::memset(mbc6_prog_buf_, 0, sizeof(mbc6_prog_buf_));
     std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
     std::memset(mbc6_hidden_, 0xFF, sizeof(mbc6_hidden_));
+    mbc6_busy_ = 0;
+    mbc6_pending_op_ = 0;
+    mbc6_pending_offset_ = 0;
+    mbc6_timeout_ = false;
 
     huc1_ir_mode_ = false;
     huc1_ir_led_ = false;
@@ -340,6 +348,9 @@ void Cartridge::reset_runtime() {
     huc3_rtc_base_host_ = host_now();
     huc3_ir_led_ = false;
     huc3_ir_light_ = false;
+    huc3_ir_warmup_ = 0;
+    huc3_ir_run_ = 0;
+    huc3_ir_faded_ = false;
 
     mmm01_mapped_ = false;
     mmm01_ram_mask_ = 0;
@@ -383,6 +394,20 @@ void Cartridge::reset_runtime() {
 
     rtc_.reset();
     reset_round22_state();
+}
+
+void Cartridge::reset_round27_state() {
+    mbc6_busy_ = 0;
+    mbc6_pending_op_ = 0;
+    mbc6_pending_offset_ = 0;
+    mbc6_timeout_ = false;
+    mbc7_ee_busy_ = 0;
+    mbc7_ee_pending_op_ = 0;
+    mbc7_ee_pending_addr_ = 0;
+    mbc7_ee_pending_word_ = 0;
+    huc3_ir_warmup_ = 0;
+    huc3_ir_run_ = 0;
+    huc3_ir_faded_ = false;
 }
 
 void Cartridge::reset_round22_state() {
@@ -988,7 +1013,8 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
                     return 0xFF;
                 case 0x8: {
                     uint8_t v = uint8_t(0x3C | (mbc7_eeprom_ & 0xC2));
-                    const bool do_bit = (mbc7_ee_state_ == 4) ? mbc7_ee_do_bit_ : true;
+                    const bool do_bit = (mbc7_ee_busy_ == 0) &&
+                                        ((mbc7_ee_state_ == 4) ? mbc7_ee_do_bit_ : true);
                     if (do_bit) v |= 0x01;
                     return v;
                 }
@@ -1015,7 +1041,8 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
                     // register (command bits 4-6 and result bits 2-3); bit 7
                     // is open-bus high, bit 1 reads 0, bit 0 is IR light.
                     return uint8_t(0x80 | ((huc3_cmd_ & 0x07) << 4) |
-                                  (huc3_result_ & 0x0C) | (huc3_ir_light_ ? 1 : 0));
+                                  (huc3_result_ & 0x0C) |
+                                  (huc3_ir_sensed_light() ? 1 : 0));
                 default:
                     return 0xFF;
             }
@@ -1316,7 +1343,13 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             break;
         case Mapper::HuC3:
             if (a < 0x2000) {
-                huc3_mode_ = uint8_t(value & 0x0F);
+                const uint8_t mode = uint8_t(value & 0x0F);
+                if (mode == 0x0E && huc3_mode_ != 0x0E) {
+                    huc3_ir_warmup_ = kHuc3IrWarmupMCycles;
+                    huc3_ir_run_ = 0;
+                    huc3_ir_faded_ = false;
+                }
+                huc3_mode_ = mode;
                 ram_enable_ = (huc3_mode_ == 0x0A);
             } else if (a < 0x4000) {
                 bank1_ = uint8_t(value & 0x7F);
@@ -1338,10 +1371,16 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
                     }
                     break;
                 case 0x2000:
-                case 0x3000:
-                    mmm01_bank_low_ = uint8_t(v & 0x1F);
+                case 0x3000: {
+                    // Masked ROM bank low bits are write-locked in both the
+                    // boot (unmapped) and mapped states.
+                    const uint8_t prot = uint8_t(((mmm01_mask_ & 0x0F) << 1) & 0x1F);
+                    const uint8_t writable = uint8_t(~prot & 0x1F);
+                    mmm01_bank_low_ = uint8_t((mmm01_bank_low_ & ~writable) |
+                                             (v & writable));
                     if (!mmm01_mapped_) mmm01_bank_mid_ = uint8_t((v >> 5) & 0x03);
                     break;
+                }
                 case 0x4000:
                 case 0x5000: {
                     // Writes to masked RAM bank low bits are blocked.
@@ -1496,9 +1535,11 @@ uint8_t Cartridge::mbc6_read_window(uint16_t addr, bool window_b) const {
         case kMbc6ModeStatus:
         case kMbc6ModeProgram:
         case kMbc6ModeHiddenProgram:
-            // Immediate operations: status is ready (bit 7) also while a
-            // page is being collected in the program modes.
-            return uint8_t(0x80 | (mbc6_sector0_protected_ ? 0x02 : 0x00));
+            // Bit 7 clear while self-timed program/erase is busy; bit 4 is the
+            // model timeout flag (write attempted during busy).
+            return uint8_t((mbc6_busy_ == 0 ? 0x80 : 0x00) |
+                           (mbc6_timeout_ ? 0x10 : 0x00) |
+                           (mbc6_sector0_protected_ ? 0x02 : 0x00));
         case kMbc6ModeHiddenRead:
             return mbc6_hidden_[flash_offset & (kMbc6HiddenSize - 1)];
         default:
@@ -1524,43 +1565,90 @@ void Cartridge::mbc6_flash_erase_chip() {
     }
 }
 
-void Cartridge::mbc6_flash_commit_program() {
-    const bool hidden = mbc6_flash_mode_ == kMbc6ModeHiddenProgram;
-    if (hidden) {
-        if (mbc6_flash_write_enable_) {
-            for (size_t i = 0; i < 128; ++i) {
-                const size_t target = size_t(mbc6_prog_page_ & 0x80u) + i;
-                if (mbc6_prog_mask_[i] && target < kMbc6HiddenSize) {
-                    mbc6_hidden_[target] &= mbc6_prog_buf_[i];
+void Cartridge::mbc6_start_busy(uint8_t op, uint32_t pending_offset, uint32_t cycles) {
+    mbc6_pending_op_ = op;
+    mbc6_pending_offset_ = pending_offset;
+    mbc6_busy_ = cycles;
+}
+
+void Cartridge::mbc6_apply_pending() {
+    const uint8_t op = mbc6_pending_op_;
+    mbc6_pending_op_ = 0;
+    if (op == 1 || op == 4) {
+        const bool hidden = op == 4;
+        if (hidden) {
+            if (mbc6_flash_write_enable_) {
+                for (size_t i = 0; i < 128; ++i) {
+                    const size_t target = size_t(mbc6_prog_page_ & 0x80u) + i;
+                    if (mbc6_prog_mask_[i] && target < kMbc6HiddenSize) {
+                        mbc6_hidden_[target] &= mbc6_prog_buf_[i];
+                    }
                 }
             }
+        } else if (mbc6_prog_page_ + 128 <= mbc6_flash_.size()) {
+            const uint32_t sector = mbc6_prog_page_ / 0x20000u;
+            const bool allowed = sector != 0 ||
+                                 (mbc6_flash_write_enable_ && !mbc6_sector0_protected_);
+            if (allowed) {
+                for (size_t i = 0; i < 128; ++i) {
+                    if (mbc6_prog_mask_[i]) {
+                        mbc6_flash_[size_t(mbc6_prog_page_) + i] &= mbc6_prog_buf_[i];
+                    }
+                }
+            }
+        }
+        mbc6_prog_count_ = 0;
+        mbc6_prog_page_ = 0xFFFFFFFFu;
+        std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
+    } else if (op == 2) {
+        mbc6_flash_erase_sector(mbc6_pending_offset_);
+    } else if (op == 3) {
+        mbc6_flash_erase_chip();
+    } else if (op == 5) {
+        if (mbc6_flash_write_enable_) std::memset(mbc6_hidden_, 0xFF, sizeof(mbc6_hidden_));
+    }
+}
+
+void Cartridge::mbc6_flash_commit_program() {
+    const bool hidden = mbc6_flash_mode_ == kMbc6ModeHiddenProgram;
+    mbc6_flash_mode_ = kMbc6ModeStatus;
+    mbc6_flash_state_ = 0;
+    if (hidden) {
+        if (mbc6_flash_write_enable_) {
+            mbc6_start_busy(4, mbc6_prog_page_, kMbc6HiddenProgramBusyMCycles);
+        } else {
+            mbc6_prog_count_ = 0;
+            std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
         }
     } else if (mbc6_prog_page_ + 128 <= mbc6_flash_.size()) {
         const uint32_t sector = mbc6_prog_page_ / 0x20000u;
         const bool allowed = sector != 0 ||
                              (mbc6_flash_write_enable_ && !mbc6_sector0_protected_);
         if (allowed) {
-            for (size_t i = 0; i < 128; ++i) {
-                if (mbc6_prog_mask_[i]) {
-                    mbc6_flash_[size_t(mbc6_prog_page_) + i] &= mbc6_prog_buf_[i];
-                }
-            }
+            mbc6_start_busy(1, mbc6_prog_page_, kMbc6PageProgramBusyMCycles);
+        } else {
+            mbc6_prog_count_ = 0;
+            mbc6_prog_page_ = 0xFFFFFFFFu;
+            std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
         }
     }
-    mbc6_flash_mode_ = kMbc6ModeStatus;
-    mbc6_flash_state_ = 0;
-    mbc6_prog_count_ = 0;
-    std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
 }
 
 void Cartridge::mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value) {
     const uint8_t bank = uint8_t((window_b ? mbc6_bank_b_ : mbc6_bank_a_) & 0x7F);
     const uint16_t off = uint16_t(addr & 0x1FFF);
     const uint32_t flash_offset = (uint32_t(bank) << 13) | off;
+    if (mbc6_busy_ != 0) {
+        // Self-timed program/erase ignores all writes, including 0xF0.
+        // A write during busy raises the model timeout status bit.
+        mbc6_timeout_ = true;
+        return;
+    }
     if (value == 0xF0) {
         mbc6_flash_mode_ = kMbc6ModeArray;
         mbc6_flash_state_ = 0;
         mbc6_prog_count_ = 0;
+        mbc6_timeout_ = false;
         std::memset(mbc6_prog_mask_, 0, sizeof(mbc6_prog_mask_));
         return;
     }
@@ -1624,16 +1712,23 @@ void Cartridge::mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value) {
         case 4:
             mbc6_flash_state_ = (at_2aaa && value == 0x55) ? 6 : 0;
             break;
-        case 6:
+        case 6: {
             mbc6_flash_state_ = 0;
             if (value == 0x30) {
-                mbc6_flash_erase_sector(flash_offset);
+                const uint32_t sector = (flash_offset / 0x20000u) & 0x07u;
+                if (sector == 0 &&
+                    (mbc6_sector0_protected_ || !mbc6_flash_write_enable_)) {
+                    mbc6_flash_mode_ = kMbc6ModeStatus;
+                    break;
+                }
                 mbc6_flash_mode_ = kMbc6ModeStatus;
+                mbc6_start_busy(2, sector * 0x20000u, kMbc6SectorEraseBusyMCycles);
             } else if (value == 0x10) {
-                mbc6_flash_erase_chip();
                 mbc6_flash_mode_ = kMbc6ModeStatus;
+                mbc6_start_busy(3, 0, kMbc6ChipEraseBusyMCycles);
             }
             break;
+        }
         case 5:
             mbc6_flash_state_ = (at_5555 && value == 0xAA) ? 7 : 0;
             break;
@@ -1644,8 +1739,12 @@ void Cartridge::mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value) {
             mbc6_flash_state_ = 0;
             if (!at_5555) break;
             if (value == 0x04) {
-                if (mbc6_flash_write_enable_) std::memset(mbc6_hidden_, 0xFF, sizeof(mbc6_hidden_));
-                mbc6_flash_mode_ = kMbc6ModeStatus;
+                if (mbc6_flash_write_enable_) {
+                    mbc6_flash_mode_ = kMbc6ModeStatus;
+                    mbc6_start_busy(5, 0, kMbc6HiddenEraseBusyMCycles);
+                } else {
+                    mbc6_flash_mode_ = kMbc6ModeStatus;
+                }
             } else if (value == 0x77) {
                 mbc6_flash_mode_ = kMbc6ModeHiddenRead;
             } else if (value == 0xE0) {
@@ -1722,7 +1821,30 @@ void Cartridge::mbc7_ee_write_pins(uint8_t value) {
     if (new_cs && clk_rise) mbc7_ee_clock(di);
 }
 
+void Cartridge::mbc7_ee_start_busy(uint8_t op, uint8_t addr, uint16_t word,
+                                   uint32_t cycles) {
+    mbc7_ee_pending_op_ = op;
+    mbc7_ee_pending_addr_ = addr;
+    mbc7_ee_pending_word_ = word;
+    mbc7_ee_busy_ = cycles;
+}
+
+void Cartridge::mbc7_ee_apply_pending() {
+    const uint8_t op = mbc7_ee_pending_op_;
+    mbc7_ee_pending_op_ = 0;
+    if (op == 1) {
+        mbc7_ee_words_[mbc7_ee_pending_addr_ & 0x7F] = mbc7_ee_pending_word_;
+    } else if (op == 2) {
+        mbc7_ee_words_[mbc7_ee_pending_addr_ & 0x7F] = 0xFFFF;
+    } else if (op == 3) {
+        for (uint16_t& w : mbc7_ee_words_) w = 0xFFFF;
+    } else if (op == 4) {
+        for (uint16_t& w : mbc7_ee_words_) w = mbc7_ee_pending_word_;
+    }
+}
+
 void Cartridge::mbc7_ee_clock(bool di) {
+    if (mbc7_ee_busy_ != 0) return;  // interface ignores clocks while busy
     switch (mbc7_ee_state_) {
         case 0:  // idle: wait for a start bit (1); leading zeros are ignored
             if (di) {
@@ -1744,11 +1866,13 @@ void Cartridge::mbc7_ee_clock(bool di) {
             ++mbc7_ee_bits_;
             if (mbc7_ee_bits_ >= 16) {
                 const uint16_t word = uint16_t(mbc7_ee_shift_);
+                const bool write_all = mbc7_ee_state_ == 3;
                 if (mbc7_ee_ewen_) {
-                    if (mbc7_ee_state_ == 2) {
-                        mbc7_ee_words_[mbc7_ee_addr_ & 0x7F] = word;
+                    if (!write_all) {
+                        mbc7_ee_start_busy(1, mbc7_ee_addr_, word,
+                                           kMbc7EeWriteBusyMCycles);
                     } else {
-                        for (uint16_t& w : mbc7_ee_words_) w = word;
+                        mbc7_ee_start_busy(4, 0, word, kMbc7EeWralBusyMCycles);
                     }
                 }
                 mbc7_ee_state_ = 0;
@@ -1788,7 +1912,10 @@ void Cartridge::mbc7_ee_command(uint64_t bits) {
         mbc7_ee_bits_ = 0;
         mbc7_ee_state_ = 2;
     } else if (opcode == 3) {  // ERASE
-        if (mbc7_ee_ewen_) mbc7_ee_words_[bits & 0x7F] = 0xFFFF;
+        if (mbc7_ee_ewen_) {
+            mbc7_ee_start_busy(2, uint8_t(bits & 0x7F), 0,
+                               kMbc7EeEraseBusyMCycles);
+        }
         mbc7_ee_state_ = 0;
         mbc7_ee_do_bit_ = false;
     } else {  // opcode 0: EWEN/EWDS/ERAL/WRAL
@@ -1801,7 +1928,7 @@ void Cartridge::mbc7_ee_command(uint64_t bits) {
             mbc7_ee_state_ = 0;
         } else if (sub == 2) {  // ERAL: 0010xxxxxx
             if (mbc7_ee_ewen_) {
-                for (uint16_t& w : mbc7_ee_words_) w = 0xFFFF;
+                mbc7_ee_start_busy(3, 0, 0, kMbc7EeEralBusyMCycles);
             }
             mbc7_ee_state_ = 0;
         } else {  // WRAL: 0001xxxxxx + 16 data bits
@@ -2455,6 +2582,14 @@ void Cartridge::render_camera_image() {
 
 void Cartridge::tick() {
     if (!loaded_) return;
+    if (mbc6_busy_ != 0) {
+        --mbc6_busy_;
+        if (mbc6_busy_ == 0) mbc6_apply_pending();
+    }
+    if (mbc7_ee_busy_ != 0) {
+        --mbc7_ee_busy_;
+        if (mbc7_ee_busy_ == 0) mbc7_ee_apply_pending();
+    }
     if (mapper_ == Mapper::Camera) {
         if (!cam_busy_) return;
         // Parameter shift-out to the sensor: 8 registers x 11 bits, two
@@ -2485,6 +2620,24 @@ void Cartridge::tick() {
                 huc3_ir_light_ = light;
                 ++huc3_ir_events_;
             }
+        }
+        // Receiver timing in the same per-M-cycle core tick as the RTC
+        // command engine: warm-up after mode E entry, then fade under
+        // continuous light (SameBoy-derived conventions).
+        if (huc3_mode_ == 0x0E) {
+            if (huc3_ir_warmup_ > 0) {
+                --huc3_ir_warmup_;
+            } else if (huc3_ir_light_) {
+                if (!huc3_ir_faded_ && ++huc3_ir_run_ >= kHuc3IrDecayMCycles) {
+                    huc3_ir_faded_ = true;
+                }
+            } else {
+                huc3_ir_run_ = 0;
+                huc3_ir_faded_ = false;
+            }
+        } else {
+            huc3_ir_run_ = 0;
+            huc3_ir_faded_ = false;
         }
         return;
     }
@@ -2819,6 +2972,26 @@ void Cartridge::serialize_round22(StateIO& s) {
     s.value(huc3_ir_events_);
 }
 
+void Cartridge::serialize_round27(StateIO& s) {
+    // MBC6 self-timed flash operation state.
+    s.value(mbc6_busy_);
+    s.value(mbc6_pending_op_);
+    s.value(mbc6_pending_offset_);
+    s.boolean(mbc6_timeout_);
+    // MBC7 93LC56 busy phase.
+    s.value(mbc7_ee_busy_);
+    s.value(mbc7_ee_pending_op_);
+    s.value(mbc7_ee_pending_addr_);
+    s.value(mbc7_ee_pending_word_);
+    // HuC3 IR receiver timing.
+    s.value(huc3_ir_warmup_);
+    s.value(huc3_ir_run_);
+    s.boolean(huc3_ir_faded_);
+    if (s.reading() && s.ok()) {
+        if (mbc6_pending_op_ > 5 || mbc7_ee_pending_op_ > 4) s.fail();
+    }
+}
+
 void Cartridge::deserialize_legacy(StateIO& s, int layout) {
     // Common mapper registers present in every layout since version 1.
     s.boolean(ram_enable_);
@@ -2945,6 +3118,7 @@ void Cartridge::deserialize_legacy(StateIO& s, int layout) {
         mbc6_flash_.assign(kMbc6FlashSize, 0xFF);
     }
     reset_round22_state();
+    reset_round27_state();
 }
 
 }  // namespace polycore::gb

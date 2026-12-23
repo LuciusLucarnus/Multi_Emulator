@@ -14,11 +14,14 @@ Serial::Serial(IrqSink* irq) : irq_(irq) { reset(); }
 Serial::~Serial() { disconnect(); }
 
 void Serial::reset() {
+    if (device_pending_ && device_) device_->abort_byte();
     sb_ = 0;
     sc_ = 0;
     bits_left_ = 0;
     shift_out_ = 0;
     timer_ = 0;
+    device_pending_ = false;
+    device_in_ = 0;
     log_.clear();
     clear_link_buffers();
     // Callbacks, cable delay, double-speed setting and the link peer/ring are
@@ -96,6 +99,12 @@ void Serial::start_transfer() {
     bits_left_ = 8;
     shift_out_ = 0;
     timer_ = (sc_ & 0x01) ? int16_t(bit_period()) : 0;
+    device_pending_ = false;
+    if ((sc_ & 0x01) && device_ && device_->device_connected() &&
+        !peer_ && ring_.empty()) {
+        device_in_ = device_->start_byte(sb_);
+        device_pending_ = true;
+    }
 }
 
 void Serial::write_sc(uint8_t value) {
@@ -105,6 +114,8 @@ void Serial::write_sc(uint8_t value) {
     const bool was_internal = (sc_ & 0x01) != 0;
     if ((next & 0x80) == 0) {
         // Clearing bit 7 aborts a running or pending transfer.
+        if (device_pending_ && device_) device_->abort_byte();
+        device_pending_ = false;
         bits_left_ = 0;
         shift_out_ = 0;
         timer_ = 0;
@@ -245,9 +256,18 @@ void Serial::skip_bit_internal() {
             in_bit = peer_->line_out_bit();
             peer_->schedule_clock_edge(out_bit, cable_delay_);
         }
+    } else if (device_pending_) {
+        const int shifted = 8 - int(bits_left_);
+        in_bit = uint8_t((device_in_ >> (7 - shifted)) & 1);
     }
     shift_bit(in_bit, out_bit);
-    if (bits_left_ == 0) complete_transfer();
+    if (bits_left_ == 0) {
+        if (device_pending_) {
+            device_pending_ = false;
+            if (device_) device_->end_byte(shift_out_);
+        }
+        complete_transfer();
+    }
 }
 
 void Serial::tick(int t_cycles) {
@@ -284,6 +304,8 @@ void Serial::serialize(StateIO& s) {
     if (s.reading()) {
         log_.clear();
         clear_link_buffers();
+        device_pending_ = false;
+        device_in_ = 0;
     }
 }
 

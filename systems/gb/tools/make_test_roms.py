@@ -3853,6 +3853,8 @@ def make_huc3_test():
     # result 0), so the read is 0x80 | 0x10 | light = 0x91.
     mode(0x0E)
     a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.label("ir_warm")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(1); a.jr_nz("ir_warm")
     a.ld_a_nn(0xA000); a.cp_n(0x91); a.jp_nz("fail")
     a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
     for ch in "HUC3OK":
@@ -4102,6 +4104,7 @@ def make_mbc7_test():
     a.ld_d_n(0xA0); a.ld_e_n(0xA0); a.ld_b_n(11); a.call("ee_send")
     a.ld_d_n(0xCA); a.ld_e_n(0xFE); a.ld_b_n(16); a.call("ee_send")
     a.xor_a(); a.ld_nn_a(0xA080)
+    a.call("ee_wait")
     a.call("ee_start")
     a.ld_d_n(0xC0); a.ld_e_n(0xA0); a.ld_b_n(11); a.call("ee_send")
     a.xor_a(); a.ld_d_a(); a.ld_e_a()
@@ -4121,6 +4124,13 @@ def make_mbc7_test():
         a.call("serial_putc")
     a.label("done")
     a.jp("done")
+
+    # Poll DO high with CS high until the self-timed write is done.
+    a.label("ee_wait")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.label("ee_wait_loop")
+    a.ld_a_nn(0xA080); a.and_n(0x01); a.jr_z("ee_wait_loop")
+    a.ret()
 
     # CS high, CLK low.
     a.label("ee_start")
@@ -4177,6 +4187,10 @@ def make_mbc6_test():
         select_bank(0x01); a.ld_a_n(0x55); a.ld_nn_a(0x4AAA)
         select_bank(0x02 if addr == 0x5555 else bank)
         a.ld_a_n(value); a.ld_nn_a(addr)
+
+    def wait_ready(label):
+        a.label(label)
+        a.ld_a_nn(0x4000); a.and_n(0x80); a.jr_z(label)
 
     def program_page(value, tag, bank=0x10):
         unlock(0xA0)
@@ -4252,7 +4266,7 @@ def make_mbc6_test():
 
     # Program 128 bytes of 0x3C without /WP (sector 1 is unprotected).
     program_page(0x3C, "a")
-    a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_z("fail")  # status ready
+    wait_ready("wr_a")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0x3C)
     expect(0x407F, 0x3C)
@@ -4260,13 +4274,14 @@ def make_mbc6_test():
 
     # Programming again ANDs bits (0x3C & 0x0F = 0x0C).
     program_page(0x0F, "b")
+    wait_ready("wr_b")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0x0C)
 
     # Erase sector 1 (final command address in bank 0x10 -> sector 1).
     unlock(0x80)
     unlock(0x30, 0x4000, 0x10)
-    a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_z("fail")
+    wait_ready("wr_s1")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0xFF)
 
@@ -4279,6 +4294,7 @@ def make_mbc6_test():
     # With /WP enabled programming succeeds.
     a.ld_a_n(0x01); a.ld_nn_a(0x1000)
     program_page(0x00, "d", 0x00)
+    wait_ready("wr_d")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0x00)
 
@@ -4299,6 +4315,7 @@ def make_mbc6_test():
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     unlock(0x80)
     unlock(0x30, 0x4000, 0x00)
+    wait_ready("wr_s0")
     a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
     expect(0x4000, 0xFF)
 
@@ -4341,12 +4358,14 @@ def make_mbc7_edge_test():
         a.ld_b_n(11); a.call("ee_send")
 
     def ee_write_word(addr, word):
+        a.call("ee_wait")
         send_cmd(0x500 | addr)
         a.ld_d_n((word >> 8) & 0xFF); a.ld_e_n(word & 0xFF)
         a.ld_b_n(16); a.call("ee_send")
         a.xor_a(); a.ld_nn_a(0xA080)
 
     def ee_read_check(addr, word):
+        a.call("ee_wait")
         send_cmd(0x600 | addr)
         a.xor_a(); a.ld_d_a(); a.ld_e_a()
         a.ld_b_n(16); a.call("ee_read")
@@ -4434,6 +4453,12 @@ def make_mbc7_edge_test():
         a.ld_a_n(ord(ch)); a.call("serial_putc")
     a.label("done")
     a.jp("done")
+
+    a.label("ee_wait")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.label("ee_wait_loop")
+    a.ld_a_nn(0xA080); a.and_n(0x01); a.jr_z("ee_wait_loop")
+    a.ret()
 
     a.label("ee_start")
     a.ld_a_n(0x80); a.ld_nn_a(0xA080); a.ret()
@@ -6857,6 +6882,690 @@ def make_apu_round26_test():
                      code=code, code_limit=0x800)
 
 
+def make_printer_test():
+    """CGB ROM: Game Boy Printer init, nine 640-byte data packets, print and
+    status polling until the 30 Hz band cadence finishes. Printer responses are
+    checked (0x00 per packet byte, 0x81 then status on the dummy bytes)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)  # LCD off: fixed frame slices
+
+    def tx_expect(value, expected):
+        a.ld_a_n(value)
+        a.call("prn_tx")
+        a.cp_n(expected)
+        a.jp_nz("fail")
+
+    def header(cmd, comp, length, checksum, status):
+        for value in (0x88, 0x33, cmd, comp, length & 0xFF, length >> 8,
+                      checksum & 0xFF, checksum >> 8):
+            tx_expect(value, 0x00)
+        tx_expect(0x00, 0x81)
+        tx_expect(0x00, status)
+
+    def band_header():
+        for value in (0x88, 0x33, 0x04, 0x00, 0x80, 0x02):
+            tx_expect(value, 0x00)
+
+    header(0x01, 0x00, 0, 0x0001, 0x00)       # Initialize
+    # Nine uncompressed 640-byte data packets; band b is filled with b * 17.
+    a.ld_hl_nn(0x0400)
+    a.ld_d_n(0x00)
+    a.ld_e_n(9)
+    a.label("band_loop")
+    band_header()
+    a.ld_bc_nn(640)
+    a.label("data_loop")
+    a.ld_a_d()
+    a.call("prn_tx")
+    a.cp_n(0x00)
+    a.jp_nz("fail")
+    a.dec_bc()
+    a.ld_a_b(); a.or_c()
+    a.jr_nz("data_loop")
+    a.ld_a_hl_inc(); a.call("prn_tx"); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_hl_inc(); a.call("prn_tx"); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_n(0x00); a.call("prn_tx"); a.cp_n(0x81); a.jp_nz("fail")
+    a.ld_a_n(0x00); a.call("prn_tx")
+    a.ld_a_d(); a.add_a_n(17); a.ld_d_a()
+    a.dec_e(); a.jr_nz("band_loop")
+
+    header(0x0F, 0x00, 0, 0x000F, 0x0C)      # Status: unprocessed + full
+    # Print command with 4 data bytes: status shows printing + unprocessed + full.
+    for value in (0x88, 0x33, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00):
+        tx_expect(value, 0x00)
+    tx_expect(0x00, 0x81)
+    tx_expect(0x00, 0x0E)
+    # Poll status until the printing bit (0x02) clears.
+    a.label("poll_loop")
+    for value in (0x88, 0x33, 0x0F, 0x00, 0x00, 0x00, 0x0F, 0x00):
+        tx_expect(value, 0x00)
+    tx_expect(0x00, 0x81)
+    a.ld_a_n(0x00)
+    a.call("prn_tx")
+    a.and_n(0x02)
+    a.jr_nz("poll_loop")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "PRNTOK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "PRNNO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("prn_tx")
+    a.ldh_to(0x01)            # SB = outgoing byte
+    a.ld_a_n(0x83)            # SC: start + internal clock + CGB fast clock
+    a.ldh_to(0x02)
+    a.label("prn_wait")
+    a.ldh_from(0x02)
+    a.and_n(0x80)
+    a.jr_nz("prn_wait")
+    a.ldh_from(0x01)          # response byte from the printer
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    checksums = bytearray()
+    for band in range(9):
+        value = (band * 17) & 0xFF
+        checksum = (0x04 + 0x00 + 0x80 + 0x02 + 640 * value) & 0xFFFF
+        checksums += bytes((checksum & 0xFF, checksum >> 8))
+    return build_rom(32768, title="POLYCORE PRNT", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x400, blobs={0x400: bytes(checksums)})
+
+
+def make_printer_rle_test():
+    """CGB ROM: checksum-error status, Initialize recovery, an RLE-compressed
+    5760-byte data packet, Data-End (command 0x04 with length 0) and status
+    polling until printing finishes."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+
+    def tx_expect(value, expected):
+        a.ld_a_n(value)
+        a.call("prn_tx")
+        a.cp_n(expected)
+        a.jp_nz("fail")
+
+    def header(cmd, comp, length, checksum, status):
+        for value in (0x88, 0x33, cmd, comp, length & 0xFF, length >> 8,
+                      checksum & 0xFF, checksum >> 8):
+            tx_expect(value, 0x00)
+        tx_expect(0x00, 0x81)
+        tx_expect(0x00, status)
+
+    # Status packet with a wrong checksum: status bit 0 (checksum error) sets.
+    for value in (0x88, 0x33, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00):
+        tx_expect(value, 0x00)
+    tx_expect(0x00, 0x81)
+    tx_expect(0x00, 0x01)
+    # Initialize clears the sticky status/error bits.
+    header(0x01, 0x00, 0, 0x0001, 0x00)
+
+    # RLE data: 5760 bytes of 0xAA = 44 runs of 129 + one run of 84.
+    payload = bytes([0xFF, 0xAA]) * 44 + bytes([0xD2, 0xAA])
+    checksum = (0x04 + 0x01 + len(payload) + sum(payload)) & 0xFFFF
+    for value in (0x88, 0x33, 0x04, 0x01, len(payload), 0x00):
+        tx_expect(value, 0x00)
+    a.ld_hl_nn(0x0400)
+    a.ld_bc_nn(len(payload))
+    a.label("rle_loop")
+    a.ld_a_hl_inc(); a.call("prn_tx"); a.cp_n(0x00); a.jp_nz("fail")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("rle_loop")
+    tx_expect(checksum & 0xFF, 0x00)
+    tx_expect(checksum >> 8, 0x00)
+    tx_expect(0x00, 0x81)
+    tx_expect(0x00, 0x0C)     # unprocessed + image full
+    # Data-End (0x04 with length 0) starts printing.
+    header(0x04, 0x00, 0, 0x0004, 0x0E)
+    a.label("poll_loop")
+    for value in (0x88, 0x33, 0x0F, 0x00, 0x00, 0x00, 0x0F, 0x00):
+        tx_expect(value, 0x00)
+    tx_expect(0x00, 0x81)
+    a.ld_a_n(0x00)
+    a.call("prn_tx")
+    a.and_n(0x02)
+    a.jr_nz("poll_loop")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "PRNROK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "PRNNO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("prn_tx")
+    a.ldh_to(0x01)
+    a.ld_a_n(0x83)
+    a.ldh_to(0x02)
+    a.label("prn_wait")
+    a.ldh_from(0x02)
+    a.and_n(0x80)
+    a.jr_nz("prn_wait")
+    a.ldh_from(0x01)
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE PRNR", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x400, blobs={0x400: payload})
+
+
+def make_ir_burst_master():
+    """CGB ROM: sends a 16-bit IR burst (pulse widths 1U/2U, slot 4U, sync
+    4U on + 2U off) and then aborts a second burst after 5 bits."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.ld_a_n(0xC0); a.ldh_to(0x56)
+
+    def delay(count):
+        a.ld_b_n(count)
+        a.call("delay_b")
+
+    a.ld_a_n(0xA5); a.ld_d_a()
+    a.ld_a_n(0xC3); a.ld_e_a()
+    a.ld_a_n(16); a.ld_nn_a(0xC0F0)
+    a.call("send_burst")
+    delay(240)                # 10U gap between the complete and aborted burst
+    a.ld_a_n(0xA5); a.ld_d_a()
+    a.ld_a_n(0xC3); a.ld_e_a()
+    a.ld_a_n(5); a.ld_nn_a(0xC0F0)
+    a.call("send_burst")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC011)
+    for ch in "IRABOK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # Sends sync (on 4U, off 2U) and C0F0 bits MSB-first from DE, then LED off.
+    a.label("send_burst")
+    a.ld_a_n(0xC1); a.ldh_to(0x56); delay(96)
+    a.ld_a_n(0xC0); a.ldh_to(0x56); delay(48)
+    a.label("sb_loop")
+    a.ld_a_d(); a.and_n(0x80); a.jr_z("sb_zero")
+    a.ld_a_n(0xC1); a.ldh_to(0x56); delay(48)   # 2U light = bit 1
+    a.ld_a_n(0xC0); a.ldh_to(0x56); delay(48)   # 2U dark, slot 4U
+    a.jr("sb_next")
+    a.label("sb_zero")
+    a.ld_a_n(0xC1); a.ldh_to(0x56); delay(24)   # 1U light = bit 0
+    a.ld_a_n(0xC0); a.ldh_to(0x56); delay(72)   # 3U dark, slot 4U
+    a.label("sb_next")
+    a.sla_e(); a.rl_d()
+    a.ld_a_nn(0xC0F0); a.sub_n(1); a.ld_nn_a(0xC0F0); a.jp_nz("sb_loop")
+    a.ld_a_n(0xC0); a.ldh_to(0x56)
+    a.ret()
+
+    a.label("delay_b")
+    a.dec_b()
+    a.jr_nz("delay_b")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE IRBM", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0xC0,
+                     code=code, code_limit=0x700)
+
+
+def make_ir_burst_slave():
+    """CGB ROM: receives a 16-bit IR burst into C000/C001 and then detects a
+    partner abort in a second burst as a timeout, storing the received bit
+    count in C002 and the timeout flag in C003."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.ld_a_n(0xC0); a.ldh_to(0x56)
+
+    a.call("recv_full")
+    a.ld_a_nn(0xC000); a.cp_n(0xA5); a.jp_nz("fail")
+    a.ld_a_nn(0xC001); a.cp_n(0xC3); a.jp_nz("fail")
+    # Let the first burst fully end, then receive the aborted burst.
+    a.call("wait_dark_to")
+    a.or_a(); a.jp_nz("fail")
+    a.ld_b_n(48)
+    a.label("gap")
+    a.dec_b(); a.jr_nz("gap")
+    a.call("recv_abort")
+    a.ld_a_nn(0xC002); a.cp_n(5); a.jp_nz("fail")
+    a.ld_a_nn(0xC003); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC011)
+    for ch in "IRBSOK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "IRBSNO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # Wait for sync on then off, then sample 16 bits at 1.5U after each rise.
+    a.label("recv_full")
+    a.call("wait_light_to"); a.or_a(); a.jp_nz("fail")
+    a.call("wait_dark_to"); a.or_a(); a.jp_nz("fail")
+    a.xor_a(); a.ld_d_a(); a.ld_e_a()
+    a.ld_a_n(16); a.ld_nn_a(0xC0F0)
+    a.label("rf_loop")
+    a.call("wait_light_to"); a.or_a(); a.jp_nz("fail")
+    a.ld_b_n(36); a.call("delay_b")       # 1.5U after the rising edge
+    a.ldh_from(0x56); a.and_n(0x02); a.jr_nz("rf_zero")
+    a.sla_e(); a.rl_d(); a.inc_e(); a.jr("rf_bit_done")
+    a.label("rf_zero")
+    a.sla_e(); a.rl_d()
+    a.label("rf_bit_done")
+    a.ld_a_nn(0xC0F0); a.sub_n(1); a.ld_nn_a(0xC0F0); a.jp_z("rf_done")
+    a.call("wait_dark_to"); a.or_a(); a.jp_nz("fail")
+    a.jr("rf_loop")
+    a.label("rf_done")
+    a.ld_a_d(); a.ld_nn_a(0xC000)
+    a.ld_a_e(); a.ld_nn_a(0xC001)
+    a.ret()
+
+    # Receive bits until the line stays dark for the timeout; store bit count/flag.
+    a.label("recv_abort")
+    a.call("wait_light_to"); a.or_a(); a.jp_nz("fail")
+    a.call("wait_dark_to"); a.or_a(); a.jp_nz("fail")
+    a.xor_a(); a.ld_e_a()
+    a.label("ra_loop")
+    a.call("wait_light_to")
+    a.or_a(); a.jr_nz("ra_timeout")
+    a.ld_b_n(36); a.call("delay_b")
+    a.inc_e()
+    a.call("wait_dark_to"); a.or_a(); a.jp_nz("fail")
+    a.ld_a_e(); a.cp_n(16); a.jp_z("ra_unexpected")
+    a.jr("ra_loop")
+    a.label("ra_timeout")
+    a.ld_a_e(); a.ld_nn_a(0xC002)
+    a.ld_a_n(1); a.ld_nn_a(0xC003)
+    a.ret()
+    a.label("ra_unexpected")
+    a.ld_a_e(); a.ld_nn_a(0xC002)
+    a.xor_a(); a.ld_nn_a(0xC003)
+    a.ret()
+
+    # Timeout helpers: return A=0 on success, A=1 on timeout.
+    a.label("wait_light_to")
+    a.ld_b_n(255)
+    a.label("wl_loop")
+    a.ldh_from(0x56); a.and_n(0x02); a.jr_z("wl_got")
+    a.dec_b(); a.jr_nz("wl_loop")
+    a.ld_a_n(1); a.ret()
+    a.label("wl_got")
+    a.xor_a(); a.ret()
+
+    a.label("wait_dark_to")
+    a.ld_b_n(255)
+    a.label("wd_loop")
+    a.ldh_from(0x56); a.and_n(0x02); a.jr_nz("wd_got")
+    a.dec_b(); a.jr_nz("wd_loop")
+    a.ld_a_n(1); a.ret()
+    a.label("wd_got")
+    a.xor_a(); a.ret()
+
+    a.label("delay_b")
+    a.dec_b()
+    a.jr_nz("delay_b")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE IRBS", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0xC0,
+                     code=code, code_limit=0x700)
+
+
+def make_mbc6_round27_test():
+    """MBC6 round 27: two flash windows, busy status, write-during-busy
+    timeout bit, ignored 0xF0 during busy, and independent flash pages."""
+    a = Asm()
+
+    def expect(addr, value):
+        a.ld_a_nn(addr); a.cp_n(value); a.jp_nz("fail")
+
+    def select_a(bank):
+        a.ld_a_n(bank); a.ld_nn_a(0x2000)
+
+    def unlock(value):
+        select_a(0x02); a.ld_a_n(0xAA); a.ld_nn_a(0x5555)
+        select_a(0x01); a.ld_a_n(0x55); a.ld_nn_a(0x4AAA)
+        select_a(0x02); a.ld_a_n(value); a.ld_nn_a(0x5555)
+
+    def wait_ready(addr, tag):
+        a.label(tag)
+        a.ld_a_nn(addr); a.and_n(0x80); a.jr_z(tag)
+
+    def program(addr, value, tag):
+        a.ld_hl_nn(addr); a.ld_b_n(128); a.ld_a_n(value)
+        a.label(tag)
+        a.ld_hl_inc_a(); a.dec_b(); a.jr_nz(tag)
+        a.ld_a_n(0x00); a.ld_nn_a(addr + 0x7F)
+
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)  # LCD off
+    a.ld_a_n(0x01); a.ld_nn_a(0x0C00)  # flash enable
+    a.ld_a_n(0x10); a.ld_nn_a(0x2000)  # window A bank 0x10 (sector 1)
+    a.ld_a_n(0x08); a.ld_nn_a(0x2800)  # window A = flash
+    a.ld_a_n(0x11); a.ld_nn_a(0x3000)  # window B bank 0x11
+    a.ld_a_n(0x08); a.ld_nn_a(0x3800)  # window B = flash
+    expect(0x4000, 0xFF)
+    expect(0x6000, 0xFF)
+
+    # Page program through window A.
+    unlock(0xA0)
+    select_a(0x10)
+    a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_z("fail")
+    program(0x4000, 0x55, "pg_a")
+    # The extra write committed the page: status bit 7 is clear while busy.
+    a.ld_a_nn(0x4000); a.and_n(0x80); a.jp_nz("fail")
+    # A write during busy raises the timeout bit (0x10) and is otherwise
+    # ignored; 0xF0 during busy must not leave status mode.
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0x4000); a.and_n(0x90); a.cp_n(0x10); a.jp_nz("fail")
+    wait_ready(0x4000, "wr_a")
+    a.ld_a_nn(0x4000); a.and_n(0x10); a.jp_z("fail")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x4000)
+    expect(0x4000, 0x55)
+    expect(0x407F, 0x55)
+    expect(0x4080, 0xFF)
+
+    # Page program through window B (flash bank 0x11, different offset).
+    unlock(0xA0)
+    program(0x6000, 0xAA, "pg_b")
+    a.ld_a_nn(0x6000); a.and_n(0x80); a.jp_nz("fail")
+    wait_ready(0x6000, "wr_b")
+    a.ld_a_n(0xF0); a.ld_nn_a(0x6000)
+    expect(0x6000, 0xAA)
+    expect(0x607F, 0xAA)
+    select_a(0x10)
+    expect(0x4000, 0x55)
+    expect(0x407F, 0x55)
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC627OK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC627NO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(1048576, title="POLYCORE MBC627", cart_type=0x20,
+                     rom_size_code=0x05, ram_size_code=0x03, cgb_flag=0x00,
+                     code=code, code_limit=0x700)
+
+
+def make_mbc7_round27_test():
+    """MBC7 round 27: 93LC56 write/erase/WRAL/ERAL with DO low during the
+    self-timed busy phase and CS-high polling until ready."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def send_cmd(bits11):
+        de = bits11 << 5
+        a.call("ee_start")
+        a.ld_d_n((de >> 8) & 0xFF); a.ld_e_n(de & 0xFF)
+        a.ld_b_n(11); a.call("ee_send")
+
+    def cs_off():
+        a.xor_a(); a.ld_nn_a(0xA080)
+
+    def expect_do_low():
+        a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+        a.ld_a_nn(0xA080); a.and_n(0x01); a.jp_nz("fail")
+
+    def read_check(addr, word):
+        send_cmd(0x600 | addr)
+        a.xor_a(); a.ld_d_a(); a.ld_e_a()
+        a.ld_b_n(16); a.call("ee_read")
+        cs_off()
+        a.ld_a_d(); a.cp_n((word >> 8) & 0xFF); a.jp_nz("fail")
+        a.ld_a_e(); a.cp_n(word & 0xFF); a.jp_nz("fail")
+
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(0x40); a.ld_nn_a(0x4000)
+    send_cmd(0x4C0)  # EWEN
+    cs_off()
+
+    # WRITE word 3 = 0xBEEF: DO is low during busy and returns high.
+    send_cmd(0x500 | 3)
+    a.ld_d_n(0xBE); a.ld_e_n(0xEF); a.ld_b_n(16); a.call("ee_send")
+    expect_do_low()
+    a.call("ee_wait")
+    cs_off()
+    read_check(3, 0xBEEF)
+
+    # ERASE word 3: busy starts after the 11-bit command.
+    send_cmd(0x700 | 3)
+    expect_do_low()
+    a.call("ee_wait")
+    cs_off()
+    read_check(3, 0xFFFF)
+
+    # WRAL 0x1234 fills all words.
+    send_cmd(0x440)
+    a.ld_d_n(0x12); a.ld_e_n(0x34); a.ld_b_n(16); a.call("ee_send")
+    expect_do_low()
+    a.call("ee_wait")
+    cs_off()
+    read_check(0, 0x1234)
+    read_check(127, 0x1234)
+
+    # ERAL clears all words.
+    send_cmd(0x480)
+    expect_do_low()
+    a.call("ee_wait")
+    cs_off()
+    read_check(0, 0xFFFF)
+    read_check(127, 0xFFFF)
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC7BOK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC7BNO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("ee_wait")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.label("ee_wait_loop")
+    a.ld_a_nn(0xA080); a.and_n(0x01); a.jr_z("ee_wait_loop")
+    a.ret()
+    a.label("ee_start")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080); a.ret()
+    a.label("ee_send")
+    a.ld_a_d(); a.and_n(0x80); a.jr_z("ees_zero")
+    a.ld_a_n(0x82); a.jr("ees_low")
+    a.label("ees_zero")
+    a.ld_a_n(0x80)
+    a.label("ees_low")
+    a.ld_nn_a(0xA080)
+    a.or_n(0x40); a.ld_nn_a(0xA080)
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.sla_e(); a.rl_d()
+    a.dec_b(); a.jr_nz("ee_send")
+    a.ret()
+    a.label("ee_read")
+    a.ld_a_n(0xC0); a.ld_nn_a(0xA080)
+    a.ld_a_nn(0xA080); a.and_n(0x01); a.jr_z("eer_zero")
+    a.sla_e(); a.rl_d(); a.inc_e(); a.jr("eer_clk")
+    a.label("eer_zero")
+    a.sla_e(); a.rl_d()
+    a.label("eer_clk")
+    a.ld_a_n(0x80); a.ld_nn_a(0xA080)
+    a.dec_b(); a.jr_nz("ee_read")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(262144, title="POLYCORE MBC7B", cart_type=0x22,
+                     rom_size_code=0x03, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x900)
+
+
+def make_mmm01_lock27_test():
+    """MMM01 round 27: ROM bank low-mask bits are write-locked before and
+    after mapping (only unprotected bits change)."""
+    footer = 512 * 1024 - 0x8000
+    main = Asm(org=0xC200)
+    main.di()
+    main.ld_sp_nn(0xFFFE)
+    main.ld_a_nn(0x1000); main.cp_n(30); main.jp_nz("fail")
+    main.ld_a_nn(0x5000); main.cp_n(31); main.jp_nz("fail")
+    # Boot configuration: bank low = 4 (bit 2 set), mask 0x0E protects bits
+    # 4..2 (0x1C), RAM high/low and bank high 0.
+    main.ld_a_n(0x04); main.ld_nn_a(0x2000)
+    main.xor_a(); main.ld_nn_a(0x4000)
+    main.ld_a_n(0x38); main.ld_nn_a(0x6000)
+    main.xor_a(); main.ld_nn_a(0x0000)
+    # Attempt to clear protected bit 2 and set bit 1: new stored low = 6.
+    main.ld_a_n(0x02); main.ld_nn_a(0x2000)
+    main.ld_a_n(0x40); main.ld_nn_a(0x0000)  # map
+    main.ld_a_nn(0x1000); main.cp_n(4); main.jp_nz("fail")
+    main.ld_a_nn(0x5000); main.cp_n(6); main.jp_nz("fail")
+    # Mapped writes cannot change the protected bits either: stored low -> 4
+    # (bit 1 clears, bit 2 stays), high window falls back to |1 = 5.
+    main.xor_a(); main.ld_nn_a(0x2000)
+    main.ld_a_nn(0x1000); main.cp_n(4); main.jp_nz("fail")
+    main.ld_a_nn(0x5000); main.cp_n(5); main.jp_nz("fail")
+    main.ld_a_n(0x5A); main.ld_nn_a(0xC010)
+    for ch in "MMM27OK":
+        main.ld_a_n(ord(ch)); main.call("serial_putc")
+    main.jp("done")
+    main.label("fail")
+    main.ld_a_n(0xEE); main.ld_nn_a(0xC010)
+    for ch in "MMM27NO":
+        main.ld_a_n(ord(ch)); main.call("serial_putc")
+    main.label("done")
+    main.jp("done")
+    emit_serial_putc(main)
+    main_code = main.link()
+
+    loader = Asm()
+    loader.di()
+    loader.ld_sp_nn(0xFFFE)
+    loader.ld_hl_nn(0x0800)
+    loader.ld_de_nn(0xC200)
+    loader.ld_bc_nn(len(main_code))
+    loader.label("copy")
+    loader.ld_a_hl_inc()
+    loader.ld_de_a()
+    loader.inc_de()
+    loader.dec_bc()
+    loader.ld_a_b(); loader.or_c(); loader.jr_nz("copy")
+    loader.db(0xC3); loader.dw(0xC200)
+    loader_code = loader.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(32)}
+    return build_rom(512 * 1024, title="POLYCORE MMM27", cart_type=0x0D,
+                     rom_size_code=0x04, ram_size_code=0x03, cgb_flag=0x00,
+                     code=loader_code, code_limit=0x700, markers=markers,
+                     blobs={footer + 0x800: main_code}, header_offset=footer)
+
+
+def make_huc3_round27_test():
+    """HuC3 round 27: RTC command read followed by a two-core IR handshake
+    that observes receiver warm-up, sustained-light fade, and coarse recovery
+    (Start selects the master role)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def mode(v):
+        a.ld_a_n(v); a.ld_nn_a(0x0000)
+
+    def mailbox(v):
+        mode(0x0B)
+        a.ld_a_n(v); a.ld_nn_a(0xA000)
+
+    def execute():
+        mode(0x0D)
+        a.ld_a_n(0xFE); a.ld_nn_a(0xA000)
+
+    def read_result_expect(nibble):
+        mode(0x0C)
+        a.ld_a_nn(0xA000); a.and_n(0x0F); a.cp_n(nibble); a.jp_nz("fail")
+
+    # RTC: latch, read minutes (45 = 0x02D) and days (1).
+    mailbox(0x60); execute()
+    mailbox(0x40); execute()
+    for nibble in (0x0D, 0x02, 0x00):
+        mailbox(0x10); execute(); read_result_expect(nibble)
+    mailbox(0x43); execute()
+    for nibble in (0x01, 0x00, 0x00):
+        mailbox(0x10); execute(); read_result_expect(nibble)
+
+    a.ld_a_n(0x10); a.ldh_to(0x00)
+    a.ldh_from(0x00); a.and_n(0x08); a.jr_z("master")
+
+    # Slave: mode E warm-up must hide the master light at first, then the
+    # receiver fades under sustained light; answer with the own LED.
+    mode(0x0E)
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.jp_nz("fail")
+    a.label("sl_wait_light")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0x01); a.jr_nz("sl_wait_light")
+    a.label("sl_wait_fade")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0x00); a.jr_nz("sl_wait_fade")
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.ld_b_n(200)
+    a.label("sl_hold")
+    a.dec_b(); a.jr_nz("sl_hold")
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.jp("ok")
+
+    # Master: own LED on; wait for the slave's LED, then turn off.
+    a.label("master")
+    mode(0x0E)
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.label("ma_wait_light")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0x01); a.jr_nz("ma_wait_light")
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.label("ma_wait_dark")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0x00); a.jr_nz("ma_wait_dark")
+
+    a.label("ok")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "HUC27OK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "HUC27NO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(65536, title="POLYCORE HUC27", cart_type=0xFE,
+                     rom_size_code=0x01, ram_size_code=0x03, cgb_flag=0x00,
+                     code=code, code_limit=0x780)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -6955,6 +7664,14 @@ def main():
         "apu_round25_test.gb": make_apu_round25_test(),
         "double_speed_round25_test.gb": make_double_speed_round25_test(),
         "apu_round26_test.gb": make_apu_round26_test(),
+        "printer_test.gb": make_printer_test(),
+        "printer_rle_test.gb": make_printer_rle_test(),
+        "ir_burst_master.gb": make_ir_burst_master(),
+        "ir_burst_slave.gb": make_ir_burst_slave(),
+        "mbc6_round27_test.gb": make_mbc6_round27_test(),
+        "mbc7_round27_test.gb": make_mbc7_round27_test(),
+        "mmm01_lock27_test.gb": make_mmm01_lock27_test(),
+        "huc3_round27_test.gb": make_huc3_round27_test(),
     }
     for name, data in roms.items():
         if name in skip:

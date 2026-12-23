@@ -10,6 +10,7 @@
 #include "polycore/gb/gb_bus.hpp"
 #include "polycore/gb/joypad.hpp"
 #include "polycore/gb/ppu.hpp"
+#include "polycore/gb/printer.hpp"
 #include "polycore/gb/serial.hpp"
 #include "polycore/gb/sgb.hpp"
 #include "polycore/gb/state.hpp"
@@ -113,6 +114,11 @@ public:
     const Timer& timer() const { return timer_; }
     Serial& serial() { return serial_; }
     const Serial& serial() const { return serial_; }
+    // Game Boy Printer on the link port (host wiring, like the serial cable).
+    Printer& printer() { return printer_; }
+    const Printer& printer() const { return printer_; }
+    void set_printer_connected(bool connected) { printer_.set_connected(connected); }
+    bool printer_connected() const { return printer_.connected(); }
     Joypad& joypad() { return joypad_; }
     const Joypad& joypad() const { return joypad_; }
 
@@ -234,6 +240,7 @@ private:
     APU apu_;
     Timer timer_;
     Serial serial_;
+    Printer printer_;
     bool serial_cable_delay_explicit_ = false;
     Joypad joypad_;
     Sgb sgb_;
@@ -269,7 +276,7 @@ private:
         uint8_t level = 0;
         uint8_t reserved = 0;
     };
-    static constexpr int kIrMaxEdges = 8;
+    static constexpr int kIrMaxEdges = 32;
     IrEdge ir_inflight_[kIrMaxEdges] = {};
     int ir_inflight_count_ = 0;
     GameBoy* huc3_ir_peer_ = nullptr;
@@ -360,6 +367,8 @@ private:
     void reset_round22_state();
     void serialize_round22(StateIO& s);
     void serialize_round23(StateIO& s);
+    void serialize_round27(StateIO& s);
+    void reset_round27_state();
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,
