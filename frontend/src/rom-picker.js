@@ -6,7 +6,7 @@ import { NES_MAPPER_BY_ID, mapperStatus } from './nes-mappers.js';
 
 export const ROM_GROUPS = Object.freeze(['nes', 'gb', 'sms']);
 export const ROM_FILTERS = Object.freeze(['all', 'favorites', ...ROM_GROUPS]);
-export const ROM_ACCURACY = Object.freeze(['all', 'exact', 'partial', 'approximate']);
+export const ROM_ACCURACY = Object.freeze(['all', 'exact', 'partial', 'undetermined', 'approximate']);
 
 export const GROUP_LABEL_KEYS = Object.freeze({
   nes: 'romPicker.groupNes',
@@ -26,15 +26,19 @@ export const ACCURACY_LABEL_KEYS = Object.freeze({
   all: 'romPicker.accuracyAll',
   exact: 'romPicker.accuracyExact',
   partial: 'romPicker.accuracyPartial',
+  undetermined: 'romPicker.accuracyUndetermined',
   approximate: 'romPicker.accuracyApprox',
 });
 
-// Topic groups for the round-31 showcase ROMs (Save-State, Audio/OPLL, Mapper).
-export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'mapper']);
+// Topic groups for the showcase ROMs (round 31: Save-State, Audio/OPLL, Mapper;
+// round 32: MMC3 IRQ revisions, NES 2.0 timing).
+export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'mapper', 'mmc3', 'timing']);
 export const TOPIC_LABEL_KEYS = Object.freeze({
   savestate: 'romPicker.topicSaveState',
   audio: 'romPicker.topicAudio',
   mapper: 'romPicker.topicMapper',
+  mmc3: 'romPicker.topicMmc3',
+  timing: 'romPicker.topicTiming',
 });
 
 // Extra search words per group, so "gameboy", "gg", "sega" or "mapper" work.
@@ -49,6 +53,8 @@ const TOPIC_TERMS = Object.freeze({
   savestate: 'save-state save state savestate zustand schnappschuss',
   audio: 'audio opll fm vrc7 sound ton',
   mapper: 'mapper banking board',
+  mmc3: 'mmc3 irq revision rev a b c mc-acc prescaler a12 reload lockout scanline',
+  timing: 'timing ntsc pal dendy byte 12 tv system region vblank nmi',
 });
 
 /** Lowercase, strip diacritics and collapse whitespace for tolerant search. */
@@ -86,11 +92,12 @@ export function matchesRom(entry, tokens) {
   return tokens.every((token) => hay.includes(token));
 }
 
-/** Exact / partial / approximate accuracy of one catalog entry. */
+/** Exact / partial / undetermined / approximate accuracy of one catalog entry. */
 export function romAccuracy(entry) {
   if (entry && entry.group === 'nes' && Number.isInteger(entry.mapper)) {
     const status = mapperStatus(NES_MAPPER_BY_ID[entry.mapper]);
     if (status === 'approximate') return 'approximate';
+    if (status === 'undetermined') return 'undetermined';
     if (status === 'partial') return 'partial';
   }
   return 'exact';
@@ -107,7 +114,7 @@ export function groupCounts(catalog) {
 
 /** Total number of ROMs per accuracy bucket plus the overall count. */
 export function accuracyCounts(catalog) {
-  const counts = { all: catalog.length, exact: 0, partial: 0, approximate: 0 };
+  const counts = { all: catalog.length, exact: 0, partial: 0, undetermined: 0, approximate: 0 };
   for (const entry of catalog) counts[romAccuracy(entry)] += 1;
   return counts;
 }

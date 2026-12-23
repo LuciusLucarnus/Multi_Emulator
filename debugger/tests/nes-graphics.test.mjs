@@ -618,6 +618,26 @@ test('nesSystemRows formats mapper name/number, cartridge sizes, mirroring and s
   assert.match(camerica.ROM[2], /battery-backed PRG RAM/);
   assert.equal(camerica.Mirroring[1], 'single-screen high');
   assert.equal(camerica.Sprites[1], '8 px');
+
+  // Round 26: the running MMC3 IRQ revision is shown next to the mapper info.
+  const mmc3Rows = Object.fromEntries(nesSystemRows({
+    mapper: { id: 4, name: 'MMC3A', irqRevision: 'A' },
+    cartridge: {
+      format: 'NES 2.0', submapper: 4, mapperId: 4, mapperName: 'MMC3A',
+      prgRomSize: 131072, chrRomSize: 65536, prgRamSize: 0, chrRamSize: 0,
+      hasChrRam: false, battery: false, fourScreen: false,
+    },
+  }).map((row) => [row[0], row]));
+  assert.equal(rows['IRQ revision'], undefined, 'no revision row without a revision');
+  assert.equal(mmc3Rows['IRQ revision'][1], 'A');
+  assert.match(mmc3Rows['IRQ revision'][2], /old style/);
+  assert.equal(mmc3Rows.Mapper[1], 'MMC3A · #4');
+  const mcAccRows = Object.fromEntries(nesSystemRows({
+    mapper: { id: 4, name: 'MC-ACC', irqRevision: 'MC-ACC' },
+    cartridge: { format: 'NES 2.0', submapper: 3, mapperId: 4, mapperName: 'MC-ACC' },
+  }).map((row) => [row[0], row]));
+  assert.equal(mcAccRows['IRQ revision'][1], 'MC-ACC');
+  assert.match(mcAccRows['IRQ revision'][2], /prescaler/);
 });
 
 test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and IRQ', () => {

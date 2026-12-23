@@ -57,6 +57,13 @@ const NES_ROM_MAPPERS = Object.freeze({
   'polycore-mmc2.nes': 9,
   'polycore-mmc3-4screen.nes': 4,
   'polycore-mmc3.nes': 4,
+  'polycore-mmc3-rev-a.nes': 4,
+  'polycore-mmc3-rev-b.nes': 4,
+  'polycore-mmc3-rev-c.nes': 4,
+  'polycore-mmc3-mcacc.nes': 4,
+  'polycore-timing-ntsc.nes': 0,
+  'polycore-timing-pal.nes': 0,
+  'polycore-timing-dendy.nes': 0,
   'polycore-mmc4.nes': 10,
   'polycore-mmc5.nes': 5,
   'polycore-mmc5a.nes': 5,
@@ -95,7 +102,7 @@ const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
 
 export const ROM_CATALOG = Object.freeze([
-  // ------------------------------------------------------------------ NES (94)
+  // ----------------------------------------------------------------- NES (101)
   nes('polycore-example.nes', 'Beispiel · NROM, bewegte Kugel + Sprite-0-Split', 'Example · NROM, moving ball + sprite 0 split'),
   nes('polycore-demo.nes', 'Demo · NROM-Demospiel', 'Demo · NROM demo game'),
   nes('polycore-round11.nes', 'Runde 11 · OAMADDR-Refresh, Sprite-0, Scroll', 'Round 11 · OAMADDR refresh, sprite 0, scroll'),
@@ -215,6 +222,48 @@ export const ROM_CATALOG = Object.freeze([
       'Mapper 85, Submapper 2 (VRC7a): OPLL-Kern mit sechs FM-Kanälen, Built-in- und Custom-Patches, Feedback, Lautstärke, Key-off/on und $0F-Testregister.',
       'Mapper 85, submapper 2 (VRC7a): OPLL core with six FM channels, built-in and custom patches, feedback, volume, key off/on and the $0F test register.') }),
   nes('polycore-vrc7b.nes', 'Mapper 85 · VRC7b (Submapper 1, stumm)', 'Mapper 85 · VRC7b (submapper 1, silent)'),
+  nes('polycore-mmc3-rev-a.nes',
+    'MMC3-IRQ · Revision A (MMC3A, alter IRQ-Stil)',
+    'MMC3 IRQ · revision A (MMC3A, old-style IRQ)',
+    { topic: 'mmc3', summary: summaryText(
+      'NES 2.0, Submapper 4 (NEC MMC3A): Scanline-IRQ im alten Stil ($C001 OR $F0, Latch 0 löst nur einmal aus), PRG-/CHR-Banking, Mirroring und Puls-Ton.',
+      'NES 2.0, submapper 4 (NEC MMC3A): scanline IRQ in old style ($C001 OR $F0, latch 0 fires only once), PRG/CHR banking, mirroring and pulse tone.') }),
+  nes('polycore-mmc3-rev-b.nes',
+    'MMC3-IRQ · Revision B (MMC3B, neuer IRQ-Stil)',
+    'MMC3 IRQ · revision B (MMC3B, new-style IRQ)',
+    { topic: 'mmc3', summary: summaryText(
+      'NES 2.0, Submapper 0 (Sharp MMC3B): Scanline-IRQ im neuen Stil (wiederholt bei Latch 0), Reload-Lockout, PRG-/CHR-Banking, Puls-Ton.',
+      'NES 2.0, submapper 0 (Sharp MMC3B): scanline IRQ in new style (repeats with latch 0), reload lockout, PRG/CHR banking, pulse tone.') }),
+  nes('polycore-mmc3-rev-c.nes',
+    'MMC3-IRQ · Revision C (MMC3C, festes Mirroring)',
+    'MMC3 IRQ · revision C (MMC3C, hard-wired mirroring)',
+    { topic: 'mmc3', summary: summaryText(
+      'NES 2.0, Submapper 2 (MMC3C): feste Header-Spiegelung, $A000-Writes (auch Bit 3) werden ignoriert, Scanline-IRQ, Banking und Puls-Ton.',
+      'NES 2.0, submapper 2 (MMC3C): fixed header mirroring, $A000 writes (including bit 3) are ignored, scanline IRQ, banking and pulse tone.') }),
+  nes('polycore-mmc3-mcacc.nes',
+    'MMC3-IRQ · MC-ACC (A12-Prescaler, ÷8)',
+    'MMC3 IRQ · MC-ACC (A12 prescaler, ÷8)',
+    { topic: 'mmc3', summary: summaryText(
+      'NES 2.0, Submapper 3 (Acclaim MC-ACC): IRQ auf A12-Fallflanken mit ÷8-Prescaler, $C001 setzt den Prescaler zurück, Banking und Puls-Ton.',
+      'NES 2.0, submapper 3 (Acclaim MC-ACC): IRQ on A12 falling edges with a ÷8 prescaler, $C001 resets the prescaler, banking and pulse tone.') }),
+  nes('polycore-timing-ntsc.nes',
+    'Timing · NTSC (Byte 12 = 0)',
+    'Timing · NTSC (byte 12 = 0)',
+    { topic: 'timing', summary: summaryText(
+      'NES 2.0, Byte 12 = 0: NTSC-Takt (29780,7 CPU-Zyklen/Frame, 262 Zeilen); NMI-Frame-Zähler mit Sample-Speicher $30–$6F.',
+      'NES 2.0, byte 12 = 0: NTSC timing (29780.7 CPU cycles/frame, 262 lines); NMI frame counter with sample buffer $30–$6F.') }),
+  nes('polycore-timing-pal.nes',
+    'Timing · PAL (Byte 12 = 1)',
+    'Timing · PAL (byte 12 = 1)',
+    { topic: 'timing', summary: summaryText(
+      'NES 2.0, Byte 12 = 1: PAL-Takt (33247,5 CPU-Zyklen/Frame, 312 Zeilen, 3,2 PPU-Dots/CPU-Zyklus); NMI-Frame-Zähler mit Sample-Speicher.',
+      'NES 2.0, byte 12 = 1: PAL timing (33247.5 CPU cycles/frame, 312 lines, 3.2 PPU dots/CPU cycle); NMI frame counter with sample buffer.') }),
+  nes('polycore-timing-dendy.nes',
+    'Timing · Dendy (Byte 12 = 3, 35464 Zyklen/Frame)',
+    'Timing · Dendy (byte 12 = 3, 35464 cycles/frame)',
+    { topic: 'timing', summary: summaryText(
+      'NES 2.0, Byte 12 = 3: Dendy-Takt (35464 CPU-Zyklen/Frame, 312 Zeilen, VBlank/NMI erst ab Scanline 291); NMI-Frame-Zähler mit Sample-Speicher.',
+      'NES 2.0, byte 12 = 3: Dendy timing (35464 CPU cycles/frame, 312 lines, VBlank/NMI only from scanline 291); NMI frame counter with sample buffer.') }),
 
   // ------------------------------------------------------------ Game Boy (83)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),

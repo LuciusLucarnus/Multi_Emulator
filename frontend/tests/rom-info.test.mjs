@@ -8,6 +8,9 @@ import {
   formatNesRomSize,
   NES_KNOWN_SUBMMAPPERS,
   NES_MAPPER_NAMES,
+  MMC3_IRQ_REVISIONS,
+  mmc3IrqRevision,
+  timingText,
   inspectGbRom,
   formatGbRomInfo,
   inspectSmsRom,
@@ -349,4 +352,79 @@ test('ROM info formats NES, GB and SMS summaries in German and English', () => {
   assert.match(formatSmsRomInfo(sms, 'en'), /supported/);
   assert.match(formatSmsRomInfo(sms, 'de'), /unterstützt/);
   assert.equal(formatRomInfo(sms, 'de'), formatSmsRomInfo(sms, 'de'));
+});
+
+test('round 26: ROM info shows NES 2.0 byte-12 timing NTSC/PAL/Dendy and the MMC3 IRQ revision', () => {
+  const romBytes = (file) => new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));
+
+  const timingCases = [
+    ['polycore-timing-ntsc.nes', 'ntsc', 0, /Timing: NTSC/],
+    ['polycore-timing-pal.nes', 'pal', 1, /Timing: PAL/],
+    ['polycore-timing-dendy.nes', 'dendy', 3, /Timing: Dendy/],
+  ];
+  for (const [file, timing, byte, pattern] of timingCases) {
+    const info = inspectNesRom(romBytes(file));
+    assert.equal(info.format, 'NES 2.0', file);
+    assert.equal(info.timing, timing, `${file} timing`);
+    assert.equal(info.timingByte, byte, `${file} byte 12`);
+    assert.match(formatNesRomInfo(info, 'de'), pattern, `${file} DE`);
+    assert.match(formatNesRomInfo(info, 'en'), pattern, `${file} EN`);
+  }
+  // Dendy must be shown as Dendy, never as PAL.
+  const dendyInfo = inspectNesRom(romBytes('polycore-timing-dendy.nes'));
+  assert.equal(timingText('dendy', 'de'), 'Dendy');
+  assert.equal(timingText('dendy', 'en'), 'Dendy');
+  assert.doesNotMatch(formatNesRomInfo(dendyInfo, 'en'), /Timing: PAL/);
+  assert.doesNotMatch(formatNesRomInfo(dendyInfo, 'de'), /Timing: PAL/);
+
+  // Multi-region (byte 12 = 2) and unknown/reserved bits (fallback NTSC).
+  const multi = inspectNesRom(makeInesRom({ mapper: 0, nes2: true, tvCode: 2 }));
+  assert.equal(multi.timing, 'multi');
+  assert.match(formatNesRomInfo(multi, 'en'), /Timing: NTSC\/PAL \(multi\)/);
+  assert.match(formatNesRomInfo(multi, 'de'), /Timing: NTSC\/PAL \(Multi\)/);
+  const reserved = inspectNesRom(makeInesRom({ mapper: 0, nes2: true, tvCode: 0x84 }));
+  assert.equal(reserved.timing, 'ntsc');
+  assert.match(formatNesRomInfo(reserved, 'en'), /Timing: NTSC/);
+  // Plain iNES headers have no byte 12 timing or MMC3 revision field.
+  assert.equal(inspectNesRom(makeInesRom({ mapper: 0 })).timing, null);
+  assert.equal(inspectNesRom(makeInesRom({ mapper: 4, prg: new Uint8Array(32768), chr: new Uint8Array(8192) })).irqRevision, null);
+
+  // NES 2.0 mapper 4: submapper 0/2/3/4 select IRQ revision B/C/MC-ACC/A.
+  assert.deepEqual({ ...MMC3_IRQ_REVISIONS }, { 0: 'B', 1: 'B', 2: 'C', 3: 'MC-ACC', 4: 'A', 5: 'B' });
+  assert.equal(mmc3IrqRevision(0), 'B');
+  assert.equal(mmc3IrqRevision(2), 'C');
+  assert.equal(mmc3IrqRevision(3), 'MC-ACC');
+  assert.equal(mmc3IrqRevision(4), 'A');
+  assert.equal(mmc3IrqRevision(9), 'B', 'unknown submapper falls back to the core standard B');
+  const revCases = [
+    ['polycore-mmc3-rev-b.nes', 0, 'B', 'MMC3'],
+    ['polycore-mmc3-rev-c.nes', 2, 'C', 'MMC3C'],
+    ['polycore-mmc3-mcacc.nes', 3, 'MC-ACC', 'MC-ACC'],
+    ['polycore-mmc3-rev-a.nes', 4, 'A', 'MMC3A'],
+  ];
+  for (const [file, submapper, rev, mapperName] of revCases) {
+    const info = inspectNesRom(romBytes(file));
+    assert.equal(info.mapperId, 4, file);
+    assert.equal(info.submapper, submapper, `${file} submapper`);
+    assert.equal(info.mapperName, mapperName, `${file} mapper name`);
+    assert.equal(info.irqRevision, rev, `${file} IRQ revision`);
+    assert.equal(info.unknownSubmapper, false, `${file} known submapper`);
+    assert.equal(info.warning, null, `${file} no warning`);
+    assert.match(formatNesRomInfo(info, 'de'), new RegExp(`MMC3-IRQ-Revision ${rev}`), `${file} DE`);
+    assert.match(formatNesRomInfo(info, 'en'), new RegExp(`MMC3 IRQ revision ${rev}`), `${file} EN`);
+    assert.match(formatNesRomInfo(info, 'de'), new RegExp(`Submapper ${submapper}`), `${file} DE submapper`);
+  }
+  // Real timing ROMs carry mapper 0 and no MMC3 revision; real MMC3 ROMs carry byte-12 NTSC.
+  for (const file of ['polycore-timing-ntsc.nes', 'polycore-timing-dendy.nes']) {
+    assert.equal(inspectNesRom(romBytes(file)).irqRevision, null, file);
+  }
+  for (const file of revCases.map(([name]) => name)) {
+    const info = inspectNesRom(romBytes(file));
+    assert.equal(info.timing, 'ntsc', `${file} byte 12 = 0`);
+    assert.match(formatNesRomInfo(info, 'en'), /Timing: NTSC/, file);
+  }
+  assert.equal(NES_KNOWN_SUBMMAPPERS[4].includes(4), true);
+  assert.equal(nesMapperName(4, 2), 'MMC3C');
+  assert.equal(nesMapperName(4, 3), 'MC-ACC');
+  assert.equal(nesMapperName(4, 4), 'MMC3A');
 });

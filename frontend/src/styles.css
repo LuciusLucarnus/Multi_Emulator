@@ -3542,6 +3542,13 @@ body.is-play-view .perf-overlay {
   color: var(--warn);
 }
 
+.mapper-badge.is-undetermined {
+  border-color: var(--warn);
+  border-style: dashed;
+  background: rgba(255, 180, 84, 0.1);
+  color: var(--warn);
+}
+
 .mapper-badge.is-partial {
   color: var(--text-2);
 }

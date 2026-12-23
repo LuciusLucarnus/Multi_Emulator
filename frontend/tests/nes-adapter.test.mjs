@@ -225,7 +225,7 @@ test('debug snapshot exposes 6502 registers, flags, counters and memory access',
   assert.equal(snap.instructions, 0);
   assert.equal(snap.romSize, rom.length);
   assert.match(snap.romHash, /^[0-9A-F]{8}$/);
-  assert.deepEqual(snap.mapper, { id: 0, name: 'NROM' });
+  assert.deepEqual(snap.mapper, { id: 0, name: 'NROM', irqRevision: null });
   assert.equal(snap.region, 'ntsc');
   assert.equal(snap.memorySize, 0x10000);
   assert.equal(snap.ppu.frame, 0);
@@ -1393,6 +1393,34 @@ test('round 16: NES adapter setPpuMask writes PPUMASK through the core and snaps
   const palRom = makeInesRom({ mapper: 0, region: 'pal' });
   const pal = new NesAdapter({ system: NES, rom: palRom, rewind: false });
   assert.equal(pal.getGraphicsSnapshot().region, 'pal');
+});
+
+test('round 26: NES adapter snapshots expose the MMC3 IRQ revision and Dendy region', () => {
+  const romBytes = (file) => new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));
+  for (const [file, rev] of [
+    ['polycore-mmc3-rev-a.nes', 'A'],
+    ['polycore-mmc3-rev-b.nes', 'B'],
+    ['polycore-mmc3-rev-c.nes', 'C'],
+    ['polycore-mmc3-mcacc.nes', 'MC-ACC'],
+  ]) {
+    const core = new NesAdapter({ system: NES, rom: romBytes(file), rewind: false });
+    assert.equal(core.getDebugSnapshot().mapper.irqRevision, rev, `${file} debug snapshot`);
+    assert.equal(core.getGraphicsSnapshot().mapper.irqRevision, rev, `${file} graphics snapshot`);
+  }
+  // Plain iNES mapper 4 keeps the core fallback (Sharp new-style B).
+  const plain = new NesAdapter({
+    system: NES,
+    rom: makeInesRom({ mapper: 4, prg: new Uint8Array(32768), chr: new Uint8Array(8192) }),
+    rewind: false,
+  });
+  assert.equal(plain.getDebugSnapshot().mapper.irqRevision, 'B');
+  assert.equal(plain.getGraphicsSnapshot().mapper.irqRevision, 'B');
+  // NROM has no MMC3 revision, and byte-12 Dendy is reported as Dendy.
+  const nrom = new NesAdapter({ system: NES, rom: romBytes('polycore-timing-dendy.nes'), rewind: false });
+  assert.equal(nrom.getDebugSnapshot().mapper.irqRevision, null);
+  assert.equal(nrom.getGraphicsSnapshot().mapper.irqRevision, null);
+  assert.equal(nrom.getDebugSnapshot().region, 'dendy');
+  assert.equal(nrom.getGraphicsSnapshot().region, 'dendy');
 });
 
 // ------------------------------------------------------------------ round 17: input recording / replay

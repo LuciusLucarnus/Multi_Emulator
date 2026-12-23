@@ -29,8 +29,16 @@ export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
   232: Object.freeze([0, 1]), // 1 = Aladdin Deck Enhancer
 });
 
+/** MMC3 IRQ revision selected by the NES 2.0 submapper (unknown falls back to B). */
+export const MMC3_IRQ_REVISIONS = Object.freeze({ 0: 'B', 1: 'B', 2: 'C', 3: 'MC-ACC', 4: 'A', 5: 'B' });
+
+/** IRQ revision of mapper 4 for a NES 2.0 submapper (0/1/2/3/4/5 -> B/B/C/MC-ACC/A/B). */
+export function mmc3IrqRevision(submapper = 0) {
+  return MMC3_IRQ_REVISIONS[submapper] ?? 'B';
+}
+
 const MAPPER_SUBNAMES = Object.freeze({
-  4: Object.freeze({ 1: 'MMC6', 5: 'MMC3 + T9552' }),
+  4: Object.freeze({ 1: 'MMC6', 2: 'MMC3C', 3: 'MC-ACC', 4: 'MMC3A', 5: 'MMC3 + T9552' }),
   5: Object.freeze({ 1: 'MMC5A' }),
   21: Object.freeze({ 1: 'VRC4a', 2: 'VRC4c', 3: 'VRC2', 4: 'VRC2' }),
   23: Object.freeze({ 1: 'VRC4f', 2: 'VRC4e', 3: 'VRC2b' }),
@@ -75,12 +83,16 @@ export function inspectNesRom(input) {
   const warning = unknownSubmapper
     ? `Unknown NES 2.0 submapper ${submapper} (mapper ${mapperId})`
     : null;
+  const isNes2 = parsed.format === 'NES 2.0';
   return {
     format: parsed.format,
     mapperId,
     mapperName,
     supported,
     submapper,
+    timing: isNes2 ? parsed.region : null,
+    timingByte: isNes2 ? (parsed.rawHeader?.[12] ?? 0) : null,
+    irqRevision: isNes2 && mapperId === 4 ? mmc3IrqRevision(submapper) : null,
     prgSize: parsed.prgRomSize,
     chrSize: parsed.chrRomSize,
     hasChrRam: parsed.hasChrRam,
@@ -111,14 +123,32 @@ export function formatNesRomInfo(info, lang = 'en') {
   const parts = [
     `Mapper #${info.mapperId} · ${mapperName}`,
     t(l, info.supported ? 'romInfo.supported' : 'romInfo.notSupported'),
+  ];
+  // NES 2.0 header facts first, so the new timing and MMC3 revision stay
+  // visible in the narrow status line before sizes and mirroring.
+  if (info.format === 'NES 2.0' && (info.submapper || info.mapperId === 4)) parts.push(t(l, 'romInfo.submapper', { n: info.submapper }));
+  if (info.irqRevision) parts.push(t(l, 'romInfo.irqRevision', { rev: info.irqRevision }));
+  if (info.timing) parts.push(t(l, 'romInfo.timing', { mode: timingText(info.timing, l) }));
+  parts.push(
     t(l, 'romInfo.mirroring', { mode: mirroringText(info.mirroring, l) }),
     `PRG ${formatNesRomSize(info.prgSize)}`,
     `CHR ${info.hasChrRam ? `${formatNesRomSize(info.chrRamSize)} RAM` : formatNesRomSize(info.chrSize)}`,
-  ];
-  if (info.format === 'NES 2.0' && info.submapper) parts.push(t(l, 'romInfo.submapper', { n: info.submapper }));
+  );
   if (NES_MAPPER_BY_ID[info.mapperId]?.approximate) parts.push(`⚠ ${t(l, 'romInfo.approximateMapper')}`);
+  else if (NES_MAPPER_BY_ID[info.mapperId]?.undetermined) parts.push(`⚠ ${t(l, 'romInfo.undeterminedMapper')}`);
   if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
+}
+
+/** Localized NES 2.0 byte-12 timing label ('ntsc', 'pal', 'multi' or 'dendy'). */
+export function timingText(timing, lang = 'en') {
+  const l = normalizeLanguage(lang);
+  const mode = String(timing ?? '').toLowerCase();
+  if (mode === 'pal') return t(l, 'romInfo.timingPal');
+  if (mode === 'dendy') return t(l, 'romInfo.timingDendy');
+  if (mode === 'multi') return t(l, 'romInfo.timingMulti');
+  if (mode === 'ntsc') return t(l, 'romInfo.timingNtsc');
+  return '—';
 }
 
 /** Localized mirroring label for iNES headers ('vertical', 'horizontal', 'four'). */

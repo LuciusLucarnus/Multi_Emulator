@@ -637,7 +637,7 @@ class App {
   _initRomPicker() {
     const e = this.els;
     this._romPickerState = { query: '', filter: 'all', accuracy: 'all' };
-    this._mapperState = { query: '', approximateOnly: false };
+    this._mapperState = { query: '', filter: 'all' };
     if (e.romPickerBtn && e.romPickerDialog) {
       e.romPickerBtn.setAttribute('aria-expanded', 'false');
       e.romPickerBtn.addEventListener('click', () => this._openRomPicker());
@@ -753,16 +753,16 @@ class App {
         }
       });
       e.mapperChips?.addEventListener('click', (event) => {
-        const chip = event.target.closest('[data-approx]');
+        const chip = event.target.closest('[data-status]');
         if (!chip) return;
-        this._mapperState.approximateOnly = chip.dataset.approx === 'approx';
+        this._mapperState.filter = chip.dataset.status;
         this._renderMapperTable();
-        e.mapperChips.querySelector(`[data-approx="${this._mapperState.approximateOnly ? 'approx' : 'all'}"]`)?.focus();
+        e.mapperChips.querySelector(`[data-status="${this._mapperState.filter}"]`)?.focus();
       });
       e.mapperChips?.addEventListener('keydown', (event) => this._handleChipKeys(event));
       e.mapperReset?.addEventListener('click', () => {
         this._mapperState.query = '';
-        this._mapperState.approximateOnly = false;
+        this._mapperState.filter = 'all';
         this._renderMapperTable();
         e.mapperSearch?.focus();
       });
@@ -881,7 +881,7 @@ class App {
     const e = this.els;
     const dlg = e && e.mapperDialog;
     if (!dlg || dlg.open) return;
-    this._mapperState = { query: '', approximateOnly: false };
+    this._mapperState = { query: '', filter: 'all' };
     this._renderMapperTable();
     dlg.showModal();
     e.mapperSearch?.focus();
@@ -1026,32 +1026,43 @@ class App {
     const state = this._mapperState;
     if (!e || !e.mapperRows || !state) return;
     const lang = this._lang();
-    const result = pickMappers({ query: state.query, approximateOnly: state.approximateOnly });
+    const result = pickMappers({
+      query: state.query,
+      approximateOnly: state.filter === 'approx',
+      undeterminedOnly: state.filter === 'undetermined',
+    });
     if (e.mapperSearch && e.mapperSearch.value !== state.query) e.mapperSearch.value = state.query;
     if (e.mapperSub) {
-      const subKey = result.approximateCount === 1 ? 'mapperTable.subtitleOne' : 'mapperTable.subtitle';
-      e.mapperSub.textContent = t(lang, subKey, { count: result.total, approx: result.approximateCount });
+      e.mapperSub.textContent = t(lang, 'mapperTable.subtitle', {
+        count: result.total,
+        approx: result.approximateCount,
+        undetermined: result.undeterminedCount,
+      });
     }
     if (e.mapperChips) {
       e.mapperChips.textContent = '';
       const chips = [
-        { id: 'all', label: t(lang, 'mapperTable.filterAll'), active: !state.approximateOnly, count: result.total },
-        { id: 'approx', label: t(lang, 'mapperTable.filterApprox'), active: state.approximateOnly, count: result.approximateCount },
+        { id: 'all', label: t(lang, 'mapperTable.filterAll'), active: state.filter === 'all', count: result.total },
+        { id: 'undetermined', label: t(lang, 'mapperTable.filterUndetermined'), active: state.filter === 'undetermined', count: result.undeterminedCount },
+        { id: 'approx', label: t(lang, 'mapperTable.filterApprox'), active: state.filter === 'approx', count: result.approximateCount },
       ];
       for (const chip of chips) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'mapper-filter-chip';
-        btn.dataset.approx = chip.id;
+        btn.dataset.status = chip.id;
         btn.setAttribute('aria-pressed', String(chip.active));
         btn.textContent = `${chip.label} (${chip.count})`;
         e.mapperChips.appendChild(btn);
       }
     }
     if (e.mapperStatus) {
+      const filterLabel = state.filter === 'undetermined'
+        ? t(lang, 'mapperTable.filterUndetermined')
+        : state.filter === 'approx' ? t(lang, 'mapperTable.filterApprox') : t(lang, 'mapperTable.filterAll');
       e.mapperStatus.textContent = result.matches
         ? t(lang, 'mapperTable.status', { matches: result.matches, total: result.total })
-        : t(lang, 'mapperTable.statusNone', { query: state.query || t(lang, 'mapperTable.filterApprox') });
+        : t(lang, 'mapperTable.statusNone', { query: state.query || filterLabel });
     }
     e.mapperRows.textContent = '';
     const rows = document.createDocumentFragment();
@@ -1081,7 +1092,7 @@ class App {
       const statusTd = document.createElement('td');
       const badge = document.createElement('span');
       badge.className = `mapper-badge is-${status}`;
-      const badgeKey = status === 'approximate' ? 'mapperTable.badgeApprox' : status === 'partial' ? 'mapperTable.badgePartial' : 'mapperTable.badgeFull';
+      const badgeKey = status === 'approximate' ? 'mapperTable.badgeApprox' : status === 'undetermined' ? 'mapperTable.badgeUndetermined' : status === 'partial' ? 'mapperTable.badgePartial' : 'mapperTable.badgeFull';
       badge.textContent = t(lang, badgeKey);
       statusTd.appendChild(badge);
       tr.append(idTd, nameTd, boardTd, noteTd, statusTd);

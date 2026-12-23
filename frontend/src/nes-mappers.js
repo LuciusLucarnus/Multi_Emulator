@@ -1,12 +1,14 @@
 // Complete NES mapper table for the searchable mapper dialog and the ROM
-// info line. One row per ID (73 IDs, README round 31) with board, notes and
-// honest limits. `approximate` marks mappers that are only roughly modelled
-// or intentional fallbacks; `limits` lists partial gaps. Pure data + helpers,
-// no DOM, so node:test covers it and node can verify it against the core.
+// info line. One row per ID (73 IDs, README round 32) with board, notes and
+// honest limits. `approximate` marks mappers that are only roughly modelled;
+// `undetermined` marks mapper 247 (not determinable, documented fallback only,
+// matching the NES core's 0 approximate mappers); `limits` lists partial gaps.
+// Pure data + helpers, no DOM, so node:test covers it and node can verify it
+// against the core.
 
 const B = (de, en) => Object.freeze({ de, en });
 
-function mapper(id, name, board, note, { approximate = false, limits = null } = {}) {
+function mapper(id, name, board, note, { approximate = false, undetermined = false, limits = null } = {}) {
   const text = (value) => (typeof value === 'string' ? B(value, value) : value);
   return Object.freeze({
     id,
@@ -14,6 +16,7 @@ function mapper(id, name, board, note, { approximate = false, limits = null } = 
     board: text(board),
     note: text(note),
     approximate,
+    undetermined,
     limits: limits ? text(limits) : null,
   });
 }
@@ -39,10 +42,10 @@ export const NES_MAPPER_TABLE = Object.freeze([
     { limits: B('Keine Bus-Conflicts, kein PRG-Bankwechsel.',
       'No bus conflicts, no PRG banking.') }),
   mapper(4, 'MMC3', 'MMC3 / MMC6',
-    B('PRG-/CHR-Banking, Mirroring, Scanline-IRQ, PRG-RAM inkl. Protect ($A001, NES 2.0), NES-2.0-Submapper 0–5 inkl. T9552 (Submapper 5, $02-Ordnung) und MC-ACC-Prescaler, 4-Screen über $A000 Bit 3; MMC6 mit eigenem PRG-RAM-Schema als Submapper 1.',
-      'PRG/CHR banking, mirroring, scanline IRQ, PRG RAM incl. protect ($A001, NES 2.0), NES 2.0 submappers 0–5 incl. T9552 (submapper 5, $02 order) and MC-ACC prescaler, 4-screen via $A000 bit 3; MMC6 with its own PRG RAM scheme as submapper 1.'),
-    { limits: B('PRG-RAM-Protect ($A001) und MMC6-PRG-RAM nur bei NES 2.0 (Submapper 1); bei iNES 1.0 bleibt PRG-RAM immer aktiv/beschreibbar und MMC6 wird nicht per CRC erkannt. A12-Filter ohne Secondary-OAM-/CPU-Zyklus-Genauigkeit (Sharp/NEC/MMC6 takten pro Flanke, MC-ACC nutzt den 8-Flanken-Prescaler); 4-Screen nutzt den 4-KiB-PPU-VRAM.',
-      'PRG RAM protect ($A001) and MMC6 PRG RAM only with NES 2.0 (submapper 1); plain iNES 1.0 keeps PRG RAM always enabled/writable and MMC6 is not detected by CRC. A12 filter has no secondary-OAM/CPU-cycle accuracy (Sharp/NEC/MMC6 clock per edge, MC-ACC uses the 8-falling-edge prescaler); 4-screen uses the 4 KiB PPU VRAM.') }),
+    B('PRG-/CHR-Banking, Mirroring, Scanline-IRQ mit Revisionen A/B/C/MC-ACC über NES-2.0-Submapper (0 = MMC3B, 1 = MMC6, 2 = MMC3C, 3 = MC-ACC, 4 = NEC MMC3A, 5 = T9552), A12-Filter (drei M2-Low-Flanken) und Reload-Lockout, PRG-RAM inkl. Protect ($A001, NES 2.0), T9552 ($02-Ordnung), 4-Screen über $A000 Bit 3.',
+      'PRG/CHR banking, mirroring, scanline IRQ with revisions A/B/C/MC-ACC via NES 2.0 submapper (0 = MMC3B, 1 = MMC6, 2 = MMC3C, 3 = MC-ACC, 4 = NEC MMC3A, 5 = T9552), A12 filter (three M2-low samples) and reload lockout, PRG RAM incl. protect ($A001, NES 2.0), T9552 ($02 order), 4-screen via $A000 bit 3.'),
+    { limits: B('PRG-RAM-Protect ($A001) und MMC6-PRG-RAM nur bei NES 2.0 (Submapper 1); bei iNES 1.0 bleibt PRG-RAM immer aktiv/beschreibbar und MMC6 wird nicht per CRC erkannt. Der A12-Filter zählt drei CPU-M2-Low-Abtastungen vor einer steigenden A12-Flanke (Sharp/NEC/MMC6), MC-ACC nutzt den ÷8-Fallflanken-Prescaler; Secondary-OAM-/CPU-Zyklus-genaue A12-Taktung ist nicht modelliert; 4-Screen nutzt den 4-KiB-PPU-VRAM.',
+      'PRG RAM protect ($A001) and MMC6 PRG RAM only with NES 2.0 (submapper 1); plain iNES 1.0 keeps PRG RAM always enabled/writable and MMC6 is not detected by CRC. The A12 filter counts three CPU M2-low samples before a rising A12 edge (Sharp/NEC/MMC6), MC-ACC uses the ÷8 falling-edge prescaler; secondary-OAM/CPU-cycle-accurate A12 clocking is not modelled; 4-screen uses the 4 KiB PPU VRAM.') }),
   mapper(5, 'MMC5', 'MMC5 / MMC5A',
     B('PRG-/CHR-Banking, ExRAM inkl. Extended Attributes, Vertical Split, Multiplier, Scanline-IRQ, Pulse/PCM; NES-2.0-Submapper 0/1.',
       'PRG/CHR banking, ExRAM incl. extended attributes, vertical split, multiplier, scanline IRQ, pulse/PCM; NES 2.0 submappers 0/1.'),
@@ -276,13 +279,13 @@ export const NES_MAPPER_TABLE = Object.freeze([
   mapper(246, 'C&E G0151-1', 'C&E G0151-1 (Fengshenbang)',
     B('Vier 8-KiB-PRG- und vier 2-KiB-CHR-Fenster, 2 KiB PRG-RAM bei $6800, Reset-Vektor-Bereich erzwingt PRG-A17; kein IRQ.',
       'Four 8 KiB PRG and four 2 KiB CHR windows, 2 KiB PRG RAM at $6800, reset-vector range forces PRG A17; no IRQ.')),
-  mapper(247, 'Multicart (undocumented 247)', B('einfache Multicart-Steuerung (undokumentiert)', 'simple multicart control (undocumented)'),
-    B('PolyCore-Fallback: Low-Nibble = 32-KiB-PRG-Bank, High-Nibble = 8-KiB-CHR-Bank, 8 KiB PRG-RAM, festes Mirroring.',
-      'PolyCore fallback: low nibble = 32 KiB PRG bank, high nibble = 8 KiB CHR bank, 8 KiB PRG RAM, fixed mirroring.'),
+  mapper(247, 'Multicart (undocumented 247)', B('nicht bestimmbar / Fallback (undokumentiert)', 'not determinable / fallback (undocumented)'),
+    B('PolyCore-Fallback, keine Aussage über echte Mapper-247-ROMs: Low-Nibble = 32-KiB-PRG-Bank, High-Nibble = 8-KiB-CHR-Bank, 8 KiB PRG-RAM, festes Mirroring, kein IRQ.',
+      'PolyCore fallback, not a claim about real mapper 247 ROMs: low nibble = 32 KiB PRG bank, high nibble = 8 KiB CHR bank, 8 KiB PRG RAM, fixed mirroring, no IRQ.'),
     {
-      approximate: true,
-      limits: B('Kein dokumentiertes Originalboard: NESdev führt keine Mapper-247-Seite, MAME markiert die Nummer als unbenutzt, auch fileformats.org dokumentiert sie nicht; der PolyCore-Fallback (Low-Nibble 32-KiB-PRG, High-Nibble 8-KiB-CHR, 8 KiB PRG-RAM) bleibt bewusst Näherung.',
-        'No documented original board: NESdev has no mapper 247 page, MAME marks the number unused and fileformats.org does not document it either; the PolyCore fallback (low nibble 32 KiB PRG, high nibble 8 KiB CHR, 8 KiB PRG RAM) remains deliberately approximate.'),
+      undetermined: true,
+      limits: B('Nicht bestimmbar: NESdev hat keine Mapper-247-Seite und keinen NES-2.0-Submapper-Eintrag, FCEUX hat die Registrierung auskommentiert, Mesen/MesenCE hat keinen Mapper-247-Code, MAME markiert die Nummer als unbenutzt; keine öffentliche Schaltung, kein Boardname, keine Bankregister-Definition. Der deterministische Fallback (Low-Nibble 32-KiB-PRG, High-Nibble 8-KiB-CHR, 8 KiB PRG-RAM) bleibt bewusst ohne Originalanspruch.',
+        'Not determinable: NESdev has no mapper 247 page and no NES 2.0 submapper entry, FCEUX has the registration commented out, Mesen/MesenCE has no mapper 247 code, MAME marks the number unused; no public schematic, board name or bank register definition. The deterministic fallback (low nibble 32 KiB PRG, high nibble 8 KiB CHR, 8 KiB PRG RAM) deliberately makes no claim about original hardware.'),
     }),
   mapper(248, 'Kasheng SFC (mapper 248 alias)', B('Kǎshèng SFC (falsche 115-Zuordnung)', 'Kǎshèng SFC (misassigned 115)'),
     B('Vollständiger Alias von Mapper 115: MMC3-Klon, $6000/$6001-Outer-Register, $6002-Lotpads, kein PRG-RAM.',
@@ -327,15 +330,19 @@ export function mapperText(value, lang = 'de') {
   return value[l] ?? value.de ?? value.en ?? '';
 }
 
-/** Status bucket for the mapper table: approximate, partial (limits) or full. */
+/** Status bucket for the mapper table: approximate, undetermined (fallback), partial (limits) or full. */
 export function mapperStatus(entry) {
   if (!entry) return 'full';
   if (entry.approximate) return 'approximate';
+  if (entry.undetermined) return 'undetermined';
   return entry.limits ? 'partial' : 'full';
 }
 
-/** Number of mappers flagged as only roughly modelled (1: mapper 247). */
+/** Number of mappers flagged as only roughly modelled (0: honest after round 32). */
 export const APPROXIMATE_MAPPER_COUNT = NES_MAPPER_TABLE.filter((row) => row.approximate).length;
+
+/** Number of mappers without a determinable original board (1: mapper 247 fallback). */
+export const UNDETERMINED_MAPPER_COUNT = NES_MAPPER_TABLE.filter((row) => row.undetermined).length;
 
 function normalize(value) {
   return String(value ?? '')
@@ -359,6 +366,7 @@ export function mapperHaystack(entry) {
     mapperText(entry.limits, 'en'),
   ];
   if (entry.approximate) parts.push('grob nachgebildet angenähert fallback approximate approximated roughly modelled');
+  if (entry.undetermined) parts.push('nicht bestimmbar nicht ermittelbar fallback undetermined not determinable undocumented');
   if (entry.limits) parts.push('lücken partial limits');
   return normalize(parts.join(' '));
 }
@@ -368,10 +376,11 @@ export function mapperTokens(query) {
 }
 
 /** Filter the 73-row mapper table by free-text query and optional badge filter. */
-export function pickMappers({ query = '', approximateOnly = false } = {}) {
+export function pickMappers({ query = '', approximateOnly = false, undeterminedOnly = false } = {}) {
   const tokens = mapperTokens(query);
   const entries = NES_MAPPER_TABLE.filter((entry) => {
     if (approximateOnly && !entry.approximate) return false;
+    if (undeterminedOnly && !entry.undetermined) return false;
     if (!tokens.length) return true;
     const hay = mapperHaystack(entry);
     return tokens.every((token) => hay.includes(token));
@@ -380,9 +389,11 @@ export function pickMappers({ query = '', approximateOnly = false } = {}) {
     query: String(query ?? '').trim(),
     tokens,
     approximateOnly,
+    undeterminedOnly,
     total: NES_MAPPER_TABLE.length,
     matches: entries.length,
     approximateCount: APPROXIMATE_MAPPER_COUNT,
+    undeterminedCount: UNDETERMINED_MAPPER_COUNT,
     entries,
   };
 }

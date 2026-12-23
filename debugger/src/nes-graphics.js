@@ -487,8 +487,14 @@ export function nesSystemRows(gfx) {
   }
   const chrText = hasChrRam ? `CHR RAM ${kib(chrRamSize)}` : `CHR ROM ${kib(chrSize)}`;
   const mapperDesc = `iNES mapper ${idText}${submapper ? ` · submapper ${submapper}` : ''} · ${format}${cart.fourScreen ? ' · four-screen header' : ''}`;
+  const irqRevision = typeof mapper.irqRevision === 'string' && mapper.irqRevision ? mapper.irqRevision : null;
   return [
     ['Mapper', `${name} · #${idText}`, mapperDesc],
+    ...(irqRevision ? [[
+      'IRQ revision',
+      irqRevision,
+      `IRQ revision ${irqRevision} of the running MMC3 (NES 2.0 submapper) · A = old style (NEC MMC3A), B = Sharp new style, C = hard-wired mirroring, MC-ACC = A12 falling-edge prescaler`,
+    ]] : []),
     ['ROM', `${kib(prgSize)} PRG · ${chrText}`, `${format} cartridge${cart.battery ? ' · battery-backed PRG RAM' : ''}`],
     ['PRG RAM', kib(prgRamSize), `Cartridge work RAM at $6000-$7FFF (${prgRamSize} bytes)`],
     ['Mirroring', mirroring, `Nametable arrangement at $2000-$2FFF · PPU ctrl $${hex2(gfx.ctrl ?? 0)} · mask $${hex2(gfx.mask ?? 0)}`],

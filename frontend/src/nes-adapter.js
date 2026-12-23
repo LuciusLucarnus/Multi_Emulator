@@ -1023,7 +1023,11 @@ export class NesAdapter {
       romSize: this.romBytes.length,
       romHash: this.romHash,
       memorySize: NES_ADAPTER_MEMORY_SIZE,
-      mapper: { id: sys.cartridge.mapperId, name: sys.mapper.name },
+      mapper: {
+        id: sys.cartridge.mapperId,
+        name: sys.mapper.name,
+        irqRevision: typeof sys.mapper.irqRevision === 'string' ? sys.mapper.irqRevision : null,
+      },
       region: sys.region,
       ppu: {
         scanline: ppu.scanline,
@@ -1084,7 +1088,11 @@ export class NesAdapter {
       scrollY: (((ppu.t >> 5) & 0x1f) << 3) | ((ppu.t >> 12) & 7),
       scrollNtX: (ppu.t >> 10) & 1,
       scrollNtY: (ppu.t >> 11) & 1,
-      mapper: { id: mapperId, name: mapperName },
+      mapper: {
+        id: mapperId,
+        name: mapperName,
+        irqRevision: typeof mapper.irqRevision === 'string' ? mapper.irqRevision : null,
+      },
       cartridge: cart ? {
         format: cart.format || 'iNES',
         submapper: cart.submapper ?? 0,

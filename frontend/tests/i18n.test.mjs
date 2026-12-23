@@ -133,7 +133,7 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 184 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 191 ROMs'), 'picker fallback count is current');
   assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
 });
 
@@ -176,6 +176,44 @@ test('round 25 UI: save-state versions, NES v1 hint and picker topic keys exist 
   );
 });
 
+test('round 26 UI: timing, MMC3 revision, undetermined mapper and new picker topics exist in DE and EN', () => {
+  for (const key of [
+    'romPicker.topicMmc3',
+    'romPicker.topicTiming',
+    'romPicker.accuracyUndetermined',
+    'romInfo.timing',
+    'romInfo.timingNtsc',
+    'romInfo.timingPal',
+    'romInfo.timingDendy',
+    'romInfo.timingMulti',
+    'romInfo.irqRevision',
+    'romInfo.undeterminedMapper',
+    'mapperTable.filterUndetermined',
+    'mapperTable.badgeUndetermined',
+  ]) {
+    assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
+  }
+  assert.equal(t('de', 'romPicker.topicMmc3'), 'MMC3-IRQ');
+  assert.equal(t('en', 'romPicker.topicMmc3'), 'MMC3 IRQ');
+  assert.equal(t('de', 'romPicker.topicTiming'), 'Timing');
+  assert.equal(t('de', 'romPicker.accuracyUndetermined'), 'Nicht bestimmbar');
+  assert.equal(t('en', 'romPicker.accuracyUndetermined'), 'Not determinable');
+  assert.equal(t('de', 'romInfo.timing', { mode: 'Dendy' }), 'Timing: Dendy');
+  assert.equal(t('en', 'romInfo.timing', { mode: 'Dendy' }), 'Timing: Dendy');
+  assert.equal(t('de', 'romInfo.irqRevision', { rev: 'MC-ACC' }), 'MMC3-IRQ-Revision MC-ACC');
+  assert.equal(t('en', 'romInfo.irqRevision', { rev: 'A' }), 'MMC3 IRQ revision A');
+  assert.equal(t('de', 'romInfo.undeterminedMapper'), 'nicht bestimmbar (Fallback)');
+  assert.equal(t('en', 'romInfo.undeterminedMapper'), 'not determinable (fallback)');
+  assert.equal(t('de', 'mapperTable.badgeUndetermined'), 'Nicht bestimmbar (Fallback)');
+  assert.equal(t('en', 'mapperTable.filterUndetermined'), 'Not determinable');
+  const subtitle = t('de', 'mapperTable.subtitle', { count: 73, approx: 0, undetermined: 1 });
+  assert.match(subtitle, /73 Mapper-IDs/);
+  assert.match(subtitle, /Grob nachgebildet: 0/);
+  assert.match(subtitle, /Nicht bestimmbar \(Fallback\): 1/);
+  assert.match(t('en', 'mapperTable.subtitle', { count: 73, approx: 0, undetermined: 1 }), /Approximate: 0\. Not determinable \(fallback\): 1/);
+  assert.equal(STRINGS.de['mapperTable.subtitleOne'], undefined, 'singular subtitle removed (always 0 approximate)');
+});
+
 test('round 24 UI: accuracy chips, favourites markup and DE/EN texts are present', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('id="rom-picker-accuracy"'), 'accuracy chip group present');
@@ -185,6 +223,7 @@ test('round 24 UI: accuracy chips, favourites markup and DE/EN texts are present
     'romPicker.accuracyAll',
     'romPicker.accuracyExact',
     'romPicker.accuracyPartial',
+    'romPicker.accuracyUndetermined',
     'romPicker.accuracyApprox',
     'romPicker.filterFavorites',
     'romPicker.favoriteAdd',
