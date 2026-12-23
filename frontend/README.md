@@ -91,7 +91,7 @@ audio incl. PCM12/PCM34 and Audio output rows, system/ROM-info plus save-state
 version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
 NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
-Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Browser behaviour (canvas, input, debugger, system switching) is checked with a
+Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Round 19 adds the rumble helpers (`haptics.js`: `RumbleController`, `supportsGamepadRumble`, `isMobileVibrator`, `RUMBLE_TIMING`) wired to the GB core's `_gb_rumble_events`/`_gb_rumble_active` via `GbAdapter.getRumbleInfo()`, the language catalogue (`i18n.js`: `t`, `formatSlotDate`, `shortcutHelpRows`, `normalizeLanguage`), the bench-style `percentile()`/P95 frame time and over-budget hint in `perf.js`, `InputManager.rawGamepads()`, and the `language`/`rumbleEnabled` settings. Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
@@ -138,22 +138,49 @@ headless browser; see "Verified" below.
   stored per system (`padMaps.nes` and `padMaps.gb`; GBC uses `gb`, other
   systems fall back to the old global `padMap`, and old settings with only
   `padMap` migrate both), so NES and Game Boy can use different buttons.
-  Large on-screen touch buttons for
+  Round 19 adds rumble: the GB core's real motor-output changes
+  (`_gb_rumble_events` counter plus `_gb_rumble_active`, polled through
+  `GbAdapter.getRumbleInfo()`) drive the Gamepad API vibration actuator
+  (`playEffect('dual-rumble', …)` on supported controllers) and a short
+  `navigator.vibrate(120)` pulse on phones. `haptics.js` only fires when the
+  event counter changes (never per frame); a two-event jump ending inactive
+  becomes a short pulse. The **Rumble (Vibration)** switch in the Controls
+  dialog (`rumbleEnabled` setting, default on) stops feedback at once and
+  persists. Large on-screen touch buttons for
   D-pad, A/B and Select/Start use multi-touch pointer capture; in landscape they
   sit as overlays left and right of the picture. Fullscreen button enters a
   play view (`requestFullscreen` + landscape orientation lock, CSS fallback for
   browsers without element fullscreen) with Pause/Reset/Exit and Escape exit.
   `?rom=<test-rom>` in the URL loads a built-in test ROM on start.
-- **Performance overlay** round 18: the **Leistung** switch in the Controls
+- **Performance overlay** round 18/19: the **Leistung** switch in the Controls
   dialog (`perfOverlay` setting, default off) and the **Leistung** button in
   the play-view toolbar toggle `#perf-overlay` over the stage. It shows live
-  FPS, frame time in ms (mean main-loop frame work over a 0.5 s window) and
-  the rewind buffer memory need of the running core in MB with
-  frames/capacity (`NesAdapter.getRewindMemoryBytes()` via `perf.js`:
-  per-snapshot cache, shared ArrayBuffers counted once, 8 ms budget; systems
-  without rewind show `—`). Values turn green when on target, amber when slow
-  and grey while idle or paused. On short landscape screens the HUD becomes
+  FPS, frame time in ms (mean main-loop frame work over a 0.5 s window), the
+  95th-percentile frame time (P95 over the last 300 frame samples, same
+  nearest-rank definition as `scripts/bench.js`) and the rewind buffer memory
+  need of the running core in MB with frames/capacity
+  (`NesAdapter.getRewindMemoryBytes()` via `perf.js`: per-snapshot cache,
+  shared ArrayBuffers counted once, 8 ms budget; systems without rewind show
+  `—`). When the average or P95 frame time is above the smooth-play budget
+  (`1000 / target FPS`), a hint appears (`Über Budget (16,74 ms)` / `Over
+  budget (16.74 ms)`) and the overlay switches to the amber `slow` level,
+  making stutters visible even when FPS still looks fine. Values turn green
+  when on target, amber when slow and grey while idle or paused; the overlay
+  texts follow the language switch. On short landscape screens the HUD becomes
   compact and is centred above the canvas, clear of the touch controls.
+- **Language and shortcut help** round 19: a small **DE / EN** switch in the
+  transport bar (`language` setting, default `de`, persisted) switches the
+  UI texts added in round 19 and the save-state shelf: German shows
+  `Spielstände`, `Überschreiben`, `Leer`, `Laden`/`Speichern` and German
+  dates (`22. Dez., 19:51`), English restores the legacy labels `Save states`,
+  `Overwrite`, `Empty`, `Load`/`Save` and US dates (`Dec 22, 07:51 PM`). The
+  **Hilfe** button (`?`) in the transport bar opens a short shortcut dialog
+  (`#help-dialog`) listing `F5` Zustand speichern, `F8` Zustand laden,
+  `Backspace` Zurückspulen (hold) and `P` Pause/Weiter with the active slot
+  note; `?` toggles it, `Esc` or **Schließen** closes it. All shortcuts are
+  ignored while typing in an input, during key capture or while a dialog is
+  open. All new controls (help, DE/EN, dialog buttons, rumble/perf switches)
+  are at least 44 px and keep the 3 px accent focus ring.
 - **Console options** in the Controls dialog: PAL/NTSC, SMS1 quirks, GG
   ghosting with strength slider, 3D glasses, lightgun X/Y, GB SGB mode
   (default on, toggles live) and GBC colour correction (default off). They are saved in settings, passed to main and
@@ -176,9 +203,10 @@ headless browser; see "Verified" below.
   `parsePgb5Graphics` (`apuLayout: 'round12'`) and migrated by
   `migrateGbV5StateBlob` before the checksum is verified; MBC6 blobs with the
   1 MiB flash tail are recognised automatically, and current round-13 v5
-  blobs still load unchanged. The shelf hint names
-  `Save states v5` (GB/GBC) or `Save states v3` (SMS/GG) via
-  `saveStateVersionLabel()`; old GB slots are no longer marked incompatible.
+  blobs still load unchanged. `saveStateVersionLabel()` returns
+  `Save states v5` (GB/GBC) or `Save states v3` (SMS/GG); the shelf hint shows
+  the localized prefix (`Spielstände v5` in German, the default, or
+  `Save states v5` in English); old GB slots are no longer marked incompatible.
   Rejected Game Boy loads use the same shelf banner as NES (round 18):
   `Zustand abgelehnt`, a German reason (`Falsche Version: gefunden X,
   erwartet Y.`, `Der Zustand gehört zu einem anderen ROM.`, `Der Zustand
@@ -427,16 +455,20 @@ headless browser; see "Verified" below.
 | Key | Action |
 | --- | --- |
 | `P` | Pause / resume |
+| `Backspace` (hold) | Rewind |
 | `.` | Step one frame |
 | `F2` | Reset console |
 | `F10` | Step one instruction |
 | `` ` `` | Toggle debugger |
 | `M` | Mute / unmute |
 | `F5` / `F8` | Save / load the active save slot |
+| `?` | Open / close the shortcut help dialog |
 | `Ctrl+O` / `Cmd+O` | Open ROM file picker |
 
-Shortcuts are ignored while typing in an input, while a dialog is open, or
-during key capture. In the Controls dialog: click a binding, press a key or
+Shortcuts are ignored while typing in an input or text field, while a dialog
+is open, or during key capture. The **Hilfe** button (`?`) in the transport
+bar opens the short shortcut help dialog with save, load, rewind and pause in
+the active language. In the Controls dialog: click a binding, press a key or
 gamepad button, `Esc` cancels.
 
 ## Layout
@@ -465,7 +497,9 @@ frontend/
     demo-rom.js         two-pass assembler + built-in demo ROM
     input.js            button bits, key/pad maps, remapping, InputManager
     gamepad.js          German gamepad status/list/monitor texts, per-system pad maps
-    perf.js             FPS/frame-time/rewind texts, cached rewind memory estimate
+    haptics.js          RumbleController: GB rumble events -> gamepad vibration / phone vibration
+    i18n.js             German/English texts, slot date format, shortcut help rows
+    perf.js             FPS/frame-time/P95/rewind texts, budget hint, percentile, rewind memory estimate
     display.js          aspect ratio + pixel-crisp canvas sizing helpers
     save-states.js      localStorage save slots
     settings.js         persisted settings
@@ -501,6 +535,80 @@ debugger/
 
 ## Verified
 
+- Round 19: `npm test --prefix frontend`: 300 tests, all passing (Node 24, no
+  packages; 14 new: `haptics.test.mjs` 6, `i18n.test.mjs` 4,
+  `perf.test.mjs` +2 for `percentile()` and P95/over-budget texts,
+  `gb-adapter.test.mjs` +1 for real rumble transitions of `rumble_test.gb`,
+  and `helpers.test.mjs` +1 for `language`/`rumbleEnabled` settings). Root
+  `npm test`: 958 tests, all passing (includes the merged NES/GB rounds;
+  `systems/nes/` and `systems/gb/` were not changed in this round, only read
+  and bound). Browser checks with headless Chromium (desktop 1280×800, mobile
+  portrait 390×844, landscape 844×390 and 568×320; screenshots
+  `out/round19-*.png`):
+  - **Rumble (GB core -> controller / phone)**: `rumble_test.gb` produced the
+    core events 1–4 on frames 1, 5, 6, 7 (ON/OFF/ON/OFF) and stayed at event
+    4 and motor OFF for the remaining 293 frames. With a fake
+    `Xbox Wireless Controller (STANDARD GAMEPAD)` exposing
+    `vibrationActuator.playEffect/reset`, the app made exactly 4 actuator
+    calls (`playEffect('dual-rumble', { duration: 800, strongMagnitude:
+    0.85, weakMagnitude: 0.45 })`, `reset`, `playEffect`, `reset`) and no
+    further call over the next ~60–116 steady frames (not every frame).
+    Unchecking **Rumble (Vibration) einschalten** (label 193×44) saved
+    `rumbleEnabled: false` and a reloaded `rumble_test.gb` produced 0 calls;
+    re-enabling produced 4 new calls. With `maxTouchPoints: 5` and no pad,
+    `navigator.vibrate` received `[120, 0, 120, 0]` and `lastOutput` was
+    `mobile` (`out/round19-desktop-rumble.png`,
+    `out/round19-mobile-390x844-steuerung-rumble.png`).
+  - **Performance P95 and budget hint**: on `dmg_basic.gb` the overlay showed
+    `FPS 60,0`, `Frame-Zeit 2,05 ms`, `Frame-Zeit P95 2,90 ms`, level `ok`,
+    hint hidden. With CDP CPU throttling 20× it showed `FPS 18,0`, `Frame-Zeit
+    43,70 ms`, `Frame-Zeit P95 46,30 ms` and the visible hint `Über Budget
+    (16,74 ms)` (title `Die Frame-Zeit liegt über dem Budget für flüssiges
+    Spielen von 16,74 ms.`), level `slow`; a throttled NES run showed `Frame-Zeit
+    P95 132,00 ms` + `Über Budget (16,64 ms)` and the compact HUD at 568×320 /
+    844×390 was 175×84 px with no overlap with any touch button. While paused
+    the P95 shows `—` and the hint hides (level `idle`); in English the
+    overlay reads `Performance`, `Frame time P95`, `Over budget (16.67 ms)`
+    (`out/round19-desktop-leistung-p95.png`,
+    `out/round19-mobile-568x320-leistung.png`, `out/round19-mobile-844x390.png`).
+    `percentile()` uses the bench's nearest-rank rule (100 samples -> 95,
+    20 samples -> 19).
+  - **Language DE/EN**: fresh settings are German (`<html lang="de">`).
+    German shelf: `Spielstände`, `Laden`/`Speichern`, `Leer`, `Noch kein
+    Spielstand`, date `22. Dez., 19:51`; switching to **EN** persisted
+    `language: "en"` and showed `Save states`, `Load`/`Save`, `Empty`, `No
+    save state yet`, date `Dec 22, 07:51 PM`, plus English help/perf/rumble
+    labels; a rejected NES slot showed `Overwrite` in English and
+    `Überschreiben` in German with meta `rejected: …` / `abgelehnt: …`.
+    After a page reload the language was still English and the shelf button
+    read `Save states` (`out/round19-desktop-spielstaende-de.png`,
+    `out/round19-desktop-spielstaende-en.png`).
+  - **Shortcuts and help dialog**: the `?` button (44×44; desktop icon-only at
+    1280, label `Hilfe` above 1400) and `#lang-switch` (`DE`/`EN`, each
+    44×44) sit in the transport bar. The help dialog lists `F5` Zustand
+    speichern, `F8` Zustand laden, `Backspace` Zurückspulen (gedrückt halten)
+    and `P` Pause / Weiter, note `Aktiver Slot: 1`, close 44×44, done 81×44;
+    `?` opened and closed it, `Esc` closed it and reset `aria-expanded`.
+    With focus in a temporary text input, `p`, `?`, `F5` and `Backspace` left
+    the status `running`, the help closed and the slot count `0/4`; outside
+    the input `P` paused/resumed, `F5` saved slot 1 (`1/4`, toast `Saved slot
+    1 · NES`), `F8` loaded it and holding `Backspace` switched to `rewinding`
+    and released to `paused` (`out/round19-desktop-hilfe.png`,
+    `out/round19-mobile-390x844-hilfe.png`).
+  - **Focus and sizes**: keyboard Tab showed a 3 px accent ring (`solid 3px
+    rgb(255, 92, 56)`, offset 2 px) on `#help-btn` and on the `DE`/`EN`
+    buttons (`out/round19-fokus-tastatur.png`). At 390×844 the help button,
+    both language buttons and the shelf button are 44×44, the rumble switch
+    label is 193×44, the performance switch label 314×44, dialog close
+    44×44, `Auf Standard zurücksetzen` 176×44, `Fertig` 59×44, and the help
+    card (366×502) fits the viewport without overflow; no document overflow
+    at 390×844, 844×390 or 568×320 (`out/round19-mobile-390x844.png`,
+    `out/round19-mobile-390x844-steuerung-rumble.png`). Honest weak spots:
+    only headless Chromium with synthetic gamepads and a fake
+    `navigator.vibrate` was tested, not a physical controller or phone (real
+    vibration needs a user gesture and browser permission); slot dates follow
+    the browser's local timezone; legacy UI outside the shelf, help, rumble
+    and performance areas keeps its earlier mix of English and German.
 - Round 18: `npm test --prefix frontend`: 286 tests, all passing (Node 24, no
   packages; 12 new: `gamepad.test.mjs` 4, `perf.test.mjs` 3, deadzone/list in
   `input.test.mjs`, `padMaps` migration in `helpers.test.mjs`, GB error

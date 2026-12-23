@@ -417,6 +417,22 @@ export class InputManager {
     cap.resolve(null);
   }
 
+  /** Raw browser Gamepad objects (with vibrationActuator etc.), connected only. */
+  rawGamepads() {
+    let pads;
+    try {
+      pads = this._getGamepads() || [];
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i];
+      if (pad && pad.connected !== false) out.push(pad);
+    }
+    return out;
+  }
+
   /** All connected gamepads as plain snapshots (browser order), empty when none. */
   listGamepads() {
     let pads;

@@ -49,7 +49,9 @@ export function defaultSettings() {
     padMap: { ...DEFAULT_GAMEPAD_MAP }, // fallback for systems without their own map
     padMaps: { nes: { ...DEFAULT_GAMEPAD_MAP }, gb: { ...DEFAULT_GAMEPAD_MAP } },
     padDeadzone: GAMEPAD_AXIS_DEADZONE,
-    perfOverlay: false, // live FPS / frame time / rewind memory overlay
+    perfOverlay: false, // live FPS / frame time / P95 / rewind memory overlay
+    language: 'de', // UI language: 'de' (default) or 'en'
+    rumbleEnabled: true, // Game Boy rumble -> controller / phone vibration
   };
 }
 
@@ -89,6 +91,8 @@ export function sanitizeSettings(raw) {
     out.padDeadzone = sanitizePadDeadzone(raw.padDeadzone);
   }
   if (typeof raw.perfOverlay === 'boolean') out.perfOverlay = raw.perfOverlay;
+  if (raw.language === 'de' || raw.language === 'en') out.language = raw.language;
+  if (typeof raw.rumbleEnabled === 'boolean') out.rumbleEnabled = raw.rumbleEnabled;
   return out;
 }
 

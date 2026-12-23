@@ -34,9 +34,18 @@ import {
   gamepadListLines,
   gamepadMonitor,
 } from './gamepad.js';
-import { perfSummary } from './perf.js';
+import { perfSummary, percentile } from './perf.js';
+import { RumbleController } from './haptics.js';
+import {
+  normalizeLanguage,
+  t,
+  formatSlotDate,
+  shortcutHelpRows,
+} from './i18n.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
+// Rolling frame-time samples for the P95 (≈5 s at 60 fps, like the bench window).
+const FRAME_TIME_WINDOW = 300;
 const DEMO_ROMS = {
   nes: { url: '../tests/roms/polycore-demo.nes', name: 'polycore-demo.nes' },
   gb: { url: '../tests/roms/gb/dmg_basic.gb', name: 'dmg_basic.gb' },
@@ -113,6 +122,7 @@ class App {
       accumulator: 0,
       fps: 0,
       frameMs: 0,
+      frameP95Ms: null,
       displaySize: null,
       failedRomInfo: null,
       failedRomName: '',
@@ -149,6 +159,8 @@ class App {
     this._slotAlert = null;
     this._frameWorkSum = 0;
     this._frameWorkCount = 0;
+    this._frameTimes = [];
+    this.haptics = null;
     this._padEditSystem = null;
     this._padNames = null;
     this._lastGamepadPoll = 0;
@@ -168,6 +180,7 @@ class App {
     this._cacheEls();
     this._populateSystems();
     this._initInput();
+    this._initHaptics();
     this._initResize();
     this._initAudioUnlock();
     this._initControlsDialog();
@@ -176,6 +189,8 @@ class App {
     this._initRewind();
     this._initRecording();
     this._initPerfOverlay();
+    this._initLanguage();
+    this._initHelpDialog();
     this._initGamepadStatus();
     this._initDebugger();
     this._initTransport();
@@ -186,6 +201,7 @@ class App {
     this._initShortcuts();
     this._applyVolumeUi();
     this._updateStatesCount();
+    this._applyLanguage();
 
     this._setDebuggerOpen(initialDebuggerPreference(this.settings), { persist: false });
 
@@ -334,13 +350,28 @@ class App {
       padSystemButtons: document.querySelector('.pad-system-buttons'),
       optPadDeadzone: $('opt-pad-deadzone'),
       optPadDeadzoneValue: $('opt-pad-deadzone-value'),
+      optRumble: $('opt-rumble'),
       optPerfOverlay: $('opt-perf-overlay'),
       perfOverlay: $('perf-overlay'),
       perfFps: $('perf-fps'),
       perfFrameTime: $('perf-frame-time'),
+      perfP95: $('perf-p95'),
       perfRewind: $('perf-rewind'),
+      perfBudgetHint: $('perf-budget-hint'),
       playPerfBtn: $('play-perf-btn'),
       statusGamepad: $('status-gamepad'),
+      langSwitch: $('lang-switch'),
+      helpBtn: $('help-btn'),
+      helpDialog: $('help-dialog'),
+      helpClose: $('help-close'),
+      helpDone: $('help-done-btn'),
+      helpTitle: $('help-title'),
+      helpSub: $('help-sub'),
+      helpRows: $('help-rows'),
+      helpColKey: $('help-col-key'),
+      helpColAction: $('help-col-action'),
+      helpSlotNote: $('help-slot-note'),
+      helpOpenHint: $('help-open-hint'),
       toasts: $('toasts'),
     };
     this.canvas = this.els.screen;
@@ -399,6 +430,41 @@ class App {
       deadzone: this.settings.padDeadzone,
       onChange: () => this._persistInputMaps(),
     });
+  }
+
+  _initHaptics() {
+    this.haptics = new RumbleController({
+      enabled: this.settings.rumbleEnabled !== false,
+      getPads: () => (this.input && typeof this.input.rawGamepads === 'function' ? this.input.rawGamepads() : []),
+      getNavigator: () => (typeof navigator !== 'undefined' ? navigator : null),
+    });
+  }
+
+  _rumbleInfo() {
+    const core = this.state.core;
+    if (!core || typeof core.getRumbleInfo !== 'function') return null;
+    if (this.state.system && this.state.system.id !== 'gb' && this.state.system.id !== 'gbc') return null;
+    try {
+      return core.getRumbleInfo();
+    } catch {
+      return null;
+    }
+  }
+
+  /** New core / reset: adopt the core's current rumble counter without feedback. */
+  _resetRumble() {
+    if (!this.haptics) return;
+    const info = this._rumbleInfo();
+    this.haptics.reset(info ? { events: info.events, active: info.active } : { events: 0, active: false });
+  }
+
+  /** Poll the GB core's real rumble transitions; feedback only when events changed. */
+  _pollRumble() {
+    if (!this.haptics) return;
+    const info = this._rumbleInfo();
+    if (!info || !info.supported) return;
+    if (this.state.status !== 'running') this.haptics.sync(info);
+    else this.haptics.update(info);
   }
 
   _persistInputMaps() {
@@ -705,7 +771,7 @@ class App {
     this._renderControls();
     const checkboxes = [
       this.els.optPal, this.els.optSms1Quirks, this.els.optGhost, this.els.opt3dGlasses,
-      this.els.optLightgun, this.els.optGbSgb, this.els.optGbColorCorrection,
+      this.els.optLightgun, this.els.optGbSgb, this.els.optGbColorCorrection, this.els.optRumble,
     ].filter(Boolean);
     for (const el of checkboxes) el.addEventListener('change', () => this._onOptionControlChange());
     if (this.els.optGhostStrength) {
@@ -765,7 +831,9 @@ class App {
         padMaps: defaults.padMaps,
         padDeadzone: defaults.padDeadzone,
         perfOverlay: defaults.perfOverlay,
+        rumbleEnabled: defaults.rumbleEnabled,
       });
+      this.haptics?.setEnabled(this.settings.rumbleEnabled);
       this.input.setDeadzone(defaults.padDeadzone);
       this.input.setPadMap(target ? defaults.padMaps[target] : defaults.padMap, { notify: false });
       this.input.setKeyMap({ ...DEFAULT_KEYMAP });
@@ -818,7 +886,15 @@ class App {
         this.els.fileInput.click();
         return;
       }
-      if (this.input.capturing || this.els.dialog.open || (this.els.recordingDialog && this.els.recordingDialog.open) || typing || mod || event.altKey) return;
+      // "?" also closes the help dialog that is already open (modal dialogs
+      // otherwise block global shortcuts below).
+      if (event.key === '?' && !event.repeat && !typing && !mod && !event.altKey && !this.input.capturing
+        && this.els.helpDialog && this.els.helpDialog.open) {
+        event.preventDefault();
+        this._toggleHelp(false);
+        return;
+      }
+      if (this.input.capturing || this.els.dialog.open || (this.els.helpDialog && this.els.helpDialog.open) || (this.els.recordingDialog && this.els.recordingDialog.open) || typing || mod || event.altKey) return;
 
       if (event.code === 'Escape' && document.body.classList.contains('is-mobile-play')) {
         event.preventDefault();
@@ -836,6 +912,12 @@ class App {
         return;
       }
       if (event.repeat) return;
+
+      if (event.key === '?') {
+        event.preventDefault();
+        this._toggleHelp(true);
+        return;
+      }
 
       const businessKeys = ['F2', 'F5', 'F8', 'F10', 'Backquote'];
       const mapped = this.input.isMappedCode(event.code);
@@ -893,6 +975,107 @@ class App {
       this.els.systemSelect.value = this.settings.system;
     }
     return this.settings;
+  }
+
+  // ------------------------------------------------------------------ language / help
+
+  _initLanguage() {
+    if (!this.els.langSwitch) return;
+    this.els.langSwitch.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-lang]');
+      if (btn) this._setLanguage(btn.dataset.lang);
+    });
+  }
+
+  _setLanguage(lang) {
+    const next = normalizeLanguage(lang, this.settings.language);
+    if (next !== this.settings.language) this._setSetting({ language: next });
+    this._applyLanguage();
+  }
+
+  /** Apply the stored language to static labels, shelf, help, rumble and perf UI. */
+  _applyLanguage() {
+    const lang = normalizeLanguage(this.settings && this.settings.language);
+    if (typeof document !== 'undefined' && document.documentElement) document.documentElement.lang = lang;
+    for (const node of document.querySelectorAll('[data-i18n]')) {
+      const key = node.getAttribute('data-i18n');
+      if (key) node.textContent = t(lang, key);
+    }
+    const e = this.els;
+    if (e && e.langSwitch) {
+      e.langSwitch.setAttribute('aria-label', t(lang, 'language.group'));
+      for (const btn of e.langSwitch.querySelectorAll('[data-lang]')) {
+        const active = btn.dataset.lang === lang;
+        btn.setAttribute('aria-pressed', String(active));
+        btn.classList.toggle('is-active', active);
+        btn.title = t(lang, btn.dataset.lang === 'en' ? 'language.toEn' : 'language.toDe');
+        btn.setAttribute('aria-label', t(lang, btn.dataset.lang === 'en' ? 'language.en' : 'language.de'));
+      }
+    }
+    if (e && e.helpBtn) {
+      e.helpBtn.title = t(lang, 'help.triggerTitle');
+      e.helpBtn.setAttribute('aria-label', t(lang, 'help.triggerAria'));
+    }
+    this._renderHelp();
+    this._renderShelf();
+    this._updatePerfUi();
+  }
+
+  _initHelpDialog() {
+    const e = this.els;
+    const dlg = e.helpDialog;
+    if (!dlg) return;
+    this._renderHelp();
+    if (e.helpBtn) e.helpBtn.addEventListener('click', () => this._toggleHelp());
+    const close = () => {
+      if (dlg.open) dlg.close();
+    };
+    if (e.helpClose) e.helpClose.addEventListener('click', close);
+    if (e.helpDone) e.helpDone.addEventListener('click', close);
+    dlg.addEventListener('click', (event) => {
+      if (event.target === dlg) close();
+    });
+    dlg.addEventListener('close', () => {
+      if (e.helpBtn) e.helpBtn.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  _toggleHelp(force) {
+    const dlg = this.els && this.els.helpDialog;
+    if (!dlg) return;
+    const show = typeof force === 'boolean' ? force : !dlg.open;
+    if (show) {
+      if (dlg.open) return;
+      this.input?.cancelCapture?.();
+      if (this.els.statesPopover && !this.els.statesPopover.hidden) this._toggleShelf(false);
+      this._renderHelp();
+      dlg.showModal();
+      if (this.els.helpBtn) this.els.helpBtn.setAttribute('aria-expanded', 'true');
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }
+
+  _renderHelp() {
+    const e = this.els;
+    if (!e || !e.helpRows) return;
+    const lang = normalizeLanguage(this.settings && this.settings.language);
+    if (e.helpTitle) e.helpTitle.textContent = t(lang, 'help.title');
+    if (e.helpSub) e.helpSub.textContent = t(lang, 'help.sub');
+    if (e.helpColKey) e.helpColKey.textContent = t(lang, 'help.colKey');
+    if (e.helpColAction) e.helpColAction.textContent = t(lang, 'help.colAction');
+    const rows = shortcutHelpRows(lang);
+    e.helpRows.innerHTML = rows.map((row) => `<tr data-shortcut="${row.id}">
+      <td><span class="help-keys">${row.keys.map((k) => `<kbd>${escapeHtml(k)}</kbd>`).join('')}</span></td>
+      <td><span class="help-action">${escapeHtml(row.action)}</span><span class="help-detail">${escapeHtml(row.detail)}</span></td>
+    </tr>`).join('');
+    if (e.helpSlotNote) e.helpSlotNote.textContent = t(lang, 'help.slotNote', { slot: this.settings.slot + 1 });
+    if (e.helpOpenHint) e.helpOpenHint.textContent = t(lang, 'help.openHint');
+    if (e.helpClose) {
+      e.helpClose.setAttribute('aria-label', t(lang, 'help.closeAria'));
+      e.helpClose.title = t(lang, 'help.close');
+    }
+    if (e.helpDone) e.helpDone.textContent = t(lang, 'help.close');
   }
 
   _applyVolumeUi() {
@@ -1142,10 +1325,13 @@ class App {
     this.state.accumulator = 0;
     this.state.fps = 0;
     this.state.frameMs = 0;
+    this.state.frameP95Ms = null;
     this._fpsCount = 0;
     this._fpsWindowStart = performance.now();
     this._frameWorkSum = 0;
     this._frameWorkCount = 0;
+    this._frameTimes = [];
+    this._resetRumble();
 
     const size = core.getScreenSize();
     const fb = core.getFramebuffer();
@@ -1280,6 +1466,7 @@ class App {
   // ------------------------------------------------------------------ run control
 
   _setRunState(status, detail = '') {
+    const previousStatus = this.state.status;
     if (this._brkTimer) {
       clearTimeout(this._brkTimer);
       this._brkTimer = null;
@@ -1291,6 +1478,11 @@ class App {
       this.audio.flush();
       this._updateAudioMeter();
       this.state.accumulator = 0;
+      this.haptics?.stop();
+    } else if (previousStatus !== 'running') {
+      // Fresh P95 window when playback (re)starts after a pause or state load.
+      this._frameTimes = [];
+      this.state.frameP95Ms = null;
     }
     const running = status === 'running';
     const halted = status === 'halted';
@@ -1462,10 +1654,13 @@ class App {
     this.state.accumulator = 0;
     this.state.fps = 0;
     this.state.frameMs = 0;
+    this.state.frameP95Ms = null;
     this._fpsCount = 0;
     this._fpsWindowStart = performance.now();
     this._frameWorkSum = 0;
     this._frameWorkCount = 0;
+    this._frameTimes = [];
+    this._resetRumble();
     this._canvasDirty = true;
     this._renderCanvas();
     this._drawPartnerScreen();
@@ -1963,14 +2158,23 @@ class App {
   _renderShelf() {
     const sys = this.state.system || findSystem(this.settings.system);
     if (!sys) return;
-    this.els.shelfSystem.textContent = sys.shortName;
+    const lang = normalizeLanguage(this.settings.language);
+    const e = this.els;
+    e.shelfSystem.textContent = sys.shortName;
     const slots = this.stateStore.list(sys.id);
     const filled = slots.filter((s) => s.entry).length;
-    this.els.statesCount.textContent = `${filled}/${SLOT_COUNT}`;
+    e.statesCount.textContent = `${filled}/${SLOT_COUNT}`;
     const active = this.settings.slot;
     const versionLabel = saveStateVersionLabel(sys.id);
-    const stateVersion = versionLabel ? `${versionLabel} · ` : '';
-    this.els.shelfHint.textContent = `${stateVersion}Stored in this browser. F5 saves to slot ${active + 1}, F8 loads it.`;
+    const stateVersion = versionLabel
+      ? `${versionLabel.replace(/^Save states/, t(lang, 'shelf.versionPrefix'))} · `
+      : '';
+    e.shelfHint.textContent = t(lang, 'shelf.hint', { version: stateVersion, slot: active + 1 });
+    if (e.statesBtn) {
+      e.statesBtn.title = t(lang, 'shelf.buttonTitle', { slot: active + 1 });
+      e.statesBtn.setAttribute('aria-label', t(lang, 'shelf.button'));
+    }
+    if (e.statesPopover) e.statesPopover.setAttribute('aria-label', t(lang, 'shelf.head'));
     this._renderShelfAlert(sys.id);
 
     let html = '';
@@ -1978,21 +2182,19 @@ class App {
       const num = slot + 1;
       const activeCls = slot === active ? ' is-active' : '';
       if (entry) {
-        const date = new Date(entry.createdAt);
-        const dateText = Number.isNaN(date.getTime())
-          ? ''
-          : date.toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+        const dateText = formatSlotDate(entry.createdAt, lang);
         const thumb = entry.thumbnail
           ? `<img class="slot-thumb" src="${escapeHtml(entry.thumbnail)}" alt="">`
-          : '<div class="slot-thumb is-empty">NO PREVIEW</div>';
+          : `<div class="slot-thumb is-empty">${escapeHtml(t(lang, 'shelf.noPreview'))}</div>`;
         const key = `${sys.id}:${slot}`;
         const slotError = this._slotErrors.get(key);
         const bad = this._badSlots.has(key) || !!slotError;
         const mismatch = slotError
-          ? ` \u00b7 abgelehnt: ${slotError}`
+          ? t(lang, 'shelf.rejectedMeta', { error: slotError })
           : bad
-            ? ' \u00b7 incompatible \u2014 overwrite or delete'
-            : entry.state && entry.state.system && entry.state.system !== sys.id ? ' \u00b7 other system' : '';
+            ? t(lang, 'shelf.incompatible')
+            : entry.state && entry.state.system && entry.state.system !== sys.id ? t(lang, 'shelf.otherSystem') : '';
+        const deleteTitle = escapeHtml(t(lang, 'shelf.deleteTitle', { slot: num }));
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
           <div class="slot-info">
@@ -2000,37 +2202,38 @@ class App {
             <div class="slot-meta">${escapeHtml(dateText)}${escapeHtml(mismatch)}</div>
           </div>
           <div class="slot-actions">
-            ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="Load slot ${num}">Load</button>`}
-            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="Overwrite slot ${num} with the current state">${bad ? 'Overwrite' : 'Save'}</button>
-            <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="Delete slot ${num}" title="Delete slot ${num}">×</button>
+            ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.loadTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.load'))}</button>`}
+            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="${escapeHtml(t(lang, bad ? 'shelf.overwriteTitle' : 'shelf.saveTitle', { slot: num }))}">${escapeHtml(t(lang, bad ? 'shelf.overwrite' : 'shelf.save'))}</button>
+            <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="${deleteTitle}" title="${deleteTitle}">×</button>
           </div>
         </div>`;
       } else if (corrupt) {
+        const deleteTitle = escapeHtml(t(lang, 'shelf.deleteTitle', { slot: num }));
         html += `<div class="slot" data-slot="${slot}">
-          <div class="slot-thumb is-empty">ERROR</div>
+          <div class="slot-thumb is-empty">${escapeHtml(t(lang, 'shelf.errorThumb'))}</div>
           <div class="slot-info">
-            <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">Unreadable save</span></div>
-            <div class="slot-meta">This slot contains damaged data.</div>
+            <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">${escapeHtml(t(lang, 'shelf.corruptTitle'))}</span></div>
+            <div class="slot-meta">${escapeHtml(t(lang, 'shelf.corruptMeta'))}</div>
           </div>
           <div class="slot-actions">
-            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="Overwrite slot ${num}">Save</button>
-            <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="Delete slot ${num}" title="Delete slot ${num}">×</button>
+            <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.overwriteTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.save'))}</button>
+            <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="${deleteTitle}" title="${deleteTitle}">×</button>
           </div>
         </div>`;
       } else {
         html += `<div class="slot${activeCls}" data-slot="${slot}">
-          <div class="slot-thumb is-empty">EMPTY</div>
+          <div class="slot-thumb is-empty">${escapeHtml(t(lang, 'shelf.emptyThumb'))}</div>
           <div class="slot-info">
-            <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-empty-title">Empty</span></div>
-            <div class="slot-meta">No save state yet</div>
+            <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-empty-title">${escapeHtml(t(lang, 'shelf.emptyTitle'))}</span></div>
+            <div class="slot-meta">${escapeHtml(t(lang, 'shelf.noState'))}</div>
           </div>
           <div class="slot-actions">
-            <button type="button" class="slot-btn primary" data-slot-action="save" data-slot="${slot}" title="Save to slot ${num}">Save</button>
+            <button type="button" class="slot-btn primary" data-slot-action="save" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.saveTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.save'))}</button>
           </div>
         </div>`;
       }
     }
-    this.els.shelfList.innerHTML = html;
+    e.shelfList.innerHTML = html;
   }
 
   /** Visible banner with the core's exact rejection message for the save-state shelf. */
@@ -2044,11 +2247,13 @@ class App {
       delete host.dataset.slot;
       return;
     }
+    const lang = normalizeLanguage(this.settings.language);
     const info = describeSaveStateError(alert.message);
+    const dismiss = escapeHtml(t(lang, 'shelf.alertDismiss'));
     host.hidden = false;
     host.dataset.slot = String(alert.slot);
-    host.innerHTML = `<div class="shelf-alert-head"><strong>Zustand abgelehnt</strong><button type="button" class="shelf-alert-close" data-slot-alert-close aria-label="Hinweis schließen" title="Hinweis schließen">\u00d7</button></div>
-      <p class="shelf-alert-reason">Slot ${alert.slot + 1}: ${escapeHtml(info.reason)}</p>
+    host.innerHTML = `<div class="shelf-alert-head"><strong>${escapeHtml(t(lang, 'shelf.alertTitle'))}</strong><button type="button" class="shelf-alert-close" data-slot-alert-close aria-label="${dismiss}" title="${dismiss}">\u00d7</button></div>
+      <p class="shelf-alert-reason">${escapeHtml(t(lang, 'shelf.alertSlot', { slot: alert.slot + 1, reason: info.reason }))}</p>
       <code class="shelf-alert-core">${escapeHtml(info.coreMessage)}</code>`;
   }
 
@@ -2159,6 +2364,7 @@ class App {
       this._setRunState(wasRunning ? 'running' : 'paused');
     }
     this._syncSystemUi();
+    this._pollRumble();
     this._refreshDebugger();
     this._toast(mismatch ? `Loaded slot ${slot + 1} — saved with a different ROM` : `Loaded slot ${slot + 1} · ${sys.shortName}`, mismatch ? 'warn' : 'ok');
     this._updateRecordingUi();
@@ -2227,6 +2433,7 @@ class App {
       if (e.optPadDeadzoneValue) e.optPadDeadzoneValue.textContent = Number(s.padDeadzone).toFixed(2).replace('.', ',');
     }
     if (e.optPerfOverlay) e.optPerfOverlay.checked = !!s.perfOverlay;
+    if (e.optRumble) e.optRumble.checked = s.rumbleEnabled !== false;
   }
 
   /** Read the Controls dialog option inputs and apply them live. */
@@ -2255,9 +2462,11 @@ class App {
       sgb: e.optGbSgb ? !!e.optGbSgb.checked : s.sgb,
       rewindSeconds: Math.max(1, clampInt(e.optRewindSeconds, s.rewindSeconds, 30)),
       perfOverlay: e.optPerfOverlay ? !!e.optPerfOverlay.checked : s.perfOverlay,
+      rumbleEnabled: e.optRumble ? !!e.optRumble.checked : s.rumbleEnabled,
     };
     if (patch.rewindSeconds !== s.rewindSeconds && this.state.status === 'rewinding') this._stopAllRewind();
     this._setSetting(patch);
+    this.haptics?.setEnabled(this.settings.rumbleEnabled);
     if (liveStrength) e.optGhostStrengthValue.textContent = ghostStrength.toFixed(2);
     this._applyOptionsToCores();
     this._updateStatus();
@@ -3171,9 +3380,11 @@ class App {
       }
     }
     const target = core && Number.isFinite(Number(core.fps)) ? Number(core.fps) : 60;
+    const lang = normalizeLanguage(this.settings.language);
     const fps = running ? (this.state.fps > 0 ? this.state.fps : target) : 0;
     const frameMs = running ? this.state.frameMs : null;
-    const summary = perfSummary({ fps, frameMs, targetFps: target, running, rewindInfo: info, rewindBytes: bytes });
+    const p95Ms = running ? this.state.frameP95Ms : null;
+    const summary = perfSummary({ fps, frameMs, p95Ms, targetFps: target, running, rewindInfo: info, rewindBytes: bytes, lang });
     if (e.perfFps) {
       e.perfFps.textContent = summary.fpsText;
       e.perfFps.title = summary.fpsTitle;
@@ -3182,11 +3393,25 @@ class App {
       e.perfFrameTime.textContent = summary.frameMsText;
       e.perfFrameTime.title = summary.frameMsTitle;
     }
+    if (e.perfP95) {
+      e.perfP95.textContent = summary.p95Text;
+      e.perfP95.title = summary.p95Title;
+    }
     if (e.perfRewind) {
       e.perfRewind.textContent = summary.rewindText;
       e.perfRewind.title = summary.rewindTitle;
     }
+    if (e.perfBudgetHint) {
+      e.perfBudgetHint.hidden = !summary.overBudget;
+      e.perfBudgetHint.textContent = summary.budgetHint;
+      e.perfBudgetHint.title = summary.overBudget
+        ? (lang === 'en'
+          ? `Frame time is above the smooth-play budget of ${summary.budgetText}.`
+          : `Die Frame-Zeit liegt über dem Budget für flüssiges Spielen von ${summary.budgetText}.`)
+        : '';
+    }
     e.perfOverlay.dataset.level = summary.level;
+    e.perfOverlay.dataset.overBudget = String(!!summary.overBudget);
   }
 
   // ------------------------------------------------------------------ main loop
@@ -3211,8 +3436,11 @@ class App {
             steps += 1;
             const frameStart = performance.now();
             const result = this._runFrameWithLink(this.input.getMask());
-            this._frameWorkSum += performance.now() - frameStart;
+            const workMs = performance.now() - frameStart;
+            this._frameWorkSum += workMs;
             this._frameWorkCount += 1;
+            this._frameTimes.push(workMs);
+            if (this._frameTimes.length > FRAME_TIME_WINDOW) this._frameTimes.shift();
             this._fpsCount += 1;
             this._pumpAudio();
             if (result.stopped === 'breakpoint') {
@@ -3268,6 +3496,8 @@ class App {
         if (core) this._updateRecordingUi();
       }
 
+      this._pollRumble();
+
       const padPollMs = this.els.dialog && this.els.dialog.open ? 120 : 250;
       if (now - this._lastGamepadPoll >= padPollMs) {
         this._lastGamepadPoll = now;
@@ -3288,6 +3518,7 @@ class App {
         } else if (this.state.status === 'running') {
           this.state.frameMs = 0;
         }
+        this.state.frameP95Ms = this._frameTimes.length ? percentile(this._frameTimes, 0.95) : null;
         this._frameWorkSum = 0;
         this._frameWorkCount = 0;
         this._fpsCount = 0;

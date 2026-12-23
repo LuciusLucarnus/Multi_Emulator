@@ -129,10 +129,12 @@
             <canvas id="screen" width="256" height="240" aria-label="Emulator screen"></canvas>
           </div>
           <div class="perf-overlay" id="perf-overlay" role="status" aria-live="off" hidden>
-            <div class="perf-title">Leistung</div>
-            <div class="perf-row"><span class="perf-label">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
-            <div class="perf-row"><span class="perf-label">Frame-Zeit</span><span class="perf-value" id="perf-frame-time">—</span></div>
-            <div class="perf-row"><span class="perf-label">Rewind-Puffer</span><span class="perf-value" id="perf-rewind">—</span></div>
+            <div class="perf-title" data-i18n="perf.title">Leistung</div>
+            <div class="perf-row"><span class="perf-label" data-i18n="perf.fps">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
+            <div class="perf-row"><span class="perf-label" data-i18n="perf.frame">Frame-Zeit</span><span class="perf-value" id="perf-frame-time">—</span></div>
+            <div class="perf-row"><span class="perf-label" data-i18n="perf.p95">Frame-Zeit P95</span><span class="perf-value" id="perf-p95">—</span></div>
+            <div class="perf-row"><span class="perf-label" data-i18n="perf.rewind">Rewind-Puffer</span><span class="perf-value" id="perf-rewind">—</span></div>
+            <div class="perf-budget-hint" id="perf-budget-hint" role="status" hidden></div>
           </div>
           <div class="rewind-indicator" id="rewind-indicator" role="status" aria-live="polite" hidden>
             <span class="rewind-indicator-icon" aria-hidden="true">&#8634;</span>
@@ -174,17 +176,23 @@
             <button type="button" class="tbtn" id="rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind (Backspace)"><span class="icon" data-icon="rewind"></span><span class="tbtn-label">Rewind</span></button>
             <button type="button" class="tbtn" id="step-frame-btn" aria-label="Step one frame" title="Step one frame (.)"><span class="icon" data-icon="step"></span><span class="tbtn-label">Step</span></button>
             <button type="button" class="tbtn" id="reset-btn" aria-label="Reset console" title="Reset console (F2)"><span class="icon" data-icon="reset"></span><span class="tbtn-label">Reset</span></button>
+            <button type="button" class="tbtn help-btn" id="help-btn" aria-haspopup="dialog" aria-controls="help-dialog" aria-expanded="false" aria-label="Hilfe zu Tastenkürzeln öffnen" title="Tastenkürzel anzeigen (?)"><span class="help-glyph" aria-hidden="true">?</span><span class="tbtn-label" data-i18n="help.button">Hilfe</span></button>
+          </div>
+
+          <div class="transport-group lang-group" id="lang-switch" role="group" aria-label="Sprache">
+            <button type="button" class="lang-btn" data-lang="de" aria-pressed="true" aria-label="Deutsch" title="Deutsch">DE</button>
+            <button type="button" class="lang-btn" data-lang="en" aria-pressed="false" aria-label="English" title="English">EN</button>
           </div>
 
           <span class="transport-sep" aria-hidden="true"></span>
 
           <div class="transport-group states-group">
-            <button type="button" class="tbtn" id="states-btn" aria-label="Save states" aria-haspopup="dialog" aria-expanded="false" aria-controls="shelf-popover" title="Save states (F5 saves to the active slot, F8 loads it)"><span class="icon" data-icon="layers"></span><span class="tbtn-label">Save states</span><span class="count-badge" id="states-count">0/4</span></button>
-            <div class="shelf" id="shelf-popover" role="dialog" aria-label="Save states" hidden>
-              <div class="shelf-head"><span>Save states</span><span class="shelf-sub" id="shelf-system">NES</span></div>
+            <button type="button" class="tbtn" id="states-btn" aria-label="Spielstände" aria-haspopup="dialog" aria-expanded="false" aria-controls="shelf-popover" title="Spielstände (F5 speichert in den aktiven Slot, F8 lädt ihn)"><span class="icon" data-icon="layers"></span><span class="tbtn-label" data-i18n="shelf.button">Spielstände</span><span class="count-badge" id="states-count">0/4</span></button>
+            <div class="shelf" id="shelf-popover" role="dialog" aria-label="Spielstände" hidden>
+              <div class="shelf-head"><span data-i18n="shelf.head">Spielstände</span><span class="shelf-sub" id="shelf-system">NES</span></div>
               <div class="shelf-alert" id="shelf-alert" role="alert" hidden></div>
               <div class="shelf-list" id="shelf-list"></div>
-              <p class="shelf-hint" id="shelf-hint">Stored in this browser.</p>
+              <p class="shelf-hint" id="shelf-hint">In diesem Browser gespeichert.</p>
             </div>
           </div>
 
@@ -390,12 +398,19 @@
           <label class="opt-range pad-deadzone">Totzone für den linken Stick <input type="range" id="opt-pad-deadzone" min="0.1" max="0.8" step="0.05" value="0.45" aria-label="Totzone für den linken Stick"> <span id="opt-pad-deadzone-value">0,45</span></label>
           <p class="controls-options-hint">Gamepad-Tasten in der Tabelle anklicken und die gewünschte Taste am Controller drücken. Esc bricht ab.</p>
         </div>
-        <div class="controls-options-group" aria-labelledby="perf-heading">
-          <h3 id="perf-heading">Leistung</h3>
+        <div class="controls-options-group" aria-labelledby="rumble-heading">
+          <h3 id="rumble-heading" data-i18n="rumble.heading">Rumble</h3>
           <div class="controls-options-grid">
-            <label class="opt-check perf-switch" for="opt-perf-overlay"><input type="checkbox" id="opt-perf-overlay"> Leistungsanzeige einblenden (FPS, Frame-Zeit, Rewind-Puffer)</label>
+            <label class="opt-check perf-switch" for="opt-rumble"><input type="checkbox" id="opt-rumble" checked> <span data-i18n="rumble.option">Rumble (Vibration) einschalten</span></label>
           </div>
-          <p class="controls-options-hint">Zeigt FPS, die Rechenzeit pro Frame in Millisekunden und den Speicherbedarf des Rewind-Puffers live über dem Spielfeld – auch im Vollbild.</p>
+          <p class="controls-options-hint" data-i18n="rumble.hint">Der Game-Boy-Kern schaltet den Rumble-Motor. Unterstützte Controller vibrieren über die Gamepad-Vibration, auf dem Handy vibriert das Gerät kurz. Nur echte Motorwechsel lösen Feedback aus.</p>
+        </div>
+        <div class="controls-options-group" aria-labelledby="perf-heading">
+          <h3 id="perf-heading" data-i18n="perf.heading">Leistung</h3>
+          <div class="controls-options-grid">
+            <label class="opt-check perf-switch" for="opt-perf-overlay"><input type="checkbox" id="opt-perf-overlay"> <span data-i18n="perf.option">Leistungsanzeige einblenden (FPS, Frame-Zeit, P95, Rewind-Puffer)</span></label>
+          </div>
+          <p class="controls-options-hint" data-i18n="perf.hint">Zeigt FPS, die Rechenzeit pro Frame in Millisekunden, die 95-Prozent-Frame-Zeit (P95) für Ruckler und den Speicherbedarf des Rewind-Puffers live über dem Spielfeld – auch im Vollbild. Liegt die Frame-Zeit über dem Budget, erscheint ein Hinweis.</p>
         </div>
         <div class="controls-options-group">
           <h3>NES</h3>
@@ -436,8 +451,32 @@
       </div>
       <footer class="modal-foot">
         <button type="button" class="btn btn-ghost" id="controls-reset-btn">Auf Standard zurücksetzen</button>
-        <span class="shortcuts-hint">P Pause · Backspace Rewind · . Schritt · F2 Reset · F10 Befehl · ` Debugger · M stumm · F5/F8 Speichern/Laden</span>
+        <span class="shortcuts-hint" data-i18n="controls.shortcuts">P Pause · Backspace Zurückspulen · . Schritt · F2 Reset · F10 Befehl · ` Debugger · M stumm · F5/F8 Speichern/Laden · ? Hilfe</span>
         <button type="button" class="btn btn-primary" id="controls-done-btn">Fertig</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog class="modal help-modal" id="help-dialog" aria-labelledby="help-title">
+    <div class="modal-card help-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="help-title">Tastenkürzel</h2>
+          <p class="modal-sub" id="help-sub">Kurzbefehle für Spielen, Zustände und Pause. Sie gelten nicht, während du in ein Textfeld tippst oder ein Dialog offen ist.</p>
+        </div>
+        <button type="button" class="btn btn-icon help-close" id="help-close" aria-label="Hilfe schließen" title="Schließen"><span class="icon" data-icon="close"></span></button>
+      </header>
+      <div class="help-body">
+        <table class="help-table">
+          <thead><tr><th scope="col" id="help-col-key">Taste</th><th scope="col" id="help-col-action">Aktion</th></tr></thead>
+          <tbody id="help-rows"></tbody>
+        </table>
+        <p class="help-note" id="help-slot-note">Aktiver Slot: 1</p>
+        <p class="help-note" id="help-open-hint">? öffnet und schließt diese Hilfe. Esc schließt sie ebenfalls.</p>
+      </div>
+      <footer class="modal-foot">
+        <span class="shortcuts-hint"></span>
+        <button type="button" class="btn btn-primary" id="help-done-btn">Schließen</button>
       </footer>
     </div>
   </dialog>

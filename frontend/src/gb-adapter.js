@@ -703,6 +703,33 @@ export class GbAdapter {
     return this.system && typeof this.system.fps === 'number' ? this.system.fps : 59.7275;
   }
 
+  // --- rumble (round 19) -----------------------------------------------------
+
+  /** Monotonic count of real motor output changes from the core (_gb_rumble_events). */
+  getRumbleEvents() {
+    if (!this.core || typeof this.w._gb_rumble_events !== 'function') return 0;
+    return this.w._gb_rumble_events(this.core) >>> 0;
+  }
+
+  /** Current rumble motor output from the core (false for non-rumble carts). */
+  getRumbleActive() {
+    if (!this.core || typeof this.w._gb_rumble_active !== 'function') return false;
+    return this.w._gb_rumble_active(this.core) !== 0;
+  }
+
+  /**
+   * Snapshot for the host haptics: { supported, active, events }. Poll it with
+   * runFrame()/loadState(); `events` only grows on real output changes, so the
+   * caller can fire feedback on transitions instead of every frame.
+   */
+  getRumbleInfo() {
+    const supported = !!(this.core
+      && typeof this.w._gb_rumble_events === 'function'
+      && typeof this.w._gb_rumble_active === 'function');
+    if (!supported) return { supported: false, active: false, events: 0 };
+    return { supported: true, active: this.getRumbleActive(), events: this.getRumbleEvents() };
+  }
+
   // --- breakpoints -----------------------------------------------------------
 
   setBreakpoints(addresses) {

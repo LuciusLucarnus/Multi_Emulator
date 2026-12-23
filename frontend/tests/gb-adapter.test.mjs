@@ -2976,3 +2976,46 @@ test('GB save states round-trip through the save-state slots; foreign or wrong-v
   foreign.destroy();
   mbc1.destroy();
 });
+
+test('round 19 rumble events: adapter exposes the core event counter and only real transitions change it', () => {
+  const core = new GbAdapter({ system: GB, rom: ROMS.rumble, audio: false });
+  const start = core.getRumbleInfo();
+  assert.deepEqual(start, { supported: true, active: false, events: 0 });
+  assert.equal(core.getRumbleEvents(), 0);
+  assert.equal(core.getRumbleActive(), false);
+
+  const transitions = [];
+  let lastEvents = start.events;
+  let framesWithMotorOn = 0;
+  const frames = 300;
+  for (let i = 0; i < frames; i++) {
+    core.runFrame(0);
+    const info = core.getRumbleInfo();
+    if (info.events !== lastEvents) {
+      transitions.push({ frame: i + 1, events: info.events, active: info.active });
+      lastEvents = info.events;
+    }
+    if (info.active) framesWithMotorOn += 1;
+  }
+
+  // rumble_test.gb pulses the motor ON (frame 1), OFF (5), ON (6), OFF (7),
+  // then leaves it off for the remaining 293 frames: four real transitions.
+  assert.deepEqual(transitions, [
+    { frame: 1, events: 1, active: true },
+    { frame: 5, events: 2, active: false },
+    { frame: 6, events: 3, active: true },
+    { frame: 7, events: 4, active: false },
+  ]);
+  assert.equal(framesWithMotorOn, 5, 'motor was on during frames 1-4 and 6 only');
+  assert.ok(transitions.length < frames / 50, 'event counter does not change every frame');
+  assert.equal(core.getRumbleEvents(), 4);
+  assert.equal(core.getRumbleEvents(), lastEvents >>> 0);
+  assert.equal(core.getRumbleActive(), false);
+  core.destroy();
+
+  // A ROM without a rumble cartridge never reports an event or active motor.
+  const plain = new GbAdapter({ system: GB, rom: ROMS.dmg, audio: false });
+  for (let i = 0; i < 30; i++) plain.runFrame(0);
+  assert.deepEqual(plain.getRumbleInfo(), { supported: true, active: false, events: 0 });
+  plain.destroy();
+});

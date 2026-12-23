@@ -792,6 +792,22 @@ when a GB/GBC core is created); the selector shows them separately as
   visible "Rumble output" toggle (host vibration only when on); its Rumble
   status holds ON for 900 ms after a pulse so `rumble_test.gb` stays visibly
   ON over several frames. They fetch from `tests/roms/gb/`.
+- **Rumble snapshot (round 19)**: `getRumbleEvents()` polls the WASM export
+  `_gb_rumble_events(core)` (monotonic count of real motor output changes:
+  guest writes, cartridge unload and real output changes on save-state load),
+  `getRumbleActive()` polls `_gb_rumble_active(core)`, and `getRumbleInfo()`
+  returns `{ supported, active, events }` (`supported` is true when both
+  exports exist, also for non-rumble cartridges, which stay at `events: 0`).
+  The frontend (`haptics.js`, `RumbleController`) compares the counter
+  between frames and only a changed counter drives feedback:
+  `vibrationActuator.playEffect('dual-rumble', { duration: 800,
+  strongMagnitude: 0.85, weakMagnitude: 0.45 })` / `reset()` on connected pads
+  and a short `navigator.vibrate(120)` / `vibrate(0)` pulse on phones
+  (`maxTouchPoints > 0` or mobile user agent); a jump by two events ending
+  inactive becomes a short 120 ms pulse. `rumbleEnabled` (default on) gates
+  it; pause and new-core/reset baselines use `sync()`/`reset()` without
+  feedback. `rumble_test.gb` yields exactly four transitions (ON at frame 1,
+  OFF at 5, ON at 6, OFF at 7), so steady frames never vibrate.
 - **Lockstep helpers**: `runSlice(inputMask, cycles)` runs instructions for at
   most `cycles` T-cycles without framebuffer sync (audio is still drained);
   `runFrameLockstep(partner, mainMask, partnerMask, slice = 256)` runs a

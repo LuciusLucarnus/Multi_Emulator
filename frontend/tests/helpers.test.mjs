@@ -764,3 +764,30 @@ test('round 18 settings: per-system pad maps, deadzone and performance switch', 
   store.update({ padMap: { ...store.get().padMap, a: 5 } });
   assert.equal(new SettingsStore(storage).get().padMaps.gb.a, 7, 'global padMap update keeps per-system maps');
 });
+
+test('round 19 settings: language defaults to German and rumble is on by default', () => {
+  const base = defaultSettings();
+  assert.equal(base.language, 'de');
+  assert.equal(base.rumbleEnabled, true);
+
+  assert.equal(sanitizeSettings({ language: 'en' }).language, 'en');
+  assert.equal(sanitizeSettings({ language: 'de' }).language, 'de');
+  assert.equal(sanitizeSettings({ language: 'fr' }).language, 'de');
+  assert.equal(sanitizeSettings({ language: 42 }).language, 'de');
+  assert.equal(sanitizeSettings({ rumbleEnabled: false }).rumbleEnabled, false);
+  assert.equal(sanitizeSettings({ rumbleEnabled: true }).rumbleEnabled, true);
+  assert.equal(sanitizeSettings({ rumbleEnabled: 'off' }).rumbleEnabled, true);
+
+  const storage = createMemoryStorage();
+  const store = new SettingsStore(storage);
+  const updated = store.update({ language: 'en', rumbleEnabled: false });
+  assert.equal(updated.language, 'en');
+  assert.equal(updated.rumbleEnabled, false);
+  // The choice survives a reload (fresh store on the same storage).
+  const reloaded = new SettingsStore(storage);
+  assert.equal(reloaded.get().language, 'en');
+  assert.equal(reloaded.get().rumbleEnabled, false);
+  reloaded.update({ language: 'de', rumbleEnabled: true });
+  assert.equal(new SettingsStore(storage).get().language, 'de');
+  assert.equal(new SettingsStore(storage).get().rumbleEnabled, true);
+});

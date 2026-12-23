@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { estimateRewindBytes, formatByteSize, measureObjectBytes, perfSummary } from '../src/perf.js';
+import { estimateRewindBytes, formatByteSize, measureObjectBytes, percentile, perfSummary } from '../src/perf.js';
 
 test('formatByteSize and perfSummary format live values in German', () => {
   assert.equal(formatByteSize(0), '0 B');
@@ -45,6 +45,92 @@ test('formatByteSize and perfSummary format live values in German', () => {
   assert.equal(paused.frameMsText, '—');
   assert.equal(paused.rewindText, '4,0 KB · 5/300');
   assert.equal(perfSummary().fpsText, '0,0');
+  assert.equal(perfSummary().p95Text, '—');
+  assert.equal(perfSummary().overBudget, false);
+  assert.equal(perfSummary().budgetHint, '');
+});
+
+test('round 19: percentile matches the bench nearest-rank P95 and ignores invalid samples', () => {
+  assert.equal(percentile([]), 0);
+  assert.equal(percentile(null), 0);
+  assert.equal(percentile([5]), 5);
+  const hundred = Array.from({ length: 100 }, (_, i) => i + 1);
+  assert.equal(percentile(hundred, 0.95), 95);
+  assert.equal(percentile(hundred, 0.5), 50);
+  assert.equal(percentile([30, 10, 20], 1), 30);
+  assert.equal(percentile([30, 10, 20], 0), 10);
+  // 20 samples: ceil(0.95 * 20) = 19th sample, same as scripts/bench.js.
+  assert.equal(percentile(Array.from({ length: 20 }, (_, i) => i + 1), 0.95), 19);
+  assert.equal(percentile([Number.NaN, 4, 'x', Infinity, 8, 6], 0.95), 8);
+  assert.ok(hundred.every((v) => v > 0), 'input array is not mutated');
+});
+
+test('round 19: perfSummary adds P95 frame time and the over-budget hint in both languages', () => {
+  const ok = perfSummary({
+    fps: 60,
+    frameMs: 8,
+    p95Ms: 12,
+    targetFps: 60,
+    running: true,
+    rewindInfo: { enabled: true, capacity: 300, frames: 100 },
+    rewindBytes: 9.5 * 1024 * 1024,
+  });
+  assert.equal(ok.level, 'ok');
+  assert.equal(ok.overBudget, false);
+  assert.equal(ok.frameMsText, '8,00 ms');
+  assert.equal(ok.p95Text, '12,00 ms');
+  assert.equal(ok.p95Ms, 12);
+  assert.match(ok.p95Title, /95 % der Frames/);
+  assert.match(ok.p95Title, /Budget bei 60,0 Hz: 16,67 ms/);
+  assert.equal(ok.budgetText, '16,67 ms');
+  assert.equal(ok.budgetHint, '');
+
+  // Average looks fine, but the P95 shows stutters over the 16.67 ms budget.
+  const stutter = perfSummary({ fps: 60, frameMs: 9, p95Ms: 21.5, targetFps: 60, running: true });
+  assert.equal(stutter.overBudget, true);
+  assert.equal(stutter.level, 'slow');
+  assert.equal(stutter.slow, true);
+  assert.equal(stutter.p95Text, '21,50 ms');
+  assert.equal(stutter.budgetHint, 'Über Budget (16,67 ms)');
+
+  // Average frame time alone over budget also triggers the hint (no P95 values yet).
+  const avgOver = perfSummary({ fps: 60, frameMs: 20, p95Ms: null, targetFps: 60, running: true });
+  assert.equal(avgOver.overBudget, true);
+  assert.equal(avgOver.level, 'slow');
+  assert.equal(avgOver.p95Text, '—');
+  assert.equal(avgOver.budgetHint, 'Über Budget (16,67 ms)');
+
+  // English texts use decimal points and English wording.
+  const en = perfSummary({
+    fps: 60,
+    frameMs: 9,
+    p95Ms: 21.5,
+    targetFps: 60,
+    running: true,
+    rewindInfo: { enabled: true, capacity: 300, frames: 138 },
+    rewindBytes: 9.5 * 1024 * 1024,
+    lang: 'en',
+  });
+  assert.equal(en.level, 'slow');
+  assert.equal(en.fpsText, '60.0');
+  assert.equal(en.frameMsText, '9.00 ms');
+  assert.equal(en.p95Text, '21.50 ms');
+  assert.equal(en.budgetHint, 'Over budget (16.67 ms)');
+  assert.equal(en.rewindText, '9.50 MB · 138/300');
+  assert.match(en.frameMsTitle, /average over 0.5 s/);
+  assert.match(en.p95Title, /95 % of frames/);
+  assert.match(en.rewindTitle, /138 of 300 frames/);
+  assert.equal(formatByteSize(1536, 'en'), '1.5 KB');
+  assert.equal(formatByteSize(1536, 'de'), '1,5 KB');
+
+  // Paused: no P95, no budget hint even with high stored samples.
+  const paused = perfSummary({ fps: 0, frameMs: 25, p95Ms: 30, targetFps: 60, running: false });
+  assert.equal(paused.level, 'idle');
+  assert.equal(paused.overBudget, false);
+  assert.equal(paused.p95Text, '—');
+  assert.equal(paused.budgetHint, '');
+  assert.equal(perfSummary({ fps: 60, p95Ms: 20, targetFps: 60, running: true }).level, 'slow');
+  assert.equal(perfSummary({ fps: 60, frameMs: 8, p95Ms: 0, targetFps: 60, running: true }).level, 'ok');
 });
 
 test('measureObjectBytes counts strings, arrays and typed buffers once', () => {
