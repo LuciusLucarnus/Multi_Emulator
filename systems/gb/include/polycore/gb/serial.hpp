@@ -79,6 +79,12 @@ public:
     // (or the port is coupled to a peer that drives the clock).
     bool send_byte(uint8_t value);
 
+    // Bit this port puts on the data line for its next external clock edge.
+    // Returns 1 when the port is not armed or its transfer finishes before
+    // that edge; otherwise it looks past already queued clock edges so a
+    // partner that runs ahead still samples the correct outgoing bit.
+    uint8_t line_out_bit() const;
+
     // Host interface: cable delay in Serial::tick() ticks (low-level default
     // 0; GameBoy links default to kDefaultLinkDelay). The clock-emitting port
     // delays each edge sent to its peer(s) by this amount.

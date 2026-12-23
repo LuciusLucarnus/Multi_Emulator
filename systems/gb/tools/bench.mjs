@@ -4,9 +4,12 @@
  *
  * Boots .gb/.gbc files headless for a fixed number of frames through the
  * checked-in WASM core and reports milliseconds and frames per second per ROM
- * plus the overall total. The core still runs CPU, PPU, APU and cartridge
- * logic; only host-side pixel conversion/presentation and audio handoff are
- * skipped (audio is discarded each frame).
+ * plus the overall total. Every frame is timed individually as well: the
+ * report includes the 95th-percentile frame time and the slowest individual
+ * frames, so frame spikes hidden by the average are visible. The core still
+ * runs CPU, PPU, APU and cartridge logic; only host-side pixel
+ * conversion/presentation and audio handoff are skipped (audio is discarded
+ * each frame).
  *
  * Usage:
  *   node systems/gb/tools/bench.mjs [--frames N] [--roms <file|folder>] [--compat] [--json]
@@ -18,6 +21,8 @@ import { listRomEntries } from './compat.mjs';
 import createGbCore from '../wasm/gb_core.mjs';
 
 export const DEFAULT_BENCH_FRAMES = 300;
+export const BENCH_SLOWEST_FRAMES = 3;  // slowest frames kept per ROM
+const BENCH_SLOWEST_REPORT = 5;         // slowest frames listed across the whole run
 export const DEFAULT_ROM_PATH = resolve('tests/roms/gb');
 // Compatibility folder scanned recursively (same folder/list as tools/compat.mjs).
 export const DEFAULT_COMPAT_PATH = DEFAULT_ROM_PATH;
@@ -39,7 +44,7 @@ Options:
   --frames N        Frames to run per ROM (default ${DEFAULT_BENCH_FRAMES})
   --roms <path>     Single ROM file or folder with .gb/.gbc files (recursive; default tests/roms/gb)
   --compat          Run over the compatibility folder (tests/roms/gb, recursive)
-  --json            Print results as JSON (includes slowest/fastest ROM)
+  --json            Print results as JSON (includes P95, slowest frames, slowest/fastest ROM)
   --help            Show this help
 `;
 
@@ -97,8 +102,29 @@ function getCore() {
   return corePromise;
 }
 
-/** Run one ROM headless for `frames` frames and return timing. */
-export async function benchmarkRom(filePath, frames = DEFAULT_BENCH_FRAMES) {
+/**
+ * 95th-percentile value with nearest-rank selection (p in 0..1): the smallest
+ * sample such that at least p of all samples are at or below it.
+ */
+export function percentile(values, p = 0.95) {
+  if (!Array.isArray(values) || values.length === 0) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const rank = Math.min(sorted.length, Math.max(1, Math.ceil(p * sorted.length)));
+  return sorted[rank - 1];
+}
+
+/** Summarize per-frame durations: 95th percentile and the slowest frames. */
+export function summarizeFrameTimes(frameMs, slowestCount = BENCH_SLOWEST_FRAMES) {
+  const p95Ms = percentile(frameMs, 0.95);
+  const slowestFrames = frameMs
+    .map((ms, index) => ({ frame: index + 1, ms }))
+    .sort((a, b) => b.ms - a.ms || a.frame - b.frame)
+    .slice(0, Math.max(0, slowestCount));
+  return { p95Ms, slowestFrames };
+}
+
+/** Run one ROM headless for `frames` frames and collect per-frame timings. */
+async function measureRom(filePath, frames) {
   const count = parseFrames(frames);
   const bytes = readFileSync(filePath);
   const wasm = await getCore();
@@ -113,22 +139,37 @@ export async function benchmarkRom(filePath, frames = DEFAULT_BENCH_FRAMES) {
       const message = wasm.UTF8ToString(wasm._gb_last_error(core)) || 'ROM load failed';
       throw new Error(message);
     }
+    const frameTimes = new Array(count);
     const start = performance.now();
     let totalCycles = 0;
     for (let i = 0; i < count; i++) {
+      const frameStart = performance.now();
       totalCycles += wasm._gb_run_frame_raw(core);
       wasm._gb_clear_audio(core);
+      frameTimes[i] = performance.now() - frameStart;
     }
     const ms = performance.now() - start;
+    const summary = summarizeFrameTimes(frameTimes);
     return {
-      ms,
-      fps: count / (ms / 1000),
-      cycles: totalCycles,
+      result: {
+        ms,
+        fps: count / (ms / 1000),
+        cycles: totalCycles,
+        p95Ms: summary.p95Ms,
+        slowestFrames: summary.slowestFrames,
+      },
+      frameTimes,
     };
   } finally {
     if (buffer) wasm._free(buffer);
     wasm._gb_destroy(core);
   }
+}
+
+/** Run one ROM headless for `frames` frames and return timing. */
+export async function benchmarkRom(filePath, frames = DEFAULT_BENCH_FRAMES) {
+  const { result } = await measureRom(filePath, frames);
+  return result;
 }
 
 export function pickExtremes(roms) {
@@ -149,16 +190,30 @@ export async function runBenchmark(options = {}) {
     : (options.roms ?? DEFAULT_ROM_PATH);
   const entries = listRoms(target);
   const results = [];
+  const allFrameTimes = [];
+  const allSlowestCandidates = [];
   let totalMs = 0;
   let totalCycles = 0;
   for (const entry of entries) {
-    const result = await benchmarkRom(entry.path, frames);
+    const { result, frameTimes } = await measureRom(entry.path, frames);
     totalMs += result.ms;
     totalCycles += result.cycles;
     results.push({ file: entry.file, frames, ...result });
+    for (let i = 0; i < frameTimes.length; i++) {
+      allFrameTimes.push(frameTimes[i]);
+      allSlowestCandidates.push({ file: entry.file, frame: i + 1, ms: frameTimes[i] });
+    }
   }
   const totalFrames = frames * entries.length;
   const { slowest, fastest } = pickExtremes(results);
+  const slowestFrames = allSlowestCandidates
+    .sort((a, b) =>
+      b.ms - a.ms ||
+      a.file.toLowerCase().localeCompare(b.file.toLowerCase()) ||
+      a.file.localeCompare(b.file) ||
+      a.frame - b.frame,
+    )
+    .slice(0, BENCH_SLOWEST_REPORT);
   return {
     frames,
     roms: results,
@@ -168,6 +223,8 @@ export async function runBenchmark(options = {}) {
     totalMs,
     totalFps: totalFrames / (totalMs / 1000),
     totalCycles,
+    p95Ms: percentile(allFrameTimes, 0.95),
+    slowestFrames,
   };
 }
 
@@ -175,19 +232,36 @@ export function formatBenchTable(report) {
   const nameWidth = Math.max(4, ...report.roms.map((r) => r.file.length));
   const lines = [
     `PolyCore Game Boy headless benchmark (${report.frames} frames per ROM)`,
-    `${'ROM'.padEnd(nameWidth)}  ${'ms'.padStart(9)}  ${'FPS'.padStart(9)}`,
-    `${'-'.repeat(nameWidth)}  ---------  ---------`,
+    `${'ROM'.padEnd(nameWidth)}  ${'ms'.padStart(9)}  ${'FPS'.padStart(9)}  ${'P95ms'.padStart(9)}`,
+    `${'-'.repeat(nameWidth)}  ---------  ---------  ---------`,
   ];
   for (const r of report.roms) {
+    const p95 = Number.isFinite(r.p95Ms) ? r.p95Ms.toFixed(1).padStart(9) : '-'.padStart(9);
     lines.push(
-      `${r.file.padEnd(nameWidth)}  ${r.ms.toFixed(1).padStart(9)}  ${r.fps.toFixed(1).padStart(9)}`,
+      `${r.file.padEnd(nameWidth)}  ${r.ms.toFixed(1).padStart(9)}  ` +
+        `${r.fps.toFixed(1).padStart(9)}  ${p95}`,
     );
   }
-  lines.push(`${'-'.repeat(nameWidth)}  ---------  ---------`);
+  lines.push(`${'-'.repeat(nameWidth)}  ---------  ---------  ---------`);
   lines.push(
     `TOTAL (${report.roms.length} ROM(s), ${report.totalFrames} frames): ` +
       `${report.totalMs.toFixed(1)} ms, ${report.totalFps.toFixed(1)} FPS`,
   );
+  if (Number.isFinite(report.p95Ms)) {
+    lines.push(`P95 frame time: ${report.p95Ms.toFixed(1)} ms (95% of all frames at or below)`);
+  }
+  if (Array.isArray(report.slowestFrames)) {
+    lines.push('Slowest individual frames:');
+    if (report.slowestFrames.length === 0) {
+      lines.push('  (none)');
+    } else {
+      report.slowestFrames.forEach((entry, index) => {
+        lines.push(
+          `  ${index + 1}. ${entry.file} frame ${entry.frame}: ${entry.ms.toFixed(1)} ms`,
+        );
+      });
+    }
+  }
   const extremes = report.slowest && report.fastest
     ? { slowest: report.slowest, fastest: report.fastest }
     : pickExtremes(report.roms);

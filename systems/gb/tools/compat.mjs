@@ -11,7 +11,7 @@
  * gameplay or pixels.
  *
  * Usage:
- *   node systems/gb/tools/compat.mjs <folder> [--frames N] [--json] [--stop-on-error]
+ *   node systems/gb/tools/compat.mjs [folder] [--frames N] [--json] [--stop-on-error]
  *
  * Exit codes:
  *   0  every ROM ran OK
@@ -24,6 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import createGbCore from '../wasm/gb_core.mjs';
 
 export const DEFAULT_BOOT_FRAMES = 300;
+export const DEFAULT_ROM_PATH = resolve('tests/roms/gb');
 export const RESET_WINDOW_LOW = 0x0100;
 export const RESET_WINDOW_HIGH = 0x0110;
 
@@ -38,12 +39,13 @@ export class CompatUsageError extends Error {
 const HELP = `PolyCore Game Boy compatibility runner
 
 Usage:
-  node systems/gb/tools/compat.mjs <folder> [--frames N] [--json] [--stop-on-error]
+  node systems/gb/tools/compat.mjs [folder] [--frames N] [--json] [--stop-on-error]
 
-Boots every .gb/.gbc file in <folder> and its subfolders (extensions are
-case-insensitive) headless for N frames (default ${DEFAULT_BOOT_FRAMES}) and prints a
-table with relative file path, mapper, result and recorded errors, plus a
-short summary per folder. Files are processed in sorted relative-path order.
+Boots every .gb/.gbc file in <folder> (default ${DEFAULT_ROM_PATH}) and its
+subfolders (extensions are case-insensitive) headless for N frames (default
+${DEFAULT_BOOT_FRAMES}) and prints a table with relative file path, mapper,
+result and recorded errors, plus a short summary per folder. Files are
+processed in sorted relative-path order.
 
 Options:
   --frames N          Number of frames to run each ROM (default ${DEFAULT_BOOT_FRAMES})
@@ -399,6 +401,7 @@ function parseArgs(argv) {
       throw new CompatUsageError(`unexpected extra argument: ${arg}`);
     }
   }
+  if (options.folder === null) options.folder = DEFAULT_ROM_PATH;
   return options;
 }
 
@@ -414,11 +417,6 @@ export async function main(argv = process.argv.slice(2)) {
   if (options.help) {
     console.log(HELP);
     return 0;
-  }
-  if (!options.folder) {
-    console.error('compat: missing ROM folder');
-    console.error('Use --help for usage.');
-    return 2;
   }
   let files;
   try {

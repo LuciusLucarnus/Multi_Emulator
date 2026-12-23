@@ -1921,6 +1921,107 @@ def make_link_echo(master, cgb_double=False):
                      blobs={0x300: _link_echo_handler()})
 
 
+def make_link_stream(master):
+    """DMG link streaming ROM pair (round 20). Both sides exchange bytes in
+    full duplex over a serial interrupt loop indefinitely: transfer k sends
+    master 0x40+0x1D*k / slave 0x9E+0x3B*k and checks the received byte
+    against the partner's sequence. State: C000/C001 = 16-bit transfer count,
+    C002 = error count, C003 = last received byte, C004 = re-arm request,
+    C005 = next TX byte, C006 = next expected RX byte."""
+    if master:
+        tx_start, tx_step = 0x40, 0x1D
+        rx_start, rx_step = 0x9E, 0x3B
+        sc = 0x81
+    else:
+        tx_start, tx_step = 0x9E, 0x3B
+        rx_start, rx_step = 0x40, 0x1D
+        sc = 0x80
+
+    h = Asm(org=0x300)
+    h.ldh_from(0x01)          # received byte
+    h.ld_nn_a(0xC003)
+    h.ld_b_a()
+    h.ld_a_nn(0xC006)         # expected byte
+    h.cp_b()
+    h.jr_z("rx_ok")
+    h.ld_a_nn(0xC002)
+    h.add_a_n(1)
+    h.ld_nn_a(0xC002)
+    h.label("rx_ok")
+    h.ld_a_nn(0xC000)         # 16-bit transfer counter
+    h.add_a_n(1)
+    h.ld_nn_a(0xC000)
+    h.jr_nz("count_hi_done")
+    h.ld_a_nn(0xC001)
+    h.add_a_n(1)
+    h.ld_nn_a(0xC001)
+    h.label("count_hi_done")
+    h.ld_a_nn(0xC005)         # advance TX and RX sequences
+    h.add_a_n(tx_step)
+    h.ld_nn_a(0xC005)
+    h.ld_a_nn(0xC006)
+    h.add_a_n(rx_step)
+    h.ld_nn_a(0xC006)
+    h.ld_a_n(1)
+    h.ld_nn_a(0xC004)         # main loop arms the next transfer
+    h.reti()
+
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ld_nn_a(0xC000)
+    a.ld_nn_a(0xC001)
+    a.ld_nn_a(0xC002)
+    a.ld_nn_a(0xC003)
+    a.ld_nn_a(0xC004)
+    a.ld_a_n(tx_start)
+    a.ld_nn_a(0xC005)
+    a.ld_a_n(rx_start)
+    a.ld_nn_a(0xC006)
+    a.xor_a()
+    a.ldh_to(0x0F)            # clear IF
+    a.ld_a_n(0x08)            # IE: serial interrupt only
+    a.ld_nn_a(0xFFFF)
+    if master:
+        # Let the slave arm its first external-clock transfer first.
+        a.ld_b_n(200)
+        a.label("start_delay")
+        a.dec_b()
+        a.jr_nz("start_delay")
+    a.ld_a_nn(0xC005)
+    a.ldh_to(0x01)
+    a.ld_a_n(sc)
+    a.ldh_to(0x02)
+    a.ei()
+    a.label("main_loop")
+    a.halt()
+    a.nop()
+    a.ld_a_nn(0xC004)
+    a.or_a()
+    a.jr_z("main_loop")
+    a.xor_a()
+    a.ld_nn_a(0xC004)
+    if master:
+        # Turnaround gap so the slave re-arms before the next byte.
+        a.ld_b_n(128)
+        a.label("gap")
+        a.dec_b()
+        a.jr_nz("gap")
+    a.ld_a_nn(0xC005)
+    a.ldh_to(0x01)
+    a.ld_a_n(sc)
+    a.ldh_to(0x02)
+    a.jr("main_loop")
+    code = a.link()
+    title = "LINK STREAM M" if master else "LINK STREAM S"
+    return build_rom(32768, title=title, cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code,
+                     extra={0x58: bytes([0xC3, 0x00, 0x03])},
+                     blobs={0x300: h.link()})
+
+
 def make_oam_dma_test():
     """DMG ROM: OAM DMA bus conflict on hardware. The transfer is started
     from and waited in HRAM; on DMG with a WRAM source only HRAM and FF46
@@ -4748,6 +4849,8 @@ def main():
         "link_echo_slave.gb": make_link_echo(False),
         "link_echo_cgb_master.gb": make_link_echo(True, True),
         "link_echo_cgb_slave.gb": make_link_echo(False, True),
+        "link_stream_master.gb": make_link_stream(True),
+        "link_stream_slave.gb": make_link_stream(False),
         "oam_dma_test.gb": make_oam_dma_test(),
         "dma_corners_test.gb": make_dma_corners_test(),
         "cgb_dma_corners_test.gb": make_cgb_dma_corners_test(),

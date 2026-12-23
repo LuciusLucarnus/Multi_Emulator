@@ -76,14 +76,14 @@ test('GB compat runner: all own test ROMs run 300 frames OK', async () => {
   const expectedFiles = readdirSync(ROM_DIR)
     .filter((name) => /\.(gb|gbc)$/i.test(name))
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
-  assert.equal(expectedFiles.length, 58, 'expected 58 own test ROMs');
+  assert.equal(expectedFiles.length, 60, 'expected 60 own test ROMs');
   const listed = listRomFiles(ROM_DIR).map((path) => basename(path));
   assert.deepEqual(listed, expectedFiles);
 
   const start = performance.now();
   const results = await runCompatFolder(ROM_DIR);  // default 300 frames
   const elapsed = performance.now() - start;
-  assert.equal(results.length, 58);
+  assert.equal(results.length, 60);
   assert.deepEqual(results.map((result) => result.file), expectedFiles);
   for (const result of results) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
@@ -100,11 +100,11 @@ test('GB compat runner: all own test ROMs run 300 frames OK', async () => {
   assert.equal(byName['mmm01_lock_test.gb'].mapper, 'MMM01');
   assert.equal(byName['huc1_test.gb'].mapper, 'HuC1');
   assert.equal(byName['tama5_test.gb'].mapper, 'TAMA5');
-  assert.deepEqual(summarizeCompat(results), { total: 58, ok: 58, fail: 0, unsupported: 0 });
+  assert.deepEqual(summarizeCompat(results), { total: 60, ok: 60, fail: 0, unsupported: 0 });
   const table = formatCompatTable(results);
-  assert.match(table, /58 ROM\(s\): 58 OK, 0 FAIL, 0 UNSUPPORTED/);
-  assert.ok(elapsed < 180000, `58-ROM compat run took ${elapsed.toFixed(0)} ms`);
-  console.log(`GB compat runner: 58 ROMs x 300 frames in ${elapsed.toFixed(0)} ms`);
+  assert.match(table, /60 ROM\(s\): 60 OK, 0 FAIL, 0 UNSUPPORTED/);
+  assert.ok(elapsed < 180000, `60-ROM compat run took ${elapsed.toFixed(0)} ms`);
+  console.log(`GB compat runner: 60 ROMs x 300 frames in ${elapsed.toFixed(0)} ms`);
 });
 
 test('GB compat runner: recursive folders, mixed-case extensions and per-folder summary', async () => {
@@ -215,9 +215,21 @@ test('GB compat runner: failures, unsupported mappers, usage errors and CLI exit
     const help = spawnSync(process.execPath, [SCRIPT, '--help'], { encoding: 'utf8' });
     assert.equal(help.status, 0);
     assert.match(help.stdout, /default 300/);
-    const usage = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' });
-    assert.equal(usage.status, 2);
-    assert.match(usage.stderr, /missing ROM folder/i);
+    // Without a folder argument the runner scans tests/roms/gb by default.
+    const defaultRun = spawnSync(
+      process.execPath,
+      [SCRIPT, '--frames', '1', '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(defaultRun.status, 0, defaultRun.stderr);
+    assert.equal(JSON.parse(defaultRun.stdout).length, 60);
+    const missing = spawnSync(
+      process.execPath,
+      [SCRIPT, join(dir, 'missing'), '--frames', '1'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(missing.status, 2);
+    assert.match(missing.stderr, /does not exist/i);
     const cli = spawnSync(
       process.execPath,
       [SCRIPT, dir, '--frames', '2', '--json'],

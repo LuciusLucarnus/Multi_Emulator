@@ -146,6 +146,13 @@ void Serial::complete_transfer() {
     if (irq_) irq_->request_irq(kIrqSerial);
 }
 
+uint8_t Serial::line_out_bit() const {
+    if (!external_clock_pending()) return 1;
+    const size_t queued = inflight_.size();
+    if (queued >= bits_left_) return 1;
+    return uint8_t((sb_ >> (7 - queued)) & 1);
+}
+
 uint8_t Serial::clock_from_peer(uint8_t in_bit) {
     // Called by a connected internal-clock master on each bit clock while this
     // port is in external-clock mode. Returns this port's outgoing bit.
@@ -222,8 +229,7 @@ void Serial::skip_bit_internal() {
             Serial* p = ring_[i];
             if (p == this) self_index = i;
             if (p == this) out_bits[i] = out_bit;
-            else if (p->external_clock_pending()) out_bits[i] = uint8_t((p->sb_ >> 7) & 1);
-            else out_bits[i] = 1;  // silent external port drives the line high
+            else out_bits[i] = p->line_out_bit();
         }
         if (self_index < n) {
             in_bit = out_bits[(self_index + n - 1) % n];
@@ -236,9 +242,7 @@ void Serial::skip_bit_internal() {
         }
     } else if (peer_) {
         if (link_clock_allowed(peer_)) {
-            if (peer_->external_clock_pending()) {
-                in_bit = uint8_t((peer_->sb_ >> 7) & 1);
-            }
+            in_bit = peer_->line_out_bit();
             peer_->schedule_clock_edge(out_bit, cable_delay_);
         }
     }

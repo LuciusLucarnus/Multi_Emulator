@@ -180,7 +180,15 @@ public:
     bool stop_wake_requested() override;
 
     // IrqSink
-    void request_irq(uint8_t bit) override { if_ = uint8_t(if_ | (1u << (bit & 7))); }
+    void request_irq(uint8_t bit) override {
+        const uint8_t mask = uint8_t(1u << (bit & 7));
+        const bool was_set = (if_ & mask) != 0;
+        if_ = uint8_t(if_ | mask);
+        // A new enabled interrupt request from a peripheral that keeps running
+        // (serial, PPU) terminates a STOP low-power halt like an interrupt
+        // event; pending IF bits written by hand do not (see stop_wake_irq_mask_).
+        if (!was_set && cpu_.stop_halt) stop_wake_irq_mask_ = uint8_t(stop_wake_irq_mask_ | mask);
+    }
 
 private:
     Cartridge cart_;
@@ -206,6 +214,10 @@ private:
     bool double_speed_ = false;
     uint8_t key1_prepare_ = 0;
     bool stop_switching_ = false;
+    // Interrupt bits requested while the CPU is in STOP low-power halt since
+    // STOP was entered (transient, not serialized: a save-state load drops
+    // stale wake requests along with the old interrupt edge history).
+    uint8_t stop_wake_irq_mask_ = 0;
     bool sgb_hardware_ = false;
     uint32_t rom_checksum_ = 0;  // FNV-1a of the loaded cartridge ROM
     uint32_t sgb_display_[160 * 144] = {};

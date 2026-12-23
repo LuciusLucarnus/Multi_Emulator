@@ -36,6 +36,7 @@ void GameBoy::reset() {
     double_speed_ = false;
     key1_prepare_ = 0;
     stop_switching_ = false;
+    stop_wake_irq_mask_ = 0;
     sgb_.reset();
     sgb_.set_vram_source(ppu_.vram_data());
     std::memset(sgb_display_, 0, sizeof(sgb_display_));
@@ -656,8 +657,10 @@ void GameBoy::tick_hdma(int base_cycles) {
 }
 
 void GameBoy::cpu_stop() {
-    // A stale joypad edge from before STOP must not end the halt immediately.
+    // A stale joypad edge or interrupt request from before STOP must not end
+    // the halt immediately.
     joypad_.take_wake_edge();
+    stop_wake_irq_mask_ = 0;
     // STOP resets DIV and freezes timer/divider until STOP ends. The reset can
     // trigger the TIMA falling-edge increment if the selected bit was high,
     // and the DIV-APU edge clocks the frame sequencer in the same way.
@@ -690,7 +693,17 @@ void GameBoy::cpu_stop_wait_done() {
     }
 }
 
-bool GameBoy::stop_wake_requested() { return joypad_.take_wake_edge(); }
+bool GameBoy::stop_wake_requested() {
+    if (joypad_.take_wake_edge()) {
+        stop_wake_irq_mask_ = 0;
+        return true;
+    }
+    if ((stop_wake_irq_mask_ & pending_interrupts()) != 0) {
+        stop_wake_irq_mask_ = 0;
+        return true;
+    }
+    return false;
+}
 
 void GameBoy::tick() {
     // One CPU M-cycle. In normal speed this is 4 base clocks (4.194304 MHz);
@@ -1054,7 +1067,10 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         return boot_enabled_ && (boot_cgb_active_ ? cgb_boot_.empty() : dmg_boot_.empty());
     };
     const bool rumble_before = cart_.rumble_active();
-    auto finalize_restore = [&]() { cart_.restore_rumble_state(rumble_before); };
+    auto finalize_restore = [&]() {
+        stop_wake_irq_mask_ = 0;
+        cart_.restore_rumble_state(rumble_before);
+    };
 
     if (version == kStateVersion) {
         const std::vector<uint8_t> backup = save_state();

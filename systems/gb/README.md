@@ -6,7 +6,24 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `main`, Runde 19. Runde 19 präzisiert HDMA/GDMA (Blockzeit
+Stand: Branch `main`, Runde 20. Runde 20 prüft das Link-Kabel über die
+Ring-Verbindung (zwei DMG-Kerne tauschen 60 Frames lang vollduplex
+mindestens 500 Bytes bitgenau, dazu Kabelversatz 0/8 T, Taktpolarität mit
+vertauschten Rollen und Abschalten eines Partners mitten im Transfer),
+ergänzt dafür `Serial::line_out_bit()` für den Frame-step-Ringpfad (das
+Peer-Ausgangsbit wird auch in bereits zugestellte Flanken geschaut), weckt
+den STOP-Low-Power-Halt über eine transiente Maske nun auch bei echten
+Timer-/Serial-IRQ-Anforderungen (handgeschriebene IF-Bits wecken weiter
+nicht), testet CPU-Randfälle (HALT/STOP-Aufwachen per Timer und Serial,
+Taktwechsel an den Randpunkten inkl. 2050-M-Cycle-Wartezeit normal/doppelt
+und STOP im Doppeltempo), fügt den Save-State-Prüflauf `tools/statecheck.mjs`
+analog zum NES hinzu (60 Frames, Save, frischer Kern, Byte-Vergleich,
++1 Frame, Bericht/JSON/Exitcode), erweitert `tools/bench.mjs` um die
+95-Prozent-Frame-Zeit und die langsamsten Einzelframes, macht
+`tools/compat.mjs` ohne Ordnerargument standardmäßig über `tests/roms/gb`
+lauffähig und bringt das neue ROM-Paar
+`link_stream_master.gb`/`link_stream_slave.gb`, `test_round20.cpp` sowie
+`tests/gb/statecheck.test.js` mit. Runde 19 präzisiert HDMA/GDMA (Blockzeit
 exakt 8 normale M-Cycles bzw. 16 CPU-M-Cycles im Doppeltempo = 32 Basis-Dots,
 HBlank-Transfer in den freien Zyklen mit CPU-Freiheit danach, GDMA mit
 CPU-Stopp, Abbruch und Neustart mitten im Block per HDMA5 inkl. Doppeltempo;
@@ -131,8 +148,9 @@ systems/gb/
 │   └── state.hpp                binärer (De-)Serializer für Save-States
 ├── src/                         Implementierung (*.cpp)
 ├── tools/gb_runner.cpp          Headless-Runner: ROM laden, N Frames, optional PPM
-├── tools/compat.mjs             rekursiver Kompatibilitätslauf über einen ROM-Ordner (WASM, 300 Frames)
-├── tools/bench.mjs              Headless-Durchsatzlauf (WASM, Frames/s ohne Rendern)
+├── tools/compat.mjs             rekursiver Kompatibilitätslauf über einen ROM-Ordner (WASM, 300 Frames, Default tests/roms/gb)
+├── tools/statecheck.mjs         Save-State-Prüflauf: speichern, frisch laden, vergleichen, +1 Frame (WASM)
+├── tools/bench.mjs              Headless-Durchsatzlauf (WASM, Frames/s, P95-Frame-Zeit, langsamste Einzelframes)
 ├── tools/make_test_roms.py      erzeugt die eigenen Test-ROMs (Python 3)
 └── tests/
     ├── test_framework.hpp       winziges eigenes Test-Framework
@@ -158,6 +176,7 @@ systems/gb/
     ├── test_round17.cpp         MBC6-Unlock/Status, MMM01-Modus/Maske, MBC7-Randfälle, Link-Standarddelay, neue ROMs
     ├── test_round18.cpp         DIV-Edge/Frame-Sequencer, Sweep/Envelope/Length, Wave-RAM/DAC, ROM-Prüfsumme, neue ROM
     ├── test_round19.cpp         HDMA/GDMA-Blockzeit/-Abbruch/Doppeltempo, CGB-Attribut-/Paletten-/Priorität-ROMs, Rumble-Ereigniszähler, Save-State-Feld
+    ├── test_round20.cpp         Link-Ring-Stream/Versatz/Polarität/Disconnect, HALT-/STOP-Aufwachen, Doppeltempo-Randpunkte
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -172,10 +191,14 @@ systems/gb/
   `EI`-Verzögerung (greift nach dem Folgebefehl), `EI; HALT`-Sonderfall,
   HALT-Bug bei IME=0 und offenem IE/IF, Aufwachen aus HALT mit IME=0.
   STOP: auf DMG/inaktiviertem CGB ein Low-Power-Halt bis zur Joypad-Flanke
-  (DIV wird zurückgesetzt, Timer/Divider stehen; Interrupts werden im Halt
-  nicht angenommen, ein alter Wake-Edge wird verworfen), auf CGB mit
-  KEY1-Prepare die 2050-M-Cycle-Wartezeit; doppelte IRQ-Anforderungen auf
-  derselben Eingabe-Flanke werden nur einmal quittiert.
+  oder zu einer neuen echten Timer-/Serial-IRQ-Anforderung (Runde 20: eine
+  transiente Weckmaske merkt sich während des Halts neu gesetzte IRQ-Bits;
+  direkt per Software geschriebene IF-Bits wecken weiterhin nicht, HALT
+  weckt unverändert über IE & IF), DIV wird zurückgesetzt, Timer/Divider
+  stehen, Interrupts werden im Halt nicht angenommen, ein alter Wake-Edge
+  wird verworfen; auf CGB mit KEY1-Prepare die 2050-M-Cycle-Wartezeit;
+  doppelte IRQ-Anforderungen auf derselben Eingabe-Flanke werden nur einmal
+  quittiert.
 - Undefinierte Opcodes sperren die CPU (Lock-Zustand, 1 M-Cycle pro Schritt).
 
 ### Speicher und IO
@@ -357,6 +380,15 @@ wird:
 - Kein Speed-Switch auf DMG: dort führt STOP immer in den Halt bis zur
   Joypad-Flanke. Grenze: exaktes Prepare-/Interrupt-Timing während der
   2050 M-Cycles ist nicht vermessen.
+- Randpunkte normal/doppelt (Runde 20, `test_round20.cpp`): STOP mit
+  Prepare wartet exakt 2050 M-Cycles (normal 8200 Basis-Dots, doppelt
+  4100 Basis-Dots), bevor das Speed-Bit kippt und der nächste Befehl im
+  neuen Takt mit 4 Dots/M-Cycle (normal) bzw. 2 Dots/M-Cycle (doppelt)
+  läuft; STOP ohne Prepare im Doppeltempo bleibt ein Low-Power-Halt mit
+  Doppeltempo, friert Timer/DIV ein und weckt per Joypad-Flanke, danach
+  läuft der nächste Befehl weiter doppelt. Die Seriell-/Timer-Takte
+  folgen dem Umschaltpunkt (Weck-IRQ wird exakt im Warte-/Halt-Zyklus
+  verbucht).
 
 ### PPU (DMG + CGB)
 - Register LCDC, STAT, SCY, SCX, LY, LYC, BGP, OBP0/1, WY, WX sowie
@@ -630,6 +662,21 @@ wird:
   `link_echo_cgb_master.gb`/`link_echo_cgb_slave.gb` schalten beide CGB-
   Kerne per KEY1/STOP ins Doppeltempo und tauschen 8 Bytes interrupt-
   gesteuert mit CGB-Schnelltakt (SC = 0x83/0x80, 524288 Hz) aus.
+- Runde 20 Link-Stream: `link_stream_master.gb` und `link_stream_slave.gb`
+  (DMG, LCD aus, Serial-IRQ-HALT-Schleife, vollduplex Sequenz Master
+  `0x40+0x1D*k`, Slave `0x9E+0x3B*k`, Zähler/Fehlerbyte/last RX in
+  `0xC000–0xC006`) tauschen über `connect_serial_ring()` 60 Frames lang
+  Byte für Byte; der Test läuft beide Kerne lockstep über
+  `step_instruction()` bis 60 × 70224 T-Cycles und prüft an einem sauberen
+  Transfer-Checkpoint mindestens 500 Bytes sowie jedes gesendete/empfangene
+  Paar bitgenau (Capture-Callbacks). `Serial::line_out_bit()` liefert das
+  Ausgangsbit auch für Flanken, die noch im `inflight_`-Puffer liegen;
+  Ring- und Peer-Pfad lesen es statt nur `SB.7`, wodurch auch der
+  Frame-step-Aufruf (`run_frame()` je Kern) bitgenau bleibt. Versatz 0 T
+  und Default 8 T sowie Taktpolarität mit vertauschten Rollen (A extern,
+  B intern) werden geprüft; schaltet ein Partner mitten im Transfer ab,
+  behält der verbleibende Kern die bis dahin geschobenen Bits in SB und
+  schließt nach erneutem Verbinden bzw. SC-Neustart korrekt ab.
 - Joypad: P1-Bits 4/5 (Richtung/Aktion), alle 8 Tasten, Joypad-IRQ bei
   fallender Flanke einer ausgewählten Leitung.
 
@@ -1191,7 +1238,10 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   Runde 19 erweitert das auf 58 ROMs und ergänzt `tests/gb/round19.test.js`
   (CGB-ROM-Pixelbilder, `_gb_rumble_events`, Save-State-Roundtrip und
   Legacy-v5-Blob ohne Zähler über WASM) sowie Bench-Tests für `--compat`,
-  rekursive Kompatibilitätsordner und `slowest`/`fastest`.
+  rekursive Kompatibilitätsordner und `slowest`/`fastest`. Runde 20 erweitert
+das auf 60 ROMs und ergänzt `tests/gb/statecheck.test.js` (Format, Checksummen,
+Save-Load-Vergleich, alle 60 Einträge, CLI/Exitcodes) sowie Bench-Tests für
+`percentile`/`summarizeFrameTimes`, `p95Ms` und `slowestFrames`.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -1206,7 +1256,7 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   `mbc7_test.gb` und `camera_test.gb` (SGB kann ohne Boot-ROM per Schalter
   aktiviert werden, IR braucht zwei gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die achtundfünfzig ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die sechzig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests, Browser-Testseite und den
   Kompatibilitätslauf).
 
@@ -1239,9 +1289,10 @@ optional schreibt er den letzten Frame als PPM (`P6`, 160×144).
 Kompatibilitätslauf über einen Ordner eigener ROMs (wie beim NES):
 
 ```sh
+node systems/gb/tools/compat.mjs                 # Default: tests/roms/gb
 node systems/gb/tools/compat.mjs tests/roms/gb   # vom Repo-Root
 node tools/compat.mjs ../../tests/roms/gb        # aus systems/gb
-node systems/gb/tools/compat.mjs <ordner> [--frames N] [--json] [--stop-on-error]
+node systems/gb/tools/compat.mjs [ordner] [--frames N] [--json] [--stop-on-error]
 ```
 
 `tools/compat.mjs` lädt jede `.gb`/`.gbc`-Datei im Ordner und in allen
@@ -1256,7 +1307,26 @@ Optionen: `--frames N`, `--json` (Liste `{file, folder, mapper, result,
 errors}`), `--stop-on-error`, `--help`. Exitcodes: 0 = alles OK, 1 =
 mindestens ein FAIL/UNSUPPORTED, 2 = Aufruf-/Ordnerfehler. Der Lauf ist ein
 Smoke-Test (kein Gameplay-/Pixel-/Audio-Vergleich) und läuft sequenziell;
-der JS-Test lässt alle 58 eigenen ROMs 300 Frames durch und erwartet 58× OK.
+ohne Ordnerargument nutzt er `tests/roms/gb`. Der JS-Test lässt alle 60
+eigenen ROMs 300 Frames durch und erwartet 60× OK.
+
+Save-State-Prüflauf (wie beim NES):
+
+```sh
+node systems/gb/tools/statecheck.mjs [ordner] [--frames N] [--json] [--help]
+```
+
+`tools/statecheck.mjs` lädt jede `.gb`/`.gbc`-Datei im Ordner (Default
+`tests/roms/gb`, rekursiv) in einen WASM-Kern, führt **60 Frames** aus,
+schreibt einen Save-State, lädt ihn in einen frischen Kern mit demselben
+ROM, prüft Magie/Version/Prüfsumme und vergleicht den neu gespeicherten
+Zustand byteidentisch mit dem gespeicherten; danach läuft auf beiden Kernen
+je ein weiterer Frame und auch diese Zustände müssen byteidentisch sein.
+Der kurze Bericht hat die Spalten `File | Result | State checksum |
+After +1 frame | Errors` plus `Summary: N ROM(s): N OK, 0 FAIL`; `--json`
+liefert die Ergebnisse als Liste. Exitcodes: 0 = alle OK, 1 = mindestens ein
+FAIL, 2 = Aufruf-/Ordnerfehler. Alle 60 eigenen ROMs bestehen den Lauf
+(60 OK).
 
 Headless-Durchsatzlauf ohne Rendern (WASM):
 
@@ -1273,19 +1343,26 @@ pro ROM und gesamt werden Millisekunden, Frames/s und Cycles ausgegeben
 denselben ROM-Satz abdeckt; `--compat` wählt ihn explizit (nicht mit `--roms`
 kombinierbar). Tabelle und JSON nennen zusätzlich `slowest` und `fastest`
 (langsamste/schnellste ROM nach FPS) sowie die relativen Pfade in
-Unterordnern; `--json` liefert `{roms, slowest, fastest, ...}`.
+Unterordnern; `--json` liefert `{roms, slowest, fastest, ...}`. Runde 20
+misst jeden Frame einzeln und ergänzt pro ROM `p95Ms`/`slowestFrames`
+(3 langsamste Frames) sowie global `p95Ms` (95-Prozent-Frame-Zeit,
+Nearest-Rank) und `slowestFrames` (5 langsamste Einzelframes aus allen
+ROMs); die Tabelle hat die Spalte `P95ms` und die Zeilen `P95 frame time:`
+und `Slowest individual frames:` mit `datei frame N: ms`.
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **254 Tests, 25895
+Aktueller Teststand (frischer Build, `make -j4 test`): **261 Tests, 67428
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (190836 Byte, `gb_core.mjs` 17212 Byte).
-Root `npm test`: **933 Tests, alle grün** (inkl. vier GB-Compat-Tests in
-`tests/gb/compatRunner.test.js` mit 58 eigenen ROMs × 300 Frames in
+`wasm/gb_core.wasm` neu gebaut (191018 Byte, `gb_core.mjs` 17212 Byte).
+Root `npm test`: **962 Tests, alle grün** (inkl. vier GB-Compat-Tests in
+`tests/gb/compatRunner.test.js` mit 60 eigenen ROMs × 300 Frames in
 32,1 s, rekursiven Ordnern/Endungen/Ordner-Zusammenfassung, drei
-Benchmark-Tests sowie zwei Runde-19-WASM-Tests in `tests/gb/round19.test.js`);
-`npm test --prefix frontend`: **286 Tests, alle grün** (keine
-Frontend-Dateien in Runde 19 angefasst).
+Benchmark-Tests mit P95/langsamsten Einzelframes, vier
+Statecheck-Tests in `tests/gb/statecheck.test.js` sowie zwei
+Runde-19-WASM-Tests in `tests/gb/round19.test.js`);
+`npm test --prefix frontend`: **300 Tests, alle grün** (keine
+Frontend-Dateien in Runde 20 angefasst).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -1506,6 +1583,16 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   WASM-Export) sowie Save-State v5 mit 4-Byte-Zähler (Version bleibt 5,
   Roundtrip, gleicher Pegel, Legacy-v5-Blob ohne Zähler, fremde ROM und
   Trailing-Garbage abgelehnt).
+- `test_round20.cpp`: Runde 20: Link-Ring-Stream über 60 Frames mit
+  `link_stream_master.gb`/`link_stream_slave.gb` (Lockstep bis 60 × 70224
+  T-Cycles, mindestens 500 Bytes, jedes gesendete/empfangene Paar bitgenau,
+  Zähler/Fehlerbyte), Kabelversatz 0/8 T und Taktpolarität mit vertauschten
+  Rollen, Abschalten eines Partners mitten im Transfer (Teilbits bleiben in
+  SB, sauberer Neustart), HALT-Aufwachen durch Timer- und Serial-IRQ,
+  STOP-Low-Power-Halt mit Serial-Weckung (Timer/DIV eingefroren, PC bleibt,
+  IME=0/1, softwaregeschriebene IF-Bits wecken nicht) sowie Taktwechsel
+  normal/doppelt an den Randpunkten (2050 M-Cycles = 8200/4100 Basis-Dots,
+  PPU-/Serial-/Timer-Position, STOP mit/ohne Prepare im Doppeltempo).
 - `test_round16.cpp`: Runde 16: PPU (VRAM/OAM-Zugriff bei LCD-Off, LCD-Off
   mitten im Frame setzt LY/Mode/STAT zurück, erster Frame nach LCD-On ohne
   Altlasten, WY-Latch und WX-Änderungen/Retrigger mid-scanline, FIFO-nahes
@@ -1548,7 +1635,7 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-achtundfünfzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+sechzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests, die Browser-Testseite und den Kompatibilitätslauf liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -1577,6 +1664,8 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `link_echo_slave.gb` | Serial-Slave (externer Takt), Runde 12: gleiche Interrupt-Echo-Schleife, armt extern und echoet die erwartete Sequenz; Marker wie Master |
 | `link_echo_cgb_master.gb` | CGB (Flag 0x80), Runde 13: schaltet per KEY1/STOP ins Doppeltempo und betreibt die Interrupt-Echo-Schleife mit CGB-Schnelltakt (SC=0x83, 524288 Hz) über 8 Bytes; Marker wie `link_echo_master.gb` |
 | `link_echo_cgb_slave.gb` | CGB (Flag 0x80), Runde 13: Doppeltempo + Extern-Takt, gleiche Interrupt-Echo-Schleife, echoet die 8-Byte-Sequenz; Marker wie Master |
+| `link_stream_master.gb` | DMG, Runde 20: LCD aus, Serial-IRQ-HALT-Schleife als Master (interner Takt), sendet `0x40+0x1D*k`, erwartet `0x9E+0x3B*k`; Zähler `0xC000/C001`, Fehler `0xC002`, letztes RX `0xC003`, Re-Arm-Flag `0xC004`, nächstes TX/RX `0xC005/C006` |
+| `link_stream_slave.gb` | DMG, Runde 20: gleiche Schleife als Slave (externer Takt), sendet `0x9E+0x3B*k`, erwartet `0x40+0x1D*k`, gleiche Zähler/Marker |
 | `audio_wave_test.gb` | DMG ohne LCD: CH3 mit Wellen-RAM 0xF0…, 100%-Pegel, 2048 Hz, NR51 0x44 (Mono-Links/Rechts), für Wave-/Mixer-Referenzwerte |
 | `ppu_timing_test.gb` | DMG: LYC-/STAT-IRQ-Handler auf Scanline 10 schreibt SCX=8 mitten im Frame und schaltet das Window (Map 0x9C00, Tile 2) ein; BG wird ab Zeile 10 gescrollt, Window ab x=80; zwei überlappende Sprites prüfen die DMG-X-Priorität; `PPUOK`/`PPUNO` |
 | `ppu_stat_test.gb` | DMG: STAT-Write=0 in Mode 2 löst den DMG-Quirk-IRQ aus (IF Bit 1), in Mode 3 bei LY≠LYC nicht; `STATOK`/`STATNO` |
@@ -1668,6 +1757,26 @@ CGB-Pfade ist nicht erkennbar; die Unterschiede liegen innerhalb der
 VM-Schwankung. Die drei neuen CGB-ROMs `cgb_attr_test.gb` (420,4 FPS),
 `cgb_palette_test.gb` (318,1 FPS) und `cgb_priority_test.gb` (432,2 FPS)
 liegen im Bereich der übrigen CGB-ROMs.
+
+### Durchsatzlauf Runde 20 (headless, WASM)
+
+Gemessen mit `tools/bench.mjs --compat --json` über alle 60 eigenen ROMs
+(CPU/PPU/APU/Cartridge, ohne Host-Rendering, Audio pro Frame verworfen),
+neue WASM, Einzellauf in der VM (Zeit schwankt zwischen Läufen):
+
+| Lauf | Ergebnis |
+| --- | --- |
+| 60 ROMs × 300 Frames (18.000 Frames) | 32.639,7 ms, 551,5 FPS |
+| 95-Prozent-Frame-Zeit (alle Frames) | 2,98 ms |
+| Langsamster ROM | `ppu_stat_test.gb` 330,8 FPS |
+| Schnellster ROM | `sgb_round16_test.gb` 901,3 FPS |
+
+Die langsamsten Einzelframes im 300-Frame-Lauf waren `camera_test.gb`
+Frame 75 (45,6 ms), `ppu_stat_test.gb` Frame 237 (35,7 ms), Frame 235
+(27,9 ms) und Frame 229 (25,3 ms) sowie `boot_state_test.gb` Frame 108
+(24,7 ms). Die typische Frame-Zeit liegt mit P95 = 2,98 ms deutlich unter
+16 ms; die Ausreißer sind einzelne teure Frames (Kamera-Capture bzw.
+STAT-/LyC-Wechsel), keine dauerhafte Last.
 
 ## Reifegrad-Check (kommerzielle Titel, nur Klassifizierung)
 
