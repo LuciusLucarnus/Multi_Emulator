@@ -13,6 +13,13 @@ import {
   smsPsgRows,
   smsZ80Rows,
   smsSystemRows,
+  smsPaletteGroups,
+  smsColorRaw,
+  smsPatternInfo,
+  renderSmsPatterns,
+  SMS_PATTERN_WIDTH,
+  SMS_PATTERN_HEIGHT,
+  SMS_PATTERN_TILES,
 } from '../src/sms-graphics.js';
 
 function mode4Fixture() {
@@ -391,4 +398,115 @@ test('smsZ80Rows shows main/alternate registers, flags and interrupt status', ()
   assert.match(idleRows[7][2], /CPU executing normally · EI delay pending · NMI pending yes/);
   assert.deepEqual(smsZ80Rows(null), [['Z80', '—', 'no CPU state']]);
   assert.equal(smsZ80Rows({ z80: null })[0][1], '—');
+});
+
+test('smsPatternInfo reports Mode 4 tiles and TMS modes as not drawn', () => {
+  const info = smsPatternInfo(mode4Fixture());
+  assert.equal(info.mode4, true);
+  assert.equal(info.mode, 4);
+  assert.equal(info.tiles, SMS_PATTERN_TILES);
+  assert.equal(SMS_PATTERN_TILES, 512);
+  assert.equal(info.columns, 32);
+  assert.equal(info.rows, 16);
+  assert.equal(info.width, SMS_PATTERN_WIDTH);
+  assert.equal(info.height, SMS_PATTERN_HEIGHT);
+  assert.equal(SMS_PATTERN_WIDTH, 256);
+  assert.equal(SMS_PATTERN_HEIGHT, 128);
+  assert.equal(info.bytesPerTile, 32);
+  assert.match(info.message, /Mode 4/);
+
+  const tms = mode4Fixture();
+  tms.registers[0] = 0x00;
+  tms.registers[1] = 0x10;
+  const tmsInfo = smsPatternInfo(tms);
+  assert.equal(tmsInfo.mode, 1);
+  assert.equal(tmsInfo.mode4, false);
+  assert.equal(tmsInfo.tiles, 0);
+  assert.match(tmsInfo.message, /TMS mode 1/);
+  assert.match(tmsInfo.message, /not drawn/);
+  assert.equal(smsPatternInfo(null).mode4, false);
+  assert.equal(smsPatternInfo(null).tiles, 0);
+});
+
+test('renderSmsPatterns decodes Mode 4 bitplanes, palette choice and 32x16 tile grid', () => {
+  const gfx = mode4Fixture();
+  const cram = new Uint8Array(64);
+  cram[0] = 0x00; // black
+  cram[1] = 0x03; // R=3 -> red
+  cram[2] = 0x30; // B=3 -> blue
+  cram[4] = 0x0c; // G=3 -> green
+  cram[17] = 0x30; // sprite colour 1 -> blue
+  gfx.cram = cram;
+  const vram = gfx.vram;
+  vram[0] = 0x80; // tile 0, row 0, plane 0: pixel x=0 colour 1
+  vram[4 + 1] = 0x40; // tile 0, row 1, plane 1 bit 6 -> pixel x=1 colour 2
+  vram[4 + 2] = 0x80; // tile 0, row 1, plane 2 bit 7 -> pixel x=0 colour 4
+  const tile33 = 33 * 32; // grid row 1, column 1 -> pixels x=8..15, y=8..15
+  vram[tile33] = 0x20; // plane 0 bit 5 -> pixel x=2 within the tile -> screen x=10
+
+  const out = renderSmsPatterns(gfx);
+  assert.ok(out instanceof Uint8ClampedArray);
+  assert.equal(out.length, SMS_PATTERN_WIDTH * SMS_PATTERN_HEIGHT * 4);
+  const px = (x, y) => Array.from(out.slice((y * SMS_PATTERN_WIDTH + x) * 4, (y * SMS_PATTERN_WIDTH + x) * 4 + 4));
+  assert.deepEqual(px(0, 0), [255, 0, 0, 255]);
+  assert.deepEqual(px(1, 0), [0, 0, 0, 255]);
+  assert.deepEqual(px(0, 1), [0, 255, 0, 255]);
+  assert.deepEqual(px(1, 1), [0, 0, 255, 255]);
+  assert.deepEqual(px(10, 8), [255, 0, 0, 255]);
+  assert.deepEqual(px(2, 8), [0, 0, 0, 255]);
+  assert.deepEqual(px(255, 127), [0, 0, 0, 255]);
+
+  const sprites = renderSmsPatterns(gfx, { palette: 'sprite' });
+  const spx = (x, y) => Array.from(sprites.slice((y * SMS_PATTERN_WIDTH + x) * 4, (y * SMS_PATTERN_WIDTH + x) * 4 + 4));
+  assert.deepEqual(spx(0, 0), [0, 0, 255, 255]); // cram[16 + 1]
+  assert.deepEqual(spx(10, 8), [0, 0, 255, 255]);
+  assert.deepEqual(spx(1, 0), [0, 0, 0, 255]); // cram[16] default black
+
+  // TMS modes and missing snapshots return null instead of invented pixels.
+  assert.equal(renderSmsPatterns({ ...gfx, mode4: false, mode: 2 }), null);
+  const tms = mode4Fixture();
+  tms.registers[0] = 0x00;
+  tms.registers[1] = 0x08;
+  assert.equal(renderSmsPatterns(tms), null);
+  assert.equal(renderSmsPatterns(null), null);
+});
+
+test('smsPaletteGroups splits BG and sprite palettes with RGB hex and raw codes', () => {
+  const cram = new Uint8Array(64);
+  cram[0] = 0x00;
+  cram[1] = 0x21; // R=1, G=2
+  cram[16] = 0x03;
+  cram[31] = 0x3f;
+  const groups = smsPaletteGroups({ model: 'sms', cram });
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups.map((group) => group.id), ['bg', 'sprite']);
+  assert.equal(groups[0].entries.length, 16);
+  assert.equal(groups[1].entries.length, 16);
+  assert.match(groups[0].range, /\$00-\$0F/);
+  assert.match(groups[1].range, /\$10-\$1F/);
+  assert.equal(groups[0].entries[0].name, 'BG 0');
+  assert.equal(groups[0].entries[0].hex, '#000000');
+  assert.equal(groups[0].entries[0].raw, '$00');
+  assert.equal(groups[0].entries[1].name, 'BG 1');
+  assert.equal(groups[0].entries[1].index, 1);
+  assert.equal(groups[0].entries[1].hex, '#5500AA');
+  assert.equal(groups[0].entries[1].raw, '$21');
+  assert.equal(groups[0].entries[15].index, 15);
+  assert.equal(groups[1].entries[0].name, 'Sprite 0');
+  assert.equal(groups[1].entries[0].index, 16);
+  assert.equal(groups[1].entries[0].raw, '$03');
+  assert.equal(groups[1].entries[15].name, 'Sprite 15');
+  assert.equal(groups[1].entries[15].index, 31);
+  assert.equal(groups[1].entries[15].raw, '$3F');
+
+  const gg = new Uint8Array(64);
+  gg[2] = 0x3f; // colour 1: R=F, G=3
+  gg[3] = 0x07; // B=7
+  const ggGroups = smsPaletteGroups({ model: 'gg', cram: gg });
+  assert.equal(ggGroups[0].entries[1].hex, '#FF3377');
+  assert.equal(ggGroups[0].entries[1].raw, '$F37');
+  assert.equal(smsColorRaw(gg, 'gg', 1), '$F37');
+  assert.equal(smsColorRaw(cram, 'sms', 1), '$21');
+  assert.equal(smsColorRaw(cram, 'sms', 33), '$21');
+  assert.deepEqual(smsPaletteGroups(null).map((group) => group.entries.length), [16, 16]);
 });

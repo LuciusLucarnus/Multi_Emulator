@@ -16,6 +16,7 @@ import {
   formatRomInfo,
 } from '../src/rom-info.js';
 import { makeInesRom } from '../../tests/helpers/fixtures.js';
+import { ROM_CATALOG } from '../src/rom-catalog.js';
 
 test('ROM info: iNES NROM header reports mapper, support flag and sizes', () => {
   const rom = makeInesRom({
@@ -182,20 +183,22 @@ test('ROM info: new mapper names and malformed/non-NES inputs', () => {
   assert.equal(formatNesRomInfo(null), '');
 });
 
-test('ROM info: topbar test ROM selector lists Jaleco SS88006, FME-7 and VRC7 ROMs', () => {
+test('ROM info: quick picker catalog lists Jaleco SS88006, FME-7 and VRC7 ROMs', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   for (const [file, label] of [
     ['polycore-mapper18.nes', 'Mapper 18 · Jaleco SS88006'],
     ['polycore-fme7.nes', 'Mapper 69 · Sunsoft FME-7'],
     ['polycore-vrc7.nes', 'Mapper 85 · VRC7'],
   ]) {
-    assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+    const entry = ROM_CATALOG.find((item) => item.file === file);
+    assert.ok(entry, `${file} in the catalog`);
+    assert.ok(entry.de.includes(label), `${file} label "${label}"`);
   }
+  assert.ok(html.includes('id="rom-picker-dialog"'), 'ROM picker dialog present');
   assert.ok(html.includes('id="rom-info"'), 'ROM info element present');
 });
 
-test('ROM info: topbar test ROM selector lists Bandai FCG, RAMBO-1, Sunsoft-3/4 and Taito ROMs', () => {
-  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+test('ROM info: quick picker catalog lists Bandai FCG, RAMBO-1, Sunsoft-3/4 and Taito ROMs', () => {
   for (const [file, label] of [
     ['polycore-bandai-fcg.nes', 'Mapper 16 · Bandai FCG'],
     ['polycore-rambo1.nes', 'Mapper 64 · Tengen RAMBO-1'],
@@ -204,12 +207,13 @@ test('ROM info: topbar test ROM selector lists Bandai FCG, RAMBO-1, Sunsoft-3/4 
     ['polycore-tc0190.nes', 'Mapper 33 · Taito TC0190'],
     ['polycore-tc0690.nes', 'Mapper 48 · Taito TC0690'],
   ]) {
-    assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+    const entry = ROM_CATALOG.find((item) => item.file === file);
+    assert.ok(entry, `${file} in the catalog`);
+    assert.ok(entry.de.includes(label), `${file} label "${label}"`);
   }
 });
 
-test('ROM info: topbar test ROM selector lists homebrew, Namco, Quattro and MMC3 4-screen ROMs', () => {
-  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+test('ROM info: catalog lists homebrew, Namco, Quattro and MMC3 4-screen ROMs', () => {
   for (const [file, label] of [
     ['polycore-unrom512.nes', 'Mapper 30 · UNROM 512'],
     ['polycore-action53.nes', 'Mapper 28 · Action 53'],
@@ -221,7 +225,9 @@ test('ROM info: topbar test ROM selector lists homebrew, Namco, Quattro and MMC3
     ['polycore-mmc3-4screen.nes', 'Mapper 4 · MMC3 4-Screen'],
     ['polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'],
   ]) {
-    assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+    const entry = ROM_CATALOG.find((item) => item.file === file);
+    assert.ok(entry, `${file} in the catalog`);
+    assert.ok(entry.de.includes(label), `${file} label "${label}"`);
   }
 });
 
@@ -287,14 +293,18 @@ test('ROM info: SMS/GG headers and generic inspectRom/formatRomInfo dispatch', (
   assert.equal(formatRomInfo(null), '');
 });
 
-test('ROM info: topbar ROM selector and mobile/SGB controls are present', () => {
+test('ROM info: quick picker button/dialogs and mobile/SGB controls are present', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="rom-picker-btn"'), 'ROM picker trigger present');
+  for (const id of ['rom-picker-dialog', 'rom-picker-search', 'rom-picker-chips', 'rom-picker-status', 'rom-picker-empty', 'mapper-dialog', 'mapper-search', 'mapper-rows']) {
+    assert.ok(html.includes(`id="${id}"`), `${id} present`);
+  }
   for (const file of [
     'polycore-example.nes', 'dma_corners_test.gb', 'cgb_dma_corners_test.gb',
     'joypad_corners_test.gb', 'ppu_round16_test.gb', 'ram16_test.gb',
-    'sgb_round16_test.gb', 'mbc1_2x512_test.gb',
+    'sgb_round16_test.gb', 'mbc1_2x512_test.gb', 'polycore-mapper15.nes', 'polycore-mapper255.nes',
   ]) {
-    assert.ok(new RegExp(`<option[^>]*value="${file.replace(/\./g, '\\.')}"`).test(html), `${file} option present`);
+    assert.ok(ROM_CATALOG.some((entry) => entry.file === file), `${file} in the catalog`);
   }
   for (const id of ['touch-controls', 'fullscreen-btn', 'play-toolbar', 'opt-gb-sgb', 'gamepad-status']) {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);

@@ -1234,3 +1234,47 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.dbg-sms-pattern-canvas {
+  aspect-ratio: 2 / 1;
+}
+
+.dbg-sms-palettes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.dbg-sms-palette-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dbg-sms-palette-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  color: var(--dbg-text-2);
+}
+
+.dbg-sms-palette-title {
+  color: var(--dbg-accent);
+  font-weight: 600;
+}
+
+.dbg-sms-palette-group .dbg-sms-swatches {
+  margin-bottom: 0;
+}
+
+.dbg-sms-swatch-hex {
+  font-family: var(--dbg-mono);
+  font-size: 9px;
+  line-height: 1.1;
+  color: var(--dbg-text-2);
+  white-space: nowrap;
+}

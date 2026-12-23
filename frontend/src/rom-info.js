@@ -5,47 +5,12 @@ import { toUint8Array } from '../../core/Cartridge.js';
 import { parseInes, isMapperSupported } from '../../systems/nes/index.js';
 import { parseSmsRom } from '../../systems/sms/index.js';
 import { normalizeLanguage, t } from './i18n.js';
+import { NES_MAPPER_BY_ID, NES_MAPPER_TABLE } from './nes-mappers.js';
 
-/** Display names for the mappers known to PolyCore. */
-export const NES_MAPPER_NAMES = Object.freeze({
-  0: 'NROM',
-  1: 'MMC1',
-  2: 'UxROM',
-  3: 'CNROM',
-  4: 'MMC3',
-  5: 'MMC5',
-  6: 'MMC3 clone',
-  7: 'AxROM',
-  9: 'MMC2',
-  10: 'MMC4',
-  11: 'Color Dreams',
-  16: 'Bandai FCG',
-  18: 'Jaleco SS88006',
-  19: 'Namco 163',
-  21: 'VRC4a/c',
-  22: 'VRC2a',
-  28: 'Action 53',
-  30: 'UNROM 512',
-  23: 'VRC4e/f',
-  24: 'VRC6a',
-  25: 'VRC4b/d',
-  26: 'VRC6b',
-  33: 'Taito TC0190',
-  48: 'Taito TC0690',
-  64: 'Tengen RAMBO-1',
-  66: 'GxROM',
-  67: 'Sunsoft-3',
-  68: 'Sunsoft-4',
-  69: 'Sunsoft FME-7',
-  71: 'Camerica',
-  85: 'VRC7',
-  111: 'Cheapocabra',
-  158: 'Tengen RAMBO-1',
-  159: 'Bandai FCG',
-  210: 'Namco 175/340',
-  215: 'Sugar Softec UNL-8237',
-  232: 'Codemasters Quattro',
-});
+/** Display names for all 72 mappers known to PolyCore (from the mapper table). */
+export const NES_MAPPER_NAMES = Object.freeze(
+  Object.fromEntries(NES_MAPPER_TABLE.map((row) => [row.id, row.name])),
+);
 
 /** Known NES 2.0 submappers (non-zero values) for the mapper list. */
 export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
@@ -144,12 +109,25 @@ export function formatNesRomInfo(info, lang = 'en') {
   const parts = [
     `Mapper #${info.mapperId} · ${mapperName}`,
     t(l, info.supported ? 'romInfo.supported' : 'romInfo.notSupported'),
+    t(l, 'romInfo.mirroring', { mode: mirroringText(info.mirroring, l) }),
     `PRG ${formatNesRomSize(info.prgSize)}`,
     `CHR ${info.hasChrRam ? `${formatNesRomSize(info.chrRamSize)} RAM` : formatNesRomSize(info.chrSize)}`,
   ];
   if (info.format === 'NES 2.0' && info.submapper) parts.push(t(l, 'romInfo.submapper', { n: info.submapper }));
+  if (NES_MAPPER_BY_ID[info.mapperId]?.approximate) parts.push(`⚠ ${t(l, 'romInfo.approximateMapper')}`);
   if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
+}
+
+/** Localized mirroring label for iNES headers ('vertical', 'horizontal', 'four'). */
+export function mirroringText(mirroring, lang = 'en') {
+  const l = normalizeLanguage(lang);
+  const mode = String(mirroring ?? '').toLowerCase();
+  if (mode === 'vertical') return t(l, 'romInfo.mirroringVertical');
+  if (mode === 'horizontal') return t(l, 'romInfo.mirroringHorizontal');
+  if (mode === 'four' || mode === 'four-screen') return t(l, 'romInfo.mirroringFour');
+  if (mode === 'single' || mode === 'single-high') return t(l, 'romInfo.mirroringSingle');
+  return t(l, 'romInfo.mirroringUnknown');
 }
 
 // Game Boy cartridge type -> PolyCore mapper id/name (same ids as the GB

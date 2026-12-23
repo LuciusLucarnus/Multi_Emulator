@@ -37,85 +37,7 @@
       </div>
 
       <div class="topbar-actions">
-        <div class="select-wrap test-rom-wrap">
-          <label class="sr-only" for="test-rom-select">Test ROM</label>
-          <select id="test-rom-select" class="test-rom-select" aria-label="Test-ROM laden" title="PolyCore-Beispiel- oder Test-ROM laden (NES, Game Boy, SMS/GG)" data-i18n-aria-label="topbar.testRomAria" data-i18n-title="topbar.testRomTitle">
-            <option value="" data-i18n="topbar.roms">ROMs…</option>
-            <optgroup label="Beispiel &amp; Demo" data-i18n-label="romSelect.groupExample">
-              <option value="polycore-example.nes" data-i18n="romSelect.exampleNes">Beispiel · polycore-example.nes (NROM, bewegte Kugel + Sprite-0-Split)</option>
-              <option value="polycore-demo.nes">polycore-demo.nes</option>
-              <option value="polycore-round11.nes">polycore-round11.nes</option>
-              <option value="polycore-round12.nes">polycore-round12.nes</option>
-              <option value="polycore-apu-timing.nes">polycore-apu-timing.nes</option>
-              <option value="polycore-sprite0.nes">polycore-sprite0.nes</option>
-              <option value="polycore-scroll-y.nes">polycore-scroll-y.nes</option>
-              <option value="polycore-apu27.nes" data-i18n="romSelect.apu27">polycore-apu27.nes (Runde 27: APU-Frame-Counter, Länge, Dreieck)</option>
-              <option value="polycore-input27.nes" data-i18n="romSelect.input27">polycore-input27.nes (Runde 27: Four Score, Zapper)</option>
-            </optgroup>
-            <optgroup label="NES-Mapper-Test-ROMs" data-i18n-label="romSelect.groupNes">
-              <option value="polycore-mapper6.nes">Mapper 6 · MMC3 clone (polycore-mapper6.nes)</option>
-              <option value="polycore-axrom.nes">Mapper 7 · AxROM (polycore-axrom.nes)</option>
-              <option value="polycore-mmc2.nes">Mapper 9 · MMC2 (polycore-mmc2.nes)</option>
-              <option value="polycore-mmc4.nes">Mapper 10 · MMC4 (polycore-mmc4.nes)</option>
-              <option value="polycore-colordreams.nes">Mapper 11 · Color Dreams (polycore-colordreams.nes)</option>
-              <option value="polycore-gxrom.nes">Mapper 66 · GxROM (polycore-gxrom.nes)</option>
-              <option value="polycore-bandai-fcg.nes">Mapper 16 · Bandai FCG (polycore-bandai-fcg.nes)</option>
-              <option value="polycore-mapper18.nes">Mapper 18 · Jaleco SS88006 (polycore-mapper18.nes)</option>
-              <option value="polycore-namco163.nes">Mapper 19 · Namco 163 (polycore-namco163.nes)</option>
-              <option value="polycore-namco163-8ch.nes">Mapper 19.5 · Namco 163 8ch (+18 dB) (polycore-namco163-8ch.nes)</option>
-              <option value="polycore-mapper22.nes">Mapper 22 · VRC2a (polycore-mapper22.nes)</option>
-              <option value="polycore-vrc4.nes">Mapper 23 · VRC4 (polycore-vrc4.nes)</option>
-              <option value="polycore-vrc2b.nes">Mapper 23.3 · VRC2b (polycore-vrc2b.nes)</option>
-              <option value="polycore-vrc2c.nes">Mapper 25.3 · VRC2c (polycore-vrc2c.nes)</option>
-              <option value="polycore-vrc6.nes">Mapper 24 · VRC6a (polycore-vrc6.nes)</option>
-              <option value="polycore-tc0190.nes">Mapper 33 · Taito TC0190 (polycore-tc0190.nes)</option>
-              <option value="polycore-tc0690.nes">Mapper 48 · Taito TC0690 (polycore-tc0690.nes)</option>
-              <option value="polycore-rambo1.nes">Mapper 64 · Tengen RAMBO-1 (polycore-rambo1.nes)</option>
-              <option value="polycore-sunsoft3.nes">Mapper 67 · Sunsoft-3 (polycore-sunsoft3.nes)</option>
-              <option value="polycore-sunsoft4.nes">Mapper 68 · Sunsoft-4 (polycore-sunsoft4.nes)</option>
-              <option value="polycore-fme7.nes">Mapper 69 · Sunsoft FME-7 (polycore-fme7.nes)</option>
-              <option value="polycore-camerica.nes">Mapper 71 · Camerica (polycore-camerica.nes)</option>
-              <option value="polycore-vrc7.nes">Mapper 85 · VRC7 (polycore-vrc7.nes)</option>
-              <option value="polycore-action53.nes">Mapper 28 · Action 53 (polycore-action53.nes)</option>
-              <option value="polycore-unrom512.nes">Mapper 30 · UNROM 512 (polycore-unrom512.nes)</option>
-              <option value="polycore-cheapocabra.nes">Mapper 111 · Cheapocabra (polycore-cheapocabra.nes)</option>
-              <option value="polycore-namco175.nes">Mapper 210 · Namco 175 (polycore-namco175.nes)</option>
-              <option value="polycore-namco340.nes">Mapper 210 · Namco 340 (polycore-namco340.nes)</option>
-              <option value="polycore-sugar8237.nes">Mapper 215 · Sugar Softec UNL-8237 (polycore-sugar8237.nes)</option>
-              <option value="polycore-quattro.nes">Mapper 232 · Codemasters Quattro (polycore-quattro.nes)</option>
-              <option value="polycore-mmc3-4screen.nes">Mapper 4 · MMC3 4-Screen (polycore-mmc3-4screen.nes)</option>
-            </optgroup>
-            <optgroup label="Game-Boy-Test-ROMs (Runde 13–16)" data-i18n-label="romSelect.groupGb">
-              <option value="apu_amp_lfsr_test.gb">apu_amp_lfsr_test.gb (CH2/CH4 Amplitude/LFSR)</option>
-              <option value="apu_quirks_test.gb">apu_quirks_test.gb</option>
-              <option value="double_speed_test.gb">double_speed_test.gb</option>
-              <option value="link_echo_cgb_master.gb">link_echo_cgb_master.gb</option>
-              <option value="link_echo_cgb_slave.gb">link_echo_cgb_slave.gb</option>
-              <option value="lyc_vblank_test.gb" data-i18n="romSelect.lyc">lyc_vblank_test.gb (Runde 14)</option>
-              <option value="timer_corners_test.gb" data-i18n="romSelect.timer">timer_corners_test.gb (Runde 14)</option>
-              <option value="dma_corners_test.gb" data-i18n="romSelect.dma">dma_corners_test.gb (Runde 15 OAM-DMA)</option>
-              <option value="cgb_dma_corners_test.gb" data-i18n="romSelect.cgbDma">cgb_dma_corners_test.gb (Runde 15 CGB-DMA)</option>
-              <option value="joypad_corners_test.gb" data-i18n="romSelect.joypad">joypad_corners_test.gb (Runde 15 Joypad)</option>
-              <option value="oam_dma_test.gb">oam_dma_test.gb</option>
-              <option value="ppu_round16_test.gb" data-i18n="romSelect.ppu16">ppu_round16_test.gb (Runde 16 PPU)</option>
-              <option value="ram16_test.gb" data-i18n="romSelect.ram16">ram16_test.gb (Runde 16 RAM-Header)</option>
-              <option value="sgb_round16_test.gb" data-i18n="romSelect.sgb16">sgb_round16_test.gb (Runde 16 SGB-Befehle)</option>
-              <option value="mbc1_2x512_test.gb" data-i18n="romSelect.mbc1_16">mbc1_2x512_test.gb (Runde 16 MBC1-Varianten)</option>
-              <option value="sgb_test.gb">sgb_test.gb</option>
-              <option value="mbc6_test.gb">mbc6_test.gb</option>
-            </optgroup>
-            <optgroup label="SMS-/Game-Gear-Test-ROMs" data-i18n-label="romSelect.groupSms">
-              <option value="polycore-sms-demo.sms">polycore-sms-demo.sms</option>
-              <option value="polycore-sms-vdp.sms">polycore-sms-vdp.sms</option>
-              <option value="polycore-sms-sound.sms">polycore-sms-sound.sms</option>
-              <option value="polycore-sms-psg-ramp.sms">polycore-sms-psg-ramp.sms</option>
-              <option value="polycore-gg-demo.gg">polycore-gg-demo.gg</option>
-              <option value="polycore-gg-sound.gg">polycore-gg-sound.gg</option>
-              <option value="polycore-mapper-test.sms">polycore-mapper-test.sms</option>
-            </optgroup>
-          </select>
-          <svg class="select-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.25L6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </div>
+        <button type="button" class="btn test-rom-btn" id="rom-picker-btn" aria-haspopup="dialog" aria-label="Test-ROM-Schnellwahl öffnen" title="Test-ROM aus der Schnellwahl laden (NES, Game Boy, SMS/GG)" data-i18n-aria-label="topbar.testRomAria" data-i18n-title="topbar.testRomTitle"><span class="icon" data-icon="folder"></span><span class="btn-label" data-i18n="romPicker.button">ROMs…</span></button>
         <button type="button" class="btn" id="open-rom-btn" aria-label="ROM-Datei öffnen" title="ROM-Datei öffnen (Ctrl+O)" data-i18n-aria-label="topbar.openRomAria" data-i18n-title="topbar.openRomTitle"><span class="icon" data-icon="folder"></span><span class="btn-label" data-i18n="topbar.openRom">ROM öffnen</span></button>
         <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Eingebaute Demo laden" title="Eingebaute Demo neu laden (echte NES-/GB-/GBC-ROMs, Mock-8-Ersatz für andere Systeme)" data-i18n-aria-label="topbar.demoAria" data-i18n-title="topbar.demoTitle"><span class="icon" data-icon="cpu"></span><span class="btn-label" data-i18n="topbar.demo">Demo</span></button>
         <span class="topbar-sep" aria-hidden="true"></span>
@@ -367,6 +289,74 @@
   <input type="file" id="file-input" hidden>
   <input type="file" id="link-file-input" accept=".gb,.gbc,.sms,.gg" hidden>
   <input type="file" id="recording-file-input" accept=".json,application/json" hidden>
+
+  <dialog class="modal rom-picker-modal" id="rom-picker-dialog" aria-labelledby="rom-picker-title">
+    <div class="modal-card rom-picker-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="rom-picker-title" data-i18n="romPicker.title">Test-ROM wählen</h2>
+          <p class="modal-sub" id="rom-picker-sub">Alle 163 ROMs aus tests/roms/, nach System gruppiert.</p>
+        </div>
+        <button type="button" class="btn btn-icon" id="rom-picker-close" aria-label="Schließen" title="Schließen" data-i18n-aria-label="romPicker.close" data-i18n-title="romPicker.close"><span class="icon" data-icon="close"></span></button>
+      </header>
+      <div class="rom-picker-search-row">
+        <label class="sr-only" for="rom-picker-search" data-i18n="romPicker.searchLabel">Test-ROMs durchsuchen</label>
+        <input type="search" id="rom-picker-search" class="rom-picker-search" autocomplete="off" spellcheck="false" placeholder="Suchen: Name, Mapper, System …" data-i18n-placeholder="romPicker.searchPlaceholder" aria-label="Test-ROMs durchsuchen" data-i18n-aria-label="romPicker.searchLabel">
+        <button type="button" class="btn btn-small" id="rom-picker-clear" data-i18n="romPicker.clearSearch" hidden>Suche löschen</button>
+      </div>
+      <div class="rom-picker-chips" id="rom-picker-chips" role="group" aria-label="Nach System filtern" data-i18n-aria-label="romPicker.filterLabel"></div>
+      <p class="rom-picker-status" id="rom-picker-status" role="status" aria-live="polite"></p>
+      <div class="rom-picker-list" id="rom-picker-list" role="group" aria-label="Ergebnisliste der Test-ROMs" data-i18n-aria-label="romPicker.listAria"></div>
+      <div class="rom-picker-empty" id="rom-picker-empty" hidden>
+        <p class="rom-picker-empty-title" data-i18n="romPicker.emptyTitle">Keine Test-ROM passt zu deiner Suche.</p>
+        <p class="rom-picker-empty-body" id="rom-picker-empty-body"></p>
+        <button type="button" class="btn btn-small" id="rom-picker-reset" data-i18n="romPicker.reset">Suche und Filter zurücksetzen</button>
+      </div>
+      <footer class="rom-picker-foot">
+        <p class="rom-picker-hint" data-i18n="romPicker.mapperHint">Alle NES-Mapper-IDs mit Name, Board und ob der Kern sie nur grob nachbildet.</p>
+        <button type="button" class="btn btn-small" id="rom-picker-mapper-btn">Mapper-Tabelle (72 IDs)</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog class="modal mapper-modal" id="mapper-dialog" aria-labelledby="mapper-title">
+    <div class="modal-card mapper-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="mapper-title" data-i18n="mapperTable.title">NES-Mapper-Tabelle</h2>
+          <p class="modal-sub" id="mapper-sub"></p>
+        </div>
+        <button type="button" class="btn btn-icon" id="mapper-close" aria-label="Schließen" title="Schließen" data-i18n-aria-label="mapperTable.close" data-i18n-title="mapperTable.close"><span class="icon" data-icon="close"></span></button>
+      </header>
+      <div class="rom-picker-search-row">
+        <label class="sr-only" for="mapper-search" data-i18n="mapperTable.searchLabel">Mapper durchsuchen</label>
+        <input type="search" id="mapper-search" class="rom-picker-search" autocomplete="off" spellcheck="false" placeholder="Suchen: ID, Name, Board, Hinweis …" data-i18n-placeholder="mapperTable.searchPlaceholder" aria-label="Mapper durchsuchen" data-i18n-aria-label="mapperTable.searchLabel">
+      </div>
+      <div class="rom-picker-chips" id="mapper-chips" role="group" aria-label="Mapper-Status filtern" data-i18n-aria-label="mapperTable.filterLabel"></div>
+      <p class="rom-picker-status" id="mapper-status" role="status" aria-live="polite"></p>
+      <div class="mapper-table-wrap" id="mapper-table-wrap">
+        <table class="mapper-table">
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="mapperTable.colId">ID</th>
+              <th scope="col" data-i18n="mapperTable.colName">Name</th>
+              <th scope="col" data-i18n="mapperTable.colBoard">Board</th>
+              <th scope="col" data-i18n="mapperTable.colNote">Hinweis</th>
+              <th scope="col" data-i18n="mapperTable.colStatus">Status</th>
+            </tr>
+          </thead>
+          <tbody id="mapper-rows"></tbody>
+        </table>
+      </div>
+      <div class="rom-picker-empty" id="mapper-empty" hidden>
+        <p class="rom-picker-empty-title" data-i18n="mapperTable.empty">Kein Mapper passt zu Suche und Filter.</p>
+        <button type="button" class="btn btn-small" id="mapper-reset" data-i18n="romPicker.reset">Suche und Filter zurücksetzen</button>
+      </div>
+      <footer class="mapper-foot">
+        <p class="mapper-legend" data-i18n="mapperTable.legend">„Teilweise“ = der Kern bildet den Mapper ab, aber mit bekannten Lücken (z. B. IRQ- oder Audio-Details). „Grob nachgebildet“ = der Kern nähert den Mapper an, damit Homebrew und Tests laufen; das Verhalten entspricht nicht dem Original.</p>
+      </footer>
+    </div>
+  </dialog>
 
   <dialog class="modal" id="controls-dialog" aria-labelledby="controls-title">
     <div class="modal-card">

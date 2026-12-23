@@ -70,6 +70,11 @@ import {
   smsPsgRows,
   smsZ80Rows,
   smsSystemRows,
+  smsPaletteGroups,
+  smsPatternInfo,
+  renderSmsPatterns,
+  SMS_PATTERN_WIDTH,
+  SMS_PATTERN_HEIGHT,
   SMS_VRAM_SIZE,
 } from './sms-graphics.js';
 
@@ -306,7 +311,8 @@ const TEMPLATE = `
 
       <div class="dbg-tabs dbg-sms-tabs" data-dbg-sms-tabs role="tablist" aria-label="Master System / Game Gear views" hidden>
         <button type="button" class="dbg-tab is-active" role="tab" data-dbg-sms-tab="vram" aria-selected="true">VRAM</button>
-        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="cram" aria-selected="false">CRAM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="patterns" aria-selected="false">Patterns</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="cram" aria-selected="false">Palettes</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="sprites" aria-selected="false">Sprites</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="registers" aria-selected="false">Registers</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="lineirq" aria-selected="false">Line IRQ</button>
@@ -328,8 +334,21 @@ const TEMPLATE = `
         <div class="dbg-hex dbg-gfx-scroll" data-dbg-sms-vram role="grid" aria-label="VDP VRAM hex viewer"></div>
         <p class="dbg-hint">16 KiB VRAM in 256-byte pages, 16 bytes per row; Prev/Next step one page.</p>
       </div>
+      <div class="dbg-gfx-pane" data-dbg-sms-pane="patterns" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub">
+          <span data-dbg-sms-patterns-meta>512 tiles · 32×16</span>
+          <div class="dbg-seg" role="group" aria-label="Pattern palette">
+            <button type="button" class="dbg-seg-btn is-active" data-dbg-sms-pattern-palette="bg" aria-pressed="true">BG palette 0</button>
+            <button type="button" class="dbg-seg-btn" data-dbg-sms-pattern-palette="sprite" aria-pressed="false">Sprite palette 16</button>
+          </div>
+        </div>
+        <figure class="dbg-pattern">
+          <canvas class="dbg-pattern-canvas dbg-sms-pattern-canvas" data-dbg-sms-patterns width="256" height="128" aria-label="SMS Mode 4 pattern tiles (512 tiles, 32 by 16)"></canvas>
+        </figure>
+        <p class="dbg-hint" data-dbg-sms-patterns-hint>Mode 4 pattern tiles: 512 tiles (8×8, 4 bpp) in a 32×16 grid, decoded from live VRAM with the selected 16-colour CRAM palette. Bit 7 is the leftmost pixel. TMS modes 0–3 use 1 bpp patterns and are not drawn here.</p>
+      </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="cram" role="tabpanel" hidden>
-        <div class="dbg-sms-swatches" data-dbg-sms-cram-swatches></div>
+        <div class="dbg-sms-palettes" data-dbg-sms-palettes></div>
         <div class="dbg-hex" data-dbg-sms-cram role="grid" aria-label="VDP CRAM hex viewer"></div>
         <p class="dbg-hint" data-dbg-sms-cram-hint></p>
       </div>
@@ -427,6 +446,7 @@ export class DebuggerPanel {
     this.gbMap = 'bg';
     this.smsTab = 'vram';
     this.smsVramPage = 0;
+    this.smsPatternPalette = 'bg';
     this.ntView = 'hex';
     this.ntBank = 0;
     this.ntSprites = true;
@@ -529,9 +549,13 @@ export class DebuggerPanel {
       smsVramPrev: q('[data-dbg-sms-vram-prev]'),
       smsVramNext: q('[data-dbg-sms-vram-next]'),
       smsVram: q('[data-dbg-sms-vram]'),
-      smsCramSwatches: q('[data-dbg-sms-cram-swatches]'),
+      smsPalettes: q('[data-dbg-sms-palettes]'),
       smsCram: q('[data-dbg-sms-cram]'),
       smsCramHint: q('[data-dbg-sms-cram-hint]'),
+      smsPatterns: q('[data-dbg-sms-patterns]'),
+      smsPatternsMeta: q('[data-dbg-sms-patterns-meta]'),
+      smsPatternsHint: q('[data-dbg-sms-patterns-hint]'),
+      smsPatternPaletteButtons: [...this.root.querySelectorAll('[data-dbg-sms-pattern-palette]')],
       smsSprites: q('[data-dbg-sms-sprites]'),
       smsSpritesMeta: q('[data-dbg-sms-sprites-meta]'),
       smsRegisters: q('[data-dbg-sms-registers]'),
@@ -611,6 +635,12 @@ export class DebuggerPanel {
     }
     this.els.smsVramPrev.addEventListener('click', () => this._pageSmsVram(-1));
     this.els.smsVramNext.addEventListener('click', () => this._pageSmsVram(1));
+    for (const btn of this.els.smsPatternPaletteButtons) {
+      btn.addEventListener('click', () => {
+        this.smsPatternPalette = btn.dataset.dbgSmsPatternPalette === 'sprite' ? 'sprite' : 'bg';
+        if (this.lastGfx && this.lastGfx.kind === 'sms') this._renderSmsPatterns(this.lastGfx);
+      });
+    }
     if (this.els.mmc5ExramPrev) {
       this.els.mmc5ExramPrev.addEventListener('click', () => {
         this.mmc5ExramPage = Math.max(0, this.mmc5ExramPage - 1);
@@ -895,6 +925,7 @@ export class DebuggerPanel {
       for (const pane of this.els.gfxPanes) pane.hidden = true;
       for (const pane of this.els.gbPanes) pane.hidden = true;
       this._renderSmsVram(gfx);
+      this._renderSmsPatterns(gfx);
       this._renderSmsCram(gfx);
       this._renderSmsSprites(gfx);
       this._renderSmsRows(this.els.smsRegisters, smsRegisterRows(gfx));
@@ -950,13 +981,22 @@ export class DebuggerPanel {
 
   _renderSmsCram(gfx) {
     const cram = gfx.cram || new Uint8Array(0);
-    let swatches = '';
-    for (let i = 0; i < 32; i++) {
-      const rgb = smsColorRGB(cram, gfx.model, i);
-      const label = i < 16 ? `BG ${i}` : `Sprite ${i - 16}`;
-      swatches += `<div class="dbg-sms-swatch" title="${label} · $${hex(i, 2)} · ${smsRgbHex(rgb)}"><span class="dbg-sms-swatch-color" style="background:${smsRgbHex(rgb)}"></span><span class="dbg-swatch-code">$${hex(i, 2)}</span></div>`;
+    const groups = smsPaletteGroups(gfx);
+    const modelLabel = gfx.model === 'gg' ? '12-bit · 2 bytes/colour' : '6-bit · 1 byte/colour';
+    let palettes = '';
+    for (const group of groups) {
+      let swatches = '';
+      for (const entry of group.entries) {
+        swatches += `<div class="dbg-sms-swatch" title="${esc(entry.name)} · CRAM $${hex(entry.index, 2)} · ${entry.hex} · ${entry.raw}">`
+          + `<span class="dbg-sms-swatch-color" style="background:${entry.hex}"></span>`
+          + `<span class="dbg-swatch-code">${esc(entry.name)}</span>`
+          + `<span class="dbg-sms-swatch-hex">${entry.hex}</span></div>`;
+      }
+      palettes += `<section class="dbg-sms-palette-group" data-sms-palette="${group.id}" aria-label="${esc(group.label)}">`
+        + `<div class="dbg-sms-palette-head"><span class="dbg-sms-palette-title">${esc(group.label)}</span><span class="dbg-meta">CRAM ${group.range} · ${modelLabel}</span></div>`
+        + `<div class="dbg-sms-swatches">${swatches}</div></section>`;
     }
-    this.els.smsCramSwatches.innerHTML = swatches;
+    if (this.els.smsPalettes) this.els.smsPalettes.innerHTML = palettes;
     let html = '';
     for (let base = 0; base < cram.length; base += 16) {
       html += `<div class="dbg-hex-row" role="row"><span class="dbg-hex-addr">${hex(base, 4)}</span><span class="dbg-hex-bytes">`;
@@ -969,6 +1009,39 @@ export class DebuggerPanel {
     this.els.smsCramHint.textContent = gfx.model === 'gg'
       ? 'Game Gear 12-bit CRAM (64 bytes, 2 bytes per colour) · 16 BG + 16 sprite colours'
       : 'Master System 6-bit CRAM (%00BBGGRR) · 16 BG + 16 sprite colours in 64 bytes';
+  }
+
+  _renderSmsPatterns(gfx) {
+    const info = smsPatternInfo(gfx);
+    if (this.els.smsPatternsMeta) this.els.smsPatternsMeta.textContent = info.message;
+    for (const btn of this.els.smsPatternPaletteButtons) {
+      const active = btn.dataset.dbgSmsPatternPalette === this.smsPatternPalette;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.disabled = !info.mode4;
+    }
+    const canvas = this.els.smsPatterns;
+    const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx) return;
+    if (info.mode4) {
+      const data = renderSmsPatterns(gfx, { palette: this.smsPatternPalette });
+      if (data && typeof ctx.createImageData === 'function') {
+        const img = ctx.createImageData(SMS_PATTERN_WIDTH, SMS_PATTERN_HEIGHT);
+        img.data.set(data);
+        ctx.putImageData(img, 0, 0);
+      }
+    } else if (typeof ctx.clearRect === 'function') {
+      ctx.clearRect(0, 0, SMS_PATTERN_WIDTH, SMS_PATTERN_HEIGHT);
+      if (typeof ctx.fillRect === 'function') {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, SMS_PATTERN_WIDTH, SMS_PATTERN_HEIGHT);
+      }
+    }
+    if (this.els.smsPatternsHint) {
+      this.els.smsPatternsHint.textContent = info.mode4
+        ? `Mode 4 pattern tiles: 512 tiles (8×8, 4 bpp) in a 32×16 grid, decoded from live VRAM with the ${this.smsPatternPalette === 'sprite' ? 'sprite palette (CRAM $10-$1F)' : 'BG palette (CRAM $00-$0F)'}. Bit 7 is the leftmost pixel.`
+        : `TMS mode ${info.mode}: patterns are 1 bpp in this mode. The core snapshot has no decoded TMS pattern view, so only Mode 4 is drawn here.`;
+    }
   }
 
   _renderSmsSprites(gfx) {

@@ -311,3 +311,117 @@ export function smsZ80Rows(gfx) {
     ['I / R', `$${hex2(r.I ?? 0)} / $${hex2(r.R ?? 0)}`, `interrupt vector I = $${hex2(r.I ?? 0)} · refresh register R = $${hex2(r.R ?? 0)} · cycles ${z.cycles ?? 0}`],
   ];
 }
+
+export const SMS_PATTERN_COLUMNS = 32;
+export const SMS_PATTERN_ROWS = 16;
+export const SMS_PATTERN_TILES = SMS_PATTERN_COLUMNS * SMS_PATTERN_ROWS;
+export const SMS_PATTERN_WIDTH = SMS_PATTERN_COLUMNS * 8;
+export const SMS_PATTERN_HEIGHT = SMS_PATTERN_ROWS * 8;
+
+/**
+ * Pattern view metadata for the SMS/GG debugger. The core snapshot only
+ * carries raw VRAM, CRAM and registers, so only Mode 4 (4 bpp, 32 bytes per
+ * tile) can be decoded here; TMS modes 0-3 use 1 bpp patterns and are reported
+ * as not drawn instead of inventing pixels.
+ */
+export function smsPatternInfo(gfx) {
+  const mode = gfx?.mode ?? smsVdpMode(gfx?.registers || []);
+  const mode4 = gfx ? (gfx.mode4 ?? (mode === 4)) : false;
+  const bytesPerTile = 32;
+  return {
+    mode,
+    mode4: !!mode4,
+    columns: SMS_PATTERN_COLUMNS,
+    rows: SMS_PATTERN_ROWS,
+    tiles: mode4 ? SMS_PATTERN_TILES : 0,
+    bytesPerTile: mode4 ? bytesPerTile : 0,
+    width: SMS_PATTERN_WIDTH,
+    height: SMS_PATTERN_HEIGHT,
+    message: mode4
+      ? `Mode 4 · 4 bpp · ${SMS_PATTERN_TILES} tiles · 32×16 grid · ${bytesPerTile} bytes/tile`
+      : `TMS mode ${mode} · 1 bpp patterns not drawn (Mode 4 view only)`,
+  };
+}
+
+/**
+ * Render all 512 Mode 4 pattern tiles (32 columns x 16 rows, 8x8 pixels each)
+ * into a 256x128 RGBA buffer. Bit 7 is the leftmost pixel, planes 0-3 follow
+ * each other per row, colour index 0-15 is used with the BG palette (CRAM
+ * 0-15) or colour index 16-31 with the sprite palette (CRAM 16-31).
+ * Returns null for TMS modes / missing snapshots.
+ */
+export function renderSmsPatterns(gfx, { palette = 'bg' } = {}) {
+  const mode = gfx?.mode ?? smsVdpMode(gfx?.registers || []);
+  const mode4 = gfx ? (gfx.mode4 ?? (mode === 4)) : false;
+  if (!gfx || !mode4) return null;
+  const vram = gfx.vram || [];
+  const cram = gfx.cram || [];
+  const base = palette === 'sprite' || palette === 'sprites' || palette === 16 ? 16 : 0;
+  const colors = [];
+  for (let i = 0; i < 32; i++) colors.push(smsColorRGB(cram, gfx.model, i));
+  const out = new Uint8ClampedArray(SMS_PATTERN_WIDTH * SMS_PATTERN_HEIGHT * 4);
+  for (let tile = 0; tile < SMS_PATTERN_TILES; tile++) {
+    const tx = (tile % SMS_PATTERN_COLUMNS) * 8;
+    const ty = Math.floor(tile / SMS_PATTERN_COLUMNS) * 8;
+    for (let y = 0; y < 8; y++) {
+      const p = (tile * 32 + y * 4) & 0x3fff;
+      const b0 = vram[p] ?? 0;
+      const b1 = vram[(p + 1) & 0x3fff] ?? 0;
+      const b2 = vram[(p + 2) & 0x3fff] ?? 0;
+      const b3 = vram[(p + 3) & 0x3fff] ?? 0;
+      for (let x = 0; x < 8; x++) {
+        const bit = 7 - x;
+        const ci = ((b0 >> bit) & 1)
+          | (((b1 >> bit) & 1) << 1)
+          | (((b2 >> bit) & 1) << 2)
+          | (((b3 >> bit) & 1) << 3);
+        const color = colors[(base + ci) & 31];
+        const off = ((ty + y) * SMS_PATTERN_WIDTH + tx + x) * 4;
+        out[off] = color[0];
+        out[off + 1] = color[1];
+        out[off + 2] = color[2];
+        out[off + 3] = 255;
+      }
+    }
+  }
+  return out;
+}
+
+/** Human-readable hex code of one CRAM colour entry (SMS 6-bit, GG 12-bit). */
+export function smsColorRaw(cram, model, index) {
+  const i = index & 31;
+  if (model === 'gg') {
+    const e = cram[(i * 2) & 63] ?? 0;
+    const o = cram[(i * 2 + 1) & 63] ?? 0;
+    const r = e & 0x0f;
+    const g = (e >> 4) & 0x0f;
+    const b = o & 0x0f;
+    return `$${hex3((r << 8) | (g << 4) | b)}`;
+  }
+  return `$${hex2((cram[i] ?? 0) & 0x3f)}`;
+}
+
+/**
+ * Palette groups for the SMS/GG "Palettes" tab: 16 background colours
+ * (CRAM 0-15) and 16 sprite colours (CRAM 16-31) with RGB hex and raw code.
+ */
+export function smsPaletteGroups(gfx) {
+  const cram = gfx?.cram || [];
+  const model = gfx?.model;
+  const groups = [
+    { id: 'bg', label: 'Background palette', range: '$00-$0F', entries: [] },
+    { id: 'sprite', label: 'Sprite palette', range: '$10-$1F', entries: [] },
+  ];
+  for (let i = 0; i < 32; i++) {
+    const rgb = smsColorRGB(cram, model, i);
+    const entry = {
+      index: i,
+      name: i < 16 ? `BG ${i}` : `Sprite ${i - 16}`,
+      hex: smsRgbHex(rgb),
+      raw: smsColorRaw(cram, model, i),
+      rgb,
+    };
+    groups[i < 16 ? 0 : 1].entries.push(entry);
+  }
+  return groups;
+}

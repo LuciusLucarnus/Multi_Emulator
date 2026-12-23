@@ -9,6 +9,7 @@ import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
 import { NES_PALETTE_RGB } from '../../systems/nes/index.js';
 import { makeInesRom, assembleNesRom, bytesEqual } from '../../tests/helpers/fixtures.js';
+import { ROM_CATALOG } from '../src/rom-catalog.js';
 
 const fbBytes = (core) => Uint8Array.from(core.getFramebuffer());
 
@@ -950,8 +951,7 @@ test('round 13: APU mixer history keeps 60 frames of channel peaks and resets wi
   assert.equal(mixer.peaks.pcm, 0);
 });
 
-test('round 13: topbar test ROM selector lists the VRC4, VRC6 and Namco 163 mapper ROMs', () => {
-  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+test('round 13: test ROM quick picker lists the VRC4, VRC6 and Namco 163 mapper ROMs', () => {
   for (const [file, label] of [
     ['polycore-namco163.nes', 'Mapper 19 · Namco 163'],
     ['polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'],
@@ -961,7 +961,9 @@ test('round 13: topbar test ROM selector lists the VRC4, VRC6 and Namco 163 mapp
     ['polycore-vrc6.nes', 'Mapper 24 · VRC6a'],
     ['polycore-vrc2c.nes', 'Mapper 25.3 · VRC2c'],
   ]) {
-    assert.ok(html.includes(`<option value="${file}">${label}`), `${file} option present`);
+    const entry = ROM_CATALOG.find((item) => item.file === file);
+    assert.ok(entry, `${file} in the catalog`);
+    assert.ok(entry.de.includes(label), `${file} label "${label}"`);
   }
 });
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { readFileSync } from 'node:fs';
+import { ROM_CATALOG } from '../src/rom-catalog.js';
 import {
   DEFAULT_LANGUAGE,
   LANGUAGES,
@@ -151,7 +152,7 @@ test('round 21 UI: SMS/GG pad map, real-core drop text and round 27 test ROMs', 
   assert.ok(html.includes('data-pad-system="sms"'), 'SMS/GG pad-map button present');
   assert.ok(html.includes('data-i18n-title="controls.padSmsTitle"'));
   for (const rom of ['polycore-apu27.nes', 'polycore-input27.nes', 'polycore-gg-sound.gg', 'polycore-sms-psg-ramp.sms']) {
-    assert.ok(html.includes(`value="${rom}"`), `${rom} in the test ROM list`);
+    assert.ok(ROM_CATALOG.some((entry) => entry.file === rom), `${rom} in the test ROM catalog`);
   }
   for (const key of ['romSelect.apu27', 'romSelect.input27', 'controls.padSmsTitle']) {
     assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);

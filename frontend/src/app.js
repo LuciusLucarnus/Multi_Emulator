@@ -22,6 +22,15 @@ import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
+import { ROM_CATALOG } from './rom-catalog.js';
+import {
+  ROM_FILTERS,
+  FILTER_LABEL_KEYS,
+  GROUP_LABEL_KEYS,
+  filterRomCatalog,
+  groupCounts,
+} from './rom-picker.js';
+import { mapperStatus, mapperText, pickMappers } from './nes-mappers.js';
 import { sanitizeRewindSeconds, rewindSummary } from './rewind.js';
 import { recordingSummary, replaySummary, describeSaveStateError } from './recording.js';
 import {
@@ -199,6 +208,7 @@ class App {
     this._initLink();
     this._initDropZone();
     this._initFilePicker();
+    this._initRomPicker();
     this._initShortcuts();
     this._applyVolumeUi();
     this._updateStatesCount();
@@ -270,7 +280,29 @@ class App {
       muteIcon: $('mute-icon'),
       volumeSlider: $('volume-slider'),
       volumeValue: $('volume-value'),
-      testRomSelect: $('test-rom-select'),
+      romPickerBtn: $('rom-picker-btn'),
+      romPickerDialog: $('rom-picker-dialog'),
+      romPickerClose: $('rom-picker-close'),
+      romPickerSub: $('rom-picker-sub'),
+      romPickerSearch: $('rom-picker-search'),
+      romPickerClear: $('rom-picker-clear'),
+      romPickerChips: $('rom-picker-chips'),
+      romPickerStatus: $('rom-picker-status'),
+      romPickerList: $('rom-picker-list'),
+      romPickerEmpty: $('rom-picker-empty'),
+      romPickerEmptyBody: $('rom-picker-empty-body'),
+      romPickerReset: $('rom-picker-reset'),
+      romPickerMapperBtn: $('rom-picker-mapper-btn'),
+      mapperDialog: $('mapper-dialog'),
+      mapperClose: $('mapper-close'),
+      mapperSub: $('mapper-sub'),
+      mapperSearch: $('mapper-search'),
+      mapperChips: $('mapper-chips'),
+      mapperStatus: $('mapper-status'),
+      mapperTableWrap: $('mapper-table-wrap'),
+      mapperRows: $('mapper-rows'),
+      mapperEmpty: $('mapper-empty'),
+      mapperReset: $('mapper-reset'),
       audioMeter: $('audio-meter'),
       audioMeterPeak: $('audio-meter-peak'),
       audioMeterRms: $('audio-meter-rms'),
@@ -579,13 +611,6 @@ class App {
 
   _initFilePicker() {
     this.els.fileInput.accept = allRomExtensions().join(',');
-    if (this.els.testRomSelect) {
-      this.els.testRomSelect.addEventListener('change', () => {
-        const name = this.els.testRomSelect.value;
-        this.els.testRomSelect.value = '';
-        if (name) this._startTestRom(name, 'main');
-      });
-    }
     this.els.openRomBtn.addEventListener('click', () => this.els.fileInput.click());
     this.els.demoBtn.addEventListener('click', () => {
       const system = this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
@@ -596,6 +621,320 @@ class App {
       this.els.fileInput.value = '';
       if (file) this._handleFile(file);
     });
+  }
+
+  _initRomPicker() {
+    const e = this.els;
+    this._romPickerState = { query: '', filter: 'all' };
+    this._mapperState = { query: '', approximateOnly: false };
+    if (e.romPickerBtn && e.romPickerDialog) {
+      e.romPickerBtn.setAttribute('aria-expanded', 'false');
+      e.romPickerBtn.addEventListener('click', () => this._openRomPicker());
+      e.romPickerClose?.addEventListener('click', () => this._closeDialog(e.romPickerDialog));
+      e.romPickerDialog.addEventListener('click', (event) => {
+        if (event.target === e.romPickerDialog) this._closeDialog(e.romPickerDialog);
+      });
+      e.romPickerDialog.addEventListener('close', () => {
+        e.romPickerBtn.setAttribute('aria-expanded', 'false');
+        if (!e.mapperDialog || !e.mapperDialog.open) e.romPickerBtn.focus?.();
+      });
+      e.romPickerSearch?.addEventListener('input', () => {
+        this._romPickerState.query = e.romPickerSearch.value;
+        this._renderRomPicker();
+      });
+      e.romPickerSearch?.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'Enter') {
+          const first = e.romPickerList?.querySelector('.rom-option');
+          if (!first) return;
+          event.preventDefault();
+          if (event.key === 'Enter') first.click();
+          else first.focus();
+        } else if (event.key === 'Escape' && e.romPickerSearch.value) {
+          event.preventDefault();
+          this._romPickerState.query = '';
+          e.romPickerSearch.value = '';
+          this._renderRomPicker();
+          e.romPickerSearch.focus();
+        }
+      });
+      e.romPickerClear?.addEventListener('click', () => {
+        this._romPickerState.query = '';
+        this._renderRomPicker();
+        e.romPickerSearch?.focus();
+      });
+      e.romPickerChips?.addEventListener('click', (event) => {
+        const chip = event.target.closest('[data-filter]');
+        if (!chip) return;
+        this._romPickerState.filter = chip.dataset.filter;
+        this._renderRomPicker();
+        e.romPickerChips.querySelector(`[data-filter="${this._romPickerState.filter}"]`)?.focus();
+      });
+      e.romPickerChips?.addEventListener('keydown', (event) => this._handleChipKeys(event));
+      e.romPickerList?.addEventListener('click', (event) => {
+        const option = event.target.closest('.rom-option');
+        if (!option) return;
+        const file = option.dataset.rom;
+        this._closeDialog(e.romPickerDialog);
+        if (file) this._startTestRom(file, 'main');
+      });
+      e.romPickerList?.addEventListener('keydown', (event) => {
+        const option = event.target.closest?.('.rom-option');
+        if (!option) return;
+        const options = [...e.romPickerList.querySelectorAll('.rom-option')];
+        const index = options.indexOf(option);
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          options[Math.min(options.length - 1, index + 1)]?.focus();
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          if (index > 0) options[index - 1].focus();
+          else e.romPickerSearch?.focus();
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          options[0]?.focus();
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          options[options.length - 1]?.focus();
+        }
+      });
+      e.romPickerReset?.addEventListener('click', () => {
+        this._romPickerState.query = '';
+        this._romPickerState.filter = 'all';
+        this._renderRomPicker();
+        e.romPickerSearch?.focus();
+      });
+      e.romPickerMapperBtn?.addEventListener('click', () => this._openMapperDialog());
+    }
+    if (e.mapperDialog) {
+      e.mapperClose?.addEventListener('click', () => this._closeDialog(e.mapperDialog));
+      e.mapperDialog.addEventListener('click', (event) => {
+        if (event.target === e.mapperDialog) this._closeDialog(e.mapperDialog);
+      });
+      e.mapperDialog.addEventListener('close', () => {
+        if (e.romPickerDialog?.open) e.romPickerMapperBtn?.focus();
+        else e.romPickerBtn?.focus();
+      });
+      e.mapperSearch?.addEventListener('input', () => {
+        this._mapperState.query = e.mapperSearch.value;
+        this._renderMapperTable();
+      });
+      e.mapperSearch?.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && e.mapperSearch.value) {
+          event.preventDefault();
+          this._mapperState.query = '';
+          e.mapperSearch.value = '';
+          this._renderMapperTable();
+          e.mapperSearch.focus();
+        }
+      });
+      e.mapperChips?.addEventListener('click', (event) => {
+        const chip = event.target.closest('[data-approx]');
+        if (!chip) return;
+        this._mapperState.approximateOnly = chip.dataset.approx === 'approx';
+        this._renderMapperTable();
+        e.mapperChips.querySelector(`[data-approx="${this._mapperState.approximateOnly ? 'approx' : 'all'}"]`)?.focus();
+      });
+      e.mapperChips?.addEventListener('keydown', (event) => this._handleChipKeys(event));
+      e.mapperReset?.addEventListener('click', () => {
+        this._mapperState.query = '';
+        this._mapperState.approximateOnly = false;
+        this._renderMapperTable();
+        e.mapperSearch?.focus();
+      });
+    }
+    this._renderRomPicker();
+    this._renderMapperTable();
+  }
+
+  _closeDialog(dialog) {
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  _openRomPicker() {
+    const e = this.els;
+    const dlg = e && e.romPickerDialog;
+    if (!dlg || dlg.open) return;
+    this.input?.cancelCapture?.();
+    if (e.statesPopover && !e.statesPopover.hidden) this._toggleShelf(false);
+    this._romPickerState = { query: '', filter: 'all' };
+    this._renderRomPicker();
+    dlg.showModal();
+    if (e.romPickerBtn) e.romPickerBtn.setAttribute('aria-expanded', 'true');
+    if (e.romPickerSearch) {
+      e.romPickerSearch.focus();
+      try { e.romPickerSearch.setSelectionRange(0, e.romPickerSearch.value.length); } catch { /* type=search may not support it in some browsers */ }
+    }
+  }
+
+  _openMapperDialog() {
+    const e = this.els;
+    const dlg = e && e.mapperDialog;
+    if (!dlg || dlg.open) return;
+    this._mapperState = { query: '', approximateOnly: false };
+    this._renderMapperTable();
+    dlg.showModal();
+    e.mapperSearch?.focus();
+  }
+
+  _handleChipKeys(event) {
+    const chip = event.target.closest?.('button');
+    const container = event.currentTarget;
+    if (!chip || !container) return;
+    const chips = [...container.querySelectorAll('button')];
+    const index = chips.indexOf(chip);
+    if (index < 0) return;
+    let next = -1;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % chips.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + chips.length) % chips.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = chips.length - 1;
+    if (next >= 0) {
+      event.preventDefault();
+      chips[next].focus();
+    }
+  }
+
+  _renderRomPicker() {
+    const e = this.els;
+    const state = this._romPickerState;
+    if (!e || !e.romPickerList || !state) return;
+    const lang = this._lang();
+    const counts = groupCounts(ROM_CATALOG);
+    const result = filterRomCatalog(ROM_CATALOG, { query: state.query, filter: state.filter });
+    if (e.romPickerSearch && e.romPickerSearch.value !== state.query) e.romPickerSearch.value = state.query;
+    if (e.romPickerSub) e.romPickerSub.textContent = t(lang, 'romPicker.subtitle', { count: result.total });
+    if (e.romPickerMapperBtn) e.romPickerMapperBtn.textContent = t(lang, 'romPicker.mapperButton', { count: pickMappers().total });
+    if (e.romPickerClear) e.romPickerClear.hidden = !state.query;
+    if (e.romPickerChips) {
+      e.romPickerChips.textContent = '';
+      for (const filterId of ROM_FILTERS) {
+        const count = counts[filterId] ?? counts.all;
+        const label = t(lang, FILTER_LABEL_KEYS[filterId]);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rom-picker-chip';
+        btn.dataset.filter = filterId;
+        btn.setAttribute('aria-pressed', String(state.filter === filterId));
+        btn.textContent = `${label} (${count})`;
+        btn.setAttribute('aria-label', t(lang, 'romPicker.filterAria', { label, count }));
+        btn.title = btn.getAttribute('aria-label');
+        e.romPickerChips.appendChild(btn);
+      }
+    }
+    if (e.romPickerStatus) {
+      e.romPickerStatus.textContent = result.matches
+        ? t(lang, 'romPicker.status', { matches: result.matches, total: result.total })
+        : t(lang, 'romPicker.statusNone', { query: state.query || t(lang, FILTER_LABEL_KEYS[state.filter]) });
+    }
+    e.romPickerList.textContent = '';
+    const grouped = document.createDocumentFragment();
+    for (const group of result.groups) {
+      if (!group.entries.length) continue;
+      const section = document.createElement('section');
+      section.className = 'rom-group';
+      section.dataset.group = group.id;
+      const head = document.createElement('h3');
+      head.className = 'rom-group-head';
+      const title = document.createElement('span');
+      title.textContent = t(lang, GROUP_LABEL_KEYS[group.id]);
+      const countEl = document.createElement('span');
+      countEl.className = 'rom-group-count';
+      countEl.textContent = t(lang, 'romPicker.groupCount', { count: group.entries.length, total: group.total });
+      head.append(title, countEl);
+      const items = document.createElement('div');
+      items.className = 'rom-group-items';
+      for (const entry of group.entries) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rom-option';
+        btn.dataset.rom = entry.file;
+        btn.title = entry.path;
+        const name = document.createElement('span');
+        name.className = 'rom-option-name';
+        name.textContent = lang === 'en' ? entry.en : entry.de;
+        const file = document.createElement('span');
+        file.className = 'rom-option-file';
+        file.textContent = entry.file;
+        btn.append(name, file);
+        items.appendChild(btn);
+      }
+      section.append(head, items);
+      grouped.appendChild(section);
+    }
+    e.romPickerList.appendChild(grouped);
+    const empty = result.matches === 0;
+    e.romPickerList.hidden = empty;
+    if (e.romPickerEmpty) e.romPickerEmpty.hidden = !empty;
+    if (e.romPickerEmptyBody) e.romPickerEmptyBody.textContent = t(lang, 'romPicker.emptyBody', { total: result.total });
+  }
+
+  _renderMapperTable() {
+    const e = this.els;
+    const state = this._mapperState;
+    if (!e || !e.mapperRows || !state) return;
+    const lang = this._lang();
+    const result = pickMappers({ query: state.query, approximateOnly: state.approximateOnly });
+    if (e.mapperSearch && e.mapperSearch.value !== state.query) e.mapperSearch.value = state.query;
+    if (e.mapperSub) e.mapperSub.textContent = t(lang, 'mapperTable.subtitle', { count: result.total, approx: result.approximateCount });
+    if (e.mapperChips) {
+      e.mapperChips.textContent = '';
+      const chips = [
+        { id: 'all', label: t(lang, 'mapperTable.filterAll'), active: !state.approximateOnly, count: result.total },
+        { id: 'approx', label: t(lang, 'mapperTable.filterApprox'), active: state.approximateOnly, count: result.approximateCount },
+      ];
+      for (const chip of chips) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mapper-filter-chip';
+        btn.dataset.approx = chip.id;
+        btn.setAttribute('aria-pressed', String(chip.active));
+        btn.textContent = `${chip.label} (${chip.count})`;
+        e.mapperChips.appendChild(btn);
+      }
+    }
+    if (e.mapperStatus) {
+      e.mapperStatus.textContent = result.matches
+        ? t(lang, 'mapperTable.status', { matches: result.matches, total: result.total })
+        : t(lang, 'mapperTable.statusNone', { query: state.query || t(lang, 'mapperTable.filterApprox') });
+    }
+    e.mapperRows.textContent = '';
+    const rows = document.createDocumentFragment();
+    for (const entry of result.entries) {
+      const status = mapperStatus(entry);
+      const tr = document.createElement('tr');
+      tr.dataset.mapper = String(entry.id);
+      tr.dataset.status = status;
+      const idTd = document.createElement('td');
+      idTd.className = 'mapper-id';
+      idTd.textContent = String(entry.id);
+      const nameTd = document.createElement('td');
+      nameTd.className = 'mapper-name';
+      nameTd.textContent = entry.name;
+      const boardTd = document.createElement('td');
+      boardTd.textContent = mapperText(entry.board, lang);
+      const noteTd = document.createElement('td');
+      const note = mapperText(entry.note, lang);
+      const limits = mapperText(entry.limits, lang);
+      if (note) noteTd.append(document.createTextNode(note));
+      if (limits) {
+        const limitSpan = document.createElement('span');
+        limitSpan.className = 'mapper-limits';
+        limitSpan.textContent = limits;
+        noteTd.append(limitSpan);
+      }
+      const statusTd = document.createElement('td');
+      const badge = document.createElement('span');
+      badge.className = `mapper-badge is-${status}`;
+      const badgeKey = status === 'approximate' ? 'mapperTable.badgeApprox' : status === 'partial' ? 'mapperTable.badgePartial' : 'mapperTable.badgeFull';
+      badge.textContent = t(lang, badgeKey);
+      statusTd.appendChild(badge);
+      tr.append(idTd, nameTd, boardTd, noteTd, statusTd);
+      rows.appendChild(tr);
+    }
+    e.mapperRows.appendChild(rows);
+    const empty = result.matches === 0;
+    if (e.mapperTableWrap) e.mapperTableWrap.hidden = empty;
+    if (e.mapperEmpty) e.mapperEmpty.hidden = !empty;
   }
 
   _initTransport() {
@@ -919,7 +1258,7 @@ class App {
         this._toggleHelp(false);
         return;
       }
-      if (this.input.capturing || this.els.dialog.open || (this.els.helpDialog && this.els.helpDialog.open) || (this.els.recordingDialog && this.els.recordingDialog.open) || typing || mod || event.altKey) return;
+      if (this.input.capturing || this.els.dialog.open || (this.els.helpDialog && this.els.helpDialog.open) || (this.els.recordingDialog && this.els.recordingDialog.open) || (this.els.romPickerDialog && this.els.romPickerDialog.open) || (this.els.mapperDialog && this.els.mapperDialog.open) || typing || mod || event.altKey) return;
 
       if (event.code === 'Escape' && document.body.classList.contains('is-mobile-play')) {
         event.preventDefault();
@@ -1034,6 +1373,10 @@ class App {
       const key = node.getAttribute('data-i18n-aria-label');
       if (key) node.setAttribute('aria-label', t(lang, key));
     }
+    for (const node of document.querySelectorAll('[data-i18n-placeholder]')) {
+      const key = node.getAttribute('data-i18n-placeholder');
+      if (key) node.placeholder = t(lang, key);
+    }
     for (const node of document.querySelectorAll('[data-i18n-label]')) {
       const key = node.getAttribute('data-i18n-label');
       if (key) node.setAttribute('label', t(lang, key));
@@ -1063,6 +1406,8 @@ class App {
     const sys = this.state.system || (this.settings.system ? findSystem(this.settings.system) : null);
     if (e && e.systemSelect && sys) e.systemSelect.value = sys.id;
     this._renderHelp();
+    this._renderRomPicker();
+    this._renderMapperTable();
     if (this.state.core) {
       this._syncSystemUi();
       this._renderCanvas();

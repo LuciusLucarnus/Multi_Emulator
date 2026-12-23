@@ -917,8 +917,12 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   state, which lens is open) and `link` (model, connected, peer powered,
   linked, serial enabled, baud, TX/RX counters, busy, last TX/RX bytes). The
   debugger's "PPU Graphics" section adds a third tab bar for SMS/GG:
-  **VRAM** (16 KiB in 256-byte pages, Prev/Next), **CRAM** (32 colour
-  swatches with SMS 6-bit / GG 12-bit RGB hex and register values),
+  **VRAM** (16 KiB in 256-byte pages, Prev/Next), **Patterns** (Mode 4
+  pattern tiles: 512 tiles in a 32×16 grid, 4 bpp/32 bytes per tile, 256×128
+  canvas, BG palette CRAM `$00-$0F` or sprite palette `$10-$1F`; TMS modes
+  0–3 are reported as not drawn because the snapshot has no decoded 1-bpp
+  pattern view), **Palettes** (BG palette `$00-$0F` and sprite palette
+  `$10-$1F` as 16+16 swatches with RGB hex, raw CRAM code: SMS 6-bit, GG 12-bit),
   **Sprites** (Mode 4 64-entry or TMS 32-entry SAT list with position,
   visible Y offset, tile, size, zoom, flags), **Registers** (R0–R10 decoded:
   mode, display, IRQ enables, table bases, SAT size, backdrop, scroll, line
