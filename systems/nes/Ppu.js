@@ -2200,4 +2200,45 @@ export class Ppu {
     if (state.framebuffer !== undefined) decodeFramebuffer(state.framebuffer, this.framebuffer);
     this._framebufferEncoded = null;
   }
+
+  /** Save-state version 2 extras: OAM decay cache flags and sprite-0 latch. */
+  saveStateV2() {
+    return {
+      oamDecayDirty: this._oamDecayDirty,
+      oamDecaySaturatedRow: this._oamDecaySaturatedRow,
+      oamDecayBatch: this._oamDecayBatch,
+      oamDecayPending: this._oamDecayPending,
+      oamDecayPendingRow: this._oamDecayPendingRow,
+      lineHasSprite0: this._lineHasSprite0,
+    };
+  }
+
+  /** Restore version 2 extras; null (legacy v1 state) resets caches only. */
+  loadStateV2(state) {
+    if (!state) {
+      this._oamDecayDirty = true;
+      this._oamDecaySaturatedRow = -1;
+      this._oamDecayBatch = false;
+      this._oamDecayPending = 0;
+      this._oamDecayPendingRow = 0;
+      let hasSprite0 = false;
+      for (let i = 0; i < 8; i++) if (this._lineIndex[i] === 0) hasSprite0 = true;
+      this._lineHasSprite0 = hasSprite0;
+      return;
+    }
+    this._oamDecayDirty = state.oamDecayDirty !== false;
+    this._oamDecaySaturatedRow = Number.isFinite(state.oamDecaySaturatedRow)
+      ? Math.max(-1, Math.min(31, Math.trunc(state.oamDecaySaturatedRow)))
+      : -1;
+    this._oamDecayBatch = !!state.oamDecayBatch;
+    this._oamDecayPending = Number.isFinite(state.oamDecayPending)
+      ? Math.max(0, Math.trunc(state.oamDecayPending))
+      : 0;
+    this._oamDecayPendingRow = Number.isFinite(state.oamDecayPendingRow)
+      ? Math.max(0, Math.min(31, Math.trunc(state.oamDecayPendingRow)))
+      : 0;
+    if (typeof state.lineHasSprite0 === 'boolean') {
+      this._lineHasSprite0 = state.lineHasSprite0;
+    }
+  }
 }

@@ -265,7 +265,8 @@ test('cartridge PRG RAM persists across soft reset and is saved in snapshots', (
   assert.equal(sys.bus.read8(0x6000), 0x5a);
   const snapshot = sys.serializeState();
   assert.equal(snapshot.system, 'nes');
-  assert.equal(snapshot.version, 1);
+  assert.equal(snapshot.version, 2);
+  assert.equal(snapshot.block.tag, 'NES2');
   assert.equal(snapshot.ram.length, 2048);
   sys.reset();
   assert.equal(sys.bus.read8(0x6000), 0x5a, 'PRG RAM survives a soft reset');

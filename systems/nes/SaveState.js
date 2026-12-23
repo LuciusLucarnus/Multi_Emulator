@@ -3,7 +3,11 @@
  *
  * Every NES save state carries:
  * - `version`: the NES save-state format version (NES_SAVE_STATE_VERSION).
- *   Nes.deserializeState() rejects states with a missing or different version.
+ *   Version 2 keeps all version-1 fields and appends a tagged extension block
+ *   (`NES2`, block version 1, UTF-8 payload length, payload). Version-1 states
+ *   (no block) still load; their version-2-only fields reset to defaults.
+ *   Nes.deserializeState() rejects states with a missing or different version
+ *   and malformed blocks before anything is restored.
  * - `romChecksum`: a 16-hex-digit checksum of the loaded cartridge (PRG ROM,
  *   CHR ROM and the identifying header fields). States from another ROM are
  *   rejected instead of being applied to the wrong cartridge.
@@ -13,8 +17,123 @@
  * their raw bytes, ordinary arrays in order, and object keys in sorted order,
  * so equal states always produce equal checksums.
  */
-export const NES_SAVE_STATE_VERSION = 1;
+export const NES_SAVE_STATE_VERSION = 2;
+export const NES_SAVE_STATE_LEGACY_VERSION = 1;
+export const NES_SAVE_STATE_BLOCK_TAG = 'NES2';
+export const NES_SAVE_STATE_BLOCK_VERSION = 1;
 export const NES_ROM_CHECKSUM_PATTERN = /^[0-9a-f]{16}$/;
+export const NES_CPU_BUS_TRACE_BITS = 4096;
+export const NES_CPU_BUS_TRACE_HEX_LENGTH = 1024;
+
+function utf8ByteLength(text) {
+  if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).length;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Pack the 4096-entry CPU read/write trace ring into 1024 hex digits. */
+export function packNesBusTrace(ring) {
+  const bytes = new Uint8Array(NES_CPU_BUS_TRACE_BITS / 8);
+  const count = Math.min(ring?.length ?? 0, NES_CPU_BUS_TRACE_BITS);
+  for (let i = 0; i < count; i++) {
+    if (ring[i]) bytes[i >> 3] |= 1 << (i & 7);
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+  return out;
+}
+
+/** Unpack 1024 hex digits written by packNesBusTrace() into a fresh ring. */
+export function unpackNesBusTrace(hex) {
+  if (typeof hex !== 'string' || hex.length !== NES_CPU_BUS_TRACE_HEX_LENGTH ||
+      !/^[0-9a-f]+$/.test(hex)) {
+    throw new Error('Invalid NES2 save-state block: CPU bus trace must be 1024 lowercase hex digits');
+  }
+  const ring = new Uint8Array(NES_CPU_BUS_TRACE_BITS);
+  for (let i = 0; i < NES_CPU_BUS_TRACE_BITS / 8; i++) {
+    const byte = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    for (let bit = 0; bit < 8; bit++) ring[i * 8 + bit] = (byte >> bit) & 1;
+  }
+  return ring;
+}
+
+/**
+ * Build the versioned NES2 extension block. `length` is the UTF-8 byte length
+ * of the payload's JSON representation (same role as the length field in the
+ * Game Boy GB22/GB23 block).
+ */
+export function createNesSaveStateBlock(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new TypeError('NES2 save-state payload must be an object');
+  }
+  const text = JSON.stringify(payload);
+  return {
+    tag: NES_SAVE_STATE_BLOCK_TAG,
+    version: NES_SAVE_STATE_BLOCK_VERSION,
+    length: utf8ByteLength(text),
+    payload,
+  };
+}
+
+/**
+ * Validate a NES2 block and return its payload. Throws a descriptive error
+ * for a missing block, unknown tag/version or a length that does not match
+ * the payload; callers run this before mutating any emulator state.
+ */
+export function validateNesSaveStateBlock(block) {
+  if (!block || typeof block !== 'object' || Array.isArray(block)) {
+    throw new Error('NES save state version 2 is missing the NES2 extension block');
+  }
+  if (block.tag !== NES_SAVE_STATE_BLOCK_TAG) {
+    throw new Error(
+      `Invalid NES2 save-state block: unsupported tag ${JSON.stringify(block.tag)} (expected "${NES_SAVE_STATE_BLOCK_TAG}")`,
+    );
+  }
+  if (block.version !== NES_SAVE_STATE_BLOCK_VERSION) {
+    throw new Error(
+      `Invalid NES2 save-state block: unsupported version ${String(block.version)} (expected ${NES_SAVE_STATE_BLOCK_VERSION})`,
+    );
+  }
+  const payload = block.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid NES2 save-state block: payload must be an object');
+  }
+  if (!Number.isInteger(block.length) || block.length < 0) {
+    throw new Error('Invalid NES2 save-state block: length must be a non-negative integer');
+  }
+  const actual = utf8ByteLength(JSON.stringify(payload));
+  if (block.length !== actual) {
+    throw new Error(
+      `Invalid NES2 save-state block: payload length mismatch (block says ${block.length}, payload has ${actual})`,
+    );
+  }
+  if (payload.cpu !== undefined) {
+    if (!payload.cpu || typeof payload.cpu !== 'object' || Array.isArray(payload.cpu)) {
+      throw new Error('Invalid NES2 save-state block: cpu payload must be an object');
+    }
+    if (payload.cpu.busTraceBits !== undefined) {
+      unpackNesBusTrace(payload.cpu.busTraceBits);
+    }
+  }
+  for (const key of ['ppu', 'apu']) {
+    if (payload[key] !== undefined && (!payload[key] || typeof payload[key] !== 'object' || Array.isArray(payload[key]))) {
+      throw new Error(`Invalid NES2 save-state block: ${key} payload must be an object`);
+    }
+  }
+  if (payload.apu?.sampleBuffer !== undefined && !Array.isArray(payload.apu.sampleBuffer)) {
+    throw new Error('Invalid NES2 save-state block: apu.sampleBuffer must be an array');
+  }
+  return payload;
+}
 
 class StateHasher {
   constructor() {
@@ -124,7 +243,7 @@ function hashValue(hasher, value, depth) {
 /** Deterministic 16-hex-digit checksum of a serialized NES state. */
 export function hashNesState(state) {
   const hasher = new StateHasher();
-  hasher.string('polycore-nes-state-v1');
+  hasher.string('polycore-nes-state-v2');
   hashValue(hasher, state, 0);
   return hasher.hex();
 }

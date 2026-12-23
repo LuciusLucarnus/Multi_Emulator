@@ -14,6 +14,7 @@
  * Used by the NES core with `decimalMode: false` (the 2A03 has no BCD mode).
  */
 import { CpuBase } from '../../core/CpuBase.js';
+import { packNesBusTrace, unpackNesBusTrace } from './SaveState.js';
 
 export const FLAG = {
   C: 0x01,
@@ -1090,6 +1091,46 @@ export class Cpu6502 extends CpuBase {
     this.busTraceStartCycle = this.cycles;
     this.busTraceEndCycle = this.cycles;
     if (typeof state.decimalMode === 'boolean') this.decimalMode = state.decimalMode;
+  }
+
+  /** Save-state version 2 extras: in-flight bus latches and trace ring. */
+  saveStateV2() {
+    return {
+      currentWriteCycle: this.currentWriteCycle,
+      currentReadCycle: this.currentReadCycle,
+      brkHit: this.brkHit,
+      brkAddress: this.brkAddress,
+      busTraceStartCycle: this.busTraceStartCycle,
+      busTraceEndCycle: this.busTraceEndCycle,
+      busTraceBits: packNesBusTrace(this.busTraceRing),
+    };
+  }
+
+  /** Restore version 2 extras; null (legacy v1 state) resets them. */
+  loadStateV2(state) {
+    if (!state) {
+      this.brkHit = false;
+      this.brkAddress = 0;
+      this.currentWriteCycle = null;
+      this.currentReadCycle = null;
+      this.busTraceRing.fill(0);
+      this.busTraceStartCycle = this.cycles;
+      this.busTraceEndCycle = this.cycles;
+      return;
+    }
+    const finiteOrNull = (value) => (Number.isFinite(value) ? value : null);
+    this.currentWriteCycle = finiteOrNull(state.currentWriteCycle);
+    this.currentReadCycle = finiteOrNull(state.currentReadCycle);
+    this.brkHit = !!state.brkHit;
+    this.brkAddress = (state.brkAddress ?? 0) & 0xffff;
+    const ring = unpackNesBusTrace(state.busTraceBits);
+    this.busTraceRing.set(ring);
+    this.busTraceStartCycle = Number.isFinite(state.busTraceStartCycle)
+      ? Math.trunc(state.busTraceStartCycle)
+      : this.cycles;
+    this.busTraceEndCycle = Number.isFinite(state.busTraceEndCycle)
+      ? Math.trunc(state.busTraceEndCycle)
+      : this.cycles;
   }
 }
 

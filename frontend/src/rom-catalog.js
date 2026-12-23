@@ -78,7 +78,9 @@ const NES_ROM_MAPPERS = Object.freeze({
   'polycore-vrc4.nes': 23,
   'polycore-vrc6.nes': 24,
   'polycore-vrc7.nes': 85,
+  'polycore-vrc7-fm.nes': 85,
   'polycore-vrc7b.nes': 85,
+  'polycore-mapper247-banking.nes': 247,
 });
 
 const nes = (file, de, en = de) => Object.freeze({
@@ -89,7 +91,7 @@ const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
 
 export const ROM_CATALOG = Object.freeze([
-  // ------------------------------------------------------------------ NES (89)
+  // ------------------------------------------------------------------ NES (94)
   nes('polycore-example.nes', 'Beispiel · NROM, bewegte Kugel + Sprite-0-Split', 'Example · NROM, moving ball + sprite 0 split'),
   nes('polycore-demo.nes', 'Demo · NROM-Demospiel', 'Demo · NROM demo game'),
   nes('polycore-round11.nes', 'Runde 11 · OAMADDR-Refresh, Sprite-0, Scroll', 'Round 11 · OAMADDR refresh, sprite 0, scroll'),
@@ -99,6 +101,9 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-scroll-y.nes', 'Vertikales Scrollen über 240 Zeilen', 'Vertical scroll past 240 lines'),
   nes('polycore-apu27.nes', 'Runde 27 · APU-Frame-Counter, Länge, Dreieck', 'Round 27 · APU frame counter, length, triangle'),
   nes('polycore-input27.nes', 'Runde 27 · Four Score, Zapper', 'Round 27 · Four Score, Zapper'),
+  nes('polycore-savestate-midframe.nes', 'Runde 31 · Save-State mitten im Frame', 'Round 31 · save state mid-frame'),
+  nes('polycore-savestate-dmc.nes', 'Runde 31 · Save-State mitten im DMC-Sample', 'Round 31 · save state mid-DMC sample'),
+  nes('polycore-savestate-irq.nes', 'Runde 31 · Save-State bei offenem Mapper-IRQ', 'Round 31 · save state with pending mapper IRQ'),
   nes('polycore-action53.nes', 'Mapper 28 · Action 53'),
   nes('polycore-axrom.nes', 'Mapper 7 · AxROM'),
   nes('polycore-bandai-fcg.nes', 'Mapper 16 · Bandai FCG'),
@@ -131,6 +136,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mapper245.nes', 'Mapper 245 · Waixing F003'),
   nes('polycore-mapper246.nes', 'Mapper 246 · C&E G0151-1'),
   nes('polycore-mapper247.nes', 'Mapper 247 · Multicart (undocumented)'),
+  nes('polycore-mapper247-banking.nes', 'Mapper 247 · Banking/PRG-RAM (Fallback)', 'Mapper 247 · banking/PRG RAM (fallback)'),
   nes('polycore-mapper248.nes', 'Mapper 248 · Kasheng SFC (115 alias)'),
   nes('polycore-mapper249.nes', 'Mapper 249 · Waixing T9552'),
   nes('polycore-mapper250.nes', 'Mapper 250 · Nitra multicart'),
@@ -178,6 +184,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-vrc4.nes', 'Mapper 23 · VRC4'),
   nes('polycore-vrc6.nes', 'Mapper 24 · VRC6a'),
   nes('polycore-vrc7.nes', 'Mapper 85 · VRC7'),
+  nes('polycore-vrc7-fm.nes', 'Mapper 85 · VRC7a OPLL-FM', 'Mapper 85 · VRC7a OPLL FM'),
   nes('polycore-vrc7b.nes', 'Mapper 85 · VRC7b (Submapper 1, stumm)', 'Mapper 85 · VRC7b (submapper 1, silent)'),
 
   // ------------------------------------------------------------ Game Boy (83)

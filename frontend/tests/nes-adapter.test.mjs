@@ -379,7 +379,9 @@ test('saveState/loadState round-trip through JSON and resume deterministically',
   for (let i = 0; i < 6; i++) core.runFrame(0);
   const saved = JSON.parse(JSON.stringify(core.saveState()));
   assert.equal(saved.system, 'nes');
-  assert.equal(saved.version, 1);
+  assert.equal(saved.version, 2);
+  assert.equal(saved.block.tag, 'NES2');
+  assert.equal(saved.block.version, 1);
   assert.equal(saved.ram.length, 2048);
   assert.equal(saved.ppu.vram.length, 4096);
   const savedSnap = core.getDebugSnapshot();
@@ -1544,12 +1546,12 @@ test('round 17: NES adapter surfaces the core save-state version and ROM checksu
   const fbBefore = fbBytes(core);
   const before = core.getDebugSnapshot();
 
-  assert.throws(() => core.loadState({ ...state, version: 2 }), /Unsupported NES save state version 2 \(expected 1\)/);
+  assert.throws(() => core.loadState({ ...state, version: 3 }), /Unsupported NES save state version 3 \(expected 2\)/);
   const noVersion = { ...state };
   delete noVersion.version;
   assert.throws(
     () => core.loadState(noVersion),
-    /Unsupported NES save state version \(missing\) \(expected 1\)/,
+    /Unsupported NES save state version \(missing\) \(expected 2\)/,
   );
   assert.throws(
     () => core.loadState({ ...state, romChecksum: '0000000000000000' }),

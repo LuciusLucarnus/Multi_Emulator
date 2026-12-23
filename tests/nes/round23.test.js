@@ -221,7 +221,7 @@ test('Round 23 input recording: frames, buttons, per-frame checksums and determi
 });
 
 test('Round 23 save states: version and ROM checksum are enforced with clear errors', () => {
-  assert.equal(NES_SAVE_STATE_VERSION, 1);
+  assert.equal(NES_SAVE_STATE_VERSION, 2);
   const { sys, cartridge } = loadRom('polycore-demo.nes', { headless: true, rewind: { frames: 4 } });
   for (let i = 0; i < 2; i++) sys.runFrame();
   const state = sys.serializeState();
@@ -257,10 +257,13 @@ test('Round 23 save states: version and ROM checksum are enforced with clear err
 
   // Wrong, missing or non-numeric versions and missing/mismatched checksums.
   const before = sys.serializeState();
-  assert.throws(() => sys.deserializeState({ ...state, version: 2 }), /Unsupported NES save state version 2 \(expected 1\)/);
+  assert.throws(() => sys.deserializeState({ ...state, version: 3 }), /Unsupported NES save state version 3 \(expected 2\)/);
+  assert.equal(state.block.tag, 'NES2');
+  assert.equal(state.block.version, 1);
+  assert.equal(state.block.length, Buffer.byteLength(JSON.stringify(state.block.payload), 'utf8'));
   const { version: _version, ...noVersion } = state;
-  assert.throws(() => sys.deserializeState(noVersion), /Unsupported NES save state version \(missing\) \(expected 1\)/);
-  assert.throws(() => sys.deserializeState({ ...state, version: '1' }), /Unsupported NES save state version 1 \(expected 1\)/);
+  assert.throws(() => sys.deserializeState(noVersion), /Unsupported NES save state version \(missing\) \(expected 2\)/);
+  assert.throws(() => sys.deserializeState({ ...state, version: '2' }), /Unsupported NES save state version 2 \(expected 2\)/);
   const { romChecksum: _checksum, ...noChecksum } = state;
   assert.throws(() => sys.deserializeState(noChecksum), /NES save state is missing the ROM checksum/);
   assert.throws(() => sys.deserializeState({ ...state, romChecksum: '' }), /missing the ROM checksum/);

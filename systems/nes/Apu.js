@@ -1924,6 +1924,21 @@ export class Apu {
     }
     this.sampleBuffer.length = 0;
   }
+
+  /**
+   * Save-state version 2 extras. The undrained output queue is transport, not
+   * emulator state: it is never written into a snapshot and loading clears it
+   * (same as v1/rewind), so consumed PCM is not replayed. The field remains in
+   * the block for a stable schema and validates as an array.
+   */
+  saveStateV2() {
+    return { sampleBuffer: [] };
+  }
+
+  /** Restore version 2 extras; always clear the output queue. */
+  loadStateV2(_state) {
+    this.sampleBuffer.length = 0;
+  }
 }
 
 export { Timer };

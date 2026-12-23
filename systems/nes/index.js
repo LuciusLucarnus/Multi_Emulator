@@ -180,8 +180,17 @@ import { RewindBuffer, DEFAULT_REWIND_SECONDS } from './Rewind.js';
 import { InputRecording, INPUT_RECORDING_VERSION, INPUT_CONTROLLER_PORTS, hashNesState } from './InputMovie.js';
 import {
   NES_SAVE_STATE_VERSION,
+  NES_SAVE_STATE_LEGACY_VERSION,
+  NES_SAVE_STATE_BLOCK_TAG,
+  NES_SAVE_STATE_BLOCK_VERSION,
+  NES_CPU_BUS_TRACE_BITS,
+  NES_CPU_BUS_TRACE_HEX_LENGTH,
   NES_ROM_CHECKSUM_PATTERN,
   computeRomChecksum,
+  packNesBusTrace,
+  unpackNesBusTrace,
+  createNesSaveStateBlock,
+  validateNesSaveStateBlock,
 } from './SaveState.js';
 
 /**
@@ -247,8 +256,17 @@ export {
   INPUT_CONTROLLER_PORTS,
   hashNesState,
   NES_SAVE_STATE_VERSION,
+  NES_SAVE_STATE_LEGACY_VERSION,
+  NES_SAVE_STATE_BLOCK_TAG,
+  NES_SAVE_STATE_BLOCK_VERSION,
+  NES_CPU_BUS_TRACE_BITS,
+  NES_CPU_BUS_TRACE_HEX_LENGTH,
   NES_ROM_CHECKSUM_PATTERN,
   computeRomChecksum,
+  packNesBusTrace,
+  unpackNesBusTrace,
+  createNesSaveStateBlock,
+  validateNesSaveStateBlock,
   Mapper,
   Mapper0,
   Mapper1,

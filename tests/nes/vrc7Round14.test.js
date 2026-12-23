@@ -211,23 +211,31 @@ test('Round 14 VRC7: PRG/CHR banking on A3/A4 wirings, mirroring, PRG RAM protec
   assert.equal(vrc7a.audioSupported, true);
 });
 
-test('Round 14 VRC7: VRC7b ignores audio writes and stays silent', () => {
+test('Round 14 VRC7: VRC7b latches audio writes but has no resonator clock', () => {
   const mapper = new Mapper85(makeCartridge({ nes2: true, submapper: 1 }));
   configureCustomPatch(mapper);
   for (let ch = 0; ch < 6; ch++) {
     configureChannel(mapper, ch, { low: ch * 32, highOctave: 4, instrument: 0, volume: 0 });
   }
   mapper.advanceCpuCycles(5000);
-  assert.deepEqual(Array.from(mapper.audio.patchBytes), [0, 0, 0, 0, 0, 0, 0, 0]);
+  // VRC7b has the A5 sound registers wired, so writes latch as on VRC7a...
+  assert.deepEqual(Array.from(mapper.audio.patchBytes), [0x21, 0x21, 0x00, 0x00, 0xf0, 0xf0, 0x00, 0x0f]);
   for (let ch = 0; ch < 6; ch++) {
-    assert.equal(mapper.audio.channels[ch].trigger, false);
-    assert.equal(mapper.audio.channels[ch].regFreqLow, 0);
+    assert.equal(mapper.audio.channels[ch].trigger, true);
+    assert.equal(mapper.audio.channels[ch].regFreqLow, ch * 32);
   }
+  assert.equal(mapper.audio.channels[0].regInstrumentVolume, 0);
+  // ...but without the ceramic resonator the OPLL never clocks and stays silent.
+  assert.equal(mapper.audio.sampleAccumulator, 0);
   assert.deepEqual(mapper.audioMix.vrc7Channels, [0, 0, 0, 0, 0, 0]);
   assert.equal(mapper.audioMix.vrc7Mix, 0);
   assert.equal(mapper.audioMix.vrc7Level, 0);
   assert.equal(mapper.audioLevel, 0);
   assert.equal(mapper.audioRejectedWrites, 0);
+  // $E000 bit 6 clears the latched registers on VRC7b too.
+  mapper.cpuWrite(0xe000, 0x41);
+  assert.deepEqual(Array.from(mapper.audio.patchBytes), [0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(mapper.audio.channels[0].trigger, false);
 });
 
 test('Round 14 VRC7: VRC IRQ latch/control/ack in cycle and scanline modes plus save state', () => {
@@ -398,10 +406,18 @@ test('Round 14 VRC7 audio: custom patch registers, six FM channels, built-in ins
   assert.ok(Number.isFinite(custom.audioMix.vrc7Mix));
   assert.ok(custom.audioMix.vrc7Level > 0);
 
-  // Test register $0F bit 2 holds/resets phases -> silent; clearing resumes.
+  // Test register $0F bit 2 holds/resets phases -> constant DC output (the
+  // real VRC7 debug latch; the analog AC coupling is outside this core);
+  // clearing resumes oscillation. Without feedback the held phase maps to a
+  // fixed sample value.
+  audioWrite(custom, 0x03, 0x00);
   audioWrite(custom, 0x0f, 0x04);
   custom.advanceCpuCycles(100);
-  assert.equal(custom.audioMix.vrc7Mix, 0, 'phase-hold test bit silences FM output');
+  const heldMix = custom.audioMix.vrc7Mix;
+  const heldChannels = [...custom.audioMix.vrc7Channels];
+  for (let step = 0; step < 60; step++) custom.advanceCpuCycles(500);
+  assert.equal(custom.audioMix.vrc7Mix, heldMix, 'phase-hold test bit freezes FM output');
+  assert.deepEqual(custom.audioMix.vrc7Channels, heldChannels);
   audioWrite(custom, 0x0f, 0x00);
   let resumed = 0;
   for (let step = 0; step < 40; step++) {

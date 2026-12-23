@@ -20,7 +20,14 @@ import { timingForRegion } from './Timing.js';
 import { createMapper } from './Mapper.js';
 import { RewindBuffer, DEFAULT_REWIND_SECONDS } from './Rewind.js';
 import { InputRecording } from './InputMovie.js';
-import { NES_SAVE_STATE_VERSION, computeRomChecksum, hashNesState } from './SaveState.js';
+import {
+  NES_SAVE_STATE_VERSION,
+  NES_SAVE_STATE_LEGACY_VERSION,
+  createNesSaveStateBlock,
+  validateNesSaveStateBlock,
+  computeRomChecksum,
+  hashNesState,
+} from './SaveState.js';
 import './Mapper0.js';
 import './Mapper1.js';
 import './Mapper2.js';
@@ -879,7 +886,7 @@ export class Nes {
     const cartridgeState = forRewind && typeof this.cartridge.saveStateForRewind === 'function'
       ? this.cartridge.saveStateForRewind()
       : this.cartridge.saveState();
-    return {
+    const state = {
       version: NES_SAVE_STATE_VERSION,
       system: 'nes',
       romChecksum: this.romChecksum,
@@ -904,6 +911,13 @@ export class Nes {
       busOpenBus: this.bus.openBusValue,
       busOpenBusDecay: this.bus.openBusDecayCycles,
     };
+    // Version 2: tagged NES2 block with every state added after format v1.
+    state.block = createNesSaveStateBlock({
+      cpu: this.cpu.saveStateV2(),
+      ppu: this.ppu.saveStateV2(),
+      apu: this.apu.saveStateV2(),
+    });
+    return state;
   }
 
   /** Restore a snapshot produced by serializeState(). */
@@ -911,10 +925,12 @@ export class Nes {
     if (!state || typeof state !== 'object' || Array.isArray(state) || state.system !== 'nes') {
       throw new Error('Not an NES save state');
     }
-    if (state.version !== NES_SAVE_STATE_VERSION) {
+    if (state.version !== NES_SAVE_STATE_VERSION && state.version !== NES_SAVE_STATE_LEGACY_VERSION) {
       const found = state.version === undefined || state.version === null ? '(missing)' : String(state.version);
       throw new Error(`Unsupported NES save state version ${found} (expected ${NES_SAVE_STATE_VERSION})`);
     }
+    const legacy = state.version === NES_SAVE_STATE_LEGACY_VERSION;
+    const extension = legacy ? null : validateNesSaveStateBlock(state.block);
     const checksum = state.romChecksum;
     if (typeof checksum !== 'string' || checksum.length === 0) {
       throw new Error(`NES save state is missing the ROM checksum (expected ${this.romChecksum})`);
@@ -929,6 +945,9 @@ export class Nes {
     this.cpu.loadState(state.cpu);
     this.ppu.loadState(state.ppu);
     this.apu.loadState(state.apu);
+    this.cpu.loadStateV2(extension?.cpu ?? null);
+    this.ppu.loadStateV2(extension?.ppu ?? null);
+    this.apu.loadStateV2(extension?.apu ?? null);
     if (state.ram && state.ram.length) {
       const count = Math.min(state.ram.length, this.ram.length);
       for (let i = 0; i < count; i++) this.ram[i] = state.ram[i];
