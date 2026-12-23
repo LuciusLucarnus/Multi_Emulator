@@ -15,26 +15,34 @@
  *   non-MMC6 submitters it is implemented (reset: disabled, reads open bus);
  *   plain iNES mapper 4 keeps the historical always-enabled/writable RAM so
  *   MMC6/iNES conflated ROMs keep working.
- * - $C000 IRQ latch, $C001 IRQ reload flag, $E000 disable + acknowledge,
- *   $E001 enable + acknowledge. The scanline counter is clocked on every
- *   rising edge of PPU address line A12 seen during pattern-table fetches
- *   (Sharp/MMC6/NEC) or on A12 falling edges through an 8-stage prescaler
+ * - $C000 IRQ latch, $C001 IRQ reload, $E000 disable + acknowledge,
+ *   $E001 enable + acknowledge. The scanline counter is clocked on rising
+ *   edges of PPU A12 after A12 was low for three CPU M2 falling edges
+ *   (Sharp/MMC6/NEC), or on A12 falling edges through an 8-stage prescaler
  *   (Acclaim MC-ACC).
+ * - $C001 immediately ORs the counter with $80 (Sharp MMC3A/B/C), $F0 (NEC
+ *   MMC3A) or $FF (NEC MMC3B/C) to keep it from reaching zero on the next
+ *   clock, and requests a reload. After a clock that consumed the reload
+ *   flag, another $C001 write is ignored until the next clock (the known
+ *   "$C001 reload glitch"); MC-ACC keeps its prescaler reset behavior.
+ * - IRQ revision A (old style, Sharp MMC3A/NEC): the IRQ asserts only when
+ *   the counter changes to 0 (from decrementing or a requested reload); a
+ *   latch of 0 gives one IRQ, not one per scanline. Revision B (Sharp
+ *   MMC3B) and C (MMC3C) assert whenever the counter equals 0 and IRQ is
+ *   enabled; C additionally has hard-wired mirroring on submapper 2.
  *
- * NES 2.0 mapper 4 submitters:
- * - 0: Sharp MMC3, new-style IRQ (IRQ whenever the counter is 0, including
- *   repeated IRQs on $C000 = 0). This is also the plain-iNES behavior.
- * - 1: MMC6 (sharp new-style IRQ, PRG-RAM scheme below).
+ * NES 2.0 mapper 4 submitters (the IRQ revision is selected by the header):
+ * - 0: Sharp MMC3B/C, new-style IRQ (repeated IRQs on $C000 = 0). This is
+ *   also the plain-iNES behavior; `irqRevision = 'B'`.
+ * - 1: MMC6 (Sharp new-style IRQ, PRG-RAM scheme below; 'B').
  * - 2: MMC3C with hard-wired mirroring: the header mirroring is fixed and
- *   $A000 writes (including bit 3) are ignored.
+ *   $A000 writes (including bit 3) are ignored; `irqRevision = 'C'`.
  * - 3: Acclaim MC-ACC: IRQ clocked on A12 falling edges through a ÷8 pulse
  *   prescaler (first falling edge clocks, eighth resets); $C001 resets the
- *   prescaler. IRQ trigger is new-style (Sharp-like).
- * - 4: NEC MMC3: old-style IRQ that only asserts when the counter changes
- *   from non-zero to zero (or a $C001 reload forces a transition to 0).
- *   A latch of 0 therefore produces a single IRQ instead of one per
- *   scanline.
- * - 5: T9552 (Waixing): standard Sharp MMC3 plus an external T9552 address
+ *   prescaler. IRQ trigger is new-style (Sharp-like); `irqRevision = 'MC-ACC'`.
+ * - 4: NEC MMC3A, old-style IRQ (`irqRevision = 'A'`; $C001 OR $F0; a latch
+ *   of 0 gives only one IRQ per reload request).
+ * - 5: T9552 (Waixing): standard Sharp MMC3B plus an external T9552 address
  *   scrambling chip. The ROM file is stored in the $5000=$02 bank order;
  *   power-on $5000=$00 therefore boots with scrambled PRG A14-A17 and CHR
  *   A12-A17 until the game writes $02 to $5000. Register $5000 (mirrored
@@ -68,10 +76,12 @@
  * - Detection is unambiguous only for NES 2.0 submapper 4:1; plain iNES keeps
  *   the MMC3 behavior and name.
  *
- * The secondary-OAM/CPU-cycle accuracy of the real MMC3 A12 filter is not
- * modelled; Sharp/NEC/MMC6 clock once per selected A12 edge and MC-ACC uses
- * the documented 8-falling-edge prescaler. Four-screen cartridges use the
- * PPU's 4 KiB nametable RAM as four independent screens.
+ * A12 filter details: the full system samples M2 through advanceCpuCycles()
+ * (three low samples are required before a rising edge clocks). Direct
+ * mapper unit calls without a running CPU use the legacy immediate-edge
+ * path, while tests can call advanceCpuCycles() to exercise the filter.
+ * MC-ACC uses the documented 8-falling-edge prescaler instead. Four-screen
+ * cartridges use the PPU's 4 KiB nametable RAM as four independent screens.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -156,6 +166,13 @@ export class Mapper4 extends Mapper {
     this.mmc3Variant = this.isMmc6
       ? 'mmc6'
       : ({ 0: 'sharp', 2: 'hardwired', 3: 'mc-acc', 4: 'nec' }[this.submapper] ?? 'standard');
+    // IRQ revision selected by the NES 2.0 submapper: 4 = A (old style,
+    // $C001 OR $F0), 0 = B (Sharp new style), 2 = C (MMC3C hard-wired),
+    // 3 = MC-ACC (falling-edge prescaler). Unknown/plain-iNES = B (Sharp).
+    this.mmc3Revision = this.isMmc6
+      ? 'B'
+      : ({ 2: 'C', 3: 'MC-ACC', 4: 'A' }[this.submapper] ?? 'B');
+    this.irqRevision = this.mmc3Revision;
     this.hardwiredMirroring = this.mmc3Variant === 'hardwired';
     this.name = this.isMmc6 ? 'MMC6' : this.isMapper249 ? 'T9552 (mapper 249)' : 'MMC3';
     const prgLength = cartridge.prgRom.length;
@@ -186,7 +203,10 @@ export class Mapper4 extends Mapper {
     this.irqReload = false;
     this.irqEnabled = false;
     this.irqPending = false;
+    this.reloadLocked = false;
     this.lastA12 = 0;
+    this.a12LowCycles = 0;
+    this.m2Observed = false;
     this.mcAccPrescaler = 0;
     this.mirroringRegister = 0;
     this.t9552Register = 0;
@@ -320,8 +340,16 @@ export class Mapper4 extends Mapper {
         if (even) {
           this.irqLatch = value;
         } else {
-          this.irqReload = true;
-          if (this.mmc3Variant === 'mc-acc') this.mcAccPrescaler = 0;
+          // $C001 forces the counter above 127 immediately. Sharp chips OR
+          // $80, NEC MMC3A OR $F0 and later NEC chips OR $FF.
+          const orValue = this.mmc3Variant === 'nec' ? 0xf0 : 0x80;
+          this.irqCounter = (this.irqCounter | orValue) & 0xff;
+          if (this.mmc3Variant === 'mc-acc') {
+            this.mcAccPrescaler = 0;
+            this.irqReload = true;
+          } else if (!this.reloadLocked) {
+            this.irqReload = true;
+          }
         }
         break;
       case 0xe000:
@@ -360,6 +388,18 @@ export class Mapper4 extends Mapper {
     return this.scrambleChrBank(this.rawChrBankFor(address)) % this.chrBanks;
   }
 
+  /** Sample the A12 filter once per CPU M2 falling edge. */
+  advanceCpuCycles(cycles) {
+    if (!(cycles > 0)) return;
+    this.m2Observed = true;
+    if (this.mmc3Variant === 'mc-acc') return;
+    if (this.lastA12 === 0) {
+      this.a12LowCycles = Math.min(3, this.a12LowCycles + cycles);
+    } else {
+      this.a12LowCycles = 0;
+    }
+  }
+
   clockA12(address) {
     const a12 = (address & 0x1000) !== 0 ? 1 : 0;
     if (this.mmc3Variant === 'mc-acc') {
@@ -376,7 +416,13 @@ export class Mapper4 extends Mapper {
       this.lastA12 = a12;
       return;
     }
-    if (a12 && this.lastA12 === 0) this.clockIrqCounter();
+    if (a12 && this.lastA12 === 0) {
+      // Filtered edge: A12 must have been low for 3 M2 falling edges.
+      if (!this.m2Observed || this.a12LowCycles >= 3) this.clockIrqCounter();
+      this.a12LowCycles = 0;
+    } else if (a12 === 0 && this.lastA12 === 1) {
+      this.a12LowCycles = 0;
+    }
     this.lastA12 = a12;
   }
 
@@ -390,16 +436,19 @@ export class Mapper4 extends Mapper {
     } else {
       this.irqCounter = (this.irqCounter - 1) & 0xff;
     }
+    // Reload-flag lockout: a clock that consumed the reload flag blocks a new
+    // $C001 request until the following clock.
+    this.reloadLocked = reloadRequested;
     let fires;
-    if (this.mmc3Variant === 'nec') {
-      // NEC old-style behavior: single IRQ when the counter transitions to 0.
-      // A $C001 reload counts as a transition (the real chip forces the counter
-      // high before reloading), while an automatic reload from 0 to 0 does not.
+    if (this.mmc3Variant === 'nec' || this.mmc3Revision === 'A') {
+      // Old-style (Sharp MMC3A/NEC): single IRQ when the counter changes to 0.
+      // A requested $C001 reload counts as a change because it first forces
+      // the counter high; an automatic 0 -> 0 reload does not.
       const changedToZero =
         this.irqCounter === 0 && (reloadRequested || (!reloaded && oldCounter !== 0));
       fires = changedToZero && this.irqEnabled;
     } else {
-      // Sharp/MMC6/MC-ACC new-style behavior: IRQ whenever the counter is 0.
+      // New-style (Sharp MMC3B/C, MMC6, MC-ACC): IRQ whenever the counter is 0.
       fires = this.irqCounter === 0 && this.irqEnabled;
     }
     if (fires) this.irqPending = true;
@@ -435,7 +484,10 @@ export class Mapper4 extends Mapper {
       irqReload: this.irqReload,
       irqEnabled: this.irqEnabled,
       irqPending: this.irqPending,
+      reloadLocked: this.reloadLocked,
       lastA12: this.lastA12,
+      a12LowCycles: this.a12LowCycles,
+      m2Observed: this.m2Observed,
       mcAccPrescaler: this.mcAccPrescaler,
     };
     if (this.isMmc6) {
@@ -458,7 +510,10 @@ export class Mapper4 extends Mapper {
     this.irqReload = state.irqReload ?? false;
     this.irqEnabled = state.irqEnabled ?? false;
     this.irqPending = state.irqPending ?? false;
+    this.reloadLocked = state.reloadLocked ?? false;
     this.lastA12 = state.lastA12 ?? 0;
+    this.a12LowCycles = state.a12LowCycles ?? 0;
+    this.m2Observed = state.m2Observed ?? false;
     this.mcAccPrescaler = state.mcAccPrescaler ?? 0;
     if (state.mirroringRegister !== undefined) {
       this.mirroringRegister = state.mirroringRegister & 0xff;

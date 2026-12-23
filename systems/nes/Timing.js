@@ -11,6 +11,7 @@ export const NTSC_TIMING = Object.freeze({
   ppuDotsPerCpuCycle: 3,
   dotsPerScanline: 341,
   scanlinesPerFrame: 262,
+  vblankScanline: 241,
   get fps() {
     return this.cpuFrequency / ((this.dotsPerScanline * this.scanlinesPerFrame) / this.ppuDotsPerCpuCycle);
   },
@@ -22,17 +23,22 @@ export const PAL_TIMING = Object.freeze({
   ppuDotsPerCpuCycle: 3.2,
   dotsPerScanline: 341,
   scanlinesPerFrame: 312,
+  vblankScanline: 241,
   get fps() {
     return this.cpuFrequency / ((this.dotsPerScanline * this.scanlinesPerFrame) / this.ppuDotsPerCpuCycle);
   },
 });
 
+// Dendy (UA6538) has NTSC-like 3 PPU dots per CPU cycle but 312 scanlines
+// and 50 Hz timing. Its PPU delays VBlank/NMI to scanline 291: 51 idle
+// post-render lines (240-290), 20 VBlank lines (291-310) and pre-render 311.
 export const DENDY_TIMING = Object.freeze({
   name: 'dendy',
   cpuFrequency: 1773447,
   ppuDotsPerCpuCycle: 3,
   dotsPerScanline: 341,
   scanlinesPerFrame: 312,
+  vblankScanline: 291,
   get fps() {
     return this.cpuFrequency / ((this.dotsPerScanline * this.scanlinesPerFrame) / this.ppuDotsPerCpuCycle);
   },

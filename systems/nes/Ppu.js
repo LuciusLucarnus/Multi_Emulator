@@ -3,8 +3,10 @@
  *
  * Timing:
  * - 341 dots per scanline, 262 scanlines per NTSC frame (89342 dots).
- * - Scanlines 0-239 are visible, 241 sets the vblank flag + NMI at dot 1,
- *   scanline 261 is the pre-render line (flags cleared at dot 1).
+ * - Scanlines 0-239 are visible. NTSC/PAL set the vblank flag + NMI at
+ *   scanline 241 dot 1; Dendy delays them to scanline 291 dot 1 (51 idle
+ *   post-render lines, 20 vblank lines). The pre-render line is the last
+ *   scanline of the frame (flags cleared at dot 1).
  * - Odd frames with rendering enabled are one dot shorter.
  *
  * Per-dot pipeline (visible lines and the pre-render line, when rendering
@@ -542,6 +544,13 @@ export class Ppu {
     }
   }
 
+  /** Scanline where VBlank/NMI starts (241 NTSC/PAL, 291 Dendy). */
+  vblankScanline() {
+    return this.timing && Number.isInteger(this.timing.vblankScanline)
+      ? this.timing.vblankScanline
+      : 241;
+  }
+
   /** True on visible/pre-render lines while effective rendering is active. */
   isRenderingLine() {
     if (!this.renderingEnabled()) return false;
@@ -862,7 +871,7 @@ export class Ppu {
     const line = (this.status & 0x80) !== 0 && (this.ctrl & 0x80) !== 0;
     if (line && !this.nmiLine) {
       this.nmiLine = true;
-      if (this.scanline === 241 && this.dot === 1) {
+      if (this.scanline === this.vblankScanline() && this.dot === 1) {
         // VBL edge at dot 1: keep the callback pending through dot 2 so a
         // $2002 read on dot 2 can still pull the line back before the CPU sees it.
         this.nmiCallbackPending = true;
@@ -917,13 +926,13 @@ export class Ppu {
         // VBL race: a $2002 read one dot before VBL suppresses the flag;
         // a read on the VBL dot itself sees the flag, clears it, and pulls
         // NMI back before the CPU can see it (NESdev PPU frame timing).
-        if (this.scanline === 241 && this.dot === 0) {
+        if (this.scanline === this.vblankScanline() && this.dot === 0) {
           this.vblankSuppressed = true;
-        } else if (this.scanline === 241 && this.dot === 1) {
+        } else if (this.scanline === this.vblankScanline() && this.dot === 1) {
           this.status |= 0x80;
           this.nmiSuppressed = true;
           this.vblEdgeConsumed = true;
-        } else if (this.scanline === 241 && this.dot === 2) {
+        } else if (this.scanline === this.vblankScanline() && this.dot === 2) {
           this.nmiSuppressed = true;
           this.nmiCallbackPending = false;
         }
@@ -1277,7 +1286,7 @@ export class Ppu {
 
     // Commit a deferred VBL NMI callback on dot 2 unless a $2002 read on
     // dot 2 suppressed it (readReg clears nmiCallbackPending).
-    if (this.scanline === 241 && this.dot === 2 && this.nmiCallbackPending) {
+    if (this.scanline === this.vblankScanline() && this.dot === 2 && this.nmiCallbackPending) {
       this.nmiCallbackPending = false;
       if (
         (this.status & 0x80) !== 0 &&
@@ -1305,7 +1314,7 @@ export class Ppu {
     this.stepOamDecay(palRefresh);
 
     // Status flags at their hardware dots (with $2002 VBL race suppression).
-    if (this.scanline === 241 && this.dot === 1) {
+    if (this.scanline === this.vblankScanline() && this.dot === 1) {
       if (this.vblankSuppressed || this.vblEdgeConsumed) {
         this.status &= ~0x80;
       } else {

@@ -199,12 +199,15 @@ test('Mapper 4 submapper 4 (NEC): old-style IRQ fires only on transition to zero
   assert.equal(mapper.irqLine, true, 'manual reload to 0 produces one IRQ');
   mapper.cpuWrite(0xe000, 0);
   mapper.cpuWrite(0xe001, 0);
+  // One clock clears the reload-flag lockout; the automatic 0 -> 0 reload
+  // does not re-fire on old-style NEC MMC3.
   rise();
   assert.equal(mapper.irqLine, false, 'automatic 0 -> 0 reload does not re-fire on NEC MMC3');
   mapper.cpuWrite(0xc001, 0);
   rise();
   assert.equal(mapper.irqLine, true, '$C001 reload to 0 counts as a transition');
   mapper.cpuWrite(0xe000, 0);
+  rise(); // clears the reload-flag lockout while IRQs are disabled
 
   // Decrementing from a non-zero counter still fires once at zero, then a
   // subsequent automatic reload of latch 2 returns to 2 without IRQ.

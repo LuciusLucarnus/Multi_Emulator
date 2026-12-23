@@ -513,7 +513,10 @@ export class Cpu6502 extends CpuBase {
   }
 
   /** Common interrupt entry sequence. Returns 7 (cycles). */
-  interrupt(vector, isBrk) {
+  interrupt(vector, isBrk, dummyReads = 2) {
+    // IRQ/NMI spend cycles 1-2 on internal/dummy reads at PC before pushing;
+    // BRK already fetched its padding byte in step() instead.
+    for (let i = 0; i < dummyReads; i++) this.read8(this.pc);
     this.push16(this.pc);
     const status = (this.p & ~FLAG.B) | FLAG.U | (isBrk ? FLAG.B : 0);
     this.push8(status);
@@ -554,12 +557,16 @@ export class Cpu6502 extends CpuBase {
     this.lastOpcode = opcode;
     const op = OPCODES[opcode];
     const name = op.name;
+    const kind = op.kind;
     let cycles = op.cycles;
     let addr = 0;
     let addrHighBase = 0;
     let operand = 0;
     let pageCrossed = false;
 
+    // Dummy reads are actual bus reads on the 6502 and are performed in the
+    // same order as the hardware cycle table (including page-crossing and
+    // indexed/indirect modes).
     switch (op.mode) {
       case 'imp':
       case 'acc':
@@ -570,20 +577,38 @@ export class Cpu6502 extends CpuBase {
       case 'zp':
         addr = this.fetch8();
         break;
-      case 'zpx':
-        addr = (this.fetch8() + this.x) & 0xff;
+      case 'zpx': {
+        const base = this.fetch8();
+        this.read8(base); // dummy read of the unindexed zero-page address
+        addr = (base + this.x) & 0xff;
         break;
-      case 'zpy':
-        addr = (this.fetch8() + this.y) & 0xff;
+      }
+      case 'zpy': {
+        const base = this.fetch8();
+        this.read8(base); // dummy read of the unindexed zero-page address
+        addr = (base + this.y) & 0xff;
         break;
+      }
       case 'abs':
-        addr = this.fetch16();
+        if (kind === 'jsr') {
+          // opcode, ADL, dummy stack read, push PCH, push PCL, ADH
+          const low = this.fetch8();
+          this.read8(0x0100 | this.sp);
+          this.push16(this.pc & 0xffff);
+          const high = this.fetch8();
+          addr = low | (high << 8);
+        } else {
+          addr = this.fetch16();
+        }
         break;
       case 'absx': {
         const base = this.fetch16();
         addr = (base + this.x) & 0xffff;
         addrHighBase = base;
         pageCrossed = (base & 0xff00) !== (addr & 0xff00);
+        if (kind !== 'read' || pageCrossed) {
+          this.read8((base & 0xff00) | (addr & 0xff)); // dummy read before carry fix
+        }
         break;
       }
       case 'absy': {
@@ -591,10 +616,15 @@ export class Cpu6502 extends CpuBase {
         addr = (base + this.y) & 0xffff;
         addrHighBase = base;
         pageCrossed = (base & 0xff00) !== (addr & 0xff00);
+        if (kind !== 'read' || pageCrossed) {
+          this.read8((base & 0xff00) | (addr & 0xff)); // dummy read before carry fix
+        }
         break;
       }
       case 'indx': {
-        const ptr = (this.fetch8() + this.x) & 0xff;
+        const raw = this.fetch8();
+        this.read8(raw); // dummy read of the zero-page pointer before X is added
+        const ptr = (raw + this.x) & 0xff;
         addr = this.read8(ptr) | (this.read8((ptr + 1) & 0xff) << 8);
         break;
       }
@@ -604,6 +634,9 @@ export class Cpu6502 extends CpuBase {
         addr = (base + this.y) & 0xffff;
         addrHighBase = base;
         pageCrossed = (base & 0xff00) !== (addr & 0xff00);
+        if (kind !== 'read' || pageCrossed) {
+          this.read8((base & 0xff00) | (addr & 0xff)); // dummy read before carry fix
+        }
         break;
       }
       case 'rel':
@@ -624,8 +657,8 @@ export class Cpu6502 extends CpuBase {
     if (pageCrossed && op.pageCross) cycles += 1;
 
     // --- Memory-address instructions ---
-    const kind = op.kind;
     if (kind === 'jam') {
+      this.read8(this.pc); // JAM performs a read before freezing
       // Illegal JAM/KIL opcodes freeze the CPU; PC stays on the opcode.
       this.pc = instructionAddress;
       this.halted = true;
@@ -652,6 +685,7 @@ export class Cpu6502 extends CpuBase {
       this.currentWriteCycle = null;
     } else if (kind === 'rmw') {
       if (op.mode === 'acc') {
+        this.read8(this.pc); // dummy read of the next byte (PC not incremented)
         const result = this.modify(name, this.a);
         this.a = result;
       } else {
@@ -659,6 +693,9 @@ export class Cpu6502 extends CpuBase {
         const value = this.read8(addr);
         this.currentReadCycle = null;
         const result = this.modify(name, value);
+        // RMW writes the old value first (dummy write), then the result.
+        this.currentWriteCycle = instructionStartCycle + cycles - 2;
+        this.write8(addr, value);
         this.currentWriteCycle = instructionStartCycle + cycles - 1;
         this.lastWriteCycle = this.currentWriteCycle;
         this.write8(addr, result);
@@ -670,6 +707,8 @@ export class Cpu6502 extends CpuBase {
       const value = this.read8(addr);
       this.currentReadCycle = null;
       const result = this.modify(combined.modify, value);
+      this.currentWriteCycle = instructionStartCycle + cycles - 2;
+      this.write8(addr, value);
       this.currentWriteCycle = instructionStartCycle + cycles - 1;
       this.lastWriteCycle = this.currentWriteCycle;
       this.write8(addr, result);
@@ -678,11 +717,12 @@ export class Cpu6502 extends CpuBase {
     } else if (kind === 'jmp') {
       this.pc = addr;
     } else if (kind === 'jsr') {
-      this.push16((this.pc - 1) & 0xffff);
+      // Stack pushes and ADH fetch already happened in the abs mode above.
       this.pc = addr;
     } else if (kind === 'brk') {
-      this.pc = (this.pc + 1) & 0xffff; // skip padding byte
-      cycles = this.interrupt(0xfffe, true);
+      this.read8(this.pc); // read the padding byte, then skip it
+      this.pc = (this.pc + 1) & 0xffff;
+      cycles = this.interrupt(0xfffe, true, 0);
       this.brkHit = true;
       this.brkAddress = instructionAddress;
     } else {
@@ -806,6 +846,8 @@ export class Cpu6502 extends CpuBase {
         this.a = (this.a | 0xee) & this.x & operand;
         this.setZN(this.a);
         break;
+      case 'NOP':
+        break;
       default:
         throw new Error(`Unhandled read op ${name}`);
     }
@@ -920,7 +962,87 @@ export class Cpu6502 extends CpuBase {
   }
 
   executeImplied(op, operand, cycles) {
-    switch (op.name) {
+    const name = op.name;
+    if (op.mode === 'rel') {
+      let taken;
+      switch (name) {
+        case 'BPL':
+          taken = (this.p & FLAG.N) === 0;
+          break;
+        case 'BMI':
+          taken = (this.p & FLAG.N) !== 0;
+          break;
+        case 'BVC':
+          taken = (this.p & FLAG.V) === 0;
+          break;
+        case 'BVS':
+          taken = (this.p & FLAG.V) !== 0;
+          break;
+        case 'BCC':
+          taken = (this.p & FLAG.C) === 0;
+          break;
+        case 'BCS':
+          taken = (this.p & FLAG.C) !== 0;
+          break;
+        case 'BNE':
+          taken = (this.p & FLAG.Z) === 0;
+          break;
+        default:
+          taken = (this.p & FLAG.Z) !== 0;
+          break;
+      }
+      if (taken) {
+        // Cycle 3 is a dummy read at the next instruction byte; a page cross
+        // adds cycle 4 with a dummy read from the uncorrected high byte.
+        this.read8(this.pc);
+        const target = (this.pc + CpuBase.signExtend8(operand)) & 0xffff;
+        cycles += 1;
+        if ((this.pc & 0xff00) !== (target & 0xff00)) {
+          cycles += 1;
+          this.read8((this.pc & 0xff00) | (target & 0xff));
+        }
+        this.pc = target;
+      }
+      return cycles;
+    }
+
+    if (name === 'PHA' || name === 'PHP') {
+      this.read8(this.pc); // cycle 2 dummy read
+      this.push8(name === 'PHA' ? this.a : (this.p | FLAG.B | FLAG.U) & 0xff);
+      return cycles;
+    }
+    if (name === 'PLA' || name === 'PLP') {
+      this.read8(this.pc); // cycle 2 dummy read
+      this.read8(0x0100 | this.sp); // cycle 3 dummy stack read
+      const value = this.pop8();
+      if (name === 'PLA') {
+        this.a = value;
+        this.setZN(this.a);
+      } else {
+        this.p = (value & ~FLAG.B) | FLAG.U;
+      }
+      return cycles;
+    }
+    if (name === 'RTI') {
+      this.read8(this.pc);
+      this.read8(0x0100 | this.sp);
+      this.p = (this.pop8() & ~FLAG.B) | FLAG.U;
+      this.pc = this.pop16();
+      return cycles;
+    }
+    if (name === 'RTS') {
+      this.read8(this.pc);
+      this.read8(0x0100 | this.sp);
+      const returned = this.pop16();
+      this.read8(returned); // cycle 6 dummy read before PC increment
+      this.pc = (returned + 1) & 0xffff;
+      return cycles;
+    }
+
+    // Remaining implied/accumulator instructions (transfers, inc/dec, flags,
+    // NOP) perform a dummy read at PC on their second cycle.
+    this.read8(this.pc);
+    switch (name) {
       case 'TAX':
         this.x = this.a;
         this.setZN(this.x);
@@ -981,73 +1103,10 @@ export class Cpu6502 extends CpuBase {
       case 'SED':
         this.setFlag(FLAG.D, true);
         break;
-      case 'PHA':
-        this.push8(this.a);
-        break;
-      case 'PHP':
-        this.push8((this.p | FLAG.B | FLAG.U) & 0xff);
-        break;
-      case 'PLA':
-        this.a = this.pop8();
-        this.setZN(this.a);
-        break;
-      case 'PLP':
-        this.p = (this.pop8() & ~FLAG.B) | FLAG.U;
-        break;
-      case 'RTI':
-        this.p = (this.pop8() & ~FLAG.B) | FLAG.U;
-        this.pc = this.pop16();
-        break;
-      case 'RTS':
-        this.pc = (this.pop16() + 1) & 0xffff;
-        break;
       case 'NOP':
         break;
-      case 'BPL':
-      case 'BMI':
-      case 'BVC':
-      case 'BVS':
-      case 'BCC':
-      case 'BCS':
-      case 'BNE':
-      case 'BEQ': {
-        let taken;
-        switch (op.name) {
-          case 'BPL':
-            taken = (this.p & FLAG.N) === 0;
-            break;
-          case 'BMI':
-            taken = (this.p & FLAG.N) !== 0;
-            break;
-          case 'BVC':
-            taken = (this.p & FLAG.V) === 0;
-            break;
-          case 'BVS':
-            taken = (this.p & FLAG.V) !== 0;
-            break;
-          case 'BCC':
-            taken = (this.p & FLAG.C) === 0;
-            break;
-          case 'BCS':
-            taken = (this.p & FLAG.C) !== 0;
-            break;
-          case 'BNE':
-            taken = (this.p & FLAG.Z) === 0;
-            break;
-          default:
-            taken = (this.p & FLAG.Z) !== 0;
-            break;
-        }
-        if (taken) {
-          const target = (this.pc + CpuBase.signExtend8(operand)) & 0xffff;
-          cycles += 1;
-          if ((this.pc & 0xff00) !== (target & 0xff00)) cycles += 1;
-          this.pc = target;
-        }
-        break;
-      }
       default:
-        throw new Error(`Unhandled implied op ${op.name}`);
+        throw new Error(`Unhandled implied op ${name}`);
     }
     return cycles;
   }
@@ -1153,7 +1212,8 @@ for (const op of OPCODES) {
   else if (name === 'JMP') kind = 'jmp';
   else if (name === 'JSR') kind = 'jsr';
   else if (name === 'BRK') kind = 'brk';
-  else if (READ_OPS.has(name)) kind = 'read';
+  else if (name === 'NOP' && (op.mode === 'imp' || op.mode === 'acc')) kind = 'implied';
+  else if (READ_OPS.has(name) || name === 'NOP') kind = 'read';
   else if (WRITE_OPS.has(name)) kind = 'write';
   else if (name === 'SHA' || name === 'SHX' || name === 'SHY' || name === 'TAS') kind = 'unstable';
   else if (RMW_OPS.has(name)) kind = 'rmw';

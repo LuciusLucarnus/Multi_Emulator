@@ -111,7 +111,10 @@ export function parseInes(input) {
     prgRamSize = nes2RamSize(bytes[10] & 0x0f) + nes2RamSize((bytes[10] >> 4) & 0x0f);
     chrRamSize = nes2RamSize(bytes[11] & 0x0f) + nes2RamSize((bytes[11] >> 4) & 0x0f);
     consoleType = flags7 & 0x03;
-    region = TV_SYSTEMS[bytes[12] & 0x03] ?? 'ntsc';
+    // Byte 12 bits 2-7 are reserved and must be zero; an unknown encoding
+    // falls back to NTSC. Code 2 ("multiple region") keeps its parsed name
+    // and is mapped to NTSC by the console, like an unknown value.
+    region = (bytes[12] & 0xfc) !== 0 ? 'ntsc' : (TV_SYSTEMS[bytes[12] & 0x03] ?? 'ntsc');
   } else {
     prgRomSize = flags4 * 16384;
     chrRomSize = flags5 * 8192;

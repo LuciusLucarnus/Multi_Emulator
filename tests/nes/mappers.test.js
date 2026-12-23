@@ -432,10 +432,10 @@ test('MMC3: scanline IRQ counter clocks on A12 rising edges', () => {
 
   // Reading A12 high repeatedly without a low phase does not clock again.
   mapper.cpuWrite(0xc000, 5);
-  mapper.cpuWrite(0xc001, 0);
+  mapper.cpuWrite(0xc001, 0); // OR $80 immediately, reload flag waits for a clock
   high();
   high();
-  assert.equal(mapper.irqCounter, 0, 'no clock without a fresh rising edge');
+  assert.equal(mapper.irqCounter, 0x80, 'no clock without a fresh rising edge; $C001 OR $80');
 
   // Acknowledge/disable via $E000.
   mapper.cpuWrite(0xe000, 0);
