@@ -1,6 +1,6 @@
 // Generates the self-made SMS and Game Gear demo ROMs:
-//   tests/roms/polycore-sms-demo.sms (32 KiB, header region SMS export)
-//   tests/roms/polycore-gg-demo.gg  (32 KiB, header region GG export)
+//   tests/roms/sms/polycore-sms-demo.sms (32 KiB, header region SMS export)
+//   tests/roms/sms/polycore-gg-demo.gg  (32 KiB, header region GG export)
 // Both demos show a scrolling tile field, two sprites, controller-driven
 // movement, PSG sound and VBlank/line timing; the GG demo also uses stereo
 // and the Start button register/NMI.
@@ -798,10 +798,11 @@ done:
   return { rom, checksum };
 }
 
-mkdirSync(join(ROOT, 'tests/roms'), { recursive: true });
+const SMS_ROM_DIR = join(ROOT, 'tests/roms/sms');
+mkdirSync(SMS_ROM_DIR, { recursive: true });
 for (const [isGG, file] of [[false, 'polycore-sms-demo.sms'], [true, 'polycore-gg-demo.gg']]) {
   const { rom, checksum } = buildRom(isGG);
-  const outPath = join(ROOT, 'tests/roms', file);
+  const outPath = join(SMS_ROM_DIR, file);
   writeFileSync(outPath, rom);
   console.log(`${file}: ${rom.length} bytes, checksum $${checksum.toString(16).padStart(4, '0')}`);
 }
@@ -813,6 +814,6 @@ for (const [file, build] of [
   ['polycore-mapper-test.sms', buildMapperTestRom]
 ]) {
   const { rom, checksum } = build();
-  writeFileSync(join(ROOT, 'tests/roms', file), rom);
+  writeFileSync(join(SMS_ROM_DIR, file), rom);
   console.log(`${file}: ${rom.length} bytes, checksum $${checksum.toString(16).padStart(4, '0')}`);
 }

@@ -51,8 +51,8 @@ const DEMO_ROMS = {
   nes: { url: '../tests/roms/polycore-demo.nes', name: 'polycore-demo.nes' },
   gb: { url: '../tests/roms/gb/dmg_basic.gb', name: 'dmg_basic.gb' },
   gbc: { url: '../tests/roms/gb/cgb_basic.gb', name: 'cgb_basic.gb' },
-  sms: { url: '../tests/roms/polycore-sms-demo.sms', name: 'polycore-sms-demo.sms' },
-  gg: { url: '../tests/roms/polycore-gg-demo.gg', name: 'polycore-gg-demo.gg' },
+  sms: { url: '../tests/roms/sms/polycore-sms-demo.sms', name: 'polycore-sms-demo.sms' },
+  gg: { url: '../tests/roms/sms/polycore-gg-demo.gg', name: 'polycore-gg-demo.gg' },
 };
 
 const svg = (body, extra = '') => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra}>${body}</svg>`;
@@ -492,7 +492,7 @@ class App {
   _persistInputMaps() {
     const key = this._editPadKey();
     const patch = { keyMap: { ...this.input.keyMap } };
-    if (key === 'nes' || key === 'gb') {
+    if (PAD_SYSTEM_KEYS.includes(key)) {
       patch.padMaps = { ...this.settings.padMaps, [key]: { ...this.input.padMap } };
     } else {
       patch.padMap = { ...this.input.padMap };
@@ -2222,11 +2222,13 @@ class App {
     return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom', { slot: this._activeLinkSlot() });
   }
 
-  /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms). */
+  /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms/sms, NES in tests/roms). */
   async _startTestRom(name, target = 'main') {
     if (!name) return false;
     const lower = name.toLowerCase();
-    const folder = lower.endsWith('.gb') || lower.endsWith('.gbc') ? 'gb/' : '';
+    const folder = lower.endsWith('.gb') || lower.endsWith('.gbc')
+      ? 'gb/'
+      : (lower.endsWith('.sms') || lower.endsWith('.gg') ? 'sms/' : '');
     let bytes;
     try {
       const response = await fetch(`../tests/roms/${folder}${encodeURIComponent(name)}`, { cache: 'no-cache' });
@@ -2499,7 +2501,12 @@ class App {
 
   /** Localized action label; SMS/GG call A/B/Start "1/2/Pause" or "1/2/Start". */
   _buttonLabel(b) {
-    const id = this.state.system ? this.state.system.id : null;
+    const activeId = this.state.system ? this.state.system.id : null;
+    const key = this._editPadKey();
+    let id = activeId;
+    if (key === 'sms') id = activeId === 'gg' ? 'gg' : 'sms';
+    else if (key === 'gb') id = activeId === 'gbc' ? 'gbc' : 'gb';
+    else if (key === 'nes') id = 'nes';
     return systemActionLabel(id, b, this._lang());
   }
 

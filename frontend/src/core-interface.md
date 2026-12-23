@@ -385,8 +385,10 @@ Keyboard and gamepad bindings are mapped to these bits by the frontend
 (`input.js`, editable in the Controls dialog). The same constants are exported
 as `INPUT_BITS` from `frontend/src/input.js`. Round 18 keeps separate gamepad
 maps for NES (`padMaps.nes`) and Game Boy (`padMaps.gb`; GBC uses the same GB
-map) and applies a left-stick deadzone (`padDeadzone`, 0.10–0.80, default
-0.45); other systems fall back to the legacy global `padMap`.
+map); round 21 adds `padMaps.sms` for SMS and Game Gear (both use the same
+map, default A = button 1, B = button 2, Start = Pause/Start). A left-stick
+deadzone (`padDeadzone`, 0.10–0.80, default 0.45) applies to all systems;
+other systems fall back to the legacy global `padMap`.
 
 ## 6. Reference core: Mock-8
 
@@ -842,8 +844,8 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   Gear ROM`; foreign headers (iNES `NES\x1A`, GB/GBC logo at `$0104`, Mega
   Drive `SEGA` at `$0100`) throw `Unsupported ROM format: looks like a …,
   not a Master System / Game Gear ROM`. Both demo ROMs
-  (`tests/roms/polycore-sms-demo.sms`, `tests/roms/polycore-gg-demo.gg`) are
-  built-in demos in the app.
+  (`tests/roms/sms/polycore-sms-demo.sms`, `tests/roms/sms/polycore-gg-demo.gg`) are
+  built-in demos in the app (round 21 moved the SMS/GG ROMs into `tests/roms/sms/`).
 - **Runtime**: `runFrame` applies the input mask and drives `Sms.step()` itself
   until the VDP completes a frame (59736 CPU cycles NTSC, with the usual
   instruction overshoot), a breakpoint PC is reached or the caller's budget

@@ -721,12 +721,13 @@ test('round 18 settings: per-system pad maps, deadzone and performance switch', 
   assert.deepEqual(base.padMaps, {
     nes: { ...DEFAULT_GAMEPAD_MAP },
     gb: { ...DEFAULT_GAMEPAD_MAP },
+    sms: { ...DEFAULT_GAMEPAD_MAP },
   });
   assert.equal(base.padDeadzone, 0.45);
   assert.equal(base.perfOverlay, false);
 
   const custom = sanitizeSettings({
-    padMaps: { nes: { a: 3 }, gb: { a: 6, start: null } },
+    padMaps: { nes: { a: 3 }, gb: { a: 6, start: null }, sms: { b: 6 } },
     padDeadzone: 0.6,
     perfOverlay: true,
   });
@@ -735,6 +736,8 @@ test('round 18 settings: per-system pad maps, deadzone and performance switch', 
   assert.equal(custom.padMaps.gb.a, 6);
   assert.equal(custom.padMaps.gb.start, null);
   assert.equal(custom.padMaps.gb.b, 1);
+  assert.equal(custom.padMaps.sms.b, 6);
+  assert.equal(custom.padMaps.sms.a, 0);
   assert.equal(custom.padDeadzone, 0.6);
   assert.equal(custom.perfOverlay, true);
 

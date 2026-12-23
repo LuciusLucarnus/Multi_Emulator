@@ -145,3 +145,23 @@ test('index.html marks the round 20 UI (dialogs, link cable, toasts) for the lan
   assert.ok(html.includes('class="perf-row perf-row-fps"'));
   assert.ok(html.includes('class="perf-row perf-row-rewind"'));
 });
+
+test('round 21 UI: SMS/GG pad map, real-core drop text and round 27 test ROMs', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('data-pad-system="sms"'), 'SMS/GG pad-map button present');
+  assert.ok(html.includes('data-i18n-title="controls.padSmsTitle"'));
+  for (const rom of ['polycore-apu27.nes', 'polycore-input27.nes', 'polycore-gg-sound.gg', 'polycore-sms-psg-ramp.sms']) {
+    assert.ok(html.includes(`value="${rom}"`), `${rom} in the test ROM list`);
+  }
+  for (const key of ['romSelect.apu27', 'romSelect.input27', 'controls.padSmsTitle']) {
+    assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
+  }
+  assert.match(t('de', 'drop.body'), /sms-/);
+  assert.match(t('de', 'drop.body'), /Game Gear/);
+  assert.match(t('en', 'drop.body'), /\.sms/);
+  assert.match(t('en', 'drop.body'), /Game Gear/);
+  assert.match(t('de', 'controls.sub'), /SMS\/Game Gear/);
+  assert.match(t('en', 'controls.sub'), /SMS\/Game Gear/);
+  assert.match(t('de', 'topbar.demoTitle'), /SMS-/);
+  assert.match(t('en', 'topbar.demoTitle'), /SMS/);
+});

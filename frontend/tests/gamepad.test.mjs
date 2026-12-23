@@ -12,37 +12,50 @@ import {
 import { DEFAULT_GAMEPAD_MAP, INPUT_BITS, BUTTONS, remapPad, padMaskFromSnapshot } from '../src/input.js';
 import { defaultSettings, sanitizeSettings } from '../src/settings.js';
 
-test('pad maps are stored per system for NES and Game Boy', () => {
+test('pad maps are stored per system for NES, Game Boy and SMS/Game Gear', () => {
   assert.equal(padSystemKey('nes'), 'nes');
   assert.equal(padSystemKey('gb'), 'gb');
   assert.equal(padSystemKey('gbc'), 'gb');
-  assert.equal(padSystemKey('sms'), null);
+  assert.equal(padSystemKey('sms'), 'sms');
+  assert.equal(padSystemKey('gg'), 'sms');
+  assert.equal(padSystemKey('snes'), null);
 
   const settings = sanitizeSettings({
     padMap: { ...DEFAULT_GAMEPAD_MAP, a: 7 },
     padMaps: {
       nes: { ...DEFAULT_GAMEPAD_MAP, a: 2 },
       gb: { ...DEFAULT_GAMEPAD_MAP, b: 5 },
+      sms: { ...DEFAULT_GAMEPAD_MAP, a: 3, b: 6 },
     },
   });
   assert.equal(padMapForSystem(settings, 'nes').a, 2);
   assert.equal(padMapForSystem(settings, 'gb').b, 5);
   assert.equal(padMapForSystem(settings, 'gbc').b, 5);
-  assert.equal(padMapForSystem(settings, 'sms').a, 7); // fallback global map
+  assert.equal(padMapForSystem(settings, 'sms').a, 3);
+  assert.equal(padMapForSystem(settings, 'gg').b, 6);
+  assert.equal(padMapForSystem(settings, 'snes').a, 7); // fallback global map
 
   const defaults = defaultSettings();
   assert.deepEqual(defaults.padMaps.nes, { ...DEFAULT_GAMEPAD_MAP });
   assert.deepEqual(defaults.padMaps.gb, { ...DEFAULT_GAMEPAD_MAP });
+  assert.deepEqual(defaults.padMaps.sms, { ...DEFAULT_GAMEPAD_MAP });
+  // Default SMS/GG gamepad layout: A = button 1, B = button 2, Start = Pause/Start.
+  assert.equal(defaults.padMaps.sms.a, 0);
+  assert.equal(defaults.padMaps.sms.b, 1);
+  assert.equal(defaults.padMaps.sms.start, 9);
 
-  // Old settings with only a global padMap migrate both systems to it.
+  // Old settings with only a global padMap migrate all systems to it.
   const migrated = sanitizeSettings({ padMap: { ...DEFAULT_GAMEPAD_MAP, a: 4 } });
   assert.equal(migrated.padMaps.nes.a, 4);
   assert.equal(migrated.padMaps.gb.a, 4);
+  assert.equal(migrated.padMaps.sms.a, 4);
   // Invalid per-system entries fall back to the global map.
-  const partial = sanitizeSettings({ padMap: { ...DEFAULT_GAMEPAD_MAP, a: 6 }, padMaps: { gb: { b: null, x: 99 } } });
+  const partial = sanitizeSettings({ padMap: { ...DEFAULT_GAMEPAD_MAP, a: 6 }, padMaps: { gb: { b: null, x: 99 }, sms: { b: null } } });
   assert.equal(partial.padMaps.gb.b, null);
   assert.equal(partial.padMaps.gb.x, 2);
   assert.equal(partial.padMaps.gb.a, 6);
+  assert.equal(partial.padMaps.sms.a, 6);
+  assert.equal(partial.padMaps.sms.b, null);
   assert.equal(partial.padMaps.nes.a, 6);
 });
 

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { createSmsSystem, parseSmsRom } from '../../systems/sms/index.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const ROMS = join(ROOT, 'tests/roms');
+const ROMS = join(ROOT, 'tests/roms/sms');
 
 function rgbAt(sys, x, y) {
   const i = (y * sys.width + x) * 4;

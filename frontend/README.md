@@ -24,7 +24,7 @@ python3 -m http.server 8080        # http://localhost:8080/frontend/
 at the repository root: the page imports modules from `../debugger/src/`, the
 real cores from `/core/` and `/systems/`, and fetches the demo ROMs from
 `/tests/roms/` (`polycore-demo.nes`, `gb/dmg_basic.gb`, `gb/cgb_basic.gb`,
-`polycore-sms-demo.sms`, `polycore-gg-demo.gg`; `serve.mjs` allows those paths
+`sms/polycore-sms-demo.sms`, `sms/polycore-gg-demo.gg`; `serve.mjs` allows those paths
 and serves `.wasm` as `application/wasm`). Opening
 `index.html` directly via `file://` does not work (ES modules).
 
@@ -91,7 +91,7 @@ audio incl. PCM12/PCM34 and Audio output rows, system/ROM-info plus save-state
 version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
 NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
-Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Round 19 adds the rumble helpers (`haptics.js`: `RumbleController`, `supportsGamepadRumble`, `isMobileVibrator`, `RUMBLE_TIMING`) wired to the GB core's `_gb_rumble_events`/`_gb_rumble_active` via `GbAdapter.getRumbleInfo()`, the language catalogue (`i18n.js`: `t`, `formatSlotDate`, `shortcutHelpRows`, `normalizeLanguage`), the bench-style `percentile()`/P95 frame time and over-budget hint in `perf.js`, `InputManager.rawGamepads()`, and the `language`/`rumbleEnabled` settings. Round 20 moves the remaining UI onto the DE/EN switch (`i18n.js` catalogue with `formatNumber`, `lang` parameters on `recording.js`/`gamepad.js`/`rom-info.js`/`rewind.js`, `data-i18n*` attributes in `index.html`), parks the compact HUD on short landscape screens in the free strip right of the canvas and above A/B, and makes the GB adapter test's `state blob untouched` check deterministic by freezing `Date.now` (the GB core's RTC serializes the host clock into the save-state blob). Browser behaviour (canvas, input, debugger, system switching) is checked with a
+Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Round 19 adds the rumble helpers (`haptics.js`: `RumbleController`, `supportsGamepadRumble`, `isMobileVibrator`, `RUMBLE_TIMING`) wired to the GB core's `_gb_rumble_events`/`_gb_rumble_active` via `GbAdapter.getRumbleInfo()`, the language catalogue (`i18n.js`: `t`, `formatSlotDate`, `shortcutHelpRows`, `normalizeLanguage`), the bench-style `percentile()`/P95 frame time and over-budget hint in `perf.js`, `InputManager.rawGamepads()`, and the `language`/`rumbleEnabled` settings. Round 20 moves the remaining UI onto the DE/EN switch (`i18n.js` catalogue with `formatNumber`, `lang` parameters on `recording.js`/`gamepad.js`/`rom-info.js`/`rewind.js`, `data-i18n*` attributes in `index.html`), parks the compact HUD on short landscape screens in the free strip right of the canvas and above A/B, and makes the GB adapter test's `state blob untouched` check deterministic by freezing `Date.now` (the GB core's RTC serializes the host clock into the save-state blob). Round 21 moves the seven self-made SMS/GG test ROMs (`polycore-sms-demo.sms`, `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`, `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms`, `polycore-gg-demo.gg`, `polycore-gg-sound.gg`) into `tests/roms/sms/` and updates the generator, demo loader, quick test loader, link panel and `gg-test.html`; it adds a separate SMS/GG gamepad map (`padMaps.sms`), fills the DE/EN texts that still named only NES/GB/GBC as real cores, and adds the round-27 NES ROMs plus the two missing SMS/GG ROMs to the Test ROM select. Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
@@ -122,8 +122,8 @@ headless browser; see "Verified" below.
   (NES, GB/GBC, Mega Drive) and empty/too-small files are rejected with a
   readable message before the core starts. Built-in demo ROMs per real core:
   `tests/roms/polycore-demo.nes`, `tests/roms/gb/dmg_basic.gb` (GB),
-  `tests/roms/gb/cgb_basic.gb` (GBC), `tests/roms/polycore-sms-demo.sms` (SMS)
-  and `tests/roms/polycore-gg-demo.gg` (GG), with a Mock-8 fallback when a demo
+  `tests/roms/gb/cgb_basic.gb` (GBC), `tests/roms/sms/polycore-sms-demo.sms`
+  (SMS) and `tests/roms/sms/polycore-gg-demo.gg` (GG), with a Mock-8 fallback when a demo
   cannot be fetched. Other systems run files on the Mock-8 demo core. Unambiguous
   extensions switch the system automatically. Files never leave the browser.
 - Canvas with aspect-correct, pixel-crisp scaling (whole-number vertical
@@ -135,9 +135,13 @@ headless browser; see "Verified" below.
   in the status bar and German toasts; the first pad drives input with a
   left-stick deadzone (`padDeadzone` setting 0.10–0.80, default 0.45) and a
   live monitor (pressed actions, stick X/Y, direction). Gamepad maps are
-  stored per system (`padMaps.nes` and `padMaps.gb`; GBC uses `gb`, other
-  systems fall back to the old global `padMap`, and old settings with only
-  `padMap` migrate both), so NES and Game Boy can use different buttons.
+  stored per system (`padMaps.nes`, `padMaps.gb` and since round 21
+  `padMaps.sms`; GBC uses `gb`, SMS and GG share `sms`, other systems fall back
+  to the old global `padMap`, and old settings with only `padMap` migrate all
+  three), so NES, Game Boy and SMS/Game Gear can use different buttons. The
+  SMS/GG pad map defaults to A = button 1, B = button 2 and Start = Pause (SMS)
+  or Start (GG); keyboard defaults are X = button 1, Z = button 2 and Enter =
+  Pause/Start.
   Round 19 adds rumble: the GB core's real motor-output changes
   (`_gb_rumble_events` counter plus `_gb_rumble_active`, polled through
   `GbAdapter.getRumbleInfo()`) drive the Gamepad API vibration actuator
@@ -181,6 +185,7 @@ headless browser; see "Verified" below.
   ignored while typing in an input, during key capture or while a dialog is
   open. All new controls (help, DE/EN, dialog buttons, rumble/perf switches)
   are at least 44 px and keep the 3 px accent focus ring.
+- **SMS/GG round 21**: SMS (256×192) and Game Gear (160×144, cropped with the same scale rules as other systems) are registered as real cores (`systems.js`, `core-registry.js`, `sms-adapter.js`); their test ROMs live in `tests/roms/sms/` (generator `npm run roms:sms`, 7 files). The Controls dialog has a third target **SMS / GG** next to **NES** and **Game Boy**: the action column shows `1 (A)`, `2 (B)` and `Pause` (SMS) or `Start` (GG), the default pad map is A = button 1, B = button 2, Start = Pause/Start, and the keyboard defaults are X = button 1, Z = button 2, Enter = Pause/Start. The drop overlay, demo tooltip and Controls subtitle name SMS/Game Gear as real cores in German and English.
 - **Console options** in the Controls dialog: PAL/NTSC, SMS1 quirks, GG
   ghosting with strength slider, 3D glasses, lightgun X/Y, GB SGB mode
   (default on, toggles live) and GBC colour correction (default off). They are saved in settings, passed to main and
@@ -251,10 +256,15 @@ headless browser; see "Verified" below.
   the example ROM `polycore-example.nes`, the GB round-15/16 ROMs
   (`dma_corners_test.gb`, `cgb_dma_corners_test.gb`, `joypad_corners_test.gb`,
   `ppu_round16_test.gb`, `ram16_test.gb`, `sgb_round16_test.gb`,
-  `mbc1_2x512_test.gb`) and the NES test ROMs through round 19 (e.g.
+  `mbc1_2x512_test.gb`), the NES test ROMs through round 27 (e.g.
   `polycore-vrc7.nes`, `polycore-action53.nes`, `polycore-cheapocabra.nes`,
-  `polycore-sugar8237.nes`, `polycore-quattro.nes`). The link panel keeps its
-  earlier grids. `?rom=polycore-example.nes` loads that ROM directly on start.
+  `polycore-sugar8237.nes`, `polycore-quattro.nes`, `polycore-apu27.nes`,
+  `polycore-input27.nes`) and all seven SMS/GG test ROMs from
+  `tests/roms/sms/` (`polycore-sms-demo.sms`, `polycore-sms-vdp.sms`,
+  `polycore-sms-sound.sms`, `polycore-sms-psg-ramp.sms`,
+  `polycore-mapper-test.sms`, `polycore-gg-demo.gg`, `polycore-gg-sound.gg`).
+  The link panel keeps its earlier grids. `?rom=polycore-example.nes` loads
+  that ROM directly on start.
 - Test ROM selection round 14: the topbar **Test ROMs…** select
   (`#test-rom-select`) is reachable on every system, including NES, and loads
   the Round-14 GB ROMs `lyc_vblank_test.gb`/`timer_corners_test.gb` or the NES
@@ -535,6 +545,50 @@ debugger/
 
 ## Verified
 
+- Round 21: `npm test --prefix frontend`: 308 tests, all passing (Node 24, no
+  packages; 1 new test in `i18n.test.mjs` for the round-21 UI, plus extended
+  `gamepad.test.mjs`/`helpers.test.mjs` expectations for `padMaps.sms`). Root
+  `npm test`: 995 tests, all passing (3×); `systems/sms/`,
+  `systems/nes/` and `systems/gb/` were not changed in this round, only read
+  and bound. `npm run build`: 274 files, 29736.4 KiB, green (the ROM move
+  itself adds or removes no files; the total includes the merged NES/GB
+  rounds). Browser checks with headless Chromium (desktop
+  1280×800, landscape 568×320; screenshots `out/round21-*.png`):
+  - **SMS and Game Gear in the browser**: selecting `SMS · echter Kern — Sega
+    Master System` loaded `polycore-sms-demo.sms` from `tests/roms/sms/` on
+    the real `Sega Master System / Game Gear` core (not Mock-8), canvas
+    256×192, 49,152 non-black pixels with 5 colours, 60.0 fps, ROM info
+    `Mapper #0 · Sega mapper · unterstützt · PRG 32 KiB · CHR —`. Selecting
+    `GG · echter Kern — Sega Game Gear` loaded `polycore-gg-demo.gg`, canvas
+    160×144, 23,040 non-black pixels, 60.0 fps. The EN switch changed status
+    (`Running`), transport (`Save states`, `Rewind`, `Recording`, `Link`),
+    ROM info (`supported`) and canvas aria (`Sega Master System screen, 256
+    by 192 pixels` / `Sega Game Gear screen, 160 by 144 pixels`); no console
+    errors.
+  - **Input**: holding `ArrowRight` on the SMS demo moved the player sprite
+    (RAM `$C000` 100 → 125); `Enter` incremented the Pause NMI counter
+    (`$C004` 0 → 1); on the GG demo `Enter` incremented the Start NMI counter
+    (`$C004` 0 → 1). A fake gamepad with the bottom A button pressed produced
+    input mask `16` (frontend bit A → SMS button 1). In the Controls dialog
+    the new **SMS / GG** button was active and the action column read
+    `1 (A)`, `2 (B)`, `Start` while the GG console was active (and `Pause`
+    for SMS); `padMaps.sms` defaults are A=0, B=1, Start=9
+    (`out/round21-steuerung-sms-gamepad.png`).
+  - **ROM list and quick loader**: the Test ROM select lists all seven
+    SMS/GG ROMs; `_startTestRom('polycore-sms-vdp.sms')` loaded from
+    `tests/roms/sms/` on the SMS core and `_startTestRom('polycore-gg-sound.gg')`
+    on the GG core. The round-27 NES ROMs `polycore-apu27.nes` and
+    `polycore-input27.nes` are in the select and loaded on the real NES core
+    with NROM ROM info (`out/round21-nes-apu27.png`,
+    `out/round21-nes-input27.png`).
+  - **Screenshots**: `out/round21-sms-de.png`, `out/round21-sms-en.png`,
+    `out/round21-gg-de.png`, `out/round21-gg-en.png`,
+    `out/round21-sms-568x320.png`, `out/round21-gg-568x320.png`,
+    `out/round21-gg-568x320-en.png`; at 568×320 the compact HUD sits at
+    `x 488–562`, `y 62–110` right of the SMS canvas (`x 190–378`) and GG
+    canvas (`x 204–364`), with no horizontal page overflow. Honest limits:
+    headless Chromium with synthetic keyboard/gamepad input only; the debugger
+    panel stays English; no physical controller or phone.
 - Round 20: `npm test --prefix frontend`: 307 tests, all passing (Node 24, no
   packages; 7 new: `i18n.test.mjs` +3 for DE/EN key parity/placeholders,
   `formatNumber` and the `data-i18n*` wiring in `index.html`,
@@ -1298,6 +1352,6 @@ debugger/
 
 The repository contains no copyrighted ROMs or BIOS files. The demo ROMs are
 generated by our own assemblers. Systems without a real core (all except NES,
-GB and GBC) run arbitrary dropped files as raw Mock-8 code purely as a UI
-demonstration; GB/GBC ROMs run on the real WASM core and invalid images are
-rejected. Use only backups you legally own.
+GB/GBC and SMS/GG) run arbitrary dropped files as raw Mock-8 code purely as a
+UI demonstration; GB/GBC ROMs run on the real WASM core, SMS/GG ROMs on the
+real JS core, and invalid images are rejected. Use only backups you legally own.

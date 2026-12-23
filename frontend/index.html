@@ -49,6 +49,8 @@
               <option value="polycore-apu-timing.nes">polycore-apu-timing.nes</option>
               <option value="polycore-sprite0.nes">polycore-sprite0.nes</option>
               <option value="polycore-scroll-y.nes">polycore-scroll-y.nes</option>
+              <option value="polycore-apu27.nes" data-i18n="romSelect.apu27">polycore-apu27.nes (Runde 27: APU-Frame-Counter, Länge, Dreieck)</option>
+              <option value="polycore-input27.nes" data-i18n="romSelect.input27">polycore-input27.nes (Runde 27: Four Score, Zapper)</option>
             </optgroup>
             <optgroup label="NES-Mapper-Test-ROMs" data-i18n-label="romSelect.groupNes">
               <option value="polycore-mapper6.nes">Mapper 6 · MMC3 clone (polycore-mapper6.nes)</option>
@@ -106,7 +108,9 @@
               <option value="polycore-sms-demo.sms">polycore-sms-demo.sms</option>
               <option value="polycore-sms-vdp.sms">polycore-sms-vdp.sms</option>
               <option value="polycore-sms-sound.sms">polycore-sms-sound.sms</option>
+              <option value="polycore-sms-psg-ramp.sms">polycore-sms-psg-ramp.sms</option>
               <option value="polycore-gg-demo.gg">polycore-gg-demo.gg</option>
+              <option value="polycore-gg-sound.gg">polycore-gg-sound.gg</option>
               <option value="polycore-mapper-test.sms">polycore-mapper-test.sms</option>
             </optgroup>
           </select>
@@ -392,6 +396,7 @@
             <div class="pad-system-buttons" role="group" aria-labelledby="pad-system-label">
               <button type="button" class="pad-sys-btn" data-pad-system="nes" aria-pressed="true" title="Gamepad-Tasten für NES zuordnen" data-i18n-title="controls.padNesTitle">NES</button>
               <button type="button" class="pad-sys-btn" data-pad-system="gb" aria-pressed="false" title="Gamepad-Tasten für Game Boy zuordnen" data-i18n-title="controls.padGbTitle">Game Boy</button>
+              <button type="button" class="pad-sys-btn" data-pad-system="sms" aria-pressed="false" title="Gamepad-Tasten für SMS / Game Gear zuordnen" data-i18n-title="controls.padSmsTitle">SMS / GG</button>
             </div>
             <span class="pad-system-note" id="pad-system-note">Gilt für NES</span>
           </div>

@@ -15,7 +15,7 @@ const SLAVE = new Uint8Array(readFileSync(romUrl('serial_link_slave.gb')));
 const CGB_MASTER = new Uint8Array(readFileSync(romUrl('link_echo_cgb_master.gb')));
 const CGB_SLAVE = new Uint8Array(readFileSync(romUrl('link_echo_cgb_slave.gb')));
 const DMG_ROM = new Uint8Array(readFileSync(romUrl('dmg_basic.gb')));
-const GG_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-gg-demo.gg', import.meta.url)));
+const GG_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-gg-demo.gg', import.meta.url)));
 
 test('LinkCable couples master and slave cores and exchanges both test bytes', () => {
   let link;

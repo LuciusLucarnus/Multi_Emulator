@@ -12,8 +12,8 @@ import {
 } from './input.js';
 import { formatNumber, normalizeLanguage, t } from './i18n.js';
 
-export const PAD_SYSTEM_KEYS = Object.freeze(['nes', 'gb']);
-export const PAD_SYSTEM_LABELS = Object.freeze({ nes: 'NES', gb: 'Game Boy' });
+export const PAD_SYSTEM_KEYS = Object.freeze(['nes', 'gb', 'sms']);
+export const PAD_SYSTEM_LABELS = Object.freeze({ nes: 'NES', gb: 'Game Boy', sms: 'SMS / Game Gear' });
 
 export const ACTION_LABELS_DE = Object.freeze({
   up: 'Oben',
@@ -40,14 +40,15 @@ export function actionLabel(id, fallback = '', lang = 'de') {
   return ACTION_LABELS_DE[id] || fallback || String(id ?? '');
 }
 
-/** Stored gamepad-map key for a system id: NES -> nes, GB/GBC -> gb, others -> null. */
+/** Stored gamepad-map key for a system id: NES -> nes, GB/GBC -> gb, SMS/GG -> sms, others -> null. */
 export function padSystemKey(systemId) {
   if (systemId === 'nes') return 'nes';
   if (systemId === 'gb' || systemId === 'gbc') return 'gb';
+  if (systemId === 'sms' || systemId === 'gg') return 'sms';
   return null;
 }
 
-/** Pad map that drives live input for `systemId` (per-system for NES and GB/GBC). */
+/** Pad map that drives live input for `systemId` (per-system for NES, GB/GBC and SMS/GG). */
 export function padMapForSystem(settings, systemId) {
   const key = padSystemKey(systemId);
   const maps = settings && typeof settings === 'object' ? settings.padMaps : null;

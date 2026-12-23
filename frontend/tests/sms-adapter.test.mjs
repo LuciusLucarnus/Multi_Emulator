@@ -8,8 +8,8 @@ import { createCore, coreIdForSystem, hasRealCore, CORE_FACTORIES } from '../src
 import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
 
-const SMS_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-sms-demo.sms', import.meta.url)));
-const GG_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-gg-demo.gg', import.meta.url)));
+const SMS_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-sms-demo.sms', import.meta.url)));
+const GG_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-gg-demo.gg', import.meta.url)));
 const NTSC_CYCLES_PER_FRAME = 59736; // 228 cycles/line × 262 lines
 
 function runFrames(adapter, n, mask = 0) {

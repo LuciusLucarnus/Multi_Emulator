@@ -266,7 +266,7 @@ test('ROM info: Game Boy headers report mapper, support flag, PRG/RAM sizes and 
 });
 
 test('ROM info: SMS/GG headers and generic inspectRom/formatRomInfo dispatch', () => {
-  const sms = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-sms-demo.sms', import.meta.url))));
+  const sms = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-sms-demo.sms', import.meta.url))));
   assert.equal(sms.system, 'sms');
   assert.equal(sms.mapperId, 0);
   assert.equal(sms.mapperName, 'Sega mapper');
@@ -275,14 +275,14 @@ test('ROM info: SMS/GG headers and generic inspectRom/formatRomInfo dispatch', (
   assert.equal(sms.prgSize, 32768);
   assert.match(formatSmsRomInfo(sms), /Mapper #0 · Sega mapper/);
   assert.match(formatSmsRomInfo(sms), /PRG 32 KiB/);
-  const gg = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-gg-demo.gg', import.meta.url))), 'gg');
+  const gg = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-gg-demo.gg', import.meta.url))), 'gg');
   assert.equal(gg.format, 'GG');
   assert.equal(gg.supported, true);
 
   const nesBytes = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-example.nes', import.meta.url)));
   assert.equal(inspectRom('nes', nesBytes).mapperName, 'NROM');
   assert.equal(inspectRom('gb', new Uint8Array(readFileSync(new URL('../../tests/roms/gb/mbc5_test.gb', import.meta.url)))).mapperName, 'MBC5');
-  assert.equal(inspectRom('gg', new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-gg-demo.gg', import.meta.url)))).format, 'GG');
+  assert.equal(inspectRom('gg', new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-gg-demo.gg', import.meta.url)))).format, 'GG');
   assert.equal(inspectRom('mock', nesBytes), null);
   assert.equal(formatRomInfo(null), '');
 });
@@ -319,7 +319,7 @@ test('ROM info formats NES, GB and SMS summaries in German and English', () => {
   assert.match(formatGbRomInfo(gb, 'de'), /unterstützt/);
   assert.equal(formatRomInfo(gb, 'de'), formatGbRomInfo(gb, 'de'));
 
-  const sms = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-sms-demo.sms', import.meta.url))));
+  const sms = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-sms-demo.sms', import.meta.url))));
   assert.match(formatSmsRomInfo(sms, 'en'), /supported/);
   assert.match(formatSmsRomInfo(sms, 'de'), /unterstützt/);
   assert.equal(formatRomInfo(sms, 'de'), formatSmsRomInfo(sms, 'de'));

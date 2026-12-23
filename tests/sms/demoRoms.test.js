@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path';
 import { createSmsSystem, parseSmsRom, SMS_BUTTONS } from '../../systems/sms/index.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SMS_PATH = join(ROOT, 'tests/roms/polycore-sms-demo.sms');
-const GG_PATH = join(ROOT, 'tests/roms/polycore-gg-demo.gg');
+const SMS_PATH = join(ROOT, 'tests/roms/sms/polycore-sms-demo.sms');
+const GG_PATH = join(ROOT, 'tests/roms/sms/polycore-gg-demo.gg');
 
 const RED = 0xff0000, BLUE = 0x0000ff, WHITE = 0xffffff, YELLOW = 0xffff00, MAGENTA = 0xff00ff;
 

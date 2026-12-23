@@ -12,7 +12,7 @@ import { DEFAULT_SYSTEM_ID, findSystem } from './systems.js';
 import { SLOT_COUNT } from './save-states.js';
 
 export const SETTINGS_KEY = 'polycore.v1.settings';
-export const GAMEPAD_MAP_SYSTEM_IDS = Object.freeze(['nes', 'gb']);
+export const GAMEPAD_MAP_SYSTEM_IDS = Object.freeze(['nes', 'gb', 'sms']);
 
 /** Per-system gamepad maps; missing entries inherit `fallback` (the old global padMap). */
 export function sanitizePadMaps(raw, fallback = DEFAULT_GAMEPAD_MAP) {
@@ -47,7 +47,11 @@ export function defaultSettings() {
     linkCableDelay: 0, // GB link cable clock-edge delay in T-cycles (host option)
     keyMap: { ...DEFAULT_KEYMAP },
     padMap: { ...DEFAULT_GAMEPAD_MAP }, // fallback for systems without their own map
-    padMaps: { nes: { ...DEFAULT_GAMEPAD_MAP }, gb: { ...DEFAULT_GAMEPAD_MAP } },
+    padMaps: {
+      nes: { ...DEFAULT_GAMEPAD_MAP },
+      gb: { ...DEFAULT_GAMEPAD_MAP },
+      sms: { ...DEFAULT_GAMEPAD_MAP },
+    },
     padDeadzone: GAMEPAD_AXIS_DEADZONE,
     perfOverlay: false, // live FPS / frame time / P95 / rewind memory overlay
     language: 'de', // UI language: 'de' (default) or 'en'
@@ -121,6 +125,7 @@ export class SettingsStore {
       padMaps: {
         nes: { ...this.current.padMaps.nes },
         gb: { ...this.current.padMaps.gb },
+        sms: { ...this.current.padMaps.sms },
       },
     };
   }
