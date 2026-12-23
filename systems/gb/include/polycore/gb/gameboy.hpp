@@ -25,6 +25,14 @@ public:
     static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
+    // CGB speed-switch pause: 32770 M-cycles counted at the NEW speed
+    // (= 65540 base dots normal->double, 131080 base dots double->normal).
+    // Matches the Nintendo GB Programming Manual (~16 ms / ~32 ms), SameBoy
+    // (speed_switch_halt_countdown = 0x20008 CPU T-cycles) and daid's
+    // speed_switch_timing tests (entering double speed lands on LY ~0x85).
+    // Pan Docs' "2050 M-cycles" text contradicts its own STOP chart and the
+    // manual; the measured/manual value is used here.
+    static constexpr uint16_t kSpeedSwitchPauseMCycles = 32770;
 
     GameBoy();
     ~GameBoy() override;
@@ -88,8 +96,8 @@ public:
     }
     bool is_cgb() const { return cgb_; }
     bool double_speed() const { return double_speed_; }
-    // STOP state: speed-switch wait (2050 M-cycles) or low-power halt until
-    // a joypad falling edge / joypad interrupt.
+    // STOP state: speed-switch wait (32770 M-cycles in the new speed) or
+    // low-power halt until a joypad falling edge / joypad interrupt.
     bool stop_waiting() const { return cpu_.stop_wait != 0; }
     bool stop_halted() const { return cpu_.stop_halt; }
     bool stop_switching() const { return stop_switching_; }

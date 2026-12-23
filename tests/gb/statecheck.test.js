@@ -118,11 +118,11 @@ test('GB statecheck: one ROM saves, reloads byte-identically and stays in sync f
   assert.match(bad.errors[0], /ENOENT|no such file/i);
 });
 
-test('GB statecheck: folder run covers all 81 ROMs and lists entries recursively', async () => {
+test('GB statecheck: folder run covers all 83 ROMs and lists entries recursively', async () => {
   const entries = listStateRomEntries(ROM_DIR);
   const diskFiles = readdirSync(ROM_DIR).filter((name) => /\.(gb|gbc)$/i.test(name));
-  assert.equal(entries.length, 81);
-  assert.equal(diskFiles.length, 81);
+  assert.equal(entries.length, 83);
+  assert.equal(diskFiles.length, 83);
   assert.throws(() => listStateRomEntries(join(ROM_DIR, 'missing')), StateCheckUsageError);
 
   const dir = makeTempDir();

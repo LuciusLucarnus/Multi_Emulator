@@ -180,11 +180,12 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-vrc7.nes', 'Mapper 85 · VRC7'),
   nes('polycore-vrc7b.nes', 'Mapper 85 · VRC7b (Submapper 1, stumm)', 'Mapper 85 · VRC7b (submapper 1, silent)'),
 
-  // ------------------------------------------------------------ Game Boy (81)
+  // ------------------------------------------------------------ Game Boy (83)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),
   gb('apu_quirks_test.gb', 'APU · Eigenheiten', 'APU · quirks'),
   gb('apu_round18_test.gb', 'Runde 18 · APU', 'Round 18 · APU'),
   gb('apu_round21_test.gb', 'Runde 21 · APU', 'Round 21 · APU'),
+  gb('apu_round25_test.gb', 'Runde 25 · APU', 'Round 25 · APU'),
   gb('apu_test.gb', 'APU · Grundfunktionen', 'APU · basics'),
   gb('audio_wave_test.gb', 'CH3 · Wave-RAM', 'CH3 · wave RAM'),
   gb('boot_state_test.gb', 'Startzustand nach dem Boot', 'State after boot'),
@@ -202,6 +203,7 @@ export const ROM_CATALOG = Object.freeze([
   gb('dma_bus_test.gb', 'OAM-DMA · Busverhalten', 'OAM DMA · bus behaviour'),
   gb('dma_corners_test.gb', 'Runde 15 · OAM-DMA-Randfälle', 'Round 15 · OAM DMA corners'),
   gb('dmg_basic.gb', 'DMG · einfaches Testbild', 'DMG · basic test screen'),
+  gb('double_speed_round25_test.gb', 'Runde 25 · Doppeltempo-Umschaltung', 'Round 25 · double-speed switch'),
   gb('double_speed_test.gb', 'CGB · Doppeltempo', 'CGB · double speed'),
   gb('gbc_quality_test.gb', 'CGB · Farbkorrektur und Qualität', 'CGB · colour correction and quality'),
   gb('hdma_gdma_test.gb', 'CGB · HDMA und GDMA'),

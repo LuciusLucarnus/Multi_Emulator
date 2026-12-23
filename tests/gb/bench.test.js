@@ -122,7 +122,7 @@ test('GB benchmark: --compat covers the recursive compatibility folder and names
   const expectedCount = readdirSync(ROM_DIR).filter((name) => /\.(gb|gbc)$/i.test(name)).length;
   const report = await runBenchmark({ compat: true, frames: 1 });
   assert.equal(report.roms.length, expectedCount);
-  assert.equal(report.roms.length, 81);
+  assert.equal(report.roms.length, 83);
   assert.deepEqual(report.roms.map((r) => r.file), [...report.roms.map((r) => r.file)].sort(
     (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b),
   ));

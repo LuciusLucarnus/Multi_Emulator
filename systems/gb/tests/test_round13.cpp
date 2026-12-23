@@ -30,7 +30,7 @@ std::vector<uint8_t> read_file(const std::string& path) {
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 void enter_double_speed(GameBoy& gb) {
@@ -96,7 +96,9 @@ GB_TEST(round13_apu_pcm_registers) {
     cgb.write(0x1C, 0x20);  // 100%
     cgb.write(0x1D, 0x00);
     cgb.write(0x1E, 0x80 | 0x06);  // freq 0x600
-    cgb.tick(1024);  // pos 1 -> sample = low nibble of byte 0 = 0x4
+    cgb.tick(1029);  // sample period 1024 + 6 trigger delay: no fetch yet
+    CHECK_EQ(int(cgb.channel_digital(2)), 0x0);
+    cgb.tick(1);  // pos 1 -> sample = low nibble of byte 0 = 0x4
     CHECK_EQ(int(cgb.channel_digital(2)), 0x4);
     CHECK_EQ(int(cgb.read_pcm(0x77) & 0x0F), 0x4);
 

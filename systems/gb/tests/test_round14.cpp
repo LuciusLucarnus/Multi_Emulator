@@ -40,7 +40,7 @@ void run_until_serial(GameBoy& gb, const std::string& marker, int max_frames = 2
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 uint32_t fnv1a(const uint8_t* data, size_t len) {

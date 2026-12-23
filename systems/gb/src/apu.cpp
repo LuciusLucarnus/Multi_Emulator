@@ -537,11 +537,13 @@ void APU::sweep_calculate() {
 
 void APU::trigger_wave() {
     // DMG quirk: retriggering CH3 while it is about to fetch a wave byte
-    // corrupts the first four bytes of wave RAM. If the current byte is in
-    // 0..3 only byte 0 is overwritten with that byte; otherwise bytes 0..3
-    // receive the aligned group (4-7, 8-11 or 12-15) of the current byte.
+    // corrupts the first four bytes of wave RAM. The source byte is the byte
+    // the channel is about to read (next sample's byte, SameBoy offset
+    // ((index + 1) >> 1) & 0xF; Pan Docs "about to read a byte"). If that
+    // byte is in 0..3 only byte 0 is overwritten with it; otherwise bytes 0..3
+    // receive the aligned group (4-7, 8-11 or 12-15) of that byte.
     if (!cgb_ && ch3_.on && ch3_.timer <= 2) {
-        const int idx = (ch3_.pos >> 1) & 15;
+        const int idx = ((ch3_.pos + 1) >> 1) & 15;
         const int base = idx & ~3;
         if (base == 0) {
             wave_ram_[0] = wave_ram_[idx];
@@ -550,7 +552,9 @@ void APU::trigger_wave() {
         }
     }
     trigger_length(ch3_.length, 256, 0x0E);
-    ch3_.timer = (2048 - ch3_.freq) * 2;
+    // Playback delay: the last sample buffer keeps playing for one sample
+    // period plus 6 base clocks before the first fetch (sample index 1).
+    ch3_.timer = (2048 - ch3_.freq) * 2 + kWaveTriggerDelay;
     ch3_.pos = 0;
     ch3_.on = ch3_.dac;
     wave_window_ = 0;

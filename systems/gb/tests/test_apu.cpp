@@ -574,7 +574,7 @@ GB_TEST(apu_wave_channel_quirks) {
     CHECK_EQ(apu.wave_sample(), 0);  // buffer cleared on APU power-on, not on trigger
     CHECK_EQ(apu.channel_digital(2), 0);
 
-    apu.tick(511);
+    apu.tick(517);  // sample period 512 + 6 cycle trigger delay
     CHECK_EQ(apu.wave_position(), 0);
     CHECK_EQ(apu.channel_digital(2), 0);
     apu.tick(1);
@@ -621,7 +621,9 @@ GB_TEST(apu_wave_channel_quirks) {
     cgb.write(0x1C, 0x20);
     cgb.write(0x1D, 0x00);
     cgb.write(0x1E, 0x80 | 0x07);
-    cgb.tick(512);  // pos 1: sample 0x0F
+    cgb.tick(518);  // first fetch: 512 + 6
+    CHECK_EQ(cgb.wave_position(), 1);
+    CHECK_EQ(cgb.wave_sample(), 0x0F);
     cgb.tick(512);  // pos 2: sample 0x01
     CHECK_EQ(cgb.wave_position(), 2);
     CHECK_EQ(cgb.wave_sample(), 0x01);
@@ -630,7 +632,7 @@ GB_TEST(apu_wave_channel_quirks) {
     CHECK_EQ(cgb.wave_position(), 0);
     CHECK_EQ(cgb.wave_sample(), 0x01);  // old sample is still emitted
     CHECK_EQ(cgb.channel_digital(2), 0x01);
-    cgb.tick(511);
+    cgb.tick(517);
     CHECK_EQ(cgb.wave_position(), 0);
     CHECK_EQ(cgb.wave_sample(), 0x01);
     cgb.tick(1);
@@ -639,7 +641,8 @@ GB_TEST(apu_wave_channel_quirks) {
     cgb.tick(512);
 
     // CGB active wave RAM access maps any address to the current byte.
-    // Position 2 -> byte 1 (0x1E).
+    // Position 2 is the third sample, from byte 1 (0x1E); reads at any
+    // address (including FF30) return that byte.
     CHECK_EQ(cgb.wave_position(), 2);
     CHECK_EQ(int(cgb.read(0x30)), 0x1E);
     CHECK_EQ(cgb.read(0x3F), 0x1E);
@@ -655,7 +658,7 @@ GB_TEST(apu_wave_channel_quirks) {
     power.write(0x1A, 0x80);
     power.write(0x1C, 0x20);
     power.write(0x1E, 0x80 | 0x07);
-    power.tick(512);
+    power.tick(518);
     CHECK_EQ(power.wave_sample(), 0x0F);
     power.write(0x26, 0x00);
     power.write(0x26, 0x80);
@@ -675,9 +678,9 @@ GB_TEST(apu_wave_channel_dmg_trigger_corruption) {
     dmg.write(0x1C, 0x20);
     dmg.write(0x1D, 0xFE);
     dmg.write(0x1E, 0x80 | 0x07);  // freq 0x7FE -> 4 T-cycles per fetch
-    dmg.tick(4 * 9);               // pos 9 (byte 4), timer reloaded to 4
-    dmg.tick(2);                   // timer 2 (about to fetch)
+    dmg.tick(42);                  // first fetch at 10, then every 4: pos 9
     CHECK_EQ(dmg.wave_position(), 9);
+    dmg.tick(2);                   // timer 2 (about to fetch)
     dmg.write(0x1E, 0x80 | 0x07);  // retrigger -> corruption
     CHECK_EQ(dmg.wave_position(), 0);
     dmg.write(0x1A, 0x00);
@@ -696,11 +699,13 @@ GB_TEST(apu_wave_channel_dmg_trigger_corruption) {
     first.write(0x1C, 0x20);
     first.write(0x1D, 0xFE);
     first.write(0x1E, 0x80 | 0x07);
-    first.tick(4 * 3);  // pos 3 (byte 1), timer reloaded to 4
-    first.tick(2);      // timer 2
+    first.tick(18);  // fetch at 10, then every 4: pos 3 (byte 1)
+    CHECK_EQ(first.wave_position(), 3);
+    first.tick(2);   // timer 2 (about to fetch byte 2)
     first.write(0x1E, 0x80 | 0x07);
     first.write(0x1A, 0x00);
-    CHECK_EQ(first.read(0x30), 0x11);
+    // The source byte is the byte about to be read: (3 + 1) >> 1 = 2.
+    CHECK_EQ(first.read(0x30), 0x12);
     CHECK_EQ(first.read(0x31), 0x11);
     CHECK_EQ(first.read(0x32), 0x12);
 
@@ -713,7 +718,7 @@ GB_TEST(apu_wave_channel_dmg_trigger_corruption) {
     cgb.write(0x1C, 0x20);
     cgb.write(0x1D, 0xFE);
     cgb.write(0x1E, 0x80 | 0x07);
-    cgb.tick(4 * 9);
+    cgb.tick(42);
     cgb.tick(2);
     cgb.write(0x1E, 0x80 | 0x07);
     cgb.write(0x1A, 0x00);
@@ -1182,7 +1187,7 @@ GB_TEST(apu_dmg_wave_access_window) {
     dmg.write(0x1E, 0x80 | 0x07);  // freq 0x7FE -> 4 T-cycles per sample
     CHECK(!dmg.wave_access_window());
     CHECK_EQ(int(dmg.read(0x30)), 0xFF);  // outside the fetch window
-    dmg.tick(4);  // pos 1, wave byte 0 fetched at the last cycle -> window open
+    dmg.tick(10);  // first fetch at 4 + 6; pos 1, window open
     CHECK_EQ(int(dmg.wave_position()), 1);
     CHECK(dmg.wave_access_window());
     CHECK_EQ(int(dmg.read(0x30)), 0x10);

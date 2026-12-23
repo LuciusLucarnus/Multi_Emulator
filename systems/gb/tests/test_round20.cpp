@@ -37,7 +37,7 @@ int ppu_pos(const GameBoy& gb) {
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 struct GbCpuFixture {
@@ -733,9 +733,9 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
     CHECK(!rom.empty());
     if (rom.empty()) return;
 
-    // Normal -> double: the 2050 wait M-cycles still run at normal speed
-    // (4 base dots each); the flip happens at the end of the 2050th cycle,
-    // and the next instruction runs at double speed (2 base dots per cycle).
+    // Normal -> double: the speed flips at STOP; the pause is 32770 M-cycles
+    // at the new speed (2 base dots each = 65540 dots), then the next
+    // instruction runs at double speed (2 base dots per cycle).
     {
         GbCpuFixture f;
         CHECK(f.load(rom, {0x10, 0x00, 0x3C}));  // STOP 0; INC A
@@ -744,40 +744,42 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         f.gb.write(0xFF4D, 0x01);
         CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x01);
         CHECK(!f.gb.double_speed());
-        CHECK_EQ(f.gb.step_instruction(), 8);  // STOP opcode + padding
+        CHECK_EQ(f.gb.step_instruction(), 8);  // STOP opcode + padding (4 dots)
         CHECK_EQ(ppu_pos(f.gb), (pos0 + 8) % 70224);
         CHECK(f.gb.stop_waiting());
         CHECK(f.gb.stop_switching());
+        CHECK(f.gb.double_speed());  // new speed already active
+        CHECK(f.gb.serial().double_speed());
+        CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x80);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
-        for (int i = 0; i < 2049; ++i) {
+        for (int i = 0; i < 32769; ++i) {
             CHECK_EQ(f.gb.step_instruction(), 4);
             CHECK(f.gb.stop_waiting());
-            CHECK(!f.gb.double_speed());
-            CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x01);
+            CHECK(f.gb.double_speed());
+            CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x80);
             CHECK_EQ(int(f.gb.timer().system_counter()), 0);
             CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         }
-        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 2049 * 4) % 70224);
-        CHECK_EQ(int(f.gb.read(0xFF4D) & 0x01), 0x01);  // prepare still set
-        CHECK_EQ(f.gb.step_instruction(), 4);  // 2050th wait cycle, old speed
-        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 2050 * 4) % 70224);
+        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 32769 * 2) % 70224);
+        CHECK_EQ(f.gb.step_instruction(), 4);  // 32770th wait cycle, double speed
+        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 32770 * 2) % 70224);
         CHECK(!f.gb.stop_waiting());
         CHECK(!f.gb.stop_switching());
         CHECK(f.gb.double_speed());
         CHECK(f.gb.serial().double_speed());
-        CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x80);  // prepare cleared
+        CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x80);
         CHECK_EQ(int(f.gb.timer().system_counter()), 0);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC002);  // STOP still completed only
         // Next instruction executes at double speed: 1 M-cycle = 2 base dots.
         CHECK_EQ(f.gb.step_instruction(), 4);
-        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 2050 * 4 + 2) % 70224);
+        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 32770 * 2 + 2) % 70224);
         CHECK_EQ(int(f.gb.cpu().a), 1);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC003);
         CHECK_EQ(int(f.gb.timer().system_counter()), 4);  // timer runs again
     }
 
     // An interrupt requested during the wait is not serviced early: the wait
-    // completes, the speed flips, then the interrupt is dispatched with 5
+    // completes in the new speed, then the interrupt is dispatched with 5
     // double-speed M-cycles (10 base dots) and return address after STOP.
     {
         GbCpuFixture f;
@@ -790,16 +792,17 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         f.gb.write(0xFF4D, 0x01);
         CHECK_EQ(f.gb.step_instruction(), 8);  // STOP
         CHECK(f.gb.stop_waiting());
-        for (int i = 0; i < 2049; ++i) {
+        CHECK(f.gb.double_speed());
+        for (int i = 0; i < 32769; ++i) {
             CHECK_EQ(f.gb.step_instruction(), 4);
             CHECK(f.gb.stop_waiting());
         }
         CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         f.gb.write(0xFF0F, 0x04);  // pending timer flag during the wait
-        CHECK_EQ(f.gb.step_instruction(), 4);  // 2050th wait cycle
+        CHECK_EQ(f.gb.step_instruction(), 4);  // 32770th wait cycle
         CHECK(!f.gb.stop_waiting());
         CHECK(f.gb.double_speed());
-        CHECK_EQ(int(f.gb.cpu().pc), 0xC002);  // not dispatched before the flip
+        CHECK_EQ(int(f.gb.cpu().pc), 0xC002);  // not dispatched before wait end
         CHECK_EQ(int(f.gb.read(0xFF0F) & 0x04), 0x04);
         const int pos_before = ppu_pos(f.gb);
         CHECK_EQ(f.gb.step_instruction(), 20);  // 5 M-cycles at double speed
@@ -809,11 +812,11 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         CHECK_EQ(int(f.gb.read(0xFF0F) & 0x04), 0x00);
         CHECK_EQ(int(f.gb.read(0xFFFD)), 0xC0);
         CHECK_EQ(int(f.gb.read(0xFFFC)), 0x02);
-        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 2050 * 4 + 10) % 70224);
+        CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 32770 * 2 + 10) % 70224);
     }
 
-    // Double -> normal: the 2050 wait M-cycles now run at double speed
-    // (2 base dots each = 4100 dots) before the speed flips back.
+    // Double -> normal: the speed flips at STOP and the pause is 32770
+    // M-cycles at the new (normal) speed (4 base dots each = 131080 dots).
     {
         GbCpuFixture f;
         CHECK(f.load(rom, {0x10, 0x00, 0x3C}));  // STOP 0; INC A
@@ -833,18 +836,20 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         CHECK_EQ(ppu_pos(f.gb), (pos0 + 4) % 70224);
         CHECK(f.gb.stop_waiting());
         CHECK(f.gb.stop_switching());
-        CHECK(f.gb.double_speed());
+        CHECK(!f.gb.double_speed());  // new speed already active
+        CHECK(!f.gb.serial().double_speed());
+        CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x00);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
-        for (int i = 0; i < 2049; ++i) {
+        for (int i = 0; i < 32769; ++i) {
             CHECK_EQ(f.gb.step_instruction(), 4);
             CHECK(f.gb.stop_waiting());
-            CHECK(f.gb.double_speed());
+            CHECK(!f.gb.double_speed());
             CHECK_EQ(int(f.gb.timer().system_counter()), 0);
             CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         }
-        CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 2049 * 2) % 70224);
-        CHECK_EQ(f.gb.step_instruction(), 4);  // 2050th wait cycle, double speed
-        CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 2050 * 2) % 70224);
+        CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 32769 * 4) % 70224);
+        CHECK_EQ(f.gb.step_instruction(), 4);  // 32770th wait cycle, normal speed
+        CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 32770 * 4) % 70224);
         CHECK(!f.gb.stop_waiting());
         CHECK(!f.gb.stop_switching());
         CHECK(!f.gb.double_speed());
@@ -853,7 +858,7 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         // Next instruction at normal speed: 1 M-cycle = 4 base dots.
         CHECK_EQ(f.gb.step_instruction(), 4);
-        CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 2050 * 2 + 4) % 70224);
+        CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 32770 * 4 + 4) % 70224);
         CHECK_EQ(int(f.gb.cpu().a), 1);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC003);
         CHECK_EQ(int(f.gb.timer().system_counter()), 4);
@@ -901,9 +906,9 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
     }
 
     // Serial transfer spanning the speed switch: the port keeps running
-    // during the wait (8192 Hz = 1024 M-cycles for 8 bits) and completes at
-    // its exact boundary; after the flip the same bit period takes half the
-    // base-clock time (2048 dots instead of 4096).
+    // during the wait; in double speed its bit period takes half the
+    // base-clock time (2048 dots per byte instead of 4096), so 8 bits still
+    // span 1024 CPU M-cycles (now double-speed cycles = 2 dots each).
     {
         GameBoy gb;
         std::string error;
@@ -916,24 +921,26 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         const int pos0 = ppu_pos(gb);
         gb.cpu_stop();
         CHECK(gb.stop_waiting());
+        CHECK(gb.double_speed());
+        CHECK(gb.serial().double_speed());
         CHECK(gb.serial().transferring());
         int done_step = 0;
-        for (int i = 1; i <= 2049; ++i) {
+        for (int i = 1; i <= 32769; ++i) {
             CHECK_EQ(gb.step_instruction(), 4);
-            CHECK(!gb.double_speed());
+            CHECK(gb.double_speed());
             if (done_step == 0 && !gb.serial().transferring()) done_step = i;
         }
-        CHECK_EQ(done_step, 1024);  // 4096 T = 1024 normal-speed M-cycles
+        CHECK_EQ(done_step, 1024);  // 8 bits × 128 double-speed M-cycles
         CHECK_EQ(int(gb.read(0xFF01)), 0xFF);
         CHECK_EQ(gb.serial_log().size(), size_t(1));
         CHECK_EQ(int(gb.serial_log()[0]), 0xA5);
         CHECK_EQ(gb.read(0xFF0F) & 0x08, 0x08);
-        CHECK_EQ(ppu_pos(gb), (pos0 + 2049 * 4) % 70224);
-        CHECK_EQ(gb.step_instruction(), 4);  // 2050th wait cycle
+        CHECK_EQ(ppu_pos(gb), (pos0 + 32769 * 2) % 70224);
+        CHECK_EQ(gb.step_instruction(), 4);  // 32770th wait cycle
         CHECK(!gb.stop_waiting());
         CHECK(gb.double_speed());
         CHECK(gb.serial().double_speed());
-        CHECK_EQ(ppu_pos(gb), (pos0 + 2050 * 4) % 70224);
+        CHECK_EQ(ppu_pos(gb), (pos0 + 32770 * 2) % 70224);
         // Second transfer in double speed, advanced tick by tick (CPU idle
         // in its wait loop is not needed: gb.tick() is one M-cycle).
         gb.write(0xFF0F, 0x00);

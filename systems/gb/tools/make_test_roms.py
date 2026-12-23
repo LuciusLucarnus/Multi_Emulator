@@ -1513,24 +1513,24 @@ def make_apu_quirks_test():
     a.dec_b(); a.jr_nz("wave_fill")
 
     # DMG retrigger while CH3 is about to fetch corrupts wave RAM byte 0
-    # with the aligned group. Two immediate triggers at freq 0x7FF leave
-    # byte 0 = byte 3 (0x13).
+    # with the aligned group. Two immediate triggers at freq 0x7FF: the
+    # second lands while CH3 is about to read byte 2 (0x12).
     a.ld_a_n(0x80); a.ldh_to(0x1A)  # DAC on
     a.ld_a_n(0x20); a.ldh_to(0x1C)  # 100%
     a.ld_a_n(0xFF); a.ldh_to(0x1D)
     a.ld_a_n(0x87); a.ldh_to(0x1E)
     a.ldh_to(0x1E)                  # retrigger immediately
     a.xor_a(); a.ldh_to(0x1A)       # DAC off: wave RAM readable
-    a.ld_a_nn(0xFF30); a.cp_n(0x13); a.jp_nz("fail")
+    a.ld_a_nn(0xFF30); a.cp_n(0x12); a.jp_nz("fail")
     a.ld_a_nn(0xFF31); a.cp_n(0x11); a.jp_nz("fail")
     a.ld_a_nn(0xFF33); a.cp_n(0x13); a.jp_nz("fail")
 
-    # DMG wave RAM access window: at 0x7FE the CPU read lands in the fetch
+    # DMG wave RAM access window: at 0x7FF the CPU read lands in the fetch
     # window and returns the current wave byte instead of 0xFF.
     a.ld_a_n(0x80); a.ldh_to(0x1A)
     a.ld_a_n(0x20); a.ldh_to(0x1C)
-    a.ld_a_n(0xFE); a.ldh_to(0x1D)
-    a.ld_a_n(0x87); a.ldh_to(0x1E)  # freq 0x7FE
+    a.ld_a_n(0xFF); a.ldh_to(0x1D)
+    a.ld_a_n(0x87); a.ldh_to(0x1E)  # freq 0x7FF
     a.ldh_from(0x30)
     a.and_n(0xF0)
     a.cp_n(0x10)
@@ -5177,7 +5177,7 @@ def make_apu_round21_test():
     a.ldh_from(0x35); a.cp_n(0x15); a.jp_nz("fail")
     a.ld_a_n(0x80); a.ldh_to(0x1A)
     a.ld_a_n(0x20); a.ldh_to(0x1C)
-    a.ld_a_n(0xFE); a.ldh_to(0x1D)
+    a.ld_a_n(0xFF); a.ldh_to(0x1D)
     a.ld_a_n(0x87); a.ldh_to(0x1E)
     a.ldh_from(0x30); a.and_n(0xF0); a.cp_n(0x10); a.jp_nz("fail")
     a.xor_a(); a.ldh_to(0x1A)
@@ -5488,11 +5488,11 @@ def make_cgb_round21_test():
     a.ld_a_n(0x90); a.ldh_to(0x53); a.xor_a(); a.ldh_to(0x54)
     a.ld_a_n(0x91); a.ldh_to(0x40)
     a.ld_a_n(0xA7); a.ldh_to(0x55)
-    # Speed switch overlaps the running HBlank HDMA.
+    # Speed switch overlaps the running HBlank HDMA. The 32770 double-speed
+    # wait M-cycles cover about 143 lines, so all 40 blocks finish during it.
     a.ld_a_n(0x01); a.ldh_to(0x4D)
     a.db(0x10, 0x00)
     a.ldh_from(0x4D); a.and_n(0x80); a.cp_n(0x80); a.jp_nz("fail")
-    a.ldh_from(0x55); a.and_n(0x80); a.jp_nz("fail")
     a.label("wait_hdma")
     a.ldh_from(0x55); a.cp_n(0xFF); a.jr_nz("wait_hdma")
     # LCD off: verify all 640 bytes landed.
@@ -6437,6 +6437,246 @@ def make_sgb_obj_round23_test():
                      ram_size_code=0x00, cgb_flag=0x00, code=code, sgb_flag=0x03,
                      code_limit=DATA, blobs={DATA: table})
 
+def make_apu_round25_test():
+    """Round 25 CGB APU ROM: uses the PCM34 CH3 tap to verify the wave RAM
+    access mapping while playing. The third sample (pos 2) reads wave byte 1
+    through any address (FF30/FF35) and a write to FF35 changes byte 1, not
+    byte 0. Also checks CH1 sweep overflow on trigger. Prints APU25OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)  # APU on
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0x44); a.ldh_to(0x25)  # CH3 both sides
+
+    # Wave RAM byte 0 = 0x35, byte 1 = 0x97, byte 2 = 0x4C (CH3 off).
+    a.ld_a_n(0x35); a.ldh_to(0x30)
+    a.ld_a_n(0x97); a.ldh_to(0x31)
+    a.ld_a_n(0x4C); a.ldh_to(0x32)
+
+    # CH3 freq 0x200 (sample period 3072 base clocks, trigger delay +6).
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)  # 100%
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x82); a.ldh_to(0x1E)  # trigger, freq 0x200
+
+    # First fetch pos 1: sample = low nibble of byte 0 = 0x5.
+    a.label("wait_pos1")
+    a.ldh_from(0x77); a.and_n(0x0F); a.cp_n(0x05); a.jr_nz("wait_pos1")
+    # While active, any wave RAM address maps to byte 0 at pos 0/1.
+    a.ldh_from(0x30); a.cp_n(0x35); a.jp_nz("fail")
+
+    # Second fetch pos 2 (the "third sample"): high nibble of byte 1 = 0x9.
+    a.label("wait_pos2")
+    a.ldh_from(0x77); a.and_n(0x0F); a.cp_n(0x09); a.jr_nz("wait_pos2")
+    # Sample 2 uses byte 1: FF30 and FF35 both return 0x97.
+    a.ldh_from(0x30); a.cp_n(0x97); a.jp_nz("fail")
+    a.ldh_from(0x35); a.cp_n(0x97); a.jp_nz("fail")
+    # A write to FF35 redirects to byte 1, not byte 0.
+    a.ld_a_n(0x6A); a.ldh_to(0x35)
+
+    # Fourth sample (pos 3): low nibble of modified byte 1 = 0xA.
+    a.label("wait_pos3")
+    a.ldh_from(0x77); a.and_n(0x0F); a.cp_n(0x0A); a.jr_nz("wait_pos3")
+
+    # DAC off: normal wave RAM indexing; byte 0/1/2 are 0x35/0x6A/0x4C.
+    a.xor_a(); a.ldh_to(0x1A)
+    a.ldh_from(0x30); a.cp_n(0x35); a.jp_nz("fail")
+    a.ldh_from(0x31); a.cp_n(0x6A); a.jp_nz("fail")
+    a.ldh_from(0x32); a.cp_n(0x4C); a.jp_nz("fail")
+
+    # CH1 sweep overflow on trigger still disables CH1.
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x87); a.ldh_to(0x14)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "APU25OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "APU25NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APU25", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x400)
+
+
+def make_double_speed_round25_test():
+    """Round 25 CGB double-speed ROM: switches N->D and D->N in the middle of
+    a scanline (LY 5 + NOP delay) and N->D a second time. Checks KEY1/DIV and
+    the LY jump for 65540/131080 base dots, the doubled CPU loop count and
+    TIMA rate per frame, and that the APU length counter (256 Hz per real
+    time) still needs >4 frames for length 32 in double speed. Prints DSW25OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    # Reset the LCD so PPU timing is deterministic.
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+
+    # Normal speed: count a tight loop over one full frame (LY 0 -> 144).
+    a.label("n_wait0")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("n_wait0")
+    a.ld_bc_nn(0)
+    a.label("n_count")
+    a.inc_bc(); a.ldh_from(0x44); a.cp_n(144); a.jr_nz("n_count")
+    a.ld_a_c(); a.ld_nn_a(0xC000)
+    a.ld_a_b(); a.ld_nn_a(0xC001)
+
+    # Normal TIMA rate from LY 1 to LY 5 with TAC=0x05 (one count per 16 T).
+    a.label("n_wait0b")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("n_wait0b")
+    a.xor_a(); a.ldh_to(0x07); a.ldh_to(0x05)
+    a.ld_a_n(0x05); a.ldh_to(0x07)
+    a.label("n_tima_wait")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("n_tima_wait")
+    a.ldh_from(0x05); a.ld_nn_a(0xC002)
+    a.xor_a(); a.ldh_to(0x07)
+
+    # Normal APU rate: CH2 length 32 is clocked at 256 Hz, so it stays on for
+    # 4 frames (~0.067 s) and turns off within 6 more frames (~0.125 s total).
+    a.ld_a_n(0xA0); a.ldh_to(0x16)  # duty 50%, length load 32
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0xC6); a.ldh_to(0x19)  # trigger + length enable, freq 0x600
+    a.ld_b_n(4)
+    a.label("n_apu_4")
+    a.call("wait_frame")
+    a.dec_b(); a.jr_nz("n_apu_4")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_b_n(6)
+    a.label("n_apu_off")
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jr_z("n_apu_done")
+    a.dec_b(); a.jr_nz("n_apu_off")
+    a.jp("fail")
+    a.label("n_apu_done")
+
+    # First switch N->D in the middle of line 5 (~200 dots into the line).
+    a.label("nd_wait5")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("nd_wait5")
+    for _ in range(50):
+        a.nop()
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)  # STOP + padding
+    a.ldh_from(0x4D); a.and_n(0x81); a.cp_n(0x80); a.jp_nz("fail")
+    a.ldh_from(0x04); a.cp_n(0x10); a.jp_nc("fail")  # DIV reset (< 0x10)
+    # 65540 base dots = 143 lines + 332 dots; from LY 5 -> LY 148/149 (+ read).
+    a.ldh_from(0x44); a.ld_nn_a(0xC004)
+    a.cp_n(147); a.jp_c("fail")
+    a.cp_n(151); a.jp_nc("fail")
+
+    # Double speed: the tight loop runs about twice as often per frame.
+    a.label("d_wait0")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("d_wait0")
+    a.ld_bc_nn(0)
+    a.label("d_count")
+    a.inc_bc(); a.ldh_from(0x44); a.cp_n(144); a.jr_nz("d_count")
+    a.ld_a_c(); a.ld_nn_a(0xC005)
+    a.ld_a_b(); a.ld_nn_a(0xC006)
+    a.ld_a_nn(0xC001); a.add_a_n(0x02); a.ld_b_a()
+    a.ld_a_nn(0xC006); a.cp_b(); a.jp_c("fail")
+
+    # Double TIMA rate over the same LY 1 -> 5 interval: about twice normal.
+    a.label("d_wait0b")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("d_wait0b")
+    a.xor_a(); a.ldh_to(0x07); a.ldh_to(0x05)
+    a.ld_a_n(0x05); a.ldh_to(0x07)
+    a.label("d_tima_wait")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("d_tima_wait")
+    a.ldh_from(0x05); a.ld_nn_a(0xC007)
+    a.xor_a(); a.ldh_to(0x07)
+    a.ld_a_nn(0xC002)
+    a.cp_n(0x5A); a.jp_c("fail")    # normal < 90
+    a.cp_n(0x85); a.jp_nc("fail")   # normal >= 133
+    a.ld_a_nn(0xC007)
+    a.cp_n(0xBE); a.jp_c("fail")    # double < 190
+    a.cp_n(0xFA); a.jp_nc("fail")   # double >= 250
+
+    # APU rate in double speed stays per real time: length 32 is still on
+    # after 4 frames and turns off within 6 more frames.
+    a.ld_a_n(0xA0); a.ldh_to(0x16)
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0xC6); a.ldh_to(0x19)
+    a.ld_b_n(4)
+    a.label("d_apu_4")
+    a.call("wait_frame")
+    a.dec_b(); a.jr_nz("d_apu_4")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_b_n(6)
+    a.label("d_apu_off")
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jr_z("d_apu_done")
+    a.dec_b(); a.jr_nz("d_apu_off")
+    a.jp("fail")
+    a.label("d_apu_done")
+
+    # Second switch D->N in the middle of line 5.
+    a.label("dn_wait5")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("dn_wait5")
+    for _ in range(50):
+        a.nop()
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)
+    a.ldh_from(0x4D); a.and_n(0x81); a.jp_nz("fail")  # speed + prepare clear
+    a.ldh_from(0x04); a.cp_n(0x10); a.jp_nc("fail")
+    # 131080 base dots = 287 lines + 208 dots; 287 mod 154 = 133 lines.
+    a.ldh_from(0x44); a.ld_nn_a(0xC008)
+    a.cp_n(136); a.jp_c("fail")
+    a.cp_n(141); a.jp_nc("fail")
+
+    # Third switch N->D in the middle of line 5 again.
+    a.label("nd2_wait5")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("nd2_wait5")
+    for _ in range(50):
+        a.nop()
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)
+    a.ldh_from(0x4D); a.and_n(0x81); a.cp_n(0x80); a.jp_nz("fail")
+    a.ldh_from(0x04); a.cp_n(0x10); a.jp_nc("fail")
+    a.ldh_from(0x44); a.ld_nn_a(0xC009)
+    a.cp_n(147); a.jp_c("fail")
+    a.cp_n(151); a.jp_nc("fail")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "DSW25OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "DSW25NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # Waits for the next frame start (LY 0). Called at or before a line-0
+    # boundary it consumes exactly one full frame.
+    a.label("wait_frame")
+    a.label("wf_leave")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_z("wf_leave")
+    a.label("wf_next")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("wf_next")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE DSW25", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x900)
+
 
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
@@ -6523,6 +6763,8 @@ def main():
         "camera_scene_round24_test.gb": make_camera_round24_test(),
         "mbc30_crystal_test.gb": make_mbc30_crystal_test(),
         "mbc3_guard_test.gb": make_mbc3_guard_test(),
+        "apu_round25_test.gb": make_apu_round25_test(),
+        "double_speed_round25_test.gb": make_double_speed_round25_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

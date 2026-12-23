@@ -289,7 +289,7 @@ GB_TEST(round21_apu_wave_ram_access_and_nr52_power_off) {
     dmg.write(0x1D, 0xFE);
     dmg.write(0x1E, 0x87);
     CHECK_EQ(int(dmg.read(0x30)), 0xFF);  // trigger alone: window still closed
-    dmg.tick(4);                          // pos 1, window open (2 cycles)
+    dmg.tick(10);                         // pos 1 (4-cycle period + 6 delay), window open
     CHECK(dmg.wave_access_window());
     CHECK_EQ(int(dmg.read(0x30)), 0x10);  // byte 0 (pos 1 >> 1)
     CHECK_EQ(int(dmg.read(0x3F)), 0x10);  // any address maps to current byte
@@ -1123,55 +1123,40 @@ GB_TEST(round21_cgb_hdma_speed_switch_collision) {
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1000)), 0x40);
     CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1005)), 0x45);
 
-    // Start the 2050-M-cycle STOP wait while HDMA runs in HBlank.
+    // Start the STOP speed switch while HDMA runs in HBlank. The speed flips
+    // at STOP, so the wait is 32770 double-speed M-cycles = 65540 base dots
+    // and HDMA moves 1 byte per M-cycle (2 base dots per byte). All 40 blocks
+    // (640 bytes) complete during the wait.
     gb.cpu_stop();
     CHECK(gb.stop_waiting());
     CHECK(gb.stop_switching());
+    CHECK(gb.double_speed());
     uint16_t prev_src = gb.hdma_source();
     int last_wait_delta = -1;
-    for (int i = 0; i < 2050; ++i) {
-        CHECK(!gb.double_speed());
+    int done_step = 0;
+    for (int i = 0; i < 32769; ++i) {
+        CHECK(gb.double_speed());
         gb.step_instruction();
         const uint16_t src = gb.hdma_source();
         const int delta = int(src) - int(prev_src);
-        CHECK(delta == 0 || delta == 2);
-        if (i == 2049) last_wait_delta = delta;
-        if (i < 2049) CHECK(!gb.double_speed());
+        CHECK(delta == 0 || delta == 1);
+        if (done_step == 0 && src == uint16_t(0xC100 + 640)) done_step = i + 1;
+        if (i == 32768) last_wait_delta = delta;
+        CHECK(gb.stop_waiting());
         prev_src = src;
     }
-    // The wait ends exactly on the 2050th M-cycle; the last normal tick
-    // already moved 2 bytes into the block that started at line 18 HBlank.
-    CHECK(gb.double_speed());
+    CHECK(done_step > 0 && done_step < 32769);
+    CHECK_EQ(last_wait_delta, 0);  // HDMA already finished during the wait
+    CHECK_EQ(gb.hdma_source(), 0xC100 + 640);
+    CHECK_EQ(int(gb.read(0xFF55)), 0xFF);
+    CHECK_EQ(gb.hdma_dest(), 0x9000 + 640);
+    gb.step_instruction();  // 32770th wait cycle
     CHECK(!gb.stop_waiting());
-    CHECK_EQ(last_wait_delta, 2);
-    CHECK_EQ(gb.hdma_source(), 0xC222);
+    CHECK(!gb.stop_switching());
+    CHECK(gb.double_speed());
     CHECK((gb.read(0xFF4D) & 0x80) != 0);
     CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0);
-    // 6 bytes before the wait + 284 during it = 290 bytes, block 18 is 2 bytes in.
-    CHECK_EQ(int(gb.ppu().read_vram_bank(0, 0x1100 + 2)), (0x40 + 258) & 0xFF);
-
-    // Double speed: 2 base dots per tick = 1 byte per tick, same block.
-    prev_src = gb.hdma_source();
-    gb.tick();
-    CHECK_EQ(int(gb.hdma_source()) - int(prev_src), 1);
-    CHECK_EQ(gb.hdma_source(), 0xC223);
-    prev_src = gb.hdma_source();
-    gb.tick();
-    CHECK_EQ(int(gb.hdma_source()) - int(prev_src), 1);
-    CHECK_EQ(gb.hdma_source(), 0xC224);
-
-    // Continue until all 40 blocks are done; no delta above 1 per tick.
-    int guard = 0;
-    while ((gb.read(0xFF55) & 0x80) == 0 && guard++ < 5000) {
-        prev_src = gb.hdma_source();
-        gb.tick();
-        const int delta = int(gb.hdma_source()) - int(prev_src);
-        CHECK(delta == 0 || delta == 1);
-    }
-    CHECK(guard < 5000);
-    CHECK_EQ(int(gb.read(0xFF55)), 0xFF);
     CHECK_EQ(gb.hdma_source(), 0xC100 + 640);
-    CHECK_EQ(gb.hdma_dest(), 0x9000 + 640);
     for (int i = 0; i < 640; ++i) {
         CHECK_EQ(int(gb.ppu().read_vram_bank(0, uint16_t(0x1000 + i))),
                  (0x40 + i) & 0xFF);

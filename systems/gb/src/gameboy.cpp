@@ -776,10 +776,17 @@ void GameBoy::cpu_stop() {
     if (old_fs) apu_.clock_frame_sequencer();
     fs_prev_ = 0;
     if (cgb_ && (key1_prepare_ & 1)) {
-        // CGB speed switch: the CPU stops for 2050 M-cycles (8200 normal
-        // T-cycles) before the speed changes; timer and divider stay frozen.
+        // CGB speed switch: the speed changes at STOP and the CPU pauses for
+        // 32770 M-cycles of the NEW speed (normal->double: 65540 base dots,
+        // double->normal: 131080 base dots; Nintendo manual ~16 ms / ~32 ms,
+        // SameBoy 0x20008 CPU T-cycles). Timer and divider stay frozen.
         stop_switching_ = true;
-        cpu_.begin_stop_wait(2050);
+        double_speed_ = !double_speed_;
+        serial_.set_double_speed(double_speed_);
+        key1_prepare_ = 0;
+        const int new_fs_bit = double_speed_ ? 13 : 12;
+        fs_prev_ = uint8_t((timer_.system_counter() >> new_fs_bit) & 1);
+        cpu_.begin_stop_wait(kSpeedSwitchPauseMCycles);
     } else {
         // DMG/protected STOP: low-power halt until a joypad falling edge.
         stop_switching_ = false;
@@ -791,9 +798,8 @@ void GameBoy::cpu_stop_wait_done() {
     if (!stop_switching_) return;
     stop_switching_ = false;
     if (cgb_) {
-        double_speed_ = !double_speed_;
-        serial_.set_double_speed(double_speed_);
-        key1_prepare_ = 0;
+        // The speed already flipped at STOP; the pause ends here and the CPU
+        // resumes in the new speed. Timer/DIV are still 0 (frozen).
         const int fs_bit = double_speed_ ? 13 : 12;
         fs_prev_ = uint8_t((timer_.system_counter() >> fs_bit) & 1);
     }

@@ -42,7 +42,7 @@ uint32_t pixel(const GameBoy& gb, int x, int y) {
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 // Original 256-byte test SGB boot ROM (no Nintendo code): bit-bangs the six
@@ -1065,22 +1065,24 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     CHECK(gb.stop_waiting());
     CHECK(gb.stop_switching());
     CHECK(!gb.stop_halted());
-    CHECK(!gb.double_speed());
-    for (int i = 0; i < 2049; ++i) {
+    // The speed flips at STOP; the pause is 32770 M-cycles counted at the new
+    // speed (normal->double: 32770 * 2 = 65540 base dots, ~16 ms).
+    CHECK(gb.double_speed());
+    CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);  // new speed, prepare cleared
+    for (int i = 0; i < 32769; ++i) {
         CHECK_EQ(gb.step_instruction(), 4);
     }
     CHECK_EQ(gb.cpu().pc, pc_before);
     CHECK_EQ(gb.instruction_count(), ic_before);
     CHECK_EQ(gb.timer().system_counter(), 0);  // timer frozen during wait
-    CHECK(!gb.double_speed());
+    CHECK(gb.double_speed());
     CHECK(gb.stop_waiting());
-    CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0x01);
-    // 2049 M-cycles at normal speed: 8196 base dots (17*456 + 444).
-    CHECK_EQ(gb.ppu().line(), 17);
-    CHECK_EQ(gb.ppu().dot(), 444);
+    // 32769 M-cycles at double speed: 65538 base dots (143*456 + 330).
+    CHECK_EQ(gb.ppu().line(), 143);
+    CHECK_EQ(gb.ppu().dot(), 330);
     CHECK_EQ(gb.step_instruction(), 4);
-    // The 2050th wait M-cycle still runs at normal speed: 8200 dots total.
-    CHECK_EQ(gb.ppu().dot(), 448);
+    // The 32770th wait M-cycle ends at 65540 dots total.
+    CHECK_EQ(gb.ppu().dot(), 332);
     CHECK(!gb.stop_waiting());
     CHECK(!gb.stop_switching());
     CHECK(gb.double_speed());
@@ -1104,14 +1106,16 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     for (int i = 0; i < 100; ++i) wait_gb.step_instruction();
     CHECK_MSG(wait_gb.load_state(wait_state, &error), error);
     CHECK(wait_gb.stop_waiting());
-    CHECK(!wait_gb.double_speed());
+    CHECK(wait_gb.stop_switching());
+    CHECK(wait_gb.double_speed());  // new speed was already active at STOP
     int remaining = 0;
-    while (wait_gb.stop_waiting() && remaining < 5000) {
+    while (wait_gb.stop_waiting() && remaining < 40000) {
         wait_gb.step_instruction();
         ++remaining;
     }
-    CHECK_EQ(remaining, 1550);
+    CHECK_EQ(remaining, 32270);  // 32770 - 500
     CHECK(wait_gb.double_speed());
+    CHECK(!wait_gb.stop_switching());
 
     // CGB STOP without KEY1 prepare: low-power halt until a joypad edge.
     GameBoy halt_gb;

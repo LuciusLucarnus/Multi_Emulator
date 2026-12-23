@@ -38,7 +38,7 @@ void run_until_serial(GameBoy& gb, size_t count, int max_frames = 60) {
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 int ppu_pos(const GameBoy& gb) {
@@ -785,22 +785,26 @@ GB_TEST(system_double_speed_timer_rates_and_switch_back) {
     CHECK_EQ(int(dual.read(0xFF05)), 2);
     CHECK_EQ(int(dual.read(0xFF04)), 8);
 
-    // Speed switch back: 2050 wait M-cycles at double speed advance the PPU
-    // by 2050 * 2 = 4100 base dots (8200 in normal speed).
+    // Speed switch back: the speed flips at STOP and the pause is 32770
+    // M-cycles at the new (normal) speed = 131080 base dots (~32 ms).
     const int before_back = ppu_pos(dual);
     dual.write(0xFF4D, 0x01);
     dual.cpu_stop();
     CHECK_EQ(int(dual.timer().system_counter()), 0);
-    for (int i = 0; i < 2049; ++i) CHECK_EQ(dual.step_instruction(), 4);
+    CHECK(!dual.double_speed());  // flipped at STOP
+    CHECK_EQ(int(dual.read(0xFF4D) & 0x81), 0x00);
+    for (int i = 0; i < 32769; ++i) CHECK_EQ(dual.step_instruction(), 4);
     CHECK_EQ(int(dual.timer().system_counter()), 0);
-    CHECK(dual.double_speed());
-    dual.step_instruction();  // 2050th wait M-cycle, still at double speed
-    CHECK(!dual.stop_waiting());
     CHECK(!dual.double_speed());
-    CHECK_EQ(ppu_pos(dual) - before_back, 4100);
+    CHECK(dual.stop_waiting());
+    dual.step_instruction();  // 32770th wait M-cycle, normal speed
+    CHECK(!dual.stop_waiting());
+    CHECK(!dual.stop_switching());
+    CHECK(!dual.double_speed());
+    CHECK_EQ((ppu_pos(dual) - before_back + 70224) % 70224, (32770 * 4) % 70224);
     CHECK_EQ(int(dual.timer().system_counter()), 0);
     CHECK_EQ(int(dual.read(0xFF4D) & 0x81), 0x00);
-    dual.step_instruction();  // CPU runs again
+    dual.step_instruction();  // CPU runs again at normal speed
 }
 
 // ---------------------------------------------------------------------------

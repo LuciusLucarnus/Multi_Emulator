@@ -62,7 +62,7 @@ std::vector<uint8_t> idle_cgb_rom() {
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 void run_until_serial(GameBoy& gb, size_t count, int max_frames = 30) {

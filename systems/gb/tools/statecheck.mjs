@@ -153,9 +153,17 @@ export function listStateRomEntries(folder) {
 }
 
 let corePromise = null;
+let fixedTimeCallback = null;
 function getCore() {
   if (!corePromise) corePromise = createGbCore();
   return corePromise;
+}
+
+// Freeze the host clock so time-based cartridges (TAMA5/HuC3 RTC) serialize
+// identically when the saved state is loaded into a fresh core later.
+function installFixedTimeSource(wasm, core) {
+  if (!fixedTimeCallback) fixedTimeCallback = wasm.addFunction(() => 0x60000000, 'ii');
+  wasm._gb_set_time_source(core, 0, fixedTimeCallback);
 }
 
 function loadRomIntoCore(wasm, bytes) {
@@ -176,6 +184,7 @@ function loadRomIntoCore(wasm, bytes) {
     throw error;
   }
   if (buffer) wasm._free(buffer);
+  installFixedTimeSource(wasm, core);
   return core;
 }
 

@@ -42,10 +42,10 @@ void run_until_serial(GameBoy& gb, size_t count, int max_frames = 30) {
     }
 }
 
-// Runs the CPU through the CGB STOP speed-switch wait time (2050 M-cycles).
+// Runs the CPU through the CGB STOP speed-switch wait time (32770 M-cycles).
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 uint32_t pixel(const GameBoy& gb, int x, int y) {
@@ -292,38 +292,52 @@ GB_TEST(system_cgb_basic_rom) {
     CHECK_EQ(pixel(gb, 16, 0), 0xFFFF0000u);
     CHECK_EQ(pixel(gb, 159, 143), 0xFFFF0000u);
 
-    // Double speed switch via KEY1 (FF4D) + STOP: the CPU waits 2050
-    // M-cycles before the speed flips and DIV is reset.
+    // Double speed switch via KEY1 (FF4D) + STOP: the speed flips at STOP,
+    // the CPU waits 32770 M-cycles at the new speed (65540 base dots) and
+    // DIV is reset.
     gb.write(0xFF4D, 0x01);
     CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0x01);
     gb.cpu_stop();
     CHECK(gb.stop_waiting());
-    CHECK(!gb.double_speed());
-    CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0x01);
+    CHECK(gb.double_speed());
+    CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);  // new speed, prepare cleared
     finish_stop_wait(gb);
     CHECK(!gb.stop_waiting());
     CHECK(gb.double_speed());
-    CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);  // speed bit set, prepare cleared
-    // The 2050 wait M-cycles already advanced the PPU (8200 dots) before
-    // run_frame() starts, so the rest of the frame is shorter than a full
-    // 140448 T-cycles.
+    CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);
+    // The 65540 wait dots cover 143 lines + 332 dots (nearly one full frame),
+    // so the rest of the frame before the next VBlank boundary is short.
+    auto dots_to_vblank = [](const GameBoy& m) {
+        const int line = int(m.ppu().line());
+        const int dot = int(m.ppu().dot());
+        if (line >= 144) return (154 - line) * 456 - dot + 144 * 456;
+        return (144 - line) * 456 - dot;
+    };
+    const int double_dots = dots_to_vblank(gb);
+    CHECK(double_dots > 0 && double_dots < 70224);
     const int double_cycles = gb.run_frame();
-    CHECK(double_cycles > 120000);
-    CHECK(double_cycles < 130000);
+    CHECK(double_cycles >= double_dots * 2);
+    CHECK(double_cycles < double_dots * 2 + 64);
     // A STOP without a KEY1 prepare enters the low-power halt instead of
     // switching speed.
     gb.cpu_stop();
     CHECK(gb.stop_halted());
     CHECK(gb.double_speed());
-    // Switch back
+    // Switch back: speed flips to normal at STOP, pause 32770 * 4 = 131080 dots.
     gb.write(0xFF4D, 0x01);
     gb.cpu_stop();
     CHECK(gb.stop_waiting());
-    finish_stop_wait(gb);
     CHECK(!gb.double_speed());
     CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x00);
+    finish_stop_wait(gb);
+    CHECK(!gb.stop_waiting());
+    CHECK(!gb.double_speed());
+    CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x00);
+    const int normal_dots = dots_to_vblank(gb);
+    CHECK(normal_dots > 0 && normal_dots < 70224);
     const int normal_cycles = gb.run_frame();
-    CHECK(normal_cycles > 60000 && normal_cycles <= 70224 + 40);
+    CHECK(normal_cycles >= normal_dots);
+    CHECK(normal_cycles < normal_dots + 32);
 
     // DMA: GDMA copies source bytes into VRAM (bank selected by VBK)
     gb.ppu().write_reg(0x40, 0x00);  // LCD off
@@ -596,6 +610,7 @@ GB_TEST(system_double_speed_timing) {
     probe.write(0xFF04, 0x42);  // keep it at 0; the wait must freeze it
     probe.cpu_stop();
     CHECK(probe.stop_waiting());
+    CHECK(probe.double_speed());
     CHECK_EQ(probe.timer().system_counter(), 0);  // frozen during the wait
     finish_stop_wait(probe);
     CHECK(probe.double_speed());
@@ -603,9 +618,10 @@ GB_TEST(system_double_speed_timing) {
     CHECK_EQ(int(probe.read(0xFF04)), 0);
     const uint16_t t1 = probe.timer().system_counter();
     for (int i = 0; i < 10; ++i) probe.tick();
-    // The PPU kept running during the 2050 wait M-cycles (8200 dots at normal
-    // speed), then the 10 double-speed ticks add 20 dots: (40+8200+20) % 456.
-    CHECK_EQ(probe.ppu().dot(), 52);
+    // The PPU kept running during the 32770 double-speed wait M-cycles
+    // (65540 dots), then the 10 double-speed ticks add 20 dots:
+    // (40 + 65540 + 20) % 456 = 392.
+    CHECK_EQ(probe.ppu().dot(), 392);
     CHECK_EQ(int(uint16_t(probe.timer().system_counter() - t1)), 40);
 
     // Full frames on a tight "JR -2" loop: CPU cycles and instruction count

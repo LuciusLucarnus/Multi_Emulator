@@ -56,7 +56,7 @@ void power_ap(APU& apu) {
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 }  // namespace
@@ -296,7 +296,7 @@ GB_TEST(round18_apu_wave_ram_and_dac_inactive) {
     dmg.write(0x1E, 0x80 | 0x07);  // 4 T-cycles per sample
     CHECK_EQ(int(dmg.read(0x30)), 0xFF);  // outside the fetch window
     dmg.write(0x35, 0xEE);  // ignored while closed
-    dmg.tick(4);  // fetch happened at the last base cycle
+    dmg.tick(10);  // first fetch: 4-cycle sample period + 6-cycle trigger delay
     CHECK_EQ(int(dmg.wave_position()), 1);
     CHECK(dmg.wave_access_window());
     CHECK_EQ(int(dmg.read(0x30)), 0x10);

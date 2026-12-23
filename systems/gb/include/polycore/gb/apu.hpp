@@ -18,6 +18,11 @@ public:
     static constexpr int kSampleRate = 44100;
     static constexpr int kBaseClock = 4194304;
     static constexpr int kDacFadeCycles = 1024;  // DAC-off ramp to analog 0
+    // CH3 trigger delay: the first fetch happens one sample period + 6 base
+    // clocks after the trigger (SameBoy sample_countdown +3 at 2 MHz, SameSuite
+    // channel_3_delay.asm: sample length + 3 ticks). Pan Docs only states that
+    // the old sample buffer keeps playing until the next read.
+    static constexpr int kWaveTriggerDelay = 6;
 
     explicit APU(IrqSink* irq = nullptr);
 

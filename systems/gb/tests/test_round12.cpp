@@ -33,7 +33,7 @@ std::string serial_string(const GameBoy& gb) {
 
 void finish_stop_wait(GameBoy& gb) {
     int guard = 0;
-    while (gb.stop_waiting() && guard++ < 5000) gb.step_instruction();
+    while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
 }
 
 struct AudioStats {
@@ -518,7 +518,7 @@ GB_TEST(round12_apu_wave_timing_and_ram_access) {
     dmg.write(0x1E, 0x80 | 0x06);  // trigger, freq 0x600 -> 1024 T/sample
     CHECK_EQ(dmg.wave_position(), 0);
     CHECK_EQ(dmg.wave_sample(), 0);  // buffer not reloaded on trigger
-    dmg.tick(1023);
+    dmg.tick(1029);  // sample period 1024 + 6 cycle trigger delay
     CHECK_EQ(dmg.wave_position(), 0);
     // New frequency written while running: current fetch still uses the
     // already running timer; its reload uses the new frequency 0x700 (512 T).
@@ -579,7 +579,8 @@ GB_TEST(round12_apu_wave_timing_and_ram_access) {
     corrupt.write(0x1C, 0x20);
     corrupt.write(0x1D, 0xFE);
     corrupt.write(0x1E, 0x80 | 0x07);  // freq 0x7FE -> 4 T per fetch
-    corrupt.tick(4 * 9);               // pos 9 (byte 4)
+    corrupt.tick(42);                  // first fetch at 10, then every 4: pos 9
+    CHECK_EQ(corrupt.wave_position(), 9);
     corrupt.tick(2);                   // about to fetch
     corrupt.write(0x1E, 0x80 | 0x07);  // retrigger -> aligned group 4..7
     corrupt.write(0x1A, 0x00);
