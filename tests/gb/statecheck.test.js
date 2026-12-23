@@ -75,7 +75,7 @@ test('GB statecheck: constants, checksum helpers and report format', () => {
     {
       file: 'a.gb',
       result: 'OK',
-      stateChecksum: '12345678',
+      stateChecksum: '12345748',
       continuedChecksum: '9ABCDEF0',
       errors: [],
     },
@@ -89,7 +89,7 @@ test('GB statecheck: constants, checksum helpers and report format', () => {
   ];
   const report = formatStateCheckReport(results);
   assert.match(report, /File\s*\|\s*Result\s*\|\s*State checksum\s*\|\s*After \+1 frame\s*\|\s*Errors/);
-  assert.match(report, /a\.gb\s*\|\s*OK\s*\|\s*12345678\s*\|\s*9ABCDEF0\s*\|\s*-/);
+  assert.match(report, /a\.gb\s*\|\s*OK\s*\|\s*12345748\s*\|\s*9ABCDEF0\s*\|\s*-/);
   assert.match(report, /sub\/b\.gbc\s*\|\s*FAIL\s*\|\s*00000001\s*\|\s*-\s*\|\s*restored state differs; second error/);
   assert.match(report, /Summary: 2 ROM\(s\): 1 OK, 1 FAIL/);
   assert.deepEqual(summarizeStateCheck(results), { total: 2, ok: 1, fail: 1 });
@@ -118,11 +118,11 @@ test('GB statecheck: one ROM saves, reloads byte-identically and stays in sync f
   assert.match(bad.errors[0], /ENOENT|no such file/i);
 });
 
-test('GB statecheck: folder run covers all 67 ROMs and lists entries recursively', async () => {
+test('GB statecheck: folder run covers all 74 ROMs and lists entries recursively', async () => {
   const entries = listStateRomEntries(ROM_DIR);
   const diskFiles = readdirSync(ROM_DIR).filter((name) => /\.(gb|gbc)$/i.test(name));
-  assert.equal(entries.length, 67);
-  assert.equal(diskFiles.length, 67);
+  assert.equal(entries.length, 74);
+  assert.equal(diskFiles.length, 74);
   assert.throws(() => listStateRomEntries(join(ROM_DIR, 'missing')), StateCheckUsageError);
 
   const dir = makeTempDir();

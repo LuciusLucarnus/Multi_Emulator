@@ -79,6 +79,7 @@ const MAPPER_BY_ID = new Map([
   [10, 'TAMA5'],
   [11, 'Camera'],
   [12, 'MBC6'],
+  [13, 'MBC30'],
 ]);
 
 function normalizedFrames(value) {

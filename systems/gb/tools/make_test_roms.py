@@ -5525,6 +5525,481 @@ def make_cgb_round21_test():
                      ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x900)
 
 
+def make_mbc30_test():
+    """MBC30 (MBC3 header, 4 MiB ROM, 128 KiB RAM declaration): 8-bit ROM bank
+    register (256 banks), 8 addressable RAM banks and RTC selector access."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    def expect_bank(bank):
+        a.ld_a_n(bank); a.ld_nn_a(0x2000)
+        mapped = 1 if bank == 0 else bank
+        a.ld_a_nn(0x5000); a.cp_n(mapped & 0xFF); a.jp_nz("fail")
+        a.ld_a_nn(0x5001); a.cp_n((mapped >> 8) & 0xFF); a.jp_nz("fail")
+
+    # Bank 0 is fixed in the low window; the high window maps 0 -> 1.
+    a.ld_a_nn(0x1000); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0x1001); a.cp_n(0x00); a.jp_nz("fail")
+    for bank in (0, 1, 2, 0x40, 0x7F, 0x80, 0xC3, 0xFF):
+        expect_bank(bank)
+
+    # 8 RAM banks (64 KiB addressable out of a 128 KiB chip).
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    for bank in range(8):
+        a.ld_a_n(bank); a.ld_nn_a(0x4000)
+        a.ld_a_n(0x10 + bank); a.ld_nn_a(0xA000)
+    for bank in range(8):
+        a.ld_a_n(bank); a.ld_nn_a(0x4000)
+        a.ld_a_nn(0xA000); a.cp_n(0x10 + bank); a.jp_nz("fail")
+
+    # RTC selector 0x08-0x0C behaves like MBC3 (seconds register at 0x08).
+    a.ld_a_n(0x08); a.ld_nn_a(0x4000)
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.and_n(0x3F); a.cp_n(0); a.jp_nz("fail")
+    # RAM banks 8+ are not RAM: selector 0x0F reads 0xFF.
+    a.ld_a_n(0x0F); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA000); a.cp_n(0xFF); a.jp_nz("fail")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MB30OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MB30NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    banks = [0, 1, 2, 0x40, 0x7F, 0x80, 0xC3, 0xFF]
+    markers = {bank: (0x1000, bank & 0xFF) for bank in banks}
+    rom = bytearray(build_rom(4 * 1024 * 1024, title="POLYCORE MBC30", cart_type=0x10,
+                              rom_size_code=0x07, ram_size_code=0x04, cgb_flag=0x00,
+                              code=code, code_limit=0x700, markers=markers))
+    for bank in banks:
+        rom[bank * 0x4000 + 0x1001] = (bank >> 8) & 0xFF
+    rom[0x14E] = 0
+    rom[0x14F] = 0
+    total = (sum(rom) + 0x14E + 0x14F) & 0xFFFF
+    rom[0x14E] = (total >> 8) & 0xFF
+    rom[0x14F] = total & 0xFF
+    return bytes(rom)
+
+
+def make_camera_round22_test():
+    """Game Boy Camera round 22: 4x4 threshold matrix, EXEC pause/resume,
+    sensor parameter latching and inverted capture output."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    # Select camera register window.
+    a.ld_a_n(0x10); a.ld_nn_a(0x4000)
+    # Fill the 16 matrix cells with thresholds 0x40 / 0x80 / 0xC0.
+    a.ld_hl_nn(0xA006)
+    a.ld_b_n(16)
+    a.label("matrix")
+    a.ld_a_n(0x40); a.ld_hl_inc_a()
+    a.ld_a_n(0x80); a.ld_hl_inc_a()
+    a.ld_a_n(0xC0); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("matrix")
+    # N=1, exposure 0, zero point 0x5A.
+    a.ld_a_n(0x80); a.ld_nn_a(0xA001)
+    a.xor_a(); a.ld_nn_a(0xA002); a.ld_nn_a(0xA003)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xA005)
+    # EXEC/trigger (bit 0 = 1, P/M = 01).
+    a.ld_a_n(0x03); a.ld_nn_a(0xA000)
+    # Let the sensor shift register advance, then pause (bits 2:1 kept).
+    a.ld_bc_nn(0x0400)
+    a.label("d1")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("d1")
+    a.ld_a_n(0x02); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.jp_nz("fail")
+    # Resume and wait for completion.
+    a.ld_a_n(0x03); a.ld_nn_a(0xA000)
+    a.label("poll1")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.jr_nz("poll1")
+    # Check RAM bank 0 tiles: level0 -> colour 3, level1 -> 2, level2 -> 1,
+    # level3 -> 0 (row-major bands of the default mock image).
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA100); a.ld_nn_a(0xC000)
+    a.ld_a_nn(0xA100); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0xA101); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0xA120); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0xA121); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0xA140); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0xA141); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0xA160); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0xA161); a.cp_n(0x00); a.jp_nz("fail")
+    # Second capture with the invert bit (A004 bit 3).
+    a.ld_a_n(0x10); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x08); a.ld_nn_a(0xA004)
+    a.ld_a_n(0x03); a.ld_nn_a(0xA000)
+    a.label("poll2")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.jr_nz("poll2")
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_nn(0xA100); a.ld_nn_a(0xC001)
+    a.ld_a_nn(0xA100); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0xA101); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0xA120); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0xA121); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "CAM22OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "CAM22NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(1024 * 1024, title="POLYCORE CAM22", cart_type=0xFC, rom_size_code=0x05,
+                     ram_size_code=0x04, cgb_flag=0x00, code=code, code_limit=0x800)
+
+
+def make_tilt_test():
+    """MBC7 tilt sensor round 22: two latch rounds; the host tilts the axes
+    between them (Start button releases the second round) and the ROM dumps
+    both raw axis pairs to C000..C007."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(0x40); a.ld_nn_a(0x4000)
+
+    def latch_and_dump(base):
+        a.ld_a_n(0x55); a.ld_nn_a(0xA000)
+        a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+        for off, addr in enumerate((0xA020, 0xA030, 0xA040, 0xA050)):
+            a.ld_a_nn(addr); a.ld_nn_a(base + off)
+
+    latch_and_dump(0xC000)
+    for ch in "TILT1":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.ld_a_n(0x10); a.ldh_to(0x00)  # select action buttons
+    a.label("wait_start")
+    a.ldh_from(0x00); a.and_n(0x08); a.jr_nz("wait_start")
+    latch_and_dump(0xC004)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "TILT22OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "TILT22NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(262144, title="POLYCORE TILT22", cart_type=0x22, rom_size_code=0x03,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x780)
+
+
+def make_huc3_round22_test():
+    """HuC3 round 22: RTC command 2 status handshake and a two-core IR
+    handshake over the HuC3 IR mode (Start selects the master role)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def mode(v):
+        a.ld_a_n(v); a.ld_nn_a(0x0000)
+
+    def mailbox(v):
+        mode(0x0B)
+        a.ld_a_n(v); a.ld_nn_a(0xA000)
+
+    def execute():
+        mode(0x0D)
+        a.ld_a_n(0xFE); a.ld_nn_a(0xA000)
+
+    def read_result_expect(nibble):
+        mode(0x0C)
+        a.ld_a_nn(0xA000); a.and_n(0x0F); a.cp_n(nibble); a.jp_nz("fail")
+
+    # Semaphore ready, command 2 status handshake toggles 0 -> 1 -> 1.
+    mode(0x0D)
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(1); a.jp_nz("fail")
+    mailbox(0x62); read_result_expect(0)
+    execute(); read_result_expect(1)
+    execute(); read_result_expect(1)
+
+    # IR mode and role selection via Start (pressed on the master core).
+    mode(0x0E)
+    a.ld_a_n(0x10); a.ldh_to(0x00)
+    a.ldh_from(0x00); a.and_n(0x08); a.jr_z("master")
+    # Slave: wait for the master LED, turn on our LED, wait for master off.
+    a.label("sl_wait_light")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(1); a.jr_nz("sl_wait_light")
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.label("sl_wait_dark")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0); a.jr_nz("sl_wait_dark")
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.jp("ok")
+    a.label("master")
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.label("ma_wait_light")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(1); a.jr_nz("ma_wait_light")
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.label("ma_wait_dark")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0); a.jr_nz("ma_wait_dark")
+    a.label("ok")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "HUC22OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "HUC22NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(4)}
+    return build_rom(65536, title="POLYCORE HUC22", cart_type=0xFE, rom_size_code=0x01,
+                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x780,
+                     markers=markers)
+
+
+def make_tama5_round22_test():
+    """TAMA5 round 22: MCU commands 0x44-0x47, timer stop/start (0x40/0x41)
+    with host time held/advanced between serial markers, and alarm enable."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def port(reg, val):
+        a.ld_a_n(reg); a.ld_nn_a(0xA001)
+        a.ld_a_n(val); a.ld_nn_a(0xA000)
+
+    def select(reg):
+        a.ld_a_n(reg); a.ld_nn_a(0xA001)
+
+    def read_data(expect):
+        a.ld_a_nn(0xA000); a.and_n(0x0F); a.cp_n(expect); a.jp_nz("fail")
+
+    def rtc_read(idx, op=1):
+        port(4, idx)
+        port(7, op)
+        select(0x0C)
+
+    def rtc_expect(idx, val):
+        rtc_read(idx, 1)
+        read_data(val)
+
+    # Set minutes = 25 and hours = 12 with atomic MCU writes.
+    port(4, 5); port(5, 2); port(6, 0x04); port(7, 0x44)
+    port(4, 2); port(5, 1); port(6, 0x04); port(7, 0x45)
+    # Get minutes / hours BCD through MCU 0x46 / 0x47.
+    port(6, 0x04); port(7, 0x46); select(0x0C); read_data(5); select(0x0D); read_data(2)
+    port(6, 0x04); port(7, 0x47); select(0x0C); read_data(2); select(0x0D); read_data(1)
+    # Transparent RTC reads: 12:25.
+    port(6, 0x08)
+    rtc_expect(2, 5); rtc_expect(3, 2)
+    rtc_expect(4, 2); rtc_expect(5, 1)
+    # Stop the timer (MCU 0x40) and announce it.
+    port(6, 0x04); port(7, 0x40)
+    for ch in "STOP":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    # Wait for Start: the host advances its clock while the timer is stopped.
+    a.ld_a_n(0x10); a.ldh_to(0x00)
+    a.label("wait_start")
+    a.ldh_from(0x00); a.and_n(0x08); a.jr_nz("wait_start")
+    port(6, 0x08)
+    rtc_expect(2, 5); rtc_expect(3, 2)  # frozen at 12:25
+    # Start the timer again (MCU 0x41) and announce it.
+    port(6, 0x04); port(7, 0x41)
+    for ch in "GO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    # Host advances 180 s: poll until minutes read 28.
+    a.label("poll_min")
+    port(6, 0x08)
+    rtc_read(2, 1)
+    a.ld_a_nn(0xA000); a.and_n(0x0F); a.cp_n(8); a.jr_nz("poll_min")
+    rtc_read(3, 1)
+    read_data(2)
+    # Enable the alarm output (MCU 0x51, high nibble 5 on port 6).
+    port(6, 0x05); port(7, 0x01)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "TAMA22OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "TAMA22NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(4)}
+    return build_rom(65536, title="POLYCORE TAMA22", cart_type=0xFD, rom_size_code=0x01,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x780,
+                     markers=markers)
+
+
+def make_ir_timing_test():
+    """CGB IR round 22: long and short LED pulses over two coupled cores;
+    the slave observes light, sustained-light fade, then a fresh short pulse
+    and dark. Start selects the master role."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.ld_a_n(0xC0); a.ldh_to(0x56)
+    a.ld_b_n(64)
+    a.label("settle")
+    a.dec_b(); a.jr_nz("settle")
+    a.ld_a_n(0x10); a.ldh_to(0x00)
+    a.ldh_from(0x00); a.and_n(0x08); a.jr_z("master")
+    # Slave: wait light, wait until the receiver fades (bit 1 returns), wait
+    # for the second pulse and then for dark.
+    a.label("wait_light1")
+    a.ldh_from(0x56); a.and_n(0x02); a.jr_nz("wait_light1")
+    a.label("wait_fade")
+    a.ldh_from(0x56); a.and_n(0x02); a.jr_z("wait_fade")
+    a.label("wait_light2")
+    a.ldh_from(0x56); a.and_n(0x02); a.jr_nz("wait_light2")
+    a.label("wait_dark2")
+    a.ldh_from(0x56); a.and_n(0x02); a.jr_z("wait_dark2")
+    a.jp("ok")
+    a.label("master")
+    # Long pulse (> 3 ms: ~21500 base clocks) so the peer fades.
+    a.ld_a_n(0xC1); a.ldh_to(0x56)
+    a.ld_bc_nn(0x0300)
+    a.label("hold")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("hold")
+    a.ld_a_n(0xC0); a.ldh_to(0x56)
+    a.ld_b_n(64)
+    a.label("gap")
+    a.dec_b(); a.jr_nz("gap")
+    # Short pulse resets the fade and is visible again.
+    a.ld_a_n(0xC1); a.ldh_to(0x56)
+    a.ld_b_n(128)
+    a.label("pulse")
+    a.dec_b(); a.jr_nz("pulse")
+    a.ld_a_n(0xC0); a.ldh_to(0x56)
+    a.label("ok")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "IR22OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "IR22NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE IR22", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0xC0, code=code, code_limit=0x700)
+
+
+def make_sgb_round22_test():
+    """DMG SGB-flag ROM for round 22: ICON_EN bits, ATTR_BLK inside+outside
+    without middle, OBJ CHR_TRN halves, PCT_TRN border and MASK_EN."""
+    def packet(cmd, payload):
+        return sgb_packet_bytes(cmd, bytes(payload))
+
+    commands = [
+        packet(0x0E, [3]),                          # ICON_EN: palettes + controller
+        packet(0x04, [1, 0x05, 0x21, 4, 4, 8, 8]),  # ATTR_BLK inside+outside, no middle
+        packet(0x13, [2]),                          # OBJ CHR_TRN half 0
+        packet(0x13, [3]),                          # OBJ CHR_TRN half 1
+        packet(0x14, []),                           # PCT_TRN
+        packet(0x17, [1]),                          # MASK_EN freeze
+    ]
+    table = sgb_table(commands)
+    DATA = 0x400
+
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    # Fill VRAM 0x8000-0x8FFF with 0x5A and set byte 0 to 0x33.
+    a.ld_hl_nn(0x8000); a.ld_bc_nn(0x1000)
+    a.label("fill")
+    a.ld_a_n(0x5A); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("fill")
+    a.ld_a_n(0x33); a.ld_nn_a(0x8000)
+    a.ld_hl_nn(DATA)
+    a.label("cmd_next")
+    a.ld_a_hl(); a.or_a(); a.jr_z("cmds_done")
+    a.call("sgb_send")
+    a.jr("cmd_next")
+    a.label("cmds_done")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "SGB22OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "SGB22NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # Sends all packets of one command; HL points at [total_bytes][data...].
+    a.label("sgb_send")
+    a.ld_a_hl(); a.inc_hl(); a.ld_nn_a(0xC0FE)
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.label("sgb_packet")
+    a.ld_d_n(16)
+    a.label("sgb_byte")
+    a.ld_a_hl(); a.inc_hl(); a.ld_e_a()
+    a.ld_b_n(8)
+    a.label("sgb_bit")
+    a.ld_a_e(); a.and_n(1); a.jr_z("sgb_zero")
+    a.ld_a_n(0x10); a.jr("sgb_sel")
+    a.label("sgb_zero")
+    a.ld_a_n(0x20)
+    a.label("sgb_sel")
+    a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.srl_e(); a.dec_b(); a.jr_nz("sgb_bit")
+    a.dec_d(); a.jr_nz("sgb_byte")
+    a.ld_a_n(0x20); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.ld_a_nn(0xC0FE); a.sub_n(16); a.ld_nn_a(0xC0FE); a.ret_z()
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.jr("sgb_packet")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE SGB22", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, sgb_flag=0x03,
+                     code_limit=DATA, blobs={DATA: table})
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
@@ -5596,6 +6071,13 @@ def main():
         "apu_round21_test.gb": make_apu_round21_test(),
         "ppu_round21_test.gb": make_ppu_round21_test(),
         "cgb_round21_test.gb": make_cgb_round21_test(),
+        "mbc30_test.gb": make_mbc30_test(),
+        "camera_round22_test.gb": make_camera_round22_test(),
+        "tilt_test.gb": make_tilt_test(),
+        "huc3_round22_test.gb": make_huc3_round22_test(),
+        "tama5_round22_test.gb": make_tama5_round22_test(),
+        "ir_timing_test.gb": make_ir_timing_test(),
+        "sgb_round22_test.gb": make_sgb_round22_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

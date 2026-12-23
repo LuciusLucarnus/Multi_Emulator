@@ -40,6 +40,7 @@ void GameBoy::reset() {
     sgb_.reset();
     sgb_.set_vram_source(ppu_.vram_data());
     std::memset(sgb_display_, 0, sizeof(sgb_display_));
+    reset_round22_state();
     rp_ = 0;
     ir_in_light_ = (ir_peer_ && (ir_peer_->rp_ & 1) != 0);
 
@@ -170,8 +171,12 @@ bool GameBoy::set_sgb(bool enabled, std::string* error) {
 bool GameBoy::connect_infrared(GameBoy& other) {
     if (this == &other) return false;
     if (!is_cgb() || !other.is_cgb()) return false;
+    disconnect_infrared();
+    other.disconnect_infrared();
     ir_peer_ = &other;
     other.ir_peer_ = this;
+    ir_inflight_count_ = 0;
+    other.ir_inflight_count_ = 0;
     ir_in_light_ = (other.rp_ & 1) != 0;
     other.ir_in_light_ = (rp_ & 1) != 0;
     return true;
@@ -182,10 +187,91 @@ void GameBoy::disconnect_infrared() {
         if (ir_peer_->ir_peer_ == this) {
             ir_peer_->ir_peer_ = nullptr;
             ir_peer_->ir_in_light_ = false;
+            ir_peer_->ir_inflight_count_ = 0;
+            ir_peer_->ir_enable_wait_ = 0;
+            ir_peer_->ir_light_run_ = 0;
+            ir_peer_->ir_faded_ = false;
         }
         ir_peer_ = nullptr;
     }
     ir_in_light_ = false;
+    ir_inflight_count_ = 0;
+    ir_enable_wait_ = 0;
+    ir_light_run_ = 0;
+    ir_faded_ = false;
+}
+
+bool GameBoy::connect_huc3_ir(GameBoy& other) {
+    if (this == &other || !cart_.loaded() || !other.cart_.loaded()) return false;
+    if (cart_.mapper() != Mapper::HuC3 || other.cart_.mapper() != Mapper::HuC3) return false;
+    disconnect_huc3_ir();
+    other.disconnect_huc3_ir();
+    huc3_ir_peer_ = &other;
+    other.huc3_ir_peer_ = this;
+    cart_.set_huc3_ir_peer(&other.cart_);
+    other.cart_.set_huc3_ir_peer(&cart_);
+    return true;
+}
+
+void GameBoy::disconnect_huc3_ir() {
+    if (huc3_ir_peer_) {
+        if (huc3_ir_peer_->huc3_ir_peer_ == this) {
+            huc3_ir_peer_->huc3_ir_peer_ = nullptr;
+            huc3_ir_peer_->cart_.set_huc3_ir_peer(nullptr);
+        }
+        huc3_ir_peer_ = nullptr;
+    }
+    cart_.set_huc3_ir_peer(nullptr);
+}
+
+void GameBoy::reset_round22_state() {
+    ir_enable_wait_ = 0;
+    ir_light_run_ = 0;
+    ir_faded_ = false;
+    ir_inflight_count_ = 0;
+    for (IrEdge& e : ir_inflight_) e = IrEdge{};
+}
+
+void GameBoy::queue_infrared_edge(GameBoy& receiver, uint8_t level) {
+    IrEdge edge;
+    edge.delay = ir_delay_;
+    edge.level = level ? 1 : 0;
+    if (receiver.ir_inflight_count_ < kIrMaxEdges) {
+        receiver.ir_inflight_[receiver.ir_inflight_count_++] = edge;
+    } else {
+        // Queue full: keep the newest edge in the last slot.
+        receiver.ir_inflight_[kIrMaxEdges - 1] = edge;
+    }
+}
+
+void GameBoy::tick_infrared_dot() {
+    // Deliver queued LED edges whose delay expired (in order).
+    int i = 0;
+    while (i < ir_inflight_count_) {
+        IrEdge& e = ir_inflight_[i];
+        if (e.delay > 0) {
+            --e.delay;
+            if (e.delay > 0) {
+                ++i;
+                continue;
+            }
+        }
+        // An edge with delay N arrives exactly N base clocks after it was
+        // sent (delay 0 = on the next base clock).
+        ir_in_light_ = e.level != 0;
+        for (int j = i; j + 1 < ir_inflight_count_; ++j) {
+            ir_inflight_[j] = ir_inflight_[j + 1];
+        }
+        --ir_inflight_count_;
+        ir_inflight_[ir_inflight_count_] = IrEdge{};
+    }
+    if (ir_enable_wait_ > 0) --ir_enable_wait_;
+    if (ir_in_light_ && ir_enabled() && ir_enable_wait_ == 0) {
+        if (!ir_faded_ && ++ir_light_run_ >= uint32_t(kIrFadeCycles)) ir_faded_ = true;
+    } else if (!ir_in_light_) {
+        ir_light_run_ = 0;
+        ir_faded_ = false;
+    }
 }
 
 int GameBoy::step_instruction() {
@@ -318,7 +404,7 @@ uint8_t GameBoy::read_io(uint8_t reg) {
             if (!cgb_) return 0xFF;
             uint8_t v = uint8_t(0x3C | (rp_ & 0xC1));
             const bool readable = (rp_ & 0xC0) == 0xC0;
-            if (!(readable && ir_in_light_)) v |= 0x02;
+            if (!(readable && ir_signal_visible())) v |= 0x02;
             return v;
         }
         case 0x70:  // SVBK (CGB only)
@@ -418,9 +504,27 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
         case 0x54:  // HDMA4: dest low (low 4 bits ignored)
             if (cgb_) hdma_dest_ = uint16_t((hdma_dest_ & 0x9F00) | (value & 0xF0));
             break;
-        case 0x56:  // RP infrared (CGB only)
-            if (cgb_) rp_ = uint8_t(value & 0xC1);
+        case 0x56: {  // RP infrared (CGB only)
+            if (!cgb_) break;
+            const bool was_enabled = (rp_ & 0xC0) == 0xC0;
+            const uint8_t old_led = uint8_t(rp_ & 1);
+            rp_ = uint8_t(value & 0xC1);
+            const bool now_enabled = (rp_ & 0xC0) == 0xC0;
+            // Settle delay when enabling while a carrier is already present
+            // (re-enable under light). A first enable from reset before any
+            // light arrives stays immediately readable for old software.
+            if (now_enabled && !was_enabled && ir_in_light_) {
+                ir_enable_wait_ = uint16_t(kIrEnableDelay);
+            }
+            if (!now_enabled) {
+                ir_enable_wait_ = 0;
+                ir_light_run_ = 0;
+                ir_faded_ = false;
+            }
+            const uint8_t new_led = uint8_t(rp_ & 1);
+            if (ir_peer_ && new_led != old_led) queue_infrared_edge(*ir_peer_, new_led);
             break;
+        }
         case 0x55: {  // HDMA5
             if (!cgb_) break;
             if (hdma_active_) {
@@ -754,13 +858,17 @@ void GameBoy::tick() {
     }
     // Advance PPU and HDMA per base-clock dot so HDMA byte writes land on
     // their exact dot boundary and are visible to the pixel fetcher at once.
-    // Time-based cartridge peripherals (camera capture) advance every M-cycle.
+    // Time-based cartridge peripherals (camera capture, tilt, HuC3 IR) advance
+    // every M-cycle.
     cart_.tick();
+    const bool ir_active = cgb_ && (ir_peer_ != nullptr || ir_inflight_count_ > 0 ||
+                                    ir_enable_wait_ != 0 || ir_in_light_ || ir_faded_ ||
+                                    ir_light_run_ != 0);
     for (int d = 0; d < base_cycles; ++d) {
         ppu_.tick(1);
-        // The IR receiver latches the peer's LED at the base-clock rate,
-        // independent of the CPU speed mode.
-        if (ir_peer_) ir_in_light_ = (ir_peer_->rp_ & 1) != 0;
+        // The IR receiver runs at the base-clock rate, independent of the
+        // CPU speed mode.
+        if (ir_active) tick_infrared_dot();
         // HBlank HDMA pauses while the CPU is halted (Pan Docs).
         if (!skip_hdma && !(cpu_.halted && !hdma_gdma_)) tick_hdma_dot();
     }
@@ -882,6 +990,69 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         s.value(rumble_events);
         if (s.reading() && s.ok()) cart_.set_rumble_event_count(rumble_events);
     }
+
+    // Round 22: versioned extension block ("GB22", version 1, payload
+    // length) appended after the unchanged v5 body. Old v5 blobs end directly
+    // with the ROM trailer/checksum and are accepted without the block; the
+    // frontend's fixed v5 offsets and checksum layout keep working.
+    if (s.reading()) {
+        const size_t rem = s.remaining();
+        const size_t pos = s.position();
+        const std::vector<uint8_t>& buf = s.data();
+        if (rem >= 12 && buf.size() >= pos + 12 &&
+            std::memcmp(buf.data() + pos, "GB22", 4) == 0) {
+            uint32_t tag = 0, ver = 0, len = 0;
+            s.value(tag);
+            s.value(ver);
+            s.value(len);
+            if (!s.ok() || ver != 1 || len > s.remaining()) {
+                s.fail();
+                return;
+            }
+            std::vector<uint8_t> payload(len);
+            if (len > 0) s.raw(payload.data(), len);
+            if (!s.ok()) return;
+            StateIO ext = StateIO::reader(std::move(payload));
+            serialize_round22(ext);
+            if (!ext.ok() || ext.remaining() != 0) {
+                s.fail();
+                return;
+            }
+        }
+    } else {
+        StateIO ext;
+        serialize_round22(ext);
+        std::vector<uint8_t> payload = ext.take();
+        uint32_t tag = 0x32324247u;  // "GB22"
+        uint32_t ver = 1;
+        uint32_t len = uint32_t(payload.size());
+        s.value(tag);
+        s.value(ver);
+        s.value(len);
+        if (!payload.empty()) s.raw(payload.data(), payload.size());
+    }
+}
+
+void GameBoy::serialize_round22(StateIO& s) {
+    cart_.serialize_round22(s);
+    sgb_.serialize_round22(s);
+    s.value(ir_enable_wait_);
+    s.value(ir_light_run_);
+    s.boolean(ir_faded_);
+    uint8_t count = uint8_t(ir_inflight_count_);
+    s.value(count);
+    if (s.reading()) {
+        if (!s.ok() || count > kIrMaxEdges) {
+            s.fail();
+            return;
+        }
+        ir_inflight_count_ = count;
+    }
+    for (int i = 0; i < int(count); ++i) {
+        s.value(ir_inflight_[i].delay);
+        s.value(ir_inflight_[i].level);
+        s.value(ir_inflight_[i].reserved);
+    }
 }
 
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
@@ -963,8 +1134,13 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
         rp_ = 0;
         ir_in_light_ = false;
     }
-    // v1-v4 layouts predate the rumble transition counter.
+    // v1-v4 layouts predate the rumble transition counter and round 22 state.
     cart_.set_rumble_event_count(0);
+    ir_enable_wait_ = 0;
+    ir_light_run_ = 0;
+    ir_faded_ = false;
+    ir_inflight_count_ = 0;
+    for (IrEdge& e : ir_inflight_) e = IrEdge{};
 }
 
 std::vector<uint8_t> GameBoy::save_state() {
@@ -1070,6 +1246,12 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     auto finalize_restore = [&]() {
         stop_wake_irq_mask_ = 0;
         cart_.restore_rumble_state(rumble_before);
+        // A restored IR receiver keeps its saved raw light level; if the
+        // still-coupled peer's LED differs now, schedule one resync edge.
+        if (ir_peer_ && ir_inflight_count_ == 0) {
+            const bool peer_led = (ir_peer_->rp_ & 1) != 0;
+            if (peer_led != ir_in_light_) ir_peer_->queue_infrared_edge(*this, peer_led ? 1 : 0);
+        }
     };
 
     if (version == kStateVersion) {

@@ -149,11 +149,24 @@ test('GB round 19 WASM: rumble event counter, callback-free polling, save-state 
       assert.equal(wasm._gb_load_state(core, stateBuf, size), 1);
       assert.equal(wasm._gb_rumble_events(core), 3);
 
-      // Build the pre-round-19 v5 blob: drop the 4-byte counter at the end of
-      // the body (before the 12-byte ROM trailer) and reseal the state hash.
-      const legacy = Buffer.alloc(size - 4);
-      stateBytes.copy(legacy, 0, 0, size - 16);
-      stateBytes.copy(legacy, size - 16, size - 12, size - 4);
+      // Build the pre-round-19 v5 blob: drop the 4-byte counter and the
+      // round-22 GB22 extension block before the 12-byte ROM trailer, then
+      // reseal the state hash.
+      const trailerStart = size - 12;
+      let extStart = -1;
+      for (let i = trailerStart - 13; i >= 16; --i) {
+        if (stateBytes.toString('ascii', i, i + 4) === 'GB22') {
+          const extLen = stateBytes.readUInt32LE(i + 8);
+          if (i + 12 + extLen === trailerStart) {
+            extStart = i;
+            break;
+          }
+        }
+      }
+      assert.ok(extStart > 16, 'GB22 block ends right before the ROM trailer');
+      const legacy = Buffer.alloc(extStart + 8);  // pre-counter body + 8-byte trailer
+      stateBytes.copy(legacy, 0, 0, extStart - 4);
+      stateBytes.copy(legacy, extStart - 4, trailerStart, size - 4);
       legacy.writeUInt32LE(fnv1a(legacy, legacy.length - 4), legacy.length - 4);
       const legacyBuf = wasm._malloc(legacy.length);
       assert.ok(legacyBuf);

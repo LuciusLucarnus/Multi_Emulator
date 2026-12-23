@@ -23,6 +23,7 @@ enum class Mapper {
     TAMA5,
     Camera,
     MBC6,
+    MBC30,
     Unsupported
 };
 
@@ -71,7 +72,7 @@ public:
     void persist_export(uint32_t& seconds, uint8_t& flags, uint32_t& saved_host);
     void persist_import(uint32_t seconds, uint8_t flags, uint32_t saved_host);
 
-    void serialize(StateIO& s);
+    void serialize(StateIO& s, bool live = true);
 
 private:
     std::function<uint32_t()> source_;
@@ -104,6 +105,11 @@ public:
     static constexpr size_t kCameraHeight = 112;
     static constexpr size_t kCameraOffset = 0x100;
     static constexpr size_t kCameraBytes = 14 * 16 * 16;  // 3584 bytes (2bpp tiles)
+    static constexpr int kCameraSensorRegs = 8;
+    static constexpr int kCameraSensorBitsPerReg = 11;
+    static constexpr int kCameraSensorShiftBits = kCameraSensorRegs * kCameraSensorBitsPerReg;
+    static constexpr uint16_t kTiltNeutral = 0x81D0;  // MBC7 0 g raw value
+    static constexpr uint32_t kTiltDefaultRateQ16 = 32;  // 1/2048 raw unit per M-cycle
 
     Cartridge();
 
@@ -166,13 +172,36 @@ public:
     void set_accelerometer_callback(std::function<void(uint16_t&, uint16_t&)> callback) {
         accel_callback_ = std::move(callback);
     }
-    void set_accelerometer_values(uint16_t x, uint16_t y) {
-        accel_x_ = x;
-        accel_y_ = y;
-    }
+    void set_accelerometer_values(uint16_t x, uint16_t y);
     uint16_t mbc7_accel_x() const { return mbc7_x_; }
     uint16_t mbc7_accel_y() const { return mbc7_y_; }
     bool mbc7_latched() const { return mbc7_latched_; }
+
+    // Round 22 tilt model (Kirby Tilt / MBC7): the host sets a target tilt in
+    // raw axis units relative to the calibrated neutral; the axes slew towards
+    // the target over time (Cartridge::tick, Q16 fixed point). Latching (0xAA)
+    // turns a changed axis pair into a tilt event, like the rumble counter.
+    // set_accelerometer_values() (legacy path) disables the model and uses the
+    // raw values directly until the next tilt/calibration call.
+    void set_tilt_target(int x_delta, int y_delta);
+    void set_tilt_neutral(uint16_t x, uint16_t y);
+    void calibrate_tilt();  // current raw axis pair becomes the 0 g neutral
+    void set_tilt_rate_q16(uint32_t rate_q16) { tilt_rate_q_ = rate_q16; }
+    uint32_t tilt_rate_q16() const { return tilt_rate_q_; }
+    int tilt_target_x() const { return tilt_target_x_; }
+    int tilt_target_y() const { return tilt_target_y_; }
+    int tilt_offset_x() const { return tilt_pos_q_x_ >> 16; }
+    int tilt_offset_y() const { return tilt_pos_q_y_ >> 16; }
+    uint16_t tilt_neutral_x() const { return tilt_neutral_x_; }
+    uint16_t tilt_neutral_y() const { return tilt_neutral_y_; }
+    uint16_t tilt_axis_x() const { return accel_x_; }
+    uint16_t tilt_axis_y() const { return accel_y_; }
+    bool tilt_model_active() const { return tilt_model_active_; }
+    uint32_t tilt_event_count() const { return tilt_events_; }
+    void set_tilt_event_count(uint32_t count) { tilt_events_ = count; }
+    void set_tilt_callback(std::function<void(uint16_t, uint16_t)> callback) {
+        tilt_callback_ = std::move(callback);
+    }
     size_t eeprom_size() const { return kMbc7EepromSize; }
     uint8_t eeprom_byte(size_t index) const;
     bool mbc7_eeprom_ewen() const { return mbc7_ee_ewen_; }
@@ -189,6 +218,12 @@ public:
     bool huc3_ir_led() const { return huc3_ir_led_; }
     bool huc3_ir_light() const { return huc3_ir_light_; }
     void set_huc3_ir_light(bool light) { huc3_ir_light_ = light; }
+    // Couple two HuC3 carts: the peer's IR LED drives this cart's receiver
+    // (own LED is not seen); nullptr restores host-controlled light.
+    void set_huc3_ir_peer(Cartridge* peer) { huc3_ir_peer_ = peer; }
+    bool huc3_ir_connected() const { return huc3_ir_peer_ != nullptr; }
+    uint32_t huc3_ir_event_count() const { return huc3_ir_events_; }
+    void set_huc3_ir_event_count(uint32_t count) { huc3_ir_events_ = count; }
     uint32_t huc3_rtc_minutes();
     uint32_t huc3_rtc_days();
     uint8_t huc3_register(uint8_t index) const { return huc3_regs_[index] & 0x0F; }
@@ -197,7 +232,15 @@ public:
 
     uint32_t tama5_rejections() const { return tama5_rejections_; }
     uint8_t tama5_last_rejected() const { return tama5_last_rejected_; }
+    bool tama5_timer_enabled() const { return tama5_timer_enabled_; }
+    bool tama5_alarm_enabled() const { return tama5_alarm_enabled_; }
     uint8_t tama5_rtc_nibble(int page, int reg) const;
+
+    // MBC30: MBC3-compatible mapper with an 8-bit ROM bank register (256
+    // banks / 4 MiB), 8 RAM banks (64 KiB addressable) and the same RTC
+    // selectors 0x08-0x0C. Detected from MBC3 headers with RAM code 0x04/0x05
+    // or ROM sizes above 2 MiB (e.g. Japanese Pokemon Crystal).
+    bool is_mbc30() const { return mapper_ == Mapper::MBC30; }
 
     // MBC6: dual ROM/flash windows, 32 KiB RAM and 1 MiB flash state.
     static constexpr uint8_t kMbc6ModeArray = 0;
@@ -226,6 +269,19 @@ public:
     uint32_t camera_capture_total() const { return cam_total_; }
     uint32_t camera_rejections() const { return cam_rejections_; }
     uint8_t camera_last_rejected() const { return cam_last_rejected_; }
+    // Round 22 sensor interface: A000 bit 0 is the EXEC/trigger (capture
+    // active), the 8 sensor registers are latched from A001-A005 plus the P/M/X
+    // bits and shifted out serially (8 x 11 bits) during the first 176 M-cycles
+    // of a fresh capture.
+    uint8_t camera_sensor_register(int index) const {
+        return (index >= 0 && index < kCameraSensorRegs) ? cam_sensor_[index] : 0;
+    }
+    uint8_t camera_sensor_bits_p() const { return cam_sensor_[4]; }
+    uint8_t camera_sensor_bits_m() const { return cam_sensor_[5]; }
+    uint8_t camera_sensor_bits_x() const { return cam_sensor_[6]; }
+    int camera_shift_bits_shifted() const { return cam_shift_bits_; }
+    int camera_sensor_serial_bit(int bit_index) const;  // 0..87, LSB first
+    bool camera_matrix_configured() const;
     // Mock image callback: fills 128*112 pixel levels (0..3, row-major).
     void set_camera_image_callback(std::function<void(uint8_t*)> callback) {
         camera_image_callback_ = std::move(callback);
@@ -259,6 +315,10 @@ public:
     bool import_save_ram(const std::vector<uint8_t>& data);
 
     void serialize(StateIO& s, bool legacy_mbc5_rumble = false);
+    // Round 22 extension payload (camera sensor/shift register, tilt model,
+    // HuC3 IR event counter). Stored in GameBoy's versioned GB22 block so the
+    // legacy v5 cartridge block offsets used by the frontend do not move.
+    void serialize_round22(StateIO& s);
     // Loads state layouts from save-state versions 1-4 (layout coding, see
     // GameBoy::load_state): 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);
@@ -288,6 +348,7 @@ private:
     std::function<void(bool)> rumble_callback_;
     std::function<uint32_t()> time_source_;
     std::function<void(uint16_t&, uint16_t&)> accel_callback_;
+    std::function<void(uint16_t, uint16_t)> tilt_callback_;
     std::function<void(uint8_t*)> camera_image_callback_;
 
     // MBC7 state.
@@ -311,6 +372,17 @@ private:
     bool mbc7_ee_cs_ = false;
     bool mbc7_ee_clk_ = false;
 
+    // Round 22 tilt sensor model state (Q16 raw-axis offsets).
+    bool tilt_model_active_ = false;
+    uint16_t tilt_neutral_x_ = kTiltNeutral;
+    uint16_t tilt_neutral_y_ = kTiltNeutral;
+    int32_t tilt_target_x_ = 0;
+    int32_t tilt_target_y_ = 0;
+    int32_t tilt_pos_q_x_ = 0;
+    int32_t tilt_pos_q_y_ = 0;
+    uint32_t tilt_rate_q_ = kTiltDefaultRateQ16;
+    uint32_t tilt_events_ = 0;
+
     // HuC1 IR stub.
     bool huc1_ir_mode_ = false;
     bool huc1_ir_led_ = false;
@@ -327,6 +399,8 @@ private:
     uint32_t huc3_rtc_base_host_ = 0;
     bool huc3_ir_led_ = false;
     bool huc3_ir_light_ = false;
+    Cartridge* huc3_ir_peer_ = nullptr;  // host wiring, not serialized
+    uint32_t huc3_ir_events_ = 0;
 
     // MMM01 registers.
     bool mmm01_mapped_ = false;
@@ -389,8 +463,12 @@ private:
     uint32_t cam_total_ = 0;
     uint32_t cam_rejections_ = 0;
     uint8_t cam_last_rejected_ = 0;
+    uint8_t cam_sensor_[kCameraSensorRegs] = {};
+    int cam_shift_bits_ = 0;    // serial sensor bits shifted out (0..88)
+    uint8_t cam_shift_clock_ = 0;  // M-cycles into the current sensor clock
 
     void reset_runtime();
+    void reset_round22_state();
     void update_rumble(bool before);
     uint32_t host_now() const;
     void sync_huc3_rtc();
@@ -405,7 +483,10 @@ private:
     void mbc7_ee_reset_interface();
     void mbc7_ee_command(uint64_t bits);
     void camera_start_or_pause(uint8_t value);
+    void camera_latch_sensor();
+    void camera_render_pixel(const uint8_t* levels, size_t x, size_t y, uint8_t& out_color) const;
     void render_camera_image();
+    void tick_tilt();
     uint8_t mbc6_read_window(uint16_t addr, bool window_b) const;
     void mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value);
     void mbc6_flash_commit_program();

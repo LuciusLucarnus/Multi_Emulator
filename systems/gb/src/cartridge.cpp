@@ -135,10 +135,12 @@ void Rtc::persist_import(uint32_t seconds, uint8_t flags, uint32_t saved_host) {
     encode_latched();
 }
 
-void Rtc::serialize(StateIO& s) {
+void Rtc::serialize(StateIO& s, bool live) {
     // Capture elapsed host time into seconds_ before saving: a running RTC
     // that was never latched/read must not lose the time since its last sync.
-    if (!s.reading()) sync();
+    // Cartridges without an MBC3 RTC leave this clock idle so host wall time
+    // can never leak into their save-state comparison.
+    if (!s.reading() && live) sync();
     s.value(seconds_);
     s.value(halt_);
     s.value(carry_);
@@ -171,6 +173,7 @@ size_t mapper_max_rom_banks(Mapper mapper) {
         case Mapper::MBC1: return 128;     // 2 MiB
         case Mapper::MBC2: return 16;      // 256 KiB
         case Mapper::MBC3: return 128;     // 2 MiB
+        case Mapper::MBC30: return 256;    // 4 MiB (8-bit ROM bank)
         case Mapper::MBC5: return 512;     // 8 MiB
         case Mapper::MBC7: return 128;     // 2 MiB (7-bit ROM bank)
         case Mapper::MBC6: return 64;      // 1 MiB (7-bit 8 KiB banks)
@@ -189,6 +192,7 @@ size_t mapper_max_ram_bytes(Mapper mapper) {
         case Mapper::MBC1: return 32768;
         case Mapper::MBC2: return 512;
         case Mapper::MBC3: return 32768;
+        case Mapper::MBC30: return 65536;  // 8 addressable RAM banks
         case Mapper::MBC5: return 131072;
         case Mapper::MBC7: return 0;  // A000-AFFF is the register window, no cart RAM
         case Mapper::MBC6: return 32768;  // 4 x 8 KiB (two 4 KiB windows)
@@ -207,6 +211,7 @@ const char* mapper_name(Mapper mapper) {
         case Mapper::MBC1: return "MBC1";
         case Mapper::MBC2: return "MBC2";
         case Mapper::MBC3: return "MBC3";
+        case Mapper::MBC30: return "MBC30";
         case Mapper::MBC5: return "MBC5";
         case Mapper::MBC7: return "MBC7";
         case Mapper::MBC6: return "MBC6";
@@ -376,6 +381,23 @@ void Cartridge::reset_runtime() {
     cam_last_rejected_ = 0;
 
     rtc_.reset();
+    reset_round22_state();
+}
+
+void Cartridge::reset_round22_state() {
+    std::memset(cam_sensor_, 0, sizeof(cam_sensor_));
+    cam_shift_bits_ = 0;
+    cam_shift_clock_ = 0;
+    tilt_model_active_ = false;
+    tilt_neutral_x_ = kTiltNeutral;
+    tilt_neutral_y_ = kTiltNeutral;
+    tilt_target_x_ = 0;
+    tilt_target_y_ = 0;
+    tilt_pos_q_x_ = 0;
+    tilt_pos_q_y_ = 0;
+    tilt_rate_q_ = kTiltDefaultRateQ16;
+    tilt_events_ = 0;
+    huc3_ir_events_ = 0;
 }
 
 uint32_t Cartridge::host_now() const {
@@ -571,6 +593,22 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     }
     parse_header();
 
+    // MBC30 detection: MBC3 header combined with a 128 KiB RAM code or more
+    // than 2 MiB of ROM (8-bit bank register, 8 addressable RAM banks).
+    if (mapper_ == Mapper::MBC3) {
+        const size_t declared_bytes = header_rom_size(header_.rom_size_code);
+        const size_t actual_bytes = rom_.size();
+        // Only take the MBC30 path for real large images: a 32 KiB test file
+        // with a bogus 4 MiB header must still fail MBC3 size validation.
+        const bool large_rom = actual_bytes > 2u * 1024u * 1024u ||
+                               (declared_bytes >= 2u * 1024u * 1024u &&
+                                actual_bytes >= declared_bytes);
+        const bool large_ram =
+            (header_.ram_size_code == 0x04 || header_.ram_size_code == 0x05) &&
+            declared_bytes >= 1024u * 1024u && actual_bytes >= declared_bytes;
+        if (large_rom || large_ram) mapper_ = Mapper::MBC30;
+    }
+
     if (mapper_ == Mapper::Unsupported) {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "unsupported cartridge type 0x%02X", header_.cart_type);
@@ -687,6 +725,9 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     } else if (header_.has_ram) {
         ram_bytes = declared_ram ? declared_ram : 8 * 1024;
     }
+    // MBC30 carts may carry a 128 KiB RAM chip (RAM code 0x04) of which only
+    // the lower 64 KiB (8 banks) are addressable through the mapper.
+    if (mapper_ == Mapper::MBC30 && ram_bytes > 65536) ram_bytes = 65536;
     if (ram_bytes > 0) {
         size_t max_ram = mapper_max_ram_bytes(mapper_);
         if (mapper_ == Mapper::MBC5 && header_.has_rumble) max_ram = 64 * 1024;
@@ -752,6 +793,7 @@ uint16_t Cartridge::map_low_bank() const {
         }
         case Mapper::RomOnly:
         case Mapper::MBC3:
+        case Mapper::MBC30:
         case Mapper::MBC5:
         case Mapper::HuC3:
         case Mapper::TAMA5:
@@ -796,6 +838,9 @@ uint16_t Cartridge::map_high_bank() const {
         }
         case Mapper::MBC3:
             bank = (bank1_ & 0x7F) == 0 ? uint16_t(1) : uint16_t(bank1_ & 0x7F);
+            break;
+        case Mapper::MBC30:
+            bank = bank1_ == 0 ? uint16_t(1) : uint16_t(bank1_);
             break;
         case Mapper::MBC5:
             bank = rom_bank_ & 0x1FF;
@@ -848,6 +893,8 @@ uint8_t Cartridge::ram_bank_selected() const {
         case Mapper::MBC3:
         case Mapper::HuC3:
             return uint8_t(ram_bank_ & 0x03);
+        case Mapper::MBC30:
+            return uint8_t(ram_bank_ & 0x07);
         case Mapper::MBC5:
             // On rumble carts bit 3 drives the motor, not the RAM chip.
             return header_.has_rumble ? uint8_t(ram_bank_ & 0x07) : uint8_t(ram_bank_ & 0x0F);
@@ -1000,6 +1047,7 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
             if (!ram_enable_ || ram_.size() < 512) return 0xFF;
             return uint8_t(0xF0 | (ram_[offset & 0x1FF] & 0x0F));
         case Mapper::MBC3:
+        case Mapper::MBC30:
             if (!ram_enable_) return 0xFF;
             if (ram_bank_ < 0x08) return read_ram_byte(uint8_t(ram_bank_), offset);
             if (header_.has_rtc && ram_bank_ >= 0x08 && ram_bank_ <= 0x0C) {
@@ -1042,11 +1090,16 @@ void Cartridge::write_ram(uint16_t addr, uint8_t value) {
                         uint16_t x = accel_x_;
                         uint16_t y = accel_y_;
                         if (accel_callback_) accel_callback_(x, y);
+                        const bool changed = (x != mbc7_x_ || y != mbc7_y_);
                         mbc7_x_ = x;
                         mbc7_y_ = y;
                         accel_x_ = x;
                         accel_y_ = y;
                         mbc7_latched_ = true;
+                        if (changed) {
+                            ++tilt_events_;
+                            if (tilt_callback_) tilt_callback_(x, y);
+                        }
                     }
                     break;
                 case 0x8:  // EEPROM pin register (CS/CLK/DI)
@@ -1202,6 +1255,7 @@ void Cartridge::write_ram(uint16_t addr, uint8_t value) {
             if (ram_.size() >= 512) ram_[offset & 0x1FF] = uint8_t(value & 0x0F);
             break;
         case Mapper::MBC3:
+        case Mapper::MBC30:
             if (!ram_enable_) return;
             if (ram_bank_ < 0x08) {
                 write_ram_byte(uint8_t(ram_bank_), offset, value);
@@ -1308,12 +1362,13 @@ void Cartridge::write_control(uint16_t addr, uint8_t value) {
             }
             break;
         case Mapper::MBC3:
+        case Mapper::MBC30:
             if (a < 0x2000) {
                 ram_enable_ = ((value & 0x0F) == 0x0A);
             } else if (a < 0x4000) {
-                bank1_ = uint8_t(value & 0x7F);
+                bank1_ = uint8_t(mapper_ == Mapper::MBC30 ? value : (value & 0x7F));
             } else if (a < 0x6000) {
-                ram_bank_ = value;
+                ram_bank_ = uint8_t(mapper_ == Mapper::MBC30 ? (value & 0x0F) : value);
             } else {
                 // Latch on a 0 -> 1 transition of bit 0 (higher bits ignored).
                 if ((rtc_latch_prev_ & 0x01) == 0x00 && (value & 0x01) == 0x01 &&
@@ -1842,14 +1897,6 @@ void Cartridge::execute_huc3_command() {
 // TAMA5 RTC / port engine
 // ---------------------------------------------------------------------------
 
-void Cartridge::sync_tama5_rtc() {
-    const uint32_t now = host_now();
-    if (now > tama5_rtc_base_host_) {
-        tama5_rtc_seconds_ += now - tama5_rtc_base_host_;
-        tama5_rtc_base_host_ = now;
-    }
-}
-
 namespace {
 
 void timer_nibbles_from_seconds(int64_t secs, uint8_t out[13]) {
@@ -1872,12 +1919,27 @@ void timer_nibbles_from_seconds(int64_t secs, uint8_t out[13]) {
 
 }  // namespace
 
+void Cartridge::sync_tama5_rtc() {
+    const uint32_t now = host_now();
+    if (!tama5_timer_enabled_) {
+        // Timer stopped (MCU command 0x40): host time does not advance the RTC.
+        tama5_rtc_base_host_ = now;
+        return;
+    }
+    if (now > tama5_rtc_base_host_) {
+        tama5_rtc_seconds_ += now - tama5_rtc_base_host_;
+        tama5_rtc_base_host_ = now;
+    }
+}
+
 uint8_t Cartridge::tama5_rtc_nibble(int page, int reg) const {
     if (reg < 0 || reg > 12) return 0;
     if (page == 0) {
         const uint32_t now = host_now();
         const int64_t secs = int64_t(tama5_rtc_seconds_) +
-                             (now > tama5_rtc_base_host_ ? int64_t(now - tama5_rtc_base_host_) : 0);
+                             ((tama5_timer_enabled_ && now > tama5_rtc_base_host_)
+                                  ? int64_t(now - tama5_rtc_base_host_)
+                                  : 0);
         uint8_t nibbles[13];
         timer_nibbles_from_seconds(secs, nibbles);
         return nibbles[reg];
@@ -1917,11 +1979,14 @@ void Cartridge::tama5_write_timer_nibble(int index, uint8_t value) {
 
 void Cartridge::tama5_mcu_command(uint8_t command) {
     switch (command) {
-        case 0x40:
+        case 0x40:  // stop timer: freeze the calendar at the current host time
+            sync_tama5_rtc();
             tama5_timer_enabled_ = false;
+            tama5_rtc_base_host_ = host_now();
             break;
-        case 0x41:
+        case 0x41:  // start timer: resume counting from now (stopped time not added)
             tama5_timer_enabled_ = true;
+            tama5_rtc_base_host_ = host_now();
             break;
         case 0x44: {  // atomically set minutes (tens in data high, ones in low)
             const unsigned bcd = unsigned(tama5_data_in_high_ & 0x0F) * 10u +
@@ -1976,6 +2041,111 @@ void Cartridge::tama5_mcu_command(uint8_t command) {
 // Game Boy Camera
 // ---------------------------------------------------------------------------
 
+void Cartridge::set_accelerometer_values(uint16_t x, uint16_t y) {
+    // Legacy direct-value path: bypasses the tilt model.
+    tilt_model_active_ = false;
+    accel_x_ = x;
+    accel_y_ = y;
+}
+
+void Cartridge::set_tilt_target(int x_delta, int y_delta) {
+    auto clamp = [](int v) {
+        if (v < -0x7FFF) return -0x7FFF;
+        if (v > 0x7FFF) return 0x7FFF;
+        return v;
+    };
+    tilt_target_x_ = clamp(x_delta);
+    tilt_target_y_ = clamp(y_delta);
+    tilt_model_active_ = true;
+}
+
+void Cartridge::set_tilt_neutral(uint16_t x, uint16_t y) {
+    tilt_neutral_x_ = x;
+    tilt_neutral_y_ = y;
+    tilt_target_x_ = 0;
+    tilt_target_y_ = 0;
+    tilt_pos_q_x_ = 0;
+    tilt_pos_q_y_ = 0;
+    accel_x_ = x;
+    accel_y_ = y;
+    tilt_model_active_ = true;
+}
+
+void Cartridge::calibrate_tilt() {
+    tilt_neutral_x_ = accel_x_;
+    tilt_neutral_y_ = accel_y_;
+    tilt_target_x_ = 0;
+    tilt_target_y_ = 0;
+    tilt_pos_q_x_ = 0;
+    tilt_pos_q_y_ = 0;
+    tilt_model_active_ = true;
+}
+
+void Cartridge::tick_tilt() {
+    if (!tilt_model_active_) return;
+    auto step = [this](int32_t& pos, int32_t target_raw) {
+        const int64_t target = int64_t(target_raw) * 65536;
+        if (pos == target) return false;
+        const int64_t delta = target - pos;
+        const int64_t rate = int64_t(tilt_rate_q_ > 0 ? tilt_rate_q_ : 1);
+        if (delta > 0) pos = int32_t(pos + (delta < rate ? delta : rate));
+        else pos = int32_t(pos - ((-delta < rate) ? -delta : rate));
+        return true;
+    };
+    const bool mx = step(tilt_pos_q_x_, tilt_target_x_);
+    const bool my = step(tilt_pos_q_y_, tilt_target_y_);
+    if (!mx && !my) return;
+    auto axis = [](uint16_t neutral, int32_t offset_q) {
+        const int64_t v = int64_t(neutral) + offset_q / 65536;
+        if (v < 0) return uint16_t(0);
+        if (v > 0xFFFF) return uint16_t(0xFFFF);
+        return uint16_t(v);
+    };
+    accel_x_ = axis(tilt_neutral_x_, tilt_pos_q_x_);
+    accel_y_ = axis(tilt_neutral_y_, tilt_pos_q_y_);
+}
+
+void Cartridge::camera_latch_sensor() {
+    // M64282FP register order on the serial link:
+    //   0=A005 (zero point), 1=A001 (N/VH/G), 2=A002, 3=A003 (exposure),
+    //   4=P, 5=M (from A000 bits 2-1), 6=X (always 0x01), 7=A004 (E/I/V).
+    const uint8_t pm = uint8_t((cam_regs_[0] >> 1) & 0x03);
+    uint8_t p = 0x01;
+    uint8_t m = 0x00;
+    if (pm == 0) {
+        p = 0x00;
+        m = 0x01;
+    } else if (pm == 1) {
+        p = 0x01;
+        m = 0x00;
+    } else {
+        p = 0x01;
+        m = 0x02;
+    }
+    cam_sensor_[0] = cam_regs_[5];
+    cam_sensor_[1] = cam_regs_[1];
+    cam_sensor_[2] = cam_regs_[2];
+    cam_sensor_[3] = cam_regs_[3];
+    cam_sensor_[4] = p;
+    cam_sensor_[5] = m;
+    cam_sensor_[6] = 0x01;
+    cam_sensor_[7] = cam_regs_[4];
+}
+
+int Cartridge::camera_sensor_serial_bit(int bit_index) const {
+    if (bit_index < 0 || bit_index >= kCameraSensorShiftBits) return 0;
+    const int reg = bit_index / kCameraSensorBitsPerReg;
+    const int bit = bit_index % kCameraSensorBitsPerReg;
+    return (cam_sensor_[reg] >> bit) & 1;
+}
+
+bool Cartridge::camera_matrix_configured() const {
+    for (size_t i = 6; i < sizeof(cam_latched_); ++i) {
+        if (cam_latched_[i] != 0) return true;
+    }
+    return false;
+}
+
 void Cartridge::camera_start_or_pause(uint8_t value) {
     const uint8_t v = uint8_t(value & 0x07);
     cam_regs_[0] = v;
@@ -1988,6 +2158,9 @@ void Cartridge::camera_start_or_pause(uint8_t value) {
                     (uint32_t(cam_regs_[2]) << 8) | uint32_t(cam_regs_[3]);
                 cam_total_ = 32446u + n_bit + 16u * exposure;
                 cam_remaining_ = cam_total_;
+                camera_latch_sensor();
+                cam_shift_bits_ = 0;
+                cam_shift_clock_ = 0;
             }
             cam_busy_ = true;
         }
@@ -1996,6 +2169,27 @@ void Cartridge::camera_start_or_pause(uint8_t value) {
         cam_busy_ = false;
         cam_paused_ = true;
     }
+}
+
+void Cartridge::camera_render_pixel(const uint8_t* levels, size_t x, size_t y,
+                                    uint8_t& out_color) const {
+    const uint8_t level = uint8_t(levels[y * kCameraWidth + x] & 0x03);
+    if (!camera_matrix_configured()) {
+        // Legacy mock contract: pixel levels 0..3 map straight to 2bpp.
+        out_color = level;
+        return;
+    }
+    int sample = int(level) * 85;  // spread 0..3 over the 8-bit sensor range
+    if (cam_latched_[4] & 0x08) sample = 255 - sample;  // invert bit
+    const size_t base = 6 + ((y & 3) * 4 + (x & 3)) * 3;
+    const uint8_t r0 = cam_latched_[base];
+    const uint8_t r1 = cam_latched_[base + 1];
+    const uint8_t r2 = cam_latched_[base + 2];
+    uint8_t color = 3;
+    if (sample < r0) color = 0;
+    else if (sample < r1) color = 1;
+    else if (sample < r2) color = 2;
+    out_color = uint8_t(3 - color);
 }
 
 void Cartridge::render_camera_image() {
@@ -2020,7 +2214,8 @@ void Cartridge::render_camera_image() {
                 for (size_t col = 0; col < 8; ++col) {
                     const size_t sx = tx * 8 + col;
                     const size_t sy = ty * 8 + row;
-                    const uint8_t px = uint8_t(levels[sy * kCameraWidth + sx] & 0x03);
+                    uint8_t px = 0;
+                    camera_render_pixel(levels.data(), sx, sy, px);
                     const uint8_t bit = uint8_t(0x80u >> col);
                     if (px & 0x01) low = uint8_t(low | bit);
                     if (px & 0x02) high = uint8_t(high | bit);
@@ -2033,12 +2228,39 @@ void Cartridge::render_camera_image() {
 }
 
 void Cartridge::tick() {
-    if (!loaded_ || mapper_ != Mapper::Camera || !cam_busy_) return;
-    if (cam_remaining_ > 0) --cam_remaining_;
-    if (cam_remaining_ == 0) {
-        render_camera_image();
-        cam_busy_ = false;
-        cam_paused_ = false;
+    if (!loaded_) return;
+    if (mapper_ == Mapper::Camera) {
+        if (!cam_busy_) return;
+        // Parameter shift-out to the sensor: 8 registers x 11 bits, two
+        // M-cycles per sensor clock (176 M-cycles total).
+        if (cam_shift_bits_ < kCameraSensorShiftBits) {
+            if (++cam_shift_clock_ >= 2) {
+                cam_shift_clock_ = 0;
+                ++cam_shift_bits_;
+            }
+        }
+        if (cam_remaining_ > 0) --cam_remaining_;
+        if (cam_remaining_ == 0) {
+            render_camera_image();
+            cam_busy_ = false;
+            cam_paused_ = false;
+        }
+        return;
+    }
+    if (mapper_ == Mapper::MBC7) {
+        tick_tilt();
+        return;
+    }
+    if (mapper_ == Mapper::HuC3) {
+        // HuC3 IR link: the coupled peer's LED drives the receiver input.
+        if (huc3_ir_peer_) {
+            const bool light = huc3_ir_peer_->huc3_ir_led_;
+            if (light != huc3_ir_light_) {
+                huc3_ir_light_ = light;
+                ++huc3_ir_events_;
+            }
+        }
+        return;
     }
 }
 
@@ -2191,7 +2413,7 @@ void Cartridge::serialize(StateIO& s, bool legacy_mbc5_rumble) {
         s.vector(ram_);
     }
 
-    rtc_.serialize(s);
+    rtc_.serialize(s, mapper_ == Mapper::MBC3 || mapper_ == Mapper::MBC30);
 
     // Round 9: MBC7 accelerometer, rumble and 93C56 EEPROM.
     s.boolean(mbc7_latched_);
@@ -2284,8 +2506,8 @@ void Cartridge::serialize(StateIO& s, bool legacy_mbc5_rumble) {
     if (s.reading() && s.ok()) {
         if (mapper_ == Mapper::TAMA5) {
             const uint32_t now = host_now();
-            uint64_t total =
-                uint64_t(tama5_sec) + (now > tama5_base ? uint64_t(now - tama5_base) : 0);
+            uint64_t total = uint64_t(tama5_sec);
+            if (tama5_timer_enabled_ && now > tama5_base) total += uint64_t(now - tama5_base);
             tama5_rtc_seconds_ = uint32_t(total);
             tama5_rtc_base_host_ = now;
         } else {
@@ -2350,6 +2572,25 @@ void Cartridge::serialize(StateIO& s, bool legacy_mbc5_rumble) {
             s.boolean(mbc5_rumble_);
         }
     }
+}
+
+void Cartridge::serialize_round22(StateIO& s) {
+    // Camera sensor shift interface.
+    s.array(cam_sensor_);
+    s.value(cam_shift_bits_);
+    s.value(cam_shift_clock_);
+    // Tilt model and event counter.
+    s.boolean(tilt_model_active_);
+    s.value(tilt_neutral_x_);
+    s.value(tilt_neutral_y_);
+    s.value(tilt_target_x_);
+    s.value(tilt_target_y_);
+    s.value(tilt_pos_q_x_);
+    s.value(tilt_pos_q_y_);
+    s.value(tilt_rate_q_);
+    s.value(tilt_events_);
+    // HuC3 IR event counter (light level itself is in the v5 cart block).
+    s.value(huc3_ir_events_);
 }
 
 void Cartridge::deserialize_legacy(StateIO& s, int layout) {
@@ -2477,6 +2718,7 @@ void Cartridge::deserialize_legacy(StateIO& s, int layout) {
     if (mapper_ == Mapper::MBC6 && mbc6_flash_.empty()) {
         mbc6_flash_.assign(kMbc6FlashSize, 0xFF);
     }
+    reset_round22_state();
 }
 
 }  // namespace polycore::gb

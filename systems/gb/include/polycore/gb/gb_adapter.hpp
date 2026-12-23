@@ -56,6 +56,10 @@ typedef void (*GbRumbleCallback)(void* user, int active);
  * X/Y register values (nominal neutral 0x81D0). */
 typedef void (*GbAccelerometerCallback)(void* user, uint16_t* x, uint16_t* y);
 
+/* MBC7 tilt event callback: called when a latch (0xAA) sees changed axes.
+ * Values are the raw 16-bit axis readings that were latched. */
+typedef void (*GbTiltCallback)(void* user, int x, int y);
+
 /* Game Boy Camera mock image callback: fills width*height pixel levels 0..3
  * (row-major; 128x112). */
 typedef void (*GbCameraCallback)(void* user, uint8_t* pixels, int width, int height);
@@ -129,6 +133,10 @@ int gb_sgb_palette(const GbCore* core, int palette, int color);
 /* Tile attribute palette (0-3) at tile coordinates, or -1 when out of range. */
 int gb_sgb_attribute(const GbCore* core, int tile_x, int tile_y);
 int gb_sgb_mask_mode(const GbCore* core);
+int gb_sgb_chr_mask(const GbCore* core);
+int gb_sgb_obj_chr_mask(const GbCore* core);
+int gb_sgb_obj_chr_byte(const GbCore* core, int half, int index);
+int gb_sgb_icon_flags(const GbCore* core);
 /* Packed SOUND registers: A | B<<8 | attributes<<16 | music<<24.
  * Active SGB sound units are mixed into the audio output. */
 uint32_t gb_sgb_sound(const GbCore* core);
@@ -155,6 +163,18 @@ int gb_mbc7_eeprom_size(const GbCore* core);
 /* EEPROM byte view (256 bytes, little-endian 16-bit words); -1 if invalid. */
 int gb_mbc7_eeprom_byte(const GbCore* core, int index);
 int gb_mbc7_eeprom_ewen(const GbCore* core);
+/* Tilt model: target raw axis delta relative to the calibrated neutral; the
+ * axes slew there over time (default rate 1/2048 raw unit per M-cycle).
+ * calibrate makes the current axis pair the new 0 g neutral. */
+void gb_set_tilt_target(GbCore* core, int x_delta, int y_delta);
+void gb_set_tilt_rate_q16(GbCore* core, uint32_t rate_q16);
+void gb_tilt_calibrate(GbCore* core);
+int gb_tilt_axis_x(const GbCore* core);
+int gb_tilt_axis_y(const GbCore* core);
+int gb_tilt_offset_x(const GbCore* core);
+int gb_tilt_offset_y(const GbCore* core);
+uint32_t gb_tilt_events(const GbCore* core);
+void gb_set_tilt_callback(GbCore* core, void* user, GbTiltCallback callback);
 
 /* ---- HuC1 infrared stub ---- */
 int gb_huc1_ir_mode(const GbCore* core);
@@ -170,6 +190,10 @@ void gb_set_huc3_ir_light(GbCore* core, int light);
 uint32_t gb_huc3_rtc_minutes(GbCore* core);
 uint32_t gb_huc3_rtc_days(GbCore* core);
 int gb_huc3_register(const GbCore* core, int index);
+/* Couples two HuC3 cores: each cart's IR LED drives the other's receiver. */
+int gb_huc3_ir_connect(GbCore* core, GbCore* peer);
+int gb_huc3_ir_disconnect(GbCore* core);
+uint32_t gb_huc3_ir_events(const GbCore* core);
 
 /* ---- MMM01, TAMA5 ---- */
 int gb_mmm01_mapped(const GbCore* core);
@@ -177,6 +201,8 @@ int gb_mmm01_header_offset(const GbCore* core);
 uint32_t gb_tama5_rejections(const GbCore* core);
 int gb_tama5_last_rejected(const GbCore* core);
 int gb_tama5_rtc_nibble(const GbCore* core, int page, int reg);
+int gb_tama5_timer_enabled(const GbCore* core);
+int gb_tama5_alarm_enabled(const GbCore* core);
 
 /* ---- Game Boy Camera ---- */
 int gb_camera_active(const GbCore* core);
@@ -184,12 +210,23 @@ uint32_t gb_camera_remaining(const GbCore* core);
 uint32_t gb_camera_total(const GbCore* core);
 uint32_t gb_camera_rejections(const GbCore* core);
 int gb_camera_last_rejected(const GbCore* core);
+/* Sensor interface: 8 latched 11-bit parameter registers (index 0..7),
+ * serial bit view (0..87, LSB first) and shift-out progress. */
+int gb_camera_sensor_register(const GbCore* core, int index);
+int gb_camera_sensor_bit(const GbCore* core, int bit_index);
+int gb_camera_shift_bits(const GbCore* core);
+int gb_camera_matrix_configured(const GbCore* core);
 void gb_set_camera_image_callback(GbCore* core, void* user, GbCameraCallback callback);
 
 /* ---- GBC infrared port (FF56) ---- */
 /* Couples two full CGB cores in the same process. Returns 1 on success. */
 int gb_ir_connect(GbCore* core, GbCore* peer);
 int gb_ir_disconnect(GbCore* core);
+/* LED edge propagation delay in base clocks (0..65535, default 0). */
+int gb_set_ir_delay(GbCore* core, int base_clocks);
+int gb_ir_delay(const GbCore* core);
+int gb_ir_signal_visible(const GbCore* core);
+int gb_ir_faded(const GbCore* core);
 
 /* ---- bus access (shared core bridge / debugger) ---- */
 uint8_t gb_bus_read(GbCore* core, uint16_t addr);
@@ -253,7 +290,7 @@ uint32_t gb_instruction_count(GbCore* core);
  *   [4] PPU mode | line<<8 | dot<<16
  *   [5] mapper: 0 ROM-only, 1 MBC1, 2 MBC3, 3 MBC5, 4 MBC2, 5 unsupported,
  *       6 MBC7, 7 HuC1, 8 HuC3, 9 MMM01, 10 TAMA5, 11 Game Boy Camera,
- *       12 MBC6
+ *       12 MBC6, 13 MBC30
  *   [6] ROM banks, [7] RAM size in bytes (raw cart RAM, without RTC trailer),
  *   [8] header: CGB flag | cart type<<8 | battery<<16 | RTC<<17 | rumble<<18
  *   [9] round-8 flags: bit0 rumble output, bit1 SGB hardware, bit2 SGB active,

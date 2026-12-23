@@ -913,13 +913,17 @@ GB_TEST(system_ir_port_and_coupled_rom) {
     a.write(0xFF56, 0x01);
     CHECK_EQ(int(a.read(0xFF56)), 0x3F);  // bit0 LED readback, bit1 still 1
     CHECK(a.connect_infrared(b));
-    // Settle with both LEDs off.
+    // Settle with both LEDs off: the receiver needs ~512 base clocks
+    // (128 M-cycles) after a 00->C0 enable transition.
     a.write(0xFF56, 0xC0);
     b.write(0xFF56, 0xC0);
-    b.tick();
+    for (int i = 0; i < 140; ++i) {
+        a.tick();
+        b.tick();
+    }
     CHECK_EQ(int(b.read(0xFF56) & 0x02), 0x02);
 
-    // Receiver latches the peer LED at the base clock (one tick later).
+    // Receiver latches the peer LED edge at the base clock (one tick later).
     a.write(0xFF56, 0xC1);  // LED on
     CHECK_EQ(int(b.read(0xFF56) & 0x02), 0x02);  // not sampled yet
     b.tick();
@@ -936,7 +940,7 @@ GB_TEST(system_ir_port_and_coupled_rom) {
     b.tick();
     CHECK_EQ(int(b.read(0xFF56)), 0xBE);
     b.write(0xFF56, 0xC0);
-    b.tick();
+    for (int i = 0; i < 140; ++i) b.tick();  // settle the re-enable
     CHECK_EQ(int(b.read(0xFF56)), 0xFC);
     // Bits 2-5 always read 1; bits 0 and 6-7 read back written values.
     b.write(0xFF56, 0xC0 | 0x3C);
@@ -1453,7 +1457,7 @@ GB_TEST(system_adapter_round8_api) {
             CHECK_EQ(gb_ir_connect(a, b), 1);
             gb_bus_write(a, 0xFF56, 0xC1);
             gb_bus_write(b, 0xFF56, 0xC0);
-            gb_step_instruction(b);
+            for (int i = 0; i < 200; ++i) gb_step_instruction(b);  // settle enable
             CHECK_EQ(int(gb_bus_read(b, 0xFF56) & 0x02), 0x00);
             CHECK((gb_debug_u32(a)[9] & (1u << 7)) != 0);  // A LED on
             CHECK((gb_debug_u32(b)[9] & (1u << 8)) != 0);  // B sees light

@@ -67,11 +67,21 @@ public:
     uint8_t attraction_disabled() const { return attr_control_; }
     uint8_t test_mode() const { return test_mode_; }
     uint8_t icon_disable() const { return icon_disable_; }
+    // ICON_EN bits: 0 = built-in palettes, 1 = controller setup, 2 = lock.
+    bool icon_builtin_palettes_disabled() const { return (icon_disable_ & 1) != 0; }
+    bool icon_controller_setup_disabled() const { return (icon_disable_ & 2) != 0; }
+    bool icon_commands_disabled() const { return (icon_disable_ & 4) != 0; }
     uint8_t palette_priority() const { return palette_priority_; }
     uint8_t multiplayer_players() const { return multiplayer_players_; }
     uint8_t active_player() const { return active_player_; }
     bool border_valid() const { return border_valid_ != 0; }
     uint8_t chr_transfer_mask() const { return chr_transfer_mask_; }
+    uint8_t obj_chr_transfer_mask() const { return chr_obj_mask_; }
+    // OBJ CHR_TRN destination (CHR_TRN bit 1 selects the OBJ set).
+    uint8_t obj_chr_data_byte(int half, int index) const {
+        if (half < 0 || half > 1 || index < 0 || index >= 4096) return 0;
+        return obj_chr_data_[half][index];
+    }
     uint32_t palette_transfer_count() const { return pal_trn_count_; }
     uint32_t attribute_transfer_count() const { return attr_trn_count_; }
     uint32_t chr_transfer_count() const { return chr_trn_count_; }
@@ -115,6 +125,9 @@ public:
     static uint32_t sgb_color_to_argb(uint16_t bgr555);
 
     void serialize(StateIO& s, bool legacy_round16 = false);
+    // Round 22 extension: OBJ CHR_TRN data/mask (kept out of the v5 SGB
+    // block so old save-states keep exact offsets).
+    void serialize_round22(StateIO& s);
 
 private:
     struct SoundUnit {
@@ -156,6 +169,8 @@ private:
     uint16_t system_palettes_[kSystemPalettes][4] = {};
     uint8_t atf_data_[kAttrFiles][kAttrFileBytes] = {};
     uint8_t chr_data_[2][4096] = {};
+    uint8_t obj_chr_data_[2][4096] = {};
+    uint8_t chr_obj_mask_ = 0;
     uint8_t pct_data_[4096] = {};
     uint8_t sou_data_[4096] = {};
     uint8_t data_trn_data_[4096] = {};

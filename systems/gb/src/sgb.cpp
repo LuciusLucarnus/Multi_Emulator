@@ -44,6 +44,8 @@ void Sgb::reset_extended_state() {
     std::memset(system_palettes_, 0, sizeof(system_palettes_));
     std::memset(atf_data_, 0, sizeof(atf_data_));
     std::memset(chr_data_, 0, sizeof(chr_data_));
+    std::memset(obj_chr_data_, 0, sizeof(obj_chr_data_));
+    chr_obj_mask_ = 0;
     std::memset(pct_data_, 0, sizeof(pct_data_));
     std::memset(sou_data_, 0, sizeof(sou_data_));
     std::memset(data_trn_data_, 0, sizeof(data_trn_data_));
@@ -329,11 +331,16 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             }
             ++accepted_commands_;
             break;
-        case 0x13:  // CHR_TRN
+        case 0x13:  // CHR_TRN (bit 0: half, bit 1: OBJ tile set)
             if (payload_len >= 1) {
                 const int half = data[0] & 1;
-                copy_vram(chr_data_[half], 0, sizeof(chr_data_[half]));
-                chr_transfer_mask_ = uint8_t(chr_transfer_mask_ | (1u << half));
+                if (data[0] & 2) {
+                    copy_vram(obj_chr_data_[half], 0, sizeof(obj_chr_data_[half]));
+                    chr_obj_mask_ = uint8_t(chr_obj_mask_ | (1u << half));
+                } else {
+                    copy_vram(chr_data_[half], 0, sizeof(chr_data_[half]));
+                    chr_transfer_mask_ = uint8_t(chr_transfer_mask_ | (1u << half));
+                }
                 ++chr_trn_count_;
             }
             ++accepted_commands_;
@@ -801,6 +808,16 @@ void Sgb::serialize(StateIO& s, bool legacy_round16) {
         s.value(u.decay_left);
     }
     s.value(sound_sample_acc_);
+
+    if (legacy_round16 && s.reading()) {
+        std::memset(obj_chr_data_, 0, sizeof(obj_chr_data_));
+        chr_obj_mask_ = 0;
+    }
+}
+
+void Sgb::serialize_round22(StateIO& s) {
+    s.raw(obj_chr_data_, sizeof(obj_chr_data_));
+    s.value(chr_obj_mask_);
 }
 
 }  // namespace polycore::gb

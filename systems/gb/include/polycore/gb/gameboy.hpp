@@ -149,13 +149,34 @@ public:
     int serial_cable_delay() const { return serial_.cable_delay(); }
 
     // GBC infrared port (FF56): couples two CGB instances in the same
-    // process. The LED/receiver latch is sampled at the base clock; the
-    // signal speed follows the guest's RP writes. Returns false unless both
-    // machines are full CGB instances.
+    // process. LED edges are delivered to the peer at the base clock with an
+    // optional propagation delay (bit-exact pulse widths), the receiver has
+    // an enable settling time and a 3 ms signal fade. Returns false unless
+    // both machines are full CGB instances.
+    static constexpr int kIrEnableDelay = 512;   // base clocks after 00->C0
+    static constexpr int kIrFadeCycles = 12583;  // ~3 ms at 4.194304 MHz
     bool connect_infrared(GameBoy& other);
     void disconnect_infrared();
     uint8_t ir_rp() const { return rp_; }
     bool ir_receiving_light() const { return ir_in_light_; }
+    // Host wiring like the serial cable delay: base clocks between an LED
+    // edge and its arrival at the peer (default 0).
+    void set_infrared_delay(int base_clocks) {
+        ir_delay_ = uint16_t(base_clocks < 0 ? 0 : (base_clocks > 65535 ? 65535 : base_clocks));
+    }
+    int infrared_delay() const { return ir_delay_; }
+    bool ir_enabled() const { return (rp_ & 0xC0) == 0xC0; }
+    bool ir_faded() const { return ir_faded_; }
+    int ir_enable_remaining() const { return ir_enable_wait_; }
+    bool ir_signal_visible() const {
+        return ir_enabled() && ir_enable_wait_ == 0 && !ir_faded_ && ir_in_light_;
+    }
+
+    // Couple two HuC3 carts in the same process (IR LED of one drives the
+    // receiver of the other; own LED is not seen). Returns false unless both
+    // machines carry a HuC3 cartridge.
+    bool connect_huc3_ir(GameBoy& other);
+    void disconnect_huc3_ir();
 
     // Save-states (binary blob with magic, version, ROM checksum and
     // checksum). Every newly saved state carries the FNV-1a hash of the
@@ -222,7 +243,20 @@ private:
     uint32_t rom_checksum_ = 0;  // FNV-1a of the loaded cartridge ROM
     uint32_t sgb_display_[160 * 144] = {};
     uint8_t rp_ = 0;          // FF56 bits 0 and 6-7
-    bool ir_in_light_ = false;  // latched peer LED state (base clock)
+    bool ir_in_light_ = false;  // latched peer LED level at the receiver
+    uint16_t ir_delay_ = 0;      // host wiring propagation delay (base clocks)
+    uint16_t ir_enable_wait_ = 0;  // receiver settling after 00->C0
+    uint32_t ir_light_run_ = 0;    // continuous light duration in base clocks
+    bool ir_faded_ = false;        // receiver adapted to sustained light
+    struct IrEdge {
+        uint16_t delay = 0;
+        uint8_t level = 0;
+        uint8_t reserved = 0;
+    };
+    static constexpr int kIrMaxEdges = 8;
+    IrEdge ir_inflight_[kIrMaxEdges] = {};
+    int ir_inflight_count_ = 0;
+    GameBoy* huc3_ir_peer_ = nullptr;
 
     // Boot ROM: dmg_boot_ = 0x100 bytes, cgb_boot_ = 0x900 bytes
     std::vector<uint8_t> dmg_boot_;
@@ -307,6 +341,10 @@ private:
     uint8_t hdma5_status() const;
     void apply_sgb_frame();
     void sync_sgb_buttons();
+    void reset_round22_state();
+    void serialize_round22(StateIO& s);
+    void tick_infrared_dot();
+    void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,
                    bool legacy_round16 = false, bool legacy_round19 = false);
     // Reads the whole body of an old save-state layout (v1-v4) into the
