@@ -506,6 +506,42 @@ test('Round 14 mapper 69: 5B envelope shapes, 17-bit noise LFSR and mixer gating
   assert.equal(both.audio.channelOutput(0), 0, 'tone disabled gate still follows tone');
 });
 
+test('Round 14 mapper 69: 512 KiB FME-7 has no 5B audio and keeps 6-bit banking', () => {
+  const { mapper } = makeMapper({ prg: patternPrg(64) });
+  assert.equal(mapper.prgBanks, 64);
+  assert.equal(mapper.audioSupported, false);
+  writeAudio(mapper, 0, 3);
+  writeAudio(mapper, 1, 0x55);
+  writeAudio(mapper, 7, 0x3f);
+  writeAudio(mapper, 8, 0x0f);
+  mapper.advanceCpuCycles(5000);
+  assert.equal(mapper.audio.registerSelect, 0);
+  assert.equal(mapper.audio.registers[0], 0);
+  assert.equal(mapper.audio.prescaler, 0);
+  assert.equal(mapper.audioMix.sunsoftMix, 0);
+  assert.equal(mapper.audioLevel, 0);
+  assert.deepEqual(mapper.audioMix, {
+    sunsoftPulse1: 0,
+    sunsoftPulse2: 0,
+    sunsoftPulse3: 0,
+    sunsoftNoise: 0,
+    sunsoftMix: 0,
+  });
+  // PRG banks 32-63 are reachable through the 6-bit bank registers.
+  writeCommand(mapper, 9, 0x20);
+  assert.equal(mapper.cpuRead(0x8000), (0x40 + 0x20) & 0xff);
+  writeCommand(mapper, 9, 0x3f);
+  assert.equal(mapper.cpuRead(0x8000), (0x40 + 0x3f) & 0xff);
+  // IRQ still runs on the audio-less FME-7.
+  writeCommand(mapper, 13, 0x81);
+  mapper.advanceCpuCycles(0x10000);
+  assert.equal(mapper.irqPending, true);
+  // 128 KiB and 256 KiB boards keep the 5B audio path.
+  assert.equal(makeMapper({ prg: patternPrg(16) }).mapper.audioSupported, true);
+  assert.equal(makeMapper({ prg: patternPrg(32) }).mapper.audioSupported, true);
+  assert.equal(makeMapper({ prg: patternPrg(64) }).mapper.audioSupported, false);
+});
+
 test('Round 14 mapper 69: deterministic 5B audio save/load and full mapper state', () => {
   const { mapper } = makeMapper();
   writeCommand(mapper, 9, 3);

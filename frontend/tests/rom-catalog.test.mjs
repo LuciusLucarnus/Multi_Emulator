@@ -31,17 +31,17 @@ const NEW_NES_MAPPER_ROMS = [
   ...Array.from({ length: 16 }, (_, index) => `polycore-mapper${240 + index}.nes`),
 ];
 
-test('round 24: catalog lists every ROM in tests/roms (85 NES, 81 GB, 7 SMS/GG)', () => {
+test('round 30: catalog lists every ROM in tests/roms (89 NES, 81 GB, 7 SMS/GG)', () => {
   const result = checkRomCatalog({ catalog: ROM_CATALOG });
   assert.equal(result.ok, true, `missing=${result.missing} extra=${result.extra} duplicates=${result.duplicates}`);
   assert.deepEqual(result.missing, []);
   assert.deepEqual(result.extra, []);
   assert.deepEqual(result.duplicates, []);
-  assert.deepEqual(result.counts, { nes: 85, gb: 81, sms: 7 });
-  assert.equal(result.files.length, 173);
-  assert.equal(ROM_CATALOG.length, 173);
+  assert.deepEqual(result.counts, { nes: 89, gb: 81, sms: 7 });
+  assert.equal(result.files.length, 177);
+  assert.equal(ROM_CATALOG.length, 177);
   const counts = groupCounts(ROM_CATALOG);
-  assert.deepEqual(counts, { all: 173, nes: 85, gb: 81, sms: 7 });
+  assert.deepEqual(counts, { all: 177, nes: 89, gb: 81, sms: 7 });
   // Every entry has both language texts and a path that matches its folder.
   for (const entry of ROM_CATALOG) {
     assert.ok(ROM_GROUPS.includes(entry.group), `${entry.file} has a known group`);
@@ -87,10 +87,10 @@ test('round 22: search, system chips, group counts and empty state work on the c
   assert.deepEqual(searchTokens('  Mapper   255 '), ['mapper', '255']);
 
   const all = filterRomCatalog(ROM_CATALOG);
-  assert.equal(all.matches, 173);
-  assert.equal(all.total, 173);
-  assert.deepEqual(all.groups.map((g) => [g.id, g.entries.length, g.total]), [['nes', 85, 85], ['gb', 81, 81], ['sms', 7, 7]]);
-  assert.equal(all.counts.all, 173);
+  assert.equal(all.matches, 177);
+  assert.equal(all.total, 177);
+  assert.deepEqual(all.groups.map((g) => [g.id, g.entries.length, g.total]), [['nes', 89, 89], ['gb', 81, 81], ['sms', 7, 7]]);
+  assert.equal(all.counts.all, 177);
 
   const exact = filterRomCatalog(ROM_CATALOG, { query: 'mapper115' });
   assert.equal(exact.matches, 1);
@@ -105,7 +105,7 @@ test('round 22: search, system chips, group counts and empty state work on the c
   const sms = filterRomCatalog(ROM_CATALOG, { filter: 'sms' });
   assert.equal(sms.matches, 7);
   assert.ok(sms.groups[0].entries.some((entry) => entry.file === 'polycore-gg-demo.gg'));
-  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).matches, 85);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).matches, 89);
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'gb' }).matches, 81);
 
   // Search words work in German and English plus system aliases.
@@ -119,9 +119,9 @@ test('round 22: search, system chips, group counts and empty state work on the c
   const none = filterRomCatalog(ROM_CATALOG, { query: 'gibt es nicht' });
   assert.equal(none.matches, 0);
   assert.ok(none.groups.every((group) => group.entries.length === 0));
-  assert.equal(none.counts.all, 173);
+  assert.equal(none.counts.all, 177);
   const reset = filterRomCatalog(ROM_CATALOG, { query: '', filter: 'all' });
-  assert.equal(reset.matches, 173);
+  assert.equal(reset.matches, 177);
 });
 
 test('round 29: mapper table has all 73 README mapper IDs and flags the approximate ones', () => {
@@ -147,9 +147,14 @@ test('round 29: mapper table has all 73 README mapper IDs and flags the approxim
   for (const id of tableIds) assert.ok(readmeIds.includes(id), `mapper ${id} in README table`);
 
   const approxIds = NES_MAPPER_TABLE.filter((row) => row.approximate).map((row) => row.id);
-  assert.equal(APPROXIMATE_MAPPER_COUNT, 5);
-  assert.deepEqual(approxIds, [5, 19, 69, 85, 247]);
+  assert.equal(APPROXIMATE_MAPPER_COUNT, 2);
+  assert.deepEqual(approxIds, [85, 247]);
   for (const id of approxIds) assert.equal(mapperStatus(NES_MAPPER_BY_ID[id]), 'approximate');
+  for (const id of [5, 19, 69]) assert.equal(mapperStatus(NES_MAPPER_BY_ID[id]), 'partial');
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /Scanline detection snoops/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[19].limits, 'en'), /pin 22 input/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[69].limits, 'en'), /512 KiB FME-7 has no audio/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[85].limits, 'en'), /VRC7b .* is now silent/);
   assert.equal(mapperStatus(NES_MAPPER_BY_ID[1]), 'partial');
   assert.equal(mapperStatus(NES_MAPPER_BY_ID[0]), 'full');
   // Round 23: align the remaining stale flags with the core and README.
@@ -170,9 +175,9 @@ test('round 29: mapper table has all 73 README mapper IDs and flags the approxim
 
   assert.equal(pickMappers().matches, 73);
   const approxOnly = pickMappers({ approximateOnly: true });
-  assert.equal(approxOnly.matches, 5);
+  assert.equal(approxOnly.matches, 2);
   assert.deepEqual(approxOnly.entries.map((row) => row.id), approxIds);
-  assert.equal(approxOnly.approximateCount, 5);
+  assert.equal(approxOnly.approximateCount, 2);
   const vrc7 = pickMappers({ query: 'vrc7' });
   assert.ok(vrc7.entries.some((row) => row.id === 85));
   const idSearch = pickMappers({ query: '115' });

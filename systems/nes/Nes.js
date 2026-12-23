@@ -92,6 +92,7 @@ export class Nes {
     this.timing = timingForRegion(this.region);
     this.mapper = options.mapper ?? createMapper(cartridge);
     this._hasMapperAdvance = !!(this.mapper && typeof this.mapper.advanceCpuCycles === 'function');
+    this._hasMapperBeforePpu = !!(this.mapper && typeof this.mapper.advanceCpuIdleBeforePpu === 'function');
     this.headless = options.headless === true;
     this.renderPixels = options.renderPixels === true;
     this.ram = new Uint8Array(0x800); // 2 KiB work RAM
@@ -182,7 +183,7 @@ export class Nes {
       0x3fff,
       {
         read: (offset) => this.readPpuReg(offset & 7),
-        write: (offset, _address, value) => this.ppu.writeReg(offset & 7, value),
+        write: (offset, address, value) => this.ppu.writeReg(offset & 7, value, address),
       },
       'ppu',
     );
@@ -713,6 +714,9 @@ export class Nes {
       const ppuDots = cycles * this.timing.ppuDotsPerCpuCycle + this.ppuDotRemainder;
       wholeDots = Math.floor(ppuDots + 1e-9);
       this.ppuDotRemainder = ppuDots - wholeDots;
+    }
+    if (this._hasMapperBeforePpu) {
+      this.mapper.advanceCpuIdleBeforePpu(cycles);
     }
     this.ppu.stepDots(wholeDots);
     if (this._hasMapperAdvance) {

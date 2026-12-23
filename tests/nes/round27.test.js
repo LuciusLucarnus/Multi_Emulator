@@ -103,10 +103,10 @@ function assertSameStateBytes(a, b, message) {
 
 test('Round 27 statecheck: rewind plus input-movie replay is byte-identical for every ROM', () => {
   assert.equal(DEFAULT_REWIND_MOVIE_FRAMES, 4);
-  assert.equal(listStateRomEntries(ROM_DIR).length, 85, 'all 85 checked-in NES test ROMs');
+  assert.equal(listStateRomEntries(ROM_DIR).length, 89, 'all 89 checked-in NES test ROMs');
   const results = runStateCheckFolder(ROM_DIR, { frames: 2, movieFrames: 2 });
-  assert.equal(results.length, 85);
-  assert.deepEqual(summarizeStateCheck(results), { total: 85, ok: 85, fail: 0 });
+  assert.equal(results.length, 89);
+  assert.deepEqual(summarizeStateCheck(results), { total: 89, ok: 89, fail: 0 });
   for (const result of results) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
     assert.match(result.rewindChecksum, /^[0-9a-f]{16}$/);
@@ -1442,21 +1442,25 @@ test('Round 27 input Zapper: exact beam hit dots and full-system light timing th
 /* 16. Bench: Regressionsschwelle und Runde-26-Referenz                */
 /* ------------------------------------------------------------------ */
 
-test('Round 29 bench regression: stored reference values, threshold comparison, report and exit codes', () => {
+test('Round 30 bench regression: stored reference values, threshold comparison, report and exit codes', () => {
   assert.equal(BENCH_REFERENCE_VERSION, 1);
   assert.equal(DEFAULT_REGRESSION_THRESHOLD_PERCENT, 35);
   const reference = loadBenchReference(DEFAULT_BENCH_REFERENCE);
   assert.equal(reference.version, 1);
   assert.equal(reference.frames, 300);
   assert.equal(reference.thresholdPercent, 35);
-  assert.match(reference.source, /Runde 29/);
-  assert.equal(Object.keys(reference.roms).length, 85, 'reference holds all 85 Round 29 ROMs');
+  assert.match(reference.source, /Runde 30/);
+  assert.equal(Object.keys(reference.roms).length, 89, 'reference holds all 89 Round 30 ROMs');
   assert.equal(reference.roms['polycore-mmc5.nes'].fps, 40.1);
   assert.equal(reference.roms['polycore-apu-timing.nes'].fps, 94.5);
   assert.equal(reference.roms['polycore-dmc.nes'].fps, 51.1);
   assert.equal(reference.roms['polycore-colordreams.nes'].fps, 43.9);
   const totalMs = Object.values(reference.roms).reduce((sum, entry) => sum + entry.ms, 0);
-  assert.ok(Math.abs(totalMs - 416774.0) < 2, `reference ms sum matches Round 29 total (${totalMs.toFixed(1)})`);
+  assert.ok(Math.abs(totalMs - 431286.5) < 2, `reference ms sum matches Round 30 total (${totalMs.toFixed(1)})`);
+  assert.equal(reference.roms['polycore-mapper19-audio.nes'].ms, 2863.2);
+  assert.equal(reference.roms['polycore-fme7-512k.nes'].ms, 2720.1);
+  assert.equal(reference.roms['polycore-vrc7b.nes'].ms, 4173.7);
+  assert.equal(reference.roms['polycore-mmc5-scanline.nes'].ms, 4755.5);
   assert.equal(reference.roms['polycore-demo.nes'].ms, 11673.2);
 
   // Pure comparison: threshold 20 % allows 80 % of the reference FPS.

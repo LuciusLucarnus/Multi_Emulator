@@ -17,7 +17,7 @@ const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
 
 export const ROM_CATALOG = Object.freeze([
-  // ------------------------------------------------------------------ NES (85)
+  // ------------------------------------------------------------------ NES (89)
   nes('polycore-example.nes', 'Beispiel · NROM, bewegte Kugel + Sprite-0-Split', 'Example · NROM, moving ball + sprite 0 split'),
   nes('polycore-demo.nes', 'Demo · NROM-Demospiel', 'Demo · NROM demo game'),
   nes('polycore-round11.nes', 'Runde 11 · OAMADDR-Refresh, Sprite-0, Scroll', 'Round 11 · OAMADDR refresh, sprite 0, scroll'),
@@ -36,6 +36,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-colordreams.nes', 'Mapper 11 · Color Dreams'),
   nes('polycore-dmc.nes', 'DMC · Direktlast, IRQ, Sample-Ende', 'DMC · direct load, IRQ, sample end'),
   nes('polycore-fme7.nes', 'Mapper 69 · Sunsoft FME-7'),
+  nes('polycore-fme7-512k.nes', 'Mapper 69 · FME-7 512 KiB (kein 5B-Audio)', 'Mapper 69 · FME-7 512 KiB (no 5B audio)'),
   nes('polycore-frameirq.nes', 'APU-Frame-IRQ', 'APU frame IRQ'),
   nes('polycore-gxrom.nes', 'Mapper 66 · GxROM'),
   nes('polycore-irem.nes', 'Mapper 78 · Irem'),
@@ -83,6 +84,8 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mmc4.nes', 'Mapper 10 · MMC4'),
   nes('polycore-mmc5.nes', 'MMC5 · ExRAM, Split, IRQ, PCM'),
   nes('polycore-mmc5a.nes', 'MMC5A · Submapper 1'),
+  nes('polycore-mmc5-scanline.nes', 'MMC5 · Scanline-Erkennung (echte PPU-Reads)', 'MMC5 · scanline detection (real PPU reads)'),
+  nes('polycore-mapper19-audio.nes', 'Mapper 19 · Namco 163 Pin22/Audio-Update', 'Mapper 19 · Namco 163 pin22/audio update'),
   nes('polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'),
   nes('polycore-namco163.nes', 'Mapper 19 · Namco 163'),
   nes('polycore-namco175.nes', 'Mapper 210 · Namco 175'),
@@ -103,6 +106,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-vrc4.nes', 'Mapper 23 · VRC4'),
   nes('polycore-vrc6.nes', 'Mapper 24 · VRC6a'),
   nes('polycore-vrc7.nes', 'Mapper 85 · VRC7'),
+  nes('polycore-vrc7b.nes', 'Mapper 85 · VRC7b (Submapper 1, stumm)', 'Mapper 85 · VRC7b (submapper 1, silent)'),
 
   // ------------------------------------------------------------ Game Boy (81)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),

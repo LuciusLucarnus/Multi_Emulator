@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "source": "NES-Runde 29 (Basis 90d1af9, 85 ROMs, 300 frames per ROM, bestehende 82 Werte aus Runde 28 beibehalten, 3 neue ROMs aus einem Lauf auf geteilter VM mit 10 % Sicherheitsabschlag)",
+  "source": "NES-Runde 30 (Basis 4acc59d, 89 ROMs, 300 frames per ROM, bestehende 85 Werte aus Runde 29 beibehalten, 4 neue ROMs aus dem langsamsten von zwei Läufen auf geteilter VM mit 10 % Sicherheitsabschlag)",
   "frames": 300,
   "thresholdPercent": 35,
   "roms": {
@@ -63,6 +63,11 @@
       "ms": 9740.3,
       "fps": 30.8,
       "p95Ms": 68
+    },
+    "polycore-fme7-512k.nes": {
+      "ms": 2720.1,
+      "fps": 110.3,
+      "p95Ms": 15
     },
     "polycore-fme7.nes": {
       "ms": 7092.2,
@@ -133,6 +138,11 @@
       "ms": 4291.8,
       "fps": 69.9,
       "p95Ms": 27.6
+    },
+    "polycore-mapper19-audio.nes": {
+      "ms": 2863.2,
+      "fps": 104.8,
+      "p95Ms": 15
     },
     "polycore-mapper206.nes": {
       "ms": 4975.1,
@@ -299,6 +309,11 @@
       "fps": 93.3,
       "p95Ms": 27
     },
+    "polycore-mmc5-scanline.nes": {
+      "ms": 4755.5,
+      "fps": 63.1,
+      "p95Ms": 27.1
+    },
     "polycore-mmc5.nes": {
       "ms": 7481.3,
       "fps": 40.1,
@@ -428,6 +443,11 @@
       "ms": 6410.3,
       "fps": 46.8,
       "p95Ms": 43
+    },
+    "polycore-vrc7b.nes": {
+      "ms": 4173.7,
+      "fps": 71.9,
+      "p95Ms": 28.3
     }
   }
 }

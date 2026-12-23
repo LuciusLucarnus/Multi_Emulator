@@ -62,6 +62,15 @@ test('Namco 163: PRG/CHR bank registers, CIRAM and nametable mapping', () => {
   assert.equal(mapper.pin22Direction, 1);
   assert.equal(mapper.soundDisabled, false);
 
+  // $5800 read bit 7 is the pin-22 level (input) or 0 (output), never the
+  // write-only IRQ enable bit. Pin 22 is tied to GND on commercial boards.
+  mapper.pin22Input = 1;
+  mapper.cpuWrite(0xe000, 0x03); // input direction
+  assert.equal(mapper.cpuRead(0x5800) & 0x80, 0x80, 'pin 22 input high readable');
+  mapper.cpuWrite(0xe000, 0x80 | 0x03); // output direction
+  assert.equal(mapper.cpuRead(0x5800) & 0x80, 0x00, 'output direction reads 0');
+  mapper.pin22Input = 0;
+
   // Pattern table: eight 1 KiB CHR banks at $8000-$B800.
   mapper.cpuWrite(0x8000, 5);
   mapper.cpuWrite(0x8800, 6);
@@ -150,41 +159,41 @@ test('Namco 163: 15-bit CPU-cycle IRQ counter, enable, acknowledge and save stat
   mapper.cpuWrite(0x5000, 0xfd);
   mapper.cpuWrite(0x5800, 0xff); // high=$7F, enabled => counter $7FFD
   assert.equal(mapper.cpuRead(0x5000), 0xfd);
-  assert.equal(mapper.cpuRead(0x5800), 0xff);
+  assert.equal(mapper.cpuRead(0x5800), 0x7f, 'bit7 reads pin22 (GND), not enable');
   mapper.advanceCpuCycles(1);
   assert.equal(mapper.cpuRead(0x5000), 0xfe);
   assert.equal(mapper.irqLine, false);
   mapper.advanceCpuCycles(1);
   assert.equal(mapper.cpuRead(0x5000), 0xff);
-  assert.equal(mapper.cpuRead(0x5800), 0xff, 'high bits 0x7f + enable bit 7');
+  assert.equal(mapper.cpuRead(0x5800), 0x7f, 'high bits 0x7f; bit7 reads pin22 (GND 0)');
   assert.equal(mapper.irqLine, true);
   // Counter stops at $7FFF.
   mapper.advanceCpuCycles(100);
   assert.equal(mapper.cpuRead(0x5000), 0xff);
-  assert.equal(mapper.cpuRead(0x5800), 0xff);
+  assert.equal(mapper.cpuRead(0x5800), 0x7f);
   assert.equal(mapper.irqLine, true);
 
   // Writing either counter byte acknowledges the pending IRQ.
   mapper.cpuWrite(0x5000, 0x00);
   assert.equal(mapper.irqLine, false);
   assert.equal(mapper.cpuRead(0x5000), 0x00);
-  assert.equal(mapper.cpuRead(0x5800), 0xff, 'counter high stays $7F, still enabled');
+  assert.equal(mapper.cpuRead(0x5800), 0x7f, 'counter high stays $7F; bit7 pin22=0');
 
   // Disabling stops counting; re-enabling with a high byte resumes.
   mapper.cpuWrite(0x5800, 0x00);
   mapper.advanceCpuCycles(1000);
   assert.equal(mapper.cpuRead(0x5000), 0x00);
   mapper.cpuWrite(0x5800, 0x81); // high=1, enabled => counter = $0100
-  assert.equal(mapper.cpuRead(0x5800), 0x81);
+  assert.equal(mapper.cpuRead(0x5800), 0x01);
   mapper.advanceCpuCycles(0x7eff); // $0100 + $7eff = $7fff
   assert.equal(mapper.irqLine, true);
   assert.equal(mapper.cpuRead(0x5000), 0xff);
-  assert.equal(mapper.cpuRead(0x5800), 0xff);
+  assert.equal(mapper.cpuRead(0x5800), 0x7f);
 
   // Pending IRQ clears on a $5800 write even if it leaves enable set.
   mapper.cpuWrite(0x5800, 0x80);
   assert.equal(mapper.irqLine, false);
-  assert.equal(mapper.cpuRead(0x5800), 0x80);
+  assert.equal(mapper.cpuRead(0x5800), 0x00);
   assert.equal(mapper.cpuRead(0x5000), 0xff);
 
   // Save state preserves counter, enable and pending line.
@@ -197,7 +206,7 @@ test('Namco 163: 15-bit CPU-cycle IRQ counter, enable, acknowledge and save stat
   const fresh = makeMapper().mapper;
   fresh.loadState(state);
   assert.equal(fresh.cpuRead(0x5000), 0x15);
-  assert.equal(fresh.cpuRead(0x5800), 0x82);
+  assert.equal(fresh.cpuRead(0x5800), 0x02);
   assert.equal(fresh.irqLine, false);
   fresh.advanceCpuCycles(0x7dea); // $0215 + $7dea = $7fff
   assert.equal(fresh.irqLine, true);
@@ -321,6 +330,7 @@ test('Namco 163: wavetable channels, waveform packing, update cadence, enable ma
   assert.equal(mix.namco[7], 15);
   assert.equal(mix.namcoRaw[7], 105);
   assert.equal(mix.namcoMix, 105 / 15);
+  assert.equal(mix.namcoSerial, 105 / 15, 'held serial output matches last channel update');
   for (let ch = 0; ch < 7; ch++) {
     assert.equal(mix.namco[ch], 0, 'disabled channels are zero');
     assert.equal(mix.namcoRaw[ch], 0);
@@ -470,7 +480,7 @@ test('Namco 163: save/load restores banks, CIRAM, IRQ, sound RAM, phase and outp
   assert.equal(fresh.cpuRead(0x6000), 0x5c);
   assert.equal(fresh.irqLine, true);
   assert.equal(fresh.cpuRead(0x5000), 0xff);
-  assert.equal(fresh.cpuRead(0x5800), 0xff);
+  assert.equal(fresh.cpuRead(0x5800), 0x7f);
   assert.equal(fresh.getPhase(7), 0x10000);
   const mixA = JSON.parse(JSON.stringify(mapper.audioMix));
   const mixB = JSON.parse(JSON.stringify(fresh.audioMix));

@@ -176,6 +176,13 @@ import {
   buildMapper90bRom,
   buildMapper255RamRom,
 } from './round29-roms.js';
+import {
+  ROUND30_ROMS,
+  buildMapper19AudioRom,
+  buildFme7LargeRom,
+  buildVrc7bRom,
+  buildMmc5ScanlineRom,
+} from './round30-roms.js';
 
 export {
   ROUND28_SMALL_ROMS,
@@ -186,6 +193,11 @@ export {
   buildMapper115Rom,
   buildMapper90bRom,
   buildMapper255RamRom,
+  ROUND30_ROMS,
+  buildMapper19AudioRom,
+  buildFme7LargeRom,
+  buildVrc7bRom,
+  buildMmc5ScanlineRom,
   buildMapper15Rom,
   buildMapper42Rom,
   buildMapper180Rom,
@@ -13974,6 +13986,7 @@ if (isMain) {
     ...ROUND28_JY_ROMS.map(([name, build]) => [name, build()]),
     ...ROUND28_MULTICART_ROMS.map(([name, build]) => [name, build()]),
     ...ROUND29_ROMS.map(([name, build]) => [name, build()]),
+    ...ROUND30_ROMS.map(([name, build]) => [name, build()]),
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

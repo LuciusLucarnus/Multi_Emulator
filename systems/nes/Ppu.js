@@ -796,10 +796,16 @@ export class Ppu {
 
   /** Read a nametable/attribute byte, routing through mapper substitutions when present. */
   readNametable(address, context = EMPTY_CONTEXT) {
+    let value;
     if (this.mapper && typeof this.mapper.ppuReadNametable === 'function') {
-      return this.mapper.ppuReadNametable(address, context) & 0xff;
+      value = this.mapper.ppuReadNametable(address, context) & 0xff;
+    } else {
+      value = this.vram[this.ntIndex(address)];
     }
-    return this.vram[this.ntIndex(address)];
+    if (context && context.rendering && this.mapper && typeof this.mapper.onPpuNametableRead === 'function') {
+      this.mapper.onPpuNametableRead(address & 0x3fff, context);
+    }
+    return value;
   }
 
   /** Write a nametable/attribute byte, routing through mapper mappings when present. */
@@ -983,7 +989,7 @@ export class Ppu {
   }
 
   /** CPU write to $2000-$2007 (already mirrored to 0-7). */
-  writeReg(reg, value) {
+  writeReg(reg, value, address = 0x2000 | (reg & 7)) {
     value &= 0xff;
     reg &= 7;
     const previousOpenBus = this.openBus;
@@ -1008,6 +1014,9 @@ export class Ppu {
         } else if (this.pendingRenderBits !== newRenderBits) {
           this.pendingRenderBits = newRenderBits;
           this.renderToggleDelay = 0;
+        }
+        if (this.mapper && typeof this.mapper.onPpuMaskWrite === 'function') {
+          this.mapper.onPpuMaskWrite(value, address & 0xffff);
         }
         break;
       }

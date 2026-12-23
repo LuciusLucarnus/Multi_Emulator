@@ -257,18 +257,20 @@ headless browser; see "Verified" below. Round 23 adds the resume hint (`settings
 - Test ROM quick picker round 22: the topbar button **ROMs…** (`#rom-picker-btn`)
   opens `#rom-picker-dialog` with a search field (file name, German/English
   label, mapper, system words; accent-insensitive), system chips with counts
-  (All 170, NES 85, Game Boy 78, SMS/GG 7), a live hit count (`role=status`),
+  (All 177, NES 89, Game Boy 81, SMS/GG 7), a live hit count (`role=status`),
   groups with `x of y` counters and an empty state with a reset button. All
-  170 files from `tests/roms/` are listed, including the 27 NES mapper ROMs
-  from round 28 (`polycore-mapper15.nes` … `polycore-mapper255.nes`) and the
+  177 files from `tests/roms/` are listed, including the 27 NES mapper ROMs
+  from round 28 (`polycore-mapper15.nes` … `polycore-mapper255.nes`), the
   three round-29 ROMs (`polycore-mapper115.nes`, `polycore-mapper90b.nes`,
-  `polycore-mapper255-ram.nes`). Keyboard:
+  `polycore-mapper255-ram.nes`) and the four round-30 ROMs
+  (`polycore-mapper19-audio.nes`, `polycore-fme7-512k.nes`,
+  `polycore-vrc7b.nes`, `polycore-mmc5-scanline.nes`). Keyboard:
   type to search, ArrowDown/Enter in the search field focuses or loads the
   first hit, ArrowUp/Down/Home/End move through the list, chips support the
   arrow keys, Escape clears the query first and then closes the dialog. The
   footer button opens `#mapper-dialog`: the searchable 73-row NES mapper table
   (ID, name, board, note + known gaps, status badge Implemented / Partial /
-  Approximate), an **Approximate only** chip (5 rows: 5, 19, 69, 85, 247), a
+  Approximate), an **Approximate only** chip (2 rows: 85, 247), a
   legend and empty state. All
   dialog controls (search, chips, options, close, footer buttons) are at least
   44 px high; the ROM info line now also shows the iNES mirroring and marks
@@ -568,6 +570,7 @@ debugger/
 
 ## Verified
 
+- Round 30: no frontend logic changed; catalog and mapper table follow the NES core (`frontend/src/rom-catalog.js`: 177 ROMs = 89 NES, 81 GB, 7 SMS/GG incl. `polycore-mapper19-audio.nes`, `polycore-fme7-512k.nes`, `polycore-vrc7b.nes`, `polycore-mmc5-scanline.nes`; `frontend/src/nes-mappers.js`: 73 rows, `APPROXIMATE_MAPPER_COUNT = 2`, only 85 and 247 approximate, 5/19/69 partial with updated limits). `npm test --prefix frontend`: 319 tests, all passing. Root `npm test`: 1051 tests, all passing. `npm run roms:check`: 177 files in `tests/roms/` = 177 catalog entries (89 NES, 81 GB, 7 SMS/GG), 0 missing, 0 extra, 0 duplicates. `npm run build`: 353 files, 53424.2 KiB, green. No new dependencies; no browser checks this round.
 - Round 23: `npm test --prefix frontend`: 319 tests, all passing (3×; Node 24, no packages; +1 in `helpers.test.mjs` for `sanitizeLastRom`/`lastRom`, +1 in `i18n.test.mjs` for the resume hint markup and DE/EN texts; mapper status assertions for 4, 6, 9, 11, 15, 215 adjusted in `rom-catalog.test.mjs`). Root `npm test`: 1045 tests, all passing (3×; includes the frontend tests). `npm run roms:check`: 170 files in `tests/roms/` = 170 catalog entries (85 NES, 78 GB, 7 SMS/GG), 0 missing, 0 extra, 0 duplicates. `npm run build`: 346 files, 47294.9 KiB, green. No new dependencies. Mapper table: 73 rows, only 5, 19, 69, 85, 247 approximate; 9 and 11 implemented (notes only), 15 and 215 partial, row 4 with the PRG-RAM-protect/MMC6/A12/MC-ACC limits, row 6 referring to the same mapper-4 limits. Browser checks (headless Chromium via the preview, 1280×800, 1024×768 and 568×320, DE/EN; screenshots `out/round23-*.png`):
   - **Transport layout**: at 1280×800 with the debugger open the stage column is 768 px wide, `.transport` is 768×115 px in two rows, no child is outside the bar and the dock starts at x=768 (no overlap); at 1024×768 the bar is 1024×115 px in two rows (dock closed) and the existing dock drawer overlays it when open; at 568×320 the bar is 568×61 px with `overflow: auto` and the page does not scroll horizontally.
   - **Picker/catalog**: 170 buttons in 3 groups (85 NES, 78 GB, 7 SMS/GG), chips `Alle (170)`, `NES (85)`, `Game Boy (78)`, `SMS/GG (7)`, `polycore-mapper115.nes`, `polycore-mapper90b.nes` and `polycore-mapper255-ram.nes` present; `mapper 90` → 4 hits including `polycore-mapper90b.nes`, `mapper 255` → 2 hits including `polycore-mapper255-ram.nes`.

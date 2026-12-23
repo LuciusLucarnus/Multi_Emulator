@@ -35,8 +35,15 @@
  *
  * Scanline IRQ, multiplier and audio:
  * - $5203 scanline target, $5204 enable/status: bit 7 pending (cleared by a
- *   read), bit 6 "in frame". The scanline counter advances on visible
- *   scanlines while rendering is enabled and resets at frame start/vblank.
+ *   read), bit 6 "in frame". With a real PPU, scanline detection snoops PPU
+ *   nametable reads: three consecutive reads of the same $2000-$2FFF byte
+ *   followed by the next PPU read (normally the attribute fetch) start the
+ *   frame on scanline 0 or advance the counter; targets 0 and $F0-$FF never
+ *   fire. A frame ends after three CPU cycles without a PPU read, on
+ *   scanline 241, on a $2001 write that disables both rendering bits, on a
+ *   PPU $2002 vblank read, on OAM DMA and on $FFFA/$FFFB reads. $5204 reads
+ *   clear only pending. A fake PPU without readNametable() falls back to
+ *   scanline boundary callbacks.
  * - $5205/$5206 are the 8x8->16 multiplier operands and product bytes.
  * - $5010/$5011 implement the 8-bit PCM DAC in write mode and read-mode PCM
  *   sampling from $8000-$BFFF; writing/reading $00 trips the PCM IRQ, read
@@ -54,10 +61,10 @@
  *
  * Known simplifications: PRG-RAM is presented as a contiguous superset of up
  * to 64 KiB (selected banks wrap modulo the available RAM); MMC5A external
- * pin inputs are modelled as 0; the scanline IRQ uses scanline boundaries
- * from the PPU rather than every individual PPU read pattern, and
- * CPU-cycle-exact in-frame clearing (three idle M2 rises) is approximated at
- * vblank/rendering boundaries.
+ * pin inputs are modelled as 0; ExRAM arbitration when the CPU and PPU access
+ * it at the same time is not modelled; the pulse channels use the APU pulse
+ * mixer without inverted hardware polarity or an analog mixing network, and
+ * the PCM DAC is a linear 8-bit value.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 import { DUTY_TABLE, LENGTH_TABLE } from './Apu.js';
@@ -238,6 +245,12 @@ export class Mapper5 extends Mapper {
     this.irqEnabled = false;
     this.inFrame = false;
     this.scanlineCounter = 0;
+    this.lastPpuReadAddr = 0xffff;
+    this.ntMatchCount = 0;
+    this.ppuIdleCounter = 0;
+    this.ppuMaskRendering = false;
+    this.idleClearPending = false;
+    this.idleCyclesPrecounted = false;
     this.mult1 = this.isMmc5a ? 0xff : 0;
     this.mult2 = this.isMmc5a ? 0xff : 0;
     this.pcmValue = 0;
@@ -291,9 +304,50 @@ export class Mapper5 extends Mapper {
     return typeof this.openBus === 'function' ? this.openBus() & 0xff : 0;
   }
 
+  /** True when the wired PPU supports the hardware nametable-read snoop. */
+  hasPpuReadSnoop() {
+    return !!(this.ppu && typeof this.ppu.readNametable === 'function');
+  }
+
+  /**
+   * Called by Nes before stepping the PPU for this CPU batch: accumulate
+   * quiet M2 cycles tentatively; any PPU read in the step cancels the clear.
+   */
+  advanceCpuIdleBeforePpu(cycles) {
+    if (!this.hasPpuReadSnoop()) return;
+    this.idleCyclesPrecounted = true;
+    if (!this.inFrame) {
+      this.ppuIdleCounter = 0;
+      this.idleClearPending = false;
+      return;
+    }
+    this.ppuIdleCounter += cycles;
+    if (this.ppuIdleCounter >= 3) this.idleClearPending = true;
+  }
+
+  clearInFrameAfterIdle() {
+    this.inFrame = false;
+    this.lastPpuReadAddr = 0xffff;
+    this.ntMatchCount = 0;
+    this.ppuIdleCounter = 0;
+    this.idleClearPending = false;
+  }
+
   /** Advance MMC5 audio and MMC5A hardware timer by CPU cycles. */
   advanceCpuCycles(cycles) {
-    if (!(cycles > 0)) return;
+    if (!(cycles > 0)) {
+      if (this.idleCyclesPrecounted) this.idleCyclesPrecounted = false;
+      return;
+    }
+    if (this.hasPpuReadSnoop()) {
+      if (this.idleCyclesPrecounted) {
+        this.idleCyclesPrecounted = false;
+        if (this.idleClearPending) this.clearInFrameAfterIdle();
+      } else if (this.inFrame) {
+        this.ppuIdleCounter += cycles;
+        if (this.ppuIdleCounter >= 3) this.clearInFrameAfterIdle();
+      }
+    }
     this.pulse1.tick(cycles);
     this.pulse2.tick(cycles);
     this.audioCycleAccumulator += cycles;
@@ -605,10 +659,63 @@ export class Mapper5 extends Mapper {
     this.inFrame = false;
     this.scanlineCounter = 0;
     this.irqPending = false;
+    this.lastPpuReadAddr = 0xffff;
+    this.ntMatchCount = 0;
+    this.ppuIdleCounter = 0;
+    this.idleClearPending = false;
+  }
+
+  detectScanlineFromSnoop() {
+    if (!this.inFrame) {
+      this.inFrame = true;
+      this.scanlineCounter = 0;
+      if (this.irqTarget === 0 || this.irqTarget >= 240) this.irqPending = false;
+    } else {
+      this.scanlineCounter = (this.scanlineCounter + 1) & 0xff;
+      if (this.irqTarget >= 1 && this.irqTarget < 240 && this.scanlineCounter === this.irqTarget) {
+        this.irqPending = true;
+      }
+    }
+  }
+
+  /** PPU nametable/attribute read snoop used for MMC5 scanline detection. */
+  onPpuNametableRead(address, context = {}) {
+    if (!context || !context.rendering) return;
+    this.ppuIdleCounter = 0;
+    this.idleClearPending = false;
+    // Sprite pattern-tile garbage fetches read the nametable between pattern
+    // fetches; they do not count as scanline-start reads.
+    if (context.sprite) return;
+    const addr = address & 0x3fff;
+    if (this.ntMatchCount >= 2) {
+      this.detectScanlineFromSnoop();
+    } else if (addr >= 0x2000 && addr <= 0x2fff && addr === this.lastPpuReadAddr) {
+      this.ntMatchCount += 1;
+    }
+    if (addr !== this.lastPpuReadAddr) this.ntMatchCount = 0;
+    this.lastPpuReadAddr = addr;
+  }
+
+  /** $2001 write snoop: rendering off clears in-frame; off->on resets. */
+  onPpuMaskWrite(value, address = 0x2001) {
+    if ((address & 0xffff) !== 0x2001) return;
+    const wasRendering = this.ppuMaskRendering;
+    const rendering = (value & 0x18) !== 0;
+    this.ppuMaskRendering = rendering;
+    if (!rendering) {
+      this.clearInFrameAfterIdle();
+    } else if (!wasRendering) {
+      this.resetScanlineCounter();
+    }
   }
 
   /** Called by the PPU at the start of every scanline (dot 0). */
   onPpuScanline(scanline) {
+    if (this.hasPpuReadSnoop()) {
+      // The read snoop tracks scanlines 0-239; vblank still resets the IRQ.
+      if (scanline >= 241) this.resetScanlineCounter();
+      return;
+    }
     const rendering = this.ppu ? this.ppu.renderingEnabled() : false;
     if (scanline >= 240) {
       this.inFrame = false;
@@ -815,6 +922,10 @@ export class Mapper5 extends Mapper {
       irqEnabled: this.irqEnabled,
       inFrame: this.inFrame,
       scanlineCounter: this.scanlineCounter,
+      lastPpuReadAddr: this.lastPpuReadAddr,
+      ntMatchCount: this.ntMatchCount,
+      ppuIdleCounter: this.ppuIdleCounter,
+      ppuMaskRendering: this.ppuMaskRendering,
       mult1: this.mult1,
       mult2: this.mult2,
       pcmValue: this.pcmValue,
@@ -861,6 +972,12 @@ export class Mapper5 extends Mapper {
     this.irqEnabled = state.irqEnabled ?? false;
     this.inFrame = state.inFrame ?? false;
     this.scanlineCounter = state.scanlineCounter ?? 0;
+    this.lastPpuReadAddr = state.lastPpuReadAddr ?? 0xffff;
+    this.ntMatchCount = state.ntMatchCount ?? 0;
+    this.ppuIdleCounter = state.ppuIdleCounter ?? 0;
+    this.ppuMaskRendering = state.ppuMaskRendering ?? false;
+    this.idleClearPending = false;
+    this.idleCyclesPrecounted = false;
     this.mult1 = state.mult1 ?? 0;
     this.mult2 = state.mult2 ?? 0;
     this.pcmValue = state.pcmValue ?? 0;

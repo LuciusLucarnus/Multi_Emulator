@@ -17,10 +17,13 @@
  *   Values $00-$DF select CHR-ROM (or CHR-RAM on RAM boards) pages. Nametable
  *   sources below $E0 can point at CHR pages; CIRAM and CHR-RAM nametable
  *   writes are stored, CHR-ROM writes are ignored.
- * - IRQ: 15-bit CPU-cycle up-counter readable/writable directly through
- *   $5000 (low) and $5800 (high 7 bits + enable bit 7). The counter increments
- *   while enabled until $7FFF, raises the IRQ line and stops. Writing either
- *   byte acknowledges the pending IRQ.
+ * - IRQ: 15-bit CPU-cycle up-counter. $5000 reads/writes the low byte;
+ *   $5800 writes the high 7 bits (bits 0-6) and the IRQ enable (bit 7).
+ *   Reading $5800 returns the high 7 counter bits in bits 0-6 and, in bit 7,
+ *   the pin-22 level when $E000 bit 7 selects input (0) or 0 when it selects
+ *   output (1); commercial boards tie pin 22 to GND, so bit 7 reads 0 by
+ *   default. The counter increments while enabled until $7FFF, raises the
+ *   IRQ line and stops. Writing either counter byte acknowledges the IRQ.
  * - Audio: 128 bytes of internal sound RAM ($4800 data port, $F800 address
  *   port with bit 7 auto-increment) hold the wavetables and eight channel
  *   register blocks ($40-$47 for channel 1 ... $78-$7F for channel 8). One
@@ -39,12 +42,17 @@
  *   - `namcoEnabled`: number of enabled channels (1..8).
  *   - `namcoMix`: signed average raw output of the enabled channels divided by
  *     15, useful as a single normalized expansion-audio term.
+ *   - `namcoSerial`: held serial channel output in signed raw/15 units,
+ *     updated only when a channel is clocked (0 while halted/disabled), for
+ *     observation or accurate external DAC models.
  *
  * Power-on register state is unspecified on hardware; this model uses
  * sequential pattern banks 0..7, CIRAM nametable mapping from the iNES header,
  * all PRG/CHR bank registers zero and sound enabled (audio is silent because
- * sound RAM is zeroed). The Namco 129 length-only register variant is not
- * separately modelled; iNES mapper 19 is treated as Namco 163.
+ * sound RAM is zeroed). The Namco 129 length-only register variant, the
+ * pin-44 debug mode, the sound-RAM-read + DMC multi-read quirk and an analog
+ * output DAC/mixing network are not separately modelled; `namcoMix` uses the
+ * NESdev-recommended channel average.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -121,6 +129,7 @@ export class Mapper19 extends Mapper {
       namcoRaw: new Array(8).fill(0),
       namcoEnabled: 1,
       namcoMix: 0,
+      namcoSerial: 0,
       namcoGain: this.mixGain,
     };
     this.reset();
@@ -151,7 +160,9 @@ export class Mapper19 extends Mapper {
     this.updateCounter = 0;
     this.currentChannel = 7;
     this.pin22Direction = 0;
+    this.pin22Input = 0; // commercial Namco boards tie pin 22 to GND
     this.pinBits = 0;
+    this.lastOutput = 0;
   }
 
   get irqLine() {
@@ -171,7 +182,8 @@ export class Mapper19 extends Mapper {
       return this.irqCounter & 0xff;
     }
     if (address >= 0x5800 && address < 0x6000) {
-      return (this.irqEnable ? 0x80 : 0) | ((this.irqCounter >> 8) & 0x7f);
+      const pin22 = this.pin22Direction ? 0 : (this.pin22Input & 1);
+      return (pin22 << 7) | ((this.irqCounter >> 8) & 0x7f);
     }
     if (address >= 0x6000 && address < 0x8000) {
       return this.readPrgRam(address - 0x6000);
@@ -396,6 +408,7 @@ export class Mapper19 extends Mapper {
     this.soundRam[base + SOUND_PHASE_MID] = (nextPhase >> 8) & 0xff;
     this.soundRam[base + SOUND_PHASE_HIGH] = (nextPhase >> 16) & 0xff;
     this.channelOutput[ch] = (sample - 8) * volume;
+    this.lastOutput = this.channelOutput[ch];
   }
 
   /**
@@ -421,6 +434,7 @@ export class Mapper19 extends Mapper {
       }
     }
     mix.namcoMix = this.soundDisabled ? 0 : rawSum / count / 15;
+    mix.namcoSerial = this.soundDisabled ? 0 : this.lastOutput / 15;
     mix.namcoGain = this.mixGain;
     return mix;
   }
@@ -447,7 +461,9 @@ export class Mapper19 extends Mapper {
       updateCounter: this.updateCounter,
       currentChannel: this.currentChannel,
       pin22Direction: this.pin22Direction,
+      pin22Input: this.pin22Input,
       pinBits: this.pinBits,
+      lastOutput: this.lastOutput,
     };
   }
 
@@ -482,7 +498,9 @@ export class Mapper19 extends Mapper {
     this.updateCounter = (state.updateCounter ?? 0) % NAMCO163_SAMPLE_PERIOD;
     this.currentChannel = (state.currentChannel ?? 7) & 7;
     this.pin22Direction = state.pin22Direction ?? 0;
+    this.pin22Input = (state.pin22Input ?? 0) & 1;
     this.pinBits = state.pinBits ?? 0;
+    this.lastOutput = Number.isFinite(state.lastOutput) ? state.lastOutput : 0;
     this.restoreMirroring(state.mirroring ?? this.cartridge.mirroring);
   }
 }

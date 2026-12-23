@@ -50,11 +50,14 @@
  * exact CPU write cycle is used when Nes provides `cpuCycleProvider`, and
  * `advanceCpuCycles()` clocks the same window for standalone callers.
  *
+ * VRC7b (submapper 1) lacks the audio resonator on real boards: its
+ * $9010/$9030 writes are ignored and `audioMix`/`audioLevel` stay silent.
+ * VRC7a (submapper 2) and unmarked boards use the audio path.
+ *
  * Known simplifications: the 49716 Hz channel scan is treated as
  * simultaneous sample mixing, and exact OPLL dB tables/LFO waveforms are
- * approximated by deterministic linear envelopes and sine LFOs. VRC7b
- * (submapper 1) lacks the audio resonator on real boards; both board
- * wirings are accepted here and the chip variant is reported in `variant`.
+ * approximated by deterministic linear envelopes and sine LFOs; the analog
+ * DAC/output mixer is not modelled.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 
@@ -623,7 +626,14 @@ export class Mapper85 extends Mapper {
       : cartridge.chrRom.length / VRC7_CHR_BANK_SIZE;
     this.submapper = cartridge.submapper ?? 0;
     this.variant = this.submapper === 1 ? 'VRC7b' : this.submapper === 2 ? 'VRC7a' : 'VRC7';
+    this.audioSupported = this.submapper !== 1;
     this.audio = new Vrc7Audio();
+    this.silentAudioMix = Object.freeze({
+      vrc7Channels: Object.freeze([0, 0, 0, 0, 0, 0]),
+      vrc7Mix: 0,
+      vrc7ActiveChannels: 0,
+      vrc7Level: 0,
+    });
     this.reset();
   }
 
@@ -651,11 +661,11 @@ export class Mapper85 extends Mapper {
   }
 
   get audioMix() {
-    return this.audio.audioMix;
+    return this.audioSupported ? this.audio.audioMix : this.silentAudioMix;
   }
 
   get audioLevel() {
-    return this.audio.audioLevel;
+    return this.audioSupported ? this.audio.audioLevel : 0;
   }
 
   openBusByte() {
@@ -735,7 +745,7 @@ export class Mapper85 extends Mapper {
         this.prgBankRegs[2] = value & 0x3f;
         break;
       case 0x9010:
-        if (!this.audioMuted) {
+        if (this.audioSupported && !this.audioMuted) {
           const cycle = this.currentCpuCycle();
           if (this.audioQuietAtWrite(cycle) > 0) {
             this.audioRejectedWrites += 1;
@@ -746,7 +756,7 @@ export class Mapper85 extends Mapper {
         }
         break;
       case 0x9030:
-        if (!this.audioMuted) {
+        if (this.audioSupported && !this.audioMuted) {
           const cycle = this.currentCpuCycle();
           if (this.audioQuietAtWrite(cycle) > 0) {
             this.audioRejectedWrites += 1;
@@ -805,7 +815,7 @@ export class Mapper85 extends Mapper {
     if (mute) {
       // Bit 6 resets/silences the expansion audio and ignores $9010/$9030
       // while it remains set.
-      this.audio.resetRegisters();
+      if (this.audioSupported) this.audio.resetRegisters();
       this.audioMuted = true;
     } else {
       this.audioMuted = false;
@@ -866,10 +876,12 @@ export class Mapper85 extends Mapper {
         for (let i = 0; i < count; i++) this.clockIrqCycle();
       }
     }
-    this.audio.sampleAccumulator += count;
-    while (this.audio.sampleAccumulator >= VRC7_SAMPLE_CYCLES) {
-      this.audio.sampleAccumulator -= VRC7_SAMPLE_CYCLES;
-      this.audio.tickSample();
+    if (this.audioSupported) {
+      this.audio.sampleAccumulator += count;
+      while (this.audio.sampleAccumulator >= VRC7_SAMPLE_CYCLES) {
+        this.audio.sampleAccumulator -= VRC7_SAMPLE_CYCLES;
+        this.audio.tickSample();
+      }
     }
   }
 

@@ -205,8 +205,29 @@ test('Round 14 VRC7: PRG/CHR banking on A3/A4 wirings, mirroring, PRG RAM protec
   // Board variants from NES 2.0 submapper.
   const vrc7b = new Mapper85(makeCartridge({ nes2: true, submapper: 1 }));
   assert.equal(vrc7b.variant, 'VRC7b');
+  assert.equal(vrc7b.audioSupported, false, 'VRC7b has no audio resonator');
   const vrc7a = new Mapper85(makeCartridge({ nes2: true, submapper: 2 }));
   assert.equal(vrc7a.variant, 'VRC7a');
+  assert.equal(vrc7a.audioSupported, true);
+});
+
+test('Round 14 VRC7: VRC7b ignores audio writes and stays silent', () => {
+  const mapper = new Mapper85(makeCartridge({ nes2: true, submapper: 1 }));
+  configureCustomPatch(mapper);
+  for (let ch = 0; ch < 6; ch++) {
+    configureChannel(mapper, ch, { low: ch * 32, highOctave: 4, instrument: 0, volume: 0 });
+  }
+  mapper.advanceCpuCycles(5000);
+  assert.deepEqual(Array.from(mapper.audio.patchBytes), [0, 0, 0, 0, 0, 0, 0, 0]);
+  for (let ch = 0; ch < 6; ch++) {
+    assert.equal(mapper.audio.channels[ch].trigger, false);
+    assert.equal(mapper.audio.channels[ch].regFreqLow, 0);
+  }
+  assert.deepEqual(mapper.audioMix.vrc7Channels, [0, 0, 0, 0, 0, 0]);
+  assert.equal(mapper.audioMix.vrc7Mix, 0);
+  assert.equal(mapper.audioMix.vrc7Level, 0);
+  assert.equal(mapper.audioLevel, 0);
+  assert.equal(mapper.audioRejectedWrites, 0);
 });
 
 test('Round 14 VRC7: VRC IRQ latch/control/ack in cycle and scanline modes plus save state', () => {

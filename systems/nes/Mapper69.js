@@ -60,6 +60,11 @@
  *   4. A shared ~12 Hz output high-pass removes DC before scaling by 15.
  *   The result is bipolar, so `mixExpansionAudio` consumes `sunsoftMix`
  *   directly with its original nonlinear pulse mixer curve.
+ * - The 5B audio path is present only on boards with at most 256 KiB PRG
+ *   (Sunsoft 5B). The 512 KiB FME-7 has no audio; its $C000-$FFFF writes are
+ *   ignored and `audioMix`/`audioLevel` stay silent. A 5A board (256 KiB,
+ *   no audio) is indistinguishable from a 5B in iNES/NES 2.0 headers, so
+ *   the audio path is enabled for all <=256 KiB images.
  * - I/O ports A/B are YM2149F registers $0E/$0F. Register $07 bits 6/7
  *   select output (1) or input (0) for port A/B; port output latches live in
  *   registers $0E/$0F and unconnected inputs read high via pull-ups (0xFF).
@@ -515,6 +520,14 @@ export class Mapper69 extends Mapper {
       );
     }
     this.prgBanks = prgLength / 8192;
+    this.audioSupported = prgLength <= 0x40000;
+    this.silentAudioMix = Object.freeze({
+      sunsoftPulse1: 0,
+      sunsoftPulse2: 0,
+      sunsoftPulse3: 0,
+      sunsoftNoise: 0,
+      sunsoftMix: 0,
+    });
     this.chrBanks = cartridge.hasChrRam
       ? Math.max(1, Math.floor(cartridge.chrRam.length / 1024))
       : cartridge.chrRom.length / 1024;
@@ -541,11 +554,11 @@ export class Mapper69 extends Mapper {
   }
 
   get audioMix() {
-    return this.audio.audioMix;
+    return this.audioSupported ? this.audio.audioMix : this.silentAudioMix;
   }
 
   get audioLevel() {
-    return this.audio.audioLevel;
+    return this.audioSupported ? this.audio.audioLevel : 0;
   }
 
   openBusByte() {
@@ -618,11 +631,11 @@ export class Mapper69 extends Mapper {
       return;
     }
     if (address >= 0xc000 && address < 0xe000) {
-      this.audio.writeRegisterSelect(value);
+      if (this.audioSupported) this.audio.writeRegisterSelect(value);
       return;
     }
     if (address >= 0xe000) {
-      this.audio.writeData(value);
+      if (this.audioSupported) this.audio.writeData(value);
       return;
     }
     if (address < 0x8000) return;
@@ -699,7 +712,7 @@ export class Mapper69 extends Mapper {
         }
       }
     }
-    this.audio.advanceCpuCycles(count);
+    if (this.audioSupported) this.audio.advanceCpuCycles(count);
   }
 
   saveState() {
