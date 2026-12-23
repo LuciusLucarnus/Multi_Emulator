@@ -12,7 +12,7 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 
 **Phase 1, klassisch**
 
-- NES – **Runde 27 fertig** (Mapper 0–7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 34, 48, 64, 66, 67, 68, 69, 71, 75, 78, 79, 85, 87, 89, 93, 111, 113, 158, 159, 210, 215 und 232 inkl. VRC1, Irem, BNROM/NINA-001, NINA-03/06, nichtlineare Ton-Mischung mit Vorher-Nachher-Tabelle, Save-State-Prüflauf, Zeitstatistik je Ordner im Kompatibilitätslauf, Eingabeaufnahme/-wiedergabe mit Frame-Prüfsummen, Save-State-Version+ROM-Prüfsumme, rekursivem Kompatibilitätslauf mit Ordner-Zusammenfassung, UNROM 512 mit Flash-Busy-Timing, Action 53, Cheapocabra, Quattro, Namco 175/340, Sugar Softec UNL-8237, Bandai FCG, Tengen RAMBO-1, Sunsoft-3/4, Taito TC0190/TC0690, Jaleco SS88006 inkl. ADPCM, Sunsoft FME-7/5B-Audio inkl. Log-DAC/AC-Kopplung/Soft-Knee und I/O-Ports, VRC7-FM inkl. 6/42-Zyklus-Schreibsperren, VRC2/VRC4 inkl. VRC2a, VRC6-Audio und Namco 163 inkl. NES-2.0-Submappern 1–5 und 8-Kanal-Rom, Mapper 4 mit NES-2.0-Submappern 0–5 inkl. T9552 und 4-Screen-Bit, MMC5, PPU-Pipeline, vollständiger Headless-Pfad (Sprite-0/Overflow, MMC2/MMC4-Latches, Open-Bus-Decay), Kompatibilitäts-Runner `npm run compat` mit `--png`/`--json`/`--stop-on-error`, Beispielspiel `polycore-example.nes` mit Golden-Screenshot, APU-Busphasen/Mixer inkl. Expansions-Audio, Four Score/Zapper, OAMADDR-Refresh-Bug/Toggle-Delay/Open-Bus-Decay, DMC-/OAM-DMA-Überlappung, APU-RC-Filter, Zapper-Nachwirkung inkl. Frontend-Adapter, PPU-Early-Write-/Coarse-X-Konflikte, OAMADDR-Zeilenkorruption/OAM-Decay, vollständige RC-Kette, Test-ROM-Auswahl inkl. Sprite-0-Screenshot, System-Tab mit Mapper-Name, ROM-Info inkl. NES-2.0-Submapper-Warnung, CPU-Open-Bus, exaktes Sprite-0-Timing, DMC-DMA-Zyklusgenauigkeit, Rewind-Ringpuffer, Headless-Benchmark `npm run bench` und beschleunigter PPU-/CPU-/APU-/Timer-Pfad ohne Allokationen pro Dot/Scanline, Runde-25-Bild-Randfälle (Frame-Skip ungerader Frames, Sprite-0 bei ausgeblendeter linker Spalte, Open-Bus-Lesestellen, Graustufen mit Farbton), Mapper 87/89/93/113, Frame-Counter-IRQ der APU mit Frame-Genauigkeit sowie P95 und langsamste Einzelframes im Benchmark, Runde-26-Byte-Vergleich im Save-State-Prüflauf, DMC-Raten/Direktlast/IRQ/Overlap/Save-State, VRC2/VRC4-Varianten 22/23/25, MMC3-A12-Zähler über Frame-Grenzen und OAM-Decay-Sättigungspfad, Runde-27-Ton-/Bild-/Eingabe-Tiefe (Frame-Counter 4/5 Takte, Length-Halt/Neustart, Triangle-Linearzähler, Noise-LFSR, nichtlineare Mischer-Kennlinie, APU-Save-State mitten im Ton, Sprite-0-Dot, Overflow-Bug, Vorzeile, Odd-Frame-Dot-Skip, 8x16-Sprites, Four Score mit vier Spielern, Zapper-Trefferzeitpunkt), Rewind+Input-Movie im Save-State-Prüflauf und Benchmark-Regressionsschwelle mit Runde-26-Referenz; siehe Status)
+- NES – **Runde 28 fertig** (Mapper 0–7, 9–11, 15, 16, 18, 19, 21–26, 28, 30, 33, 34, 37, 42, 47, 48, 64, 66–69, 71, 75, 78, 79, 85, 87, 89, 90, 93, 105, 111, 113, 118, 119, 158, 159, 180, 185, 206, 210, 215, 232, 240–255 inkl. VRC1, Irem, BNROM/NINA-001, NINA-03/06, nichtlineare Ton-Mischung mit Vorher-Nachher-Tabelle, Save-State-Prüflauf, Zeitstatistik je Ordner im Kompatibilitätslauf, Eingabeaufnahme/-wiedergabe mit Frame-Prüfsummen, Save-State-Version+ROM-Prüfsumme, rekursivem Kompatibilitätslauf mit Ordner-Zusammenfassung, UNROM 512 mit Flash-Busy-Timing, Action 53, Cheapocabra, Quattro, Namco 175/340, Sugar Softec UNL-8237, Bandai FCG, Tengen RAMBO-1, Sunsoft-3/4, Taito TC0190/TC0690, Jaleco SS88006 inkl. ADPCM, Sunsoft FME-7/5B-Audio inkl. Log-DAC/AC-Kopplung/Soft-Knee und I/O-Ports, VRC7-FM inkl. 6/42-Zyklus-Schreibsperren, VRC2/VRC4 inkl. VRC2a, VRC6-Audio und Namco 163 inkl. NES-2.0-Submappern 1–5 und 8-Kanal-Rom, Mapper 4 mit NES-2.0-Submappern 0–5 inkl. T9552 und 4-Screen-Bit, MMC5, PPU-Pipeline, vollständiger Headless-Pfad (Sprite-0/Overflow, MMC2/MMC4-Latches, Open-Bus-Decay), Kompatibilitäts-Runner `npm run compat` mit `--png`/`--json`/`--stop-on-error`, Beispielspiel `polycore-example.nes` mit Golden-Screenshot, APU-Busphasen/Mixer inkl. Expansions-Audio, Four Score/Zapper, OAMADDR-Refresh-Bug/Toggle-Delay/Open-Bus-Decay, DMC-/OAM-DMA-Überlappung, APU-RC-Filter, Zapper-Nachwirkung inkl. Frontend-Adapter, PPU-Early-Write-/Coarse-X-Konflikte, OAMADDR-Zeilenkorruption/OAM-Decay, vollständige RC-Kette, Test-ROM-Auswahl inkl. Sprite-0-Screenshot, System-Tab mit Mapper-Name, ROM-Info inkl. NES-2.0-Submapper-Warnung, CPU-Open-Bus, exaktes Sprite-0-Timing, DMC-DMA-Zyklusgenauigkeit, Rewind-Ringpuffer, Headless-Benchmark `npm run bench` und beschleunigter PPU-/CPU-/APU-/Timer-Pfad ohne Allokationen pro Dot/Scanline, Runde-25-Bild-Randfälle (Frame-Skip ungerader Frames, Sprite-0 bei ausgeblendeter linker Spalte, Open-Bus-Lesestellen, Graustufen mit Farbton), Mapper 87/89/93/113, Frame-Counter-IRQ der APU mit Frame-Genauigkeit sowie P95 und langsamste Einzelframes im Benchmark, Runde-26-Byte-Vergleich im Save-State-Prüflauf, DMC-Raten/Direktlast/IRQ/Overlap/Save-State, VRC2/VRC4-Varianten 22/23/25, MMC3-A12-Zähler über Frame-Grenzen und OAM-Decay-Sättigungspfad, Runde-27-Ton-/Bild-/Eingabe-Tiefe (Frame-Counter 4/5 Takte, Length-Halt/Neustart, Triangle-Linearzähler, Noise-LFSR, nichtlineare Mischer-Kennlinie, APU-Save-State mitten im Ton, Sprite-0-Dot, Overflow-Bug, Vorzeile, Odd-Frame-Dot-Skip, 8x16-Sprites, Four Score mit vier Spielern, Zapper-Trefferzeitpunkt), Rewind+Input-Movie im Save-State-Prüflauf und Benchmark-Regressionsschwelle mit Runde-26-Referenz, Runde-28-Mapper-Abdeckung Teil 2 (100-in-1/K-1029, FDS-Konvertierungen 37/42, MMC3-Multicarts 47/119/245/249–251/254, J.Y. Company 90, NES-EVENT 105, TxSROM/TLSROM 118, invertiertes UNROM 180, CNROM-Kopierschutz 185, Namco 118/DxROM 206 und Multicart-Steuerungen 240–255 inkl. Sachen 243, C&E 244/246, Waixing VRC4e 252/253 und 110-in-1 255, vollständige Mapper-Tabelle); siehe Status)
 - Game Boy / Game Boy Color – **Runde 22 fertig** (echter WASM-Kern, DMG/CGB, MBC1/MBC2/MBC3 inkl. RTC/MBC30/MBC5/MBC6/MBC1M, HuC1, HuC3 inkl. IR-Kopplung, MMM01, TAMA5 inkl. Timer-Stopp/Alarm, MBC7 inkl. Tilt-Modell, Camera inkl. 88-Bit-Sensorregister und Threshold-Matrix, vollständiger SGB-Befehlssatz inkl. OBJ-CHR/ICON_EN, Rumble, bitgenaues GBC-IR-Timing, GBC-Farbkorrektur, Doppeltempo, HDMA, CGB-PCM12/PCM34, native WASM-Exporte für Ring/Kabelverzögerung/PCM, Link-Ring bis 4 Kerne, Save-State v5 inkl. Runde-12-Migration und GB22-Erweiterung, Debugger; siehe Status)
 - Master System / Game Gear – **Runde 5 (Kern) / Runde 21 (Frontend) fertig** (hardwarenaher eigener JS-Kern, im Frontend registriert, Debugger-Tabs inkl. System-Tab, Live-Optionen im Controls-Dialog, GG-Stereo, Link-Kabel mit Statistik-Reset, eigene Gamepad-Karte, Test-ROMs unter `tests/roms/sms/`, Testseite; siehe Status)
 - SNES
@@ -47,6 +47,113 @@ PolyCore vereint klassische und moderne Spielkonsolen in einer einzigen, saubere
 - Nintendo Switch
 
 Reihenfolge und Umfang können sich ändern. Jeder Kern kommt erst in die Liste der fertigen Systeme, wenn seine Tests laufen.
+
+## Status – Runde 28 (NES: Mapper-Abdeckung Teil 2 – Unlicensed- und Multicart-Boards, 72 Mapper-IDs)
+
+Runde 28 baut auf `main` (`dcee24c`, Game-Boy-Runde 22) auf und ändert nur `systems/nes/`, `tests/`, `scripts/` und diese README; `frontend/` und `systems/gb/` blieben unberührt. Keine fremden ROMs/Boot-ROMs; die bestehenden 55 ROMs blieben bytegleich, der Save-State bleibt Version 1. **Mapper:** 27 neue IDs, insgesamt **72** (0–7, 9–11, 15, 16, 18, 19, 21–26, 28, 30, 33, 34, 37, 42, 47, 48, 64, 66–69, 71, 75, 78, 79, 85, 87, 89, 90, 93, 105, 111, 113, 118, 119, 158, 159, 180, 185, 206, 210, 215, 232, 240–255). Alle 45 bisherigen IDs bleiben registriert und getestet; nicht unterstützte IDs wie 8, 12 und 115 werden weiterhin mit der dynamisch erzeugten Liste abgelehnt.
+
+**Neue Mapper im Detail:**
+- **Mapper 15 (`Mapper15.js`, K-1029/K-1030P, 100-in-1):** Ein Write auf `$8000-$FFFF` latched Datenbyte und Adressbits A1–A0: Modus 0 = NROM-256 (32 KiB), 1 = UNROM (untere 16 KiB schaltbar, obere fest auf Bank 7), 2 = NROM-64, 3 = NROM-128. Datenbits 5–0 liefern PRG A19–A14, Bit 6 das Mirroring und Bit 7 PRG A13 in Modus 2. 8 KiB CHR-RAM ist in Modus 0 und 3 schreibgeschützt und in Modus 1 und 2 beschreibbar; kein PRG-RAM (`$6000-$7FFF` Open Bus), kein IRQ, keine Buskonflikte. Der Hinweis der Aufgabe: **KS7032 ist eigentlich Mapper 142**; Mapper 15 ist hier die dokumentierte 100-in-1-Hardware K-1029/K-1030P.
+- **Mapper 42 (`Mapper42.js`, FDS-Konvertierung, z. B. Ai Senshi Nicol):** 8-KiB-PRG-Bänke; `$6000-$7FFF` mappt eine schaltbare 8-KiB-PRG-ROM-Bank (kein PRG-RAM), `$8000-$FFFF` spiegelt die letzten 32 KiB fest. `$8000` wählt die 8-KiB-CHR-Bank (CHR-RAM-Boards ignorieren das Register), `$E000` die PRG-Bank, `$E001` das Mirroring (Bit 3) und `$E002` Bit 0 IRQ-Enable/Ack/Reset. Der 15-Bit-CPU-Zyklus-Zähler lässt die IRQ-Leitung ab Zählerstand 0 für 24576 Zyklen inaktiv (low) und aktiviert sie dann für 8192 Zyklen (high), Periode 32768.
+- **Mapper 37 (`Mapper37.js`, Nintendo-MMC3-Multicart):** MMC3-Standard-PRG/CHR/Mirroring/IRQ plus Outer-Register `.... .QBB` bei `$6000-$7FFF` (nur schreibbar, solange MMC3-PRG-RAM-Enable/Write-Protect es erlaubt; liest Open Bus). A17 = Q, A16 wird bei B = 3 erzwungen bzw. mit Q AND-verknüpft; 64/128-KiB-PRG-Fenster, CHR-Bänke mit Q auf CHR A17. Kein PRG-RAM/PRG-ROM bei `$6000-$7FFF`, keine Buskonflikte.
+- **Mapper 47 (`Mapper47.js`, MMC3-Multicart, Super Spike V'Ball + Nintendo World Cup):** MMC3-Standard plus Block-Bit 0 bei `$6000-$7FFF` (gleiche Schreibfreigabe wie 37, liest Open Bus). Jeder 128-KiB-Block enthält 16 × 8 KiB PRG und 128 × 1 KiB CHR; die festen MMC3-Bänke sind die letzten beiden des Blocks. Kein PRG-RAM, keine Buskonflikte.
+- **Mapper 90 (`Mapper90.js`, J.Y. Company ASIC):** Bis 1024 KiB PRG in 8-KiB-Bänken über `$8000-$8003` (Maske `$F803`, A11 = 0), 8-/16-/32-KiB-Modi, `$D000` Bit 2 für schaltbare obere Bank, sonst feste letzte Bank des 512-KiB-Outer-Blocks, `$D003` Bits 0–1 für den Outer-Block und `$D000` Bit 7 für PRG-ROM statt PRG-RAM bei `$6000`. Bis 1024 KiB CHR über acht Low/High-Bankpaare (`$9000-$9007`/`$A000-$A007`), 8-/4-/2-/1-KiB-Modus (`$D000` Bits 4–3), CHR-RAM-Write-Enable `$D002` Bit 6. Mirroring `$D001` Bits 1–0 (H/V/1-Screen low/high; erweitertes Mirroring und ROM-Nametables werden wie beim JY-ASIC-Jumper unterdrückt). IRQ `$C000-$C007`: Modi M2, PPU-A12-Flanken, PPU-Reads und CPU-Writes, Prescaler/Counter laden, XOR, Enable/Disable/Ack. 8 KiB PRG-RAM nur wenn eingeblendet, sonst Open Bus. **Grenzen:** Der `$C007`-Unknown-Modus und die Outer-CHR-Bits von `$D003` sind nicht gesondert modelliert.
+- **Mapper 105 (`Mapper105.js`, NES-EVENT):** MMC1-artiges Serienregister (fünf LSB-first Writes, Bit 7 reset), Control `$8000` (Mirroring + PRG-Modus, CHR-Modus ignoriert wegen 8 KiB CHR-RAM), `$A000` PRG-Register A/Timer (`I O A A .`), `$E000` PRG-Register B (`W B B B B`), `$C000` unbenutzt. 30-Bit-CPU-Zyklus-Timer läuft bei I = 0 und wird mit I = 1 zurückgesetzt/quittiert; DIP-Schwelle Default `$20000000`, konfigurierbar über `irqThreshold`/`setIrqThreshold()`. Vor dem Freischalten ist das erste 32-KiB-Stück von Chip 1 fest, danach Chip 1 oder 2 mit MMC1-PRG-Modi; 8 KiB PRG-RAM per W schaltbar.
+- **Mapper 118 (`Mapper118.js`, TxSROM/TLSROM/TKSROM):** MMC3-Standard-PRG, Mirroring, PRG-RAM und IRQ, aber CHR A17 treibt CIRAM A10: In 2-KiB-CHR-Modi wählen CHR-Register-Bit 7 von R0/R1 die 1-KiB-CIRAM-Seite für `$2000-$27FF`/`$2800-$2FFF`, in 1-KiB-Modi R2–R5 für die vier Nametable-Slots. `$A000`-Mirroring-Writes haben keine Wirkung; TKSROM nutzt das 8-KiB-PRG-RAM-Fenster (optional Battery), TLSROM hat keins. Keine Buskonflikte.
+- **Mapper 119 (`Mapper119.js`, TQROM):** MMC3-Standard plus CHR-Bankdaten `xCDD DDDD`: Bit 6 = 0 wählt CHR-ROM (1-KiB-Bänke 0–63, bis 64 KiB), Bit 6 = 1 das interne 8-KiB-CHR-RAM (1-KiB-Bänke, untere 3 Bit). CHR-RAM liegt im Mapper-Save-State, Writes auf CHR-ROM-Bänke werden ignoriert. Keine Buskonflikte.
+- **Mapper 180 (`Mapper180.js`, invertiertes UxROM, Crazy Climber):** `$8000-$BFFF` ist fest auf die erste 16-KiB-PRG-Bank, `$C000-$FFFF` schaltbar über Bits 0–2 eines Writes auf `$8000-$FFFF` (modulo Bankanzahl) mit AND-Buskonflikt. 8 KiB CHR-RAM/ROM, kein PRG-RAM, kein IRQ, festes Header-Mirroring.
+- **Mapper 185 (`Mapper185.js`, CNROM mit Kopierschutz):** 32 KiB PRG fest, 8 KiB CHR-ROM fest; Latch bei `$8000-$FFFF` mit AND-Buskonflikt. Bei NES-2.0-Submapper 4–7 ist CHR nur bei Latch-Bits 0–1 = 0/1/2/3 freigeschaltet, sonst liefert CHR PPU-Open-Bus. iNES nutzt die dokumentierte Heuristik: die ersten zwei CHR/PPU-Reads nach Reset liefern `$FF`, danach bleibt CHR-ROM freigeschaltet. Kein PRG-RAM/IRQ.
+- **Mapper 206 (`Mapper206.js`, Namco 118/DxROM/Tengen MIMIC-1):** Zwei 8-KiB-PRG-Bänke (`$8000-$9FFF`, `$A000-$BFFF`) über Register 6/7, letzte 16 KiB fest; NES-2.0-Submapper 1 (Namcot 3407/3417/3451) nutzt unbanked 32 KiB. CHR: 2-KiB-Bänke über Register 0/1 und vier 1-KiB-Bänke über Register 2–5 (max. 64 KiB CHR-ROM; CHR-RAM als unbanked 8 KiB). Registermaske `$E001` (gerade Adresse = Registernummer, ungerade = Daten). Kein IRQ/Mirroring-Register; Standardbretter haben kein PRG-RAM (Open Bus), mit Battery/NES-2.0-RAM sind 8 KiB verfügbar (Popils-Prototyp).
+- **Mapper 240 (`Mapper240.js`, C&E-Multicart):** Zwei Boards decodieren unterschiedlich: `(address & $E800) === $4800` (Jing Ke Xin Zhuan) und `(address & $E100) === $4100` (Sheng Huo Lie Zhuan). Datenbits 7–4 = 32-KiB-PRG-Bank, Bits 3–0 = 8-KiB-CHR-Bank (jeweils modulo), 8 KiB PRG-RAM, festes Mirroring, kein IRQ/Buskonflikt.
+- **Mapper 241 (`Mapper241.js`, BxROM-artig mit WRAM):** 32-KiB-PRG-Bank über die unteren vier Datenbits eines Writes auf `$8000-$FFFF` (bis 512 KiB), 8 KiB unbanked CHR-RAM (CHR-ROM read-only akzeptiert), 8 KiB PRG-RAM; festes Mirroring, kein IRQ/Buskonflikt. Der optionale LPC-Sprachchip bei `$5000-$5FFF` ist nicht modelliert (CPU-Open-Bus).
+- **Mapper 242 (`Mapper242.js`, Adress-Latch-Multicart, UNL-43272/ET-113):** Ein Write auf `$8000-$FFFF` latched die CPU-Adresse (Datenbyte ignoriert): Chip-Select C, L (obere feste Bank 0/7), NROM-Modus O, Outer-Bits Q, Inner-Bits PPp, Mirroring M und PRG-A14-Quelle S. UNROM-artig bzw. NROM-128/NROM-256, zweiter 128-KiB-Chip bei 640-KiB-ET-113-Images über C; CHR-RAM nur in Modus O = 0 beschreibbar; PRG-RAM nur bei Waixing-Battery/NES-2.0-RAM, sonst Open Bus. Kein IRQ.
+- **Mapper 243 (`Mapper243.js`, Sachen SA-020A):** Indexregister bei `(address & $C101) === $4100`, Datenregister bei `$4101` (les-/schreibbar, 3 Bit) für acht interne 3-Bit-Register. PRG: 32-KiB-Bank über R5 Bits 1–0. CHR: 8-KiB-Bank aus R2 Bit 0, R4 Bit 0 und R6 Bits 1–0. Mirroring R7 Bits 1–0: `[0,0,0,1]`-CIRAM-Seiten, horizontal, vertikal oder Single-Screen Page 1. Register 0, 1 und 3 sind reiner Speicher; kein PRG-RAM/IRQ/Buskonflikt.
+- **Mapper 244 (`Mapper244.js`, C&E Decathlon):** Write auf `$8000-$FFFF` aktualisiert je nach Bit 3 entweder die 32-KiB-PRG-Bank (`PRG_LUT[(value >> 4) & 3][value & 3]`) oder die 8-KiB-CHR-Bank (`CHR_LUT[(value >> 4) & 7][value & 7]`), Banken modulo; kein PRG-RAM/IRQ/Buskonflikt, festes Header-Mirroring.
+- **Mapper 245 (`Mapper245.js`, Waixing F003):** MMC3-Klon mit 8 KiB Battery-PRG-RAM und 8 KiB unbanked CHR-RAM. CHR-A11 wird als PRG-A19 genutzt: Bit 1 des aktuell aktiven MMC3-CHR-Registers wählt die 512-KiB-PRG-Hälfte für das ganze CPU-Fenster; PPU-A12 ist geerdet, daher wirken nur die aktiven CHR-Register (R0/R1 im 2-KiB-Modus bzw. R2–R5 im 1-KiB-Modus), beide Pattern-Tables hängen direkt an CHR-RAM. Mirroring/PRG-RAM/IRQ sind MMC3-Standard; keine Buskonflikte.
+- **Mapper 246 (`Mapper246.js`, C&E G0151-1, Fengshenbang):** Vier 8-KiB-PRG-Fenster über Writes auf `$6000-$6003` (Bits 5–0 = PRG A18–A13, bis 512 KiB), vier 2-KiB-CHR-Fenster über `$6004-$6007` (CHR A18–A11, bis 512 KiB; CHR-RAM akzeptiert). Nur 2 KiB Battery-PRG-RAM bei `$6800-$6FFF`, sonst Open Bus. Register `$6003` startet mit `$FF`; Reads aus dem Reset-Vektor-Bereich (`$FFE4-$FFE7`, `$FFEC-$FFEF`, `$FFF4-$FFF7`, `$FFFC-$FFFF`) erzwingen PRG-A17 high. Festes Mirroring, kein IRQ, keine Buskonflikte.
+- **Mapper 247/248 (`Mapper247.js`/`Mapper248.js`, einfache Multicart-Steuerung):** PolyCore-Fallback: Write auf `$8000-$FFFF` mit Low-Nibble = 32-KiB-PRG-Bank (bis 512 KiB), High-Nibble = 8-KiB-CHR-Bank (bis 128 KiB), beide modulo; 8 KiB PRG-RAM, festes Header-Mirroring, kein IRQ/Buskonflikt. **Hinweis:** 247 ist laut NESdev nicht dokumentiert (MAME: unbenutzt), 248 eine fälschlich auf Mapper 115 (Kasheng SFC/MMC3-Klon) zeigende Zuordnung; beide sind bewusst als einfache Fallbacks umgesetzt, echte 115-Boards werden nicht abgedeckt.
+- **Mapper 249 (`Mapper249.js` + `Mapper4.js`, Waixing T9552):** MMC3 plus externes T9552-Scrambling in der `$00`-Bankordnung (Muster 0 ist die Identität). Register `$5000-$5FFF` Bits 0–2 wählen das CHR-Scrambling-Muster 0–7 (Bits 0–1 zusätzlich das PRG-Muster 0–3), PRG/CHR-Fenster, Mirroring, PRG-RAM und Scanline-IRQ sind MMC3-Standard. Mapper 4 Submapper 5 (T9552 mit `$02`-Ordnung) bleibt unverändert; die Scrambling-Tabellen liegen in `Mapper4.js`.
+- **Mapper 250 (`Mapper250.js`, Nitra-Multicart):** MMC3-Standard, aber Register werden mit A10 statt A0 decodiert (Adressen `$x000`/`$x400`) und das Adress-Low-Byte liefert den Wert; Datenbus ignoriert. Keine Buskonflikte.
+- **Mapper 251 (`Mapper251.js`, GA23C, Duplikat von Mapper 45):** MMC3-Klon mit vier sequenziellen Outer-Bank-Registern bei geradem `$6000` (Writes auf ungerades `$6001` setzen die Outer-Register zurück, entsperren und starten bei Register 0). r0 = CHR-A10–A17-OR-Wert, r1 = PRG-A20–A19/PRG-A13–A18-OR, r2 = CHR/PRG-Outerbits plus Anzahl der MMC3-CHR-Bits, r3 = Lock und invertierte PRG-AND-Maske. PRG-RAM bleibt lesbar (Writes in die Registerfenster gehen an die Outer-Register); MMC3-Banking/Mirroring/IRQ sind Standard.
+- **Mapper 252/253 (`Mapper252.js`/`Mapper253.js`, Waixing-VRC4e-Klone):** VRC4e-Verdrahtung (A0←CPU-A2, A1←CPU-A3), 8 KiB PRG-RAM mit `$9002`-Enable/Swap, VRC4-PRG/CHR-ROM-Banking, Mirroring und Zyklus-IRQ aus `Vrc2Base`. Bei **252** sind die PPU-1-KiB-Seiten 6 und 7 (`$1800-$1BFF`, `$1C00-$1FFF`) internes CHR-RAM, bei **253** die Seiten 4 und 5 (`$1000-$13FF`, `$1400-$17FF`).
+- **Mapper 254 (`Mapper254.js`, BTL Pikachu Y2K):** MMC3-Standard plus PRG-RAM-Read-XOR: Ein Write auf `$A001-$BFFF` (ungerade) setzt die XOR-Maske; bis zum ersten Write auf `$8000-$9FFE` (gerade) werden PRG-RAM-Reads mit der Maske XOR-verknüpft, danach roh gelesen. RAM-Writes bleiben unverändert; Maske und Flag liegen im Save-State. Keine Buskonflikte.
+- **Mapper 255 (`Mapper255.js`, 110-in-1, Duplikat von Mapper 225):** Write auf `$8000-$FFFF` latched die Adresse (Daten ignoriert): `A~[1BMZ PPPP PpCC CCCC]` mit 8-KiB-CHR-Bank aus B+A5–A0 (bis 1 MiB, modulo), Mirroring aus A13, PRG-Bankgröße 32 KiB/16 KiB aus A12, PRG-Bank aus B/P-Bits (in 16-KiB-Modus bei `$8000` und `$C000` gespiegelt). Kein PRG-RAM (`$6000-$7FFF` Open Bus), kein IRQ/Buskonflikt; das optionale 4×4-Bit-RAM auf dem 74'670-Footprint ist nicht modelliert, der Latch startet für Determinismus mit 0.
+
+**Mapper-4-Erweiterung (`Mapper4.js`):** `isMapper249`/`isT9552`/`t9552Order00` ergänzen T9552 für Mapper 249 in der `$00`-Ordnung (`inverseT9552PrgPattern0`/`inverseT9552ChrPattern0` komponieren `T[0]^-1 ∘ T[p]`), ohne das bestehende Verhalten von Mapper 4 Submapper 5 (`$02`-Ordnung, Muster 0 = `$02`-Identität) zu ändern. Save-State-Felder und -Version bleiben kompatibel (Version 1).
+
+**Test-ROMs und Tests:** 27 neue eigene Homebrew-ROMs (CC0-1.0, über `scripts/round28-small-roms.js`, `round28-mmc3-roms.js`, `round28-jy-roms.js`, `round28-multicart-roms.js` und `npm run roms` erzeugt, jetzt **82 ROMs** in `tests/roms`): `polycore-mapper15.nes`, `polycore-mapper37.nes`, `polycore-mapper42.nes`, `polycore-mapper47.nes`, `polycore-mapper90.nes`, `polycore-mapper105.nes`, `polycore-mapper118.nes`, `polycore-mapper119.nes`, `polycore-mapper180.nes`, `polycore-mapper185.nes`, `polycore-mapper206.nes` sowie `polycore-mapper240.nes` bis `polycore-mapper255.nes` (lückenlos 240–255, inklusive 242, 245, 246, 249–254). Jedes ROM schreibt `$5E` nach `$00`, prüft Bankwechsel/Register/PRG-RAM/IRQ-Verhalten mit `01`-Markern und endet mit `$D0`; alle 27 laufen in 1–2 Frames durch. Die 55 bestehenden ROMs blieben bytegleich. Die neuen Tests stehen in `tests/nes/round28Small.test.js` (6), `round28Mmc3.test.js` (10), `round28Jy.test.js` (6), `round28Multicart.test.js` (8) und `round28.test.js` (3 Integrationstests: 72 Mapper-IDs inkl. aller 45 alten, Bytegleichheit/Header/Marker aller 27 ROMs, Save-State-Rundlauf mit Lockstep aller 27 ROMs); zusammen **33 neue Tests**. Jeder neue Mapper hat Unit-Tests zu Bankwechsel, PRG-RAM, IRQ (wo vorhanden) und Save-State-Rundlauf. **Abschlussprüfungen:** `npm test`: **1028 Tests, alle grün** (davon 33 neue Round-28-Tests); `npm test --prefix frontend`: **308 Tests, alle grün** (unverändert); `node scripts/statecheck.js`: **82 ROM(s): 82 OK, 0 FAIL**; `npm run compat -- tests/roms`: **82 ROM(s): 82 OK, 0 FAIL, 0 UNSUPPORTED** (300 Frames; 320,1 s gesamt, langsamste `polycore-example.nes` mit 10.714,1 ms, schnellste `polycore-mapper87.nes` mit 1.565,0 ms); `npm run bench`: **82 ROMs, 24.600 Frames, 204062.6 ms / 120.6 FPS gesamt**, **P95 14.9 ms**, Regressionsprüfung **82/82 referenzierte ROMs innerhalb der Schwelle, 0 langsamer, 0 unreferenced** (Exitcode 0; langsamste `polycore-ppuedge.nes mit 53.5 FPS`, schnellste `polycore-apu-timing.nes mit 218.4 FPS`). **Benchmark-Referenz bewusst neu festgelegt:** `scripts/bench-reference.json` enthält jetzt alle 82 ROMs (Version 1, 300 Frames, Schwelle 35 %); die Werte sind das konservativste Ergebnis aus drei Runde-28-Läufen auf der geteilten VM mit 10 % Sicherheitsabschlag, weil die alte Runde-26-Referenz (53 ROMs) unter schwankender VM-Last in einem Lauf 37/53 alte ROMs und in einem weiteren Lauf 1/82 ROMs über der 35-%-Schwelle sah. Die neue Referenz umfasst damit auch die 27 neuen ROMs; keines ist mehr unreferenced. Die bestehenden Zähl-Tests (`mappers.test.js`, `round24.test.js`, `round27.test.js`, `compatRunner.test.js`) erwarten jetzt 72 Mapper-IDs bzw. 82 ROMs.
+
+**Vollständige Mapper-Tabelle (72 IDs, Stand Runde 28):**
+
+| Mapper | Board/Chip | Hinweise |
+| --- | --- | --- |
+| 0 | NROM |  |
+| 1 | MMC1 |  |
+| 2 | UxROM |  |
+| 3 | CNROM |  |
+| 4 | MMC3 / MMC6 | NES-2.0-Submapper 0–5 inkl. T9552 (Submapper 5, `$02`-Ordnung); 4-Screen über `$A000` Bit 3 |
+| 5 | MMC5 / MMC5A | NES-2.0-Submapper 0/1 |
+| 6 | MMC3 clone |  |
+| 7 | AxROM |  |
+| 9 | MMC2 |  |
+| 10 | MMC4 |  |
+| 11 | Color Dreams |  |
+| 15 | K-1029/K-1030P (100-in-1) | 4 Modi (NROM-256/UNROM/NROM-64/NROM-128), CHR-RAM-Schreibschutz in Modus 0/3, kein PRG-RAM/IRQ; KS7032 ist eigentlich Mapper 142 |
+| 16, 159 | Bandai FCG | EEPROM im Save-State (16: 256 B, 159: 128 B) |
+| 18 | Jaleco SS88006 | inkl. uPD7756-ADPCM (`$F003`), synthetisches Default-Sample-ROM + `cartridge.adpcmRom` |
+| 19 | Namco 163 | inkl. Wavetable-Audio, NES-2.0-Submapper 1–5 |
+| 21, 22, 23, 25 | VRC2/VRC4 | 22 = VRC2a (CHR >> 1, max. 128 KiB, kein Latch/IRQ); 23.3 = VRC2b (Microwire-Latch), 25.3 = VRC2c (8 KiB PRG-RAM); 21/23/25 sonst VRC4 |
+| 24, 26 | VRC6 | inkl. Expansions-Audio |
+| 28 | Action 53 |  |
+| 30 | UNROM 512 | 512-KiB-Flash im Save-State |
+| 33 | Taito TC0190 |  |
+| 34 | BNROM / NINA-001 / NINA-002 | NES-2.0-Submapper 1 = NINA-001/002, 2 = BNROM; iNES-Heuristik über CHR-Größe |
+| 37 | MMC3 Multicart (SMB + Tetris + Nintendo World Cup) | `$6000`-Outer-Register `QBB`, 64/128-KiB-PRG- und 128-KiB-CHR-Fenster, kein PRG-RAM |
+| 42 | FDS conversion (z. B. Ai Senshi Nicol) | 8-KiB-PRG-Bank bei `$6000`, letzte 32 KiB fest, CHR-Bank, 15-Bit-Zyklus-IRQ (24576/8192, Periode 32768) |
+| 47 | MMC3 Multicart (Super Spike V'Ball + Nintendo World Cup) | `$6000`-Blockbit wählt 128-KiB-PRG-/CHR-Blöcke, kein PRG-RAM |
+| 48 | Taito TC0690 | inkl. A12-IRQ |
+| 64, 158 | Tengen RAMBO-1 | vierstufiger IRQ-Prescaler, 158 mit festem Header-Mirroring |
+| 66 | GxROM |  |
+| 67 | Sunsoft-3 | inkl. CHR-/Nametable-Register und IRQ |
+| 68 | Sunsoft-4 | inkl. CIRAM/CHR-Nametables |
+| 69 | Sunsoft FME-7 | inkl. 5B-Audio (Log-DAC, AC-Kopplung, statische Soft-Knee-Kennlinie, signed `sunsoftMix`) und I/O-Ports |
+| 71 | Camerica |  |
+| 75 | Konami VRC1 | drei 8-KiB-PRG-Register, CHR-High-Bits, H/V-Mirroring, kein IRQ/Audio |
+| 78 | Irem 74HC161/74HC32 (Holy Diver/Uchuusen) | UNROM-/CNROM-Latch mit AND-Buskonflikt, 16-KiB-PRG- und 8-KiB-CHR-Bänke |
+| 79 | AVE NINA-03 / NINA-06 / Sachen 3015 | 32-KiB-PRG-/8-KiB-CHR-Banking über `$4100`-Register, zusätzlicher CNROM-Kompatibilitätslatch |
+| 85 | VRC7 | inkl. FM-Audio und 6/42-Zyklen-Schreibsperren |
+| 87 | Jaleco J87 / Jfxx | 32 KiB PRG fest, 8-KiB-CHR-Bänke mit getauschter Bit-Reihenfolge, kein PRG-RAM/IRQ |
+| 89 | Sunsoft-2 auf Sunsoft-3 | 16-KiB-PRG-Bänke (letzte fest), 8-KiB-CHR-Bänke, One-Screen-Mirroring, AND-Buskonflikt |
+| 90 | J.Y. Company ASIC (JY-100/JY-120) | bis 1 MiB PRG/CHR, 8-/16-/32-KiB-PRG-Modi, Outer-Banking, 8-/4-/2-/1-KiB-CHR-Banking, Mirroring, IRQ aus M2/PPU-A12/PPU-Reads/CPU-Writes, optional 8-KiB-PRG-RAM; `$C007`-Unknown-Modus und Outer-CHR-Bits von `$D003` nicht gesondert modelliert |
+| 93 | Sunsoft-2 auf Sunsoft-3R | 16-KiB-PRG-Bänke (letzte fest), 8-KiB-CHR-RAM mit Enable-Bit, AND-Buskonflikt |
+| 105 | NES-EVENT (Nintendo World Championships) | MMC1-Serienregister, 30-Bit-CPU-Zyklen-Timer (DIP-Schwelle, Default `$20000000`), zwei PRG-Chips mit Freischaltung, 8-KiB-PRG-RAM, 8-KiB-CHR-RAM |
+| 111 | Cheapocabra | GTROM, 32 KiB PPU-RAM |
+| 113 | HES NTD-8 | 32-KiB-PRG-/8-KiB-CHR-Bänke bis 256/128 KiB, Mirroring über `$4100`-Register, kein PRG-RAM/IRQ |
+| 118 | TxSROM (TLSROM / TKSROM) | MMC3; CHR A17 steuert CIRAM A10, `$A000` wird ignoriert; TKSROM mit 8 KiB PRG-RAM, TLSROM ohne |
+| 119 | TQROM | MMC3; CHR-Bankbit 6 wählt CHR-ROM (1-KiB-Bänke 0–63) oder interne 8 KiB CHR-RAM je Bank |
+| 158 | Tengen RAMBO-1 | festes Header-Mirroring |
+| 180 | invertiertes UxROM (Crazy Climber) | erste 16 KiB fest bei `$8000`, schaltbare Bank bei `$C000`, AND-Buskonflikt, 8 KiB CHR-RAM/ROM, kein PRG-RAM/IRQ |
+| 185 | CNROM mit Kopierschutz | 32 KiB PRG und 8 KiB CHR fest, AND-Latch; NES-2.0-Submapper 4–7 geben CHR nur bei Latch 0–3 frei, sonst PPU-Open-Bus; iNES-Heuristik mit zwei `$FF`-Reads |
+| 206 | Namco 118 / DxROM / Tengen MIMIC-1 | zwei 8-KiB-PRG-Register, letzte 16 KiB fest; NES-2.0-Submapper 1 unbanked 32 KiB; CHR 2 KiB + 1 KiB Bänke; kein IRQ/Mirroring-Register; PRG-RAM nur bei Battery/NES-2.0-RAM (Popils), sonst Open Bus |
+| 210 | Namco 175/340 | NES-2.0-Submapper 1/2, keine Bus-Conflicts |
+| 215 | Sugar Softec UNL-8237/8237A | MMC3-Klon mit Scrambling, kein Namco 340 |
+| 232 | Codemasters Quattro | LICENSE-/CIC-Latch im Save-State |
+| 240 | C&E Multicart (Jing Ke Xin Zhuan / Sheng Huo Lie Zhuan) | zwei Register-Decodings (`$4800`/`$4100`), 32-KiB-PRG-/8-KiB-CHR-Bänke, 8 KiB PRG-RAM, kein IRQ |
+| 241 | BxROM-artig mit WRAM | 32-KiB-PRG-Bänke bis 512 KiB, 8 KiB CHR-RAM, 8 KiB PRG-RAM; LPC-Sprachchip nicht modelliert |
+| 242 | Adress-Latch-Multicart (UNL-43272 / ET-113) | PRG-Outer-/Inner-Banking, UNROM/NROM-128/NROM-256, Mirroring, optionales PRG-RAM, zweiter 128-KiB-Chip bei 640-KiB-Images; kein IRQ |
+| 243 | Sachen SA-020A | Index-/Datenregister `$4100/$4101`, 32-KiB-PRG- und 8-KiB-CHR-Bänke, vier Nametable-Modi, kein PRG-RAM/IRQ |
+| 244 | C&E Decathlon | PRG-/CHR-Permutations-LUTs, kein PRG-RAM/IRQ |
+| 245 | Waixing F003 | MMC3-Klon; CHR-A11 als PRG-A19 (512-KiB-Hälfte), CHR-RAM unbanked, Standard-MMC3-PRG-RAM/Mirroring/IRQ |
+| 246 | C&E G0151-1 (Fengshenbang) | vier 8-KiB-PRG- und vier 2-KiB-CHR-Fenster, 2 KiB PRG-RAM bei `$6800`, Reset-Vektor-Bereich erzwingt PRG-A17, kein IRQ |
+| 247 | einfache Multicart-Steuerung (undokumentiert) | PolyCore-Fallback: Low-Nibble 32-KiB-PRG-Bank, High-Nibble 8-KiB-CHR-Bank, 8 KiB PRG-RAM, kein IRQ; kein dokumentiertes Originalboard |
+| 248 | einfache Multicart-Steuerung (falsche 115-Zuordnung) | gleicher Fallback wie 247; echtes Kasheng-SFC/MMC3-Board (Mapper 115) nicht abgedeckt |
+| 249 | Waixing T9552 | MMC3 mit T9552-Scrambling in `$00`-Bankordnung (Muster 0 = Identität); Mapper 4 Submapper 5 bleibt `$02`-Ordnung |
+| 250 | Nitra-Multicart | MMC3-Register mit A10 statt A0 decodiert, Adress-Low-Byte ist der Wert; Standard-PRG/CHR/Mirroring/PRG-RAM/IRQ |
+| 251 | GA23C (Duplikat von Mapper 45) | vier sequenzielle Outer-Register bei `$6000` (gerade), Odd-Write setzt zurück/entsperrt; CHR-/PRG-Outerbits, Maske und Lock, MMC3-Standard-IRQ |
+| 252 | Waixing VRC4e-Klon (CHR-RAM-Seiten 6/7) | VRC4e-Verdrahtung, 8 KiB PRG-RAM, VRC4-Banking/Mirroring/Zyklus-IRQ; PPU `$1800-$1BFF` und `$1C00-$1FFF` als interne CHR-RAM |
+| 253 | Waixing VRC4e-Klon (CHR-RAM-Seiten 4/5) | wie 252, aber PPU `$1000-$13FF` und `$1400-$17FF` als interne CHR-RAM |
+| 254 | BTL Pikachu Y2K | MMC3; PRG-RAM-Reads XOR mit Maske aus ungeradem `$A001-$BFFF`-Bereich bis zum ersten `$8000`-Write; Maske/Flag im Save-State, kein Buskonflikt |
+| 255 | 110-in-1 (Duplikat von Mapper 225) | Adress-Latch `A~[1BMZ PPPP PpCC CCCC]`: 8-KiB-CHR-Bänke bis 1 MiB, 32-/16-KiB-PRG-Modus, Mirroring, kein PRG-RAM/IRQ; optionales 74'670-RAM nicht modelliert, Latch startet deterministisch mit 0 |
 
 ## Status – Frontend-Runde 21 (SMS/GG-Test-ROMs in tests/roms/sms, eigene Gamepad-Karte, DE/EN-Lücken, Runde-27-ROMs)
 
@@ -351,41 +458,7 @@ Runde 16 baut auf `main` (Basis `ef87840`) auf und erweitert die NES-Mapper-Abde
 
 Neue Tests: `tests/nes/unrom512Round16.test.js` (8), `homebrewRound16.test.js` (8), `quattroRound16.test.js` (6), `namco17xRound16.test.js` (9), `mmc3Round16.test.js` (7), `round16Rom.test.js` (8) sowie ein Frontend-ROM-Info-Test; insgesamt 47 neue Tests (808 gesamt). Bestehende Mapper-Listen-/Snapshot-Tests wurden um 28, 30, 111, 210, 215 und 232 ergänzt.
 
-**Unterstützte NES-Mapper-IDs (Runde 16):**
-
-| Mapper | Board/Chip | Hinweise |
-| --- | --- | --- |
-| 0 | NROM | |
-| 1 | MMC1 | |
-| 2 | UxROM | |
-| 3 | CNROM | |
-| 4 | MMC3 / MMC6 | NES-2.0-Submapper 0–4; 4-Screen über `$A000` Bit 3 |
-| 5 | MMC5 / MMC5A | NES-2.0-Submapper 0/1 |
-| 6 | MMC3 clone | |
-| 7 | AxROM | |
-| 9 | MMC2 | |
-| 10 | MMC4 | |
-| 11 | Color Dreams | |
-| 16, 159 | Bandai FCG | EEPROM im Save-State (16: 256 B, 159: 128 B) |
-| 18 | Jaleco SS88006 | inkl. uPD7756-ADPCM (`$F003`), synthetisches Default-Sample-ROM + `cartridge.adpcmRom` |
-| 19 | Namco 163 | inkl. Wavetable-Audio |
-| 21, 22, 23, 25 | VRC2/VRC4 | 22 = VRC2a (CHR >> 1, max. 128 KiB, kein Latch/IRQ); 23.3 = VRC2b (Microwire-Latch), 25.3 = VRC2c (8 KiB PRG-RAM); 21/23/25 sonst VRC4 |
-| 24, 26 | VRC6 | inkl. Expansions-Audio |
-| 28 | Action 53 | |
-| 30 | UNROM 512 | 512-KiB-Flash im Save-State |
-| 33 | Taito TC0190 | |
-| 48 | Taito TC0690 | inkl. A12-IRQ |
-| 64, 158 | Tengen RAMBO-1 | vierstufiger IRQ-Prescaler |
-| 66 | GxROM | |
-| 67 | Sunsoft-3 | inkl. CHR-/Nametable-Register und IRQ |
-| 68 | Sunsoft-4 | inkl. CIRAM/CHR-Nametables |
-| 69 | Sunsoft FME-7 | inkl. 5B-Audio (Log-DAC, AC-Kopplung, statische Soft-Knee-Kennlinie, signed `sunsoftMix`) und I/O-Ports |
-| 71 | Camerica | |
-| 85 | VRC7 | inkl. FM-Audio und 6/42-Zyklen-Schreibsperren |
-| 111 | Cheapocabra | GTROM, 32 KiB PPU-RAM |
-| 210 | Namco 175/340 | NES-2.0-Submapper 1/2, keine Bus-Conflicts |
-| 215 | Sugar Softec UNL-8237/8237A | MMC3-Klon mit Scrambling, kein Namco 340 |
-| 232 | Codemasters Quattro | LICENSE-/CIC-Latch im Save-State |
+Die vollständige, aktuelle Mapper-Tabelle mit allen 72 IDs steht im Abschnitt „Status – Runde 28“ weiter oben.
 
 **Frontend:** `frontend/src/rom-info.js` kennt die neuen Namen/Submapper (`Action 53`, `UNROM 512`, `Cheapocabra`, `Namco 175/340` mit Sub 1/2, `Sugar Softec UNL-8237`/`8237A`, `Codemasters Quattro` inkl. Aladdin-Sub 1) und bekannte Submapper (Mapper 4: 0–4, Mapper 30: 0–4, Mapper 210: 0–2, Mapper 215: 0–1, Mapper 232: 0–1). `frontend/index.html` ergänzt acht Test-ROM-Optionen (`polycore-unrom512.nes`, `polycore-action53.nes`, `polycore-cheapocabra.nes`, `polycore-quattro.nes`, `polycore-namco175.nes`, `polycore-namco340.nes`, `polycore-sugar8237.nes`, `polycore-mmc3-4screen.nes`). `frontend/src/nes-adapter.js` (`coreInfo.description`) und `frontend/src/core-interface.md` nennen die erweiterte Mapper-Liste, Mapper-4-Submapper/4-Screen und den NESdev-Hinweis zu 210/215. Die UI wurde per Hilfs-/Adapter-Tests und Build geprüft, nicht im Browser angesehen.
 

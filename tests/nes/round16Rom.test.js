@@ -34,7 +34,7 @@ function loadRom(file) {
 test('Round 16 test ROMs: generated images, supported mapper list and unsupported rejection', () => {
   assert.deepEqual(
     supportedMappers(),
-    [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 34, 48, 64, 66, 67, 68, 69, 71, 75, 78, 79, 85, 87, 89, 93, 111, 113, 158, 159, 210, 215, 232],
+    [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 15, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 34, 37, 42, 47, 48, 64, 66, 67, 68, 69, 71, 75, 78, 79, 85, 87, 89, 90, 93, 105, 111, 113, 118, 119, 158, 159, 180, 185, 206, 210, 215, 232, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255],
   );
   const cases = [
     ['polycore-unrom512.nes', 30, 0, 'UNROM 512', 524288, 0, true, buildUnrom512Rom, null],
@@ -65,7 +65,7 @@ test('Round 16 test ROMs: generated images, supported mapper list and unsupporte
     (error) => {
       assert.match(error.message, /NES mapper 8 is not supported/);
       assert.match(error.message, /26, 28, 30, 33/);
-      assert.match(error.message, /159, 210, 215, 232/);
+      assert.match(error.message, /159, 180, 185, 206, 210, 215, 232/);
       return true;
     },
   );

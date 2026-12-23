@@ -131,6 +131,79 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assemble6502 } from './asm6502.js';
+import {
+  ROUND28_SMALL_ROMS,
+  buildMapper15Rom,
+  buildMapper42Rom,
+  buildMapper180Rom,
+  buildMapper185Rom,
+  buildMapper206Rom,
+} from './round28-small-roms.js';
+import {
+  ROUND28_MMC3_ROMS,
+  buildMapper37Rom,
+  buildMapper47Rom,
+  buildMapper118Rom,
+  buildMapper119Rom,
+  buildMapper245Rom,
+  buildMapper249Rom,
+  buildMapper250Rom,
+  buildMapper251Rom,
+  buildMapper254Rom,
+} from './round28-mmc3-roms.js';
+import {
+  ROUND28_JY_ROMS,
+  buildMapper90Rom,
+  buildMapper105Rom,
+  buildMapper242Rom,
+  buildMapper246Rom,
+} from './round28-jy-roms.js';
+import {
+  ROUND28_MULTICART_ROMS,
+  buildMapper240Rom,
+  buildMapper241Rom,
+  buildMapper243Rom,
+  buildMapper244Rom,
+  buildMapper247Rom,
+  buildMapper248Rom,
+  buildMapper252Rom,
+  buildMapper253Rom,
+  buildMapper255Rom,
+} from './round28-multicart-roms.js';
+
+export {
+  ROUND28_SMALL_ROMS,
+  ROUND28_MMC3_ROMS,
+  ROUND28_JY_ROMS,
+  ROUND28_MULTICART_ROMS,
+  buildMapper15Rom,
+  buildMapper42Rom,
+  buildMapper180Rom,
+  buildMapper185Rom,
+  buildMapper206Rom,
+  buildMapper37Rom,
+  buildMapper47Rom,
+  buildMapper118Rom,
+  buildMapper119Rom,
+  buildMapper245Rom,
+  buildMapper249Rom,
+  buildMapper250Rom,
+  buildMapper251Rom,
+  buildMapper254Rom,
+  buildMapper90Rom,
+  buildMapper105Rom,
+  buildMapper242Rom,
+  buildMapper246Rom,
+  buildMapper240Rom,
+  buildMapper241Rom,
+  buildMapper243Rom,
+  buildMapper244Rom,
+  buildMapper247Rom,
+  buildMapper248Rom,
+  buildMapper252Rom,
+  buildMapper253Rom,
+  buildMapper255Rom,
+};
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -13886,6 +13959,10 @@ if (isMain) {
     ['polycore-dmc.nes', buildDmcRom()],
     ['polycore-apu27.nes', buildApu27Rom()],
     ['polycore-input27.nes', buildInput27Rom()],
+    ...ROUND28_SMALL_ROMS.map(([name, build]) => [name, build()]),
+    ...ROUND28_MMC3_ROMS.map(([name, build]) => [name, build()]),
+    ...ROUND28_JY_ROMS.map(([name, build]) => [name, build()]),
+    ...ROUND28_MULTICART_ROMS.map(([name, build]) => [name, build()]),
   ];
   for (const [name, rom] of roms) {
     const outPath = join(outDir, name);

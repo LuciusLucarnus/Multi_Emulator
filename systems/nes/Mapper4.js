@@ -45,11 +45,13 @@
  * T9552 scrambling uses the documented NESdev line tables. For each MMC3
  * output address line, the current pattern column selects the ROM file
  * address line. Because submapper 5 files use the $02 order, pattern 2 is
- * the identity (and pattern 6 is identical for PRG). Mapper 249 uses the
- * $00 file order and is not part of mapper 4; only the submapper 5 order is
- * modelled. The tables cover PRG A14-A17 and CHR A12-A17; address lines
- * outside those ranges pass through unchanged. Scrambling applies to every
- * MMC3 bank selection, including the fixed last/second-to-last PRG banks.
+ * the identity (and pattern 6 is identical for PRG). Mapper 249 (T9552 on
+ * early Waixing boards) uses the $00 file order, so pattern 0 is the
+ * identity there; Mapper4 applies the $00-order remapping for mapper 249
+ * while keeping the submapper 5 behavior unchanged. The tables cover PRG
+ * A14-A17 and CHR A12-A17; address lines outside those ranges pass through
+ * unchanged. Scrambling applies to every MMC3 bank selection, including the
+ * fixed last/second-to-last PRG banks.
  *
  * MMC6 (NES 2.0 mapper 4 submapper 1) shares the MMC3 banking, mirroring and
  * IRQ registers with a different PRG-RAM scheme:
@@ -117,6 +119,27 @@ function scrambleT9552ChrBank(bank, pattern) {
   return result & 0xff;
 }
 
+// Mapper 249 files use the $00 bank order (pattern 0 is the identity), while
+// the tables above are relative to the $02 order used by mapper 4 submapper 5.
+// Remap with F0^-1 so that pattern 0 becomes the identity for mapper 249.
+function inverseT9552PrgPattern0(bank) {
+  const lines = T9552_PRG_LINES[0];
+  let result = bank & ~0x1e;
+  for (let i = 0; i < 4; i++) {
+    if ((bank & (1 << (lines[i] - 13))) !== 0) result |= 1 << (i + 1);
+  }
+  return result;
+}
+
+function inverseT9552ChrPattern0(bank) {
+  const lines = T9552_CHR_LINES[0];
+  let result = bank & ~0xfc;
+  for (let i = 0; i < 6; i++) {
+    if ((bank & (1 << (lines[i] - 10))) !== 0) result |= 1 << (i + 2);
+  }
+  return result & 0xff;
+}
+
 export class Mapper4 extends Mapper {
   constructor(cartridge) {
     super(cartridge);
@@ -125,12 +148,16 @@ export class Mapper4 extends Mapper {
     this.isMmc6 = cartridge.mapperId === 4 && this.isNes2 && cartridge.submapper === 1;
     // Submapper 5 keeps the standard Sharp MMC3 core and adds the T9552
     // scrambling chip; mmc3Variant stays 'standard' for the core behavior.
-    this.isT9552 = cartridge.mapperId === 4 && this.isNes2 && cartridge.submapper === 5;
+    // Mapper 249 is the same board with the $00 bank order.
+    this.isMapper249 = cartridge.mapperId === 249;
+    this.isT9552 =
+      (cartridge.mapperId === 4 && this.isNes2 && cartridge.submapper === 5) || this.isMapper249;
+    this.t9552Order00 = this.isMapper249;
     this.mmc3Variant = this.isMmc6
       ? 'mmc6'
       : ({ 0: 'sharp', 2: 'hardwired', 3: 'mc-acc', 4: 'nec' }[this.submapper] ?? 'standard');
     this.hardwiredMirroring = this.mmc3Variant === 'hardwired';
-    this.name = this.isMmc6 ? 'MMC6' : 'MMC3';
+    this.name = this.isMmc6 ? 'MMC6' : this.isMapper249 ? 'T9552 (mapper 249)' : 'MMC3';
     const prgLength = cartridge.prgRom.length;
     if (prgLength === 0 || prgLength % 8192 !== 0) {
       throw new Error(`${this.name} needs PRG ROM in 8 KiB banks, got ${prgLength} bytes`);
@@ -223,13 +250,15 @@ export class Mapper4 extends Mapper {
   /** Apply the T9552 PRG line scrambling to an MMC3 output bank index. */
   scramblePrgBank(bank) {
     if (!this.isT9552) return bank;
-    return scrambleT9552PrgBank(bank, this.t9552Register & 0x03);
+    const scrambled = scrambleT9552PrgBank(bank, this.t9552Register & 0x03);
+    return this.t9552Order00 ? inverseT9552PrgPattern0(scrambled) : scrambled;
   }
 
   /** Apply the T9552 CHR line scrambling to an MMC3 output bank index. */
   scrambleChrBank(bank) {
     if (!this.isT9552) return bank;
-    return scrambleT9552ChrBank(bank, this.t9552Register & 0x07);
+    const scrambled = scrambleT9552ChrBank(bank, this.t9552Register & 0x07);
+    return this.t9552Order00 ? inverseT9552ChrPattern0(scrambled) : scrambled;
   }
 
   prgBankFor(address) {
