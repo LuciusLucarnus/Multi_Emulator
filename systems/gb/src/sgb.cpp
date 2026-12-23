@@ -887,52 +887,106 @@ uint16_t Sgb::obj_palette_color(int palette_slot, int color) const {
     return system_palettes_[sys][color & 3];
 }
 
-uint32_t Sgb::obj_pixel(int x, int y) const {
-    // Approximation of the SNES PPU's OBJ layer: 24 sprites, 8x8 or 16x16,
-    // 4bpp tiles, flips, palettes 4-7, lower OBJ index wins; the documented
-    // SGB attribute constraint (priority 3, tile page 0) is assumed.
-    if (!(obj_trn_control_ & 0x01) || !obj_oam_valid_) return 0;
-    if (x < 0 || x >= 160 || y < 0 || y >= 144) return 0;
+int Sgb::eval_obj_scanline(int y, ObjSliver out[34]) const {
+    // SNES PPU OAM evaluation and tile fetch per scanline (bsnes object.cpp):
+    // 1. Range: up to 32 sprites on the line, ascending OAM index. Sprites
+    //    with X in 257..(512-width) are fully offscreen to the right; X=256
+    //    is kept (hidden but it still consumes a fetch slot).
+    // 2. Time: slivers are fetched in reverse OAM order (highest index
+    //    first), at most 34 per line. Each sliver is 8 pixels; 16x16 sprites
+    //    use two. Later sprites beyond 34 slivers drop off, which means the
+    //    lowest OAM indices (the highest-priority sprites) disappear first.
+    // 3. The GB window is 160x144 inside the 256x224 SNES screen; slivers
+    //    with sx 257..(512-8) are skipped without consuming a slot.
+    int items[32];
+    int item_count = 0;
     for (int i = 0; i < 24; ++i) {
-        const int size = obj_oam_large(i) ? 16 : 8;
+        const int width = obj_oam_large(i) ? 16 : 8;
+        const int xpos = obj_oam_x(i);
+        if (xpos > 256 && xpos + width - 1 < 512) continue;
+        const int ypos = obj_oam_y(i);
+        const bool on_line = (y >= ypos && y < ypos + width) ||
+                             (ypos + width >= 256 && y < ((ypos + width) & 255));
+        if (!on_line) continue;
+        if (item_count < 32) items[item_count++] = i;
+    }
+    int sliver_count = 0;
+    for (int k = item_count - 1; k >= 0; --k) {
+        const int i = items[k];
+        const int width = obj_oam_large(i) ? 16 : 8;
+        const int tile_width = width / 8;
         const int xpos = obj_oam_x(i);
         const int ypos = obj_oam_y(i);
-        int sx = x - xpos;
-        int sy = y - ypos;
-        if (sx < 0 || sx >= size || sy < 0 || sy >= size) continue;
         const uint8_t attr = uint8_t(obj_oam_attr(i));
-        if (attr & 0x40) sx = size - 1 - sx;  // horizontal flip
-        if (attr & 0x80) sy = size - 1 - sy;  // vertical flip
-        const int palette = int((attr >> 1) & 7);
-        if (palette < 4 || palette > 7) continue;
-        int tile = obj_oam_tile(i);
-        if (size == 16) {
-            // 16x16 uses n, n+1, n+16, n+17; tile bit 0 is ignored.
-            tile = (tile & 0xFE) + (sx >= 8 ? 1 : 0) + (sy >= 8 ? 16 : 0);
+        const bool hflip = (attr & 0x40) != 0;
+        const bool vflip = (attr & 0x80) != 0;
+        // SGB OBJ priority bits 5-4: only 3 is documented and visible above
+        // the GB picture. Palettes are the OBJ_TRN slots 4-7 (bits 3-1).
+        const bool visible = ((attr >> 4) & 3) == 3 && ((attr >> 1) & 7) >= 4;
+        const int palette = visible ? int(((attr >> 1) & 7) - 4) : 0;
+        int sy = (y - ypos) & 0xFF;
+        if (vflip) sy = width - 1 - sy;
+        const int base_tile = obj_oam_tile(i) & (width == 16 ? 0xFE : 0xFF);
+        for (int tx = 0; tx < tile_width; ++tx) {
+            const int sx = (xpos + tx * 8) & 511;
+            if (xpos != 256 && sx >= 256 && sx + 7 < 512) continue;
+            if (sliver_count >= 34) break;
+            ObjSliver& sl = out[sliver_count++];
+            sl.x = uint16_t(sx);
+            sl.palette = uint8_t(palette);
+            std::memset(sl.color, 0, sizeof(sl.color));
+            if (!visible || sx >= 256) continue;
+            const int mx = hflip ? (tile_width - 1 - tx) : tx;
+            int tile = width == 16 ? base_tile + mx + (sy >= 8 ? 16 : 0) : base_tile;
+            tile &= 0xFF;
+            const int half = tile >= 128 ? 1 : 0;
+            const uint8_t* t = obj_chr_data_[half] + size_t(tile & 0x7F) * 32;
+            const int py = sy & 7;
+            for (int px = 0; px < 8; ++px) {
+                const int bit = hflip ? px : 7 - px;
+                const int low = ((t[py * 2] >> bit) & 1) |
+                                (((t[py * 2 + 1] >> bit) & 1) << 1);
+                const int high = ((t[16 + py * 2] >> bit) & 1) |
+                                 (((t[16 + py * 2 + 1] >> bit) & 1) << 1);
+                sl.color[px] = uint8_t(low | (high << 2));
+            }
         }
-        tile &= 0xFF;
-        const int half = tile >= 128 ? 1 : 0;
-        const uint8_t* t = obj_chr_data_[half] + size_t(tile & 0x7F) * 32;
-        const int px = sx & 7;
-        const int py = sy & 7;
-        const int bit = 7 - px;
-        const int low = ((t[py * 2] >> bit) & 1) | (((t[py * 2 + 1] >> bit) & 1) << 1);
-        const int high = ((t[16 + py * 2] >> bit) & 1) |
-                         (((t[16 + py * 2 + 1] >> bit) & 1) << 1);
-        const int color = low | (high << 2);
+    }
+    return sliver_count;
+}
+
+uint32_t Sgb::obj_pixel_from_slivers(const ObjSliver* slivers, int count, int x) const {
+    // Fetch stored slivers highest OAM index first; the lowest index is the
+    // last stored and therefore wins (run loop overwrites in fetch order).
+    for (int n = count - 1; n >= 0; --n) {
+        const ObjSliver& sl = slivers[n];
+        if (x < int(sl.x) || x >= int(sl.x) + 8) continue;
+        const uint8_t color = sl.color[x - int(sl.x)];
         if (color == 0) continue;
-        return sgb_color_to_argb(obj_palette_color(palette - 4, color));
+        return sgb_color_to_argb(obj_palette_color(sl.palette, color));
     }
     return 0;
+}
+
+uint32_t Sgb::obj_pixel(int x, int y) const {
+    if (!(obj_trn_control_ & 0x01) || !obj_oam_valid_) return 0;
+    if (x < 0 || x >= 160 || y < 0 || y >= 144) return 0;
+    ObjSliver slivers[34];
+    const int count = eval_obj_scanline(y, slivers);
+    return obj_pixel_from_slivers(slivers, count, x);
 }
 
 void Sgb::compose_frame_with_objects(const uint8_t* shades, uint32_t* out) const {
     compose_frame(shades, out);
     if (!(obj_trn_control_ & 0x01) || !obj_oam_valid_) return;
+    ObjSliver slivers[34];
     for (int y = 0; y < 144; ++y) {
+        const int count = eval_obj_scanline(y, slivers);
+        if (count == 0) continue;
+        uint32_t* row = out + y * 160;
         for (int x = 0; x < 160; ++x) {
-            const uint32_t px = obj_pixel(x, y);
-            if (px != 0) out[y * 160 + x] = px;
+            const uint32_t px = obj_pixel_from_slivers(slivers, count, x);
+            if (px != 0) row[x] = px;
         }
     }
 }

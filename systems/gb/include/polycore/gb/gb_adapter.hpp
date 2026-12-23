@@ -66,6 +66,10 @@ typedef void (*GbCameraCallback)(void* user, uint8_t* pixels, int width, int hei
 /* Raw Game Boy Camera sensor callback: fills width*height 8-bit samples 0..255
  * (row-major; 128x112). It takes precedence over the level callback. */
 typedef void (*GbCameraRawCallback)(void* user, uint8_t* samples, int width, int height);
+/* Scene callback (round 24): fills width*height scene illuminances in lux at
+ * the sensor face (row-major; 128x112). Takes precedence over the raw and
+ * level callbacks and runs the M64282FP/MAC-GBD sensor model. */
+typedef void (*GbCameraSceneCallback)(void* user, float* lux, int width, int height);
 
 /* Host clock callback: returns unix-like seconds for cart RTCs. */
 typedef uint32_t (*GbTimeCallback)(void* user);
@@ -233,6 +237,11 @@ int gb_camera_shift_bits(const GbCore* core);
 int gb_camera_matrix_configured(const GbCore* core);
 void gb_set_camera_image_callback(GbCore* core, void* user, GbCameraCallback callback);
 void gb_set_camera_raw_callback(GbCore* core, void* user, GbCameraRawCallback callback);
+void gb_set_camera_scene_callback(GbCore* core, void* user, GbCameraSceneCallback callback);
+/* Sensor model helpers: light response in mV at 20 dB, and dither matrix from
+ * four anchors (mode 0 flat, 1 Bayer 4x4, 2 2x2 blocks). Returns 1 on ok. */
+double gb_camera_light_signal_mv(double lux, double exposure_seconds);
+int gb_camera_build_dither_matrix(const uint8_t* anchors, int mode, uint8_t* out48);
 
 /* ---- GBC infrared port (FF56) ---- */
 /* Couples two full CGB cores in the same process. Returns 1 on success. */

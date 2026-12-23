@@ -6002,6 +6002,184 @@ def make_sgb_round22_test():
                      code_limit=DATA, blobs={DATA: table})
 
 
+def _dither_matrix(anchors, mode):
+    """MAC-GBD dither matrix: threshold k of cell n at level r is
+    anchor[k] + floor(r * (anchor[k+1] - anchor[k]) / 16)."""
+    bayer = [0, 12, 3, 15, 8, 4, 11, 7, 2, 14, 1, 13, 10, 6, 9, 5]
+    blocks = [0, 0, 12, 12, 0, 0, 12, 12, 8, 8, 4, 4, 8, 8, 4, 4]
+    out = []
+    for cell in range(16):
+        r = bayer[cell] if mode == 1 else (blocks[cell] if mode == 2 else 0)
+        for k in range(3):
+            diff = anchors[k + 1] - anchors[k]
+            out.append(max(0, min(255, anchors[k] + ((r * diff) >> 4))))
+    return out
+
+
+def make_camera_round24_test():
+    """Game Boy Camera round 24: sensor model capture with a Bayer dither
+    matrix from four anchors, 2-D edge mode, gain 4 and 125 ms exposure."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ld_a_n(0x10); a.ld_nn_a(0x4000)  # camera register window
+    matrix = _dither_matrix([0x80, 0x90, 0xA0, 0xC0], 1)
+    a.ld_hl_nn(0xA006)
+    for value in matrix:
+        a.ld_a_n(value); a.ld_hl_inc_a()
+    # N=1, 2-D edge, gain index 4 (20 dB); exposure 0x2000 (125 ms);
+    # E=0, I=0, V=3 (1.5 V); Z=10, offset 0.
+    a.ld_a_n(0xE4); a.ld_nn_a(0xA001)
+    a.ld_a_n(0x20); a.ld_nn_a(0xA002)
+    a.xor_a(); a.ld_nn_a(0xA003)
+    a.ld_a_n(0x03); a.ld_nn_a(0xA004)
+    a.ld_a_n(0x80); a.ld_nn_a(0xA005)
+    # Trigger capture and wait until busy clears.
+    a.ld_a_n(0x03); a.ld_nn_a(0xA000)
+    a.label("poll")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.jr_nz("poll")
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "CAM24OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "CAM24NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(1024 * 1024, title="POLYCORE CAM24", cart_type=0xFC, rom_size_code=0x05,
+                     ram_size_code=0x04, cgb_flag=0x00, code=code, code_limit=0x800)
+
+
+def make_mbc30_crystal_test():
+    """MBC30 boundary: 2 MiB ROM with MBC3+TIMER+RAM+BATTERY header and RAM
+    code 0x05 (64 KiB). Detected from the RAM code alone, 8-bit banks and
+    8 RAM banks."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    def expect_bank(bank, mapped):
+        a.ld_a_n(bank); a.ld_nn_a(0x2000)
+        a.ld_a_nn(0x5000); a.cp_n(mapped & 0xFF); a.jp_nz("fail")
+        a.ld_a_nn(0x5001); a.cp_n((mapped >> 8) & 0xFF); a.jp_nz("fail")
+
+    expect_bank(1, 1)
+    expect_bank(0x40, 0x40)
+    expect_bank(0x7F, 0x7F)
+    # 128 banks: bank 0xFF wraps to bank 0x7F (8-bit register, mask 0x7F).
+    expect_bank(0xFF, 0x7F)
+
+    # All 8 RAM banks (64 KiB) are addressable.
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    for bank in range(8):
+        a.ld_a_n(bank); a.ld_nn_a(0x4000)
+        a.ld_a_n(0x20 + bank); a.ld_nn_a(0xA000)
+    for bank in range(8):
+        a.ld_a_n(bank); a.ld_nn_a(0x4000)
+        a.ld_a_nn(0xA000); a.cp_n(0x20 + bank); a.jp_nz("fail")
+    # RTC selector 0x08 behaves like MBC3.
+    a.ld_a_n(0x08); a.ld_nn_a(0x4000)
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.and_n(0x3F); a.cp_n(0); a.jp_nz("fail")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MB30COK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MB30CNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    banks = [0, 1, 0x40, 0x7F]
+    markers = {bank: (0x1000, bank & 0xFF) for bank in banks}
+    rom = bytearray(build_rom(2 * 1024 * 1024, title="POLYCORE MBC30C", cart_type=0x10,
+                              rom_size_code=0x06, ram_size_code=0x05, cgb_flag=0x00,
+                              code=code, code_limit=0x700, markers=markers))
+    for bank in banks:
+        rom[bank * 0x4000 + 0x1001] = (bank >> 8) & 0xFF
+    rom[0x14E] = 0
+    rom[0x14F] = 0
+    total = (sum(rom) + 0x14E + 0x14F) & 0xFFFF
+    rom[0x14E] = (total >> 8) & 0xFF
+    rom[0x14F] = total & 0xFF
+    return bytes(rom)
+
+
+def make_mbc3_guard_test():
+    """MBC3 boundary (not MBC30): 2 MiB ROM, MBC3+RAM header, 32 KiB RAM
+    (code 0x03). Must keep the 7-bit MBC3 bank register and 4 RAM banks."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    def expect_bank(bank, mapped):
+        a.ld_a_n(bank); a.ld_nn_a(0x2000)
+        a.ld_a_nn(0x5000); a.cp_n(mapped & 0xFF); a.jp_nz("fail")
+        a.ld_a_nn(0x5001); a.cp_n((mapped >> 8) & 0xFF); a.jp_nz("fail")
+
+    expect_bank(0x40, 0x40)
+    expect_bank(0x7F, 0x7F)
+    # MBC3 masks bit 7: 0x80 selects bank 0, which maps as bank 1 in the
+    # high window; 0xFF selects bank 0x7F.
+    expect_bank(0x80, 1)
+    expect_bank(0xFF, 0x7F)
+
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    for bank in range(4):
+        a.ld_a_n(bank); a.ld_nn_a(0x4000)
+        a.ld_a_n(0x40 + bank); a.ld_nn_a(0xA000)
+    for bank in range(4):
+        a.ld_a_n(bank); a.ld_nn_a(0x4000)
+        a.ld_a_nn(0xA000); a.cp_n(0x40 + bank); a.jp_nz("fail")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MB30GOK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MB30GNO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    banks = [0, 1, 0x40, 0x7F]
+    markers = {bank: (0x1000, bank & 0xFF) for bank in banks}
+    rom = bytearray(build_rom(2 * 1024 * 1024, title="POLYCORE MBC3G", cart_type=0x12,
+                              rom_size_code=0x06, ram_size_code=0x03, cgb_flag=0x00,
+                              code=code, code_limit=0x700, markers=markers))
+    for bank in banks:
+        rom[bank * 0x4000 + 0x1001] = (bank >> 8) & 0xFF
+    rom[0x14E] = 0
+    rom[0x14F] = 0
+    total = (sum(rom) + 0x14E + 0x14F) & 0xFFFF
+    rom[0x14E] = (total >> 8) & 0xFF
+    rom[0x14F] = total & 0xFF
+    return bytes(rom)
+
+
 def make_camera_round23_test():
     """Game Boy Camera round 23: 16 distinct threshold cells (row-major
     cell = 4*(y%4)+(x%4)) capture with the raw 8-bit sensor callback."""
@@ -6342,6 +6520,9 @@ def main():
         "tilt_round23_test.gb": make_tilt_round23_test(),
         "huc3_ir_round23_test.gb": make_huc3_ir_round23_test(),
         "sgb_obj_round23_test.gb": make_sgb_obj_round23_test(),
+        "camera_scene_round24_test.gb": make_camera_round24_test(),
+        "mbc30_crystal_test.gb": make_mbc30_crystal_test(),
+        "mbc3_guard_test.gb": make_mbc3_guard_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

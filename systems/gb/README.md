@@ -6,7 +6,7 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `main`, Runde 23. Runde 23 präzisiert die vier grob nachgebildeten Runde-22-Teile: Camera-Rohbild über die Threshold-Matrix (`set_camera_raw_callback`, 128×112 8-Bit, Zellzuordnung `cell = 4*(y&3)+(x&3)`, Komparator `sample<r0 → Farbe 3, <r1 → 2, <r2 → 1, sonst 0`, Invert Bit 3 von A004; Legacy-0..3-Callback wird auf `level*85` abgebildet und bleibt ohne Matrix direkt 2-bpp), Tilt in mg (`set_tilt_acceleration_mg`, `kTiltCountsPerG = 0x70`, Delta = round(mg*112/1000), +X/+Y erhöhen den Rohwert, Slew/Clamp und Latch 0x55/0xAA bleiben), HuC3-IR Mode-E-Read (`0x80 | (cmd&7)<<4 | result&0x0C | light`, gemeinsame Bits mit Mode C über Maske `0x7C`, Bit 1 immer 0, eigenes LED unsichtbar) und SGB-Objekte (OBJ_TRN-Control nur Bits 0–1, Paletten-IDs nur bei Control-Bit 1, `obj_palette_color(slot,color)` aus vier Systempaletten mit Wrap `(id+color/4)&0x1FF`, OAM pro Frame aus VRAM `$8F90–$8FEF` plus MSB `$8FF0–$8FF5` gelatcht, 8×8/16×16 inkl. Flips und Paletten 4–7, `obj_pixel`/`compose_frame_with_objects`, OBJ-CHR bleibt getrennt). Der Save-State-Block heißt jetzt `GB23` (GB22-Payload + `ir_delay_` + SGB-OAM = 8352 Byte; `GB22`, v5 ohne Block und v1–v4 laden weiter). Dazu kommen vier neue Test-ROMs, `test_round23.cpp` und die ROM-Zählungen (78). Runde 22 schloss die Sensorik- und Sonderhardware-Lücken: MBC30 mit 8-Bit-ROM-Bank (256 Bänke) und 8 RAM-Bänken (64 KiB), Game-Boy-Camera mit 88-Bit-Sensor-Schieberegister (8×11 Bit, ein Bit pro zwei M-Cycles), Sensorregistern A001–A005/P/M/X/A004 und Threshold-Matrix A006–A035, Tilt-Modell für MBC7 (Neigung in Q16 mit Rate, Kalibrierung, Neutral/Target, Ereigniszähler und Callback wie beim Rumble), HuC3-IR-Kopplung zweier Kerne plus Status-Handshake, TAMA5-Timer-Stopp/Start (0x40/0x41) und Alarm-Flags (0x50/0x51), bitgenaues GBC-IR-Timing (Flankenverzögerung 0–65535 Basisclocks, Enable-Settle 512 Dots bei vorhandenem Träger, Fade nach 12583 Dots) sowie SGB-Ausbau (OBJ-CHR_TRN getrennt über Bit 1, ICON_EN-Getter, ATTR_BLK inside+outside ohne Middle). Dazu kommen sieben neue Test-ROMs, `test_round22.cpp`, der versionierte Save-State-Block `GB22` am Ende des v5-Bodys (alte v5- und v1–v4-Stände laden weiter) und die angepassten ROM-Zählungen (74). Runde 21 schärft die APU (Rechteck-Sweep mit
+Stand: Branch `main`, Runde 24. Runde 24 schärft Kamera, SGB-Objekte, GBC-IR-Konstante und MBC30-Erkennung: Die Game Boy Camera nutzt ein belegtes Sensor-/Optikmodell (`set_camera_scene_callback`, 128×112 Lux, M64282FP-Kurven, Belichtung, Gain-Tabelle +6 dB bei G4, Edge-Kernel, Dark Level/Strom, 2 mV-rms-Rauschen als Annahme, Komparator/Invert) und einen Dither-Matrix-Helfer (`camera_build_dither_matrix`: flach, Bayer 4×4, 2×2-Blöcke); der Scene-Callback hat Vorrang vor Raw- und Legacy-Callback. SGB-Objekte laufen über einen Scanline-Renderer nach bsnes: bis 32 sichtbare Sprites, 34 8-Pixel-Sliver, umgekehrte OAM-Fetch-Reihenfolge (niedrige Indizes fallen zuerst weg, niedrigster Index gewinnt), X=256 verbraucht einen Sliver und bleibt unsichtbar, X=257..(512-Breite) wird abgelehnt, Priorität 3 sichtbar über dem GB-Bild, Prioritäten 0–2 belegen Slots bleiben transparent. Die GBC-IR-Einschwingzeit 512 Basisclocks ist als 256 Doppeltempo-CPU-Cycles (Pan Docs „a few hundred cycles“) belegt; MBC30 wird nur bei MBC3+RAM-Typen 0x10/0x12/0x13, vollständigem Bild und entweder ROM>2 MiB oder RAM-Code 0x05 bei ROM≥1 MiB erkannt. Dazu kommen drei neue Test-ROMs, `test_round24.cpp` und die ROM-Zählungen (81); Save-State bleibt `GB23` (8352 Byte). Runde 23 präzisierte die vier grob nachgebildeten Runde-22-Teile: Camera-Rohbild über die Threshold-Matrix (`set_camera_raw_callback`, 128×112 8-Bit, Zellzuordnung `cell = 4*(y&3)+(x&3)`, Komparator `sample<r0 → Farbe 3, <r1 → 2, <r2 → 1, sonst 0`, Invert Bit 3 von A004; Legacy-0..3-Callback wird auf `level*85` abgebildet und bleibt ohne Matrix direkt 2-bpp), Tilt in mg (`set_tilt_acceleration_mg`, `kTiltCountsPerG = 0x70`, Delta = round(mg*112/1000), +X/+Y erhöhen den Rohwert, Slew/Clamp und Latch 0x55/0xAA bleiben), HuC3-IR Mode-E-Read (`0x80 | (cmd&7)<<4 | result&0x0C | light`, gemeinsame Bits mit Mode C über Maske `0x7C`, Bit 1 immer 0, eigenes LED unsichtbar) und SGB-Objekte (OBJ_TRN-Control nur Bits 0–1, Paletten-IDs nur bei Control-Bit 1, `obj_palette_color(slot,color)` aus vier Systempaletten mit Wrap `(id+color/4)&0x1FF`, OAM pro Frame aus VRAM `$8F90–$8FEF` plus MSB `$8FF0–$8FF5` gelatcht, 8×8/16×16 inkl. Flips und Paletten 4–7, `obj_pixel`/`compose_frame_with_objects`, OBJ-CHR bleibt getrennt). Der Save-State-Block heißt jetzt `GB23` (GB22-Payload + `ir_delay_` + SGB-OAM = 8352 Byte; `GB22`, v5 ohne Block und v1–v4 laden weiter). Dazu kommen vier neue Test-ROMs, `test_round23.cpp` und die ROM-Zählungen (78). Runde 22 schloss die Sensorik- und Sonderhardware-Lücken: MBC30 mit 8-Bit-ROM-Bank (256 Bänke) und 8 RAM-Bänken (64 KiB), Game-Boy-Camera mit 88-Bit-Sensor-Schieberegister (8×11 Bit, ein Bit pro zwei M-Cycles), Sensorregistern A001–A005/P/M/X/A004 und Threshold-Matrix A006–A035, Tilt-Modell für MBC7 (Neigung in Q16 mit Rate, Kalibrierung, Neutral/Target, Ereigniszähler und Callback wie beim Rumble), HuC3-IR-Kopplung zweier Kerne plus Status-Handshake, TAMA5-Timer-Stopp/Start (0x40/0x41) und Alarm-Flags (0x50/0x51), bitgenaues GBC-IR-Timing (Flankenverzögerung 0–65535 Basisclocks, Enable-Settle 512 Dots bei vorhandenem Träger, Fade nach 12583 Dots) sowie SGB-Ausbau (OBJ-CHR_TRN getrennt über Bit 1, ICON_EN-Getter, ATTR_BLK inside+outside ohne Middle). Dazu kommen sieben neue Test-ROMs, `test_round22.cpp`, der versionierte Save-State-Block `GB22` am Ende des v5-Bodys (alte v5- und v1–v4-Stände laden weiter) und die angepassten ROM-Zählungen (74). Runde 21 schärft die APU (Rechteck-Sweep mit
 Überlauf schaltet den Kanal ab, Hüllkurve im 64-Hz-Takt, Wave-RAM-Zugriff mit
 DMG-Fetch-Fenster und CGB-Umleitung, Schreiben nur bei ausgeschaltetem Kanal,
 NR52-Aus setzt die Register zurück, Save-State mitten im Ton), Kassetten
@@ -192,6 +192,7 @@ systems/gb/
     ├── test_round21.cpp         APU (Sweep/Envelope/Wave/NR52/Save-State), Mapper (MBC1M/MBC2/MBC5/HuC1), PPU (Fenster/STAT/DMA/LCD), CGB (Paletten/HDMA+Takt)
     ├── test_round22.cpp         MBC30/Camera/Tilt/HuC3-IR/TAMA5/GBC-IR-Timing/SGB-Ausbau, GB22-Block, 7 neue ROMs
     ├── test_round23.cpp         Camera-Grid/Tilt-mg/HuC3-Mode-E/SGB-Objekte, GB23-Block, GB22-/v5-Legacy, C-API, 4 neue ROMs
+    ├── test_round24.cpp         Camera-Sensor/Dither, SGB-Scanline-Grenzen, MBC30-Heuristik, IR-Konstante, 3 neue ROMs
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -1091,6 +1092,29 @@ wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
   und Fade 12583 Dots bleiben Community-Näherungen ohne analoges Signal.
   MBC30-Erkennung bleibt eine Header-/Bildgrößen-Heuristik, weil der Mapper
   keine eigene ID hat.
+- **Runde 24 (Kamera, SGB-Grenzen, IR, MBC30):** Camera: Der Scene-Callback
+  (Lux) speist das Modell aus Raphael-Boichots M64282FP-/MAC-GBD-Doku
+  (Sensorkurven, Belichtung, Gain-Tabelle, Offset/Vref, Edge-Kernel,
+  Dark Current, Komparator, Invert); Dither-Matrix aus vier Ankern (flach,
+  Bayer 4×4, 2×2-Blöcke). **Annahmen:** Rauschpegel 2 mV rms Gauß,
+  deterministisch aus Registerzustand und Zähler geseedet (gleicher
+  Registerzustand → gleiches Muster); Schwelle `byte*3.0/255` aus dem
+  `0x55`-Kommentar; PM-Regel; 16-µs-Zeitkonstante statt gemessener
+  15,26 µs; kein Vignettieren/Streifen und kein gainspezifisches Rauschen.
+  SGB-Objekte: Scanline-Renderer nach bsnes `object.cpp` mit bis 32
+  sichtbaren Sprites, 34 Slivern, umgekehrter OAM-Reihenfolge und
+  Priorität-3-Sichtbarkeit; **Näherung bleibt:** OAM wird weiter pro Frame
+  aus `$8F90–$8FF5` gelatcht (24 Einträge, kein echtes SNES-OAM),
+  Prioritäten 0–2 werden belegt aber nicht als Ebenen gerendert, und
+  OBJ_TRN ist im Retail-SGB gestubbt. GBC-IR: Enable-Settle 512 Basisclocks
+  = 256 CPU-Cycles im Doppeltempo (Pan Docs „a few hundred cycles“); der
+  Fade 12583 Dots bleibt der SameBoy-3-ms-Wert ohne analogen Beleg.
+  MBC30: Heuristik nur für MBC3+RAM-Typen 0x10/0x12/0x13, vollständiges
+  Bild und entweder deklarierter ROM >2 MiB oder RAM-Code 0x05 bei
+  deklariertem ROM ≥1 MiB; RAM-Code 0x04 zählt nur bei ROM >2 MiB und wird
+  auf 64 KiB gekappt; Overdumps mit ≤2-MiB-Header und kurze Dateien mit
+  4-MiB-Header bleiben MBC3. **Grenze:** keine eigene Mapper-ID in
+  Hardware, die Header-Heuristik bleibt.
 
 ### Super Game Boy (SGB)
 - Der SGB-Empfänger (`sgb.hpp/cpp`) beobachtet die P1-Schreibzugriffe der
@@ -1134,8 +1158,18 @@ wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
   large()`, `obj_pixel(x,y)` (oberstes ARGB oder 0) und
   `compose_frame_with_objects()` rendern 8×8 sowie 16×16
   (`tile&0xFE` plus n/n+1/n+16/n+17), Flips vor der Tile-Wahl, Paletten 4–7.
-  **Näherung:** Retail-SGB stubbt OBJ_TRN; der Renderer zeichnet höchstens
-  24 Objekte ohne 10-pro-Zeile-Grenze und ohne SNES-Objektpriorität.
+  Runde 24 ersetzt den Pixel-Renderer durch einen Scanline-Renderer nach
+  bsnes `object.cpp`: bis 32 Sprites pro Zeile (aufsteigende OAM-Prüfung),
+  34 8-Pixel-Sliver (16×16 = 2), Fetch in umgekehrter OAM-Reihenfolge
+  (höchste Indizes zuerst; bei >34 Slivern fallen die niedrigsten Indizes
+  zuerst weg, niedrigster Index gewinnt Überlappung), X 257..(512-Breite)
+  vorab abgelehnt, X=256 belegt einen Sliver bleibt aber unsichtbar,
+  Y-Wrap 256, Flips, Paletten 4–7; Priorität 3 (Bits 5–4) ist über dem
+  GB-Bild sichtbar, Prioritäten 0–2 belegen Slots bleiben transparent.
+  **Näherung bleibt:** Retail-SGB stubbt OBJ_TRN; OAM ist weiter der pro
+  Frame aus `$8F90–$8FF5` gelatchte 24-Einträge-Puffer (kein echtes
+  SNES-OAM), und die SNES-Objektprioritäten 0–2 werden nicht als Ebenen
+  gerendert.
 - Wiedergabe: Die PPU führt pro Pixel zusätzlich den 2-Bit-DMG-Schatten
   (`sgb_shade_`). Am Frame-Ende färbt `GameBoy::apply_sgb_frame()` über die
   20×18-Tile-Attributkarte und die vier Paletten ein (BGR555 → RGB888 mit
@@ -1329,7 +1363,7 @@ bleibt unverändert.
 | HuC1 | `gb_huc1_ir_mode/led/light`, `gb_set_huc1_ir_light` |
 | HuC3 | `gb_huc3_ir_mode/led/light`, `gb_set_huc3_ir_light`, `gb_huc3_rtc_minutes/days`, `gb_huc3_register` |
 | MMM01 / TAMA5 | `gb_mmm01_mapped`, `gb_mmm01_header_offset`, `gb_tama5_rejections`, `gb_tama5_last_rejected`, `gb_tama5_rtc_nibble(core, page, reg)` |
-| Game Boy Camera | `gb_camera_active/remaining/total/rejections/last_rejected`, `gb_set_camera_image_callback` (User-Pointer + `GbCameraCallback(pixels, 128, 112)`, Legacy-Level 0–3), Runde 23: `gb_set_camera_raw_callback` (User-Pointer + `GbCameraRawCallback(pixels, 128, 112)`, 8 Bit) |
+| Game Boy Camera | `gb_camera_active/remaining/total/rejections/last_rejected`, `gb_set_camera_image_callback` (User-Pointer + `GbCameraCallback(pixels, 128, 112)`, Legacy-Level 0–3), Runde 23: `gb_set_camera_raw_callback` (User-Pointer + `GbCameraRawCallback(pixels, 128, 112)`, 8 Bit), Runde 24: `gb_set_camera_scene_callback` (User-Pointer + `GbCameraSceneCallback(lux, 128, 112)`, Float-Lux), `gb_camera_light_signal_mv(lux, seconds)`, `gb_camera_build_dither_matrix(anchors, mode, out48)` |
 | IR | `gb_ir_connect(core, peer)`, `gb_ir_disconnect(core)` |
 | MBC1M | `gb_mbc1_multicart(core)`; Debug-Wort `[9]` führt Runde-8-Flags (Rumble, SGB, MBC1M, STOP-Wait/-Halt, IR-LED/-Licht, MBC7); Debug-Wort `[10]` Runde-9-Flags (HuC1/HuC3-IR, MMM01 gemappt, MBC7-Latch/Rumble/EWEN, Camera-Register/Busy) sowie Runde-10-Bits 12–14 (MBC6: Flash aktiv, Schreibfreigabe/`/WP`, Sektor-0-Protect); `[11]` = MBC7-X|Y<<16; Mapper-IDs in `[5]`: 6 MBC7, 7 HuC1, 8 HuC3, 9 MMM01, 10 TAMA5, 11 Camera, 12 MBC6 |
 | Video/Audio-Puffer (WASM) | `gb_framebuffer` (160×144, 0xAARRGGBB), `gb_audio_data`, `gb_audio_frames`, `gb_clear_audio`, `gb_pcm` (`$76`/`$77` → 0–255, DMG `$FF`, ungültig/NULL −1) |
@@ -1432,7 +1466,10 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   Runde 23 hebt die Zählungen auf 78 ROMs und ergänzt
   `systems/gb/tests/test_round23.cpp` (Camera-Grid, Tilt-mg, HuC3 Mode E,
   SGB-Objekte, GB23/GB22/v5-Legacy, C-API); `tests/gb/round19.test.js`
-  akzeptiert GB22 oder GB23.
+  akzeptiert GB22 oder GB23. Runde 24 hebt die Zählungen auf 81 ROMs und
+  ergänzt `systems/gb/tests/test_round24.cpp` (Camera-Sensor/Dither,
+  SGB-Scanline-Grenzen, MBC30-Heuristik, IR-Konstante); der Save-State-Block
+  `GB23` bleibt unverändert.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -1498,8 +1535,8 @@ Optionen: `--frames N`, `--json` (Liste `{file, folder, mapper, result,
 errors}`), `--stop-on-error`, `--help`. Exitcodes: 0 = alles OK, 1 =
 mindestens ein FAIL/UNSUPPORTED, 2 = Aufruf-/Ordnerfehler. Der Lauf ist ein
 Smoke-Test (kein Gameplay-/Pixel-/Audio-Vergleich) und läuft sequenziell;
-ohne Ordnerargument nutzt er `tests/roms/gb`. Der JS-Test lässt alle 78
-eigenen ROMs 300 Frames durch und erwartet 78× OK.
+ohne Ordnerargument nutzt er `tests/roms/gb`. Der JS-Test lässt alle 81
+eigenen ROMs 300 Frames durch und erwartet 81× OK.
 
 Save-State-Prüflauf (wie beim NES):
 
@@ -1516,8 +1553,8 @@ je ein weiterer Frame und auch diese Zustände müssen byteidentisch sein.
 Der kurze Bericht hat die Spalten `File | Result | State checksum |
 After +1 frame | Errors` plus `Summary: N ROM(s): N OK, 0 FAIL`; `--json`
 liefert die Ergebnisse als Liste. Exitcodes: 0 = alle OK, 1 = mindestens ein
-FAIL, 2 = Aufruf-/Ordnerfehler. Alle 78 eigenen ROMs bestehen den Lauf
-(78 OK).
+FAIL, 2 = Aufruf-/Ordnerfehler. Alle 81 eigenen ROMs bestehen den Lauf
+(81 OK).
 
 Headless-Durchsatzlauf ohne Rendern (WASM):
 
@@ -1539,7 +1576,19 @@ misst jeden Frame einzeln und ergänzt pro ROM `p95Ms`/`slowestFrames`
 (3 langsamste Frames) sowie global `p95Ms` (95-Prozent-Frame-Zeit,
 Nearest-Rank) und `slowestFrames` (5 langsamste Einzelframes aus allen
 ROMs); die Tabelle hat die Spalte `P95ms` und die Zeilen `P95 frame time:`
-und `Slowest individual frames:` mit `datei frame N: ms`. Runde-23-Lauf
+und `Slowest individual frames:` mit `datei frame N: ms`. Runde-24-Lauf
+(81 ROMs × 300 Frames = 24300 Frames, sauberer Back-to-Back-Lauf):
+**41988,7 ms, 578,7 FPS**, P95 **2,931 ms**, mittlere Frame-Zeit 1,728 ms;
+davon die 78 alten ROMs zusammen 40719,4 ms und die drei neuen zusammen
+1269,3 ms. Der Basis-Lauf mit `a6c6767` (78 ROMs, gleiche VM) lag bei
+44436,3 ms / 526,6 FPS / P95 3,823 ms; der alte 78er-Satz war im Nachlauf
+8,36 % schneller. Die VM schwankte während der Messreihe stark (weitere
+Paare zwischen +30,6 % und −8,4 % für den alten Satz); Mikroläufe über 1000
+Frames zeigten keine systematische Regression (DMG −2 %, Camera ±0,
+SGB-Objekte −3 %, MBC1 +4 % im Rauschen). Die drei neuen ROMs brauchen
+398,0 ms (Camera-Szene), 405,2 ms (MBC3-Guard) und 466,1 ms (MBC30 Crystal);
+schnellster ROM war `ram16_test.gb` (909,7 FPS), langsamster
+`double_speed_test.gb` (254,5 FPS). Runde-23-Lauf
 (78 ROMs × 300 Frames = 23400 Frames): **50422,6 ms, 464,1 FPS**, P95
 **4,373 ms**, mittlere Frame-Zeit 2,155 ms; davon die 74 alten ROMs zusammen
 47475,6 ms, die vier neuen zusammen 2946,9 ms. Der Vorlauf mit 74 ROMs lag
@@ -1553,24 +1602,25 @@ ROMs zusammen 3039,4 ms. Runde-21-Lauf (67 ROMs × 300 Frames): 53910,5 ms,
 372,8 FPS, P95 5,6 ms (anderer VM-Zustand); die Zahlen sind daher nur
 innerhalb eines Laufs vergleichbar.
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **290 Tests, 81220
-Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
--Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
-Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (201700 Byte, `gb_core.mjs` 17886 Byte).
-Root `npm test`: **1037 Tests, alle grün** (inkl. vier GB-Compat-Tests in
-`tests/gb/compatRunner.test.js` mit 78 eigenen ROMs × 300 Frames,
+Runde-24-Lauf (frischer Build, `make -j4 test`): **294 Tests, 95726
+Checks, 0 Fehler** (vorher 290/81220), keine neuen Compiler-Warnungen mit
+`-Wall -Wextra -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im
+Legacy-Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
+`wasm/gb_core.wasm` neu gebaut (223646 Byte, `gb_core.mjs` 18135 Byte).
+Root `npm test`: **1045 Tests, alle grün** (inkl. vier GB-Compat-Tests in
+`tests/gb/compatRunner.test.js` mit 81 eigenen ROMs × 300 Frames,
 rekursiven Ordnern/Endungen/Ordner-Zusammenfassung, drei
 Benchmark-Tests mit P95/langsamsten Einzelframes, vier
 Statecheck-Tests in `tests/gb/statecheck.test.js` sowie zwei
 Runde-19-WASM-Tests in `tests/gb/round19.test.js`);
-`npm test --prefix frontend`: **317 Tests, alle grün** (Katalog auf 167
-Einträge/78 GB nachgezogen, HuC3-Erwartung 0x91).
+`npm test --prefix frontend`: **319 Tests, alle grün** (Katalog auf 173
+Einträge/81 GB nachgezogen, i18n-Zählung 173).
 
-Runde-23-Prüfläufe: `node systems/gb/tools/statecheck.mjs` **78 OK, 0 FAIL**;
-`node systems/gb/tools/compat.mjs` **78 OK, 0 FAIL, 0 UNSUPPORTED**;
-`node systems/gb/tools/bench.mjs --compat --json` **78 ROMs, 23400 Frames,
-50422,6 ms / 464,1 FPS, P95 4,373 ms**.
+Runde-24-Prüfläufe: `node systems/gb/tools/statecheck.mjs` **81 OK, 0 FAIL**;
+`node systems/gb/tools/compat.mjs` **81 OK, 0 FAIL, 0 UNSUPPORTED**;
+`node systems/gb/tools/bench.mjs --compat --json` **81 ROMs, 24300 Frames,
+41988,7 ms / 578,7 FPS, P95 2,931 ms**; `npm run roms:check` **173 Dateien
+= 173 Katalogeinträge (85 NES, 81 GB, 7 SMS/GG)**.
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -1820,6 +1870,15 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
   Paletten-Wrap, `obj_pixel`/`compose_frame_with_objects`, OAM pro Frame,
   ROM `sgb_obj_round23_test.gb`); dazu GB23-Block (8352 Byte), GB22- und
   v5-Legacy inkl. Zurücksetzen, unbekannter Tag und C-API.
+- `test_round24.cpp`: Runde 24: Camera-Sensor-Modell (M64282FP-Kurven,
+  Dither-Matrix flach/Bayer/2×2-Blöcke, Scene-Callback-Vorrang, ROM
+  `camera_scene_round24_test.gb`, erwartete Tiles aus Spannungen und Matrix,
+  deterministisches Rauschen, Exposure/Invert/Extraktion, C-API),
+  SGB-Scanline-Grenzen (Priorität 3 vs 0–2, OAM-Priorität, X=256/504,
+  17/18 16×16-Sprites = 34/36 Sliver, X=256-Slotverbrauch, Y-Wrap,
+  compose), MBC30-Heuristik (beide ROMs, 32 KiB+RAM 0x05 abgelehnt,
+  128 KiB auf 2 MiB abgelehnt, bogus Header abgelehnt, No-RAM bleibt MBC3,
+  4 MiB+32/128 KiB MBC30, Typ 0x12+64 KiB MBC30) und IR-Konstante.
 - `test_round16.cpp`: Runde 16: PPU (VRAM/OAM-Zugriff bei LCD-Off, LCD-Off
   mitten im Frame setzt LY/Mode/STAT zurück, erster Frame nach LCD-On ohne
   Altlasten, WY-Latch und WX-Änderungen/Retrigger mid-scanline, FIFO-nahes
@@ -1862,7 +1921,7 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-vierundsiebzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+einundachtzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests, die Browser-Testseite und den Kompatibilitätslauf liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -1948,6 +2007,9 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `tilt_round23_test.gb` | 256 KiB MBC7 (0x22): mg-Skala (0x70 Counts/g, ±Rundung, +X/+Y-Richtung), 0x55 Clear/0xAA Latch, Clamp; Marker 0xC010=0x5A, `TILT23OK`/`TILT23NO` |
 | `huc3_ir_round23_test.gb` | 64 KiB HuC3 (0xFE): Mode E mit cmd/result/light-Kombinationen (Maske 0x7C, Bit 1 = 0), Host- und Peer-Licht, eigenes LED unsichtbar; Marker 0xC010=0x5A, `HUC23OK`/`HUC23NO` |
 | `sgb_obj_round23_test.gb` | DMG mit SGB-Flag 0x03: OBJ_TRN-Control/Paletten, OAM aus VRAM `$8F90–$8FF5`, 8×8/16×16/Flips/Paletten 4–7, `obj_pixel`/Frame-Overlay; Marker 0xC010=0x5A, `SGB23OK`/`SGB23NO` |
+| `camera_scene_round24_test.gb` | 1 MiB Camera (0xFC): Szenen-Callback 128×112 Lux (A001=0xE4, Exposure 0x2000, A004=0x03, A005=0x80), Bayer-Dither-Matrix (Anker 0x80/0x90/0xA0/0xC0), Capture-Tiles aus Spannungen und Matrix, deterministisches Rauschen; Marker 0xC010=0x5A, `CAM24OK`/`CAM24NO` |
+| `mbc30_crystal_test.gb` | 2 MiB MBC3-Typ 0x10 (ROM-Code 0x06, RAM-Code 0x05): wird als MBC30 erkannt, 8 RAM-Bänke, RTC-Register, Bank 0xFF→0x7F; Marker 0xC010=0x5A, `MB30COK`/`MB30CNO` |
+| `mbc3_guard_test.gb` | 2 MiB MBC3-Typ 0x12 (ROM-Code 0x06, RAM-Code 0x03): bleibt MBC3 (kein MBC30), RAM-Maskierung 0x80→Bank 1; Marker 0xC010=0x5A, `MB30GOK`/`MB30GNO` |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM; `boot_state_test.gb` wird im Test mit
@@ -2039,6 +2101,32 @@ Einzellauf in der VM (Zeit schwankt zwischen Läufen):
 Der langsamste Einzelframe war `dma_bus_test.gb` Frame 189 mit 51,6 ms.
 Die typische Frame-Zeit liegt mit P95 = 5,6 ms unter 16 ms; die Ausreißer
 sind einzelne teure Frames, keine dauerhafte Last.
+
+### Durchsatzlauf Runde 24 (headless, WASM)
+
+Vorher (Basis `a6c6767` / Runde 23, 78 ROMs) und Nachher (Runde 24, 81
+ROMs) mit derselben Kommandozeile `node systems/gb/tools/bench.mjs --compat
+--json` in der VM (300 Frames pro ROM, sauberer Back-to-Back-Lauf; die
+VM-Leistung schwankte in dieser Messreihe stark, daher derselbe alte
+ROM-Satz auch separat verglichen):
+
+| Lauf | vorher (Runde 23) | nachher (Runde 24) |
+| --- | --- | --- |
+| ROMs × Frames | 78 × 300 = 23400 | 81 × 300 = 24300 |
+| Gesamtzeit | 44436,3 ms | 41988,7 ms |
+| Gesamt-FPS | 526,6 | 578,7 |
+| ms pro Frame | 1,899 | 1,728 |
+| P95-Frame-Zeit | 3,823 ms | 2,931 ms |
+| alter 78er-Satz | 44436,3 ms | 40719,4 ms (−8,36 %) |
+| neue 3 ROMs | – | 1269,3 ms |
+
+Die drei neuen ROMs brauchen 398,0 ms (Camera-Szene), 405,2 ms (MBC3-Guard)
+und 466,1 ms (MBC30 Crystal, 300 Frames). Schnellster ROM im Nachlauf ist
+`ram16_test.gb` (909,7 FPS), langsamster `double_speed_test.gb` (254,5 FPS).
+Weitere Back-to-Back-Paare lagen wegen VM-Last zwischen −8,4 % und +30,6 %
+für den alten Satz; die Änderungen liegen nur in Kamera-Capture und
+SGB-Objekten, und Mikroläufe über 1000 Frames zeigten keine systematische
+Regression.
 
 ### Durchsatzlauf Runde 23 (headless, WASM)
 
@@ -2286,11 +2374,13 @@ den bekannten Grenzen aufgeführt.
   gespeichert, die 1-MiB-Grenze kappt Bank-High-Bits per Wrap; TAMA5 ist
   nicht in Pan Docs, alles ist aus Community-WIP abgeleitet/geschätzt, es
   gibt kein volles EEPROM und unbekannte Modes (3, 5–7) sowie unbekannte
-  MCU-Kommandos werden gezählt abgelehnt; die Camera nutzt Matrix und
-  Rohbild-Callback und rendert 2-bpp-Tiles in SRAM Bank 0, Optik/Rauschen/
-  Exposure/Gain/Edge-Filter bleiben Näherung. SGB-Objekte sind ein Prototyp
-  (Retail stubbt OBJ_TRN; max. 24 Objekte, keine 10-pro-Zeile-/Prioritäts-
-  Tiefen). Tilt bleibt ohne Physik und Latch-Verzögerung, HuC3-IR ohne
+  MCU-Kommandos werden gezählt abgelehnt;   die Camera rendert mit Matrix/Rohbild-Callback oder dem
+  Runde-24-Sensor-/Szenenmodell 2-bpp-Tiles in SRAM Bank 0; Annahmen
+  bleiben Rauschpegel 2 mV rms (deterministisch), PM-Regel,
+  16-µs-Zeitkonstante und fehlende Vignettierung/Streifen. SGB-Objekte sind
+  ein Prototyp (Retail stubbt OBJ_TRN; 32 Sprites/34 Sliver/Priorität-3-
+  Grenze nach Scanline-Renderer, aber OAM nur 24 Einträge pro Frame und
+  keine SNES-Prioritätsebenen 0–2). Tilt bleibt ohne Physik und Latch-Verzögerung, HuC3-IR ohne
   Träger-/Impuls-Timing.
   RTC-Zustand steckt für MBC3 und HuC3 im `.sav`-Trailer (eigenes Format,
   kein Standard-Emulator-Save) und im Save-State; TAMA5 speichert die

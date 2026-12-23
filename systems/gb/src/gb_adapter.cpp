@@ -27,6 +27,8 @@ struct GbCore {
     GbCameraCallback camera_callback = nullptr;
     void* camera_raw_user = nullptr;
     GbCameraRawCallback camera_raw_callback = nullptr;
+    void* camera_scene_user = nullptr;
+    GbCameraSceneCallback camera_scene_callback = nullptr;
     void* time_user = nullptr;
     GbTimeCallback time_callback = nullptr;
 };
@@ -594,6 +596,29 @@ void gb_set_camera_raw_callback(GbCore* core, void* user, GbCameraRawCallback ca
     } else {
         core->gb.cartridge().set_camera_raw_callback(nullptr);
     }
+}
+
+void gb_set_camera_scene_callback(GbCore* core, void* user, GbCameraSceneCallback callback) {
+    if (!core) return;
+    core->camera_scene_user = user;
+    core->camera_scene_callback = callback;
+    if (callback) {
+        core->gb.cartridge().set_camera_scene_callback([core](float* lux) {
+            if (core->camera_scene_callback) {
+                core->camera_scene_callback(core->camera_scene_user, lux, 128, 112);
+            }
+        });
+    } else {
+        core->gb.cartridge().set_camera_scene_callback(nullptr);
+    }
+}
+
+double gb_camera_light_signal_mv(double lux, double exposure_seconds) {
+    return polycore::gb::Cartridge::camera_light_signal_mv(lux, exposure_seconds);
+}
+
+int gb_camera_build_dither_matrix(const uint8_t* anchors, int mode, uint8_t* out48) {
+    return polycore::gb::Cartridge::camera_build_dither_matrix(anchors, mode, out48) ? 1 : 0;
 }
 
 int gb_ir_connect(GbCore* core, GbCore* peer) {

@@ -243,8 +243,11 @@ public:
 
     // MBC30: MBC3-compatible mapper with an 8-bit ROM bank register (256
     // banks / 4 MiB), 8 RAM banks (64 KiB addressable) and the same RTC
-    // selectors 0x08-0x0C. Detected from MBC3 headers with RAM code 0x04/0x05
-    // or ROM sizes above 2 MiB (e.g. Japanese Pokemon Crystal).
+    // selectors 0x08-0x0C. Detected only for real MBC3+RAM headers (types
+    // 0x10/0x12/0x13) whose complete image proves MBC30: RAM code 0x05
+    // (64 KiB, e.g. Japanese Pokemon Crystal) or a declared ROM above 2 MiB
+    // (e.g. 4 MiB). RAM code 0x04 is not an MBC30 size; it is only accepted
+    // with a ROM that already proves MBC30 and then maps the lower 64 KiB.
     bool is_mbc30() const { return mapper_ == Mapper::MBC30; }
 
     // MBC6: dual ROM/flash windows, 32 KiB RAM and 1 MiB flash state.
@@ -298,6 +301,29 @@ public:
         camera_raw_callback_ = std::move(callback);
     }
     bool camera_raw_callback_set() const { return static_cast<bool>(camera_raw_callback_); }
+    // Round 24 scene callback: fills 128*112 scene illuminances in lux at the
+    // sensor face (row-major). Takes precedence over the raw and level
+    // callbacks and runs the documented M64282FP/MAC-GBD sensor model:
+    // light response curves, exposure, gain, offset/Vref, edge kernel, dark
+    // current, 2 mV rms Gaussian noise (inferred) and the 48 threshold bytes
+    // with their comparator polarity. Unspecified values stay assumptions and
+    // are marked in the README.
+    void set_camera_scene_callback(std::function<void(float*)> callback) {
+        camera_scene_callback_ = std::move(callback);
+    }
+    bool camera_scene_callback_set() const {
+        return static_cast<bool>(camera_scene_callback_);
+    }
+    // Model helpers: light response of the M64282FP datasheet curves at
+    // 20 dB (returns mV, input-referred /10 by the sensor model), and the
+    // MAC-GBD dither matrix builder from four anchors (mode 0 flat, 1 4x4
+    // Bayer ramp, 2 2x2 level blocks). Returns false on invalid arguments.
+    static double camera_light_signal_mv(double lux, double exposure_seconds);
+    static bool camera_build_dither_matrix(const uint8_t anchors[4], int mode,
+                                           uint8_t out[48]);
+    // Last scene-capture sensor voltage at pixel (x, y) in volts (debug/tests;
+    // not part of a save-state, cleared on reset/unload).
+    float camera_last_voltage(int x, int y) const;
     // Threshold matrix cell for pixel (x, y): rows of four, cell 4*(y%4)+(x%4).
     static constexpr int camera_matrix_cell(int x, int y) {
         return ((y & 3) << 2) | (x & 3);
@@ -369,6 +395,7 @@ private:
     std::function<void(uint16_t, uint16_t)> tilt_callback_;
     std::function<void(uint8_t*)> camera_image_callback_;
     std::function<void(uint8_t*)> camera_raw_callback_;
+    std::function<void(float*)> camera_scene_callback_;
 
     // MBC7 state.
     bool mbc7_enable1_ = false;
@@ -485,6 +512,7 @@ private:
     uint8_t cam_sensor_[kCameraSensorRegs] = {};
     int cam_shift_bits_ = 0;    // serial sensor bits shifted out (0..88)
     uint8_t cam_shift_clock_ = 0;  // M-cycles into the current sensor clock
+    std::vector<float> cam_last_volts_;  // debug/tests, not serialized
 
     void reset_runtime();
     void update_rumble(bool before);
@@ -505,6 +533,7 @@ private:
     void camera_render_pixel(const uint8_t* samples, size_t x, size_t y, bool raw_mode,
                              uint8_t& out_color) const;
     void render_camera_image();
+    void render_camera_scene(const float* scene);
     void tick_tilt();
     uint8_t mbc6_read_window(uint16_t addr, bool window_b) const;
     void mbc6_write_flash(uint16_t addr, bool window_b, uint8_t value);

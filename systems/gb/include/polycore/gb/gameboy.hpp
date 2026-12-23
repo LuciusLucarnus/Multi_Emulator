@@ -153,8 +153,16 @@ public:
     // optional propagation delay (bit-exact pulse widths), the receiver has
     // an enable settling time and a 3 ms signal fade. Returns false unless
     // both machines are full CGB instances.
-    static constexpr int kIrEnableDelay = 512;   // base clocks after 00->C0
-    static constexpr int kIrFadeCycles = 12583;  // ~3 ms at 4.194304 MHz
+    // Pan Docs (IR): after RP goes $00 -> $C0 the receiver needs "a few
+    // hundred cycles in double-speed mode" before it reads reliably. 256
+    // double-speed CPU cycles = 512 base clocks at 4.194304 MHz, so the
+    // constant is documented as kIrEnableDelayDoubleSpeedCycles * 2. The CGB
+    // hardware manual's software note (wait at least 50 ms) is a program
+    // guideline and not a fixed receiver delay in the core.
+    static constexpr int kIrEnableDelayDoubleSpeedCycles = 256;
+    static constexpr int kIrEnableDelay = kIrEnableDelayDoubleSpeedCycles * 2;  // 512 base clocks
+    // SameBoy's 3 ms fade (~12583 base clocks at 4.194304 MHz).
+    static constexpr int kIrFadeCycles = 12583;
     bool connect_infrared(GameBoy& other);
     void disconnect_infrared();
     uint8_t ir_rp() const { return rp_; }

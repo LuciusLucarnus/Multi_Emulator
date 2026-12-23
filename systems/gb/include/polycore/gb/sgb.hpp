@@ -82,11 +82,17 @@ public:
         if (half < 0 || half > 1 || index < 0 || index >= 4096) return 0;
         return obj_chr_data_[half][index];
     }
-    // Round 23: prototype OBJ_TRN semantics. Retail SGB units stub the
+    // Round 23/24: prototype OBJ_TRN semantics. Retail SGB units stub the
     // command; the prototype reads 24 OAM entries from the lower character
     // line (VRAM 0x8F90-0x8FEF plus MSBs at 0x8FF0-0x8FF5) each frame and
     // builds 16-colour OBJ palettes 4-7 from four system palettes each
-    // (wrapping at 512). The overlay renderer is documented as approximate.
+    // (wrapping at 512). Round 24 models the documented SNES PPU limits per
+    // scanline: at most 32 sprites, at most 34 8-pixel slivers evaluated in
+    // reverse OAM order (so low-index sprites drop off first when a line
+    // needs more than 34 slivers), X=256 still consumes a sliver and does
+    // not show, lowest OAM index wins overlapping pixels, and only SGB OBJ
+    // priority 3 (bits 5-4) is drawn above the GB picture; priorities 0-2
+    // still occupy evaluation slots but stay behind the background.
     void latch_obj_oam();
     bool obj_oam_valid() const { return obj_oam_valid_; }
     int obj_oam_x(int index) const;
@@ -149,6 +155,14 @@ public:
     void reset_round23_state();
 
 private:
+    struct ObjSliver {
+        uint16_t x = 0;
+        uint8_t palette = 0;
+        uint8_t color[8] = {};
+    };
+    int eval_obj_scanline(int y, ObjSliver out[34]) const;
+    uint32_t obj_pixel_from_slivers(const ObjSliver* slivers, int count, int x) const;
+
     struct SoundUnit {
         uint8_t active = 0;
         uint8_t duty = 0;

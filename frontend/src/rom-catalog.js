@@ -104,7 +104,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-vrc6.nes', 'Mapper 24 · VRC6a'),
   nes('polycore-vrc7.nes', 'Mapper 85 · VRC7'),
 
-  // ------------------------------------------------------------ Game Boy (78)
+  // ------------------------------------------------------------ Game Boy (81)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),
   gb('apu_quirks_test.gb', 'APU · Eigenheiten', 'APU · quirks'),
   gb('apu_round18_test.gb', 'Runde 18 · APU', 'Round 18 · APU'),
@@ -114,6 +114,7 @@ export const ROM_CATALOG = Object.freeze([
   gb('boot_state_test.gb', 'Startzustand nach dem Boot', 'State after boot'),
   gb('camera_grid_round23_test.gb', 'Runde 23 · Camera-Grid', 'Round 23 · Camera grid'),
   gb('camera_round22_test.gb', 'Runde 22 · Camera-Sensor', 'Round 22 · Camera sensor'),
+  gb('camera_scene_round24_test.gb', 'Runde 24 · Camera-Sensor/Dither', 'Round 24 · Camera sensor/dither'),
   gb('camera_test.gb', 'Game Boy Camera'),
   gb('cgb_attr_test.gb', 'CGB · Tile-Attribute', 'CGB · tile attributes'),
   gb('cgb_basic.gb', 'CGB · Farbtest', 'CGB · colour test'),
@@ -150,7 +151,9 @@ export const ROM_CATALOG = Object.freeze([
   gb('mbc1m_test.gb', 'MBC1M · Multicart-Layout', 'MBC1M · multicart layout'),
   gb('mbc2_round21_test.gb', 'Runde 21 · MBC2', 'Round 21 · MBC2'),
   gb('mbc2_test.gb', 'MBC2'),
+  gb('mbc30_crystal_test.gb', 'Runde 24 · MBC30-Grenzfall (2 MiB, 64 KiB RAM)', 'Round 24 · MBC30 boundary (2 MiB, 64 KiB RAM)'),
   gb('mbc30_test.gb', 'Runde 22 · MBC30-Erkennung', 'Round 22 · MBC30 detection'),
+  gb('mbc3_guard_test.gb', 'Runde 24 · MBC3-Grenzfall (kein MBC30)', 'Round 24 · MBC3 boundary (not MBC30)'),
   gb('mbc3_rtc_test.gb', 'MBC3 · RTC'),
   gb('mbc3_test.gb', 'MBC3'),
   gb('mbc5_large_test.gb', 'MBC5 · großer ROM', 'MBC5 · large ROM'),

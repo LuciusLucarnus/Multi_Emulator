@@ -1,6 +1,7 @@
 #include "polycore/gb/cartridge.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -593,20 +594,29 @@ bool Cartridge::load(std::vector<uint8_t> rom, std::string* error) {
     }
     parse_header();
 
-    // MBC30 detection: MBC3 header combined with a 128 KiB RAM code or more
-    // than 2 MiB of ROM (8-bit bank register, 8 addressable RAM banks).
-    if (mapper_ == Mapper::MBC3) {
+    // MBC30 detection: MBC3-compatible mapper with an 8-bit ROM bank
+    // register (256 banks / 4 MiB) and 8 RAM banks (64 KiB). Only real
+    // MBC3+RAM headers qualify (types 0x10/0x12/0x13) and the image must be
+    // complete (actual size >= declared size), so a short file with a bogus
+    // 4 MiB header stays MBC3 and fails size validation instead of being
+    // padded into an MBC30. Markers: RAM code 0x05 (64 KiB, impossible on
+    // MBC3; Japanese Pokemon Crystal) or a declared ROM above 2 MiB (e.g.
+    // 4 MiB). RAM code 0x04 (128 KiB) is not an MBC30 size; it is only
+    // accepted when the ROM itself proves MBC30, then the lower 64 KiB is
+    // mapped. A pure overdump with a <=2 MiB header is not MBC30 either.
+    if (mapper_ == Mapper::MBC3 && header_.has_ram &&
+        (header_.cart_type == 0x10 || header_.cart_type == 0x12 ||
+         header_.cart_type == 0x13)) {
         const size_t declared_bytes = header_rom_size(header_.rom_size_code);
         const size_t actual_bytes = rom_.size();
-        // Only take the MBC30 path for real large images: a 32 KiB test file
-        // with a bogus 4 MiB header must still fail MBC3 size validation.
-        const bool large_rom = actual_bytes > 2u * 1024u * 1024u ||
-                               (declared_bytes >= 2u * 1024u * 1024u &&
-                                actual_bytes >= declared_bytes);
-        const bool large_ram =
-            (header_.ram_size_code == 0x04 || header_.ram_size_code == 0x05) &&
-            declared_bytes >= 1024u * 1024u && actual_bytes >= declared_bytes;
-        if (large_rom || large_ram) mapper_ = Mapper::MBC30;
+        const bool complete = declared_bytes != 0 && actual_bytes >= declared_bytes;
+        const bool big_rom = complete && declared_bytes > 2u * 1024u * 1024u;
+        // RAM-code-only detection needs a plausible large board (>= 1 MiB
+        // declared ROM); a tiny 32 KiB test cart with code 0x05 stays MBC3
+        // and fails the 32 KiB RAM limit instead of becoming MBC30.
+        const bool big_ram = complete && header_.ram_size_code == 0x05 &&
+                             declared_bytes >= 1024u * 1024u;
+        if (big_rom || big_ram) mapper_ = Mapper::MBC30;
     }
 
     if (mapper_ == Mapper::Unsupported) {
@@ -2208,7 +2218,197 @@ void Cartridge::camera_render_pixel(const uint8_t* samples, size_t x, size_t y,
     out_color = uint8_t(3 - color);
 }
 
+namespace {
+
+// M64282FP datasheet sensitivity curves (page 20, gain 20 dB, Vref 1.5 V):
+// 16 us, 128 us, 1 ms, 10 ms and 100 ms series, log-log interpolated, with
+// the plateaus of the datasheet graph (16/128 us inferred: 2200 mV).
+constexpr double kCamCurveT[5] = {16e-6, 128e-6, 1e-3, 10e-3, 100e-3};
+constexpr double kCamCurveSat[5] = {2200.0, 2200.0, 2273.0, 2096.0, 2119.0};
+constexpr int kCamCurveN[5] = {5, 9, 7, 6, 3};
+constexpr double kCamCurveL[5][9] = {
+    {150.1, 301.9, 745.4, 4313.0, 5465.0, 0, 0, 0, 0},
+    {36.39, 77.63, 143.6, 296.4, 738.0, 1437.0, 2919.0, 4303.0, 5518.0},
+    {8.303, 16.54, 36.19, 77.19, 142.9, 294.8, 740.2, 0, 0},
+    {1.368, 2.454, 4.423, 8.373, 16.5, 36.54, 0, 0, 0},
+    {1.371, 2.433, 4.365, 0, 0, 0, 0, 0, 0},
+};
+constexpr double kCamCurveV[5][9] = {
+    {1.887, 4.014, 11.23, 81.72, 122.6, 0, 0, 0, 0},
+    {4.486, 11.63, 20.94, 46.41, 130.2, 264.8, 708.5, 1254.0, 1664.0},
+    {2.806, 5.359, 15.86, 51.12, 135.8, 412.7, 1707.0, 0, 0},
+    {7.546, 15.14, 32.44, 81.53, 209.4, 617.3, 0, 0, 0},
+    {138.1, 324.4, 774.9, 0, 0, 0, 0, 0, 0},
+};
+
+// Light response in mV at 20 dB for illuminance L (lux) and exposure t (s).
+double cam_series_mv(int series, double lux) {
+    const double* xs = kCamCurveL[series];
+    const double* ys = kCamCurveV[series];
+    const int n = kCamCurveN[series];
+    if (lux <= 0.0) return 0.0;
+    double v = 0.0;
+    if (lux <= xs[0]) {
+        v = ys[0] * (lux / xs[0]);
+    } else {
+        int i = 0;
+        while (i < n - 2 && lux > xs[i + 1]) ++i;
+        const double slope = std::log(ys[i + 1] / ys[i]) / std::log(xs[i + 1] / xs[i]);
+        v = ys[i] * std::pow(lux / xs[i], slope);
+    }
+    return v > kCamCurveSat[series] ? kCamCurveSat[series] : v;
+}
+
+double cam_signal_mv(double lux, double seconds) {
+    if (lux <= 0.0 || seconds <= 0.0) return 0.0;
+    const double e = lux * seconds;
+    if (seconds <= kCamCurveT[0]) return cam_series_mv(0, e / kCamCurveT[0]);
+    if (seconds >= kCamCurveT[4]) return cam_series_mv(4, e / kCamCurveT[4]);
+    int j = 0;
+    while (j < 3 && seconds > kCamCurveT[j + 1]) ++j;
+    const double f = std::log(seconds / kCamCurveT[j]) /
+                     std::log(kCamCurveT[j + 1] / kCamCurveT[j]);
+    const double a = cam_series_mv(j, e / kCamCurveT[j]);
+    const double b = cam_series_mv(j + 1, e / kCamCurveT[j + 1]);
+    if (a <= 0.0 || b <= 0.0) return (1.0 - f) * a + f * b;
+    return std::exp((1.0 - f) * std::log(a) + f * std::log(b));
+}
+
+// Deterministic xorshift32 uniform stream (noise is inferred, see README).
+double cam_gauss(uint32_t& rng) {
+    double sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        sum += double(rng & 0xFFFFu) / 65536.0;
+    }
+    return (sum - 2.0) * 1.7320508;  // approx. unit variance (sum of 4 uniforms)
+}
+
+}  // namespace
+
+double Cartridge::camera_light_signal_mv(double lux, double exposure_seconds) {
+    return cam_signal_mv(lux, exposure_seconds);
+}
+
+bool Cartridge::camera_build_dither_matrix(const uint8_t anchors[4], int mode,
+                                           uint8_t out[48]) {
+    if (!anchors || !out || mode < 0 || mode > 2) return false;
+    // MAC-GBD dither matrix: threshold k of a cell at level r is
+    // anchor[k] + floor(r * (anchor[k+1] - anchor[k]) / 16).
+    // mode 1 = 4x4 Bayer ramp, mode 2 = 2x2 level blocks, mode 0 = flat.
+    static const uint8_t kBayer[16] = {0, 12, 3, 15, 8, 4, 11, 7, 2, 14, 1, 13, 10, 6, 9, 5};
+    static const uint8_t kBlocks[16] = {0, 0, 12, 12, 0, 0, 12, 12, 8, 8, 4, 4, 8, 8, 4, 4};
+    for (int cell = 0; cell < 16; ++cell) {
+        const int r = mode == 1 ? kBayer[cell] : (mode == 2 ? kBlocks[cell] : 0);
+        for (int k = 0; k < 3; ++k) {
+            const int diff = int(anchors[k + 1]) - int(anchors[k]);
+            int v = int(anchors[k]) + ((r * diff) >> 4);
+            if (v < 0) v = 0;
+            if (v > 255) v = 255;
+            out[cell * 3 + k] = uint8_t(v);
+        }
+    }
+    return true;
+}
+
+float Cartridge::camera_last_voltage(int x, int y) const {
+    if (x < 0 || x >= int(kCameraWidth) || y < 0 || y >= int(kCameraHeight)) return 0.0f;
+    const size_t i = size_t(y) * kCameraWidth + size_t(x);
+    return i < cam_last_volts_.size() ? cam_last_volts_[i] : 0.0f;
+}
+
+void Cartridge::render_camera_scene(const float* scene) {
+    const uint8_t ctrl = cam_latched_[0];
+    const uint8_t r1 = cam_latched_[1];
+    const uint8_t r7 = cam_latched_[4];
+    const uint8_t r0 = cam_latched_[5];
+    const int vh = (r1 >> 5) & 3;
+    const int gi = r1 & 0x1F;
+    const int er = r7 >> 4;
+    int inv = (r7 >> 3) & 1;
+    const int z = r0 >> 6;
+    const int o = r0 & 0x3F;
+    // Inferred (AntonioND): P/M = 00/01 with N = 0 produces the negative image.
+    if (!(r1 & 0x80) && ((ctrl >> 1) & 3) == 0) inv ^= 1;
+    const uint32_t c = (uint32_t(cam_latched_[2]) << 8) | uint32_t(cam_latched_[3]);
+    // 16 PHI clocks per step at 1,048,576 Hz (measured 15.26 us, datasheet
+    // 16 us; the model uses the nominal 16 us).
+    const double t = double(c) * 16.0 / 1048576.0;
+    static const double kGainDb[16] = {14.0, 15.5, 17.0, 18.5, 20.0, 21.5, 23.0, 24.5,
+                                       26.0, 29.0, 32.0, 35.0, 38.0, 41.0, 45.5, 51.5};
+    static const double kAlpha[8] = {0.5, 0.75, 1.0, 1.25, 2.0, 3.0, 4.0, 5.0};
+    const double gain = std::pow(10.0, (kGainDb[gi & 15] + ((gi & 16) ? 6.0 : 0.0)) / 20.0);
+    const double alpha = kAlpha[er & 7];
+    const double vref = 0.5 * double(r7 & 7);
+    const double offset = ((o & 0x20) ? 1.0 : -1.0) * 0.032 * double(o & 0x1F);
+    // Dark level below Vref per gain (fit on camera 1, assumption for others).
+    const double w = vh == 0 ? 0.0093 : (vh == 3 ? 0.015 + 0.004 * alpha
+                                                 : 0.012 + 0.004 * alpha);
+    const size_t count = kCameraWidth * kCameraHeight;
+    std::vector<double> s(count, 0.0);
+    for (size_t i = 0; i < count; ++i) {
+        const double lux = scene ? double(scene[i]) : 0.0;
+        // Curve is at 20 dB: /10 input-referred; kd = 0.011 V/s (fit).
+        s[i] = (t > 0.0 ? cam_signal_mv(lux, t) * 0.0001 : 0.0) + 0.011 * t;
+    }
+    cam_last_volts_.assign(count, 0.0f);
+    const bool matrix = camera_matrix_configured();
+    // Deterministic noise seed per latched register set: identical captures
+    // give identical noise (fixed pattern, not temporal; documented limit).
+    uint32_t seed = 2166136261u;
+    for (size_t i = 0; i < sizeof(cam_latched_); ++i) {
+        seed = (seed ^ cam_latched_[i]) * 16777619u;
+    }
+    seed ^= cam_total_ * 2654435761u;
+    if (seed == 0) seed = 0xA5A5A5A5u;
+    uint32_t rng = seed;
+    if (kCameraOffset + kCameraBytes <= ram_.size()) {
+        std::fill_n(ram_.begin() + kCameraOffset, kCameraBytes, uint8_t(0));
+    }
+    for (int y = 0; y < int(kCameraHeight); ++y) {
+        for (int x = 0; x < int(kCameraWidth); ++x) {
+            const size_t i = size_t(y) * kCameraWidth + size_t(x);
+            const double p = s[i];
+            double q = p;
+            if (vh) {
+                const double west = s[size_t(y) * kCameraWidth + size_t(x > 0 ? x - 1 : x)];
+                const double east = s[size_t(y) * kCameraWidth + size_t(x < int(kCameraWidth) - 1 ? x + 1 : x)];
+                const double north = s[size_t(y > 0 ? y - 1 : y) * kCameraWidth + size_t(x)];
+                const double south = s[size_t(y < int(kCameraHeight) - 1 ? y + 1 : y) * kCameraWidth + size_t(x)];
+                const double k = vh == 1 ? 2.0 * p - west - east
+                               : vh == 2 ? 2.0 * p - north - south
+                                         : 4.0 * p - north - south - east - west;
+                q = (er & 8) ? alpha * k : p + alpha * k;
+            }
+            double v = vref + offset + (inv ? -gain * q : gain * q) - 0.028 - gain * w +
+                       (z == 0 ? -0.25 * gain : 0.0) + 0.002 * cam_gauss(rng);
+            if (v < 0.0) v = 0.0;
+            if (v > 4.0) v = 4.0;
+            cam_last_volts_[i] = float(v);
+            const size_t base = 6 + size_t(camera_matrix_cell(x, y)) * 3;
+            const double th0 = (matrix ? cam_latched_[base] : 0x80) * (3.0 / 255.0);
+            const double th1 = (matrix ? cam_latched_[base + 1] : 0x80) * (3.0 / 255.0);
+            const double th2 = (matrix ? cam_latched_[base + 2] : 0x80) * (3.0 / 255.0);
+            const uint8_t val = uint8_t(v < th0 ? 3 : (v < th1 ? 2 : (v < th2 ? 1 : 0)));
+            const size_t ty = size_t(y / 8), tx = size_t(x / 8);
+            const size_t tile = kCameraOffset + (ty * 16 + tx) * 16 + size_t(y % 8) * 2;
+            if (tile + 1 >= ram_.size()) continue;
+            const uint8_t bit = uint8_t(0x80u >> (x % 8));
+            if (val & 1) ram_[tile] = uint8_t(ram_[tile] | bit);
+            if (val & 2) ram_[tile + 1] = uint8_t(ram_[tile + 1] | bit);
+        }
+    }
+}
+
 void Cartridge::render_camera_image() {
+    if (camera_scene_callback_) {
+        std::vector<float> scene(kCameraWidth * kCameraHeight, 0.0f);
+        camera_scene_callback_(scene.data());
+        render_camera_scene(scene.data());
+        return;
+    }
     std::vector<uint8_t> samples(kCameraWidth * kCameraHeight, 0);
     bool raw_mode = false;
     if (camera_raw_callback_) {

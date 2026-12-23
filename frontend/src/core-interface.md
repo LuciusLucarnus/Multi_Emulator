@@ -846,6 +846,34 @@ when a GB/GBC core is created); the selector shows them separately as
   the 10-sprites-per-line limit or SNES priority depths; GBC IR enable
   settle (512 dots) and fade (12583 dots) remain community approximations;
   MBC30 detection remains a header/image-size heuristic.
+- **Round 24 game-boy accuracy and approximations**: new WASM/C exports are
+  `gb_set_camera_scene_callback` (128×112 float lux at the sensor face, takes
+  precedence over raw and legacy callbacks, runs the M64282FP/MAC-GBD sensor
+  model: light-response curves, exposure, gain with +6 dB at G4, offset/Vref,
+  edge kernel, dark current, deterministic 2 mV-rms noise as an assumption,
+  48-byte threshold matrix and comparator/invert), `gb_camera_light_signal_mv`
+  (light response in mV at 20 dB for lux and exposure) and
+  `gb_camera_build_dither_matrix` (four anchors, mode 0 flat, 1 Bayer 4×4,
+  2 2×2 blocks). The SGB OBJ renderer now evaluates per scanline like bsnes:
+  at most 32 sprites and 34 8-pixel slivers per line, reverse OAM fetch order
+  (lowest OAM index wins overlap and drops first above 34 slivers), X=256
+  consumes a hidden sliver, X in 257..(512-width) is rejected up front,
+  Y-wrap 256, flips and palettes 4–7; only priority 3 (bits 5–4) is visible
+  over the GB picture, priorities 0–2 consume slots but stay transparent.
+  `kIrEnableDelay` stays 512 base clocks, now documented as 256 double-speed
+  CPU cycles (Pan Docs “a few hundred cycles”); the 12583-dot fade remains
+  a SameBoy 3 ms approximation. MBC30 detection accepts only MBC3+RAM types
+  0x10/0x12/0x13 with a complete image, when the declared ROM is >2 MiB or
+  RAM code 0x05 with a declared ROM ≥1 MiB; RAM code 0x04 only qualifies
+  with a >2 MiB ROM and is capped to 64 KiB. **Approximations that remain:**
+  camera noise is deterministic per register state (2 mV rms Gaussian is an
+  assumption), the threshold scale (byte×3.0/255), PM rule, 16 µs time
+  constant (measured 15.26 µs), missing vignetting/streaks and gain-specific
+  noise; SGB OAM is still the 24-entry per-frame latch from VRAM
+  `$8F90–$8FF5` (not real SNES OAM), priorities 0–2 have no SNES layer,
+  OBJ_TRN is stubbed in retail hardware, and MBC30 has no hardware ID so the
+  header heuristic remains. Save-state stays PGB1 v5 with block `GB23`
+  (8352 bytes), unchanged by round 24.
 - **Lockstep helpers**: `runSlice(inputMask, cycles)` runs instructions for at
   most `cycles` T-cycles without framebuffer sync (audio is still drained);
   `runFrameLockstep(partner, mainMask, partnerMask, slice = 256)` runs a
