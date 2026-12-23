@@ -152,6 +152,16 @@ test('round 29: mapper table has all 73 README mapper IDs and flags the approxim
   for (const id of approxIds) assert.equal(mapperStatus(NES_MAPPER_BY_ID[id]), 'approximate');
   assert.equal(mapperStatus(NES_MAPPER_BY_ID[1]), 'partial');
   assert.equal(mapperStatus(NES_MAPPER_BY_ID[0]), 'full');
+  // Round 23: align the remaining stale flags with the core and README.
+  assert.equal(mapperStatus(NES_MAPPER_BY_ID[4]), 'partial');
+  assert.match(mapperText(NES_MAPPER_BY_ID[4].limits, 'de'), /NES 2\.0/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[4].limits, 'en'), /PRG RAM protect/);
+  assert.doesNotMatch(mapperText(NES_MAPPER_BY_ID[4].limits, 'en'), /is missing/);
+  assert.equal(mapperStatus(NES_MAPPER_BY_ID[6]), 'partial');
+  assert.equal(mapperStatus(NES_MAPPER_BY_ID[9]), 'full');
+  assert.equal(mapperStatus(NES_MAPPER_BY_ID[11]), 'full');
+  assert.equal(mapperStatus(NES_MAPPER_BY_ID[15]), 'partial');
+  assert.equal(mapperStatus(NES_MAPPER_BY_ID[215]), 'partial');
   for (const row of NES_MAPPER_TABLE) {
     assert.ok(row.name, `mapper ${row.id} has a name`);
     assert.ok(mapperText(row.note, 'de') && mapperText(row.note, 'en'), `mapper ${row.id} has DE/EN notes`);

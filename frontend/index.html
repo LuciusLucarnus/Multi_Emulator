@@ -49,6 +49,14 @@
 
     <main class="workspace" id="workspace">
       <section class="stage-col" aria-label="Emulationsbereich" data-i18n-aria-label="stage.areaAria">
+        <div class="resume-hint" id="resume-hint" hidden>
+          <button type="button" class="resume-hint-main" id="resume-hint-main">
+            <span class="icon resume-hint-icon" data-icon="play"></span>
+            <span class="resume-hint-text" id="resume-hint-text"></span>
+            <span class="resume-hint-system" id="resume-hint-system"></span>
+          </button>
+          <button type="button" class="btn btn-icon resume-hint-close" id="resume-hint-close" aria-label="Hinweis ausblenden" title="Hinweis ausblenden" data-i18n-aria-label="resume.dismiss" data-i18n-title="resume.dismiss"><span class="icon" data-icon="close"></span></button>
+        </div>
         <div class="play-area" id="play-area">
         <div class="stage" id="stage" tabindex="-1">
           <div class="stage-inner" id="stage-inner">
@@ -295,7 +303,7 @@
       <header class="modal-head">
         <div>
           <h2 id="rom-picker-title" data-i18n="romPicker.title">Test-ROM wählen</h2>
-          <p class="modal-sub" id="rom-picker-sub">Alle 163 ROMs aus tests/roms/, nach System gruppiert.</p>
+          <p class="modal-sub" id="rom-picker-sub">Alle 170 ROMs aus tests/roms/, nach System gruppiert.</p>
         </div>
         <button type="button" class="btn btn-icon" id="rom-picker-close" aria-label="Schließen" title="Schließen" data-i18n-aria-label="romPicker.close" data-i18n-title="romPicker.close"><span class="icon" data-icon="close"></span></button>
       </header>
@@ -314,7 +322,7 @@
       </div>
       <footer class="rom-picker-foot">
         <p class="rom-picker-hint" data-i18n="romPicker.mapperHint">Alle NES-Mapper-IDs mit Name, Board und ob der Kern sie nur grob nachbildet.</p>
-        <button type="button" class="btn btn-small" id="rom-picker-mapper-btn">Mapper-Tabelle (72 IDs)</button>
+        <button type="button" class="btn btn-small" id="rom-picker-mapper-btn">Mapper-Tabelle (73 IDs)</button>
       </footer>
     </div>
   </dialog>

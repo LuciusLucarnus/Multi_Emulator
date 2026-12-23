@@ -483,6 +483,78 @@ body.is-dragging .drop-overlay {
   height: 20px;
 }
 
+/* round 23: "continue with last ROM" hint (offer only, no auto-start) */
+.resume-hint {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, rgba(255, 92, 56, 0.12), rgba(255, 92, 56, 0.02));
+}
+
+.resume-hint-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 92, 56, 0.4);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.resume-hint-main:hover {
+  background: rgba(255, 92, 56, 0.2);
+  border-color: var(--accent);
+}
+
+.resume-hint-main:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px rgba(10, 12, 15, 0.92);
+}
+
+.resume-hint-icon {
+  color: var(--accent);
+}
+
+.resume-hint-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resume-hint-system {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+
+.resume-hint-close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  margin-left: auto;
+  padding: 0;
+}
+
 /* ---------------------------------------------------------------- transport */
 
 .transport {
@@ -490,8 +562,10 @@ body.is-dragging .drop-overlay {
   z-index: 20;
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  row-gap: 6px;
   min-height: 56px;
   padding: 6px 16px;
   border-top: 1px solid var(--line);
@@ -778,7 +852,7 @@ body.is-muted .audio-meter-rms {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  max-width: 230px;
+  max-width: 200px;
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--line);
@@ -2968,6 +3042,7 @@ body.is-play-view .perf-overlay {
   }
 
   .transport {
+    flex-wrap: nowrap;
     gap: 4px;
     padding: 6px 8px;
     overflow-x: auto;
@@ -3530,5 +3605,10 @@ body.is-play-view .perf-overlay {
 
   .mapper-table-wrap {
     padding: 4px 12px 6px;
+  }
+
+  /* The touch overlay shares the stage area; keep it clear of the hint bar. */
+  body.has-resume-hint .touch-controls {
+    display: none;
   }
 }

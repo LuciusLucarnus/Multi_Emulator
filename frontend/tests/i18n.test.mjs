@@ -118,6 +118,23 @@ test('every German string has an English counterpart with the same placeholders'
   assert.equal(t('en', 'save.unsupported'), 'This core does not support save states yet.');
   assert.equal(t('de', 'recording.error.nesOnly'), 'Eingabeaufnahme gibt es nur für den NES-Kern.');
   assert.equal(t('en', 'recording.error.nesOnly'), 'Input recording is only available for the NES core.');
+  // Round 23: "Weiter mit ..." hint.
+  assert.equal(t('de', 'resume.continue', { name: 'polycore-mapper115.nes' }), 'Weiter mit polycore-mapper115.nes');
+  assert.equal(t('en', 'resume.continue', { name: 'polycore-mapper115.nes' }), 'Continue with polycore-mapper115.nes');
+  assert.equal(t('de', 'resume.openLast', { name: 'game.gb' }), 'ROM erneut öffnen: game.gb');
+  assert.equal(t('en', 'resume.openLast', { name: 'game.gb' }), 'Open ROM again: game.gb');
+  assert.match(t('de', 'resume.aria', { name: 'game.gb', system: 'GB' }), /game\.gb \(GB\)/);
+  assert.match(t('en', 'resume.fileTitle', { name: 'game.gb', system: 'GB' }), /game\.gb \(GB\)/);
+});
+
+test('round 23 UI: resume hint markup is present and localised', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const id of ['resume-hint', 'resume-hint-main', 'resume-hint-text', 'resume-hint-system', 'resume-hint-close']) {
+    assert.ok(html.includes(`id="${id}"`), `${id} present`);
+  }
+  assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
+  assert.ok(html.includes('Alle 170 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
 });
 
 test('formatNumber uses a decimal comma for German and a point for English', () => {

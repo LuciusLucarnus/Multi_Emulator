@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 import { bytesToBase64, base64ToBytes, fnv1a32, hashHex } from '../src/bytes.js';
 import { SYSTEMS, PHASES, SYSTEMS_BY_ID, DEFAULT_SYSTEM_ID, findSystem, allRomExtensions, detectSystemByFilename, resolveRomSystem } from '../src/systems.js';
-import { defaultSettings, sanitizeSettings, SettingsStore } from '../src/settings.js';
+import { defaultSettings, sanitizeSettings, sanitizeLastRom, SettingsStore } from '../src/settings.js';
 import { DEFAULT_KEYMAP, DEFAULT_GAMEPAD_MAP } from '../src/input.js';
 import { AudioEngine } from '../src/audio.js';
 import { createMemoryStorage, getBrowserStorage } from '../src/storage.js';
@@ -168,6 +168,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(base.volume, 0.7);
   assert.equal(base.muted, false);
   assert.equal(base.debuggerOpen, null);
+  assert.equal(base.lastRom, null);
   assert.equal(base.slot, 0);
   assert.equal(base.pal, false);
   assert.equal(base.sms1Quirks, false);
@@ -274,6 +275,33 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(sanitizeSettings({ linkCableDelay: 'fast' }).linkCableDelay, 0);
   assert.equal(sanitizeSettings({ linkCableDelay: Number.NaN }).linkCableDelay, 0);
   assert.equal(sanitizeSettings({ linkCableDelay: 12.7 }).linkCableDelay, 13);
+});
+
+test('round 23: last ROM entry is validated and survives a store round trip', () => {
+  assert.equal(sanitizeLastRom(null), null);
+  assert.equal(sanitizeLastRom('x'), null);
+  assert.equal(sanitizeLastRom({ kind: 'test', system: 'nes' }), null);
+  assert.equal(sanitizeLastRom({ kind: 'test', system: 'sega32x', name: 'a.nes', file: 'a.nes' }), null);
+  assert.equal(sanitizeLastRom({ kind: 'demo', system: 'nes', name: 'a.nes' }), null);
+  assert.equal(sanitizeLastRom({ kind: 'test', system: 'nes', name: 'a.nes' }), null);
+  assert.deepEqual(sanitizeLastRom({ kind: 'test', system: 'nes', name: '../runs/a.nes', file: 'a.nes' }), {
+    kind: 'test', system: 'nes', name: 'a.nes', file: 'a.nes',
+  });
+  assert.deepEqual(sanitizeLastRom({ kind: 'file', system: 'gbc', name: 'my.gbc', file: 'ignored.gbc' }), {
+    kind: 'file', system: 'gbc', name: 'my.gbc',
+  });
+  assert.equal(sanitizeSettings({ lastRom: { kind: 'test', system: 'nes', name: 'x.nes', file: 'x.nes' } }).lastRom.file, 'x.nes');
+  assert.equal(sanitizeSettings({ lastRom: { kind: 'nope' } }).lastRom, null);
+
+  const storage = createMemoryStorage();
+  const store = new SettingsStore(storage);
+  const entry = { kind: 'test', system: 'nes', name: 'polycore-mapper115.nes', file: 'polycore-mapper115.nes' };
+  store.update({ lastRom: entry });
+  assert.deepEqual(new SettingsStore(storage).get().lastRom, entry);
+  const snapshot = store.get();
+  snapshot.lastRom.name = 'changed.nes';
+  assert.equal(store.get().lastRom.name, 'polycore-mapper115.nes');
+  assert.equal(store.reset().lastRom, null);
 });
 
 test('SettingsStore persists updates, survives corrupt data and blocked storage', () => {

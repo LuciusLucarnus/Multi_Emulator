@@ -16,7 +16,7 @@ import {
 } from './input.js';
 import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel } from './save-states.js';
 import { LinkCable, isCgbDoubleSpeedWithDmgPartner } from './link-cable.js';
-import { SettingsStore, defaultSettings } from './settings.js';
+import { SettingsStore, defaultSettings, sanitizeLastRom } from './settings.js';
 import { AudioEngine } from './audio.js';
 import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
@@ -175,6 +175,7 @@ class App {
     this._padNames = null;
     this._lastGamepadPoll = 0;
     this._lastPerfUi = 0;
+    this._resumeDismissed = false;
   }
 
   // ------------------------------------------------------------------ init
@@ -209,6 +210,7 @@ class App {
     this._initDropZone();
     this._initFilePicker();
     this._initRomPicker();
+    this._initResumeHint();
     this._initShortcuts();
     this._applyVolumeUi();
     this._updateStatesCount();
@@ -225,7 +227,7 @@ class App {
     const startSystem = findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID);
     const previewRom = new URLSearchParams(window.location.search).get('rom');
     if (previewRom) this._startTestRom(previewRom, 'main');
-    else this._loadDemo(startSystem, { toast: false });
+    else this._loadDemo(startSystem, { toast: false, initial: true });
     this._startLoop();
   }
 
@@ -293,6 +295,11 @@ class App {
       romPickerEmptyBody: $('rom-picker-empty-body'),
       romPickerReset: $('rom-picker-reset'),
       romPickerMapperBtn: $('rom-picker-mapper-btn'),
+      resumeHint: $('resume-hint'),
+      resumeHintMain: $('resume-hint-main'),
+      resumeHintText: $('resume-hint-text'),
+      resumeHintSystem: $('resume-hint-system'),
+      resumeHintClose: $('resume-hint-close'),
       mapperDialog: $('mapper-dialog'),
       mapperClose: $('mapper-close'),
       mapperSub: $('mapper-sub'),
@@ -744,6 +751,79 @@ class App {
     }
     this._renderRomPicker();
     this._renderMapperTable();
+  }
+
+  _initResumeHint() {
+    const e = this.els;
+    if (!e || !e.resumeHint) return;
+    e.resumeHintMain?.addEventListener('click', () => this._resumeLastRom());
+    e.resumeHintClose?.addEventListener('click', () => this._dismissResumeHint());
+    this._renderResumeHint();
+  }
+
+  _renderResumeHint() {
+    const e = this.els;
+    if (!e || !e.resumeHint) return;
+    const last = this.settings && this.settings.lastRom;
+    if (!last || this._resumeDismissed) {
+      e.resumeHint.hidden = true;
+      document.body.classList.remove('has-resume-hint');
+      return;
+    }
+    const lang = this._lang();
+    const sys = findSystem(last.system);
+    const systemLabel = sys ? sys.shortName : last.system;
+    const isFile = last.kind === 'file';
+    if (e.resumeHintText) {
+      e.resumeHintText.textContent = t(lang, isFile ? 'resume.openLast' : 'resume.continue', { name: last.name });
+    }
+    if (e.resumeHintSystem) e.resumeHintSystem.textContent = systemLabel;
+    if (e.resumeHintMain) {
+      const aria = t(lang, isFile ? 'resume.fileAria' : 'resume.aria', { name: last.name, system: systemLabel });
+      e.resumeHintMain.setAttribute('aria-label', aria);
+      e.resumeHintMain.title = isFile
+        ? t(lang, 'resume.fileTitle', { name: last.name, system: systemLabel })
+        : aria;
+    }
+    e.resumeHint.hidden = false;
+    document.body.classList.add('has-resume-hint');
+  }
+
+  _dismissResumeHint() {
+    this._resumeDismissed = true;
+    this._renderResumeHint();
+  }
+
+  async _resumeLastRom() {
+    const last = this.settings && this.settings.lastRom;
+    if (!last) return;
+    if (last.kind === 'file') {
+      this._dismissResumeHint();
+      this.els.fileInput?.click();
+      return;
+    }
+    if (!last.file) return;
+    this._dismissResumeHint();
+    const ok = await this._startTestRom(last.file, 'main');
+    if (!ok) {
+      this._resumeDismissed = false;
+      this._renderResumeHint();
+    }
+  }
+
+  _rememberLastRom({ kind, file = '' }) {
+    const sys = this.state.system;
+    if (!sys) return;
+    const entry = sanitizeLastRom({
+      kind,
+      system: sys.id,
+      name: this.state.romName,
+      file: kind === 'test' ? (file || this.state.romName) : undefined,
+    });
+    if (!entry) return;
+    this._resumeDismissed = true;
+    this._setSetting({ lastRom: entry });
+    this._renderResumeHint();
   }
 
   _closeDialog(dialog) {
@@ -1408,6 +1488,7 @@ class App {
     this._renderHelp();
     this._renderRomPicker();
     this._renderMapperTable();
+    this._renderResumeHint();
     if (this.state.core) {
       this._syncSystemUi();
       this._renderCanvas();
@@ -1624,7 +1705,7 @@ class App {
     }
   }
 
-  async _loadDemo(system, { toast = true } = {}) {
+  async _loadDemo(system, { toast = true, initial = false } = {}) {
     // Systems with a real core run their checked-in demo ROM (NES:
     // polycore-demo.nes, GB: dmg_basic.gb, GBC: cgb_basic.gb, SMS/GG:
     // polycore-sms-demo.sms / polycore-gg-demo.gg); everyone else runs Mock-8.
@@ -1641,6 +1722,7 @@ class App {
         const ok = await this._loadRomBytes(bytes, demo.name, {
           source: 'demo',
           targetSystem: system,
+          hideResume: !initial,
           toastMessage: toast ? (label, actual) => this._t('rom.demoLoaded', { system: actual.shortName, label }) : null,
         });
         if (ok) return true;
@@ -1651,11 +1733,12 @@ class App {
       source: 'demo',
       targetSystem: system,
       coreId: 'mock',
+      hideResume: !initial,
       toastMessage: toast ? (label, actual) => this._t('rom.demoLoaded', { system: actual.shortName, label }) : null,
     });
   }
 
-  async _loadRomBytes(bytes, name, { source = 'file', targetSystem = null, toastMessage = null, coreId = null } = {}) {
+  async _loadRomBytes(bytes, name, { source = 'file', targetSystem = null, toastMessage = null, coreId = null, remember = null, hideResume = false } = {}) {
     const target = resolveRomSystem(
       targetSystem || this.state.system || findSystem(this.settings.system) || findSystem(DEFAULT_SYSTEM_ID),
       bytes,
@@ -1687,6 +1770,8 @@ class App {
     if (token !== this._loadSeq) return false;
     const adopted = this._matchSystemToCore(core, target);
     this._adoptCore(core, adopted, name, bytes, source);
+    if (remember) this._rememberLastRom(remember);
+    else if (hideResume) this._dismissResumeHint();
     if (toastMessage) {
       const message = typeof toastMessage === 'function' ? toastMessage(this._coreLabel(core), adopted) : toastMessage;
       this._toast(message, source === 'file' ? 'ok' : 'info');
@@ -1831,6 +1916,7 @@ class App {
       const ok = await this._loadRomBytes(this.state.romBytes, this.state.romName, {
         source: 'file',
         targetSystem: sys,
+        remember: { kind: 'file' },
         toastMessage: (label, actual) => this._t('rom.reloaded', { system: actual.shortName, name: this.state.romName, label }),
       });
       if (!ok) this._revertSystemSelection();
@@ -1870,6 +1956,7 @@ class App {
     await this._loadRomBytes(bytes, file.name, {
       source: 'file',
       targetSystem: target,
+      remember: { kind: 'file' },
       toastMessage: (label, actual) => previousId !== null && actual.id !== previousId
         ? this._t('rom.loadedSwitched', { name: file.name, system: actual.shortName, label })
         : this._t('rom.loaded', { name: file.name, label }),
@@ -2588,6 +2675,7 @@ class App {
     const ok = await this._loadRomBytes(bytes, name, {
       source: 'demo',
       targetSystem: findSystem(detectedId) || findSystem('gb'),
+      remember: { kind: 'test', file: name },
       toastMessage: (label, actual) => this._t('rom.testLoaded', { name, system: actual.shortName, label }),
     });
     if (ok) {

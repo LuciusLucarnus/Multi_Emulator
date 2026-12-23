@@ -243,6 +243,13 @@ export const STRINGS = {
     'play.fullscreenTitleActive': 'Vollbildansicht beenden',
     'play.fullscreenTitleInactive': 'Vollbild / mobile Queransicht',
 
+    'resume.continue': 'Weiter mit {name}',
+    'resume.openLast': 'ROM erneut öffnen: {name}',
+    'resume.aria': 'Zuletzt gespielte ROM: {name} ({system}). Weiter mit dieser ROM.',
+    'resume.fileAria': 'Zuletzt gespielte ROM: {name} ({system}). Datei erneut öffnen.',
+    'resume.fileTitle': 'Zuletzt gespielt: {name} ({system}). Der Browser kann die Datei nicht von selbst wieder öffnen.',
+    'resume.dismiss': 'Hinweis ausblenden',
+
     'file.empty': 'Diese Datei ist leer.',
     'file.tooLarge': 'Diese Datei ist zu groß. Die Grenze liegt bei 64 MB.',
     'file.readError': 'Diese Datei konnte nicht gelesen werden.',
@@ -783,6 +790,13 @@ export const STRINGS = {
     'play.fullscreenAriaInactive': 'Fullscreen play view',
     'play.fullscreenTitleActive': 'Exit fullscreen view',
     'play.fullscreenTitleInactive': 'Fullscreen / mobile landscape view',
+
+    'resume.continue': 'Continue with {name}',
+    'resume.openLast': 'Open ROM again: {name}',
+    'resume.aria': 'Last played ROM: {name} ({system}). Continue with this ROM.',
+    'resume.fileAria': 'Last played ROM: {name} ({system}). Open the file again.',
+    'resume.fileTitle': 'Last played: {name} ({system}). The browser cannot reopen the file by itself.',
+    'resume.dismiss': 'Dismiss hint',
 
     'file.empty': 'That file is empty.',
     'file.tooLarge': 'That file is too large. The limit is 64 MB.',

@@ -56,7 +56,26 @@ export function defaultSettings() {
     perfOverlay: false, // live FPS / frame time / P95 / rewind memory overlay
     language: 'de', // UI language: 'de' (default) or 'en'
     rumbleEnabled: true, // Game Boy rumble -> controller / phone vibration
+    lastRom: null, // last loaded user/test ROM for the start hint (no auto-start)
   };
+}
+
+/** Validate the stored "last played ROM" hint entry (null when invalid). */
+export function sanitizeLastRom(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const kind = raw.kind === 'test' || raw.kind === 'file' ? raw.kind : null;
+  if (!kind) return null;
+  if (typeof raw.system !== 'string' || !findSystem(raw.system)) return null;
+  const baseName = (value) => String(value ?? '').split(/[\\/]/).pop().trim();
+  const name = baseName(raw.name).slice(0, 200);
+  if (!name) return null;
+  const out = { kind, system: raw.system, name };
+  if (kind === 'test') {
+    const file = baseName(raw.file).slice(0, 200);
+    if (!file) return null;
+    out.file = file;
+  }
+  return out;
 }
 
 /** Merge raw stored data with defaults and drop invalid values. */
@@ -97,6 +116,7 @@ export function sanitizeSettings(raw) {
   if (typeof raw.perfOverlay === 'boolean') out.perfOverlay = raw.perfOverlay;
   if (raw.language === 'de' || raw.language === 'en') out.language = raw.language;
   if (typeof raw.rumbleEnabled === 'boolean') out.rumbleEnabled = raw.rumbleEnabled;
+  out.lastRom = sanitizeLastRom(raw.lastRom);
   return out;
 }
 
@@ -127,6 +147,7 @@ export class SettingsStore {
         gb: { ...this.current.padMaps.gb },
         sms: { ...this.current.padMaps.sms },
       },
+      lastRom: this.current.lastRom ? { ...this.current.lastRom } : null,
     };
   }
 
