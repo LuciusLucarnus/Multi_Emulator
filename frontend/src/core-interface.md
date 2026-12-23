@@ -714,7 +714,13 @@ when a GB/GBC core is created); the selector shows them separately as
   unchanged. Old GB/GBC slots are loadable again (the shelf no longer marks
   them incompatible) and the shelf hint names `Save states v5` (SMS/GG uses
   `Save states v3`, see §9). Cartridge save RAM (including the MBC3 RTC
-  trailer) is exposed via `getSaveRam()`/`loadSaveRam()`. Round-12 v5 blobs
+  trailer) is exposed via `getSaveRam()`/`loadSaveRam()`. Note (round 20):
+  the core's `Rtc::serialize()` reads the real host clock (`std::time` ->
+  Emscripten `emscripten_date_now` -> `Date.now()`) and syncs it into the
+  save-state blob (for every cartridge, not only RTC carts), so two captures
+  over a second boundary legitimately differ; `frontend/tests/gb-adapter.test.mjs`
+  pins `Date.now` to keep its `state blob untouched` check deterministic.
+  The core itself was not changed. Round-12 v5 blobs
   (PGB1 v5 before the 40-byte DAC fade/HPF block at `apuBase + 198`, i.e.
   `apuBase = 847 + ramSize + (mapper 12 ? 1049108 : 0) + (MBC5 rumble ? 1 : 0) + 132229`) are migrated
   in `loadState` before core loading: `parsePgb5Graphics(bytes, { mapperId })`

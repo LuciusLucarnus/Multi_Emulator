@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="../debugger/src/debugger.css">
 </head>
 <body>
-  <a class="skip-link" href="#stage">Skip to screen</a>
+  <a class="skip-link" href="#stage" data-i18n="topbar.skip">Zum Spielfeld springen</a>
   <div id="app">
     <header class="topbar">
       <div class="brand">
@@ -39,10 +39,10 @@
       <div class="topbar-actions">
         <div class="select-wrap test-rom-wrap">
           <label class="sr-only" for="test-rom-select">Test ROM</label>
-          <select id="test-rom-select" class="test-rom-select" aria-label="Load test ROM" title="Load a PolyCore example or test ROM (NES, Game Boy, SMS/GG)">
-            <option value="">ROMs…</option>
-            <optgroup label="Beispiel &amp; Demo">
-              <option value="polycore-example.nes">Beispiel · polycore-example.nes (NROM, bewegte Kugel + Sprite-0-Split)</option>
+          <select id="test-rom-select" class="test-rom-select" aria-label="Test-ROM laden" title="PolyCore-Beispiel- oder Test-ROM laden (NES, Game Boy, SMS/GG)" data-i18n-aria-label="topbar.testRomAria" data-i18n-title="topbar.testRomTitle">
+            <option value="" data-i18n="topbar.roms">ROMs…</option>
+            <optgroup label="Beispiel &amp; Demo" data-i18n-label="romSelect.groupExample">
+              <option value="polycore-example.nes" data-i18n="romSelect.exampleNes">Beispiel · polycore-example.nes (NROM, bewegte Kugel + Sprite-0-Split)</option>
               <option value="polycore-demo.nes">polycore-demo.nes</option>
               <option value="polycore-round11.nes">polycore-round11.nes</option>
               <option value="polycore-round12.nes">polycore-round12.nes</option>
@@ -50,7 +50,7 @@
               <option value="polycore-sprite0.nes">polycore-sprite0.nes</option>
               <option value="polycore-scroll-y.nes">polycore-scroll-y.nes</option>
             </optgroup>
-            <optgroup label="NES mapper test ROMs">
+            <optgroup label="NES-Mapper-Test-ROMs" data-i18n-label="romSelect.groupNes">
               <option value="polycore-mapper6.nes">Mapper 6 · MMC3 clone (polycore-mapper6.nes)</option>
               <option value="polycore-axrom.nes">Mapper 7 · AxROM (polycore-axrom.nes)</option>
               <option value="polycore-mmc2.nes">Mapper 9 · MMC2 (polycore-mmc2.nes)</option>
@@ -83,26 +83,26 @@
               <option value="polycore-quattro.nes">Mapper 232 · Codemasters Quattro (polycore-quattro.nes)</option>
               <option value="polycore-mmc3-4screen.nes">Mapper 4 · MMC3 4-Screen (polycore-mmc3-4screen.nes)</option>
             </optgroup>
-            <optgroup label="Game Boy test ROMs (Runde 13–16)">
+            <optgroup label="Game-Boy-Test-ROMs (Runde 13–16)" data-i18n-label="romSelect.groupGb">
               <option value="apu_amp_lfsr_test.gb">apu_amp_lfsr_test.gb (CH2/CH4 Amplitude/LFSR)</option>
               <option value="apu_quirks_test.gb">apu_quirks_test.gb</option>
               <option value="double_speed_test.gb">double_speed_test.gb</option>
               <option value="link_echo_cgb_master.gb">link_echo_cgb_master.gb</option>
               <option value="link_echo_cgb_slave.gb">link_echo_cgb_slave.gb</option>
-              <option value="lyc_vblank_test.gb">lyc_vblank_test.gb (Runde 14)</option>
-              <option value="timer_corners_test.gb">timer_corners_test.gb (Runde 14)</option>
-              <option value="dma_corners_test.gb">dma_corners_test.gb (Runde 15 OAM-DMA)</option>
-              <option value="cgb_dma_corners_test.gb">cgb_dma_corners_test.gb (Runde 15 CGB-DMA)</option>
-              <option value="joypad_corners_test.gb">joypad_corners_test.gb (Runde 15 Joypad)</option>
+              <option value="lyc_vblank_test.gb" data-i18n="romSelect.lyc">lyc_vblank_test.gb (Runde 14)</option>
+              <option value="timer_corners_test.gb" data-i18n="romSelect.timer">timer_corners_test.gb (Runde 14)</option>
+              <option value="dma_corners_test.gb" data-i18n="romSelect.dma">dma_corners_test.gb (Runde 15 OAM-DMA)</option>
+              <option value="cgb_dma_corners_test.gb" data-i18n="romSelect.cgbDma">cgb_dma_corners_test.gb (Runde 15 CGB-DMA)</option>
+              <option value="joypad_corners_test.gb" data-i18n="romSelect.joypad">joypad_corners_test.gb (Runde 15 Joypad)</option>
               <option value="oam_dma_test.gb">oam_dma_test.gb</option>
-              <option value="ppu_round16_test.gb">ppu_round16_test.gb (Runde 16 PPU)</option>
-              <option value="ram16_test.gb">ram16_test.gb (Runde 16 RAM-Header)</option>
-              <option value="sgb_round16_test.gb">sgb_round16_test.gb (Runde 16 SGB-Befehle)</option>
-              <option value="mbc1_2x512_test.gb">mbc1_2x512_test.gb (Runde 16 MBC1-Varianten)</option>
+              <option value="ppu_round16_test.gb" data-i18n="romSelect.ppu16">ppu_round16_test.gb (Runde 16 PPU)</option>
+              <option value="ram16_test.gb" data-i18n="romSelect.ram16">ram16_test.gb (Runde 16 RAM-Header)</option>
+              <option value="sgb_round16_test.gb" data-i18n="romSelect.sgb16">sgb_round16_test.gb (Runde 16 SGB-Befehle)</option>
+              <option value="mbc1_2x512_test.gb" data-i18n="romSelect.mbc1_16">mbc1_2x512_test.gb (Runde 16 MBC1-Varianten)</option>
               <option value="sgb_test.gb">sgb_test.gb</option>
               <option value="mbc6_test.gb">mbc6_test.gb</option>
             </optgroup>
-            <optgroup label="SMS / Game Gear test ROMs">
+            <optgroup label="SMS-/Game-Gear-Test-ROMs" data-i18n-label="romSelect.groupSms">
               <option value="polycore-sms-demo.sms">polycore-sms-demo.sms</option>
               <option value="polycore-sms-vdp.sms">polycore-sms-vdp.sms</option>
               <option value="polycore-sms-sound.sms">polycore-sms-sound.sms</option>
@@ -112,17 +112,17 @@
           </select>
           <svg class="select-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.25L6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </div>
-        <button type="button" class="btn" id="open-rom-btn" aria-label="Open ROM file" title="Open a ROM file (Ctrl+O)"><span class="icon" data-icon="folder"></span><span class="btn-label">Open ROM</span></button>
-        <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Load built-in demo" title="Reload the built-in demo (real NES/GB/GBC ROMs, Mock-8 fallback for other systems)"><span class="icon" data-icon="cpu"></span><span class="btn-label">Demo</span></button>
+        <button type="button" class="btn" id="open-rom-btn" aria-label="ROM-Datei öffnen" title="ROM-Datei öffnen (Ctrl+O)" data-i18n-aria-label="topbar.openRomAria" data-i18n-title="topbar.openRomTitle"><span class="icon" data-icon="folder"></span><span class="btn-label" data-i18n="topbar.openRom">ROM öffnen</span></button>
+        <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Eingebaute Demo laden" title="Eingebaute Demo neu laden (echte NES-/GB-/GBC-ROMs, Mock-8-Ersatz für andere Systeme)" data-i18n-aria-label="topbar.demoAria" data-i18n-title="topbar.demoTitle"><span class="icon" data-icon="cpu"></span><span class="btn-label" data-i18n="topbar.demo">Demo</span></button>
         <span class="topbar-sep" aria-hidden="true"></span>
-        <button type="button" class="btn" id="controls-btn" aria-label="Steuerung und Belegung" aria-haspopup="dialog" title="Tastatur- und Gamepad-Belegung"><span class="icon" data-icon="sliders"></span><span class="btn-label">Steuerung</span></button>
-        <button type="button" class="btn" id="fullscreen-btn" aria-label="Fullscreen play view" aria-pressed="false" title="Fullscreen / mobile landscape view"><span class="icon" data-icon="fullscreen"></span><span class="btn-label">Fullscreen</span></button>
-        <button type="button" class="btn btn-toggle" id="debugger-toggle" aria-label="Toggle debugger" aria-pressed="false" aria-controls="debugger-dock" title="Toggle debugger (`)"><span class="icon" data-icon="bug"></span><span class="btn-label">Debugger</span></button>
+        <button type="button" class="btn" id="controls-btn" aria-label="Steuerung und Belegung" aria-haspopup="dialog" title="Tastatur- und Gamepad-Belegung" data-i18n-aria-label="topbar.controlsAria" data-i18n-title="topbar.controlsTitle"><span class="icon" data-icon="sliders"></span><span class="btn-label" data-i18n="topbar.controls">Steuerung</span></button>
+        <button type="button" class="btn" id="fullscreen-btn" aria-label="Vollbild-Spielansicht" aria-pressed="false" title="Vollbild / mobile Queransicht" data-i18n-aria-label="topbar.fullscreenAria" data-i18n-title="topbar.fullscreenTitle"><span class="icon" data-icon="fullscreen"></span><span class="btn-label" data-i18n="topbar.fullscreen">Vollbild</span></button>
+        <button type="button" class="btn btn-toggle" id="debugger-toggle" aria-label="Debugger ein- oder ausblenden" aria-pressed="false" aria-controls="debugger-dock" title="Debugger umschalten (`)" data-i18n-aria-label="topbar.debuggerAria" data-i18n-title="topbar.debuggerTitle"><span class="icon" data-icon="bug"></span><span class="btn-label" data-i18n="topbar.debugger">Debugger</span></button>
       </div>
     </header>
 
     <main class="workspace" id="workspace">
-      <section class="stage-col" aria-label="Emulation area">
+      <section class="stage-col" aria-label="Emulationsbereich" data-i18n-aria-label="stage.areaAria">
         <div class="play-area" id="play-area">
         <div class="stage" id="stage" tabindex="-1">
           <div class="stage-inner" id="stage-inner">
@@ -130,52 +130,52 @@
           </div>
           <div class="perf-overlay" id="perf-overlay" role="status" aria-live="off" hidden>
             <div class="perf-title" data-i18n="perf.title">Leistung</div>
-            <div class="perf-row"><span class="perf-label" data-i18n="perf.fps">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
-            <div class="perf-row"><span class="perf-label" data-i18n="perf.frame">Frame-Zeit</span><span class="perf-value" id="perf-frame-time">—</span></div>
-            <div class="perf-row"><span class="perf-label" data-i18n="perf.p95">Frame-Zeit P95</span><span class="perf-value" id="perf-p95">—</span></div>
-            <div class="perf-row"><span class="perf-label" data-i18n="perf.rewind">Rewind-Puffer</span><span class="perf-value" id="perf-rewind">—</span></div>
+            <div class="perf-row perf-row-fps"><span class="perf-label" data-i18n="perf.fps">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
+            <div class="perf-row perf-row-frame"><span class="perf-label" data-i18n="perf.frame">Frame-Zeit</span><span class="perf-value" id="perf-frame-time">—</span></div>
+            <div class="perf-row perf-row-p95"><span class="perf-label" data-i18n="perf.p95">Frame-Zeit P95</span><span class="perf-value" id="perf-p95">—</span></div>
+            <div class="perf-row perf-row-rewind"><span class="perf-label" data-i18n="perf.rewind">Rewind-Puffer</span><span class="perf-value" id="perf-rewind">—</span></div>
             <div class="perf-budget-hint" id="perf-budget-hint" role="status" hidden></div>
           </div>
           <div class="rewind-indicator" id="rewind-indicator" role="status" aria-live="polite" hidden>
             <span class="rewind-indicator-icon" aria-hidden="true">&#8634;</span>
-            <span class="rewind-indicator-label">Rewind</span>
+            <span class="rewind-indicator-label" data-i18n="transport.rewindIndicator">Zurückspulen</span>
             <span class="rewind-indicator-seconds" id="rewind-indicator-seconds">0.0 / 5.0 s</span>
           </div>
           <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
             <div class="drop-card">
               <span class="drop-icon" data-icon="upload"></span>
-              <strong>Drop ROM to load</strong>
-              <span>.nes, .gb and .gbc ROMs run on the real cores (NES, Game Boy / Color); other files run on the built-in Mock-8 demo core. Nothing leaves this device.</span>
-              <em>Use only ROMs you legally own.</em>
+              <strong data-i18n="drop.title">ROM zum Laden hier ablegen</strong>
+              <span data-i18n="drop.body">.nes-, .gb- und .gbc-ROMs laufen auf den echten Kernen (NES, Game Boy / Color); andere Dateien laufen auf dem eingebauten Mock-8-Demokern. Nichts verlässt dieses Gerät.</span>
+              <em data-i18n="drop.legal">Nur ROMs verwenden, die du legal besitzt.</em>
             </div>
           </div>
         </div>
 
-        <div class="touch-controls" id="touch-controls" aria-label="On-screen controls">
-          <div class="touch-dpad" role="group" aria-label="Directional pad">
-            <button type="button" class="touch-btn touch-dir touch-up" data-touch="up" aria-label="Up">&#9650;</button>
-            <button type="button" class="touch-btn touch-dir touch-left" data-touch="left" aria-label="Left">&#9664;</button>
-            <button type="button" class="touch-btn touch-dir touch-right" data-touch="right" aria-label="Right">&#9654;</button>
-            <button type="button" class="touch-btn touch-dir touch-down" data-touch="down" aria-label="Down">&#9660;</button>
+        <div class="touch-controls" id="touch-controls" aria-label="Bildschirmsteuerung" data-i18n-aria-label="touch.controlsAria">
+          <div class="touch-dpad" role="group" aria-label="Steuerkreuz" data-i18n-aria-label="touch.dpadAria">
+            <button type="button" class="touch-btn touch-dir touch-up" data-touch="up" aria-label="Oben" data-i18n-aria-label="touch.up">&#9650;</button>
+            <button type="button" class="touch-btn touch-dir touch-left" data-touch="left" aria-label="Links" data-i18n-aria-label="touch.left">&#9664;</button>
+            <button type="button" class="touch-btn touch-dir touch-right" data-touch="right" aria-label="Rechts" data-i18n-aria-label="touch.right">&#9654;</button>
+            <button type="button" class="touch-btn touch-dir touch-down" data-touch="down" aria-label="Unten" data-i18n-aria-label="touch.down">&#9660;</button>
           </div>
-          <div class="touch-middle" role="group" aria-label="Menu buttons">
-            <button type="button" class="touch-btn touch-small touch-rewind" id="touch-rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind">&#8634;</button>
+          <div class="touch-middle" role="group" aria-label="Menütasten" data-i18n-aria-label="touch.menuAria">
+            <button type="button" class="touch-btn touch-small touch-rewind" id="touch-rewind-btn" aria-label="Zurückspulen (halten)" aria-pressed="false" title="Zum Zurückspulen halten" data-i18n-aria-label="touch.rewindAria" data-i18n-title="touch.rewindTitle">&#8634;</button>
             <button type="button" class="touch-btn touch-small" data-touch="select" aria-label="Select">SELECT</button>
             <button type="button" class="touch-btn touch-small" data-touch="start" aria-label="Start">START</button>
           </div>
-          <div class="touch-actions" role="group" aria-label="Action buttons">
+          <div class="touch-actions" role="group" aria-label="Aktionstasten" data-i18n-aria-label="touch.actionsAria">
             <button type="button" class="touch-btn touch-ab touch-b" data-touch="b" aria-label="B">B</button>
             <button type="button" class="touch-btn touch-ab touch-a" data-touch="a" aria-label="A">A</button>
           </div>
         </div>
         </div>
 
-        <div class="transport" role="toolbar" aria-label="Emulation controls">
+        <div class="transport" role="toolbar" aria-label="Emulationssteuerung" data-i18n-aria-label="transport.toolbarAria">
           <div class="transport-group">
-            <button type="button" class="tbtn tbtn-primary" id="play-btn" aria-label="Pause" title="Pause / resume (P)"><span class="icon" id="play-icon" data-icon="play"></span></button>
-            <button type="button" class="tbtn" id="rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind (Backspace)"><span class="icon" data-icon="rewind"></span><span class="tbtn-label">Rewind</span></button>
-            <button type="button" class="tbtn" id="step-frame-btn" aria-label="Step one frame" title="Step one frame (.)"><span class="icon" data-icon="step"></span><span class="tbtn-label">Step</span></button>
-            <button type="button" class="tbtn" id="reset-btn" aria-label="Reset console" title="Reset console (F2)"><span class="icon" data-icon="reset"></span><span class="tbtn-label">Reset</span></button>
+            <button type="button" class="tbtn tbtn-primary" id="play-btn" aria-label="Pause" title="Pause / Weiter (P)"><span class="icon" id="play-icon" data-icon="play"></span></button>
+            <button type="button" class="tbtn" id="rewind-btn" aria-label="Zurückspulen (halten)" aria-pressed="false" title="Zum Zurückspulen halten (Backspace)" data-i18n-aria-label="transport.rewindAria" data-i18n-title="transport.rewindTitle"><span class="icon" data-icon="rewind"></span><span class="tbtn-label" data-i18n="transport.rewind">Zurückspulen</span></button>
+            <button type="button" class="tbtn" id="step-frame-btn" aria-label="Ein Frame weiterschalten" title="Ein Frame weiterschalten (.)" data-i18n-aria-label="transport.stepAria" data-i18n-title="transport.stepTitle"><span class="icon" data-icon="step"></span><span class="tbtn-label" data-i18n="transport.step">Schritt</span></button>
+            <button type="button" class="tbtn" id="reset-btn" aria-label="Konsole zurücksetzen" title="Konsole zurücksetzen (F2)" data-i18n-aria-label="transport.resetAria" data-i18n-title="transport.resetTitle"><span class="icon" data-icon="reset"></span><span class="tbtn-label" data-i18n="transport.reset">Zurücksetzen</span></button>
             <button type="button" class="tbtn help-btn" id="help-btn" aria-haspopup="dialog" aria-controls="help-dialog" aria-expanded="false" aria-label="Hilfe zu Tastenkürzeln öffnen" title="Tastenkürzel anzeigen (?)"><span class="help-glyph" aria-hidden="true">?</span><span class="tbtn-label" data-i18n="help.button">Hilfe</span></button>
           </div>
 
@@ -199,22 +199,22 @@
           <span class="transport-sep" aria-hidden="true"></span>
 
           <div class="transport-group">
-            <button type="button" class="tbtn" id="recording-btn" aria-label="Eingabeaufnahme" aria-haspopup="dialog" aria-controls="recording-dialog" aria-expanded="false" title="Eingabeaufnahme: aufnehmen, als JSON speichern, abspielen"><span class="icon" data-icon="record"></span><span class="tbtn-label">Aufnahme</span><span class="rec-badge" id="recording-badge" hidden>REC</span></button>
+            <button type="button" class="tbtn" id="recording-btn" aria-label="Eingabeaufnahme" aria-haspopup="dialog" aria-controls="recording-dialog" aria-expanded="false" title="Eingabeaufnahme: aufnehmen, als JSON speichern, abspielen" data-i18n-aria-label="recording.aria" data-i18n-title="recording.btnTitle"><span class="icon" data-icon="record"></span><span class="tbtn-label" data-i18n="recording.button">Aufnahme</span><span class="rec-badge" id="recording-badge" hidden>REC</span></button>
           </div>
 
           <span class="transport-sep" aria-hidden="true"></span>
 
           <div class="transport-group">
-            <button type="button" class="tbtn" id="link-btn" aria-label="Link cable" aria-haspopup="dialog" aria-expanded="false" aria-controls="link-panel" title="Link cable: couple two GB/GBC cores over the serial port" disabled><span class="icon" data-icon="link"></span><span class="tbtn-label">Link</span></button>
+            <button type="button" class="tbtn" id="link-btn" aria-label="Link-Kabel" aria-haspopup="dialog" aria-expanded="false" aria-controls="link-panel" title="Link-Kabel: bis zu 4 GB/GBC-Kerne (Ring) oder zwei SMS/GG-Kerne über die serielle Schnittstelle koppeln" data-i18n-aria-label="transport.linkAria" disabled><span class="icon" data-icon="link"></span><span class="tbtn-label" data-i18n="transport.link">Link</span></button>
           </div>
 
           <span class="transport-sep" aria-hidden="true"></span>
 
           <div class="transport-group volume-group">
-            <button type="button" class="tbtn tbtn-icon" id="mute-btn" aria-pressed="false" aria-label="Mute" title="Mute (M)"><span class="icon" id="mute-icon" data-icon="volume"></span></button>
-            <input type="range" id="volume-slider" min="0" max="100" step="1" value="70" aria-label="Volume">
+            <button type="button" class="tbtn tbtn-icon" id="mute-btn" aria-pressed="false" aria-label="Stummschalten" title="Stummschalten (M)" data-i18n-aria-label="transport.muteAria" data-i18n-title="transport.muteTitle"><span class="icon" id="mute-icon" data-icon="volume"></span></button>
+            <input type="range" id="volume-slider" min="0" max="100" step="1" value="70" aria-label="Lautstärke" data-i18n-aria-label="transport.volumeAria">
             <span class="volume-value" id="volume-value">70%</span>
-            <div class="audio-meter" id="audio-meter" role="meter" aria-label="Audio output level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" title="Core audio level (before volume): Peak 0% · RMS 0%">
+            <div class="audio-meter" id="audio-meter" role="meter" aria-label="Audio-Ausgangspegel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-i18n-aria-label="transport.audioMeterAria">
               <div class="audio-meter-row"><span class="audio-meter-name">Peak</span><span class="audio-meter-track"><span class="audio-meter-fill audio-meter-peak" id="audio-meter-peak"></span></span><span class="audio-meter-pct" id="audio-meter-peak-value">0%</span></div>
               <div class="audio-meter-row"><span class="audio-meter-name">RMS</span><span class="audio-meter-track"><span class="audio-meter-fill audio-meter-rms" id="audio-meter-rms"></span></span><span class="audio-meter-pct" id="audio-meter-rms-value">0%</span></div>
             </div>
@@ -222,7 +222,7 @@
 
           <span class="transport-spacer"></span>
 
-          <div class="rom-chip" title="Loaded ROM">
+          <div class="rom-chip" title="Geladene ROM" data-i18n-title="transport.romChipTitle">
             <span class="rom-dot" aria-hidden="true"></span>
             <span class="rom-name" id="rom-name">polycore-demo.rom</span>
           </div>
@@ -248,41 +248,41 @@
       </section>
 
       <aside class="dock" id="debugger-dock" aria-label="Debugger" hidden></aside>
-      <button type="button" class="dock-scrim" id="dock-scrim" tabindex="-1" aria-label="Close debugger"></button>
+      <button type="button" class="dock-scrim" id="dock-scrim" tabindex="-1" aria-label="Debugger schließen" data-i18n-aria-label="topbar.closeDebuggerAria"></button>
     </main>
 
-    <div class="play-toolbar" id="play-toolbar" role="toolbar" aria-label="Fullscreen controls">
-      <button type="button" class="play-btn" id="play-rewind-btn" aria-label="Rewind (hold)" aria-pressed="false" title="Hold to rewind">&#8634; Rewind</button>
+    <div class="play-toolbar" id="play-toolbar" role="toolbar" aria-label="Vollbild-Steuerung" data-i18n-aria-label="play.toolbarAria">
+      <button type="button" class="play-btn" id="play-rewind-btn" aria-label="Zurückspulen (halten)" aria-pressed="false" title="Zum Zurückspulen halten" data-i18n-aria-label="touch.rewindAria" data-i18n-title="touch.rewindTitle">&#8634; <span data-i18n="transport.rewind">Zurückspulen</span></button>
       <button type="button" class="play-btn" id="play-pause-btn" aria-label="Pause">Pause</button>
-      <button type="button" class="play-btn" id="play-reset-btn" aria-label="Reset console">Reset</button>
-      <button type="button" class="play-btn play-perf" id="play-perf-btn" aria-pressed="false" aria-label="Leistungsanzeige ein- oder ausblenden" title="Leistungsanzeige einblenden">Leistung</button>
+      <button type="button" class="play-btn" id="play-reset-btn" aria-label="Konsole zurücksetzen" data-i18n-aria-label="transport.resetAria"><span data-i18n="transport.reset">Zurücksetzen</span></button>
+      <button type="button" class="play-btn play-perf" id="play-perf-btn" aria-pressed="false" aria-label="Leistungsanzeige ein- oder ausblenden" title="Leistungsanzeige einblenden" data-i18n-aria-label="play.perfAria"><span data-i18n="play.perf">Leistung</span></button>
       <span class="play-rewind-info" id="play-rewind-info"></span>
       <span class="play-rom" id="play-rom-name"></span>
-      <button type="button" class="play-btn play-exit" id="exit-fullscreen-btn" aria-label="Exit fullscreen view">Exit</button>
+      <button type="button" class="play-btn play-exit" id="exit-fullscreen-btn" aria-label="Vollbildansicht beenden" data-i18n-aria-label="play.exitAria"><span data-i18n="play.exit">Beenden</span></button>
     </div>
   </div>
 
-  <div class="link-panel" id="link-panel" role="dialog" aria-label="Link cable" hidden>
-    <div class="link-head"><span class="link-title">Link cable</span><span class="link-status" id="link-status" data-state="off">No partner</span></div>
-    <p class="link-hint" id="link-hint">Couple two GB/GBC or SMS/GG cores. "Link starten" resets both cores so they start together.</p>
-    <div class="link-row"><span class="link-label">This console</span><span class="link-value" id="link-main-name">-</span></div>
-    <div class="link-row"><span class="link-label">Ring</span><div class="link-ring-controls">
-      <select id="link-ring-size" class="link-select" aria-label="Link ring cores">
-        <option value="2">2 cores (pair)</option>
-        <option value="3">3 cores</option>
-        <option value="4">4 cores</option>
+  <div class="link-panel" id="link-panel" role="dialog" aria-label="Link-Kabel" data-i18n-aria-label="link.title" hidden>
+    <div class="link-head"><span class="link-title" data-i18n="link.title">Link-Kabel</span><span class="link-status" id="link-status" data-state="off">Kein Partner</span></div>
+    <p class="link-hint" id="link-hint" data-i18n="link.hint">Koppelt zwei GB/GBC- oder SMS/GG-Kerne. „Link starten“ setzt beide Kerne zurück, damit sie zusammen starten.</p>
+    <div class="link-row"><span class="link-label" data-i18n="link.thisConsole">Diese Konsole</span><span class="link-value" id="link-main-name">-</span></div>
+    <div class="link-row"><span class="link-label" data-i18n="link.ring">Ring</span><div class="link-ring-controls">
+      <select id="link-ring-size" class="link-select" aria-label="Ringgröße der Link-Kerne" data-i18n-aria-label="link.ringAria">
+        <option value="2" data-i18n="link.ring2">2 Kerne (Paar)</option>
+        <option value="3" data-i18n="link.ring3">3 Kerne</option>
+        <option value="4" data-i18n="link.ring4">4 Kerne</option>
       </select>
-      <span class="link-ring-note" id="link-ring-note">Main + 1 partner</span>
+      <span class="link-ring-note" id="link-ring-note">Kern 1 + 1 Partner</span>
     </div></div>
-    <div class="link-row"><span class="link-label">Link delay</span><label class="link-range"><input type="range" id="link-delay-slider" min="0" max="512" step="16" value="0" aria-label="Link cable delay in T-cycles"><span class="link-range-val" id="link-delay-value">0 T</span></label></div>
-    <div class="link-row link-row-wide"><span class="link-label">Cores</span><div class="link-core-list" id="link-core-list"></div></div>
+    <div class="link-row"><span class="link-label" data-i18n="link.delay">Link-Verzögerung</span><label class="link-range"><input type="range" id="link-delay-slider" min="0" max="512" step="16" value="0" aria-label="Link-Kabel-Verzögerung in T-Zyklen" data-i18n-aria-label="link.delayAria"><span class="link-range-val" id="link-delay-value">0 T</span></label></div>
+    <div class="link-row link-row-wide"><span class="link-label" data-i18n="link.cores">Kerne</span><div class="link-core-list" id="link-core-list"></div></div>
     <div class="link-speed-hint" id="link-speed-hint" hidden></div>
-    <div class="link-row"><span class="link-label">GB test ROMs</span><div class="link-btns">
-      <button type="button" class="btn btn-small" data-link-test="serial_link_master.gb" title="Load serial_link_master.gb on this console">Master</button>
-      <button type="button" class="btn btn-small" data-link-test="serial_link_slave.gb" title="Load serial_link_slave.gb on this console">Slave</button>
-      <button type="button" class="btn btn-small" data-link-test="audio_wave_test.gb" title="Load audio_wave_test.gb on this console">Wave audio</button>
+    <div class="link-row"><span class="link-label" data-i18n="link.romsGb">GB-Test-ROMs</span><div class="link-btns">
+      <button type="button" class="btn btn-small" data-link-test="serial_link_master.gb" title="serial_link_master.gb auf dieser Konsole laden">Master</button>
+      <button type="button" class="btn btn-small" data-link-test="serial_link_slave.gb" title="serial_link_slave.gb auf dieser Konsole laden">Slave</button>
+      <button type="button" class="btn btn-small" data-link-test="audio_wave_test.gb" title="audio_wave_test.gb auf dieser Konsole laden" data-i18n="link.waveAudio">Wave-Audio</button>
     </div></div>
-    <div class="link-row"><span class="link-label">Round 7 ROMs</span><div class="link-test-grid">
+    <div class="link-row"><span class="link-label" data-i18n="link.round7">Runde-7-ROMs</span><div class="link-test-grid">
       <button type="button" class="btn btn-small link-test-btn" data-link-test="mbc5_large_test.gb" title="Load mbc5_large_test.gb on this console">mbc5_large_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="double_speed_test.gb" title="Load double_speed_test.gb on this console">double_speed_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="ppu_timing_test.gb" title="Load ppu_timing_test.gb on this console">ppu_timing_test.gb</button>
@@ -296,14 +296,14 @@
       <button type="button" class="btn btn-small link-test-btn" data-link-test="lcd_glitch_test.gb" title="Load lcd_glitch_test.gb on this console">lcd_glitch_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="dma_bus_test.gb" title="Load dma_bus_test.gb on this console">dma_bus_test.gb</button>
     </div></div>
-    <div class="link-row link-row-wide"><span class="link-label">SMS/GG ROMs</span><div class="link-test-grid">
+    <div class="link-row link-row-wide"><span class="link-label" data-i18n="link.romsSms">SMS/GG-ROMs</span><div class="link-test-grid">
       <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-sms-vdp.sms" title="Load polycore-sms-vdp.sms on this console">polycore-sms-vdp.sms</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-sms-sound.sms" title="Load polycore-sms-sound.sms on this console">polycore-sms-sound.sms</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-gg-sound.gg" title="Load polycore-gg-sound.gg on this console">polycore-gg-sound.gg</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-sms-psg-ramp.sms" title="Load polycore-sms-psg-ramp.sms on this console">polycore-sms-psg-ramp.sms</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="polycore-mapper-test.sms" title="Load polycore-mapper-test.sms on this console">polycore-mapper-test.sms</button>
     </div></div>
-    <div class="link-row"><span class="link-label">Round 8–10 ROMs</span><div class="link-test-grid">
+    <div class="link-row"><span class="link-label" data-i18n="link.round8">Runde-8–10-ROMs</span><div class="link-test-grid">
       <button type="button" class="btn btn-small link-test-btn" data-link-test="sgb_test.gb" title="Load sgb_test.gb on this console">sgb_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="rumble_test.gb" title="Load rumble_test.gb on this console">rumble_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="ir_test.gb" title="Load ir_test.gb on this console">ir_test.gb</button>
@@ -317,45 +317,45 @@
       <button type="button" class="btn btn-small link-test-btn" data-link-test="camera_test.gb" title="Load camera_test.gb on this console">camera_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="mbc6_test.gb" title="Load mbc6_test.gb on this console">mbc6_test.gb</button>
     </div></div>
-    <div class="link-row"><span class="link-label">Round 14 ROMs</span><div class="link-test-grid">
+    <div class="link-row"><span class="link-label" data-i18n="link.round14">Runde-14-ROMs</span><div class="link-test-grid">
       <button type="button" class="btn btn-small link-test-btn" data-link-test="lyc_vblank_test.gb" title="Load lyc_vblank_test.gb (LY=LYC/VBlank timing) on this console">lyc_vblank_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="timer_corners_test.gb" title="Load timer_corners_test.gb (timer edge corners) on this console">timer_corners_test.gb</button>
     </div></div>
-    <div class="link-row"><span class="link-label">Round 13 ROMs</span><div class="link-test-grid">
+    <div class="link-row"><span class="link-label" data-i18n="link.round13">Runde-13-ROMs</span><div class="link-test-grid">
       <button type="button" class="btn btn-small link-test-btn" data-link-test="apu_amp_lfsr_test.gb" title="Load apu_amp_lfsr_test.gb (audible CH2/CH4 amplitude/LFSR test) on this console">apu_amp_lfsr_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="apu_quirks_test.gb" title="Load apu_quirks_test.gb on this console">apu_quirks_test.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="link_echo_cgb_master.gb" title="Load CGB double-speed echo master on this console">link_echo_cgb_master.gb</button>
       <button type="button" class="btn btn-small link-test-btn" data-link-test="link_echo_cgb_slave.gb" title="Load CGB double-speed echo slave on this console">link_echo_cgb_slave.gb</button>
     </div></div>
     <div class="link-partner">
-      <div class="link-row"><span class="link-label">Partner</span><span class="link-value" id="link-partner-name">No ROM loaded</span></div>
-      <div class="link-screen-wrap"><canvas id="link-screen" width="160" height="144" aria-label="Link partner screen"></canvas></div>
-      <div class="link-pad" id="link-pad" role="group" aria-label="Partner controls">
+      <div class="link-row"><span class="link-label" data-i18n="link.partner">Partner</span><span class="link-value" id="link-partner-name" data-i18n="link.noRomLoaded">Keine ROM geladen</span></div>
+      <div class="link-screen-wrap"><canvas id="link-screen" width="160" height="144" aria-label="Bildschirm des Link-Partners" data-i18n-aria-label="link.partnerScreenAria"></canvas></div>
+      <div class="link-pad" id="link-pad" role="group" aria-label="Steuerung des Partners" data-i18n-aria-label="link.partnerPadAria">
         <div class="link-pad-group">
-          <button type="button" class="link-pad-btn" data-link-btn="up" aria-label="Partner up" disabled>&#8593;</button>
-          <button type="button" class="link-pad-btn" data-link-btn="down" aria-label="Partner down" disabled>&#8595;</button>
-          <button type="button" class="link-pad-btn" data-link-btn="left" aria-label="Partner left" disabled>&#8592;</button>
-          <button type="button" class="link-pad-btn" data-link-btn="right" aria-label="Partner right" disabled>&#8594;</button>
+          <button type="button" class="link-pad-btn" data-link-btn="up" aria-label="Partner oben" data-i18n-aria-label="link.partnerUp" disabled>&#8593;</button>
+          <button type="button" class="link-pad-btn" data-link-btn="down" aria-label="Partner unten" data-i18n-aria-label="link.partnerDown" disabled>&#8595;</button>
+          <button type="button" class="link-pad-btn" data-link-btn="left" aria-label="Partner links" data-i18n-aria-label="link.partnerLeft" disabled>&#8592;</button>
+          <button type="button" class="link-pad-btn" data-link-btn="right" aria-label="Partner rechts" data-i18n-aria-label="link.partnerRight" disabled>&#8594;</button>
         </div>
         <div class="link-pad-group">
-          <button type="button" class="link-pad-btn" data-link-btn="b" aria-label="Partner B" disabled>B</button>
-          <button type="button" class="link-pad-btn" data-link-btn="a" aria-label="Partner A" disabled>A</button>
-          <button type="button" class="link-pad-btn" data-link-btn="select" aria-label="Partner Select" disabled>Select</button>
-          <button type="button" class="link-pad-btn" data-link-btn="start" aria-label="Partner Start" disabled>Start</button>
+          <button type="button" class="link-pad-btn" data-link-btn="b" aria-label="Partner B" data-i18n-aria-label="link.partnerB" disabled>B</button>
+          <button type="button" class="link-pad-btn" data-link-btn="a" aria-label="Partner A" data-i18n-aria-label="link.partnerA" disabled>A</button>
+          <button type="button" class="link-pad-btn" data-link-btn="select" aria-label="Partner Select" data-i18n-aria-label="link.partnerSelect" disabled>Select</button>
+          <button type="button" class="link-pad-btn" data-link-btn="start" aria-label="Partner Start" data-i18n-aria-label="link.partnerStart" disabled>Start</button>
         </div>
       </div>
       <div class="link-btns">
-        <button type="button" class="btn btn-small" id="link-same-btn" title="Start a second instance with the same ROM" disabled>Same ROM</button>
-        <button type="button" class="btn btn-small" id="link-load-btn">Load partner ROM…</button>
-        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_slave.gb" title="Load serial_link_slave.gb on the selected partner core">Slave ROM</button>
-        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_master.gb" title="Load serial_link_master.gb on the selected partner core">Master ROM</button>
-        <button type="button" class="btn btn-small" data-link-partner-test="link_echo_cgb_slave.gb" title="Load link_echo_cgb_slave.gb on the selected partner core">CGB Slave</button>
+        <button type="button" class="btn btn-small" id="link-same-btn" title="Zweite Instanz mit derselben ROM starten" data-i18n-title="link.sameRomTitle" disabled><span data-i18n="link.sameRom">Gleiche ROM</span></button>
+        <button type="button" class="btn btn-small" id="link-load-btn" data-i18n="link.loadPartnerRom">Partner-ROM laden…</button>
+        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_slave.gb" title="serial_link_slave.gb auf dem gewählten Partner-Kern laden" data-i18n="link.slaveRom">Slave-ROM</button>
+        <button type="button" class="btn btn-small" data-link-partner-test="serial_link_master.gb" title="serial_link_master.gb auf dem gewählten Partner-Kern laden" data-i18n="link.masterRom">Master-ROM</button>
+        <button type="button" class="btn btn-small" data-link-partner-test="link_echo_cgb_slave.gb" title="link_echo_cgb_slave.gb auf dem gewählten Partner-Kern laden" data-i18n="link.cgbSlave">CGB-Slave</button>
       </div>
     </div>
     <div class="link-foot">
-      <button type="button" class="btn btn-primary btn-small" id="link-toggle-btn" aria-pressed="false" disabled>Link starten</button>
-      <span class="link-stats" id="link-stats">No transfers</span>
-      <button type="button" class="btn btn-small" id="link-reset-stats" title="Reset link transfer statistics">Reset stats</button>
+      <button type="button" class="btn btn-primary btn-small" id="link-toggle-btn" aria-pressed="false" data-i18n="link.start" disabled>Link starten</button>
+      <span class="link-stats" id="link-stats" data-i18n="link.noTransfers">Keine Übertragungen</span>
+      <button type="button" class="btn btn-small" id="link-reset-stats" title="Link-Übertragungsstatistik zurücksetzen" data-i18n-title="link.resetStatsTitle"><span data-i18n="link.resetStats">Statistik zurücksetzen</span></button>
     </div>
     <div class="link-pair-stats" id="link-pair-stats"></div>
   </div>
@@ -368,35 +368,35 @@
     <div class="modal-card">
       <header class="modal-head">
         <div>
-          <h2 id="controls-title">Steuerung</h2>
-          <p class="modal-sub">Tasten und Gamepad-Tasten je Aktion zuordnen. Die Gamepad-Zuordnung wird für NES und Game Boy getrennt in diesem Browser gespeichert.</p>
+          <h2 id="controls-title" data-i18n="controls.title">Steuerung</h2>
+          <p class="modal-sub" data-i18n="controls.sub">Tasten und Gamepad-Tasten je Aktion zuordnen. Die Gamepad-Zuordnung wird für NES und Game Boy getrennt in diesem Browser gespeichert.</p>
         </div>
-        <button type="button" class="btn btn-icon" id="controls-close" aria-label="Steuerung schließen" title="Schließen"><span class="icon" data-icon="close"></span></button>
+        <button type="button" class="btn btn-icon" id="controls-close" aria-label="Steuerung schließen" title="Schließen" data-i18n-aria-label="controls.closeAria" data-i18n-title="common.close"><span class="icon" data-icon="close"></span></button>
       </header>
       <div class="controls-table-wrap">
         <table class="controls-table">
           <thead>
-            <tr><th scope="col">Aktion</th><th scope="col">Tastatur</th><th scope="col">Gamepad</th></tr>
+            <tr><th scope="col" data-i18n="controls.colAction">Aktion</th><th scope="col" data-i18n="controls.colKeyboard">Tastatur</th><th scope="col" data-i18n="controls.colGamepad">Gamepad</th></tr>
           </thead>
           <tbody id="controls-rows"></tbody>
         </table>
       </div>
-      <section class="controls-options" id="controls-options" aria-label="Konsolen-, Gamepad- und Leistungsoptionen">
+      <section class="controls-options" id="controls-options" aria-label="Konsolen-, Gamepad- und Leistungsoptionen" data-i18n-aria-label="controls.optionsAria">
         <div class="controls-options-group gamepad-group" aria-labelledby="gamepad-heading">
           <h3 id="gamepad-heading">Gamepad</h3>
           <p class="gamepad-status" id="gamepad-status" role="status" aria-live="polite">Kein Controller verbunden. Controller anschließen und eine Taste drücken.</p>
           <p class="gamepad-live-line" id="gamepad-list" hidden></p>
           <p class="gamepad-live-line gamepad-monitor" id="gamepad-monitor" role="status" aria-live="off" hidden></p>
           <div class="pad-system-row">
-            <span class="pad-system-label" id="pad-system-label">Gamepad-Zuordnung für</span>
+            <span class="pad-system-label" id="pad-system-label" data-i18n="controls.padFor">Gamepad-Zuordnung für</span>
             <div class="pad-system-buttons" role="group" aria-labelledby="pad-system-label">
-              <button type="button" class="pad-sys-btn" data-pad-system="nes" aria-pressed="true" title="Gamepad-Tasten für NES zuordnen">NES</button>
-              <button type="button" class="pad-sys-btn" data-pad-system="gb" aria-pressed="false" title="Gamepad-Tasten für Game Boy zuordnen">Game Boy</button>
+              <button type="button" class="pad-sys-btn" data-pad-system="nes" aria-pressed="true" title="Gamepad-Tasten für NES zuordnen" data-i18n-title="controls.padNesTitle">NES</button>
+              <button type="button" class="pad-sys-btn" data-pad-system="gb" aria-pressed="false" title="Gamepad-Tasten für Game Boy zuordnen" data-i18n-title="controls.padGbTitle">Game Boy</button>
             </div>
             <span class="pad-system-note" id="pad-system-note">Gilt für NES</span>
           </div>
-          <label class="opt-range pad-deadzone">Totzone für den linken Stick <input type="range" id="opt-pad-deadzone" min="0.1" max="0.8" step="0.05" value="0.45" aria-label="Totzone für den linken Stick"> <span id="opt-pad-deadzone-value">0,45</span></label>
-          <p class="controls-options-hint">Gamepad-Tasten in der Tabelle anklicken und die gewünschte Taste am Controller drücken. Esc bricht ab.</p>
+          <label class="opt-range pad-deadzone"><span data-i18n="controls.deadzone">Totzone für den linken Stick</span> <input type="range" id="opt-pad-deadzone" min="0.1" max="0.8" step="0.05" value="0.45" aria-label="Totzone für den linken Stick" data-i18n-aria-label="controls.deadzone"> <span id="opt-pad-deadzone-value">0,45</span></label>
+          <p class="controls-options-hint" data-i18n="controls.gamepadHint">Gamepad-Tasten in der Tabelle anklicken und die gewünschte Taste am Controller drücken. Esc bricht ab.</p>
         </div>
         <div class="controls-options-group" aria-labelledby="rumble-heading">
           <h3 id="rumble-heading" data-i18n="rumble.heading">Rumble</h3>
@@ -415,18 +415,18 @@
         <div class="controls-options-group">
           <h3>NES</h3>
           <div class="controls-options-grid">
-            <label class="opt-num">Rewind-Länge <input type="number" id="opt-rewind-seconds" min="1" max="30" step="1" value="5" aria-label="Rewind-Länge für NES in Sekunden"> s</label>
+            <label class="opt-num"><span data-i18n="controls.rewindLength">Rewind-Länge</span> <input type="number" id="opt-rewind-seconds" min="1" max="30" step="1" value="5" aria-label="Rewind-Länge für NES in Sekunden" data-i18n-aria-label="controls.rewindLengthAria"> <span data-i18n="controls.seconds">s</span></label>
           </div>
         </div>
         <div class="controls-options-group">
           <h3>SMS / Game Gear</h3>
           <div class="controls-options-grid">
-            <label class="opt-check"><input type="checkbox" id="opt-pal"> PAL (313 Zeilen)</label>
-            <label class="opt-check"><input type="checkbox" id="opt-sms1-quirks"> SMS1-Eigenheiten</label>
-            <label class="opt-check"><input type="checkbox" id="opt-gg-ghost"> GG-Ghosting</label>
-            <label class="opt-range">Stärke <input type="range" id="opt-gg-ghost-strength" min="0" max="100" step="1" value="25"> <span id="opt-gg-ghost-strength-value">0.25</span></label>
-            <label class="opt-check"><input type="checkbox" id="opt-3d-glasses"> 3D-Brille</label>
-            <label class="opt-check"><input type="checkbox" id="opt-lightgun"> Lightgun</label>
+            <label class="opt-check"><input type="checkbox" id="opt-pal"> <span data-i18n="controls.pal">PAL (313 Zeilen)</span></label>
+            <label class="opt-check"><input type="checkbox" id="opt-sms1-quirks"> <span data-i18n="controls.sms1Quirks">SMS1-Eigenheiten</span></label>
+            <label class="opt-check"><input type="checkbox" id="opt-gg-ghost"> <span data-i18n="controls.ggGhost">GG-Ghosting</span></label>
+            <label class="opt-range"><span data-i18n="controls.strength">Stärke</span> <input type="range" id="opt-gg-ghost-strength" min="0" max="100" step="1" value="25"> <span id="opt-gg-ghost-strength-value">0,25</span></label>
+            <label class="opt-check"><input type="checkbox" id="opt-3d-glasses"> <span data-i18n="controls.3dGlasses">3D-Brille</span></label>
+            <label class="opt-check"><input type="checkbox" id="opt-lightgun"> <span data-i18n="controls.lightgun">Lightgun</span></label>
             <label class="opt-num">X <input type="number" id="opt-lightgun-x" min="0" max="255" step="1" value="120"></label>
             <label class="opt-num">Y <input type="number" id="opt-lightgun-y" min="0" max="240" step="1" value="80"></label>
           </div>
@@ -440,19 +440,19 @@
         <div class="controls-options-group">
           <h3>Game Boy Color</h3>
           <div class="controls-options-grid">
-            <label class="opt-check"><input type="checkbox" id="opt-gb-color-correction"> GBC-Farbkorrektur (standardmäßig aus)</label>
+            <label class="opt-check"><input type="checkbox" id="opt-gb-color-correction"> <span data-i18n="controls.gbcColorCorrection">GBC-Farbkorrektur (standardmäßig aus)</span></label>
           </div>
         </div>
-        <p class="controls-options-hint">Änderungen wirken sofort auf die aktive Konsole; kein ROM-Neuladen.</p>
+        <p class="controls-options-hint" data-i18n="controls.applyHint">Änderungen wirken sofort auf die aktive Konsole; kein ROM-Neuladen.</p>
       </section>
       <div class="controls-capture-hint" id="capture-hint" hidden>
         <span data-capture-text></span>
-        <button type="button" class="btn btn-small" id="capture-cancel">Abbrechen</button>
+        <button type="button" class="btn btn-small" id="capture-cancel" data-i18n="common.cancel">Abbrechen</button>
       </div>
       <footer class="modal-foot">
-        <button type="button" class="btn btn-ghost" id="controls-reset-btn">Auf Standard zurücksetzen</button>
+        <button type="button" class="btn btn-ghost" id="controls-reset-btn" data-i18n="controls.reset">Auf Standard zurücksetzen</button>
         <span class="shortcuts-hint" data-i18n="controls.shortcuts">P Pause · Backspace Zurückspulen · . Schritt · F2 Reset · F10 Befehl · ` Debugger · M stumm · F5/F8 Speichern/Laden · ? Hilfe</span>
-        <button type="button" class="btn btn-primary" id="controls-done-btn">Fertig</button>
+        <button type="button" class="btn btn-primary" id="controls-done-btn" data-i18n="common.done">Fertig</button>
       </footer>
     </div>
   </dialog>
@@ -485,43 +485,43 @@
     <div class="modal-card recording-card">
       <header class="modal-head">
         <div>
-          <h2 id="recording-title">Eingabeaufnahme</h2>
-          <p class="modal-sub">NES-Tasten pro Frame aufnehmen, als JSON speichern und Frame-genau mit Prüfsummen abspielen.</p>
+          <h2 id="recording-title" data-i18n="recording.title">Eingabeaufnahme</h2>
+          <p class="modal-sub" data-i18n="recording.sub">NES-Tasten pro Frame aufnehmen, als JSON speichern und Frame-genau mit Prüfsummen abspielen.</p>
         </div>
-        <button type="button" class="btn btn-icon rec-close" id="recording-close" aria-label="Aufnahme schließen" title="Schließen"><span class="icon" data-icon="close"></span></button>
+        <button type="button" class="btn btn-icon rec-close" id="recording-close" aria-label="Aufnahme schließen" title="Schließen" data-i18n-aria-label="recording.closeAria" data-i18n-title="common.close"><span class="icon" data-icon="close"></span></button>
       </header>
       <div class="recording-body">
-        <section class="recording-section" aria-label="Aufnahme">
-          <h3>Aufnahme</h3>
+        <section class="recording-section" aria-label="Aufnahme" data-i18n-aria-label="recording.sectionRecord">
+          <h3 data-i18n="recording.sectionRecord">Aufnahme</h3>
           <div class="recording-actions">
             <button type="button" class="btn btn-primary rec-btn" id="recording-toggle-btn" aria-pressed="false"><span class="icon" data-icon="record"></span><span id="recording-toggle-label">Aufnahme starten</span></button>
-            <button type="button" class="btn rec-btn" id="recording-download-btn" disabled>Als JSON herunterladen</button>
-            <button type="button" class="btn rec-btn" id="recording-load-btn">Aufnahme laden…</button>
+            <button type="button" class="btn rec-btn" id="recording-download-btn" data-i18n="recording.download" disabled>Als JSON herunterladen</button>
+            <button type="button" class="btn rec-btn" id="recording-load-btn" data-i18n="recording.load">Aufnahme laden…</button>
           </div>
           <p class="recording-status" id="recording-status" role="status" aria-live="polite">Noch keine Aufnahme.</p>
           <p class="recording-meta" id="recording-meta"></p>
         </section>
-        <section class="recording-section" aria-label="Wiedergabe">
-          <h3>Wiedergabe</h3>
+        <section class="recording-section" aria-label="Wiedergabe" data-i18n-aria-label="recording.sectionPlay">
+          <h3 data-i18n="recording.sectionPlay">Wiedergabe</h3>
           <div class="recording-actions">
-            <button type="button" class="btn btn-primary rec-btn" id="recording-play-btn" disabled>Abspielen</button>
-            <button type="button" class="btn rec-btn" id="recording-stop-play-btn" disabled>Wiedergabe stoppen</button>
+            <button type="button" class="btn btn-primary rec-btn" id="recording-play-btn" data-i18n="recording.play" disabled>Abspielen</button>
+            <button type="button" class="btn rec-btn" id="recording-stop-play-btn" data-i18n="recording.stopPlay" disabled>Wiedergabe stoppen</button>
           </div>
           <p class="recording-result" id="recording-result" role="status" aria-live="polite" hidden></p>
           <p class="recording-result-detail" id="recording-result-detail" hidden></p>
           <p class="recording-error" id="recording-error" role="alert" hidden></p>
-          <p class="recording-hint">Die Wiedergabe startet das Spiel neu und vergleicht jeden aufgezeichneten Frame mit der Aufnahme. Bleibt der Lauf gleich, steht hier „Lauf identisch“; sonst erscheint der erste abweichende Frame.</p>
+          <p class="recording-hint" data-i18n="recording.hint">Die Wiedergabe startet das Spiel neu und vergleicht jeden aufgezeichneten Frame mit der Aufnahme. Bleibt der Lauf gleich, steht hier „Lauf identisch“; sonst erscheint der erste abweichende Frame.</p>
         </section>
-        <section class="recording-section recording-extra" aria-label="Zurückspulen">
+        <section class="recording-section recording-extra" aria-label="Zurückspulen" data-i18n-aria-label="recording.sectionRewind">
           <label class="rec-switch" for="opt-rewind-replay">
             <input type="checkbox" id="opt-rewind-replay">
-            <span><strong>Aufnahme mit abspielen beim Zurückspulen</strong><small>Nach dem Zurückspulen läuft der Lauf von selbst weiter und spielt die geladene Aufnahme ab, wenn eine vorhanden ist.</small></span>
+            <span><strong data-i18n="recording.rewindReplay">Aufnahme mit abspielen beim Zurückspulen</strong><small data-i18n="recording.rewindReplayHint">Nach dem Zurückspulen läuft der Lauf von selbst weiter und spielt die geladene Aufnahme ab, wenn eine vorhanden ist.</small></span>
           </label>
         </section>
       </div>
       <footer class="modal-foot">
-        <span class="shortcuts-hint">Aufnahmen bleiben auf diesem Gerät. Nur für den NES-Kern.</span>
-        <button type="button" class="btn btn-primary rec-btn" id="recording-done-btn">Fertig</button>
+        <span class="shortcuts-hint" data-i18n="recording.footHint">Aufnahmen bleiben auf diesem Gerät. Nur für den NES-Kern.</span>
+        <button type="button" class="btn btn-primary rec-btn" id="recording-done-btn" data-i18n="common.done">Fertig</button>
       </footer>
     </div>
   </dialog>

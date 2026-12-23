@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { readFileSync } from 'node:fs';
 import {
   DEFAULT_LANGUAGE,
   LANGUAGES,
+  STRINGS,
+  formatNumber,
   formatSlotDate,
   normalizeLanguage,
   shortcutHelpRows,
@@ -87,4 +90,58 @@ test('shortcut help rows list save, load, rewind and pause in both languages', (
   assert.equal(en[2].detail, 'hold');
   assert.equal(en[3].action, 'Pause / resume');
   assert.equal(shortcutHelpRows().length, 4); // default German
+});
+
+test('every German string has an English counterpart with the same placeholders', () => {
+  const deKeys = Object.keys(STRINGS.de).sort();
+  const enKeys = Object.keys(STRINGS.en).sort();
+  assert.deepEqual(enKeys, deKeys);
+  assert.ok(deKeys.length > 250);
+  for (const key of deKeys) {
+    assert.equal(typeof STRINGS.de[key], 'string', `DE ${key}`);
+    assert.equal(typeof STRINGS.en[key], 'string', `EN ${key}`);
+    assert.ok(STRINGS.de[key].length > 0, `DE ${key} empty`);
+    assert.ok(STRINGS.en[key].length > 0, `EN ${key} empty`);
+    const deVars = [...STRINGS.de[key].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    const enVars = [...STRINGS.en[key].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    assert.deepEqual(enVars, deVars, `placeholders of ${key}`);
+  }
+  // Spot checks for the areas moved over in round 20.
+  assert.equal(t('de', 'controls.title'), 'Steuerung');
+  assert.equal(t('en', 'controls.title'), 'Controls');
+  assert.equal(t('de', 'recording.title'), 'Eingabeaufnahme');
+  assert.equal(t('en', 'recording.title'), 'Input recording');
+  assert.equal(t('de', 'link.title'), 'Link-Kabel');
+  assert.equal(t('en', 'link.title'), 'Link cable');
+  assert.equal(t('de', 'save.unsupported'), 'Dieser Kern unterstützt noch keine Spielstände.');
+  assert.equal(t('en', 'save.unsupported'), 'This core does not support save states yet.');
+  assert.equal(t('de', 'recording.error.nesOnly'), 'Eingabeaufnahme gibt es nur für den NES-Kern.');
+  assert.equal(t('en', 'recording.error.nesOnly'), 'Input recording is only available for the NES core.');
+});
+
+test('formatNumber uses a decimal comma for German and a point for English', () => {
+  assert.equal(formatNumber(0.45, 2, 'de'), '0,45');
+  assert.equal(formatNumber(0.45, 2, 'en'), '0.45');
+  assert.equal(formatNumber(12, 1, 'de'), '12,0');
+  assert.equal(formatNumber(12, 1, 'en'), '12.0');
+  assert.equal(formatNumber('nope', 2, 'en'), '0.00');
+  assert.equal(formatNumber(0.25), '0,25'); // default German
+});
+
+test('index.html marks the round 20 UI (dialogs, link cable, toasts) for the language switch', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const attrs = [...html.matchAll(/data-i18n(?:-title|-aria-label|-label)?="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(attrs.length > 100);
+  for (const key of attrs) assert.ok(STRINGS.de[key], `missing DE catalogue key ${key}`);
+  for (const id of [
+    'controls-dialog', 'recording-dialog', 'link-panel', 'shelf-popover', 'help-dialog',
+    'perf-overlay', 'opt-gb-sgb', 'opt-pad-deadzone', 'link-ring-size', 'recording-status',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `${id} present`);
+  }
+  // The link test ROM buttons get localized titles from the app loop.
+  assert.ok((html.match(/data-link-test="[^"]+\.(gb|sms|gg)"/g) || []).length >= 20);
+  assert.ok((html.match(/data-link-partner-test="[^"]+\.gb"/g) || []).length >= 3);
+  assert.ok(html.includes('class="perf-row perf-row-fps"'));
+  assert.ok(html.includes('class="perf-row perf-row-rewind"'));
 });

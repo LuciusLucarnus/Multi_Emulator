@@ -91,7 +91,7 @@ audio incl. PCM12/PCM34 and Audio output rows, system/ROM-info plus save-state
 version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
 NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows).
-Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Round 19 adds the rumble helpers (`haptics.js`: `RumbleController`, `supportsGamepadRumble`, `isMobileVibrator`, `RUMBLE_TIMING`) wired to the GB core's `_gb_rumble_events`/`_gb_rumble_active` via `GbAdapter.getRumbleInfo()`, the language catalogue (`i18n.js`: `t`, `formatSlotDate`, `shortcutHelpRows`, `normalizeLanguage`), the bench-style `percentile()`/P95 frame time and over-budget hint in `perf.js`, `InputManager.rawGamepads()`, and the `language`/`rumbleEnabled` settings. Browser behaviour (canvas, input, debugger, system switching) is checked with a
+Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Round 19 adds the rumble helpers (`haptics.js`: `RumbleController`, `supportsGamepadRumble`, `isMobileVibrator`, `RUMBLE_TIMING`) wired to the GB core's `_gb_rumble_events`/`_gb_rumble_active` via `GbAdapter.getRumbleInfo()`, the language catalogue (`i18n.js`: `t`, `formatSlotDate`, `shortcutHelpRows`, `normalizeLanguage`), the bench-style `percentile()`/P95 frame time and over-budget hint in `perf.js`, `InputManager.rawGamepads()`, and the `language`/`rumbleEnabled` settings. Round 20 moves the remaining UI onto the DE/EN switch (`i18n.js` catalogue with `formatNumber`, `lang` parameters on `recording.js`/`gamepad.js`/`rom-info.js`/`rewind.js`, `data-i18n*` attributes in `index.html`), parks the compact HUD on short landscape screens in the free strip right of the canvas and above A/B, and makes the GB adapter test's `state blob untouched` check deterministic by freezing `Date.now` (the GB core's RTC serializes the host clock into the save-state blob). Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
@@ -496,9 +496,9 @@ frontend/
     mock-font.js        5x7 pixel font
     demo-rom.js         two-pass assembler + built-in demo ROM
     input.js            button bits, key/pad maps, remapping, InputManager
-    gamepad.js          German gamepad status/list/monitor texts, per-system pad maps
+    gamepad.js          German/English gamepad status/list/monitor texts, per-system pad maps
     haptics.js          RumbleController: GB rumble events -> gamepad vibration / phone vibration
-    i18n.js             German/English texts, slot date format, shortcut help rows
+    i18n.js             German/English catalogue (DE default), formatNumber, slot date format, shortcut help rows
     perf.js             FPS/frame-time/P95/rewind texts, budget hint, percentile, rewind memory estimate
     display.js          aspect ratio + pixel-crisp canvas sizing helpers
     save-states.js      localStorage save slots
@@ -535,6 +535,61 @@ debugger/
 
 ## Verified
 
+- Round 20: `npm test --prefix frontend`: 307 tests, all passing (Node 24, no
+  packages; 7 new: `i18n.test.mjs` +3 for DE/EN key parity/placeholders,
+  `formatNumber` and the `data-i18n*` wiring in `index.html`,
+  `recording.test.mjs` +1 for English recording/replay/save-state errors,
+  `gamepad.test.mjs` +1 for English labels/status/monitor,
+  `rom-info.test.mjs` +1 for German/English NES/GB/SMS summaries,
+  `rewind.test.mjs` +1 for German title and decimal comma). Root `npm test`:
+  978 tests, all passing (includes the merged NES/GB rounds; `systems/nes/`
+  and `systems/gb/` were not changed in this round, only read and bound).
+  Browser checks with headless Chromium (desktop 1280×800, landscape 844×390
+  and 568×320; screenshots `out/round20-*.png`):
+  - **Deterministic GB adapter test**: the `state blob untouched` flake came
+    from the GB core's `Rtc::serialize()` reading the real host clock
+    (`std::time` -> Emscripten `emscripten_date_now` -> `Date.now()`), so two
+    captures straddling a second boundary differed. `frontend/tests/gb-adapter.test.mjs`
+    now pins `Date.now = () => 1_700_000_000_000` for the test process and
+    restores it in `test.after`; the test still compares the full blob
+    byte-for-byte. `node --test frontend/tests/gb-adapter.test.mjs`: 70/70,
+    full frontend and root runs stayed green repeatedly.
+  - **Rest of the UI on DE/EN**: topbar, transport, stage/drop/touch,
+    play toolbar, link cable panel, controls dialog, recording dialog,
+    gamepad status, rewind texts, toasts and error messages (file/ROM, link,
+    save states, recording/replay, gamepad, performance) switch live between
+    German and English; the choice persists in settings. Checked in the
+    browser: German dialogs read `Steuerung`, `Aufnahme`, `Wiedergabe`,
+    `Link-Kabel`, `Gilt für NES`, `Totzone für den linken Stick 0,45`;
+    English reads `Controls`, `Input recording`, `Playback`, `Link cable`,
+    `Applies to NES`, `Left stick deadzone 0.45`; English link test buttons
+    show `Load serial_link_master.gb on this console`; a rejected slot shows
+    `State rejected` / `Slot 1: The core rejected the state.` in English and
+    `Zustand abgelehnt` / `Slot 1: Der Kern hat den Zustand abgelehnt.` in
+    German (raw core message preserved); English recording status shows
+    `Recording ready · 32 frames · 0.53 s` / `Recorded from frame 2391 ·
+    frames 2391–2422`, and the canvas aria-label switches to `Nintendo
+    Entertainment System screen, 256 by 240 pixels`. A scan of main page,
+    help, controls, recording, recording dialog, shelf and link panel in EN
+    found no German UI text left; the developer debugger panel keeps its
+    technical English labels (`Debugger`, `Step instr`, `Nametable`, ...).
+  - **Compact HUD on 568×320**: the HUD moved to the top-right free strip
+    (`x 436.5–562`, `y 62–110.1`, 125.5×48.1 px), with the title and long
+    labels hidden and short row prefixes (`FPS`, `Frame`, `P95`, `Rewind`) at
+    8.5 px. It no longer covers the canvas (`x 190–378`, `y 66.5–220.5`) or
+    the touch A/B buttons (start at `y 113`); at 844×390 it sits at
+    `x 711.8–838`, `y 62–110.1`, canvas right edge 557.5, A/B start at
+    `y 158.5`. In play view it is shifted below the toolbar (+50 px). The
+    over-budget hint is hidden in the compact HUD; the warn colour and border
+    remain (`out/round20-mobile-568x320-leistung.png`,
+    `out/round20-mobile-568x320-leistung-en.png`,
+    `out/round20-mobile-844x390-leistung.png`,
+    `out/round20-desktop-topbar-en.png`,
+    `out/round20-desktop-steuerung-de.png`,
+    `out/round20-desktop-link-de.png`,
+    `out/round20-desktop-aufnahme-en.png`). Honest limits: the debugger panel
+    stays English by design; the compact HUD shows technical prefixes in both
+    languages; headless Chromium only, no physical phone/controller.
 - Round 19: `npm test --prefix frontend`: 300 tests, all passing (Node 24, no
   packages; 14 new: `haptics.test.mjs` 6, `i18n.test.mjs` 4,
   `perf.test.mjs` +2 for `percentile()` and P95/over-budget texts,

@@ -39,6 +39,7 @@ import { RumbleController } from './haptics.js';
 import {
   normalizeLanguage,
   t,
+  formatNumber,
   formatSlotDate,
   shortcutHelpRows,
 } from './i18n.js';
@@ -379,22 +380,43 @@ class App {
     this.linkCtx = this.els.linkScreen ? this.els.linkScreen.getContext('2d', { alpha: false }) : null;
   }
 
+  _lang() {
+    return normalizeLanguage(this.settings && this.settings.language);
+  }
+
+  _t(key, vars = null) {
+    return t(this._lang(), key, vars);
+  }
+
   _populateSystems() {
     const select = this.els.systemSelect;
+    this._renderSystemOptions();
+    if (select) {
+      select.value = this.settings.system;
+      select.addEventListener('change', () => this._onSystemChange(select.value));
+    }
+  }
+
+  /** Fill the system picker in the active language (keeps the current selection). */
+  _renderSystemOptions() {
+    const select = this.els && this.els.systemSelect;
+    if (!select) return;
+    const lang = this._lang();
     let html = '';
     for (const phase of PHASES) {
       const items = SYSTEMS.filter((s) => s.phase === phase.id);
       if (!items.length) continue;
-      html += `<optgroup label="${escapeHtml(phase.label)}">`;
+      const phaseKey = `phase.${phase.id}`;
+      const phaseText = t(lang, phaseKey);
+      html += `<optgroup label="${escapeHtml(phaseText === phaseKey ? phase.label : phaseText)}">`;
       for (const s of items) {
-        const kind = coreIdForSystem(s.id) === 'mock' ? 'demo core' : 'real core';
-        html += `<option value="${s.id}">${escapeHtml(s.shortName)} · ${kind} — ${escapeHtml(s.name)}</option>`;
+        const kind = t(lang, coreIdForSystem(s.id) === 'mock' ? 'system.kindDemo' : 'system.kindReal');
+        html += `<option value="${s.id}">${escapeHtml(s.shortName)} · ${escapeHtml(kind)} — ${escapeHtml(s.name)}</option>`;
       }
       html += '</optgroup>';
     }
     select.innerHTML = html;
-    select.value = this.settings.system;
-    select.addEventListener('change', () => this._onSystemChange(select.value));
+    select.value = this._activeSystemId();
   }
 
   _activeSystemId() {
@@ -506,7 +528,7 @@ class App {
       btn.setAttribute('aria-pressed', String(active));
       btn.classList.toggle('is-active', active);
     }
-    if (e.padSystemNote) e.padSystemNote.textContent = `Gilt für ${PAD_SYSTEM_LABELS[key] || key}`;
+    if (e.padSystemNote) e.padSystemNote.textContent = this._t('controls.padNote', { system: PAD_SYSTEM_LABELS[key] || key });
   }
 
   _initResize() {
@@ -615,18 +637,18 @@ class App {
     const { linkBtn, linkPanel, linkToggleBtn, linkLoadBtn, linkSameBtn, linkFileInput, linkPad } = this.els;
     if (!linkBtn || !linkPanel) return;
     linkBtn.disabled = true;
-    linkBtn.title = 'Link cable: couple two GB/GBC or SMS/GG cores over the serial port';
+    linkBtn.title = this._t('link.btnTitleConnected');
     linkBtn.addEventListener('click', () => this._toggleLinkPanel());
     linkToggleBtn.addEventListener('click', () => {
       if (this.link.connected) {
         this.link.disconnect();
-        this._toast('Link cable disconnected', 'info');
+        this._toast(this._t('link.toastDisconnected'), 'info');
       } else if (this.link.connect()) {
         this._applyOptionsToCores();
         this._drawPartnerScreen();
-        this._toast('Link cable connected', 'ok');
+        this._toast(this._t('link.toastConnected'), 'ok');
       } else {
-        this._toast('Load a partner ROM and a GB/GBC or SMS/GG game first.', 'warn');
+        this._toast(this._t('link.toastNeedPartner'), 'warn');
       }
     });
     if (linkSameBtn) linkSameBtn.addEventListener('click', () => this._startSameRomPartner());
@@ -653,7 +675,7 @@ class App {
       this.els.linkResetStatsBtn.addEventListener('click', () => {
         this.link.resetStats();
         this._syncLinkUi();
-        this._toast('Link statistics reset', 'info', 1800);
+        this._toast(this._t('link.toastStatsReset'), 'info', 1800);
       });
     }
     linkLoadBtn.addEventListener('click', () => linkFileInput.click());
@@ -662,14 +684,14 @@ class App {
       linkFileInput.value = '';
       if (!file) return;
       if (file.size === 0 || file.size > MAX_FILE_BYTES) {
-        this._toast(file.size === 0 ? 'That file is empty.' : 'That file is too large. The limit is 64 MB.', 'error');
+        this._toast(this._t(file.size === 0 ? 'file.empty' : 'file.tooLarge'), 'error');
         return;
       }
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         await this._loadLinkPartnerBytes(bytes, file.name);
       } catch (error) {
-        this._toast(`Could not read that file: ${error.message}`, 'error');
+        this._toast(this._t('file.readErrorDetail', { message: error.message }), 'error');
       }
     });
     linkPanel.addEventListener('click', (event) => {
@@ -690,7 +712,10 @@ class App {
           this._linkImageData = null;
           this._syncLinkUi();
           this._drawPartnerScreen();
-          this._toast(`Link core ${slot + 2} removed${before && before.name ? ` (${before.name})` : ''}`, 'info', 1800);
+          this._toast(this._t('link.toastCoreRemoved', {
+            n: slot + 2,
+            name: before && before.name ? ` (${before.name})` : '',
+          }), 'info', 1800);
         }
         return;
       }
@@ -843,7 +868,7 @@ class App {
       this._hideCaptureHint();
       this._syncPerfOverlayUi();
       this._renderControls();
-      this._toast('Steuerung auf Standard zurückgesetzt', 'ok');
+      this._toast(this._t('controls.resetToast'), 'ok');
     });
     this.els.captureCancel.addEventListener('click', () => this.input.cancelCapture());
     if (this.els.padSystemButtons) {
@@ -993,13 +1018,31 @@ class App {
     this._applyLanguage();
   }
 
-  /** Apply the stored language to static labels, shelf, help, rumble and perf UI. */
+  /** Apply the stored language to every visible UI area (static labels, dialogs, errors). */
   _applyLanguage() {
-    const lang = normalizeLanguage(this.settings && this.settings.language);
+    const lang = this._lang();
     if (typeof document !== 'undefined' && document.documentElement) document.documentElement.lang = lang;
     for (const node of document.querySelectorAll('[data-i18n]')) {
       const key = node.getAttribute('data-i18n');
       if (key) node.textContent = t(lang, key);
+    }
+    for (const node of document.querySelectorAll('[data-i18n-title]')) {
+      const key = node.getAttribute('data-i18n-title');
+      if (key) node.title = t(lang, key);
+    }
+    for (const node of document.querySelectorAll('[data-i18n-aria-label]')) {
+      const key = node.getAttribute('data-i18n-aria-label');
+      if (key) node.setAttribute('aria-label', t(lang, key));
+    }
+    for (const node of document.querySelectorAll('[data-i18n-label]')) {
+      const key = node.getAttribute('data-i18n-label');
+      if (key) node.setAttribute('label', t(lang, key));
+    }
+    for (const btn of document.querySelectorAll('[data-link-test]')) {
+      btn.title = t(lang, 'link.testTitle', { rom: btn.dataset.linkTest });
+    }
+    for (const btn of document.querySelectorAll('[data-link-partner-test]')) {
+      btn.title = t(lang, 'link.partnerTestTitle', { rom: btn.dataset.linkPartnerTest });
     }
     const e = this.els;
     if (e && e.langSwitch) {
@@ -1016,9 +1059,33 @@ class App {
       e.helpBtn.title = t(lang, 'help.triggerTitle');
       e.helpBtn.setAttribute('aria-label', t(lang, 'help.triggerAria'));
     }
+    this._renderSystemOptions();
+    const sys = this.state.system || (this.settings.system ? findSystem(this.settings.system) : null);
+    if (e && e.systemSelect && sys) e.systemSelect.value = sys.id;
     this._renderHelp();
-    this._renderShelf();
-    this._updatePerfUi();
+    if (this.state.core) {
+      this._syncSystemUi();
+      this._renderCanvas();
+      this._updateStatus();
+    } else {
+      this._renderShelf();
+      this._updateStatus();
+    }
+    this._renderControls();
+    this._syncPadSystemUi();
+    this._applyVolumeUi();
+    this._updateAudioMeter();
+    this._updateRewindUi();
+    this._syncPerfOverlayUi();
+    this._updateRecordingUi();
+    this._updateGamepadUi();
+    this._syncPlayView();
+    this._refreshRunStateLabels();
+    if (this.link) {
+      this._syncLinkUi();
+      if (e && e.linkPanel && !e.linkPanel.hidden) this._drawPartnerScreen();
+    }
+    if (this.panel) this.panel.refresh();
   }
 
   _initHelpDialog() {
@@ -1083,9 +1150,10 @@ class App {
     this.els.volumeSlider.value = String(pct);
     this.els.volumeSlider.style.setProperty('--vol', `${pct}%`);
     this.els.volumeValue.textContent = `${pct}%`;
+    const lang = this._lang();
     this.els.muteBtn.setAttribute('aria-pressed', String(this.audio.muted));
-    this.els.muteBtn.setAttribute('aria-label', this.audio.muted ? 'Unmute' : 'Mute');
-    this.els.muteBtn.title = this.audio.muted ? 'Unmute (M)' : 'Mute (M)';
+    this.els.muteBtn.setAttribute('aria-label', t(lang, this.audio.muted ? 'transport.unmuteAria' : 'transport.muteAria'));
+    this.els.muteBtn.title = t(lang, this.audio.muted ? 'transport.unmuteTitle' : 'transport.muteTitle');
     this.els.muteIcon.innerHTML = this.audio.muted ? ICONS.mute : ICONS.volume;
     document.body.classList.toggle('is-muted', this.audio.muted);
   }
@@ -1228,7 +1296,7 @@ class App {
         const ok = await this._loadRomBytes(bytes, demo.name, {
           source: 'demo',
           targetSystem: system,
-          toastMessage: toast ? (label, actual) => `Loaded PolyCore demo on ${actual.shortName} · ${label}` : null,
+          toastMessage: toast ? (label, actual) => this._t('rom.demoLoaded', { system: actual.shortName, label }) : null,
         });
         if (ok) return true;
         // Demo ROM unavailable or rejected: fall back to the Mock-8 demo.
@@ -1238,7 +1306,7 @@ class App {
       source: 'demo',
       targetSystem: system,
       coreId: 'mock',
-      toastMessage: toast ? (label, actual) => `Loaded PolyCore demo on ${actual.shortName} · ${label}` : null,
+      toastMessage: toast ? (label, actual) => this._t('rom.demoLoaded', { system: actual.shortName, label }) : null,
     });
   }
 
@@ -1268,7 +1336,7 @@ class App {
         this.state.failedRomName = name;
         this._renderRomInfo(romInfo, name);
       }
-      this._toast(`Could not start ${target.shortName}: ${error.message}`, 'error');
+      this._toast(this._t('rom.startError', { system: target.shortName, message: error.message }), 'error');
       return false;
     }
     if (token !== this._loadSeq) return false;
@@ -1301,11 +1369,11 @@ class App {
     return snap.model === id ? system : findSystem(snap.model) || system;
   }
 
-  /** Human-readable core label: real core vs. Mock-8 demo core. */
+  /** Localized core label: real core vs. Mock-8 demo core. */
   _coreLabel(core = this.state.core) {
     const info = (core && core.coreInfo) || {};
-    if (info.mock) return 'Mock-8 demo core';
-    return `real ${info.name || 'Core'} core`;
+    if (info.mock) return this._t('core.mock');
+    return this._t('core.real', { name: info.name || 'Core' });
   }
 
   _adoptCore(core, system, romName, romBytes, source) {
@@ -1339,12 +1407,12 @@ class App {
     this.canvas.height = size.height;
     this.imageData = new ImageData(fb, size.width, size.height);
     this.ctx.imageSmoothingEnabled = false;
-    this.canvas.setAttribute('aria-label', `${system.name} screen, ${size.width} by ${size.height} pixels`);
+    this.canvas.setAttribute('aria-label', this._t('stage.canvasAria', { system: system.name, width: size.width, height: size.height }));
 
     this.panel.resetView({ keepBreakpoints: false });
     if (typeof core.setBreakpoints === 'function') core.setBreakpoints([]);
     this._applyCoreOptionsLive(core);
-    if (this.link) this.link.setMain(core, { name: romName, label: `${system.shortName} \u00b7 ${this._coreLabel(core)}` });
+    if (this.link) this.link.setMain(core, { name: romName, label: system.shortName });
     if (this.link) this.link.resetStats();
 
     if (this.settings.system !== system.id) this._setSetting({ system: system.id });
@@ -1401,7 +1469,7 @@ class App {
   _renderRomInfo(info, name = '') {
     const el = this.els.romInfo;
     if (!el) return;
-    const text = formatRomInfo(info);
+    const text = formatRomInfo(info, this._lang());
     el.textContent = text;
     el.hidden = false;
     el.dataset.supported = info.supported ? 'true' : 'false';
@@ -1418,7 +1486,7 @@ class App {
       const ok = await this._loadRomBytes(this.state.romBytes, this.state.romName, {
         source: 'file',
         targetSystem: sys,
-        toastMessage: (label, actual) => `${actual.shortName} · ${this.state.romName} reloaded · ${label}`,
+        toastMessage: (label, actual) => this._t('rom.reloaded', { system: actual.shortName, name: this.state.romName, label }),
       });
       if (!ok) this._revertSystemSelection();
     } else {
@@ -1436,18 +1504,18 @@ class App {
   async _handleFile(file) {
     if (!file) return;
     if (file.size === 0) {
-      this._toast('That file is empty.', 'error');
+      this._toast(this._t('file.empty'), 'error');
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
-      this._toast('That file is too large. The limit is 64 MB.', 'error');
+      this._toast(this._t('file.tooLarge'), 'error');
       return;
     }
     let bytes;
     try {
       bytes = new Uint8Array(await file.arrayBuffer());
     } catch {
-      this._toast('Could not read that file.', 'error');
+      this._toast(this._t('file.readError'), 'error');
       return;
     }
     const detectedId = detectSystemByFilename(file.name);
@@ -1458,8 +1526,8 @@ class App {
       source: 'file',
       targetSystem: target,
       toastMessage: (label, actual) => previousId !== null && actual.id !== previousId
-        ? `Loaded ${file.name} · switched to ${actual.shortName} · ${label}`
-        : `Loaded ${file.name} · ${label}`,
+        ? this._t('rom.loadedSwitched', { name: file.name, system: actual.shortName, label })
+        : this._t('rom.loaded', { name: file.name, label }),
     });
   }
 
@@ -1484,22 +1552,9 @@ class App {
       this._frameTimes = [];
       this.state.frameP95Ms = null;
     }
-    const running = status === 'running';
     const halted = status === 'halted';
     this.els.statusbar.dataset.state = status;
-    const text = status === 'running' ? 'Running'
-      : status === 'rewinding' ? 'Rewind'
-      : status === 'paused' ? 'Paused'
-      : status === 'breakpoint' ? (detail ? `Break · 0x${detail}` : 'Breakpoint')
-      : detail === 'brk' ? 'BRK' : 'Halted';
-    this.els.statusText.textContent = text;
-    this.els.playIcon.innerHTML = running ? ICONS.pause : ICONS.play;
-    if (this.els.playPauseBtn) {
-      this.els.playPauseBtn.textContent = running ? 'Pause' : 'Resume';
-      this.els.playPauseBtn.disabled = halted;
-    }
-    this.els.playBtn.setAttribute('aria-label', running ? 'Pause' : 'Resume');
-    this.els.playBtn.title = running ? 'Pause (P)' : halted ? 'CPU is halted — reset to run' : 'Resume (P)';
+    this._refreshRunStateLabels();
     this.els.playBtn.disabled = halted;
     this.els.stepFrameBtn.disabled = halted;
     document.body.classList.toggle('is-rewinding', status === 'rewinding');
@@ -1508,6 +1563,37 @@ class App {
     this._updateStatus();
     this._updateRecordingUi();
     this._updatePerfUi?.();
+  }
+
+  /** Localized status text, play/pause labels and tooltips for the current run state. */
+  _refreshRunStateLabels() {
+    const e = this.els;
+    if (!e || !e.statusText) return;
+    const status = this.state.status || 'paused';
+    const detail = this.state.statusDetail || '';
+    const lang = this._lang();
+    const running = status === 'running';
+    const halted = status === 'halted';
+    let text;
+    if (status === 'running') text = t(lang, 'status.running');
+    else if (status === 'rewinding') text = t(lang, 'status.rewinding');
+    else if (status === 'paused') text = t(lang, 'status.paused');
+    else if (status === 'breakpoint') text = detail ? t(lang, 'status.break', { detail }) : t(lang, 'status.breakpoint');
+    else if (detail === 'brk') text = t(lang, 'status.brk');
+    else text = t(lang, 'status.halted');
+    e.statusText.textContent = text;
+    if (e.playIcon) e.playIcon.innerHTML = running ? ICONS.pause : ICONS.play;
+    const pauseLabel = t(lang, running ? 'transport.pause' : 'transport.resume');
+    if (e.playPauseBtn) {
+      e.playPauseBtn.textContent = pauseLabel;
+      e.playPauseBtn.disabled = halted;
+    }
+    if (e.playBtn) {
+      e.playBtn.setAttribute('aria-label', pauseLabel);
+      e.playBtn.title = running
+        ? t(lang, 'transport.pauseTitle')
+        : halted ? t(lang, 'transport.haltedHint') : t(lang, 'transport.resumeTitle');
+    }
   }
 
   _updateStatus() {
@@ -1519,13 +1605,13 @@ class App {
     this.els.statusSystem.textContent = `${sys.shortName} · ${s.width}×${s.height} · PAR ${parLabel(s)}`;
     const d = this.state.displaySize;
     if (d) {
-      this.els.statusScale.textContent = `${formatScale(d)} scale`;
-      this.els.statusScale.title = `${d.width} × ${d.height} CSS pixels (framebuffer ${size.width} × ${size.height})`;
+      this.els.statusScale.textContent = this._t('status.scale', { value: formatScale(d) });
+      this.els.statusScale.title = this._t('status.scaleTitle', { width: d.width, height: d.height, fw: size.width, fh: size.height });
     }
     const running = this.state.status === 'running';
     const fps = running ? (this.state.fps > 0 ? this.state.fps : core.fps || 60) : 0;
-    this.els.statusFps.textContent = `${fps.toFixed(1)} fps`;
-    this.els.statusFps.title = 'Measured frames per second';
+    this.els.statusFps.textContent = `${formatNumber(fps, 1, this._lang())} fps`;
+    this.els.statusFps.title = this._t('status.fpsTitle');
     this.els.statusCore.textContent = this._coreLabel(core);
     this._updateRewindUi();
   }
@@ -1534,7 +1620,7 @@ class App {
     const { status } = this.state;
     if (!this.state.core) return;
     if (status === 'halted') {
-      this._toast('CPU is halted. Press Reset to run again.', 'warn');
+      this._toast(this._t('status.haltedToast'), 'warn');
       return;
     }
     if (status === 'rewinding') {
@@ -1586,9 +1672,14 @@ class App {
     if (this.els.audioMeterPeakValue) this.els.audioMeterPeakValue.textContent = `${peak}%`;
     if (this.els.audioMeterRmsValue) this.els.audioMeterRmsValue.textContent = `${rms}%`;
     meter.setAttribute('aria-valuenow', String(peak));
-    meter.setAttribute('aria-valuetext', `Peak ${peak} percent, RMS ${rms} percent`);
+    meter.setAttribute('aria-valuetext', this._t('transport.audioMeterAriaValue', { peak, rms }));
     const latencyMs = Math.round(this.audio.outputLatency * 1000);
-    meter.title = `Core audio level (before volume): Peak ${peak}% · RMS ${rms}% · WebAudio latency ${latencyMs} ms${this.audio.ctx ? '' : ' · click or press a key to unlock audio'}`;
+    meter.title = this._t('transport.audioMeterTitle', {
+      peak,
+      rms,
+      latency: latencyMs,
+      unlock: this.audio.ctx ? '' : this._t('transport.audioUnlock'),
+    });
   }
 
   _stepFrame() {
@@ -1596,7 +1687,7 @@ class App {
     if (!core) return;
     if (this.state.status === 'rewinding') this._stopAllRewind();
     if (this.state.status === 'halted') {
-      this._toast('CPU is halted. Press Reset to run again.', 'warn');
+      this._toast(this._t('status.haltedToast'), 'warn');
       return;
     }
     this._setRunState('paused');
@@ -1621,7 +1712,7 @@ class App {
     if (!core) return;
     if (this.state.status === 'rewinding') this._stopAllRewind();
     if (typeof core.stepInstruction !== 'function') {
-      this._toast('This core does not support instruction stepping.', 'warn');
+      this._toast(this._t('status.stepUnsupported'), 'warn');
       return;
     }
     if (this.state.status === 'halted') return;
@@ -1674,7 +1765,7 @@ class App {
   _onBreakpoint(address) {
     const detail = hex(address, 4);
     this._setRunState('breakpoint', detail);
-    this._toast(`Breakpoint hit at 0x${detail}`, 'info');
+    this._toast(this._t('status.breakpointToast', { detail }), 'info');
     this._refreshDebugger();
   }
 
@@ -1699,7 +1790,9 @@ class App {
     if (!this.state.core) return;
     const hasAddress = Number.isFinite(address);
     const label = hasAddress ? hex(address, 4) : '';
-    this._toast(label ? `BRK at 0x${label} — CPU continues` : 'BRK executed — CPU continues', 'warn');
+    this._toast(label
+      ? this._t('status.brkToastAt', { label })
+      : this._t('status.brkToast'), 'warn');
     this._brkNotice = label;
     if (this._brkTimer) clearTimeout(this._brkTimer);
     this.els.statusbar.dataset.state = 'brk';
@@ -1736,10 +1829,14 @@ class App {
     const core = this.state.core;
     if (!core) return;
     const size = typeof core.getScreenSize === 'function' ? core.getScreenSize() : { width: this.canvas.width, height: this.canvas.height };
+    this.canvas.setAttribute('aria-label', this._t('stage.canvasAria', {
+      system: this.state.system ? this.state.system.name : 'Emulator',
+      width: size.width,
+      height: size.height,
+    }));
     if (!this.imageData || this.canvas.width !== size.width || this.canvas.height !== size.height) {
       this.canvas.width = size.width;
       this.canvas.height = size.height;
-      this.canvas.setAttribute('aria-label', `${this.state.system ? this.state.system.name : 'Emulator'} screen, ${size.width} by ${size.height} pixels`);
       this.ctx.imageSmoothingEnabled = false;
       if (this.state.system) {
         const label = this._coreLabel(core);
@@ -1813,7 +1910,7 @@ class App {
     if (!panel) return;
     const show = typeof force === 'boolean' ? force : panel.hidden;
     if (show && !this.link.canLink()) {
-      this._toast('Link cable needs a GB/GBC or SMS/GG game on the main screen.', 'warn');
+      this._toast(this._t('link.needsGame'), 'warn');
       return;
     }
     panel.hidden = !show;
@@ -1846,7 +1943,7 @@ class App {
     const delay = Math.max(0, Math.min(65535, Math.round(Number(this.settings.linkCableDelay) || 0)));
     slider.value = String(Math.min(512, delay));
     if (this.els.linkDelayValue) this.els.linkDelayValue.textContent = `${delay} T`;
-    slider.title = `Link cable clock-edge delay: ${delay} T-cycles (0 = immediate coupling)`;
+    slider.title = this._t('link.delayTitle', { delay });
   }
 
   _renderLinkCores() {
@@ -1862,15 +1959,16 @@ class App {
       const canLoad = slot === 0 || !!(slots[slot - 1] && slots[slot - 1].core);
       const isActive = slot === active;
       const name = entry.core
-        ? `${entry.name || 'partner.rom'}${entry.label ? ` \u00b7 ${entry.label}` : ''}`
-        : 'No ROM loaded';
+        ? `${entry.name || 'partner.rom'}${entry.label ? ` \u00b7 ${entry.label}` : ''} \u00b7 ${this._coreLabel(entry.core)}`
+        : this._t('link.noRomLoaded');
+      const n = slot + 2;
       html += `<div class="link-core${isActive ? ' is-active' : ''}">
-        <span class="link-core-tag">Core ${slot + 2}</span>
+        <span class="link-core-tag">${escapeHtml(this._t('link.core', { n }))}</span>
         <span class="link-core-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
         <span class="link-core-actions">
-          <button type="button" class="link-core-btn" data-link-slot-load="${slot}" ${canLoad ? '' : 'disabled'} title="Load a GB/GBC or SMS/GG ROM into core ${slot + 2}">Load ROM</button>
-          ${entry.core ? `<button type="button" class="link-core-btn" data-link-slot-select="${slot}" title="Show core ${slot + 2} on the preview screen and pad">Show</button>` : ''}
-          ${entry.core ? `<button type="button" class="link-core-btn" data-link-slot-remove="${slot}" title="Remove core ${slot + 2} from the link">Remove</button>` : ''}
+          <button type="button" class="link-core-btn" data-link-slot-load="${slot}" ${canLoad ? '' : 'disabled'} title="${escapeHtml(this._t('link.loadCoreTitle', { n }))}">${escapeHtml(this._t('link.loadRom'))}</button>
+          ${entry.core ? `<button type="button" class="link-core-btn" data-link-slot-select="${slot}" title="${escapeHtml(this._t('link.showCoreTitle', { n }))}">${escapeHtml(this._t('link.show'))}</button>` : ''}
+          ${entry.core ? `<button type="button" class="link-core-btn" data-link-slot-remove="${slot}" title="${escapeHtml(this._t('link.removeCoreTitle', { n }))}">${escapeHtml(this._t('link.remove'))}</button>` : ''}
         </span>
       </div>`;
     }
@@ -1911,7 +2009,10 @@ class App {
     }
     hint.hidden = !show;
     if (show) {
-      hint.textContent = `Doppeltempo-Hinweis: CGB ${this.state.romName || 'ROM'} läuft im Doppeltempo mit DMG-Partner (Core ${partnerCoreNumber}). Bei CGB-Schnelltakt (SC.1=1) sind das 524288 Hz – über der 500-kHz-Grenze des DMG. Der DMG-Partner wird dann nicht getaktet und der CGB-Master liest $FF.`;
+      hint.textContent = this._t('link.doubleSpeed', {
+        rom: this.state.romName || 'ROM',
+        core: partnerCoreNumber,
+      });
     }
   }
 
@@ -1922,9 +2023,7 @@ class App {
     const canRing = link.canRing();
     if (!canLink && this.els.linkPanel && !this.els.linkPanel.hidden) this._toggleLinkPanel(false);
     this.els.linkBtn.disabled = !canLink;
-    this.els.linkBtn.title = canLink
-      ? 'Link cable: couple up to 4 GB/GBC cores (ring) or two SMS/GG cores over the serial port'
-      : 'Link cable needs a GB/GBC or SMS/GG game on the main screen';
+    this.els.linkBtn.title = this._t(canLink ? 'link.btnTitleConnected' : 'link.btnTitleNeedsGame');
     if (!this.els.linkPanel) return;
     const ringCount = canRing ? Math.max(1, Math.min(3, (Number(link.ringTarget) || 2) - 1)) : 1;
     if (!Number.isInteger(link.activeSlot) || link.activeSlot < 0 || link.activeSlot >= Math.max(ringCount, link.partnerCount)) link.activeSlot = 0;
@@ -1932,19 +2031,23 @@ class App {
     const activeEntry = link.getPartnerSlot(this._activeLinkSlot());
     const partner = activeEntry && activeEntry.core ? activeEntry.core : null;
     const mainName = this.state.core
-      ? `${this.state.romName || 'ROM'}${link.mainLabel ? ` \u00b7 ${link.mainLabel}` : ''}`
-      : 'No ROM';
+      ? `${this.state.romName || 'ROM'}${this.state.system ? ` \u00b7 ${this.state.system.shortName}` : ''} \u00b7 ${this._coreLabel()}`
+      : this._t('link.noRom');
+    const activeCoreNumber = this._activeLinkSlot() + 2;
     const partnerName = partner
-      ? `Core ${this._activeLinkSlot() + 2}: ${activeEntry.name || 'partner.rom'}${activeEntry.label ? ` \u00b7 ${activeEntry.label}` : ''}`
-      : `Core ${this._activeLinkSlot() + 2}: No ROM loaded`;
+      ? this._t('link.partnerCore', {
+        n: activeCoreNumber,
+        name: `${activeEntry.name || 'partner.rom'}${activeEntry.label ? ` \u00b7 ${activeEntry.label}` : ''} \u00b7 ${this._coreLabel(partner)}`,
+      })
+      : this._t('link.partnerCoreNoRom', { n: activeCoreNumber });
     this.els.linkMainName.textContent = mainName;
     this.els.linkPartnerName.textContent = partnerName;
     this.els.linkHint.textContent = canLink
-      ? (canRing
-        ? 'Couple 2–4 GB/GBC cores as a ring (core 1 = main, then partners in order). "Link starten" resets all linked cores so they start together.'
-        : 'Couple two SMS/GG cores. "Link starten" resets both cores so they start together.')
-      : 'Link cable needs a GB/GBC or SMS/GG game on the main screen.';
-    this.els.linkStatus.textContent = link.connected ? 'Connected' : link.partner ? 'Disconnected' : 'No partner';
+      ? this._t(canRing ? 'link.hintRing' : 'link.hintSms')
+      : this._t('link.needsGame');
+    this.els.linkStatus.textContent = this._t(link.connected
+      ? 'link.status.connected'
+      : link.partner ? 'link.status.disconnected' : 'link.status.none');
     this.els.linkStatus.dataset.state = link.connected ? 'on' : 'off';
     if (this.els.linkRingSize) {
       this.els.linkRingSize.value = String(canRing ? Math.max(2, Math.min(4, Number(link.ringTarget) || 2)) : 2);
@@ -1952,26 +2055,33 @@ class App {
     }
     if (this.els.linkRingNote) {
       this.els.linkRingNote.textContent = canRing
-        ? `Core 1 + ${ringCount} partner${ringCount === 1 ? '' : 's'} · select a core to load/preview`
-        : 'SMS/GG: pair only (2 cores)';
+        ? this._t(ringCount === 1 ? 'link.ringNoteOne' : 'link.ringNoteMany', { count: ringCount })
+        : this._t('link.ringNoteSms');
     }
     this._syncLinkDelayUi();
     this._renderLinkCores();
     const toggle = this.els.linkToggleBtn;
     toggle.disabled = !canLink || !link.isReady();
-    toggle.textContent = link.connected ? 'Link trennen' : 'Link starten';
+    toggle.textContent = this._t(link.connected ? 'link.stop' : 'link.start');
     toggle.setAttribute('aria-pressed', String(link.connected));
     if (this.els.linkSameBtn) this.els.linkSameBtn.disabled = !canLink || !this.state.romBytes;
     const s = link.stats;
     const lastMain = s.lastFromMain;
     const lastPartner = s.lastFromPartner;
-    const mainDetail = lastMain ? ` \u00b7 main \u2192 $${hex(lastMain.sent, 2)} / \u2190 $${hex(lastMain.received, 2)}` : '';
-    const partnerDetail = lastPartner ? ` \u00b7 partner \u2192 $${hex(lastPartner.sent, 2)} / \u2190 $${hex(lastPartner.received, 2)}` : '';
-    let statsText = `Sent/Received \u2014 main: ${s.mainSent} sent / ${s.mainReceived} received \u00b7 partner: ${s.partnerSent} sent / ${s.partnerReceived} received${mainDetail}${partnerDetail}`;
+    const mainDetail = lastMain ? this._t('link.detailMain', { sent: hex(lastMain.sent, 2), received: hex(lastMain.received, 2) }) : '';
+    const partnerDetail = lastPartner ? this._t('link.detailPartner', { sent: hex(lastPartner.sent, 2), received: hex(lastPartner.received, 2) }) : '';
+    let statsText = this._t('link.stats', {
+      mainSent: s.mainSent,
+      mainReceived: s.mainReceived,
+      partnerSent: s.partnerSent,
+      partnerReceived: s.partnerReceived,
+      mainDetail,
+      partnerDetail,
+    });
     if (link.memberStats && link.memberStats.length > 2) {
       for (let i = 2; i < link.memberStats.length; i++) {
         const ms = link.memberStats[i];
-        statsText += ` \u00b7 core ${i + 1}: ${ms.sent} sent / ${ms.received} received`;
+        statsText += this._t('link.statsMember', { n: i + 1, sent: ms.sent, received: ms.received });
       }
     }
     this.els.linkStats.textContent = statsText;
@@ -1980,15 +2090,15 @@ class App {
         this.els.linkPairStats.innerHTML = '';
       } else {
         this.els.linkPairStats.innerHTML = link.pairStats.map((pair) => {
-          const aName = `Core ${pair.a + 1}`;
-          const bName = `Core ${pair.b + 1}`;
+          const aName = this._t('link.core', { n: pair.a + 1 });
+          const bName = this._t('link.core', { n: pair.b + 1 });
           const aDetail = pair.lastA !== null && pair.lastA !== undefined ? ` ($${hex(pair.lastA, 2)})` : '';
           const bDetail = pair.lastB !== null && pair.lastB !== undefined ? ` ($${hex(pair.lastB, 2)})` : '';
           return `<div class="link-pair">
-            <span class="link-pair-label">${aName} \u2194 ${bName}</span>
-            <span class="link-pair-stat">${aName} \u2192 ${bName}: <b>${pair.aToB}</b>${aDetail}</span>
-            <span class="link-pair-stat">${bName} \u2192 ${aName}: <b>${pair.bToA}</b>${bDetail}</span>
-            <span class="link-pair-stat">total <b>${pair.transfers}</b></span>
+            <span class="link-pair-label">${escapeHtml(aName)} \u2194 ${escapeHtml(bName)}</span>
+            <span class="link-pair-stat">${escapeHtml(aName)} \u2192 ${escapeHtml(bName)}: <b>${pair.aToB}</b>${aDetail}</span>
+            <span class="link-pair-stat">${escapeHtml(bName)} \u2192 ${escapeHtml(aName)}: <b>${pair.bToA}</b>${bDetail}</span>
+            <span class="link-pair-stat">${escapeHtml(this._t('link.pairTotal'))} <b>${pair.transfers}</b></span>
           </div>`;
         }).join('');
       }
@@ -2059,7 +2169,7 @@ class App {
         },
       });
     } catch (error) {
-      this._toast(`Could not start link partner: ${error.message}`, 'error');
+      this._toast(this._t('link.startPartnerError', { message: error.message }), 'error');
       return false;
     }
     coreRef = core;
@@ -2077,11 +2187,11 @@ class App {
       } catch {
         // ignore
       }
-      this._toast('Link partner needs a GB/GBC or SMS/GG ROM.', 'error');
+      this._toast(this._t('link.partnerWrongRom'), 'error');
       return false;
     }
     const matched = this._matchSystemToCore(core, findSystem(sysId)) || findSystem(sysId) || findSystem('gb');
-    const label = `${matched.shortName} \u00b7 ${this._coreLabel(core)}`;
+    const label = matched.shortName;
     this._linkImageData = null;
     try {
       this.link.setPartnerAt(targetSlot, core, { name, label });
@@ -2091,7 +2201,7 @@ class App {
       } catch {
         // ignore
       }
-      this._toast(`Could not start link partner: ${error.message}`, 'error');
+      this._toast(this._t('link.startPartnerError', { message: error.message }), 'error');
       return false;
     }
     this.link.activeSlot = targetSlot;
@@ -2099,14 +2209,14 @@ class App {
     this._applyCoreOptionsLive(core);
     this._drawPartnerScreen();
     this._syncLinkUi();
-    this._toast(`Link core ${targetSlot + 2}: ${name} \u00b7 ${label}`, 'info');
+    this._toast(this._t('link.toastCoreLoaded', { n: targetSlot + 2, name, label: `${label} \u00b7 ${this._coreLabel(core)}` }), 'info');
     return true;
   }
 
   /** Start a second instance of the current ROM as the link partner. */
   async _startSameRomPartner() {
     if (!this.state.romBytes || !this.state.romBytes.length) {
-      this._toast('Load a ROM on the main screen first.', 'warn');
+      this._toast(this._t('link.loadMainFirst'), 'warn');
       return false;
     }
     return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom', { slot: this._activeLinkSlot() });
@@ -2123,7 +2233,7 @@ class App {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       bytes = new Uint8Array(await response.arrayBuffer());
     } catch (error) {
-      this._toast(`Could not load ${name}: ${error.message}`, 'error');
+      this._toast(this._t('rom.testLoadError', { name, message: error.message }), 'error');
       return false;
     }
     if (target === 'partner') return this._loadLinkPartnerBytes(bytes, name, { slot: this._activeLinkSlot() });
@@ -2131,7 +2241,7 @@ class App {
     const ok = await this._loadRomBytes(bytes, name, {
       source: 'demo',
       targetSystem: findSystem(detectedId) || findSystem('gb'),
-      toastMessage: (label, actual) => `Loaded ${name} on ${actual.shortName} \u00b7 ${label}`,
+      toastMessage: (label, actual) => this._t('rom.testLoaded', { name, system: actual.shortName, label }),
     });
     if (ok) {
       this._syncLinkUi();
@@ -2248,7 +2358,7 @@ class App {
       return;
     }
     const lang = normalizeLanguage(this.settings.language);
-    const info = describeSaveStateError(alert.message);
+    const info = describeSaveStateError(alert.message, lang);
     const dismiss = escapeHtml(t(lang, 'shelf.alertDismiss'));
     host.hidden = false;
     host.dataset.slot = String(alert.slot);
@@ -2279,14 +2389,14 @@ class App {
     const sys = this.state.system;
     if (!core || !sys) return false;
     if (typeof core.saveState !== 'function') {
-      this._toast('This core does not support save states yet.', 'warn');
+      this._toast(this._t('save.unsupported'), 'warn');
       return false;
     }
     let stateObj;
     try {
       stateObj = core.saveState();
     } catch (error) {
-      this._toast(`Could not create save state: ${error.message}`, 'error');
+      this._toast(this._t('save.createError', { message: error.message }), 'error');
       return false;
     }
     const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
@@ -2303,11 +2413,11 @@ class App {
       if (this.settings.slot !== slot) this._setSetting({ slot });
       this._syncSystemUi();
       if (!quiet) {
-        this._toast(result.overwritten ? `Overwrote slot ${slot + 1} · ${sys.shortName}` : `Saved slot ${slot + 1} · ${sys.shortName}`, 'ok');
+        this._toast(this._t(result.overwritten ? 'save.overwrote' : 'save.saved', { slot: slot + 1, system: sys.shortName }), 'ok');
       }
       return true;
     } catch (error) {
-      this._toast(error.message || 'Could not save state.', 'error');
+      this._toast(error.message || this._t('save.saveError'), 'error');
       return false;
     }
   }
@@ -2318,11 +2428,11 @@ class App {
     if (!core || !sys) return false;
     const entry = this.stateStore.load(sys.id, slot);
     if (!entry) {
-      this._toast(`Slot ${slot + 1} is empty.`, 'info');
+      this._toast(this._t('save.slotEmpty', { slot: slot + 1 }), 'info');
       return false;
     }
     if (typeof core.loadState !== 'function') {
-      this._toast('This core does not support save states yet.', 'warn');
+      this._toast(this._t('save.unsupported'), 'warn');
       return false;
     }
     const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
@@ -2337,14 +2447,14 @@ class App {
     try {
       core.loadState(entry.state);
     } catch (error) {
-      const message = error.message || 'Unbekannter Fehler';
+      const message = error.message || this._t('save.unknownError');
       this._slotErrors.set(key, message);
       if (/version|checksum|corrupt|not a PolyCore|does not match|incomplete|invalid data|different ROM|belongs to|too small|too short/i.test(message)) {
         this._badSlots.add(key);
       }
       this._slotAlert = { key, slot, systemId: sys.id, message };
       this._renderShelf();
-      this._toast(`Zustand nicht geladen: ${message}`, 'error', 5600);
+      this._toast(this._t('save.loadFailed', { message }), 'error', 5600);
       this._updateRecordingUi();
       return false;
     }
@@ -2366,7 +2476,7 @@ class App {
     this._syncSystemUi();
     this._pollRumble();
     this._refreshDebugger();
-    this._toast(mismatch ? `Loaded slot ${slot + 1} — saved with a different ROM` : `Loaded slot ${slot + 1} · ${sys.shortName}`, mismatch ? 'warn' : 'ok');
+    this._toast(this._t(mismatch ? 'save.loadedDifferentRom' : 'save.loaded', { slot: slot + 1, system: sys.shortName }), mismatch ? 'warn' : 'ok');
     this._updateRecordingUi();
     if (!quick) this._toggleShelf(false);
     return true;
@@ -2381,16 +2491,16 @@ class App {
       this._slotErrors.delete(key);
       if (this._slotAlert && this._slotAlert.key === key) this._slotAlert = null;
       this._syncSystemUi();
-      this._toast(`Deleted slot ${slot + 1} · ${sys.shortName}`, 'info');
+      this._toast(this._t('save.deleted', { slot: slot + 1, system: sys.shortName }), 'info');
     }
   }
 
   // ------------------------------------------------------------------ controls dialog
 
-  /** German action label; SMS/GG call A/B/Start "1/2/Pause" or "1/2/Start". */
+  /** Localized action label; SMS/GG call A/B/Start "1/2/Pause" or "1/2/Start". */
   _buttonLabel(b) {
     const id = this.state.system ? this.state.system.id : null;
-    return systemActionLabel(id, b);
+    return systemActionLabel(id, b, this._lang());
   }
 
   _renderControls() {
@@ -2400,8 +2510,8 @@ class App {
       const pad = padMap && padMap[b.id] !== undefined ? padMap[b.id] : null;
       return `<tr>
         <td class="ctrl-name">${escapeHtml(this._buttonLabel(b))}</td>
-        <td><button type="button" class="bind-btn${key ? '' : ' is-unbound'}" data-bind-key="${b.id}" title="Klicken, dann eine Taste drücken">${escapeHtml(keyLabel(key))}</button></td>
-        <td><button type="button" class="bind-btn${pad == null ? ' is-unbound' : ''}" data-bind-pad="${b.id}" title="Klicken, dann eine Gamepad-Taste drücken">${escapeHtml(padButtonLabel(pad))}</button></td>
+        <td><button type="button" class="bind-btn${key ? '' : ' is-unbound'}" data-bind-key="${b.id}" title="${escapeHtml(this._t('controls.bindKeyTitle'))}">${escapeHtml(keyLabel(key))}</button></td>
+        <td><button type="button" class="bind-btn${pad == null ? ' is-unbound' : ''}" data-bind-pad="${b.id}" title="${escapeHtml(this._t('controls.bindPadTitle'))}">${escapeHtml(padButtonLabel(pad))}</button></td>
       </tr>`;
     }).join('');
     this.els.controlsRows.innerHTML = rows;
@@ -2419,7 +2529,7 @@ class App {
     e.optGhost.checked = !!s.lcdGhosting;
     const pct = Math.round((Number(s.ghostStrength) || 0) * 100);
     e.optGhostStrength.value = String(pct);
-    e.optGhostStrengthValue.textContent = (pct / 100).toFixed(2);
+    e.optGhostStrengthValue.textContent = formatNumber(pct / 100, 2, this._lang());
     e.opt3dGlasses.checked = !!s.threeDGlasses;
     e.optLightgun.checked = !!s.lightgunEnabled;
     e.optLightgunX.value = String(s.lightgunX);
@@ -2430,7 +2540,7 @@ class App {
     if (e.optRewindReplay) e.optRewindReplay.checked = !!s.rewindReplay;
     if (e.optPadDeadzone) {
       e.optPadDeadzone.value = String(s.padDeadzone);
-      if (e.optPadDeadzoneValue) e.optPadDeadzoneValue.textContent = Number(s.padDeadzone).toFixed(2).replace('.', ',');
+      if (e.optPadDeadzoneValue) e.optPadDeadzoneValue.textContent = formatNumber(s.padDeadzone, 2, this._lang());
     }
     if (e.optPerfOverlay) e.optPerfOverlay.checked = !!s.perfOverlay;
     if (e.optRumble) e.optRumble.checked = s.rumbleEnabled !== false;
@@ -2467,7 +2577,7 @@ class App {
     if (patch.rewindSeconds !== s.rewindSeconds && this.state.status === 'rewinding') this._stopAllRewind();
     this._setSetting(patch);
     this.haptics?.setEnabled(this.settings.rumbleEnabled);
-    if (liveStrength) e.optGhostStrengthValue.textContent = ghostStrength.toFixed(2);
+    if (liveStrength) e.optGhostStrengthValue.textContent = formatNumber(ghostStrength, 2, this._lang());
     this._applyOptionsToCores();
     this._updateStatus();
     this._syncPerfOverlayUi();
@@ -2486,17 +2596,15 @@ class App {
     if (btn) {
       btn.classList.add('is-capturing');
       btn.classList.remove('is-unbound');
-      btn.textContent = type === 'key' ? 'Taste drücken…' : 'Gamepad-Taste drücken…';
+      btn.textContent = this._t(type === 'key' ? 'controls.captureKey' : 'controls.capturePad');
     }
     this.els.captureHint.hidden = false;
     if (type === 'key') {
-      this.els.captureText.textContent = `Taste für ${label} drücken. Esc bricht ab.`;
+      this.els.captureText.textContent = this._t('controls.captureKeyHint', { label });
     } else {
       const pad = this.input.pollGamepads();
       const target = PAD_SYSTEM_LABELS[this._editPadKey()] || 'Gamepad';
-      this.els.captureText.textContent = pad
-        ? `Gamepad-Taste für ${label} drücken (${target}). Esc bricht ab.`
-        : `Controller anschließen und eine Gamepad-Taste für ${label} drücken (${target}). Esc bricht ab.`;
+      this.els.captureText.textContent = this._t(pad ? 'controls.capturePadHint' : 'controls.capturePadConnect', { label, target });
     }
     const result = type === 'key' ? await this.input.captureKey(buttonId) : await this.input.capturePad(buttonId);
     this._hideCaptureHint();
@@ -2505,7 +2613,7 @@ class App {
     if (result !== null) {
       const bound = type === 'key' ? keyLabel(result) : padButtonLabel(result);
       const target = type === 'pad' ? ` · ${PAD_SYSTEM_LABELS[this._editPadKey()] || 'Gamepad'}` : '';
-      this._toast(`${label} ↔ ${bound} zugeordnet${target}`, 'ok', 2000);
+      this._toast(this._t('controls.bound', { label, bound, target }), 'ok', 2000);
     }
   }
 
@@ -2563,15 +2671,15 @@ class App {
     if (!core) return false;
     const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
     if (!info || info.enabled === false) {
-      this._toast('Rewind is not available for this core.', 'warn', 1800);
+      this._toast(this._t('rewind.unavailable'), 'warn', 1800);
       return false;
     }
-    const summary = rewindSummary(info, core.fps);
+    const summary = rewindSummary(info, core.fps, this._lang());
     if (!summary.canRewind) {
       const now = performance.now();
       if (now - this._rewindWarnedAt > 1200) {
         this._rewindWarnedAt = now;
-        this._toast('Nothing to rewind yet — run the game first.', 'info', 1600);
+        this._toast(this._t('rewind.nothing'), 'info', 1600);
       }
       return false;
     }
@@ -2620,7 +2728,7 @@ class App {
             this._replayResult = null;
             this._replayWasActive = false;
             this._replayNotified = '';
-            this._toast(`Wiedergabe läuft ab Frame ${frame}`, 'info', 1800);
+            this._toast(this._t('rewind.recordingReplay', { frame }), 'info', 1800);
           }
         } catch {
           replayStarted = false;
@@ -2688,11 +2796,13 @@ class App {
     if (!e) return;
     const core = this.state.core;
     const info = core && typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
-    const summary = rewindSummary(info, core ? core.fps : 60);
+    const lang = this._lang();
+    const summary = rewindSummary(info, core ? core.fps : 60, lang);
     const active = this.state.status === 'rewinding';
+    const rewindLabel = t(lang, 'transport.rewind');
     if (e.rewindInfo) {
       e.rewindInfo.hidden = !summary.supported;
-      e.rewindInfo.textContent = summary.supported ? `Rewind ${summary.text}` : '';
+      e.rewindInfo.textContent = summary.supported ? t(lang, 'rewind.info', { text: summary.text }) : '';
       e.rewindInfo.title = summary.title;
     }
     if (e.playRewindInfo) {
@@ -2702,12 +2812,12 @@ class App {
     }
     if (e.rewindIndicatorSeconds) e.rewindIndicatorSeconds.textContent = summary.text;
     if (e.rewindIndicator) e.rewindIndicator.hidden = !active;
-    for (const [btn, label] of [[e.rewindBtn, 'Rewind'], [e.touchRewindBtn, 'Rewind'], [e.playRewindBtn, 'Rewind']]) {
+    for (const btn of [e.rewindBtn, e.touchRewindBtn, e.playRewindBtn]) {
       if (!btn) continue;
       btn.disabled = !summary.supported;
-      btn.title = summary.supported ? summary.title : 'Rewind is not available for this core';
+      btn.title = summary.supported ? summary.title : t(lang, 'rewind.unavailable');
       btn.setAttribute('aria-pressed', String(active));
-      btn.setAttribute('aria-label', summary.supported ? `${label} (hold)` : `${label} unavailable`);
+      btn.setAttribute('aria-label', t(lang, summary.supported ? 'rewind.holdAria' : 'rewind.unavailableAria', { label: rewindLabel }));
     }
   }
 
@@ -2761,7 +2871,7 @@ class App {
   _toggleRecording() {
     const core = this.state.core;
     if (!core || typeof core.startInputRecording !== 'function') {
-      this._showRecordingError('Eingabeaufnahme gibt es nur für den NES-Kern.');
+      this._showRecordingError(this._t('recording.error.nesOnly'));
       return;
     }
     const active = typeof core.isInputRecording === 'function' && core.isInputRecording();
@@ -2781,16 +2891,16 @@ class App {
         this._replayWasActive = false;
         this._replayNotified = '';
         this._recordingError = '';
-        const summary = recordingSummary(rec, core.fps);
-        this._toast(`Aufnahme gestoppt · ${summary.text}`, 'ok', 2400);
+        const summary = recordingSummary(rec, core.fps, this._lang());
+        this._toast(this._t('recording.toastStopped', { summary: summary.text }), 'ok', 2400);
       } else {
-        this._recordingError = 'Die Aufnahme enthält keine Frames. Lasse das Spiel während der Aufnahme laufen.';
+        this._recordingError = this._t('recording.error.emptyNoFrames');
       }
       this._updateRecordingUi();
       return;
     }
     if (this.state.status === 'halted') {
-      this._showRecordingError('Die CPU ist angehalten. Setze zuerst das Spiel zurück.');
+      this._showRecordingError(this._t('recording.error.cpuHalted'));
       return;
     }
     if (this.state.status === 'rewinding') this._stopAllRewind();
@@ -2804,7 +2914,7 @@ class App {
       core.startInputRecording();
     } catch (error) {
       this._showRecordingError(error.message || String(error));
-      this._toast(`Aufnahme nicht gestartet: ${error.message}`, 'error', 4800);
+      this._toast(this._t('recording.toastStartError', { message: error.message }), 'error', 4800);
       return;
     }
     this._recording = null;
@@ -2818,14 +2928,14 @@ class App {
       this.state.accumulator = 0;
       this._setRunState('running');
     }
-    this._toast('Aufnahme gestartet', 'info', 1800);
+    this._toast(this._t('recording.toastStarted'), 'info', 1800);
     this._updateRecordingUi();
   }
 
   _downloadRecording() {
     const rec = this._recording;
     if (!rec) {
-      this._showRecordingError('Es gibt noch keine Aufnahme zum Herunterladen.');
+      this._showRecordingError(this._t('recording.error.noRecordingDownload'));
       return;
     }
     try {
@@ -2847,24 +2957,24 @@ class App {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1500);
-      this._toast(`Aufnahme heruntergeladen · ${name}`, 'ok', 2400);
+      this._toast(this._t('recording.toastDownloaded', { name }), 'ok', 2400);
     } catch (error) {
-      this._showRecordingError(`Aufnahme konnte nicht gespeichert werden: ${error.message}`);
+      this._showRecordingError(this._t('recording.error.saveFailed', { message: error.message }));
     }
   }
 
   async _handleRecordingFile(file) {
     const core = this.state.core;
     if (!core || typeof core.parseInputRecording !== 'function') {
-      this._showRecordingError('Aufnahme laden geht nur mit dem NES-Kern.');
+      this._showRecordingError(this._t('recording.error.loadNesOnly'));
       return;
     }
     if (file.size === 0) {
-      this._showRecordingError('Die Datei ist leer.');
+      this._showRecordingError(this._t('recording.error.fileEmpty'));
       return;
     }
     if (file.size > 16 * 1024 * 1024) {
-      this._showRecordingError('Die Datei ist zu groß. Die Grenze liegt bei 16 MB.');
+      this._showRecordingError(this._t('recording.error.fileTooLarge'));
       return;
     }
     try {
@@ -2873,7 +2983,7 @@ class App {
       try {
         data = JSON.parse(text);
       } catch {
-        throw new Error('Die Datei enthält kein gültiges JSON.');
+        throw new Error(this._t('recording.error.invalidJson'));
       }
       const rec = core.parseInputRecording(data);
       if (this.state.status === 'rewinding') this._stopAllRewind();
@@ -2885,12 +2995,12 @@ class App {
       this._replayResult = null;
       this._replayWasActive = false;
       this._replayNotified = '';
-      const summary = recordingSummary(rec, core.fps);
-      this._toast(`Aufnahme geladen · ${file.name} · ${summary.text}`, 'ok', 2800);
+      const summary = recordingSummary(rec, core.fps, this._lang());
+      this._toast(this._t('recording.toastLoaded', { file: file.name, summary: summary.text }), 'ok', 2800);
     } catch (error) {
       const message = error.message || String(error);
-      this._showRecordingError(`Aufnahme nicht geladen: ${message}`);
-      this._toast(`Aufnahme nicht geladen: ${message}`, 'error', 5600);
+      this._showRecordingError(this._t('recording.toastLoadError', { message }));
+      this._toast(this._t('recording.toastLoadError', { message }), 'error', 5600);
     }
     this._updateRecordingUi();
   }
@@ -2899,20 +3009,20 @@ class App {
     const core = this.state.core;
     const rec = this._recording;
     if (!core || typeof core.replayInputRecording !== 'function') {
-      this._showRecordingError('Eingabeaufnahme gibt es nur für den NES-Kern.');
+      this._showRecordingError(this._t('recording.error.nesOnly'));
       return;
     }
     if (typeof core.isInputRecording === 'function' && core.isInputRecording()) {
-      this._showRecordingError('Stoppe zuerst die laufende Aufnahme.');
+      this._showRecordingError(this._t('recording.error.stopFirst'));
       return;
     }
     if (!rec) {
-      this._showRecordingError('Starte oder lade zuerst eine Aufnahme.');
+      this._showRecordingError(this._t('recording.error.noRecording'));
       return;
     }
-    const summary = recordingSummary(rec, core.fps);
+    const summary = recordingSummary(rec, core.fps, this._lang());
     if (!summary.frames) {
-      this._showRecordingError('Die Aufnahme enthält keine Frames.');
+      this._showRecordingError(this._t('recording.error.noFrames'));
       return;
     }
     try {
@@ -2942,11 +3052,11 @@ class App {
       this._renderCanvas();
       this._setRunState('running');
       this._refreshDebugger();
-      this._toast(`Wiedergabe gestartet · ab Frame ${summary.startFrame}`, 'info', 2000);
+      this._toast(this._t('recording.toastPlayStarted', { start: summary.startFrame }), 'info', 2000);
     } catch (error) {
       const message = error.message || String(error);
       this._showRecordingError(message);
-      this._toast(`Wiedergabe nicht gestartet: ${message}`, 'error', 5200);
+      this._toast(this._t('recording.toastPlayError', { message }), 'error', 5200);
     }
     this._updateRecordingUi();
   }
@@ -2965,7 +3075,7 @@ class App {
     this.state.accumulator = 0;
     if (this.state.status === 'running') this._setRunState('paused');
     this._refreshDebugger();
-    this._toast('Wiedergabe gestoppt', 'info', 1800);
+    this._toast(this._t('recording.toastPlayStopped'), 'info', 1800);
     this._updateRecordingUi();
   }
 
@@ -3002,13 +3112,14 @@ class App {
     const fps = core && Number.isFinite(Number(core.fps)) ? Number(core.fps) : 60;
     const supports = !!(core && typeof core.startInputRecording === 'function');
     const active = !!(supports && typeof core.isInputRecording === 'function' && core.isInputRecording());
+    const lang = this._lang();
     const liveRec = active && typeof core.getInputRecording === 'function' ? core.getInputRecording() : null;
-    const liveSummary = active && liveRec ? recordingSummary(liveRec, fps) : null;
-    const readySummary = this._recording ? recordingSummary(this._recording, fps) : null;
+    const liveSummary = active && liveRec ? recordingSummary(liveRec, fps, lang) : null;
+    const readySummary = this._recording ? recordingSummary(this._recording, fps, lang) : null;
     const recReady = !!(readySummary && readySummary.frames > 0);
     const recInfo = core && typeof core.getInputReplayInfo === 'function' ? core.getInputReplayInfo() : null;
     const replayInfo = this._replayResult && (!recInfo || (!recInfo.active && !recInfo.completed)) ? this._replayResult : recInfo;
-    const replay = replaySummary(replayInfo);
+    const replay = replaySummary(replayInfo, lang);
     const replayActive = !!(replayInfo && replayInfo.active);
 
     // Completion toast even when the dialog is closed.
@@ -3020,9 +3131,13 @@ class App {
         this._replayNotified = key;
         this._replayWasActive = false;
         if (replay.ok) {
-          this._toast(`Lauf identisch · ${replayInfo.totalFrames} Frames`, 'ok', 4200);
+          this._toast(t(lang, 'recording.toastMatch', { frames: replayInfo.totalFrames }), 'ok', 4200);
         } else {
-          this._toast(`Abweichung ab Frame ${replay.firstFrame ?? '?'} · ${replayInfo.mismatchCount} von ${replayInfo.totalFrames} Frames`, 'warn', 4600);
+          this._toast(t(lang, 'recording.toastMismatch', {
+            frame: replay.firstFrame ?? '?',
+            count: replayInfo.mismatchCount,
+            total: replayInfo.totalFrames,
+          }), 'warn', 4600);
         }
       }
     }
@@ -3032,33 +3147,33 @@ class App {
       e.recordingToggleBtn.setAttribute('aria-pressed', String(active));
       e.recordingToggleBtn.classList.toggle('is-active', active);
     }
-    if (e.recordingToggleLabel) e.recordingToggleLabel.textContent = active ? 'Aufnahme stoppen' : 'Aufnahme starten';
+    if (e.recordingToggleLabel) e.recordingToggleLabel.textContent = t(lang, active ? 'recording.stop' : 'recording.start');
     if (e.recordingDownloadBtn) e.recordingDownloadBtn.disabled = !supports || active || !recReady;
     if (e.recordingLoadBtn) e.recordingLoadBtn.disabled = !supports || active;
     if (e.recordingPlayBtn) e.recordingPlayBtn.disabled = !supports || active || !recReady || replayActive;
     if (e.recordingStopPlayBtn) e.recordingStopPlayBtn.disabled = !replayActive;
     if (e.optRewindReplay) e.optRewindReplay.checked = !!this.settings.rewindReplay;
 
-    let statusText = 'Noch keine Aufnahme.';
-    let metaText = 'Starte eine Aufnahme und spiele mit Tastatur, Gamepad oder Touch.';
+    let statusText = t(lang, 'recording.idle');
+    let metaText = t(lang, 'recording.idleMeta');
     let statusState = 'idle';
     if (!supports) {
-      statusText = 'Eingabeaufnahme ist nur für den NES-Kern verfügbar.';
-      metaText = 'Wechsle zu NES, um Tasten aufzunehmen, zu speichern und abzuspielen.';
+      statusText = t(lang, 'recording.unsupported');
+      metaText = t(lang, 'recording.unsupportedMeta');
       statusState = 'unsupported';
     } else if (active && liveSummary) {
-      statusText = `Aufnahme läuft · ${liveSummary.text}`;
-      metaText = `Ab Frame ${liveSummary.startFrame} · jeder Frame wird mit Prüfsumme gespeichert.`;
+      statusText = t(lang, 'recording.running', { summary: liveSummary.text });
+      metaText = t(lang, 'recording.runningMeta', { start: liveSummary.startFrame });
       statusState = 'recording';
     } else if (recReady) {
-      statusText = `Aufnahme bereit · ${readySummary.text}`;
+      statusText = t(lang, 'recording.ready', { summary: readySummary.text });
       metaText = this._recordingSource === 'file' && this._recordingFile
-        ? `Geladen aus ${this._recordingFile} · Frames ${readySummary.startFrame}–${readySummary.endFrame}`
-        : `Aufgenommen ab Frame ${readySummary.startFrame} · Frames ${readySummary.startFrame}–${readySummary.endFrame}`;
+        ? t(lang, 'recording.readyFromFile', { file: this._recordingFile, start: readySummary.startFrame, end: readySummary.endFrame })
+        : t(lang, 'recording.readyFromLive', { start: readySummary.startFrame, end: readySummary.endFrame });
       statusState = 'ready';
     } else if (this._recording) {
-      statusText = 'Aufnahme enthält keine Frames.';
-      metaText = 'Nimm neu auf, während das Spiel läuft.';
+      statusText = t(lang, 'recording.emptyFrames');
+      metaText = t(lang, 'recording.emptyFramesMeta');
       statusState = 'ready';
     }
     if (e.recordingStatus) {
@@ -3089,10 +3204,10 @@ class App {
       e.recordingBtn.dataset.state = btnState;
       e.recordingBtn.setAttribute('aria-expanded', String(!!(e.recordingDialog && e.recordingDialog.open)));
       e.recordingBtn.title = active && liveSummary
-        ? `Eingabeaufnahme läuft · ${liveSummary.text}`
+        ? t(lang, 'recording.btnRunning', { summary: liveSummary.text })
         : replay.state !== 'idle' && replay.text
-          ? `Eingabeaufnahme: ${replay.text}`
-          : 'Eingabeaufnahme: aufnehmen, als JSON speichern, abspielen';
+          ? t(lang, 'recording.btnReplay', { text: replay.text })
+          : t(lang, 'recording.btnTitle');
     }
     if (e.recordingBadge) {
       e.recordingBadge.hidden = !active;
@@ -3103,17 +3218,17 @@ class App {
       let infoState = '';
       let infoTitle = '';
       if (active && liveSummary) {
-        infoText = `Aufnahme ${liveSummary.text}`;
+        infoText = t(lang, 'recording.statusBarRunning', { summary: liveSummary.text });
         infoState = 'recording';
-        infoTitle = `Aufnahme läuft ab Frame ${liveSummary.startFrame}`;
+        infoTitle = t(lang, 'recording.statusBarRunningTitle', { start: liveSummary.startFrame });
       } else if (replay.state !== 'idle' && replay.short) {
         infoText = replay.short;
         infoState = replay.state;
         infoTitle = replay.detail ? `${replay.text} · ${replay.detail}` : replay.text;
       } else if (recReady) {
-        infoText = `Aufnahme ${readySummary.text}`;
+        infoText = t(lang, 'recording.statusBarRunning', { summary: readySummary.text });
         infoState = 'ready';
-        infoTitle = `Aufnahme bereit (${readySummary.startFrame}–${readySummary.endFrame})`;
+        infoTitle = t(lang, 'recording.statusBarReadyTitle', { start: readySummary.startFrame, end: readySummary.endFrame });
       }
       e.recordingInfo.hidden = !infoText;
       e.recordingInfo.textContent = infoText;
@@ -3252,9 +3367,10 @@ class App {
     const active = this._playViewActive();
     document.body.classList.toggle('is-play-view', active);
     if (this.els.fullscreenBtn) {
+      const lang = this._lang();
       this.els.fullscreenBtn.setAttribute('aria-pressed', String(active));
-      this.els.fullscreenBtn.title = active ? 'Exit fullscreen view' : 'Fullscreen / mobile landscape view';
-      this.els.fullscreenBtn.setAttribute('aria-label', active ? 'Exit fullscreen view' : 'Fullscreen play view');
+      this.els.fullscreenBtn.title = t(lang, active ? 'play.fullscreenTitleActive' : 'play.fullscreenTitleInactive');
+      this.els.fullscreenBtn.setAttribute('aria-label', t(lang, active ? 'play.fullscreenAriaActive' : 'play.fullscreenAriaInactive'));
     }
     if (!active) {
       try {
@@ -3282,11 +3398,11 @@ class App {
     if (announce && this._padNames) {
       for (const [index, id] of next) {
         if (!this._padNames.has(index) || this._padNames.get(index) !== id) {
-          this._toast(`Controller verbunden: ${id}`, 'ok', 2400);
+          this._toast(this._t('gamepad.toastConnected', { id }), 'ok', 2400);
         }
       }
       for (const [index, id] of this._padNames) {
-        if (!next.has(index)) this._toast(`Controller getrennt: ${id}`, 'info', 2000);
+        if (!next.has(index)) this._toast(this._t('gamepad.toastDisconnected', { id }), 'info', 2000);
       }
     }
     this._padNames = next;
@@ -3297,29 +3413,33 @@ class App {
     const e = this.els;
     if (!e || !this.input) return;
     const list = pads || (typeof this.input.listGamepads === 'function' ? this.input.listGamepads() : []);
-    const status = gamepadStatus(list);
+    const lang = this._lang();
+    const status = gamepadStatus(list, lang);
     if (e.gamepadStatus) {
       e.gamepadStatus.textContent = status.text;
       e.gamepadStatus.dataset.connected = status.connected ? 'true' : 'false';
       e.gamepadStatus.dataset.count = String(status.count);
     }
     if (e.gamepadList) {
-      const lines = gamepadListLines(list);
+      const lines = gamepadListLines(list, lang);
       e.gamepadList.hidden = lines.length === 0;
       e.gamepadList.textContent = lines.join(' · ');
       e.gamepadList.title = lines.join('\n');
     }
     if (e.gamepadMonitor) {
-      const monitor = gamepadMonitor(list[0] || null, this.input.padMap, { deadzone: this.input.deadzone });
+      const monitor = gamepadMonitor(list[0] || null, this.input.padMap, { deadzone: this.input.deadzone, lang });
       e.gamepadMonitor.hidden = !monitor.connected;
       e.gamepadMonitor.textContent = monitor.text;
       e.gamepadMonitor.dataset.active = monitor.active ? 'true' : 'false';
     }
     if (e.statusGamepad) {
       e.statusGamepad.hidden = !status.connected;
-      e.statusGamepad.textContent = status.connected ? `Controller: ${status.name}` : '';
+      e.statusGamepad.textContent = status.connected ? t(lang, 'gamepad.statusBar', { name: status.name }) : '';
       e.statusGamepad.title = status.connected
-        ? `${status.count === 1 ? 'Verbunden' : `${status.count} Controller verbunden`}: ${list.map((p) => p.id).join(', ')}`
+        ? t(lang, status.count === 1 ? 'gamepad.statusTitleOne' : 'gamepad.statusTitleMany', {
+          count: status.count,
+          names: list.map((p) => p.id).join(', '),
+        })
         : '';
     }
   }
@@ -3342,7 +3462,7 @@ class App {
     this._setSetting({ perfOverlay: !!enabled });
     if (this.els.optPerfOverlay) this.els.optPerfOverlay.checked = !!this.settings.perfOverlay;
     this._syncPerfOverlayUi();
-    this._toast(this.settings.perfOverlay ? 'Leistungsanzeige eingeblendet' : 'Leistungsanzeige ausgeblendet', 'info', 1600);
+    this._toast(this._t(this.settings.perfOverlay ? 'perf.toastShown' : 'perf.toastHidden'), 'info', 1600);
   }
 
   _syncPerfOverlayUi() {
@@ -3350,8 +3470,10 @@ class App {
     const on = !!this.settings.perfOverlay;
     if (e && e.perfOverlay) e.perfOverlay.hidden = !on;
     if (e && e.playPerfBtn) {
+      const lang = this._lang();
       e.playPerfBtn.setAttribute('aria-pressed', String(on));
-      e.playPerfBtn.title = on ? 'Leistungsanzeige ausblenden' : 'Leistungsanzeige einblenden';
+      e.playPerfBtn.title = t(lang, on ? 'perf.playTitleOn' : 'perf.playTitleOff');
+      e.playPerfBtn.setAttribute('aria-label', t(lang, on ? 'perf.playAriaOn' : 'perf.playAriaOff'));
     }
     this._updatePerfUi();
   }
@@ -3405,9 +3527,7 @@ class App {
       e.perfBudgetHint.hidden = !summary.overBudget;
       e.perfBudgetHint.textContent = summary.budgetHint;
       e.perfBudgetHint.title = summary.overBudget
-        ? (lang === 'en'
-          ? `Frame time is above the smooth-play budget of ${summary.budgetText}.`
-          : `Die Frame-Zeit liegt über dem Budget für flüssiges Spielen von ${summary.budgetText}.`)
+        ? t(lang, 'perf.overBudgetTitle', { budget: summary.budgetText })
         : '';
     }
     e.perfOverlay.dataset.level = summary.level;

@@ -2517,37 +2517,52 @@ body.is-play-view .perf-overlay {
   left: max(10px, env(safe-area-inset-left));
 }
 
-/* Short landscape screens: keep the HUD compact and centered above the canvas,
-   clear of the on-screen D-pad and action buttons at both sides. */
+/* Short landscape screens (round 20): park the compact HUD in the free strip
+   above the A/B buttons and right of the canvas, so it covers neither the
+   canvas centre nor the touch controls. Labels collapse to short prefixes. */
 @media (max-height: 480px) and (orientation: landscape) {
   .perf-overlay,
   body.is-play-view .perf-overlay {
-    top: calc(6px + env(safe-area-inset-top));
-    left: 50%;
+    top: calc(4px + env(safe-area-inset-top));
+    right: max(6px, env(safe-area-inset-right));
+    left: auto;
     min-width: 0;
-    padding: 4px 7px 5px;
+    max-width: calc(50vw - 14px);
+    padding: 3px 6px;
     gap: 0;
-    border-radius: 7px;
-    font-size: 9px;
-    line-height: 1.32;
-    transform: translateX(-50%);
+    border-radius: 6px;
+    font-size: 8.5px;
+    line-height: 1.18;
+    transform: none;
   }
 
   body.is-play-view .perf-overlay {
-    top: calc(max(6px, env(safe-area-inset-top)) + 50px);
+    top: calc(max(4px, env(safe-area-inset-top)) + 50px);
   }
 
-  .perf-title {
-    font-size: 8px;
-    letter-spacing: 0.07em;
+  .perf-title,
+  .perf-label {
+    display: none;
   }
 
-  .perf-row { gap: 6px; }
+  .perf-row {
+    justify-content: flex-start;
+    gap: 0;
+  }
+
+  .perf-row::before {
+    margin-right: 4px;
+    color: var(--text-2);
+    font-weight: 500;
+  }
+
+  .perf-row-fps::before { content: 'FPS'; }
+  .perf-row-frame::before { content: 'Frame'; }
+  .perf-row-p95::before { content: 'P95'; }
+  .perf-row-rewind::before { content: 'Rewind'; }
 
   .perf-budget-hint {
-    margin-top: 1px;
-    padding-top: 2px;
-    font-size: 8.5px;
+    display: none;
   }
 }
 

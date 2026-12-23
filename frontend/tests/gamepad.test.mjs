@@ -114,3 +114,32 @@ test('gamepad monitor shows pressed actions and stick values with deadzone', () 
   assert.equal(gamepadMonitor(null, map).connected, false);
   assert.match(gamepadMonitor(null, map).text, /Kein Controller verbunden/);
 });
+
+test('gamepad labels, status and monitor switch to English with the language', () => {
+  assert.equal(systemActionLabel('nes', BUTTONS[0], 'en'), 'Up');
+  assert.equal(systemActionLabel('sms', 'a', 'en'), '1 (A)');
+  assert.equal(systemActionLabel('sms', 'b', 'en'), '2 (B)');
+  assert.equal(systemActionLabel('sms', 'start', 'en'), 'Pause');
+  assert.equal(systemActionLabel('gg', 'start', 'en'), 'Start');
+  assert.equal(systemActionLabel('gb', 'start', 'de'), 'Start');
+
+  const none = gamepadStatus([], 'en');
+  assert.equal(none.text, 'No controller connected. Connect a controller and press a button.');
+  const two = gamepadStatus([{ id: 'Pad A', index: 0 }, { id: 'Pad B', index: 1 }], 'en');
+  assert.equal(two.text, '2 controllers connected · active: Pad A');
+  assert.deepEqual(gamepadListLines([{ id: 'Pad A' }, { id: 'Pad B' }], 'en'), [
+    'Controller 1 (active): Pad A',
+    'Controller 2: Pad B',
+  ]);
+
+  const snap = { id: 'Pad', index: 0, buttons: new Array(16).fill(0), axes: [0.9, 0.2] };
+  snap.buttons[0] = 1;
+  snap.buttons[9] = 1;
+  const map = { ...DEFAULT_GAMEPAD_MAP };
+  const monitor = gamepadMonitor(snap, map, { deadzone: 0.45, lang: 'en' });
+  assert.deepEqual(monitor.dirs, ['right']);
+  assert.match(monitor.text, /Pressed: A, Start/);
+  assert.match(monitor.text, /Stick: 0.90 \/ 0.20 \(deadzone 0.45\) · right/);
+  const neutral = gamepadMonitor({ ...snap, buttons: new Array(16).fill(0), axes: [0, 0] }, map, { lang: 'en' });
+  assert.match(neutral.text, /neutral/);
+});

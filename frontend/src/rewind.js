@@ -1,6 +1,9 @@
 // Pure helpers for the NES rewind UI: clamp the configured length and turn
 // core getRewindInfo() data into the seconds shown in the status bar, play
-// toolbar and rewind indicator. No DOM access, so node:test covers it.
+// toolbar and rewind indicator, in English (default) or German. No DOM
+// access, so node:test covers it.
+
+import { formatNumber, normalizeLanguage } from './i18n.js';
 
 export const DEFAULT_REWIND_SECONDS = 5;
 export const MIN_REWIND_SECONDS = 1;
@@ -18,7 +21,8 @@ export function sanitizeRewindSeconds(value, fallback = DEFAULT_REWIND_SECONDS) 
  * length; seconds come from frames / fps, so PAL (50 Hz) and NTSC (60 Hz)
  * displays both match what the core actually holds.
  */
-export function rewindSummary(info, fps = 60) {
+export function rewindSummary(info, fps = 60, lang = 'en') {
+  const de = normalizeLanguage(lang) === 'de';
   const rate = Number.isFinite(Number(fps)) && Number(fps) > 0 ? Number(fps) : 60;
   const hasInfo = !!info && typeof info === 'object';
   const fixedRaw = hasInfo ? Number(info.fixedFrames) : NaN;
@@ -38,7 +42,7 @@ export function rewindSummary(info, fps = 60) {
       lengthFrames: 0,
       lengthSeconds: 0,
       text: '—',
-      title: 'Rewind is not available for this core',
+      title: de ? 'Zurückspulen ist für diesen Kern nicht verfügbar' : 'Rewind is not available for this core',
     };
   }
   const capacity = Math.max(1, capacityRaw || fixedFrames || 1);
@@ -62,8 +66,11 @@ export function rewindSummary(info, fps = 60) {
     availableSeconds,
     lengthFrames,
     lengthSeconds,
-    text: `${availableSeconds.toFixed(1)} / ${lengthSeconds.toFixed(1)} s`,
-    title: `Rewind: ${availableSeconds.toFixed(1)} of ${lengthSeconds.toFixed(1)} s available `
-      + `(${availableFrames} frames rewindable, buffer ${lengthFrames} frames at ${rate.toFixed(2)} fps)`,
+    text: `${formatNumber(availableSeconds, 1, lang)} / ${formatNumber(lengthSeconds, 1, lang)} s`,
+    title: de
+      ? `Zurückspulen: ${formatNumber(availableSeconds, 1, 'de')} von ${formatNumber(lengthSeconds, 1, 'de')} s verfügbar `
+        + `(${availableFrames} Frames zurückspulbar, Puffer ${lengthFrames} Frames bei ${formatNumber(rate, 2, 'de')} fps)`
+      : `Rewind: ${availableSeconds.toFixed(1)} of ${lengthSeconds.toFixed(1)} s available `
+        + `(${availableFrames} frames rewindable, buffer ${lengthFrames} frames at ${rate.toFixed(2)} fps)`,
   };
 }

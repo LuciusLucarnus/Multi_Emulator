@@ -294,7 +294,7 @@ test('ROM info: topbar ROM selector and mobile/SGB controls are present', () => 
     'joypad_corners_test.gb', 'ppu_round16_test.gb', 'ram16_test.gb',
     'sgb_round16_test.gb', 'mbc1_2x512_test.gb',
   ]) {
-    assert.ok(html.includes(`<option value="${file}">`), `${file} option present`);
+    assert.ok(new RegExp(`<option[^>]*value="${file.replace(/\./g, '\\.')}"`).test(html), `${file} option present`);
   }
   for (const id of ['touch-controls', 'fullscreen-btn', 'play-toolbar', 'opt-gb-sgb', 'gamepad-status']) {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
@@ -302,4 +302,25 @@ test('ROM info: topbar ROM selector and mobile/SGB controls are present', () => 
   for (const action of ['up', 'down', 'left', 'right', 'a', 'b', 'start', 'select']) {
     assert.ok(html.includes(`data-touch="${action}"`), `${action} touch button present`);
   }
+});
+
+test('ROM info formats NES, GB and SMS summaries in German and English', () => {
+  const nesInfo = inspectNesRom(makeInesRom({ prg: new Uint8Array(16384), chr: new Uint8Array(8192), mapper: 0 }));
+  assert.match(formatNesRomInfo(nesInfo), /Mapper #0 · NROM · supported/);
+  assert.match(formatNesRomInfo(nesInfo, 'en'), /supported/);
+  assert.match(formatNesRomInfo(nesInfo, 'de'), /unterstützt/);
+  assert.doesNotMatch(formatNesRomInfo(nesInfo, 'de'), /supported/);
+  assert.match(formatNesRomInfo({ ...nesInfo, supported: false }, 'de'), /nicht unterstützt/);
+  assert.equal(formatRomInfo(nesInfo, 'en'), formatNesRomInfo(nesInfo, 'en'));
+  assert.equal(formatRomInfo(nesInfo, 'de'), formatNesRomInfo(nesInfo, 'de'));
+
+  const gb = inspectGbRom(new Uint8Array(readFileSync(new URL('../../tests/roms/gb/dmg_basic.gb', import.meta.url))));
+  assert.match(formatGbRomInfo(gb, 'en'), /supported/);
+  assert.match(formatGbRomInfo(gb, 'de'), /unterstützt/);
+  assert.equal(formatRomInfo(gb, 'de'), formatGbRomInfo(gb, 'de'));
+
+  const sms = inspectSmsRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-sms-demo.sms', import.meta.url))));
+  assert.match(formatSmsRomInfo(sms, 'en'), /supported/);
+  assert.match(formatSmsRomInfo(sms, 'de'), /unterstützt/);
+  assert.equal(formatRomInfo(sms, 'de'), formatSmsRomInfo(sms, 'de'));
 });

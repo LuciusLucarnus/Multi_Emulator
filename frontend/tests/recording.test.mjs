@@ -218,3 +218,51 @@ test('describeSaveStateError explains Game Boy rejections with the same banner w
   assert.equal(describeSaveStateError('save-state is too small').reason, 'Der Zustand ist unvollständig.');
   assert.equal(describeSaveStateError('Game Boy save state has invalid data').reason, 'Die Daten des Zustands sind ungültig oder beschädigt.');
 });
+
+test('recording, replay and save-state errors render in English when English is active', () => {
+  const rec = {
+    version: 1,
+    system: 'nes',
+    startFrame: 12,
+    frames: Array.from({ length: 120 }, (_, i) => ({ frame: 12 + i, buttons: [0, 0, 0, 0], checksum: 'a'.repeat(16) })),
+  };
+  assert.equal(recordingSummary(rec, 60, 'en').text, '120 frames · 2.00 s');
+  assert.equal(recordingSummary({ startFrame: 4, frames: [] }, 60, 'en').text, '0 frames · 0.00 s');
+  assert.equal(recordingSummary(null, 60, 'en').text, 'No recording yet.');
+  assert.equal(recordingSummary(null, 60, 'de').text, 'Noch keine Aufnahme.');
+
+  const running = replaySummary({
+    active: true, completed: false, ok: true,
+    replayStartFrame: 0, replayEndFrame: 119, totalFrames: 120, replayedFrames: 45,
+    mismatchCount: 0, firstMismatch: null, verify: true,
+  }, 'en');
+  assert.equal(running.text, 'Playback running · 45 / 120 frames');
+  assert.equal(running.short, 'Playback 45/120');
+
+  const mismatch = replaySummary({
+    active: false, completed: true, ok: false,
+    replayStartFrame: 0, replayEndFrame: 119, totalFrames: 120, replayedFrames: 120,
+    mismatchCount: 3,
+    firstMismatch: { frame: 42, expected: '0123456789abcdef', actual: 'fedcba9876543210' },
+    verify: true,
+  }, 'en');
+  assert.equal(mismatch.text, 'Mismatch from frame 42 · 3 of 120 frames');
+  assert.equal(mismatch.short, 'Mismatch frame 42');
+  assert.match(mismatch.detail, /Expected 0123456789abcdef, got fedcba9876543210/);
+  assert.match(mismatch.detail, /3 of 120 frames differ/);
+
+  const ok = replaySummary({
+    active: false, completed: true, ok: true,
+    replayStartFrame: 3, replayEndFrame: 122, totalFrames: 120, replayedFrames: 120,
+    mismatchCount: 0, firstMismatch: null, verify: true,
+  }, 'en');
+  assert.equal(ok.text, 'Run identical · 120 frames compared from frame 3');
+  assert.equal(ok.short, 'Run identical');
+  assert.equal(ok.detail, 'All frame checksums match the recording.');
+
+  const enVersion = describeSaveStateError('Unsupported NES save state version 2 (expected 1)', 'en');
+  assert.match(enVersion.reason, /Wrong version: found 2, expected 1/);
+  assert.match(enVersion.text, /Core message: Unsupported NES save state version 2/);
+  assert.match(describeSaveStateError('NES save state belongs to a different ROM', 'en').reason, /different ROM/);
+  assert.match(describeSaveStateError('', 'en').reason, /rejected/);
+});

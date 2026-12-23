@@ -109,3 +109,17 @@ test('rewindSeconds setting clamps, persists and resets to the 5 s default', () 
   assert.equal(new SettingsStore(storage).current.rewindSeconds, 10);
   assert.equal(store.reset().rewindSeconds, 5);
 });
+
+test('rewindSummary uses German title and decimal comma when German is active', () => {
+  const info = { enabled: true, capacity: 300, frames: 121, canRewind: true, seconds: 2, fixedFrames: null };
+  const de = rewindSummary(info, 60, 'de');
+  assert.equal(de.text, '2,0 / 5,0 s');
+  assert.match(de.title, /^Zurückspulen: 2,0 von 5,0 s verfügbar/);
+  assert.match(de.title, /120 Frames zurückspulbar/);
+  const en = rewindSummary(info, 60, 'en');
+  assert.equal(en.text, '2.0 / 5.0 s');
+  assert.match(en.title, /^Rewind: 2\.0 of 5\.0 s available/);
+  const off = rewindSummary(null, 60, 'de');
+  assert.equal(off.text, '—');
+  assert.equal(off.title, 'Zurückspulen ist für diesen Kern nicht verfügbar');
+});

@@ -1,16 +1,17 @@
-// Pure helpers for the NES input recording UI: German length/result text,
-// replay summaries from the core's getInputReplayInfo() and clear save-state
-// rejection messages that keep the core's original wording. No DOM access,
-// so node:test covers it.
+// Pure helpers for the NES input recording UI: length/result texts in German
+// (default) or English, replay summaries from the core's getInputReplayInfo()
+// and clear save-state rejection messages that keep the core's original
+// wording. No DOM access, so node:test covers it.
+
+import { formatNumber, normalizeLanguage, t } from './i18n.js';
 
 export function formatDeNumber(value, digits = 2) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return (0).toFixed(digits).replace('.', ',');
-  return n.toFixed(digits).replace('.', ',');
+  return formatNumber(value, digits, 'de');
 }
 
 /** Length summary for a live or finished InputRecording (or plain JSON object). */
-export function recordingSummary(recording, fps = 60) {
+export function recordingSummary(recording, fps = 60, lang = 'de') {
+  const l = normalizeLanguage(lang);
   const rate = Number.isFinite(Number(fps)) && Number(fps) > 0 ? Number(fps) : 60;
   if (!recording || typeof recording !== 'object') {
     return {
@@ -20,7 +21,7 @@ export function recordingSummary(recording, fps = 60) {
       lastFrame: null,
       endFrame: null,
       seconds: 0,
-      text: 'Noch keine Aufnahme.',
+      text: t(l, 'recording.summary.none'),
     };
   }
   const list = Array.isArray(recording.frames) ? recording.frames : [];
@@ -40,8 +41,12 @@ export function recordingSummary(recording, fps = 60) {
     endFrame,
     seconds,
     text: frames === 0
-      ? '0 Frames · 0,00 s'
-      : `${frames} ${frames === 1 ? 'Frame' : 'Frames'} · ${formatDeNumber(seconds, 2)} s`,
+      ? t(l, 'recording.summary.zero')
+      : t(l, 'recording.summary.frames', {
+        frames,
+        label: t(l, frames === 1 ? 'recording.frameOne' : 'recording.frameMany'),
+        seconds: formatNumber(seconds, 2, l),
+      }),
   };
 }
 
@@ -50,22 +55,31 @@ function shortChecksum(value) {
   return text.length > 8 ? `${text.slice(0, 8)}…` : text;
 }
 
-function mismatchDetail(mismatch, mismatchCount, total, finished) {
+function mismatchDetail(mismatch, mismatchCount, total, finished, lang) {
   const parts = [];
   if (mismatch) {
-    parts.push(`Erwartet ${mismatch.expected ?? '—'}, erhalten ${mismatch.actual ?? '—'}`);
+    parts.push(t(lang, 'recording.replay.expected', {
+      expected: mismatch.expected ?? '—',
+      actual: mismatch.actual ?? '—',
+    }));
   }
   if (total > 0) {
-    parts.push(`${mismatchCount} von ${total} Frames weichen ab${finished ? '' : ' (Wiedergabe läuft noch)'}`);
+    parts.push(t(lang, 'recording.replay.mismatchDetail', {
+      count: mismatchCount,
+      total,
+      running: finished ? '' : t(lang, 'recording.replay.stillRunning'),
+    }));
   }
   return parts.join(' · ');
 }
 
 /**
- * Turn the core's getInputReplayInfo() into a visible German result.
+ * Turn the core's getInputReplayInfo() into a visible result in German
+ * (default) or English.
  * state: idle | running | stopped | ok | mismatch.
  */
-export function replaySummary(info) {
+export function replaySummary(info, lang = 'de') {
+  const l = normalizeLanguage(lang);
   const idle = {
     state: 'idle',
     ok: true,
@@ -93,9 +107,9 @@ export function replaySummary(info) {
         ok: false,
         mismatch: true,
         firstFrame,
-        text: `Abweichung ab Frame ${firstFrame ?? '?'} · ${done} / ${total} Frames`,
-        short: `Abweichung Frame ${firstFrame ?? '?'}`,
-        detail: mismatchDetail(mismatch, mismatchCount, total, false),
+        text: t(l, 'recording.replay.mismatchRunning', { frame: firstFrame ?? '?', done, total }),
+        short: t(l, 'recording.replay.mismatchShort', { frame: firstFrame ?? '?' }),
+        detail: mismatchDetail(mismatch, mismatchCount, total, false, l),
       };
     }
     return {
@@ -103,9 +117,13 @@ export function replaySummary(info) {
       ok: true,
       mismatch: false,
       firstFrame: null,
-      text: `Wiedergabe läuft · ${done} / ${total} Frames`,
-      short: `Wiedergabe ${done}/${total}`,
-      detail: `Frames ${start}–${end ?? '?'} · ${verifyOff ? 'ohne Prüfsummenvergleich' : 'Prüfsumme pro Frame'}`,
+      text: t(l, 'recording.replay.running', { done, total }),
+      short: t(l, 'recording.replay.runningShort', { done, total }),
+      detail: t(l, 'recording.replay.runningDetail', {
+        start,
+        end: end ?? '?',
+        verify: t(l, verifyOff ? 'recording.replay.verifyOff' : 'recording.replay.verifyOn'),
+      }),
     };
   }
 
@@ -117,12 +135,10 @@ export function replaySummary(info) {
         mismatch: false,
         firstFrame: null,
         text: verifyOff
-          ? `Lauf abgespielt · ${total} Frames ab Frame ${start} (ohne Prüfsummenvergleich)`
-          : `Lauf identisch · ${total} Frames ab Frame ${start} verglichen`,
-        short: verifyOff ? 'Lauf abgespielt' : 'Lauf identisch',
-        detail: verifyOff
-          ? 'Die Aufnahme wurde abgespielt, aber nicht mit Prüfsummen verglichen.'
-          : 'Alle Frame-Prüfsummen stimmen mit der Aufnahme überein.',
+          ? t(l, 'recording.replay.okNoVerify', { total, start })
+          : t(l, 'recording.replay.okVerify', { total, start }),
+        short: t(l, verifyOff ? 'recording.replay.okNoVerifyShort' : 'recording.replay.okShort'),
+        detail: t(l, verifyOff ? 'recording.replay.okNoVerifyDetail' : 'recording.replay.okDetail'),
       };
     }
     return {
@@ -130,9 +146,9 @@ export function replaySummary(info) {
       ok: false,
       mismatch: true,
       firstFrame,
-      text: `Abweichung ab Frame ${firstFrame ?? '?'} · ${mismatchCount} von ${total} Frames`,
-      short: `Abweichung Frame ${firstFrame ?? '?'}`,
-      detail: mismatchDetail(mismatch, mismatchCount, total, true),
+      text: t(l, 'recording.replay.mismatchDone', { frame: firstFrame ?? '?', count: mismatchCount, total }),
+      short: t(l, 'recording.replay.mismatchShort', { frame: firstFrame ?? '?' }),
+      detail: mismatchDetail(mismatch, mismatchCount, total, true, l),
     };
   }
 
@@ -143,9 +159,9 @@ export function replaySummary(info) {
       ok: false,
       mismatch: true,
       firstFrame,
-      text: `Abweichung ab Frame ${firstFrame ?? '?'} · Wiedergabe gestoppt bei ${done} / ${total}`,
-      short: `Abweichung Frame ${firstFrame ?? '?'}`,
-      detail: mismatchDetail(mismatch, mismatchCount, total, false),
+      text: t(l, 'recording.replay.mismatchStopped', { frame: firstFrame ?? '?', done, total }),
+      short: t(l, 'recording.replay.mismatchShort', { frame: firstFrame ?? '?' }),
+      detail: mismatchDetail(mismatch, mismatchCount, total, false, l),
     };
   }
   return {
@@ -153,45 +169,47 @@ export function replaySummary(info) {
     ok: true,
     mismatch: false,
     firstFrame: null,
-    text: `Wiedergabe gestoppt · ${done} / ${total} Frames`,
-    short: `Wiedergabe gestoppt ${done}/${total}`,
-    detail: `Ab Frame ${start} abgespielt, bis Frame ${done ? start + done - 1 : start}.`,
+    text: t(l, 'recording.replay.stopped', { done, total }),
+    short: t(l, 'recording.replay.stoppedShort', { done, total }),
+    detail: t(l, 'recording.replay.stoppedDetail', { start, end: done ? start + done - 1 : start }),
   };
 }
 
 /**
- * German explanation for a rejected save state. The core's exact message is
- * kept as `coreMessage` so the UI can show it next to the explanation.
+ * Explanation for a rejected save state in German (default) or English. The
+ * core's exact message is kept as `coreMessage` so the UI can show it next to
+ * the explanation.
  */
-export function describeSaveStateError(message) {
-  const raw = String(message ?? '').trim() || 'Unbekannter Fehler';
+export function describeSaveStateError(message, lang = 'de') {
+  const l = normalizeLanguage(lang);
+  const raw = String(message ?? '').trim() || t(l, 'save.unknownError');
   let reason = '';
   const version = raw.match(/Unsupported .*?save[- ]?state version:?\s*(.*?)\s*(?:\(expected ([^)]+)\))?\s*$/i);
   if (version) {
     reason = version[2]
-      ? `Falsche Version: gefunden ${version[1]}, erwartet ${version[2]}.`
-      : `Falsche Version: gefunden ${version[1]}.`;
+      ? t(l, 'save.rejected.versionBoth', { found: version[1], expected: version[2] })
+      : t(l, 'save.rejected.versionOnly', { found: version[1] });
   } else if (/belongs to a different ROM/i.test(raw)) {
-    reason = 'Der Zustand gehört zu einem anderen ROM.';
+    reason = t(l, 'save.rejected.otherRom');
   } else if (/does not match the loaded cartridge/i.test(raw)) {
-    reason = 'Der Zustand gehört zu einem anderen ROM oder einer anderen Cartridge.';
+    reason = t(l, 'save.rejected.otherCart');
   } else if (/missing the ROM checksum/i.test(raw)) {
-    reason = 'Die ROM-Prüfsumme fehlt im Zustand.';
+    reason = t(l, 'save.rejected.missingChecksum');
   } else if (/checksum mismatch/i.test(raw)) {
-    reason = 'Die Prüfsumme des Zustands stimmt nicht. Er ist beschädigt oder gehört zu einem anderen ROM.';
+    reason = t(l, 'save.rejected.checksum');
   } else if (/invalid data/i.test(raw)) {
-    reason = 'Die Daten des Zustands sind ungültig oder beschädigt.';
+    reason = t(l, 'save.rejected.invalid');
   } else if (/not an? .*save state|not a PolyCore GB save-state/i.test(raw)) {
-    reason = 'Die Datei ist kein Zustand dieses Systems.';
+    reason = t(l, 'save.rejected.notState');
   } else if (/incomplete|too small|too short/i.test(raw)) {
-    reason = 'Der Zustand ist unvollständig.';
+    reason = t(l, 'save.rejected.incomplete');
   } else {
-    reason = 'Der Kern hat den Zustand abgelehnt.';
+    reason = t(l, 'save.rejected.generic');
   }
   return {
     reason,
     coreMessage: raw,
-    text: `${reason} Meldung des Kerns: ${raw}`,
+    text: t(l, 'save.rejected.text', { reason, raw }),
   };
 }
 

@@ -4,6 +4,7 @@
 import { toUint8Array } from '../../core/Cartridge.js';
 import { parseInes, isMapperSupported } from '../../systems/nes/index.js';
 import { parseSmsRom } from '../../systems/sms/index.js';
+import { normalizeLanguage, t } from './i18n.js';
 
 /** Display names for the mappers known to PolyCore. */
 export const NES_MAPPER_NAMES = Object.freeze({
@@ -124,17 +125,30 @@ export function inspectNesRom(input) {
   };
 }
 
+/** Localize the known English inspection warnings for German. */
+function localizeWarning(warning, lang) {
+  if (!warning || normalizeLanguage(lang) === 'en') return warning;
+  if (/^No TMR SEGA header$/i.test(warning)) return t('de', 'romInfo.warnNoSegaHeader');
+  const cart = /^Unknown cartridge type 0x([0-9a-f]+)$/i.exec(warning);
+  if (cart) return t('de', 'romInfo.warnUnknownCart', { code: cart[1].toUpperCase() });
+  const sub = /^Unknown NES 2\.0 submapper (\d+) \(mapper (\d+)\)$/i.exec(warning);
+  if (sub) return t('de', 'romInfo.warnUnknownSubmapper', { n: sub[1], mapper: sub[2] });
+  return warning;
+}
+
 /** One-line summary for the status bar / ROM info tooltip. */
-export function formatNesRomInfo(info) {
+export function formatNesRomInfo(info, lang = 'en') {
   if (!info) return '';
+  const l = normalizeLanguage(lang);
+  const mapperName = l === 'de' && info.mapperName === 'Unknown mapper' ? 'Unbekannter Mapper' : info.mapperName;
   const parts = [
-    `Mapper #${info.mapperId} · ${info.mapperName}`,
-    info.supported ? 'supported' : 'not supported',
+    `Mapper #${info.mapperId} · ${mapperName}`,
+    t(l, info.supported ? 'romInfo.supported' : 'romInfo.notSupported'),
     `PRG ${formatNesRomSize(info.prgSize)}`,
     `CHR ${info.hasChrRam ? `${formatNesRomSize(info.chrRamSize)} RAM` : formatNesRomSize(info.chrSize)}`,
   ];
-  if (info.format === 'NES 2.0' && info.submapper) parts.push(`submapper ${info.submapper}`);
-  if (info.warning) parts.push(`⚠ ${info.warning}`);
+  if (info.format === 'NES 2.0' && info.submapper) parts.push(t(l, 'romInfo.submapper', { n: info.submapper }));
+  if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
 }
 
@@ -232,17 +246,18 @@ export function inspectGbRom(input) {
 }
 
 /** One-line summary for Game Boy / Game Boy Color ROMs. */
-export function formatGbRomInfo(info) {
+export function formatGbRomInfo(info, lang = 'en') {
   if (!info) return '';
+  const l = normalizeLanguage(lang);
   const parts = [
     `Mapper #${info.mapperId} · ${info.mapperName}`,
-    info.supported ? 'supported' : 'not supported',
+    t(l, info.supported ? 'romInfo.supported' : 'romInfo.notSupported'),
     `PRG ${formatNesRomSize(info.prgSize)}`,
     'CHR —',
     `RAM ${formatNesRomSize(info.ramSize)}`,
   ];
   if (Number.isInteger(info.cartType)) parts.push(`type 0x${info.cartType.toString(16).padStart(2, '0').toUpperCase()}`);
-  if (info.warning) parts.push(`⚠ ${info.warning}`);
+  if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
 }
 
@@ -269,16 +284,17 @@ export function inspectSmsRom(input, systemId = 'sms') {
 }
 
 /** One-line summary for SMS / Game Gear ROMs. */
-export function formatSmsRomInfo(info) {
+export function formatSmsRomInfo(info, lang = 'en') {
   if (!info) return '';
+  const l = normalizeLanguage(lang);
   const parts = [
     `Mapper #${info.mapperId} · ${info.mapperName}`,
-    info.supported ? 'supported' : 'not supported',
+    t(l, info.supported ? 'romInfo.supported' : 'romInfo.notSupported'),
     `PRG ${formatNesRomSize(info.prgSize)}`,
     'CHR —',
   ];
   if (info.ramSize) parts.push(`RAM ${formatNesRomSize(info.ramSize)}`);
-  if (info.warning) parts.push(`⚠ ${info.warning}`);
+  if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
 }
 
@@ -291,9 +307,9 @@ export function inspectRom(systemId, input) {
 }
 
 /** Format any ROM info object for the #rom-info status line. */
-export function formatRomInfo(info) {
+export function formatRomInfo(info, lang = 'en') {
   if (!info) return '';
-  if (info.system === 'gb') return formatGbRomInfo(info);
-  if (info.system === 'sms') return formatSmsRomInfo(info);
-  return formatNesRomInfo(info);
+  if (info.system === 'gb') return formatGbRomInfo(info, lang);
+  if (info.system === 'sms') return formatSmsRomInfo(info, lang);
+  return formatNesRomInfo(info, lang);
 }

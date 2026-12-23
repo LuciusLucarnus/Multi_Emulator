@@ -12,6 +12,22 @@ import { describeSaveStateError } from '../src/recording.js';
 import createGbCore from '../../systems/gb/wasm/gb_core.mjs';
 import { gbAudioRows } from '../../debugger/src/gb-graphics.js';
 
+// Deterministic host clock for this file. The core's MBC3 RTC reads the host
+// clock through Emscripten (`std::time` -> `emscripten_date_now` ->
+// `Date.now()`), and `Rtc::serialize()` syncs elapsed host time into the
+// save-state blob on every `saveState()`. With the real clock, two identical
+// captures around a second boundary differ in the RTC seconds, so snapshot
+// side-effect checks ("state blob untouched") and the legacy rejected-load
+// check flaked when the wall clock ticked between the calls. Freezing the
+// clock keeps those checks strict (any real state mutation still shows up)
+// and makes the RTC catch-up tests below deterministic; the raw-WASM HuC3 and
+// TAMA5 tests keep using the core's own injectable time source.
+const REAL_DATE_NOW = Date.now;
+Date.now = () => 1_700_000_000_000;
+test.after(() => {
+  Date.now = REAL_DATE_NOW;
+});
+
 const GB = findSystem('gb');
 const romUrl = (name) => new URL(`../../tests/roms/gb/${name}`, import.meta.url);
 const ROMS = {
