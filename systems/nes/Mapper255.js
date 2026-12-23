@@ -13,8 +13,9 @@
  *     ((B << 6) | (A11-A6)).
  * In 16 KiB mode the selected 16 KiB bank is visible at both $8000-$BFFF and
  * $C000-$FFFF (mirrored). CHR RAM boards are mapped unbanked (8 KiB). There is
- * no PRG RAM, no IRQ, and no bus conflict. The optional 4x4-bit RAM on the
- * 74'670 footprint is not modelled; $6000-$7FFF reads open bus. The banking
+ * no IRQ, and no bus conflict. The optional 74'670 footprint provides 16 bits
+ * of RAM as four 4-bit registers at $5800-$5803 (mirrored through $5804-$5FFF;
+ * upper data bits read CPU open bus); $6000-$7FFF reads open bus. The banking
  * latch boots as 0 for determinism (real hardware latches are random).
  */
 import { Mapper, registerMapper } from './Mapper.js';
@@ -43,6 +44,7 @@ export class Mapper255 extends Mapper {
 
   reset() {
     this.latch = 0;
+    this.ram670 = new Uint8Array(4);
     this.restoreMirroring('vertical');
   }
 
@@ -68,12 +70,21 @@ export class Mapper255 extends Mapper {
   }
 
   cpuRead(address) {
+    address &= 0xffff;
+    if (address >= 0x5800 && address < 0x6000) {
+      return (this.openBusByte() & 0xf0) | (this.ram670[address & 3] & 0x0f);
+    }
     if (address < 0x8000) return this.openBusByte();
     const bank = this.prgBankFor(address);
     return this.cartridge.prgRom[bank * MAPPER255_PRG_BANK_SIZE + (address & 0x3fff)];
   }
 
   cpuWrite(address, value) {
+    address &= 0xffff;
+    if (address >= 0x5800 && address < 0x6000) {
+      this.ram670[address & 3] = value & 0x0f;
+      return;
+    }
     if (address < 0x8000) return;
     // The written data byte is ignored; the address lines themselves are latched.
     this.latch = address & 0xffff;
@@ -101,12 +112,17 @@ export class Mapper255 extends Mapper {
       version: 1,
       latch: this.latch,
       mirroring: this.mirroring,
+      ram670: Array.from(this.ram670),
     };
   }
 
   loadState(state) {
     if (!state) return;
     this.latch = (state.latch ?? 0) & 0xffff;
+    this.ram670.fill(0);
+    if (Array.isArray(state.ram670)) {
+      for (let i = 0; i < 4; i++) this.ram670[i] = (state.ram670[i] ?? 0) & 0x0f;
+    }
     const { m } = this.latchFields();
     const saved = state.mirroring;
     this.restoreMirroring(

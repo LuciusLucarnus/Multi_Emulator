@@ -336,8 +336,8 @@ export class Mapper4 extends Mapper {
     }
   }
 
-  /** 1 KiB CHR bank index for a PPU pattern address. */
-  chrBankFor(address) {
+  /** Raw CHR bank register value before scrambling and size wrapping. */
+  rawChrBankFor(address) {
     const inverted = (this.bankSelect & 0x80) !== 0;
     const r = this.bankRegs;
     let bank;
@@ -352,7 +352,12 @@ export class Mapper4 extends Mapper {
     } else {
       bank = (r[1] & 0xfe) + ((address - 0x1800) >> 10);
     }
-    return this.scrambleChrBank(bank) % this.chrBanks;
+    return bank;
+  }
+
+  /** 1 KiB CHR bank index for a PPU pattern address. */
+  chrBankFor(address) {
+    return this.scrambleChrBank(this.rawChrBankFor(address)) % this.chrBanks;
   }
 
   clockA12(address) {

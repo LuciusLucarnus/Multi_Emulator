@@ -362,37 +362,71 @@ test('RAMBO-1 IRQ cycle mode: four-stage prescaler, reload odd kick, delay, ack/
   assert.equal(mapper.irqLine, false);
 });
 
-test('RAMBO-1 IRQ scanline mode clocks on PPU A12 rises and ignores A12 in cycle mode', () => {
+test('RAMBO-1 IRQ scanline mode uses the 16-M2-low filter and ignores A12 in cycle mode', () => {
   const mapper = new Mapper64(ramboCartridge(64));
   const low = () => mapper.ppuRead(0x0000);
   const high = () => mapper.ppuRead(0x1000);
+  // A low-A12 read followed by 16 CPU cycles fills the 4-bit filter; the next
+  // CPU cycle with A12 high clocks the IRQ counter.
+  const lowPhase = () => {
+    low();
+    mapper.advanceCpuCycles(16);
+  };
+  const highPhase = () => {
+    high();
+    mapper.advanceCpuCycles(1);
+  };
   mapper.cpuWrite(0xe001, 0);
   mapper.cpuWrite(0xc000, 2);
   mapper.cpuWrite(0xc001, 0); // scanline mode
   assert.equal(mapper.irqMode, false);
 
-  low();
-  high(); // A12 rise 1: reload 2|1=3
+  lowPhase();
+  highPhase(); // A12 rise 1: reload 2|1=3
   assert.equal(mapper.irqCounter, 3);
   assert.equal(mapper.irqLine, false);
-  low();
-  high(); // 2
+  lowPhase();
+  highPhase(); // 2
   assert.equal(mapper.irqCounter, 2);
-  low();
-  high(); // 1
+  lowPhase();
+  highPhase(); // 1
   assert.equal(mapper.irqCounter, 1);
-  low();
-  high(); // 0 -> delay 4 CPU cycles
+  lowPhase();
+  highPhase(); // 0 -> delay 4 CPU cycles
   assert.equal(mapper.irqCounter, 0);
   assert.equal(mapper.irqDelay, 4);
   assert.equal(mapper.irqLine, false);
-  // Repeated high reads without a fresh low do not clock again.
+  // Repeated high reads without a fresh low phase do not clock again.
   high();
+  mapper.advanceCpuCycles(1);
   assert.equal(mapper.irqCounter, 0);
-  mapper.advanceCpuCycles(3);
+  mapper.advanceCpuCycles(2);
   assert.equal(mapper.irqLine, false);
   mapper.advanceCpuCycles(1);
   assert.equal(mapper.irqLine, true, 'scanline IRQ also waits four CPU cycles');
+  mapper.cpuWrite(0xe000, 0);
+
+  // Filter boundary: 15 low M2 cycles are not enough, the 16th fills it.
+  mapper.cpuWrite(0xc000, 5);
+  mapper.cpuWrite(0xc001, 0); // clears counter and requests reload
+  mapper.cpuWrite(0xe001, 0);
+  low();
+  mapper.advanceCpuCycles(15);
+  assert.equal(mapper.m2Filter, 15);
+  high();
+  mapper.advanceCpuCycles(1);
+  assert.equal(mapper.irqReload, true, '15 low cycles must not clock');
+  low();
+  mapper.advanceCpuCycles(16);
+  assert.equal(mapper.m2Filter, 16);
+  high();
+  mapper.advanceCpuCycles(1);
+  assert.equal(mapper.irqReload, false, '16 low cycles clock the counter');
+  assert.equal(mapper.irqCounter, 5);
+  // While A12 stays high the filter resets to 0 and does not re-clock.
+  mapper.advanceCpuCycles(20);
+  assert.equal(mapper.irqCounter, 5);
+  assert.equal(mapper.m2Filter, 0);
   mapper.cpuWrite(0xe000, 0);
 
   // In cycle mode A12 edges are ignored.
@@ -403,6 +437,7 @@ test('RAMBO-1 IRQ scanline mode clocks on PPU A12 rises and ignores A12 in cycle
   high();
   low();
   high();
+  mapper.advanceCpuCycles(1);
   assert.equal(mapper.irqReload, true, 'A12 edges did not clock while in cycle mode');
   assert.equal(mapper.irqCounter, 0);
 });

@@ -57,8 +57,8 @@ test('Mapper 90: PRG modes, outer bank, CHR banking, PRG RAM, IRQ and save state
   mapper.cpuWrite(0x8003, 9);
   assert.equal(mapper.cpuRead(0xe000), 63, 'upper bank fixed inside the outer bank');
 
-  // Outer 512 KiB bank ($D003 bits 0-1) moves the fixed bank to 127.
-  mapper.cpuWrite(0xd003, 1);
+  // Outer 512 KiB bank ($D003 bits 2-1, PP) moves the fixed bank to 127.
+  mapper.cpuWrite(0xd003, 2);
   assert.equal(mapper.cpuRead(0xe000), 127);
   assert.equal(mapper.cpuRead(0x8000), 65); // bank 1 -> 64 + 1
   mapper.cpuWrite(0xd003, 0);

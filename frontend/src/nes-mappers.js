@@ -1,5 +1,5 @@
 // Complete NES mapper table for the searchable mapper dialog and the ROM
-// info line. One row per ID (72 IDs, README round 28) with board, notes and
+// info line. One row per ID (73 IDs, README round 29) with board, notes and
 // honest limits. `approximate` marks mappers that are only roughly modelled
 // or intentional fallbacks; `limits` lists partial gaps. Pure data + helpers,
 // no DOM, so node:test covers it and node can verify it against the core.
@@ -18,7 +18,7 @@ function mapper(id, name, board, note, { approximate = false, limits = null } = 
   });
 }
 
-/** All 72 NES mapper IDs from the README, sorted by ID. */
+/** All 73 NES mapper IDs from the README, sorted by ID. */
 export const NES_MAPPER_TABLE = Object.freeze([
   mapper(0, 'NROM', 'NROM',
     B('Kein Banking: 16/32 KiB PRG, 8 KiB CHR, Header-Mirroring.',
@@ -48,8 +48,8 @@ export const NES_MAPPER_TABLE = Object.freeze([
       'PRG/CHR banking, ExRAM incl. extended attributes, vertical split, multiplier, scanline IRQ, pulse/PCM; NES 2.0 submappers 0/1.'),
     {
       approximate: true,
-      limits: B('Scanline-IRQ vereinfacht (Scanline-Grenzen, kein A12-Filter); MMC5-Pulsgeneratoren nicht gemischt; $5015 nur Enable-/Status-Bits 0–1; MMC5A-Zusatzregister ($5207–$520A, $5800–$5BFF) und ExRAM-Arbitration fehlen.',
-        'Scanline IRQ simplified (scanline boundaries, no A12 filter); MMC5 pulse generators are not mixed; $5015 only enable/status bits 0–1; MMC5A extra registers ($5207–$520A, $5800–$5BFF) and ExRAM arbitration are missing.'),
+      limits: B('Scanline-IRQ löst an Scanline-Grenzen aus (Hardware erkennt bei PPU-Zyklus 4), In-Frame-Clearing nicht CPU-Zyklus-exakt; PRG-RAM als zusammenhängender Superset; MMC5A-Pin-Eingänge ($5207–$520A) lesen 0; ExRAM-Arbitration fehlt.',
+        'Scanline IRQ triggers on scanline boundaries (hardware detects at PPU cycle 4), in-frame clearing is not CPU-cycle exact; PRG RAM as a contiguous superset; MMC5A pin inputs ($5207–$520A) read 0; ExRAM arbitration is missing.'),
     }),
   mapper(6, 'MMC3 clone', 'MMC3 clone',
     B('MMC3-Klon mit MMC3-Banking, Mirroring und IRQ.',
@@ -95,48 +95,33 @@ export const NES_MAPPER_TABLE = Object.freeze([
         'Namco 129 length-only variant not separate; pin 22 behaviour only stored; converter multiplex noise approximated as averaged channel output; expansion mix uses extra nonlinear terms instead of an analog DAC circuit.'),
     }),
   mapper(21, 'VRC4a/c', 'VRC2/VRC4',
-    B('PRG-/CHR-Banking, Mirroring, PRG-RAM, Cycle-/Scanline-IRQ; VRC4a/c-Wiring.',
-      'PRG/CHR banking, mirroring, PRG RAM, cycle/scanline IRQ; VRC4a/c wiring.'),
-    {
-      approximate: true,
-      limits: B('IRQ als CPU-Zyklus-Prescaler angenähert (kein PPU-Dot-genauer A12-/Scanline-Pfad).',
-        'IRQ approximated as a CPU cycle prescaler (no PPU dot-exact A12/scanline path).'),
-    }),
+    B('PRG-/CHR-Banking, Mirroring, PRG-RAM, Cycle-/Scanline-IRQ; VRC4a/c-Wiring; VRC-IRQ CPU-Zyklus-exakt (Prescaler 341, −3 pro Zyklus).',
+      'PRG/CHR banking, mirroring, PRG RAM, cycle/scanline IRQ; VRC4a/c wiring; VRC IRQ exact per CPU cycle (prescaler 341, −3 per cycle).'),
+    { limits: B('PRG-RAM dekodiert das volle 8-KiB-Fenster $6000–$7FFF statt 2 KiB auf VRC4-Boards.',
+      'PRG RAM decodes the full 8 KiB window $6000–$7FFF instead of 2 KiB on VRC4 boards.') }),
   mapper(22, 'VRC2a', 'VRC2/VRC4',
     B('CHR >> 1 (max. 128 KiB), kein Latch/IRQ, PRG-Banking, Mirroring.',
       'CHR >> 1 (max. 128 KiB), no latch/IRQ, PRG banking, mirroring.')),
   mapper(23, 'VRC4e/f', 'VRC2/VRC4',
-    B('PRG-/CHR-Banking, Mirroring, PRG-RAM, Cycle-/Scanline-IRQ; Varianten VRC4e/f, VRC2b (23.3).',
-      'PRG/CHR banking, mirroring, PRG RAM, cycle/scanline IRQ; variants VRC4e/f, VRC2b (23.3).'),
-    {
-      approximate: true,
-      limits: B('IRQ als CPU-Zyklus-Prescaler angenähert (kein PPU-Dot-genauer A12-/Scanline-Pfad).',
-        'IRQ approximated as a CPU cycle prescaler (no PPU dot-exact A12/scanline path).'),
-    }),
+    B('PRG-/CHR-Banking, Mirroring, PRG-RAM, Cycle-/Scanline-IRQ; Varianten VRC4e/f, VRC2b (23.3); VRC-IRQ CPU-Zyklus-exakt (Prescaler 341, −3 pro Zyklus).',
+      'PRG/CHR banking, mirroring, PRG RAM, cycle/scanline IRQ; variants VRC4e/f, VRC2b (23.3); VRC IRQ exact per CPU cycle (prescaler 341, −3 per cycle).'),
+    { limits: B('PRG-RAM dekodiert das volle 8-KiB-Fenster $6000–$7FFF statt 2 KiB auf VRC4-Boards.',
+      'PRG RAM decodes the full 8 KiB window $6000–$7FFF instead of 2 KiB on VRC4 boards.') }),
   mapper(24, 'VRC6a', 'VRC6',
-    B('PRG-/CHR-Banking, Mirroring, PRG-RAM-Gate, Expansions-Audio (2 Pulse + Sägezahn).',
-      'PRG/CHR banking, mirroring, PRG RAM gate, expansion audio (2 pulses + sawtooth).'),
-    {
-      approximate: true,
-      limits: B('IRQ als CPU-Zyklus-Prescaler angenähert; Nametable-ROM-Bit 4 und erweiterte Banking-Modi 1–3 nicht modelliert.',
-        'IRQ approximated as a CPU cycle prescaler; nametable ROM bit 4 and extended banking modes 1–3 are not modelled.'),
-    }),
+    B('PRG-/CHR-Banking (Modi 0–3), Mirroring, PRG-RAM-Gate, VRC-IRQ CPU-Zyklus-exakt, Expansions-Audio (2 Pulse + Sägezahn).',
+      'PRG/CHR banking (modes 0–3), mirroring, PRG RAM gate, VRC IRQ exact per CPU cycle, expansion audio (2 pulses + sawtooth).'),
+    { limits: B('Nametable-ROM-Bit 4 und Nametable-Regeln der Modi 1–3 nicht modelliert; Audio über die APU-Mischkennlinie statt linearer VRC6-DAC-Summe.',
+      'Nametable ROM bit 4 and nametable rules of modes 1–3 not modelled; audio uses the APU mixing curve instead of a linear VRC6 DAC sum.') }),
   mapper(25, 'VRC4b/d', 'VRC2/VRC4',
-    B('PRG-/CHR-Banking, Mirroring, PRG-RAM, Cycle-/Scanline-IRQ; Varianten VRC4b/d, VRC2c (25.3).',
-      'PRG/CHR banking, mirroring, PRG RAM, cycle/scanline IRQ; variants VRC4b/d, VRC2c (25.3).'),
-    {
-      approximate: true,
-      limits: B('IRQ als CPU-Zyklus-Prescaler angenähert (kein PPU-Dot-genauer A12-/Scanline-Pfad).',
-        'IRQ approximated as a CPU cycle prescaler (no PPU dot-exact A12/scanline path).'),
-    }),
+    B('PRG-/CHR-Banking, Mirroring, PRG-RAM, Cycle-/Scanline-IRQ; Varianten VRC4b/d, VRC2c (25.3); VRC-IRQ CPU-Zyklus-exakt (Prescaler 341, −3 pro Zyklus).',
+      'PRG/CHR banking, mirroring, PRG RAM, cycle/scanline IRQ; variants VRC4b/d, VRC2c (25.3); VRC IRQ exact per CPU cycle (prescaler 341, −3 per cycle).'),
+    { limits: B('PRG-RAM dekodiert das volle 8-KiB-Fenster $6000–$7FFF statt 2 KiB auf VRC4-Boards.',
+      'PRG RAM decodes the full 8 KiB window $6000–$7FFF instead of 2 KiB on VRC4 boards.') }),
   mapper(26, 'VRC6b', 'VRC6',
-    B('Wie VRC6a mit VRC6b-Wiring inkl. Expansions-Audio.',
-      'Like VRC6a with VRC6b wiring incl. expansion audio.'),
-    {
-      approximate: true,
-      limits: B('IRQ als CPU-Zyklus-Prescaler angenähert; Nametable-ROM-Bit 4 und erweiterte Banking-Modi 1–3 nicht modelliert.',
-        'IRQ approximated as a CPU cycle prescaler; nametable ROM bit 4 and extended banking modes 1–3 are not modelled.'),
-    }),
+    B('Wie VRC6a mit VRC6b-Wiring inkl. Expansions-Audio und CPU-Zyklus-exaktem VRC-IRQ.',
+      'Like VRC6a with VRC6b wiring incl. expansion audio and CPU-cycle-exact VRC IRQ.'),
+    { limits: B('Nametable-ROM-Bit 4 und Nametable-Regeln der Modi 1–3 nicht modelliert; Audio über die APU-Mischkennlinie statt linearer VRC6-DAC-Summe.',
+      'Nametable ROM bit 4 and nametable rules of modes 1–3 not modelled; audio uses the APU mixing curve instead of a linear VRC6 DAC sum.') }),
   mapper(28, 'Action 53', 'Action 53',
     B('Register-Select $5000–$5FFF, PRG-Outer-Banking (32–256 KiB), 32 KiB CHR-RAM, Mirroring, optionales PRG-RAM; kein IRQ.',
       'Register select $5000–$5FFF, PRG outer banking (32–256 KiB), 32 KiB CHR RAM, mirroring, optional PRG RAM; no IRQ.')),
@@ -166,11 +151,8 @@ export const NES_MAPPER_TABLE = Object.freeze([
   mapper(64, 'Tengen RAMBO-1', 'Tengen RAMBO-1',
     B('MMC3-artiges Banking, 4-stufiger IRQ-Prescaler, Scanline-/A12- und CPU-Cycle-Modus, 2-/1-KiB-CHR, kein PRG-RAM.',
       'MMC3-style banking, 4-stage IRQ prescaler, scanline/A12 and CPU cycle mode, 2/1 KiB CHR, no PRG RAM.'),
-    {
-      approximate: true,
-      limits: B('M2-Low-Filter über beobachtete A12-Flanken angenähert; Force-Clock von Skull & Crossbones nicht modelliert; Power-On-Werte deterministisch 0.',
-        'M2 low filter approximated via observed A12 edges; Skull & Crossbones force-clock not modelled; power-on values deterministically 0.'),
-    }),
+    { limits: B('16-M2-Low-Filter und CPU-Cycle-Prescaler exakt, aber Force-Clock von Skull & Crossbones nicht modelliert; Power-On-Werte deterministisch 0.',
+      '16-M2-low filter and CPU cycle prescaler are exact, but Skull & Crossbones force-clock is not modelled; power-on values deterministically 0.') }),
   mapper(66, 'GxROM', 'GxROM',
     B('32-KiB-PRG- und 8-KiB-CHR-Bänke über $8000; AND-Bus-Conflicts.',
       '32 KiB PRG and 8 KiB CHR banks via $8000; AND bus conflicts.')),
@@ -207,8 +189,8 @@ export const NES_MAPPER_TABLE = Object.freeze([
       'PRG/CHR banking, mirroring, PRG RAM protect, VRC IRQ, 6×2-operator FM audio (OPLL), 6/42-cycle write locks.'),
     {
       approximate: true,
-      limits: B('FM-Audio genähert: lineare Envelopes, einfache Sinus-LFOs; VRC7b spielt ohne Hardware-Resonator weiter Audio.',
-        'FM audio approximated: linear envelopes, simple sine LFOs; VRC7b keeps audio on without the hardware resonator.'),
+      limits: B('FM-Audio als deterministisches Näherungsmodell: ADSR-Envelopes, Key-Rate-Scaling, Feedback/Modulationsindex und LFO-Flags vorhanden, aber exakte OPLL-dB-Tabellen, LFO-Wellenformen, gleichzeitige Kanalmischung und die analoge VRC7-Schaltung fehlen; VRC7b spielt ohne Hardware-Resonator weiter Audio.',
+        'FM audio is a deterministic approximation: ADSR envelopes, key-rate scaling, feedback/modulation index and LFO flags are present, but exact OPLL dB tables, LFO waveforms, simultaneous channel mixing and the analog VRC7 circuit are missing; VRC7b keeps audio on without the hardware resonator.'),
     }),
   mapper(87, 'J87', 'Jaleco J87 / Jfxx',
     B('32 KiB PRG fest, 8-KiB-CHR-Bänke mit getauschter Bit-Reihenfolge; kein PRG-RAM/IRQ.',
@@ -217,13 +199,10 @@ export const NES_MAPPER_TABLE = Object.freeze([
     B('16-KiB-PRG-Bänke (letzte fest), 8-KiB-CHR-Bänke, One-Screen-Mirroring, AND-Bus-Conflict.',
       '16 KiB PRG banks (last fixed), 8 KiB CHR banks, one-screen mirroring, AND bus conflict.')),
   mapper(90, 'J.Y. Company ASIC', 'J.Y. Company ASIC (JY-100/JY-120)',
-    B('Bis 1 MiB PRG/CHR, 8-/16-/32-KiB-PRG-Modi, Outer-Banking, Mirroring, IRQ aus M2/PPU-A12/PPU-Reads/CPU-Writes, optional 8 KiB PRG-RAM.',
-      'Up to 1 MiB PRG/CHR, 8/16/32 KiB PRG modes, outer banking, mirroring, IRQ from M2/PPU A12/PPU reads/CPU writes, optional 8 KiB PRG RAM.'),
-    {
-      approximate: true,
-      limits: B('$C007-Unknown-Modus und Outer-CHR-Bits von $D003 nicht gesondert modelliert; erweitertes Mirroring/ROM-Nametables wie der JY-Jumper unterdrückt.',
-        '$C007 unknown mode and outer CHR bits of $D003 are not specially modelled; extended mirroring/ROM nametables are suppressed like the JY jumper.'),
-    }),
+    B('Bis 1 MiB PRG/CHR, 8-/16-/32-KiB-PRG-Modi inkl. Modus-3-Spiegelung, Outer-PRG/CHR ($D003) mit 256-/512-KiB-CHR-Modus, MMC4-artige CHR-Latches, Mirroring, IRQ aus M2/PPU-A12/PPU-Reads/CPU-Writes, optional 8 KiB PRG-RAM.',
+      'Up to 1 MiB PRG/CHR, 8/16/32 KiB PRG modes incl. mode-3 reversal, outer PRG/CHR ($D003) with 256/512 KiB CHR mode, MMC4-like CHR latches, mirroring, IRQ from M2/PPU A12/PPU reads/CPU writes, optional 8 KiB PRG RAM.'),
+    { limits: B('$C007 und Funky-Mode ($C001 Bit 3) werden gespeichert, ihre Wirkung ist auf Hardware unbekannt und nicht modelliert; IRQ-Quelle 2 (PPU-Reads) zählt nur Pattern-Table-Reads, keine Nametable-Reads; ROM-Nametables/Extended Mirroring wie der JY-Jumper unterdrückt.',
+      '$C007 and funky mode ($C001 bit 3) are stored, but their hardware effect is unknown and not modelled; IRQ source 2 (PPU reads) counts pattern-table reads only, not nametable reads; ROM nametables/extended mirroring are suppressed like the JY jumper.') }),
   mapper(93, 'Sunsoft-2 (Sunsoft-3R)', B('Sunsoft-2 auf Sunsoft-3R', 'Sunsoft-2 on Sunsoft-3R'),
     B('16-KiB-PRG-Bänke (letzte fest), 8-KiB-CHR-RAM mit Enable-Bit, AND-Bus-Conflict.',
       '16 KiB PRG banks (last fixed), 8 KiB CHR RAM with enable bit, AND bus conflict.')),
@@ -238,6 +217,11 @@ export const NES_MAPPER_TABLE = Object.freeze([
   mapper(113, 'HES NTD-8', 'HES NTD-8',
     B('32-KiB-PRG-/8-KiB-CHR-Bänke bis 256/128 KiB, Mirroring über $4100; kein PRG-RAM/IRQ.',
       '32 KiB PRG/8 KiB CHR banks up to 256/128 KiB, mirroring via $4100; no PRG RAM/IRQ.')),
+  mapper(115, 'Kasheng SFC', 'Kasheng SFC-02B/-03/-004',
+    B('MMC3-Klon mit Sharp-IRQ; $6000 (NROM-/PRG-A18-Register, MMC3- oder NROM-128/256-Modus), $6001 CHR-A18, $6002 Lotpad-Bits; $6000–$7FFF ist vollständig Register-Mirror (kein PRG-RAM).',
+      'MMC3 clone with Sharp IRQ; $6000 (NROM/PRG-A18 register, MMC3 or NROM-128/256 mode), $6001 CHR A18, $6002 solder-pad bits; $6000–$7FFF is entirely register mirrors (no PRG RAM).'),
+    { limits: B('A12-Scanline-Zähler wie beim MMC3-Kern: jede A12-Flanke taktet, kein A12-Revision-Filter.',
+      'A12 scanline counter like the MMC3 core: every A12 edge clocks, no A12 revision filter.') }),
   mapper(118, 'TxSROM/TLSROM (mapper 118)', 'TxSROM (TLSROM / TKSROM)',
     B('MMC3; CHR A17 steuert CIRAM A10, $A000 wird ignoriert; TKSROM mit 8 KiB PRG-RAM, TLSROM ohne.',
       'MMC3; CHR A17 drives CIRAM A10, $A000 is ignored; TKSROM with 8 KiB PRG RAM, TLSROM without.')),
@@ -247,11 +231,8 @@ export const NES_MAPPER_TABLE = Object.freeze([
   mapper(158, 'Tengen RAMBO-1', 'Tengen RAMBO-1 (800037)',
     B('Wie Mapper 64, aber festes Header-Mirroring; CHR A17 steuert CIRAM A10, PRG-Bits auf 4 begrenzt (128 KiB).',
       'Like mapper 64 but fixed header mirroring; CHR A17 drives CIRAM A10, PRG bits limited to 4 (128 KiB).'),
-    {
-      approximate: true,
-      limits: B('M2-Low-Filter über beobachtete A12-Flanken angenähert; Force-Clock von Skull & Crossbones nicht modelliert; Power-On-Werte deterministisch 0.',
-        'M2 low filter approximated via observed A12 edges; Skull & Crossbones force-clock not modelled; power-on values deterministically 0.'),
-    }),
+    { limits: B('16-M2-Low-Filter und CPU-Cycle-Prescaler exakt, aber Force-Clock von Skull & Crossbones nicht modelliert; Power-On-Werte deterministisch 0.',
+      '16-M2-low filter and CPU cycle prescaler are exact, but Skull & Crossbones force-clock is not modelled; power-on values deterministically 0.') }),
   mapper(159, 'Bandai FCG', 'Bandai FCG',
     B('Wie Mapper 16, aber X24C01 mit 128 Byte EEPROM (lz93d50-x24c01).',
       'Like mapper 16 but X24C01 with 128-byte EEPROM (lz93d50-x24c01).'),
@@ -281,11 +262,8 @@ export const NES_MAPPER_TABLE = Object.freeze([
   mapper(241, 'BxROM (WRAM)', B('BxROM-artig mit WRAM', 'BxROM-style with WRAM'),
     B('32-KiB-PRG-Bänke bis 512 KiB, 8 KiB CHR-RAM, 8 KiB PRG-RAM, festes Mirroring; kein IRQ/Bus-Conflict.',
       '32 KiB PRG banks up to 512 KiB, 8 KiB CHR RAM, 8 KiB PRG RAM, fixed mirroring; no IRQ/bus conflict.'),
-    {
-      approximate: true,
-      limits: B('Optionaler LPC-Sprachchip bei $5000–$5FFF nicht modelliert (CPU-Open-Bus).',
-        'Optional LPC speech chip at $5000–$5FFF not modelled (CPU open bus).'),
-    }),
+    { limits: B('Optionaler LPC-Sprachchip bei $5000–$5FFF nicht modelliert (CPU-Open-Bus).',
+      'Optional LPC speech chip at $5000–$5FFF not modelled (CPU open bus).') }),
   mapper(242, 'Address-latch multicart (UNL-43272)', 'Adress-Latch-Multicart (UNL-43272 / ET-113)',
     B('Adress-Latch: UNROM/NROM-128/NROM-256, Outer-/Inner-Banking, Mirroring, optionales PRG-RAM; zweiter 128-KiB-Chip bei 640-KiB-Images; kein IRQ.',
       'Address latch: UNROM/NROM-128/NROM-256, outer/inner banking, mirroring, optional PRG RAM; second 128 KiB chip on 640 KiB images; no IRQ.')),
@@ -309,14 +287,11 @@ export const NES_MAPPER_TABLE = Object.freeze([
       limits: B('Kein dokumentiertes Originalboard; NESdev führt Mapper 247 nicht, MAME markiert die Nummer als unbenutzt.',
         'No documented original board; NESdev has no mapper 247 page and MAME marks the number unused.'),
     }),
-  mapper(248, 'Multicart (bad mapper 248 alias)', B('einfache Multicart-Steuerung (falsche 115-Zuordnung)', 'simple multicart control (misassigned 115)'),
-    B('Gleicher Fallback wie Mapper 247 (Low-Nibble PRG, High-Nibble CHR, 8 KiB PRG-RAM, festes Mirroring).',
-      'Same fallback as mapper 247 (low-nibble PRG, high-nibble CHR, 8 KiB PRG RAM, fixed mirroring).'),
-    {
-      approximate: true,
-      limits: B('Falsche Zuordnung zu Mapper 115: echtes Kasheng-SFC/MMC3-Board nicht abgedeckt.',
-        'Misassigned to mapper 115: the real Kasheng SFC/MMC3 board is not covered.'),
-    }),
+  mapper(248, 'Kasheng SFC (mapper 248 alias)', B('Kǎshèng SFC (falsche 115-Zuordnung)', 'Kǎshèng SFC (misassigned 115)'),
+    B('Vollständiger Alias von Mapper 115: MMC3-Klon, $6000/$6001-Outer-Register, $6002-Lotpads, kein PRG-RAM.',
+      'Full alias of mapper 115: MMC3 clone, $6000/$6001 outer registers, $6002 solder pads, no PRG RAM.'),
+    { limits: B('Wie Mapper 115 (kein A12-Revisionsfilter).',
+      'Same as mapper 115 (no A12 revision filter).') }),
   mapper(249, 'T9552 (mapper 249)', 'Waixing T9552',
     B('MMC3 plus T9552-Scrambling in $00-Bankordnung ($5000-Bits 0–2); Mapper 4 Submapper 5 bleibt $02-Ordnung.',
       'MMC3 plus T9552 scrambling in $00 bank order ($5000 bits 0–2); mapper 4 submapper 5 stays in $02 order.')),
@@ -336,13 +311,10 @@ export const NES_MAPPER_TABLE = Object.freeze([
     B('MMC3; PRG-RAM-Reads XOR mit Maske aus ungeradem $A001–$BFFF bis zum ersten $8000-Write; Maske/Flag im Save-State.',
       'MMC3; PRG RAM reads XOR with mask from odd $A001–$BFFF until the first $8000 write; mask/flag in save state.')),
   mapper(255, '110-in-1 (mapper 225 duplicate)', B('110-in-1 (Duplikat von Mapper 225)', '110-in-1 (duplicate of mapper 225)'),
-    B('Adress-Latch $8000–$FFFF: 8-KiB-CHR-Bänke bis 1 MiB, 32-/16-KiB-PRG-Modus, Mirroring; kein PRG-RAM/IRQ.',
-      'Address latch $8000–$FFFF: 8 KiB CHR banks up to 1 MiB, 32/16 KiB PRG mode, mirroring; no PRG RAM/IRQ.'),
-    {
-      approximate: true,
-      limits: B("Optionales 74'670-RAM nicht modelliert; der Latch startet deterministisch mit 0.",
-        "Optional 74'670 RAM not modelled; the latch starts deterministically at 0."),
-    }),
+    B('Adress-Latch $8000–$FFFF: 8-KiB-CHR-Bänke bis 1 MiB, 32-/16-KiB-PRG-Modus, Mirroring, 74\'670-RAM (4×4 Bit, $5800–$5803 gespiegelt); kein PRG-RAM/IRQ.',
+      'Address latch $8000–$FFFF: 8 KiB CHR banks up to 1 MiB, 32/16 KiB PRG mode, mirroring, 74\'670 RAM (4×4 bits, $5800–$5803 mirrored); no PRG RAM/IRQ.'),
+    { limits: B('Der Banking-Latch startet deterministisch mit 0 (auf Hardware zufällig).',
+      'The banking latch starts deterministically at 0 (random on hardware).') }),
 ]);
 
 /** Fast lookup by mapper ID. */
@@ -398,7 +370,7 @@ export function mapperTokens(query) {
   return normalize(query).trim().split(/\s+/).filter(Boolean);
 }
 
-/** Filter the 72-row mapper table by free-text query and optional badge filter. */
+/** Filter the 73-row mapper table by free-text query and optional badge filter. */
 export function pickMappers({ query = '', approximateOnly = false } = {}) {
   const tokens = mapperTokens(query);
   const entries = NES_MAPPER_TABLE.filter((entry) => {

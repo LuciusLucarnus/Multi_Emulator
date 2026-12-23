@@ -17,7 +17,7 @@ const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
 
 export const ROM_CATALOG = Object.freeze([
-  // ------------------------------------------------------------------ NES (82)
+  // ------------------------------------------------------------------ NES (85)
   nes('polycore-example.nes', 'Beispiel · NROM, bewegte Kugel + Sprite-0-Split', 'Example · NROM, moving ball + sprite 0 split'),
   nes('polycore-demo.nes', 'Demo · NROM-Demospiel', 'Demo · NROM demo game'),
   nes('polycore-round11.nes', 'Runde 11 · OAMADDR-Refresh, Sprite-0, Scroll', 'Round 11 · OAMADDR refresh, sprite 0, scroll'),
@@ -41,6 +41,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-irem.nes', 'Mapper 78 · Irem'),
   nes('polycore-mapper105.nes', 'Mapper 105 · NES-EVENT'),
   nes('polycore-mapper113.nes', 'Mapper 113 · HES NTD-8'),
+  nes('polycore-mapper115.nes', 'Mapper 115 · Kasheng SFC'),
   nes('polycore-mapper118.nes', 'Mapper 118 · TxSROM/TLSROM'),
   nes('polycore-mapper119.nes', 'Mapper 119 · TQROM'),
   nes('polycore-mapper15.nes', 'Mapper 15 · K-1029/K-1030P (100-in-1)'),
@@ -57,7 +58,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mapper245.nes', 'Mapper 245 · Waixing F003'),
   nes('polycore-mapper246.nes', 'Mapper 246 · C&E G0151-1'),
   nes('polycore-mapper247.nes', 'Mapper 247 · Multicart (undocumented)'),
-  nes('polycore-mapper248.nes', 'Mapper 248 · Multicart (bad 115 alias)'),
+  nes('polycore-mapper248.nes', 'Mapper 248 · Kasheng SFC (115 alias)'),
   nes('polycore-mapper249.nes', 'Mapper 249 · Waixing T9552'),
   nes('polycore-mapper250.nes', 'Mapper 250 · Nitra multicart'),
   nes('polycore-mapper251.nes', 'Mapper 251 · GA23C'),
@@ -65,6 +66,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mapper253.nes', 'Mapper 253 · Waixing VRC4e (CHR pages 4/5)'),
   nes('polycore-mapper254.nes', 'Mapper 254 · BTL Pikachu Y2K'),
   nes('polycore-mapper255.nes', 'Mapper 255 · 110-in-1'),
+  nes('polycore-mapper255-ram.nes', 'Mapper 255 · 74\'670-RAM'),
   nes('polycore-mapper37.nes', 'Mapper 37 · MMC3 Multicart'),
   nes('polycore-mapper42.nes', 'Mapper 42 · FDS conversion'),
   nes('polycore-mapper47.nes', 'Mapper 47 · MMC3 Multicart'),
@@ -72,6 +74,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mapper87.nes', 'Mapper 87 · Jaleco J87'),
   nes('polycore-mapper89.nes', 'Mapper 89 · Sunsoft-2 (Sunsoft-3)'),
   nes('polycore-mapper90.nes', 'Mapper 90 · J.Y. Company ASIC'),
+  nes('polycore-mapper90b.nes', 'Mapper 90 · Outer-CHR/MMC4-Latches'),
   nes('polycore-mapper93.nes', 'Mapper 93 · Sunsoft-2 (Sunsoft-3R)'),
   nes('polycore-mmc1-scroll.nes', 'MMC1 · Scrollen mit Bankwechsel', 'MMC1 · scrolling with bank switching'),
   nes('polycore-mmc2.nes', 'Mapper 9 · MMC2'),

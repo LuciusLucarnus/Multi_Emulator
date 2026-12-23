@@ -32,11 +32,12 @@
  * - Otherwise a zero counter reloads the latch without firing; a non-zero
  *   counter decrements.
  * - When the counter reaches zero while enabled, the IRQ asserts after four
- *   CPU cycles (`RAMBO1_IRQ_DELAY`). The scanline mode clocks on filtered PPU
- *   A12 rises (here every rising A12 edge observed in ppuRead; the 16-M2-low
- *   filter is approximated by the PPU fetch pattern). The CPU cycle mode
- *   clocks every fourth CPU cycle (`advanceCpuCycles`), i.e. through the
- *   four-stage prescaler reset by $C001.
+ *   CPU cycles (`RAMBO1_IRQ_DELAY`). The scanline mode uses the documented
+ *   16-M2-low filter: each CPU cycle (M2 falling edge) with PPU A12 low
+ *   increments a 4-bit counter up to 16; a cycle with A12 high clocks the
+ *   IRQ counter only when that filter reached 16 and then resets it to 0.
+ *   The CPU cycle mode clocks every fourth CPU cycle (`advanceCpuCycles`),
+ *   i.e. through the four-stage prescaler reset by $C001.
  * - No PRG RAM is present on RAMBO-1; $6000-$7FFF reads open bus.
  *
  * Mapper 158 (Tengen 800037, Alien Syndrome) is the same ASIC with CHR A17
@@ -103,6 +104,7 @@ export class Mapper64 extends Mapper {
     this.irqPrescaler = 0; // 2-bit / four-stage divider
     this.irqDelay = 0; // CPU cycles until a fired IRQ reaches the line
     this.lastA12 = 0;
+    this.m2Filter = 0; // 16-M2-low scanline filter counter (0..16)
     this.ciram.fill(0);
     const initialMirroring = this.cartridge.mirroring === 'horizontal' ? 'horizontal' : 'vertical';
     this.restoreMirroring(initialMirroring);
@@ -241,11 +243,9 @@ export class Mapper64 extends Mapper {
   }
 
   clockA12(address) {
-    const a12 = (address & 0x1000) !== 0 ? 1 : 0;
-    if (!this.irqMode && a12 === 1 && this.lastA12 === 0) {
-      this.clockIrqCounter();
-    }
-    this.lastA12 = a12;
+    // Only the A12 level is tracked here; the actual scanline clock happens
+    // in advanceCpuCycles() through the 16-M2-low filter.
+    this.lastA12 = (address & 0x1000) !== 0 ? 1 : 0;
   }
 
   ppuRead(address) {
@@ -326,6 +326,11 @@ export class Mapper64 extends Mapper {
       if (this.irqMode) {
         this.irqPrescaler = (this.irqPrescaler + 1) & RAMBO1_PRESCALER_MASK;
         if (this.irqPrescaler === 0) this.clockIrqCounter();
+      } else if (this.lastA12 === 1) {
+        if (this.m2Filter >= 16) this.clockIrqCounter();
+        this.m2Filter = 0;
+      } else if (this.m2Filter < 16) {
+        this.m2Filter += 1;
       }
     }
   }
@@ -348,6 +353,7 @@ export class Mapper64 extends Mapper {
       irqPrescaler: this.irqPrescaler,
       irqDelay: this.irqDelay,
       lastA12: this.lastA12,
+      m2Filter: this.m2Filter,
     };
     if (this.isMapper158) state.ciram = Array.from(this.ciram);
     return state;
@@ -371,6 +377,7 @@ export class Mapper64 extends Mapper {
     this.irqPrescaler = (state.irqPrescaler ?? 0) & RAMBO1_PRESCALER_MASK;
     this.irqDelay = state.irqDelay ?? 0;
     this.lastA12 = state.lastA12 ?? 0;
+    this.m2Filter = Math.max(0, Math.min(16, state.m2Filter ?? 0));
     if (this.isMapper158) {
       this.ciram.fill(0);
       if (Array.isArray(state.ciram)) {

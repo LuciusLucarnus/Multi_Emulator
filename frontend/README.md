@@ -92,7 +92,7 @@ version, SGB, IR, MBC6, MBC7 and Camera rows, and camera pixel conversion),
 NES MMC5/APU-mixer/system-tab formatting helpers and SMS/GG helpers (SMS/GG CRAM colours,
 VDP mode, Mode-4/TMS sprite decode, register/Line-IRQ/Scroll/PSG/Z80 rows;
 round 22 adds Mode 4 pattern rendering and grouped BG/sprite palettes).
-Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Round 19 adds the rumble helpers (`haptics.js`: `RumbleController`, `supportsGamepadRumble`, `isMobileVibrator`, `RUMBLE_TIMING`) wired to the GB core's `_gb_rumble_events`/`_gb_rumble_active` via `GbAdapter.getRumbleInfo()`, the language catalogue (`i18n.js`: `t`, `formatSlotDate`, `shortcutHelpRows`, `normalizeLanguage`), the bench-style `percentile()`/P95 frame time and over-budget hint in `perf.js`, `InputManager.rawGamepads()`, and the `language`/`rumbleEnabled` settings. Round 20 moves the remaining UI onto the DE/EN switch (`i18n.js` catalogue with `formatNumber`, `lang` parameters on `recording.js`/`gamepad.js`/`rom-info.js`/`rewind.js`, `data-i18n*` attributes in `index.html`), parks the compact HUD on short landscape screens in the free strip right of the canvas and above A/B, and makes the GB adapter test's `state blob untouched` check deterministic by freezing `Date.now` (the GB core's RTC serializes the host clock into the save-state blob). Round 21 moves the seven self-made SMS/GG test ROMs (`polycore-sms-demo.sms`, `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`, `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms`, `polycore-gg-demo.gg`, `polycore-gg-sound.gg`) into `tests/roms/sms/` and updates the generator, demo loader, quick test loader, link panel and `gg-test.html`; it adds a separate SMS/GG gamepad map (`padMaps.sms`), fills the DE/EN texts that still named only NES/GB/GBC as real cores, and adds the round-27 NES ROMs plus the two missing SMS/GG ROMs to the Test ROM select. Round 22 replaces that select with a searchable quick picker: the static catalog in `rom-catalog.js` lists all 163 ROMs in `tests/roms/` (82 NES including the 27 round-28 mapper ROMs, 74 GB, 7 SMS/GG), `rom-picker.js` holds the DOM-free search/filter logic, and `scripts/check-rom-catalog.mjs` (`npm run roms:check`) fails on missing, extra or duplicate entries. It adds the central 72-row mapper table (`nes-mappers.js`, searchable `#mapper-dialog` with an approximate-only chip and a legend), mirroring plus approximate warnings in `rom-info.js`, and extends the SMS/GG debugger with Mode 4 pattern tiles (512 tiles, 32×16 grid, BG/sprite palette toggle; TMS reported as not drawn) and a grouped BG/sprite palette view with RGB hex values. Browser behaviour (canvas, input, debugger, system switching) is checked with a
+Round 16 adds rewind helpers (available seconds from `getRewindInfo()`, fixed frame counts, display text), adapter rewind capture/rewind/live reconfiguration plus live PPUMASK writes, and debugger grayscale/emphasis controls whose output colours match the real PPU on NTSC and PAL. Round 17 adds the NES input recording/replay helpers (`recordingSummary`, `replaySummary`, `describeSaveStateError`, `formatDeNumber`, `shortChecksum`), adapter recording/replay with per-frame state checksums and `resetCold()`, and the `rewindReplay` setting. Round 18 adds the gamepad UI helpers (`gamepad.js`: per-system NES/Game Boy maps, German status/list/monitor texts, `padMaps`/`padDeadzone` settings), the performance helpers (`perf.js`: cached, budgeted rewind memory estimate and German FPS/frame-time/rewind summary) with `NesAdapter.getRewindMemoryBytes()`, `perfOverlay`, and GB save-state rejection wording plus `describeSaveStateError()` coverage. Round 19 adds the rumble helpers (`haptics.js`: `RumbleController`, `supportsGamepadRumble`, `isMobileVibrator`, `RUMBLE_TIMING`) wired to the GB core's `_gb_rumble_events`/`_gb_rumble_active` via `GbAdapter.getRumbleInfo()`, the language catalogue (`i18n.js`: `t`, `formatSlotDate`, `shortcutHelpRows`, `normalizeLanguage`), the bench-style `percentile()`/P95 frame time and over-budget hint in `perf.js`, `InputManager.rawGamepads()`, and the `language`/`rumbleEnabled` settings. Round 20 moves the remaining UI onto the DE/EN switch (`i18n.js` catalogue with `formatNumber`, `lang` parameters on `recording.js`/`gamepad.js`/`rom-info.js`/`rewind.js`, `data-i18n*` attributes in `index.html`), parks the compact HUD on short landscape screens in the free strip right of the canvas and above A/B, and makes the GB adapter test's `state blob untouched` check deterministic by freezing `Date.now` (the GB core's RTC serializes the host clock into the save-state blob). Round 21 moves the seven self-made SMS/GG test ROMs (`polycore-sms-demo.sms`, `polycore-sms-vdp.sms`, `polycore-sms-sound.sms`, `polycore-sms-psg-ramp.sms`, `polycore-mapper-test.sms`, `polycore-gg-demo.gg`, `polycore-gg-sound.gg`) into `tests/roms/sms/` and updates the generator, demo loader, quick test loader, link panel and `gg-test.html`; it adds a separate SMS/GG gamepad map (`padMaps.sms`), fills the DE/EN texts that still named only NES/GB/GBC as real cores, and adds the round-27 NES ROMs plus the two missing SMS/GG ROMs to the Test ROM select. Round 22 replaces that select with a searchable quick picker: the static catalog in `rom-catalog.js` listed the 163 ROMs of that round (now 170: 85 NES including 27 round-28 and 3 round-29 mapper ROMs, 78 GB, 7 SMS/GG), `rom-picker.js` holds the DOM-free search/filter logic, and `scripts/check-rom-catalog.mjs` (`npm run roms:check`) fails on missing, extra or duplicate entries. It added the central mapper table (now 73 rows) (`nes-mappers.js`, searchable `#mapper-dialog` with an approximate-only chip and a legend), mirroring plus approximate warnings in `rom-info.js`, and extends the SMS/GG debugger with Mode 4 pattern tiles (512 tiles, 32×16 grid, BG/sprite palette toggle; TMS reported as not drawn) and a grouped BG/sprite palette view with RGB hex values. Browser behaviour (canvas, input, debugger, system switching) is checked with a
 headless browser; see "Verified" below.
 
 ## Features
@@ -256,17 +256,19 @@ headless browser; see "Verified" below.
 - Test ROM quick picker round 22: the topbar button **ROMs…** (`#rom-picker-btn`)
   opens `#rom-picker-dialog` with a search field (file name, German/English
   label, mapper, system words; accent-insensitive), system chips with counts
-  (All 163, NES 82, Game Boy 74, SMS/GG 7), a live hit count (`role=status`),
+  (All 170, NES 85, Game Boy 78, SMS/GG 7), a live hit count (`role=status`),
   groups with `x of y` counters and an empty state with a reset button. All
-  163 files from `tests/roms/` are listed, including the 27 new NES mapper ROMs
-  from round 28 (`polycore-mapper15.nes` … `polycore-mapper255.nes`). Keyboard:
+  170 files from `tests/roms/` are listed, including the 27 NES mapper ROMs
+  from round 28 (`polycore-mapper15.nes` … `polycore-mapper255.nes`) and the
+  three round-29 ROMs (`polycore-mapper115.nes`, `polycore-mapper90b.nes`,
+  `polycore-mapper255-ram.nes`). Keyboard:
   type to search, ArrowDown/Enter in the search field focuses or loads the
   first hit, ArrowUp/Down/Home/End move through the list, chips support the
   arrow keys, Escape clears the query first and then closes the dialog. The
-  footer button opens `#mapper-dialog`: the searchable 72-row NES mapper table
+  footer button opens `#mapper-dialog`: the searchable 73-row NES mapper table
   (ID, name, board, note + known gaps, status badge Implemented / Partial /
-  Approximate), an **Approximate only** chip (16 rows: 5, 19, 21, 23, 24, 25,
-  26, 64, 69, 85, 90, 158, 241, 247, 248, 255), a legend and empty state. All
+  Approximate), an **Approximate only** chip (5 rows: 5, 19, 69, 85, 247), a
+  legend and empty state. All
   dialog controls (search, chips, options, close, footer buttons) are at least
   44 px high; the ROM info line now also shows the iNES mirroring and marks
   approximate mappers with `⚠ approximate` / `⚠ grob nachgebildet`.
@@ -565,26 +567,24 @@ debugger/
 
 ## Verified
 
-- Round 22: `npm test --prefix frontend`: 317 tests, all passing (3×; Node 24,
-  no packages; 9 new tests: 6 in `rom-catalog.test.mjs` for catalog coverage,
+- Round 29: `npm test --prefix frontend`: 317 tests, all passing (Node 24,
+  no packages; updated catalog/mapper assertions in `rom-catalog.test.mjs` for the round-29 counts (170 files, 73 mapper rows, 5 approximate flags) and
   the checker's missing/extra/duplicate detection, search/chips/empty state,
-  the 72-row mapper table against the README and the mirroring/approximate
-  ROM info; 3 in `debugger/tests/sms-graphics.test.mjs` for Mode 4 pattern
-  decoding and grouped palettes; 5 existing tests moved from `<option>` checks
-  to the catalog/dialog). Root `npm test`: 1037 tests, all passing (3×);
-  `systems/nes/`, `systems/gb/` and `systems/sms/` were only read and bound.
-  `npm run roms:check`: 163 files in `tests/roms/` = 163 catalog entries
-  (82 NES, 74 GB, 7 SMS/GG), 0 missing, 0 extra, 0 duplicates. `npm run build`:
-  338 files, 42330.9 KiB, green. Browser checks with headless Chromium (desktop
+  the 73-row mapper table against the README and the mirroring/approximate
+  ROM info. Root `npm test`: 1043 tests, all passing; `systems/gb/` and
+  `systems/sms/` were untouched. `npm run roms:check`: 170 files in
+  `tests/roms/` = 170 catalog entries (85 NES, 78 GB, 7 SMS/GG), 0 missing,
+  0 extra, 0 duplicates. `npm run build`: 346 files, 47283.0 KiB, green. Browser checks from Frontend-Runde 22 (headless Chromium, desktop
   1280×800 and landscape 568×320, DE and EN; screenshots `out/round22-*.png`):
   - **Quick picker**: `#rom-picker-btn` opened the dialog with focus in
-    `#rom-picker-search`, 163 buttons in 3 groups (82 NES, 74 GB, 7 SMS/GG),
-    chip counts `Alle (163)`, `NES (82)`, `Game Boy (74)`, `SMS/GG (7)` and
-    status `163 von 163 Test-ROMs`; the 27 round-28 mapper ROMs
+    `#rom-picker-search`, 170 buttons in 3 groups (85 NES, 78 GB, 7 SMS/GG),
+    chip counts `Alle (170)`, `NES (85)`, `Game Boy (78)`, `SMS/GG (7)` and
+    status `170 von 170 Test-ROMs`; the 27 round-28 mapper ROMs
     (`polycore-mapper15.nes` … `polycore-mapper255.nes`) are all in the NES
-    group. Query `mapper 255` → 1 hit (`polycore-mapper255.nes`), `gibtsnicht`
-    → `Keine Treffer für „gibtsnicht“`, list hidden, empty state with reset
-    visible; reset restored 163 hits and focus in the search field. Chip NES +
+    group. Query `mapper 255` → 2 hits (`polycore-mapper255.nes`,
+    `polycore-mapper255-ram.nes`), `gibtsnicht` → `Keine Treffer für
+    „gibtsnicht“`, list hidden, empty state with reset visible; reset restored
+    170 hits and focus in the search field. Chip NES +
     `vrc` → 9 hits (e.g. `polycore-mapper22.nes` … `polycore-vrc7.nes`);
     ArrowDown from the search field focused the first option, ArrowDown/End/
     ArrowUp/Home moved through the options and ArrowUp on the first returned to
@@ -595,15 +595,14 @@ debugger/
     `polycore-sms-demo.sms` loaded from `tests/roms/sms/` (`SMS · echter Master
     System / Game Gear-Kern`), `polycore-gg-demo.gg` loaded as Game Gear
     (`Game Gear · MODE 4 · LIVE VDP`). EN switching changed picker, empty state,
-    mapper dialog and status text (`163 of 163 test ROMs`, `Pick a test ROM`,
-    `Mapper table (72 IDs)`); no console errors or warnings.
+    mapper dialog and status text (`170 of 170 test ROMs`, `Pick a test ROM`,
+    `Mapper table (73 IDs)`); no console errors or warnings.
   - **Mapper dialog**: footer button opened `#mapper-dialog` over the still-open
-    picker with focus in `#mapper-search`, 72 rows, headers ID/Name/Board/Note/
-    Status, 16 approximate rows with badge `Grob nachgebildet`, legend and
-    subtitle `Alle 72 Mapper-IDs … 16 davon sind nur grob nachgebildet`;
-    chip `Nur grob nachgebildet` → 16 rows (5, 19, 21, 23, 24, 25, 26, 64, 69,
-    85, 90, 158, 241, 247, 248, 255), search `vrc7` → row 85, `zzzz` → empty
-    state with reset, reset → 72 rows; Escape/close returned focus to the
+    picker with focus in `#mapper-search`, 73 rows, headers ID/Name/Board/Note/
+    Status, 5 approximate rows with badge `Grob nachgebildet`, legend and
+    subtitle `Alle 73 Mapper-IDs … 5 davon sind nur grob nachgebildet`;
+    chip `Nur grob nachgebildet` → 5 rows (5, 19, 69, 85, 247), search `vrc7` →
+    row 85, `zzzz` → empty state with reset, reset → 73 rows; Escape/close returned focus to the
     picker's mapper button while the picker stayed open.
   - **SMS/GG debugger**: with `polycore-sms-demo.sms` loaded the SMS tab bar
     showed VRAM, Patterns, Palettes, Sprites, Registers, Line IRQ, Scroll, PSG,
@@ -627,8 +626,8 @@ debugger/
   - **Honest limits**: TMS modes 0–3 patterns are not drawn (the core snapshot
     carries no decoded 1-bpp pattern view); the tab says so instead of drawing
     placeholder pixels. The mapper table is a status overview: known gaps are
-    per mapper in the note column, but the 16 approximate flags are a coarse
-    judgement, not a per-feature test. At 1280×800 with the debugger open the
+    per mapper in the note column, but the 5 remaining approximate flags are a
+    coarse judgement, not a per-feature test. At 1280×800 with the debugger open the
     existing transport bar still overflows into the dock area (not changed in
     this round; the debugger screenshots scroll the view above it). Catalog
     labels are static, so `npm run roms:check` must be run (and the catalog

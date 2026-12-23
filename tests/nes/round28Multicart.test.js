@@ -9,6 +9,7 @@ import { Mapper243 } from '../../systems/nes/Mapper243.js';
 import { Mapper244, MAPPER244_CHR_LUT, MAPPER244_PRG_LUT } from '../../systems/nes/Mapper244.js';
 import { Mapper247 } from '../../systems/nes/Mapper247.js';
 import { Mapper248 } from '../../systems/nes/Mapper248.js';
+import { Mapper115 } from '../../systems/nes/Mapper115.js';
 import { Mapper252, MAPPER252_CHR_RAM_WINDOWS } from '../../systems/nes/Mapper252.js';
 import { MAPPER253_CHR_RAM_WINDOWS } from '../../systems/nes/Mapper252.js';
 import { Mapper253 } from '../../systems/nes/Mapper253.js';
@@ -270,44 +271,113 @@ test('Round 28 mapper 244: PRG and CHR permutation LUTs and save state', () => {
   );
 });
 
-test('Round 28 mappers 247 and 248: simple multicart banks, PRG RAM and save state', () => {
-  for (const [id, MapperClass, expectedName] of [
-    [247, Mapper247, 'Multicart (undocumented 247)'],
-    [248, Mapper248, 'Multicart (bad mapper 248 alias)'],
-  ]) {
-    const prg = fillBanks(4 * 32768, 32768, 0x40);
-    const chr = fillBanks(4 * 8192, 8192, 0x80);
-    const cart = cartFor(id, prg, chr, { mirroring: 'vertical' });
-    const mapper = new MapperClass(cart);
-    assert.equal(mapper.name, expectedName);
-    assert.equal(mapper.cpuRead(0x8000), 0x40);
-    assert.equal(mapper.ppuRead(0x0000), 0x80);
+test('Round 28 mapper 247: simple multicart banks, PRG RAM and save state', () => {
+  const prg = fillBanks(4 * 32768, 32768, 0x40);
+  const chr = fillBanks(4 * 8192, 8192, 0x80);
+  const cart = cartFor(247, prg, chr, { mirroring: 'vertical' });
+  const mapper = new Mapper247(cart);
+  assert.equal(mapper.name, 'Multicart (undocumented 247)');
+  assert.equal(mapper.cpuRead(0x8000), 0x40);
+  assert.equal(mapper.ppuRead(0x0000), 0x80);
 
-    mapper.cpuWrite(0x8000, 0x21); // PRG bank 1, CHR bank 2
-    assert.equal(mapper.prgBank, 1);
-    assert.equal(mapper.chrBank, 2);
-    assert.equal(mapper.cpuRead(0x8000), 0x41);
-    assert.equal(mapper.ppuRead(0x0000), 0x82);
-    mapper.cpuWrite(0xffff, 0x33);
-    assert.equal(mapper.prgBank, 3);
-    assert.equal(mapper.chrBank, 3);
-    assert.equal(mapper.cpuRead(0x8000), 0x43);
-    assert.equal(mapper.ppuRead(0x0000), 0x83);
+  mapper.cpuWrite(0x8000, 0x21); // PRG bank 1, CHR bank 2
+  assert.equal(mapper.prgBank, 1);
+  assert.equal(mapper.chrBank, 2);
+  assert.equal(mapper.cpuRead(0x8000), 0x41);
+  assert.equal(mapper.ppuRead(0x0000), 0x82);
+  mapper.cpuWrite(0xffff, 0x33);
+  assert.equal(mapper.prgBank, 3);
+  assert.equal(mapper.chrBank, 3);
+  assert.equal(mapper.cpuRead(0x8000), 0x43);
+  assert.equal(mapper.ppuRead(0x0000), 0x83);
 
-    mapper.cpuWrite(0x6000, 0x5a);
-    mapper.cpuWrite(0x7dfe, 0xa5);
-    assert.equal(mapper.cpuRead(0x6000), 0x5a);
-    assert.equal(mapper.cpuRead(0x7dfe), 0xa5);
+  mapper.cpuWrite(0x6000, 0x5a);
+  mapper.cpuWrite(0x7dfe, 0xa5);
+  assert.equal(mapper.cpuRead(0x6000), 0x5a);
+  assert.equal(mapper.cpuRead(0x7dfe), 0xa5);
 
-    const restored = new MapperClass(cart);
-    restored.loadState(jsonRoundtrip(mapper.saveState()));
-    assert.equal(restored.prgBank, 3);
-    assert.equal(restored.chrBank, 3);
-    assert.equal(restored.cpuRead(0x8000), 0x43);
-    assert.equal(restored.ppuRead(0x0000), 0x83);
-    assert.equal(restored.cpuRead(0x6000), 0x5a);
-    assert.equal(restored.mirroring, 'vertical');
+  const restored = new Mapper247(cart);
+  restored.loadState(jsonRoundtrip(mapper.saveState()));
+  assert.equal(restored.prgBank, 3);
+  assert.equal(restored.chrBank, 3);
+  assert.equal(restored.cpuRead(0x8000), 0x43);
+  assert.equal(restored.ppuRead(0x0000), 0x83);
+  assert.equal(restored.cpuRead(0x6000), 0x5a);
+  assert.equal(restored.mirroring, 'vertical');
+});
+
+test('Round 29 mapper 248: exact alias of mapper 115 (Kasheng SFC)', () => {
+  const prg = fillBanks(64 * 8192, 8192, 0x40);
+  for (let bank = 0; bank < 64; bank++) prg[bank * 8192 + 0x400] = bank;
+  const chr = new Uint8Array(512 * 1024);
+  for (let bank = 0; bank < 512; bank++) {
+    chr[bank * 1024] = bank & 0xff;
+    chr[bank * 1024 + 1] = (bank >> 8) & 1;
   }
+  const cart = cartFor(248, prg, chr, { mirroring: 'vertical' });
+  const mapper = new Mapper248(cart);
+  assert.ok(mapper instanceof Mapper115);
+  assert.equal(mapper.name, 'Kasheng SFC (mapper 248 alias)');
+  assert.equal(mapper.cpuRead(0x8400), 0);
+  assert.equal(mapper.cpuRead(0xe400), 31, 'MMC3 fixed last bank at power-on');
+
+  mapper.cpuWrite(0x8000, 6);
+  mapper.cpuWrite(0x8001, 1);
+  assert.equal(mapper.cpuRead(0x8400), 1);
+  mapper.cpuWrite(0x6000, 0x20); // PRG A18
+  assert.equal(mapper.cpuRead(0x8400), 33);
+  assert.equal(mapper.cpuRead(0xe400), 63);
+  mapper.cpuWrite(0x6000, 0x82); // NROM-128 16 KiB bank 2
+  assert.equal(mapper.cpuRead(0x8400), 4);
+  assert.equal(mapper.cpuRead(0xc400), 4);
+  mapper.cpuWrite(0x6000, 0x90); // NROM-256 32 KiB block 0
+  assert.equal(mapper.cpuRead(0x8400), 0);
+  assert.equal(mapper.cpuRead(0xc400), 2);
+  mapper.cpuWrite(0x6000, 0x00);
+  mapper.cpuWrite(0x8000, 0x82); // MMC3 1 KiB CHR mode, R2
+  mapper.cpuWrite(0x8001, 5);
+  mapper.cpuWrite(0x6001, 0); // CHR A18
+  assert.equal(mapper.ppuRead(0x0000), 5);
+  assert.equal(mapper.ppuRead(0x0001), 0);
+  mapper.cpuWrite(0x6001, 1);
+  assert.equal(mapper.ppuRead(0x0000), 5);
+  assert.equal(mapper.ppuRead(0x0001), 1);
+  assert.equal(mapper.ppuRead(0x0400), 0);
+  assert.equal(mapper.ppuRead(0x0401), 1);
+
+  mapper.openBus = () => 0xee;
+  assert.equal(mapper.cpuRead(0x6000), 0xee, '$6000 is write-only');
+  mapper.cpuWrite(0x6100, 0x5a);
+  assert.equal(mapper.cpuRead(0x6100), 0xee, 'no PRG RAM: $6000-$7FFF are register mirrors');
+  mapper.cpuWrite(0x6ab8, 0x20); // A1-A0=0 -> $6000 register
+  assert.equal(mapper.prgModeReg, 0x20);
+  mapper.cpuWrite(0x6000, 0x00);
+  assert.equal(mapper.cpuRead(0x6ffe), 0x00, '$6002 pad mirror');
+
+  const state = jsonRoundtrip(mapper.saveState());
+  mapper.cpuWrite(0x6000, 0x20);
+  const state2 = jsonRoundtrip(mapper.saveState());
+  const restored = new Mapper248(cart);
+  restored.loadState(state2);
+  assert.equal(restored.prgModeReg, 0x20);
+  assert.equal(restored.chrOuter, 1);
+  assert.equal(restored.cpuRead(0x8400), 33);
+  assert.equal(restored.ppuRead(0x0001), 1);
+  restored.loadState(state);
+  assert.equal(restored.prgModeReg, 0x00);
+
+  assert.throws(
+    () => new Mapper248(cartFor(248, new Uint8Array(16384), new Uint8Array(8192))),
+    /needs at least 32 KiB PRG ROM/,
+  );
+  assert.throws(
+    () => new Mapper248(cartFor(248, new Uint8Array(0x100000), new Uint8Array(8192))),
+    /supports at most 512 KiB PRG ROM/,
+  );
+  assert.throws(
+    () => new Mapper248(cartFor(248, new Uint8Array(32768), new Uint8Array(65 * 8192))),
+    /supports at most 512 KiB CHR ROM/,
+  );
 });
 
 test('Round 28 mappers 252 and 253: VRC4e clone, CHR RAM windows, PRG RAM, IRQ and save state', () => {

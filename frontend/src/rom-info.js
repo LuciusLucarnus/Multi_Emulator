@@ -7,7 +7,7 @@ import { parseSmsRom } from '../../systems/sms/index.js';
 import { normalizeLanguage, t } from './i18n.js';
 import { NES_MAPPER_BY_ID, NES_MAPPER_TABLE } from './nes-mappers.js';
 
-/** Display names for all 72 mappers known to PolyCore (from the mapper table). */
+/** Display names for all 73 mappers known to PolyCore (from the mapper table). */
 export const NES_MAPPER_NAMES = Object.freeze(
   Object.fromEntries(NES_MAPPER_TABLE.map((row) => [row.id, row.name])),
 );

@@ -60,7 +60,7 @@ const NEW_MAPPERS = [
 
 const ALL_MAPPERS = [
   0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 15, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 33, 34, 37, 42,
-  47, 48, 64, 66, 67, 68, 69, 71, 75, 78, 79, 85, 87, 89, 90, 93, 105, 111, 113, 118, 119, 158,
+  47, 48, 64, 66, 67, 68, 69, 71, 75, 78, 79, 85, 87, 89, 90, 93, 105, 111, 113, 115, 118, 119, 158,
   159, 180, 185, 206, 210, 215, 232, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251,
   252, 253, 254, 255,
 ];
@@ -94,7 +94,7 @@ const EXPECTED_MARKERS = {
   'polycore-mapper245.nes': [0x5e, 1, 1, 1, 1, 1, 0xd0],
   'polycore-mapper246.nes': [0x5e, 1, 1, 1, 0xd0],
   'polycore-mapper247.nes': [0x5e, 1, 1, 1, 0xd0],
-  'polycore-mapper248.nes': [0x5e, 1, 1, 1, 0xd0],
+  'polycore-mapper248.nes': [0x5e, 1, 1, 1, 1, 1, 0xd0],
   'polycore-mapper249.nes': [0x5e, 1, 1, 1, 1, 0xd0],
   'polycore-mapper250.nes': [0x5e, 1, 1, 1, 0xd0],
   'polycore-mapper251.nes': [0x5e, 1, 1, 1, 1, 1, 1, 0xd0],
@@ -108,16 +108,16 @@ function makeSystem(bytes) {
   return new Nes(new NesCartridge(parseInes(bytes)), { headless: true, rewind: false });
 }
 
-test('Round 28 mapper registry covers 72 IDs and keeps all 45 earlier IDs', () => {
+test('Round 28/29 mapper registry covers 73 IDs and keeps all 45 earlier IDs', () => {
   assert.equal(OLD_MAPPERS.length, 45);
   assert.equal(NEW_MAPPERS.length, 27);
   assert.deepEqual(supportedMappers(), ALL_MAPPERS);
-  assert.equal(supportedMappers().length, 72);
+  assert.equal(supportedMappers().length, 73);
   for (const id of OLD_MAPPERS) assert.equal(isMapperSupported(id), true, `old mapper ${id}`);
   for (const id of NEW_MAPPERS) assert.equal(isMapperSupported(id), true, `new mapper ${id}`);
   assert.equal(isMapperSupported(8), false);
   assert.equal(isMapperSupported(12), false);
-  assert.equal(isMapperSupported(115), false);
+  assert.equal(isMapperSupported(115), true);
 });
 
 test('Round 28 test ROMs: 27 checked-in files match builders, headers and self-test markers', () => {

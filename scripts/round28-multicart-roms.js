@@ -7,6 +7,7 @@
  * per check, and a final $D0 marker in the next zero-page byte.
  */
 import { assemble6502 } from './asm6502.js';
+import { buildKashengRom } from './round29-roms.js';
 
 function buildInesRom(prg, chr, mapper, mirroringVertical = true) {
   if (prg.length % 16384 !== 0) throw new Error('PRG size must be a multiple of 16 KiB');
@@ -319,9 +320,8 @@ export function buildMapper247Rom() {
 }
 
 export function buildMapper248Rom() {
-  const prg = bankedCodePrg({ banks32k: 4, source: sourceMulticartSimple() });
-  const chr = fillBanks(4 * 8192, 8192, 0x80);
-  return buildInesRom(prg, chr, 248, true);
+  // Mapper 248 is a documented bad duplicate of mapper 115 (Kasheng SFC).
+  return buildKashengRom(248);
 }
 
 export function buildMapper252Rom() {
