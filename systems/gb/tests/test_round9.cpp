@@ -419,12 +419,13 @@ GB_TEST(cart_huc3_banking_rtc_and_state) {
     CHECK_EQ(int(huc3_result(cart)), 1);
     CHECK_EQ(int(huc3_result(cart)), 1);
 
-    // IR stub (mode 0x0E).
+    // IR mode 0x0E: bits 2-6 share the mode-C command/result register
+    // (last command 0x62 -> command 6, result 1), bit 7 is high, bit 1 is 0.
     huc3_mode(cart, 0x0E);
     CHECK(cart.huc3_ir_mode());
-    CHECK_EQ(int(cart.read_ram(0xA000)), 0xC0);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xE0);
     cart.set_huc3_ir_light(true);
-    CHECK_EQ(int(cart.read_ram(0xA000)), 0xC1);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xE1);
     cart.write_ram(0xA000, 0x01);
     CHECK(cart.huc3_ir_led());
     cart.write_ram(0xA000, 0x00);
@@ -446,7 +447,7 @@ GB_TEST(cart_huc3_banking_rtc_and_state) {
     CHECK(cart.import_save_ram(sav));
     CHECK_EQ(int(cart.huc3_rtc_minutes()), 46);
     CHECK_EQ(int(cart.huc3_rtc_days()), 2);
-    CHECK_EQ(int(cart.read_ram(0xA000)), 0xC1);  // IR mode and light kept
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xE1);  // IR mode, command bits and light kept
     CHECK(cart.huc3_ir_mode());
     huc3_mode(cart, 0x0A);
     CHECK_EQ(int(cart.read_ram(0xA000)), 0x11);
@@ -1118,7 +1119,7 @@ GB_TEST(system_huc3_rom) {
     CHECK(gb.mapper() == Mapper::HuC3);
     CHECK(gb.cartridge().huc3_ir_mode());
     CHECK(gb.cartridge().huc3_ir_led());
-    CHECK_EQ(int(gb.read(0xA000)), 0xC1);
+    CHECK_EQ(int(gb.read(0xA000)), 0x91);
     CHECK_EQ(int(gb.cartridge().huc3_register(0)), 0x0D);
     CHECK_EQ(int(gb.cartridge().huc3_register(3)), 2);
 }

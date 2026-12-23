@@ -44,8 +44,8 @@ void Sgb::reset_extended_state() {
     std::memset(system_palettes_, 0, sizeof(system_palettes_));
     std::memset(atf_data_, 0, sizeof(atf_data_));
     std::memset(chr_data_, 0, sizeof(chr_data_));
-    std::memset(obj_chr_data_, 0, sizeof(obj_chr_data_));
-    chr_obj_mask_ = 0;
+    reset_round22_extensions();
+    reset_round23_state();
     std::memset(pct_data_, 0, sizeof(pct_data_));
     std::memset(sou_data_, 0, sizeof(sou_data_));
     std::memset(data_trn_data_, 0, sizeof(data_trn_data_));
@@ -371,9 +371,13 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             if (payload_len >= 1) mask_mode_ = uint8_t(data[0] & 3);
             ++accepted_commands_;
             break;
-        case 0x18:  // OBJ_TRN (prototype)
-            if (payload_len >= 1) obj_trn_control_ = data[0];
-            if (payload_len >= 9) {
+        case 0x18:  // OBJ_TRN (prototype): only bits 0-1 are defined
+            if (payload_len >= 1) {
+                obj_trn_control_ = uint8_t(data[0] & 0x03);
+                if (!(obj_trn_control_ & 0x01)) obj_oam_valid_ = false;
+            }
+            // Palette definitions are ignored unless the change-colour bit is set.
+            if ((obj_trn_control_ & 0x02) && payload_len >= 9) {
                 for (int i = 0; i < 4; ++i) {
                     obj_trn_palette_ids_[i] = uint16_t(read_le16(data + 1 + i * 2) & 0x1FF);
                 }
@@ -818,6 +822,119 @@ void Sgb::serialize(StateIO& s, bool legacy_round16) {
 void Sgb::serialize_round22(StateIO& s) {
     s.raw(obj_chr_data_, sizeof(obj_chr_data_));
     s.value(chr_obj_mask_);
+}
+
+void Sgb::serialize_round23(StateIO& s) {
+    s.raw(obj_oam_, sizeof(obj_oam_));
+    s.raw(obj_oam_msb_, sizeof(obj_oam_msb_));
+    s.boolean(obj_oam_valid_);
+}
+
+void Sgb::reset_round22_extensions() {
+    std::memset(obj_chr_data_, 0, sizeof(obj_chr_data_));
+    chr_obj_mask_ = 0;
+}
+
+void Sgb::reset_round23_state() {
+    std::memset(obj_oam_, 0, sizeof(obj_oam_));
+    std::memset(obj_oam_msb_, 0, sizeof(obj_oam_msb_));
+    obj_oam_valid_ = false;
+}
+
+void Sgb::latch_obj_oam() {
+    obj_oam_valid_ = false;
+    if (!(obj_trn_control_ & 0x01) || !vram_source_) return;
+    // Lower character line: 24 SNES OAM entries at 0x8F90 and their MSBs at
+    // 0x8FF0 (offset 0x0F90/0x0FF0 from the start of VRAM).
+    std::memcpy(obj_oam_, vram_source_ + 0x0F90, sizeof(obj_oam_));
+    std::memcpy(obj_oam_msb_, vram_source_ + 0x0FF0, sizeof(obj_oam_msb_));
+    obj_oam_valid_ = true;
+}
+
+int Sgb::obj_oam_x(int index) const {
+    if (!obj_oam_valid_ || index < 0 || index >= 24) return 0;
+    const uint8_t msb = obj_oam_msb_[index / 4];
+    return int(obj_oam_[index][0]) | (((msb >> (2 * (index & 3))) & 1) << 8);
+}
+
+int Sgb::obj_oam_y(int index) const {
+    if (!obj_oam_valid_ || index < 0 || index >= 24) return 0;
+    return obj_oam_[index][1];
+}
+
+int Sgb::obj_oam_tile(int index) const {
+    if (!obj_oam_valid_ || index < 0 || index >= 24) return 0;
+    return obj_oam_[index][2];
+}
+
+int Sgb::obj_oam_attr(int index) const {
+    if (!obj_oam_valid_ || index < 0 || index >= 24) return 0;
+    return obj_oam_[index][3];
+}
+
+bool Sgb::obj_oam_large(int index) const {
+    if (!obj_oam_valid_ || index < 0 || index >= 24) return false;
+    const uint8_t msb = obj_oam_msb_[index / 4];
+    return ((msb >> (2 * (index & 3) + 1)) & 1) != 0;
+}
+
+uint16_t Sgb::obj_palette_color(int palette_slot, int color) const {
+    if (palette_slot < 0 || palette_slot >= 4 || color < 0 || color >= 16) return 0;
+    // Four system palettes (4 colours each) form one 16-colour OBJ palette;
+    // palette numbers wrap at 511 back to system palette 0.
+    const uint16_t base = obj_trn_palette_ids_[palette_slot] & 0x1FF;
+    const uint16_t sys = uint16_t((base + (color >> 2)) & 0x1FF);
+    return system_palettes_[sys][color & 3];
+}
+
+uint32_t Sgb::obj_pixel(int x, int y) const {
+    // Approximation of the SNES PPU's OBJ layer: 24 sprites, 8x8 or 16x16,
+    // 4bpp tiles, flips, palettes 4-7, lower OBJ index wins; the documented
+    // SGB attribute constraint (priority 3, tile page 0) is assumed.
+    if (!(obj_trn_control_ & 0x01) || !obj_oam_valid_) return 0;
+    if (x < 0 || x >= 160 || y < 0 || y >= 144) return 0;
+    for (int i = 0; i < 24; ++i) {
+        const int size = obj_oam_large(i) ? 16 : 8;
+        const int xpos = obj_oam_x(i);
+        const int ypos = obj_oam_y(i);
+        int sx = x - xpos;
+        int sy = y - ypos;
+        if (sx < 0 || sx >= size || sy < 0 || sy >= size) continue;
+        const uint8_t attr = uint8_t(obj_oam_attr(i));
+        if (attr & 0x40) sx = size - 1 - sx;  // horizontal flip
+        if (attr & 0x80) sy = size - 1 - sy;  // vertical flip
+        const int palette = int((attr >> 1) & 7);
+        if (palette < 4 || palette > 7) continue;
+        int tile = obj_oam_tile(i);
+        if (size == 16) {
+            // 16x16 uses n, n+1, n+16, n+17; tile bit 0 is ignored.
+            tile = (tile & 0xFE) + (sx >= 8 ? 1 : 0) + (sy >= 8 ? 16 : 0);
+        }
+        tile &= 0xFF;
+        const int half = tile >= 128 ? 1 : 0;
+        const uint8_t* t = obj_chr_data_[half] + size_t(tile & 0x7F) * 32;
+        const int px = sx & 7;
+        const int py = sy & 7;
+        const int bit = 7 - px;
+        const int low = ((t[py * 2] >> bit) & 1) | (((t[py * 2 + 1] >> bit) & 1) << 1);
+        const int high = ((t[16 + py * 2] >> bit) & 1) |
+                         (((t[16 + py * 2 + 1] >> bit) & 1) << 1);
+        const int color = low | (high << 2);
+        if (color == 0) continue;
+        return sgb_color_to_argb(obj_palette_color(palette - 4, color));
+    }
+    return 0;
+}
+
+void Sgb::compose_frame_with_objects(const uint8_t* shades, uint32_t* out) const {
+    compose_frame(shades, out);
+    if (!(obj_trn_control_ & 0x01) || !obj_oam_valid_) return;
+    for (int y = 0; y < 144; ++y) {
+        for (int x = 0; x < 160; ++x) {
+            const uint32_t px = obj_pixel(x, y);
+            if (px != 0) out[y * 160 + x] = px;
+        }
+    }
 }
 
 }  // namespace polycore::gb

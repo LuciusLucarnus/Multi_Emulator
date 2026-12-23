@@ -701,7 +701,16 @@ when a GB/GBC core is created); the selector shows them separately as
   state and 1 MiB flash array appended only for mapper 12) plus the round-11
   double-speed state (`double_speed`, `stop_wait`, `stop_switching`); the GBC
   colour-correction toggle is a host option and is not stored in the blob.
-  Older JSON envelopes (v1–v4) and old core blobs (PGB1 v1–v4) are accepted:
+  Round 22 appends the versioned `GB22` block (Camera sensor/shift register,
+  Tilt model/events, HuC3 IR events, SGB OBJ-CHR data/mask, IR enable/fade
+  counters and open edges). Round 23 replaces it with `GB23` (tag `"GB23"`,
+  version 1, payload 8352 bytes at the end of the v5 body): GB22 payload plus
+  `uint16_t ir_delay_` and the latched SGB OAM (`obj_oam_[24][4]`,
+  `obj_oam_msb_[6]`, `obj_oam_valid`). The loader accepts `GB23`, `GB22`
+  (resets OAM/valid, leaves `ir_delay_` untouched) and v5 without a block
+  (resets the round-22/23 extensions); an unknown tag is rejected as
+  `corrupt save-state`. PGB1 stays version 5. Older JSON envelopes (v1–v4)
+  and old core blobs (PGB1 v1–v4) are accepted:
   the core verifies the checksum first and converts the legacy layout to v5
   (verified with the round-11 WASM build via the v1/v3 real blobs and the
   envelope v1–v4 test); corrupt or incompatible blobs are rejected without
@@ -816,6 +825,27 @@ when a GB/GBC core is created); the selector shows them separately as
   it; pause and new-core/reset baselines use `sync()`/`reset()` without
   feedback. `rumble_test.gb` yields exactly four transitions (ON at frame 1,
   OFF at 5, ON at 6, OFF at 7), so steady frames never vibrate.
+- **Round 23 game-boy accuracy and approximations**: new WASM/C exports are
+  `gb_set_camera_raw_callback` (128×112 8-bit raw frame; matrix cell
+  `4*(y&3)+(x&3)`, comparator `sample<r0→3, <r1→2, <r2→1, else 0`, A004
+  bit-3 invert; the legacy 0–3 callback maps to `level*85` for the matrix
+  path and stays direct 2-bpp without a matrix), `gb_set_tilt_acceleration_mg`
+  (`0x70` counts/g, `round(mg*112/1000)`, symmetric rounding, +X/+Y raise the
+  raw value; 0x55 clear / 0xAA latch), and `gb_sgb_obj_oam_valid/x/y/tile/
+  attr/large`, `gb_sgb_obj_palette(core, slot, color)`, `gb_sgb_obj_pixel`
+  (OBJ_TRN control bits 0–1 only, palette IDs only with bit 1, palette wrap
+  `(id+color/4)&0x1FF`, per-frame OAM latch from VRAM `$8F90–$8FEF` plus
+  MSBs `$8FF0–$8FF5`, 8×8/16×16, flips, palettes 4–7, topmost pixel or 0,
+  frame composition; OBJ-CHR stays separate). **Approximations that remain:**
+  camera optics/noise/exposure/gain/edge filter; tilt physics/springs/axis
+  coupling and the 1–2 ms latch delay (latch immediate); HuC3 IR has no
+  carrier/pulse timing and no analog light (mode E read is
+  `0x80|((cmd&7)<<4)|(result&0x0C)|(light?1:0)`, shared mask `0x7C`, bit 1
+  always 0, own LED invisible); SGB OBJ_TRN is stubbed in retail hardware,
+  so this is a prototype, and the renderer draws at most 24 sprites without
+  the 10-sprites-per-line limit or SNES priority depths; GBC IR enable
+  settle (512 dots) and fade (12583 dots) remain community approximations;
+  MBC30 detection remains a header/image-size heuristic.
 - **Lockstep helpers**: `runSlice(inputMask, cycles)` runs instructions for at
   most `cycles` T-cycles without framebuffer sync (audio is still drained);
   `runFrameLockstep(partner, mainMask, partnerMask, slice = 256)` runs a

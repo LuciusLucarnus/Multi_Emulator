@@ -25,6 +25,8 @@ struct GbCore {
     GbTiltCallback tilt_callback = nullptr;
     void* camera_user = nullptr;
     GbCameraCallback camera_callback = nullptr;
+    void* camera_raw_user = nullptr;
+    GbCameraRawCallback camera_raw_callback = nullptr;
     void* time_user = nullptr;
     GbTimeCallback time_callback = nullptr;
 };
@@ -254,6 +256,39 @@ int gb_sgb_obj_chr_byte(const GbCore* core, int half, int index) {
     return int(core->gb.sgb().obj_chr_data_byte(half, index));
 }
 
+int gb_sgb_obj_oam_valid(const GbCore* core) {
+    return core && core->gb.sgb().obj_oam_valid() ? 1 : 0;
+}
+
+int gb_sgb_obj_oam_x(const GbCore* core, int index) {
+    return core ? core->gb.sgb().obj_oam_x(index) : 0;
+}
+
+int gb_sgb_obj_oam_y(const GbCore* core, int index) {
+    return core ? core->gb.sgb().obj_oam_y(index) : 0;
+}
+
+int gb_sgb_obj_oam_tile(const GbCore* core, int index) {
+    return core ? core->gb.sgb().obj_oam_tile(index) : 0;
+}
+
+int gb_sgb_obj_oam_attr(const GbCore* core, int index) {
+    return core ? core->gb.sgb().obj_oam_attr(index) : 0;
+}
+
+int gb_sgb_obj_oam_large(const GbCore* core, int index) {
+    return core && core->gb.sgb().obj_oam_large(index) ? 1 : 0;
+}
+
+int gb_sgb_obj_palette(const GbCore* core, int palette_slot, int color) {
+    if (!core || palette_slot < 0 || palette_slot >= 4 || color < 0 || color >= 16) return -1;
+    return int(core->gb.sgb().obj_palette_color(palette_slot, color));
+}
+
+uint32_t gb_sgb_obj_pixel(const GbCore* core, int x, int y) {
+    return core ? core->gb.sgb().obj_pixel(x, y) : 0u;
+}
+
 int gb_sgb_icon_flags(const GbCore* core) {
     if (!core) return 0;
     const auto& s = core->gb.sgb();
@@ -335,6 +370,10 @@ void gb_set_accelerometer_callback(GbCore* core, void* user, GbAccelerometerCall
 
 void gb_set_tilt_target(GbCore* core, int x_delta, int y_delta) {
     if (core) core->gb.cartridge().set_tilt_target(x_delta, y_delta);
+}
+
+void gb_set_tilt_acceleration_mg(GbCore* core, int x_mg, int y_mg) {
+    if (core) core->gb.cartridge().set_tilt_acceleration_mg(x_mg, y_mg);
 }
 
 void gb_set_tilt_rate_q16(GbCore* core, uint32_t rate_q16) {
@@ -539,6 +578,21 @@ void gb_set_camera_image_callback(GbCore* core, void* user, GbCameraCallback cal
         });
     } else {
         core->gb.cartridge().set_camera_image_callback(nullptr);
+    }
+}
+
+void gb_set_camera_raw_callback(GbCore* core, void* user, GbCameraRawCallback callback) {
+    if (!core) return;
+    core->camera_raw_user = user;
+    core->camera_raw_callback = callback;
+    if (callback) {
+        core->gb.cartridge().set_camera_raw_callback([core](uint8_t* samples) {
+            if (core->camera_raw_callback) {
+                core->camera_raw_callback(core->camera_raw_user, samples, 128, 112);
+            }
+        });
+    } else {
+        core->gb.cartridge().set_camera_raw_callback(nullptr);
     }
 }
 

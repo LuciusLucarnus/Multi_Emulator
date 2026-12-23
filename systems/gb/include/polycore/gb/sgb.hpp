@@ -82,6 +82,21 @@ public:
         if (half < 0 || half > 1 || index < 0 || index >= 4096) return 0;
         return obj_chr_data_[half][index];
     }
+    // Round 23: prototype OBJ_TRN semantics. Retail SGB units stub the
+    // command; the prototype reads 24 OAM entries from the lower character
+    // line (VRAM 0x8F90-0x8FEF plus MSBs at 0x8FF0-0x8FF5) each frame and
+    // builds 16-colour OBJ palettes 4-7 from four system palettes each
+    // (wrapping at 512). The overlay renderer is documented as approximate.
+    void latch_obj_oam();
+    bool obj_oam_valid() const { return obj_oam_valid_; }
+    int obj_oam_x(int index) const;
+    int obj_oam_y(int index) const;
+    int obj_oam_tile(int index) const;
+    int obj_oam_attr(int index) const;
+    bool obj_oam_large(int index) const;
+    uint16_t obj_palette_color(int palette_slot, int color) const;
+    uint32_t obj_pixel(int x, int y) const;
+    void compose_frame_with_objects(const uint8_t* shades, uint32_t* out) const;
     uint32_t palette_transfer_count() const { return pal_trn_count_; }
     uint32_t attribute_transfer_count() const { return attr_trn_count_; }
     uint32_t chr_transfer_count() const { return chr_trn_count_; }
@@ -128,6 +143,10 @@ public:
     // Round 22 extension: OBJ CHR_TRN data/mask (kept out of the v5 SGB
     // block so old save-states keep exact offsets).
     void serialize_round22(StateIO& s);
+    // Round 23 extension: latched OBJ OAM snapshot and valid flag.
+    void serialize_round23(StateIO& s);
+    void reset_round22_extensions();
+    void reset_round23_state();
 
 private:
     struct SoundUnit {
@@ -171,6 +190,9 @@ private:
     uint8_t chr_data_[2][4096] = {};
     uint8_t obj_chr_data_[2][4096] = {};
     uint8_t chr_obj_mask_ = 0;
+    uint8_t obj_oam_[24][4] = {};
+    uint8_t obj_oam_msb_[6] = {};
+    bool obj_oam_valid_ = false;
     uint8_t pct_data_[4096] = {};
     uint8_t sou_data_[4096] = {};
     uint8_t data_trn_data_[4096] = {};

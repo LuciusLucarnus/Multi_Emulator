@@ -101,7 +101,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-vrc6.nes', 'Mapper 24 · VRC6a'),
   nes('polycore-vrc7.nes', 'Mapper 85 · VRC7'),
 
-  // ------------------------------------------------------------ Game Boy (74)
+  // ------------------------------------------------------------ Game Boy (78)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),
   gb('apu_quirks_test.gb', 'APU · Eigenheiten', 'APU · quirks'),
   gb('apu_round18_test.gb', 'Runde 18 · APU', 'Round 18 · APU'),
@@ -109,6 +109,7 @@ export const ROM_CATALOG = Object.freeze([
   gb('apu_test.gb', 'APU · Grundfunktionen', 'APU · basics'),
   gb('audio_wave_test.gb', 'CH3 · Wave-RAM', 'CH3 · wave RAM'),
   gb('boot_state_test.gb', 'Startzustand nach dem Boot', 'State after boot'),
+  gb('camera_grid_round23_test.gb', 'Runde 23 · Camera-Grid', 'Round 23 · Camera grid'),
   gb('camera_round22_test.gb', 'Runde 22 · Camera-Sensor', 'Round 22 · Camera sensor'),
   gb('camera_test.gb', 'Game Boy Camera'),
   gb('cgb_attr_test.gb', 'CGB · Tile-Attribute', 'CGB · tile attributes'),
@@ -126,6 +127,7 @@ export const ROM_CATALOG = Object.freeze([
   gb('hdma_gdma_test.gb', 'CGB · HDMA und GDMA'),
   gb('huc1_round21_test.gb', 'Runde 21 · HuC1', 'Round 21 · HuC1'),
   gb('huc1_test.gb', 'HuC1'),
+  gb('huc3_ir_round23_test.gb', 'Runde 23 · HuC3-IR-Register', 'Round 23 · HuC3 IR register'),
   gb('huc3_round22_test.gb', 'Runde 22 · HuC3-IR', 'Round 22 · HuC3 IR'),
   gb('huc3_test.gb', 'HuC3'),
   gb('ir_test.gb', 'Infrarot-Port', 'Infrared port'),
@@ -168,11 +170,13 @@ export const ROM_CATALOG = Object.freeze([
   gb('serial_link_master.gb', 'Serial-Link · Master'),
   gb('serial_link_slave.gb', 'Serial-Link · Slave'),
   gb('sgb_round16_test.gb', 'Runde 16 · SGB-Befehle', 'Round 16 · SGB commands'),
+  gb('sgb_obj_round23_test.gb', 'Runde 23 · SGB-Objekte', 'Round 23 · SGB objects'),
   gb('sgb_round22_test.gb', 'Runde 22 · SGB-Ausbau', 'Round 22 · SGB expansion'),
   gb('sgb_test.gb', 'Super Game Boy'),
   gb('stop_test.gb', 'STOP-Befehl', 'STOP instruction'),
   gb('tama5_round22_test.gb', 'Runde 22 · TAMA5-Timer/Alarm', 'Round 22 · TAMA5 timer/alarm'),
   gb('tama5_test.gb', 'TAMA5'),
+  gb('tilt_round23_test.gb', 'Runde 23 · Tilt-Skala/Latch', 'Round 23 · Tilt scale/latch'),
   gb('tilt_test.gb', 'Runde 22 · Tilt-Modell', 'Round 22 · Tilt model'),
   gb('timer_corners_test.gb', 'Runde 14 · Timer-Randfälle', 'Round 14 · timer corners'),
   gb('timing_test.gb', 'CPU-/Timer-Timing', 'CPU/timer timing'),

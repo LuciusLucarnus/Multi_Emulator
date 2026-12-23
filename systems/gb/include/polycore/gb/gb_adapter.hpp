@@ -63,6 +63,9 @@ typedef void (*GbTiltCallback)(void* user, int x, int y);
 /* Game Boy Camera mock image callback: fills width*height pixel levels 0..3
  * (row-major; 128x112). */
 typedef void (*GbCameraCallback)(void* user, uint8_t* pixels, int width, int height);
+/* Raw Game Boy Camera sensor callback: fills width*height 8-bit samples 0..255
+ * (row-major; 128x112). It takes precedence over the level callback. */
+typedef void (*GbCameraRawCallback)(void* user, uint8_t* samples, int width, int height);
 
 /* Host clock callback: returns unix-like seconds for cart RTCs. */
 typedef uint32_t (*GbTimeCallback)(void* user);
@@ -136,6 +139,15 @@ int gb_sgb_mask_mode(const GbCore* core);
 int gb_sgb_chr_mask(const GbCore* core);
 int gb_sgb_obj_chr_mask(const GbCore* core);
 int gb_sgb_obj_chr_byte(const GbCore* core, int half, int index);
+int gb_sgb_obj_oam_valid(const GbCore* core);
+int gb_sgb_obj_oam_x(const GbCore* core, int index);
+int gb_sgb_obj_oam_y(const GbCore* core, int index);
+int gb_sgb_obj_oam_tile(const GbCore* core, int index);
+int gb_sgb_obj_oam_attr(const GbCore* core, int index);
+int gb_sgb_obj_oam_large(const GbCore* core, int index);
+int gb_sgb_obj_palette(const GbCore* core, int palette_slot, int color);
+/* Topmost OBJ pixel as 0xAARRGGBB, or 0 when transparent. */
+uint32_t gb_sgb_obj_pixel(const GbCore* core, int x, int y);
 int gb_sgb_icon_flags(const GbCore* core);
 /* Packed SOUND registers: A | B<<8 | attributes<<16 | music<<24.
  * Active SGB sound units are mixed into the audio output. */
@@ -167,6 +179,9 @@ int gb_mbc7_eeprom_ewen(const GbCore* core);
  * axes slew there over time (default rate 1/2048 raw unit per M-cycle).
  * calibrate makes the current axis pair the new 0 g neutral. */
 void gb_set_tilt_target(GbCore* core, int x_delta, int y_delta);
+/* Documented MBC7 scale helper: 1 g = 0x70 counts around neutral 0x81D0.
+ * Positive X is left, positive Y is top (sign matches Pan Docs). */
+void gb_set_tilt_acceleration_mg(GbCore* core, int x_mg, int y_mg);
 void gb_set_tilt_rate_q16(GbCore* core, uint32_t rate_q16);
 void gb_tilt_calibrate(GbCore* core);
 int gb_tilt_axis_x(const GbCore* core);
@@ -217,6 +232,7 @@ int gb_camera_sensor_bit(const GbCore* core, int bit_index);
 int gb_camera_shift_bits(const GbCore* core);
 int gb_camera_matrix_configured(const GbCore* core);
 void gb_set_camera_image_callback(GbCore* core, void* user, GbCameraCallback callback);
+void gb_set_camera_raw_callback(GbCore* core, void* user, GbCameraRawCallback callback);
 
 /* ---- GBC infrared port (FF56) ---- */
 /* Couples two full CGB cores in the same process. Returns 1 on success. */

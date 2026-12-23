@@ -31,17 +31,17 @@ const NEW_NES_MAPPER_ROMS = [
   ...Array.from({ length: 16 }, (_, index) => `polycore-mapper${240 + index}.nes`),
 ];
 
-test('round 22: catalog lists every ROM in tests/roms (82 NES, 74 GB, 7 SMS/GG)', () => {
+test('round 23: catalog lists every ROM in tests/roms (82 NES, 78 GB, 7 SMS/GG)', () => {
   const result = checkRomCatalog({ catalog: ROM_CATALOG });
   assert.equal(result.ok, true, `missing=${result.missing} extra=${result.extra} duplicates=${result.duplicates}`);
   assert.deepEqual(result.missing, []);
   assert.deepEqual(result.extra, []);
   assert.deepEqual(result.duplicates, []);
-  assert.deepEqual(result.counts, { nes: 82, gb: 74, sms: 7 });
-  assert.equal(result.files.length, 163);
-  assert.equal(ROM_CATALOG.length, 163);
+  assert.deepEqual(result.counts, { nes: 82, gb: 78, sms: 7 });
+  assert.equal(result.files.length, 167);
+  assert.equal(ROM_CATALOG.length, 167);
   const counts = groupCounts(ROM_CATALOG);
-  assert.deepEqual(counts, { all: 163, nes: 82, gb: 74, sms: 7 });
+  assert.deepEqual(counts, { all: 167, nes: 82, gb: 78, sms: 7 });
   // Every entry has both language texts and a path that matches its folder.
   for (const entry of ROM_CATALOG) {
     assert.ok(ROM_GROUPS.includes(entry.group), `${entry.file} has a known group`);
@@ -87,10 +87,10 @@ test('round 22: search, system chips, group counts and empty state work on the c
   assert.deepEqual(searchTokens('  Mapper   255 '), ['mapper', '255']);
 
   const all = filterRomCatalog(ROM_CATALOG);
-  assert.equal(all.matches, 163);
-  assert.equal(all.total, 163);
-  assert.deepEqual(all.groups.map((g) => [g.id, g.entries.length, g.total]), [['nes', 82, 82], ['gb', 74, 74], ['sms', 7, 7]]);
-  assert.equal(all.counts.all, 163);
+  assert.equal(all.matches, 167);
+  assert.equal(all.total, 167);
+  assert.deepEqual(all.groups.map((g) => [g.id, g.entries.length, g.total]), [['nes', 82, 82], ['gb', 78, 78], ['sms', 7, 7]]);
+  assert.equal(all.counts.all, 167);
 
   const exact = filterRomCatalog(ROM_CATALOG, { query: 'mapper 255' });
   assert.equal(exact.matches, 1);
@@ -106,12 +106,12 @@ test('round 22: search, system chips, group counts and empty state work on the c
   assert.equal(sms.matches, 7);
   assert.ok(sms.groups[0].entries.some((entry) => entry.file === 'polycore-gg-demo.gg'));
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).matches, 82);
-  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'gb' }).matches, 74);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'gb' }).matches, 78);
 
   // Search words work in German and English plus system aliases.
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'runde 22' }).matches, 7);
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'game gear' }).matches, 7);
-  assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'gameboy' }).matches, 74);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'gameboy' }).matches, 78);
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'round 27' }).matches, 2);
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'sprite 0' }).groups[0].entries.some((e) => e.file === 'polycore-sprite0.nes'), true);
 
@@ -119,9 +119,9 @@ test('round 22: search, system chips, group counts and empty state work on the c
   const none = filterRomCatalog(ROM_CATALOG, { query: 'gibt es nicht' });
   assert.equal(none.matches, 0);
   assert.ok(none.groups.every((group) => group.entries.length === 0));
-  assert.equal(none.counts.all, 163);
+  assert.equal(none.counts.all, 167);
   const reset = filterRomCatalog(ROM_CATALOG, { query: '', filter: 'all' });
-  assert.equal(reset.matches, 163);
+  assert.equal(reset.matches, 167);
 });
 
 test('round 22: mapper table has all 72 README mapper IDs and flags the approximate ones', () => {

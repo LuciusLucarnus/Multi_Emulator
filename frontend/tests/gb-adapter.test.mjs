@@ -2357,7 +2357,7 @@ test('round 9 HuC3: banking, RTC command registers, host clock and IR stub', () 
   assert.equal(rawWasm._gb_huc3_ir_mode(raw), 1);
   assert.equal(rawWasm._gb_huc3_ir_led(raw), 1);
   assert.equal(rawWasm._gb_huc3_ir_light(raw), 1);
-  assert.equal(rawRead(raw, 0xa000), 0xc1);
+  assert.equal(rawRead(raw, 0xa000), 0x91);
   assert.equal(rawWasm._gb_huc3_rtc_minutes(raw), 45);
   assert.equal(rawWasm._gb_huc3_rtc_days(raw), 2);
   assert.equal(rawWasm._gb_huc3_register(raw, 0), 0x0d);

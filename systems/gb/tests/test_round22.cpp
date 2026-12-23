@@ -73,15 +73,17 @@ uint32_t fnv1a(const uint8_t* data, size_t n) {
     return h;
 }
 
-// Removes the round-22 "GB22" extension from a save-state and recomputes the
-// trailing FNV-1a checksum, producing a true pre-round-22 v5 blob.
+// Removes the round-22/23 extension ("GB22"/"GB23") from a save-state and
+// recomputes the trailing FNV-1a checksum, producing a true pre-round-22 v5 blob.
 bool strip_round22(std::vector<uint8_t>& blob) {
     if (blob.size() < 16 + 12 + 12) return false;
     const size_t end = blob.size() - 12;  // start of the ROM1 trailer
     size_t start = 0;
     bool found = false;
     for (size_t i = end - 12;; --i) {
-        if (std::memcmp(blob.data() + i, "GB22", 4) == 0) {
+        const bool tag22 = std::memcmp(blob.data() + i, "GB22", 4) == 0;
+        const bool tag23 = std::memcmp(blob.data() + i, "GB23", 4) == 0;
+        if (tag22 || tag23) {
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
@@ -104,8 +106,10 @@ bool strip_round22(std::vector<uint8_t>& blob) {
 }
 
 bool has_gb22_tag(const std::vector<uint8_t>& blob) {
-    static const char tag[4] = {'G', 'B', '2', '2'};
-    return std::search(blob.begin(), blob.end(), tag, tag + 4) != blob.end();
+    static const char tag22[4] = {'G', 'B', '2', '2'};
+    static const char tag23[4] = {'G', 'B', '2', '3'};
+    return std::search(blob.begin(), blob.end(), tag22, tag22 + 4) != blob.end() ||
+           std::search(blob.begin(), blob.end(), tag23, tag23 + 4) != blob.end();
 }
 
 // ---- HuC3 helpers ----
@@ -564,12 +568,12 @@ GB_TEST(round22_huc3_rtc_ir_coupling_and_mbc5_rumble) {
     // Host-light IR mode remains available without a peer.
     huc3_mode(cart, 0x0E);
     cart.set_huc3_ir_light(true);
-    CHECK_EQ(int(cart.read_ram(0xA000)), 0xC1);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xE1);
     cart.write_ram(0xA000, 0x01);
     cart.tick();  // own LED is invisible
     CHECK(cart.huc3_ir_led());
     CHECK(cart.huc3_ir_light());
-    CHECK_EQ(int(cart.read_ram(0xA000)), 0xC1);
+    CHECK_EQ(int(cart.read_ram(0xA000)), 0xE1);
     cart.set_huc3_ir_light(false);
 
     // Cartridge-level IR coupling: peer LED drives the receiver, own LED not.
@@ -587,7 +591,7 @@ GB_TEST(round22_huc3_rtc_ir_coupling_and_mbc5_rumble) {
     CHECK(a.huc3_ir_led());
     CHECK(b.huc3_ir_light());
     CHECK(!a.huc3_ir_light());  // own LED is invisible
-    CHECK_EQ(int(b.read_ram(0xA000)), 0xC1);
+    CHECK_EQ(int(b.read_ram(0xA000)), 0x81);
     CHECK_EQ(b.huc3_ir_event_count(), 1u);
     b.write_ram(0xA000, 0x01);  // B LED on
     a.tick();

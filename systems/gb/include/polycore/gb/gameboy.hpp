@@ -343,6 +343,7 @@ private:
     void sync_sgb_buttons();
     void reset_round22_state();
     void serialize_round22(StateIO& s);
+    void serialize_round23(StateIO& s);
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,

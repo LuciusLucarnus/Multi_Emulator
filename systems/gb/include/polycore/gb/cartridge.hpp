@@ -109,6 +109,7 @@ public:
     static constexpr int kCameraSensorBitsPerReg = 11;
     static constexpr int kCameraSensorShiftBits = kCameraSensorRegs * kCameraSensorBitsPerReg;
     static constexpr uint16_t kTiltNeutral = 0x81D0;  // MBC7 0 g raw value
+    static constexpr int kTiltCountsPerG = 0x70;      // Pan Docs: ~0x70 counts per 1 g
     static constexpr uint32_t kTiltDefaultRateQ16 = 32;  // 1/2048 raw unit per M-cycle
 
     Cartridge();
@@ -184,6 +185,10 @@ public:
     // set_accelerometer_values() (legacy path) disables the model and uses the
     // raw values directly until the next tilt/calibration call.
     void set_tilt_target(int x_delta, int y_delta);
+    // Documented scale helper: +/-1 g = +/-0x70 raw counts around neutral.
+    // Positive x_mg raises the raw X value (towards the left), positive y_mg
+    // raises the raw Y value (towards the top), following Pan Docs MBC7.
+    void set_tilt_acceleration_mg(int32_t x_mg, int32_t y_mg);
     void set_tilt_neutral(uint16_t x, uint16_t y);
     void calibrate_tilt();  // current raw axis pair becomes the 0 g neutral
     void set_tilt_rate_q16(uint32_t rate_q16) { tilt_rate_q_ = rate_q16; }
@@ -286,6 +291,17 @@ public:
     void set_camera_image_callback(std::function<void(uint8_t*)> callback) {
         camera_image_callback_ = std::move(callback);
     }
+    // Raw 8-bit sensor callback: fills 128*112 samples (0..255, row-major).
+    // Precedence over the level callback; the threshold grid compares the
+    // raw samples directly (after the documented cell order and invert bit).
+    void set_camera_raw_callback(std::function<void(uint8_t*)> callback) {
+        camera_raw_callback_ = std::move(callback);
+    }
+    bool camera_raw_callback_set() const { return static_cast<bool>(camera_raw_callback_); }
+    // Threshold matrix cell for pixel (x, y): rows of four, cell 4*(y%4)+(x%4).
+    static constexpr int camera_matrix_cell(int x, int y) {
+        return ((y & 3) << 2) | (x & 3);
+    }
 
     uint8_t read(uint16_t addr) const;                 // 0x0000-0x7FFF
     uint8_t read_ram(uint16_t addr) const;             // 0xA000-0xBFFF
@@ -316,9 +332,11 @@ public:
 
     void serialize(StateIO& s, bool legacy_mbc5_rumble = false);
     // Round 22 extension payload (camera sensor/shift register, tilt model,
-    // HuC3 IR event counter). Stored in GameBoy's versioned GB22 block so the
-    // legacy v5 cartridge block offsets used by the frontend do not move.
+    // HuC3 IR event counter). Stored in GameBoy's versioned GB23 block (GB22
+    // payload prefix) so the legacy v5 offsets used by the frontend do not move.
     void serialize_round22(StateIO& s);
+    // Resets the round-22 extension fields to their defaults (legacy v5 load).
+    void reset_round22_state();
     // Loads state layouts from save-state versions 1-4 (layout coding, see
     // GameBoy::load_state): 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);
@@ -350,6 +368,7 @@ private:
     std::function<void(uint16_t&, uint16_t&)> accel_callback_;
     std::function<void(uint16_t, uint16_t)> tilt_callback_;
     std::function<void(uint8_t*)> camera_image_callback_;
+    std::function<void(uint8_t*)> camera_raw_callback_;
 
     // MBC7 state.
     bool mbc7_enable1_ = false;
@@ -468,7 +487,6 @@ private:
     uint8_t cam_shift_clock_ = 0;  // M-cycles into the current sensor clock
 
     void reset_runtime();
-    void reset_round22_state();
     void update_rumble(bool before);
     uint32_t host_now() const;
     void sync_huc3_rtc();
@@ -484,7 +502,8 @@ private:
     void mbc7_ee_command(uint64_t bits);
     void camera_start_or_pause(uint8_t value);
     void camera_latch_sensor();
-    void camera_render_pixel(const uint8_t* levels, size_t x, size_t y, uint8_t& out_color) const;
+    void camera_render_pixel(const uint8_t* samples, size_t x, size_t y, bool raw_mode,
+                             uint8_t& out_color) const;
     void render_camera_image();
     void tick_tilt();
     uint8_t mbc6_read_window(uint16_t addr, bool window_b) const;

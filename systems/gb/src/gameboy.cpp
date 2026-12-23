@@ -308,6 +308,8 @@ int GameBoy::run_frame() {
 void GameBoy::apply_sgb_frame() {
     const int count = 160 * 144;
     uint32_t* fb = ppu_.framebuffer();
+    // Prototype OBJ_TRN reads the lower character-line OAM snapshot once per frame.
+    sgb_.latch_obj_oam();
     switch (sgb_.mask_mode()) {
         case 1:  // Freeze: hold the last displayed SGB picture.
             std::memcpy(fb, sgb_display_, sizeof(sgb_display_));
@@ -321,7 +323,7 @@ void GameBoy::apply_sgb_frame() {
             break;
         }
         default:  // SGB colourisation active.
-            sgb_.compose_frame(ppu_.sgb_shades(), sgb_display_);
+            sgb_.compose_frame_with_objects(ppu_.sgb_shades(), sgb_display_);
             std::memcpy(fb, sgb_display_, sizeof(sgb_display_));
             break;
     }
@@ -991,16 +993,20 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         if (s.reading() && s.ok()) cart_.set_rumble_event_count(rumble_events);
     }
 
-    // Round 22: versioned extension block ("GB22", version 1, payload
-    // length) appended after the unchanged v5 body. Old v5 blobs end directly
-    // with the ROM trailer/checksum and are accepted without the block; the
-    // frontend's fixed v5 offsets and checksum layout keep working.
+    // Round 23: versioned extension block ("GB23", version 1, payload
+    // length) appended after the unchanged v5 body. Its payload is the old
+    // GB22 payload plus ir_delay_ and the SGB OBJ OAM snapshot. GB22 v1 and
+    // pre-round-22 v5 blobs are still accepted; the frontend's fixed v5
+    // offsets and checksum layout keep working.
     if (s.reading()) {
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
-        if (rem >= 12 && buf.size() >= pos + 12 &&
-            std::memcmp(buf.data() + pos, "GB22", 4) == 0) {
+        const bool has_ext = rem >= 12 && buf.size() >= pos + 12 &&
+                             (std::memcmp(buf.data() + pos, "GB23", 4) == 0 ||
+                              std::memcmp(buf.data() + pos, "GB22", 4) == 0);
+        if (has_ext) {
+            const bool is_round23 = std::memcmp(buf.data() + pos, "GB23", 4) == 0;
             uint32_t tag = 0, ver = 0, len = 0;
             s.value(tag);
             s.value(ver);
@@ -1013,17 +1019,30 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (len > 0) s.raw(payload.data(), len);
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
-            serialize_round22(ext);
+            if (is_round23) {
+                serialize_round23(ext);
+            } else {
+                serialize_round22(ext);
+                // Old GB22 states have no round-23 fields; do not leak the
+                // previous machine's OAM snapshot into the restored state.
+                sgb_.reset_round23_state();
+            }
             if (!ext.ok() || ext.remaining() != 0) {
                 s.fail();
                 return;
             }
+        } else {
+            // Pre-round-22 v5 state: reset all extension-only fields.
+            cart_.reset_round22_state();
+            reset_round22_state();
+            sgb_.reset_round22_extensions();
+            sgb_.reset_round23_state();
         }
     } else {
         StateIO ext;
-        serialize_round22(ext);
+        serialize_round23(ext);
         std::vector<uint8_t> payload = ext.take();
-        uint32_t tag = 0x32324247u;  // "GB22"
+        uint32_t tag = 0x33324247u;  // "GB23"
         uint32_t ver = 1;
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
@@ -1053,6 +1072,12 @@ void GameBoy::serialize_round22(StateIO& s) {
         s.value(ir_inflight_[i].level);
         s.value(ir_inflight_[i].reserved);
     }
+}
+
+void GameBoy::serialize_round23(StateIO& s) {
+    serialize_round22(s);
+    s.value(ir_delay_);
+    sgb_.serialize_round23(s);
 }
 
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {

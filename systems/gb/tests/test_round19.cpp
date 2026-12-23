@@ -872,9 +872,9 @@ GB_TEST(round19_save_state_rumble_field_version_and_legacy) {
     CHECK_EQ(motor.size(), size_t(1));
     CHECK(motor[0]);
 
-    // Build the true pre-round-19 v5 layout: drop the round-22 extension
-    // block ("GB22") attached to the end of the body, then drop the 4-byte
-    // rumble counter and recompute the trailing state checksum.
+    // Build the true pre-round-19 v5 layout: drop the round-22/23 extension
+    // block ("GB22"/"GB23") attached to the end of the body, then drop the
+    // 4-byte rumble counter and recompute the trailing state checksum.
     std::vector<uint8_t> legacy = blob_same;
     size_t ext_total = 0;
     {
@@ -883,7 +883,8 @@ GB_TEST(round19_save_state_rumble_field_version_and_legacy) {
         size_t start = 0;
         bool found = false;
         for (size_t i = end - 12;; --i) {
-            if (std::memcmp(legacy.data() + i, "GB22", 4) == 0) {
+            if (std::memcmp(legacy.data() + i, "GB22", 4) == 0 ||
+                std::memcmp(legacy.data() + i, "GB23", 4) == 0) {
                 uint32_t ver = 0, len = 0;
                 std::memcpy(&ver, legacy.data() + i + 4, 4);
                 std::memcpy(&len, legacy.data() + i + 8, 4);

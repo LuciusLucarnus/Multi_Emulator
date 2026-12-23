@@ -1002,7 +1002,11 @@ uint8_t Cartridge::read_ram(uint16_t addr) const {
                 case 0xD:
                     return 0xF1;  // semaphore: bit 0 = ready
                 case 0xE:
-                    return uint8_t(0xC0 | (huc3_ir_light_ ? 1 : 0));
+                    // Bits 2-6 are shared with the mode-C command/result
+                    // register (command bits 4-6 and result bits 2-3); bit 7
+                    // is open-bus high, bit 1 reads 0, bit 0 is IR light.
+                    return uint8_t(0x80 | ((huc3_cmd_ & 0x07) << 4) |
+                                  (huc3_result_ & 0x0C) | (huc3_ir_light_ ? 1 : 0));
                 default:
                     return 0xFF;
             }
@@ -2059,6 +2063,18 @@ void Cartridge::set_tilt_target(int x_delta, int y_delta) {
     tilt_model_active_ = true;
 }
 
+void Cartridge::set_tilt_acceleration_mg(int32_t x_mg, int32_t y_mg) {
+    // Pan Docs MBC7: neutral 0x81D0, roughly 0x70 counts per 1 g. Convert
+    // milli-g with symmetric rounding and keep the saturation in set_tilt_target.
+    auto to_counts = [](int32_t mg) {
+        const int64_t scaled = int64_t(mg) * kTiltCountsPerG;
+        const int64_t rounded = scaled >= 0 ? (scaled + 500) / 1000
+                                            : -((-scaled + 500) / 1000);
+        return int(rounded);
+    };
+    set_tilt_target(to_counts(x_mg), to_counts(y_mg));
+}
+
 void Cartridge::set_tilt_neutral(uint16_t x, uint16_t y) {
     tilt_neutral_x_ = x;
     tilt_neutral_y_ = y;
@@ -2171,17 +2187,17 @@ void Cartridge::camera_start_or_pause(uint8_t value) {
     }
 }
 
-void Cartridge::camera_render_pixel(const uint8_t* levels, size_t x, size_t y,
-                                    uint8_t& out_color) const {
-    const uint8_t level = uint8_t(levels[y * kCameraWidth + x] & 0x03);
-    if (!camera_matrix_configured()) {
+void Cartridge::camera_render_pixel(const uint8_t* samples, size_t x, size_t y,
+                                    bool raw_mode, uint8_t& out_color) const {
+    uint8_t sample = samples[y * kCameraWidth + x];
+    if (!raw_mode && !camera_matrix_configured()) {
         // Legacy mock contract: pixel levels 0..3 map straight to 2bpp.
-        out_color = level;
+        out_color = uint8_t(sample / 85u);
         return;
     }
-    int sample = int(level) * 85;  // spread 0..3 over the 8-bit sensor range
-    if (cam_latched_[4] & 0x08) sample = 255 - sample;  // invert bit
-    const size_t base = 6 + ((y & 3) * 4 + (x & 3)) * 3;
+    if (cam_latched_[4] & 0x08) sample = uint8_t(255 - sample);  // invert bit
+    // Pan Docs M64282FP grid: cell 4*(y%4)+(x%4), three thresholds low/high/inter.
+    const size_t base = 6 + size_t(camera_matrix_cell(int(x), int(y))) * 3;
     const uint8_t r0 = cam_latched_[base];
     const uint8_t r1 = cam_latched_[base + 1];
     const uint8_t r2 = cam_latched_[base + 2];
@@ -2193,15 +2209,26 @@ void Cartridge::camera_render_pixel(const uint8_t* levels, size_t x, size_t y,
 }
 
 void Cartridge::render_camera_image() {
-    std::vector<uint8_t> levels(kCameraWidth * kCameraHeight, 0);
-    if (camera_image_callback_) {
-        camera_image_callback_(levels.data());
+    std::vector<uint8_t> samples(kCameraWidth * kCameraHeight, 0);
+    bool raw_mode = false;
+    if (camera_raw_callback_) {
+        camera_raw_callback_(samples.data());
+        raw_mode = true;
     } else {
-        // Deterministic default mock image (no real sensor).
-        for (size_t y = 0; y < kCameraHeight; ++y) {
-            for (size_t x = 0; x < kCameraWidth; ++x) {
-                levels[y * kCameraWidth + x] = uint8_t(((x / 16) + (y / 16)) & 3);
+        std::vector<uint8_t> levels(kCameraWidth * kCameraHeight, 0);
+        if (camera_image_callback_) {
+            camera_image_callback_(levels.data());
+        } else {
+            // Deterministic default mock image (no real sensor).
+            for (size_t y = 0; y < kCameraHeight; ++y) {
+                for (size_t x = 0; x < kCameraWidth; ++x) {
+                    levels[y * kCameraWidth + x] = uint8_t(((x / 16) + (y / 16)) & 3);
+                }
             }
+        }
+        // Spread the four mock levels over the 8-bit sensor range.
+        for (size_t i = 0; i < samples.size(); ++i) {
+            samples[i] = uint8_t((levels[i] & 0x03) * 85u);
         }
     }
     for (size_t ty = 0; ty < 14; ++ty) {
@@ -2215,7 +2242,7 @@ void Cartridge::render_camera_image() {
                     const size_t sx = tx * 8 + col;
                     const size_t sy = ty * 8 + row;
                     uint8_t px = 0;
-                    camera_render_pixel(levels.data(), sx, sy, px);
+                    camera_render_pixel(samples.data(), sx, sy, raw_mode, px);
                     const uint8_t bit = uint8_t(0x80u >> col);
                     if (px & 0x01) low = uint8_t(low | bit);
                     if (px & 0x02) high = uint8_t(high | bit);

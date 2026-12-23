@@ -3848,10 +3848,12 @@ def make_huc3_test():
         mailbox(0x10)
         execute()
         read_result_expect(nibble)
-    # IR stub: host sets light=1; LED on; read returns 0xC1.
+    # IR mode E: host keeps the receiver light at 1; own LED is invisible;
+    # bits 2-6 reflect the last mode-C command/result (command 1 = 0x10,
+    # result 0), so the read is 0x80 | 0x10 | light = 0x91.
     mode(0x0E)
     a.ld_a_n(0x01); a.ld_nn_a(0xA000)
-    a.ld_a_nn(0xA000); a.cp_n(0xC1); a.jp_nz("fail")
+    a.ld_a_nn(0xA000); a.cp_n(0x91); a.jp_nz("fail")
     a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
     for ch in "HUC3OK":
         a.ld_a_n(ord(ch))
@@ -6000,6 +6002,264 @@ def make_sgb_round22_test():
                      code_limit=DATA, blobs={DATA: table})
 
 
+def make_camera_round23_test():
+    """Game Boy Camera round 23: 16 distinct threshold cells (row-major
+    cell = 4*(y%4)+(x%4)) capture with the raw 8-bit sensor callback."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ld_a_n(0x10); a.ld_nn_a(0x4000)  # camera register window
+    a.ld_hl_nn(0xA006)
+    for cell in range(16):
+        for value in (0x20 + cell * 4, 0x60 + cell * 2, 0xA0 + cell):
+            a.ld_a_n(value); a.ld_hl_inc_a()
+    # N=1, exposure 0, no invert, zero point 0x5A.
+    a.ld_a_n(0x80); a.ld_nn_a(0xA001)
+    a.xor_a(); a.ld_nn_a(0xA002); a.ld_nn_a(0xA003); a.ld_nn_a(0xA004)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xA005)
+    # Trigger capture and wait until busy clears.
+    a.ld_a_n(0x03); a.ld_nn_a(0xA000)
+    a.label("poll")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.jr_nz("poll")
+    # Switch to the image RAM bank, set marker and serial text.
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "CAM23OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "CAM23NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(1024 * 1024, title="POLYCORE CAM23", cart_type=0xFC, rom_size_code=0x05,
+                     ram_size_code=0x04, cgb_flag=0x00, code=code, code_limit=0x800)
+
+
+def make_tilt_round23_test():
+    """MBC7 round 23: latch protocol (clear 0x55, latch-once 0xAA) across two
+    tilt angles; repeated latches without clear must stay ignored."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(0x40); a.ld_nn_a(0x4000)
+
+    def dump(base):
+        for off, addr in enumerate((0xA020, 0xA030, 0xA040, 0xA050)):
+            a.ld_a_nn(addr); a.ld_nn_a(base + off)
+
+    def latch_and_dump(base):
+        a.ld_a_n(0x55); a.ld_nn_a(0xA000)
+        a.ld_a_n(0xAA); a.ld_nn_a(0xA010)
+        dump(base)
+
+    latch_and_dump(0xC000)
+    for ch in "TILT23A":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    # Wait for Start: the host tilts the sensor while the loop runs.
+    a.ld_a_n(0x10); a.ldh_to(0x00)
+    a.label("wait_start")
+    a.ldh_from(0x00); a.and_n(0x08); a.jr_nz("wait_start")
+    # Two latches without a clear are ignored and keep the old axis pair.
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010); dump(0xC004)
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010); dump(0xC008)
+    # Clear then latch picks up the new axis pair.
+    a.ld_a_n(0x55); a.ld_nn_a(0xA000)
+    a.ld_a_n(0xAA); a.ld_nn_a(0xA010); dump(0xC00C)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "TILT23OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "TILT23NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(262144, title="POLYCORE TILT23", cart_type=0x22, rom_size_code=0x03,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x780)
+
+
+def make_huc3_ir_round23_test():
+    """HuC3 round 23: mode-E read shares bits 2-6 with the mode-C command
+    result register, bit 1 reads 0, bit 0 is the receiver light. Two coupled
+    cores exchange an IR handshake (Start selects the master role)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+
+    def mode(v):
+        a.ld_a_n(v); a.ld_nn_a(0x0000)
+
+    def mailbox(v):
+        mode(0x0B)
+        a.ld_a_n(v); a.ld_nn_a(0xA000)
+
+    def execute():
+        mode(0x0D)
+        a.ld_a_n(0xFE); a.ld_nn_a(0xA000)
+
+    # Command 0x62 (read status) gives command 6, result 1.
+    mailbox(0x62)
+    execute()
+    mode(0x0C)
+    a.ld_a_nn(0xA000); a.and_n(0x7C); a.ld_nn_a(0xC020)
+    mode(0x0E)
+    # Dark: 0x80 | (6<<4) | (1&0x0C) = 0xE0; bits 2-6 match mode C.
+    a.ld_a_nn(0xA000); a.cp_n(0xE0); a.jp_nz("fail")
+    a.ld_a_nn(0xA000); a.and_n(0x02); a.jp_nz("fail")
+    a.ld_a_nn(0xA000); a.and_n(0x7C); a.ld_b_a()
+    a.ld_a_nn(0xC020); a.cp_b(); a.jp_nz("fail")
+
+    a.ld_a_n(0x10); a.ldh_to(0x00)
+    a.ldh_from(0x00); a.and_n(0x08); a.jr_z("master")
+    # Slave: wait for master LED, see 0xE1, turn own LED on, wait dark 0xE0.
+    a.label("sl_wait_light")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(1); a.jr_nz("sl_wait_light")
+    a.ld_a_nn(0xA000); a.cp_n(0xE1); a.jp_nz("fail")
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.label("sl_wait_dark")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0); a.jr_nz("sl_wait_dark")
+    a.ld_a_nn(0xA000); a.cp_n(0xE0); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.jp("ok")
+    # Master: own LED on, wait for slave light 0xE1, off, wait dark 0xE0.
+    a.label("master")
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.label("ma_wait_light")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(1); a.jr_nz("ma_wait_light")
+    a.ld_a_nn(0xA000); a.cp_n(0xE1); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0xA000)
+    a.label("ma_wait_dark")
+    a.ld_a_nn(0xA000); a.and_n(0x01); a.cp_n(0); a.jr_nz("ma_wait_dark")
+    a.ld_a_nn(0xA000); a.cp_n(0xE0); a.jp_nz("fail")
+    a.label("ok")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "HUC23OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "HUC23NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(65536, title="POLYCORE HUC23", cart_type=0xFE, rom_size_code=0x01,
+                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x780)
+
+
+def make_sgb_obj_round23_test():
+    """DMG SGB-flag ROM for round 23: PAL_TRN source pattern, OBJ CHR_TRN
+    half 0/1, lower character line OAM entries and OBJ_TRN palette ids
+    (including the 511->0 wrap) with a 16x16 flipped sprite."""
+    DATA = 0x400
+    cmds = [
+        sgb_packet_bytes(0x0B, bytes([0])),       # PAL_TRN: 512 system palettes
+        sgb_packet_bytes(0x13, bytes([2])),       # OBJ CHR_TRN half 0
+        sgb_packet_bytes(0x13, bytes([3])),       # OBJ CHR_TRN half 1
+        sgb_packet_bytes(0x18, bytes([3, 0xFF, 0x01, 0x0A, 0x00, 0xFE, 0x01,
+                                      0x02, 0x00])),
+    ]
+    table = b"".join(bytes([16]) + pkt for pkt in cmds)
+
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    # Fill VRAM 0x8000-0x8FFF with 00 01 02 ... FF repeated for PAL_TRN.
+    a.ld_hl_nn(0x8000); a.ld_bc_nn(0x1000); a.xor_a()
+    a.label("fill")
+    a.ld_hl_inc_a(); a.inc_a(); a.ld_e_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c()
+    a.ld_a_e(); a.jr_nz("fill")
+    a.ld_hl_nn(DATA); a.call("sgb_send")
+    # Clear VRAM, then tile 0 = colour 5 at (0,0), tile 2 = colour 1 at (0,0).
+    a.ld_hl_nn(0x8000); a.ld_bc_nn(0x1000); a.xor_a()
+    a.label("clr")
+    a.ld_e_a()
+    a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c()
+    a.ld_a_e(); a.jr_nz("clr")
+    a.ld_a_n(0x80); a.ld_nn_a(0x8000); a.ld_nn_a(0x8010); a.ld_nn_a(0x8040)
+    a.ld_hl_nn(DATA + 17); a.call("sgb_send")
+    a.ld_hl_nn(DATA + 34); a.call("sgb_send")
+    # Clear 0x8F90-0x8FFF (OAM source area).
+    a.ld_hl_nn(0x8F90); a.ld_b_n(0x70); a.xor_a()
+    a.label("oamclr")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("oamclr")
+    # Object 0: 8x8 at (20,30), tile 0, palette 4 (slot 0).
+    for addr, value in ((0x8F90, 20), (0x8F91, 30), (0x8F92, 0), (0x8F93, 0x38)):
+        a.ld_a_n(value); a.ld_nn_a(addr)
+    # Object 1: 16x16 at (60,50), tile 2, flips + palette 7 (slot 3).
+    for addr, value in ((0x8F94, 60), (0x8F95, 50), (0x8F96, 2), (0x8F97, 0xFE)):
+        a.ld_a_n(value); a.ld_nn_a(addr)
+    a.ld_a_n(0x08); a.ld_nn_a(0x8FF0)  # object 1 size = 16x16 (MSB bits 2-3)
+    a.ld_hl_nn(DATA + 51); a.call("sgb_send")
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on so frames latch the OAM snapshot
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "SGB23OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "SGB23NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # Sends all packets of one command; HL -> [total_bytes][data...].
+    a.label("sgb_send")
+    a.ld_a_hl(); a.inc_hl(); a.ld_nn_a(0xC0FE)
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.label("sgb_packet")
+    a.ld_d_n(16)
+    a.label("sgb_byte")
+    a.ld_a_hl(); a.inc_hl(); a.ld_e_a()
+    a.ld_b_n(8)
+    a.label("sgb_bit")
+    a.ld_a_e(); a.and_n(1); a.jr_z("sgb_zero")
+    a.ld_a_n(0x10); a.jr("sgb_sel")
+    a.label("sgb_zero")
+    a.ld_a_n(0x20)
+    a.label("sgb_sel")
+    a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.srl_e(); a.dec_b(); a.jr_nz("sgb_bit")
+    a.dec_d(); a.jr_nz("sgb_byte")
+    a.ld_a_n(0x20); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.ld_a_nn(0xC0FE); a.sub_n(16); a.ld_nn_a(0xC0FE); a.ret_z()
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.jr("sgb_packet")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE SGB23", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, sgb_flag=0x03,
+                     code_limit=DATA, blobs={DATA: table})
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
@@ -6078,6 +6338,10 @@ def main():
         "tama5_round22_test.gb": make_tama5_round22_test(),
         "ir_timing_test.gb": make_ir_timing_test(),
         "sgb_round22_test.gb": make_sgb_round22_test(),
+        "camera_grid_round23_test.gb": make_camera_round23_test(),
+        "tilt_round23_test.gb": make_tilt_round23_test(),
+        "huc3_ir_round23_test.gb": make_huc3_ir_round23_test(),
+        "sgb_obj_round23_test.gb": make_sgb_obj_round23_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)
