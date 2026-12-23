@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { SaveStateStore, SaveStateError, SLOT_COUNT, SAVE_PREFIX, SAVE_STATE_VERSIONS, saveStateVersionLabel } from '../src/save-states.js';
+import {
+  SaveStateStore,
+  SaveStateError,
+  SLOT_COUNT,
+  SAVE_PREFIX,
+  SAVE_STATE_VERSIONS,
+  saveStateVersionLabel,
+  saveStateSlotVersion,
+  isLegacyNesState,
+} from '../src/save-states.js';
 import { createMemoryStorage } from '../src/storage.js';
 
 const sampleState = () => ({ format: 'test-state', version: 1, system: 'nes', regs: { A: 1 }, ram: 'AAAA' });
@@ -11,14 +20,43 @@ test('constants match the UI contract', () => {
   assert.equal(SAVE_PREFIX, 'polycore.v1.state');
 });
 
-test('save-state version labels distinguish GB v5 from SMS/GG v3', () => {
-  assert.deepEqual(SAVE_STATE_VERSIONS, { gb: 5, gbc: 5, sms: 3, gg: 3 });
+test('save-state version labels distinguish NES v2, GB v5 and SMS/GG v3', () => {
+  assert.deepEqual(SAVE_STATE_VERSIONS, { nes: 2, gb: 5, gbc: 5, sms: 3, gg: 3 });
+  assert.equal(saveStateVersionLabel('nes'), 'Save states v2');
   assert.equal(saveStateVersionLabel('gb'), 'Save states v5');
   assert.equal(saveStateVersionLabel('gbc'), 'Save states v5');
   assert.equal(saveStateVersionLabel('sms'), 'Save states v3');
   assert.equal(saveStateVersionLabel('gg'), 'Save states v3');
-  assert.equal(saveStateVersionLabel('nes'), '');
   assert.equal(saveStateVersionLabel(null), '');
+  assert.equal(saveStateVersionLabel('mock'), '');
+});
+
+test('round 25: slot version helper shows the stored state version per slot', () => {
+  assert.deepEqual(saveStateSlotVersion('nes', { version: 2, block: { tag: 'NES2' } }), { version: 2, latest: 2, legacy: false });
+  assert.deepEqual(saveStateSlotVersion('nes', { version: 1 }), { version: 1, latest: 2, legacy: true });
+  assert.deepEqual(saveStateSlotVersion('gb', { version: 5 }), { version: 5, latest: 5, legacy: false });
+  assert.deepEqual(saveStateSlotVersion('gbc', { version: 4 }), { version: 4, latest: 5, legacy: true });
+  // SMS/GG slots wrap the core blob: the envelope is v1, the core blob v3.
+  assert.deepEqual(
+    saveStateSlotVersion('sms', { format: 'polycore-sms-state', version: 1, core: { version: 3 } }),
+    { version: 3, latest: 3, legacy: false },
+  );
+  assert.deepEqual(saveStateSlotVersion('gg', { core: { version: 3 } }), { version: 3, latest: 3, legacy: false });
+  assert.equal(saveStateSlotVersion('nes', null), null);
+  assert.equal(saveStateSlotVersion('nes', []), null);
+  assert.equal(saveStateSlotVersion('nes', { version: 'x' }), null);
+  assert.equal(saveStateSlotVersion('nes', { version: 0 }), null);
+  assert.equal(saveStateSlotVersion('gb', {}), null);
+  assert.equal(saveStateSlotVersion('sms', { version: 1 }), null);
+  assert.equal(saveStateSlotVersion('mock', { version: 7 }).latest, null);
+  assert.equal(saveStateSlotVersion('mock', { version: 7 }).legacy, false);
+
+  assert.equal(isLegacyNesState('nes', { version: 1 }), true);
+  assert.equal(isLegacyNesState('nes', { version: 1, system: 'nes' }), true);
+  assert.equal(isLegacyNesState('nes', { version: 2, block: { tag: 'NES2' } }), false);
+  assert.equal(isLegacyNesState('nes', {}), false);
+  assert.equal(isLegacyNesState('nes', null), false);
+  assert.equal(isLegacyNesState('gb', { version: 1 }), false);
 });
 
 test('save, load, inspect, list, count and delete work per system', () => {

@@ -12,6 +12,9 @@ const make = (group, dir, file, de, en = de) => Object.freeze({
   en,
 });
 
+// Short description for the ROM info line, separate from the picker label.
+const summaryText = (de, en = de) => Object.freeze({ de, en });
+
 // NES test ROMs that exercise one specific mapper: mapper ID for the accuracy
 // filter (Exact / Partial / Approximate from the mapper table). Other test
 // ROMs (bench-style, APU/PPU checks, GB, SMS/GG) count as exact.
@@ -83,9 +86,10 @@ const NES_ROM_MAPPERS = Object.freeze({
   'polycore-mapper247-banking.nes': 247,
 });
 
-const nes = (file, de, en = de) => Object.freeze({
+const nes = (file, de, en = de, extra = {}) => Object.freeze({
   ...make('nes', '', file, de, en),
   mapper: NES_ROM_MAPPERS[file] ?? null,
+  ...extra,
 });
 const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
@@ -101,9 +105,24 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-scroll-y.nes', 'Vertikales Scrollen über 240 Zeilen', 'Vertical scroll past 240 lines'),
   nes('polycore-apu27.nes', 'Runde 27 · APU-Frame-Counter, Länge, Dreieck', 'Round 27 · APU frame counter, length, triangle'),
   nes('polycore-input27.nes', 'Runde 27 · Four Score, Zapper', 'Round 27 · Four Score, Zapper'),
-  nes('polycore-savestate-midframe.nes', 'Runde 31 · Save-State mitten im Frame', 'Round 31 · save state mid-frame'),
-  nes('polycore-savestate-dmc.nes', 'Runde 31 · Save-State mitten im DMC-Sample', 'Round 31 · save state mid-DMC sample'),
-  nes('polycore-savestate-irq.nes', 'Runde 31 · Save-State bei offenem Mapper-IRQ', 'Round 31 · save state with pending mapper IRQ'),
+  nes('polycore-savestate-midframe.nes',
+    'Save-State · Mitten im Frame (Sprite-0, Scroll, OAM-DMA)',
+    'Save state · mid-frame (sprite 0, scroll, OAM DMA)',
+    { topic: 'savestate', summary: summaryText(
+      'NROM: Sprite-0-Split, Mid-Frame-Scroll- und PPUADDR-Writes, OAM-DMA und Puls-Ton für einen Save-State mitten in einer sichtbaren Zeile.',
+      'NROM: sprite 0 split, mid-frame scroll and PPUADDR writes, OAM DMA and pulse tone for a save state in the middle of a visible scanline.') }),
+  nes('polycore-savestate-dmc.nes',
+    'Save-State · Mitten im DMC-Sample',
+    'Save state · mid-DMC sample',
+    { topic: 'savestate', summary: summaryText(
+      'NROM: loopender 65-Byte-DMC-Rampen-Sample mit Puls-Sweep/Envelope, Dreieck, Noise und RC-Filter für einen Save-State mitten im Sample.',
+      'NROM: looping 65-byte DMC ramp sample with pulse sweep/envelope, triangle, noise and RC filter for a save state in the middle of a sample.') }),
+  nes('polycore-savestate-irq.nes',
+    'Save-State · Offener Mapper-IRQ (MMC3)',
+    'Save state · pending mapper IRQ (MMC3)',
+    { topic: 'savestate', summary: summaryText(
+      'MMC3: kontinuierlicher Scanline-IRQ mit Reload/Ack, CHR-Bankwechsel, Scrollen und Puls-Ton für einen Save-State bei offenem IRQ.',
+      'MMC3: continuous scanline IRQ with reload/ack, CHR banking, scrolling and pulse tone for a save state with a pending IRQ.') }),
   nes('polycore-action53.nes', 'Mapper 28 · Action 53'),
   nes('polycore-axrom.nes', 'Mapper 7 · AxROM'),
   nes('polycore-bandai-fcg.nes', 'Mapper 16 · Bandai FCG'),
@@ -136,7 +155,12 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mapper245.nes', 'Mapper 245 · Waixing F003'),
   nes('polycore-mapper246.nes', 'Mapper 246 · C&E G0151-1'),
   nes('polycore-mapper247.nes', 'Mapper 247 · Multicart (undocumented)'),
-  nes('polycore-mapper247-banking.nes', 'Mapper 247 · Banking/PRG-RAM (Fallback)', 'Mapper 247 · banking/PRG RAM (fallback)'),
+  nes('polycore-mapper247-banking.nes',
+    'Mapper · 247 Banking/PRG-RAM (Fallback)',
+    'Mapper · 247 banking/PRG RAM (fallback)',
+    { topic: 'mapper', summary: summaryText(
+      'Mapper-247-Fallback: alle vier 32-KiB-PRG- und 8-KiB-CHR-Bänke, Nibble-Wrap und 8 KiB PRG-RAM.',
+      'Mapper 247 fallback: all four 32 KiB PRG and 8 KiB CHR banks, nibble wrap and 8 KiB PRG RAM.') }),
   nes('polycore-mapper248.nes', 'Mapper 248 · Kasheng SFC (115 alias)'),
   nes('polycore-mapper249.nes', 'Mapper 249 · Waixing T9552'),
   nes('polycore-mapper250.nes', 'Mapper 250 · Nitra multicart'),
@@ -184,7 +208,12 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-vrc4.nes', 'Mapper 23 · VRC4'),
   nes('polycore-vrc6.nes', 'Mapper 24 · VRC6a'),
   nes('polycore-vrc7.nes', 'Mapper 85 · VRC7'),
-  nes('polycore-vrc7-fm.nes', 'Mapper 85 · VRC7a OPLL-FM', 'Mapper 85 · VRC7a OPLL FM'),
+  nes('polycore-vrc7-fm.nes',
+    'Audio/OPLL · VRC7a OPLL-FM (6 Kanäle)',
+    'Audio/OPLL · VRC7a OPLL FM (6 channels)',
+    { topic: 'audio', summary: summaryText(
+      'Mapper 85, Submapper 2 (VRC7a): OPLL-Kern mit sechs FM-Kanälen, Built-in- und Custom-Patches, Feedback, Lautstärke, Key-off/on und $0F-Testregister.',
+      'Mapper 85, submapper 2 (VRC7a): OPLL core with six FM channels, built-in and custom patches, feedback, volume, key off/on and the $0F test register.') }),
   nes('polycore-vrc7b.nes', 'Mapper 85 · VRC7b (Submapper 1, stumm)', 'Mapper 85 · VRC7b (submapper 1, silent)'),
 
   // ------------------------------------------------------------ Game Boy (83)
@@ -285,4 +314,13 @@ export const ROM_CATALOG = Object.freeze([
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */
 export function catalogEntry(file) {
   return ROM_CATALOG.find((entry) => entry.file === file) ?? null;
+}
+
+/** Localized short description of a catalog test ROM ('' when none is set). */
+export function catalogSummary(file, lang = 'de') {
+  const entry = catalogEntry(file);
+  const summary = entry && entry.summary;
+  if (!summary) return '';
+  const l = lang === 'en' ? 'en' : 'de';
+  return summary[l] ?? summary.de ?? summary.en ?? '';
 }

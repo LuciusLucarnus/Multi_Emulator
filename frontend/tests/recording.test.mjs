@@ -172,6 +172,19 @@ test('describeSaveStateError explains version and foreign-ROM rejections and kee
   const other = describeSaveStateError('Not an NES save state');
   assert.match(other.reason, /kein Zustand dieses Systems/);
   assert.match(describeSaveStateError('').reason, /abgelehnt/);
+
+  // Round 25: NES save-state v2 errors (version 3, broken NES2 block).
+  const future = describeSaveStateError('Unsupported NES save state version 3 (expected 2)');
+  assert.equal(future.reason, 'Falsche Version: gefunden 3, erwartet 2.');
+  assert.match(future.text, /Meldung des Kerns: Unsupported NES save state version 3 \(expected 2\)/);
+  const brokenBlock = describeSaveStateError('Invalid NES2 save-state block: payload length mismatch (block says 1, payload has 2)');
+  assert.equal(brokenBlock.reason, 'Der NES2-Block des Zustands ist ungültig oder beschädigt.');
+  assert.match(brokenBlock.coreMessage, /payload length mismatch/);
+  const missingBlock = describeSaveStateError('NES save state version 2 is missing the NES2 extension block');
+  assert.match(missingBlock.reason, /abgelehnt/);
+  assert.match(missingBlock.text, /missing the NES2 extension block/);
+  const invalidTag = describeSaveStateError('Invalid NES2 save-state block: unsupported tag "XYZ" (expected "NES2")');
+  assert.equal(invalidTag.reason, 'Der NES2-Block des Zustands ist ungültig oder beschädigt.');
 });
 
 test('rewindReplay setting defaults to off, persists true and resets with defaults', () => {

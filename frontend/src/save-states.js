@@ -6,13 +6,35 @@
 export const SLOT_COUNT = 4;
 export const SAVE_PREFIX = 'polycore.v1.state';
 
-/** Core save-state versions shown in the UI for each real-core system. */
-export const SAVE_STATE_VERSIONS = Object.freeze({ gb: 5, gbc: 5, sms: 3, gg: 3 });
+/** Core save-state versions shown in the UI for each real-core system (NES v2 = NES2 block). */
+export const SAVE_STATE_VERSIONS = Object.freeze({ nes: 2, gb: 5, gbc: 5, sms: 3, gg: 3 });
 
 /** "Save states vN" for systems with a versioned blob, otherwise an empty string. */
 export function saveStateVersionLabel(systemId) {
   const version = SAVE_STATE_VERSIONS[systemId];
   return version ? `Save states v${version}` : '';
+}
+
+/**
+ * Version of one stored slot's state in the same numbering as
+ * SAVE_STATE_VERSIONS: NES uses state.version (1 legacy v1, 2 current),
+ * GB/GBC the envelope version (5) and SMS/GG the core blob version inside
+ * state.core (3; the outer envelope stays v1). Returns
+ * { version, latest, legacy } or null when the version cannot be read.
+ */
+export function saveStateSlotVersion(systemId, state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return null;
+  const raw = systemId === 'sms' || systemId === 'gg'
+    ? (state.core && typeof state.core === 'object' ? state.core.version : null)
+    : state.version;
+  if (!Number.isInteger(raw) || raw < 1) return null;
+  const latest = SAVE_STATE_VERSIONS[systemId] ?? null;
+  return { version: raw, latest, legacy: latest !== null && raw < latest };
+}
+
+/** True for a stored NES state in the legacy v1 format (no NES2 block). */
+export function isLegacyNesState(systemId, state) {
+  return systemId === 'nes' && !!state && typeof state === 'object' && state.version === 1;
 }
 
 export class SaveStateError extends Error {

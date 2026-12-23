@@ -14,7 +14,7 @@ import {
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, isLegacyNesState } from './save-states.js';
 import { LinkCable, isCgbDoubleSpeedWithDmgPartner } from './link-cable.js';
 import { SettingsStore, defaultSettings, sanitizeLastRom } from './settings.js';
 import { AudioEngine } from './audio.js';
@@ -22,7 +22,7 @@ import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
-import { ROM_CATALOG } from './rom-catalog.js';
+import { ROM_CATALOG, catalogSummary } from './rom-catalog.js';
 import {
   ROM_FILTERS,
   ROM_ACCURACY,
@@ -984,11 +984,13 @@ class App {
         const row = document.createElement('div');
         row.className = 'rom-option-row';
         row.dataset.accuracy = romAccuracy(entry);
+        row.dataset.topic = entry.topic || '';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'rom-option';
         btn.dataset.rom = entry.file;
-        btn.title = entry.path;
+        const shortSummary = entry.summary ? (lang === 'en' ? entry.summary.en : entry.summary.de) : '';
+        btn.title = shortSummary ? `${entry.path} · ${shortSummary}` : entry.path;
         const name = document.createElement('span');
         name.className = 'rom-option-name';
         name.textContent = displayName;
@@ -1026,7 +1028,10 @@ class App {
     const lang = this._lang();
     const result = pickMappers({ query: state.query, approximateOnly: state.approximateOnly });
     if (e.mapperSearch && e.mapperSearch.value !== state.query) e.mapperSearch.value = state.query;
-    if (e.mapperSub) e.mapperSub.textContent = t(lang, 'mapperTable.subtitle', { count: result.total, approx: result.approximateCount });
+    if (e.mapperSub) {
+      const subKey = result.approximateCount === 1 ? 'mapperTable.subtitleOne' : 'mapperTable.subtitle';
+      e.mapperSub.textContent = t(lang, subKey, { count: result.total, approx: result.approximateCount });
+    }
     if (e.mapperChips) {
       e.mapperChips.textContent = '';
       const chips = [
@@ -1970,7 +1975,10 @@ class App {
   _renderRomInfo(info, name = '') {
     const el = this.els.romInfo;
     if (!el) return;
-    const text = formatRomInfo(info, this._lang());
+    const lang = this._lang();
+    const base = formatRomInfo(info, lang);
+    const summary = catalogSummary(name, lang);
+    const text = summary ? `${base} · ${summary}` : base;
     el.textContent = text;
     el.hidden = false;
     el.dataset.supported = info.supported ? 'true' : 'false';
@@ -2811,11 +2819,15 @@ class App {
             ? t(lang, 'shelf.incompatible')
             : entry.state && entry.state.system && entry.state.system !== sys.id ? t(lang, 'shelf.otherSystem') : '';
         const deleteTitle = escapeHtml(t(lang, 'shelf.deleteTitle', { slot: num }));
+        const slotVersion = saveStateSlotVersion(sys.id, entry.state);
+        const versionText = slotVersion
+          ? ` · ${t(lang, slotVersion.legacy ? 'shelf.slotVersionOld' : 'shelf.slotVersion', { n: slotVersion.version })}`
+          : '';
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
           <div class="slot-info">
             <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">${escapeHtml(entry.romName || 'ROM')}</span></div>
-            <div class="slot-meta">${escapeHtml(dateText)}${escapeHtml(mismatch)}</div>
+            <div class="slot-meta">${escapeHtml(dateText)}${escapeHtml(versionText)}${escapeHtml(mismatch)}</div>
           </div>
           <div class="slot-actions">
             ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.loadTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.load'))}</button>`}
@@ -2943,6 +2955,7 @@ class App {
     }
     const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
     const key = `${sys.id}:${slot}`;
+    const legacyNes = isLegacyNesState(sys.id, entry.state);
     let mismatch = false;
     if (entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash) mismatch = true;
     if (this.state.status === 'rewinding') this._stopAllRewind();
@@ -2952,10 +2965,27 @@ class App {
     this._updateAudioMeter();
     try {
       core.loadState(entry.state);
+      if (legacyNes) {
+        // Rewrite a legacy v1 NES slot as v2 right away; the core has all
+        // v2 fields restored, so the new snapshot is a complete current state.
+        try {
+          const fresh = typeof core.saveState === 'function' ? core.saveState() : null;
+          if (fresh) {
+            this.stateStore.save(sys.id, slot, {
+              romName: entry.romName || this.state.romName,
+              romHash: entry.romHash || (snap ? snap.romHash : ''),
+              thumbnail: entry.thumbnail || '',
+              state: fresh,
+            });
+          }
+        } catch {
+          // Best effort: the slot stays v1 until the next manual save (v2).
+        }
+      }
     } catch (error) {
       const message = error.message || this._t('save.unknownError');
       this._slotErrors.set(key, message);
-      if (/version|checksum|corrupt|not a PolyCore|does not match|incomplete|invalid data|different ROM|belongs to|too small|too short/i.test(message)) {
+      if (/version|checksum|corrupt|not a PolyCore|not an? .*save state|does not match|incomplete|invalid|NES2|different ROM|belongs to|too small|too short/i.test(message)) {
         this._badSlots.add(key);
       }
       this._slotAlert = { key, slot, systemId: sys.id, message };
@@ -2982,7 +3012,11 @@ class App {
     this._syncSystemUi();
     this._pollRumble();
     this._refreshDebugger();
-    this._toast(this._t(mismatch ? 'save.loadedDifferentRom' : 'save.loaded', { slot: slot + 1, system: sys.shortName }), mismatch ? 'warn' : 'ok');
+    if (legacyNes) {
+      this._toast(this._t('save.loadedLegacy', { slot: slot + 1, system: sys.shortName }), mismatch ? 'warn' : 'info', 5200);
+    } else {
+      this._toast(this._t(mismatch ? 'save.loadedDifferentRom' : 'save.loaded', { slot: slot + 1, system: sys.shortName }), mismatch ? 'warn' : 'ok');
+    }
     this._updateRecordingUi();
     if (!quick) this._toggleShelf(false);
     return true;

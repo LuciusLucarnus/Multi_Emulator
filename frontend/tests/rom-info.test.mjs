@@ -146,6 +146,22 @@ test('ROM info: new mapper names and malformed/non-NES inputs', () => {
   assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[210]], [0, 1, 2]);
   assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[215]], [0, 1]);
   assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[232]], [0, 1]);
+  // Round 25: mapper 85 NES 2.0 submmappers 1 (VRC7b) and 2 (VRC7a) are known.
+  assert.deepEqual([...NES_KNOWN_SUBMMAPPERS[85]], [0, 1, 2]);
+  assert.equal(nesMapperName(85, 1), 'VRC7b');
+  assert.equal(nesMapperName(85, 2), 'VRC7a');
+  const vrc7a = inspectNesRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-vrc7-fm.nes', import.meta.url))));
+  assert.equal(vrc7a.mapperId, 85);
+  assert.equal(vrc7a.submapper, 2);
+  assert.equal(vrc7a.mapperName, 'VRC7a');
+  assert.equal(vrc7a.unknownSubmapper, false);
+  assert.equal(vrc7a.warning, null);
+  assert.doesNotMatch(formatNesRomInfo(vrc7a, 'de'), /Unbekannter NES-2\.0-Submapper/);
+  assert.doesNotMatch(formatNesRomInfo(vrc7a, 'de'), /grob nachgebildet/);
+  const vrc7b = inspectNesRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-vrc7b.nes', import.meta.url))));
+  assert.equal(vrc7b.submapper, 1);
+  assert.equal(vrc7b.mapperName, 'VRC7b');
+  assert.equal(vrc7b.warning, null);
   const namco340 = inspectNesRom(makeInesRom({
     mapper: 210,
     nes2: true,

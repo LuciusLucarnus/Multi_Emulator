@@ -3091,9 +3091,20 @@ body.is-play-view .perf-overlay {
     bottom: 88px;
   }
 
+  /* The scrollable transport row would clip the floating shelf; pin it between
+     topbar and transport, above the touch overlay, while it is open. */
+  .transport:has(.shelf:not([hidden])) {
+    z-index: 40;
+  }
+
   .shelf {
-    left: -4px;
-    width: min(380px, calc(100vw - 20px));
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: 66px;
+    bottom: 99px;
+    width: auto;
+    max-height: none;
   }
 
   .modal-head {
@@ -3176,8 +3187,16 @@ body.is-play-view .perf-overlay {
   white-space: nowrap;
 }
 
+/* Command-palette style picker: anchored near the top and capped so the
+   184-entry list never covers the transport bar on desktop heights. */
+.modal.rom-picker-modal {
+  margin-top: 12px;
+  margin-bottom: auto;
+}
+
 .modal-card.rom-picker-card {
   width: min(760px, calc(100vw - 24px));
+  max-height: min(780px, calc(100dvh - 160px));
 }
 
 .modal-card.mapper-card {
@@ -3603,6 +3622,10 @@ body.is-play-view .perf-overlay {
 }
 
 @media (max-height: 480px) {
+  .modal.rom-picker-modal {
+    margin: 4px auto;
+  }
+
   .modal-card.rom-picker-card,
   .modal-card.mapper-card {
     width: min(720px, calc(100vw - 16px));

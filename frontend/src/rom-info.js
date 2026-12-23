@@ -23,6 +23,7 @@ export const NES_KNOWN_SUBMMAPPERS = Object.freeze({
   23: Object.freeze([0, 1, 2, 3, 4]),
   25: Object.freeze([0, 1, 2, 3, 4]),
   30: Object.freeze([0, 1, 2, 3, 4]),
+  85: Object.freeze([0, 1, 2]), // 1 = VRC7b (no resonator), 2 = VRC7a
   210: Object.freeze([0, 1, 2]), // 1 = Namco 175, 2 = Namco 340
   215: Object.freeze([0, 1]), // 0 = UNL-8237, 1 = UNL-8237A
   232: Object.freeze([0, 1]), // 1 = Aladdin Deck Enhancer
@@ -34,6 +35,7 @@ const MAPPER_SUBNAMES = Object.freeze({
   21: Object.freeze({ 1: 'VRC4a', 2: 'VRC4c', 3: 'VRC2', 4: 'VRC2' }),
   23: Object.freeze({ 1: 'VRC4f', 2: 'VRC4e', 3: 'VRC2b' }),
   25: Object.freeze({ 1: 'VRC4b', 2: 'VRC4d', 3: 'VRC2c', 4: 'VRC2' }),
+  85: Object.freeze({ 1: 'VRC7b', 2: 'VRC7a' }),
   210: Object.freeze({ 1: 'Namco 175', 2: 'Namco 340' }),
   215: Object.freeze({ 0: 'Sugar Softec UNL-8237', 1: 'Sugar Softec UNL-8237A' }),
   232: Object.freeze({ 1: 'Codemasters Quattro (Aladdin)' }),

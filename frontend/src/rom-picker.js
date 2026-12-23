@@ -29,11 +29,26 @@ export const ACCURACY_LABEL_KEYS = Object.freeze({
   approximate: 'romPicker.accuracyApprox',
 });
 
+// Topic groups for the round-31 showcase ROMs (Save-State, Audio/OPLL, Mapper).
+export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'mapper']);
+export const TOPIC_LABEL_KEYS = Object.freeze({
+  savestate: 'romPicker.topicSaveState',
+  audio: 'romPicker.topicAudio',
+  mapper: 'romPicker.topicMapper',
+});
+
 // Extra search words per group, so "gameboy", "gg", "sega" or "mapper" work.
 const GROUP_TERMS = Object.freeze({
   nes: 'nes nintendo entertainment system famicom',
   gb: 'gb gbc game boy color gameboy',
   sms: 'sms gg sms/gg sega master system game gear',
+});
+
+// Extra search words per topic, so "save-state", "opll" or "banking" find the topics.
+const TOPIC_TERMS = Object.freeze({
+  savestate: 'save-state save state savestate zustand schnappschuss',
+  audio: 'audio opll fm vrc7 sound ton',
+  mapper: 'mapper banking board',
 });
 
 /** Lowercase, strip diacritics and collapse whitespace for tolerant search. */
@@ -49,7 +64,7 @@ export function searchTokens(query) {
   return normalizeSearch(query).split(/\s+/).filter(Boolean);
 }
 
-/** Search haystack of one catalog entry (file, both texts, group words). */
+/** Search haystack of one catalog entry (file, both texts, group, topic, summary). */
 export function romHaystack(entry) {
   return normalizeSearch([
     entry.path,
@@ -58,6 +73,10 @@ export function romHaystack(entry) {
     entry.en,
     entry.group,
     GROUP_TERMS[entry.group] || '',
+    entry.topic || '',
+    TOPIC_TERMS[entry.topic] || '',
+    entry.summary?.de || '',
+    entry.summary?.en || '',
   ].join(' '));
 }
 

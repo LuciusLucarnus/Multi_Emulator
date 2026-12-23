@@ -1,5 +1,5 @@
 // Complete NES mapper table for the searchable mapper dialog and the ROM
-// info line. One row per ID (73 IDs, README round 30) with board, notes and
+// info line. One row per ID (73 IDs, README round 31) with board, notes and
 // honest limits. `approximate` marks mappers that are only roughly modelled
 // or intentional fallbacks; `limits` lists partial gaps. Pure data + helpers,
 // no DOM, so node:test covers it and node can verify it against the core.
@@ -181,12 +181,11 @@ export const NES_MAPPER_TABLE = Object.freeze([
     B('32-KiB-PRG-/8-KiB-CHR-Bänke über $4100-Register, CNROM-Kompatibilitätslatch; kein Bus-Conflict.',
       '32 KiB PRG/8 KiB CHR banks via $4100 registers, CNROM compatibility latch; no bus conflict.')),
   mapper(85, 'VRC7', 'VRC7',
-    B('PRG-/CHR-Banking, Mirroring, PRG-RAM-Schutz, VRC-IRQ, 6×2-Operator-FM-Audio (OPLL), 6/42-Zyklen-Schreibsperren.',
-      'PRG/CHR banking, mirroring, PRG RAM protect, VRC IRQ, 6×2-operator FM audio (OPLL), 6/42-cycle write locks.'),
+    B('PRG-/CHR-Banking, Mirroring, PRG-RAM-Schutz, VRC-IRQ, echter 6×2-Operator-FM-Kern (OPLL-Port nach emu2413 v1.7.1, 15 Built-in- und Custom-Patch, LFOs, $0F-Testregister), 6/42-Zyklen-Schreibsperren.',
+      'PRG/CHR banking, mirroring, PRG RAM protect, VRC IRQ, real 6×2-operator FM core (OPLL port from emu2413 v1.7.1, 15 built-in and custom patches, LFOs, $0F test register), 6/42-cycle write locks.'),
     {
-      approximate: true,
-      limits: B('VRC7b (NES-2.0-Submapper 1) jetzt stumm: $9010/$9030-Writes werden ignoriert, audioMix/audioLevel bleiben 0; VRC7a (Submapper 2) und Boards ohne Submapper haben FM-Audio. Der FM-Kern bleibt Näherung: lineare Envelopes/Sinus-LFO statt exakter OPLL-dB-Tabellen und LFO-Wellenformen, 49.716-Hz-Kanalscan als gleichzeitige Mischung, Analog-DAC/Ausgangsmischer fehlen.',
-        'VRC7b (NES 2.0 submapper 1) is now silent: $9010/$9030 writes are ignored and audioMix/audioLevel stay 0; VRC7a (submapper 2) and boards without a submapper have FM audio. The FM core remains an approximation: linear envelopes/sine LFOs instead of exact OPLL dB tables and LFO waveforms, 49,716 Hz channel scan as simultaneous mixing, analog DAC/output mixer missing.'),
+      limits: B('VRC7b (NES-2.0-Submapper 1) hat die Sound-Register verdrahtet, aber keinen Resonator: die OPLL wird nie getaktet, audioMix bleibt stumm. Restgrenzen: analoger DAC/Ausgangsmischer und VRC7-Debug-/Rhythmusmodus fehlen ($0E wird nur gespeichert); der 72-Clock-Multiplex-Kanalscan ist als gleichzeitige Mischung der sechs Kanäle modelliert.',
+        'VRC7b (NES 2.0 submapper 1) has the sound registers wired but no resonator: the OPLL is never clocked and audioMix stays silent. Remaining limits: analog DAC/output mixer and VRC7 debug/rhythm mode are not modelled ($0E is only stored); the 72-clock multiplex channel scan is modelled as simultaneous mixing of the six channels.'),
     }),
   mapper(87, 'J87', 'Jaleco J87 / Jfxx',
     B('32 KiB PRG fest, 8-KiB-CHR-Bänke mit getauschter Bit-Reihenfolge; kein PRG-RAM/IRQ.',
@@ -335,7 +334,7 @@ export function mapperStatus(entry) {
   return entry.limits ? 'partial' : 'full';
 }
 
-/** Number of mappers flagged as only roughly modelled. */
+/** Number of mappers flagged as only roughly modelled (1: mapper 247). */
 export const APPROXIMATE_MAPPER_COUNT = NES_MAPPER_TABLE.filter((row) => row.approximate).length;
 
 function normalize(value) {

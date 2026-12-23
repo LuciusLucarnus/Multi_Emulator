@@ -197,6 +197,8 @@ export function describeSaveStateError(message, lang = 'de') {
     reason = t(l, 'save.rejected.missingChecksum');
   } else if (/checksum mismatch/i.test(raw)) {
     reason = t(l, 'save.rejected.checksum');
+  } else if (/Invalid NES2 save-state block/i.test(raw)) {
+    reason = t(l, 'save.rejected.invalidNesBlock');
   } else if (/invalid data/i.test(raw)) {
     reason = t(l, 'save.rejected.invalid');
   } else if (/not an? .*save state|not a PolyCore GB save-state/i.test(raw)) {

@@ -133,8 +133,47 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 179 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 184 ROMs'), 'picker fallback count is current');
   assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
+});
+
+test('round 25 UI: save-state versions, NES v1 hint and picker topic keys exist in DE and EN', () => {
+  for (const key of [
+    'romPicker.topicSaveState',
+    'romPicker.topicAudio',
+    'romPicker.topicMapper',
+    'shelf.slotVersion',
+    'shelf.slotVersionOld',
+    'save.loadedLegacy',
+    'save.rejected.invalidNesBlock',
+  ]) {
+    assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
+  }
+  assert.equal(t('de', 'romPicker.topicSaveState'), 'Save-State');
+  assert.equal(t('en', 'romPicker.topicSaveState'), 'Save-State');
+  assert.equal(t('de', 'romPicker.topicAudio'), 'Audio/OPLL');
+  assert.equal(t('en', 'romPicker.topicAudio'), 'Audio/OPLL');
+  assert.equal(t('de', 'romPicker.topicMapper'), 'Mapper');
+  assert.equal(t('en', 'romPicker.topicMapper'), 'Mapper');
+  assert.equal(t('de', 'shelf.slotVersion', { n: 2 }), 'v2');
+  assert.equal(t('en', 'shelf.slotVersion', { n: 2 }), 'v2');
+  assert.equal(t('de', 'shelf.slotVersionOld', { n: 1 }), 'v1 (alt)');
+  assert.equal(t('en', 'shelf.slotVersionOld', { n: 1 }), 'v1 (old)');
+  assert.equal(
+    t('de', 'save.loadedLegacy', { slot: 1, system: 'NES' }),
+    'Slot 1 geladen · älterer Stand, wird auf v2 umgeschrieben · NES',
+  );
+  assert.equal(
+    t('en', 'save.loadedLegacy', { slot: 1, system: 'NES' }),
+    'Loaded slot 1 · older state, rewriting to v2 · NES',
+  );
+  assert.match(t('de', 'save.rejected.invalidNesBlock'), /NES2-Block/);
+  assert.match(t('en', 'save.rejected.invalidNesBlock'), /NES2 block/);
+  // The shelf hint now names NES v2 like GB v5 and SMS/GG v3.
+  assert.equal(
+    t('de', 'shelf.hint', { version: 'Spielstände v2 · ', slot: 1 }),
+    'Spielstände v2 · In diesem Browser gespeichert. F5 speichert in Slot 1, F8 lädt ihn.',
+  );
 });
 
 test('round 24 UI: accuracy chips, favourites markup and DE/EN texts are present', () => {
