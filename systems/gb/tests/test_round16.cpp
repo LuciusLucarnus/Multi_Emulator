@@ -759,9 +759,12 @@ GB_TEST(round16_cart_mbc1_variants_all_modes) {
     check_mapping(0, 0, 0, 0x00, 0x01);
     check_mapping(0, 1, 0, 0x00, 0x11);
     check_mapping(0, 1, 5, 0x00, 0x15);
-    check_mapping(0, 1, 0x10, 0x00, 0x10);  // BANK1 bit 4 ignored
+    check_mapping(0, 0, 0x10, 0x00, 0x01);  // BANK1 bit 4 ignored -> bank 0 -> 1
+    check_mapping(0, 1, 0x10, 0x00, 0x11);  // BANK1 bit 4 ignored, slot 1
+    check_mapping(0, 3, 0x1F, 0x00, 0x3F);
     check_mapping(1, 0, 0, 0x00, 0x01);
     check_mapping(1, 1, 0, 0x10, 0x11);
+    check_mapping(1, 1, 0x10, 0x10, 0x11);  // BANK1 bit 4 ignored, slot 1
     check_mapping(1, 2, 0, 0x20, 0x21);
     check_mapping(1, 3, 15, 0x30, 0x3F);
 

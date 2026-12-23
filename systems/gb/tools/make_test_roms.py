@@ -119,6 +119,7 @@ class Asm:
         self.dw(addr)
 
     def add_hl(self): self.db(0x09)
+    def jp_hl(self): self.db(0xE9)
 
     def jp(self, target):
         self.db(0xC3)
@@ -3260,8 +3261,8 @@ def make_mbc1m_test():
     a.ld_a_n(5); a.ld_nn_a(0x2000)
     a.ld_a_n(1); a.ld_nn_a(0x4000)
     a.ld_a_nn(0x4800); a.cp_n(0x15); a.jp_nz("fail")
-    a.ld_a_n(0x10); a.ld_nn_a(0x2000)     # bit 4 ignored -> bank 0x10
-    a.ld_a_nn(0x4800); a.cp_n(0x10); a.jp_nz("fail")
+    a.ld_a_n(0x10); a.ld_nn_a(0x2000)     # bit 4 ignored: low 0 -> bank 1 in slot 1
+    a.ld_a_nn(0x4800); a.cp_n(0x11); a.jp_nz("fail")
     a.ld_a_n(3); a.ld_nn_a(0x4000)
     a.ld_a_n(0x0F); a.ld_nn_a(0x2000)
     a.ld_a_nn(0x4800); a.cp_n(0x3F); a.jp_nz("fail")
@@ -4818,6 +4819,712 @@ def make_cgb_priority_lcdc0_test():
     return _make_cgb_priority_rom(0x92, "POLYCORE PRIO92", "CPRI92")
 
 
+def make_mbc1_round21_test():
+    """Round 21 1 MiB MBC1M multicart: BANK1 bit 4 ignored, 2-bit BANK2,
+    bank-0 translation and real bank switches in mode 0/1 (code runs from
+    WRAM); prints MBC121OK."""
+    main = Asm(org=0xC200)
+    main.di()
+    main.ld_sp_nn(0xFFFE)
+    main.xor_a(); main.ldh_to(0x40)
+
+    def expect_high(bank):
+        main.ld_a_nn(0x5000); main.cp_n(bank & 0xFF); main.jp_nz("fail")
+
+    def expect_low(bank):
+        main.ld_a_nn(0x1000); main.cp_n(bank & 0xFF); main.jp_nz("fail")
+
+    def bank1(v):
+        main.ld_a_n(v); main.ld_nn_a(0x2000)
+
+    def bank2(v):
+        main.ld_a_n(v); main.ld_nn_a(0x4000)
+
+    def mode(v):
+        main.ld_a_n(v); main.ld_nn_a(0x6000)
+
+    expect_low(0); expect_high(1)
+    bank1(2); expect_high(2)
+    bank1(0x10); expect_high(1)          # bit 4 ignored -> bank 0 -> 1
+    bank1(0x1F); expect_high(0x0F)
+    bank2(1); bank1(0); expect_high(0x11)
+    bank1(5); expect_high(0x15)
+    bank1(0x10); expect_high(0x11)
+    bank1(0x1F); expect_high(0x1F)
+    bank2(0xFF); bank1(2); expect_high(0x32)   # slot 3, bank 2
+    bank1(0x0F); expect_high(0x3F)
+    mode(1); bank2(3); bank1(2)
+    expect_low(0x30); expect_high(0x32)
+    bank1(0x10); expect_low(0x30); expect_high(0x31)
+    bank2(1); bank1(0x10); expect_low(0x10); expect_high(0x11)
+    bank2(0); bank1(0); expect_low(0); expect_high(1)
+    # RAM gate and mirroring; BANK2 does not select RAM in mode 0.
+    mode(0); bank2(0); bank1(1)
+    main.ld_a_n(0x0A); main.ld_nn_a(0x0000)
+    main.ld_a_n(0x5A); main.ld_nn_a(0xA000)
+    main.ld_a_nn(0xA000); main.cp_n(0x5A); main.jp_nz("fail")
+    main.xor_a(); main.ld_nn_a(0x0000)
+    main.ld_a_nn(0xA000); main.cp_n(0xFF); main.jp_nz("fail")
+    main.ld_a_n(0x0A); main.ld_nn_a(0x0000)
+    main.ld_a_n(1); main.ld_nn_a(0x4000)
+    main.ld_a_nn(0xA000); main.cp_n(0x5A); main.jp_nz("fail")
+    main.ld_a_n(0x5A); main.ld_nn_a(0xC010)
+    for ch in "MBC121OK":
+        main.ld_a_n(ord(ch))
+        main.call("serial_putc")
+    main.jp("done")
+    main.label("fail")
+    main.ld_a_n(0xEE); main.ld_nn_a(0xC010)
+    for ch in "MBC121NO":
+        main.ld_a_n(ord(ch))
+        main.call("serial_putc")
+    main.label("done")
+    main.jp("done")
+    emit_serial_putc(main)
+    main_code = main.link()
+
+    loader = Asm()
+    loader.di()
+    loader.ld_sp_nn(0xFFFE)
+    loader.xor_a(); loader.ldh_to(0x40)
+    loader.ld_hl_nn(0xC200)
+    loader.ld_de_nn(0x0800)
+    loader.ld_bc_nn(len(main_code))
+    loader.label("copy")
+    loader.ld_a_de(); loader.ld_hl_inc_a(); loader.inc_de(); loader.dec_bc()
+    loader.ld_a_b(); loader.or_c(); loader.jr_nz("copy")
+    loader.ld_hl_nn(0xC200)
+    loader.jp_hl()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(64)}
+    rom = bytearray(build_rom(1024 * 1024, title="POLYCORE MBC121", cart_type=0x03,
+                              rom_size_code=0x05, ram_size_code=0x02, cgb_flag=0x00,
+                              code=loader.link(), code_limit=0x800, markers=markers,
+                              blobs={0x0800: main_code}))
+    logo = bytes((0x10 + i) & 0xFF for i in range(0x30))
+    rom[0x104:0x134] = logo
+    header = bytes(rom[0x100:0x150])
+    for slot in (1, 2, 3):
+        rom[slot * 0x40000:slot * 0x40000 + 0x150] = bytes(rom[0:0x150])
+        rom[slot * 0x40000 + 0x100:slot * 0x40000 + 0x150] = header
+    rom[0x14E] = 0
+    rom[0x14F] = 0
+    total = (sum(rom) + 0x14E + 0x14F) & 0xFFFF
+    rom[0x14E] = (total >> 8) & 0xFF
+    rom[0x14F] = total & 0xFF
+    return bytes(rom)
+
+
+def make_mbc2_round21_test():
+    """Round 21 MBC2 (type 0x06): A8 bank/enable decode, 4-bit ROM banks with
+    bank-0 translation, 512-byte x4-bit RAM with 0xF0 upper nibble and
+    512-byte mirroring, 0x4000 ignored; prints MBC221OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_nn(0x1000); a.cp_n(0); a.jp_nz("fail")
+    # A8=1 selects the ROM bank register (0x2100, 0x2300, 0x0100).
+    a.ld_a_n(2); a.ld_nn_a(0x2100)
+    a.ld_a_nn(0x5000); a.cp_n(2); a.jp_nz("fail")
+    a.ld_a_n(0x10); a.ld_nn_a(0x2300)   # 4-bit bank: 0x10 -> 0 -> bank 1
+    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_n(0xFF); a.ld_nn_a(0x0100)
+    a.ld_a_nn(0x5000); a.cp_n(0x0F); a.jp_nz("fail")
+    # 0x2000 has A8=0: RAM enable only, does not touch the ROM bank.
+    a.ld_a_n(7); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(0x0F); a.jp_nz("fail")
+    a.ld_a_n(7); a.ld_nn_a(0x2100)
+    a.ld_a_nn(0x5000); a.cp_n(7); a.jp_nz("fail")
+    # 0x4000/0x6000 writes are ignored.
+    a.ld_a_n(3); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x0A); a.ld_nn_a(0x6000)
+    a.ld_a_nn(0x5000); a.cp_n(7); a.jp_nz("fail")
+    # Enable RAM via A8=0 address 0x0000; upper nibble reads as 0xF0.
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.ld_a_n(0xA5); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.cp_n(0xF5); a.jp_nz("fail")
+    a.ld_a_n(0xF0); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.cp_n(0xF0); a.jp_nz("fail")
+    # 512-byte RAM mirror: 0xA3FF mirrors 0xA1FF.
+    a.ld_a_n(0x3C); a.ld_nn_a(0xA3FF)
+    a.ld_a_nn(0xA1FF); a.cp_n(0xFC); a.jp_nz("fail")
+    # 0x0200 (A8=0) disables RAM.
+    a.xor_a(); a.ld_nn_a(0x0200)
+    a.ld_a_nn(0xA000); a.cp_n(0xFF); a.jp_nz("fail")
+    # Bank writes still work while RAM is disabled.
+    a.ld_a_n(5); a.ld_nn_a(0x2300)
+    a.ld_a_nn(0x5000); a.cp_n(5); a.jp_nz("fail")
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0200)
+    a.ld_a_nn(0xA000); a.cp_n(0xF0); a.jp_nz("fail")
+    a.ld_a_nn(0xA1FF); a.cp_n(0xFC); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC221OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC221NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(16)}
+    return build_rom(256 * 1024, title="POLYCORE MBC221", cart_type=0x06, rom_size_code=0x03,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x800,
+                     markers=markers)
+
+
+def make_mbc5_round21_test():
+    """Round 21 MBC5 rumble cart (type 0x1E): bit 3 of 0x4000 drives the
+    motor separately from the ROM bank, RAM banking and 0x2000/0x3000 ROM
+    bank registers; prints MBC521OK, leaves the motor off."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_nn(0x1000); a.cp_n(0); a.jp_nz("fail")
+    # 8-bit low ROM bank, bank 0 selectable.
+    a.ld_a_n(5); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(5); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(0); a.jp_nz("fail")
+    a.ld_a_n(0x1F); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(0x1F); a.jp_nz("fail")
+    a.ld_a_n(0x08); a.ld_nn_a(0x2000)   # bit 3 is part of the ROM bank
+    a.ld_a_nn(0x5000); a.cp_n(0x08); a.jp_nz("fail")
+    a.ld_a_n(1); a.ld_nn_a(0x3000)      # bit 8 masked on 512 KiB
+    a.ld_a_nn(0x5000); a.cp_n(0x08); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x3000)
+    # RAM enable; 0x4000 bit 3 is rumble only, RAM bank is bits 0-2.
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x11); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x08); a.ld_nn_a(0x4000)   # rumble on, RAM bank 0
+    a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_n(0x22); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0F); a.ld_nn_a(0x4000)   # still rumble on, RAM bank 7
+    a.ld_a_n(0x77); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x07); a.ld_nn_a(0x4000)   # rumble off, RAM bank 7
+    a.ld_a_nn(0xA000); a.cp_n(0x77); a.jp_nz("fail")
+    a.ld_a_n(0x0E); a.ld_nn_a(0x4000)   # rumble on, RAM bank 6
+    a.ld_a_n(0x66); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.cp_n(0x66); a.jp_nz("fail")
+    a.ld_a_n(0x07); a.ld_nn_a(0x4000)   # rumble off, RAM bank 7
+    a.ld_a_nn(0xA000); a.cp_n(0x77); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x4000)        # rumble off, RAM bank 0
+    a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    a.ld_a_nn(0x5000); a.cp_n(0x08); a.jp_nz("fail")
+    a.ld_a_n(3); a.ld_nn_a(0x6000)      # ignored
+    a.ld_a_nn(0x5000); a.cp_n(0x08); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x0000)        # RAM disable gate
+    a.ld_a_nn(0xA000); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "MBC521OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "MBC521NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(32)}
+    return build_rom(512 * 1024, title="POLYCORE MBC521", cart_type=0x1E, rom_size_code=0x04,
+                     ram_size_code=0x05, cgb_flag=0x00, code=code, code_limit=0x800,
+                     markers=markers)
+
+
+def make_huc1_round21_test():
+    """Round 21 HuC1 (type 0xFF): 6-bit ROM banking on 128 KiB, fixed low
+    window, 32 KiB RAM with 2-bit bank select, IR register and mode switch;
+    leaves IR mode with LED on and light off; prints HUC121OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.ld_a_nn(0x1000); a.cp_n(0); a.jp_nz("fail")
+    a.ld_a_nn(0x5000); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_n(2); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(2); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x5000); a.cp_n(0); a.jp_nz("fail")
+    a.ld_a_n(0xFF); a.ld_nn_a(0x2000)   # 6-bit 0x3F, masked to 8 banks -> 7
+    a.ld_a_nn(0x5000); a.cp_n(7); a.jp_nz("fail")
+    a.ld_a_n(3); a.ld_nn_a(0x2000)
+    a.ld_a_n(1); a.ld_nn_a(0x4000)      # BANK2 selects RAM only
+    a.ld_a_n(0x0F); a.ld_nn_a(0x6000)   # ignored
+    a.ld_a_nn(0x5000); a.cp_n(3); a.jp_nz("fail")
+    a.ld_a_nn(0x1000); a.cp_n(0); a.jp_nz("fail")
+    # 32 KiB RAM: BANK2 bits 0-1 select 4 banks (0xFF wraps to 3).
+    a.xor_a(); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x11); a.ld_nn_a(0xA000)
+    a.ld_a_n(1); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x22); a.ld_nn_a(0xA000)
+    a.ld_a_n(2); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x33); a.ld_nn_a(0xA000)
+    a.ld_a_n(0xFF); a.ld_nn_a(0x4000)
+    a.ld_a_n(0x44); a.ld_nn_a(0xA000)
+    a.ld_a_nn(0xA000); a.cp_n(0x44); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x4000); a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_n(1); a.ld_nn_a(0x4000); a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    a.ld_a_n(2); a.ld_nn_a(0x4000); a.ld_a_nn(0xA000); a.cp_n(0x33); a.jp_nz("fail")
+    # IR mode: reads 0xC0 with light off, LED write accepted.
+    a.ld_a_n(0x0E); a.ld_nn_a(0x0000)
+    a.ld_a_nn(0xA000); a.cp_n(0xC0); a.jp_nz("fail")
+    a.ld_a_n(0x01); a.ld_nn_a(0xA123)
+    a.ld_a_nn(0xA001); a.cp_n(0xC0); a.jp_nz("fail")
+    # Back to RAM mode: RAM bank 2 still holds 0x33.
+    a.xor_a(); a.ld_nn_a(0x0000)
+    a.ld_a_nn(0xA000); a.cp_n(0x33); a.jp_nz("fail")
+    # Leave IR mode on with LED on, light off.
+    a.ld_a_n(0x0E); a.ld_nn_a(0x0100)
+    a.ld_a_n(0x01); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "HUC121OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "HUC121NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {bank: (0x1000, bank & 0xFF) for bank in range(8)}
+    return build_rom(128 * 1024, title="POLYCORE HUC121", cart_type=0xFF, rom_size_code=0x02,
+                     ram_size_code=0x03, cgb_flag=0x00, code=code, code_limit=0x800,
+                     markers=markers)
+
+
+def make_apu_round21_test():
+    """Round 21 DMG APU ROM: sweep overflow disables CH1, trigger overflow
+    disables at once, CH2 envelope, DMG wave-RAM locking and fetch-window
+    reads, NR52 power-off register reset (wave RAM kept) and running CH2/CH3
+    tones at the end; prints APU21OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+    a.ld_hl_nn(0xFF30); a.ld_b_n(16); a.ld_a_n(0x10)
+    a.label("wave_fill")
+    a.ld_hl_inc_a(); a.inc_a(); a.dec_b(); a.jr_nz("wave_fill")
+
+    # CH1 sweep: 0x200 trigger -> 0x300, then 0x480, overflow on the third.
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x82); a.ldh_to(0x14)
+    a.ldh_from(0x26); a.and_n(0x01); a.cp_n(0x01); a.jp_nz("fail")
+    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x03); a.jp_nz("fail")
+    a.ld_bc_nn(0x1000)
+    a.label("sweep_wait")
+    a.ldh_from(0x26); a.and_n(0x01); a.jr_z("sweep_off")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jp_nz("sweep_wait")
+    a.jp("fail")
+    a.label("sweep_off")
+    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x06); a.jp_nz("fail")
+    # Stay off for more than one sweep clock.
+    a.ld_b_n(8)
+    a.label("sweep_outer")
+    a.ld_c_n(0)
+    a.label("sweep_inner")
+    a.dec_c(); a.jr_nz("sweep_inner")
+    a.dec_b(); a.jr_nz("sweep_outer")
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+    # Trigger-time overflow (freq 0x7FF, add 0x3FF) disables at once.
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0xFF); a.ldh_to(0x13)
+    a.ld_a_n(0x87); a.ldh_to(0x14)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x10)
+
+    # CH2 envelope tone active.
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0xF1); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x86); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.cp_n(0x02); a.jp_nz("fail")
+
+    # DMG wave RAM: writes ignored outside the fetch window, reads return the
+    # current byte only in the fetch window, free access once CH3 is off.
+    a.xor_a(); a.ldh_to(0x1A)
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x80); a.ldh_to(0x1E)
+    a.ldh_from(0x26); a.and_n(0x04); a.cp_n(0x04); a.jp_nz("fail")
+    a.ld_a_n(0xAA); a.ldh_to(0x35)
+    a.xor_a(); a.ldh_to(0x1A)
+    a.ldh_from(0x35); a.cp_n(0x15); a.jp_nz("fail")
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.ld_a_n(0xFE); a.ldh_to(0x1D)
+    a.ld_a_n(0x87); a.ldh_to(0x1E)
+    a.ldh_from(0x30); a.and_n(0xF0); a.cp_n(0x10); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x1A)
+
+    # NR52 power off resets the registers; wave RAM is kept.
+    a.ld_a_n(0x77); a.ldh_to(0x10)
+    a.ld_a_n(0xC5); a.ldh_to(0x11)
+    a.ld_a_n(0xF3); a.ldh_to(0x12)
+    a.ld_a_n(0x55); a.ldh_to(0x13)
+    a.ld_a_n(0x47); a.ldh_to(0x14)
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0xF1); a.ldh_to(0x17)
+    a.ld_a_n(0x86); a.ldh_to(0x19)
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x33); a.ldh_to(0x1B)
+    a.ld_a_n(0x40); a.ldh_to(0x1C)
+    a.ld_a_n(0x86); a.ldh_to(0x1E)
+    a.ld_a_n(0x12); a.ldh_to(0x20)
+    a.ld_a_n(0xF0); a.ldh_to(0x21)
+    a.ld_a_n(0x50); a.ldh_to(0x22)
+    a.ld_a_n(0x55); a.ldh_to(0x24)
+    a.ld_a_n(0xAA); a.ldh_to(0x25)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ldh_from(0x26); a.cp_n(0x70); a.jp_nz("fail")
+    a.ldh_from(0x10); a.cp_n(0x80); a.jp_nz("fail")
+    a.ldh_from(0x11); a.cp_n(0x3F); a.jp_nz("fail")
+    a.ldh_from(0x16); a.cp_n(0x3F); a.jp_nz("fail")
+    a.ldh_from(0x1A); a.cp_n(0x7F); a.jp_nz("fail")
+    a.ldh_from(0x1B); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ldh_from(0x1C); a.cp_n(0x9F); a.jp_nz("fail")
+    a.ldh_from(0x24); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x25); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x30); a.cp_n(0x10); a.jp_nz("fail")
+    a.ldh_from(0x35); a.cp_n(0x15); a.jp_nz("fail")
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ldh_from(0x26); a.cp_n(0xF0); a.jp_nz("fail")
+    a.ldh_from(0x11); a.cp_n(0x3F); a.jp_nz("fail")
+    a.ldh_from(0x24); a.or_a(); a.jp_nz("fail")
+
+    # Leave CH2 and CH3 playing for the host save-state/audio checks.
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0xF1); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x86); a.ldh_to(0x19)
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.xor_a(); a.ldh_to(0x1B)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x86); a.ldh_to(0x1E)
+    a.ldh_from(0x26); a.and_n(0x06); a.cp_n(0x06); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "APU21OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "APU21NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APU21", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x900)
+
+
+def make_ppu_round21_test():
+    """Round 21 DMG PPU ROM: window line counter (WX/WY), STAT mode 0/1/2
+    and LYC interrupts with blocking logic, OAM DMA during display from VRAM,
+    LCD-off behavior and a fixed window/sprite picture; prints PPU21OK."""
+    handler = Asm(org=0x48)
+    handler.ld_a_nn(0xC000); handler.inc_a(); handler.ld_nn_a(0xC000)
+    handler.ldh_from(0x41); handler.ld_nn_a(0xC001)
+    handler.ldh_from(0x44); handler.ld_nn_a(0xC002)
+    handler.reti()
+
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    # Tile 0 colour 1, tile 1 colour 2, tile 2 colour 3.
+    a.ld_hl_nn(0x8000); a.ld_b_n(8)
+    a.label("tile0")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.xor_a(); a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("tile0")
+    a.ld_hl_nn(0x8010); a.ld_b_n(8)
+    a.label("tile1")
+    a.xor_a(); a.ld_hl_inc_a(); a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("tile1")
+    a.ld_hl_nn(0x8020); a.ld_b_n(16); a.ld_a_n(0xFF)
+    a.label("tile2")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("tile2")
+    # BG map = tile 0. Window map = tile 1, row 1 = tile 2.
+    a.ld_hl_nn(0x9800); a.ld_bc_nn(1024)
+    a.label("bgmap")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("bgmap")
+    a.ld_hl_nn(0x9C00); a.ld_bc_nn(1024)
+    a.label("winmap")
+    a.ld_a_n(1); a.ld_hl_inc_a(); a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("winmap")
+    a.ld_hl_nn(0x9C20); a.ld_b_n(32); a.ld_a_n(2)
+    a.label("winrow1")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("winrow1")
+    # Clear OAM and the DMA source in VRAM; put sprite 0 at (20, 120).
+    a.ld_hl_nn(0xFE00); a.ld_b_n(160); a.xor_a()
+    a.label("oamclr")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("oamclr")
+    a.ld_hl_nn(0x8800); a.ld_b_n(160); a.xor_a()
+    a.label("dmaclr")
+    a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("dmaclr")
+    a.ld_a_n(120); a.ld_nn_a(0x8800)
+    a.ld_a_n(20); a.ld_nn_a(0x8801)
+    a.ld_a_n(2); a.ld_nn_a(0x8802)
+    a.xor_a(); a.ld_nn_a(0x8803)
+    a.ld_a_n(0xE4); a.ldh_to(0x47); a.ldh_to(0x48); a.ldh_to(0x49)
+    a.xor_a(); a.ldh_to(0x42); a.ldh_to(0x43)
+    a.ld_a_n(2); a.ldh_to(0x4A)
+    a.ld_a_n(7); a.ldh_to(0x4B)
+    a.xor_a(); a.ld_nn_a(0xC000); a.ld_nn_a(0xC001); a.ld_nn_a(0xC002)
+    a.ldh_to(0x0F)
+    a.ld_a_n(0x02); a.ldh_to(0xFF)     # IE = STAT
+
+    # STAT mode 2 interrupt.
+    a.ld_a_n(0x20); a.ldh_to(0x41)
+    a.ei()
+    a.ld_a_n(0xF3); a.ldh_to(0x40)
+    a.label("m2wait")
+    a.ld_a_nn(0xC000); a.or_a(); a.jr_z("m2wait")
+    a.di()
+    a.ld_a_nn(0xC001); a.and_n(0x03); a.cp_n(0x02); a.jp_nz("fail")
+    # STAT mode 0 interrupt.
+    a.xor_a(); a.ld_nn_a(0xC000); a.ldh_to(0x0F)
+    a.ld_a_n(0x08); a.ldh_to(0x41)
+    a.ei()
+    a.label("m0wait")
+    a.ld_a_nn(0xC000); a.or_a(); a.jr_z("m0wait")
+    a.di()
+    a.ld_a_nn(0xC001); a.and_n(0x03); a.cp_n(0x00); a.jp_nz("fail")
+    # STAT mode 1 interrupt.
+    a.xor_a(); a.ld_nn_a(0xC000); a.ldh_to(0x0F)
+    a.ld_a_n(0x10); a.ldh_to(0x41)
+    a.ei()
+    a.label("m1wait")
+    a.ld_a_nn(0xC000); a.or_a(); a.jr_z("m1wait")
+    a.di()
+    a.ld_a_nn(0xC001); a.and_n(0x03); a.cp_n(0x01); a.jp_nz("fail")
+    # LYC interrupt at line 50.
+    a.xor_a(); a.ld_nn_a(0xC000); a.ldh_to(0x0F)
+    a.ld_a_n(50); a.ldh_to(0x45)
+    a.ld_a_n(0x40); a.ldh_to(0x41)
+    a.ei()
+    a.label("lycwait")
+    a.ld_a_nn(0xC000); a.or_a(); a.jr_z("lycwait")
+    a.di()
+    a.ld_a_nn(0xC002); a.cp_n(50); a.jp_nz("fail")
+    # Blocking: LYC=20 + mode 0 gives only two interrupts until LY=22.
+    a.label("w19")
+    a.ldh_from(0x44); a.cp_n(19); a.jr_nz("w19")
+    a.xor_a(); a.ld_nn_a(0xC000)
+    a.ld_a_n(20); a.ldh_to(0x45)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_a_n(0x48); a.ldh_to(0x41)
+    a.ei()
+    a.label("w22")
+    a.ldh_from(0x44); a.cp_n(22); a.jr_nz("w22")
+    a.di()
+    a.ld_a_nn(0xC000); a.cp_n(0x02); a.jp_nz("fail")
+    # OAM DMA from VRAM while the display is on: start in line 99 HBlank
+    # so the transfer runs across the active line 100.
+    a.xor_a(); a.ldh_to(0x41); a.ldh_to(0x0F)
+    a.label("w99")
+    a.ldh_from(0x44); a.cp_n(99); a.jr_c("w99")
+    a.label("w99h")
+    a.ldh_from(0x41); a.and_n(0x03); a.jr_nz("w99h")
+    a.ld_a_n(0x88); a.ldh_to(0x46)
+    # LCD off at line 10: LY=0, mode 0, VRAM/OAM free, no STAT IRQ.
+    a.label("w10")
+    a.ldh_from(0x44); a.cp_n(10); a.jr_nz("w10")
+    a.xor_a(); a.ldh_to(0x40)
+    a.ldh_from(0x44); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x41); a.and_n(0x03); a.jp_nz("fail")
+    a.ld_a_n(0xA5); a.ld_nn_a(0x8123); a.ld_a_nn(0x8123); a.cp_n(0xA5); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xFE11); a.ld_a_nn(0xFE11); a.cp_n(0x5A); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0xC000); a.ldh_to(0x0F)
+    a.ld_a_n(0x38); a.ldh_to(0x41)
+    a.ei()
+    for _ in range(8):
+        a.nop()
+    a.di()
+    a.ld_a_nn(0xC000); a.or_a(); a.jp_nz("fail")
+    # Back on for the final picture; wait for the blank first frame.
+    a.xor_a(); a.ldh_to(0x41)
+    a.ld_a_n(0xE4); a.ldh_to(0x47); a.ldh_to(0x48); a.ldh_to(0x49)
+    a.xor_a(); a.ldh_to(0x42); a.ldh_to(0x43)
+    a.ld_a_n(2); a.ldh_to(0x4A)
+    a.ld_a_n(7); a.ldh_to(0x4B)
+    a.ld_a_n(0xF3); a.ldh_to(0x40)
+    a.label("vblank1")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_nz("vblank1")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "PPU21OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "PPU21NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE PPU21", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x900,
+                     extra={0x48: handler.link()})
+
+
+def make_cgb_round21_test():
+    """Round 21 CGB ROM: BCPS/BCPD and OCPS/OCPD auto-increment with wrap
+    (63 -> 0), VRAM bank 1 tile attributes and tile data, HBlank HDMA of 40
+    blocks colliding with the STOP speed switch to double speed; prints
+    CGB21OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    # BG palette 0 via auto-increment; read back; BCPS advances to 8.
+    a.ld_a_n(0x80); a.ldh_to(0x68)
+    for b in (0x00, 0x00, 0x1F, 0x00, 0x00, 0x7C, 0xFF, 0x7F):
+        a.ld_a_n(b); a.ldh_to(0x69)
+    a.ldh_from(0x68); a.cp_n(0xC8); a.jp_nz("fail")
+    # Reads never auto-increment: select each index explicitly.
+    a.ld_hl_nn(0xC000)
+    for i in range(8):
+        a.ld_a_n(0x80 | i); a.ldh_to(0x68)
+        a.ldh_from(0x69); a.ld_hl_inc_a()
+    a.ldh_from(0x68); a.cp_n(0xC7); a.jp_nz("fail")
+    for i, b in enumerate((0x00, 0x00, 0x1F, 0x00, 0x00, 0x7C, 0xFF, 0x7F)):
+        a.ld_a_nn(0xC000 + i); a.cp_n(b); a.jp_nz("fail")
+    # Manual index 2 write (no auto-increment) and read back.
+    a.ld_a_n(0x02); a.ldh_to(0x68)
+    a.ld_a_n(0xE1); a.ldh_to(0x69)
+    a.ldh_from(0x69); a.cp_n(0xE1); a.jp_nz("fail")
+    a.ldh_from(0x68); a.cp_n(0x42); a.jp_nz("fail")
+    # Auto-increment wraps from index 63 to 0.
+    a.ld_a_n(0xBF); a.ldh_to(0x68)
+    a.xor_a(); a.ldh_to(0x69)
+    a.ldh_from(0x68); a.cp_n(0xC0); a.jp_nz("fail")
+    # OBJ palettes via OCPS/OCPD.
+    a.ld_a_n(0x80); a.ldh_to(0x6A)
+    for b in (0x00, 0x00, 0x1F, 0x00):
+        a.ld_a_n(b); a.ldh_to(0x6B)
+    a.ldh_from(0x6A); a.cp_n(0xC4); a.jp_nz("fail")
+    for i, b in enumerate((0x00, 0x00, 0x1F, 0x00)):
+        a.ld_a_n(0x80 | i); a.ldh_to(0x6A)
+        a.ldh_from(0x6B); a.cp_n(b); a.jp_nz("fail")
+    a.ldh_from(0x6A); a.cp_n(0xC3); a.jp_nz("fail")
+    # Final BG palettes: p0 c1 red, p0 c2 blue; p1 c2 green.
+    final_pal = (0x00, 0x00, 0x1F, 0x00, 0x00, 0x7C, 0xFF, 0x7F,
+                 0x00, 0x00, 0xFF, 0x03, 0xE0, 0x03, 0x1F, 0x7C)
+    a.ld_a_n(0x80); a.ldh_to(0x68)
+    for b in final_pal:
+        a.ld_a_n(b); a.ldh_to(0x69)
+    # Bank 0: clear BG map, tile 0 colour 1.
+    a.xor_a(); a.ldh_to(0x4F)
+    a.ld_hl_nn(0x9800); a.ld_bc_nn(1024)
+    a.label("clr_map0")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("clr_map0")
+    a.ld_hl_nn(0x8000); a.ld_b_n(8)
+    a.label("tile0_b0")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.xor_a(); a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("tile0_b0")
+    # Bank 1: clear attribute map, tile 0 colour 2, attr cell (0,0) = 0x09.
+    a.ld_a_n(1); a.ldh_to(0x4F)
+    a.ld_hl_nn(0x9800); a.ld_bc_nn(1024)
+    a.label("clr_map1")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("clr_map1")
+    a.ld_hl_nn(0x8000); a.ld_b_n(8)
+    a.label("tile0_b1")
+    a.xor_a(); a.ld_hl_inc_a(); a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.dec_b(); a.jr_nz("tile0_b1")
+    a.ld_a_n(0x09); a.ld_nn_a(0x9800)
+    a.ldh_from(0x4F); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0x9811)
+    a.ld_a_nn(0x9811); a.cp_n(0x5A); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x9811)
+    a.xor_a(); a.ldh_to(0x4F)
+    a.ldh_from(0x4F); a.cp_n(0xFE); a.jp_nz("fail")
+    a.ld_a_nn(0x9800); a.or_a(); a.jp_nz("fail")
+    # WRAM source 0xC100: 640 bytes 0x40 + i.
+    a.ld_hl_nn(0xC100); a.ld_e_n(0x40); a.ld_b_n(5)
+    a.label("fill_wram_outer")
+    a.ld_d_n(128)
+    a.label("fill_wram_inner")
+    a.ld_a_e(); a.ld_hl_inc_a(); a.inc_e(); a.dec_d(); a.jr_nz("fill_wram_inner")
+    a.dec_b(); a.jr_nz("fill_wram_outer")
+    # VRAM destination 0x9000..0x927F filled with 0xEE.
+    a.ld_hl_nn(0x9000); a.ld_e_n(0xEE); a.ld_b_n(5)
+    a.label("fill_vram_outer")
+    a.ld_d_n(128)
+    a.label("fill_vram_inner")
+    a.ld_a_e(); a.ld_hl_inc_a(); a.dec_d(); a.jr_nz("fill_vram_inner")
+    a.dec_b(); a.jr_nz("fill_vram_outer")
+    # HDMA source 0xC100 -> VRAM 0x9000, 40 blocks, HBlank mode.
+    a.ld_a_n(0xC1); a.ldh_to(0x51); a.xor_a(); a.ldh_to(0x52)
+    a.ld_a_n(0x90); a.ldh_to(0x53); a.xor_a(); a.ldh_to(0x54)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.ld_a_n(0xA7); a.ldh_to(0x55)
+    # Speed switch overlaps the running HBlank HDMA.
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)
+    a.ldh_from(0x4D); a.and_n(0x80); a.cp_n(0x80); a.jp_nz("fail")
+    a.ldh_from(0x55); a.and_n(0x80); a.jp_nz("fail")
+    a.label("wait_hdma")
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jr_nz("wait_hdma")
+    # LCD off: verify all 640 bytes landed.
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_hl_nn(0x9000); a.ld_c_n(5); a.ld_e_n(0x40)
+    a.label("chk_outer")
+    a.ld_d_n(128)
+    a.label("chk_inner")
+    a.ld_a_hl(); a.ld_b_a(); a.ld_a_e(); a.cp_b(); a.jp_nz("fail")
+    a.inc_hl(); a.inc_e(); a.dec_d(); a.jr_nz("chk_inner")
+    a.dec_c(); a.jr_nz("chk_outer")
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jp_nz("fail")
+    # LCD on for the final picture, wait for the blank first frame.
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.label("vblank1")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_nz("vblank1")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "CGB21OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "CGB21NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE CGB21", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code, code_limit=0x900)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/roms"
     os.makedirs(out_dir, exist_ok=True)
@@ -4882,6 +5589,13 @@ def main():
         "mbc6_test.gb": make_mbc6_test(),
         "mmm01_lock_test.gb": make_mmm01_lock_test(),
         "timing_test.gb": make_timing_test(),
+        "mbc1_round21_test.gb": make_mbc1_round21_test(),
+        "mbc2_round21_test.gb": make_mbc2_round21_test(),
+        "mbc5_round21_test.gb": make_mbc5_round21_test(),
+        "huc1_round21_test.gb": make_huc1_round21_test(),
+        "apu_round21_test.gb": make_apu_round21_test(),
+        "ppu_round21_test.gb": make_ppu_round21_test(),
+        "cgb_round21_test.gb": make_cgb_round21_test(),
     }
     for name, data in roms.items():
         path = os.path.join(out_dir, name)

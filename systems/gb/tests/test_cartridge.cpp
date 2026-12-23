@@ -488,12 +488,13 @@ GB_TEST(cart_mbc1_multicart) {
     CHECK_EQ(int(cart.read(0x1000)), 0x10);   // lower window: bank 0x10
     CHECK_EQ(read_bank_marker(cart), uint16_t(0x15));  // upper window: bank 0x15
 
-    // Bit 4 of BANK1 is not connected; only low 4 bits select the bank.
+    // Bit 4 of BANK1 is not connected; only low 4 bits select the bank, and
+    // an effective low value of 0 translates to bank 1 in the current slot.
     cart.write_control(0x2000, 0x10);
-    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x10));
-    CHECK_EQ(read_bank_marker(cart), uint16_t(0x10));
+    CHECK_EQ(cart.rom_bank_high(), uint16_t(0x11));
+    CHECK_EQ(read_bank_marker(cart), uint16_t(0x11));
 
-    // 00 -> 01 translation still checks the full 5-bit register.
+    // 00 -> 01 translation uses the effective low bits (slot 1: 0x10 -> 0x11).
     cart.write_control(0x2000, 0x00);
     CHECK_EQ(cart.rom_bank_high(), uint16_t(0x11));
     CHECK_EQ(read_bank_marker(cart), uint16_t(0x11));

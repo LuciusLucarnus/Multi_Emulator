@@ -769,15 +769,18 @@ uint16_t Cartridge::map_high_bank() const {
             bank = 1;
             break;
         case Mapper::MBC1: {
-            uint16_t b = mbc1_multicart_ == Mbc1Multicart::Four256K
-                             ? uint16_t((uint16_t(bank2_) << 4) | (bank1_ & 0x0F))
-                             : uint16_t((uint16_t(bank2_) << 5) | (bank1_ & 0x1F));
-            // Bank 0 is never mapped in the high window: if the full 5-bit
-            // BANK1 register is 0 the effective bank is incremented. This
+            const bool four = mbc1_multicart_ == Mbc1Multicart::Four256K;
+            // MBC1M ignores BANK1 bit 4 (only four banks per 256 KiB slot).
+            const uint16_t low = four ? uint16_t(bank1_ & 0x0F)
+                                      : uint16_t(bank1_ & 0x1F);
+            uint16_t b = four ? uint16_t((uint16_t(bank2_) << 4) | low)
+                              : uint16_t((uint16_t(bank2_) << 5) | low);
+            // Bank 0 is never mapped in the high window: if the effective
+            // low bank bits are 0 the translated bank is incremented. This
             // applies in mode 0 and mode 1 and for all wiring variants
             // (bank 0 of games $10/$20/$30 maps to $11/$21/$31 on MBC1M;
             // bank 0 of the 512 KiB halves maps to $01/$21 on standard MBC1).
-            if ((bank1_ & 0x1F) == 0) b = uint16_t(b + 1);
+            if (low == 0) b = uint16_t(b + 1);
             bank = b;
             break;
         }

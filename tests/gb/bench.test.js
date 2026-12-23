@@ -122,7 +122,7 @@ test('GB benchmark: --compat covers the recursive compatibility folder and names
   const expectedCount = readdirSync(ROM_DIR).filter((name) => /\.(gb|gbc)$/i.test(name)).length;
   const report = await runBenchmark({ compat: true, frames: 1 });
   assert.equal(report.roms.length, expectedCount);
-  assert.equal(report.roms.length, 60);
+  assert.equal(report.roms.length, 67);
   assert.deepEqual(report.roms.map((r) => r.file), [...report.roms.map((r) => r.file)].sort(
     (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b),
   ));
@@ -140,7 +140,7 @@ test('GB benchmark: --compat covers the recursive compatibility folder and names
   assert.ok(parsed.slowest && typeof parsed.slowest.file === 'string');
   assert.ok(parsed.fastest && typeof parsed.fastest.file === 'string');
   assert.ok(parsed.p95Ms > 0);
-  assert.equal(parsed.slowestFrames.length, Math.min(5, 60));
+  assert.equal(parsed.slowestFrames.length, Math.min(5, expectedCount));
   assert.ok(parsed.roms.every((r) => typeof r.p95Ms === 'number' && r.slowestFrames.length >= 1));
   assert.ok(parsed.roms.some((r) => r.file === 'cgb_attr_test.gb'));
   assert.ok(parsed.roms.some((r) => r.file === 'cgb_priority_test.gb'));

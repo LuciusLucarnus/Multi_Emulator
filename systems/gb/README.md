@@ -6,7 +6,19 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `main`, Runde 20. Runde 20 prüft das Link-Kabel über die
+Stand: Branch `main`, Runde 21. Runde 21 schärft die APU (Rechteck-Sweep mit
+Überlauf schaltet den Kanal ab, Hüllkurve im 64-Hz-Takt, Wave-RAM-Zugriff mit
+DMG-Fetch-Fenster und CGB-Umleitung, Schreiben nur bei ausgeschaltetem Kanal,
+NR52-Aus setzt die Register zurück, Save-State mitten im Ton), Kassetten
+(MBC1M-Bank-0-Regel über die effektiven Low-Bits, MBC2-RAM mit oberem Nibble
+`0xF0` und ROM-Banking, MBC5 mit getrenntem Rumble-Bit, HuC1-IR-Register und
+Erkennung; je ein Test-ROM mit echtem Bankwechsel), Bild (Fenster-Zeilenzähler,
+STAT-Unterbrechung für Modus 0/1/2 und LYC mit Sperrlogik, OAM-DMA während der
+Anzeige, Verhalten bei ausgeschaltetem LCD) und CGB (BCPS/BCPD-Auto-Inkrement
+nur nach Writes inkl. blockierter Writes, VRAM-Bank-1-Attribute, HDMA mit
+Taktwechsel auf doppeltes Tempo) und bringt sieben neue Test-ROMs,
+`test_round21.cpp` sowie die erhöhten ROM-Zählungen in den JS-Prüfläufen mit.
+Runde 20 prüft das Link-Kabel über die
 Ring-Verbindung (zwei DMG-Kerne tauschen 60 Frames lang vollduplex
 mindestens 500 Bytes bitgenau, dazu Kabelversatz 0/8 T, Taktpolarität mit
 vertauschten Rollen und Abschalten eines Partners mitten im Transfer),
@@ -177,6 +189,7 @@ systems/gb/
     ├── test_round18.cpp         DIV-Edge/Frame-Sequencer, Sweep/Envelope/Length, Wave-RAM/DAC, ROM-Prüfsumme, neue ROM
     ├── test_round19.cpp         HDMA/GDMA-Blockzeit/-Abbruch/Doppeltempo, CGB-Attribut-/Paletten-/Priorität-ROMs, Rumble-Ereigniszähler, Save-State-Feld
     ├── test_round20.cpp         Link-Ring-Stream/Versatz/Polarität/Disconnect, HALT-/STOP-Aufwachen, Doppeltempo-Randpunkte
+    ├── test_round21.cpp         APU (Sweep/Envelope/Wave/NR52/Save-State), Mapper (MBC1M/MBC2/MBC5/HuC1), PPU (Fenster/STAT/DMA/LCD), CGB (Paletten/HDMA+Takt)
     └── fixtures/round12_v5_state.bin  eingefrorener Save-State v5 aus Runde 12 (ohne Fade-Felder)
 ```
 
@@ -380,6 +393,16 @@ wird:
 - Kein Speed-Switch auf DMG: dort führt STOP immer in den Halt bis zur
   Joypad-Flanke. Grenze: exaktes Prepare-/Interrupt-Timing während der
   2050 M-Cycles ist nicht vermessen.
+- Runde 21 HDMA + Taktwechsel (`test_round21.cpp`, `cgb_round21_test.gb`):
+  40 HBlank-Blöcke starten im Normaltakt, STOP schaltet mitten im Transfer
+  auf doppeltes Tempo; die Blöcke brauchen weiter 32 Basis-Dots, die
+  Quellschritte zählen 2 Bytes pro normalem M-Cycle bzw. 1 Byte pro
+  Doppel-M-Cycle, HDMA5 bleibt bis zum letzten Block aktiv und liefert
+  danach 0xFF, das Ziel 0x9280 enthält 640 Bytes Muster 0x40+i. Der
+  Direkttest prüft die exakte Taktgrenze um Tick 2049/2050 sowie Quell- und
+  Zieladresse. CGB-Paletten-Test: BCPS/BCPD- und OCPS/OCPD-Auto-Inkrement
+  mit Index-Wrap 63→0, Lesen ohne Inkrement, Mode-3-blockierte Writes mit
+  trotzdem laufendem Inkrement, VRAM-Bank-1-Attribute und -Tile-Daten.
 - Randpunkte normal/doppelt (Runde 20, `test_round20.cpp`): STOP mit
   Prepare wartet exakt 2050 M-Cycles (normal 8200 Basis-Dots, doppelt
   4100 Basis-Dots), bevor das Speed-Bit kippt und der nächste Befehl im
@@ -424,6 +447,13 @@ wird:
   erneut auslösen (inkl. Glitch-Pixel). Der Window-Zeilenzähler folgt den
   tatsächlich angezeigten Fensterzeilen und wird nicht schon beim Start
   erhöht.
+- Runde 21 (`test_round21.cpp`, `ppu_round21_test.gb`): Fenster-Zeilenzähler
+  (WX/WY, nur tatsächlich angezeigte Fensterzeilen zählen, WX-Wechsel und
+  Retrigger), STAT-IRQ auf Mode 0/1/2 und LYC inkl. Sperrlogik (deaktivierte
+  Quelle löst nicht aus, LYC erneut nur bei neuer Koinzidenz), OAM-DMA
+  während der Anzeige (Start in Mode 2/HBlank, Quelle VRAM/WRAM, Busregeln,
+  Sprite-0-Treffer) und LCD-aus-Verhalten (VRAM/OAM frei, LY/Mode 0,
+  Zurücksetzen beim Ausschalten) sind mit Direkt- und ROM-Tests abgedeckt.
 - Mid-Scanline: Die FIFO-Pipeline emittiert Pixel dotgenau nacheinander;
   bereits gezeichnete Pixel werden nie neu gerendert. Wegen des Datenlatch
   wirken Schreibzugriffe auf SCX/SCY/WX/WY/LCDC/BGP/OBP/Paletten/OPRI/VRAM
@@ -475,8 +505,8 @@ wird:
   OAM-Eintrag wird also nicht sichtbar (Maskierung).
 - CGB-Paletten: BCPS/OCPS (Bit 6 liest 1, Bit 7 Auto-Increment, Index 0–63)
   erhöhen nach jedem BCPD/OCPD-Write (auch wenn Mode 3 den Write blockiert)
-  und wrappen von 63 auf 0; Mode-3-Writes werden verworfen, Reads liefern
-  0xFF. In Nicht-CGB-Modus lesen BCPS/OCPS `$FF`, Writes setzen den Index,
+  und wrappen von 63 auf 0; ein Lesen von BCPD/OCPD ändert den Index nie;
+  Mode-3-Writes werden verworfen, Reads liefern 0xFF. In Nicht-CGB-Modus lesen BCPS/OCPS `$FF`, Writes setzen den Index,
   BCPD/OCPD bleiben nutzbar, Auto-Increment ist aus; auf reinem DMG lesen
   auch BCPD/OCPD `$FF`. OPRI (FF6C) ist CGB-only.
 - GBC-Farbkorrektur als Host-Option (`PPU::set_color_correction`,
@@ -599,6 +629,15 @@ wird:
   der Punkt ist daher nicht anwendbar und bewusst nicht implementiert.
 - Register-Lesemasken, NR52-Power-Off-Verhalten (NR10–NR51 werden gelöscht,
   Wave-RAM bleibt; im DMG bleiben Length-Werte schreibbar).
+- Runde 21 (`test_round21.cpp`, `apu_round21_test.gb`): Rechteck-Sweep mit
+  Overflow schaltet CH1 ab (auch sofort beim Trigger); Hüllkurve im
+  64-Hz-Takt verändert das Volumen; Wave-RAM liefert auf dem DMG im
+  Fetch-Fenster das aktuelle Byte, außerhalb (und am Host) 0xFF, auf dem CGB
+  an jeder Adresse das aktuelle Byte; Schreiben nur bei ausgeschaltetem CH3
+  (auf dem DMG außerhalb des Fensters verworfen); NR52-Aus löscht NR10–NR51
+  und stoppt alle Kanäle, das Wave-RAM bleibt erhalten; ein Save-State
+  mitten im Ton lädt Frequenz, Timer, Hüllkurve, Sweep- und Wellenposition
+  byteidentisch weiter.
 - Stereo-Mixer (NR50/NR51), Box-Filter-Ausgabe als 44,1-kHz-Samples
   (interleaved `int16_t` L/R) über `audio_samples()` bzw. Callback.
 
@@ -739,11 +778,13 @@ wird:
   `gb_mbc1_multicart_variant()` liefert 0/4/2 (aus/ vier 256 KiB/ zwei
   512 KiB). MBC1M: BANK1 nur 4 Bit, BANK2 auf Bits 4–5, Low-Fenster im Mode 1
   BANK2<<4, max. 8 KiB RAM; Zwei-512-KiB: Standard-MBC1-Banking (BANK1
-  5 Bit, BANK2 auf Bits 5–6), max. 8 KiB RAM. Die Bank-0-Regel (voller
-  5-Bit-BANK1 = 0 → effektive Bank +1) gilt in Mode 0 und Mode 1 und in
-  beiden Varianten; die Bank-0-Abbildung ist für alle vier Kombinationen
-  (Mode 0/1 × BANK2 0/1) geprüft. Sonst bleibt es beim normalen
-  MBC1-Banking.
+  5 Bit, BANK2 auf Bits 5–6), max. 8 KiB RAM.   Die Bank-0-Regel gilt in Mode 0 und Mode 1 und in beiden Varianten und
+  benutzt die effektiven Bank-Bits: Bei MBC1M wird Bit 4 von BANK1 ignoriert,
+  daher zählt 0x10 als Low-Wert 0 und wird auf Bank 1 im aktuellen Slot
+  abgebildet (0x10 → 0x11, 0x1F mit Low-Bits 0x0F bleibt 0x3F). Die
+  Bank-0-Abbildung ist für alle vier Kombinationen (Mode 0/1 × BANK2 0/1)
+  geprüft. Sonst bleibt es beim normalen MBC1-Banking. Der neue
+  MBC1M-Test-ROM nutzt echte Bankwechsel in Mode 0/1 (Code läuft aus WRAM).
 - MBC1-Multicart-Variante und 4-MBit-Modus sind nicht Teil des Save-State-
   Flags: die Erkennung läuft beim Laden deterministisch aus dem ROM.
 - MBC3: 7-Bit-ROM-Bank (0 → 1), RAM-Bank 0–7 (maskiert) oder RTC-Register
@@ -757,8 +798,12 @@ wird:
 - MBC5: 9-Bit-ROM-Bank (0x2000–0x2FFF = Low 8 Bit, 0x3000–0x3FFF nur
   Bit 0 = Bit 8), Bank 0 im oberen Bereich erlaubt; Low-Fenster bleibt fest
   auf Bank 0; 4-Bit-RAM-Bank (0x4000–0x5FFF, maskiert auf vorhandene Bänke).
-  Rumble-Register: Bei Rumble-Typen (0x1C–0x1E) ist Bit 3 des RAM-Bank-
-  Registers das Motor-Bit; `ram_bank_` speichert weiterhin die rohen 4 Bit,
+  ROM-Bank-Register (0x2000–0x2FFF/0x3000–0x3FFF) und Rumble-/RAM-Bank-
+  Register (0x4000–0x5FFF) sind getrennt: Ein Write auf 0x2000–0x3FFF
+  ändert den Motor nicht, Bit 3 des RAM-Bank-Registers gehört nicht zur
+  9-Bit-ROM-Bank (das prüft `mbc5_round21_test.gb` mit Typ 0x1E über echte
+  ROM- und RAM-Bankwechsel und Motor an/aus). Rumble-Register: Bei
+  Rumble-Typen (0x1C–0x1E) ist Bit 3 des RAM-Bank-Registers das Motor-Bit; `ram_bank_` speichert weiterhin die rohen 4 Bit,
   `ram_bank_selected()` maskiert auf 7 Bit (8 RAM-Bänke = max. 64 KiB),
   bei Nicht-Rumble-Typen auf 15 (16 Bänke = 128 KiB). Rumble-Ausgabe:
   `Cartridge::rumble_active()` / `GameBoy::rumble_active()` liefern den
@@ -842,7 +887,10 @@ wird:
   FFxx-Register; Register-Port liegt im Cart-RAM-Fenster): Lesen liefert
   `0xC0 | Empfängerlicht`, Schreiben setzt Bit 0 = LED. Zustand
   (`huc1_ir_mode/led/light`, Setter für das Empfängerlicht) steckt im
-  Save-State; Sender sendet keine echten IR-Impulse. **Geschätzt:** exakte
+  Save-State; Sender sendet keine echten IR-Impulse. Die Erkennung läuft
+  über Cart-Typ 0xFF; `huc1_round21_test.gb` prüft 128 KiB mit Bankwechsel
+  2/0/3, 32 KiB RAM in den Bänken 0/2/3/1 und den IR-Modus mit LED/Licht.
+  **Geschätzt:** exakte
   IR-Bitdecodierung (nur Low-Nibble 0x0E, LED-Bit 0, Licht-Bit 0),
   eventuelle obere Bank-Bits/Spiegelungen und das Ignorieren von 0x6000
   stammen aus Pan Docs/Community-Wissen, nicht aus Hardware-Messungen.
@@ -1239,9 +1287,10 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   (CGB-ROM-Pixelbilder, `_gb_rumble_events`, Save-State-Roundtrip und
   Legacy-v5-Blob ohne Zähler über WASM) sowie Bench-Tests für `--compat`,
   rekursive Kompatibilitätsordner und `slowest`/`fastest`. Runde 20 erweitert
-das auf 60 ROMs und ergänzt `tests/gb/statecheck.test.js` (Format, Checksummen,
-Save-Load-Vergleich, alle 60 Einträge, CLI/Exitcodes) sowie Bench-Tests für
-`percentile`/`summarizeFrameTimes`, `p95Ms` und `slowestFrames`.
+  das auf 60 ROMs und ergänzt `tests/gb/statecheck.test.js` (Format, Checksummen,
+  Save-Load-Vergleich, CLI/Exitcodes) sowie Bench-Tests für
+  `percentile`/`summarizeFrameTimes`, `p95Ms` und `slowestFrames`. Runde 21
+  zieht die ROM-Zählungen in Compat, Statecheck und Bench auf 67 ROMs nach.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -1256,9 +1305,9 @@ Save-Load-Vergleich, alle 60 Einträge, CLI/Exitcodes) sowie Bench-Tests für
   `mbc7_test.gb` und `camera_test.gb` (SGB kann ohne Boot-ROM per Schalter
   aktiviert werden, IR braucht zwei gekoppelte Kerne; die neuen Mapper erscheinen im JS-Snapshot als
   `Unknown (N)`, weil `gb-adapter.js` in dieser Runde unverändert bleibt).
-- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die sechzig ROMs
+- **Test-ROM-Kopien**: `make test-roms-repo` erzeugt die siebenundsechzig ROMs
   nach `tests/roms/gb/` (eingecheckt für JS-Tests, Browser-Testseite und den
-  Kompatibilitätslauf).
+  Kompatibilitätslauf); Stand Runde 21: 67 ROMs.
 
 ## Build, Tests, Runner
 
@@ -1308,7 +1357,7 @@ errors}`), `--stop-on-error`, `--help`. Exitcodes: 0 = alles OK, 1 =
 mindestens ein FAIL/UNSUPPORTED, 2 = Aufruf-/Ordnerfehler. Der Lauf ist ein
 Smoke-Test (kein Gameplay-/Pixel-/Audio-Vergleich) und läuft sequenziell;
 ohne Ordnerargument nutzt er `tests/roms/gb`. Der JS-Test lässt alle 60
-eigenen ROMs 300 Frames durch und erwartet 60× OK.
+eigenen ROMs 300 Frames durch und erwartet 67× OK.
 
 Save-State-Prüflauf (wie beim NES):
 
@@ -1325,8 +1374,8 @@ je ein weiterer Frame und auch diese Zustände müssen byteidentisch sein.
 Der kurze Bericht hat die Spalten `File | Result | State checksum |
 After +1 frame | Errors` plus `Summary: N ROM(s): N OK, 0 FAIL`; `--json`
 liefert die Ergebnisse als Liste. Exitcodes: 0 = alle OK, 1 = mindestens ein
-FAIL, 2 = Aufruf-/Ordnerfehler. Alle 60 eigenen ROMs bestehen den Lauf
-(60 OK).
+FAIL, 2 = Aufruf-/Ordnerfehler. Alle 67 eigenen ROMs bestehen den Lauf
+(67 OK).
 
 Headless-Durchsatzlauf ohne Rendern (WASM):
 
@@ -1348,21 +1397,25 @@ misst jeden Frame einzeln und ergänzt pro ROM `p95Ms`/`slowestFrames`
 (3 langsamste Frames) sowie global `p95Ms` (95-Prozent-Frame-Zeit,
 Nearest-Rank) und `slowestFrames` (5 langsamste Einzelframes aus allen
 ROMs); die Tabelle hat die Spalte `P95ms` und die Zeilen `P95 frame time:`
-und `Slowest individual frames:` mit `datei frame N: ms`.
+und `Slowest individual frames:` mit `datei frame N: ms`. Runde-21-Lauf
+(67 ROMs × 300 Frames = 20100 Frames): **53910,5 ms, 372,8 FPS**, P95
+**5,6 ms**, langsamste ROM `double_speed_test.gb` (169,8 FPS), schnellste
+`sgb_round16_test.gb` (757,3 FPS); der langsamste Einzelframe war
+`dma_bus_test.gb` Frame 189 mit 51,6 ms.
 
-Aktueller Teststand (frischer Build, `make -j4 test`): **261 Tests, 67428
+Aktueller Teststand (frischer Build, `make -j4 test`): **270 Tests, 80357
 Checks, 0 Fehler**, keine neuen Compiler-Warnungen mit `-Wall -Wextra
 -Wpedantic` (die bekannten `-Wclass-memaccess`-Warnungen im Legacy-
 Deserialisierer von PPU/GameBoy bestehen unverändert); WASM
-`wasm/gb_core.wasm` neu gebaut (191018 Byte, `gb_core.mjs` 17212 Byte).
-Root `npm test`: **962 Tests, alle grün** (inkl. vier GB-Compat-Tests in
-`tests/gb/compatRunner.test.js` mit 60 eigenen ROMs × 300 Frames in
-32,1 s, rekursiven Ordnern/Endungen/Ordner-Zusammenfassung, drei
+`wasm/gb_core.wasm` neu gebaut (190988 Byte, `gb_core.mjs` 17212 Byte).
+Root `npm test`: **978 Tests, alle grün** (inkl. vier GB-Compat-Tests in
+`tests/gb/compatRunner.test.js` mit 67 eigenen ROMs × 300 Frames,
+rekursiven Ordnern/Endungen/Ordner-Zusammenfassung, drei
 Benchmark-Tests mit P95/langsamsten Einzelframes, vier
 Statecheck-Tests in `tests/gb/statecheck.test.js` sowie zwei
 Runde-19-WASM-Tests in `tests/gb/round19.test.js`);
-`npm test --prefix frontend`: **300 Tests, alle grün** (keine
-Frontend-Dateien in Runde 20 angefasst).
+`npm test --prefix frontend`: **307 Tests, alle grün** (keine
+Frontend-Dateien in Runde 21 angefasst).
 
 Testabdeckung:
 - `test_cpu.cpp`: Lade-/ALU-/Rotations-/Bit-Befehle, DAA (alle Fälle),
@@ -1635,7 +1688,7 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-sechzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+siebenundsechzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests, die Browser-Testseite und den Kompatibilitätslauf liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -1703,6 +1756,13 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `mbc1_2x512_test.gb` | 1 MiB MBC1 mit zwei 512-KiB-Spielen (Header in Bank 0/0x20): Mode-0-/Mode-1-Banking und Bank-0-Abbildung (low fest/High mit BANK2), Marker 0xC010=0x5A, `MBC1VOK`/`MBC1VNO` |
 | `ram16_test.gb` | MBC5 mit Header-RAM-Code 0x06 (16 KiB): RAM-Enable, Bänke 0/1 schreiben/lesen, Marker 0xC010=0x5A, `RAM16OK`/`RAM16NO` |
 | `timing_test.gb` | DMG-Timing-Probe: 1024 T-Cycles Instruktionsmix über TIMA (16-Cycle-Ticks), OAM-DMA aus HRAM mit Poll-Routine und VRAM-Marker (Dauer/Buskonflikt), HALT-Bug mit pending IRQ und IME=0 (`INC A` doppelt), VBlank-Frame-Grenze mit LY=144; Messwerte in 0xC020–0xC026, Marker 0xC010=0x5A/0xEE, `TIMINGOK`/`TIMINGNO` |
+| `mbc1_round21_test.gb` | 1 MiB MBC1M (64 Bänke, Code läuft aus WRAM): echte Bankwechsel in Mode 0/1, BANK1-Bit-4 ignoriert (0x10 → 0x11), BANK2-Slot 0x20/0x30, Bank-0-Regel, 8-KiB-RAM, Marker 0xC010=0x5A, `MBC121OK`/`MBC121NO` |
+| `mbc2_round21_test.gb` | 256 KiB MBC2 (Typ 0x06): 4-Bit-ROM-Bänke 2/0→1/0xF, 512-Byte-RAM mit oberem Nibble `0xF0`, Spiegelung auf 0x1FF, 0x4000 ignoriert, Marker 0xC010=0x5A, `MBC221OK`/`MBC221NO` |
+| `mbc5_round21_test.gb` | 512 KiB MBC5 mit Rumble (Typ 0x1E): 9-Bit-ROM-Bank 0x101/0x100 über 0x2000/0x3000, RAM-Bank und Motor-Bit 3 in 0x4000 getrennt von der ROM-Bank, Motor am Ende aus, Marker 0xC010=0x5A, `MBC521OK`/`MBC521NO` |
+| `huc1_round21_test.gb` | 128 KiB HuC1 (Typ 0xFF) mit 32 KiB RAM: festes Low-Fenster, 6-Bit-BANK1 (Bänke 2/0/3), RAM-Bänke 0/2/3/1, IR-Modus 0x0E mit Lesen `0xC0|Licht`, LED-Write, Rückkehr in RAM-Modus, endet mit IR an/LED an/Licht aus, Marker 0xC010=0x5A, `HUC121OK`/`HUC121NO` |
+| `apu_round21_test.gb` | DMG (ROM-only): Sweep-Overflow schaltet CH1 ab, Hüllkurve im 64-Hz-Takt, DMG-Wave-RAM-Fenster (aktuelles Byte im Fenster, sonst 0xFF) und Schreibsperre, NR52-Aus setzt NR10–NR51 zurück und behält das Wave-RAM, laufende CH2/CH3-Töne am Ende, Marker 0xC010=0x5A, `APU21OK`/`APU21NO` |
+| `ppu_round21_test.gb` | DMG: Fenster-Zeilenzähler (WX/WY, Zeile 0 bleibt BG), STAT-IRQ auf Mode 0/1/2 und LYC mit Sperrlogik, OAM-DMA aus VRAM während Zeile 100 (Sprite 0), LCD-Aus/An-Verhalten, festes Fenster-/Sprite-Bild; Marker 0xC010=0x5A, `PPU21OK`/`PPU21NO` |
+| `cgb_round21_test.gb` | CGB (Flag 0x80): BCPS/BCPD- und OCPS/OCPD-Auto-Inkrement inkl. Wrap 63→0 und Lesen ohne Inkrement, VRAM-Bank-1-Attribute und -Tile-Daten (BG-Palette 1, grün/rot), HBlank-HDMA über 40 Blöcke mit STOP-Taktwechsel auf doppeltes Tempo; Marker 0xC010=0x5A, `CGB21OK`/`CGB21NO` |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM; `boot_state_test.gb` wird im Test mit
@@ -1777,6 +1837,23 @@ Frame 75 (45,6 ms), `ppu_stat_test.gb` Frame 237 (35,7 ms), Frame 235
 (24,7 ms). Die typische Frame-Zeit liegt mit P95 = 2,98 ms deutlich unter
 16 ms; die Ausreißer sind einzelne teure Frames (Kamera-Capture bzw.
 STAT-/LyC-Wechsel), keine dauerhafte Last.
+
+### Durchsatzlauf Runde 21 (headless, WASM)
+
+Gemessen mit `tools/bench.mjs` über alle 67 eigenen ROMs (CPU/PPU/APU/
+Cartridge, ohne Host-Rendering, Audio pro Frame verworfen), neue WASM,
+Einzellauf in der VM (Zeit schwankt zwischen Läufen):
+
+| Lauf | Ergebnis |
+| --- | --- |
+| 67 ROMs × 300 Frames (20.100 Frames) | 53.910,5 ms, 372,8 FPS |
+| 95-Prozent-Frame-Zeit (alle Frames) | 5,6 ms |
+| Langsamster ROM | `double_speed_test.gb` 169,8 FPS |
+| Schnellster ROM | `sgb_round16_test.gb` 757,3 FPS |
+
+Der langsamste Einzelframe war `dma_bus_test.gb` Frame 189 mit 51,6 ms.
+Die typische Frame-Zeit liegt mit P95 = 5,6 ms unter 16 ms; die Ausreißer
+sind einzelne teure Frames, keine dauerhafte Last.
 
 ## Reifegrad-Check (kommerzielle Titel, nur Klassifizierung)
 
