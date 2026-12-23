@@ -303,14 +303,17 @@
       <header class="modal-head">
         <div>
           <h2 id="rom-picker-title" data-i18n="romPicker.title">Test-ROM wählen</h2>
-          <p class="modal-sub" id="rom-picker-sub">Alle 173 ROMs aus tests/roms/, nach System gruppiert.</p>
+          <p class="modal-sub" id="rom-picker-sub">Alle 177 ROMs aus tests/roms/, nach System gruppiert.</p>
         </div>
         <button type="button" class="btn btn-icon" id="rom-picker-close" aria-label="Schließen" title="Schließen" data-i18n-aria-label="romPicker.close" data-i18n-title="romPicker.close"><span class="icon" data-icon="close"></span></button>
       </header>
-      <div class="rom-picker-search-row">
-        <label class="sr-only" for="rom-picker-search" data-i18n="romPicker.searchLabel">Test-ROMs durchsuchen</label>
-        <input type="search" id="rom-picker-search" class="rom-picker-search" autocomplete="off" spellcheck="false" placeholder="Suchen: Name, Mapper, System …" data-i18n-placeholder="romPicker.searchPlaceholder" aria-label="Test-ROMs durchsuchen" data-i18n-aria-label="romPicker.searchLabel">
-        <button type="button" class="btn btn-small" id="rom-picker-clear" data-i18n="romPicker.clearSearch" hidden>Suche löschen</button>
+      <div class="rom-picker-top">
+        <div class="rom-picker-chips rom-picker-accuracy" id="rom-picker-accuracy" role="group" aria-label="Nach Genauigkeit filtern" data-i18n-aria-label="romPicker.accuracyLabel"></div>
+        <div class="rom-picker-search-row">
+          <label class="sr-only" for="rom-picker-search" data-i18n="romPicker.searchLabel">Test-ROMs durchsuchen</label>
+          <input type="search" id="rom-picker-search" class="rom-picker-search" autocomplete="off" spellcheck="false" placeholder="Suchen: Name, Mapper, System …" data-i18n-placeholder="romPicker.searchPlaceholder" aria-label="Test-ROMs durchsuchen" data-i18n-aria-label="romPicker.searchLabel">
+          <button type="button" class="btn btn-small" id="rom-picker-clear" data-i18n="romPicker.clearSearch" hidden>Suche löschen</button>
+        </div>
       </div>
       <div class="rom-picker-chips" id="rom-picker-chips" role="group" aria-label="Nach System filtern" data-i18n-aria-label="romPicker.filterLabel"></div>
       <p class="rom-picker-status" id="rom-picker-status" role="status" aria-live="polite"></p>

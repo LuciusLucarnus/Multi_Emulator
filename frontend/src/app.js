@@ -25,10 +25,13 @@ import { inspectRom, formatRomInfo } from './rom-info.js';
 import { ROM_CATALOG } from './rom-catalog.js';
 import {
   ROM_FILTERS,
+  ROM_ACCURACY,
   FILTER_LABEL_KEYS,
+  ACCURACY_LABEL_KEYS,
   GROUP_LABEL_KEYS,
   filterRomCatalog,
   groupCounts,
+  romAccuracy,
 } from './rom-picker.js';
 import { mapperStatus, mapperText, pickMappers } from './nes-mappers.js';
 import { sanitizeRewindSeconds, rewindSummary } from './rewind.js';
@@ -289,6 +292,7 @@ class App {
       romPickerSearch: $('rom-picker-search'),
       romPickerClear: $('rom-picker-clear'),
       romPickerChips: $('rom-picker-chips'),
+      romPickerAccuracy: $('rom-picker-accuracy'),
       romPickerStatus: $('rom-picker-status'),
       romPickerList: $('rom-picker-list'),
       romPickerEmpty: $('rom-picker-empty'),
@@ -632,7 +636,7 @@ class App {
 
   _initRomPicker() {
     const e = this.els;
-    this._romPickerState = { query: '', filter: 'all' };
+    this._romPickerState = { query: '', filter: 'all', accuracy: 'all' };
     this._mapperState = { query: '', approximateOnly: false };
     if (e.romPickerBtn && e.romPickerDialog) {
       e.romPickerBtn.setAttribute('aria-expanded', 'false');
@@ -677,7 +681,20 @@ class App {
         e.romPickerChips.querySelector(`[data-filter="${this._romPickerState.filter}"]`)?.focus();
       });
       e.romPickerChips?.addEventListener('keydown', (event) => this._handleChipKeys(event));
+      e.romPickerAccuracy?.addEventListener('click', (event) => {
+        const chip = event.target.closest('[data-accuracy]');
+        if (!chip) return;
+        this._romPickerState.accuracy = chip.dataset.accuracy;
+        this._renderRomPicker();
+        e.romPickerAccuracy.querySelector(`[data-accuracy="${this._romPickerState.accuracy}"]`)?.focus();
+      });
+      e.romPickerAccuracy?.addEventListener('keydown', (event) => this._handleChipKeys(event));
       e.romPickerList?.addEventListener('click', (event) => {
+        const fav = event.target.closest('.rom-fav');
+        if (fav) {
+          this._toggleFavorite(fav.dataset.fav);
+          return;
+        }
         const option = event.target.closest('.rom-option');
         if (!option) return;
         const file = option.dataset.rom;
@@ -707,6 +724,7 @@ class App {
       e.romPickerReset?.addEventListener('click', () => {
         this._romPickerState.query = '';
         this._romPickerState.filter = 'all';
+        this._romPickerState.accuracy = 'all';
         this._renderRomPicker();
         e.romPickerSearch?.focus();
       });
@@ -830,13 +848,26 @@ class App {
     if (dialog && dialog.open) dialog.close();
   }
 
+  _toggleFavorite(path) {
+    const e = this.els;
+    if (!e || !path) return;
+    const current = Array.isArray(this.settings.favorites) ? this.settings.favorites : [];
+    const next = current.includes(path) ? current.filter((item) => item !== path) : [...current, path];
+    this._setSetting({ favorites: next });
+    this._renderRomPicker();
+    const stars = e.romPickerList ? [...e.romPickerList.querySelectorAll('.rom-fav')] : [];
+    const same = stars.find((btn) => btn.dataset.fav === path);
+    if (same) same.focus();
+    else e.romPickerSearch?.focus();
+  }
+
   _openRomPicker() {
     const e = this.els;
     const dlg = e && e.romPickerDialog;
     if (!dlg || dlg.open) return;
     this.input?.cancelCapture?.();
     if (e.statesPopover && !e.statesPopover.hidden) this._toggleShelf(false);
-    this._romPickerState = { query: '', filter: 'all' };
+    this._romPickerState = { query: '', filter: 'all', accuracy: 'all' };
     this._renderRomPicker();
     dlg.showModal();
     if (e.romPickerBtn) e.romPickerBtn.setAttribute('aria-expanded', 'true');
@@ -879,16 +910,38 @@ class App {
     const state = this._romPickerState;
     if (!e || !e.romPickerList || !state) return;
     const lang = this._lang();
+    const favorites = Array.isArray(this.settings?.favorites) ? this.settings.favorites : [];
     const counts = groupCounts(ROM_CATALOG);
-    const result = filterRomCatalog(ROM_CATALOG, { query: state.query, filter: state.filter });
+    const result = filterRomCatalog(ROM_CATALOG, {
+      query: state.query,
+      filter: state.filter,
+      accuracy: state.accuracy,
+      favorites,
+    });
     if (e.romPickerSearch && e.romPickerSearch.value !== state.query) e.romPickerSearch.value = state.query;
     if (e.romPickerSub) e.romPickerSub.textContent = t(lang, 'romPicker.subtitle', { count: result.total });
     if (e.romPickerMapperBtn) e.romPickerMapperBtn.textContent = t(lang, 'romPicker.mapperButton', { count: pickMappers().total });
     if (e.romPickerClear) e.romPickerClear.hidden = !state.query;
+    if (e.romPickerAccuracy) {
+      e.romPickerAccuracy.textContent = '';
+      for (const accuracyId of ROM_ACCURACY) {
+        const count = result.accuracyCounts[accuracyId] ?? result.total;
+        const label = t(lang, ACCURACY_LABEL_KEYS[accuracyId]);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rom-picker-chip';
+        btn.dataset.accuracy = accuracyId;
+        btn.setAttribute('aria-pressed', String(state.accuracy === accuracyId));
+        btn.textContent = `${label} (${count})`;
+        btn.setAttribute('aria-label', t(lang, 'romPicker.filterAria', { label, count }));
+        btn.title = btn.getAttribute('aria-label');
+        e.romPickerAccuracy.appendChild(btn);
+      }
+    }
     if (e.romPickerChips) {
       e.romPickerChips.textContent = '';
       for (const filterId of ROM_FILTERS) {
-        const count = counts[filterId] ?? counts.all;
+        const count = filterId === 'favorites' ? result.favoriteCount : counts[filterId] ?? counts.all;
         const label = t(lang, FILTER_LABEL_KEYS[filterId]);
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -902,9 +955,12 @@ class App {
       }
     }
     if (e.romPickerStatus) {
+      const noneLabel = state.query
+        || (state.accuracy !== 'all' ? t(lang, ACCURACY_LABEL_KEYS[state.accuracy]) : '')
+        || t(lang, FILTER_LABEL_KEYS[state.filter]);
       e.romPickerStatus.textContent = result.matches
         ? t(lang, 'romPicker.status', { matches: result.matches, total: result.total })
-        : t(lang, 'romPicker.statusNone', { query: state.query || t(lang, FILTER_LABEL_KEYS[state.filter]) });
+        : t(lang, 'romPicker.statusNone', { query: noneLabel });
     }
     e.romPickerList.textContent = '';
     const grouped = document.createDocumentFragment();
@@ -924,6 +980,10 @@ class App {
       const items = document.createElement('div');
       items.className = 'rom-group-items';
       for (const entry of group.entries) {
+        const displayName = lang === 'en' ? entry.en : entry.de;
+        const row = document.createElement('div');
+        row.className = 'rom-option-row';
+        row.dataset.accuracy = romAccuracy(entry);
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'rom-option';
@@ -931,12 +991,23 @@ class App {
         btn.title = entry.path;
         const name = document.createElement('span');
         name.className = 'rom-option-name';
-        name.textContent = lang === 'en' ? entry.en : entry.de;
+        name.textContent = displayName;
         const file = document.createElement('span');
         file.className = 'rom-option-file';
         file.textContent = entry.file;
         btn.append(name, file);
-        items.appendChild(btn);
+        const favorite = favorites.includes(entry.path);
+        const fav = document.createElement('button');
+        fav.type = 'button';
+        fav.className = 'rom-fav';
+        fav.dataset.fav = entry.path;
+        fav.setAttribute('aria-pressed', String(favorite));
+        const favLabel = t(lang, favorite ? 'romPicker.favoriteRemove' : 'romPicker.favoriteAdd', { name: displayName });
+        fav.setAttribute('aria-label', favLabel);
+        fav.title = favLabel;
+        fav.textContent = favorite ? '★' : '☆';
+        row.append(btn, fav);
+        items.appendChild(row);
       }
       section.append(head, items);
       grouped.appendChild(section);

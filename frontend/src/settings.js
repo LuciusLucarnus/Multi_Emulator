@@ -57,7 +57,22 @@ export function defaultSettings() {
     language: 'de', // UI language: 'de' (default) or 'en'
     rumbleEnabled: true, // Game Boy rumble -> controller / phone vibration
     lastRom: null, // last loaded user/test ROM for the start hint (no auto-start)
+    favorites: [], // favourite test ROM paths from the picker (localStorage only)
   };
+}
+
+/** Validate stored favourite ROM paths (strings, trimmed, unique, capped). */
+export function sanitizeFavorites(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const value of raw) {
+    if (typeof value !== 'string') continue;
+    const path = value.trim().slice(0, 200);
+    if (!path || out.includes(path)) continue;
+    out.push(path);
+    if (out.length >= 500) break;
+  }
+  return out;
 }
 
 /** Validate the stored "last played ROM" hint entry (null when invalid). */
@@ -117,6 +132,7 @@ export function sanitizeSettings(raw) {
   if (raw.language === 'de' || raw.language === 'en') out.language = raw.language;
   if (typeof raw.rumbleEnabled === 'boolean') out.rumbleEnabled = raw.rumbleEnabled;
   out.lastRom = sanitizeLastRom(raw.lastRom);
+  out.favorites = sanitizeFavorites(raw.favorites);
   return out;
 }
 
@@ -148,6 +164,7 @@ export class SettingsStore {
         sms: { ...this.current.padMaps.sms },
       },
       lastRom: this.current.lastRom ? { ...this.current.lastRom } : null,
+      favorites: [...this.current.favorites],
     };
   }
 

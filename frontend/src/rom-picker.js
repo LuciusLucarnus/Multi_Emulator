@@ -1,9 +1,12 @@
-// Pure search/group logic for the test ROM quick picker dialog. The catalog
-// lives in rom-catalog.js; this module has no DOM access so node:test covers
-// filtering, counts and the empty-result case.
+// Pure search/group/accuracy/favourite logic for the test ROM quick picker
+// dialog. The catalog lives in rom-catalog.js; this module has no DOM access
+// so node:test covers filtering, counts and the empty-result case.
+
+import { NES_MAPPER_BY_ID, mapperStatus } from './nes-mappers.js';
 
 export const ROM_GROUPS = Object.freeze(['nes', 'gb', 'sms']);
-export const ROM_FILTERS = Object.freeze(['all', ...ROM_GROUPS]);
+export const ROM_FILTERS = Object.freeze(['all', 'favorites', ...ROM_GROUPS]);
+export const ROM_ACCURACY = Object.freeze(['all', 'exact', 'partial', 'approximate']);
 
 export const GROUP_LABEL_KEYS = Object.freeze({
   nes: 'romPicker.groupNes',
@@ -13,9 +16,17 @@ export const GROUP_LABEL_KEYS = Object.freeze({
 
 export const FILTER_LABEL_KEYS = Object.freeze({
   all: 'romPicker.filterAll',
+  favorites: 'romPicker.filterFavorites',
   nes: 'romPicker.filterNes',
   gb: 'romPicker.filterGb',
   sms: 'romPicker.filterSms',
+});
+
+export const ACCURACY_LABEL_KEYS = Object.freeze({
+  all: 'romPicker.accuracyAll',
+  exact: 'romPicker.accuracyExact',
+  partial: 'romPicker.accuracyPartial',
+  approximate: 'romPicker.accuracyApprox',
 });
 
 // Extra search words per group, so "gameboy", "gg", "sega" or "mapper" work.
@@ -56,6 +67,16 @@ export function matchesRom(entry, tokens) {
   return tokens.every((token) => hay.includes(token));
 }
 
+/** Exact / partial / approximate accuracy of one catalog entry. */
+export function romAccuracy(entry) {
+  if (entry && entry.group === 'nes' && Number.isInteger(entry.mapper)) {
+    const status = mapperStatus(NES_MAPPER_BY_ID[entry.mapper]);
+    if (status === 'approximate') return 'approximate';
+    if (status === 'partial') return 'partial';
+  }
+  return 'exact';
+}
+
 /** Total number of ROMs per system plus the overall count. */
 export function groupCounts(catalog) {
   const counts = { all: catalog.length, nes: 0, gb: 0, sms: 0 };
@@ -65,20 +86,42 @@ export function groupCounts(catalog) {
   return counts;
 }
 
+/** Total number of ROMs per accuracy bucket plus the overall count. */
+export function accuracyCounts(catalog) {
+  const counts = { all: catalog.length, exact: 0, partial: 0, approximate: 0 };
+  for (const entry of catalog) counts[romAccuracy(entry)] += 1;
+  return counts;
+}
+
 /**
- * Filter the catalog by query and system chip. Returns grouped matches and the
- * visible hit count; groups with no matches are kept only when that group is
- * the active filter (the UI then shows its empty state).
+ * Filter the catalog by query, system/favourite chip, accuracy chip and the
+ * favourite paths. Returns grouped matches and all chip counts; groups with no
+ * matches are kept only when that group is the active system filter (the UI
+ * then shows its empty state).
  */
-export function filterRomCatalog(catalog, { query = '', filter = 'all' } = {}) {
+export function filterRomCatalog(catalog, {
+  query = '',
+  filter = 'all',
+  accuracy = 'all',
+  favorites = [],
+} = {}) {
   const tokens = searchTokens(query);
   const activeFilter = ROM_FILTERS.includes(filter) ? filter : 'all';
+  const activeAccuracy = ROM_ACCURACY.includes(accuracy) ? accuracy : 'all';
+  const favoriteSet = favorites instanceof Set ? favorites : new Set(Array.isArray(favorites) ? favorites : []);
   const counts = groupCounts(catalog);
+  const accCounts = accuracyCounts(catalog);
+  const favoriteCount = catalog.filter((entry) => favoriteSet.has(entry.path)).length;
   const groups = [];
   let matches = 0;
   for (const id of ROM_GROUPS) {
-    if (activeFilter !== 'all' && activeFilter !== id) continue;
-    const entries = catalog.filter((entry) => entry.group === id && matchesRom(entry, tokens));
+    if (activeFilter !== 'all' && activeFilter !== 'favorites' && activeFilter !== id) continue;
+    const entries = catalog.filter((entry) => {
+      if (entry.group !== id) return false;
+      if (activeFilter === 'favorites' && !favoriteSet.has(entry.path)) return false;
+      if (activeAccuracy !== 'all' && romAccuracy(entry) !== activeAccuracy) return false;
+      return matchesRom(entry, tokens);
+    });
     matches += entries.length;
     groups.push({ id, total: counts[id], entries });
   }
@@ -86,9 +129,12 @@ export function filterRomCatalog(catalog, { query = '', filter = 'all' } = {}) {
     query: String(query ?? '').trim(),
     tokens,
     filter: activeFilter,
+    accuracy: activeAccuracy,
     total: catalog.length,
     matches,
     counts,
+    accuracyCounts: accCounts,
+    favoriteCount,
     groups,
   };
 }

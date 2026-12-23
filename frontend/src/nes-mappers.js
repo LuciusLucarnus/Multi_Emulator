@@ -1,5 +1,5 @@
 // Complete NES mapper table for the searchable mapper dialog and the ROM
-// info line. One row per ID (73 IDs, README round 29) with board, notes and
+// info line. One row per ID (73 IDs, README round 30) with board, notes and
 // honest limits. `approximate` marks mappers that are only roughly modelled
 // or intentional fallbacks; `limits` lists partial gaps. Pure data + helpers,
 // no DOM, so node:test covers it and node can verify it against the core.

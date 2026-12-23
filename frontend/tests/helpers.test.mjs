@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 import { bytesToBase64, base64ToBytes, fnv1a32, hashHex } from '../src/bytes.js';
 import { SYSTEMS, PHASES, SYSTEMS_BY_ID, DEFAULT_SYSTEM_ID, findSystem, allRomExtensions, detectSystemByFilename, resolveRomSystem } from '../src/systems.js';
-import { defaultSettings, sanitizeSettings, sanitizeLastRom, SettingsStore } from '../src/settings.js';
+import { defaultSettings, sanitizeSettings, sanitizeLastRom, sanitizeFavorites, SettingsStore } from '../src/settings.js';
 import { DEFAULT_KEYMAP, DEFAULT_GAMEPAD_MAP } from '../src/input.js';
 import { AudioEngine } from '../src/audio.js';
 import { createMemoryStorage, getBrowserStorage } from '../src/storage.js';
@@ -302,6 +302,25 @@ test('round 23: last ROM entry is validated and survives a store round trip', ()
   snapshot.lastRom.name = 'changed.nes';
   assert.equal(store.get().lastRom.name, 'polycore-mapper115.nes');
   assert.equal(store.reset().lastRom, null);
+});
+
+test('round 24: favourites are sanitized and survive a store round trip', () => {
+  assert.deepEqual(sanitizeFavorites(null), []);
+  assert.deepEqual(sanitizeFavorites('x'), []);
+  assert.deepEqual(
+    sanitizeFavorites([' a.nes ', 'a.nes', '', 7, 'b.nes', 'x'.repeat(300)]),
+    ['a.nes', 'b.nes', 'x'.repeat(200)],
+  );
+  assert.deepEqual(defaultSettings().favorites, []);
+  assert.deepEqual(sanitizeSettings({ favorites: ['a.nes', 'a.nes', 3] }).favorites, ['a.nes']);
+  const storage = createMemoryStorage();
+  const store = new SettingsStore(storage);
+  store.update({ favorites: ['polycore-vrc7b.nes', 'gb/dmg_basic.gb'] });
+  assert.deepEqual(new SettingsStore(storage).get().favorites, ['polycore-vrc7b.nes', 'gb/dmg_basic.gb']);
+  const snapshot = store.get();
+  snapshot.favorites.push('changed.nes');
+  assert.deepEqual(store.get().favorites, ['polycore-vrc7b.nes', 'gb/dmg_basic.gb']);
+  assert.deepEqual(store.reset().favorites, []);
 });
 
 test('SettingsStore persists updates, survives corrupt data and blocked storage', () => {

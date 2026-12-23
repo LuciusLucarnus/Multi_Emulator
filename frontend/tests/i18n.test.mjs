@@ -133,8 +133,38 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 173 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 177 ROMs'), 'picker fallback count is current');
   assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
+});
+
+test('round 24 UI: accuracy chips, favourites markup and DE/EN texts are present', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="rom-picker-accuracy"'), 'accuracy chip group present');
+  assert.ok(html.includes('data-i18n-aria-label="romPicker.accuracyLabel"'));
+  for (const key of [
+    'romPicker.accuracyLabel',
+    'romPicker.accuracyAll',
+    'romPicker.accuracyExact',
+    'romPicker.accuracyPartial',
+    'romPicker.accuracyApprox',
+    'romPicker.filterFavorites',
+    'romPicker.favoriteAdd',
+    'romPicker.favoriteRemove',
+  ]) {
+    assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
+  }
+  assert.equal(t('de', 'romPicker.accuracyAll'), 'Alle');
+  assert.equal(t('de', 'romPicker.accuracyExact'), 'Exakt');
+  assert.equal(t('de', 'romPicker.accuracyPartial'), 'Teilweise');
+  assert.equal(t('de', 'romPicker.accuracyApprox'), 'Grob');
+  assert.equal(t('en', 'romPicker.accuracyAll'), 'All');
+  assert.equal(t('en', 'romPicker.accuracyExact'), 'Exact');
+  assert.equal(t('en', 'romPicker.accuracyPartial'), 'Partial');
+  assert.equal(t('en', 'romPicker.accuracyApprox'), 'Approximate');
+  assert.equal(t('de', 'romPicker.filterFavorites'), 'Favoriten');
+  assert.equal(t('en', 'romPicker.filterFavorites'), 'Favourites');
+  assert.match(t('de', 'romPicker.favoriteAdd', { name: 'Test' }), /Test/);
+  assert.match(t('en', 'romPicker.favoriteRemove', { name: 'Test' }), /Test/);
 });
 
 test('formatNumber uses a decimal comma for German and a point for English', () => {
