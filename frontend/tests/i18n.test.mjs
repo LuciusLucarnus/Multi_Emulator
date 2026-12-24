@@ -220,8 +220,17 @@ test('round 27/28/30 UI: MMC5 topic, mapper block labels v1-v4, facts, limits an
     'shelf.mapperBlock',
     'shelf.mapperBlockOld',
     'shelf.mapperUnsupported',
+    'shelf.cpuBlock',
+    'shelf.cpuBlockOld',
+    'shelf.cpuUnsupported',
+    'shelf.apuBlock',
+    'shelf.apuBlockOld',
+    'save.loadedCpuDefaults',
+    'save.rejected.cpuVersionBoth',
+    'save.rejected.cpuVersionOnly',
     'romInfo.mmc5Facts',
     'romInfo.mmc5Limits',
+    'romInfo.nesNotes',
     'shelf.mapperMmc5Stats',
     'shelf.mapperMmc5StatsV3',
     'shelf.mmc5Conflict',
@@ -242,6 +251,16 @@ test('round 27/28/30 UI: MMC5 topic, mapper block labels v1-v4, facts, limits an
   assert.equal(t('en', 'shelf.mapperBlockOld', { name: 'MMC5', version: 2 }), 'Mapper MMC5 v2 (old)');
   assert.match(t('de', 'shelf.mapperUnsupported', { name: 'MMC5', version: 4, latest: 3 }), /abgelehnt: MMC5 v4 wird nicht unterstützt/);
   assert.match(t('en', 'shelf.mapperUnsupported', { name: 'MMC5', version: 4, latest: 3 }), /rejected: MMC5 v4 is not supported/);
+  assert.equal(t('de', 'shelf.cpuBlock', { n: 2 }), 'CPU v2');
+  assert.equal(t('en', 'shelf.cpuBlock', { n: 2 }), 'CPU v2');
+  assert.equal(t('de', 'shelf.cpuBlockOld', { n: 1 }), 'CPU v1 (alt · mit Default geladen)');
+  assert.equal(t('en', 'shelf.cpuBlockOld', { n: 1 }), 'CPU v1 (old · loaded with defaults)');
+  assert.match(t('de', 'shelf.cpuUnsupported', { version: 3, latest: 2 }), /abgelehnt: CPU v3 wird nicht unterstützt \(unterstützt v1–v2\)/);
+  assert.match(t('en', 'shelf.cpuUnsupported', { version: 3, latest: 2 }), /rejected: CPU v3 is not supported \(supports v1–v2\)/);
+  assert.equal(t('de', 'shelf.apuBlockOld', { n: 1 }), 'APU v1 (alt · mit Default geladen)');
+  assert.equal(t('en', 'shelf.apuBlockOld', { n: 1 }), 'APU v1 (old · loaded with defaults)');
+  assert.match(t('de', 'save.loadedCpuDefaults', { slot: 1, n: 1, system: 'NES' }), /alter CPU-Block \(v1\) mit Default geladen: cycleBase 0/);
+  assert.match(t('en', 'save.loadedCpuDefaults', { slot: 1, n: 1, system: 'NES' }), /old CPU block \(v1\) loaded with defaults: cycleBase 0/);
   const v3Stats = t('de', 'shelf.mapperMmc5StatsV3', {
     version: 3, cpu: 5, ppu: 3, pending: '0', conflict: 'keiner', dots: 5678,
     portControl: '$C0', portData: '$00', pinCl3: 1, pinSl3: 0, cl3: 2, sl3: 1,
@@ -258,17 +277,21 @@ test('round 27/28/30 UI: MMC5 topic, mapper block labels v1-v4, facts, limits an
     cpu: 5, ppu: 3, pending: '1', conflict: 'keiner', dots: 5678,
   }), 'MMC5 v2: ExRAM Siege CPU 5 / PPU 3 · Pending-Writes 1 · Letzter Konflikt keiner · PPU-Dots 5678');
   assert.match(t('en', 'shelf.mapperMmc5Stats', { cpu: 5, ppu: 3, pending: '0', conflict: 'none', dots: 5678 }), /MMC5 v2: ExRAM wins CPU 5 \/ PPU 3 · pending writes 0 · last conflict none · PPU dots 5678/);
-  assert.match(t('de', 'romInfo.mmc5Facts'), /Audio-Polarität.*Pulse invertiert.*PCM 2× linear/);
+  assert.match(t('de', 'romInfo.mmc5Facts'), /Audio digital \(beide Pulse invertiert mit gemeinsamer APU-Puls-LUT, PCM negativ linear, 255 = −2× DMC-Vollausschlag\)/);
   assert.match(t('de', 'romInfo.mmc5Facts'), /Split x = 8·T − \(SCX & 7\)/);
   assert.match(t('de', 'romInfo.mmc5Facts'), /ExRAM-Regel.*Modus 0\/1 CPU gewinnt, Modus 2\/3 PPU gewinnt/);
-  assert.match(t('de', 'romInfo.mmc5Limits'), /analoges Audio-Netz.*ExRAM-Sub-Dot\/Same-Dot nur Modell.*externe MMC5A-Board-Verdrahtung.*PRG-RAM als 64-KiB-Superset/);
-  assert.match(t('en', 'romInfo.mmc5Facts'), /audio polarity \(pulses inverted, PCM 2× linear\)/);
+  assert.match(t('de', 'romInfo.mmc5Limits'), /analoges Audio-Netz an Pin 2 nicht modelliert.*ExRAM-Sub-Dot\/Same-Dot nur deterministisches Modell.*MMC5A-!\(M2\) nur Strobe-Event.*PRG-RAM als 64-KiB-Superset/);
+  assert.match(t('en', 'romInfo.mmc5Facts'), /digital audio \(both pulses inverted on the shared APU pulse LUT, PCM negative linear, 255 = −2× DMC full scale\)/);
   assert.match(t('en', 'romInfo.mmc5Facts'), /split x = 8·T − \(SCX & 7\)/);
   assert.match(t('en', 'romInfo.mmc5Facts'), /ExRAM rule \(mode 0\/1 CPU wins, mode 2\/3 PPU wins\)/);
-  assert.match(t('en', 'romInfo.mmc5Limits'), /analog audio network.*ExRAM sub-dot\/same-dot model only.*external MMC5A board wiring.*PRG RAM as 64 KiB superset/);
+  assert.match(t('en', 'romInfo.mmc5Limits'), /analog audio network at pin 2 not modelled.*ExRAM sub-dot\/same-dot model only.*MMC5A !\(M2\) is a strobe event.*PRG RAM as 64 KiB superset/);
+  assert.match(t('de', 'romInfo.nesNotes'), /ANE-Magic \$EE.*DMC-Schatten max\. 64 Events.*CPU-Reset synchron mit 7 Zyklen/);
+  assert.match(t('en', 'romInfo.nesNotes'), /ANE magic \$EE.*DMC shadow max\. 64 events.*synchronous CPU reset with 7 cycles/);
   assert.doesNotMatch(t('de', 'romInfo.mmc5Facts'), /⚠/);
   assert.doesNotMatch(t('de', 'romInfo.mmc5Limits'), /⚠/);
   assert.doesNotMatch(t('en', 'romInfo.mmc5Limits'), /⚠/);
+  assert.doesNotMatch(t('de', 'romInfo.nesNotes'), /⚠/);
+  assert.doesNotMatch(t('en', 'romInfo.nesNotes'), /⚠/);
 });
 
 test('round 29 UI: SMS/GG facts, limits, SMS35 block details and fallback 216 exist in DE and EN', () => {

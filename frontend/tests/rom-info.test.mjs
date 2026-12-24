@@ -46,6 +46,7 @@ test('ROM info: iNES NROM header reports mapper, support flag and sizes', () => 
   assert.doesNotMatch(text, /not supported/);
   assert.match(text, /PRG 16 KiB/);
   assert.match(text, /CHR 8 KiB/);
+  assert.match(text, /ℹ Note \(model notes, not errors\): ANE magic \$EE/);
   assert.equal(formatNesRomSize(131072), '128 KiB');
   assert.equal(formatNesRomSize(512), '512 B');
 });
@@ -68,14 +69,16 @@ test('round 28: MMC5 ROM info shows documented parts and the four limits as hint
     const en = formatNesRomInfo(info, 'en');
     assert.match(de, /Mapper #5 · MMC5/, `${file} DE mapper`);
     assert.match(en, /supported/, `${file} EN supported`);
-    assert.match(de, /MMC5 belegt: Audio-Polarität \(Pulse invertiert, PCM 2× linear\)/, `${file} DE facts`);
+    assert.match(de, /MMC5 belegt: Audio digital \(beide Pulse invertiert mit gemeinsamer APU-Puls-LUT, PCM negativ linear, 255 = −2× DMC-Vollausschlag\)/, `${file} DE facts`);
     assert.match(de, /Split x = 8·T − \(SCX & 7\)/, `${file} DE split formula`);
     assert.match(de, /ExRAM-Regel \(Modus 0\/1 CPU gewinnt, Modus 2\/3 PPU gewinnt\)/, `${file} DE ExRAM rule`);
-    assert.match(en, /MMC5 documented: audio polarity \(pulses inverted, PCM 2× linear\)/, `${file} EN facts`);
+    assert.match(en, /MMC5 documented: digital audio \(both pulses inverted on the shared APU pulse LUT, PCM negative linear, 255 = −2× DMC full scale\)/, `${file} EN facts`);
     assert.match(en, /split x = 8·T − \(SCX & 7\)/, `${file} EN split formula`);
     assert.match(en, /ExRAM rule \(mode 0\/1 CPU wins, mode 2\/3 PPU wins\)/, `${file} EN ExRAM rule`);
-    assert.match(de, /Hinweis: vier Modellgrenzen – analoges Audio-Netz, ExRAM-Sub-Dot\/Same-Dot nur Modell, externe MMC5A-Board-Verdrahtung und Strobe-Wellenform nicht modelliert, PRG-RAM als 64-KiB-Superset/, `${file} DE limits`);
-    assert.match(en, /Note: four model limits – analog audio network, ExRAM sub-dot\/same-dot model only, external MMC5A board wiring and strobe waveform not modelled, PRG RAM as 64 KiB superset/, `${file} EN limits`);
+    assert.match(de, /Hinweis \(Modellgrenzen, kein Fehler\): analoges Audio-Netz an Pin 2 nicht modelliert; ExRAM-Sub-Dot\/Same-Dot nur deterministisches Modell; MMC5A-!\(M2\) nur Strobe-Event \(Cycle\/Dot\), keine Wellenform, externe Board-Verdrahtung unbekannt; MMC5A-Reset-Erkennung nur über detectReset\(\)\/Reset; PRG-RAM als 64-KiB-Superset/, `${file} DE limits`);
+    assert.match(en, /Note \(model limits, not errors\): analog audio network at pin 2 not modelled; ExRAM sub-dot\/same-dot model only; MMC5A !\(M2\) is a strobe event \(cycle\/dot\), not a waveform, external board wiring unknown; MMC5A reset detection only via detectReset\(\)\/reset; PRG RAM as 64 KiB superset/, `${file} EN limits`);
+    assert.match(de, /ℹ Hinweis \(Modellnotizen, kein Fehler\): ANE-Magic \$EE/, `${file} DE NES notes`);
+    assert.match(en, /ℹ Note \(model notes, not errors\): ANE magic \$EE/, `${file} EN NES notes`);
     assert.match(de, /ℹ/, `${file} info marker`);
     assert.doesNotMatch(de, /⚠|grob nachgebildet|nicht bestimmbar/, `${file} DE is not a warning`);
     assert.doesNotMatch(en, /⚠|approximate|not determinable/, `${file} EN is not a warning`);
@@ -83,6 +86,19 @@ test('round 28: MMC5 ROM info shows documented parts and the four limits as hint
   const mmc5a = inspectNesRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5a.nes', import.meta.url))));
   assert.equal(mmc5a.mapperName, 'MMC5A');
   assert.match(formatNesRomInfo(mmc5a, 'de'), /Mapper #5 · MMC5A · unterstützt/);
+});
+
+test('round 31: supported NES ROMs show core model notes as an info hint, not a warning', () => {
+  const nrom = inspectNesRom(makeInesRom({ prg: new Uint8Array(16384), chr: new Uint8Array(8192), mapper: 0 }));
+  const de = formatNesRomInfo(nrom, 'de');
+  const en = formatNesRomInfo(nrom, 'en');
+  assert.match(de, /ℹ Hinweis \(Modellnotizen, kein Fehler\): ANE-Magic \$EE, DMC-Schatten max\. 64 Events bei der \$4015-Projektion, CPU-Reset synchron mit 7 Zyklen \(cycleBase 7, kein asynchrones \/RESET-Pin-Timing\)/);
+  assert.match(en, /ℹ Note \(model notes, not errors\): ANE magic \$EE, DMC shadow max\. 64 events for the \$4015 projection, synchronous CPU reset with 7 cycles \(cycleBase 7, no asynchronous \/RESET pin timing\)/);
+  assert.doesNotMatch(de, /⚠/);
+  assert.doesNotMatch(en, /⚠/);
+  // Unsupported mappers do not run, so they get no core notes.
+  const unsupported = inspectNesRom(makeInesRom({ mapper: 8, prg: new Uint8Array(16384), chr: new Uint8Array(8192) }));
+  assert.doesNotMatch(formatNesRomInfo(unsupported, 'en'), /model notes/);
 });
 
 test('ROM info: CHR RAM, larger NES 2.0 sizes and known submmappers', () => {

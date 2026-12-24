@@ -384,7 +384,7 @@ test('round 29: the 16 round-35 SMS/GG ROMs carry labels, summaries and search t
   assert.equal(sms.groups[0].entries.filter((e) => e.file.startsWith('polycore-r35-')).length, 16);
 });
 
-test('round 30: the three round-36 NES ROMs carry labels, summaries, search terms and accuracy', () => {
+test('round 30/31: the three round-36 NES ROMs carry labels, summaries, search terms and accuracy', () => {
   const expected = [
     ['polycore-mmc5-exram-subdot.nes', 'mmc5', 5, 'partial', 'r36', 'subdot'],
     ['polycore-cpu-interrupts.nes', undefined, 0, 'exact', 'r36', 'irq poll'],
@@ -400,8 +400,8 @@ test('round 30: the three round-36 NES ROMs carry labels, summaries, search term
     assert.ok(entry.de && entry.en, `${file} DE/EN label`);
     assert.ok(entry.summary?.de && entry.summary?.en, `${file} DE/EN summary`);
     assert.notEqual(entry.summary.de, entry.summary.en);
-    assert.match(entry.de, /^Runde 36 · /);
-    assert.match(entry.en, /^Round 36 · /);
+    assert.match(entry.de, /^Runde 36\/37 · /);
+    assert.match(entry.en, /^Round 36\/37 · /);
     const hit = filterRomCatalog(ROM_CATALOG, { query: file.replace(/\.nes$/, '') });
     assert.ok(hit.groups[0].entries.some((e) => e.file === file), `${file} searchable by name`);
     assert.ok(filterRomCatalog(ROM_CATALOG, { query: keyword }).groups[0].entries.some((e) => e.file === file), `${file} searchable by ${keyword}`);
@@ -409,6 +409,12 @@ test('round 30: the three round-36 NES ROMs carry labels, summaries, search term
     assert.ok(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).groups[0].entries.some((e) => e.file === file), `${file} in NES group`);
   }
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'r36' }).matches, 3);
+  for (const file of ['polycore-mmc5-exram-subdot.nes', 'polycore-cpu-interrupts.nes', 'polycore-apu-4015.nes']) {
+    assert.ok(filterRomCatalog(ROM_CATALOG, { query: 'r37' }).groups[0].entries.some((e) => e.file === file), `${file} searchable by r37`);
+  }
+  assert.ok(filterRomCatalog(ROM_CATALOG, { query: 'cyclebase' }).groups[0].entries.some((e) => e.file === 'polycore-cpu-interrupts.nes'));
+  assert.ok(filterRomCatalog(ROM_CATALOG, { query: '29829' }).groups[0].entries.some((e) => e.file === 'polycore-apu-4015.nes'));
+  assert.ok(filterRomCatalog(ROM_CATALOG, { query: 'fetch dot' }).groups[0].entries.some((e) => e.file === 'polycore-mmc5-exram-subdot.nes'));
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).matches, 113);
   assert.equal(romAccuracy(catalogEntry('polycore-mmc5-exram-subdot.nes')), 'partial');
   assert.equal(romAccuracy(catalogEntry('polycore-cpu-interrupts.nes')), 'exact');
@@ -550,19 +556,21 @@ test('round 29: mapper table has all 73 README mapper IDs and flags the approxim
   assert.match(mapperText(NES_MAPPER_BY_ID[4].note, 'de'), /Reload-Lockout/);
   for (const id of [5, 19, 69, 85]) assert.equal(mapperStatus(NES_MAPPER_BY_ID[id]), 'partial');
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /Scanline detection snoops/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /four deliberate limits, not errors/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /audio polarity \(both pulses inverted, PCM negative linear with the 2× path\)/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /Notes \(deliberate model limits, not errors\)/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /digital audio \(both pulses inverted on the shared APU pulse LUT, PCM negative linear, 255 = -2× DMC full scale\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /split boundary x = 8·T − \(SCX & 7\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /ExRAM same-dot rule/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /MMC5A !\(M2\) is only a strobe event \(cycle\/dot\), not a waveform/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /external MMC5A board wiring is unknown/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /strobes as counters\/events, not a waveform/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /MMC5A reset detection only via detectReset\(\)\/reset/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /64 KiB superset/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /vier bewusste Grenzen, kein Fehler/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Audio-Polarität \(beide Pulse invertiert/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Notizen \(bewusste Modellgrenzen, kein Fehler\)/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Audio digital \(beide Pulse invertiert mit gemeinsamer APU-Puls-LUT, PCM negativ linear, 255 = −2× DMC-Vollausschlag\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Split-Grenze x = 8·T − \(SCX & 7\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /ExRAM-Regel im Gleichtakt/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /MMC5A-!\(M2\) nur Strobe-Event \(Cycle\/Dot\), keine Wellenform/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /externe MMC5A-Board-Verdrahtung unbekannt/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Strobes als Zähler\/Event statt Wellenform/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /MMC5A-Reset-Erkennung nur über detectReset\(\)\/Reset/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /64-KiB-Superset/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].note, 'en'), /MMC5A \(NES 2.0 submapper 1\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[19].limits, 'en'), /pin 22 input/);

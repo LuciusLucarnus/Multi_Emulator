@@ -185,11 +185,16 @@ export function describeSaveStateError(message, lang = 'de') {
   const raw = String(message ?? '').trim() || t(l, 'save.unknownError');
   let reason = '';
   const version = raw.match(/Unsupported .*?save[- ]?state version:?\s*(.*?)\s*(?:\(expected ([^)]+)\))?\s*$/i);
+  const cpuVersion = raw.match(/unsupported CPU state version\s*(\S+?)\s*(?:\(expected ([^)]+)\))?\s*$/i);
   const mapperVersion = raw.match(/unsupported (?:MMC5 )?mapper state version\s*(\S+?)\s*(?:\(expected ([^)]+)\))?\s*$/i);
   if (version) {
     reason = version[2]
       ? t(l, 'save.rejected.versionBoth', { found: version[1], expected: version[2] })
       : t(l, 'save.rejected.versionOnly', { found: version[1] });
+  } else if (cpuVersion) {
+    reason = cpuVersion[2]
+      ? t(l, 'save.rejected.cpuVersionBoth', { found: cpuVersion[1], expected: cpuVersion[2] })
+      : t(l, 'save.rejected.cpuVersionOnly', { found: cpuVersion[1] });
   } else if (mapperVersion) {
     reason = mapperVersion[2]
       ? t(l, 'save.rejected.mapperVersionBoth', { found: mapperVersion[1], expected: mapperVersion[2] })

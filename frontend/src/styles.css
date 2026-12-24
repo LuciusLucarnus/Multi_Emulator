@@ -3148,6 +3148,25 @@ body.is-play-view .perf-overlay {
   }
 }
 
+/* Short landscape screens above 640 px (e.g. 844x390): the floating shelf is
+   anchored at the states button and would run past the right edge, so pin it
+   between topbar and transport like on narrow screens. */
+@media (min-width: 641px) and (max-height: 480px) {
+  .transport:has(.shelf:not([hidden])) {
+    z-index: 40;
+  }
+
+  .shelf {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: 66px;
+    bottom: 99px;
+    width: auto;
+    max-height: none;
+  }
+}
+
 @media (max-width: 440px) {
   .controls-table th:nth-child(1),
   .controls-table td:nth-child(1) {

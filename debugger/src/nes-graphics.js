@@ -453,6 +453,36 @@ export function apuMixerSummary(mixer) {
   return { frames: history.length, window: Number(mixer.window) || 60, rows };
 }
 
+/**
+ * CPU cycle counters for 6502 snapshots (Round 31): the zero-based tick
+ * counter (cpu.cycles) and the absolute timeline (cycleBase + cycles, first
+ * opcode at absolute cycle 7). Missing fields stay null so the panel shows
+ * "not available" instead of an invented value.
+ */
+export function nesCycleCounters(snap) {
+  const s = snap && typeof snap === 'object' ? snap : {};
+  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  const ticks = num(s.ticks);
+  const absolute = num(s.absoluteCycles);
+  const base = num(s.cycleBase);
+  return [
+    {
+      id: 'ticks',
+      label: 'Ticks',
+      value: ticks,
+      title: 'CPU tick counter (cpu.cycles), zero-based since reset; the first opcode starts at tick 0',
+    },
+    {
+      id: 'absolute',
+      label: 'Absolute',
+      value: absolute,
+      title: base === null
+        ? 'Absolute CPU cycles (cpu.absoluteCycles = cycleBase + cycles); the snapshot does not provide cycleBase'
+        : `Absolute CPU cycles (cpu.absoluteCycles = cycleBase ${base} + cycles); includes the 7-cycle synchronous reset sequence`,
+    },
+  ];
+}
+
 /** Rows for the APU frame-IRQ reads and CPU IRQ-poll delay status (Round 36). */
 export function apuIrqRows(mixer) {
   const NA = 'not available';
@@ -494,7 +524,7 @@ export function apuIrqRows(mixer) {
     ? NA
     : `flag ${yesNo(frameIrq)} · inhibit ${yesNo(frameInhibit)} · ${frameMode5 === null ? `mode ${NA}` : frameMode5 ? '5-step' : '4-step'} · step ${frameStep ?? NA}`;
   return [
-    ['Frame status reads', readsValue, `Pending $4015 frame-IRQ status reads (frameStatusReads): each read takes effect at its cycle and clears the frame IRQ only when setAtRead is false.`],
+    ['Frame status reads', readsValue, `Pending $4015 frame-IRQ status reads (frameStatusReads): each read takes effect at its cycle and clears the frame IRQ only when setAtRead is false. All status bits resolve at the read cycle via length clocks, the read-only DMC shadow (max 64 events) and the frame-IRQ window; this is a projection, not a full register-write replay (model note, not an error).`],
     ['IRQ poll delay', pollValue, `CPU IRQ-poll delay (irqPollDelayed): CLI, SEI and PLP delay the next IRQ poll by one instruction · CPU IRQ line ${yesNo(irqLine)} · APU IRQ output ${frameIrq === null && dmcIrq === null ? NA : (frameIrq && frameInhibit !== true) || dmcIrq ? 'asserted' : 'clear'}`],
     ['Frame IRQ', frameValue, `APU frame sequencer from the live core: frameIrq flag, frameIrqInhibit, 4-step/5-step mode and step index · DMC IRQ ${yesNo(dmcIrq)}`],
   ];
@@ -720,6 +750,28 @@ export function mmc5SummaryRows(mmc5) {
   const timerValue = timerValueRaw === null && timerRunning === null && timerIrqFlag === null
     ? NA
     : `${hexOrNa(timerValueRaw, 4)} · ${timerRunning === null ? `state ${NA}` : timerRunning ? 'running' : 'stopped'} · IRQ ${yesNo(timerIrqFlag)}`;
+  // Round 31: last reset detection (only shown when a backend records it) and
+  // the live timer state after reset detection (value/state/IRQ/PCM trip).
+  const hasLastReset = Object.prototype.hasOwnProperty.call(mmc5a, 'lastReset');
+  let lastResetValue = NA;
+  if (hasLastReset) {
+    const raw = mmc5a.lastReset;
+    if (raw === null) lastResetValue = 'none yet';
+    else if (typeof raw === 'number' && Number.isFinite(raw)) lastResetValue = `cycle ${Math.trunc(raw)}`;
+    else if (typeof raw === 'string' && raw) lastResetValue = raw;
+    else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const cycle = num(raw.cycle);
+      const reason = typeof raw.reason === 'string' && raw.reason ? raw.reason : null;
+      const parts = [];
+      if (cycle !== null) parts.push(`cycle ${Math.trunc(cycle)}`);
+      if (reason) parts.push(reason);
+      if (parts.length) lastResetValue = parts.join(' · ');
+    }
+  }
+  const timerKnown = timerValueRaw !== null || timerRunning !== null || timerIrqFlag !== null;
+  const resetTimerValue = !timerKnown
+    ? NA
+    : `${hexOrNa(timerValueRaw, 4)} · ${timerRunning === null ? `state ${NA}` : timerRunning ? 'running' : 'stopped'} · IRQ ${yesNo(timerIrqFlag)} · PCM trip ${yesNo(pcmIrqTripped)}`;
   const mmc5aNote = isMmc5a === false ? ' · plain MMC5 ignores the MMC5A registers' : '';
   return [
     ['Mapper', `${variant}${bankText}`, `MMC5 mapper state from the live core · ExRAM ${exramSize !== null ? `${exramSize} bytes` : NA}. Rows show "${NA}" when the core does not provide a value; no defaults are filled in.`],
@@ -735,13 +787,15 @@ export function mmc5SummaryRows(mmc5) {
     ['Split', splitValue, `split ${splitEnabled === null ? NA : splitEnabled ? 'enabled' : 'disabled'} · threshold ${num(split.threshold) ?? NA} tile column · scroll ${num(split.scroll) ?? NA} · bank ${num(split.bank) ?? NA} · PPU line ${num(split.scanline) ?? NA} -> ExRAM row ${num(split.y) ?? NA} · active on current line/column ${yesNo(bool(split.active))} · boundary x = 8*T - (SCX & 7): left x < boundary, right x >= boundary`],
     ['IRQ $5203/$5204', irqValue, `IRQ ${irqLine === null ? NA : irqLine ? 'asserted' : 'clear'} · enabled ${yesNo(irqEnabled)} · scanline counter ${irqCounter ?? NA} · $5204=$${status5204 !== null ? hex(status5204) : NA} (bit 7 = pending, bit 6 = in frame) · PCM IRQ ${pcmIrqEnabled === null ? NA : pcmIrqEnabled ? 'enabled' : 'off'}${pcmIrqTripped === true ? ' (tripped)' : pcmIrqTripped === null ? ` (${NA})` : ''}`],
     ['Multiplier', multText, `8×8→16 multiplier via $5205/$5206 (read low byte at $5205, high byte at $5206)${multProduct !== null ? ` · result low $${hex(multProduct & 0xff)} high $${hex((multProduct >> 8) & 0xff)}` : ''}`],
-    ['PCM', pcmText, `$5011 DAC level ${pcmLevel !== null ? `${pcmLevel}/255` : NA} · $5015 sound enable ${pcmSoundEnable !== null ? `$${hex(pcmSoundEnable)}` : NA}`],
+    ['PCM', pcmText, `$5011 DAC level ${pcmLevel !== null ? `${pcmLevel}/255` : NA} (raw digital code; negative linear in the mixer, 255 = -2× DMC full scale) · $5015 sound enable ${pcmSoundEnable !== null ? `$${hex(pcmSoundEnable)}` : NA}`],
     ['ExRAM arbitration', arbValue, 'Same-dot CPU/PPU arbitration model (round 34): a CPU ExRAM write is stamped at dot 3*W+2 and compared with Ppu.totalDots; on a same-dot conflict mode 0/1 lets the CPU win and mode 2/3 lets the PPU win. Counters: cpuWins/ppuWins; rows show "not available" when the core does not provide the fields.'],
     ['ExRAM pending writes', pendingValue, 'Pending CPU ExRAM writes (exramPendingWrites, max 32): dot, ExRAM address, value, previous value and mode. Non-colliding writes are dropped when the PPU dot passes their timestamp.'],
     ['Last ExRAM conflict', lastConflictValue, 'Last same-dot conflict (exramLastConflict): PPU dot, ExRAM address, mode and winner (cpu/ppu); "none yet" until the first conflict.'],
-    ['MMC5A pins', pinsValue, `Live $5207 port control (CL3/SL3 direction and function bits) and $5208 pin data; pin inputs come from setMmc5aPinInputs, default 0 when unconnected. External MMC5A board wiring is not modelled${mmc5aNote}. Rows show "${NA}" when the core does not provide a value.`],
-    ['MMC5A strobes', strobesValue, 'Live function-mode strobe counters: a $5800-$5BFF read pulses CL3, a write pulses SL3 while $5207 bit 0/1 enables the function; last strobe keeps pin, kind, address, cycle and dot (mmc5aCl3Strobes, mmc5aSl3Strobes, mmc5aLastStrobe).'],
-    ['MMC5A 16-bit timer', timerValue, 'Live $5209/$520A 16-bit down-counter clocked once per CPU cycle, independent of the $5204 scanline IRQ; reads running/stopped and the timer IRQ flag (mmc5aTimerValue, mmc5aTimerRunning, mmc5aTimerIrqFlag).'],
-    ['Audio polarity', 'documented · inverted pulses, PCM 2× linear', 'Documented and modelled (round 34): both MMC5 pulses are inverted on the APU pulse curve; PCM is negative linear with the 2× high-bit path (MIXER_PCM_UNITS 254). The analog pin-2 filter/DAC network is not modelled (documented limit, not an error).'],
+    ['MMC5A pins', pinsValue, `Live $5207 port control (CL3/SL3 direction and function bits) and $5208 pin data; pin inputs come from setMmc5aPinInputs, default 0 when unconnected. External MMC5A board wiring is not modelled (note, not an error)${mmc5aNote}. Rows show "${NA}" when the core does not provide a value.`],
+    ['MMC5A strobes', strobesValue, 'Live function-mode strobe counters: a $5800-$5BFF read pulses CL3, a write pulses SL3 while $5207 bit 0/1 enables the function; last strobe keeps pin, kind, address, cycle and dot (mmc5aCl3Strobes, mmc5aSl3Strobes, mmc5aLastStrobe). The !(M2) low pulse is a strobe event in CPU cycles/dots, not an analog waveform (note, not an error).'],
+    ['MMC5A 16-bit timer', timerValue, 'Live $5209/$520A 16-bit down-counter clocked once per CPU cycle, independent of the $5204 scanline IRQ; reads running/stopped and the timer IRQ flag (mmc5aTimerValue, mmc5aTimerRunning, mmc5aTimerIrqFlag). detectReset() stops the timer and clears the IRQ flag and $5010 PCM trip on an M2 gap >= ~11.2 µs or AVcc loss; reset() uses it (model note, not an error).'],
+    ['MMC5A last reset detection', lastResetValue, `Last MMC5A reset detection (M2 gap >= ~11.2 µs or AVcc loss): stops the $5209/$520A timer and clears the timer IRQ flag and the $5010 PCM IRQ trip. detectReset() is a public hook and reset() applies it; the running core generates no abnormal M2 gap or AVcc loss and exposes no last-reset record, so this row reads "${NA}" unless the snapshot carries mmc5a.lastReset (model note, not an error).`],
+    ['MMC5A timer after reset', resetTimerValue, `Live timer state expected after reset detection (mmc5aTimerValue, mmc5aTimerRunning, mmc5aTimerIrqFlag, pcmIrqTripped): $0000, stopped, timer IRQ clear and the PCM IRQ trip cleared. Rows show "${NA}" for fields the core does not provide (model note, not an error).`],
+    ['Audio polarity', 'inverted pulses (shared APU pulse LUT) · PCM negative linear (255 = -2× DMC full scale)', 'Documented and modelled (round 34/37): both MMC5 pulses share the APU pulse LUT at equal weight and enter the mixer inverted (-MIXER_PULSE_TABLE[p1+p2]); PCM is negative linear with twice the full DMC swing (-(pcm/255) * MIXER_PCM_FULL_SWING, 255 = -2× DMC full scale, 128 is about one DMC full scale). The analog pin-2 filter/DAC network is not modelled (deliberate note, not an error); no analog values are shown.'],
   ];
 }

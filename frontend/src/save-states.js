@@ -40,6 +40,12 @@ export function isLegacyNesState(systemId, state) {
 /** Latest NES2 MMC5 mapper sub-block version the core accepts (Round 36). */
 export const MMC5_STATE_BLOCK_VERSION = 3;
 
+/** Latest NES2 CPU sub-block version the core accepts (Round 37, adds cycleBase). */
+export const CPU_STATE_BLOCK_VERSION = 2;
+
+/** Latest NES2 APU sub-block version the core writes (Round 36, frameStatusReads). */
+export const APU_STATE_BLOCK_VERSION = 2;
+
 const finiteOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const integerOrNull = (value) => (Number.isInteger(value) ? value : null);
 const boolOrNull = (value) => (typeof value === 'boolean' ? value : null);
@@ -198,6 +204,58 @@ export function saveStateMapperBlocks(systemId, state) {
 /** True for a plain object (not null, not an array). */
 function plainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Return the NES2 extension payload of a NES save state, or null. */
+function readNes2Payload(systemId, state) {
+  if (systemId !== 'nes' || !plainObject(state)) return null;
+  const block = state.block;
+  if (!plainObject(block) || block.tag !== 'NES2') return null;
+  return plainObject(block.payload) ? block.payload : null;
+}
+
+/**
+ * CPU sub-block version of a NES2 save state as shown in the slot list.
+ * Round 37 writes CPU v2 with `cycleBase`; v1 blocks and unversioned payloads
+ * still load, with cycleBase defaulting to 0. Returns
+ * `{ version, latest, legacy }` (version null when the payload has no version)
+ * or null for non-NES/legacy states without a NES2 block. CPU versions above
+ * v2 are marked `unsupported` with `latestVersion` like rejected mapper blocks.
+ */
+export function saveStateCpuBlock(systemId, state) {
+  const payload = readNes2Payload(systemId, state);
+  const cpu = payload && payload.cpu;
+  if (!plainObject(cpu)) return null;
+  const raw = cpu.version;
+  const version = Number.isInteger(raw) ? raw : null;
+  const out = {
+    version,
+    latest: CPU_STATE_BLOCK_VERSION,
+    legacy: version === null || version < CPU_STATE_BLOCK_VERSION,
+  };
+  if (version !== null && version > CPU_STATE_BLOCK_VERSION) {
+    out.unsupported = true;
+    out.latestVersion = CPU_STATE_BLOCK_VERSION;
+  }
+  return out;
+}
+
+/**
+ * APU sub-block version of a NES2 save state. Version 2 carries
+ * `frameStatusReads`; v1 or unversioned payloads load with an empty pending
+ * list. Returns `{ version, latest, legacy }` or null.
+ */
+export function saveStateApuBlock(systemId, state) {
+  const payload = readNes2Payload(systemId, state);
+  const apu = payload && payload.apu;
+  if (!plainObject(apu)) return null;
+  const raw = apu.version;
+  const version = Number.isInteger(raw) ? raw : null;
+  return {
+    version,
+    latest: APU_STATE_BLOCK_VERSION,
+    legacy: version === null || version < APU_STATE_BLOCK_VERSION,
+  };
 }
 
 /**

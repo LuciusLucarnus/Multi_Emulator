@@ -36,6 +36,7 @@ import {
   apuLevelPercent,
   apuMixerSummary,
   apuIrqRows,
+  nesCycleCounters,
   mmc5SummaryRows,
   mmc5ExramPage as mmc5ExramPageData,
   nesSystemRows,
@@ -231,7 +232,7 @@ const TEMPLATE = `
         </div>
         <div class="dbg-lcd dbg-mmc5-rows" data-dbg-mmc5-rows role="table" aria-label="MMC5 ExRAM, PRG/CHR bank registers, split and IRQ status"></div>
         <div class="dbg-hex dbg-gfx-scroll" data-dbg-mmc5-exram role="grid" aria-label="MMC5 ExRAM hex viewer"></div>
-        <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG/CHR/ExRAM modes ($5100/$5101/$5104), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, nametable mapping $5105 with fill tile/palette ($5106/$5107), vertical split (boundary x = 8*T - (SCX & 7)), scanline IRQ ($5203 target, $5204 pending/in-frame), 8×8 multiplier ($5205/$5206), PCM and the ExRAM same-dot arbitration (CPU/PPU wins, pending writes, last conflict). MMC5A shows live pins ($5207/$5208), CL3/SL3 strobe counters with the last strobe and the 16-bit timer ($5209/$520A). Audio polarity is documented (inverted pulses, PCM 2× linear); the four deliberate limits are the analog audio network, the ExRAM sub-dot/same-dot model, external MMC5A board wiring and strobe waveform, and PRG RAM as a 64 KiB superset (hints, not errors). Rows say "not available" when the core does not provide a value. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
+        <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG/CHR/ExRAM modes ($5100/$5101/$5104), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, nametable mapping $5105 with fill tile/palette ($5106/$5107), vertical split (boundary x = 8*T - (SCX & 7)), scanline IRQ ($5203 target, $5204 pending/in-frame), 8×8 multiplier ($5205/$5206), PCM and the ExRAM same-dot arbitration (CPU/PPU wins, pending writes, last conflict). MMC5A shows live pins ($5207/$5208), CL3/SL3 strobe counters with the last strobe, the 16-bit timer ($5209/$520A), the last reset detection and the live timer state after reset. Audio is digital (both pulses inverted on the shared APU pulse LUT, PCM negative linear with 255 = -2× DMC full scale). The model limits are notes, not errors: analog audio network, ExRAM sub-dot/same-dot model, external MMC5A board wiring and !(M2) as a strobe event (not a waveform), MMC5A reset detection only via detectReset()/reset, and PRG RAM as a 64 KiB superset. Rows say "not available" when the core does not provide a value. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-nes-system role="table" aria-label="NES system: mapper, cartridge, PRG/CHR memory, mirroring and scroll"></div>
@@ -241,7 +242,7 @@ const TEMPLATE = `
         <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
         <div class="dbg-apu-mixer" data-dbg-apu-mixer role="table" aria-label="APU channel levels of the last frames"></div>
         <div class="dbg-lcd dbg-apu-irq" data-dbg-apu-irq role="table" aria-label="APU frame IRQ reads and CPU IRQ poll delay status"></div>
-        <p class="dbg-hint">Channel peaks per frame (Pulse 1/2, Triangle, Noise, DMC, MMC5 PCM and the mixed output, 0-100 %) of the last 60 frames, sampled from the live APU without side effects. The rightmost bar is the newest frame. Below: pending $4015 frame-IRQ reads (frameStatusReads), the CPU IRQ-poll delay (irqPollDelayed) and the frame-IRQ state; values show "not available" when the core does not provide them.</p>
+        <p class="dbg-hint">Channel peaks per frame (Pulse 1/2, Triangle, Noise, DMC, MMC5 PCM and the mixed output, 0-100 %) of the last 60 frames, sampled from the live APU without side effects. The rightmost bar is the newest frame. Below: pending $4015 frame-IRQ reads (frameStatusReads), the CPU IRQ-poll delay (irqPollDelayed) and the frame-IRQ state; the $4015 projection resolves status bits at the read cycle with a read-only DMC shadow (max 64 events, a model note, not an error). Values show "not available" when the core does not provide them.</p>
       </div>
 
       <div class="dbg-tabs dbg-gb-tabs" data-dbg-gb-tabs role="tablist" aria-label="Game Boy graphics views" hidden>
@@ -1589,9 +1590,14 @@ export class DebuggerPanel {
       : arch === 'z80' && snap.model
         ? `<div class="dbg-counter"><span class="dbg-counter-label">Model</span><span class="dbg-counter-value">${snap.model === 'gg' ? 'Game Gear' : 'Master System'}</span></div>`
         : '';
+    // Round 31: 6502 cores show both the zero-based tick counter and the
+    // absolute timeline (cycleBase + cycles); missing fields read "not available".
+    const cycleCounters = arch === '6502'
+      ? nesCycleCounters(snap).map((counter) => `<div class="dbg-counter" data-cycle-counter="${esc(counter.id)}"><span class="dbg-counter-label" title="${esc(counter.title)}">${esc(counter.label)}</span><span class="dbg-counter-value">${counter.value === null ? 'not available' : formatCount(counter.value)}</span></div>`).join('')
+      : `<div class="dbg-counter"><span class="dbg-counter-label" title="CPU cycles since reset">Ticks</span><span class="dbg-counter-value">${formatCount(snap.ticks ?? 0)}</span></div>`;
     this.els.counters.innerHTML = `
       <div class="dbg-counter"><span class="dbg-counter-label">Frame</span><span class="dbg-counter-value">${String(snap.frames ?? 0).padStart(6, '0')}</span></div>
-      <div class="dbg-counter"><span class="dbg-counter-label" title="CPU cycles since reset">Ticks</span><span class="dbg-counter-value">${formatCount(snap.ticks ?? 0)}</span></div>${modeCounter}`;
+      ${cycleCounters}${modeCounter}`;
   }
 
   _renderDisassembly(backend, snap, pc, memSize) {

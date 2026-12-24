@@ -136,11 +136,13 @@ export function formatNesRomInfo(info, lang = 'en') {
   );
   if (NES_MAPPER_BY_ID[info.mapperId]?.approximate) parts.push(`⚠ ${t(l, 'romInfo.approximateMapper')}`);
   else if (NES_MAPPER_BY_ID[info.mapperId]?.undetermined) parts.push(`⚠ ${t(l, 'romInfo.undeterminedMapper')}`);
-  // Round 28: documented MMC5 parts and the four model limits as info hints (never warnings).
+  // Round 28/31: documented MMC5 parts and model limits as info hints (never warnings).
   if (info.mapperId === 5 && info.supported) {
     parts.push(`ℹ ${t(l, 'romInfo.mmc5Facts')}`);
     parts.push(`ℹ ${t(l, 'romInfo.mmc5Limits')}`);
   }
+  // Round 31: core-wide model notes for supported NES ROMs (notes, not errors).
+  if (info.supported) parts.push(`ℹ ${t(l, 'romInfo.nesNotes')}`);
   if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
 }

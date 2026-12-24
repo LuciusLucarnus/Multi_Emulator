@@ -1265,6 +1265,39 @@ test('round 30: live MMC5A pins/strobes/timer and APU frameStatusReads/irqPollDe
   assert.equal(apuCore.nes.apu.frameStatusReads[0].cycle, 1234);
 });
 
+test('round 31: NES debug snapshot separates the tick counter and the absolute cycle timeline', async () => {
+  const { rom } = makeProgram();
+  const core = await createCore({ system: NES, rom, options: { audio: false } });
+  const fresh = core.getDebugSnapshot();
+  assert.equal(fresh.ticks, 0, 'tick counter restarts at 0');
+  assert.equal(fresh.cycleBase, 7, '7-cycle reset is carried as the base');
+  assert.equal(fresh.absoluteCycles, 7, 'first opcode starts at absolute cycle 7');
+  core.stepInstruction();
+  const after = core.getDebugSnapshot();
+  assert.equal(after.ticks, 2);
+  assert.equal(after.cycleBase, 7);
+  assert.equal(after.absoluteCycles, 9);
+  assert.equal(after.absoluteCycles, core.nes.cpu.absoluteCycles);
+  core.runFrame(0);
+  const frame = core.getDebugSnapshot();
+  assert.equal(frame.absoluteCycles, frame.cycleBase + frame.ticks);
+
+  // A CPU object without the new fields must not produce invented values.
+  const original = core.nes.cpu;
+  core.nes.cpu = {
+    a: 0, x: 0, y: 0, p: 0x24, sp: 0xfd, pc: 0x8000,
+    cycles: 5, instructions: 2, halted: false, irqLine: false,
+  };
+  try {
+    const partial = core.getDebugSnapshot();
+    assert.equal(partial.ticks, 5);
+    assert.equal('cycleBase' in partial, false);
+    assert.equal('absoluteCycles' in partial, false);
+  } finally {
+    core.nes.cpu = original;
+  }
+});
+
 // ------------------------------------------------------------------ round 12 zapper afterglow in NesAdapter
 
 /** White-screen NROM that continuously polls $4017 and records the longest lit run in $22/$23. */

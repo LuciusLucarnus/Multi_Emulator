@@ -322,7 +322,9 @@ interface CpuSnapshot {
   flags: Record<string, boolean>;
   pairs?: { BC: number; DE: number; HL: number; IX?: number; IY?: number };
   frames: number;
-  ticks: number;
+  ticks: number;               // zero-based CPU tick counter (cpu.cycles), zeroed by reset()
+  cycleBase?: number;          // NES Round 37: absolute-cycle base (7 after the 7-cycle reset)
+  absoluteCycles?: number;     // NES Round 37: cycleBase + cycles (first opcode at absolute cycle 7)
   cyclesPerFrame?: number;
   halted: boolean;
   haltReason: 'halt' | 'brk' | null;
@@ -355,7 +357,10 @@ the BC/DE/HL pairs, plus a Mode counter DMG/CGB from `cgb`/`doubleSpeed`);
 with `arch: 'z80'` it shows the Z80 layout (A/F/B/C/D/E/H/L + IX/IY/I/R/PC/SP,
 flags S/Z/H/PV/N/C, pairs BC/DE/HL/IX/IY, alternate registers and interrupt
 status IM/IFF/HALT); other snapshots use the Mock-8 layout (A/B/C/D/E/H/L/F +
-PC/SP, Z/N/C and the BC/DE/HL pairs).
+PC/SP, Z/N/C and the BC/DE/HL pairs). For `arch: '6502'` snapshots the
+counters show both `Ticks` (`cpu.cycles`, zero-based since reset) and
+`Absolute` (`cycleBase + cycles`, including the 7 reset cycles); each value
+reads `not available` when the snapshot does not provide the field.
 
 ## 4. Frontend behaviour the core can rely on
 
@@ -543,16 +548,29 @@ the old base64 string; no other core behaviour changed.
   latestVersion: 3 }` from `saveStateMapperBlocks()`; `mapperBlockLegacy()`
   flags v1/v2 and `mapperBlockUnsupported()` flags v4+. The shelf labels old
   blocks `Mapper MMC5 v2 (alt)` / `v1 (alt)` (EN `old`) and rejects v4+ with
-  `abgelehnt: MMC5 v4 wird nicht unterstützt (unterstützt v1–v3)` (no load
-  button); `describeSaveStateError()` also explains the core's `unsupported
-  mapper state version N (expected ...)` message. `apuMixer`
+  `abgelehnt: MMC5 v4 wird nicht unterstützt (unterstützt v1–v3)`; the load
+  button stays visible on a rejected slot so a click runs the core's real
+  rejection and shows the alert banner with the exact core message.
+  `describeSaveStateError()` also explains the core's `unsupported
+  mapper state version N (expected ...)` message. Round 31 adds
+  `saveStateCpuBlock()` and `saveStateApuBlock()`: the shelf shows the NES2
+  `payload.cpu` version (`CPU v2`, EN/DE; old v1 or unversioned CPU blocks
+  `CPU v1 (alt · mit Default geladen)` / `old · loaded with defaults` and load
+  with `cycleBase 0`, with a load toast naming the default) and the
+  `payload.apu` version (`APU v2` / old `APU v1` with defaults). CPU v3+ is
+  marked `unsupported` with `latestVersion: 2` and rejected like mapper v4;
+  `describeSaveStateError()` explains the core's `unsupported CPU state
+  version N` message too. `apuMixer`
   (`{ window: 60, frames, channels: ['pulse1','pulse2','triangle','noise',
   'dmc','pcm','mix'], history[{ frame, ...levels }], peaks, current, last,
   sampleRate }`, levels normalised to 0..1, mix up to 1.25). Round 30 adds
   optional APU/CPU IRQ fields, copied only when the core provides them:
   `frameStatusReads[] { cycle, setAtRead }`, `frameIrq`, `frameIrqInhibit`,
   `frameMode5`, `frameStep`, `dmcIrq`, `irqPollDelayed` and `irqLine` (and
-  `getDebugSnapshot().irqPollDelayed`). The mixer
+  `getDebugSnapshot().irqPollDelayed`). The `$4015` projection resolves all
+  status bits at the read cycle with length clocks, a read-only DMC shadow
+  (max 64 events) and the frame-IRQ window; the debugger labels that as a
+  model note, not an error. The mixer
   history is sampled once per frame (peak every 8 instructions) and reset by
   `loadROM`, `reset` and `loadState`. The debugger's "PPU Graphics" section
   shows Nametable (256×240 tilemap of the actual PPU output with scroll,
@@ -562,11 +580,22 @@ the old base64 string; no other core behaviour changed.
   hex in 256-byte pages with Prev/Next plus rows for mapper/PRG/CHR/split/
   IRQ/PCM/multiplier/nametables), live `MMC5A pins` (CL3/SL3 inputs,
   `$5207`/`$5208`), `MMC5A strobes` (CL3/SL3 counters, last strobe with
-  pin/kind/address/cycle/dot) and `MMC5A 16-bit timer` (`$XXXX · running/
-  stopped · IRQ yes/no`), and **APU Mixer** (per-frame bars for the last 60
-  frames, current level and peak % plus `Frame status reads`, `IRQ poll
-  delay` and `Frame IRQ` rows); rows show `not available` when the core omits
-  a field and `none`/`none yet` for recorded empty values; Mock-8 hides the
+  pin/kind/address/cycle/dot), `MMC5A 16-bit timer` (`$XXXX · running/
+  stopped · IRQ yes/no`), `MMC5A last reset detection` (copied only when a
+  backend records `mmc5a.lastReset`; the current core exposes no such record,
+  so the row reads `not available`) and `MMC5A timer after reset` (live
+  `$XXXX · running/stopped · IRQ yes/no · PCM trip yes/no`), the `PCM` row
+  (raw digital code, negative linear in the mixer, 255 = -2× DMC full scale)
+  and `Audio polarity` (inverted pulses on the shared APU pulse LUT, PCM
+  negative linear; no analog values invented), and **APU Mixer** (per-frame
+  bars for the last 60 frames, current level and peak % plus `Frame status
+  reads`, `IRQ poll delay` and `Frame IRQ` rows); rows show `not available`
+  when the core omits a field and `none`/`none yet` for recorded empty
+  values. Model limits are notes, not errors: analog MMC5 audio network,
+  ExRAM same-dot/sub-dot model, MMC5A `!(M2)` as a strobe event (not a
+  waveform), MMC5A reset detection only via `detectReset()`/`reset()`, ANE
+  magic `$EE`, DMC shadow max 64 events and synchronous 7-cycle CPU reset
+  (`cycleBase 7`, no asynchronous `/RESET` pin timing). Mock-8 hides the
   section.
 - **Save states**: `Nes.serializeState()` / `deserializeState()` with
   `system: 'nes'` validation; invalid or incomplete states throw readable
@@ -597,7 +626,11 @@ Debugger support on the real core:
   count, mapper, region, PPU position (`scanline`, `dot`, `frame`, `ctrl`,
   `mask`, `status`, `v`, `t`, `x`, `w`, `mirroring`) and the ROM hash (FNV-1a).
   `halted`/`haltReason` come from the real CPU state: a JAM/KIL halt sets
-  `halted: true`, `haltReason: 'halt'`; BRK never halts.
+  `halted: true`, `haltReason: 'halt'`; BRK never halts. Round 31 adds
+  `cycleBase` (7 after the 7-cycle reset sequence) and `absoluteCycles`
+  (`cycleBase + cycles`, first opcode at absolute cycle 7), copied only when
+  the core provides them; the debugger counters show `Ticks` and `Absolute`
+  side by side and print `not available` for a missing field.
 - **Memory**: `readMemory` returns copies and is side-effect free for the
   whole 64 KiB map via `nes.peekRead()`: `$0000-$1FFF` RAM mirrors,
   `$2000-$3FFF` PPU registers (`peekReg`: same value as `readReg` without

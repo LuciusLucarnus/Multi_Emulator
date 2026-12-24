@@ -1013,7 +1013,12 @@ export class NesAdapter {
         c: (p & FLAG.C) !== 0,
       },
       frames: sys.frameCount,
+      // Round 31: cpu.cycles stays the zero-based tick counter; cycleBase and
+      // absoluteCycles are copied only when the core provides them so an old
+      // or partial CPU shows "not available" instead of an invented value.
       ticks: cpu.cycles,
+      ...(Number.isFinite(cpu.cycleBase) ? { cycleBase: cpu.cycleBase } : {}),
+      ...(Number.isFinite(cpu.absoluteCycles) ? { absoluteCycles: cpu.absoluteCycles } : {}),
       instructions: cpu.instructions,
       halted: this.isHalted(),
       haltReason: this.isHalted() ? (cpu.haltReason === 'brk' ? 'brk' : 'halt') : null,

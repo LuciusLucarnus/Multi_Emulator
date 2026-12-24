@@ -10,9 +10,13 @@ import {
   saveStateVersionLabel,
   saveStateSlotVersion,
   saveStateMapperBlocks,
+  saveStateCpuBlock,
+  saveStateApuBlock,
   saveStateSms35Block,
   isLegacyNesState,
   MMC5_STATE_BLOCK_VERSION,
+  CPU_STATE_BLOCK_VERSION,
+  APU_STATE_BLOCK_VERSION,
   mapperBlockLegacy,
   mapperBlockUnsupported,
 } from '../src/save-states.js';
@@ -323,6 +327,33 @@ test('round 30: MMC5 v3 blocks expose live MMC5A/timer fields; v1/v2 are old, v4
   assert.equal(mapperBlockUnsupported(v4), true);
   assert.equal(mapperBlockLegacy(v4), false);
   assert.equal('mmc5' in v4, false, 'unsupported v4 block is not parsed as v3 details');
+});
+
+test('round 31: NES2 CPU/APU sub-block versions are read; old CPU blocks are legacy, CPU v3 is rejected', () => {
+  assert.equal(CPU_STATE_BLOCK_VERSION, 2);
+  assert.equal(APU_STATE_BLOCK_VERSION, 2);
+  const nes2 = (cpu, apu = { version: 2 }) => ({
+    version: 2,
+    block: { tag: 'NES2', version: 1, length: 1, payload: { cpu, apu, ppu: {}, mapper: { name: 'MMC5', version: 3, state: {} } } },
+  });
+  assert.deepEqual(saveStateCpuBlock('nes', nes2({ version: 2, cycleBase: 7 })), { version: 2, latest: 2, legacy: false });
+  assert.deepEqual(saveStateApuBlock('nes', nes2({ version: 2, cycleBase: 7 })), { version: 2, latest: 2, legacy: false });
+  // CPU v1 and unversioned old payloads still load with cycleBase default 0.
+  assert.deepEqual(saveStateCpuBlock('nes', nes2({ version: 1 })), { version: 1, latest: 2, legacy: true });
+  assert.deepEqual(saveStateCpuBlock('nes', nes2({})), { version: null, latest: 2, legacy: true });
+  assert.deepEqual(saveStateApuBlock('nes', nes2({ version: 2 }, { version: 1 })), { version: 1, latest: 2, legacy: true });
+  assert.deepEqual(saveStateApuBlock('nes', nes2({ version: 2 }, {})), { version: null, latest: 2, legacy: true });
+  // CPU v3 is rejected like mapper v4.
+  assert.deepEqual(saveStateCpuBlock('nes', nes2({ version: 3, cycleBase: 7 })), {
+    version: 3, latest: 2, legacy: false, unsupported: true, latestVersion: 2,
+  });
+  // No NES2 block (legacy NES v1), other systems and missing payloads return null.
+  assert.equal(saveStateCpuBlock('nes', { version: 1, cpu: { version: 2 } }), null);
+  assert.equal(saveStateApuBlock('nes', { version: 1, apu: { version: 2 } }), null);
+  assert.equal(saveStateCpuBlock('nes', { version: 2, block: { tag: 'OTHER', payload: { cpu: {} } } }), null);
+  assert.equal(saveStateApuBlock('nes', nes2({ version: 2 }, null)), null);
+  assert.equal(saveStateCpuBlock('sms', nes2({ version: 2 })), null);
+  assert.equal(saveStateApuBlock('sms', nes2({ version: 2 })), null);
 });
 
 test('save, load, inspect, list, count and delete work per system', () => {

@@ -190,6 +190,10 @@ test('describeSaveStateError explains version and foreign-ROM rejections and kee
   assert.match(futureMapper.coreMessage, /mapper state version 4/);
   assert.match(describeSaveStateError('Invalid NES2 save-state block: unsupported mapper state version 4 (expected 1, 2 or 3)', 'en').reason, /Unsupported mapper block version: found 4, expected 1, 2 or 3/);
   assert.match(describeSaveStateError('Invalid NES2 save-state block: unsupported MMC5 mapper state version 4').reason, /Nicht unterstützte Mapper-Block-Version: gefunden 4\./);
+  const futureCpu = describeSaveStateError('Invalid NES2 save-state block: unsupported CPU state version 3');
+  assert.equal(futureCpu.reason, 'Nicht unterstützte CPU-Block-Version: gefunden 3.');
+  assert.match(futureCpu.coreMessage, /CPU state version 3/);
+  assert.match(describeSaveStateError('Invalid NES2 save-state block: unsupported CPU state version 3', 'en').reason, /Unsupported CPU block version: found 3\./);
 });
 
 test('rewindReplay setting defaults to off, persists true and resets with defaults', () => {

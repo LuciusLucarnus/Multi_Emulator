@@ -14,7 +14,7 @@ import {
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, saveStateMapperBlocks, saveStateSms35Block, isLegacyNesState, mapperBlockLegacy, mapperBlockUnsupported, MMC5_STATE_BLOCK_VERSION } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, saveStateMapperBlocks, saveStateCpuBlock, saveStateApuBlock, saveStateSms35Block, isLegacyNesState, mapperBlockLegacy, mapperBlockUnsupported, MMC5_STATE_BLOCK_VERSION, CPU_STATE_BLOCK_VERSION } from './save-states.js';
 import { LinkCable, isCgbDoubleSpeedWithDmgPartner } from './link-cable.js';
 import { SettingsStore, defaultSettings, sanitizeLastRom } from './settings.js';
 import { AudioEngine } from './audio.js';
@@ -2933,19 +2933,29 @@ class App {
           : `<div class="slot-thumb is-empty">${escapeHtml(t(lang, 'shelf.noPreview'))}</div>`;
         const key = `${sys.id}:${slot}`;
         const slotError = this._slotErrors.get(key);
-        // Round 27/28/30: mapper sub-blocks in the state (NES2 payload.mapper) with version;
-        // MMC5 v3 adds MMC5A pins, strobe counters, last strobe and 16-bit timer.
-        // Old v1/v2 MMC5 blocks are labelled as older; v4+ is rejected up front.
+        // Round 27/28/30/31: sub-blocks in the state (NES2 payload.cpu/apu/mapper)
+        // with version; MMC5 v3 adds MMC5A pins, strobe counters, last strobe
+        // and 16-bit timer. Old mapper/CPU/APU blocks are labelled as older
+        // and load with defaults; newer blocks are rejected up front.
         const mapperBlocks = saveStateMapperBlocks(sys.id, entry.state);
         const unsupportedBlock = mapperBlocks.find((block) => mapperBlockUnsupported(block));
+        const cpuBlock = saveStateCpuBlock(sys.id, entry.state);
+        const apuBlock = saveStateApuBlock(sys.id, entry.state);
+        const unsupportedCpu = cpuBlock && cpuBlock.unsupported ? cpuBlock : null;
         const unsupportedText = unsupportedBlock
           ? t(lang, 'shelf.mapperUnsupported', {
             name: unsupportedBlock.name,
             version: unsupportedBlock.version ?? '?',
             latest: unsupportedBlock.latestVersion ?? MMC5_STATE_BLOCK_VERSION,
           })
-          : '';
-        const bad = this._badSlots.has(key) || !!slotError || !!unsupportedBlock;
+          : unsupportedCpu
+            ? t(lang, 'shelf.cpuUnsupported', {
+              version: unsupportedCpu.version ?? '?',
+              latest: unsupportedCpu.latestVersion ?? CPU_STATE_BLOCK_VERSION,
+            })
+            : '';
+        const blocked = this._badSlots.has(key) || !!slotError;
+        const bad = blocked || !!unsupportedBlock || !!unsupportedCpu;
         const mismatch = slotError
           ? t(lang, 'shelf.rejectedMeta', { error: slotError })
           : unsupportedText
@@ -2957,6 +2967,12 @@ class App {
         const slotVersion = saveStateSlotVersion(sys.id, entry.state);
         const versionText = slotVersion
           ? ` · ${t(lang, slotVersion.legacy ? 'shelf.slotVersionOld' : 'shelf.slotVersion', { n: slotVersion.version })}`
+          : '';
+        const cpuText = cpuBlock
+          ? ` · ${t(lang, cpuBlock.legacy ? 'shelf.cpuBlockOld' : 'shelf.cpuBlock', { n: cpuBlock.version ?? 1 })}`
+          : '';
+        const apuText = apuBlock
+          ? ` · ${t(lang, apuBlock.legacy ? 'shelf.apuBlockOld' : 'shelf.apuBlock', { n: apuBlock.version ?? 1 })}`
           : '';
         const mapperText = mapperBlocks
           .map((block) => ` · ${t(lang, mapperBlockLegacy(block) ? 'shelf.mapperBlockOld' : 'shelf.mapperBlock', { name: block.name, version: block.version ?? '?' })}`)
@@ -2971,7 +2987,7 @@ class App {
         const sms35Text = sms35 ? ` · ${t(lang, 'shelf.sms35Block')}` : '';
         const sms35Details = sms35 ? this._sms35StateDetails(sms35, lang) : '';
         const infoDetails = [mapperDetails, sms35Details].filter(Boolean).join(' | ');
-        const metaText = `${dateText}${versionText}${mapperText}${sms35Text}${mismatch}`;
+        const metaText = `${dateText}${versionText}${cpuText}${apuText}${mapperText}${sms35Text}${mismatch}`;
         const metaTitle = infoDetails ? `${metaText} · ${infoDetails}` : metaText;
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
@@ -2982,7 +2998,7 @@ class App {
             ${sms35Details ? `<div class="slot-mapper-details" data-slot-sms35>${escapeHtml(sms35Details)}</div>` : ''}
           </div>
           <div class="slot-actions">
-            ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.loadTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.load'))}</button>`}
+            ${blocked ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.loadTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.load'))}</button>`}
             <button type="button" class="slot-btn" data-slot-action="save" data-slot="${slot}" title="${escapeHtml(t(lang, bad ? 'shelf.overwriteTitle' : 'shelf.saveTitle', { slot: num }))}">${escapeHtml(t(lang, bad ? 'shelf.overwrite' : 'shelf.save'))}</button>
             <button type="button" class="slot-btn danger" data-slot-action="delete" data-slot="${slot}" aria-label="${deleteTitle}" title="${deleteTitle}">×</button>
           </div>
@@ -3108,6 +3124,7 @@ class App {
     const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
     const key = `${sys.id}:${slot}`;
     const legacyNes = isLegacyNesState(sys.id, entry.state);
+    const cpuBlock = saveStateCpuBlock(sys.id, entry.state);
     let mismatch = false;
     if (entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash) mismatch = true;
     if (this.state.status === 'rewinding') this._stopAllRewind();
@@ -3166,6 +3183,9 @@ class App {
     this._refreshDebugger();
     if (legacyNes) {
       this._toast(this._t('save.loadedLegacy', { slot: slot + 1, system: sys.shortName }), mismatch ? 'warn' : 'info', 5200);
+    } else if (cpuBlock && cpuBlock.legacy) {
+      // Round 31: old CPU blocks (v1 or unversioned) load with cycleBase 0.
+      this._toast(this._t('save.loadedCpuDefaults', { slot: slot + 1, n: cpuBlock.version ?? 1, system: sys.shortName }), mismatch ? 'warn' : 'info', 5600);
     } else {
       this._toast(this._t(mismatch ? 'save.loadedDifferentRom' : 'save.loaded', { slot: slot + 1, system: sys.shortName }), mismatch ? 'warn' : 'ok');
     }
