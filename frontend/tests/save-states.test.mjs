@@ -80,6 +80,82 @@ test('round 27: mapper sub-blocks in a state are read with their version', () =>
   assert.deepEqual(saveStateMapperBlocks('nes', nes2({ name: 'MMC3' })), [{ name: 'MMC3', version: null }]);
 });
 
+test('round 28: MMC5 v2 blocks expose ExRAM arbitration, pending writes, last conflict and PPU totalDots', () => {
+  const nes2 = (mapper, ppu = {}) => ({
+    version: 2,
+    block: { tag: 'NES2', version: 1, length: 1, payload: { cpu: {}, apu: {}, ppu, mapper } },
+  });
+  const v2 = nes2({
+    name: 'MMC5',
+    version: 2,
+    state: {
+      exramArbitration: { cpuWins: 5, ppuWins: 3 },
+      exramPendingWrites: [{ dot: 260, address: 0x3c0, value: 0x55, previous: 0x00, mode: 2 }],
+      exramLastConflict: { dot: 260, address: 0x3c0, mode: 2, winner: 'ppu' },
+    },
+  }, { totalDots: 5678 });
+  assert.deepEqual(saveStateMapperBlocks('nes', v2), [{
+    name: 'MMC5',
+    version: 2,
+    mmc5: {
+      exramArbitration: { cpuWins: 5, ppuWins: 3 },
+      exramPendingWrites: [{ dot: 260, address: 0x3c0, value: 0x55, previous: 0, mode: 2 }],
+      exramLastConflict: { dot: 260, address: 0x3c0, mode: 2, winner: 'ppu' },
+      ppuTotalDots: 5678,
+    },
+  }]);
+
+  // Old MMC5 v1 blocks still read without errors and keep the plain shape.
+  const v1 = nes2({ name: 'MMC5', version: 1, state: { prgMode: 0, exram: [] } }, { totalDots: 99 });
+  assert.deepEqual(saveStateMapperBlocks('nes', v1), [{ name: 'MMC5', version: 1 }]);
+
+  // A valid "no conflict yet" v2 block uses zero counts, an empty list and null.
+  const clear = nes2({
+    name: 'MMC5',
+    version: 2,
+    state: {
+      exramArbitration: { cpuWins: 0, ppuWins: 0 },
+      exramPendingWrites: [],
+      exramLastConflict: null,
+    },
+  }, { totalDots: 0 });
+  assert.deepEqual(saveStateMapperBlocks('nes', clear), [{
+    name: 'MMC5',
+    version: 2,
+    mmc5: {
+      exramArbitration: { cpuWins: 0, ppuWins: 0 },
+      exramPendingWrites: [],
+      exramLastConflict: null,
+      ppuTotalDots: 0,
+    },
+  }]);
+
+  // Missing or partial v2 fields stay null instead of inventing zeros.
+  const sparse = nes2({ name: 'MMC5', version: 2, state: {} }, {});
+  const sparseBlock = saveStateMapperBlocks('nes', sparse)[0];
+  assert.deepEqual(sparseBlock.mmc5, {
+    exramArbitration: null,
+    exramPendingWrites: null,
+    ppuTotalDots: null,
+  });
+  assert.equal('exramLastConflict' in sparseBlock.mmc5, false, 'missing conflict field is not turned into a null conflict');
+  const partial = nes2({
+    name: 'MMC5',
+    version: 2,
+    state: {
+      exramArbitration: { cpuWins: 4 },
+      exramPendingWrites: [{ dot: 12 }],
+      exramLastConflict: { dot: 12, winner: 'cpu' },
+    },
+  }, { totalDots: 42.5 });
+  assert.deepEqual(saveStateMapperBlocks('nes', partial)[0].mmc5, {
+    exramArbitration: { cpuWins: 4, ppuWins: null },
+    exramPendingWrites: [{ dot: 12, address: null, value: null, previous: null, mode: null }],
+    exramLastConflict: { dot: 12, address: null, mode: null, winner: 'cpu' },
+    ppuTotalDots: null,
+  });
+});
+
 test('save, load, inspect, list, count and delete work per system', () => {
   const storage = createMemoryStorage();
   let clock = 1_700_000_000_000;

@@ -1112,10 +1112,11 @@ export class NesAdapter {
   }
 
   /**
-   * Side-effect-free MMC5 view: ExRAM, PRG/CHR bank registers, split, IRQ,
-   * multiplier, PCM and MMC5A pins/timer. Only values the core actually
-   * provides are copied; missing fields stay undefined so the debugger can
-   * show "not available" instead of invented zeros.
+   * Side-effect-free MMC5 view: ExRAM, PRG/CHR bank registers, ExRAM
+   * arbitration, split, IRQ, multiplier, PCM and MMC5A pins/timer. Only
+   * values the core actually provides are copied; missing fields stay
+   * undefined so the debugger can show "not available" instead of invented
+   * zeros.
    */
   _mmc5Snapshot() {
     const sys = this.nes;
@@ -1138,6 +1139,38 @@ export class NesAdapter {
     put(out, 'exramMode', num(mapper.exramMode));
     out.exram = mapper.exram.slice();
     out.prgRegs = Array.from(mapper.prgRegs);
+    // Round 28/34: ExRAM same-dot arbitration model; only copy provided fields.
+    if (mapper.exramArbitration && typeof mapper.exramArbitration === 'object' && !Array.isArray(mapper.exramArbitration)) {
+      const arbitration = {};
+      put(arbitration, 'cpuWins', num(mapper.exramArbitration.cpuWins));
+      put(arbitration, 'ppuWins', num(mapper.exramArbitration.ppuWins));
+      if (Object.keys(arbitration).length) out.exramArbitration = arbitration;
+    }
+    if (Array.isArray(mapper.exramPendingWrites)) {
+      out.exramPendingWrites = mapper.exramPendingWrites.map((write) => {
+        const item = {};
+        if (write && typeof write === 'object') {
+          put(item, 'dot', num(write.dot));
+          put(item, 'address', num(write.address));
+          put(item, 'value', num(write.value));
+          put(item, 'previous', num(write.previous));
+          put(item, 'mode', num(write.mode));
+        }
+        return item;
+      });
+    }
+    if (Object.prototype.hasOwnProperty.call(mapper, 'exramLastConflict')) {
+      const raw = mapper.exramLastConflict;
+      if (raw === null) out.exramLastConflict = null;
+      else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const conflict = {};
+        put(conflict, 'dot', num(raw.dot));
+        put(conflict, 'address', num(raw.address));
+        put(conflict, 'mode', num(raw.mode));
+        if (typeof raw.winner === 'string' && raw.winner) conflict.winner = raw.winner;
+        out.exramLastConflict = conflict;
+      }
+    }
     put(out, 'ramProtect1', num(mapper.ramProtect1));
     put(out, 'ramProtect2', num(mapper.ramProtect2));
     put(out, 'wramBase', num(mapper.wramBase));

@@ -1140,6 +1140,64 @@ test('round 27: MMC5 snapshot exposes every Round-33 register without inventing 
   assert.deepEqual(Object.keys(sparse).sort(), ['exram', 'prgRegs']);
 });
 
+test('round 28: MMC5 snapshot exposes ExRAM arbitration, pending writes and the last conflict', async () => {
+  const arbRom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5-exram-arbitration.nes', import.meta.url)));
+  const core = await bootDemo({ rom: arbRom, options: { audio: true } });
+  for (let i = 0; i < 45; i++) core.runFrame(0);
+  const mc = core.getGraphicsSnapshot().mmc5;
+  assert.ok(mc.exramArbitration, 'arbitration counters exist');
+  assert.equal(typeof mc.exramArbitration.cpuWins, 'number');
+  assert.equal(typeof mc.exramArbitration.ppuWins, 'number');
+  assert.ok(mc.exramArbitration.cpuWins > 0, 'mode 0 phase produced CPU wins');
+  assert.ok(mc.exramArbitration.ppuWins > 0, 'mode 2 phase produced PPU wins');
+  assert.ok(Array.isArray(mc.exramPendingWrites), 'pending writes are an array');
+  for (const write of mc.exramPendingWrites) {
+    for (const key of ['dot', 'address', 'value', 'previous', 'mode']) {
+      assert.equal(typeof write[key], 'number', `pending write ${key}`);
+    }
+  }
+  assert.ok(mc.exramLastConflict && typeof mc.exramLastConflict === 'object', 'last conflict recorded');
+  for (const key of ['dot', 'address', 'mode']) {
+    assert.equal(typeof mc.exramLastConflict[key], 'number', `last conflict ${key}`);
+  }
+  assert.ok(['cpu', 'ppu'].includes(mc.exramLastConflict.winner));
+
+  // Copies are isolated from the live core: mutating the snapshot changes nothing.
+  const live = core.nes.mapper.exramArbitration;
+  const liveCpu = live.cpuWins;
+  mc.exramArbitration.cpuWins = 99999;
+  mc.exramPendingWrites.push({ dot: 1, address: 0, value: 0, previous: 0, mode: 0 });
+  mc.exramLastConflict.winner = 'mutated';
+  const again = core.getGraphicsSnapshot().mmc5;
+  assert.equal(again.exramArbitration.cpuWins, liveCpu);
+  assert.notEqual(again.exramLastConflict.winner, 'mutated');
+  assert.ok(again.exramPendingWrites.length <= 32);
+
+  // The split ROM also carries the Round-34 fields; at boot they are empty/zero.
+  const splitCore = await bootDemo({ rom: new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5-split.nes', import.meta.url))) });
+  for (let i = 0; i < 3; i++) splitCore.runFrame(0);
+  const splitMc = splitCore.getGraphicsSnapshot().mmc5;
+  assert.equal(typeof splitMc.exramArbitration.cpuWins, 'number');
+  assert.equal(typeof splitMc.exramArbitration.ppuWins, 'number');
+  assert.ok(Array.isArray(splitMc.exramPendingWrites));
+  assert.ok(Object.prototype.hasOwnProperty.call(splitMc, 'exramLastConflict'));
+
+  // Partial mapper data copies only provided fields (no invented zero counters).
+  const original = core.nes.mapper;
+  core.nes.mapper = {
+    exram: new Uint8Array(1024),
+    prgRegs: [0, 0, 0, 0],
+    exramArbitration: { cpuWins: 4 },
+    exramPendingWrites: [{ dot: 12, value: 3 }],
+    exramLastConflict: { dot: 12, winner: 'ppu' },
+  };
+  const partial = core.getGraphicsSnapshot().mmc5;
+  core.nes.mapper = original;
+  assert.deepEqual(partial.exramArbitration, { cpuWins: 4 });
+  assert.deepEqual(partial.exramPendingWrites, [{ dot: 12, value: 3 }]);
+  assert.deepEqual(partial.exramLastConflict, { dot: 12, winner: 'ppu' });
+});
+
 // ------------------------------------------------------------------ round 12 zapper afterglow in NesAdapter
 
 /** White-screen NROM that continuously polls $4017 and records the longest lit run in $22/$23. */

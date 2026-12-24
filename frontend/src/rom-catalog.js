@@ -75,6 +75,8 @@ const NES_ROM_MAPPERS = Object.freeze({
   'polycore-mmc5-irq.nes': 5,
   'polycore-mmc5-multiplier.nes': 5,
   'polycore-mmc5-savestate.nes': 5,
+  'polycore-mmc5-exram-arbitration.nes': 5,
+  'polycore-mmc5-split.nes': 5,
   'polycore-mapper19-audio.nes': 19,
   'polycore-namco163-8ch.nes': 19,
   'polycore-namco163.nes': 19,
@@ -109,7 +111,7 @@ const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
 
 export const ROM_CATALOG = Object.freeze([
-  // ----------------------------------------------------------------- NES (108)
+  // ----------------------------------------------------------------- NES (110)
   nes('polycore-example.nes', 'Beispiel · NROM, bewegte Kugel + Sprite-0-Split', 'Example · NROM, moving ball + sprite 0 split'),
   nes('polycore-demo.nes', 'Demo · NROM-Demospiel', 'Demo · NROM demo game'),
   nes('polycore-round11.nes', 'Runde 11 · OAMADDR-Refresh, Sprite-0, Scroll', 'Round 11 · OAMADDR refresh, sprite 0, scroll'),
@@ -201,8 +203,8 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mmc5.nes', 'MMC5 · ExRAM, Split, IRQ, PCM'),
   nes('polycore-mmc5a.nes', 'MMC5A · Submapper 1', 'MMC5A · submapper 1',
     { topic: 'mmc5', summary: summaryText(
-      'NES 2.0, Submapper 1 (MMC5A): $5207–$520A-Pins und 16-Bit-CPU-Timer; die MMC5A-Pin-Eingänge sind als 0 geschätzt (Hinweis, kein Fehler).',
-      'NES 2.0, submapper 1 (MMC5A): $5207–$520A pins and 16-bit CPU timer; MMC5A pin inputs are modelled as 0 (estimate, not an error).') }),
+      'NES 2.0, Submapper 1 (MMC5A): $5207–$520A-Pins und 16-Bit-CPU-Timer; Pin-Eingänge statisch 0 und $5800–$5BFF ohne Strobe (Hinweis, kein Fehler).',
+      'NES 2.0, submapper 1 (MMC5A): $5207–$520A pins and 16-bit CPU timer; pin inputs static 0 and $5800–$5BFF without strobe (note, not an error).') }),
   nes('polycore-mmc5-scanline.nes', 'MMC5 · Scanline-Erkennung (echte PPU-Reads)', 'MMC5 · scanline detection (real PPU reads)'),
   nes('polycore-mapper19-audio.nes', 'Mapper 19 · Namco 163 Pin22/Audio-Update', 'Mapper 19 · Namco 163 pin22/audio update'),
   nes('polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'),
@@ -296,8 +298,8 @@ export const ROM_CATALOG = Object.freeze([
     'MMC5 · Audio (Pulse, PCM)',
     'MMC5 · audio (pulses, PCM)',
     { topic: 'mmc5', summary: summaryText(
-      'NES 2.0, Submapper 0: zwei MMC5-Pulse mit Frame-Sequencer, PCM-DAC über $5010/$5011 (Write-/Read-Mode), PCM-IRQ und $5015-Status; die analoge Audio-Polarität ist eine Schätzung.',
-      'NES 2.0, submapper 0: two MMC5 pulses with frame sequencer, PCM DAC via $5010/$5011 (write/read mode), PCM IRQ and $5015 status; analog audio polarity is an estimate.') }),
+      'NES 2.0, Submapper 0: zwei MMC5-Pulse mit Frame-Sequencer, PCM-DAC über $5010/$5011 (Write-/Read-Mode), PCM-IRQ und $5015-Status; Pulse invertiert und PCM 2× linear (belegt), analoges Audio-Netz nicht modelliert (Hinweis).',
+      'NES 2.0, submapper 0: two MMC5 pulses with frame sequencer, PCM DAC via $5010/$5011 (write/read mode), PCM IRQ and $5015 status; pulses inverted and PCM 2× linear (documented), analog audio network not modelled (note).') }),
   nes('polycore-mmc5-irq.nes',
     'MMC5 · Scanline-IRQ ($5203/$5204)',
     'MMC5 · scanline IRQ ($5203/$5204)',
@@ -316,6 +318,18 @@ export const ROM_CATALOG = Object.freeze([
     { topic: 'mmc5', summary: summaryText(
       'NES 2.0, Submapper 0: laufender Right-Side-Split, CHR-Bankwechsel, Scanline-IRQ, PRG-RAM-Zähler und Pulse/PCM für Save-State-Roundtrips mit NES2-Mapperblock (MMC5 v1).',
       'NES 2.0, submapper 0: live right-side split, CHR banking, scanline IRQ, PRG RAM counter and pulse/PCM for save-state round trips with the NES2 mapper block (MMC5 v1).') }),
+  nes('polycore-mmc5-exram-arbitration.nes',
+    'MMC5 · ExRAM-Arbitration (Modus 0/1 vs. 2/3)',
+    'MMC5 · ExRAM arbitration (mode 0/1 vs. 2/3)',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: CPU-ExRAM-Writes gegen PPU-Attribut-Fetches; im Gleichtakt gewinnt Modus 0/1 (CPU) bzw. Modus 2/3 (PPU), das Ergebnis erscheint grün oder rot auf dem Schirm.',
+      'NES 2.0, submapper 0: CPU ExRAM writes against PPU attribute fetches; on a same-dot conflict mode 0/1 (CPU) or mode 2/3 (PPU) wins, and the result appears green or red on screen.') }),
+  nes('polycore-mmc5-split.nes',
+    'MMC5 · Split-Fetch (Grenze, Fine-X, Scroll)',
+    'MMC5 · split fetch (boundary, fine X, scroll)',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: zehn Split-Konfigurationen prüfen die Grenze x = 8·T − (SCX & 7), linke/rechte Seite, Coarse-/Fine-X, Prefetch und Scroll-Wrap 239→0.',
+      'NES 2.0, submapper 0: ten split configurations check the boundary x = 8·T − (SCX & 7), left/right side, coarse/fine X, prefetch and scroll wrap 239→0.') }),
 
   // ------------------------------------------------------------ Game Boy (83)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),

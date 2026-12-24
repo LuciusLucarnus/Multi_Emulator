@@ -50,11 +50,12 @@ test('ROM info: iNES NROM header reports mapper, support flag and sizes', () => 
   assert.equal(formatNesRomSize(512), '512 B');
 });
 
-test('round 27: MMC5 ROM info names the mapper and shows the two estimates as a hint, not a warning', () => {
+test('round 28: MMC5 ROM info shows documented parts and the four limits as hints, not warnings', () => {
   const files = [
     'polycore-mmc5-memory.nes', 'polycore-mmc5-nametables.nes', 'polycore-mmc5-graphics.nes',
     'polycore-mmc5-audio.nes', 'polycore-mmc5-irq.nes', 'polycore-mmc5-multiplier.nes',
-    'polycore-mmc5-savestate.nes', 'polycore-mmc5a.nes',
+    'polycore-mmc5-savestate.nes', 'polycore-mmc5-exram-arbitration.nes', 'polycore-mmc5-split.nes',
+    'polycore-mmc5a.nes',
   ];
   for (const file of files) {
     const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));
@@ -67,8 +68,14 @@ test('round 27: MMC5 ROM info names the mapper and shows the two estimates as a 
     const en = formatNesRomInfo(info, 'en');
     assert.match(de, /Mapper #5 · MMC5/, `${file} DE mapper`);
     assert.match(en, /supported/, `${file} EN supported`);
-    assert.match(de, /Hinweis: MMC5A-Pins und Audio-Polarität sind Schätzungen/, `${file} DE hint`);
-    assert.match(en, /Note: MMC5A pins and audio polarity are estimates/, `${file} EN hint`);
+    assert.match(de, /MMC5 belegt: Audio-Polarität \(Pulse invertiert, PCM 2× linear\)/, `${file} DE facts`);
+    assert.match(de, /Split x = 8·T − \(SCX & 7\)/, `${file} DE split formula`);
+    assert.match(de, /ExRAM-Regel \(Modus 0\/1 CPU gewinnt, Modus 2\/3 PPU gewinnt\)/, `${file} DE ExRAM rule`);
+    assert.match(en, /MMC5 documented: audio polarity \(pulses inverted, PCM 2× linear\)/, `${file} EN facts`);
+    assert.match(en, /split x = 8·T − \(SCX & 7\)/, `${file} EN split formula`);
+    assert.match(en, /ExRAM rule \(mode 0\/1 CPU wins, mode 2\/3 PPU wins\)/, `${file} EN ExRAM rule`);
+    assert.match(de, /Hinweis: vier Modellgrenzen – analoges Audio-Netz, ExRAM-Gleichtakt nur Modell, MMC5A-Pins ohne Strobe, PRG-RAM als 64-KiB-Superset/, `${file} DE limits`);
+    assert.match(en, /Note: four model limits – analog audio network, ExRAM same-dot only model, MMC5A pins without strobe, PRG RAM as 64 KiB superset/, `${file} EN limits`);
     assert.match(de, /ℹ/, `${file} info marker`);
     assert.doesNotMatch(de, /⚠|grob nachgebildet|nicht bestimmbar/, `${file} DE is not a warning`);
     assert.doesNotMatch(en, /⚠|approximate|not determinable/, `${file} EN is not a warning`);

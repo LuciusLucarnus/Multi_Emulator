@@ -683,6 +683,9 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
     irq: { target: 120, enabled: true, pending: true, inFrame: true, scanlineCounter: 7, line: true, pcmIrqEnabled: true, pcmIrqTripped: false, status5204: 0xc0 },
     pcm: { value: 0x55, mode: 0, soundEnable: 0x03, level: 85 },
     multiplier: { a: 7, b: 9, product: 63 },
+    exramArbitration: { cpuWins: 12, ppuWins: 5 },
+    exramPendingWrites: [{ dot: 260, address: 0x3c0, value: 0x55, previous: 0x00, mode: 2 }],
+    exramLastConflict: { dot: 260, address: 0x3c0, mode: 2, winner: 'ppu' },
     ntMap: [0x01, 0x02, 0x03, 0x00], fillTile: 0xab, fillAttr: 0xcd,
     isMmc5a: false,
     mmc5a: { portControl: 0xc0, portData: 0, timerValue: 0, timerRunning: false, timerIrqFlag: false },
@@ -709,6 +712,7 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
   assert.match(rows.Split[2], /threshold 20 tile column/);
   assert.match(rows.Split[2], /PPU line 100 -> ExRAM row 50/);
   assert.match(rows.Split[2], /active on current line\/column yes/);
+  assert.match(rows.Split[2], /boundary x = 8\*T - \(SCX & 7\)/);
   assert.equal(rows['IRQ $5203/$5204'][1], 'target 120 ($5203) · pending yes · in frame yes ($5204)');
   assert.match(rows['IRQ $5203/$5204'][2], /IRQ asserted/);
   assert.match(rows['IRQ $5203/$5204'][2], /\$5204=\$C0 \(bit 7 = pending, bit 6 = in frame\)/);
@@ -718,10 +722,22 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
   assert.equal(rows.PCM[1], 'PCM $55 · write mode');
   assert.match(rows.PCM[2], /DAC level 85\/255/);
   assert.match(rows.PCM[2], /\$5015 sound enable \$03/);
+  assert.equal(rows['ExRAM arbitration'][1], 'CPU 12 wins · PPU 5 wins · same-dot rule: mode 0/1 CPU, mode 2/3 PPU');
+  assert.match(rows['ExRAM arbitration'][2], /dot 3\*W\+2/);
+  assert.match(rows['ExRAM arbitration'][2], /Ppu\.totalDots/);
+  assert.equal(rows['ExRAM pending writes'][1], '1 pending · dot 260 · $3C0 · $55 -> $00 · mode 2');
+  assert.match(rows['ExRAM pending writes'][2], /max 32/);
+  assert.equal(rows['Last ExRAM conflict'][1], 'dot 260 · addr $3C0 · mode 2 · winner ppu');
+  assert.match(rows['Last ExRAM conflict'][2], /exramLastConflict/);
   assert.equal(rows['MMC5A pins'][1], 'estimate · not active (MMC5)');
-  assert.match(rows['MMC5A pins'][2], /documented estimate, not an error/);
-  assert.equal(rows['Audio polarity'][1], 'estimate');
-  assert.match(rows['Audio polarity'][2], /hardware pulse polarity/);
+  assert.match(rows['MMC5A pins'][2], /static 0/);
+  assert.match(rows['MMC5A pins'][2], /memoryless/);
+  assert.match(rows['MMC5A pins'][2], /not errors/);
+  assert.equal(rows['Audio polarity'][1], 'documented · inverted pulses, PCM 2× linear');
+  assert.match(rows['Audio polarity'][2], /Documented and modelled/);
+  assert.match(rows['Audio polarity'][2], /MMC5 pulses are inverted/);
+  assert.match(rows['Audio polarity'][2], /2× high-bit path/);
+  assert.match(rows['Audio polarity'][2], /analog pin-2 filter\/DAC network is not modelled/);
   assert.match(rows['Audio polarity'][2], /not an error/);
 
   // MMC5A shows its pin/timer values and still labels the pin inputs as an estimate.
@@ -742,13 +758,35 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
     'PRG mode', 'CHR mode', 'ExRAM mode', 'PRG regs $5114-$5117', 'PRG slots',
     'CHR regs $5120-$5127', 'CHR regs 2 $5128-$512B', 'Nametable $5105',
     'Fill tile/palette', 'Split', 'IRQ $5203/$5204', 'Multiplier', 'PCM',
+    'ExRAM arbitration', 'ExRAM pending writes', 'Last ExRAM conflict',
   ]) {
     assert.equal(sparseRows[name][1], 'not available', `${name} is not invented`);
   }
   assert.match(sparseRows['PRG slots'][2], /bank not available · writable not available/);
   assert.match(sparseRows['IRQ $5203/$5204'][2], /\$5204=\$not available/);
   assert.equal(sparseRows['MMC5A pins'][1], 'estimate');
-  assert.equal(sparseRows['Audio polarity'][1], 'estimate');
+  assert.equal(sparseRows['Audio polarity'][1], 'documented · inverted pulses, PCM 2× linear');
+
+  // Valid empty values are shown as "none" / "none yet", not as missing fields.
+  const clearRows = Object.fromEntries(mmc5SummaryRows({
+    ...mmc5,
+    exramPendingWrites: [],
+    exramLastConflict: null,
+  }).map((row) => [row[0], row]));
+  assert.equal(clearRows['ExRAM pending writes'][1], 'none');
+  assert.equal(clearRows['Last ExRAM conflict'][1], 'none yet');
+  assert.equal(clearRows['ExRAM arbitration'][1], 'CPU 12 wins · PPU 5 wins · same-dot rule: mode 0/1 CPU, mode 2/3 PPU');
+
+  // Partial arbitration data shows "not available" only for the missing values.
+  const partialRows = Object.fromEntries(mmc5SummaryRows({
+    ...mmc5,
+    exramArbitration: { cpuWins: 4 },
+    exramPendingWrites: [{ dot: 12, address: 0x3c0 }],
+    exramLastConflict: { dot: 12, winner: 'cpu' },
+  }).map((row) => [row[0], row]));
+  assert.match(partialRows['ExRAM arbitration'][1], /CPU 4 wins · PPU not available wins/);
+  assert.equal(partialRows['ExRAM pending writes'][1], '1 pending · dot 12 · $3C0 · not available -> not available · mode not available');
+  assert.equal(partialRows['Last ExRAM conflict'][1], 'dot 12 · addr not available · mode not available · winner cpu');
 
   const disabled = mmc5SummaryRows({ ...mmc5, split: { ...mmc5.split, enabled: false }, irq: { ...mmc5.irq, line: false } });
   const disabledRows = Object.fromEntries(disabled.map((row) => [row[0], row]));

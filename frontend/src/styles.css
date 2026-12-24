@@ -1011,6 +1011,15 @@ body.is-muted .audio-meter-rms {
   color: var(--text-3);
 }
 
+.slot-mapper-details {
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
 .slot.is-bad .slot-meta {
   white-space: normal;
   overflow: visible;

@@ -31,7 +31,8 @@ export const ACCURACY_LABEL_KEYS = Object.freeze({
 });
 
 // Topic groups for the showcase ROMs (round 31: Save-State, Audio/OPLL, Mapper;
-// round 32: MMC3 IRQ revisions, NES 2.0 timing; round 33: MMC5).
+// round 32: MMC3 IRQ revisions, NES 2.0 timing; round 33: MMC5; round 34:
+// MMC5 ExRAM arbitration and split fetch).
 export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'mapper', 'mmc3', 'timing', 'mmc5']);
 export const TOPIC_LABEL_KEYS = Object.freeze({
   savestate: 'romPicker.topicSaveState',
@@ -56,7 +57,7 @@ const TOPIC_TERMS = Object.freeze({
   mapper: 'mapper banking board',
   mmc3: 'mmc3 irq revision rev a b c mc-acc prescaler a12 reload lockout scanline',
   timing: 'timing ntsc pal dendy byte 12 tv system region vblank nmi',
-  mmc5: 'mmc5 exram extended attributes extended attribute fill nametable vertical split multiplier pcm pulse snoop bank',
+  mmc5: 'mmc5 exram extended attributes extended attribute fill nametable vertical split split-fetch fetch scroll fine-x prefetch multiplier pcm pulse snoop bank arbitration gleichtakt conflict same-dot',
 });
 
 /** Lowercase, strip diacritics and collapse whitespace for tolerant search. */

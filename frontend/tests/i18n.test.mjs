@@ -133,7 +133,7 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 198 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 200 ROMs'), 'picker fallback count is current');
   assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
 });
 
@@ -214,17 +214,39 @@ test('round 26 UI: timing, MMC3 revision, undetermined mapper and new picker top
   assert.equal(STRINGS.de['mapperTable.subtitleOne'], undefined, 'singular subtitle removed (always 0 approximate)');
 });
 
-test('round 27 UI: MMC5 topic, mapper block label and MMC5 estimate hint exist in DE and EN', () => {
-  for (const key of ['romPicker.topicMmc5', 'shelf.mapperBlock', 'romInfo.mmc5Estimate']) {
+test('round 27/28 UI: MMC5 topic, mapper block label, facts, limits and state details exist in DE and EN', () => {
+  for (const key of [
+    'romPicker.topicMmc5',
+    'shelf.mapperBlock',
+    'romInfo.mmc5Facts',
+    'romInfo.mmc5Limits',
+    'shelf.mapperMmc5Stats',
+    'shelf.mmc5Conflict',
+    'shelf.mmc5PendingItem',
+    'shelf.mmc5None',
+    'shelf.mmc5Na',
+  ]) {
     assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
   }
   assert.equal(t('de', 'romPicker.topicMmc5'), 'MMC5');
   assert.equal(t('en', 'romPicker.topicMmc5'), 'MMC5');
   assert.equal(t('de', 'shelf.mapperBlock', { name: 'MMC5', version: 1 }), 'Mapper MMC5 v1');
   assert.equal(t('en', 'shelf.mapperBlock', { name: 'MMC5', version: 1 }), 'Mapper MMC5 v1');
-  assert.match(t('de', 'romInfo.mmc5Estimate'), /MMC5A-Pins und Audio-Polarität sind Schätzungen/);
-  assert.match(t('en', 'romInfo.mmc5Estimate'), /MMC5A pins and audio polarity are estimates/);
-  assert.doesNotMatch(t('de', 'romInfo.mmc5Estimate'), /⚠/);
+  assert.equal(t('de', 'shelf.mapperMmc5Stats', {
+    cpu: 5, ppu: 3, pending: '1', conflict: 'keiner', dots: 5678,
+  }), 'MMC5 v2: ExRAM Siege CPU 5 / PPU 3 · Pending-Writes 1 · Letzter Konflikt keiner · PPU-Dots 5678');
+  assert.match(t('en', 'shelf.mapperMmc5Stats', { cpu: 5, ppu: 3, pending: '0', conflict: 'none', dots: 5678 }), /MMC5 v2: ExRAM wins CPU 5 \/ PPU 3 · pending writes 0 · last conflict none · PPU dots 5678/);
+  assert.match(t('de', 'romInfo.mmc5Facts'), /Audio-Polarität.*Pulse invertiert.*PCM 2× linear/);
+  assert.match(t('de', 'romInfo.mmc5Facts'), /Split x = 8·T − \(SCX & 7\)/);
+  assert.match(t('de', 'romInfo.mmc5Facts'), /ExRAM-Regel.*Modus 0\/1 CPU gewinnt, Modus 2\/3 PPU gewinnt/);
+  assert.match(t('de', 'romInfo.mmc5Limits'), /analoges Audio-Netz.*ExRAM-Gleichtakt nur Modell.*MMC5A-Pins ohne Strobe.*PRG-RAM als 64-KiB-Superset/);
+  assert.match(t('en', 'romInfo.mmc5Facts'), /audio polarity \(pulses inverted, PCM 2× linear\)/);
+  assert.match(t('en', 'romInfo.mmc5Facts'), /split x = 8·T − \(SCX & 7\)/);
+  assert.match(t('en', 'romInfo.mmc5Facts'), /ExRAM rule \(mode 0\/1 CPU wins, mode 2\/3 PPU wins\)/);
+  assert.match(t('en', 'romInfo.mmc5Limits'), /analog audio network.*ExRAM same-dot only model.*MMC5A pins without strobe.*PRG RAM as 64 KiB superset/);
+  assert.doesNotMatch(t('de', 'romInfo.mmc5Facts'), /⚠/);
+  assert.doesNotMatch(t('de', 'romInfo.mmc5Limits'), /⚠/);
+  assert.doesNotMatch(t('en', 'romInfo.mmc5Limits'), /⚠/);
 });
 
 test('round 24 UI: accuracy chips, favourites markup and DE/EN texts are present', () => {

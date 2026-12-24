@@ -518,7 +518,16 @@ the old base64 string; no other core behaviour changed.
   timerIrqFlag }` from the Mapper5 fields; every field is copied only when
   the core provides it (typed arrays included, `lastChrSet` as boolean), so
   older/partial mapper objects omit fields and the debugger shows `not
-  available` instead of invented zeros. `apuMixer`
+  available` instead of invented zeros. Round 28 adds the Round-34 ExRAM
+  same-dot arbitration fields `exramArbitration { cpuWins, ppuWins }`,
+  `exramPendingWrites[] { dot, address, value, previous, mode }` and
+  `exramLastConflict { dot, address, mode, winner } | null`; they are copied
+  only when present (a real `null` conflict stays `null`, a missing field is
+  omitted), so the debugger shows `none yet` only for a recorded empty
+  conflict and `not available` for missing values. `saveStateMapperBlocks()`
+  reads the same fields plus `ppuTotalDots` from the NES2
+  `payload.ppu.totalDots` for MMC5 version 2 blocks; MMC5 v1 blocks keep the
+  plain `{ name, version }` shape. `apuMixer`
   (`{ window: 60, frames, channels: ['pulse1','pulse2','triangle','noise',
   'dmc','pcm','mix'], history[{ frame, ...levels }], peaks, current, last,
   sampleRate }`, levels normalised to 0..1, mix up to 1.25). The mixer

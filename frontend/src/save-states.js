@@ -37,11 +37,75 @@ export function isLegacyNesState(systemId, state) {
   return systemId === 'nes' && !!state && typeof state === 'object' && state.version === 1;
 }
 
+const finiteOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const integerOrNull = (value) => (Number.isInteger(value) ? value : null);
+
+/** Copy the Round-34 MMC5 v2 fields from payload.mapper.state and payload.ppu. */
+function readMmc5V2(mapperState, payload) {
+  const state = mapperState && typeof mapperState === 'object' && !Array.isArray(mapperState)
+    ? mapperState
+    : null;
+  const details = {};
+  if (state) {
+    const arb = state.exramArbitration;
+    if (arb && typeof arb === 'object' && !Array.isArray(arb)) {
+      details.exramArbitration = {
+        cpuWins: integerOrNull(arb.cpuWins),
+        ppuWins: integerOrNull(arb.ppuWins),
+      };
+    } else {
+      details.exramArbitration = null;
+    }
+    if (Array.isArray(state.exramPendingWrites)) {
+      details.exramPendingWrites = state.exramPendingWrites
+        .filter((write) => write && typeof write === 'object' && !Array.isArray(write))
+        .map((write) => ({
+          dot: finiteOrNull(write.dot),
+          address: integerOrNull(write.address),
+          value: integerOrNull(write.value),
+          previous: integerOrNull(write.previous),
+          mode: integerOrNull(write.mode),
+        }));
+    } else {
+      details.exramPendingWrites = null;
+    }
+    // A v2 block stores null when no same-dot conflict happened yet. Only add
+    // the key when the block actually carries it, so a missing field stays
+    // distinguishable from "no conflict" in the UI.
+    if (Object.prototype.hasOwnProperty.call(state, 'exramLastConflict')) {
+      const conflict = state.exramLastConflict;
+      if (conflict === null) details.exramLastConflict = null;
+      else if (conflict && typeof conflict === 'object' && !Array.isArray(conflict)) {
+        details.exramLastConflict = {
+          dot: finiteOrNull(conflict.dot),
+          address: integerOrNull(conflict.address),
+          mode: integerOrNull(conflict.mode),
+          winner: typeof conflict.winner === 'string' && conflict.winner ? conflict.winner : null,
+        };
+      } else {
+        details.exramLastConflict = null;
+      }
+    }
+  } else {
+    details.exramArbitration = null;
+    details.exramPendingWrites = null;
+  }
+  // Ppu.totalDots is stored in the NES2 PPU payload (default 0 in older blocks).
+  const ppu = payload.ppu;
+  details.ppuTotalDots = ppu && typeof ppu === 'object' && !Array.isArray(ppu)
+    ? integerOrNull(ppu.totalDots)
+    : null;
+  return details;
+}
+
 /**
  * Mapper sub-blocks stored inside a state, e.g. the NES2 payload.mapper block
  * from round 33 (`{ name: 'MMC5', version: 1, state }`). Returns
  * `[{ name, version }]` (version null when missing) or [] for states without
  * a mapper block (NROM, legacy v1, other systems, malformed blocks).
+ * Mapper 5 blocks with version 2 add `mmc5` with the Round-34 fields
+ * `exramArbitration`, `exramPendingWrites`, `exramLastConflict` and the PPU
+ * `totalDots` (old version 1 blocks keep the plain `{ name, version }` shape).
  */
 export function saveStateMapperBlocks(systemId, state) {
   if (systemId !== 'nes' || !state || typeof state !== 'object' || Array.isArray(state)) return [];
@@ -53,7 +117,9 @@ export function saveStateMapperBlocks(systemId, state) {
   if (!mapper || typeof mapper !== 'object' || Array.isArray(mapper)) return [];
   const name = typeof mapper.name === 'string' && mapper.name.trim() ? mapper.name.trim() : 'Mapper';
   const version = Number.isInteger(mapper.version) ? mapper.version : null;
-  return [{ name, version }];
+  const out = { name, version };
+  if (name === 'MMC5' && version === 2) out.mmc5 = readMmc5V2(mapper.state, payload);
+  return [out];
 }
 
 export class SaveStateError extends Error {

@@ -599,6 +599,45 @@ export function mmc5SummaryRows(mmc5) {
   const multText = multA === null && multB === null && multProduct === null
     ? NA
     : `${multA ?? NA} × ${multB ?? NA} = ${multProduct ?? NA}${multProduct !== null ? ` ($${hex(multProduct, 4)})` : ''}`;
+  const arbRaw = mmc5.exramArbitration && typeof mmc5.exramArbitration === 'object' && !Array.isArray(mmc5.exramArbitration)
+    ? mmc5.exramArbitration
+    : null;
+  const cpuWins = arbRaw ? num(arbRaw.cpuWins) : null;
+  const ppuWins = arbRaw ? num(arbRaw.ppuWins) : null;
+  const arbValue = cpuWins === null && ppuWins === null
+    ? NA
+    : `CPU ${cpuWins ?? NA} wins · PPU ${ppuWins ?? NA} wins · same-dot rule: mode 0/1 CPU, mode 2/3 PPU`;
+  const hasPending = Array.isArray(mmc5.exramPendingWrites);
+  const pendingList = hasPending ? mmc5.exramPendingWrites : [];
+  const pendingWriteText = (write) => {
+    const w = write && typeof write === 'object' ? write : {};
+    const dot = num(w.dot);
+    const address = num(w.address);
+    const value = num(w.value);
+    const previous = num(w.previous);
+    const mode = num(w.mode);
+    return `dot ${dot ?? NA} · ${address !== null ? `$${hex(address, 3)}` : NA} · ${value !== null ? `$${hex(value)}` : NA} -> ${previous !== null ? `$${hex(previous)}` : NA} · mode ${mode ?? NA}`;
+  };
+  const pendingValue = !hasPending
+    ? NA
+    : pendingList.length === 0
+      ? 'none'
+      : `${pendingList.length} pending · ${pendingList.slice(0, 3).map(pendingWriteText).join(' · ')}${pendingList.length > 3 ? ` · +${pendingList.length - 3} more` : ''}`;
+  const hasLastConflict = Object.prototype.hasOwnProperty.call(mmc5, 'exramLastConflict');
+  const lastConflictRaw = mmc5.exramLastConflict;
+  let lastConflictValue = NA;
+  if (hasLastConflict) {
+    if (lastConflictRaw === null) lastConflictValue = 'none yet';
+    else if (lastConflictRaw && typeof lastConflictRaw === 'object' && !Array.isArray(lastConflictRaw)) {
+      const dot = num(lastConflictRaw.dot);
+      const address = num(lastConflictRaw.address);
+      const mode = num(lastConflictRaw.mode);
+      const winner = typeof lastConflictRaw.winner === 'string' && lastConflictRaw.winner ? lastConflictRaw.winner : null;
+      if (dot !== null || address !== null || mode !== null || winner !== null) {
+        lastConflictValue = `dot ${dot ?? NA} · addr ${address !== null ? `$${hex(address, 3)}` : NA} · mode ${mode ?? NA} · winner ${winner ?? NA}`;
+      }
+    }
+  }
   const isMmc5a = bool(mmc5.isMmc5a);
   const mmc5a = mmc5.mmc5a && typeof mmc5.mmc5a === 'object' ? mmc5.mmc5a : {};
   const pinsValue = isMmc5a === true ? 'estimate · pin inputs 0' : isMmc5a === false ? `estimate · not active (${variant})` : 'estimate';
@@ -616,11 +655,14 @@ export function mmc5SummaryRows(mmc5) {
     ['CHR regs 2 $5128-$512B', chrText12, '$5128-$512B (8×16 BG set) · 10-bit bank values, high bits from $5130'],
     ['Nametable $5105', ntText, '$5105 bit pairs per nametable page: 0 = CIRAM 0, 1 = CIRAM 1, 2 = ExRAM, 3 = Fill mode'],
     ['Fill tile/palette', fillText, '$5106 fill tile · $5107 fill palette (2 bits, replicated across all four attribute quadrants)'],
-    ['Split', splitValue, `split ${splitEnabled === null ? NA : splitEnabled ? 'enabled' : 'disabled'} · threshold ${num(split.threshold) ?? NA} tile column · scroll ${num(split.scroll) ?? NA} · bank ${num(split.bank) ?? NA} · PPU line ${num(split.scanline) ?? NA} -> ExRAM row ${num(split.y) ?? NA} · active on current line/column ${yesNo(bool(split.active))}`],
+    ['Split', splitValue, `split ${splitEnabled === null ? NA : splitEnabled ? 'enabled' : 'disabled'} · threshold ${num(split.threshold) ?? NA} tile column · scroll ${num(split.scroll) ?? NA} · bank ${num(split.bank) ?? NA} · PPU line ${num(split.scanline) ?? NA} -> ExRAM row ${num(split.y) ?? NA} · active on current line/column ${yesNo(bool(split.active))} · boundary x = 8*T - (SCX & 7): left x < boundary, right x >= boundary`],
     ['IRQ $5203/$5204', irqValue, `IRQ ${irqLine === null ? NA : irqLine ? 'asserted' : 'clear'} · enabled ${yesNo(irqEnabled)} · scanline counter ${irqCounter ?? NA} · $5204=$${status5204 !== null ? hex(status5204) : NA} (bit 7 = pending, bit 6 = in frame) · PCM IRQ ${pcmIrqEnabled === null ? NA : pcmIrqEnabled ? 'enabled' : 'off'}${pcmIrqTripped === true ? ' (tripped)' : pcmIrqTripped === null ? ` (${NA})` : ''}`],
     ['Multiplier', multText, `8×8→16 multiplier via $5205/$5206 (read low byte at $5205, high byte at $5206)${multProduct !== null ? ` · result low $${hex(multProduct & 0xff)} high $${hex((multProduct >> 8) & 0xff)}` : ''}`],
     ['PCM', pcmText, `$5011 DAC level ${pcmLevel !== null ? `${pcmLevel}/255` : NA} · $5015 sound enable ${pcmSoundEnable !== null ? `$${hex(pcmSoundEnable)}` : NA}`],
-    ['MMC5A pins', pinsValue, `CL3/SL3 pin inputs ($5207-$520A) are modelled as 0 (documented estimate, not an error)${pinValues}`],
-    ['Audio polarity', 'estimate', 'Documented estimate, not an error: both MMC5 pulses are mixed through the APU pulse mixer; the hardware pulse polarity and the analog filter/DAC network are not modelled (PCM DAC is a linear 8-bit level with one DMC-equivalent weight).'],
+    ['ExRAM arbitration', arbValue, 'Same-dot CPU/PPU arbitration model (round 34): a CPU ExRAM write is stamped at dot 3*W+2 and compared with Ppu.totalDots; on a same-dot conflict mode 0/1 lets the CPU win and mode 2/3 lets the PPU win. Counters: cpuWins/ppuWins; rows show "not available" when the core does not provide the fields.'],
+    ['ExRAM pending writes', pendingValue, 'Pending CPU ExRAM writes (exramPendingWrites, max 32): dot, ExRAM address, value, previous value and mode. Non-colliding writes are dropped when the PPU dot passes their timestamp.'],
+    ['Last ExRAM conflict', lastConflictValue, 'Last same-dot conflict (exramLastConflict): PPU dot, ExRAM address, mode and winner (cpu/ppu); "none yet" until the first conflict.'],
+    ['MMC5A pins', pinsValue, `CL3/SL3 pin inputs ($5207-$520A) are static 0 and $5800-$5BFF is memoryless (open bus, writes only strobe without state) — documented estimates/limits, not errors${pinValues}`],
+    ['Audio polarity', 'documented · inverted pulses, PCM 2× linear', 'Documented and modelled (round 34): both MMC5 pulses are inverted on the APU pulse curve; PCM is negative linear with the 2× high-bit path (MIXER_PCM_UNITS 254). The analog pin-2 filter/DAC network is not modelled (documented limit, not an error).'],
   ];
 }

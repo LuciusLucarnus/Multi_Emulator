@@ -2790,6 +2790,45 @@ class App {
     if (show) this._renderShelf();
   }
 
+  /** Plain text for the Round-34 MMC5 v2 state details (empty for v1/other mappers). */
+  _mmc5StateDetails(block, lang) {
+    const details = block && block.mmc5;
+    if (!details) return '';
+    const na = t(lang, 'shelf.mmc5Na');
+    const hex = (value, width) => (Number.isFinite(value)
+      ? `$${value.toString(16).toUpperCase().padStart(width, '0')}`
+      : na);
+    const arb = details.exramArbitration;
+    const cpu = arb && Number.isFinite(arb.cpuWins) ? arb.cpuWins : na;
+    const ppu = arb && Number.isFinite(arb.ppuWins) ? arb.ppuWins : na;
+    let pending = na;
+    if (Array.isArray(details.exramPendingWrites)) {
+      pending = details.exramPendingWrites.length
+        ? `${details.exramPendingWrites.length} (${details.exramPendingWrites.map((write) => t(lang, 'shelf.mmc5PendingItem', {
+          dot: Number.isFinite(write.dot) ? write.dot : na,
+          address: hex(write.address, 3),
+          value: hex(write.value, 2),
+          previous: hex(write.previous, 2),
+          mode: Number.isFinite(write.mode) ? write.mode : na,
+        })).join('; ')})`
+        : '0';
+    }
+    let conflict = na;
+    if (details.exramLastConflict === null) {
+      conflict = t(lang, 'shelf.mmc5None');
+    } else if (details.exramLastConflict && typeof details.exramLastConflict === 'object') {
+      const last = details.exramLastConflict;
+      conflict = t(lang, 'shelf.mmc5Conflict', {
+        dot: Number.isFinite(last.dot) ? last.dot : na,
+        address: hex(last.address, 3),
+        mode: Number.isFinite(last.mode) ? last.mode : na,
+        winner: typeof last.winner === 'string' && last.winner ? last.winner : na,
+      });
+    }
+    const dots = Number.isFinite(details.ppuTotalDots) ? details.ppuTotalDots : na;
+    return t(lang, 'shelf.mapperMmc5Stats', { cpu, ppu, pending, conflict, dots });
+  }
+
   _renderShelf() {
     const sys = this.state.system || findSystem(this.settings.system);
     if (!sys) return;
@@ -2834,16 +2873,24 @@ class App {
         const versionText = slotVersion
           ? ` · ${t(lang, slotVersion.legacy ? 'shelf.slotVersionOld' : 'shelf.slotVersion', { n: slotVersion.version })}`
           : '';
-        // Round 27: mapper sub-blocks in the state (NES2 payload.mapper) with version.
-        const mapperText = saveStateMapperBlocks(sys.id, entry.state)
+        // Round 27/28: mapper sub-blocks in the state (NES2 payload.mapper) with version;
+        // MMC5 v2 adds ExRAM arbitration, pending writes, last conflict and PPU totalDots.
+        const mapperBlocks = saveStateMapperBlocks(sys.id, entry.state);
+        const mapperText = mapperBlocks
           .map((block) => ` · ${t(lang, 'shelf.mapperBlock', { name: block.name, version: block.version ?? '?' })}`)
           .join('');
+        const mapperDetails = mapperBlocks
+          .map((block) => this._mmc5StateDetails(block, lang))
+          .filter(Boolean)
+          .join(' | ');
         const metaText = `${dateText}${versionText}${mapperText}${mismatch}`;
+        const metaTitle = mapperDetails ? `${metaText} · ${mapperDetails}` : metaText;
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
           <div class="slot-info">
             <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">${escapeHtml(entry.romName || 'ROM')}</span></div>
-            <div class="slot-meta" title="${escapeHtml(metaText)}">${escapeHtml(metaText)}</div>
+            <div class="slot-meta" title="${escapeHtml(metaTitle)}">${escapeHtml(metaText)}</div>
+            ${mapperDetails ? `<div class="slot-mapper-details" data-slot-mmc5>${escapeHtml(mapperDetails)}</div>` : ''}
           </div>
           <div class="slot-actions">
             ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.loadTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.load'))}</button>`}
