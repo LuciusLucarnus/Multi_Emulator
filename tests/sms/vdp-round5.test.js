@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Vdp, LIGHTGUN_PULSE_DOTS } from '../../systems/sms/Vdp.js';
+import { Vdp, LIGHTGUN_PULSE_DOTS, LINE_IRQ_DELAY_DOTS } from '../../systems/sms/Vdp.js';
 import { Sms } from '../../systems/sms/Sms.js';
 
 function rgbAt(vdp, x, y) {
@@ -91,12 +91,15 @@ test('VDP: status flags latch, overflow resets per frame and per line', () => {
   assert.equal(v.lineOverflow, true);
   assert.equal(v.lastOverflowLine, 51);
 
-  // Do not read status: the next frame start clears the latched overflow.
+  // Do not read status: the latched overflow survives the frame wrap.
   v.stepMasterDots((262 - 51) * 342); // next frame line 0 dot 1
   assert.equal(v.frame, 2);
   assert.equal(v.line, 0);
-  assert.equal(v.overflowFlag, false);
   assert.equal(v.lineOverflow, false);
+  assert.equal(v.overflowFlag, true);
+  assert.equal(v.readStatus() & 0x40, 0x40);
+  assert.equal(v.overflowFlag, false);
+  assert.equal(v.readStatus() & 0x40, 0);
   v.stepMasterDots(51 * 342); // line 51 dot 1 of the new frame
   assert.equal(v.overflowFlag, true);
   assert.equal(v.lastOverflowLine, 51);
@@ -135,11 +138,17 @@ test('VDP: VBlank, HBlank, line and collision flags use latch semantics', () => 
   l.regs[0] = 0x14; // mode 4 + IE1
   l.regs[10] = 5;
   l.lineCounter = 2;
-  l.stepMasterDots(2 * 342 + 1); // line 2 starts -> counter underflows/reloads 5
+  l.stepMasterDots(2 * 342); // line 2 dot 0: underflow + reload scheduled
+  assert.equal(l.line, 2);
+  l.stepMasterDots(1); // line 2 dot 0 processed: IRQ still pending after delay
+  assert.equal(l.linePending, false);
+  assert.equal(l.irqPending(), false);
+  l.stepMasterDots(LINE_IRQ_DELAY_DOTS - 1); // IRQ fires near the end of line 2
   assert.equal(l.line, 2);
   assert.equal(l.linePending, true);
   assert.equal(l.irqPending(), true);
-  l.stepMasterDots(342); // line 3: latch remains
+  l.stepMasterDots(342 - LINE_IRQ_DELAY_DOTS); // line 3: latch remains
+  assert.equal(l.line, 3);
   assert.equal(l.linePending, true);
   l.readStatus();
   assert.equal(l.linePending, false);

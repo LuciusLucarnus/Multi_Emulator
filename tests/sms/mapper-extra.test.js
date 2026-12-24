@@ -179,9 +179,9 @@ test('SMS: Memory Control $3E disables cartridge, work RAM and I/O ranges', () =
   assert.equal(sys.ioRead(0xdc), 0xff);
   assert.equal(sys.ioRead(0xdd), 0xff);
   sys.ioWrite(0x3f, 0x00);
-  assert.equal(sys.ioRead(0x3f), 0xff); // still $FF because ioControl unchanged
+  assert.equal(sys.ioRead(0x3f), 0x0f); // reset value, write ignored while I/O disabled
   sys.ioWrite(0x3e, 0xab);
-  assert.equal(sys.ioRead(0x3f), 0xff);
+  assert.equal(sys.ioRead(0x3f), 0x0f);
   assert.equal(sys.ioRead(0xdc) & 0x01, 0);
 });
 

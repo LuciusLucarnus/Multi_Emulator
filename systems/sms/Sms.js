@@ -3,7 +3,11 @@
 // 'gg' (160x144 crop, stereo PSG port $06, Start button register port $00 / NMI).
 // Options: region 'ntsc'|'pal', mapper 'sega'|'codemasters', flash, cartRam,
 // battery, sms1Quirks, lcdGhosting, ghostStrength, vramStall, stallCycles,
-// tvTuner, threeDGlasses, psgLowPassHz, psgNonlinearDac.
+// tvTuner, threeDGlasses, psgLowPassHz, psgNonlinearDac, consoleRegion
+// ('jp'|'export'), bios/biosRom (Uint8Array/Array), ggVolume.
+// Without a BIOS the SMS starts in the post-BIOS state (as left by the real
+// Master System BIOS); the Game Gear starts with its power-on register state.
+// With a BIOS the SMS/GG starts at $0000 with the BIOS mapped at reset.
 
 import { Z80 } from './Z80.js';
 import { Vdp } from './Vdp.js';
@@ -25,6 +29,18 @@ const HEADER_SIG = 'TMR SEGA';
 export function detectBattery(productCode) {
   const s = String(productCode | 0).padStart(4, '0').slice(-4);
   return /^[579]5/.test(s);
+}
+
+function normalizeBios(input) {
+  if (!input) return null;
+  let bytes = null;
+  if (input instanceof Uint8Array) bytes = Uint8Array.from(input);
+  else if (ArrayBuffer.isView(input)) {
+    bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength).slice();
+  } else if (input instanceof ArrayBuffer) bytes = new Uint8Array(input).slice();
+  else if (Array.isArray(input)) bytes = Uint8Array.from(input);
+  if (!bytes || bytes.length < 0x400) return null;
+  return bytes;
 }
 
 function freshLinkCable() {
@@ -100,6 +116,9 @@ export function parseSmsRom(input, options = {}) {
   const mapper = options.mapper === 'codemasters' || options.mapper === 'sega'
     ? options.mapper : detectedMapper;
   const battery = options.battery !== undefined ? !!options.battery : !!(header && header.battery);
+  const consoleRegion = options.consoleRegion === 'jp' ? 'jp'
+    : (options.consoleRegion === 'export' ? 'export' : (header ? header.region : 'export'));
+  const bios = normalizeBios(options.bios ?? options.biosRom);
   if (header) header.mapper = mapper;
   return {
     system: 'sms',
@@ -109,7 +128,9 @@ export function parseSmsRom(input, options = {}) {
     mapper,
     battery,
     codemasters: detectedMapper === 'codemasters',
-    region: options.region === 'pal' ? 'pal' : 'ntsc'
+    region: options.region === 'pal' ? 'pal' : 'ntsc',
+    consoleRegion,
+    bios
   };
 }
 
@@ -126,6 +147,10 @@ export class Sms {
     this.sampleRate = options.sampleRate || 44100;
     this.mapperKind = options.mapper === 'codemasters' || options.mapper === 'sega'
       ? options.mapper : (cartridge.mapper || 'sega');
+    this.consoleRegion = options.consoleRegion === 'jp' ? 'jp'
+      : (options.consoleRegion === 'export' ? 'export' : (cartridge.consoleRegion || cartridge.header?.region || 'export')) === 'jp' ? 'jp' : 'export';
+    this.bios = cartridge.bios ?? normalizeBios(options.bios ?? options.biosRom);
+    this.hasBios = !!this.bios;
 
     this.battery = options.battery !== undefined ? !!options.battery
       : !!(cartridge.battery ?? cartridge.header?.battery);
@@ -139,7 +164,11 @@ export class Sms {
       lcdGhosting: options.lcdGhosting,
       ghostStrength: options.ghostStrength
     });
-    this.psg = new Psg({ lowPassHz: options.psgLowPassHz, nonlinearDac: options.psgNonlinearDac });
+    this.psg = new Psg({
+      lowPassHz: options.psgLowPassHz,
+      nonlinearDac: options.psgNonlinearDac,
+      ggVolume: options.ggVolume
+    });
     this.cpu = new Z80({
       read8: (addr) => this.read8(addr),
       write8: (addr, val) => this.write8(addr, val),
@@ -150,7 +179,7 @@ export class Sms {
     this.sampleBuffer = [];
     this.sampleAcc = 0;
     this.memoryControl = 0xab;
-    this.ioControl = 0xff;
+    this.ioControl = 0x0f;
     this.buttons1 = 0;
     this.buttons2 = 0;
     this.pausePressed = false;
@@ -162,6 +191,11 @@ export class Sms {
     this.threeDGlasses = options.threeDGlasses === true || options.glasses3d === true;
     this.glasses3dState = 0;
     this.frames = 0;
+    this.biosBanks = [0, 0, 1];
+    this.biosWriteDetected = false;
+    this.biosWrites = 0;
+    this.biosSlotWrites = 0;
+    this.biosMapperWrites = 0;
     this.reset();
   }
 
@@ -174,8 +208,7 @@ export class Sms {
     this.cpu.reset();
     this.sampleBuffer = [];
     this.sampleAcc = 0;
-    this.memoryControl = 0xab;
-    this.ioControl = 0xff;
+    this.ioControl = 0x0f;
     this.buttons1 = 0;
     this.buttons2 = 0;
     this.pausePressed = false;
@@ -184,6 +217,26 @@ export class Sms {
     this.linkCable = freshLinkCable();
     this.glasses3dState = 0;
     this.frames = 0;
+    this.biosBanks = [0, 0, 1];
+    this.biosWriteDetected = false;
+    this.biosWrites = 0;
+    this.biosSlotWrites = 0;
+    this.biosMapperWrites = 0;
+
+    if (this.bios) {
+      // BIOS boot: BIOS mapped and enabled, cart/card/expansion disabled, RAM/IO on.
+      this.memoryControl = 0xe3;
+    } else if (this.model === 'gg') {
+      // Game Gear start mode without BIOS: cart always mapped, GG power-on VDP.
+      this.memoryControl = 0xa8;
+      this.vdp.applyGgPowerOnState();
+      this.mapper.ram[0] = 0xa8;
+    } else {
+      // Master System post-BIOS state without a BIOS ROM.
+      this.memoryControl = 0xab;
+      this.vdp.applySmsPostBiosState();
+      this.mapper.ram[0] = 0xab;
+    }
   }
 
   get framebuffer() { return this.vdp.framebuffer; }
@@ -277,8 +330,8 @@ export class Sms {
   cartridgeDisabled() { return this.model !== 'gg' && (this.memoryControl & 0x40) !== 0; }
   ioDisabled() { return this.model !== 'gg' && (this.memoryControl & 0x04) !== 0; }
   // Port $3E bits are active low. Expansion/card bits only exist on SMS1;
-  // without expansion/card media (and without a BIOS ROM) they stay state-only
-  // and never mask the cartridge fallback in this core.
+  // without a BIOS ROM they stay state-only and never mask the cartridge
+  // fallback in this core.
   expansionEnabled() { return this.model !== 'gg' && (this.memoryControl & 0x80) === 0; }
   cardEnabled() { return this.model !== 'gg' && (this.memoryControl & 0x20) === 0; }
   biosEnabled() { return (this.memoryControl & 0x08) === 0; }
@@ -294,6 +347,15 @@ export class Sms {
       biosEnabled: this.biosEnabled(),
       ioEnabled: this.ioEnabled()
     };
+  }
+
+  biosReadBank(addr) {
+    const len = this.bios.length;
+    if (addr < 0x0400) return this.bios[addr % len];
+    const slot = addr < 0x4000 ? 0 : addr < 0x8000 ? 1 : 2;
+    const bank = this.biosBanks[slot] ?? 0;
+    const off = (bank * 0x4000 + (addr & 0x3fff)) % len;
+    return this.bios[off];
   }
 
   // SegaScope 3-D glasses adapter (card-slot bus listener, option).
@@ -313,6 +375,15 @@ export class Sms {
   read8(addr) {
     addr &= 0xffff;
     if (addr < 0xc000) {
+      if (this.bios) {
+        if (this.biosEnabled()) {
+          if (addr < 0x0400) return this.bios[addr % this.bios.length];
+          if (!this.cartridgeDisabled()) return this.mapper.read(addr);
+          return this.biosReadBank(addr);
+        }
+        if (this.cartridgeDisabled()) return 0xff; // empty card/expansion slot
+        return this.mapper.read(addr);
+      }
       if (this.cartridgeDisabled()) return 0xff;
       return this.mapper.read(addr);
     }
@@ -333,11 +404,23 @@ export class Sms {
       this.glasses3dState = val & 1;
     }
     if (addr < 0xc000) {
+      if (this.bios && this.biosEnabled()) {
+        this.biosWrites++;
+        this.biosWriteDetected = true;
+        if (addr >= 0x0400 && !this.cartridgeDisabled()) this.mapper.write(addr, val);
+        return;
+      }
       if (this.cartridgeDisabled()) return;
       this.mapper.write(addr, val);
       return;
     }
     if (addr >= 0xfffc && this.mapperKind === 'sega') {
+      if (this.bios && this.biosEnabled()) {
+        this.biosMapperWrites++;
+        this.biosWriteDetected = true;
+        const reg = addr & 3;
+        if (reg >= 1 && reg <= 3) this.biosBanks[reg - 1] = val & 0x3f;
+      }
       if (this.ramDisabled() || this.cartRamOverlay()) this.mapper.writeRegister(addr & 3, val);
       else this.mapper.write(addr, val);
       return;
@@ -351,7 +434,7 @@ export class Sms {
     const p = port & 0xff;
     if (this.model === 'gg' && p <= 0x06) {
       if (p === 0) {
-        let v = 0x40 | (this.region === 'pal' ? 0x20 : 0x00);
+        let v = (this.consoleRegion === 'jp' ? 0x00 : 0x40) | (this.region === 'pal' ? 0x20 : 0x00);
         v |= this.startPressed ? 0x00 : 0x80;
         return v;
       }
@@ -401,7 +484,14 @@ export class Sms {
       }
       return;
     }
-    if (p === 0x3e) { this.memoryControl = val; return; }
+    if (p === 0x3e) {
+      this.memoryControl = val;
+      if (this.bios) {
+        this.biosSlotWrites++;
+        this.biosWriteDetected = true;
+      }
+      return;
+    }
     if (p === 0x3f) {
       if (this.ioDisabled()) return;
       const prevA = this.thLevel(this.ioControl, 1);
@@ -546,8 +636,15 @@ export class Sms {
       if (this.trLevelB(this.ioControl) === 0) v &= ~0x08;
     }
     if (this.tvTuner) v &= ~0x20; // cartridge CONT pin pulled low for detection
-    if (this.thLevel(this.ioControl, 1) === 0 || this.vdp.lightgunActive(1)) v &= ~0x40;
-    if (this.thLevel(this.ioControl, 3) === 0 || this.vdp.lightgunActive(2)) v &= ~0x80;
+    let thA = this.thLevel(this.ioControl, 1);
+    let thB = this.thLevel(this.ioControl, 3);
+    // Japanese SMS: TH outputs read back as 0 regardless of the output level.
+    if (this.consoleRegion === 'jp') {
+      if (!(this.ioControl & 0x02)) thA = 0;
+      if (!(this.ioControl & 0x08)) thB = 0;
+    }
+    if (thA === 0 || this.vdp.lightgunActive(1)) v &= ~0x40;
+    if (thB === 0 || this.vdp.lightgunActive(2)) v &= ~0x80;
     return v;
   }
 
@@ -616,6 +713,27 @@ export class Sms {
       battery: this.battery,
       width: this.vdp.width,
       height: this.vdp.height,
+      stateBlocks: {
+        format: 'SMS35',
+        version: 1,
+        vdp: {
+          lineIrqCountdown: this.vdp.lineIrqCountdown,
+          ggCramLatch: this.vdp.ggCramLatch
+        },
+        psg: {
+          noisePhase: this.psg.noisePhase,
+          ggVolume: this.psg.ggVolume
+        },
+        io: {
+          consoleRegion: this.consoleRegion,
+          biosPresent: !!this.bios,
+          biosBanks: this.biosBanks.slice(),
+          biosWriteDetected: this.biosWriteDetected,
+          biosWrites: this.biosWrites,
+          biosSlotWrites: this.biosSlotWrites,
+          biosMapperWrites: this.biosMapperWrites
+        }
+      },
       cpu: {
         a: c.a, f: c.f, b: c.b, c: c.c, d: c.d, e: c.e, h: c.h, l: c.l,
         a2: c.a2, f2: c.f2, b2: c.b2, c2: c.c2, d2: c.d2, e2: c.e2, h2: c.h2, l2: c.l2,
@@ -649,8 +767,18 @@ export class Sms {
     const c = this.cpu;
     Object.assign(c, state.cpu);
     if (state.cpu.nmiLine === undefined) c.nmiLine = false;
+    const block = state.stateBlocks && state.stateBlocks.format === 'SMS35'
+      && state.stateBlocks.version === 1 ? state.stateBlocks : null;
     this.vdp.loadState(state.vdp);
     this.psg.loadState(state.psg);
+    if (block?.vdp) {
+      if (block.vdp.lineIrqCountdown !== undefined) this.vdp.lineIrqCountdown = block.vdp.lineIrqCountdown;
+      if (block.vdp.ggCramLatch !== undefined) this.vdp.ggCramLatch = block.vdp.ggCramLatch;
+    }
+    if (block?.psg) {
+      if (block.psg.noisePhase !== undefined) this.psg.noisePhase = block.psg.noisePhase;
+      if (block.psg.ggVolume !== undefined) this.psg.ggVolume = block.psg.ggVolume;
+    }
     this.mapper.loadState(state.mapper);
     this.battery = state.battery !== undefined ? !!state.battery : this.battery;
     this.sampleRate = state.sampleRate;
@@ -658,6 +786,13 @@ export class Sms {
     this.sampleAcc = state.sampleAcc;
     this.memoryControl = state.memoryControl;
     this.ioControl = state.ioControl;
+    this.consoleRegion = (block?.io?.consoleRegion ?? state.consoleRegion ?? this.consoleRegion) === 'jp' ? 'jp' : 'export';
+    this.biosBanks = Array.isArray(block?.io?.biosBanks) ? block.io.biosBanks.slice(0, 3) : [0, 0, 1];
+    while (this.biosBanks.length < 3) this.biosBanks.push(0);
+    this.biosWriteDetected = !!block?.io?.biosWriteDetected;
+    this.biosWrites = block?.io?.biosWrites ?? 0;
+    this.biosSlotWrites = block?.io?.biosSlotWrites ?? 0;
+    this.biosMapperWrites = block?.io?.biosMapperWrites ?? 0;
     this.buttons1 = state.buttons1;
     this.buttons2 = state.buttons2;
     this.pausePressed = state.pausePressed;
@@ -671,6 +806,16 @@ export class Sms {
     this.glasses3dState = state.glasses3dState ?? 0;
     this.frames = state.frames;
   }
+}
+
+export function hashSmsState(state) {
+  const text = JSON.stringify(state);
+  let h = 0xcbf29ce484222325n;
+  for (let i = 0; i < text.length; i++) {
+    h ^= BigInt(text.charCodeAt(i));
+    h = BigInt.asUintN(64, h * 0x100000001b3n);
+  }
+  return h.toString(16).padStart(16, '0');
 }
 
 export function createSmsSystem(data, options = {}) {

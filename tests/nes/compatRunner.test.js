@@ -80,13 +80,14 @@ test('compat runner: all own test ROMs boot OK through the same runner', async (
     .filter((name) => /\.nes$/i.test(name))
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
   assert.equal(expectedFiles.length, 110, 'expected 110 own test ROMs');
-  const listed = listRomFiles(ROM_DIR).map((path) => basename(path));
+  const listed = listRomFiles(ROM_DIR, { extensions: ['.nes'] }).map((path) => basename(path));
   assert.deepEqual(listed, expectedFiles);
 
   const start = performance.now();
   const results = await runCompatFolder(ROM_DIR, {
     frames: ALL_ROM_FRAMES,
     concurrency: 4,
+    extensions: ['.nes'],
   });
   const elapsed = performance.now() - start;
 

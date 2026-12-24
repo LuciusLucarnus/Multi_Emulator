@@ -60,12 +60,19 @@ test('PSG: tone registers (latch + data bytes) and square wave period for 3 chan
   assert.equal(p.toneOutput[0], 1);
   assert.ok(p.mix() > 0);
 
-  // Period 0/1 produces DC +1 (PCM mode), not oscillating
+  // Period 0 produces DC +1 (PCM mode), period 1 toggles on every tick.
   const dc = new Psg();
   dc.write(0x80); dc.write(0x00); dc.write(0x90); // tone 0, volume 0
   for (let i = 0; i < 100; i++) dc.step(256);
   assert.equal(dc.toneOutput[0], 1);
   assert.ok(dc.mix() > 0);
+  const one = new Psg();
+  one.write(0x81); one.write(0x90); // tone 1, volume 0
+  assert.equal(one.tone[0], 1);
+  for (let i = 0; i < 10; i++) {
+    one.step(16);
+    assert.equal(one.toneOutput[0], (i & 1) ? 1 : -1);
+  }
 
   // Clock division: 15 cycles do not advance a tick, 16 do
   const c = new Psg();
@@ -85,7 +92,7 @@ test('PSG: noise channel LFSR (white/periodic), rates and reset', () => {
   assert.equal(psg.lfsr, 0x8000);
   psg.write(0xf0); // noise volume 0
   assert.equal(psg.volume[3], 0);
-  psg.step(16 * 0x10 * 20); // 20 LFSR shifts
+  psg.step(16 * 0x10 * 40); // 40 noise periods = 20 LFSR shifts (half rate)
   assert.notEqual(psg.lfsr, 0x8000);
   const whiteState = psg.lfsr;
 
@@ -93,7 +100,7 @@ test('PSG: noise channel LFSR (white/periodic), rates and reset', () => {
   const per = new Psg();
   per.write(0xe0); // periodic, rate 0, LFSR reset
   assert.equal(per.noise, 0);
-  per.step(16 * 0x10 * 20);
+  per.step(16 * 0x10 * 40);
   const periodicState = per.lfsr;
   assert.notEqual(periodicState, whiteState);
   // Writing the noise register resets the LFSR
@@ -106,7 +113,7 @@ test('PSG: noise channel LFSR (white/periodic), rates and reset', () => {
   psg.tone[2] = 0x123;
   psg.write(0xe3); assert.equal(psg.noisePeriod(), 0x123);
   psg.tone[2] = 0;
-  assert.equal(psg.noisePeriod(), 1);
+  assert.equal(psg.noisePeriod(), 0);
 
   // Noise output mixes into channel 3
   const n = new Psg();

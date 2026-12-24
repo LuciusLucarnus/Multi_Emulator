@@ -6,12 +6,23 @@
 // Mode 4: 192/224/240 active lines, 32x28/32x32 name table.
 // Rendering is dot by dot (pixel x = dot 0..255); sprite evaluation happens
 // once per line. Optional SMS1 quirks, VRAM stall and GG LCD ghosting.
-// Status flags are latched until readStatus(): VBlank, HBlank (internal
-// hblankPending), sprite overflow (also cleared at frame start) and collision.
+// Status flags are latched until readStatus(): VBlank, sprite overflow and
+// collision stay set until readStatus() clears them. The HBlank flag is
+// internal. Mode bits: M1=R1.4, M2=R0.1, M3=R1.3, M4=R0.2.
+// The line interrupt counter underflows at start of line, then the IRQ line is
+// asserted LINE_IRQ_DELAY_DOTS later (near the end of that scanline).
 // Mid-frame mode-bit changes corrupt/blank the rest of that line and take
 // effect cleanly on the next line; name-table changes apply at the next tile.
 
 export const LIGHTGUN_PULSE_DOTS = 214; // ~20 us at the 10.6875 MHz master clock
+export const LINE_IRQ_DELAY_DOTS = 316;
+
+const SMS_BIOS_PALETTE = [
+  0x00, 0x3f, 0x3e, 0x3f, 0x30, 0x30, 0x38, 0x3f,
+  0x37, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x03, 0x30, 0x0f, 0x07, 0x16, 0x3f, 0x02, 0x00,
+  0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+];
 
 export class Vdp {
   constructor(options = {}) {
@@ -61,12 +72,14 @@ export class Vdp {
     this.lightgun = null;
     this.lightgunPulse = [0, 0];
     this.lineCounter = 0;
+    this.lineIrqCountdown = 0;
     this.scrollYLatch = 0;
     this.scrollXLatch = 0;
     this.vCounterLatch = 0;
     this.hCounterLatch = 0;
     this.hCounterLatched = false;
     this.pendingStall = 0;
+    this.ggCramLatch = 0;
     this.frame = 0;
     this.line = 0;
     this.dot = 0;
@@ -79,6 +92,62 @@ export class Vdp {
     this.nametableHeight = 224;
     this.resizeFramebuffer(192);
     if (this.ghostBuffer) this.ghostBuffer.fill(0);
+    this.syncMode();
+  }
+
+  // State left by a real Master System BIOS before it jumps to the cartridge.
+  applySmsPostBiosState() {
+    const r = [0x36, 0x80, 0xff, 0xff, 0xff, 0xff, 0xfb, 0x00, 0x00, 0x00, 0xff];
+    this.regs.fill(0);
+    for (let i = 0; i < r.length; i++) this.regs[i] = r[i];
+    this.cram.fill(0);
+    this.cram.set(SMS_BIOS_PALETTE);
+    this.framePending = true;
+    this.overflowFlag = true;
+    this.collisionFlag = false;
+    this.linePending = false;
+    this.lineIrqCountdown = 0;
+    this.hblankPending = false;
+    this.code = 1;
+    this.address = 0x3d6a;
+    this.toggle = false;
+    this.controlFirst = 0;
+    this.readBuffer = 0;
+    this.lineCounter = 0xff;
+    this.scrollXLatch = 0;
+    this.scrollYLatch = 0;
+    this.lastOverflowLine = -1;
+    this.lineGlitch = false;
+    this.lineMode = null;
+    this.line = 0;
+    this.dot = 0;
+    this.dotAcc = 0;
+    this.syncMode();
+  }
+
+  // Game Gear power-on register state when no BIOS ROM is supplied.
+  applyGgPowerOnState() {
+    const r = [0x06, 0x80, 0xff, 0xff, 0xff, 0xff, 0xfb, 0xf0, 0x00, 0x00, 0xff];
+    this.regs.fill(0);
+    for (let i = 0; i < r.length; i++) this.regs[i] = r[i];
+    this.framePending = false;
+    this.overflowFlag = false;
+    this.collisionFlag = false;
+    this.linePending = false;
+    this.lineIrqCountdown = 0;
+    this.hblankPending = false;
+    this.code = 0;
+    this.address = 0;
+    this.toggle = false;
+    this.controlFirst = 0;
+    this.readBuffer = 0;
+    this.lineCounter = 0xff;
+    this.scrollXLatch = 0;
+    this.scrollYLatch = 0;
+    this.lastOverflowLine = -1;
+    this.lineGlitch = false;
+    this.lineMode = null;
+    this.syncMode();
   }
 
   resizeFramebuffer(lines) {
@@ -115,8 +184,8 @@ export class Vdp {
     const r0 = this.regs[0], r1 = this.regs[1];
     return {
       m4: (r0 & 0x04) !== 0,
-      m3: (r0 & 0x02) !== 0 && !this.quirkSms1,
-      m2: (r1 & 0x08) !== 0,
+      m3: (r1 & 0x08) !== 0,
+      m2: (r0 & 0x02) !== 0,
       m1: (r1 & 0x10) !== 0,
       zoom: (r1 & 0x01) !== 0,
       tall: (r1 & 0x02) !== 0
@@ -127,7 +196,6 @@ export class Vdp {
     this.syncMode();
     if (this.line === 0) {
       this.scrollYLatch = this.regs[9];
-      this.overflowFlag = false; // latched overflow does not leak into next frame
       this.tileCache = new Array(1024);
       this.tileCacheLine = -1;
     }
@@ -137,7 +205,7 @@ export class Vdp {
     this.lineMode = this.liveMode();
     if (this.line <= this.activeLines) {
       if (this.lineCounter === 0) {
-        this.linePending = true;
+        this.lineIrqCountdown = LINE_IRQ_DELAY_DOTS;
         this.lineCounter = this.regs[10];
       } else {
         this.lineCounter--;
@@ -151,6 +219,10 @@ export class Vdp {
     let remaining = dots;
     while (remaining-- > 0) {
       if (this.dot === 0) this.startLine();
+      if (this.lineIrqCountdown > 0) {
+        this.lineIrqCountdown--;
+        if (this.lineIrqCountdown === 0) this.linePending = true;
+      }
       if (this.lightgun && this.lightgun.enabled) {
         const lg = this.lightgun;
         if (this.line === lg.y && this.dot === lg.x) {
@@ -218,6 +290,8 @@ export class Vdp {
     }
     this.toggle = false;
     const code = (value >> 6) & 3;
+    this.code = code;
+    this.address = (((value & 0x3f) << 8) | this.controlFirst) & 0x3fff;
     if (code === 2) {
       const reg = value & 0x0f;
       if (reg < 11) {
@@ -234,9 +308,10 @@ export class Vdp {
       }
       return;
     }
-    this.code = code;
-    this.address = (((value & 0x3f) << 8) | this.controlFirst) & 0x3fff;
-    if (code === 0) this.readBuffer = this.vram[this.address];
+    if (code === 0) {
+      this.readBuffer = this.vram[this.address];
+      this.address = (this.address + 1) & 0x3fff;
+    }
   }
 
   readStatus() {
@@ -253,8 +328,8 @@ export class Vdp {
   readData(fromCpu = false) {
     const v = this.readBuffer;
     if (fromCpu) this.noteVramStall();
-    this.address = (this.address + 1) & 0x3fff;
     this.readBuffer = this.vram[this.address];
+    this.address = (this.address + 1) & 0x3fff;
     this.toggle = false;
     return v;
   }
@@ -262,10 +337,21 @@ export class Vdp {
   writeData(value, fromCpu = false) {
     value &= 0xff;
     if (this.code === 3) {
-      const mask = this.gg ? 0x3f : 0x1f;
-      const a = this.address & mask;
-      this.cram[a] = this.gg ? value : (value & 0x3f);
-      this.address = (this.address & ~mask) | ((a + 1) & mask);
+      if (fromCpu) this.noteVramStall();
+      if (this.gg) {
+        if ((this.address & 1) === 0) {
+          this.ggCramLatch = value;
+        } else {
+          const a = this.address & 0x3e;
+          this.cram[a] = this.ggCramLatch & 0xff;
+          this.cram[a | 1] = value;
+        }
+      } else {
+        const a = this.address & 0x1f;
+        this.cram[a] = value & 0x3f;
+      }
+      this.readBuffer = value;
+      this.address = (this.address + 1) & 0x3fff;
     } else {
       if (fromCpu) this.noteVramStall();
       const a = this.address & 0x3fff;
@@ -385,7 +471,7 @@ export class Vdp {
     this.lineOverflow = false;
     this.tileCache = new Array(1024);
     this.tileCacheLine = y;
-    if (!(this.regs[1] & 0x40) || y >= this.activeLines) return;
+    if (y >= this.activeLines) return;
     const lm = this.lineMode || this.liveMode();
     if (lm.m4) {
       this.evalMode4Sprites(y);
@@ -612,13 +698,13 @@ export class Vdp {
       if (spr !== 0) return 16 + spr;
       return nib === 0 ? backdrop : nib;
     }
-    // mode 3: multicolor, 4x4 colour blocks
+    // mode 3: multicolor, 4x4 colour blocks (high nibble left, low nibble right)
     const { nameBase, patternBase } = this.tmsBases();
-    const row = y >> 3, blockRow = (y >> 2) & 1;
+    const row = y >> 3, blockRow = (y >> 2) & 7;
     const col = x >> 3;
     const name = vram[(nameBase + row * 32 + col) & 0x3fff];
     const p = vram[(patternBase + name * 8 + blockRow) & 0x3fff];
-    const nib = (x & 4) ? (p >> 4) & 0x0f : p & 0x0f;
+    const nib = (x & 4) ? (p & 0x0f) : ((p >> 4) & 0x0f);
     return nib === 0 ? backdrop : nib;
   }
 
@@ -672,9 +758,11 @@ export class Vdp {
       hblankPending: this.hblankPending,
       overflowFlag: this.overflowFlag, collisionFlag: this.collisionFlag,
       lastOverflowLine: this.lastOverflowLine,
-      lineCounter: this.lineCounter, scrollYLatch: this.scrollYLatch, scrollXLatch: this.scrollXLatch,
+      lineCounter: this.lineCounter, lineIrqCountdown: this.lineIrqCountdown,
+      scrollYLatch: this.scrollYLatch, scrollXLatch: this.scrollXLatch,
       vCounterLatch: this.vCounterLatch, hCounterLatch: this.hCounterLatch,
       hCounterLatched: this.hCounterLatched, pendingStall: this.pendingStall,
+      ggCramLatch: this.ggCramLatch,
       frame: this.frame, line: this.line, dot: this.dot, dotAcc: this.dotAcc,
       lineOverflow: this.lineOverflow, lineGlitch: this.lineGlitch,
       lineMode: this.lineMode ? { ...this.lineMode } : null,
@@ -708,12 +796,15 @@ export class Vdp {
     this.hblankPending = !!s.hblankPending;
     this.overflowFlag = s.overflowFlag; this.collisionFlag = s.collisionFlag;
     this.lastOverflowLine = s.lastOverflowLine ?? -1;
-    this.lineCounter = s.lineCounter; this.scrollYLatch = s.scrollYLatch;
+    this.lineCounter = s.lineCounter;
+    this.lineIrqCountdown = s.lineIrqCountdown ?? 0;
+    this.scrollYLatch = s.scrollYLatch;
     this.scrollXLatch = s.scrollXLatch ?? 0;
     this.vCounterLatch = s.vCounterLatch ?? 0;
     this.hCounterLatch = s.hCounterLatch ?? 0;
     this.hCounterLatched = !!s.hCounterLatched;
     this.pendingStall = s.pendingStall ?? 0;
+    this.ggCramLatch = s.ggCramLatch ?? 0;
     this.frame = s.frame; this.line = s.line; this.dot = s.dot; this.dotAcc = s.dotAcc;
     this.lineOverflow = !!s.lineOverflow;
     this.lineGlitch = !!s.lineGlitch;

@@ -705,8 +705,8 @@ test('Round 24 state check: report, CLI, errors and all own test ROMs pass', () 
     assert.match(badFrames.stderr, /--frames must be a positive integer/i);
 
     // Every checked-in NES test ROM passes the save/load/compare check.
-    assert.equal(listStateRomEntries(ROM_DIR).length, 110);
-    const allResults = runStateCheckFolder(ROM_DIR, { frames: 8 });
+    assert.equal(listStateRomEntries(ROM_DIR, { extensions: ['.nes'] }).length, 110);
+    const allResults = runStateCheckFolder(ROM_DIR, { frames: 8, extensions: ['.nes'] });
     assert.equal(allResults.length, 110);
     for (const result of allResults) {
       assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Vdp } from '../../systems/sms/Vdp.js';
+import { Vdp, LINE_IRQ_DELAY_DOTS } from '../../systems/sms/Vdp.js';
 
 const RED = 0xff0000, GREEN = 0x00ff00, BLUE = 0x0000ff, YELLOW = 0xffff00, MAGENTA = 0xff00ff, WHITE = 0xffffff;
 
@@ -167,7 +167,7 @@ test('VDP: timing, frame length, V/H counters and status', () => {
   vdp.stepMasterDots(1); // tick at line 192 dot 0 sets VBlank
   assert.equal(vdp.framePending, true);
   assert.equal(vdp.irqPending(), true);
-  assert.equal(vdp.readStatus(), 0x80);
+  assert.equal(vdp.readStatus() & 0x80, 0x80);
   assert.equal(vdp.irqPending(), false);
   assert.equal(vdp.readStatus(), 0x00); // flag was already cleared by the first status read
   assert.equal(vdp.framePending, false);
@@ -209,18 +209,25 @@ test('VDP: line interrupt counter reload and periodic IRQ', () => {
   assert.equal(vdp.dot, 0);
   assert.equal(vdp.lineCounter, 0);
   assert.equal(vdp.linePending, false);
-  vdp.stepMasterDots(1); // startLine(3): underflow + reload
-  assert.equal(vdp.linePending, true);
+  vdp.stepMasterDots(1); // startLine(3): underflow + reload, IRQ delayed
+  assert.equal(vdp.linePending, false);
+  assert.equal(vdp.lineIrqCountdown, LINE_IRQ_DELAY_DOTS - 1);
   assert.equal(vdp.lineCounter, 3);
+  assert.equal(vdp.irqPending(), false);
+  vdp.stepMasterDots(LINE_IRQ_DELAY_DOTS - 1); // IRQ fires near the end of line 3
+  assert.equal(vdp.dot, LINE_IRQ_DELAY_DOTS);
+  assert.equal(vdp.linePending, true);
   assert.equal(vdp.irqPending(), true);
   vdp.readStatus();
   assert.equal(vdp.linePending, false);
   assert.equal(vdp.irqPending(), false);
   // Next underflow 4 lines later (line 7)
-  vdp.stepMasterDots(4 * 342 - 1);
+  vdp.stepMasterDots((342 - LINE_IRQ_DELAY_DOTS) + 3 * 342);
   assert.equal(vdp.line, 7);
   assert.equal(vdp.dot, 0);
-  vdp.stepMasterDots(1);
+  vdp.stepMasterDots(1); // startLine(7): underflow, delayed IRQ
+  assert.equal(vdp.linePending, false);
+  vdp.stepMasterDots(LINE_IRQ_DELAY_DOTS - 1);
   assert.equal(vdp.linePending, true);
   // Disabling IE1 suppresses IRQ even when pending
   vdp.regs[0] = 0x00;
@@ -510,9 +517,9 @@ test('VDP Modes 0-3 (TMS9918 modes) rendering', () => {
   assert.equal(rgb(vdp, 13, 0), BLUE);
   assert.equal(rgb(vdp, 248, 0), BLUE); // right border
 
-  // Mode 2: Graphics II
+  // Mode 2: Graphics II (M2 = R0 bit 1)
   vdp = new Vdp();
-  vdp.regs[0] = 0x00; vdp.regs[1] = 0x48; // display on + M2 -> graphics II
+  vdp.regs[0] = 0x02; vdp.regs[1] = 0x40; // display on + M2 -> graphics II
   vdp.regs[2] = 0x0e; // name $3800
   vdp.regs[3] = 0x80; // colour table $2000
   vdp.regs[4] = 0x00; // pattern table $0000
@@ -533,14 +540,14 @@ test('VDP Modes 0-3 (TMS9918 modes) rendering', () => {
   assert.equal(rgb(vdp, 7, 64), RED);
   assert.equal(rgb(vdp, 6, 64), BLUE);
 
-  // Mode 3: Multicolor (4x4 blocks)
+  // Mode 3: Multicolor (4x4 blocks; M3 = R1 bit 3, high nibble left)
   vdp = new Vdp();
-  vdp.regs[0] = 0x02; vdp.regs[1] = 0x40; // M3=1 -> mode 3
+  vdp.regs[0] = 0x00; vdp.regs[1] = 0x48; // display on + M3=1 -> mode 3
   vdp.regs[2] = 0x0e; vdp.regs[4] = 0x00; vdp.regs[7] = 0x00;
   vdp.cram[16] = 0x30; vdp.cram[1] = 0x03; vdp.cram[2] = 0x0c; vdp.cram[3] = 0x30 | 0x03;
   vdp.vram[0x3800] = 1; // name entry tile 1
-  vdp.vram[1 * 8] = 0x21; // top block row: left=1 red, right=2 green
-  vdp.vram[1 * 8 + 1] = 0x03; // bottom block row: left=3, right=0 transparent
+  vdp.vram[1 * 8] = 0x12; // top block row: left=1 red, right=2 green
+  vdp.vram[1 * 8 + 1] = 0x30; // bottom block row: left=3, right=0 transparent
   vdp.renderLine(0);
   assert.equal(rgb(vdp, 0, 0), RED);
   assert.equal(rgb(vdp, 3, 0), RED);

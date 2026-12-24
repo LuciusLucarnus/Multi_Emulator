@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * PolyCore NES save-state check.
+ * PolyCore NES / SMS / Game Gear save-state check.
  *
- * Boots every .nes test ROM in a folder (recursively), runs a fixed number of
+ * Boots every .nes, .sms and .gg test ROM in a folder (recursively), runs a fixed number of
  * frames, writes a save state, loads it into a fresh system with the same
  * ROM, compares the restored state, and then verifies that both systems stay
  * in lockstep for one more frame. Additionally every ROM runs a rewind plus
@@ -17,25 +17,26 @@
  * Exit codes:
  *   0  every ROM passed
  *   1  at least one ROM failed
- *   2  usage error, missing folder or no .nes files
+ *   2  usage error, missing folder or no supported ROM files
  */
 import { readFileSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { Nes, NesCartridge, hashNesState, parseInes } from '../systems/nes/index.js';
+import { createSmsSystem, hashSmsState } from '../systems/sms/index.js';
 import { listRomEntries } from './compat.js';
 
 export const DEFAULT_STATE_FRAMES = 60;
 export const DEFAULT_REWIND_MOVIE_FRAMES = 4;
 const DEFAULT_FOLDER = resolve('tests/roms');
 
-const HELP = `PolyCore NES save-state check
+const HELP = `PolyCore NES / SMS / Game Gear save-state check
 
 Usage:
   node scripts/statecheck.js [folder] [--frames N] [--json] [--help]
 
-Boots every .nes ROM in <folder> (default ${DEFAULT_FOLDER}) and its
+Boots every .nes, .sms and .gg ROM in <folder> (default ${DEFAULT_FOLDER}) and its
 subfolders for N frames (default ${DEFAULT_STATE_FRAMES}), writes a save state,
 loads it into a fresh system with the same ROM and compares the restored
 state. Then it runs one more frame on both systems and compares again.
@@ -50,7 +51,7 @@ Options:
 Exit codes:
   0  every ROM passed
   1  at least one ROM failed
-  2  usage error, missing folder or no .nes files
+  2  usage error, missing folder or no supported ROM files
 `;
 
 export class StateCheckUsageError extends Error {
@@ -93,23 +94,122 @@ function isDirectory(path) {
   }
 }
 
-/** List all .nes files in a folder tree (hidden files/folders skipped). */
-export function listStateRomEntries(folder) {
+/** List all supported state-check ROM files (NES, SMS, Game Gear) in a folder tree. */
+export function listStateRomEntries(folder, options = {}) {
   if (!folder) throw new StateCheckUsageError('missing ROM folder');
   const dir = resolve(folder);
   if (!isDirectory(dir)) throw new StateCheckUsageError(`ROM folder does not exist: ${dir}`);
+  const extensions = Array.isArray(options.extensions) && options.extensions.length > 0
+    ? options.extensions.map((extension) => String(extension).toLowerCase())
+    : ['.nes', '.sms', '.gg'];
   let entries;
   try {
-    entries = listRomEntries(dir);
+    entries = listRomEntries(dir, { extensions });
   } catch (error) {
     if (error?.code === 'COMPAT_USAGE') throw new StateCheckUsageError(error.message);
     throw error;
   }
-  const nesEntries = entries.filter((entry) => entry.relativePath.toLowerCase().endsWith('.nes'));
-  if (nesEntries.length === 0) {
-    throw new StateCheckUsageError(`no .nes ROM files found in: ${dir}`);
+  return entries;
+}
+
+/** Save/load/continue/rewind checks for one Master System or Game Gear ROM. */
+function checkSmsRomState(bytes, options, frames, result, errors) {
+  const sys = createSmsSystem(bytes);
+  for (let frame = 0; frame < frames; frame++) sys.runFrame();
+
+  const savedText = JSON.stringify(sys.saveState());
+  const saved = JSON.parse(savedText);
+  const savedBytes = new Uint8Array(Buffer.from(savedText, 'utf8'));
+  const savedChecksum = hashSmsState(saved);
+  result.stateChecksum = savedChecksum;
+
+  const restored = createSmsSystem(bytes);
+  restored.loadState(saved);
+  const reloaded = restored.saveState();
+  const reloadedBytes = serializeStateBytes(reloaded);
+  const reloadedChecksum = hashSmsState(reloaded);
+  result.reloadedChecksum = reloadedChecksum;
+  const stateDiff = firstStateDifference(savedBytes, reloadedBytes);
+  if (stateDiff !== -1) {
+    errors.push(
+      `restored state differs from the saved state (byte ${stateDiff}: saved ` +
+        `${savedBytes[stateDiff] ?? 'EOF'}, restored ${reloadedBytes[stateDiff] ?? 'EOF'})`,
+    );
+  } else if (reloadedChecksum !== savedChecksum) {
+    errors.push(
+      `restored state checksum ${reloadedChecksum} does not match saved state ${savedChecksum}`,
+    );
+  } else if (!isDeepStrictEqual(JSON.parse(JSON.stringify(reloaded)), saved)) {
+    errors.push('restored state differs from the saved state');
   }
-  return nesEntries;
+
+  sys.runFrame();
+  restored.runFrame();
+  const originalNextState = sys.saveState();
+  const restoredNextState = restored.saveState();
+  const originalNextBytes = serializeStateBytes(originalNextState);
+  const restoredNextBytes = serializeStateBytes(restoredNextState);
+  const nextDiff = firstStateDifference(originalNextBytes, restoredNextBytes);
+  const originalNext = hashSmsState(originalNextState);
+  const restoredNext = hashSmsState(restoredNextState);
+  result.continuedChecksum = restoredNext;
+  if (nextDiff !== -1) {
+    errors.push(
+      `state after the next frame differs (byte ${nextDiff}: original ` +
+        `${originalNextBytes[nextDiff] ?? 'EOF'}, restored ${restoredNextBytes[nextDiff] ?? 'EOF'})`,
+    );
+  } else if (originalNext !== restoredNext) {
+    errors.push(
+      `state after the next frame differs (original ${originalNext}, restored ${restoredNext})`,
+    );
+  }
+
+  const requestedMovieFrames = Number.isInteger(options.movieFrames) && options.movieFrames >= 1
+    ? options.movieFrames
+    : DEFAULT_REWIND_MOVIE_FRAMES;
+  const movieFrames = Math.min(frames, requestedMovieFrames);
+  const movie = createSmsSystem(bytes);
+  const initialState = JSON.parse(JSON.stringify(movie.saveState()));
+  const initialBytes = serializeStateBytes(initialState);
+  const inputs = [];
+  for (let frame = 0; frame < movieFrames; frame++) {
+    const buttons0 = (0x11 * (frame + 1)) & 0xff;
+    const buttons1 = (0x42 ^ (frame * 0x1d)) & 0xff;
+    inputs.push([buttons0, buttons1]);
+    movie.setButtons(0, buttons0);
+    movie.setButtons(1, buttons1);
+    movie.runFrame();
+  }
+  const forwardMovieState = movie.saveState();
+  const forwardMovieBytes = serializeStateBytes(forwardMovieState);
+
+  movie.loadState(JSON.parse(JSON.stringify(initialState)));
+  const rewoundState = movie.saveState();
+  const rewoundBytes = serializeStateBytes(rewoundState);
+  result.rewindChecksum = hashSmsState(rewoundState);
+  const rewindDiff = firstStateDifference(initialBytes, rewoundBytes);
+  if (rewindDiff !== -1) {
+    errors.push(
+      `rewound state differs from the starting state (byte ${rewindDiff}: ` +
+        `start ${initialBytes[rewindDiff] ?? 'EOF'}, rewound ${rewoundBytes[rewindDiff] ?? 'EOF'})`,
+    );
+  }
+
+  for (let frame = 0; frame < movieFrames; frame++) {
+    movie.setButtons(0, inputs[frame][0]);
+    movie.setButtons(1, inputs[frame][1]);
+    movie.runFrame();
+  }
+  const replayedState = movie.saveState();
+  result.replayChecksum = hashSmsState(replayedState);
+  const replayedBytes = serializeStateBytes(replayedState);
+  const replayDiff = firstStateDifference(forwardMovieBytes, replayedBytes);
+  if (replayDiff !== -1) {
+    errors.push(
+      `state after rewind + input replay differs (byte ${replayDiff}: forward ` +
+        `${forwardMovieBytes[replayDiff] ?? 'EOF'}, replayed ${replayedBytes[replayDiff] ?? 'EOF'})`,
+    );
+  }
 }
 
 /**
@@ -136,6 +236,12 @@ export function checkRomState(filePath, options = {}) {
   const errors = result.errors;
   try {
     const bytes = new Uint8Array(readFileSync(filePath));
+    if (/\.(sms|gg)$/i.test(filePath)) {
+      checkSmsRomState(bytes, options, frames, result, errors);
+      if (errors.length === 0) result.result = 'OK';
+      result.elapsedMs = Math.max(0, performance.now() - startedAt);
+      return result;
+    }
     const sys = new Nes(new NesCartridge(parseInes(bytes)), { headless: true, rewind: false });
     for (let frame = 0; frame < frames; frame++) sys.runFrame();
 
@@ -272,9 +378,14 @@ export function checkRomState(filePath, options = {}) {
 /** Run the save-state check for every .nes ROM in a folder tree. */
 export function runStateCheckFolder(folder, options = {}) {
   const frames = normalizedFrames(options.frames);
-  const entries = listStateRomEntries(folder);
+  const entries = listStateRomEntries(folder, { extensions: options.extensions });
   return entries.map((entry) =>
-    checkRomState(entry.path, { frames, relativePath: entry.relativePath }),
+    checkRomState(entry.path, {
+      frames,
+      relativePath: entry.relativePath,
+      extensions: options.extensions,
+      movieFrames: options.movieFrames,
+    }),
   );
 }
 

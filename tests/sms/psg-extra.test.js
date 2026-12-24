@@ -56,27 +56,32 @@ test('PSG: noise LFSR with deterministic test pattern', () => {
   assert.equal(p.noise, 0);
   assert.deepEqual(p.noiseTestPattern(16), lfsrTestPattern('periodic', 16));
 
-  // Noise clocking: period 0x10 ticks, one shift per noise period.
+  // Noise clocking: period 0x10 ticks, LFSR shifts on every second period
+  // (rising edge of the internal half-rate flip-flop).
   p.reset();
   p.write(0xe0); // periodic, rate 0 (period 0x10)
   // One PSG noise tick is 16 T-states; rate 0 has period 0x10 (16 ticks).
-  p.stepTStates(16 * 16 * 14);
-  assert.equal(p.lfsr, 0x0002); // 14 shifts from 0x8000
+  p.stepTStates(16 * 16 * 14); // 14 periods = 7 shifts (half rate)
+  assert.equal(p.lfsr, 0x0100);
   assert.equal(p.noiseOutput, -1);
-  p.stepTStates(16 * 16); // 15th shift: 0x0001
+  p.stepTStates(16 * 16 * 14); // 28 periods = 14 shifts -> 0x0002
+  assert.equal(p.lfsr, 0x0002);
+  assert.equal(p.noiseOutput, -1);
+  p.stepTStates(16 * 16 * 2); // 30 periods = 15 shifts: 0x0001
   assert.equal(p.lfsr, 0x0001);
   assert.equal(p.noiseOutput, 1);
-  p.stepTStates(16 * 16); // 16th shift wraps back to 0x8000
+  p.stepTStates(16 * 16 * 2); // 32 periods = 16 shifts wraps back to 0x8000
   assert.equal(p.lfsr, 0x8000);
   assert.equal(p.noiseOutput, -1);
   assert.equal(lfsrShift(0x0001, false), 0x8000);
 
-  // White noise changes output on the 28th shift (bit0=1 at step 28).
+  // White noise changes output on the 28th shift (bit0=1 at step 28):
+  // 28 shifts need 55 noise periods at half rate.
   p.reset();
   p.write(0xe4); // white
-  p.stepTStates(16 * 16 * 27);
+  p.stepTStates(16 * 16 * 53); // 27 shifts
   assert.equal(p.noiseOutput, -1);
-  p.stepTStates(16 * 16);
+  p.stepTStates(16 * 16 * 2); // 28th shift
   assert.equal(p.noiseOutput, 1);
 });
 
@@ -121,7 +126,7 @@ test('PSG: Game Gear stereo is independent per channel', () => {
   p.write(0xd0); // ch2 vol 0 (period 0 -> DC high)
   p.write(0xf0); // ch3 vol 0 (periodic noise, rate 0)
   p.setStereo(0x48); // only ch2 left, only ch3 right
-  p.stepTStates(16 * 16 * 15); // 15th noise shift -> noise output +1
+  p.stepTStates(16 * 16 * 29); // 15th noise shift -> noise output +1
   assert.equal(p.channelOutput(2), 1);
   assert.equal(p.channelOutput(3), 1);
   assert.deepEqual(p.mixStereo(), { left: 0.25, right: 0.25 });

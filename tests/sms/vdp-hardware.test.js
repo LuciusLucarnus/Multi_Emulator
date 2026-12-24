@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Vdp } from '../../systems/sms/Vdp.js';
+import { Vdp, LINE_IRQ_DELAY_DOTS } from '../../systems/sms/Vdp.js';
 import { Sms } from '../../systems/sms/Sms.js';
 
 function rgbAt(fb, width, x, y) {
@@ -205,14 +205,19 @@ test('VDP: line interrupt fires exactly at the counter boundary', () => {
   assert.equal(v.lineCounter, 0);
   assert.equal(v.linePending, false);
   assert.equal(v.irqPending(), false);
-  v.stepMasterDots(1); // start of line 5: underflow + reload (exact boundary)
-  assert.equal(v.linePending, true);
+  v.stepMasterDots(1); // start of line 5: underflow + reload, IRQ is delayed
+  assert.equal(v.linePending, false);
+  assert.equal(v.lineIrqCountdown, LINE_IRQ_DELAY_DOTS - 1);
   assert.equal(v.lineCounter, 5);
+  assert.equal(v.irqPending(), false);
+  v.stepMasterDots(LINE_IRQ_DELAY_DOTS - 1); // IRQ fires LINE_IRQ_DELAY_DOTS dots into the line
+  assert.equal(v.dot, LINE_IRQ_DELAY_DOTS);
+  assert.equal(v.linePending, true);
   assert.equal(v.irqPending(), true);
   v.readStatus();
   assert.equal(v.linePending, false);
   assert.equal(v.irqPending(), false);
-  v.stepMasterDots(341); // rest of line 5: no further interrupt
+  v.stepMasterDots(342 - LINE_IRQ_DELAY_DOTS); // rest of line 5
   assert.equal(v.line, 6);
   assert.equal(v.linePending, false);
 
@@ -229,9 +234,11 @@ test('VDP: line interrupt fires exactly at the counter boundary', () => {
   v.stepMasterDots(341); // rest of line 10, reaches line 11 dot 0
   assert.equal(v.line, 11);
   assert.equal(v.linePending, false);
-  v.stepMasterDots(1); // line 11 start underflow -> reloads new R10=20
-  assert.equal(v.linePending, true);
+  v.stepMasterDots(1); // line 11 start underflow -> reloads new R10=20, delayed IRQ
+  assert.equal(v.linePending, false);
   assert.equal(v.lineCounter, 20);
+  v.stepMasterDots(LINE_IRQ_DELAY_DOTS - 1);
+  assert.equal(v.linePending, true);
 });
 
 test('VDP: PAL and 224/240-line modes are real geometry options', () => {

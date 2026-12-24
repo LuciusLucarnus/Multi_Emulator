@@ -2,7 +2,8 @@
 /**
  * PolyCore compatibility runner.
  *
- * Loads every NES ROM file (.nes, .unf, .unif, .bin) in a folder and its
+ * Loads every supported ROM file (.nes, .unf, .unif, .bin, .sms, .gg) in a
+ * folder and its
  * subfolders, boots it headless for a fixed number of frames and reports a
  * table with file, mapper, result and recorded errors, plus a short summary
  * per folder.
@@ -17,7 +18,7 @@
  * Exit codes:
  *   0  every ROM booted OK
  *   1  at least one ROM failed or used an unsupported mapper
- *   2  usage error, missing folder or folder without .nes files
+ *   2  usage error, missing folder or folder without supported ROM files
  */
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -25,11 +26,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableParallelism, cpus } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { Nes, NesCartridge, parseInes } from '../systems/nes/index.js';
+import { createSmsSystem } from '../systems/sms/index.js';
 import { encodePngRgba } from './png.js';
 
 export const DEFAULT_BOOT_FRAMES = 300;
 /** File extensions accepted as NES ROM images (case-insensitive). */
-export const ROM_EXTENSIONS = Object.freeze(['.nes', '.unf', '.unif', '.bin']);
+export const ROM_EXTENSIONS = Object.freeze(['.nes', '.unf', '.unif', '.bin', '.sms', '.gg']);
 export const IRQ_STUCK_FRAMES = 2;
 export const RESET_LOOP_WINDOW = 16;
 
@@ -47,7 +49,8 @@ Usage:
   npm run compat -- <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
   node scripts/compat.js <folder> [--frames N] [--jobs N] [--png <target>] [--json] [--stop-on-error]
 
-Boots every ROM file (.nes, .unf, .unif, .bin) in <folder> and its subfolders
+Boots every supported ROM file (.nes, .unf, .unif, .bin, .sms, .gg) in <folder>
+and its subfolders
 headless for N frames (default ${DEFAULT_BOOT_FRAMES}) and prints a table with file,
 mapper, result and recorded errors, plus a short summary per folder.
 Files are processed in sorted relative-path order (hidden files/folders skipped).
@@ -201,7 +204,7 @@ function peekHeaderInfo(bytes) {
  * `folder` (`.`, `sub` or `sub/nested`). Hidden files/folders and other
  * extensions are ignored; sorting is by relative path (case-insensitive).
  */
-export function listRomEntries(folder) {
+export function listRomEntries(folder, options = {}) {
   if (!folder) throw new CompatUsageError('missing ROM folder (use --help for usage)');
   const dir = resolve(folder);
   let info;
@@ -211,6 +214,13 @@ export function listRomEntries(folder) {
     throw new CompatUsageError(`ROM folder does not exist: ${dir}`);
   }
   if (!info.isDirectory()) throw new CompatUsageError(`not a directory: ${dir}`);
+  const extensions = Array.isArray(options.extensions) && options.extensions.length > 0
+    ? options.extensions.map((extension) => String(extension).toLowerCase())
+    : ROM_EXTENSIONS;
+  const matchesExtension = (name) => {
+    const lower = String(name).toLowerCase();
+    return extensions.some((extension) => lower.endsWith(extension));
+  };
   const entries = [];
   const walk = (current, relativeFolder) => {
     let children;
@@ -223,7 +233,7 @@ export function listRomEntries(folder) {
       if (child.name.startsWith('.')) continue;
       if (child.isDirectory()) {
         walk(join(current, child.name), relativeFolder ? `${relativeFolder}/${child.name}` : child.name);
-      } else if (child.isFile() && romExtension(child.name)) {
+      } else if (child.isFile() && matchesExtension(child.name)) {
         entries.push({
           path: join(current, child.name),
           relativePath: relativeFolder ? `${relativeFolder}/${child.name}` : child.name,
@@ -240,15 +250,15 @@ export function listRomEntries(folder) {
   );
   if (entries.length === 0) {
     throw new CompatUsageError(
-      `no ROM files found in: ${dir} (supported extensions: ${ROM_EXTENSIONS.join(', ')})`,
+      `no ROM files found in: ${dir} (supported extensions: ${extensions.join(', ')})`,
     );
   }
   return entries;
 }
 
 /** All supported ROM files in a folder tree (absolute paths). */
-export function listRomFiles(folder) {
-  return listRomEntries(folder).map((entry) => entry.path);
+export function listRomFiles(folder, options = {}) {
+  return listRomEntries(folder, options).map((entry) => entry.path);
 }
 
 function folderForRelativePath(file) {
@@ -296,6 +306,11 @@ function runCompatFileInner(filePath, options = {}) {
   } catch (error) {
     errors.push(`Cannot read ROM: ${error.message}`);
     return result;
+  }
+
+  const extension = romExtension(filePath) ?? romExtension(file);
+  if (extension === '.sms' || extension === '.gg') {
+    return runSmsCompat(result, bytes, extension, options);
   }
 
   if (bytes.length >= 4 && bytes[0] === 0x55 && bytes[1] === 0x4e && bytes[2] === 0x49 && bytes[3] === 0x46) {
@@ -469,6 +484,69 @@ function runCompatFileInner(filePath, options = {}) {
   return result;
 }
 
+function runSmsCompat(result, bytes, extension, options = {}) {
+  const frames = normalizedFrames(options.frames);
+  const pngPath = options.pngPath ? resolve(options.pngPath) : null;
+  const errors = result.errors;
+  const model = extension === '.gg' ? 'gg' : 'sms';
+  let sys;
+  try {
+    sys = createSmsSystem(bytes, { model });
+  } catch (error) {
+    errors.push(`SMS/GG init failed: ${error?.message || String(error)}`);
+    return result;
+  }
+  const cartridge = sys.cartridge;
+  const mapperName = cartridge?.mapper === 'codemasters' ? 'Codemasters' : 'Sega';
+  result.mapperId = cartridge?.mapper === 'codemasters' ? 1 : 0;
+  result.mapperName = model === 'gg' ? 'Game Gear' : 'Master System';
+  result.format = result.mapperName;
+  result.mapper = `${mapperName} (${result.mapperName})`;
+  try {
+    result.resetVector = sys.read8(0) | (sys.read8(1) << 8);
+  } catch {
+    result.resetVector = null;
+  }
+
+  let crashed = false;
+  for (let frame = 0; frame < frames; frame++) {
+    const pcBefore = sys.cpu.pc & 0xffff;
+    const frameBefore = sys.vdp.frame;
+    try {
+      sys.runFrame();
+      result.framesRun = frame + 1;
+      if (sys.vdp.frame <= frameBefore) {
+        errors.push(
+          `frame ${frame + 1} did not complete (PC ${hex16(sys.cpu.pc & 0xffff)}, ` +
+            `${sys.vdp.frame - frameBefore} VDP frame(s))`,
+        );
+        crashed = true;
+        break;
+      }
+    } catch (error) {
+      errors.push(
+        `Boot crash in frame ${frame + 1} at PC ${hex16(pcBefore)}: ${error?.message || String(error)}`,
+      );
+      crashed = true;
+      break;
+    }
+  }
+
+  result.result = !crashed && errors.length === 0 ? 'OK' : 'FAIL';
+  if (result.result === 'OK' && pngPath) {
+    try {
+      const png = encodePngRgba(sys.width, sys.height, sys.framebuffer);
+      mkdirSync(dirname(pngPath), { recursive: true });
+      writeFileSync(pngPath, png);
+      result.screenshot = pngPath;
+    } catch (error) {
+      errors.push(`Cannot write PNG ${pngPath}: ${error?.message || String(error)}`);
+      result.result = 'FAIL';
+    }
+  }
+  return result;
+}
+
 function failedWorkerResult(filePath, message, relativePath, folder) {
   const file = relativePath ?? basename(filePath);
   return {
@@ -544,7 +622,7 @@ export async function runCompatFolder(folder, options = {}) {
   const stopOnError = options.stopOnError === true;
   const requestedConcurrency = normalizedConcurrency(options.concurrency ?? options.jobs);
   const concurrency = Math.min(stopOnError ? 1 : requestedConcurrency, 16);
-  const entries = listRomEntries(folder);
+  const entries = listRomEntries(folder, { extensions: options.extensions });
   if (entries.length === 0) return [];
   const pngTarget = options.png ?? options.pngPath ?? null;
   const pngPaths = pngTarget !== null ? resolvePngPaths(entries, pngTarget) : null;

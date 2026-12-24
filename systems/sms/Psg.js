@@ -1,10 +1,15 @@
 // SN76489 PSG (SMS / Game Gear): 3 square channels + 16-bit LFSR noise channel,
-// 4-bit attenuation per channel, Game Gear stereo register.
+// 4-bit attenuation per channel, Game Gear stereo register and host volume.
 // Clocks per CPU T-state: the PSG has an internal /16 divider, so one chip tick
 // happens every 16 T-states. The 4-bit attenuation follows the datasheet's
 // 2 dB-per-step table (0 = full volume, 15 = silence).
 // Note: the SN76489 has no ADSR hardware. "Envelopes" are the 4-bit attenuation
 // levels (16 steps, table below), driven by software writing the volume register.
+// Tone divider: period 0 is a constant high output; period N > 0 toggles the
+// output every N ticks. Noise: the LFSR is clocked on every rising edge of a
+// half-rate flip-flop (one shift every two noise periods); the noise output is
+// bit 0 of the LFSR. White noise feedback taps bit 0 and bit 3, periodic noise
+// taps bit 0 only.
 // Round 5 adds an optional nonlinear DAC curve per channel and a one-pole low-pass
 // filter on the mixed output used by Sms.accumulateSamples().
 
@@ -46,6 +51,7 @@ export class Psg {
   constructor(options = {}) {
     this.lowPassHz = options.lowPassHz ?? 8000;
     this.nonlinearDac = options.nonlinearDac !== false;
+    this.initialGgVolume = Math.max(0, Math.min(15, Number(options.ggVolume) || 0));
     this.reset();
   }
 
@@ -58,8 +64,10 @@ export class Psg {
     this.toneCounter = [0, 0, 0];
     this.toneOutput = [1, 1, 1];
     this.noiseCounter = 0;
+    this.noisePhase = 0; // half-rate divider before the LFSR
     this.lfsr = 0x8000;
     this.noiseOutput = -1;
+    this.ggVolume = this.initialGgVolume; // additional attenuation (0..15)
     this.stereo = 0xff; // GG: bits 0-3 right, bits 4-7 left (1 = channel audible)
     this.clockAcc = 0; // T-states inside the current 16-T PSG tick
     this.tStates = 0;
@@ -98,8 +106,9 @@ export class Psg {
   }
 
   resetNoise() {
+    // Writing the noise register resets the LFSR; the timer and half-phase
+    // divider keep running (hardware-style, as in Mesen).
     this.lfsr = 0x8000;
-    this.noiseCounter = 0;
     this.noiseOutput = -1;
   }
 
@@ -107,12 +116,16 @@ export class Psg {
     this.stereo = value & 0xff;
   }
 
+  setGgVolume(value) {
+    this.ggVolume = Math.max(0, Math.min(15, Number(value) | 0));
+  }
+
   noisePeriod() {
     switch (this.noise & 3) {
       case 0: return 0x10;
       case 1: return 0x20;
       case 2: return 0x40;
-      default: return this.tone[2] !== 0 ? this.tone[2] : 1;
+      default: return this.tone[2];
     }
   }
 
@@ -124,21 +137,22 @@ export class Psg {
   tick() {
     for (let ch = 0; ch < 3; ch++) {
       const n = this.tone[ch];
-      if (n <= 1) {
-        this.toneOutput[ch] = 1; // DC output for period 0/1 (PCM mode)
-      } else {
-        this.toneCounter[ch]--;
-        if (this.toneCounter[ch] <= 0) {
-          this.toneCounter[ch] = n;
-          this.toneOutput[ch] = -this.toneOutput[ch];
-        }
+      if (n === 0) {
+        this.toneOutput[ch] = 1; // constant high output for period 0 (PCM mode)
+        this.toneCounter[ch] = 0;
+      } else if (this.toneCounter[ch] === 0 || --this.toneCounter[ch] === 0) {
+        this.toneCounter[ch] = n;
+        this.toneOutput[ch] = -this.toneOutput[ch];
       }
     }
-    this.noiseCounter--;
-    if (this.noiseCounter <= 0) {
-      this.noiseCounter = this.noisePeriod();
-      this.lfsr = lfsrShift(this.lfsr, (this.noise & 4) !== 0);
-      this.noiseOutput = (this.lfsr & 1) ? 1 : -1;
+    const period = this.noisePeriod();
+    if (this.noiseCounter === 0 || --this.noiseCounter === 0) {
+      this.noiseCounter = period;
+      this.noisePhase ^= 1;
+      if (this.noisePhase === 1) {
+        this.lfsr = lfsrShift(this.lfsr, (this.noise & 4) !== 0);
+        this.noiseOutput = (this.lfsr & 1) ? 1 : -1;
+      }
     }
   }
 
@@ -163,7 +177,9 @@ export class Psg {
   }
 
   channelLevel(ch) {
-    return ATTENUATION_TABLE[this.volume[ch] & 0x0f] / 32767;
+    const idx = (ch & 3);
+    const attenuation = Math.min(15, (this.volume[idx] & 0x0f) + (this.ggVolume & 0x0f));
+    return ATTENUATION_TABLE[attenuation] / 32767;
   }
 
   channelOutput(ch) {
@@ -231,8 +247,10 @@ export class Psg {
       tone: this.tone.slice(), volume: this.volume.slice(), noise: this.noise,
       latchedChannel: this.latchedChannel, latchedType: this.latchedType,
       toneCounter: this.toneCounter.slice(), toneOutput: this.toneOutput.slice(),
-      noiseCounter: this.noiseCounter, lfsr: this.lfsr, noiseOutput: this.noiseOutput,
-      stereo: this.stereo, clockAcc: this.clockAcc, tStates: this.tStates,
+      noiseCounter: this.noiseCounter, noisePhase: this.noisePhase,
+      lfsr: this.lfsr, noiseOutput: this.noiseOutput,
+      stereo: this.stereo, ggVolume: this.ggVolume,
+      clockAcc: this.clockAcc, tStates: this.tStates,
       lowPassHz: this.lowPassHz, nonlinearDac: this.nonlinearDac,
       filterLeft: this.filterLeft, filterRight: this.filterRight, filterMono: this.filterMono
     };
@@ -241,8 +259,12 @@ export class Psg {
     this.tone = s.tone.slice(); this.volume = s.volume.slice(); this.noise = s.noise;
     this.latchedChannel = s.latchedChannel; this.latchedType = s.latchedType;
     this.toneCounter = s.toneCounter.slice(); this.toneOutput = s.toneOutput.slice();
-    this.noiseCounter = s.noiseCounter; this.lfsr = s.lfsr; this.noiseOutput = s.noiseOutput;
-    this.stereo = s.stereo; this.clockAcc = s.clockAcc; this.tStates = s.tStates ?? 0;
+    this.noiseCounter = s.noiseCounter;
+    this.noisePhase = s.noisePhase ?? 0;
+    this.lfsr = s.lfsr; this.noiseOutput = s.noiseOutput;
+    this.stereo = s.stereo;
+    this.ggVolume = s.ggVolume ?? this.initialGgVolume ?? 0;
+    this.clockAcc = s.clockAcc; this.tStates = s.tStates ?? 0;
     this.lowPassHz = s.lowPassHz ?? 8000;
     this.nonlinearDac = s.nonlinearDac !== false;
     this.filterLeft = s.filterLeft ?? 0;
