@@ -766,8 +766,17 @@ void PPU::scan_oam_to(int target_dot) {
     while (scan_index_ < 40 && int(scan_index_) * 2 + 2 <= target_dot) {
         const int i = scan_index_++;
         if (scan_count_ >= 10) continue;
-        // OAM DMA outranks the PPU: OAM reads return $FF, which makes every
-        // scanned object appear off-screen while the transfer is active.
+        // Pan Docs "OAM" Selection priority: scan OAM sequentially from
+        // $FE00 to $FE9F and select the first (up to) 10 objects whose Y range
+        // matches this line, using Y only. Therefore X=0 and X>=168 are hidden
+        // later but still take a slot, while Y=0 (and Y>=160) never matches
+        // line 0 / visible lines and does not count. Selection order is OAM
+        // order (not X order), independent of OPRI.
+        // Pan Docs "Accessing VRAM and OAM" + "OAM DMA Transfer": while an
+        // OAM DMA is active, DMA out-prioritizes the PPU and OAM reads return
+        // $FF, so mode 2 sees every object as off-screen and hides all sprites
+        // on the line. CPU OAM writes during this scan are blocked instead
+        // (PPU::write_oam), so they cannot change the selection.
         if (oam_dma_active_) continue;
         const int top = int(oam_[i * 4]) - 16;
         if (line_ >= top && line_ < top + h) {
@@ -799,9 +808,12 @@ void PPU::init_bg_fetcher(bool window) {
 void PPU::begin_mode3() {
     scan_oam_to(kMode2End);
     line_count_ = scan_count_;
-    // Fetch order: sorted by X coordinate, ties by earlier OAM entry.
+    // Fetch order: sorted by X coordinate, ties by earlier OAM entry (Pan
+    // Docs "OAM" / SameBoy Core/display.c sprite fetch sorting). This fetch
+    // order is independent of the drawing priority selected by OPRI; the
+    // object FIFO resolves the winner pixel by pixel in push_sprite_pending.
     // Sprites completely off the right edge (X >= 168 -> screen x >= 160)
-    // are still in secondary OAM but do not cause a fetch stall.
+    // are still in secondary OAM (line_count_) but do not cause a fetch stall.
     fetch_count_ = 0;
     for (int s = 0; s < int(line_count_); ++s) {
         const int sx = int(line_oam_[s][1]) - 8;
@@ -942,7 +954,12 @@ void PPU::start_sprite_fetch(int slot) {
     const uint8_t lo = vram_[bank][row_addr];
     const uint8_t hi = vram_[bank][uint16_t((row_addr + 1) & 0x1FFF)];
     const bool hflip = (attr & 0x20) != 0;
-    const int8_t sx = int8_t(int(o[1]) - 8);
+    // Screen x = OAM X - 8, range -8..159 for fetched sprites (X=0..167).
+    // Keep the one-byte serialized representation for PGB1/GB27
+    // compatibility, but decode it as unsigned-modulo-256 in push_sprite_pending
+    // so right-edge sprites (sx 128..159) are not sign-extended. The old
+    // int8_t decode hid all sprites with X >= 136 (sx >= 128).
+    const int sx = int(o[1]) - 8;
     const uint8_t palette = cgb_ ? uint8_t(attr & 7) : uint8_t((attr >> 4) & 1);
     const uint8_t priority = (attr & 0x80) ? 1 : 0;
     for (int px = 0; px < 8; ++px) {
@@ -955,18 +972,26 @@ void PPU::start_sprite_fetch(int slot) {
         p.palette = palette;
         p.priority = priority;
         p.oam_index = line_oam_index_[slot];
-        p.sx = sx;
+        p.sx = int8_t(uint8_t(sx & 0xFF));
     }
-    sprite_pending_sx_ = sx;
+    sprite_pending_sx_ = int8_t(uint8_t(sx & 0xFF));
     sprite_pending_valid_ = 1;
 }
 
 void PPU::push_sprite_pending() {
     if (!sprite_pending_valid_) return;
+    // Decode the one-byte serialized screen-x modulo 256 back to its valid
+    // range -8..159 (bytes 160..255 mean negative values -96..-1; only
+    // 248..255 occur for fetched sprites X=0..7).
+    auto decode_sx = [](int8_t raw) {
+        const int u = int(uint8_t(raw));
+        return u >= 160 ? u - 256 : u;
+    };
+    const int pending_sx = decode_sx(sprite_pending_sx_);
     for (int px = 0; px < 8; ++px) {
         const ObjPixel& p = sprite_pending_[px];
         if (!p.valid) continue;
-        const int screen_x = int(sprite_pending_sx_) + px;
+        const int screen_x = pending_sx + px;
         if (screen_x < pixel_x_) continue;
         const int idx = screen_x - int(pixel_x_);
         if (idx < 0 || idx >= kFifoSize) continue;
@@ -980,11 +1005,24 @@ void PPU::push_sprite_pending() {
         ObjPixel& cur = obj_fifo_[idx];
         bool replace = !cur_valid;
         if (cur_valid) {
-            if (cgb_) {
-                replace = p.oam_index < cur.oam_index;
+            // Pan Docs "OAM" Drawing priority: Non-CGB (DMG and CGB DMG
+            // compatibility mode) gives priority to the smaller X coordinate,
+            // with ties resolved by the earlier OAM entry. CGB mode resolves
+            // objects by OAM index only. FF6C OPRI bit 0 (CGB mode only;
+            // Pan Docs "GBC Enhancements", SameBoy memory.c GB_IO_OPRI and
+            // display.c overlay): 0 = CGB OAM-index priority (reset value),
+            // 1 = DMG-style X-then-OAM priority. OPRI is applied while pixels
+            // merge into the OBJ FIFO, so it also affects sprites selected
+            // earlier in mode 2; BG priority is applied later in mix_pixel
+            // using the winning object's attribute (masking rule, Pan Docs).
+            const bool dmg_priority = !cgb_ || (opri_ & 1) != 0;
+            if (dmg_priority) {
+                const int p_sx = decode_sx(p.sx);
+                const int cur_sx = decode_sx(cur.sx);
+                replace = (p_sx < cur_sx) ||
+                          (p_sx == cur_sx && p.oam_index < cur.oam_index);
             } else {
-                replace = (p.sx < cur.sx) ||
-                          (p.sx == cur.sx && p.oam_index < cur.oam_index);
+                replace = p.oam_index < cur.oam_index;
             }
         }
         if (replace) cur = p;

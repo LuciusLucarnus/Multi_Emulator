@@ -22,14 +22,37 @@ namespace polycore::gb {
 // (GB_IO_TIMA ignores writes while GB_TIMA_RELOADED, GB_IO_TMA copies to TIMA
 // outside GB_TIMA_RUNNING, 4 T reload delay). Pan Docs is followed for the
 // IF suppression on a TIMA write in cycle A; SameBoy sets IF anyway (the
-// Mooneye tests do not read IF in that case). The CGB TAC-disable quirk and
-// the console-specific TAC-enable tick are not modelled (Pan Docs: varies
-// between individual consoles).
+// Mooneye tests do not read IF in that case).
+//
+// Round 34 accuracy area: CGB timer TAC quirks (Pan Docs "Timer Obscure
+// Behaviour", SameBoy Core/timing.c GB_emulate_timer_glitch).
+//  - Monochrome consoles tick TIMA once when TAC is disabled (or switched to
+//    another clock bit) while the old selected bit is 1 -> 0. Color models
+//    do NOT emit the disable tick (Pan Docs: "This does not happen on Color
+//    models"; falling-edge detector after the mux on CGB). set_cgb(true)
+//    selects that CGB-model behavior, including CGB DMG-compatibility mode.
+//  - Changing clock select while enabled ticks on a 1 -> 0 transition on
+//    both models (Pan Docs bullet 2; SameBoy GB_emulate_timer_glitch).
+//  - Enabling TAC never ticks at the write itself; the first tick follows the
+//    next falling edge of the selected counter bit. If enabling also changes
+//    the clock select while the old selected bit is 1, Pan Docs says Color
+//    models "may or may not" tick ("varies between individual consoles").
+//    MODEL VALUE: no tick, matching SameBoy GB_emulate_timer_glitch (returns
+//    when the old TAC was disabled; old_signal gating). This model value is
+//    explicitly tested against the rejected tick-on-enable variant.
+//  - TAC writes during overflow cycle A/B do not cancel reload/IF (already
+//    modelled in round 33); on CGB they also never add the disable tick.
 class Timer {
 public:
     explicit Timer(IrqSink* irq = nullptr);
 
     void set_irq_sink(IrqSink* irq) { irq_ = irq; }
+    // Selects the timer hardware model: false = monochrome (DMG disable
+    // tick), true = Color (no disable tick). Derived by GameBoy from
+    // hardware_cgb_ (so CGB in DMG compatibility mode is still CGB hardware);
+    // not a separate save-state field.
+    void set_cgb(bool cgb) { cgb_ = cgb; }
+    bool cgb_mode() const { return cgb_; }
     // post_boot = false starts from power-on (DIV counter = 0) for boot ROMs.
     void reset(bool post_boot = true);
     void tick(int t_cycles);
@@ -59,6 +82,7 @@ private:
     uint8_t overflow_delay_ = 0;  // cycle A: T-cycles left until the TIMA reload
     uint8_t reload_cycle_ = 0;    // cycle B: T-cycles left copying TMA -> TIMA
     uint8_t prev_signal_ = 0;     // previous level of the selected counter bit
+    bool cgb_ = false;            // Color hardware timer model (not serialized)
 
     void tick_one();
     void increment_tima();

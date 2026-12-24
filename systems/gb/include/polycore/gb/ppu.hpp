@@ -21,7 +21,15 @@ namespace polycore::gb {
 // and pixels stream out after a 12-dot startup plus SCX%8, window (6 dots) and
 // per-sprite fetch penalties. Mode 3 length is therefore variable. Sprite
 // fetch order is sorted by X (ties by OAM index); pixel priority follows
-// hardware rules (DMG smaller X then OAM, CGB OAM order). Mid-scanline writes
+// hardware rules: Pan Docs "OAM" Drawing priority (Non-CGB: smaller X then
+// OAM index; CGB: OAM index) and FF6C OPRI (Pan Docs "GBC Enhancements",
+// SameBoy Core/memory.c + Core/display.c). In CGB mode OPRI bit 0 selects
+// the mode: 0 = CGB OAM-index priority (default), 1 = DMG X-then-OAM
+// priority; Non-CGB (DMG and DMG compatibility mode) always uses X then OAM
+// and OPRI reads $FF with writes ignored. Sprite selection scans OAM in
+// order and takes the first 10 Y matches (Y only: X=0/X>=168 are hidden but
+// count, Y=0 is not selected); an active OAM DMA makes the PPU read $FF
+// and hides all sprites on that line. Mid-scanline writes
 // to LCDC/SCX/SCY/WY/WX/palettes affect the not-yet-emitted pixels.
 // In DMG compatibility mode on CGB hardware (compat = true), BGP/OBP0/OBP1
 // index into the CGB palette RAM (BG palette 0, OBJ palettes 0/1).
@@ -202,6 +210,10 @@ private:
     uint8_t vbk_ = 0;
     uint8_t bcps_ = 0;  // bit 7 auto-increment, bits 0-5 index
     uint8_t ocps_ = 0;
+    // FF6C OPRI (CGB mode only): bit 0 = 0 -> CGB OAM-index object priority,
+    // 1 -> DMG X-then-OAM priority. Reset value 0 (CGB-style). In Non-CGB
+    // mode the register reads $FF and writes are ignored (Pan Docs "GBC
+    // Enhancements"; SameBoy memory.c GB_IO_OPRI + display.c overlay).
     uint8_t opri_ = 0;
     uint8_t cgb_revision_ = kCgbRevisionE;
     uint8_t extra_oam_[0x60] = {};

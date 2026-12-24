@@ -70,12 +70,32 @@ void Timer::write(uint8_t reg, uint8_t value) {
             }
             break;
         case 3: {
-            // Changing the clock source or disabling TAC can create a falling
-            // edge on the selected bit and clock TIMA once (Pan Docs).
-            const bool old_signal = (tac_ & 0x04) ? (selected_bit() != 0) : false;
+            // Pan Docs "Timer Obscure Behaviour" + SameBoy Core/timing.c
+            // GB_emulate_timer_glitch. On DMG the AND gate sits before the
+            // falling-edge detector, so disabling TAC (or switching to a bit
+            // reading 0) while the old selected bit is 1 sends one tick. On
+            // CGB the detector sits after the mux and the enable AND gates
+            // its output: disabling never ticks ("This does not happen on
+            // Color models"), while a clock-select 1->0 transition with the
+            // timer enabled still ticks. Enabling never ticks at the write
+            // itself (first tick at the next falling edge); for the Color
+            // case of enabling with a clock change while the old bit was 1,
+            // Pan Docs says "may or may not" tick. MODEL VALUE: no tick,
+            // matching SameBoy's old-TAC-enabled guard.
+            const bool old_enabled = (tac_ & 0x04) != 0;
+            const bool old_bit = selected_bit() != 0;
+            const bool old_signal = old_enabled && old_bit;
             tac_ = uint8_t(value & 0x07);
-            const bool new_signal = (tac_ & 0x04) ? (selected_bit() != 0) : false;
-            if (old_signal && !new_signal) increment_tima();
+            const bool new_enabled = (tac_ & 0x04) != 0;
+            const bool new_bit = selected_bit() != 0;
+            const bool new_signal = new_enabled && new_bit;
+            if (cgb_) {
+                if (old_enabled && new_enabled && old_bit && !new_bit) {
+                    increment_tima();
+                }
+            } else if (old_signal && !new_signal) {
+                increment_tima();
+            }
             prev_signal_ = new_signal ? 1 : 0;
             break;
         }
@@ -117,6 +137,10 @@ void Timer::tick_one() {
     ++counter_;
 
     if (tac_ & 0x04) {
+        // First tick after enabling follows the next falling edge of the
+        // selected counter bit (system counter keeps its phase; no reset on
+        // TAC writes). Pan Docs "Timer Obscure Behaviour" mux/edge detector;
+        // SameBoy timing.c advances the internal divider counter freely.
         const int bit = kClockBits[tac_ & 0x03];
         const uint8_t signal = uint8_t((counter_ >> bit) & 1);
         (void)old_counter;

@@ -95,6 +95,10 @@ void GameBoy::reset() {
     apu_.set_div_apu_level(false);
     apu_.reset();
     if (!boot_enabled_) apu_.apply_post_boot_state();
+    // CGB hardware (also in DMG compatibility mode) uses the Color timer
+    // model: TAC disable sends no TIMA tick (Pan Docs Timer Obscure
+    // Behaviour). Derived from hardware_cgb_, no save-state field needed.
+    timer_.set_cgb(hardware_cgb_);
     timer_.reset(!boot_enabled_);
     printer_.reset();
     serial_.set_cgb(cgb_);
@@ -1093,6 +1097,9 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(tag);
             s.value(ver);
             s.value(len);
+            // Round 34 adds no new persistent timer/PPU fields: OPRI is in
+            // the PGB1 body and the timer hardware model is derived from
+            // hardware_cgb_, so GB27 stays v6 (14313 bytes) and loads v1-v6.
             const bool ver_ok = tag27 ? (ver >= 1 && ver <= 6) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
@@ -1172,7 +1179,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         serialize_round33(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 6;
+        uint32_t ver = 6;  // Round 34: unchanged v6 (no new fields)
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1470,6 +1477,9 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         serial_.set_cgb(cgb_);
         serial_.set_double_speed(double_speed_);
         ppu_.set_oam_dma_active(oam_dma_active());
+        // Round 34: timer hardware model follows the restored hardware_cgb_
+        // (available in v5 body and legacy layouts); no new state field.
+        timer_.set_cgb(hardware_cgb_);
         return true;
     };
     auto boot_rom_missing = [&]() {
@@ -1477,6 +1487,9 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
     };
     const bool rumble_before = cart_.rumble_active();
     auto finalize_restore = [&]() {
+        // Round 34: timer hardware model follows the restored hardware_cgb_
+        // (stored in the v5 body and all legacy layouts); no new state field.
+        timer_.set_cgb(hardware_cgb_);
         // stop_wake_irq_mask_ is restored by the GB27 v4 tail; legacy paths
         // reset it through reset_round30_state().
         cart_.restore_rumble_state(rumble_before);
