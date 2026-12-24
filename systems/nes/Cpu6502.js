@@ -5,9 +5,19 @@
  * cycle penalties. Unofficial opcodes:
  * - Stable illegal opcodes are implemented as documented on NESdev:
  *   LAX, SAX, SLO, RLA, SRE, RRA, DCP, ISC, ANC, ALR, ARR, SBX, LAS, SBC $EB.
- * - LXA ($AB) follows the 2A03 report (ORA #$FF, so A=X=imm); ANE ($8B)
- *   uses the documented emulator model constant $EE (hardware varies between
- *   chips); SHA/SHX/SHY/TAS implement the canonical (base high byte + 1) mask
+ * - Assumption/model boundaries for unstable opcodes (Round 38):
+ *   LXA ($AB) is modelled as A = X = imm (written as ORA #$FF -> & imm).
+ *   There is no settled 2A03 hardware measurement: MesenCE implements $AB as
+ *   ATX (A = X = imm), MAME's rp2a03 maps it to lxa_imm (also A = X = imm),
+ *   and NESdev hardware tests report unstable/magic behaviour. This is a
+ *   documented model assumption, not a proven silicon constant.
+ *   ANE ($8B) is modelled as A = (A | ANE_MAGIC) & X & imm with
+ *   ANE_MAGIC = $EE (the emulator convention used by MesenCE and some 6502
+ *   results tables). No source establishes $EE as the 2A03 magic value:
+ *   Visual6502 reports chip-dependent magic values, a NESdev hardware test
+ *   reported $FF on a Famicom, and MAME's rp2a03 uses an effective magic of
+ *   $00. The constant is an explicit assumption, not a hardware guarantee.
+ *   SHA/SHX/SHY/TAS implement the canonical (base high byte + 1) mask
  *   and page-crossing destination-high substitution (MAME/MesenCE, no DMA);
  *   ARR has deterministic 2A03 flags and SBC $EB duplicates $E9 (no decimal
  *   mode). No DMA-dependent Shx/Tas masking is modelled.
@@ -26,6 +36,8 @@ import { CpuBase } from '../../core/CpuBase.js';
 import { packNesBusTrace, unpackNesBusTrace } from './SaveState.js';
 
 export const CPU_RESET_CYCLES = 7;
+/** Documented emulator assumption for ANE/XAA ($8B); not a proven 2A03 value. */
+export const ANE_MAGIC = 0xee;
 
 export const FLAG = {
   C: 0x01,
@@ -906,8 +918,9 @@ export class Cpu6502 extends CpuBase {
         break;
       }
       case 'ANE':
-        // Unstable opcode; the magic constant varies between chips. $EE is the common choice.
-        this.a = (this.a | 0xee) & this.x & operand;
+        // Unstable opcode: $EE is an explicit emulator assumption (MesenCE,
+        // some 6502 tables); real chips vary and MAME's rp2a03 uses $00.
+        this.a = (this.a | ANE_MAGIC) & this.x & operand;
         this.setZN(this.a);
         break;
       case 'NOP':

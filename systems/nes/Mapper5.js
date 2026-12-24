@@ -64,13 +64,28 @@
  *   $5015 enables the pulses on write and returns the two length-counter
  *   status bits (bits 0-1, like APU $4015) on read. Both pulse outputs are
  *   fed into the APU pulse mixer term through the external-audio hook.
- *   Digital path (NESdev MMC5_audio, MesenCE, MAME): MMC5 pulses have the same
- *   LUT weight as APU pulses but are inverted, and the linear 8-bit PCM DAC is
- *   inverted with twice the full DMC swing (-(pcm/255) * 2 * MIXER_DMC_FULL;
- *   the extra high bit extends the range, it is not a gain switch). The
- *   analog network is NOT modelled: the board has 15 kOhm/100 nF summing plus
- *   10 kOhm/RF, pin 2 DAC level about (value/255)*(0.4*AVcc)+0.1*AVcc, and no
- *   silicon/board measurement gives a unique digital filter response.
+ *   Digital path (NESdev MMC5_audio, MesenCE Mmc5Audio.h, MAME mmc5.cpp):
+ *   MMC5 pulses have the same LUT weight as APU pulses but are inverted, and
+ *   the linear 8-bit PCM DAC is inverted with twice the full DMC swing
+ *   (-(pcm/255) * 2 * MIXER_DMC_FULL; the extra high bit extends the range, it
+ *   is not a gain switch). MesenCE and MAME both model only this digital
+ *   inverted sum and do not simulate any analog component.
+ *   Analog board network (NOT modelled, documented boundary): NESdev
+ *   MMC5_audio Hardware shows the HVC-ETROM-02 circuit. Pin 2 (DAC) goes
+ *   through R2 = 15 kOhm + C3 = 100 nF into the inverting summing amplifier
+ *   input at pin 1, whose feedback resistor R4 = 10 kOhm returns from pin 100
+ *   (output -> cartridge edge 46, via R9 = 10 kOhm on NES-ExROM). Pin 3
+ *   (pulse waves) joins the same pin 1 node through R1 = 15 kOhm + C2 = 100 nF
+ *   and the 2A03 audio input joins through R3 = 15 kOhm + C4 = 100 nF (NES-ExROM
+ *   boards omit R3/C4; EKROM/EWROM change R1 to 6.8 kOhm, +6.9 dB pulse
+ *   volume). Pin 2 no-load voltage follows (value/255)*(0.4*AVcc)+0.1*AVcc
+ *   (0.5..2.5 V at AVcc = 5 V); C3 blocks the 0.1*AVcc DC offset, so the
+ *   15 kOhm/100 nF pairs are AC-coupling/high-pass networks (~106 Hz with
+ *   15 kOhm, not a low-pass) and R4/R2 gives a nominal inverting gain of
+ *   -2/3. No source gives a closed-form pin-100 output (intvref, op-amp
+ *   behavior, component tolerances, board variants and current limiting are
+ *   not specified), so `MMC5_AUDIO_ANALOG` records the documented topology
+ *   and the emulator keeps the exact digital path without an analog filter.
  * - MMC5A registers ($5207-$520A, $5800-$5BFF) follow the NESdev MMC5A
  *   description. $5207 (reset $C0) selects CL3/SL3 I/O direction (bit 6/7,
  *   1 = input) and function mode (bit 0 = CL3 $5800 read strobe, bit 1 =
@@ -80,6 +95,12 @@
  *   (CL3) or write (SL3) in $5800-$5BFF; the access itself still returns open
  *   bus and stores nothing. Input pins read the external `mmc5aPinInputCl3` /
  *   `mmc5aPinInputSl3` levels (default 0: unconnected/no external device).
+ *   The !(M2) low pulse is modelled as an access event with the CPU bus cycle
+ *   (cycle/dot stamp in `mmc5aLastStrobe`), not as an analog waveform; NESdev
+ *   documents the event, MesenCE/MAME do not implement MMC5A, and Ares only
+ *   assigns an immediate low level without a scheduled return high. CL3 is
+ *   also the inverse of `$5204` bit 0 on the letterless MMC5 (NESdev pinout),
+ *   while MMC5A uses pins 97/98 as GPIOs.
  *   $5209/$520A form a 16-bit CPU-cycle hardware timer that starts on a $5209
  *   write when the combined value is non-zero, sets its own IRQ flag on the
  *   1->0 transition and stops, and is acknowledged by reading $5209 (which
@@ -105,11 +126,20 @@
  *   writes and the MMC5A pin/strobe fields are saved in mapper save-state
  *   version 3; versions 1 and 2 still load with defaults. The same-dot rule
  *   and the unit of arbitration (the PPU nametable read dot) are a documented
- *   model: NESdev, MesenCE, MAME and FCEUX define no CPU/PPU same-dot ExRAM
- *   arbitration, so no source fixes the die-level order. Deterministic model
- *   rules from the sources: in modes 0/1 a CPU write outside rendering stores
- *   0, and in modes 2/3 a PPU nametable read returns 0 (while still taking
- *   part in the modelled arbitration).
+ *   model: NESdev (ExRAM is "touchy" and only gives per-mode access rules),
+ *   MesenCE MMC5.h (separate WriteRam and nametable callbacks), MAME mmc5.cpp
+ *   (separate CPU and PPU paths) and FCEUX mmc5.cpp define no CPU/PPU same-dot
+ *   ExRAM arbitration, so no authentic source fixes the die-level order. The
+ *   only priority statement found (CPU writes win) is for a reverse-engineered
+ *   pirate TTL clone, not for Nintendo's MMC5. Deterministic source rules that
+ *   ARE tested: in modes 0/1 a CPU write outside rendering stores 0 (MesenCE
+ *   WriteRam, MAME), in mode 2 CPU writes always work and in mode 3 CPU reads
+ *   work while writes are ignored, and in modes 2/3 a mapped PPU nametable read
+ *   returns 0 (MesenCE empty nametable, MAME `BIT(control, 1) -> 0`) while
+ *   still taking part in the modelled arbitration. `$5204` bit 0 is the
+ *   abnormal-M2/A0 latch: the exact sequence is undocumented, MesenCE/FCEUX
+ *   return it as 0, and this emulator generates no abnormal M2 sequence, so
+ *   it always reads 0.
  *
  * Known simplifications: PRG-RAM is presented as a contiguous superset of up
  * to 64 KiB (selected banks wrap modulo the available RAM). $5204 bit 0
@@ -119,11 +149,37 @@
  * the pins when function mode is enabled. Audio uses the NESdev/MAME model:
  * both pulses share the APU pulse curve at equal weight with inverted
  * polarity, PCM is inverted and linear with twice the full DMC swing; the
- * analog board network (pin 2 DAC formula, 15 kOhm/100 nF summing node, 10 kOhm
- * RF path) is not simulated.
+ * analog board network (pin 2 DAC formula, 15 kOhm/100 nF coupling, 10 kOhm
+ * feedback, see `MMC5_AUDIO_ANALOG`) is not simulated.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 import { DUTY_TABLE, LENGTH_TABLE } from './Apu.js';
+
+/**
+ * Documented MMC5 analog audio board network (NESdev MMC5_audio Hardware,
+ * HVC-ETROM-02 schematic). These constants record the verified topology for
+ * tests/documentation only; the emulator intentionally does NOT apply this
+ * network (MesenCE Mmc5Audio.h and MAME mmc5.cpp are digital-only too).
+ */
+export const MMC5_AUDIO_ANALOG = Object.freeze({
+  modelled: false,
+  pinDac: 2,
+  pinPulse: 3,
+  pinAmplifierInput: 1,
+  pinAmplifierOutput: 100,
+  dacOffsetAvcc: 0.1,
+  dacSwingAvcc: 0.4,
+  rDacSeriesOhms: 15000,
+  cDacSeriesFarads: 100e-9,
+  rPulseSeriesOhms: 15000,
+  cPulseSeriesFarads: 100e-9,
+  rApuSeriesOhms: 15000,
+  cApuSeriesFarads: 100e-9,
+  rFeedbackOhms: 10000,
+  rOutputSeriesOhms: 10000,
+  pulseVariantR1Ohms: 6800,
+  pulseVariantGainDb: 6.9,
+});
 
 const ATTRIB_BY_PALETTE = [0x00, 0x55, 0xaa, 0xff];
 const MMC5_ENVELOPE_PERIOD = 7424; // M2 / 7424 (~241 Hz, shared with length)

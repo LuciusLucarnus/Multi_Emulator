@@ -11,6 +11,8 @@
  *   CPU cycle project live channel status there: frame-event length-counter
  *   clocks up to and including the read cycle, DMC bytes-remaining/IRQ via a
  *   read-only DMC shadow, and the frame-IRQ flag across its same-cycle window.
+ *   The DMC shadow runs to the exact target cycle without an event-count stop;
+ *   a fixed-size ring buffer records the newest DMA transactions (Round 38).
  *
  * Mixing uses the NESdev hardware-measured lookup tables for pulse and TND
  * (blargg's DAC measurements: pulse 95.52 / (8128 / n + 100), TND
@@ -825,6 +827,51 @@ export class NoiseChannel {
   }
 }
 
+/** Fixed capacity of the read-only DMC shadow's DMA transaction ring. */
+export const DMC_SHADOW_EVENT_CAPACITY = 64;
+
+/**
+ * Fixed-size ring buffer used by the DMC shadow. Pushing past the capacity
+ * overwrites the oldest entry, so the shadow simulation never stops early
+ * while callers keep the newest `capacity` events in chronological order.
+ */
+export class DmcShadowEventRing {
+  constructor(capacity = DMC_SHADOW_EVENT_CAPACITY) {
+    const size = Math.trunc(capacity);
+    if (!(size > 0) || !Number.isFinite(size)) {
+      throw new RangeError('DMC shadow event ring capacity must be a positive integer');
+    }
+    this.capacity = size;
+    this.buffer = new Array(size);
+    this.start = 0;
+    this.length = 0;
+    this.eventCount = 0;
+  }
+
+  push(event) {
+    if (this.length < this.capacity) {
+      this.buffer[(this.start + this.length) % this.capacity] = event;
+      this.length++;
+    } else {
+      this.buffer[this.start] = event;
+      this.start = (this.start + 1) % this.capacity;
+    }
+    this.eventCount++;
+    return this;
+  }
+
+  get droppedEvents() {
+    return this.eventCount - this.length;
+  }
+
+  /** Ring contents from oldest to newest. */
+  toArray() {
+    const out = new Array(this.length);
+    for (let i = 0; i < this.length; i++) out[i] = this.buffer[(this.start + i) % this.capacity];
+    return out;
+  }
+}
+
 export class DmcChannel {
   constructor(apu) {
     this.apu = apu;
@@ -920,14 +967,28 @@ export class DmcChannel {
 
   /**
    * Dry-run the DMC from the current APU clock to `untilCycle` without
-   * mutating live state. Records every DMA halt transaction that would start
-   * (including write-cycle retries) so CPU-lagged writes and $2007 read
-   * conflicts can be resolved at the real CPU cycle.
+   * mutating live state. The simulation always reaches `untilCycle` (no
+   * event-count cutoff); a fixed-size ring buffer keeps the newest DMA halt
+   * transactions (including write-cycle retries) so CPU-lagged writes and
+   * $2007 read conflicts can be resolved at the real CPU cycle. `events` is
+   * the ring contents in chronological order, `eventCount` the total number
+   * of recorded transactions and `droppedEvents` how many older entries were
+   * overwritten by the ring.
    */
-  simulateTo(untilCycle, { maxEvents = 64 } = {}) {
+  simulateTo(untilCycle, { eventCapacity = DMC_SHADOW_EVENT_CAPACITY } = {}) {
     const realClock = Math.floor(this.apu.clock.cycles);
     const until = Math.floor(untilCycle);
-    if (!(until >= realClock)) return { events: [], shadow: null, endCycle: realClock };
+    const eventRing = new DmcShadowEventRing(eventCapacity);
+    if (!(until >= realClock)) {
+      return {
+        events: [],
+        eventCapacity: eventRing.capacity,
+        eventCount: 0,
+        droppedEvents: 0,
+        shadow: null,
+        endCycle: realClock,
+      };
+    }
     const clone = Object.assign(Object.create(Object.getPrototypeOf(this)), this);
     clone.timer = { period: this.timer.period, elapsed: this.timer.elapsed, enabled: this.timer.enabled };
     const proxy = {
@@ -941,7 +1002,6 @@ export class DmcChannel {
     };
     proxy.dmc = clone;
     clone.apu = proxy;
-    const events = [];
     const processAt = (t) => {
       proxy.clock.cycles = t;
       if (Number.isFinite(clone.abortPendingAt) && clone.abortPendingAt <= t) {
@@ -952,7 +1012,7 @@ export class DmcChannel {
         const type = clone.dmaType;
         const result = clone.startDma(scheduledAt);
         if (result !== false) {
-          events.push({
+          eventRing.push({
             type,
             scheduledAt,
             haltAt: clone.dmaHaltAt,
@@ -966,9 +1026,8 @@ export class DmcChannel {
       }
     };
     let t = realClock;
-    let guard = 0;
     processAt(t);
-    while (t < until && guard++ < 200000 && events.length < maxEvents) {
+    while (t < until) {
       t++;
       proxy.clock.cycles = t;
       clone.timer.elapsed += 1;
@@ -979,7 +1038,14 @@ export class DmcChannel {
       }
       processAt(t);
     }
-    return { events, shadow: clone, endCycle: t };
+    return {
+      events: eventRing.toArray(),
+      eventCapacity: eventRing.capacity,
+      eventCount: eventRing.eventCount,
+      droppedEvents: eventRing.droppedEvents,
+      shadow: clone,
+      endCycle: t,
+    };
   }
 
   /**
@@ -991,7 +1057,7 @@ export class DmcChannel {
   predictDmaAt(cycle) {
     const target = Math.floor(cycle);
     if (!(target >= Math.floor(this.apu.clock.cycles))) return null;
-    const sim = this.simulateTo(target, { maxEvents: 16 });
+    const sim = this.simulateTo(target);
     for (const event of sim.events) {
       if (event.haltAt === target) return event;
     }
@@ -1004,7 +1070,7 @@ export class DmcChannel {
     const current = Math.floor(this.apu.clock.cycles);
     const period = Math.max(1, this.timer.period);
     const horizon = Math.max(now, current) + Math.max(period * 12 + 64, 600);
-    const sim = this.simulateTo(horizon, { maxEvents: 64 });
+    const sim = this.simulateTo(horizon);
     let firstAfter = null;
     for (const event of sim.events) {
       if (event.type !== 'reload') continue;
@@ -1837,7 +1903,7 @@ export class Apu {
     const dmc = this.dmc;
     if (target > this.clock.cycles && dmc.enabled &&
       (dmc.bytesRemaining > 0 || dmc.dmaPending || dmc.dmaActive || dmc.abortPendingAt !== null)) {
-      const shadow = dmc.simulateTo(target, { maxEvents: 64 }).shadow;
+      const shadow = dmc.simulateTo(target).shadow;
       if (shadow) {
         dmcBytesRemaining = shadow.bytesRemaining;
         dmcIrqFlag = shadow.irqFlag;

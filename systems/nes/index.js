@@ -8,6 +8,7 @@ import { Nes, CONTROLLER_BUTTONS } from './Nes.js';
 import {
   Cpu6502,
   CPU_RESET_CYCLES,
+  ANE_MAGIC,
   OPCODES,
   FLAG,
   OFFICIAL_OPCODE_COUNT,
@@ -19,6 +20,8 @@ import {
   Apu,
   SweepUnit,
   DmcChannel,
+  DmcShadowEventRing,
+  DMC_SHADOW_EVENT_CAPACITY,
   DMC_RATE_TABLE,
   FRAME_SEQUENCER_4_STEP,
   FRAME_SEQUENCER_4_STEP_PERIOD,
@@ -42,7 +45,7 @@ import { Mapper1 } from './Mapper1.js';
 import { Mapper2 } from './Mapper2.js';
 import { Mapper3 } from './Mapper3.js';
 import { Mapper4 } from './Mapper4.js';
-import { Mapper5 } from './Mapper5.js';
+import { Mapper5, MMC5_AUDIO_ANALOG } from './Mapper5.js';
 import { Mapper6 } from './Mapper6.js';
 import { Mapper7 } from './Mapper7.js';
 import { Mapper9 } from './Mapper9.js';
@@ -226,6 +229,7 @@ export {
   CONTROLLER_BUTTONS,
   Cpu6502,
   CPU_RESET_CYCLES,
+  ANE_MAGIC,
   OPCODES,
   FLAG,
   OFFICIAL_OPCODE_COUNT,
@@ -245,6 +249,8 @@ export {
   PAL_FRAME_SEQUENCER_5_STEP_PERIOD,
   SweepUnit,
   DmcChannel,
+  DmcShadowEventRing,
+  DMC_SHADOW_EVENT_CAPACITY,
   DMC_RATE_TABLE,
   mixChannels,
   linearMixChannels,
@@ -280,6 +286,7 @@ export {
   Mapper3,
   Mapper4,
   Mapper5,
+  MMC5_AUDIO_ANALOG,
   Mapper6,
   Mapper7,
   Mapper9,
