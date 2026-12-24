@@ -1,10 +1,12 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
-// root, Game Boy in gb/, SMS/Game Gear in sms/) and the five PSX plain-text
-// test programs in tests/psx/bins/ (group 'psx', path psx/<name>.hex). Every
-// entry has a German and an English label; the quick picker searches both,
-// the file name and the system words. scripts/check-rom-catalog.mjs and the
-// tests fail if a file in tests/roms/ or tests/psx/bins/ is missing from this
-// list or listed twice.
+// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 14 PSX plain-text
+// test programs (group 'psx'): five foundation programs in tests/psx/bins/
+// (path psx/<name>.hex) and nine round-39 GPU/DMA programs in
+// tests/psx/programs/ (path psx/programs/<name>.hex). Every entry has a
+// German and an English label; the quick picker searches both, the file name
+// and the system words. scripts/check-rom-catalog.mjs and the tests fail if a
+// file in tests/roms/, tests/psx/bins/ or tests/psx/programs/ is missing from
+// this list or listed twice.
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -117,10 +119,17 @@ const sms = (file, de, en = de, extra = {}) => Object.freeze({
   ...make('sms', 'sms/', file, de, en),
   ...extra,
 });
-// Round 32: PSX test programs live in tests/psx/bins/; the catalog path is
-// psx/<name>.hex and the picker loads them from ../tests/psx/bins/.
+// Round 32: PSX foundation programs live in tests/psx/bins/; the catalog path
+// is psx/<name>.hex and the picker loads them from ../tests/psx/bins/.
 const psx = (file, de, en = de, extra = {}) => Object.freeze({
   ...make('psx', 'psx/', file, de, en),
+  ...extra,
+});
+// Round 33: the nine round-39 GPU/DMA programs live in tests/psx/programs/;
+// the catalog path is psx/programs/<name>.hex and the picker routes them to
+// ../tests/psx/programs/.
+const psxProgram = (file, de, en = de, extra = {}) => Object.freeze({
+  ...make('psx', 'psx/programs/', file, de, en),
   ...extra,
 });
 
@@ -572,7 +581,7 @@ export const ROM_CATALOG = Object.freeze([
         'Game Gear: Save-State-Roundtrip mit SMS35-Block v1, 300 Frames inklusive Eingaben, identischer Framebuffer, Audio und State-Hash.',
         'Game Gear: save-state round trip with SMS35 block v1, 300 frames including input, identical framebuffer, audio and state hash.') }),
 
-  // ----------------------------------------------------------------- PSX (5)
+  // ----------------------------------------------------------------- PSX (14)
   // Round 38 PSX foundation binaries (tests/psx/bins/*.hex), loaded as
   // plain-text test programs by frontend/src/psx-adapter.js.
   psx('alu.hex',
@@ -610,6 +619,71 @@ export const ROM_CATALOG = Object.freeze([
       summary: summaryText(
         'R3000A: Syscall, Break, Reserved Instruction und Overflow mit Handler bei 0x80000080, COP0 Cause/EPC/BD/BT und Rückkehr.',
         'R3000A: Syscall, Break, Reserved Instruction and Overflow with handler at 0x80000080, COP0 Cause/EPC/BD/BT and return.') }),
+
+  // Round 39 GPU/DMA programs (tests/psx/programs/*.hex, PlayStation round 39).
+  psxProgram('gpu-fill.hex',
+    'PSX · GPU · Fill-Rect (02h), Masken & Draw-Area-Bypass',
+    'PSX · GPU · fill rect (02h), mask & draw-area bypass',
+    { keywords: 'psx ps1 playstation gpu gpu-fill fill rect rechteck 02h vram maske mask pbw pbc draw area draw-area rundung rounding 320x240 round 39 r39',
+      summary: summaryText(
+        'GPU-Fill (02h): 320×240 rot plus 16×16 grün; X-Maske 0x3F0, Breitenrundung, Masken-Bits und Draw-Area werden vom Fill bewusst ignoriert.',
+        'GPU fill (02h): 320×240 red plus 16×16 green; the fill deliberately ignores the X mask 0x3F0, width rounding, mask bits and the draw area.') }),
+  psxProgram('gpu-line.hex',
+    'PSX · GPU · Linien & Polylinien, Gouraud, Dither',
+    'PSX · GPU · lines & polylines, Gouraud, dither',
+    { keywords: 'psx ps1 playstation gpu gpu-line line linie linien polyline polylinie bresenham gouraud dither 40h 50h vram round 39 r39',
+      summary: summaryText(
+        'GPU-Linien (40h/50h): flache rote Linie und Gouraud-Linie rot→grün, Endpunkte inklusive, 4×4-Dither auf dunklem Hintergrund.',
+        'GPU lines (40h/50h): flat red line and red→green Gouraud line, inclusive endpoints, 4×4 dither on a dark background.') }),
+  psxProgram('gpu-rect.hex',
+    'PSX · GPU · Rechtecke/Sprites, Größencodes, Semi-Transparenz',
+    'PSX · GPU · rectangles/sprites, size codes, semi-transparency',
+    { keywords: 'psx ps1 playstation gpu gpu-rect rect rechteck rectangle sprite 1x1 8x8 16x16 variable größe size clipping draw area semi transparency additiv additive abr 60h 70h 78h round 39 r39',
+      summary: summaryText(
+        'GPU-Rechtecke (60h–7Fh): variable Größe 100×60, 16×16, 1×1 und 8×8, additives Semi-Transparent überlagert, Clipping an der Draw-Area.',
+        'GPU rectangles (60h–7Fh): variable size 100×60, 16×16, 1×1 and 8×8, additive semi-transparent overlay, draw-area clipping.') }),
+  psxProgram('gpu-tri-flat.hex',
+    'PSX · GPU · Flache Dreiecke & Quads, Top-Left-Regel',
+    'PSX · GPU · flat triangles & quads, top-left rule',
+    { keywords: 'psx ps1 playstation gpu gpu-tri-flat triangle dreieck quad flat draw offset versatz top-left rule z-order split 20h 28h rastern round 39 r39',
+      summary: summaryText(
+        'GPU-Dreieck und -Quad (20h/28h): roter Draw-Offset (10,5), Top-Left-Füllregel ohne doppelte Kante und Quad-Split in Z-Reihenfolge.',
+        'GPU triangle and quad (20h/28h): red with draw offset (10,5), top-left fill rule without doubled edges and quad split in Z order.') }),
+  psxProgram('gpu-tri-gouraud.hex',
+    'PSX · GPU · Gouraud-Dreiecke, Interpolation, Dither',
+    'PSX · GPU · Gouraud triangles, interpolation, dither',
+    { keywords: 'psx ps1 playstation gpu gpu-tri-gouraud gouraud interpolation farbe color gradient dither 30h rgb vram round 39 r39',
+      summary: summaryText(
+        'GPU-Gouraud-Dreiecke (30h): RGB-Eckfarben mit Floor-Interpolation, 4×4-Dither und dunklem Dither-Testdreieck.',
+        'GPU Gouraud triangles (30h): RGB corner colours with floor interpolation, 4×4 dither and a dark dither test triangle.') }),
+  psxProgram('gpu-sprite-textured.hex',
+    'PSX · GPU · Texturierte Sprites, CLUT, Upload, X-Flip',
+    'PSX · GPU · textured sprites, CLUT, upload, X-flip',
+    { keywords: 'psx ps1 playstation gpu gpu-sprite-textured sprite textur texture textured 4-bit clut upload a0h stp transparent semi modulation x-flip flip 60h 64h 65h round 39 r39',
+      summary: summaryText(
+        'GPU-Sprites mit eigener 8×8-Textur: CPU→VRAM-Upload, 4-Bit-CLUT, transparente 0000h-Texel, STP-Semi-Transparenz, Modulation und X-Flip.',
+        'GPU sprites with an own 8×8 texture: CPU→VRAM upload, 4-bit CLUT, transparent 0000h texels, STP semi-transparency, modulation and X flip.') }),
+  psxProgram('gpu-mask.hex',
+    'PSX · GPU · Masken-Bits PBW/PBC',
+    'PSX · GPU · mask bits PBW/PBC',
+    { keywords: 'psx ps1 playstation gpu gpu-mask maske mask masken pbw pbc bit 15 stp geschützt protected fill overwrite e6h round 39 r39',
+      summary: summaryText(
+        'GPU-Masken (E6h): PBW setzt Bit 15, PBC schützt maskierte Ziele vor Rechtecken/Sprites, Fill überschreibt Masken und löscht Bit 15.',
+        'GPU masks (E6h): PBW sets bit 15, PBC protects masked targets from rectangles/sprites, fill overwrites masks and clears bit 15.') }),
+  psxProgram('dma-block.hex',
+    'PSX · DMA · Kanal 2 (GPU) Block-Modus',
+    'PSX · DMA · channel 2 (GPU) block mode',
+    { keywords: 'psx ps1 playstation dma gpu channel 2 kanal block mode blockmodus chcr bcr madr dicr dpcr gp1 04h fill rect 6 words round 39 r39',
+      summary: summaryText(
+        'DMA-Kanal 2 (GPU) im Block-Modus: 6 Wörter (Fill rot + gelbes Rechteck), MADR/BCR/CHCR-Fortschreibung und DICR-Flag/Master-Bit.',
+        'DMA channel 2 (GPU) in block mode: 6 words (red fill + yellow rectangle), MADR/BCR/CHCR updates and the DICR flag/master bit.') }),
+  psxProgram('dma-linked-list.hex',
+    'PSX · DMA · Linked-List (Kanal 2) + OTC (Kanal 6)',
+    'PSX · DMA · linked list (channel 2) + OTC (channel 6)',
+    { keywords: 'psx ps1 playstation dma gpu linked list linked-list kanal 2 6 otc ordering table ordering-table packet paket dc nptr 00ffffff chcr dicr block fill rect round 39 r39',
+      summary: summaryText(
+        'DMA-Kanal 6 (OTC) baut eine 4-Einträge-Rückwärtsliste, Kanal 2 (GPU) sendet zwei Pakete (Fill + Rechteck) im Linked-List-Modus mit DC/NPTR.',
+        'DMA channel 6 (OTC) builds a 4-entry reverse list, channel 2 (GPU) sends two packets (fill + rectangle) in linked-list mode with DC/NPTR.') }),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

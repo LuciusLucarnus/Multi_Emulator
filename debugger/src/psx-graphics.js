@@ -226,10 +226,200 @@ export function psxSystemRows(gfx) {
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
   return [
-    ['Core', 'R3000A · CPU only', 'systems/psx: MIPS-I interpreter + 2 MiB RAM bus stub. One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
+    ['Core', 'R3000A · GPU · DMA', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output) and DMA controller (channels 2 GPU and 6 OTC). One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image.`],
-    ['Model limits', 'ℹ GPU, CD, SPU, timer, DMA, INTC missing', 'ℹ Model limits, not errors: GPU, CD-ROM, SPU, timers, DMA and the interrupt controller (INTC) are not built yet. The screen is a placeholder and audio is silent.'],
+    ['Model limits', 'ℹ CD, SPU, timer, INTC, controller, BIOS missing', 'ℹ Model limits, not errors: CD-ROM, SPU, timers, interrupt controller (INTC), controllers and BIOS are not built yet. Audio is silent; display output is a fixed 320×240 RGB888 frame.'],
     ['BIOS / CD / EXE', 'ℹ not supported', 'ℹ No BIOS, no CD images, no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) load.'],
-    ['Save state / input', NA, 'Save states, controllers, memory cards and audio output are not implemented in the PSX core yet (not available, not an error).'],
+    ['Save state / input', NA, 'Save states, controllers/pads, memory cards and audio output are not implemented in the PSX core yet (not available, not an error).'],
   ];
+}
+
+// ---- GPU / DMA / VRAM (Round 33) ------------------------------------------
+
+const GPU_STAT_BITS = Object.freeze({
+  ODE2: 0x00002000,
+  IRS: 0x00400000,
+  DREQ: 0x02000000,
+  IDLE: 0x04000000,
+  RFFL: 0x08000000,
+  WFEP: 0x10000000,
+});
+const GPU_DMA_DIRECTION_LABELS = Object.freeze([
+  'off', 'FIFO write (WFNF)', 'FIFO write (WFEP)', 'readback (RFFL)',
+]);
+const DMA_SYNC_NAMES = Object.freeze(['burst', 'block', 'linked list', 'reserved']);
+
+/** True when `value` is a live Uint16Array/Uint8Array-style VRAM buffer of 1024x512 halfwords. */
+export function isPsxVram(vram) {
+  return !!vram && typeof vram === 'object' && isNum(vram.length) && vram.length >= 1024 * 512;
+}
+
+/** Decode one VRAM halfword at pixel (x, y): halfword address and RGB555 value plus mask bit 15. */
+export function psxVramReadout(x, y, value) {
+  if (!isNum(x) || !isNum(y) || !isNum(value)) return NA;
+  const px = Math.trunc(x) & 0x3ff;
+  const py = Math.trunc(y) & 0x1ff;
+  const address = ((py << 10) | px) >>> 0;
+  const raw = value & 0xffff;
+  const r = raw & 31;
+  const g = (raw >>> 5) & 31;
+  const b = (raw >>> 10) & 31;
+  const rgb555 = raw & 0x7fff;
+  const hex = (v, digits) => `0x${(v >>> 0).toString(16).toUpperCase().padStart(digits, '0')}`;
+  return `Halfword ${hex(address, 5)} · x=${px}, y=${py} · raw ${hex(raw, 4)} · RGB555 ${hex(rgb555, 4)} (R${r} G${g} B${b}) · mask bit ${(raw & 0x8000) ? 1 : 0}`;
+}
+
+/** GPU status rows: GPUSTAT and its bits (ready flags, DMA request, field, interlace, DMA direction, display area). */
+export function psxGpuStatusRows(gpu) {
+  const g = gpu && typeof gpu === 'object' ? gpu : null;
+  const status = g && isRegValue(g.status) ? g.status >>> 0 : null;
+  if (!g || status === null) {
+    return [
+      ['GPUSTAT', NA, 'The snapshot does not provide the PSX GPU status register.'],
+      ['Ready (IDLE · WFEP · RFFL)', NA, ''],
+      ['DMA request', NA, ''],
+      ['Field', NA, ''],
+      ['Interlaced', NA, ''],
+      ['DMA direction', NA, ''],
+      ['Display area', NA, ''],
+    ];
+  }
+  const bit = (mask) => (status & mask) !== 0;
+  const dreq = bit(GPU_STAT_BITS.DREQ);
+  const idle = bit(GPU_STAT_BITS.IDLE);
+  const rffl = bit(GPU_STAT_BITS.RFFL);
+  const wfep = bit(GPU_STAT_BITS.WFEP);
+  const fieldBit = bit(GPU_STAT_BITS.ODE2);
+  const interlaced = bit(GPU_STAT_BITS.IRS);
+  const dmd = (status >>> 29) & 3;
+
+  const displayMode = g.displayMode;
+  const modeKnown = isNum(displayMode);
+  const mode = modeKnown ? (displayMode >>> 0) : 0;
+  const widthRes = (mode & 0x40) ? 368 : [256, 320, 512, 640][mode & 3];
+  const displayDisabled = boolOrNa(g.displayDisabled);
+  const hasRange = [g.displayX1, g.displayX2, g.displayY1, g.displayY2, g.displayStartX, g.displayStartY].every(isNum);
+  const areaText = hasRange
+    ? `X ${g.displayX1}–${g.displayX2} · Y ${g.displayY1}–${g.displayY2} · start ${g.displayStartX},${g.displayStartY}`
+    : NA;
+  const areaDesc = hasRange
+    ? `GP1(06h/07h) display range and GP1(05h) display start; `
+      + `mode ${modeKnown ? `${widthRes} px horizontal, ${interlaced ? 'interlaced' : 'progressive'}, ${mode & 0x10 ? '24-bit' : '15-bit'} colour` : NA}, `
+      + `${displayDisabled === null ? NA : displayDisabled ? 'display off' : 'display on'}; frame output fixed 320×240 RGB888.`
+    : 'The snapshot does not provide the display range/start registers.';
+
+  return [
+    ['GPUSTAT', hexOrNa(status), 'GPUSTAT (0x1F801814 read) from the GPU core; bits 24-28 are parser/ready state, not a timed busy period.'],
+    ['Ready (IDLE · WFEP · RFFL)', `IDLE ${yesNo(idle)} · WFEP ${yesNo(wfep)} · RFFL ${yesNo(rffl)}`, 'GPUSTAT.26 IDLE (command parser idle), .28 WFEP (ready for GPU write commands and upload data), .25 RFFL (VRAM-to-CPU readback data available).'],
+    ['DMA request', yesNo(dreq), 'GPUSTAT.25 DREQ: 1 when the selected DMA direction is ready (WFNF always; WFEP while no command is pending; RFFL while readback data is available).'],
+    ['Field', `${fieldBit ? 1 : 0} · ${fieldBit ? 'long' : 'short'}`, 'GPUSTAT.13 ODE2: 1 while interlace is off or the modelled field is long. The core only toggles interlaceField; there is no 262/263-line field timing.'],
+    ['Interlaced', yesNo(interlaced), 'GPUSTAT.22 IRS from GP1(08h).5. The 480-line output and field parity timing are not modelled; output stays 320×240.'],
+    ['DMA direction', `${dmd} · ${GPU_DMA_DIRECTION_LABELS[dmd]}`, 'GPUSTAT.30-29 DMD from GP1(04h): 0 off, 1 FIFO write (not full), 2 FIFO write (empty), 3 readback. The core keeps CHCR.24 start pending until direction 1 or 2 is selected.'],
+    ['Display area', areaText, areaDesc],
+  ];
+}
+
+/** GP0/GP1 command list rows: address, decoded name and raw word (empty array = no commands yet, null = log missing). */
+export function psxGpuCommandRows(gpu, port = 'gp0') {
+  const key = port === 'gp1' ? 'gp1' : 'gp0';
+  const log = gpu && gpu.commandLog && typeof gpu.commandLog === 'object' ? gpu.commandLog[key] : null;
+  if (!Array.isArray(log)) return null;
+  return log.map((entry) => {
+    if (!entry || typeof entry !== 'object') {
+      return { address: NA, name: NA, word: NA };
+    }
+    return {
+      address: isRegValue(entry.address) ? `0x${hex8(entry.address)}` : NA,
+      name: typeof entry.name === 'string' && entry.name ? entry.name : NA,
+      word: isRegValue(entry.word) ? `0x${hex8(entry.word)}` : NA,
+    };
+  });
+}
+
+/** DMA rows: DPCR/DICR with masks and flags, plus every channel with direction, remaining size and DICR flag. */
+export function psxDmaRows(dma) {
+  const d = dma && typeof dma === 'object' ? dma : null;
+  if (!d) {
+    return [
+      ['DPCR', NA, 'The snapshot does not provide the PSX DMA controller state.'],
+      ['DICR', NA, ''],
+      ['DICR flags', NA, ''],
+      ['IRQ line', NA, ''],
+      ['DMA channels', NA, 'The snapshot does not provide DMA channel registers.'],
+    ];
+  }
+  const channels = Array.isArray(d.channels) ? d.channels : null;
+  const dpcr = isRegValue(d.dpcr) ? d.dpcr >>> 0 : null;
+  const dicr = isRegValue(d.dicr) ? d.dicr >>> 0 : null;
+  const channelLabel = (index) => {
+    const entry = channels && channels[index];
+    const name = entry && typeof entry.name === 'string' && entry.name ? entry.name : null;
+    return name ? `ch${index} (${name})` : `ch${index}`;
+  };
+  const enabled = [];
+  const masks = [];
+  const flags = [];
+  const channelCount = channels ? Math.max(7, channels.length) : 7;
+  for (let i = 0; i < channelCount; i++) {
+    if (dpcr !== null && (dpcr & (1 << (i * 4 + 3)))) enabled.push(channelLabel(i));
+    if (dicr !== null && (dicr & (1 << (16 + i)))) masks.push(channelLabel(i));
+    if (dicr !== null && (dicr & (1 << (24 + i)))) flags.push(channelLabel(i));
+  }
+  const dpcrDesc = dpcr === null
+    ? 'The snapshot does not provide DPCR.'
+    : `0x1F8010F0 DMA control: channels enabled in DPCR: ${enabled.length ? enabled.join(', ') : 'none'} (bit 3 of each nibble).`;
+  let dicrDesc = 'The snapshot does not provide DICR.';
+  let flagsDesc = '';
+  if (dicr !== null) {
+    const timing = dicr & 0x3f;
+    const masterEnable = (dicr & (1 << 23)) !== 0;
+    const masterFlag = (dicr & 0x80000000) !== 0;
+    const busError = (dicr & 0x8000) !== 0;
+    dicrDesc = `0x1F8010F4 DMA interrupt control: timing ${timing} · master enable ${masterEnable ? 'set' : 'clear'} · master flag ${masterFlag ? 'set' : 'clear'} · bus error ${busError ? 'set' : 'clear'}.`;
+    flagsDesc = `Channel flags (bits 24-30, write 1 to clear): ${flags.length ? flags.join(', ') : 'none'} · masks (bits 16-22): ${masks.length ? masks.join(', ') : 'none'} · master flag = bus error OR (master enable AND any channel flag).`;
+  } else {
+    flagsDesc = 'The snapshot does not provide DICR masks and flags.';
+  }
+  const irq = boolOrNa(d.irqLine);
+  const irqDesc = 'DICR.31 master flag level (IRQ3 source; the interrupt controller INTC is not built yet).';
+  const rows = [
+    ['DPCR', dpcr === null ? NA : hexOrNa(dpcr), dpcrDesc],
+    ['DICR', dicr === null ? NA : hexOrNa(dicr), dicrDesc],
+    ['DICR flags', dicr === null ? NA : `channels: ${flags.length ? flags.join(', ') : 'none'} · masks: ${masks.length ? masks.join(', ') : 'none'}`, flagsDesc],
+    ['IRQ line', irq === null ? NA : irq ? 'asserted' : 'clear', irqDesc],
+  ];
+  if (!channels || !channels.length) {
+    rows.push(['DMA channels', NA, 'The snapshot does not provide DMA channel registers.']);
+    return rows;
+  }
+  for (let i = 0; i < channels.length; i++) {
+    const ch = channels[i] && typeof channels[i] === 'object' ? channels[i] : null;
+    if (!ch) {
+      rows.push([`DMA${i}`, NA, 'The snapshot does not provide this DMA channel.']);
+      continue;
+    }
+    const index = isNum(ch.index) ? Math.trunc(ch.index) : i;
+    const name = typeof ch.name === 'string' && ch.name ? ch.name : `ch${index}`;
+    const dir = typeof ch.direction === 'string'
+      ? ch.direction
+      : (isNum(ch.directionBit) ? (ch.directionBit & 1 ? 'from-ram' : 'to-ram') : null);
+    const dirText = dir === 'from-ram' ? 'RAM→device' : dir === 'to-ram' ? 'device→RAM' : NA;
+    const sync = isNum(ch.sync) ? (ch.sync & 3) : null;
+    const syncText = typeof ch.syncName === 'string' && ch.syncName ? ch.syncName : (sync === null ? NA : DMA_SYNC_NAMES[sync]);
+    let remText = NA;
+    if (isNum(ch.remainingWords)) {
+      const bytes = isNum(ch.remainingBytes) ? ch.remainingBytes : ch.remainingWords * 4;
+      remText = `${intOrNa(ch.remainingWords)} words (${intOrNa(bytes)} B)`;
+    } else if (sync === 2) {
+      remText = 'n/a (linked list)';
+    }
+    const flag = boolOrNa(ch.dicrFlag);
+    const mask = boolOrNa(ch.dicrMask);
+    const dpcrState = boolOrNa(ch.dpcrEnabled);
+    const start = boolOrNa(ch.start);
+    const value = `${dirText} · ${syncText} · ${remText} · flag ${yesNo(flag)}`;
+    const desc = `MADR ${hexOrNa(ch.madr)} · BCR ${hexOrNa(ch.bcr)} · CHCR ${hexOrNa(ch.chcr)} · ${yesNo(dpcrState)} in DPCR · start ${yesNo(start)} · DICR mask ${yesNo(mask)}`;
+    rows.push([`DMA${index} · ${name}`, value, desc]);
+  }
+  return rows;
 }

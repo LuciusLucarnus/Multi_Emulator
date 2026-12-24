@@ -1,17 +1,25 @@
-// Real PlayStation 1 adapter for the R3000A foundation in systems/psx/.
+// Real PlayStation 1 adapter for the core in systems/psx/.
 //
 // The PSX core is pure JavaScript (no WASM build exists or is needed), so this
-// adapter talks directly to the R3000A CPU and the PsxBus RAM stub. It imports
-// `R3000A.js` and `Memory.js` directly instead of `systems/psx/index.js`,
-// because the core entry point also re-exports the Node-only assembler CLI
-// (`tools/asm-mips.js` imports `node:fs`), which a browser cannot load.
+// adapter talks directly to the R3000A CPU, the PsxBus RAM stub, the GPU
+// (`Gpu.js`) and the DMA controller (`Dma.js`). It imports those modules
+// directly instead of `systems/psx/index.js`, because the core entry point
+// also re-exports the Node-only assembler CLI (`tools/asm-mips.js` imports
+// `node:fs`), which a browser cannot load.
+//
+// Round 33 wires GPU and DMA: GP0/GP1 live at 0x1F801810/0x1F801814 and DMA at
+// 0x1F801080-0x1F8010FF. Each frame shows the real 320x240 RGB888 image from
+// `Gpu.getFramebuffer()` (black while display is off); the debugger reads the
+// live 1024x512 halfword VRAM, GPUSTAT, the last GP0/GP1 commands and the DMA
+// channels/DICR. The adapter wraps `gpu.writeGp0`/`gpu.writeGp1` only to keep
+// that small command history (port address, raw word, decoded name).
 //
 // Loaded files are plain-text test programs only: PolyCore hex format
 // (`@Origin` plus 8-digit hex words, `#`/`;` comments) as produced by
-// `systems/psx/tools/psx-test-bins.js` into `tests/psx/bins/*.hex`. BIOS
-// dumps, CD images, PS-X EXE and ELF binaries are rejected with a clear error.
-// GPU, CD-ROM, SPU, timers, DMA and INTC do not exist in the core yet: the
-// framebuffer is a dark placeholder, audio is empty and no save states or
+// `systems/psx/tools/psx-test-bins.js` into `tests/psx/bins/*.hex` and
+// `tests/psx/programs/*.hex`. BIOS dumps, CD images, PS-X EXE and ELF binaries
+// are rejected with a clear error. CD-ROM, SPU, timers, INTC, controllers and
+// BIOS still do not exist in the core: audio is empty and no save states or
 // inputs are implemented. Those limits are shown as notes in the UI.
 
 import { R3000A } from '../../systems/psx/R3000A.js';
@@ -23,8 +31,17 @@ import {
   PSX_REGION_RANGES,
   psxAddressRegion,
 } from '../../systems/psx/Memory.js';
+import {
+  Gpu,
+  GPU_VRAM_WIDTH,
+  GPU_VRAM_HEIGHT,
+  GPU_FRAMEBUFFER_WIDTH,
+  GPU_FRAMEBUFFER_HEIGHT,
+} from '../../systems/psx/Gpu.js';
+import { PsxDma, DMA_CHANNEL_COUNT, DMA_CHANNEL_NAMES } from '../../systems/psx/Dma.js';
 import { fnv1a32, hashHex } from './bytes.js';
 import { disassembleMips, disassembleAroundMips, MIPS_GPR_NAMES } from './psx-disasm.js';
+import { PSX_GP0_PORT, PSX_GP1_PORT, psxGp0CommandName, psxGp1CommandName } from './psx-gpu-log.js';
 
 /** Virtual address space the debugger can show: KUSEG + KSEG0 + KSEG1. */
 export const PSX_ADAPTER_MEMORY_SIZE = 0xc0000000;
@@ -34,6 +51,14 @@ export const PSX_CYCLES_PER_FRAME = Math.floor(PSX_CPU_CLOCK / 59.94);
 export const PSX_FRAME_WIDTH = 320;
 export const PSX_FRAME_HEIGHT = 240;
 export const PSX_HEX_FORMAT = 'PolyCore PSX hex';
+/** GPU I/O ports (physical): GP0/GPUREAD at +0, GP1/GPUSTAT at +4. */
+export const PSX_GPU_PORT = PSX_GP0_PORT;
+export const PSX_GPU_STATUS_PORT = PSX_GP1_PORT;
+/** DMA register window (physical) as mapped on the bus. */
+export const PSX_DMA_BASE_ADDRESS = 0x1f801080;
+export const PSX_DMA_END_ADDRESS = 0x1f8010ff;
+/** Number of remembered GP0 and GP1 commands for the debugger list. */
+export const PSX_GPU_COMMAND_LOG_LIMIT = 10;
 
 const MAX_PROGRAM_BYTES = PSX_RAM_SIZE;
 const BINARY_SCAN = 64 * 1024;
@@ -251,18 +276,17 @@ export class PsxAdapter {
     this.halted = false;
     this.bus = null;
     this.cpu = null;
+    this.gpu = null;
+    this.dma = null;
+    this.gpuCommandLog = { gp0: [], gp1: [] };
     this.program = null;
     this.romBytes = new Uint8Array(0);
     this.romHash = '';
     this.width = system.screen?.width || PSX_FRAME_WIDTH;
     this.height = system.screen?.height || PSX_FRAME_HEIGHT;
+    // RGBA copy of the GPU core's 320x240 RGB888 output (no placeholder pixels:
+    // the GPU starts with display off, which is a black frame).
     this.framebuffer = new Uint8ClampedArray(this.width * this.height * 4);
-    for (let i = 0; i < this.framebuffer.length; i += 4) {
-      this.framebuffer[i] = 10;
-      this.framebuffer[i + 1] = 12;
-      this.framebuffer[i + 2] = 16;
-      this.framebuffer[i + 3] = 255;
-    }
     if (!rom) {
       throw new Error('PSX core needs a plain-text PSX test program (.psx/.bin in PolyCore hex format, e.g. tests/psx/bins/alu.hex)');
     }
@@ -305,20 +329,92 @@ export class PsxAdapter {
   _buildMachine() {
     const bus = new PsxBus();
     bus.loadWords(this.program.origin, this.program.words);
+    const gpu = new Gpu();
+    const dma = new PsxDma({ bus, gpu });
+    bus.mapRegion(PSX_GPU_PORT, PSX_GPU_PORT + 7, gpu, 'gpu');
+    bus.mapRegion(PSX_DMA_BASE_ADDRESS, PSX_DMA_END_ADDRESS, dma, 'dma');
+    this.gpuCommandLog = { gp0: [], gp1: [] };
+    this._attachGpuCommandLog(gpu);
     const cpu = new R3000A(bus);
     cpu.reset();
     cpu.pc = this.program.entry >>> 0;
     this.bus = bus;
+    this.gpu = gpu;
+    this.dma = dma;
     this.cpu = cpu;
     this.frames = 0;
     this.halted = false;
     this.ignoreBreakpoint = -1;
     this.inputMask = 0;
+    this._syncFramebuffer();
   }
 
   destroy() {
     this.bus = null;
     this.cpu = null;
+    this.gpu = null;
+    this.dma = null;
+  }
+
+  // --- GPU / DMA wiring ----------------------------------------------------
+
+  /**
+   * Record the last GP0/GP1 commands without changing the core. Parameter
+   * words and upload data are skipped; a word is a command when the GPU is
+   * neither collecting parameters (`pending`) nor receiving upload data
+   * (`cpuWrite`). DMA writes to GP0 go through the same wrapper.
+   */
+  _attachGpuCommandLog(gpu) {
+    const writeGp0 = gpu.writeGp0.bind(gpu);
+    gpu.writeGp0 = (value) => {
+      const word = value >>> 0;
+      const isCommand = !gpu.pending && !gpu.cpuWrite;
+      const result = writeGp0(word);
+      if (isCommand) this._logGpuCommand('gp0', word);
+      return result;
+    };
+    const writeGp1 = gpu.writeGp1.bind(gpu);
+    gpu.writeGp1 = (value) => {
+      const word = value >>> 0;
+      const result = writeGp1(word);
+      this._logGpuCommand('gp1', word);
+      return result;
+    };
+  }
+
+  _logGpuCommand(port, word) {
+    const isGp1 = port === 'gp1';
+    const list = isGp1 ? this.gpuCommandLog.gp1 : this.gpuCommandLog.gp0;
+    list.push({
+      port: isGp1 ? 'GP1' : 'GP0',
+      address: isGp1 ? PSX_GP1_PORT : PSX_GP0_PORT,
+      word: word >>> 0,
+      name: isGp1 ? psxGp1CommandName(word) : psxGp0CommandName(word),
+    });
+    if (list.length > PSX_GPU_COMMAND_LOG_LIMIT) list.shift();
+  }
+
+  /** Copy the GPU core's current 320x240 RGB888 frame into the RGBA framebuffer. */
+  _syncFramebuffer() {
+    const fb = this.framebuffer;
+    if (!this.gpu) {
+      fb.fill(0);
+      for (let i = 3; i < fb.length; i += 4) fb[i] = 255;
+      return fb;
+    }
+    const rgb = this.gpu.getFramebuffer();
+    const pixels = Math.min(
+      this.width * this.height,
+      GPU_FRAMEBUFFER_WIDTH * GPU_FRAMEBUFFER_HEIGHT,
+      Math.floor(rgb.length / 3),
+    );
+    for (let i = 0, src = 0, dst = 0; i < pixels; i++, src += 3, dst += 4) {
+      fb[dst] = rgb[src];
+      fb[dst + 1] = rgb[src + 1];
+      fb[dst + 2] = rgb[src + 2];
+      fb[dst + 3] = 255;
+    }
+    return fb;
   }
 
   // --- video / audio -------------------------------------------------------
@@ -377,6 +473,7 @@ export class PsxAdapter {
     if (this.halted || this._isHaltLoop(this.cpu.pc >>> 0)) {
       this.halted = true;
       this.frames += 1;
+      this._syncFramebuffer();
       return { stopped: 'halt', frames: this.frames, cycles: 0, instructions: 0, ticks: this.cpu.cycles };
     }
     let cycles = 0;
@@ -385,11 +482,13 @@ export class PsxAdapter {
       const pc = this.cpu.pc >>> 0;
       if (this.breakpoints.has(pc) && pc !== this.ignoreBreakpoint) {
         this.ignoreBreakpoint = -1;
+        this._syncFramebuffer();
         return { stopped: 'breakpoint', breakpoint: pc, frames: this.frames, cycles, instructions, ticks: this.cpu.cycles };
       }
       if (this._isHaltLoop(pc)) {
         this.halted = true;
         this.frames += 1;
+        this._syncFramebuffer();
         return { stopped: 'halt', frames: this.frames, cycles, instructions, ticks: this.cpu.cycles };
       }
       const elapsed = this.cpu.step();
@@ -398,6 +497,7 @@ export class PsxAdapter {
     }
     this.ignoreBreakpoint = -1;
     this.frames += 1;
+    this._syncFramebuffer();
     return { stopped: 'frame', frames: this.frames, cycles, instructions, ticks: this.cpu.cycles };
   }
 
@@ -420,6 +520,7 @@ export class PsxAdapter {
     }
     const cycles = this.cpu.step();
     this.ignoreBreakpoint = -1;
+    this._syncFramebuffer();
     const pc = this.cpu.pc >>> 0;
     if (this._isHaltLoop(pc)) this.halted = true;
     const line = disassembleMips((a) => this._readWord(a), pc);
@@ -585,6 +686,103 @@ export class PsxAdapter {
     };
   }
 
+  /** GPU state straight from the core: GPUSTAT, registers, live VRAM, last commands. */
+  _gpuSnapshot() {
+    const gpu = this.gpu;
+    if (!gpu) return null;
+    const unsupported = [];
+    if (gpu.unsupportedCommands && typeof gpu.unsupportedCommands.forEach === 'function') {
+      gpu.unsupportedCommands.forEach((count, name) => unsupported.push({ name, count }));
+    }
+    return {
+      status: gpu.getStatus() >>> 0,
+      commandsExecuted: gpu.commandsExecuted,
+      noOpCommands: gpu.noOpCommands,
+      unsupportedCommands: unsupported,
+      dmaDirection: gpu.dmaDirection & 3,
+      displayDisabled: !!gpu.displayDisabled,
+      displayStartX: gpu.displayStartX,
+      displayStartY: gpu.displayStartY,
+      displayX1: gpu.displayX1,
+      displayX2: gpu.displayX2,
+      displayY1: gpu.displayY1,
+      displayY2: gpu.displayY2,
+      displayMode: gpu.displayMode,
+      interlaceField: !!gpu.interlaceField,
+      drawMode: gpu.drawMode,
+      textureWindow: gpu.textureWindow,
+      drawAreaX1: gpu.drawAreaX1,
+      drawAreaY1: gpu.drawAreaY1,
+      drawAreaX2: gpu.drawAreaX2,
+      drawAreaY2: gpu.drawAreaY2,
+      drawOffsetX: gpu.drawOffsetX,
+      drawOffsetY: gpu.drawOffsetY,
+      maskSettings: gpu.maskSettings,
+      irq: !!gpu.irq,
+      pending: gpu.pending ? gpu.pending.type : null,
+      uploading: !!gpu.cpuWrite,
+      readingBack: !!gpu.vramRead,
+      vramWidth: GPU_VRAM_WIDTH,
+      vramHeight: GPU_VRAM_HEIGHT,
+      vram: gpu.vram,
+      commandLog: {
+        gp0: this.gpuCommandLog.gp0.map((entry) => ({ ...entry })),
+        gp1: this.gpuCommandLog.gp1.map((entry) => ({ ...entry })),
+      },
+    };
+  }
+
+  /** DMA controller state straight from the core: registers, channels, DICR. */
+  _dmaSnapshot() {
+    const dma = this.dma;
+    if (!dma) return null;
+    const channels = [];
+    for (let index = 0; index < DMA_CHANNEL_COUNT; index++) {
+      const madr = dma.madr[index] >>> 0;
+      const bcr = dma.bcr[index] >>> 0;
+      const chcr = dma.chcr[index] >>> 0;
+      const sync = (chcr >>> 9) & 3;
+      const start = (chcr & 0x01000000) !== 0;
+      const trigger = (chcr & 0x10000000) !== 0;
+      const directionBit = chcr & 1;
+      const dpcrEnabled = ((dma.dpcr >>> (index * 4 + 3)) & 1) !== 0;
+      const blockSize = (bcr & 0xffff) || 0x10000;
+      const blocksRaw = (bcr >>> 16) & 0xffff;
+      // Block/burst modes count BS x BA words; BA=0 means 0x10000 while a
+      // transfer is active and 0 remaining after the core cleared START.
+      // Linked lists have no word count in CHCR/BCR (DC lives in the header).
+      const remainingWords = sync === 2 ? null : blockSize * (start ? (blocksRaw || 0x10000) : blocksRaw);
+      channels.push({
+        index,
+        name: DMA_CHANNEL_NAMES[index] || `ch${index}`,
+        madr,
+        bcr,
+        chcr,
+        dpcrEnabled,
+        start,
+        trigger,
+        directionBit,
+        direction: directionBit ? 'from-ram' : 'to-ram',
+        sync,
+        syncName: ['burst', 'block', 'linked list', 'reserved'][sync],
+        remainingWords,
+        remainingBytes: remainingWords === null ? null : remainingWords * 4,
+        dicrMask: (dma.dicr & (1 << (16 + index))) !== 0,
+        dicrFlag: (dma.dicr & (1 << (24 + index))) !== 0,
+      });
+    }
+    return {
+      dpcr: dma.dpcr >>> 0,
+      dicr: dma.dicr >>> 0,
+      irqLine: !!dma.irqLine,
+      waitingForGpu: !!dma.waitingForGpu,
+      busErrors: dma.busErrors,
+      stubTransfers: dma.stubTransfers,
+      lastMessage: dma.lastMessage || '',
+      channels,
+    };
+  }
+
   getDebugSnapshot() {
     if (!this.cpu) return null;
     const registers = {};
@@ -623,6 +821,8 @@ export class PsxAdapter {
       execution,
       program,
       memory,
+      gpu: this._gpuSnapshot(),
+      dma: this._dmaSnapshot(),
     };
   }
 
@@ -642,7 +842,7 @@ export class PsxAdapter {
       saveState: { supported: false },
       controller: { supported: false },
       inputs: { supported: false },
-      modelLimits: Object.freeze(['GPU', 'CD-ROM', 'SPU', 'timer', 'DMA', 'INTC']),
+      modelLimits: Object.freeze(['CD-ROM', 'SPU', 'timer', 'INTC', 'controller', 'BIOS']),
     };
   }
 }

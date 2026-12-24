@@ -65,7 +65,9 @@ test('round 32 PSX: core info, screen, audio and unsupported features', () => {
   assert.equal(PSX_CPU_CLOCK, 33868800);
   assert.equal(PSX_CYCLES_PER_FRAME, Math.floor(33868800 / 59.94));
   assert.equal(adapter.getFramebuffer().length, 320 * 240 * 4);
-  assert.deepEqual([...adapter.getFramebuffer().slice(0, 4)], [10, 12, 16, 255]);
+  // Round 33: the GPU core starts with display off, so the first frame is black
+  // (no placeholder pixels).
+  assert.deepEqual([...adapter.getFramebuffer().slice(0, 4)], [0, 0, 0, 255]);
   // No save states, rewind or inputs exist for the PSX foundation.
   assert.equal(typeof adapter.saveState, 'undefined');
   assert.equal(typeof adapter.loadState, 'undefined');
@@ -207,7 +209,7 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(gfx.audio.supported, false);
   assert.equal(gfx.saveState.supported, false);
   assert.equal(gfx.controller.supported, false);
-  assert.deepEqual([...gfx.modelLimits], ['GPU', 'CD-ROM', 'SPU', 'timer', 'DMA', 'INTC']);
+  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'timer', 'INTC', 'controller', 'BIOS']);
   assert.equal(gfx.program.origin, 0x80010000);
   assert.equal(gfx.memory.ramSize, 2 * 1024 * 1024);
 });
@@ -436,8 +438,11 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
     assert.match(text, /^PSX · R3000A \(MIPS-I\)/);
     assert.match(text, /@80010000/);
     assert.match(text, /ℹ /);
-    for (const term of ['GPU', 'CD', 'SPU', 'DMA', 'INTC']) assert.ok(text.includes(term), `names ${term}`);
+    for (const term of ['GPU', 'CD', 'SPU', 'DMA', 'INTC', 'BIOS']) assert.ok(text.includes(term), `names ${term}`);
     assert.match(text, /Timer|timer/);
+    assert.match(text, /Controller|controller/);
+    assert.match(text, /Hinweis zur GPU|GPU note/);
+    assert.match(text, /1 MiB VRAM/);
     assert.doesNotMatch(text, /⚠/);
   }
   assert.match(de, /unterstützt/);
@@ -513,4 +518,186 @@ test('round 32 PSX: adapter disassemble/disassembleAround returns aligned lines 
   const haltLine = adapter.disassemble(adapter.getDebugSnapshot().registers.PC, 2);
   assert.match(haltLine[0].text, /^j 0x8001/);
   assert.equal(haltLine[1].text, 'nop');
+});
+
+// ---- Round 33: GPU, DMA, VRAM and real 320x240 frames ---------------------
+
+const PROG_DIR = new URL('../../tests/psx/programs/', import.meta.url);
+const readProg = (name) => new Uint8Array(readFileSync(new URL(name, PROG_DIR)));
+function makeProgram(name, options = {}) {
+  return new PsxAdapter({ system: PSX, rom: readProg(name), audio: false, ...options });
+}
+function rgbPixel(adapter, x, y) {
+  const fb = adapter.getFramebuffer();
+  const i = (y * 320 + x) * 4;
+  return [fb[i], fb[i + 1], fb[i + 2], fb[i + 3]];
+}
+
+test('round 33 PSX: GPU and DMA snapshots start clean and the first frame is black (display off)', () => {
+  const adapter = makeProgram('gpu-fill.hex');
+  assert.deepEqual(rgbPixel(adapter, 0, 0), [0, 0, 0, 255]);
+  const snap = adapter.getDebugSnapshot();
+  assert.equal(snap.gpu.status, 0x14802000);
+  assert.equal(snap.gpu.displayDisabled, true);
+  assert.equal(snap.gpu.vramWidth, 1024);
+  assert.equal(snap.gpu.vramHeight, 512);
+  assert.ok(snap.gpu.vram instanceof Uint16Array);
+  assert.equal(snap.gpu.vram.length, 1024 * 512);
+  assert.ok(snap.gpu.vram === adapter.gpu.vram, 'snapshot points at the live VRAM');
+  assert.deepEqual(snap.gpu.commandLog, { gp0: [], gp1: [] });
+  assert.equal(snap.gpu.commandsExecuted, 0);
+  assert.equal(snap.gpu.pending, null);
+  assert.equal(snap.dma.dpcr, 0x07654321);
+  assert.equal(snap.dma.dicr, 0);
+  assert.equal(snap.dma.irqLine, false);
+  assert.equal(snap.dma.channels.length, 7);
+  assert.deepEqual(snap.dma.channels.map((c) => c.name), ['MDECin', 'MDECout', 'GPU', 'CDROM', 'SPU', 'PIO', 'OTC']);
+  for (const ch of snap.dma.channels) {
+    assert.equal(ch.remainingWords, 0);
+    assert.equal(ch.dicrFlag, false);
+    assert.equal(ch.dicrMask, false);
+    assert.equal(ch.madr, 0);
+    assert.equal(ch.bcr, 0);
+  }
+  const gfx = adapter.getGraphicsSnapshot();
+  assert.equal(gfx.kind, 'psx');
+  assert.ok(gfx.gpu && gfx.dma, 'graphics snapshot carries GPU and DMA state');
+  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'timer', 'INTC', 'controller', 'BIOS']);
+});
+
+test('round 33 PSX: gpu-fill.hex and gpu-rect.hex render the real 320x240 frame and log only command starts', () => {
+  const fill = makeProgram('gpu-fill.hex');
+  assert.equal(fill.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(fill, 0, 0), [255, 0, 0, 255]);
+  assert.deepEqual(rgbPixel(fill, 16, 16), [0, 255, 0, 255]);
+  assert.deepEqual(rgbPixel(fill, 319, 239), [255, 0, 0, 255]);
+  const fsnap = fill.getDebugSnapshot();
+  assert.equal(fsnap.gpu.displayDisabled, false);
+  assert.equal(fsnap.gpu.displayMode, 0x01);
+  assert.equal(fsnap.gpu.commandLog.gp0.length, 5, 'parameter words are not logged as commands');
+  assert.deepEqual(fsnap.gpu.commandLog.gp0.map((c) => c.name), [
+    'Draw Area Top Left', 'Draw Area Bottom Right', 'Mask Settings', 'Fill Rectangle', 'Fill Rectangle',
+  ]);
+  for (const cmd of fsnap.gpu.commandLog.gp0) {
+    assert.equal(cmd.port, 'GP0');
+    assert.equal(cmd.address, 0x1f801810);
+    assert.equal(typeof cmd.word, 'number');
+    assert.ok(cmd.word >= 0 && cmd.word <= 0xffffffff);
+  }
+  const gp1Names = fsnap.gpu.commandLog.gp1.map((c) => c.name);
+  assert.equal(fsnap.gpu.commandLog.gp1.length, 6);
+  assert.ok(gp1Names.includes('Reset GPU'));
+  assert.ok(gp1Names.includes('Display Enable'));
+  assert.ok(gp1Names.includes('Display Mode'));
+  for (const cmd of fsnap.gpu.commandLog.gp1) {
+    assert.equal(cmd.port, 'GP1');
+    assert.equal(cmd.address, 0x1f801814);
+  }
+  assert.ok(fsnap.gpu.vram[(16 << 10) | 16] !== 0, 'VRAM holds the drawn pixels');
+
+  const rect = makeProgram('gpu-rect.hex');
+  assert.equal(rect.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(rect, 0, 0), [16, 16, 16, 255]);
+  assert.deepEqual(rgbPixel(rect, 40, 40), [255, 255, 0, 255]);
+  const rlog = rect.getDebugSnapshot().gpu.commandLog.gp0;
+  assert.equal(rlog.length, 10, 'command log is capped at the last 10 entries');
+  const names = rlog.map((c) => c.name);
+  for (const expected of ['Rectangle (variable size)', 'Rectangle (16x16)', 'Rectangle (1x1)', 'Rectangle (8x8)', 'Rectangle (variable size, semi-transparent)']) {
+    assert.ok(names.includes(expected), `log contains ${expected}`);
+  }
+  assert.equal(names[names.length - 1], 'Rectangle (variable size, semi-transparent)');
+});
+
+test('round 33 PSX: CPU-to-VRAM uploads log one header per upload, not their pixel data', () => {
+  const adapter = makeProgram('gpu-sprite-textured.hex');
+  assert.equal(adapter.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(adapter, 16, 16), [16, 16, 16, 255]);
+  assert.notDeepEqual(rgbPixel(adapter, 0, 0), [0, 0, 0, 255], 'textured sprite output is visible');
+  const log = adapter.getDebugSnapshot().gpu.commandLog.gp0;
+  assert.equal(log.length, 10);
+  assert.equal(log.filter((c) => c.name === 'CPU-to-VRAM Upload').length, 2);
+  assert.ok(log.some((c) => c.name === 'Rectangle (variable size, textured)'));
+  assert.ok(log.some((c) => c.name === 'Rectangle (variable size, textured, semi-transparent)'));
+  assert.ok(log.some((c) => c.name === 'Rectangle (variable size, textured, raw)'));
+  assert.ok(log.every((c) => !/^GP0\(/.test(c.name)), 'no upload data words decoded as commands');
+  assert.ok(adapter.getGraphicsSnapshot().gpu.commandsExecuted > 0);
+});
+
+test('round 33 PSX: stepInstruction updates the framebuffer and reset restores the black display-off frame', () => {
+  const adapter = makeProgram('gpu-fill.hex');
+  let steps = 0;
+  let sawRed = false;
+  let last = null;
+  while (steps < 2000) {
+    last = adapter.stepInstruction();
+    steps += 1;
+    const px = rgbPixel(adapter, 0, 0);
+    if (px[0] === 255 && px[1] === 0 && px[2] === 0) sawRed = true;
+    if (last.halted) break;
+  }
+  assert.ok(last && last.halted, 'reaches halt by stepping');
+  assert.ok(sawRed, 'frame was synced while stepping');
+  assert.deepEqual(rgbPixel(adapter, 0, 0), [255, 0, 0, 255]);
+  assert.deepEqual(rgbPixel(adapter, 16, 16), [0, 255, 0, 255]);
+  adapter.reset();
+  const after = adapter.getDebugSnapshot();
+  assert.equal(after.gpu.displayDisabled, true);
+  assert.equal(after.gpu.commandLog.gp0.length, 0);
+  assert.equal(after.gpu.commandLog.gp1.length, 0);
+  assert.equal(after.dma.dicr, 0);
+  assert.deepEqual(rgbPixel(adapter, 0, 0), [0, 0, 0, 255]);
+});
+
+test('round 33 PSX: dma-block.hex and dma-linked-list.hex drive the GPU through DMA and expose channels/DICR', () => {
+  const block = makeProgram('dma-block.hex');
+  assert.equal(block.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(block, 0, 0), [255, 0, 0, 255]);
+  assert.deepEqual(rgbPixel(block, 40, 40), [255, 255, 0, 255]);
+  const snap = block.getDebugSnapshot();
+  assert.equal(snap.gpu.status >>> 29, 2, 'GP1(04h) selected DMA direction WFEP');
+  assert.equal(snap.dma.dicr, 0x84840000);
+  assert.equal(snap.dma.irqLine, true);
+  const ch2 = snap.dma.channels.find((c) => c.index === 2);
+  assert.equal(ch2.name, 'GPU');
+  assert.equal(ch2.direction, 'from-ram');
+  assert.equal(ch2.syncName, 'block');
+  assert.equal(ch2.remainingWords, 0);
+  assert.equal(ch2.remainingBytes, 0);
+  assert.equal(ch2.madr, 0x12018);
+  assert.equal(ch2.dicrFlag, true);
+  assert.equal(ch2.dicrMask, true);
+  assert.equal(ch2.dpcrEnabled, true);
+  assert.equal(ch2.start, false);
+  const gp0 = snap.gpu.commandLog.gp0.map((c) => c.name);
+  assert.ok(gp0.includes('Fill Rectangle'));
+  assert.ok(gp0.includes('Rectangle (variable size)'));
+  const gp1 = snap.gpu.commandLog.gp1.map((c) => c.name);
+  assert.ok(gp1.includes('DMA Direction'));
+  assert.equal((snap.dma.dpcr >>> (2 * 4 + 3)) & 1, 1);
+
+  const linked = makeProgram('dma-linked-list.hex');
+  assert.equal(linked.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(linked, 0, 0), [255, 0, 0, 255]);
+  assert.deepEqual(rgbPixel(linked, 40, 40), [0, 255, 0, 255]);
+  const lsnap = linked.getDebugSnapshot();
+  assert.equal(lsnap.dma.dicr, 0xc4c40000);
+  assert.equal(lsnap.dma.irqLine, true);
+  const lch2 = lsnap.dma.channels[2];
+  assert.equal(lch2.name, 'GPU');
+  assert.equal(lch2.direction, 'from-ram');
+  assert.equal(lch2.sync, 2);
+  assert.equal(lch2.syncName, 'linked list');
+  assert.equal(lch2.remainingWords, null, 'linked lists have no word count in CHCR/BCR');
+  assert.equal(lch2.remainingBytes, null);
+  assert.equal(lch2.madr, 0xffffff);
+  assert.equal(lch2.dicrFlag, true);
+  const otc = lsnap.dma.channels[6];
+  assert.equal(otc.name, 'OTC');
+  assert.equal(otc.direction, 'to-ram');
+  assert.equal(otc.syncName, 'burst');
+  assert.equal(otc.remainingWords, 0);
+  assert.equal(otc.madr, 0x1400c);
+  assert.equal(otc.dicrFlag, true);
+  assert.equal((lsnap.dma.dpcr >>> (6 * 4 + 3)) & 1, 1);
+  assert.equal(lsnap.gpu.commandLog.gp0.filter((c) => c.name === 'Fill Rectangle').length, 1);
 });

@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Verify that frontend/src/rom-catalog.js lists every ROM file in tests/roms/
- * and every PSX test program in tests/psx/bins/ (listed as psx/<name>.hex),
- * and nothing that is not there. Exit code 1 on any missing, extra or
- * duplicate entry, so no test ROM can silently disappear from the picker.
+ * Verify that frontend/src/rom-catalog.js lists every ROM file in tests/roms/,
+ * every PSX foundation program in tests/psx/bins/ (path psx/<name>.hex) and
+ * every round-39 GPU/DMA program in tests/psx/programs/ (path
+ * psx/programs/<name>.hex), and nothing that is not there. Exit code 1 on any
+ * missing, extra or duplicate entry, so no test ROM can silently disappear
+ * from the picker.
  *
- * Round 32: the catalog counts the five PSX plain-text test programs too, so
- * the check compares 224 files with 224 catalog entries (113 NES, 83 GB,
- * 23 SMS/GG, 5 PSX).
+ * Round 32: the catalog counts the five PSX plain-text foundation programs in
+ * tests/psx/bins/ too. Round 33 adds the nine round-39 GPU/DMA programs from
+ * tests/psx/programs/, so the check compares 233 files with 233 catalog
+ * entries (113 NES, 83 GB, 23 SMS/GG, 14 PSX).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -17,6 +20,7 @@ import { ROM_CATALOG } from '../frontend/src/rom-catalog.js';
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
 const DEFAULT_PSX_DIR = join(ROOT, 'tests', 'psx', 'bins');
+const DEFAULT_PSX_PROGRAMS_DIR = join(ROOT, 'tests', 'psx', 'programs');
 const ROM_PATTERN = /\.(nes|unf|unif|gb|gbc|sms|gg)$/i;
 const PSX_PATTERN = /\.hex$/i;
 
@@ -25,7 +29,8 @@ const PSX_PATTERN = /\.hex$/i;
  * Frontend round 29; the export stays for the Round-35 core test.
  * Frontend round 30 also added the three Round-36 NES ROMs, so the default
  * check and the CLI compare the full catalog directly. Frontend round 32 adds
- * the five PSX test programs from tests/psx/bins/ (224 = 224).
+ * the five PSX test programs from tests/psx/bins/, frontend round 33 adds the
+ * nine round-39 GPU/DMA programs from tests/psx/programs/ (233 = 233).
  */
 export const CATALOG_SUPPLEMENT = Object.freeze([
   'polycore-r35-bios-start.sms',
@@ -68,14 +73,24 @@ function scanRomFiles(dir, pattern = ROM_PATTERN) {
   return out.sort();
 }
 
-/** Compare the catalog against the files in tests/roms and tests/psx/bins. */
-export function checkRomCatalog({ catalog = ROM_CATALOG, romDir = DEFAULT_ROM_DIR, psxDir = DEFAULT_PSX_DIR } = {}) {
+/** Compare the catalog against the files in tests/roms, tests/psx/bins and tests/psx/programs. */
+export function checkRomCatalog({
+  catalog = ROM_CATALOG,
+  romDir = DEFAULT_ROM_DIR,
+  psxDir = DEFAULT_PSX_DIR,
+  psxProgramsDir = DEFAULT_PSX_PROGRAMS_DIR,
+} = {}) {
   // Round 30: ROM_CATALOG now contains every test ROM (including the 16
   // Round-35 SMS/GG and the three Round-36 NES ROMs), so the check compares
   // files and catalog entries directly. Round 32: the PSX test programs in
-  // tests/psx/bins/ are catalog entries too (path psx/<name>.hex), so the
-  // check counts 224 files = 224 entries (113 NES, 83 GB, 23 SMS/GG, 5 PSX).
-  const psxFiles = scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`);
+  // tests/psx/bins/ are catalog entries too (path psx/<name>.hex). Round 33:
+  // the nine round-39 GPU/DMA programs in tests/psx/programs/ are listed as
+  // psx/programs/<name>.hex, so the check counts 233 files = 233 entries
+  // (113 NES, 83 GB, 23 SMS/GG, 14 PSX).
+  const psxFiles = [
+    ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
+    ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
+  ];
   const allFiles = [...scanRomFiles(romDir), ...psxFiles].sort();
   const entries = catalog;
   const listed = entries.map((entry) => entry.path);
@@ -106,12 +121,12 @@ if (invokedDirectly) {
   const result = checkRomCatalog();
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
-    if (result.extra.length) console.error(`In catalog but not in tests/roms or tests/psx/bins (${result.extra.length}): ${result.extra.join(', ')}`);
+    if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);
     if (result.duplicates.length) console.error(`Duplicate catalog entries: ${result.duplicates.join(', ')}`);
     process.exit(1);
   }
   console.log(
-    `ROM catalog OK: ${result.files.length} files in tests/roms/ + tests/psx/bins/ = ${result.listed.length} catalog entries `
+    `ROM catalog OK: ${result.files.length} files in tests/roms/ + tests/psx/bins/ + tests/psx/programs/ = ${result.listed.length} catalog entries `
     + `(${result.counts.nes} NES, ${result.counts.gb} GB, ${result.counts.sms} SMS/GG, ${result.counts.psx} PSX), 0 missing, 0 extra.`,
   );
 }

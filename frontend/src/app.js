@@ -22,7 +22,7 @@ import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
-import { ROM_CATALOG, catalogSummary } from './rom-catalog.js';
+import { ROM_CATALOG, catalogSummary, catalogEntry } from './rom-catalog.js';
 import {
   ROM_FILTERS,
   ROM_ACCURACY,
@@ -57,6 +57,9 @@ import {
 } from './i18n.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
+// Round 33: PSX slow-core hint threshold. 57 fps leaves room for 59.94 Hz
+// frame-pacing jitter, so the hint only shows when the core is really slow.
+const PSX_SLOW_FPS = 57;
 // Rolling frame-time samples for the P95 (≈5 s at 60 fps, like the bench window).
 const FRAME_TIME_WINDOW = 300;
 const DEMO_ROMS = {
@@ -288,6 +291,8 @@ class App {
       volumeSlider: $('volume-slider'),
       volumeValue: $('volume-value'),
       psxNotice: $('psx-notice'),
+      psxNoticeText: $('psx-notice-text'),
+      psxFpsHint: $('psx-fps-hint'),
       romPickerBtn: $('rom-picker-btn'),
       romPickerDialog: $('rom-picker-dialog'),
       romPickerClose: $('rom-picker-close'),
@@ -1968,8 +1973,12 @@ class App {
     this._renderShelf();
   }
 
-  /** Round 32: show the ℹ PSX foundation notice only while the PSX core is loaded. */
-  _syncPsxNotice() {
+  /**
+   * Round 33: show the PSX ℹ notice (remaining model limits) only while the PSX
+   * core is loaded, plus a hint when the running core measures below 60 fps.
+   * `fps` undefined keeps the current state value, null hides the hint.
+   */
+  _syncPsxNotice(fps) {
     const el = this.els.psxNotice;
     if (!el) return;
     const core = this.state.core;
@@ -1977,7 +1986,27 @@ class App {
     const isPsx = info.id === 'psx';
     el.hidden = !isPsx;
     document.body.classList.toggle('is-psx', isPsx);
-    if (isPsx) el.textContent = this._t('psx.notice');
+    if (!isPsx) return;
+    const text = this._t('psx.notice');
+    const textEl = this.els.psxNoticeText;
+    if (textEl) {
+      if (textEl.textContent !== text) textEl.textContent = text;
+    } else if (el.textContent !== text) {
+      el.textContent = text;
+    }
+    const hint = this.els.psxFpsHint;
+    if (!hint) return;
+    const measured = fps === undefined
+      ? (this.state.status === 'running' && this.state.fps > 0 ? this.state.fps : null)
+      : fps;
+    const slow = Number.isFinite(measured) && measured > 0 && measured < PSX_SLOW_FPS;
+    hint.hidden = !slow;
+    if (slow) {
+      const label = this._t('psx.fpsHint', { fps: formatNumber(measured, 1, this._lang()) });
+      if (hint.textContent !== label) hint.textContent = label;
+    } else if (hint.textContent) {
+      hint.textContent = '';
+    }
   }
 
   /** Show a compact mapper/size summary for NES, GB/GBC and SMS/GG (also for unsupported mappers). */
@@ -2151,6 +2180,8 @@ class App {
     const fps = running ? (this.state.fps > 0 ? this.state.fps : core.fps || 60) : 0;
     this.els.statusFps.textContent = `${formatNumber(fps, 1, this._lang())} fps`;
     this.els.statusFps.title = this._t('status.fpsTitle');
+    const measuredFps = running && this.state.fps > 0 ? this.state.fps : null;
+    this._syncPsxNotice(measuredFps);
     this.els.statusCore.textContent = this._coreLabel(core);
     this._updateRewindUi();
   }
@@ -2762,17 +2793,21 @@ class App {
     return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom', { slot: this._activeLinkSlot() });
   }
 
-  /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms/sms, NES in tests/roms, PSX hex test programs in tests/psx/bins). */
+  /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms/sms, NES in tests/roms, PSX hex test programs in tests/psx/bins and tests/psx/programs). */
   async _startTestRom(name, target = 'main') {
     if (!name) return false;
     const lower = name.toLowerCase();
-    // Round 32: PSX test programs are plain-text .hex files in tests/psx/bins/.
+    // Round 32: PSX foundation programs are plain-text .hex files in
+    // tests/psx/bins/. Round 33: catalog entries under psx/programs/ load the
+    // round-39 GPU/DMA programs from tests/psx/programs/.
     const isPsx = lower.endsWith('.psx') || lower.endsWith('.bin') || lower.endsWith('.hex');
     const folder = isPsx ? '' : (lower.endsWith('.gb') || lower.endsWith('.gbc')
       ? 'gb/'
       : (lower.endsWith('.sms') || lower.endsWith('.gg') ? 'sms/' : ''));
+    const entry = isPsx ? catalogEntry(name) : null;
+    const isPsxProgram = !!entry && entry.group === 'psx' && typeof entry.path === 'string' && entry.path.startsWith('psx/programs/');
     const url = isPsx
-      ? `../tests/psx/bins/${encodeURIComponent(name)}`
+      ? `../tests/psx/${isPsxProgram ? 'programs/' : 'bins/'}${encodeURIComponent(name)}`
       : `../tests/roms/${folder}${encodeURIComponent(name)}`;
     let bytes;
     try {

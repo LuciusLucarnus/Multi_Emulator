@@ -942,21 +942,21 @@ test('Round 35 ROM: BIOS-start target runs after a synthetic BIOS', () => {
   assert.ok(sys.biosWrites > 0 && sys.biosSlotWrites > 0 && sys.biosMapperWrites > 0);
 });
 
-test('Round 35 catalog: 16 SMS/GG ROMs are in the full 224-entry frontend catalog (Round 32 adds 5 PSX test programs)', () => {
+test('Round 35 catalog: 16 SMS/GG ROMs are in the full 233-entry frontend catalog (Round 32 adds 5 + Round 33 adds 9 PSX test programs)', () => {
   assert.equal(CATALOG_SUPPLEMENT.length, 16);
   assert.ok(CATALOG_SUPPLEMENT.every((entry) => entry.group === 'sms' && entry.path.startsWith('sms/')));
   const all = checkRomCatalog();
   assert.equal(all.ok, true, JSON.stringify({ missing: all.missing, extra: all.extra }));
-  assert.equal(all.files.length, 224);
-  assert.equal(all.listed.length, 224);
-  assert.deepEqual(all.counts, { nes: 113, gb: 83, sms: 23, psx: 5 });
+  assert.equal(all.files.length, 233);
+  assert.equal(all.listed.length, 233);
+  assert.deepEqual(all.counts, { nes: 113, gb: 83, sms: 23, psx: 14 });
   assert.deepEqual(all.missing, []);
   assert.deepEqual(all.extra, []);
   const frontend = checkRomCatalog({ catalog: ROM_CATALOG });
   assert.equal(frontend.ok, true);
-  assert.equal(frontend.files.length, 224);
-  assert.equal(frontend.listed.length, 224);
-  assert.deepEqual(frontend.counts, { nes: 113, gb: 83, sms: 23, psx: 5 });
+  assert.equal(frontend.files.length, 233);
+  assert.equal(frontend.listed.length, 233);
+  assert.deepEqual(frontend.counts, { nes: 113, gb: 83, sms: 23, psx: 14 });
   for (const entry of CATALOG_SUPPLEMENT) {
     assert.ok(all.files.includes(entry.path), `${entry.path} exists`);
   }

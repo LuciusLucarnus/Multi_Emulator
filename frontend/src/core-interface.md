@@ -1137,12 +1137,16 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
 `mock: false`, `capabilities.graphics = true`, framework `R3000A`) wraps the
 pure-JS PlayStation foundation in `systems/psx/`. The repo has **no WASM build**
 for PSX; the adapter uses the JavaScript core directly. It imports
-`R3000A.js` and `Memory.js` from `systems/psx/` and implements its own
-`parseHexText`; it must not import `systems/psx/index.js`, because that file
+`R3000A.js`, `Memory.js`, `Gpu.js` and `Dma.js` from `systems/psx/` and
+implements its own `parseHexText`; it must not import `systems/psx/index.js`, because that file
 re-exports `asm-mips.js`, which imports `node:fs` and would break in the
 browser. The system entry `ps1` (`systems.js`, `.psx`/`.bin`, 320×240) maps to
 `PsxAdapter` in `core-registry.js` and shows "PS1 · real core — PlayStation" /
-"PS1 · echter Kern — PlayStation".
+"PS1 · echter Kern — PlayStation". Round 33 maps the GPU at
+`0x1F801810–0x1F801817` and the DMA controller at
+`0x1F801080–0x1F8010FF` on the `PsxBus` and constructs `PsxDma({ bus, gpu })`,
+so GP0/GP1 writes, DMA channel 2 GPU transfers and channel 6 OTC work in the
+browser.
 
 - **Accepted programs**: only plain-text PolyCore hex test programs: an
 explicit `@origin`/`@Origin` address line followed by hex words (one or more
@@ -1160,11 +1164,13 @@ target is its own PC, e.g. `_halt: j _halt`) sets `halted` and `runFrame`
 returns `stopped: 'halt'`. `stepInstruction` executes one instruction and
 reports `halted: true` once a halt loop is reached; its disassembly `text` is
 the instruction at the new PC (same convention as NES/SMS). `reset()` and
-`loadROM()` restart the core. Graphics are a 320×240 placeholder framebuffer
-(`#0a0c10`, RGBA), audio is silent (empty sample list), input and controller
-state are not supported. There is no `saveState`/`loadState`, no rewind and no
-recording; the shelf stays empty and rejects the actions with the normal
-"not supported" path.
+`loadROM()` restart the core. Graphics are the real GPU core output: each
+`runFrame`, `stepInstruction` and `reset` copies `Gpu.getFramebuffer()`
+(320×240 RGB888, 15-bit RGB decoded to 24-bit, black while display is off)
+into the RGBA adapter framebuffer (no placeholder pixels). Audio is silent
+(empty sample list), input and controller state are not supported. There is
+no `saveState`/`loadState`, no rewind and no recording; the shelf stays empty
+and rejects the actions with the normal "not supported" path.
 - **Snapshot**: `getDebugSnapshot()` returns `arch: 'mips'`, `registers` with
 the 32 GPR names (`zero`, `at`, `v0`, `v1`, `a0`–`a3`, `t0`–`t9`, `s0`–`s7`,
 `k0`, `k1`, `gp`, `sp`, `fp`, `ra`) plus `PC`, `HI`, `LO`; `cop0: { sr, cause,
@@ -1174,27 +1180,57 @@ loadDelay, loadDelayNext, lastException, cycles, instructions, frames }`;
 romHash }`; `memory: { ramSize, physicalMask, tlb: false, regions }` with
 KUSEG/KSEG0/KSEG1/KSEG2 descriptors; top-level `romSize`, `romHash`,
 `cycleBase: null`, `absoluteCycles: null`. `lastException` is `null` or
-`{ name, code, bd, bt, epc, vector, instruction }`. `getGraphicsSnapshot()`
-adds `kind: 'psx'`, `rom`, `audio.saveState.controller.supported: false` and
-`modelLimits: ['GPU', 'CD-ROM', 'SPU', 'timer', 'DMA', 'INTC']`. Fields the
-core does not provide stay absent/null and are shown as `not available` /
-`nicht verfügbar`; nothing is invented.
+`{ name, code, bd, bt, epc, vector, instruction }`. Round 33 adds
+`gpu: { status, commandsExecuted, noOpCommands, unsupportedCommands,
+dmaDirection, displayDisabled, displayStartX/Y, displayX1/X2/Y1/Y2,
+displayMode, interlaceField, drawMode, textureWindow, drawAreaX1/Y1/X2/Y2,
+drawOffsetX/Y, maskSettings, irq, pending, uploading, readingBack,
+vramWidth: 1024, vramHeight: 512, vram (live Uint16Array of 524288
+halfwords), commandLog: { gp0, gp1 } }` (each log entry `{ port, address,
+word, name }`, ring buffer of the last 10 command starts; `psx-gpu-log.js`
+decodes the names, parameters and upload data are skipped) and
+`dma: { dpcr, dicr, irqLine, waitingForGpu, busErrors, stubTransfers,
+lastMessage, channels[7] }` with per channel `{ index, name, madr, bcr, chcr,
+dpcrEnabled, start, trigger, directionBit, direction, sync, syncName,
+remainingWords, remainingBytes, dicrMask, dicrFlag }`. `remainingWords`
+comes from BCR (`BS × BA`, 0 after completion, `null` for SyncMode 2 linked
+lists, which carry no word count in CHCR/BCR). `getGraphicsSnapshot()` adds
+`kind: 'psx'`, `rom`, `audio.saveState.controller.supported: false`,
+`gpu`, `dma` and `modelLimits: ['CD-ROM', 'SPU', 'timer', 'INTC',
+'controller', 'BIOS']`. Fields the core does not provide stay absent/null
+and are shown as `not available` / `nicht verfügbar`; nothing is invented.
 - **Debugger**: `psx-graphics.js` formats the PSX panes: State (halted/end
 loop or running with a short reason, delay slot, load delay, last exception,
 cycles, instructions, frames), COP0 (SR with IEc/KUc/IM/BEV/CU0 bits, Cause
 with ExcCode/IP/BD/BT, EPC, BadVAddr), Memory (KUSEG `0x00000000–0x7FFFFFFF`,
 KSEG0 `0x80000000–0x9FFFFFFF`, KSEG1 `0xA0000000–0xBFFFFFFF`, KSEG2
-`0xC0000000–0xFFFFFFFF` not mapped), System (core, program, program format,
-model limits, BIOS/CD/EXE, save state/input). Counters show `Ticks`
-(`cycles`), `Instr` (`instructions`) and `Absolute` (`not available`). The
-register mask and disassembly mask use 32-bit addresses. The memory header
-reads `3 GiB · KUSEG/KSEG0/KSEG1`. Frame, Memory, Debugger and GPU panels
-show their normal NES/GB/SMS tabs only for their systems; the PSX notices are
-`ℹ` notes (model limits, not errors).
-- **Known gaps**: GPU, CD-ROM, SPU, timers, DMA and INTC are not modelled; no
-BIOS, no CD images, no save states, no rewind, no audio output, no controller;
-the framebuffer is a placeholder. The UI states these limits in the
-`.psx-notice` overlay, the ROM info line (`ℹ` hints) and the System tab.
+`0xC0000000–0xFFFFFFFF` not mapped), GPU (GPUSTAT, Ready IDLE/WFEP/RFFL,
+DMA request, field, interlace, DMA direction, display area, last GP0 and GP1
+commands with address/name/raw word), VRAM (1024×512 halfword canvas in
+colour RGB555 or mask-bit-15 view, zoom 1×/2× scrolling inside its box,
+hover readout with halfword address, raw value, RGB555 value and mask bit),
+DMA (DPCR, DICR masks/flags, IRQ line and seven channels with direction,
+sync mode, remaining words/bytes and DICR flag) and System (core, program,
+program format, model limits, BIOS/CD/EXE, save state/input). Counters show
+`Ticks` (`cycles`), `Instr` (`instructions`) and `Absolute` (`not available`).
+The register mask and disassembly mask use 32-bit addresses. The memory
+header reads `3 GiB · KUSEG/KSEG0/KSEG1`. Frame, Memory, Debugger and GPU
+panels show their normal NES/GB/SMS tabs only for their systems; the PSX
+notices are `ℹ` notes (model limits, not errors). While the PSX core is
+running below 60 fps (threshold 57 fps), `#psx-fps-hint` inside the notice
+shows a DE/EN hint (`psx.fpsHint`).
+- **Catalog programs**: the picker lists the five `tests/psx/bins/*.hex`
+foundation programs as `psx/<name>.hex` and the nine round-39 `tests/psx/programs/*.hex`
+GPU/DMA programs as `psx/programs/<name>.hex`; `_startTestRom` routes
+`psx/programs/` entries to `../tests/psx/programs/` and all others to
+`../tests/psx/bins/`. `scripts/build.js` copies both folders and
+`scripts/check-rom-catalog.mjs` checks both (233 = 233).
+- **Known gaps**: CD-ROM, SPU, timers, INTC, controllers and BIOS are not
+modelled; no BIOS, no CD images, no save states, no rewind, no audio output,
+no controller input. GPU/DMA model limits (fixed 320×240 RGB888 output, no
+480-line/24-bit display, parser-state ready bits, synchronous DMA without
+cycle timing/FIFO back-pressure) are stated as an `ℹ` hint in the ROM info
+line (`romInfo.psxGpuNote`), the `.psx-notice` overlay and the System tab.
 
 ## 11. Adding a real core (checklist)
 

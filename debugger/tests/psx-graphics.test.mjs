@@ -11,6 +11,11 @@ import {
   psxCop0Rows,
   psxMemoryRows,
   psxSystemRows,
+  psxGpuStatusRows,
+  psxGpuCommandRows,
+  psxDmaRows,
+  psxVramReadout,
+  isPsxVram,
 } from '../src/psx-graphics.js';
 
 const NA = PSX_NOT_AVAILABLE;
@@ -220,16 +225,19 @@ test('round 32 PSX graphics: memory rows show KUSEG, KSEG0, KSEG1 and the unmapp
   assert.equal(psxMemoryRows({ memory: {} }).find((row) => row[0] === 'KUSEG')[2], 'The snapshot does not provide the KUSEG region.');
 });
 
-test('round 32 PSX graphics: system rows show program, ℹ model limits (GPU, CD, SPU, timer, DMA, INTC) and no ⚠', () => {
+test('round 33 PSX graphics: system rows show GPU/DMA as present and only CD, SPU, timer, INTC, controller, BIOS as ℹ missing', () => {
   const rows = psxSystemRows(makeGfx());
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(byName('Core')[1], 'R3000A · CPU only');
+  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA');
+  assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
+  assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU and 6 OTC\)/);
   assert.match(byName('Program')[1], /^@0x80010000 · 47 words · 188 B · ROM 469 B · #ABCD1234$/);
   assert.match(byName('Program')[2], /PolyCore PSX hex/);
-  assert.match(byName('Model limits')[1], /GPU, CD, SPU, timer, DMA, INTC missing/);
-  for (const term of ['GPU', 'CD-ROM', 'SPU', 'timers', 'DMA', 'interrupt controller (INTC)']) {
+  assert.equal(byName('Model limits')[1], 'ℹ CD, SPU, timer, INTC, controller, BIOS missing');
+  for (const term of ['CD-ROM', 'SPU', 'timers', 'interrupt controller (INTC)', 'controllers', 'BIOS']) {
     assert.ok(byName('Model limits')[2].includes(term), `desc names ${term}`);
   }
+  assert.doesNotMatch(byName('Model limits')[1], /GPU|DMA/, 'GPU and DMA no longer listed as missing');
   assert.match(byName('Model limits')[1], /^ℹ /);
   assert.match(byName('BIOS / CD / EXE')[1], /^ℹ /);
   assert.match(byName('BIOS / CD / EXE')[2], /^ℹ /);
@@ -241,5 +249,148 @@ test('round 32 PSX graphics: system rows show program, ℹ model limits (GPU, CD
   const missing = psxSystemRows(null);
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
-  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /GPU, CD, SPU, timer, DMA, INTC missing/);
+  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /CD, SPU, timer, INTC, controller, BIOS missing/);
+});
+
+test('round 33 PSX graphics: GPU status rows decode GPUSTAT ready bits, DMA request, field, interlace, direction and display area', () => {
+  const gpu = {
+    status: 0x14802000,
+    displayX1: 0x200,
+    displayX2: 0xc00,
+    displayY1: 0x10,
+    displayY2: 0x100,
+    displayStartX: 5,
+    displayStartY: 6,
+    displayMode: 0x01,
+    displayDisabled: false,
+    interlaceField: true,
+  };
+  const rows = psxGpuStatusRows(gpu);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'GPUSTAT', 'Ready (IDLE · WFEP · RFFL)', 'DMA request', 'Field', 'Interlaced', 'DMA direction', 'Display area',
+  ]);
+  assert.equal(byName('GPUSTAT')[1], '0x14802000');
+  assert.equal(byName('Ready (IDLE · WFEP · RFFL)')[1], 'IDLE yes · WFEP yes · RFFL no');
+  assert.equal(byName('DMA request')[1], 'no');
+  assert.equal(byName('Field')[1], '1 · long');
+  assert.equal(byName('Interlaced')[1], 'no');
+  assert.equal(byName('DMA direction')[1], '0 · off');
+  assert.equal(byName('Display area')[1], 'X 512–3072 · Y 16–256 · start 5,6');
+  assert.match(byName('Display area')[2], /320 px horizontal, progressive, 15-bit colour, display on/);
+  assert.match(byName('Display area')[2], /fixed 320×240 RGB888/);
+
+  const active = psxGpuStatusRows({
+    ...gpu,
+    status: 0x14802000 | 0x02000000 | 0x08000000 | 0x00400000 | (2 << 29),
+    displayMode: 0x20 | 0x10 | 0x40,
+    displayDisabled: true,
+    interlaceField: false,
+  });
+  const a = (name) => active.find((row) => row[0] === name)[1];
+  assert.equal(a('Ready (IDLE · WFEP · RFFL)'), 'IDLE yes · WFEP yes · RFFL yes');
+  assert.equal(a('DMA request'), 'yes');
+  assert.equal(a('Interlaced'), 'yes');
+  assert.equal(a('DMA direction'), '2 · FIFO write (WFEP)');
+  assert.match(active.find((row) => row[0] === 'Display area')[2], /368 px horizontal, interlaced, 24-bit colour, display off/);
+
+  const na = psxGpuStatusRows(null);
+  assert.equal(na.length, 7);
+  for (const row of na) assert.equal(row[1], NA);
+  assert.match(na[0][2], /does not provide the PSX GPU status register/);
+  assert.equal(psxGpuStatusRows({ ...gpu, displayX2: null }).find((row) => row[0] === 'Display area')[1], NA);
+});
+
+test('round 33 PSX graphics: GPU command rows list address, name and word from the core log', () => {
+  const gpu = {
+    commandLog: {
+      gp0: [
+        { port: 'GP0', address: 0x1f801810, word: 0x02ff0000, name: 'Fill Rectangle' },
+        { port: 'GP0', address: 0x1f801810, word: 0x60000000, name: 'Rectangle (variable size)' },
+      ],
+      gp1: [{ port: 'GP1', address: 0x1f801814, word: 0x03000000, name: 'Display Enable' }],
+    },
+  };
+  const gp0 = psxGpuCommandRows(gpu, 'gp0');
+  assert.deepEqual(gp0, [
+    { address: '0x1F801810', name: 'Fill Rectangle', word: '0x02FF0000' },
+    { address: '0x1F801810', name: 'Rectangle (variable size)', word: '0x60000000' },
+  ]);
+  assert.deepEqual(psxGpuCommandRows(gpu, 'gp1'), [
+    { address: '0x1F801814', name: 'Display Enable', word: '0x03000000' },
+  ]);
+  assert.deepEqual(psxGpuCommandRows({ commandLog: { gp0: [], gp1: [] } }, 'gp1'), []);
+  assert.equal(psxGpuCommandRows(null, 'gp0'), null);
+  assert.deepEqual(psxGpuCommandRows({ commandLog: { gp0: [{}] } }, 'gp0'), [{ address: NA, name: NA, word: NA }]);
+});
+
+test('round 33 PSX graphics: DMA rows decode DPCR, DICR flags/masks and channels 0-6 with direction and remaining size', () => {
+  const channel = (index, name, extra = {}) => ({
+    index,
+    name,
+    madr: 0,
+    bcr: 0,
+    chcr: 0,
+    dpcrEnabled: false,
+    start: false,
+    direction: 'to-ram',
+    directionBit: 0,
+    sync: 0,
+    syncName: 'burst',
+    remainingWords: 0,
+    remainingBytes: 0,
+    dicrMask: false,
+    dicrFlag: false,
+    ...extra,
+  });
+  const channels = ['MDECin', 'MDECout', 'GPU', 'CDROM', 'SPU', 'PIO', 'OTC']
+    .map((name, index) => channel(index, name));
+  channels[2] = channel(2, 'GPU', {
+    madr: 0x12018,
+    bcr: 6,
+    chcr: 0x01000201,
+    dpcrEnabled: true,
+    direction: 'from-ram',
+    directionBit: 1,
+    sync: 1,
+    syncName: 'block',
+    dicrMask: true,
+    dicrFlag: true,
+  });
+  channels[6] = channel(6, 'OTC', { dpcrEnabled: true, madr: 0xffffff });
+  const dma = { dpcr: 0x0f654b21, dicr: 0x84840000, irqLine: true, channels };
+  const rows = psxDmaRows(dma);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('DPCR')[1], '0x0F654B21');
+  assert.match(byName('DPCR')[2], /channels enabled in DPCR: ch2 \(GPU\), ch6 \(OTC\)/);
+  assert.equal(byName('DICR')[1], '0x84840000');
+  assert.match(byName('DICR')[2], /timing 0 · master enable set · master flag set · bus error clear/);
+  assert.equal(byName('DICR flags')[1], 'channels: ch2 (GPU) · masks: ch2 (GPU)');
+  assert.match(byName('DICR flags')[2], /bits 24-30, write 1 to clear/);
+  assert.equal(byName('IRQ line')[1], 'asserted');
+  assert.equal(rows.length, 4 + 7);
+  const gpuRow = byName('DMA2 · GPU');
+  assert.equal(gpuRow[1], 'RAM→device · block · 0 words (0 B) · flag yes');
+  assert.match(gpuRow[2], /MADR 0x00012018 · BCR 0x00000006 · CHCR 0x01000201 · yes in DPCR · start no · DICR mask yes/);
+  const otcRow = byName('DMA6 · OTC');
+  assert.equal(otcRow[1], 'device→RAM · burst · 0 words (0 B) · flag no');
+  const linkedChannels = channels.map((ch, index) => (index === 2 ? channel(2, 'GPU', { sync: 2, syncName: 'linked list', remainingWords: null, remainingBytes: null, direction: 'from-ram', dicrFlag: true }) : ch));
+  const linked = psxDmaRows({ ...dma, dicr: 0xc4c40000, channels: linkedChannels });
+  assert.equal(linked.find((row) => row[0] === 'DMA2 · GPU')[1], 'RAM→device · linked list · n/a (linked list) · flag yes');
+  assert.equal(linked.find((row) => row[0] === 'DICR flags')[1], 'channels: ch2 (GPU), ch6 (OTC) · masks: ch2 (GPU), ch6 (OTC)');
+
+  const missing = psxDmaRows(null);
+  assert.equal(missing.length, 5);
+  for (const row of missing) assert.equal(row[1], NA);
+  assert.equal(psxDmaRows({ dpcr: 0, dicr: 0, irqLine: false, channels: [] }).find((row) => row[0] === 'DMA channels')[1], NA);
+});
+
+test('round 33 PSX graphics: VRAM readout gives halfword address, raw value, RGB555 and mask bit', () => {
+  assert.equal(psxVramReadout(0, 0, 0x001f), 'Halfword 0x00000 · x=0, y=0 · raw 0x001F · RGB555 0x001F (R31 G0 B0) · mask bit 0');
+  const value = 0x8000 | (1 << 10) | (2 << 5) | 3;
+  assert.equal(psxVramReadout(5, 3, value), 'Halfword 0x00C05 · x=5, y=3 · raw 0x8443 · RGB555 0x0443 (R3 G2 B1) · mask bit 1');
+  assert.equal(psxVramReadout(null, 0, 0), NA);
+  assert.ok(isPsxVram(new Uint16Array(1024 * 512)));
+  assert.equal(isPsxVram(new Uint16Array(1024 * 512 - 1)), false);
+  assert.equal(isPsxVram(null), false);
 });

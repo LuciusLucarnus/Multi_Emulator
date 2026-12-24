@@ -80,12 +80,18 @@ import {
   SMS_VRAM_SIZE,
 } from './sms-graphics.js';
 import {
+  PSX_NOT_AVAILABLE,
   psxRegisterCells,
   psxCycleCounters,
   psxStateRows,
   psxCop0Rows,
   psxMemoryRows,
   psxSystemRows,
+  psxGpuStatusRows,
+  psxGpuCommandRows,
+  psxDmaRows,
+  psxVramReadout,
+  isPsxVram,
 } from './psx-graphics.js';
 
 const DISASM_BEFORE = 3;
@@ -93,6 +99,8 @@ const DISASM_AFTER = 9;
 const MEM_ROWS = 8;
 const BYTES_PER_ROW = 16;
 const MEM_PAGE = MEM_ROWS * BYTES_PER_ROW;
+const PSX_VRAM_WIDTH = 1024;
+const PSX_VRAM_HEIGHT = 512;
 
 const REG_ORDER = ['A', 'B', 'C', 'D', 'E', 'H', 'L', 'F'];
 
@@ -395,6 +403,9 @@ const TEMPLATE = `
       <div class="dbg-tabs dbg-psx-tabs" data-dbg-psx-tabs role="tablist" aria-label="PlayStation views" hidden>
         <button type="button" class="dbg-tab is-active" role="tab" data-dbg-psx-tab="state" aria-selected="true">State</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="cop0" aria-selected="false">COP0</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="gpu" aria-selected="false">GPU</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="vram" aria-selected="false">VRAM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="dma" aria-selected="false">DMA</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memory" aria-selected="false">Memory</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="system" aria-selected="false">System</button>
       </div>
@@ -406,13 +417,43 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-psx-cop0 role="table" aria-label="R3000A COP0 registers SR, Cause, EPC and BadVAddr"></div>
         <p class="dbg-hint">COP0 registers from the live R3000A core: SR (Status), Cause, EPC and BadVAddr with decoded mode, interrupt and exception bits.</p>
       </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="gpu" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-gpu role="table" aria-label="PSX GPU status: GPUSTAT ready bits, DMA request/direction, field, interlace and display area"></div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP0 commands</span><span class="dbg-meta">0x1F801810 · newest last</span></div>
+        <div class="dbg-lcd" data-dbg-psx-gp0-cmds role="table" aria-label="Last GP0 commands with address and name"></div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP1 commands</span><span class="dbg-meta">0x1F801814 · newest last</span></div>
+        <div class="dbg-lcd" data-dbg-psx-gp1-cmds role="table" aria-label="Last GP1 commands with address and name"></div>
+        <p class="dbg-hint">GPUSTAT and display registers straight from the PSX GPU core (1 MiB VRAM, hardware-style rasteriser, 320×240 RGB888 output). The lists show the last GP0/GP1 writes with port address, decoded name and raw word; only command starts are logged, not parameter words or upload data. ℹ Model limits: ready bits are parser state, there is no FIFO backlog or timed GPU busy period.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="vram" role="tabpanel" hidden>
+        <div class="dbg-psx-vram-bar">
+          <div class="dbg-seg" role="group" aria-label="VRAM colour mode">
+            <button type="button" class="dbg-seg-btn is-active" data-dbg-psx-vram-mode="color" aria-pressed="true">Colour</button>
+            <button type="button" class="dbg-seg-btn" data-dbg-psx-vram-mode="mask" aria-pressed="false">Mask bit</button>
+          </div>
+          <div class="dbg-seg" role="group" aria-label="VRAM zoom">
+            <button type="button" class="dbg-seg-btn is-active" data-dbg-psx-vram-zoom="1" aria-pressed="true">1×</button>
+            <button type="button" class="dbg-seg-btn" data-dbg-psx-vram-zoom="2" aria-pressed="false">2×</button>
+          </div>
+          <span class="dbg-meta" data-dbg-psx-vram-meta>VRAM not available</span>
+        </div>
+        <div class="dbg-psx-vram-readout" data-dbg-psx-vram-readout role="status" aria-live="off">VRAM not available</div>
+        <div class="dbg-psx-vram-wrap">
+          <canvas class="dbg-psx-vram-canvas" data-dbg-psx-vram-canvas width="1024" height="512" aria-label="PSX VRAM 1024 by 512 halfwords"></canvas>
+        </div>
+        <p class="dbg-hint">Live 1024×512 halfword VRAM (1 MiB) from the GPU core. Colour mode decodes RGB555 like the GPU output (bit 15 ignored); mask mode shows bit 15 (STP/mask bit) bright on dark. Hover the picture to read the halfword address, raw value and RGB555 value; 2× zoom scrolls inside the box without widening the panel.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="dma" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-dma role="table" aria-label="PSX DMA: DPCR, DICR flags, IRQ line and seven channels with direction and remaining size"></div>
+        <p class="dbg-hint">DMA controller state from the core: channels 0-6 (MADR/BCR/CHCR), DPCR enables and DICR masks/flags. Channel 2 (GPU) and channel 6 (OTC) transfer; channels 0/1/3/4/5 are register stubs. Remaining size comes from BCR (burst/block); linked lists carry no word count. Transfers run synchronously without cycle timing or FIFO back-pressure.</p>
+      </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="memory" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-memory role="table" aria-label="PSX memory map KUSEG, KSEG0, KSEG1 and KSEG2"></div>
         <p class="dbg-hint">Virtual address map: KUSEG, KSEG0 and KSEG1 alias the 2 MiB main RAM through the 29-bit physical mask; KSEG2 is unmapped because this core has no TLB. The hex viewer above reads the same regions without side effects.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): GPU, CD-ROM, SPU, timer, DMA and INTC are not built yet; no BIOS, CD images, save states, controllers or audio. Only plain-text test programs load.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): CD-ROM, SPU, timers, INTC, controllers and BIOS are not built yet; no save states or audio. GPU (1 MiB VRAM, 320×240 output) and DMA work; only plain-text test programs load.</p>
       </div>
     </section>
 
@@ -480,6 +521,9 @@ export class DebuggerPanel {
     this.gbMap = 'bg';
     this.smsTab = 'vram';
     this.psxTab = 'state';
+    this.psxVramMode = 'color';
+    this.psxVramZoom = 1;
+    this.psxVramHover = null;
     this.smsVramPage = 0;
     this.smsPatternPalette = 'bg';
     this.ntView = 'hex';
@@ -606,6 +650,15 @@ export class DebuggerPanel {
       psxPanes: [...this.root.querySelectorAll('[data-dbg-psx-pane]')],
       psxState: q('[data-dbg-psx-state]'),
       psxCop0: q('[data-dbg-psx-cop0]'),
+      psxGpu: q('[data-dbg-psx-gpu]'),
+      psxGp0Commands: q('[data-dbg-psx-gp0-cmds]'),
+      psxGp1Commands: q('[data-dbg-psx-gp1-cmds]'),
+      psxDma: q('[data-dbg-psx-dma]'),
+      psxVramCanvas: q('[data-dbg-psx-vram-canvas]'),
+      psxVramMeta: q('[data-dbg-psx-vram-meta]'),
+      psxVramReadout: q('[data-dbg-psx-vram-readout]'),
+      psxVramModeButtons: [...this.root.querySelectorAll('[data-dbg-psx-vram-mode]')],
+      psxVramZoomButtons: [...this.root.querySelectorAll('[data-dbg-psx-vram-zoom]')],
       psxMemory: q('[data-dbg-psx-memory]'),
       psxSystem: q('[data-dbg-psx-system]'),
     };
@@ -681,6 +734,26 @@ export class DebuggerPanel {
       tab.addEventListener('click', () => {
         this.psxTab = tab.dataset.dbgPsxTab;
         this._applyPsxTab();
+        if (this.psxTab === 'vram' && this.lastGfx && this.lastGfx.kind === 'psx') this._renderPsxVram(this.lastGfx);
+      });
+    }
+    for (const btn of this.els.psxVramModeButtons) {
+      btn.addEventListener('click', () => {
+        this.psxVramMode = btn.dataset.dbgPsxVramMode === 'mask' ? 'mask' : 'color';
+        if (this.lastGfx && this.lastGfx.kind === 'psx') this._renderPsxVram(this.lastGfx);
+      });
+    }
+    for (const btn of this.els.psxVramZoomButtons) {
+      btn.addEventListener('click', () => {
+        this.psxVramZoom = Number(btn.dataset.dbgPsxVramZoom) === 2 ? 2 : 1;
+        if (this.lastGfx && this.lastGfx.kind === 'psx') this._renderPsxVram(this.lastGfx);
+      });
+    }
+    if (this.els.psxVramCanvas) {
+      this.els.psxVramCanvas.addEventListener('mousemove', (event) => this._onPsxVramPointer(event));
+      this.els.psxVramCanvas.addEventListener('mouseleave', () => {
+        this.psxVramHover = null;
+        this._updatePsxVramReadout();
       });
     }
     this.els.smsVramPrev.addEventListener('click', () => this._pageSmsVram(-1));
@@ -929,6 +1002,132 @@ export class DebuggerPanel {
     }
   }
 
+  // --- PSX GPU commands / VRAM (Round 33) ----------------------------------
+
+  _renderPsxCommands(gpu) {
+    const render = (el, port) => {
+      if (!el) return;
+      const rows = psxGpuCommandRows(gpu, port);
+      if (rows === null) {
+        el.innerHTML = `<p class="dbg-empty-line">GP${port === 'gp1' ? '1' : '0'} command log ${PSX_NOT_AVAILABLE}.</p>`;
+        return;
+      }
+      if (!rows.length) {
+        el.innerHTML = `<p class="dbg-empty-line">No GP${port === 'gp1' ? '1' : '0'} commands yet.</p>`;
+        return;
+      }
+      el.innerHTML = rows.map((cmd) => `<div class="dbg-lcd-row dbg-psx-cmd" role="row"><span class="dbg-lcd-name">${esc(cmd.address)}</span><span class="dbg-lcd-value">${esc(cmd.name)}</span><span class="dbg-lcd-desc">${esc(cmd.word)}</span></div>`).join('');
+    };
+    render(this.els.psxGp0Commands, 'gp0');
+    render(this.els.psxGp1Commands, 'gp1');
+  }
+
+  _renderPsxVram(gfx) {
+    const gpu = gfx && gfx.gpu && typeof gfx.gpu === 'object' ? gfx.gpu : null;
+    const vram = gpu ? gpu.vram : null;
+    const available = isPsxVram(vram);
+    const canvas = this.els.psxVramCanvas;
+    const mode = this.psxVramMode === 'mask' ? 'mask' : 'color';
+    const zoom = this.psxVramZoom === 2 ? 2 : 1;
+    for (const btn of this.els.psxVramModeButtons) {
+      const active = btn.dataset.dbgPsxVramMode === mode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const btn of this.els.psxVramZoomButtons) {
+      const active = Number(btn.dataset.dbgPsxVramZoom) === zoom;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    if (this.els.psxVramMeta) {
+      const meta = available
+        ? `1024×512 halfwords · 1 MiB · ${mode === 'mask' ? 'mask bit 15' : 'RGB555 colour'} · zoom ${zoom}×`
+        : `VRAM ${PSX_NOT_AVAILABLE}`;
+      if (this.els.psxVramMeta.textContent !== meta) this.els.psxVramMeta.textContent = meta;
+    }
+    if (canvas) {
+      canvas.style.width = `${PSX_VRAM_WIDTH * zoom}px`;
+      canvas.style.height = `${PSX_VRAM_HEIGHT * zoom}px`;
+    }
+    if (!available || !canvas) {
+      const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (ctx && typeof ctx.clearRect === 'function') ctx.clearRect(0, 0, PSX_VRAM_WIDTH, PSX_VRAM_HEIGHT);
+      this._updatePsxVramReadout();
+      return;
+    }
+    const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx || typeof ctx.createImageData !== 'function' || typeof ctx.putImageData !== 'function') {
+      this._updatePsxVramReadout();
+      return;
+    }
+    if (canvas.width !== PSX_VRAM_WIDTH) canvas.width = PSX_VRAM_WIDTH;
+    if (canvas.height !== PSX_VRAM_HEIGHT) canvas.height = PSX_VRAM_HEIGHT;
+    const image = ctx.createImageData(PSX_VRAM_WIDTH, PSX_VRAM_HEIGHT);
+    const data = image.data;
+    const maskView = mode === 'mask';
+    const total = PSX_VRAM_WIDTH * PSX_VRAM_HEIGHT;
+    for (let i = 0, p = 0; i < total; i++, p += 4) {
+      const value = vram[i] & 0xffff;
+      if (maskView) {
+        const set = (value & 0x8000) !== 0;
+        data[p] = set ? 255 : 16;
+        data[p + 1] = set ? 190 : 20;
+        data[p + 2] = set ? 80 : 28;
+      } else {
+        const r = value & 31;
+        const g = (value >>> 5) & 31;
+        const b = (value >>> 10) & 31;
+        data[p] = (r << 3) | (r >>> 2);
+        data[p + 1] = (g << 3) | (g >>> 2);
+        data[p + 2] = (b << 3) | (b >>> 2);
+      }
+      data[p + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    this._updatePsxVramReadout();
+  }
+
+  _updatePsxVramReadout() {
+    const el = this.els.psxVramReadout;
+    if (!el) return;
+    const gpu = this.lastGfx && this.lastGfx.kind === 'psx' && this.lastGfx.gpu && typeof this.lastGfx.gpu === 'object'
+      ? this.lastGfx.gpu
+      : null;
+    const vram = gpu ? gpu.vram : null;
+    if (!isPsxVram(vram)) {
+      const text = `VRAM ${PSX_NOT_AVAILABLE}`;
+      if (el.textContent !== text) el.textContent = text;
+      return;
+    }
+    const hover = this.psxVramHover;
+    let text;
+    if (!hover) {
+      text = 'Hover a pixel for its halfword address, raw value and RGB555 value';
+    } else {
+      const { x, y } = hover;
+      text = psxVramReadout(x, y, vram[(y << 10) | x]);
+    }
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  _onPsxVramPointer(event) {
+    const canvas = this.els.psxVramCanvas;
+    const gpu = this.lastGfx && this.lastGfx.kind === 'psx' && this.lastGfx.gpu && typeof this.lastGfx.gpu === 'object'
+      ? this.lastGfx.gpu
+      : null;
+    const vram = gpu ? gpu.vram : null;
+    if (!canvas || !isPsxVram(vram) || !event || typeof canvas.getBoundingClientRect !== 'function') return;
+    const rect = canvas.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return;
+    const fx = (event.clientX - rect.left) / rect.width;
+    const fy = (event.clientY - rect.top) / rect.height;
+    if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) return;
+    const x = Math.min(PSX_VRAM_WIDTH - 1, Math.max(0, Math.floor(fx * PSX_VRAM_WIDTH)));
+    const y = Math.min(PSX_VRAM_HEIGHT - 1, Math.max(0, Math.floor(fy * PSX_VRAM_HEIGHT)));
+    this.psxVramHover = { x, y };
+    this._updatePsxVramReadout();
+  }
+
   _isNesGfx(gfx) {
     return !!gfx && gfx.kind !== 'gb' && gfx.kind !== 'sms' && gfx.kind !== 'psx';
   }
@@ -966,7 +1165,7 @@ export class DebuggerPanel {
       : isSms
         ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
         : isPsx
-          ? 'R3000A · CPU only'
+          ? 'R3000A · GPU · DMA'
           : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
     const gfxTitle = isPsx ? 'PSX System' : 'PPU Graphics';
@@ -1021,8 +1220,12 @@ export class DebuggerPanel {
       for (const pane of this.els.smsPanes) pane.hidden = true;
       this._renderSmsRows(this.els.psxState, psxStateRows(gfx));
       this._renderSmsRows(this.els.psxCop0, psxCop0Rows(gfx));
+      this._renderSmsRows(this.els.psxGpu, psxGpuStatusRows(gfx.gpu));
+      this._renderPsxCommands(gfx.gpu);
+      this._renderSmsRows(this.els.psxDma, psxDmaRows(gfx.dma));
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));
       this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx));
+      if (this.psxTab === 'vram') this._renderPsxVram(gfx);
       this._applyPsxTab();
       return;
     }

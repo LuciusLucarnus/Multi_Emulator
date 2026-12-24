@@ -436,6 +436,18 @@ textarea:focus-visible {
   pointer-events: none;
 }
 
+/* Round 33: slow-core hint inside the PSX ℹ notice (only below 60 fps while running). */
+.psx-notice .psx-fps-hint {
+  display: block;
+  margin-top: 2px;
+  color: #ffd166;
+  font-weight: 600;
+}
+
+.psx-notice .psx-fps-hint[hidden] {
+  display: none;
+}
+
 .drop-overlay {
   position: absolute;
   inset: 0;
@@ -2849,18 +2861,33 @@ body.is-play-view .perf-overlay {
     bottom: 8px;
   }
 
-  /* Round 32: reserve the bottom strip for the PSX ℹ notice and keep it clear of the touch buttons. */
+  /* Round 32/33: reserve the bottom strip for the PSX ℹ notice and keep it
+     clear of the touch buttons; the longer Round-33 notice can take three lines
+     between the D-pad and the action/menu buttons. */
   body.is-psx:not(.is-play-view) .stage-inner {
-    bottom: 64px;
+    bottom: 78px;
   }
 
+  /* Round 33: keep the longer PSX notice between the D-pad and the action/menu
+     buttons so it clears both touch-control columns in phone landscape. */
   body.is-psx .psx-notice {
-    left: 12px;
+    left: clamp(184px, 22vw, 212px);
     right: auto;
     transform: none;
     width: auto;
-    max-width: calc(100% - 292px);
+    max-width: calc(100% - clamp(184px, 22vw, 212px) - clamp(190px, 33vw, 230px));
     text-align: left;
+  }
+
+  /* Keep the slow-core hint on the same wrapped text so the notice stays
+     within the reserved strip above the touch controls in landscape. */
+  body.is-psx .psx-notice .psx-fps-hint:not([hidden]) {
+    display: inline;
+    margin-top: 0;
+  }
+
+  body.is-psx .psx-notice .psx-fps-hint:not([hidden])::before {
+    content: ' · ';
   }
 
   /* Play view keeps the canvas clear of the top toolbar and bottom menu row. */
