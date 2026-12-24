@@ -398,9 +398,10 @@ GB_TEST(round30_oam_dma_extra_oam_rom_and_model) {
         }
     }
 
-    // HDMA/OAM alias with a source whose low byte is >= 0xA0: SameBoy can
-    // route the HDMA write into extra OAM, which has no storage in this
-    // model. The write is discarded and cannot corrupt OAM 0x00-0x9F.
+    // HDMA/OAM alias with a source whose low byte is >= 0xA0 on the default
+    // revision E/AGB/GBP: SameBoy write_oam ignores the extra-OAM write there
+    // (revisions 0-D store it; round 32 tests that). It cannot corrupt OAM
+    // 0x00-0x9F.
     {
         GameBoy gb;
         CHECK_MSG(gb.load_rom(cgb_rom, &error), error);

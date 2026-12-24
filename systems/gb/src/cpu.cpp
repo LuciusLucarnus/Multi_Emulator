@@ -448,12 +448,23 @@ int CPU::step() {
     }
 
     // STOP wait (CGB speed switch) / STOP low-power halt: the CPU executes no
-    // instructions and does not service interrupts while stopped. Each step
-    // still advances the rest of the machine by one M-cycle.
+    // instructions while stopped. Each step advances the rest of the machine
+    // by one M-cycle. The 32770-M-cycle wait is a HALT-style countdown:
+    // SameBoy sm83_cpu.c/timing.c and the Pan Docs STOP chart end it early
+    // when an enabled interrupt becomes pending (IE & IF). The flag is sampled
+    // before this step's M-cycle advances, so an interrupt raised during the
+    // cycle ends the wait on the following step (SameBoy samples its
+    // interrupt_queue before GB_advance_cycles).
     if (stop_wait != 0) {
+        const bool interrupt_wake = bus_.pending_interrupts() != 0;
         internal();
-        --stop_wait;
-        if (stop_wait == 0) bus_.cpu_stop_wait_done();
+        if (interrupt_wake) {
+            stop_wait = 0;
+            bus_.cpu_stop_wait_done();
+        } else {
+            --stop_wait;
+            if (stop_wait == 0) bus_.cpu_stop_wait_done();
+        }
         return cycles_;
     }
     if (stop_halt) {
@@ -521,7 +532,13 @@ void CPU::execute(uint8_t op) {
                             break;
                         }
                         case 2:  // STOP
-                            fetch_byte();  // padding byte
+                            // SameBoy sm83_cpu.c stop(): the padding byte is
+                            // consumed only when no enabled interrupt is
+                            // pending (IE & IF). With a pending interrupt STOP
+                            // is a 1-byte opcode and the next CPU check
+                            // handles the interrupt (return address points at
+                            // the padding byte).
+                            if (bus_.pending_interrupts() == 0) fetch_byte();
                             bus_.cpu_stop();
                             break;
                         case 3: {  // JR e8

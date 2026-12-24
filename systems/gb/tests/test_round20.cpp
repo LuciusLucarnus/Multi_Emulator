@@ -778,9 +778,11 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         CHECK_EQ(int(f.gb.timer().system_counter()), 12);  // timer kept running
     }
 
-    // An interrupt requested during the wait is not serviced early: the wait
-    // completes in the new speed, then the interrupt is dispatched with 5
-    // double-speed M-cycles (10 base dots) and return address after STOP.
+    // An enabled interrupt requested during the wait ends the HALT-style wait
+    // early (SameBoy/Pan Docs STOP chart). Here it is set with one wait cycle
+    // left, so the 32770th step ends the wait and the interrupt is dispatched
+    // next with 5 double-speed M-cycles (10 base dots) and return address
+    // after STOP.
     {
         GbCpuFixture f;
         CHECK(f.load(rom, {0x10, 0x00, 0x3C}));

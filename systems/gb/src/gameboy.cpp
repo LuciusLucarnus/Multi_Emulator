@@ -752,9 +752,12 @@ void GameBoy::transfer_hdma_byte() {
     const uint8_t byte = read_raw(src);  // HDMA bypasses the OAM-DMA conflict
     // SameBoy memory.c GB_hdma_run: while OAM DMA is active and its cycle
     // modulo is 2 (or always in CGB double speed), the HDMA byte is also
-    // written to OAM at the low byte of the HDMA source address.
+    // written to OAM at the low byte of the HDMA source address. SameBoy's
+    // write_oam(gb, uint8_t addr, ...) bypasses PPU mode blocking and routes
+    // low bytes >= 0xA0 into extra-OAM storage on CGB revisions 0-D (ignored
+    // on revision E and DMG), so the alias uses PPU::hdma_alias_write.
     if (oam_dma_active() && (double_speed_ || hdma_oam_phase_ == 2)) {
-        ppu_.write_oam(uint16_t(src & 0xFF), byte);
+        ppu_.hdma_alias_write(uint8_t(src & 0xFF), byte);
     }
     ppu_.write_vram_bank(ppu_.vram_bank(), uint16_t(hdma_dest_ & 0x1FFF), byte);
     hdma_source_ = uint16_t(hdma_source_ + 1);
@@ -792,6 +795,17 @@ void GameBoy::cpu_stop() {
     // the halt immediately.
     joypad_.take_wake_edge();
     stop_wake_irq_mask_ = 0;
+    // Order at STOP (SameBoy sm83_cpu.c stop(), Pan Docs STOP chart):
+    // 1. KEY1 bit 0 (prepare) is evaluated.
+    // 2. The enabled pending-interrupt check (IE & IF) is evaluated.
+    // 3. DIV is reset (may raise a timer/APU edge) and the speed switches.
+    // 4. Only if no enabled interrupt is pending does the 32770 M-cycle
+    //    speed-switch pause start. With a pending interrupt the speed change
+    //    still happens and KEY1 bit 0 clears, but the pause is skipped and the
+    //    interrupt is handled by the next CPU check (the CPU also treated STOP
+    //    as a 1-byte opcode when IE & IF was pending).
+    const bool speed_switch = cgb_ && (key1_prepare_ & 1);
+    const bool interrupt_pending = pending_interrupts() != 0;
     // STOP resets DIV and freezes timer/divider until STOP ends. The reset can
     // trigger the TIMA falling-edge increment if the selected bit was high,
     // and the DIV-APU edge clocks the frame sequencer in the same way.
@@ -800,18 +814,24 @@ void GameBoy::cpu_stop() {
     timer_.write(0, 0);
     if (old_fs) apu_.clock_frame_sequencer();
     fs_prev_ = 0;
-    if (cgb_ && (key1_prepare_ & 1)) {
-        // CGB speed switch: the speed changes at STOP and the CPU pauses for
-        // 32770 M-cycles of the NEW speed (normal->double: 65540 base dots,
-        // double->normal: 131080 base dots; Nintendo manual ~16 ms / ~32 ms,
-        // SameBoy 0x20008 CPU T-cycles). Timer and divider stay frozen.
-        stop_switching_ = true;
+    if (speed_switch) {
+        // CGB speed switch: the speed changes at STOP; without a pending
+        // interrupt the CPU pauses for 32770 M-cycles of the NEW speed
+        // (normal->double: 65540 base dots, double->normal: 131080 base dots;
+        // Nintendo manual ~16 ms / ~32 ms, SameBoy 0x20008 CPU T-cycles).
+        // Timer and divider stay frozen.
+        stop_switching_ = !interrupt_pending;
         double_speed_ = !double_speed_;
         serial_.set_double_speed(double_speed_);
         key1_prepare_ = 0;
         const int new_fs_bit = double_speed_ ? 13 : 12;
         fs_prev_ = uint8_t((timer_.system_counter() >> new_fs_bit) & 1);
-        cpu_.begin_stop_wait(kSpeedSwitchPauseMCycles);
+        if (interrupt_pending) {
+            cpu_.stop_wait = 0;
+            cpu_.stop_halt = false;
+        } else {
+            cpu_.begin_stop_wait(kSpeedSwitchPauseMCycles);
+        }
     } else {
         // DMG/protected STOP: low-power halt until a joypad falling edge.
         stop_switching_ = false;
@@ -1509,6 +1529,9 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
 }
 
 void GameBoy::connect_serial(GameBoy& other) {
+    // Serial::kDefaultLinkDelay (8 T-cycles = 2 M-cycles) is an explicitly
+    // documented modelling estimate: no source gives a measured cable latency
+    // in T-cycles (see Serial::kDefaultLinkDelay).
     if (!serial_cable_delay_explicit_) serial_.set_cable_delay(Serial::kDefaultLinkDelay);
     if (!other.serial_cable_delay_explicit_) {
         other.serial_.set_cable_delay(Serial::kDefaultLinkDelay);

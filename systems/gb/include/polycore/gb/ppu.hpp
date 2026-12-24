@@ -32,7 +32,9 @@ public:
     static constexpr int kCyclesPerLine = 456;
     // First line after LCD on (DMG silicon, Mooneye lcdon_timing-GS): the
     // internal OAM scan still lasts 80 dots, but STAT reads mode 0 and OAM is
-    // not blocked; the scanline is 454 dots (2-dot shorter HBlank).
+    // not blocked; the DMG scanline is 454 dots (2-dot shorter HBlank). On CGB
+    // hardware (CGB mode and DMG compatibility mode) the first line is a full
+    // 456-dot line like every following line; only the hidden scan differs.
     static constexpr int kFirstLineLength = 454;
     static constexpr int kMode2End = 80;   // OAM scan -> drawing
     static constexpr int kMode3End = 252;  // drawing -> HBlank
@@ -93,6 +95,13 @@ public:
     // revisions 0/A/B/C and D use folded extra-OAM RAM.
     uint8_t read_extra_oam(uint16_t offset);
     void write_extra_oam(uint16_t offset, uint8_t value);
+    // SameBoy memory.c GB_hdma_run -> write_oam(gb, hdma_current_src, byte):
+    // the 16-bit HDMA source is truncated to its low byte. Below 0xA0 it is a
+    // direct OAM write (bypasses PPU mode blocking, like OAM DMA); from 0xA0
+    // it uses the extra-OAM storage of CGB revisions 0-D and is ignored on
+    // revision E/AGB/GBP and DMG. No DMG OAM corruption is triggered (HDMA is
+    // CGB only).
+    void hdma_alias_write(uint8_t addr, uint8_t value);
     void set_cgb_revision(uint8_t revision) {
         if (revision <= kCgbRevisionE) cgb_revision_ = revision;
     }
@@ -319,11 +328,15 @@ private:
     void pop_obj();
     uint32_t mix_pixel(const BgPixel& bg, const ObjPixel& obj, uint8_t* shade_out = nullptr) const;
     void corrupt_oam_row(bool read);
+    uint8_t extra_oam_addr(uint8_t addr) const;
     void blank_framebuffer();
     void step_mode3_dot();
     void init_compat_palettes();
     bool dmg_silicon() const { return !cgb_ && !compat_; }
     int line_length() const {
+        // Only DMG silicon shortens the first line to 454 dots. CGB mode and
+        // CGB DMG-compatibility mode keep 456 dots on line 0, so the first
+        // line has the same length as lines 1, 2, ... (tested in round 32).
         return (dmg_silicon() && lcd_first_frame_ != 0 && line_ == 0)
                    ? kFirstLineLength : kCyclesPerLine;
     }

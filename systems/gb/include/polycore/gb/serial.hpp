@@ -44,9 +44,23 @@ public:
 class Serial {
 public:
     // Default propagation delay used by GameBoy::connect_serial()/ring()
-    // unless the host sets a delay explicitly. 8 T-cycles (two M-cycles) is
-    // an estimated cable/logic latency, not a measured hardware value; it is
-    // short enough for the fastest CGB clock (16 T per bit).
+    // unless the host sets a delay explicitly.
+    //
+    // ESTIMATE, NOT A SOURCED HARDWARE VALUE: Pan Docs specifies the serial
+    // clock rates (8192 Hz, 16384 Hz in double speed, 262144 Hz CGB fast,
+    // 524288 Hz CGB fast double speed) and requires the external-clock side to
+    // arm before the master clocks, but no primary source (Pan Docs, SameBoy,
+    // or a published measurement) gives a numeric cable/logic propagation
+    // delay in T-cycles. 8 T-cycles (two M-cycles) is chosen as an explicit
+    // modelling value: it is shorter than the fastest bit period (16 T at
+    // 524288 Hz = half a bit, 2 M-cycles) and makes the slave complete one
+    // M-cycle after the master at that rate.
+    //
+    // MODEL LIMIT: only clock edges from the clocking port to its peer(s) are
+    // delayed; the data line is sampled from the peer when the edge arrives,
+    // so the return path has no separate delay. Analog effects (rise time,
+    // pull-up/disconnect ~20 us, cable length and board revision) are not
+    // modelled. A host can override the value with set_cable_delay(0..65535).
     static constexpr int kDefaultLinkDelay = 8;
 
     struct Callbacks {
@@ -111,8 +125,9 @@ public:
     uint8_t line_out_bit() const;
 
     // Host interface: cable delay in Serial::tick() ticks (low-level default
-    // 0; GameBoy links default to kDefaultLinkDelay). The clock-emitting port
-    // delays each edge sent to its peer(s) by this amount.
+    // 0; GameBoy links default to the estimated kDefaultLinkDelay = 8 T).
+    // The clock-emitting port delays each edge sent to its peer(s) by this
+    // amount; only the clock path is delayed (see kDefaultLinkDelay).
     void set_cable_delay(int t_cycles) { cable_delay_ = t_cycles < 0 ? 0 : t_cycles; }
     int cable_delay() const { return cable_delay_; }
 

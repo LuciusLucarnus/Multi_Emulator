@@ -387,7 +387,15 @@ void PPU::write_vram(uint16_t addr, uint8_t value) {
 
 void PPU::corrupt_oam_row(bool read) {
     if (cgb_ || compat_ || !lcd_enabled() || mode_ != 2) return;
-    // The PPU reads one 8-byte row (two sprites) per M-cycle (4 dots).
+    // Pan Docs OAM Corruption Bug / SameBoy memory.c GB_trigger_oam_bug(_read):
+    // during mode 2 the PPU scans one 8-byte row (two sprites) per M-cycle
+    // (4 dots). A blocked CPU access to OAM or to the extra-OAM range
+    // $FEA0-$FEFF corrupts the row scanned in that M-cycle (row 0 with objects
+    // 0/1 is immune). Read corruption: word0 = prev.word0 | (cur.word0 &
+    // prev.word2), bytes 2..7 are copied from the preceding row. Write
+    // corruption: word0 = ((cur ^ prev.word2) & (prev.word0 ^ prev.word2)) ^
+    // prev.word2, bytes 2..7 copied from the preceding row. Mode 3 and the
+    // hidden first-line scan do not corrupt.
     int row = int(dot_) / 4;
     row = std::max(0, std::min(19, row));
     if (row == 0) return;  // objects 0 and 1 are never corrupted
@@ -444,18 +452,9 @@ void PPU::dma_write_oam(uint16_t addr, uint8_t value) {
     if (offset < 0xA0) oam_[offset] = value;
 }
 
-uint8_t PPU::read_extra_oam(uint16_t offset) {
-    if (lcd_enabled() &&
-        (mode_ == 3 || (mode_ == 2 && !first_line_scan()))) {
-        return 0xFF;
-    }
-    if (!(cgb_ || compat_)) return 0x00;
-    uint8_t addr = uint8_t(0xA0 + (offset & 0x7F));
-    if (cgb_revision_ == kCgbRevisionE) {
-        // CGB-E/AGB/AGS/GBP (Pan Docs, SameBoy memory.c): high nibble of the
-        // low address byte twice ($FEAx -> $AA, $FEB8 -> $BB, $FEFF -> $FF).
-        return uint8_t((addr & 0xF0) | (addr >> 4));
-    }
+uint8_t PPU::extra_oam_addr(uint8_t addr) const {
+    // Callers pass an absolute low byte in $A0-$FF. Preserve the upper bits
+    // (including bit 6, e.g. $C0-$FF) and only apply the revision fold.
     if (cgb_revision_ == kCgbRevisionD) {
         // CGB-D: $FEA0-$FEBF are 32 distinct bytes; $FEC0-$FEFF mirror
         // $FEF0-$FEFF.
@@ -465,23 +464,54 @@ uint8_t PPU::read_extra_oam(uint16_t offset) {
         // $FEA0-$FEBF, $FEC0-$FEDF and $FEE0-$FEFF each provide 8 bytes.
         addr = uint8_t(addr & ~0x18);
     }
-    return extra_oam_[size_t(addr - 0xA0) & 0x7F];
+    return addr;
+}
+
+uint8_t PPU::read_extra_oam(uint16_t offset) {
+    if (lcd_enabled() &&
+        (mode_ == 3 || (mode_ == 2 && !first_line_scan()))) {
+        // Pan Docs: reads from $FEA0-$FEFF during mode 2 trigger the same DMG
+        // OAM read corruption as $FE00-$FE9F (SameBoy memory.c
+        // read_high_memory -> GB_trigger_oam_bug_read). Mode 3 is blocked
+        // without corruption.
+        if (mode_ == 2 && !cgb_ && !compat_) corrupt_oam_row(true);
+        return 0xFF;
+    }
+    if (!(cgb_ || compat_)) return 0x00;
+    uint8_t addr = uint8_t(0xA0 + (offset & 0x7F));
+    if (cgb_revision_ == kCgbRevisionE) {
+        // CGB-E/AGB/AGS/GBP (Pan Docs, SameBoy memory.c): high nibble of the
+        // low address byte twice ($FEAx -> $AA, $FEB8 -> $BB, $FEFF -> $FF).
+        return uint8_t((addr & 0xF0) | (addr >> 4));
+    }
+    const uint8_t canon = extra_oam_addr(addr);
+    return extra_oam_[size_t(canon - 0xA0) & 0x7F];
 }
 
 void PPU::write_extra_oam(uint16_t offset, uint8_t value) {
     if (lcd_enabled() &&
         (mode_ == 3 || (mode_ == 2 && !first_line_scan()))) {
+        // Pan Docs / SameBoy write_high_memory: a blocked write to the
+        // extra-OAM range in mode 2 triggers the DMG OAM write corruption of
+        // the scanned row (mode 3 does not). CGB/compat never corrupt.
+        if (mode_ == 2 && !cgb_ && !compat_) corrupt_oam_row(false);
         return;
     }
     if (!(cgb_ || compat_)) return;
     if (cgb_revision_ == kCgbRevisionE) return;  // no storage on E/AGB/GBP
-    uint8_t addr = uint8_t(0xA0 + (offset & 0x7F));
-    if (cgb_revision_ == kCgbRevisionD) {
-        if (addr >= 0xC0) addr |= 0xF0;
-    } else {
-        addr = uint8_t(addr & ~0x18);
-    }
+    const uint8_t addr = extra_oam_addr(uint8_t(0xA0 + (offset & 0x7F)));
     extra_oam_[size_t(addr - 0xA0) & 0x7F] = value;
+}
+
+void PPU::hdma_alias_write(uint8_t addr, uint8_t value) {
+    if (addr < 0xA0) {
+        oam_[addr] = value;
+        return;
+    }
+    if (!(cgb_ || compat_)) return;
+    if (cgb_revision_ == kCgbRevisionE) return;
+    const uint8_t canon = extra_oam_addr(addr);
+    extra_oam_[size_t(canon - 0xA0) & 0x7F] = value;
 }
 
 void PPU::serialize_round31(StateIO& s) {
