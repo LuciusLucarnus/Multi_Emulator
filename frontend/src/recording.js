@@ -185,10 +185,15 @@ export function describeSaveStateError(message, lang = 'de') {
   const raw = String(message ?? '').trim() || t(l, 'save.unknownError');
   let reason = '';
   const version = raw.match(/Unsupported .*?save[- ]?state version:?\s*(.*?)\s*(?:\(expected ([^)]+)\))?\s*$/i);
+  const mapperVersion = raw.match(/unsupported (?:MMC5 )?mapper state version\s*(\S+?)\s*(?:\(expected ([^)]+)\))?\s*$/i);
   if (version) {
     reason = version[2]
       ? t(l, 'save.rejected.versionBoth', { found: version[1], expected: version[2] })
       : t(l, 'save.rejected.versionOnly', { found: version[1] });
+  } else if (mapperVersion) {
+    reason = mapperVersion[2]
+      ? t(l, 'save.rejected.mapperVersionBoth', { found: mapperVersion[1], expected: mapperVersion[2] })
+      : t(l, 'save.rejected.mapperVersionOnly', { found: mapperVersion[1] });
   } else if (/belongs to a different ROM/i.test(raw)) {
     reason = t(l, 'save.rejected.otherRom');
   } else if (/does not match the loaded cartridge/i.test(raw)) {
@@ -197,6 +202,9 @@ export function describeSaveStateError(message, lang = 'de') {
     reason = t(l, 'save.rejected.missingChecksum');
   } else if (/checksum mismatch/i.test(raw)) {
     reason = t(l, 'save.rejected.checksum');
+  } else if (/unsupported mapper state version/i.test(raw)) {
+    const found = raw.match(/unsupported mapper state version\s*(\S+)/i);
+    reason = t(l, 'save.rejected.mapperVersionOnly', { found: found ? found[1] : '?' });
   } else if (/Invalid NES2 save-state block/i.test(raw)) {
     reason = t(l, 'save.rejected.invalidNesBlock');
   } else if (/invalid data/i.test(raw)) {

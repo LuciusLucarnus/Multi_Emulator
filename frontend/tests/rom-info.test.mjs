@@ -74,8 +74,8 @@ test('round 28: MMC5 ROM info shows documented parts and the four limits as hint
     assert.match(en, /MMC5 documented: audio polarity \(pulses inverted, PCM 2× linear\)/, `${file} EN facts`);
     assert.match(en, /split x = 8·T − \(SCX & 7\)/, `${file} EN split formula`);
     assert.match(en, /ExRAM rule \(mode 0\/1 CPU wins, mode 2\/3 PPU wins\)/, `${file} EN ExRAM rule`);
-    assert.match(de, /Hinweis: vier Modellgrenzen – analoges Audio-Netz, ExRAM-Gleichtakt nur Modell, MMC5A-Pins ohne Strobe, PRG-RAM als 64-KiB-Superset/, `${file} DE limits`);
-    assert.match(en, /Note: four model limits – analog audio network, ExRAM same-dot only model, MMC5A pins without strobe, PRG RAM as 64 KiB superset/, `${file} EN limits`);
+    assert.match(de, /Hinweis: vier Modellgrenzen – analoges Audio-Netz, ExRAM-Sub-Dot\/Same-Dot nur Modell, externe MMC5A-Board-Verdrahtung und Strobe-Wellenform nicht modelliert, PRG-RAM als 64-KiB-Superset/, `${file} DE limits`);
+    assert.match(en, /Note: four model limits – analog audio network, ExRAM sub-dot\/same-dot model only, external MMC5A board wiring and strobe waveform not modelled, PRG RAM as 64 KiB superset/, `${file} EN limits`);
     assert.match(de, /ℹ/, `${file} info marker`);
     assert.doesNotMatch(de, /⚠|grob nachgebildet|nicht bestimmbar/, `${file} DE is not a warning`);
     assert.doesNotMatch(en, /⚠|approximate|not determinable/, `${file} EN is not a warning`);

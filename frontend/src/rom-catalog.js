@@ -76,7 +76,10 @@ const NES_ROM_MAPPERS = Object.freeze({
   'polycore-mmc5-multiplier.nes': 5,
   'polycore-mmc5-savestate.nes': 5,
   'polycore-mmc5-exram-arbitration.nes': 5,
+  'polycore-mmc5-exram-subdot.nes': 5,
   'polycore-mmc5-split.nes': 5,
+  'polycore-cpu-interrupts.nes': 0,
+  'polycore-apu-4015.nes': 0,
   'polycore-mapper19-audio.nes': 19,
   'polycore-namco163-8ch.nes': 19,
   'polycore-namco163.nes': 19,
@@ -114,7 +117,7 @@ const sms = (file, de, en = de, extra = {}) => Object.freeze({
 });
 
 export const ROM_CATALOG = Object.freeze([
-  // ----------------------------------------------------------------- NES (110)
+  // ----------------------------------------------------------------- NES (113)
   nes('polycore-example.nes', 'Beispiel · NROM, bewegte Kugel + Sprite-0-Split', 'Example · NROM, moving ball + sprite 0 split'),
   nes('polycore-demo.nes', 'Demo · NROM-Demospiel', 'Demo · NROM demo game'),
   nes('polycore-round11.nes', 'Runde 11 · OAMADDR-Refresh, Sprite-0, Scroll', 'Round 11 · OAMADDR refresh, sprite 0, scroll'),
@@ -206,8 +209,8 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mmc5.nes', 'MMC5 · ExRAM, Split, IRQ, PCM'),
   nes('polycore-mmc5a.nes', 'MMC5A · Submapper 1', 'MMC5A · submapper 1',
     { topic: 'mmc5', summary: summaryText(
-      'NES 2.0, Submapper 1 (MMC5A): $5207–$520A-Pins und 16-Bit-CPU-Timer; Pin-Eingänge statisch 0 und $5800–$5BFF ohne Strobe (Hinweis, kein Fehler).',
-      'NES 2.0, submapper 1 (MMC5A): $5207–$520A pins and 16-bit CPU timer; pin inputs static 0 and $5800–$5BFF without strobe (note, not an error).') }),
+      'NES 2.0, Submapper 1 (MMC5A): $5207–$520A-Pins, $5800–$5BFF-Funktions-Strobes und 16-Bit-CPU-Timer; Pin-Eingänge über setMmc5aPinInputs, externe Board-Verdrahtung bleibt offen (Hinweis, kein Fehler).',
+      'NES 2.0, submapper 1 (MMC5A): $5207–$520A pins, $5800–$5BFF function strobes and 16-bit CPU timer; pin inputs via setMmc5aPinInputs, external board wiring remains open (note, not an error).') }),
   nes('polycore-mmc5-scanline.nes', 'MMC5 · Scanline-Erkennung (echte PPU-Reads)', 'MMC5 · scanline detection (real PPU reads)'),
   nes('polycore-mapper19-audio.nes', 'Mapper 19 · Namco 163 Pin22/Audio-Update', 'Mapper 19 · Namco 163 pin22/audio update'),
   nes('polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'),
@@ -333,6 +336,27 @@ export const ROM_CATALOG = Object.freeze([
     { topic: 'mmc5', summary: summaryText(
       'NES 2.0, Submapper 0: zehn Split-Konfigurationen prüfen die Grenze x = 8·T − (SCX & 7), linke/rechte Seite, Coarse-/Fine-X, Prefetch und Scroll-Wrap 239→0.',
       'NES 2.0, submapper 0: ten split configurations check the boundary x = 8·T − (SCX & 7), left/right side, coarse/fine X, prefetch and scroll wrap 239→0.') }),
+  nes('polycore-mmc5-exram-subdot.nes',
+    'Runde 36 · MMC5 ExRAM-Sub-Dot & Same-Dot',
+    'Round 36 · MMC5 ExRAM sub-dot & same-dot',
+    { topic: 'mmc5', keywords: 'r36 round 36 mmc5 exram subdot sub-dot same-dot arbitration conflict cpu ppu pending writes mode 0 2',
+      summary: summaryText(
+        'NES 2.0, Submapper 0 (MMC5): 8 Mode-0- und 8 Mode-2-Konfigurationen prüfen ExRAM-Sub-Dot-Hiding über 16 Dot-Offsets und die Same-Dot-Arbitration (Modus 0/1 CPU, Modus 2/3 PPU).',
+        'NES 2.0, submapper 0 (MMC5): 8 mode-0 and 8 mode-2 configurations check ExRAM sub-dot hiding over 16 dot offsets and same-dot arbitration (mode 0/1 CPU, mode 2/3 PPU).') }),
+  nes('polycore-cpu-interrupts.nes',
+    'Runde 36 · CPU-Interrupts (NMI/IRQ/BRK, Poll-Delay)',
+    'Round 36 · CPU interrupts (NMI/IRQ/BRK, poll delay)',
+    { keywords: 'r36 round 36 cpu 6502 interrupts irq nmi brk poll delay plp cli sei hijack bfh',
+      summary: summaryText(
+        'NROM: 6502-Interrupts mit NMI, IRQ, BRK, NMI-Hijack und dem um eine Instruktion verzögerten IRQ-Poll nach PLP/SEI/CLI (irqPollDelayed).',
+        'NROM: 6502 interrupts with NMI, IRQ, BRK, NMI hijack and the one-instruction-delayed IRQ poll after PLP/SEI/CLI (irqPollDelayed).') }),
+  nes('polycore-apu-4015.nes',
+    'Runde 36 · APU $4015 (Frame-IRQ-Leseconflicts)',
+    'Round 36 · APU $4015 (frame IRQ read conflicts)',
+    { keywords: 'r36 round 36 apu 4015 frame irq reads conflict triangle dmc status',
+      summary: summaryText(
+        'NROM: $4015-Statuslesen mit Frame-IRQ-Flag, geplanten Leseconflicts (frameStatusReads), Triangle-DAC-Halt und DMC/TND-Mischung.',
+        'NROM: $4015 status reads with the frame IRQ flag, scheduled read conflicts (frameStatusReads), triangle DAC hold and DMC/TND mixing.') }),
 
   // ------------------------------------------------------------ Game Boy (83)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),

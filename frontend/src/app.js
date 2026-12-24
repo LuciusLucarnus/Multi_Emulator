@@ -14,7 +14,7 @@ import {
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, saveStateMapperBlocks, saveStateSms35Block, isLegacyNesState } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, saveStateMapperBlocks, saveStateSms35Block, isLegacyNesState, mapperBlockLegacy, mapperBlockUnsupported, MMC5_STATE_BLOCK_VERSION } from './save-states.js';
 import { LinkCable, isCgbDoubleSpeedWithDmgPartner } from './link-cable.js';
 import { SettingsStore, defaultSettings, sanitizeLastRom } from './settings.js';
 import { AudioEngine } from './audio.js';
@@ -2790,7 +2790,7 @@ class App {
     if (show) this._renderShelf();
   }
 
-  /** Plain text for the Round-34 MMC5 v2 state details (empty for v1/other mappers). */
+  /** Plain text for the Round-34/36 MMC5 state details (empty for v1/other mappers). */
   _mmc5StateDetails(block, lang) {
     const details = block && block.mmc5;
     if (!details) return '';
@@ -2798,6 +2798,10 @@ class App {
     const hex = (value, width) => (Number.isFinite(value)
       ? `$${value.toString(16).toUpperCase().padStart(width, '0')}`
       : na);
+    const intOrNa = (value) => (Number.isFinite(value) ? String(value) : na);
+    const yesNoOrNa = (value) => (value === true
+      ? t(lang, 'shelf.mmc5Yes')
+      : value === false ? t(lang, 'shelf.mmc5No') : na);
     const arb = details.exramArbitration;
     const cpu = arb && Number.isFinite(arb.cpuWins) ? arb.cpuWins : na;
     const ppu = arb && Number.isFinite(arb.ppuWins) ? arb.ppuWins : na;
@@ -2826,7 +2830,41 @@ class App {
       });
     }
     const dots = Number.isFinite(details.ppuTotalDots) ? details.ppuTotalDots : na;
-    return t(lang, 'shelf.mapperMmc5Stats', { cpu, ppu, pending, conflict, dots });
+    const mmc5a = details.mmc5a && typeof details.mmc5a === 'object' ? details.mmc5a : {};
+    const hasLastStrobe = Object.prototype.hasOwnProperty.call(mmc5a, 'lastStrobe');
+    let lastStrobe = na;
+    if (hasLastStrobe) {
+      if (mmc5a.lastStrobe === null) lastStrobe = t(lang, 'shelf.mmc5None');
+      else if (mmc5a.lastStrobe && typeof mmc5a.lastStrobe === 'object') {
+        const strobe = mmc5a.lastStrobe;
+        const address = Number.isFinite(strobe.address) ? `$${strobe.address.toString(16).toUpperCase()}` : na;
+        lastStrobe = t(lang, 'shelf.mmc5StrobeItem', {
+          pin: typeof strobe.pin === 'string' && strobe.pin ? strobe.pin : na,
+          kind: typeof strobe.kind === 'string' && strobe.kind ? strobe.kind : na,
+          address,
+          cycle: intOrNa(strobe.cycle),
+          dot: intOrNa(strobe.dot),
+        });
+      }
+    }
+    const timerValue = Number.isFinite(mmc5a.timerValue) ? hex(mmc5a.timerValue, 4) : na;
+    const timer = mmc5a.timerRunning === true
+      ? t(lang, 'shelf.mmc5Running')
+      : mmc5a.timerRunning === false ? t(lang, 'shelf.mmc5Stopped') : na;
+    return t(lang, 'shelf.mapperMmc5StatsV3', {
+      version: Number.isInteger(block.version) ? block.version : '?',
+      cpu, ppu, pending, conflict, dots,
+      portControl: hex(mmc5a.portControl, 2),
+      portData: hex(mmc5a.portData, 2),
+      pinCl3: intOrNa(mmc5a.pinInputCl3),
+      pinSl3: intOrNa(mmc5a.pinInputSl3),
+      cl3: intOrNa(mmc5a.cl3Strobes),
+      sl3: intOrNa(mmc5a.sl3Strobes),
+      lastStrobe,
+      timerValue,
+      timer,
+      timerIrq: yesNoOrNa(mmc5a.timerIrqFlag),
+    });
   }
 
   /** Plain text for the Round-35 SMS35 v1 state block (empty when absent). */
@@ -2895,22 +2933,33 @@ class App {
           : `<div class="slot-thumb is-empty">${escapeHtml(t(lang, 'shelf.noPreview'))}</div>`;
         const key = `${sys.id}:${slot}`;
         const slotError = this._slotErrors.get(key);
-        const bad = this._badSlots.has(key) || !!slotError;
+        // Round 27/28/30: mapper sub-blocks in the state (NES2 payload.mapper) with version;
+        // MMC5 v3 adds MMC5A pins, strobe counters, last strobe and 16-bit timer.
+        // Old v1/v2 MMC5 blocks are labelled as older; v4+ is rejected up front.
+        const mapperBlocks = saveStateMapperBlocks(sys.id, entry.state);
+        const unsupportedBlock = mapperBlocks.find((block) => mapperBlockUnsupported(block));
+        const unsupportedText = unsupportedBlock
+          ? t(lang, 'shelf.mapperUnsupported', {
+            name: unsupportedBlock.name,
+            version: unsupportedBlock.version ?? '?',
+            latest: unsupportedBlock.latestVersion ?? MMC5_STATE_BLOCK_VERSION,
+          })
+          : '';
+        const bad = this._badSlots.has(key) || !!slotError || !!unsupportedBlock;
         const mismatch = slotError
           ? t(lang, 'shelf.rejectedMeta', { error: slotError })
-          : bad
-            ? t(lang, 'shelf.incompatible')
-            : entry.state && entry.state.system && entry.state.system !== sys.id ? t(lang, 'shelf.otherSystem') : '';
+          : unsupportedText
+            ? unsupportedText
+            : bad
+              ? t(lang, 'shelf.incompatible')
+              : entry.state && entry.state.system && entry.state.system !== sys.id ? t(lang, 'shelf.otherSystem') : '';
         const deleteTitle = escapeHtml(t(lang, 'shelf.deleteTitle', { slot: num }));
         const slotVersion = saveStateSlotVersion(sys.id, entry.state);
         const versionText = slotVersion
           ? ` · ${t(lang, slotVersion.legacy ? 'shelf.slotVersionOld' : 'shelf.slotVersion', { n: slotVersion.version })}`
           : '';
-        // Round 27/28: mapper sub-blocks in the state (NES2 payload.mapper) with version;
-        // MMC5 v2 adds ExRAM arbitration, pending writes, last conflict and PPU totalDots.
-        const mapperBlocks = saveStateMapperBlocks(sys.id, entry.state);
         const mapperText = mapperBlocks
-          .map((block) => ` · ${t(lang, 'shelf.mapperBlock', { name: block.name, version: block.version ?? '?' })}`)
+          .map((block) => ` · ${t(lang, mapperBlockLegacy(block) ? 'shelf.mapperBlockOld' : 'shelf.mapperBlock', { name: block.name, version: block.version ?? '?' })}`)
           .join('');
         const mapperDetails = mapperBlocks
           .map((block) => this._mmc5StateDetails(block, lang))

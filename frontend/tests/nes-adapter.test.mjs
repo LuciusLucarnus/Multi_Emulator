@@ -1115,11 +1115,13 @@ test('round 27: MMC5 snapshot exposes every Round-33 register without inventing 
     for (const key of ['value', 'mode', 'soundEnable', 'level']) {
       assert.equal(typeof mc.pcm[key], 'number', `${file} pcm.${key}`);
     }
-    for (const key of ['portControl', 'portData', 'timerValue']) {
+    for (const key of ['portControl', 'portData', 'pinInputCl3', 'pinInputSl3', 'cl3Strobes', 'sl3Strobes', 'timerValue']) {
       assert.equal(typeof mc.mmc5a[key], 'number', `${file} mmc5a.${key}`);
     }
     assert.equal(typeof mc.mmc5a.timerRunning, 'boolean');
     assert.equal(typeof mc.mmc5a.timerIrqFlag, 'boolean');
+    assert.ok(Object.prototype.hasOwnProperty.call(mc.mmc5a, 'lastStrobe'), `${file} mmc5a.lastStrobe present`);
+    assert.ok(mc.mmc5a.lastStrobe === null || typeof mc.mmc5a.lastStrobe === 'object');
   }
 
   // MMC5A (submapper 1) reports its variant and live MMC5A fields.
@@ -1196,6 +1198,71 @@ test('round 28: MMC5 snapshot exposes ExRAM arbitration, pending writes and the 
   assert.deepEqual(partial.exramArbitration, { cpuWins: 4 });
   assert.deepEqual(partial.exramPendingWrites, [{ dot: 12, value: 3 }]);
   assert.deepEqual(partial.exramLastConflict, { dot: 12, winner: 'ppu' });
+});
+
+test('round 30: live MMC5A pins/strobes/timer and APU frameStatusReads/irqPollDelayed snapshots', async () => {
+  const subdotRom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5-exram-subdot.nes', import.meta.url)));
+  const mcCore = await bootDemo({ rom: subdotRom });
+  mcCore.runFrame(0);
+  const mapper = mcCore.nes.mapper;
+  const gfx = mcCore.getGraphicsSnapshot();
+  const mc = gfx.mmc5;
+  assert.ok(mc.mmc5a, 'MMC5A snapshot present');
+  for (const [snapKey, coreKey] of [
+    ['portControl', 'mmc5aPortControl'],
+    ['portData', 'mmc5aPortData'],
+    ['pinInputCl3', 'mmc5aPinInputCl3'],
+    ['pinInputSl3', 'mmc5aPinInputSl3'],
+    ['cl3Strobes', 'mmc5aCl3Strobes'],
+    ['sl3Strobes', 'mmc5aSl3Strobes'],
+    ['timerValue', 'mmc5aTimerValue'],
+  ]) {
+    assert.equal(mc.mmc5a[snapKey], mapper[coreKey], `mmc5a.${snapKey} matches the live core`);
+  }
+  assert.equal(mc.mmc5a.timerRunning, mapper.mmc5aTimerRunning);
+  assert.equal(mc.mmc5a.timerIrqFlag, mapper.mmc5aTimerIrqFlag);
+  if (mapper.mmc5aLastStrobe === null) assert.equal(mc.mmc5a.lastStrobe, null);
+  else {
+    assert.deepEqual(mc.mmc5a.lastStrobe, {
+      pin: mapper.mmc5aLastStrobe.pin,
+      kind: mapper.mmc5aLastStrobe.kind,
+      address: mapper.mmc5aLastStrobe.address,
+      cycle: mapper.mmc5aLastStrobe.cycle,
+      dot: mapper.mmc5aLastStrobe.dot,
+    });
+  }
+  // The snapshot copy never exposes the live core object.
+  if (mc.mmc5a.lastStrobe) {
+    mc.mmc5a.lastStrobe.pin = 'mutated';
+    assert.notEqual(mapper.mmc5aLastStrobe.pin, 'mutated');
+  }
+  // Explicit MMC5A pin inputs are copied as numbers.
+  mapper.mmc5aPinInputCl3 = 1;
+  mapper.mmc5aPinInputSl3 = 0;
+  assert.equal(mcCore.getGraphicsSnapshot().mmc5.mmc5a.pinInputCl3, 1);
+  assert.equal(mcCore.getGraphicsSnapshot().mmc5.mmc5a.pinInputSl3, 0);
+
+  const apuRom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-apu-4015.nes', import.meta.url)));
+  const apuCore = await bootDemo({ rom: apuRom });
+  apuCore.runFrame(0);
+  apuCore.runFrame(0);
+  const mixer = apuCore.getGraphicsSnapshot().apuMixer;
+  assert.ok(Array.isArray(mixer.frameStatusReads), 'frameStatusReads array copied');
+  assert.ok(mixer.frameStatusReads.every((read) => typeof read.cycle === 'number' && typeof read.setAtRead === 'boolean'));
+  assert.equal(typeof mixer.irqPollDelayed, 'boolean');
+  assert.equal(typeof mixer.irqLine, 'boolean');
+  assert.equal(typeof mixer.frameIrq, 'boolean');
+  assert.equal(typeof mixer.frameIrqInhibit, 'boolean');
+  assert.equal(typeof mixer.frameMode5, 'boolean');
+  assert.equal(typeof mixer.frameStep, 'number');
+  assert.equal(typeof mixer.dmcIrq, 'boolean');
+  assert.equal(apuCore.getDebugSnapshot().irqPollDelayed, apuCore.nes.cpu.irqPollDelayed);
+  // Known pending reads are cloned, not shared with the core.
+  apuCore.nes.apu.frameStatusReads = [{ cycle: 1234, setAtRead: true }];
+  const withRead = apuCore.getGraphicsSnapshot().apuMixer;
+  assert.deepEqual(withRead.frameStatusReads, [{ cycle: 1234, setAtRead: true }]);
+  withRead.frameStatusReads[0].cycle = 99;
+  assert.equal(apuCore.nes.apu.frameStatusReads[0].cycle, 1234);
 });
 
 // ------------------------------------------------------------------ round 12 zapper afterglow in NesAdapter

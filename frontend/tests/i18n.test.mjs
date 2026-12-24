@@ -133,7 +133,7 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 216 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 219 ROMs'), 'picker fallback count is current');
   assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
 });
 
@@ -214,20 +214,42 @@ test('round 26 UI: timing, MMC3 revision, undetermined mapper and new picker top
   assert.equal(STRINGS.de['mapperTable.subtitleOne'], undefined, 'singular subtitle removed (always 0 approximate)');
 });
 
-test('round 27/28 UI: MMC5 topic, mapper block label, facts, limits and state details exist in DE and EN', () => {
+test('round 27/28/30 UI: MMC5 topic, mapper block labels v1-v4, facts, limits and state details exist in DE and EN', () => {
   for (const key of [
     'romPicker.topicMmc5',
     'shelf.mapperBlock',
+    'shelf.mapperBlockOld',
+    'shelf.mapperUnsupported',
     'romInfo.mmc5Facts',
     'romInfo.mmc5Limits',
     'shelf.mapperMmc5Stats',
+    'shelf.mapperMmc5StatsV3',
     'shelf.mmc5Conflict',
     'shelf.mmc5PendingItem',
+    'shelf.mmc5StrobeItem',
     'shelf.mmc5None',
     'shelf.mmc5Na',
+    'shelf.mmc5Yes',
+    'shelf.mmc5No',
+    'shelf.mmc5Running',
+    'shelf.mmc5Stopped',
+    'save.rejected.mapperVersionBoth',
+    'save.rejected.mapperVersionOnly',
   ]) {
     assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
   }
+  assert.equal(t('de', 'shelf.mapperBlockOld', { name: 'MMC5', version: 2 }), 'Mapper MMC5 v2 (alt)');
+  assert.equal(t('en', 'shelf.mapperBlockOld', { name: 'MMC5', version: 2 }), 'Mapper MMC5 v2 (old)');
+  assert.match(t('de', 'shelf.mapperUnsupported', { name: 'MMC5', version: 4, latest: 3 }), /abgelehnt: MMC5 v4 wird nicht unterstützt/);
+  assert.match(t('en', 'shelf.mapperUnsupported', { name: 'MMC5', version: 4, latest: 3 }), /rejected: MMC5 v4 is not supported/);
+  const v3Stats = t('de', 'shelf.mapperMmc5StatsV3', {
+    version: 3, cpu: 5, ppu: 3, pending: '0', conflict: 'keiner', dots: 5678,
+    portControl: '$C0', portData: '$00', pinCl3: 1, pinSl3: 0, cl3: 2, sl3: 1,
+    lastStrobe: 'CL3 read @ $5800, Zyklus 9, Dot 29', timerValue: '$1234', timer: 'läuft', timerIrq: 'nein',
+  });
+  assert.match(v3Stats, /MMC5 v3: .*MMC5A \$5207=\$C0 \$5208=\$00.*Pins CL3\/SL3 1\/0.*Strobes CL3\/SL3 2\/1.*Timer \$1234 läuft.*Timer-IRQ nein/);
+  assert.match(t('en', 'shelf.mapperMmc5StatsV3', { version: 3, cpu: 5, ppu: 3, pending: '0', conflict: 'none', dots: 5678, portControl: '$C0', portData: '$00', pinCl3: 1, pinSl3: 0, cl3: 2, sl3: 1, lastStrobe: 'none', timerValue: '$1234', timer: 'stopped', timerIrq: 'no' }), /MMC5 v3: .*timer IRQ no/);
+  assert.match(t('de', 'save.rejected.mapperVersionBoth', { found: '4', expected: '1, 2 or 3' }), /Mapper-Block-Version: gefunden 4, erwartet 1, 2 or 3/);
   assert.equal(t('de', 'romPicker.topicMmc5'), 'MMC5');
   assert.equal(t('en', 'romPicker.topicMmc5'), 'MMC5');
   assert.equal(t('de', 'shelf.mapperBlock', { name: 'MMC5', version: 1 }), 'Mapper MMC5 v1');
@@ -239,11 +261,11 @@ test('round 27/28 UI: MMC5 topic, mapper block label, facts, limits and state de
   assert.match(t('de', 'romInfo.mmc5Facts'), /Audio-Polarität.*Pulse invertiert.*PCM 2× linear/);
   assert.match(t('de', 'romInfo.mmc5Facts'), /Split x = 8·T − \(SCX & 7\)/);
   assert.match(t('de', 'romInfo.mmc5Facts'), /ExRAM-Regel.*Modus 0\/1 CPU gewinnt, Modus 2\/3 PPU gewinnt/);
-  assert.match(t('de', 'romInfo.mmc5Limits'), /analoges Audio-Netz.*ExRAM-Gleichtakt nur Modell.*MMC5A-Pins ohne Strobe.*PRG-RAM als 64-KiB-Superset/);
+  assert.match(t('de', 'romInfo.mmc5Limits'), /analoges Audio-Netz.*ExRAM-Sub-Dot\/Same-Dot nur Modell.*externe MMC5A-Board-Verdrahtung.*PRG-RAM als 64-KiB-Superset/);
   assert.match(t('en', 'romInfo.mmc5Facts'), /audio polarity \(pulses inverted, PCM 2× linear\)/);
   assert.match(t('en', 'romInfo.mmc5Facts'), /split x = 8·T − \(SCX & 7\)/);
   assert.match(t('en', 'romInfo.mmc5Facts'), /ExRAM rule \(mode 0\/1 CPU wins, mode 2\/3 PPU wins\)/);
-  assert.match(t('en', 'romInfo.mmc5Limits'), /analog audio network.*ExRAM same-dot only model.*MMC5A pins without strobe.*PRG RAM as 64 KiB superset/);
+  assert.match(t('en', 'romInfo.mmc5Limits'), /analog audio network.*ExRAM sub-dot\/same-dot model only.*external MMC5A board wiring.*PRG RAM as 64 KiB superset/);
   assert.doesNotMatch(t('de', 'romInfo.mmc5Facts'), /⚠/);
   assert.doesNotMatch(t('de', 'romInfo.mmc5Limits'), /⚠/);
   assert.doesNotMatch(t('en', 'romInfo.mmc5Limits'), /⚠/);

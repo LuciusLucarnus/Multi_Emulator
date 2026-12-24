@@ -17,6 +17,7 @@ import {
   APU_MIXER_CHANNELS,
   apuLevelPercent,
   apuMixerSummary,
+  apuIrqRows,
   mmc5ExramPage,
   mmc5SummaryRows,
   nesSystemRows,
@@ -570,6 +571,57 @@ test('APU mixer helpers convert levels to bars and summarise history rows', () =
   assert.equal(mix.currentPct, 60);
 });
 
+test('apuIrqRows shows frameStatusReads, irqPollDelayed and frame IRQ state', () => {
+  const absent = Object.fromEntries(apuIrqRows(null).map((row) => [row[0], row]));
+  assert.equal(absent['Frame status reads'][1], 'not available');
+  assert.match(absent['Frame status reads'][2], /frameStatusReads/);
+  assert.equal(absent['IRQ poll delay'][1], 'not available');
+  assert.match(absent['IRQ poll delay'][2], /irqPollDelayed/);
+  assert.equal(absent['Frame IRQ'][1], 'not available');
+
+  const live = Object.fromEntries(apuIrqRows({
+    frameStatusReads: [
+      { cycle: 29835, setAtRead: false },
+      { cycle: 29836, setAtRead: true },
+    ],
+    irqPollDelayed: true,
+    irqLine: false,
+    frameIrq: true,
+    frameIrqInhibit: false,
+    frameMode5: false,
+    frameStep: 3,
+    dmcIrq: false,
+  }).map((row) => [row[0], row]));
+  assert.equal(live['Frame status reads'][1], '2 pending · cycle 29835 · set at read no · cycle 29836 · set at read yes');
+  assert.match(live['Frame status reads'][2], /takes effect at its cycle/);
+  assert.equal(live['IRQ poll delay'][1], 'delayed · next instruction runs before the IRQ');
+  assert.match(live['IRQ poll delay'][2], /irqPollDelayed/);
+  assert.match(live['IRQ poll delay'][2], /CPU IRQ line no · APU IRQ output asserted/);
+  assert.equal(live['Frame IRQ'][1], 'flag yes · inhibit no · 4-step · step 3');
+  assert.match(live['Frame IRQ'][2], /DMC IRQ no/);
+
+  const quiet = Object.fromEntries(apuIrqRows({
+    frameStatusReads: [],
+    irqPollDelayed: false,
+    irqLine: true,
+    frameIrq: false,
+    frameIrqInhibit: true,
+    frameMode5: true,
+    dmcIrq: true,
+  }).map((row) => [row[0], row]));
+  assert.equal(quiet['Frame status reads'][1], 'none');
+  assert.equal(quiet['IRQ poll delay'][1], 'normal · IRQ polled after the instruction');
+  assert.match(quiet['IRQ poll delay'][2], /APU IRQ output asserted/);
+  assert.equal(quiet['Frame IRQ'][1], 'flag no · inhibit yes · 5-step · step not available');
+
+  // Four pending reads keep the list short instead of growing the row.
+  const many = Object.fromEntries(apuIrqRows({
+    frameStatusReads: [1, 2, 3, 4].map((cycle) => ({ cycle, setAtRead: false })),
+  }).map((row) => [row[0], row]));
+  assert.match(many['Frame status reads'][1], /^4 pending · .* · \+1 more$/);
+  assert.equal(many['IRQ poll delay'][1], 'not available');
+});
+
 test('nesSystemRows formats mapper name/number, cartridge sizes, mirroring and scroll', () => {
   const absent = nesSystemRows(null);
   assert.equal(absent[0][0], 'System');
@@ -729,10 +781,13 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
   assert.match(rows['ExRAM pending writes'][2], /max 32/);
   assert.equal(rows['Last ExRAM conflict'][1], 'dot 260 · addr $3C0 · mode 2 · winner ppu');
   assert.match(rows['Last ExRAM conflict'][2], /exramLastConflict/);
-  assert.equal(rows['MMC5A pins'][1], 'estimate · not active (MMC5)');
-  assert.match(rows['MMC5A pins'][2], /static 0/);
-  assert.match(rows['MMC5A pins'][2], /memoryless/);
-  assert.match(rows['MMC5A pins'][2], /not errors/);
+  assert.equal(rows['MMC5A pins'][1], 'CL3 in not available · SL3 in not available · $5207=$C0 · $5208=$00');
+  assert.match(rows['MMC5A pins'][2], /External MMC5A board wiring is not modelled/);
+  assert.match(rows['MMC5A pins'][2], /plain MMC5 ignores the MMC5A registers/);
+  assert.equal(rows['MMC5A strobes'][1], 'not available');
+  assert.match(rows['MMC5A strobes'][2], /mmc5aCl3Strobes, mmc5aSl3Strobes, mmc5aLastStrobe/);
+  assert.equal(rows['MMC5A 16-bit timer'][1], '$0000 · stopped · IRQ no');
+  assert.match(rows['MMC5A 16-bit timer'][2], /mmc5aTimerValue, mmc5aTimerRunning, mmc5aTimerIrqFlag/);
   assert.equal(rows['Audio polarity'][1], 'documented · inverted pulses, PCM 2× linear');
   assert.match(rows['Audio polarity'][2], /Documented and modelled/);
   assert.match(rows['Audio polarity'][2], /MMC5 pulses are inverted/);
@@ -740,15 +795,21 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
   assert.match(rows['Audio polarity'][2], /analog pin-2 filter\/DAC network is not modelled/);
   assert.match(rows['Audio polarity'][2], /not an error/);
 
-  // MMC5A shows its pin/timer values and still labels the pin inputs as an estimate.
+  // MMC5A shows live pins, strobe counters, last strobe and timer values.
   const mmc5aRows = Object.fromEntries(mmc5SummaryRows({
     ...mmc5,
     variant: 'MMC5A',
     isMmc5a: true,
-    mmc5a: { portControl: 0xc0, portData: 0, timerValue: 0x1234, timerRunning: true, timerIrqFlag: false },
+    mmc5a: {
+      portControl: 0xc0, portData: 0, pinInputCl3: 1, pinInputSl3: 0,
+      cl3Strobes: 2, sl3Strobes: 1,
+      lastStrobe: { pin: 'CL3', kind: 'read', address: 0x5800, cycle: 12, dot: 38 },
+      timerValue: 0x1234, timerRunning: true, timerIrqFlag: false,
+    },
   }).map((row) => [row[0], row]));
-  assert.equal(mmc5aRows['MMC5A pins'][1], 'estimate · pin inputs 0');
-  assert.match(mmc5aRows['MMC5A pins'][2], /\$5207=\$C0 · \$5208=\$00 · timer \$1234 running · timer IRQ no/);
+  assert.equal(mmc5aRows['MMC5A pins'][1], 'CL3 in 1 · SL3 in 0 · $5207=$C0 · $5208=$00');
+  assert.equal(mmc5aRows['MMC5A strobes'][1], 'CL3 2 · SL3 1 · last CL3 read · $5800 · cycle 12 · dot 38');
+  assert.equal(mmc5aRows['MMC5A 16-bit timer'][1], '$1234 · running · IRQ no');
   assert.match(mmc5aRows.Mapper[1], /^MMC5A/);
 
   // Missing core values are shown as "not available" instead of invented zeros.
@@ -759,12 +820,12 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
     'CHR regs $5120-$5127', 'CHR regs 2 $5128-$512B', 'Nametable $5105',
     'Fill tile/palette', 'Split', 'IRQ $5203/$5204', 'Multiplier', 'PCM',
     'ExRAM arbitration', 'ExRAM pending writes', 'Last ExRAM conflict',
+    'MMC5A pins', 'MMC5A strobes', 'MMC5A 16-bit timer',
   ]) {
     assert.equal(sparseRows[name][1], 'not available', `${name} is not invented`);
   }
   assert.match(sparseRows['PRG slots'][2], /bank not available · writable not available/);
   assert.match(sparseRows['IRQ $5203/$5204'][2], /\$5204=\$not available/);
-  assert.equal(sparseRows['MMC5A pins'][1], 'estimate');
   assert.equal(sparseRows['Audio polarity'][1], 'documented · inverted pulses, PCM 2× linear');
 
   // Valid empty values are shown as "none" / "none yet", not as missing fields.
@@ -772,9 +833,12 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
     ...mmc5,
     exramPendingWrites: [],
     exramLastConflict: null,
+    mmc5a: { cl3Strobes: 0, sl3Strobes: 0, lastStrobe: null },
   }).map((row) => [row[0], row]));
   assert.equal(clearRows['ExRAM pending writes'][1], 'none');
   assert.equal(clearRows['Last ExRAM conflict'][1], 'none yet');
+  assert.equal(clearRows['MMC5A strobes'][1], 'CL3 0 · SL3 0 · last none yet');
+  assert.equal(clearRows['MMC5A 16-bit timer'][1], 'not available');
   assert.equal(clearRows['ExRAM arbitration'][1], 'CPU 12 wins · PPU 5 wins · same-dot rule: mode 0/1 CPU, mode 2/3 PPU');
 
   // Partial arbitration data shows "not available" only for the missing values.

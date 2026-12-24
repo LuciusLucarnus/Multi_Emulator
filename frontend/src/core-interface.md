@@ -518,28 +518,56 @@ the old base64 string; no other core behaviour changed.
   timerIrqFlag }` from the Mapper5 fields; every field is copied only when
   the core provides it (typed arrays included, `lastChrSet` as boolean), so
   older/partial mapper objects omit fields and the debugger shows `not
-  available` instead of invented zeros. Round 28 adds the Round-34 ExRAM
+  available` instead of invented zeros. Round 30 extends `mmc5a` with
+  `pinInputCl3`, `pinInputSl3`, `cl3Strobes`, `sl3Strobes` and `lastStrobe`
+  (`{ pin, kind, address, cycle, dot }` or `null`, copied field by field
+  from the live core); missing MMC5A/timer fields are omitted, so the
+  debugger still uses `not available` or `none yet` for a recorded empty
+  strobe. Round 28 adds the Round-34 ExRAM
   same-dot arbitration fields `exramArbitration { cpuWins, ppuWins }`,
   `exramPendingWrites[] { dot, address, value, previous, mode }` and
   `exramLastConflict { dot, address, mode, winner } | null`; they are copied
   only when present (a real `null` conflict stays `null`, a missing field is
   omitted), so the debugger shows `none yet` only for a recorded empty
-  conflict and `not available` for missing values. `saveStateMapperBlocks()`
+  conflict and `not available` for missing values.   `saveStateMapperBlocks()`
   reads the same fields plus `ppuTotalDots` from the NES2
   `payload.ppu.totalDots` for MMC5 version 2 blocks; MMC5 v1 blocks keep the
-  plain `{ name, version }` shape. `apuMixer`
+  plain `{ name, version }` shape. Round 30 reads MMC5 version 3 blocks with
+  those v2 fields plus `mmc5a { portControl, portData, pinInputCl3,
+  pinInputSl3, cl3Strobes, sl3Strobes, lastStrobe, timerValue, timerRunning,
+  timerIrqFlag }` (every missing field stays `null` and a missing `lastStrobe`
+  key stays absent; a stored `null` stays `null`). Version 2 blocks that
+  already carry MMC5A fields get the same group, old v2 blocks without them
+  keep the previous shape, and version 1 blocks keep the plain shape. MMC5
+  blocks newer than v3 return `{ name: 'MMC5', version, unsupported: true,
+  latestVersion: 3 }` from `saveStateMapperBlocks()`; `mapperBlockLegacy()`
+  flags v1/v2 and `mapperBlockUnsupported()` flags v4+. The shelf labels old
+  blocks `Mapper MMC5 v2 (alt)` / `v1 (alt)` (EN `old`) and rejects v4+ with
+  `abgelehnt: MMC5 v4 wird nicht unterstützt (unterstützt v1–v3)` (no load
+  button); `describeSaveStateError()` also explains the core's `unsupported
+  mapper state version N (expected ...)` message. `apuMixer`
   (`{ window: 60, frames, channels: ['pulse1','pulse2','triangle','noise',
   'dmc','pcm','mix'], history[{ frame, ...levels }], peaks, current, last,
-  sampleRate }`, levels normalised to 0..1, mix up to 1.25). The mixer
+  sampleRate }`, levels normalised to 0..1, mix up to 1.25). Round 30 adds
+  optional APU/CPU IRQ fields, copied only when the core provides them:
+  `frameStatusReads[] { cycle, setAtRead }`, `frameIrq`, `frameIrqInhibit`,
+  `frameMode5`, `frameStep`, `dmcIrq`, `irqPollDelayed` and `irqLine` (and
+  `getDebugSnapshot().irqPollDelayed`). The mixer
   history is sampled once per frame (peak every 8 instructions) and reset by
   `loadROM`, `reset` and `loadState`. The debugger's "PPU Graphics" section
   shows Nametable (256×240 tilemap of the actual PPU output with scroll,
   mirroring, optional sprite overlay and tile click info; Hex view with the
   `$2000-$27FF`/`$2800-$2FFF` bank switch), Patterns (two 128×128 previews),
-  OAM (64 sprites with flags), Palette (BG/SPR swatches), **MMC5** (ExRAM
+  OAM (64 sprites with flags), Palette (BG/SPR swatches),   **MMC5** (ExRAM
   hex in 256-byte pages with Prev/Next plus rows for mapper/PRG/CHR/split/
-  IRQ/PCM/multiplier/nametables) and **APU Mixer** (per-frame bars for the
-  last 60 frames, current level and peak %); Mock-8 hides the section.
+  IRQ/PCM/multiplier/nametables), live `MMC5A pins` (CL3/SL3 inputs,
+  `$5207`/`$5208`), `MMC5A strobes` (CL3/SL3 counters, last strobe with
+  pin/kind/address/cycle/dot) and `MMC5A 16-bit timer` (`$XXXX · running/
+  stopped · IRQ yes/no`), and **APU Mixer** (per-frame bars for the last 60
+  frames, current level and peak % plus `Frame status reads`, `IRQ poll
+  delay` and `Frame IRQ` rows); rows show `not available` when the core omits
+  a field and `none`/`none yet` for recorded empty values; Mock-8 hides the
+  section.
 - **Save states**: `Nes.serializeState()` / `deserializeState()` with
   `system: 'nes'` validation; invalid or incomplete states throw readable
   errors. The state includes the framebuffer compactly as

@@ -453,6 +453,53 @@ export function apuMixerSummary(mixer) {
   return { frames: history.length, window: Number(mixer.window) || 60, rows };
 }
 
+/** Rows for the APU frame-IRQ reads and CPU IRQ-poll delay status (Round 36). */
+export function apuIrqRows(mixer) {
+  const NA = 'not available';
+  if (!mixer || typeof mixer !== 'object') {
+    return [
+      ['Frame status reads', NA, `Pending $4015 frame-IRQ status reads (frameStatusReads): the core snapshot does not provide this field.`],
+      ['IRQ poll delay', NA, `CPU IRQ-poll delay (irqPollDelayed): the core snapshot does not provide this field.`],
+      ['Frame IRQ', NA, 'APU frame sequencer flag, inhibit and mode (frameIrq, frameIrqInhibit, frameMode5).'],
+    ];
+  }
+  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  const bool = (value) => (typeof value === 'boolean' ? value : null);
+  const yesNo = (value) => (value === null ? NA : value ? 'yes' : 'no');
+  const hasReads = Array.isArray(mixer.frameStatusReads);
+  let readsValue = NA;
+  if (hasReads) {
+    const reads = mixer.frameStatusReads
+      .filter((read) => read && typeof read === 'object' && Number.isFinite(read.cycle))
+      .map((read) => ({ cycle: Math.floor(read.cycle), setAtRead: !!read.setAtRead }));
+    if (reads.length === 0) readsValue = 'none';
+    else {
+      const items = reads.slice(0, 3).map((read) => `cycle ${read.cycle} · set at read ${read.setAtRead ? 'yes' : 'no'}`);
+      readsValue = `${reads.length} pending · ${items.join(' · ')}${reads.length > 3 ? ` · +${reads.length - 3} more` : ''}`;
+    }
+  }
+  const pollDelayed = bool(mixer.irqPollDelayed);
+  const pollValue = pollDelayed === null
+    ? NA
+    : pollDelayed
+      ? 'delayed · next instruction runs before the IRQ'
+      : 'normal · IRQ polled after the instruction';
+  const irqLine = bool(mixer.irqLine);
+  const frameIrq = bool(mixer.frameIrq);
+  const frameInhibit = bool(mixer.frameIrqInhibit);
+  const frameMode5 = bool(mixer.frameMode5);
+  const frameStep = num(mixer.frameStep);
+  const dmcIrq = bool(mixer.dmcIrq);
+  const frameValue = frameIrq === null && frameInhibit === null && frameMode5 === null && frameStep === null
+    ? NA
+    : `flag ${yesNo(frameIrq)} · inhibit ${yesNo(frameInhibit)} · ${frameMode5 === null ? `mode ${NA}` : frameMode5 ? '5-step' : '4-step'} · step ${frameStep ?? NA}`;
+  return [
+    ['Frame status reads', readsValue, `Pending $4015 frame-IRQ status reads (frameStatusReads): each read takes effect at its cycle and clears the frame IRQ only when setAtRead is false.`],
+    ['IRQ poll delay', pollValue, `CPU IRQ-poll delay (irqPollDelayed): CLI, SEI and PLP delay the next IRQ poll by one instruction · CPU IRQ line ${yesNo(irqLine)} · APU IRQ output ${frameIrq === null && dmcIrq === null ? NA : (frameIrq && frameInhibit !== true) || dmcIrq ? 'asserted' : 'clear'}`],
+    ['Frame IRQ', frameValue, `APU frame sequencer from the live core: frameIrq flag, frameIrqInhibit, 4-step/5-step mode and step index · DMC IRQ ${yesNo(dmcIrq)}`],
+  ];
+}
+
 function hex2(value) {
   return (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
 }
@@ -640,10 +687,40 @@ export function mmc5SummaryRows(mmc5) {
   }
   const isMmc5a = bool(mmc5.isMmc5a);
   const mmc5a = mmc5.mmc5a && typeof mmc5.mmc5a === 'object' ? mmc5.mmc5a : {};
-  const pinsValue = isMmc5a === true ? 'estimate · pin inputs 0' : isMmc5a === false ? `estimate · not active (${variant})` : 'estimate';
-  const pinValues = isMmc5a === true
-    ? ` · $5207=$${hex(num(mmc5a.portControl))} · $5208=$${hex(num(mmc5a.portData))} · timer ${num(mmc5a.timerValue) !== null ? `$${hex(mmc5a.timerValue, 4)}` : NA} ${num(mmc5a.timerValue) === null ? `(${NA})` : bool(mmc5a.timerRunning) === null ? `(${NA})` : mmc5a.timerRunning ? 'running' : 'stopped'} · timer IRQ ${yesNo(bool(mmc5a.timerIrqFlag))}`
-    : '';
+  const portControl = num(mmc5a.portControl);
+  const portData = num(mmc5a.portData);
+  const pinCl3 = num(mmc5a.pinInputCl3);
+  const pinSl3 = num(mmc5a.pinInputSl3);
+  const cl3Strobes = num(mmc5a.cl3Strobes);
+  const sl3Strobes = num(mmc5a.sl3Strobes);
+  const timerValueRaw = num(mmc5a.timerValue);
+  const timerRunning = bool(mmc5a.timerRunning);
+  const timerIrqFlag = bool(mmc5a.timerIrqFlag);
+  const hexOrNa = (value, width = 2) => (value === null ? NA : `$${hex(value, width)}`);
+  const pinsValue = portControl === null && portData === null && pinCl3 === null && pinSl3 === null
+    ? NA
+    : `CL3 in ${pinCl3 ?? NA} · SL3 in ${pinSl3 ?? NA} · $5207=${hexOrNa(portControl)} · $5208=${hexOrNa(portData)}`;
+  const hasLastStrobe = Object.prototype.hasOwnProperty.call(mmc5a, 'lastStrobe');
+  let lastStrobeValue = NA;
+  if (hasLastStrobe) {
+    const raw = mmc5a.lastStrobe;
+    if (raw === null) lastStrobeValue = 'none yet';
+    else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const pin = typeof raw.pin === 'string' && raw.pin ? raw.pin : NA;
+      const kind = typeof raw.kind === 'string' && raw.kind ? raw.kind : NA;
+      const address = num(raw.address);
+      const cycle = num(raw.cycle);
+      const dot = num(raw.dot);
+      lastStrobeValue = `${pin} ${kind} · ${hexOrNa(address, 4)} · cycle ${cycle ?? NA} · dot ${dot ?? NA}`;
+    }
+  }
+  const strobesValue = cl3Strobes === null && sl3Strobes === null && !hasLastStrobe
+    ? NA
+    : `CL3 ${cl3Strobes ?? NA} · SL3 ${sl3Strobes ?? NA} · last ${lastStrobeValue}`;
+  const timerValue = timerValueRaw === null && timerRunning === null && timerIrqFlag === null
+    ? NA
+    : `${hexOrNa(timerValueRaw, 4)} · ${timerRunning === null ? `state ${NA}` : timerRunning ? 'running' : 'stopped'} · IRQ ${yesNo(timerIrqFlag)}`;
+  const mmc5aNote = isMmc5a === false ? ' · plain MMC5 ignores the MMC5A registers' : '';
   return [
     ['Mapper', `${variant}${bankText}`, `MMC5 mapper state from the live core · ExRAM ${exramSize !== null ? `${exramSize} bytes` : NA}. Rows show "${NA}" when the core does not provide a value; no defaults are filled in.`],
     ['PRG mode', modeText(prgMode, prgModes), `$5100 bits 0-1: 0 = 32 KiB, 1 = 2×16 KiB, 2 = 16+8+8 KiB, 3 = 4×8 KiB · bank registers $5114-$5117`],
@@ -662,7 +739,9 @@ export function mmc5SummaryRows(mmc5) {
     ['ExRAM arbitration', arbValue, 'Same-dot CPU/PPU arbitration model (round 34): a CPU ExRAM write is stamped at dot 3*W+2 and compared with Ppu.totalDots; on a same-dot conflict mode 0/1 lets the CPU win and mode 2/3 lets the PPU win. Counters: cpuWins/ppuWins; rows show "not available" when the core does not provide the fields.'],
     ['ExRAM pending writes', pendingValue, 'Pending CPU ExRAM writes (exramPendingWrites, max 32): dot, ExRAM address, value, previous value and mode. Non-colliding writes are dropped when the PPU dot passes their timestamp.'],
     ['Last ExRAM conflict', lastConflictValue, 'Last same-dot conflict (exramLastConflict): PPU dot, ExRAM address, mode and winner (cpu/ppu); "none yet" until the first conflict.'],
-    ['MMC5A pins', pinsValue, `CL3/SL3 pin inputs ($5207-$520A) are static 0 and $5800-$5BFF is memoryless (open bus, writes only strobe without state) — documented estimates/limits, not errors${pinValues}`],
+    ['MMC5A pins', pinsValue, `Live $5207 port control (CL3/SL3 direction and function bits) and $5208 pin data; pin inputs come from setMmc5aPinInputs, default 0 when unconnected. External MMC5A board wiring is not modelled${mmc5aNote}. Rows show "${NA}" when the core does not provide a value.`],
+    ['MMC5A strobes', strobesValue, 'Live function-mode strobe counters: a $5800-$5BFF read pulses CL3, a write pulses SL3 while $5207 bit 0/1 enables the function; last strobe keeps pin, kind, address, cycle and dot (mmc5aCl3Strobes, mmc5aSl3Strobes, mmc5aLastStrobe).'],
+    ['MMC5A 16-bit timer', timerValue, 'Live $5209/$520A 16-bit down-counter clocked once per CPU cycle, independent of the $5204 scanline IRQ; reads running/stopped and the timer IRQ flag (mmc5aTimerValue, mmc5aTimerRunning, mmc5aTimerIrqFlag).'],
     ['Audio polarity', 'documented · inverted pulses, PCM 2× linear', 'Documented and modelled (round 34): both MMC5 pulses are inverted on the APU pulse curve; PCM is negative linear with the 2× high-bit path (MIXER_PCM_UNITS 254). The analog pin-2 filter/DAC network is not modelled (documented limit, not an error).'],
   ];
 }

@@ -1028,6 +1028,7 @@ export class NesAdapter {
         name: sys.mapper.name,
         irqRevision: typeof sys.mapper.irqRevision === 'string' ? sys.mapper.irqRevision : null,
       },
+      ...(typeof cpu.irqPollDelayed === 'boolean' ? { irqPollDelayed: cpu.irqPollDelayed } : {}),
       region: sys.region,
       ppu: {
         scanline: ppu.scanline,
@@ -1246,6 +1247,24 @@ export class NesAdapter {
     const mmc5a = {};
     put(mmc5a, 'portControl', num(mapper.mmc5aPortControl));
     put(mmc5a, 'portData', num(mapper.mmc5aPortData));
+    // Round 36: MMC5A pin inputs, strobe counters, last strobe and timer.
+    put(mmc5a, 'pinInputCl3', num(mapper.mmc5aPinInputCl3));
+    put(mmc5a, 'pinInputSl3', num(mapper.mmc5aPinInputSl3));
+    put(mmc5a, 'cl3Strobes', num(mapper.mmc5aCl3Strobes));
+    put(mmc5a, 'sl3Strobes', num(mapper.mmc5aSl3Strobes));
+    if (Object.prototype.hasOwnProperty.call(mapper, 'mmc5aLastStrobe')) {
+      const raw = mapper.mmc5aLastStrobe;
+      if (raw === null) mmc5a.lastStrobe = null;
+      else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const strobe = {};
+        if (typeof raw.pin === 'string' && raw.pin) strobe.pin = raw.pin;
+        if (typeof raw.kind === 'string' && raw.kind) strobe.kind = raw.kind;
+        put(strobe, 'address', num(raw.address));
+        put(strobe, 'cycle', num(raw.cycle));
+        put(strobe, 'dot', num(raw.dot));
+        mmc5a.lastStrobe = strobe;
+      }
+    }
     put(mmc5a, 'timerValue', num(mapper.mmc5aTimerValue));
     put(mmc5a, 'timerRunning', bool(mapper.mmc5aTimerRunning));
     put(mmc5a, 'timerIrqFlag', bool(mapper.mmc5aTimerIrqFlag));
@@ -1262,7 +1281,7 @@ export class NesAdapter {
         if ((entry[channel] || 0) > peaks[channel]) peaks[channel] = entry[channel];
       }
     }
-    return {
+    const out = {
       window: APU_HISTORY_FRAMES,
       frames: history.length,
       channels: [...APU_CHANNELS],
@@ -1272,5 +1291,27 @@ export class NesAdapter {
       last: history.length ? { ...history[history.length - 1] } : null,
       sampleRate: this.nes && this.nes.apu ? this.nes.apu.sampleRate : this.sampleRate,
     };
+    // Round 36: live $4015 frame-IRQ read scheduling and CPU IRQ-poll delay.
+    // Copy only fields the running core actually provides so old/mock cores
+    // stay "not available" in the debugger instead of showing invented zeros.
+    const apu = this.nes && this.nes.apu;
+    if (apu && typeof apu === 'object') {
+      if (Array.isArray(apu.frameStatusReads)) {
+        out.frameStatusReads = apu.frameStatusReads
+          .filter((read) => read && Number.isFinite(read.cycle))
+          .map((read) => ({ cycle: Math.floor(read.cycle), setAtRead: !!read.setAtRead }));
+      }
+      if (typeof apu.frameIrq === 'boolean') out.frameIrq = apu.frameIrq;
+      if (typeof apu.frameIrqInhibit === 'boolean') out.frameIrqInhibit = apu.frameIrqInhibit;
+      if (typeof apu.frameMode5 === 'boolean') out.frameMode5 = apu.frameMode5;
+      if (Number.isFinite(apu.frameStep)) out.frameStep = apu.frameStep;
+      if (apu.dmc && typeof apu.dmc.irqFlag === 'boolean') out.dmcIrq = apu.dmc.irqFlag;
+    }
+    const cpu = this.nes && this.nes.cpu;
+    if (cpu && typeof cpu === 'object') {
+      if (typeof cpu.irqPollDelayed === 'boolean') out.irqPollDelayed = cpu.irqPollDelayed;
+      if (typeof cpu.irqLine === 'boolean') out.irqLine = cpu.irqLine;
+    }
+    return out;
   }
 }

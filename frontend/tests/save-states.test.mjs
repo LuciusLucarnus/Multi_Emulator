@@ -12,6 +12,9 @@ import {
   saveStateMapperBlocks,
   saveStateSms35Block,
   isLegacyNesState,
+  MMC5_STATE_BLOCK_VERSION,
+  mapperBlockLegacy,
+  mapperBlockUnsupported,
 } from '../src/save-states.js';
 import { createMemoryStorage } from '../src/storage.js';
 
@@ -209,6 +212,117 @@ test('round 28: MMC5 v2 blocks expose ExRAM arbitration, pending writes, last co
     exramLastConflict: { dot: 12, address: null, mode: null, winner: 'cpu' },
     ppuTotalDots: null,
   });
+});
+
+test('round 30: MMC5 v3 blocks expose live MMC5A/timer fields; v1/v2 are old, v4 is rejected', () => {
+  assert.equal(MMC5_STATE_BLOCK_VERSION, 3);
+  const nes2 = (mapper, ppu = { totalDots: 5678 }) => ({
+    version: 2,
+    block: { tag: 'NES2', version: 1, length: 1, payload: { cpu: {}, apu: {}, ppu, mapper } },
+  });
+  const v3State = {
+    name: 'MMC5',
+    version: 3,
+    state: {
+      exramArbitration: { cpuWins: 5, ppuWins: 3 },
+      exramPendingWrites: [],
+      exramLastConflict: null,
+      mmc5aPortControl: 0xc0,
+      mmc5aPortData: 0x00,
+      mmc5aPinInputCl3: 1,
+      mmc5aPinInputSl3: 0,
+      mmc5aCl3Strobes: 2,
+      mmc5aSl3Strobes: 1,
+      mmc5aLastStrobe: { pin: 'CL3', kind: 'read', address: 0x5800, cycle: 12, dot: 38 },
+      mmc5aTimerValue: 0x1234,
+      mmc5aTimerRunning: true,
+      mmc5aTimerIrqFlag: false,
+    },
+  };
+  const v3 = nes2(v3State);
+  const blocks = saveStateMapperBlocks('nes', v3);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].name, 'MMC5');
+  assert.equal(blocks[0].version, 3);
+  assert.equal(blocks[0].unsupported, undefined, 'v3 is supported');
+  assert.equal(mapperBlockLegacy(blocks[0]), false);
+  assert.equal(mapperBlockUnsupported(blocks[0]), false);
+  assert.deepEqual(blocks[0].mmc5, {
+    exramArbitration: { cpuWins: 5, ppuWins: 3 },
+    exramPendingWrites: [],
+    exramLastConflict: null,
+    ppuTotalDots: 5678,
+    mmc5a: {
+      portControl: 0xc0,
+      portData: 0,
+      pinInputCl3: 1,
+      pinInputSl3: 0,
+      cl3Strobes: 2,
+      sl3Strobes: 1,
+      lastStrobe: { pin: 'CL3', kind: 'read', address: 0x5800, cycle: 12, dot: 38 },
+      timerValue: 0x1234,
+      timerRunning: true,
+      timerIrqFlag: false,
+    },
+  });
+  // Mutating the parsed copy never touches the stored state.
+  blocks[0].mmc5.mmc5a.lastStrobe.pin = 'SL3';
+  assert.equal(v3.block.payload.mapper.state.mmc5aLastStrobe.pin, 'CL3');
+
+  // A v3 block with missing fields keeps every missing value null instead of
+  // inventing pins, strobes or timer values; an explicit null strobe is "none".
+  const sparse = saveStateMapperBlocks('nes', nes2({ name: 'MMC5', version: 3, state: { mmc5aLastStrobe: null } }))[0];
+  assert.deepEqual(sparse.mmc5.mmc5a, {
+    portControl: null, portData: null,
+    pinInputCl3: null, pinInputSl3: null,
+    cl3Strobes: null, sl3Strobes: null,
+    lastStrobe: null,
+    timerValue: null, timerRunning: null, timerIrqFlag: null,
+  });
+  assert.equal('lastStrobe' in saveStateMapperBlocks('nes', nes2({ name: 'MMC5', version: 3, state: {} }))[0].mmc5.mmc5a, false, 'missing last strobe stays missing');
+  const partial = saveStateMapperBlocks('nes', nes2({
+    name: 'MMC5', version: 3,
+    state: { mmc5aPinInputSl3: 1, mmc5aCl3Strobes: 7, mmc5aTimerValue: 0xffff, mmc5aTimerRunning: true },
+  }, {}))[0];
+  assert.deepEqual(partial.mmc5.mmc5a, {
+    portControl: null, portData: null,
+    pinInputCl3: null, pinInputSl3: 1,
+    cl3Strobes: 7, sl3Strobes: null,
+    timerValue: 0xffff, timerRunning: true, timerIrqFlag: null,
+  });
+
+  // Old v2 and v1 blocks keep loading/reading and are flagged as older.
+  const v2State = {
+    name: 'MMC5', version: 2,
+    state: {
+      exramArbitration: { cpuWins: 1, ppuWins: 1 },
+      exramPendingWrites: [],
+      exramLastConflict: null,
+      mmc5aPortControl: 0xc0, mmc5aPortData: 0, mmc5aTimerValue: 0, mmc5aTimerRunning: false, mmc5aTimerIrqFlag: false,
+    },
+  };
+  const v2 = saveStateMapperBlocks('nes', nes2(v2State))[0];
+  assert.equal(v2.version, 2);
+  assert.equal(mapperBlockLegacy(v2), true);
+  assert.equal(mapperBlockUnsupported(v2), false);
+  assert.deepEqual(v2.mmc5.mmc5a, {
+    portControl: 0xc0, portData: 0,
+    pinInputCl3: null, pinInputSl3: null,
+    cl3Strobes: null, sl3Strobes: null,
+    timerValue: 0, timerRunning: false, timerIrqFlag: false,
+  });
+  const v1 = saveStateMapperBlocks('nes', nes2({ name: 'MMC5', version: 1, state: { prgMode: 0 } }))[0];
+  assert.deepEqual(v1, { name: 'MMC5', version: 1 });
+  assert.equal(mapperBlockLegacy(v1), true);
+  assert.equal(mapperBlockUnsupported(v1), false);
+  assert.equal(mapperBlockLegacy({ name: 'MMC3', version: 1 }), false, 'only MMC5 has a v3 format');
+
+  // A v4 mapper block is explicitly rejected up front (the core throws too).
+  const v4 = saveStateMapperBlocks('nes', nes2({ name: 'MMC5', version: 4, state: {} }))[0];
+  assert.deepEqual(v4, { name: 'MMC5', version: 4, unsupported: true, latestVersion: 3 });
+  assert.equal(mapperBlockUnsupported(v4), true);
+  assert.equal(mapperBlockLegacy(v4), false);
+  assert.equal('mmc5' in v4, false, 'unsupported v4 block is not parsed as v3 details');
 });
 
 test('save, load, inspect, list, count and delete work per system', () => {

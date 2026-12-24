@@ -38,23 +38,21 @@ const NEW_NES_MAPPER_ROMS = [
   ...Array.from({ length: 16 }, (_, index) => `polycore-mapper${240 + index}.nes`),
 ];
 
-test('round 29: catalog lists every ROM in tests/roms (110 NES, 83 GB, 23 SMS/GG)', () => {
+test('round 30: catalog lists every ROM in tests/roms (113 NES, 83 GB, 23 SMS/GG)', () => {
   const result = checkRomCatalog();
-  // Explicit-catalog calls keep the legacy round-35 view (200 = 200, 7 SMS/GG)
-  // that the frozen core test still asserts; the default/CLI view is 216.
-  const legacy = checkRomCatalog({ catalog: ROM_CATALOG });
-  assert.equal(legacy.ok, true);
-  assert.equal(legacy.files.length, 200);
-  assert.deepEqual(legacy.counts, { nes: 110, gb: 83, sms: 7 });
+  const explicit = checkRomCatalog({ catalog: ROM_CATALOG });
+  assert.equal(explicit.ok, true);
+  assert.equal(explicit.files.length, 219);
+  assert.deepEqual(explicit.counts, { nes: 113, gb: 83, sms: 23 });
   assert.equal(result.ok, true, `missing=${result.missing} extra=${result.extra} duplicates=${result.duplicates}`);
   assert.deepEqual(result.missing, []);
   assert.deepEqual(result.extra, []);
   assert.deepEqual(result.duplicates, []);
-  assert.deepEqual(result.counts, { nes: 110, gb: 83, sms: 23 });
-  assert.equal(result.files.length, 216);
-  assert.equal(ROM_CATALOG.length, 216);
+  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23 });
+  assert.equal(result.files.length, 219);
+  assert.equal(ROM_CATALOG.length, 219);
   const counts = groupCounts(ROM_CATALOG);
-  assert.deepEqual(counts, { all: 216, nes: 110, gb: 83, sms: 23 });
+  assert.deepEqual(counts, { all: 219, nes: 113, gb: 83, sms: 23 });
   // Every entry has both language texts and a path that matches its folder.
   for (const entry of ROM_CATALOG) {
     assert.ok(ROM_GROUPS.includes(entry.group), `${entry.file} has a known group`);
@@ -100,10 +98,10 @@ test('round 22: search, system chips, group counts and empty state work on the c
   assert.deepEqual(searchTokens('  Mapper   255 '), ['mapper', '255']);
 
   const all = filterRomCatalog(ROM_CATALOG);
-  assert.equal(all.matches, 216);
-  assert.equal(all.total, 216);
-  assert.deepEqual(all.groups.map((g) => [g.id, g.entries.length, g.total]), [['nes', 110, 110], ['gb', 83, 83], ['sms', 23, 23]]);
-  assert.equal(all.counts.all, 216);
+  assert.equal(all.matches, 219);
+  assert.equal(all.total, 219);
+  assert.deepEqual(all.groups.map((g) => [g.id, g.entries.length, g.total]), [['nes', 113, 113], ['gb', 83, 83], ['sms', 23, 23]]);
+  assert.equal(all.counts.all, 219);
 
   const exact = filterRomCatalog(ROM_CATALOG, { query: 'mapper115' });
   assert.equal(exact.matches, 1);
@@ -118,7 +116,7 @@ test('round 22: search, system chips, group counts and empty state work on the c
   const sms = filterRomCatalog(ROM_CATALOG, { filter: 'sms' });
   assert.equal(sms.matches, 23);
   assert.ok(sms.groups[0].entries.some((entry) => entry.file === 'polycore-gg-demo.gg'));
-  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).matches, 110);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).matches, 113);
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'gb' }).matches, 83);
 
   // Search words work in German and English plus system aliases.
@@ -132,9 +130,9 @@ test('round 22: search, system chips, group counts and empty state work on the c
   const none = filterRomCatalog(ROM_CATALOG, { query: 'gibt es nicht' });
   assert.equal(none.matches, 0);
   assert.ok(none.groups.every((group) => group.entries.length === 0));
-  assert.equal(none.counts.all, 216);
+  assert.equal(none.counts.all, 219);
   const reset = filterRomCatalog(ROM_CATALOG, { query: '', filter: 'all' });
-  assert.equal(reset.matches, 216);
+  assert.equal(reset.matches, 219);
 });
 
 test('round 31: the five round-31 ROMs are in the picker and searchable', () => {
@@ -290,14 +288,14 @@ test('round 27: the seven round-33 MMC5 ROMs are grouped, summarized and searcha
   assert.match(catalogSummary('polycore-mmc5-audio.nes', 'en'), /pulses inverted.*PCM 2× linear/);
   assert.match(catalogSummary('polycore-mmc5-multiplier.nes', 'de'), /173×211/);
   assert.match(catalogSummary('polycore-mmc5-savestate.nes', 'en'), /MMC5 v1/);
-  assert.match(catalogSummary('polycore-mmc5a.nes', 'de'), /Pin-Eingänge statisch 0.*Strobe/);
-  assert.match(catalogSummary('polycore-mmc5a.nes', 'en'), /pin inputs static 0.*strobe/);
+  assert.match(catalogSummary('polycore-mmc5a.nes', 'de'), /Pin-Eingänge über setMmc5aPinInputs.*Board-Verdrahtung bleibt offen/);
+  assert.match(catalogSummary('polycore-mmc5a.nes', 'en'), /pin inputs via setMmc5aPinInputs.*external board wiring remains open/);
   // Topic search finds the catalog MMC5 entries; all count as partial.
   const mmc5 = filterRomCatalog(ROM_CATALOG, { query: 'mmc5' });
-  assert.equal(mmc5.matches, 12);
+  assert.equal(mmc5.matches, 13);
   const mmc5Files = mmc5.groups[0].entries.map((e) => e.file);
   for (const file of expected) assert.ok(mmc5Files.includes(file), `${file} found by mmc5 search`);
-  assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'mmc5', accuracy: 'partial' }).matches, 12);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'mmc5', accuracy: 'partial' }).matches, 13);
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'extended attributes' }).groups[0].entries.some((e) => e.file === 'polycore-mmc5-nametables.nes'), true);
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'pcm irq' }).groups[0].entries.some((e) => e.file === 'polycore-mmc5-audio.nes'), true);
   assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'mmc5-multiplier' }).matches, 1);
@@ -329,14 +327,14 @@ test('round 28: the two round-34 MMC5 ROMs are grouped, summarized and searchabl
   assert.match(catalogSummary('polycore-mmc5-split.nes', 'en'), /x = 8·T − \(SCX & 7\)/);
   // Shared MMC5 topic words plus the specific summary phrases find both ROMs.
   const mmc5 = filterRomCatalog(ROM_CATALOG, { query: 'mmc5' });
-  assert.equal(mmc5.matches, 12);
+  assert.equal(mmc5.matches, 13);
   for (const file of expected) assert.ok(mmc5.groups[0].entries.some((e) => e.file === file), `${file} found by mmc5 search`);
   assert.ok(filterRomCatalog(ROM_CATALOG, { query: 'gleichtakt' }).groups[0].entries.some((e) => e.file === 'polycore-mmc5-exram-arbitration.nes'));
   assert.ok(filterRomCatalog(ROM_CATALOG, { query: 'fine-x' }).groups[0].entries.some((e) => e.file === 'polycore-mmc5-split.nes'));
   assert.deepEqual(filterRomCatalog(ROM_CATALOG, { query: 'grün oder rot' }).groups[0].entries.map((e) => e.file), ['polycore-mmc5-exram-arbitration.nes']);
   assert.deepEqual(filterRomCatalog(ROM_CATALOG, { query: 'zehn split-konfigurationen' }).groups[0].entries.map((e) => e.file), ['polycore-mmc5-split.nes']);
-  // Topic words apply to all ten entries with topic mmc5 (the two old MMC5 ROMs have no topic).
-  assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'arbitration', accuracy: 'partial' }).matches, 10);
+  // Topic words apply to all eleven entries with topic mmc5 (the two old MMC5 ROMs have no topic).
+  assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'arbitration', accuracy: 'partial' }).matches, 11);
 });
 
 test('round 29: the 16 round-35 SMS/GG ROMs carry labels, summaries and search terms', () => {
@@ -386,6 +384,37 @@ test('round 29: the 16 round-35 SMS/GG ROMs carry labels, summaries and search t
   assert.equal(sms.groups[0].entries.filter((e) => e.file.startsWith('polycore-r35-')).length, 16);
 });
 
+test('round 30: the three round-36 NES ROMs carry labels, summaries, search terms and accuracy', () => {
+  const expected = [
+    ['polycore-mmc5-exram-subdot.nes', 'mmc5', 5, 'partial', 'r36', 'subdot'],
+    ['polycore-cpu-interrupts.nes', undefined, 0, 'exact', 'r36', 'irq poll'],
+    ['polycore-apu-4015.nes', undefined, 0, 'exact', 'r36', 'frame status'],
+  ];
+  for (const [file, topic, mapper, accuracy, keyword, summaryTerm] of expected) {
+    const entry = catalogEntry(file);
+    assert.ok(entry, `${file} in catalog`);
+    assert.equal(entry.group, 'nes');
+    assert.equal(entry.mapper, mapper, `${file} mapper`);
+    assert.equal(entry.topic, topic, `${file} topic`);
+    assert.equal(romAccuracy(entry), accuracy, `${file} accuracy`);
+    assert.ok(entry.de && entry.en, `${file} DE/EN label`);
+    assert.ok(entry.summary?.de && entry.summary?.en, `${file} DE/EN summary`);
+    assert.notEqual(entry.summary.de, entry.summary.en);
+    assert.match(entry.de, /^Runde 36 · /);
+    assert.match(entry.en, /^Round 36 · /);
+    const hit = filterRomCatalog(ROM_CATALOG, { query: file.replace(/\.nes$/, '') });
+    assert.ok(hit.groups[0].entries.some((e) => e.file === file), `${file} searchable by name`);
+    assert.ok(filterRomCatalog(ROM_CATALOG, { query: keyword }).groups[0].entries.some((e) => e.file === file), `${file} searchable by ${keyword}`);
+    assert.ok(filterRomCatalog(ROM_CATALOG, { query: summaryTerm }).groups[0].entries.some((e) => e.file === file), `${file} searchable by ${summaryTerm}`);
+    assert.ok(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).groups[0].entries.some((e) => e.file === file), `${file} in NES group`);
+  }
+  assert.equal(filterRomCatalog(ROM_CATALOG, { query: 'r36' }).matches, 3);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes' }).matches, 113);
+  assert.equal(romAccuracy(catalogEntry('polycore-mmc5-exram-subdot.nes')), 'partial');
+  assert.equal(romAccuracy(catalogEntry('polycore-cpu-interrupts.nes')), 'exact');
+  assert.equal(romAccuracy(catalogEntry('polycore-apu-4015.nes')), 'exact');
+});
+
 test('round 24: the four round-30 ROMs are in the picker and searchable', () => {
   const files = [
     'polycore-mapper19-audio.nes',
@@ -413,11 +442,11 @@ test('round 24: accuracy chips classify ROMs by mapper status and combine with s
     undetermined: 'romPicker.accuracyUndetermined',
     approximate: 'romPicker.accuracyApprox',
   });
-  // Round 29: 216 ROMs; the MMC5 ROMs count as partial (mapper 5), the 16
-  // new SMS/GG ROMs as exact, mapper 247 (2 ROMs) is undetermined and no ROM
-  // is approximate.
+  // Round 30: 219 ROMs; the MMC5 ROMs count as partial (mapper 5), the two
+  // new mapper-0 NES ROMs and the 16 SMS/GG ROMs as exact, mapper 247 (2 ROMs)
+  // is undetermined and no ROM is approximate.
   const counts = accuracyCounts(ROM_CATALOG);
-  assert.deepEqual(counts, { all: 216, exact: 167, partial: 47, undetermined: 2, approximate: 0 });
+  assert.deepEqual(counts, { all: 219, exact: 169, partial: 48, undetermined: 2, approximate: 0 });
   const all = filterRomCatalog(ROM_CATALOG);
   assert.equal(all.accuracy, 'all');
   assert.deepEqual(all.accuracyCounts, counts);
@@ -431,12 +460,12 @@ test('round 24: accuracy chips classify ROMs by mapper status and combine with s
   ]);
   assert.equal(undetermined.matches, 2);
   const partial = filterRomCatalog(ROM_CATALOG, { accuracy: 'partial' });
-  assert.equal(partial.matches, 47);
+  assert.equal(partial.matches, 48);
   assert.ok(partial.groups.flatMap((g) => g.entries).some((e) => e.file === 'polycore-mmc5-scanline.nes'));
   for (const file of ['polycore-vrc7.nes', 'polycore-vrc7-fm.nes', 'polycore-vrc7b.nes']) {
     assert.equal(romAccuracy(catalogEntry(file)), 'partial', `${file} is partial`);
   }
-  assert.equal(filterRomCatalog(ROM_CATALOG, { accuracy: 'exact' }).matches, 167);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { accuracy: 'exact' }).matches, 169);
   assert.equal(romAccuracy(catalogEntry('polycore-mmc5.nes')), 'partial');
   assert.equal(romAccuracy(catalogEntry('polycore-demo.nes')), 'exact');
   assert.equal(romAccuracy(catalogEntry('dmg_basic.gb')), 'exact');
@@ -451,8 +480,8 @@ test('round 24: accuracy chips classify ROMs by mapper status and combine with s
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes', accuracy: 'undetermined' }).matches, 2);
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'gb', accuracy: 'approximate' }).matches, 0);
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'gb', accuracy: 'partial' }).matches, 0);
-  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes', query: 'mmc5', accuracy: 'partial' }).matches, 12);
-  assert.equal(filterRomCatalog(ROM_CATALOG, { accuracy: 'nope' }).matches, 216);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'nes', query: 'mmc5', accuracy: 'partial' }).matches, 13);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { accuracy: 'nope' }).matches, 219);
   assert.equal(filterRomCatalog(ROM_CATALOG, { accuracy: 'nope' }).accuracy, 'all');
 });
 
@@ -471,7 +500,7 @@ test('round 24: favourite filter limits the list and combines with search and ac
   const none = filterRomCatalog(ROM_CATALOG, { filter: 'favorites', favorites: [] });
   assert.equal(none.matches, 0);
   assert.equal(none.favoriteCount, 0);
-  assert.equal(none.counts.all, 216);
+  assert.equal(none.counts.all, 219);
 });
 
 test('round 29: mapper table has all 73 README mapper IDs and flags the approximate ones', () => {
@@ -525,13 +554,15 @@ test('round 29: mapper table has all 73 README mapper IDs and flags the approxim
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /audio polarity \(both pulses inverted, PCM negative linear with the 2× path\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /split boundary x = 8·T − \(SCX & 7\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /ExRAM same-dot rule/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /MMC5A pin inputs static 0/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /external MMC5A board wiring is unknown/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /strobes as counters\/events, not a waveform/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'en'), /64 KiB superset/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /vier bewusste Grenzen, kein Fehler/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Audio-Polarität \(beide Pulse invertiert/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Split-Grenze x = 8·T − \(SCX & 7\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /ExRAM-Regel im Gleichtakt/);
-  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /MMC5A-Pin-Eingänge statisch 0/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /externe MMC5A-Board-Verdrahtung unbekannt/);
+  assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /Strobes als Zähler\/Event statt Wellenform/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].limits, 'de'), /64-KiB-Superset/);
   assert.match(mapperText(NES_MAPPER_BY_ID[5].note, 'en'), /MMC5A \(NES 2.0 submapper 1\)/);
   assert.match(mapperText(NES_MAPPER_BY_ID[19].limits, 'en'), /pin 22 input/);

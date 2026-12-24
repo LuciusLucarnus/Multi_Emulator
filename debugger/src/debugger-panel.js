@@ -35,6 +35,7 @@ import {
   backgroundPaletteColors,
   apuLevelPercent,
   apuMixerSummary,
+  apuIrqRows,
   mmc5SummaryRows,
   mmc5ExramPage as mmc5ExramPageData,
   nesSystemRows,
@@ -230,7 +231,7 @@ const TEMPLATE = `
         </div>
         <div class="dbg-lcd dbg-mmc5-rows" data-dbg-mmc5-rows role="table" aria-label="MMC5 ExRAM, PRG/CHR bank registers, split and IRQ status"></div>
         <div class="dbg-hex dbg-gfx-scroll" data-dbg-mmc5-exram role="grid" aria-label="MMC5 ExRAM hex viewer"></div>
-        <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG/CHR/ExRAM modes ($5100/$5101/$5104), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, nametable mapping $5105 with fill tile/palette ($5106/$5107), vertical split (boundary x = 8*T - (SCX & 7)), scanline IRQ ($5203 target, $5204 pending/in-frame), 8×8 multiplier ($5205/$5206), PCM and the ExRAM same-dot arbitration (CPU/PPU wins, pending writes, last conflict). Audio polarity is documented (inverted pulses, PCM 2× linear); the four deliberate limits are the analog audio network, the ExRAM same-dot model, static MMC5A pins without strobe and PRG RAM as a 64 KiB superset (hints, not errors). Rows say "not available" when the core does not provide a value. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
+        <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG/CHR/ExRAM modes ($5100/$5101/$5104), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, nametable mapping $5105 with fill tile/palette ($5106/$5107), vertical split (boundary x = 8*T - (SCX & 7)), scanline IRQ ($5203 target, $5204 pending/in-frame), 8×8 multiplier ($5205/$5206), PCM and the ExRAM same-dot arbitration (CPU/PPU wins, pending writes, last conflict). MMC5A shows live pins ($5207/$5208), CL3/SL3 strobe counters with the last strobe and the 16-bit timer ($5209/$520A). Audio polarity is documented (inverted pulses, PCM 2× linear); the four deliberate limits are the analog audio network, the ExRAM sub-dot/same-dot model, external MMC5A board wiring and strobe waveform, and PRG RAM as a 64 KiB superset (hints, not errors). Rows say "not available" when the core does not provide a value. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-nes-system role="table" aria-label="NES system: mapper, cartridge, PRG/CHR memory, mirroring and scroll"></div>
@@ -239,7 +240,8 @@ const TEMPLATE = `
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="apumixer" role="tabpanel" hidden>
         <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
         <div class="dbg-apu-mixer" data-dbg-apu-mixer role="table" aria-label="APU channel levels of the last frames"></div>
-        <p class="dbg-hint">Channel peaks per frame (Pulse 1/2, Triangle, Noise, DMC, MMC5 PCM and the mixed output, 0-100 %) of the last 60 frames, sampled from the live APU without side effects. The rightmost bar is the newest frame.</p>
+        <div class="dbg-lcd dbg-apu-irq" data-dbg-apu-irq role="table" aria-label="APU frame IRQ reads and CPU IRQ poll delay status"></div>
+        <p class="dbg-hint">Channel peaks per frame (Pulse 1/2, Triangle, Noise, DMC, MMC5 PCM and the mixed output, 0-100 %) of the last 60 frames, sampled from the live APU without side effects. The rightmost bar is the newest frame. Below: pending $4015 frame-IRQ reads (frameStatusReads), the CPU IRQ-poll delay (irqPollDelayed) and the frame-IRQ state; values show "not available" when the core does not provide them.</p>
       </div>
 
       <div class="dbg-tabs dbg-gb-tabs" data-dbg-gb-tabs role="tablist" aria-label="Game Boy graphics views" hidden>
@@ -522,6 +524,7 @@ export class DebuggerPanel {
       mmc5ExramNext: q('[data-dbg-mmc5-exram-next]'),
       apuMixer: q('[data-dbg-apu-mixer]'),
       apuMixerMeta: q('[data-dbg-apu-mixer-meta]'),
+      apuIrq: q('[data-dbg-apu-irq]'),
       colorMeta: q('[data-dbg-color-meta]'),
       colorButtons: [...this.root.querySelectorAll('[data-dbg-color]')],
       gbTabsList: [...this.root.querySelectorAll('[data-dbg-gb-tab]')],
@@ -1387,6 +1390,10 @@ export class DebuggerPanel {
   }
 
   _renderApuMixer(gfx) {
+    if (this.els.apuIrq) {
+      this.els.apuIrq.innerHTML = apuIrqRows(gfx && gfx.apuMixer).map(([name, value, desc]) =>
+        `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
+    }
     const host = this.els.apuMixer;
     if (!host) return;
     const summary = apuMixerSummary(gfx.apuMixer);

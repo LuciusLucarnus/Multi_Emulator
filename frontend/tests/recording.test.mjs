@@ -185,6 +185,11 @@ test('describeSaveStateError explains version and foreign-ROM rejections and kee
   assert.match(missingBlock.text, /missing the NES2 extension block/);
   const invalidTag = describeSaveStateError('Invalid NES2 save-state block: unsupported tag "XYZ" (expected "NES2")');
   assert.equal(invalidTag.reason, 'Der NES2-Block des Zustands ist ungültig oder beschädigt.');
+  const futureMapper = describeSaveStateError('Invalid NES2 save-state block: unsupported mapper state version 4 (expected 1, 2 or 3)');
+  assert.equal(futureMapper.reason, 'Nicht unterstützte Mapper-Block-Version: gefunden 4, erwartet 1, 2 or 3.');
+  assert.match(futureMapper.coreMessage, /mapper state version 4/);
+  assert.match(describeSaveStateError('Invalid NES2 save-state block: unsupported mapper state version 4 (expected 1, 2 or 3)', 'en').reason, /Unsupported mapper block version: found 4, expected 1, 2 or 3/);
+  assert.match(describeSaveStateError('Invalid NES2 save-state block: unsupported MMC5 mapper state version 4').reason, /Nicht unterstützte Mapper-Block-Version: gefunden 4\./);
 });
 
 test('rewindReplay setting defaults to off, persists true and resets with defaults', () => {
