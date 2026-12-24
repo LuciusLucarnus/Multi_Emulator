@@ -238,6 +238,17 @@ export class R3000A extends CpuBase {
     this.cop0[R3000A_COP0.CAUSE] = ((cause & ~R3000A_CAUSE.IP_MASK) | ((mask & 0xff) << 8)) >>> 0;
   }
 
+  /** Attach an INTC-like controller that drives Cause.IP via setInterruptLines(). */
+  attachInterruptController(controller) {
+    this.interruptController = controller ?? null;
+    if (this.interruptController && typeof this.interruptController.attachCpu === 'function') {
+      this.interruptController.attachCpu(this);
+    } else if (this.interruptController && typeof this.interruptController.updateCpu === 'function') {
+      this.interruptController.updateCpu();
+    }
+    return this;
+  }
+
   hasPendingInterrupt() {
     const status = this.cop0[R3000A_COP0.STATUS] >>> 0;
     const cause = this.cop0[R3000A_COP0.CAUSE] >>> 0;

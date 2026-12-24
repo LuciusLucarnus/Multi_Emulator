@@ -82,10 +82,11 @@ test('Round 39 PSX test programs: checked-in hex files match the generator', () 
   assert.equal(ROUND39_OUT_DIR, PROGRAMS_DIR);
   const expected = Object.keys(ROUND39_TEST_SOURCES).sort();
   assert.deepEqual(expected, Object.keys(GOLDEN_HASHES).sort());
-  assert.deepEqual(
-    readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).sort(),
-    expected,
-  );
+  const present = readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).sort();
+  assert.equal(expected.length, 9);
+  for (const name of expected) {
+    assert.ok(present.includes(name), `${name} exists in tests/psx/programs`);
+  }
   const built = buildRound39TestBinaries();
   for (const name of expected) {
     assert.equal(

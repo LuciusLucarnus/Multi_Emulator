@@ -2,9 +2,12 @@
  * PolyCore – PlayStation 1 foundation entry point.
  *
  * Round 38 added the R3000A CPU interpreter, the address-map/bus stub and the
- * MIPS hex test assembler. Round 39 adds the GPU VRAM/command foundation and
- * the DMA controller (channels 2 GPU and 6 OTC). CD-ROM, SPU, timers, INTC,
- * GTE and MDEC are still not implemented; see systems/psx/README.md.
+ * MIPS hex test assembler. Round 39 added the GPU VRAM/command foundation and
+ * the DMA controller (channels 2 GPU and 6 OTC). Round 40 adds the three root
+ * counters/timers, the INTC (I_STAT/I_MASK -> Cause.IP2), controller ports
+ * with the digital pad protocol, SIO0 registers and an SIO1 stub, plus the
+ * PsxSystem wiring. CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are still not
+ * implemented; see systems/psx/README.md.
  */
 export {
   R3000A,
@@ -74,6 +77,81 @@ export {
   DMA_CHCR,
   DMA_DICR,
 } from './Dma.js';
+
+export {
+  PsxTimers,
+  Timers,
+  PSX_TIMERS_BASE,
+  PSX_TIMERS_END,
+  PSX_TIMER_COUNT,
+  TIMER_IRQ_SOURCE,
+  TIMER_REGISTER,
+  TIMER_MODE,
+  TIMER_CLOCK,
+  TIMER_RESET_MODE,
+  TIMER_PULSE_TICKS,
+  TIMER_RESET_DWELL,
+  TIMER_COUNTER_WRITE_DWELL,
+  DOT_CLOCK_NUMERATOR,
+  DOT_CLOCK_DENOMINATOR,
+  HBLANK_PERIOD_CPU_CYCLES,
+  TIMER_PRESCALER_DIV8,
+  TIMER_NOT_MODELLED,
+} from './Timers.js';
+
+export {
+  PsxIntc,
+  Intc,
+  InterruptController,
+  PSX_INTC_BASE,
+  PSX_I_STAT,
+  PSX_I_MASK,
+  PSX_INTC_END,
+  INTC_VALID_MASK,
+  INTC_SOURCE,
+  INTC_IRQ_LINE,
+} from './Interrupt.js';
+
+export {
+  DigitalPad,
+  Pads,
+  PAD_PORT_COUNT,
+  PAD_ADDRESS,
+  PAD_READ_COMMAND,
+  PAD_ID_DIGITAL_LOW,
+  PAD_ID_DIGITAL_HIGH,
+  PAD_ID_DIGITAL,
+  PAD_HIZ_BYTE,
+  PAD_BUTTON,
+  PAD_NOT_MODELLED,
+} from './Pads.js';
+
+export {
+  PsxSio,
+  Sio,
+  PSX_SIO_BASE,
+  PSX_SIO_END,
+  PSX_SIO0_BASE,
+  PSX_SIO1_BASE,
+  SIO_ACK_DELAY_CYCLES,
+  SIO_ACK_PULSE_CYCLES,
+  SIO_REGISTER,
+  SIO_STATUS,
+  SIO_CTRL,
+  SIO_MODE_MASK,
+  SIO_RX_FIFO_SIZE,
+  SIO_NOT_MODELLED,
+  SIO1_STUB_MESSAGE,
+} from './Sio.js';
+
+export {
+  PsxSystem,
+  System,
+  PSX_GPU_BASE,
+  PSX_GPU_END,
+  PSX_DMA_BASE,
+  PSX_DMA_END,
+} from './System.js';
 
 export {
   assembleMips,

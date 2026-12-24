@@ -1,0 +1,434 @@
+/**
+ * PolyCore – PlayStation 1 root counters / timers (3 channels).
+ *
+ * Sources (PSX-SPX "Timers", https://psx-spx.consoledev.net/timers/):
+ * - 0x1F801100 + N*10h: CURRENT (0), MODE (4), TARGET (8), N = 0..2.
+ * - 16-bit counters/targets (TARGET writes keep only the low 16 bits).
+ * - MODE bits 0-9 are stored: bit 0 GATF, bits 1-2 GATM, bit 3 ZRET
+ *   (reset counter after target), bit 4 CMP (IRQ on target), bit 5 OVFL
+ *   (IRQ on FFFF), bit 6 REPT (repeat), bit 7 LEVL (toggle instead of pulse),
+ *   bit 8 EXTC (T0: dotclock, T1: hblank), bit 9 PSCL (T2: sysclk/8).
+ * - MODE bit 10 INTF is 1 after any MODE write (1 = no IRQ). Bits 11 EQUF
+ *   ("reached target") and 12 OVFF ("reached FFFF") are flags; bits 13-15
+ *   read 0. Reset MODE reads 0400h.
+ * - Clock selection: T0 sysclk (bits 8-9 = 0/2) or dotclock (1/3); T1 sysclk
+ *   (0/2) or hblank (1/3); T2 sysclk (0/1) or sysclk/8 (2/3). PSX-SPX also
+ *   says T2 enters stop when GATF=1 and GATM=0 or 3 (sync mode), which is
+ *   modelled; T0/T1 sync modes are only stored (not modelled).
+ * - IRQ: target hit when counter becomes equal to TARGET (EQUF set while the
+ *   counter still shows TARGET, i.e. BEFORE the reset/reload), FFFF hit sets
+ *   OVFF. ZRET=1 resets the counter to 0 (NOT to target+1) on the following
+ *   clock, keeping 0 visible for two sysclk cycles total (the reset tick plus
+ *   one held tick; PCSX-Redux/DuckStation and psx.wiki timers2 show 0,0,1,...
+ *   and period target+2). ZRET=0 lets the counter run past TARGET up to FFFF;
+ *   FFFF -> 0 is the 16-bit overflow and 0 is visible for one sysclk cycle
+ *   before counting continues (PSX-SPX "Timers").
+ * - One-shot (REPT=0): only the first event (target or overflow, whichever
+ *   fires first) requests an IRQ; later events still set EQUF/OVFF but stay
+ *   silent until MODE is written again (or COUNTER is written; PSX-SPX/dev
+ *   timers mentions both, modelled assumption) re-arms.
+ * - Toggle (LEVL=1): MODE write sets INTF=1; every event toggles INTF and an
+ *   IRQ edge goes out only on the 1->0 transition (every 2nd event in repeat
+ *   mode). With one-shot the first event leaves INTF=0 and no further toggle
+ *   happens. Pulse (LEVL=0): every event requests an IRQ and pulls INTF low
+ *   for TIMER_PULSE_TICKS.
+ * - Target 0 with ZRET=1 keeps the counter at 0, EQUF set and requests no
+ *   IRQ (psx.wiki tests/timers2 "target 0: I_STAT 0"); this is modelled.
+ * - EQUF/OVFF are cleared by reading MODE (any access touching MODE, also an
+ *   upper-byte read; psx.wiki timers2) and by writing MODE. Reading COUNTER
+ *   or TARGET clears nothing. Writing COUNTER equal to TARGET or to FFFF sets
+ *   EQUF (psx.wiki timers2); one past target does not.
+ * - Writing COUNTER holds the written value for one timer clock (DuckStation
+ *   uses 1 tick; PSX-SPX says 2 cycles and immediate reads show the value), a
+ *   MODE write resets COUNTER to 0 and holds it two sysclk cycles (zero for
+ *   non-sysclk sources; PCSX-Redux/psx.wiki sysclk/8 behaviour).
+ * - Counter write equal to target/FFFF sets EQUF but does not request an IRQ.
+ *
+ * Clarification on "8-bit/16-bit compare mode": neither PSX-SPX, psx.wiki
+ * nor DuckStation describe such a mode. Root counters are always 16-bit and
+ * the compare value is always 16 bit. PSX-SPX marks 8/16-bit register writes
+ * as "Unpredictable Things" (only 32-bit accesses are proper). As a
+ * documented model assumption, 32-bit and 16-bit writes update the low 16
+ * bits, while 8-bit writes are ignored and counted (TIMER_NOT_MODELLED).
+ *
+ * Model assumptions (tagged in TIMER_NOT_MODELLED / README):
+ * - dotclock 11/7 dots per CPU cycle (NTSC 53.2224/33.8688 MHz), hblank one
+ *   tick per 2154 CPU cycles (psx.wiki ~2154); GPU is not cycle-accurate.
+ * - pulse width 2 timer input ticks (psx.wiki saw bit10 low in 236/4000
+ *   polls); sync modes for T0/T1, upper-16 read garbage (returned as 0) and
+ *   exact cycle timing of non-sysclk sources are not modelled.
+ */
+export const PSX_TIMERS_BASE = 0x1f801100;
+export const PSX_TIMERS_END = 0x1f80112f;
+export const PSX_TIMER_COUNT = 3;
+
+/** INTC I_STAT source bits driven by the three timers. */
+export const TIMER_IRQ_SOURCE = Object.freeze([4, 5, 6]);
+
+export const TIMER_REGISTER = Object.freeze({
+  CURRENT: 0,
+  MODE: 4,
+  TARGET: 8,
+});
+
+export const TIMER_MODE = Object.freeze({
+  SYNC_ENABLE: 0x0001,
+  SYNC_MODE_MASK: 0x000e,
+  SYNC_MODE_SHIFT: 1,
+  ZRET: 0x0008,
+  CMP: 0x0010,
+  OVFL: 0x0020,
+  REPT: 0x0040,
+  LEVL: 0x0080,
+  EXTC: 0x0100,
+  PSCL: 0x0200,
+  INTF: 0x0400,
+  EQUF: 0x0800,
+  OVFF: 0x1000,
+  WRITE_MASK: 0x03ff,
+});
+
+export const TIMER_CLOCK = Object.freeze({
+  SYSTEM: 'system',
+  DOTCLOCK: 'dotclock',
+  HBLANK: 'hblank',
+  SYSTEM_DIV8: 'system/8',
+  STOPPED: 'stopped',
+});
+
+export const TIMER_RESET_MODE = 0x0400;
+export const TIMER_PULSE_TICKS = 2;
+export const TIMER_RESET_DWELL = 2;
+export const TIMER_COUNTER_WRITE_DWELL = 1;
+
+/** Assumption: NTSC GPU dot clock / CPU clock = 53.2224 MHz / 33.8688 MHz. */
+export const DOT_CLOCK_NUMERATOR = 11;
+export const DOT_CLOCK_DENOMINATOR = 7;
+/** Assumption: one HBlank tick every 2154 CPU cycles (psx.wiki ~2154). */
+export const HBLANK_PERIOD_CPU_CYCLES = 2154;
+export const TIMER_PRESCALER_DIV8 = 8;
+
+export const TIMER_NOT_MODELLED = Object.freeze([
+  '8-bit/16-bit compare mode does not exist on PS1 root counters: compare is always 16-bit (PSX-SPX timers); 8-bit register writes are ignored as documented assumption',
+  'T0/T1 sync modes (GATF/GATM with hblank/vblank) are stored but not gated; only T2 stop/free-run is modelled',
+  'dotclock/hblank phase and exact cycle timing are assumptions (11/7 dots per CPU cycle, 2154 CPU cycles per hblank); GPU is not cycle-accurate',
+  'pulse width is modelled as 2 timer input ticks (psx.wiki observed short low pulses)',
+  'upper 16 bits of 32-bit timer reads return 0 instead of hardware garbage',
+  'dwell of non-sysclk sources after MODE/COUNTER writes is 0 (PCSX-Redux/psx.wiki model)',
+  'COUNTER write dwell is 1 timer tick (DuckStation) while PSX-SPX mentions 2 clock cycles',
+]);
+
+function toUint(value) {
+  return Number(value) >>> 0;
+}
+
+export class PsxTimers {
+  /** @param {{onIrq?: (timerIndex:number)=>void}} [options] */
+  constructor(options = {}) {
+    this.onIrq = typeof options.onIrq === 'function' ? options.onIrq : () => {};
+    this.dotAccumulator = 0;
+    this.hblankAccumulator = 0;
+    this.prescaleAccumulator = 0;
+    this.ignored8BitWrites = 0;
+    this.ignored8BitReads = 0;
+    this.lastMessage = '';
+    this.timers = [0, 1, 2].map((index) => this._newTimer(index));
+  }
+
+  _newTimer(index) {
+    return {
+      index,
+      counter: 0,
+      target: 0,
+      modeBits: 0,
+      intfN: true,
+      equf: false,
+      ovff: false,
+      holdTicks: 0,
+      pulseTicks: 0,
+      irqDone: false,
+      irqEvents: 0,
+      targetEvents: 0,
+      overflowEvents: 0,
+    };
+  }
+
+  reset() {
+    this.dotAccumulator = 0;
+    this.hblankAccumulator = 0;
+    this.prescaleAccumulator = 0;
+    this.ignored8BitWrites = 0;
+    this.ignored8BitReads = 0;
+    this.lastMessage = '';
+    for (let i = 0; i < PSX_TIMER_COUNT; i++) this.timers[i] = this._newTimer(i);
+    return this;
+  }
+
+  // ---- clock selection -----------------------------------------------------
+
+  _clockKind(index, timer = this.timers[index]) {
+    const mode = timer.modeBits;
+    if (index === 2) {
+      const syncEnable = (mode & TIMER_MODE.SYNC_ENABLE) !== 0;
+      const syncMode = (mode & TIMER_MODE.SYNC_MODE_MASK) >>> TIMER_MODE.SYNC_MODE_SHIFT;
+      if (syncEnable && (syncMode === 0 || syncMode === 3)) return TIMER_CLOCK.STOPPED;
+      return (mode & TIMER_MODE.PSCL) !== 0 ? TIMER_CLOCK.SYSTEM_DIV8 : TIMER_CLOCK.SYSTEM;
+    }
+    if (index === 0 && (mode & TIMER_MODE.EXTC) !== 0) return TIMER_CLOCK.DOTCLOCK;
+    if (index === 1 && (mode & TIMER_MODE.EXTC) !== 0) return TIMER_CLOCK.HBLANK;
+    return TIMER_CLOCK.SYSTEM;
+  }
+
+  _isSystemClockDiv1(index, timer = this.timers[index]) {
+    return this._clockKind(index, timer) === TIMER_CLOCK.SYSTEM;
+  }
+
+  // ---- ticking -------------------------------------------------------------
+
+  /** Advance all timers by elapsed CPU cycles (each instruction = 1 cycle). */
+  tick(cpuCycles = 1) {
+    const cycles = Math.max(0, Number(cpuCycles) || 0);
+    if (cycles === 0) return;
+
+    this.dotAccumulator += cycles * DOT_CLOCK_NUMERATOR;
+    const dotTicks = Math.floor(this.dotAccumulator / DOT_CLOCK_DENOMINATOR);
+    this.dotAccumulator %= DOT_CLOCK_DENOMINATOR;
+
+    this.hblankAccumulator += cycles;
+    const hblankTicks = Math.floor(this.hblankAccumulator / HBLANK_PERIOD_CPU_CYCLES);
+    this.hblankAccumulator %= HBLANK_PERIOD_CPU_CYCLES;
+
+    this.prescaleAccumulator += cycles;
+    const div8Ticks = Math.floor(this.prescaleAccumulator / TIMER_PRESCALER_DIV8);
+    this.prescaleAccumulator %= TIMER_PRESCALER_DIV8;
+
+    for (let index = 0; index < PSX_TIMER_COUNT; index++) {
+      const kind = this._clockKind(index);
+      let inputTicks = 0;
+      if (kind === TIMER_CLOCK.SYSTEM) inputTicks = cycles;
+      else if (kind === TIMER_CLOCK.DOTCLOCK) inputTicks = dotTicks;
+      else if (kind === TIMER_CLOCK.HBLANK) inputTicks = hblankTicks;
+      else if (kind === TIMER_CLOCK.SYSTEM_DIV8) inputTicks = div8Ticks;
+      if (inputTicks > 0) this._advanceTimer(index, inputTicks);
+    }
+  }
+
+  _advanceTimer(index, inputTicks) {
+    const t = this.timers[index];
+    let remaining = inputTicks;
+    const zret = (t.modeBits & TIMER_MODE.ZRET) !== 0;
+    const cmp = (t.modeBits & TIMER_MODE.CMP) !== 0;
+    const ovfl = (t.modeBits & TIMER_MODE.OVFL) !== 0;
+    const sysclk1 = this._isSystemClockDiv1(index, t);
+
+    while (remaining > 0) {
+      if (t.pulseTicks > 0) {
+        t.pulseTicks--;
+        if (t.pulseTicks === 0) t.intfN = true;
+      }
+      if (t.holdTicks > 0) {
+        t.holdTicks--;
+        remaining--;
+        continue;
+      }
+      if (zret && t.target === 0) {
+        if (t.counter === 0) t.equf = true;
+        remaining = 0;
+        break;
+      }
+      if (zret && t.target !== 0 && t.counter === t.target) {
+        // Reset happens on the tick after showing TARGET; the reset tick and
+        // one held sysclk tick make 0 visible for two cycles total.
+        t.counter = 0;
+        t.holdTicks = sysclk1 ? TIMER_RESET_DWELL - 1 : 0;
+        remaining--;
+        continue;
+      }
+      if (t.counter === 0xffff) {
+        // 16-bit wrap; 0 is visible for this one cycle, then counting resumes.
+        t.counter = 0;
+        remaining--;
+        continue;
+      }
+      t.counter = (t.counter + 1) & 0xffff;
+      let fire = false;
+      if (t.counter === 0xffff) {
+        t.ovff = true;
+        t.overflowEvents++;
+        if (ovfl) fire = true;
+      }
+      if (t.target !== 0 && t.counter === t.target) {
+        t.equf = true;
+        t.targetEvents++;
+        if (cmp) fire = true;
+      }
+      if (fire) this._triggerIrq(index);
+      remaining--;
+    }
+  }
+
+  _triggerIrq(index) {
+    const t = this.timers[index];
+    const repeat = (t.modeBits & TIMER_MODE.REPT) !== 0;
+    if (!repeat && t.irqDone) return;
+    t.irqDone = true;
+    const toggle = (t.modeBits & TIMER_MODE.LEVL) !== 0;
+    if (toggle) {
+      t.intfN = !t.intfN;
+      if (!t.intfN) {
+        t.irqEvents++;
+        this.onIrq(index, TIMER_IRQ_SOURCE[index]);
+      }
+    } else {
+      t.intfN = false;
+      t.pulseTicks = TIMER_PULSE_TICKS;
+      t.irqEvents++;
+      this.onIrq(index, TIMER_IRQ_SOURCE[index]);
+    }
+  }
+
+  /** Request an IRQ edge directly (tests/diagnostics; does not touch flags). */
+  pulseIrq(index) {
+    if (index < 0 || index >= PSX_TIMER_COUNT) return;
+    const t = this.timers[index];
+    t.irqEvents++;
+    this.onIrq(index, TIMER_IRQ_SOURCE[index]);
+  }
+
+  // ---- register read/write -------------------------------------------------
+
+  _readMode(index) {
+    const t = this.timers[index];
+    const value = (
+      (t.modeBits & TIMER_MODE.WRITE_MASK)
+      | (t.intfN ? TIMER_MODE.INTF : 0)
+      | (t.equf ? TIMER_MODE.EQUF : 0)
+      | (t.ovff ? TIMER_MODE.OVFF : 0)
+    ) >>> 0;
+    // Reading MODE clears both sticky flags (also on a byte/halfword read).
+    t.equf = false;
+    t.ovff = false;
+    return value;
+  }
+
+  _peekMode(index) {
+    const t = this.timers[index];
+    return (
+      (t.modeBits & TIMER_MODE.WRITE_MASK)
+      | (t.intfN ? TIMER_MODE.INTF : 0)
+      | (t.equf ? TIMER_MODE.EQUF : 0)
+      | (t.ovff ? TIMER_MODE.OVFF : 0)
+    ) >>> 0;
+  }
+
+  _writeCounter(index, raw) {
+    const t = this.timers[index];
+    t.counter = raw & 0xffff;
+    // Writing TARGET or FFFF onto the counter sets EQUF (psx.wiki timers2),
+    // but never raises an IRQ by itself.
+    if (t.counter === t.target || t.counter === 0xffff) t.equf = true;
+    // Counter write also re-arms a one-shot timer (documented assumption;
+    // MODE write definitely does).
+    t.irqDone = false;
+    t.pulseTicks = 0;
+    t.intfN = true;
+    t.holdTicks = this._isSystemClockDiv1(index, t) ? TIMER_COUNTER_WRITE_DWELL : 0;
+  }
+
+  _writeMode(index, raw) {
+    const t = this.timers[index];
+    t.modeBits = raw & TIMER_MODE.WRITE_MASK;
+    t.intfN = true;
+    t.equf = false;
+    t.ovff = false;
+    t.counter = 0;
+    t.irqDone = false;
+    t.pulseTicks = 0;
+    const sysclk1 = this._isSystemClockDiv1(index, t);
+    t.holdTicks = sysclk1 ? TIMER_RESET_DWELL : 0;
+    if (t.target === 0 && (t.modeBits & TIMER_MODE.ZRET) !== 0) t.equf = true;
+  }
+
+  _writeTarget(index, raw) {
+    this.timers[index].target = raw & 0xffff;
+  }
+
+  /** Timer register access, offset relative to 0x1F801100. */
+  _accessInfo(offset) {
+    const off = (Number(offset) >>> 0) & 0x3f;
+    const index = off >>> 4;
+    if (index >= PSX_TIMER_COUNT) return null;
+    return { index, reg: off & 0x0f };
+  }
+
+  read32(offset) {
+    const info = this._accessInfo(offset);
+    if (!info) return 0;
+    const { index, reg } = info;
+    const aligned = reg & 0x0c;
+    if (aligned === TIMER_REGISTER.CURRENT) return this.timers[index].counter >>> 0;
+    if (aligned === TIMER_REGISTER.MODE) return this._readMode(index);
+    if (aligned === TIMER_REGISTER.TARGET) return this.timers[index].target >>> 0;
+    return 0;
+  }
+
+  read16(offset) {
+    const info = this._accessInfo(offset);
+    if (!info) return 0;
+    const { index, reg } = info;
+    const aligned = reg & 0x0c;
+    const half = (reg & 2) ? 16 : 0;
+    if (aligned === TIMER_REGISTER.MODE) {
+      // Any access to MODE (including its upper half/byte) clears EQUF/OVFF.
+      return (this._readMode(index) >>> half) & 0xffff;
+    }
+    const value = aligned === TIMER_REGISTER.CURRENT
+      ? this.timers[index].counter
+      : aligned === TIMER_REGISTER.TARGET
+        ? this.timers[index].target
+        : 0;
+    return (value >>> half) & 0xffff;
+  }
+
+  read8(offset) {
+    const info = this._accessInfo(offset);
+    if (!info) return 0;
+    const { index, reg } = info;
+    const aligned = reg & 0x0c;
+    if (aligned === TIMER_REGISTER.MODE) {
+      const value = this._readMode(index);
+      return (value >>> ((reg & 3) * 8)) & 0xff;
+    }
+    const value = aligned === TIMER_REGISTER.CURRENT
+      ? this.timers[index].counter
+      : aligned === TIMER_REGISTER.TARGET
+        ? this.timers[index].target
+        : 0;
+    return (value >>> ((reg & 3) * 8)) & 0xff;
+  }
+
+  write32(offset, physicalOrValue, maybeValue) {
+    const value = toUint(maybeValue === undefined ? physicalOrValue : maybeValue);
+    const info = this._accessInfo(offset);
+    if (!info) return;
+    const { index, reg } = info;
+    const aligned = reg & 0x0c;
+    if (aligned === TIMER_REGISTER.CURRENT) this._writeCounter(index, value);
+    else if (aligned === TIMER_REGISTER.MODE) this._writeMode(index, value);
+    else if (aligned === TIMER_REGISTER.TARGET) this._writeTarget(index, value);
+  }
+
+  /** PSX-SPX marks 16-bit timer writes as "(w32)" unpredictable; model low 16 bits. */
+  write16(offset, physicalOrValue, maybeValue) {
+    const value = (Number(maybeValue === undefined ? physicalOrValue : maybeValue) >>> 0) & 0xffff;
+    this.write32(offset, 0, value);
+  }
+
+  write8(offset, physicalOrValue, maybeValue) {
+    this.ignored8BitWrites++;
+    const value = (Number(maybeValue === undefined ? physicalOrValue : maybeValue) >>> 0) & 0xff;
+    this.lastMessage = `8-bit timer write (offset 0x${((Number(offset) >>> 0) & 0x3f).toString(16)}, value 0x${value.toString(16)}) is not modelled: PSX-SPX requires 32-bit timer accesses`;
+  }
+}
+
+export { PsxTimers as Timers };

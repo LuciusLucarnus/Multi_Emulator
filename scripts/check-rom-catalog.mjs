@@ -11,6 +11,12 @@
  * tests/psx/bins/ too. Round 33 adds the nine round-39 GPU/DMA programs from
  * tests/psx/programs/, so the check compares 233 files with 233 catalog
  * entries (113 NES, 83 GB, 23 SMS/GG, 14 PSX).
+ *
+ * Round 40: the frontend stays unchanged, so the four new core-only PSX test
+ * programs (timer-compare-irq, timer-repeat-off, intc-ack, pad-query) are
+ * intentionally NOT frontend catalog entries. They are listed in
+ * CORE_ONLY_PSX_PROGRAMS and excluded from the frontend comparison; the
+ * round-40 core test checks them against the generator and golden hashes.
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -50,6 +56,13 @@ export const CATALOG_SUPPLEMENT = Object.freeze([
   'polycore-r35-vdp-sprites.sms',
   'polycore-r35-vdp-vram-latch.sms',
 ].map((file) => Object.freeze({ path: `sms/${file}`, group: 'sms' })));
+
+export const CORE_ONLY_PSX_PROGRAMS = Object.freeze([
+  'psx/programs/timer-compare-irq.hex',
+  'psx/programs/timer-repeat-off.hex',
+  'psx/programs/intc-ack.hex',
+  'psx/programs/pad-query.hex',
+]);
 
 export const SCRIPT_ROM_SUPPLEMENT = Object.freeze([
   'polycore-mmc5-exram-subdot.nes',
@@ -91,7 +104,10 @@ export function checkRomCatalog({
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
   ];
-  const allFiles = [...scanRomFiles(romDir), ...psxFiles].sort();
+  const coreOnlySet = new Set(CORE_ONLY_PSX_PROGRAMS);
+  const scanned = [...scanRomFiles(romDir), ...psxFiles].sort();
+  const ignoredCoreOnly = scanned.filter((file) => coreOnlySet.has(file));
+  const allFiles = scanned.filter((file) => !coreOnlySet.has(file));
   const entries = catalog;
   const listed = entries.map((entry) => entry.path);
   const allFileSet = new Set(allFiles);
@@ -111,6 +127,7 @@ export function checkRomCatalog({
     extra,
     duplicates,
     counts,
+    ignoredCoreOnly,
   };
 }
 
@@ -127,6 +144,9 @@ if (invokedDirectly) {
   }
   console.log(
     `ROM catalog OK: ${result.files.length} files in tests/roms/ + tests/psx/bins/ + tests/psx/programs/ = ${result.listed.length} catalog entries `
-    + `(${result.counts.nes} NES, ${result.counts.gb} GB, ${result.counts.sms} SMS/GG, ${result.counts.psx} PSX), 0 missing, 0 extra.`,
+    + `(${result.counts.nes} NES, ${result.counts.gb} GB, ${result.counts.sms} SMS/GG, ${result.counts.psx} PSX), 0 missing, 0 extra`
+    + (result.ignoredCoreOnly.length
+      ? `; ${result.ignoredCoreOnly.length} core-only round-40 PSX programs ignored (frontend unchanged).`
+      : '.'),
   );
 }

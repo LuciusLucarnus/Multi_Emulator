@@ -1,0 +1,121 @@
+/**
+ * PolyCore – PlayStation 1 system wiring for round 40.
+ *
+ * Connects the existing R3000A CPU, RAM/bus, GPU and DMA to the new timers
+ * (Timers.js), interrupt controller (Interrupt.js), controller ports
+ * (Pads.js) and SIO0/SIO1 (Sio.js):
+ * - Bus map: GPU 1F801810h-1F801817h, DMA 1F801080h-1F8010FFh,
+ *   INTC 1F801070h-1F801077h, Timers 1F801100h-1F80112Fh,
+ *   SIO 1F801040h-1F80105Fh.
+ * - Timer events call INTC.pulse(4/5/6); DMA's DICR bit 31 level drives
+ *   INTC line 3 (DMA); SIO0 JOY_STAT.9/IRQ line drives INTC line 7 (/ACK).
+ * - INTC drives R3000A Cause.IP2 via setInterruptLines(0x04) only while
+ *   (I_STAT & I_MASK) != 0. The CPU takes the interrupt exception when
+ *   Status.IEc and Status.IM2 are also set, vectors to 80000080h (BEV=0),
+ *   and RFE returns to the interrupted code.
+ * - Each CPU step advances timers and SIO by the returned CPU cycles
+ *   (every instruction currently costs 1 cycle), then synchronises the DMA
+ *   IRQ line and INTC output.
+ *
+ * Model boundaries: no scratchpad, no GPU IRQ1, no VBlank source, no
+ * cycle-accurate CPU, and DMA transfers complete synchronously inside a
+ * register write (see the individual modules and README).
+ */
+import { PsxBus } from './Memory.js';
+import { R3000A } from './R3000A.js';
+import { Gpu } from './Gpu.js';
+import { PsxDma } from './Dma.js';
+import { PsxTimers } from './Timers.js';
+import { PsxIntc, PSX_INTC_BASE, PSX_INTC_END } from './Interrupt.js';
+import { Pads } from './Pads.js';
+import { PsxSio, PSX_SIO_BASE, PSX_SIO_END } from './Sio.js';
+
+export const PSX_GPU_BASE = 0x1f801810;
+export const PSX_GPU_END = 0x1f801817;
+export const PSX_DMA_BASE = 0x1f801080;
+export const PSX_DMA_END = 0x1f8010ff;
+export const PSX_TIMERS_BASE = 0x1f801100;
+export const PSX_TIMERS_END = 0x1f80112f;
+
+export class PsxSystem {
+  constructor(options = {}) {
+    this.bus = options.bus ?? new PsxBus();
+    this.cpu = options.cpu ?? new R3000A(this.bus);
+    this.intc = options.intc ?? new PsxIntc();
+    this.timers = options.timers ?? new PsxTimers();
+    this.pads = options.pads ?? new Pads();
+    this.sio = options.sio ?? new PsxSio({
+      pads: this.pads,
+      onIrqLine: (active) => this.intc.setLine(7, active),
+    });
+    this.gpu = options.gpu ?? new Gpu();
+    this.dma = options.dma ?? new PsxDma({ bus: this.bus, gpu: this.gpu });
+
+    this.timers.onIrq = (timerIndex, source) => this.intc.pulse(source ?? (4 + timerIndex));
+    this.sio.onIrqLine = (active) => this.intc.setLine(7, active);
+    if (!this.sio.pads) this.sio.pads = this.pads;
+    this._lastDmaIrq = false;
+
+    this._mapDevices();
+    if (typeof this.cpu.attachInterruptController === 'function') {
+      this.cpu.attachInterruptController(this.intc);
+    } else {
+      this.intc.attachCpu(this.cpu);
+    }
+    this._syncDmaIrq();
+    this.intc.updateCpu();
+  }
+
+  _mapDevices() {
+    const map = (start, end, device, name) => {
+      const existing = this.bus.regions.find((region) => region.start === start && region.end === end);
+      if (existing) return;
+      this.bus.mapRegion(start, end, device, name);
+    };
+    map(PSX_GPU_BASE, PSX_GPU_END, this.gpu, 'gpu');
+    map(PSX_DMA_BASE, PSX_DMA_END, this.dma, 'dma');
+    map(PSX_INTC_BASE, PSX_INTC_END, this.intc, 'intc');
+    map(PSX_SIO_BASE, PSX_SIO_END, this.sio, 'sio');
+    map(PSX_TIMERS_BASE, PSX_TIMERS_END, this.timers, 'timers');
+  }
+
+  _syncDmaIrq() {
+    const active = !!this.dma.irqLine;
+    if (active !== this._lastDmaIrq) {
+      this._lastDmaIrq = active;
+      this.intc.setLine(3, active);
+    }
+  }
+
+  /** Execute one CPU instruction/exception and advance devices. */
+  step() {
+    const cycles = this.cpu.step();
+    if (cycles > 0) {
+      this.timers.tick(cycles);
+      this.sio.tick(cycles);
+    }
+    this._syncDmaIrq();
+    this.intc.updateCpu();
+    return cycles;
+  }
+
+  /** Run until the CPU reaches a self-jump (`j .`) or maxSteps is reached. */
+  runUntilHalt(maxSteps = 200000) {
+    let steps = 0;
+    while (steps < maxSteps && !this.isSelfJump()) {
+      this.step();
+      steps++;
+    }
+    return steps;
+  }
+
+  isSelfJump(pc = this.cpu.pc) {
+    const address = pc >>> 0;
+    const word = this.bus.read32(address);
+    if ((word >>> 26) !== 2) return false;
+    const target = ((((address + 4) & 0xf0000000) | ((word & 0x03ffffff) << 2)) >>> 0);
+    return target === address;
+  }
+}
+
+export { PsxSystem as System };

@@ -2,8 +2,11 @@
 
 Dieser Ordner ist der Grundstein für die PlayStation-1-Unterstützung. Runde 38
 legte CPU, Speicherkarte/Bus-Stub und den eigenen Test-Binär-Bau an; Runde 39
-erweitert den Kern um GPU (`Gpu.js`) und DMA (`Dma.js`). Es gibt **kein BIOS,
-kein CD-Image, keine fremden Dateien** und keine fremden Texturen.
+erweiterte den Kern um GPU (`Gpu.js`) und DMA (`Dma.js`); Runde 40 ergänzt
+Timer (`Timers.js`), Interrupt-Controller (`Interrupt.js`), Controller-Ports
+(`Pads.js`), SIO0/SIO1 (`Sio.js`) und die Systemverdrahtung (`System.js`). Es
+gibt **kein BIOS, kein CD-Image, keine fremden Dateien** und keine fremden
+Texturen.
 
 ## Was bereits gebaut und getestet ist
 
@@ -82,6 +85,54 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
   GPU→RAM, SyncMode 0/3 sind Stubs mit klarer Meldung in `lastMessage` und
   `stubMessages`; Details und Annahmen im Runde-39-Abschnitt.
 
+### Timer (`Timers.js`, Runde 40)
+
+- Drei 16-Bit-Root-Counter an `0x1F801100`–`0x1F80112F` (CURRENT/MODE/TARGET
+  je Kanal `0x1F801100 + N*10h`), Quellen System-Clock, Dot-Clock (T0), HBlank
+  (T1), System/8 (T2), Compare/ZRET/Repeat/Toggle/Pulse, EQUF/OVFF/INTF.
+- Compare-Flag EQUF wird **vor** dem Reload gesetzt (Zähler zeigt TARGET);
+  ZRET setzt auf 0 (nicht TARGET+1), mit zwei sichtbaren Null-Zyklen bei
+  System-Clock; ohne ZRET läuft der Zähler bis FFFF weiter; FFFF setzt OVFF/
+  OVFL, der 16-Bit-Wrap zeigt 0 für einen Zyklus. Repeat=0 löst nur beim ersten
+  Event einen IRQ aus; MODE- und COUNTER-Write re-armen; Toggle-LEVL toggelt
+  INTF und IRQ nur bei 1→0; TARGET=0 mit ZRET bleibt 0, EQUF bleibt, kein IRQ.
+- EQUF/OVFF werden durch MODE-Lesen (auch oberes Byte) und MODE-Schreiben
+  gelöscht; COUNTER-/TARGET-Lesen löscht nichts. Details, Quellen und
+  Annahmen im Runde-40-Abschnitt; `TIMER_NOT_MODELLED` exportiert die Grenzen.
+
+### Interrupt-Controller (`Interrupt.js`, Runde 40)
+
+- I_STAT (`0x1F801070`) und I_MASK (`0x1F801074`), Bits 0–10 gültig
+  (`0x7FF`), Bits 11–15 immer 0. I_STAT ist edge-getriggert; Schreiben auf
+  I_STAT: **0 löscht, 1 = keine Änderung** (`iStat &= value`), Schreiben auf
+  I_MASK: **1 aktiviert, 0 deaktiviert**.
+- `(I_STAT & I_MASK) != 0` treibt `R3000A.setInterruptLines(0x04)` →
+  Cause.IP2 (Bit 10); die Exception braucht zusätzlich Status.IM2 und
+  Status.IEc. Quellen: PSX-SPX „Interrupts“; Testfälle in beide Richtungen in
+  `interrupt.test.js` und `intc-ack.hex`.
+
+### Controller und Serial (`Pads.js`, `Sio.js`, Runde 40)
+
+- Zwei Controller-Ports (`Pads`), digitales Pad (`DigitalPad`, ID `5A41h`,
+  active-low Buttons) mit Protokoll `01h` → Hi-Z/FFh, `42h` → `41h`, `5Ah`,
+  Buttons Low/High; `/ACK` nur auf den ersten vier Bytes, nicht auf dem letzten.
+- SIO0 (`0x1F801040` DR, `0x1F801044` STAT, `0x1F801048` MODE, `0x1F80104A`
+  CTRL, `0x1F80104E` BAUD): Übertragung nur bei Select (CTRL.1) + TXEN
+  (CTRL.0), 8-Byte-RX-FIFO mit Preview, DSR (/ACK, STAT.7), sticky IRQ
+  (STAT.9) und IRQ7-Anbindung an I_STAT.7; ACK-Verzögerung und -Pulsdauer
+  sind als Annahme markiert (`SIO_ACK_DELAY_CYCLES`/`SIO_ACK_PULSE_CYCLES`).
+- SIO1 (`0x1F801050`–`0x1F80105F`) ist ein Stub mit klarer Meldung in
+  `lastMessage`/`stubMessages` und `stubAccesses`; Siehe `PAD_NOT_MODELLED`
+  und `SIO_NOT_MODELLED`.
+
+### Systemverdrahtung (`System.js`, Runde 40)
+
+- `PsxSystem` verbindet Bus, R3000A, GPU, DMA, Timer, INTC, Pads und SIO:
+  Timer-IRQs → INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7, DMA-`irqLine` → Bit 3;
+  INTC → Cause.IP2 → Exception-Vektor `0x80000080` und RFE zurück.
+- `step()` führt eine CPU-Instruktion aus und tickt Timer/SIO um die
+  verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus).
+
 ### Eigener Hex-Assembler und Test-Binaries (`tools/`)
 
 - `tools/asm-mips.js`: Zwei-Pass-MIPS-I-Assembler für die hier genutzten
@@ -91,72 +142,196 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
 - `tools/psx-test-bins.js` erzeugt `tests/psx/bins/*.hex` vollständig aus
   eigenem Quelltext: `alu.hex`, `branches.hex`, `loaddelay.hex`, `muldiv.hex`
   und `exceptions.hex` (Handler bei `0x80000080`, Main bei `0x80000100`,
-  Log bei `0x80000200`). Zusätzlich erzeugt es die neun Runde-39-Programme in
-  `tests/psx/programs/*.hex` (eigener, synthetischer Hex-/Kommandoinhalt, keine
-  fremden Texturen/Spiele).
+  Log bei `0x80000200`). Zusätzlich erzeugt es die neun Runde-39-Programme und
+  die vier Runde-40-Programme in `tests/psx/programs/*.hex` (eigener,
+  synthetischer Hex-/Kommandoinhalt, keine fremden Texturen/Spiele).
 - Tests unter `tests/psx/` prüfen CPU-Befehle, Delay-Slots, Exceptions,
-  Speicherkarte/Bus-Stub, die Binaries selbst sowie GPU, DMA und die neun
-  Runde-39-Programme.
+  Speicherkarte/Bus-Stub, die Binaries selbst sowie GPU, DMA, Timer, INTC,
+  Controller/SIO, Systemverdrahtung, die neun Runde-39- und die vier
+  Runde-40-Programme.
 
 ## Noch nicht gebaut
 
-CD-ROM, SPU, Timer, Interrupt-Controller (INTC), Controller/Serial, BIOS-HLE,
-TLB/MMU, GTE, Cache, CD-Image-Unterstützung und ein vollständiger
-PSX-Save-State fehlen. GPU und DMA sind als Grundstein vorhanden, aber nicht
-zyklusgenau und ohne FIFO-/Bus-Timing (siehe Runde 39). Nichts darüber hinaus
-ist in dieser Runde implementiert oder zugesagt.
+Nach Runde 40 sind Timer, INTC, Controller-Ports (digitales Pad) und SIO0
+vorhanden. Der verbleibende Rest sind **CD-ROM, SPU, GTE, MMU/TLB, Cache und
+BIOS/HLE** sowie CD-Images, ein vollständiger PSX-Save-State und echte
+Zyklusgenauigkeit. GPU und DMA sind Grundstein (Runde 39), Timer/SIO-Timing
+ist modelliert (Runde 40), aber nicht zyklusgenau. Nichts darüber hinaus ist
+implementiert oder zugesagt.
 
-## Plan für die nächsten Runden
+## Verbleibender Rest (Plan nach Runde 40)
 
-Die Geräte sollen über den vorhandenen `PsxBus.mapRegion()`-Hook und klare
-Schnittstellen angebunden werden, ohne den CPU-Kern zu ändern.
+- **CD-ROM:** Register-/FIFO-Modell (`0x1F801800`–`0x1F801803`) mit
+  Kommando-/Antwort-FIFOs, Statusbits und IRQ2; Disc-Image-Leser später
+  separat. Kein BIOS, kein fremdes Image, nur synthetische Testdaten.
+- **SPU:** Registermodell für 24 ADPCM-Stimmen, Haupt-/Reverb-Lautstärken,
+  RAM-Transfer (`0x1F801C00`–`0x1F801DFF`), später Sample-Takt und Mischung;
+  zuerst Register/RAM testen, danach ADPCM und Ton.
+- **GTE (COP2):** 64-Bit-Akkumulator, 3D-Vektor-/Projektions-/Lichtbefehle und
+  Datenregister; eigener Test-Binärsatz, noch nicht begonnen.
+- **MMU/TLB:** KUSEG/KSEG2-Übersetzung, 32 TLB-Einträge, CP0-Register 0–7,
+  TLB-Exceptions; der Bus bildet derzeit alles direkt auf 29 Bit ab.
+- **Cache:** Instruction-/Data-Cache (1 KiB I-Cache, 1 KiB D-Cache), Tag-/
+  Dirty-/Valid-Bits, Isolate-/Scratchpad (`0x1F800000`, 1 KiB) und Cache-
+  Kontrollbefehle; aktuell gibt es keinen Cache und kein Scratchpad.
+- **BIOS/HLE:** Boot-ROM-Ersatz nur aus freier, eigener HLE-Quelle oder einer
+  lizenzierten BIOS-Datei; kein BIOS im Repository. Dazu Kernel-/A0-/B0-/
+  C0-HLE-Tabellen und Boot-Ablauf.
+- **Weitere Ausbaupunkte:** GPU-IRQ1/VBlank-Quelle, FIFO-/Bus-Timing,
+  exakte CPU-Zykluskosten, VBlank-Timer-Sync für T0/T1, Speicherkarten- und
+  Analog-Pad-Protokolle, SIO1-Linkkabel, vollständiger Save-State.
 
-### Timer (nächster kleiner Schritt)
+## Runde 40: Timer, INTC, Controller/Serial
 
-- Drei 16-Bit-Timer mit Ziel-/Vergleichsmodus, Reset-on-Target, IRQ und
-  `/8`-Prescaler an den physikalischen Adressen `0x1F801100`–`0x1F80112F`.
-- Schnittstelle: `read32(offset)`, `write32(offset, value)`, `tick(cycles)`;
-  CPU/System ruft `tick` mit den verbrauchten CPU-Zyklen auf. IRQ-Leitung in
-  den geplanten INTC/`Cause.IP`-Pfad.
-- Benötigte CPU-Ergänzungen: exakte Zykluskosten pro Befehl (Loads/Stores,
-  Branches, Mult/Div) statt 1 Zyklus Fundament.
+Basis auf `main`: `ad65841` (Game-Boy-Runde 34, davor Frontend-Runde 33).
+NES, Game Boy, SMS/GG, Frontend und `tests/psx/bins/` blieben unverändert.
+Neu sind `systems/psx/Timers.js`, `Interrupt.js`, `Pads.js`, `Sio.js`,
+`System.js`; erweitert wurden `R3000A.js` (`attachInterruptController`),
+`index.js`, `tools/psx-test-bins.js` und `scripts/check-rom-catalog.mjs`
+(letzteres nimmt die vier reinen Kern-Programme von der unveränderten
+Frontend-Katalogprüfung aus: weiter 233 = 233, 4 ignoriert). Neue Tests:
+`tests/psx/timers.test.js`, `interrupt.test.js`, `sio.test.js`,
+`system.test.js`, `round40-programs.test.js`; neue Hex-Programme:
+`tests/psx/programs/timer-compare-irq.hex`, `timer-repeat-off.hex`,
+`intc-ack.hex`, `pad-query.hex`. Kein BIOS, kein CD-Image, keine fremden
+Texturen oder Spieldaten, keine neuen Abhängigkeiten.
 
-### Interrupt-Controller und Bus
+### Quellen
 
-- INTC (`0x1F801070`/`0x1F801074`) mit I_STAT/I_MASK, Verdrahtung auf
-  `R3000A.setInterruptLines()` (IP2 für Geräte, IP0 für VBlank/Timer).
-- Getrennte Bus-Geräte für RAM, Scratchpad (`0x1F800000`, 1 KiB), BIOS-ROM
-  (nur falls später eine freie HLE- oder lizenzierte Quelle genutzt wird),
-  Speicherkarten-SIO und das `0x1F80xxxx`-I/O-Fenster.
+- PSX-SPX (Nocash): <https://psx-spx.consoledev.net/timers/>,
+  <https://psx-spx.consoledev.net/interrupts/>,
+  <https://psx-spx.consoledev.net/controllersandmemorycards/>,
+  <https://psx-spx.consoledev.net/serialinterfacessio/> sowie
+  `dev/timers/` (Repeat-/Re-Trigger-Hinweise) und „Controller and Memory Card
+  Signals“ (ACK nur für weitere Bytes, Kernel wartet/ignoriert ~100 Zyklen).
+- Hardware-Gegenproben: <https://psx.wiki/hardware/timers>,
+  <https://psx.wiki/tests/timers2> (MODE-Readback 0400h, ZRET-Sequenz 0,0,1…
+  mit Periode TARGET+2, EQUF/OVFF-Löschung durch MODE-Read inkl. oberem Byte,
+  TARGET-0-Verhalten, Toggle- vs. Pulse-Wiederholung, Counter-Write),
+  <https://psx.wiki/hardware/interrupts> und <https://psx.wiki/hardware/sio>
+  (DSR = /ACK auf SIO0, Stat-Bits).
+- Vergleichsimplementierungen für Timing-Details: DuckStation (`timers.cpp`,
+  `pad.cpp`), PCSX-Redux, PCSX2 (`SioTypes.h`/`Sio0.cpp`); nur als Abgleich,
+  maßgeblich sind PSX-SPX und die psx.wiki-Hardwaretests.
+- Grenzen sind zusätzlich als `TIMER_NOT_MODELLED`, `PAD_NOT_MODELLED` und
+  `SIO_NOT_MODELLED` exportiert und in den Modulen kommentiert.
 
-### GPU (Ausbau nach Runde 39)
+### Belegt umgesetzt
 
-- FIFO-Backlog, exakte GPUSTAT-Ready-/Busy-Zeiten, VBlank-/Feldtiming und
-  Interrupt-Anbindung an den INTC, 24-Bit-Display und 2-MiB-VRAM-Modus.
-- Exakte Subpixel-/DDA-Rundung der Hardware-Rasterisierung statt des aktuellen
-  Integer-/Floor-Modells.
+- **Timer:** Drei 16-Bit-Zähler an `0x1F801100 + N*10h` mit CURRENT/MODE/
+  TARGET; T0-Quellen Sysclk/Dotclock, T1 Sysclk/HBlank, T2 Sysclk/Sysclk/8
+  über Bits 8/9; MODE-Bits 0–9 gespeichert, Bit 10 INTF (1 = kein IRQ; MODE-
+  Write setzt 1), Bits 11 EQUF und 12 OVFF, Bits 13–15 = 0; Reset liest
+  0400h. Compare setzt EQUF **beim Erreichen von TARGET, bevor** der Reload
+  stattfindet (Zähler zeigt in diesem Tick TARGET); ZRET=1 lädt auf **0**
+  (nicht TARGET+1) und hält 0 für zwei Sysclk-Zyklen (Periode TARGET+2);
+  ZRET=0 läuft über TARGET hinaus bis FFFF. FFFF setzt OVFF/OVFL; der 16-Bit-
+  Wrap zeigt 0 für einen Zyklus. ZRET+OVFL+CMP auf TARGET=FFFF setzt beide
+  Flags und löst in einem Tick nur einen IRQ aus. Repeat=0 löst nur beim
+  ersten Event aus (EQUF/OVFF werden weiter gesetzt); MODE-Write re-armt
+  (zusätzlich COUNTER-Write als Annahme). Toggle (LEVL=1) toggelt INTF pro
+  Event und löst nur beim Übergang 1→0 aus (Repeat: jeder zweite Event;
+  One-Shot bleibt INTF=0); Pulse löst pro Event aus und zieht INTF kurz auf 0.
+  TARGET=0 mit ZRET bleibt bei 0, EQUF bleibt gesetzt, kein IRQ. EQUF/OVFF
+  werden durch MODE-Lesen (auch oberes Byte) und MODE-Schreiben gelöscht,
+  nicht durch COUNTER-/TARGET-Lesen. COUNTER-Write gleich TARGET oder FFFF
+  setzt EQUF (TARGET+1 nicht), ohne IRQ; T2-Sync GATF=1/GATM=0 oder 3 stoppt.
+- **INTC:** I_STAT (`0x1F801070`) Schreiben **0 = Bit löschen, 1 = keine
+  Änderung**; ein geschriebenes 1 setzt kein Bit. I_MASK (`0x1F801074`)
+  normales R/W: **1 = aktivieren, 0 = deaktivieren**, Bits 11–15 immer 0.
+  I_STAT ist edge-getriggert (nur 0→1 der Quelle setzt; gehaltene Leitungen
+  setzen ein gelöschtes Bit nicht erneut). `(I_STAT & I_MASK) != 0` setzt
+  Cause.IP2 (Bit 10); die Exception feuert nur mit Status.IM2 und Status.IEc.
+- **Pads/SIO0:** Digital-Pad-Protokoll: Adresse `01h` → Hi-Z (FFh gelesen),
+  Kommando `42h` → ID Low `41h`, ID High `5Ah`, Buttons Low, Buttons High;
+  Buttons active-low (0 = gedrückt; Select/Start/Up/Right/Down/Left/L2/R2/
+  L1/R1/Dreieck/Kreis/Kreuz/Quadrat); `/ACK` nach Adresse und den ersten drei
+  Datenbytes, nicht nach dem letzten Byte. Übertragung nur bei Select
+  (CTRL.1 low) und TXEN (CTRL.0); leerer Port/falscher Befehl liefert FFh ohne
+  ACK/IRQ. JOY_CTRL gespeicherte Bits 0–2 und 8–13 (`3F07h`), Bit 4 ACK/IRQ-
+  Clear und Bit 6 Reset write-only; JOY_MODE gespeichert `013Fh`; JOY_BAUD
+  16 Bit. JOY_STAT: TX-bereit/leer, RXRDY, DSR (Bit 7 = /ACK low), sticky IRQ
+  (Bit 9); CTRL.4 löscht JOY_STAT.9, INTRST setzt die JOY-Register zurück.
+  RX-FIFO (8 Byte) mit 1-/4-Byte-Preview-Verhalten beim Lesen; Slot-Bit 13
+  wählt Port 2. SIO1 ist ein Stub mit klarer Meldung in `lastMessage` /
+  `stubMessages`.
+- **R3000A/System:** Timer-IRQs (Bits 4/5/6), Pad-IRQ (Bit 7) und DMA-IRQ3
+  (Bit 3, optional mitverdrahtet) gehen an den INTC; INTC treibt Cause.IP2;
+  die Programme erreichen den Handler bei `0x80000080`, bestätigen I_STAT
+  (Pad zusätzlich CTRL.4) und verlassen ihn per `RFE` im `JR`-Delay-Slot.
 
-### CD-ROM
+### Klarstellungen zu Aufgabenformulierungen
 
-- Zuerst nur das Register-/FIFO-Modell (`0x1F801800`–`0x1F801803`) mit
-  Kommando-/Antwort-FIFOs, Statusbits und IRQ; Disc-Image-Leser später separat.
-- Kein BIOS und kein fremdes Image im Repository; Tests nur mit eigenen,
-  synthetischen Sektor-/FIFO-Testdaten.
+- **„8-Bit/16-Bit-Compare-Modus“:** Einen solchen Modus gibt es weder in
+  PSX-SPX noch in psx.wiki oder DuckStation. Die Root-Counter sind immer
+  16 Bit und der Compare-Wert ist immer 16 Bit. PSX-SPX markiert 8-/16-Bit-
+  Schreibzugriffe auf Timer als unzuverlässig („(w32)“). Deshalb ist nichts
+  erfunden: 32-Bit-Zugriffe sind der Standard, 16-Bit-Writes aktualisieren die
+  unteren 16 Bit (Annahme), 8-Bit-Writes werden ignoriert und gezählt.
+- **INTC „an denselben Bits schreiben wie lesen“:** Die Wirkung von 1 hängt
+  vom Register ab: Auf I_STAT bedeutet 1 „keine Änderung“ (0 löscht), auf
+  I_MASK bedeutet 1 „aktivieren“ (0 deaktiviert). Ein pauschales „Write 1
+  löscht/setzt“ ist laut PSX-SPX falsch; beides wird in `interrupt.test.js`
+  und `intc-ack.hex` in beide Richtungen geprüft.
 
-### SPU
+### Annahmen und Modellgrenzen (im Code markiert)
 
-- Registermodell für 24 ADPCM-Stimmen, Haupt- und Reverb-Lautstärken,
-  RAM-Transfer (`0x1F801C00`–`0x1F801DFF`), später Sample-Takt und Mischung.
-- Zuerst Register-/RAM-Verhalten testen, danach ADPCM-Dekodierung und Ton.
+- **Timer-Timing:** Dotclock 11/7 pro CPU-Zyklus, HBlank alle 2154 CPU-Zyklen
+  (GPU nicht zyklusgenau); Pulsweite 2 Timer-Eingangstakte; MODE-Reset hält 0
+  für 2 Sysclk-Takte (0 bei anderen Quellen, PCSX-Redux/psx.wiki); COUNTER-
+  Write hält 1 Takt (DuckStation; PSX-SPX nennt 2); COUNTER-Write re-armt
+  One-Shot; COUNTER-Write FFFF setzt EQUF, aber kein OVFF/IRQ;
+  T0/T1-Sync-Modi (HBlank/VBlank-Gating) nur gespeichert; obere 16 Bit der
+  Timer-Reads liefern 0 statt Garbage; 16-Bit-Writes unten; 8-Bit-Writes
+  ignoriert; T2-Sync-Stop/free-run modelliert.
+- **INTC-Zugriffe:** 16-Bit-Writes werden als Write der unteren 16 Bit
+  modelliert, 8-Bit-Writes ignoriert und gezählt (PSX-SPX: 32-Bit ist der
+  korrekte Zugriff).
+- **Controller/SIO0:** Byte-Transfer dauert `SIO_ACK_DELAY_CYCLES = 100`
+  CPU-Zyklen (Annahme: Kernel ignoriert /ACK in den ersten ~100 Zyklen);
+  /ACK-Puls (`JOY_STAT.7`) dauert `SIO_ACK_PULSE_CYCLES = 100` Zyklen
+  (PSX-SPX: ~100 Zyklen / mindestens 2 µs). Der Hardware-Glitch, dass
+  JOY_STAT.9 nicht gelöscht werden kann, solange /ACK low ist, ist nicht
+  modelliert (CTRL.4 wirkt jederzeit). Bit-Timing (SCK 250 kHz, CPOL/CPHA,
+  BAUD-Faktor), TXEN-Latching, RXEN-Force-High und TX-/RX-FIFO-IRQs sind nicht
+  modelliert (nur /ACK-IRQ7); CTRL.6-Reset setzt MODE/BAUD/CTRL mit zurück
+  (Annahme); 16-/32-Bit-Packing von MODE/CTRL/BAUD ist Modell, 32-Bit-Zugriffe
+  auf SIO0 laut PSX-SPX CROP; leeres DR liest FFh; Hi-Z des Adressbytes wird
+  als FFh gelesen; Deselect bricht einen laufenden Byte-Transfer ab. Nicht
+  modelliert: Speicherkarten, Analog-Pad, Multitap, Maus, Lightgun, SIO1.
+- **CPU/System:** Jede Instruktion kostet weiterhin 1 Zyklus; kein VBlank/
+  GPU-IRQ1, keine DMA-Zykluszeit, kein Scratchpad, kein Cache/TLB. DMA-IRQ3
+  wird über den DICR-Bit-31-Pegel in `step()` synchronisiert.
 
-### Reihenfolge und Abhängigkeiten
+### Testprogramme und Golden-Hashes
 
-1. Timer + INTC + exakte Zykluskosten (Voraussetzung für spätere Geräte-IRQs).
-2. Scratchpad und I/O-Fenster im Bus.
-3. GPU/DMA an Bus, INTC und Timing anbinden (Runde 39 setzt die Register-,
-   VRAM- und Kommandosemantik voraus).
-4. CD-ROM-Register/FIFO.
-5. SPU-Register/RAM, danach Ton.
+Vier eigene Hex-Programme in `tests/psx/programs/` (Generator in
+`tools/psx-test-bins.js`, Handler `0x80000080`, Main `0x80000200`, Log
+`0x8001F000`, Marker `600Dh`, jeweils Vollbild-GP0-Fill aus den Log-Werten):
+
+| Programm | Inhalt | SHA-256 des 320×240-RGB888-Framebuffers |
+|---|---|---|
+| `timer-compare-irq.hex` | Timer2 Compare-IRQ (IRQ6), Repeat-Pulse, ZRET, 3 IRQs; MODE-Read zeigt EQUF und löscht es | `135789050f9932f32c94604eeff184f5911bf9f70e1307b5f489aae462952aec` |
+| `timer-repeat-off.hex` | Timer2 One-Shot (REPT=0): 1 IRQ, nach Wartezeit weiter 1, MODE-Write re-armt auf 2, danach still | `afe39a8ce22101e2b62f9944c3c17ac689604b52eb9baf5cdadbbbdb4ce92b4f` |
+| `intc-ack.hex` | I_STAT Write-1-No-Change/Write-0-Clear, I_MASK Write-1-Enable, Bits 11–15 = 0, Handler-Ack 2× | `50ba84dcb4dd7481c5f4c3b7b2e81c21308d6e48555eead61784ea4d72fa9954` |
+| `pad-query.hex` | Digital-Pad-Abfrage (Buttons `0xFFFE`) → `FF 41 5A FE FF`, 4 ACK-IRQs, Select-Gate | `dfa1bb2a373ad8d4072640f0ad4228f211d6ed72f1dd56b8c37799d563afaeb0` |
+
+Negative Tests: falsche Timer-Rundung/ZRET-auf-TARGET+1, EQUF-Löschung durch
+COUNTER-Read, „Read-Clear“/„Write-1-Clear“ bei I_STAT, CPU-IRQ ohne
+`(I_STAT & I_MASK)`, gehaltene Leitung ohne neuen Edge, Übertragung ohne
+Select, vorzeitige Antwort vor der ACK-Verzögerung, ACK/IRQ auf dem letzten
+Byte, leerer Port ohne ACK/IRQ, SIO1-Stub ohne Wirkung; `pad-query.hex` wird
+zusätzlich mit anderen Buttons (`0xFFF6`) und ohne Pad ausgeführt (andere
+Logs/Hashes, kein IRQ).
+
+### Prüfungen
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | 101/101 grün (davon 34 neue Runde-40-Tests) |
+| Root `npm test` | 1317 Tests, 1317 grün, 0 Fehler (483,2 s) |
+| `npm run roms:check` | 233 Dateien = 233 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 14 PSX), 0 fehlend, 0 überzählig; 4 kern-eigene Runde-40-Programme von der Frontend-Prüfung ausgenommen |
+| `npm run build` | 433 Dateien, 57295.8 KiB in `dist/` |
 
 ## Runde 39: GPU und DMA
 

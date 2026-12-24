@@ -1023,6 +1023,506 @@ export function writeRound39TestBinaries(outputDir = ROUND39_OUT_DIR) {
   return { built, written, outputDir };
 }
 
+// ---------------------------------------------------------------------------
+// Round 40: timer / INTC / pad controller test programs.
+// Layout: reset jump at 0x80000000, IRQ handler at 0x80000080, main at
+// 0x80000200, log at 0x8001F000, stack top at 0x8001E000. The IRQ handler
+// saves/restores EPC via $k1, acknowledges the INTC source and leaves with
+// RFE in the JR delay slot. All programs draw a full-screen GP0 fill derived
+// from their log values, so the existing framebuffer golden-hash mechanism
+// covers both CPU/IRQ behaviour and GPU output.
+// ---------------------------------------------------------------------------
+const ROUND40_MARKER = 0x600d;
+
+const ROUND40_TIMER_IRQ_HANDLER = `
+_irq_handler:
+  mfc0 $k1, $14              ; EPC
+  nop
+  addiu $sp, $sp, -4
+  sw $k1, 0($sp)
+  lui $k0, 0x1F80
+  ori $k0, $k0, 0x1070        ; I_STAT
+  li $k1, 0x7BF               ; all valid bits 1 except Timer2 bit6=0
+  sw $k1, 0($k0)              ; write 0 clears bit6, write 1 leaves others
+  lui $k0, 0x8002
+  lw $k1, -0x1000($k0)         ; irqCount
+  nop
+  addiu $k1, $k1, 1
+  sw $k1, -0x1000($k0)
+  lw $k1, 0($sp)
+  nop
+  addiu $sp, $sp, 4
+  jr $k1
+  rfe
+`;
+
+const ROUND40_PAD_IRQ_HANDLER = `
+_irq_handler:
+  mfc0 $k1, $14              ; EPC
+  nop
+  addiu $sp, $sp, -4
+  sw $k1, 0($sp)
+  lui $k0, 0x1F80
+  ori $k0, $k0, 0x1040        ; SIO0 base
+  li $k1, 0x77F               ; all valid bits 1 except Pad bit7=0
+  sw $k1, 0x30($k0)           ; I_STAT.7 cleared (1F801070)
+  lhu $k1, 0x0A($k0)          ; JOY_CTRL
+  nop
+  ori $k1, $k1, 0x0010        ; ACK/IRQ clear (CTRL.4)
+  sh $k1, 0x0A($k0)
+  lui $k0, 0x8002
+  lw $k1, -0x1000($k0)         ; padIrqCount
+  nop
+  addiu $k1, $k1, 1
+  sw $k1, -0x1000($k0)
+  lw $k1, 0($sp)
+  nop
+  addiu $sp, $sp, 4
+  jr $k1
+  rfe
+`;
+
+const ROUND40_GPU_FILL_TAIL = `
+  ; Fill the 320x240 screen with the colour in $t0 (0x02BBGGRR).
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)            ; GP1(00) reset
+  sw $t0, 0($s1)              ; GP0 fill colour
+  sw $zero, 0($s1)            ; position (0,0)
+  li $t1, 0x00F00140          ; 320x240
+  sw $t1, 0($s1)
+  li $t1, 0x03000000          ; display enable
+  sw $t1, 4($s1)
+  li $t1, 0x05000000          ; display start (0,0)
+  sw $t1, 4($s1)
+  li $t1, 0x08000001          ; 320x240 NTSC
+  sw $t1, 4($s1)
+  li $t1, 0x06C58258          ; horizontal range
+  sw $t1, 4($s1)
+  li $t1, 0x07040010          ; vertical range
+  sw $t1, 4($s1)
+`;
+
+const ROUND40_TIMER_IRQ_HANDLER_IRQCOUNT_18 = ROUND40_TIMER_IRQ_HANDLER
+  .replace('lw $k1, -0x1000($k0)', 'lw $k1, -0xFE8($k0)') // 0x8001F018 relative to 0x80020000
+  .replace('sw $k1, -0x1000($k0)', 'sw $k1, -0xFE8($k0)');
+
+export const ROUND40_TEST_SOURCES = {
+  'timer-compare-irq.hex': {
+    origin: 0x80000000,
+    source: `
+; Timer2 (IRQ6) compare IRQ, repeat pulse mode, ZRET=1, sysclk.
+; Target=60: handler runs 3 times; MODE read shows EQUF then clears it.
+.org 0x80000000
+_start:
+  j _main
+  nop
+.org 0x80000080
+${ROUND40_TIMER_IRQ_HANDLER}
+.org 0x80000200
+_main:
+  li $sp, 0x8001E000
+  li $s0, 0x1F801000
+  li $s2, 0x8001F000
+  sw $zero, 0($s2)            ; irqCount = 0
+  sw $zero, 0x70($s0)         ; I_STAT = 0 (write 0 clears all)
+  li $t0, 0x40
+  sw $t0, 0x74($s0)           ; I_MASK = Timer2 (bit6)
+  li $t0, 60
+  sw $t0, 0x128($s0)          ; T2 TARGET = 60
+  li $t0, 0x58                ; ZRET | CMP | REPT, sysclk
+  sw $t0, 0x124($s0)          ; T2 MODE
+  li $t0, 0x0401              ; Status.IM2 + IEc
+  mtc0 $t0, $12
+  nop
+_wait:
+  lw $t1, 0($s2)
+  nop
+  li $t2, 3
+  sltu $t3, $t1, $t2
+  bne $t3, $zero, _wait
+  nop
+  sw $zero, 0x74($s0)         ; mask off further timer IRQs
+  lw $t4, 0x124($s0)          ; MODE read: EQUF set, clears EQUF/OVFF
+  nop
+  lw $t5, 0x124($s0)          ; second read: EQUF cleared
+  nop
+  lw $t6, 0x120($s0)          ; running counter snapshot
+  nop
+  sw $t4, 4($s2)
+  sw $t5, 8($s2)
+  sw $t6, 12($s2)
+  ; Colour: R = count<<4, G = mode1 low byte, B = mode2 low byte.
+  lw $t0, 0($s2)
+  nop
+  sll $t0, $t0, 4
+  lw $t1, 4($s2)
+  nop
+  andi $t1, $t1, 0xff
+  sll $t1, $t1, 8
+  or $t0, $t0, $t1
+  lw $t1, 8($s2)
+  nop
+  andi $t1, $t1, 0xff
+  sll $t1, $t1, 16
+  or $t0, $t0, $t1
+  li $t1, 0x02000000
+  or $t0, $t0, $t1
+${ROUND40_GPU_FILL_TAIL}
+  li $t0, ${ROUND40_MARKER}
+  sw $t0, 0x10($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'timer-repeat-off.hex': {
+    origin: 0x80000000,
+    source: `
+; Timer2 one-shot (REPT=0) compare IRQ: first event increments irqCount to
+; 1, later target events over many periods must not IRQ. A MODE write
+; re-arms one-shot and the second event increments to 2, then silence again.
+.org 0x80000000
+_start:
+  j _main
+  nop
+.org 0x80000080
+${ROUND40_TIMER_IRQ_HANDLER}
+.org 0x80000200
+_main:
+  li $sp, 0x8001E000
+  li $s0, 0x1F801000
+  li $s2, 0x8001F000
+  sw $zero, 0($s2)            ; irqCount = 0
+  sw $zero, 0x70($s0)
+  li $t0, 0x40
+  sw $t0, 0x74($s0)           ; I_MASK Timer2
+  li $t0, 30
+  sw $t0, 0x128($s0)          ; T2 TARGET = 30
+  li $t0, 0x18                ; ZRET | CMP, REPT=0 (one-shot pulse)
+  sw $t0, 0x124($s0)
+  li $t0, 0x0401
+  mtc0 $t0, $12
+  nop
+_wait1:
+  lw $t1, 0($s2)
+  nop
+  li $t2, 1
+  sltu $t3, $t1, $t2
+  bne $t3, $zero, _wait1
+  nop
+  sw $t1, 0x14($s2)           ; countAfterFirst = 1
+  ; Wait ~200 cycles (several target periods of 32 cycles).
+  li $t4, 60
+_delay1:
+  addiu $t4, $t4, -1
+  bne $t4, $zero, _delay1
+  nop
+  lw $t5, 0($s2)              ; still 1
+  nop
+  sw $t5, 4($s2)
+  li $t0, 0x18                ; MODE write re-arms one-shot
+  sw $t0, 0x124($s0)
+_wait2:
+  lw $t1, 0($s2)
+  nop
+  li $t2, 2
+  sltu $t3, $t1, $t2
+  bne $t3, $zero, _wait2
+  nop
+  sw $t1, 8($s2)
+  li $t4, 60
+_delay2:
+  addiu $t4, $t4, -1
+  bne $t4, $zero, _delay2
+  nop
+  lw $t5, 0($s2)              ; still 2
+  nop
+  sw $t5, 12($s2)
+  ; Colour: R = countAfterWait<<4, G = countAfterRearm<<4, B = countAfterWait2<<4.
+  lw $t0, 4($s2)
+  nop
+  sll $t0, $t0, 4
+  lw $t1, 8($s2)
+  nop
+  sll $t1, $t1, 4
+  sll $t1, $t1, 8
+  or $t0, $t0, $t1
+  lw $t1, 12($s2)
+  nop
+  sll $t1, $t1, 4
+  sll $t1, $t1, 16
+  or $t0, $t0, $t1
+  li $t1, 0x02000000
+  or $t0, $t0, $t1
+${ROUND40_GPU_FILL_TAIL}
+  li $t0, ${ROUND40_MARKER}
+  sw $t0, 0x10($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'intc-ack.hex': {
+    origin: 0x80000000,
+    source: `
+; INTC semantics on I_STAT/I_MASK at the same bit positions:
+; write 1 to I_STAT = no change (does not clear, does not set); write 0
+; clears; write 1 to I_MASK enables/sets; bits 11-15 read 0. Then Timer2
+; compare repeat IRQs reach the handler and it acknowledges I_STAT.6.
+.org 0x80000000
+_start:
+  j _main
+  nop
+.org 0x80000080
+${ROUND40_TIMER_IRQ_HANDLER_IRQCOUNT_18}
+.org 0x80000200
+_main:
+  li $sp, 0x8001E000
+  li $s0, 0x1F801000
+  li $s2, 0x8001F000
+  sw $zero, 0x70($s0)         ; I_STAT = 0
+  li $t0, 0x40
+  sw $t0, 0x74($s0)           ; I_MASK bit6
+  li $t0, 60
+  sw $t0, 0x128($s0)          ; T2 TARGET = 60
+  li $t0, 0x58                ; repeat compare, sysclk
+  sw $t0, 0x124($s0)
+_poll:
+  lw $t1, 0x70($s0)
+  nop
+  andi $t2, $t1, 0x40
+  beq $t2, $zero, _poll
+  nop
+  li $t0, 0x08                ; MODE without CMP/OVFL stops further events
+  sw $t0, 0x124($s0)
+  lw $t1, 0x70($s0)           ; statSet = 0x40
+  nop
+  sw $t1, 0($s2)
+  li $t0, 0xFFFFFFFF
+  sw $t0, 0x70($s0)           ; write all 1: I_STAT unchanged
+  lw $t1, 0x70($s0)
+  nop
+  sw $t1, 4($s2)
+  li $t0, 0x7BF
+  sw $t0, 0x70($s0)           ; write 0 at bit6: clears bit6 only
+  lw $t1, 0x70($s0)
+  nop
+  sw $t1, 8($s2)
+  li $t0, 0x40
+  sw $t0, 0x70($s0)           ; write 1 at cleared bit6: does not set
+  lw $t1, 0x70($s0)
+  nop
+  sw $t1, 12($s2)
+  li $t0, 0xFFFFFFFF
+  sw $t0, 0x74($s0)           ; I_MASK: bits 0-10 valid
+  lw $t1, 0x74($s0)
+  nop
+  sw $t1, 16($s2)
+  li $t0, 0x40
+  sw $t0, 0x74($s0)           ; I_MASK bit6 only
+  lw $t1, 0x74($s0)
+  nop
+  sw $t1, 20($s2)
+  sw $zero, 0x70($s0)         ; clear I_STAT before enabling CPU IRQs
+  sw $zero, 24($s2)           ; irqCount = 0
+  li $t0, 60
+  sw $t0, 0x128($s0)
+  li $t0, 0x58
+  sw $t0, 0x124($s0)
+  li $t0, 0x0401
+  mtc0 $t0, $12
+  nop
+_wait:
+  lw $t1, 24($s2)
+  nop
+  li $t2, 2
+  sltu $t3, $t1, $t2
+  bne $t3, $zero, _wait
+  nop
+  sw $zero, 0x74($s0)         ; mask off further timer IRQs
+  lw $t1, 24($s2)
+  nop
+  sw $t1, 24($s2)
+  ; Colour: R = statSet&FF, G = irqCount<<4, B = maskAll&FF.
+  lw $t0, 0($s2)
+  nop
+  andi $t0, $t0, 0xff
+  lw $t1, 24($s2)
+  nop
+  sll $t1, $t1, 4
+  sll $t1, $t1, 8
+  or $t0, $t0, $t1
+  lw $t1, 16($s2)
+  nop
+  andi $t1, $t1, 0xff
+  sll $t1, $t1, 16
+  or $t0, $t0, $t1
+  li $t1, 0x02000000
+  or $t0, $t0, $t1
+${ROUND40_GPU_FILL_TAIL}
+  li $t0, ${ROUND40_MARKER}
+  sw $t0, 0x1C($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'pad-query.hex': {
+    origin: 0x80000000,
+    source: `
+; Digital pad query on port 1: send 01 42 00 00 00, receive FF 41 5A
+; <buttons lo> <buttons hi>. The test kernel attaches a pad with buttons
+; 0xFFFE (Select pressed), so the fixed response bytes are FF 41 5A FE FF.
+; IRQ7 fires on the four ACKed bytes (not on the last), the handler clears
+; I_STAT.7 then JOY_CTRL.4, and a DR write while Select is off is ignored.
+.org 0x80000000
+_start:
+  j _main
+  nop
+.org 0x80000080
+${ROUND40_PAD_IRQ_HANDLER}
+.org 0x80000200
+_main:
+  li $sp, 0x8001E000
+  li $s0, 0x1F801040          ; SIO0 base
+  li $s2, 0x8001F000
+  sw $zero, 0($s2)            ; padIrqCount = 0
+  sw $zero, 0x30($s0)         ; I_STAT = 0 (1F801070)
+  li $t0, 0x80
+  sw $t0, 0x34($s0)           ; I_MASK bit7 (1F801074)
+  li $t0, 0x0088
+  sh $t0, 0x0E($s0)           ; JOY_BAUD = 0x0088
+  li $t0, 0x000D
+  sh $t0, 0x08($s0)           ; JOY_MODE = 0x000D
+  li $t0, 0x1003              ; TXEN | SELECT | ACK IRQ enable
+  sh $t0, 0x0A($s0)           ; JOY_CTRL
+  li $t0, 0x0401              ; Status.IM2 + IEc
+  mtc0 $t0, $12
+  nop
+  li $t0, 0x01
+  sb $t0, 0($s0)
+  jal _wait_rx
+  nop
+  lbu $t1, 0($s0)
+  nop
+  sw $t1, 4($s2)
+  li $t0, 0x42
+  sb $t0, 0($s0)
+  jal _wait_rx
+  nop
+  lbu $t1, 0($s0)
+  nop
+  sw $t1, 8($s2)
+  li $t0, 0x00
+  sb $t0, 0($s0)
+  jal _wait_rx
+  nop
+  lbu $t1, 0($s0)
+  nop
+  sw $t1, 12($s2)
+  li $t0, 0x00
+  sb $t0, 0($s0)
+  jal _wait_rx
+  nop
+  lbu $t1, 0($s0)
+  nop
+  sw $t1, 16($s2)
+  li $t0, 0x00
+  sb $t0, 0($s0)
+  jal _wait_rx
+  nop
+  lbu $t1, 0($s0)
+  nop
+  sw $t1, 20($s2)
+  li $t4, 40                   ; let any last ACK/IRQ settle
+_delay1:
+  addiu $t4, $t4, -1
+  bne $t4, $zero, _delay1
+  nop
+  li $t0, 0x1001              ; TXEN | ACK IRQ, Select off
+  sh $t0, 0x0A($s0)
+  li $t0, 0x01
+  sb $t0, 0($s0)              ; must be ignored (Select inactive)
+  li $t4, 50
+_delay2:
+  addiu $t4, $t4, -1
+  bne $t4, $zero, _delay2
+  nop
+  lhu $t1, 0x04($s0)          ; JOY_STAT
+  nop
+  andi $t1, $t1, 0x02         ; RXRDY must be 0
+  sw $t1, 24($s2)
+  lw $t1, 0($s2)              ; final pad IRQ count (must stay 4)
+  nop
+  sw $t1, 0($s2)
+  lhu $t1, 0x0E($s0)
+  nop
+  sw $t1, 28($s2)
+  lhu $t1, 0x08($s0)
+  nop
+  sw $t1, 32($s2)
+  lhu $t1, 0x0A($s0)
+  nop
+  sw $t1, 36($s2)
+  ; Colour: R = rx1 (0x41), G = rx3 (0xFE), B = irqCount<<4 (0x40).
+  lw $t0, 8($s2)
+  nop
+  andi $t0, $t0, 0xff
+  lw $t1, 16($s2)
+  nop
+  andi $t1, $t1, 0xff
+  sll $t1, $t1, 8
+  or $t0, $t0, $t1
+  lw $t1, 0($s2)
+  nop
+  sll $t1, $t1, 4
+  sll $t1, $t1, 16
+  or $t0, $t0, $t1
+  li $t1, 0x02000000
+  or $t0, $t0, $t1
+${ROUND40_GPU_FILL_TAIL}
+  li $t0, ${ROUND40_MARKER}
+  sw $t0, 0x28($s2)
+_halt:
+  j _halt
+  nop
+_wait_rx:
+  lhu $t8, 0x04($s0)
+  nop
+  andi $t8, $t8, 0x02
+  beq $t8, $zero, _wait_rx
+  nop
+  jr $ra
+  nop
+`,
+  },
+};
+
+export const ROUND40_OUT_DIR = join(ROOT, 'tests', 'psx', 'programs');
+
+export function buildRound40TestBinaries() {
+  const built = {};
+  for (const [filename, spec] of Object.entries(ROUND40_TEST_SOURCES)) {
+    built[filename] = assembleMips(spec.source, {
+      origin: spec.origin,
+      title: `PolyCore PSX R40 timer/INTC/pad test: ${filename}`,
+    });
+  }
+  return built;
+}
+
+export function writeRound40TestBinaries(outputDir = ROUND40_OUT_DIR) {
+  mkdirSync(outputDir, { recursive: true });
+  const built = buildRound40TestBinaries();
+  const written = [];
+  for (const [filename, binary] of Object.entries(built)) {
+    const target = join(outputDir, filename);
+    writeFileSync(target, binary.hex, 'utf8');
+    written.push({ filename, path: target, bytes: Buffer.byteLength(binary.hex) });
+  }
+  return { built, written, outputDir };
+}
+
 export function writeTestBinaries(outputDir = OUT_DIR) {
   mkdirSync(outputDir, { recursive: true });
   const built = buildTestBinaries();
@@ -1049,4 +1549,9 @@ if (invokedDirectly) {
     console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
   }
   console.log(`Wrote ${round39.written.length} PSX Round 39 programs to ${round39.outputDir}`);
+  const round40 = writeRound40TestBinaries();
+  for (const item of round40.written) {
+    console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
+  }
+  console.log(`Wrote ${round40.written.length} PSX Round 40 programs to ${round40.outputDir}`);
 }
