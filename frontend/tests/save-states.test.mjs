@@ -9,6 +9,7 @@ import {
   SAVE_STATE_VERSIONS,
   saveStateVersionLabel,
   saveStateSlotVersion,
+  saveStateMapperBlocks,
   isLegacyNesState,
 } from '../src/save-states.js';
 import { createMemoryStorage } from '../src/storage.js';
@@ -57,6 +58,26 @@ test('round 25: slot version helper shows the stored state version per slot', ()
   assert.equal(isLegacyNesState('nes', {}), false);
   assert.equal(isLegacyNesState('nes', null), false);
   assert.equal(isLegacyNesState('gb', { version: 1 }), false);
+});
+
+test('round 27: mapper sub-blocks in a state are read with their version', () => {
+  const nes2 = (mapper) => ({
+    version: 2,
+    block: { tag: 'NES2', version: 1, length: 1, payload: { cpu: {}, ppu: {}, apu: {}, ...(mapper === undefined ? {} : { mapper }) } },
+  });
+  const mmc5 = nes2({ name: 'MMC5', version: 1, state: { prgMode: 0, exram: [] } });
+  assert.deepEqual(saveStateMapperBlocks('nes', mmc5), [{ name: 'MMC5', version: 1 }]);
+  assert.deepEqual(saveStateMapperBlocks('nes', nes2(undefined)), [], 'NROM state has no mapper block');
+  assert.deepEqual(saveStateMapperBlocks('nes', { version: 1 }), [], 'legacy v1 state has no NES2 block');
+  assert.deepEqual(saveStateMapperBlocks('nes', { version: 2 }), [], 'missing block');
+  assert.deepEqual(saveStateMapperBlocks('nes', { version: 2, block: { tag: 'OTHER', payload: { mapper: { name: 'MMC5', version: 1 } } } }), []);
+  assert.deepEqual(saveStateMapperBlocks('nes', { version: 2, block: { tag: 'NES2', payload: { mapper: [] } } }), []);
+  assert.deepEqual(saveStateMapperBlocks('nes', { version: 2, block: { tag: 'NES2', payload: { mapper: null } } }), []);
+  assert.deepEqual(saveStateMapperBlocks('gb', mmc5), [], 'only NES carries the NES2 mapper block');
+  assert.deepEqual(saveStateMapperBlocks('nes', null), []);
+  // Missing version or name stays honest instead of inventing one.
+  assert.deepEqual(saveStateMapperBlocks('nes', nes2({ version: 1 })), [{ name: 'Mapper', version: 1 }]);
+  assert.deepEqual(saveStateMapperBlocks('nes', nes2({ name: 'MMC3' })), [{ name: 'MMC3', version: null }]);
 });
 
 test('save, load, inspect, list, count and delete work per system', () => {

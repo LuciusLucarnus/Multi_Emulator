@@ -2,7 +2,8 @@
 // info line. One row per ID (73 IDs, README round 32) with board, notes and
 // honest limits. `approximate` marks mappers that are only roughly modelled;
 // `undetermined` marks mapper 247 (not determinable, documented fallback only,
-// matching the NES core's 0 approximate mappers); `limits` lists partial gaps.
+// matching the NES core's 0 approximate mappers); `limits` lists partial gaps
+// and documented estimates (round 33: MMC5A pins, analog audio polarity).
 // Pure data + helpers, no DOM, so node:test covers it and node can verify it
 // against the core.
 
@@ -47,11 +48,11 @@ export const NES_MAPPER_TABLE = Object.freeze([
     { limits: B('PRG-RAM-Protect ($A001) und MMC6-PRG-RAM nur bei NES 2.0 (Submapper 1); bei iNES 1.0 bleibt PRG-RAM immer aktiv/beschreibbar und MMC6 wird nicht per CRC erkannt. Der A12-Filter zählt drei CPU-M2-Low-Abtastungen vor einer steigenden A12-Flanke (Sharp/NEC/MMC6), MC-ACC nutzt den ÷8-Fallflanken-Prescaler; Secondary-OAM-/CPU-Zyklus-genaue A12-Taktung ist nicht modelliert; 4-Screen nutzt den 4-KiB-PPU-VRAM.',
       'PRG RAM protect ($A001) and MMC6 PRG RAM only with NES 2.0 (submapper 1); plain iNES 1.0 keeps PRG RAM always enabled/writable and MMC6 is not detected by CRC. The A12 filter counts three CPU M2-low samples before a rising A12 edge (Sharp/NEC/MMC6), MC-ACC uses the ÷8 falling-edge prescaler; secondary-OAM/CPU-cycle-accurate A12 clocking is not modelled; 4-screen uses the 4 KiB PPU VRAM.') }),
   mapper(5, 'MMC5', 'MMC5 / MMC5A',
-    B('PRG-/CHR-Banking, ExRAM inkl. Extended Attributes, Vertical Split, Multiplier, Scanline-IRQ, Pulse/PCM; NES-2.0-Submapper 0/1.',
-      'PRG/CHR banking, ExRAM incl. extended attributes, vertical split, multiplier, scanline IRQ, pulse/PCM; NES 2.0 submappers 0/1.'),
+    B('PRG-/CHR-Banking, ExRAM inkl. Extended Attributes, Vertical Split, Multiplier, Scanline-IRQ, Pulse/PCM; MMC5A (NES-2.0-Submapper 1) mit $5207–$520A-Pins und 16-Bit-CPU-Timer; NES-2.0-Submapper 0/1.',
+      'PRG/CHR banking, ExRAM incl. extended attributes, vertical split, multiplier, scanline IRQ, pulse/PCM; MMC5A (NES 2.0 submapper 1) with $5207–$520A pins and 16-bit CPU timer; NES 2.0 submappers 0/1.'),
     {
-      limits: B('Scanline-Erkennung snoopt echte PPU-Nametable-Reads (3 gleiche Lesezugriffe + Folge-Read), In-Frame-Clear nach 3 CPU-Zyklen, Reset über $FFFA/$FFFB, $2001 und $2002; Grenzen: ExRAM-Arbitration bei gleichzeitigem CPU-/PPU-Zugriff nicht modelliert, MMC5A-Pin-Eingänge ($5207–$520A) lesen 0, PRG-RAM als zusammenhängender Superset bis 64 KiB, Pulse über den APU-Pulsmischer ohne invertierte Hardware-Polarität/Analogmischer, PCM-DAC linear 8 Bit.',
-        'Scanline detection snoops real PPU nametable reads (three identical reads + following read), in-frame clear after 3 CPU cycles, reset via $FFFA/$FFFB, $2001 and $2002; limits: ExRAM arbitration for simultaneous CPU/PPU access not modelled, MMC5A pin inputs ($5207–$520A) read 0, PRG RAM as a contiguous superset up to 64 KiB, pulses through the APU pulse mixer without inverted hardware polarity/analog mixer, PCM DAC linear 8 bit.'),
+      limits: B('Scanline-Erkennung snoopt echte PPU-Nametable-Reads (3 gleiche Lesezugriffe + Folge-Read), In-Frame-Clear nach 3 CPU-Zyklen, Reset über $FFFA/$FFFB, $2001 und $2002. Hinweise (Schätzungen, kein Fehler): MMC5A-Pin-Eingänge (CL3/SL3, $5207–$520A) lesen 0; die Hardware-Polarität der Pulse und das analoge Filter-/DAC-Netzwerk sind nicht modelliert (Pulse über den APU-Pulsmischer, PCM-DAC linear 8 Bit). Weitere Modellgrenzen: ExRAM-Arbitration bei gleichzeitigem CPU-/PPU-Zugriff nicht modelliert, PRG-RAM als zusammenhängender Superset bis 64 KiB, $5800–$5BFF-Pins statisch.',
+        'Scanline detection snoops real PPU nametable reads (three identical reads + following read), in-frame clear after 3 CPU cycles, reset via $FFFA/$FFFB, $2001 and $2002. Notes (estimates, not errors): MMC5A pin inputs (CL3/SL3, $5207–$520A) read 0; the hardware pulse polarity and analog filter/DAC network are not modelled (pulses through the APU pulse mixer, PCM DAC linear 8 bit). Other model limits: ExRAM arbitration for simultaneous CPU/PPU access not modelled, PRG RAM as a contiguous superset up to 64 KiB, $5800-$5BFF pins static.'),
     }),
   mapper(6, 'MMC3 clone', 'MMC3 clone',
     B('MMC3-Klon mit MMC3-Banking, Mirroring und IRQ.',

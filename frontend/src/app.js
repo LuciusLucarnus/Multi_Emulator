@@ -14,7 +14,7 @@ import {
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, isLegacyNesState } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, saveStateMapperBlocks, isLegacyNesState } from './save-states.js';
 import { LinkCable, isCgbDoubleSpeedWithDmgPartner } from './link-cable.js';
 import { SettingsStore, defaultSettings, sanitizeLastRom } from './settings.js';
 import { AudioEngine } from './audio.js';
@@ -2834,11 +2834,16 @@ class App {
         const versionText = slotVersion
           ? ` · ${t(lang, slotVersion.legacy ? 'shelf.slotVersionOld' : 'shelf.slotVersion', { n: slotVersion.version })}`
           : '';
+        // Round 27: mapper sub-blocks in the state (NES2 payload.mapper) with version.
+        const mapperText = saveStateMapperBlocks(sys.id, entry.state)
+          .map((block) => ` · ${t(lang, 'shelf.mapperBlock', { name: block.name, version: block.version ?? '?' })}`)
+          .join('');
+        const metaText = `${dateText}${versionText}${mapperText}${mismatch}`;
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
           <div class="slot-info">
             <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">${escapeHtml(entry.romName || 'ROM')}</span></div>
-            <div class="slot-meta">${escapeHtml(dateText)}${escapeHtml(versionText)}${escapeHtml(mismatch)}</div>
+            <div class="slot-meta" title="${escapeHtml(metaText)}">${escapeHtml(metaText)}</div>
           </div>
           <div class="slot-actions">
             ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.loadTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.load'))}</button>`}

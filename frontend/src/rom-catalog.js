@@ -68,6 +68,13 @@ const NES_ROM_MAPPERS = Object.freeze({
   'polycore-mmc5.nes': 5,
   'polycore-mmc5a.nes': 5,
   'polycore-mmc5-scanline.nes': 5,
+  'polycore-mmc5-memory.nes': 5,
+  'polycore-mmc5-nametables.nes': 5,
+  'polycore-mmc5-graphics.nes': 5,
+  'polycore-mmc5-audio.nes': 5,
+  'polycore-mmc5-irq.nes': 5,
+  'polycore-mmc5-multiplier.nes': 5,
+  'polycore-mmc5-savestate.nes': 5,
   'polycore-mapper19-audio.nes': 19,
   'polycore-namco163-8ch.nes': 19,
   'polycore-namco163.nes': 19,
@@ -102,7 +109,7 @@ const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
 
 export const ROM_CATALOG = Object.freeze([
-  // ----------------------------------------------------------------- NES (101)
+  // ----------------------------------------------------------------- NES (108)
   nes('polycore-example.nes', 'Beispiel · NROM, bewegte Kugel + Sprite-0-Split', 'Example · NROM, moving ball + sprite 0 split'),
   nes('polycore-demo.nes', 'Demo · NROM-Demospiel', 'Demo · NROM demo game'),
   nes('polycore-round11.nes', 'Runde 11 · OAMADDR-Refresh, Sprite-0, Scroll', 'Round 11 · OAMADDR refresh, sprite 0, scroll'),
@@ -192,7 +199,10 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mmc3.nes', 'MMC3 · Bankwechsel und Scanline-IRQ', 'MMC3 · banking and scanline IRQ'),
   nes('polycore-mmc4.nes', 'Mapper 10 · MMC4'),
   nes('polycore-mmc5.nes', 'MMC5 · ExRAM, Split, IRQ, PCM'),
-  nes('polycore-mmc5a.nes', 'MMC5A · Submapper 1'),
+  nes('polycore-mmc5a.nes', 'MMC5A · Submapper 1', 'MMC5A · submapper 1',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 1 (MMC5A): $5207–$520A-Pins und 16-Bit-CPU-Timer; die MMC5A-Pin-Eingänge sind als 0 geschätzt (Hinweis, kein Fehler).',
+      'NES 2.0, submapper 1 (MMC5A): $5207–$520A pins and 16-bit CPU timer; MMC5A pin inputs are modelled as 0 (estimate, not an error).') }),
   nes('polycore-mmc5-scanline.nes', 'MMC5 · Scanline-Erkennung (echte PPU-Reads)', 'MMC5 · scanline detection (real PPU reads)'),
   nes('polycore-mapper19-audio.nes', 'Mapper 19 · Namco 163 Pin22/Audio-Update', 'Mapper 19 · Namco 163 pin22/audio update'),
   nes('polycore-namco163-8ch.nes', 'Mapper 19.5 · Namco 163 8ch (+18 dB)'),
@@ -264,6 +274,48 @@ export const ROM_CATALOG = Object.freeze([
     { topic: 'timing', summary: summaryText(
       'NES 2.0, Byte 12 = 3: Dendy-Takt (35464 CPU-Zyklen/Frame, 312 Zeilen, VBlank/NMI erst ab Scanline 291); NMI-Frame-Zähler mit Sample-Speicher.',
       'NES 2.0, byte 12 = 3: Dendy timing (35464 CPU cycles/frame, 312 lines, VBlank/NMI only from scanline 291); NMI frame counter with sample buffer.') }),
+  nes('polycore-mmc5-memory.nes',
+    'MMC5 · Speicher (PRG-/CHR-Modi, ExRAM)',
+    'MMC5 · memory (PRG/CHR modes, ExRAM)',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: PRG-Modi 0–3, 64 KiB PRG-RAM mit Schreibschutz ($5102/$5103) und Bank $5113, CHR-Modi 0–3 mit $5130 sowie ExRAM-Zugriff (Modi 2/3).',
+      'NES 2.0, submapper 0: PRG modes 0–3, 64 KiB PRG RAM with write protection ($5102/$5103) and $5113 banking, CHR modes 0–3 with $5130, and ExRAM access (modes 2/3).') }),
+  nes('polycore-mmc5-nametables.nes',
+    'MMC5 · Nametables, Fill und Extended Attributes',
+    'MMC5 · nametables, fill and extended attributes',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: vier Nametable-Quellen über $5105 (CIRAM 0/1, ExRAM, Fill), Fill-Tile $5106/Fill-Palette $5107 und Extended Attributes pro 8×8-Tile.',
+      'NES 2.0, submapper 0: four nametable sources via $5105 (CIRAM 0/1, ExRAM, fill), fill tile $5106/fill palette $5107, and extended attributes per 8×8 tile.') }),
+  nes('polycore-mmc5-graphics.nes',
+    'MMC5 · Grafik (8×16-Sprites, Vertical Split)',
+    'MMC5 · graphics (8×16 sprites, vertical split)',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: 8×16-Sprites über $5120–$5127, Right-Side-Split ab Tile 16 mit Split-Scroll $5201 und CL-Split-CHR-Bank $5202.',
+      'NES 2.0, submapper 0: 8×16 sprites via $5120–$5127, right-side split from tile 16 with split scroll $5201 and CL split CHR bank $5202.') }),
+  nes('polycore-mmc5-audio.nes',
+    'MMC5 · Audio (Pulse, PCM)',
+    'MMC5 · audio (pulses, PCM)',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: zwei MMC5-Pulse mit Frame-Sequencer, PCM-DAC über $5010/$5011 (Write-/Read-Mode), PCM-IRQ und $5015-Status; die analoge Audio-Polarität ist eine Schätzung.',
+      'NES 2.0, submapper 0: two MMC5 pulses with frame sequencer, PCM DAC via $5010/$5011 (write/read mode), PCM IRQ and $5015 status; analog audio polarity is an estimate.') }),
+  nes('polycore-mmc5-irq.nes',
+    'MMC5 · Scanline-IRQ ($5203/$5204)',
+    'MMC5 · scanline IRQ ($5203/$5204)',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: Scanline-Ziel $5203, IRQ-Pending und In-Frame aus $5204 mit Read-Clear, PPU-Nametable-Snoop und NMI-Gegentest.',
+      'NES 2.0, submapper 0: scanline target $5203, IRQ pending and in-frame from $5204 with read-clear, PPU nametable snoop and NMI counter-check.') }),
+  nes('polycore-mmc5-multiplier.nes',
+    'MMC5 · Multiplier und $5204 Read-Clear',
+    'MMC5 · multiplier and $5204 read-clear',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: 8×8→16-Multiplier über $5205/$5206 (173×211, $FFFF, Nullfall) und $5204-Bit-7-Pending/Clear mit In-Frame-Bit.',
+      'NES 2.0, submapper 0: 8×8→16 multiplier via $5205/$5206 (173×211, $FFFF, zero case) and $5204 bit 7 pending/clear with the in-frame bit.') }),
+  nes('polycore-mmc5-savestate.nes',
+    'MMC5 · Save-State (Split, CHR, IRQ, Audio)',
+    'MMC5 · save state (split, CHR, IRQ, audio)',
+    { topic: 'mmc5', summary: summaryText(
+      'NES 2.0, Submapper 0: laufender Right-Side-Split, CHR-Bankwechsel, Scanline-IRQ, PRG-RAM-Zähler und Pulse/PCM für Save-State-Roundtrips mit NES2-Mapperblock (MMC5 v1).',
+      'NES 2.0, submapper 0: live right-side split, CHR banking, scanline IRQ, PRG RAM counter and pulse/PCM for save-state round trips with the NES2 mapper block (MMC5 v1).') }),
 
   // ------------------------------------------------------------ Game Boy (83)
   gb('apu_amp_lfsr_test.gb', 'APU · CH2/CH4 Amplitude und LFSR', 'APU · CH2/CH4 amplitude and LFSR'),

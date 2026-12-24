@@ -522,28 +522,105 @@ export function mmc5ExramPage(exram, page = 0) {
 /** Rows for the debugger's MMC5 tab: [name, value, description]. */
 export function mmc5SummaryRows(mmc5) {
   if (!mmc5) return [['MMC5', 'not present', 'No MMC5 cartridge loaded (current mapper has no ExRAM/MMC5 registers).']];
+  const NA = 'not available';
+  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  const bool = (value) => (typeof value === 'boolean' ? value : null);
+  const hex = (value, width = 2) => (value === null ? NA : value.toString(16).toUpperCase().padStart(width, '0'));
+  const yesNo = (value) => (value === null ? NA : value ? 'yes' : 'no');
   const prgModes = ['32 KiB', '2×16 KiB', '16+8+8 KiB', '4×8 KiB'];
   const chrModes = ['8 KiB', '4 KiB', '2 KiB', '1 KiB'];
   const exramModes = ['extra nametable', 'extended attributes', 'CPU read/write', 'CPU read-only'];
-  const prgRegs = Array.isArray(mmc5.prgRegs) ? mmc5.prgRegs : [];
-  const prgRegText = prgRegs.map((value, i) => `$511${4 + i}=$${hex2(value)}`).join(' ');
+  const ntSources = ['CIRAM 0', 'CIRAM 1', 'ExRAM', 'Fill'];
+  const variant = typeof mmc5.variant === 'string' && mmc5.variant ? mmc5.variant : NA;
+  const prgMode = num(mmc5.prgMode);
+  const chrMode = num(mmc5.chrMode);
+  const exramMode = num(mmc5.exramMode);
+  const prgBanks = num(mmc5.prgBanks);
+  const chrBanks = num(mmc5.chrBanks);
+  const modeText = (value, names) => (value === null ? NA : `${value} · ${names[value] ?? 'unknown'}`);
+  const bankText = prgBanks === null && chrBanks === null
+    ? ''
+    : ` · ${prgBanks === null ? `PRG ${NA}` : `${prgBanks} PRG banks`} / ${chrBanks === null ? `CHR ${NA}` : `${chrBanks} CHR banks`}`;
+  const prgRegs = Array.isArray(mmc5.prgRegs) && mmc5.prgRegs.length === 4 ? mmc5.prgRegs : null;
+  const prgRegText = prgRegs ? prgRegs.map((value, i) => `$511${4 + i}=$${hex(num(value))}`).join(' ') : NA;
   const slots = Array.isArray(mmc5.prgSlots) ? mmc5.prgSlots : [];
-  const slotText = slots.map((slot) => `$${(slot.address || (0x8000 + slot.slot * 0x2000)).toString(16).toUpperCase()}:${slot.ram ? `RAM#${slot.ramBank}` : `ROM#${slot.romBank}`}`).join(' · ');
+  const slotText = slots.length
+    ? slots.map((slot) => `$${(slot.address || (0x8000 + slot.slot * 0x2000)).toString(16).toUpperCase()}:${slot.ram ? `RAM#${slot.ramBank ?? NA}` : `ROM#${slot.romBank ?? NA}`}`).join(' · ')
+    : NA;
+  const wramBase = num(mmc5.wramBase);
+  const writable = bool(mmc5.prgRamWritable);
+  const ramProtect1 = num(mmc5.ramProtect1);
+  const ramProtect2 = num(mmc5.ramProtect2);
   const chrRegs = Array.isArray(mmc5.chrRegisters) ? mmc5.chrRegisters : [];
-  const chrText = (list, start) => list.map((value, i) => `$512${(start + i).toString(16).toUpperCase()}=${value & 0x3ff}`).join(' ');
-  const split = mmc5.split || {};
-  const irq = mmc5.irq || {};
-  const pcm = mmc5.pcm || {};
-  const mult = mmc5.multiplier || {};
+  const chrText = (list, start) => list.map((value, i) => `$512${(start + i).toString(16).toUpperCase()}=${num(value) ?? NA}`).join(' ');
+  const chrText8 = chrRegs.length >= 8 ? chrText(chrRegs.slice(0, 8), 0) : NA;
+  const chrText12 = chrRegs.length >= 12 ? chrText(chrRegs.slice(8, 12), 8) : NA;
+  const chrHigh = num(mmc5.chrHigh);
+  const lastChrSet = bool(mmc5.lastChrSet);
+  const exramSize = Array.isArray(mmc5.exram) || ArrayBuffer.isView(mmc5.exram) ? mmc5.exram.length : null;
+  const ntRaw = Array.isArray(mmc5.ntMap) && mmc5.ntMap.length === 4 ? mmc5.ntMap.map((value) => num(value)) : null;
+  const ntText = ntRaw
+    ? `${ntRaw.map((value) => `$${hex(value)}`).join(' ')} · ${ntRaw.map((value, i) => `NT${i}=${value === null ? NA : (ntSources[value] ?? 'unknown')}`).join(' · ')}`
+    : NA;
+  const fillTile = num(mmc5.fillTile);
+  const fillAttr = num(mmc5.fillAttr);
+  const fillText = fillTile === null && fillAttr === null
+    ? NA
+    : `tile ${fillTile !== null ? `$${hex(fillTile)}` : NA} · attr ${fillAttr !== null ? `$${hex(fillAttr)} (palette ${fillAttr & 3})` : NA}`;
+  const split = mmc5.split && typeof mmc5.split === 'object' ? mmc5.split : {};
+  const splitEnabled = bool(split.enabled);
+  const splitRight = bool(split.right);
+  const splitValue = splitEnabled === null ? NA : splitEnabled ? (splitRight === null ? NA : (splitRight ? 'right side' : 'left side')) : 'off';
+  const irq = mmc5.irq && typeof mmc5.irq === 'object' ? mmc5.irq : {};
+  const irqTarget = num(irq.target);
+  const irqEnabled = bool(irq.enabled);
+  const irqPending = bool(irq.pending);
+  const irqInFrame = bool(irq.inFrame);
+  const irqCounter = num(irq.scanlineCounter);
+  const irqLine = bool(irq.line);
+  const status5204 = num(irq.status5204);
+  const pcmIrqEnabled = bool(irq.pcmIrqEnabled);
+  const pcmIrqTripped = bool(irq.pcmIrqTripped);
+  const irqValue = irqTarget === null && irqPending === null && irqInFrame === null
+    ? NA
+    : `target ${irqTarget ?? NA} ($5203) · pending ${yesNo(irqPending)} · in frame ${yesNo(irqInFrame)} ($5204)`;
+  const pcm = mmc5.pcm && typeof mmc5.pcm === 'object' ? mmc5.pcm : {};
+  const pcmValue = num(pcm.value);
+  const pcmMode = num(pcm.mode);
+  const pcmLevel = num(pcm.level);
+  const pcmSoundEnable = num(pcm.soundEnable);
+  const pcmText = pcmValue === null && pcmMode === null
+    ? NA
+    : `PCM ${pcmValue !== null ? `$${hex(pcmValue)}` : NA} · ${pcmMode === null ? NA : pcmMode ? 'read mode' : 'write mode'}`;
+  const mult = mmc5.multiplier && typeof mmc5.multiplier === 'object' ? mmc5.multiplier : {};
+  const multA = num(mult.a);
+  const multB = num(mult.b);
+  const multProduct = num(mult.product);
+  const multText = multA === null && multB === null && multProduct === null
+    ? NA
+    : `${multA ?? NA} × ${multB ?? NA} = ${multProduct ?? NA}${multProduct !== null ? ` ($${hex(multProduct, 4)})` : ''}`;
+  const isMmc5a = bool(mmc5.isMmc5a);
+  const mmc5a = mmc5.mmc5a && typeof mmc5.mmc5a === 'object' ? mmc5.mmc5a : {};
+  const pinsValue = isMmc5a === true ? 'estimate · pin inputs 0' : isMmc5a === false ? `estimate · not active (${variant})` : 'estimate';
+  const pinValues = isMmc5a === true
+    ? ` · $5207=$${hex(num(mmc5a.portControl))} · $5208=$${hex(num(mmc5a.portData))} · timer ${num(mmc5a.timerValue) !== null ? `$${hex(mmc5a.timerValue, 4)}` : NA} ${num(mmc5a.timerValue) === null ? `(${NA})` : bool(mmc5a.timerRunning) === null ? `(${NA})` : mmc5a.timerRunning ? 'running' : 'stopped'} · timer IRQ ${yesNo(bool(mmc5a.timerIrqFlag))}`
+    : '';
   return [
-    ['Mapper', `${mmc5.variant || 'MMC5'} · PRG ${prgModes[mmc5.prgMode] ?? `mode ${mmc5.prgMode}`}`, `PRG mode ${mmc5.prgMode} (${prgModes[mmc5.prgMode] ?? '?'}) · CHR mode ${mmc5.chrMode} (${chrModes[mmc5.chrMode] ?? '?'}) · ExRAM mode ${mmc5.exramMode} (${exramModes[mmc5.exramMode] ?? '?'}) · ${mmc5.prgBanks} PRG banks / ${mmc5.chrBanks} CHR banks`],
-    ['PRG regs', prgRegText || '—', 'MMC5 PRG bank registers $5114-$5117 (bit 7 = PRG-RAM select in modes 1-3)'],
-    ['PRG slots', slotText || '—', `$8000-$FFFF mapping · PRG-RAM at $6000-$7FFF bank ${mmc5.wramBase ?? 0} · writable ${mmc5.prgRamWritable ? 'yes' : 'no'} ($5102=${mmc5.ramProtect1}, $5103=${mmc5.ramProtect2})`],
-    ['CHR regs', chrText(chrRegs.slice(0, 8), 0) || '—', `$5120-$5127 (sprites/BG) · high bank bits $5130=${mmc5.chrHigh ?? 0} · last set ${mmc5.lastChrSet ? '8-11' : '0-7'}`],
-    ['CHR regs 2', chrText(chrRegs.slice(8, 12), 8) || '—', '$5128-$512B (8×16 BG set) · 10-bit bank values, high bits from $5130'],
-    ['Split', split.enabled ? (split.right ? 'right side' : 'left side') : 'off', `split ${split.enabled ? 'enabled' : 'disabled'} · threshold ${split.threshold ?? 0} tile column · scroll ${split.scroll ?? 0} · bank ${split.bank ?? 0} · PPU line ${split.scanline ?? 0} -> ExRAM row ${split.y ?? 0} · active on current line/column ${split.active ? 'yes' : 'no'}`],
-    ['IRQ', irq.line ? 'asserted' : 'clear', `target scanline ${irq.target ?? 0} ($5203) · enabled ${irq.enabled ? 'yes' : 'no'} · pending ${irq.pending ? 'yes' : 'no'} · in frame ${irq.inFrame ? 'yes' : 'no'} · scanline counter ${irq.scanlineCounter ?? 0} · $5204=$${hex2(irq.status5204 ?? 0)} · PCM IRQ ${irq.pcmIrqEnabled ? 'enabled' : 'off'}${irq.pcmIrqTripped ? ' (tripped)' : ''}`],
-    ['PCM / mult', `PCM $${hex2(pcm.value ?? 0)} · ${pcm.mode ? 'read mode' : 'write mode'}`, `$5011 DAC level ${pcm.level ?? 0}/255 · $5015 sound enable $${hex2(pcm.soundEnable ?? 0)} · multiplier ${mult.a ?? 0}×${mult.b ?? 0}=${mult.product ?? 0}`],
-    ['Nametables', Array.isArray(mmc5.ntMap) ? mmc5.ntMap.map((v) => `$${(v & 0xff).toString(16).toUpperCase().padStart(2, '0')}`).join(' ') : '—', `$5105 nametable mapping (CIRAM/ExRAM/fill) · fill tile $${hex2(mmc5.fillTile ?? 0)} · fill attr $${hex2(mmc5.fillAttr ?? 0)}`],
+    ['Mapper', `${variant}${bankText}`, `MMC5 mapper state from the live core · ExRAM ${exramSize !== null ? `${exramSize} bytes` : NA}. Rows show "${NA}" when the core does not provide a value; no defaults are filled in.`],
+    ['PRG mode', modeText(prgMode, prgModes), `$5100 bits 0-1: 0 = 32 KiB, 1 = 2×16 KiB, 2 = 16+8+8 KiB, 3 = 4×8 KiB · bank registers $5114-$5117`],
+    ['CHR mode', modeText(chrMode, chrModes), `$5101 bits 0-1: 0 = 8 KiB, 1 = 4 KiB, 2 = 2 KiB, 3 = 1 KiB · bank registers $5120-$512B, high bits $5130`],
+    ['ExRAM mode', modeText(exramMode, exramModes), `$5104: 0 = extra nametable, 1 = extended attributes, 2 = CPU read/write, 3 = CPU read-only · ExRAM 1 KiB at $5C00-$5FFF`],
+    ['PRG regs $5114-$5117', prgRegText, 'MMC5 PRG bank registers $5114-$5117 (bit 7 = PRG-RAM select in modes 1-3) · $5113 selects PRG-RAM at $6000-$7FFF'],
+    ['PRG slots', slotText, `$8000-$FFFF mapping · PRG-RAM at $6000-$7FFF bank ${wramBase ?? NA} · writable ${yesNo(writable)} ($5102=${ramProtect1 ?? NA}, $5103=${ramProtect2 ?? NA})`],
+    ['CHR regs $5120-$5127', chrText8, `$5120-$5127 (sprites/BG) · high bank bits $5130=${chrHigh ?? NA} · last set ${lastChrSet === null ? NA : lastChrSet ? '8-11' : '0-7'}`],
+    ['CHR regs 2 $5128-$512B', chrText12, '$5128-$512B (8×16 BG set) · 10-bit bank values, high bits from $5130'],
+    ['Nametable $5105', ntText, '$5105 bit pairs per nametable page: 0 = CIRAM 0, 1 = CIRAM 1, 2 = ExRAM, 3 = Fill mode'],
+    ['Fill tile/palette', fillText, '$5106 fill tile · $5107 fill palette (2 bits, replicated across all four attribute quadrants)'],
+    ['Split', splitValue, `split ${splitEnabled === null ? NA : splitEnabled ? 'enabled' : 'disabled'} · threshold ${num(split.threshold) ?? NA} tile column · scroll ${num(split.scroll) ?? NA} · bank ${num(split.bank) ?? NA} · PPU line ${num(split.scanline) ?? NA} -> ExRAM row ${num(split.y) ?? NA} · active on current line/column ${yesNo(bool(split.active))}`],
+    ['IRQ $5203/$5204', irqValue, `IRQ ${irqLine === null ? NA : irqLine ? 'asserted' : 'clear'} · enabled ${yesNo(irqEnabled)} · scanline counter ${irqCounter ?? NA} · $5204=$${status5204 !== null ? hex(status5204) : NA} (bit 7 = pending, bit 6 = in frame) · PCM IRQ ${pcmIrqEnabled === null ? NA : pcmIrqEnabled ? 'enabled' : 'off'}${pcmIrqTripped === true ? ' (tripped)' : pcmIrqTripped === null ? ` (${NA})` : ''}`],
+    ['Multiplier', multText, `8×8→16 multiplier via $5205/$5206 (read low byte at $5205, high byte at $5206)${multProduct !== null ? ` · result low $${hex(multProduct & 0xff)} high $${hex((multProduct >> 8) & 0xff)}` : ''}`],
+    ['PCM', pcmText, `$5011 DAC level ${pcmLevel !== null ? `${pcmLevel}/255` : NA} · $5015 sound enable ${pcmSoundEnable !== null ? `$${hex(pcmSoundEnable)}` : NA}`],
+    ['MMC5A pins', pinsValue, `CL3/SL3 pin inputs ($5207-$520A) are modelled as 0 (documented estimate, not an error)${pinValues}`],
+    ['Audio polarity', 'estimate', 'Documented estimate, not an error: both MMC5 pulses are mixed through the APU pulse mixer; the hardware pulse polarity and the analog filter/DAC network are not modelled (PCM DAC is a linear 8-bit level with one DMC-equivalent weight).'],
   ];
 }

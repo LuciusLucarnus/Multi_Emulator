@@ -513,7 +513,12 @@ the old base64 string; no other core behaviour changed.
   split { enabled, right, threshold, scroll, bank, scanline, y, active },
   irq { target, enabled, pending, inFrame, scanlineCounter, line,
   pcmIrqEnabled, pcmIrqTripped, status5204 }, pcm { value, mode,
-  soundEnable, level }, multiplier { a, b, product } }`) and `apuMixer`
+  soundEnable, level }, multiplier { a, b, product } }`). Round 27 adds
+  `isMmc5a` and `mmc5a { portControl, portData, timerValue, timerRunning,
+  timerIrqFlag }` from the Mapper5 fields; every field is copied only when
+  the core provides it (typed arrays included, `lastChrSet` as boolean), so
+  older/partial mapper objects omit fields and the debugger shows `not
+  available` instead of invented zeros. `apuMixer`
   (`{ window: 60, frames, channels: ['pulse1','pulse2','triangle','noise',
   'dmc','pcm','mix'], history[{ frame, ...levels }], peaks, current, last,
   sampleRate }`, levels normalised to 0..1, mix up to 1.25). The mixer

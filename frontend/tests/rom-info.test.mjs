@@ -50,6 +50,34 @@ test('ROM info: iNES NROM header reports mapper, support flag and sizes', () => 
   assert.equal(formatNesRomSize(512), '512 B');
 });
 
+test('round 27: MMC5 ROM info names the mapper and shows the two estimates as a hint, not a warning', () => {
+  const files = [
+    'polycore-mmc5-memory.nes', 'polycore-mmc5-nametables.nes', 'polycore-mmc5-graphics.nes',
+    'polycore-mmc5-audio.nes', 'polycore-mmc5-irq.nes', 'polycore-mmc5-multiplier.nes',
+    'polycore-mmc5-savestate.nes', 'polycore-mmc5a.nes',
+  ];
+  for (const file of files) {
+    const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));
+    const info = inspectNesRom(rom);
+    assert.equal(info.mapperId, 5, `${file} mapper id`);
+    assert.equal(info.supported, true, `${file} supported`);
+    assert.equal(info.format, 'NES 2.0', `${file} NES 2.0`);
+    assert.equal(info.warning, null, `${file} no unknown submapper`);
+    const de = formatNesRomInfo(info, 'de');
+    const en = formatNesRomInfo(info, 'en');
+    assert.match(de, /Mapper #5 · MMC5/, `${file} DE mapper`);
+    assert.match(en, /supported/, `${file} EN supported`);
+    assert.match(de, /Hinweis: MMC5A-Pins und Audio-Polarität sind Schätzungen/, `${file} DE hint`);
+    assert.match(en, /Note: MMC5A pins and audio polarity are estimates/, `${file} EN hint`);
+    assert.match(de, /ℹ/, `${file} info marker`);
+    assert.doesNotMatch(de, /⚠|grob nachgebildet|nicht bestimmbar/, `${file} DE is not a warning`);
+    assert.doesNotMatch(en, /⚠|approximate|not determinable/, `${file} EN is not a warning`);
+  }
+  const mmc5a = inspectNesRom(new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5a.nes', import.meta.url))));
+  assert.equal(mmc5a.mapperName, 'MMC5A');
+  assert.match(formatNesRomInfo(mmc5a, 'de'), /Mapper #5 · MMC5A · unterstützt/);
+});
+
 test('ROM info: CHR RAM, larger NES 2.0 sizes and known submmappers', () => {
   const chrRam = inspectNesRom(makeInesRom({ prg: new Uint8Array(32768), chr: new Uint8Array(0), mapper: 23, nes2: true, submapper: 1 }));
   assert.equal(chrRam.hasChrRam, true);

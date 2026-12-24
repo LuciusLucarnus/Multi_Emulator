@@ -133,7 +133,7 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 191 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 198 ROMs'), 'picker fallback count is current');
   assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
 });
 
@@ -212,6 +212,19 @@ test('round 26 UI: timing, MMC3 revision, undetermined mapper and new picker top
   assert.match(subtitle, /Nicht bestimmbar \(Fallback\): 1/);
   assert.match(t('en', 'mapperTable.subtitle', { count: 73, approx: 0, undetermined: 1 }), /Approximate: 0\. Not determinable \(fallback\): 1/);
   assert.equal(STRINGS.de['mapperTable.subtitleOne'], undefined, 'singular subtitle removed (always 0 approximate)');
+});
+
+test('round 27 UI: MMC5 topic, mapper block label and MMC5 estimate hint exist in DE and EN', () => {
+  for (const key of ['romPicker.topicMmc5', 'shelf.mapperBlock', 'romInfo.mmc5Estimate']) {
+    assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
+  }
+  assert.equal(t('de', 'romPicker.topicMmc5'), 'MMC5');
+  assert.equal(t('en', 'romPicker.topicMmc5'), 'MMC5');
+  assert.equal(t('de', 'shelf.mapperBlock', { name: 'MMC5', version: 1 }), 'Mapper MMC5 v1');
+  assert.equal(t('en', 'shelf.mapperBlock', { name: 'MMC5', version: 1 }), 'Mapper MMC5 v1');
+  assert.match(t('de', 'romInfo.mmc5Estimate'), /MMC5A-Pins und Audio-Polarität sind Schätzungen/);
+  assert.match(t('en', 'romInfo.mmc5Estimate'), /MMC5A pins and audio polarity are estimates/);
+  assert.doesNotMatch(t('de', 'romInfo.mmc5Estimate'), /⚠/);
 });
 
 test('round 24 UI: accuracy chips, favourites markup and DE/EN texts are present', () => {

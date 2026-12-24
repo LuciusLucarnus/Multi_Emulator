@@ -230,7 +230,7 @@ const TEMPLATE = `
         </div>
         <div class="dbg-lcd dbg-mmc5-rows" data-dbg-mmc5-rows role="table" aria-label="MMC5 ExRAM, PRG/CHR bank registers, split and IRQ status"></div>
         <div class="dbg-hex dbg-gfx-scroll" data-dbg-mmc5-exram role="grid" aria-label="MMC5 ExRAM hex viewer"></div>
-        <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, vertical split line/row and scanline/PCM IRQ status. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
+        <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG/CHR/ExRAM modes ($5100/$5101/$5104), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, nametable mapping $5105 with fill tile/palette ($5106/$5107), vertical split, scanline IRQ ($5203 target, $5204 pending/in-frame), 8×8 multiplier ($5205/$5206) and PCM. MMC5A pin inputs and analog audio polarity are documented estimates, not errors; rows say "not available" when the core does not provide a value. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-nes-system role="table" aria-label="NES system: mapper, cartridge, PRG/CHR memory, mirroring and scroll"></div>

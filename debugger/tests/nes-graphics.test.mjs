@@ -669,7 +669,7 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
   assert.equal(absent[0][1], 'not present');
 
   const mmc5 = {
-    variant: 'MMC5', prgMode: 2, chrMode: 3, exramMode: 1, prgBanks: 32, chrBanks: 16,
+    variant: 'MMC5', exram, prgMode: 2, chrMode: 3, exramMode: 1, prgBanks: 32, chrBanks: 16,
     prgRegs: [0, 1, 2, 0x84],
     prgSlots: [
       { slot: 0, address: 0x8000, ram: false, romBank: 0, ramBank: 0 },
@@ -684,30 +684,74 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
     pcm: { value: 0x55, mode: 0, soundEnable: 0x03, level: 85 },
     multiplier: { a: 7, b: 9, product: 63 },
     ntMap: [0x01, 0x02, 0x03, 0x00], fillTile: 0xab, fillAttr: 0xcd,
+    isMmc5a: false,
+    mmc5a: { portControl: 0xc0, portData: 0, timerValue: 0, timerRunning: false, timerIrqFlag: false },
   };
   const rows = Object.fromEntries(mmc5SummaryRows(mmc5).map((row) => [row[0], row]));
-  assert.equal(rows.Mapper[1], 'MMC5 · PRG 16+8+8 KiB');
-  assert.match(rows.Mapper[2], /ExRAM mode 1 \(extended attributes\)/);
-  assert.match(rows['PRG regs'][1], /\$5114=\$00 \$5115=\$01 \$5116=\$02 \$5117=\$84/);
+  assert.equal(rows.Mapper[1], 'MMC5 · 32 PRG banks / 16 CHR banks');
+  assert.match(rows.Mapper[2], /ExRAM 1024 bytes/);
+  assert.match(rows.Mapper[2], /no defaults are filled in/);
+  assert.equal(rows['PRG mode'][1], '2 · 16+8+8 KiB');
+  assert.match(rows['PRG mode'][2], /\$5100 bits 0-1/);
+  assert.equal(rows['CHR mode'][1], '3 · 1 KiB');
+  assert.match(rows['CHR mode'][2], /\$5101 bits 0-1/);
+  assert.equal(rows['ExRAM mode'][1], '1 · extended attributes');
+  assert.match(rows['PRG regs $5114-$5117'][1], /\$5114=\$00 \$5115=\$01 \$5116=\$02 \$5117=\$84/);
   assert.match(rows['PRG slots'][1], /\$8000:ROM#0/);
   assert.match(rows['PRG slots'][1], /\$C000:RAM#2/);
-  assert.match(rows['PRG slots'][2], /PRG-RAM at \$6000-\$7FFF bank 2 · writable yes/);
-  assert.match(rows['CHR regs'][1], /\$5120=1 /);
-  assert.match(rows['CHR regs 2'][1], /\$5128=9 /);
+  assert.match(rows['PRG slots'][2], /PRG-RAM at \$6000-\$7FFF bank 2 · writable yes \(\$5102=2, \$5103=1\)/);
+  assert.match(rows['CHR regs $5120-$5127'][1], /\$5120=1 /);
+  assert.match(rows['CHR regs 2 $5128-$512B'][1], /\$5128=9 /);
+  assert.equal(rows['Nametable $5105'][1], '$01 $02 $03 $00 · NT0=CIRAM 1 · NT1=ExRAM · NT2=Fill · NT3=CIRAM 0');
+  assert.match(rows['Nametable $5105'][2], /3 = Fill mode/);
+  assert.equal(rows['Fill tile/palette'][1], 'tile $AB · attr $CD (palette 1)');
   assert.equal(rows.Split[1], 'right side');
   assert.match(rows.Split[2], /threshold 20 tile column/);
   assert.match(rows.Split[2], /PPU line 100 -> ExRAM row 50/);
   assert.match(rows.Split[2], /active on current line\/column yes/);
-  assert.equal(rows.IRQ[1], 'asserted');
-  assert.match(rows.IRQ[2], /target scanline 120/);
-  assert.match(rows.IRQ[2], /\$5204=\$C0/);
-  assert.equal(rows['PCM / mult'][1], 'PCM $55 · write mode');
-  assert.match(rows['PCM / mult'][2], /DAC level 85\/255/);
-  assert.match(rows['PCM / mult'][2], /multiplier 7×9=63/);
-  assert.match(rows.Nametables[1], /\$01 \$02 \$03 \$00/);
-  assert.match(rows.Nametables[2], /fill tile \$AB/);
+  assert.equal(rows['IRQ $5203/$5204'][1], 'target 120 ($5203) · pending yes · in frame yes ($5204)');
+  assert.match(rows['IRQ $5203/$5204'][2], /IRQ asserted/);
+  assert.match(rows['IRQ $5203/$5204'][2], /\$5204=\$C0 \(bit 7 = pending, bit 6 = in frame\)/);
+  assert.match(rows['IRQ $5203/$5204'][2], /PCM IRQ enabled/);
+  assert.equal(rows.Multiplier[1], '7 × 9 = 63 ($003F)');
+  assert.match(rows.Multiplier[2], /result low \$3F high \$00/);
+  assert.equal(rows.PCM[1], 'PCM $55 · write mode');
+  assert.match(rows.PCM[2], /DAC level 85\/255/);
+  assert.match(rows.PCM[2], /\$5015 sound enable \$03/);
+  assert.equal(rows['MMC5A pins'][1], 'estimate · not active (MMC5)');
+  assert.match(rows['MMC5A pins'][2], /documented estimate, not an error/);
+  assert.equal(rows['Audio polarity'][1], 'estimate');
+  assert.match(rows['Audio polarity'][2], /hardware pulse polarity/);
+  assert.match(rows['Audio polarity'][2], /not an error/);
+
+  // MMC5A shows its pin/timer values and still labels the pin inputs as an estimate.
+  const mmc5aRows = Object.fromEntries(mmc5SummaryRows({
+    ...mmc5,
+    variant: 'MMC5A',
+    isMmc5a: true,
+    mmc5a: { portControl: 0xc0, portData: 0, timerValue: 0x1234, timerRunning: true, timerIrqFlag: false },
+  }).map((row) => [row[0], row]));
+  assert.equal(mmc5aRows['MMC5A pins'][1], 'estimate · pin inputs 0');
+  assert.match(mmc5aRows['MMC5A pins'][2], /\$5207=\$C0 · \$5208=\$00 · timer \$1234 running · timer IRQ no/);
+  assert.match(mmc5aRows.Mapper[1], /^MMC5A/);
+
+  // Missing core values are shown as "not available" instead of invented zeros.
+  const sparseRows = Object.fromEntries(mmc5SummaryRows({ variant: 'MMC5' }).map((row) => [row[0], row]));
+  assert.equal(sparseRows.Mapper[1], 'MMC5');
+  for (const name of [
+    'PRG mode', 'CHR mode', 'ExRAM mode', 'PRG regs $5114-$5117', 'PRG slots',
+    'CHR regs $5120-$5127', 'CHR regs 2 $5128-$512B', 'Nametable $5105',
+    'Fill tile/palette', 'Split', 'IRQ $5203/$5204', 'Multiplier', 'PCM',
+  ]) {
+    assert.equal(sparseRows[name][1], 'not available', `${name} is not invented`);
+  }
+  assert.match(sparseRows['PRG slots'][2], /bank not available · writable not available/);
+  assert.match(sparseRows['IRQ $5203/$5204'][2], /\$5204=\$not available/);
+  assert.equal(sparseRows['MMC5A pins'][1], 'estimate');
+  assert.equal(sparseRows['Audio polarity'][1], 'estimate');
+
   const disabled = mmc5SummaryRows({ ...mmc5, split: { ...mmc5.split, enabled: false }, irq: { ...mmc5.irq, line: false } });
   const disabledRows = Object.fromEntries(disabled.map((row) => [row[0], row]));
   assert.equal(disabledRows.Split[1], 'off');
-  assert.equal(disabledRows.IRQ[1], 'clear');
+  assert.match(disabledRows['IRQ $5203/$5204'][2], /IRQ clear/);
 });

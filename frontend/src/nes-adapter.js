@@ -1111,88 +1111,113 @@ export class NesAdapter {
     };
   }
 
-  /** Side-effect-free MMC5 view: ExRAM, PRG/CHR bank registers, split and IRQ. */
+  /**
+   * Side-effect-free MMC5 view: ExRAM, PRG/CHR bank registers, split, IRQ,
+   * multiplier, PCM and MMC5A pins/timer. Only values the core actually
+   * provides are copied; missing fields stay undefined so the debugger can
+   * show "not available" instead of invented zeros.
+   */
   _mmc5Snapshot() {
     const sys = this.nes;
     const mapper = sys && sys.mapper;
     if (!mapper || !mapper.exram || !mapper.prgRegs) return null;
     const ppu = sys.ppu;
-    const scanline = ppu ? ppu.scanline & 0xff : 0;
-    const splitY = typeof mapper.splitYFor === 'function' ? mapper.splitYFor(scanline) : 0;
-    const rendering = !!(ppu && (ppu.mask & 0x18) !== 0);
-    const splitContext = {
-      scanline,
-      rendering,
-      sprite: false,
-      tileColumn: mapper.splitRight ? mapper.splitThreshold : Math.max(0, mapper.splitThreshold - 1),
+    const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+    const isBoolean = (value) => typeof value === 'boolean';
+    const num = (value) => (isNumber(value) ? value : undefined);
+    const bool = (value) => (isBoolean(value) ? value : undefined);
+    const put = (target, key, value) => {
+      if (value !== undefined) target[key] = value;
     };
-    const splitActive = typeof mapper.splitActiveFor === 'function' ? !!mapper.splitActiveFor(splitContext) : false;
-    const slots = [];
-    for (let slot = 0; slot < 4; slot++) {
-      slots.push({
-        slot,
-        address: 0x8000 + slot * 0x2000,
-        ram: !!mapper.slotRam[slot],
-        romBank: mapper.slotRomBank ? mapper.slotRomBank[slot] : 0,
-        ramBank: mapper.slotRamBank ? mapper.slotRamBank[slot] : 0,
-      });
+    const arrayLike = (value) => Array.isArray(value) || ArrayBuffer.isView(value);
+    const out = {};
+    put(out, 'variant', typeof mapper.variant === 'string' && mapper.variant ? mapper.variant : undefined);
+    put(out, 'isMmc5a', bool(mapper.isMmc5a));
+    put(out, 'prgMode', num(mapper.prgMode));
+    put(out, 'chrMode', num(mapper.chrMode));
+    put(out, 'exramMode', num(mapper.exramMode));
+    out.exram = mapper.exram.slice();
+    out.prgRegs = Array.from(mapper.prgRegs);
+    put(out, 'ramProtect1', num(mapper.ramProtect1));
+    put(out, 'ramProtect2', num(mapper.ramProtect2));
+    put(out, 'wramBase', num(mapper.wramBase));
+    put(out, 'prgBanks', num(mapper.prgBanks));
+    put(out, 'chrBanks', num(mapper.chrBanks));
+    if (typeof mapper.prgRamWritable === 'function') out.prgRamWritable = !!mapper.prgRamWritable();
+    if (arrayLike(mapper.vromBank)) out.chrRegisters = Array.from(mapper.vromBank, (value) => value & 0x3ff);
+    put(out, 'chrHigh', num(mapper.highChr));
+    // The core stores lastChrSet as 0/1, older snapshots/tests may use booleans.
+    if (isBoolean(mapper.lastChrSet)) out.lastChrSet = mapper.lastChrSet;
+    else if (isNumber(mapper.lastChrSet)) out.lastChrSet = mapper.lastChrSet !== 0;
+    if (arrayLike(mapper.ntMap)) out.ntMap = Array.from(mapper.ntMap);
+    put(out, 'fillTile', num(mapper.fillTile));
+    put(out, 'fillAttr', num(mapper.fillAttr));
+    if (arrayLike(mapper.slotRam) && arrayLike(mapper.slotRomBank)) {
+      const slots = [];
+      for (let slot = 0; slot < 4; slot++) {
+        const entry = { slot, address: 0x8000 + slot * 0x2000, ram: !!mapper.slotRam[slot] };
+        if (isNumber(mapper.slotRomBank[slot])) entry.romBank = mapper.slotRomBank[slot];
+        if (arrayLike(mapper.slotRamBank) && isNumber(mapper.slotRamBank[slot])) entry.ramBank = mapper.slotRamBank[slot];
+        slots.push(entry);
+      }
+      out.prgSlots = slots;
     }
-    const chrRegisters = [];
-    for (let i = 0; i < mapper.vromBank.length; i++) chrRegisters.push(mapper.vromBank[i] & 0x3ff);
-    const writable = typeof mapper.prgRamWritable === 'function' ? !!mapper.prgRamWritable() : false;
-    return {
-      variant: mapper.variant || 'MMC5',
-      prgMode: mapper.prgMode,
-      chrMode: mapper.chrMode,
-      exramMode: mapper.exramMode,
-      exram: mapper.exram.slice(),
-      prgRegs: Array.from(mapper.prgRegs),
-      prgSlots: slots,
-      prgRamWritable: writable,
-      ramProtect1: mapper.ramProtect1,
-      ramProtect2: mapper.ramProtect2,
-      wramBase: mapper.wramBase,
-      prgBanks: mapper.prgBanks,
-      chrBanks: mapper.chrBanks,
-      chrRegisters,
-      chrHigh: mapper.highChr,
-      lastChrSet: !!mapper.lastChrSet,
-      ntMap: mapper.ntMap ? Array.from(mapper.ntMap) : [0, 0, 0, 0],
-      fillTile: mapper.fillTile,
-      fillAttr: mapper.fillAttr,
-      split: {
-        enabled: !!mapper.splitEnabled,
-        right: !!mapper.splitRight,
-        threshold: mapper.splitThreshold,
-        scroll: mapper.splitScroll,
-        bank: mapper.splitBank,
-        scanline,
-        y: splitY,
-        active: splitActive,
-      },
-      irq: {
-        target: mapper.irqTarget,
-        enabled: !!mapper.irqEnabled,
-        pending: !!mapper.irqPending,
-        inFrame: !!mapper.inFrame,
-        scanlineCounter: mapper.scanlineCounter,
-        line: !!mapper.irqLine,
-        pcmIrqEnabled: !!mapper.pcmIrqEnabled,
-        pcmIrqTripped: !!mapper.pcmIrqTripped,
-        status5204: (mapper.irqPending ? 0x80 : 0) | (mapper.inFrame ? 0x40 : 0),
-      },
-      pcm: {
-        value: mapper.pcmValue,
-        mode: mapper.pcmMode,
-        soundEnable: mapper.soundEnable,
-        level: mapper.audioLevel,
-      },
-      multiplier: {
-        a: mapper.mult1,
-        b: mapper.mult2,
-        product: (mapper.mult1 * mapper.mult2) & 0xffff,
-      },
-    };
+    const split = {};
+    put(split, 'enabled', bool(mapper.splitEnabled));
+    put(split, 'right', bool(mapper.splitRight));
+    put(split, 'threshold', num(mapper.splitThreshold));
+    put(split, 'scroll', num(mapper.splitScroll));
+    put(split, 'bank', num(mapper.splitBank));
+    // PPU scanline/split lookup only when the mapper actually exposes split state.
+    if (Object.keys(split).length && ppu && isNumber(ppu.scanline)) {
+      const scanline = ppu.scanline & 0xff;
+      split.scanline = scanline;
+      if (typeof mapper.splitYFor === 'function' && isNumber(mapper.splitScroll)) {
+        split.y = mapper.splitYFor(scanline);
+      }
+      if (typeof mapper.splitActiveFor === 'function' && isNumber(mapper.splitThreshold)
+        && isBoolean(mapper.splitEnabled) && isBoolean(mapper.splitRight)) {
+        split.active = !!mapper.splitActiveFor({
+          scanline,
+          rendering: !!(ppu.mask & 0x18),
+          sprite: false,
+          tileColumn: mapper.splitRight ? mapper.splitThreshold : Math.max(0, mapper.splitThreshold - 1),
+        });
+      }
+    }
+    if (Object.keys(split).length) out.split = split;
+    const irq = {};
+    put(irq, 'target', num(mapper.irqTarget));
+    put(irq, 'enabled', bool(mapper.irqEnabled));
+    put(irq, 'pending', bool(mapper.irqPending));
+    put(irq, 'inFrame', bool(mapper.inFrame));
+    put(irq, 'scanlineCounter', num(mapper.scanlineCounter));
+    put(irq, 'line', bool(mapper.irqLine));
+    put(irq, 'pcmIrqEnabled', bool(mapper.pcmIrqEnabled));
+    put(irq, 'pcmIrqTripped', bool(mapper.pcmIrqTripped));
+    if (isBoolean(mapper.irqPending) && isBoolean(mapper.inFrame)) {
+      irq.status5204 = (mapper.irqPending ? 0x80 : 0) | (mapper.inFrame ? 0x40 : 0);
+    }
+    if (Object.keys(irq).length) out.irq = irq;
+    const pcm = {};
+    put(pcm, 'value', num(mapper.pcmValue));
+    put(pcm, 'mode', num(mapper.pcmMode));
+    put(pcm, 'soundEnable', num(mapper.soundEnable));
+    if (isNumber(mapper.audioLevel)) pcm.level = mapper.audioLevel;
+    if (Object.keys(pcm).length) out.pcm = pcm;
+    const mult = {};
+    put(mult, 'a', num(mapper.mult1));
+    put(mult, 'b', num(mapper.mult2));
+    if (isNumber(mapper.mult1) && isNumber(mapper.mult2)) mult.product = (mapper.mult1 * mapper.mult2) & 0xffff;
+    if (Object.keys(mult).length) out.multiplier = mult;
+    const mmc5a = {};
+    put(mmc5a, 'portControl', num(mapper.mmc5aPortControl));
+    put(mmc5a, 'portData', num(mapper.mmc5aPortData));
+    put(mmc5a, 'timerValue', num(mapper.mmc5aTimerValue));
+    put(mmc5a, 'timerRunning', bool(mapper.mmc5aTimerRunning));
+    put(mmc5a, 'timerIrqFlag', bool(mapper.mmc5aTimerIrqFlag));
+    if (Object.keys(mmc5a).length) out.mmc5a = mmc5a;
+    return out;
   }
 
   /** Channel peaks of the last frames plus live levels for the APU mixer panel. */

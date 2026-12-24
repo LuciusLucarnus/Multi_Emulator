@@ -1066,6 +1066,80 @@ test('round 13: MMC5 snapshot exposes ExRAM, PRG/CHR bank registers, split, IRQ 
   assert.ok(gfx.apuMixer.peaks.pcm > 0 || mc.pcm.level > 0, 'MMC5 PCM activity is visible');
 });
 
+test('round 27: MMC5 snapshot exposes every Round-33 register without inventing missing fields', async () => {
+  const files = [
+    'polycore-mmc5-memory.nes',
+    'polycore-mmc5-nametables.nes',
+    'polycore-mmc5-graphics.nes',
+    'polycore-mmc5-audio.nes',
+    'polycore-mmc5-irq.nes',
+    'polycore-mmc5-multiplier.nes',
+    'polycore-mmc5-savestate.nes',
+  ];
+  for (const file of files) {
+    const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/${file}`, import.meta.url)));
+    const core = await bootDemo({ rom, options: { audio: true } });
+    for (let i = 0; i < 2; i++) core.runFrame(0);
+    const gfx = core.getGraphicsSnapshot();
+    const mc = gfx.mmc5;
+    assert.ok(mc, `${file} MMC5 block`);
+    assert.equal(mc.variant, 'MMC5');
+    assert.equal(mc.isMmc5a, false);
+    for (const key of ['prgMode', 'chrMode', 'exramMode', 'prgBanks', 'chrBanks', 'chrHigh', 'fillTile', 'fillAttr', 'ramProtect1', 'ramProtect2', 'wramBase']) {
+      assert.equal(typeof mc[key], 'number', `${file} ${key}`);
+    }
+    assert.equal(typeof mc.prgRamWritable, 'boolean');
+    assert.equal(typeof mc.lastChrSet, 'boolean');
+    assert.equal(mc.exram.length, 1024);
+    assert.equal(mc.prgRegs.length, 4);
+    assert.equal(mc.prgSlots.length, 4);
+    assert.equal(mc.ntMap.length, 4);
+    assert.equal(mc.chrRegisters.length, 12);
+    for (const slot of mc.prgSlots) {
+      assert.equal(typeof slot.romBank, 'number', `${file} slot romBank`);
+      assert.equal(typeof slot.ram, 'boolean', `${file} slot ram`);
+      assert.equal(typeof slot.ramBank, 'number', `${file} slot ramBank`);
+    }
+    assert.equal(typeof mc.split.enabled, 'boolean');
+    assert.equal(typeof mc.split.active, 'boolean');
+    assert.equal(typeof mc.split.y, 'number');
+    assert.equal(typeof mc.irq.target, 'number', `${file} $5203 target`);
+    for (const key of ['enabled', 'pending', 'inFrame', 'line', 'pcmIrqEnabled', 'pcmIrqTripped']) {
+      assert.equal(typeof mc.irq[key], 'boolean', `${file} irq.${key}`);
+    }
+    assert.equal(typeof mc.irq.status5204, 'number');
+    assert.equal(mc.irq.status5204, (mc.irq.pending ? 0x80 : 0) | (mc.irq.inFrame ? 0x40 : 0));
+    assert.equal(typeof mc.multiplier.a, 'number', `${file} multiplier a`);
+    assert.equal(typeof mc.multiplier.b, 'number', `${file} multiplier b`);
+    assert.equal(mc.multiplier.product, (mc.multiplier.a * mc.multiplier.b) & 0xffff);
+    for (const key of ['value', 'mode', 'soundEnable', 'level']) {
+      assert.equal(typeof mc.pcm[key], 'number', `${file} pcm.${key}`);
+    }
+    for (const key of ['portControl', 'portData', 'timerValue']) {
+      assert.equal(typeof mc.mmc5a[key], 'number', `${file} mmc5a.${key}`);
+    }
+    assert.equal(typeof mc.mmc5a.timerRunning, 'boolean');
+    assert.equal(typeof mc.mmc5a.timerIrqFlag, 'boolean');
+  }
+
+  // MMC5A (submapper 1) reports its variant and live MMC5A fields.
+  const mmc5aRom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5a.nes', import.meta.url)));
+  const mmc5aCore = await bootDemo({ rom: mmc5aRom });
+  mmc5aCore.runFrame(0);
+  const mmc5a = mmc5aCore.getGraphicsSnapshot().mmc5;
+  assert.equal(mmc5a.variant, 'MMC5A');
+  assert.equal(mmc5a.isMmc5a, true);
+  assert.ok(mmc5a.mmc5a && typeof mmc5a.mmc5a.portControl === 'number');
+
+  // A mapper without the extra fields yields only what it provides (no invented zeros).
+  const core = await bootDemo({ rom: new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc5-memory.nes', import.meta.url))) });
+  const original = core.nes.mapper;
+  core.nes.mapper = { exram: new Uint8Array(1024), prgRegs: [0, 0, 0, 0] };
+  const sparse = core.getGraphicsSnapshot().mmc5;
+  core.nes.mapper = original;
+  assert.deepEqual(Object.keys(sparse).sort(), ['exram', 'prgRegs']);
+});
+
 // ------------------------------------------------------------------ round 12 zapper afterglow in NesAdapter
 
 /** White-screen NROM that continuously polls $4017 and records the longest lit run in $22/$23. */

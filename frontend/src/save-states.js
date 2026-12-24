@@ -37,6 +37,25 @@ export function isLegacyNesState(systemId, state) {
   return systemId === 'nes' && !!state && typeof state === 'object' && state.version === 1;
 }
 
+/**
+ * Mapper sub-blocks stored inside a state, e.g. the NES2 payload.mapper block
+ * from round 33 (`{ name: 'MMC5', version: 1, state }`). Returns
+ * `[{ name, version }]` (version null when missing) or [] for states without
+ * a mapper block (NROM, legacy v1, other systems, malformed blocks).
+ */
+export function saveStateMapperBlocks(systemId, state) {
+  if (systemId !== 'nes' || !state || typeof state !== 'object' || Array.isArray(state)) return [];
+  const block = state.block;
+  if (!block || typeof block !== 'object' || Array.isArray(block) || block.tag !== 'NES2') return [];
+  const payload = block.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
+  const mapper = payload.mapper;
+  if (!mapper || typeof mapper !== 'object' || Array.isArray(mapper)) return [];
+  const name = typeof mapper.name === 'string' && mapper.name.trim() ? mapper.name.trim() : 'Mapper';
+  const version = Number.isInteger(mapper.version) ? mapper.version : null;
+  return [{ name, version }];
+}
+
 export class SaveStateError extends Error {
   constructor(message, code = 'storage') {
     super(message);

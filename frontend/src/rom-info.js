@@ -136,6 +136,8 @@ export function formatNesRomInfo(info, lang = 'en') {
   );
   if (NES_MAPPER_BY_ID[info.mapperId]?.approximate) parts.push(`⚠ ${t(l, 'romInfo.approximateMapper')}`);
   else if (NES_MAPPER_BY_ID[info.mapperId]?.undetermined) parts.push(`⚠ ${t(l, 'romInfo.undeterminedMapper')}`);
+  // Round 33: the two known MMC5 limits are estimates, shown as a hint (not a warning).
+  if (info.mapperId === 5 && info.supported) parts.push(`ℹ ${t(l, 'romInfo.mmc5Estimate')}`);
   if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
 }
