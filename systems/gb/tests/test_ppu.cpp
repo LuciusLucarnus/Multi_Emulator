@@ -163,11 +163,16 @@ GB_TEST(ppu_vblank_and_frame) {
     CHECK(f.ppu.frame_complete());
     CHECK_EQ(f.irq.bits & (1u << kIrqVBlank), 1u << kIrqVBlank);
 
-    // STAT mode 1 interrupt on VBlank
+    // STAT mode 1 interrupt on VBlank: the automatic mode edge reaches IF
+    // one M-cycle (4 dots) late.
     PpuFixture g;
     g.ppu.write_reg(0x41, 0x10);
     g.irq.clear();
     g.ppu.tick(456 * 144);
+    CHECK_EQ(g.irq.bits & (1u << kIrqStat), 0);
+    g.ppu.tick(3);
+    CHECK_EQ(g.irq.bits & (1u << kIrqStat), 0);
+    g.ppu.tick(1);
     CHECK_EQ(g.irq.bits & (1u << kIrqStat), 1u << kIrqStat);
 }
 
@@ -179,10 +184,17 @@ GB_TEST(ppu_stat_interrupts) {
         f.irq.clear();
         f.ppu.tick(80);  // mode 3
         CHECK_EQ(f.irq.count, 0);
-        f.ppu.tick(172);  // mode 0
+        f.ppu.tick(172);  // mode 0 starts, mode IRQ is delayed 4 dots
+        CHECK_EQ(f.irq.count, 0);
+        f.ppu.tick(3);
+        CHECK_EQ(f.irq.count, 0);
+        f.ppu.tick(1);
         CHECK_EQ(f.irq.count, 1);
         CHECK_EQ(f.ppu.mode(), 0);
-        f.ppu.tick(204 + 80 + 172);  // next line's mode 0
+        f.ppu.tick(456 - 4);  // next line's mode 0 starts
+        CHECK_EQ(f.ppu.mode(), 0);
+        CHECK_EQ(f.irq.count, 1);
+        f.ppu.tick(4);
         CHECK_EQ(f.irq.count, 2);
     }
     // OAM scan (mode 2) interrupt
@@ -194,8 +206,10 @@ GB_TEST(ppu_stat_interrupts) {
         f.ppu.write_reg(0x41, 0x20);  // enable while in mode 2 -> rising edge
         CHECK_EQ(f.irq.count, 1);
         f.irq.clear();
-        f.ppu.tick(456);  // line 2, mode 2 again
+        f.ppu.tick(456);  // line 2, mode 2 again (delayed 4 dots)
         CHECK_EQ(f.ppu.mode(), 2);
+        CHECK_EQ(f.irq.count, 0);
+        f.ppu.tick(4);
         CHECK_EQ(f.irq.count, 1);
     }
     // LYC=LY interrupt

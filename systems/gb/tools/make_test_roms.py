@@ -88,6 +88,8 @@ class Asm:
     def ld_de_nn(self, nn): self.db(0x11); self.dw(nn)
     def ld_hl_nn(self, nn): self.db(0x21); self.dw(nn)
     def ld_sp_nn(self, nn): self.db(0x31); self.dw(nn)
+    def ld_hl_sp_plus(self, n): self.db(0xF8, n & 0xFF)  # LD HL, SP+e8
+    def sbc_n(self, n): self.db(0xDE, n)                # SBC A, n
     def ld_de_a(self): self.db(0x12)
     def ld_a_de(self): self.db(0x1A)
     def inc_de(self): self.db(0x13)
@@ -7566,6 +7568,196 @@ def make_huc3_round27_test():
                      code=code, code_limit=0x780)
 
 
+def make_ppu_mode3_scroll_test():
+    """Round 28 PPU mode-3 length ROM. For each table case it turns the LCD
+    off/on with a given SCX/SCY/WX/WY/LCDC, synchronizes on the line-1 mode 2
+    STAT edge (HALT), then enables the mode 0 STAT source in the mode 2 ISR
+    and runs a 120-NOP sled. The mode 0 interrupt's pushed return address
+    minus the sled start gives the number of M-cycles executed since the sled
+    began, quantized to the 4-dot M-cycle grid. Prints "<case letter>=<k>"
+    for cases A..Q and "PPU28OK" (0xC011=0x5A), or "PPU28NO" on failure.
+    Table order: SCX 0..7 (A-H), SCY 1/7/255 (I-K), window WX7/WX0/WX0+SCX1/
+    WX10+SCX5/WX7+WY5/WX7+WY1 (L-Q). Results are also visible in WRAM at
+    0xC010 (last k), 0xC011 (marker) and 0xC020 (case count)."""
+    cases = [
+        (0x91, 0, 0, 0, 0),      # A base SCX=0
+        (0x91, 1, 0, 0, 0),      # B SCX=1
+        (0x91, 2, 0, 0, 0),      # C
+        (0x91, 3, 0, 0, 0),      # D
+        (0x91, 4, 0, 0, 0),      # E
+        (0x91, 5, 0, 0, 0),      # F
+        (0x91, 6, 0, 0, 0),      # G
+        (0x91, 7, 0, 0, 0),      # H
+        (0x91, 0, 1, 0, 0),      # I SCY=1
+        (0x91, 0, 7, 0, 0),      # J SCY=7
+        (0x91, 0, 255, 0, 0),    # K SCY=255
+        (0xB1, 0, 0, 7, 0),      # L window WX=7
+        (0xB1, 0, 0, 0, 0),      # M window WX=0, SCX=0
+        (0xB1, 1, 0, 0, 0),      # N window WX=0, SCX=1 (-1 dot)
+        (0xB1, 5, 0, 10, 0),     # O window WX=10, SCX=5
+        (0xB1, 0, 0, 7, 5),      # P WY=5 not reached on line 1
+        (0xB1, 0, 0, 7, 1),      # Q WY=1 reached on line 1
+    ]
+    ncases = len(cases)
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ldh_to(0x41)            # STAT=0
+    a.ldh_to(0xFF)            # IE=0
+    a.ldh_to(0x0F)            # IF=0
+    a.ld_nn_a(0xC020)         # case index = 0
+    a.ld_a_n(0x00); a.ld_nn_a(0xC030)
+    a.ld_a_n(0x20); a.ld_nn_a(0xC031)  # table pointer = 0x2000
+
+    a.label("case_loop")
+    a.ld_a_nn(0xC020)
+    a.cp_n(ncases)
+    a.jp_z("all_done")
+    # DE = table pointer
+    a.ld_hl_nn(0xC030)
+    a.ld_a_hl_inc(); a.ld_e_a()
+    a.ld_a_hl(); a.ld_d_a()
+    # LCD off and clear interrupt state
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x41)
+    a.ldh_to(0xFF)
+    a.ldh_to(0x0F)
+    a.ld_a_n(0xFF); a.ldh_to(0x45)  # LYC=0xFF (no LYC edge)
+    # SCX, SCY, WX, WY
+    a.ld_a_de(); a.inc_de(); a.ldh_to(0x43)
+    a.ld_a_de(); a.inc_de(); a.ldh_to(0x42)
+    a.ld_a_de(); a.inc_de(); a.ldh_to(0x4B)
+    a.ld_a_de(); a.inc_de(); a.ldh_to(0x4A)
+    a.ld_hl_nn(0xC030)
+    a.ld_a_e(); a.ld_hl_inc_a()
+    a.ld_a_d(); a.ld_hl_inc_a()
+    # LCDC on
+    a.ld_a_de(); a.inc_de(); a.ldh_to(0x40)
+    a.ld_hl_nn(0xC030)
+    a.ld_a_e(); a.ld_hl_inc_a()
+    a.ld_a_d(); a.ld_hl_inc_a()
+    # Enable mode 2 STAT interrupt (this line 0 edge is acked below)
+    a.ld_a_n(0x20); a.ldh_to(0x41)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_a_n(0x02); a.ldh_to(0xFF)  # IE=STAT
+    a.ei()
+    a.halt()                  # wakes on line 1 mode 2 edge
+    a.label("sled")
+    for _ in range(120):
+        a.nop()
+    a.jp("no_irq")
+
+    a.label("stat_isr")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x02)
+    a.jr_nz("isr_mode0")
+    # Mode 2: also enable mode 0 while the STAT line is already high.
+    a.ld_a_n(0x28); a.ldh_to(0x41)
+    a.reti()
+
+    a.label("isr_mode0")
+    a.ld_hl_sp_plus(0)        # HL = SP -> pushed return address
+    a.ld_a_hl_inc()           # low byte
+    sub_lo_pos = len(a.buf) + 1
+    a.sub_n(0)                # patched: sled low byte
+    a.ld_e_a()
+    a.ld_a_hl()               # high byte
+    sub_hi_pos = len(a.buf) + 1
+    a.sbc_n(0)                # patched: sled high byte
+    a.ld_a_e()
+    a.ld_nn_a(0xC010)
+    a.xor_a()
+    a.ldh_to(0x41)            # STAT=0
+    a.ldh_to(0xFF)            # IE=0
+    a.ldh_to(0x0F)            # IF=0
+    a.ld_sp_nn(0xFFFE)
+    a.jp("case_done")
+
+    a.label("case_done")
+    a.di()
+    a.xor_a()
+    a.ldh_to(0x41)
+    a.ldh_to(0xFF)
+    a.ldh_to(0x0F)
+    a.ld_a_nn(0xC020)
+    a.add_a_n(0x41)          # 'A' + case index
+    a.call("serial_putc")
+    a.ld_a_n(ord("="))
+    a.call("serial_putc")
+    a.ld_a_nn(0xC010)
+    a.call("print_dec3")
+    a.ld_a_n(10)
+    a.call("serial_putc")
+    a.ld_a_nn(0xC020)
+    a.inc_a()
+    a.ld_nn_a(0xC020)
+    a.jp("case_loop")
+
+    a.label("all_done")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC011)
+    for ch in "PPU28OK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+
+    a.label("no_irq")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC011)
+    for ch in "PPU28NO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+
+    a.label("done")
+    a.jp("done")
+
+    a.label("print_dec3")
+    a.ld_b_n(0)
+    a.label("pd_h")
+    a.cp_n(100)
+    a.jr_c("pd_h_done")
+    a.sub_n(100)
+    a.inc_b()
+    a.jr("pd_h")
+    a.label("pd_h_done")
+    a.ld_e_a()
+    a.ld_a_b()
+    a.add_a_n(0x30)
+    a.call("serial_putc")
+    a.ld_a_e()
+    a.ld_b_n(0)
+    a.label("pd_t")
+    a.cp_n(10)
+    a.jr_c("pd_t_done")
+    a.sub_n(10)
+    a.inc_b()
+    a.jr("pd_t")
+    a.label("pd_t_done")
+    a.ld_e_a()
+    a.ld_a_b()
+    a.add_a_n(0x30)
+    a.call("serial_putc")
+    a.ld_a_e()
+    a.add_a_n(0x30)
+    a.call("serial_putc")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = bytearray(a.link())
+    sled_addr = a.labels["sled"]
+    code[sub_lo_pos] = sled_addr & 0xFF
+    code[sub_hi_pos] = (sled_addr >> 8) & 0xFF
+    isr = a.labels["stat_isr"]
+    vector = bytes([0xC3, isr & 0xFF, (isr >> 8) & 0xFF])
+    table = bytearray()
+    for lcdc, scx, scy, wx, wy in cases:
+        table.extend([scx, scy, wx, wy, lcdc])
+    return build_rom(32768, title="POLYCORE M3SC28", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=bytes(code), code_limit=0x1800,
+                     extra={0x48: vector}, blobs={0x2000: bytes(table)})
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -7672,6 +7864,7 @@ def main():
         "mbc7_round27_test.gb": make_mbc7_round27_test(),
         "mmm01_lock27_test.gb": make_mmm01_lock27_test(),
         "huc3_round27_test.gb": make_huc3_round27_test(),
+        "ppu_mode3_scroll_test.gb": make_ppu_mode3_scroll_test(),
     }
     for name, data in roms.items():
         if name in skip:

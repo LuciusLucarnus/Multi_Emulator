@@ -536,7 +536,10 @@ GB_TEST(round15_oam_dma_concurrent_with_hdma) {
     CHECK_EQ(int(gb.read(0xFF55)), 0x00);
     for (int i = 0; i < 16; ++i) CHECK_EQ(int(gb.read(0x9800 + i)), 0x30 + i);
     CHECK_EQ(int(gb.ppu().read_oam(7)), 7);
-    CHECK_EQ(int(gb.ppu().read_oam(8)), 0xEE);
+    // HDMA/OAM-DMA conflict (SameBoy memory.c): the HDMA byte from source
+    // 0xC008 (0x38) is also written to OAM at source low byte 0x08 on the
+    // matching dot phase, before OAM DMA itself reaches index 8.
+    CHECK_EQ(int(gb.ppu().read_oam(8)), 0x38);
     for (int i = 0; i < 152; ++i) gb.tick();
     CHECK(!gb.oam_dma_active());
     for (int i = 0; i < 160; ++i) CHECK_EQ(int(gb.ppu().read_oam(uint16_t(i))), i);

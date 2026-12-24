@@ -97,6 +97,9 @@ public:
     bool wy_condition_latched() const { return wy_triggered_ != 0; }
     bool bg_glitch_pixel_pending() const { return bg_glitch_pixel_pending_ != 0; }
     bool stat_write_pending() const { return stat_write_ticks_ != 0; }
+    bool lyc_match() const { return lyc_match_ != 0; }
+    bool stat_irq_delay_pending() const { return stat_irq_delay_active_ != 0; }
+    int stat_irq_delay_dots() const { return stat_irq_delay_; }
 
     const uint8_t* vram_data() const { return &vram_[0][0]; }
     const uint32_t* framebuffer() const { return framebuffer_; }
@@ -127,6 +130,10 @@ public:
     bool dmg_glitch_frame() const { return dmg_render_glitch_ != 0; }
 
     void serialize(StateIO& s, bool legacy_round16 = false);
+    // Round 28 extension tail: frozen LYC=LY comparison latch (LCD off) and
+    // the one-M-cycle delayed STAT mode-interrupt edge.
+    void serialize_round28(StateIO& s);
+    void reset_round28_state();
     // Loads PPU state from old layouts 1/2/31-33/4 (round 1-8 formats).
     void deserialize_legacy(StateIO& s, int layout);
 
@@ -236,6 +243,15 @@ private:
     // one M-cycle / 4 dots, then the real value).
     uint8_t stat_write_value_ = 0;
     uint8_t stat_write_ticks_ = 0;
+    // Cached LY=LYC comparison (STAT bit 2). The comparison clock stops while
+    // the LCD is off, so the bit keeps its last value and LYC writes have no
+    // effect until the LCD is re-enabled.
+    uint8_t lyc_match_ = 0;
+    // STAT mode-interrupt delay: an automatic mode 0/1/2 rising edge is
+    // requested one M-cycle (4 dots) later. LYC matches and STAT writes stay
+    // immediate.
+    uint8_t stat_irq_delay_ = 0;
+    uint8_t stat_irq_delay_active_ = 0;
 
     // Memories
     uint8_t vram_[2][0x2000] = {};
@@ -254,8 +270,10 @@ private:
     void reset_oam_scan();
     void set_mode(uint8_t mode);
     bool stat_irq_line() const;
-    void update_stat_irq();
+    void refresh_lyc_match();
+    void update_stat_irq(bool delay_mode_edge = false);
     void advance_stat_write(int dots);
+    void advance_stat_delay(int dots);
     void scan_oam_to(int target_dot);
     void begin_mode3();
     void init_bg_fetcher(bool window);

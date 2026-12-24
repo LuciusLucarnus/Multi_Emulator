@@ -194,7 +194,10 @@ GB_TEST(round13_apu_dac_off_fade) {
     a.write(0x17, 0xF0);
     a.write(0x18, 0x00);
     a.write(0x19, 0x80 | 0x06);
-    a.tick(400);
+    // Trigger from inactive suppresses the first sample; advance to duty step 5
+    // (the first high step of the 50% pattern) before disabling the DAC.
+    a.clear_samples();
+    a.tick(5 * 2048 + 10 + 100);
     CHECK(!a.samples().empty());
     const int pre = int(a.samples()[a.samples().size() - 2]);
     CHECK(pre < -1000);

@@ -111,6 +111,9 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     sprite_pending_sx_ = 0;
     stat_write_value_ = 0;
     stat_write_ticks_ = 0;
+    stat_irq_delay_ = 0;
+    stat_irq_delay_active_ = 0;
+    lyc_match_ = (lcd_enabled() && effective_ly() == lyc_) ? 1 : 0;
     for (auto& p : bg_fifo_) p = BgPixel{};
     for (auto& p : obj_fifo_) p = ObjPixel{};
     for (auto& p : sprite_pending_) p = ObjPixel{};
@@ -167,7 +170,7 @@ uint8_t PPU::read_reg(uint8_t reg) {
             return lcdc_;
         case 0x41: {
             const uint8_t mode_bits = lcd_enabled() ? uint8_t(mode_ & 0x03) : uint8_t(0);
-            const uint8_t coincide = (effective_ly() == lyc_) ? 0x04 : 0x00;
+            const uint8_t coincide = lyc_match_ ? 0x04 : 0x00;
             return uint8_t(0x80 | (stat_ & 0x78) | coincide | mode_bits);
         }
         case 0x42:
@@ -260,7 +263,7 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             const bool dmg_hardware = !cgb_ && !compat_;
             const bool quirk = dmg_hardware && lcd_enabled() &&
                                (mode_ == 2 || mode_ == 0 || mode_ == 1 ||
-                                effective_ly() == lyc_);
+                                lyc_match_ != 0);
             if (quirk && new_val != 0x78) {
                 stat_ = 0x78;
                 stat_write_value_ = new_val;
@@ -288,12 +291,18 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
                 reset_oam_scan();
                 wy_triggered_ = (wy_ == 0) ? 1 : 0;
                 mode_ = 2;
+                refresh_lyc_match();
                 update_stat_irq();
             }
             break;
         case 0x45:
             lyc_ = value;
-            update_stat_irq();
+            // The comparison clock stops while the LCD is off: STAT bit 2 is
+            // retained and LYC writes only take effect once the LCD is on.
+            if (lcd_enabled()) {
+                refresh_lyc_match();
+                update_stat_irq();
+            }
             break;
         case 0x47:
             bgp_ = value;
@@ -472,6 +481,9 @@ void PPU::start_lcd() {
     reset_oam_scan();
     wy_triggered_ = 0;
     latch_wy_condition();
+    refresh_lyc_match();
+    stat_irq_delay_ = 0;
+    stat_irq_delay_active_ = 0;
     frame_complete_ = 0;
     mode0_event_ = 0;
     mode_ = 2;
@@ -500,6 +512,10 @@ void PPU::stop_lcd() {
     stat_line_ = 0;
     mode0_event_ = 0;
     stat_write_ticks_ = 0;
+    stat_irq_delay_ = 0;
+    stat_irq_delay_active_ = 0;
+    // lyc_match_ is intentionally kept: the comparison clock is stopped
+    // while the LCD is off (Mooneye stat_lyc_onoff).
     update_stat_irq();
 }
 
@@ -508,14 +524,34 @@ bool PPU::stat_irq_line() const {
     if (mode_ == 0 && (stat_ & 0x08)) return true;   // HBlank
     if (mode_ == 1 && (stat_ & 0x10)) return true;   // VBlank
     if (mode_ == 2 && (stat_ & 0x20)) return true;   // OAM scan
-    if ((stat_ & 0x40) && effective_ly() == lyc_) return true;  // LYC=LY
+    if ((stat_ & 0x40) && lyc_match_) return true;  // LYC=LY
     return false;
 }
 
-void PPU::update_stat_irq() {
+void PPU::refresh_lyc_match() {
+    if (!lcd_enabled()) return;
+    lyc_match_ = (effective_ly() == lyc_) ? 1 : 0;
+}
+
+void PPU::update_stat_irq(bool delay_mode_edge) {
     const bool now = stat_irq_line();
     if (now && !stat_line_) {
-        if (irq_) irq_->request_irq(kIrqStat);
+        const bool lyc_active = (stat_ & 0x40) && lyc_match_;
+        if (delay_mode_edge && !lyc_active) {
+            // Automatic mode edges reach IF one M-cycle (4 dots) late. The
+            // STAT line level itself changes immediately, so STAT blocking
+            // between consecutive modes still works.
+            stat_irq_delay_active_ = 1;
+            stat_irq_delay_ = 4;
+        } else {
+            stat_irq_delay_active_ = 0;
+            stat_irq_delay_ = 0;
+            if (irq_) irq_->request_irq(kIrqStat);
+        }
+    }
+    if (!now) {
+        stat_irq_delay_active_ = 0;
+        stat_irq_delay_ = 0;
     }
     stat_line_ = now ? 1 : 0;
 }
@@ -531,9 +567,21 @@ void PPU::advance_stat_write(int dots) {
     }
 }
 
+void PPU::advance_stat_delay(int dots) {
+    if (!stat_irq_delay_active_ || dots <= 0) return;
+    if (dots >= stat_irq_delay_) {
+        stat_irq_delay_ = 0;
+        stat_irq_delay_active_ = 0;
+        if (stat_irq_line() && irq_) irq_->request_irq(kIrqStat);
+    } else {
+        stat_irq_delay_ = uint8_t(stat_irq_delay_ - dots);
+    }
+}
+
 void PPU::set_mode(uint8_t mode) {
+    const bool changed = mode_ != mode;
     mode_ = mode;
-    update_stat_irq();
+    update_stat_irq(changed);
 }
 
 void PPU::advance_line() {
@@ -544,6 +592,7 @@ void PPU::advance_line() {
         render_win_line_ = 0;
         wy_triggered_ = 0;
         reset_oam_scan();
+        refresh_lyc_match();
         set_mode(1);
         if (lcd_first_frame_) {
             // The display stays blank during the first frame after LCD on.
@@ -557,6 +606,7 @@ void PPU::advance_line() {
     } else if (line_ < kHeight) {
         ++line_;
         reset_oam_scan();
+        refresh_lyc_match();
         latch_wy_condition();
         set_mode(2);
     } else {
@@ -564,11 +614,13 @@ void PPU::advance_line() {
         if (line_ > 153) {
             line_ = 0;
             reset_oam_scan();
+            refresh_lyc_match();
             latch_wy_condition();
             set_mode(2);
         } else {
             // VBlank lines 145-153 also compare LY with LYC (e.g. LYC=153,
             // LYC entries during VBlank and the LYC=0 match on line 153).
+            refresh_lyc_match();
             update_stat_irq();
         }
     }
@@ -939,7 +991,14 @@ void PPU::step_mode3_dot() {
         bg_fifo_count_ = 0;
         bg_fetch_offset_ = 0;
         init_bg_fetcher(true);
+        // Pan Docs: the window costs 6 dots, except WX=0 with SCX%8 > 0,
+        // where the first tile's discard overlaps one dot (-1 dot). The
+        // overlap advances the window fetcher once at window start.
         stall_dots_ = 6;
+        if (wx_ == 0 && (scx_ & 7) != 0) {
+            stall_dots_ = 5;
+            advance_bg_fetcher();
+        }
         return;
     }
 
@@ -1030,7 +1089,11 @@ void PPU::tick(int dots) {
             dot_ = int16_t(dot_ + step);
             remaining -= step;
             advance_stat_write(step);
-            if (line_ == 153 && old_dot < 4 && int(dot_) >= 4) update_stat_irq();
+            advance_stat_delay(step);
+            if (line_ == 153 && old_dot < 4 && int(dot_) >= 4) {
+                refresh_lyc_match();
+                update_stat_irq();
+            }
             if (dot_ >= kCyclesPerLine) {
                 dot_ = int16_t(dot_ - kCyclesPerLine);
                 advance_line();
@@ -1046,10 +1109,14 @@ void PPU::tick(int dots) {
             remaining -= step;
             scan_oam_to(target);
             advance_stat_write(step);
+            advance_stat_delay(step);
             if (dot_ >= kMode2End) begin_mode3();
             continue;
         }
         if (mode_ == 3) {
+            // Advance an already-pending STAT delay before the dot step; a
+            // mode-0 edge scheduled by this dot must not consume its own dot.
+            advance_stat_delay(1);
             step_mode3_dot();
             --remaining;
             advance_stat_write(1);
@@ -1062,6 +1129,7 @@ void PPU::tick(int dots) {
         dot_ = int16_t(dot_ + step);
         remaining -= step;
         advance_stat_write(step);
+        advance_stat_delay(step);
         if (dot_ >= kCyclesPerLine) {
             dot_ = int16_t(dot_ - kCyclesPerLine);
             advance_line();
@@ -1164,6 +1232,18 @@ void PPU::serialize(StateIO& s, bool legacy_round16) {
         s.value(window_wx_pending_);
         s.value(bg_glitch_pixel_pending_);
     }
+}
+
+void PPU::serialize_round28(StateIO& s) {
+    s.value(lyc_match_);
+    s.value(stat_irq_delay_);
+    s.value(stat_irq_delay_active_);
+}
+
+void PPU::reset_round28_state() {
+    lyc_match_ = (lcd_enabled() && effective_ly() == lyc_) ? 1 : 0;
+    stat_irq_delay_ = 0;
+    stat_irq_delay_active_ = 0;
 }
 
 void PPU::deserialize_legacy(StateIO& s, int layout) {

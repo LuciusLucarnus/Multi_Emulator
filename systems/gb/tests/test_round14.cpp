@@ -191,12 +191,12 @@ GB_TEST(round14_save_state_round12_v5_fixture) {
     // round 13, 3 bytes PPU pipeline flags, the 28795-byte SGB extended block
     // from round 16, the 8-byte round-18 ROM-checksum trailer, the 4-byte
     // round-19 rumble transition counter and the round-27 "GB27" extension
-    // (12-byte header + 14207-byte payload = GB23 payload + MBC6/MBC7/HuC3
-    // timing + printer + pending serial device byte); the result reloads to
-    // the identical state.
+    // (12-byte header + 14213-byte payload = GB23 payload + MBC6/MBC7/HuC3
+    // timing + printer + pending serial device byte + 6-byte round-28 tail);
+    // the result reloads to the identical state.
     const std::vector<uint8_t> resaved = gb.save_state();
-    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14207);
-    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14207, "GB27", 4) == 0);
+    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14213);
+    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14213, "GB27", 4) == 0);
     CHECK_EQ(int(resaved[4]), 5);
     GameBoy copy;
     CHECK_MSG(copy.load_rom(rom, &error), error);
@@ -537,10 +537,12 @@ GB_TEST(round14_ppu_oam_stat_edges_double_speed) {
         CHECK_EQ(gb.ppu().dot(), 452);
         CHECK_EQ(gb.ppu().mode(), 0);
         CHECK_EQ(if_stat(gb), 0x00);
-        gb.tick();  // dot 456 -> line 1 mode 2: one new rising edge
+        gb.tick();  // dot 456 -> line 1 mode 2: rising edge, delayed 4 dots
         CHECK_EQ(gb.ppu().line(), 1);
         CHECK_EQ(gb.ppu().dot(), 0);
         CHECK_EQ(gb.ppu().mode(), 2);
+        CHECK_EQ(if_stat(gb), 0x00);
+        gb.tick();  // 4 dots later the mode 2 interrupt reaches IF
         CHECK_EQ(if_stat(gb), 0x02);
     }
 
@@ -576,20 +578,28 @@ GB_TEST(round14_ppu_oam_stat_edges_double_speed) {
         CHECK_EQ(gb.ppu().line(), 1);
         CHECK_EQ(gb.ppu().dot(), 0);
         CHECK_EQ(gb.ppu().mode(), 2);
+        CHECK_EQ(if_stat(gb), 0x00);
+        gb.tick();  // dot 2
+        CHECK_EQ(if_stat(gb), 0x00);
+        gb.tick();  // dot 4: delayed mode 2 interrupt
         CHECK_EQ(if_stat(gb), 0x02);
         // Acking IF does not retrigger while the STAT line stays high.
         gb.write(0xFF0F, 0x00);
         for (int i = 0; i < 10; ++i) gb.tick();
         CHECK_EQ(gb.ppu().line(), 1);
         CHECK_EQ(if_stat(gb), 0x00);
-        for (int i = 238; i < 455; ++i) gb.tick();
+        for (int i = 0; i < 215; ++i) gb.tick();  // dot 24 -> dot 454
         CHECK_EQ(gb.ppu().line(), 1);
         CHECK_EQ(gb.ppu().dot(), 454);
         CHECK_EQ(if_stat(gb), 0x00);
-        gb.tick();  // line 2 mode 2: exactly one edge
+        gb.tick();  // line 2 mode 2: edge scheduled, +4 dots
         CHECK_EQ(gb.ppu().line(), 2);
         CHECK_EQ(gb.ppu().dot(), 0);
         CHECK_EQ(gb.ppu().mode(), 2);
+        CHECK_EQ(if_stat(gb), 0x00);
+        gb.tick();  // dot 2
+        CHECK_EQ(if_stat(gb), 0x00);
+        gb.tick();  // dot 4
         CHECK_EQ(if_stat(gb), 0x02);
     }
 

@@ -304,6 +304,9 @@ private:
     uint8_t hdma_block_pos_ = 0;  // bytes transferred in the current block
     uint16_t hdma_pause_ = 0;     // legacy pause counter (kept at 0)
     uint8_t hdma_dot_accum_ = 0;  // base-clock dots into the current byte
+    // Dot phase (mod 4) of a running OAM DMA; used for the HDMA/OAM-DMA
+    // conflict side write (SameBoy memory.c: dma_cycles_modulo == 2).
+    uint8_t hdma_oam_phase_ = 0;
 
     uint32_t instruction_count_ = 0;
     uint64_t tick_count_ = 0;
@@ -369,6 +372,8 @@ private:
     void serialize_round23(StateIO& s);
     void serialize_round27(StateIO& s);
     void reset_round27_state();
+    void serialize_round28(StateIO& s);
+    void reset_round28_state();
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,

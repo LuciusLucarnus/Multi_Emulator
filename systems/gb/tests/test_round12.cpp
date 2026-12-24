@@ -370,9 +370,9 @@ GB_TEST(round12_apu_square_frequency_timing) {
     a.write(0x16, 0x80);  // 50% duty
     a.write(0x17, 0xF0);
     a.write(0x18, 0x00);
-    a.write(0x19, 0x80 | 0x06);  // trigger freq 0x600 -> 2048 T period
+    a.write(0x19, 0x80 | 0x06);  // trigger freq 0x600 -> 2048+10 T startup
     CHECK_EQ(a.duty_position(1), 0);
-    a.tick(2047);
+    a.tick(2057);
     CHECK_EQ(a.duty_position(1), 0);
     a.tick(1);
     CHECK_EQ(a.duty_position(1), 1);
@@ -388,12 +388,13 @@ GB_TEST(round12_apu_square_frequency_timing) {
     a.tick(1);
     CHECK_EQ(a.duty_position(1), 3);
 
-    // Trigger preserves duty position and the low two timer bits.
+    // Trigger preserves duty position and the low two timer bits; an active
+    // retrigger adds 6 T-cycles instead of the 10 of an inactive trigger.
     a.tick(5);  // timer 1024 -> 1019 (low two bits = 3)
     CHECK_EQ(a.duty_position(1), 3);
-    a.write(0x19, 0x80 | 0x07);  // trigger at 0x700
+    a.write(0x19, 0x80 | 0x07);  // trigger at 0x700 while active
     CHECK_EQ(a.duty_position(1), 3);
-    a.tick(1026);  // timer 1027 -> 1, no reload yet
+    a.tick(1032);  // timer 1027+6=1033 -> 1, no reload yet
     CHECK_EQ(a.duty_position(1), 3);
     a.tick(1);
     CHECK_EQ(a.duty_position(1), 4);
@@ -411,7 +412,7 @@ GB_TEST(round12_apu_square_frequency_timing) {
     CHECK_EQ(b.read(0x26) & 0x01, 0x01);
     CHECK_EQ(b.read(0x14) & 0x07, 0x04);  // 0x480 high bits
     CHECK_EQ(b.duty_position(0), 0);
-    b.tick(5119);  // trigger timer = (2048 - 0x300) * 4 = 5120
+    b.tick(5129);  // trigger timer = (2048 - 0x300) * 4 + 10 = 5130
     CHECK_EQ(b.duty_position(0), 0);
     b.tick(1);
     CHECK_EQ(b.duty_position(0), 1);

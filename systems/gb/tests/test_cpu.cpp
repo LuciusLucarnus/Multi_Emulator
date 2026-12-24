@@ -1137,17 +1137,21 @@ GB_TEST(cpu_ei_delay) {
     CHECK_EQ(t.step(), 4);  // NOP runs, no interrupt
     CHECK_EQ(t.cpu.pc, 0x0103);
 
-    // EI ; EI ; NOP: IME becomes active after the NOP following the second EI
+    // EI ; EI ; NOP: the second EI does not extend the delay; IME is enabled
+    // right after the second EI (Mooneye ei_sequence), so the pending interrupt
+    // is serviced instead of the following NOP.
     t.cpu.ime = false;
     t.cpu.ei_pending = false;
     t.bus.pending = 0x01;
     t.load({0xFB, 0xFB, 0x00, 0x00});
     t.step();  // EI
     t.step();  // EI
-    CHECK(!t.cpu.ime);
-    t.step();  // NOP
     CHECK(t.cpu.ime);
-    CHECK_EQ(t.cpu.pc, 0x0103);
+    CHECK_EQ(t.cpu.pc, 0x0102);
+    CHECK_EQ(t.step(), 20);  // interrupt serviced
+    CHECK_EQ(t.cpu.pc, 0x0040);
+    CHECK_EQ(t.bus.mem[0xCFFE], 0x02);
+    CHECK_EQ(t.bus.mem[0xCFFF], 0x01);
 }
 
 GB_TEST(cpu_halt_wake) {

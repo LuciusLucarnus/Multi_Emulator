@@ -82,6 +82,7 @@ void GameBoy::reset() {
     hdma_block_pos_ = 0;
     hdma_pause_ = 0;
     hdma_dot_accum_ = 0;
+    hdma_oam_phase_ = 0;
     cpu_step_active_ = false;
     stalling_cpu_ = false;
     tick_count_ = 0;
@@ -486,6 +487,7 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             // so a CPU-initiated transfer lasts 1 + 160 M-cycles after the
             // write instruction (same contract as the host write path).
             dma_delay_ = uint8_t(cpu_step_active_ ? 2 : 1);
+            hdma_oam_phase_ = 0;
             ppu_.set_oam_dma_active(false);
             break;
         case 0x4C:  // KEY0 (CGB only): DMG compatibility is chosen at reset
@@ -676,7 +678,17 @@ void GameBoy::tick_dma() {
     }
     if (dma_remaining_ == 0) return;
     const uint16_t src = uint16_t((uint16_t(dma_source_) << 8) | dma_index_);
-    const uint8_t byte = read_raw(src);  // DMA reads bypass the bus conflict
+    uint8_t byte;
+    if (src < 0xE000) {
+        byte = read_raw(src);  // DMA reads bypass the bus conflict
+    } else if (hardware_cgb_) {
+        // CGB: sources in E000-FFFF are not usable and read $FF.
+        byte = 0xFF;
+    } else {
+        // DMG: E000-FFFF mirror down by $2000 into WRAM; HRAM and IO cannot
+        // be used as an OAM DMA source.
+        byte = read_wram(uint16_t(src - 0x2000));
+    }
     ppu_.dma_write_oam(dma_index_, byte);
     ++dma_index_;
     --dma_remaining_;
@@ -733,6 +745,12 @@ void GameBoy::transfer_hdma_byte() {
     if (!hdma_active_ || !hdma_busy_) return;
     const uint16_t src = hdma_source_;
     const uint8_t byte = read_raw(src);  // HDMA bypasses the OAM-DMA conflict
+    // SameBoy memory.c GB_hdma_run: while OAM DMA is active and its cycle
+    // modulo is 2 (or always in CGB double speed), the HDMA byte is also
+    // written to OAM at the low byte of the HDMA source address.
+    if (oam_dma_active() && (double_speed_ || hdma_oam_phase_ == 2)) {
+        ppu_.write_oam(uint16_t(src & 0xFF), byte);
+    }
     ppu_.write_vram_bank(ppu_.vram_bank(), uint16_t(hdma_dest_ & 0x1FFF), byte);
     hdma_source_ = uint16_t(hdma_source_ + 1);
     const uint32_t next_dest = uint32_t(hdma_dest_) + 1;
@@ -826,6 +844,9 @@ void GameBoy::tick() {
     const int base_cycles = double_speed_ ? 2 : 4;
     ++tick_count_;
     const bool stopped = cpu_.stopped();
+    // DMG STOP low-power halt freezes the PPU and APU; on CGB the LCD keeps
+    // running (with or without a speed switch) and only the CPU pauses.
+    const bool dmg_stop_freeze = !hardware_cgb_ && cpu_.stop_halt;
     ppu_.set_oam_dma_active(oam_dma_active());
 
     if (serial_.has_pending_activity()) serial_.tick(4);
@@ -876,14 +897,16 @@ void GameBoy::tick() {
                                     ir_enable_wait_ != 0 || ir_in_light_ || ir_faded_ ||
                                     ir_light_run_ != 0);
     for (int d = 0; d < base_cycles; ++d) {
-        ppu_.tick(1);
+        if (!dmg_stop_freeze) ppu_.tick(1);
         // The IR receiver runs at the base-clock rate, independent of the
         // CPU speed mode.
         if (ir_active) tick_infrared_dot();
+        if (oam_dma_active()) hdma_oam_phase_ = uint8_t((hdma_oam_phase_ + 1) & 3);
+        else hdma_oam_phase_ = 0;
         // HBlank HDMA pauses while the CPU is halted (Pan Docs).
         if (!skip_hdma && !(cpu_.halted && !hdma_gdma_)) tick_hdma_dot();
     }
-    const bool mode0 = ppu_.take_mode0_event();
+    const bool mode0 = dmg_stop_freeze ? false : ppu_.take_mode0_event();
     if (mode0 && hdma_active_ && !hdma_gdma_ && !cpu_.halted) {
         start_hdma_block();
         // The HBlank edge was seen at the end of this M-cycle; the startup
@@ -891,18 +914,21 @@ void GameBoy::tick() {
         hdma_start_delay_ = 0;
         if (!skip_hdma) hdma_dot_accum_ = 0;
     }
-    const size_t audio_before = apu_.samples().size();
-    if (fs_edge_pre >= 0) {
-        apu_.tick(fs_edge_pre);
-        apu_.clock_frame_sequencer();
-        apu_.tick(base_cycles - fs_edge_pre);
-    } else {
-        apu_.tick(base_cycles);
+    if (!dmg_stop_freeze) {
+        const size_t audio_before = apu_.samples().size();
+        if (fs_edge_pre >= 0) {
+            apu_.tick(fs_edge_pre);
+            apu_.clock_frame_sequencer();
+            apu_.tick(base_cycles - fs_edge_pre);
+        } else {
+            apu_.tick(base_cycles);
+        }
+        sgb_.mix_audio(base_cycles, apu_.samples(), audio_before);
     }
-    sgb_.mix_audio(base_cycles, apu_.samples(), audio_before);
 
-    // OAM DMA transfers one byte per M-cycle, at the M-cycle boundary.
-    if (dma_remaining_ != 0) tick_dma();
+    // OAM DMA transfers one byte per M-cycle, at the M-cycle boundary, and
+    // is paused while the CPU is in HALT or STOP low-power mode.
+    if (dma_remaining_ != 0 && !cpu_.halted && !cpu_.stopped()) tick_dma();
     ppu_.set_oam_dma_active(oam_dma_active());
 }
 
@@ -1022,7 +1048,8 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(tag);
             s.value(ver);
             s.value(len);
-            if (!s.ok() || ver != 1 || len > s.remaining()) {
+            const bool ver_ok = tag27 ? (ver == 1 || ver == 2) : (ver == 1);
+            if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
             }
@@ -1031,17 +1058,26 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                serialize_round27(ext);
+                if (ver >= 2) {
+                    // serialize_round28 includes the round-27 payload.
+                    serialize_round28(ext);
+                } else {
+                    // Old GB27 v1 states have no round-28 timing fields.
+                    serialize_round27(ext);
+                    reset_round28_state();
+                }
             } else if (tag23) {
                 serialize_round23(ext);
-                // Old GB23 states have no round-27 field tail.
+                // Old GB23 states have no round-27/28 field tail.
                 reset_round27_state();
+                reset_round28_state();
             } else {
                 serialize_round22(ext);
-                // Old GB22 states have no round-23/27 fields; do not leak the
-                // previous machine's OAM snapshot into the restored state.
+                // Old GB22 states have no round-23/27/28 fields; do not leak
+                // the previous machine's OAM snapshot into the restored state.
                 sgb_.reset_round23_state();
                 reset_round27_state();
+                reset_round28_state();
             }
             if (!ext.ok() || ext.remaining() != 0) {
                 s.fail();
@@ -1054,13 +1090,14 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             sgb_.reset_round22_extensions();
             sgb_.reset_round23_state();
             reset_round27_state();
+            reset_round28_state();
         }
     } else {
         StateIO ext;
-        serialize_round27(ext);
+        serialize_round28(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 1;
+        uint32_t ver = 2;
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1118,6 +1155,19 @@ void GameBoy::serialize_round27(StateIO& s) {
         }
         serial_.restore_device_state(pending != 0, in_byte);
     }
+}
+
+void GameBoy::serialize_round28(StateIO& s) {
+    serialize_round27(s);
+    ppu_.serialize_round28(s);
+    apu_.serialize_round28(s);
+    s.value(hdma_oam_phase_);
+}
+
+void GameBoy::reset_round28_state() {
+    ppu_.reset_round28_state();
+    apu_.reset_round28_state();
+    hdma_oam_phase_ = 0;
 }
 
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
@@ -1206,6 +1256,7 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     ir_faded_ = false;
     ir_inflight_count_ = 0;
     for (IrEdge& e : ir_inflight_) e = IrEdge{};
+    reset_round28_state();
 }
 
 std::vector<uint8_t> GameBoy::save_state() {

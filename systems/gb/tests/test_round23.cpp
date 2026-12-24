@@ -76,7 +76,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
-            if (ver == 1 && i + 12 + size_t(len) == end) {
+            if (ver >= 1 && ver <= 2 && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
                 is_round23 = tag23 || tag27;
@@ -108,7 +108,8 @@ std::vector<uint8_t> make_gb22_state(const std::vector<uint8_t>& blob) {
     bool is23 = false;
     bool is27 = false;
     if (!find_extension(blob, start, len, is23, &is27) || !is23) return {};
-    const uint32_t round27_tail = is27 ? 5855u : 0u;
+    // Round-27 tail plus the round-28 timing tail (6 bytes).
+    const uint32_t round27_tail = is27 ? 5861u : 0u;
     if (len < round27_tail + 105u) return {};
     const uint32_t old_len = len - round27_tail - 105u;
     const size_t end = blob.size() - 12;
@@ -786,9 +787,9 @@ GB_TEST(round23_save_state_gb23_and_legacy) {
     bool is23 = false;
     CHECK(find_extension(blob, start, len, is23));
     CHECK(is23);
-    CHECK_EQ(len, 8352u + 5855u);
+    CHECK_EQ(len, 8352u + 5855u + 6u);
     CHECK(std::memcmp(blob.data() + start, "GB27", 4) == 0);
-    CHECK_EQ(int(blob[start + 4]), 1);
+    CHECK_EQ(int(blob[start + 4]), 2);
     const size_t p = start + 12;
     CHECK_EQ(int(blob[p + 8247]), 0x34);  // ir_delay_ little-endian 0x1234
     CHECK_EQ(int(blob[p + 8248]), 0x12);

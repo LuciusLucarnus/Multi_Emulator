@@ -487,5 +487,8 @@ GB_TEST(round26_apu_test_rom_and_audio_hash) {
     CHECK_EQ(int(gb.apu().channel_volume(1)), 7);
     CHECK_EQ(int(gb.apu().channel_volume(3)), 12);
     CHECK(sample_count > 300u * 700u);  // ~735 stereo frames per GB frame
-    CHECK_EQ(hash, 0x824078A9u);
+    // Round 28: pulse triggers now include the Mesen/SameBoy +10/+6 base-clock
+    // startup delay and suppress the first analog sample until the first duty
+    // step, so the 300-frame audio hash changes from 0x824078A9.
+    CHECK_EQ(hash, 0xCC059381u);
 }

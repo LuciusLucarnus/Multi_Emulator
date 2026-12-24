@@ -827,6 +827,7 @@ GB_TEST(round21_ppu_window_stat_blocking_and_lcd_off) {
     while (!(s.ppu.line() == 0 && s.ppu.mode() == 0) && guard++ < 5000) s.ppu.tick(1);
     CHECK_EQ(int(s.ppu.line()), 0);
     CHECK_EQ(int(s.ppu.mode()), 0);
+    s.ppu.tick(4);  // delayed mode-0 STAT interrupt
     CHECK_EQ(s.irq.count, 1);
     // Now LYC=0 (matches) and mode 0 is still active: no new edge.
     s.ppu.write_reg(0x45, 0);
@@ -834,9 +835,11 @@ GB_TEST(round21_ppu_window_stat_blocking_and_lcd_off) {
     CHECK_EQ(s.irq.count, 1);
     guard = 0;
     while (!(s.ppu.line() == 1 && s.ppu.mode() == 0) && guard++ < 5000) s.ppu.tick(1);
+    s.ppu.tick(4);
     CHECK_EQ(s.irq.count, 2);
     guard = 0;
     while (!(s.ppu.line() == 2 && s.ppu.mode() == 0) && guard++ < 5000) s.ppu.tick(1);
+    s.ppu.tick(4);
     CHECK_EQ(s.irq.count, 3);
 
     // LYC-only blocking: line 0 match raises one IRQ; line 1 has no match

@@ -138,6 +138,8 @@ void APU::apply_post_boot_state() {
     ch1_.env_period = 3;
     ch1_.freq = 0x7FF;
     ch1_.sweep_enabled = 0;
+    // Post-boot CH1 is already running: no first-step trigger suppression.
+    ch1_.start_suppress = 0;
     ch2_.length = 64;
     ch3_.length = 1;
     ch4_.length = 1;
@@ -202,6 +204,8 @@ void APU::power_on() {
     }
     ch1_.duty_pos = 0;
     ch2_.duty_pos = 0;
+    ch1_.start_suppress = 0;
+    ch2_.start_suppress = 0;
     ch3_.sample = 0;
 }
 
@@ -293,6 +297,7 @@ void APU::write(uint8_t reg, uint8_t value) {
             }
             if (ch1_.on && old_negate && !new_negate && ch1_.sweep_negate_used) {
                 ch1_.on = 0;
+                ch1_.sweep_enabled = 0;
             }
             break;
         }
@@ -499,10 +504,17 @@ void APU::zombie_write(uint8_t& volume, uint8_t& env_period, uint8_t& env_raise,
 
 void APU::trigger_square(SquareChannel& ch, bool is_ch1) {
     const uint8_t env = nr_[is_ch1 ? 0x02 : 0x07];
+    const bool was_active = ch.on != 0;
     trigger_length(ch.length, 64, is_ch1 ? 0x04 : 0x09);
     // Hardware quirk: triggering CH1/CH2 does not modify the low two bits
     // of the frequency timer and does not reset the duty step position.
-    ch.timer = ((2048 - ch.freq) * 4) | (ch.timer & 3);
+    // Triggering from the inactive state adds a startup delay and suppresses
+    // output for the first step; retriggering an active channel starts 4
+    // T-cycles earlier (Mesen GbSquareChannel.cpp: +8/+10 then -4; SameBoy
+    // apu.c: +6/+4 2-MHz ticks minus lf_div). The core has no DIV-APU low
+    // phase here, so the odd-phase values (+10 inactive / +6 active) are used.
+    const uint16_t base = uint16_t(((2048 - ch.freq) * 4) | (ch.timer & 3));
+    ch.timer = uint16_t(base + (was_active ? 6 : 10));
     ch.volume = uint8_t((env >> 4) & 0x0F);
     ch.env_timer = (env & 0x07) ? (env & 0x07) : 8;
     // If the next frame-sequencer step clocks the envelope, the timer is
@@ -512,6 +524,7 @@ void APU::trigger_square(SquareChannel& ch, bool is_ch1) {
     ch.env_raise = (env & 0x08) ? 1 : 0;
     ch.env_stopped = 0;
     ch.on = ch.dac;
+    ch.start_suppress = (ch.on && !was_active) ? 1 : 0;
     if (is_ch1) {
         const uint8_t sweep = nr_[0x00];
         const int pace = (sweep >> 4) & 7;
@@ -680,6 +693,7 @@ void APU::clock_square(SquareChannel& ch) {
     if (--ch.timer > 0) return;
     ch.timer += (2048 - ch.freq) * 4;
     ch.duty_pos = uint8_t((ch.duty_pos + 1) & 7);
+    ch.start_suppress = 0;
 }
 
 void APU::clock_wave() {
@@ -735,6 +749,8 @@ uint8_t APU::channel_digital(int index) const {
     if (!powered_ || !channel_enabled(index)) return 0;
     switch (index) {
         case 0: {
+            // PCM12 reads the duty generator's digital output; the analog
+            // first-step suppression applies only in the mixer path.
             const uint8_t duty = uint8_t((nr_[0x01] >> 6) & 3);
             return kDutyPattern[duty][ch1_.duty_pos] ? ch1_.volume : 0;
         }
@@ -808,7 +824,7 @@ void APU::tick(int base_cycles) {
             // Each enabled DAC is always in the mixer; an inactive channel
             // emits digital 0 (analog +15) until the HPF removes the DC.
             if (ch1_.dac) {
-                const int32_t digital = ch1_.on ? (duty1[ch1_.duty_pos] ? ch1_.volume : 0) : 0;
+                const int32_t digital = ch1_.on ? ((!ch1_.start_suppress && duty1[ch1_.duty_pos]) ? ch1_.volume : 0) : 0;
                 analog_q[0] = (15 - 2 * digital) << 16;
                 dac_level_q_[0] = analog_q[0];
                 dac_on = true;
@@ -819,7 +835,7 @@ void APU::tick(int base_cycles) {
                 dac_on = true;
             }
             if (ch2_.dac) {
-                const int32_t digital = ch2_.on ? (duty2[ch2_.duty_pos] ? ch2_.volume : 0) : 0;
+                const int32_t digital = ch2_.on ? ((!ch2_.start_suppress && duty2[ch2_.duty_pos]) ? ch2_.volume : 0) : 0;
                 analog_q[1] = (15 - 2 * digital) << 16;
                 dac_level_q_[1] = analog_q[1];
                 dac_on = true;
@@ -919,6 +935,16 @@ void APU::tick(int base_cycles) {
 }
 
 void APU::serialize(StateIO& s) { serialize_impl(s, true); }
+
+void APU::serialize_round28(StateIO& s) {
+    s.value(ch1_.start_suppress);
+    s.value(ch2_.start_suppress);
+}
+
+void APU::reset_round28_state() {
+    ch1_.start_suppress = 0;
+    ch2_.start_suppress = 0;
+}
 
 void APU::serialize_round12_v5(StateIO& s) { serialize_impl(s, false); }
 

@@ -142,6 +142,10 @@ public:
     }
 
     void serialize(StateIO& s);
+    // Round 28 extension tail: pulse-channel first-step suppression after a
+    // trigger from the inactive state.
+    void serialize_round28(StateIO& s);
+    void reset_round28_state();
     // Round-12 v5 layout: identical to serialize(), but without the three
     // DAC fade arrays added in round 13. Used to load old v5 save-states.
     void serialize_round12_v5(StateIO& s);
@@ -165,6 +169,10 @@ private:
         uint8_t env_period = 0;
         uint8_t env_raise = 0;
         uint8_t env_stopped = 0;
+        // Trigger from inactive suppresses output until the first duty step
+        // (Mesen FirstStep / SameBoy sample suppression). Serialized in the
+        // round-28 tail so the v5 body layout stays unchanged.
+        uint8_t start_suppress = 0;
         void io(StateIO& s);
     };
     struct WaveChannel {

@@ -258,10 +258,17 @@ GB_TEST(apu_sample_generation) {
     CHECK(non_zero);
     CHECK(left_eq_right);
     CHECK(max_abs > 1000);  // a single square channel at max volume is loud
-    // 50% duty starts with digital 15 -> DAC slope is negative -> first sample negative
-    CHECK(s[0] < 0);
+    // Triggering from inactive suppresses the first sample (Mesen FirstStep /
+    // SameBoy sample_surpressed): the initial output is digital 0 = analog +15,
+    // so the first sample is positive; the 50% wave then reaches negative values.
+    CHECK(s[0] > 0);
+    bool any_negative = false;
+    for (size_t i = 0; i + 1 < s.size(); i += 2) {
+        if (s[i] < -1000) any_negative = true;
+    }
+    CHECK(any_negative);
 
-    // 12.5% duty starts with digital 0 -> analog +15 -> first sample positive
+    // 12.5% duty starts with suppressed digital 0 -> analog +15 -> positive
     APU apu2;
     apu2.write(0x26, 0x80);
     apu2.write(0x24, 0x77);
@@ -1363,14 +1370,16 @@ GB_TEST(apu_quirks_sweep_envelope_frame) {
     trig.write(0x12, 0xF0);
     trig.write(0x13, 0x00);
     trig.write(0x14, 0x80 | 0x03);  // freq 0x300 -> timer 5120
-    CHECK_EQ(trig.channel_timer(0), 5120);
-    trig.tick(5120);  // one full duty step
+    // Trigger from inactive adds 10 base clocks (Mesen/SameBoy startup delay)
+    // and suppresses the first sample until the first duty step.
+    CHECK_EQ(trig.channel_timer(0), 5130);
+    trig.tick(5130);  // one full duty step
     CHECK_EQ(int(trig.duty_position(0)), 1);
     CHECK_EQ(trig.channel_timer(0), 5120);
     trig.tick(3);  // timer low bits = 1
     CHECK_EQ(trig.channel_timer(0), 5117);
-    trig.write(0x14, 0x80 | 0x03);  // retrigger: keeps low 2 bits and duty pos
-    CHECK_EQ(trig.channel_timer(0), 5121);
+    trig.write(0x14, 0x80 | 0x03);  // retrigger active: +6, keeps low 2 bits/pos
+    CHECK_EQ(trig.channel_timer(0), 5127);
     CHECK_EQ(int(trig.duty_position(0)), 1);
 }
 

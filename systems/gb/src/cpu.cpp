@@ -408,12 +408,31 @@ void CPU::cb_instruction() {
 // ---------------------------------------------------------------------------
 
 void CPU::handle_interrupt(uint8_t bit) {
+    (void)bit;
     internal();
     internal();
-    push16(pc);
+    // Mooneye interrupts/ie_push: IE & IF are re-sampled after the upper PC
+    // byte push. If that push wrote IE/IF and cleared the last pending source,
+    // the dispatch is cancelled (PC = $0000, IF unchanged, IME = 0). If it
+    // changed the pending set, the new highest-priority source is selected.
+    // A write during the lower-byte push is too late to cancel or retarget.
+    --sp;
+    write8(sp, uint8_t(pc >> 8));
+    uint8_t pending = bus_.pending_interrupts();
+    uint8_t chosen = 0;
+    const bool cancelled = pending == 0;
+    if (!cancelled) {
+        while (chosen < 5 && (pending & (1u << chosen)) == 0) ++chosen;
+    }
+    --sp;
+    write8(sp, uint8_t(pc & 0xFF));
     internal();
-    bus_.acknowledge_interrupt(bit);
-    pc = uint16_t(0x0040 + bit * 8);
+    if (cancelled) {
+        pc = 0x0000;
+        return;
+    }
+    bus_.acknowledge_interrupt(chosen);
+    pc = uint16_t(0x0040 + chosen * 8);
 }
 
 void CPU::lock(uint8_t opcode) {
@@ -467,11 +486,14 @@ int CPU::step() {
         return cycles_;
     }
 
+    // Capture whether an EI is already in its one-instruction delay slot. A
+    // second EI in that slot must not extend the delay (EI;EI enables IME
+    // after the second EI; Mooneye ei_sequence).
+    const bool ei_was_pending = ei_pending;
     const uint8_t op = fetch_opcode();
     execute(op);
 
-    // EI takes effect after the instruction that follows it.
-    if (op != 0xFB && ei_pending) {
+    if (ei_was_pending && op != 0xF3) {  // DI cancels the delayed enable
         ime = true;
         ei_pending = false;
     }
