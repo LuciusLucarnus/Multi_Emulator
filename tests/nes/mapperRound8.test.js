@@ -552,12 +552,12 @@ test('MMC5 PCM audio, $5010/$5011/$5015 status and mixing into the APU', () => {
   assert.equal(mapper.cpuRead(0x5010) & 0x80, 0x80);
   assert.equal(mapper.irqLine, false);
 
-  // Mixer includes the PCM level as a TND term; external hook wires MMC5 into Apu.
+  // Mixer includes inverted linear PCM with 2x DMC swing; external hook wires MMC5 into Apu.
   assert.equal(mixChannels(0, 0, 0, 0, 0, 0), 0);
   const low = mixChannels(0, 0, 0, 0, 0, 64);
   const mid = mixChannels(0, 0, 0, 0, 0, 128);
   const high = mixChannels(0, 0, 0, 0, 0, 255);
-  assert.ok(low > 0 && mid > low && high > mid && high < 1);
+  assert.ok(low < 0 && mid < low && high < mid && high > -1.2);
 
   const { cartridge } = makeMmc5();
   const sys = new Nes(cartridge);
@@ -566,7 +566,7 @@ test('MMC5 PCM audio, $5010/$5011/$5015 status and mixing into the APU', () => {
   sys.bus.write8(0x5011, 0xc0);
   const loud = sys.apu.mix();
   assert.equal(loud, mixChannels(0, 0, 0, 0, 0, 0xc0));
-  assert.ok(loud > silent);
+  assert.ok(loud < silent);
 });
 
 test('MMC5 save state round-trips PRG/CHR/ExRAM/split/IRQ/PCM state', () => {

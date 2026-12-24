@@ -336,23 +336,28 @@ test('Round 10 frame counter: power-on three-cycle window, CPU-anchored $4017 de
   assert.equal(inh.frameIrq, false);
 });
 
-test('Round 10 mixer: hardware-measured LUT curve, PCM interpolation and MMC5 channels', () => {
+test('Round 10/34 mixer: measured LUT curve, inverted MMC5 pulses/pulse-PCM channel', () => {
   assert.equal(mixChannels(0, 0, 0, 0, 0), 0);
   assert.equal(MIXER_PULSE_TABLE[0], 0);
   assert.equal(MIXER_TND_TABLE[0], 0);
   assert.equal(MIXER_PULSE_TABLE.length, 61);
-  assert.equal(MIXER_MAX_TND_INDEX, 329);
+  assert.equal(MIXER_MAX_TND_INDEX, 202);
 
   const pulse = (n) => (n === 0 ? 0 : 95.52 / (8128 / n + 100));
   const tnd = (index) => (index === 0 ? 0 : 163.67 / (24329 / index + 100));
 
-  // Pulse branch: APU sum 0..30, MMC5 pulses extend the sum to 60.
-  for (let sum = 1; sum <= 60; sum++) {
-    const out = sum <= 30 ? mixChannels(sum, 0, 0, 0, 0) : mixChannels(15, 15, 0, 0, 0, 0, Math.min(15, sum - 30), Math.max(0, sum - 45));
+  // APU pulse branch: sum 0..30 positive.
+  for (let sum = 1; sum <= 30; sum++) {
+    const out = mixChannels(sum, 0, 0, 0, 0);
     assert.ok(Math.abs(out - pulse(sum)) < 1e-12, `pulse sum ${sum}`);
   }
-  assert.equal(mixChannels(15, 15, 0, 0, 0, 0, 15, 15), pulse(60));
-  assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 15, 15), pulse(30));
+  // MMC5 pulses use the same curve and weight but invert polarity.
+  for (let sum = 1; sum <= 30; sum++) {
+    const out = mixChannels(0, 0, 0, 0, 0, 0, Math.min(15, sum), Math.max(0, sum - 15));
+    assert.ok(Math.abs(out + pulse(sum)) < 1e-12, `MMC5 pulse sum ${sum}`);
+  }
+  assert.equal(mixChannels(15, 15, 0, 0, 0, 0, 15, 15), 0, 'equal APU/MMC5 pulse sums cancel');
+  assert.ok(Math.abs(mixChannels(0, 0, 0, 0, 0, 0, 15, 15) + pulse(30)) < 1e-12);
 
   // TND branch: index 3*triangle + 2*noise + dmc.
   for (const [t, n, d] of [[1, 0, 0], [0, 1, 0], [0, 0, 1], [15, 0, 0], [0, 15, 0], [0, 0, 127], [7, 5, 33], [15, 15, 127]]) {
@@ -364,27 +369,22 @@ test('Round 10 mixer: hardware-measured LUT curve, PCM interpolation and MMC5 ch
   assert.ok(Math.abs(all - (pulse(30) + tnd(202))) < 1e-12);
   assert.ok(all > 0.99 && all < 1.0001);
 
-  // MMC5 PCM is an 8-bit level mapped to the DMC-equivalent 127-unit weight.
-  assert.ok(Math.abs(MIXER_PCM_UNITS - 127) < 1e-12);
-  assert.ok(Math.abs(mixChannels(0, 0, 0, 0, 0, 255) - tnd(127)) < 1e-12);
-  const pcm64 = (64 / 255) * 127;
-  const low = Math.floor(pcm64);
-  const expected64 = MIXER_TND_TABLE[low] * (1 - (pcm64 - low)) + MIXER_TND_TABLE[low + 1] * (pcm64 - low);
-  assert.ok(Math.abs(mixChannels(0, 0, 0, 0, 0, 64) - expected64) < 1e-12, 'fractional PCM interpolates');
+  // MMC5 PCM is inverted linear 8-bit with 2x DMC full-scale (128 ~ DMC full).
+  assert.ok(Math.abs(MIXER_PCM_UNITS - 254) < 1e-12);
+  assert.ok(Math.abs(mixChannels(0, 0, 0, 0, 0, 255) + 2 * tnd(127)) < 1e-12);
+  assert.ok(Math.abs(mixChannels(0, 0, 0, 0, 0, 64) + (64 / 255) * 2 * MIXER_TND_TABLE[127]) < 1e-12);
   const lowPcm = mixChannels(0, 0, 0, 0, 0, 64);
   const midPcm = mixChannels(0, 0, 0, 0, 0, 128);
   const highPcm = mixChannels(0, 0, 0, 0, 0, 255);
-  assert.ok(lowPcm > 0 && midPcm > lowPcm && highPcm > midPcm);
+  assert.ok(lowPcm < 0 && midPcm < lowPcm && highPcm < midPcm, 'PCM curve is negative and monotonic');
 
   // Combined pulse + TND + PCM + both MMC5 pulses stays consistent with the tables.
   const combined = mixChannels(10, 20, 5, 3, 40, 100, 15, 7);
   const expectedCombined =
-    pulse(10 + 20 + 15 + 7) +
-    (() => {
-      const idx = 3 * 5 + 2 * 3 + 40 + (100 / 255) * 127;
-      const l = Math.floor(idx);
-      return MIXER_TND_TABLE[l] * (1 - (idx - l)) + MIXER_TND_TABLE[l + 1] * (idx - l);
-    })();
+    pulse(10 + 20) +
+    tnd(3 * 5 + 2 * 3 + 40) -
+    pulse(15 + 7) -
+    (100 / 255) * 2 * MIXER_TND_TABLE[127];
   assert.ok(Math.abs(combined - expectedCombined) < 1e-12);
 
   // Legacy 5/6 argument calls keep working without MMC5 channels.

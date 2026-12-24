@@ -146,10 +146,10 @@ test('Round 9 MMC5 pulses: non-constant envelope, loop/halt, and mixer insertion
   const zero = mixChannels(0, 0, 0, 0, 0, 0, 0, 0);
   const withMmc5 = mixChannels(0, 0, 0, 0, 0, 0, 15, 0);
   assert.equal(zero, 0);
-  assert.ok(withMmc5 > zero);
+  assert.ok(withMmc5 < zero, 'MMC5 pulse polarity is inverted');
   assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 15, 0), withMmc5);
-  assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 0, 15), withMmc5, 'both MMC5 pulses have equal weight');
-  assert.ok(mixChannels(0, 0, 0, 0, 0, 0, 15, 15) > withMmc5);
+  assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 0, 15), withMmc5, 'both MMC5 pulses use the same curve and weight');
+  assert.ok(mixChannels(0, 0, 0, 0, 0, 0, 15, 15) < withMmc5, 'two MMC5 pulses are more negative');
   // Legacy 5/6 argument mixer calls stay unchanged.
   assert.equal(mixChannels(10, 20, 30, 40, 50, 60), mixChannels(10, 20, 30, 40, 50, 60, 0, 0));
 

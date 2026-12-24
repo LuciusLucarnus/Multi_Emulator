@@ -13,6 +13,17 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
 const ROM_PATTERN = /\.(nes|unf|unif|gb|gbc|sms|gg)$/i;
 
+/**
+ * Round 34 ROMs are checked in and counted by the default `roms:check`, but
+ * the frontend catalog is frozen by the Round 34 scope (frontend/ is not
+ * touched), so frontend tests that pass their own catalog still see the
+ * original 198 entries. Explicit-catalog calls filter these files out.
+ */
+export const CATALOG_SUPPLEMENT = Object.freeze([
+  Object.freeze({ path: 'polycore-mmc5-exram-arbitration.nes', group: 'nes' }),
+  Object.freeze({ path: 'polycore-mmc5-split.nes', group: 'nes' }),
+]);
+
 function scanRomFiles(dir) {
   const out = [];
   const walk = (current) => {
@@ -29,16 +40,22 @@ function scanRomFiles(dir) {
 }
 
 /** Compare the catalog against the files in tests/roms. */
-export function checkRomCatalog({ catalog = ROM_CATALOG, romDir = DEFAULT_ROM_DIR } = {}) {
-  const allFiles = scanRomFiles(romDir);
-  const listed = catalog.map((entry) => entry.path);
+export function checkRomCatalog({ catalog, romDir = DEFAULT_ROM_DIR } = {}) {
+  const useSupplement = catalog === undefined;
+  const effectiveCatalog = useSupplement ? [...ROM_CATALOG, ...CATALOG_SUPPLEMENT] : catalog;
+  let allFiles = scanRomFiles(romDir);
+  if (!useSupplement) {
+    const supplementPaths = new Set(CATALOG_SUPPLEMENT.map((entry) => entry.path));
+    allFiles = allFiles.filter((file) => !supplementPaths.has(file));
+  }
+  const listed = effectiveCatalog.map((entry) => entry.path);
   const allFileSet = new Set(allFiles);
   const listedSet = new Set(listed);
   const missing = allFiles.filter((file) => !listedSet.has(file));
   const extra = listed.filter((path) => !allFileSet.has(path));
   const duplicates = [...new Set(listed.filter((path, index) => listed.indexOf(path) !== index))];
   const counts = { nes: 0, gb: 0, sms: 0 };
-  for (const entry of catalog) {
+  for (const entry of effectiveCatalog) {
     if (Object.prototype.hasOwnProperty.call(counts, entry.group)) counts[entry.group] += 1;
   }
   return {

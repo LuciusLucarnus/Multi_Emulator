@@ -619,7 +619,7 @@ test('MMC5 audio: pulse frame sequencer, $5015 status, PCM write/read modes and 
     mixChannels(0, 0, 0, 0, 0, sys.mapper.audioMix.pcm, sys.mapper.audioMix.pulse1, sys.mapper.audioMix.pulse2),
     'APU mix includes MMC5 PCM and both pulse channels through the measured LUT chain',
   );
-  assert.equal(MIXER_PCM_UNITS, 127);
+  assert.equal(MIXER_PCM_UNITS, 254);
 });
 
 test('Round 33 audio ROM markers and golden audio hashes for existing ROMs', () => {
@@ -647,11 +647,11 @@ test('Round 33 audio ROM markers and golden audio hashes for existing ROMs', () 
     total: 22013,
   });
   assert.deepEqual(goldenAudioHash('polycore-mmc5.nes', 30), {
-    hash: 'a6664b0fe51a6d5019f4f693d8871779e483a90b8abaaac0b1c6604a43822240',
+    hash: 'a0393ccbe9cfce6e1c04baed29939150348b08e5810b636d5c0279eb87e01fcd',
     total: 22013,
   });
   assert.deepEqual(goldenAudioHash('polycore-mmc5a.nes', 30), {
-    hash: 'e7c0d4d2dcd9ba3a1b0353dca3c0d82e0122104a5f092388b810bbea4c8da11a',
+    hash: '372a30338aeb040f9d168aee672c36a0f7d659f2bde4120d476e6b2398f2e150',
     total: 22013,
   });
 });
@@ -767,7 +767,7 @@ test('Round 33 save-state: NES2 mapper block, legacy compatibility and validatio
   assert.equal(state.block.version, 1);
   assert.deepEqual(Object.keys(state.block.payload).sort(), ['apu', 'cpu', 'mapper', 'ppu']);
   assert.equal(state.block.payload.mapper.name, 'MMC5');
-  assert.equal(state.block.payload.mapper.version, 1);
+  assert.equal(state.block.payload.mapper.version, 2);
   for (const key of [
     'prgMode', 'chrMode', 'ramProtect1', 'ramProtect2', 'exramMode', 'ntMap',
     'fillTile', 'fillAttr', 'wramBase', 'prgRegs', 'vromBank', 'highChr',
@@ -778,7 +778,8 @@ test('Round 33 save-state: NES2 mapper block, legacy compatibility and validatio
     'mult1', 'mult2', 'pcmValue', 'pcmMode', 'pcmIrqEnabled', 'pcmIrqTripped',
     'soundEnable', 'audioCycleAccumulator', 'pulse1', 'pulse2',
     'mmc5aPortControl', 'mmc5aPortData', 'mmc5aTimerValue', 'mmc5aTimerRunning',
-    'mmc5aTimerIrqFlag', 'exByte', 'ciram', 'exram',
+    'mmc5aTimerIrqFlag', 'exByte', 'exramArbitration', 'exramPendingWrites',
+    'exramLastConflict', 'ciram', 'exram',
   ]) {
     assert.ok(Object.prototype.hasOwnProperty.call(state.block.payload.mapper.state, key), `NES2 MMC5 state key ${key}`);
   }
@@ -819,8 +820,8 @@ test('Round 33 save-state: NES2 mapper block, legacy compatibility and validatio
   };
   const victim = new Nes(new NesCartridge(parseInes(bytes)), { headless: true, rewind: false });
   assert.throws(
-    () => victim.deserializeState(withMapperPayload({ name: 'MMC5', version: 2, state: state.mapper }, 'raw')),
-    /unsupported mapper state version 2/,
+    () => victim.deserializeState(withMapperPayload({ name: 'MMC5', version: 3, state: state.mapper }, 'raw')),
+    /unsupported mapper state version 3/,
   );
   assert.throws(
     () => victim.deserializeState(withMapperPayload({ name: 'MMC5', version: 1, state: null }, 'raw')),

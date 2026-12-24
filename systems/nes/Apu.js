@@ -14,9 +14,12 @@
  * 163.67 / (24329 / n + 100) with n = 3*triangle + 2*noise + dmc). The
  * nonlinear curve compresses simultaneous channels instead of adding them
  * linearly; linearMixChannels() keeps the NESdev linear approximation only
- * as a reference for the before/after level table. MMC5 pulse and PCM levels
- * join the corresponding lookup-table groups; the analog filter chain is
- * applied by sample().
+ * as a reference for the before/after level table. MMC5 pulse/PCM channels
+ * are mixed separately with inverted polarity (NESdev MMC5_audio, MAME
+ * mmc5.cpp): both MMC5 pulses share the APU pulse curve at equal weight,
+ * PCM is linear with twice the full DMC swing (high bit as extra bit), and
+ * both subtract from the APU output. The analog filter chain is applied by
+ * sample().
  *
  * Frame counter: NTSC 4-step clocks at 7457/14913/22371/29829 with the IRQ
  * flag set across the three consecutive CPU cycles 29828-29830 (power-on
@@ -80,13 +83,13 @@ export const PAL_FRAME_SEQUENCER_5_STEP_PERIOD = 41566;
 /**
  * Hardware-measured NES APU mixer lookup tables (NESdev APU_Mixer, derived
  * from blargg's DAC measurements). The pulse table covers the two APU pulses
- * plus both MMC5 pulses (0..60); the TND table covers 3*triangle + 2*noise +
- * dmc (0..202) and is extended to include the MMC5 PCM channel's equivalent
- * DMC weight (up to 127 additional units, 0..329). PCM levels interpolate
- * between adjacent integer entries, which keeps the legacy 0..255 scale.
+ * (0..30); entries up to 60 stay for legacy callers. The TND table covers
+ * 3*triangle + 2*noise + dmc (0..202). MMC5 PCM is an 8-bit linear channel
+ * with twice the DMC full-scale swing: 0..255 maps to 0..254 DMC-equivalent
+ * units, so value 128 matches full DMC and 255 is the 2x high-bit range.
  */
-export const MIXER_PCM_UNITS = 127;
-export const MIXER_MAX_TND_INDEX = 45 + 30 + 127 + MIXER_PCM_UNITS;
+export const MIXER_PCM_UNITS = 254;
+export const MIXER_MAX_TND_INDEX = 45 + 30 + 127;
 export const MIXER_PULSE_TABLE = new Float64Array(61);
 export const MIXER_TND_TABLE = new Float64Array(MIXER_MAX_TND_INDEX + 2);
 for (let n = 1; n < MIXER_PULSE_TABLE.length; n++) {
@@ -95,6 +98,8 @@ for (let n = 1; n < MIXER_PULSE_TABLE.length; n++) {
 for (let n = 1; n < MIXER_TND_TABLE.length; n++) {
   MIXER_TND_TABLE[n] = 163.67 / (24329 / n + 100);
 }
+/** Output level of a full-scale APU DMC channel (7-bit level 127). */
+export const MIXER_DMC_FULL = MIXER_TND_TABLE[127];
 
 /**
  * Expansion-audio contribution for VRC6, Namco 163, Sunsoft 5B and VRC7
@@ -165,13 +170,15 @@ export function mixExpansionAudio(expansion) {
 
 /**
  * Hardware-measured nonlinear APU mixer, exposed for tests and callers. The
- * optional sixth argument is an external 8-bit PCM channel (MMC5 $5011)
- * weighted like the 7-bit DMC level. The optional seventh and eighth arguments
- * are the two MMC5 pulse outputs (0..15 each); they join the pulse sum. The
- * optional ninth argument is an expansion-audio object for VRC6/Namco 163/
- * Sunsoft 5B/VRC7 (`vrc6Pulse1`, `vrc6Pulse2`, `vrc6Saw`, `namcoMix`,
- * `sunsoftPulse1..3`, `vrc7Mix`/`vrc7Channels`). Calls with five to eight
- * arguments keep the same meaning and exact legacy output.
+ * optional sixth argument is the external 8-bit MMC5 PCM channel ($5011)
+ * with inverted polarity and linear 2x DMC full-scale swing (value 128 is
+ * one DMC full scale, 255 is twice that). The optional seventh and eighth
+ * arguments are the two MMC5 pulse outputs (0..15 each); they use the APU
+ * pulse lookup curve at equal weight with inverted polarity. The optional
+ * ninth argument is an expansion-audio object for VRC6/Namco 163/Sunsoft
+ * 5B/VRC7 (`vrc6Pulse1`, `vrc6Pulse2`, `vrc6Saw`, `namcoMix`,
+ * `sunsoftPulse1..3`, `vrc7Mix`/`vrc7Channels`). Calls with five arguments
+ * keep the exact legacy output; zero MMC5 arguments also leave it unchanged.
  */
 export function mixChannels(
   pulse1,
@@ -186,30 +193,23 @@ export function mixChannels(
 ) {
   const safe = (value) => (Number.isFinite(value) ? value : 0);
   const clampLevel = (value, max) => Math.max(0, Math.min(max, Math.round(safe(value))));
-  const pulse = Math.max(
-    0,
-    Math.min(
-      MIXER_PULSE_TABLE.length - 1,
-      Math.round(safe(pulse1) + safe(pulse2) + safe(mmc5Pulse1) + safe(mmc5Pulse2)),
-    ),
-  );
+  const pulse = clampLevel(safe(pulse1) + safe(pulse2), 30);
   const expansionOut = mixExpansionAudio(expansion);
-  const pulseOut = MIXER_PULSE_TABLE[pulse] + expansionOut;
+  const pulseOut = MIXER_PULSE_TABLE[pulse];
   const triangleLevel = clampLevel(triangle, 15);
   const noiseLevel = clampLevel(noise, 15);
   const dmcLevel = clampLevel(dmc, 127);
-  const tndBase =
-    3 * triangleLevel +
-    2 * noiseLevel +
-    dmcLevel +
-    ((pcm & 0xff) / 255) * MIXER_PCM_UNITS;
-  if (!(tndBase > 0)) return pulseOut;
-  const index = Math.min(MIXER_MAX_TND_INDEX, tndBase);
-  const low = Math.floor(index);
-  const frac = index - low;
-  const high = Math.min(MIXER_TND_TABLE.length - 1, low + 1);
-  const tndOut = MIXER_TND_TABLE[low] * (1 - frac) + MIXER_TND_TABLE[high] * frac;
-  return pulseOut + tndOut;
+  const tndIndex = 3 * triangleLevel + 2 * noiseLevel + dmcLevel;
+  let baseOut = pulseOut;
+  if (tndIndex > 0) {
+    const low = Math.min(MIXER_MAX_TND_INDEX, tndIndex);
+    baseOut += MIXER_TND_TABLE[low];
+  }
+  const mmc5PulseSum = clampLevel(safe(mmc5Pulse1), 15) + clampLevel(safe(mmc5Pulse2), 15);
+  const mmc5PulseOut = MIXER_PULSE_TABLE[mmc5PulseSum];
+  const pcmLevel = Math.max(0, Math.min(255, safe(pcm)));
+  const mmc5PcmOut = (pcmLevel / 255) * 2 * MIXER_DMC_FULL;
+  return baseOut + expansionOut - mmc5PulseOut - mmc5PcmOut;
 }
 
 /**

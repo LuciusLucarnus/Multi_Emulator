@@ -446,6 +446,8 @@ export class Ppu {
     this.dot = 0;
     this.frame = 0;
     this.oddFrame = false;
+    // Monotonic PPU dot timeline for mapper arbitration timestamps.
+    this.totalDots = 0;
 
     // Background fetch pipeline.
     this.bgShiftLow = 0;
@@ -1427,6 +1429,7 @@ export class Ppu {
     ) {
       this.ppuAddrGlitch = null;
     }
+    this.totalDots++;
     this.dot++;
     if (this.dot > 340) {
       this.dot = 0;
@@ -2219,12 +2222,14 @@ export class Ppu {
       oamDecayPending: this._oamDecayPending,
       oamDecayPendingRow: this._oamDecayPendingRow,
       lineHasSprite0: this._lineHasSprite0,
+      totalDots: this.totalDots,
     };
   }
 
   /** Restore version 2 extras; null (legacy v1 state) resets caches only. */
   loadStateV2(state) {
     if (!state) {
+      this.totalDots = 0;
       this._oamDecayDirty = true;
       this._oamDecaySaturatedRow = -1;
       this._oamDecayBatch = false;
@@ -2249,5 +2254,8 @@ export class Ppu {
     if (typeof state.lineHasSprite0 === 'boolean') {
       this._lineHasSprite0 = state.lineHasSprite0;
     }
+    this.totalDots = Number.isFinite(state.totalDots)
+      ? Math.max(0, Math.trunc(state.totalDots))
+      : 0;
   }
 }

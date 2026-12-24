@@ -103,10 +103,10 @@ function assertSameStateBytes(a, b, message) {
 
 test('Round 27 statecheck: rewind plus input-movie replay is byte-identical for every ROM', () => {
   assert.equal(DEFAULT_REWIND_MOVIE_FRAMES, 4);
-  assert.equal(listStateRomEntries(ROM_DIR).length, 108, 'all 108 checked-in NES test ROMs');
+  assert.equal(listStateRomEntries(ROM_DIR).length, 110, 'all 110 checked-in NES test ROMs');
   const results = runStateCheckFolder(ROM_DIR, { frames: 2, movieFrames: 2 });
-  assert.equal(results.length, 108);
-  assert.deepEqual(summarizeStateCheck(results), { total: 108, ok: 108, fail: 0 });
+  assert.equal(results.length, 110);
+  assert.deepEqual(summarizeStateCheck(results), { total: 110, ok: 110, fail: 0 });
   for (const result of results) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
     assert.match(result.rewindChecksum, /^[0-9a-f]{16}$/);
@@ -557,7 +557,7 @@ test('Round 27 APU noise LFSR: all 16 periods and the 93/32767-step sequences', 
 
 test('Round 27 APU mixer: nonlinear curve, compression, interpolation and clamps', () => {
   assert.equal(MIXER_PULSE_TABLE.length, 61);
-  assert.equal(MIXER_MAX_TND_INDEX, 329);
+  assert.equal(MIXER_MAX_TND_INDEX, 202);
   assert.equal(MIXER_TND_TABLE[0], 0);
   for (let n = 1; n < MIXER_PULSE_TABLE.length; n++) {
     assert.ok(
@@ -583,14 +583,16 @@ test('Round 27 APU mixer: nonlinear curve, compression, interpolation and clamps
   assert.ok(twoPulses > onePulse, 'second pulse still adds level');
   assert.ok(twoPulses < 2 * onePulse, 'nonlinear pulse curve compresses');
   let previousPulse = 0;
-  for (let level = 1; level <= 60; level++) {
-    const value = level <= 30
-      ? mixChannels(level, 0, 0, 0, 0)
-      : mixChannels(15, 15, 0, 0, 0, 0, Math.min(15, level - 30), Math.max(0, level - 45));
+  for (let level = 1; level <= 30; level++) {
+    const value = mixChannels(level, 0, 0, 0, 0);
     assert.ok(value > previousPulse, `pulse curve strictly increasing at ${level}`);
     assert.ok(Math.abs(value - pulseStep(level)) < 1e-12);
     previousPulse = value;
   }
+  // MMC5 pulses share the curve and weight but subtract (inverted polarity).
+  const mmc5Pulse = mixChannels(0, 0, 0, 0, 0, 0, 15, 15);
+  assert.ok(Math.abs(mmc5Pulse + pulseStep(30)) < 1e-12);
+  assert.ok(mmc5Pulse < mixChannels(0, 0, 0, 0, 0, 0, 15, 0), 'two MMC5 pulses are more negative');
 
   // TND: triangle weight 3, noise weight 2, DMC weight 1; the combined
   // channel is compressed relative to the sum of the separate channels.
@@ -604,18 +606,16 @@ test('Round 27 APU mixer: nonlinear curve, compression, interpolation and clamps
   );
   assert.ok(Math.abs(allTnd - tndStep(202)) < 1e-12);
 
-  // PCM fractional interpolation between adjacent TND entries.
+  // MMC5 PCM is linear, inverted and spans 2x DMC full scale (127 units).
   for (const pcm of [0, 1, 64, 128, 200, 255]) {
-    const index = (pcm / 255) * 127;
-    const low = Math.floor(index);
-    const frac = index - low;
-    const expected = MIXER_TND_TABLE[low] * (1 - frac) + MIXER_TND_TABLE[low + 1] * frac;
+    const expected = -(pcm / 255) * 2 * MIXER_TND_TABLE[127];
     assert.ok(Math.abs(mixChannels(0, 0, 0, 0, 0, pcm) - expected) < 1e-12, `PCM ${pcm}`);
   }
-  let previousPcm = -1;
-  for (let pcm = 0; pcm <= 255; pcm++) {
+  assert.ok(Math.abs(mixChannels(0, 0, 0, 0, 0, 128) + MIXER_TND_TABLE[127]) < 0.01, '128 ~ full DMC');
+  let previousPcm = 1;
+  for (let pcm = 1; pcm <= 255; pcm++) {
     const value = mixChannels(0, 0, 0, 0, 0, pcm);
-    assert.ok(value > previousPcm, `PCM curve strictly increasing at ${pcm}`);
+    assert.ok(value < previousPcm, `PCM curve strictly decreasing at ${pcm}`);
     previousPcm = value;
   }
 
@@ -629,7 +629,8 @@ test('Round 27 APU mixer: nonlinear curve, compression, interpolation and clamps
   assert.ok(full > 0.99 && full < 1.0001);
 
   // Levels are clamped to their hardware ranges and non-finite inputs ignored.
-  assert.equal(mixChannels(99, 99, 0, 0, 0), mixChannels(15, 15, 0, 0, 0, 0, 15, 15));
+  assert.equal(mixChannels(99, 99, 0, 0, 0), mixChannels(15, 15, 0, 0, 0));
+  assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 99, 99), mixChannels(0, 0, 0, 0, 0, 0, 15, 15));
   assert.equal(mixChannels(0, 0, 99, 0, 0), mixChannels(0, 0, 15, 0, 0));
   assert.equal(mixChannels(0, 0, 0, 99, 0), mixChannels(0, 0, 0, 15, 0));
   assert.equal(mixChannels(0, 0, 0, 0, 999), mixChannels(0, 0, 0, 0, 127));

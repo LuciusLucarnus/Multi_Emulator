@@ -108,8 +108,10 @@ test('Round 24 mixer: pulse channels follow the nonlinear NES curve with equal w
   assert.ok(Math.abs(linearMixChannels(15, 15, 0, 0, 0) - 0.2256) < 1e-12);
   assert.ok(Math.abs(mixChannels(15, 15, 0, 0, 0) - 0.257513) < 1e-6);
   assert.ok(mixChannels(15, 15, 0, 0, 0) > linearMixChannels(15, 15, 0, 0, 0));
-  // The pulse sum is capped at the 60-unit pulse table range (MMC5 pulses included).
-  assert.equal(mixChannels(15, 15, 0, 0, 0, 0, 15, 15), MIXER_PULSE_TABLE[60]);
+  // The APU pulse sum is capped at 30; MMC5 pulses invert the same 0..30 range.
+  assert.equal(mixChannels(15, 15, 0, 0, 0), MIXER_PULSE_TABLE[30]);
+  assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 15, 15), -MIXER_PULSE_TABLE[30]);
+  assert.equal(mixChannels(15, 15, 0, 0, 0, 0, 15, 15), 0);
 });
 
 test('Round 24 mixer: triangle channel uses the 3x TND weight', () => {
@@ -191,8 +193,8 @@ test('Round 24 mixer: all four channels combine through pulse + TND with stable 
   // Typical mid-level row from the README before/after table (P8, T8, N8, D64).
   assert.ok(Math.abs(mixChannels(8, 0, 8, 8, 64) - 0.575720) < 1e-5);
   assert.ok(Math.abs(linearMixChannels(8, 0, 8, 8, 64) - 0.382160) < 1e-12);
-  assert.equal(MIXER_MAX_TND_INDEX, 329);
-  assert.equal(MIXER_PCM_UNITS, 127);
+  assert.equal(MIXER_MAX_TND_INDEX, 202);
+  assert.equal(MIXER_PCM_UNITS, 254);
 });
 
 test('Round 24 Mapper 34 (BNROM/NINA-001): board selection, bus conflicts, NINA registers and test ROM', () => {
@@ -703,15 +705,15 @@ test('Round 24 state check: report, CLI, errors and all own test ROMs pass', () 
     assert.match(badFrames.stderr, /--frames must be a positive integer/i);
 
     // Every checked-in NES test ROM passes the save/load/compare check.
-    assert.equal(listStateRomEntries(ROM_DIR).length, 108);
+    assert.equal(listStateRomEntries(ROM_DIR).length, 110);
     const allResults = runStateCheckFolder(ROM_DIR, { frames: 8 });
-    assert.equal(allResults.length, 108);
+    assert.equal(allResults.length, 110);
     for (const result of allResults) {
       assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
       assert.match(result.rewindChecksum, /^[0-9a-f]{16}$/);
       assert.match(result.replayChecksum, /^[0-9a-f]{16}$/);
     }
-    assert.deepEqual(summarizeStateCheck(allResults), { total: 108, ok: 108, fail: 0 });
+    assert.deepEqual(summarizeStateCheck(allResults), { total: 110, ok: 110, fail: 0 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

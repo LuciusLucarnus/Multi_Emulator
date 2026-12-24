@@ -225,15 +225,15 @@ test('Round 9 APU state: legacy 5-step save state load does not clock length or 
   assert.equal(loaded.pulse1.sweep.divider, expected.sweepDivider);
 });
 
-test('Round 9 mixer: MMC5 pulse outputs join the pulse term and externalAudio supports numeric and object hooks', () => {
+test('Round 9/34 mixer: MMC5 pulse outputs invert the pulse term and externalAudio supports numeric and object hooks', () => {
   assert.equal(mixChannels(0, 0, 0, 0, 0), 0);
   const legacy = mixChannels(15, 15, 0, 0, 0, 0);
   assert.equal(mixChannels(15, 15, 0, 0, 0, 0, 0, 0), legacy, 'extra zero args do not change legacy output');
-  assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 15, 15), legacy, 'MMC5 pulses share the pulse mixer formula');
+  assert.equal(mixChannels(0, 0, 0, 0, 0, 0, 15, 15), -legacy, 'MMC5 pulses use the same curve with inverted polarity');
   const oneMmc5 = mixChannels(0, 0, 0, 0, 0, 0, 15, 0);
-  assert.ok(oneMmc5 > 0);
-  assert.equal(oneMmc5, mixChannels(15, 0, 0, 0, 0, 0));
-  assert.ok(mixChannels(0, 0, 0, 0, 0, 0, 15, 15) > mixChannels(0, 0, 0, 0, 0, 0, 15, 0));
+  assert.ok(oneMmc5 < 0);
+  assert.equal(oneMmc5, -mixChannels(15, 0, 0, 0, 0, 0));
+  assert.ok(mixChannels(0, 0, 0, 0, 0, 0, 15, 15) < mixChannels(0, 0, 0, 0, 0, 0, 15, 0));
 
   const apu = new Apu();
   apu.externalAudio = () => 0x40;
