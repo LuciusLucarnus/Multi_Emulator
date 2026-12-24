@@ -80,7 +80,8 @@ test('Round 14 Mapper 18 test ROM: PRG/CHR banks, PRG-RAM, mirroring, IRQ and sa
 
 test('Round 14 FME-7 test ROM: PRG/CHR banks, IRQ, 5B pulse/noise audio in APU mix and save state', () => {
   const { sys } = loadRom('polycore-fme7.nes');
-  assert.equal(sys.apu.mix(), 0, 'APU is silent before the ROM configures 5B audio');
+  assert.equal(sys.apu.mix(), mixChannels(0, 0, sys.apu.triangle.output, 0, 0),
+    'APU mix is at the held triangle DAC baseline before the ROM configures 5B audio');
   for (let i = 0; i < 8; i++) sys.runFrame();
   assert.equal(sys.mapper.name, 'Sunsoft FME-7');
   assert.equal(sys.ppu.mirroring, 'single-high', 'mirroring command check selected single-high');
@@ -138,7 +139,8 @@ test('Round 14 FME-7 test ROM: PRG/CHR banks, IRQ, 5B pulse/noise audio in APU m
 
 test('Round 14 VRC7 test ROM: PRG/CHR banks, IRQ, FM channels in APU mix and save state', () => {
   const { sys } = loadRom('polycore-vrc7.nes');
-  assert.equal(sys.apu.mix(), 0, 'APU is silent before the ROM configures VRC7 audio');
+  assert.equal(sys.apu.mix(), mixChannels(0, 0, sys.apu.triangle.output, 0, 0),
+    'APU mix is at the held triangle DAC baseline before the ROM configures VRC7 audio');
   for (let i = 0; i < 8; i++) sys.runFrame();
   assert.equal(sys.mapper.name, 'VRC7');
   assert.equal(sys.mapper.irqLine, false, 'IRQ handler acknowledged the VRC7 IRQ');

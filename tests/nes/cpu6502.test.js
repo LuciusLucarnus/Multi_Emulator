@@ -904,6 +904,9 @@ test('IRQ is level triggered and masked by the I flag', () => {
   cpu.setIrq(true);
   assert.equal(cpu.step(), 2, 'CLI still executes while I is set');
   assert.equal(cpu.pc, reset + 1);
+  // CLI delays the IRQ poll by one instruction: the first NOP still runs.
+  assert.equal(cpu.step(), 2, 'NOP after CLI executes before the pending IRQ');
+  assert.equal(cpu.pc, reset + 2);
   const irqCycles = cpu.step();
   assert.equal(irqCycles, 7, 'IRQ sequence takes 7 cycles');
   assert.equal(cpu.pc, symbols.get('IRQ'));
@@ -911,13 +914,15 @@ test('IRQ is level triggered and masked by the I flag', () => {
   const pushedStatus = ram[0x01fb];
   assert.equal(pushedStatus & FLAG.B, 0, 'IRQ clears B in pushed status');
   assert.equal(pushedStatus & FLAG.U, FLAG.U);
-  assert.equal(ram[0x01fc] | (ram[0x01fd] << 8), reset + 1);
+  assert.equal(ram[0x01fc] | (ram[0x01fd] << 8), reset + 2);
   assert.ok(cpu.p & FLAG.I);
   cpu.clearIrq();
   stepN(cpu, 2);
   assert.equal(ram[0x10], 0x11);
   assert.equal(cpu.step(), 6);
-  assert.equal(cpu.pc, reset + 1);
+  assert.equal(cpu.pc, reset + 2);
+  assert.equal(cpu.step(), 2, 'remaining NOP after RTI');
+  assert.equal(cpu.pc, reset + 3);
   assert.equal(cpu.p & FLAG.I, 0, 'RTI restored I = 0');
 
   const masked = assembleAndLoad('reset:\n  NOP\n  NOP\n', { irq: 'RESET' });

@@ -77,7 +77,8 @@ test('Round 13 VRC4 test ROM: bank registers, mirroring, IRQ markers and full sa
 
 test('Round 13 VRC6 test ROM: bank switching and all three audio channels mixed by the APU', () => {
   const { sys } = loadRom('polycore-vrc6.nes');
-  assert.equal(sys.apu.mix(), 0, 'APU is silent before the ROM configures VRC6 audio');
+  assert.equal(sys.apu.mix(), mixChannels(0, 0, sys.apu.triangle.output, 0, 0),
+    'APU mix is at the held triangle DAC baseline before the ROM configures VRC6 audio');
   for (let i = 0; i < 8; i++) sys.runFrame();
   assert.equal(sys.mapper.name, 'VRC6a');
   assert.deepEqual(Array.from(sys.ram.subarray(0, 10)), [1, 1, 1, 1, 1, 1, 1, 1, 1, 0x88]);

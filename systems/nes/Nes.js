@@ -129,6 +129,7 @@ export class Nes {
     // Mappers with cycle-sensitive write timing (VRC7 audio ports) can use
     // the exact CPU write cycle while the bus write is in flight.
     this.mapper.cpuCycleProvider = () => this.cpu.currentWriteCycle;
+    this.mapper.readCycleProvider = () => this.cpu.currentReadCycle;
     this.apu.setBusPhaseSource((cycle) => this.cpu.busCycleAt(cycle));
     this.apu.setCpuCycleProvider(() => this.cpu.currentWriteCycle);
 
@@ -317,11 +318,18 @@ export class Nes {
 
   readIo(address) {
     switch (address) {
-      case 0x4015:
-        // Bit 5 is open bus on the real 2A03; Apu.readStatus() only returns
-        // the status bits it drives itself (DMC IRQ, frame IRQ, DMC active,
-        // length counters).
-        return (this.apu.readStatus() & 0xdf) | (this.bus.openBusValue & 0x20);
+      case 0x4015: {
+        // Bit 5 is open bus on the real 2A03; the APU only returns the status
+        // bits it drives itself (DMC IRQ, frame IRQ, DMC active, length
+        // counters). With a CPU-driven read cycle, pass that exact cycle so
+        // the APU can resolve frame-IRQ events up to the read (same-cycle set
+        // reads 1 and is not cleared).
+        const readCycle = this.cpu && Number.isFinite(this.cpu.currentReadCycle)
+          ? Math.floor(this.cpu.currentReadCycle)
+          : null;
+        const status = readCycle !== null ? this.apu.readStatusAt(readCycle) : this.apu.readStatus();
+        return (status & 0xdf) | (this.bus.openBusValue & 0x20);
+      }
       case 0x4016:
         return this.readController(0);
       case 0x4017:

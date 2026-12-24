@@ -156,7 +156,7 @@ test('Round 34 audio: inverted MMC5 pulses on the APU pulse curve and 2x linear 
   assert.equal(sys.mapper.audioMix.pcm, 0x80);
   assert.equal(
     sys.apu.mix(),
-    mixChannels(0, 0, 0, 0, 0, 0x80, 15, 0),
+    mixChannels(0, 0, sys.apu.triangle.output, 0, 0, 0x80, 15, 0),
     'APU mix matches inverted MMC5 pulse + 2x PCM chain',
   );
   assert.ok(sys.apu.mix() < 0, 'MMC5-only output is negative in the modeled polarity');
@@ -457,7 +457,7 @@ test('Round 34 save-state: mapper v2 fields round-trip and v1 NES2 blocks still 
   assert.equal(state.version, 2);
   assert.equal(state.block.tag, 'NES2');
   assert.equal(state.block.payload.mapper.name, 'MMC5');
-  assert.equal(state.block.payload.mapper.version, 2);
+  assert.equal(state.block.payload.mapper.version, 3);
   assert.equal(state.block.payload.ppu.totalDots, sys.ppu.totalDots);
   for (const key of ['exramArbitration', 'exramPendingWrites', 'exramLastConflict']) {
     assert.ok(Object.prototype.hasOwnProperty.call(state.block.payload.mapper.state, key), `v2 mapper key ${key}`);
@@ -497,7 +497,7 @@ test('Round 34 save-state: mapper v2 fields round-trip and v1 NES2 blocks still 
   mapper.exramArbitration = { cpuWins: 3, ppuWins: 4 };
   mapper.exramLastConflict = { dot: 99, address: 0x3c0, mode: 2, winner: 'ppu' };
   const v2 = JSON.parse(JSON.stringify(mapper.saveStateV2()));
-  assert.equal(v2.version, 2);
+  assert.equal(v2.version, 3);
   assert.equal(v2.state.exramPendingWrites.length, 1);
   const { mapper: fresh } = makeMmc5Cart();
   fresh.ppu = { totalDots: 100, ctrl: 0, mask: 0x18, renderingEnabled: () => true };
@@ -538,7 +538,7 @@ test('Round 34 save-state: 300 frames exact with v2 arbitration and PPU dot fiel
   });
   sys.apu.drainSamples();
   const state = JSON.parse(JSON.stringify(sys.serializeState()));
-  assert.equal(state.block.payload.mapper.version, 2);
+  assert.equal(state.block.payload.mapper.version, 3);
   assert.equal(state.block.payload.ppu.totalDots, sys.ppu.totalDots);
   assert.equal(state.block.payload.mapper.state.exramPendingWrites.length, 1);
   assert.ok(state.block.payload.mapper.state.exramArbitration.cpuWins > 0);

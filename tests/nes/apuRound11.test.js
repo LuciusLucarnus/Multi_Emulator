@@ -100,8 +100,11 @@ test('Round 11 APU output path: default RC filter, raw bypass, model switch and 
   const rawLevel = rawSamples[rawSamples.length - 1];
   assert.ok(rawLevel > 0.3);
   assert.ok(rawSamples.every((v) => Math.abs(v - rawLevel) < 1e-6), 'bypass keeps constant raw DAC level');
-  assert.ok(filteredSamples[0] > 0.2, 'filter passes the initial step');
-  assert.ok(Math.max(...filteredSamples) > 0.25, 'filtered transient remains audible through the full Round 12 chain');
+  // The high-pass starts at the idle triangle baseline (15), so the step to
+  // DMC 64 is smaller than from a zero-charged capacitor but still clearly
+  // passes the initial step with the full Round 12 chain.
+  assert.ok(filteredSamples[0] > 0.1, 'filter passes the initial step');
+  assert.ok(Math.max(...filteredSamples) > 0.15, 'filtered transient remains audible through the full Round 12 chain');
   assert.ok(Math.abs(filteredSamples[filteredSamples.length - 1]) < 0.02, 'high-pass removes the DC level');
 
   const famicom = configureDc({ rcFilter: 'famicom' });
@@ -124,10 +127,17 @@ test('Round 11 APU output path: default RC filter, raw bypass, model switch and 
   b.step(9000);
   assert.deepEqual(Array.from(a.drainSamples()), Array.from(b.drainSamples()));
 
-  // Silence remains exact zero with the filter enabled.
+  // The disabled triangle holds DAC position 0 (15): the raw path stays at the
+  // constant baseline while the high-pass filter removes the DC level.
+  const idleRaw = new Apu({ sampleRate: 44100, rcFilter: false });
+  idleRaw.step(2000);
+  const idleBaseline = idleRaw.mix();
+  assert.ok(idleBaseline > 0.25, 'held triangle DAC level is audible in the raw mix');
+  assert.ok(idleRaw.drainSamples().every((v) => Math.abs(v - idleBaseline) < 1e-6));
   const silent = new Apu({ sampleRate: 44100 });
   silent.step(2000);
-  assert.ok(silent.drainSamples().every((v) => v === 0));
+  const filteredIdle = silent.drainSamples();
+  assert.ok(Math.abs(filteredIdle[filteredIdle.length - 1]) < 0.05, 'high-pass removes the held DAC DC level');
 });
 
 test('Round 11 DMC explicit stop glitch: 1-cycle aborted DMA only 2-3 cycles before reload halt', () => {

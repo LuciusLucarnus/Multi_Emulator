@@ -141,12 +141,12 @@ test('Round 26 DMC: hardware rate table, bit clock and direct load', () => {
   assert.equal(direct.dmc.output, 0);
   direct.writeReg(0x4011, 0x7f);
   assert.equal(direct.dmc.output, 127);
-  assert.equal(direct.mix(), mixChannels(0, 0, 0, 0, 127));
+  assert.equal(direct.mix(), mixChannels(0, 0, direct.triangle.output, 0, 127));
   direct.writeReg(0x4011, 0xff);
   assert.equal(direct.dmc.output, 127, 'bit 7 is ignored');
   direct.writeReg(0x4011, 0x41);
   assert.equal(direct.dmc.output, 65);
-  assert.equal(direct.mix(), mixChannels(0, 0, 0, 0, 65));
+  assert.equal(direct.mix(), mixChannels(0, 0, direct.triangle.output, 0, 65));
   assert.equal(direct.dmc.enabled, false, 'direct load does not enable playback');
 
   // A direct load during playback immediately overrides the current DAC level.

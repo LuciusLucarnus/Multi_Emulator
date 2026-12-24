@@ -64,29 +64,45 @@
  *   $5015 enables the pulses on write and returns the two length-counter
  *   status bits (bits 0-1, like APU $4015) on read. Both pulse outputs are
  *   fed into the APU pulse mixer term through the external-audio hook.
- * - MMC5A registers ($5207-$520A, $5800-$5BFF): $5207 configures the CL3/
- *   SL3 pin directions/functions, $5208 reads/writes the pin outputs,
- *   $5209/$520A form a 16-bit CPU-cycle hardware timer with its own IRQ flag
- *   (read $5209 acknowledges), and $5800-$5BFF is memoryless: reads return
- *   open bus, and writes only exist as pin strobes on real MMC5A hardware.
+ * - MMC5A registers ($5207-$520A, $5800-$5BFF) follow the NESdev MMC5A
+ *   description. $5207 (reset $C0) selects CL3/SL3 I/O direction (bit 6/7,
+ *   1 = input) and function mode (bit 0 = CL3 $5800 read strobe, bit 1 =
+ *   SL3 $5800 write strobe). $5208 writes bits 7/6 = SL3/CL3 output latches
+ *   and reads bits 7/6 = current pin levels, lower bits open bus. In function
+ *   mode a pin is driven high normally and pulses low on !(M2) for a read
+ *   (CL3) or write (SL3) in $5800-$5BFF; the access itself still returns open
+ *   bus and stores nothing. Input pins read the external `mmc5aPinInputCl3` /
+ *   `mmc5aPinInputSl3` levels (default 0: unconnected/no external device).
+ *   $5209/$520A form a 16-bit CPU-cycle hardware timer that starts on a $5209
+ *   write when the combined value is non-zero, sets its own IRQ flag on the
+ *   1->0 transition and stops, and is acknowledged by reading $5209 (which
+ *   reports bit 7 only while stopped; lower bits open bus). The timer is
+ *   independent of $5204 and is cleared by system reset detection.
  *
- * ExRAM arbitration:
- * - A CPU write is timestamped at the final PPU dot of its M2 write cycle.
- *   If a PPU ExRAM read occurs on exactly that dot, the configured model
- *   resolves the conflict by ExRAM mode: the PPU wins in modes 2/3 (the CPU
- *   write is reverted to its previous value) and the CPU wins in modes 0/1
- *   (the PPU read sees the new CPU value). Counters and pending writes are
- *   saved in mapper save-state version 2. This deterministic rule is a
- *   documented model; hardware arbitration is not fully characterized.
+ * ExRAM arbitration and sub-dot reads:
+ * - CPU ExRAM writes are timestamped at the final PPU dot of their M2 write
+ *   cycle (`3 * CPU cycle + 2`). Pending writes are not visible to PPU reads
+ *   that occur on earlier dots: `exramValueAt()` returns the value before the
+ *   earliest pending write later than the PPU dot. If a PPU ExRAM read occurs
+ *   on exactly the write dot, the ExRAM mode resolves the conflict: the PPU
+ *   wins in modes 2/3 (the CPU write is cancelled, its previous value and the
+ *   `previous` chain of later writes to that byte are restored) and the CPU
+ *   wins in modes 0/1 (the PPU read sees the new value). Counters, pending
+ *   writes and the MMC5A pin/strobe fields are saved in mapper save-state
+ *   version 3; versions 1 and 2 still load with defaults. The same-dot rule
+ *   and the unit of arbitration (the PPU nametable read dot) are a documented
+ *   model: the die-level sub-dot arbitration order is not fully characterized.
  *
  * Known simplifications: PRG-RAM is presented as a contiguous superset of up
- * to 64 KiB (selected banks wrap modulo the available RAM); MMC5A external
- * pin inputs (CL3/SL3) are modelled as static 0 and $5800-$5BFF has no
- * storage (no released game relies on the MMC5A peripheral features; Just
- * Breed's $5800 writes are a debug strobe only). Audio uses the NESdev/MAME
- * model: both pulses share the APU pulse curve at equal weight with inverted
- * polarity, PCM is inverted and linear with twice the full DMC swing (the
- * analog low-pass/RC board network is not simulated).
+ * to 64 KiB (selected banks wrap modulo the available RAM). $5204 bit 0
+ * (abnormal M2/A0 sequence latch) reads 0 because no abnormal M2 sequence is
+ * generated. External MMC5A pin inputs default to 0 because no released game
+ * (and no test board) drives pins 97/98; Just Breed's $5800 writes only strobe
+ * the pins when function mode is enabled. Audio uses the NESdev/MAME model:
+ * both pulses share the APU pulse curve at equal weight with inverted
+ * polarity, PCM is inverted and linear with twice the full DMC swing; the
+ * analog board network (pin 2 DAC formula, 15 kOhm/100 nF summing node, 10 kOhm
+ * RF path) is not simulated.
  */
 import { Mapper, registerMapper } from './Mapper.js';
 import { DUTY_TABLE, LENGTH_TABLE } from './Apu.js';
@@ -285,6 +301,11 @@ export class Mapper5 extends Mapper {
     this.pulse2.reset();
     this.mmc5aPortControl = 0xc0;
     this.mmc5aPortData = 0;
+    this.mmc5aPinInputCl3 = 0;
+    this.mmc5aPinInputSl3 = 0;
+    this.mmc5aCl3Strobes = 0;
+    this.mmc5aSl3Strobes = 0;
+    this.mmc5aLastStrobe = null;
     this.mmc5aTimerValue = 0;
     this.mmc5aTimerRunning = false;
     this.mmc5aTimerIrqFlag = false;
@@ -396,7 +417,7 @@ export class Mapper5 extends Mapper {
     if (ppuDot !== null) this.pruneExramWrites(ppuDot);
   }
 
-  /** CL3/SL3 pin readback for MMC5A $5208. */
+  /** CL3/SL3 pin levels for MMC5A $5208: bit 7 = SL3, bit 6 = CL3. */
   readMmc5aPorts() {
     const control = this.mmc5aPortControl;
     const cl3Function = (control & 0x01) !== 0;
@@ -405,9 +426,49 @@ export class Mapper5 extends Mapper {
     const sl3Input = (control & 0x80) !== 0;
     const cl3Output = (this.mmc5aPortData & 0x40) !== 0 ? 1 : 0;
     const sl3Output = (this.mmc5aPortData & 0x80) !== 0 ? 1 : 0;
-    const cl3 = cl3Function ? 1 : cl3Input ? 0 : cl3Output;
-    const sl3 = sl3Function ? 1 : sl3Input ? 0 : sl3Output;
+    // Function mode ignores the I/O direction bits and normally drives the
+    // pin high; the low !(M2) pulse only exists during the access cycle itself.
+    const cl3 = cl3Function ? 1 : cl3Input ? (this.mmc5aPinInputCl3 ? 1 : 0) : cl3Output;
+    const sl3 = sl3Function ? 1 : sl3Input ? (this.mmc5aPinInputSl3 ? 1 : 0) : sl3Output;
     return (sl3 << 7) | (cl3 << 6);
+  }
+
+  /** Set the external levels driven onto the CL3/SL3 input pins. */
+  setMmc5aPinInputs(cl3, sl3) {
+    this.mmc5aPinInputCl3 = cl3 ? 1 : 0;
+    this.mmc5aPinInputSl3 = sl3 ? 1 : 0;
+  }
+
+  /** Absolute CPU cycle of the current read/write bus access (if wired). */
+  currentCpuAccessCycle(kind) {
+    const provider = kind === 'read'
+      ? (typeof this.readCycleProvider === 'function' ? this.readCycleProvider : this.cpuCycleProvider)
+      : this.cpuCycleProvider;
+    const value = typeof provider === 'function' ? provider() : null;
+    return Number.isFinite(value) ? Math.floor(value) : null;
+  }
+
+  /** Record an MMC5A $5800-$5BFF access; function mode pulses the pin on !M2. */
+  recordMmc5aStrobe(kind, address) {
+    const control = this.mmc5aPortControl;
+    let pin = null;
+    if (kind === 'read' && (control & 0x01) !== 0) {
+      this.mmc5aCl3Strobes = (this.mmc5aCl3Strobes + 1) & 0x7fffffff;
+      pin = 'CL3';
+    } else if (kind === 'write' && (control & 0x02) !== 0) {
+      this.mmc5aSl3Strobes = (this.mmc5aSl3Strobes + 1) & 0x7fffffff;
+      pin = 'SL3';
+    }
+    if (pin === null) return;
+    const cycle = this.currentCpuAccessCycle(kind);
+    const dot = cycle !== null ? cycle * 3 + 2 : this.currentPpuDot();
+    this.mmc5aLastStrobe = {
+      pin,
+      kind,
+      address: address & 0xffff,
+      cycle,
+      dot,
+    };
   }
 
   /** PRG slot bookkeeping: which register controls each 8 KiB CPU slot. */
@@ -469,6 +530,12 @@ export class Mapper5 extends Mapper {
 
   cpuRead(address) {
     address &= 0xffff;
+    if (this.isMmc5a && address >= 0x5800 && address <= 0x5bff) {
+      // Memoryless peripheral range: the access only pulses the configured
+      // CL3/SL3 pin on !M2; the read itself returns CPU open bus.
+      this.recordMmc5aStrobe('read', address);
+      return this.readOpenBus();
+    }
     if (address >= 0x6000 && address < 0x8000) {
       return this.readPrgRamBank(this.wramBase, address - 0x6000);
     }
@@ -656,8 +723,8 @@ export class Mapper5 extends Mapper {
         } else if (address >= 0x5004 && address <= 0x5007) {
           this.pulse2.write(address - 0x5004, value);
         } else if (this.isMmc5a && address >= 0x5800 && address <= 0x5bff) {
-          // MMC5A peripheral pin range: memoryless. Reads return open bus;
-          // pin strobes are not modelled (known static-pin limit).
+          // MMC5A peripheral range: memoryless write; pulses SL3 in function mode.
+          this.recordMmc5aStrobe('write', address);
         }
         break;
     }
@@ -836,30 +903,74 @@ export class Mapper5 extends Mapper {
   }
 
   /**
-   * Resolve a PPU ExRAM read at its current dot. Modes 2/3: PPU wins and
-   * reverts a same-dot CPU write; modes 0/1: CPU wins, PPU reads the new value.
+   * ExRAM value visible to a PPU read at `ppuDot`. CPU writes queued for later
+   * dots are not visible yet: the earliest pending write after the read dot
+   * carries the value before it (`previous`). Returns the current byte when no
+   * future write touches this address.
+   */
+  exramValueAt(index, ppuDot) {
+    const idx = index & 0x3ff;
+    if (!Number.isFinite(ppuDot)) return this.exram[idx];
+    let earliest = null;
+    const pending = this.exramPendingWrites;
+    for (let i = 0; i < pending.length; i++) {
+      const write = pending[i];
+      if (write.address !== idx || write.dot <= ppuDot) continue;
+      if (earliest === null || write.dot < earliest.dot) earliest = write;
+    }
+    return earliest ? earliest.previous : this.exram[idx];
+  }
+
+  /**
+   * Resolve a PPU ExRAM read at its current dot, including the sub-dot view
+   * (future pending writes hidden) and same-dot CPU/PPU conflicts. Modes 2/3:
+   * PPU wins, reverts the CPU write and its previous-value chain; modes 0/1:
+   * CPU wins, PPU reads the new value.
    */
   arbitrateExramRead(address, context = {}) {
-    if (!context || !context.rendering) return;
-    const ppuDot = this.currentPpuDot();
-    if (ppuDot === null) return;
     const idx = address & 0x3ff;
+    const ppuDot = this.currentPpuDot();
+    if (!context || !context.rendering || ppuDot === null) return;
     const pending = this.exramPendingWrites;
     for (let i = 0; i < pending.length; i++) {
       const write = pending[i];
       if (write.dot !== ppuDot || write.address !== idx) continue;
       const ppuWins = (this.exramMode & 0x02) !== 0;
       if (ppuWins) {
-        this.exram[idx] = write.previous;
+        // Cancel the pending write. Later queued writes to the same byte keep
+        // their final value but now start from the cancelled write's previous
+        // value; when no later write exists the visible byte is restored.
+        pending.splice(i, 1);
+        for (let j = i; j < pending.length; j++) {
+          const later = pending[j];
+          if (later.address === idx && later.previous === write.value) later.previous = write.previous;
+        }
+        let hasLater = false;
+        for (let j = 0; j < pending.length; j++) {
+          if (pending[j].address === idx && pending[j].dot > ppuDot) {
+            hasLater = true;
+            break;
+          }
+        }
+        if (!hasLater) this.exram[idx] = write.previous;
         this.exramArbitration.ppuWins += 1;
         this.exramLastConflict = { dot: ppuDot, address: idx, mode: this.exramMode, winner: 'ppu' };
       } else {
+        // CPU wins: the write stays effective; drop the timestamp so the same
+        // dot cannot arbitrate twice.
+        pending.splice(i, 1);
         this.exramArbitration.cpuWins += 1;
         this.exramLastConflict = { dot: ppuDot, address: idx, mode: this.exramMode, winner: 'cpu' };
       }
-      pending.splice(i, 1);
       break;
     }
+  }
+
+  /** Full PPU ExRAM read: same-dot conflict first, then the sub-dot value. */
+  readExramForPpu(address, context = {}) {
+    const idx = address & 0x3ff;
+    this.arbitrateExramRead(idx, context);
+    return this.exramValueAt(idx, this.currentPpuDot());
   }
 
   splitActiveFor(context) {
@@ -898,22 +1009,22 @@ export class Mapper5 extends Mapper {
         // MMC5.h, MAME mmc5.cpp nt_r).
         const splitTile = ((y & 0xf8) << 2) | tile;
         const attrIndex = 0x3c0 | ((splitTile & 0x380) >> 4) | ((splitTile & 0x1f) >> 2);
-        this.arbitrateExramRead(attrIndex, context);
+        const attrByte = this.readExramForPpu(attrIndex, context);
         const shift = ((splitTile >> 4) & 0x04) | (splitTile & 0x02);
-        const palette = (this.exram[attrIndex] >> shift) & 0x03;
+        const palette = (attrByte >> shift) & 0x03;
         return ATTRIB_BY_PALETTE[palette];
       }
       const tileIndex = ((y >> 3) << 5) | tile;
-      this.arbitrateExramRead(tileIndex, context);
-      return this.exram[tileIndex];
+      return this.readExramForPpu(tileIndex, context);
     }
 
+    let extendedByte = null;
     if (rendering && this.exramMode === 1 && this.renderingEnabled()) {
       if (attr) {
         return ATTRIB_BY_PALETTE[(this.exByte >> 6) & 0x03];
       }
-      this.arbitrateExramRead(within, context);
-      this.exByte = this.exram[within];
+      this.exByte = this.readExramForPpu(within, context);
+      extendedByte = this.exByte;
     }
 
     const source = this.ntMap[page];
@@ -925,13 +1036,11 @@ export class Mapper5 extends Mapper {
         if ((this.exramMode & 0x02) !== 0) {
           // Modes 2/3: the PPU nametable read returns zero, but the ExRAM
           // port still arbitrates against a same-dot CPU write (PPU wins).
-          this.arbitrateExramRead(within, context);
+          this.readExramForPpu(within, context);
           return 0;
         }
-        if (!(rendering && this.exramMode === 1)) {
-          this.arbitrateExramRead(within, context);
-        }
-        return this.exram[within];
+        if (extendedByte !== null) return extendedByte;
+        return this.readExramForPpu(within, context);
       default:
         return attr ? ATTRIB_BY_PALETTE[this.fillAttr & 0x03] : this.fillTile;
     }
@@ -1072,6 +1181,11 @@ export class Mapper5 extends Mapper {
       pulse2: this.pulse2.saveState(),
       mmc5aPortControl: this.mmc5aPortControl,
       mmc5aPortData: this.mmc5aPortData,
+      mmc5aPinInputCl3: this.mmc5aPinInputCl3,
+      mmc5aPinInputSl3: this.mmc5aPinInputSl3,
+      mmc5aCl3Strobes: this.mmc5aCl3Strobes,
+      mmc5aSl3Strobes: this.mmc5aSl3Strobes,
+      mmc5aLastStrobe: this.mmc5aLastStrobe ? { ...this.mmc5aLastStrobe } : null,
       mmc5aTimerValue: this.mmc5aTimerValue,
       mmc5aTimerRunning: this.mmc5aTimerRunning,
       mmc5aTimerIrqFlag: this.mmc5aTimerIrqFlag,
@@ -1137,6 +1251,19 @@ export class Mapper5 extends Mapper {
     }
     this.mmc5aPortControl = state.mmc5aPortControl ?? 0xc0;
     this.mmc5aPortData = state.mmc5aPortData ?? 0;
+    this.mmc5aPinInputCl3 = state.mmc5aPinInputCl3 ? 1 : 0;
+    this.mmc5aPinInputSl3 = state.mmc5aPinInputSl3 ? 1 : 0;
+    this.mmc5aCl3Strobes = Math.max(0, Math.trunc(state.mmc5aCl3Strobes ?? 0));
+    this.mmc5aSl3Strobes = Math.max(0, Math.trunc(state.mmc5aSl3Strobes ?? 0));
+    this.mmc5aLastStrobe = state.mmc5aLastStrobe && typeof state.mmc5aLastStrobe === 'object'
+      ? {
+        pin: state.mmc5aLastStrobe.pin === 'SL3' ? 'SL3' : 'CL3',
+        kind: state.mmc5aLastStrobe.kind === 'write' ? 'write' : 'read',
+        address: (state.mmc5aLastStrobe.address ?? 0) & 0xffff,
+        cycle: Number.isFinite(state.mmc5aLastStrobe.cycle) ? Math.trunc(state.mmc5aLastStrobe.cycle) : null,
+        dot: Number.isFinite(state.mmc5aLastStrobe.dot) ? Math.trunc(state.mmc5aLastStrobe.dot) : null,
+      }
+      : null;
     this.mmc5aTimerValue = state.mmc5aTimerValue ?? 0;
     this.mmc5aTimerRunning = state.mmc5aTimerRunning ?? false;
     this.mmc5aTimerIrqFlag = state.mmc5aTimerIrqFlag ?? false;
@@ -1165,16 +1292,18 @@ export class Mapper5 extends Mapper {
   /**
    * Versioned snapshot embedded in the NES2 save-state block. Version 2 adds
    * ExRAM arbitration counters/pending writes and the PPU dot timeline in
-   * the PPU extension; version-1 blocks still load with defaults above. Old
-   * top-level v2 states without this block load from state.mapper.
+   * the PPU extension; version 3 adds the MMC5A pin inputs, strobe counters
+   * and last-strobe record. Version-1 and version-2 blocks still load with
+   * defaults for the missing fields. Old top-level v2 states without this
+   * block load from state.mapper.
    */
   saveStateV2() {
-    return { name: this.name, version: 2, state: this.saveState() };
+    return { name: this.name, version: 3, state: this.saveState() };
   }
 
   loadStateV2(state) {
     if (!state) return;
-    if (state.version !== 1 && state.version !== 2) {
+    if (state.version !== 1 && state.version !== 2 && state.version !== 3) {
       throw new Error(`Invalid NES2 save-state block: unsupported MMC5 mapper state version ${String(state.version)}`);
     }
     if (state.state) this.loadState(state.state);

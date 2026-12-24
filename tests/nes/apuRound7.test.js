@@ -483,11 +483,15 @@ test('Round 7 mixer: hardware-measured lookup tables and pulse/TND amplitude ram
   assert.ok(all > 0.99 && all < 1.0001);
   assert.ok(all > mixChannels(15, 15, 0, 0, 0));
 
-  // Through Apu.mix(): direct $4011 DMC ramp and a pulse volume ramp.
+  // Through Apu.mix(): direct $4011 DMC ramp and a pulse volume ramp. The
+  // disabled triangle holds sequence position 0 (value 15), contributing 45
+  // to the TND index for every sample.
   const apu = new Apu();
+  const heldTriangle = apu.triangle.output;
+  assert.equal(heldTriangle, 15, 'triangle DAC reset position is 15');
   for (let d = 0; d <= 127; d++) {
     apu.writeReg(0x4011, d);
-    assert.ok(Math.abs(apu.mix() - tndFormula(0, 0, d)) < 1e-12, `Apu DMC ramp ${d}`);
+    assert.ok(Math.abs(apu.mix() - tndFormula(heldTriangle, 0, d)) < 1e-12, `Apu DMC ramp ${d}`);
   }
   apu.writeReg(0x4011, 0);
   apu.writeReg(0x4015, 0x01);
@@ -499,5 +503,6 @@ test('Round 7 mixer: hardware-measured lookup tables and pulse/TND amplitude ram
     apu.step(20);
     pulseMax = Math.max(pulseMax, apu.mix());
   }
-  assert.ok(Math.abs(pulseMax - pulseFormula(15)) < 1e-12, 'pulse level 15 matches the nonlinear curve');
+  assert.ok(Math.abs(pulseMax - (pulseFormula(15) + tndFormula(heldTriangle, 0, 0))) < 1e-12,
+    'pulse level 15 matches the nonlinear curve above the held triangle baseline');
 });

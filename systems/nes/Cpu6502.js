@@ -126,7 +126,7 @@ const UNOFFICIAL_DEFINITIONS = {
   SLO: {
     indx: [0x03, 8],
     zp: [0x07, 5],
-    abs: [0x0f, 7],
+    abs: [0x0f, 6],
     indy: [0x13, 8],
     zpx: [0x17, 6],
     absy: [0x1b, 7],
@@ -135,7 +135,7 @@ const UNOFFICIAL_DEFINITIONS = {
   RLA: {
     indx: [0x23, 8],
     zp: [0x27, 5],
-    abs: [0x2f, 7],
+    abs: [0x2f, 6],
     indy: [0x33, 8],
     zpx: [0x37, 6],
     absy: [0x3b, 7],
@@ -144,7 +144,7 @@ const UNOFFICIAL_DEFINITIONS = {
   SRE: {
     indx: [0x43, 8],
     zp: [0x47, 5],
-    abs: [0x4f, 7],
+    abs: [0x4f, 6],
     indy: [0x53, 8],
     zpx: [0x57, 6],
     absy: [0x5b, 7],
@@ -153,7 +153,7 @@ const UNOFFICIAL_DEFINITIONS = {
   RRA: {
     indx: [0x63, 8],
     zp: [0x67, 5],
-    abs: [0x6f, 7],
+    abs: [0x6f, 6],
     indy: [0x73, 8],
     zpx: [0x77, 6],
     absy: [0x7b, 7],
@@ -171,7 +171,7 @@ const UNOFFICIAL_DEFINITIONS = {
   DCP: {
     indx: [0xc3, 8],
     zp: [0xc7, 5],
-    abs: [0xcf, 7],
+    abs: [0xcf, 6],
     indy: [0xd3, 8],
     zpx: [0xd7, 6],
     absy: [0xdb, 7],
@@ -180,7 +180,7 @@ const UNOFFICIAL_DEFINITIONS = {
   ISC: {
     indx: [0xe3, 8],
     zp: [0xe7, 5],
-    abs: [0xef, 7],
+    abs: [0xef, 6],
     indy: [0xf3, 8],
     zpx: [0xf7, 6],
     absy: [0xfb, 7],
@@ -335,6 +335,8 @@ export class Cpu6502 extends CpuBase {
     this.p = FLAG.I | FLAG.U;
     this.nmiPending = false;
     this.irqLine = false;
+    /** CLI/SEI/PLP delay the next IRQ poll by one instruction (6502 quirk). */
+    this.irqPollDelayed = false;
     this.lastOpcode = 0;
     this.halted = false;
     this.haltReason = null;
@@ -379,6 +381,7 @@ export class Cpu6502 extends CpuBase {
     this.p = FLAG.I | FLAG.U;
     this.nmiPending = false;
     this.irqLine = false;
+    this.irqPollDelayed = false;
     this.lastOpcode = 0;
     this.halted = false;
     this.haltReason = null;
@@ -521,6 +524,13 @@ export class Cpu6502 extends CpuBase {
     const status = (this.p & ~FLAG.B) | FLAG.U | (isBrk ? FLAG.B : 0);
     this.push8(status);
     this.p = (this.p | FLAG.I | FLAG.U) & ~FLAG.B;
+    // NMI hijacking: an NMI edge between the interrupt's opcode/padding phase
+    // and the vector fetch redirects IRQ/BRK to $FFFA. The pushed status still
+    // reflects BRK (B set) or IRQ (B clear).
+    if (this.nmiPending && vector !== 0xfffa) {
+      this.nmiPending = false;
+      vector = 0xfffa;
+    }
     this.pc = this.read16(vector);
     return 7;
   }
@@ -544,7 +554,12 @@ export class Cpu6502 extends CpuBase {
       this.recordBusTraceBits(INTERRUPT_BUS_TRACE, startCycle);
       return this.endInstruction(cycles);
     }
-    if (this.irqLine && !this.getFlag(FLAG.I)) {
+    // The IRQ line is polled at the end of the previous instruction. CLI, SEI
+    // and PLP delay that poll by one instruction: the next instruction always
+    // executes before a pending IRQ can be taken.
+    const irqPollDelayed = this.irqPollDelayed;
+    this.irqPollDelayed = false;
+    if (this.irqLine && !this.getFlag(FLAG.I) && !irqPollDelayed) {
       const startCycle = this.cycles;
       const cycles = this.interrupt(0xfffe, false);
       this.recordBusTraceBits(INTERRUPT_BUS_TRACE, startCycle);
@@ -1020,6 +1035,7 @@ export class Cpu6502 extends CpuBase {
         this.setZN(this.a);
       } else {
         this.p = (value & ~FLAG.B) | FLAG.U;
+        this.irqPollDelayed = true;
       }
       return cycles;
     }
@@ -1090,9 +1106,11 @@ export class Cpu6502 extends CpuBase {
         break;
       case 'CLI':
         this.setFlag(FLAG.I, false);
+        this.irqPollDelayed = true;
         break;
       case 'SEI':
         this.setFlag(FLAG.I, true);
+        this.irqPollDelayed = true;
         break;
       case 'CLV':
         this.setFlag(FLAG.V, false);
@@ -1123,6 +1141,7 @@ export class Cpu6502 extends CpuBase {
       p: this.p,
       nmiPending: this.nmiPending,
       irqLine: this.irqLine,
+      irqPollDelayed: this.irqPollDelayed,
       lastOpcode: this.lastOpcode,
       haltReason: this.haltReason,
       decimalMode: this.decimalMode,
@@ -1139,6 +1158,7 @@ export class Cpu6502 extends CpuBase {
     this.p = state.p;
     this.nmiPending = state.nmiPending ?? false;
     this.irqLine = state.irqLine ?? false;
+    this.irqPollDelayed = !!state.irqPollDelayed;
     this.lastOpcode = state.lastOpcode ?? 0;
     this.haltReason = state.haltReason === 'halt' || state.haltReason === 'brk' ? state.haltReason : (this.halted ? 'halt' : null);
     this.brkHit = false;
@@ -1159,6 +1179,7 @@ export class Cpu6502 extends CpuBase {
       currentReadCycle: this.currentReadCycle,
       brkHit: this.brkHit,
       brkAddress: this.brkAddress,
+      irqPollDelayed: this.irqPollDelayed,
       busTraceStartCycle: this.busTraceStartCycle,
       busTraceEndCycle: this.busTraceEndCycle,
       busTraceBits: packNesBusTrace(this.busTraceRing),
@@ -1170,6 +1191,7 @@ export class Cpu6502 extends CpuBase {
     if (!state) {
       this.brkHit = false;
       this.brkAddress = 0;
+      this.irqPollDelayed = false;
       this.currentWriteCycle = null;
       this.currentReadCycle = null;
       this.busTraceRing.fill(0);
@@ -1182,6 +1204,7 @@ export class Cpu6502 extends CpuBase {
     this.currentReadCycle = finiteOrNull(state.currentReadCycle);
     this.brkHit = !!state.brkHit;
     this.brkAddress = (state.brkAddress ?? 0) & 0xffff;
+    this.irqPollDelayed = !!state.irqPollDelayed;
     const ring = unpackNesBusTrace(state.busTraceBits);
     this.busTraceRing.set(ring);
     this.busTraceStartCycle = Number.isFinite(state.busTraceStartCycle)

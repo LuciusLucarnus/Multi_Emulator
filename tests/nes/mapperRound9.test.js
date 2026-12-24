@@ -163,7 +163,7 @@ test('Round 9 MMC5 pulses: non-constant envelope, loop/halt, and mixer insertion
   sys.advanceTiming(2);
   assert.equal(sys.mapper.audioMix.pulse1, 15);
   assert.equal(sys.apu.externalAudio().pulse1, 15);
-  assert.equal(sys.apu.mix(), mixChannels(0, 0, 0, 0, 0, sys.mapper.audioMix.pcm, 15, 0));
+  assert.equal(sys.apu.mix(), mixChannels(0, 0, sys.apu.triangle.output, 0, 0, sys.mapper.audioMix.pcm, 15, 0));
 });
 
 // --- MMC5A registers -------------------------------------------------------

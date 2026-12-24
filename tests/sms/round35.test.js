@@ -964,10 +964,10 @@ test('Round 35 catalog: 16 SMS/GG ROMs counted through supplement, frontend stay
 
 test('Round 35 compat and statecheck count all 23 SMS/GG ROMs', async () => {
   const allCompat = listRomFiles(ROM_ROOT);
-  assert.equal(allCompat.length, 133, '110 NES + 23 SMS/GG files');
+  assert.equal(allCompat.length, 136, '113 NES + 23 SMS/GG files');
   assert.equal(allCompat.filter((path) => /\.(sms|gg)$/i.test(path)).length, 23);
   const allState = listStateRomEntries(ROM_ROOT);
-  assert.equal(allState.length, 133, 'statecheck sees NES + SMS/GG by default');
+  assert.equal(allState.length, 136, 'statecheck sees NES + SMS/GG by default');
   assert.equal(allState.filter((entry) => /\.(sms|gg)$/i.test(entry.relativePath)).length, 23);
 
   const smsFiles = readdirSync(ROM_DIR).filter((name) => /\.(sms|gg)$/i.test(name));

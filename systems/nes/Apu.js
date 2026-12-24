@@ -284,8 +284,12 @@ export class NesRcFilter {
     this.lowpass2Alpha = dt / (rcLow2 + dt);
   }
 
-  reset() {
-    this.hpPrevInput = 0;
+  reset(baseline = 0) {
+    // Start the high-pass stage at its quiescent DC point. Callers that feed
+    // a constant DC level (e.g. the idle triangle DAC level) can pass that
+    // level so the first sample is already zero instead of a startup pop.
+    const dc = Number.isFinite(baseline) ? baseline : 0;
+    this.hpPrevInput = dc;
     this.hpPrevOutput = 0;
     this.hp2PrevInput = 0;
     this.hp2PrevOutput = 0;
@@ -685,7 +689,8 @@ export class TriangleChannel {
   }
 
   get output() {
-    if (!this.enabled || this.length.value === 0 || this.linearCounter === 0) return 0;
+    // Silencing the triangle only stops the sequencer; the DAC keeps the last
+    // sequence value (power-on position 0 outputs 15). It never forces 0.
     return TRIANGLE_SEQUENCE[this.sequenceIndex];
   }
 
@@ -1432,11 +1437,12 @@ export class Apu {
     this.frameIrqPostAt = null;
     this.frameResetAt = 0;
     this.frameTimerElapsed = 0;
+    /** Pending CPU $4015 reads resolved against the frame event schedule. */
+    this.frameStatusReads = [];
     this.cpuStallCycles = 0;
     this.oamDmaActive = false;
     this.lastRawSample = 0;
     this.lastOutputSample = 0;
-    this.analogFilter.reset();
     this.sampleBuffer.length = 0;
 
     this.freshPulse(this.pulse1);
@@ -1469,6 +1475,11 @@ export class Apu {
     // its nominal schedule starts at 7457/14913/22371/29829 and the IRQ flag
     // spans the three CPU cycles 29828-29830.
     this.resetFrameSequencer(1, false, { enablePreIrq: true });
+    // Charge the output high-pass to the idle mixer DC level (the triangle
+    // DAC holds sequence position 0 = 15). A ROM that never writes the APU
+    // therefore produces exact zero samples, while an active channel still
+    // sees the usual AC-coupled step response.
+    this.analogFilter.reset(this.rcFilterEnabled ? this.mix() : 0);
   }
 
   /** Wire a CPU bus-phase source (see constructor). */
@@ -1555,7 +1566,8 @@ export class Apu {
     const frameSafe = (this.framePendingFireAt === null || this.framePendingFireAt > end) &&
       (this.frameEventAt === null || this.frameEventAt > end) &&
       (this.frameIrqPreAt === null || this.frameIrqPreAt > end) &&
-      (this.frameIrqPostAt === null || this.frameIrqPostAt > end);
+      (this.frameIrqPostAt === null || this.frameIrqPostAt > end) &&
+      this.frameStatusReads.length === 0;
     if (this.useStepFastPath && frameSafe &&
       !dmcFast.dmaPending && !dmcFast.dmaActive &&
       (dmcFast.abortPendingAt === null || dmcFast.abortPendingAt > end) &&
@@ -1577,6 +1589,10 @@ export class Apu {
       if (time > now && time < next) next = time;
       time = this.frameIrqPostAt;
       if (time > now && time < next) next = time;
+      if (this.frameStatusReads.length > 0) {
+        time = this.frameStatusReads[0].cycle;
+        if (time > now && time < next) next = time;
+      }
       const dmc = this.dmc;
       time = dmc.abortPendingAt;
       if (time > now && time < next) next = time;
@@ -1638,6 +1654,13 @@ export class Apu {
         this.frameIrqPostAt = null;
       }
 
+      // Apply deferred $4015 read side effects after all events at this
+      // cycle. A flag set in the read cycle was reported as 1 and survives.
+      while (this.frameStatusReads.length > 0 && this.frameStatusReads[0].cycle <= t) {
+        const pendingRead = this.frameStatusReads.shift();
+        if (!pendingRead.setAtRead) this.frameIrq = false;
+      }
+
       this.frameTimerElapsed = Math.max(0, this.clock.cycles - this.frameResetAt);
       this.frameTimer.elapsed = this.frameTimerElapsed;
       if (++guard > cycles * 8 + 1000) break;
@@ -1689,6 +1712,113 @@ export class Apu {
     const result = this.peekStatus();
     this.frameIrq = false; // reading $4015 only clears the frame IRQ flag
     return result;
+  }
+
+  /**
+   * Simulate the frame-IRQ flag state at `targetCycle` without mutating the
+   * live sequencer. Returns { flag, setAtTarget } where setAtTarget is true
+   * when an event on the target cycle set the flag (so the read reports 1 and
+   * must not clear it).
+   */
+  frameIrqStateAt(targetCycle) {
+    let mode5 = this.frameMode5;
+    let inhibit = this.frameIrqInhibit;
+    let flag = this.frameIrq;
+    let pendingValue = this.framePendingValue;
+    let pendingFireAt = this.framePendingFireAt;
+    let eventAt = this.frameEventAt;
+    let preAt = this.frameIrqPreAt;
+    let postAt = this.frameIrqPostAt;
+    let step = this.frameStep;
+    let setAtTarget = false;
+    const target = Math.floor(targetCycle);
+    let guard = 0;
+    while (guard++ < 10000) {
+      let next = Infinity;
+      let kind = null;
+      if (pendingFireAt !== null && pendingFireAt <= target && pendingFireAt < next) {
+        next = pendingFireAt;
+        kind = 'pending';
+      }
+      if (preAt !== null && preAt <= target && preAt < next) {
+        next = preAt;
+        kind = 'pre';
+      }
+      if (eventAt !== null && eventAt <= target && eventAt < next) {
+        next = eventAt;
+        kind = 'event';
+      }
+      if (postAt !== null && postAt <= target && postAt < next) {
+        next = postAt;
+        kind = 'post';
+      }
+      if (kind === null) break;
+      const t = next;
+      if (kind === 'pending') {
+        const value = pendingValue;
+        pendingValue = null;
+        pendingFireAt = null;
+        mode5 = (value & 0x80) !== 0;
+        step = 0;
+        const schedule = this.frameSchedule(mode5);
+        eventAt = t + schedule.firstOffset;
+        postAt = null;
+        preAt = !mode5 ? t + schedule.irqPreOffset : null;
+      } else if (kind === 'pre') {
+        if (!mode5) {
+          flag = true;
+          if (t === target) setAtTarget = true;
+        }
+        preAt = null;
+      } else if (kind === 'event') {
+        const schedule = this.frameSchedule(mode5);
+        if (!mode5 && step === 3) {
+          flag = true;
+          if (t === target) setAtTarget = true;
+          postAt = t + 1;
+          preAt = t + schedule.period - 1;
+        }
+        eventAt = t + schedule.intervals[step];
+        step = (step + 1) % schedule.intervals.length;
+      } else {
+        if (!mode5) {
+          flag = true;
+          if (inhibit) flag = false;
+          if (t === target && !inhibit) setAtTarget = true;
+        }
+        postAt = null;
+      }
+    }
+    return { flag, setAtTarget: setAtTarget && flag };
+  }
+
+  /**
+   * $4015 read at a known CPU cycle. Resolves frame sequencer events up to
+   * the read cycle so a flag set on the read cycle reads as 1 and is not
+   * cleared; the clearing side effect is applied later in step() at the same
+   * boundary. Other status bits are sampled at the current instruction start
+   * (documented model boundary).
+   */
+  readStatusAt(cycle) {
+    const target = Math.floor(cycle);
+    if (!Number.isFinite(target) || target <= this.clock.cycles) {
+      // Events at the current APU clock boundary are already processed.
+      return this.readStatus();
+    }
+    let status = this.peekStatus() & ~0x40;
+    const simulated = this.frameIrqStateAt(target);
+    if (simulated.flag) status |= 0x40;
+    this.frameStatusReads.push({ cycle: target, setAtRead: simulated.setAtTarget });
+    if (this.frameStatusReads.length > 1) {
+      for (let i = 1; i < this.frameStatusReads.length; i++) {
+        const entry = this.frameStatusReads[i];
+        if (entry.cycle < this.frameStatusReads[i - 1].cycle) {
+          this.frameStatusReads.sort((a, b) => a.cycle - b.cycle);
+          break;
+        }
+      }
+    }
+    return status;
   }
 
   writeFrameCounter(value) {
@@ -1862,6 +1992,7 @@ export class Apu {
       frameTimerElapsed: Math.max(0, this.clock.cycles - this.frameResetAt),
       frameTimerPeriod: this.frameTimer.period,
       sampleTimerElapsed: this.sampleTimer.elapsed,
+      frameStatusReads: this.frameStatusReads.map((read) => ({ ...read })),
       cpuStallCycles: this.cpuStallCycles,
       rcFilterEnabled: this.rcFilterEnabled,
       rcFilterModel: this.rcFilterModel,
@@ -1888,6 +2019,11 @@ export class Apu {
     this.frameTimer.elapsed = this.frameTimerElapsed;
     this.sampleTimer.elapsed = state.sampleTimerElapsed;
     this.sampleTimer.period = this.timing.cpuFrequency / this.sampleRate;
+    this.frameStatusReads = Array.isArray(state.frameStatusReads)
+      ? state.frameStatusReads
+        .filter((read) => read && Number.isFinite(read.cycle))
+        .map((read) => ({ cycle: Math.floor(read.cycle), setAtRead: !!read.setAtRead }))
+      : [];
     this.cpuStallCycles = state.cpuStallCycles ?? 0;
     if (typeof state.rcFilterEnabled === 'boolean') this.rcFilterEnabled = state.rcFilterEnabled;
     if (state.rcFilterModel === 'famicom' || state.rcFilterModel === 'nes') this.rcFilterModel = state.rcFilterModel;
@@ -1932,12 +2068,24 @@ export class Apu {
    * the block for a stable schema and validates as an array.
    */
   saveStateV2() {
-    return { sampleBuffer: [] };
+    return {
+      version: 2,
+      sampleBuffer: [],
+      frameStatusReads: this.frameStatusReads.map((read) => ({ ...read })),
+    };
   }
 
-  /** Restore version 2 extras; always clear the output queue. */
-  loadStateV2(_state) {
+  /**
+   * Restore version 2 extras; always clear the output queue. Version-1
+   * payloads without frameStatusReads default to an empty pending list.
+   */
+  loadStateV2(state) {
     this.sampleBuffer.length = 0;
+    this.frameStatusReads = state && Array.isArray(state.frameStatusReads)
+      ? state.frameStatusReads
+        .filter((read) => read && Number.isFinite(read.cycle))
+        .map((read) => ({ cycle: Math.floor(read.cycle), setAtRead: !!read.setAtRead }))
+      : [];
   }
 }
 

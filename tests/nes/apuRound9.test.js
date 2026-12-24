@@ -236,10 +236,11 @@ test('Round 9/34 mixer: MMC5 pulse outputs invert the pulse term and externalAud
   assert.ok(mixChannels(0, 0, 0, 0, 0, 0, 15, 15) < mixChannels(0, 0, 0, 0, 0, 0, 15, 0));
 
   const apu = new Apu();
+  const heldTriangle = apu.triangle.output;
   apu.externalAudio = () => 0x40;
-  assert.equal(apu.mix(), mixChannels(0, 0, 0, 0, 0, 0x40), 'legacy numeric PCM hook stays compatible');
+  assert.equal(apu.mix(), mixChannels(0, 0, heldTriangle, 0, 0, 0x40), 'legacy numeric PCM hook stays compatible');
   apu.externalAudio = () => ({ pcm: 0x40, pulse1: 15, pulse2: 5 });
-  assert.equal(apu.mix(), mixChannels(0, 0, 0, 0, 0, 0x40, 15, 5));
+  assert.equal(apu.mix(), mixChannels(0, 0, heldTriangle, 0, 0, 0x40, 15, 5));
   apu.externalAudio = () => null;
-  assert.equal(apu.mix(), 0);
+  assert.equal(apu.mix(), mixChannels(0, 0, heldTriangle, 0, 0));
 });

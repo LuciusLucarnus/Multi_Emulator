@@ -565,7 +565,7 @@ test('MMC5 PCM audio, $5010/$5011/$5015 status and mixing into the APU', () => {
   const silent = sys.apu.mix();
   sys.bus.write8(0x5011, 0xc0);
   const loud = sys.apu.mix();
-  assert.equal(loud, mixChannels(0, 0, 0, 0, 0, 0xc0));
+  assert.equal(loud, mixChannels(0, 0, sys.apu.triangle.output, 0, 0, 0xc0));
   assert.ok(loud < silent);
 });
 

@@ -8,6 +8,7 @@ import {
   LengthCounter,
   NOISE_PERIOD_TABLE,
   TRIANGLE_SEQUENCE,
+  mixChannels,
 } from '../../systems/nes/Apu.js';
 
 function configurePulse(apu, { duty = 2, volume = 15, period = 0x80, halt = true, constant = true } = {}) {
@@ -83,14 +84,15 @@ test('Envelope and LengthCounter behave like the hardware building blocks', () =
   assert.equal(length.value, 0);
 });
 
-test('reset state is silent and produces zero samples at the configured rate', () => {
-  const apu = new Apu({ sampleRate: 44100 });
-  assert.equal(apu.mix(), 0);
+test('reset state holds the triangle DAC level and produces samples at the configured rate', () => {
+  const apu = new Apu({ sampleRate: 44100, rcFilter: false });
+  const baseline = mixChannels(0, 0, TRIANGLE_SEQUENCE[0], 0, 0);
+  assert.equal(apu.mix(), baseline, 'disabled triangle keeps sequence position 0 (value 15)');
   apu.step(1789773);
   const samples = apu.drainSamples();
   assert.ok(samples instanceof Float32Array);
   assert.ok(Math.abs(samples.length - 44100) <= 1, `expected ~44100 samples, got ${samples.length}`);
-  assert.ok(samples.every((value) => value === 0));
+  assert.ok(samples.every((value) => Math.abs(value - baseline) < 1e-6));
   assert.equal(apu.drainSamples().length, 0, 'drain clears the buffer');
 
   const capped = new Apu({ maxBufferedSamples: 1000 });
@@ -154,7 +156,7 @@ test('pulse channel produces a duty waveform, mixes and mutes below period 8', (
   apu.writeReg(0x4002, 0x03); // period 3 -> muted
   assert.equal(apu.pulse1.muted, true);
   assert.equal(apu.pulse1.output, 0);
-  assert.equal(apu.mix(), 0);
+  assert.equal(apu.mix(), mixChannels(0, 0, apu.triangle.output, 0, 0));
 });
 
 test('pulse sweep updates the period and honours negate mode', () => {
@@ -194,8 +196,10 @@ test('triangle channel generates a sequence and mixes', () => {
   assert.ok([...seen].some((value) => value > 0));
   assert.ok(maxMix > 0);
 
+  const heldTriangle = apu.triangle.output;
   apu.writeReg(0x4015, 0x00);
-  assert.equal(apu.triangle.output, 0);
+  assert.equal(apu.triangle.output, heldTriangle, 'disabling only halts the sequencer; DAC holds last value');
+  assert.equal(apu.triangle.output, TRIANGLE_SEQUENCE[apu.triangle.sequenceIndex]);
 });
 
 test('noise channel advances its LFSR and outputs through the envelope', () => {

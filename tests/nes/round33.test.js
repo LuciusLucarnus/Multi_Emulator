@@ -616,7 +616,7 @@ test('MMC5 audio: pulse frame sequencer, $5015 status, PCM write/read modes and 
   assert.equal(sys.mapper.audioMix.pulse1, 15);
   assert.equal(
     sys.apu.mix(),
-    mixChannels(0, 0, 0, 0, 0, sys.mapper.audioMix.pcm, sys.mapper.audioMix.pulse1, sys.mapper.audioMix.pulse2),
+    mixChannels(0, 0, sys.apu.triangle.output, 0, 0, sys.mapper.audioMix.pcm, sys.mapper.audioMix.pulse1, sys.mapper.audioMix.pulse2),
     'APU mix includes MMC5 PCM and both pulse channels through the measured LUT chain',
   );
   assert.equal(MIXER_PCM_UNITS, 254);
@@ -642,12 +642,20 @@ test('Round 33 audio ROM markers and golden audio hashes for existing ROMs', () 
   assert.equal(sys.mapper.pulse2.lengthHalt, true);
 
   // Golden hashes freeze the audio output of existing ROMs across MMC5 work.
+  // Round 36 changed two model points: (1) a silenced triangle holds its DAC
+  // sequence value (NESdev APU Triangle, reset position 0 = 15) instead of
+  // returning 0; (2) the RC high-pass starts at its quiescent point on the idle
+  // mixer baseline (triangle 15), so a ROM that never writes the APU still
+  // outputs exact zero instead of an artificial startup DC pop. Those two
+  // changes alter the startup samples of apu-timing and mmc5 (new hashes);
+  // mmc5a returns to its pre-round-36 hash because the constant held baseline
+  // is removed by the AC coupling exactly like the old zero baseline.
   assert.deepEqual(goldenAudioHash('polycore-apu-timing.nes', 30), {
-    hash: 'eb106835f7803d9320e16fc172c1e75f2f9fb66f544cc7361d24c0f838b35c1b',
+    hash: '1072d98a862c8ad98a7ec7c337f4cc96be3be35fe2f85a6b68265d70f06bd4b3',
     total: 22013,
   });
   assert.deepEqual(goldenAudioHash('polycore-mmc5.nes', 30), {
-    hash: 'a0393ccbe9cfce6e1c04baed29939150348b08e5810b636d5c0279eb87e01fcd',
+    hash: 'a3454fef98f2797aff609087810b68f761369065a54bb78153fb2d912cf645b5',
     total: 22013,
   });
   assert.deepEqual(goldenAudioHash('polycore-mmc5a.nes', 30), {
@@ -767,7 +775,7 @@ test('Round 33 save-state: NES2 mapper block, legacy compatibility and validatio
   assert.equal(state.block.version, 1);
   assert.deepEqual(Object.keys(state.block.payload).sort(), ['apu', 'cpu', 'mapper', 'ppu']);
   assert.equal(state.block.payload.mapper.name, 'MMC5');
-  assert.equal(state.block.payload.mapper.version, 2);
+  assert.equal(state.block.payload.mapper.version, 3);
   for (const key of [
     'prgMode', 'chrMode', 'ramProtect1', 'ramProtect2', 'exramMode', 'ntMap',
     'fillTile', 'fillAttr', 'wramBase', 'prgRegs', 'vromBank', 'highChr',
@@ -820,8 +828,8 @@ test('Round 33 save-state: NES2 mapper block, legacy compatibility and validatio
   };
   const victim = new Nes(new NesCartridge(parseInes(bytes)), { headless: true, rewind: false });
   assert.throws(
-    () => victim.deserializeState(withMapperPayload({ name: 'MMC5', version: 3, state: state.mapper }, 'raw')),
-    /unsupported mapper state version 3/,
+    () => victim.deserializeState(withMapperPayload({ name: 'MMC5', version: 4, state: state.mapper }, 'raw')),
+    /unsupported mapper state version 4/
   );
   assert.throws(
     () => victim.deserializeState(withMapperPayload({ name: 'MMC5', version: 1, state: null }, 'raw')),

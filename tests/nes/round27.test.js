@@ -103,10 +103,10 @@ function assertSameStateBytes(a, b, message) {
 
 test('Round 27 statecheck: rewind plus input-movie replay is byte-identical for every ROM', () => {
   assert.equal(DEFAULT_REWIND_MOVIE_FRAMES, 4);
-  assert.equal(listStateRomEntries(ROM_DIR, { extensions: ['.nes'] }).length, 110, 'all 110 checked-in NES test ROMs');
+  assert.equal(listStateRomEntries(ROM_DIR, { extensions: ['.nes'] }).length, 113, 'all 113 checked-in NES test ROMs');
   const results = runStateCheckFolder(ROM_DIR, { frames: 2, movieFrames: 2, extensions: ['.nes'] });
-  assert.equal(results.length, 110);
-  assert.deepEqual(summarizeStateCheck(results), { total: 110, ok: 110, fail: 0 });
+  assert.equal(results.length, 113);
+  assert.deepEqual(summarizeStateCheck(results), { total: 113, ok: 113, fail: 0 });
   for (const result of results) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
     assert.match(result.rewindChecksum, /^[0-9a-f]{16}$/);
@@ -384,7 +384,8 @@ test('Round 27 APU triangle linear counter: control/halt, reload, sequence and s
   assert.equal(apu.triangle.linearReloadValue, 5);
   assert.equal(apu.triangle.linearReloadFlag, true);
   assert.equal(apu.triangle.linearCounter, 0);
-  assert.equal(apu.triangle.output, 0, 'linear counter 0 silences the triangle');
+  assert.equal(apu.triangle.output, TRIANGLE_SEQUENCE[apu.triangle.sequenceIndex], 'linear counter 0 halts the triangle and holds its DAC value');
+  assert.equal(apu.triangle.output, 15, 'reset sequence position 0 holds 15');
 
   // Quarter frames: with control set the reload flag stays set, so every
   // quarter frame reloads the linear counter from the reload value.
@@ -412,7 +413,8 @@ test('Round 27 APU triangle linear counter: control/halt, reload, sequence and s
   assert.equal(apu.triangle.linearCounter, 1);
   apu.clockQuarterFrame();
   assert.equal(apu.triangle.linearCounter, 0);
-  assert.equal(apu.triangle.output, 0, 'drained linear counter silences the triangle');
+  const heldAfterDrain = TRIANGLE_SEQUENCE[apu.triangle.sequenceIndex];
+  assert.equal(apu.triangle.output, heldAfterDrain, 'drained linear counter halts the triangle and holds last value');
   apu.clockQuarterFrame();
   assert.equal(apu.triangle.linearCounter, 0, 'counter does not underflow');
 
@@ -463,7 +465,7 @@ test('Round 27 APU triangle linear counter: control/halt, reload, sequence and s
   live.step(14920 - live.clock.cycles); // next quarter at 14915 reloads 0 and clears control
   assert.equal(live.triangle.linearReloadFlag, false);
   assert.equal(live.triangle.linearCounter, 0);
-  assert.equal(live.triangle.output, 0);
+  assert.equal(live.triangle.output, TRIANGLE_SEQUENCE[live.triangle.sequenceIndex], 'silenced triangle keeps its last sequence value');
 });
 
 /* ------------------------------------------------------------------ */

@@ -9,6 +9,7 @@ import {
   FRAME_SEQUENCER_5_STEP,
   FRAME_SEQUENCER_5_STEP_PERIOD,
   SweepUnit,
+  mixChannels,
 } from '../../systems/nes/Apu.js';
 
 /** Step one CPU cycle at a time so event callbacks see their exact cycle. */
@@ -232,15 +233,16 @@ test('pulse sweep integration: muting is reflected on the channel output', () =>
 test('DMC: $4011 direct load drives the mixer even when idle', () => {
   const apu = new Apu();
   assert.equal(apu.dmc.output, 0);
-  assert.equal(apu.mix(), 0);
+  const baseline = mixChannels(0, 0, apu.triangle.output, 0, 0);
+  assert.equal(apu.mix(), baseline, 'held triangle DAC level (15) is the idle baseline');
   apu.writeReg(0x4011, 0x40);
   assert.equal(apu.dmc.output, 0x40);
-  const expected = 163.67 / (24329 / 64 + 100);
-  assert.ok(Math.abs(apu.mix() - expected) < 1e-9, 'DMC level feeds the TND mixer lookup table');
+  assert.ok(Math.abs(apu.mix() - mixChannels(0, 0, apu.triangle.output, 0, 0x40)) < 1e-12,
+    'DMC level feeds the TND mixer lookup table');
   apu.writeReg(0x4011, 0xff); // only 7 bits are stored
   assert.equal(apu.dmc.output, 0x7f);
   apu.writeReg(0x4011, 0x00);
-  assert.equal(apu.mix(), 0);
+  assert.equal(apu.mix(), baseline);
 });
 
 test('DMC: load DMA, one-byte sample ±2 steps, IRQ on last fetch, and silence after', () => {

@@ -326,7 +326,9 @@ test('APU timing ROM: frame/DMC IRQs, $4015 status, DMC DMA, length/sweep and vo
   assert.ok(samples.length > 2000, `audio samples produced (${samples.length})`);
   const max = Math.max(...samples);
   const min = Math.min(...samples);
-  assert.ok(max > 0.2, `ample filtered mixer output through the full Round 12 chain (max ${max})`);
+  // The RC high-pass starts charged to the idle triangle baseline, so the
+  // AC-coupled amplitude is lower than a zero-charged startup transient.
+  assert.ok(max > 0.1, `ample filtered mixer output through the full Round 12 chain (max ${max})`);
   assert.ok(max - min > 0.2, `amplitude varies over time (min ${min}, max ${max})`);
   assert.ok(new Set(samples.map((s) => Math.round(s * 200))).size > 10, 'many distinct amplitude levels');
 });
@@ -545,7 +547,7 @@ test('MMC5A ROM: pulse status, $5207/$5208 ports, $5800/$5BFF open bus and $5209
   assert.deepEqual(sys.apu.externalAudio(), mapper.audioMix);
   assert.equal(
     sys.apu.mix(),
-    mixChannels(0, 0, 0, 0, 0, mapper.audioMix.pcm, mapper.audioMix.pulse1, mapper.audioMix.pulse2),
+    mixChannels(0, 0, sys.apu.triangle.output, 0, 0, mapper.audioMix.pcm, mapper.audioMix.pulse1, mapper.audioMix.pulse2),
     'APU mixer includes MMC5 PCM and both pulse channels',
   );
 });
