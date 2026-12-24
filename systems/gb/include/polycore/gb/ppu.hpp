@@ -85,7 +85,11 @@ public:
     void write_vram_bank(uint8_t bank, uint16_t offset, uint8_t value);
 
     uint8_t read_oam(uint16_t addr);
-    uint8_t cpu_read_oam(uint16_t addr);  // CPU read, triggers DMG OAM read bug
+    // CPU read: blocked OAM reads return $FF (Pan Docs: undefined, typically
+    // $FF); a blocked mode-2 read on DMG additionally applies the Pan Docs
+    // read corruption. SameBoy's row-dependent read variants and 0xA0 sentinel
+    // are rejected (round 33 decision).
+    uint8_t cpu_read_oam(uint16_t addr);
     void write_oam(uint16_t addr, uint8_t value);
     void dma_write_oam(uint16_t addr, uint8_t value);  // bypasses mode restrictions
     // $FEA0-$FEFF (OAM offsets 0xA0-0xFF): separate extra-OAM area. Blocked
@@ -100,7 +104,8 @@ public:
     // direct OAM write (bypasses PPU mode blocking, like OAM DMA); from 0xA0
     // it uses the extra-OAM storage of CGB revisions 0-D and is ignored on
     // revision E/AGB/GBP and DMG. No DMG OAM corruption is triggered (HDMA is
-    // CGB only).
+    // CGB only). MODEL VALUE after SameBoy (round 33); no Pan Docs or
+    // independent hardware source documents this alias.
     void hdma_alias_write(uint8_t addr, uint8_t value);
     void set_cgb_revision(uint8_t revision) {
         if (revision <= kCgbRevisionE) cgb_revision_ = revision;
@@ -295,7 +300,9 @@ private:
     uint8_t stat_irq_delay_ = 0;
     uint8_t stat_irq_delay_active_ = 0;
 
-    // Memories
+    // Memories. OAM is 20 rows of 8 bytes (Pan Docs); corrupt_oam_row maps
+    // dot/4 clamped to 0..19, so the last mode-2 M-cycle (dots 76..79) uses
+    // row 19, not SameBoy's internal 0xA0 end marker.
     uint8_t vram_[2][0x2000] = {};
     uint8_t oam_[0xA0] = {};
     uint8_t bg_cram_[64] = {};

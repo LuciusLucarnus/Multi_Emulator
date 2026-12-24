@@ -61,6 +61,8 @@ public:
     // so the return path has no separate delay. Analog effects (rise time,
     // pull-up/disconnect ~20 us, cable length and board revision) are not
     // modelled. A host can override the value with set_cable_delay(0..65535).
+    // Round 33 keeps this explicitly as a SCHÄTZUNG/estimate: test_round33
+    // pins the 8 T default behavior against the 0-T alternative.
     static constexpr int kDefaultLinkDelay = 8;
 
     struct Callbacks {

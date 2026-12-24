@@ -23,16 +23,24 @@ namespace polycore::gb {
 class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
+    // PGB1 body version stays 5 in round 33 (the frontend parses the v5 body
+    // with fixed offsets, including the 7-byte v5 Timer block). The new Timer
+    // cycle-B byte is appended only in the GB27 extension, bumped to v6.
     static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
     // CGB speed-switch pause: 32770 M-cycles counted at the NEW speed
     // (= 65540 base dots normal->double, 131080 base dots double->normal).
-    // Matches the Nintendo GB Programming Manual (~16 ms / ~32 ms), SameBoy
-    // (speed_switch_halt_countdown = 0x20008 CPU T-cycles) and daid's
-    // speed_switch_timing tests (entering double speed lands on LY ~0x85).
-    // Pan Docs' "2050 M-cycles" text contradicts its own STOP chart and the
-    // manual; the measured/manual value is used here.
+    //
+    // MODEL VALUE, NOT AN INDEPENDENT HARDWARE MEASUREMENT (round 33):
+    // SameBoy sm83_cpu.c stop() + timing.c sets
+    // speed_switch_halt_countdown = 0x20008 CPU T-cycles = 131080 T = 32770
+    // M-cycles; the Nintendo GB Programming Manual rounds the pause to ~16 ms
+    // / ~32 ms (consistent). Pan Docs' STOP chart says "about 0x20000
+    // T-cycles" (= 32768 M-cycles), while its KEY1 page claims 2050 M-cycles
+    // (contradicts the STOP chart and manual, rejected); Gambatte's hardware
+    // tests fit 0x20000 + 4 base clocks. No primary source gives an exact
+    // measured M-cycle count, so 32770 stays the SameBoy-based model value.
     static constexpr uint16_t kSpeedSwitchPauseMCycles = 32770;
 
     GameBoy();
@@ -163,7 +171,9 @@ public:
     void set_serial_callbacks(Serial::Callbacks callbacks) { serial_.set_callbacks(callbacks); }
     bool serial_send_byte(uint8_t value) { return serial_.send_byte(value); }
     // A link uses Serial::kDefaultLinkDelay (8 T-cycles) on each side unless
-    // set_serial_cable_delay() was called explicitly on that machine.
+    // set_serial_cable_delay() was called explicitly on that machine. The 8 T
+    // default is an ESTIMATE, not a measured hardware value (round 33; see
+    // Serial::kDefaultLinkDelay).
     void connect_serial(GameBoy& other);
     void disconnect_serial() { serial_.disconnect(); }
     // Couple 3-4 machines in a link ring (same order as connect_ring()).
@@ -318,7 +328,10 @@ private:
     uint16_t hdma_pause_ = 0;     // legacy pause counter (kept at 0)
     uint8_t hdma_dot_accum_ = 0;  // base-clock dots into the current byte
     // Dot phase (mod 4) of a running OAM DMA; used for the HDMA/OAM-DMA
-    // conflict side write (SameBoy memory.c: dma_cycles_modulo == 2).
+    // conflict side write (SameBoy memory.c GB_hdma_run: write_oam when
+    // dma_cycles_modulo == 2, or on every byte in CGB double speed).
+    // MODEL VALUE after SameBoy; no Pan Docs or independent hardware source
+    // documents this HDMA alias (round 33).
     uint8_t hdma_oam_phase_ = 0;
 
     uint32_t instruction_count_ = 0;
@@ -394,6 +407,8 @@ private:
     void reset_round30_state();
     void serialize_round31(StateIO& s);
     void reset_round31_state();
+    void serialize_round33(StateIO& s);
+    void reset_round33_state();
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,

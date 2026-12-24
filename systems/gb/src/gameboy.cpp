@@ -44,6 +44,7 @@ void GameBoy::reset() {
     reset_round22_state();
     reset_round29_state();
     reset_round30_state();
+    reset_round33_state();
     rp_ = 0;
     ir_in_light_ = (ir_peer_ && (ir_peer_->rp_ & 1) != 0);
 
@@ -750,12 +751,15 @@ void GameBoy::transfer_hdma_byte() {
     if (!hdma_active_ || !hdma_busy_) return;
     const uint16_t src = hdma_source_;
     const uint8_t byte = read_raw(src);  // HDMA bypasses the OAM-DMA conflict
-    // SameBoy memory.c GB_hdma_run: while OAM DMA is active and its cycle
-    // modulo is 2 (or always in CGB double speed), the HDMA byte is also
-    // written to OAM at the low byte of the HDMA source address. SameBoy's
-    // write_oam(gb, uint8_t addr, ...) bypasses PPU mode blocking and routes
-    // low bytes >= 0xA0 into extra-OAM storage on CGB revisions 0-D (ignored
-    // on revision E and DMG), so the alias uses PPU::hdma_alias_write.
+    // Round 33: HDMA/OAM alias is a MODEL VALUE after SameBoy, not an
+    // independently documented or measured hardware behavior (no Pan Docs
+    // description exists). SameBoy memory.c GB_hdma_run: while OAM DMA is
+    // active and dma_cycles_modulo == 2 (or always in CGB double speed), the
+    // HDMA byte is also written to OAM at the low byte of the HDMA source
+    // address. SameBoy's write_oam(gb, uint8_t addr, ...) bypasses PPU mode
+    // blocking and routes low bytes >= 0xA0 into extra-OAM storage on CGB
+    // revisions 0-D (ignored on revision E and DMG), so the alias uses
+    // PPU::hdma_alias_write. The phase and revision rules are pinned by tests.
     if (oam_dma_active() && (double_speed_ || hdma_oam_phase_ == 2)) {
         ppu_.hdma_alias_write(uint8_t(src & 0xFF), byte);
     }
@@ -804,6 +808,10 @@ void GameBoy::cpu_stop() {
     //    still happens and KEY1 bit 0 clears, but the pause is skipped and the
     //    interrupt is handled by the next CPU check (the CPU also treated STOP
     //    as a 1-byte opcode when IE & IF was pending).
+    // 32770 is a MODEL VALUE (see kSpeedSwitchPauseMCycles): SameBoy's
+    // 0x20008 T-cycles; Pan Docs' STOP chart says about 0x20000 T-cycles and
+    // its KEY1 text says 2050 M-cycles (contradictory, rejected). No source
+    // measured the exact pause in M-cycles.
     const bool speed_switch = cgb_ && (key1_prepare_ & 1);
     const bool interrupt_pending = pending_interrupts() != 0;
     // STOP resets DIV and freezes timer/divider until STOP ends. The reset can
@@ -817,9 +825,12 @@ void GameBoy::cpu_stop() {
     if (speed_switch) {
         // CGB speed switch: the speed changes at STOP; without a pending
         // interrupt the CPU pauses for 32770 M-cycles of the NEW speed
-        // (normal->double: 65540 base dots, double->normal: 131080 base dots;
-        // Nintendo manual ~16 ms / ~32 ms, SameBoy 0x20008 CPU T-cycles).
-        // Timer and divider stay frozen.
+        // (normal->double: 65540 base dots, double->normal: 131080 base dots).
+        // MODEL VALUE: SameBoy 0x20008 CPU T-cycles = 32770 M-cycles;
+        // Nintendo manual ~16 ms / ~32 ms; Pan Docs STOP chart ~0x20000 T,
+        // KEY1 page 2050 M-cycles (contradictory, rejected). Timer and
+        // divider stay frozen during the low-power halt, not during the
+        // speed-switch pause.
         stop_switching_ = !interrupt_pending;
         double_speed_ = !double_speed_;
         serial_.set_double_speed(double_speed_);
@@ -1064,6 +1075,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
     // pre-round-22 v5 blobs are still accepted; the frontend's fixed v5
     // offsets and checksum layout keep working.
     if (s.reading()) {
+        // Round 33: reset the GB27 v6-only Timer cycle-B byte before any
+        // extension payload is read; serialize_round33 overwrites it for v6,
+        // older extension blocks and pre-GB22 v5 states keep it at 0.
+        timer_.reset_round33_state();
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
@@ -1078,7 +1093,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(tag);
             s.value(ver);
             s.value(len);
-            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 5) : (ver == 1);
+            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 6) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
@@ -1088,8 +1103,12 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                if (ver >= 5) {
-                    // serialize_round31 includes the round-27/28/29/30 payloads.
+                if (ver >= 6) {
+                    // GB27 v6 = v5 payload + Timer cycle-B byte; includes the
+                    // round-27/28/29/30/31 payloads.
+                    serialize_round33(ext);
+                } else if (ver == 5) {
+                    // GB27 v5 has no Timer cycle-B byte (reset above).
                     serialize_round31(ext);
                 } else if (ver == 4) {
                     serialize_round30(ext);
@@ -1150,10 +1169,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         }
     } else {
         StateIO ext;
-        serialize_round31(ext);
+        serialize_round33(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 5;
+        uint32_t ver = 6;
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1255,6 +1274,15 @@ void GameBoy::reset_round31_state() {
     ppu_.reset_round31_state();
 }
 
+void GameBoy::serialize_round33(StateIO& s) {
+    serialize_round31(s);
+    timer_.serialize_round33(s);
+}
+
+void GameBoy::reset_round33_state() {
+    timer_.reset_round33_state();
+}
+
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     cart_.deserialize_legacy(s, layout);
     cpu_.deserialize_legacy(s, layout);
@@ -1345,6 +1373,7 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     reset_round29_state();
     reset_round30_state();
     reset_round31_state();
+    reset_round33_state();
 }
 
 std::vector<uint8_t> GameBoy::save_state() {
@@ -1529,9 +1558,10 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
 }
 
 void GameBoy::connect_serial(GameBoy& other) {
-    // Serial::kDefaultLinkDelay (8 T-cycles = 2 M-cycles) is an explicitly
-    // documented modelling estimate: no source gives a measured cable latency
-    // in T-cycles (see Serial::kDefaultLinkDelay).
+    // Serial::kDefaultLinkDelay (8 T-cycles = 2 M-cycles) remains an
+    // explicitly documented ESTIMATE (round 33): no source gives a measured
+    // cable latency in T-cycles, so 8 T is a modelling choice, not a hardware
+    // value (see Serial::kDefaultLinkDelay).
     if (!serial_cable_delay_explicit_) serial_.set_cable_delay(Serial::kDefaultLinkDelay);
     if (!other.serial_cable_delay_explicit_) {
         other.serial_.set_cable_delay(Serial::kDefaultLinkDelay);

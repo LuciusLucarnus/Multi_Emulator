@@ -66,7 +66,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
-            if (ver >= 1 && ver <= 5 && i + 12 + size_t(len) == end) {
+            if (ver >= 1 && ver <= 6 && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
                 std::memcpy(tag, blob.data() + i, 4);
@@ -1017,10 +1017,10 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
     if (rom.empty()) return;
     std::string error;
 
-    // Fresh state: GB27 v4 payload is the unchanged 8352-byte GB23 payload
+    // Fresh state: GB27 v6 payload is the unchanged 8352-byte GB23 payload
     // plus the 5855-byte round-27 tail (empty printer job), the 6-byte
-    // round-28 timing tail, the round-29 APU phase byte and the round-30
-    // STOP wake-mask byte.
+    // round-28 timing tail, the round-29 APU phase byte, the round-30 STOP
+    // wake-mask byte, the round-31 CGB tail and the round-33 Timer byte.
     GameBoy basic;
     const std::vector<uint8_t> dmg = read_file(rom_dir() + "/dmg_basic.gb");
     CHECK_MSG(!dmg.empty(), "run `make roms` first (dmg_basic.gb missing)");
@@ -1032,11 +1032,11 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
         char tag[4] = {};
         CHECK(find_extension(blob, start, len, tag));
         CHECK(std::memcmp(tag, "GB27", 4) == 0);
-        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u);
+        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u);
         const size_t payload = start + 12;
         CHECK_EQ(int(blob[payload + 8352]), 0);  // cart busy u32 = 0
-        CHECK_EQ(int(blob[blob.size() - 12 - 97 - 8 - 2]), 0);  // serial pending
-        CHECK_EQ(int(blob[blob.size() - 12 - 97 - 8 - 1]), 0);  // device in-byte
+        CHECK_EQ(int(blob[blob.size() - 12 - 98 - 8 - 2]), 0);  // serial pending
+        CHECK_EQ(int(blob[blob.size() - 12 - 98 - 8 - 1]), 0);  // device in-byte
     }
 
     // Mid-print snapshot: job_data_ is still present, so the tail grows by
@@ -1058,7 +1058,7 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(len, 8352u + 5855u + 5760u + 6u + 1u + 1u + 1u + 96u);
+    CHECK_EQ(len, 8352u + 5855u + 5760u + 6u + 1u + 1u + 1u + 96u + 1u);
 
     GameBoy copy;
     copy.set_printer_connected(true);
@@ -1100,7 +1100,7 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
         char ptag[4] = {};
         CHECK(find_extension(print_blob, pstart, plen, ptag));
         CHECK(std::memcmp(ptag, "GB27", 4) == 0);
-        CHECK_EQ(plen, 8352u + 5855u + 5760u + 6u + 1u + 1u + 1u + 96u);
+        CHECK_EQ(plen, 8352u + 5855u + 5760u + 6u + 1u + 1u + 1u + 96u + 1u);
 
         auto status_query = [&](GameBoy& g) {
             CHECK_EQ(int(host_xfer(g, 0x88)), 0x00);
@@ -1160,7 +1160,7 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
         char tag2[4] = {};
         CHECK(find_extension(mid, s2, len2, tag2));
         CHECK(std::memcmp(tag2, "GB27", 4) == 0);
-        CHECK_EQ(int(mid[mid.size() - 12 - 97 - 8 - 2]), 1);  // device pending
+        CHECK_EQ(int(mid[mid.size() - 12 - 98 - 8 - 2]), 1);  // device pending
         GameBoy hc;
         hc.set_printer_connected(true);
         CHECK_MSG(hc.load_rom(cgb_rom, &error), error);

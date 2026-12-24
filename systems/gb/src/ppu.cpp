@@ -374,6 +374,12 @@ void PPU::write_vram_bank(uint8_t bank, uint16_t offset, uint8_t value) {
 }
 
 uint8_t PPU::read_vram(uint16_t addr) {
+    // Round 33 decision on blocked reads: Pan Docs "Accessing VRAM and OAM"
+    // says reads during blocked periods return undefined data, typically $FF.
+    // This model returns $FF for VRAM reads in mode 3. SameBoy's read_vram
+    // additionally has display_state == 22 bank-dependent results (its comments
+    // say "TODO: verify", model/instance specific); those variants are
+    // rejected (see PPU::read_vram / test_round33).
     if (lcd_enabled() && mode_ == 3) return 0xFF;
     const uint8_t bank = cgb_ ? uint8_t(vbk_ & 1) : 0;
     return vram_[bank][addr & 0x1FFF];
@@ -387,15 +393,45 @@ void PPU::write_vram(uint16_t addr, uint8_t value) {
 
 void PPU::corrupt_oam_row(bool read) {
     if (cgb_ || compat_ || !lcd_enabled() || mode_ != 2) return;
-    // Pan Docs OAM Corruption Bug / SameBoy memory.c GB_trigger_oam_bug(_read):
-    // during mode 2 the PPU scans one 8-byte row (two sprites) per M-cycle
-    // (4 dots). A blocked CPU access to OAM or to the extra-OAM range
-    // $FEA0-$FEFF corrupts the row scanned in that M-cycle (row 0 with objects
-    // 0/1 is immune). Read corruption: word0 = prev.word0 | (cur.word0 &
-    // prev.word2), bytes 2..7 are copied from the preceding row. Write
-    // corruption: word0 = ((cur ^ prev.word2) & (prev.word0 ^ prev.word2)) ^
-    // prev.word2, bytes 2..7 copied from the preceding row. Mode 3 and the
-    // hidden first-line scan do not corrupt.
+    // Round 33 decision: Pan Docs "OAM Corruption Bug" governs this model.
+    // During mode 2 OAM is 20 rows of 8 bytes and the PPU reads one row per
+    // M-cycle (4 dots). A blocked CPU access to OAM or to $FEA0-$FEFF
+    // corrupts the row scanned in that M-cycle (rows 0 and 1 / objects 0 and 1
+    // are immune). Pan Docs write corruption: word0 = ((a ^ c) & (b ^ c)) ^ c,
+    // last three words copied from the preceding row. Pan Docs read
+    // corruption: word0 = b | (a & c), last three words copied from the
+    // preceding row, where a = current row word0, b = preceding row word0 and
+    // c = preceding row word2 (byte 4-5). Mode 3 and the hidden first-line
+    // scan do not corrupt (Mooneye lcdon_timing-GS).
+    //
+    // Points closed in round 33 (with the rejected SameBoy alternatives):
+    // - base[-4]: SameBoy memory.c GB_trigger_oam_bug_read (standard branch)
+    //   writes "base[-4] = base[0] = bitwise_glitch_read(base[0], base[-4],
+    //   base[-2])", so it also rewrites the preceding row's first word (and
+    //   copies all 8 bytes of it). Pan Docs only specifies the current row;
+    //   it mentions preceding-row modification only in the separate "read
+    //   during increase/decrease" special case. Pan Docs is the governing
+    //   source here, so the preceding row stays untouched; the base[-4] write
+    //   is rejected as an undocumented SameBoy implementation detail. Whether
+    //   DMG silicon really writes base[-4] was not measured in this round.
+    // - Read variants: SameBoy selects secondary read corruption when
+    //   (row_bytes & 0x18) == 0x10, tertiary/quaternary formulas for
+    //   (row_bytes & 0x18) == 0x00 (quaternary for row 0x40), copies row 0x80
+    //   to row 0 and row 0x40 to row 0 on MGB, and marks many of these
+    //   "instance specific". Pan Docs documents a single read formula; we
+    //   apply it to every row 1..19. All SameBoy row variants are rejected.
+    // - 0xA0 sentinel: SameBoy sets accessed_oam_row = (oam_search_index & ~1)
+    //   * 4 + 8, which reaches 0xA0 for the last sprite pair and has special
+    //   0xA0 branches in read_high_memory/write_high_memory ("Probably
+    //   instance specific"). Pan Docs specifies 20 rows, one per M-cycle, so
+    //   the last M-cycle scans row 19. Our row = dot / 4 clamped to 0..19
+    //   applies the normal formula to row 19 in dots 76..79; 0xA0 is a
+    //   SameBoy-internal end marker and is rejected. The exact last-M-cycle
+    //   boundary remains a Pan-Docs model value.
+    // - Blocked read value: Pan Docs says undefined data, typically $FF;
+    //   PPU::cpu_read_oam and PPU::read_extra_oam return that $FF after the
+    //   mode-2 corruption, and PPU::read_vram returns $FF in mode 3. SameBoy's
+    //   display_state == 22 VRAM read variants (TODO: verify) are rejected.
     int row = int(dot_) / 4;
     row = std::max(0, std::min(19, row));
     if (row == 0) return;  // objects 0 and 1 are never corrupted
@@ -428,6 +464,10 @@ uint8_t PPU::cpu_read_oam(uint16_t addr) {
     const uint16_t offset = uint16_t(addr & 0xFF);
     // First line after LCD on: OAM stays readable through the hidden scan;
     // blocking begins only in mode 3 (Mooneye lcdon_timing-GS, SameBoy).
+    // Blocked mode-2 read on DMG: Pan Docs read corruption of the scanned row,
+    // then undefined/typical $FF (round 33). SameBoy's row-dependent read
+    // variants (secondary/tertiary/quaternary, 0x80 copy, 0xA0 path) are
+    // rejected; see corrupt_oam_row.
     if (lcd_enabled() && mode_ == 2 && !first_line_scan()) {
         if (!cgb_ && !compat_) corrupt_oam_row(true);
         return 0xFF;
@@ -504,6 +544,12 @@ void PPU::write_extra_oam(uint16_t offset, uint8_t value) {
 }
 
 void PPU::hdma_alias_write(uint8_t addr, uint8_t value) {
+    // Round 33: SameBoy-dependent MODEL VALUE (no independent source).
+    // SameBoy memory.c GB_hdma_run -> write_oam(gb, uint8_t)
+    // (gb->hdma_current_src): < 0xA0 writes OAM directly (bypasses PPU mode
+    // blocking); CGB revision D uses extra-OAM with addr |= 0xF0 for >= 0xC0;
+    // CGB 0/A/B/C uses addr &= ~0x18; revision E/AGB/GBP and DMG ignore the
+    // alias. Pinned in test_round33 (positive and negative phases).
     if (addr < 0xA0) {
         oam_[addr] = value;
         return;

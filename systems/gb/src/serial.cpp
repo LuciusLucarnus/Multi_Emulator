@@ -185,9 +185,10 @@ bool Serial::link_clock_allowed(const Serial* peer) const {
 
 void Serial::schedule_clock_edge(uint8_t in_bit, int delay) {
     // The delay is the host-configurable clock-path latency (default 8 T on
-    // GameBoy links = Serial::kDefaultLinkDelay, an estimate; see serial.hpp).
-    // Data is sampled from the peer at edge delivery, so only clock edges are
-    // delayed and analog cable effects are outside this model.
+    // GameBoy links = Serial::kDefaultLinkDelay, an explicit ESTIMATE/Schätzung
+    // with no measured hardware source; see serial.hpp; re-confirmed in round
+    // 33). Data is sampled from the peer at edge delivery, so only clock edges
+    // are delayed and analog cable effects are outside this model.
     if (delay <= 0) {
         deliver_clock_edge(in_bit);
         return;

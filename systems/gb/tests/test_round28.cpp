@@ -80,7 +80,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 5u : 1u;
+            const uint32_t max_ver = is27 ? 6u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -107,6 +107,11 @@ std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t 
         return {};
     }
     uint32_t cur = len;
+    if (ver >= 6 && target <= 5) {
+        if (cur < 1) return {};
+        cur -= 1;  // round-33 Timer cycle-B byte
+        ver = 5;
+    }
     if (ver >= 5) {
         if (cur < 97) return {};
         cur -= 97;  // round-31 CGB revision + extra-OAM RAM
@@ -1352,10 +1357,10 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, &ver, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(ver, 5u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u);
+    CHECK_EQ(ver, 6u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u);
     const size_t payload = start + 12;
-    const size_t tail = payload + len - 8 - 97;  // R31 tail follows the R28-R30 bytes
+    const size_t tail = payload + len - 8 - 98;  // R31 tail follows the R28-R30 bytes
     CHECK_EQ(int(blob[tail + 0]), 1);  // PPU lyc_match_
     CHECK_EQ(int(blob[tail + 1]), 4);  // PPU stat_irq_delay_
     CHECK_EQ(int(blob[tail + 2]), 1);  // PPU stat_irq_delay_active_
@@ -1398,10 +1403,10 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
         fast.tick();               // first active cycle: 2 base dots -> phase 2
         const std::vector<uint8_t> fast_state = fast.save_state();
         CHECK(find_extension(fast_state, start, len, &ver, tag));
-        CHECK_EQ(ver, 5u);
+        CHECK_EQ(ver, 6u);
         // Bytes 5 and 6 of the 8-byte round-28/29/30 tail are hdma_oam_phase_
         // and the APU clock phase (byte 7 is the STOP wake mask).
-        const size_t fast_tail = start + 12 + len - 8 - 97;
+        const size_t fast_tail = start + 12 + len - 8 - 98;
         CHECK_EQ(int(fast_state[fast_tail + 5]), 2);
         CHECK_EQ(int(fast_state[fast_tail + 7]), 0);
         GameBoy fast_copy;
@@ -1415,8 +1420,8 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
         CHECK_MSG(fast_legacy.load_state(to_gb27_v1(fast_state), &error), error);
         const std::vector<uint8_t> fast_v1 = fast_legacy.save_state();
         CHECK(find_extension(fast_v1, start, len, &ver, tag));
-        CHECK_EQ(ver, 5u);
-        const size_t fast_tail1 = start + 12 + len - 8 - 97;
+        CHECK_EQ(ver, 6u);
+        const size_t fast_tail1 = start + 12 + len - 8 - 98;
         CHECK_EQ(int(fast_v1[fast_tail1 + 5]), 0);
         CHECK_EQ(int(fast_v1[fast_tail1 + 6]), 0);
         CHECK_EQ(int(fast_v1[fast_tail1 + 7]), 0);
@@ -1450,9 +1455,9 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     }
     const std::vector<uint8_t> v1_resaved = legacy_v1.save_state();
     CHECK(find_extension(v1_resaved, start, len, &ver, tag));
-    CHECK_EQ(ver, 5u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u);
-    const size_t tail1 = start + 12 + len - 8 - 97;
+    CHECK_EQ(ver, 6u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u);
+    const size_t tail1 = start + 12 + len - 8 - 98;
     CHECK_EQ(int(v1_resaved[tail1 + 0]), 1);  // lyc_match recomputed
     CHECK_EQ(int(v1_resaved[tail1 + 1]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 2]), 0);

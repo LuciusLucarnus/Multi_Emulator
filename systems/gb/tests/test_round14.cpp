@@ -194,11 +194,12 @@ GB_TEST(round14_save_state_round12_v5_fixture) {
     // (12-byte header + 14312-byte payload = GB23 payload + MBC6/MBC7/HuC3
     // timing + printer + pending serial device byte + 6-byte round-28 tail +
     // round-29 phase byte + round-30 STOP wake-mask byte + round-31 CGB
-    // revision byte + 96-byte folded extra-OAM RAM);
+    // revision byte + 96-byte folded extra-OAM RAM + round-33 Timer cycle-B
+    // byte);
     // the result reloads to the identical state.
     const std::vector<uint8_t> resaved = gb.save_state();
-    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14312);
-    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14312, "GB27", 4) == 0);
+    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14313);
+    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14313, "GB27", 4) == 0);
     CHECK_EQ(int(resaved[4]), 5);
     GameBoy copy;
     CHECK_MSG(copy.load_rom(rom, &error), error);

@@ -17,6 +17,7 @@ void Timer::reset(bool post_boot) {
     tma_ = 0;
     tac_ = 0;
     overflow_delay_ = 0;
+    reload_cycle_ = 0;
     prev_signal_ = 0;
 }
 
@@ -46,12 +47,27 @@ void Timer::write(uint8_t reg, uint8_t value) {
             break;
         }
         case 1:
-            // Writing TIMA during the reload window cancels the reload and IRQ.
+            if (reload_cycle_ != 0) {
+                // Cycle B: the write is ignored; TIMA keeps copying TMA until
+                // the end of the cycle (Pan Docs rule 2; SameBoy memory.c
+                // GB_IO_TIMA ignores writes while tima_reload_state is
+                // GB_TIMA_RELOADED).
+                break;
+            }
+            // Cycle A (overflow_delay_ > 0): writing TIMA cancels the reload
+            // and the timer IF flag; the written value stays (Pan Docs rule
+            // 1). Outside the overflow window this is a normal write.
             tima_ = value;
             overflow_delay_ = 0;
             break;
         case 2:
             tma_ = value;
+            if (reload_cycle_ != 0) {
+                // Cycle B: TIMA constantly copies TMA, so a TMA write reaches
+                // TIMA in the same cycle (Pan Docs rule 3; SameBoy memory.c
+                // GB_IO_TMA copies when the state is not GB_TIMA_RUNNING).
+                tima_ = value;
+            }
             break;
         case 3: {
             // Changing the clock source or disabling TAC can create a falling
@@ -71,17 +87,28 @@ void Timer::write(uint8_t reg, uint8_t value) {
 void Timer::increment_tima() {
     if (tima_ == 0xFF) {
         tima_ = 0x00;
-        overflow_delay_ = 4;
+        overflow_delay_ = 4;  // cycle A begins: TIMA reads $00 for one M-cycle
+        reload_cycle_ = 0;
     } else {
         ++tima_;
     }
 }
 
 void Timer::tick_one() {
+    // Cycle B: for four T-cycles after the reload TIMA copies its input (TMA,
+    // or a pending CPU write). SameBoy timing.c models the reload as a four
+    // T-cycle state. Writing TIMA in this window is ignored (write()), so the
+    // force at the end of the cycle keeps TIMA at TMA.
+    if (reload_cycle_ != 0) {
+        --reload_cycle_;
+        if (reload_cycle_ == 0) tima_ = tma_;
+    }
+    // Cycle A: reload + IF exactly one M-cycle after the overflow tick.
     if (overflow_delay_ != 0) {
         --overflow_delay_;
         if (overflow_delay_ == 0) {
             tima_ = tma_;
+            reload_cycle_ = 4;
             if (irq_) irq_->request_irq(kIrqTimer);
         }
     }
@@ -113,6 +140,10 @@ void Timer::serialize(StateIO& s) {
     s.value(tac_);
     s.value(overflow_delay_);
     s.value(prev_signal_);
+}
+
+void Timer::serialize_round33(StateIO& s) {
+    s.value(reload_cycle_);
 }
 
 }  // namespace polycore::gb
