@@ -408,6 +408,621 @@ export function buildTestBinaries() {
   return built;
 }
 
+/** Round 39 GPU/DMA programs. Own code only; kept outside tests/psx/bins. */
+export const ROUND39_TEST_SOURCES = {
+  'gpu-fill.hex': {
+    origin: 0x80010000,
+    source: `
+; Fill Rect: full red 320x240 + green 16x16. Draw area (0,0)-(0,0) and mask
+; bits 0/1 are set on purpose to show fill ignores both.
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)             ; GP1(00) reset
+  li $t0, 0xE3000000           ; draw area TL (0,0)
+  sw $t0, 0($s0)
+  li $t0, 0xE4000000           ; draw area BR (0,0)
+  sw $t0, 0($s0)
+  li $t0, 0xE6000003           ; mask set + check
+  sw $t0, 0($s0)
+  li $t0, 0x020000FF           ; fill red
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)             ; pos (0,0)
+  li $t0, 0x00F00140           ; 320x240
+  sw $t0, 0($s0)
+  li $t0, 0x0200FF00           ; fill green
+  sw $t0, 0($s0)
+  li $t0, 0x00100010           ; pos (16,16)
+  sw $t0, 0($s0)
+  sw $t0, 0($s0)               ; size 16x16
+  li $t0, 0x03000000           ; GP1(03) display enable
+  sw $t0, 4($s1)
+  li $t0, 0x05000000           ; GP1(05) display start (0,0)
+  sw $t0, 4($s1)
+  li $t0, 0x08000001           ; GP1(08) 320x240 NTSC
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258           ; GP1(06) horizontal range NTSC/320
+  sw $t0, 4($s1)
+  li $t0, 0x07040010           ; GP1(07) vertical range
+  sw $t0, 4($s1)
+  li $s2, 0x8001F000
+  li $t0, 0x600D
+  sw $t0, 0($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'gpu-line.hex': {
+    origin: 0x80010000,
+    source: `
+; Lines: flat red (20,30)-(300,200) and Gouraud red->green (40,60)-(280,160).
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)
+  li $t0, 0xE3000000
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F           ; draw area (0,0)-(319,239)
+  sw $t0, 0($s0)
+  li $t0, 0x02101010
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)
+  li $t0, 0x00F00140
+  sw $t0, 0($s0)
+  li $t0, 0xE1000200           ; dither on
+  sw $t0, 0($s0)
+  li $t0, 0x400000FF           ; flat line red
+  sw $t0, 0($s0)
+  li $t0, 0x001E0014           ; v1 (20,30)
+  sw $t0, 0($s0)
+  li $t0, 0x00C8012C           ; v2 (300,200)
+  sw $t0, 0($s0)
+  li $t0, 0x500000FF           ; Gouraud line, colour1 red
+  sw $t0, 0($s0)
+  li $t0, 0x003C0028           ; v1 (40,60)
+  sw $t0, 0($s0)
+  li $t0, 0x0000FF00           ; colour2 green
+  sw $t0, 0($s0)
+  li $t0, 0x00A00118           ; v2 (280,160)
+  sw $t0, 0($s0)
+  li $t0, 0x03000000
+  sw $t0, 4($s1)
+  li $t0, 0x05000000
+  sw $t0, 4($s1)
+  li $t0, 0x08000001
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258
+  sw $t0, 4($s1)
+  li $t0, 0x07040010
+  sw $t0, 4($s1)
+  li $s2, 0x8001F000
+  li $t0, 0x600D
+  sw $t0, 0($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'gpu-rect.hex': {
+    origin: 0x80010000,
+    source: `
+; Rectangles: variable yellow, 16x16 blue, 1x1 white, 8x8 red, additive red semi.
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)
+  li $t0, 0xE3000000
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F
+  sw $t0, 0($s0)
+  li $t0, 0x02101010
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)
+  li $t0, 0x00F00140
+  sw $t0, 0($s0)
+  li $t0, 0xE1000000           ; E1 = 0
+  sw $t0, 0($s0)
+  li $t0, 0x6000FFFF           ; variable rect, yellow, opaque
+  sw $t0, 0($s0)
+  li $t0, 0x00280028           ; (40,40)
+  sw $t0, 0($s0)
+  li $t0, 0x003C0064           ; 100x60
+  sw $t0, 0($s0)
+  li $t0, 0x78FF0000           ; 16x16 blue
+  sw $t0, 0($s0)
+  li $t0, 0x002800B4           ; (180,40)
+  sw $t0, 0($s0)
+  li $t0, 0x68FFFFFF           ; 1x1 white
+  sw $t0, 0($s0)
+  li $t0, 0x003200FA           ; (250,50)
+  sw $t0, 0($s0)
+  li $t0, 0x700000FF           ; 8x8 red
+  sw $t0, 0($s0)
+  li $t0, 0x00320104           ; (260,50)
+  sw $t0, 0($s0)
+  li $t0, 0xE1000020           ; ABR=1 additive
+  sw $t0, 0($s0)
+  li $t0, 0x620000FF           ; semi-transparent additive red rect
+  sw $t0, 0($s0)
+  li $t0, 0x0078003C           ; (60,120)
+  sw $t0, 0($s0)
+  li $t0, 0x00320050           ; 80x50
+  sw $t0, 0($s0)
+  li $t0, 0x03000000
+  sw $t0, 4($s1)
+  li $t0, 0x05000000
+  sw $t0, 4($s1)
+  li $t0, 0x08000001
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258
+  sw $t0, 4($s1)
+  li $t0, 0x07040010
+  sw $t0, 4($s1)
+  li $s2, 0x8001F000
+  li $t0, 0x600D
+  sw $t0, 0($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'gpu-tri-flat.hex': {
+    origin: 0x80010000,
+    source: `
+; Flat triangle (red, moved by draw offset 10,5) and flat quad (green, Z order).
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)
+  li $t0, 0xE3000000
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F
+  sw $t0, 0($s0)
+  li $t0, 0x02101010
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)
+  li $t0, 0x00F00140
+  sw $t0, 0($s0)
+  li $t0, 0xE1000000           ; E1 = 0, dither off
+  sw $t0, 0($s0)
+  li $t0, 0xE500280A           ; draw offset X=10, Y=5
+  sw $t0, 0($s0)
+  li $t0, 0x200000FF           ; flat triangle red
+  sw $t0, 0($s0)
+  li $t0, 0x000F000A           ; (10,15) -> (20,20)
+  sw $t0, 0($s0)
+  li $t0, 0x0019006E           ; (110,25) -> (120,30)
+  sw $t0, 0($s0)
+  li $t0, 0x0069001E           ; (30,105) -> (40,110)
+  sw $t0, 0($s0)
+  li $t0, 0x2800FF00           ; flat quad green (Z order)
+  sw $t0, 0($s0)
+  li $t0, 0x000F0082           ; (130,15) -> (140,20)
+  sw $t0, 0($s0)
+  li $t0, 0x000F00D2           ; (210,15) -> (220,20)
+  sw $t0, 0($s0)
+  li $t0, 0x00550082           ; (130,85) -> (140,90)
+  sw $t0, 0($s0)
+  li $t0, 0x005500D2           ; (210,85) -> (220,90)
+  sw $t0, 0($s0)
+  li $t0, 0x03000000
+  sw $t0, 4($s1)
+  li $t0, 0x05000000
+  sw $t0, 4($s1)
+  li $t0, 0x08000001
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258
+  sw $t0, 4($s1)
+  li $t0, 0x07040010
+  sw $t0, 4($s1)
+  li $s2, 0x8001F000
+  li $t0, 0x600D
+  sw $t0, 0($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'gpu-tri-gouraud.hex': {
+    origin: 0x80010000,
+    source: `
+; Gouraud triangle untextured, dither on: red/green/blue and a darker dither test.
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)
+  li $t0, 0xE3000000
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F
+  sw $t0, 0($s0)
+  li $t0, 0x02000000           ; black background
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)
+  li $t0, 0x00F00140
+  sw $t0, 0($s0)
+  li $t0, 0xE1000200           ; dither on
+  sw $t0, 0($s0)
+  li $t0, 0x300000FF           ; Gouraud triangle, v0 red
+  sw $t0, 0($s0)
+  li $t0, 0x00140014           ; v0 (20,20)
+  sw $t0, 0($s0)
+  li $t0, 0x0000FF00           ; v1 green
+  sw $t0, 0($s0)
+  li $t0, 0x0028012C           ; v1 (300,40)
+  sw $t0, 0($s0)
+  li $t0, 0x00FF0000           ; v2 blue
+  sw $t0, 0($s0)
+  li $t0, 0x00DC00A0           ; v2 (160,220)
+  sw $t0, 0($s0)
+  li $t0, 0x30404040           ; second Gouraud triangle, dark colours
+  sw $t0, 0($s0)
+  li $t0, 0x008C0028           ; v0 (40,140)
+  sw $t0, 0($s0)
+  li $t0, 0x00408040           ; v1 (R=40h,G=80h,B=40h)
+  sw $t0, 0($s0)
+  li $t0, 0x00A0008C           ; v1 (140,160)
+  sw $t0, 0($s0)
+  li $t0, 0x00804040           ; v2 (R=40h,G=40h,B=80h)
+  sw $t0, 0($s0)
+  li $t0, 0x00DC003C           ; v2 (60,220)
+  sw $t0, 0($s0)
+  li $t0, 0x03000000
+  sw $t0, 4($s1)
+  li $t0, 0x05000000
+  sw $t0, 4($s1)
+  li $t0, 0x08000001
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258
+  sw $t0, 4($s1)
+  li $t0, 0x07040010
+  sw $t0, 4($s1)
+  li $s2, 0x8001F000
+  li $t0, 0x600D
+  sw $t0, 0($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'gpu-sprite-textured.hex': {
+    origin: 0x80010000,
+    source: `
+; Textured sprites: own 8x8 4-bit texture + own 16-entry CLUT uploaded to VRAM.
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)
+  li $t0, 0xE3000000
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F
+  sw $t0, 0($s0)
+  li $t0, 0xE1000000           ; E1 = 0: tpage 0, 4-bit, ABR=0
+  sw $t0, 0($s0)
+  li $t0, 0x02101010
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)
+  li $t0, 0x00F00140
+  sw $t0, 0($s0)
+  li $t0, 0xA0000000           ; CPU->VRAM copy
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)             ; dest (0,0)
+  li $t0, 0x00080002           ; 2 halfwords x 8 rows
+  sw $t0, 0($s0)
+  la $a0, tex_data
+  li $a1, 8
+_tex_loop:
+  lw $t0, 0($a0)
+  nop
+  sw $t0, 0($s0)
+  addiu $a0, $a0, 4
+  addiu $a1, $a1, -1
+  bne $a1, $zero, _tex_loop
+  nop
+  li $t0, 0xA0000000
+  sw $t0, 0($s0)
+  li $t0, 0x00080010           ; CLUT dest (16,8)
+  sw $t0, 0($s0)
+  li $t0, 0x00010010           ; 16 halfwords x 1 row
+  sw $t0, 0($s0)
+  la $a0, clut_data
+  li $a1, 8
+_clut_loop:
+  lw $t0, 0($a0)
+  nop
+  sw $t0, 0($s0)
+  addiu $a0, $a0, 4
+  addiu $a1, $a1, -1
+  bne $a1, $zero, _clut_loop
+  nop
+  li $t0, 0x64808080           ; sprite modulated, neutral 80h
+  sw $t0, 0($s0)
+  li $t0, 0x00280028           ; (40,40)
+  sw $t0, 0($s0)
+  li $t0, 0x02010000           ; CLUT attr 0201h, UV (0,0)
+  sw $t0, 0($s0)
+  li $t0, 0x00080008           ; 8x8
+  sw $t0, 0($s0)
+  li $t0, 0x66808080           ; semi-transparent textured sprite (ABE)
+  sw $t0, 0($s0)
+  li $t0, 0x00280050           ; (80,40)
+  sw $t0, 0($s0)
+  li $t0, 0x02010000
+  sw $t0, 0($s0)
+  li $t0, 0x00080008
+  sw $t0, 0($s0)
+  li $t0, 0x65000000           ; raw textured sprite
+  sw $t0, 0($s0)
+  li $t0, 0x00280078           ; (120,40)
+  sw $t0, 0($s0)
+  li $t0, 0x02010000
+  sw $t0, 0($s0)
+  li $t0, 0x00080008
+  sw $t0, 0($s0)
+  li $t0, 0xE1001000           ; E1: X flip on
+  sw $t0, 0($s0)
+  li $t0, 0x65000000           ; raw textured sprite, flipped X
+  sw $t0, 0($s0)
+  li $t0, 0x002800A0           ; (160,40)
+  sw $t0, 0($s0)
+  li $t0, 0x02010007           ; UV (7,0)
+  sw $t0, 0($s0)
+  li $t0, 0x00080008
+  sw $t0, 0($s0)
+  li $t0, 0x03000000
+  sw $t0, 4($s1)
+  li $t0, 0x05000000
+  sw $t0, 4($s1)
+  li $t0, 0x08000001
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258
+  sw $t0, 4($s1)
+  li $t0, 0x07040010
+  sw $t0, 4($s1)
+  li $s2, 0x8001F000
+  li $t0, 0x600D
+  sw $t0, 0($s2)
+_halt:
+  j _halt
+  nop
+.org 0x80011000
+tex_data:
+  .word 0x87654020, 0x98765432, 0xA9876543, 0xBA987654
+  .word 0xCBA98765, 0xDCBA9876, 0xEDCBA987, 0xFEDCBA98
+clut_data:
+  .word 0x001F0000, 0x7C0003E0, 0x7C1F03FF, 0x7FFF7FE0
+  .word 0x21044210, 0x1CE70C63, 0x3DEF2D6B, 0x801F5294
+`,
+  },
+  'gpu-mask.hex': {
+    origin: 0x80010000,
+    source: `
+; Mask bits: PBW=1 red 64x64, then PBC=1 green 128x128, then fill blue 16x16
+; at (40,40) overwrites masked pixels because fill ignores PBC.
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  sw $zero, 4($s1)
+  li $t0, 0xE3000000
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F
+  sw $t0, 0($s0)
+  li $t0, 0x02000000
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)
+  li $t0, 0x00F00140
+  sw $t0, 0($s0)
+  li $t0, 0xE6000001           ; mask: set bit15, accept unmasked
+  sw $t0, 0($s0)
+  li $t0, 0x600000FF           ; red rect (mask bit set)
+  sw $t0, 0($s0)
+  li $t0, 0x00200020           ; (32,32)
+  sw $t0, 0($s0)
+  li $t0, 0x00400040           ; 64x64
+  sw $t0, 0($s0)
+  li $t0, 0xE6000002           ; mask: write bit15=0, check masked pixels
+  sw $t0, 0($s0)
+  li $t0, 0x6000FF00           ; green rect, clipped by mask
+  sw $t0, 0($s0)
+  sw $zero, 0($s0)             ; (0,0)
+  li $t0, 0x00800080           ; 128x128
+  sw $t0, 0($s0)
+  li $t0, 0x02FF0000           ; fill blue
+  sw $t0, 0($s0)
+  li $t0, 0x00280028           ; (40,40)
+  sw $t0, 0($s0)
+  li $t0, 0x00100010           ; 16x16
+  sw $t0, 0($s0)
+  li $t0, 0x03000000
+  sw $t0, 4($s1)
+  li $t0, 0x05000000
+  sw $t0, 4($s1)
+  li $t0, 0x08000001
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258
+  sw $t0, 4($s1)
+  li $t0, 0x07040010
+  sw $t0, 4($s1)
+  li $s2, 0x8001F000
+  li $t0, 0x600D
+  sw $t0, 0($s2)
+_halt:
+  j _halt
+  nop
+`,
+  },
+  'dma-block.hex': {
+    origin: 0x80010000,
+    source: `
+; DMA channel 2 block mode: 6 words (fill red 320x240 + yellow rect 100x60).
+; Results stored at 0x8001F000: CHCR, DICR, MADR, marker 600Dh.
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  li $s3, 0x1F801080
+  sw $zero, 4($s1)             ; GPU reset
+  li $t0, 0x04000002           ; GP1(04) DMA direction WFEP
+  sw $t0, 4($s1)
+  li $t0, 0x07654B21           ; DPCR reset + ch2 master enable
+  sw $t0, 0x70($s3)
+  li $t0, 0x00840000           ; DICR: bit23 master + ch2 mask bit18
+  sw $t0, 0x74($s3)
+  li $t0, 0xE3000000           ; draw area TL (0,0)
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F           ; draw area BR (319,239)
+  sw $t0, 0($s0)
+  li $t0, 0x00012000           ; D2_MADR physical source
+  sw $t0, 0x20($s3)
+  li $t0, 0x00010006           ; D2_BCR: BA=1, BS=6
+  sw $t0, 0x24($s3)
+  li $t0, 0x01000201           ; D2_CHCR: start, block mode, RAM->GPU
+  sw $t0, 0x28($s3)
+  lw $t0, 0x28($s3)
+  lw $t1, 0x74($s3)
+  lw $t2, 0x20($s3)
+  nop
+  nop
+  li $s2, 0x8001F000
+  sw $t0, 0($s2)
+  sw $t1, 4($s2)
+  sw $t2, 8($s2)
+  li $t0, 0x03000000           ; display enable
+  sw $t0, 4($s1)
+  li $t0, 0x05000000           ; display start (0,0)
+  sw $t0, 4($s1)
+  li $t0, 0x08000001           ; 320x240 NTSC
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258           ; horizontal range
+  sw $t0, 4($s1)
+  li $t0, 0x07040010           ; vertical range
+  sw $t0, 4($s1)
+  li $t0, 0x600D
+  sw $t0, 12($s2)
+_halt:
+  j _halt
+  nop
+.org 0x80012000
+dma_data:
+  .word 0x020000FF, 0x00000000, 0x00F00140
+  .word 0x6000FFFF, 0x00280028, 0x003C0064
+`,
+  },
+  'dma-linked-list.hex': {
+    origin: 0x80010000,
+    source: `
+; DMA channel 6 builds a 4-entry OT at 0x80014000, packets are inserted, then
+; channel 2 linked-list mode sends Fill + Rect. Results at 0x8001F000.
+_start:
+  li $s0, 0x1F801810
+  li $s1, 0x1F801810
+  li $s3, 0x1F801080
+  sw $zero, 4($s1)
+  li $t0, 0x04000002           ; GP1(04) DMA direction WFEP
+  sw $t0, 4($s1)
+  li $t0, 0x0F654B21           ; DPCR: ch2 + ch6 master enable
+  sw $t0, 0x70($s3)
+  li $t0, 0x00C40000           ; DICR: bit23 + ch2 (bit18) + ch6 (bit22) mask
+  sw $t0, 0x74($s3)
+  li $t0, 0xE3000000           ; draw area TL (0,0)
+  sw $t0, 0($s0)
+  li $t0, 0xE403BD3F           ; draw area BR (319,239)
+  sw $t0, 0($s0)
+  li $t0, 0x0001400C           ; D6_MADR last OT entry (physical)
+  sw $t0, 0x60($s3)
+  li $t0, 0x00000004           ; D6_BCR: 4 entries
+  sw $t0, 0x64($s3)
+  li $t0, 0x11000002           ; D6_CHCR: start + trigger, bit1 fixed
+  sw $t0, 0x68($s3)
+  li $t0, 0x8001400C           ; insert packet 1 (fill) at ot[3]
+  lw $t1, 0($t0)
+  nop
+  li $t2, 0x03000000           ; DC=3
+  or $t2, $t2, $t1
+  li $t3, 0x80014100
+  sw $t2, 0($t3)
+  li $t4, 0x020000FF           ; fill red
+  sw $t4, 4($t3)
+  sw $zero, 8($t3)
+  li $t4, 0x00F00140
+  sw $t4, 12($t3)
+  li $t4, 0x00014100
+  sw $t4, 0($t0)
+  li $t0, 0x80014008           ; insert packet 2 (rect) at ot[2]
+  lw $t1, 0($t0)
+  nop
+  li $t2, 0x03000000           ; DC=3 (rect command + vertex + size)
+  or $t2, $t2, $t1
+  li $t3, 0x80014120
+  sw $t2, 0($t3)
+  li $t4, 0x6000FF00           ; untextured rect green
+  sw $t4, 4($t3)
+  li $t4, 0x00280028           ; (40,40)
+  sw $t4, 8($t3)
+  li $t4, 0x003C0064           ; 100x60
+  sw $t4, 12($t3)
+  li $t4, 0x00014120
+  sw $t4, 0($t0)
+  li $t0, 0x0001400C           ; D2_MADR: start at ot[3] (physical)
+  sw $t0, 0x20($s3)
+  sw $zero, 0x24($s3)          ; D2_BCR unused in list mode
+  li $t0, 0x01000401           ; D2_CHCR: start, linked list, RAM->GPU
+  sw $t0, 0x28($s3)
+  lw $t0, 0x28($s3)
+  lw $t1, 0x74($s3)
+  lw $t2, 0x20($s3)
+  nop
+  nop
+  li $s2, 0x8001F000
+  sw $t0, 0($s2)
+  sw $t1, 4($s2)
+  sw $t2, 8($s2)
+  li $t0, 0x03000000
+  sw $t0, 4($s1)
+  li $t0, 0x05000000
+  sw $t0, 4($s1)
+  li $t0, 0x08000001
+  sw $t0, 4($s1)
+  li $t0, 0x06C58258
+  sw $t0, 4($s1)
+  li $t0, 0x07040010
+  sw $t0, 4($s1)
+  li $t0, 0x600D
+  sw $t0, 12($s2)
+_halt:
+  j _halt
+  nop
+.org 0x80014000
+ot_data:
+  .word 0, 0, 0, 0
+`,
+  },
+};
+
+export const ROUND39_OUT_DIR = join(ROOT, 'tests', 'psx', 'programs');
+
+export function buildRound39TestBinaries() {
+  const built = {};
+  for (const [filename, spec] of Object.entries(ROUND39_TEST_SOURCES)) {
+    built[filename] = assembleMips(spec.source, {
+      origin: spec.origin,
+      title: `PolyCore PSX R39 GPU/DMA test: ${filename}`,
+    });
+  }
+  return built;
+}
+
+export function writeRound39TestBinaries(outputDir = ROUND39_OUT_DIR) {
+  mkdirSync(outputDir, { recursive: true });
+  const built = buildRound39TestBinaries();
+  const written = [];
+  for (const [filename, binary] of Object.entries(built)) {
+    const target = join(outputDir, filename);
+    writeFileSync(target, binary.hex, 'utf8');
+    written.push({ filename, path: target, bytes: Buffer.byteLength(binary.hex) });
+  }
+  return { built, written, outputDir };
+}
+
 export function writeTestBinaries(outputDir = OUT_DIR) {
   mkdirSync(outputDir, { recursive: true });
   const built = buildTestBinaries();
@@ -429,4 +1044,9 @@ if (invokedDirectly) {
     console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
   }
   console.log(`Wrote ${written.length} PSX test binaries to ${outputDir}`);
+  const round39 = writeRound39TestBinaries();
+  for (const item of round39.written) {
+    console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
+  }
+  console.log(`Wrote ${round39.written.length} PSX Round 39 programs to ${round39.outputDir}`);
 }

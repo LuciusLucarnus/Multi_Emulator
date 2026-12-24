@@ -1,9 +1,10 @@
 /**
  * PolyCore – PlayStation 1 foundation entry point.
  *
- * This round only exports the R3000A CPU interpreter, the address-map/bus
- * stub and the MIPS hex test assembler. GPU, CD-ROM, SPU and timers are not
- * implemented yet; see systems/psx/README.md for the planned interfaces.
+ * Round 38 added the R3000A CPU interpreter, the address-map/bus stub and the
+ * MIPS hex test assembler. Round 39 adds the GPU VRAM/command foundation and
+ * the DMA controller (channels 2 GPU and 6 OTC). CD-ROM, SPU, timers, INTC,
+ * GTE and MDEC are still not implemented; see systems/psx/README.md.
  */
 export {
   R3000A,
@@ -28,6 +29,51 @@ export {
   PsxMemoryMap,
   PsxBus,
 } from './Memory.js';
+
+export {
+  Gpu,
+  GPU_VRAM_WIDTH,
+  GPU_VRAM_HEIGHT,
+  GPU_VRAM_HALFWORDS,
+  GPU_VRAM_BYTES,
+  GPU_FRAMEBUFFER_WIDTH,
+  GPU_FRAMEBUFFER_HEIGHT,
+  GPU_FRAMEBUFFER_BYTES,
+  GPU_RESET_STATUS,
+  GPU_VERSION,
+  GPU_STATUS,
+  GPU_NOT_MODELLED,
+  GPU_DITHER_TABLE,
+  GPU_SEMI_MODES,
+  signExtend11,
+  rgb888ToRgb555,
+  unpackRgb555,
+  ditherChannel,
+  blendRgb555,
+  decodeFillParams,
+  decodeCopyParams,
+  decodeVertex,
+  triangleEdgesFit,
+} from './Gpu.js';
+
+export {
+  PsxDma,
+  Dma,
+  PSX_DMA_BASE,
+  PSX_DMA_DPCR,
+  PSX_DMA_DICR,
+  PSX_DMA_END,
+  DMA_CHANNEL_COUNT,
+  DMA_CHANNEL,
+  DMA_CHANNEL_NAMES,
+  DMA_IMPLEMENTED_CHANNELS,
+  DMA_STUB_CHANNELS,
+  DMA_DPCR_RESET,
+  DMA_RAM_WINDOW,
+  DMA_END_MARKER,
+  DMA_CHCR,
+  DMA_DICR,
+} from './Dma.js';
 
 export {
   assembleMips,
