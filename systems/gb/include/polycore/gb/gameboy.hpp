@@ -221,6 +221,7 @@ public:
     void cpu_stop() override;
     void cpu_stop_wait_done() override;
     bool stop_wake_requested() override;
+    uint8_t stop_wake_irq_mask() const { return stop_wake_irq_mask_; }
 
     // IrqSink
     void request_irq(uint8_t bit) override {
@@ -259,8 +260,8 @@ private:
     uint8_t key1_prepare_ = 0;
     bool stop_switching_ = false;
     // Interrupt bits requested while the CPU is in STOP low-power halt since
-    // STOP was entered (transient, not serialized: a save-state load drops
-    // stale wake requests along with the old interrupt edge history).
+    // STOP was entered. Serialized in GB27 v4 so a state saved inside STOP
+    // keeps its pending wake sources; legacy blocks reset it to 0.
     uint8_t stop_wake_irq_mask_ = 0;
     bool sgb_hardware_ = false;
     uint32_t rom_checksum_ = 0;  // FNV-1a of the loaded cartridge ROM
@@ -322,8 +323,9 @@ private:
     }
     bool dma_bus_conflict(uint16_t addr) const {
         if (!oam_dma_active()) return false;
-        // The destination OAM area is always blocked while bytes move.
-        if (addr >= 0xFE00 && addr < 0xFEA0) return true;
+        // The destination OAM area and the extra-OAM area ($FEA0-$FEFF) are
+        // blocked while bytes move (Pan Docs: OAM inaccessible during DMA).
+        if (addr >= 0xFE00 && addr < 0xFF00) return true;
         const uint8_t src = dma_source_;
         if (hardware_cgb_) {
             // CGB: cartridge, WRAM and VRAM are separate buses. Only the bus
@@ -376,6 +378,8 @@ private:
     void reset_round28_state();
     void serialize_round29(StateIO& s);
     void reset_round29_state();
+    void serialize_round30(StateIO& s);
+    void reset_round30_state();
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,

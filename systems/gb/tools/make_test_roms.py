@@ -8158,6 +8158,651 @@ def make_lcd_off_round29_test():
                      code=code, code_limit=0x1800)
 
 
+def _emit_serial_text(a, text):
+    for ch in text:
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+
+
+def make_subdot_bus_round30_test():
+    """Round 30 CGB ROM: sub-dot CPU/PPU access sweep.
+
+    Starts the LCD with LCDC=0x91 (SCX=0: mode 2 dots 0-79, mode 3 dots
+    80-251) and issues a VRAM read, a VRAM write and an OAM read at many
+    M-cycle offsets. The delays use a q loop (DEC C / JR NZ) and an r loop
+    (NOP / DEC B / JR NZ) whose costs are deterministic; normal speed moves
+    the access in 4-dot steps, CGB double speed in 2-dot steps. Results are
+    stored at 0xC100 (3 bytes per trial: VRAM read, OAM read, VRAM write
+    readback) and compared against the expected mode-boundary table at
+    0x2000 (VRAM blocked only in mode 3, OAM blocked in modes 2 and 3, VRAM
+    free during mode 2). Prints SDOT30OK (0xC010=0x5A) or SDOT30NO."""
+    normal_pairs = [(q, r) for q in range(0, 13) for r in range(0, 4)]
+    double_pairs = [(q, r) for q in range(0, 41) for r in range(0, 4)]
+
+    def qcost(q):
+        return 5 if q == 0 else 4 * q + 3  # M-cycles: LD A,C; OR A; JR Z; loop
+
+    def rcost(r):
+        return 5 if r == 0 else 5 * r + 3  # M-cycles: LD A,B; OR A; JR Z; loop
+
+    expected = bytearray()
+
+    def add_expected(pairs, double):
+        for q, r in pairs:
+            scale = 2 if double else 4
+            d = (2 if double else 4) + scale * (qcost(q) + rcost(r) + 3)
+            vread = 0x5A if (d < 80 or d >= 252) else 0xFF
+            wdot = d + (16 if double else 32)
+            wback = 0x91 if (wdot < 80 or wdot >= 252) else 0xEE
+            odot = d + (24 if double else 48)
+            oread = 0x3C if odot >= 252 else 0xFF  # line 0 HBlank before 456
+            expected.extend([vread, oread, wback])
+
+    add_expected(normal_pairs, False)
+    add_expected(double_pairs, True)
+    assert len(expected) <= 0x380, len(expected)
+
+    res = 0xC100
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ldh_to(0x41)       # STAT = 0
+    a.ldh_to(0x43)       # SCX = 0
+    a.ldh_to(0x0F)       # IF = 0
+    a.ld_nn_a(0xFFFF)    # IE = 0
+
+    a.ld_hl_nn(res)
+    for q, r in normal_pairs:
+        a.ld_c_n(q)
+        a.ld_b_n(r)
+        a.call("trial")
+
+    # Normal -> CGB double speed (LCD is off at the end of every trial).
+    a.ld_a_n(0x01)
+    a.ldh_to(0x4D)       # KEY1 prepare
+    a.db(0x10, 0x00)     # STOP
+    a.ldh_from(0x4D)
+    a.and_n(0x80)
+    a.cp_n(0x80)
+    a.jp_nz("fail")
+
+    for q, r in double_pairs:
+        a.ld_c_n(q)
+        a.ld_b_n(r)
+        a.call("trial")
+
+    total = len(expected)
+    off = 0
+    while off < total:
+        n = min(250, total - off)
+        a.ld_hl_nn(res + off)
+        a.ld_de_nn(0x2000 + off)
+        a.ld_b_n(n)
+        a.call("cmp_loop")
+        off += n
+
+    _emit_serial_text(a, "SDOT30OK")
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "SDOT30NO")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+
+    # One measurement: C = q loop count, B = r loop count, HL = result ptr.
+    a.label("trial")
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0x8000)    # VRAM read marker
+    a.ld_a_n(0x3C)
+    a.ld_nn_a(0xFE00)    # OAM read marker
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0x8001)    # VRAM write target
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)       # LCD on: dot 4 (normal) / 2 (double)
+    a.ld_a_c()
+    a.or_a()
+    a.jr_z("q_skip")
+    a.label("q_loop")
+    a.dec_c()
+    a.jr_nz("q_loop")
+    a.label("q_skip")
+    a.ld_a_b()
+    a.or_a()
+    a.jr_z("r_skip")
+    a.label("r_loop")
+    a.nop()
+    a.dec_b()
+    a.jr_nz("r_loop")
+    a.label("r_skip")
+    a.ld_a_nn(0x8000)    # VRAM read at dot D
+    a.ld_hl_inc_a()
+    a.ld_a_n(0x91)
+    a.ld_nn_a(0x8001)    # VRAM write at dot D + 8 M-cycles
+    a.ld_a_nn(0xFE00)    # OAM read at dot D + 12 M-cycles
+    a.ld_hl_inc_a()
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ld_a_nn(0x8001)    # write readback at dot D + 21 M-cycles
+    a.ld_hl_inc_a()
+    a.ret()
+
+    # Compare B bytes at (HL) with the expected table at (DE).
+    a.label("cmp_loop")
+    a.ld_a_de()
+    a.db(0xBE)           # CP (HL)
+    a.jp_nz("fail")
+    a.inc_hl()
+    a.inc_de()
+    a.dec_b()
+    a.jr_nz("cmp_loop")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    assert len(code) + 0x150 <= 0x1E00, len(code)
+    return build_rom(32768, title="POLYCORE SDOT30", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0xC0,
+                     code=code, code_limit=0x1800,
+                     blobs={0x2000: bytes(expected)})
+
+
+def make_oam_dma_extra_round30_test():
+    """Round 30 CGB ROM: OAM DMA and the extra-OAM area above 0xA0.
+
+    Checks that OAM DMA copies exactly 160 bytes into 0x00-0x9F and never
+    touches the extra-OAM area $FEA0-$FEFF, whose CGB-E read pattern is
+    checked (writes ignored) while the LCD is off, during PPU modes 2 and 3
+    (reads $FF) and in mode 0. Also checks that OAM DMA is paused while the
+    CPU is in HALT: a timer wakes HALT long after 161 M-cycles, yet OAM[0x9F]
+    is still the pre-DMA value, and the transfer completes after wake.
+    Prints DMA30OK (0xC010=0x5A) or DMA30NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ldh_to(0x41)       # STAT = 0
+    a.ldh_to(0x0F)       # IF = 0
+    a.ld_nn_a(0xFFFF)    # IE = 0
+
+    # Extra-OAM reads/writes with LCD off (CGB-E model).
+    for addr, exp in [(0xFEA0, 0xAA), (0xFEB8, 0xBB), (0xFEC5, 0xCC), (0xFEFF, 0xFF)]:
+        a.ld_a_nn(addr)
+        a.cp_n(exp)
+        a.jp_nz("fail")
+    a.ld_a_n(0x12)
+    a.ld_nn_a(0xFEA0)
+    a.ld_a_nn(0xFEA0)
+    a.cp_n(0xAA)
+    a.jp_nz("fail")
+
+    # WRAM source C200..C29F = 0..159; OAM filled with 0xEE.
+    a.ld_hl_nn(0xC200)
+    a.ld_b_n(160)
+    a.xor_a()
+    a.label("fill")
+    a.ld_hl_inc_a()
+    a.inc_a()
+    a.dec_b()
+    a.jr_nz("fill")
+    a.ld_hl_nn(0xFE00)
+    a.ld_b_n(160)
+    a.ld_a_n(0xEE)
+    a.label("fill_oam")
+    a.ld_hl_inc_a()
+    a.dec_b()
+    a.jr_nz("fill_oam")
+
+    # OAM DMA from C200. While active, OAM and extra OAM read $FF and
+    # ignore writes (CGB WRAM source leaves ROM/IO/HRAM accessible).
+    a.ld_a_n(0xC2)
+    a.ldh_to(0x46)
+    a.nop()
+    a.nop()
+    a.ld_a_nn(0xFE00)
+    a.cp_n(0xFF)
+    a.jp_nz("fail")
+    a.ld_a_nn(0xFEA0)
+    a.cp_n(0xFF)
+    a.jp_nz("fail")
+    a.ld_a_n(0x77)
+    a.ld_nn_a(0xFEA0)
+    a.label("wait_dma")
+    a.ld_a_nn(0xFE9F)
+    a.cp_n(0x9F)
+    a.jr_nz("wait_dma")
+
+    # Exactly 160 bytes copied; extra OAM unchanged (pattern intact).
+    a.ld_hl_nn(0xFE00)
+    a.ld_de_nn(0xC200)
+    a.ld_b_n(160)
+    a.label("verify")
+    a.ld_a_de()
+    a.db(0xBE)           # CP (HL)
+    a.jp_nz("fail")
+    a.inc_hl()
+    a.inc_de()
+    a.dec_b()
+    a.jr_nz("verify")
+    for addr, exp in [(0xFEA0, 0xAA), (0xFEB8, 0xBB), (0xFEFF, 0xFF)]:
+        a.ld_a_nn(addr)
+        a.cp_n(exp)
+        a.jp_nz("fail")
+
+    # HALT pause: a timer interrupt wakes HALT after ~1024 M-cycles, far
+    # longer than the 161 M-cycles a running DMA would need. OAM[0x9F] must
+    # still hold 0xEE right after wake, then the transfer completes.
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xFE9F)
+    a.xor_a()
+    a.ldh_to(0x0F)       # clear IF
+    a.ld_a_n(0x04)
+    a.ld_nn_a(0xFFFF)    # IE = timer
+    a.ldh_to(0x06)       # TMA = 0
+    a.ldh_to(0x05)       # TIMA = 0
+    a.ld_a_n(0x05)
+    a.ldh_to(0x07)       # TAC = 0x05 (16 T-cycles per TIMA tick)
+    a.ld_a_n(0xC2)
+    a.ldh_to(0x46)       # start OAM DMA
+    a.halt()
+    # The DMA must still be active after the long HALT: with the transfer
+    # paused, OAM reads stay blocked ($FF). If it had run during HALT, all
+    # 160 bytes would be copied and FE9F would already read $9F.
+    a.ld_a_nn(0xFE9F)
+    a.cp_n(0xFF)
+    a.jp_nz("fail")
+    a.xor_a()
+    a.ldh_to(0x07)       # timer off
+    a.ldh_to(0x0F)       # clear IF
+    a.ld_nn_a(0xFFFF)    # IE = 0
+    a.label("wait_dma2")
+    a.ld_a_nn(0xFE9F)
+    a.cp_n(0x9F)
+    a.jr_nz("wait_dma2")
+    a.ld_hl_nn(0xFE00)
+    a.ld_de_nn(0xC200)
+    a.ld_b_n(160)
+    a.label("verify2")
+    a.ld_a_de()
+    a.db(0xBE)
+    a.jp_nz("fail")
+    a.inc_hl()
+    a.inc_de()
+    a.dec_b()
+    a.jr_nz("verify2")
+
+    # Extra OAM blocking by PPU mode: $FF in modes 2 and 3, $AA in mode 0.
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)
+    a.label("wait_m2")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x02)
+    a.jr_nz("wait_m2")
+    a.ld_a_nn(0xFEA0)
+    a.cp_n(0xFF)
+    a.jp_nz("fail")
+    a.label("wait_m3")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x03)
+    a.jr_nz("wait_m3")
+    a.ld_a_nn(0xFEA0)
+    a.cp_n(0xFF)
+    a.jp_nz("fail")
+    a.label("wait_m0")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x00)
+    a.jr_nz("wait_m0")
+    a.ld_a_nn(0xFEA0)
+    a.cp_n(0xAA)
+    a.jp_nz("fail")
+    a.xor_a()
+    a.ldh_to(0x40)
+
+    _emit_serial_text(a, "DMA30OK")
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "DMA30NO")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE DMA30", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0xC0,
+                     code=code, code_limit=0x1800)
+
+
+def make_stop_round30_test(cgb=False):
+    """Round 30 STOP ROM (DMG or CGB low-power STOP with joypad wake).
+
+    Records pre/post LY, DIV, TIMA and APU NR52 around a STOP with joypad
+    wake. Checks after wake: DIV was reset and frozen (small), TIMA did not
+    run through the stop period, the APU length counter (2 clocks) did not
+    expire (frame sequencer frozen). LCD phase: frozen on DMG (LY stays 5),
+    keeps running on CGB (LY changed), then LY advances again on both motors.
+    Prints STP30OK (0xC010=0x5A) or STP30NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x00)       # joypad: select both groups
+    a.ldh_to(0x41)       # STAT = 0
+    a.ldh_to(0x0F)       # IF = 0
+    a.ld_nn_a(0xFFFF)    # IE = 0
+
+    # APU: CH1 with length counter 2 (64 - 62), DAC on, triggered with length
+    # enable. If the frame sequencer ran during STOP the channel would end.
+    a.ldh_to(0x26)       # APU off
+    a.ld_a_n(0x80)
+    a.ldh_to(0x26)       # APU on
+    a.ld_a_n(0x77)
+    a.ldh_to(0x24)       # NR50 max
+    a.ld_a_n(0x11)
+    a.ldh_to(0x25)       # NR51 CH1 left+right
+    a.ld_a_n(0x80 | 0x3E)
+    a.ldh_to(0x11)       # NR11 duty 50%, length load 62
+    a.ld_a_n(0xF0)
+    a.ldh_to(0x12)       # NR12 volume 15, DAC on
+    a.ld_a_n(0x00)
+    a.ldh_to(0x13)
+    a.ld_a_n(0xC7)
+    a.ldh_to(0x14)       # trigger + length enable, freq 0x700
+    a.ldh_from(0x26)
+    a.ld_nn_a(0xC006)
+    a.and_n(0x01)
+    a.cp_n(0x01)
+    a.jp_nz("fail")
+
+    # LCD on, wait for LY = 5 (early in line 5).
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)
+    a.label("wait_ly5")
+    a.ldh_from(0x44)
+    a.cp_n(5)
+    a.jr_nz("wait_ly5")
+
+    a.ld_a_n(0x55)
+    a.ldh_to(0x06)       # TMA = 0x55
+    a.ldh_from(0x44)
+    a.ld_nn_a(0xC000)    # pre LY
+    a.ldh_from(0x04)
+    a.ld_nn_a(0xC001)    # pre DIV
+    a.ld_a_n(0xF0)
+    a.ldh_to(0x05)       # TIMA = 0xF0
+    a.ldh_from(0x05)
+    a.ld_nn_a(0xC002)    # pre TIMA
+    a.ld_a_n(0x05)
+    a.ldh_to(0x07)       # TAC = 0x05 (timer on)
+    a.db(0x10, 0x00)     # STOP, joypad wake
+
+    a.ldh_from(0x44)
+    a.ld_nn_a(0xC003)    # post LY
+    a.ldh_from(0x04)
+    a.ld_nn_a(0xC004)    # post DIV
+    a.ldh_from(0x05)
+    a.ld_nn_a(0xC005)    # post TIMA
+    a.ldh_from(0x26)
+    a.ld_nn_a(0xC007)    # post NR52
+
+    # DIV reset at STOP and frozen: high byte 0..2 after wake.
+    a.ld_a_nn(0xC004)
+    a.cp_n(3)
+    a.jp_nc("fail")
+    # TIMA: pre <= post <= pre + 6 (no wrap through the stop period).
+    a.ld_a_nn(0xC002)
+    a.ld_b_a()
+    a.ld_a_nn(0xC005)
+    a.cp_b()
+    a.jp_c("fail")
+    a.ld_a_nn(0xC002)
+    a.add_a_n(6)
+    a.ld_b_a()
+    a.ld_a_nn(0xC005)
+    a.cp_b()
+    a.jp_nc("fail")
+    # APU length counter still active (frame sequencer did not advance).
+    a.ld_a_nn(0xC007)
+    a.and_n(0x01)
+    a.cp_n(0x01)
+    a.jp_nz("fail")
+    # LCD phase: DMG frozen at LY=5; CGB advanced during STOP.
+    if cgb:
+        a.ld_a_nn(0xC000)
+        a.ld_b_a()
+        a.ld_a_nn(0xC003)
+        a.cp_b()
+        a.jp_z("fail")
+    else:
+        a.ld_a_nn(0xC003)
+        a.cp_n(5)
+        a.jp_nz("fail")
+    # The PPU runs again after wake: wait for LY to change.
+    a.label("wait_change")
+    a.ldh_from(0x44)
+    a.ld_b_a()
+    a.ld_a_nn(0xC003)
+    a.cp_b()
+    a.jr_z("wait_change")
+    a.ldh_from(0x44)
+    a.ld_nn_a(0xC008)
+
+    _emit_serial_text(a, "STP30OK")
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "STP30NO")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    title = "POLYSTOP30CGB" if cgb else "POLYCORE STOP30"
+    return build_rom(32768, title=title, cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00,
+                     cgb_flag=0xC0 if cgb else 0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_lcd_off_edge_round30_test():
+    """Round 30 DMG ROM: LCD-off edge cases.
+
+    Switches the LCD off during mode 2 and during mode 3 and checks LY=0,
+    STAT mode bits 00, the frozen LYC=LY flag, immediate VRAM/OAM access,
+    STAT writes while off (bits 3-6 stored, no STAT IRQ, no DMG one-cycle
+    quirk), LYC writes while off stored but not compared, then re-enables
+    with LYC=1 (match only at LY=1), and does an immediate off/on while in
+    mode 3. Prints LCO30OK (0xC010=0x5A) or LCO30NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ldh_to(0x41)       # STAT = 0
+    a.ldh_to(0x0F)       # IF = 0
+    a.ld_nn_a(0xFFFF)    # IE = 0
+
+    # --- LCD off during mode 2 ---
+    a.ld_a_n(0x00)
+    a.ldh_to(0x45)       # LYC = 0
+    a.ld_a_n(0x40)
+    a.ldh_to(0x41)       # STAT: LYC interrupt enable
+    a.ld_a_n(0x02)
+    a.ld_nn_a(0xFFFF)    # IE = STAT
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)       # LCD on
+    a.label("wait_m2")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x02)
+    a.jr_nz("wait_m2")
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off in mode 2 (poll exit + 4 M-cycles)
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x07)
+    a.cp_n(0x04)         # mode 00, LYC flag retained
+    a.jp_nz("fail")
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0x8123)
+    a.ld_a_nn(0x8123)
+    a.cp_n(0x5A)
+    a.jp_nz("fail")
+    a.ld_a_n(0x3C)
+    a.ld_nn_a(0xFE10)
+    a.ld_a_nn(0xFE10)
+    a.cp_n(0x3C)
+    a.jp_nz("fail")
+    # STAT write while off: bits 3-6 stored, mode 00, LYC flag kept, no IRQ
+    # (the DMG one-cycle $78 quirk is gated by LCD on).
+    a.xor_a()
+    a.ldh_to(0x0F)
+    a.ld_a_n(0x78)
+    a.ldh_to(0x41)
+    a.nop()
+    a.nop()
+    a.ldh_from(0x0F)
+    a.and_n(0x02)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x07)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    a.ld_a_n(0x05)
+    a.ldh_to(0x45)       # LYC write while off is stored
+    a.ldh_from(0x45)
+    a.cp_n(5)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x07)
+    a.cp_n(0x04)         # latch unchanged
+    a.jp_nz("fail")
+
+    # --- LCD off during mode 3 ---
+    a.ld_a_n(0x00)
+    a.ldh_to(0x45)       # LYC = 0
+    a.ld_a_n(0x40)
+    a.ldh_to(0x41)
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)       # LCD on
+    a.label("wait_m3")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x03)
+    a.jr_nz("wait_m3")
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off in mode 3 (poll exit + 4 M-cycles)
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x07)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    a.ld_a_n(0xA5)
+    a.ld_nn_a(0x9FFF)
+    a.ld_a_nn(0x9FFF)
+    a.cp_n(0xA5)
+    a.jp_nz("fail")
+    a.xor_a()
+    a.ldh_to(0x0F)
+    a.ld_a_n(0x48)
+    a.ldh_to(0x41)       # STAT write while off (LYC + HBlank)
+    a.nop()
+    a.nop()
+    a.ldh_from(0x0F)
+    a.and_n(0x02)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x7F)
+    a.cp_n(0x4C)         # 0x48 stored + LYC flag, mode 00
+    a.jp_nz("fail")
+
+    # --- Re-enable with LYC=1, then immediate off/on during mode 3 ---
+    a.ld_a_n(0x01)
+    a.ldh_to(0x45)
+    a.ld_a_n(0x40)
+    a.ldh_to(0x41)
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)       # LCD on, line 0 LY=0, LYC=1 -> no match
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x04)
+    a.jp_nz("fail")
+    a.label("wait_ly1")
+    a.ldh_from(0x44)
+    a.cp_n(1)
+    a.jr_nz("wait_ly1")
+    a.ldh_from(0x41)
+    a.and_n(0x04)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    a.label("wait_m3b")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x03)
+    a.jr_nz("wait_m3b")
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)       # LCD on immediately (next instruction)
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x04)
+    a.jp_nz("fail")
+    a.label("wait_ly1b")
+    a.ldh_from(0x44)
+    a.cp_n(1)
+    a.jr_nz("wait_ly1b")
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ld_a_nn(0x8123)
+    a.cp_n(0x5A)
+    a.jp_nz("fail")
+    a.ld_a_nn(0xFE10)
+    a.cp_n(0x3C)
+    a.jp_nz("fail")
+
+    _emit_serial_text(a, "LCO30OK")
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "LCO30NO")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE LCD30", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -8267,6 +8912,11 @@ def main():
         "ppu_mode3_scroll_test.gb": make_ppu_mode3_scroll_test(),
         "apu_trigger_phase_test.gb": make_apu_trigger_phase_test(),
         "lcd_off_round29_test.gb": make_lcd_off_round29_test(),
+        "subdot_bus_round30_test.gb": make_subdot_bus_round30_test(),
+        "oam_dma_extra_round30_test.gb": make_oam_dma_extra_round30_test(),
+        "stop_round30_test.gb": make_stop_round30_test(False),
+        "stop_round30_cgb_test.gb": make_stop_round30_test(True),
+        "lcd_off_edge_round30_test.gb": make_lcd_off_edge_round30_test(),
     }
     for name, data in roms.items():
         if name in skip:

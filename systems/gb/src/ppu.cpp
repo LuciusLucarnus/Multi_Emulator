@@ -438,6 +438,23 @@ void PPU::dma_write_oam(uint16_t addr, uint8_t value) {
     if (offset < 0xA0) oam_[offset] = value;
 }
 
+uint8_t PPU::read_extra_oam(uint16_t offset) {
+    if (lcd_enabled() && (mode_ == 2 || mode_ == 3)) return 0xFF;
+    if (!(cgb_ || compat_)) return 0x00;
+    // Pan Docs CGB-E/AGB/AGS/GBP: high nibble of the low address byte twice
+    // ($FEAx -> $AA, $FEB8 -> $BB, $FEFF -> $FF). CGB revisions 0-D have
+    // revision-specific folding/storage, which is not modelled.
+    const uint8_t addr = uint8_t(0xA0 + (offset & 0x7F));
+    return uint8_t((addr & 0xF0) | (addr >> 4));
+}
+
+void PPU::write_extra_oam(uint16_t offset, uint8_t value) {
+    (void)offset;
+    (void)value;
+    // DMG ignores writes; the modelled CGB-E/AGB/GBP behaviour has no storage.
+    // The DMG OAM corruption on blocked extra-OAM accesses is not modelled.
+}
+
 void PPU::reset_oam_scan() {
     scan_count_ = 0;
     scan_index_ = 0;

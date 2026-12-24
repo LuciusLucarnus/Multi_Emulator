@@ -75,6 +75,12 @@ public:
     uint8_t cpu_read_oam(uint16_t addr);  // CPU read, triggers DMG OAM read bug
     void write_oam(uint16_t addr, uint8_t value);
     void dma_write_oam(uint16_t addr, uint8_t value);  // bypasses mode restrictions
+    // $FEA0-$FEFF (OAM offsets 0xA0-0xFF): separate extra-OAM area. Blocked
+    // like OAM in modes 2/3; on DMG reads $00 and writes are ignored; on CGB
+    // reads return the high nibble of the low address byte twice (CGB-E/
+    // AGB/GBP model) and writes are ignored.
+    uint8_t read_extra_oam(uint16_t offset);
+    void write_extra_oam(uint16_t offset, uint8_t value);
     // While an OAM DMA moves bytes the PPU reads $FF from OAM: mode 2 sees
     // sprites as off-screen and mode 3 fetches a corrupted tile/attribute
     // byte for sprites that were already selected during mode 2.

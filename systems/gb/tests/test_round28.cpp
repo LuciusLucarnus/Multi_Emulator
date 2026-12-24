@@ -80,7 +80,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 3u : 1u;
+            const uint32_t max_ver = is27 ? 4u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -94,9 +94,10 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
     return false;
 }
 
-// Rewrites a GB27 v3 state as an older version by dropping its newer
-// trailing fields (v2 drops the round-29 phase byte, v1 drops the round-28
-// and round-29 tails as well), with a recalculated length and checksum.
+// Rewrites a current GB27 state as an older version by dropping its newer
+// trailing fields (v2 drops the round-29 phase and round-30 STOP mask bytes,
+// v1 drops the round-28 tail as well), with a recalculated length and
+// checksum.
 std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t target) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
@@ -105,15 +106,22 @@ std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t 
         std::memcmp(tag, "GB27", 4) != 0) {
         return {};
     }
-    uint32_t v2_len = len;
-    if (ver == 3) {
-        if (len < 1) return {};
-        v2_len = len - 1;
+    uint32_t cur = len;
+    if (ver >= 4) {
+        if (cur < 1) return {};
+        cur -= 1;  // round-30 STOP wake mask
+        ver = 3;
     }
+    if (ver == 3) {
+        if (cur < 1) return {};
+        cur -= 1;  // round-29 APU clock phase
+        ver = 2;
+    }
+    uint32_t v2_len = cur;
     uint32_t new_len = 0;
-    if (target == 2 && (ver == 3 || ver == 2)) {
+    if (target == 2 && ver == 2) {
         new_len = v2_len;
-    } else if (target == 1 && (ver == 3 || ver == 2) && v2_len >= 6) {
+    } else if (target == 1 && ver == 2 && v2_len >= 6) {
         new_len = v2_len - 6;
     } else {
         return {};
@@ -1338,10 +1346,10 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, &ver, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(ver, 3u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u);  // GB23 payload + R27/R28 tails + R29 byte
+    CHECK_EQ(ver, 4u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u);  // GB23 + R27/R28 tails + R29/R30 bytes
     const size_t payload = start + 12;
-    const size_t tail = payload + len - 7;
+    const size_t tail = payload + len - 8;
     CHECK_EQ(int(blob[tail + 0]), 1);  // PPU lyc_match_
     CHECK_EQ(int(blob[tail + 1]), 4);  // PPU stat_irq_delay_
     CHECK_EQ(int(blob[tail + 2]), 1);  // PPU stat_irq_delay_active_
@@ -1349,6 +1357,7 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     CHECK_EQ(int(blob[tail + 4]), 1);  // APU ch2 start_suppress
     CHECK_EQ(int(blob[tail + 5]), 0);  // hdma_oam_phase_
     CHECK_EQ(int(blob[tail + 6]), 0);  // APU clock_phase_
+    CHECK_EQ(int(blob[tail + 7]), 0);  // STOP wake mask
 
     GameBoy copy;
     CHECK_MSG(copy.load_rom(dmg_rom, &error), error);
@@ -1383,11 +1392,12 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
         fast.tick();               // first active cycle: 2 base dots -> phase 2
         const std::vector<uint8_t> fast_state = fast.save_state();
         CHECK(find_extension(fast_state, start, len, &ver, tag));
-        CHECK_EQ(ver, 3u);
-        // Bytes 5 and 6 of the 7-byte round-28/29 tail are hdma_oam_phase_
-        // and the APU clock phase.
-        const size_t fast_tail = start + 12 + len - 7;
+        CHECK_EQ(ver, 4u);
+        // Bytes 5 and 6 of the 8-byte round-28/29/30 tail are hdma_oam_phase_
+        // and the APU clock phase (byte 7 is the STOP wake mask).
+        const size_t fast_tail = start + 12 + len - 8;
         CHECK_EQ(int(fast_state[fast_tail + 5]), 2);
+        CHECK_EQ(int(fast_state[fast_tail + 7]), 0);
         GameBoy fast_copy;
         CHECK_MSG(fast_copy.load_rom(cgb_rom, &error), error);
         CHECK_MSG(fast_copy.load_state(fast_state, &error), error);
@@ -1399,9 +1409,10 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
         CHECK_MSG(fast_legacy.load_state(to_gb27_v1(fast_state), &error), error);
         const std::vector<uint8_t> fast_v1 = fast_legacy.save_state();
         CHECK(find_extension(fast_v1, start, len, &ver, tag));
-        CHECK_EQ(ver, 3u);
-        CHECK_EQ(int(fast_v1[start + 12 + len - 7 + 5]), 0);
-        CHECK_EQ(int(fast_v1[start + 12 + len - 7 + 6]), 0);
+        CHECK_EQ(ver, 4u);
+        CHECK_EQ(int(fast_v1[start + 12 + len - 8 + 5]), 0);
+        CHECK_EQ(int(fast_v1[start + 12 + len - 8 + 6]), 0);
+        CHECK_EQ(int(fast_v1[start + 12 + len - 8 + 7]), 0);
     }
 
     // GB27 v1 (no round-28 tail): loads, resets the new fields, does not leak
@@ -1432,9 +1443,9 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     }
     const std::vector<uint8_t> v1_resaved = legacy_v1.save_state();
     CHECK(find_extension(v1_resaved, start, len, &ver, tag));
-    CHECK_EQ(ver, 3u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u);
-    const size_t tail1 = start + 12 + len - 7;
+    CHECK_EQ(ver, 4u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u);
+    const size_t tail1 = start + 12 + len - 8;
     CHECK_EQ(int(v1_resaved[tail1 + 0]), 1);  // lyc_match recomputed
     CHECK_EQ(int(v1_resaved[tail1 + 1]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 2]), 0);
@@ -1442,6 +1453,7 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     CHECK_EQ(int(v1_resaved[tail1 + 4]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 5]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 6]), 0);
+    CHECK_EQ(int(v1_resaved[tail1 + 7]), 0);
 
     // GB27 v2 (round-28 tail but no round-29 APU phase byte): loads and resets
     // only the phase byte, while the round-28 fields are restored.
