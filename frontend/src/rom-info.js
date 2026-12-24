@@ -309,6 +309,13 @@ export function formatSmsRomInfo(info, lang = 'en') {
     'CHR —',
   ];
   if (info.ramSize) parts.push(`RAM ${formatNesRomSize(info.ramSize)}`);
+  // Round 29: documented SMS/GG core values and the three model limits as
+  // info hints (never warnings); the debugger shows the live values with
+  // "not available" when the core does not supply them.
+  if (info.supported) {
+    parts.push(`ℹ ${t(l, 'romInfo.smsFacts')}`);
+    parts.push(`ℹ ${t(l, 'romInfo.smsLimits')}`);
+  }
   if (info.warning) parts.push(`⚠ ${localizeWarning(info.warning, l)}`);
   return parts.join(' · ');
 }

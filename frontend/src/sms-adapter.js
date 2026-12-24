@@ -26,7 +26,7 @@
 //     threeDGlasses, setLightgun(x, y), setLinkCable/connectLink link peer,
 //     psgLowPassHz/psgNonlinearDac (dacCurve) and vramStall/stallCycles.
 
-import { Sms, parseSmsRom, SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL } from '../../systems/sms/index.js';
+import { Sms, parseSmsRom, SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL, LINE_IRQ_DELAY_DOTS } from '../../systems/sms/index.js';
 import { dacCurve } from '../../systems/sms/Psg.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
@@ -652,6 +652,20 @@ export class SmsAdapter {
     return disassembleAroundZ80((value) => this._readByte(value), pc, before, after);
   }
 
+  /** Round-35 IO/BIOS fields straight from the core (side-effect free). */
+  _ioSnapshot() {
+    const sys = this.sms;
+    return {
+      consoleRegion: sys.consoleRegion === 'jp' ? 'jp' : 'export',
+      biosPresent: !!sys.bios,
+      biosBanks: Array.isArray(sys.biosBanks) ? sys.biosBanks.slice(0, 3) : null,
+      biosWriteDetected: !!sys.biosWriteDetected,
+      biosWrites: sys.biosWrites | 0,
+      biosSlotWrites: sys.biosSlotWrites | 0,
+      biosMapperWrites: sys.biosMapperWrites | 0,
+    };
+  }
+
   _z80State() {
     const cpu = this.sms.cpu;
     const f = cpu.f & 0xff;
@@ -756,14 +770,25 @@ export class SmsAdapter {
         framePending: !!vdp.framePending,
         linePending: !!vdp.linePending,
         lineCounter: vdp.lineCounter,
+        lineIrqCountdown: vdp.lineIrqCountdown,
+        lineIrqDelayDots: LINE_IRQ_DELAY_DOTS,
         overflowFlag: !!vdp.overflowFlag,
         collisionFlag: !!vdp.collisionFlag,
+        lastOverflowLine: vdp.lastOverflowLine,
+        readBuffer: vdp.readBuffer,
+        address: vdp.address,
+        code: vdp.code,
+        toggle: !!vdp.toggle,
+        ggCramLatch: vdp.ggCramLatch,
       },
+      io: this._ioSnapshot(),
       psg: {
         tone: psg.tone.slice(),
         volume: psg.volume.slice(),
         noise: psg.noise,
         stereo: psg.stereo,
+        noisePhase: psg.noisePhase,
+        ggVolume: psg.ggVolume,
         lfsr: psg.lfsr,
         lowPassHz: psg.lowPassHz,
         nonlinearDac: psg.nonlinearDac !== false,
@@ -810,7 +835,11 @@ export class SmsAdapter {
         vramStall: vdp.vramStall !== false, stallCyclesPerAccess: vdp.stallCyclesPerAccess,
         framePending: !!vdp.framePending, linePending: !!vdp.linePending,
         overflowFlag: !!vdp.overflowFlag, collisionFlag: !!vdp.collisionFlag,
-        lineCounter: vdp.lineCounter, scrollYLatch: vdp.scrollYLatch,
+        lastOverflowLine: vdp.lastOverflowLine,
+        lineCounter: vdp.lineCounter, lineIrqCountdown: vdp.lineIrqCountdown,
+        lineIrqDelayDots: LINE_IRQ_DELAY_DOTS,
+        ggCramLatch: vdp.ggCramLatch,
+        scrollYLatch: vdp.scrollYLatch,
         readBuffer: vdp.readBuffer, address: vdp.address, code: vdp.code, toggle: !!vdp.toggle,
       },
       scroll: {
@@ -826,6 +855,8 @@ export class SmsAdapter {
         pending: !!vdp.linePending,
         lineCounter: vdp.lineCounter & 0xff,
         reload: regs[10] & 0xff,
+        countdown: vdp.lineIrqCountdown,
+        delayDots: LINE_IRQ_DELAY_DOTS,
         framePending: !!vdp.framePending,
         vblankEnabled,
         irqLine: !!vdp.irqPending(),
@@ -833,11 +864,14 @@ export class SmsAdapter {
       lightgun: vdp.lightgun ? { ...vdp.lightgun } : null,
       glasses3d: sys.glasses3dInfo(),
       link: this.getSerialState(),
+      io: this._ioSnapshot(),
       psg: {
         tone: psg.tone.slice(),
         volume: psg.volume.slice(),
         noise: psg.noise & 0x07,
         stereo: psg.stereo & 0xff,
+        noisePhase: psg.noisePhase,
+        ggVolume: psg.ggVolume,
         lowPassHz: psg.lowPassHz,
         nonlinearDac: psg.nonlinearDac !== false,
         channelLevels: [0, 1, 2, 3].map((ch) => psg.channelOutput(ch)),
@@ -858,6 +892,7 @@ export class SmsAdapter {
         envelopeVersion: 1,
         coreVersion: 3,
       },
+      sms35: { format: 'SMS35', version: 1 },
       mapper: {
         fffc: sys.mapper.fffc, fffd: sys.mapper.fffd, fffe: sys.mapper.fffe, ffff: sys.mapper.ffff,
       },

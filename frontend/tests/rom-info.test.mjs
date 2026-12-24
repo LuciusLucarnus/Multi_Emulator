@@ -347,6 +347,46 @@ test('ROM info: SMS/GG headers and generic inspectRom/formatRomInfo dispatch', (
   assert.equal(formatRomInfo(null), '');
 });
 
+test('round 29: SMS/GG ROM info shows core values and three ℹ model limits, never as warnings', () => {
+  const romBytes = (file) => new Uint8Array(readFileSync(new URL(`../../tests/roms/sms/${file}`, import.meta.url)));
+  const sms = inspectSmsRom(romBytes('polycore-r35-vdp-line-irq.sms'));
+  const gg = inspectSmsRom(romBytes('polycore-r35-gg-psg-stereo.gg'), 'gg');
+  assert.equal(sms.supported, true);
+  assert.equal(gg.supported, true);
+  assert.equal(gg.format, 'GG');
+  assert.equal(sms.warning, null);
+  const smsDe = formatSmsRomInfo(sms, 'de');
+  const smsEn = formatSmsRomInfo(sms, 'en');
+  for (const text of [smsDe, smsEn]) {
+    assert.equal((text.match(/ℹ/g) || []).length, 2, 'two ℹ hints');
+    assert.doesNotMatch(text, /⚠/);
+  }
+  assert.match(smsDe, /SMS\/GG-Kern: VDP-Zeilen-IRQ.*316-Dot-Verzögerung.*Sprite-Overflow.*Scroll-Locks R0\.6\/R0\.7.*VRAM-Read-Latch.*PSG-Tonteiler.*GG-Stereo/);
+  assert.match(smsDe, /Hinweis: drei Modellgrenzen – 316-Dot-Zeilen-IRQ ist ein Modellwert, Post-BIOS-\/GG-Power-On-Register sind nachgebildet, PSG-DAC und Tiefpass bleiben offen/);
+  assert.match(smsEn, /SMS\/GG core: VDP line IRQ.*316-dot delay.*sprite overflow\/collision latches.*scroll locks R0\.6\/R0\.7.*VRAM read latch.*PSG tone divider.*GG stereo/);
+  assert.match(smsEn, /three model limits – the 316-dot line IRQ is a model value, post-BIOS\/GG power-on registers are modelled, PSG DAC and low-pass remain open/);
+  assert.equal(formatRomInfo(sms, 'de'), smsDe);
+  assert.match(formatSmsRomInfo(gg, 'en'), /ℹ .*GG stereo/);
+  assert.match(formatSmsRomInfo(gg, 'de'), /ℹ .*GG-Stereo/);
+  // Every round-35 ROM is recognized with its header and gets the hints.
+  for (const [file, id] of [
+    ['polycore-r35-vdp-flags.sms', 'sms'], ['polycore-r35-vdp-sprites.sms', 'sms'],
+    ['polycore-r35-vdp-scroll-lock.sms', 'sms'], ['polycore-r35-vdp-vram-latch.sms', 'sms'],
+    ['polycore-r35-vdp-reg-timing.sms', 'sms'], ['polycore-r35-gg-cram-latch.gg', 'gg'],
+    ['polycore-r35-psg-tones.sms', 'sms'], ['polycore-r35-psg-noise.sms', 'sms'],
+    ['polycore-r35-gg-psg-stereo.gg', 'gg'], ['polycore-r35-io-controllers.sms', 'sms'],
+    ['polycore-r35-io-region.sms', 'sms'], ['polycore-r35-bios-start.sms', 'sms'],
+    ['polycore-r35-gg-boot.gg', 'gg'], ['polycore-r35-sms-savestate.sms', 'sms'],
+    ['polycore-r35-gg-savestate.gg', 'gg'],
+  ]) {
+    const info = inspectSmsRom(romBytes(file), id);
+    assert.equal(info.supported, true, `${file} supported`);
+    assert.equal(info.format, id === 'gg' ? 'GG' : 'SMS');
+    assert.equal(info.warning, null, `${file} header parsed`);
+    assert.equal((formatSmsRomInfo(info, 'de').match(/ℹ/g) || []).length, 2, `${file} hints`);
+  }
+});
+
 test('ROM info: quick picker button/dialogs and mobile/SGB controls are present', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('id="rom-picker-btn"'), 'ROM picker trigger present');

@@ -108,7 +108,10 @@ const nes = (file, de, en = de, extra = {}) => Object.freeze({
   ...extra,
 });
 const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
-const sms = (file, de, en = de) => make('sms', 'sms/', file, de, en);
+const sms = (file, de, en = de, extra = {}) => Object.freeze({
+  ...make('sms', 'sms/', file, de, en),
+  ...extra,
+});
 
 export const ROM_CATALOG = Object.freeze([
   // ----------------------------------------------------------------- NES (110)
@@ -416,7 +419,7 @@ export const ROM_CATALOG = Object.freeze([
   gb('timer_corners_test.gb', 'Runde 14 · Timer-Randfälle', 'Round 14 · timer corners'),
   gb('timing_test.gb', 'CPU-/Timer-Timing', 'CPU/timer timing'),
 
-  // ----------------------------------------------------------- SMS/GG (7)
+  // ---------------------------------------------------------- SMS/GG (23)
   sms('polycore-gg-demo.gg', 'Game-Gear-Demo · Sprite, Eingabe, Start-NMI', 'Game Gear demo · sprite, input, start NMI'),
   sms('polycore-gg-sound.gg', 'Game Gear · Stereo-PSG'),
   sms('polycore-mapper-test.sms', 'SMS · Sega-Mapper-Test', 'SMS · Sega mapper test'),
@@ -424,6 +427,118 @@ export const ROM_CATALOG = Object.freeze([
   sms('polycore-sms-psg-ramp.sms', 'SMS · PSG-Lautstärkerampe', 'SMS · PSG volume ramp'),
   sms('polycore-sms-sound.sms', 'SMS · PSG-Ton', 'SMS · PSG sound'),
   sms('polycore-sms-vdp.sms', 'SMS · VDP-Test (Mode 4, Scroll, IRQ)', 'SMS · VDP test (Mode 4, scroll, IRQ)'),
+  sms('polycore-r35-vdp-line-irq.sms',
+    'Runde 35 · VDP-Zeilen-IRQ (Zähler, 316-Dot-Verzögerung)',
+    'Round 35 · VDP line IRQ (counter, 316-dot delay)',
+    { keywords: 'r35 vdp line irq zeilen irq zähler verzögerung delay 316 reload r10 vblank pending int z80',
+      summary: summaryText(
+        'SMS: Zeilen-IRQ-Zähler mit Reload R10 und 316-Dot-Verzögerung, VBlank- und Line-Pending-Flags sowie die IRQ-Leitung des Z80.',
+        'SMS: line IRQ counter with R10 reload and 316-dot delay, VBlank and line pending flags and the Z80 IRQ line.') }),
+  sms('polycore-r35-vdp-flags.sms',
+    'Runde 35 · VDP-Flags (Sprite-Overflow, Kollision)',
+    'Round 35 · VDP flags (sprite overflow, collision)',
+    { keywords: 'r35 vdp flags status overflow collision kollision sprite limit latch readStatus',
+      summary: summaryText(
+        'SMS: Sprite-Overflow- und Kollisions-Flags werden gesetzt und bis zum Status-Lesen gehalten; prüft auch das 8-Sprite-Limit.',
+        'SMS: sprite overflow and collision flags are set and held until the status is read; also checks the 8-sprite limit.') }),
+  sms('polycore-r35-vdp-sprites.sms',
+    'Runde 35 · VDP-Sprites (8er-Limit, Zoom, Priorität)',
+    'Round 35 · VDP sprites (8-sprite limit, zoom, priority)',
+    { keywords: 'r35 vdp sprites sprite limit 8 zoom priority priorität mode4 overlap',
+      summary: summaryText(
+        'SMS: acht Sprites pro Zeile, 2×-Zoom, transparente Sprites im Limit und Mode-4-Priorität von Sprite 0 hinter Background-Tiles.',
+        'SMS: eight sprites per line, 2× zoom, transparent sprites in the limit and Mode 4 priority of sprite 0 behind background tiles.') }),
+  sms('polycore-r35-vdp-scroll-lock.sms',
+    'Runde 35 · VDP-Scroll-Locks (R0 Bit 6/7)',
+    'Round 35 · VDP scroll locks (R0 bit 6/7)',
+    { keywords: 'r35 vdp scroll lock scroll-lock sperre r0 bit6 bit7 horizontal vertikal latch',
+      summary: summaryText(
+        'SMS: R0 Bit 6 sperrt horizontales Scrollen in den oberen 16 Zeilen, R0 Bit 7 sperrt vertikales Scrollen in den rechten 64 Spalten.',
+        'SMS: R0 bit 6 locks horizontal scrolling in the top 16 lines, R0 bit 7 locks vertical scrolling in the right 64 columns.') }),
+  sms('polycore-r35-vdp-vram-latch.sms',
+    'Runde 35 · VDP-VRAM-Read-Latch',
+    'Round 35 · VDP VRAM read latch',
+    { keywords: 'r35 vdp vram read latch leselatch readBuffer autoincrement adresse',
+      summary: summaryText(
+        'SMS: VRAM-Reads liefern den Puffer und laden ihn mit Autoinkrement nach; Control-Code 0 richtet Puffer und Adresse ein.',
+        'SMS: VRAM reads return the read buffer and reload it with auto-increment; control code 0 sets up buffer and address.') }),
+  sms('polycore-r35-vdp-reg-timing.sms',
+    'Runde 35 · VDP-Register- und Adress-Timing',
+    'Round 35 · VDP register and address timing',
+    { keywords: 'r35 vdp register timing regs autoincrement stall mode3 vram',
+      summary: summaryText(
+        'SMS: Schreiben aller elf VDP-Register während aktivem Rendering, Adress-Autoinkrement und Mode-3-VRAM-Stall.',
+        'SMS: writes to all eleven VDP registers during active rendering, address auto-increment and Mode 3 VRAM stall.') }),
+  sms('polycore-r35-gg-cram-latch.gg',
+    'Runde 35 · GG-CRAM-Latch (12 Bit über zwei Bytes)',
+    'Round 35 · GG CRAM latch (12-bit over two bytes)',
+    { keywords: 'r35 gg game gear cram latch 12-bit palette farbe color ggCramLatch',
+      summary: summaryText(
+        'Game Gear: 12-Bit-CRAM-Farben werden über zwei Bytes geschrieben; das erste Byte bleibt im Latch bis zum zweiten Byte.',
+        'Game Gear: 12-bit CRAM colours are written over two bytes; the first byte stays in the latch until the second byte arrives.') }),
+  sms('polycore-r35-psg-tones.sms',
+    'Runde 35 · PSG-Töne (10-Bit-Teiler, Volume-Latch)',
+    'Round 35 · PSG tones (10-bit divider, volume latch)',
+    { keywords: 'r35 psg sn76489 tone töne teiler divider 10-bit volume lautstärke attenuation latch',
+      summary: summaryText(
+        'SMS: drei Rechteckkanäle mit 10-Bit-Teiler und 16-Stufen-Lautstärke; Volume-Latch und Dämpfungstabelle.',
+        'SMS: three square channels with 10-bit divider and 16-step volume; volume latch and attenuation table.') }),
+  sms('polycore-r35-psg-noise.sms',
+    'Runde 35 · PSG-Rauschen (LFSR, Ton-2-Modus)',
+    'Round 35 · PSG noise (LFSR, tone-2 mode)',
+    { keywords: 'r35 psg sn76489 noise rauschen lfsr white periodic tone2 ton2 noisePhase',
+      summary: summaryText(
+        'SMS: 15-Bit-LFSR mit White-/Periodic-Tap, Rauschrate aus Kanal 2 oder Ton-2-Modus mit Halbtakt-Phase.',
+        'SMS: 15-bit LFSR with white/periodic tap, noise rate from channel 2 or tone-2 mode with half-rate phase.') }),
+  sms('polycore-r35-gg-psg-stereo.gg',
+    'Runde 35 · GG-PSG-Stereo (Port $06, GG-Lautstärke)',
+    'Round 35 · GG PSG stereo (port $06, GG volume)',
+    { keywords: 'r35 gg game gear psg stereo port 06 volume lautstärke panning kanäle',
+      summary: summaryText(
+        'Game Gear: Stereo-Panning pro Kanal über Port $06 und zusätzliche GG-Dämpfung (ggVolume 0–15).',
+        'Game Gear: stereo panning per channel via port $06 and extra GG attenuation (ggVolume 0–15).') }),
+  sms('polycore-r35-io-controllers.sms',
+    'Runde 35 · IO-Controller ($DC/$DD, TH)',
+    'Round 35 · IO controllers ($DC/$DD, TH)',
+    { keywords: 'r35 io controller controllers dc dd th tr port spieler input buttons jp',
+      summary: summaryText(
+        'SMS: Controller-Ports $DC/$DD für zwei Spieler mit TH-Richtung, TR-Pegeln und japanischer TH-Rücklese-Semantik.',
+        'SMS: controller ports $DC/$DD for two players with TH direction, TR levels and Japanese TH read-back behaviour.') }),
+  sms('polycore-r35-io-region.sms',
+    'Runde 35 · IO-Region (JP/Export, TV-System)',
+    'Round 35 · IO region (JP/export, TV system)',
+    { keywords: 'r35 io region jp export ntsc pal tv console region gg port 00',
+      summary: summaryText(
+        'SMS: Region und TV-System aus dem TMR-SEGA-Header (JP/Export, NTSC/PAL) sowie GG-Port $00 für Region und Start.',
+        'SMS: region and TV system from the TMR SEGA header (JP/export, NTSC/PAL) plus GG port $00 for region and start.') }),
+  sms('polycore-r35-bios-start.sms',
+    'Runde 35 · BIOS-Start (Slot-Bänke, Write-Erkennung)',
+    'Round 35 · BIOS start (slot banks, write detection)',
+    { keywords: 'r35 bios start boot slot banks bänke write detection schreibzugriff post-bios',
+      summary: summaryText(
+        'SMS: BIOS bei $0000–$03FF, Slot-Bänke, Write-Erkennung auf Cartridge und Mapper-Register und Übergang in den Post-BIOS-Zustand.',
+        'SMS: BIOS at $0000–$03FF, slot banks, write detection on cartridge and mapper registers and hand-off to the post-BIOS state.') }),
+  sms('polycore-r35-gg-boot.gg',
+    'Runde 35 · GG-Startmodus (Power-On, kein BIOS)',
+    'Round 35 · GG boot mode (power-on, no BIOS)',
+    { keywords: 'r35 gg game gear boot start power-on power on bios registers memory control',
+      summary: summaryText(
+        'Game Gear: Start ohne BIOS mit GG-Power-On-Registern, Memory-Control $A8 und deaktiviertem BIOS-Overlay.',
+        'Game Gear: boot without BIOS with GG power-on registers, memory control $A8 and no BIOS overlay.') }),
+  sms('polycore-r35-sms-savestate.sms',
+    'Runde 35 · Save-State SMS35 (SMS)',
+    'Round 35 · Save state SMS35 (SMS)',
+    { keywords: 'r35 sms save-state savestate state zustand sms35 v1 roundtrip 300 frames',
+      summary: summaryText(
+        'SMS: Save-State-Roundtrip mit SMS35-Block v1 (VDP-Zähler, GG-CRAM-Latch, Noise-Phase, GG-Lautstärke, BIOS/IO-Felder) über 300 Frames.',
+        'SMS: save-state round trip with SMS35 block v1 (VDP counter, GG CRAM latch, noise phase, GG volume, BIOS/IO fields) over 300 frames.') }),
+  sms('polycore-r35-gg-savestate.gg',
+    'Runde 35 · Save-State SMS35 (Game Gear)',
+    'Round 35 · Save state SMS35 (Game Gear)',
+    { keywords: 'r35 gg game gear save-state savestate state zustand sms35 v1 roundtrip 300 frames',
+      summary: summaryText(
+        'Game Gear: Save-State-Roundtrip mit SMS35-Block v1, 300 Frames inklusive Eingaben, identischer Framebuffer, Audio und State-Hash.',
+        'Game Gear: save-state round trip with SMS35 block v1, 300 frames including input, identical framebuffer, audio and state hash.') }),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

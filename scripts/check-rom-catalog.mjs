@@ -14,10 +14,11 @@ const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
 const ROM_PATTERN = /\.(nes|unf|unif|gb|gbc|sms|gg)$/i;
 
 /**
- * Round 35 SMS/GG test ROMs are checked in and counted by the default
- * `roms:check`, but frontend/ is frozen by the Round 35 scope, so frontend
- * tests that pass their own catalog still see the original 200 entries.
- * Explicit-catalog calls filter these files out.
+ * The 16 Round-35 SMS/GG test ROMs. They are part of ROM_CATALOG since
+ * Frontend round 29, so the default CLI check counts 216 files directly.
+ * Explicit-catalog calls keep the old Round-35 frontend view (200 files:
+ * the supplement paths are filtered out of both files and catalog) so the
+ * frozen core test from round 35 still passes without changes.
  */
 export const CATALOG_SUPPLEMENT = Object.freeze([
   'polycore-r35-bios-start.sms',
@@ -55,21 +56,22 @@ function scanRomFiles(dir) {
 
 /** Compare the catalog against the files in tests/roms. */
 export function checkRomCatalog({ catalog, romDir = DEFAULT_ROM_DIR } = {}) {
-  const useSupplement = catalog === undefined;
-  const effectiveCatalog = useSupplement ? [...ROM_CATALOG, ...CATALOG_SUPPLEMENT] : catalog;
+  // Round 29: the default/CLI check compares files and ROM_CATALOG directly
+  // (216 = 216). Explicit-catalog calls keep the legacy Round-35 view (200)
+  // by filtering CATALOG_SUPPLEMENT out of files and entries.
+  const legacyView = catalog !== undefined;
+  const supplementPaths = new Set(CATALOG_SUPPLEMENT.map((entry) => entry.path));
   let allFiles = scanRomFiles(romDir);
-  if (!useSupplement) {
-    const supplementPaths = new Set(CATALOG_SUPPLEMENT.map((entry) => entry.path));
-    allFiles = allFiles.filter((file) => !supplementPaths.has(file));
-  }
-  const listed = effectiveCatalog.map((entry) => entry.path);
+  const entries = legacyView ? catalog.filter((entry) => !supplementPaths.has(entry.path)) : ROM_CATALOG;
+  if (legacyView) allFiles = allFiles.filter((file) => !supplementPaths.has(file));
+  const listed = entries.map((entry) => entry.path);
   const allFileSet = new Set(allFiles);
   const listedSet = new Set(listed);
   const missing = allFiles.filter((file) => !listedSet.has(file));
   const extra = listed.filter((path) => !allFileSet.has(path));
   const duplicates = [...new Set(listed.filter((path, index) => listed.indexOf(path) !== index))];
   const counts = { nes: 0, gb: 0, sms: 0 };
-  for (const entry of effectiveCatalog) {
+  for (const entry of entries) {
     if (Object.prototype.hasOwnProperty.call(counts, entry.group)) counts[entry.group] += 1;
   }
   return {

@@ -953,8 +953,14 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   `getDebugSnapshot()` also report VDP mode details (`activeLines`,
   `linesPerFrame`, `pal`, `sms1Quirks`, `ghostStrength`), `lightgun`,
   `glasses3d`, `link`, `saveState: { format: 'polycore-sms-state',
-  envelopeVersion: 1, coreVersion: 3 }` and PSG `channelLevels`,
-  `channelStereo`, `mix`, `lowPassHz` and `nonlinearDac`.
+  envelopeVersion: 1, coreVersion: 3 }`, top-level `sms35: { format: 'SMS35',
+  version: 1 }` and PSG `channelLevels`, `channelStereo`, `mix`, `lowPassHz`,
+  `nonlinearDac`, `noisePhase` and `ggVolume`. Round 35 fields also include
+  VDP `lineIrqCountdown`, `lineIrqDelayDots` (316, model value),
+  `lastOverflowLine`, `ggCramLatch`, `readBuffer`, `address`, `code`, `toggle`,
+  the `io` block (`consoleRegion`, `biosPresent`, `biosBanks`,
+  `biosWriteDetected`, `biosWrites`, `biosSlotWrites`, `biosMapperWrites`)
+  and, in `lineIrq`, `countdown` and `delayDots`.
 - **Video/audio**: RGBA framebuffer copied into a reused
   `Uint8ClampedArray` (alpha 255), normally 256×192 (SMS) or 160×144 (GG);
   the 224-/240-line VDP modes resize it dynamically to 256×224 / 256×240
@@ -978,11 +984,15 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
 - **Graphics snapshot** (`getGraphicsSnapshot()`, `kind: 'sms'`):
   side-effect-free copies of `vram` (16384 bytes), `cram` (64 bytes), `registers`
   (16 bytes), `mode`, `mode4`, `displayOn`, `satBase`, `vdpState` (line, dot,
-  line/frame pending, overflow/collision), `scroll` (x, y, latched y, H/V
-  locks, name base), `lineIrq` (enabled, pending, line counter, reload,
-  frame pending, VBlank enabled, IRQ line),   `psg` (3 tone registers, 4 volumes,
-  noise, stereo, channel outputs and `channelLevels`, `channelStereo`,
-  `mix`, `lowPassHz`, `nonlinearDac`, LFSR, latch, clock accumulator), `z80`
+  line/frame pending, overflow/collision, `lastOverflowLine`,
+  `lineIrqCountdown`, `lineIrqDelayDots`, `ggCramLatch`, `readBuffer`,
+  `address`, `code`, `toggle`), `scroll` (x, y, latched y, H/V locks, name
+  base), `lineIrq` (enabled, pending, line counter, reload, `countdown`,
+  `delayDots`, frame pending, VBlank enabled, IRQ line), `psg` (3 tone
+  registers, 4 volumes, noise, `noisePhase`, stereo, `ggVolume`, channel
+  outputs and `channelLevels`, `channelStereo`, `mix`, `lowPassHz`,
+  `nonlinearDac`, LFSR, latch, clock accumulator), `io` (Round-35 region/BIOS
+  fields), `sms35: { format: 'SMS35', version: 1 }`, `z80`
   (registers, flags, alternate set, pairs, interrupt block, cycles), `mapper`
   (ROM/RAM banking and sizes), `rom` (model, size, header summary),
   `lightgun` (x, y, player, enabled or null), `glasses3d` (connected, shutter
@@ -998,19 +1008,25 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   **Sprites** (Mode 4 64-entry or TMS 32-entry SAT list with position,
   visible Y offset, tile, size, zoom, flags), **Registers** (R0–R10 decoded:
   mode, display, IRQ enables, table bases, SAT size, backdrop, scroll, line
-  IRQ reload), **Line IRQ** (enabled/pending, counter, reload, frame IRQ,
-  VDP line/dot, status flags, IRQ line), **Scroll** (R8/R9, latched Y, H/V
-  lock, name table),   **PSG** (CH1–CH3 tone, CH4 noise, attenuation table, output
-  level and per-channel left/right levels, GG stereo port `$06`, L/R mix,
-  DAC curve, low-pass, active register latch),   **System** (eight rows: VDP
-  mode 192/224/240, PAL/NTSC, SMS1 quirks on/off, GG ghosting on/off with
+  IRQ reload, VRAM read latch `readBuffer`/address/code/toggle, GG CRAM
+  latch), **Line IRQ** (enabled/pending, counter, reload, IRQ delay countdown
+  and 316-dot model delay, VBlank/frame IRQ, overflow/collision flag rows,
+  VDP line/dot, IRQ line), **Scroll** (R8/R9, latched Y, H/V lock from R0 bit
+  6/7, name table), **PSG** (CH1–CH3 tone with 10-bit divider, CH4 noise with
+  divider and noise phase, attenuation table, output level and per-channel
+  left/right levels, GG stereo port `$06`, extra GG volume, L/R mix, DAC
+  curve, low-pass, active register latch), **System** (ten rows: VDP mode
+  192/224/240, PAL/NTSC, SMS1 quirks on/off, GG ghosting on/off with
   strength, link cable status with mode/baud/TX/RX/peer/last bytes, lightgun
-  coordinates, 3D glasses on/off and `Save state v3 · SMS/GG` with
-  `polycore-sms-state · JSON envelope v1 · core blob version 3`; long labels
-  and values wrap) and **Z80**
+  coordinates, IO/BIOS region and counters, `Save state v3 · SMS/GG` with
+  `polycore-sms-state · JSON envelope v1 · core blob version 3` and `state
+  block SMS35 v1`, and the three `ℹ` model limits; long labels and values
+  wrap) and **Z80**
   (main/alternate registers, flags, pairs, interrupt mode, IFF1/IFF2, HALT,
   I/R, cycles). All helpers live in `debugger/src/sms-graphics.js`
-  (`smsSystemRows`, `smsPsgRows`, ...).
+  (`smsSystemRows`, `smsPsgRows`, ...). Rows show the live core values and
+  `not available` for any field the snapshot does not provide (never invented
+  defaults); the 316-dot line IRQ delay is labelled as a model value.
 - **Save states**: a plain JSON envelope
   `{ format: 'polycore-sms-state', version: 1, system, model, region, romSize,
   romHash, core: Sms.saveState() }`. `loadState` validates the format, version,
@@ -1020,7 +1036,16 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   wrong-sized core arrays throw `SMS/GG save state is incomplete: <what>`; a
   state from the other model throws `Save state is for Game Gear, not Master
   System` (or vice versa). Restoring re-renders the framebuffer so the paused
-  picture updates immediately, and breakpoints survive.
+  picture updates immediately, and breakpoints survive. Round 35 keeps
+  `core.version = 3` and adds `core.stateBlocks` with `format: 'SMS35'`,
+  `version: 1`, `vdp: { lineIrqCountdown, ggCramLatch }`, `psg: { noisePhase,
+  ggVolume }` and `io: { consoleRegion, biosPresent, biosBanks,
+  biosWriteDetected, biosWrites, biosSlotWrites, biosMapperWrites }`. The
+  save-state shelf reads this block through `saveStateSms35Block()` (SMS and
+  GG only), adds `· SMS35 v1` to the slot meta and shows every field in a
+  detail line (`nicht verfügbar`/`not available` for missing fields); old v3
+  states without `stateBlocks` get no block label or detail line and keep
+  loading unchanged.
 - **Link cable**: `SmsAdapter` implements the same serial host interface as
   `GbAdapter`. `LinkCable` accepts SMS/GG adapters on either side, polls
   their TX/RX counters in `syncSerialStats()` (without double counting),

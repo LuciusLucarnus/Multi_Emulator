@@ -122,6 +122,55 @@ export function saveStateMapperBlocks(systemId, state) {
   return [out];
 }
 
+/** True for a plain object (not null, not an array). */
+function plainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Read the Round-35 `SMS35` v1 block from an SMS/GG save state. Accepts the
+ * stored envelope (`state.core.stateBlocks`) or a raw core save-state object.
+ * Returns null for other systems, old v3 states without a block and blocks
+ * with another format or version, so they keep working unchanged. Fields
+ * missing in a valid block become null (shown as "not available").
+ */
+export function saveStateSms35Block(systemId, state) {
+  if (systemId !== 'sms' && systemId !== 'gg') return null;
+  if (!plainObject(state)) return null;
+  const core = plainObject(state.core) ? state.core : state;
+  const block = core.stateBlocks;
+  if (!plainObject(block) || block.format !== 'SMS35' || block.version !== 1) return null;
+  const vdp = plainObject(block.vdp) ? block.vdp : {};
+  const psg = plainObject(block.psg) ? block.psg : {};
+  const io = plainObject(block.io) ? block.io : {};
+  const boolOrNull = (value) => (typeof value === 'boolean' ? value : null);
+  const textOrNull = (value) => (typeof value === 'string' && value ? value : null);
+  const banks = Array.isArray(io.biosBanks)
+    ? io.biosBanks.slice(0, 3).map((value) => integerOrNull(value))
+    : null;
+  return {
+    format: 'SMS35',
+    version: 1,
+    vdp: {
+      lineIrqCountdown: integerOrNull(vdp.lineIrqCountdown),
+      ggCramLatch: integerOrNull(vdp.ggCramLatch),
+    },
+    psg: {
+      noisePhase: integerOrNull(psg.noisePhase),
+      ggVolume: integerOrNull(psg.ggVolume),
+    },
+    io: {
+      consoleRegion: textOrNull(io.consoleRegion),
+      biosPresent: boolOrNull(io.biosPresent),
+      biosBanks: banks,
+      biosWriteDetected: boolOrNull(io.biosWriteDetected),
+      biosWrites: integerOrNull(io.biosWrites),
+      biosSlotWrites: integerOrNull(io.biosSlotWrites),
+      biosMapperWrites: integerOrNull(io.biosMapperWrites),
+    },
+  };
+}
+
 export class SaveStateError extends Error {
   constructor(message, code = 'storage') {
     super(message);

@@ -14,7 +14,7 @@ import {
   keyLabel,
   padButtonLabel,
 } from './input.js';
-import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, saveStateMapperBlocks, isLegacyNesState } from './save-states.js';
+import { SaveStateStore, SLOT_COUNT, saveStateVersionLabel, saveStateSlotVersion, saveStateMapperBlocks, saveStateSms35Block, isLegacyNesState } from './save-states.js';
 import { LinkCable, isCgbDoubleSpeedWithDmgPartner } from './link-cable.js';
 import { SettingsStore, defaultSettings, sanitizeLastRom } from './settings.js';
 import { AudioEngine } from './audio.js';
@@ -2829,6 +2829,39 @@ class App {
     return t(lang, 'shelf.mapperMmc5Stats', { cpu, ppu, pending, conflict, dots });
   }
 
+  /** Plain text for the Round-35 SMS35 v1 state block (empty when absent). */
+  _sms35StateDetails(block, lang) {
+    if (!block || block.format !== 'SMS35' || block.version !== 1) return '';
+    const na = t(lang, 'shelf.sms35Na');
+    const intOrNa = (value) => (Number.isFinite(value) ? String(value) : na);
+    const hexOrNa = (value, width) => (Number.isFinite(value)
+      ? `$${value.toString(16).toUpperCase().padStart(width, '0')}`
+      : na);
+    const yesNoOrNa = (value) => (value === true
+      ? t(lang, 'shelf.sms35Yes')
+      : value === false ? t(lang, 'shelf.sms35No') : na);
+    const vdp = block.vdp || {};
+    const psg = block.psg || {};
+    const io = block.io || {};
+    const region = typeof io.consoleRegion === 'string' && io.consoleRegion ? io.consoleRegion : na;
+    const banks = Array.isArray(io.biosBanks) && io.biosBanks.length
+      ? io.biosBanks.map((value) => intOrNa(value)).join('/')
+      : na;
+    return t(lang, 'shelf.sms35Stats', {
+      countdown: intOrNa(vdp.lineIrqCountdown),
+      cram: hexOrNa(vdp.ggCramLatch, 2),
+      noise: intOrNa(psg.noisePhase),
+      volume: intOrNa(psg.ggVolume),
+      region,
+      bios: yesNoOrNa(io.biosPresent),
+      banks,
+      writes: intOrNa(io.biosWrites),
+      slots: intOrNa(io.biosSlotWrites),
+      mapper: intOrNa(io.biosMapperWrites),
+      detected: yesNoOrNa(io.biosWriteDetected),
+    });
+  }
+
   _renderShelf() {
     const sys = this.state.system || findSystem(this.settings.system);
     if (!sys) return;
@@ -2883,14 +2916,21 @@ class App {
           .map((block) => this._mmc5StateDetails(block, lang))
           .filter(Boolean)
           .join(' | ');
-        const metaText = `${dateText}${versionText}${mapperText}${mismatch}`;
-        const metaTitle = mapperDetails ? `${metaText} · ${mapperDetails}` : metaText;
+        // Round 29: SMS/GG states may carry the SMS35 v1 block; old v3
+        // states without it render exactly as before.
+        const sms35 = saveStateSms35Block(sys.id, entry.state);
+        const sms35Text = sms35 ? ` · ${t(lang, 'shelf.sms35Block')}` : '';
+        const sms35Details = sms35 ? this._sms35StateDetails(sms35, lang) : '';
+        const infoDetails = [mapperDetails, sms35Details].filter(Boolean).join(' | ');
+        const metaText = `${dateText}${versionText}${mapperText}${sms35Text}${mismatch}`;
+        const metaTitle = infoDetails ? `${metaText} · ${infoDetails}` : metaText;
         html += `<div class="slot${activeCls}${bad ? ' is-bad' : ''}" data-slot="${slot}">
           ${thumb}
           <div class="slot-info">
             <div class="slot-title"><span class="slot-num">Slot ${num}</span><span class="slot-rom">${escapeHtml(entry.romName || 'ROM')}</span></div>
             <div class="slot-meta" title="${escapeHtml(metaTitle)}">${escapeHtml(metaText)}</div>
             ${mapperDetails ? `<div class="slot-mapper-details" data-slot-mmc5>${escapeHtml(mapperDetails)}</div>` : ''}
+            ${sms35Details ? `<div class="slot-mapper-details" data-slot-sms35>${escapeHtml(sms35Details)}</div>` : ''}
           </div>
           <div class="slot-actions">
             ${bad ? '' : `<button type="button" class="slot-btn primary" data-slot-action="load" data-slot="${slot}" title="${escapeHtml(t(lang, 'shelf.loadTitle', { slot: num }))}">${escapeHtml(t(lang, 'shelf.load'))}</button>`}

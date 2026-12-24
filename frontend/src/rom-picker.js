@@ -86,6 +86,7 @@ export function romHaystack(entry) {
     TOPIC_TERMS[entry.topic] || '',
     entry.summary?.de || '',
     entry.summary?.en || '',
+    entry.keywords || '',
   ].join(' '));
 }
 

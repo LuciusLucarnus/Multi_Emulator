@@ -499,6 +499,80 @@ test('breakpoints, single-instruction stepping and disassembly work on the Z80 p
   assert.equal(snap.alt.B, ((snap.pairs["BC'"] >> 8) & 0xff));
 });
 
+test('round 29: SMS35 values arrive from the core in snapshots and save states', () => {
+  for (const id of ['sms', 'gg']) {
+    const a = makeAdapter(id);
+    runFrames(a, 7);
+    const sys = a.sms;
+    const g = a.getGraphicsSnapshot();
+    const d = a.getDebugSnapshot();
+    assert.equal(g.vdpState.lineIrqCountdown, sys.vdp.lineIrqCountdown);
+    assert.equal(g.vdpState.lineIrqDelayDots, 316);
+    assert.equal(g.lineIrq.countdown, sys.vdp.lineIrqCountdown);
+    assert.equal(g.lineIrq.delayDots, 316);
+    assert.equal(g.vdpState.overflowFlag, sys.vdp.overflowFlag);
+    assert.equal(g.vdpState.collisionFlag, sys.vdp.collisionFlag);
+    assert.equal(g.vdpState.lastOverflowLine, sys.vdp.lastOverflowLine);
+    assert.equal(g.vdpState.ggCramLatch, sys.vdp.ggCramLatch);
+    assert.equal(g.vdpState.readBuffer, sys.vdp.readBuffer);
+    assert.equal(g.vdpState.address, sys.vdp.address);
+    assert.equal(g.vdpState.code, sys.vdp.code);
+    assert.equal(g.vdpState.toggle, sys.vdp.toggle);
+    assert.equal(g.scroll.hScrollLock, (sys.vdp.regs[0] & 0x40) !== 0);
+    assert.equal(g.scroll.vScrollLock, (sys.vdp.regs[0] & 0x80) !== 0);
+    assert.equal(g.psg.noisePhase, sys.psg.noisePhase);
+    assert.equal(g.psg.ggVolume, sys.psg.ggVolume);
+    assert.equal(g.psg.stereo, sys.psg.stereo & 0xff);
+    assert.deepEqual(g.psg.tone, sys.psg.tone);
+    assert.deepEqual(g.psg.volume, sys.psg.volume);
+    assert.deepEqual(g.io, {
+      consoleRegion: sys.consoleRegion, biosPresent: false, biosBanks: [0, 0, 1],
+      biosWriteDetected: false, biosWrites: 0, biosSlotWrites: 0, biosMapperWrites: 0,
+    });
+    assert.deepEqual(g.sms35, { format: 'SMS35', version: 1 });
+    assert.deepEqual(g.saveState, { format: 'polycore-sms-state', envelopeVersion: 1, coreVersion: 3 });
+    // Debug snapshot carries the same round-35 values.
+    assert.equal(d.vdp.lineIrqCountdown, sys.vdp.lineIrqCountdown);
+    assert.equal(d.vdp.lineIrqDelayDots, 316);
+    assert.equal(d.vdp.overflowFlag, sys.vdp.overflowFlag);
+    assert.equal(d.vdp.collisionFlag, sys.vdp.collisionFlag);
+    assert.equal(d.vdp.readBuffer, sys.vdp.readBuffer);
+    assert.equal(d.vdp.ggCramLatch, sys.vdp.ggCramLatch);
+    assert.equal(d.psg.noisePhase, sys.psg.noisePhase);
+    assert.equal(d.psg.ggVolume, sys.psg.ggVolume);
+    assert.deepEqual(d.io, g.io);
+
+    const saved = a.saveState();
+    assert.equal(saved.core.version, 3);
+    assert.equal(saved.core.stateBlocks.format, 'SMS35');
+    assert.equal(saved.core.stateBlocks.version, 1);
+    assert.equal(saved.core.stateBlocks.vdp.lineIrqCountdown, sys.vdp.lineIrqCountdown);
+    assert.equal(saved.core.stateBlocks.vdp.ggCramLatch, sys.vdp.ggCramLatch);
+    assert.equal(saved.core.stateBlocks.psg.noisePhase, sys.psg.noisePhase);
+    assert.equal(saved.core.stateBlocks.psg.ggVolume, sys.psg.ggVolume);
+    assert.equal(saved.core.stateBlocks.io.consoleRegion, sys.consoleRegion);
+    assert.equal(saved.core.stateBlocks.io.biosPresent, false);
+    assert.deepEqual(saved.core.stateBlocks.io.biosBanks, [0, 0, 1]);
+    assert.equal(saved.core.stateBlocks.io.biosWriteDetected, false);
+    assert.equal(saved.core.stateBlocks.io.biosWrites, 0);
+    assert.equal(saved.core.stateBlocks.io.biosSlotWrites, 0);
+    assert.equal(saved.core.stateBlocks.io.biosMapperWrites, 0);
+
+    // Old v3 states without the block still load without touching the new defaults.
+    const old = JSON.parse(JSON.stringify(saved));
+    delete old.core.stateBlocks;
+    delete old.core.vdp.lineIrqCountdown;
+    delete old.core.vdp.ggCramLatch;
+    delete old.core.psg.noisePhase;
+    delete old.core.psg.ggVolume;
+    const b = makeAdapter(id);
+    b.loadState(old);
+    assert.equal(b.getGraphicsSnapshot().vdpState.lineIrqCountdown, 0);
+    assert.equal(b.getGraphicsSnapshot().psg.ggVolume, 0);
+    assert.equal(b.saveState().core.stateBlocks.format, 'SMS35');
+  }
+});
+
 test('round 4/5 core options and peripheral APIs pass through the adapter', () => {
   const sms = new SmsAdapter({
     system: findSystem('sms'), rom: SMS_ROM, audio: false, region: 'pal', sms1Quirks: true,

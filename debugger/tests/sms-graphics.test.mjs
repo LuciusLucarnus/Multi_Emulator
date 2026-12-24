@@ -217,7 +217,7 @@ function rowsFixture() {
 
 test('smsRegisterRows decodes R0-R10 table bases, scroll, sprites and backdrop', () => {
   const rows = smsRegisterRows(rowsFixture());
-  assert.deepEqual(rows.map((r) => r[0]), ['Mode', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10']);
+  assert.deepEqual(rows.map((r) => r[0]), ['Mode', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'VRAM read latch', 'GG CRAM latch']);
   assert.equal(rows[0][1], 'Mode 4');
   assert.match(rows[0][2], /display on · M4=1 M3=0 M2=0 M1=0 · 8px sprites/);
   assert.match(rows[1][2], /line IRQ enabled · hide left 8 on · H-lock on · V-lock off/);
@@ -234,6 +234,10 @@ test('smsRegisterRows decodes R0-R10 table bases, scroll, sprites and backdrop',
   assert.match(rows[9][2], /horizontal scroll \(42 px\)/);
   assert.match(rows[10][2], /vertical scroll \(16 px\)/);
   assert.match(rows[11][2], /line IRQ reload \(8 scanlines\)/);
+  assert.equal(rows[12][1], 'not available');
+  assert.match(rows[12][2], /VRAM read latch not available/);
+  assert.equal(rows[13][1], 'not available');
+  assert.match(rows[13][2], /GG CRAM latch not available/);
   // 16px sprites with zoom and display off.
   const r = new Uint8Array(16); r[0] = 0x04; r[1] = 0x03; r[5] = 0x7f;
   const alt = smsRegisterRows({ registers: r });
@@ -245,7 +249,7 @@ test('smsRegisterRows decodes R0-R10 table bases, scroll, sprites and backdrop',
 test('smsLineIrqRows and smsScrollRows describe IRQ sources, status and scroll locks', () => {
   const gfx = rowsFixture();
   const irq = smsLineIrqRows(gfx);
-  assert.deepEqual(irq.map((r) => r[0]), ['Line IRQ', 'Line count', 'VBlank IRQ', 'IRQ line']);
+  assert.deepEqual(irq.map((r) => r[0]), ['Line IRQ', 'Line count', 'VBlank IRQ', 'IRQ line', 'IRQ delay', 'Sprite overflow', 'Sprite collision']);
   assert.equal(irq[0][1], 'enabled');
   assert.match(irq[0][2], /R0\.4 = 1 · line pending set · IRQ requested/);
   assert.equal(irq[1][1], '3');
@@ -254,6 +258,12 @@ test('smsLineIrqRows and smsScrollRows describe IRQ sources, status and scroll l
   assert.match(irq[2][2], /R1\.5 = 1 · frame pending clear/);
   assert.equal(irq[3][1], 'asserted');
   assert.match(irq[3][2], /INT active \(Z80 IRQ\) · status: frame 0 · line 1 · overflow 1 · collision 0/);
+  assert.equal(irq[4][1], 'not available');
+  assert.match(irq[4][2], /countdown not available · delay not available/);
+  assert.equal(irq[5][1], 'set');
+  assert.match(irq[5][2], /sprite overflow flag set · latched until status read/);
+  assert.equal(irq[6][1], 'clear');
+  assert.match(irq[6][2], /sprite collision flag clear · latched until status read/);
   gfx.lineIrq = { enabled: false, pending: false, lineCounter: 0, reload: 0, framePending: true, vblankEnabled: false, irqLine: false };
   const idle = smsLineIrqRows(gfx);
   assert.equal(idle[0][1], 'disabled');
@@ -339,7 +349,7 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   gfx.lightgun = { x: 120, y: 80, player: 2, enabled: true };
   gfx.glasses3d = { connected: true, state: 1, leftOpen: true, rightOpen: false };
   const rows = smsSystemRows(gfx);
-  assert.deepEqual(rows.map((r) => r[0]), ['VDP mode', 'PAL / NTSC', 'SMS1 quirks', 'GG ghosting', 'Link cable', 'Lightgun', '3D glasses', 'Save state']);
+  assert.deepEqual(rows.map((r) => r[0]), ['VDP mode', 'PAL / NTSC', 'SMS1 quirks', 'GG ghosting', 'Link cable', 'Lightgun', '3D glasses', 'IO / BIOS', 'Save state', 'Model limits']);
   assert.equal(rows[0][1], '224 lines');
   assert.match(rows[0][2], /Mode 4 · 192\/224\/240-line modes · 313 lines per frame · framebuffer 256×224/);
   assert.equal(rows[1][1], 'PAL');
@@ -353,8 +363,12 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   assert.match(rows[5][2], /light gun at \(120, 80\) player 2 · TH pulse on hit/);
   assert.equal(rows[6][1], 'on');
   assert.match(rows[6][2], /SegaScope 3-D adapter connected · shutter state 1 · left lens open/);
-  assert.equal(rows[7][1], 'v3 · SMS/GG');
-  assert.match(rows[7][2], /format polycore-sms-state · JSON envelope v1 · core blob version 3 · SMS and GG states are not interchangeable/);
+  assert.equal(rows[7][1], 'not available · BIOS not available');
+  assert.match(rows[7][2], /BIOS writes not available\/not available\/not available/);
+  assert.equal(rows[8][1], 'v3 · SMS/GG');
+  assert.match(rows[8][2], /format polycore-sms-state · JSON envelope v1 · core blob version 3 · SMS and GG states are not interchangeable · state block not available/);
+  assert.equal(rows[9][1], 'ℹ 3 notes');
+  assert.match(rows[9][2], /316-dot line IRQ is a model value.*post-BIOS\/GG power-on registers are modelled.*PSG DAC and low-pass remain open/);
 
   const off = rowsFixture();
   const offRows = smsSystemRows(off);
@@ -365,8 +379,93 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   assert.equal(offRows[4][1], 'disconnected');
   assert.equal(offRows[5][1], 'off');
   assert.equal(offRows[6][1], 'off');
-  assert.equal(offRows[7][1], 'v3 · SMS/GG');
+  assert.equal(offRows[7][1], 'not available · BIOS not available');
+  assert.equal(offRows[8][1], 'v3 · SMS/GG');
+  assert.equal(offRows[9][1], 'ℹ 3 notes');
   assert.deepEqual(smsSystemRows(null), [['System', '—', 'no system state']]);
+});
+
+test('round 29: SMS/GG rows show core values and say not available for missing fields', () => {
+  const gfx = rowsFixture();
+  gfx.model = 'gg';
+  gfx.region = 'pal';
+  gfx.vdpState = {
+    ...gfx.vdpState,
+    lineIrqCountdown: 171, lineIrqDelayDots: 316,
+    lastOverflowLine: 88, ggCramLatch: 0x5a,
+    readBuffer: 0x3c, address: 0x1234, code: 1, toggle: true,
+  };
+  gfx.lineIrq = { ...gfx.lineIrq, countdown: 171, delayDots: 316 };
+  gfx.psg = {
+    ...gfx.psg,
+    noisePhase: 1, ggVolume: 4,
+    channelLevels: [0.5, -0.4, 0, 0.2],
+    channelStereo: [
+      { left: false, right: true }, { left: true, right: false },
+      { left: false, right: false }, { left: false, right: false },
+    ],
+    mix: { left: -0.2, right: 0.4 },
+    nonlinearDac: false, lowPassHz: 4000,
+  };
+  gfx.io = {
+    consoleRegion: 'jp', biosPresent: false, biosBanks: [3, 1, 2],
+    biosWriteDetected: true, biosWrites: 4, biosSlotWrites: 5, biosMapperWrites: 6,
+  };
+  gfx.saveState = {
+    format: 'polycore-sms-state', envelopeVersion: 1, coreVersion: 3,
+  };
+  gfx.sms35 = { format: 'SMS35', version: 1 };
+
+  const registerRows = smsRegisterRows(gfx);
+  assert.equal(registerRows[12][1], '$3C');
+  assert.match(registerRows[12][2], /address \$1234 · code 1 · toggle on/);
+  assert.equal(registerRows[13][1], '$5A');
+  assert.match(registerRows[13][2], /CRAM latch holds the first \(even\) byte \$5A/);
+
+  const irqRows = smsLineIrqRows(gfx);
+  assert.equal(irqRows[4][1], '171 dots');
+  assert.match(irqRows[4][2], /countdown 171 dots · delay 316 dots \(model value, not cycle-exact\)/);
+  assert.equal(irqRows[5][1], 'set');
+  assert.match(irqRows[5][2], /last overflow line 88/);
+  assert.equal(irqRows[6][1], 'clear');
+
+  const scrollRows = smsScrollRows(gfx);
+  assert.equal(scrollRows[2][1], 'on');
+  assert.match(scrollRows[2][2], /R0\.6 \(bit 6\): top 16 lines use scroll X = 0/);
+  assert.equal(scrollRows[3][1], 'off');
+  assert.match(scrollRows[3][2], /R0\.7 \(bit 7\): columns 192-255 use scroll Y = 0/);
+
+  const psgRows = smsPsgRows(gfx);
+  assert.equal(psgRows[0][1], '$1F0');
+  assert.match(psgRows[0][2], /period 496 · volume 0 \(0 dB\) · output \+1\.00 · on · L \+0\.00 · R \+0\.50 · divider 496/);
+  assert.match(psgRows[3][2], /divider \$20 · noise phase 1/);
+  assert.equal(psgRows[4][1], '$21');
+  assert.match(psgRows[4][2], /mix L −0\.20 · R \+0\.40 · linear DAC · low-pass 4000 Hz · GG volume 4 \(extra attenuation, 0–15\)/);
+  assert.match(psgRows[5][2], /clock accumulator 7 · noise phase 1/);
+
+  const systemRows = smsSystemRows(gfx);
+  assert.equal(systemRows[7][1], 'jp · BIOS no');
+  assert.match(systemRows[7][2], /controller region jp · BIOS present no · BIOS banks 3\/1\/2 · BIOS writes 4\/5\/6 · write detected yes/);
+  assert.equal(systemRows[8][1], 'v3 · SMS/GG');
+  assert.match(systemRows[8][2], /state block SMS35 v1/);
+
+  // Without those fields the helpers never invent defaults.
+  const bare = rowsFixture();
+  bare.model = 'gg';
+  delete bare.psg.stereo;
+  delete bare.psg.volume;
+  delete bare.psg.tone;
+  const barePsg = smsPsgRows(bare);
+  assert.equal(barePsg[0][1], 'not available');
+  assert.match(barePsg[0][2], /period not available · volume not available · output not available · not available/);
+  assert.equal(barePsg[4][1], 'not available');
+  assert.match(barePsg[4][2], /CH1 not available · CH2 not available/);
+  const bareScroll = smsScrollRows({ scroll: { x: 1, y: 2, yLatch: 2, nameBase: 0x3c00 } });
+  assert.equal(bareScroll[2][1], 'not available');
+  assert.equal(bareScroll[3][1], 'not available');
+  assert.match(bareScroll[2][2], /R0\.6 \(bit 6\) not available/);
+  assert.match(bareScroll[3][2], /R0\.7 \(bit 7\) not available/);
+  assert.match(bareScroll[0][2], /H-lock not available/);
 });
 
 test('smsZ80Rows shows main/alternate registers, flags and interrupt status', () => {

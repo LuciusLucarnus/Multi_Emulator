@@ -10,11 +10,66 @@ import {
   saveStateVersionLabel,
   saveStateSlotVersion,
   saveStateMapperBlocks,
+  saveStateSms35Block,
   isLegacyNesState,
 } from '../src/save-states.js';
 import { createMemoryStorage } from '../src/storage.js';
 
 const sampleState = () => ({ format: 'test-state', version: 1, system: 'nes', regs: { A: 1 }, ram: 'AAAA' });
+
+test('round 29: SMS35 v1 blocks are read for SMS/GG; old v3 states stay compatible', () => {
+  const envelope = (model, stateBlocks) => ({
+    format: 'polycore-sms-state', version: 1, model,
+    core: { version: 3, model, ...(stateBlocks === undefined ? {} : { stateBlocks }) },
+  });
+  const block = {
+    format: 'SMS35',
+    version: 1,
+    vdp: { lineIrqCountdown: 123, ggCramLatch: 0x5a },
+    psg: { noisePhase: 1, ggVolume: 7 },
+    io: {
+      consoleRegion: 'jp', biosPresent: false, biosBanks: [3, 1, 2],
+      biosWriteDetected: true, biosWrites: 4, biosSlotWrites: 5, biosMapperWrites: 6,
+    },
+  };
+  const expected = {
+    format: 'SMS35',
+    version: 1,
+    vdp: { lineIrqCountdown: 123, ggCramLatch: 0x5a },
+    psg: { noisePhase: 1, ggVolume: 7 },
+    io: {
+      consoleRegion: 'jp', biosPresent: false, biosBanks: [3, 1, 2],
+      biosWriteDetected: true, biosWrites: 4, biosSlotWrites: 5, biosMapperWrites: 6,
+    },
+  };
+  assert.deepEqual(saveStateSms35Block('sms', envelope('sms', block)), expected);
+  assert.deepEqual(saveStateSms35Block('gg', envelope('gg', block)), expected);
+  // A raw core save state (without the JSON envelope) works too.
+  assert.deepEqual(saveStateSms35Block('sms', { version: 3, stateBlocks: block }), expected);
+
+  // Old v3 states without a block, wrong format/version and other systems
+  // return null so the slot keeps its plain v3 display and loads unchanged.
+  assert.equal(saveStateSms35Block('sms', envelope('sms')), null);
+  assert.equal(saveStateSms35Block('gg', { core: { version: 3 } }), null);
+  assert.equal(saveStateSms35Block('sms', envelope('sms', { ...block, format: 'SMS34' })), null);
+  assert.equal(saveStateSms35Block('sms', envelope('sms', { ...block, version: 2 })), null);
+  assert.equal(saveStateSms35Block('sms', envelope('sms', { version: 1 })), null);
+  assert.equal(saveStateSms35Block('nes', envelope('sms', block)), null);
+  assert.equal(saveStateSms35Block('sms', null), null);
+  assert.equal(saveStateSms35Block('sms', { core: [] }), null);
+
+  // A valid block with missing fields keeps the block but reports null fields.
+  const sparse = saveStateSms35Block('sms', envelope('sms', { format: 'SMS35', version: 1, vdp: { lineIrqCountdown: 9 }, io: { biosBanks: [1, 'x'] } }));
+  assert.deepEqual(sparse, {
+    format: 'SMS35', version: 1,
+    vdp: { lineIrqCountdown: 9, ggCramLatch: null },
+    psg: { noisePhase: null, ggVolume: null },
+    io: {
+      consoleRegion: null, biosPresent: null, biosBanks: [1, null],
+      biosWriteDetected: null, biosWrites: null, biosSlotWrites: null, biosMapperWrites: null,
+    },
+  });
+});
 
 test('constants match the UI contract', () => {
   assert.equal(SLOT_COUNT, 4);

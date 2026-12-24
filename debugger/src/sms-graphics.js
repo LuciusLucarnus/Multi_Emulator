@@ -7,6 +7,11 @@ const hex2 = (value) => (value & 0xff).toString(16).toUpperCase().padStart(2, '0
 const hex3 = (value) => (value & 0xfff).toString(16).toUpperCase().padStart(3, '0');
 const hex4 = (value) => (value & 0xffff).toString(16).toUpperCase().padStart(4, '0');
 
+// Values the core does not provide are shown as "not available", never invented.
+const SMS_NA = 'not available';
+const isNum = (value) => typeof value === 'number' && Number.isFinite(value);
+const isBool = (value) => typeof value === 'boolean';
+
 // Same 16-step attenuation table as systems/sms/Psg.js (0 = full, 15 = mute).
 const ATTENUATION_TABLE = [
   32767, 26028, 20675, 16422, 13045, 10362, 8231, 6568,
@@ -140,6 +145,27 @@ export function smsRegisterRows(gfx) {
     ['R8', `$${hex2(r[8])}`, `horizontal scroll (${r[8]} px)`],
     ['R9', `$${hex2(r[9])}`, `vertical scroll (${r[9]} px)`],
     ['R10', `$${hex2(r[10])}`, `line IRQ reload (${r[10]} scanlines)`],
+    ...smsLatchRows(gfx),
+  ];
+}
+
+/** Round-35 VDP latch rows (VRAM read latch, GG CRAM latch), or not available. */
+function smsLatchRows(gfx) {
+  const v = gfx && gfx.vdpState && typeof gfx.vdpState === 'object' ? gfx.vdpState : {};
+  const readBuffer = isNum(v.readBuffer) ? v.readBuffer & 0xff : null;
+  const address = isNum(v.address) ? v.address & 0xffff : null;
+  const code = isNum(v.code) ? v.code : null;
+  const toggle = isBool(v.toggle) ? v.toggle : null;
+  const readDesc = readBuffer === null
+    ? 'VRAM read latch not available from the core snapshot'
+    : `VRAM read buffer $${hex2(readBuffer)} · address ${address === null ? SMS_NA : `$${hex4(address)}`} · code ${code === null ? SMS_NA : code} · toggle ${toggle === null ? SMS_NA : toggle ? 'on' : 'off'}`;
+  const cram = isNum(v.ggCramLatch) ? v.ggCramLatch & 0xff : null;
+  const cramDesc = cram === null
+    ? 'GG CRAM latch not available from the core snapshot'
+    : `Game Gear CRAM latch holds the first (even) byte $${hex2(cram)} until the odd byte arrives`;
+  return [
+    ['VRAM read latch', readBuffer === null ? SMS_NA : `$${hex2(readBuffer)}`, readDesc],
+    ['GG CRAM latch', cram === null ? SMS_NA : `$${hex2(cram)}`, cramDesc],
   ];
 }
 
@@ -148,11 +174,31 @@ export function smsLineIrqRows(gfx) {
   if (!gfx || !gfx.lineIrq) return [['Line IRQ', '—', 'no VDP state']];
   const irq = gfx.lineIrq;
   const v = gfx.vdpState || {};
+  const bit = (value) => (isBool(value) ? (value ? 1 : 0) : SMS_NA);
+  const countdown = isNum(v.lineIrqCountdown) ? v.lineIrqCountdown
+    : isNum(irq.countdown) ? irq.countdown : null;
+  const delayDots = isNum(irq.delayDots) ? irq.delayDots
+    : isNum(v.lineIrqDelayDots) ? v.lineIrqDelayDots : null;
+  const overflow = isBool(v.overflowFlag) ? v.overflowFlag
+    : isBool(irq.overflowFlag) ? irq.overflowFlag : null;
+  const collision = isBool(v.collisionFlag) ? v.collisionFlag
+    : isBool(irq.collisionFlag) ? irq.collisionFlag : null;
+  const lastOverflow = isNum(v.lastOverflowLine) ? v.lastOverflowLine : null;
+  const flagValue = (value) => (value === null ? SMS_NA : value ? 'set' : 'clear');
+  const overflowDesc = overflow === null
+    ? 'sprite overflow flag not available from the core snapshot'
+    : `sprite overflow flag ${overflow ? 'set' : 'clear'} · latched until status read${lastOverflow !== null && lastOverflow >= 0 ? ` · last overflow line ${lastOverflow}` : ''}`;
+  const collisionDesc = collision === null
+    ? 'sprite collision flag not available from the core snapshot'
+    : `sprite collision flag ${collision ? 'set' : 'clear'} · latched until status read`;
   return [
     ['Line IRQ', irq.enabled ? 'enabled' : 'disabled', `R0.4 = ${irq.enabled ? 1 : 0} · line pending ${irq.pending ? 'set' : 'clear'}${irq.pending && irq.enabled ? ' · IRQ requested' : ''}`],
-    ['Line count', String(irq.lineCounter ?? 0), `down-counter ${irq.lineCounter ?? '—'} · reload R10 = ${irq.reload ?? 0}${v.line !== undefined ? ` · VDP line ${v.line}, dot ${v.dot ?? 0}` : ''}`],
+    ['Line count', String(irq.lineCounter ?? SMS_NA), `down-counter ${irq.lineCounter ?? SMS_NA} · reload R10 = ${irq.reload ?? SMS_NA}${v.line !== undefined ? ` · VDP line ${v.line}, dot ${v.dot ?? SMS_NA}` : ''}`],
     ['VBlank IRQ', irq.vblankEnabled ? 'enabled' : 'disabled', `R1.5 = ${irq.vblankEnabled ? 1 : 0} · frame pending ${irq.framePending ? 'set' : 'clear'}`],
-    ['IRQ line', irq.irqLine ? 'asserted' : 'idle', `${irq.irqLine ? 'INT active (Z80 IRQ)' : 'no interrupt request'} · status: frame ${irq.framePending ? 1 : 0} · line ${irq.pending ? 1 : 0} · overflow ${v.overflowFlag ? 1 : 0} · collision ${v.collisionFlag ? 1 : 0}`],
+    ['IRQ line', irq.irqLine ? 'asserted' : 'idle', `${irq.irqLine ? 'INT active (Z80 IRQ)' : 'no interrupt request'} · status: frame ${irq.framePending ? 1 : 0} · line ${irq.pending ? 1 : 0} · overflow ${bit(v.overflowFlag)} · collision ${bit(v.collisionFlag)}`],
+    ['IRQ delay', countdown === null ? SMS_NA : `${countdown} dots`, `${countdown === null ? `countdown ${SMS_NA}` : `countdown ${countdown} dots`} · delay ${delayDots === null ? SMS_NA : `${delayDots} dots`}${delayDots === null ? '' : ' (model value, not cycle-exact)'}`],
+    ['Sprite overflow', flagValue(overflow), overflowDesc],
+    ['Sprite collision', flagValue(collision), collisionDesc],
   ];
 }
 
@@ -160,12 +206,29 @@ export function smsLineIrqRows(gfx) {
 export function smsScrollRows(gfx) {
   if (!gfx || !gfx.scroll) return [['Scroll', '—', 'no VDP state']];
   const s = gfx.scroll;
+  const x = isNum(s.x) ? s.x & 0xff : null;
+  const y = isNum(s.y) ? s.y & 0xff : null;
+  const yLatch = isNum(s.yLatch) ? s.yLatch & 0xff : null;
+  const nameBase = isNum(s.nameBase) ? s.nameBase & 0x3fff : null;
+  const hLock = isBool(s.hScrollLock) ? s.hScrollLock : null;
+  const vLock = isBool(s.vScrollLock) ? s.vScrollLock : null;
+  const lockValue = (value) => (value === null ? SMS_NA : value ? 'on' : 'off');
   return [
-    ['Scroll X', String(s.x ?? 0), `R8 = $${hex2(s.x ?? 0)} · background shifted left by ${s.x ?? 0} px${s.hScrollLock ? ' · R0.6 locks top 16 lines to X = 0' : ''}`],
-    ['Scroll Y', String(s.y ?? 0), `R9 = $${hex2(s.y ?? 0)} · latched at line 0 as ${s.yLatch ?? 0} (VDP uses the latched value)${s.vScrollLock ? ' · R0.7 locks columns 192-255 to Y = 0' : ''}`],
-    ['H-scroll lock', s.hScrollLock ? 'on' : 'off', 'R0.6: top 16 lines use scroll X = 0'],
-    ['V-scroll lock', s.vScrollLock ? 'on' : 'off', 'R0.7: columns 192-255 use scroll Y = 0'],
-    ['Name table', `$${hex4(s.nameBase ?? 0)}`, 'R2 base · 32×28 tiles (32×24 visible) in Mode 4'],
+    ['Scroll X', x === null ? SMS_NA : String(x), x === null
+      ? `R8 = ${SMS_NA}`
+      : `R8 = $${hex2(x)} · background shifted left by ${x} px${hLock === true ? ' · R0.6 locks top 16 lines to X = 0' : hLock === null ? ` · H-lock ${SMS_NA}` : ''}`],
+    ['Scroll Y', y === null ? SMS_NA : String(y), y === null
+      ? `R9 = ${SMS_NA}`
+      : `R9 = $${hex2(y)} · latched at line 0 as ${yLatch === null ? SMS_NA : yLatch} (VDP uses the latched value)${vLock === true ? ' · R0.7 locks columns 192-255 to Y = 0' : vLock === null ? ` · V-lock ${SMS_NA}` : ''}`],
+    ['H-scroll lock', lockValue(hLock), hLock === null
+      ? `R0.6 (bit 6) ${SMS_NA}: top 16 lines use scroll X = 0`
+      : 'R0.6 (bit 6): top 16 lines use scroll X = 0'],
+    ['V-scroll lock', lockValue(vLock), vLock === null
+      ? `R0.7 (bit 7) ${SMS_NA}: columns 192-255 use scroll Y = 0`
+      : 'R0.7 (bit 7): columns 192-255 use scroll Y = 0'],
+    ['Name table', nameBase === null ? SMS_NA : `$${hex4(nameBase)}`, nameBase === null
+      ? `R2 base ${SMS_NA}`
+      : 'R2 base · 32×28 tiles (32×24 visible) in Mode 4'],
   ];
 }
 
@@ -174,65 +237,85 @@ export function smsPsgRows(gfx) {
   if (!gfx || !gfx.psg) return [['PSG', '—', 'no PSG state']];
   const p = gfx.psg;
   const rows = [];
+  const NA = SMS_NA;
   const signed = (v) => {
     const n = Number.isFinite(v) ? v : 0;
     return `${n < 0 ? '−' : '+'}${Math.abs(n).toFixed(2)}`;
   };
-  const stereo = p.stereo ?? 0xff;
+  const stereo = isNum(p.stereo) ? p.stereo & 0xff : null;
   const levels = Array.isArray(p.channelLevels) ? p.channelLevels : null;
   const routeFor = (ch) => {
     if (gfx.model !== 'gg') return { left: true, right: true };
+    if (stereo === null) return { left: null, right: null };
     return { left: ((stereo >> (ch + 4)) & 1) !== 0, right: ((stereo >> ch) & 1) !== 0 };
   };
   const sideText = (ch, actual) => {
     const route = routeFor(ch);
-    const l = route.left ? actual : 0;
-    const r = route.right ? actual : 0;
-    return `L ${signed(l)} · R ${signed(r)}`;
+    const levelText = (on) => {
+      if (on === null) return NA;
+      if (!on) return signed(0);
+      return isNum(actual) ? signed(actual) : NA;
+    };
+    return `L ${levelText(route.left)} · R ${levelText(route.right)}`;
   };
+  const attenuation = (vol) => (vol === 15 ? 'mute' : vol === 0 ? '0 dB' : `-${vol * 2} dB`);
   for (let ch = 0; ch < 3; ch++) {
-    const period = (p.tone?.[ch] ?? 0) & 0x3ff;
-    const vol = (p.volume?.[ch] ?? 15) & 0x0f;
-    const level = ATTENUATION_TABLE[vol] / 32767;
-    const signRaw = (p.toneOutput?.[ch] ?? 1) >= 0 ? 1 : -1;
-    const sign = signRaw > 0 ? '+' : '−';
-    const actual = levels && Number.isFinite(levels[ch]) ? levels[ch] : signRaw * level;
-    const att = vol === 15 ? 'mute' : vol === 0 ? '0 dB' : `-${vol * 2} dB`;
+    const period = p.tone && isNum(p.tone[ch]) ? p.tone[ch] & 0x3ff : null;
+    const vol = p.volume && isNum(p.volume[ch]) ? p.volume[ch] & 0x0f : null;
+    const level = vol === null ? null : ATTENUATION_TABLE[vol] / 32767;
+    const signRaw = p.toneOutput && isNum(p.toneOutput[ch]) ? (p.toneOutput[ch] >= 0 ? 1 : -1) : null;
+    const sign = signRaw === null ? null : signRaw > 0 ? '+' : '−';
+    const actual = levels && isNum(levels[ch]) ? levels[ch]
+      : (level !== null && signRaw !== null ? signRaw * level : null);
+    const output = sign !== null && level !== null ? `${sign}${level.toFixed(2)}` : NA;
+    const state = vol === null ? NA : vol < 15 ? 'on' : 'off';
     rows.push([
       `CH${ch + 1} Tone`,
-      `$${hex3(period)}`,
-      `period ${period} · volume ${vol} (${att}) · output ${sign}${level.toFixed(2)} · ${vol < 15 ? 'on' : 'off'} · ${sideText(ch, actual)}`,
+      period === null ? NA : `$${hex3(period)}`,
+      `period ${period === null ? NA : period} · volume ${vol === null ? NA : vol}${vol === null ? '' : ` (${attenuation(vol)})`} · output ${output} · ${state} · ${sideText(ch, actual)} · divider ${period === null ? NA : period}`,
     ]);
   }
-  const noise = (p.noise ?? 0) & 0x07;
-  const vol4 = (p.volume?.[3] ?? 15) & 0x0f;
-  const level4 = ATTENUATION_TABLE[vol4] / 32767;
-  const sign4Raw = (p.noiseOutput ?? -1) >= 0 ? 1 : -1;
-  const sign4 = sign4Raw > 0 ? '+' : '−';
-  const actual4 = levels && Number.isFinite(levels[3]) ? levels[3] : sign4Raw * level4;
-  const rate = ['$10', '$20', '$40', 'tone 2'][noise & 3];
-  const mode = (noise & 4) ? 'white' : 'periodic';
-  const att4 = vol4 === 15 ? 'mute' : vol4 === 0 ? '0 dB' : `-${vol4 * 2} dB`;
+  const noise = isNum(p.noise) ? p.noise & 0x07 : null;
+  const vol4 = p.volume && isNum(p.volume[3]) ? p.volume[3] & 0x0f : null;
+  const level4 = vol4 === null ? null : ATTENUATION_TABLE[vol4] / 32767;
+  const sign4Raw = isNum(p.noiseOutput) ? (p.noiseOutput >= 0 ? 1 : -1) : null;
+  const sign4 = sign4Raw === null ? null : sign4Raw > 0 ? '+' : '−';
+  const actual4 = levels && isNum(levels[3]) ? levels[3]
+    : (level4 !== null && sign4Raw !== null ? sign4Raw * level4 : null);
+  const rate = noise === null ? NA : ['$10', '$20', '$40', 'tone 2'][noise & 3];
+  const mode = noise === null ? NA : (noise & 4) ? 'white' : 'periodic';
+  const output4 = sign4 !== null && level4 !== null ? `${sign4}${level4.toFixed(2)}` : NA;
+  const state4 = vol4 === null ? NA : vol4 < 15 ? 'on' : 'off';
+  const noisePhase = isNum(p.noisePhase) ? p.noisePhase : null;
   rows.push([
     'CH4 Noise',
-    `mode ${noise}`,
-    `${mode} noise · shift rate ${rate} · LFSR $${hex4(p.lfsr ?? 0)} · volume ${vol4} (${att4}) · output ${sign4}${level4.toFixed(2)} · ${vol4 < 15 ? 'on' : 'off'} · ${sideText(3, actual4)}`,
+    noise === null ? NA : `mode ${noise}`,
+    `${mode} noise · shift rate ${rate} · LFSR ${isNum(p.lfsr) ? `$${hex4(p.lfsr & 0xffff)}` : NA} · volume ${vol4 === null ? NA : vol4}${vol4 === null ? '' : ` (${attenuation(vol4)})`} · output ${output4} · ${state4} · ${sideText(3, actual4)} · divider ${rate} · noise phase ${noisePhase === null ? NA : noisePhase}`,
   ]);
-  const mix = p.mix && Number.isFinite(p.mix.left) && Number.isFinite(p.mix.right)
-    ? p.mix : { left: 0, right: 0 };
-  const dac = p.nonlinearDac === false ? 'linear DAC' : 'nonlinear DAC curve';
-  const filter = `low-pass ${p.lowPassHz ?? 8000} Hz`;
+  const mix = p.mix && isNum(p.mix.left) && isNum(p.mix.right) ? p.mix : null;
+  const mixText = mix
+    ? `mix L ${signed(mix.left)} · R ${signed(mix.right)}`
+    : `mix L ${NA} · R ${NA}`;
+  const dac = isBool(p.nonlinearDac)
+    ? (p.nonlinearDac ? 'nonlinear DAC curve' : 'linear DAC')
+    : `DAC ${NA}`;
+  const filter = isNum(p.lowPassHz) ? `low-pass ${p.lowPassHz} Hz` : `low-pass ${NA}`;
+  const ggVolume = isNum(p.ggVolume) ? p.ggVolume & 0x0f : null;
+  const ggVolumeText = ggVolume === null ? NA : `${ggVolume} (extra attenuation, 0–15)`;
   if (gfx.model === 'gg') {
     const route = [0, 1, 2, 3].map((ch) => {
+      if (stereo === null) return `CH${ch + 1} ${NA}`;
       const right = (stereo >> ch) & 1;
       const left = (stereo >> (ch + 4)) & 1;
       return `CH${ch + 1} ${left && right ? 'L+R' : left ? 'L' : right ? 'R' : 'off'}`;
     }).join(' · ');
-    rows.push(['Stereo', `$${hex2(p.stereo ?? 0)}`, `GG port $06: ${route} · mix L ${signed(mix.left)} · R ${signed(mix.right)} · ${dac} · ${filter}`]);
+    rows.push(['Stereo', stereo === null ? NA : `$${hex2(stereo)}`, `GG port $06: ${route} · ${mixText} · ${dac} · ${filter} · GG volume ${ggVolumeText}`]);
   } else {
-    rows.push(['Stereo', 'mono', `Master System: all four channels mixed to mono · mix L ${signed(mix.left)} · R ${signed(mix.right)} · ${dac} · ${filter}`]);
+    rows.push(['Stereo', 'mono', `Master System: all four channels mixed to mono · ${mixText} · ${dac} · ${filter} · GG volume ${ggVolumeText}`]);
   }
-  rows.push(['Latch', `ch ${(p.latchedChannel ?? 0) + 1}`, `${p.latchedType ? 'volume/data' : 'tone/noise'} register selected · clock accumulator ${p.clockAcc ?? 0}`]);
+  const latchCh = isNum(p.latchedChannel) ? p.latchedChannel & 3 : null;
+  const latchType = isNum(p.latchedType) ? (p.latchedType & 1) !== 0 : null;
+  rows.push(['Latch', latchCh === null ? NA : `ch ${latchCh + 1}`, `${latchType === null ? `register ${NA}` : latchType ? 'volume/data register selected' : 'tone/noise register selected'} · clock accumulator ${isNum(p.clockAcc) ? p.clockAcc : NA} · noise phase ${noisePhase === null ? NA : noisePhase}`]);
   return rows;
 }
 
@@ -272,9 +355,22 @@ export function smsSystemRows(gfx) {
   const shutter = glasses.connected
     ? (glasses.leftOpen ? 'left lens open' : glasses.rightOpen ? 'right lens open' : 'closed')
     : 'closed';
-  const state = gfx.saveState || {};
-  const coreVersion = state.coreVersion ?? 3;
-  const envelopeVersion = state.envelopeVersion ?? 1;
+  const state = gfx.saveState && typeof gfx.saveState === 'object' ? gfx.saveState : {};
+  const coreVersion = isNum(state.coreVersion) ? state.coreVersion : 3;
+  const envelopeVersion = isNum(state.envelopeVersion) ? state.envelopeVersion : 1;
+  const sms35State = gfx.sms35 && typeof gfx.sms35 === 'object' ? gfx.sms35 : state.sms35;
+  const sms35 = sms35State && sms35State.format === 'SMS35' && isNum(sms35State.version)
+    ? `${sms35State.format} v${sms35State.version}` : SMS_NA;
+  const io = gfx.io && typeof gfx.io === 'object' ? gfx.io : {};
+  const ioRegion = typeof io.consoleRegion === 'string' && io.consoleRegion ? io.consoleRegion : SMS_NA;
+  const biosPresent = isBool(io.biosPresent) ? (io.biosPresent ? 'yes' : 'no') : SMS_NA;
+  const biosBanks = Array.isArray(io.biosBanks) && io.biosBanks.length
+    ? io.biosBanks.map((value) => (isNum(value) ? String(value) : SMS_NA)).join('/')
+    : SMS_NA;
+  const biosWrites = isNum(io.biosWrites) ? io.biosWrites : SMS_NA;
+  const biosSlotWrites = isNum(io.biosSlotWrites) ? io.biosSlotWrites : SMS_NA;
+  const biosMapperWrites = isNum(io.biosMapperWrites) ? io.biosMapperWrites : SMS_NA;
+  const biosDetected = isBool(io.biosWriteDetected) ? (io.biosWriteDetected ? 'yes' : 'no') : SMS_NA;
   return [
     ['VDP mode', `${activeLines} lines`, `Mode ${gfx.mode ?? 4} · 192/224/240-line modes · ${linesPerFrame} lines per frame · framebuffer ${width}×${height}`],
     ['PAL / NTSC', region, `${region === 'PAL' ? 'PAL: 313 lines/frame, 3.546893 MHz CPU clock' : 'NTSC: 262 lines/frame, 3.579545 MHz CPU clock'} · VDP ${region}`],
@@ -285,7 +381,9 @@ export function smsSystemRows(gfx) {
     ['Link cable', linkValue, linkDesc],
     ['Lightgun', lgValue, lgDesc],
     ['3D glasses', glasses.connected ? 'on' : 'off', `SegaScope 3-D adapter ${glasses.connected ? 'connected' : 'disconnected'} · shutter state ${glasses.state ?? 0} · ${shutter} · $FFF8–$FFFB`],
-    ['Save state', `v${coreVersion} · SMS/GG`, `format ${state.format || 'polycore-sms-state'} · JSON envelope v${envelopeVersion} · core blob version ${coreVersion} · SMS and GG states are not interchangeable`],
+    ['IO / BIOS', `${ioRegion} · BIOS ${biosPresent}`, `controller region ${ioRegion} · BIOS present ${biosPresent} · BIOS banks ${biosBanks} · BIOS writes ${biosWrites}/${biosSlotWrites}/${biosMapperWrites} · write detected ${biosDetected}`],
+    ['Save state', `v${coreVersion} · SMS/GG`, `format ${state.format || 'polycore-sms-state'} · JSON envelope v${envelopeVersion} · core blob version ${coreVersion} · SMS and GG states are not interchangeable · state block ${sms35}`],
+    ['Model limits', 'ℹ 3 notes', 'ℹ 316-dot line IRQ is a model value · post-BIOS/GG power-on registers are modelled · PSG DAC and low-pass remain open (hints, not errors)'],
   ];
 }
 

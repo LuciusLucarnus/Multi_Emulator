@@ -358,27 +358,27 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="registers" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-registers role="table" aria-label="VDP registers"></div>
-        <p class="dbg-hint">VDP registers R0–R10 with decoded mode, table bases, display, IRQ and scroll bits.</p>
+        <p class="dbg-hint">VDP registers R0–R10 with decoded mode, table bases, display, IRQ and scroll bits, plus the VRAM read latch (buffer, address, code, toggle) and the Game Gear CRAM latch. Values the core does not provide read "not available".</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="lineirq" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-lineirq role="table" aria-label="VDP line interrupt status"></div>
-        <p class="dbg-hint">Line IRQ (R0.4, reload R10), VBlank IRQ (R1.5), pending flags and the Z80 INT line.</p>
+        <p class="dbg-hint">Line IRQ (R0.4, reload R10), IRQ delay countdown, VBlank IRQ (R1.5), pending flags, the Z80 INT line and the sprite overflow/collision flags. ℹ The 316-dot line IRQ delay is a model value, not cycle-exact.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="scroll" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-scroll role="table" aria-label="VDP scroll state"></div>
-        <p class="dbg-hint">R8/R9 scroll values, the R9 frame latch and the R0 scroll locks.</p>
+        <p class="dbg-hint">R8/R9 scroll values, the R9 frame latch and the R0 scroll locks: R0 bit 6 locks horizontal scroll in the top 16 lines, R0 bit 7 locks vertical scroll in the right 64 columns.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="psg" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-psg role="table" aria-label="SN76489 PSG channels"></div>
-        <p class="dbg-hint">SN76489: three square channels plus noise, attenuation per channel and Game Gear stereo routing.</p>
+        <p class="dbg-hint">SN76489: three square channels plus noise with 10-bit tone divider, 16-step volume/attenuation, noise phase and Game Gear stereo routing (port $06) with extra GG volume.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="z80" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-z80 role="table" aria-label="Z80 registers, flags and interrupt status"></div>
         <p class="dbg-hint">Z80 main/alternate registers, flags, interrupt mode (IM), IFF1/IFF2, HALT and IRQ/NMI lines.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="system" role="tabpanel" hidden>
-        <div class="dbg-lcd" data-dbg-sms-system role="table" aria-label="SMS/GG system: VDP mode, PAL/NTSC, SMS1 quirks, GG ghosting, link cable, lightgun and 3D glasses"></div>
-        <p class="dbg-hint">VDP output mode (192/224/240 lines), PAL/NTSC timing, SMS1 quirks, Game Gear LCD ghosting, Gear-to-Gear link cable, Lightgun and SegaScope 3-D glasses.</p>
+        <div class="dbg-lcd" data-dbg-sms-system role="table" aria-label="SMS/GG system: VDP mode, PAL/NTSC, region and BIOS, SMS1 quirks, GG ghosting, link cable, lightgun, 3D glasses and model limits"></div>
+        <p class="dbg-hint">VDP output mode (192/224/240 lines), PAL/NTSC timing, controller region and BIOS state, SMS1 quirks, Game Gear LCD ghosting, Gear-to-Gear link cable, Lightgun and SegaScope 3-D glasses. ℹ Model limits: 316-dot line IRQ is a model value, post-BIOS/GG power-on registers are modelled, PSG DAC and low-pass remain open (hints, not errors).</p>
       </div>
     </section>
 

@@ -133,7 +133,7 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 200 ROMs'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 216 ROMs'), 'picker fallback count is current');
   assert.ok(html.includes('Mapper-Tabelle (73 IDs)'), 'mapper table fallback count is current');
 });
 
@@ -247,6 +247,34 @@ test('round 27/28 UI: MMC5 topic, mapper block label, facts, limits and state de
   assert.doesNotMatch(t('de', 'romInfo.mmc5Facts'), /⚠/);
   assert.doesNotMatch(t('de', 'romInfo.mmc5Limits'), /⚠/);
   assert.doesNotMatch(t('en', 'romInfo.mmc5Limits'), /⚠/);
+});
+
+test('round 29 UI: SMS/GG facts, limits, SMS35 block details and fallback 216 exist in DE and EN', () => {
+  for (const key of [
+    'romInfo.smsFacts', 'romInfo.smsLimits',
+    'shelf.sms35Block', 'shelf.sms35Stats', 'shelf.sms35Na', 'shelf.sms35Yes', 'shelf.sms35No',
+  ]) {
+    assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} in both languages`);
+  }
+  assert.match(t('de', 'romInfo.smsFacts'), /VDP-Zeilen-IRQ.*316-Dot-Verzögerung.*Sprite-Overflow.*Scroll-Locks R0\.6\/R0\.7.*VRAM-Read-Latch.*PSG-Tonteiler.*GG-Stereo/);
+  assert.match(t('en', 'romInfo.smsFacts'), /VDP line IRQ.*316-dot delay.*sprite overflow\/collision latches.*scroll locks R0\.6\/R0\.7.*VRAM read latch.*PSG tone divider.*GG stereo/);
+  assert.match(t('de', 'romInfo.smsLimits'), /316-Dot-Zeilen-IRQ ist ein Modellwert.*Post-BIOS-\/GG-Power-On-Register sind nachgebildet.*PSG-DAC und Tiefpass bleiben offen/);
+  assert.match(t('en', 'romInfo.smsLimits'), /316-dot line IRQ is a model value.*post-BIOS\/GG power-on registers are modelled.*PSG DAC and low-pass remain open/);
+  assert.doesNotMatch(t('de', 'romInfo.smsFacts'), /⚠/);
+  assert.doesNotMatch(t('de', 'romInfo.smsLimits'), /⚠/);
+  assert.doesNotMatch(t('en', 'romInfo.smsLimits'), /⚠/);
+  assert.equal(t('de', 'shelf.sms35Block'), 'SMS35 v1');
+  assert.equal(t('en', 'shelf.sms35Block'), 'SMS35 v1');
+  assert.equal(t('de', 'shelf.sms35Na'), 'nicht verfügbar');
+  assert.equal(t('en', 'shelf.sms35Na'), 'not available');
+  assert.match(t('de', 'shelf.sms35Stats', {
+    countdown: 123, cram: '$5A', noise: 1, volume: 7, region: 'jp', bios: 'nein',
+    banks: '3/1/2', writes: 4, slots: 5, mapper: 6, detected: 'ja',
+  }), /SMS35 v1: Zeilen-IRQ-Zähler 123 · GG-CRAM-Latch \$5A · Noise-Phase 1 · GG-Lautstärke 7 · Region jp · BIOS nein · BIOS-Bänke 3\/1\/2 · BIOS-Writes 4\/5\/6 · Write erkannt ja/);
+  assert.match(t('en', 'shelf.sms35Stats', {
+    countdown: 123, cram: '$5A', noise: 1, volume: 7, region: 'jp', bios: 'no',
+    banks: '3/1/2', writes: 4, slots: 5, mapper: 6, detected: 'yes',
+  }), /SMS35 v1: line IRQ counter 123 · GG CRAM latch \$5A · noise phase 1 · GG volume 7 · region jp · BIOS no · BIOS banks 3\/1\/2 · BIOS writes 4\/5\/6 · write detected yes/);
 });
 
 test('round 24 UI: accuracy chips, favourites markup and DE/EN texts are present', () => {
