@@ -181,6 +181,7 @@ test('Round 9 DMC DMA stalls: active load and reload fetch cycles are charged to
   const sys = new Nes(new NesCartridge(parseInes(rom)));
   let sawStall = false;
   let totalReturned = 0;
+  const startCycles = sys.cpu.cycles;
   for (let i = 0; i < 30; i++) {
     const cycles = sys.step();
     totalReturned += cycles;
@@ -188,8 +189,8 @@ test('Round 9 DMC DMA stalls: active load and reload fetch cycles are charged to
   }
   assert.equal(sawStall, true, 'DMC load DMA ran while the CPU program executed');
   assert.equal(sys.apu.dmc.dmaStallCyclesTotal, 3);
-  assert.equal(sys.apu.clock.cycles, sys.cpu.cycles, 'CPU and APU timelines stay aligned after the stolen cycles');
-  assert.equal(totalReturned, sys.cpu.cycles, 'Nes.step returns instruction cycles plus DMA stalls');
+  assert.equal(sys.apu.clock.cycles, sys.cpu.absoluteCycles, 'CPU and APU timelines stay aligned after the stolen cycles');
+  assert.equal(totalReturned, sys.cpu.cycles - startCycles, 'Nes.step returns instruction cycles plus DMA stalls (excluding the 7 reset cycles)');
   assert.equal(sys.apu.takeCpuStallCycles(), 0, 'stall counter was consumed');
 });
 

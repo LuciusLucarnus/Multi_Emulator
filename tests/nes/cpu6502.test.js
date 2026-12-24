@@ -37,7 +37,7 @@ test('opcode table contains all 151 official opcodes and no duplicates', () => {
   assert.equal(typeof Cpu6502, 'function');
 });
 
-test('reset loads PC from $FFFC, initialises registers and zeroes counters', () => {
+test('reset loads PC from $FFFC, zeroes debugger ticks and records the 7-cycle base', () => {
   const { cpu, symbols } = assembleAndLoad('reset:\n  NOP\n');
   assert.equal(cpu.pc, symbols.get('RESET'));
   assert.equal(cpu.sp, 0xfd);
@@ -45,14 +45,18 @@ test('reset loads PC from $FFFC, initialises registers and zeroes counters', () 
   assert.equal(cpu.a, 0);
   assert.equal(cpu.x, 0);
   assert.equal(cpu.y, 0);
-  assert.equal(cpu.cycles, 0);
+  assert.equal(cpu.cycles, 0, 'frontend tick counter restarts at zero');
+  assert.equal(cpu.cycleBase, 7, '7-cycle reset is carried as the absolute base');
+  assert.equal(cpu.absoluteCycles, 7);
   assert.equal(cpu.instructions, 0);
-  // A second reset after running restarts the counters at 0.
+  // A second reset after running restarts the tick counter and keeps base 7.
   cpu.step();
   cpu.step();
   assert.ok(cpu.cycles > 0);
   cpu.reset();
   assert.equal(cpu.cycles, 0);
+  assert.equal(cpu.cycleBase, 7);
+  assert.equal(cpu.absoluteCycles, 7);
   assert.equal(cpu.instructions, 0);
 });
 
@@ -99,6 +103,7 @@ test('JAM opcodes halt the CPU until reset and survive save/load state', () => {
   assert.equal(cpu.halted, false);
   assert.equal(cpu.haltReason, null);
   assert.equal(cpu.cycles, 0);
+  assert.equal(cpu.cycleBase, 7);
   cpu.loadState(saved);
   assert.equal(cpu.halted, true);
   assert.equal(cpu.haltReason, 'halt');

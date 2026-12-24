@@ -7,7 +7,10 @@
  * - noise channel (envelope, length counter, LFSR)
  * - DMC channel (sample fetch through the CPU bus, delta playback, loop, IRQ)
  * - frame sequencer ($4017, exact 4-step / 5-step event schedule, frame IRQ)
- * - status register ($4015) and a downsampled mono sample buffer
+ * - status register ($4015) and a downsampled mono sample buffer. Reads at a
+ *   CPU cycle project live channel status there: frame-event length-counter
+ *   clocks up to and including the read cycle, DMC bytes-remaining/IRQ via a
+ *   read-only DMC shadow, and the frame-IRQ flag across its same-cycle window.
  *
  * Mixing uses the NESdev hardware-measured lookup tables for pulse and TND
  * (blargg's DAC measurements: pulse 95.52 / (8128 / n + 100), TND
@@ -100,6 +103,14 @@ for (let n = 1; n < MIXER_TND_TABLE.length; n++) {
 }
 /** Output level of a full-scale APU DMC channel (7-bit level 127). */
 export const MIXER_DMC_FULL = MIXER_TND_TABLE[127];
+/**
+ * Full-scale MMC5 PCM swing. NESdev MMC5_audio: the 8-bit PCM DAC is
+ * equivalent to the APU at equivalent input and can become twice as loud
+ * through its extra high bit; value 255 is twice the 7-bit DMC full scale and
+ * value 128 is about one DMC full scale. The high bit extends the code range
+ * linearly; it is not a separate gain switch.
+ */
+export const MIXER_PCM_FULL_SWING = 2 * MIXER_DMC_FULL;
 
 /**
  * Expansion-audio contribution for VRC6, Namco 163, Sunsoft 5B and VRC7
@@ -208,7 +219,7 @@ export function mixChannels(
   const mmc5PulseSum = clampLevel(safe(mmc5Pulse1), 15) + clampLevel(safe(mmc5Pulse2), 15);
   const mmc5PulseOut = MIXER_PULSE_TABLE[mmc5PulseSum];
   const pcmLevel = Math.max(0, Math.min(255, safe(pcm)));
-  const mmc5PcmOut = (pcmLevel / 255) * 2 * MIXER_DMC_FULL;
+  const mmc5PcmOut = (pcmLevel / 255) * MIXER_PCM_FULL_SWING;
   return baseOut + expansionOut - mmc5PulseOut - mmc5PcmOut;
 }
 
@@ -1731,6 +1742,7 @@ export class Apu {
     let postAt = this.frameIrqPostAt;
     let step = this.frameStep;
     let setAtTarget = false;
+    let halfClocks = 0;
     const target = Math.floor(targetCycle);
     let guard = 0;
     while (guard++ < 10000) {
@@ -1772,6 +1784,8 @@ export class Apu {
         preAt = null;
       } else if (kind === 'event') {
         const schedule = this.frameSchedule(mode5);
+        const halfClock = mode5 ? (step === 1 || step === 4) : (step === 1 || step === 3);
+        if (halfClock) halfClocks += 1;
         if (!mode5 && step === 3) {
           flag = true;
           if (t === target) setAtTarget = true;
@@ -1789,15 +1803,17 @@ export class Apu {
         postAt = null;
       }
     }
-    return { flag, setAtTarget: setAtTarget && flag };
+    return { flag, setAtTarget: setAtTarget && flag, halfClocks };
   }
 
   /**
-   * $4015 read at a known CPU cycle. Resolves frame sequencer events up to
-   * the read cycle so a flag set on the read cycle reads as 1 and is not
-   * cleared; the clearing side effect is applied later in step() at the same
-   * boundary. Other status bits are sampled at the current instruction start
-   * (documented model boundary).
+   * $4015 read at a known CPU cycle. All readable status bits are evaluated
+   * as of the read cycle (NESdev APU status / AccuracyCoin): length-counter
+   * half-frame clocks up to and including the target cycle decrement the
+   * counters, DMC bytes-remaining/IRQ come from the read-only DMC shadow, and
+   * the frame-IRQ flag resolves across its three-cycle set/clear window. The
+   * frame-IRQ read side effect is applied later in step() at the exact cycle;
+   * a flag set on the read cycle reads as 1 and is not cleared.
    */
   readStatusAt(cycle) {
     const target = Math.floor(cycle);
@@ -1805,8 +1821,30 @@ export class Apu {
       // Events at the current APU clock boundary are already processed.
       return this.readStatus();
     }
-    let status = this.peekStatus() & ~0x40;
     const simulated = this.frameIrqStateAt(target);
+    const halfClocks = simulated.halfClocks ?? 0;
+    let status = 0;
+    const lengthAtTarget = (length) => {
+      const value = Math.max(0, length.value - (length.halt ? 0 : halfClocks));
+      return value > 0;
+    };
+    if (lengthAtTarget(this.pulse1.length)) status |= 0x01;
+    if (lengthAtTarget(this.pulse2.length)) status |= 0x02;
+    if (lengthAtTarget(this.triangle.length)) status |= 0x04;
+    if (lengthAtTarget(this.noise.length)) status |= 0x08;
+    let dmcBytesRemaining = this.dmc.bytesRemaining;
+    let dmcIrqFlag = this.dmc.irqFlag;
+    const dmc = this.dmc;
+    if (target > this.clock.cycles && dmc.enabled &&
+      (dmc.bytesRemaining > 0 || dmc.dmaPending || dmc.dmaActive || dmc.abortPendingAt !== null)) {
+      const shadow = dmc.simulateTo(target, { maxEvents: 64 }).shadow;
+      if (shadow) {
+        dmcBytesRemaining = shadow.bytesRemaining;
+        dmcIrqFlag = shadow.irqFlag;
+      }
+    }
+    if (dmcBytesRemaining > 0) status |= 0x10;
+    if (dmcIrqFlag) status |= 0x80;
     if (simulated.flag) status |= 0x40;
     this.frameStatusReads.push({ cycle: target, setAtRead: simulated.setAtTarget });
     if (this.frameStatusReads.length > 1) {

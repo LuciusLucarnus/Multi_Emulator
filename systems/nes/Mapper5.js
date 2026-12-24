@@ -64,6 +64,13 @@
  *   $5015 enables the pulses on write and returns the two length-counter
  *   status bits (bits 0-1, like APU $4015) on read. Both pulse outputs are
  *   fed into the APU pulse mixer term through the external-audio hook.
+ *   Digital path (NESdev MMC5_audio, MesenCE, MAME): MMC5 pulses have the same
+ *   LUT weight as APU pulses but are inverted, and the linear 8-bit PCM DAC is
+ *   inverted with twice the full DMC swing (-(pcm/255) * 2 * MIXER_DMC_FULL;
+ *   the extra high bit extends the range, it is not a gain switch). The
+ *   analog network is NOT modelled: the board has 15 kOhm/100 nF summing plus
+ *   10 kOhm/RF, pin 2 DAC level about (value/255)*(0.4*AVcc)+0.1*AVcc, and no
+ *   silicon/board measurement gives a unique digital filter response.
  * - MMC5A registers ($5207-$520A, $5800-$5BFF) follow the NESdev MMC5A
  *   description. $5207 (reset $C0) selects CL3/SL3 I/O direction (bit 6/7,
  *   1 = input) and function mode (bit 0 = CL3 $5800 read strobe, bit 1 =
@@ -77,7 +84,14 @@
  *   write when the combined value is non-zero, sets its own IRQ flag on the
  *   1->0 transition and stops, and is acknowledged by reading $5209 (which
  *   reports bit 7 only while stopped; lower bits open bus). The timer is
- *   independent of $5204 and is cleared by system reset detection.
+ *   independent of $5204 and is cleared by reset detection (NESdev MMC5 /
+ *   MMC5_audio: an M2 gap of >= ~11.2 us or AVcc loss clears the timer/IRQ
+ *   flag and the $5010 PCM IRQ trip). This emulator generates no abnormal M2
+ *   gap or AVcc loss, so `reset()` clears the timer/IRQ/PCM-trip fields via
+ *   `detectReset()`, while the public hook lets board tests model a gap or
+ *   AVcc reset detection. `reset()` also performs the existing full mapper
+ *   power-on/reset initialization; the chip's exact reset-detection subset
+ *   for all registers remains a model boundary.
  *
  * ExRAM arbitration and sub-dot reads:
  * - CPU ExRAM writes are timestamped at the final PPU dot of their M2 write
@@ -91,7 +105,11 @@
  *   writes and the MMC5A pin/strobe fields are saved in mapper save-state
  *   version 3; versions 1 and 2 still load with defaults. The same-dot rule
  *   and the unit of arbitration (the PPU nametable read dot) are a documented
- *   model: the die-level sub-dot arbitration order is not fully characterized.
+ *   model: NESdev, MesenCE, MAME and FCEUX define no CPU/PPU same-dot ExRAM
+ *   arbitration, so no source fixes the die-level order. Deterministic model
+ *   rules from the sources: in modes 0/1 a CPU write outside rendering stores
+ *   0, and in modes 2/3 a PPU nametable read returns 0 (while still taking
+ *   part in the modelled arbitration).
  *
  * Known simplifications: PRG-RAM is presented as a contiguous superset of up
  * to 64 KiB (selected banks wrap modulo the available RAM). $5204 bit 0
@@ -306,9 +324,7 @@ export class Mapper5 extends Mapper {
     this.mmc5aCl3Strobes = 0;
     this.mmc5aSl3Strobes = 0;
     this.mmc5aLastStrobe = null;
-    this.mmc5aTimerValue = 0;
-    this.mmc5aTimerRunning = false;
-    this.mmc5aTimerIrqFlag = false;
+    this.detectReset();
     this.exByte = 0;
     this.exramArbitration = { cpuWins: 0, ppuWins: 0 };
     this.exramPendingWrites = [];
@@ -437,6 +453,20 @@ export class Mapper5 extends Mapper {
   setMmc5aPinInputs(cl3, sl3) {
     this.mmc5aPinInputCl3 = cl3 ? 1 : 0;
     this.mmc5aPinInputSl3 = sl3 ? 1 : 0;
+  }
+
+  /**
+   * MMC5 reset detection (NESdev MMC5 / MMC5_audio): an M2 gap of >= ~11.2 us
+   * (positive or negative) or AVcc loss clears the $5209/$520A timer when
+   * active, clears its IRQ flag, and clears the $5010 PCM IRQ trip flag. This
+   * emulator generates no abnormal M2 gaps, so the only live path is system
+   * reset; the hook is exposed for boards/tests that model one.
+   */
+  detectReset() {
+    this.mmc5aTimerValue = 0;
+    this.mmc5aTimerRunning = false;
+    this.mmc5aTimerIrqFlag = false;
+    this.pcmIrqTripped = false;
   }
 
   /** Absolute CPU cycle of the current read/write bus access (if wired). */

@@ -120,6 +120,19 @@ export function validateNesSaveStateBlock(block) {
     if (!payload.cpu || typeof payload.cpu !== 'object' || Array.isArray(payload.cpu)) {
       throw new Error('Invalid NES2 save-state block: cpu payload must be an object');
     }
+    if (payload.cpu.version !== undefined && payload.cpu.version !== 1 && payload.cpu.version !== 2) {
+      throw new Error(
+        `Invalid NES2 save-state block: unsupported CPU state version ${String(payload.cpu.version)}`,
+      );
+    }
+    if (payload.cpu.cycleBase !== undefined) {
+      if (!Number.isInteger(payload.cpu.cycleBase) || payload.cpu.cycleBase < 0) {
+        throw new Error('Invalid NES2 save-state block: cpu.cycleBase must be a non-negative integer');
+      }
+    }
+    if (payload.cpu.version === 2 && payload.cpu.cycleBase === undefined) {
+      throw new Error('Invalid NES2 save-state block: CPU state version 2 requires cpu.cycleBase');
+    }
     if (payload.cpu.busTraceBits !== undefined) {
       unpackNesBusTrace(payload.cpu.busTraceBits);
     }

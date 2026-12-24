@@ -505,13 +505,16 @@ test('Round 20 Mapper 18 ADPCM: uPD7756 timing, ADPCM decode, mixing and save st
 
 test('Round 20 APU/Timer fast path is bit-identical to the reference event loop', () => {
   for (const file of ['polycore-apu-timing.nes', 'polycore-vrc7.nes']) {
-    const fast = loadRom(file).sys;
+    // Construct the fast path headless from the start: the 7-cycle reset
+    // advances the PPU by 21 dots during construction, so switching the flag
+    // afterwards would leave reset-frame pixels in the framebuffer.
+    const fast = new Nes(new NesCartridge(parseInes(
+      new Uint8Array(readFileSync(join(ROM_DIR, file))),
+    )), { headless: true });
     const slow = new Nes(new NesCartridge(parseInes(
       new Uint8Array(readFileSync(join(ROM_DIR, file))),
     )), { headless: true });
-    fast.headless = true;
     fast.renderPixels = false;
-    fast.ppu.headless = true;
     slow.apu.useStepFastPath = false;
     fast.apu.useStepFastPath = true;
     for (let i = 0; i < 6; i++) {

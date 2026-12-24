@@ -284,7 +284,7 @@ test('Round 11 OAM/DMC DMA overlap: DMC gets win, OAM realigns and timelines sta
   const events = [];
   const origRead = sys.bus.read8.bind(sys.bus);
   sys.bus.read8 = (address) => {
-    if ((address & 0xff00) === 0x0200) events.push({ type: 'oam', address, cycle: sys.cpu.cycles });
+    if ((address & 0xff00) === 0x0200) events.push({ type: 'oam', address, cycle: sys.cpu.absoluteCycles });
     return origRead(address);
   };
   const origMem = sys.apu.readMemory;
@@ -305,7 +305,7 @@ test('Round 11 OAM/DMC DMA overlap: DMC gets win, OAM realigns and timelines sta
   assert.equal(sys.apu.dmc.oamOverlapExtensions, 4);
   assert.equal(sys.apu.dmc.oamPostCycles, 0);
   assert.equal(sys.apu.dmc.dmaStallCyclesTotal, 7, 'load 3 + two overlapping DMC gets (2 + 2)');
-  assert.equal(sys.cpu.cycles, sys.apu.clock.cycles, 'CPU and APU timelines stay aligned');
+  assert.equal(sys.cpu.absoluteCycles, sys.apu.clock.cycles, 'CPU and APU timelines stay aligned');
   assert.equal(sys.dmaCycles, 0);
   assert.equal(sys.oamDmaTx, null);
   assert.equal(sys.ppu.oam.every((value, index) => value === ((index ^ 0x5a) & 0xff)), true);
@@ -350,14 +350,16 @@ test('Round 11 CPU OAM DMA base 513/514 cycles, OAMADDR wrap and no-DMC timeline
     assert.equal(reads, 256);
     assert.equal(sys.oamDmaSubmitStats.dmcOverlapCycles, 0);
     assert.equal(sys.lastOamDmaCycles, sys.oamDmaSubmitStats.baseCycles);
-    assert.equal(sys.cpu.cycles, sys.apu.clock.cycles);
+    assert.equal(sys.cpu.absoluteCycles, sys.apu.clock.cycles);
     return sys;
   };
 
   const oddStart = run('reset:\n  LDA #$03\n  STA $4014\n  JMP reset\n', 0);
   const evenStart = run('reset:\n  LDA $00\n  LDA #$03\n  STA $4014\n  JMP reset\n', 0);
-  assert.equal(oddStart.oamDmaSubmitStats.baseCycles, 514);
-  assert.equal(evenStart.oamDmaSubmitStats.baseCycles, 513);
+  // With the 7-cycle reset base the two prologues land on the opposite
+  // parity compared with a zero-based timeline: first source 513, second 514.
+  assert.equal(oddStart.oamDmaSubmitStats.baseCycles, 513);
+  assert.equal(evenStart.oamDmaSubmitStats.baseCycles, 514);
   assert.equal(oddStart.ppu.oam.every((value, index) => value === ((0xff - index) & 0xff)), true);
 
   const shifted = run('reset:\n  LDA #$03\n  STA $4014\n  JMP reset\n', 0x10);

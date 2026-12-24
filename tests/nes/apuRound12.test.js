@@ -159,44 +159,47 @@ test('Round 12 DMC-$2007 conflict: repeated CPU reads on halt/dummy/alignment cy
     '  LDA #$00',
     '  STA $4012',
     '  STA $4013', // 1-byte looping sample
+    '  BIT $00', // 3-cycle pad flips the DMC slot parity after the 7-cycle reset
     '  LDA #$10',
     '  STA $4015',
     ...Array(nops).fill('  NOP'),
-    '  LDA $2007', // target read: collides with the DMC load DMA halt
+    '  LDA $2007', // target read: collides with a DMC DMA halt cycle
     '  STA $00',
     'loop:',
     '  JMP loop',
   ].join('\n');
 
-  // With no NOP the LDA $2007 data read lands on the 3-cycle load DMA halt
-  // cycle: 3 PPU reads total (two extra), CPU receives mem[$2002] = 2.
+  // With no NOP after the BIT pad the LDA $2007 data read lands on the
+  // 3-cycle load DMA halt cycle at 912: 3 PPU reads total (two extra), CPU
+  // receives mem[$2002] = 2. (The absolute cycle includes the 7-cycle reset
+  // and 3-cycle pad.)
   const sys3 = makeSystem(sourceWithNops(0));
   for (let i = 0; i < 600 && sys3.ram[0x00] === 0; i++) sys3.step();
   assert.equal(sys3.apu.dmc.readConflictCount, 1);
   assert.equal(sys3.apu.dmc.lastReadConflictExtraReads, 2, '3-cycle DMA inserts two extra $2007 reads');
-  assert.equal(sys3.apu.dmc.lastReadConflictCycle, 902);
+  assert.equal(sys3.apu.dmc.lastReadConflictCycle, 912);
   assert.equal(sys3.ram[0x00], 0x02, 'CPU got the value after the two skipped bytes');
   assert.equal(sys3.ppu.v & 0x3fff, 0x2004, 'VRAM address advanced by all 3 PPU reads');
-  assert.equal(sys3.cpu.cycles, sys3.apu.clock.cycles);
+  assert.equal(sys3.cpu.absoluteCycles, sys3.apu.clock.cycles);
   assert.equal(sys3.apu.dmc.lastFetchCount, 1, 'DMC fetch itself still ran once');
 
-  // Three NOPs (6 cycles) move the read onto a 4-cycle load DMA halt cycle:
+  // 25 NOPs move the read onto a 4-cycle reload DMA halt cycle at 965:
   // 4 PPU reads total (three extra), CPU receives mem[$2003] = 3.
-  const sys4 = makeSystem(sourceWithNops(3));
+  const sys4 = makeSystem(sourceWithNops(25));
   for (let i = 0; i < 600 && sys4.ram[0x00] === 0; i++) sys4.step();
   assert.equal(sys4.apu.dmc.readConflictCount, 1);
   assert.equal(sys4.apu.dmc.lastReadConflictExtraReads, 3, '4-cycle DMA inserts three extra $2007 reads');
-  assert.equal(sys4.apu.dmc.lastReadConflictCycle, 911);
+  assert.equal(sys4.apu.dmc.lastReadConflictCycle, 965);
   assert.equal(sys4.ram[0x00], 0x03, 'CPU got the value after the three skipped bytes');
   assert.equal(sys4.ppu.v & 0x3fff, 0x2005, 'VRAM address advanced by all 4 PPU reads');
-  assert.equal(sys4.cpu.cycles, sys4.apu.clock.cycles);
+  assert.equal(sys4.cpu.absoluteCycles, sys4.apu.clock.cycles);
 
   // The conflict bookkeeping survives save/load.
   const state = JSON.parse(JSON.stringify(sys4.serializeState()));
   assert.equal(state.apu.dmc.readConflictCount, 1);
   assert.equal(state.apu.dmc.lastReadConflictExtraReads, 3);
-  assert.equal(state.apu.dmc.lastReadConflictCycle, 911);
-  const fresh = makeSystem(sourceWithNops(3));
+  assert.equal(state.apu.dmc.lastReadConflictCycle, 965);
+  const fresh = makeSystem(sourceWithNops(25));
   fresh.deserializeState(state);
   assert.equal(fresh.apu.dmc.readConflictCount, 1);
   assert.equal(fresh.apu.dmc.lastReadConflictExtraReads, 3);
@@ -268,6 +271,7 @@ test('Round 12 CPU write lag in the NES integration path: explicit stop at 2/3 b
     '  LDA #$10',
     '  STA $4015',
     ...Array(nops).fill('  NOP'),
+    '  BIT $00', // 3-cycle pad retunes the reload window after the reset base
     '  LDA #$00',
     '  STA $4015', // explicit stop
     'loop:',
@@ -288,9 +292,9 @@ test('Round 12 CPU write lag in the NES integration path: explicit stop at 2/3 b
     return { sys, writes };
   };
 
-  // 7 NOPs: STA $4015 write cycle 52, 3 cycles before the reload halt attempt
-  // at cycle 55 while the APU clock is still 3 cycles behind (49).
-  const hit = run(7);
+  // 2 NOPs plus the BIT pad: STA $4015 write cycle 52, 3 cycles before the
+  // reload halt attempt at cycle 55 while the APU clock is still behind (49).
+  const hit = run(2);
   assert.equal(hit.writes.length, 2);
   assert.equal(hit.writes[1].cycle, 52);
   assert.ok(hit.writes[1].apuClock < hit.writes[1].cycle, 'APU clock lags the CPU write cycle');
@@ -298,12 +302,12 @@ test('Round 12 CPU write lag in the NES integration path: explicit stop at 2/3 b
   assert.equal(hit.sys.apu.dmc.lastDmaCycles, 1);
   assert.equal(hit.sys.apu.dmc.lastFetchCount, 1, 'only the load fetch read memory');
   assert.equal(hit.sys.apu.dmc.dmaStallCyclesTotal, 4, 'load 3 + aborted 1');
-  assert.equal(hit.sys.cpu.cycles, hit.sys.apu.clock.cycles, 'CPU/APU timeline stays aligned');
+  assert.equal(hit.sys.cpu.absoluteCycles, hit.sys.apu.clock.cycles, 'CPU/APU timeline stays aligned');
 
-  // 9 NOPs: STA $4015 write cycle 56 lands inside the running 4-cycle reload
-  // DMA window (halt 55, get 58) with the APU clock still behind at 53. The
-  // write cuts that DMA to a single aborted cycle.
-  const inWindow = run(9);
+  // 4 NOPs plus the BIT pad: STA $4015 write cycle 56 lands inside the running
+  // 4-cycle reload DMA window (halt 55, get 58) with the APU clock still
+  // behind at 53. The write cuts that DMA to a single aborted cycle.
+  const inWindow = run(4);
   assert.equal(inWindow.writes[1].cycle, 56);
   assert.ok(inWindow.writes[1].apuClock < inWindow.writes[1].cycle);
   assert.equal(inWindow.sys.apu.dmc.abortedDmaCount, 1);
@@ -311,5 +315,5 @@ test('Round 12 CPU write lag in the NES integration path: explicit stop at 2/3 b
   assert.equal(inWindow.sys.apu.dmc.lastFetchCount, 1, 'reload fetch never happened');
   assert.equal(inWindow.sys.apu.dmc.dmaStallCyclesTotal, 4, 'load 3 + aborted 1');
   assert.equal(inWindow.sys.apu.dmc.bytesRemaining, 0);
-  assert.equal(inWindow.sys.cpu.cycles, inWindow.sys.apu.clock.cycles);
+  assert.equal(inWindow.sys.cpu.absoluteCycles, inWindow.sys.apu.clock.cycles);
 });

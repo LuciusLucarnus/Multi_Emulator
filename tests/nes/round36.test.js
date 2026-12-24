@@ -86,7 +86,7 @@ test('Round 36 test ROMs: builders match files, NES 2.0 headers and markers', ()
   ]);
   assert.equal(ROUND36_SUBDOT_CONFIGS.at(-1).mode, 2);
   assert.equal(ROUND36_SUBDOT_CONFIGS.at(-1).extra, 7);
-  assert.deepEqual({ ...ROUND36_SUBDOT_DELAY }, { inner: 200, outer: 6, nops: 586, bitPad: 0 });
+  assert.deepEqual({ ...ROUND36_SUBDOT_DELAY }, { inner: 200, outer: 6, nops: 594, bitPad: 1 });
 
   for (const [name, build] of ROUND36_ROMS) {
     const bytes = new Uint8Array(readFileSync(join(ROM_DIR, name)));
@@ -121,7 +121,7 @@ test('Round 36 MMC5 ExRAM sub-dot ROM: 16 dot offsets, mode-0 pixels and mode-2 
   const mode2 = results.slice(8);
   assert.equal(mode2.filter((value) => value === 0).length, 1, 'exactly one same-dot PPU win');
   assert.equal(mode2.filter((value) => value === 0x55).length, 7, 'seven non-same-dot CPU writes read back');
-  assert.equal(mode2[6], 0x00, 'config 14 lands on the PPU fetch dot');
+  assert.equal(mode2[3], 0x00, 'config 11 lands on the PPU fetch dot (7-cycle-reset retune)');
   assert.ok(mode2.every((value) => value === 0x00 || value === 0x55));
 
   const red = paletteRgb(0x16);
@@ -156,7 +156,7 @@ test('Round 36 CPU interrupt ROM and APU $4015 ROM: markers, counters and exact 
     assert.equal(sys.ram[0x0a], 0x5e, 'magic');
     assert.equal(sys.ram[0xfe], 0x00, 'pass');
     assert.equal(sys.ram[0x0f], 0xd0, 'final marker');
-    assert.equal(sys.lastOamDmaCycles, 513, 'OAM DMA halt length');
+    assert.equal(sys.lastOamDmaCycles, 513, 'OAM DMA halt length (513-cycle alignment after the 7-cycle reset)');
   }
   {
     const { sys } = loadRom('polycore-apu-4015.nes', { headless: true });
@@ -510,7 +510,7 @@ test('Round 36 CPU: 256-opcode table, combined RMW timing/trace and branch timin
 
   const { cpu, ram } = assembleAndLoad('reset:\n  .byte $0f, $00, $03\n');
   ram[0x0300] = 0x81;
-  const start = cpu.cycles;
+  const start = cpu.absoluteCycles;
   assert.equal(cpu.step(), 6);
   const trace = Array.from({ length: 6 }, (_, i) => (cpu.busCycleAt(start + i) === 'write' ? 'W' : 'R')).join('');
   assert.equal(trace, 'RRRRWW', 'six-cycle SLO abs bus pattern');
@@ -623,8 +623,10 @@ test('Round 36 CPU: CLI/SEI/PLP IRQ poll delay, NMI hijacking and reset model', 
     assert.ok(cpu.p & FLAG.I);
   }
 
-  // Reset model: 7-cycle sequence is not in the cycle timeline; CPU starts at
-  // cycle 0, SP=$FD, I set, and only reads the two vector bytes.
+  // Reset model: the 7-cycle sequence is carried in cycleBase; the debugger
+  // tick counter restarts at 0, the next opcode starts at absolute cycle 7,
+  // SP=$FD, I set, and the sequence reads two dummy PC bytes, three stack
+  // bytes and the two vector bytes (no writes).
   {
     const { cpu, ram } = createCpuFixture();
     ram[0xfffc] = 0x34;
@@ -635,6 +637,7 @@ test('Round 36 CPU: CLI/SEI/PLP IRQ poll delay, NMI hijacking and reset model', 
     cpu.p = FLAG.C;
     cpu.halted = true;
     cpu.nmiPending = true;
+    cpu.pc = 0x0000;
     const reads = [];
     const writes = [];
     const read8 = cpu.read8.bind(cpu);
@@ -648,7 +651,9 @@ test('Round 36 CPU: CLI/SEI/PLP IRQ poll delay, NMI hijacking and reset model', 
       return write8(address, value);
     };
     cpu.reset();
-    assert.equal(cpu.cycles, 0);
+    assert.equal(cpu.cycles, 0, 'debugger tick counter restarts at zero');
+    assert.equal(cpu.cycleBase, 7, '7 reset cycles are recorded as the absolute base');
+    assert.equal(cpu.absoluteCycles, 7);
     assert.equal(cpu.instructions, 0);
     assert.equal(cpu.sp, 0xfd);
     assert.equal(cpu.p, FLAG.I | FLAG.U);
@@ -656,8 +661,17 @@ test('Round 36 CPU: CLI/SEI/PLP IRQ poll delay, NMI hijacking and reset model', 
     assert.equal(cpu.halted, false);
     assert.equal(cpu.nmiPending, false);
     assert.equal(cpu.irqPollDelayed, false);
-    assert.deepEqual(reads, [0xfffc, 0xfffd]);
+    assert.deepEqual(reads, [0x0000, 0x0000, 0x0100, 0x01ff, 0x01fe, 0xfffc, 0xfffd]);
     assert.deepEqual(writes, [], 'reset model performs no stack writes');
+    assert.deepEqual(cpu.lastResetBusTrace.map((entry) => [entry.cycle, entry.address]), [
+      [0, 0x0000],
+      [1, 0x0000],
+      [2, 0x0100],
+      [3, 0x01ff],
+      [4, 0x01fe],
+      [5, 0xfffc],
+      [6, 0xfffd],
+    ]);
   }
 });
 

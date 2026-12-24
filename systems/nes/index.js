@@ -7,6 +7,7 @@ import { NesCartridge } from './NesCartridge.js';
 import { Nes, CONTROLLER_BUTTONS } from './Nes.js';
 import {
   Cpu6502,
+  CPU_RESET_CYCLES,
   OPCODES,
   FLAG,
   OFFICIAL_OPCODE_COUNT,
@@ -31,6 +32,8 @@ import {
   MIXER_PULSE_TABLE,
   MIXER_TND_TABLE,
   MIXER_PCM_UNITS,
+  MIXER_DMC_FULL,
+  MIXER_PCM_FULL_SWING,
   MIXER_MAX_TND_INDEX,
 } from './Apu.js';
 import { Mapper, createMapper, registerMapper, supportedMappers, isMapperSupported } from './Mapper.js';
@@ -222,6 +225,7 @@ export {
   NesCartridge,
   CONTROLLER_BUTTONS,
   Cpu6502,
+  CPU_RESET_CYCLES,
   OPCODES,
   FLAG,
   OFFICIAL_OPCODE_COUNT,
@@ -248,6 +252,8 @@ export {
   MIXER_PULSE_TABLE,
   MIXER_TND_TABLE,
   MIXER_PCM_UNITS,
+  MIXER_DMC_FULL,
+  MIXER_PCM_FULL_SWING,
   MIXER_MAX_TND_INDEX,
   RewindBuffer,
   DEFAULT_REWIND_SECONDS,

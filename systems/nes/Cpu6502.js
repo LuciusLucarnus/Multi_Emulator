@@ -5,9 +5,18 @@
  * cycle penalties. Unofficial opcodes:
  * - Stable illegal opcodes are implemented as documented on NESdev:
  *   LAX, SAX, SLO, RLA, SRE, RRA, DCP, ISC, ANC, ALR, ARR, SBX, LAS, SBC $EB.
- * - Unstable opcodes (ANE, LXA, SHA, SHX, SHY, TAS) use the common emulator
- *   approximations (magic constant $EE for ANE, high-byte AND for SHx/TAS).
+ * - LXA ($AB) follows the 2A03 report (ORA #$FF, so A=X=imm); ANE ($8B)
+ *   uses the documented emulator model constant $EE (hardware varies between
+ *   chips); SHA/SHX/SHY/TAS implement the canonical (base high byte + 1) mask
+ *   and page-crossing destination-high substitution (MAME/MesenCE, no DMA);
+ *   ARR has deterministic 2A03 flags and SBC $EB duplicates $E9 (no decimal
+ *   mode). No DMA-dependent Shx/Tas masking is modelled.
  * - JAM/KIL opcodes halt the CPU until reset.
+ * - Reset runs the 7-cycle /RESET sequence: two dummy PC reads, three dummy
+ *   stack reads with SP decrement (no writes), then $FFFC/$FFFD. The first
+ *   opcode starts at absolute cycle 7. `cycles` remains the instruction tick
+ *   counter used by the debugger/frontend; `cycleBase` holds the 7 reset
+ *   cycles for bus timestamps and APU/PPU alignment.
  * - The remaining unofficial opcodes are multi-byte NOPs with correct lengths
  *   and cycle counts.
  *
@@ -15,6 +24,8 @@
  */
 import { CpuBase } from '../../core/CpuBase.js';
 import { packNesBusTrace, unpackNesBusTrace } from './SaveState.js';
+
+export const CPU_RESET_CYCLES = 7;
 
 export const FLAG = {
   C: 0x01,
@@ -353,6 +364,10 @@ export class Cpu6502 extends CpuBase {
     this.busTraceRing = new Uint8Array(4096);
     this.busTraceStartCycle = 0;
     this.busTraceEndCycle = 0;
+    /** Absolute-cycle offset consumed by the 7-cycle reset sequence. */
+    this.cycleBase = 0;
+    /** Address/cycle trace of the most recent reset sequence (debug/tests). */
+    this.lastResetBusTrace = [];
   }
 
   /** Trigger a non-maskable interrupt (edge). */
@@ -374,6 +389,7 @@ export class Cpu6502 extends CpuBase {
   }
 
   reset() {
+    const previousPc = this.pc & 0xffff;
     this.a = 0;
     this.x = 0;
     this.y = 0;
@@ -391,11 +407,44 @@ export class Cpu6502 extends CpuBase {
     this.currentReadCycle = null;
     this.lastWriteCycle = null;
     this.busTraceRing.fill(0);
-    this.busTraceStartCycle = 0;
-    this.busTraceEndCycle = 0;
     this.cycles = 0;
+    this.cycleBase = 0;
     this.instructions = 0;
-    this.pc = this.read16(0xfffc);
+    // 7-cycle /RESET sequence (NESdev CPU interrupts, MAME om6502):
+    // cycles 0-1: two dummy reads at the old PC (PC not incremented)
+    // cycles 2-4: three dummy stack reads with SP decrement, no writes
+    // cycles 5-6: PCL/PCH from $FFFC/$FFFD, I set during the sequence.
+    const trace = [];
+    const resetRead = (cycle, address) => {
+      const addr = address & 0xffff;
+      trace.push({ cycle, address: addr });
+      return this.read8(addr);
+    };
+    resetRead(0, previousPc);
+    resetRead(1, previousPc);
+    this.sp = 0x00;
+    for (let cycle = 2; cycle <= 4; cycle++) {
+      resetRead(cycle, 0x0100 | this.sp);
+      this.sp = (this.sp - 1) & 0xff;
+    }
+    this.p = FLAG.I | FLAG.U;
+    const low = resetRead(5, 0xfffc);
+    const high = resetRead(6, 0xfffd);
+    this.pc = low | (high << 8);
+    // `cycles` stays zero-based for the debugger/frontend tick counter (the
+    // documented core interface zeroes ticks on reset); `cycleBase` carries
+    // the 7 reset cycles into every absolute bus timestamp and instruction
+    // boundary. The first opcode therefore starts at absolute cycle 7.
+    this.cycles = 0;
+    this.cycleBase = CPU_RESET_CYCLES;
+    this.lastResetBusTrace = trace;
+    this.busTraceStartCycle = this.cycleBase + this.cycles;
+    this.busTraceEndCycle = this.cycleBase + this.cycles;
+  }
+
+  /** Absolute CPU timeline in cycles, including the 7-cycle reset. */
+  get absoluteCycles() {
+    return this.cycleBase + this.cycles;
   }
 
   /**
@@ -549,7 +598,7 @@ export class Cpu6502 extends CpuBase {
     if (this.halted) return 0;
     if (this.nmiPending) {
       this.nmiPending = false;
-      const startCycle = this.cycles;
+      const startCycle = this.cycleBase + this.cycles;
       const cycles = this.interrupt(0xfffa, false);
       this.recordBusTraceBits(INTERRUPT_BUS_TRACE, startCycle);
       return this.endInstruction(cycles);
@@ -560,13 +609,13 @@ export class Cpu6502 extends CpuBase {
     const irqPollDelayed = this.irqPollDelayed;
     this.irqPollDelayed = false;
     if (this.irqLine && !this.getFlag(FLAG.I) && !irqPollDelayed) {
-      const startCycle = this.cycles;
+      const startCycle = this.cycleBase + this.cycles;
       const cycles = this.interrupt(0xfffe, false);
       this.recordBusTraceBits(INTERRUPT_BUS_TRACE, startCycle);
       return this.endInstruction(cycles);
     }
 
-    const instructionStartCycle = this.cycles;
+    const instructionStartCycle = this.cycleBase + this.cycles;
     const instructionAddress = this.pc & 0xffff;
     const opcode = this.fetch8();
     this.lastOpcode = opcode;
@@ -1145,6 +1194,7 @@ export class Cpu6502 extends CpuBase {
       lastOpcode: this.lastOpcode,
       haltReason: this.haltReason,
       decimalMode: this.decimalMode,
+      cycleBase: this.cycleBase,
     };
   }
 
@@ -1166,15 +1216,19 @@ export class Cpu6502 extends CpuBase {
     this.currentWriteCycle = null;
     this.currentReadCycle = null;
     this.lastWriteCycle = state.lastWriteCycle ?? null;
+    this.cycleBase = Number.isFinite(state.cycleBase) ? Math.trunc(state.cycleBase) : 0;
+    this.lastResetBusTrace = [];
     this.busTraceRing.fill(0);
-    this.busTraceStartCycle = this.cycles;
-    this.busTraceEndCycle = this.cycles;
+    this.busTraceStartCycle = this.cycleBase + this.cycles;
+    this.busTraceEndCycle = this.cycleBase + this.cycles;
     if (typeof state.decimalMode === 'boolean') this.decimalMode = state.decimalMode;
   }
 
   /** Save-state version 2 extras: in-flight bus latches and trace ring. */
   saveStateV2() {
     return {
+      version: 2,
+      cycleBase: this.cycleBase,
       currentWriteCycle: this.currentWriteCycle,
       currentReadCycle: this.currentReadCycle,
       brkHit: this.brkHit,
@@ -1189,15 +1243,28 @@ export class Cpu6502 extends CpuBase {
   /** Restore version 2 extras; null (legacy v1 state) resets them. */
   loadStateV2(state) {
     if (!state) {
+      // Version-1 NES2 payloads (and legacy v1 states) predate the reset
+      // cycle-base field: their CPU/APU timelines are both zero-based.
+      this.cycleBase = 0;
       this.brkHit = false;
       this.brkAddress = 0;
       this.irqPollDelayed = false;
       this.currentWriteCycle = null;
       this.currentReadCycle = null;
       this.busTraceRing.fill(0);
-      this.busTraceStartCycle = this.cycles;
-      this.busTraceEndCycle = this.cycles;
+      this.busTraceStartCycle = this.cycleBase + this.cycles;
+      this.busTraceEndCycle = this.cycleBase + this.cycles;
       return;
+    }
+    if (state.version !== undefined && state.version !== 1 && state.version !== 2) {
+      throw new Error(`Invalid NES2 save-state block: unsupported CPU state version ${String(state.version)}`);
+    }
+    if (state.version === 2 && Number.isFinite(state.cycleBase)) {
+      this.cycleBase = Math.max(0, Math.trunc(state.cycleBase));
+    } else {
+      // Old CPU-v2 payload without version/cycleBase: default to the
+      // zero-based legacy timeline (version 1 semantics).
+      this.cycleBase = 0;
     }
     const finiteOrNull = (value) => (Number.isFinite(value) ? value : null);
     this.currentWriteCycle = finiteOrNull(state.currentWriteCycle);
@@ -1205,14 +1272,17 @@ export class Cpu6502 extends CpuBase {
     this.brkHit = !!state.brkHit;
     this.brkAddress = (state.brkAddress ?? 0) & 0xffff;
     this.irqPollDelayed = !!state.irqPollDelayed;
-    const ring = unpackNesBusTrace(state.busTraceBits);
-    this.busTraceRing.set(ring);
+    if (state.busTraceBits !== undefined) {
+      this.busTraceRing.set(unpackNesBusTrace(state.busTraceBits));
+    } else {
+      this.busTraceRing.fill(0);
+    }
     this.busTraceStartCycle = Number.isFinite(state.busTraceStartCycle)
       ? Math.trunc(state.busTraceStartCycle)
-      : this.cycles;
+      : this.cycleBase + this.cycles;
     this.busTraceEndCycle = Number.isFinite(state.busTraceEndCycle)
       ? Math.trunc(state.busTraceEndCycle)
-      : this.cycles;
+      : this.cycleBase + this.cycles;
   }
 }
 

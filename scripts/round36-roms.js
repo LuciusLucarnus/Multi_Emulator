@@ -22,6 +22,7 @@
  * All ROMs are original homebrew for this repository; no external ROM data.
  */
 import { assemble6502 } from './asm6502.js';
+import { CPU_RESET_CYCLES } from '../systems/nes/Cpu6502.js';
 
 function makeNes2(prg, chr, mapper, submapper, { mirroringVertical = true, prgRamShift = 0, tvCode = 0 } = {}) {
   if (prg.length % 16384 !== 0) throw new Error('PRG size must be a multiple of 16 KiB');
@@ -117,14 +118,22 @@ export const ROUND36_SUBDOT_CONFIGS = Object.freeze([
 export const ROUND36_SUBDOT_DELAY = Object.freeze({
   inner: 200,
   outer: 6,
-  nops: 586,
-  bitPad: 0,
+  // Round 37: the 7-cycle reset shifts CPU instruction boundaries relative to
+  // the PPU; 594 NOPs + one BIT ($00) retune the base delay so mode-2 config
+  // 11 lands on the PPU ExRAM fetch dot on its final frame.
+  nops: 594,
+  bitPad: 1,
 });
 
 export function buildMmc5ExramSubdotRom(delay = ROUND36_SUBDOT_DELAY) {
   const modeTable = ROUND36_SUBDOT_CONFIGS.map((config) => config.mode);
   const extraTable = ROUND36_SUBDOT_CONFIGS.map((config) => config.extra);
   const nops = Array.from({ length: delay.nops }, () => '    NOP').join('\n');
+  const baseDelayCycles = delay.nops * 2 + (delay.bitPad ? 3 : 0);
+  const mode0DelayCycles = baseDelayCycles + 1;
+  const mode0BitPad = mode0DelayCycles % 2 === 1 ? 1 : 0;
+  const mode0Nops = (mode0DelayCycles - (mode0BitPad ? 3 : 0)) / 2;
+  const mode0NopsSource = Array.from({ length: mode0Nops }, () => '    NOP').join('\n');
   const source = `
 .equ magic      $00
 .equ pass       $01
@@ -236,7 +245,7 @@ main:
     BNE mainMode2
 
 mainMode0:
-    JSR delayThenExtra
+    JSR delayThenExtraMode0
     LDA #$02
     STA $5caa
     JMP main
@@ -267,6 +276,27 @@ ${delay.bitPad ? '    BIT $00' : ''}
 dbExtra:
     DEX
     BNE dbExtra
+    RTS
+
+; Round 37: mode-0 writes are delayed by one extra CPU cycle so the frame-13
+; config lands exactly on the PPU ExRAM fetch dot (CPU-wins arbitration); the
+; reset retune above leaves this path one cycle longer than the mode-2 path.
+delayThenExtraMode0:
+    LDY #${delay.outer}
+dm0Outer:
+    LDX #${delay.inner}
+dm0Inner:
+    DEX
+    BNE dm0Inner
+    DEY
+    BNE dm0Outer
+${mode0NopsSource}
+${mode0BitPad ? '    BIT $00' : ''}
+    LDX activeExtra
+    INX
+dm0Extra:
+    DEX
+    BNE dm0Extra
     RTS
 
 nmi:
@@ -509,6 +539,174 @@ ${checkZcFlag()}
     LDA #$01
     STA $02
 
+    ; --- Round 37 stable/magic illegal opcodes ---------------------------
+    ; LXA #$6B follows the 2A03 report (ORA #$FF): A = X = imm.
+    LDA #$12
+    LDX #$34
+    .byte $ab, $6b
+    STA $20
+    STX $21
+    LDA $20
+    CMP #$6b
+    BNE fail
+    LDA $21
+    CMP #$6b
+    BNE fail
+
+    ; ANE #$0F uses the documented emulator model constant $EE.
+    LDA #$f0
+    LDX #$ff
+    .byte $8b, $0f
+    STA $22
+    CMP #$0e
+    BNE fail
+
+    ; ARR #$55, C=0: A=$2A, N=0 Z=0 C=0 V=1.
+    LDA #$ff
+    CLC
+    .byte $6b, $55
+    STA $23
+    PHP
+    PLA
+    AND #$c3
+    STA $24
+    LDA $23
+    CMP #$2a
+    BNE fail
+    LDA $24
+    CMP #$40
+    BNE fail
+
+    ; ARR #$FF, C=1: A=$FF, N=1, C=1, V=0.
+    LDA #$ff
+    SEC
+    .byte $6b, $ff
+    STA $25
+    PHP
+    PLA
+    AND #$c3
+    STA $26
+    LDA $25
+    CMP #$ff
+    BNE fail
+    LDA $26
+    CMP #$81
+    BNE fail
+
+    ; SBC $EB duplicates SBC #$20 (no decimal mode on the 2A03).
+    LDA #$50
+    SEC
+    .byte $eb, $20
+    STA $27
+    PHP
+    PLA
+    AND #$c3
+    STA $28
+    LDA #$50
+    SEC
+    SBC #$20
+    STA $29
+    PHP
+    PLA
+    AND #$c3
+    STA $2a
+    LDA $27
+    CMP #$30
+    BNE fail
+    LDA $28
+    CMP $2a
+    BNE fail
+    LDA $29
+    CMP #$30
+    BNE fail
+
+    ; Page-crossing high-byte substitution sentinels for SHA/SHX/SHY/TAS.
+    LDA #$ee
+    STA $0110
+    STA $0120
+    STA $0130
+    STA $0210
+    STA $0310
+    STA $0510
+    STA $0710
+    STA $0d30
+    STA $0b20
+
+    ; SHA $02F0,Y: Y=$20, A=$02, X=$FF -> baseH+1=$03, value=$02,
+    ; crossing target becomes $0210 (not $0310).
+    LDA #$02
+    LDX #$ff
+    LDY #$20
+    .byte $9f, $f0, $02
+    LDA $0210
+    CMP #$02
+    BNE fail
+    LDA $0310
+    CMP #$ee
+    BNE fail
+
+    ; SHA ($50),Y: pointer $0CF0, Y=$40, A=$01, X=$FF -> value=$01,
+    ; crossing target becomes $0130 (not $0D30; RAM mirrors would alias
+    ; $0930 with $0130, so the unsubstituted address uses another page).
+    LDA #$f0
+    STA $50
+    LDA #$0c
+    STA $51
+    LDA #$01
+    LDX #$ff
+    LDY #$40
+    .byte $93, $50
+    LDA $0130
+    CMP #$01
+    BNE fail
+    LDA $0d30
+    CMP #$ee
+    BNE fail
+
+    ; SHX $04F0,Y: Y=$20, X=$01 -> baseH+1=$05, value=$01 -> $0110.
+    LDX #$01
+    LDY #$20
+    .byte $9e, $f0, $04
+    LDA $0110
+    CMP #$01
+    BNE fail
+    LDA $0510
+    CMP #$ee
+    BNE fail
+
+    ; SHY $06F0,X: X=$20, Y=$03 -> baseH+1=$07, value=$03 -> $0310.
+    LDX #$20
+    LDY #$03
+    .byte $9c, $f0, $06
+    LDA $0310
+    CMP #$03
+    BNE fail
+    LDA $0710
+    CMP #$ee
+    BNE fail
+
+    ; TAS $0AF0,Y: A=$01, X=$01, Y=$30 -> SP=$01, value=$01,
+    ; crossing target becomes $0120 (not $0B20).
+    LDA #$01
+    LDX #$01
+    LDY #$30
+    .byte $9b, $f0, $0a
+    TSX
+    STX $2d
+    LDX #$ff
+    TXS
+    LDA $0120
+    CMP #$01
+    BNE fail
+    LDA $0b20
+    CMP #$ee
+    BNE fail
+    LDA $2d
+    CMP #$01
+    BNE fail
+    LDA #$a5
+    STA $2f
+
     ; --- Branch taken / not taken ----------------------------------------
     LDA #$00
     BEQ brTaken1
@@ -629,9 +827,10 @@ export const ROUND36_APU4015_SCHEDULE = (() => {
   const prefixCycles = prefix.reduce((sum, [, cycles]) => sum + cycles, 0);
   const inner = 255;
   let outer = 0;
-  while (1 + (outer + 1) * (5 * inner + 6) <= APU4015_READ_START - prefixCycles) outer += 1;
+  const relativeReadStart = APU4015_READ_START - CPU_RESET_CYCLES;
+  while (1 + (outer + 1) * (5 * inner + 6) <= relativeReadStart - prefixCycles) outer += 1;
   const loopCycles = 1 + outer * (5 * inner + 6);
-  let pad = APU4015_READ_START - prefixCycles - loopCycles;
+  let pad = relativeReadStart - prefixCycles - loopCycles;
   if (pad === 1) {
     outer -= 1;
     pad += 5 * inner + 6;
@@ -665,7 +864,7 @@ export function buildApu4015Rom() {
 .org $E000
 reset:
 ${prefixSource}
-    ; Delay from the power-on frame-counter anchor (reset cycle 0).
+    ; Delay from the power-on frame-counter anchor (reset runs 7 cycles).
     LDY #${schedule.outer}
 delayOuter:
     LDX #${schedule.inner}

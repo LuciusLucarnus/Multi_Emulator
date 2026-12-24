@@ -449,7 +449,7 @@ test('Round 22 PAL timing: 312 lines, 50.007 Hz, frame length, CPU clock and sam
     Math.abs(elapsedCycles - expectedCycles) <= 8,
     `100 PAL frames took ${elapsedCycles} cycles, expected ~${expectedCycles}`,
   );
-  assert.equal(sys.apu.clock.cycles, sys.cpu.cycles, 'CPU and APU stay on the same PAL cycle timeline');
+  assert.equal(sys.apu.clock.cycles, sys.cpu.absoluteCycles, 'CPU and APU stay on the same PAL cycle timeline');
   const expectedSamples = (frames / pal.fps) * 44100;
   assert.ok(
     Math.abs(samples - expectedSamples) <= 2,

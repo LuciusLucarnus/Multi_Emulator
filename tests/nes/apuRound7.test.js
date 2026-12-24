@@ -428,7 +428,7 @@ test('Round 7 DMC integration: Nes.step charges DMC DMA stall cycles to the time
   assert.equal(seenDma, true, 'DMC load DMA ran while the CPU program executed');
   assert.equal(sys.apu.dmc.dmaStallCyclesTotal, 3, 'one-byte sample load DMA costs 3 cycles');
   assert.ok(maxCycles >= 3, `Nes.step returned the DMA stall (${maxCycles} cycles)`);
-  assert.equal(sys.apu.clock.cycles, sys.cpu.cycles + (sys.dmaCycles ?? 0), 'CPU, APU and PPU stay on the same cycle timeline');
+  assert.equal(sys.apu.clock.cycles, sys.cpu.absoluteCycles + (sys.dmaCycles ?? 0), 'CPU, APU and PPU stay on the same cycle timeline');
   assert.equal(sys.apu.dmc.bytesRemaining, 0);
   assert.equal(sys.readIo(0x4015) & 0x10, 0);
 });

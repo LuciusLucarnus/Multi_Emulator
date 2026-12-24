@@ -58,35 +58,38 @@ test('Round 10 CPU bus trace: instruction read/write cycle patterns and write-cy
   ram.set([0x60], 0x9000); // RTS
 
   const traceOf = (start, count) => Array.from({ length: count }, (_, i) => cpu.busCycleAt(start + i));
+  const base = cpu.cycleBase;
+  assert.equal(base, 7, 'reset consumes 7 absolute cycles');
+  assert.equal(cpu.cycles, 0, 'debugger tick counter stays zero-based');
 
-  assert.equal(cpu.busCycleAt(0), undefined, 'no history before the first instruction');
+  assert.equal(cpu.busCycleAt(base - 1), undefined, 'no bus history before the first instruction');
   cpu.step(); // LDA #$10, 2 cycles, all reads
   assert.equal(cpu.cycles, 2);
-  assert.deepEqual(traceOf(0, 2), ['read', 'read']);
+  assert.deepEqual(traceOf(base + 0, 2), ['read', 'read']);
 
   cpu.step(); // STA $4015, 4 cycles: R R R W
   assert.equal(cpu.cycles, 6);
-  assert.deepEqual(traceOf(2, 4), ['read', 'read', 'read', 'write']);
-  assert.equal(getObservedWriteCycle(), 5, 'STA write cycle is start + 3 while on the bus');
-  assert.equal(cpu.lastWriteCycle, 5);
+  assert.deepEqual(traceOf(base + 2, 4), ['read', 'read', 'read', 'write']);
+  assert.equal(getObservedWriteCycle(), base + 5, 'STA write cycle is start + 3 while on the bus');
+  assert.equal(cpu.lastWriteCycle, base + 5);
   assert.equal(ram[0x4015], 0x10, 'write reached the bus');
 
   cpu.step(); // INC $20, 5 cycles: R R R W W (RMW read + two writes)
   assert.equal(cpu.cycles, 11);
-  assert.deepEqual(traceOf(6, 5), ['read', 'read', 'read', 'write', 'write']);
+  assert.deepEqual(traceOf(base + 6, 5), ['read', 'read', 'read', 'write', 'write']);
 
   cpu.step(); // JSR $9000, 6 cycles: R R R W W R (two stack pushes)
   assert.equal(cpu.cycles, 17);
-  assert.deepEqual(traceOf(11, 6), ['read', 'read', 'read', 'write', 'write', 'read']);
+  assert.deepEqual(traceOf(base + 11, 6), ['read', 'read', 'read', 'write', 'write', 'read']);
 
   cpu.step(); // RTS, 6 cycles, all reads
   assert.equal(cpu.cycles, 23);
-  assert.deepEqual(traceOf(17, 6), ['read', 'read', 'read', 'read', 'read', 'read']);
+  assert.deepEqual(traceOf(base + 17, 6), ['read', 'read', 'read', 'read', 'read', 'read']);
   assert.equal(cpu.pc, 0x800a);
 
   cpu.step(); // PHA, 3 cycles: R R W
   assert.equal(cpu.cycles, 26);
-  assert.deepEqual(traceOf(23, 3), ['read', 'read', 'write']);
+  assert.deepEqual(traceOf(base + 23, 3), ['read', 'read', 'write']);
 
   // Interrupt entry has two dummy reads, three pushes and two vector reads.
   cpu.p = 0x24; // I set, U set
@@ -228,12 +231,14 @@ test('Round 10 DMC DMA integration: Nes CPU bus trace anchors $4015 loads and cl
   }
   assert.ok(writeAnchor !== null, 'STA $4015 executed');
   assert.equal(sys.apu.dmc.dmaStallCyclesTotal, 3, 'load DMA ran with the real get/put phase');
-  assert.equal(sys.apu.clock.cycles, sys.cpu.cycles, 'CPU and APU timelines stay aligned');
+  assert.equal(sys.apu.clock.cycles, sys.cpu.absoluteCycles, 'CPU and APU timelines stay aligned');
 
-  // Real write-cycle collision: STA $4015 at even write cycle 28 schedules its
-  // load DMA to attempt a halt on cycle 32, which is the write cycle of the
-  // following STA $0200. The halt fails, retries on put cycle 33 and costs 4
-  // stalls (read completes at cycle 36) instead of 3.
+  // Real write-cycle collision: the 7-cycle reset shifts every instruction by
+  // an odd cycle count, so the source carries one 3-cycle BIT $00 parity pad
+  // (old anchor 28 -> new absolute anchor 38, even). STA $4015 at cycle 38
+  // schedules its load DMA to attempt a halt on cycle 42, which is the write
+  // cycle of the following STA $0200. The halt fails, retries on put cycle 43
+  // and costs 4 stalls (read completes at cycle 46) instead of 3.
   const collisionSource = [
     'reset:',
     '  SEI',
@@ -246,9 +251,10 @@ test('Round 10 DMC DMA integration: Nes CPU bus trace anchors $4015 loads and cl
     '  BEQ skip',
     '  NOP',
     'skip:',
+    '  BIT $00',
     '  LDA #$10',
-    '  STA $4015', // write cycle 28 (even)
-    '  STA $0200', // write cycle 32 collides with the DMA halt attempt
+    '  STA $4015', // write cycle 38 (even)
+    '  STA $0200', // write cycle 42 collides with the DMA halt attempt
     '  NOP',
     'loop:',
     '  JMP loop',
@@ -265,11 +271,11 @@ test('Round 10 DMC DMA integration: Nes CPU bus trace anchors $4015 loads and cl
     collision.step();
     if (sawAnchor === null && collision.apu.dmc.dmaPending) sawAnchor = collision.cpu.lastWriteCycle;
   }
-  assert.equal(sawAnchor, 28, '$4015 write cycle captured from the real CPU');
+  assert.equal(sawAnchor, 38, '$4015 write cycle captured from the real CPU');
   assert.equal(collision.apu.dmc.dmaStallCyclesTotal, 4, 'write-cycle halt failure added the alignment cycle');
   assert.equal(collision.apu.dmc.lastDmaCycles, 4);
-  assert.deepEqual(collisionReads, [{ address: 0xc000, cycle: 36, halt: 33 }]);
-  assert.equal(collision.apu.clock.cycles, collision.cpu.cycles, 'stalled timeline stays aligned');
+  assert.deepEqual(collisionReads, [{ address: 0xc000, cycle: 46, halt: 43 }]);
+  assert.equal(collision.apu.clock.cycles, collision.cpu.absoluteCycles, 'stalled timeline stays aligned');
 });
 
 test('Round 10 frame counter: power-on three-cycle window, CPU-anchored $4017 delay and inhibit', () => {

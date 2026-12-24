@@ -12,7 +12,7 @@
  *   0x01 A, 0x02 B, 0x04 Select, 0x08 Start, 0x10 Up, 0x20 Down, 0x40 Left, 0x80 Right
  */
 import { MemoryBus, OPEN_BUS_DECAY_CYCLES } from '../../core/MemoryBus.js';
-import { Cpu6502 } from './Cpu6502.js';
+import { Cpu6502, CPU_RESET_CYCLES } from './Cpu6502.js';
 import { Ppu, SCREEN_WIDTH, SCREEN_HEIGHT } from './Ppu.js';
 import { Apu } from './Apu.js';
 import { InputManager } from './Input.js';
@@ -287,6 +287,12 @@ export class Nes {
     this.ppu.reset();
     this.apu.reset();
     this.cpu.reset();
+    // The 7-cycle /RESET bus sequence runs while the PPU, APU and mapper
+    // timers keep running on M2. The CPU tick counter restarts at 0 while
+    // cycleBase records the 7 reset cycles; advance PPU, APU and mapper by 7
+    // too, so the absolute CPU/APU clocks start at 7 and the PPU at 21 dots
+    // (NTSC; PAL advances 22 dots plus the tracked fractional remainder).
+    this.advanceTiming(CPU_RESET_CYCLES);
     if (this.rewind) {
       this.rewind.clear();
       this.rewind.capture();
@@ -397,7 +403,7 @@ export class Nes {
     if (!tx) return 0;
     const dmc = this.apu.dmc;
     this.apu.oamDmaActive = true;
-    let t = this.cpu.cycles;
+    let t = this.cpu.cycleBase + this.cpu.cycles;
     let added = 0;
     let guard = 0;
     while (tx.phase !== 'done') {

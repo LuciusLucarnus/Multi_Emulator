@@ -298,22 +298,31 @@ test('Round 21 DMC DMA: exact stolen cycles, fetch cycles and per-channel timer 
   sys.apu.writeReg(0x4012, 0x00);
   sys.apu.writeReg(0x4013, 0x01);
   sys.apu.writeReg(0x4015, 0x1f);
+  // After the 7-cycle reset the timers carry their reset phase; capture the
+  // phase at the configured clock (7) and require exact elapsed-cycle deltas.
+  const baseClock = sys.apu.clock.cycles;
+  const timerBase = {};
+  for (const [channel, period] of [['pulse1', 18], ['triangle', 3], ['noise', 64], ['dmc', 54]]) {
+    const timer = sys.apu[channel].timer;
+    assert.equal(timer.period, period, `${channel} timer period`);
+    timerBase[channel] = timer.expirations * timer.period + timer.elapsed;
+  }
   let steps = 0;
   while (sys.apu.clock.cycles < 300 && steps++ < 200) {
     sys.step();
-    assert.equal(sys.cpu.cycles, sys.apu.clock.cycles, 'CPU and APU timelines stay aligned');
+    assert.equal(sys.cpu.absoluteCycles, sys.apu.clock.cycles, 'CPU and APU timelines stay aligned');
     for (const [channel, period] of [['pulse1', 18], ['triangle', 3], ['noise', 64], ['dmc', 54]]) {
       const timer = sys.apu[channel].timer;
       assert.equal(timer.period, period, `${channel} timer period`);
       assert.equal(
-        timer.expirations * timer.period + timer.elapsed,
-        sys.apu.clock.cycles,
+        (timer.expirations * timer.period + timer.elapsed) - timerBase[channel],
+        sys.apu.clock.cycles - baseClock,
         `${channel} timer exact while DMC DMA steals cycles`,
       );
     }
   }
   assert.ok(fetchCycles.length >= 2, 'DMC performed load and reload fetches');
-  assert.deepEqual(fetchCycles.slice(0, 2), [6, 58], 'NES-integrated DMC fetch cycles');
+  assert.deepEqual(fetchCycles.slice(0, 2), [12, 58], 'NES-integrated DMC fetch cycles (absolute after reset base 7)');
   assert.equal(sys.apu.dmc.dmaStallCyclesTotal, 7, 'NES integration reports 3 + 4 stolen cycles');
 });
 

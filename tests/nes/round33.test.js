@@ -646,20 +646,24 @@ test('Round 33 audio ROM markers and golden audio hashes for existing ROMs', () 
   // sequence value (NESdev APU Triangle, reset position 0 = 15) instead of
   // returning 0; (2) the RC high-pass starts at its quiescent point on the idle
   // mixer baseline (triangle 15), so a ROM that never writes the APU still
-  // outputs exact zero instead of an artificial startup DC pop. Those two
-  // changes alter the startup samples of apu-timing and mmc5 (new hashes);
-  // mmc5a returns to its pre-round-36 hash because the constant held baseline
-  // is removed by the AC coupling exactly like the old zero baseline.
+  // outputs exact zero instead of an artificial startup DC pop.
+  // Round 37 models the 7-cycle /RESET bus sequence: Nes.reset() now advances
+  // the APU by 7 CPU cycles and the PPU by 21 dots while reset holds, so the
+  // first opcode and every later write are 7 cycles later on the APU/PPU
+  // timeline. The same number of samples (22013) is still produced per 30
+  // frames, but the frame window and every startup write move relative to the
+  // frame boundary, changing all three hashes. The mixer/filter math itself
+  // is unchanged (tested directly in round33/round37).
   assert.deepEqual(goldenAudioHash('polycore-apu-timing.nes', 30), {
-    hash: '1072d98a862c8ad98a7ec7c337f4cc96be3be35fe2f85a6b68265d70f06bd4b3',
+    hash: '539ab96336692e64d60b4419657df60734b32ebda3d113b96a4a27c8ae42cc80',
     total: 22013,
   });
   assert.deepEqual(goldenAudioHash('polycore-mmc5.nes', 30), {
-    hash: 'a3454fef98f2797aff609087810b68f761369065a54bb78153fb2d912cf645b5',
+    hash: '4f61f2c2467570893cecb44036087df4264eb96bb7dc17f05331bc63209f4700',
     total: 22013,
   });
   assert.deepEqual(goldenAudioHash('polycore-mmc5a.nes', 30), {
-    hash: '372a30338aeb040f9d168aee672c36a0f7d659f2bde4120d476e6b2398f2e150',
+    hash: '3a61dd57607b5e717d3f6a67be78d563b81874a5cf012871b7881df96adeeb2f',
     total: 22013,
   });
 });
