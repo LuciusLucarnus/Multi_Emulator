@@ -7569,16 +7569,18 @@ def make_huc3_round27_test():
 
 
 def make_ppu_mode3_scroll_test():
-    """Round 28 PPU mode-3 length ROM. For each table case it turns the LCD
-    off/on with a given SCX/SCY/WX/WY/LCDC, synchronizes on the line-1 mode 2
-    STAT edge (HALT), then enables the mode 0 STAT source in the mode 2 ISR
-    and runs a 120-NOP sled. The mode 0 interrupt's pushed return address
+    """Round 28/29 PPU mode-3 length ROM. For each table case it turns the
+    LCD off/on with a given SCX/SCY/WX/WY/LCDC, synchronizes on the line-1
+    mode 2 STAT edge (HALT), then enables the mode 0 STAT source in the mode 2
+    ISR and runs a 120-NOP sled. The mode 0 interrupt's pushed return address
     minus the sled start gives the number of M-cycles executed since the sled
     began, quantized to the 4-dot M-cycle grid. Prints "<case letter>=<k>"
-    for cases A..Q and "PPU28OK" (0xC011=0x5A), or "PPU28NO" on failure.
-    Table order: SCX 0..7 (A-H), SCY 1/7/255 (I-K), window WX7/WX0/WX0+SCX1/
-    WX10+SCX5/WX7+WY5/WX7+WY1 (L-Q). Results are also visible in WRAM at
-    0xC010 (last k), 0xC011 (marker) and 0xC020 (case count)."""
+    for 36 cases A..Z,a..j and "PPU28OK" (0xC011=0x5A), or "PPU28NO" on
+    failure. Table order: SCX 0..7 (A-H), SCY 1/7/255 (I-K), window WX7/
+    WX0/WX0+SCX1/WX10+SCX5/WX7+WY5/WX7+WY1 (L-Q), SCY 15/127 and SCX+SCY
+    (R-U), window WX0 with SCX 2..7 (V-Z,a), WX7 with SCX 1/3/5/7 (b-e),
+    WX10 with SCX 0/1/2/7 (f-i), WX7 with WY=0 (j). Results are also visible
+    in WRAM at 0xC010 (last k), 0xC011 (marker) and 0xC020 (case count)."""
     cases = [
         (0x91, 0, 0, 0, 0),      # A base SCX=0
         (0x91, 1, 0, 0, 0),      # B SCX=1
@@ -7597,6 +7599,25 @@ def make_ppu_mode3_scroll_test():
         (0xB1, 5, 0, 10, 0),     # O window WX=10, SCX=5
         (0xB1, 0, 0, 7, 5),      # P WY=5 not reached on line 1
         (0xB1, 0, 0, 7, 1),      # Q WY=1 reached on line 1
+        (0x91, 0, 15, 0, 0),     # R SCY=15
+        (0x91, 0, 127, 0, 0),    # S SCY=127
+        (0x91, 3, 200, 0, 0),    # T SCX=3, SCY=200
+        (0x91, 7, 255, 0, 0),    # U SCX=7, SCY=255
+        (0xB1, 2, 0, 0, 0),      # V window WX=0, SCX=2
+        (0xB1, 3, 0, 0, 0),      # W window WX=0, SCX=3
+        (0xB1, 4, 0, 0, 0),      # X window WX=0, SCX=4
+        (0xB1, 5, 0, 0, 0),      # Y window WX=0, SCX=5
+        (0xB1, 6, 0, 0, 0),      # Z window WX=0, SCX=6
+        (0xB1, 7, 0, 0, 0),      # a window WX=0, SCX=7
+        (0xB1, 1, 0, 7, 0),      # b window WX=7, SCX=1
+        (0xB1, 3, 0, 7, 0),      # c window WX=7, SCX=3
+        (0xB1, 5, 0, 7, 0),      # d window WX=7, SCX=5
+        (0xB1, 7, 0, 7, 0),      # e window WX=7, SCX=7
+        (0xB1, 0, 0, 10, 0),     # f window WX=10, SCX=0
+        (0xB1, 1, 0, 10, 0),     # g window WX=10, SCX=1
+        (0xB1, 2, 0, 10, 0),     # h window WX=10, SCX=2
+        (0xB1, 7, 0, 10, 0),     # i window WX=10, SCX=7
+        (0xB1, 0, 0, 7, 0),      # j window WX=7, WY=0
     ]
     ncases = len(cases)
     a = Asm()
@@ -7684,7 +7705,13 @@ def make_ppu_mode3_scroll_test():
     a.ldh_to(0xFF)
     a.ldh_to(0x0F)
     a.ld_a_nn(0xC020)
-    a.add_a_n(0x41)          # 'A' + case index
+    a.cp_n(26)
+    a.jr_c("letter_upper")
+    a.add_a_n(0x47)          # 'a' + (index - 26)
+    a.jr("letter_done")
+    a.label("letter_upper")
+    a.add_a_n(0x41)          # 'A' + index
+    a.label("letter_done")
     a.call("serial_putc")
     a.ld_a_n(ord("="))
     a.call("serial_putc")
@@ -7756,6 +7783,379 @@ def make_ppu_mode3_scroll_test():
                      rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
                      code=bytes(code), code_limit=0x1800,
                      extra={0x48: vector}, blobs={0x2000: bytes(table)})
+
+
+def make_apu_trigger_phase_test():
+    """Round 29 CGB ROM: pulse trigger startup phase vs DIV-APU position.
+
+    CH1 is powered on and triggered from the inactive state with duty 3 and
+    volume 8 (PCM12 = 0x00 before the first duty step, 0x08 afterwards).
+    Part 1 runs in normal speed and triggers at eight different DIV values
+    (DIV bits 5-7 = frame-sequencer positions 0..7, bit 4 held low), sampling
+    PCM12 after 63 and 64 NOPs (read at 264/268 base clocks after the trigger,
+    i.e. around the 256+10 T-cycle first duty step). Part 2 switches to CGB
+    double speed and samples after 129/130 NOPs for both M-cycle parities.
+    Prints D0..D7=<v63>,<v64>, P0/P1=<v129>,<v130> and APU29OK (0xC010=0x5A)
+    or APU29NO. Normal speed: every DIV position has the same phase (000,008).
+    Double speed: phase parity 0 gives 000,008 (+10 delay), parity 1 gives
+    008,008 (+8 delay). Values also live in WRAM 0xC000..0xC023."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off
+    a.ldh_to(0x26)            # APU off
+    a.ldh_to(0x04)            # DIV = 0
+
+    def emit_trial(nops, extra_nop):
+        a.xor_a()
+        a.ldh_to(0x26)            # APU off (keeps length counters, resets channels)
+        a.ld_a_n(0x80)
+        a.ldh_to(0x26)            # APU on -> power-on resets duty_pos and phase
+        a.ld_a_n(0x77)
+        a.ldh_to(0x24)            # NR50 max volume
+        a.ld_a_n(0x11)
+        a.ldh_to(0x25)            # NR51 CH1 both sides
+        a.ld_a_n(0xC0)
+        a.ldh_to(0x11)            # NR11 duty 3 (75%), length 0
+        a.ld_a_n(0x80)
+        a.ldh_to(0x12)            # NR12 volume 8, DAC on
+        a.ld_a_n(0xC0)
+        a.ldh_to(0x13)            # NR13 freq low = 0xC0
+        if extra_nop:
+            a.nop()               # flips APU phase in double speed
+        a.ld_a_n(0x87)
+        a.ldh_to(0x14)            # NR14 trigger, freq 0x7C0 (base 256 T)
+        for _ in range(nops):
+            a.nop()
+        a.ldh_from(0x76)          # PCM12 after nops
+
+    # Part 1: normal speed, eight DIV bits 5-7 positions (bit 4 low).
+    for s in range(8):
+        target = (s << 5) & 0xE0
+        lbl = "wait_div_%d" % s
+        a.label(lbl)
+        a.ldh_from(0x04)
+        a.and_n(0xF0)
+        a.cp_n(target)
+        a.jr_nz(lbl)
+        emit_trial(63, False)
+        a.ld_nn_a(0xC000 + s * 2)
+        emit_trial(64, False)
+        a.ld_nn_a(0xC001 + s * 2)
+
+    # Part 2: CGB double speed, both M-cycle trigger parities.
+    a.ld_a_n(0x01)
+    a.ldh_to(0x4D)
+    a.db(0x10, 0x00)          # STOP -> double speed
+    for p in range(2):
+        emit_trial(129, p == 1)
+        a.ld_nn_a(0xC020 + p * 2)
+        emit_trial(130, p == 1)
+        a.ld_nn_a(0xC021 + p * 2)
+
+    # Print results.
+    for s in range(8):
+        a.ld_a_n(ord("D"))
+        a.call("serial_putc")
+        a.ld_a_n(ord("0") + s)
+        a.call("serial_putc")
+        a.ld_a_n(ord("="))
+        a.call("serial_putc")
+        a.ld_a_nn(0xC000 + s * 2)
+        a.call("print_dec3")
+        a.ld_a_n(ord(","))
+        a.call("serial_putc")
+        a.ld_a_nn(0xC001 + s * 2)
+        a.call("print_dec3")
+        a.ld_a_n(10)
+        a.call("serial_putc")
+    for p in range(2):
+        a.ld_a_n(ord("P"))
+        a.call("serial_putc")
+        a.ld_a_n(ord("0") + p)
+        a.call("serial_putc")
+        a.ld_a_n(ord("="))
+        a.call("serial_putc")
+        a.ld_a_nn(0xC020 + p * 2)
+        a.call("print_dec3")
+        a.ld_a_n(ord(","))
+        a.call("serial_putc")
+        a.ld_a_nn(0xC021 + p * 2)
+        a.call("print_dec3")
+        a.ld_a_n(10)
+        a.call("serial_putc")
+
+    # Self-check: normal speed all 000,008; double speed P0=000,008, P1=008,008.
+    for s in range(8):
+        a.ld_a_nn(0xC000 + s * 2)
+        a.cp_n(0)
+        a.jp_nz("fail")
+        a.ld_a_nn(0xC001 + s * 2)
+        a.cp_n(8)
+        a.jp_nz("fail")
+    a.ld_a_nn(0xC020)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ld_a_nn(0xC021)
+    a.cp_n(8)
+    a.jp_nz("fail")
+    a.ld_a_nn(0xC022)
+    a.cp_n(8)
+    a.jp_nz("fail")
+    a.ld_a_nn(0xC023)
+    a.cp_n(8)
+    a.jp_nz("fail")
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    for ch in "APU29OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    for ch in "APU29NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    a.label("print_dec3")
+    a.ld_b_n(0)
+    a.label("pd_h")
+    a.cp_n(100)
+    a.jr_c("pd_h_done")
+    a.sub_n(100)
+    a.inc_b()
+    a.jr("pd_h")
+    a.label("pd_h_done")
+    a.ld_e_a()
+    a.ld_a_b()
+    a.add_a_n(0x30)
+    a.call("serial_putc")
+    a.ld_a_e()
+    a.ld_b_n(0)
+    a.label("pd_t")
+    a.cp_n(10)
+    a.jr_c("pd_t_done")
+    a.sub_n(10)
+    a.inc_b()
+    a.jr("pd_t")
+    a.label("pd_t_done")
+    a.ld_e_a()
+    a.ld_a_b()
+    a.add_a_n(0x30)
+    a.call("serial_putc")
+    a.ld_a_e()
+    a.add_a_n(0x30)
+    a.call("serial_putc")
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE APU29", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0xC0,
+                     code=code, code_limit=0x1800)
+
+
+def make_lcd_off_round29_test():
+    """Round 29 DMG ROM: common LCD-off patterns.
+
+    Covers LY=0 and STAT mode bits 00 while the LCD is off, LY writes ignored,
+    VRAM/OAM free reads and writes while off, no STAT interrupt while off, the
+    frozen LY=LYC coincidence latch across LCD off/on (LYC writes stored but
+    not compared while off, refreshed at LCD on), VRAM/OAM free immediately
+    after switching the LCD off during mode 3, and preserved VRAM/OAM after
+    re-enabling. Prints LCO29OK (0xC010=0x5A) or LCO29NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off (was on after post-boot)
+    a.ldh_to(0x41)            # STAT = 0
+    a.ldh_to(0xFF)            # IE = 0
+    a.ldh_to(0x0F)            # IF = 0
+
+    # LY reads 0 and STAT mode bits read 00 while the LCD is off.
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.jp_nz("fail")
+    # Writing LY while off is ignored.
+    a.ld_a_n(0x55)
+    a.ldh_to(0x44)
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+
+    # VRAM and OAM are freely readable and writable while off.
+    a.ld_hl_nn(0x8000)
+    a.ld_b_n(32)
+    a.ld_a_n(0x5A)
+    a.label("vram_fill")
+    a.ld_hl_inc_a()
+    a.dec_b()
+    a.jr_nz("vram_fill")
+    a.ld_hl_nn(0x8000)
+    a.ld_b_n(32)
+    a.label("vram_check")
+    a.ld_a_hl_inc()
+    a.cp_n(0x5A)
+    a.jp_nz("fail")
+    a.dec_b()
+    a.jr_nz("vram_check")
+    a.ld_a_n(0xA5)
+    a.ld_nn_a(0x9FFF)
+    a.ld_a_nn(0x9FFF)
+    a.cp_n(0xA5)
+    a.jp_nz("fail")
+    a.ld_a_n(0x3C)
+    a.ld_nn_a(0xFE00)
+    a.ld_a_nn(0xFE00)
+    a.cp_n(0x3C)
+    a.jp_nz("fail")
+
+    # All STAT sources enabled while off: no STAT interrupt request.
+    a.ld_a_n(0x78)
+    a.ldh_to(0x41)
+    a.xor_a()
+    a.ldh_to(0x0F)
+    a.ld_b_n(8)
+    a.label("irq_outer")
+    a.ld_c_n(0)
+    a.label("irq_inner")
+    a.dec_c()
+    a.jr_nz("irq_inner")
+    a.dec_b()
+    a.jr_nz("irq_outer")
+    a.ldh_from(0x0F)
+    a.and_n(0x02)
+    a.jp_nz("fail")
+    a.xor_a()
+    a.ldh_to(0x41)
+    a.ldh_to(0x0F)
+
+    # LY=LYC coincidence latch: LY=0==LYC=0 after LCD on; match at LY=3;
+    # LCD off freezes bit 2; LYC write while off is stored but ignored until
+    # LCD on refreshes the comparison.
+    a.ld_a_n(0x00)
+    a.ldh_to(0x45)            # LYC=0
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)            # LCD on: line 0 mode 2
+    a.ldh_from(0x41)
+    a.and_n(0x04)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    a.label("wait_ly3")
+    a.ldh_from(0x44)
+    a.cp_n(3)
+    a.jr_nz("wait_ly3")
+    a.ld_a_n(3)
+    a.ldh_to(0x45)            # LYC=3 during line 3: immediate match
+    a.ldh_from(0x41)
+    a.and_n(0x04)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    a.xor_a()
+    a.ldh_to(0x40)            # LCD off mid-line
+    a.ldh_from(0x41)
+    a.and_n(0x07)             # mode bits 00, coincidence still 1
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ld_a_n(0x12)
+    a.ldh_to(0x45)            # ignored for comparison while off
+    a.ldh_from(0x45)
+    a.cp_n(0x12)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x07)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)            # LCD on: LY=0 vs LYC=0x12 -> no match
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jp_nz("fail")
+    a.ldh_from(0x41)
+    a.and_n(0x04)
+    a.jp_nz("fail")
+    a.xor_a()
+    a.ldh_to(0x45)            # LYC=0 while on -> match
+    a.ldh_from(0x41)
+    a.and_n(0x04)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+
+    # Switching the LCD off during mode 3 frees VRAM and OAM immediately.
+    a.label("wait_mode3")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x03)
+    a.jr_nz("wait_mode3")
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ld_a_n(0x77)
+    a.ld_nn_a(0x8123)
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.jp_nz("fail")
+    a.ld_a_nn(0x8123)
+    a.cp_n(0x77)
+    a.jp_nz("fail")
+    a.ld_a_n(0x66)
+    a.ld_nn_a(0xFE10)
+    a.ld_a_nn(0xFE10)
+    a.cp_n(0x66)
+    a.jp_nz("fail")
+
+    # Re-enable: LY runs again and VRAM/OAM keep their contents.
+    a.ld_a_n(0x91)
+    a.ldh_to(0x40)
+    a.label("wait_ly1")
+    a.ldh_from(0x44)
+    a.cp_n(1)
+    a.jr_nz("wait_ly1")
+    a.label("wait_hblank")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.jr_nz("wait_hblank")
+    a.ld_a_nn(0x8123)
+    a.cp_n(0x77)
+    a.jp_nz("fail")
+    a.ld_a_nn(0xFE10)
+    a.cp_n(0x66)
+    a.jp_nz("fail")
+    a.ld_a_nn(0x8000)
+    a.cp_n(0x5A)
+    a.jp_nz("fail")
+
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    for ch in "LCO29OK":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    for ch in "LCO29NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE LCD29", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
 
 
 def main():
@@ -7865,6 +8265,8 @@ def main():
         "mmm01_lock27_test.gb": make_mmm01_lock27_test(),
         "huc3_round27_test.gb": make_huc3_round27_test(),
         "ppu_mode3_scroll_test.gb": make_ppu_mode3_scroll_test(),
+        "apu_trigger_phase_test.gb": make_apu_trigger_phase_test(),
+        "lcd_off_round29_test.gb": make_lcd_off_round29_test(),
     }
     for name, data in roms.items():
         if name in skip:

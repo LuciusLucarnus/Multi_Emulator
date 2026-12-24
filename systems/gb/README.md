@@ -6,7 +6,7 @@ wenn keine Boot-ROM gesetzt ist; eine vom Nutzer gelieferte DMG- oder
 CGB-Boot-ROM kann geladen und ausgeführt werden (keine Boot-ROM-Dateien im
 Repo). Eingebunden über eine kleine C-API (Adapter, siehe unten).
 
-Stand: Branch `main`, Runde 28. Runde 28 schärft die Hardware-Genauigkeit ohne neue Feature-Fläche: **PPU/STAT** (automatische Mode-0/1/2-Kanten melden IF 4 Dots später, während die STAT-Linie/Blocking sofort wechselt; LY/LYC-Latch friert bei LCD-off ein, LYC-Writes wirken erst mit LCD an; DMG-STAT-Write-Bug mit einem M-Cycle `$78` nur auf DMG, nicht auf CGB/Compat; Mode 3: SCX-Bits 0–2 verlängern um 0–7 Dots, SCY hat keinen Einfluss, Window +6 Dots außer WX=0 mit SCX%8≠0 → −1 Dot; Test-ROM `ppu_mode3_scroll_test.gb` mit 17 Fällen A–Q: 036, 037×4, 038×3, 036×3, 038×3, 039, 036, 038, Marker `PPU28OK`). **DMA** (OAM-DMA 640 Dots Transfer plus 1 Start-M-Cycle, pausiert in HALT/STOP; Quellen <`$E000` roh, auf DMG `$E000–$FFFF` als WRAM-Echo `src−$2000`, auf CGB `$FF` nach Mooneye `sources-GS`; VRAM/OAM-Zugriffssperre in Mode 3; HDMA/OAM-Seitenschreibkonflikt nach SameBoy `GB_hdma_run` bei Phase 2 mod 4 bzw. im Doppeltempo). **APU** (Puls-Trigger +10 Basistakte aus inaktiv / +6 bei Retrigger mit erhaltenen Timer-Bits 0–1 und Duty-Position; erster Duty-Schritt aus inaktiv im analogen Mixer unterdrückt, `PCM12/34` nicht; Sweep-Overflow/Negate-Reset; 7-Bit-LFSR; DMG-Wave-RAM-Fenster/CGB-Umleitung auf das laufende Byte; vorhandener Power-On-Frame-Sequencer-Skip samt Extra-Length-Clock getestet). **CPU** (HALT-Bug, EI;EI/EI;DI, Interrupt-Priorität und Mooneye `interrupts/ie_push`: IE/IF werden nach dem High-Byte-Push neu geprüft, Low-Push ist zu spät). **STOP** (Timer in beiden Modi eingefroren; DMG friert zusätzlich PPU/APU im Low-Power-Halt ein, CGB lässt LCD/APU weiterlaufen). **Save-State** weiter v5 mit Block `GB27` v2 = GB27-v1-Payload + 6-Byte-Runde-28-Tail (PPU `lyc_match_`/`stat_irq_delay_`/`stat_irq_delay_active_`, APU `ch1/ch2.start_suppress`, `hdma_oam_phase_`); `GB27` v1, `GB23`/`GB22` und v5 ohne Block laden weiter und setzen die neuen Felder zurück; 300-Frame-Roundtrip exakt auf DMG und CGB. Runde 27 machte die nach Runde 26 verbliebenen Schätzungen echt: **Game Boy Printer** am Link-Port als serielles Gerät (Pakete `0x88 0x33`, Kommandos 0x01 Initialize, 0x04 Data/Data-End bei Länge 0, 0x02 Print mit 4 Byte bzw. Data-Alias, 0x0F Status, 0x08 Break; Checksumme, zwei Dummy-Nullbytes mit Antwort 0x81 und Status; Statusbits 0 Checksumme, 1 Druckt, 2 Bild voll, 3 Unverarbeitet, 4 Paketfehler, 5 Papierstau, 6 Sonstiger Fehler, 7 Batterie schwach; exakter 30-Hz-Basistakt-Akkumulator mit 4.194.304/30 Basistakten pro 16-Dot-Band, neun Bänder = 5760 Byte 2-bpp in 20×18-Tile-Layout, Bilddaten-Event mit Callback und C-API/WASM-Exporten wie beim Rumble; das Timing ist ein Host-Ausgabemodell, keine Mechanik-Simulation). **CGB-IR:** zwei CGB-Kerne im Lockstep über `connect_infrared`, Flanken-Warteschlange mit 32 Plätzen und Verzögerung, 16-Bit-Burst als Software-Protokoll (Pulsbreiten 1U/2U, Slot 4U, Sync 4U an + 2U aus, Abtastung 1,5U nach der Flanke), vollständiger 16-Bit-Empfang und Abbruch mitten im Burst als Timeout; das ist ausdrücklich kein CGB-Hardwaremodus. **Cartridges:** MBC6 mit echtem Flash-Kommandoablauf (AA/55/80 + AA/55/30 Sektor-Erase, AA/55/10 Chip-Erase, 80/AA/55 Hidden-Kommandos), zwei Fenstern und Busy-Zeiten (Page/Sektor/Hidden 6291 M-Cycles ≈ 6 ms, Chip-Erase 52429 ≈ 50 ms; Schreiben während Busy setzt Timeout-Bit 4, 0xF0 wird ignoriert, Änderung erst nach Busy); MBC7-93LC56 mit WRITE/ERASE 4194, ERAL 8389, WRAL 16777 M-Cycles, DO low während Busy, CS-Poll und verzögerter Übernahme; MMM01 mit schreibgeschützter ROM-Bank-Low-Maske; HuC3 mit IR-Warmup 32000 und Fade 25048 M-Cycles im selben Tick/Kern wie die RTC. **Save-State:** weiter v5 mit neuem versioniertem Block `GB27` v1 = alter GB23-Payload (8352 Byte) + Runde-27-Tail (Cart 27 + Printer 5826 + Serial-Pending 2 = 5855 Byte; bei laufendem Druckjob zusätzlich die 5760-Byte-Jobkopie); `GB23`, `GB22` und v5 ohne Block laden weiter und setzen die Runde-27-Felder zurück. Acht neue Test-ROMs nur in `systems/gb/build/roms` (der 83er-Frontend-Katalog bleibt unverändert), `test_round27.cpp`; die vier geänderten Bestands-ROMs `mbc6_test.gb`, `mbc7_test.gb`, `mbc7_edge_test.gb`, `huc3_test.gb` wurden bytegleich in `tests/roms/gb/` regeneriert. Bewusste Schätzungen: Printer-30-Hz-Ausgabe/Mechanik und Fehlerursachen sind Host-Modell; IR-Burst ist ein definiertes Software-Protokoll mit U ≈ 384 Basistakten, keine elektrische/optische Vermessung; MBC6-Busy-Zeiten sind Datenblatt-Näherungen (Page/Sektor 6 ms, Chip 50 ms), MBC7-Busy-Zeiten sind 93LC56-Datenblattwerte, HuC3-Warmup/Fade folgen der SameBoy-Konvention; keine echten analogen Pegel/Träger. Runde 26 schloss die Audio-/Erkennungsgrenzen aus Runde 25: analoge Ausgabekette mit DAC-Gleichspannungsoffset und Spanne (DMG 0,7–3,7 V, CGB 1,92–2,74 V), Pan-Docs-HPF und echtem 1-Pol-RC-Tiefpass pro Modell (6 dB/Okt, DMG 33 kHz / CGB 24 kHz, Quellen und Unsicherheit unten), exakte 1024-Basistakt-DAC-Off-Rampe, Mesen-Zombie-Envelope-Writes inkl. `value & 0xF8 == 0`, Power-On-Frame-Sequencer-Skip für beide Modelle (Mesen/SameBoy, inkl. Extra-Length-Clock während des Skips), VIN-Default 0 (schwebender Pin = Mittenpegel/Stille), Test-ROM `apu_round26_test.gb` mit 300-Frame-Audio-Hash (`0x824078A9`), neue MBC30-Regel nur aus MBC3+RAM-Typ 0x10/0x12/0x13, vollständigem Bild und ROM>2 MiB oder RAM-Code 0x05 (keine 128-KiB-Kappung mehr) sowie `test_round26.cpp`; Test-ROM-Katalog bleibt bei 83 GB-ROMs (Frontend unverändert, das neue ROM wird nur nach `systems/gb/build/roms` gebaut). Runde 25 schärfte die APU (CH3-Trigger-Delay +6 Basistakte, Retrigger-Quellbyte `((pos+1)>>1)&15`, Wave-RAM-Zugriff beim dritten Sample über `pos>>1`, DC-Offset/HPF und Box-Filter-Grenzen) und die Doppeltempo-Umschaltung (32770 M-Cycles Pause im neuen Takt, sofortiger KEY1-Speed-Flip bei STOP, 65540/131080 Basis-Dots); dazu kamen `apu_round25_test.gb`, `double_speed_round25_test.gb`, `test_round25.cpp` und die ROM-Zählungen (83 GB-ROMs). Runde 24 schärft Kamera, SGB-Objekte, GBC-IR-Konstante und MBC30-Erkennung: Die Game Boy Camera nutzt ein belegtes Sensor-/Optikmodell (`set_camera_scene_callback`, 128×112 Lux, M64282FP-Kurven, Belichtung, Gain-Tabelle +6 dB bei G4, Edge-Kernel, Dark Level/Strom, 2 mV-rms-Rauschen als Annahme, Komparator/Invert) und einen Dither-Matrix-Helfer (`camera_build_dither_matrix`: flach, Bayer 4×4, 2×2-Blöcke); der Scene-Callback hat Vorrang vor Raw- und Legacy-Callback. SGB-Objekte laufen über einen Scanline-Renderer nach bsnes: bis 32 sichtbare Sprites, 34 8-Pixel-Sliver, umgekehrte OAM-Fetch-Reihenfolge (niedrige Indizes fallen zuerst weg, niedrigster Index gewinnt), X=256 verbraucht einen Sliver und bleibt unsichtbar, X=257..(512-Breite) wird abgelehnt, Priorität 3 sichtbar über dem GB-Bild, Prioritäten 0–2 belegen Slots bleiben transparent. Die GBC-IR-Einschwingzeit 512 Basisclocks ist als 256 Doppeltempo-CPU-Cycles (Pan Docs „a few hundred cycles“) belegt; MBC30 wird nur bei MBC3+RAM-Typen 0x10/0x12/0x13, vollständigem Bild und entweder ROM>2 MiB oder RAM-Code 0x05 bei ROM≥1 MiB erkannt. Dazu kommen drei neue Test-ROMs, `test_round24.cpp` und die ROM-Zählungen (81); Save-State bleibt `GB23` (8352 Byte). Runde 23 präzisierte die vier grob nachgebildeten Runde-22-Teile: Camera-Rohbild über die Threshold-Matrix (`set_camera_raw_callback`, 128×112 8-Bit, Zellzuordnung `cell = 4*(y&3)+(x&3)`, Komparator `sample<r0 → Farbe 3, <r1 → 2, <r2 → 1, sonst 0`, Invert Bit 3 von A004; Legacy-0..3-Callback wird auf `level*85` abgebildet und bleibt ohne Matrix direkt 2-bpp), Tilt in mg (`set_tilt_acceleration_mg`, `kTiltCountsPerG = 0x70`, Delta = round(mg*112/1000), +X/+Y erhöhen den Rohwert, Slew/Clamp und Latch 0x55/0xAA bleiben), HuC3-IR Mode-E-Read (`0x80 | (cmd&7)<<4 | result&0x0C | light`, gemeinsame Bits mit Mode C über Maske `0x7C`, Bit 1 immer 0, eigenes LED unsichtbar) und SGB-Objekte (OBJ_TRN-Control nur Bits 0–1, Paletten-IDs nur bei Control-Bit 1, `obj_palette_color(slot,color)` aus vier Systempaletten mit Wrap `(id+color/4)&0x1FF`, OAM pro Frame aus VRAM `$8F90–$8FEF` plus MSB `$8FF0–$8FF5` gelatcht, 8×8/16×16 inkl. Flips und Paletten 4–7, `obj_pixel`/`compose_frame_with_objects`, OBJ-CHR bleibt getrennt). Der Save-State-Block heißt jetzt `GB23` (GB22-Payload + `ir_delay_` + SGB-OAM = 8352 Byte; `GB22`, v5 ohne Block und v1–v4 laden weiter). Dazu kommen vier neue Test-ROMs, `test_round23.cpp` und die ROM-Zählungen (78). Runde 22 schloss die Sensorik- und Sonderhardware-Lücken: MBC30 mit 8-Bit-ROM-Bank (256 Bänke) und 8 RAM-Bänken (64 KiB), Game-Boy-Camera mit 88-Bit-Sensor-Schieberegister (8×11 Bit, ein Bit pro zwei M-Cycles), Sensorregistern A001–A005/P/M/X/A004 und Threshold-Matrix A006–A035, Tilt-Modell für MBC7 (Neigung in Q16 mit Rate, Kalibrierung, Neutral/Target, Ereigniszähler und Callback wie beim Rumble), HuC3-IR-Kopplung zweier Kerne plus Status-Handshake, TAMA5-Timer-Stopp/Start (0x40/0x41) und Alarm-Flags (0x50/0x51), bitgenaues GBC-IR-Timing (Flankenverzögerung 0–65535 Basisclocks, Enable-Settle 512 Dots bei vorhandenem Träger, Fade nach 12583 Dots) sowie SGB-Ausbau (OBJ-CHR_TRN getrennt über Bit 1, ICON_EN-Getter, ATTR_BLK inside+outside ohne Middle). Dazu kommen sieben neue Test-ROMs, `test_round22.cpp`, der versionierte Save-State-Block `GB22` am Ende des v5-Bodys (alte v5- und v1–v4-Stände laden weiter) und die angepassten ROM-Zählungen (74). Runde 21 schärft die APU (Rechteck-Sweep mit
+Stand: Branch `main`, Runde 29. Runde 29 schließt die offenen Schätzungen aus Runde 28: **Puls-Trigger/DIV-APU-Phase:** Der +10/+6-Offset hängt nicht von DIV-Bits 5–7 oder der Frame-Sequencer-Position ab. Pan Docs nennt nur, dass die unteren zwei Timer-Bits unverändert bleiben und die Duty-Position nicht zurückgesetzt wird; SameBoy `apu.c` (`delay = 6 ± lf_div`, 2-MHz-Ticks) und Mesen `GbSquareChannel.cpp` (`IsOddApuCycle`) machen die freilaufende 1-MHz-APU-Phase verantwortlich, SameSuite `channel_1_delay`/`channel_1_restart` bestätigen netto +10/+8 aus inaktiv und +6/+4 bei Retrigger; Mealybug/GBDev „The Cycle-Accurate Game Boy Docs“ nennt für DIV nur Sweep/Fade/Timeout (APU-Update bei DIV-Bit-5-Fall) und sagt ausdrücklich, dass die Wellenform-Erzeugung von einem anderen Timer getrieben wird (kein DIV-APU-Einfluss auf den Trigger-Start dokumentiert). Modelliert als 2-Bit-Zähler `APU::clock_phase_` (jeder Basistakt +1, Phase = Bit 1, Power-On setzt 0); im Normaltempo landen alle CPU-Writes auf Phase 0 (+10/+6), im CGB-Doppeltempo alterniert die Phase pro M-Cycle (+10/+8 bzw. +6/+4). Welches Phase-Bit ein Single-Speed-Write trifft, ist nicht dokumentiert und bleibt Projektkonvention. Neues CGB-Test-ROM `apu_trigger_phase_test.gb` triggert bei DIV-Bits 5–7 = 0..7 (Bit 4 low) und gibt `D0..D7=000,008` aus, im Doppeltempo `P0=000,008`, `P1=008,008`, Marker `APU29OK`. **Mode 3:** `ppu_mode3_scroll_test.gb` auf 36 Fälle A–Z,a–j erweitert (WX0 mit SCX2–7, WX7 mit SCX1/3/5/7, WX10 mit SCX0/1/2/7, WX7+WY0, SCY15/127/200/255) und im Test festgeschrieben; direkter Kreuztest mit 1344 Fällen (SCX 0–7 × SCY 0/1/7/255 × WX 0/1/7/8/15/40/166 × WY 0–2 × LCDC) gegen `172 + (SCX&7) + Window` (+6, −1 bei WX=0 mit SCX%8≠0), WX≥167 ohne Window. **HDMA/OAM:** SameBoy-Phasenmodell (Phase 2 mod 4 im Normaltempo, jedes HDMA-Byte im Doppeltempo) bleibt; kein Sub-Dot-Anteil ist belegt, daher nichts implementiert (offen dokumentiert; Test deckt beide Tempi). **STOP-Freeze:** Nintendo-Programming-Manual sagt „all operation is halted except SIO external clock“, SameBoy friert DMG-PPU/APU ein, CGB nicht; exaktes PPU/APU-Resume-Verhalten ist nicht vermessen → ausdrücklich Modellannahme. **LCD-off:** neues DMG-Test-ROM `lcd_off_round29_test.gb` deckt LY/STAT (LY=0, STAT-Mode-Bits 00, LY-Write ignoriert), STAT-Interrupt-Stille, VRAM/OAM-Schreib-/Lesbarkeit, gefrorenes LY=LYC-Latch mit LYC-Write erst bei LCD an, sofortigen VRAM/OAM-Zugriff nach LCD-aus in Mode 3 und Erhalt nach Re-Enable; Marker `LCO29OK`. Offen bleiben weitere Glitch-Muster (CPU-Zugriffe exakt an der LCD-off-Flanke, OAM/VRAM beim Einschalten innerhalb der ersten Zeile, Sub-Dot-Latch). **Save-State:** bleibt v5, `GB27` v3 = v2-Payload + 1 Byte `APU::clock_phase_` (Leerlauf 8352+5855+6+1 = 14214 Byte); Loader akzeptiert `GB27` v1–v3, `GB23`/`GB22`/v5, ältere Versionen setzen Phase 0; 300-Frame-Roundtrip im CGB-Doppeltempo mit Phase 2 byteidentisch. Neue ROMs nur in `build/roms` (83er-Frontend-Katalog unverändert). Runde 28 schärfte die Hardware-Genauigkeit ohne neue Feature-Fläche: **PPU/STAT** (automatische Mode-0/1/2-Kanten melden IF 4 Dots später, während die STAT-Linie/Blocking sofort wechselt; LY/LYC-Latch friert bei LCD-off ein, LYC-Writes wirken erst mit LCD an; DMG-STAT-Write-Bug mit einem M-Cycle `$78` nur auf DMG, nicht auf CGB/Compat; Mode 3: SCX-Bits 0–2 verlängern um 0–7 Dots, SCY hat keinen Einfluss, Window +6 Dots außer WX=0 mit SCX%8≠0 → −1 Dot; Test-ROM `ppu_mode3_scroll_test.gb` mit 17 Fällen A–Q: 036, 037×4, 038×3, 036×3, 038×3, 039, 036, 038, Marker `PPU28OK`). **DMA** (OAM-DMA 640 Dots Transfer plus 1 Start-M-Cycle, pausiert in HALT/STOP; Quellen <`$E000` roh, auf DMG `$E000–$FFFF` als WRAM-Echo `src−$2000`, auf CGB `$FF` nach Mooneye `sources-GS`; VRAM/OAM-Zugriffssperre in Mode 3; HDMA/OAM-Seitenschreibkonflikt nach SameBoy `GB_hdma_run` bei Phase 2 mod 4 bzw. im Doppeltempo). **APU** (Puls-Trigger +10 Basistakte aus inaktiv / +6 bei Retrigger mit erhaltenen Timer-Bits 0–1 und Duty-Position; erster Duty-Schritt aus inaktiv im analogen Mixer unterdrückt, `PCM12/34` nicht; Sweep-Overflow/Negate-Reset; 7-Bit-LFSR; DMG-Wave-RAM-Fenster/CGB-Umleitung auf das laufende Byte; vorhandener Power-On-Frame-Sequencer-Skip samt Extra-Length-Clock getestet). **CPU** (HALT-Bug, EI;EI/EI;DI, Interrupt-Priorität und Mooneye `interrupts/ie_push`: IE/IF werden nach dem High-Byte-Push neu geprüft, Low-Push ist zu spät). **STOP** (Timer in beiden Modi eingefroren; DMG friert zusätzlich PPU/APU im Low-Power-Halt ein, CGB lässt LCD/APU weiterlaufen). **Save-State** weiter v5 mit Block `GB27` v2 = GB27-v1-Payload + 6-Byte-Runde-28-Tail (PPU `lyc_match_`/`stat_irq_delay_`/`stat_irq_delay_active_`, APU `ch1/ch2.start_suppress`, `hdma_oam_phase_`); `GB27` v1, `GB23`/`GB22` und v5 ohne Block laden weiter und setzen die neuen Felder zurück; 300-Frame-Roundtrip exakt auf DMG und CGB. Runde 27 machte die nach Runde 26 verbliebenen Schätzungen echt: **Game Boy Printer** am Link-Port als serielles Gerät (Pakete `0x88 0x33`, Kommandos 0x01 Initialize, 0x04 Data/Data-End bei Länge 0, 0x02 Print mit 4 Byte bzw. Data-Alias, 0x0F Status, 0x08 Break; Checksumme, zwei Dummy-Nullbytes mit Antwort 0x81 und Status; Statusbits 0 Checksumme, 1 Druckt, 2 Bild voll, 3 Unverarbeitet, 4 Paketfehler, 5 Papierstau, 6 Sonstiger Fehler, 7 Batterie schwach; exakter 30-Hz-Basistakt-Akkumulator mit 4.194.304/30 Basistakten pro 16-Dot-Band, neun Bänder = 5760 Byte 2-bpp in 20×18-Tile-Layout, Bilddaten-Event mit Callback und C-API/WASM-Exporten wie beim Rumble; das Timing ist ein Host-Ausgabemodell, keine Mechanik-Simulation). **CGB-IR:** zwei CGB-Kerne im Lockstep über `connect_infrared`, Flanken-Warteschlange mit 32 Plätzen und Verzögerung, 16-Bit-Burst als Software-Protokoll (Pulsbreiten 1U/2U, Slot 4U, Sync 4U an + 2U aus, Abtastung 1,5U nach der Flanke), vollständiger 16-Bit-Empfang und Abbruch mitten im Burst als Timeout; das ist ausdrücklich kein CGB-Hardwaremodus. **Cartridges:** MBC6 mit echtem Flash-Kommandoablauf (AA/55/80 + AA/55/30 Sektor-Erase, AA/55/10 Chip-Erase, 80/AA/55 Hidden-Kommandos), zwei Fenstern und Busy-Zeiten (Page/Sektor/Hidden 6291 M-Cycles ≈ 6 ms, Chip-Erase 52429 ≈ 50 ms; Schreiben während Busy setzt Timeout-Bit 4, 0xF0 wird ignoriert, Änderung erst nach Busy); MBC7-93LC56 mit WRITE/ERASE 4194, ERAL 8389, WRAL 16777 M-Cycles, DO low während Busy, CS-Poll und verzögerter Übernahme; MMM01 mit schreibgeschützter ROM-Bank-Low-Maske; HuC3 mit IR-Warmup 32000 und Fade 25048 M-Cycles im selben Tick/Kern wie die RTC. **Save-State:** weiter v5 mit neuem versioniertem Block `GB27` v1 = alter GB23-Payload (8352 Byte) + Runde-27-Tail (Cart 27 + Printer 5826 + Serial-Pending 2 = 5855 Byte; bei laufendem Druckjob zusätzlich die 5760-Byte-Jobkopie); `GB23`, `GB22` und v5 ohne Block laden weiter und setzen die Runde-27-Felder zurück. Acht neue Test-ROMs nur in `systems/gb/build/roms` (der 83er-Frontend-Katalog bleibt unverändert), `test_round27.cpp`; die vier geänderten Bestands-ROMs `mbc6_test.gb`, `mbc7_test.gb`, `mbc7_edge_test.gb`, `huc3_test.gb` wurden bytegleich in `tests/roms/gb/` regeneriert. Bewusste Schätzungen: Printer-30-Hz-Ausgabe/Mechanik und Fehlerursachen sind Host-Modell; IR-Burst ist ein definiertes Software-Protokoll mit U ≈ 384 Basistakten, keine elektrische/optische Vermessung; MBC6-Busy-Zeiten sind Datenblatt-Näherungen (Page/Sektor 6 ms, Chip 50 ms), MBC7-Busy-Zeiten sind 93LC56-Datenblattwerte, HuC3-Warmup/Fade folgen der SameBoy-Konvention; keine echten analogen Pegel/Träger. Runde 26 schloss die Audio-/Erkennungsgrenzen aus Runde 25: analoge Ausgabekette mit DAC-Gleichspannungsoffset und Spanne (DMG 0,7–3,7 V, CGB 1,92–2,74 V), Pan-Docs-HPF und echtem 1-Pol-RC-Tiefpass pro Modell (6 dB/Okt, DMG 33 kHz / CGB 24 kHz, Quellen und Unsicherheit unten), exakte 1024-Basistakt-DAC-Off-Rampe, Mesen-Zombie-Envelope-Writes inkl. `value & 0xF8 == 0`, Power-On-Frame-Sequencer-Skip für beide Modelle (Mesen/SameBoy, inkl. Extra-Length-Clock während des Skips), VIN-Default 0 (schwebender Pin = Mittenpegel/Stille), Test-ROM `apu_round26_test.gb` mit 300-Frame-Audio-Hash (`0x824078A9`), neue MBC30-Regel nur aus MBC3+RAM-Typ 0x10/0x12/0x13, vollständigem Bild und ROM>2 MiB oder RAM-Code 0x05 (keine 128-KiB-Kappung mehr) sowie `test_round26.cpp`; Test-ROM-Katalog bleibt bei 83 GB-ROMs (Frontend unverändert, das neue ROM wird nur nach `systems/gb/build/roms` gebaut). Runde 25 schärfte die APU (CH3-Trigger-Delay +6 Basistakte, Retrigger-Quellbyte `((pos+1)>>1)&15`, Wave-RAM-Zugriff beim dritten Sample über `pos>>1`, DC-Offset/HPF und Box-Filter-Grenzen) und die Doppeltempo-Umschaltung (32770 M-Cycles Pause im neuen Takt, sofortiger KEY1-Speed-Flip bei STOP, 65540/131080 Basis-Dots); dazu kamen `apu_round25_test.gb`, `double_speed_round25_test.gb`, `test_round25.cpp` und die ROM-Zählungen (83 GB-ROMs). Runde 24 schärft Kamera, SGB-Objekte, GBC-IR-Konstante und MBC30-Erkennung: Die Game Boy Camera nutzt ein belegtes Sensor-/Optikmodell (`set_camera_scene_callback`, 128×112 Lux, M64282FP-Kurven, Belichtung, Gain-Tabelle +6 dB bei G4, Edge-Kernel, Dark Level/Strom, 2 mV-rms-Rauschen als Annahme, Komparator/Invert) und einen Dither-Matrix-Helfer (`camera_build_dither_matrix`: flach, Bayer 4×4, 2×2-Blöcke); der Scene-Callback hat Vorrang vor Raw- und Legacy-Callback. SGB-Objekte laufen über einen Scanline-Renderer nach bsnes: bis 32 sichtbare Sprites, 34 8-Pixel-Sliver, umgekehrte OAM-Fetch-Reihenfolge (niedrige Indizes fallen zuerst weg, niedrigster Index gewinnt), X=256 verbraucht einen Sliver und bleibt unsichtbar, X=257..(512-Breite) wird abgelehnt, Priorität 3 sichtbar über dem GB-Bild, Prioritäten 0–2 belegen Slots bleiben transparent. Die GBC-IR-Einschwingzeit 512 Basisclocks ist als 256 Doppeltempo-CPU-Cycles (Pan Docs „a few hundred cycles“) belegt; MBC30 wird nur bei MBC3+RAM-Typen 0x10/0x12/0x13, vollständigem Bild und entweder ROM>2 MiB oder RAM-Code 0x05 bei ROM≥1 MiB erkannt. Dazu kommen drei neue Test-ROMs, `test_round24.cpp` und die ROM-Zählungen (81); Save-State bleibt `GB23` (8352 Byte). Runde 23 präzisierte die vier grob nachgebildeten Runde-22-Teile: Camera-Rohbild über die Threshold-Matrix (`set_camera_raw_callback`, 128×112 8-Bit, Zellzuordnung `cell = 4*(y&3)+(x&3)`, Komparator `sample<r0 → Farbe 3, <r1 → 2, <r2 → 1, sonst 0`, Invert Bit 3 von A004; Legacy-0..3-Callback wird auf `level*85` abgebildet und bleibt ohne Matrix direkt 2-bpp), Tilt in mg (`set_tilt_acceleration_mg`, `kTiltCountsPerG = 0x70`, Delta = round(mg*112/1000), +X/+Y erhöhen den Rohwert, Slew/Clamp und Latch 0x55/0xAA bleiben), HuC3-IR Mode-E-Read (`0x80 | (cmd&7)<<4 | result&0x0C | light`, gemeinsame Bits mit Mode C über Maske `0x7C`, Bit 1 immer 0, eigenes LED unsichtbar) und SGB-Objekte (OBJ_TRN-Control nur Bits 0–1, Paletten-IDs nur bei Control-Bit 1, `obj_palette_color(slot,color)` aus vier Systempaletten mit Wrap `(id+color/4)&0x1FF`, OAM pro Frame aus VRAM `$8F90–$8FEF` plus MSB `$8FF0–$8FF5` gelatcht, 8×8/16×16 inkl. Flips und Paletten 4–7, `obj_pixel`/`compose_frame_with_objects`, OBJ-CHR bleibt getrennt). Der Save-State-Block heißt jetzt `GB23` (GB22-Payload + `ir_delay_` + SGB-OAM = 8352 Byte; `GB22`, v5 ohne Block und v1–v4 laden weiter). Dazu kommen vier neue Test-ROMs, `test_round23.cpp` und die ROM-Zählungen (78). Runde 22 schloss die Sensorik- und Sonderhardware-Lücken: MBC30 mit 8-Bit-ROM-Bank (256 Bänke) und 8 RAM-Bänken (64 KiB), Game-Boy-Camera mit 88-Bit-Sensor-Schieberegister (8×11 Bit, ein Bit pro zwei M-Cycles), Sensorregistern A001–A005/P/M/X/A004 und Threshold-Matrix A006–A035, Tilt-Modell für MBC7 (Neigung in Q16 mit Rate, Kalibrierung, Neutral/Target, Ereigniszähler und Callback wie beim Rumble), HuC3-IR-Kopplung zweier Kerne plus Status-Handshake, TAMA5-Timer-Stopp/Start (0x40/0x41) und Alarm-Flags (0x50/0x51), bitgenaues GBC-IR-Timing (Flankenverzögerung 0–65535 Basisclocks, Enable-Settle 512 Dots bei vorhandenem Träger, Fade nach 12583 Dots) sowie SGB-Ausbau (OBJ-CHR_TRN getrennt über Bit 1, ICON_EN-Getter, ATTR_BLK inside+outside ohne Middle). Dazu kommen sieben neue Test-ROMs, `test_round22.cpp`, der versionierte Save-State-Block `GB22` am Ende des v5-Bodys (alte v5- und v1–v4-Stände laden weiter) und die angepassten ROM-Zählungen (74). Runde 21 schärft die APU (Rechteck-Sweep mit
 Überlauf schaltet den Kanal ab, Hüllkurve im 64-Hz-Takt, Wave-RAM-Zugriff mit
 DMG-Fetch-Fenster und CGB-Umleitung, Schreiben nur bei ausgeschaltetem Kanal,
 NR52-Aus setzt die Register zurück, Save-State mitten im Ton), Kassetten
@@ -1438,6 +1438,13 @@ wurde gegen Pan Docs/Community-Dokumentation und die eigenen Test-ROMs.
   RAM-Größe und ROM-FNV-1a-Trailer), Prüfsumme und bei aktivem Boot-ROM-
   Mapping die passende Boot-ROM geprüft; ein State aus dem Boot-ROM-Pfad
   ohne passende Boot-ROM wird mit Fehler abgelehnt.
+- **Runde 29 (`GB27` v3):** `GB27` v3 hängt an den unveränderten
+  Runde-28-Payload ein Byte `APU::clock_phase_` (u8, 0–3, Bit 1 = 1-MHz-
+  Phase) an. Im Leerlauf sind das 8352 + 5855 + 6 + 1 = 14214 Byte
+  Gesamtpayload. Der Loader akzeptiert `GB27` v1/v2/v3, `GB23`/`GB22` und
+  v5 ohne Block; v1/v2/ältere Blöcke setzen `clock_phase_` auf 0. Tests
+  decken das Phasenbyte mit Phase 2 im CGB-Doppeltempo, alle Legacy-Loads
+  und einen 300-Frame-Roundtrip byteidentisch inklusive Framebuffer ab.
 - **Runde 28 (`GB27` v2):** `GB27` v2 hängt an den unveränderten
   Runde-27-Payload einen 6-Byte-Tail an: PPU `lyc_match_` (u8),
   `stat_irq_delay_` (u8), `stat_irq_delay_active_` (u8); APU
@@ -1626,6 +1633,16 @@ Schnittstelle aus `frontend/src/core-interface.md`:
   STOP DMG/CGB, GB27-v2-Tail/v1/v5/300-Frame-Roundtrip). Die neue ROM
   `ppu_mode3_scroll_test.gb` wird nur nach `build/roms` gebaut und von
   `make test-roms-repo` übersprungen; der 83er-Katalog bleibt unverändert.
+  Runde 29 ergänzt `systems/gb/tests/test_round29.cpp` (APU-Phase direkt
+  für CH1/CH2, Power-On-Reset, alle acht Frame-Sequencer-Positionen ohne
+  Delay-Einfluss, Envelope-Quirk als Kontrast, Maschinenebene Normal-/
+  Doppeltempo, neues CGB-ROM `apu_trigger_phase_test.gb`; Mode-3-Kreuztest
+  mit 1344 Fällen plus geänderte 36-Fall-ROM; HDMA/OAM-Phasenmodell in
+  Normal-/Doppeltempo; neues DMG-ROM `lcd_off_round29_test.gb` plus direkte
+  PPU-Checks; `GB27`-v3-Phasenbyte, v5-Fixture und 300-Frame-Roundtrip im
+  Doppeltempo mit Phase 2). Beide neuen ROMs werden nur nach `build/roms`
+  gebaut und von `make test-roms-repo` übersprungen; der 83er-Katalog bleibt
+  unverändert.
 - **Browser-Testseite**: `frontend/gb-test.html` (nicht Teil der App, ohne
   `core-registry.js`-Änderung). Über `node scripts/serve.js` öffnen unter
   `http://localhost:3000/frontend/gb-test.html`: Canvas, Tasten (Pfeile,
@@ -2198,7 +2215,7 @@ exakt auf dem Dot, inkl. Doppeltempo-LYC=0), HDMA/GDMA (3-Block-GDMA mit
 ### Eigene Test-ROMs
 
 `tools/make_test_roms.py` erzeugt mit einem kleinen eigenen Assembler
-einundachtzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
+fünfundneunzig winzige ROMs nach `build/roms/` (nicht eingecheckt; Kopien
 für die JS-Tests, die Browser-Testseite und den Kompatibilitätslauf liegen in `tests/roms/gb/`). Alle Bytes
 sind selbst erzeugt; es sind **keine** Nintendo-ROMs, BIOS- oder Boot-ROM-
 Dateien enthalten (die Boot-ROM-Tests bauen ihre Mini-Boot-ROMs als
@@ -2298,7 +2315,9 @@ Byte-Arrays im C++-Testcode bzw. im JS-Test):
 | `mbc7_round27_test.gb` | 256 KiB MBC7 (0x22): 93LC56 EWEN, WRITE/ERASE/WRAL/ERAL mit DO-low-Prüfung während Busy und CS-Poll bis bereit, Marker 0xC010=0x5A, `MBC7BOK`/`MBC7BNO` |
 | `mmm01_lock27_test.gb` | 512 KiB MMM01 mit Footer-Header: Boot-Bänke 30/31, Bank-Low-Maske 0x0E schreibgeschützt (Schreibversuch 0x02 ändert nur ungeschützte Bits), Mapping, Low=4/High=6→5, Marker 0xC010=0x5A, `MMM27OK`/`MMM27NO` |
 | `huc3_round27_test.gb` | 64 KiB HuC3 (0xFE): RTC-Minuten 45/Tage 1, danach Zwei-Kern-IR-Handshake (Master-LED an, Slave-Warmup/Fade, Slave-LED an 200 Loops, Master wartet auf Licht/Dunkel), Marker 0xC010=0x5A, `HUC27OK`/`HUC27NO` |
-| `ppu_mode3_scroll_test.gb` | DMG (nur `build/roms`): 17 Fälle A–Q zur Mode-3-Länge (SCX 0–7, SCY 1/7/255, Window WX7/WX0/WX0+SCX1/WX10+SCX5/WY5/WY1), gemessen über den Mode-0-STAT-Interrupt als M-Cycles nach dem NOP-Sled (4-Dot-Raster); serielle Ausgabe `<Fall>=<k>` mit 036/037/038/039, Marker 0xC011=0x5A, 0xC020=17, `PPU28OK`/`PPU28NO` |
+| `ppu_mode3_scroll_test.gb` | DMG (nur `build/roms`): 36 Fälle A–Z,a–j zur Mode-3-Länge (SCX 0–7, SCY 1/7/15/127/200/255, Window WX7/WX0/WX0+SCX1..7/WX10+SCX0/1/2/7/WX7+WY0/WY1/WY5), gemessen über den Mode-0-STAT-Interrupt als M-Cycles nach dem NOP-Sled (4-Dot-Raster); serielle Ausgabe `<Fall>=<k>` (A=036, B–E=037, F–H=038, I–K=036, L–N=038, O=039, P=036, Q=038, R/S=036, T=037, U=038, V–W=038, X–Z=039, a=039, b=038, c/d=039, e=040, f/g/h=038, i=040, j=038), Marker 0xC011=0x5A, 0xC020=36, `PPU28OK`/`PPU28NO` |
+| `apu_trigger_phase_test.gb` | CGB (Flag 0xC0, nur `build/roms`): CH1 (Duty 3, Volume 8, Frequenz 0x7C0) aus inaktiv getriggert, `PCM12` nach 63/64 NOPs (Normal) bzw. 129/130 NOPs (Doppeltempo) gelesen; Teil 1 pollt DIV-Bits 5–7 = 0..7 (Bit 4 low) und erwartet je `000,008` (keine DIV-/Frame-Sequencer-Abhängigkeit), Teil 2 beide M-Cycle-Paritäten im Doppeltempo: `P0=000,008` (Phase 0, +10) und `P1=008,008` (Phase 1, +8); serielle Ausgabe `D0..D7=000,008`, `P0`/`P1`, WRAM 0xC000–0xC023, Marker 0xC010=0x5A, `APU29OK`/`APU29NO` |
+| `lcd_off_round29_test.gb` | DMG (nur `build/roms`): LCD-off-Muster – LY liest 0, STAT-Mode-Bits 00, LY-Write ignoriert; VRAM 0x8000–0x801F und 0x9FFF sowie OAM 0xFE00 frei schreib-/lesbar; alle STAT-Quellen an ohne STAT-IRQ; LY=LYC-Latch (Match bei LY=0, Latch bei LCD-aus eingefroren, LYC-Write 0x12 wird gespeichert aber erst bei LCD-an verglichen; LCD-an mit LYC=0x12 kein Match, LYC=0 Match); LCD-aus in Mode 3 gibt VRAM/OAM sofort frei (0x8123=0x77, 0xFE10=0x66), nach Re-Enable LY-laufend und Daten erhalten; Marker 0xC010=0x5A, `LCO29OK`/`LCO29NO` |
 
 Die ROMs nutzen das Post-Boot-Verhalten (Start bei 0x0100, LCD an, VBlank
 in IF) und laufen daher ohne Boot-ROM; `boot_state_test.gb` wird im Test mit
@@ -2330,6 +2349,28 @@ mischt die vier Kanäle direkt inline (Pan/Volume/Duty/Wave-Zustand einmal
 pro Aufruf statt `mix_cycle`/`channel_digital` pro T-Cycle), der PPU-Tick hat
 einen Fast-Path ohne Grenzübertritt, Serial-/DMA-Aufrufe laufen nur bei
 Bedarf.
+
+### Durchsatzlauf Runde 29 (headless, WASM)
+
+`node systems/gb/tools/bench.mjs --compat --json` (83 ROMs × 300 Frames,
+24900 Frames, 1.873.020.248 Basistakte): Baseline auf `95a0503` mit altem
+WASM **51784,3 ms / 480,84 FPS / P95 4,071 ms**; erster Nachher-Lauf (noch
+mit einem 2-Bit-Zähler pro Basistakt im heißen APU-Loop, parallel zu fremder
+CPU-Last) **105678,3 ms / 235,62 FPS / P95 10,303 ms**. Daraufhin wurde der
+Zähler auf einmal pro `APU::tick()` verschoben (`clock_phase_ =
+(clock_phase_ + base_cycles) & 3`, semantisch identisch, da nur Register-
+Writes die Phase lesen); der finale Lauf mit diesem WASM auf derselben
+geteilten VM (Last avg ~1,1, kein sichtbarer Fremdprozess, aber die VM lief
+insgesamt deutlich langsamer als am Morgen) ergab **114720,0 ms /
+217,05 FPS / P95 9,217 ms** (langsamste Einzelframes
+`ppu_round16_test.gb` Frame 257 mit 63,1 ms, `mbc5_test.gb` Frame 227 mit
+61,0 ms, `cgb_round21_test.gb` Frame 170 mit 56,8 ms). Kontrolllauf im
+selben VM-Zustand (83 ROMs × 60 Frames, altes WASM `95a0503` gegen finales
+WASM, je zwei Paare): alt **16953,6 ms / 293,7 FPS / P95 6,561 ms** und
+**20889,3 ms / 238,4 FPS / P95 8,510 ms**, neu **16538,9 ms / 301,1 FPS /
+P95 6,791 ms** und **21227,4 ms / 234,6 FPS / P95 8,994 ms** – kein
+messbarer Unterschied zwischen altem und neuem Kern, die absoluten Zahlen
+schwanken auf dieser VM stark (wie schon in Runde 28).
 
 ### Durchsatzlauf Runde 19 (headless, WASM)
 
@@ -2555,17 +2596,31 @@ den bekannten Grenzen aufgeführt.
   Erkennung. Keine Abweichung zu den bestehenden CPU-/Timer-/DMA-Modellen
   gefunden; die bereits dokumentierten Näherungen (DMA-Zugriff am M-Cycle-
   Ende, PPU-FIFO-Randfälle, APU-Fixpunktfilter) bleiben.
-- **Runde-28-Grenzen:** Die Mode-3-Längen sind am 4-Dot-M-Cycle-Raster des
-  Test-ROMs gemessen (Differenzen als Ceil); die direkten Modellwerte sind
-  172 + SCX&7 Dots, Window +6 bzw. −1 bei WX=0/SCX%8≠0, ohne SCY- oder
-  Sprite-Einfluss im Test-ROM. Der Puls-Trigger nutzt phase-fixierte +10/+6
-  Basistakte ohne DIV-APU-Phasenabhängigkeit. Die HDMA/OAM-Seitenkopie folgt
-  SameBoy `GB_hdma_run` (Phase 2 mod 4, im Doppeltempo immer); eine
-  gemeinsame Sub-Dot-Busarbitrierung von OAM-DMA und HDMA fehlt. Der
-  DMG-STOP-Freeze von PPU/APU ist ein Modellwert, kein Oszillator- oder
-  Stromverbrauchsmodell. LCD-off-LYC-Latch, 4-Dot-STAT-Delay und
-  `ie_push`-Recheck folgen Mooneye/Pan Docs/SameBoy; vollständige LCD-off-
-  Glitch-Muster und Sub-M-Cycle-Phasen bleiben offen.
+- **Runde-29-Grenzen (Schließung der Runde-28-Schätzungen):**
+  **Puls-Trigger:** Die Abhängigkeit von der 1-MHz-APU-Phase ist belegt und
+  modelliert (`APU::clock_phase_`, Bit 1; +10/+8 aus inaktiv, +6/+4 aktiv),
+  eine Abhängigkeit von DIV-Bits 5–7 oder der Frame-Sequencer-Position gibt
+  es nicht (SameBoy/Mesen/SameSuite; Test-ROM pollt alle acht DIV-Stände und
+  alle acht Frame-Sequencer-Positionen). Bewusst offen: Welches Phase-Bit
+  ein CPU-Write im Normaltempo trifft, ist nicht dokumentiert; das Modell
+  legt Phase 0 fest (+10/+6) und lässt die Phase nur im Doppeltempo pro
+  M-Cycle alternieren. **Mode 3:** Die 36 ROM-Fälle sind am 4-Dot-Raster
+  gemessen (Differenzen als Ceil); der direkte Kreuztest (1344 Fälle) prüft
+  die Formel 172 + SCX&7 + Window (+6, −1 bei WX=0/SCX%8≠0), WX≥167 ohne
+  Window, ohne Sprite-Einfluss. **HDMA/OAM:** SameBoy `GB_hdma_run`
+  (Phase 2 mod 4, im Doppeltempo immer) bleibt das einzige belegte Modell;
+  ein kleiner Sub-Dot-Anteil ist nicht belegt und wurde nicht implementiert.
+  Offen bleiben gemeinsame Sub-Dot-Busarbitrierung von OAM-DMA/HDMA/PPU und
+  OAM-Bytes ≥0xA0 (Extra-OAM auf CGB). **STOP:** Der DMG-STOP-Freeze von
+  PPU/APU ist ausdrücklich eine Modellannahme (Nintendo-Manual: „all
+  operation is halted except SIO external clock“; SameBoy friert DMG-PPU/APU
+  ein, CGB nicht), kein Oszillator- oder Stromverbrauchsmodell; exaktes
+  PPU/APU-Resume-Verhalten ist nicht vermessen. **LCD-off:**
+  `lcd_off_round29_test.gb` deckt die häufigsten Muster (LY/STAT, LY-Write,
+  STAT-IRQ-Stille, VRAM/OAM-Zugriff, LYC-Latch, LCD-aus in Mode 3,
+  Re-Enable); offen bleiben CPU-Zugriffe exakt an der LCD-off-Flanke,
+  OAM/VRAM-Verhalten beim Einschalten innerhalb der ersten Zeile,
+  Sub-Dot-Latch und Glitch-Muster jenseits der getesteten Fälle.
 - **Boot-ROM**: Nur die dokumentierten Größen 256 Byte (DMG) und 2304 Byte
   (CGB); kein Boot-ROM-Dump im Repo. Die Boot-ROM wird real vom SM83
   abgearbeitet (Mapping 0x0000–0x00FF bzw. CGB 0x0200–0x08FF, Scroll-/
@@ -2632,10 +2687,16 @@ den bekannten Grenzen aufgeführt.
   in `GameBoy::read/write`); interne Zyklen und laufende Instruktionen bis
   zum nächsten Zugriff laufen weiter. Bei laufendem OAM-DMA wird das HDMA-
   Byte phasenabhängig zusätzlich in OAM geschrieben (SameBoy `GB_hdma_run`,
-  Runde 28). Grenzen: Der Bus-Stall ist an Zugriffsgrenzen der SM83-
-  Instruktionen ausgerichtet, nicht an einer separaten CPU-Busphase innerhalb
-  eines M-Cycles; exotische Sub-Dot-Kollisionen zwischen HDMA-Byte und PPU-
-  Fetch werden nicht separat modelliert.
+  Runde 28). Runde 29 prüfte, ob ein kleiner Sub-Dot-Anteil der
+  Seitenkopie belegbar ist: weder SameBoy (`GB_hdma_run`, selbst mit
+  unsicheren Kommentaren) noch Pan Docs/Mooneye dokumentieren etwas über
+  die 1-Dot-Phase hinaus, daher bleibt es beim Phasenmodell (Normal-
+  tempo Phase 2 mod 4, Doppeltempo jedes Byte) und es wurde nichts
+  Zusätzliches implementiert. Grenzen: Der Bus-Stall ist an Zugriffsgrenzen
+  der SM83-Instruktionen ausgerichtet, nicht an einer separaten CPU-Busphase
+  innerhalb eines M-Cycles; exotische Sub-Dot-Kollisionen zwischen HDMA-Byte
+  und PPU-Fetch sowie OAM-Bytes ≥0xA0 (Extra-OAM) werden nicht separat
+  modelliert.
 - **APU**: Implementiert sind die analoge DAC-/Mischer-Kette (DMG 0,7–3,7 V
   Offset 2,2 V/Spanne 3,0 V, CGB 1,92–2,74 V Offset 2,33 V/Spanne 0,82 V,
   normiert +15..−15; VIN Default 0 = schwebender Mittenpegel bzw.
@@ -2654,7 +2715,13 @@ den bekannten Grenzen aufgeführt.
   Position bleiben), Unterdrückung des ersten Duty-Schritts aus inaktiv im
   analogen Mixer (PCM12/34 bleiben digital), 7-Bit-LFSR-Modus;
   Power-On-Skip bei DIV-APU hoch für DMG und CGB (Skip-Zähler 2, zählt für
-  Extra-Length-Clock wie ungerader Schritt), DMG/CGB-Power-Verhalten,
+  Extra-Length-Clock wie ungerader Schritt), Runde 29: Puls-Trigger-Startup
+  phasenabhängig über `clock_phase_` (Bit 1): +10/+6 bei Phase 0, +8/+4 bei
+  Phase 1, Power-On setzt die Phase 0; im Normaltempo Phase 0 bei jedem
+  CPU-Write (Konvention, nicht dokumentiert), im CGB-Doppeltempo alterniert
+  die Phase pro M-Cycle; keine Abhängigkeit von DIV-Bits 5–7 oder der
+  Frame-Sequencer-Position (SameBoy `apu.c`, Mesen `GbSquareChannel.cpp`,
+  SameSuite `channel_1_delay`/`channel_1_restart`). DMG/CGB-Power-Verhalten,
   Zombie-Modus exakt nach Mesen `GbEnvelope::WriteRegister` für CH1/CH2/CH4
   inkl. `value & 0xF8 == 0`, Aufruf auch bei ausgeschaltetem Kanal und
   unverändertem `env_timer`, DAC-Mischung auch inaktiver Kanäle (digital 0
@@ -2714,7 +2781,12 @@ den bekannten Grenzen aufgeführt.
   und CGB-STOP ohne Prepare halten bis zur Joypad-Flanke (Wake-Edge
   zurückgesetzt, Save-State v5). Runde 28: Der Timer ist in beiden Modi
   eingefroren; DMG-STOP-Low-Power-Halt friert zusätzlich PPU und APU ein,
-  CGB lässt LCD/APU bei stehendem Timer weiterlaufen. Grenzen: exaktes Prepare-/Interrupt-Timing
+  CGB lässt LCD/APU bei stehendem Timer weiterlaufen. Dieser DMG-STOP-
+  Freeze von PPU/APU ist ausdrücklich eine Modellannahme (Nintendo-
+  Programming-Manual: „all operation is halted except SIO external clock“;
+  SameBoy friert DMG-PPU/APU ein, CGB nicht), kein Oszillator- oder
+  Stromverbrauchsmodell; exaktes PPU/APU-Resume-Verhalten ist nicht
+  vermessen. Grenzen: exaktes Prepare-/Interrupt-Timing
   während der Pause ist nicht vermessen; Pan Docs nennt 2050 M-Cycles (nicht
   übernommen, widerspricht Manual/SameBoy/daid); kein Speed-Switch auf DMG.
 - **Mapper**: Unterstützt werden ROM-only, MBC1 (inkl. 4-MBit-Modus und

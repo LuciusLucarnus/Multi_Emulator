@@ -108,6 +108,8 @@ public:
     // Introspection for tests/debugging.
     uint8_t frame_step() const { return fs_step_; }
     bool frame_skip_pending() const { return fs_skip_ != 0; }
+    uint8_t clock_phase() const { return clock_phase_; }
+    bool pulse_phase_bit() const { return ((clock_phase_ >> 1) & 1) != 0; }
     bool wave_access_window() const { return wave_window_ != 0; }
     uint8_t channel_volume(int index) const {
         if (index == 0) return ch1_.volume;
@@ -146,6 +148,11 @@ public:
     // trigger from the inactive state.
     void serialize_round28(StateIO& s);
     void reset_round28_state();
+    // Round 29 extension tail: 2-bit APU clock phase counter. Bit 1 is the
+    // 1 MHz phase bit used by the pulse trigger startup delay (SameBoy
+    // lf_div, Mesen IsOddApuCycle).
+    void serialize_round29(StateIO& s);
+    void reset_round29_state();
     // Round-12 v5 layout: identical to serialize(), but without the three
     // DAC fade arrays added in round 13. Used to load old v5 save-states.
     void serialize_round12_v5(StateIO& s);
@@ -208,6 +215,12 @@ private:
     // NR52 turns on while DIV-APU is high; the next sequencer event is skipped.
     uint8_t fs_skip_ = 0;
     bool div_high_ = false;
+    // Free-running APU clock phase, advanced by the base clocks of each
+    // APU::tick() (equivalent to one increment per base clock). Bit 1 is the
+    // 1 MHz phase bit used by the pulse trigger delay (+10/+8 from inactive,
+    // +6/+4 while active; SameBoy apu.c lf_div, Mesen IsOddApuCycle). It is
+    // reset only by APU power-on, not by DIV writes or frame-sequencer steps.
+    uint8_t clock_phase_ = 0;
     uint8_t nr_[0x20] = {};  // FF10..FF2F (NR10..NR52 area)
     uint8_t wave_ram_[16] = {};
     SquareChannel ch1_;

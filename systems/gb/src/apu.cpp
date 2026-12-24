@@ -78,6 +78,7 @@ void APU::reset() {
     fs_step_ = 0;
     fs_skip_ = 0;
     div_high_ = false;
+    clock_phase_ = 0;
     std::memset(nr_, 0, sizeof(nr_));
     std::memset(wave_ram_, 0, sizeof(wave_ram_));
     ch1_ = SquareChannel();
@@ -102,6 +103,7 @@ void APU::apply_post_boot_state() {
     powered_ = true;
     fs_step_ = 0;
     fs_skip_ = 0;
+    clock_phase_ = 0;
     wave_window_ = 0;
     std::memset(nr_, 0, sizeof(nr_));
     nr_[0x00] = 0x00;  // NR10 reads $80
@@ -184,6 +186,7 @@ void APU::power_on() {
     lpf_l_ = 0;
     lpf_r_ = 0;
     clear_dac_state();
+    clock_phase_ = 0;
     fs_step_ = 0;
     fs_skip_ = 0;
     if (div_high_) {
@@ -510,11 +513,20 @@ void APU::trigger_square(SquareChannel& ch, bool is_ch1) {
     // of the frequency timer and does not reset the duty step position.
     // Triggering from the inactive state adds a startup delay and suppresses
     // output for the first step; retriggering an active channel starts 4
-    // T-cycles earlier (Mesen GbSquareChannel.cpp: +8/+10 then -4; SameBoy
-    // apu.c: +6/+4 2-MHz ticks minus lf_div). The core has no DIV-APU low
-    // phase here, so the odd-phase values (+10 inactive / +6 active) are used.
+    // T-cycles earlier. Both SameBoy (apu.c: delay = 6 +/- lf_div 2-MHz ticks,
+    // net +10/+8 or +6/+4 T-cycles) and Mesen (GbSquareChannel.cpp: +8/+10,
+    // active -4) make the delay depend on the free-running 1 MHz APU phase
+    // bit, NOT on DIV bits 5-7 or the frame-sequencer step. That phase bit is
+    // modelled by clock_phase_ (bit 1); phase 0 gives the round-28 values
+    // (+10/+6) and phase 1 gives +8/+4. In single speed every CPU write lands
+    // on phase 0; in double speed the phase alternates per M-cycle. Sources:
+    // Pan Docs (Audio Details: low two timer bits not modified), SameBoy
+    // Core/apu.c, MesenCE GbSquareChannel.cpp, SameSuite channel_1_delay /
+    // channel_1_restart. Which phase a single-speed write hits is not
+    // documented; phase 0 at power-on is this core's convention.
     const uint16_t base = uint16_t(((2048 - ch.freq) * 4) | (ch.timer & 3));
-    ch.timer = uint16_t(base + (was_active ? 6 : 10));
+    const uint16_t delay = uint16_t((was_active ? 6 : 10) - (pulse_phase_bit() ? 2 : 0));
+    ch.timer = uint16_t(base + delay);
     ch.volume = uint8_t((env >> 4) & 0x0F);
     ch.env_timer = (env & 0x07) ? (env & 0x07) : 8;
     // If the next frame-sequencer step clocks the envelope, the timer is
@@ -932,6 +944,11 @@ void APU::tick(int base_cycles) {
             samples_.push_back(int16_t(out_r));
         }
     }
+    // The 1 MHz APU phase bit only matters at register writes (which happen
+    // at M-cycle boundaries outside this loop), so advance the 2-bit counter
+    // once per tick instead of once per base cycle: identical result, no
+    // per-cycle store in the hot loop.
+    clock_phase_ = uint8_t((clock_phase_ + base_cycles) & 3);
 }
 
 void APU::serialize(StateIO& s) { serialize_impl(s, true); }
@@ -944,6 +961,14 @@ void APU::serialize_round28(StateIO& s) {
 void APU::reset_round28_state() {
     ch1_.start_suppress = 0;
     ch2_.start_suppress = 0;
+}
+
+void APU::serialize_round29(StateIO& s) {
+    s.value(clock_phase_);
+}
+
+void APU::reset_round29_state() {
+    clock_phase_ = 0;
 }
 
 void APU::serialize_round12_v5(StateIO& s) { serialize_impl(s, false); }

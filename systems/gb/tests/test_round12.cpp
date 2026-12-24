@@ -390,11 +390,15 @@ GB_TEST(round12_apu_square_frequency_timing) {
 
     // Trigger preserves duty position and the low two timer bits; an active
     // retrigger adds 6 T-cycles instead of the 10 of an inactive trigger.
-    a.tick(5);  // timer 1024 -> 1019 (low two bits = 3)
+    // Tick to a multiple of four base clocks first so the 1 MHz APU phase
+    // bit is 0 (the single-speed CPU write alignment).
+    a.tick(2);  // total 5132 ticks (phase bit 0); timer 1024 -> 1022 (low 2)
     CHECK_EQ(a.duty_position(1), 3);
+    CHECK(!a.pulse_phase_bit());
     a.write(0x19, 0x80 | 0x07);  // trigger at 0x700 while active
     CHECK_EQ(a.duty_position(1), 3);
-    a.tick(1032);  // timer 1027+6=1033 -> 1, no reload yet
+    CHECK_EQ(a.channel_timer(1), ((2048 - 0x700) * 4 | 2) + 6);
+    a.tick(1031);  // 1026+6=1032 -> 1, no reload yet
     CHECK_EQ(a.duty_position(1), 3);
     a.tick(1);
     CHECK_EQ(a.duty_position(1), 4);

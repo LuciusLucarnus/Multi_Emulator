@@ -80,7 +80,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 2u : 1u;
+            const uint32_t max_ver = is27 ? 3u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -94,26 +94,47 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
     return false;
 }
 
-// Converts a GB27 v2 state into a GB27 v1 state (drops the 6-byte round-28
-// tail from the payload, version=1, recalculated payload length + checksum).
-std::vector<uint8_t> to_gb27_v1(const std::vector<uint8_t>& blob) {
+// Rewrites a GB27 v3 state as an older version by dropping its newer
+// trailing fields (v2 drops the round-29 phase byte, v1 drops the round-28
+// and round-29 tails as well), with a recalculated length and checksum.
+std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t target) {
     size_t start = 0;
-    uint32_t len = 0;
+    uint32_t len = 0, ver = 0;
     char tag[4] = {};
-    if (!find_extension(blob, start, len, nullptr, tag) ||
-        std::memcmp(tag, "GB27", 4) != 0 || len < 6) {
+    if (!find_extension(blob, start, len, &ver, tag) ||
+        std::memcmp(tag, "GB27", 4) != 0) {
+        return {};
+    }
+    uint32_t v2_len = len;
+    if (ver == 3) {
+        if (len < 1) return {};
+        v2_len = len - 1;
+    }
+    uint32_t new_len = 0;
+    if (target == 2 && (ver == 3 || ver == 2)) {
+        new_len = v2_len;
+    } else if (target == 1 && (ver == 3 || ver == 2) && v2_len >= 6) {
+        new_len = v2_len - 6;
+    } else {
         return {};
     }
     std::vector<uint8_t> out = blob;
     const size_t payload = start + 12;
-    out.erase(out.begin() + std::ptrdiff_t(payload + len - 6),
+    out.erase(out.begin() + std::ptrdiff_t(payload + new_len),
               out.begin() + std::ptrdiff_t(payload + len));
-    const uint32_t new_len = len - 6;
-    out[start + 4] = 1;
+    out[start + 4] = uint8_t(target & 0xFF);
     for (int i = 5; i < 8; ++i) out[start + size_t(i)] = 0;
     for (int i = 8; i < 12; ++i) out[start + size_t(i)] = uint8_t((new_len >> ((i - 8) * 8)) & 0xFF);
     reseal(out);
     return out;
+}
+
+std::vector<uint8_t> to_gb27_v1(const std::vector<uint8_t>& blob) {
+    return to_gb27_version(blob, 1);
+}
+
+std::vector<uint8_t> to_gb27_v2(const std::vector<uint8_t>& blob) {
+    return to_gb27_version(blob, 2);
 }
 
 // Removes the extension block, producing a pre-GB22 v5 state (same trailer
@@ -449,42 +470,44 @@ GB_TEST(round28_ppu_mode3_scroll_lengths_and_rom) {
     CHECK_MSG(gb.load_rom(rom, &error), error);
     CHECK_MSG(run_until_serial(gb, "PPU28OK", 80), serial_string(gb));
     CHECK_EQ(int(gb.read(0xC011)), 0x5A);
-    CHECK_EQ(int(gb.read(0xC020)), 17);
+    CHECK_EQ(int(gb.read(0xC020)), 36);
 
     std::map<char, int> vals;
     {
         std::istringstream iss(serial_string(gb));
         std::string line;
         while (std::getline(iss, line)) {
-            if (line.size() >= 5 && line[1] == '=' && line[0] >= 'A' && line[0] <= 'Q') {
-                vals[line[0]] = std::atoi(line.c_str() + 2);
-            }
+            const bool letter = (line.size() >= 5 && line[1] == '=' &&
+                                 ((line[0] >= 'A' && line[0] <= 'Z') ||
+                                  (line[0] >= 'a' && line[0] <= 'j')));
+            if (letter) vals[line[0]] = std::atoi(line.c_str() + 2);
         }
     }
-    CHECK_EQ(vals.size(), size_t(17));
-    if (vals.size() != 17) return;
+    CHECK_EQ(vals.size(), size_t(36));
+    if (vals.size() != 36) return;
+    auto letter_for = [](int index) -> char {
+        return index < 26 ? char('A' + index) : char('a' + (index - 26));
+    };
     const int base = vals['A'];
     CHECK(base >= 30 && base <= 48);
-    // SCX 1..4: +1 M-cycle, SCX 5..7: +2 M-cycles.
-    CHECK_EQ(vals['B'], base + 1);
-    CHECK_EQ(vals['C'], base + 1);
-    CHECK_EQ(vals['D'], base + 1);
-    CHECK_EQ(vals['E'], base + 1);
-    CHECK_EQ(vals['F'], base + 2);
-    CHECK_EQ(vals['G'], base + 2);
-    CHECK_EQ(vals['H'], base + 2);
-    // SCY 1/7/255: no change.
-    CHECK_EQ(vals['I'], base);
-    CHECK_EQ(vals['J'], base);
-    CHECK_EQ(vals['K'], base);
-    // Window cases: +6 dots = +2 M-cycles (WX=0 + SCX=1 is 178 dots too),
-    // WX=10 + SCX=5 = 183 dots -> +11 dots -> +3 M-cycles, WY gating.
-    CHECK_EQ(vals['L'], base + 2);
-    CHECK_EQ(vals['M'], base + 2);
-    CHECK_EQ(vals['N'], base + 2);
-    CHECK_EQ(vals['O'], base + 3);
-    CHECK_EQ(vals['P'], base);
-    CHECK_EQ(vals['Q'], base + 2);
+    // Expected mode-3 length in dots for the 36 table cases (round 29):
+    // 172 + SCX%8 + window penalty (+6, or +5 when WX=0 with SCX%8 != 0).
+    // The ROM measurement is quantized to the 4-dot M-cycle grid, so each
+    // expectation is the base plus ceil((dots - 172) / 4).
+    const int cases[36] = {
+        172, 173, 174, 175, 176, 177, 178, 179,  // A-H SCX 0..7
+        172, 172, 172,                          // I-K SCY 1/7/255
+        178, 178, 178, 183, 172, 178,           // L-Q window cases
+        172, 172, 175, 179,                      // R-U SCY 15/127, SCX+SCY
+        179, 180, 181, 182, 183, 184,           // V-a WX0 SCX 2..7
+        179, 181, 183, 185,                      // b-e WX7 SCX 1/3/5/7
+        178, 179, 180, 185,                      // f-i WX10 SCX 0/1/2/7
+        178                                      // j WX7 WY0
+    };
+    for (int i = 0; i < 36; ++i) {
+        const int delta = (cases[i] - 172 + 3) / 4;
+        CHECK_EQ(vals[letter_for(i)], base + delta);
+    }
     CHECK_MSG(serial_string(gb).find("PPU28OK") != std::string::npos, serial_string(gb));
     CHECK_MSG(serial_string(gb).find("PPU28NO") == std::string::npos, serial_string(gb));
 }
@@ -719,22 +742,24 @@ GB_TEST(round28_apu_trigger_suppression_sweep_envelope) {
         CHECK_EQ(tail.size(), size_t(2));
         CHECK_EQ(int(tail[0]), 1);  // CH1 start_suppress
         CHECK_EQ(int(tail[1]), 0);
-        a.tick(1);
+        a.tick(4);
         // Analog DAC stays at the silent (+15) level although the digital
         // duty output is 15 (unsuppressed would be -15).
         CHECK_EQ(int(a.dac_level_q(0) >> 16), 15);
-        a.tick(1033);  // total 1034 = 1024 + 10: first duty step
+        a.tick(1032);  // total 1036 = 1034 + 2: first duty step + 2 more
         CHECK_EQ(int(a.duty_position(0)), 1);
-        CHECK_EQ(a.channel_timer(0), (2048 - 0x700) * 4);
+        CHECK_EQ(a.channel_timer(0), (2048 - 0x700) * 4 - 2);
         CHECK_EQ(int(apu_r28_bytes(a)[0]), 0);  // suppression cleared
 
         // Retrigger while active: +6 base clocks, low two timer bits and
-        // duty position preserved, no new suppression.
+        // duty position preserved, no new suppression. Ticks in multiples of
+        // four keep the 1 MHz APU phase at bit 1 = 0 (single-speed write
+        // alignment).
         int before = a.channel_timer(0);
-        CHECK_EQ(before, 1024);
-        a.tick(1);
+        CHECK_EQ(before, 1022);
+        a.tick(4);
         before = a.channel_timer(0);
-        CHECK_EQ(before, 1023);
+        CHECK_EQ(before, 1018);
         a.write(0x14, 0x87);
         CHECK_EQ(a.channel_timer(0), (2048 - 0x700) * 4 + (before & 3) + 6);
         CHECK_EQ(int(a.duty_position(0)), 1);
@@ -1313,16 +1338,17 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, &ver, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(ver, 2u);
-    CHECK_EQ(len, 8352u + 5855u + 6u);  // GB23 payload + round-27 tail + 6
+    CHECK_EQ(ver, 3u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u);  // GB23 payload + R27/R28 tails + R29 byte
     const size_t payload = start + 12;
-    const size_t tail = payload + len - 6;
+    const size_t tail = payload + len - 7;
     CHECK_EQ(int(blob[tail + 0]), 1);  // PPU lyc_match_
     CHECK_EQ(int(blob[tail + 1]), 4);  // PPU stat_irq_delay_
     CHECK_EQ(int(blob[tail + 2]), 1);  // PPU stat_irq_delay_active_
     CHECK_EQ(int(blob[tail + 3]), 1);  // APU ch1 start_suppress
     CHECK_EQ(int(blob[tail + 4]), 1);  // APU ch2 start_suppress
     CHECK_EQ(int(blob[tail + 5]), 0);  // hdma_oam_phase_
+    CHECK_EQ(int(blob[tail + 6]), 0);  // APU clock_phase_
 
     GameBoy copy;
     CHECK_MSG(copy.load_rom(dmg_rom, &error), error);
@@ -1357,9 +1383,10 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
         fast.tick();               // first active cycle: 2 base dots -> phase 2
         const std::vector<uint8_t> fast_state = fast.save_state();
         CHECK(find_extension(fast_state, start, len, &ver, tag));
-        CHECK_EQ(ver, 2u);
-        // The last payload byte before the extension trailer is the phase.
-        const size_t fast_tail = start + 12 + len - 6;
+        CHECK_EQ(ver, 3u);
+        // Bytes 5 and 6 of the 7-byte round-28/29 tail are hdma_oam_phase_
+        // and the APU clock phase.
+        const size_t fast_tail = start + 12 + len - 7;
         CHECK_EQ(int(fast_state[fast_tail + 5]), 2);
         GameBoy fast_copy;
         CHECK_MSG(fast_copy.load_rom(cgb_rom, &error), error);
@@ -1372,8 +1399,9 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
         CHECK_MSG(fast_legacy.load_state(to_gb27_v1(fast_state), &error), error);
         const std::vector<uint8_t> fast_v1 = fast_legacy.save_state();
         CHECK(find_extension(fast_v1, start, len, &ver, tag));
-        CHECK_EQ(ver, 2u);
-        CHECK_EQ(int(fast_v1[start + 12 + len - 6 + 5]), 0);
+        CHECK_EQ(ver, 3u);
+        CHECK_EQ(int(fast_v1[start + 12 + len - 7 + 5]), 0);
+        CHECK_EQ(int(fast_v1[start + 12 + len - 7 + 6]), 0);
     }
 
     // GB27 v1 (no round-28 tail): loads, resets the new fields, does not leak
@@ -1404,15 +1432,45 @@ GB_TEST(round28_save_state_fields_legacy_and_300_frame_roundtrip) {
     }
     const std::vector<uint8_t> v1_resaved = legacy_v1.save_state();
     CHECK(find_extension(v1_resaved, start, len, &ver, tag));
-    CHECK_EQ(ver, 2u);
-    CHECK_EQ(len, 8352u + 5855u + 6u);
-    const size_t tail1 = start + 12 + len - 6;
+    CHECK_EQ(ver, 3u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u);
+    const size_t tail1 = start + 12 + len - 7;
     CHECK_EQ(int(v1_resaved[tail1 + 0]), 1);  // lyc_match recomputed
     CHECK_EQ(int(v1_resaved[tail1 + 1]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 2]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 3]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 4]), 0);
     CHECK_EQ(int(v1_resaved[tail1 + 5]), 0);
+    CHECK_EQ(int(v1_resaved[tail1 + 6]), 0);
+
+    // GB27 v2 (round-28 tail but no round-29 APU phase byte): loads and resets
+    // only the phase byte, while the round-28 fields are restored.
+    const std::vector<uint8_t> v2 = to_gb27_v2(blob);
+    CHECK(!v2.empty());
+    {
+        size_t s2 = 0;
+        uint32_t l2 = 0, vv = 0;
+        char t2[4] = {};
+        CHECK(find_extension(v2, s2, l2, &vv, t2));
+        CHECK(std::memcmp(t2, "GB27", 4) == 0);
+        CHECK_EQ(vv, 2u);
+        CHECK_EQ(l2, 8352u + 5855u + 6u);
+    }
+    GameBoy legacy_v2;
+    CHECK_MSG(legacy_v2.load_rom(dmg_rom, &error), error);
+    CHECK_MSG(legacy_v2.load_state(blob, &error), error);  // dirty R28/R29 fields
+    legacy_v2.apu().tick(2);  // phase bit -> 1 without a machine M-cycle
+    CHECK(legacy_v2.apu().pulse_phase_bit());
+    CHECK_MSG(legacy_v2.load_state(v2, &error), error);
+    CHECK(legacy_v2.ppu().lyc_match());
+    CHECK(legacy_v2.ppu().stat_irq_delay_pending());  // v2 still carries the R28 fields
+    {
+        auto t = apu_r28_bytes(legacy_v2.apu());
+        CHECK_EQ(int(t[0]), 1);
+        CHECK_EQ(int(t[1]), 1);
+    }
+    CHECK(!legacy_v2.apu().pulse_phase_bit());
+    CHECK_EQ(int(legacy_v2.apu().clock_phase()), 0);
 
     // Old v5 states still load: the committed round-12 v5 fixture and a
     // pre-extension v5 blob stripped from the current state.

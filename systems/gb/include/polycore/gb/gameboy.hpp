@@ -374,6 +374,8 @@ private:
     void reset_round27_state();
     void serialize_round28(StateIO& s);
     void reset_round28_state();
+    void serialize_round29(StateIO& s);
+    void reset_round29_state();
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,

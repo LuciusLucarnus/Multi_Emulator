@@ -191,12 +191,12 @@ GB_TEST(round14_save_state_round12_v5_fixture) {
     // round 13, 3 bytes PPU pipeline flags, the 28795-byte SGB extended block
     // from round 16, the 8-byte round-18 ROM-checksum trailer, the 4-byte
     // round-19 rumble transition counter and the round-27 "GB27" extension
-    // (12-byte header + 14213-byte payload = GB23 payload + MBC6/MBC7/HuC3
+    // (12-byte header + 14214-byte payload = GB23 payload + MBC6/MBC7/HuC3
     // timing + printer + pending serial device byte + 6-byte round-28 tail);
     // the result reloads to the identical state.
     const std::vector<uint8_t> resaved = gb.save_state();
-    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14213);
-    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14213, "GB27", 4) == 0);
+    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14214);
+    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14214, "GB27", 4) == 0);
     CHECK_EQ(int(resaved[4]), 5);
     GameBoy copy;
     CHECK_MSG(copy.load_rom(rom, &error), error);
