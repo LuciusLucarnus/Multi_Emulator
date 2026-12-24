@@ -889,7 +889,7 @@ GB_TEST(round19_save_state_rumble_field_version_and_legacy) {
                 uint32_t ver = 0, len = 0;
                 std::memcpy(&ver, legacy.data() + i + 4, 4);
                 std::memcpy(&len, legacy.data() + i + 8, 4);
-                if (ver >= 1 && ver <= 4 && i + 12 + size_t(len) == end) {
+                if (ver >= 1 && ver <= 5 && i + 12 + size_t(len) == end) {
                     start = i;
                     found = true;
                     break;

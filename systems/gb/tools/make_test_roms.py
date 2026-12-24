@@ -1432,7 +1432,10 @@ def make_ppu_stat_test():
     a.ld_a_n(0xFF); a.ldh_to(0x45)  # LYC = 0xFF (never matches)
     a.xor_a(); a.ldh_to(0x41)       # STAT = 0, no sources
     a.ldh_to(0x0F)                  # clear IF
-    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on, line 0 mode 2
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on (line 0 hides mode 2)
+    # Wait for line 1: LY=1 is the visible mode 2 start (line 0 reads mode 0).
+    a.label("wait_ly1")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("wait_ly1")
     a.xor_a(); a.ldh_to(0x41)       # write STAT=0 in mode 2 -> quirk IRQ
     a.ldh_from(0x0F)
     a.and_n(0x02)
@@ -2544,9 +2547,10 @@ def make_oam_bug_test():
     a.ld_hl_nn(0xFE00); a.ld_b_n(160); a.xor_a()
     a.label("pattern")
     a.ld_hl_inc_a(); a.inc_a(); a.dec_b(); a.jr_nz("pattern")
-    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on (line 0 starts in mode 2)
-    a.label("wait_m2")
-    a.ldh_from(0x41); a.and_n(3); a.cp_n(2); a.jr_nz("wait_m2")
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on (line 0 hides mode 2)
+    # Wait for line 1 dot 0 (LY=1); the write must land inside visible mode 2.
+    a.label("wait_ly1")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("wait_ly1")
     a.ld_hl_nn(0xFE10)
     a.ld_a_n(0xAA)
     a.ld_hl_a()              # OAM write while the PPU scans OAM
@@ -5345,8 +5349,11 @@ def make_ppu_round21_test():
     a.ld_a_nn(0xC000); a.or_a(); a.jr_z("m0wait")
     a.di()
     a.ld_a_nn(0xC001); a.and_n(0x03); a.cp_n(0x00); a.jp_nz("fail")
-    # STAT mode 1 interrupt.
+    # STAT mode 1 interrupt. Wait for mode 3 before writing STAT so the DMG
+    # STAT-write quirk cannot fire in a visible mode-2 window.
     a.xor_a(); a.ld_nn_a(0xC000); a.ldh_to(0x0F)
+    a.label("m1_mode3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("m1_mode3")
     a.ld_a_n(0x10); a.ldh_to(0x41)
     a.ei()
     a.label("m1wait")
@@ -8195,7 +8202,8 @@ def make_subdot_bus_round30_test():
             wdot = d + (16 if double else 32)
             wback = 0x91 if (wdot < 80 or wdot >= 252) else 0xEE
             odot = d + (24 if double else 48)
-            oread = 0x3C if odot >= 252 else 0xFF  # line 0 HBlank before 456
+            # First-line hidden scan keeps OAM readable until dot 80.
+            oread = 0x3C if (odot < 80 or odot >= 252) else 0xFF
             expected.extend([vread, oread, wback])
 
     add_expected(normal_pairs, False)
@@ -8639,8 +8647,10 @@ def make_lcd_off_edge_round30_test():
     a.ld_nn_a(0xFFFF)    # IE = 0
 
     # --- LCD off during mode 2 ---
-    a.ld_a_n(0x00)
-    a.ldh_to(0x45)       # LYC = 0
+    # Line 0 hides mode 2; line 1 dot 0 is the first visible mode 2 while
+    # LY=1 matches LYC=1, so the coincidence flag is set when the LCD is cut.
+    a.ld_a_n(0x01)
+    a.ldh_to(0x45)       # LYC = 1
     a.ld_a_n(0x40)
     a.ldh_to(0x41)       # STAT: LYC interrupt enable
     a.ld_a_n(0x02)
@@ -8803,6 +8813,293 @@ def make_lcd_off_edge_round30_test():
                      code=code, code_limit=0x1800)
 
 
+def make_lcd_first_line_round31_test():
+    """Round 31 DMG ROM: first line after LCD on (Mooneye lcdon_timing-GS).
+
+    Line 0 runs a hidden OAM scan: STAT reads mode 0, no mode-2 IRQ, OAM and
+    VRAM stay readable until dot 80; mode 3 starts at dot 80 with OAM/VRAM
+    blocked, mode 0 at dot 252 keeps LY=0 with both readable again. Prints
+    LCD31OK (0xC010=0x5A) or LCD31NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x41)
+    a.ldh_to(0x0F)
+    a.ldh_to(0xFF)            # IE = 0
+    a.ld_a_n(0x3C); a.ld_nn_a(0xFE00)
+    a.ld_a_n(0x5A); a.ld_nn_a(0x8000)
+    a.ld_a_n(0x20); a.ldh_to(0x41)  # STAT mode-2 source only
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on: line 0 hidden scan
+    # Latch OAM, VRAM and STAT reads before dot 80 (hidden scan window).
+    a.ld_a_nn(0xFE00); a.ld_b_a()
+    a.ld_a_nn(0x8000); a.ld_nn_a(0xC001)
+    a.ldh_from(0x41)
+    a.and_n(0x03); a.jp_nz("fail")  # STAT mode 0 during hidden scan
+    a.ld_a_b(); a.cp_n(0x3C); a.jp_nz("fail")
+    a.ld_a_nn(0xC001); a.cp_n(0x5A); a.jp_nz("fail")
+    # Mode 3 on line 0: OAM/VRAM blocked, LY stays 0, no mode-2 IRQ.
+    # Read OAM/VRAM and LY first so the checks finish before dot 252.
+    a.label("wait_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_m3")
+    a.ld_a_nn(0xFE00); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0x8000); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ldh_from(0x44); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x02); a.jp_nz("fail")
+    # Mode 0 on line 0: both OAM and VRAM readable again, still LY=0.
+    a.label("wait_m0")
+    a.ldh_from(0x41); a.and_n(0x03); a.jp_nz("wait_m0")
+    a.ldh_from(0x44); a.or_a(); a.jp_nz("fail")
+    a.ld_a_nn(0xFE00); a.cp_n(0x3C); a.jp_nz("fail")
+    a.ld_a_nn(0x8000); a.cp_n(0x5A); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x02); a.jp_nz("fail")
+    a.label("wait_ly1")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("wait_ly1")
+    _emit_serial_text(a, "LCD31OK")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "LCD31NO")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE LCD31", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x00, code=code, code_limit=0x600)
+
+
+def make_subdot_bus_round31_test():
+    """Round 31 CGB ROM: sub-dot CPU/PPU access patterns.
+
+    In normal speed and CGB double speed each trial turns the LCD off, loads
+    VRAM 8000=0x5A / 8001=0xEE, OAM FE00=0x3C / FE02=0x77, turns the LCD on
+    and accesses at deterministic M-cycle offsets: VRAM read, VRAM write,
+    OAM read, OAM write, extra-OAM read (FEA0), with readbacks after LCD off.
+    Five result bytes per trial are stored at 0xC100 (vread, oamread,
+    extraread, vwriteback, oamwriteback); the C++ test checks the complete
+    expected table. Afterwards a steady line-1 mode-2 read test (C600..C602)
+    and a line-2 mode-2 write test (C603..C604) run in double speed. Prints
+    SDOT31OK (0xC010=0x5A)."""
+    normal_pairs = [(q, r) for q in range(0, 13) for r in range(0, 4)]
+    double_pairs = [(q, r) for q in range(0, 41) for r in range(0, 4)]
+    total_bytes = 5 * (len(normal_pairs) + len(double_pairs))
+    assert 0xC100 + total_bytes <= 0xC600
+
+    res = 0xC100
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ldh_to(0x41)       # STAT = 0
+    a.ldh_to(0x0F)       # IF = 0
+    a.ld_nn_a(0xFFFF)    # IE = 0
+    a.ld_hl_nn(res)
+    for q, r in normal_pairs:
+        a.ld_c_n(q)
+        a.ld_b_n(r)
+        a.call("trial")
+    # Normal -> CGB double speed (LCD is off after every trial).
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)     # STOP
+    a.ldh_from(0x4D); a.and_n(0x80); a.cp_n(0x80); a.jp_nz("done")
+    for q, r in double_pairs:
+        a.ld_c_n(q)
+        a.ld_b_n(r)
+        a.call("trial")
+
+    # Steady state in double speed: line 1 mode 2 reads, line 2 mode 2 writes.
+    a.xor_a()
+    a.ldh_to(0x40)       # LCD off
+    a.ld_a_n(0x5A); a.ld_nn_a(0x8000)
+    a.ld_a_n(0xEE); a.ld_nn_a(0x8001)
+    a.ld_a_n(0x3C); a.ld_nn_a(0xFE00)
+    a.ld_a_n(0x77); a.ld_nn_a(0xFE02)
+    a.ldh_to(0x0F)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.label("wait_ly1")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("wait_ly1")
+    a.ld_a_nn(0x8000); a.ld_nn_a(0xC600)
+    a.ld_a_nn(0xFE00); a.ld_nn_a(0xC601)
+    a.ld_a_nn(0xFEA0); a.ld_nn_a(0xC602)
+    a.label("wait_ly2")
+    a.ldh_from(0x44); a.cp_n(2); a.jr_nz("wait_ly2")
+    a.ld_a_n(0x91); a.ld_nn_a(0x8001)
+    a.ld_a_n(0x99); a.ld_nn_a(0xFE02)
+    a.xor_a(); a.ldh_to(0x40)  # LCD off while still in line 2 mode 2
+    a.ld_a_nn(0x8001); a.ld_nn_a(0xC603)
+    a.ld_a_nn(0xFE02); a.ld_nn_a(0xC604)
+
+    _emit_serial_text(a, "SDOT31OK")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+
+    # One trial: C = q loop count, B = r loop count, HL = result ptr.
+    a.label("trial")
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ld_a_n(0x5A); a.ld_nn_a(0x8000)
+    a.ld_a_n(0xEE); a.ld_nn_a(0x8001)
+    a.ld_a_n(0x3C); a.ld_nn_a(0xFE00)
+    a.ld_a_n(0x77); a.ld_nn_a(0xFE02)
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on: dot 4 normal / 2 double
+    a.ld_a_c(); a.or_a(); a.jr_z("q_skip")
+    a.label("q_loop")
+    a.dec_c(); a.jr_nz("q_loop")
+    a.label("q_skip")
+    a.ld_a_b(); a.or_a(); a.jr_z("r_skip")
+    a.label("r_loop")
+    a.nop(); a.dec_b(); a.jr_nz("r_loop")
+    a.label("r_skip")
+    a.ld_a_nn(0x8000)    # VRAM read at D
+    a.ld_hl_inc_a()      # store result 0
+    a.ld_a_n(0x91)
+    a.ld_nn_a(0x8001)    # VRAM write at D + 8 M-cycles
+    a.ld_a_nn(0xFE00)    # OAM read at D + 12 M-cycles
+    a.ld_hl_inc_a()      # store result 1
+    a.ld_a_n(0x99)
+    a.ld_nn_a(0xFE02)    # OAM write at D + 20 M-cycles
+    a.ld_a_nn(0xFEA0)    # extra-OAM read at D + 24 M-cycles
+    a.ld_hl_inc_a()      # store result 2
+    a.xor_a(); a.ldh_to(0x40)  # LCD off
+    a.ld_a_nn(0x8001); a.ld_hl_inc_a()  # store result 3 (vwriteback)
+    a.ld_a_nn(0xFE02); a.ld_hl_inc_a()  # store result 4 (oamwriteback)
+    a.ret()
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="SDOT31", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code,
+                     code_limit=0x1800)
+
+
+def make_extra_oam_cgb_round31_test():
+    """Round 31 CGB ROM: checks the CGB-E/AGB/GBP extra-OAM pattern for all
+    96 addresses $FEA0-$FEFF and that writes are ignored. Prints XOA31OK
+    (0xC010=0x5A) or XOA31NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x41)
+    a.ldh_to(0x0F)
+    a.ldh_to(0xFF)
+    for i in range(96):
+        a.ld_a_n((i * 37 + 0x11) & 0xFF)
+        a.ld_nn_a(0xFEA0 + i)
+    for i in range(96):
+        addr = 0xFEA0 + i
+        low = addr & 0xFF
+        exp = (low & 0xF0) | (low >> 4)
+        a.ld_a_nn(addr)
+        a.cp_n(exp)
+        a.jp_nz("fail")
+    _emit_serial_text(a, "XOA31OK")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "XOA31NO")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="XOA31", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code,
+                     code_limit=0x1000)
+
+
+def make_extra_oam_dmg_round31_test():
+    """Round 31 DMG ROM: extra OAM reads 0 and ignores writes while LCD off,
+    modes 2/3 are blocked ($FF), mode 0 is readable/write-ignored again, and
+    the hidden first-line scan is open. Prints XOD31OK or XOD31NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x41)
+    a.ldh_to(0x0F)
+    a.ldh_to(0xFF)
+    a.ld_a_nn(0xFEA0); a.or_a(); a.jp_nz("fail")
+    a.ld_a_nn(0xFEFF); a.or_a(); a.jp_nz("fail")
+    a.ld_a_n(0x12); a.ld_nn_a(0xFEA0)
+    a.ld_a_nn(0xFEA0); a.or_a(); a.jp_nz("fail")
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on (line 0 hidden scan)
+    a.ld_a_nn(0xFEA0); a.or_a(); a.jp_nz("fail")  # open during hidden scan
+    a.label("wait_ly1")
+    a.ldh_from(0x44); a.cp_n(1); a.jr_nz("wait_ly1")
+    # Line 1 starts in visible mode 2: extra OAM blocked.
+    a.ld_a_nn(0xFEA0); a.cp_n(0xFF); a.jp_nz("fail")
+    a.label("wait_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_m3")
+    a.ld_a_nn(0xFEA0); a.cp_n(0xFF); a.jp_nz("fail")
+    a.label("wait_m0")
+    a.ldh_from(0x41); a.and_n(0x03); a.jp_nz("wait_m0")
+    a.ld_a_nn(0xFEA0); a.or_a(); a.jp_nz("fail")
+    a.ld_a_n(0x55); a.ld_nn_a(0xFEA0)
+    a.ld_a_nn(0xFEA0); a.or_a(); a.jp_nz("fail")
+    _emit_serial_text(a, "XOD31OK")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "XOD31NO")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE XOA31D", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x600)
+
+
+def make_speed_switch_pause_round31_test():
+    """Round 31 CGB ROM: timer and serial keep running during the 32770
+    M-cycle speed-switch pause. TAC=0x04, TIMA=0x40 advances 128 times to
+    0xC0; a fast-clock serial byte (SC=0x83, SB=0x55) with no partner
+    completes during the pause (SC.7=0, SB=0xFF, IF serial set) while KEY1
+    shows double speed. Prints SWP31OK or SWP31NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x41)
+    a.ldh_to(0x0F)
+    a.ldh_to(0xFF)
+    a.ldh_to(0x04)            # DIV = 0
+    a.ld_a_n(0x40); a.ldh_to(0x05)  # TIMA
+    a.xor_a(); a.ldh_to(0x06)       # TMA
+    a.ld_a_n(0x04); a.ldh_to(0x07)  # TAC: 4096 Hz (every 1024 T)
+    a.ld_a_n(0x55); a.ldh_to(0x01)
+    a.ld_a_n(0x83); a.ldh_to(0x02)  # fast internal clock, no partner
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)          # STOP: speed switch + 32770 M-cycle pause
+    a.ldh_from(0x4D); a.and_n(0x81); a.cp_n(0x80); a.jp_nz("fail")
+    a.ldh_from(0x02); a.and_n(0x80); a.jp_nz("fail")  # transfer finished
+    a.ldh_from(0x01); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x08); a.jp_nz("fail")
+    a.ldh_from(0x05); a.cp_n(0xC0); a.jp_nz("fail")
+    _emit_serial_text(a, "SWP31OK")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.jp("done")
+    a.label("fail")
+    _emit_serial_text(a, "SWP31NO")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="SWP31", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code,
+                     code_limit=0x600)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -8917,6 +9214,11 @@ def main():
         "stop_round30_test.gb": make_stop_round30_test(False),
         "stop_round30_cgb_test.gb": make_stop_round30_test(True),
         "lcd_off_edge_round30_test.gb": make_lcd_off_edge_round30_test(),
+        "lcd_first_line_round31_test.gb": make_lcd_first_line_round31_test(),
+        "subdot_bus_round31_test.gb": make_subdot_bus_round31_test(),
+        "extra_oam_cgb_round31_test.gb": make_extra_oam_cgb_round31_test(),
+        "extra_oam_dmg_round31_test.gb": make_extra_oam_dmg_round31_test(),
+        "speed_switch_pause_round31_test.gb": make_speed_switch_pause_round31_test(),
     }
     for name, data in roms.items():
         if name in skip:

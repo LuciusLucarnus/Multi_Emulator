@@ -66,7 +66,7 @@ wasm:
 # The frontend catalog is fixed at 83 GB ROMs in round 26, so the new
 # round-26 ROM stays in build/roms only and is skipped for the repo copy.
 test-roms-repo: $(ROM_SCRIPT)
-	python3 $(ROM_SCRIPT) ../../tests/roms/gb --skip apu_round26_test.gb --skip printer_test.gb --skip printer_rle_test.gb --skip ir_burst_master.gb --skip ir_burst_slave.gb --skip mbc6_round27_test.gb --skip mbc7_round27_test.gb --skip mmm01_lock27_test.gb --skip huc3_round27_test.gb --skip ppu_mode3_scroll_test.gb --skip apu_trigger_phase_test.gb --skip lcd_off_round29_test.gb --skip subdot_bus_round30_test.gb --skip oam_dma_extra_round30_test.gb --skip stop_round30_test.gb --skip stop_round30_cgb_test.gb --skip lcd_off_edge_round30_test.gb
+	python3 $(ROM_SCRIPT) ../../tests/roms/gb --skip apu_round26_test.gb --skip printer_test.gb --skip printer_rle_test.gb --skip ir_burst_master.gb --skip ir_burst_slave.gb --skip mbc6_round27_test.gb --skip mbc7_round27_test.gb --skip mmm01_lock27_test.gb --skip huc3_round27_test.gb --skip ppu_mode3_scroll_test.gb --skip apu_trigger_phase_test.gb --skip lcd_off_round29_test.gb --skip subdot_bus_round30_test.gb --skip oam_dma_extra_round30_test.gb --skip stop_round30_test.gb --skip stop_round30_cgb_test.gb --skip lcd_off_edge_round30_test.gb --skip lcd_first_line_round31_test.gb --skip subdot_bus_round31_test.gb --skip extra_oam_cgb_round31_test.gb --skip extra_oam_dmg_round31_test.gb --skip speed_switch_pause_round31_test.gb
 
 clean:
 	rm -rf $(BUILD_DIR)

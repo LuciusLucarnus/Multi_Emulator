@@ -483,10 +483,10 @@ GB_TEST(round25_apu_sweep_envelope_length_rules) {
     finish_stop_wait(gb);
     CHECK(gb.double_speed());
     CHECK(!gb.stop_waiting());
-    CHECK_EQ(int(gb.apu().frame_step()), (start_step + 1) & 7);  // frozen wait
-    for (int i = 0; i < 4095; ++i) gb.tick();
+    CHECK_EQ(int(gb.apu().frame_step()), (start_step + 1) & 7);  // 8 FS ticks = same phase
+    for (int i = 0; i < 4093; ++i) gb.tick();
     CHECK_EQ(int(gb.apu().frame_step()), (start_step + 1) & 7);
-    gb.tick();  // 4096 double M-cycles = 8192 base clocks
+    gb.tick();  // pause left counter 8 -> 4094 ticks to the next 16384 edge
     CHECK_EQ(int(gb.apu().frame_step()), (start_step + 2) & 7);
 }
 
@@ -674,7 +674,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
         CHECK_EQ(gb.step_instruction(), 4);
         CHECK(gb.double_speed());
         CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);
-        CHECK_EQ(gb.timer().system_counter(), 0);
+        CHECK_EQ(gb.timer().system_counter(), ((i + 1) * 4) & 0xFFFF);
     }
     CHECK(gb.stop_waiting());
     CHECK_EQ(ppu_pos(gb), (pos0 + 32769 * 2) % 70224);
@@ -684,7 +684,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     CHECK(!gb.stop_switching());
     CHECK(gb.double_speed());
     CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);
-    CHECK_EQ(gb.timer().system_counter(), 0);
+    CHECK_EQ(gb.timer().system_counter(), 8);
     CHECK_EQ(int(gb.read(0xFF04)), 0);
     CHECK_EQ(ppu_pos(gb), (pos0 + 32770 * 2) % 70224);
     CHECK_EQ(int(gb.ppu().line()), 153);
@@ -695,7 +695,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     CHECK_EQ(gb.step_instruction(), 4);
     CHECK_EQ(gb.instruction_count(), ic_wait + 1);
     CHECK_EQ(ppu_pos(gb), (pos_after_wait + 2) % 70224);
-    CHECK_EQ(gb.timer().system_counter(), 4);
+    CHECK_EQ(gb.timer().system_counter(), 12);
 
     // Repeated switch double -> normal while mid-line.
     const int pos1 = ppu_pos(gb);
@@ -710,7 +710,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     for (int i = 0; i < 32769; ++i) {
         CHECK_EQ(gb.step_instruction(), 4);
         CHECK(!gb.double_speed());
-        CHECK_EQ(int(gb.read(0xFF04)), 0);
+        CHECK_EQ(int(gb.read(0xFF04)), (((i + 1) * 4) >> 8) & 0xFF);
     }
     CHECK(gb.stop_waiting());
     CHECK_EQ(ppu_pos(gb), (pos1 + 32769 * 4) % 70224);
@@ -721,7 +721,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     CHECK_EQ(ppu_pos(gb), (pos1 + 32770 * 4) % 70224);
     CHECK_EQ(int(gb.ppu().line()), 133);
     CHECK_EQ(int(gb.ppu().dot()), 186);
-    CHECK_EQ(gb.timer().system_counter(), 0);
+    CHECK_EQ(gb.timer().system_counter(), 8);
     CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x00);
 
     // Switch normal -> double again (third switch): mid-line continuity holds.
@@ -734,7 +734,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     CHECK(!gb.stop_waiting());
     CHECK(gb.double_speed());
     CHECK_EQ(ppu_pos(gb), (pos2 + 32770 * 2) % 70224);
-    CHECK_EQ(gb.timer().system_counter(), 0);
+    CHECK_EQ(gb.timer().system_counter(), 8);
     CHECK_EQ(int(gb.read(0xFF04)), 0);
 
     // CPU/timer/DIV rates over the same 1024 base-clock dots:
@@ -764,7 +764,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     dbl.cpu_stop();
     finish_stop_wait(dbl);
     CHECK(dbl.double_speed());
-    CHECK_EQ(dbl.timer().system_counter(), 0);
+    CHECK_EQ(dbl.timer().system_counter(), 8);
     dbl.write(0xFF07, 0x00);
     dbl.write(0xFF05, 0x00);
     dbl.write(0xFF07, 0x05);
@@ -772,7 +772,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     for (int i = 0; i < 512; ++i) dbl.tick();
     CHECK_EQ(int(dbl.read(0xFF05)), 128);
     CHECK_EQ(int(dbl.read(0xFF04)), 8);
-    CHECK_EQ(int(dbl.timer().system_counter()), 2048);
+    CHECK_EQ(int(dbl.timer().system_counter()), 2056);  // 8 left by speed-switch pause + 2048
     CHECK_EQ((ppu_pos(dbl) - dbl_pos + 70224) % 70224, 1024);
 
     // APU rate during the speed switch: the 4096 wait M-cycles of the double
@@ -833,7 +833,7 @@ GB_TEST(round25_double_speed_switch_midline_and_repeated) {
     CHECK(sv.stop_waiting());
     CHECK(sv.stop_switching());
     CHECK_EQ(int(sv.read(0xFF4D) & 0x81), 0x00);
-    CHECK_EQ(sv.timer().system_counter(), 0);
+    CHECK_EQ(sv.timer().system_counter(), 4000);  // 1000 wait M-cycles x 4 T
     int remaining = 0;
     while (sv.stop_waiting() && remaining < 40000) {
         CHECK_EQ(sv.step_instruction(), 4);

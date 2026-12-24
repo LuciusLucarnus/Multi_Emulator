@@ -1074,7 +1074,7 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     }
     CHECK_EQ(gb.cpu().pc, pc_before);
     CHECK_EQ(gb.instruction_count(), ic_before);
-    CHECK_EQ(gb.timer().system_counter(), 0);  // timer frozen during wait
+    CHECK_EQ(gb.timer().system_counter(), 4);  // timer/DIV keep running during wait
     CHECK(gb.double_speed());
     CHECK(gb.stop_waiting());
     // 32769 M-cycles at double speed: 65538 base dots (143*456 + 330).
@@ -1087,7 +1087,7 @@ GB_TEST(system_stop_wait_speed_switch_and_wake) {
     CHECK(!gb.stop_switching());
     CHECK(gb.double_speed());
     CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x80);
-    CHECK_EQ(gb.timer().system_counter(), 0);
+    CHECK_EQ(gb.timer().system_counter(), 8);
     CHECK_EQ(int(gb.read(0xFF04)), 0);
     CHECK_EQ(gb.cpu().pc, pc_before);
     CHECK_EQ(gb.instruction_count(), ic_before);

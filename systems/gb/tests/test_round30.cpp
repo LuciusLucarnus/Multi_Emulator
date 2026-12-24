@@ -106,7 +106,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 4u : 1u;
+            const uint32_t max_ver = is27 ? 5u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -120,9 +120,9 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
     return false;
 }
 
-// Rewrites a GB27 v4 state as v3/v2/v1 by dropping the corresponding
-// trailing bytes (R30 STOP mask, R29 phase, R28 6-byte tail), with a new
-// length and checksum.
+// Rewrites a GB27 v5 state as v4/v3/v2/v1 by dropping the corresponding
+// trailing bytes (R31 revision + extra-OAM RAM, R30 STOP mask, R29 phase,
+// R28 6-byte tail), with a new length and checksum.
 std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t target) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
@@ -133,7 +133,8 @@ std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t 
     }
     if (target < 1 || target > ver) return {};
     uint32_t drop = 0;
-    if (ver >= 4 && target <= 3) drop += 1;  // STOP wake mask
+    if (ver >= 5 && target <= 4) drop += 97;  // CGB revision + extra-OAM RAM
+    if (ver >= 4 && target <= 3) drop += 1;   // STOP wake mask
     if (ver >= 3 && target <= 2) drop += 1;  // APU clock phase
     if (ver >= 2 && target <= 1) drop += 6;  // round-28 timing tail
     if (drop > len) return {};
@@ -221,8 +222,9 @@ GB_TEST(round30_subdot_bus_rom_and_model_boundaries) {
         for (int i = 0; i < 19; ++i) gb.tick();  // dot 76, still mode 2
         CHECK_EQ(gb.ppu().dot(), 76);
         CHECK_EQ(int(gb.ppu().mode()), 2);
+        CHECK(gb.ppu().first_line_scan());
         CHECK_EQ(int(gb.read(0x8000)), 0x5A);  // VRAM open in mode 2
-        CHECK_EQ(int(gb.read(0xFE00)), 0xFF);  // OAM blocked in mode 2
+        CHECK_EQ(int(gb.read(0xFE00)), 0x3C);  // OAM open in hidden first-line scan
         gb.write(0x8001, 0x77);  // VRAM write lands in mode 2
         gb.tick();               // dot 80: mode 3 starts
         CHECK_EQ(gb.ppu().dot(), 80);
@@ -265,7 +267,8 @@ GB_TEST(round30_subdot_bus_rom_and_model_boundaries) {
                 const int wdot = d + (dbl ? 16 : 32);
                 const uint8_t wback = (wdot < 80 || wdot >= 252) ? 0x91 : 0xEE;
                 const int odot = d + (dbl ? 24 : 48);
-                const uint8_t oread = odot >= 252 ? 0x3C : 0xFF;
+                // First-line hidden scan keeps OAM readable until dot 80.
+                const uint8_t oread = (odot < 80 || odot >= 252) ? 0x3C : 0xFF;
                 expected.push_back(vread);
                 expected.push_back(oread);
                 expected.push_back(wback);
@@ -308,9 +311,11 @@ GB_TEST(round30_oam_dma_extra_oam_rom_and_model) {
         dmg.write(0xFEA0, 0x12);
         CHECK_EQ(int(dmg.read(0xFEA0)), 0x00);
         dmg.write(0xFF40, 0x91);
-        dmg.tick();  // dot 4, mode 2
+        CHECK_EQ(int(dmg.read(0xFEA0)), 0x00);  // first-line hidden scan stays open
+        for (int i = 0; i < 114; ++i) dmg.tick();  // 456 dots: line 1 dot 2, visible mode 2
+        CHECK_EQ(int(dmg.ppu().mode()), 2);
         CHECK_EQ(int(dmg.read(0xFEA0)), 0xFF);  // blocked even though DMG reads 0
-        for (int i = 0; i < 20; ++i) dmg.tick();  // dot 84, mode 3
+        for (int i = 0; i < 20; ++i) dmg.tick();  // line 1 dot 82, mode 3
         CHECK_EQ(int(dmg.ppu().mode()), 3);
         CHECK_EQ(int(dmg.read(0xFEA0)), 0xFF);
     }
@@ -325,7 +330,8 @@ GB_TEST(round30_oam_dma_extra_oam_rom_and_model) {
         cgb.write(0xFEA0, 0x12);
         CHECK_EQ(int(cgb.read(0xFEA0)), 0xAA);  // writes ignored, no storage
         cgb.write(0xFF40, 0x91);
-        for (int i = 0; i < 19; ++i) cgb.tick();  // dot 76, mode 2
+        CHECK_EQ(int(cgb.read(0xFEA0)), 0xAA);  // first-line hidden scan stays open
+        for (int i = 0; i < 133; ++i) cgb.tick();  // 532 dots: line 1 dot 76, visible mode 2
         CHECK_EQ(int(cgb.ppu().mode()), 2);
         CHECK_EQ(int(cgb.read(0xFEA0)), 0xFF);
         cgb.tick();  // dot 80, mode 3
@@ -594,14 +600,14 @@ GB_TEST(round30_stop_post_wake_model_and_roms) {
         const int pos0 = ppu_pos(gb);
         const int tima0 = gb.read(0xFF05);
         gb.tick();
-        CHECK_EQ(int(gb.timer().system_counter()), 0);
+        CHECK_EQ(int(gb.timer().system_counter()), 4);
         CHECK_EQ(int(gb.apu().frame_step()), fs0);
         CHECK_EQ(int(gb.apu().clock_phase()), (phase0 + 2) & 3);
         gb.tick();
         CHECK_EQ(int(gb.apu().clock_phase()), phase0);
         for (int i = 0; i < 98; ++i) gb.tick();
-        CHECK_EQ(int(gb.timer().system_counter()), 0);
-        CHECK_EQ(int(gb.read(0xFF05)), tima0);
+        CHECK_EQ(int(gb.timer().system_counter()), 400);
+        CHECK_EQ(int(gb.read(0xFF05)), (tima0 + 25) & 0xFF);  // 16 T timer
         CHECK_EQ(int(gb.apu().frame_step()), fs0);
         CHECK_EQ(ppu_pos(gb), (pos0 + 200) % 70224);
         CHECK(gb.apu().channel_timer(0) != ch_timer0);
@@ -611,13 +617,13 @@ GB_TEST(round30_stop_post_wake_model_and_roms) {
         while (gb.stop_waiting() && guard++ < 40000) gb.step_instruction();
         CHECK(!gb.stop_waiting());
         CHECK_EQ(guard, 32770);
-        CHECK_EQ(int(gb.timer().system_counter()), 0);
-        CHECK_EQ(int(gb.read(0xFF05)), tima0);
+        CHECK_EQ(int(gb.timer().system_counter()), 408);  // 400 from the 100 manual ticks + 8
+        CHECK_EQ(int(gb.read(0xFF05)), (tima0 + 25) & 0xFF);  // +8192 wraps mod 256
         CHECK_EQ(int(gb.apu().frame_step()), fs0);
         CHECK_EQ(int(gb.apu().clock_phase()), (phase_pause + 2 * 32770) & 3);
         CHECK_EQ(ppu_pos(gb), (pos_pause + 2 * 32770) % 70224);
         gb.tick();  // first resumed M-cycle in double speed
-        CHECK_EQ(int(gb.timer().system_counter()), 4);
+        CHECK_EQ(int(gb.timer().system_counter()), 412);
         CHECK_EQ(int(gb.apu().clock_phase()), (phase0 + 2) & 3);
         CHECK_EQ(ppu_pos(gb), (pos_pause + 2 * 32771) % 70224);
         int step = 0;
@@ -628,7 +634,7 @@ GB_TEST(round30_stop_post_wake_model_and_roms) {
                 break;
             }
         }
-        CHECK_EQ(step, 4095);  // total resumed ticks since wake = 4096
+        CHECK_EQ(step, 3993);  // pause ended at counter 408: 3994 more ticks to 16384
         CHECK_EQ(int(gb.apu().frame_step()), (fs0 + 1) & 7);
     }
 
@@ -730,7 +736,7 @@ GB_TEST(round30_lcd_off_edges_model_and_rom) {
         CHECK_EQ(int(gb.ppu().line()), 0);
         CHECK_EQ(int(gb.ppu().mode()), 2);
         CHECK(gb.ppu().lyc_match());
-        CHECK_EQ(int(gb.read(0xFF41) & 0x07), 0x06);  // mode 2 + LYC flag
+        CHECK_EQ(int(gb.read(0xFF41) & 0x07), 0x04);  // hidden scan: mode 0 + LYC flag
         gb.write(0xFF0F, 0x00);
         gb.write(0xFF40, 0x00);  // off in mode 2
         CHECK(!gb.ppu().lcd_enabled());
@@ -773,18 +779,20 @@ GB_TEST(round30_lcd_off_edges_model_and_rom) {
         CHECK(gb.ppu().lcd_first_frame());
         CHECK(!gb.ppu().stat_irq_delay_pending());
         CHECK_EQ(gb.ppu().stat_irq_delay_dots(), 0);
-        // STAT 0x78 enables mode-2 IRQ: live after re-enable.
-        CHECK((gb.read(0xFF0F) & 0x02) != 0);
-        gb.write(0xFF0F, 0x00);
+        // First-line hidden scan: STAT reads mode 0, no mode-2 IRQ; a STAT
+        // write during the hidden scan is suppressed (no spurious IRQ).
+        CHECK(gb.ppu().first_line_scan());
+        CHECK_EQ(int(gb.read(0xFF41) & 0x07), 0x00);
+        CHECK((gb.read(0xFF0F) & 0x02) == 0);
         gb.write(0xFF41, 0x00);
-        CHECK_EQ(int(gb.read(0xFF41) & 0x07), 0x02);
+        CHECK((gb.read(0xFF0F) & 0x02) == 0);
         // First frame after LCD-on is blank.
         for (int i = 0; i < 160 * 144; ++i) {
             CHECK_EQ(gb.ppu().framebuffer()[i], kWhite);
         }
-        // Model mode timing for line 0: mode 2 [0,80), mode 3 [80,252),
-        // mode 0 [252,456); documented deviation from Mooneye lcdon_timing-GS
-        // (hardware DMG first line jumps to mode 3 after ~68 dots).
+        // Model mode timing for line 0: internal scan [0,80) hidden (STAT
+        // reads mode 0, no mode-2 IRQ, OAM/VRAM open), mode 3 [80,252),
+        // mode 0 [252,454); DMG first line is 454 dots (Mooneye lcdon_timing-GS).
         gb.ppu().tick(80);
         CHECK_EQ(int(gb.ppu().line()), 0);
         CHECK_EQ(int(gb.ppu().dot()), 80);
@@ -792,10 +800,11 @@ GB_TEST(round30_lcd_off_edges_model_and_rom) {
         gb.ppu().tick(172);
         CHECK_EQ(int(gb.ppu().dot()), 252);
         CHECK_EQ(int(gb.ppu().mode()), 0);
-        gb.ppu().tick(204);
+        gb.ppu().tick(202);
         CHECK_EQ(int(gb.ppu().line()), 1);
         CHECK_EQ(int(gb.ppu().dot()), 0);
         CHECK_EQ(int(gb.ppu().mode()), 2);
+        CHECK_EQ(int(gb.read(0xFF41) & 0x07), 0x02);
     }
 
     // LCD off during mode 3 and immediate off/on while in mode 3: blocking
@@ -860,7 +869,7 @@ GB_TEST(round30_lcd_off_edges_model_and_rom) {
         gb.ppu().tick(172);
         CHECK_EQ(int(gb.ppu().dot()), 252);
         CHECK_EQ(int(gb.ppu().mode()), 0);
-        gb.ppu().tick(204);
+        gb.ppu().tick(202);
         CHECK_EQ(int(gb.ppu().line()), 1);
         CHECK_EQ(int(gb.ppu().dot()), 0);
         CHECK_EQ(int(gb.ppu().mode()), 2);
@@ -934,12 +943,14 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, &ver, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(ver, 4u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u);
-    CHECK_EQ(len, uint32_t(14215));
+    CHECK_EQ(ver, 5u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u);
+    CHECK_EQ(len, uint32_t(14312));
     const size_t payload = start + 12;
-    CHECK_EQ(int(blob[payload + len - 2]), int(gb.apu().clock_phase()));  // R29 phase
-    CHECK_EQ(int(blob[payload + len - 1]), 0x08);  // R30 STOP wake mask
+    CHECK_EQ(int(blob[payload + len - 99]), int(gb.apu().clock_phase()));  // R29 phase
+    CHECK_EQ(int(blob[payload + len - 98]), 0x08);  // R30 STOP wake mask
+    CHECK_EQ(int(blob[payload + len - 97]), 2);     // R31 CGB revision E
+    for (int i = 0; i < 96; ++i) CHECK_EQ(int(blob[payload + len - 96 + i]), 0);  // extra OAM
 
     // Full round-trip: reload restores the halted state and the mask byte.
     GameBoy copy;
@@ -974,14 +985,15 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     CHECK_EQ(int(legacy3.apu().clock_phase()), int(gb.apu().clock_phase()));
     const std::vector<uint8_t> resaved3 = legacy3.save_state();
     CHECK(find_extension(resaved3, start, len, &ver, tag));
-    CHECK_EQ(ver, 4u);
-    CHECK_EQ(len, 14215u);
-    CHECK_EQ(int(resaved3[start + 12 + len - 1]), 0);
-    CHECK_EQ(int(resaved3[start + 12 + len - 2]), int(gb.apu().clock_phase()));
+    CHECK_EQ(ver, 5u);
+    CHECK_EQ(len, 14312u);
+    CHECK_EQ(int(resaved3[start + 12 + len - 98]), 0);  // STOP mask reset
+    CHECK_EQ(int(resaved3[start + 12 + len - 97]), 2);  // revision defaults to E
+    CHECK_EQ(int(resaved3[start + 12 + len - 99]), int(gb.apu().clock_phase()));
     // Same state except the mask byte.
     CHECK_EQ(resaved3.size(), blob.size());
     for (size_t i = 0; i < blob.size(); ++i) {
-        if (i == payload + len - 1) continue;
+        if (i == payload + len - 98) continue;
         if (i >= blob.size() - 4) continue;  // checksum differs
         if (resaved3[i] != blob[i]) {
             CHECK_EQ(int(resaved3[i]), int(blob[i]));

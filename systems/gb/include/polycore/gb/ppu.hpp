@@ -30,8 +30,19 @@ public:
     static constexpr int kWidth = 160;
     static constexpr int kHeight = 144;
     static constexpr int kCyclesPerLine = 456;
+    // First line after LCD on (DMG silicon, Mooneye lcdon_timing-GS): the
+    // internal OAM scan still lasts 80 dots, but STAT reads mode 0 and OAM is
+    // not blocked; the scanline is 454 dots (2-dot shorter HBlank).
+    static constexpr int kFirstLineLength = 454;
     static constexpr int kMode2End = 80;   // OAM scan -> drawing
     static constexpr int kMode3End = 252;  // drawing -> HBlank
+    // CGB extra-OAM ($FEA0-$FEFF) hardware revisions. SameBoy memory.c and
+    // which.gb: 0/A/B/C fold the address with ~0x18 (24 distinct bytes), D
+    // folds 0xC0-0xFF onto 0xF0-0xFF (48 distinct bytes), E/AGB/GBP return
+    // the address-derived pattern and ignore writes.
+    static constexpr uint8_t kCgbRevision0ToC = 0;
+    static constexpr uint8_t kCgbRevisionD = 1;
+    static constexpr uint8_t kCgbRevisionE = 2;
 
     explicit PPU(IrqSink* irq = nullptr);
 
@@ -76,11 +87,16 @@ public:
     void write_oam(uint16_t addr, uint8_t value);
     void dma_write_oam(uint16_t addr, uint8_t value);  // bypasses mode restrictions
     // $FEA0-$FEFF (OAM offsets 0xA0-0xFF): separate extra-OAM area. Blocked
-    // like OAM in modes 2/3; on DMG reads $00 and writes are ignored; on CGB
-    // reads return the high nibble of the low address byte twice (CGB-E/
-    // AGB/GBP model) and writes are ignored.
+    // like OAM in modes 2/3 (except the first line after LCD on); on DMG
+    // reads $00 and writes are ignored; on CGB revision E/AGB/GBP reads return
+    // the high nibble of the low address byte twice and ignore writes; CGB
+    // revisions 0/A/B/C and D use folded extra-OAM RAM.
     uint8_t read_extra_oam(uint16_t offset);
     void write_extra_oam(uint16_t offset, uint8_t value);
+    void set_cgb_revision(uint8_t revision) {
+        if (revision <= kCgbRevisionE) cgb_revision_ = revision;
+    }
+    uint8_t cgb_revision() const { return cgb_revision_; }
     // While an OAM DMA moves bytes the PPU reads $FF from OAM: mode 2 sees
     // sprites as off-screen and mode 3 fetches a corrupted tile/attribute
     // byte for sprites that were already selected during mode 2.
@@ -130,6 +146,11 @@ public:
     int bg_fifo_count() const { return bg_fifo_count_; }
     int obj_fifo_count() const { return obj_fifo_count_; }
     bool lcd_first_frame() const { return lcd_first_frame_ != 0; }
+    // True while the first scanline after LCD on is in its hidden OAM scan:
+    // STAT reads mode 0, no mode-2 interrupt, OAM/VRAM are accessible.
+    bool first_line_scan() const {
+        return lcd_enabled() && lcd_first_frame_ != 0 && line_ == 0 && mode_ == 2;
+    }
     bool lcd_off_glitch_active() const { return lcd_off_glitch_ != 0; }
     int lcd_off_dots() const { return lcd_off_dots_; }
     bool lcd_off_held() const { return lcd_off_held_ != 0; }
@@ -140,6 +161,10 @@ public:
     // the one-M-cycle delayed STAT mode-interrupt edge.
     void serialize_round28(StateIO& s);
     void reset_round28_state();
+    // Round 31 extension tail: CGB hardware revision and the folded extra-OAM
+    // RAM of revisions 0/A/B/C and D (96 canonical bytes; zero on E).
+    void serialize_round31(StateIO& s);
+    void reset_round31_state();
     // Loads PPU state from old layouts 1/2/31-33/4 (round 1-8 formats).
     void deserialize_legacy(StateIO& s, int layout);
 
@@ -164,6 +189,8 @@ private:
     uint8_t bcps_ = 0;  // bit 7 auto-increment, bits 0-5 index
     uint8_t ocps_ = 0;
     uint8_t opri_ = 0;
+    uint8_t cgb_revision_ = kCgbRevisionE;
+    uint8_t extra_oam_[0x60] = {};
 
     // Timing state
     uint8_t line_ = 0;
@@ -295,6 +322,11 @@ private:
     void blank_framebuffer();
     void step_mode3_dot();
     void init_compat_palettes();
+    bool dmg_silicon() const { return !cgb_ && !compat_; }
+    int line_length() const {
+        return (dmg_silicon() && lcd_first_frame_ != 0 && line_ == 0)
+                   ? kFirstLineLength : kCyclesPerLine;
+    }
     uint32_t cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) const;
     uint32_t dmg_color(uint8_t index) const;
     uint32_t correct_color(uint32_t argb) const;

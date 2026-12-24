@@ -611,10 +611,10 @@ GB_TEST(system_double_speed_timing) {
     probe.cpu_stop();
     CHECK(probe.stop_waiting());
     CHECK(probe.double_speed());
-    CHECK_EQ(probe.timer().system_counter(), 0);  // frozen during the wait
+    CHECK_EQ(probe.timer().system_counter(), 0);
     finish_stop_wait(probe);
     CHECK(probe.double_speed());
-    CHECK_EQ(probe.timer().system_counter(), 0);
+    CHECK_EQ(probe.timer().system_counter(), 8);  // timer runs during the wait
     CHECK_EQ(int(probe.read(0xFF04)), 0);
     const uint16_t t1 = probe.timer().system_counter();
     for (int i = 0; i < 10; ++i) probe.tick();

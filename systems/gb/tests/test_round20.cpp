@@ -757,7 +757,7 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
             CHECK(f.gb.stop_waiting());
             CHECK(f.gb.double_speed());
             CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x80);
-            CHECK_EQ(int(f.gb.timer().system_counter()), 0);
+            CHECK_EQ(int(f.gb.timer().system_counter()), ((i + 1) * 4) & 0xFFFF);
             CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         }
         CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 32769 * 2) % 70224);
@@ -768,14 +768,14 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         CHECK(f.gb.double_speed());
         CHECK(f.gb.serial().double_speed());
         CHECK_EQ(int(f.gb.read(0xFF4D) & 0x81), 0x80);
-        CHECK_EQ(int(f.gb.timer().system_counter()), 0);
+        CHECK_EQ(int(f.gb.timer().system_counter()), 8);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC002);  // STOP still completed only
         // Next instruction executes at double speed: 1 M-cycle = 2 base dots.
         CHECK_EQ(f.gb.step_instruction(), 4);
         CHECK_EQ(ppu_pos(f.gb), (pos0 + 8 + 32770 * 2 + 2) % 70224);
         CHECK_EQ(int(f.gb.cpu().a), 1);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC003);
-        CHECK_EQ(int(f.gb.timer().system_counter()), 4);  // timer runs again
+        CHECK_EQ(int(f.gb.timer().system_counter()), 12);  // timer kept running
     }
 
     // An interrupt requested during the wait is not serviced early: the wait
@@ -844,7 +844,7 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
             CHECK_EQ(f.gb.step_instruction(), 4);
             CHECK(f.gb.stop_waiting());
             CHECK(!f.gb.double_speed());
-            CHECK_EQ(int(f.gb.timer().system_counter()), 0);
+            CHECK_EQ(int(f.gb.timer().system_counter()), ((i + 1) * 4) & 0xFFFF);
             CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         }
         CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 32769 * 4) % 70224);
@@ -861,7 +861,7 @@ GB_TEST(round20_cpu_speed_switch_boundaries) {
         CHECK_EQ(ppu_pos(f.gb), (pos0 + 4 + 32770 * 4 + 4) % 70224);
         CHECK_EQ(int(f.gb.cpu().a), 1);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC003);
-        CHECK_EQ(int(f.gb.timer().system_counter()), 4);
+        CHECK_EQ(int(f.gb.timer().system_counter()), 12);
     }
 
     // STOP without prepare while in double speed is a low-power halt that

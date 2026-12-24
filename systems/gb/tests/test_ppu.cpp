@@ -1527,7 +1527,10 @@ GB_TEST(ppu_oam_corruption_and_stat_quirks) {
     PpuFixture f;
     f.lcd_off();
     fill_oam(f);
-    f.ppu.write_reg(0x40, 0x91);  // LCD on: line 0 mode 2 starts at dot 0
+    // The first line after LCD on runs a hidden mode 2 scan (OAM accessible,
+    // 454 dots on DMG); use line 1 for the regular mode-2 OAM corruption.
+    f.ppu.write_reg(0x40, 0x91);
+    f.ppu.tick(454);  // line 1 dot 0, visible mode 2
     f.ppu.write_oam(0x0000, 0xAA);  // row 0 write: ignored and not corrupting
     f.ppu.tick(4);  // dot 4: PPU scans row 1
     // OAM is locked in mode 2; the write corrupts row 1 instead of storing.
@@ -1550,7 +1553,7 @@ GB_TEST(ppu_oam_corruption_and_stat_quirks) {
     m3.lcd_off();
     fill_oam(m3);
     m3.ppu.write_reg(0x40, 0x91);
-    m3.ppu.tick(80 + 1);  // mode 3
+    m3.ppu.tick(454 + 80 + 1);  // line 1 mode 3
     CHECK_EQ(m3.ppu.mode(), 3);
     m3.ppu.write_oam(0x0018, 0xBB);
     m3.lcd_off();
@@ -1561,7 +1564,7 @@ GB_TEST(ppu_oam_corruption_and_stat_quirks) {
     r.lcd_off();
     for (int i = 0; i < 160; ++i) r.ppu.write_oam(uint16_t(i), uint8_t(i));
     r.ppu.write_reg(0x40, 0x91);
-    r.ppu.tick(8);  // dot 8: row 2
+    r.ppu.tick(454 + 8);  // line 1 dot 8: row 2
     CHECK_EQ(int(r.ppu.cpu_read_oam(0x0010)), 0xFF);  // read is still blocked
     r.lcd_off();
     const uint16_t ra = uint16_t(0x10 | (0x11 << 8));  // row 2 first word
@@ -1580,7 +1583,7 @@ GB_TEST(ppu_oam_corruption_and_stat_quirks) {
         c.lcd_off();
         for (int i = 0; i < 160; ++i) c.ppu.write_oam(uint16_t(i), uint8_t(i));
         c.ppu.write_reg(0x40, 0x91);
-        c.ppu.tick(8);
+        c.ppu.tick(456 + 8);  // line 1 dot 8 (CGB first line model 456 dots)
         c.ppu.write_oam(0x0010, 0xAA);
         CHECK_EQ(int(c.ppu.cpu_read_oam(0x0010)), 0xFF);
         c.lcd_off();
@@ -1607,7 +1610,8 @@ GB_TEST(ppu_oam_corruption_and_stat_quirks) {
     // enabled: it behaves as 0x78 for four dots, then restores the value. ---
     PpuFixture q;
     q.lcd_off();
-    q.ppu.write_reg(0x40, 0x91);  // line 0 mode 2
+    q.ppu.write_reg(0x40, 0x91);
+    q.ppu.tick(454);  // line 1 mode 2 (the first line hides mode 2)
     q.ppu.write_reg(0x41, 0x20);  // enable OAM interrupt
     q.ppu.tick(4);
     q.irq.clear();

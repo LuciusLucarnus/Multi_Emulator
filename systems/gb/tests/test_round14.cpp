@@ -191,13 +191,14 @@ GB_TEST(round14_save_state_round12_v5_fixture) {
     // round 13, 3 bytes PPU pipeline flags, the 28795-byte SGB extended block
     // from round 16, the 8-byte round-18 ROM-checksum trailer, the 4-byte
     // round-19 rumble transition counter and the round-27 "GB27" extension
-    // (12-byte header + 14215-byte payload = GB23 payload + MBC6/MBC7/HuC3
+    // (12-byte header + 14312-byte payload = GB23 payload + MBC6/MBC7/HuC3
     // timing + printer + pending serial device byte + 6-byte round-28 tail +
-    // round-29 phase byte + round-30 STOP wake-mask byte);
+    // round-29 phase byte + round-30 STOP wake-mask byte + round-31 CGB
+    // revision byte + 96-byte folded extra-OAM RAM);
     // the result reloads to the identical state.
     const std::vector<uint8_t> resaved = gb.save_state();
-    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14215);
-    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14215, "GB27", 4) == 0);
+    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14312);
+    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14312, "GB27", 4) == 0);
     CHECK_EQ(int(resaved[4]), 5);
     GameBoy copy;
     CHECK_MSG(copy.load_rom(rom, &error), error);
@@ -476,7 +477,7 @@ GB_TEST(round14_ppu_first_frame_after_lcd_on_lyc) {
     CHECK_EQ(int(f.ppu.read_reg(0x44)), 0);
     CHECK_EQ(int(f.ppu.read_reg(0x41) & 0x04), 0x04);
     CHECK_EQ(f.irq.count, 1);  // LYC=0 match at LCD enable
-    f.ppu.tick(456);  // line 1: mismatch clears the STAT line
+    f.ppu.tick(454);  // DMG first line is 454 dots; line 1 clears the STAT line
     CHECK_EQ(f.ppu.line(), 1);
     CHECK_EQ(f.ppu.mode(), 2);
     CHECK_EQ(int(f.ppu.read_reg(0x44)), 1);
@@ -519,11 +520,13 @@ GB_TEST(round14_ppu_oam_stat_edges_double_speed) {
         gb.write(0xFF40, 0x00);
         gb.write(0xFF41, 0x20);  // OAM interrupt only
         gb.write(0xFF0F, 0x00);
-        gb.write(0xFF40, 0x91);  // LCD on: line 0 mode 2, STAT IF rises
+        gb.write(0xFF40, 0x91);  // LCD on: hidden first-line scan, no mode-2 IRQ
         CHECK_EQ(gb.ppu().line(), 0);
         CHECK_EQ(gb.ppu().dot(), 0);
         CHECK_EQ(gb.ppu().mode(), 2);
-        CHECK_EQ(if_stat(gb), 0x02);
+        CHECK(gb.ppu().first_line_scan());
+        CHECK_EQ(int(gb.ppu().read_reg(0x41) & 0x03), 0);
+        CHECK_EQ(if_stat(gb), 0x00);
         gb.write(0xFF0F, 0x00);  // ack while the STAT line stays high
         for (int i = 0; i < 19; ++i) gb.tick();
         CHECK_EQ(gb.ppu().dot(), 76);
@@ -559,7 +562,9 @@ GB_TEST(round14_ppu_oam_stat_edges_double_speed) {
         gb.write(0xFF41, 0x20);
         gb.write(0xFF0F, 0x00);
         gb.write(0xFF40, 0x91);
-        CHECK_EQ(if_stat(gb), 0x02);
+        CHECK(gb.ppu().first_line_scan());
+        CHECK_EQ(int(gb.ppu().read_reg(0x41) & 0x03), 0);
+        CHECK_EQ(if_stat(gb), 0x00);
         gb.write(0xFF0F, 0x00);
         for (int i = 0; i < 39; ++i) gb.tick();
         CHECK_EQ(gb.ppu().dot(), 78);  // 2 base dots per double-speed M-cycle

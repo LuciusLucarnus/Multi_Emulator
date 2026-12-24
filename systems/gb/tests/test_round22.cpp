@@ -88,7 +88,7 @@ bool strip_round22(std::vector<uint8_t>& blob) {
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
-            if (ver >= 1 && ver <= 4 && i + 12 + size_t(len) == end) {
+            if (ver >= 1 && ver <= 5 && i + 12 + size_t(len) == end) {
                 start = i;
                 found = true;
                 break;

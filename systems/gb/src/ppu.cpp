@@ -124,6 +124,7 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
 
     std::memset(vram_, 0, sizeof(vram_));
     std::memset(oam_, 0, sizeof(oam_));
+    std::memset(extra_oam_, 0, sizeof(extra_oam_));
     // CGB boot leaves BG palette memory white (RGB555 0x7FFF).
     if (post_boot) {
         std::memset(bg_cram_, 0xFF, sizeof(bg_cram_));
@@ -169,7 +170,10 @@ uint8_t PPU::read_reg(uint8_t reg) {
         case 0x40:
             return lcdc_;
         case 0x41: {
-            const uint8_t mode_bits = lcd_enabled() ? uint8_t(mode_ & 0x03) : uint8_t(0);
+            // First line after LCD on (DMG hardware, Mooneye lcdon_timing-GS):
+            // the scan runs internally, but STAT reads mode 0 until mode 3.
+            const uint8_t visible_mode = first_line_scan() ? uint8_t(0) : mode_;
+            const uint8_t mode_bits = lcd_enabled() ? uint8_t(visible_mode & 0x03) : uint8_t(0);
             const uint8_t coincide = lyc_match_ ? 0x04 : 0x00;
             return uint8_t(0x80 | (stat_ & 0x78) | coincide | mode_bits);
         }
@@ -414,7 +418,9 @@ uint8_t PPU::read_oam(uint16_t addr) {
 
 uint8_t PPU::cpu_read_oam(uint16_t addr) {
     const uint16_t offset = uint16_t(addr & 0xFF);
-    if (lcd_enabled() && mode_ == 2) {
+    // First line after LCD on: OAM stays readable through the hidden scan;
+    // blocking begins only in mode 3 (Mooneye lcdon_timing-GS, SameBoy).
+    if (lcd_enabled() && mode_ == 2 && !first_line_scan()) {
         if (!cgb_ && !compat_) corrupt_oam_row(true);
         return 0xFF;
     }
@@ -426,7 +432,7 @@ uint8_t PPU::cpu_read_oam(uint16_t addr) {
 void PPU::write_oam(uint16_t addr, uint8_t value) {
     const uint16_t offset = uint16_t(addr & 0xFF);
     if (offset >= 0xA0) return;
-    if (lcd_enabled() && (mode_ == 2 || mode_ == 3)) {
+    if (lcd_enabled() && (mode_ == 3 || (mode_ == 2 && !first_line_scan()))) {
         if (mode_ == 2 && !cgb_ && !compat_) corrupt_oam_row(false);
         return;
     }
@@ -439,20 +445,53 @@ void PPU::dma_write_oam(uint16_t addr, uint8_t value) {
 }
 
 uint8_t PPU::read_extra_oam(uint16_t offset) {
-    if (lcd_enabled() && (mode_ == 2 || mode_ == 3)) return 0xFF;
+    if (lcd_enabled() &&
+        (mode_ == 3 || (mode_ == 2 && !first_line_scan()))) {
+        return 0xFF;
+    }
     if (!(cgb_ || compat_)) return 0x00;
-    // Pan Docs CGB-E/AGB/AGS/GBP: high nibble of the low address byte twice
-    // ($FEAx -> $AA, $FEB8 -> $BB, $FEFF -> $FF). CGB revisions 0-D have
-    // revision-specific folding/storage, which is not modelled.
-    const uint8_t addr = uint8_t(0xA0 + (offset & 0x7F));
-    return uint8_t((addr & 0xF0) | (addr >> 4));
+    uint8_t addr = uint8_t(0xA0 + (offset & 0x7F));
+    if (cgb_revision_ == kCgbRevisionE) {
+        // CGB-E/AGB/AGS/GBP (Pan Docs, SameBoy memory.c): high nibble of the
+        // low address byte twice ($FEAx -> $AA, $FEB8 -> $BB, $FEFF -> $FF).
+        return uint8_t((addr & 0xF0) | (addr >> 4));
+    }
+    if (cgb_revision_ == kCgbRevisionD) {
+        // CGB-D: $FEA0-$FEBF are 32 distinct bytes; $FEC0-$FEFF mirror
+        // $FEF0-$FEFF.
+        if (addr >= 0xC0) addr |= 0xF0;
+    } else {
+        // CGB 0/A/B/C: bits 3 and 4 of the low address byte are ignored, so
+        // $FEA0-$FEBF, $FEC0-$FEDF and $FEE0-$FEFF each provide 8 bytes.
+        addr = uint8_t(addr & ~0x18);
+    }
+    return extra_oam_[size_t(addr - 0xA0) & 0x7F];
 }
 
 void PPU::write_extra_oam(uint16_t offset, uint8_t value) {
-    (void)offset;
-    (void)value;
-    // DMG ignores writes; the modelled CGB-E/AGB/GBP behaviour has no storage.
-    // The DMG OAM corruption on blocked extra-OAM accesses is not modelled.
+    if (lcd_enabled() &&
+        (mode_ == 3 || (mode_ == 2 && !first_line_scan()))) {
+        return;
+    }
+    if (!(cgb_ || compat_)) return;
+    if (cgb_revision_ == kCgbRevisionE) return;  // no storage on E/AGB/GBP
+    uint8_t addr = uint8_t(0xA0 + (offset & 0x7F));
+    if (cgb_revision_ == kCgbRevisionD) {
+        if (addr >= 0xC0) addr |= 0xF0;
+    } else {
+        addr = uint8_t(addr & ~0x18);
+    }
+    extra_oam_[size_t(addr - 0xA0) & 0x7F] = value;
+}
+
+void PPU::serialize_round31(StateIO& s) {
+    s.value(cgb_revision_);
+    s.raw(extra_oam_, sizeof(extra_oam_));
+}
+
+void PPU::reset_round31_state() {
+    cgb_revision_ = kCgbRevisionE;
+    std::memset(extra_oam_, 0, sizeof(extra_oam_));
 }
 
 void PPU::reset_oam_scan() {
@@ -538,6 +577,9 @@ void PPU::stop_lcd() {
 
 bool PPU::stat_irq_line() const {
     if (!lcd_enabled()) return false;
+    // The first line after LCD on has no visible mode 2 STAT phase and does
+    // not raise a mode 2 interrupt (Mooneye lcdon_timing-GS).
+    if (first_line_scan()) return (stat_ & 0x40) && lyc_match_;  // LYC only
     if (mode_ == 0 && (stat_ & 0x08)) return true;   // HBlank
     if (mode_ == 1 && (stat_ & 0x10)) return true;   // VBlank
     if (mode_ == 2 && (stat_ & 0x20)) return true;   // OAM scan
@@ -1139,16 +1181,19 @@ void PPU::tick(int dots) {
             advance_stat_write(1);
             continue;
         }
-        // HBlank: rest of the scanline after variable-length mode 3.
-        int step = kCyclesPerLine - int(dot_);
+        // HBlank: rest of the scanline after variable-length mode 3. On the
+        // first line after LCD on the DMG scanline is 454 dots (2 dots
+        // shorter HBlank; Mooneye lcdon_timing-GS, DMG-CPU-B netlist spec).
+        const int line_len = line_length();
+        int step = line_len - int(dot_);
         if (step > remaining) step = remaining;
         if (step <= 0) step = remaining;
         dot_ = int16_t(dot_ + step);
         remaining -= step;
         advance_stat_write(step);
         advance_stat_delay(step);
-        if (dot_ >= kCyclesPerLine) {
-            dot_ = int16_t(dot_ - kCyclesPerLine);
+        if (dot_ >= line_len) {
+            dot_ = int16_t(dot_ - line_len);
             advance_line();
         }
     }

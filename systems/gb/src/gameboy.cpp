@@ -848,7 +848,12 @@ void GameBoy::tick() {
     // running at base clock speed.
     const int base_cycles = double_speed_ ? 2 : 4;
     ++tick_count_;
-    const bool stopped = cpu_.stopped();
+    // Low-power STOP (stop_halt) freezes timer, DIV and frame sequencer in
+    // both modes. The CGB speed-switch pause is a HALT-style countdown after
+    // leaving STOP: timer, DIV, frame sequencer and serial keep running
+    // (SameBoy 0x20008 countdown, TCAGBD timer measurement); the PPU/APU
+    // keep their base-clock cadence on CGB.
+    const bool low_power_stop = cpu_.stop_halt;
     // DMG STOP low-power halt freezes the PPU and APU; on CGB the LCD keeps
     // running (with or without a speed switch) and only the CPU pauses.
     const bool dmg_stop_freeze = !hardware_cgb_ && cpu_.stop_halt;
@@ -860,7 +865,7 @@ void GameBoy::tick() {
     // occurs (0 = none). The frame sequencer edge is applied at that exact
     // point in the APU tick instead of at the start of the M-cycle.
     int fs_edge_pre = -1;
-    if (!stopped) {
+    if (!low_power_stop) {
         const uint16_t counter_before = timer_.system_counter();
         timer_.tick(4);
         const int fs_bit = double_speed_ ? 13 : 12;
@@ -1053,7 +1058,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(tag);
             s.value(ver);
             s.value(len);
-            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 4) : (ver == 1);
+            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 5) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
@@ -1063,41 +1068,49 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                if (ver >= 4) {
-                    // serialize_round30 includes the round-27/28/29 payloads.
+                if (ver >= 5) {
+                    // serialize_round31 includes the round-27/28/29/30 payloads.
+                    serialize_round31(ext);
+                } else if (ver == 4) {
                     serialize_round30(ext);
+                    reset_round31_state();
                 } else if (ver == 3) {
                     // GB27 v3 has no STOP wake-mask byte.
                     serialize_round29(ext);
                     reset_round30_state();
+                    reset_round31_state();
                 } else if (ver == 2) {
                     // GB27 v2 has no APU clock-phase/STOP mask bytes.
                     serialize_round28(ext);
                     reset_round29_state();
                     reset_round30_state();
+                    reset_round31_state();
                 } else {
-                    // Old GB27 v1 states have no round-28/29/30 timing fields.
+                    // Old GB27 v1 states have no round-28/29/30/31 timing fields.
                     serialize_round27(ext);
                     reset_round28_state();
                     reset_round29_state();
                     reset_round30_state();
+                    reset_round31_state();
                 }
             } else if (tag23) {
                 serialize_round23(ext);
-                // Old GB23 states have no round-27/28/29/30 field tail.
+                // Old GB23 states have no round-27/28/29/30/31 field tail.
                 reset_round27_state();
                 reset_round28_state();
                 reset_round29_state();
                 reset_round30_state();
+                reset_round31_state();
             } else {
                 serialize_round22(ext);
-                // Old GB22 states have no round-23/27/28/29/30 fields; do not
+                // Old GB22 states have no round-23/27/28/29/30/31 fields; do not
                 // leak the previous machine's OAM snapshot into the state.
                 sgb_.reset_round23_state();
                 reset_round27_state();
                 reset_round28_state();
                 reset_round29_state();
                 reset_round30_state();
+                reset_round31_state();
             }
             if (!ext.ok() || ext.remaining() != 0) {
                 s.fail();
@@ -1113,13 +1126,14 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             reset_round28_state();
             reset_round29_state();
             reset_round30_state();
+            reset_round31_state();
         }
     } else {
         StateIO ext;
-        serialize_round30(ext);
+        serialize_round31(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 4;
+        uint32_t ver = 5;
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1212,6 +1226,15 @@ void GameBoy::reset_round30_state() {
     stop_wake_irq_mask_ = 0;
 }
 
+void GameBoy::serialize_round31(StateIO& s) {
+    serialize_round30(s);
+    ppu_.serialize_round31(s);
+}
+
+void GameBoy::reset_round31_state() {
+    ppu_.reset_round31_state();
+}
+
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     cart_.deserialize_legacy(s, layout);
     cpu_.deserialize_legacy(s, layout);
@@ -1300,6 +1323,8 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     for (IrEdge& e : ir_inflight_) e = IrEdge{};
     reset_round28_state();
     reset_round29_state();
+    reset_round30_state();
+    reset_round31_state();
 }
 
 std::vector<uint8_t> GameBoy::save_state() {

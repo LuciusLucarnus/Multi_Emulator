@@ -794,7 +794,7 @@ GB_TEST(system_double_speed_timer_rates_and_switch_back) {
     CHECK(!dual.double_speed());  // flipped at STOP
     CHECK_EQ(int(dual.read(0xFF4D) & 0x81), 0x00);
     for (int i = 0; i < 32769; ++i) CHECK_EQ(dual.step_instruction(), 4);
-    CHECK_EQ(int(dual.timer().system_counter()), 0);
+    CHECK_EQ(int(dual.timer().system_counter()), 4);  // timer runs during pause
     CHECK(!dual.double_speed());
     CHECK(dual.stop_waiting());
     dual.step_instruction();  // 32770th wait M-cycle, normal speed
@@ -802,7 +802,7 @@ GB_TEST(system_double_speed_timer_rates_and_switch_back) {
     CHECK(!dual.stop_switching());
     CHECK(!dual.double_speed());
     CHECK_EQ((ppu_pos(dual) - before_back + 70224) % 70224, (32770 * 4) % 70224);
-    CHECK_EQ(int(dual.timer().system_counter()), 0);
+    CHECK_EQ(int(dual.timer().system_counter()), 8);
     CHECK_EQ(int(dual.read(0xFF4D) & 0x81), 0x00);
     dual.step_instruction();  // CPU runs again at normal speed
 }

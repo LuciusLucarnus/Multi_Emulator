@@ -74,6 +74,18 @@ public:
     int hardware_mode() const { return requested_hardware_; }
     bool hardware_cgb() const { return hardware_cgb_; }
     bool dmg_compat() const { return dmg_compat_; }
+    // CGB extra-OAM ($FEA0-$FEFF) silicon revision: PPU::kCgbRevision0ToC
+    // (CPU CGB 0/A/B/C), kCgbRevisionD or kCgbRevisionE (default, also used
+    // for AGB/AGS/GBP). Stored in GB27 v5; old states restore revision E.
+    bool set_cgb_revision(int revision, std::string* error = nullptr) {
+        if (revision < 0 || revision > PPU::kCgbRevisionE) {
+            if (error) *error = "invalid CGB revision (expected 0 = 0/A/B/C, 1 = D, 2 = E/AGB/GBP)";
+            return false;
+        }
+        ppu_.set_cgb_revision(uint8_t(revision));
+        return true;
+    }
+    int cgb_revision() const { return ppu_.cgb_revision(); }
 
     // Super Game Boy hardware (DMG-based). With a DMG boot ROM, commands are
     // accepted after the valid header handshake. Without a boot ROM, SGB mode
@@ -380,6 +392,8 @@ private:
     void reset_round29_state();
     void serialize_round30(StateIO& s);
     void reset_round30_state();
+    void serialize_round31(StateIO& s);
+    void reset_round31_state();
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,
