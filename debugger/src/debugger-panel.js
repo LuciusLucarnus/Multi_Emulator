@@ -79,6 +79,14 @@ import {
   SMS_PATTERN_HEIGHT,
   SMS_VRAM_SIZE,
 } from './sms-graphics.js';
+import {
+  psxRegisterCells,
+  psxCycleCounters,
+  psxStateRows,
+  psxCop0Rows,
+  psxMemoryRows,
+  psxSystemRows,
+} from './psx-graphics.js';
 
 const DISASM_BEFORE = 3;
 const DISASM_AFTER = 9;
@@ -151,7 +159,7 @@ const TEMPLATE = `
     </section>
 
     <section class="dbg-section dbg-graphics" data-dbg-graphics aria-labelledby="dbg-gfx-title" hidden>
-      <div class="dbg-sec-head"><h3 id="dbg-gfx-title">PPU Graphics</h3><span class="dbg-meta" data-dbg-gfx-meta></span></div>
+      <div class="dbg-sec-head"><h3 id="dbg-gfx-title" data-dbg-gfx-title>PPU Graphics</h3><span class="dbg-meta" data-dbg-gfx-meta></span></div>
 
       <div class="dbg-tabs" data-dbg-nes-tabs role="tablist" aria-label="NES graphics views">
         <button type="button" class="dbg-tab is-active" role="tab" data-dbg-gfx-tab="nametable" aria-selected="true">Nametable</button>
@@ -383,6 +391,29 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-sms-system role="table" aria-label="SMS/GG system: VDP mode, PAL/NTSC, region and BIOS, SMS1 quirks, GG ghosting, link cable, lightgun, 3D glasses and model limits"></div>
         <p class="dbg-hint">VDP output mode (192/224/240 lines), PAL/NTSC timing, controller region and BIOS state, SMS1 quirks, Game Gear LCD ghosting, Gear-to-Gear link cable, Lightgun and SegaScope 3-D glasses. ℹ Model limits: 316-dot line IRQ is a model value, post-BIOS/GG power-on registers are modelled, PSG DAC and low-pass remain open (hints, not errors).</p>
       </div>
+
+      <div class="dbg-tabs dbg-psx-tabs" data-dbg-psx-tabs role="tablist" aria-label="PlayStation views" hidden>
+        <button type="button" class="dbg-tab is-active" role="tab" data-dbg-psx-tab="state" aria-selected="true">State</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="cop0" aria-selected="false">COP0</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memory" aria-selected="false">Memory</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="system" aria-selected="false">System</button>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="state" role="tabpanel">
+        <div class="dbg-lcd" data-dbg-psx-state role="table" aria-label="R3000A execution state: halt, delay slot, pending branch, load delay and last exception"></div>
+        <p class="dbg-hint">Live R3000A execution state: halt/end-loop detection, branch delay slot, pending branch, load delay slot and the last exception. Fields the PSX core does not provide read "not available".</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="cop0" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-cop0 role="table" aria-label="R3000A COP0 registers SR, Cause, EPC and BadVAddr"></div>
+        <p class="dbg-hint">COP0 registers from the live R3000A core: SR (Status), Cause, EPC and BadVAddr with decoded mode, interrupt and exception bits.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="memory" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-memory role="table" aria-label="PSX memory map KUSEG, KSEG0, KSEG1 and KSEG2"></div>
+        <p class="dbg-hint">Virtual address map: KUSEG, KSEG0 and KSEG1 alias the 2 MiB main RAM through the 29-bit physical mask; KSEG2 is unmapped because this core has no TLB. The hex viewer above reads the same regions without side effects.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
+        <p class="dbg-hint">ℹ Model limits (not errors): GPU, CD-ROM, SPU, timer, DMA and INTC are not built yet; no BIOS, CD images, save states, controllers or audio. Only plain-text test programs load.</p>
+      </div>
     </section>
 
     <section class="dbg-section" aria-labelledby="dbg-dis-title">
@@ -448,6 +479,7 @@ export class DebuggerPanel {
     this.gbTab = 'tilemap';
     this.gbMap = 'bg';
     this.smsTab = 'vram';
+    this.psxTab = 'state';
     this.smsVramPage = 0;
     this.smsPatternPalette = 'bg';
     this.ntView = 'hex';
@@ -568,6 +600,14 @@ export class DebuggerPanel {
       smsPsg: q('[data-dbg-sms-psg]'),
       smsZ80: q('[data-dbg-sms-z80]'),
       smsSystem: q('[data-dbg-sms-system]'),
+      gfxTitle: q('[data-dbg-gfx-title]'),
+      psxTabs: q('[data-dbg-psx-tabs]'),
+      psxTabsList: [...this.root.querySelectorAll('[data-dbg-psx-tab]')],
+      psxPanes: [...this.root.querySelectorAll('[data-dbg-psx-pane]')],
+      psxState: q('[data-dbg-psx-state]'),
+      psxCop0: q('[data-dbg-psx-cop0]'),
+      psxMemory: q('[data-dbg-psx-memory]'),
+      psxSystem: q('[data-dbg-psx-system]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
@@ -635,6 +675,12 @@ export class DebuggerPanel {
       tab.addEventListener('click', () => {
         this.smsTab = tab.dataset.dbgSmsTab;
         this._applySmsTab();
+      });
+    }
+    for (const tab of this.els.psxTabsList) {
+      tab.addEventListener('click', () => {
+        this.psxTab = tab.dataset.dbgPsxTab;
+        this._applyPsxTab();
       });
     }
     this.els.smsVramPrev.addEventListener('click', () => this._pageSmsVram(-1));
@@ -813,12 +859,15 @@ export class DebuggerPanel {
 
     const memSize = this._memorySize(backend, snap);
     const digits = addressDigits(memSize);
-    const pc = snap.registers.PC & 0xffff;
+    // 6502/SM83/Z80 addresses are 16-bit; the PSX R3000A PC is a full 32-bit address.
+    const pc = snap.arch === 'mips' ? (snap.registers.PC >>> 0) : (snap.registers.PC & 0xffff);
     const coreName = snap.coreName || 'Core';
 
     if (this.els.core.textContent !== coreName) this.els.core.textContent = coreName;
     if (this.els.coreMeta.textContent !== coreName) this.els.coreMeta.textContent = coreName;
-    this.els.memSize.textContent = `${Math.round(memSize / 1024)} KiB`;
+    this.els.memSize.textContent = memSize >= 0x40000000
+      ? `${Math.round(memSize / 0x40000000)} GiB · KUSEG/KSEG0/KSEG1`
+      : `${Math.round(memSize / 1024)} KiB`;
 
     // Memory window: follow PC when it leaves the page, or center on first use.
     if (this.memoryBase === null) {
@@ -869,8 +918,19 @@ export class DebuggerPanel {
     }
   }
 
+  _applyPsxTab() {
+    for (const tab of this.els.psxTabsList) {
+      const active = tab.dataset.dbgPsxTab === this.psxTab;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', String(active));
+    }
+    for (const pane of this.els.psxPanes) {
+      pane.hidden = pane.dataset.dbgPsxPane !== this.psxTab;
+    }
+  }
+
   _isNesGfx(gfx) {
-    return !!gfx && gfx.kind !== 'gb' && gfx.kind !== 'sms';
+    return !!gfx && gfx.kind !== 'gb' && gfx.kind !== 'sms' && gfx.kind !== 'psx';
   }
 
   _renderGraphics(backend) {
@@ -888,10 +948,12 @@ export class DebuggerPanel {
     }
     const isGb = !!gfx && gfx.kind === 'gb';
     const isSms = !!gfx && gfx.kind === 'sms';
+    const isPsx = !!gfx && gfx.kind === 'psx';
     const validGb = isGb && gfx.vram && gfx.oam && gfx.registers && gfx.bgCram && gfx.objCram && gfx.dmgColors;
     const validSms = isSms && gfx.vram && gfx.cram && gfx.registers && gfx.z80 && gfx.psg;
+    const validPsx = isPsx && gfx.memory && gfx.execution && gfx.cop0 && gfx.program;
     const validNes = this._isNesGfx(gfx) && gfx.nametables && gfx.pattern && gfx.oam && gfx.palette && gfx.paletteRgb;
-    if (!validGb && !validSms && !validNes) {
+    if (!validGb && !validSms && !validPsx && !validNes) {
       this.lastGfx = null;
       this.els.graphics.hidden = true;
       return;
@@ -903,14 +965,20 @@ export class DebuggerPanel {
       ? `${gfx.cgb ? 'CGB' : 'DMG'} · LIVE VRAM/OAM`
       : isSms
         ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
-        : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
+        : isPsx
+          ? 'R3000A · CPU only'
+          : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
+    const gfxTitle = isPsx ? 'PSX System' : 'PPU Graphics';
+    if (this.els.gfxTitle && this.els.gfxTitle.textContent !== gfxTitle) this.els.gfxTitle.textContent = gfxTitle;
     if (isGb) {
       this.els.nesTabs.hidden = true;
       this.els.gbTabs.hidden = false;
       this.els.smsTabs.hidden = true;
+      this.els.psxTabs.hidden = true;
       for (const pane of this.els.gfxPanes) pane.hidden = true;
       for (const pane of this.els.smsPanes) pane.hidden = true;
+      for (const pane of this.els.psxPanes) pane.hidden = true;
       this._renderGbTilemapView(gfx);
       this._renderGbPatterns(gfx);
       this._renderGbOam(gfx);
@@ -926,8 +994,10 @@ export class DebuggerPanel {
       this.els.nesTabs.hidden = true;
       this.els.gbTabs.hidden = true;
       this.els.smsTabs.hidden = false;
+      this.els.psxTabs.hidden = true;
       for (const pane of this.els.gfxPanes) pane.hidden = true;
       for (const pane of this.els.gbPanes) pane.hidden = true;
+      for (const pane of this.els.psxPanes) pane.hidden = true;
       this._renderSmsVram(gfx);
       this._renderSmsPatterns(gfx);
       this._renderSmsCram(gfx);
@@ -941,11 +1011,28 @@ export class DebuggerPanel {
       this._applySmsTab();
       return;
     }
+    if (isPsx) {
+      this.els.nesTabs.hidden = true;
+      this.els.gbTabs.hidden = true;
+      this.els.smsTabs.hidden = true;
+      this.els.psxTabs.hidden = false;
+      for (const pane of this.els.gfxPanes) pane.hidden = true;
+      for (const pane of this.els.gbPanes) pane.hidden = true;
+      for (const pane of this.els.smsPanes) pane.hidden = true;
+      this._renderSmsRows(this.els.psxState, psxStateRows(gfx));
+      this._renderSmsRows(this.els.psxCop0, psxCop0Rows(gfx));
+      this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));
+      this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx));
+      this._applyPsxTab();
+      return;
+    }
     this.els.nesTabs.hidden = false;
     this.els.gbTabs.hidden = true;
     this.els.smsTabs.hidden = true;
+    this.els.psxTabs.hidden = true;
     for (const pane of this.els.gbPanes) pane.hidden = true;
     for (const pane of this.els.smsPanes) pane.hidden = true;
+    for (const pane of this.els.psxPanes) pane.hidden = true;
     this._renderNametable(gfx);
     this._renderPatterns(gfx);
     this._renderOam(gfx);
@@ -1544,9 +1631,17 @@ export class DebuggerPanel {
     // Z80 (SMS/GG) and Mock-8 carry A/B/C/D/E/H/L/F + PC/SP and pairs.
     const arch = snap.arch === '6502' ? '6502'
       : snap.arch === 'sm83' ? 'sm83'
-        : snap.arch === 'z80' ? 'z80' : 'mock';
+        : snap.arch === 'z80' ? 'z80'
+          : snap.arch === 'mips' ? 'mips' : 'mock';
     let html = '';
-    if (arch === '6502') {
+    if (arch === 'mips') {
+      // Round 32: PSX R3000A shows the 32 GPRs plus PC/HI/LO as 8-digit hex;
+      // values the core does not provide read "not available".
+      for (const cell of psxRegisterCells(snap)) {
+        const value = cell.value === null ? 'not available' : hex(cell.value, 8);
+        html += `<div class="dbg-reg${cell.wide ? ' dbg-reg-wide' : ''}${cell.pc ? ' dbg-reg-pc' : ''}"><span class="dbg-reg-name">${esc(cell.name)}</span><span class="dbg-reg-value">${value}</span></div>`;
+      }
+    } else if (arch === '6502') {
       for (const name of ['A', 'X', 'Y', 'P']) {
         html += `<div class="dbg-reg"><span class="dbg-reg-name">${name}</span><span class="dbg-reg-value">${hex(r[name] ?? 0, 2)}</span></div>`;
       }
@@ -1560,6 +1655,22 @@ export class DebuggerPanel {
       html += `<div class="dbg-reg dbg-reg-wide"><span class="dbg-reg-name">SP</span><span class="dbg-reg-value">${hex(r.SP ?? 0, digits)}</span></div>`;
     }
     this.els.regs.innerHTML = html;
+    this.els.regs.classList.toggle('dbg-regs-mips', arch === 'mips');
+    const subrow = this.els.flags.closest('.dbg-subrow');
+    if (subrow) subrow.hidden = arch === 'mips';
+    if (arch === 'mips') {
+      // R3000A snapshots have no condition flags or register pairs; hide the
+      // 6502/SM83/Z80 sub-row and show Ticks/Instr/Absolute counters (Absolute
+      // is "not available" because the PSX core has no cycleBase).
+      this.els.flags.innerHTML = '';
+      this.els.pairs.innerHTML = '';
+      this.els.pairs.hidden = true;
+      const counters = psxCycleCounters(snap).map((counter) => `<div class="dbg-counter" data-cycle-counter="${esc(counter.id)}"><span class="dbg-counter-label" title="${esc(counter.title)}">${esc(counter.label)}</span><span class="dbg-counter-value">${counter.value === null ? 'not available' : formatCount(counter.value)}</span></div>`).join('');
+      this.els.counters.innerHTML = `
+      <div class="dbg-counter"><span class="dbg-counter-label">Frame</span><span class="dbg-counter-value">${String(snap.frames ?? 0).padStart(6, '0')}</span></div>
+      ${counters}`;
+      return;
+    }
 
     const f = snap.flags || {};
     const flagDefs = arch === '6502'
@@ -1614,7 +1725,7 @@ export class DebuggerPanel {
     }
     let html = '';
     for (const line of lines) {
-      const addr = line.address & 0xffff;
+      const addr = snap.arch === 'mips' ? (line.address >>> 0) : (line.address & 0xffff);
       const isPc = addr === pc;
       const hasBp = this.breakpoints.has(addr);
       const addrText = hex(addr, digits);

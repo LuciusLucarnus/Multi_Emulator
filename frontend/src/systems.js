@@ -103,7 +103,9 @@ export const SYSTEMS = [
     phase: 2,
     screen: { width: 320, height: 240, pixelAspect: [1, 1] },
     fps: 59.94,
-    extensions: ['.pbp', '.m3u'],
+    // Round 32: the PSX foundation loads plain-text test programs only
+    // (.psx/.bin in PolyCore hex format, e.g. tests/psx/bins/alu.hex).
+    extensions: ['.psx', '.bin'],
   },
   {
     id: 'md',
@@ -282,7 +284,9 @@ const EXTENSION_TO_SYSTEM = new Map([
   ['.nds', 'nds'],
   ['.wbfs', 'wii'],
   ['.xex', 'x360'],
-  ['.pbp', 'ps1'],
+  ['.psx', 'ps1'],
+  // '.bin' stays ambiguous (many systems use raw .bin files); the PSX entry
+  // in the system list accepts it and the adapter rejects foreign binaries.
 ]);
 
 /** Best-effort system detection from a file name. Returns a system id or null. */

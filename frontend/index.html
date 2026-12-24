@@ -37,7 +37,7 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" class="btn test-rom-btn" id="rom-picker-btn" aria-haspopup="dialog" aria-label="Test-ROM-Schnellwahl öffnen" title="Test-ROM aus der Schnellwahl laden (NES, Game Boy, SMS/GG)" data-i18n-aria-label="topbar.testRomAria" data-i18n-title="topbar.testRomTitle"><span class="icon" data-icon="folder"></span><span class="btn-label" data-i18n="romPicker.button">ROMs…</span></button>
+        <button type="button" class="btn test-rom-btn" id="rom-picker-btn" aria-haspopup="dialog" aria-label="Test-ROM-Schnellwahl öffnen" title="Test-ROM aus der Schnellwahl laden (NES, Game Boy, SMS/GG, PlayStation)" data-i18n-aria-label="topbar.testRomAria" data-i18n-title="topbar.testRomTitle"><span class="icon" data-icon="folder"></span><span class="btn-label" data-i18n="romPicker.button">ROMs…</span></button>
         <button type="button" class="btn" id="open-rom-btn" aria-label="ROM-Datei öffnen" title="ROM-Datei öffnen (Ctrl+O)" data-i18n-aria-label="topbar.openRomAria" data-i18n-title="topbar.openRomTitle"><span class="icon" data-icon="folder"></span><span class="btn-label" data-i18n="topbar.openRom">ROM öffnen</span></button>
         <button type="button" class="btn btn-ghost" id="demo-btn" aria-label="Eingebaute Demo laden" title="Eingebaute Demo neu laden (echte NES-/GB-/GBC-ROMs, Mock-8-Ersatz für andere Systeme)" data-i18n-aria-label="topbar.demoAria" data-i18n-title="topbar.demoTitle"><span class="icon" data-icon="cpu"></span><span class="btn-label" data-i18n="topbar.demo">Demo</span></button>
         <span class="topbar-sep" aria-hidden="true"></span>
@@ -62,6 +62,7 @@
           <div class="stage-inner" id="stage-inner">
             <canvas id="screen" width="256" height="240" aria-label="Emulator screen"></canvas>
           </div>
+          <div class="psx-notice" id="psx-notice" role="note" data-i18n="psx.notice" hidden></div>
           <div class="perf-overlay" id="perf-overlay" role="status" aria-live="off" hidden>
             <div class="perf-title" data-i18n="perf.title">Leistung</div>
             <div class="perf-row perf-row-fps"><span class="perf-label" data-i18n="perf.fps">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
@@ -303,7 +304,7 @@
       <header class="modal-head">
         <div>
           <h2 id="rom-picker-title" data-i18n="romPicker.title">Test-ROM wählen</h2>
-          <p class="modal-sub" id="rom-picker-sub">Alle 219 ROMs aus tests/roms/, nach System gruppiert.</p>
+          <p class="modal-sub" id="rom-picker-sub">Alle 224 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.</p>
         </div>
         <button type="button" class="btn btn-icon" id="rom-picker-close" aria-label="Schließen" title="Schließen" data-i18n-aria-label="romPicker.close" data-i18n-title="romPicker.close"><span class="icon" data-icon="close"></span></button>
       </header>

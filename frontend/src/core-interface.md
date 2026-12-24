@@ -356,7 +356,9 @@ it shows the SM83 layout (A/B/C/D/E/H/L/F + 16-bit PC/SP, flags Z/N/H/C and
 the BC/DE/HL pairs, plus a Mode counter DMG/CGB from `cgb`/`doubleSpeed`);
 with `arch: 'z80'` it shows the Z80 layout (A/F/B/C/D/E/H/L + IX/IY/I/R/PC/SP,
 flags S/Z/H/PV/N/C, pairs BC/DE/HL/IX/IY, alternate registers and interrupt
-status IM/IFF/HALT); other snapshots use the Mock-8 layout (A/B/C/D/E/H/L/F +
+status IM/IFF/HALT); with `arch: 'mips'` it shows the R3000A layout (32 GPRs
+`$zero`–`$ra`, `PC`, `HI`/`LO`, all 8 hex digits, no flags/pairs subrows) and
+the PSX tabs State/COP0/Memory/System; other snapshots use the Mock-8 layout (A/B/C/D/E/H/L/F +
 PC/SP, Z/N/C and the BC/DE/HL pairs). For `arch: '6502'` snapshots the
 counters show both `Ticks` (`cpu.cycles`, zero-based since reset) and
 `Absolute` (`cycleBase + cycles`, including the 7 reset cycles); each value
@@ -1129,7 +1131,72 @@ Sega Game Gear". The core is pure ES modules without WASM or dependencies.
   are not implemented (see root README); a Z80 `HALT` is shown as a status
   in the debugger, not as a halted emulator.
 
-## 10. Adding a real core (checklist)
+## 10. Real core adapter: PlayStation / PSX
+
+[`psx-adapter.js`](./psx-adapter.js) (`PsxAdapter`, `coreInfo.id = 'psx'`,
+`mock: false`, `capabilities.graphics = true`, framework `R3000A`) wraps the
+pure-JS PlayStation foundation in `systems/psx/`. The repo has **no WASM build**
+for PSX; the adapter uses the JavaScript core directly. It imports
+`R3000A.js` and `Memory.js` from `systems/psx/` and implements its own
+`parseHexText`; it must not import `systems/psx/index.js`, because that file
+re-exports `asm-mips.js`, which imports `node:fs` and would break in the
+browser. The system entry `ps1` (`systems.js`, `.psx`/`.bin`, 320×240) maps to
+`PsxAdapter` in `core-registry.js` and shows "PS1 · real core — PlayStation" /
+"PS1 · echter Kern — PlayStation".
+
+- **Accepted programs**: only plain-text PolyCore hex test programs: an
+explicit `@origin`/`@Origin` address line followed by hex words (one or more
+per line), `#` and `;` comments allowed, word-aligned, origin not in KSEG2
+(`>= 0xC0000000`), program within 2 MiB RAM. `.psx` and `.bin` are accepted as
+file names only when the content is such text. Empty/binary data, BIOS dumps
+(`Sony Computer Entertainment`), CD images (`CD001` at `0x8001`), `PS-X EXE`,
+ELF, bad words, missing `@origin`, KSEG2 origins and oversized programs throw
+readable errors; no BIOS, no CD images, no foreign files.
+- **Model and runtime**: 2 MiB main RAM (`0xC0000000` wrap), 29-bit physical
+mask, so KUSEG/KSEG0/KSEG1 alias the same RAM and KSEG2 reads 0 (no TLB, no
+MMU). `runFrame` executes up to `565045` CPU cycles (1 instruction = 1 cycle,
+no stalls) or until a breakpoint; a self-branch (`j`/`jal`/branch/regimm whose
+target is its own PC, e.g. `_halt: j _halt`) sets `halted` and `runFrame`
+returns `stopped: 'halt'`. `stepInstruction` executes one instruction and
+reports `halted: true` once a halt loop is reached; its disassembly `text` is
+the instruction at the new PC (same convention as NES/SMS). `reset()` and
+`loadROM()` restart the core. Graphics are a 320×240 placeholder framebuffer
+(`#0a0c10`, RGBA), audio is silent (empty sample list), input and controller
+state are not supported. There is no `saveState`/`loadState`, no rewind and no
+recording; the shelf stays empty and rejects the actions with the normal
+"not supported" path.
+- **Snapshot**: `getDebugSnapshot()` returns `arch: 'mips'`, `registers` with
+the 32 GPR names (`zero`, `at`, `v0`, `v1`, `a0`–`a3`, `t0`–`t9`, `s0`–`s7`,
+`k0`, `k1`, `gp`, `sp`, `fp`, `ra`) plus `PC`, `HI`, `LO`; `cop0: { sr, cause,
+epc, badvaddr }`; `execution: { halted, endLoop, inDelaySlot, pendingBranch,
+loadDelay, loadDelayNext, lastException, cycles, instructions, frames }`;
+`program: { format, origin, entry, physical, wordCount, size, romSize,
+romHash }`; `memory: { ramSize, physicalMask, tlb: false, regions }` with
+KUSEG/KSEG0/KSEG1/KSEG2 descriptors; top-level `romSize`, `romHash`,
+`cycleBase: null`, `absoluteCycles: null`. `lastException` is `null` or
+`{ name, code, bd, bt, epc, vector, instruction }`. `getGraphicsSnapshot()`
+adds `kind: 'psx'`, `rom`, `audio.saveState.controller.supported: false` and
+`modelLimits: ['GPU', 'CD-ROM', 'SPU', 'timer', 'DMA', 'INTC']`. Fields the
+core does not provide stay absent/null and are shown as `not available` /
+`nicht verfügbar`; nothing is invented.
+- **Debugger**: `psx-graphics.js` formats the PSX panes: State (halted/end
+loop or running with a short reason, delay slot, load delay, last exception,
+cycles, instructions, frames), COP0 (SR with IEc/KUc/IM/BEV/CU0 bits, Cause
+with ExcCode/IP/BD/BT, EPC, BadVAddr), Memory (KUSEG `0x00000000–0x7FFFFFFF`,
+KSEG0 `0x80000000–0x9FFFFFFF`, KSEG1 `0xA0000000–0xBFFFFFFF`, KSEG2
+`0xC0000000–0xFFFFFFFF` not mapped), System (core, program, program format,
+model limits, BIOS/CD/EXE, save state/input). Counters show `Ticks`
+(`cycles`), `Instr` (`instructions`) and `Absolute` (`not available`). The
+register mask and disassembly mask use 32-bit addresses. The memory header
+reads `3 GiB · KUSEG/KSEG0/KSEG1`. Frame, Memory, Debugger and GPU panels
+show their normal NES/GB/SMS tabs only for their systems; the PSX notices are
+`ℹ` notes (model limits, not errors).
+- **Known gaps**: GPU, CD-ROM, SPU, timers, DMA and INTC are not modelled; no
+BIOS, no CD images, no save states, no rewind, no audio output, no controller;
+the framebuffer is a placeholder. The UI states these limits in the
+`.psx-notice` overlay, the ROM info line (`ℹ` hints) and the System tab.
+
+## 11. Adding a real core (checklist)
 
 1. Create `systems/<id>/` with a class implementing §3 (constructor takes
    `{ system, rom, ...options }`).

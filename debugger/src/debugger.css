@@ -705,9 +705,29 @@
 }
 
 .dbg-gb-tabs .dbg-tab,
-.dbg-sms-tabs .dbg-tab {
+.dbg-sms-tabs .dbg-tab,
+.dbg-psx-tabs .dbg-tab {
   padding: 0 2px;
   font-size: 9.5px;
+}
+
+/* Round 32: PSX R3000A registers (PC/HI/LO and 32 GPRs with 8-digit values). */
+.dbg-regs-mips {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.dbg-regs-mips .dbg-reg {
+  gap: 4px;
+  padding: 5px 7px;
+}
+
+.dbg-regs-mips .dbg-reg-name {
+  flex: none;
+}
+
+.dbg-regs-mips .dbg-reg-value {
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .dbg-lcd {

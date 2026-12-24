@@ -4,6 +4,7 @@
 import { toUint8Array } from '../../core/Cartridge.js';
 import { parseInes, isMapperSupported } from '../../systems/nes/index.js';
 import { parseSmsRom } from '../../systems/sms/index.js';
+import { parsePsxTestProgram } from './psx-adapter.js';
 import { normalizeLanguage, t } from './i18n.js';
 import { NES_MAPPER_BY_ID, NES_MAPPER_TABLE } from './nes-mappers.js';
 
@@ -322,11 +323,69 @@ export function formatSmsRomInfo(info, lang = 'en') {
   return parts.join(' · ');
 }
 
+const hex8 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0');
+
+/**
+ * Inspect a PSX file without creating a core (Round 32). Only plain-text
+ * PolyCore hex test programs (@origin + 8-digit hex words) are supported;
+ * anything else comes back with supported: false and a warning.
+ */
+export function inspectPsxRom(input) {
+  const parsed = parsePsxTestProgram(input);
+  if (parsed.ok) {
+    return {
+      system: 'psx',
+      supported: true,
+      format: 'PolyCore PSX hex',
+      origin: parsed.origin,
+      entry: parsed.origin,
+      physical: parsed.physical,
+      wordCount: parsed.wordCount,
+      size: parsed.size,
+      warning: null,
+    };
+  }
+  return {
+    system: 'psx',
+    supported: false,
+    format: null,
+    origin: null,
+    entry: null,
+    physical: null,
+    wordCount: null,
+    size: null,
+    code: parsed.code,
+    warning: parsed.error,
+  };
+}
+
+/** One-line summary for PSX test programs plus the ℹ model limits (never warnings). */
+export function formatPsxRomInfo(info, lang = 'en') {
+  if (!info) return '';
+  const l = normalizeLanguage(lang);
+  if (!info.supported) {
+    const parts = ['PSX', t(l, 'romInfo.notSupported'), `ℹ ${t(l, 'romInfo.psxNotProgram')}`];
+    if (info.warning) parts.push(`⚠ ${info.warning}`);
+    return parts.join(' · ');
+  }
+  const parts = [
+    'PSX · R3000A (MIPS-I)',
+    t(l, 'romInfo.supported'),
+    `@${hex8(info.origin)}`,
+    `${info.wordCount} words`,
+    formatNesRomSize(info.size),
+    `ℹ ${t(l, 'romInfo.psxFacts')}`,
+    `ℹ ${t(l, 'romInfo.psxLimits')}`,
+  ];
+  return parts.join(' · ');
+}
+
 /** Inspect a ROM for any supported system (null for systems without a parser). */
 export function inspectRom(systemId, input) {
   if (systemId === 'nes') return inspectNesRom(input);
   if (systemId === 'gb' || systemId === 'gbc') return inspectGbRom(input);
   if (systemId === 'sms' || systemId === 'gg') return inspectSmsRom(input, systemId);
+  if (systemId === 'ps1') return inspectPsxRom(input);
   return null;
 }
 
@@ -335,5 +394,6 @@ export function formatRomInfo(info, lang = 'en') {
   if (!info) return '';
   if (info.system === 'gb') return formatGbRomInfo(info, lang);
   if (info.system === 'sms') return formatSmsRomInfo(info, lang);
+  if (info.system === 'psx') return formatPsxRomInfo(info, lang);
   return formatNesRomInfo(info, lang);
 }

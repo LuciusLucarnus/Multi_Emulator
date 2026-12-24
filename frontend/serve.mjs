@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Minimal static server for PolyCore. No dependencies.
-// Serves /frontend/, /debugger/, /core/, /systems/ and the demo ROM under
-// /tests/roms/ from the repository root and redirects / to /frontend/.
+// Serves /frontend/, /debugger/, /core/, /systems/, the demo ROMs under
+// /tests/roms/ and the PSX plain-text test programs under /tests/psx/ from the
+// repository root and redirects / to /frontend/.
 // Usage: node frontend/serve.mjs   (PORT=3000 HOST=0.0.0.0 by default)
 
 import http from 'node:http';
@@ -13,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const ALLOWED = ['/frontend', '/debugger', '/core', '/systems', '/tests/roms'];
+const ALLOWED = ['/frontend', '/debugger', '/core', '/systems', '/tests/roms', '/tests/psx'];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -27,6 +28,7 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.nes': 'application/octet-stream',
+  '.hex': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm',
 };
 

@@ -8,6 +8,7 @@
 //   gbc -> GbAdapter (frontend/src/gb-adapter.js) -> systems/gb/ (WASM, CGB)
 //   sms -> SmsAdapter (frontend/src/sms-adapter.js) -> systems/sms/ (pure JS, SMS)
 //   gg  -> SmsAdapter (frontend/src/sms-adapter.js) -> systems/sms/ (pure JS, Game Gear)
+//   ps1 -> PsxAdapter (frontend/src/psx-adapter.js) -> systems/psx/ (pure JS R3000A)
 //
 // Every other system falls back to the built-in Mock-8 demo core. Real cores
 // plug in here with the same pattern; GB/GBC use lazy imports so the WASM
@@ -19,6 +20,7 @@
 import { MockCore } from './mock-core.js';
 import { NesAdapter } from './nes-adapter.js';
 import { SmsAdapter } from './sms-adapter.js';
+import { PsxAdapter } from './psx-adapter.js';
 
 export const CORE_FACTORIES = {
   mock: async () => MockCore,
@@ -27,6 +29,7 @@ export const CORE_FACTORIES = {
   gbc: async () => (await import('./gb-adapter.js')).GbAdapter,
   sms: async () => SmsAdapter,
   gg: async () => SmsAdapter,
+  ps1: async () => PsxAdapter,
 };
 
 /**

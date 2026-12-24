@@ -1,8 +1,10 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
-// root, Game Boy in gb/, SMS/Game Gear in sms/). Every ROM has a German and
-// an English label; the quick picker searches both, the file name and the
-// system words. scripts/check-rom-catalog.mjs and the tests fail if a file in
-// tests/roms/ is missing from this list or listed twice.
+// root, Game Boy in gb/, SMS/Game Gear in sms/) and the five PSX plain-text
+// test programs in tests/psx/bins/ (group 'psx', path psx/<name>.hex). Every
+// entry has a German and an English label; the quick picker searches both,
+// the file name and the system words. scripts/check-rom-catalog.mjs and the
+// tests fail if a file in tests/roms/ or tests/psx/bins/ is missing from this
+// list or listed twice.
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -113,6 +115,12 @@ const nes = (file, de, en = de, extra = {}) => Object.freeze({
 const gb = (file, de, en = de) => make('gb', 'gb/', file, de, en);
 const sms = (file, de, en = de, extra = {}) => Object.freeze({
   ...make('sms', 'sms/', file, de, en),
+  ...extra,
+});
+// Round 32: PSX test programs live in tests/psx/bins/; the catalog path is
+// psx/<name>.hex and the picker loads them from ../tests/psx/bins/.
+const psx = (file, de, en = de, extra = {}) => Object.freeze({
+  ...make('psx', 'psx/', file, de, en),
   ...extra,
 });
 
@@ -563,6 +571,45 @@ export const ROM_CATALOG = Object.freeze([
       summary: summaryText(
         'Game Gear: Save-State-Roundtrip mit SMS35-Block v1, 300 Frames inklusive Eingaben, identischer Framebuffer, Audio und State-Hash.',
         'Game Gear: save-state round trip with SMS35 block v1, 300 frames including input, identical framebuffer, audio and state hash.') }),
+
+  // ----------------------------------------------------------------- PSX (5)
+  // Round 38 PSX foundation binaries (tests/psx/bins/*.hex), loaded as
+  // plain-text test programs by frontend/src/psx-adapter.js.
+  psx('alu.hex',
+    'PSX · R3000A ALU, Schieben, Logik, SLT',
+    'PSX · R3000A ALU, shifts, logic, SLT',
+    { keywords: 'psx ps1 playstation r3000a mips mips-i alu arithmetic logic shift slt addiu addu subu round 38 r38',
+      summary: summaryText(
+        'R3000A: ALU, logische Operationen, Schieben, ADDIU/SLTIU und SLT-Ergebnisse im RAM; endet in der _halt-Schleife.',
+        'R3000A: ALU, logical operations, shifts, ADDIU/SLTIU and SLT results in RAM; ends in the _halt loop.') }),
+  psx('branches.hex',
+    'PSX · Branches, Delay-Slots, JAL/JR',
+    'PSX · branches, delay slots, JAL/JR',
+    { keywords: 'psx ps1 playstation r3000a mips mips-i branches branch delay slot jump jal jr jalr beq bne blez bgtz regimm link round 38 r38',
+      summary: summaryText(
+        'R3000A: bedingte und unbedingte Branches, Branch-Delay-Slots, Link-Register und J/JAL/JR/JALR/BAL.',
+        'R3000A: conditional and unconditional branches, branch delay slots, link registers and J/JAL/JR/JALR/BAL.') }),
+  psx('loaddelay.hex',
+    'PSX · Load-Delay, LWL/LWR, Byte/Halbwort',
+    'PSX · load delay, LWL/LWR, byte/halfword',
+    { keywords: 'psx ps1 playstation r3000a mips mips-i load delay slot lwl lwr swl swr unaligned byte halfword lb lh lw sb sh sw cancel round 38 r38',
+      summary: summaryText(
+        'R3000A: Load-Delay-Slot, Load-Abbruch, LWL/LWR-Merge, unaligned Zugriffe sowie Byte- und Halbwort-Loads/-Stores.',
+        'R3000A: load delay slot, load cancelling, LWL/LWR merge, unaligned access and byte/halfword loads/stores.') }),
+  psx('muldiv.hex',
+    'PSX · MULT/MULTU/DIV/DIVU, HI/LO',
+    'PSX · MULT/MULTU/DIV/DIVU, HI/LO',
+    { keywords: 'psx ps1 playstation r3000a mips mips-i multiply divide mult multu div divu hi lo mfhi mflo mthi mtlo round 38 r38',
+      summary: summaryText(
+        'R3000A: MULT/MULTU/DIV/DIVU mit HI/LO, MFHI/MFLO/MTHI/MTLO und Randfälle wie Division durch Null.',
+        'R3000A: MULT/MULTU/DIV/DIVU with HI/LO, MFHI/MFLO/MTHI/MTLO and edge cases such as division by zero.') }),
+  psx('exceptions.hex',
+    'PSX · Exceptions, COP0, Handler',
+    'PSX · exceptions, COP0, handler',
+    { keywords: 'psx ps1 playstation r3000a mips mips-i exceptions syscall break overflow arithmetic reserved instruction cop0 status cause epc badvaddr handler rfe round 38 r38',
+      summary: summaryText(
+        'R3000A: Syscall, Break, Reserved Instruction und Overflow mit Handler bei 0x80000080, COP0 Cause/EPC/BD/BT und Rückkehr.',
+        'R3000A: Syscall, Break, Reserved Instruction and Overflow with handler at 0x80000080, COP0 Cause/EPC/BD/BT and return.') }),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

@@ -65,6 +65,8 @@ const DEMO_ROMS = {
   gbc: { url: '../tests/roms/gb/cgb_basic.gb', name: 'cgb_basic.gb' },
   sms: { url: '../tests/roms/sms/polycore-sms-demo.sms', name: 'polycore-sms-demo.sms' },
   gg: { url: '../tests/roms/sms/polycore-gg-demo.gg', name: 'polycore-gg-demo.gg' },
+  // Round 32: PSX foundation demo = alu.hex plain-text test program.
+  ps1: { url: '../tests/psx/bins/alu.hex', name: 'alu.hex' },
 };
 
 const svg = (body, extra = '') => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra}>${body}</svg>`;
@@ -285,6 +287,7 @@ class App {
       muteIcon: $('mute-icon'),
       volumeSlider: $('volume-slider'),
       volumeValue: $('volume-value'),
+      psxNotice: $('psx-notice'),
       romPickerBtn: $('rom-picker-btn'),
       romPickerDialog: $('rom-picker-dialog'),
       romPickerClose: $('rom-picker-close'),
@@ -1935,6 +1938,7 @@ class App {
     if (this.settings.system !== system.id) this._setSetting({ system: system.id });
     this._syncSystemUi();
     this._syncLinkUi();
+    this._syncPsxNotice();
     this._setRunState('running');
     this._layoutCanvas();
     this._canvasDirty = true;
@@ -1959,8 +1963,21 @@ class App {
     document.title = `${sys.shortName} · PolyCore`;
     if (this.settings.system !== sys.id) this._setSetting({ system: sys.id });
     this._syncInputPadMap();
+    this._syncPsxNotice();
     this._syncRomInfo();
     this._renderShelf();
+  }
+
+  /** Round 32: show the ℹ PSX foundation notice only while the PSX core is loaded. */
+  _syncPsxNotice() {
+    const el = this.els.psxNotice;
+    if (!el) return;
+    const core = this.state.core;
+    const info = (core && core.coreInfo) || {};
+    const isPsx = info.id === 'psx';
+    el.hidden = !isPsx;
+    document.body.classList.toggle('is-psx', isPsx);
+    if (isPsx) el.textContent = this._t('psx.notice');
   }
 
   /** Show a compact mapper/size summary for NES, GB/GBC and SMS/GG (also for unsupported mappers). */
@@ -2285,7 +2302,8 @@ class App {
   }
 
   _onBreakpoint(address) {
-    const detail = hex(address, 4);
+    const info = (this.state.core && this.state.core.coreInfo) || {};
+    const detail = hex(address, info.id === 'psx' ? 8 : 4);
     this._setRunState('breakpoint', detail);
     this._toast(this._t('status.breakpointToast', { detail }), 'info');
     this._refreshDebugger();
@@ -2744,16 +2762,21 @@ class App {
     return this._loadLinkPartnerBytes(this.state.romBytes, this.state.romName || 'partner.rom', { slot: this._activeLinkSlot() });
   }
 
-  /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms/sms, NES in tests/roms). */
+  /** Load one of the quick test ROMs (GB/GBC in tests/roms/gb, SMS/GG in tests/roms/sms, NES in tests/roms, PSX hex test programs in tests/psx/bins). */
   async _startTestRom(name, target = 'main') {
     if (!name) return false;
     const lower = name.toLowerCase();
-    const folder = lower.endsWith('.gb') || lower.endsWith('.gbc')
+    // Round 32: PSX test programs are plain-text .hex files in tests/psx/bins/.
+    const isPsx = lower.endsWith('.psx') || lower.endsWith('.bin') || lower.endsWith('.hex');
+    const folder = isPsx ? '' : (lower.endsWith('.gb') || lower.endsWith('.gbc')
       ? 'gb/'
-      : (lower.endsWith('.sms') || lower.endsWith('.gg') ? 'sms/' : '');
+      : (lower.endsWith('.sms') || lower.endsWith('.gg') ? 'sms/' : ''));
+    const url = isPsx
+      ? `../tests/psx/bins/${encodeURIComponent(name)}`
+      : `../tests/roms/${folder}${encodeURIComponent(name)}`;
     let bytes;
     try {
-      const response = await fetch(`../tests/roms/${folder}${encodeURIComponent(name)}`, { cache: 'no-cache' });
+      const response = await fetch(url, { cache: 'no-cache' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       bytes = new Uint8Array(await response.arrayBuffer());
     } catch (error) {
@@ -2761,7 +2784,7 @@ class App {
       return false;
     }
     if (target === 'partner') return this._loadLinkPartnerBytes(bytes, name, { slot: this._activeLinkSlot() });
-    const detectedId = detectSystemByFilename(name) || (folder ? 'gb' : 'sms');
+    const detectedId = isPsx ? 'ps1' : (detectSystemByFilename(name) || (folder ? 'gb' : 'sms'));
     const ok = await this._loadRomBytes(bytes, name, {
       source: 'demo',
       targetSystem: findSystem(detectedId) || findSystem('gb'),

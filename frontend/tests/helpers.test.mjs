@@ -144,7 +144,8 @@ test('detectSystemByFilename maps unambiguous extensions and ignores ambiguous o
     ['mario.nds', 'nds'],
     ['wii.wbfs', 'wii'],
     ['dlc.xex', 'x360'],
-    ['final.pbp', 'ps1'],
+    ['final.psx', 'ps1'],
+    ['final.pbp', null],
     ['game.bin', null],
     ['game.iso', null],
     ['game.cue', null],
@@ -673,6 +674,7 @@ test('core registry: NES, GB/GBC, SMS/GG use real cores, other systems fall back
   assert.equal(coreIdForSystem('gbc'), 'gbc');
   assert.equal(coreIdForSystem('sms'), 'sms');
   assert.equal(coreIdForSystem('gg'), 'gg');
+  assert.equal(coreIdForSystem('ps1'), 'ps1');
   assert.equal(coreIdForSystem('snes'), 'mock');
   assert.equal(coreIdForSystem('anything'), 'mock');
   assert.equal(hasRealCore('nes'), true);
@@ -680,6 +682,7 @@ test('core registry: NES, GB/GBC, SMS/GG use real cores, other systems fall back
   assert.equal(hasRealCore('gbc'), true);
   assert.equal(hasRealCore('sms'), true);
   assert.equal(hasRealCore('gg'), true);
+  assert.equal(hasRealCore('ps1'), true);
   assert.equal(hasRealCore('snes'), false);
   assert.equal(typeof CORE_FACTORIES.mock, 'function');
   assert.equal(typeof CORE_FACTORIES.nes, 'function');
@@ -687,6 +690,7 @@ test('core registry: NES, GB/GBC, SMS/GG use real cores, other systems fall back
   assert.equal(typeof CORE_FACTORIES.gbc, 'function');
   assert.equal(typeof CORE_FACTORIES.sms, 'function');
   assert.equal(typeof CORE_FACTORIES.gg, 'function');
+  assert.equal(typeof CORE_FACTORIES.ps1, 'function');
 
   // Real NES core through the registry (checked-in iNES demo ROM).
   const demo = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-demo.nes', import.meta.url)));

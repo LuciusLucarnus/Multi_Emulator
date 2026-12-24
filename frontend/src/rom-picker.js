@@ -4,7 +4,7 @@
 
 import { NES_MAPPER_BY_ID, mapperStatus } from './nes-mappers.js';
 
-export const ROM_GROUPS = Object.freeze(['nes', 'gb', 'sms']);
+export const ROM_GROUPS = Object.freeze(['nes', 'gb', 'sms', 'psx']);
 export const ROM_FILTERS = Object.freeze(['all', 'favorites', ...ROM_GROUPS]);
 export const ROM_ACCURACY = Object.freeze(['all', 'exact', 'partial', 'undetermined', 'approximate']);
 
@@ -12,6 +12,7 @@ export const GROUP_LABEL_KEYS = Object.freeze({
   nes: 'romPicker.groupNes',
   gb: 'romPicker.groupGb',
   sms: 'romPicker.groupSms',
+  psx: 'romPicker.groupPsx',
 });
 
 export const FILTER_LABEL_KEYS = Object.freeze({
@@ -20,6 +21,7 @@ export const FILTER_LABEL_KEYS = Object.freeze({
   nes: 'romPicker.filterNes',
   gb: 'romPicker.filterGb',
   sms: 'romPicker.filterSms',
+  psx: 'romPicker.filterPsx',
 });
 
 export const ACCURACY_LABEL_KEYS = Object.freeze({
@@ -48,6 +50,7 @@ const GROUP_TERMS = Object.freeze({
   nes: 'nes nintendo entertainment system famicom',
   gb: 'gb gbc game boy color gameboy',
   sms: 'sms gg sms/gg sega master system game gear',
+  psx: 'psx ps1 playstation sony r3000a mips mips-i',
 });
 
 // Extra search words per topic, so "save-state", "opll" or "banking" find the topics.
@@ -109,7 +112,7 @@ export function romAccuracy(entry) {
 
 /** Total number of ROMs per system plus the overall count. */
 export function groupCounts(catalog) {
-  const counts = { all: catalog.length, nes: 0, gb: 0, sms: 0 };
+  const counts = { all: catalog.length, nes: 0, gb: 0, sms: 0, psx: 0 };
   for (const entry of catalog) {
     if (Object.prototype.hasOwnProperty.call(counts, entry.group)) counts[entry.group] += 1;
   }

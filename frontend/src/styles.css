@@ -416,6 +416,26 @@ textarea:focus-visible {
     0 34px 80px -24px rgba(0, 0, 0, 0.9);
 }
 
+/* Round 32: PSX foundation notice over the stage (model limits as ℹ notes, not errors). */
+.psx-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  z-index: 6;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 5px 11px;
+  border: 1px solid rgba(110, 168, 254, 0.35);
+  border-radius: 8px;
+  background: rgba(9, 13, 20, 0.9);
+  color: #dbe6f6;
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+}
+
 .drop-overlay {
   position: absolute;
   inset: 0;
@@ -2827,6 +2847,20 @@ body.is-play-view .perf-overlay {
     right: clamp(190px, 33vw, 230px);
     top: 8px;
     bottom: 8px;
+  }
+
+  /* Round 32: reserve the bottom strip for the PSX ℹ notice and keep it clear of the touch buttons. */
+  body.is-psx:not(.is-play-view) .stage-inner {
+    bottom: 64px;
+  }
+
+  body.is-psx .psx-notice {
+    left: 12px;
+    right: auto;
+    transform: none;
+    width: auto;
+    max-width: calc(100% - 292px);
+    text-align: left;
   }
 
   /* Play view keeps the canvas clear of the top toolbar and bottom menu row. */
