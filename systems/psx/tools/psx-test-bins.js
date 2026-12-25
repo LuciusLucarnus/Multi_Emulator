@@ -1523,6 +1523,255 @@ export function writeRound40TestBinaries(outputDir = ROUND40_OUT_DIR) {
   return { built, written, outputDir };
 }
 
+// ---------------------------------------------------------------------------
+// Round 41: CD-ROM test programs.
+// Layout: reset jump 0x80000000, IRQ2 handler at 0x80000080 (clears I_STAT.2
+// and counts IRQs at 0x8001F000), main at 0x80000200, response log at
+// 0x8001F040 (each response = HINTSTS type byte + RESULT bytes), marker at
+// 0x8001F004. Programs attach the synthetic image from tools/psx-cd-images.js
+// in the test harness; no foreign data is used. Helper subroutines never use
+// load-delay slots unsafely (a nop follows every lbu/lw/mfc0 before use).
+// ---------------------------------------------------------------------------
+const ROUND41_CD_IRQ_HANDLER = `
+_irq_handler:
+  mfc0 $k1, $14              ; EPC
+  nop
+  addiu $sp, $sp, -4
+  sw $k1, 0($sp)
+  lui $k0, 0x1F80
+  ori $k0, $k0, 0x1070        ; I_STAT
+  li $k1, 0x7FB               ; all valid bits 1 except CD-ROM bit2=0
+  sw $k1, 0($k0)
+  lui $k0, 0x8002
+  lw $k1, -0x1000($k0)        ; irqCount at 0x8001F000
+  nop
+  addiu $k1, $k1, 1
+  sw $k1, -0x1000($k0)
+  lw $k1, 0($sp)
+  nop
+  addiu $sp, $sp, 4
+  jr $k1
+  rfe
+`;
+
+const ROUND41_CD_HELPERS = `
+_push_param:                  ; $a0 = parameter byte
+  li $t0, 0x1F801800
+  sb $zero, 0($t0)            ; bank 0
+  sb $a0, 2($t0)              ; PARAMETER FIFO
+  jr $ra
+  nop
+_start_cmd:                   ; $a0 = command byte (params already pushed)
+  li $t0, 0x1F801800
+  sb $zero, 0($t0)            ; bank 0
+  sb $a0, 1($t0)              ; COMMAND
+  jr $ra
+  nop
+_resp:                        ; $a0 = RESULT byte count (>=1); wait/log/ack
+  li $t0, 0x1F801800
+  li $t1, 1
+  sb $t1, 0($t0)              ; bank 1 -> HINTSTS at offset 3
+_resp_wait:
+  lbu $t2, 3($t0)
+  nop
+  andi $t2, $t2, 7            ; HINTSTS bits 5-7 read 1; type is bits 0-2
+  beq $t2, $zero, _resp_wait
+  nop
+  sb $t2, 0($s1)              ; log type byte
+  addiu $s1, $s1, 1
+  move $t4, $a0
+_resp_read:
+  lbu $t3, 1($t0)             ; RESULT FIFO readable in every bank
+  nop
+  sb $t3, 0($s1)
+  addiu $s1, $s1, 1
+  addiu $t4, $t4, -1
+  bne $t4, $zero, _resp_read
+  nop
+  li $t1, 7
+  sb $t1, 3($t0)              ; HCLRCTL 07h (bank 1): clear type + drain result
+  jr $ra
+  nop
+_copy_data:                   ; $a0 = destination, $a1 = byte count; BFRD then copy
+  li $t0, 0x1F801800
+  sb $zero, 0($t0)            ; bank 0
+  li $t1, 0x80
+  sb $t1, 3($t0)              ; HCHPCTL: BFRD=1
+  move $t2, $a0
+  move $t3, $a1
+_copy_loop:
+  lbu $t4, 2($t0)             ; RDDATA
+  nop
+  sb $t4, 0($t2)
+  addiu $t2, $t2, 1
+  addiu $t3, $t3, -1
+  bne $t3, $zero, _copy_loop
+  nop
+  jr $ra
+  nop
+`;
+
+function r41Hex(value, width = 2) {
+  return (value & 0xff).toString(16).padStart(width, '0');
+}
+
+function r41Param(value) {
+  return `  li $a0, 0x${r41Hex(value)}\n  jal _push_param\n  nop\n`;
+}
+
+function r41Resp(count = 1) {
+  return `  li $a0, ${count}\n  jal _resp\n  nop\n`;
+}
+
+function r41Cmd(command, resultCount = 1, params = []) {
+  return params.map(r41Param).join('')
+    + `  li $a0, 0x${r41Hex(command)}\n  jal _start_cmd\n  nop\n`
+    + r41Resp(resultCount);
+}
+
+function r41Copy(dest, count) {
+  return `  li $a0, 0x${(dest >>> 0).toString(16)}\n  li $a1, ${count}\n  jal _copy_data\n  nop\n`;
+}
+
+function r41StartMain() {
+  return `
+_main:
+  li $sp, 0x8001E000
+  li $s0, 0x1F801800          ; CD-ROM base
+  li $s1, 0x8001F040          ; response log pointer
+  li $s2, 0x8001F000          ; irqCount at +0, marker at +4
+  sw $zero, 0($s2)
+  li $t0, 0x1F801070          ; I_STAT / I_MASK
+  sw $zero, 0($t0)
+  li $t1, 0x04                ; I_MASK bit2 = CD-ROM
+  sw $t1, 4($t0)
+  li $t0, 0x1F801800
+  li $t1, 1
+  sb $t1, 0($t0)              ; bank 1
+  li $t1, 0x1F
+  sb $t1, 2($t0)              ; HINTMSK bits 0-4
+  sb $zero, 0($t0)            ; bank 0
+  li $t1, 0x0401              ; Status.IM2 + IEc
+  mtc0 $t1, $12
+  nop
+`;
+}
+
+const ROUND41_PAUSE_AFTER_COPY = `${r41Resp(1)}  li $a0, 0x09\n  jal _start_cmd\n  nop\n${r41Resp(1)}${r41Resp(1)}`;
+
+function r41Finish() {
+  return `  ; Colour: R = (irqCount<<4)&FF, G = first log byte (type 3), B = log length.
+  lw $t0, 0($s2)
+  nop
+  sll $t0, $t0, 4
+  andi $t0, $t0, 0xff
+  lbu $t1, 0x40($s2)
+  nop
+  sll $t1, $t1, 8
+  or $t0, $t0, $t1
+  li $t2, 0x8001F040
+  subu $t1, $s1, $t2
+  andi $t1, $t1, 0xff
+  sll $t1, $t1, 16
+  or $t0, $t0, $t1
+  li $t1, 0x02000000
+  or $t0, $t0, $t1
+${ROUND40_GPU_FILL_TAIL}
+  li $t0, ${ROUND40_MARKER}
+  sw $t0, 4($s2)
+_halt:
+  j _halt
+  nop
+`;
+}
+
+function r41Program(body) {
+  return `
+.org 0x80000000
+_start:
+  j _main
+  nop
+.org 0x80000080
+${ROUND41_CD_IRQ_HANDLER}
+${ROUND41_CD_HELPERS}
+.org 0x80000200
+${r41StartMain()}
+${body}
+${r41Finish()}`;
+}
+
+export const ROUND41_TEST_SOURCES = {
+  'cdrom-commands.hex': {
+    origin: 0x80000000,
+    source: r41Program(`
+; CD-ROM command responses via IRQ2 handler (clears I_STAT.2 only): Init,
+; Getstat, Test 20h, Getparam/Setmode/Setfilter, GetTN/GetTD, Mute/Demute,
+; Setloc/SeekL/GetlocL/GetlocP, GetID, Stop, Getstat after Stop.
+  ${r41Cmd(0x0a, 1)}${r41Resp(1)}  ${r41Cmd(0x01, 1)}  ${r41Cmd(0x19, 4, [0x20])}  ${r41Cmd(0x0f, 5)}  ${r41Cmd(0x0e, 1, [0x00])}  ${r41Cmd(0x0d, 1, [0x03, 0x02])}  ${r41Cmd(0x0f, 5)}  ${r41Cmd(0x13, 3)}  ${r41Cmd(0x14, 3, [0x01])}  ${r41Cmd(0x14, 3, [0x02])}  ${r41Cmd(0x14, 3, [0x00])}  ${r41Cmd(0x14, 2, [0x03])}  ${r41Cmd(0x0b, 1)}  ${r41Cmd(0x0c, 1)}  ${r41Cmd(0x02, 1, [0x00, 0x02, 0x02])}  ${r41Cmd(0x15, 1)}${r41Resp(1)}  ${r41Cmd(0x10, 8)}  ${r41Cmd(0x11, 8)}  ${r41Cmd(0x1a, 1)}${r41Resp(8)}  ${r41Cmd(0x08, 1)}${r41Resp(1)}  ${r41Cmd(0x01, 1)}`),
+  },
+  'cdrom-read-mode1.hex': {
+    origin: 0x80000000,
+    source: r41Program(`
+; Read Mode1 sector LBA0 as 2048 data bytes (Setmode 00h): Init, Setmode,
+; Setloc 00:02:00, ReadN ACK + DataReady, BFRD copy 2048 bytes to
+; 0x80030000, consume next pending DataReady (LBA1), Pause.
+  ${r41Cmd(0x0a, 1)}${r41Resp(1)}  ${r41Cmd(0x0e, 1, [0x00])}  ${r41Cmd(0x02, 1, [0x00, 0x02, 0x00])}  ${r41Cmd(0x06, 1)}  ${r41Resp(1)}${r41Copy(0x80030000, 2048)}${ROUND41_PAUSE_AFTER_COPY}`),
+  },
+  'cdrom-read-form2-whole.hex': {
+    origin: 0x80000000,
+    source: r41Program(`
+; Form2 2328 (Setmode 10h) from LBA4 to 0x80030000; whole 2340 (Setmode 20h)
+; from LBA2 to 0x80031000 with header/subheader logged at 0x8001F020/24;
+; XA filter (Setmode 08h, Setfilter 3,2) from LBA6: realtime LBA6 rejected,
+; non-realtime LBA7 delivered as 2048 bytes to 0x80032000; Pause after each.
+  ${r41Cmd(0x0a, 1)}${r41Resp(1)}  ; --- Form2 2328 (LBA4) ---
+  ${r41Cmd(0x0e, 1, [0x10])}  ${r41Cmd(0x02, 1, [0x00, 0x02, 0x04])}  ${r41Cmd(0x06, 1)}  ${r41Resp(1)}${r41Copy(0x80030000, 2328)}${ROUND41_PAUSE_AFTER_COPY}  ; --- whole 2340 (LBA2, Mode2 Form1) ---
+  ${r41Cmd(0x0e, 1, [0x20])}  ${r41Cmd(0x02, 1, [0x00, 0x02, 0x02])}  ${r41Cmd(0x06, 1)}  ${r41Resp(1)}${r41Copy(0x80031000, 2340)}  li $t0, 0x80031000
+  lw $t1, 0($t0)              ; header bytes [00 02 02 02] as little-endian word
+  nop
+  sw $t1, 0x20($s2)
+  lw $t1, 4($t0)              ; subheader bytes [01 01 08 00]
+  nop
+  sw $t1, 0x24($s2)
+${ROUND41_PAUSE_AFTER_COPY}  ; --- XA filter flow (LBA6 realtime rejected, LBA7 delivered) ---
+  ${r41Cmd(0x0e, 1, [0x08])}  ${r41Cmd(0x0d, 1, [0x03, 0x02])}  ${r41Cmd(0x02, 1, [0x00, 0x02, 0x06])}  ${r41Cmd(0x1b, 1)}  ${r41Resp(1)}${r41Copy(0x80032000, 2048)}${ROUND41_PAUSE_AFTER_COPY}`),
+  },
+  'cdrom-error-paths.hex': {
+    origin: 0x80000000,
+    source: r41Program(`
+; CD-ROM error paths: unknown command, wrong parameter counts, invalid BCD
+; fields, SeekL beyond disc (06h,10h), SeekL/ReadN on audio without CDDA
+; (06h,04h), GetlocL without data sector (03h,80h), invalid GetTD track,
+; Stop + Getstat after Stop.
+  ${r41Cmd(0x0a, 1)}${r41Resp(1)}  ${r41Cmd(0xff, 2)}  ${r41Cmd(0x19, 2, [0x20, 0x00])}  ${r41Cmd(0x19, 2, [0x21])}  ${r41Cmd(0x02, 2, [0x1a, 0x00, 0x00])}  ${r41Cmd(0x02, 2, [0x00, 0x60, 0x00])}  ${r41Cmd(0x02, 2, [0x00, 0x00, 0x75])}  ${r41Cmd(0x02, 1, [0x00, 0x04, 0x00])}  ${r41Cmd(0x15, 1)}${r41Resp(2)}  ${r41Cmd(0x02, 1, [0x00, 0x03, 0x00])}  ${r41Cmd(0x15, 1)}${r41Resp(2)}  ${r41Cmd(0x02, 1, [0x00, 0x03, 0x00])}  ${r41Cmd(0x06, 1)}${r41Resp(2)}  ${r41Cmd(0x10, 2)}  ${r41Cmd(0x14, 2, [0x03])}  ${r41Cmd(0x13, 2, [0x01])}  ${r41Cmd(0x08, 1)}${r41Resp(1)}  ${r41Cmd(0x01, 1)}`),
+  },
+};
+
+export const ROUND41_OUT_DIR = join(ROOT, 'tests', 'psx', 'programs');
+
+export function buildRound41TestBinaries() {
+  const built = {};
+  for (const [filename, spec] of Object.entries(ROUND41_TEST_SOURCES)) {
+    built[filename] = assembleMips(spec.source, {
+      origin: spec.origin,
+      title: `PolyCore PSX R41 CD-ROM test: ${filename}`,
+    });
+  }
+  return built;
+}
+
+export function writeRound41TestBinaries(outputDir = ROUND41_OUT_DIR) {
+  mkdirSync(outputDir, { recursive: true });
+  const built = buildRound41TestBinaries();
+  const written = [];
+  for (const [filename, binary] of Object.entries(built)) {
+    const target = join(outputDir, filename);
+    writeFileSync(target, binary.hex, 'utf8');
+    written.push({ filename, path: target, bytes: Buffer.byteLength(binary.hex) });
+  }
+  return { built, written, outputDir };
+}
+
 export function writeTestBinaries(outputDir = OUT_DIR) {
   mkdirSync(outputDir, { recursive: true });
   const built = buildTestBinaries();
@@ -1554,4 +1803,9 @@ if (invokedDirectly) {
     console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
   }
   console.log(`Wrote ${round40.written.length} PSX Round 40 programs to ${round40.outputDir}`);
+  const round41 = writeRound41TestBinaries();
+  for (const item of round41.written) {
+    console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
+  }
+  console.log(`Wrote ${round41.written.length} PSX Round 41 programs to ${round41.outputDir}`);
 }

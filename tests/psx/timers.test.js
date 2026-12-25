@@ -12,17 +12,21 @@ import {
   TIMER_RESET_MODE,
   TIMER_PULSE_TICKS,
   TIMER_RESET_DWELL,
-  DOT_CLOCK_NUMERATOR,
-  DOT_CLOCK_DENOMINATOR,
+  DOT_CLOCK_VIDEO_NUMERATOR,
+  DOT_CLOCK_VIDEO_DENOMINATOR,
+  DOT_CLOCK_DIVIDER_BY_WIDTH,
+  DOT_CLOCK_DEFAULT_WIDTH,
+  DOT_CLOCK_DIVIDER,
   HBLANK_PERIOD_CPU_CYCLES,
+  TIMER_PULSE_MODEL_NOTE,
   TIMER_NOT_MODELLED,
 } from '../../systems/psx/Timers.js';
 
 const off = (index, reg) => index * 0x10 + reg;
 
-function makeTimers() {
+function makeTimers(options = {}) {
   const calls = [];
-  const timers = new PsxTimers({ onIrq: (index, source) => calls.push([index, source]) });
+  const timers = new PsxTimers({ onIrq: (index, source) => calls.push([index, source]), ...options });
   return { timers, calls };
 }
 
@@ -294,22 +298,49 @@ test('Round 40 timers: MODE write resets counter/flags, stores bits 0-9, clears 
   assert.equal(timers.read32(off(0, TIMER_REGISTER.CURRENT)), 0);
 });
 
-test('Round 40 timers: clock sources system, dotclock 11/7, hblank 2154, sysclk/8 and T2 sync stop', () => {
-  // Timer0 dotclock: EXTC (bit8) selects Dotclock; 11 dots per 7 CPU cycles (assumption).
+test('Round 40/41 timers: clock sources system, corrected dotclock dividers, hblank 2154 model, sysclk/8 and T2 sync stop', () => {
+  // Round 41 correction: dotclock = nominal NTSC video/CPU ratio 715909/451584
+  // divided by GPU horizontal width N; NOT the old Round 40 11/7 ratio.
+  assert.equal(DOT_CLOCK_VIDEO_NUMERATOR, 715909);
+  assert.equal(DOT_CLOCK_VIDEO_DENOMINATOR, 451584);
+  assert.equal(DOT_CLOCK_DEFAULT_WIDTH, 320);
+  assert.equal(DOT_CLOCK_DIVIDER, 8);
+  assert.deepEqual({ ...DOT_CLOCK_DIVIDER_BY_WIDTH }, { 256: 10, 320: 8, 368: 7, 512: 5, 640: 4 });
+  for (const [widthText, divider] of Object.entries(DOT_CLOCK_DIVIDER_BY_WIDTH)) {
+    const width = Number(widthText);
+    const d = makeTimers({ dotClockWidth: width });
+    d.timers.write32(off(0, TIMER_REGISTER.TARGET), 0x8000);
+    d.timers.write32(off(0, TIMER_REGISTER.MODE), TIMER_MODE.EXTC);
+    assert.equal(d.timers.dotClockWidth, width);
+    assert.equal(d.timers.dotClockDivider, divider);
+    d.timers.tick(100000);
+    assert.equal(
+      d.timers.read32(off(0, TIMER_REGISTER.CURRENT)),
+      Math.floor((100000 * DOT_CLOCK_VIDEO_NUMERATOR) / (DOT_CLOCK_VIDEO_DENOMINATOR * divider)),
+      `${width}px width (N=${divider}) dot ticks in 100000 CPU cycles`,
+    );
+  }
+  // Default 320px: about 5.05 CPU cycles per dot; 7 cycles give 1 dot, not 11.
   const dot = makeTimers();
   dot.timers.write32(off(0, TIMER_REGISTER.TARGET), 0x8000);
   dot.timers.write32(off(0, TIMER_REGISTER.MODE), TIMER_MODE.EXTC);
-  assert.equal(DOT_CLOCK_NUMERATOR, 11);
-  assert.equal(DOT_CLOCK_DENOMINATOR, 7);
   dot.timers.tick(7);
-  assert.equal(dot.timers.read32(off(0, TIMER_REGISTER.CURRENT)), 11);
+  const after7 = dot.timers.read32(off(0, TIMER_REGISTER.CURRENT));
+  assert.equal(after7, 1);
+  assert.notEqual(after7, 11, 'old Round 40 11/7 dotclock ratio must not be used');
   dot.timers.tick(7);
-  assert.equal(dot.timers.read32(off(0, TIMER_REGISTER.CURRENT)), 22);
-  // Timer1 hblank: EXTC selects one tick per 2154 CPU cycles (assumption).
+  assert.equal(dot.timers.read32(off(0, TIMER_REGISTER.CURRENT)), 2);
+  assert.throws(() => dot.timers.setDotClockWidth(400), RangeError);
+  assert.equal(dot.timers.setDotClockWidth(640), 4);
+  assert.equal(dot.timers.dotClockWidth, 640);
+  assert.ok(TIMER_NOT_MODELLED.some((text) => /dotclock is a model.*715909\/451584.*256:10/i.test(text)));
+  assert.ok(TIMER_NOT_MODELLED.some((text) => /hblank period 2154.*model value/i.test(text)));
+  assert.match(TIMER_PULSE_MODEL_NOTE, /model value/i);
+  // Timer1 hblank: EXTC selects one tick per 2154 CPU cycles (model value).
   const hb = makeTimers();
   hb.timers.write32(off(1, TIMER_REGISTER.TARGET), 0x8000);
   hb.timers.write32(off(1, TIMER_REGISTER.MODE), TIMER_MODE.EXTC);
-  assert.equal(HBLANK_PERIOD_CPU_CYCLES, 2154);
+  assert.equal(HBLANK_PERIOD_CPU_CYCLES, 2154, 'HBlank 2154 is the kept model value (measured upper bound)');
   hb.timers.tick(2153);
   assert.equal(hb.timers.read32(off(1, TIMER_REGISTER.CURRENT)), 0);
   hb.timers.tick(1);

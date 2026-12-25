@@ -11,7 +11,9 @@
  * tests/psx/bins/ too. Round 33 adds the nine round-39 GPU/DMA programs and
  * round 34 adds the four round-40 timer/INTC/pad programs from
  * tests/psx/programs/, so the check compares 237 files with 237 catalog
- * entries (113 NES, 83 GB, 23 SMS/GG, 18 PSX).
+ * entries (113 NES, 83 GB, 23 SMS/GG, 18 PSX). Round 41 adds four core-only
+ * CD-ROM hex programs; because frontend/ stays untouched in Round 41, they are
+ * excluded from the frontend catalog comparison (still 237 = 237, 4 ignored).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -32,8 +34,18 @@ const PSX_PATTERN = /\.hex$/i;
  * check and the CLI compare the full catalog directly. Frontend round 32 adds
  * the five PSX test programs from tests/psx/bins/, frontend round 33 adds the
  * nine round-39 GPU/DMA programs and frontend round 34 the four round-40
- * timer/INTC/pad programs from tests/psx/programs/ (237 = 237).
+ * timer/INTC/pad programs from tests/psx/programs/ (237 = 237). Round 41
+ * core-only CD-ROM programs are listed in CORE_ONLY_CDROM_PROGRAMS and skipped
+ * so the unchanged frontend stays at 237 entries.
  */
+
+/** Round 41 CD-ROM programs that exist only for the core tests (frontend unchanged). */
+export const CORE_ONLY_CDROM_PROGRAMS = Object.freeze([
+  'cdrom-commands.hex',
+  'cdrom-read-mode1.hex',
+  'cdrom-read-form2-whole.hex',
+  'cdrom-error-paths.hex',
+].map((file) => `psx/programs/${file}`));
 export const CATALOG_SUPPLEMENT = Object.freeze([
   'polycore-r35-bios-start.sms',
   'polycore-r35-gg-boot.gg',
@@ -89,10 +101,13 @@ export function checkRomCatalog({
   // the round-39 GPU/DMA and round-40 timer/INTC/pad programs in
   // tests/psx/programs/ are listed as psx/programs/<name>.hex, so the check
   // counts 237 files = 237 entries (113 NES, 83 GB, 23 SMS/GG, 18 PSX).
-  const psxFiles = [
+  const allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
   ];
+  const coreOnlySet = new Set(CORE_ONLY_CDROM_PROGRAMS);
+  const ignoredCoreOnly = allPsxFiles.filter((file) => coreOnlySet.has(file)).sort();
+  const psxFiles = allPsxFiles.filter((file) => !coreOnlySet.has(file));
   const allFiles = [...scanRomFiles(romDir), ...psxFiles].sort();
   const entries = catalog;
   const listed = entries.map((entry) => entry.path);
@@ -113,6 +128,7 @@ export function checkRomCatalog({
     extra,
     duplicates,
     counts,
+    ignoredCoreOnly,
   };
 }
 
@@ -129,6 +145,9 @@ if (invokedDirectly) {
   }
   console.log(
     `ROM catalog OK: ${result.files.length} files in tests/roms/ + tests/psx/bins/ + tests/psx/programs/ = ${result.listed.length} catalog entries `
-    + `(${result.counts.nes} NES, ${result.counts.gb} GB, ${result.counts.sms} SMS/GG, ${result.counts.psx} PSX), 0 missing, 0 extra.`,
+    + `(${result.counts.nes} NES, ${result.counts.gb} GB, ${result.counts.sms} SMS/GG, ${result.counts.psx} PSX), 0 missing, 0 extra`
+    + (result.ignoredCoreOnly.length > 0
+      ? `; ${result.ignoredCoreOnly.length} core-only Round 41 CD-ROM programs excluded from the unchanged frontend catalog.`
+      : '.'),
   );
 }

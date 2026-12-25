@@ -1,0 +1,1265 @@
+/**
+ * PolyCore – PlayStation 1 CD-ROM controller (host interface + command model).
+ *
+ * Register map (PSX-SPX "CDROM Drive", psx.wiki "CD-ROM Registers"):
+ * - 1F801800h R: HSTS {bit0-1 index/bank, bit2 ADPBUSY, bit3 PRMEMPT,
+ *   bit4 PRMWRDY, bit5 RSLRRDY, bit6 DRQSTS, bit7 BUSYSTS}.
+ * - 1F801800h W: ADDRESS, only bits 0-1 select bank 0..3. Bits 2-7 are
+ *   read-only status bits in hardware; a written bit 7 does NOT lock anything
+ *   (PSX-SPX "Index/Status Register (Bit0-1 R/W) (Bit2-7 Read Only)").
+ *   Model: upper bits are ignored and counted (`ignoredIndexBits`). While
+ *   BUSYSTS (HSTS bit 7) is set, command/parameter/request writes are ignored
+ *   and counted (`ignoredBusyWrites`) as a clean write-lock model; real
+ *   hardware corrupts/hangs instead (documented in README).
+ * - 1F801801h R all banks: RESULT FIFO (16 bytes, padded with 00h/overread per
+ *   PSX-SPX); W bank 0: COMMAND; W bank 1: WRDATA (sound map, ignored); W
+ *   bank 2: CI; W bank 3: ATV2.
+ * - 1F801802h R all banks: RDDATA (8/16-bit; 32-bit split into 4 bytes);
+ *   W bank 0: PARAMETER FIFO (16 bytes); W bank 1: HINTMSK; W bank 2: ATV0;
+ *   W bank 3: ATV3.
+ * - 1F801803h R bank 0/2: HINTMSK (bits 0-4, bits 5-7 read 1); R bank 1/3:
+ *   HINTSTS (bits 0-2 interrupt type 0..5, bits 3-4 BFEMPT/BFWRDY, bits 5-7
+ *   read 1); W bank 0: HCHPCTL (bit7 BFRD, bit5 SMEN, bit6 BFWR); W bank 1:
+ *   HCLRCTL (bits 0-2 CLRINT 1=clear, bit6 CLRPRM, bit7 CHPRST); W bank 2:
+ *   ATV1; W bank 3: ADPCTL.
+ *
+ * Interrupts / I_STAT.2:
+ * - HINTSTS bits 0-2 hold one interrupt type: 0 None, 1 DataReady (INT1),
+ *   2 Complete (INT2), 3 Acknowledge (INT3), 4 DataEnd (INT4), 5 Error (INT5).
+ *   HINTMSK & HINTSTS != 0 drives the CD-ROM IRQ line (INTC source 2).
+ *   HCLRCTL CLRINT is write-1-to-clear per bit (`type &= ~value`); writing 07h
+ *   clears the whole type and drains the result FIFO. Response events are
+ *   queued and only posted when HINTSTS is 0, matching the HC05 mainloop.
+ *
+ * Command responses (PSX-SPX "CDROM Drive" command reference):
+ * - First response is INT3(stat/bytes) or INT5(status|01h, error code);
+ *   error codes: 10h invalid parameter/subfunction, 20h wrong parameter count,
+ *   40h invalid command, 80h cannot respond yet/no disc.
+ * - Commands with a second response: Stop/Pause/Init/SeekL/SeekP -> INT2
+ *   Complete(status), or INT5 Error(status bits, error code) where second
+ *   errors use bit2 SeekError or bit3 IdError (not bit0): SeekL/Read on audio
+ *   without CDDA -> INT5(06h,04h); seek beyond disc -> INT5(06h,10h); GetID
+ *   no disc -> INT5(08h,40h,00h...); GetID audio -> INT5(0Ah,90h,...).
+ * - GetID on a synthetic data image -> INT3(stat) then INT2
+ *   (02h,00h,type,00h,"SCEx"), type 20h for Mode2, 00h for Mode1.
+ * - ReadN/ReadS -> INT3(stat), then one INT1(stat) per delivered sector
+ *   (stat=22h; bit3 IdError for the documented Form2-size fallback), then
+ *   INT4(stat) at end of disc. Data is read from RDDATA after BFRD=1; BFRD=1
+ *   again after the last byte restarts the same sector; BFRD=0 clears DRQSTS.
+ * - Parameter FIFO / result FIFO / data FIFO details above. Status bits:
+ *   01h Error, 02h Motor, 04h SeekError, 08h IdError, 10h ShellOpen,
+ *   20h Read, 40h Seek, 80h Play.
+ *
+ * Sector pipeline:
+ * - Reads raw 2352-byte sectors from a caller-supplied PsxCdImage. Mode 1 and
+ *   Mode 2 Form 1/Form 2 are parsed; header/subheader come from the image.
+ * - Setmode selects the delivered view. Init sets mode=20h (bit5=1), so the
+ *   reset/Init default is 924h (2340) whole sector except 12 sync bytes
+ *   (header/subheader included). Setmode bit5=0 gives 800h (2048) data bytes
+ *   (Mode1 offset 16, Mode2 offset 24); bit4=1 gives 918h (2328) Form2 data
+ *   after the subheader (only Mode2 Form2; other sectors fall back to the
+ *   bit5/2048 view with stat bit3 IdError as documented model).
+ * - Setmode bit3 XA filter / Setfilter file+channel and bit6 XA-ADPCM follow
+ *   PSX-SPX: only audio+realtime ADPCM sectors are filtered; non-realtime
+ *   data sectors are always delivered to the host even when file/channel do
+ *   not match. Realtime ADPCM sectors are never delivered as data while
+ *   bit3 or bit6 is set; matching+bit6 sectors go to the XA-ADPCM stub
+ *   counter (no sound), mismatches are rejected. With both bits clear they
+ *   are delivered as ordinary data.
+ * - CDDA bit0: ReadN/ReadS on an audio track with bit0=1 enters a silent
+ *   playback stub (Read status bit set, no data-ready interrupts, no sound,
+ *   Mute/Demute only flags); with bit0=0 the second response is INT5(06h,04h).
+ * - Timings are MODEL VALUES, not hardware accuracy (PSX-SPX measured values
+ *   are much larger): COMMAND_DELAY=120 CPU cycles from COMMAND write to
+ *   BUSYSTS clear + first response; SECOND_RESPONSE_DELAY=240 cycles after
+ *   command execution; SEEK_DELAY=300; SECTOR_PERIOD=600 cycles at 1x (300 at
+ *   2x). Next sector waits for the data-ready acknowledge and is then spaced
+ *   by one model sector period (no 8-sector ring/buffer overrun model).
+ * - Not modelled: EDC/ECC checking, audio synthesis/mixing, XA-ADPCM decode,
+ *   copy protection/SCEx/licence checks, raw subchannel Q, multi-session,
+ *   door/open/timerous spin-up, 8-sector buffer ring, DMA channel 3 (stays a
+ *   DMA stub), exact partial-word MMIO behavior, HC05 firmware quirks.
+ */
+import { PsxCdImage, isPackedBcd, bcdToBinary, binaryToBcd, bcdMsfToLba, PSX_CD_SUBMODE } from './CdImage.js';
+
+export const PSX_CDROM_BASE = 0x1f801800;
+export const PSX_CDROM_END = 0x1f801803;
+
+export const CDROM_COMMAND = Object.freeze({
+  NOP: 0x01,
+  GETSTAT: 0x01,
+  SETLOC: 0x02,
+  READN: 0x06,
+  STOP: 0x08,
+  PAUSE: 0x09,
+  INIT: 0x0a,
+  MUTE: 0x0b,
+  DEMUTE: 0x0c,
+  SETFILTER: 0x0d,
+  SETMODE: 0x0e,
+  GETPARAM: 0x0f,
+  GETLOCL: 0x10,
+  GETLOCP: 0x11,
+  GETTN: 0x13,
+  GETTD: 0x14,
+  SEEKL: 0x15,
+  SEEKP: 0x16,
+  TEST: 0x19,
+  GETID: 0x1a,
+  READS: 0x1b,
+});
+
+export const CDROM_COMMAND_NAMES = Object.freeze({
+  0x01: 'Getstat/Nop',
+  0x02: 'Setloc',
+  0x06: 'ReadN',
+  0x08: 'Stop',
+  0x09: 'Pause',
+  0x0a: 'Init',
+  0x0b: 'Mute',
+  0x0c: 'Demute',
+  0x0d: 'Setfilter',
+  0x0e: 'Setmode',
+  0x0f: 'Getparam',
+  0x10: 'GetlocL',
+  0x11: 'GetlocP',
+  0x13: 'GetTN',
+  0x14: 'GetTD',
+  0x15: 'SeekL',
+  0x16: 'SeekP',
+  0x19: 'Test',
+  0x1a: 'GetID',
+  0x1b: 'ReadS',
+});
+
+export const CDROM_IRQ = Object.freeze({
+  NONE: 0,
+  DATA_READY: 1,
+  COMPLETE: 2,
+  ACKNOWLEDGE: 3,
+  DATA_END: 4,
+  ERROR: 5,
+});
+
+export const CDROM_IRQ_NAMES = Object.freeze([
+  'None', 'DataReady', 'Complete', 'Acknowledge', 'DataEnd', 'Error',
+]);
+
+export function cdromIrqName(type) {
+  return CDROM_IRQ_NAMES[Number(type) & 0x07] ?? `Unknown(${Number(type)})`;
+}
+
+export const CDROM_STATUS = Object.freeze({
+  ERROR: 0x01,
+  MOTOR_ON: 0x02,
+  SEEK_ERROR: 0x04,
+  ID_ERROR: 0x08,
+  SHELL_OPEN: 0x10,
+  READING: 0x20,
+  SEEKING: 0x40,
+  PLAYING: 0x80,
+});
+
+export const CDROM_MODE = Object.freeze({
+  CDDA: 0x01,
+  AUTOPAUSE: 0x02,
+  REPORT: 0x04,
+  XA_FILTER: 0x08,
+  FORM2_SIZE: 0x10,
+  SECTOR_SIZE: 0x20,
+  XA_ADPCM: 0x40,
+  DOUBLE_SPEED: 0x80,
+});
+
+export const CDROM_DEFAULT_MODE = 0x20; // Init sets mode=20h (PSX-SPX Init)
+export const CDROM_RESET_STATUS = 0x18; // PRMEMPT + PRMWRDY, index 0, not busy
+export const CDROM_FIFO_SIZE = 16;
+export const CDROM_RX_FIFO_SIZE = 16;
+
+/** Model timing values (CPU cycles at 33.8688 MHz); not cycle-accurate. */
+export const CDROM_COMMAND_DELAY_CYCLES = 120;
+export const CDROM_SECOND_RESPONSE_DELAY_CYCLES = 240;
+export const CDROM_SEEK_DELAY_CYCLES = 300;
+export const CDROM_SECTOR_PERIOD_CYCLES = 600;
+
+/** Fixed Test(19h),20h response: PSone/late vC3 (99h,02h,01h,C3h). Model value. */
+export const CDROM_TEST20_RESPONSE = Object.freeze([0x99, 0x02, 0x01, 0xc3]);
+
+export const CDROM_NOT_MODELLED = Object.freeze([
+  'timings are model values: command delay 120, second response 240, seek 300, sector period 600 (2x: 300) CPU cycles; PSX-SPX measured values are much larger (a 1x sector is 1/75 s = 451584 CPU cycles)',
+  'CD-ROM IRQ timing and BUSYSTS clearing are simplified; the HC05 mainloop, firmware revisions and unstable IRQ flag reads are not modelled',
+  'EDC/ECC are not verified; EDC/ECC bytes in synthetic images are zero/dummy data',
+  'no audio synthesis or mixing: Mute/Demute only change a flag; CDDA playback is a silent stub with no data-ready; XA-ADPCM is only filtered/routed to a stub counter and never decoded',
+  'no copy protection, SCEx/licence checks or region lock; GetID returns a synthetic completion response for the supplied image metadata',
+  'no raw subchannel Q, no multi-session, no shell/door/focus/spin-up/detect delays, no 8-sector buffer ring or buffer-overrun skipping',
+  'DMA channel 3 (CD-ROM) remains a DMA stub; sector data is read through RDDATA with CPU accesses',
+  'Test 19h,20h returns fixed model bytes 99h,02h,01h,C3h; other Test subfunctions are unsupported errors',
+  'partial 16/32-bit MMIO accesses are modelled as little-endian byte splits; 32-bit reads of 1F801800h repeat HSTS four times and reads of RDDATA consume bytes',
+  'CLRINT clears type bits per PSX-SPX write-1-to-clear example; double CLRCTL write loss and CHPRST HC05 reboot/delay are not modelled',
+  'the “bit 7 write protect” of 1F801800h does not exist on PSX hardware: bit7 is read-only BUSYSTS; this model ignores written upper bits and additionally ignores command/parameter/request writes while BUSYSTS is set',
+]);
+
+const CDROM_FILTER_KINDS = ['readError', 'seekResult'];
+
+function toUint(value) {
+  return Number(value) >>> 0;
+}
+
+function bytesToArray(bytes) {
+  return Array.from(bytes, (byte) => Number(byte) & 0xff);
+}
+
+export class PsxCdrom {
+  /**
+   * @param {{image?: PsxCdImage|Uint8Array|ArrayBuffer|ArrayBufferView,
+   *          data?: PsxCdImage|Uint8Array|ArrayBuffer|ArrayBufferView,
+   *          tracks?: Array<object>, region?: string, discType?: string,
+   *          leadInFrames?: number, test20Response?: number[],
+   *          onIrqLine?: (active:boolean)=>void}} [options]
+   */
+  constructor(options = {}) {
+    this.onIrqLine = typeof options.onIrqLine === 'function' ? options.onIrqLine : () => {};
+    this.test20Response = Uint8Array.from(options.test20Response ?? CDROM_TEST20_RESPONSE);
+    if (this.test20Response.length !== 4) {
+      throw new RangeError('CD-ROM Test 20h response must contain four bytes');
+    }
+    this.imageOptions = {
+      tracks: options.tracks,
+      region: options.region,
+      discType: options.discType,
+      leadInFrames: options.leadInFrames,
+    };
+    this.image = null;
+    this.reset();
+    const initial = options.image ?? options.data ?? null;
+    if (initial) this.loadImage(initial, options);
+  }
+
+  // ---- lifecycle -----------------------------------------------------------
+
+  reset() {
+    this.index = 0;
+    this.paramFifo = [];
+    this.resultFifo = [];
+    this.resultReadPos = 0;
+    this.irqMask = 0;
+    this.irqType = 0;
+    this.irqLine = false;
+    this.requestRegister = 0;
+    this.dataActive = null;
+    this.pendingDataSector = null;
+    this.currentDataSector = null;
+    this.lastSectorData = null;
+    this.atv = [0x80, 0x00, 0x80, 0x00];
+    this.adpctl = 0;
+    this.ci = 0;
+
+    this.busy = false;
+    this.commandSlot = null;
+    this.commandExecAt = 0;
+    this.delayedResponses = [];
+    this.cycles = 0;
+
+    this.motorOn = false;
+    this.shellOpen = false;
+    this.mode = 0;
+    this.audioMuted = false;
+    this.xaAdpcmMuted = false;
+    this.audioVolumeApplied = false;
+    this.filterFile = 0;
+    this.filterChannel = 0;
+
+    this.setlocLba = 0;
+    this.setlocPending = false;
+    this.positionLba = 0;
+    this.lastSectorInfo = null;
+    this.lastSectorLba = null;
+    this.lastDeliveredLba = null;
+    this.seeking = null;
+    this.reading = false;
+    this.readingAudio = false;
+    this.cddaPlayback = false;
+    this.readCommand = null;
+    this.readSectorLba = 0;
+    this.nextSectorAt = 0;
+    this.paused = false;
+
+    this.lastCommand = null;
+    this.lastEvent = null;
+    this.lastResponse = null;
+    this.responseHistory = [];
+    this.lastMessage = '';
+    this.counters = {
+      commands: 0,
+      commandWrites: 0,
+      responses: 0,
+      sectorsDelivered: 0,
+      sectorsFiltered: 0,
+      xaAdpcmStubSectors: 0,
+      audioStubStarts: 0,
+      endOfDisc: 0,
+      ignoredIndexBits: 0,
+      ignoredBusyWrites: 0,
+      paramOverflowWrites: 0,
+      unknownCommands: 0,
+      soundMapWrites: 0,
+      dataBytesRead: 0,
+      overreadDataReads: 0,
+      muteCommands: 0,
+      demuteCommands: 0,
+      resultOverreadReads: 0,
+      audioOutputBytes: 0,
+    };
+    this._updateIrqLine();
+    return this;
+  }
+
+  loadImage(input, options = {}) {
+    this.image = input instanceof PsxCdImage
+      ? input
+      : new PsxCdImage(input, { ...this.imageOptions, ...options });
+    this.imageOptions = {
+      tracks: options.tracks ?? this.imageOptions.tracks,
+      region: options.region ?? this.imageOptions.region,
+      discType: options.discType ?? this.imageOptions.discType,
+      leadInFrames: options.leadInFrames ?? this.imageOptions.leadInFrames,
+    };
+    this.reset();
+    return this.image;
+  }
+
+  ejectImage() {
+    this.image = null;
+    this.reset();
+    return this;
+  }
+
+  _note(message) {
+    this.lastMessage = message;
+  }
+
+  // ---- status / interrupt line --------------------------------------------
+
+  _status() {
+    let status = 0;
+    if (this.motorOn) status |= CDROM_STATUS.MOTOR_ON;
+    if (this.shellOpen) status |= CDROM_STATUS.SHELL_OPEN;
+    if (this.reading) status |= CDROM_STATUS.READING;
+    if (this.seeking) status |= CDROM_STATUS.SEEKING;
+    // CDDA playback stub is exposed through counters/cddaPlayback, not as a
+    // separate Play bit: PSX-SPX says ReadN/ReadS on audio keeps stat bit5.
+    return status & 0xff;
+  }
+
+  _updateIrqLine() {
+    const active = ((this.irqMask & this.irqType & 0x1f) !== 0);
+    if (active === this.irqLine) return active;
+    this.irqLine = active;
+    this.onIrqLine(active);
+    return active;
+  }
+
+  _hsts() {
+    let value = this.index & 0x03;
+    if (this.dataActive && this.dataActive.pos < this.dataActive.bytes.length) value |= 0x40; // DRQSTS
+    if (this._resultReady()) value |= 0x20; // RSLRRDY
+    if (this.paramFifo.length === 0) value |= 0x08; // PRMEMPT
+    if (this.paramFifo.length < CDROM_FIFO_SIZE) value |= 0x10; // PRMWRDY
+    if (this.busy) value |= 0x80; // BUSYSTS
+    return value & 0xff;
+  }
+
+  _resultReady() {
+    const length = this.resultFifo.length;
+    if (length === 0) return false;
+    const pos = this.resultReadPos;
+    if (pos < length) return true;
+    return pos > length && pos <= length + 32; // one overread sets RSLRRDY per PSX-SPX
+  }
+
+  _readResultByte() {
+    const length = this.resultFifo.length;
+    if (length === 0) return 0;
+    const pos = this.resultReadPos++;
+    if (pos < length) return this.resultFifo[pos];
+    this.counters.resultOverreadReads++;
+    const padIndex = pos - length;
+    const padLength = Math.max(0, CDROM_FIFO_SIZE - length);
+    if (padIndex < padLength) return 0x00;
+    return this.resultFifo[(padIndex - padLength) % length];
+  }
+
+  // ---- responses / scheduling ---------------------------------------------
+
+  _recordEvent(type, bytes, meta = {}) {
+    const cleanType = Number(type) & 0x07;
+    const event = {
+      type: cleanType,
+      name: cdromIrqName(cleanType),
+      bytes: bytesToArray(bytes),
+      stage: meta.stage ?? null,
+      command: meta.command ?? this.lastCommand?.name ?? null,
+      kind: meta.kind ?? null,
+      sectorLba: meta.sectorLba ?? null,
+      sector: meta.sector ?? null,
+      at: this.cycles,
+    };
+    this.lastEvent = event;
+    this.lastResponse = event;
+    this.responseHistory.push(event);
+    if (this.responseHistory.length > 64) this.responseHistory.shift();
+    return event;
+  }
+
+  _postResponse(type, bytes, meta = {}) {
+    const cleanType = Number(type) & 0x07;
+    const copy = bytesToArray(bytes).slice(0, CDROM_FIFO_SIZE);
+    this.resultFifo = copy;
+    this.resultReadPos = 0;
+    this.irqType = cleanType;
+    this.counters.responses++;
+    const event = this._recordEvent(cleanType, copy, meta);
+    this._updateIrqLine();
+    return event;
+  }
+
+  _queueSecond(type, bytes, meta = {}, at = null, onPost = null) {
+    const event = {
+      at: at ?? (this.cycles + CDROM_SECOND_RESPONSE_DELAY_CYCLES),
+      type: Number(type) & 0x07,
+      bytes,
+      meta: { stage: 'second', ...meta },
+      onPost,
+    };
+    this.delayedResponses.push(event);
+    this.delayedResponses.sort((a, b) => a.at - b.at);
+    return event;
+  }
+
+  _cancelDelayedKinds(kinds) {
+    if (!Array.isArray(kinds) || kinds.length === 0) return;
+    this.delayedResponses = this.delayedResponses.filter((event) => !kinds.includes(event.meta?.kind));
+  }
+
+  _firstError(code, meta = {}) {
+    return this._postResponse(
+      CDROM_IRQ.ERROR,
+      [this._status() | CDROM_STATUS.ERROR, code & 0xff],
+      { stage: 'first', ...meta },
+    );
+  }
+
+  _pump() {
+    for (let guard = 0; guard < 16; guard++) {
+      let progressed = false;
+      if (this.busy && this.cycles >= this.commandExecAt && this.irqType === 0) {
+        const slot = this.commandSlot;
+        this.busy = false;
+        this.commandSlot = null;
+        progressed = true;
+        this._executeCommand(slot.command, slot.params);
+        if (this.irqType !== 0) return;
+      }
+      if (this.irqType === 0 && this.delayedResponses.length > 0) {
+        const next = this.delayedResponses[0];
+        if (next.at <= this.cycles) {
+          this.delayedResponses.shift();
+          if (typeof next.onPost === 'function') next.onPost(next);
+          const bytes = typeof next.bytes === 'function' ? next.bytes(next) : next.bytes;
+          this._postResponse(next.type, bytes, next.meta);
+          return;
+        }
+      }
+      if (this.irqType === 0 && this.reading && !this.readingAudio
+        && this.image && this.cycles >= this.nextSectorAt) {
+        this._pumpReadSector();
+        progressed = true;
+        if (this.irqType !== 0) return;
+      }
+      if (!progressed) break;
+    }
+  }
+
+  /** Advance CD-ROM command/response/sector timers by elapsed CPU cycles. */
+  tick(cpuCycles = 1) {
+    const cycles = Math.max(0, Number(cpuCycles) || 0);
+    if (cycles === 0) return;
+    this.cycles += cycles;
+    this._pump();
+  }
+
+  _sectorPeriod() {
+    const base = CDROM_SECTOR_PERIOD_CYCLES;
+    return (this.mode & CDROM_MODE.DOUBLE_SPEED) !== 0 ? Math.max(1, Math.floor(base / 2)) : base;
+  }
+
+  // ---- sector data / views ------------------------------------------------
+
+  _filterAction(info) {
+    const realtimeAdpcm = info.mode === 2
+      && (info.submode & PSX_CD_SUBMODE.AUDIO) !== 0
+      && (info.submode & PSX_CD_SUBMODE.REALTIME) !== 0;
+    if (!realtimeAdpcm) return 'host'; // filter never removes ordinary data sectors
+    const filterOn = (this.mode & CDROM_MODE.XA_FILTER) !== 0;
+    const xaOn = (this.mode & CDROM_MODE.XA_ADPCM) !== 0;
+    const matches = info.file === this.filterFile && info.channel === this.filterChannel;
+    if (filterOn) {
+      if (!matches) return 'reject';
+      return xaOn ? 'xaAdpcm' : 'reject';
+    }
+    if (xaOn) return 'xaAdpcm';
+    return 'host';
+  }
+
+  _buildDataView(info) {
+    const raw = info.raw;
+    let offset;
+    let length;
+    let viewName;
+    let idError = false;
+    if ((this.mode & CDROM_MODE.FORM2_SIZE) !== 0) {
+      if (info.mode === 2 && info.form === 2) {
+        offset = 24;
+        length = 2328; // 918h Form2 data after subheader incl. EDC
+        viewName = 'form2-2328';
+      } else {
+        // PSX-SPX: bit4 is only valid for Form2; hardware reuses the last
+        // buffer. Model picks the bit5/2048 view deterministically and sets
+        // IdError in the data-ready status, documented as a model choice.
+        idError = true;
+        if ((this.mode & CDROM_MODE.SECTOR_SIZE) !== 0) {
+          offset = 12;
+          length = 2340;
+          viewName = 'whole-2340';
+        } else {
+          offset = info.mode === 1 ? 16 : 24;
+          length = 2048;
+          viewName = 'data-2048';
+        }
+      }
+    } else if ((this.mode & CDROM_MODE.SECTOR_SIZE) !== 0) {
+      offset = 12;
+      length = 2340; // 924h whole sector except sync; header/subheader passed through
+      viewName = 'whole-2340';
+    } else {
+      offset = info.mode === 1 ? 16 : 24;
+      length = 2048;
+      viewName = 'data-2048';
+    }
+    const slice = raw.subarray(offset, offset + length);
+    return {
+      bytes: Uint8Array.from(slice),
+      offset,
+      length,
+      viewName,
+      idError,
+    };
+  }
+
+  _pumpReadSector() {
+    if (!this.image) {
+      this.reading = false;
+      return;
+    }
+    const lba = this.readSectorLba;
+    if (lba >= this.image.sectorCount) {
+      this.reading = false;
+      this.readingAudio = false;
+      this.cddaPlayback = false;
+      this.readCommand = null;
+      this.paused = false;
+      this.counters.endOfDisc++;
+      this._postResponse(CDROM_IRQ.DATA_END, [this._status()], {
+        stage: 'end',
+        kind: 'dataEnd',
+        command: this.lastCommand?.name ?? null,
+        sectorLba: lba,
+      });
+      return;
+    }
+    let info;
+    try {
+      info = this.image.sectorInfo(lba);
+    } catch (error) {
+      this.reading = false;
+      this.readingAudio = false;
+      this.cddaPlayback = false;
+      this.readCommand = null;
+      this._note(String(error.message ?? error));
+      this._postResponse(CDROM_IRQ.ERROR, [this._status() | CDROM_STATUS.ERROR, 0x40], {
+        stage: 'data',
+        kind: 'imageError',
+        sectorLba: lba,
+      });
+      return;
+    }
+    if (!info) {
+      this.reading = false;
+      return;
+    }
+    this.lastSectorInfo = info;
+    this.lastSectorLba = lba;
+    this.positionLba = lba;
+
+    if (info.kind === 'audio') {
+      if ((this.mode & CDROM_MODE.CDDA) !== 0) {
+        // CDDA playback stub: no data-ready, no sound; Read status stays set.
+        this.reading = true;
+        this.readingAudio = true;
+        this.cddaPlayback = true;
+        this.readSectorLba = lba + 1;
+        this.nextSectorAt = Number.POSITIVE_INFINITY;
+        this.counters.audioStubStarts++;
+        this.counters.audioOutputBytes += 0;
+        return;
+      }
+      this.reading = false;
+      this.readingAudio = false;
+      this.cddaPlayback = false;
+      this.readCommand = null;
+      this._queueSecond(
+        CDROM_IRQ.ERROR,
+        [0x06, 0x04],
+        { command: this.lastCommand?.name ?? null, kind: 'readError' },
+        this.cycles + CDROM_SEEK_DELAY_CYCLES,
+      );
+      return;
+    }
+
+    const action = this._filterAction(info);
+    if (action === 'xaAdpcm') {
+      this.counters.xaAdpcmStubSectors++;
+      this.readSectorLba = lba + 1;
+      this.nextSectorAt = this.cycles + this._sectorPeriod();
+      return;
+    }
+    if (action === 'reject') {
+      this.counters.sectorsFiltered++;
+      this.readSectorLba = lba + 1;
+      this.nextSectorAt = this.cycles + this._sectorPeriod();
+      return;
+    }
+
+    const view = this._buildDataView(info);
+    const meta = {
+      lba,
+      kind: 'data',
+      mode: info.mode,
+      form: info.form,
+      file: info.file,
+      channel: info.channel,
+      submode: info.submode,
+      codingInfo: info.codingInfo,
+      header: Uint8Array.from(info.header),
+      subheader: Uint8Array.from(info.subheader),
+      headerBcd: { ...info.headerBcd },
+      viewName: view.viewName,
+      offset: view.offset,
+      size: view.length,
+      idError: view.idError,
+    };
+    const delivered = { bytes: view.bytes, meta };
+    this.pendingDataSector = delivered;
+    this.lastSectorData = delivered;
+    this.lastDeliveredLba = lba;
+    this.readSectorLba = lba + 1;
+    this.nextSectorAt = this.cycles + this._sectorPeriod();
+    this.counters.sectorsDelivered++;
+    const status = (this._status() | CDROM_STATUS.READING
+      | (view.idError ? CDROM_STATUS.ID_ERROR : 0)) & 0xff;
+    this._postResponse(CDROM_IRQ.DATA_READY, [status], {
+      stage: 'data',
+      kind: 'sector',
+      command: this.lastCommand?.name ?? null,
+      sectorLba: lba,
+      sector: meta,
+    });
+  }
+
+  // ---- data FIFO -----------------------------------------------------------
+
+  _wantData() {
+    if (this.dataActive && this.dataActive.pos < this.dataActive.bytes.length) {
+      // Setting BFRD again in the middle of a sector has no effect (PSX-SPX).
+      return;
+    }
+    const source = this.pendingDataSector ?? this.currentDataSector;
+    if (!source) {
+      this.dataActive = null;
+      return;
+    }
+    this.currentDataSector = source;
+    this.dataActive = { bytes: source.bytes, pos: 0, meta: source.meta };
+    if (this.pendingDataSector === source) this.pendingDataSector = null;
+  }
+
+  _resetDataFifo() {
+    this.dataActive = null;
+  }
+
+  _readDataByte() {
+    if (!this.dataActive) return 0x00;
+    const { bytes, pos } = this.dataActive;
+    if (pos < bytes.length) {
+      const value = bytes[pos] & 0xff;
+      this.dataActive.pos = pos + 1;
+      this.counters.dataBytesRead++;
+      return value;
+    }
+    // Overread padding (PSX-SPX: repeat byte [800h-8] or [924h-4]; 918h model
+    // uses size-4). DRQSTS is already cleared when the last byte was read.
+    this.counters.overreadDataReads++;
+    let padIndex;
+    if (bytes.length === 2048) padIndex = 2040;
+    else if (bytes.length === 2340) padIndex = 2336;
+    else padIndex = Math.max(0, bytes.length - 4);
+    return bytes[padIndex] ?? 0x00;
+  }
+
+  // ---- parameter / command / interrupt registers --------------------------
+
+  _writeCommand(value) {
+    const command = value & 0xff;
+    const params = this.paramFifo.slice();
+    this.paramFifo.length = 0;
+    this.commandSlot = { command, params };
+    this.commandExecAt = this.cycles + CDROM_COMMAND_DELAY_CYCLES;
+    this.busy = true;
+    this.counters.commandWrites++;
+    this.lastCommand = {
+      command,
+      name: CDROM_COMMAND_NAMES[command] ?? 'Unknown',
+      params,
+    };
+  }
+
+  _writeHclrctl(value) {
+    if ((value & 0x80) !== 0) {
+      // CHPRST: decoder reset; keep the loaded image (no HC05 reboot/delay).
+      this.reset();
+      return;
+    }
+    const oldType = this.irqType;
+    const clearMask = value & 0x07;
+    if (clearMask !== 0) {
+      this.irqType = (this.irqType & ~clearMask) & 0x07;
+      // After acknowledge the result FIFO is drained (PSX-SPX HCLRCTL).
+      this.resultFifo = [];
+      this.resultReadPos = 0;
+      if (oldType === CDROM_IRQ.DATA_READY && (clearMask & 0x01) !== 0
+        && this.reading && !this.readingAudio && this.nextSectorAt <= this.cycles) {
+        // Model: late data-ready ack spaces the next sector by one period
+        // from the ack (no buffer-overrun/skipping model).
+        this.nextSectorAt = this.cycles + this._sectorPeriod();
+      }
+    }
+    if ((value & 0x40) !== 0) this.paramFifo.length = 0; // CLRPRM
+    if ((value & 0x20) !== 0) this.audioVolumeApplied = true; // SMADPCLR (sound map not modelled)
+    this._updateIrqLine();
+  }
+
+  _writeRegisterByte(off, value) {
+    const byte = value & 0xff;
+    if (off === 0) {
+      if ((byte & 0xfc) !== 0) this.counters.ignoredIndexBits++;
+      this.index = byte & 0x03;
+      return;
+    }
+    const bank = this.index & 0x03;
+    if (off === 1) {
+      if (bank === 0) {
+        if (this.busy) {
+          this.counters.ignoredBusyWrites++;
+          this._note('CD-ROM COMMAND write ignored while BUSYSTS (HSTS bit7) is set (model write lock)');
+          return;
+        }
+        this._writeCommand(byte);
+      } else if (bank === 1) {
+        this.counters.soundMapWrites++;
+        this._note('CD-ROM WRDATA (sound map upload) is not modelled: data ignored');
+      } else if (bank === 2) {
+        this.ci = byte;
+      } else {
+        this.atv[2] = byte;
+      }
+      return;
+    }
+    if (off === 2) {
+      if (bank === 0) {
+        if (this.busy) {
+          this.counters.ignoredBusyWrites++;
+          this._note('CD-ROM PARAMETER write ignored while BUSYSTS (HSTS bit7) is set (model write lock)');
+          return;
+        }
+        if (this.paramFifo.length >= CDROM_FIFO_SIZE) {
+          this.counters.paramOverflowWrites++;
+          this._note('CD-ROM PARAMETER FIFO overflow (16 bytes); extra byte ignored (model)');
+          return;
+        }
+        this.paramFifo.push(byte);
+      } else if (bank === 1) {
+        this.irqMask = byte & 0x1f;
+        this._updateIrqLine();
+      } else if (bank === 2) {
+        this.atv[0] = byte;
+      } else {
+        this.atv[3] = byte;
+      }
+      return;
+    }
+    // off === 3
+    if (bank === 0) {
+      if (this.busy) {
+        this.counters.ignoredBusyWrites++;
+        this._note('CD-ROM HCHPCTL write ignored while BUSYSTS (HSTS bit7) is set (model write lock)');
+        return;
+      }
+      this.requestRegister = byte;
+      if ((byte & 0x80) !== 0) this._wantData();
+      else this._resetDataFifo();
+      return;
+    }
+    if (bank === 1) {
+      this._writeHclrctl(byte);
+      return;
+    }
+    if (bank === 2) {
+      this.atv[1] = byte;
+      return;
+    }
+    this.adpctl = byte;
+    this.xaAdpcmMuted = (byte & 0x01) !== 0;
+  }
+
+  // ---- command execution ---------------------------------------------------
+
+  _executeCommand(command, params) {
+    const name = CDROM_COMMAND_NAMES[command] ?? 'Unknown';
+    this.counters.commands++;
+    this.lastCommand = { command, name, params };
+    switch (command) {
+      case CDROM_COMMAND.GETSTAT: {
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        const status = this._status();
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [status], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        // Nop/Getstat clears the shell-open flag after returning stat.
+        this.shellOpen = false;
+        return event;
+      }
+      case CDROM_COMMAND.SETLOC: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 3) return this._firstError(0x20, { command: name });
+        if (!isPackedBcd(params[0]) || !isPackedBcd(params[1]) || !isPackedBcd(params[2])) {
+          return this._firstError(0x10, { command: name });
+        }
+        const lba = bcdMsfToLba(params[0], params[1], params[2], this.image.leadInFrames);
+        if (lba < 0) return this._firstError(0x10, { command: name });
+        this.setlocLba = lba;
+        this.setlocPending = true;
+        return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+      }
+      case CDROM_COMMAND.SEEKP:
+      case CDROM_COMMAND.SEEKL: {
+        const logical = command === CDROM_COMMAND.SEEKL;
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        this._cancelDelayedKinds(CDROM_FILTER_KINDS);
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = null;
+        this.paused = false;
+        this.lastSectorInfo = null;
+        this.lastSectorLba = null;
+        const target = this.setlocLba;
+        const track = target >= 0 && target < this.image.sectorCount
+          ? this.image.trackForLba(target)
+          : null;
+        let errorCode = null;
+        if (!track) errorCode = 0x10;
+        else if (logical && track.type === 'audio' && (this.mode & CDROM_MODE.CDDA) === 0) errorCode = 0x04;
+        const firstStatus = this._status();
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [firstStatus], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        this.seeking = { logical, targetLba: target, errorCode };
+        this._queueSecond(
+          errorCode === null ? CDROM_IRQ.COMPLETE : CDROM_IRQ.ERROR,
+          () => (errorCode === null ? [this._status()] : [0x06, errorCode]),
+          { command: name, kind: 'seekResult' },
+          this.cycles + CDROM_SEEK_DELAY_CYCLES,
+          () => {
+            this.seeking = null;
+            if (errorCode === null) {
+              this.positionLba = target;
+              this.setlocPending = false;
+              const targetTrack = this.image?.trackForLba(target);
+              if (targetTrack && targetTrack.type === 'data') {
+                try {
+                  this.lastSectorInfo = this.image.sectorInfo(target);
+                  this.lastSectorLba = target;
+                } catch (error) {
+                  this.lastSectorInfo = null;
+                  this._note(String(error.message ?? error));
+                }
+              } else {
+                this.lastSectorInfo = null;
+                this.lastSectorLba = null;
+              }
+            }
+          },
+        );
+        return event;
+      }
+      case CDROM_COMMAND.READN:
+      case CDROM_COMMAND.READS: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        if (this.reading && !this.setlocPending && !this.paused) {
+          // Read issued while already reading without a new Setloc continues.
+          return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
+            stage: 'ack', command: name, kind: 'status',
+          });
+        }
+        let startLba;
+        if (this.setlocPending) {
+          startLba = this.setlocLba;
+          this.setlocPending = false;
+        } else if (this.paused && this.lastDeliveredLba !== null) {
+          // PSX-SPX: after Pause, Read resumes one sector before the last one.
+          startLba = Math.max(0, this.lastDeliveredLba - 1);
+        } else {
+          startLba = this.setlocLba;
+        }
+        this._cancelDelayedKinds(CDROM_FILTER_KINDS);
+        this.seeking = null;
+        const firstStatus = this._status();
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [firstStatus], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = name;
+        this.paused = false;
+        this.lastSectorInfo = null;
+        this.lastSectorLba = null;
+        if (startLba < 0 || startLba >= this.image.sectorCount) {
+          this._queueSecond(
+            CDROM_IRQ.ERROR,
+            [0x06, 0x10],
+            { command: name, kind: 'readError' },
+            this.cycles + CDROM_SEEK_DELAY_CYCLES,
+          );
+          return event;
+        }
+        const track = this.image.trackForLba(startLba);
+        if (track && track.type === 'audio') {
+          if ((this.mode & CDROM_MODE.CDDA) !== 0) {
+            this.reading = true;
+            this.readingAudio = true;
+            this.cddaPlayback = true;
+            this.readSectorLba = startLba;
+            this.nextSectorAt = Number.POSITIVE_INFINITY;
+            this.counters.audioStubStarts++;
+            return event;
+          }
+          this._queueSecond(
+            CDROM_IRQ.ERROR,
+            [0x06, 0x04],
+            { command: name, kind: 'readError' },
+            this.cycles + CDROM_SEEK_DELAY_CYCLES,
+          );
+          return event;
+        }
+        this.reading = true;
+        this.readSectorLba = startLba;
+        this.nextSectorAt = this.cycles + CDROM_SEEK_DELAY_CYCLES;
+        return event;
+      }
+      case CDROM_COMMAND.PAUSE: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        if (this.seeking) return this._firstError(0x80, { command: name });
+        const oldStatus = this._status();
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = null;
+        this.paused = true;
+        this._cancelDelayedKinds(CDROM_FILTER_KINDS);
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [oldStatus], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        this._queueSecond(
+          CDROM_IRQ.COMPLETE,
+          () => [this._status()],
+          { command: name, kind: 'pauseComplete' },
+        );
+        return event;
+      }
+      case CDROM_COMMAND.STOP: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        const firstStatus = this._status() & ~(CDROM_STATUS.READING | CDROM_STATUS.PLAYING) & 0xff;
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = null;
+        this.paused = false;
+        this.seeking = null;
+        this.motorOn = false;
+        this.positionLba = 0;
+        this.setlocLba = 0;
+        this.setlocPending = false;
+        this.lastSectorInfo = null;
+        this.lastSectorLba = null;
+        this.pendingDataSector = null;
+        this.dataActive = null;
+        this._cancelDelayedKinds(CDROM_FILTER_KINDS);
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [firstStatus], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        this._queueSecond(
+          CDROM_IRQ.COMPLETE,
+          () => [this._status()],
+          { command: name, kind: 'stopComplete' },
+        );
+        return event;
+      }
+      case CDROM_COMMAND.INIT: {
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        this._cancelDelayedKinds(CDROM_FILTER_KINDS);
+        this.motorOn = true;
+        this.mode = CDROM_DEFAULT_MODE;
+        this.shellOpen = false;
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = null;
+        this.paused = false;
+        this.seeking = null;
+        this.positionLba = 0;
+        this.setlocLba = 0;
+        this.setlocPending = false;
+        this.lastSectorInfo = null;
+        this.lastSectorLba = null;
+        this.pendingDataSector = null;
+        this.dataActive = null;
+        // Init does not demute (PSX-SPX measured).
+        const status = this._status();
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [status], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        this._queueSecond(
+          CDROM_IRQ.COMPLETE,
+          () => [this._status()],
+          { command: name, kind: 'initComplete' },
+        );
+        return event;
+      }
+      case CDROM_COMMAND.MUTE:
+      case CDROM_COMMAND.DEMUTE: {
+        const mute = command === CDROM_COMMAND.MUTE;
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        this.audioMuted = mute;
+        if (mute) this.counters.muteCommands++;
+        else this.counters.demuteCommands++;
+        return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+      }
+      case CDROM_COMMAND.SETFILTER: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 2) return this._firstError(0x20, { command: name });
+        this.filterFile = params[0];
+        this.filterChannel = params[1];
+        return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+      }
+      case CDROM_COMMAND.SETMODE: {
+        if (params.length !== 1) return this._firstError(0x20, { command: name });
+        this.mode = params[0] & 0xff;
+        return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+      }
+      case CDROM_COMMAND.GETPARAM: {
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        return this._postResponse(
+          CDROM_IRQ.ACKNOWLEDGE,
+          [this._status(), this.mode, 0x00, this.filterFile, this.filterChannel],
+          { stage: 'ack', command: name, kind: 'getparam' },
+        );
+      }
+      case CDROM_COMMAND.GETLOCL: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        if (this.seeking || !this.lastSectorInfo || this.lastSectorInfo.kind !== 'data') {
+          return this._firstError(0x80, { command: name });
+        }
+        const bytes = this.image.getlocLBytes(this.lastSectorInfo.lba);
+        if (!bytes) return this._firstError(0x80, { command: name });
+        return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, bytes, {
+          stage: 'ack', command: name, kind: 'getlocl', sectorLba: this.lastSectorInfo.lba,
+        });
+      }
+      case CDROM_COMMAND.GETLOCP: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        const lba = this.seeking ? this.seeking.targetLba : this.positionLba;
+        const loc = this.image.locPBytes(lba);
+        if (!loc) return this._firstError(0x80, { command: name });
+        return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, loc.bytes, {
+          stage: 'ack', command: name, kind: 'getlocp', sectorLba: lba,
+        });
+      }
+      case CDROM_COMMAND.GETTN: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        return this._postResponse(
+          CDROM_IRQ.ACKNOWLEDGE,
+          [this._status(), binaryToBcd(this.image.firstTrackNumber), binaryToBcd(this.image.lastTrackNumber)],
+          { stage: 'ack', command: name, kind: 'gettoc' },
+        );
+      }
+      case CDROM_COMMAND.GETTD: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 1) return this._firstError(0x20, { command: name });
+        const rawTrack = params[0];
+        if (!isPackedBcd(rawTrack)) return this._firstError(0x10, { command: name });
+        const track = bcdToBinary(rawTrack);
+        if (track < 0 || track > this.image.lastTrackNumber) {
+          return this._firstError(0x10, { command: name });
+        }
+        const position = this.image.getTdPosition(track);
+        if (!position) return this._firstError(0x10, { command: name });
+        return this._postResponse(
+          CDROM_IRQ.ACKNOWLEDGE,
+          [this._status(), position[0], position[1]],
+          { stage: 'ack', command: name, kind: 'gettoc' },
+        );
+      }
+      case CDROM_COMMAND.TEST: {
+        if (params.length === 0) return this._firstError(0x20, { command: name });
+        const sub = params[0];
+        if (sub === 0x20) {
+          if (params.length !== 1) return this._firstError(0x20, { command: name });
+          return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, Array.from(this.test20Response), {
+            stage: 'ack', command: name, kind: 'test20',
+          });
+        }
+        return this._firstError(0x10, { command: name });
+      }
+      case CDROM_COMMAND.GETID: {
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        if (!this.image) {
+          this._queueSecond(
+            CDROM_IRQ.ERROR,
+            [0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+            { command: name, kind: 'idResult' },
+          );
+          return event;
+        }
+        if (this.image.discType === 'audio' || !this.image.hasDataTrack) {
+          this._queueSecond(
+            CDROM_IRQ.ERROR,
+            [0x0a, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+            { command: name, kind: 'idResult' },
+          );
+          return event;
+        }
+        const typeByte = this.image.discType === 'mode2' ? 0x20 : 0x00;
+        const region = [0, 1, 2, 3].map((i) => this.image.region.charCodeAt(i) & 0xff);
+        this._queueSecond(
+          CDROM_IRQ.COMPLETE,
+          [0x02, 0x00, typeByte, 0x00, ...region],
+          { command: name, kind: 'idResult' },
+        );
+        return event;
+      }
+      default:
+        this.counters.unknownCommands++;
+        return this._firstError(0x40, { command: name });
+    }
+  }
+
+  // ---- bus access ----------------------------------------------------------
+
+  read8(offset) {
+    const off = (Number(offset) >>> 0) & 0x03;
+    if (off === 0) return this._hsts();
+    if (off === 1) return this._readResultByte();
+    if (off === 2) return this._readDataByte();
+    const bank = this.index & 0x03;
+    if ((bank & 1) === 0) return ((this.irqMask & 0x1f) | 0xe0) & 0xff;
+    return ((this.irqType & 0x07) | 0xe0) & 0xff;
+  }
+
+  read16(offset) {
+    const off = (Number(offset) >>> 0) & 0x03;
+    if (off === 0) {
+      const hsts = this._hsts();
+      return (hsts | (hsts << 8)) & 0xffff;
+    }
+    if (off === 2) {
+      const lo = this._readDataByte();
+      const hi = this._readDataByte();
+      return (lo | (hi << 8)) & 0xffff;
+    }
+    const lo = this.read8(off);
+    const hi = this.read8((off + 1) & 0x03);
+    return (lo | (hi << 8)) & 0xffff;
+  }
+
+  read32(offset) {
+    const off = (Number(offset) >>> 0) & 0x03;
+    if (off === 0) {
+      const hsts = this._hsts();
+      return ((hsts << 24) | (hsts << 16) | (hsts << 8) | hsts) >>> 0;
+    }
+    if (off === 2) {
+      const b0 = this._readDataByte();
+      const b1 = this._readDataByte();
+      const b2 = this._readDataByte();
+      const b3 = this._readDataByte();
+      return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+    }
+    let value = 0;
+    for (let i = 0; i < 4; i++) value |= this.read8((off + i) & 0x03) << (i * 8);
+    return value >>> 0;
+  }
+
+  write8(offset, physicalOrValue, maybeValue) {
+    const value = Number(maybeValue === undefined ? physicalOrValue : maybeValue) & 0xff;
+    const off = (Number(offset) >>> 0) & 0x03;
+    this._writeRegisterByte(off, value);
+  }
+
+  write16(offset, physicalOrValue, maybeValue) {
+    const value = (Number(maybeValue === undefined ? physicalOrValue : maybeValue) >>> 0) & 0xffff;
+    const off = (Number(offset) >>> 0) & 0x03;
+    // Partial-word MMIO model: split into sequential byte writes (little-endian).
+    this._writeRegisterByte(off, value & 0xff);
+    this._writeRegisterByte((off + 1) & 0x03, (value >>> 8) & 0xff);
+  }
+
+  write32(offset, physicalOrValue, maybeValue) {
+    const value = toUint(maybeValue === undefined ? physicalOrValue : maybeValue);
+    const off = (Number(offset) >>> 0) & 0x03;
+    for (let i = 0; i < 4; i++) {
+      this._writeRegisterByte((off + i) & 0x03, (value >>> (i * 8)) & 0xff);
+    }
+  }
+}
+
+export { PsxCdrom as Cdrom };

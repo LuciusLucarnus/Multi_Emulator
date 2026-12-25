@@ -6,6 +6,7 @@ import { PsxIntc } from '../../systems/psx/Interrupt.js';
 import { R3000A_COP0, R3000A_CAUSE, R3000A_STATUS } from '../../systems/psx/R3000A.js';
 import { TIMER_MODE, TIMER_REGISTER } from '../../systems/psx/Timers.js';
 import { SIO_REGISTER, SIO_STATUS } from '../../systems/psx/Sio.js';
+import { PSX_CDROM_BASE, PSX_CDROM_END } from '../../systems/psx/Cdrom.js';
 
 function systemWithNops() {
   const sys = new PsxSystem();
@@ -14,10 +15,14 @@ function systemWithNops() {
   return sys;
 }
 
-test('Round 40 system: bus maps GPU, DMA, INTC, SIO and timers at the documented physical ranges', () => {
+test('Round 40/41 system: bus maps GPU, DMA, INTC, SIO, timers and CD-ROM at the documented physical ranges', () => {
   const sys = new PsxSystem();
   const names = sys.bus.regions.map((region) => region.name).sort();
-  assert.deepEqual(names, ['dma', 'gpu', 'intc', 'sio', 'timers']);
+  assert.deepEqual(names, ['cdrom', 'dma', 'gpu', 'intc', 'sio', 'timers']);
+  assert.equal(PSX_CDROM_BASE, 0x1f801800);
+  assert.equal(PSX_CDROM_END, 0x1f801803);
+  assert.equal(sys.bus.findRegion(0x1f801800, 1)?.name, 'cdrom');
+  assert.equal(sys.bus.findRegion(0x1f801803, 1)?.name, 'cdrom');
   assert.equal(PSX_I_STAT, 0x1f801070);
   assert.equal(PSX_I_MASK, 0x1f801074);
   const find = (address) => sys.bus.findRegion(address, 1)?.name;
@@ -39,6 +44,14 @@ test('Round 40 system: bus maps GPU, DMA, INTC, SIO and timers at the documented
   sys.timers.tick(0);
   assert.equal(sys.sio.pending?.byte, 1);
   assert.equal(sys.intc.constructor, PsxIntc);
+  // CD-ROM register access through the bus reaches the CD-ROM controller.
+  sys.bus.write8(0x1f801800, 0); // index 0
+  sys.bus.write8(0x1f801802, 0x20); // Test 19h parameter
+  sys.bus.write8(0x1f801801, 0x19); // Test command
+  sys.cdrom.tick(120);
+  assert.equal(sys.cdrom.irqType, 3);
+  assert.deepEqual(sys.cdrom.lastEvent.bytes, [0x99, 0x02, 0x01, 0xc3]);
+  assert.equal(sys.bus.read8(0x1f801801), 0x99, 'RESULT FIFO at 1F801801h through bus');
 });
 
 test('Round 40 system: timer line reaches INTC and CPU exception vector; masked or IEc=0 stays silent', () => {
@@ -102,6 +115,69 @@ test('Round 40 system: DMA IRQ3 level is wired into I_STAT bit3 and edges are ed
   masked.step();
   assert.equal(masked.intc.read32(0) & 0x08, 0x08);
   assert.equal(masked.intc.irqLine, false);
+});
+
+test('Round 41 system: CD-ROM IRQ2 reaches I_STAT.2 and CPU vector; HINTMSK gates the line; dotclock follows GPU width', () => {
+  const sys = systemWithNops();
+  sys.cpu.cop0[R3000A_COP0.STATUS] = R3000A_STATUS.IEc | 0x0400; // IEc + IM2
+  sys.bus.write32(0x1f801074, 0x04); // I_MASK bit2 = CD-ROM
+  // Enable HINTMSK bits 0-4 (bank 1 offset 2).
+  sys.bus.write8(0x1f801800, 1);
+  sys.bus.write8(0x1f801802, 0x1f);
+  // Issue Test(19h),20h (bank 0 parameter then command).
+  sys.bus.write8(0x1f801800, 0);
+  sys.bus.write8(0x1f801802, 0x20);
+  sys.bus.write8(0x1f801801, 0x19);
+  for (let i = 0; i < 119; i++) sys.step();
+  assert.equal(sys.cdrom.irqType, 0, 'command not executed before 120 CPU cycles');
+  assert.equal(sys.intc.read32(0) & 0x04, 0);
+  let steps = 119;
+  while (steps < 160 && sys.cpu.lastException === null) {
+    sys.step();
+    steps++;
+  }
+  assert.ok(steps >= 120 && steps < 160, `CD-ROM IRQ2 reached CPU after command delay (steps=${steps})`);
+  assert.equal(sys.cdrom.irqType, 3);
+  assert.equal(sys.intc.read32(0) & 0x04, 0x04, 'CD-ROM source is I_STAT bit2');
+  assert.equal(sys.cpu.lastException.code, 0);
+  assert.equal(sys.cpu.lastException.vector, 0x80000080);
+  assert.equal(sys.cpu.pc, 0x80000080);
+  assert.equal(sys.cpu.cop0[R3000A_COP0.CAUSE] & 0x0400, 0x0400);
+  // Negative: HINTMSK clear -> response exists (HINTSTS type3) but IRQ2 line stays low and I_STAT.2 stays 0.
+  const gated = systemWithNops();
+  gated.cpu.cop0[R3000A_COP0.STATUS] = R3000A_STATUS.IEc | 0x0400;
+  gated.bus.write32(0x1f801074, 0x04);
+  gated.bus.write8(0x1f801800, 0);
+  gated.bus.write8(0x1f801802, 0x20);
+  gated.bus.write8(0x1f801801, 0x19);
+  for (let i = 0; i < 130; i++) gated.step();
+  assert.equal(gated.cdrom.irqType, 3);
+  assert.equal(gated.cdrom.irqLine, false, 'HINTMSK=0 keeps the CD-ROM IRQ line inactive');
+  assert.equal(gated.intc.read32(0) & 0x04, 0);
+  assert.equal(gated.cpu.lastException, null);
+  // A non-matching HINTMSK bit also keeps the line low for type3 (mask bit2 only).
+  gated.bus.write8(0x1f801800, 1);
+  gated.bus.write8(0x1f801802, 0x04);
+  gated.step();
+  assert.equal(gated.cdrom.irqLine, false);
+  gated.bus.write8(0x1f801802, 0x01); // now type3 matches bit0
+  gated.step();
+  assert.equal(gated.cdrom.irqLine, true);
+  assert.equal(gated.intc.read32(0) & 0x04, 0x04);
+  // Timer0 dotclock divider follows GPU horizontal display width via System.step().
+  const clock = new PsxSystem();
+  clock.gpu.writeGp1(0x08000001); // 320px -> N=8
+  clock.step();
+  assert.equal(clock.timers.dotClockWidth, 320);
+  assert.equal(clock.timers.dotClockDivider, 8);
+  clock.gpu.writeGp1(0x08000000); // 256px -> N=10
+  clock.step();
+  assert.equal(clock.timers.dotClockWidth, 256);
+  assert.equal(clock.timers.dotClockDivider, 10);
+  clock.gpu.writeGp1(0x08000040); // 368px HDS2 -> N=7
+  clock.step();
+  assert.equal(clock.timers.dotClockWidth, 368);
+  assert.equal(clock.timers.dotClockDivider, 7);
 });
 
 test('Round 40 system: pad IRQ7 reaches CPU and SIO1 access via bus stays a clear stub', () => {

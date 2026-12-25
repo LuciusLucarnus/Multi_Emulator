@@ -25,6 +25,7 @@ import {
   SIO_CTRL,
   SIO_MODE_MASK,
   SIO_RX_FIFO_SIZE,
+  SIO_NOT_MODELLED,
   SIO1_STUB_MESSAGE,
 } from '../../systems/psx/Sio.js';
 
@@ -108,6 +109,10 @@ test('Round 40 SIO0: reset state, JOY_MODE/JOY_CTRL/JOY_BAUD readback, INTRST an
   assert.equal(SIO_RX_FIFO_SIZE, 8);
   assert.equal(SIO_ACK_DELAY_CYCLES, 100);
   assert.equal(SIO_ACK_PULSE_CYCLES, 100);
+  const sioLimits = SIO_NOT_MODELLED.join('\n');
+  assert.match(sioLimits, /model delay SIO_ACK_DELAY_CYCLES=100 CPU cycles \(not the hardware \/ACK timing/i);
+  assert.match(sioLimits, /measured \/ACK fall ~1613-1755 cycles after DR write/i);
+  assert.match(sioLimits, /SIO_ACK_PULSE_CYCLES=100 .*measurements 90-152 cycles/i);
   assert.equal(sio.read8(SIO_REGISTER.SR), 0x05, 'idle: TX ready bit0 + TX empty bit2');
   assert.equal(sio.read16(SIO_REGISTER.MR), 0);
   assert.equal(sio.read16(SIO_REGISTER.CR), 0);
@@ -140,7 +145,7 @@ test('Round 40 SIO0: reset state, JOY_MODE/JOY_CTRL/JOY_BAUD readback, INTRST an
   assert.equal(sio.read16(SIO_REGISTER.MR) & 0x00c0, 0);
 });
 
-test('Round 40 SIO0: transfer starts only with Select active and TXEN; ACK delay is an explicit assumption', () => {
+test('Round 40/41 SIO0: transfer starts only with Select active and TXEN; ACK delay is an explicit model value', () => {
   const { sio, lines } = makeSio();
   const before = sio.read8(SIO_REGISTER.SR);
   assert.equal(before & SIO_STATUS.RX_READY, 0);

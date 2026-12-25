@@ -29,13 +29,17 @@
  *   in `ignoredTransfers` (negative-test case "transfer only while Select is
  *   started").
  * - The transfer completes after SIO_ACK_DELAY_CYCLES CPU cycles. This delay
- *   is an explicit ASSUMPTION: the PSX kernel ignores /ACK within the first
- *   2-3 us (~100 CPU cycles) after the last SCK edge and the device pulls
- *   /ACK low only later; the exact byte/bit timing (SCK 250 kHz, 8 bits at
- *   JOY_BAUD) is not modelled. Upon completion the pad response byte is
- *   pushed into the 8-entry RX FIFO; if the pad returned /ACK, JOY_STAT.7
- *   (DSR) goes high for SIO_ACK_PULSE_CYCLES (also an assumption, PSX-SPX
- *   says >= 2 us / low for circa 100 clock cycles), and if CTRL.12 DSRIEN is
+ *   is an explicit MODEL VALUE, not the hardware /ACK delay: PSX-SPX says the
+ *   PSX kernel ignores /ACK within the first 2-3 us (~68-100 CPU cycles) after
+ *   the last SCK edge, controller /ACK low is "around 100 clk cycles" and
+ *   measurements show /ACK falling ~1613-1755 cycles after a JOY_DATA write
+ *   (byte transfer ~1194-1226 cycles at SCK 250 kHz). Hardware byte/bit timing
+ *   (SCK 250 kHz, 8 bits at JOY_BAUD, ~1084 cycles data) is not modelled.
+ *   Upon completion the pad response byte is pushed into the 8-entry RX FIFO;
+ *   if the pad returned /ACK, JOY_STAT.7 (DSR) goes high for
+ *   SIO_ACK_PULSE_CYCLES=100 (PSX-SPX: >= 2 us / "around 100 clk cycles";
+ *   measured 90-152 cycles, so this is an empirically supported model
+ *   value), and if CTRL.12 DSRIEN is
  *   set JOY_STAT.9 is set and the IRQ7 line goes active. JOY_STAT.9 is
  *   cleared only by CTRL.4 (ACK/IRQ clear) or CTRL.6 reset. Clearing
  *   CTRL.4 while /ACK is still low is immediately allowed here; the PSX-SPX
@@ -56,8 +60,10 @@ export const PSX_SIO_END = 0x1f80105f;
 export const PSX_SIO0_BASE = 0x1f801040;
 export const PSX_SIO1_BASE = 0x1f801050;
 
-export const SIO_ACK_DELAY_CYCLES = 100; // assumption: kernel ignores /ACK for ~100 cycles
-export const SIO_ACK_PULSE_CYCLES = 100; // assumption: /ACK low for ~100 CPU cycles (PSX-SPX circa 100)
+/** Model value, not the hardware /ACK time (see header; measured /ACK fall ~1613-1755 cycles after DR write). */
+export const SIO_ACK_DELAY_CYCLES = 100;
+/** Model value supported by PSX-SPX (~100 clk cycles, >=2 us) and measurements (90-152 cycles). */
+export const SIO_ACK_PULSE_CYCLES = 100;
 
 export const SIO_REGISTER = Object.freeze({
   DR: 0x00,
@@ -98,8 +104,8 @@ export const SIO_MODE_MASK = 0x013f; // bits 0-5 baud factor, bit 8 CPOL; bits 6
 export const SIO_RX_FIFO_SIZE = 8;
 
 export const SIO_NOT_MODELLED = Object.freeze([
-  'bit-level serial timing (SCK 250 kHz, CPOL/CPHA, BAUD reload/factor timer); transfers complete after the assumption delay SIO_ACK_DELAY_CYCLES=100 CPU cycles',
-  'JOY_STAT.7 /ACK pulse length is an assumption (SIO_ACK_PULSE_CYCLES=100 CPU cycles)',
+  'bit-level serial timing (SCK 250 kHz, CPOL/CPHA, BAUD reload/factor timer) is not modelled; transfers complete after the model delay SIO_ACK_DELAY_CYCLES=100 CPU cycles (not the hardware /ACK timing: PSX-SPX says kernel ignores /ACK for 2-3 us, measured /ACK fall ~1613-1755 cycles after DR write, byte transfer ~1194-1226 cycles)',
+  'JOY_STAT.7 /ACK pulse length is the model value SIO_ACK_PULSE_CYCLES=100 CPU cycles (PSX-SPX "around 100 clk cycles"/>=2 us, measurements 90-152 cycles)',
   'JOY_STAT.9 cannot be acknowledged while /ACK is still low on hardware (PSX-SPX glitch); this model allows CTRL.4 at any time',
   'TX/RX FIFO interrupts (CTRL.10/11/8-9) are stored but do not request IRQ; only the /ACK interrupt (CTRL.12 -> IRQ7) is wired',
   'TXEN latching after a DR write and RXEN "force high" timing are simplified; transfer requires CTRL.1 Select and CTRL.0 TXEN at DR write time',

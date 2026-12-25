@@ -51,12 +51,28 @@
  * documented model assumption, 32-bit and 16-bit writes update the low 16
  * bits, while 8-bit writes are ignored and counted (TIMER_NOT_MODELLED).
  *
- * Model assumptions (tagged in TIMER_NOT_MODELLED / README):
- * - dotclock 11/7 dots per CPU cycle (NTSC 53.2224/33.8688 MHz), hblank one
- *   tick per 2154 CPU cycles (psx.wiki ~2154); GPU is not cycle-accurate.
- * - pulse width 2 timer input ticks (psx.wiki saw bit10 low in 236/4000
- *   polls); sync modes for T0/T1, upper-16 read garbage (returned as 0) and
- *   exact cycle timing of non-sysclk sources are not modelled.
+ * Round 41 correction of the Round 40 assumptions (sources: PSX-SPX "Timers",
+ * "GPU Video Timings"; psx.wiki hardware/timers and tests/timers2):
+ * - Round 40's "dotclock 11/7 dots per CPU cycle" was wrong. 11/7 is the
+ *   ratio of the old video clock 53.2224 MHz to CPU 33.8688 MHz, not the
+ *   timer dotclock. Timer0 dotclock is video clock / N, with N depending on
+ *   the GPU horizontal resolution: 256px N=10, 320px N=8, 368px N=7, 512px
+ *   N=5, 640px N=4. With nominal NTSC video 53.693175 MHz and CPU 33.8688
+ *   MHz the ratio is 715909/451584, giving about 6.30/5.05/4.42/3.16/2.53
+ *   CPU cycles per dot (psx.wiki tests/timers2 measured ~6.30/5.05/4.42/
+ *   3.16/2.53). The model uses this nominal NTSC rational ratio divided by
+ *   N; phase, GPU timing, PAL 53.203425 MHz and exact video clock drift are
+ *   model limits. PsxTimers defaults to 320px (N=8); PsxSystem follows the
+ *   GPU display mode width. Changing the width resets the fractional model.
+ * - HBlank 2154 CPU cycles is a MODEL VALUE, not a proven exact period:
+ *   PSX-SPX/psx.wiki document nominal ~2152.5 CPU cycles (63.56 us NTSC;
+ *   psx.wiki measurements 2143-2154 with 2154 as measured upper bound).
+ *   HBLANK_PERIOD_CPU_CYCLES stays 2154 to keep Round 40 goldens stable.
+ * - Pulse width 2 timer input ticks is a MODEL VALUE: PSX-SPX only says "a
+ *   few clock cycles" without a number and psx.wiki polling (236/4000 polls
+ *   low at target 30) gives no width. TIMER_PULSE_TICKS stays 2.
+ * - Sync modes for T0/T1, upper-16 read garbage (returned as 0) and exact
+ *   cycle timing of non-sysclk sources are not modelled.
  */
 export const PSX_TIMERS_BASE = 0x1f801100;
 export const PSX_TIMERS_END = 0x1f80112f;
@@ -101,18 +117,38 @@ export const TIMER_PULSE_TICKS = 2;
 export const TIMER_RESET_DWELL = 2;
 export const TIMER_COUNTER_WRITE_DWELL = 1;
 
-/** Assumption: NTSC GPU dot clock / CPU clock = 53.2224 MHz / 33.8688 MHz. */
-export const DOT_CLOCK_NUMERATOR = 11;
-export const DOT_CLOCK_DENOMINATOR = 7;
-/** Assumption: one HBlank tick every 2154 CPU cycles (psx.wiki ~2154). */
-export const HBLANK_PERIOD_CPU_CYCLES = 2154;
+/**
+ * Nominal NTSC video clock / CPU clock = 53.693175 MHz / 33.8688 MHz
+ * = 715909 / 451584 (PSX-SPX GPU video timings / timers). Timer0 dotclock
+ * divides this by N (GPU horizontal resolution).
+ */
+export const DOT_CLOCK_VIDEO_NUMERATOR = 715909;
+export const DOT_CLOCK_VIDEO_DENOMINATOR = 451584;
+export const DOT_CLOCK_DIVIDER_BY_WIDTH = Object.freeze({
+  256: 10,
+  320: 8,
+  368: 7,
+  512: 5,
+  640: 4,
+});
+export const DOT_CLOCK_DEFAULT_WIDTH = 320;
+export const DOT_CLOCK_DIVIDER = DOT_CLOCK_DIVIDER_BY_WIDTH[DOT_CLOCK_DEFAULT_WIDTH];
+/**
+ * Model value: one HBlank tick every 2154 CPU cycles. Nominal NTSC is about
+ * 2152.5 cycles (63.56 us), psx.wiki measured 2143-2154; 2154 is a measured
+ * upper bound kept as the stable model constant.
+ */
+export const HBLANK_PERIOD_CPU_CYCLES = 2154; // model value (measured upper bound)
+/** Model value: pulse width in timer input ticks (PSX-SPX: "a few clock cycles"). */
+export const TIMER_PULSE_MODEL_NOTE = 'pulse width 2 timer input ticks is a model value (PSX-SPX: "a few clock cycles"; psx.wiki polling gives no exact width)';
 export const TIMER_PRESCALER_DIV8 = 8;
 
 export const TIMER_NOT_MODELLED = Object.freeze([
   '8-bit/16-bit compare mode does not exist on PS1 root counters: compare is always 16-bit (PSX-SPX timers); 8-bit register writes are ignored as documented assumption',
   'T0/T1 sync modes (GATF/GATM with hblank/vblank) are stored but not gated; only T2 stop/free-run is modelled',
-  'dotclock/hblank phase and exact cycle timing are assumptions (11/7 dots per CPU cycle, 2154 CPU cycles per hblank); GPU is not cycle-accurate',
-  'pulse width is modelled as 2 timer input ticks (psx.wiki observed short low pulses)',
+  'dotclock is a model using the nominal NTSC video/CPU ratio 715909/451584 divided by GPU width N (256:10, 320:8, 368:7, 512:5, 640:4); PAL 53.203425 MHz, phase and GPU timing are not modelled',
+  'hblank period 2154 CPU cycles is a model value (measured upper bound; nominal NTSC about 2152.5 CPU cycles / 63.56 us); no phase sync to GPU',
+  'pulse width 2 timer input ticks is a model value (PSX-SPX says "a few clock cycles"; psx.wiki polling cannot measure the width)',
   'upper 16 bits of 32-bit timer reads return 0 instead of hardware garbage',
   'dwell of non-sysclk sources after MODE/COUNTER writes is 0 (PCSX-Redux/psx.wiki model)',
   'COUNTER write dwell is 1 timer tick (DuckStation) while PSX-SPX mentions 2 clock cycles',
@@ -123,9 +159,14 @@ function toUint(value) {
 }
 
 export class PsxTimers {
-  /** @param {{onIrq?: (timerIndex:number)=>void}} [options] */
+  /**
+   * @param {{onIrq?: (timerIndex:number)=>void, dotClockWidth?: number}} [options]
+   */
   constructor(options = {}) {
     this.onIrq = typeof options.onIrq === 'function' ? options.onIrq : () => {};
+    this.dotClockWidth = DOT_CLOCK_DEFAULT_WIDTH;
+    this.dotClockDivider = DOT_CLOCK_DIVIDER;
+    if (options.dotClockWidth !== undefined) this.setDotClockWidth(options.dotClockWidth);
     this.dotAccumulator = 0;
     this.hblankAccumulator = 0;
     this.prescaleAccumulator = 0;
@@ -151,6 +192,19 @@ export class PsxTimers {
       targetEvents: 0,
       overflowEvents: 0,
     };
+  }
+
+  /** Select the GPU horizontal width used by the Timer0 dotclock divider. */
+  setDotClockWidth(width) {
+    const numeric = Number(width);
+    const divider = DOT_CLOCK_DIVIDER_BY_WIDTH[numeric];
+    if (!divider) {
+      throw new RangeError(`Unsupported GPU horizontal width ${width} for dotclock divider (expected 256, 320, 368, 512 or 640)`);
+    }
+    if (divider !== this.dotClockDivider) this.dotAccumulator = 0;
+    this.dotClockWidth = numeric;
+    this.dotClockDivider = divider;
+    return this.dotClockDivider;
   }
 
   reset() {
@@ -190,9 +244,10 @@ export class PsxTimers {
     const cycles = Math.max(0, Number(cpuCycles) || 0);
     if (cycles === 0) return;
 
-    this.dotAccumulator += cycles * DOT_CLOCK_NUMERATOR;
-    const dotTicks = Math.floor(this.dotAccumulator / DOT_CLOCK_DENOMINATOR);
-    this.dotAccumulator %= DOT_CLOCK_DENOMINATOR;
+    const dotDenominator = DOT_CLOCK_VIDEO_DENOMINATOR * this.dotClockDivider;
+    this.dotAccumulator += cycles * DOT_CLOCK_VIDEO_NUMERATOR;
+    const dotTicks = Math.floor(this.dotAccumulator / dotDenominator);
+    this.dotAccumulator %= dotDenominator;
 
     this.hblankAccumulator += cycles;
     const hblankTicks = Math.floor(this.hblankAccumulator / HBLANK_PERIOD_CPU_CYCLES);

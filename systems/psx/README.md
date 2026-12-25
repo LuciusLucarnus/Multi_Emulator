@@ -2,11 +2,14 @@
 
 Dieser Ordner ist der Grundstein für die PlayStation-1-Unterstützung. Runde 38
 legte CPU, Speicherkarte/Bus-Stub und den eigenen Test-Binär-Bau an; Runde 39
-erweiterte den Kern um GPU (`Gpu.js`) und DMA (`Dma.js`); Runde 40 ergänzt
+erweiterte den Kern um GPU (`Gpu.js`) und DMA (`Dma.js`); Runde 40 ergänzte
 Timer (`Timers.js`), Interrupt-Controller (`Interrupt.js`), Controller-Ports
-(`Pads.js`), SIO0/SIO1 (`Sio.js`) und die Systemverdrahtung (`System.js`). Es
-gibt **kein BIOS, kein CD-Image, keine fremden Dateien** und keine fremden
-Texturen.
+(`Pads.js`), SIO0/SIO1 (`Sio.js`) und die Systemverdrahtung (`System.js`).
+Runde 41 ergänzt die CD-ROM-Einheit (`CdImage.js`, `Cdrom.js`) mit eigenem
+synthetischem Test-Image-Generator (`tools/psx-cd-images.js`) und vier
+CD-ROM-Hex-Programmen. Es gibt **kein BIOS, keine fremden CD-Images, keine
+fremden Dateien** und keine fremden Texturen; das einzige CD-Image ist ein
+selbst erzeugtes synthetisches Test-Image aus eigenen Bytes.
 
 ## Was bereits gebaut und getestet ist
 
@@ -125,13 +128,41 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
   `lastMessage`/`stubMessages` und `stubAccesses`; Siehe `PAD_NOT_MODELLED`
   und `SIO_NOT_MODELLED`.
 
-### Systemverdrahtung (`System.js`, Runde 40)
+### CD-ROM (`CdImage.js`, `Cdrom.js`, Runde 41)
 
-- `PsxSystem` verbindet Bus, R3000A, GPU, DMA, Timer, INTC, Pads und SIO:
-  Timer-IRQs → INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7, DMA-`irqLine` → Bit 3;
-  INTC → Cause.IP2 → Exception-Vektor `0x80000080` und RFE zurück.
-- `step()` führt eine CPU-Instruktion aus und tickt Timer/SIO um die
-  verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus).
+- **Register `0x1F801800`–`0x1F801803`:** Index (Bank 0–3, nur Bits 0–1
+  schreibbar; Bits 2–7 sind read-only HSTS), HSTS (Busy/DRQ/RSLRDY/PRM-Flags,
+  Reset `18h`), RESULT-FIFO (16 Byte, Padding/Overread), PARAMETER-FIFO
+  (16 Byte), RDDATA, HCHPCTL (BFRD), HINTMSK/HINTSTS (Bits 5–7 lesen 1),
+  HCLRCTL (CLRINT write-1-to-clear, CLRPRM, CHPRST) und Sound-Map-Stubs.
+- **Interrupts:** Typen 0–5 (`None`, `DataReady`, `Complete`, `Acknowledge`,
+  `DataEnd`, `Error`), Leitung `(HINTMSK & HINTSTS) != 0` → INTC `I_STAT.2`;
+  Antworten werden erst gepostet, wenn HINTSTS leer ist; Ack leert RESULT.
+- **Kommandos:** Getstat/Nop, Setloc, ReadN/ReadS, Stop, Pause, Init, Mute,
+  Demute, Setfilter, Setmode, Getparam, GetlocL, GetlocP, GetTN, GetTD,
+  SeekL, SeekP, Test (20h), GetID; exakte Antwortbytes, Fehlercodes
+  10h/20h/40h/80h und zweite Antworten (INT2/INT5) nach Ack.
+- **Sektor-Pipeline:** Raw-Image (2352 Byte) mit Mode 1 und Mode 2 Form 1/2,
+  Setmode-Größen 2048/2328/2340, Header/Subheader-Durchreichen, XA-Filter
+  nach PSX-SPX, CDDA-Flag als stiller Stub, DataReady pro Sektor, DataEnd,
+  BFRD/RDDATA inkl. Overread-Verhalten; Details, Quellen und Modellgrenzen im
+  Runde-41-Abschnitt.
+- **Eigenes Test-Image:** `tools/psx-cd-images.js` erzeugt deterministisch
+  `tests/psx/images/polycore-r41-cd.img` (90 Sektoren, 211680 Byte, Track 1
+  Data LBA 0–74, Track 2 Audio LBA 75–89, Lead-out LBA 90). Keine fremden
+  Daten, EDC/ECC nur Dummy-Bytes.
+
+### Systemverdrahtung (`System.js`, Runde 40/41)
+
+- `PsxSystem` verbindet Bus, R3000A, GPU, DMA, Timer, INTC, Pads, SIO und
+  CD-ROM: Bus-Region `cdrom` (`0x1F801800`–`0x1F801803`), Timer-IRQs →
+  INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7, DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 →
+  INTC-Quelle 2 (`I_STAT`-Bit 2); INTC → Cause.IP2 → Exception-Vektor
+  `0x80000080` und RFE zurück.
+- `step()` führt eine CPU-Instruktion aus und tickt Timer, SIO und CD-ROM um
+  die verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus). Der
+  Timer0-Dotclock-Teiler folgt der GPU-Horizontalbreite aus GP1(08h)
+  (256/320/368/512/640 → N = 10/8/7/5/4).
 
 ### Eigener Hex-Assembler und Test-Binaries (`tools/`)
 
@@ -142,28 +173,34 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
 - `tools/psx-test-bins.js` erzeugt `tests/psx/bins/*.hex` vollständig aus
   eigenem Quelltext: `alu.hex`, `branches.hex`, `loaddelay.hex`, `muldiv.hex`
   und `exceptions.hex` (Handler bei `0x80000080`, Main bei `0x80000100`,
-  Log bei `0x80000200`). Zusätzlich erzeugt es die neun Runde-39-Programme und
-  die vier Runde-40-Programme in `tests/psx/programs/*.hex` (eigener,
-  synthetischer Hex-/Kommandoinhalt, keine fremden Texturen/Spiele).
+  Log bei `0x80000200`). Zusätzlich erzeugt es die neun Runde-39-Programme,
+  die vier Runde-40-Programme und die vier Runde-41-CD-ROM-Programme in
+  `tests/psx/programs/*.hex` (eigener, synthetischer Hex-/Kommandoinhalt,
+  keine fremden Texturen/Spiele).
+- `tools/psx-cd-images.js` erzeugt das eigene synthetische CD-Rohimage
+  `tests/psx/images/polycore-r41-cd.img` (siehe Runde 41).
 - Tests unter `tests/psx/` prüfen CPU-Befehle, Delay-Slots, Exceptions,
   Speicherkarte/Bus-Stub, die Binaries selbst sowie GPU, DMA, Timer, INTC,
-  Controller/SIO, Systemverdrahtung, die neun Runde-39- und die vier
-  Runde-40-Programme.
+  Controller/SIO, CD-ROM, Systemverdrahtung, die neun Runde-39-, die vier
+  Runde-40- und die vier Runde-41-Programme.
 
 ## Noch nicht gebaut
 
-Nach Runde 40 sind Timer, INTC, Controller-Ports (digitales Pad) und SIO0
-vorhanden. Der verbleibende Rest sind **CD-ROM, SPU, GTE, MMU/TLB, Cache und
-BIOS/HLE** sowie CD-Images, ein vollständiger PSX-Save-State und echte
-Zyklusgenauigkeit. GPU und DMA sind Grundstein (Runde 39), Timer/SIO-Timing
-ist modelliert (Runde 40), aber nicht zyklusgenau. Nichts darüber hinaus ist
-implementiert oder zugesagt.
+Nach Runde 41 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0 und die
+CD-ROM-Einheit mit synthetischem Test-Image vorhanden. Der verbleibende Rest
+sind **SPU, GTE, MMU/TLB, Cache und BIOS/HLE** sowie ein vollständiger
+PSX-Save-State, echte Zyklusgenauigkeit und ein tragfähiges Spiele-CD-Image
+(ISO9660/Subchannel/echte Audio-/XA-Dekodierung). GPU und DMA sind Grundstein
+(Runde 39), Timer/SIO/CD-ROM-Timing ist modelliert (Runde 40/41), aber nicht
+zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
 
-## Verbleibender Rest (Plan nach Runde 40)
+## Verbleibender Rest (Plan nach Runde 41)
 
-- **CD-ROM:** Register-/FIFO-Modell (`0x1F801800`–`0x1F801803`) mit
-  Kommando-/Antwort-FIFOs, Statusbits und IRQ2; Disc-Image-Leser später
-  separat. Kein BIOS, kein fremdes Image, nur synthetische Testdaten.
+- **CD-ROM (Runde 41 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
+  Sektor-Pipeline aus rohen 2352-Byte-Images und eigenes Test-Image sind da.
+  Offen bleiben DMA-Kanal 3, echtes Audio/XA-ADPCM, EDC/ECC-Prüfung,
+  Subchannel-Q, Multisession, 8-Sektor-Ring/Buffer-Overrun, HC05-Timing und
+  echte Kommando-/Sektor-Zykluszeiten; siehe `CDROM_NOT_MODELLED`.
 - **SPU:** Registermodell für 24 ADPCM-Stimmen, Haupt-/Reverb-Lautstärken,
   RAM-Transfer (`0x1F801C00`–`0x1F801DFF`), später Sample-Takt und Mischung;
   zuerst Register/RAM testen, danach ADPCM und Ton.
@@ -276,8 +313,18 @@ Texturen oder Spieldaten, keine neuen Abhängigkeiten.
 
 ### Annahmen und Modellgrenzen (im Code markiert)
 
-- **Timer-Timing:** Dotclock 11/7 pro CPU-Zyklus, HBlank alle 2154 CPU-Zyklen
-  (GPU nicht zyklusgenau); Pulsweite 2 Timer-Eingangstakte; MODE-Reset hält 0
+- **Nachtrag Runde 41 (geprüft):** Die hier genannte Dotclock-Annahme 11/7
+  pro CPU-Zyklus war falsch (11/7 ist Video-/CPU-Takt 53,2224/33,8688 MHz,
+  nicht der Timer-Dotclock). Richtig ist Video-Takt/CPU-Takt 715909/451584
+  geteilt durch die GPU-Horizontalbreite N (256:10, 320:8, 368:7, 512:5,
+  640:4); in Runde 41 in `Timers.js`/`System.js` korrigiert. HBlank 2154,
+  Pulsweite 2 und SIO-ACK 100 sind als Modellwerte benannt und belegt bzw.
+  begründet im Runde-41-Abschnitt; HBlank 2154, Puls 2 und ACK 100 bleiben
+  unverändert, nur der Dotclock-Teiler wurde korrigiert.
+- **Timer-Timing:** Dotclock 11/7 pro CPU-Zyklus (in Runde 41 korrigiert,
+  siehe Nachtrag/Runde 41), HBlank alle 2154 CPU-Zyklen
+  (Modellwert; GPU nicht zyklusgenau); Pulsweite 2 Timer-Eingangstakte
+  (Modellwert); MODE-Reset hält 0
   für 2 Sysclk-Takte (0 bei anderen Quellen, PCSX-Redux/psx.wiki); COUNTER-
   Write hält 1 Takt (DuckStation; PSX-SPX nennt 2); COUNTER-Write re-armt
   One-Shot; COUNTER-Write FFFF setzt EQUF, aber kein OVFF/IRQ;
@@ -332,6 +379,215 @@ Logs/Hashes, kein IRQ).
 | Root `npm test` | 1317 Tests, 1317 grün, 0 Fehler (483,2 s) |
 | `npm run roms:check` | 233 Dateien = 233 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 14 PSX), 0 fehlend, 0 überzählig; 4 kern-eigene Runde-40-Programme von der Frontend-Prüfung ausgenommen |
 | `npm run build` | 433 Dateien, 57295.8 KiB in `dist/` |
+
+## Runde 41: CD-ROM-Einheit, eigenes Test-Image und Quellenprüfung der R40-Annahmen
+
+Basis auf `main`: `9b6cd28` (Game-Boy-Runde 35, davor Frontend-Runde 34
+`82a249e`, davor PSX-Runde 40 `2f44efc`). Geändert wurden nur `systems/psx/`
+(neu `CdImage.js`, `Cdrom.js`, `tools/psx-cd-images.js`; erweitert `Timers.js`,
+`Sio.js`, `System.js`, `index.js`, `tools/psx-test-bins.js`, `README.md`),
+`tests/psx/` (neu `cdrom.test.js`, `round41-programs.test.js`, vier `.hex`-
+Programme und `images/polycore-r41-cd.img`; erweitert `timers.test.js`,
+`sio.test.js`, `system.test.js`), `scripts/check-rom-catalog.mjs` (externe
+Frontend-Katalogprüfung nimmt die vier kern-eigenen R41-Programme aus, weiter
+237 = 237, 4 ignoriert) und der Root-`README.md`. `systems/nes/`,
+`systems/gb/`, `systems/sms/`, `frontend/`, `tests/roms/` und `tests/psx/bins/`
+blieben unberührt. Kein BIOS, keine fremden CD-Images/Spiele, keine neuen
+Abhängigkeiten; das Test-Image ist vollständig selbst erzeugt.
+
+### Quellen
+
+- PSX-SPX (Nocash): <https://psx-spx.consoledev.net/cdromdrive/> (Register,
+  HSTS/HINTMSK/HINTSTS/HCLRCTL, FIFOs, Kommando- und Fehlercodes, Statusbits,
+  zweite Antworten, IRQ-Typen), <https://psx-spx.consoledev.net/cdromformat/>
+  (Mode 1/Mode 2 Form 1/Form 2, Subheader, Sync, MSF/BCD), außerdem
+  <https://psx-spx.consoledev.net/timers/>,
+  <https://psx-spx.consoledev.net/gpu-video-timings/> (Video-/CPU-Takt,
+  Dotclock-Teiler) und <https://psx-spx.consoledev.net/controllersandmemorycards/>
+  (SIO-ACK-Timing).
+- Hardware-Gegenproben: <https://psx.wiki/hardware/timers>,
+  <https://psx.wiki/tests/timers2> (gemessene CPU-Zyklen pro Dot bei
+  256/320/368/512/640 px, HBlank-Messungen 2143–2154), psx.wiki-Cache-
+  Registerbeschreibungen zu CD-ROM.
+- Vergleichsimplementierungen nur als Abgleich: DuckStation `cdrom.cpp`,
+  PCSX-Redux `cdrom.cc`, FBNeo; maßgeblich sind PSX-SPX und die
+  psx.wiki-Hardwaretests.
+- Alle Grenzen sind zusätzlich als `CDROM_NOT_MODELLED` exportiert und in
+  `Cdrom.js`/`CdImage.js` kommentiert.
+
+### Klarstellung zur „Write-Sperre per Bit 7 von Index 0“
+
+Eine solche Sperre gibt es auf der PSX-Hardware nicht. `0x1F801800` ist
+lesbar HSTS (Bit 0–1 Bank, Bit 2 ADPBUSY, Bit 3 PRMEMPT, Bit 4 PRMWRDY,
+Bit 5 RSLRRDY, Bit 6 DRQSTS, Bit 7 BUSYSTS) und schreibbar nur als ADDRESS
+mit gültigen Bits 0–1; Bits 2–7 sind read-only (PSX-SPX „Index/Status Register
+(Bit0-1 R/W) (Bit2-7 Read Only)“, psx.wiki, DuckStation/PCSX-Redux/FBNeo).
+Der Schreibzugriff auf `0x1F801800` speichert daher nur Bits 0–1; geschriebene
+obere Bits werden ignoriert und in `ignoredIndexBits` gezählt. Als sauberer,
+reproduzierbarer **Modell**-Schreibschutz werden zusätzlich COMMAND-,
+PARAMETER- und HCHPCTL-Writes ignoriert und in `ignoredBusyWrites` gezählt,
+solange BUSYSTS (HSTS Bit 7) gesetzt ist; echte Hardware korrumpiert/hängt
+bei solchen Zugriffen (PSX-SPX), was nicht modelliert wird. Das ist ein
+Modellwert, kein Bit-7-Lock.
+
+### Belegt umgesetzt
+
+- **Register/FIFOs:** HSTS-Reset `18h` (Index 0, PRMEMPT/PRMWRDY; nicht busy,
+  kein DRQ/RSLRDY); RESULT-FIFO 16 Byte in allen Bänken lesbar, nach letztem
+  Byte fällt RSLRRDY, ein Overread setzt es wieder (bis 32 Byte über Ende),
+  Padding mit `00h` bis zum 16-Byte-Slot, danach Wiederholung von Byte 0;
+  PARAMETER-FIFO 16 Byte (17. Byte wird im Modell ignoriert/gezählt); RDDATA;
+  HINTMSK Bits 0–4 in Bank 1 schreibbar, lesbar in Bank 0/2 mit Bits 5–7 = 1
+  (`|E0h`); HINTSTS in Bank 1/3 mit Typ in Bits 0–2 und Bits 5–7 = 1; HCLRCTL
+  Bank 1 (CLRINT write-1-to-clear pro Typ-Bit, CLRPRM, CHPRST); HCHPCTL Bank 0
+  (BFRD Bit 7: 1 lädt Sektor, 0 setzt Data-FIFO/DRQSTS zurück); Audio-Register
+  ATV0–3/CI/ADPCTL und WRDATA/Sound-Map nur als Stub gespeichert/ignoriert.
+- **IRQ:** Typen 0 None, 1 DataReady, 2 Complete, 3 Acknowledge, 4 DataEnd,
+  5 Error (`CDROM_IRQ`/`CDROM_IRQ_NAMES`/`cdromIrqName`); Leitung aktiv bei
+  `(HINTMSK & HINTSTS & 1Fh) != 0`; HINTSTS hält genau einen Typ (keine
+  OR-Verknüpfung), HC05-Modell postet die nächste Antwort erst bei HINTSTS=0;
+  HCLRCTL-Ack (CLRINT) leert das RESULT-FIFO; im System treibt die Leitung
+  `INTC`-Quelle 2 (`I_STAT`-Bit 2) und den CPU-Exception-Pfad.
+- **Status/Fehler:** Statusbits 01h Error, 02h Motor, 04h SeekError, 08h
+  IdError, 10h ShellOpen, 20h Read, 40h Seek, 80h Play. Erste Fehlerantwort
+  `INT5(status|01h, code)` mit 10h ungültiger Parameter/Subfunktion, 20h
+  falsche Parameterzahl, 40h unbekanntes Kommando, 80h keine Antwort/keine
+  Disc. Zweite Fehlerantworten tragen eigene Statusbits (nicht Bit 0):
+  SeekL/Read auf Audio ohne CDDA `INT5(06h,04h)`, Seek hinter Disc-Ende
+  `INT5(06h,10h)`, GetID ohne Disc `INT5(08h,40h,00h...)`, GetID auf Audio-
+  Disc `INT5(0Ah,90h,00h...)`.
+- **Kommandos (mindestens gefordert):** Getstat/Nop `01h` → `INT3(stat)`;
+  Setloc `02h` (BCD mm,ss,ff validiert, sonst `11h,10h`) → `INT3(stat)`;
+  ReadN `06h`/ReadS `1Bh` → `INT3(stat)`, pro Sektor `INT1(stat)`, am Ende
+  `INT4(stat)`; Stop `08h` → `INT3(stat mit Bit5 bereits gelöscht)`, nach
+  Ack `INT2(stat ohne Bit1)`; Pause `09h` → `INT3(alter stat inkl. Bit5)`,
+  nach Ack `INT2(stat ohne Bit5, Motor bleibt)`; Init `0Ah` → Mode `20h`,
+  Motor an, `INT3(stat)`, nach Ack `INT2(stat)`, demutet nicht; Mute `0Bh`/
+  Demute `0Ch` → `INT3(stat)` und Flag; Setfilter `0Dh` → `INT3(stat)`;
+  Setmode `0Eh` → `INT3(stat)`; Getparam `0Fh` → `INT3(stat,mode,00h,file,
+  channel)`; GetlocL `10h` → 4 Byte Header + 4 Byte Subheader (Mode 1: Header
+  + vier 00h) bzw. `13h,80h` ohne Datensektor/im Seek; GetlocP `11h` →
+  `INT3(BCD track,index,rel mm,ss,ff,abs mm,ss,ff)`; GetTN `13h` →
+  `INT3(stat,first,last)`; GetTD `14h` → `INT3(stat,mm,ss)` (Track 0 =
+  Lead-out/Disc-Ende, Sekunden abgerundet, ungültig `11h,10h`); SeekL `15h`/
+  SeekP `16h` → `INT3(stat)`, nach Seek `INT2(stat)` oder zweite Fehlerantwort
+  (SeekP auf Audio ohne CDDA ist erlaubt; Pause während Seek → `11h,80h` im
+  Modell); Test `19h`: mindestens Subfunktion `20h` → `INT3(99h,02h,01h,C3h)`,
+  falsche Parameterzahl/Subfunktion → Fehler; GetID `1Ah` → `INT3(stat)`,
+  danach `INT2(02h,00h,type,00h,"SCEE")` (type `20h` für Mode2, `00h` für
+  Mode1) bzw. Fehlerantworten ohne/auf Audio-Disc. Getstat/Pause/Read-Resume:
+  Read ohne neues Setloc nach Pause startet einen Sektor vor dem zuletzt
+  gelieferten (PSX-SPX-Wortlaut, getestet LBA1 → LBA0). Nicht implementierte
+  Kommandos (z. B. Shell/Door/Play/GetQ) liefern `11h,40h`; Test-Subfunktionen
+  außer 20h liefern `11h,10h`.
+- **Setmode/Sektorgrößen:** Bit 7 Double Speed (Modell-Sektorperiode 300 statt
+  600), Bit 6 XA-ADPCM, Bit 5 SectorSize, Bit 4 Form2-Size, Bit 3 XA-Filter,
+  Bit 2 Report (gespeichert), Bit 1 AutoPause (gespeichert), Bit 0 CDDA.
+  Init setzt Mode `20h`, also standardmäßig **924h = 2340 Byte** ganzer Sektor
+  ohne die 12 Sync-Bytes (Header/Subheader durchgereicht, Modell testet die
+  Bytefolge `00 02 02 02 01 01 08 00` am Sektoranfang). Setmode Bit5=0: **800h
+  = 2048 Byte** Daten (Mode 1 ab Offset 16, Mode 2 ab Offset 24). Setmode
+  Bit4=1: **918h = 2328 Byte** Form2-Daten ab Offset 24 nur für Mode 2
+  Form 2 (inkl. 4 Dummy-EDC-Bytes); bei Nicht-Form2-Sektoren nutzt echte
+  Hardware den alten Puffer, das Modell wählt deterministisch die Bit5- bzw.
+  2048-Ansicht und setzt Status-Bit 3 IdError in der DataReady-Antwort (`2Ah`
+  statt `22h`), dokumentiert als Modellwahl. Overread im Data-FIFO wiederholt
+  Byte `[800h-8]` (2048) bzw. `[924h-4]` (2340), für 2328 das Modell Byte
+  `[size-4]`; DRQSTS fällt nach dem letzten Byte; BFRD erneut nach Ende lädt
+  denselben Sektor von 0, mittendrin ist BFRD wirkungslos, BFRD=0 setzt zurück.
+- **XA-Filter (PSX-SPX):** Nur Realtime-XA-ADPCM-Sektoren (Mode 2, Submode
+  Audio+RealTime, hier `64h`, file 3/channel 1) werden gefiltert;
+  Nicht-Realtime-Sektoren (Form1/Form2/Data) werden **immer** an den Host
+  geliefert, auch bei Filter-/File-Channel-Mismatch. Mit Bit3=1 und
+  Mismatch → verworfen (`sectorsFiltered`); mit Bit3=1, Match und Bit6=0 →
+  verworfen; mit Bit6=1 (allein oder mit Bit3+Match) → XA-ADPCM-Stub
+  (`xaAdpcmStubSectors`, kein Host-IRQ, kein Ton); nur wenn Bit3 und Bit6
+  beide 0 sind, wird ein Realtime-Sektor als normale Daten an den Host
+  geliefert. Getestet in allen fünf Kombinationen.
+- **Audio/CDDA:** ReadN/ReadS auf einem Audio-Track mit CDDA=0 liefert nach
+  dem ersten Ack die zweite Antwort `INT5(06h,04h)`; mit CDDA=1 startet ein
+  stiller Playback-Stub (Status-Bit 5 Read, keine DataReady-IRQs, kein Ton,
+  BFRD liefert nichts, `audioOutputBytes=0`). Mute/Demute setzen nur ein Flag
+  (`audioMuted`), Init demutet nicht. Kein Audio-Sampling/Dekodieren.
+
+### Modellwerte/Timings (nicht zyklusgenau)
+
+| Konstante | Wert (CPU-Zyklen) | Bedeutung |
+|---|---|---|
+| `CDROM_COMMAND_DELAY_CYCLES` | 120 | COMMAND-Write bis BUSYSTS clear + erste Antwort |
+| `CDROM_SECOND_RESPONSE_DELAY_CYCLES` | 240 | zweite Antwort nach Kommandoausführung |
+| `CDROM_SEEK_DELAY_CYCLES` | 300 | impliziter Seek/Read-Start/Seek-Antwort |
+| `CDROM_SECTOR_PERIOD_CYCLES` | 600 (2x: 300) | Abstand zwischen DataReady-Sektoren |
+
+Echte Hardware ist deutlich langsamer (PSX-SPX misst Kommando-Pickup und
+Antworten in Zehntausenden bis Hunderttausenden Zyklen; ein 1x-Sektor dauert
+1/75 s = 451584 CPU-Zyklen). Nächster Sektor wartet im Modell auf das
+DataReady-Ack und wird danach um eine Modell-Sektorperiode auseinandergezogen;
+kein 8-Sektor-Ring, kein Buffer-Overrun/Skipping. Weitere Grenzen:
+EDC/ECC werden nicht geprüft (Dummy-Zero in Test-Images), kein DMA3 (bleibt
+DMA-Stub), kein Subchannel-Q, keine Multisession/Shell/Door/Focus/Spin-up,
+keine HC05-Firmware-Timing/Quirks, Test-20h-Antwort fest `99h,02h,01h,C3h`
+(PSone/late vC3-Modellwert), kein Kopierschutz/SCEx/Lizenzprüfung, 16/32-Bit-
+MMIO als Little-Endian-Byte-Split modelliert (32-Bit-HSTS wiederholt HSTS,
+RDDATA-Read16/32 verbraucht 2/4 Bytes), CLRINT-Bitweise-Löschung und CHPRST
+ohne HC05-Reboot-Delay. Alles steht in `CDROM_NOT_MODELLED`.
+
+### Runde-40-Annahmen mit Quellen geprüft
+
+| R40-Annahme | Befund (Quelle) | R41-Umsetzung |
+|---|---|---|
+| Dotclock-Teiler 11/7 | **Falsch als Timer-Dotclock.** 11/7 = alter Video-/CPU-Takt 53,2224/33,8688 MHz. Timer0-Dotclock ist Video-Takt / N mit N = 10/8/7/5/4 für 256/320/368/512/640 px; nominal NTSC 53,693175/33,8688 MHz = 715909/451584, also ~6,30/5,05/4,42/3,16/2,53 CPU-Zyklen pro Dot (PSX-SPX „Timers“/„GPU Video Timings“, psx.wiki `tests/timers2`). | `DOT_CLOCK_VIDEO_NUMERATOR=715909`, `DOT_CLOCK_VIDEO_DENOMINATOR=451584`, `DOT_CLOCK_DIVIDER_BY_WIDTH`, `PsxTimers.setDotClockWidth()`; Default 320 px (N=8), `PsxSystem.step()` folgt der GPU-Breite (GP1(08h)); PAL 53,203425 MHz, Phase und GPU-Timing bleiben Modellgrenzen; Test prüft alle fünf Breiten und dass 7 Zyklen 1 statt 11 Dots geben. |
+| HBlank 2154 CPU-Zyklen | **Nicht exakt belegt, Modellwert.** Nominal NTSC ~2152,5 CPU-Zyklen (63,56 µs); psx.wiki-Messungen 2143–2154, 2154 ist eine gemessene Obergrenze; 2142 nirgends belegt. | `HBLANK_PERIOD_CPU_CYCLES=2154` bleibt als benannter Modellwert für stabile R40-Goldens; `TIMER_NOT_MODELLED`/README benennen nominal ~2152,5 und fehlende GPU-Phasensynchronität. |
+| Pulsweite 2 Timer-Eingangstakte | **Nicht belegt, Modellwert.** PSX-SPX sagt nur „a few clock cycles“ ohne Zahl; psx.wiki-Polltest (236/4000 Low-Polls bei Target 30) liefert keine Breite. | `TIMER_PULSE_TICKS=2` bleibt als Modellwert (`TIMER_PULSE_MODEL_NOTE`); Tests dokumentieren ihn. |
+| Pad-/ACK-Timing 100 Zyklen | **Delay ist Modellwert, Puls ist gestützt.** PSX-SPX: Kernel ignoriert /ACK in den ersten 2–3 µs (~68–100 Zyklen), Controller-/ACK-low „around 100 clk cycles“, gemessen 90–152; tatsächlicher /ACK-Abfall gemessen ~1613–1755 Zyklen nach JOY_DATA-Write, Byte-Transfer ~1194–1226 Zyklen (SCK 250 kHz). | `SIO_ACK_DELAY_CYCLES=100` bleibt als Modellwert (nicht Hardware-Delay), `SIO_ACK_PULSE_CYCLES=100` als empirisch gestützter Modellwert; `Sio.js`-Header und `SIO_NOT_MODELLED` präzisiert, Bit-Timing/BAUD weiter nicht modelliert, R40-Tests/Goldens unverändert. |
+
+### Test-Image und Testprogramme
+
+`tools/psx-cd-images.js` erzeugt `tests/psx/images/polycore-r41-cd.img`
+(211680 Byte = 90 × 2352, SHA-256
+`02fe742133a097efdd7e489c4a7715cfee293de8dd1b5292b5b8ee735e0d6413`):
+Track 1 Data LBA 0–74 (Mode 1 LBA 0/1; Mode 2 Form 1 file1/ch1,2 LBA 2/3;
+Form 2 file2/ch1,2 LBA 4/5; Form 2 Realtime XA file3/ch1 Submode `64h`
+Coding `01h` LBA 6; Form 1 file3/ch1 LBA 7; Filler LBA 8–74), Track 2 Audio
+LBA 75–89, Lead-out LBA 90 (MSF `00:03:15`); GetTN `01 02`, GetTD(1)
+`00:02`, GetTD(2) `00:03`, GetTD(0) `00:03`. Header exakt BCD/MSF, Payloads
+synthetisch, EDC/ECC Dummy-Null; Manifest `round41ImageManifest()` exportiert
+je Sektor Metadaten. Das Image wird aus dem Generator geprüft (Byte-Identität,
+SHA-256, ungültige Größe/Sync/Mode als Negativtests).
+
+| Programm (`tests/psx/programs/`) | Inhalt | SHA-256 Framebuffer 320×240 RGB888 | SHA-256 Sektordaten in RAM |
+|---|---|---|---|
+| `cdrom-commands.hex` | 25 Antworten über IRQ2-Handler (Init, Getstat, Test 20h, Getparam/Setmode/Setfilter, GetTN/GetTD, Mute/Demute, Setloc/SeekL/GetlocL/GetlocP, GetID, Stop, Getstat), Init- und Seek-/GetID-/Stop-Zweitantworten nach Ack | `737799a98c853ecb30d3c006c99a61f27e320ddf4264eb3a6f753e53f087159a` | – |
+| `cdrom-read-mode1.hex` | Setmode 00h, LBA0 als 2048 Byte nach `0x80030000`, 2 DataReady-IRQs (LBA0/LBA1), Pause; `0x8001F040`-Log = Typ+Antwortbytes | `1b81416b803310f75db557bd9999a7a0421d75ab997d8690cfbd4a512113db7b` | `5f46085c110c39d1812c86f74cf77c15c131ac5e0afade5d9fbe74b0764e7dad` (2048 Byte LBA0) |
+| `cdrom-read-form2-whole.hex` | Form2 2328 (LBA4) nach `0x80030000`; Whole 2340 (LBA2) nach `0x80031000` inkl. Header/Subheader-Log `0x8001F020/24` (`0x02020200`/`0x00080101`); XA-Filter 08h + Setfilter 3,2: LBA6 verworfen, LBA7 nach `0x80032000`; je Pause | `85c6f9e0518a8a8f30064aec9403770ecf60bf0c151bdb1ee9bedbe1fd105f96` | `cf332008039eb4dc83f51e3c610b4f4142376d19b7e2fa26a3bdf7ec202260cc` (2328 LBA4), `3493de6e38b090ece27c4feced56ef4cd1cee3ab21ab1837fb9ea44bde171f29` (2340 LBA2), `28db4f55d5e3ffc06f7858f40796e14b336eb0ec035b93cb6f64d69bb53bf1d6` (2048 LBA7) |
+| `cdrom-error-paths.hex` | Unbekanntes Kommando, falsche Parameterzahlen, ungültige BCD-Felder, Seek hinter Disc (`06h,10h`), SeekL/ReadN auf Audio ohne CDDA (`06h,04h`), GetlocL ohne Datensektor (`03h,80h`), ungültiges GetTD, Stop + Getstat | `e9f60ffd764f3eb80589b569471a927bb4480076c12d48078703dcc4ebde73f8` | – |
+
+Die Programme nutzen den IRQ2-Handler bei `0x80000080` (löscht nur
+`I_STAT.2`, zählt IRQs in `0x8001F000`), Main bei `0x80000200`, Log ab
+`0x8001F040` (je Antwort HINTSTS-Typbyte + RESULT-Bytes, exakt gleich der
+`responseHistory`), Marker `600Dh` bei `0x8001F004`, Vollbild-GP0-Fill aus
+IRQ-Anzahl/Loglänge. Zusätzliche Negativläufe: `cdrom-read-mode1.hex` mit
+altertem Image-Byte liefert andere RAM-Daten (Hash
+`b791f3eff7d4ec562480c1e3eee6c9a3298f17432939a581ac8903c06663c537`) bei
+gleichem Framebuffer; `cdrom-commands.hex` mit Mode1-Metadaten liefert
+GetID-Typbyte `00h` und anderes Log; Einheitstests decken No-Disc, Audio-Disc,
+Busy-Write-Sperre, falsche BCD-Werte, Filterkombinationen, CDDA-Fehler, DataEnd,
+FIFO-Overread/BFRD-Kanten und ungültige Images ab.
+
+### Tests und Prüfungen
+
+33 neue Tests (25 `cdrom.test.js`, 7 `round41-programs.test.js`, 1 neuer
+Systemtest für CD-ROM-IRQ2/Dotclock; dazu angepasste Timer-/SIO-/System-
+Tests), insgesamt **134/134 PSX-Tests grün**.
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | 134/134 grün |
+| Root `npm test` | 1363 Tests, 1363 grün, 0 Fehler (597,6 s) |
+| `npm run compat -- tests/roms` | 136/136 OK, 0 FAIL, 0 UNSUPPORTED (113 NES 392,2 s, langsamste `polycore-mmc5-savestate.nes` 8809,6 ms; 23 SMS/GG 35,4 s, langsamste `sms/polycore-r35-sms-savestate.sms` 3015,1 ms) |
+| `npm run roms:check` | 237 Dateien = 237 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 18 PSX), 0 fehlend, 0 überzählig; 4 kern-eigene R41-Programme von der unveränderten Frontend-Prüfung ausgenommen |
+| `npm run build` | 441 Dateien, 57484.8 KiB in `dist/` |
+| `npm run bench` | 113 ROMs / 33.900 Frames, 317681,4 ms, 106,7 FPS, P95 16,2 ms; 89/89 referenzierte ROMs innerhalb 35 %, 0 langsamer, 24 ohne Referenz |
 
 ## Runde 39: GPU und DMA
 

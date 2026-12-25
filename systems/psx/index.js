@@ -6,8 +6,10 @@
  * the DMA controller (channels 2 GPU and 6 OTC). Round 40 adds the three root
  * counters/timers, the INTC (I_STAT/I_MASK -> Cause.IP2), controller ports
  * with the digital pad protocol, SIO0 registers and an SIO1 stub, plus the
- * PsxSystem wiring. CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are still not
- * implemented; see systems/psx/README.md.
+ * PsxSystem wiring. Round 41 adds the CD-ROM controller (register map,
+ * commands/FIFOs/IRQ2, sector pipeline from raw images) and the raw-image
+ * reader with its synthetic test-image generator. SPU, GTE, MMU/TLB, cache
+ * and BIOS are still not implemented; see systems/psx/README.md.
  */
 export {
   R3000A,
@@ -92,12 +94,63 @@ export {
   TIMER_PULSE_TICKS,
   TIMER_RESET_DWELL,
   TIMER_COUNTER_WRITE_DWELL,
-  DOT_CLOCK_NUMERATOR,
-  DOT_CLOCK_DENOMINATOR,
+  DOT_CLOCK_VIDEO_NUMERATOR,
+  DOT_CLOCK_VIDEO_DENOMINATOR,
+  DOT_CLOCK_DIVIDER_BY_WIDTH,
+  DOT_CLOCK_DEFAULT_WIDTH,
+  DOT_CLOCK_DIVIDER,
   HBLANK_PERIOD_CPU_CYCLES,
+  TIMER_PULSE_MODEL_NOTE,
   TIMER_PRESCALER_DIV8,
   TIMER_NOT_MODELLED,
 } from './Timers.js';
+
+export {
+  PsxCdImage,
+  CdImage,
+  PSX_CD_RAW_SECTOR_SIZE,
+  PSX_CD_DATA_SIZE,
+  PSX_CD_FORM2_DATA_SIZE,
+  PSX_CD_WHOLE_SECTOR_SIZE,
+  PSX_CD_FORM2_PAYLOAD_SIZE,
+  PSX_CD_LEAD_IN_FRAMES,
+  PSX_CD_FRAMES_PER_SECOND,
+  PSX_CD_FRAMES_PER_MINUTE,
+  PSX_CD_SYNC,
+  PSX_CD_SUBMODE,
+  isPackedBcd,
+  bcdToBinary,
+  binaryToBcd,
+  lbaToMsf,
+  msfToLba,
+  bcdMsfToLba,
+  msfToBcd,
+  msfSecondsBcd,
+} from './CdImage.js';
+
+export {
+  PsxCdrom,
+  Cdrom,
+  PSX_CDROM_BASE,
+  PSX_CDROM_END,
+  CDROM_COMMAND,
+  CDROM_COMMAND_NAMES,
+  CDROM_IRQ,
+  CDROM_IRQ_NAMES,
+  cdromIrqName,
+  CDROM_STATUS,
+  CDROM_MODE,
+  CDROM_DEFAULT_MODE,
+  CDROM_RESET_STATUS,
+  CDROM_FIFO_SIZE,
+  CDROM_RX_FIFO_SIZE,
+  CDROM_COMMAND_DELAY_CYCLES,
+  CDROM_SECOND_RESPONSE_DELAY_CYCLES,
+  CDROM_SEEK_DELAY_CYCLES,
+  CDROM_SECTOR_PERIOD_CYCLES,
+  CDROM_TEST20_RESPONSE,
+  CDROM_NOT_MODELLED,
+} from './Cdrom.js';
 
 export {
   PsxIntc,
