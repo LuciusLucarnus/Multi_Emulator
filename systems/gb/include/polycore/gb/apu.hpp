@@ -274,6 +274,9 @@ private:
                         uint8_t env_raise, uint8_t& env_stopped);
     void clock_envelopes();
     uint8_t wave_digital() const;
+    // Current digital output actually fed into the mixer (includes the pulse
+    // first-step suppression, unlike the CGB PCM tap in channel_digital()).
+    uint8_t analog_digital(int index) const;
     void clock_square(SquareChannel& ch);
     void clock_wave();
     void clock_noise();

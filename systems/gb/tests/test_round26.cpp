@@ -143,9 +143,12 @@ GB_TEST(round26_analog_dac_lpf_models) {
     CHECK(cgb_20 > cgb_low * 0.5);  // not an ideal/brick-wall filter
 
     // Exact 1024-base-clock DAC-off fade, tick for tick. CH2 duty 50% at
-    // duty_pos 0 outputs digital 15 (analog -15) when the DAC is disabled
-    // with NR22=0: the next 1024 base clocks step linearly 1023/1024 ...
-    // 0/1024; the last tick reaches analog 0 exactly.
+    // duty_pos 0 would output digital 15, but the trigger first-step
+    // suppression means the actual mixer output is digital 0 (analog +15)
+    // (round 40/41: fade start uses the mixer-side level, not the PCM tap).
+    // Disabling the DAC with NR22=0 starts at +15: the next 1024 base clocks
+    // step linearly 1023/1024 ... 0/1024; the last tick reaches analog 0
+    // exactly.
     APU a;
     power_ap(a, false);
     a.write(0x24, 0x77);
@@ -156,11 +159,11 @@ GB_TEST(round26_analog_dac_lpf_models) {
     a.write(0x19, 0x86);
     a.write(0x17, 0x00);
     CHECK_EQ(a.dac_fade_remaining(1), APU::kDacFadeCycles);
-    const int64_t start_neg = int64_t(15 - 2 * 15) * 65536;  // -15 << 16
+    const int64_t fade_start_pos = int64_t(15) * 65536;  // +15 << 16
     for (int i = 1; i <= APU::kDacFadeCycles; ++i) {
         a.tick(1);
         CHECK_EQ(a.dac_fade_remaining(1), APU::kDacFadeCycles - i);
-        const int64_t expected = start_neg * (APU::kDacFadeCycles - i) /
+        const int64_t expected = fade_start_pos * (APU::kDacFadeCycles - i) /
                                  APU::kDacFadeCycles;
         CHECK_EQ(int64_t(a.dac_level_q(1)), expected);
     }
@@ -302,25 +305,32 @@ GB_TEST(round26_zombie_mesen_exact) {
         }
     }
 
-    // Mesen calls WriteRegister even while the channel is disabled: a write
-    // with DAC bits set (0xA8) after a DAC-off write (0x00) updates the
-    // internal volume (0 -> 0 ^ 0x0F = 15) without enabling the channel.
+    // Round 41: zombie writes apply only while the channel is active (Pan
+    // Docs "while a channel is playing"; SameBoy nrx2_glitch runs only for
+    // active channels). An inactive channel with DAC on only stores AUD2ENV;
+    // the next trigger reloads volume/envelope from that register. (The old
+    // Mesen-style unconditional write changed volume 0 -> 15 here.)
     APU off;
     power_ap(off, false);
     off.write(0x16, 0x80);
     off.write(0x17, 0xA0);
     off.write(0x19, 0x86);
     CHECK(off.channel_enabled(1));
+    CHECK_EQ(off.channel_volume(1), 10);
     off.write(0x17, 0x00);
     CHECK(!off.channel_enabled(1));
     CHECK_EQ(off.channel_volume(1), 0);
     off.write(0x17, 0xA8);
     CHECK(!off.channel_enabled(1));
-    CHECK_EQ(off.channel_volume(1), 15);
+    CHECK_EQ(off.channel_volume(1), 0);
+    off.write(0x19, 0x86);  // trigger reloads initial volume 10 from NR22
+    CHECK(off.channel_enabled(1));
+    CHECK_EQ(off.channel_volume(1), 10);
 
     // A value & 0xF8 == 0 write must not change the DAC-off fade start level
-    // (captured before the Mesen volume reset). Covered tick-exact in
-    // test_apu.cpp's apu_zombie_mode; here check non-zero fade remains.
+    // (captured before the volume reset). After a fresh trigger the pulse
+    // first-step suppression makes the actual mixer level digital 0 (+15),
+    // so the fade starts positive rather than at the duty pattern's -15.
     APU fade;
     power_ap(fade, false);
     fade.write(0x16, 0x80);
@@ -329,7 +339,7 @@ GB_TEST(round26_zombie_mesen_exact) {
     fade.write(0x17, 0x07);
     CHECK_EQ(fade.dac_fade_remaining(1), APU::kDacFadeCycles);
     fade.tick(1);
-    CHECK(fade.dac_level_q(1) < 0);  // captured digital 15 -> -15, not 0
+    CHECK(fade.dac_level_q(1) > 0);  // mixer digital 0 -> +15, not -15
 }
 
 // ---------------------------------------------------------------------------

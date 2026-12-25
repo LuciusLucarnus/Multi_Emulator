@@ -311,12 +311,23 @@ void APU::write(uint8_t reg, uint8_t value) {
         case 0x02: {  // NR12
             const bool old_dac = ch1_.dac != 0;
             const bool new_dac = (value & 0xF8) != 0;
-            // Capture the fade start level before the Mesen write rule resets
-            // the volume on a DAC-off write (value & 0xF8 == 0).
+            // Capture the fade start level before a DAC-off write resets the
+            // digital output to 0.
             if (!new_dac && old_dac) start_dac_fade(0);
-            // Mesen calls GbEnvelope::WriteRegister for every NR12 write,
-            // independent of whether the channel is enabled.
-            zombie_write(ch1_.volume, ch1_.env_period, ch1_.env_raise, ch1_.env_stopped, value);
+            if (!new_dac) {
+                // DAC-off write: output becomes digital 0; envelope fields
+                // take the written low bits (the special Mesen rule).
+                ch1_.volume = 0;
+                ch1_.env_period = uint8_t(value & 7);
+                ch1_.env_raise = (value & 8) ? 1 : 0;
+            } else if (ch1_.on) {
+                // Zombie mode applies while the channel is playing (Pan Docs
+                // "while a channel is playing"; SameBoy nrx2_glitch runs only
+                // for active channels). Inactive-channel writes only update
+                // AUD1ENV; trigger reloads volume/envelope from the register.
+                zombie_write(ch1_.volume, ch1_.env_period, ch1_.env_raise,
+                             ch1_.env_stopped, value);
+            }
             nr_[2] = value;
             ch1_.dac = new_dac ? 1 : 0;
             if (!new_dac) {
@@ -348,7 +359,15 @@ void APU::write(uint8_t reg, uint8_t value) {
             const bool old_dac = ch2_.dac != 0;
             const bool new_dac = (value & 0xF8) != 0;
             if (!new_dac && old_dac) start_dac_fade(1);
-            zombie_write(ch2_.volume, ch2_.env_period, ch2_.env_raise, ch2_.env_stopped, value);
+            if (!new_dac) {
+                ch2_.volume = 0;
+                ch2_.env_period = uint8_t(value & 7);
+                ch2_.env_raise = (value & 8) ? 1 : 0;
+            } else if (ch2_.on) {
+                // Zombie mode only while the channel is active (SameBoy).
+                zombie_write(ch2_.volume, ch2_.env_period, ch2_.env_raise,
+                             ch2_.env_stopped, value);
+            }
             nr_[7] = value;
             ch2_.dac = new_dac ? 1 : 0;
             if (!new_dac) {
@@ -414,7 +433,15 @@ void APU::write(uint8_t reg, uint8_t value) {
             const bool old_dac = ch4_.dac != 0;
             const bool new_dac = (value & 0xF8) != 0;
             if (!new_dac && old_dac) start_dac_fade(3);
-            zombie_write(ch4_.volume, ch4_.env_period, ch4_.env_raise, ch4_.env_stopped, value);
+            if (!new_dac) {
+                ch4_.volume = 0;
+                ch4_.env_period = uint8_t(value & 7);
+                ch4_.env_raise = (value & 8) ? 1 : 0;
+            } else if (ch4_.on) {
+                // Zombie mode only while the channel is active (SameBoy).
+                zombie_write(ch4_.volume, ch4_.env_period, ch4_.env_raise,
+                             ch4_.env_stopped, value);
+            }
             nr_[0x11] = value;
             ch4_.dac = new_dac ? 1 : 0;
             if (!new_dac) {
@@ -470,10 +497,10 @@ void APU::trigger_length(int& length, int max_length, uint8_t nrx4_offset) {
 
 void APU::zombie_write(uint8_t& volume, uint8_t& env_period, uint8_t& env_raise,
                        uint8_t& env_stopped, uint8_t value) {
-    // Exact Mesen GbEnvelope::WriteRegister (Core/Gameboy/APU/GbEnvelope.h);
-    // NV12/NV22/NR42 writes while the channel is on (and this function is
-    // called unconditionally for every write, like Mesen's square/noise
-    // channel register handlers):
+    // Zombie envelope write (Pan Docs "while a channel is playing", SameBoy
+    // nrx2_glitch runs only for active channels; round 41 gates the call in
+    // the NR12/NR22/NR42 handlers). The active-channel transformation follows
+    // Mesen GbEnvelope::WriteRegister (Core/Gameboy/APU/GbEnvelope.h):
     //   period = value & 7; raise = value & 8 != 0;
     //   if ((value & 0xF8) == 0): Enabled = false; Output = 0;  // no arithmetic
     //   else: direction-change volume transformation, then period-0 step
@@ -782,6 +809,31 @@ uint8_t APU::channel_digital(int index) const {
     }
 }
 
+uint8_t APU::analog_digital(int index) const {
+    // Mixer-side digital output, including the pulse first-step suppression
+    // and the CH3 NR32 shift. Used to capture the true analog level when a
+    // DAC is switched off, so the fade starts without a phase/click jump.
+    if (!powered_ || !channel_enabled(index)) return 0;
+    switch (index) {
+        case 0: {
+            const uint8_t duty = uint8_t((nr_[0x01] >> 6) & 3);
+            return (!ch1_.start_suppress && kDutyPattern[duty][ch1_.duty_pos])
+                       ? ch1_.volume : 0;
+        }
+        case 1: {
+            const uint8_t duty = uint8_t((nr_[0x06] >> 6) & 3);
+            return (!ch2_.start_suppress && kDutyPattern[duty][ch2_.duty_pos])
+                       ? ch2_.volume : 0;
+        }
+        case 2:
+            return wave_digital();
+        case 3:
+            return (ch4_.lfsr & 1) ? ch4_.volume : 0;
+        default:
+            return 0;
+    }
+}
+
 void APU::clear_dac_state() {
     for (int i = 0; i < 4; ++i) {
         dac_level_q_[i] = 0;
@@ -793,8 +845,10 @@ void APU::clear_dac_state() {
 void APU::start_dac_fade(int index) {
     // Capture the channel's current analog output (digital 0..15 maps to
     // +15..-15, negative slope) and ramp it to analog 0 (digital 7.5) in a
-    // short linear DAC-off fade instead of cutting it off at once.
-    const int digital = channel_enabled(index) ? int(channel_digital(index)) : 0;
+    // short linear DAC-off fade instead of cutting it off at once. Use the
+    // mixer-side value (not the PCM tap) so a pending first-step suppression
+    // or CH3 level shift is respected.
+    const int digital = int(analog_digital(index));
     const int32_t analog = 15 - 2 * digital;
     dac_level_q_[index] = analog << 16;
     dac_fade_start_q_[index] = analog << 16;

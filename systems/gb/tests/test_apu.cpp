@@ -573,12 +573,14 @@ GB_TEST(apu_zombie_mode) {
     CHECK_EQ(dacoff.channel_volume(1), 0);
     CHECK(!dacoff.channel_enabled(1));
     CHECK_EQ(dacoff.read(0x26) & 0x02, 0x00);
-    // The DAC-off fade starts from the pre-write output level (volume 10)
-    // and lasts exactly 1024 base clocks.
+    // The DAC-off fade starts from the actual mixer-side level and lasts
+    // exactly 1024 base clocks. The fresh CH2 trigger has first-step
+    // suppression, so the pre-write mixer level is digital 0 (analog +15),
+    // not the PCM tap's duty*volume digital 10 (old model analog -5).
     CHECK_EQ(dacoff.dac_fade_remaining(1), APU::kDacFadeCycles);
     dacoff.tick(1);
     CHECK_EQ(dacoff.dac_fade_remaining(1), APU::kDacFadeCycles - 1);
-    const int32_t start_q = (15 - 2 * 10) * 65536;  // digital 10 -> analog -5
+    const int32_t start_q = 15 * 65536;  // suppressed digital 0 -> analog +15
     CHECK_EQ(dacoff.dac_level_q(1), int32_t((int64_t(start_q) * (APU::kDacFadeCycles - 1)) / APU::kDacFadeCycles));
     dacoff.tick(APU::kDacFadeCycles - 1);
     CHECK_EQ(dacoff.dac_fade_remaining(1), 0);
