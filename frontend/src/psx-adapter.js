@@ -49,6 +49,18 @@
 // MMU/TLB, cache and BIOS/HLE still do not exist in the core and no save
 // states are implemented. Those limits plus the SPU and CD-ROM model values
 // are shown as info notes in the UI.
+//
+// Round 37 uses the Round 43 GTE (COP2) inside `PsxSystem` (`machine.gte`):
+// the debugger reads all 32 data registers and 32 control registers via
+// readDataRegister/readControlRegister, FLAG (control register 31), LZCR via
+// readLzcr() (data register 31 reads the last command cycle count in this
+// core), the last command word/opcode and its cycle count, the command and
+// unknown-command counters and whether the loaded program contains COP2
+// instructions. GTE test programs (gte-*.hex) use only COP2 and run without a
+// CD image or BIOS. GTE results do not yet flow into the GPU display (the GTE
+// test programs draw no polygons and the frontend has no GTE→GPU draw-command
+// link); that limit is an info note, not an error. Model limits are now
+// `MMU/TLB, cache, BIOS/HLE`.
 
 import {
   PsxBus,
@@ -182,6 +194,21 @@ export function psxProgramUsesCdrom(words) {
         return true;
       }
     }
+  }
+  return false;
+}
+
+/**
+ * True when program words contain any COP2 instruction (MFC2/CFC2/MTC2/CTC2
+ * or a COP2 command word, primary opcode 0x12) or LWC2/SWC2 (0x32/0x3A).
+ * The 26 R43 GTE test programs use these instructions; a plain PSX program
+ * without COP2 instructions leaves the GTE registers at their power-on zero.
+ */
+export function psxProgramUsesGte(words) {
+  if (!words || typeof words.length !== 'number') return false;
+  for (let i = 0; i < words.length; i++) {
+    const op = (Number(words[i]) >>> 26) & 0x3f;
+    if (op === 0x12 || op === 0x32 || op === 0x3a) return true;
   }
   return false;
 }
@@ -336,6 +363,7 @@ export function parsePsxTestProgram(input) {
     size,
     physical,
     usesCdrom: psxProgramUsesCdrom(words),
+    usesGte: psxProgramUsesGte(words),
   };
 }
 
@@ -388,6 +416,7 @@ export class PsxAdapter {
     this.cdrom = null;
     this.cdromCommandLog = [];
     this.spu = null;
+    this.gte = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
     this.spuAudioStats = { drainedFrames: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 };
@@ -430,6 +459,7 @@ export class PsxAdapter {
       romSize: this.romBytes.length,
       romHash: this.romHash,
       words: Object.freeze(parsed.words.slice()),
+      usesGte: parsed.usesGte === true,
     });
     this.breakpoints = new Set();
     this._buildMachine();
@@ -452,6 +482,7 @@ export class PsxAdapter {
     this.cdromCommandLog = [];
     this._attachCdromCommandLog(machine.cdrom);
     this.spu = machine.spu;
+    this.gte = machine.gte;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
     this.spuAudioStats = { drainedFrames: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 };
@@ -489,6 +520,7 @@ export class PsxAdapter {
     this.cdrom = null;
     this.cdromCommandLog = [];
     this.spu = null;
+    this.gte = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
     this.timers = null;
@@ -1198,6 +1230,41 @@ export class PsxAdapter {
     };
   }
 
+  /** GTE state straight from the core: 32 data + 32 control registers, FLAG, LZCR, last command and cycles. */
+  _gteSnapshot() {
+    const gte = this.gte;
+    if (!gte) return null;
+    const u32 = (value) => (typeof value === 'number' && Number.isFinite(value) ? (value >>> 0) : null);
+    const readData = typeof gte.readDataRegister === 'function' ? (index) => u32(gte.readDataRegister(index)) : null;
+    const readControl = typeof gte.readControlRegister === 'function' ? (index) => u32(gte.readControlRegister(index)) : null;
+    const dataRegisters = readData ? Array.from({ length: 32 }, (_, index) => readData(index)) : null;
+    const controlRegisters = readControl ? Array.from({ length: 32 }, (_, index) => readControl(index)) : null;
+    const flag = controlRegisters ? controlRegisters[31] : u32(gte.flag);
+    const lzcr = typeof gte.readLzcr === 'function' ? u32(gte.readLzcr()) : null;
+    const lastCycles = typeof gte.getCommandCyclesLast === 'function'
+      ? u32(gte.getCommandCyclesLast())
+      : u32(gte.lastCycles);
+    const lastCommandWord = u32(gte.lastCommand);
+    const lastCommandOpcode = Number.isFinite(gte.lastCommandOpcode) ? (gte.lastCommandOpcode & 0x3f) : null;
+    const commands = Number.isFinite(gte.commands) ? gte.commands : null;
+    const unknownCommands = Number.isFinite(gte.unknownCommands) ? gte.unknownCommands : null;
+    return {
+      present: true,
+      dataRegisterCount: 32,
+      controlRegisterCount: 32,
+      dataRegisters,
+      controlRegisters,
+      flag,
+      lzcr,
+      lastCycles,
+      commands,
+      unknownCommands,
+      lastCommandWord,
+      lastCommandOpcode,
+      programUsesGte: this.program ? this.program.usesGte === true : null,
+    };
+  }
+
   /** SPU state straight from the core: registers, reverb, IRQ, noise LFSR, 24 voices and audio output. */
   _spuSnapshot() {
     const spu = this.spu;
@@ -1463,6 +1530,7 @@ export class PsxAdapter {
       gpu: this._gpuSnapshot(),
       dma: this._dmaSnapshot(),
       cdrom: this._cdromSnapshot(),
+      gte: this._gteSnapshot(),
       spu: this._spuSnapshot(),
       timers: this._timersSnapshot(),
       interrupts: this._interruptsSnapshot(),
@@ -1493,7 +1561,7 @@ export class PsxAdapter {
       saveState: { supported: false },
       controller: { ...snap.controller, supported: true, interface: 'sio0', padModel: 'DigitalPad 5A41' },
       inputs: { supported: true, keyboard: true, gamepad: true },
-      modelLimits: Object.freeze(['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']),
+      modelLimits: Object.freeze(['MMU/TLB', 'cache', 'BIOS/HLE']),
     };
   }
 }

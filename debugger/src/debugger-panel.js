@@ -91,6 +91,9 @@ import {
   psxGpuCommandRows,
   psxDmaRows,
   psxCdromRows,
+  psxGteRows,
+  psxGteRegisterTable,
+  psxGteHint,
   psxSpuRows,
   psxSpuVoiceRows,
   psxTimerRows,
@@ -421,6 +424,7 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="voices" aria-selected="false">Stimmen</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memory" aria-selected="false">Memory</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="system" aria-selected="false">System</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="gte" aria-selected="false">GTE</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="state" role="tabpanel">
         <div class="dbg-lcd" data-dbg-psx-state role="table" aria-label="R3000A execution state: halt, delay slot, pending branch, load delay and last exception"></div>
@@ -496,7 +500,20 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): GTE, MMU/TLB, cache and BIOS/HLE are not built yet; no save states. GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): MMU/TLB, cache and BIOS/HLE are not built yet; no save states. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): GTE results do not yet flow into the GPU display (no drawn polygons); the GTE test programs log results to RAM and there is no GTE→GPU draw-command link yet (the GPU rasteriser can draw triangles, but GTE output is not wired to it). ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="gte" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-gte role="table" aria-label="PSX GTE summary: last command and cycles, decoded FLAG bits 31-12, overflow and saturation flags, LZCR and command counters"></div>
+        <p class="dbg-hint dbg-psx-gte-hint" data-dbg-psx-gte-hint role="status" aria-live="off">Load a GTE test program (gte-*.hex) and run it to see live values; without a GTE program the registers stay 0.</p>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Data registers 0–31</span><span class="dbg-meta">readDataRegister · CR0–31</span></div>
+        <div class="dbg-psx-gte-wrap">
+          <table class="dbg-psx-gte-table" data-dbg-psx-gte-data aria-label="GTE data registers 0-31: index, name, width, read/write access and value"></table>
+        </div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Control registers 0–31</span><span class="dbg-meta">readControlRegister · CR32–63</span></div>
+        <div class="dbg-psx-gte-wrap">
+          <table class="dbg-psx-gte-table" data-dbg-psx-gte-control aria-label="GTE control registers 0-31: index, name, width, read/write access and value"></table>
+        </div>
+        <p class="dbg-hint">GTE (COP2) straight from the core: all 32 data registers and all 32 control registers with name, width, access and live value, the last COP2 command with name and cycle count, FLAG decoded (bit 31 Error, bit 30 MAC1 positive overflow, error bits 23–30 and lower bits 12–22 individually named, each set/clear), overflow and saturation flags, LZCR via readLzcr() and the command counters. Values are 0 before a GTE program runs; the hint above says when a GTE test program (gte-*.hex) must be loaded. ℹ GTE model values (info, not errors): UNR/Newton-Raphson divide, 44-bit MAC1–3/32-bit MAC0 arithmetic, synchronous execution in one CPU step without pipeline stalls/CU2 gate, unknown opcode 1 cycle, registers 15/28/29 read 0, register 31 reads the last command cycle count, LZCR via readLzcr(). ℹ GTE results do not yet flow into the GPU display (no drawn polygons; note, not an error). Missing fields read "not available" / "nicht verfügbar".</p>
       </div>
     </section>
 
@@ -703,6 +720,10 @@ export class DebuggerPanel {
       psxInterrupts: q('[data-dbg-psx-interrupts]'),
       psxCdrom: q('[data-dbg-psx-cdrom]'),
       psxSpu: q('[data-dbg-psx-spu]'),
+      psxGte: q('[data-dbg-psx-gte]'),
+      psxGteHint: q('[data-dbg-psx-gte-hint]'),
+      psxGteData: q('[data-dbg-psx-gte-data]'),
+      psxGteControl: q('[data-dbg-psx-gte-control]'),
       psxVoiceSummary: q('[data-dbg-psx-voice-summary]'),
       psxVoices: q('[data-dbg-psx-voices]'),
       psxController: q('[data-dbg-psx-controller]'),
@@ -1057,6 +1078,31 @@ export class DebuggerPanel {
 
   // --- PSX GPU commands / VRAM (Round 33) ----------------------------------
 
+  _renderPsxGte(gte, lang) {
+    const langCode = typeof lang === 'string' ? lang : 'en';
+    this._renderSmsRows(this.els.psxGte, psxGteRows(gte, langCode));
+    if (this.els.psxGteHint) {
+      const text = psxGteHint(gte, langCode);
+      if (this.els.psxGteHint.textContent !== text) this.els.psxGteHint.textContent = text;
+    }
+    const renderTable = (el, kind) => {
+      if (!el) return;
+      const data = psxGteRegisterTable(gte, kind, langCode);
+      const head = `<thead><tr>${data.columns.map((col) => `<th scope="col">${esc(col)}</th>`).join('')}</tr></thead>`;
+      if (!data.rows) {
+        el.innerHTML = `${head}<tbody><tr><td colspan="${data.columns.length}">${esc(data.missing || '')}</td></tr></tbody>`;
+        return;
+      }
+      const body = data.rows.map((row) => {
+        const cells = row.cells.map((cell, index) => `<td${index === 0 ? ' class="dbg-psx-gte-index"' : ''}>${esc(cell)}</td>`).join('');
+        return `<tr>${cells}</tr>`;
+      }).join('');
+      el.innerHTML = `${head}<tbody>${body}</tbody>`;
+    };
+    renderTable(this.els.psxGteData, 'data');
+    renderTable(this.els.psxGteControl, 'control');
+  }
+
   _renderPsxVoices(spu, lang) {
     const el = this.els.psxVoices;
     if (!el) return;
@@ -1234,7 +1280,7 @@ export class DebuggerPanel {
       : isSms
         ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
         : isPsx
-          ? 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU'
+          ? 'R3000A · GTE · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU'
           : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
     const gfxTitle = isPsx ? 'PSX System' : 'PPU Graphics';
@@ -1299,6 +1345,7 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.psxController, psxControllerRows(gfx.controller, lang));
       this._renderSmsRows(this.els.psxCdrom, psxCdromRows(gfx.cdrom, lang));
       this._renderSmsRows(this.els.psxSpu, psxSpuRows(gfx.spu, lang));
+      this._renderPsxGte(gfx.gte, lang);
       this._renderSmsRows(this.els.psxVoiceSummary, psxSpuVoiceRows(gfx.spu, lang).summary);
       this._renderPsxVoices(gfx.spu, lang);
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));

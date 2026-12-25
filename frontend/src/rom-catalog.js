@@ -1,13 +1,16 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
-// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 29 PSX plain-text
+// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 55 PSX plain-text
 // test programs (group 'psx'): five foundation programs in tests/psx/bins/
-// (path psx/<name>.hex) plus 24 programs in tests/psx/programs/ (path
+// (path psx/<name>.hex) plus 50 programs in tests/psx/programs/ (path
 // psx/programs/<name>.hex): nine round-39 GPU/DMA, four round-40
-// timer/INTC/pad, four round-41 CD-ROM and seven round-42 SPU programs.
-// Every entry has a German and an English label; the quick picker searches
-// both, the file name and the system words. scripts/check-rom-catalog.mjs and
-// the tests fail if a file in tests/roms/, tests/psx/bins/ or
-// tests/psx/programs/ is missing from this list or listed twice.
+// timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU and 26 round-43
+// GTE programs (frontend round 37). Every entry has a German and an English
+// label; the quick picker searches both, the file name and the system words.
+// scripts/check-rom-catalog.mjs and the tests fail if a file in tests/roms/,
+// tests/psx/bins/ or tests/psx/programs/ is missing from this list or listed
+// twice.
+
+import { PSX_GTE_CATALOG } from '../../systems/psx/tools/gte-catalog.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -807,6 +810,18 @@ export const ROM_CATALOG = Object.freeze([
       summary: summaryText(
         'SPU-IRQ9: IRQA 0400h, Handler bei 0x80000080 zählt genau einmal, löscht SPUCNT-Bit 6 und I_STAT.9, verspäteter maskierter RAM-IRQ (TSA=IRQA) bleibt pending; Audio-Golden.',
         'SPU IRQ9: IRQA 0400h, handler at 0x80000080 counts exactly once, clears SPUCNT bit 6 and I_STAT.9, late masked RAM IRQ (TSA=IRQA) stays pending; audio golden.') }),
+
+  // Round 43 GTE programs (tests/psx/programs/gte-*.hex, frontend round 37).
+  // The 26 entries come straight from the core catalog (systems/psx/tools/
+  // gte-catalog.js, topic 'gte' = Grafik/Vektorrechnung), with DE/EN labels,
+  // summaries and keywords; the frontend runs them without a CD image or BIOS
+  // because the GTE is CPU-internal COP2. The topic labels follow the other
+  // PSX programs (`PSX · Grafik/Vektorrechnung · …` / `… Graphics/Vector math …`).
+  ...PSX_GTE_CATALOG.map((entry) => Object.freeze({
+    ...entry,
+    de: entry.de.replace('PSX · GTE · ', 'PSX · Grafik/Vektorrechnung · '),
+    en: entry.en.replace('PSX · GTE · ', 'PSX · Graphics/Vector math · '),
+  })),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

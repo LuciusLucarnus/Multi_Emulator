@@ -393,6 +393,7 @@ export function formatPsxRomInfo(info, lang = 'en') {
     `${info.wordCount} words`,
     formatNesRomSize(info.size),
     `ℹ ${t(l, 'romInfo.psxFacts')}`,
+    `ℹ ${t(l, 'romInfo.psxGteNote')}`,
     `ℹ ${t(l, 'romInfo.psxGpuNote')}`,
     `ℹ ${t(l, 'romInfo.psxSpuNote')}`,
     `ℹ ${t(l, 'romInfo.psxCdromNote')}`,

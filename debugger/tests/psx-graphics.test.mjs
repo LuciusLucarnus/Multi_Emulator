@@ -15,6 +15,11 @@ import {
   psxGpuCommandRows,
   psxDmaRows,
   psxCdromRows,
+  psxGteRows,
+  psxGteRegisterTable,
+  psxGteHint,
+  PSX_GTE_COMMAND_NAMES,
+  PSX_GTE_FLAG_BITS,
   psxSpuRows,
   psxSpuVoiceRows,
   psxTimerRows,
@@ -232,10 +237,11 @@ test('round 32 PSX graphics: memory rows show KUSEG, KSEG0, KSEG1 and the unmapp
   assert.equal(psxMemoryRows({ memory: {} }).find((row) => row[0] === 'KUSEG')[2], 'The snapshot does not provide the KUSEG region.');
 });
 
-test('round 35/36 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM/SPU as present and only GTE, MMU/TLB, cache, BIOS/HLE as ℹ missing', () => {
+test('round 35/36/37 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM/SPU/GTE as present and only MMU/TLB, cache, BIOS/HLE as ℹ missing', () => {
   const rows = psxSystemRows(makeGfx());
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU');
+  assert.equal(byName('Core')[1], 'R3000A · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU');
+  assert.match(byName('Core')[2], /GTE\/COP2 \(32 data and 32 control registers, all 22 commands, UNR divide, FLAG\/saturation, cycle count per command\)/);
   assert.match(byName('Core')[2], /SPU \(24 ADPCM voices, ADSR, key on\/off, loop\/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44\.1 kHz stereo output\)/);
   assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
   assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU and 6 OTC\)/);
@@ -246,10 +252,18 @@ test('round 35/36 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM/
   assert.match(byName('Program')[1], /^@0x80010000 · 47 words · 188 B · ROM 469 B · #ABCD1234$/);
   assert.match(byName('Program')[2], /PolyCore PSX hex/);
   assert.match(byName('Program')[2], /no CD image loaded/);
-  assert.equal(byName('Model limits')[1], 'ℹ GTE, MMU/TLB, cache, BIOS/HLE missing');
+  assert.equal(byName('Model limits')[1], 'ℹ MMU/TLB, cache, BIOS/HLE missing');
   for (const term of ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']) {
     assert.ok(byName('Model limits')[2].includes(term), `desc names ${term}`);
   }
+  const gteRow = byName('GTE');
+  assert.ok(gteRow, 'GTE info row present');
+  assert.match(gteRow[1], /present · results not yet in GPU display/);
+  for (const term of ['GTE (COP2)', '32 data and 32 control registers', 'all 22 official commands', 'UNR/Newton-Raphson divide', 'FLAG/saturation', 'cycle count per command', 'do not yet flow into the GPU display', 'no drawn polygons', 'GPU rasteriser can draw triangles (round 39)', 'no GTE→GPU link', 'note, not an error', 'synchronous execution in one CPU step', 'registers 15/28/29 read 0', 'register 31 reads the last command cycles', 'LZCR via readLzcr()']) {
+    assert.ok(gteRow[2].includes(term), `GTE row names ${term}`);
+  }
+  assert.doesNotMatch(gteRow[1] + gteRow[2], /⚠/);
+  assert.ok(byName('Model limits')[2].includes('GTE: see the GTE row; GTE results are not yet fed into the GPU display (note, not an error).'));
   for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA/external audio are register-only (silence)', 'DMA channel 4 and reverb IRQs are not modelled']) {
     assert.ok(byName('Model limits')[2].includes(term), `SPU model info names ${term}`);
   }
@@ -259,7 +273,7 @@ test('round 35/36 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM/
   for (const term of ['video clock divided by N', '10/8/7/5/4 for 256/320/368/512/640 px', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
     assert.ok(byName('Model limits')[2].includes(term), `timer assumptions name ${term}`);
   }
-  assert.doesNotMatch(byName('Model limits')[1], /SPU|CD-ROM|GPU|DMA|timer|INTC|controller|SIO/i, 'SPU, CD-ROM, GPU, DMA, timer, INTC, controller and SIO are no longer listed as missing');
+  assert.doesNotMatch(byName('Model limits')[1], /GTE|SPU|CD-ROM|GPU|DMA|timer|INTC|controller|SIO/i, 'GTE, SPU, CD-ROM, GPU, DMA, timer, INTC, controller and SIO are no longer listed as missing');
   assert.match(byName('Model limits')[1], /^ℹ /);
   assert.match(byName('Model limits')[2], /not errors/);
   assert.match(byName('Model limits')[2], /info, not an error/);
@@ -276,7 +290,8 @@ test('round 35/36 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM/
   const missing = psxSystemRows(null);
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
-  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /GTE, MMU\/TLB, cache, BIOS\/HLE missing/);
+  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /^ℹ MMU\/TLB, cache, BIOS\/HLE missing$/);
+  assert.equal(missing.find((row) => row[0] === 'GTE')[1], 'present · results not yet in GPU display');
 });
 
 test('round 33 PSX graphics: GPU status rows decode GPUSTAT ready bits, DMA request, field, interlace, direction and display area', () => {
@@ -911,6 +926,178 @@ test('round 36 PSX graphics: SPU rows decode control, status, transfer, main vol
   assert.match(silentFrames.find((row) => row[0] === 'Audio output')[2], /currently silent/);
   const off = psxSpuRows({ audio: { enabled: false, generatedFrames: 100, pendingFrames: 0, queuedFrames: 0, drainedFrames: 0, droppedOutputSamples: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 } });
   assert.equal(off.find((row) => row[0] === 'Audio output')[1], 'host audio disabled · core frames 100');
+});
+
+function makeGteSample(overrides = {}) {
+  const dataRegisters = Array.from({ length: 32 }, (_, index) => (index === 9 ? 0x1234 : index === 31 ? 8 : 0));
+  const controlRegisters = Array.from({ length: 32 }, (_, index) => (index === 31 ? 0xc1829000 : index === 26 ? 0xffff : 0));
+  return {
+    present: true,
+    dataRegisters,
+    controlRegisters,
+    flag: 0xc1829000,
+    lzcr: 8,
+    lastCycles: 8,
+    commands: 6,
+    unknownCommands: 1,
+    lastCommandWord: 0x140006,
+    lastCommandOpcode: 6,
+    programUsesGte: true,
+    ...overrides,
+  };
+}
+
+test('round 37 PSX graphics: GTE summary rows decode last command, FLAG bits, overflow/saturation, LZCR and counters', () => {
+  assert.equal(Object.keys(PSX_GTE_COMMAND_NAMES).length, 22);
+  assert.equal(PSX_GTE_COMMAND_NAMES[0x01], 'RTPS');
+  assert.equal(PSX_GTE_COMMAND_NAMES[0x06], 'NCLIP');
+  assert.equal(PSX_GTE_COMMAND_NAMES[0x30], 'RTPT');
+  assert.equal(PSX_GTE_COMMAND_NAMES[0x3f], 'NCCT');
+  assert.equal(PSX_GTE_FLAG_BITS.length, 20);
+  assert.deepEqual(PSX_GTE_FLAG_BITS.map((entry) => entry.bit), [31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12]);
+
+  const rows = psxGteRows(makeGteSample());
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Last GTE command')[1], 'NCLIP · opcode 0x06 · 8 cycles');
+  assert.match(byName('Last GTE command')[2], /0x00140006/);
+  assert.equal(byName('Command cycles')[1], '8 cycles');
+  assert.match(byName('Command cycles')[2], /lastCycles/);
+  assert.match(byName('FLAG')[1], /^0xC1829000 · /);
+  for (const term of ['31 Error (E)', '30 MAC1 positive overflow', '24 IR1 saturation', '23 IR2 saturation', '17 Divide overflow (H >= 2*SZ3)', '15 MAC0 negative overflow', '12 IR0 saturation']) {
+    assert.ok(byName('FLAG')[1].includes(term), `FLAG value names ${term}`);
+  }
+  assert.match(byName('FLAG')[2], /bit 31 Error \(E\) = OR of error bits 30-23 and 18-13 \(mask 0x7F87E000\)/);
+  assert.equal(byName('FLAG bit 31 · Error')[1], 'set');
+  assert.equal(byName('FLAG bit 30 · MAC1 positive overflow')[1], 'set');
+  const mac = byName('MAC overflow bits 25-30')[1];
+  for (const term of ['30 MAC1 positive overflow: set', '29 MAC2 positive overflow: clear', '28 MAC3 positive overflow: clear', '27 MAC1 negative overflow: clear', '26 MAC2 negative overflow: clear', '25 MAC3 negative overflow: clear']) {
+    assert.ok(mac.includes(term), `MAC overflow list names ${term}`);
+  }
+  const err = byName('Error bits 23-30')[1];
+  for (const term of ['30 MAC1 positive overflow: set', '29 MAC2 positive overflow: clear', '28 MAC3 positive overflow: clear', '27 MAC1 negative overflow: clear', '26 MAC2 negative overflow: clear', '25 MAC3 negative overflow: clear', '24 IR1 saturation: set', '23 IR2 saturation: set']) {
+    assert.ok(err.includes(term), `error bit list names ${term}`);
+  }
+  const lower = byName('Other FLAG bits 12-22')[1];
+  for (const term of ['22 IR3 saturation: clear', '21 Colour R saturation: clear', '20 Colour G saturation: clear', '19 Colour B saturation: clear', '18 SZ3/OTZ saturation: clear', '17 Divide overflow (H >= 2*SZ3): set', '16 MAC0 positive overflow: clear', '15 MAC0 negative overflow: set', '14 SX2 saturation: clear', '13 SY2 saturation: clear', '12 IR0 saturation: set']) {
+    assert.ok(lower.includes(term), `lower bit list names ${term}`);
+  }
+  assert.equal(byName('Overflow flags')[1], 'yes · 30 MAC1 positive overflow, 17 Divide overflow (H >= 2*SZ3), 15 MAC0 negative overflow');
+  assert.equal(byName('Saturation flags')[1], 'yes · 24 IR1 saturation, 23 IR2 saturation, 12 IR0 saturation');
+  assert.equal(byName('LZCR')[1], '8 leading bits');
+  assert.match(byName('LZCR')[2], /readLzcr\(\)/);
+  assert.match(byName('LZCR')[2], /register 31 reads the last command cycle count/);
+  assert.equal(byName('Commands executed')[1], '6 commands · 1 unknown');
+  assert.equal(byName('Model note')[1], 'ℹ info');
+  assert.match(byName('Model note')[2], /GTE results do not yet flow into the GPU display \(no drawn polygons\)/);
+  assert.match(byName('Model note')[2], /GPU can rasterise triangles \(R39\)/);
+  assert.match(byName('Model note')[2], /no GTE→GPU draw-command link/);
+  assert.equal(byName('Unavailable')[1], NA);
+  assert.match(byName('Unavailable')[2], /GTE→GPU draw pipeline/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  const de = psxGteRows(makeGteSample(), 'de');
+  assert.equal(de.find((row) => row[0] === 'Unavailable')[1], 'nicht verfügbar');
+  assert.match(de.find((row) => row[0] === 'Last GTE command')[2], /Last COP2 command word/);
+  assert.match(de.find((row) => row[0] === 'Unavailable')[2], /nicht verfügbar/);
+});
+
+test('round 37 PSX graphics: GTE rows name unknown and missing commands honestly and never report success', () => {
+  const unknown = psxGteRows(makeGteSample({ lastCommandOpcode: 0x1a, lastCommandWord: 0x4a000000, lastCycles: 1, commands: 1, unknownCommands: 1, flag: 0, controlRegisters: Array.from({ length: 32 }, (_, index) => (index === 31 ? 0 : 0)) }));
+  const u = (name) => unknown.find((row) => row[0] === name)[1];
+  assert.equal(u('Last GTE command'), 'Unknown opcode 0x1A · 1 cycle (no-op)');
+  assert.match(unknown.find((row) => row[0] === 'Last GTE command')[2], /Unknown opcodes execute as a no-op with FLAG cleared/);
+  assert.equal(u('Overflow flags'), 'no overflow flag set');
+  assert.equal(u('Saturation flags'), 'no saturation flag set');
+  assert.equal(u('FLAG bit 31 · Error'), 'clear');
+  assert.equal(u('FLAG bit 30 · MAC1 positive overflow'), 'clear');
+
+  const noCommand = psxGteRows(makeGteSample({ commands: 0, lastCommandOpcode: 0, lastCommandWord: 0, lastCycles: 0, flag: 0x00001000, controlRegisters: Array.from({ length: 32 }, (_, index) => (index === 31 ? 0x00001000 : 0)) }));
+  const n = (name) => noCommand.find((row) => row[0] === name)[1];
+  assert.equal(n('Last GTE command'), NA);
+  assert.match(noCommand.find((row) => row[0] === 'Last GTE command')[2], /No GTE command has executed yet/);
+  assert.equal(n('Command cycles'), NA);
+  assert.equal(n('LZCR'), '8 leading bits');
+  assert.equal(n('Overflow flags'), 'no overflow flag set');
+  assert.equal(n('Saturation flags'), 'yes · 12 IR0 saturation');
+  assert.equal(n('Commands executed'), '0 commands · 1 unknown');
+  assert.match(noCommand.find((row) => row[0] === 'Overflow flags')[2], /No GTE command has run yet/);
+
+  const missing = psxGteRows(null);
+  for (const name of ['Last GTE command', 'Command cycles', 'FLAG', 'FLAG bit 31 · Error', 'FLAG bit 30 · MAC1 positive overflow', 'MAC overflow bits 25-30', 'Error bits 23-30', 'Other FLAG bits 12-22', 'Overflow flags', 'Saturation flags', 'LZCR', 'Commands executed', 'Unavailable']) {
+    assert.equal(missing.find((row) => row[0] === name)[1], NA, `${name} not available`);
+  }
+  assert.equal(missing.find((row) => row[0] === 'Model note')[1], 'ℹ info');
+  assert.match(missing.find((row) => row[0] === 'Last GTE command')[2], /does not provide the GTE state \(not available\)/);
+  const missingDe = psxGteRows(null, 'de');
+  assert.equal(missingDe.find((row) => row[0] === 'LZCR')[1], 'nicht verfügbar');
+  assert.match(missingDe.find((row) => row[0] === 'Unavailable')[2], /nicht verfügbar/);
+});
+
+test('round 37 PSX graphics: GTE register tables show 32 data and 32 control registers with name, width, access and value', () => {
+  const gte = makeGteSample();
+  const data = psxGteRegisterTable(gte, 'data');
+  assert.deepEqual(data.columns, ['#', 'Register', 'Width', 'Access', 'Value']);
+  assert.equal(data.rows.length, 32);
+  assert.deepEqual(data.rows[0], { index: 0, name: 'VXY0', width: '32-bit (2×16)', access: 'read/write', cells: ['0', 'VXY0', '32-bit (2×16)', 'read/write', '0x00000000'] });
+  assert.equal(data.rows[9].cells[4], '0x00001234');
+  assert.equal(data.rows[14].name, 'SXY2 (SX2/SY2)');
+  assert.equal(data.rows[15].name, 'SXYP');
+  assert.match(data.rows[15].access, /^reads 0 · write pushes SXY FIFO$/);
+  assert.match(data.rows[28].access, /^reads 0 · write expands IRGB into IR1-3$/);
+  assert.match(data.rows[29].access, /^reads 0 · write ignored$/);
+  assert.equal(data.rows[30].name, 'LZCS');
+  assert.match(data.rows[30].access, /read\/write/);
+  assert.equal(data.rows[31].name, 'LZCR / cycles');
+  assert.equal(data.rows[31].width, '16-bit');
+  assert.match(data.rows[31].access, /^read-only/);
+  assert.equal(data.rows[31].cells[4], '0x00000008');
+  for (const row of data.rows) {
+    assert.ok(row.name && row.width && row.access, `data row ${row.index} complete`);
+    for (const cell of row.cells) assert.equal(typeof cell, 'string');
+  }
+
+  const control = psxGteRegisterTable(gte, 'control');
+  assert.equal(control.rows.length, 32);
+  assert.equal(control.rows[0].name, 'RT11-RT12');
+  assert.equal(control.rows[4].name, 'RT33');
+  assert.equal(control.rows[4].width, '16-bit');
+  assert.equal(control.rows[26].name, 'H');
+  assert.equal(control.rows[26].width, '16-bit');
+  assert.equal(control.rows[26].cells[4], '0x0000FFFF');
+  assert.equal(control.rows[29].name, 'ZSF3');
+  assert.equal(control.rows[30].name, 'ZSF4');
+  assert.equal(control.rows[31].name, 'FLAG');
+  assert.equal(control.rows[31].width, '32-bit');
+  assert.match(control.rows[31].access, /^read\/write \(write mask 0x7FFFF000\)$/);
+  assert.equal(control.rows[31].cells[4], '0xC1829000');
+  const rwNames = new Set(['VXY0', 'VZ0', 'RGBC', 'OTZ', 'IR0', 'SXY0', 'MAC0', 'MAC3', 'IRGB', 'ORGB', 'LZCS']);
+  for (const row of data.rows) {
+    if (rwNames.has(row.name)) assert.ok(row.access.startsWith('read/write') || row.access.startsWith('reads 0'), `${row.name} readable/writable or write-only view noted`);
+  }
+
+  // Missing values stay "not available"/"nicht verfügbar" instead of a fake 0.
+  const short = psxGteRegisterTable({ dataRegisters: [1, 2], controlRegisters: [] }, 'data');
+  assert.equal(short.rows.length, 32);
+  assert.equal(short.rows[0].cells[4], '0x00000001');
+  assert.equal(short.rows[2].cells[4], NA);
+  assert.equal(short.rows[31].cells[4], NA);
+  const shortDe = psxGteRegisterTable({ dataRegisters: [1, 2], controlRegisters: [] }, 'data', 'de');
+  assert.equal(shortDe.rows[31].cells[4], 'nicht verfügbar');
+  const noGte = psxGteRegisterTable(null, 'control');
+  assert.equal(noGte.rows, null);
+  assert.match(noGte.missing, /does not provide the GTE control registers \(not available\)/);
+  assert.match(psxGteRegisterTable(null, 'data', 'de').missing, /nicht verfügbar/);
+});
+
+test('round 37 PSX graphics: GTE hint explains the zero state without a GTE program and the live state while running', () => {
+  assert.match(psxGteHint(null), /load a GTE test program \(gte-\*\.hex\) and run it to see live values/);
+  assert.match(psxGteHint(null, 'de'), /Lade ein GTE-Testprogramm \(gte-\*\.hex\)/);
+  assert.match(psxGteHint(makeGteSample({ programUsesGte: false, commands: 0, lastCommandOpcode: 0, lastCycles: 0, flag: 0 })), /this program does not use the GTE, so the registers stay 0/);
+  assert.match(psxGteHint(makeGteSample({ programUsesGte: false, commands: 0, lastCommandOpcode: 0, lastCycles: 0, flag: 0 }), 'de'), /dieses Programm nutzt die GTE nicht, daher bleiben die Register 0/);
+  assert.match(psxGteHint(makeGteSample({ programUsesGte: true, commands: 0, lastCommandOpcode: 0, lastCycles: 0, flag: 0x1000 })), /no GTE command has executed yet – the registers are 0\. Run the program/);
+  assert.match(psxGteHint(makeGteSample({ programUsesGte: true, commands: 0, lastCommandOpcode: 0, lastCycles: 0, flag: 0x1000 }), 'de'), /noch kein GTE-Befehl ausgeführt – die Register sind 0\. Starte das Programm/);
+  assert.match(psxGteHint(makeGteSample()), /^GTE active: 6 command\(s\) executed; the registers show the live state of the running program\.$/);
+  assert.match(psxGteHint(makeGteSample(), 'de'), /^GTE aktiv: 6 Befehl\(e\) ausgeführt; die Register zeigen den aktuellen Stand des Programms\.$/);
 });
 
 test('round 36 PSX graphics: the Stimmen table lists all 24 voices and reads "nicht verfügbar" when data is missing', () => {

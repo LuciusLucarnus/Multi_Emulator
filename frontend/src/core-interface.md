@@ -1258,10 +1258,10 @@ addressed, sessions}, inputMask }`; all three are read live from the core.
 `getGraphicsSnapshot()` adds `kind: 'psx'`, `rom`, `audio.saveState`,
 `controller: { ...snap.controller, supported: true, interface: 'sio0',
 padModel: 'DigitalPad 5A41' }`, `inputs: { supported: true, keyboard: true,
-gamepad: true }`, `gpu`, `dma`, `timers`, `interrupts`, `cdrom`, `spu`,
+gamepad: true }`, `gpu`, `dma`, `timers`, `interrupts`, `cdrom`, `gte`, `spu`,
 `audio: { supported: true, sampleRate: 44100, channels: 2, stereo: true,
 source: 'PsxSpu stereo samples callback' }`, `audioOutput` and
-`modelLimits: ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']`. Fields
+`modelLimits: ['MMU/TLB', 'cache', 'BIOS/HLE']`. Fields
 the core does not provide stay absent/null and are shown as `not available` /
 `nicht verfügbar`; nothing is invented. Round 36 adds `spu: { voiceCount: 24,
 sampleRate: 44100, cyclesPerSample: 768, control, status, enabled, unmuted,
@@ -1295,7 +1295,16 @@ or null), status, motorOn, shellOpen, reading, readingAudio, cddaPlayback,
 paused, seeking, mode, audioMuted, filterFile, filterChannel, setlocLba,
 positionLba, lastDeliveredLba, lastMessage, counters }`. `hsts`, the FIFOs and
 the flags are read live from the core without clearing them; `imageLoaded` is
-always `false`.
+always `false`. Round 43/37 adds `gte` (also in `getDebugSnapshot()`):
+`{ present: true, dataRegisterCount: 32, controlRegisterCount: 32,
+dataRegisters[32] (via readDataRegister), controlRegisters[32] (via
+readControlRegister; [31] = FLAG), flag, lzcr (via readLzcr()), lastCycles,
+commands, unknownCommands, lastCommandWord, lastCommandOpcode (bits 0-5),
+programUsesGte }`; `program.usesGte` and `parsePsxTestProgram(...).usesGte`
+flag programs containing COP2/LWC2/SWC2 instructions, and `this.gte =
+machine.gte`. In this core data register 31 reads the last command cycle
+count; LZCR comes from `readLzcr()` (32 for LZCS=0). All 26 `gte-*.hex`
+programs run without a disc image or BIOS.
 - **Debugger**: `psx-graphics.js` formats the PSX panes: State (halted/end
 loop or running with a short reason, delay slot, load delay, last exception,
 cycles, instructions, frames), COP0 (SR with IEc/KUc/IM/BEV/CU0 bits, Cause
@@ -1333,11 +1342,23 @@ output with generated/pending/queued/drained frames, Peak/RMS and honest
 note` for the SPU model values and an `Unavailable` row for what the core
 does not model), Stimmen (a scrollable table of all 24 voices: `#`, Key
 on/release/off, ADSR phase, ADSR level, Vol L/R, Pitch, Start, Repeat, Loop
-flags, ENDX, Active) and System (core, program, program format, model limits,
-BIOS/HLE / CD / EXE, save state/input). The PSX tab strip has 13 tabs in a
-seven-column grid (two rows: 7+6); below 420 px it uses five columns (5+5+3),
-so no label is clipped and the strip never widens the dock. The Stimmen table
-scrolls horizontally inside its own `.dbg-psx-voices-wrap` box. Counters show
+flags, ENDX, Active), GTE (summary rows: last GTE command with name, opcode
+and cycle count; FLAG with bit 31 Error, bit 30 MAC1 positive overflow, MAC
+overflow bits 25–30, error bits 23–30 and lower bits 12–22 each named
+set/clear; overflow and saturation summaries; LZCR from `readLzcr()`;
+command counters; an info-only model note and an `Unavailable` row; two
+horizontally scrollable tables of all 32 data registers and all 32 control
+registers with `#`, name, width, access and live value; a `programUsesGte`
+hint explaining that registers are 0 until a `gte-*.hex` program runs and
+that they update live while it runs) and System (core with GTE, program,
+program format, model limits, a GTE info row with the honest GPU limit,
+BIOS/HLE / CD / EXE, save state/input). The PSX tab strip has 14 tabs in a
+seven-column grid (two rows: 7+7; GTE is appended last so the existing tabs
+keep their slots); below 420 px it uses five columns (5+5+4), so no label is
+clipped and the strip never widens the dock. The Stimmen table scrolls
+horizontally inside its own `.dbg-psx-voices-wrap` box and the GTE register
+tables inside `.dbg-psx-gte-wrap`; the longer PSX graphics meta line wraps in
+`.dbg-sec-head` instead of widening the dock. Counters show
 `Ticks` (`cycles`), `Instr` (`instructions`) and `Absolute` (`not available`).
 The register mask and disassembly mask use 32-bit addresses. The memory
 header reads `3 GiB · KUSEG/KSEG0/KSEG1`. Frame, Memory, Debugger and GPU
@@ -1346,27 +1367,44 @@ notices are `ℹ` notes (model limits, not errors). While the PSX core is
 running below 60 fps (threshold 57 fps), `#psx-fps-hint` inside the notice
 shows a DE/EN hint (`psx.fpsHint`).
 - **Catalog programs**: the picker lists the five `tests/psx/bins/*.hex`
-foundation programs as `psx/<name>.hex` and the 24 `tests/psx/programs/*.hex`
+foundation programs as `psx/<name>.hex` and the 50 `tests/psx/programs/*.hex`
 programs (nine round-39 GPU/DMA, the four round-40 `timer-compare-irq`,
 `timer-repeat-off`, `intc-ack` and `pad-query`, the four round-41
 `cdrom-commands`, `cdrom-read-mode1`, `cdrom-read-form2-whole` and
-`cdrom-error-paths`, plus the seven round-42 SPU programs `spu-adsr`,
+`cdrom-error-paths`, the seven round-42 SPU programs `spu-adsr`,
 `spu-loop`, `spu-noise`, `spu-pitch`, `spu-reverb`, `spu-transfer` and
-`spu-irq`) as `psx/programs/<name>.hex`; they all stay in the catalog and
-picker with DE/EN labels, summaries and search keywords. The seven SPU
-programs use topic `spu` (`Audio/SPU`), labels `PSX · Audio/SPU · …` and
-keywords `round 42`/`r42`, and run without a disc image; the four CD-ROM
-programs carry the honest image-needed note and are rejected on load because
-the frontend loads no disc image. `_startTestRom` routes
-`psx/programs/` entries to `../tests/psx/programs/` and all others to
-`../tests/psx/bins/`. `scripts/build.js` copies both folders and
-`scripts/check-rom-catalog.mjs` checks both directly with no exception
-(248 = 248: 113 NES, 83 GB, 23 SMS/GG, 29 PSX).
-- **Known gaps**: the SPU is present (24 ADPCM voices, ADSR, key on/off,
-loop/repeat/ENDX, noise LFSR, pitch modulation, reverb with 10 presets,
-transfer FIFO, IRQ9, 44.1 kHz stereo output); GTE, MMU/TLB, cache and
-BIOS/HLE are still not modelled; no BIOS, no CD images, no save states and no
-rewind. SPU model values (768 CPU cycles per 44.1 kHz sample, exact
+`spu-irq`, and the 26 round-43 GTE programs `gte-*.hex` from
+`systems/psx/tools/gte-catalog.js`) as `psx/programs/<name>.hex`; they all
+stay in the catalog and picker with DE/EN labels, summaries and search
+keywords. The seven SPU programs use topic `spu` (`Audio/SPU`), labels
+`PSX · Audio/SPU · …` and keywords `round 42`/`r42`, and run without a disc
+image; the four CD-ROM programs carry the honest image-needed note and are
+rejected on load because the frontend loads no disc image. The 26 GTE
+programs use topic `gte` (`Grafik/Vektorrechnung` / `Graphics/Vector math`),
+labels `PSX · Grafik/Vektorrechnung · …` / `PSX · Graphics/Vector math · …`,
+keywords `round 43`/`r43`/`gte`/`cop2` and run without a disc image or BIOS;
+`ROM_CATALOG` imports them from the core catalog with no filter/supplement
+left in the checker. `_startTestRom` routes `psx/programs/` entries to
+`../tests/psx/programs/` and all others to `../tests/psx/bins/`.
+`scripts/build.js` copies both folders and `scripts/check-rom-catalog.mjs`
+checks both directly with no exception (274 = 274: 113 NES, 83 GB, 23 SMS/GG,
+55 PSX).
+- **Known gaps**: GTE/COP2 is present (32 data and 32 control registers, all
+22 commands, UNR divide, FLAG/saturation, cycle count per command) and the SPU
+is present (24 ADPCM voices, ADSR, key on/off, loop/repeat/ENDX, noise LFSR,
+pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo
+output); `modelLimits` is now `MMU/TLB, cache, BIOS/HLE`; no BIOS, no CD
+images, no save states and no rewind. GTE model values (UNR/Newton-Raphson
+divide with the 257-byte table, 44-bit MAC1–3/32-bit MAC0 arithmetic,
+synchronous execution in one CPU step without pipeline stalls/CU2 gate,
+unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the
+last command cycles, LZCR via `readLzcr()`) are a `ℹ` info note
+(`romInfo.psxGteNote`, GTE tab model note), not an error. GTE results do not
+yet flow into the GPU display (no drawn polygons): the GTE test programs log
+results to RAM only, the frontend has no GTE→GPU draw-command link, and the
+GPU can rasterise triangles (round 39) but is not wired to GTE output; this is
+stated in `psx.notice`, `romInfo.psxGteNote`, the System tab GTE row and the
+GTE tab, as a note and not an error. SPU model values (768 CPU cycles per 44.1 kHz sample, exact
 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb
 coefficients with 10 PSX-SPX presets, transfer FIFO at 32 CPU cycles per
 halfword, KON/KOFF every second sample with 4-sample delay, immediate
@@ -1385,8 +1423,8 @@ the video clock divided by N: 10/8/7/5/4 for 256/320/368/512/640 px, default
 320 px; HBlank every 2154 CPU cycles, pulse width 2 timer ticks, ACK delay
 and /ACK pulse 100 CPU cycles each) and the remaining gaps are stated as `ℹ`
 hints in the ROM info line (`romInfo.psxGpuNote`, `romInfo.psxTimerNote`,
-`romInfo.psxSpuNote`, `romInfo.psxCdromNote`), the `.psx-notice` overlay and
-the System tab. `romInfo.psxNeedsImage` is shown when a program needs a disc
+`romInfo.psxSpuNote`, `romInfo.psxCdromNote`, `romInfo.psxGteNote`), the
+`.psx-notice` overlay and the System/GTE tabs. `romInfo.psxNeedsImage` is shown when a program needs a disc
 image.
 
 ## 11. Adding a real core (checklist)

@@ -226,9 +226,10 @@ export function psxSystemRows(gfx) {
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
   return [
-    ['Core', 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
+    ['Core', 'R3000A · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no cache, write queue or TLB.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
-    ['Model limits', 'ℹ GTE, MMU/TLB, cache, BIOS/HLE missing', 'ℹ Model limits, not errors: GTE, MMU/TLB, cache and BIOS/HLE are not built yet. ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
+    ['GTE', 'present · results not yet in GPU display', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE results do not yet flow into the GPU display (no drawn polygons): the GTE test programs log results to RAM only and the frontend does not turn GTE output into GPU draw commands; the GPU rasteriser can draw triangles (round 39), but there is no GTE→GPU link yet (note, not an error). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
+    ['Model limits', 'ℹ MMU/TLB, cache, BIOS/HLE missing', 'ℹ Model limits, not errors: MMU/TLB, cache and BIOS/HLE are not built yet. ℹ GTE: see the GTE row; GTE results are not yet fed into the GPU display (note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
     ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run CD-ROM test programs that need the core-owned R41 image), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
     ['Save state', NA, 'Save states and rewind are not implemented in the PSX core yet (not available, not an error).'],
     ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
@@ -1119,4 +1120,262 @@ export function psxSpuVoiceRows(spu, lang = 'en') {
   }
   const activeCount = rows.filter((row) => row.active).length;
   return { columns, rows, summary, missing: null, activeCount };
+}
+
+// ---- GTE (Round 37) -------------------------------------------------------
+
+/** Official GTE command opcodes (bits 0-5 of the COP2 command word) and names. */
+export const PSX_GTE_COMMAND_NAMES = Object.freeze({
+  0x01: 'RTPS', 0x06: 'NCLIP', 0x0c: 'OP', 0x10: 'DPCS', 0x11: 'INTPL', 0x12: 'MVMVA',
+  0x13: 'NCDS', 0x14: 'CDP', 0x16: 'NCDT', 0x1b: 'NCCS', 0x1c: 'CC', 0x1e: 'NCS',
+  0x20: 'NCT', 0x28: 'SQR', 0x29: 'DCPL', 0x2a: 'DPCT', 0x2d: 'AVSZ3', 0x2e: 'AVSZ4',
+  0x30: 'RTPT', 0x3d: 'GPF', 0x3e: 'GPL', 0x3f: 'NCCT',
+});
+
+const GTE_RW = 'read/write';
+const GTE_READ_ZERO = 'reads 0 · ';
+const GTE_DATA_INFO = Object.freeze([
+  ['VXY0', '32-bit (2×16)', GTE_RW], ['VZ0', '16-bit', GTE_RW],
+  ['VXY1', '32-bit (2×16)', GTE_RW], ['VZ1', '16-bit', GTE_RW],
+  ['VXY2', '32-bit (2×16)', GTE_RW], ['VZ2', '16-bit', GTE_RW],
+  ['RGBC', '32-bit (4×8)', GTE_RW], ['OTZ', '16-bit', GTE_RW],
+  ['IR0', '16-bit', GTE_RW], ['IR1', '16-bit', GTE_RW], ['IR2', '16-bit', GTE_RW], ['IR3', '16-bit', GTE_RW],
+  ['SXY0', '32-bit (2×16)', GTE_RW], ['SXY1', '32-bit (2×16)', GTE_RW],
+  ['SXY2 (SX2/SY2)', '32-bit (2×16)', GTE_RW],
+  ['SXYP', '32-bit (2×16)', `${GTE_READ_ZERO}write pushes SXY FIFO`],
+  ['SZ0', '16-bit', GTE_RW], ['SZ1', '16-bit', GTE_RW], ['SZ2', '16-bit', GTE_RW], ['SZ3', '16-bit', GTE_RW],
+  ['RGB0', '32-bit', GTE_RW], ['RGB1', '32-bit', GTE_RW], ['RGB2', '32-bit', GTE_RW], ['RES1', '32-bit', GTE_RW],
+  ['MAC0', '32-bit', GTE_RW], ['MAC1', '32-bit', GTE_RW], ['MAC2', '32-bit', GTE_RW], ['MAC3', '32-bit', GTE_RW],
+  ['IRGB', '32-bit', `${GTE_READ_ZERO}write expands IRGB into IR1-3`],
+  ['ORGB', '32-bit', `${GTE_READ_ZERO}write ignored`],
+  ['LZCS', '32-bit', 'read/write · write updates LZCR'],
+  ['LZCR / cycles', '16-bit', 'read-only · returns last command cycles'],
+]);
+const GTE_CONTROL_INFO = Object.freeze([
+  ['RT11-RT12', '32-bit (2×16)', GTE_RW], ['RT13-RT21', '32-bit (2×16)', GTE_RW],
+  ['RT22-RT23', '32-bit (2×16)', GTE_RW], ['RT31-RT32', '32-bit (2×16)', GTE_RW],
+  ['RT33', '16-bit', GTE_RW], ['TRX', '32-bit', GTE_RW], ['TRY', '32-bit', GTE_RW], ['TRZ', '32-bit', GTE_RW],
+  ['L11-L12', '32-bit (2×16)', GTE_RW], ['L13-L21', '32-bit (2×16)', GTE_RW],
+  ['L22-L23', '32-bit (2×16)', GTE_RW], ['L31-L32', '32-bit (2×16)', GTE_RW],
+  ['L33', '16-bit', GTE_RW], ['RBK', '32-bit', GTE_RW], ['GBK', '32-bit', GTE_RW], ['BBK', '32-bit', GTE_RW],
+  ['LR1-LR2', '32-bit (2×16)', GTE_RW], ['LR3-LG1', '32-bit (2×16)', GTE_RW],
+  ['LG2-LG3', '32-bit (2×16)', GTE_RW], ['LB1-LB2', '32-bit (2×16)', GTE_RW],
+  ['LB3', '16-bit', GTE_RW], ['RFC', '32-bit', GTE_RW], ['GFC', '32-bit', GTE_RW], ['BFC', '32-bit', GTE_RW],
+  ['OFX', '32-bit', GTE_RW], ['OFY', '32-bit', GTE_RW], ['H', '16-bit', 'read/write (signed 16-bit)'],
+  ['DQA', '16-bit', 'read/write (signed 16-bit)'], ['DQB', '32-bit', GTE_RW],
+  ['ZSF3', '16-bit', 'read/write (signed 16-bit)'], ['ZSF4', '16-bit', 'read/write (signed 16-bit)'],
+  ['FLAG', '32-bit', 'read/write (write mask 0x7FFFF000)'],
+]);
+
+/** FLAG bits 31..12 with names; groups drive the overflow and saturation rows. */
+export const PSX_GTE_FLAG_BITS = Object.freeze([
+  { bit: 31, name: 'Error (E)', group: 'error' },
+  { bit: 30, name: 'MAC1 positive overflow', group: 'overflow' },
+  { bit: 29, name: 'MAC2 positive overflow', group: 'overflow' },
+  { bit: 28, name: 'MAC3 positive overflow', group: 'overflow' },
+  { bit: 27, name: 'MAC1 negative overflow', group: 'overflow' },
+  { bit: 26, name: 'MAC2 negative overflow', group: 'overflow' },
+  { bit: 25, name: 'MAC3 negative overflow', group: 'overflow' },
+  { bit: 24, name: 'IR1 saturation', group: 'saturation' },
+  { bit: 23, name: 'IR2 saturation', group: 'saturation' },
+  { bit: 22, name: 'IR3 saturation', group: 'saturation' },
+  { bit: 21, name: 'Colour R saturation', group: 'saturation' },
+  { bit: 20, name: 'Colour G saturation', group: 'saturation' },
+  { bit: 19, name: 'Colour B saturation', group: 'saturation' },
+  { bit: 18, name: 'SZ3/OTZ saturation', group: 'saturation' },
+  { bit: 17, name: 'Divide overflow (H >= 2*SZ3)', group: 'overflow' },
+  { bit: 16, name: 'MAC0 positive overflow', group: 'overflow' },
+  { bit: 15, name: 'MAC0 negative overflow', group: 'overflow' },
+  { bit: 14, name: 'SX2 saturation', group: 'saturation' },
+  { bit: 13, name: 'SY2 saturation', group: 'saturation' },
+  { bit: 12, name: 'IR0 saturation', group: 'saturation' },
+]);
+
+function gteFlagSet(flag, bit) {
+  return (flag & (1 << bit)) !== 0;
+}
+
+function gteBitList(flag, bits) {
+  return bits.map((entry) => `${entry.bit} ${entry.name}: ${gteFlagSet(flag, entry.bit) ? 'set' : 'clear'}`).join(' · ');
+}
+
+/**
+ * Register table for the PSX debugger GTE tab: 32 data or 32 control
+ * registers with index, name, width, access and live value (or "not
+ * available"/"nicht verfügbar"). Every register row stays present even when
+ * the core provides only part of the values.
+ */
+export function psxGteRegisterTable(gte, kind = 'data', lang = 'en') {
+  const na = naFor(lang);
+  const isControl = kind === 'control';
+  const info = isControl ? GTE_CONTROL_INFO : GTE_DATA_INFO;
+  const columns = ['#', 'Register', 'Width', 'Access', 'Value'];
+  const g = gte && typeof gte === 'object' ? gte : null;
+  if (!g) {
+    return {
+      columns,
+      rows: null,
+      missing: `The snapshot does not provide the GTE ${isControl ? 'control' : 'data'} registers (${na}).`,
+    };
+  }
+  const raw = isControl ? g.controlRegisters : g.dataRegisters;
+  const list = Array.isArray(raw) ? raw : [];
+  const rows = info.map((entry, index) => {
+    const value = list[index];
+    const valueText = isNum(value) ? `0x${hex8(value)}` : na;
+    return {
+      index,
+      name: entry[0],
+      width: entry[1],
+      access: entry[2],
+      cells: [String(index), entry[0], entry[1], entry[2], valueText],
+    };
+  });
+  return { columns, rows, missing: null };
+}
+
+/**
+ * Dynamic hint line for the GTE tab: without a GTE program the registers
+ * stay 0; while a GTE program runs the registers change with the live state.
+ */
+export function psxGteHint(gte, lang = 'en') {
+  const de = naFor(lang) !== NA;
+  const na = naFor(lang);
+  const g = gte && typeof gte === 'object' ? gte : null;
+  if (!g) {
+    return de
+      ? `GTE ${na}: Lade ein GTE-Testprogramm (gte-*.hex) und starte es, um Live-Werte zu sehen.`
+      : `GTE ${na}: load a GTE test program (gte-*.hex) and run it to see live values.`;
+  }
+  if (!(isNum(g.commands) && g.commands > 0)) {
+    if (g.programUsesGte === true) {
+      return de
+        ? 'Hinweis: GTE-Programm geladen, aber noch kein GTE-Befehl ausgeführt – die Register sind 0. Starte das Programm, um Live-Werte zu sehen.'
+        : 'Note: GTE program loaded, but no GTE command has executed yet – the registers are 0. Run the program to see live values.';
+    }
+    return de
+      ? 'Hinweis: Lade ein GTE-Testprogramm (gte-*.hex) und starte es – dieses Programm nutzt die GTE nicht, daher bleiben die Register 0.'
+      : 'Note: load a GTE test program (gte-*.hex) and run it – this program does not use the GTE, so the registers stay 0.';
+  }
+  return de
+    ? `GTE aktiv: ${g.commands} Befehl(e) ausgeführt; die Register zeigen den aktuellen Stand des Programms.`
+    : `GTE active: ${g.commands} command(s) executed; the registers show the live state of the running program.`;
+}
+
+/**
+ * Summary rows for the PSX debugger GTE tab: last command with name and
+ * cycle count, decoded FLAG (bit 31/30, error bits 23-30 and lower bits),
+ * overflow/saturation of the last command, LZCR from readLzcr() and the
+ * command counters. Missing fields read "not available"/"nicht verfügbar".
+ */
+export function psxGteRows(gte, lang = 'en') {
+  const na = naFor(lang);
+  const g = gte && typeof gte === 'object' ? gte : null;
+  const modelNote = 'ℹ GTE model values (info, not errors, not a silicon measurement): UNR Newton-Raphson divide with the 257-byte table (no real division), 44-bit MAC1-3/32-bit MAC0 fixed-point arithmetic, FLAG cleared at the start of every command with bit 31 as the OR of error bits 30-23/18-13, synchronous execution in one CPU step without pipeline stalls or CU2 gate, unknown opcode 1 cycle no-op, registers 15/28/29 read 0 (writes push SXY, expand IRGB or are ignored), register 31 reads the last command cycle count instead of LZCR, LZCR via readLzcr(). ℹ GTE results do not yet flow into the GPU display (no drawn polygons): the GTE test programs log results to RAM and the frontend has no GTE→GPU draw-command link; the GPU can rasterise triangles (R39), but GTE output is not wired to it (note, not an error).';
+  const unavailableDesc = `Not modelled in this GTE: pipeline stalls/CU2 gate, GTE interrupt/timing coupling, LZCR through data register 31 (readLzcr() only), DCPL alias 1Ah, hardware measurement of flag/rounding details and the GTE→GPU draw pipeline. Fields the core does not provide read "${na}".`;
+  const flagBits31 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 31);
+  const flagBit30 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 30);
+  const macOverflowBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.group === 'overflow' && entry.bit >= 25 && entry.bit <= 30);
+  const errorBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.bit >= 23 && entry.bit <= 30);
+  const lowerBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.bit >= 12 && entry.bit <= 22);
+  const overflowBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.group === 'overflow');
+  const saturationBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.group === 'saturation');
+
+  const rowNames = [
+    'Last GTE command', 'Command cycles', 'FLAG',
+    'FLAG bit 31 · Error', 'FLAG bit 30 · MAC1 positive overflow',
+    'MAC overflow bits 25-30', 'Error bits 23-30', 'Other FLAG bits 12-22',
+    'Overflow flags', 'Saturation flags', 'LZCR', 'Commands executed', 'Model note', 'Unavailable',
+  ];
+  if (!g) {
+    return rowNames.map((name) => {
+      if (name === 'Model note') return [name, 'ℹ info', modelNote];
+      if (name === 'Unavailable') return [name, na, unavailableDesc];
+      return [name, na, `The snapshot does not provide the GTE state (${na}). Load and run a GTE test program (gte-*.hex).`];
+    });
+  }
+
+  const commands = isNum(g.commands) ? g.commands : null;
+  const unknownCommands = isNum(g.unknownCommands) ? g.unknownCommands : null;
+  const opcode = isNum(g.lastCommandOpcode) ? (g.lastCommandOpcode & 0x3f) : null;
+  const cycles = isNum(g.lastCycles) ? (g.lastCycles >>> 0) : null;
+  const word = isNum(g.lastCommandWord) ? (g.lastCommandWord >>> 0) : null;
+  const hasCommand = opcode !== null && (commands === null || commands > 0);
+  let lastText = na;
+  let lastDesc = `No GTE command has executed yet (${na}). Load and run a GTE test program (gte-*.hex); the registers stay 0 until then.`;
+  let cyclesText = na;
+  let cyclesDesc = `The core reports no cycle count until a GTE command runs (${na}).`;
+  if (hasCommand) {
+    const name = PSX_GTE_COMMAND_NAMES[opcode] || null;
+    const cyc = cycles === null ? na : String(cycles);
+    if (name) {
+      lastText = `${name} · opcode 0x${hex2(opcode)} · ${cyc} cycle${cycles === 1 ? '' : 's'}`;
+    } else {
+      lastText = `Unknown opcode 0x${hex2(opcode)} · ${cyc} cycle${cycles === 1 ? '' : 's'} (no-op)`;
+    }
+    lastDesc = `Last COP2 command word ${word === null ? na : `0x${hex8(word)}`}: opcode bits 0-5 = 0x${hex2(opcode)}; the name comes from the 22 official GTE commands.${name ? '' : ' Unknown opcodes execute as a no-op with FLAG cleared.'}`;
+    if (cycles !== null) {
+      cyclesText = `${cycles} cycle${cycles === 1 ? '' : 's'}`;
+      cyclesDesc = 'Cycles of the last GTE command from the core (lastCycles / getCommandCyclesLast(), CFC2 register 31). Cycle table from PSX-SPX/DuckStation; unknown opcodes cost 1 cycle (PsxEmu model). Execution is synchronous in one CPU step without pipeline stalls.';
+    }
+  }
+
+  const flag = isNum(g.flag) ? (g.flag >>> 0) : null;
+  let flagText = na;
+  let flagDesc = `FLAG (CFC2 register 31) ${na}: the snapshot does not provide the GTE FLAG register.`;
+  let bit31Text = na;
+  let bit30Text = na;
+  let macOverflowText = na;
+  let errorBitsText = na;
+  let lowerBitsText = na;
+  let overflowText = na;
+  let saturationText = na;
+  if (flag !== null) {
+    const setBits = PSX_GTE_FLAG_BITS.filter((entry) => gteFlagSet(flag, entry.bit));
+    flagText = `0x${hex8(flag)} · ${setBits.length ? setBits.map((entry) => `${entry.bit} ${entry.name}`).join(', ') : 'no flag bits set'}`;
+    flagDesc = 'FLAG (CFC2 register 31): bit 31 Error (E) = OR of error bits 30-23 and 18-13 (mask 0x7F87E000); bit 30 MAC1 positive overflow. Writes are masked to 0x7FFFF000 and bit 31 is recomputed by the core. FLAG is cleared at the start of every GTE command.';
+    bit31Text = gteFlagSet(flag, 31) ? 'set' : 'clear';
+    bit30Text = gteFlagSet(flag, 30) ? 'set' : 'clear';
+    macOverflowText = gteBitList(flag, macOverflowBits);
+    errorBitsText = gteBitList(flag, errorBits);
+    lowerBitsText = gteBitList(flag, lowerBits);
+    const overflowSet = overflowBits.filter((entry) => gteFlagSet(flag, entry.bit));
+    const saturationSet = saturationBits.filter((entry) => gteFlagSet(flag, entry.bit));
+    overflowText = overflowSet.length ? `yes · ${overflowSet.map((entry) => `${entry.bit} ${entry.name}`).join(', ')}` : 'no overflow flag set';
+    saturationText = saturationSet.length ? `yes · ${saturationSet.map((entry) => `${entry.bit} ${entry.name}`).join(', ')}` : 'no saturation flag set';
+  }
+  const lastStateDesc = hasCommand
+    ? 'FLAG holds the last command result: it is cleared at the start of every GTE command and shows overflow/saturation flags, not an abort.'
+    : 'No GTE command has run yet; this is the current FLAG register value.';
+
+  let lzcrText = na;
+  let lzcrDesc = `LZCR ${na}: the snapshot does not provide LZCR (readLzcr()).`;
+  if (isNum(g.lzcr)) {
+    lzcrText = `${g.lzcr} leading bit${g.lzcr === 1 ? '' : 's'}`;
+    lzcrDesc = `LZCR from readLzcr(): leading-bit count of LZCS (data register 30).${isNum(g.lzcs) ? ` LZCS = 0x${hex8(g.lzcs)}.` : ''} In this core data register 31 reads the last command cycle count instead of LZCR; LZCR stays available through readLzcr().`;
+  }
+
+  let commandsText = na;
+  let commandsDesc = `GTE command counter ${na}: the snapshot does not provide it.`;
+  if (commands !== null) {
+    commandsText = `${commands} command${commands === 1 ? '' : 's'}${unknownCommands === null ? '' : ` · ${unknownCommands} unknown`}`;
+    commandsDesc = 'GTE commands executed since reset (unknown opcodes run as a no-op with FLAG cleared and cost 1 cycle). The register snapshot is read live with readDataRegister/readControlRegister.';
+  }
+
+  return [
+    ['Last GTE command', lastText, lastDesc],
+    ['Command cycles', cyclesText, cyclesDesc],
+    ['FLAG', flagText, flagDesc],
+    ['FLAG bit 31 · Error', bit31Text, 'Bit 31 is the error summary bit E: set when any error bit 30-23 or 18-13 is set. It is not an independent sticky bit; the core recomputes it after each command and write.'],
+    ['FLAG bit 30 · MAC1 positive overflow', bit30Text, 'Bit 30: MAC1 positive overflow (MAC1 > 2^43-1); part of the error bits 23-30.'],
+    ['MAC overflow bits 25-30', macOverflowText, 'FLAG bits 30-25: MAC1-MAC3 positive/negative overflow, each named with set/clear.'],
+    ['Error bits 23-30', errorBitsText, 'Error bits 23-30, each named with set/clear: bits 30-25 MAC1-MAC3 positive/negative overflow, 24 IR1 saturation, 23 IR2 saturation. All of them are part of bit 31 (Error).'],
+    ['Other FLAG bits 12-22', lowerBitsText, 'Remaining FLAG bits 22-12, each named with set/clear: IR3/colour/SZ3-OTZ/SX2/SY2/IR0 saturation, divide overflow and MAC0 positive/negative overflow.'],
+    ['Overflow flags', overflowText, `FLAG overflow bits ${flagBits31 ? '(bit 31 is the error summary, not an overflow bit)' : ''}: 30-25 MAC1-MAC3 positive/negative overflow, 17 divide overflow (H >= 2*SZ3), 16 MAC0 positive overflow, 15 MAC0 negative overflow. ${lastStateDesc}`],
+    ['Saturation flags', saturationText, `FLAG saturation bits 24-18 (IR1-3, colour R/G/B, SZ3/OTZ) and 14-12 (SX2, SY2, IR0). ${lastStateDesc}`],
+    ['LZCR', lzcrText, lzcrDesc],
+    ['Commands executed', commandsText, commandsDesc],
+    ['Model note', 'ℹ info', modelNote],
+    ['Unavailable', na, unavailableDesc],
+  ];
 }

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   PsxAdapter,
   parsePsxTestProgram,
+  psxProgramUsesGte,
   PSX_ADAPTER_MEMORY_SIZE,
   PSX_CYCLES_PER_FRAME,
   PSX_CPU_CLOCK,
@@ -213,7 +214,7 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(typeof gfx.controller.mode, 'number', 'graphics snapshot keeps the live controller registers');
   assert.ok(gfx.controller.pad && gfx.controller.pad.present, 'graphics snapshot keeps the DigitalPad state');
   assert.equal(gfx.inputs.supported, true);
-  assert.deepEqual([...gfx.modelLimits], ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
   assert.equal(gfx.program.origin, 0x80010000);
   assert.equal(typeof gfx.cdrom.hsts, 'number', 'graphics snapshot carries the live CD-ROM controller state');
   assert.equal(gfx.cdrom.imageLoaded, false, 'the frontend loads no CD image');
@@ -460,6 +461,16 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   for (const term of ['GTE', 'MMU/TLB', 'Cache', 'cache', 'BIOS/HLE']) {
     assert.ok(de.includes(term) || en.includes(term), `limits name ${term}`);
   }
+  assert.match(de, /Hinweis zum GTE \(kein Fehler\): Die GTE rechnet/);
+  assert.match(en, /GTE note \(not an error\): the GTE computes/);
+  for (const term of ['GPU-Darstellung', 'keine Polygone', 'GTE→GPU', 'readLzcr', 'Runde 39']) {
+    assert.ok(de.includes(term), `GTE note DE names ${term}`);
+  }
+  for (const term of ['GPU display', 'no polygons', 'GTE→GPU', 'readLzcr', 'round 39']) {
+    assert.ok(en.includes(term), `GTE note EN names ${term}`);
+  }
+  assert.doesNotMatch(de, /⚠/);
+  assert.doesNotMatch(en, /⚠/);
   assert.match(de, /Hinweis zum CD-ROM-Modell \(kein Fehler\): Timings 120\/240\/300\/600 CPU-Zyklen/);
   assert.match(en, /CD-ROM model note \(not an error\): timings 120\/240\/300\/600 CPU cycles/);
   assert.match(de, /Test-20h-Antwort fest 99h,02h,01h,C3h/);
@@ -581,7 +592,7 @@ test('round 33 PSX: GPU and DMA snapshots start clean and the first frame is bla
   const gfx = adapter.getGraphicsSnapshot();
   assert.equal(gfx.kind, 'psx');
   assert.ok(gfx.gpu && gfx.dma && gfx.timers && gfx.interrupts && gfx.controller, 'graphics snapshot carries GPU, DMA, timer, INTC and controller state');
-  assert.deepEqual([...gfx.modelLimits], ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
   assert.equal(gfx.cdrom.imageLoaded, false);
 });
 
@@ -957,7 +968,7 @@ test('round 35 PSX: the adapter builds the core CD-ROM unit, loads no image and 
   assert.equal(cd.counters.commandWrites, 0);
   const gfx = adapter.getGraphicsSnapshot();
   assert.ok(gfx.cdrom, 'graphics snapshot carries the CD-ROM state');
-  assert.deepEqual(gfx.modelLimits, ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual(gfx.modelLimits, ['MMU/TLB', 'cache', 'BIOS/HLE']);
   // Reset keeps the snapshot clean and the controller attached.
   adapter.reset();
   assert.equal(adapter.getDebugSnapshot().cdrom.hsts, 0x18);
@@ -1151,7 +1162,7 @@ test('round 36 PSX: the adapter builds the core SPU and exposes the live registe
   assert.match(gfx.audio.source, /PsxSpu stereo samples callback/);
   assert.equal(gfx.audioOutput.enabled, false);
   assert.ok(gfx.spu && gfx.spu.voices.length === 24, 'graphics snapshot carries the SPU state');
-  assert.deepEqual([...gfx.modelLimits], ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
   // Reset keeps the SPU attached and the snapshot clean.
   adapter.reset();
   assert.equal(adapter.spu, adapter.machine.spu);
@@ -1258,4 +1269,91 @@ test('round 36 PSX: live SPU state shows KON/ENDX, the Hall reverb preset and IR
   const raw = tone.drainAudio();
   assert.ok(raw.length > 0 && raw.length % 2 === 0);
   assert.ok(raw.some((value) => value !== 0));
+});
+
+test('round 37 PSX: all 26 GTE programs run without CD image and expose the live GTE snapshot', async () => {
+  const { PSX_GTE_CATALOG } = await import('../../systems/psx/tools/gte-catalog.js');
+  const progDir = new URL('../../tests/psx/programs/', import.meta.url);
+  const names = PSX_GTE_CATALOG.map((entry) => entry.file).sort();
+  assert.equal(names.length, 26);
+  for (const name of names) {
+    const bytes = new Uint8Array(readFileSync(new URL(name, progDir)));
+    const parsed = parsePsxTestProgram(bytes);
+    assert.equal(parsed.ok, true, `${name} parses`);
+    assert.equal(parsed.usesGte, true, `${name} uses COP2/LWC2/SWC2`);
+    const adapter = new PsxAdapter({ system: PSX, rom: bytes, audio: false });
+    assert.equal(adapter.gte, adapter.machine.gte, `${name}: adapter exposes the core GTE`);
+    assert.equal(adapter.program.usesGte, true, `${name}: program flag usesGte`);
+    const before = adapter.getDebugSnapshot().gte;
+    assert.equal(before.present, true);
+    assert.equal(before.programUsesGte, true);
+    assert.equal(before.dataRegisters.length, 32);
+    assert.equal(before.controlRegisters.length, 32);
+    assert.ok(before.dataRegisters.every((value) => value === 0), `${name}: data registers start at 0`);
+    assert.ok(before.controlRegisters.every((value) => value === 0), `${name}: control registers start at 0`);
+    assert.equal(before.flag, 0);
+    assert.equal(before.lzcr, adapter.machine.gte.readLzcr(), `${name}: LZCR starts at the core value (32 for LZCS=0)`);
+    assert.equal(before.commands, 0);
+    assert.equal(before.unknownCommands, 0);
+    assert.equal(adapter.getDebugSnapshot().cdrom.imageLoaded, false, `${name}: no CD image`);
+
+    const result = adapter.runFrame(0);
+    assert.equal(result.stopped, 'halt', `${name} halts without a CD image or BIOS`);
+    const gfx = adapter.getGraphicsSnapshot();
+    assert.ok(gfx.gte, `${name}: graphics snapshot carries the GTE state`);
+    const g = gfx.gte;
+    assert.equal(g.present, true);
+    assert.equal(g.programUsesGte, true);
+    assert.equal(g.dataRegisters.length, 32);
+    assert.equal(g.controlRegisters.length, 32);
+    assert.ok(g.dataRegisters.every((value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff), `${name}: 32-bit data registers`);
+    assert.ok(g.controlRegisters.every((value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff), `${name}: 32-bit control registers`);
+    assert.equal(g.flag, g.controlRegisters[31], `${name}: FLAG is control register 31`);
+    assert.equal(g.flag, adapter.machine.gte.flag);
+    assert.equal(g.lzcr, adapter.machine.gte.readLzcr(), `${name}: LZCR comes from readLzcr()`);
+    assert.equal(g.lastCycles, adapter.machine.gte.lastCycles, `${name}: last command cycles`);
+    assert.equal(g.lastCommandWord, adapter.machine.gte.lastCommand >>> 0, `${name}: last command word`);
+    assert.ok(g.lastCommandOpcode === null || (g.lastCommandOpcode >= 0 && g.lastCommandOpcode <= 0x3f));
+    assert.equal(g.dataRegisters[31], g.lastCycles >>> 0, `${name}: data register 31 reads the last command cycles in this core`);
+    assert.ok(g.commands > 0 || g.flag !== 0 || g.dataRegisters.some((value) => value !== 0) || g.controlRegisters.some((value) => value !== 0), `${name}: registers change when the program runs`);
+    assert.deepEqual([...adapter.getGraphicsSnapshot().modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
+  }
+
+  // Spot checks from the core round 43: register test writes FLAG/LZCR without a command,
+  // flags test executes NCLIP with MAC0 negative overflow (FLAG 0x80008000).
+  const regs = new PsxAdapter({ system: PSX, rom: new Uint8Array(readFileSync(new URL('gte-registers.hex', progDir))), audio: false });
+  regs.runFrame(0);
+  const gr = regs.getDebugSnapshot().gte;
+  assert.equal(gr.commands, 0);
+  assert.equal(gr.unknownCommands, 0);
+  assert.equal(gr.flag, 0x1000);
+  assert.equal(gr.lzcr, 8);
+  assert.equal(gr.lastCycles, 0);
+  assert.equal(gr.dataRegisters[31], 0);
+
+  const flags = new PsxAdapter({ system: PSX, rom: new Uint8Array(readFileSync(new URL('gte-flags.hex', progDir))), audio: false });
+  flags.runFrame(0);
+  const gf = flags.getDebugSnapshot().gte;
+  assert.equal(gf.commands, 6);
+  assert.equal(gf.lastCommandOpcode, 6, 'last command is NCLIP (opcode 0x06)');
+  assert.equal(gf.lastCycles, 8);
+  assert.equal(gf.flag, 0x80008000);
+  assert.equal(gf.controlRegisters[31], 0x80008000);
+  assert.equal(flags.program.usesGte, true);
+
+  // A plain non-GTE PSX program keeps the registers at 0 and reports programUsesGte false.
+  const alu = makeAdapter('alu.hex');
+  assert.equal(psxProgramUsesGte(parsePsxTestProgram(readBin('alu.hex')).words), false);
+  alu.runFrame(0);
+  const ga = alu.getDebugSnapshot().gte;
+  assert.equal(ga.present, true);
+  assert.equal(ga.programUsesGte, false);
+  assert.equal(ga.commands, 0);
+  assert.ok(ga.dataRegisters.every((value) => value === 0));
+  assert.ok(ga.controlRegisters.every((value) => value === 0));
+  assert.equal(ga.flag, 0);
+  assert.equal(ga.lastCycles, 0);
+  assert.equal(ga.lzcr, 32, 'LZCR of LZCS=0 is 32 leading bits straight from readLzcr()');
+  assert.equal(alu.program.usesGte, false);
+  assert.equal(parsePsxTestProgram(readBin('alu.hex')).usesGte, false);
 });

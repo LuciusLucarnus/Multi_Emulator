@@ -189,6 +189,16 @@
   white-space: nowrap;
 }
 
+/* Round 37: the PSX graphics meta line grew with GTE; let it wrap inside
+   narrow docks (390 px) instead of widening the debugger body. */
+.dbg-sec-head .dbg-meta[data-dbg-gfx-meta] {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
+  line-height: 1.35;
+}
+
 /* --- registers ---------------------------------------------------------- */
 
 .dbg-regs {
@@ -879,12 +889,14 @@
   margin-top: 8px;
 }
 
-/* PSX Round 33/34/35/36: GPU command lists, VRAM view, Timer, Interrupts,
-   Controller, CD-ROM, SPU and Stimmen tabs. The tab strip uses a 7-column grid
-   (13 tabs = two balanced rows 7+6) on desktop and landscape, and 5 columns
-   (3 rows 5+5+3) below 420 px so no label is clipped and the strip never
-   widens the dock or toolbar; the VRAM picture and the voices table scroll
-   inside their own boxes and must never widen the panel or toolbar. */
+/* PSX Round 33/34/35/36/37: GPU command lists, VRAM view, Timer, Interrupts,
+   Controller, CD-ROM, SPU, Stimmen and GTE tabs. The tab strip uses a 7-column
+   grid (14 tabs = two balanced rows 7+7) on desktop and landscape, and 5
+   columns (3 rows 5+5+4) below 420 px so no label is clipped and the strip
+   never widens the dock or toolbar; the VRAM picture, the voices table and the
+   GTE register tables scroll inside their own boxes and must never widen the
+   panel or toolbar. The GTE tab is appended last so the existing tab positions
+   stay unchanged. */
 .dbg-psx-tabs {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -919,7 +931,8 @@
 }
 
 /* Round 36: SPU voices table (24 rows, scrolls inside its own box). */
-.dbg-psx-voices-wrap {
+.dbg-psx-voices-wrap,
+.dbg-psx-gte-wrap {
   max-width: 100%;
   margin-top: 8px;
   overflow-x: auto;
@@ -930,7 +943,8 @@
   scrollbar-color: var(--dbg-line-strong) transparent;
 }
 
-.dbg-psx-voices {
+.dbg-psx-voices,
+.dbg-psx-gte-table {
   width: 100%;
   min-width: 420px;
   border-collapse: collapse;
@@ -939,15 +953,28 @@
   line-height: 1.5;
 }
 
+/* Round 37: GTE register tables (32 data + 32 control rows, scroll inside). */
+.dbg-psx-gte-wrap {
+  margin-top: 4px;
+  margin-bottom: 2px;
+}
+
+.dbg-psx-gte-table td.dbg-psx-gte-index {
+  color: var(--dbg-text-3);
+}
+
 .dbg-psx-voices th,
-.dbg-psx-voices td {
+.dbg-psx-voices td,
+.dbg-psx-gte-table th,
+.dbg-psx-gte-table td {
   padding: 2px 5px;
   border-bottom: 1px solid var(--dbg-line);
   text-align: left;
   white-space: nowrap;
 }
 
-.dbg-psx-voices th {
+.dbg-psx-voices th,
+.dbg-psx-gte-table th {
   position: sticky;
   top: 0;
   background: var(--dbg-surface);
@@ -955,7 +982,8 @@
   font-weight: 600;
 }
 
-.dbg-psx-voices td {
+.dbg-psx-voices td,
+.dbg-psx-gte-table td {
   color: var(--dbg-text-2);
 }
 
