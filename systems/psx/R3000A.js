@@ -21,13 +21,45 @@
  *   synchronously within the CPU step; the GTE records its own cycle count
  *   and exposes it through data register 31 (no CPU stall pipeline).
  *
- * Model boundaries for this foundation (not implemented yet, documented in
- * systems/psx/README.md): no instruction/data cache, no write queue, no
- * TLB/MMU (KSEG2 unmapped), no cycle-accurate pipeline or HI/LO busy stalls,
- * no COP0 register write masks beyond storing the value, and no bus-error
- * exception. Every instruction advances `cycles` by one.
+ * Round 44 memory system:
+ * - PsxTlb (64 entries, Index/Random bits [13:8], EntryHi/EntryLo0/EntryLo1/
+ *   PageMask/Context/BadVAddr/EPC, TLBR/TLBWI/TLBWR/TLBP); KUSEG and KSEG2
+ *   translate through the TLB, KSEG0/KSEG1 are direct-mapped, KSEG2
+ *   FFFE0000h-FFFE01FFh is the CPU-internal Cache-Control window (BCC at
+ *   FFFE0130h). TLB faults raise MOD/TLBL/TLBS and update Context/BadVAddr.
+ * - PsxCache (4 KiB I-cache, D-cache/scratchpad 1 KiB, BCC, IsC): cached
+ *   KUSEG/KSEG0 instruction fetches fill the I-cache from side-effect-free
+ *   physical peeks; KSEG1 and TLB non-cacheable pages bypass it. With
+ *   Status.IsC set, loads/stores access the cache instead of the TLB/main
+ *   memory (tag memory, I-cache data or D-cache according to BCC). SwC is a
+ *   no-op; the R3000A has no CACHE instruction.
+ * - Random counts down once per CPU step (8..63). Every instruction still
+ *   advances `cycles` by one; there is no cycle-accurate pipeline/HI-LO busy
+ *   stall and no bus-error exception.
  */
 import { CpuBase } from '../../core/CpuBase.js';
+import {
+  PsxTlb,
+  PSX_TLB_INDEX_MASK,
+  PSX_TLB_INDEX_SHIFT,
+  PSX_TLB_INDEX_WRITE_MASK,
+  PSX_TLB_ENTRYHI_WRITE_MASK,
+  PSX_TLB_ENTRYLO_WRITE_MASK,
+  PSX_TLB_PAGEMASK_WRITE_MASK,
+  PSX_TLB_CONTEXT_WRITE_MASK,
+  PSX_TLB_ENTRYLO,
+} from './Tlb.js';
+import {
+  PsxCache,
+  PSX_CACHE_CONTROL_START,
+  PSX_CACHE_CONTROL_END,
+  PSX_CACHE_CONTROL_ADDRESS,
+} from './Cache.js';
+import {
+  PSX_PHYSICAL_MASK,
+  PSX_REGION,
+  psxAddressRegion,
+} from './Memory.js';
 
 export const R3000A_RESET_VECTOR = 0xbfc00000;
 
@@ -56,6 +88,12 @@ export const R3000A_STATUS = Object.freeze({
   IEo: 0x00000010,
   KUo: 0x00000020,
   IM_MASK: 0x0000ff00,
+  ISC: 0x00010000,
+  SWC: 0x00020000,
+  PZ: 0x00040000,
+  CM: 0x00080000,
+  PE: 0x00100000,
+  TS: 0x00200000,
   BEV: 0x00400000,
   CU0: 0x10000000,
 });
@@ -69,7 +107,14 @@ export const R3000A_CAUSE = Object.freeze({
 });
 
 export const R3000A_COP0 = Object.freeze({
+  INDEX: 0,
+  RANDOM: 1,
+  ENTRYLO0: 2,
+  ENTRYLO1: 3,
+  CONTEXT: 4,
+  PAGEMASK: 5,
   BADVADDR: 8,
+  ENTRYHI: 10,
   STATUS: 12,
   CAUSE: 13,
   EPC: 14,
@@ -78,8 +123,13 @@ export const R3000A_COP0 = Object.freeze({
 
 export const R3000A_EXCEPTION = Object.freeze({
   INTERRUPT: 0,
+  MODIFIED: 1,
+  TLBL: 2,
+  TLBS: 3,
   ADEL: 4,
   ADES: 5,
+  IBE: 6,
+  DBE: 7,
   SYSCALL: 8,
   BREAK: 9,
   RESERVED_INSTRUCTION: 10,
@@ -102,12 +152,16 @@ const R0 = { reg: 0, value: 0 };
 export class R3000A extends CpuBase {
   /**
    * @param {import('./Memory.js').PsxBus|null} bus
-   * @param {{resetVector?: number, prid?: number}} [options]
+   * @param {{resetVector?: number, prid?: number, tlb?: PsxTlb, cache?: PsxCache}} [options]
    */
   constructor(bus = null, options = {}) {
     super(bus, { name: options.name ?? 'R3000A' });
     this.resetVector = (options.resetVector ?? R3000A_RESET_VECTOR) >>> 0;
     this.prid = (options.prid ?? R3000A_PRID) >>> 0;
+    this.tlb = options.tlb ?? new PsxTlb();
+    this.cache = options.cache ?? new PsxCache({ scratchpad: bus?.scratchpad });
+    /** Backward-compat mode for legacy PsxBus.loadWords() KUSEG programs. */
+    this.legacyKusegDirect = options.legacyKusegDirect === true;
     this.regs = new Uint32Array(32);
     this.hi = 0;
     this.lo = 0;
@@ -137,6 +191,8 @@ export class R3000A extends CpuBase {
     this.regs.fill(0);
     this.hi = 0;
     this.lo = 0;
+    this.tlb.reset();
+    this.cache.reset();
     this.cop0.fill(0);
     this.cop0[R3000A_COP0.STATUS] = R3000A_RESET_STATUS;
     this.pc = this.resetVector;
@@ -150,51 +206,263 @@ export class R3000A extends CpuBase {
     return 0;
   }
 
-  // ---- bus helpers (little-endian, virtual addresses go to the bus) --------
+  // ---- physical bus helpers (little-endian) --------------------------------
+
+  _readPhysical(width, physical, allowScratchpad) {
+    if (!this.bus) return 0;
+    const options = { allowScratchpad };
+    if (width === 1) {
+      if (typeof this.bus.readPhysical8 === 'function') return this.bus.readPhysical8(physical, options) & 0xff;
+      return typeof this.bus.read8 === 'function' ? this.bus.read8(physical) & 0xff : 0;
+    }
+    if (width === 2) {
+      if (typeof this.bus.readPhysical16 === 'function') return this.bus.readPhysical16(physical, options) & 0xffff;
+      return typeof this.bus.read16 === 'function' ? this.bus.read16(physical) & 0xffff : 0;
+    }
+    if (typeof this.bus.readPhysical32 === 'function') return this.bus.readPhysical32(physical, options) >>> 0;
+    return typeof this.bus.read32 === 'function' ? this.bus.read32(physical) >>> 0 : 0;
+  }
+
+  _writePhysical(width, physical, value, allowScratchpad) {
+    if (!this.bus) return;
+    const options = { allowScratchpad };
+    if (width === 1) {
+      if (typeof this.bus.writePhysical8 === 'function') this.bus.writePhysical8(physical, value & 0xff, options);
+      else if (typeof this.bus.write8 === 'function') this.bus.write8(physical, value & 0xff);
+      return;
+    }
+    if (width === 2) {
+      if (typeof this.bus.writePhysical16 === 'function') this.bus.writePhysical16(physical, value & 0xffff, options);
+      else if (typeof this.bus.write16 === 'function') this.bus.write16(physical, value & 0xffff);
+      return;
+    }
+    if (typeof this.bus.writePhysical32 === 'function') this.bus.writePhysical32(physical, value >>> 0, options);
+    else if (typeof this.bus.write32 === 'function') this.bus.write32(physical, value >>> 0);
+  }
+
+  _peekPhysical32(physical, allowScratchpad) {
+    if (!this.bus) return 0;
+    if (typeof this.bus.peekPhysical32 === 'function') {
+      return this.bus.peekPhysical32(physical, { allowScratchpad }) >>> 0;
+    }
+    if (typeof this.bus.readPhysical32 === 'function') {
+      return this.bus.readPhysical32(physical, { allowScratchpad }) >>> 0;
+    }
+    return typeof this.bus.read32 === 'function' ? this.bus.read32(physical) >>> 0 : 0;
+  }
+
+  // ---- translation (segment map, TLB and cache-isolated region) ------------
+
+  _isInternalRegion(address) {
+    return address >= PSX_CACHE_CONTROL_START && address <= PSX_CACHE_CONTROL_END;
+  }
+
+  _isCacheControlRegister(address) {
+    return address >= PSX_CACHE_CONTROL_ADDRESS && address <= PSX_CACHE_CONTROL_ADDRESS + 3;
+  }
+
+  _updateContextOnTlbFault(badVaddr) {
+    const context = this.cop0[R3000A_COP0.CONTEXT] >>> 0;
+    const badVpn = ((badVaddr >>> 10) & 0x001ffffc) >>> 0;
+    this.cop0[R3000A_COP0.CONTEXT] = ((context & PSX_TLB_CONTEXT_WRITE_MASK) | badVpn) >>> 0;
+  }
+
+  _raiseTlbFault(result, address) {
+    this._updateContextOnTlbFault(address);
+    const code = result.fault === 'modified'
+      ? R3000A_EXCEPTION.MODIFIED
+      : (result.cause === 3 ? R3000A_EXCEPTION.TLBS : R3000A_EXCEPTION.TLBL);
+    throw new PsxCpuException(code, { badVaddr: address });
+  }
+
+  _translateData(address, access = 'load') {
+    const a = address >>> 0;
+    const region = psxAddressRegion(a);
+    const legacyKuseg = region.name === PSX_REGION.KUSEG && this.legacyKusegDirect;
+    if (region.name === PSX_REGION.KSEG0 || region.name === PSX_REGION.KSEG1 || legacyKuseg) {
+      return {
+        physical: a & PSX_PHYSICAL_MASK,
+        cached: region.name === PSX_REGION.KSEG0 || legacyKuseg,
+        nonCacheable: false,
+        allowScratchpad: region.name !== PSX_REGION.KSEG1 && this.cache.scratchpadEnabled,
+      };
+    }
+    const asid = this.cop0[R3000A_COP0.ENTRYHI] & 0xff;
+    const result = this.tlb.translate(a, access, asid);
+    if (!result.ok) this._raiseTlbFault(result, a);
+    return {
+      physical: result.physical,
+      cached: true,
+      nonCacheable: result.nonCacheable,
+      allowScratchpad: this.cache.scratchpadEnabled,
+    };
+  }
+
+  _translateFetch(address) {
+    const a = address >>> 0;
+    if (this._isInternalRegion(a)) {
+      return { internal: true, physical: null, cached: false, nonCacheable: false, allowScratchpad: false };
+    }
+    const region = psxAddressRegion(a);
+    const legacyKuseg = region.name === PSX_REGION.KUSEG && this.legacyKusegDirect;
+    if (region.name === PSX_REGION.KSEG0 || region.name === PSX_REGION.KSEG1 || legacyKuseg) {
+      return {
+        internal: false,
+        physical: a & PSX_PHYSICAL_MASK,
+        cached: region.name === PSX_REGION.KSEG0 || legacyKuseg,
+        nonCacheable: false,
+        allowScratchpad: region.name !== PSX_REGION.KSEG1 && this.cache.scratchpadEnabled,
+      };
+    }
+    const asid = this.cop0[R3000A_COP0.ENTRYHI] & 0xff;
+    const result = this.tlb.translate(a, 'fetch', asid);
+    if (!result.ok) this._raiseTlbFault(result, a);
+    return {
+      internal: false,
+      physical: result.physical,
+      cached: true,
+      nonCacheable: result.nonCacheable,
+      allowScratchpad: this.cache.scratchpadEnabled,
+    };
+  }
+
+  fetchInstructionWord(address) {
+    const translated = this._translateFetch(address);
+    if (translated.internal) return 0;
+    if (translated.cached && !translated.nonCacheable && this.cache.instructionCacheEnabled) {
+      return this.cache.fetchInstruction(
+        translated.physical,
+        (physical) => this._peekPhysical32(physical, translated.allowScratchpad),
+      ) >>> 0;
+    }
+    return this._peekPhysical32(translated.physical, translated.allowScratchpad) >>> 0;
+  }
+
+  /** Side-effect-free instruction peek for runUntilHalt self-jump detection. */
+  peekInstructionWord(address) {
+    const a = address >>> 0;
+    if (this._isInternalRegion(a)) return 0;
+    const region = psxAddressRegion(a);
+    let physical;
+    let allowScratchpad = this.cache.scratchpadEnabled;
+    const legacyKuseg = region.name === PSX_REGION.KUSEG && this.legacyKusegDirect;
+    if (region.name === PSX_REGION.KSEG0 || region.name === PSX_REGION.KSEG1 || legacyKuseg) {
+      physical = a & PSX_PHYSICAL_MASK;
+      if (region.name === PSX_REGION.KSEG1) allowScratchpad = false;
+    } else {
+      const asid = this.cop0[R3000A_COP0.ENTRYHI] & 0xff;
+      const result = this.tlb.translate(a, 'fetch', asid, false);
+      if (!result.ok) return 0;
+      physical = result.physical;
+    }
+    return this._peekPhysical32(physical, allowScratchpad) >>> 0;
+  }
+
+  _readBccRegister(address, width) {
+    const offset = (address - PSX_CACHE_CONTROL_ADDRESS) >>> 0;
+    const control = this.cache.readControl();
+    if (width === 4) return control >>> 0;
+    const shift = offset * 8;
+    const mask = width === 1 ? 0xff : 0xffff;
+    return ((control >>> shift) & mask) >>> 0;
+  }
+
+  _writeBccRegister(address, width, value) {
+    const offset = (address - PSX_CACHE_CONTROL_ADDRESS) >>> 0;
+    const v = value >>> 0;
+    let control = this.cache.readControl();
+    if (width === 4) {
+      this.cache.writeControl(v);
+      return;
+    }
+    const mask = width === 1 ? 0xff : 0xffff;
+    const shift = offset * 8;
+    const laneMask = (mask << shift) >>> 0;
+    const laneValue = ((v & mask) << shift) >>> 0;
+    control = ((control & ~laneMask) | laneValue) >>> 0;
+    this.cache.writeControl(control);
+  }
+
+  _readData(address, width) {
+    const a = address >>> 0;
+    const mask = width === 1 ? 0xff : width === 2 ? 0xffff : 0xffffffff;
+    if (this.cache.isIsolated(this.cop0[R3000A_COP0.STATUS] >>> 0)) {
+      const result = this.cache.isolatedRead(a, width);
+      if (result.cmMiss !== null && result.cmMiss !== undefined) {
+        const status = this.cop0[R3000A_COP0.STATUS] >>> 0;
+        this.cop0[R3000A_COP0.STATUS] = result.cmMiss
+          ? ((status | R3000A_STATUS.CM) >>> 0)
+          : ((status & ~R3000A_STATUS.CM) >>> 0);
+      }
+      return result.value & mask;
+    }
+    if (this._isInternalRegion(a)) {
+      if (this._isCacheControlRegister(a)) return this._readBccRegister(a, width) & mask;
+      return 0;
+    }
+    const translated = this._translateData(a, 'load');
+    const allowScratchpad = translated.allowScratchpad;
+    if (this.cache.dcacheModeEnabled && translated.cached && !translated.nonCacheable) {
+      const aligned = translated.physical & ~3;
+      if (width === 4) {
+        return this.cache.readDataWord(
+          aligned,
+          (physical) => this._readPhysical(4, physical, allowScratchpad),
+        ) >>> 0;
+      }
+      const lookup = this.cache.lookupDataWord(aligned);
+      if (lookup.hit) {
+        const shift = (translated.physical & 3) * 8;
+        return ((lookup.word >>> shift) & mask) >>> 0;
+      }
+      return this._readPhysical(width, translated.physical, allowScratchpad) & mask;
+    }
+    return this._readPhysical(width, translated.physical, allowScratchpad) & mask;
+  }
+
+  _writeData(address, width, value) {
+    const a = address >>> 0;
+    const v = value >>> 0;
+    if (this.cache.isIsolated(this.cop0[R3000A_COP0.STATUS] >>> 0)) {
+      this.cache.isolatedWrite(a, width, v);
+      return;
+    }
+    if (this._isInternalRegion(a)) {
+      if (this._isCacheControlRegister(a)) this._writeBccRegister(a, width, v);
+      return;
+    }
+    const translated = this._translateData(a, 'store');
+    const allowScratchpad = translated.allowScratchpad;
+    this._writePhysical(width, translated.physical, v, allowScratchpad);
+    if (this.cache.dcacheModeEnabled && translated.cached && !translated.nonCacheable) {
+      const aligned = translated.physical & ~3;
+      if (width === 4) this.cache.writeDataWord(aligned, v);
+      else this.cache.writeDataSubWord(translated.physical, width, v);
+    }
+  }
 
   readMem8(address) {
-    if (!this.bus) return 0;
-    return typeof this.bus.read8 === 'function' ? this.bus.read8(address >>> 0) & 0xff : 0;
+    return this._readData(address, 1) & 0xff;
   }
 
   readMem16(address) {
-    const a = address >>> 0;
-    if (this.bus && typeof this.bus.read16 === 'function') return this.bus.read16(a) & 0xffff;
-    return (this.readMem8(a) | (this.readMem8((a + 1) >>> 0) << 8)) & 0xffff;
+    return this._readData(address, 2) & 0xffff;
   }
 
   readMem32(address) {
-    const a = address >>> 0;
-    if (this.bus && typeof this.bus.read32 === 'function') return this.bus.read32(a) >>> 0;
-    return (
-      this.readMem8(a) |
-      (this.readMem8((a + 1) >>> 0) << 8) |
-      (this.readMem8((a + 2) >>> 0) << 16) |
-      (this.readMem8((a + 3) >>> 0) << 24)
-    ) >>> 0;
+    return this._readData(address, 4) >>> 0;
   }
 
   writeMem8(address, value) {
-    if (this.bus && typeof this.bus.write8 === 'function') this.bus.write8(address >>> 0, value & 0xff);
+    this._writeData(address, 1, value & 0xff);
   }
 
   writeMem16(address, value) {
-    const a = address >>> 0;
-    if (this.bus && typeof this.bus.write16 === 'function') {
-      this.bus.write16(a, value & 0xffff);
-      return;
-    }
-    this.writeMem8(a, value & 0xff);
-    this.writeMem8((a + 1) >>> 0, (value >>> 8) & 0xff);
+    this._writeData(address, 2, value & 0xffff);
   }
 
   writeMem32(address, value) {
-    const a = address >>> 0;
-    if (this.bus && typeof this.bus.write32 === 'function') {
-      this.bus.write32(a, value >>> 0);
-      return;
-    }
-    for (let i = 0; i < 4; i++) this.writeMem8((a + i) >>> 0, (value >>> (i * 8)) & 0xff);
+    this._writeData(address, 4, value >>> 0);
   }
 
   // ---- register file and load-delay interlock ------------------------------
@@ -237,13 +505,46 @@ export class R3000A extends CpuBase {
   // ---- COP0 and exceptions -------------------------------------------------
 
   readCop0(index) {
-    if (index === R3000A_COP0.PRID) return this.prid >>> 0;
-    return this.cop0[index] >>> 0;
+    switch (index) {
+      case R3000A_COP0.PRID:
+        return this.prid >>> 0;
+      case R3000A_COP0.RANDOM:
+        return this.tlb.readRandom();
+      case R3000A_COP0.CONTEXT:
+        return ((this.cop0[R3000A_COP0.CONTEXT] & PSX_TLB_CONTEXT_WRITE_MASK) |
+          ((this.cop0[R3000A_COP0.BADVADDR] >>> 10) & 0x001ffffc)) >>> 0;
+      default:
+        return this.cop0[index] >>> 0;
+    }
   }
 
   writeCop0(index, value) {
-    if (index === R3000A_COP0.PRID) return;
-    this.cop0[index] = value >>> 0;
+    const v = value >>> 0;
+    switch (index) {
+      case R3000A_COP0.PRID:
+      case R3000A_COP0.RANDOM:
+      case R3000A_COP0.BADVADDR:
+        return;
+      case R3000A_COP0.INDEX:
+        this.cop0[index] = v & PSX_TLB_INDEX_WRITE_MASK;
+        return;
+      case R3000A_COP0.ENTRYHI:
+        this.cop0[index] = v & PSX_TLB_ENTRYHI_WRITE_MASK;
+        return;
+      case R3000A_COP0.ENTRYLO0:
+      case R3000A_COP0.ENTRYLO1:
+        this.cop0[index] = v & PSX_TLB_ENTRYLO_WRITE_MASK;
+        return;
+      case R3000A_COP0.PAGEMASK:
+        this.cop0[index] = v & PSX_TLB_PAGEMASK_WRITE_MASK;
+        return;
+      case R3000A_COP0.CONTEXT:
+        this.cop0[index] = v & PSX_TLB_CONTEXT_WRITE_MASK;
+        return;
+      default:
+        this.cop0[index] = v;
+        return;
+    }
   }
 
   /** Drive interrupt pending bits IP0-IP7 from an 8-bit device mask. */
@@ -345,6 +646,7 @@ export class R3000A extends CpuBase {
         branchTarget,
       });
       this.cycles += 1;
+      this.tlb.tick(1);
       return 1;
     }
 
@@ -357,10 +659,26 @@ export class R3000A extends CpuBase {
         badVaddr: instrPc,
       });
       this.cycles += 1;
+      this.tlb.tick(1);
       return 1;
     }
 
-    const instruction = this.readMem32(instrPc);
+    let instruction;
+    try {
+      instruction = this.fetchInstructionWord(instrPc);
+    } catch (error) {
+      if (!(error instanceof PsxCpuException)) throw error;
+      this.takeException(error.code, {
+        instrPc,
+        inDelaySlot,
+        branchTaken,
+        branchTarget,
+        badVaddr: error.badVaddr,
+      });
+      this.cycles += 1;
+      this.tlb.tick(1);
+      return 1;
+    }
     const nextPc = branchTaken ? branchTarget : ((instrPc + 4) >>> 0);
     this.pendingBranch = null;
     try {
@@ -376,11 +694,13 @@ export class R3000A extends CpuBase {
         instruction,
       });
       this.cycles += 1;
+      this.tlb.tick(1);
       return 1;
     }
     this.processDelayedLoads();
     this.instructions += 1;
     this.cycles += 1;
+    this.tlb.tick(1);
     this.pc = nextPc >>> 0;
     return 1;
   }
@@ -494,10 +814,47 @@ export class R3000A extends CpuBase {
           this.writeCop0(rd, this.readReg(rt));
           return;
         }
-        if (rs === 0x10 && funct === 0x10) { // RFE (0x42000010)
-          const sr = this.cop0[R3000A_COP0.STATUS] >>> 0;
-          this.cop0[R3000A_COP0.STATUS] = ((sr & 0xfffffff0) | ((sr >>> 2) & 0x0f)) >>> 0;
-          return;
+        if (rs === 0x10) {
+          if (funct === 0x01) { // TLBR
+            const index = (this.cop0[R3000A_COP0.INDEX] >>> PSX_TLB_INDEX_SHIFT) & PSX_TLB_INDEX_MASK;
+            const entry = this.tlb.readEntry(index);
+            this.cop0[R3000A_COP0.ENTRYHI] = entry.entryHi >>> 0;
+            this.cop0[R3000A_COP0.ENTRYLO0] = entry.entryLo0 >>> 0;
+            this.cop0[R3000A_COP0.ENTRYLO1] = entry.entryLo1 >>> 0;
+            this.cop0[R3000A_COP0.PAGEMASK] = entry.pageMask >>> 0;
+            return;
+          }
+          if (funct === 0x02) { // TLBWI
+            this.tlb.writeIndexed(this.cop0[R3000A_COP0.INDEX] >>> 0, {
+              entryHi: this.cop0[R3000A_COP0.ENTRYHI],
+              entryLo0: this.cop0[R3000A_COP0.ENTRYLO0],
+              entryLo1: this.cop0[R3000A_COP0.ENTRYLO1],
+              pageMask: this.cop0[R3000A_COP0.PAGEMASK],
+            });
+            return;
+          }
+          if (funct === 0x06) { // TLBWR
+            this.tlb.writeRandom({
+              entryHi: this.cop0[R3000A_COP0.ENTRYHI],
+              entryLo0: this.cop0[R3000A_COP0.ENTRYLO0],
+              entryLo1: this.cop0[R3000A_COP0.ENTRYLO1],
+              pageMask: this.cop0[R3000A_COP0.PAGEMASK],
+            });
+            return;
+          }
+          if (funct === 0x08) { // TLBP
+            const result = this.tlb.probe(this.cop0[R3000A_COP0.ENTRYHI] >>> 0);
+            this.cop0[R3000A_COP0.INDEX] = result.register >>> 0;
+            return;
+          }
+          if (funct === 0x10) { // RFE (0x42000010)
+            const sr = this.cop0[R3000A_COP0.STATUS] >>> 0;
+            this.cop0[R3000A_COP0.STATUS] = ((sr & 0xfffffff0) | ((sr >>> 2) & 0x0f)) >>> 0;
+            return;
+          }
+          if (funct === 0x18) { // SwC: accepted, no modelled side effect
+            return;
+          }
         }
         throw new PsxCpuException(R3000A_EXCEPTION.RESERVED_INSTRUCTION);
       }
@@ -814,6 +1171,8 @@ export class R3000A extends CpuBase {
       pendingBranch: this.pendingBranch ? { ...this.pendingBranch } : null,
       loadDelay: { ...this.loadDelay },
       loadDelayNext: { ...this.loadDelayNext },
+      tlb: this.tlb.saveState(),
+      cache: this.cache.saveState(),
     };
   }
 
@@ -842,5 +1201,9 @@ export class R3000A extends CpuBase {
     this.loadDelayNext = state.loadDelayNext && typeof state.loadDelayNext === 'object'
       ? { reg: (state.loadDelayNext.reg ?? 0) & 31, value: (state.loadDelayNext.value ?? 0) >>> 0 }
       : { ...R0 };
+    if (state.tlb && typeof state.tlb === 'object') this.tlb.loadState(state.tlb);
+    else this.tlb.reset();
+    if (state.cache && typeof state.cache === 'object') this.cache.loadState(state.cache);
+    else this.cache.reset();
   }
 }

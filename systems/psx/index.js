@@ -13,8 +13,10 @@
  * reverb presets, transfer FIFO, IRQ9 and stereo sample output). Round 43
  * adds the GTE/COP2 geometry engine (register file, all 22 commands, UNR
  * divide, FLAG/MAC/IR saturation, command cycle counts, versioned save state)
- * and attaches it to the R3000A CPU. MMU/TLB, cache, DMA channel 4 and BIOS
- * are still not implemented; see systems/psx/README.md.
+ * and attaches it to the R3000A CPU. Round 44 adds the 64-entry TLB model,
+ * segment/TLB address translation, TLB exceptions and the I/D-cache plus
+ * Cache-Control/IsC isolated mode (Tlb.js, Cache.js, extended Memory.js).
+ * DMA channel 4 and a boot BIOS are still not implemented; see README.md.
  */
 export {
   R3000A,
@@ -31,14 +33,87 @@ export {
 
 export {
   PSX_RAM_SIZE,
+  PSX_RAM_MIRROR_SIZE,
   PSX_PHYSICAL_MASK,
   PSX_PHYSICAL_SPACE,
+  PSX_SCRATCHPAD_START,
+  PSX_SCRATCHPAD_SIZE,
+  PSX_SCRATCHPAD_END,
+  PSX_IO_START,
+  PSX_IO_SIZE,
+  PSX_IO_END,
+  PSX_EXPANSION1_START,
+  PSX_EXPANSION1_SIZE,
+  PSX_EXPANSION1_END,
+  PSX_EXPANSION2_START,
+  PSX_EXPANSION2_SIZE,
+  PSX_EXPANSION2_END,
+  PSX_EXPANSION3_START,
+  PSX_EXPANSION3_SIZE,
+  PSX_EXPANSION3_END,
+  PSX_BIOS_START,
+  PSX_BIOS_SIZE,
+  PSX_BIOS_END,
+  PSX_MEMORY_REGIONS,
   PSX_REGION,
   PSX_REGION_RANGES,
   psxAddressRegion,
   PsxMemoryMap,
   PsxBus,
 } from './Memory.js';
+
+export {
+  PsxTlb,
+  Tlb,
+  PSX_TLB_ENTRIES,
+  PSX_TLB_INDEX_MASK,
+  PSX_TLB_INDEX_SHIFT,
+  PSX_TLB_INDEX_WRITE_MASK,
+  PSX_TLB_INDEX_PROBE_MISS,
+  PSX_TLB_RANDOM_MIN,
+  PSX_TLB_RANDOM_MAX,
+  PSX_TLB_RANDOM_RESET,
+  PSX_TLB_ENTRYHI_WRITE_MASK,
+  PSX_TLB_ENTRYLO_WRITE_MASK,
+  PSX_TLB_PAGEMASK_WRITE_MASK,
+  PSX_TLB_CONTEXT_WRITE_MASK,
+  PSX_TLB_CONTEXT_BADVPN_MASK,
+  PSX_TLB_ASID_MASK,
+  PSX_TLB_PAGE_SIZE_4K,
+  PSX_TLB_PAGE_SIZE_MAX,
+  PSX_TLB_SAVE_STATE_SYSTEM,
+  PSX_TLB_SAVE_STATE_BLOCK,
+  PSX_TLB_SAVE_STATE_VERSION,
+  PSX_TLB_ENTRYLO,
+  PSX_TLB_FAULT,
+  tlbEntryLoValid,
+  tlbEntryLoDirty,
+  tlbEntryLoGlobal,
+  tlbEntryLoNonCacheable,
+  tlbPageSizeForMask,
+} from './Tlb.js';
+
+export {
+  PsxCache,
+  Cache,
+  PSX_ICACHE_SIZE,
+  PSX_ICACHE_LINES,
+  PSX_ICACHE_LINE_BYTES,
+  PSX_ICACHE_WORDS,
+  PSX_DCACHE_SIZE,
+  PSX_DCACHE_LINES,
+  PSX_DCACHE_WORDS,
+  PSX_CACHE_CONTROL_START,
+  PSX_CACHE_CONTROL_END,
+  PSX_CACHE_CONTROL_ADDRESS,
+  PSX_CACHE_CONTROL_RESET,
+  PSX_CACHE_CONTROL_WRITE_MASK,
+  PSX_CACHE_SAVE_STATE_SYSTEM,
+  PSX_CACHE_SAVE_STATE_BLOCK,
+  PSX_CACHE_SAVE_STATE_VERSION,
+  PSX_BIU,
+  PSX_CACHE_ISOLATED_MODE,
+} from './Cache.js';
 
 export {
   Gpu,

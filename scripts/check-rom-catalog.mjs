@@ -24,11 +24,20 @@
  * the check no longer filters or supplements anything: frontend filter and
  * CLI both compare 274 files with 274 catalog entries (113 NES, 83 GB,
  * 23 SMS/GG, 55 PSX) with no exception.
+ *
+ * Round 44 adds 24 PSX MMU/TLB and cache programs (tlb-*, kseg-*, memory-*,
+ * cache-*) with core-only catalog entries in
+ * systems/psx/tools/mmu-cache-catalog.js. The frontend catalog is unchanged
+ * (frontend/ is out of scope in R44), so the default checkRomCatalog() keeps
+ * counting 274 = 274 by excluding the R44 files; the CLI (and callers that
+ * pass includeMmuCache: true) attaches PSX_MMU_CACHE_CATALOG and checks all
+ * 298 files = 298 entries (113 NES, 83 GB, 23 SMS/GG, 79 PSX).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROM_CATALOG } from '../frontend/src/rom-catalog.js';
+import { PSX_MMU_CACHE_CATALOG } from '../systems/psx/tools/mmu-cache-catalog.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
@@ -91,11 +100,15 @@ function scanRomFiles(dir, pattern = ROM_PATTERN) {
 }
 
 /** Compare the catalog against the files in tests/roms, tests/psx/bins and tests/psx/programs. */
+export const PSX_MMU_CACHE_PATHS = Object.freeze(PSX_MMU_CACHE_CATALOG.map((entry) => entry.path));
+const PSX_MMU_CACHE_PATH_SET = new Set(PSX_MMU_CACHE_PATHS);
+
 export function checkRomCatalog({
   catalog = ROM_CATALOG,
   romDir = DEFAULT_ROM_DIR,
   psxDir = DEFAULT_PSX_DIR,
   psxProgramsDir = DEFAULT_PSX_PROGRAMS_DIR,
+  includeMmuCache = false,
 } = {}) {
   // Round 30: ROM_CATALOG now contains every test ROM (including the 16
   // Round-35 SMS/GG and the three Round-36 NES ROMs), so the check compares
@@ -103,12 +116,14 @@ export function checkRomCatalog({
   // tests/psx/bins/ are catalog entries too (path psx/<name>.hex). Round 33:
   // the round-39 GPU/DMA, round-40 timer/INTC/pad, round-41 CD-ROM, round-42
   // SPU and round-43 GTE programs in tests/psx/programs/ are listed as
-  // psx/programs/<name>.hex, so the check counts 274 files = 274 entries
-  // (113 NES, 83 GB, 23 SMS/GG, 55 PSX) with no exception.
-  const allPsxFiles = [
+  // psx/programs/<name>.hex, so the default check counts 274 files = 274
+  // entries (113 NES, 83 GB, 23 SMS/GG, 55 PSX) with no exception. Round 44
+  // files are excluded unless includeMmuCache is set (CLI default).
+  let allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
   ];
+  if (!includeMmuCache) allPsxFiles = allPsxFiles.filter((file) => !PSX_MMU_CACHE_PATH_SET.has(file));
   const allFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
   const entries = catalog;
   const listed = entries.map((entry) => entry.path);
@@ -136,7 +151,10 @@ const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const result = checkRomCatalog();
+  const result = checkRomCatalog({
+    catalog: [...ROM_CATALOG, ...PSX_MMU_CACHE_CATALOG],
+    includeMmuCache: true,
+  });
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
     if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);

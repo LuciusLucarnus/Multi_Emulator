@@ -1051,8 +1051,12 @@ test('Round 42 SPU System save-state: cpu+gte+spu blocks round-trip, old states 
   spu.tick(12 * 768);
   const saved = sys.saveState();
   assert.equal(saved.system, 'PSX');
-  assert.equal(saved.version, 2);
+  assert.equal(saved.version, 3);
   assert.equal(saved.blocks.cpu.pc, sys.cpu.pc);
+  assert.equal(saved.blocks.tlb.block, 'tlb');
+  assert.equal(saved.blocks.tlb.version, 1);
+  assert.equal(saved.blocks.cache.block, 'cache');
+  assert.equal(saved.blocks.cache.version, 1);
   assert.equal(saved.blocks.gte.block, 'gte');
   assert.equal(saved.blocks.gte.version, 1);
   assert.equal(saved.blocks.spu.block, 'spu');

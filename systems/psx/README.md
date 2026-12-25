@@ -13,10 +13,15 @@ Mischung, IRQ9 und versioniertem Save-State-Block sowie sieben
 SPU-Hex-Programmen. Runde 43 ergänzt die Geometry Transformation Engine
 (`Gte.js`, COP2) mit allen 22 GTE-Befehlen, exakter Festkomma-Arithmetik,
 UNR-Division, Zyklenzählung, FLAG-/Sättigungsmodell, COP2-Anbindung an den
-R3000A, versioniertem Save-State-Block und 26 GTE-Hex-Programmen. Es gibt
-**kein BIOS, keine fremden CD-Images, keine fremden Dateien** und keine
-fremden Texturen; das einzige CD-Image ist ein selbst erzeugtes
-synthetisches Test-Image aus eigenen Bytes.
+R3000A, versioniertem Save-State-Block und 26 GTE-Hex-Programmen. Runde 44
+ergänzt die Speicherverwaltung (`Tlb.js`: 64-Eintrags-TLB-Modell,
+Segment-/TLB-Übersetzung, TLB-Exceptions) und den Cache (`Cache.js`:
+I-/D-Cache, Cache-Control/BCC, IsC-Isolation) sowie die physikalischen
+Regionen in `Memory.js`, versionierte Save-State-Blöcke (System-Version 3)
+und 24 MMU-/Cache-Hex-Programmen. Es gibt **kein BIOS, keine fremden
+CD-Images, keine fremden Dateien** und keine fremden Texturen; das einzige
+CD-Image ist ein selbst erzeugtes synthetisches Test-Image aus eigenen
+Bytes.
 
 ## Was bereits gebaut und getestet ist
 
@@ -40,9 +45,24 @@ synthetisches Test-Image aus eigenen Bytes.
   `setInterruptLines()`), Vektor `$80000080` bei `BEV=0` und `$BFC00180` bei
   `BEV=1`, Reset-Vektor `$BFC00000`. Status-Mode-Bits werden bei Exception
   geschoben, `RFE` schiebt sie zurück.
-- **COP0-Grundlagen:** `MFC0`, `MTC0`, `RFE`; Status/Cause/EPC/BadVAddr werden
-  gespeichert, `PRId` gelesen. Status-Schreibmasken und TLB sind noch nicht
-  modelliert.
+- **COP0/MMU (Runde 44):** `MFC0`, `MTC0`, `RFE` sowie `TLBR`, `TLBWI`,
+  `TLBWR`, `TLBP` und `SwC` (akzeptiert, ohne Wirkung); COP0-Register
+  Index/Random/EntryLo0/EntryLo1/Context/PageMask/BadVAddr/EntryHi/Status/
+  Cause/EPC/PRId mit den unten dokumentierten Schreibmasken. KUSEG und KSEG2
+  laufen über den TLB, KSEG0/KSEG1 sind direkt abgebildet; TLB-Fehler
+  (Refill, Invalid, Modified) laufen durch die bestehende Exception-Leitung
+  mit Cause-Code, BadVAddr, EPC, Context und BD/BT im Delay-Slot. Details und
+  Modellwerte im Runde-44-Abschnitt.
+- **Cache (Runde 44):** 4-KiB-I-Cache (256 Zeilen × 16 Byte) mit 4
+  Valid-Bits je Zeile, D-Cache/Scratchpad-Modell, Cache-Control (BCC) unter
+  `FFFE0130h`, IsC-Isolation (Adressen `0000h-0FFFh`), getrennte I-/D-Tags,
+  Tag- und Codewort-Flush über BCC.TAG/IS1. Füllungen nutzen
+  `peekPhysical32` und lösen keine Peripherie-Seiteneffekte aus. Der R3000A
+  hat **keinen CACHE-Befehl** (siehe Runde 44).
+- **Cache-Control/IsC:** Mit Status.IsC (Bit 16) gehen Lade-/Speicherzugriffe
+  auf die Cache-Region statt in TLB/Hauptspeicher/Peripherie; KSEG1 umgeht
+  I-Cache und Scratchpad. Status.CM (Bit 19) meldet D-Cache-Tag-Misses im
+  isolierten Modus.
 - **COP2/GTE (Runde 43):** `MFC2`/`CFC2` (mit Load-Delay), `MTC2`/`CTC2`,
   `LWC2`/`SWC2` (mit Alignment-Exception) und `COP2 imm25`; der angeschlossene
   `PsxGte` ist über `attachGte()`/`cpu.gte` erreichbar. GTE-Befehle laufen
@@ -51,26 +71,46 @@ synthetisches Test-Image aus eigenen Bytes.
 - `saveState()`/`loadState()` als leichter Snapshot-Helfer für spätere
   Save-States (noch nicht an das versionierte Save-State-System angeschlossen).
 
-Bewusste Modellgrenzen: kein Instruction-/Data-Cache, keine Write-Queue, keine
-TLB/MMU (KSEG2 ist unmapped), keine Pipeline-/HI-LO-Busy-Stalls, keine
-GTE-Pipeline-Stalls und keine Cycle-Genauigkeit pro Befehl (jede Instruktion
-kostet in diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind
-PSX-SPX (Nocash), PSX Notes (unaligned load/store, load cancelling), jsgroth
-(PS1 CPU/load delay) und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
+Bewusste Modellgrenzen: kein Cycle-genauer Cache/Pipeline, keine
+Write-Queue, keine Pipeline-/HI-LO-Busy-Stalls, keine GTE-Pipeline-Stalls
+und keine Cycle-Genauigkeit pro Befehl (jede Instruktion kostet in diesem
+Grundstein 1 Zyklus). Der 64-Eintrags-TLB und der generische D-Cache sind
+Modelle für Runde 44 (die echte PS1 hat keinen TLB und keinen
+Allzweck-D-Cache; siehe Modellwerte im Runde-44-Abschnitt). Die Quellen für
+die CPU-Regeln sind PSX-SPX (Nocash), PSX Notes (unaligned load/store, load
+cancelling), IDT R30xx Family Reference Manual, jsgroth (PS1 CPU/load delay)
+und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
 
-### Speicherkarte und Bus-Stub (`Memory.js`)
+### Speicherkarte und Bus (`Memory.js`, Runde 38/44)
 
 - Virtuelle Adressen: KUSEG (`0x00000000-0x7FFFFFFF`), KSEG0
   (`0x80000000-0x9FFFFFFF`), KSEG1 (`0xA0000000-0xBFFFFFFF`) und KSEG2
-  (`0xC0000000-0xFFFFFFFF`).
-- KUSEG/KSEG0/KSEG1 werden im Stub direkt auf den 29-Bit-Physikraum
-  (`address & 0x1FFFFFFF`) abgebildet; KSEG2 ist ohne TLB unmapped.
-- `PsxBus`: 2 MiB Haupt-RAM (little-endian), `read8/16/32`, `write8/16/32`,
-  Zähler für unmapped Zugriffe und ein `mapRegion(start, end, device, name)`-
-  Hook. Geräte können typisierte Methoden (`read32/write32` usw.) oder einen
-  8-Bit-Fallback (`read`/`write`) anbieten; fehlende typisierte Methoden werden
-  aus Bytes zusammengesetzt. Es ist **noch kein** PSX-Gerät eingetragen.
-- Unmapped Reads liefern 0, Unmapped Writes werden verworfen.
+  (`0xC0000000-0xFFFFFFFF`). Die CPU übersetzt KUSEG/KSEG2 über den TLB,
+  KSEG0/KSEG1 direkt auf den 29-Bit-Physikraum (`address & 0x1FFFFFFF`); das
+  CPU-interne Cache-Control-Fenster `FFFE0000h-FFFE01FFh` (BCC `FFFE0130h`)
+  wird vor der TLB-Übersetzung abgefangen.
+- `PsxBus`: 2 MiB Haupt-RAM (little-endian) mit Spiegelung über die ersten
+  8 MiB, 1 KiB Scratchpad (`1F800000h-1F8003FFh`), I/O-Fenster
+  (`1F801000h-1F801FFFh`), optionales BIOS-Backing (512 KiB, schreibgeschützt),
+  Expansion-1-Backing (8-MiB-Fenster) und leere Expansion-2/3-Fenster.
+  Jede Region hat Größe und Verhalten ausserhalb; die vollständige Tabelle
+  steht im Runde-44-Abschnitt und in `PSX_MEMORY_REGIONS`.
+- **Physische API:** `readPhysical8/16/32`, `writePhysical8/16/32`,
+  `peekPhysical32/8` (seiteneffektfrei für Cache-Füllungen und Peeks),
+  `loadBios()`, `mapRegion(start, end, device, name)`,
+  `unmapRegion()`; Zähler für unmapped Zugriffe, Scratchpad-, BIOS- und
+  Expansion-Zugriffe sowie `peekDeviceSkips`.
+- Die **Legacy-API** `read8/16/32`/`write8/16/32`/`loadWords` bildet
+  KUSEG/KSEG0/KSEG1 weiterhin direkt auf 29 Bit ab (ohne TLB, KSEG2 unmapped)
+  und bleibt für bestehende Tests/Debug-Aufrufer erhalten; die CPU nutzt die
+  physische API. Wird ein Programm per `loadWords` an einer KUSEG-Adresse
+  vorab geladen (alte Frontend-/Debug-Programme, u. a. der R32-Test), schaltet
+  `PsxSystem` für dieses System auf die alte direkte KUSEG-Abbildung
+  (`cpu.legacyKusegDirect`); neue Systeme ohne solchen Preload nutzen den TLB. Geräte können typisierte Methoden (`read32/write32` usw.)
+  oder einen 8-Bit-Fallback (`read`/`write`) anbieten.
+- Unmapped Reads liefern 0, Unmapped Writes werden verworfen und gezählt.
+- Das 2-MiB-RAM, das Scratchpad und das I/O-Fenster sind in `System.js` mit
+  GPU, DMA, INTC, SIO, Timern, CD-ROM und SPU gemappt (Runde 40–43).
 
 ### GPU (`Gpu.js`, Runde 39)
 
@@ -246,18 +286,20 @@ PSX-SPX (Nocash), PSX Notes (unaligned load/store, load cancelling), jsgroth
   `blocks.{cpu,gte,spu}`. Alte PSX-States ohne GTE-Block laden weiter und
   setzen die GTE auf den Einschaltzustand zurück.
 
-### Systemverdrahtung (`System.js`, Runde 40/41/42/43)
+### Systemverdrahtung (`System.js`, Runde 40/41/42/43/44)
 
-- `PsxSystem` verbindet Bus, R3000A, GTE, GPU, DMA, Timer, INTC, Pads, SIO,
-  CD-ROM und SPU: Bus-Regionen `cdrom` (`0x1F801800`–`0x1F801803`) und `spu`
-  (`0x1F801C00`–`0x1F801FFF`), die GTE ist CPU-internes COP2 (kein
-  Bus-Gerät). Timer-IRQs → INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7,
-  DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 → INTC-Quelle 2 (`I_STAT`-Bit 2),
-  SPU-IRQ9 → INTC-Quelle 9 (`I_STAT`-Bit 9); INTC → Cause.IP2 →
-  Exception-Vektor `0x80000080` und RFE zurück.
-  `PsxSystem.saveState()`/`loadState()` speichern CPU, GTE und SPU als
-  getrennte Blöcke (State-Version 2; alte States mit CPU/SPU oder roher CPU
-  laden weiter und setzen die fehlende GTE zurück).
+- `PsxSystem` verbindet Bus, R3000A, TLB, Cache, GTE, GPU, DMA, Timer, INTC,
+  Pads, SIO, CD-ROM und SPU: Bus-Regionen `cdrom` (`0x1F801800`–`0x1F801803`)
+  und `spu` (`0x1F801C00`–`0x1F801FFF`), die GTE ist CPU-internes COP2 (kein
+  Bus-Gerät); TLB und Cache gehören dem System, sind an die CPU angeschlossen
+  und teilen `bus.scratchpad` als D-Cache-Datenspeicher. Timer-IRQs →
+  INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7, DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 →
+  INTC-Quelle 2 (`I_STAT`-Bit 2), SPU-IRQ9 → INTC-Quelle 9 (`I_STAT`-Bit 9);
+  INTC → Cause.IP2 → Exception-Vektor `0x80000080` und RFE zurück.
+  `PsxSystem.saveState()`/`loadState()` speichern CPU, TLB, Cache, GTE und SPU
+  als getrennte Blöcke (State-Version 3; alte v1/v2-States mit CPU/Spu/GTE
+  oder roher CPU laden weiter und setzen fehlende TLB-/Cache-Blöcke auf den
+  Einschaltzustand zurück).
 - `step()` führt eine CPU-Instruktion aus und tickt Timer, SIO, CD-ROM und
   SPU um die verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus; die
   SPU erzeugt alle 768 CPU-Zyklen ein 44,1-kHz-Sample). Der
@@ -277,35 +319,48 @@ PSX-SPX (Nocash), PSX Notes (unaligned load/store, load cancelling), jsgroth
   die vier Runde-40-Programme, die vier Runde-41-CD-ROM-Programme, die
   sieben Runde-42-SPU-Programme und die 26 Runde-43-GTE-Programme
   (`tools/psx-gte-test-bins.js`) in `tests/psx/programs/*.hex` (eigener,
-  synthetischer Hex-/Kommandoinhalt, keine fremden Texturen/Spiele).
+  synthetischer Hex-/Kommandoinhalt, keine fremden Texturen/Spiele); die
+  R39-R43-Programme nutzen für HW-Zugriffe die KSEG1-Adressen
+  (`BF801xxx` statt `1F801xxx`), weil die CPU Hardware nur noch physisch über
+  KSEG0/KSEG1 oder TLB erreicht.
+- `tools/psx-mmu-cache-test-bins.js` erzeugt die 24 Runde-44-Programme
+  (`tlb-*.hex`, `kseg-access.hex`, `memory-*.hex`, `cache-*.hex`) mit
+  eigenem Handler (`80000080h`), Main (`80000400h`), Log (`8001F000h`),
+  Handler-Log (`8001E000h`), Exception-Zähler (`8001E030h`) und Resume-Slot
+  (`8001E044h`).
+- `tools/gte-catalog.js` hält die 26 Katalog-Einträge der GTE-Programme
+  (`topic:'gte'`); `tools/mmu-cache-catalog.js` die 24 R44-Einträge
+  (`topic:'mmu'`/`'cache'`). `scripts/check-rom-catalog.mjs` nimmt die
+  R44-Einträge über `includeMmuCache` in die Kern-CLI-Prüfung auf
+  (298 = 298, 79 PSX), während der Default-Check für die unveränderte
+  Frontend-Prüfung bei 274 = 274 (55 PSX) bleibt.
 - `tools/psx-cd-images.js` erzeugt das eigene synthetische CD-Rohimage
   `tests/psx/images/polycore-r41-cd.img` (siehe Runde 41).
-- `tools/gte-catalog.js` hält die 26 Katalog-Einträge der GTE-Programme
-  (`topic:'gte'`); `scripts/check-rom-catalog.mjs` nimmt sie über
-  `includeCoreGte` in die Kern-CLI-Prüfung auf (274 = 274), während der
-  Default-Check für die unveränderte Frontend-Prüfung bei 248 = 248 bleibt.
 - Tests unter `tests/psx/` prüfen CPU-Befehle, Delay-Slots, Exceptions,
-  Speicherkarte/Bus-Stub, die Binaries selbst sowie GPU, DMA, Timer, INTC,
-  Controller/SIO, CD-ROM, SPU, GTE/COP2, Systemverdrahtung, die neun
-  Runde-39-, die vier Runde-40-, die vier Runde-41-, die sieben Runde-42- und
-  die 26 Runde-43-Programme.
+  Speicherkarte/Bus, die Binaries selbst sowie GPU, DMA, Timer, INTC,
+  Controller/SIO, CD-ROM, SPU, GTE/COP2, TLB/MMU, Cache/Cache-Control,
+  Systemverdrahtung, die neun Runde-39-, die vier Runde-40-, die vier
+  Runde-41-, die sieben Runde-42-, die 26 Runde-43- und die 24
+  Runde-44-Programme.
 
 ## Noch nicht gebaut
 
-Nach Runde 43 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
+Nach Runde 44 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
 CD-ROM-Einheit mit synthetischem Test-Image, die SPU mit 24 ADPCM-Stimmen,
-ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9 und die GTE mit
-allen 22 Befehlen, Festkomma-Arithmetik, UNR-Division und Zyklenzählung
-vorhanden; GTE und SPU haben versionierte Save-State-Blöcke. Der verbleibende
-Rest sind **MMU/TLB, Cache und BIOS/HLE** sowie ein tragfähiges
-Spiele-CD-Image (ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte
-Zyklusgenauigkeit und die offenen GPU-/SPU-/GTE-Grenzen (GTE-Pipeline-Stalls
-und CU2-Gate, DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
-Hardware-Transfer-Timing). GPU/DMA/GTE/SPU sind Grundstein (Runde 39/42/43),
+ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9, die GTE mit allen
+22 Befehlen, Festkomma-Arithmetik, UNR-Division und Zyklenzählung sowie das
+R44-TLB-Modell und der R44-Cache vorhanden; TLB, Cache, GTE und SPU haben
+versionierte Save-State-Blöcke (System-State-Version 3). Der verbleibende
+Rest sind **BIOS/HLE** sowie ein tragfähiges Spiele-CD-Image
+(ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte Zyklusgenauigkeit
+und die offenen GPU-/SPU-/GTE-/MMU-/Cache-Grenzen (GTE-Pipeline-Stalls und
+CU2-Gate, DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
+Hardware-Transfer-Timing, TLB-/Cache-Modellwerte). GPU/DMA/GTE/SPU sind
+Grundstein (Runde 39/42/43), TLB/Cache sind ein Modell (Runde 44),
 Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert (Runde 40/41/42/43), aber
 nicht zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
 
-## Verbleibender Rest (Plan nach Runde 43)
+## Verbleibender Rest (Plan nach Runde 44)
 
 - **CD-ROM (Runde 41 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
   Sektor-Pipeline aus rohen 2352-Byte-Images und eigenes Test-Image sind da.
@@ -327,17 +382,241 @@ nicht zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
   Hardware-Messung der FLAG-/Sättigungsdetails und der in der R43-Tabelle
   genannten Modellwerte (Register 15/28/29/31, unbekannte Opcodes,
   synchrones CPU-Timing); siehe `GTE_MODEL_VALUES`.
-- **MMU/TLB:** KUSEG/KSEG2-Übersetzung, 32 TLB-Einträge, CP0-Register 0–7,
-  TLB-Exceptions; der Bus bildet derzeit alles direkt auf 29 Bit ab.
-- **Cache:** Instruction-/Data-Cache (1 KiB I-Cache, 1 KiB D-Cache), Tag-/
-  Dirty-/Valid-Bits, Isolate-/Scratchpad (`0x1F800000`, 1 KiB) und Cache-
-  Kontrollbefehle; aktuell gibt es keinen Cache und kein Scratchpad.
+- **MMU/TLB (Runde 44 vorhanden, Modellgrenzen offen):** 64-Eintrags-TLB,
+  Index/Random, EntryHi/EntryLo0/EntryLo1/PageMask/Context/BadVAddr/EPC,
+  TLBR/TLBWI/TLBWR/TLBP, KUSEG/KSEG2-Übersetzung, KSEG0/KSEG1 direkt,
+  TLB-Exceptions (Refill/Invalid/Modified) und Regionen sind da. Offen
+  bleiben die in der R44-Tabelle genannten Modellwerte (kein echter PSX-TLB,
+  synthetischer 64-Eintrags-TLB, Dual-Flags, PageMask-Hybrid, Random-Tick,
+  Cache-/TLB-Timing) und ein vollständiges RAM im Save-State.
+- **Cache (Runde 44 vorhanden, Modellgrenzen offen):** 4-KiB-I-Cache,
+  BCC/Cache-Control, IsC-Isolation, getrennte I-/D-Tags, Tag-/Codewort-Flush,
+  Scratchpad und D-Cache-Modell sind da. Offen bleiben die in der
+  R44-Tabelle genannten Modellwerte (generischer D-Cache und gemeinsamer
+  Scratchpad-Datenspeicher, BCC-Resetwert, Füllgranularität, kein echter
+  CACHE-Befehl auf dem R3000A).
 - **BIOS/HLE:** Boot-ROM-Ersatz nur aus freier, eigener HLE-Quelle oder einer
   lizenzierten BIOS-Datei; kein BIOS im Repository. Dazu Kernel-/A0-/B0-/
   C0-HLE-Tabellen und Boot-Ablauf.
 - **Weitere Ausbaupunkte:** GPU-IRQ1/VBlank-Quelle, FIFO-/Bus-Timing,
   exakte CPU-Zykluskosten, VBlank-Timer-Sync für T0/T1, Speicherkarten- und
   Analog-Pad-Protokolle, SIO1-Linkkabel, vollständiger Save-State.
+
+## Runde 44: MMU/TLB und Cache
+
+Basis auf `main`: `502e96c` (Game-Boy-Runde 38, GB-APU). Geändert wurden
+`systems/psx/` (neu `Tlb.js`, `Cache.js`, `tools/psx-mmu-cache-test-bins.js`,
+`tools/mmu-cache-catalog.js`; erweitert `Memory.js`, `R3000A.js`, `System.js`,
+`index.js`, `tools/asm-mips.js`, `tools/psx-test-bins.js`, `README.md`),
+`tests/psx/` (neu `mmu.test.js`, `cache.test.js`,
+`round44-programs.test.js`, `mmu-cache-catalog.test.js` und 24
+`programs/*.hex`; angepasst `memory.test.js`, `gte.test.js`, `spu.test.js`,
+`round42-programs.test.js`, `gte-catalog.test.js`) und
+`scripts/check-rom-catalog.mjs`. `systems/gb/`, `systems/sms/`, `frontend/`
+und `debugger/` blieben unangetastet.
+
+### Quellen
+
+- **Nocash PSX-SPX** (https://psx-spx.consoledev.net/): „Memory Map“ (2 MiB
+  RAM mit Spiegelung über 8 MiB, 1 KiB Scratchpad `1F800000h–1F8003FFh`,
+  Expansion 1 `1F000000h–1F7FFFFFh` mit 512 KiB Default und max. 8 MiB,
+  Expansion 2 `1F802000h–1F803FFFh`, Expansion 3 `1FA00000h–1FBFFFFFh`,
+  BIOS `1FC00000h–1FC7FFFFh`, I/O `1F801000h–1F801FFFh`), „Caches“ und
+  „Cache Control“ (4 KiB I-Cache, 256 Zeilen × 16 Byte, 4 Valid-Bits je
+  Tag, Cache-Control `FFFE0130h`, IsC, TAG/IS1-Zugriffe, KSEG1-Bypass,
+  Scratchpad nur bei BCC.RAM/DS).
+- **IDT R30xx Family Reference Manual**: CP0-Register und -Befehle des
+  R3000 (Index/Random/EntryHi/EntryLo0/EntryLo1/Context/PageMask/BadVAddr/
+  EPC, TLBR/TLBWI/TLBWR/TLBP), EntryLo-Bits D/V/G, Random 63..8, wired
+  Einträge, PageMask-Grössen; MIPS-I kennt keinen `CACHE`-Befehl.
+- **psx.wiki / PSX-Hardwareübersichten**: die PS1-R3000A-Variante hat keinen
+  TLB/MMU und keinen Allzweck-D-Cache; das 1-KiB-Scratchpad dient als
+  D-RAM/Cache-Ersatz. Der Rundenauftrag R44 hat Vorrang und verlangt ein
+  64-Eintrags-TLB-Modell sowie einen D-Cache; die Abweichung steht unten.
+
+### Belegt umgesetzt
+
+- **TLB (`Tlb.js`):** 64 Einträge `{entryHi, entryLo0, entryLo1, pageMask}`.
+  Index und Random nutzen Bits `[13:8]` (`value = index << 8`); Random zählt
+  von 63 bis 8 rückwärts (ein Tick pro CPU-Step), TLBWR schreibt in den
+  aktuellen Random-Slot und lässt die wired Einträge 0–7 unangetastet.
+  Schreibmasken: Index `0x00003F00`, EntryHi `0xFFFFF0FF`, EntryLo0/1
+  `0xFFFFFF07`, PageMask `0x01FFE000`, Context-PTEBase `0xFFE00000`
+  (`Context = PTEBase | BadVPN`). BadVAddr/Random/PRId sind schreibgeschützt.
+  TLBP liefert `index << 8` bei Treffer oder `0x80000000` bei Miss; TLBR/
+  TLBWI/TLBWR/TLBP laufen über echte COP0-Befehle; `SwC` wird akzeptiert und
+  hat keine modellierte Wirkung.
+- **Adressübersetzung:** KUSEG (`00000000h–7FFFFFFFh`) und KSEG2
+  (`C0000000h–FFFFFFFFh`) über den TLB; KSEG0/KSEG1 direkt über den
+  29-Bit-Physikraum; das CPU-interne Cache-Control-Fenster
+  `FFFE0000h–FFFE01FFh` wird vorher abgefangen. Ein TLB-Eintrag kann ein
+  Seitenpaar (4 KiB, EntryLo0/EntryLo1), eine Einzelseite (EntryHi-Bit 12 =
+  1, nur EntryLo0) oder über PageMask ein Paar aus 2 × Seitengrösse
+  (4 KiB–16 MiB) abbilden; der erste Treffer in Indexreihenfolge gewinnt.
+  Global (G in EntryLo0 oder EntryLo1) ignoriert ASID; N markiert einen
+  nicht cachebaren Zugriff; die physische Adresse ist `PFN | offset` mit
+  seitengrössenabhängiger Maske. Ausnahme Rückwärtskompatibilität: ein per
+  Legacy-`loadWords` an KUSEG vorab geladenes Programm läuft wie bisher ohne
+  TLB-Zwang (siehe Speicherkarte/Legacy-API).
+- **TLB-Exceptions:** Sie laufen durch die bestehende `takeException`-Leitung
+  (Status-Mode-Bits, Vektor `80000080h` bei BEV=0 bzw. `BFC00180h` bei
+  BEV=1, Handler-Rückkehr per RFE). Kein Treffer = Refill, V=0 = Invalid,
+  Store mit D=0 = Modified. Cause-Codes: TLBL = 2 (Laden/Fetch, Cause-Bits
+  `[6:2]` = 8), TLBS = 3 (Speichern, 12), MOD = 1 (4). BadVAddr und EPC
+  werden gesetzt; Context bekommt `BadVPN = (badvaddr >>> 10) & 0x001FFFFC`
+  bei Erhalt von PTEBase. Im Branch-Delay-Slot zeigt EPC auf den Branch,
+  Cause.BD/BT werden gesetzt. Fetch-Fehler und fehlende Seitenseiten
+  (ungerade Hälfte) sind enthalten.
+- **Cache (`Cache.js`):** 4 KiB I-Cache (256 Zeilen × 16 Byte = 1024 Wörter);
+  Tag = physische Adresse `[31:12]` plus 4 Valid-Bits je Wort; Treffer nur
+  bei passendem Tag und gültigem Wort. Eine Füllung startet beim angefragten
+  Wort bis zum Zeilenende; bei `IBLKSZ=0` und Wort 0 werden nur die Wörter
+  0–1 gefüllt (PSX-SPX). `status.IsC` (Bit 16) leitet Lade-/Speicherzugriffe
+  auf die Cache-Region `0000h–0FFFh` um (kein TLB, kein RAM, keine
+  Peripherie); KSEG1 und TLB-Einträge mit N umgehen den I-Cache.
+- **Cache-Control (BCC, `FFFE0130h`):** Resetwert `0001E988h` (Modellwert),
+  Schreibmaske `FFFFFBBFh` (Bits 6 und 10 sind unbenutzt und lesen 0),
+  Byte-/Halbwortzugriffe auf BCC mischen in die richtige Byterane;
+  übrige Adressen im Fenster lesen 0 / ignorieren Schreiben.
+- **Isolationsmodi:** `BCC.TAG + BCC.IS1`: Tag-RAM unter `0000h–0FFFh`;
+  Store schreibt `(data & 0Fh) | (address & FFFFF000h)`, Load liefert
+  Valid-Bits `[3:0]` plus Bit 4 = Tag-Adresse passt (`match`). `BCC.IS1`
+  ohne TAG: Codewort-Schreib-/Lesezugriff auf den I-Cache-Datenwörtern.
+  Sonst (IsC, kein TAG/IS1): D-Cache isoliert; Loads ignorieren Tags und
+  setzen Status.CM (Bit 19) bei Tag-Miss, ein Vollwort-Store setzt Tag und
+  Valid, ein Teilwort-Store invalidiert die Zeile. Getrennte I- und
+  D-Tags erlauben Tag-Flush per Index ohne die Daten des anderen Caches zu
+  verlieren.
+- **D-Cache-Normalmodus:** BCC.RAM=0 und BCC.DS=1 (generischer
+  R3000A-D-Cache, von der PSX nicht genutzt): 256 Wort-Tags, Write-Through,
+  Read-Allocate, Teilwort-Merge bei Treffer. Als Datenspeicher dient das
+  1-KiB-Scratchpad (`bus.scratchpad`), das auch im Scratchpad-Modus über
+  KSEG0/TLB erreichbar ist; BCC.RAM/DS schalten das Scratchpad frei oder ab.
+- **Cache-Füllung ohne Peripherie-Seiteneffekt:** Füllungen und
+  Instruction-Peeks nutzen `PsxBus.peekPhysical32`; ein Gerät in der
+  gemappten Region wird dabei **nicht** aufgerufen (Rückgabe 0, Zähler
+  `peekDeviceSkips`). Der Negativtest mappt ein Testgerät auf `1F802000h`
+  und führt aus KSEG0 bzw. über einen TLB-Eintrag aus: `device.reads` bleibt
+  0, `peekDeviceSkips` und `iFills` steigen, ein NOP wird ausgeführt.
+- **Welche Cache-Befehle der R3000A hat:** Keine. Der MIPS-I/R3000A-Kern
+  kennt keinen `CACHE`-Befehl (den gibt es erst ab MIPS III/R4000); Software
+  flusht den I-Cache per `IsC` mit BCC.TAG/IS1 (Tags und Codewörter) und
+  nutzt `SwC` als Befehl ohne modellierte Wirkung. `PsxCache.invalidateInstructionCache()`
+  ist nur ein Debug-/Testhelfer, kein CPU-Befehl.
+- **Physikalische Regionen (`Memory.js`):**
+
+| Region | Fenster / Grösse | Verhalten | Quelle / Modellwert |
+|---|---|---|---|
+| Main-RAM | 2 MiB (`00000000h–001FFFFFh`), gespiegelt über die ersten 8 MiB | Schreiben/Lesen little-endian; 2-MiB-Spiegelung nur bei `ramSize === 2 MiB`; ab `00800000h` unmapped (Read 0, Write ignoriert/gezählt) | PSX-SPX Memory Map; Spiegelung nur im ersten 8-MiB-Fenster als Modell |
+| Scratchpad | 1 KiB (`1F800000h–1F8003FFh`) | nur bei BCC.RAM und BCC.DS aktiv; KSEG1-Alias (`BF800000h`) und deaktiviert unmapped; ausserhalb Read 0 / Write ignoriert | PSX-SPX Caches; BCC-Schaltung als Modell |
+| Expansion 1 (DEV0) | 8-MiB-Fenster (`1F000000h–1F7FFFFFh`), Default 512 KiB | optionales Backing (im Modell auf 8 MiB normalisiert, beschreibbar); ohne Backing Read 0 / Write ignoriert; ausserhalb unmapped | PSX-SPX Memory Map; Backing-Grösse/Writes Modellwert |
+| Expansion 2 (DEV8) | 8 KiB (`1F802000h–1F803FFFh`) | Gerät per `mapRegion` oder leer (Read 0 / Write ignoriert/gezählt) | PSX-SPX Memory Map |
+| Expansion 3 (DEV1) | 2 MiB (`1FA00000h–1FBFFFFFh`) | Gerät per `mapRegion` oder leer (Read 0 / Write ignoriert/gezählt) | PSX-SPX Memory Map |
+| I/O / HW-Register | 4 KiB (`1F801000h–1F801FFFh`) | gemappte Geräte antworten; Lücken und ungemappte Register lesen 0 / ignorieren Writes (als unmapped gezählt) | PSX-SPX Memory Map |
+| BIOS ROM | 512 KiB (`1FC00000h–1FC7FFFFh`) | optionales Backing (`loadBios`/`options.bios`); immer schreibgeschützt (Writes ignoriert und `biosWrites` gezählt); ohne Backing Read 0; ab `1FC80000h` unmapped | PSX-SPX Memory Map; Backing/Writes Modellwert |
+
+- **Save-State:** `PsxTlb.saveState()` liefert `{system:'PSX', block:'tlb',
+  version:1, state:{random, entries[64]}}`, `PsxCache.saveState()`
+  `{system:'PSX', block:'cache', version:1, state:{control, icacheData,
+  icacheTags, dcacheData, dcacheTags, dcacheValid}}` (Binärdaten als
+  Base64). `PsxSystem.saveState()` schreibt Version 3 mit
+  `blocks.{cpu,tlb,cache,gte,spu}`; der CPU-Snapshot enthält zusätzlich
+  `tlb`/`cache`. Alte PSX-States (v1/v2 oder rohe CPU-Snapshots) ohne diese
+  Felder laden weiter und setzen fehlende TLB-/Cache-Teile auf den
+  Einschaltzustand zurück. Fremde/ungültige Blocknamen oder neuere Versionen
+  werden abgelehnt; TLB/Cache-Blöcke sind einzeln versioniert.
+
+### Modellwerte und offene Grenzen
+
+| Thema | Modellwert | Quelle / Begründung |
+|---|---|---|
+| 64 TLB-Einträge, KUSEG nur über TLB | Die echte PS1 hat keinen TLB; KUSEG wäre direkt abgebildet. PolyCore verlangt für KUSEG/KSEG2 einen TLB-Treffer (sonst Refill). Die Legacy-Bus-API behält die direkte 29-Bit-Abbildung; per Legacy-`loadWords` an KUSEG vorab geladene Programme schalten das System ebenfalls auf die direkte KUSEG-Abbildung (R32-Frontend-Kompatibilität). | **Rundenauftrag R44** (Vorrang vor PSX-SPX/psx.wiki „PSX hat keinen TLB“); bewusste Abweichung, Legacy-Preload als Kompatibilitätsmodell |
+| TLB-Registerbreiten/Masken | Index/Random Bits `[13:8]`; Random zählt 63..8 einmal pro CPU-Step (Reset 63, wired 0–7); EntryHi `0xFFFFF0FF`, EntryLo `0xFFFFFF07`, PageMask `0x01FFE000`, Context-PTEBase `0xFFE00000`, BadVPN `0x001FFFFC` | IDT R30xx (Register/TLB-Mechanik) + Rundenmodell; Tick-Timing und Bits `[13:8]` sind Modellwerte |
+| EntryLo-Flags | Dual: N=0x800, D=0x400, V=0x200, G=0x100 **oder** D=0x004, V=0x002, G=0x001; global wenn G in EntryLo0 oder EntryLo1; Prüfreihenfolge Refill → Invalid → Modified | IDT R30xx (D/V/G) + R4000-Aliase als Modellwert; Dual-Konvention bewusst für Testprogramme |
+| Seitenlayout | PageMask 0: EntryHi-Bit 12=1 Einzelseite (Lo0), sonst Paar; PageMask ≠ 0: Paar aus 2 × grösster gesetzter Maske (4 KiB–16 MiB); erster Treffer 0..63 gewinnt, Duplikate erlaubt; TLBP ignoriert V und findet auch ungültige Einträge | Rundenauftrag/Hybrid aus R3000-Paar und R4000-PageMask; keine Hardware-PS1-Eigenschaft (Modellwerte) |
+| TLB-Exceptions | TLBL=2, TLBS=3, MOD=1; Cause-Bits `[6:2]` = 8/12/4; EPC/BadVAddr/Context wie oben; Delay-Slot BD/BT mit EPC=Branch | IDT R30xx/PSX-SPX Exception-Mechanik; Refill/Invalid teilen sich TLBL/TLBS (Unterscheidung nur im `Tlb.translate`-Ergebnis) als Modellwert |
+| BCC-Resetwert/Maske | Reset `0001E988h`; Bits 6 und 10 lesen 0 (Maske `FFFFFBBFh`) | Resetwert ist der vom PSX-BIOS geschriebene Initialisierungswert (PSX-SPX nennt keinen garantierten Hardware-Resetwert) -> Modellwert; Maske aus PSX-SPX |
+| I-Cache-Füllung | 4 KiB, 256×16 Byte, Tag `[31:12]` + 4 Valid-Bits; Füllung ab angefragtem Wort bis Zeilenende; bei `IBLKSZ=0` und Wort 0 nur Wörter 0–1 | PSX-SPX Caches/Tag-Format; Füllgranularität ab Wort (statt ganzer Zeile) als Modellwert |
+| D-Cache-Modell | 256 Wort-Tags über `scratchpad` (1 KiB) als Datenspeicher; Modus nur bei BCC.RAM=0 und DS=1, Write-Through/Read-Allocate; isolierter D-Cache: Vollwort setzt Tag+Valid, Teilwort invalidiert, Load ignoriert Tags + CM bei Miss | PSX hat keinen Allzweck-D-Cache (nur Scratchpad); R3000A-generischer D-Cache und gemeinsamer Datenspeicher sind Modellwerte, ebenso CM-Verhalten/Invalidierung |
+| Cache-Befehle | Kein `CACHE`-Befehl auf dem R3000A/MIPS-I; `SwC` akzeptiert ohne Wirkung; Flush per IsC + BCC.TAG/IS1 (Tags/Codewörter) und Debug-Helfer `invalidateInstructionCache()` | MIPS-I/IDT R30xx; PSX-SPX Cache-Control; fehlende `SwC`-Wirkung ist Modellwert |
+| Füllung ohne Peripherie-Seiteneffekt | `peekPhysical32` ruft Geräte nicht auf und liefert 0; `peekDeviceSkips` zählt das; Daten-/I-Cache-Füllung nutzt nur Peek | Rundenauftrag R44; Geräte-Peek-Verhalten ist Modellwert |
+| Physikalische Backings | RAM 2 MiB, Scratchpad 1 KiB, Expansion 1 optional 8 MiB, Expansion 2/3 leer, I/O-Geräte per `mapRegion`, BIOS optional 512 KiB; BIOS-Writes ignoriert/gezählt; Expansion-1-Defaultgrösse 512 KiB im Regionseintrag, Fenster 8 MiB | PSX-SPX Memory Map; optionale Backings, Schreibverhalten und Normalisierung auf 8 MiB sind Modellwerte |
+| Save-State | System-Version 3, Blöcke cpu/tlb/cache/gte/spu; TLB-/Cache-Block Version 1; alte States laden und resetten fehlende TLB-/Cache-Teile; RAM selbst nicht im State (Scratchpad über `cache.dcacheData`) | Rundenauftrag R44 (nur neue Felder versionieren); RAM-Ausschluss und Scratchpad-Abbildung sind Modellwerte |
+
+### Testprogramme
+
+Die 24 R44-Programme liegen in `tests/psx/programs/` und werden von
+`node systems/psx/tools/psx-mmu-cache-test-bins.js` erzeugt. Jedes Programm
+schreibt eine Pass-Maske nach `8001F000h` und Marker `600Dh` nach
+`8001F004h`, loggt Werte ab `8001F010h` und nutzt bei Exceptions den
+Handler `80000080h` (Handler-Log `8001E000h`, Zähler `8001E030h`,
+Resume-Slot `8001E044h`). `round44-programs.test.js` prüft alle 24 Hex-Dateien
+byte-genau gegen den Generator, führt sie mit Fixtures (BIOS-Wörter
+`11223344h`/`99AABBCCh`, Expansion-Wörter `A1B2C3D4h`/`10203040h`, HW-Testgerät
+`1F801000h–1F80101Fh`) aus und vergleicht jeden Log gegen unabhängige
+Snapshot-Tabellen.
+
+| Programm | Prüfungen | Schwerpunkt / Negativcheck |
+|---|---:|---|
+| `tlb-registers.hex` | 24 | Register-/Schreibmasken, TLBR/TLBWI-Rundlauf, Index/Context/BadVAddr, Random, SwC |
+| `tlb-probe.hex` | 9 | TLBP Treffer/Miss (Bit 31), ASID/global, Eintrag 63, Duplikat erster Treffer, Übersetzung |
+| `tlb-random.hex` | 8 | Random-Zählung 63..8, TLBWR-Slot, wired 0–7 unverändert |
+| `tlb-map-ram.hex` | 10 | KUSEG auf RAM: Wort/Halbwort, gerade/ungerade Seite, physikalischer Alias, N uncached |
+| `tlb-map-pair.hex` | 8 | Seitenpaar EntryLo0/1, Einzelseite (EntryHi Bit 12), ASID-Fehlschlag |
+| `tlb-page-mask.hex` | 13 | PageMask 16 KiB/64 KiB, gerade/ungerade Hälften, TLBP in Grossseiten |
+| `tlb-context.hex` | 15 | BadVAddr/Context bei Refill, PTEBase erhalten und umstellen |
+| `tlb-exception-refill.hex` | 17 | **Negativcheck Refill:** TLBL/TLBS, EPC/BadVAddr, kein Store-Seiteneffekt, Fetch-Fault |
+| `tlb-exception-invalid.hex` | 15 | **Negativcheck Invalid:** V=0 Laden/Speichern/ungerade Seite, kein Store |
+| `tlb-exception-modified.hex` | 13 | **Negativcheck Modified:** D=0 Laden ok, Store MOD, D=1 danach ok, ungerade Seite |
+| `tlb-exception-delay.hex` | 9 | Refill im Branch-Delay-Slot: BD/BT, EPC=Branch, genommen/nicht genommen |
+| `kseg-access.hex` | 10 | **Negativcheck KSEG:** KSEG0/KSEG1 direkt ohne TLB, Scratchpad, BCC-Resetwert |
+| `memory-ram-mirror.hex` | 15 | RAM-Spiegelung 4/6 MiB und letztes Wort, Lesezugriff ausserhalb 8 MiB |
+| `memory-scratchpad.hex` | 13 | **Negativcheck Scratchpad:** 1 KiB über TLB/KSEG0, Halbwort, letztes Wort, BCC aus/an |
+| `memory-hw-register.hex` | 8 | **Negativcheck HW-Register:** Gerät über KSEG1/TLB, Lücke liest 0 |
+| `memory-bios.hex` | 10 | BIOS 512 KiB über KSEG1/TLB, Write ignoriert, ausserhalb 0 |
+| `memory-expansion.hex` | 13 | Expansion 1 (8 MiB) Backing, Word+100/letztes Wort, leeres Expansion 2 |
+| `memory-unmapped.hex` | 18 | Unbelegte Lücken (RAM-Spiegelende, 1Eh, Scratchpad-Ende, I/O, Exp2/3, BIOS-Ende, Physikende) lesen 0 |
+| `cache-control.hex` | 10 | BCC-Reset/Maske, I-Cache-Routine, Tag-Valid voll/teilweise, Restore |
+| `cache-icache.hex` | 6 | Selbstmodifizierender Code: stale Hit, Flush TAG+IS1/IS1, KSEG1-Bypass |
+| `cache-isolate.hex` | 13 | **Negativcheck Isolation:** IsC umgeht TLB/RAM/INTC, danach Refill, D-Cache-CM |
+| `cache-tag-flush.hex` | 14 | Tag-RAM lesen/schreiben, Tag-Flush, Codewort-Flush, getrennte I/D-Tags, Teilwort-Invalidierung |
+| `cache-dcache.hex` | 13 | D-Cache-Modus: Fill/Stale, deaktiviert, stale nach Reenable, Write-Through/Teilwort, Scratchpad aus/an |
+| `cache-fill-sideeffect.hex` | 2 | Fill/Tag bei `80002600h`; Seiteneffekt-Negativtest im Runner (Gerät auf Fill-Adresse, `device.reads===0`, `peekDeviceSkips>0`, `iFills` steigt) |
+
+Die R39–R43-Programme wurden in `tools/psx-test-bins.js` auf KSEG1-Adressen
+für Hardwarezugriffe umgestellt (`BF801xxx` statt `1F801xxx`) und neu
+erzeugt; ihre Golden-Framebuffers und Pass-Masken blieben unverändert. Die
+vier R41-CD-ROM-Programme tragen dahinter (nach der Halt-Schleife, nie
+ausgeführt) zwei tote Kompatibilitätswörter (`LUI 1F80h`, `ORI 1800h`), weil
+der unangetastete Frontend-R35-Detektor (`psxProgramUsesCdrom`) weiterhin
+nach `LUI 1F80h` sucht und die Programme sonst nicht mehr als CD-ROM-bedürftig
+erkennen würde; die echten Zugriffe laufen über `BF801800h`.
+
+### Tests und Prüfungen
+
+Neu: 9 Tests in `tests/psx/mmu.test.js` (TLB/Register/Befehle, Übersetzung,
+Exceptions, Regionen, Random, Save-State inkl. Legacy-KUSEG-Preload),
+8 Tests in `tests/psx/cache.test.js` (I-/D-Cache, BCC, IsC/Tag/IS1,
+Seiteneffektfreiheit, Save-State), 27 Tests in
+`tests/psx/round44-programs.test.js` (Generatorgleichheit, 24 Programme mit
+Fixtures und Log-Snapshots, Negativlogs, Seiteneffekt-Negativtest),
+2 Tests in `tests/psx/mmu-cache-catalog.test.js` und 3 bestehende in
+`tests/psx/gte-catalog.test.js`. Angepasst wurden `memory.test.js`,
+`gte.test.js`, `spu.test.js` (State-/Region-Erwartungen),
+`round42-programs.test.js` (24 Nicht-GTE/R44-Programme) und
+`gte-catalog.test.js` (CLI 298/79). Insgesamt **252 PSX-Tests grün**.
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | 252/252 grün (9,1 s) |
+| Frontend-Adapter-Tests (`frontend/tests/psx-adapter.test.mjs`, unverändert) | 32/32 grün, inkl. R32-KUSEG-Preload und R35-CD-ROM-Erkennung der R41-Hexe |
+| `npm run roms:check` | 298 Dateien = 298 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 79 PSX), 0 fehlend, 0 überzählig; 24 R44-Programme über `systems/psx/tools/mmu-cache-catalog.js`/`includeMmuCache` in der Kern-CLI, Default-Check für die unveränderte Frontend-Prüfung weiter 274 = 274 (55 PSX) |
+| `npm run build` | 508 Dateien, 58397.9 KiB in `dist/` |
+| Root `npm test` | 1496 Tests, 1496 grün, 0 Fehler (392,9 s, Alleinlauf) |
+| `npm run compat -- tests/roms` | 136/136 OK, 0 FAIL, 0 UNSUPPORTED (113 NES 467,5 s, langsamste `polycore-mmc5-exram-subdot.nes` 10546,8 ms; 23 SMS/GG 33,3 s, langsamste `sms/polycore-sms-demo.sms` 2001,4 ms) |
+| `npm run bench` | Exit 0: 1 Lauf, 113 ROMs / 33.900 Frames, 253149,3 ms, 133,9 FPS, P95 11,6 ms, 89/89 referenzierte ROMs innerhalb 35 %, 0 langsamer, 24 ohne Referenz (NES in R44 unverändert) |
+| `node scripts/statecheck.js` | 136/136 OK, 0 FAIL (113 NES + 23 SMS/GG; unverändert, PSX-Programme haben keinen Statecheck-Eintrag) |
+| `node systems/psx/tools/psx-mmu-cache-test-bins.js` | 24 R44-Programme regeneriert; `round44-programs.test.js` bestätigt alle 24 Hex-Dateien als aktuell |
 
 ## Runde 43: Geometry Transformation Engine (GTE, COP2)
 

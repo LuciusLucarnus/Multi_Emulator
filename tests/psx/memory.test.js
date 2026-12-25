@@ -62,9 +62,11 @@ test('Round 38 PSX bus: 2 MiB RAM, little-endian accesses and KUSEG/KSEG0/KSEG1 
   assert.equal(bus.unmappedReads, 0);
   assert.equal(bus.unmappedWrites, 0);
   assert.equal(bus.lastMappedRegion, 'main-ram');
-  // Last RAM word and out-of-RAM physical access.
+  // Last RAM word and RAM mirror inside the first 8 MiB.
   bus.write32(PSX_RAM_SIZE - 4, 0x12345678);
   assert.equal(bus.read32(PSX_RAM_SIZE - 4), 0x12345678);
+  assert.equal(bus.read32(0x80210400), 0x44332211, '2 MiB mirror at 4 MiB');
+  assert.equal(bus.read32(0x80610400), 0x44332211, '2 MiB mirror at 6 MiB');
 });
 
 test('Round 38 PSX bus: unmapped reads/writes return 0, count once per access, KSEG2 unmapped', () => {
@@ -87,7 +89,7 @@ test('Round 38 PSX bus: unmapped reads/writes return 0, count once per access, K
   assert.equal(bus.unmappedReads, 4);
   bus.write32(0xffff0000, 0x55);
   assert.equal(bus.unmappedWrites, 4);
-  assert.equal(bus.read32(PSX_RAM_SIZE), 0, 'just past RAM is unmapped');
+  assert.equal(bus.read32(0x00800000), 0, 'just past the 8 MiB RAM mirror window is unmapped');
   assert.equal(bus.unmappedReads, 5);
   assert.equal(bus.read32(0xffffffff), 0);
   assert.equal(bus.unmappedReads, 6);

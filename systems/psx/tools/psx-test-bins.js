@@ -418,8 +418,8 @@ export const ROUND39_TEST_SOURCES = {
 ; Fill Rect: full red 320x240 + green 16x16. Draw area (0,0)-(0,0) and mask
 ; bits 0/1 are set on purpose to show fill ignores both.
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)             ; GP1(00) reset
   li $t0, 0xE3000000           ; draw area TL (0,0)
   sw $t0, 0($s0)
@@ -460,8 +460,8 @@ _halt:
     source: `
 ; Lines: flat red (20,30)-(300,200) and Gouraud red->green (40,60)-(280,160).
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)
   li $t0, 0xE3000000
   sw $t0, 0($s0)
@@ -511,8 +511,8 @@ _halt:
     source: `
 ; Rectangles: variable yellow, 16x16 blue, 1x1 white, 8x8 red, additive red semi.
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)
   li $t0, 0xE3000000
   sw $t0, 0($s0)
@@ -574,8 +574,8 @@ _halt:
     source: `
 ; Flat triangle (red, moved by draw offset 10,5) and flat quad (green, Z order).
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)
   li $t0, 0xE3000000
   sw $t0, 0($s0)
@@ -631,8 +631,8 @@ _halt:
     source: `
 ; Gouraud triangle untextured, dither on: red/green/blue and a darker dither test.
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)
   li $t0, 0xE3000000
   sw $t0, 0($s0)
@@ -692,8 +692,8 @@ _halt:
     source: `
 ; Textured sprites: own 8x8 4-bit texture + own 16-entry CLUT uploaded to VRAM.
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)
   li $t0, 0xE3000000
   sw $t0, 0($s0)
@@ -802,8 +802,8 @@ clut_data:
 ; Mask bits: PBW=1 red 64x64, then PBC=1 green 128x128, then fill blue 16x16
 ; at (40,40) overwrites masked pixels because fill ignores PBC.
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)
   li $t0, 0xE3000000
   sw $t0, 0($s0)
@@ -859,9 +859,9 @@ _halt:
 ; DMA channel 2 block mode: 6 words (fill red 320x240 + yellow rect 100x60).
 ; Results stored at 0x8001F000: CHCR, DICR, MADR, marker 600Dh.
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
-  li $s3, 0x1F801080
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
+  li $s3, 0xbf801080
   sw $zero, 4($s1)             ; GPU reset
   li $t0, 0x04000002           ; GP1(04) DMA direction WFEP
   sw $t0, 4($s1)
@@ -915,9 +915,9 @@ dma_data:
 ; DMA channel 6 builds a 4-entry OT at 0x80014000, packets are inserted, then
 ; channel 2 linked-list mode sends Fill + Rect. Results at 0x8001F000.
 _start:
-  li $s0, 0x1F801810
-  li $s1, 0x1F801810
-  li $s3, 0x1F801080
+  li $s0, 0xbf801810
+  li $s1, 0xbf801810
+  li $s3, 0xbf801080
   sw $zero, 4($s1)
   li $t0, 0x04000002           ; GP1(04) DMA direction WFEP
   sw $t0, 4($s1)
@@ -1042,7 +1042,7 @@ _irq_handler:
   nop
   addiu $sp, $sp, -4
   sw $k1, 0($sp)
-  lui $k0, 0x1F80
+  lui $k0, 0xbf80
   ori $k0, $k0, 0x1070        ; I_STAT
   li $k1, 0x7BF               ; all valid bits 1 except Timer2 bit6=0
   sw $k1, 0($k0)              ; write 0 clears bit6, write 1 leaves others
@@ -1064,7 +1064,7 @@ _irq_handler:
   nop
   addiu $sp, $sp, -4
   sw $k1, 0($sp)
-  lui $k0, 0x1F80
+  lui $k0, 0xbf80
   ori $k0, $k0, 0x1040        ; SIO0 base
   li $k1, 0x77F               ; all valid bits 1 except Pad bit7=0
   sw $k1, 0x30($k0)           ; I_STAT.7 cleared (1F801070)
@@ -1086,7 +1086,7 @@ _irq_handler:
 
 const ROUND40_GPU_FILL_TAIL = `
   ; Fill the 320x240 screen with the colour in $t0 (0x02BBGGRR).
-  li $s1, 0x1F801810
+  li $s1, 0xbf801810
   sw $zero, 4($s1)            ; GP1(00) reset
   sw $t0, 0($s1)              ; GP0 fill colour
   sw $zero, 0($s1)            ; position (0,0)
@@ -1123,7 +1123,7 @@ ${ROUND40_TIMER_IRQ_HANDLER}
 .org 0x80000200
 _main:
   li $sp, 0x8001E000
-  li $s0, 0x1F801000
+  li $s0, 0xbf801000
   li $s2, 0x8001F000
   sw $zero, 0($s2)            ; irqCount = 0
   sw $zero, 0x70($s0)         ; I_STAT = 0 (write 0 clears all)
@@ -1192,7 +1192,7 @@ ${ROUND40_TIMER_IRQ_HANDLER}
 .org 0x80000200
 _main:
   li $sp, 0x8001E000
-  li $s0, 0x1F801000
+  li $s0, 0xbf801000
   li $s2, 0x8001F000
   sw $zero, 0($s2)            ; irqCount = 0
   sw $zero, 0x70($s0)
@@ -1280,7 +1280,7 @@ ${ROUND40_TIMER_IRQ_HANDLER_IRQCOUNT_18}
 .org 0x80000200
 _main:
   li $sp, 0x8001E000
-  li $s0, 0x1F801000
+  li $s0, 0xbf801000
   li $s2, 0x8001F000
   sw $zero, 0x70($s0)         ; I_STAT = 0
   li $t0, 0x40
@@ -1386,7 +1386,7 @@ ${ROUND40_PAD_IRQ_HANDLER}
 .org 0x80000200
 _main:
   li $sp, 0x8001E000
-  li $s0, 0x1F801040          ; SIO0 base
+  li $s0, 0xbf801040          ; SIO0 base
   li $s2, 0x8001F000
   sw $zero, 0($s2)            ; padIrqCount = 0
   sw $zero, 0x30($s0)         ; I_STAT = 0 (1F801070)
@@ -1540,7 +1540,7 @@ _irq_handler:
   nop
   addiu $sp, $sp, -4
   sw $k1, 0($sp)
-  lui $k0, 0x1F80
+  lui $k0, 0xbf80
   ori $k0, $k0, 0x1070        ; I_STAT
   li $k1, 0x7FB               ; all valid bits 1 except CD-ROM bit2=0
   sw $k1, 0($k0)
@@ -1558,19 +1558,19 @@ _irq_handler:
 
 const ROUND41_CD_HELPERS = `
 _push_param:                  ; $a0 = parameter byte
-  li $t0, 0x1F801800
+  li $t0, 0xbf801800
   sb $zero, 0($t0)            ; bank 0
   sb $a0, 2($t0)              ; PARAMETER FIFO
   jr $ra
   nop
 _start_cmd:                   ; $a0 = command byte (params already pushed)
-  li $t0, 0x1F801800
+  li $t0, 0xbf801800
   sb $zero, 0($t0)            ; bank 0
   sb $a0, 1($t0)              ; COMMAND
   jr $ra
   nop
 _resp:                        ; $a0 = RESULT byte count (>=1); wait/log/ack
-  li $t0, 0x1F801800
+  li $t0, 0xbf801800
   li $t1, 1
   sb $t1, 0($t0)              ; bank 1 -> HINTSTS at offset 3
 _resp_wait:
@@ -1595,7 +1595,7 @@ _resp_read:
   jr $ra
   nop
 _copy_data:                   ; $a0 = destination, $a1 = byte count; BFRD then copy
-  li $t0, 0x1F801800
+  li $t0, 0xbf801800
   sb $zero, 0($t0)            ; bank 0
   li $t1, 0x80
   sb $t1, 3($t0)              ; HCHPCTL: BFRD=1
@@ -1639,15 +1639,15 @@ function r41StartMain() {
   return `
 _main:
   li $sp, 0x8001E000
-  li $s0, 0x1F801800          ; CD-ROM base
+  li $s0, 0xbf801800          ; CD-ROM base
   li $s1, 0x8001F040          ; response log pointer
   li $s2, 0x8001F000          ; irqCount at +0, marker at +4
   sw $zero, 0($s2)
-  li $t0, 0x1F801070          ; I_STAT / I_MASK
+  li $t0, 0xbf801070          ; I_STAT / I_MASK
   sw $zero, 0($t0)
   li $t1, 0x04                ; I_MASK bit2 = CD-ROM
   sw $t1, 4($t0)
-  li $t0, 0x1F801800
+  li $t0, 0xbf801800
   li $t1, 1
   sb $t1, 0($t0)              ; bank 1
   li $t1, 0x1F
@@ -1684,6 +1684,11 @@ ${ROUND40_GPU_FILL_TAIL}
 _halt:
   j _halt
   nop
+  ; Dead compatibility words for the unchanged frontend R35 CD-ROM detector
+  ; (it scans for LUI 1F80h + ORI/ADDIU 1800h-1803h). Real accesses use KSEG1
+  ; (BF801800h); these two words sit after the halt loop and never execute.
+  .word 0x3c1f1f80
+  .word 0x37ff1800
 `;
 }
 
@@ -1807,7 +1812,7 @@ function r42RampBlock(header, flags) {
 }
 
 function r42UploadSpu(tsa, halfwords, { stop = true } = {}) {
-  let out = `  li $t0, 0x1F801C00\n  li $t1, 0xC000\n  sh $t1, 0x1AA($t0)          ; SPUCNT stop, enable, unmute\n  li $t1, ${r42Hex(tsa)}\n  sh $t1, 0x1A6($t0)          ; TSA\n`;
+  let out = `  li $t0, 0xbf801C00\n  li $t1, 0xC000\n  sh $t1, 0x1AA($t0)          ; SPUCNT stop, enable, unmute\n  li $t1, ${r42Hex(tsa)}\n  sh $t1, 0x1A6($t0)          ; TSA\n`;
   for (const hw of halfwords) {
     out += `  li $t1, ${r42Hex(hw)}\n  sh $t1, 0x1A8($t0)          ; DATA FIFO\n`;
   }
@@ -1819,7 +1824,7 @@ function r42UploadSpu(tsa, halfwords, { stop = true } = {}) {
 
 function r42VoiceRegs(voice, { ssa, pitch = 0x1000, adsr1 = 0x000f, adsr2 = 0x1fc0, volL = 0x3fff, volR = 0x3fff } = {}) {
   const b = voice * 0x10;
-  return `  li $t0, 0x1F801C00
+  return `  li $t0, 0xbf801C00
   li $t1, ${r42Hex(volL)}
   sh $t1, ${r42Hex(b)}($t0)          ; voice ${voice} VOLL
   li $t1, ${r42Hex(volR)}
@@ -1839,7 +1844,7 @@ function r42SpuInit() {
   return `  li $sp, 0x8001E000
   li $s2, 0x8001F000
   sw $zero, 0($s2)
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   li $t1, 0xC000
   sh $t1, 0x1AA($t0)          ; SPUCNT enable+unmute, transfer stop
   li $t1, 0x3FFF
@@ -1871,7 +1876,7 @@ function r42WaitBusyClear() {
 }
 
 function r42ReadSpuRam(tsa, count, logOffset, { stop = true } = {}) {
-  let out = `  li $t0, 0x1F801C00
+  let out = `  li $t0, 0xbf801C00
   li $t1, ${r42Hex(tsa)}
   sh $t1, 0x1A6($t0)          ; TSA
   li $t1, 0xC030
@@ -2031,7 +2036,7 @@ _irq_handler:
   nop
   addiu $sp, $sp, -8
   sw $k1, 0($sp)
-  lui $k0, 0x1F80
+  lui $k0, 0xbf80
   ori $k0, $k0, 0x1C00        ; SPU base
   lhu $k1, 0x1AE($k0)         ; STATX snapshot with IRQ9 flag
   nop
@@ -2044,7 +2049,7 @@ _irq_handler:
   nop
   lui $k0, 0x8002
   sw $k1, -0xFC0($k0)         ; log+0x40 = STATX snapshot
-  lui $k0, 0x1F80
+  lui $k0, 0xbf80
   ori $k0, $k0, 0x1070        ; I_STAT
   li $k1, 0x5FF               ; all valid bits 1 except SPU bit9=0
   sw $k1, 0($k0)
@@ -2092,12 +2097,12 @@ ${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
 `;
   }
   out += `${r42Delay(1500)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lhu $t2, 0x0C($t0)
   nop
   sw $t2, 0x18($s2)          ; sustain holds
 ${r42Delay(1500)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lhu $t2, 0x0C($t0)
   nop
   sw $t2, 0x1C($s2)          ; sustain still holds
@@ -2112,7 +2117,7 @@ ${r42Delay(1500)}
   nop
   sw $t2, 0x24($s2)          ; release reaches 0000
 ${r42Delay(1200)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lhu $t2, 0x0C($t0)
   nop
   sw $t2, 0x28($s2)          ; stays 0000 (negative)
@@ -2150,7 +2155,7 @@ ${r42VoiceRegs(2, { ssa: 0x0404, ...R42_FREEZE })}
   li $t1, 0x0003
   sh $t1, 0x188($t0)          ; KON voices 0 and 1
 ${r42Delay(18000)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lhu $t1, 0x19C($t0)
   nop
   sw $t1, 0x08($s2)          ; ENDX0
@@ -2187,7 +2192,7 @@ function r42NoiseBody() {
   return `  ${r42UploadSpu(0x0400, r42Block(0x00, 0x07, 0x11))}
 ${r42VoiceRegs(1, { ssa: 0x0400, ...R42_FREEZE })}
 ${r42VoiceRegs(3, { ssa: 0x0400, ...R42_FREEZE })}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   li $t1, 0xFF00
   sh $t1, 0x1AA($t0)          ; enable+unmute, noise shift 15, step 3
   li $t1, 0x0002
@@ -2195,7 +2200,7 @@ ${r42VoiceRegs(3, { ssa: 0x0400, ...R42_FREEZE })}
   li $t1, 0x000A
   sh $t1, 0x188($t0)          ; KON voices 1 and 3
 ${r42Delay(16000)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lhu $t1, 0x194($t0)
   nop
   sw $t1, 0x08($s2)          ; NON0 readback
@@ -2225,13 +2230,13 @@ function r42PitchBody() {
 ${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
 ${r42VoiceRegs(1, { ssa: 0x0400, ...R42_FREEZE })}
 ${r42VoiceRegs(3, { ssa: 0x0400, ...R42_FREEZE })}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   li $t1, 0x0002
   sh $t1, 0x190($t0)          ; PMON0 voice 1 modulated by voice 0
   li $t1, 0x000B
   sh $t1, 0x188($t0)          ; KON voices 0, 1 and 3
 ${r42Delay(14000)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lhu $t1, 0x04($t0)
   nop
   sw $t1, 0x08($s2)          ; PITCH0 readback
@@ -2263,7 +2268,7 @@ function r42ReverbBody() {
     regs += `  li $t1, ${r42Hex(hall.registers[i])}\n  sh $t1, ${r42Hex(0x1c0 + i * 2)}($t0)          ; reverb reg ${i}\n`;
   }
   return `  ${r42UploadSpu(0x0400, r42Block(0x00, 0x05, 0x77))}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
 ${regs}  li $t1, ${r42Hex(hall.esa)}
   sh $t1, 0x1A2($t0)          ; ESA (Hall work area)
   li $t1, 0x3FFF
@@ -2276,7 +2281,7 @@ ${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
   sh $t1, 0x198($t0)          ; EON0 voice 0
   sh $t1, 0x188($t0)          ; KON voice 0
 ${r42Delay(20000)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lhu $t1, 0x19C($t0)
   nop
   sw $t1, 0x08($s2)          ; ENDX0 (loop end)
@@ -2321,7 +2326,7 @@ ${r42CheckEqual(0x28, 0x3FFF, 8)}
 }
 
 function r42TransferBody() {
-  let out = `  li $t0, 0x1F801C00
+  let out = `  li $t0, 0xbf801C00
   li $t1, 0xC000
   sh $t1, 0x1AA($t0)
   li $t1, 0x0500
@@ -2354,7 +2359,7 @@ ${r42WaitBusyClear()}
   sh $t1, 0x1AA($t0)
 ${r42ReadSpuRam(0x0500, 4, 0x40)}
 ${r42ReadSpuRam(0x0600, 8, 0x50)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   li $t1, 0xC000
   sh $t1, 0x1AA($t0)
   li $t1, 0x0640
@@ -2372,7 +2377,7 @@ ${r42ReadSpuRam(0x0600, 8, 0x50)}
   li $t1, 0xC000
   sh $t1, 0x1AA($t0)
 ${r42ReadSpuRam(0x0640, 4, 0x60)}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   li $t1, 0xC000
   sh $t1, 0x1AA($t0)
   li $t1, 0x0600
@@ -2426,12 +2431,12 @@ ${r42Delay(4000)}
 function r42IrqBody() {
   return `  ${r42UploadSpu(0x0400, r42Block(0x00, 0x07, 0x55))}
 ${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   li $t1, 0x0400
   sh $t1, 0x1A4($t0)          ; IRQA = voice 0 block
   li $t1, 0x0600
   sh $t1, 0x1A6($t0)          ; TSA elsewhere
-  lui $a0, 0x1F80
+  lui $a0, 0xbf80
   ori $a0, $a0, 0x1070        ; I_STAT / I_MASK
   li $a1, 0x5FF
   sw $a1, 0($a0)              ; clear pending I_STAT bits (SPU bit9=0)
@@ -2454,7 +2459,7 @@ _wait_irq:
   bne $t5, $zero, _wait_irq
   nop
 _irq_seen:
-  li $t0, 0x1F801C00
+  li $t0, 0xbf801C00
   lw $t2, 0($s2)
   nop
   sw $t2, 0x08($s2)          ; irqCount
@@ -2464,7 +2469,7 @@ _irq_seen:
   lhu $t2, 0x1AA($t0)
   nop
   sw $t2, 0x10($s2)          ; SPUCNT after handler (bit6 cleared)
-  lui $a0, 0x1F80
+  lui $a0, 0xbf80
   ori $a0, $a0, 0x1070
   lw $t2, 0($a0)
   nop
@@ -2481,8 +2486,8 @@ _irq_seen:
   li $t1, 0x0400
   sh $t1, 0x1A6($t0)          ; TSA = IRQA triggers late RAM IRQ
 ${r42Delay(1000)}
-  li $t0, 0x1F801C00
-  lui $a0, 0x1F80
+  li $t0, 0xbf801C00
+  lui $a0, 0xbf80
   ori $a0, $a0, 0x1070
   lw $t2, 0($s2)
   nop

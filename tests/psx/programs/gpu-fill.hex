@@ -1,8 +1,8 @@
 # PolyCore PSX R39 GPU/DMA test: gpu-fill.hex
 @80010000
-3c101f80
+3c10bf80
 36101810
-3c111f80
+3c11bf80
 36311810
 ae200004
 3c08e300

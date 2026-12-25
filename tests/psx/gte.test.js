@@ -1015,7 +1015,7 @@ _halt:
   assert.equal(bare.lastException.code, R3000A_EXCEPTION.RESERVED_INSTRUCTION);
 });
 
-test('Round 43 GTE save state: versioned block round-trips, System v2 wraps it, old PSX states reset GTE', () => {
+test('Round 43 GTE save state: versioned block round-trips, System v3 wraps it, old PSX states reset GTE', () => {
   const sys = new PsxSystem();
   sys.bus.loadWords(0x80000000, [0x24010007, 0, 0, 0]);
   sys.cpu.pc = 0x80000000;
@@ -1030,7 +1030,9 @@ test('Round 43 GTE save state: versioned block round-trips, System v2 wraps it, 
   write(gte, GTE.LZCS, 0x00ffffff);
   const saved = sys.saveState();
   assert.equal(saved.system, 'PSX');
-  assert.equal(saved.version, 2);
+  assert.equal(saved.version, 3);
+  assert.equal(saved.blocks.tlb.block, 'tlb');
+  assert.equal(saved.blocks.cache.block, 'cache');
   assert.equal(saved.blocks.gte.block, GTE_SAVE_STATE_BLOCK);
   assert.equal(saved.blocks.gte.version, GTE_SAVE_STATE_VERSION);
   assert.equal(saved.blocks.spu.block, 'spu');

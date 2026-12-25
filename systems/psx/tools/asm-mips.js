@@ -422,7 +422,11 @@ function encodeInstruction(mnemonic, operands, address, symbols, lineNo) {
     let rd;
     if (cp0Text.startsWith('$')) {
       const nameLower = cp0Text.toLowerCase();
-      const named = { $badvaddr: 8, $status: 12, $sr: 12, $cause: 13, $epc: 14, $prid: 15 };
+      const named = {
+        $index: 0, $random: 1, $entrylo0: 2, $entrylo1: 3, $context: 4,
+        $pagemask: 5, $badvaddr: 8, $entryhi: 10, $status: 12, $sr: 12,
+        $cause: 13, $epc: 14, $prid: 15,
+      };
       if (Object.prototype.hasOwnProperty.call(named, nameLower)) rd = named[nameLower];
       else rd = parseRegister(cp0Text, `line ${lineNo}`);
     } else {
@@ -434,6 +438,11 @@ function encodeInstruction(mnemonic, operands, address, symbols, lineNo) {
   if (name === 'rfe') {
     requireOps(0);
     return [0x42000010];
+  }
+  if (name === 'tlbr' || name === 'tlbwi' || name === 'tlbwr' || name === 'tlbp' || name === 'swc') {
+    requireOps(0);
+    const opcodes = { tlbr: 0x42000001, tlbwi: 0x42000002, tlbwr: 0x42000006, tlbp: 0x42000008, swc: 0x42000018 };
+    return [opcodes[name] >>> 0];
   }
   throw new SyntaxError(`Unknown instruction '${mnemonic}' on line ${lineNo}`);
 }

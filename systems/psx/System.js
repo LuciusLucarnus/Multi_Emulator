@@ -23,16 +23,26 @@
  *   768 CPU cycles (StereoOutput callback/queue, see Spu.js).
  * - The GTE (Gte.js) is CPU-internal COP2, not a bus device. System creates
  *   it, attaches it to the CPU and saves it as blocks.gte.
- * - saveState()/loadState() wrap the CPU snapshot and the versioned GTE/SPU
- *   blocks under blocks.cpu/blocks.gte/blocks.spu (state version 2); old PSX
- *   states without a GTE or SPU block load and reset the missing engine.
+ * - Round 44: System owns the 64-entry TLB (Tlb.js) and cache/cache-control
+ *   (Cache.js); both are attached to the CPU and share bus.scratchpad as the
+ *   D-cache data store. The bus decodes RAM mirror, scratchpad, expansion,
+ *   HW registers and BIOS backing (Memory.js). Legacy bus.loadWords() at a
+ *   KUSEG address switches the CPU to the old direct KUSEG mapping for that
+ *   preloaded program (frontend R32 compatibility); fresh systems use the TLB.
+ * - saveState()/loadState() wrap the CPU snapshot and the versioned TLB,
+ *   cache, GTE and SPU blocks under blocks.cpu/blocks.tlb/blocks.cache/
+ *   blocks.gte/blocks.spu (state version 3). Old v1/v2 states without TLB or
+ *   cache blocks still load and reset the missing engines; old GTE/SPU-only
+ *   states keep loading as before.
  *
- * Model boundaries: no scratchpad, no GPU IRQ1, no VBlank source, no
- * cycle-accurate CPU, and DMA transfers complete synchronously inside a
+ * Model boundaries: no GPU IRQ1, no VBlank source, no cycle-accurate CPU,
+ * no bus-error exception, and DMA transfers complete synchronously inside a
  * register write (see the individual modules and README).
  */
 import { PsxBus } from './Memory.js';
 import { R3000A } from './R3000A.js';
+import { PsxTlb } from './Tlb.js';
+import { PsxCache } from './Cache.js';
 import { PsxGte } from './Gte.js';
 import { Gpu } from './Gpu.js';
 import { PsxDma } from './Dma.js';
@@ -55,7 +65,22 @@ export class PsxSystem {
   constructor(options = {}) {
     this.bus = options.bus ?? new PsxBus();
     this.gte = options.gte ?? new PsxGte();
-    this.cpu = options.cpu ?? new R3000A(this.bus);
+    // Existing callers (frontend R32 and old tests) preload KUSEG programs via
+    // the legacy PsxBus.loadWords() API. Keep the old direct KUSEG mapping for
+    // those programs; fresh systems still translate KUSEG through the TLB.
+    const legacyKusegDirect = options.legacyKusegDirect ?? (this.bus.legacyKusegPreloaded === true);
+    if (options.cpu) {
+      this.cpu = options.cpu;
+      this.tlb = options.tlb ?? this.cpu.tlb ?? new PsxTlb();
+      this.cache = options.cache ?? this.cpu.cache ?? new PsxCache({ scratchpad: this.bus.scratchpad });
+      if (!this.cpu.tlb) this.cpu.tlb = this.tlb;
+      if (!this.cpu.cache) this.cpu.cache = this.cache;
+      this.cpu.legacyKusegDirect = legacyKusegDirect;
+    } else {
+      this.tlb = options.tlb ?? new PsxTlb();
+      this.cache = options.cache ?? new PsxCache({ scratchpad: this.bus.scratchpad });
+      this.cpu = new R3000A(this.bus, { tlb: this.tlb, cache: this.cache, legacyKusegDirect });
+    }
     if (typeof this.cpu.attachGte === 'function') this.cpu.attachGte(this.gte);
     else this.cpu.gte = this.gte;
     this.intc = options.intc ?? new PsxIntc();
@@ -154,19 +179,26 @@ export class PsxSystem {
 
   isSelfJump(pc = this.cpu.pc) {
     const address = pc >>> 0;
-    const word = this.bus.read32(address);
+    let word;
+    if (typeof this.cpu.peekInstructionWord === 'function') {
+      word = this.cpu.peekInstructionWord(address) >>> 0;
+    } else {
+      word = this.bus.read32(address) >>> 0;
+    }
     if ((word >>> 26) !== 2) return false;
     const target = ((((address + 4) & 0xf0000000) | ((word & 0x03ffffff) << 2)) >>> 0);
     return target === address;
   }
 
-  /** Save the CPU snapshot and the versioned GTE/SPU blocks as one PSX state. */
+  /** Save the CPU snapshot and the versioned TLB/cache/GTE/SPU blocks. */
   saveState() {
     return {
       system: 'PSX',
-      version: 2,
+      version: 3,
       blocks: {
         cpu: this.cpu.saveState(),
+        tlb: this.tlb.saveState(),
+        cache: this.cache.saveState(),
         gte: this.gte.saveState(),
         spu: this.spu.saveState(),
       },
@@ -174,15 +206,19 @@ export class PsxSystem {
   }
 
   /**
-   * Load a PSX state. Old version-1 states without blocks.gte or blocks.spu
-   * (and raw legacy CPU snapshots) still load and reset the missing engines
-   * to their power-on state.
+   * Load a PSX state. Old version-1/v2 states without blocks.tlb or
+   * blocks.cache (and raw legacy CPU snapshots) still load and reset the
+   * missing engines to their power-on state.
    */
   loadState(state) {
     if (!state || typeof state !== 'object') return false;
     const blocks = state.blocks && typeof state.blocks === 'object' ? state.blocks : null;
     if (blocks) {
       if (blocks.cpu) this.cpu.loadState(blocks.cpu);
+      if (blocks.tlb) this.tlb.loadState(blocks.tlb);
+      else this.tlb.reset();
+      if (blocks.cache) this.cache.loadState(blocks.cache);
+      else this.cache.reset();
       if (blocks.gte) this.gte.loadState(blocks.gte);
       else this.gte.reset();
       if (blocks.spu) this.spu.loadState(blocks.spu);
@@ -194,6 +230,10 @@ export class PsxSystem {
       else this.spu.reset();
       const cpuState = state.cpu ?? state;
       if (cpuState && typeof cpuState === 'object' && !Array.isArray(cpuState)) this.cpu.loadState(cpuState);
+      if (state.tlb) this.tlb.loadState(state.tlb);
+      else this.tlb.reset();
+      if (state.cache) this.cache.loadState(state.cache);
+      else this.cache.reset();
     }
     this.intc.updateCpu();
     return true;
