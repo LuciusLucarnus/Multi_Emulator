@@ -8,8 +8,11 @@
  * with the digital pad protocol, SIO0 registers and an SIO1 stub, plus the
  * PsxSystem wiring. Round 41 adds the CD-ROM controller (register map,
  * commands/FIFOs/IRQ2, sector pipeline from raw images) and the raw-image
- * reader with its synthetic test-image generator. SPU, GTE, MMU/TLB, cache
- * and BIOS are still not implemented; see systems/psx/README.md.
+ * reader with its synthetic test-image generator. Round 42 adds the SPU
+ * (24 ADSR voices, Gaussian interpolation, ADPCM, noise, pitch modulation,
+ * reverb presets, transfer FIFO, IRQ9 and stereo sample output). GTE,
+ * MMU/TLB, cache, DMA channel 4 and BIOS are still not implemented; see
+ * systems/psx/README.md.
  */
 export {
   R3000A,
@@ -198,12 +201,52 @@ export {
 } from './Sio.js';
 
 export {
+  PsxSpu,
+  Spu,
+  SPU,
+  PSX_SPU_BASE,
+  PSX_SPU_END,
+  SPU_RAM_SIZE,
+  SPU_RAM_MASK,
+  SPU_VOICE_COUNT,
+  SPU_VOICE_REGISTER_COUNT,
+  SPU_SAMPLE_RATE,
+  SPU_CPU_CYCLES_PER_SAMPLE,
+  SPU_TRANSFER_CYCLES_PER_HALFWORD,
+  SPU_FIFO_HALFWORDS,
+  SPU_REVERB_REGISTER_COUNT,
+  SPU_ADPCM_BLOCK_BYTES,
+  SPU_SAMPLES_PER_ADPCM_BLOCK,
+  SPU_REVERB_SAMPLE_RATE,
+  SPU_CAPTURE_BUFFER_BYTES,
+  SPU_REGISTER,
+  SPU_VOICE_REGISTER,
+  SPU_CNT,
+  SPU_STAT,
+  SPU_TRANSFER_MODE,
+  SPU_ADSR_PHASE,
+  SPU_ADSR_PHASE_NAMES,
+  SPU_ADPCM_FILTER_POS,
+  SPU_ADPCM_FILTER_NEG,
+  SPU_GAUSSIAN_TABLE,
+  SPU_REVERB_FIR_COEFFICIENTS,
+  SPU_REVERB_UPSAMPLE_COEFFICIENTS,
+  SPU_REVERB_PRESETS,
+  SPU_DEFAULT_REVERB_PRESET,
+  SPU_MODEL_VALUES,
+  SPU_NOT_MODELLED,
+  SPU_SAVE_STATE_SYSTEM,
+  SPU_SAVE_STATE_BLOCK,
+  SPU_SAVE_STATE_VERSION,
+} from './Spu.js';
+
+export {
   PsxSystem,
   System,
   PSX_GPU_BASE,
   PSX_GPU_END,
-  PSX_DMA_BASE,
-  PSX_DMA_END,
+  PSX_SPU_BASE as PSX_SYSTEM_SPU_BASE,
+  PSX_SPU_END as PSX_SYSTEM_SPU_END,
 } from './System.js';
 
 export {

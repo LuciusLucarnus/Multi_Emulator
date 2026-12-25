@@ -7,7 +7,10 @@ Timer (`Timers.js`), Interrupt-Controller (`Interrupt.js`), Controller-Ports
 (`Pads.js`), SIO0/SIO1 (`Sio.js`) und die Systemverdrahtung (`System.js`).
 Runde 41 ergänzt die CD-ROM-Einheit (`CdImage.js`, `Cdrom.js`) mit eigenem
 synthetischem Test-Image-Generator (`tools/psx-cd-images.js`) und vier
-CD-ROM-Hex-Programmen. Es gibt **kein BIOS, keine fremden CD-Images, keine
+CD-ROM-Hex-Programmen. Runde 42 ergänzt die Sound Processing Unit (`Spu.js`)
+mit 24 ADPCM-Stimmen, ADSR/Sweep, Rausch-LFSR, Pitch-Modulation, Reverb,
+Mischung, IRQ9 und versioniertem Save-State-Block sowie sieben
+SPU-Hex-Programmen. Es gibt **kein BIOS, keine fremden CD-Images, keine
 fremden Dateien** und keine fremden Texturen; das einzige CD-Image ist ein
 selbst erzeugtes synthetisches Test-Image aus eigenen Bytes.
 
@@ -152,15 +155,67 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
   Data LBA 0–74, Track 2 Audio LBA 75–89, Lead-out LBA 90). Keine fremden
   Daten, EDC/ECC nur Dummy-Bytes.
 
-### Systemverdrahtung (`System.js`, Runde 40/41)
+### SPU (`Spu.js`, Runde 42)
 
-- `PsxSystem` verbindet Bus, R3000A, GPU, DMA, Timer, INTC, Pads, SIO und
-  CD-ROM: Bus-Region `cdrom` (`0x1F801800`–`0x1F801803`), Timer-IRQs →
-  INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7, DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 →
-  INTC-Quelle 2 (`I_STAT`-Bit 2); INTC → Cause.IP2 → Exception-Vektor
-  `0x80000080` und RFE zurück.
-- `step()` führt eine CPU-Instruktion aus und tickt Timer, SIO und CD-ROM um
-  die verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus). Der
+- **Register/Ports `0x1F801C00`–`0x1F801DFF`:** 24 Stimmen × 8 Register
+  (`VOLL`, `VOLR`, `PITCH`, `SSA`, `ADSR1`, `ADSR2`, `ENVX`, `LSAX`), globale
+  Register `0x1F801D80`–`0x1F801D9F` (Main-/Reverb-Volume, KON/KOFF, PMON,
+  NON, EON, ENDX, ESA) und `0x1F801DA0`–`0x1F801DB0` (Unused, IRQA, TSA,
+  DATA-FIFO, SPUCNT, RAM_CTRL, STATX, AVOL/BVOL/aktuelle Hauptlautstärke),
+  Reverb `0x1F801DC0`–`0x1F801DFF` (32 Register). Zusätzlich aktuelle
+  Stimmlautstärken `0x1F801E00`–`0x1F801E5E`, unbenutzte `0x1F801E60`–
+  `0x1F801E7E` und `>= 0x1F801E80` liest `FFFFh`. 8/16/32-Bit-Zugriffe sind
+  modelliert (32 Bit = zwei 16-Bit-Writes; 8-Bit-Write auf gerade Adresse
+  schreibt mit oberem Byte 0).
+- **Transfer ins SPU-RAM:** TSA/DATA, FIFO mit 32 Halfwords inkl.
+  Overflow-Zähler, ManualWrite, DMAwrite und DMAread, `STATX` Bits
+  Transfer-Busy/DMA-Request/DMA-Read-Request, 32 CPU-Zyklen pro Halfword
+  (Modellwert), TSA-Readback; IRQA löst auch bei TSA-/Transfer-Schreibzugriffen
+  aus.
+- **Stimmen:** 16-Byte-ADPCM-Blöcke mit 4 Prädiktorfiltern und Shift-Tabelle
+  (reservierte Shifts 13–15 wie 9), echte 512er-Gaussian-Tabelle, 4
+  ADSR-Phasen mit exponentiellen Raten und dem Hardware-Unterlauf
+  (`FFFFh` für einen Tick, dann `0000h`), Lautstärke-Sweep (linear/exponentiell,
+  Direction, Phase-Invert), Key On/Off, Key On auf laufender Stimme,
+  Key-On-Delay 4 Samples, KON/KOFF-Latch alle 2 Samples, ENDX pro Stimme,
+  Loop-Start/Ende mit Repeat-Adresse LSAX und End+Mute, Start-Adress-Maske,
+  Noise-LFSR (16 Bit, Step/Shift aus SPUCNT), Pitch-Modulation (Stimme 0
+  ignoriert, Pitch-Cap `3FFFh`), Capture-Puffer Voice 1/3.
+- **Reverb:** alle zehn PSX-SPX-Presets (Room, Studio Small, Studio Medium,
+  Studio Large, Hall, Half Echo, Space Echo, Chaos Echo, Delay, Off; Room und
+  Hall Pflicht, Hall Standard), ESA/Work-Area-Adressierung und -Größe,
+  IIR/Comb/Allpass-Netzwerk, 39-Tap-FIR-Downsample und 20-Tap-
+  Polyphasen-Upsample; Schreibzugriffe bleiben innerhalb der Work-Area.
+- **Mischung/Ausgabe:** Stimmlautstärken und Hauptlautstärke als 15-Bit-
+  Direkt-/Sweep-Werte, Summierung mit Clipping, Mute-Bit (SPUCNT Bit 14 =
+  Unmute), Reverb-Send EON/EVOL und Master-Bit, Stereo-Ausgabe als
+  `Int16Array` an Callback (`setSamplesCallback`) und Export
+  (`drainSamples()`, `renderFrames(n)`, `flushSamples()`). CD-/Extern-Audio
+  (AVOL/BVOL) wird nur gespeichert und als Stille gemischt.
+- **IRQ9:** IRQA-Vergleich bei Stimmen-Blockstart/+8 Byte, SPUCNT Bit 6,
+  STATX Bit 6, Acknowledge durch Löschen von SPUCNT Bit 6; Leitung → INTC
+  Quelle 9 (`I_STAT`-Bit 9) → CPU-Exception-Vektor `0x80000080`.
+- **Save-State:** `PsxSpu.saveState()` liefert `{system:'PSX', block:'spu',
+  version:1, state:{...alle Felder..., ram: base64}}`; `loadState()`
+  akzeptiert diesen Block, rohe States sowie alte States ohne Version/Block
+  (fehlende Felder = Defaults, Legacy-Aliase wie `spuRam`, `voiceRegisters`,
+  `mBase`, `reverbRegs`), verweigert neuere Versionen und fremde Blöcke.
+  `PsxSystem.saveState()` schreibt `{system:'PSX', version:1, blocks:{cpu,
+  spu}}`; alte PSX-States ohne SPU-Block laden die CPU und setzen die SPU
+  zurück.
+
+### Systemverdrahtung (`System.js`, Runde 40/41/42)
+
+- `PsxSystem` verbindet Bus, R3000A, GPU, DMA, Timer, INTC, Pads, SIO,
+  CD-ROM und SPU: Bus-Regionen `cdrom` (`0x1F801800`–`0x1F801803`) und `spu`
+  (`0x1F801C00`–`0x1F801FFF`), Timer-IRQs → INTC-Bits 4/5/6, SIO-/ACK-IRQ →
+  Bit 7, DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 → INTC-Quelle 2 (`I_STAT`-Bit 2),
+  SPU-IRQ9 → INTC-Quelle 9 (`I_STAT`-Bit 9); INTC → Cause.IP2 →
+  Exception-Vektor `0x80000080` und RFE zurück. `PsxSystem.saveState()`/
+  `loadState()` speichern CPU und SPU als getrennte Blöcke.
+- `step()` führt eine CPU-Instruktion aus und tickt Timer, SIO, CD-ROM und
+  SPU um die verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus; die
+  SPU erzeugt alle 768 CPU-Zyklen ein 44,1-kHz-Sample). Der
   Timer0-Dotclock-Teiler folgt der GPU-Horizontalbreite aus GP1(08h)
   (256/320/368/512/640 → N = 10/8/7/5/4).
 
@@ -174,36 +229,44 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
   eigenem Quelltext: `alu.hex`, `branches.hex`, `loaddelay.hex`, `muldiv.hex`
   und `exceptions.hex` (Handler bei `0x80000080`, Main bei `0x80000100`,
   Log bei `0x80000200`). Zusätzlich erzeugt es die neun Runde-39-Programme,
-  die vier Runde-40-Programme und die vier Runde-41-CD-ROM-Programme in
-  `tests/psx/programs/*.hex` (eigener, synthetischer Hex-/Kommandoinhalt,
-  keine fremden Texturen/Spiele).
+  die vier Runde-40-Programme, die vier Runde-41-CD-ROM-Programme und die
+  sieben Runde-42-SPU-Programme in `tests/psx/programs/*.hex` (eigener,
+  synthetischer Hex-/Kommandoinhalt, keine fremden Texturen/Spiele).
 - `tools/psx-cd-images.js` erzeugt das eigene synthetische CD-Rohimage
   `tests/psx/images/polycore-r41-cd.img` (siehe Runde 41).
 - Tests unter `tests/psx/` prüfen CPU-Befehle, Delay-Slots, Exceptions,
   Speicherkarte/Bus-Stub, die Binaries selbst sowie GPU, DMA, Timer, INTC,
-  Controller/SIO, CD-ROM, Systemverdrahtung, die neun Runde-39-, die vier
-  Runde-40- und die vier Runde-41-Programme.
+  Controller/SIO, CD-ROM, SPU, Systemverdrahtung, die neun Runde-39-, die
+  vier Runde-40-, die vier Runde-41- und die sieben Runde-42-Programme.
 
 ## Noch nicht gebaut
 
-Nach Runde 41 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0 und die
-CD-ROM-Einheit mit synthetischem Test-Image vorhanden. Der verbleibende Rest
-sind **SPU, GTE, MMU/TLB, Cache und BIOS/HLE** sowie ein vollständiger
-PSX-Save-State, echte Zyklusgenauigkeit und ein tragfähiges Spiele-CD-Image
-(ISO9660/Subchannel/echte Audio-/XA-Dekodierung). GPU und DMA sind Grundstein
-(Runde 39), Timer/SIO/CD-ROM-Timing ist modelliert (Runde 40/41), aber nicht
+Nach Runde 42 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
+CD-ROM-Einheit mit synthetischem Test-Image und die SPU mit 24 ADPCM-Stimmen,
+ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9 und versioniertem
+Save-State-Block vorhanden. Der verbleibende Rest sind **GTE, MMU/TLB, Cache
+und BIOS/HLE** sowie ein tragfähiges Spiele-CD-Image
+(ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte Zyklusgenauigkeit und
+die offenen SPU-Grenzen (DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
+Hardware-Transfer-Timing). GPU/DMA/SPU sind Grundstein (Runde 39/42),
+Timer/SIO/CD-ROM/SPU-Timing ist modelliert (Runde 40/41/42), aber nicht
 zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
 
-## Verbleibender Rest (Plan nach Runde 41)
+## Verbleibender Rest (Plan nach Runde 42)
 
 - **CD-ROM (Runde 41 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
   Sektor-Pipeline aus rohen 2352-Byte-Images und eigenes Test-Image sind da.
   Offen bleiben DMA-Kanal 3, echtes Audio/XA-ADPCM, EDC/ECC-Prüfung,
   Subchannel-Q, Multisession, 8-Sektor-Ring/Buffer-Overrun, HC05-Timing und
   echte Kommando-/Sektor-Zykluszeiten; siehe `CDROM_NOT_MODELLED`.
-- **SPU:** Registermodell für 24 ADPCM-Stimmen, Haupt-/Reverb-Lautstärken,
-  RAM-Transfer (`0x1F801C00`–`0x1F801DFF`), später Sample-Takt und Mischung;
-  zuerst Register/RAM testen, danach ADPCM und Ton.
+- **SPU (Runde 42 vorhanden, Grenzen offen):** Register/Transfer, 24 Stimmen,
+  ADPCM/Gaussian, ADSR/Sweep, Noise, PMON, Reverb-Presets, Mischung, IRQ9,
+  Callback/Export und Save-State-Block sind da. Offen bleiben DMA-Kanal 4
+  (nur DATA-FIFO-Modell), echte CD-/Extern-Audio-Mischung (AVOL/BVOL nur
+  Register), Reverb-IRQs, RAM_CTRL-Funktion (nur gespeichert), zyklen- und
+  samplegenaues Transfer-/Envelope-Timing sowie die in der R42-Tabelle
+  genannten Modellwerte (Interpolation, Reverb-Koeffizienten,
+  Transfer-Timing); siehe `SPU_NOT_MODELLED`.
 - **GTE (COP2):** 64-Bit-Akkumulator, 3D-Vektor-/Projektions-/Lichtbefehle und
   Datenregister; eigener Test-Binärsatz, noch nicht begonnen.
 - **MMU/TLB:** KUSEG/KSEG2-Übersetzung, 32 TLB-Einträge, CP0-Register 0–7,
@@ -588,6 +651,176 @@ Tests), insgesamt **134/134 PSX-Tests grün**.
 | `npm run roms:check` | 237 Dateien = 237 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 18 PSX), 0 fehlend, 0 überzählig; 4 kern-eigene R41-Programme von der unveränderten Frontend-Prüfung ausgenommen |
 | `npm run build` | 441 Dateien, 57484.8 KiB in `dist/` |
 | `npm run bench` | 113 ROMs / 33.900 Frames, 317681,4 ms, 106,7 FPS, P95 16,2 ms; 89/89 referenzierte ROMs innerhalb 35 %, 0 langsamer, 24 ohne Referenz |
+
+## Runde 42: Sound Processing Unit (SPU)
+
+Basis auf `main`: `4f5702f` (Game-Boy-Runde 36, davor PSX-Runde 41 `1568d2c`).
+Geändert wurden `systems/psx/` (neu `Spu.js`; erweitert `System.js`,
+`index.js`, `tools/psx-test-bins.js`, `README.md`), `tests/psx/` (neu
+`spu.test.js`, `round42-programs.test.js`, sieben `programs/spu-*.hex`;
+erweitert `system.test.js`) und `scripts/check-rom-catalog.mjs` (die externe
+Frontend-Katalogprüfung nimmt die sieben kern-eigenen R42-Programme über
+`SPU_ONLY_TEST_PROGRAMS` aus, weiter 241 = 241, 22 PSX/17 Programme).
+`systems/nes/`, `systems/gb/`, `systems/sms/`, `frontend/`, `debugger/`,
+`tests/roms/` und `tests/psx/bins/` blieben unberührt. Kein BIOS, keine
+fremden Spiele, keine neuen Abhängigkeiten.
+
+### Quellen
+
+- PSX-SPX (Nocash): <https://psx-spx.consoledev.net/soundprocessingunitspu/>
+  (Register `1F801C00h` ff., Stimmen, ADPCM, ADSR, Sweep, KON/KOFF, Noise,
+  Pitch-Modulation, Reverb-Presets und -Work-Area, IRQ9, Transfer-FIFO) und
+  <https://psx-spx.consoledev.net/spurammap/> (SPU-RAM, Capture-Puffer,
+  ADPCM-Blocklayout).
+- Hardware-Gegenprobe: psx.wiki-SPU-/ADSR-Tests (u. a. Release-Trace
+  `3FFFh -> FFFFh -> 0000h`), PSX-SPX-Envelope-Traces.
+- Vergleichsimplementierungen nur als Abgleich und Quelle der markierten
+  Modellwerte: DuckStation `src/core/spu.cpp` (Gaussian-Tabelle, ADPCM-Decode,
+  Envelope-/Sweep-Formeln, Key-On-Delay, Reverb-FIR/Polyphasen-/IIR-Netzwerk,
+  `ReverbMemoryAddress`), Octoshock und PCSX-Redux. Maßgeblich für Register-
+  und Hardwareverhalten sind PSX-SPX und die psx.wiki-Tests.
+- Alle offenen Grenzen sind zusätzlich als `SPU_NOT_MODELLED` exportiert und
+  in `Spu.js`/`README.md` kommentiert.
+
+### Belegt umgesetzt
+
+- **Register/Ports:** 24 Stimmen × 8 Register (`0x1F801C00`–`0x1F801D7E`),
+  globale Register `0x1F801D80`–`0x1F801D9F` (MVOLL/R, EVOLL/R, KON/KOFF,
+  PMON, NON, EON, ENDX, ESA), `0x1F801DA0`–`0x1F801DB6` (Unused, IRQA, TSA,
+  DATA, SPUCNT, RAM_CTRL, STATX, AVOL/BVOL, aktuelle MVOLL/R), Reverb
+  `0x1F801DC0`–`0x1F801DFF`; aktuelle Stimmlautstärken `0x1F801E00`–
+  `0x1F801E5E`, Reserved `0x1F801E60`–`0x1F801E7E`, ab `0x1F801E80` liest
+  `FFFFh`. 8-/16-/32-Bit-Zugriffe über den Bus: 32 Bit = zwei 16-Bit-Zugriffe,
+  8-Bit-Write auf gerader Adresse setzt das obere Byte auf 0.
+- **Transfer/SPU-RAM:** TSA × 8 als Byte-Adresse, DATA-FIFO mit 32 Halfwords
+  (33. Write wird verworfen und in `fifoOverflowCount` gezählt), ManualWrite,
+  DMAwrite, DMAread, `STATX` Transfer-Busy/DMA-Request/DMA-Read-Request,
+  TSA-Readback, Block-/IRQ-Trigger beim Transfer. Stoppen im ManualWrite-Modus
+  verwirft ein noch nicht übertragenes FIFO, Stoppen im DMAwrite-Modus
+  flusht es (DuckStation-Modell).
+- **ADPCM/Gaussian:** 16-Byte-Blöcke, 4 Filter (`+60/-52`, `+115/-48`,
+  `+98/-55`, `+122/-60`), Shift 0–12, reservierte Shifts 13–15 wie Shift 9;
+  Decode-Formel wie PSX-SPX/DuckStation inkl. Clamp auf 16 Bit und
+  letzten zwei Samples; Gaussian-Interpolation mit 512er-Tabelle, 3 Samples
+  History, `sum >> 15`.
+- **Hüllkurven/Sweep:** Attack linear/exponentiell (ab `6000h` verlangsamt),
+  Decay exponentiell auf `(Sustain-Level+1)*800h`, Sustain linear/exponentiell
+  in beide Richtungen (Rate `7Fh` friert), Release linear/exponentiell;
+  Counter-Takt alle 2 Samples (`counter += 8000h`); Attack klemmt auf `7FFFh`
+  und wechselt in Decay; Release-Unterlauf zeigt `FFFFh` für genau einen Tick
+  und danach `0000h`; Sweep mit Direction/Exponential/Phase-Invert und
+  `pendingDirect`-Übernahme im nächsten Sample.
+- **Key On/Off, Loop, ENDX:** Key On setzt `ENVX=0`, `currentAddress=SSA`,
+  Counter auf `3<<12` (4-Sample-Fenster), Key-On-Delay 4 Samples, Phase
+  Attack; Key On auf laufender Stimme startet neu und löscht ENDX; Key Off
+  wechselt in Release; KON/KOFF werden alle 2 Samples gelatcht; Blockflags
+  Loop-Start (LSAX), Loop-End (ENDX), Loop-Repeat (Sprung auf LSAX) und
+  End+Mute (Stimme aus, außer im Noise-Modus); negative/ungültige Sample-
+  Bereiche und ENDX-Bits pro Stimme.
+- **Noise/Pitch:** 16-Bit-LFSR mit `level = (level<<1) | parity` und
+  `parity = bit15^bit12^bit11^bit10^1`, Step `4..7`, Shift 8–15 mit Reload
+  `20000h >> shift` wie PSX-SPX; Noise-Stimme ignoriert ADPCM/Pitch und
+  nutzt denselben LFSR; Pitch-Modulation `step = (pitch * (prevVol+8000h))
+  >> 15` für Stimmen 1–23 (Bit 0 ignoriert), Pitch-Cap `3FFFh`.
+- **Reverb:** alle zehn PSX-SPX-Presets (Room, Studio Small, Studio Medium,
+  Studio Large, Hall, Half Echo, Space Echo, Chaos Echo, Delay, Off) mit
+  ihren 32 Registerwerten und ESA; Preset „Off“ setzt ESA `FFFEh`;
+  `getReverbPresetName()` prüft Register und ESA (`Custom` sonst);
+  ESA-basierte Work-Area (`reverbWorkAreaSize`, `reverbBaseByteAddress`),
+  Schreibzugriffe bleiben in der Work-Area; 39-Tap-FIR-Downsample,
+  20-Tap-Polyphasen-Upsample, IIR-/Comb-/Allpass-Zweige und
+  `ReverbMemoryAddress`-Adressierung; `EON`/`EVOLL`/`EVOLR`/Master-Bit und
+  Mute steuern den Send/Rückweg.
+- **Mischung/Ausgabe:** Stimmen- und Hauptlautstärke als 15-Bit-Direktwert
+  bzw. Sweep, Summierung mit Clipping, Mute-Bit (`SPUCNT` Bit 14 = Unmute),
+  Stereo-Callback (`setSamplesCallback`), Export-Queue mit Limit
+  (`outputQueueLimit`, `droppedOutputSamples`), `drainSamples()`,
+  `renderFrames(n)`, `flushSamples()`; AVOL/BVOL werden gespeichert, aber
+  als Stille gemischt.
+- **IRQ9:** IRQA in Block-Einheiten (× 8 Byte); Stimmen-Blockstart oder
+  `+8 Byte` setzt `STATX.IRQ9`; SPUCNT Bit 6 aktiviert, Löschen von Bit 6
+  quittiert Flag und Leitung; IRQA-/TSA-Writes lösen einen verspäteten
+  RAM-IRQ aus, wenn die Adresse passt; Leitung über `onIrqLine` an
+  `PsxSystem`/INTC-Quelle 9.
+- **Save-State:** `PsxSpu.saveState()` → `{system:'PSX', block:'spu',
+  version:1, state:{...}}` mit allen SPU-Feldern (RAM base64, Zähler, FIFO,
+  Lautstärken/Sweeps, Register, Noise, Reverb, Down-/Upsample-Puffer,
+  Capture-Position und allen 24 Stimmen inkl. Envelope/Counter/Flags);
+  `loadState()` akzeptiert den versionierten Block, Rohobjekte und alte
+  States ohne Version/Block inkl. Legacy-Aliase (`spuRam`, `spuControl/attr`,
+  `irqa`, `tsa`, `ramCtrl`, `mainVolume`, `voiceRegisters/voiceRegs`,
+  `pmon/non/eon/endx`, `flags`, `mBase/esa`, `reverbRegs`) und wirft bei
+  Version > 1 oder falschem Block. `PsxSystem.saveState()` →
+  `{system:'PSX', version:1, blocks:{cpu, spu}}`; `loadState()` lädt beide
+  Blöcke, akzeptiert alte CPU-only-States und setzt die SPU dann zurück.
+
+### Modellwerte und offene Grenzen (nicht hardware-/zyklusbelegt)
+
+| Bereich | Umgesetzter Modellwert | Quelle/Begründung |
+|---|---|---|
+| Gaussian-Interpolation | Exakte 512er-Tabelle und 4-Tap-Formel mit 3 Samples History und `sum >> 15`; Startfenster `counter=3<<12`; keine Hardware-Messung der Rundung/Term-Reihenfolge | Tabelle/Formel aus PSX-SPX-/DuckStation-Referenz (`SPU_GAUSSIAN_TABLE`), gegen DuckStation geprüft; Interpolation ist damit ein **Referenzmodell**, kein gemessener Hardwarewert |
+| Reverb-Koeffizienten und Signalverarbeitung | 10 Preset-Registersätze aus PSX-SPX; FIR-39-Tap-Downsample, 20-Tap-Polyphasen-Upsample, IIR-/Comb-/Allpass-Formeln, `>>14`/`>>15`, `-8000h`-Negierung und Work-Area-Wrap als DuckStation-Nachbildung | Presetwerte: PSX-SPX; Filter-/Netzwerkdetails: DuckStation `spu.cpp`/Octoshock, **nicht** auf echter Hardware verifiziert (u. a. `SPU_REVERB_UPSAMPLE_COEFFICIENTS` exportiert) |
+| Transfer-Timing | 32 CPU-Zyklen pro Halfword, FIFO-Busy/DMA-Request-Bitverhalten, ManualWrite-Stop verwirft FIFO, DMAwrite-Stop flusht | PSX-SPX/DuckStation-Modell; echte Transferdauer und Busarbitration nicht gemessen |
+| Sample-/Envelope-Takt | 768 CPU-Zyklen pro 44,1-kHz-Sample (nominal NTSC 33,8688 MHz / 44100 = exakt 768); alle 2 Samples Envelope-/Sweep-Tick; KON/KOFF-Latch alle 2 Samples; Key-On-Delay 4 Samples; Reverb-Down-/Upsample alle 2 Samples | NTSC-Nominaltakt aus PSX-SPX; PAL-Takt, Sample-Jitter und CPU-Stall-Kopplung nicht modelliert; Timingwerte aus DuckStation/Hardwaretests |
+| ADPCM | Filter-/Shift-Tabelle nach PSX-SPX/DuckStation; reservierte Shifts 13–15 wie Shift 9; Decode mit 16-Bit-Clamp | PSX-SPX/psx.wiki/DuckStation; keine Messung der Rundung bei Filter-Sättigung |
+| Rausch-LFSR/Pitch | Parity-Formel und Timer-Reload nach PSX-SPX; Pitch-Modulationsfaktor `(prevVol+8000h)>>15`; Pitch-Cap `3FFFh`; Noise nutzt denselben LFSR | PSX-SPX/DuckStation-Modell; genaue Phase des Noise-Timers beim Key On nicht hardwaregemessen |
+| IRQ9 | Stimmen-IRQ bei Blockstart oder `+8 Byte`, später RAM-IRQ bei IRQA-/TSA-Write; `STATX.IRQ9`/SPUCNT-Bit-6-Acknowledge | PSX-SPX/DuckStation; keine Reverb-IRQs, kein IRQ bei jedem beliebigen RAM-Zugriff |
+| Nicht modelliert | DMA-Kanal 4 nicht angebunden (DMA read/write nur über DATA-FIFO), CD-/Extern-Audio nur Register (Stille), `RAM_CTRL` nur gespeichert, Reverb-IRQs nicht modelliert, kein echtes PAL-Timing, keine Bus-Stalls | dokumentiert in `Spu.js`/`SPU_NOT_MODELLED` |
+
+### Testprogramme und Golden-Hashes
+
+Die sieben R42-Programme liegen in `tests/psx/programs/` und werden von
+`tools/psx-test-bins.js` erzeugt (Layout: Sprung bei `0x80000000`, optionaler
+IRQ9-Handler bei `0x80000080`, Main bei `0x80000200`, Log bei `0x8001F000`,
+Marker `600Dh` bei Log+4, Pass-Maske bei Log+0, Stack `0x8001E000`; ADPCM-
+Blöcke werden über TSA/DATA in SPU-RAM geladen). Jedes Programm prüft seine
+Erwartungen im Programm selbst (Pass-Maske; Negativchecks: unkeyed Voice,
+End+Mute, NON nur für Voice 1, Reverb ohne EVOL/Master, Masken-IRQ, FIFO-
+Overflow usw.) und hinterlässt eine laufende Stimme bzw. einen Reverb-Tail
+für die Audio-Goldens. Zusätzlich prüft `round42-programs.test.js` die
+Framebuffer-, Farb- und Audio-Hashes, Logwerte, SPU-RAM-Inhalte und
+Negativläufe in JavaScript.
+
+| Programm (`tests/psx/programs/`) | Inhalt | Pass-Maske | Farbe | SHA-256 Framebuffer 320×240 RGB888 | SHA-256 Audio (300 Stereo-Frames, Int16 LE) |
+|---|---|---|---|---|---|
+| `spu-adsr.hex` | KON, Attack `3800/7000/7FFF`, Decay/Sustain `3FFF`, KOFF-Release `FFFF -> 0000`, unkeyed Voice 1 = 0; danach laufender Ton | `3FFh` | `0000ff` | `c8b61573c306fd1993819f64f5204fe62b3d885b7ad7e27a07362edd577bf37a` | `5858d42f2086f352ba45d74e1a346f1c2afce9ecb6cd2586a89b8d3a110a2e99` |
+| `spu-loop.hex` | Loop Repeat auf LSAX `0400h`, End+Mute Voice 1 (`0402h`), ENDX `0003h`, Loop-Stimme bleibt `3FFFh`, unkeyed Voice 2 = 0 | `0FFh` | `0018ff` | `aecef8596d9ab284c3b903cf882edec9855401dc7c6e0e85d07500e3adb37dea` | `1a5823a40185e91d7f1b3ac4df971daad08f4c99f4fb73c79704a3898aa4e9c6` |
+| `spu-noise.hex` | NON0 `0002h`, ENDX `000Ah`, Noise Voice 1 vs. ADPCM Voice 3, Capture-Vergleich (LFSR vs. konstanter ADPCM-Sample) | `07Fh` | `5a107b` | `d58961e7d4a41d33f1566ba112432870176e461d80ea0be9721f695be1ee979a` | `5445008937c1c8c85f73de6c5c7bb9e1bdd85c71b6151851c178c6d5fe3160de` |
+| `spu-pitch.hex` | PITCH0 `1000h`, PMON0 `0002h`, ENDX `000Bh`, modulierte Voice 1 vs. unmodulierte Voice 3 (Capture unterschiedlich) | `07Fh` | `10007b` | `65ad0ffd6cf2cbb143af676058eb03aaf1657dc3fb37a57d7985c80716bcd2cd` | `36ea49bc47cba1b74dceb50368292330769615c7b6ac94d5769469be5f1887db` |
+| `spu-reverb.hex` | Hall-Preset (ESA `EA44h`, alle 32 Reverb-Register), Ende+Mute, ESA-/EVOLL-/EVOL-Bitreadback, Work-Area-Grenzen | `1FFh` | `0008ff` | `58896a24879ef80e43b8c162378cc50674274964a0923d5cdbc32adbbe3cea38` | `d90f76f47d1b91aa02d8fa458167a1f43e39f96c7c0ac1acb2fa009e53e4e70e` |
+| `spu-transfer.hex` | ManualWrite 40 Writes (32 gespeichert, 8 Overflow), DMAwrite, DMAread, STATX-Busy/DMA-Request, TSA-Readback, RAM-Vergleich `2800h/3000h/3200h`, danach Block `3800h` | `3FFh` | `0094ff` | `c57e671eafedcbe84f663b28a6a8699c0e9c5033f7a9cfd83d468d6a602854ab` | `0b28457ec3253eef5f074bac86f331ca9d9c53c74caadd39c07e6de8b0c0cbaa` |
+| `spu-irq.hex` | IRQA=`0400h`, IRQ9-Handler bei `0x80000080` zählt genau einmal, löscht SPUCNT-Bit 6 und I_STAT.9, verspäteter maskierter RAM-IRQ (`TSA=IRQA`) setzt STATX.IRQ9/I_STAT.9 ohne zweiten Handler | `3FFh` | `4208ff` | `c2ffa089be17e9e379aafff82eda7680e2003c35adf942b66b89bc7e6e37f56e` | `40186c1573b82843e89123568416463ed80ec7c83d6df515d7ef777af9f02974` |
+
+Der Framebuffer-Hash ist SHA-256 über den 320×240-RGB888-Framebuffer
+(230400 Byte), die Farbe ist der GP0-Fillwert (GPU-Fill quantisiert auf
+15 Bit; die Finish-Farbe faltet die unteren 5 Bits von Log+8/Log+C in die
+sichtbaren Bits, damit alle sieben Programme unterscheidbar bleiben). Der
+Audio-Hash ist SHA-256 über 300 Stereo-Frames (600 Int16-Werte, little-endian)
+nach `drainSamples()` und `spu.renderFrames(300)`; bei `spu-reverb.hex` wird
+vorher `spu.tick(1900 * 768)` als Warmup getickt und geleert, weil der
+Hall-Echo-Zug erst ~2000 Frames nach dem Stimmenende hörbar wird (Room-Burst
+schon ab ~1855 Frames); ohne Warmup sind die ersten 300 Frames still, was
+der Negativtest prüft. Alle sieben Framebuffer- und Audio-Hashes sind
+verschieden. Negativläufe in `round42-programs.test.js`: Reverb ohne Warmup
+= Stille, EVOL=0 = Stille, Reverb schreibt nichts unterhalb ESA `75220h`
+(192 Bytes in der Work-Area berührt), Loop-/ADSR-Audio unterscheiden sich,
+Noise-/ADPCM-Captures unterscheiden sich und der maskierte IRQ erhöht
+`irqCount` nicht.
+
+### Tests und Prüfungen
+
+Neu: 17 Tests in `tests/psx/spu.test.js` und 10 Tests in
+`tests/psx/round42-programs.test.js`; angepasst wurde `system.test.js`
+(SPU-Busregion und Main-Volume-Zugriff). Insgesamt **161/161 PSX-Tests grün**.
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | 161/161 grün (5,9 s) |
+| `npm run roms:check` | 241 Dateien = 241 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 22 PSX), 0 fehlend, 0 überzählig; 7 kern-eigene R42-Programme über `SPU_ONLY_TEST_PROGRAMS` von der unveränderten Frontend-Prüfung ausgenommen |
+| `npm run build` | 449 Dateien, 57737.5 KiB in `dist/` |
+| Root `npm test` | 1395 Tests, 1395 grün, 0 Fehler (740,5 s; parallel zu `compat` gelaufen, daher längere Laufzeit als R41) |
+| `npm run compat -- tests/roms` | 136/136 OK, 0 FAIL, 0 UNSUPPORTED (113 NES 765,2 s, langsamste `polycore-example.nes` 14115,5 ms; 23 SMS/GG 92,1 s, langsamste `sms/polycore-r35-vdp-vram-latch.sms` 6143,9 ms; parallel zu `npm test`) |
+| `npm run bench` | 2 Läufe auf deutlich lauter VM (Exit 1): Lauf 1 113 ROMs / 33.900 Frames, 378,4 s, 89,6 FPS, P95 23,9 ms, 88/89 Referenzen innerhalb 35 % (`polycore-mmc4.nes` 57,2 FPS < 60,6 FPS); Lauf 2 541,4 s, 62,6 FPS, P95 34,3 ms, 84/89 innerhalb 35 % (5 ROMs langsamer). Referenz R41: 317,7 s, 106,7 FPS, 89/89; NES-Code in R42 unverändert, daher VM-/Nachbarlast, kein SPU-Effekt |
 
 ## Runde 39: GPU und DMA
 

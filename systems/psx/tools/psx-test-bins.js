@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assembleMips } from './asm-mips.js';
+import { SPU_REVERB_PRESETS } from '../Spu.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../..');
@@ -1772,6 +1773,806 @@ export function writeRound41TestBinaries(outputDir = ROUND41_OUT_DIR) {
   return { built, written, outputDir };
 }
 
+// ---------------------------------------------------------------------------
+// Round 42: SPU test programs.
+// Layout: reset jump at 0x80000000, optional SPU IRQ9 handler at 0x80000080,
+// main at 0x80000200, log at 0x8001F000 (marker 600Dh at log+4), stack top
+// 0x8001E000. All programs upload their ADPCM blocks through TSA/DATA and
+// leave a voice (or a reverb tail) running at halt so the test harness can
+// hash 300 stereo frames after clearing pre-halt samples.
+// ---------------------------------------------------------------------------
+let r42Id = 0;
+const r42Hex = (value) => `0x${(value >>> 0).toString(16)}`;
+
+function r42Block(header, flags, nibble) {
+  const bytes = [header & 0xff, flags & 0xff];
+  for (let i = 0; i < 14; i++) bytes.push(nibble & 0xff);
+  const halfwords = [];
+  for (let i = 0; i < 16; i += 2) halfwords.push((bytes[i] | (bytes[i + 1] << 8)) & 0xffff);
+  return halfwords;
+}
+
+function r42RampBlock(header, flags) {
+  const pattern = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+  const bytes = [header & 0xff, flags & 0xff];
+  for (let i = 0; i < 14; i++) {
+    const lo = pattern[(i * 2) % 16];
+    const hi = pattern[(i * 2 + 1) % 16];
+    bytes.push((hi << 4) | lo);
+  }
+  const halfwords = [];
+  for (let i = 0; i < 16; i += 2) halfwords.push((bytes[i] | (bytes[i + 1] << 8)) & 0xffff);
+  return halfwords;
+}
+
+function r42UploadSpu(tsa, halfwords, { stop = true } = {}) {
+  let out = `  li $t0, 0x1F801C00\n  li $t1, 0xC000\n  sh $t1, 0x1AA($t0)          ; SPUCNT stop, enable, unmute\n  li $t1, ${r42Hex(tsa)}\n  sh $t1, 0x1A6($t0)          ; TSA\n`;
+  for (const hw of halfwords) {
+    out += `  li $t1, ${r42Hex(hw)}\n  sh $t1, 0x1A8($t0)          ; DATA FIFO\n`;
+  }
+  const id = ++r42Id;
+  out += `  li $t1, 0x8010\n  sh $t1, 0x1AA($t0)          ; Manual Write\n_spuwait_${id}:\n  lhu $t2, 0x1AE($t0)\n  nop\n  andi $t2, $t2, 0x400\n  bne $t2, $zero, _spuwait_${id}\n  nop\n`;
+  if (stop) out += `  li $t1, 0xC000\n  sh $t1, 0x1AA($t0)          ; Stop\n`;
+  return out;
+}
+
+function r42VoiceRegs(voice, { ssa, pitch = 0x1000, adsr1 = 0x000f, adsr2 = 0x1fc0, volL = 0x3fff, volR = 0x3fff } = {}) {
+  const b = voice * 0x10;
+  return `  li $t0, 0x1F801C00
+  li $t1, ${r42Hex(volL)}
+  sh $t1, ${r42Hex(b)}($t0)          ; voice ${voice} VOLL
+  li $t1, ${r42Hex(volR)}
+  sh $t1, ${r42Hex(b + 2)}($t0)          ; voice ${voice} VOLR
+  li $t1, ${r42Hex(pitch)}
+  sh $t1, ${r42Hex(b + 4)}($t0)          ; voice ${voice} PITCH
+  li $t1, ${r42Hex(ssa)}
+  sh $t1, ${r42Hex(b + 6)}($t0)          ; voice ${voice} SSA
+  li $t1, ${r42Hex(adsr1)}
+  sh $t1, ${r42Hex(b + 8)}($t0)          ; voice ${voice} ADSR1
+  li $t1, ${r42Hex(adsr2)}
+  sh $t1, ${r42Hex(b + 10)}($t0)          ; voice ${voice} ADSR2
+`;
+}
+
+function r42SpuInit() {
+  return `  li $sp, 0x8001E000
+  li $s2, 0x8001F000
+  sw $zero, 0($s2)
+  li $t0, 0x1F801C00
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)          ; SPUCNT enable+unmute, transfer stop
+  li $t1, 0x3FFF
+  sh $t1, 0x180($t0)          ; main volume L
+  sh $t1, 0x182($t0)          ; main volume R
+  li $t3, 0                   ; pass mask
+`;
+}
+
+function r42Delay(iterations) {
+  const id = ++r42Id;
+  return `  li $t6, ${iterations}
+_delay_${id}:
+  addiu $t6, $t6, -1
+  bne $t6, $zero, _delay_${id}
+  nop
+`;
+}
+
+function r42WaitBusyClear() {
+  const id = ++r42Id;
+  return `_waitbusy_${id}:
+  lhu $t2, 0x1AE($t0)
+  nop
+  andi $t2, $t2, 0x400
+  bne $t2, $zero, _waitbusy_${id}
+  nop
+`;
+}
+
+function r42ReadSpuRam(tsa, count, logOffset, { stop = true } = {}) {
+  let out = `  li $t0, 0x1F801C00
+  li $t1, ${r42Hex(tsa)}
+  sh $t1, 0x1A6($t0)          ; TSA
+  li $t1, 0xC030
+  sh $t1, 0x1AA($t0)          ; DMA read mode, enable, unmute
+`;
+  for (let i = 0; i < count; i++) {
+    const id = ++r42Id;
+    out += `_dmawait_${id}:
+  lhu $t7, 0x1AE($t0)
+  nop
+  andi $t7, $t7, 0x100
+  beq $t7, $zero, _dmawait_${id}
+  nop
+  lhu $t4, 0x1A8($t0)
+  nop
+  sh $t4, ${r42Hex(logOffset + i * 2)}($s2)
+`;
+  }
+  if (stop) out += `  li $t1, 0xC000\n  sh $t1, 0x1AA($t0)          ; Stop\n`;
+  return out;
+}
+
+function r42CheckEqual(logOffset, expected, bit) {
+  const id = ++r42Id;
+  return `  lw $t4, ${r42Hex(logOffset)}($s2)
+  nop
+  li $t5, ${r42Hex(expected)}
+  bne $t4, $t5, _chk_${id}
+  nop
+  ori $t3, $t3, ${r42Hex(1 << bit)}
+_chk_${id}:
+`;
+}
+
+function r42CheckMask(logOffset, mask, expected, bit) {
+  const id = ++r42Id;
+  return `  lw $t4, ${r42Hex(logOffset)}($s2)
+  nop
+  andi $t4, $t4, ${r42Hex(mask)}
+  li $t5, ${r42Hex(expected)}
+  bne $t4, $t5, _chk_${id}
+  nop
+  ori $t3, $t3, ${r42Hex(1 << bit)}
+_chk_${id}:
+`;
+}
+
+function r42CheckNonzero(logOffset, bit) {
+  const id = ++r42Id;
+  return `  lw $t4, ${r42Hex(logOffset)}($s2)
+  nop
+  beq $t4, $zero, _chk_${id}
+  nop
+  ori $t3, $t3, ${r42Hex(1 << bit)}
+_chk_${id}:
+`;
+}
+
+function r42CheckHwEqual(offA, offB, bit) {
+  const id = ++r42Id;
+  return `  lhu $t4, ${r42Hex(offA)}($s2)
+  nop
+  lhu $t5, ${r42Hex(offB)}($s2)
+  nop
+  bne $t4, $t5, _chk_${id}
+  nop
+  ori $t3, $t3, ${r42Hex(1 << bit)}
+_chk_${id}:
+`;
+}
+
+function r42CheckHwDiffer(offA, offB, bit) {
+  const id = ++r42Id;
+  return `  lhu $t4, ${r42Hex(offA)}($s2)
+  nop
+  lhu $t5, ${r42Hex(offB)}($s2)
+  nop
+  beq $t4, $t5, _chk_${id}
+  nop
+  ori $t3, $t3, ${r42Hex(1 << bit)}
+_chk_${id}:
+`;
+}
+
+function r42CheckArraysDiffer(offA, offB, words, bit) {
+  const id = ++r42Id;
+  let out = `  li $t4, 0\n`;
+  for (let i = 0; i < words; i++) {
+    out += `  lw $t5, ${r42Hex(offA + i * 4)}($s2)
+  nop
+  lw $t6, ${r42Hex(offB + i * 4)}($s2)
+  nop
+  xor $t5, $t5, $t6
+  or $t4, $t4, $t5
+`;
+  }
+  out += `  beq $t4, $zero, _chk_${id}
+  nop
+  ori $t3, $t3, ${r42Hex(1 << bit)}
+_chk_${id}:
+`;
+  return out;
+}
+
+function r42Finish() {
+  return `  sw $t3, 0($s2)
+  andi $t0, $t3, 0xff
+  sll $t0, $t0, 16            ; B = pass mask
+  lw $t4, 0x08($s2)
+  nop
+  andi $t4, $t4, 0xff
+  sll $t5, $t4, 3
+  andi $t5, $t5, 0xf8
+  andi $t4, $t4, 0xf8
+  xor $t4, $t4, $t5          ; fold low 5 bits into 3..7 (GPU fill drops bits 0..2)
+  sll $t4, $t4, 8
+  or $t0, $t0, $t4            ; G = folded log+8 low byte
+  lw $t4, 0x0C($s2)
+  nop
+  andi $t4, $t4, 0xff
+  sll $t5, $t4, 3
+  andi $t5, $t5, 0xf8
+  andi $t4, $t4, 0xf8
+  xor $t4, $t4, $t5
+  or $t0, $t0, $t4            ; R = folded log+0x0C low byte
+  lui $t1, 0x0200
+  or $t0, $t0, $t1
+${ROUND40_GPU_FILL_TAIL}
+  li $t0, ${ROUND40_MARKER}
+  sw $t0, 4($s2)
+_halt:
+  j _halt
+  nop
+`;
+}
+
+const ROUND42_POLL_ENVX = `
+_poll_envx:
+  li $t5, 60000
+_poll_loop:
+  lhu $t2, 0x0C($t0)
+  nop
+  bne $t2, $t1, _poll_done
+  nop
+  addiu $t5, $t5, -1
+  bne $t5, $zero, _poll_loop
+  nop
+  li $t2, 0xEEEE
+_poll_done:
+  jr $ra
+  nop
+`;
+
+const ROUND42_SPU_IRQ_HANDLER = `
+_irq_handler:
+  mfc0 $k1, $14              ; EPC
+  nop
+  addiu $sp, $sp, -8
+  sw $k1, 0($sp)
+  lui $k0, 0x1F80
+  ori $k0, $k0, 0x1C00        ; SPU base
+  lhu $k1, 0x1AE($k0)         ; STATX snapshot with IRQ9 flag
+  nop
+  sw $k1, 4($sp)
+  lhu $k1, 0x1AA($k0)         ; SPUCNT
+  nop
+  andi $k1, $k1, 0xFFBF       ; clear IRQ9 enable bit6
+  sh $k1, 0x1AA($k0)
+  lw $k1, 4($sp)
+  nop
+  lui $k0, 0x8002
+  sw $k1, -0xFC0($k0)         ; log+0x40 = STATX snapshot
+  lui $k0, 0x1F80
+  ori $k0, $k0, 0x1070        ; I_STAT
+  li $k1, 0x5FF               ; all valid bits 1 except SPU bit9=0
+  sw $k1, 0($k0)
+  lui $k0, 0x8002
+  lw $k1, -0x1000($k0)        ; irqCount
+  nop
+  addiu $k1, $k1, 1
+  sw $k1, -0x1000($k0)
+  lw $k1, 0($sp)
+  nop
+  addiu $sp, $sp, 8
+  jr $k1
+  rfe
+`;
+
+function r42Wrap(body, { irq = false, helpers = '' } = {}) {
+  return `
+.org 0x80000000
+_start:
+  j _main
+  nop
+${irq ? `.org 0x80000080\n${ROUND42_SPU_IRQ_HANDLER}` : ''}
+.org 0x80000200
+_main:
+${r42SpuInit()}
+${body}
+${r42Finish()}
+${helpers}`;
+}
+
+const R42_FREEZE = { adsr1: 0x000f, adsr2: 0x1fc0 };
+
+function r42AdsrBody() {
+  let out = `  ${r42UploadSpu(0x0400, r42Block(0x00, 0x07, 0x11))}
+${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
+  li $t1, 0x0001
+  sh $t1, 0x188($t0)          ; KON voice 0
+  li $t1, 0
+`;
+  for (const off of [0x08, 0x0c, 0x10, 0x14]) {
+    out += `  jal _poll_envx
+  nop
+  sw $t2, ${r42Hex(off)}($s2)
+  addu $t1, $t2, $zero
+`;
+  }
+  out += `${r42Delay(1500)}
+  li $t0, 0x1F801C00
+  lhu $t2, 0x0C($t0)
+  nop
+  sw $t2, 0x18($s2)          ; sustain holds
+${r42Delay(1500)}
+  li $t0, 0x1F801C00
+  lhu $t2, 0x0C($t0)
+  nop
+  sw $t2, 0x1C($s2)          ; sustain still holds
+  li $t1, 0x0001
+  sh $t1, 0x18C($t0)          ; KOFF voice 0
+  li $t1, 0x3FFF
+  jal _poll_envx
+  nop
+  sw $t2, 0x20($s2)          ; release underflow FFFF
+  addu $t1, $t2, $zero
+  jal _poll_envx
+  nop
+  sw $t2, 0x24($s2)          ; release reaches 0000
+${r42Delay(1200)}
+  li $t0, 0x1F801C00
+  lhu $t2, 0x0C($t0)
+  nop
+  sw $t2, 0x28($s2)          ; stays 0000 (negative)
+  lhu $t2, 0x1C($t0)         ; voice 1 ENVX, never keyed
+  nop
+  sw $t2, 0x2C($s2)          ; must be 0 (negative)
+  ; checks: attack 3800,7000,7FFF, decay/sustain 3FFF, release FFFF->0
+${r42CheckEqual(0x08, 0x3800, 0)}
+${r42CheckEqual(0x0c, 0x7000, 1)}
+${r42CheckEqual(0x10, 0x7fff, 2)}
+${r42CheckEqual(0x14, 0x3fff, 3)}
+${r42CheckEqual(0x18, 0x3fff, 4)}
+${r42CheckEqual(0x1c, 0x3fff, 5)}
+${r42CheckEqual(0x20, 0xffff, 6)}
+${r42CheckEqual(0x24, 0x0000, 7)}
+${r42CheckEqual(0x28, 0x0000, 8)}
+${r42CheckEqual(0x2c, 0x0000, 9)}
+  ; leave a sustained tone running for the 300-frame audio hash
+  li $t1, 0x0001
+  sh $t1, 0x188($t0)
+${r42Delay(4000)}
+`;
+  return out;
+}
+
+function r42LoopBody() {
+  return `  ${r42UploadSpu(0x0400, [
+    ...r42Block(0x00, 0x07, 0x22), // looped tone (distinct from spu-adsr)
+    ...r42Block(0x00, 0x05, 0x33),
+    ...r42Block(0x00, 0x00, 0x44),
+  ])}
+${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
+${r42VoiceRegs(1, { ssa: 0x0402, ...R42_FREEZE })}
+${r42VoiceRegs(2, { ssa: 0x0404, ...R42_FREEZE })}
+  li $t1, 0x0003
+  sh $t1, 0x188($t0)          ; KON voices 0 and 1
+${r42Delay(18000)}
+  li $t0, 0x1F801C00
+  lhu $t1, 0x19C($t0)
+  nop
+  sw $t1, 0x08($s2)          ; ENDX0
+  lhu $t1, 0x19E($t0)
+  nop
+  sw $t1, 0x0C($s2)          ; ENDX1
+  lhu $t1, 0x0E($t0)
+  nop
+  sw $t1, 0x10($s2)          ; voice 0 LSAX
+  lhu $t1, 0x1E($t0)
+  nop
+  sw $t1, 0x14($s2)          ; voice 1 LSAX
+  lhu $t1, 0x0C($t0)
+  nop
+  sw $t1, 0x18($s2)          ; voice 0 ENVX (loop voice stays on)
+  lhu $t1, 0x1C($t0)
+  nop
+  sw $t1, 0x1C($s2)          ; voice 1 ENVX (End+Mute -> 0)
+  lhu $t1, 0x2C($t0)
+  nop
+  sw $t1, 0x20($s2)          ; voice 2 ENVX unkeyed (negative)
+${r42CheckMask(0x08, 0x0007, 0x0003, 0)}
+${r42CheckEqual(0x10, 0x0400, 1)}
+${r42CheckNonzero(0x18, 2)}
+${r42CheckEqual(0x14, 0x0402, 3)}
+${r42CheckEqual(0x1C, 0x0000, 4)}
+${r42CheckEqual(0x20, 0x0000, 5)}
+${r42CheckEqual(0x0C, 0x0000, 6)}
+${r42CheckEqual(0x18, 0x3fff, 7)}
+`;
+}
+
+function r42NoiseBody() {
+  return `  ${r42UploadSpu(0x0400, r42Block(0x00, 0x07, 0x11))}
+${r42VoiceRegs(1, { ssa: 0x0400, ...R42_FREEZE })}
+${r42VoiceRegs(3, { ssa: 0x0400, ...R42_FREEZE })}
+  li $t0, 0x1F801C00
+  li $t1, 0xFF00
+  sh $t1, 0x1AA($t0)          ; enable+unmute, noise shift 15, step 3
+  li $t1, 0x0002
+  sh $t1, 0x194($t0)          ; NON0 voice 1 = noise
+  li $t1, 0x000A
+  sh $t1, 0x188($t0)          ; KON voices 1 and 3
+${r42Delay(16000)}
+  li $t0, 0x1F801C00
+  lhu $t1, 0x194($t0)
+  nop
+  sw $t1, 0x08($s2)          ; NON0 readback
+  lhu $t1, 0x19C($t0)
+  nop
+  sw $t1, 0x0C($s2)          ; ENDX0
+  lhu $t1, 0x1C($t0)
+  nop
+  sw $t1, 0x10($s2)          ; ENVX voice 1 (noise)
+  lhu $t1, 0x3C($t0)
+  nop
+  sw $t1, 0x14($s2)          ; ENVX voice 3 (ADPCM)
+${r42ReadSpuRam(0x0108, 16, 0x40)}
+${r42ReadSpuRam(0x0188, 8, 0x80)}
+${r42CheckEqual(0x08, 0x0002, 0)}
+${r42CheckMask(0x0C, 0x000A, 0x000A, 1)}
+${r42CheckEqual(0x10, 0x3fff, 2)}
+${r42CheckEqual(0x14, 0x3fff, 3)}
+${r42CheckHwDiffer(0x40, 0x42, 4)}
+${r42CheckHwEqual(0x88, 0x8A, 5)}
+${r42CheckNonzero(0x88, 6)}
+`;
+}
+
+function r42PitchBody() {
+  return `  ${r42UploadSpu(0x0400, r42RampBlock(0x00, 0x07))}
+${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
+${r42VoiceRegs(1, { ssa: 0x0400, ...R42_FREEZE })}
+${r42VoiceRegs(3, { ssa: 0x0400, ...R42_FREEZE })}
+  li $t0, 0x1F801C00
+  li $t1, 0x0002
+  sh $t1, 0x190($t0)          ; PMON0 voice 1 modulated by voice 0
+  li $t1, 0x000B
+  sh $t1, 0x188($t0)          ; KON voices 0, 1 and 3
+${r42Delay(14000)}
+  li $t0, 0x1F801C00
+  lhu $t1, 0x04($t0)
+  nop
+  sw $t1, 0x08($s2)          ; PITCH0 readback
+  lhu $t1, 0x190($t0)
+  nop
+  sw $t1, 0x0C($s2)          ; PMON0 readback
+  lhu $t1, 0x0C($t0)
+  nop
+  sw $t1, 0x10($s2)          ; ENVX voice 0
+  lhu $t1, 0x19C($t0)
+  nop
+  sw $t1, 0x14($s2)          ; ENDX0
+${r42ReadSpuRam(0x0108, 16, 0x40)}
+${r42ReadSpuRam(0x0188, 16, 0x80)}
+${r42CheckEqual(0x08, 0x1000, 0)}
+${r42CheckEqual(0x0C, 0x0002, 1)}
+${r42CheckNonzero(0x10, 2)}
+${r42CheckMask(0x14, 0x000B, 0x000B, 3)}
+${r42CheckNonzero(0x40, 4)}
+${r42CheckNonzero(0x80, 5)}
+${r42CheckArraysDiffer(0x40, 0x80, 4, 6)}
+`;
+}
+
+function r42ReverbBody() {
+  const hall = SPU_REVERB_PRESETS.Hall;
+  let regs = '';
+  for (let i = 0; i < hall.registers.length; i++) {
+    regs += `  li $t1, ${r42Hex(hall.registers[i])}\n  sh $t1, ${r42Hex(0x1c0 + i * 2)}($t0)          ; reverb reg ${i}\n`;
+  }
+  return `  ${r42UploadSpu(0x0400, r42Block(0x00, 0x05, 0x77))}
+  li $t0, 0x1F801C00
+${regs}  li $t1, ${r42Hex(hall.esa)}
+  sh $t1, 0x1A2($t0)          ; ESA (Hall work area)
+  li $t1, 0x3FFF
+  sh $t1, 0x184($t0)          ; EVOLL
+  sh $t1, 0x186($t0)          ; EVOLR
+  li $t1, 0xC080
+  sh $t1, 0x1AA($t0)          ; enable+unmute, reverb master, stop
+${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
+  li $t1, 0x0001
+  sh $t1, 0x198($t0)          ; EON0 voice 0
+  sh $t1, 0x188($t0)          ; KON voice 0
+${r42Delay(20000)}
+  li $t0, 0x1F801C00
+  lhu $t1, 0x19C($t0)
+  nop
+  sw $t1, 0x08($s2)          ; ENDX0 (loop end)
+  lhu $t1, 0x0C($t0)
+  nop
+  sw $t1, 0x0C($s2)          ; ENVX0 (voice auto-stopped by End+Mute)
+  lhu $t1, 0x1A2($t0)
+  nop
+  sw $t1, 0x10($s2)          ; ESA readback
+  lhu $t1, 0x184($t0)
+  nop
+  sw $t1, 0x14($s2)          ; EVOLL readback
+  lhu $t1, 0x1C0($t0)
+  nop
+  sw $t1, 0x18($s2)          ; reverb reg 0 (FB_SRC_A)
+  lhu $t1, 0x1FC($t0)
+  nop
+  sw $t1, 0x20($s2)          ; reverb reg 30 (IN_COEF L)
+  lhu $t1, 0x1AA($t0)
+  nop
+  sw $t1, 0x1C($s2)          ; SPUCNT readback
+  li $t1, 0
+  sh $t1, 0x184($t0)
+  lhu $t2, 0x184($t0)
+  nop
+  sw $t2, 0x24($s2)
+  li $t1, 0x3FFF
+  sh $t1, 0x184($t0)
+  lhu $t2, 0x184($t0)
+  nop
+  sw $t2, 0x28($s2)
+${r42CheckMask(0x08, 0x0001, 0x0001, 0)}
+${r42CheckEqual(0x0C, 0x0000, 1)}
+${r42CheckEqual(0x10, hall.esa, 2)}
+${r42CheckEqual(0x14, 0x3FFF, 3)}
+${r42CheckEqual(0x18, hall.registers[0], 4)}
+${r42CheckEqual(0x20, hall.registers[30], 5)}
+${r42CheckMask(0x1C, 0x0080, 0x0080, 6)}
+${r42CheckEqual(0x24, 0x0000, 7)}
+${r42CheckEqual(0x28, 0x3FFF, 8)}
+`;
+}
+
+function r42TransferBody() {
+  let out = `  li $t0, 0x1F801C00
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+  li $t1, 0x0500
+  sh $t1, 0x1A6($t0)
+`;
+  for (let i = 0; i < 40; i++) {
+    out += `  li $t1, ${r42Hex(0x1100 + i)}\n  sh $t1, 0x1A8($t0)\n`;
+  }
+  out += `  li $t1, 0x8010
+  sh $t1, 0x1AA($t0)          ; Manual Write
+  lhu $t2, 0x1AE($t0)
+  nop
+  sw $t2, 0x08($s2)          ; STATX snapshot with Transfer Busy
+${r42WaitBusyClear()}
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+  lhu $t2, 0x1A6($t0)
+  nop
+  sw $t2, 0x0C($s2)          ; TSA readback stays 0500h
+  li $t1, 0x0600
+  sh $t1, 0x1A6($t0)
+`;
+  for (let i = 0; i < 8; i++) {
+    out += `  li $t1, ${r42Hex(0xA001 + i)}\n  sh $t1, 0x1A8($t0)\n`;
+  }
+  out += `  li $t1, 0x8010
+  sh $t1, 0x1AA($t0)
+${r42WaitBusyClear()}
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+${r42ReadSpuRam(0x0500, 4, 0x40)}
+${r42ReadSpuRam(0x0600, 8, 0x50)}
+  li $t0, 0x1F801C00
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+  li $t1, 0x0640
+  sh $t1, 0x1A6($t0)
+  li $t1, 0xC020
+  sh $t1, 0x1AA($t0)          ; DMA Write mode
+  lhu $t2, 0x1AE($t0)
+  nop
+  sw $t2, 0x10($s2)          ; STATX DMA Write request
+`;
+  for (let i = 0; i < 4; i++) {
+    out += `  li $t1, ${r42Hex(0xB001 + i)}\n  sh $t1, 0x1A8($t0)\n`;
+  }
+  out += `${r42WaitBusyClear()}
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+${r42ReadSpuRam(0x0640, 4, 0x60)}
+  li $t0, 0x1F801C00
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+  li $t1, 0x0600
+  sh $t1, 0x1A6($t0)
+  li $t1, 0xC030
+  sh $t1, 0x1AA($t0)          ; DMA Read mode
+_dmafull:
+  lhu $t2, 0x1AE($t0)
+  nop
+  andi $t2, $t2, 0x100
+  beq $t2, $zero, _dmafull
+  nop
+  lhu $t2, 0x1AE($t0)
+  nop
+  sw $t2, 0x14($s2)          ; STATX DMA Read request
+`;
+  for (let i = 0; i < 8; i++) {
+    const id = ++r42Id;
+    out += `_dmard_${id}:
+  lhu $t2, 0x1AE($t0)
+  nop
+  andi $t2, $t2, 0x100
+  beq $t2, $zero, _dmard_${id}
+  nop
+  lhu $t2, 0x1A8($t0)
+  nop
+  sh $t2, ${r42Hex(0x70 + i * 2)}($s2)
+`;
+  }
+  out += `  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+${r42CheckMask(0x08, 0x0410, 0x0410, 0)}
+${r42CheckEqual(0x0C, 0x0500, 1)}
+${r42CheckMask(0x10, 0x02A0, 0x02A0, 2)}
+${r42CheckMask(0x14, 0x01B0, 0x01B0, 3)}
+${r42CheckEqual(0x40, 0x11011100, 4)}
+${r42CheckEqual(0x50, 0xA002A001, 5)}
+${r42CheckEqual(0x5C, 0xA008A007, 6)}
+${r42CheckEqual(0x60, 0xB002B001, 7)}
+${r42CheckEqual(0x70, 0xA002A001, 8)}
+${r42CheckEqual(0x7C, 0xA008A007, 9)}
+  ${r42UploadSpu(0x0700, r42Block(0x00, 0x07, 0x66))}
+${r42VoiceRegs(0, { ssa: 0x0700, ...R42_FREEZE })}
+  li $t1, 0x0001
+  sh $t1, 0x188($t0)
+${r42Delay(4000)}
+`;
+  return out;
+}
+
+function r42IrqBody() {
+  return `  ${r42UploadSpu(0x0400, r42Block(0x00, 0x07, 0x55))}
+${r42VoiceRegs(0, { ssa: 0x0400, ...R42_FREEZE })}
+  li $t0, 0x1F801C00
+  li $t1, 0x0400
+  sh $t1, 0x1A4($t0)          ; IRQA = voice 0 block
+  li $t1, 0x0600
+  sh $t1, 0x1A6($t0)          ; TSA elsewhere
+  lui $a0, 0x1F80
+  ori $a0, $a0, 0x1070        ; I_STAT / I_MASK
+  li $a1, 0x5FF
+  sw $a1, 0($a0)              ; clear pending I_STAT bits (SPU bit9=0)
+  li $a1, 0x0200
+  sw $a1, 4($a0)              ; I_MASK bit9
+  li $a1, 0x0401
+  mtc0 $a1, $12               ; Status IM2 + IEc
+  nop
+  li $t1, 0x0001
+  sh $t1, 0x188($t0)          ; KON voice 0
+  li $t1, 0xC040
+  sh $t1, 0x1AA($t0)          ; enable+unmute+IRQ9 enable
+  li $t5, 60000
+_wait_irq:
+  lw $t2, 0($s2)
+  nop
+  bne $t2, $zero, _irq_seen
+  nop
+  addiu $t5, $t5, -1
+  bne $t5, $zero, _wait_irq
+  nop
+_irq_seen:
+  li $t0, 0x1F801C00
+  lw $t2, 0($s2)
+  nop
+  sw $t2, 0x08($s2)          ; irqCount
+  lw $t2, 0x40($s2)
+  nop
+  sw $t2, 0x0C($s2)          ; handler STATX snapshot (IRQ9 flag)
+  lhu $t2, 0x1AA($t0)
+  nop
+  sw $t2, 0x10($s2)          ; SPUCNT after handler (bit6 cleared)
+  lui $a0, 0x1F80
+  ori $a0, $a0, 0x1070
+  lw $t2, 0($a0)
+  nop
+  andi $t2, $t2, 0x200
+  sw $t2, 0x14($s2)          ; I_STAT.9 after handler
+  lw $t2, 4($a0)
+  nop
+  sw $t2, 0x18($s2)          ; I_MASK
+  li $a1, 0x5FF
+  sw $a1, 0($a0)              ; clear I_STAT.9
+  sw $zero, 4($a0)            ; I_MASK = 0
+  li $t1, 0xC040
+  sh $t1, 0x1AA($t0)          ; re-enable IRQ9
+  li $t1, 0x0400
+  sh $t1, 0x1A6($t0)          ; TSA = IRQA triggers late RAM IRQ
+${r42Delay(1000)}
+  li $t0, 0x1F801C00
+  lui $a0, 0x1F80
+  ori $a0, $a0, 0x1070
+  lw $t2, 0($s2)
+  nop
+  sw $t2, 0x1C($s2)          ; irqCount must still be 1
+  lhu $t2, 0x1AE($t0)
+  nop
+  andi $t2, $t2, 0x40
+  sw $t2, 0x20($s2)          ; STATX.IRQ9 flag set
+  lw $t2, 0($a0)
+  nop
+  andi $t2, $t2, 0x200
+  sw $t2, 0x24($s2)          ; I_STAT.9 set while masked
+  lw $t2, 4($a0)
+  nop
+  sw $t2, 0x28($s2)          ; I_MASK = 0
+  lhu $t2, 0x0C($t0)
+  nop
+  sw $t2, 0x2C($s2)          ; voice 0 ENVX still running
+  li $t1, 0xC000
+  sh $t1, 0x1AA($t0)
+  li $a1, 0x5FF
+  sw $a1, 0($a0)
+${r42CheckEqual(0x08, 0x00000001, 0)}
+${r42CheckMask(0x0C, 0x0040, 0x0040, 1)}
+${r42CheckEqual(0x10, 0xC000, 2)}
+${r42CheckEqual(0x14, 0x0000, 3)}
+${r42CheckEqual(0x18, 0x0200, 4)}
+${r42CheckEqual(0x1C, 0x00000001, 5)}
+${r42CheckEqual(0x20, 0x0040, 6)}
+${r42CheckEqual(0x24, 0x0200, 7)}
+${r42CheckEqual(0x28, 0x0000, 8)}
+${r42CheckEqual(0x2C, 0x3fff, 9)}
+`;
+}
+
+export const ROUND42_TEST_SOURCES = {
+  'spu-adsr.hex': {
+    origin: 0x80000000,
+    source: r42Wrap(r42AdsrBody(), { helpers: ROUND42_POLL_ENVX }),
+  },
+  'spu-loop.hex': {
+    origin: 0x80000000,
+    source: r42Wrap(r42LoopBody()),
+  },
+  'spu-noise.hex': {
+    origin: 0x80000000,
+    source: r42Wrap(r42NoiseBody()),
+  },
+  'spu-pitch.hex': {
+    origin: 0x80000000,
+    source: r42Wrap(r42PitchBody()),
+  },
+  'spu-reverb.hex': {
+    origin: 0x80000000,
+    source: r42Wrap(r42ReverbBody()),
+  },
+  'spu-transfer.hex': {
+    origin: 0x80000000,
+    source: r42Wrap(r42TransferBody()),
+  },
+  'spu-irq.hex': {
+    origin: 0x80000000,
+    source: r42Wrap(r42IrqBody(), { irq: true }),
+  },
+};
+
+export const ROUND42_OUT_DIR = join(ROOT, 'tests', 'psx', 'programs');
+
+export function buildRound42TestBinaries() {
+  const built = {};
+  for (const [filename, spec] of Object.entries(ROUND42_TEST_SOURCES)) {
+    built[filename] = assembleMips(spec.source, {
+      origin: spec.origin,
+      title: `PolyCore PSX R42 SPU test: ${filename}`,
+    });
+  }
+  return built;
+}
+
+export function writeRound42TestBinaries(outputDir = ROUND42_OUT_DIR) {
+  mkdirSync(outputDir, { recursive: true });
+  const built = buildRound42TestBinaries();
+  const written = [];
+  for (const [filename, binary] of Object.entries(built)) {
+    const target = join(outputDir, filename);
+    writeFileSync(target, binary.hex, 'utf8');
+    written.push({ filename, path: target, bytes: Buffer.byteLength(binary.hex) });
+  }
+  return { built, written, outputDir };
+}
+
 export function writeTestBinaries(outputDir = OUT_DIR) {
   mkdirSync(outputDir, { recursive: true });
   const built = buildTestBinaries();
@@ -1808,4 +2609,9 @@ if (invokedDirectly) {
     console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
   }
   console.log(`Wrote ${round41.written.length} PSX Round 41 programs to ${round41.outputDir}`);
+  const round42 = writeRound42TestBinaries();
+  for (const item of round42.written) {
+    console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
+  }
+  console.log(`Wrote ${round42.written.length} PSX Round 42 programs to ${round42.outputDir}`);
 }

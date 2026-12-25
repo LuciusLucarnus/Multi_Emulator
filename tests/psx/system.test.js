@@ -15,10 +15,10 @@ function systemWithNops() {
   return sys;
 }
 
-test('Round 40/41 system: bus maps GPU, DMA, INTC, SIO, timers and CD-ROM at the documented physical ranges', () => {
+test('Round 40/41/42 system: bus maps GPU, DMA, INTC, SIO, timers, SPU and CD-ROM at the documented physical ranges', () => {
   const sys = new PsxSystem();
   const names = sys.bus.regions.map((region) => region.name).sort();
-  assert.deepEqual(names, ['cdrom', 'dma', 'gpu', 'intc', 'sio', 'timers']);
+  assert.deepEqual(names, ['cdrom', 'dma', 'gpu', 'intc', 'sio', 'spu', 'timers']);
   assert.equal(PSX_CDROM_BASE, 0x1f801800);
   assert.equal(PSX_CDROM_END, 0x1f801803);
   assert.equal(sys.bus.findRegion(0x1f801800, 1)?.name, 'cdrom');
@@ -33,6 +33,8 @@ test('Round 40/41 system: bus maps GPU, DMA, INTC, SIO, timers and CD-ROM at the
   assert.equal(find(0x1f801100), 'timers');
   assert.equal(find(0x1f80112c), 'timers');
   assert.equal(find(0x1f80105c), 'sio');
+  assert.equal(find(0x1f801c00), 'spu');
+  assert.equal(find(0x1f801dff), 'spu');
   // Register access through the bus reaches each device.
   sys.bus.write32(0x1f801128, 0x1234);
   assert.equal(sys.timers.read32(TIMER_REGISTER.TARGET + 0x20), 0x1234);
@@ -40,6 +42,8 @@ test('Round 40/41 system: bus maps GPU, DMA, INTC, SIO, timers and CD-ROM at the
   assert.equal(sys.intc.read32(4), 0x40);
   sys.bus.write16(0x1f80104a, 0x1003);
   assert.equal(sys.sio.read16(SIO_REGISTER.CR), 0x1003);
+  sys.bus.write16(0x1f801d80, 0x3fff);
+  assert.equal(sys.spu.read16(0x180), 0x3fff, 'SPU main volume L through the bus');
   sys.bus.write32(0x1f801040, 0x01);
   sys.timers.tick(0);
   assert.equal(sys.sio.pending?.byte, 1);

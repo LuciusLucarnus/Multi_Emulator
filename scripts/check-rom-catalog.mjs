@@ -14,6 +14,14 @@
  * compares 241 files with 241 catalog entries (113 NES, 83 GB, 23 SMS/GG,
  * 22 PSX) with no exception. The R41 CD-ROM programs need the core-owned test
  * image and are listed in the catalog, but the frontend does not run them.
+ *
+ * Round 42 adds seven core-only SPU programs (spu-adsr.hex, spu-loop.hex,
+ * spu-noise.hex, spu-pitch.hex, spu-reverb.hex, spu-transfer.hex,
+ * spu-irq.hex) in tests/psx/programs/. They are verified by
+ * tests/psx/round42-programs.test.js, are not part of the frontend picker
+ * (the frontend is not changed this round) and are filtered from the file
+ * scan via SPU_ONLY_TEST_PROGRAMS, so the catalog check stays at 241 = 241
+ * (22 PSX, 17 programs).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -63,6 +71,17 @@ export const SCRIPT_ROM_SUPPLEMENT = Object.freeze([
   'polycore-apu-4015.nes',
 ].map((file) => Object.freeze({ path: file, group: 'nes' })));
 
+/** Round-42 core-only SPU test programs, checked by tests/psx/round42-programs.test.js. */
+export const SPU_ONLY_TEST_PROGRAMS = Object.freeze([
+  'spu-adsr.hex',
+  'spu-loop.hex',
+  'spu-noise.hex',
+  'spu-pitch.hex',
+  'spu-reverb.hex',
+  'spu-transfer.hex',
+  'spu-irq.hex',
+]);
+
 function scanRomFiles(dir, pattern = ROM_PATTERN) {
   const out = [];
   if (!existsSync(dir)) return out;
@@ -93,9 +112,13 @@ export function checkRomCatalog({
   // the round-39 GPU/DMA, round-40 timer/INTC/pad and round-41 CD-ROM programs
   // in tests/psx/programs/ are listed as psx/programs/<name>.hex, so the check
   // counts 241 files = 241 entries (113 NES, 83 GB, 23 SMS/GG, 22 PSX).
+  // Round 42 SPU programs are core-only and filtered above.
+  const spuOnly = new Set(SPU_ONLY_TEST_PROGRAMS);
   const allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
-    ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
+    ...scanRomFiles(psxProgramsDir, PSX_PATTERN)
+      .filter((file) => !spuOnly.has(file))
+      .map((file) => `psx/programs/${file}`),
   ];
   const allFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
   const entries = catalog;
