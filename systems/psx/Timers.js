@@ -74,6 +74,11 @@
  * - Sync modes for T0/T1, upper-16 read garbage (returned as 0) and exact
  *   cycle timing of non-sysclk sources are not modelled.
  */
+/** Versioned timer save-state block (Round 47, save-state v5). */
+export const TIMER_SAVE_STATE_SYSTEM = 'PSX';
+export const TIMER_SAVE_STATE_BLOCK = 'timers';
+export const TIMER_SAVE_STATE_VERSION = 1;
+
 export const PSX_TIMERS_BASE = 0x1f801100;
 export const PSX_TIMERS_END = 0x1f80112f;
 export const PSX_TIMER_COUNT = 3;
@@ -239,19 +244,31 @@ export class PsxTimers {
 
   // ---- ticking -------------------------------------------------------------
 
-  /** Advance all timers by elapsed CPU cycles (each instruction = 1 cycle). */
-  tick(cpuCycles = 1) {
+  /**
+   * Advance all timers by elapsed CPU cycles (each instruction = 1 cycle).
+   * System passes the GPU clock events from Gpu.tick() so dotclock and hblank
+   * ticks follow the same scanline/dot timing as VBlank; standalone callers
+   * keep using the internal fractional accumulators.
+   */
+  tick(cpuCycles = 1, gpuClock = null) {
     const cycles = Math.max(0, Number(cpuCycles) || 0);
     if (cycles === 0) return;
 
-    const dotDenominator = DOT_CLOCK_VIDEO_DENOMINATOR * this.dotClockDivider;
-    this.dotAccumulator += cycles * DOT_CLOCK_VIDEO_NUMERATOR;
-    const dotTicks = Math.floor(this.dotAccumulator / dotDenominator);
-    this.dotAccumulator %= dotDenominator;
+    let dotTicks;
+    let hblankTicks;
+    if (gpuClock && Number.isFinite(gpuClock.dotTicks) && Number.isFinite(gpuClock.hblankTicks)) {
+      dotTicks = Math.max(0, Math.trunc(gpuClock.dotTicks));
+      hblankTicks = Math.max(0, Math.trunc(gpuClock.hblankTicks));
+    } else {
+      const dotDenominator = DOT_CLOCK_VIDEO_DENOMINATOR * this.dotClockDivider;
+      this.dotAccumulator += cycles * DOT_CLOCK_VIDEO_NUMERATOR;
+      dotTicks = Math.floor(this.dotAccumulator / dotDenominator);
+      this.dotAccumulator %= dotDenominator;
 
-    this.hblankAccumulator += cycles;
-    const hblankTicks = Math.floor(this.hblankAccumulator / HBLANK_PERIOD_CPU_CYCLES);
-    this.hblankAccumulator %= HBLANK_PERIOD_CPU_CYCLES;
+      this.hblankAccumulator += cycles;
+      hblankTicks = Math.floor(this.hblankAccumulator / HBLANK_PERIOD_CPU_CYCLES);
+      this.hblankAccumulator %= HBLANK_PERIOD_CPU_CYCLES;
+    }
 
     this.prescaleAccumulator += cycles;
     const div8Ticks = Math.floor(this.prescaleAccumulator / TIMER_PRESCALER_DIV8);
@@ -483,6 +500,89 @@ export class PsxTimers {
     this.ignored8BitWrites++;
     const value = (Number(maybeValue === undefined ? physicalOrValue : maybeValue) >>> 0) & 0xff;
     this.lastMessage = `8-bit timer write (offset 0x${((Number(offset) >>> 0) & 0x3f).toString(16)}, value 0x${value.toString(16)}) is not modelled: PSX-SPX requires 32-bit timer accesses`;
+  }
+
+  /** Versioned timer block: all three channels, accumulators, clock width and diagnostics. */
+  saveState() {
+    return {
+      system: TIMER_SAVE_STATE_SYSTEM,
+      block: TIMER_SAVE_STATE_BLOCK,
+      version: TIMER_SAVE_STATE_VERSION,
+      state: {
+        dotClockWidth: this.dotClockWidth,
+        dotClockDivider: this.dotClockDivider,
+        dotAccumulator: this.dotAccumulator,
+        hblankAccumulator: this.hblankAccumulator,
+        prescaleAccumulator: this.prescaleAccumulator,
+        ignored8BitWrites: this.ignored8BitWrites,
+        ignored8BitReads: this.ignored8BitReads,
+        lastMessage: this.lastMessage,
+        timers: this.timers.map((timer) => ({
+          index: timer.index,
+          counter: timer.counter & 0xffff,
+          target: timer.target & 0xffff,
+          modeBits: timer.modeBits & TIMER_MODE.WRITE_MASK,
+          intfN: !!timer.intfN,
+          equf: !!timer.equf,
+          ovff: !!timer.ovff,
+          holdTicks: Math.max(0, Math.trunc(timer.holdTicks) || 0),
+          pulseTicks: Math.max(0, Math.trunc(timer.pulseTicks) || 0),
+          irqDone: !!timer.irqDone,
+          irqEvents: Math.max(0, Math.trunc(timer.irqEvents) || 0),
+          targetEvents: Math.max(0, Math.trunc(timer.targetEvents) || 0),
+          overflowEvents: Math.max(0, Math.trunc(timer.overflowEvents) || 0),
+        })),
+      },
+    };
+  }
+
+  loadState(block) {
+    if (!block || typeof block !== 'object') return false;
+    const blockName = typeof block.block === 'string' ? block.block.toLowerCase() : '';
+    if (blockName && blockName !== TIMER_SAVE_STATE_BLOCK && blockName !== 'psx_timers' && blockName !== 'timer') {
+      throw new RangeError(`Unsupported PSX save-state block '${block.block}' for timers`);
+    }
+    const version = Number(block.version ?? 0);
+    if (version > TIMER_SAVE_STATE_VERSION) {
+      throw new RangeError(`Unsupported timers save-state version ${version} (max ${TIMER_SAVE_STATE_VERSION})`);
+    }
+    const rawState = block.state && typeof block.state === 'object' ? block.state : block;
+    if (!rawState || typeof rawState !== 'object') return false;
+    const num = (value, fallback = 0) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : fallback;
+    };
+    this.reset();
+    const width = Number(rawState.dotClockWidth);
+    if (DOT_CLOCK_DIVIDER_BY_WIDTH[width]) {
+      this.setDotClockWidth(width);
+    } else if (Number.isFinite(Number(rawState.dotClockDivider)) && Number(rawState.dotClockDivider) > 0) {
+      this.dotClockDivider = Math.max(1, Math.trunc(Number(rawState.dotClockDivider)));
+    }
+    this.dotAccumulator = Math.max(0, num(rawState.dotAccumulator));
+    this.hblankAccumulator = Math.max(0, num(rawState.hblankAccumulator));
+    this.prescaleAccumulator = Math.max(0, num(rawState.prescaleAccumulator));
+    this.ignored8BitWrites = Math.max(0, Math.trunc(num(rawState.ignored8BitWrites)));
+    this.ignored8BitReads = Math.max(0, Math.trunc(num(rawState.ignored8BitReads)));
+    this.lastMessage = typeof rawState.lastMessage === 'string' ? rawState.lastMessage : '';
+    const savedTimers = Array.isArray(rawState.timers) ? rawState.timers : [];
+    for (let i = 0; i < PSX_TIMER_COUNT; i++) {
+      const raw = savedTimers[i] && typeof savedTimers[i] === 'object' ? savedTimers[i] : {};
+      const t = this.timers[i];
+      t.counter = num(raw.counter) & 0xffff;
+      t.target = num(raw.target) & 0xffff;
+      t.modeBits = num(raw.modeBits) & TIMER_MODE.WRITE_MASK;
+      t.intfN = raw.intfN === undefined ? true : !!raw.intfN;
+      t.equf = !!raw.equf;
+      t.ovff = !!raw.ovff;
+      t.holdTicks = Math.max(0, Math.trunc(num(raw.holdTicks)));
+      t.pulseTicks = Math.max(0, Math.trunc(num(raw.pulseTicks)));
+      t.irqDone = !!raw.irqDone;
+      t.irqEvents = Math.max(0, Math.trunc(num(raw.irqEvents)));
+      t.targetEvents = Math.max(0, Math.trunc(num(raw.targetEvents)));
+      t.overflowEvents = Math.max(0, Math.trunc(num(raw.overflowEvents)));
+    }
+    return true;
   }
 }
 

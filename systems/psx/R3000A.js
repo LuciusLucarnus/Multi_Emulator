@@ -225,7 +225,7 @@ export class R3000A extends CpuBase {
 
   _writePhysical(width, physical, value, allowScratchpad) {
     if (!this.bus) return;
-    const options = { allowScratchpad };
+    const options = { allowScratchpad, source: 'cpu' };
     if (width === 1) {
       if (typeof this.bus.writePhysical8 === 'function') this.bus.writePhysical8(physical, value & 0xff, options);
       else if (typeof this.bus.write8 === 'function') this.bus.write8(physical, value & 0xff);

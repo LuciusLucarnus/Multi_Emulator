@@ -52,6 +52,13 @@
  */
 import { sha256Hex } from './Sha256.js';
 import { bytesToBase64, base64ToBytes, normalizeBase64 } from './Base64.js';
+import {
+  DOT_CLOCK_VIDEO_NUMERATOR,
+  DOT_CLOCK_VIDEO_DENOMINATOR,
+  DOT_CLOCK_DIVIDER_BY_WIDTH,
+  DOT_CLOCK_DEFAULT_WIDTH,
+  HBLANK_PERIOD_CPU_CYCLES,
+} from './Timers.js';
 
 export const GPU_VRAM_WIDTH = 1024;
 export const GPU_VRAM_HEIGHT = 512;
@@ -60,6 +67,21 @@ export const GPU_VRAM_BYTES = GPU_VRAM_HALFWORDS * 2;
 export const GPU_FRAMEBUFFER_WIDTH = 320;
 export const GPU_FRAMEBUFFER_HEIGHT = 240;
 export const GPU_FRAMEBUFFER_BYTES = GPU_FRAMEBUFFER_WIDTH * GPU_FRAMEBUFFER_HEIGHT * 3;
+
+/**
+ * NTSC scanline/VBlank timing model (Round 47):
+ * - 263 scanlines per frame, 2154 CPU cycles per scanline (the same model
+ *   value as HBLANK_PERIOD_CPU_CYCLES in Timers.js).
+ * - VBlank starts at scanline 240 and requests INTC source 0 (one pulse at
+ *   each line 239 -> 240 transition, once per frame).
+ * - Timer0 dotclock and Timer1 hblank ticks are derived from the same GPU
+ *   tick; Timer2 stays on the CPU sysclk/sysclk8 prescaler.
+ * GP1(06h/07h) display range registers do not move VBlank in this model.
+ */
+export const GPU_SCANLINES_NTSC = 263;
+export const GPU_VBLANK_START_LINE = 240;
+export const GPU_SCANLINE_CPU_CYCLES = HBLANK_PERIOD_CPU_CYCLES;
+export const GPU_FRAME_CPU_CYCLES = GPU_SCANLINES_NTSC * GPU_SCANLINE_CPU_CYCLES;
 
 /** Frame-hash and debug-counter contract (Round 46). */
 export const GPU_FRAME_HASH_ALGORITHM = 'sha256';
@@ -127,6 +149,8 @@ export const GPU_NOT_MODELLED = Object.freeze([
   'GP0(01h) texture cache / CLUT cache invalidation (no cache is modelled)',
   'command FIFO backlog, GPU busy/drawing cycles and exact ready-bit timing',
   'subpixel DDA/interpolation rounding of the real rasteriser',
+  'exact video clock/PAL timing: the timing model uses NTSC 263 scanlines x 2154 CPU cycles with VBlank at line 240; GP1(06h/07h) display range registers do not move VBlank',
+  'scanline-dependent framebuffer effects: the frame hash still renders the fixed 320x240 model framebuffer, VBlank only drives INTC source 0 and timer dot/hblank clocks',
 ]);
 
 /** 4x4 dither offsets indexed by [y & 3][x & 3] (PSX-SPX GPU MISC). */
@@ -331,6 +355,10 @@ export class Gpu {
     this.framebuffer = new Uint8Array(GPU_FRAMEBUFFER_BYTES);
     /** Optional callback when GP1(04h) changes DMA direction (used by PsxDma). */
     this.onDmaDirectionChange = null;
+    /** Optional callback for the GPU IRQ line (INTC source 1, GPUSTAT.24). */
+    this.onIrqLine = null;
+    /** Monotonic VRAM change counter used for rewind VRAM base64 sharing. */
+    this.vramVersion = 0;
     this.unsupportedCommands = new Map();
     this.commandsExecuted = 0;
     this.counters = emptyGpuCounters();
@@ -357,7 +385,16 @@ export class Gpu {
     this.displayY2 = 0x010 + 240;
     this.displayMode = 0; // GP1(08h)
     this.dmaDirection = 0; // GP1(04h)
+    const wasIrq = !!this.irq;
     this.irq = false; // GPUSTAT.24 (GP0(1Fh)/GP1(02h))
+    if (wasIrq && typeof this.onIrqLine === 'function') this.onIrqLine(false);
+    // Scanline/dot timing model state (Round 47, saved in the GPU block).
+    this.scanline = 0;
+    this.lineCycle = 0;
+    this.dotAccumulator = 0;
+    this.timingWidth = DOT_CLOCK_DEFAULT_WIDTH;
+    this.vblankCount = 0;
+    this.frameCount = 0;
     this.interlaceField = true; // long field after reset (model toggle)
     this.gp0ReadLatch = 0;
     this.pending = null;
@@ -372,10 +409,98 @@ export class Gpu {
   resetPowerOn() {
     this.vram.fill(0);
     this.framebuffer.fill(0);
+    this._bumpVram();
     this.commandsExecuted = 0;
     this.resetCounters();
     this.reset();
     return this;
+  }
+
+  _bumpVram() {
+    this.vramVersion = (this.vramVersion + 1) >>> 0;
+  }
+
+  _setIrqFlag(value) {
+    const next = !!value;
+    const changed = this.irq !== next;
+    this.irq = next;
+    if (changed && typeof this.onIrqLine === 'function') this.onIrqLine(next);
+  }
+
+  /** Current scanline/dot timing state (debug/diagnostics). */
+  getTiming() {
+    return {
+      scanline: this.scanline,
+      lineCycle: this.lineCycle,
+      dotAccumulator: this.dotAccumulator,
+      timingWidth: this.timingWidth,
+      vblankCount: this.vblankCount,
+      frameCount: this.frameCount,
+      scanlinesPerFrame: GPU_SCANLINES_NTSC,
+      scanlineCycles: GPU_SCANLINE_CPU_CYCLES,
+      vblankStartLine: GPU_VBLANK_START_LINE,
+      frameCycles: GPU_FRAME_CPU_CYCLES,
+      inVblank: this.scanline >= GPU_VBLANK_START_LINE,
+    };
+  }
+
+  _horizontalWidth() {
+    const mode = this.displayMode ?? 0;
+    if ((mode & 0x40) !== 0) return 368;
+    switch (mode & 0x03) {
+      case 0: return 256;
+      case 1: return 320;
+      case 2: return 512;
+      default: return 640;
+    }
+  }
+
+  /**
+   * Advance scanline/dot timing by CPU cycles. Returns the clock events for
+   * the timers and the number of VBlank (line 240) pulses this tick crossed.
+   * The first tick after a horizontal width change restarts the dot phase,
+   * matching PsxTimers.setDotClockWidth().
+   */
+  tick(cpuCycles = 1) {
+    const cycles = Math.max(0, Number(cpuCycles) || 0);
+    if (cycles === 0) {
+      return { dotTicks: 0, hblankTicks: 0, vblankPulses: 0, scanline: this.scanline };
+    }
+    const width = this._horizontalWidth();
+    const divider = DOT_CLOCK_DIVIDER_BY_WIDTH[width] ?? DOT_CLOCK_DIVIDER_BY_WIDTH[DOT_CLOCK_DEFAULT_WIDTH];
+    if (width !== this.timingWidth) {
+      this.timingWidth = width;
+      this.dotAccumulator = 0;
+    }
+    const dotDenominator = DOT_CLOCK_VIDEO_DENOMINATOR * divider;
+    this.dotAccumulator += cycles * DOT_CLOCK_VIDEO_NUMERATOR;
+    const dotTicks = Math.floor(this.dotAccumulator / dotDenominator);
+    this.dotAccumulator %= dotDenominator;
+
+    let remaining = cycles;
+    let hblankTicks = 0;
+    let vblankPulses = 0;
+    while (remaining > 0) {
+      const toLineEnd = GPU_SCANLINE_CPU_CYCLES - this.lineCycle;
+      if (remaining < toLineEnd) {
+        this.lineCycle += remaining;
+        remaining = 0;
+        break;
+      }
+      remaining -= toLineEnd;
+      this.lineCycle = 0;
+      hblankTicks += 1;
+      this.scanline += 1;
+      if (this.scanline >= GPU_SCANLINES_NTSC) {
+        this.scanline = 0;
+        this.frameCount += 1;
+      }
+      if (this.scanline === GPU_VBLANK_START_LINE) {
+        vblankPulses += 1;
+        this.vblankCount += 1;
+      }
+    }
+    return { dotTicks, hblankTicks, vblankPulses, scanline: this.scanline, lineCycle: this.lineCycle };
   }
 
   resetCounters() {
@@ -409,6 +534,7 @@ export class Gpu {
 
   writeVram(x, y, value) {
     this.vram[this.vramIndex(x, y)] = value & 0xffff;
+    this._bumpVram();
   }
 
   /**
@@ -424,6 +550,7 @@ export class Gpu {
     let out = rgb555 & 0x7fff;
     if (config.pbw || sourceBit15) out |= 0x8000;
     this.vram[index] = out;
+    this._bumpVram();
     this.counters.pixelsDrawn += 1;
     return true;
   }
@@ -533,7 +660,7 @@ export class Gpu {
       return;
     }
     if (cmd === 0x02) {
-      this.irq = false;
+      this._setIrqFlag(false);
       return;
     }
     if (cmd === 0x03) {
@@ -668,7 +795,7 @@ export class Gpu {
           return;
         }
         if (byte === 0x1f) {
-          this.irq = true;
+          this._setIrqFlag(true);
           this.commandsExecuted++;
           return;
         }
@@ -880,6 +1007,7 @@ export class Gpu {
         this.vram[row | x] = fillValue;
       }
     }
+    this._bumpVram();
   }
 
   _executeCopy(words) {
@@ -908,6 +1036,7 @@ export class Gpu {
         }
       }
     }
+    this._bumpVram();
   }
 
   _beginUpload(words) {
@@ -951,6 +1080,7 @@ export class Gpu {
     let out = value & 0xffff;
     if (pbw) out |= 0x8000;
     this.vram[index] = out;
+    this._bumpVram();
   }
 
   _beginReadback(words) {
@@ -1304,6 +1434,7 @@ export class Gpu {
         y += sy;
       }
     }
+    this._bumpVram();
   }
 
   // ---- rectangles / sprites ------------------------------------------------
@@ -1389,18 +1520,23 @@ export class Gpu {
         this.counters.pixelsDrawn += 1;
       }
     }
+    this._bumpVram();
   }
 
   // ---- save state ----------------------------------------------------------
 
-  /** Versioned GPU block: full 1024x512x16 VRAM, registers, pending parser and counters. */
-  saveState() {
+  /** Versioned GPU block: full 1024x512x16 VRAM, registers, timing, parser and counters. */
+  saveState(options = {}) {
+    const vramCache = options && options.vramCache;
+    const vram = vramCache && vramCache.version === this.vramVersion && typeof vramCache.text === 'string'
+      ? vramCache.text
+      : bytesToBase64(vramToBytes(this.vram));
     return {
       system: GPU_SAVE_STATE_SYSTEM,
       block: GPU_SAVE_STATE_BLOCK,
       version: GPU_SAVE_STATE_VERSION,
       state: {
-        vram: bytesToBase64(vramToBytes(this.vram)),
+        vram,
         drawMode: this.drawMode >>> 0,
         textureWindow: this.textureWindow >>> 0,
         drawAreaX1: this.drawAreaX1 >>> 0,
@@ -1420,6 +1556,12 @@ export class Gpu {
         displayMode: this.displayMode >>> 0,
         dmaDirection: this.dmaDirection & 3,
         irq: this.irq,
+        scanline: this.scanline,
+        lineCycle: this.lineCycle,
+        dotAccumulator: this.dotAccumulator,
+        timingWidth: this.timingWidth,
+        vblankCount: this.vblankCount,
+        frameCount: this.frameCount,
         interlaceField: this.interlaceField,
         gp0ReadLatch: this.gp0ReadLatch >>> 0,
         pending: savePending(this.pending),
@@ -1477,6 +1619,16 @@ export class Gpu {
     this.displayMode = toNumber(state.displayMode) & 0xff;
     this.dmaDirection = toNumber(state.dmaDirection) & 3;
     this.irq = !!state.irq;
+    // Round 47 timing fields are optional in v1 GPU blocks (older v4 saves).
+    const scanline = Math.trunc(toNumber(state.scanline, 0));
+    this.scanline = Math.max(0, Math.min(GPU_SCANLINES_NTSC - 1, scanline));
+    const lineCycle = Math.trunc(toNumber(state.lineCycle, 0));
+    this.lineCycle = Math.max(0, Math.min(GPU_SCANLINE_CPU_CYCLES - 1, lineCycle));
+    this.dotAccumulator = Math.max(0, toNumber(state.dotAccumulator, 0));
+    const timingWidth = Number(state.timingWidth);
+    this.timingWidth = DOT_CLOCK_DIVIDER_BY_WIDTH[timingWidth] ? timingWidth : this._horizontalWidth();
+    this.vblankCount = Math.max(0, Math.trunc(toNumber(state.vblankCount, 0)));
+    this.frameCount = Math.max(0, Math.trunc(toNumber(state.frameCount, 0)));
     this.interlaceField = state.interlaceField === undefined ? true : !!state.interlaceField;
     this.gp0ReadLatch = toNumber(state.gp0ReadLatch) >>> 0;
     this.pending = restorePending(state.pending);
@@ -1499,6 +1651,8 @@ export class Gpu {
       clippedPrimitives: Math.max(0, Math.trunc(toNumber(counters.clippedPrimitives))),
       pixelsDrawn: Math.max(0, Math.trunc(toNumber(counters.pixelsDrawn))),
     };
+    this._bumpVram();
+    if (this.irq && typeof this.onIrqLine === 'function') this.onIrqLine(true);
     return true;
   }
 

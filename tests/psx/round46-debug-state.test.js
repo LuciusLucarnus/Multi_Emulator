@@ -39,7 +39,7 @@ import {
   ROUND46_PACKET_B_ADDR,
   buildRound46TestBinaries,
 } from '../../systems/psx/tools/psx-debug-test-bins.js';
-import { PSX_DEBUG_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
+import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
 import { checkRomCatalog } from '../../scripts/check-rom-catalog.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -168,8 +168,8 @@ test('Round 46 debug programs: three dbg-*.hex fixtures exist and match the gene
     assert.ok(existsSync(target), `${file} exists`);
     assert.equal(readFileSync(target, 'utf8'), binary.hex, `${file} is up to date (run node systems/psx/tools/psx-debug-test-bins.js)`);
   }
-  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.startsWith('dbg-') && name.endsWith('.hex')).length, 3);
-  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).length, 94, '91 earlier programs + 3 R46 debug programs');
+  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.startsWith('dbg-') && name.endsWith('.hex')).length, 5);
+  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).length, 96, '91 earlier programs + 3 R46 + 2 R47 debug programs');
 });
 
 test('Round 46 frame hash and pixel counters: dbg-pixels gives exact counts, stable over runs, changes with the image', () => {
@@ -397,14 +397,18 @@ test('Round 46 cube frames: per-frame hashes and GPU/GTE counters match, two run
   assert.deepEqual(noEndFrame.hashes, CUBE_FRAME_HASHES, 'golden node:crypto hashes match independent marker capture');
 });
 
-test('Round 46 save state v4: dbg-ot round-trips VRAM, OT content, DMA, GPU, RAM and debug values', () => {
+test('Round 46/V5 save state: dbg-ot round-trips VRAM, OT content, DMA, GPU, RAM, debug and v5 hardware values', () => {
   const { sys } = runProgram('dbg-ot.hex');
   const frame = sys.endFrame();
   const saved = sys.saveState();
   assert.equal(saved.system, 'PSX');
-  assert.equal(saved.version, 4);
+  assert.equal(saved.version, 5);
   assert.equal(saved.version, PSX_SAVE_STATE_VERSION);
-  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'memory', 'ot', 'spu', 'tlb']);
+  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cdrom', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'intc', 'memory', 'ot', 'pads', 'sio', 'spu', 'timers', 'tlb']);
+  for (const name of ['timers', 'intc', 'pads', 'sio', 'cdrom']) {
+    assert.equal(saved.blocks[name].block, name);
+    assert.equal(saved.blocks[name].version, 1);
+  }
 
   // GPU block: 1024x512x16 VRAM, draw area/offset/masks, display, counters.
   const gpuBlock = saved.blocks.gpu;
@@ -518,7 +522,7 @@ test('Round 46 save state v4: dbg-ot round-trips VRAM, OT content, DMA, GPU, RAM
   assert.throws(() => new PsxDma().loadState({ block: 'dma', version: 2, state: {} }), /Unsupported DMA save-state version 2 \(max 1\)/);
 });
 
-test('Round 46 v3 migration: v3 loads, missing blocks reset to power-on, next saveState is v4', () => {
+test('Round 46 v3 migration: v3 loads, missing blocks reset to power-on, next saveState is v5', () => {
   const { sys } = runProgram('dbg-clip.hex');
   const saved = sys.saveState();
   const v3 = {
@@ -592,10 +596,13 @@ test('Round 46 v3 migration: v3 loads, missing blocks reset to power-on, next sa
   assert.deepEqual(migratedSnapshot.total, migratedSnapshot.counters);
   assert.deepEqual(migratedSnapshot.orderingTable, { base: null, slotCount: 0, usedSlots: [], source: null });
 
-  // Next saveState writes full v4 with the reset blocks and loads again.
+  // Next saveState writes full v5 with the reset blocks and loads again.
   const migrated = dirty.saveState();
-  assert.equal(migrated.version, 4, 'v3 state migrates to version 4 on save');
-  assert.deepEqual(Object.keys(migrated.blocks).sort(), ['cache', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'memory', 'ot', 'spu', 'tlb']);
+  assert.equal(migrated.version, 5, 'v3 state migrates to version 5 on save');
+  assert.deepEqual(Object.keys(migrated.blocks).sort(), ['cache', 'cdrom', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'intc', 'memory', 'ot', 'pads', 'sio', 'spu', 'timers', 'tlb']);
+  for (const name of ['timers', 'intc', 'pads', 'sio', 'cdrom']) {
+    assert.equal(typeof migrated.blocks[name].state, 'object');
+  }
   assert.deepEqual(migrated.blocks.gpu.state.counters, {
     polygonsDrawn: 0, trianglesDrawn: 0, clippedPrimitives: 0, pixelsDrawn: 0,
   });
@@ -607,13 +614,13 @@ test('Round 46 v3 migration: v3 loads, missing blocks reset to power-on, next sa
   assert.ok(Buffer.from(migrated.blocks.gpu.state.vram, 'base64').equals(Buffer.alloc(GPU_VRAM_BYTES)));
   const reloaded = new PsxSystem();
   assert.equal(reloaded.loadState(JSON.parse(JSON.stringify(migrated))), true);
-  assert.deepEqual(reloaded.saveState(), migrated, 'migrated v4 state round-trips');
+  assert.deepEqual(reloaded.saveState(), migrated, 'migrated v5 state round-trips');
   assert.equal(reloaded.getFrameHash(), EMPTY_FRAME_HASH);
 
   // Unsupported system version is rejected with a readable error.
   assert.throws(
-    () => new PsxSystem().loadState({ system: 'PSX', version: 5, blocks: { cpu: saved.blocks.cpu } }),
-    /Unsupported PSX save-state version 5 \(max 4\)/,
+    () => new PsxSystem().loadState({ system: 'PSX', version: 6, blocks: { cpu: saved.blocks.cpu } }),
+    /Unsupported PSX save-state version 6 \(max 5\)/,
   );
   assert.throws(
     () => new PsxSystem().loadState({ system: 'PSX', version: 4, blocks: { gpu: { block: 'gpu', version: 2, state: {} } } }),
@@ -641,7 +648,7 @@ test('Round 46 v3 migration: v3 loads, missing blocks reset to power-on, next sa
   assert.equal(raw.gpu.readVram(1, 1), 0);
   assert.equal(raw.bus.readRam32(0x00001000), 0);
   assert.equal(raw.dma.dpcr, DMA_DPCR_RESET);
-  assert.equal(raw.saveState().version, 4);
+  assert.equal(raw.saveState().version, 5);
 });
 
 test('Round 46 mid-scene snapshot: load during a 3D frame with pending GP0 command, frame hashes continue identically', () => {
@@ -667,7 +674,7 @@ test('Round 46 mid-scene snapshot: load during a 3D frame with pending GP0 comma
   assert.ok(pendingWordCount >= 1 && pendingWordCount < original.gpu.pending.needed, `pending GP0 command has ${pendingWordCount}/${original.gpu.pending.needed} words`);
 
   const saved = JSON.parse(JSON.stringify(original.saveState()));
-  assert.equal(saved.version, 4);
+  assert.equal(saved.version, 5);
   assert.equal(saved.blocks.gpu.state.pending.type, 'poly');
   assert.equal(saved.blocks.gpu.state.pending.words.length, pendingWordCount);
   assert.equal(saved.blocks.debug.state.frameNumber, 2);
@@ -727,10 +734,14 @@ test('Round 46 mid-scene snapshot: load during a 3D frame with pending GP0 comma
   assert.deepEqual(restored.getDebugSnapshot(), original.getDebugSnapshot());
 });
 
-test('Round 46 debug catalog and checker: default hides dbg-*.hex (315/96), CLI includes them (318/99)', () => {
-  assert.equal(PSX_DEBUG_CATALOG.length, 3);
-  assert.deepEqual(PSX_DEBUG_CATALOG.map((entry) => entry.file).sort(), Object.keys(ROUND46_TEST_SOURCES).sort());
-  for (const entry of PSX_DEBUG_CATALOG) {
+test('Round 46/47 debug catalog and checker: frontend-compatible 318/99, CLI attaches R47 (320/101), default hides dbg-*.hex (315/96)', () => {
+  assert.equal(PSX_DEBUG_CATALOG.length, 3, 'R46 catalog stays unchanged for the frontend import');
+  assert.equal(PSX_DEBUG_R47_CATALOG.length, 2, 'R47 catalog is attached only by the CLI check');
+  const allDebug = [...PSX_DEBUG_CATALOG, ...PSX_DEBUG_R47_CATALOG];
+  const debugFiles = allDebug.map((entry) => entry.file).sort();
+  assert.deepEqual(debugFiles, ['dbg-clip.hex', 'dbg-cpuot.hex', 'dbg-irq.hex', 'dbg-ot.hex', 'dbg-pixels.hex']);
+  for (const file of Object.keys(ROUND46_TEST_SOURCES)) assert.ok(debugFiles.includes(file), `R46 ${file} stays catalogued`);
+  for (const entry of allDebug) {
     assert.equal(entry.group, 'psx');
     assert.equal(entry.path, `psx/programs/${entry.file}`);
     assert.ok(entry.file.startsWith('dbg-') && entry.file.endsWith('.hex'));
@@ -744,6 +755,10 @@ test('Round 46 debug catalog and checker: default hides dbg-*.hex (315/96), CLI 
     assert.notEqual(entry.summary.de, entry.summary.en);
     assert.equal(entry.topic, 'debug');
   }
+  for (const entry of PSX_DEBUG_R47_CATALOG) {
+    assert.match(entry.keywords, /round 47/);
+    assert.match(entry.keywords, /r47/);
+  }
 
   const base = checkRomCatalog();
   assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
@@ -752,17 +767,31 @@ test('Round 46 debug catalog and checker: default hides dbg-*.hex (315/96), CLI 
   assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 96 });
   assert.equal(base.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 0, 'default check hides debug programs for unchanged frontend');
 
-  const withDebug = checkRomCatalog({ includeDebug: true });
-  assert.equal(withDebug.ok, true, JSON.stringify({ missing: withDebug.missing, extra: withDebug.extra, duplicates: withDebug.duplicates }));
-  assert.equal(withDebug.files.length, 318);
-  assert.equal(withDebug.listed.length, 318);
-  assert.deepEqual(withDebug.counts, { nes: 113, gb: 83, sms: 23, psx: 99 });
-  assert.equal(withDebug.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 3);
+  const frontendDebug = checkRomCatalog({ includeDebug: true });
+  assert.equal(frontendDebug.ok, true, JSON.stringify({ missing: frontendDebug.missing, extra: frontendDebug.extra, duplicates: frontendDebug.duplicates }));
+  assert.equal(frontendDebug.files.length, 318);
+  assert.equal(frontendDebug.listed.length, 318);
+  assert.deepEqual(frontendDebug.counts, { nes: 113, gb: 83, sms: 23, psx: 99 });
+  assert.equal(frontendDebug.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 3);
   for (const entry of PSX_DEBUG_CATALOG) {
+    assert.ok(frontendDebug.files.includes(entry.path), `${entry.path} checked by frontend-compatible includeDebug`);
+    assert.ok(frontendDebug.listed.includes(entry.path), `${entry.path} listed by frontend-compatible includeDebug`);
+  }
+  for (const entry of PSX_DEBUG_R47_CATALOG) {
+    assert.equal(frontendDebug.files.includes(entry.path), false, `${entry.path} stays hidden without includeRound47Debug`);
+  }
+
+  const withDebug = checkRomCatalog({ includeDebug: true, includeRound47Debug: true });
+  assert.equal(withDebug.ok, true, JSON.stringify({ missing: withDebug.missing, extra: withDebug.extra, duplicates: withDebug.duplicates }));
+  assert.equal(withDebug.files.length, 320);
+  assert.equal(withDebug.listed.length, 320);
+  assert.deepEqual(withDebug.counts, { nes: 113, gb: 83, sms: 23, psx: 101 });
+  assert.equal(withDebug.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 5);
+  for (const entry of allDebug) {
     assert.ok(withDebug.files.includes(entry.path), `${entry.path} checked by CLI includeDebug`);
     assert.ok(withDebug.listed.includes(entry.path), `${entry.path} listed by CLI includeDebug`);
   }
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 318 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 318 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 99 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 320 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 320 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 101 PSX\), 0 missing, 0 extra\./);
 });

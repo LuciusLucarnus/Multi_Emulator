@@ -751,8 +751,8 @@ test('Round 44 TLB/Cache save-state: versioned blocks, CPU snapshots and old v1/
 
   const saved = sys.saveState();
   assert.equal(saved.system, 'PSX');
-  assert.equal(saved.version, 4);
-  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'memory', 'ot', 'spu', 'tlb']);
+  assert.equal(saved.version, 5);
+  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cdrom', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'intc', 'memory', 'ot', 'pads', 'sio', 'spu', 'timers', 'tlb']);
   assert.equal(saved.blocks.tlb.block, 'tlb');
   assert.equal(saved.blocks.cache.block, 'cache');
   assert.equal(saved.blocks.cpu.tlb.block, 'tlb');

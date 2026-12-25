@@ -18,16 +18,22 @@ ergänzt die Speicherverwaltung (`Tlb.js`: 64-Eintrags-TLB-Modell,
 Segment-/TLB-Übersetzung, TLB-Exceptions) und den Cache (`Cache.js`:
 I-/D-Cache, Cache-Control/BCC, IsC-Isolation) sowie die physikalischen
 Regionen in `Memory.js`, versionierte Save-State-Blöcke (System-Version 3,
-seit R46 Version 4) und 24 MMU-/Cache-Hex-Programmen. Runde 45 baut die 3D-Kette GTE -> GPU
-zusammen: 17 `3d-*.hex`-Programme lesen GTE-Ergebnisse (SXY, SZ, MAC, IR)
-über MFC2/CFC2 und schicken GP0-Polygone direkt oder als RAM-Paket über
-DMA2/Ordering-Table an die GPU (R45 änderte die Kernklassen nicht; der Stand
-war Save-State Version 3). Runde 46 liefert Debug-Werte aus dem Kern:
-einen deterministischen SHA-256-Frame-Hash, GPU-/GTE-/DMA-Zähler pro Frame
-und die OT-Basis/-Slots; dazu drei eigene `dbg-*.hex`-Referenzprogramme und
-Save-State Version 4 mit VRAM, OT-Inhalt, DMA-/GPU-Zustand, RAM und
-Debug-Block. Version-3-States laden weiter und werden migriert.
-`frontend/`, `debugger/` und `systems/gb/` blieben in Runde 46 unverändert.
+seit R46 Version 4, seit R47 Version 5) und 24 MMU-/Cache-Hex-Programmen.
+Runde 45 baut die 3D-Kette GTE -> GPU zusammen: 17 `3d-*.hex`-Programme
+lesen GTE-Ergebnisse (SXY, SZ, MAC, IR) über MFC2/CFC2 und schicken
+GP0-Polygone direkt oder als RAM-Paket über DMA2/Ordering-Table an die GPU
+(R45 änderte die Kernklassen nicht; der Stand war Save-State Version 3).
+Runde 46 liefert Debug-Werte aus dem Kern: einen deterministischen
+SHA-256-Frame-Hash, GPU-/GTE-/DMA-Zähler pro Frame und die OT-Basis/-Slots;
+dazu drei eigene `dbg-*.hex`-Referenzprogramme und Save-State Version 4 mit
+VRAM, OT-Inhalt, DMA-/GPU-Zustand, RAM und Debug-Block. Runde 47 schließt die
+drei gemeldeten Frontend-Grenzen: Save-State Version 5 mit 15 Blöcken (neu
+Timer, INTC, Pads, SIO und CD-ROM), VBlank-/GPU-IRQ-Timing mit
+Interrupt-Reihenfolge, OT-Tracker für reine CPU-Schreibzugriffe
+(`source:'cpu'`) und einen Rewind-Ringpuffer (Standard 300 Frames, maximal
+1800). Zwei weitere eigene Debug-Programme (`dbg-irq.hex`, `dbg-cpuot.hex`)
+liefern die Golden-Werte. v1–v4-States laden weiter und werden migriert.
+`frontend/`, `debugger/` und `systems/gb/` blieben in Runde 47 unverändert.
 Es gibt **kein BIOS, keine fremden CD-Images, keine fremden Dateien** und
 keine fremden Texturen; das einzige CD-Image ist ein selbst erzeugtes
 synthetisches Test-Image aus eigenen Bytes.
@@ -85,7 +91,8 @@ synthetisches Test-Image aus eigenen Bytes.
   degenerierte Dreiecke, H/SZ3-Grenzfälle, Ordering Table mit OTC/DMA6 und
   DMA2-Liste sowie ein rotierender Würfel über 5 Frames mit Frame-Hashes.
 - `saveState()`/`loadState()` als leichter CPU-Snapshot-Helfer; `PsxSystem`
-  speichert ihn seit Runde 46 als Block `cpu` in Save-State Version 4.
+  speichert ihn seit Runde 46 als Block `cpu` und seit Runde 47 in
+  Save-State Version 5.
 
 Bewusste Modellgrenzen: kein Cycle-genauer Cache/Pipeline, keine
 Write-Queue, keine Pipeline-/HI-LO-Busy-Stalls, keine GTE-Pipeline-Stalls
@@ -149,6 +156,15 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   eigenständiger Power-on-Reset (`resetPowerOn()`) und versionierter
   `gpu`-Save-State-Block Version 1 (VRAM 1024×512×16, Register, Parser-
   Zustand, Zähler); siehe Runde-46-Abschnitt.
+- Runde 47: Scanline-/VBlank-Timing (`GPU_SCANLINES_NTSC=263`,
+  `GPU_VBLANK_START_LINE=240`, `GPU_SCANLINE_CPU_CYCLES=2154`,
+  `GPU_FRAME_CPU_CYCLES=566502`), `tick(cpuCycles)` liefert Ereignisse
+  (`dotTicks`, `hblankTicks`, `vblankPulses`), `getTiming()`, VBlank-Puls am
+  Übergang Zeile 239→240 (System → INTC-Quelle 0), GPU-IRQ1 als Level-Leitung
+  (GP0 `1Fh` setzt GPUSTAT.24/IRQ, GP1 `02h` und `00h` löschen sie, INTC-
+  Quelle 1), `vramVersion` für Base64-Sharing im Rewind-Ring; der GPU-Block
+  speichert zusätzlich Timing-Felder (fehlen sie in alten v1-Blöcken, gilt
+  Scanline 0/Zyklus 0).
 
 ### DMA (`Dma.js`, Runde 39)
 
@@ -165,6 +181,14 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   DMA6/OTC bzw. DMA2) und versionierter `dma`-Save-State-Block Version 1
   (alle Kanäle, DICR/IRQ, Meldungen, Zähler, OT-Tracker). Details im
   Runde-46-Abschnitt.
+- Runde 47: Der OT-Tracker erkennt auch direkte 32-Bit-CPU-Stores in den
+  OT-Bereich (`source:'cpu'`). Der CPU-Schreib-Hook (`Memory.js`/
+  `R3000A.js`, nur `source:'cpu'`) führt eine kleine Wort-Historie
+  (`cpuRamWrites`, max. 4096 Einträge); daraus werden Basis, Slot-Anzahl und
+  `usedSlots` (Slot-Wort selbst Paketkopf `DC>0` oder Zeiger auf externen
+  Paketkopf) abgeleitet. CPU-Stores in eine DMA6/DMA2-OT aktualisieren nur
+  `usedSlots`, die Quelle bleibt `dma6`/`dma2`; DMA-/Legacy-/Debug-Writes
+  lösen den Hook nicht aus. 16-Bit-CPU-Writes werden nicht getrackt.
 
 ### Timer (`Timers.js`, Runde 40)
 
@@ -180,6 +204,11 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
 - EQUF/OVFF werden durch MODE-Lesen (auch oberes Byte) und MODE-Schreiben
   gelöscht; COUNTER-/TARGET-Lesen löscht nichts. Details, Quellen und
   Annahmen im Runde-40-Abschnitt; `TIMER_NOT_MODELLED` exportiert die Grenzen.
+- Runde 47: `Timer.tick(cpuCycles, gpuClock)` verarbeitet die GPU-Ereignisse
+  aus `Gpu.tick()` (`dotTicks`/`hblankTicks` nach dem 451584/715909-Takt und
+  der aktuellen Horizontalbreite, sonst interne Akkumulatoren), Timer2 bleibt
+  CPU-Zyklen/8. Der Save-State-Block (`timer`-Alias akzeptiert) enthält
+  Zähler, Targets, Mode-Bits, Flags und Akkumulatoren.
 
 ### Interrupt-Controller (`Interrupt.js`, Runde 40)
 
@@ -191,6 +220,14 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   Cause.IP2 (Bit 10); die Exception braucht zusätzlich Status.IM2 und
   Status.IEc. Quellen: PSX-SPX „Interrupts“; Testfälle in beide Richtungen in
   `interrupt.test.js` und `intc-ack.hex`.
+- Runde 47: `INTC_PRIORITY_ORDER` legt die Bedienreihenfolge aufsteigend nach
+  `I_STAT`-Bit fest (0 VBlank, 1 GPU, 2 CD-ROM, 3 DMA, 4–6 Timer0–2, 7 Pad/SIO,
+  8, 9 SPU, 10 Lightpen). `getPendingSources(masked=true)` liefert die
+  gemeldeten Quellen in dieser Reihenfolge, `getHighestPriorityPending()` die
+  erste; die CPU bekommt weiter nur ein IP2, die Software bestätigt eine
+  Quelle pro Handler-Eintritt. `saveState()/loadState()` (Block `intc`,
+  Version 1) speichern I_STAT, I_MASK, Leitungspegel, `irqLine`, `irqEdges`,
+  Zähler und Meldung; der Loader treibt die CPU-Leitung ohne neuen Edge.
 
 ### Controller und Serial (`Pads.js`, `Sio.js`, Runde 40)
 
@@ -205,6 +242,12 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
 - SIO1 (`0x1F801050`–`0x1F80105F`) ist ein Stub mit klarer Meldung in
   `lastMessage`/`stubMessages` und `stubAccesses`; Siehe `PAD_NOT_MODELLED`
   und `SIO_NOT_MODELLED`.
+- Runde 47: versionierte Save-State-Blöcke `pads` und `sio` (je Version 1).
+  `Pads` speichert beide Ports (`buttons`, `address`, `state`, `sessions`) und
+  mutiert beim Laden die vorhandenen Pad-Objekte; `Sio` speichert Register,
+  RX-FIFO, laufende Übertragung (`pending: {byte, remaining, port}`), Flags,
+  IRQ-/Stub-/Zählerstände. Laufende Pad-/SIO-Übertragungen laufen nach einem
+  v5-Roundtrip identisch weiter.
 
 ### CD-ROM (`CdImage.js`, `Cdrom.js`, Runde 41)
 
@@ -216,6 +259,10 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
 - **Interrupts:** Typen 0–5 (`None`, `DataReady`, `Complete`, `Acknowledge`,
   `DataEnd`, `Error`), Leitung `(HINTMSK & HINTSTS) != 0` → INTC `I_STAT.2`;
   Antworten werden erst gepostet, wenn HINTSTS leer ist; Ack leert RESULT.
+- **Runde 47 Save-State:** versionierter Block `cdrom` (Version 1) mit
+  Registern, FIFOs, Kommando-/Sektor-Pipeline, Zählern, Verzögerungsantworten
+  und Kontext; das geladene CD-Bild bleibt extern und wird beim Laden nicht
+  ersetzt, ein wartender Datensektor wird als Base64-Uint8Array gespeichert.
 - **Kommandos:** Getstat/Nop, Setloc, ReadN/ReadS, Stop, Pause, Init, Mute,
   Demute, Setfilter, Setmode, Getparam, GetlocL, GetlocP, GetTN, GetTD,
   SeekL, SeekP, Test (20h), GetID; exakte Antwortbytes, Fehlercodes
@@ -277,7 +324,8 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   `mBase`, `reverbRegs`), verweigert neuere Versionen und fremde Blöcke.
   In Runde 42 war der System-State Version 1 mit `blocks:{cpu, spu}`, in
   Runde 43 Version 2 mit `blocks:{cpu, gte, spu}`; seit Runde 46 schreibt
-  `PsxSystem.saveState()` Version 4 mit zehn Blöcken (siehe Runde-46-Abschnitt).
+  `PsxSystem.saveState()` seit Runde 47 Version 5 mit 15 Blöcken (seit R46
+  Version 4 mit zehn, siehe Runde-46- und Runde-47-Abschnitt).
   Alte PSX-States ohne GTE/SPU-Block laden die vorhandenen Blöcke und setzen
   die fehlende Engine zurück.
 
@@ -310,11 +358,12 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   NCS/NCT/NCCS/NCCT/NCDS/NCDT/CDP/CC/DPCS/DPCT/DCPL/INTPL/GPF/GPL.
 - **Save-State:** `PsxGte.saveState()` → `{system:'PSX', block:'gte',
   version:1, state:{...}}`; in Runde 43 war `PsxSystem.saveState()` Version 2
-  mit `blocks.{cpu,gte,spu}`, seit Runde 46 ist es Version 4 mit zehn Blöcken
-  (GTE-Block unverändert Version 1). Alte PSX-States ohne GTE-Block laden
-  weiter und setzen die GTE auf den Einschaltzustand zurück.
+  mit `blocks.{cpu,gte,spu}`, seit Runde 46 Version 4 mit zehn Blöcken und
+  seit Runde 47 Version 5 mit 15 Blöcken (GTE-Block unverändert Version 1).
+  Alte PSX-States ohne GTE-Block laden weiter und setzen die GTE auf den
+  Einschaltzustand zurück.
 
-### Systemverdrahtung (`System.js`, Runde 40/41/42/43/44)
+### Systemverdrahtung (`System.js`, Runde 40/41/42/43/44/46/47)
 
 - `PsxSystem` verbindet Bus, R3000A, TLB, Cache, GTE, GPU, DMA, Timer, INTC,
   Pads, SIO, CD-ROM und SPU: Bus-Regionen `cdrom` (`0x1F801800`–`0x1F801803`)
@@ -323,20 +372,41 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   und teilen `bus.scratchpad` als D-Cache-Datenspeicher. Timer-IRQs →
   INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7, DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 →
   INTC-Quelle 2 (`I_STAT`-Bit 2), SPU-IRQ9 → INTC-Quelle 9 (`I_STAT`-Bit 9);
-  INTC → Cause.IP2 → Exception-Vektor `0x80000080` und RFE zurück.
-  Runde 46 ergänzt die Debug-Schnittstelle (`getFrameHash()`, `endFrame()`,
-  `beginFrame()`, `getDebugSnapshot()`) und Save-State Version 4:
-  `saveState()`/`loadState()` speichern CPU, TLB, Cache, GTE, SPU, GPU
-  (VRAM/Register/Parser/Zähler), DMA (Kanäle/DICR/OT-Tracker), OT-Inhalt,
-  2 MiB RAM als sparse 4-KiB-Seiten und Debug-Werte in getrennten Blöcken.
-  Alte v1/v2/v3-States und rohe CPU-Snapshots laden weiter und setzen
-  fehlende Blöcke (TLB, Cache, GPU, DMA, RAM, OT, Debug) auf den
-  Einschaltzustand zurück; der nächste `saveState()` schreibt Version 4.
-- `step()` führt eine CPU-Instruktion aus und tickt Timer, SIO, CD-ROM und
-  SPU um die verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus; die
-  SPU erzeugt alle 768 CPU-Zyklen ein 44,1-kHz-Sample). Der
-  Timer0-Dotclock-Teiler folgt der GPU-Horizontalbreite aus GP1(08h)
+  seit Runde 47 kommen VBlank (Quelle 0, Puls bei Zeile 240) und GPU-IRQ1
+  (Quelle 1, GP0(1Fh)/GP1(02h)/GP1(00h)) dazu. Die GPU-IRQ-Leitung ist ein
+  Level-Callback auf den INTC, VBlank ein Puls pro Frame; die Reihenfolge
+  mehrerer pending Quellen ist aufsteigend nach `I_STAT`-Bit
+  (`INTC_PRIORITY_ORDER` = 0…10, `getPendingSources()`,
+  `getHighestPriorityPending()`). INTC → Cause.IP2 → Exception-Vektor
+  `0x80000080` und RFE zurück.
+- Runde 46 ergänzt die Debug-Schnittstelle (`getFrameHash()`, `endFrame()`,
+  `beginFrame()`, `getDebugSnapshot()`) und Save-State Version 4;
+  Runde 47 erweitert beides um Save-State Version 5 mit 15 Blöcken und den
+  Rewind-Ringpuffer. `saveState()`/`loadState()` speichern jetzt CPU, TLB,
+  Cache, GTE, SPU, GPU (VRAM/Register/Parser/Zähler/Timing), DMA
+  (Kanäle/DICR/OT-Tracker), OT-Inhalt, 2 MiB RAM als sparse 4-KiB-Seiten,
+  Debug-Werte, Timer, INTC (`I_STAT`/`I_MASK`/Leitungspegel), Pads beider
+  Ports, SIO und CD-ROM (ohne Bildbytes, Bild bleibt extern) in getrennten
+  Blöcken. Alte v1/v2/v3/v4-States und rohe CPU-Snapshots laden weiter und
+  setzen fehlende Blöcke auf den Einschaltzustand zurück; der nächste
+  `saveState()` schreibt Version 5.
+- `step()` führt eine CPU-Instruktion aus und tickt zuerst die GPU mit dem
+  GPU-Takt (eine Instruktion = derzeit 1 CPU-Zyklus), dann Timer mit den
+  GPU-Ereignissen (`dotTicks`, `hblankTicks`), SIO, CD-ROM und SPU. Der
+  GPU-Takt ist 263 Zeilen × 2154 CPU-Zyklen (566.502 pro Frame), der
+  VBlank-Puls liegt am Übergang Zeile 239→240 (`GPU_VBLANK_START_LINE=240`,
+  `inVblank` ab Zeile 240). Timer0/1 nutzen die GPU-Dotclock-/HBlank-Ereignisse,
+  Timer2 bleibt CPU-Zyklen/8; die GPU-Horizontalbreite folgt GP1(08h)
   (256/320/368/512/640 → N = 10/8/7/5/4).
+- Rewind (Runde 47): `new PsxSystem()` hat den Ring standardmäßig an
+  (300 Frames, Lazy-Seed beim ersten `step()`/`beginFrame()`/`endFrame()`),
+  `rewind:false` oder `rewindSeconds:0` schaltet ihn komplett ab (kein
+  `saveState()`, kein Base64, null Speicher). Der Ring hält `capacity+1`
+  komplette v5-Zustände (aktueller + `capacity` rückwärts), teilt unveränderte
+  VRAM- und SPU-RAM-Base64-Strings zwischen Einträgen und nutzt vorhandene
+  `saveState()`/`loadState()`; API: `enableRewind()`, `disableRewind()`,
+  `setRewindOptions()`, `captureRewindState()`, `rewindFrames(n)`,
+  `canRewind`, `getRewindInfo()`, `getRewindMemoryBytes()`.
 
 ### Eigener Hex-Assembler und Test-Binaries (`tools/`)
 
@@ -362,15 +432,22 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   (`8001E044h`).
 - `tools/psx-debug-test-bins.js` erzeugt die drei Runde-46-Referenzprogramme
   `dbg-pixels.hex`, `dbg-clip.hex` und `dbg-ot.hex` (eigene kleine Szenen
-  mit bekannten Pixelzahlen, siehe Runde-46-Abschnitt).
+  mit bekannten Pixelzahlen, siehe Runde-46-Abschnitt);
+  `tools/psx-round47-test-bins.js` erzeugt die zwei Runde-47-Programme
+  `dbg-irq.hex` und `dbg-cpuot.hex` (Interrupt-Reihenfolge/Zählerstände und
+  CPU-only-OT, siehe Runde-47-Abschnitt).
 - `tools/gte-catalog.js` hält die 26 Katalog-Einträge der GTE-Programme
   (`topic:'gte'`); `tools/mmu-cache-catalog.js` die 24 R44-Einträge
   (`topic:'mmu'`/`'cache'`); `tools/gte-gpu-catalog.js` die 17 R45-Einträge
   (`topic:'3d'`); `tools/debug-catalog.js` die drei R46-Einträge
-  (`topic:'debug'`). `scripts/check-rom-catalog.mjs` nimmt die `dbg-*.hex`
-  nur mit `includeDebug: true` (CLI) auf: Default-Check 315 = 315 (96 PSX,
-  unveränderte Frontend-Prüfung blendet `dbg-*.hex` aus), CLI 318 = 318
-  (113 NES, 83 GB, 23 SMS/GG, 99 PSX).
+  `PSX_DEBUG_CATALOG` (vom unveränderten Frontend importiert, 318/99) und die
+  zwei R47-Einträge `PSX_DEBUG_R47_CATALOG` (`topic:'debug'`).
+  `scripts/check-rom-catalog.mjs` nimmt die `dbg-*.hex` nur mit
+  `includeDebug: true` auf (Frontend-kompatibel 318/99, drei R46-Dateien);
+  Default-Check 315 = 315 (96 PSX, blendet alle `dbg-*.hex` aus), CLI mit
+  `includeRound47Debug: true` 320 = 320 (113 NES, 83 GB, 23 SMS/GG, 101 PSX).
+  `tools/debug-catalog.js` hält die R46- und R47-Debug-Einträge getrennt
+  (siehe Runde-47-Abschnitt).
 - `tools/psx-cd-images.js` erzeugt das eigene synthetische CD-Rohimage
   `tests/psx/images/polycore-r41-cd.img` (siehe Runde 41).
 - Tests unter `tests/psx/` prüfen CPU-Befehle, Delay-Slots, Exceptions,
@@ -378,33 +455,37 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   Controller/SIO, CD-ROM, SPU, GTE/COP2, TLB/MMU, Cache/Cache-Control,
   Systemverdrahtung, die neun Runde-39-, die vier Runde-40-, die vier
   Runde-41-, die sieben Runde-42-, die 26 Runde-43-, die 24 Runde-44-,
-  die 17 Runde-45- und die drei Runde-46-Debug-Programme.
+  die 17 Runde-45-, die drei Runde-46- und die zwei Runde-47-Debug-Programme
+  (zusammen 96 `.hex`-Programme in `tests/psx/programs/`).
 
 ## Noch nicht gebaut
 
-Nach Runde 46 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
+Nach Runde 47 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
 CD-ROM-Einheit mit synthetischem Test-Image, die SPU mit 24 ADPCM-Stimmen,
 ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9, die GTE mit allen
 22 Befehlen, Festkomma-Arithmetik, UNR-Division und Zyklenzählung, das
 R44-TLB-Modell, der R44-Cache, die R45-3D-Kette GTE -> GPU über GP0, DMA2
-und Ordering-Table sowie die R46-Debug-Werte (Frame-Hash, Zähler, OT-Tracker)
-vorhanden; CPU, TLB, Cache, GTE, SPU, GPU, DMA, OT-Inhalt und der 2 MiB RAM
-liegen in versionierten Save-State-Blöcken (System-State-Version 4). Der
+und Ordering-Table, die R46-Debug-Werte (Frame-Hash, Zähler, OT-Tracker) sowie
+die R47-Funktionen (VBlank/GPU-IRQ1, Timer-Takt aus GPU-Ereignissen,
+Interrupt-Reihenfolge, CPU-OT-Quelle `cpu`, Rewind-Ring) vorhanden. Alle
+15 Zustandsblöcke (CPU, TLB, Cache, GTE, SPU, GPU, DMA, OT, RAM, Debug,
+Timer, INTC, Pads, SIO, CD-ROM) liegen in Save-State Version 5. Der
 verbleibende Rest sind **BIOS/HLE** sowie ein tragfähiges Spiele-CD-Image
 (ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte Zyklusgenauigkeit,
-Timer-/INTC-/Pad-/SIO-/CD-ROM-Zustand im Save-State und die offenen
-GPU-/SPU-/GTE-/MMU-/Cache-/3D-/Debug-Grenzen (GTE-Pipeline-Stalls und
-CU2-Gate, DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
-Hardware-Transfer-Timing, TLB als Projektmodell, Cache-Modellwerte,
-3D-Modellkonventionen der R45-Tabelle, explizite Frame-Grenzen statt VBlank,
-Zählerdefinitionen der R46-Tabelle). GPU/DMA/GTE/SPU sind Grundstein (Runde
-39/42/43), TLB/Cache sind ein Modell (Runde 44), die 3D-Kette nutzt den
-vorhandenen GP0-Pfad (Runde 45), Frame-Hash und Zähler sind ein
-Debug-Modell (Runde 46), Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert
-(Runde 40/41/42/43), aber nicht zyklusgenau. Nichts darüber hinaus ist
+die offenen GPU-/SPU-/GTE-/MMU-/Cache-/3D-/Debug-/Timing-Grenzen
+(GTE-Pipeline-Stalls und CU2-Gate, DMA4, CD-/Extern-Audio-Mischung,
+Reverb-IRQs, Hardware-Transfer-Timing, TLB als Projektmodell,
+Cache-Modellwerte, 3D-Modellkonventionen der R45-Tabelle,
+Zählerdefinitionen der R46-Tabelle, synthetisches Scanline-/VBlank-Modell
+statt echter Pixeluhr) und die Frontend-Anbindung der R47-Werte. GPU/DMA/GTE/
+SPU sind Grundstein (Runde 39/42/43), TLB/Cache sind ein Modell (Runde 44),
+die 3D-Kette nutzt den vorhandenen GP0-Pfad (Runde 45), Frame-Hash und
+Zähler sind ein Debug-Modell (Runde 46), VBlank/IRQ/Timer-Takt und Rewind
+sind ein Modell (Runde 47), Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert
+(Runde 40/41/42/43/47), aber nicht zyklusgenau. Nichts darüber hinaus ist
 implementiert oder zugesagt.
 
-## Verbleibender Rest (Plan nach Runde 46)
+## Verbleibender Rest (Plan nach Runde 47)
 
 - **CD-ROM (Runde 41 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
   Sektor-Pipeline aus rohen 2352-Byte-Images und eigenes Test-Image sind da.
@@ -446,15 +527,268 @@ implementiert oder zugesagt.
   Rohimage; offen bleiben ISO9660-Dateisystem, Subchannel-Q, echte
   Audio-/XA-Dekodierung, EDC/ECC, Multisession und DMA-Kanal 3 (siehe
   CD-ROM-Abschnitt).
-- **Save-State-Grenze:** Version 4 deckt CPU, TLB, Cache, GTE, SPU, GPU/VRAM,
-  DMA, OT-Inhalt, RAM und Debug-Werte ab; Timer, INTC, Pads, SIO und CD-ROM
-  sind noch nicht Teil des Save-States.
-- **Weitere Ausbaupunkte:** GPU-IRQ1/VBlank-Quelle, FIFO-/Bus-Timing,
-  exakte CPU-Zykluskosten, VBlank-Timer-Sync für T0/T1, Speicherkarten- und
-  Analog-Pad-Protokolle, SIO1-Linkkabel, Frontend-Anbindung der R46-Werte
-  (folgt in einer eigenen Frontend-Runde).
+- **Save-State-Grenze:** Version 5 deckt CPU, TLB, Cache, GTE, SPU, GPU/VRAM,
+  DMA, OT-Inhalt, RAM, Debug-Werte, Timer, INTC, Pads, SIO und CD-ROM ab; das
+  CD-Bild bleibt extern und wird beim Laden nicht mitgespeichert.
+- **Weitere Ausbaupunkte:** FIFO-/Bus-Timing, exakte CPU-Zykluskosten,
+  PAL-Timing/Phase, Interlace-Feldparität, Speicherkarten- und
+  Analog-Pad-Protokolle, SIO1-Linkkabel, Frontend-Anbindung der R46/R47-Werte
+  (folgt in einer eigenen Frontend-Runde), Rewind-Speichergrenze bei 1800
+  Frames mit stark wechselnden VRAM-/SPU-Daten (siehe Runde 47).
+
+## Runde 47: Save-State v5, VBlank-/GPU-IRQ-Timing, CPU-OT und Rewind
+
+Basis auf `main`: `6248d76` (Game-Boy-Runde 41, Frontend-Runde 40). Geändert
+bzw. neu ausschliesslich in `systems/psx/` und den nötigen Kern-Katalogen/
+Tests: neu `Rewind.js`, `tools/psx-round47-test-bins.js`,
+`tests/psx/programs/dbg-irq.hex`, `tests/psx/programs/dbg-cpuot.hex` sowie
+`tests/psx/round47-irq-timing.test.js`, `round47-cpu-ot.test.js`,
+`round47-save-state.test.js`, `round47-rewind.test.js`; geändert `Gpu.js`,
+`Timers.js`, `Interrupt.js`, `Pads.js`, `Sio.js`, `Cdrom.js`, `Dma.js`,
+`Memory.js`, `R3000A.js`, `Spu.js`, `System.js`, `index.js`, `README.md`,
+`tools/debug-catalog.js` und `scripts/check-rom-catalog.mjs`. `frontend/`,
+`debugger/` und `systems/gb/` blieben unverändert. Keine fremden ROMs, BIOS-,
+Firmware- oder CD-Dateien; die zwei neuen Testprogramme sind eigener
+MIPS-Hex-Code, das CD-Image im Mid-Scene-Test ist das bestehende synthetische
+R41-Image.
+
+### Save-State Version 5
+
+`PsxSystem.saveState()` schreibt `{system:'PSX', version:5, blocks:{cpu, tlb,
+cache, gte, spu, gpu, dma, ot, memory, debug, timers, intc, pads, sio, cdrom}}`
+(15 Blöcke; `cpu` bleibt der rohe Legacy-Snapshot, die übrigen 14 Blöcke haben
+`system:'PSX'`, eigenen Blocknamen und Version 1). Die zehn R46-Blöcke bleiben
+im Format kompatibel; `gpu` speichert zusätzlich optionale Timing-Felder
+(`scanline`, `lineCycle`, `dotAccumulator`, `timingWidth`, `vblankCount`,
+`frameCount`, `interlaceField`) und `spu` akzeptiert eine interne
+`ramCache`-Option für den Rewind-Ring (Blockformat unverändert).
+
+| Neuer Block (Version 1) | Inhalt |
+|---|---|
+| `timers` | drei Timer mit `counter`, `target`, `modeBits`, `flags`/`equf`/`ovff`/`intf`, `repeatToggle`, Synchronisations-/Gate-Zustand und Akkumulatoren; Loader akzeptiert den Alias `timer` |
+| `intc` | `iStat`, `iMask`, `lineStates` (11 Pegel), `irqLine`, `irqEdges`, `ignored8BitWrites`, `lastMessage`; Laden setzt die CPU-Leitung ohne neuen Edge |
+| `pads` | beide Ports `{buttons, address, state, sessions}`; Laden mutiert die vorhandenen Pad-Objekte, Port 1 wird bei Bedarf als DigitalPad angelegt |
+| `sio` | MODE/CTRL/BAUD, RX-FIFO, `pending:{byte, remaining, port}`, DSR/IRQ/Sticky-Flags, ACK-/Stub-/Transfer-Zähler, `lastExchange` |
+| `cdrom` | Index, HSTS/HINTMSK/HINTSTS/HCLRCTL, RESULT-/PARAMETER-FIFO, Leseposition, Kommando-/Sektor-Pipeline, Zähler, verzögerte Antworten/Seek-Kontext, `reading`, `irqMask`, `irqType`, `lastEvent`, wartender Datensektor als Base64-Uint8Array; das CD-Bild selbst bleibt extern |
+
+Der v5-Test in `round47-save-state.test.js` prüft alle 15 Blöcke einzeln an
+einer aktiven Szene (Timer-Zähler 12/3/25 bei Targets 50, I_MASK `73h`,
+GPU-IRQ/ CD-/Pad-Pending, Pad `Cross+Start` sowie Port 2, SIO-Pending `42h`
+mit 60 verbleibenden Zyklen, CD-ReadN mit DataReady/ wartendem Sektor 0).
+Nach JSON-Roundtrip wird der Stand in ein verschmutztes System geladen;
+`saveState()` ist deep-equal, CD-Bild und Sektorbytes sind identisch.
+
+#### Migration von v1–v4 und rohen CPU-Snapshots
+
+`loadState()` akzeptiert weiter v1, v2, v3 und v4 sowie rohe
+CPU-Snapshots. Vorhandene Blöcke werden wie bisher geladen; fehlende Blöcke
+werden auf den Einschaltzustand gesetzt:
+
+| Alter Stand | Verhalten |
+|---|---|
+| v1 (`cpu,spu`) | GTE, TLB/Cache, GPU, DMA, OT, RAM, Debug und alle fünf R47-Blöcke fehlen → Power-on/Reset; SPU und CPU werden geladen |
+| v2 (`+gte`) | GTE wird geladen; TLB/Cache, GPU, DMA, OT, RAM, Debug und die fünf R47-Blöcke fehlen → Reset |
+| v3 (`+tlb,cache`) | TLB/Cache/GTE/SPU/CPU werden geladen; GPU, DMA, OT, RAM, Debug und die fünf R47-Blöcke fehlen → Reset |
+| v4 (`+gpu,dma,ot,memory,debug`) | alle zehn R46-Blöcke werden geladen; ein alter `gpu`-Block ohne Timing-Felder startet mit Scanline 0/Zyklus 0; die fünf R47-Blöcke fehlen → Reset |
+| roher CPU-Snapshot | CPU wird geladen; alle Engine-/Hardware-Blöcke einschliesslich R47 fehlen → Reset |
+
+Power-on der R47-Blöcke: Timer-Counter/Targets/Mode-Bits 0 (MODE liest
+`0400h`), INTC `I_STAT=0`, `I_MASK=0`, alle Leitungspegel 0, Pads
+`buttons=FFFFh`, Adresse/State/Sessions 0 auf beiden Ports, SIO-Register/FIFO
+leer/kein Pending, CD-ROM nicht busy/`reading=false`/`irqMask=0`/`irqType=0`
+(ein extern geladenes CD-Bild bleibt erhalten). Der nächste `saveState()`
+schreibt Version 5 mit allen 15 Blöcken. Ein Top-Level-`version > 5` wirft
+`Unsupported PSX save-state version 6 (max 5)`; zu hohe Block-Versionen werfen
+z. B. `Unsupported timers save-state version 2 (max 1)` oder
+`Unsupported cdrom save-state version 2 (max 1)`; fremde Blocknamen werfen
+`Unsupported PSX save-state block`. Der Migrationstest deckt v1–v4, rohen
+CPU-Snapshot, den Alias `timer`→`timers` und den v5-Reload ab.
+
+#### Mid-Scene-Continuation mit Timer, Pad und CD-ROM
+
+Der Test lädt das synthetische R41-CD-Image, startet Timer0/1/2 (Targets
+50000, Dotclock/HBlank/Sysclk/8), liest LBA 0 per Setloc+ReadN an (DataReady,
+wartender Sektor), fährt den Würfel `3d-cube.hex` bis Marker 2 (Frames 1–2),
+geht 300 Instruktionen in Frame 3 und startet eine Pad-Abfrage mit Cross
+(`buttons=BFFFh`): Adresse `01h` ist durch, Kommando `42h` hängt mit 60
+Zyklen Restzeit. Dann wird der v5-Snapshot gespeichert, in ein verschmutztes
+System mit gleichem externem CD-Bild geladen und beide Systeme laufen im
+CPU-Lockstep bis zur Halt-Schleife weiter. Beide lesen LBA 0 (SHA-256
+`5f46085c110c39d1812c86f74cf77c15c131ac5e0afade5d9fbe74b0764e7dad`) und
+später LBA 1, die Pad-Antwort `FF 41 5A FF BF` kommt auf beiden Systemen an
+(`sessions=1`, `pressedMask=CROSS`), die Timer-Zähler steigen weiter und die
+Frames 3–5 treffen die R46-Goldens:
+`aa26d9ad…`, `490f5d6b…`, `002373d5…` mit Zählern
+`6/6/6/0/8874/0`, `6/6/6/0/8879/0`, `6/6/6/0/8318/0` (Polygone/Dreiecke/
+Backfaces/Clipped/Pixel/DMA-Blöcke). Nach dem Halt sind `saveState()` und
+`getDebugSnapshot()` beider Systeme deep-equal.
+
+### VBlank-/GPU-IRQ-Timing und Interrupt-Reihenfolge
+
+- **GPU-Takt (`Gpu.tick`):** 263 Scanlines × 2154 CPU-Zyklen = 566.502
+  CPU-Zyklen/Frame (`GPU_SCANLINES_NTSC`, `GPU_SCANLINE_CPU_CYCLES`,
+  `GPU_FRAME_CPU_CYCLES`). `tick(cpuCycles)` akkumuliert Dotclock-/HBlank-
+  Ereignisse und liefert `{dotTicks, hblankTicks, vblankPulses}`; `getTiming()`
+  zeigt `{scanline, lineCycle, inVblank, scanlinesPerFrame, scanlineCycles,
+  vblankStartLine, frameCycles, vblankCount, frameCount, interlaceField}`.
+- **VBlank:** Der Puls entsteht genau beim Übergang Zeile 239→240
+  (`GPU_VBLANK_START_LINE=240`); `System.step()` pulst INTC-Quelle 0
+  (I_STAT-Bit 0), die Leitung bleibt nicht high. `inVblank` ist ab Zeile 240
+  bis Frame-Ende (263→0) gesetzt; `vblankCount`/`frameCount` zählen.
+- **GPU-IRQ1:** GP0 `1Fh` setzt GPUSTAT.24 und die GPU-IRQ-Leitung (Level-
+  Callback → INTC-Quelle 1, I_STAT-Bit 1); GP1 `02h` (Acknowledge) und GP1
+  `00h` (Reset) löschen GPUSTAT.24 und die Leitung; das I_STAT-Bit bleibt bis
+  zum Software-Ack. Eine neue 0→1-Flanke setzt es erneut.
+- **Timer-Takt:** Timer0 (Dotclock) und Timer1 (HBlank) verbrauchen die
+  GPU-Ereignisse aus `Gpu.tick()` (Verhältnis 715909/451584 und
+  Horizontalbreite 256/320/368/512/640 → N=10/8/7/5/4); Timer2 bleibt
+  CPU-Zyklen/8. Exakte erste-IRQ-Tests: T2 (Sysclk/8, Target 100) bei Schritt
+  8, T0 (Dotclock, Target 100, 256 px, N=10) bei Schritt 631 (Formel
+  `ceil(100*451584*10/715909)`), T1 (HBlank, Target 1) bei Schritt 2154;
+  bei 320 px (N=8) erwartet T0 `ceil(100*451584*8/715909)` = 505.
+- **Reihenfolge:** `INTC_PRIORITY_ORDER = [0,1,2,3,4,5,6,7,8,9,10]`
+  (VBlank, GPU, CD-ROM, DMA, Timer0, Timer1, Timer2, Pad/SIO, Quelle 8,
+  SPU, Lightpen). `getPendingSources(masked=true)` liefert `I_STAT & I_MASK`
+  in dieser Reihenfolge, `masked=false` alle pending Bits;
+  `getHighestPriorityPending()` wählt die erste. Die CPU erhält weiter nur
+  ein IP2; der Handler bestätigt eine Quelle pro Eintritt in dieser
+  Reihenfolge, wodurch die nächste Quelle als nächstes IP2 erscheint. Der
+  INTC-Block v1 speichert/restauriert diese Pegel und Flanken exakt.
+- **Golden `dbg-irq.hex`** (`tools/psx-round47-test-bins.js`, 517.294
+  Instruktionen bis Halt): GPU-IRQ1, T0-Dotclock, T1-HBlank und T2-Sysclk/8
+  werden mit `IEc=0` pending, dann kommt der VBlank bei Zeile 240; der Handler
+  protokolliert 5 Eintritte in Reihenfolge `[0,1,4,5,6]` mit Pending-Masken
+  `[73h,72h,70h,60h,40h]`. Exit-Log: Pass `1`, Marker `600Dh`, `I_STAT=0`,
+  T0=`079Eh` (1950), T1=`9`, T2=`1208h` (4616), GPUSTAT.24=`01000000h`,
+  Entry-Count `5`; GPU-Timing `scanline 240`, `lineCycle 334`,
+  `inVblank=true`, `vblankCount=1`, `frameCount=0`; Frame-Hash
+  `2a589ae1f2fa2a6328223ff195a29c9244bec633dca49139f6f231e1d79c0eb2`.
+  Zwei Läufe und ein Save-State-Reload liefern identische Logs/Hashes.
+
+### OT-Quelle `cpu`
+
+Der CPU-Schreibpfad markiert physische 32-Bit-Stores mit `source:'cpu'`
+(`R3000A._writePhysical` → `PsxBus`-Hook `onCpuRamWrite` →
+`Dma.noteCpuRamWrite`). DMA-, Legacy-`writeRam*`- und Debug-Writes rufen den
+Hook nicht auf; 16-Bit-CPU-Writes werden nicht getrackt. Der Tracker hält
+bis zu 4096 CPU-geschriebene Wörter (`cpuRamWrites`) und leitet daraus eine
+Rückwärtskette ab: Terminator `00FFFFFFh` am niedrigsten Slot, Kettenlinks
+zeigen auf den vorherigen Slot; `base` ist die niedrigste Slot-Adresse,
+`slotCount` die Spannweite bis zur höchsten verketteten Adresse, `source`
+ist `'cpu'`. Ein Slot zählt als benutzt (`usedSlots`), wenn sein Wort selbst
+einen Paketkopf (`DC>0`) trägt oder auf einen externen Paketkopf mit `DC>0`
+zeigt; die Liste wächst nach dem Terminator weiter, partielle/ungültige
+Writes werden ignoriert. Schreibt die CPU in eine von DMA6/DMA2 aufgebaute
+OT, werden nur die `usedSlots` aktualisiert, `source` bleibt `dma6`/`dma2`.
+`beginFrame()`/`resetFrameOt()` leeren die Historie.
+
+Golden `dbg-cpuot.hex` (512 Instruktionen): CPU baut 16 Slots ab `80014000h`
+allein mit Stores, schreibt Paket A (rot 20×20, 400 px) und B (grün 10×10,
+100 px) und läuft die OT selbst ab (kein DMA). Erwartet: OT `{base:14000h,
+slotCount:16, usedSlots:[7,11], source:'cpu'}`, `pixelsDrawn=500`,
+sichtbar 400 Nicht-Hintergrund-Pixel, `polygonsDrawn=0`, `dmaBlocks=0`,
+Frame-Hash `518e2e05f2704ddd140bb2b9b01fe8544da5e5a8d6988b0c33e4bc938d942aaf`.
+Der v5-Block `ot` enthält Quelle, Basis, Slots und Einträge; Laden stellt die
+CPU-OT wieder her.
+
+### Rewind-Ringpuffer
+
+- **Konfiguration:** Standard 300 Frames (`PSX_REWIND_DEFAULT_FRAMES`),
+  maximal 1800 (`PSX_REWIND_MAX_FRAMES`), Minimum 1, 60 FPS
+  (`PSX_REWIND_FPS`). Optionen: `{frames:n}` (fest), `{capacity:n}`,
+  `{seconds:s}` oder Konstruktor `{rewind:{...}}`, `rewindFrames`,
+  `rewindSeconds`; Präzedenz `frames` > `capacity` > `seconds`. Werte werden
+  auf 1…1800 begrenzt. `new PsxSystem()` hat Rewind an (Lazy-Seed beim ersten
+  `step()`/`beginFrame()`/`endFrame()`), `new PsxSystem({rewind:false})` oder
+  `rewindSeconds:0` schaltet ihn komplett aus: kein `saveState()`-Aufruf,
+  keine Base64-Kodierung, `rewind===null`, `getRewindMemoryBytes()===0`.
+- **Ring:** `PsxRewindBuffer` hält `capacity+1` vollständige v5-Snapshots
+  (aktueller Stand + `capacity` rückwärts laufbare Frames). `endFrame()` und
+  `beginFrame()` (sowie der erste `step()`) erfassen einen Stand über die
+  vorhandenen `saveState()`/`loadState()`-Pfade; `rewindFrames(n)` springt
+  bis zu `n` Frames zurück (auf den ältesten vorhandenen bei zu grossem `n`),
+  Vorwärtslaufen verwirft die abgelegte Zukunft sauber, Überlauf entfernt die
+  ältesten Einträge. `setRewindOptions()` passt die Länge live an (Verkleinern
+  schneidet die ältesten Einträge ab); ein externes `loadState()` leert die
+  Historie und seedet den geladenen Stand. API: `enableRewind()`,
+  `disableRewind()`, `setRewindOptions()`, `captureRewindState()`,
+  `rewindFrames(n)`, `canRewind`, `getRewindInfo()`, `getRewindMemoryBytes()`.
+- **Tests:** 300 Frames aufnehmen, 300 zurück (Frame 0, Hash wie Start), dann
+  300 vorlaufen → alle 300 Frame-Hashes identisch, finaler v5-State
+  deep-equal; Überlauf mit Kapazität 5 behält Frames 15–20 (6 Einträge),
+  `rewindFrames(999)` liefert 5 bis Frame 15, Live-Verkleinerung auf 2 behält
+  die neuesten 3 Zustände; Speichertest prüft VRAM-/SPU-RAM-Sharing und
+  Zähler nach externem `loadState()`.
+- **Speicherbedarf (gemessen):** VRAM-Base64 hat `1.398.104` Zeichen
+  (1 MiB × 16 Bit), SPU-RAM-Base64 `699.052` Zeichen (512 KiB); ein Snapshot
+  liegt bei ca. 2,2 MB inkl. ~0,1 MB übriger Blöcke. Unverändertes VRAM und
+  SPU-RAM werden als derselbe String zwischen Einträgen geteilt (`vramVersion`/
+  `ramVersion`-Caches), ein zusätzlicher statischer Frame kostet nur rund
+  113 KB. Gemessener 300-Frame-Ring (301 Snapshots): **36.347.280 Byte
+  (≈34,7 MiB)**. Ändern sich VRAM und SPU-RAM in jedem Frame, steigt der
+  Bedarf auf ca. 2,1 MB/Frame → 300 Frames ≈660 MB, 1800 Frames ≈4 GB
+  (Worst Case; die Länge ist deshalb auf 1800 begrenzt).
+
+### Offene Modelle und Grenzen
+
+| Thema | Modellwert / offener Punkt |
+|---|---|
+| BIOS/HLE | Weiterhin kein BIOS und keine HLE: Boot-ROM-Ersatz nur aus freier eigener HLE-Quelle oder lizenzierter BIOS-Datei; Kernel-/A0-/B0-/C0-HLE-Tabellen und Boot-Ablauf fehlen |
+| CD-Images | Nur das eigene synthetische R41-Rohimage; ISO9660, Subchannel-Q, echtes Audio/XA-ADPCM, EDC/ECC, Multisession und DMA-Kanal 3 bleiben offen; das CD-Bild ist nicht Teil des Save-States (extern) |
+| TLB als Projektmodell | Der 64-Eintrags-TLB ist ein Projektmodell (synthetische Größe, Dual-Flags, PageMask-Hybrid, Random-Tick, kein echtes PSX-TLB-Timing); die R44-Modellwerte gelten weiter |
+| Save-State-Grenze | Version 5 enthält alle 15 Blöcke; v1–v4 und rohe CPU-Snapshots werden migriert; das CD-Bild bleibt extern; Rewind speichert v5-Snapshots und ist standardmässig aktiv |
+| GPU-Timing | 263×2154 CPU-Zyklen, VBlank-Puls bei Zeile 240, GPU-IRQ1 als Level-Leitung; kein echtes Pixel-/Dot-Timing, keine PAL-/Interlace-Feldparität, keine Phase; `beginFrame()`/`endFrame()` bleiben explizite Hash-/Frame-Grenzen |
+| Interrupts | Reihenfolge aufsteigend nach I_STAT-Bit; die CPU bekommt nur IP2, die Software bestätigt eine Quelle pro Eintritt; DMA-/SPU-/CD-ROM-Timing ist weiter modelliert, nicht zyklusgenau |
+| OT-Tracker | CPU-OT nur für 32-Bit-Stores (max. 4096 Wörter Historie); DMA-OT bleibt `dma6`/`dma2`; 16-Bit-CPU-Writes, DMA-/Legacy-/Debug-Writes werden nicht als CPU-OT gezählt |
+| Rewind | Ring `capacity+1`, Standard 300, max 1800; Worst Case ~4 GB bei 1800 Frames mit vollständig wechselndem VRAM+SPU-RAM; statischer 300er-Ring ~34,7 MiB |
+| Frontend | `frontend/` blieb unverändert; die R47-Debug-Katalogeinträge liegen in `PSX_DEBUG_R47_CATALOG` (nicht im Frontend-Import), damit die Frontend-Katalogtests 318/99 bleiben. Die eingefrorenen R40-Adaptertests erwarten noch Save-State v4/zehn Blöcke; die R47-Anbindung folgt in einer eigenen Frontend-Runde |
+| Weitere Kerngrenzen | FIFO-/Bus-Timing, exakte CPU-Zyklen, DMA4, GTE-Pipeline/CU2-Gate, Reverb-IRQs, CD-/Extern-Audio-Mischung und die übrigen R39–R46-Modellwerte bleiben offen |
+
+### Tests und Prüfungen
+
+- `node --test tests/psx/*.test.js`: **309/309 PSX-Tests grün** (neu 19
+  R47-Tests in vier Dateien: 8 IRQ-Timing, 3 CPU-OT, 4 Save-State/Migration,
+  4 Rewind; 44,5 s).
+- `node systems/psx/tools/psx-round47-test-bins.js`: `dbg-irq.hex` und
+  `dbg-cpuot.hex` erzeugt; Generator-Fixture-Test bestätigt beide byte-genau.
+- Root `npm test`: 1569 Tests, 1565 grün, 4 rot (alle vier in unveränderten
+  `frontend/tests/`). Nach der Trennung des R47-Debug-Katalogs laufen die
+  zwei Katalogtests fokussiert grün (`frontend/tests/psx-catalog.test.mjs` +
+  `rom-catalog.test.mjs`: 22/22). Rot bleiben zwei eingefrorene Adaptertests
+  (`frontend/tests/psx-adapter.test.mjs`: `version===4`/zehn Blöcke in
+  Zeile 221 und 1738), die ohne `frontend/`-Änderung nicht grün werden
+  können; die R47-Anbindung des Frontends steht noch aus.
+- `npm run roms:check`: 320 Dateien = 320 Katalog-Einträge (113 NES, 83 GB,
+  23 SMS/GG, 101 PSX), 0 fehlend, 0 überzählig; Default-`checkRomCatalog()`
+  bleibt 315 = 315 (96 PSX), Frontend-kompatibel `includeDebug: true`
+  318 = 318 (99 PSX), CLI 320 = 320 (101 PSX).
+- `node scripts/statecheck.js`: 136/136 OK, 0 FAIL (113 NES + 23 SMS/GG;
+  PSX-Programme haben keinen Statecheck-Eintrag).
+- `npm run compat -- tests/roms`: 136/136 OK, 0 FAIL, 0 UNSUPPORTED (113 NES
+  619,7 s, langsamste `polycore-mmc5-exram-arbitration.nes` 10567,6 ms;
+  23 SMS/GG 42,3 s, langsamste `sms/polycore-r35-sms-savestate.sms`
+  3404,6 ms; Alleinlauf).
+- `npm run bench`: auf geteilter VM nicht grün. Lauf 1 Exit 1 (113 ROMs /
+  33.900 Frames, 403544,1 ms, 84,0 FPS, P95 24,5 ms, 88/89 Referenzen
+  innerhalb 35 %, 1 langsamer: `polycore-mapper248.nes` 65,4 < 67,0 FPS
+  erlaubt = 36,6 % langsamer, 24 ohne Referenz). Ein zweiter Lauf wurde vom
+  Runner-Neustart abgebrochen; Lauf 3 Exit 1 (535851,9 ms, 63,3 FPS, P95
+  30,3 ms, 83/89 innerhalb 35 %, 6 langsamer: `polycore-fme7-512k.nes`,
+  `polycore-mapper19-audio.nes`, `polycore-mapper248.nes`,
+  `polycore-mapper255-ram.nes`, `polycore-mapper90b.nes`,
+  `polycore-mmc5-scanline.nes`, 24 ohne Referenz). Lauf 4 Exit 1 (458444,5 ms,
+  73,9 FPS, P95 29,1 ms, 87/89 innerhalb 35 %, 2 langsamer:
+  `polycore-mmc4.nes` 60,0 < 60,6 FPS und `polycore-vrc1.nes` 60,8 < 64,5
+  FPS, 24 ohne Referenz). NES-Code und NES-Testumfang sind in R47 unverändert;
+  die Streuung 84,0 → 63,3 → 73,9 FPS zeigt VM-/Nachbarlast, kein
+  R47-Verhalten.
+- `npm run build`: 540 Dateien, 59122.7 KiB in `dist/`.
 
 ## Runde 46: Debug-Werte, Frame-Hash und Save-State v4
+
+> Hinweis: Dieser Abschnitt beschreibt den R46-Stand. Runde 47 löst die dort
+> genannten Grenzen ab (Save-State Version 5 mit 15 Blöcken, fünf
+> `dbg-*.hex`-Programme, CLI 320/101, VBlank/GPU-IRQ1, CPU-OT, Rewind).
 
 Basis auf `main`: `4c5b42a` (Game-Boy-Runde 40). Geändert bzw. neu
 ausschliesslich in `systems/psx/` und den nötigen Kern-Katalogen/Tests:
@@ -583,17 +917,22 @@ R45-Golden-Hashes (`aa26d9ad…`, `490f5d6b…`, `002373d5…`); auch der finale
 
 ### Katalog und Tests
 
-`tools/debug-catalog.js` hält die drei Einträge (`topic:'debug'`, DE/EN
-`PSX · Debug · …`, Keywords `round 46`/`r46`). `scripts/check-rom-catalog.mjs`
-importiert `PSX_DEBUG_CATALOG` und blendet `psx/programs/dbg-*.hex` im
-Default-Check aus (unveränderte Frontend-Prüfung: 315 = 315, 96 PSX); die
-Kern-CLI nutzt `includeDebug: true` und zählt 318 = 318 (113 NES, 83 GB,
-23 SMS/GG, 99 PSX). Die CLI-Erwartungen in `gte-catalog.test.js`,
-`gte-gpu-catalog.test.js` und `mmu-cache-catalog.test.js` sind auf 318/99
-angepasst; der bestehende Runde-42-Programmfilter blendet `dbg-*` zusätzlich
-aus. Neue Tests stehen in `tests/psx/round46-debug-state.test.js` (11 Tests);
-die alten Version-3-Erwartungen in `gte.test.js`, `mmu.test.js`, `spu.test.js`
-und `round45-programs.test.js` sind auf Version 4/zehn Blöcke aktualisiert.
+`tools/debug-catalog.js` hält die drei R46-Einträge (`topic:'debug'`, DE/EN
+`PSX · Debug · …`, Keywords `round 46`/`r46`). Runde 47 ergänzt dort den
+separaten Export `PSX_DEBUG_R47_CATALOG` mit den zwei neuen Programmen
+(`round 47`/`r47`), damit der unveränderte Frontend-Import von
+`PSX_DEBUG_CATALOG` bei 318/99 bleibt. `scripts/check-rom-catalog.mjs`
+importiert beide und blendet `psx/programs/dbg-*.hex` im Default-Check aus
+(unveränderte Frontend-Prüfung: 315 = 315, 96 PSX); `includeDebug: true`
+liefert die Frontend-kompatible Sicht 318 = 318 (113 NES, 83 GB, 23 SMS/GG,
+99 PSX), die Kern-CLI nutzt zusätzlich `includeRound47Debug: true` und zählt
+320 = 320 (113 NES, 83 GB, 23 SMS/GG, 101 PSX). Die CLI-Erwartungen in
+`gte-catalog.test.js`, `gte-gpu-catalog.test.js` und `mmu-cache-catalog.test.js`
+sind auf 320/101 angepasst; der bestehende Runde-42-Programmfilter blendet
+`dbg-*` zusätzlich aus. Neue Tests stehen in
+`tests/psx/round46-debug-state.test.js` (11 Tests); die alten
+Version-3-Erwartungen in `gte.test.js`, `mmu.test.js`, `spu.test.js` und
+`round45-programs.test.js` sind auf Version 5/15 Blöcke aktualisiert.
 
 ### Offene Modelle und Grenzen
 

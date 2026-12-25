@@ -31,6 +31,19 @@ export const PSX_INTC_END = 0x1f801077;
 
 export const INTC_VALID_MASK = 0x07ff;
 
+/** Versioned INTC save-state block (Round 47, save-state v5). */
+export const INTC_SAVE_STATE_SYSTEM = 'PSX';
+export const INTC_SAVE_STATE_BLOCK = 'intc';
+export const INTC_SAVE_STATE_VERSION = 1;
+
+/**
+ * Service order when several sources are pending at once (Round 47 model):
+ * ascending I_STAT bit number, VBlank (bit 0) first, Lightpen (bit 10) last.
+ * The hardware INTC ORs all enabled sources into one CPU IP2 line; the order
+ * in which software acknowledges them is defined here as a documented model.
+ */
+export const INTC_PRIORITY_ORDER = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
 export const INTC_SOURCE = Object.freeze({
   VBLANK: 0,
   GPU: 1,
@@ -114,6 +127,79 @@ export class PsxIntc {
   /** Alias for pulse (request one edge on a source). */
   raiseIrq(source) {
     this.pulse(source);
+  }
+
+  /**
+   * Pending sources in documented service order (ascending I_STAT bit).
+   * With `masked=true` (default) only enabled sources (I_STAT & I_MASK) are
+   * returned; with `masked=false` all pending I_STAT bits are returned.
+   */
+  getPendingSources(masked = true) {
+    const bits = (masked ? (this.iStat & this.iMask) : this.iStat) & INTC_VALID_MASK;
+    const sources = [];
+    for (const source of INTC_PRIORITY_ORDER) {
+      if ((bits & (1 << source)) !== 0) sources.push(source);
+    }
+    return sources;
+  }
+
+  /** Highest-priority pending source, or null when none is pending. */
+  getHighestPriorityPending(masked = true) {
+    const sources = this.getPendingSources(masked);
+    return sources.length > 0 ? sources[0] : null;
+  }
+
+  /** Versioned INTC block: I_STAT, I_MASK, source line levels and diagnostics. */
+  saveState() {
+    return {
+      system: INTC_SAVE_STATE_SYSTEM,
+      block: INTC_SAVE_STATE_BLOCK,
+      version: INTC_SAVE_STATE_VERSION,
+      state: {
+        iStat: this.iStat & INTC_VALID_MASK,
+        iMask: this.iMask & INTC_VALID_MASK,
+        lineStates: Array.from(this.lineStates, (value) => (value ? 1 : 0)),
+        irqLine: this.irqLine,
+        irqEdges: this.irqEdges,
+        ignored8BitWrites: this.ignored8BitWrites,
+        lastMessage: this.lastMessage,
+      },
+    };
+  }
+
+  loadState(block) {
+    if (!block || typeof block !== 'object') return false;
+    const blockName = typeof block.block === 'string' ? block.block.toLowerCase() : '';
+    if (blockName && blockName !== INTC_SAVE_STATE_BLOCK && blockName !== 'psx_intc') {
+      throw new RangeError(`Unsupported PSX save-state block '${block.block}' for INTC`);
+    }
+    const version = Number(block.version ?? 0);
+    if (version > INTC_SAVE_STATE_VERSION) {
+      throw new RangeError(`Unsupported INTC save-state version ${version} (max ${INTC_SAVE_STATE_VERSION})`);
+    }
+    const state = block.state && typeof block.state === 'object' ? block.state : block;
+    if (!state || typeof state !== 'object') return false;
+    const num = (value, fallback = 0) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : fallback;
+    };
+    this.reset();
+    this.iStat = num(state.iStat) & INTC_VALID_MASK;
+    this.iMask = num(state.iMask) & INTC_VALID_MASK;
+    if (Array.isArray(state.lineStates)) {
+      for (let i = 0; i < this.lineStates.length && i < state.lineStates.length; i++) {
+        this.lineStates[i] = state.lineStates[i] ? 1 : 0;
+      }
+    }
+    this.irqEdges = Math.max(0, Math.trunc(num(state.irqEdges)));
+    this.ignored8BitWrites = Math.max(0, Math.trunc(num(state.ignored8BitWrites)));
+    this.lastMessage = typeof state.lastMessage === 'string' ? state.lastMessage : '';
+    // Restore the CPU output level exactly without counting a new edge.
+    this.irqLine = (this.iStat & this.iMask & INTC_VALID_MASK) !== 0;
+    if (this.cpu && typeof this.cpu.setInterruptLines === 'function') {
+      this.cpu.setInterruptLines(this.irqLine ? INTC_IRQ_LINE : 0);
+    }
+    return true;
   }
 
   read32(offset) {

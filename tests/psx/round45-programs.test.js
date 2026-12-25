@@ -437,12 +437,12 @@ test('Round 45 GTE->GPU rotating cube: 5 frames through RTPS/RTPT, NCLIP, GPU, o
   assert.equal(sys.gpu.unsupportedCommands.size, 0, 'cube no unsupported GPU command');
 });
 
-test('Round 45 GTE->GPU save state: Round 46 wraps it in version 4 blocks and older states migrate/load', () => {
+test('Round 45 GTE->GPU save state: Round 47 wraps it in version 5 blocks and older states migrate/load', () => {
   const { sys } = runProgram('3d-cube.hex');
   const saved = sys.saveState();
   assert.equal(saved.system, 'PSX');
-  assert.equal(saved.version, 4, 'system save-state is version 4 with GPU/DMA/OT/RAM/debug blocks');
-  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'memory', 'ot', 'spu', 'tlb']);
+  assert.equal(saved.version, 5, 'system save-state is version 5 with GPU/DMA/OT/RAM/debug/timer/INTC/pad/SIO/CD blocks');
+  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cdrom', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'intc', 'memory', 'ot', 'pads', 'sio', 'spu', 'timers', 'tlb']);
   assert.deepEqual(Object.keys(saved.blocks.gte).sort(), ['block', 'state', 'system', 'version']);
   assert.equal(saved.blocks.gte.version, 1);
   const restored = new PsxSystem();

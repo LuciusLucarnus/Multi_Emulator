@@ -18,6 +18,11 @@
  *   modelled and abort with no /ACK and FFh.
  */
 export const PAD_PORT_COUNT = 2;
+
+/** Versioned controller-port save-state block (Round 47, save-state v5). */
+export const PAD_SAVE_STATE_SYSTEM = 'PSX';
+export const PAD_SAVE_STATE_BLOCK = 'pads';
+export const PAD_SAVE_STATE_VERSION = 1;
 export const PAD_ADDRESS = 0x01;
 export const PAD_READ_COMMAND = 0x42;
 export const PAD_ID_DIGITAL_LOW = 0x41;
@@ -162,5 +167,62 @@ export class Pads {
   beginSession(portIndex) {
     const pad = this.get(portIndex);
     if (pad && typeof pad.resetSession === 'function') pad.resetSession();
+  }
+
+  /** Power-on controller ports: digital pad on port 1, port 2 empty. */
+  reset() {
+    this.ports = [new DigitalPad(), null];
+    return this;
+  }
+
+  /** Versioned controller block: both ports with buttons and pad protocol state. */
+  saveState() {
+    const ports = this.ports.map((pad) => {
+      if (!pad || typeof pad !== 'object') return null;
+      return {
+        buttons: Number(pad.buttons) & 0xffff,
+        address: Number(pad.address) & 0xff,
+        state: Math.max(0, Math.trunc(Number(pad.state) || 0)),
+        sessions: Math.max(0, Math.trunc(Number(pad.sessions) || 0)),
+      };
+    });
+    return {
+      system: PAD_SAVE_STATE_SYSTEM,
+      block: PAD_SAVE_STATE_BLOCK,
+      version: PAD_SAVE_STATE_VERSION,
+      state: { portCount: PAD_PORT_COUNT, ports },
+    };
+  }
+
+  loadState(block) {
+    if (!block || typeof block !== 'object') return false;
+    const blockName = typeof block.block === 'string' ? block.block.toLowerCase() : '';
+    if (blockName && blockName !== PAD_SAVE_STATE_BLOCK && blockName !== 'psx_pads' && blockName !== 'pad') {
+      throw new RangeError(`Unsupported PSX save-state block '${block.block}' for pads`);
+    }
+    const version = Number(block.version ?? 0);
+    if (version > PAD_SAVE_STATE_VERSION) {
+      throw new RangeError(`Unsupported pads save-state version ${version} (max ${PAD_SAVE_STATE_VERSION})`);
+    }
+    const state = block.state && typeof block.state === 'object' ? block.state : block;
+    if (!state || typeof state !== 'object') return false;
+    const ports = Array.isArray(state.ports) ? state.ports : [];
+    for (let i = 0; i < PAD_PORT_COUNT; i++) {
+      const raw = ports[i];
+      if (!raw || typeof raw !== 'object') {
+        this.ports[i] = null;
+        continue;
+      }
+      // Restore into an existing pad object so callers that hold a reference
+      // see the restored buttons/session state.
+      let pad = this.ports[i];
+      if (!pad || typeof pad !== 'object') pad = new DigitalPad();
+      pad.buttons = Number(raw.buttons) & 0xffff;
+      pad.address = raw.address === undefined ? PAD_ADDRESS : Number(raw.address) & 0xff;
+      pad.state = Math.max(0, Math.trunc(Number(raw.state) || 0));
+      pad.sessions = Math.max(0, Math.trunc(Number(raw.sessions) || 0));
+      this.ports[i] = pad;
+    }
+    return true;
   }
 }

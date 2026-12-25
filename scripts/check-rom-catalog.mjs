@@ -37,18 +37,20 @@
  * supplements nothing again: default check and CLI both compare 315 files
  * with 315 catalog entries (113 NES, 83 GB, 23 SMS/GG, 96 PSX).
  *
- * Round 46 adds 3 PSX debug-counter programs (tests/psx/programs/dbg-*.hex)
- * in the core catalog systems/psx/tools/debug-catalog.js (topic 'debug').
- * The frontend is unchanged in this round, so the default check (called by
- * the frontend tests) hides dbg-*.hex and keeps 315 = 315 (96 PSX), while
- * the CLI (includeDebug: true) attaches PSX_DEBUG_CATALOG and compares
- * 318 = 318 (113 NES, 83 GB, 23 SMS/GG, 99 PSX).
+ * Round 46 added 3 PSX debug programs and Round 47 added 2 more
+ * (tests/psx/programs/dbg-*.hex) in systems/psx/tools/debug-catalog.js
+ * (topic 'debug'): PSX_DEBUG_CATALOG keeps the 3 R46 entries imported by the
+ * unchanged frontend, PSX_DEBUG_R47_CATALOG holds the 2 R47 ones. The
+ * default check hides all dbg-*.hex and keeps 315 = 315 (96 PSX);
+ * includeDebug: true (frontend-compatible) attaches the 3 R46 entries and
+ * compares 318 = 318 (99 PSX); the CLI adds includeRound47Debug: true and
+ * compares 320 = 320 (113 NES, 83 GB, 23 SMS/GG, 101 PSX).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROM_CATALOG } from '../frontend/src/rom-catalog.js';
-import { PSX_DEBUG_CATALOG } from '../systems/psx/tools/debug-catalog.js';
+import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../systems/psx/tools/debug-catalog.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
@@ -57,6 +59,7 @@ const DEFAULT_PSX_PROGRAMS_DIR = join(ROOT, 'tests', 'psx', 'programs');
 const ROM_PATTERN = /\.(nes|unf|unif|gb|gbc|sms|gg)$/i;
 const PSX_PATTERN = /\.hex$/i;
 const DEBUG_PROGRAM_PATTERN = /^psx\/programs\/dbg-.*\.hex$/i;
+const DEBUG_R47_PROGRAM_PATTERN = /^psx\/programs\/dbg-(irq|cpuot)\.hex$/i;
 
 /**
  * The 16 Round-35 SMS/GG test ROMs. They are part of ROM_CATALOG since
@@ -118,19 +121,27 @@ export function checkRomCatalog({
   psxDir = DEFAULT_PSX_DIR,
   psxProgramsDir = DEFAULT_PSX_PROGRAMS_DIR,
   includeDebug = false,
+  includeRound47Debug = false,
 } = {}) {
   // ROM_CATALOG contains every test ROM (including the 16 Round-35 SMS/GG,
   // the three Round-36 NES, the five PSX foundation programs in tests/psx/bins
-  // and all rounds 39-45 programs in tests/psx/programs). Round 46 adds the
-  // three dbg-*.hex core debug programs: the default check hides them so the
-  // unchanged frontend test still sees 315 = 315 (96 PSX); the CLI passes
-  // includeDebug: true and attaches PSX_DEBUG_CATALOG (318 = 318, 99 PSX).
-  const entries = includeDebug && catalog === ROM_CATALOG
-    ? [...ROM_CATALOG, ...PSX_DEBUG_CATALOG]
+  // and all rounds 39-45 programs in tests/psx/programs). The five dbg-*.hex
+  // core debug programs are split into R46 (attached by includeDebug, matching
+  // the unchanged frontend: 318 = 318, 99 PSX) and R47 (attached only with
+  // includeRound47Debug, CLI: 320 = 320, 101 PSX). Default hides all five and
+  // stays 315 = 315 (96 PSX).
+  const attachDebug = includeDebug && catalog === ROM_CATALOG;
+  const entries = attachDebug
+    ? [
+      ...ROM_CATALOG,
+      ...PSX_DEBUG_CATALOG,
+      ...(includeRound47Debug ? PSX_DEBUG_R47_CATALOG : []),
+    ]
     : catalog;
   let programFiles = scanRomFiles(psxProgramsDir, PSX_PATTERN)
     .map((file) => `psx/programs/${file}`);
   if (!includeDebug) programFiles = programFiles.filter((file) => !DEBUG_PROGRAM_PATTERN.test(file));
+  else if (!includeRound47Debug) programFiles = programFiles.filter((file) => !DEBUG_R47_PROGRAM_PATTERN.test(file));
   const allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...programFiles,
@@ -161,7 +172,7 @@ const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const result = checkRomCatalog({ includeDebug: true });
+  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true });
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
     if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);

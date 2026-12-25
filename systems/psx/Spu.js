@@ -607,12 +607,19 @@ export class PsxSpu {
     this.outputQueueLimit = options.outputQueueLimit ?? 262144; // numbers (L,R pairs -> frames*2)
     this.irqLine = false;
     this.ram = new Uint8Array(SPU_RAM_SIZE);
+    /** Bumped only when SPU RAM bytes actually change (rewind cache). */
+    this.ramVersion = 0;
     this.voices = Array.from({ length: SPU_VOICE_COUNT }, () => createVoice());
     this.reset();
   }
 
+  _bumpRam() {
+    this.ramVersion = (this.ramVersion + 1) >>> 0;
+  }
+
   reset() {
     this.ram.fill(0);
+    this._bumpRam();
     this.spuCnt = 0;
     this.cycles = 0;
     this.sampleAccumulator = 0;
@@ -779,6 +786,7 @@ export class PsxSpu {
     if (options.clearWorkArea) {
       const startByte = (this.reverbBaseAddress * 2) & SPU_RAM_MASK;
       this.ram.fill(0, startByte, SPU_RAM_SIZE);
+      this._bumpRam();
     }
     return preset;
   }
@@ -817,8 +825,14 @@ export class PsxSpu {
   /** Write a 16-bit halfword to SPU RAM (export/diagnostic). */
   writeRam16(byteAddress, value) {
     const a = byteAddress & SPU_RAM_MASK;
-    this.ram[a & SPU_RAM_MASK] = value & 0xff;
-    this.ram[(a + 1) & SPU_RAM_MASK] = (value >>> 8) & 0xff;
+    const i0 = a & SPU_RAM_MASK;
+    const i1 = (a + 1) & SPU_RAM_MASK;
+    const b0 = value & 0xff;
+    const b1 = (value >>> 8) & 0xff;
+    if (this.ram[i0] === b0 && this.ram[i1] === b1) return;
+    this.ram[i0] = b0;
+    this.ram[i1] = b1;
+    this._bumpRam();
   }
 
   // -------------------------------------------------------------------------
@@ -1188,8 +1202,14 @@ export class PsxSpu {
 
   _writeRam16At(byteAddress, value) {
     const a = byteAddress & SPU_RAM_MASK;
-    this.ram[a] = value & 0xff;
-    this.ram[(a + 1) & SPU_RAM_MASK] = (value >>> 8) & 0xff;
+    const i0 = a;
+    const i1 = (a + 1) & SPU_RAM_MASK;
+    const b0 = value & 0xff;
+    const b1 = (value >>> 8) & 0xff;
+    if (this.ram[i0] === b0 && this.ram[i1] === b1) return;
+    this.ram[i0] = b0;
+    this.ram[i1] = b1;
+    this._bumpRam();
   }
 
   _readRam16At(byteAddress) {
@@ -1562,8 +1582,13 @@ export class PsxSpu {
 
   _reverbWrite(address, value) {
     const real = this._reverbMemoryAddress((address & 0xffff) << 2);
-    this.ram[real] = value & 0xff;
-    this.ram[(real + 1) & SPU_RAM_MASK] = (value >>> 8) & 0xff;
+    const i1 = (real + 1) & SPU_RAM_MASK;
+    const b0 = value & 0xff;
+    const b1 = (value >>> 8) & 0xff;
+    if (this.ram[real] === b0 && this.ram[i1] === b1) return;
+    this.ram[real] = b0;
+    this.ram[i1] = b1;
+    this._bumpRam();
   }
 
   _reverbIiasm(insamp) {
@@ -1784,7 +1809,11 @@ export class PsxSpu {
   // -------------------------------------------------------------------------
   // Save state (versioned PSX block, with legacy loading).
 
-  saveState() {
+  saveState(options = {}) {
+    const ramCache = options && options.ramCache;
+    const ram = ramCache && ramCache.version === this.ramVersion && typeof ramCache.text === 'string'
+      ? ramCache.text
+      : bytesToBase64(this.ram);
     const voices = this.voices.map((voice) => ({
       currentAddress: voice.currentAddress & 0xffff,
       regs: Array.from(voice.regs, (value) => value & 0xffff),
@@ -1807,7 +1836,7 @@ export class PsxSpu {
       block: SPU_SAVE_STATE_BLOCK,
       version: SPU_SAVE_STATE_VERSION,
       state: {
-        ram: bytesToBase64(this.ram),
+        ram,
         cycles: this.cycles,
         sampleAccumulator: this.sampleAccumulator,
         transferAccumulator: this.transferAccumulator,
@@ -1889,6 +1918,7 @@ export class PsxSpu {
       const count = Math.min(state.spuRam.length, SPU_RAM_SIZE);
       for (let i = 0; i < count; i++) this.ram[i] = Number(state.spuRam[i]) & 0xff;
     }
+    this._bumpRam();
 
     const num = (value, fallback = 0) => (value === undefined || value === null ? fallback : Number(value));
 
@@ -2069,6 +2099,7 @@ export class PsxSpu {
   _resetForLoad() {
     // Reset state but keep callbacks and output limits.
     this.ram.fill(0);
+    this._bumpRam();
     this.spuCnt = 0;
     this.cycles = 0;
     this.sampleAccumulator = 0;

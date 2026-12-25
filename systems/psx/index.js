@@ -20,6 +20,11 @@
  * Round 46 adds the deterministic SHA-256 frame hash, per-frame GPU/GTE/DMA
  * debug counters, OT base/used-slot tracking and save-state version 4 with
  * VRAM, OT content, DMA, GPU, RAM and debug blocks (v3 migrates on load).
+ * Round 47 adds save-state version 5 (timers, INTC, pads, SIO, CD-ROM),
+ * GPU scanline/VBlank timing (line 240, 263x2154 CPU cycles), GPU IRQ1 and
+ * timer IRQs driven by the GPU clock, INTC priority order, CPU-written OT
+ * tracking (source 'cpu') and the rewind ring buffer (default 300 frames,
+ * configurable up to 1800).
  */
 export { sha256Hex } from './Sha256.js';
 export {
@@ -125,6 +130,10 @@ export {
   GPU_VRAM_HEIGHT,
   GPU_VRAM_HALFWORDS,
   GPU_VRAM_BYTES,
+  GPU_SCANLINES_NTSC,
+  GPU_VBLANK_START_LINE,
+  GPU_SCANLINE_CPU_CYCLES,
+  GPU_FRAME_CPU_CYCLES,
   GPU_FRAMEBUFFER_WIDTH,
   GPU_FRAMEBUFFER_HEIGHT,
   GPU_FRAMEBUFFER_BYTES,
@@ -195,6 +204,9 @@ export {
   TIMER_PULSE_MODEL_NOTE,
   TIMER_PRESCALER_DIV8,
   TIMER_NOT_MODELLED,
+  TIMER_SAVE_STATE_SYSTEM,
+  TIMER_SAVE_STATE_BLOCK,
+  TIMER_SAVE_STATE_VERSION,
 } from './Timers.js';
 
 export {
@@ -242,6 +254,9 @@ export {
   CDROM_SECTOR_PERIOD_CYCLES,
   CDROM_TEST20_RESPONSE,
   CDROM_NOT_MODELLED,
+  CDROM_SAVE_STATE_SYSTEM,
+  CDROM_SAVE_STATE_BLOCK,
+  CDROM_SAVE_STATE_VERSION,
 } from './Cdrom.js';
 
 export {
@@ -255,6 +270,10 @@ export {
   INTC_VALID_MASK,
   INTC_SOURCE,
   INTC_IRQ_LINE,
+  INTC_PRIORITY_ORDER,
+  INTC_SAVE_STATE_SYSTEM,
+  INTC_SAVE_STATE_BLOCK,
+  INTC_SAVE_STATE_VERSION,
 } from './Interrupt.js';
 
 export {
@@ -269,6 +288,9 @@ export {
   PAD_HIZ_BYTE,
   PAD_BUTTON,
   PAD_NOT_MODELLED,
+  PAD_SAVE_STATE_SYSTEM,
+  PAD_SAVE_STATE_BLOCK,
+  PAD_SAVE_STATE_VERSION,
 } from './Pads.js';
 
 export {
@@ -287,6 +309,9 @@ export {
   SIO_RX_FIFO_SIZE,
   SIO_NOT_MODELLED,
   SIO1_STUB_MESSAGE,
+  SIO_SAVE_STATE_SYSTEM,
+  SIO_SAVE_STATE_BLOCK,
+  SIO_SAVE_STATE_VERSION,
 } from './Sio.js';
 
 export {
@@ -353,6 +378,7 @@ export {
   PSX_GPU_END,
   PSX_SAVE_STATE_VERSION,
   PSX_SAVE_STATE_BLOCKS,
+  PSX_SAVE_STATE_V5_BLOCKS,
   PSX_RAM_STATE_PAGE_SIZE,
   PSX_MEMORY_SAVE_STATE_BLOCK,
   PSX_MEMORY_SAVE_STATE_VERSION,
@@ -364,6 +390,16 @@ export {
   PSX_SPU_BASE as PSX_SYSTEM_SPU_BASE,
   PSX_SPU_END as PSX_SYSTEM_SPU_END,
 } from './System.js';
+
+export {
+  PsxRewindBuffer,
+  Rewind,
+  PSX_REWIND_DEFAULT_FRAMES,
+  PSX_REWIND_MAX_FRAMES,
+  PSX_REWIND_MIN_FRAMES,
+  PSX_REWIND_FPS,
+  normalizePsxRewindOptions,
+} from './Rewind.js';
 
 export {
   assembleMips,

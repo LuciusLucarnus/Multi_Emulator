@@ -1,5 +1,5 @@
 /**
- * PolyCore – PlayStation 1 system wiring for rounds 40-46.
+ * PolyCore – PlayStation 1 system wiring for rounds 40-47.
  *
  * Connects the R3000A CPU, RAM/bus, GPU and DMA to timers (Timers.js),
  * interrupt controller (Interrupt.js), controller ports (Pads.js), SIO0/SIO1
@@ -16,11 +16,13 @@
  *   (I_STAT & I_MASK) != 0. The CPU takes the interrupt exception when
  *   Status.IEc and Status.IM2 are also set, vectors to 80000080h (BEV=0),
  *   and RFE returns to the interrupted code.
- * - Each CPU step advances timers, SIO, CD-ROM and the SPU by the returned
- *   CPU cycles (every instruction currently costs 1 cycle), syncs the Timer0
- *   dotclock divider to the GPU horizontal width, then synchronises the DMA
- *   IRQ line and INTC output. The SPU renders 44.1 kHz stereo frames every
- *   768 CPU cycles (StereoOutput callback/queue, see Spu.js).
+ * - Each CPU step advances GPU scanline/dot timing first (263 lines x 2154
+ *   CPU cycles, VBlank pulse at line 240 -> INTC source 0), then timers, SIO,
+ *   CD-ROM and the SPU by the returned CPU cycles (every instruction currently
+ *   costs 1 cycle). Timer0 dotclock and Timer1 hblank consume the GPU clock
+ *   events; the GPU IRQ1 level from GP0(1Fh)/GP1(02h)/GP1(00h) drives INTC
+ *   source 1. The SPU renders 44.1 kHz stereo frames every 768 CPU cycles
+ *   (StereoOutput callback/queue, see Spu.js).
  * - The GTE (Gte.js) is CPU-internal COP2, not a bus device. System creates
  *   it, attaches it to the CPU and saves it as blocks.gte.
  * - Round 44: System owns the 64-entry TLB (Tlb.js) and cache/cache-control
@@ -36,17 +38,23 @@
  *   number and returns the completed frame record. getDebugSnapshot() returns
  *   the live state (hash, per-frame counters, cumulative counters, OT base and
  *   used slots, last completed frame) through the existing system interface.
- * - saveState()/loadState() version 4 wrap blocks.cpu/tlb/cache/gte/spu and
- *   the new blocks.gpu (VRAM 1024x512x16, registers, parser, counters), dma
- *   (channels, DICR/IRQ, counters, OT tracker), ot (base, slots, entries),
- *   memory (2 MiB RAM as sparse 4 KiB base64 pages) and debug (frame number,
- *   last frame, counter baseline, NCLIP statistics). Old v1/v2/v3 states and
- *   raw legacy CPU snapshots still load and reset the missing engines/RAM/VRAM
- *   to power-on; saveState() then writes version 4.
+ * - saveState()/loadState() version 5 wraps all 15 blocks: cpu, tlb, cache,
+ *   gte, spu, gpu (VRAM 1024x512x16, registers, parser, counters, timing),
+ *   dma (channels, DICR/IRQ, counters, OT tracker), ot (base, slots, entries),
+ *   memory (2 MiB RAM as sparse 4 KiB base64 pages), debug (frame number,
+ *   last frame, counter baseline, NCLIP statistics), timers, intc, pads, sio
+ *   and cdrom. Old v1-v4 states and raw legacy CPU snapshots still load and
+ *   reset missing blocks to power-on defaults; the next saveState() writes
+ *   version 5.
+ * - Rewind ring buffer (Round 47): up to capacity+1 full v5 states (default
+ *   300 frames -> 301 snapshots, configurable to 1800). Uses saveState()/
+ *   loadState() and shares unchanged GPU VRAM base64; disabled (`rewind:
+ *   false`) means no ring and no snapshot work in step/frame boundaries.
  *
- * Model boundaries: no GPU IRQ1, no VBlank source, no cycle-accurate CPU,
- * no bus-error exception, and DMA transfers complete synchronously inside a
- * register write (see the individual modules and README).
+ * Model boundaries: no cycle-accurate CPU, no exact video clock/PAL timing
+ * (NTSC 263x2154 model, VBlank at line 240), no bus-error exception, DMA
+ * transfers complete synchronously inside a register write, BIOS/HLE and
+ * full game CD images are out of scope (see README).
  */
 import { PsxBus } from './Memory.js';
 import { R3000A } from './R3000A.js';
@@ -68,6 +76,12 @@ import { PsxSio, PSX_SIO_BASE, PSX_SIO_END } from './Sio.js';
 import { PsxCdrom, PSX_CDROM_BASE, PSX_CDROM_END } from './Cdrom.js';
 import { PsxSpu, PSX_SPU_BASE, PSX_SPU_END } from './Spu.js';
 import { bytesToBase64, base64ToBytes, normalizeBase64 } from './Base64.js';
+import {
+  PsxRewindBuffer,
+  PSX_REWIND_DEFAULT_FRAMES,
+  PSX_REWIND_MAX_FRAMES,
+  PSX_REWIND_FPS,
+} from './Rewind.js';
 
 export const PSX_GPU_BASE = 0x1f801810;
 export const PSX_GPU_END = 0x1f801817;
@@ -77,11 +91,16 @@ export const PSX_TIMERS_BASE = 0x1f801100;
 export const PSX_TIMERS_END = 0x1f80112f;
 export { PSX_CDROM_BASE, PSX_CDROM_END, PSX_SPU_BASE, PSX_SPU_END };
 
-/** System save-state version with VRAM/OT/DMA/GPU/RAM/debug blocks. */
-export const PSX_SAVE_STATE_VERSION = 4;
+/**
+ * System save-state version 5 (Round 47): adds timers, intc, pads, sio and
+ * cdrom blocks to the Round 46 GPU/OT/DMA/RAM/debug blocks.
+ */
+export const PSX_SAVE_STATE_VERSION = 5;
 export const PSX_SAVE_STATE_BLOCKS = Object.freeze([
   'cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug',
+  'timers', 'intc', 'pads', 'sio', 'cdrom',
 ]);
+export const PSX_SAVE_STATE_V5_BLOCKS = Object.freeze(['timers', 'intc', 'pads', 'sio', 'cdrom']);
 export const PSX_RAM_STATE_PAGE_SIZE = 4096;
 export const PSX_MEMORY_SAVE_STATE_BLOCK = 'memory';
 export const PSX_MEMORY_SAVE_STATE_VERSION = 1;
@@ -182,6 +201,15 @@ export class PsxSystem {
     this.spu.setIrqLineCallback((active) => this.intc.setLine(9, active));
     if (!this.sio.pads) this.sio.pads = this.pads;
     this._lastDmaIrq = false;
+    // Round 47: GPU IRQ1 line (GPUSTAT.24) -> INTC source 1; CPU RAM write
+    // hook -> DMA CPU-OT tracker (direct CPU stores only, never DMA).
+    this.gpu.onIrqLine = (active) => this.intc.setLine(1, active);
+    if (this.gpu.irq) this.intc.setLine(1, true);
+    if (this.bus && typeof this.bus === 'object') {
+      this.bus.onCpuRamWrite = (offset, width, value) => this.dma.noteCpuRamWrite(offset, width, value);
+    }
+    this.rewind = null;
+    this._rewindRestoring = false;
 
     this._mapDevices();
     if (typeof this.cpu.attachInterruptController === 'function') {
@@ -192,6 +220,36 @@ export class PsxSystem {
     this._syncDmaIrq();
     this.intc.updateCpu();
     this._resetDebugState();
+    if (options.rewind !== false && options.rewindSeconds !== 0) {
+      const rewindConfig = this._constructorRewindConfig(options);
+      this.rewind = new PsxRewindBuffer(this, rewindConfig);
+    }
+  }
+
+  _constructorRewindConfig(options = {}) {
+    const rewindOption = options.rewind;
+    const rewindConfig = typeof rewindOption === 'object' && rewindOption !== null ? rewindOption : {};
+    const frames = Number.isFinite(options.rewindFrames)
+      ? options.rewindFrames
+      : Number.isFinite(rewindConfig.frames)
+        ? rewindConfig.frames
+        : (typeof rewindOption === 'number' && Number.isFinite(rewindOption) ? rewindOption : undefined);
+    const capacity = Number.isFinite(rewindConfig.capacity) ? rewindConfig.capacity : undefined;
+    const seconds = Number.isFinite(options.rewindSeconds)
+      ? options.rewindSeconds
+      : Number.isFinite(rewindConfig.seconds) ? rewindConfig.seconds : undefined;
+    if (frames !== undefined) return { frames };
+    if (capacity !== undefined) return { capacity };
+    if (seconds !== undefined) return { seconds };
+    return { frames: PSX_REWIND_DEFAULT_FRAMES };
+  }
+
+  _resolveRewindOptions(options = {}) {
+    const config = options && typeof options === 'object' ? options : {};
+    if (Number.isFinite(config.frames)) return { frames: config.frames };
+    if (Number.isFinite(config.capacity)) return { capacity: config.capacity };
+    if (Number.isFinite(config.seconds)) return { seconds: config.seconds };
+    return { frames: PSX_REWIND_DEFAULT_FRAMES };
   }
 
   _mapDevices() {
@@ -231,11 +289,18 @@ export class PsxSystem {
 
   /** Execute one CPU instruction/exception and advance devices. */
   step() {
+    this._seedRewindIfNeeded();
     const cycles = this.cpu.step();
     if (cycles > 0) {
       const width = this._gpuHorizontalWidth();
       if (width !== this.timers.dotClockWidth) this.timers.setDotClockWidth(width);
-      this.timers.tick(cycles);
+      // GPU scanline/dot timing first; VBlank pulse at line 240 and timer
+      // dotclock/hblank ticks come from this same clock (Round 47).
+      const gpuEvents = this.gpu.tick(cycles);
+      if (gpuEvents.vblankPulses > 0) {
+        for (let i = 0; i < gpuEvents.vblankPulses; i++) this.intc.pulse(0);
+      }
+      this.timers.tick(cycles, gpuEvents);
       this.sio.tick(cycles);
       this.cdrom.tick(cycles);
       this.spu.tick(cycles);
@@ -292,6 +357,7 @@ export class PsxSystem {
 
   /** Start a frame boundary: counters/OT of the next frame start here. */
   beginFrame() {
+    this._seedRewindIfNeeded();
     this._frameBaseline = this._totalCounters();
     this.dma.resetFrameOt();
     return this;
@@ -304,6 +370,7 @@ export class PsxSystem {
    * tracker keeps the last frame's OT visible until beginFrame() resets it.
    */
   endFrame() {
+    this._seedRewindIfNeeded();
     const total = this._totalCounters();
     const counters = diffDebugCounters(total, this._frameBaseline);
     const frameHash = this.gpu.getFrameHash();
@@ -316,6 +383,7 @@ export class PsxSystem {
       orderingTable,
     };
     this._frameBaseline = total;
+    if (this.rewind && !this.rewind.restoring) this.rewind.capture();
     return cloneDebugValue(this.lastFrame);
   }
 
@@ -522,8 +590,18 @@ export class PsxSystem {
     return true;
   }
 
-  /** Save the full system: CPU/TLB/cache/GTE/SPU plus GPU, DMA, OT, RAM and debug (v4). */
-  saveState() {
+  /**
+   * Save the full system (v5): CPU/TLB/cache/GTE/SPU/GPU (incl. timing),
+   * DMA/OT/RAM/debug plus timers, INTC, pads, SIO and CD-ROM controller state.
+   * `options.gpuVramCache` lets the rewind ring share unchanged VRAM base64.
+   */
+  saveState(options = {}) {
+    const gpuOptions = options && options.gpuVramCache
+      ? { vramCache: options.gpuVramCache }
+      : undefined;
+    const spuOptions = options && options.spuRamCache
+      ? { ramCache: options.spuRamCache }
+      : undefined;
     return {
       system: 'PSX',
       version: PSX_SAVE_STATE_VERSION,
@@ -532,21 +610,27 @@ export class PsxSystem {
         tlb: this.tlb.saveState(),
         cache: this.cache.saveState(),
         gte: this.gte.saveState(),
-        spu: this.spu.saveState(),
-        gpu: this.gpu.saveState(),
+        spu: this.spu.saveState(spuOptions),
+        gpu: this.gpu.saveState(gpuOptions),
         dma: this.dma.saveState(),
         ot: this._saveOtBlock(),
         memory: this._saveMemoryBlock(),
         debug: this._saveDebugBlock(),
+        timers: this.timers.saveState(),
+        intc: this.intc.saveState(),
+        pads: this.pads.saveState(),
+        sio: this.sio.saveState(),
+        cdrom: this.cdrom.saveState(),
       },
     };
   }
 
   /**
-   * Load a PSX state. Version 4 restores VRAM/GPU, DMA, OT content, RAM and
-   * debug values; v1/v2/v3 states without these blocks still load and reset
-   * the missing engines/RAM/VRAM to power-on defaults (migrated to v4 on the
-   * next saveState()). Raw legacy CPU snapshots keep loading as before.
+   * Load a PSX state. Version 5 restores all 15 blocks; v1-v4 states load and
+   * migrate by resetting the missing Round-47 blocks (timers, INTC, pads, SIO,
+   * CD-ROM) and Round-46 blocks (GPU/DMA/OT/RAM/debug) to power-on defaults;
+   * the next saveState() writes version 5. Raw legacy CPU snapshots keep
+   * loading as before.
    */
   loadState(state) {
     if (!state || typeof state !== 'object') return false;
@@ -582,6 +666,20 @@ export class PsxSystem {
         this.gte.setNclipCounters();
         this._frameBaseline = this._totalCounters();
       }
+      // Round 47 blocks; missing in v1-v4 -> power-on defaults (migration).
+      const timersBlock = blocks.timers ?? blocks.timer;
+      if (timersBlock) this.timers.loadState(timersBlock);
+      else this.timers.reset();
+      if (blocks.pads) this.pads.loadState(blocks.pads);
+      else this.pads.reset();
+      if (this.sio.pads !== this.pads) this.sio.pads = this.pads;
+      if (blocks.sio) this.sio.loadState(blocks.sio);
+      else this.sio.reset();
+      if (blocks.cdrom) this.cdrom.loadState(blocks.cdrom);
+      else this.cdrom.reset();
+      // INTC last: it restores I_STAT/I_MASK and all source line levels exactly.
+      if (blocks.intc) this.intc.loadState(blocks.intc);
+      else this.intc.reset();
     } else {
       if (state.gte) this.gte.loadState(state.gte);
       else this.gte.reset();
@@ -593,7 +691,8 @@ export class PsxSystem {
       else this.tlb.reset();
       if (state.cache) this.cache.loadState(state.cache);
       else this.cache.reset();
-      // Raw legacy snapshot: GPU/DMA/RAM/OT/debug are not part of it.
+      // Raw legacy snapshot: GPU/DMA/RAM/OT/debug/timers/INTC/pads/SIO/CD are
+      // not part of it -> power-on defaults.
       this.gpu.resetPowerOn();
       this.dma.reset();
       this.bus.ram.fill(0);
@@ -601,9 +700,109 @@ export class PsxSystem {
       this.frameNumber = 0;
       this.lastFrame = null;
       this._frameBaseline = this._totalCounters();
+      this.timers.reset();
+      this.pads.reset();
+      if (this.sio.pads !== this.pads) this.sio.pads = this.pads;
+      this.sio.reset();
+      this.cdrom.reset();
+      this.intc.reset();
     }
+    this._lastDmaIrq = !!this.dma.irqLine;
     this.intc.updateCpu();
+    if (this.rewind && !this._rewindRestoring) {
+      this.rewind.clear();
+      this.rewind.capture();
+    }
     return true;
+  }
+
+  // ---- Round 47: rewind ring buffer ---------------------------------------
+
+  _seedRewindIfNeeded() {
+    if (this.rewind && this.rewind.entries.length === 0) this.rewind.seedIfEmpty();
+  }
+
+  /** Save the current state for the ring; shares unchanged GPU VRAM and SPU RAM base64. */
+  _captureRewindState() {
+    let vramCache = null;
+    let spuRamCache = null;
+    if (this.rewind && this.rewind.cursor >= 0) {
+      const entry = this.rewind.entries[this.rewind.cursor];
+      const liveVersion = this.gpu.vramVersion >>> 0;
+      if (entry && entry.vramVersion === liveVersion && typeof entry.vramText === 'string') {
+        vramCache = { version: liveVersion, text: entry.vramText };
+      }
+      const liveSpuVersion = this.spu.ramVersion >>> 0;
+      if (entry && entry.spuRamVersion === liveSpuVersion && typeof entry.spuRamText === 'string') {
+        spuRamCache = { version: liveSpuVersion, text: entry.spuRamText };
+      }
+    }
+    return this.saveState({ gpuVramCache: vramCache, spuRamCache });
+  }
+
+  /** Internal rewind restore: load state without resetting the ring buffer. */
+  _loadRewindState(state) {
+    const previous = this._rewindRestoring;
+    this._rewindRestoring = true;
+    try {
+      return this.loadState(state);
+    } finally {
+      this._rewindRestoring = previous;
+    }
+  }
+
+  /** Turn on the rewind ring buffer (default 300 frames; max 1800). */
+  enableRewind(options = {}) {
+    const config = typeof options === 'number' ? { frames: options } : this._resolveRewindOptions(options);
+    this.rewind = new PsxRewindBuffer(this, config);
+    this.rewind.seedIfEmpty();
+    return this.rewind;
+  }
+
+  disableRewind() {
+    this.rewind = null;
+  }
+
+  /** Change ring length/options live; false disables, true/enable restores default. */
+  setRewindOptions(options = {}) {
+    if (options === false) {
+      const had = !!this.rewind;
+      this.disableRewind();
+      return had;
+    }
+    if (!this.rewind) {
+      this.enableRewind(options === true ? {} : options);
+      return true;
+    }
+    const config = options === true || options === undefined || options === null
+      ? {}
+      : typeof options === 'number' ? { frames: options } : options;
+    return this.rewind.setOptions(config);
+  }
+
+  captureRewindState() {
+    if (!this.rewind) return false;
+    return this.rewind.capture();
+  }
+
+  /** Rewind by up to `frames` captured frames; returns frames actually rewound. */
+  rewindFrames(frames = 1) {
+    return this.rewind ? this.rewind.rewindFrames(frames) : 0;
+  }
+
+  get canRewind() {
+    return !!this.rewind && this.rewind.canRewind;
+  }
+
+  getRewindInfo() {
+    return this.rewind
+      ? this.rewind.info()
+      : { enabled: false, capacity: 0, frames: 0, canRewind: false, seconds: 0, fixedFrames: null };
+  }
+
+  /** Approximate memory footprint of the rewind ring in bytes (0 when off). */
+  getRewindMemoryBytes() {
+    return this.rewind ? this.rewind.memoryBytes() : 0;
   }
 }
 

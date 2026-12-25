@@ -81,6 +81,12 @@
  *   DMA stub), exact partial-word MMIO behavior, HC05 firmware quirks.
  */
 import { PsxCdImage, isPackedBcd, bcdToBinary, binaryToBcd, bcdMsfToLba, PSX_CD_SUBMODE } from './CdImage.js';
+import { bytesToBase64, base64ToBytes, normalizeBase64 } from './Base64.js';
+
+/** Versioned CD-ROM save-state block (Round 47, save-state v5). */
+export const CDROM_SAVE_STATE_SYSTEM = 'PSX';
+export const CDROM_SAVE_STATE_BLOCK = 'cdrom';
+export const CDROM_SAVE_STATE_VERSION = 1;
 
 export const PSX_CDROM_BASE = 0x1f801800;
 export const PSX_CDROM_END = 0x1f801803;
@@ -207,6 +213,59 @@ function toUint(value) {
 
 function bytesToArray(bytes) {
   return Array.from(bytes, (byte) => Number(byte) & 0xff);
+}
+
+/** Encode plain CD state recursively: Uint8Array -> {$u8: base64}, non-finite numbers -> {$num}. */
+function encodeCdValue(value) {
+  if (value instanceof Uint8Array) return { $u8: bytesToBase64(value) };
+  if (Array.isArray(value)) return value.map((item) => encodeCdValue(item));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (typeof item === 'function' || item === undefined) continue;
+      out[key] = encodeCdValue(item);
+    }
+    return out;
+  }
+  if (typeof value === 'number' && !Number.isFinite(value)) return { $num: String(value) };
+  return value;
+}
+
+function decodeCdValue(value) {
+  if (Array.isArray(value)) return value.map((item) => decodeCdValue(item));
+  if (value && typeof value === 'object') {
+    if (typeof value.$u8 === 'string') {
+      const text = normalizeBase64(value.$u8);
+      const byteLength = Math.floor((text.replace(/=+$/, '').length * 3) / 4);
+      const bytes = new Uint8Array(byteLength);
+      base64ToBytes(text, bytes);
+      return bytes;
+    }
+    if (typeof value.$num === 'string') {
+      if (value.$num === 'Infinity') return Infinity;
+      if (value.$num === '-Infinity') return -Infinity;
+      return NaN;
+    }
+    const out = {};
+    for (const [key, item] of Object.entries(value)) out[key] = decodeCdValue(item);
+    return out;
+  }
+  return value;
+}
+
+function encodeCdNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : { $num: String(number) };
+}
+
+function decodeCdNumber(value) {
+  if (value && typeof value === 'object' && typeof value.$num === 'string') {
+    if (value.$num === 'Infinity') return Infinity;
+    if (value.$num === '-Infinity') return -Infinity;
+    return NaN;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
 }
 
 export class PsxCdrom {
@@ -886,32 +945,14 @@ export class PsxCdrom {
         const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [firstStatus], {
           stage: 'ack', command: name, kind: 'status',
         });
+        const seekMeta = { command: name, kind: 'seekResult', targetLba: target, errorCode };
         this.seeking = { logical, targetLba: target, errorCode };
         this._queueSecond(
           errorCode === null ? CDROM_IRQ.COMPLETE : CDROM_IRQ.ERROR,
           () => (errorCode === null ? [this._status()] : [0x06, errorCode]),
-          { command: name, kind: 'seekResult' },
+          seekMeta,
           this.cycles + CDROM_SEEK_DELAY_CYCLES,
-          () => {
-            this.seeking = null;
-            if (errorCode === null) {
-              this.positionLba = target;
-              this.setlocPending = false;
-              const targetTrack = this.image?.trackForLba(target);
-              if (targetTrack && targetTrack.type === 'data') {
-                try {
-                  this.lastSectorInfo = this.image.sectorInfo(target);
-                  this.lastSectorLba = target;
-                } catch (error) {
-                  this.lastSectorInfo = null;
-                  this._note(String(error.message ?? error));
-                }
-              } else {
-                this.lastSectorInfo = null;
-                this.lastSectorLba = null;
-              }
-            }
-          },
+          () => this._seekOnPost(seekMeta),
         );
         return event;
       }
@@ -1191,6 +1232,213 @@ export class PsxCdrom {
         this.counters.unknownCommands++;
         return this._firstError(0x40, { command: name });
     }
+  }
+
+  /** Apply the seek-completion side effects (also reconstructed after loadState). */
+  _seekOnPost(meta = {}) {
+    const errorCode = meta.errorCode === undefined ? null : meta.errorCode;
+    const target = Number(meta.targetLba) || 0;
+    this.seeking = null;
+    if (errorCode === null) {
+      this.positionLba = target;
+      this.setlocPending = false;
+      const targetTrack = this.image?.trackForLba(target);
+      if (targetTrack && targetTrack.type === 'data') {
+        try {
+          this.lastSectorInfo = this.image.sectorInfo(target);
+          this.lastSectorLba = target;
+        } catch (error) {
+          this.lastSectorInfo = null;
+          this._note(String(error.message ?? error));
+        }
+      } else {
+        this.lastSectorInfo = null;
+        this.lastSectorLba = null;
+      }
+    }
+  }
+
+  // ---- save state (Round 47, block v1) ------------------------------------
+
+  _saveEvent(event) {
+    if (!event || typeof event !== 'object') return null;
+    return encodeCdValue(event);
+  }
+
+  /** Versioned CD-ROM block: controller, FIFOs, pending events, sector pipeline, counters. */
+  saveState() {
+    const delayedResponses = this.delayedResponses.map((event) => ({
+      at: encodeCdNumber(event.at),
+      type: Number(event.type) & 0x07,
+      bytes: typeof event.bytes === 'function' ? null : bytesToArray(event.bytes ?? []),
+      dynamicBytes: typeof event.bytes === 'function'
+        ? (event.meta?.kind === 'seekResult' ? 'seekResult' : 'status')
+        : null,
+      meta: encodeCdValue(event.meta && typeof event.meta === 'object' ? event.meta : {}),
+      hasOnPost: typeof event.onPost === 'function',
+    }));
+    return {
+      system: CDROM_SAVE_STATE_SYSTEM,
+      block: CDROM_SAVE_STATE_BLOCK,
+      version: CDROM_SAVE_STATE_VERSION,
+      state: {
+        index: this.index & 3,
+        paramFifo: this.paramFifo.map((byte) => byte & 0xff),
+        resultFifo: this.resultFifo.map((byte) => byte & 0xff),
+        resultReadPos: Math.max(0, Math.trunc(this.resultReadPos) || 0),
+        irqMask: this.irqMask & 0x1f,
+        irqType: this.irqType & 0x07,
+        irqLine: !!this.irqLine,
+        requestRegister: this.requestRegister & 0xff,
+        dataActive: encodeCdValue(this.dataActive),
+        pendingDataSector: encodeCdValue(this.pendingDataSector),
+        currentDataSector: encodeCdValue(this.currentDataSector),
+        lastSectorData: encodeCdValue(this.lastSectorData),
+        atv: this.atv.map((byte) => byte & 0xff),
+        adpctl: this.adpctl & 0xff,
+        ci: this.ci & 0xff,
+        busy: !!this.busy,
+        commandSlot: encodeCdValue(this.commandSlot),
+        commandExecAt: encodeCdNumber(this.commandExecAt),
+        delayedResponses,
+        cycles: Number(this.cycles) || 0,
+        motorOn: !!this.motorOn,
+        shellOpen: !!this.shellOpen,
+        mode: this.mode & 0xff,
+        audioMuted: !!this.audioMuted,
+        xaAdpcmMuted: !!this.xaAdpcmMuted,
+        audioVolumeApplied: !!this.audioVolumeApplied,
+        filterFile: this.filterFile & 0xff,
+        filterChannel: this.filterChannel & 0xff,
+        setlocLba: this.setlocLba,
+        setlocPending: !!this.setlocPending,
+        positionLba: this.positionLba,
+        lastSectorInfo: encodeCdValue(this.lastSectorInfo),
+        lastSectorLba: this.lastSectorLba,
+        lastDeliveredLba: this.lastDeliveredLba,
+        seeking: encodeCdValue(this.seeking),
+        reading: !!this.reading,
+        readingAudio: !!this.readingAudio,
+        cddaPlayback: !!this.cddaPlayback,
+        readCommand: typeof this.readCommand === 'string' ? this.readCommand : null,
+        readSectorLba: this.readSectorLba,
+        nextSectorAt: encodeCdNumber(this.nextSectorAt),
+        paused: !!this.paused,
+        lastCommand: encodeCdValue(this.lastCommand),
+        lastEvent: this._saveEvent(this.lastEvent),
+        lastResponse: this._saveEvent(this.lastResponse),
+        responseHistory: this.responseHistory.map((event) => this._saveEvent(event)),
+        lastMessage: this.lastMessage,
+        counters: { ...this.counters },
+      },
+    };
+  }
+
+  loadState(block) {
+    if (!block || typeof block !== 'object') return false;
+    const blockName = typeof block.block === 'string' ? block.block.toLowerCase() : '';
+    if (blockName && blockName !== CDROM_SAVE_STATE_BLOCK && blockName !== 'psx_cdrom' && blockName !== 'cd') {
+      throw new RangeError(`Unsupported PSX save-state block '${block.block}' for CD-ROM`);
+    }
+    const version = Number(block.version ?? 0);
+    if (version > CDROM_SAVE_STATE_VERSION) {
+      throw new RangeError(`Unsupported CD-ROM save-state version ${version} (max ${CDROM_SAVE_STATE_VERSION})`);
+    }
+    const state = block.state && typeof block.state === 'object' ? block.state : block;
+    if (!state || typeof state !== 'object') return false;
+    const num = (value, fallback = 0) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : fallback;
+    };
+    const count = (value) => Math.max(0, Math.trunc(num(value)));
+    // reset() keeps the externally supplied image (CD image is not serialized).
+    this.reset();
+    this.index = num(state.index) & 3;
+    this.paramFifo = Array.isArray(state.paramFifo)
+      ? state.paramFifo.slice(0, CDROM_FIFO_SIZE).map((byte) => num(byte) & 0xff)
+      : [];
+    this.resultFifo = Array.isArray(state.resultFifo)
+      ? state.resultFifo.slice(0, CDROM_FIFO_SIZE).map((byte) => num(byte) & 0xff)
+      : [];
+    this.resultReadPos = Math.max(0, Math.trunc(num(state.resultReadPos)));
+    this.irqMask = num(state.irqMask) & 0x1f;
+    this.irqType = num(state.irqType) & 0x07;
+    this.requestRegister = num(state.requestRegister) & 0xff;
+    this.dataActive = decodeCdValue(state.dataActive);
+    this.pendingDataSector = decodeCdValue(state.pendingDataSector);
+    this.currentDataSector = decodeCdValue(state.currentDataSector);
+    this.lastSectorData = decodeCdValue(state.lastSectorData);
+    this.atv = Array.isArray(state.atv) && state.atv.length >= 4
+      ? state.atv.slice(0, 4).map((byte) => num(byte) & 0xff)
+      : [0x80, 0x00, 0x80, 0x00];
+    this.adpctl = num(state.adpctl) & 0xff;
+    this.ci = num(state.ci) & 0xff;
+    this.busy = !!state.busy;
+    this.commandSlot = decodeCdValue(state.commandSlot);
+    this.commandExecAt = decodeCdNumber(state.commandExecAt);
+    const rawDelayed = Array.isArray(state.delayedResponses) ? state.delayedResponses : [];
+    this.delayedResponses = rawDelayed.map((raw) => {
+      const meta = decodeCdValue(raw.meta && typeof raw.meta === 'object' ? raw.meta : {});
+      let bytes;
+      let onPost = null;
+      if (raw.dynamicBytes === 'seekResult') {
+        bytes = () => (meta.errorCode === null || meta.errorCode === undefined
+          ? [this._status()]
+          : [0x06, Number(meta.errorCode) & 0xff]);
+        onPost = () => this._seekOnPost(meta);
+      } else if (raw.dynamicBytes === 'status') {
+        bytes = () => [this._status()];
+      } else {
+        bytes = Array.isArray(raw.bytes) ? raw.bytes.map((byte) => num(byte) & 0xff) : [];
+      }
+      return {
+        at: decodeCdNumber(raw.at),
+        type: num(raw.type) & 0x07,
+        bytes,
+        meta: { stage: 'second', ...meta },
+        onPost,
+      };
+    }).sort((a, b) => a.at - b.at);
+    this.cycles = num(state.cycles);
+    this.motorOn = !!state.motorOn;
+    this.shellOpen = !!state.shellOpen;
+    this.mode = num(state.mode) & 0xff;
+    this.audioMuted = !!state.audioMuted;
+    this.xaAdpcmMuted = !!state.xaAdpcmMuted;
+    this.audioVolumeApplied = !!state.audioVolumeApplied;
+    this.filterFile = num(state.filterFile) & 0xff;
+    this.filterChannel = num(state.filterChannel) & 0xff;
+    this.setlocLba = num(state.setlocLba);
+    this.setlocPending = !!state.setlocPending;
+    this.positionLba = num(state.positionLba);
+    this.lastSectorInfo = decodeCdValue(state.lastSectorInfo);
+    this.lastSectorLba = state.lastSectorLba === null || state.lastSectorLba === undefined ? null : num(state.lastSectorLba);
+    this.lastDeliveredLba = state.lastDeliveredLba === null || state.lastDeliveredLba === undefined ? null : num(state.lastDeliveredLba);
+    this.seeking = decodeCdValue(state.seeking);
+    this.reading = !!state.reading;
+    this.readingAudio = !!state.readingAudio;
+    this.cddaPlayback = !!state.cddaPlayback;
+    this.readCommand = typeof state.readCommand === 'string' ? state.readCommand : null;
+    this.readSectorLba = num(state.readSectorLba);
+    this.nextSectorAt = decodeCdNumber(state.nextSectorAt);
+    this.paused = !!state.paused;
+    this.lastCommand = decodeCdValue(state.lastCommand);
+    this.lastEvent = decodeCdValue(state.lastEvent);
+    this.lastResponse = decodeCdValue(state.lastResponse);
+    this.responseHistory = Array.isArray(state.responseHistory)
+      ? state.responseHistory.slice(-64).map((event) => decodeCdValue(event))
+      : [];
+    this.lastMessage = typeof state.lastMessage === 'string' ? state.lastMessage : '';
+    const savedCounters = state.counters && typeof state.counters === 'object' ? state.counters : {};
+    const counters = {};
+    for (const key of Object.keys(this.counters)) counters[key] = count(savedCounters[key]);
+    this.counters = counters;
+    // Recompute the saved IRQ line through the existing edge logic (report
+    // the inactive line first, then the restored active line to the caller).
+    this.onIrqLine(false);
+    this.irqLine = false;
+    this._updateIrqLine();
+    return true;
   }
 
   // ---- bus access ----------------------------------------------------------

@@ -223,6 +223,12 @@ export class PsxBus {
     this.lastMappedRegion = null;
     /** True after legacy loadWords() placed a program at a KUSEG address. */
     this.legacyKusegPreloaded = false;
+    /**
+     * Optional CPU-side RAM write hook (Round 47): called after a CPU store
+     * (R3000A._writePhysical passes source:'cpu') writes main RAM, never for
+     * DMA or debug/legacy bus writes. Arguments: (offset, width, value).
+     */
+    this.onCpuRamWrite = null;
   }
 
   loadBios(bytes) {
@@ -374,15 +380,15 @@ export class PsxBus {
   }
 
   writePhysical8(physical, value, options = {}) {
-    this._writePhysical(physical >>> 0, 1, value & 0xff, options.allowScratchpad !== false);
+    this._writePhysical(physical >>> 0, 1, value & 0xff, options.allowScratchpad !== false, options.source === 'cpu');
   }
 
   writePhysical16(physical, value, options = {}) {
-    this._writePhysical(physical >>> 0, 2, value & 0xffff, options.allowScratchpad !== false);
+    this._writePhysical(physical >>> 0, 2, value & 0xffff, options.allowScratchpad !== false, options.source === 'cpu');
   }
 
   writePhysical32(physical, value, options = {}) {
-    this._writePhysical(physical >>> 0, 4, value >>> 0, options.allowScratchpad !== false);
+    this._writePhysical(physical >>> 0, 4, value >>> 0, options.allowScratchpad !== false, options.source === 'cpu');
   }
 
   _readPhysical(physical, width, allowScratchpad) {
@@ -453,7 +459,7 @@ export class PsxBus {
     }
   }
 
-  _writePhysical(physical, width, value, allowScratchpad) {
+  _writePhysical(physical, width, value, allowScratchpad, fromCpu = false) {
     const access = this._classifyPhysical(physical, width, allowScratchpad);
     switch (access.type) {
       case 'ram':
@@ -461,6 +467,9 @@ export class PsxBus {
         if (width === 1) this.writeRam8(access.offset, value);
         else if (width === 2) this.writeRam16(access.offset, value);
         else this.writeRam32(access.offset, value);
+        if (fromCpu && typeof this.onCpuRamWrite === 'function') {
+          this.onCpuRamWrite(access.offset, width, value >>> 0);
+        }
         return;
       case 'scratchpad': {
         this.lastMappedRegion = 'scratchpad';

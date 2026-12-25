@@ -1,9 +1,11 @@
-// Round 46: catalog entries for the 3 PSX debug-counter reference programs in
+// Round 46/47: catalog entries for the 5 PSX debug reference programs in
 // tests/psx/programs/dbg-*.hex. Same shape as the other core catalogs
-// ({ file, path, group, de, en, keywords, summary, topic }); the frontend
-// catalog stays unchanged in this round (frontend/ is out of scope) and
-// scripts/check-rom-catalog.mjs attaches these entries only for the core CLI
-// check (`includeDebug: true`) while the default check keeps 315 files/96 PSX.
+// ({ file, path, group, de, en, keywords, summary, topic }).
+// PSX_DEBUG_CATALOG keeps the 3 Round-46 entries because frontend/src/
+// rom-catalog.js imports it unchanged (FRONTEND_ROM_CATALOG stays 318/99).
+// PSX_DEBUG_R47_CATALOG holds the 2 Round-47 programs; script CLI attaches
+// both via checkRomCatalog({ includeDebug: true, includeRound47Debug: true })
+// (320 files/101 PSX), while the default check stays 315 files/96 PSX.
 
 const summaryText = (de, en) => Object.freeze({ de, en });
 
@@ -42,6 +44,25 @@ export const PSX_DEBUG_CATALOG = Object.freeze([
     'ot ordering table otc dma2 dma6 linked list slots 11 7 base 14000 500 400 2',
     'OTC/DMA6 baut eine 16-Slot-OT ab 80014000h; DMA2 zeichnet Rechtecke aus Slot 11 (400 px) und Slot 7 (100 px) überlappend: 500 geschriebene Pixel, 400 sichtbare Pixel, 2 DMA-Blöcke, Slots [7, 11].',
     'OTC/DMA6 builds a 16-slot OT at 80014000h; DMA2 draws overlapping rectangles from slot 11 (400 px) and slot 7 (100 px): 500 written pixels, 400 visible pixels, 2 DMA blocks, slots [7, 11].',
+  ),
+]);
+
+export const PSX_DEBUG_R47_CATALOG = Object.freeze([
+  debugProgram(
+    'dbg-irq.hex',
+    'Interrupt-Reihenfolge und Timer-Zählerstände',
+    'interrupt order and timer counters',
+    'irq interrupt vblank gpu irq1 timer dotclock hblank sysclk i_stat i_mask order priority round 47 r47 counters golden',
+    'VBlank (Zeile 240), GPU-IRQ1, Timer0-Dotclock, Timer1-Hblank und Timer2-Sysclk/8 werden gleichzeitig pending; der Handler bestätigt pro Eintritt eine Quelle in Reihenfolge 0,1,4,5,6 und protokolliert Pending-Masken, I_STAT und Timer-Zählerstände.',
+    'VBlank (line 240), GPU IRQ1, Timer0 dotclock, Timer1 hblank and Timer2 sysclk/8 become pending together; the handler acknowledges one source per entry in order 0,1,4,5,6 and logs pending masks, I_STAT and timer counters.',
+  ),
+  debugProgram(
+    'dbg-cpuot.hex',
+    'Ordering Table nur per CPU geschrieben (Quelle cpu)',
+    'ordering table written only by CPU (source cpu)',
+    'ot ordering table cpu slots 7 11 base 14000 16 500 400 traverse no dma source cpu round 47 r47',
+    'CPU-Stores bauen die 16-Slot-OT ab 80014000h samt Kettenlinks und Paketzeigern in Slot 11/7; die CPU läuft die OT ab und sendet die Pakete an GP0: Quelle cpu, Slots [7, 11], 500 geschriebene, 400 sichtbare Pixel, 0 DMA-Blöcke.',
+    'CPU stores build the 16-slot OT at 80014000h with chain links and packet pointers in slots 11/7; the CPU walks the OT and sends the packets to GP0: source cpu, slots [7, 11], 500 written / 400 visible pixels, 0 DMA blocks.',
   ),
 ]);
 

@@ -55,6 +55,11 @@
  */
 import { Pads, PAD_HIZ_BYTE } from './Pads.js';
 
+/** Versioned SIO save-state block (Round 47, save-state v5). */
+export const SIO_SAVE_STATE_SYSTEM = 'PSX';
+export const SIO_SAVE_STATE_BLOCK = 'sio';
+export const SIO_SAVE_STATE_VERSION = 1;
+
 export const PSX_SIO_BASE = 0x1f801040;
 export const PSX_SIO_END = 0x1f80105f;
 export const PSX_SIO0_BASE = 0x1f801040;
@@ -404,6 +409,91 @@ export class PsxSio {
     } else if ((off & 0x0c) === 0x0c) {
       this.baud = (value >>> 16) & 0xffff;
     }
+  }
+
+  /** Versioned SIO block: SIO0 registers/FIFOs/timers/IRQ, SIO1 stub and counters. */
+  saveState() {
+    return {
+      system: SIO_SAVE_STATE_SYSTEM,
+      block: SIO_SAVE_STATE_BLOCK,
+      version: SIO_SAVE_STATE_VERSION,
+      state: {
+        mode: this.mode & 0xffff,
+        ctrl: this.ctrl & 0xffff,
+        baud: this.baud & 0xffff,
+        rxFifo: this.rxFifo.map((byte) => Number(byte) & 0xff),
+        pending: this.pending ? {
+          byte: Number(this.pending.byte) & 0xff,
+          remaining: Math.max(0, Math.trunc(Number(this.pending.remaining) || 0)),
+          port: Number(this.pending.port) & 1,
+        } : null,
+        dsrTicks: Math.max(0, Math.trunc(Number(this.dsrTicks) || 0)),
+        parityError: !!this.parityError,
+        irqFlag: !!this.irqFlag,
+        ignored8BitWrites: this.ignored8BitWrites,
+        ignored8BitReads: this.ignored8BitReads,
+        lastMessage: this.lastMessage,
+        stubMessages: [...this.stubMessages],
+        stubAccesses: this.stubAccesses,
+        transfers: this.transfers,
+        ignoredTransfers: this.ignoredTransfers,
+        acks: this.acks,
+        bytesWritten: this.bytesWritten,
+        lastExchange: this.lastExchange ? JSON.parse(JSON.stringify(this.lastExchange)) : null,
+      },
+    };
+  }
+
+  loadState(block) {
+    if (!block || typeof block !== 'object') return false;
+    const blockName = typeof block.block === 'string' ? block.block.toLowerCase() : '';
+    if (blockName && blockName !== SIO_SAVE_STATE_BLOCK && blockName !== 'psx_sio') {
+      throw new RangeError(`Unsupported PSX save-state block '${block.block}' for SIO`);
+    }
+    const version = Number(block.version ?? 0);
+    if (version > SIO_SAVE_STATE_VERSION) {
+      throw new RangeError(`Unsupported SIO save-state version ${version} (max ${SIO_SAVE_STATE_VERSION})`);
+    }
+    const state = block.state && typeof block.state === 'object' ? block.state : block;
+    if (!state || typeof state !== 'object') return false;
+    const num = (value, fallback = 0) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : fallback;
+    };
+    const count = (value) => Math.max(0, Math.trunc(num(value)));
+    this.reset();
+    this.mode = num(state.mode) & SIO_MODE_MASK;
+    this.ctrl = num(state.ctrl) & SIO_CTRL.STORED_MASK;
+    this.baud = num(state.baud) & 0xffff;
+    this.rxFifo = Array.isArray(state.rxFifo)
+      ? state.rxFifo.slice(-SIO_RX_FIFO_SIZE).map((byte) => num(byte) & 0xff)
+      : [];
+    this.pending = state.pending && typeof state.pending === 'object'
+      ? {
+        byte: num(state.pending.byte) & 0xff,
+        remaining: Math.max(0, Math.trunc(num(state.pending.remaining))),
+        port: num(state.pending.port) & 1,
+      }
+      : null;
+    this.dsrTicks = count(state.dsrTicks);
+    this.parityError = !!state.parityError;
+    this.irqFlag = !!state.irqFlag;
+    this.ignored8BitWrites = count(state.ignored8BitWrites);
+    this.ignored8BitReads = count(state.ignored8BitReads);
+    this.lastMessage = typeof state.lastMessage === 'string' ? state.lastMessage : '';
+    this.stubMessages = Array.isArray(state.stubMessages)
+      ? state.stubMessages.filter((message) => typeof message === 'string').slice(-64)
+      : [];
+    this.stubAccesses = count(state.stubAccesses);
+    this.transfers = count(state.transfers);
+    this.ignoredTransfers = count(state.ignoredTransfers);
+    this.acks = count(state.acks);
+    this.bytesWritten = count(state.bytesWritten);
+    this.lastExchange = state.lastExchange && typeof state.lastExchange === 'object'
+      ? JSON.parse(JSON.stringify(state.lastExchange))
+      : null;
+    if (this.irqFlag) this.onIrqLine(true);
+    return true;
   }
 }
 

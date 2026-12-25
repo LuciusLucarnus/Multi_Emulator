@@ -137,6 +137,8 @@ export class PsxDma {
     this.waitingForGpu = false;
     this.counters = { gpuBlocks: 0 };
     this.orderingTable = { base: null, slotCount: 0, usedSlots: [], source: null };
+    /** CPU RAM write history for the current frame (Round 47 CPU OT tracking). */
+    this.cpuRamWrites = new Map();
     return this;
   }
 
@@ -147,6 +149,7 @@ export class PsxDma {
   }
 
   getOrderingTable() {
+    if (this.orderingTable.source === 'cpu') this._refreshCpuOt();
     return {
       base: this.orderingTable.base,
       slotCount: this.orderingTable.slotCount,
@@ -157,7 +160,112 @@ export class PsxDma {
 
   resetFrameOt() {
     this.orderingTable = { base: null, slotCount: 0, usedSlots: [], source: null };
+    this.cpuRamWrites.clear();
     return this;
+  }
+
+  /**
+   * Classify one RAM word as an OT slot entry (Round 47). A slot counts as
+   * used when it holds a packet header (DC > 0 in the top byte) or points to
+   * an external packet header (aligned RAM address outside the slot array
+   * whose header word has DC > 0). Chain links (pointer inside the OT) and
+   * the 00FFFFFFh terminator are not used slots.
+   */
+  _isUsedOtSlotWord(slotAddress, base, slotCount) {
+    const word = this._ramRead32(slotAddress & ~3) >>> 0;
+    if ((word >>> 24) > 0) return true;
+    const pointer = word & 0xffffff;
+    if (pointer === DMA_END_MARKER || pointer === 0 || (pointer & 3) !== 0) return false;
+    const regionStart = base & ~3;
+    const regionEnd = regionStart + slotCount * 4;
+    if (pointer >= regionStart && pointer < regionEnd) return false;
+    if (pointer >= DMA_RAM_WINDOW) return false;
+    const header = this._ramRead32(pointer & ~3) >>> 0;
+    return (header >>> 24) > 0;
+  }
+
+  _recomputeOtUsedSlots() {
+    const { base, slotCount } = this.orderingTable;
+    if (base === null || slotCount <= 0) return [];
+    const used = [];
+    for (let slot = 0; slot < slotCount; slot++) {
+      if (this._isUsedOtSlotWord(base + slot * 4, base, slotCount)) used.push(slot);
+    }
+    return used;
+  }
+
+  /** Infer a CPU-built reverse linked-list OT from the frame's CPU RAM writes. */
+  _deriveCpuOrderingTable() {
+    const writes = this.cpuRamWrites;
+    if (!writes || writes.size === 0) return null;
+    let best = null;
+    for (const [address, entry] of writes) {
+      if ((entry.value & 0xffffff) !== DMA_END_MARKER) continue;
+      let maxSlot = 0;
+      for (const [otherAddress, otherEntry] of writes) {
+        if (otherAddress <= address) continue;
+        if ((otherAddress & 3) !== 0) continue;
+        if ((otherEntry.value & 0xffffff) !== ((otherAddress - 4) & 0xffffff)) continue;
+        const slot = (otherAddress - address) / 4;
+        if (Number.isInteger(slot) && slot > maxSlot) maxSlot = slot;
+      }
+      const slotCount = maxSlot + 1;
+      if (!best || slotCount > best.slotCount || (slotCount === best.slotCount && address < best.base)) {
+        best = { base: address & 0xffffff, slotCount };
+      }
+    }
+    if (!best) return null;
+    return best;
+  }
+
+  /**
+   * CPU store hook (Round 47): called by PsxBus for direct CPU RAM writes only
+   * (never DMA/legacy/debug writes). Tracks direct writes into an existing OT
+   * region and derives a CPU-filled OT when no DMA6/DMA2 tracker exists.
+   */
+  noteCpuRamWrite(offset, width, value) {
+    if (width !== 4) return;
+    const address = (Number(offset) >>> 0) & 0x7fffff & ~3;
+    const word = this._ramRead32(address) >>> 0;
+    if (this.cpuRamWrites.has(address)) this.cpuRamWrites.delete(address);
+    this.cpuRamWrites.set(address, { value: word });
+    if (this.cpuRamWrites.size > 4096) {
+      const oldest = this.cpuRamWrites.keys().next().value;
+      this.cpuRamWrites.delete(oldest);
+    }
+
+    let ot = this.orderingTable;
+    if (ot.base !== null && ot.source !== 'dma2') {
+      const regionStart = ot.base & ~3;
+      const regionEnd = regionStart + ot.slotCount * 4;
+      if (address >= regionStart && address < regionEnd) {
+        const slot = (address - regionStart) / 4;
+        const used = new Set(ot.usedSlots);
+        if (this._isUsedOtSlotWord(address, ot.base, ot.slotCount)) used.add(slot);
+        else used.delete(slot);
+        ot.usedSlots = [...used].sort((a, b) => a - b);
+        return;
+      }
+      // A DMA-created OT keeps its DMA source for writes outside the region;
+      // a CPU-derived OT may still grow when further chain links are written.
+      if (ot.source !== 'cpu') return;
+    }
+    if (ot.source === null || ot.source === 'cpu') {
+      const derived = this._deriveCpuOrderingTable();
+      if (!derived) return;
+      this.orderingTable = {
+        base: derived.base,
+        slotCount: derived.slotCount,
+        usedSlots: [],
+        source: 'cpu',
+      };
+      this.orderingTable.usedSlots = this._recomputeOtUsedSlots();
+    }
+  }
+
+  _refreshCpuOt() {
+    if (this.orderingTable.source !== 'cpu') return;
+    this.orderingTable.usedSlots = this._recomputeOtUsedSlots();
   }
 
   setOrderingTable(ot = {}) {
