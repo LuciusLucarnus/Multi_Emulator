@@ -1,13 +1,13 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
-// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 18 PSX plain-text
+// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 29 PSX plain-text
 // test programs (group 'psx'): five foundation programs in tests/psx/bins/
-// (path psx/<name>.hex), nine round-39 GPU/DMA programs and four round-40
-// timer/INTC/pad programs in tests/psx/programs/ (path
-// psx/programs/<name>.hex). Every entry has a
-// German and an English label; the quick picker searches both, the file name
-// and the system words. scripts/check-rom-catalog.mjs and the tests fail if a
-// file in tests/roms/, tests/psx/bins/ or tests/psx/programs/ is missing from
-// this list or listed twice.
+// (path psx/<name>.hex) plus 24 programs in tests/psx/programs/ (path
+// psx/programs/<name>.hex): nine round-39 GPU/DMA, four round-40
+// timer/INTC/pad, four round-41 CD-ROM and seven round-42 SPU programs.
+// Every entry has a German and an English label; the quick picker searches
+// both, the file name and the system words. scripts/check-rom-catalog.mjs and
+// the tests fail if a file in tests/roms/, tests/psx/bins/ or
+// tests/psx/programs/ is missing from this list or listed twice.
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -747,6 +747,66 @@ export const ROM_CATALOG = Object.freeze([
       summary: summaryText(
         'CD-ROM-Fehlerpfade: unbekanntes Kommando, falsche Parameterzahl/-subfunktion, Seek hinter das Disc-Ende, Audio ohne CDDA, GetlocL ohne Sektor, GetID ohne Disc; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
         'CD-ROM error paths: unknown command, wrong parameter count/subfunction, seek past the disc end, audio without CDDA, GetlocL without a sector, GetID without a disc; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+
+  // Round 42 SPU programs (tests/psx/programs/*.hex, PlayStation round 42).
+  // They use only the SPU registers 1F801C00h-1F801FFFh and run in the frontend
+  // without a CD image or BIOS; the SPU stereo output goes to the app mixer.
+  psxProgram('spu-adsr.hex',
+    'PSX · Audio/SPU · ADSR (Attack, Decay, Sustain, Release)',
+    'PSX · Audio/SPU · ADSR (attack, decay, sustain, release)',
+    { topic: 'spu',
+      keywords: 'psx ps1 playstation audio spu sound adsr attack decay sustain release key on off kon koff envx 3800 7000 7fff 3fff ffff voice round 42 r42',
+      summary: summaryText(
+        'SPU-ADSR: Key On, Attack 3800/7000/7FFF, Decay/Sustain 3FFF, KOFF-Release FFFF→0000, unkeyed Voice 0; danach laufender Ton mit Audio-Golden.',
+        'SPU ADSR: key on, attack 3800/7000/7FFF, decay/sustain 3FFF, KOFF release FFFF→0000, unkeyed voice 0; running tone afterwards with audio golden.') }),
+  psxProgram('spu-loop.hex',
+    'PSX · Audio/SPU · Loop/Repeat, ENDX, End+Mute',
+    'PSX · Audio/SPU · loop/repeat, ENDX, end+mute',
+    { topic: 'spu',
+      keywords: 'psx ps1 playstation audio spu sound loop repeat end mute endx lsax repeat address 0400 0402 0003 voice round 42 r42',
+      summary: summaryText(
+        'SPU-Loop: Repeat auf LSAX 0400h, End+Mute auf Voice 1 (0402h), ENDX 0003h, Loop-Stimme bleibt 3FFFh, unkeyed Voice 2 = 0; Audio-Golden.',
+        'SPU loop: repeat at LSAX 0400h, end+mute on voice 1 (0402h), ENDX 0003h, loop voice stays 3FFFh, unkeyed voice 2 = 0; audio golden.') }),
+  psxProgram('spu-noise.hex',
+    'PSX · Audio/SPU · Noise-LFSR, NON, Capture',
+    'PSX · Audio/SPU · noise LFSR, NON, capture',
+    { topic: 'spu',
+      keywords: 'psx ps1 playstation audio spu sound noise lfsr non non0 0002 000a capture adpcm voice endx round 42 r42',
+      summary: summaryText(
+        'SPU-Noise: NON0 0002h, ENDX 000Ah, Noise-LFSR auf Voice 1 gegen ADPCM-Voice 3, Capture-Vergleich LFSR gegen konstanten ADPCM-Sample; Audio-Golden.',
+        'SPU noise: NON0 0002h, ENDX 000Ah, noise LFSR on voice 1 versus ADPCM voice 3, capture comparison LFSR versus constant ADPCM sample; audio golden.') }),
+  psxProgram('spu-pitch.hex',
+    'PSX · Audio/SPU · Pitch-Modulation (PMON)',
+    'PSX · Audio/SPU · pitch modulation (PMON)',
+    { topic: 'spu',
+      keywords: 'psx ps1 playstation audio spu sound pitch modulation pmon pmon0 0002 1000 000b capture voice endx round 42 r42',
+      summary: summaryText(
+        'SPU-Pitch-Modulation: PITCH0 1000h, PMON0 0002h, ENDX 000Bh, modulierte Voice 1 gegen unmodulierte Voice 3 (Capture unterschiedlich); Audio-Golden.',
+        'SPU pitch modulation: PITCH0 1000h, PMON0 0002h, ENDX 000Bh, modulated voice 1 versus unmodulated voice 3 (captures differ); audio golden.') }),
+  psxProgram('spu-reverb.hex',
+    'PSX · Audio/SPU · Hall-Reverb, 10 Presets, Work-Area',
+    'PSX · Audio/SPU · Hall reverb, 10 presets, work area',
+    { topic: 'spu',
+      keywords: 'psx ps1 playstation audio spu sound reverb hall preset esa ea44 evol evoll evolr work area 10 presets room studio round 42 r42',
+      summary: summaryText(
+        'SPU-Reverb: Hall-Preset (ESA EA44h, alle 32 Reverb-Register), Ende+Mute, ESA-/EVOLL-/EVOL-Readback, Work-Area-Grenzen; Hall-Echo nach Warmup im Audio-Golden.',
+        'SPU reverb: Hall preset (ESA EA44h, all 32 reverb registers), end+mute, ESA/EVOLL/EVOL readback, work-area bounds; Hall echo after warm-up in the audio golden.') }),
+  psxProgram('spu-transfer.hex',
+    'PSX · Audio/SPU · Transfer-FIFO, ManualWrite, DMAwrite/DMAread, STATX',
+    'PSX · Audio/SPU · transfer FIFO, ManualWrite, DMAwrite/DMAread, STATX',
+    { topic: 'spu',
+      keywords: 'psx ps1 playstation audio spu sound transfer fifo manualwrite dmawrite dmaread statx tsa overflow 2800 3000 3200 3800 round 42 r42',
+      summary: summaryText(
+        'SPU-Transfer: ManualWrite mit 40 Writes (32 gespeichert, 8 Overflow), DMAwrite, DMAread, STATX-Busy/DMA-Request, TSA-Readback, RAM-Vergleich 2800h/3000h/3200h; Audio-Golden.',
+        'SPU transfer: ManualWrite with 40 writes (32 stored, 8 overflow), DMAwrite, DMAread, STATX busy/DMA request, TSA readback, RAM comparison 2800h/3000h/3200h; audio golden.') }),
+  psxProgram('spu-irq.hex',
+    'PSX · Audio/SPU · IRQ9, IRQA, Handler',
+    'PSX · Audio/SPU · IRQ9, IRQA, handler',
+    { topic: 'spu',
+      keywords: 'psx ps1 playstation audio spu sound irq irq9 irqa 0400 handler 80000080 intc i_stat pending masked acknowledge tsa round 42 r42',
+      summary: summaryText(
+        'SPU-IRQ9: IRQA 0400h, Handler bei 0x80000080 zählt genau einmal, löscht SPUCNT-Bit 6 und I_STAT.9, verspäteter maskierter RAM-IRQ (TSA=IRQA) bleibt pending; Audio-Golden.',
+        'SPU IRQ9: IRQA 0400h, handler at 0x80000080 counts exactly once, clears SPUCNT bit 6 and I_STAT.9, late masked RAM IRQ (TSA=IRQA) stays pending; audio golden.') }),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

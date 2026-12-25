@@ -34,11 +34,12 @@ export const ACCURACY_LABEL_KEYS = Object.freeze({
 
 // Topic groups for the showcase ROMs (round 31: Save-State, Audio/OPLL, Mapper;
 // round 32: MMC3 IRQ revisions, NES 2.0 timing; round 33: MMC5; round 34:
-// MMC5 ExRAM arbitration and split fetch).
-export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'mapper', 'mmc3', 'timing', 'mmc5']);
+// MMC5 ExRAM arbitration and split fetch; round 36: PSX Audio/SPU programs).
+export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'spu', 'mapper', 'mmc3', 'timing', 'mmc5']);
 export const TOPIC_LABEL_KEYS = Object.freeze({
   savestate: 'romPicker.topicSaveState',
   audio: 'romPicker.topicAudio',
+  spu: 'romPicker.topicSpu',
   mapper: 'romPicker.topicMapper',
   mmc3: 'romPicker.topicMmc3',
   timing: 'romPicker.topicTiming',
@@ -57,6 +58,7 @@ const GROUP_TERMS = Object.freeze({
 const TOPIC_TERMS = Object.freeze({
   savestate: 'save-state save state savestate zustand schnappschuss',
   audio: 'audio opll fm vrc7 sound ton',
+  spu: 'spu audio adpcm adsr reverb sample sound ton psx playstation',
   mapper: 'mapper banking board',
   mmc3: 'mmc3 irq revision rev a b c mc-acc prescaler a12 reload lockout scanline',
   timing: 'timing ntsc pal dendy byte 12 tv system region vblank nmi',

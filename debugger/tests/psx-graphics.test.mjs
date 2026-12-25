@@ -15,6 +15,8 @@ import {
   psxGpuCommandRows,
   psxDmaRows,
   psxCdromRows,
+  psxSpuRows,
+  psxSpuVoiceRows,
   psxTimerRows,
   psxInterruptRows,
   psxControllerRows,
@@ -230,10 +232,11 @@ test('round 32 PSX graphics: memory rows show KUSEG, KSEG0, KSEG1 and the unmapp
   assert.equal(psxMemoryRows({ memory: {} }).find((row) => row[0] === 'KUSEG')[2], 'The snapshot does not provide the KUSEG region.');
 });
 
-test('round 35 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM as present and only SPU, GTE, MMU/TLB, cache, BIOS/HLE as ℹ missing', () => {
+test('round 35/36 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM/SPU as present and only GTE, MMU/TLB, cache, BIOS/HLE as ℹ missing', () => {
   const rows = psxSystemRows(makeGfx());
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM');
+  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU');
+  assert.match(byName('Core')[2], /SPU \(24 ADPCM voices, ADSR, key on\/off, loop\/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44\.1 kHz stereo output\)/);
   assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
   assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU and 6 OTC\)/);
   assert.match(byName('Core')[2], /three root counters\/timers/);
@@ -243,9 +246,12 @@ test('round 35 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM as 
   assert.match(byName('Program')[1], /^@0x80010000 · 47 words · 188 B · ROM 469 B · #ABCD1234$/);
   assert.match(byName('Program')[2], /PolyCore PSX hex/);
   assert.match(byName('Program')[2], /no CD image loaded/);
-  assert.equal(byName('Model limits')[1], 'ℹ SPU, GTE, MMU/TLB, cache, BIOS/HLE missing');
+  assert.equal(byName('Model limits')[1], 'ℹ GTE, MMU/TLB, cache, BIOS/HLE missing');
   for (const term of ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']) {
     assert.ok(byName('Model limits')[2].includes(term), `desc names ${term}`);
+  }
+  for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA/external audio are register-only (silence)', 'DMA channel 4 and reverb IRQs are not modelled']) {
+    assert.ok(byName('Model limits')[2].includes(term), `SPU model info names ${term}`);
   }
   for (const term of ['CD-ROM model values', 'timings 120/240/300/600 CPU cycles', 'fixed Test-20h answer 99h,02h,01h,C3h', 'XA-ADPCM and CDDA are stubs without sound', 'no DMA3', 'no EDC/ECC check', 'no subchannel Q', 'the frontend loads no CD image']) {
     assert.ok(byName('Model limits')[2].includes(term), `CD-ROM model info names ${term}`);
@@ -253,7 +259,7 @@ test('round 35 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM as 
   for (const term of ['video clock divided by N', '10/8/7/5/4 for 256/320/368/512/640 px', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
     assert.ok(byName('Model limits')[2].includes(term), `timer assumptions name ${term}`);
   }
-  assert.doesNotMatch(byName('Model limits')[1], /CD-ROM|GPU|DMA|timer|INTC|controller|SIO/i, 'CD-ROM, GPU, DMA, timer, INTC, controller and SIO are no longer listed as missing');
+  assert.doesNotMatch(byName('Model limits')[1], /SPU|CD-ROM|GPU|DMA|timer|INTC|controller|SIO/i, 'SPU, CD-ROM, GPU, DMA, timer, INTC, controller and SIO are no longer listed as missing');
   assert.match(byName('Model limits')[1], /^ℹ /);
   assert.match(byName('Model limits')[2], /not errors/);
   assert.match(byName('Model limits')[2], /info, not an error/);
@@ -270,7 +276,7 @@ test('round 35 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM as 
   const missing = psxSystemRows(null);
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
-  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /SPU, GTE, MMU\/TLB, cache, BIOS\/HLE missing/);
+  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /GTE, MMU\/TLB, cache, BIOS\/HLE missing/);
 });
 
 test('round 33 PSX graphics: GPU status rows decode GPUSTAT ready bits, DMA request, field, interlace, direction and display area', () => {
@@ -769,4 +775,195 @@ test('round 35 PSX graphics: CD-ROM rows read "nicht verfügbar" on German when 
   const deLive = psxCdromRows(makeCdrom({ commands: [{ command: 0x01, name: 'Getstat/Nop', params: [] }] }), 'de');
   assert.equal(deLive.find((row) => row[0] === 'Sector header')[1], 'nicht verfügbar');
   assert.equal(deLive.find((row) => row[0] === 'Index / HSTS')[1], 'bank 0 · HSTS 0x18');
+});
+
+test('round 36 PSX graphics: SPU rows decode control, status, transfer, main volume, reverb, IRQ, noise and audio', () => {
+  const voices = Array.from({ length: 24 }, (_, i) => ({ index: i, active: i < 2 }));
+  const spu = {
+    voiceCount: 24,
+    sampleRate: 44100,
+    cyclesPerSample: 768,
+    control: 0xcde0,
+    status: 0x07e0,
+    enabled: true,
+    unmuted: true,
+    reverbMasterEnable: true,
+    irq9Enable: true,
+    transferMode: 2,
+    transferModeName: 'DMAwrite',
+    transferAddressReg: 0x0400,
+    transferAddress: 0x2000,
+    transferControl: 0x0001,
+    transferFifo: [0x1234, 0xabcd],
+    transferFifoCapacity: 32,
+    transferBusy: true,
+    dmaRequest: true,
+    dmaReadRequest: true,
+    dmaWriteRequest: true,
+    fifoOverflowCount: 8,
+    ignoredDataWrites: 2,
+    ignoredRegisterWrites: 1,
+    ignored8BitWrites: 3,
+    mainVolumeRegisters: [0x3fff, 0x3fff],
+    mainVolumes: [0x7ffe, 0x7ffe],
+    reverbOutVolumes: [0x4000, 0x4000],
+    reverbPreset: 'Hall',
+    reverbMBase: 0xea44,
+    reverbBaseByteAddress: 0x75220,
+    reverbWorkAreaSize: 0xade0,
+    reverbRegisters: Array.from({ length: 32 }, (_, i) => i),
+    reverbRegisterCount: 32,
+    irqAddress: 0x0400,
+    irqByteAddress: 0x2000,
+    irq9Flag: true,
+    irqLine: true,
+    irqTriggerable: false,
+    keyOnRegister: 0x000003,
+    keyOffRegister: 0x000001,
+    keyOnPending: 0,
+    keyOffPending: 0,
+    pitchModulationRegister: 0x000002,
+    noiseModeRegister: 0x000002,
+    reverbOnRegister: 0x000001,
+    endxRegister: 0x00000a,
+    noiseLevel: 0x1234,
+    noiseTimer: 100,
+    noiseStep: 5,
+    noiseShift: 3,
+    voices,
+    audio: {
+      enabled: true, sampleRate: 44100, channels: 2, generatedFrames: 1200, pendingFrames: 3,
+      queuedFrames: 0, drainedFrames: 1197, droppedOutputSamples: 0, droppedFrames: 0, lastPeak: 0.5, lastRms: 0.2,
+    },
+  };
+  const rows = psxSpuRows(spu);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Control')[1], '0xCDE0 · enabled · unmuted · transfer DMAwrite');
+  assert.match(byName('Control')[2], /SPU enable bit 15 set/);
+  assert.match(byName('Control')[2], /unmute bit 14 \(MUTE_N\) set/);
+  assert.match(byName('Control')[2], /noise shift bits 10-13 3/);
+  assert.match(byName('Control')[2], /noise step bits 8-9 1 \(step 5\)/);
+  assert.match(byName('Control')[2], /reverb master enable bit 7 set/);
+  assert.match(byName('Control')[2], /IRQ9 enable bit 6 set/);
+  assert.match(byName('Control')[2], /transfer mode bits 4-5 DMAwrite \(2\)/);
+  assert.equal(byName('Status')[1], '0x07E0 · IRQ9 flag, DMA request, DMA read request, DMA write request, transfer busy');
+  assert.match(byName('Status')[2], /mode bits 0-5 \(0x20\) mirror SPUCNT bits 0-5 immediately/);
+  assert.match(byName('Status')[2], /IRQ9 flag bit 6 set/);
+  assert.match(byName('Status')[2], /transfer busy bit 10 set/);
+  assert.equal(byName('Transfer address')[1], 'TSA 0x0400 → byte 0x02000 · DMAwrite');
+  assert.match(byName('Transfer address')[2], /RAM_CTRL 0x0001/);
+  assert.match(byName('Transfer address')[2], /DMA request yes \(read yes \/ write yes\)/);
+  assert.equal(byName('Transfer FIFO')[1], '2/32 halfwords · 0x1234 0xABCD');
+  assert.match(byName('Transfer FIFO')[2], /Overflow writes 8 · ignored data writes 2 · ignored register writes 1 · ignored 8-bit writes 3/);
+  assert.equal(byName('Main volume L/R')[1], 'MVOLL 0x3FFF / MVOLR 0x3FFF · current 0x7FFE / 0x7FFE');
+  assert.equal(byName('Reverb')[1], 'preset Hall · ESA 0xEA44 → byte 0x75220 · work area 44512 B');
+  assert.match(byName('Reverb')[2], /master enable bit 7 yes/);
+  assert.match(byName('Reverb')[2], /reverb out volume L\/R 0x4000 \/ 0x4000/);
+  assert.match(byName('Reverb registers')[1], /^0x0000 0x0001 0x0002 .* 0x001F$/);
+  assert.equal(byName('Reverb registers')[1].split(' ').length, 32);
+  assert.match(byName('Reverb registers')[2], /Reverb registers 1DC0h–1DFEh in register order \(32\/32 halfwords\): Hall preset/);
+  assert.match(byName('Reverb registers')[2], /not a silicon capture/);
+  assert.equal(byName('IRQ address')[1], 'IRQA 0x0400 → byte 0x02000');
+  assert.equal(byName('IRQ flags')[1], 'IRQ9 flag set · enable yes · line asserted');
+  assert.match(byName('IRQ flags')[2], /INTC source 9 asserted/);
+  assert.match(byName('IRQ flags')[2], /Acknowledge by clearing SPUCNT bit 6/);
+  assert.equal(byName('Key On / Off')[1], 'KON 0x000003 · KOFF 0x000001');
+  assert.match(byName('Key On / Off')[2], /pending KON 0x000000 \/ KOFF 0x000000/);
+  assert.equal(byName('Pitch modulation (PMON)')[1], '0x000002 · voices 1');
+  assert.equal(byName('Noise mode (NON)')[1], '0x000002 · voices 1');
+  assert.equal(byName('Reverb on (EON)')[1], '0x000001 · voices 0');
+  assert.equal(byName('ENDX')[1], '0x00000A · voices 1, 3');
+  assert.equal(byName('Noise LFSR')[1], 'LFSR 0x1234 · timer 100');
+  assert.match(byName('Noise LFSR')[2], /shift 3 \(reload 0x20000 >> shift\) · step 5/);
+  assert.equal(byName('Voices')[1], '24/24 · 2 active');
+  assert.equal(byName('Audio output')[1], 'Peak 50% · RMS 20% · audible signal');
+  assert.match(byName('Audio output')[2], /1200 44\.1 kHz stereo frame\(s\) generated by the core/);
+  assert.match(byName('Audio output')[2], /app audio mixer/);
+  assert.equal(byName('Model note')[1], 'ℹ info');
+  for (const term of ['768 CPU cycles per 44.1 kHz stereo sample', 'Gaussian interpolation', '512-entry', '39-tap FIR', '20-tap upsampler', '10 PSX-SPX presets', '32 CPU cycles per halfword', 'not errors', 'not a silicon measurement']) {
+    assert.ok(byName('Model note')[2].includes(term), `model note names ${term}`);
+  }
+  assert.equal(byName('Unavailable')[1], NA);
+  assert.match(byName('Unavailable')[2], /DMA channel 4/);
+  assert.match(byName('Unavailable')[2], /CD-DA\/XA\/external audio/);
+  assert.match(byName('Unavailable')[2], /reverb IRQs are not triggered/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  const missing = psxSpuRows(null);
+  for (const name of ['Control', 'Status', 'Transfer address', 'Transfer FIFO', 'Main volume L/R', 'Reverb', 'Reverb registers', 'IRQ address', 'IRQ flags', 'Key On / Off', 'Pitch modulation (PMON)', 'Noise mode (NON)', 'Reverb on (EON)', 'ENDX', 'Noise LFSR', 'Voices', 'Audio output', 'Unavailable']) {
+    assert.equal(missing.find((row) => row[0] === name)[1], NA, `${name} not available`);
+  }
+  assert.equal(missing.find((row) => row[0] === 'Model note')[1], 'ℹ info');
+  const de = psxSpuRows(null, 'de');
+  for (const name of ['Control', 'Status', 'Transfer address', 'Transfer FIFO', 'Main volume L/R', 'Reverb', 'Reverb registers', 'IRQ address', 'IRQ flags', 'Key On / Off', 'Pitch modulation (PMON)', 'Noise mode (NON)', 'Reverb on (EON)', 'ENDX', 'Noise LFSR', 'Voices', 'Audio output', 'Unavailable']) {
+    assert.equal(de.find((row) => row[0] === name)[1], 'nicht verfügbar', `${name} nicht verfügbar`);
+  }
+  assert.match(de.find((row) => row[0] === 'Unavailable')[2], /nicht verfügbar/);
+  assert.match(de.find((row) => row[0] === 'Transfer address')[2], /nicht verfügbar/);
+  assert.match(de.find((row) => row[0] === 'Audio output')[2], /nicht verfügbar/);
+
+  // Honest audio status: no samples yet, silent samples and host audio off are distinct.
+  const noFrames = psxSpuRows({ audio: { enabled: true, generatedFrames: 0, pendingFrames: 0, queuedFrames: 0, drainedFrames: 0, droppedOutputSamples: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 } });
+  assert.equal(noFrames.find((row) => row[0] === 'Audio output')[1], 'no samples yet · 0 frames');
+  assert.match(noFrames.find((row) => row[0] === 'Audio output')[2], /silence is not reported as audible output/);
+  const silentFrames = psxSpuRows({ audio: { enabled: true, generatedFrames: 100, pendingFrames: 0, queuedFrames: 0, drainedFrames: 100, droppedOutputSamples: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 } });
+  assert.equal(silentFrames.find((row) => row[0] === 'Audio output')[1], 'Peak 0% · RMS 0% · silent');
+  assert.match(silentFrames.find((row) => row[0] === 'Audio output')[2], /currently silent/);
+  const off = psxSpuRows({ audio: { enabled: false, generatedFrames: 100, pendingFrames: 0, queuedFrames: 0, drainedFrames: 0, droppedOutputSamples: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 } });
+  assert.equal(off.find((row) => row[0] === 'Audio output')[1], 'host audio disabled · core frames 100');
+});
+
+test('round 36 PSX graphics: the Stimmen table lists all 24 voices and reads "nicht verfügbar" when data is missing', () => {
+  const voices = Array.from({ length: 24 }, (_, i) => ({
+    index: i,
+    phase: i === 0 ? 3 : i === 1 ? 4 : 0,
+    phaseName: i === 0 ? 'Sustain' : i === 1 ? 'Release' : 'Off',
+    active: i < 2,
+    adsrLevel: i < 2 ? 0x3fff : 0,
+    currentLeft: i < 2 ? 0x7ffe : 0,
+    currentRight: i < 2 ? 0x4000 : 0,
+    pitch: i === 0 ? 0x1000 : 0x0800,
+    startAddress: 0x400 + i * 8,
+    repeatAddress: 0x400,
+    blockFlags: i === 0 ? 0x07 : i === 1 ? 0x05 : 0,
+    ignoreLoopAddress: false,
+    endx: i === 0 || i === 3,
+  }));
+  const spu = { voiceCount: 24, voices, endxRegister: 0x9, keyOnRegister: 0x3, keyOffRegister: 0x2, keyOnPending: 0, keyOffPending: 0 };
+  const table = psxSpuVoiceRows(spu);
+  assert.deepEqual(table.columns, ['#', 'Key', 'ADSR phase', 'ADSR level', 'Vol L/R', 'Pitch', 'Start', 'Repeat', 'Loop', 'ENDX', 'Active']);
+  assert.equal(table.rows.length, 24);
+  assert.deepEqual(table.rows[0].cells, ['0', 'on', 'Sustain', '0x3FFF', '0x7FFE / 0x4000', '0x1000', '0x00400', '0x00400', '0x07 · start+end+repeat', 'yes', 'on']);
+  assert.equal(table.rows[1].cells[1], 'release');
+  assert.equal(table.rows[1].cells[8], '0x05 · start+end');
+  assert.equal(table.rows[1].cells[10], 'on');
+  assert.equal(table.rows[2].cells[1], 'off');
+  assert.equal(table.rows[2].cells[9], 'no');
+  assert.equal(table.rows[2].cells[10], 'off');
+  assert.equal(table.activeCount, 2);
+  assert.equal(table.summary.find((row) => row[0] === 'Voices')[1], '24/24 listed');
+  assert.equal(table.summary.find((row) => row[0] === 'ENDX')[1], '0x000009 · voices 0, 3');
+  assert.match(table.summary.find((row) => row[0] === 'Key registers')[1], /KON 0x000003 · KOFF 0x000002/);
+
+  const partial = psxSpuVoiceRows({ voiceCount: 24, voices: [{ phase: 1 }] });
+  assert.equal(partial.rows.length, 24, 'every voice row is kept even when the core provides no data');
+  assert.equal(partial.rows[0].cells[1], 'on');
+  assert.equal(partial.rows[0].cells[2], 'Attack');
+  assert.equal(partial.rows[0].cells[3], NA);
+  assert.equal(partial.rows[0].cells[5], NA);
+  assert.equal(partial.rows[0].cells[9], NA);
+  assert.equal(partial.rows[0].cells[10], NA);
+  for (const cell of partial.rows[1].cells.slice(1)) assert.equal(cell, NA);
+
+  const missing = psxSpuVoiceRows(null);
+  assert.equal(missing.rows, null);
+  assert.equal(missing.missing, NA);
+  assert.equal(missing.columns.length, 11);
+  assert.ok(missing.summary.every((row) => row[1] === NA));
+  const de = psxSpuVoiceRows(null, 'de');
+  assert.equal(de.missing, 'nicht verfügbar');
+  assert.ok(de.summary.every((row) => row[1] === 'nicht verfügbar'));
+  const dePartial = psxSpuVoiceRows({ voiceCount: 24, voices: [{}] }, 'de');
+  assert.ok(dePartial.rows[0].cells.slice(1).every((cell) => cell === 'nicht verfügbar'));
+  assert.equal(dePartial.rows[0].cells[0], '0');
 });

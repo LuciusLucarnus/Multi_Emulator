@@ -879,16 +879,22 @@
   margin-top: 8px;
 }
 
-/* PSX Round 33/34/35: GPU command lists, VRAM view, the Round 34 Timer,
-   Interrupts and Controller tabs and the Round 35 CD-ROM tab. The tab strip
-   uses a 6-column grid (11 tabs = two balanced rows) so it never widens the
-   dock or toolbar on desktop, phone or landscape widths; the VRAM picture
-   scrolls inside its own box at 2x zoom and must never widen the panel or
-   toolbar. */
+/* PSX Round 33/34/35/36: GPU command lists, VRAM view, Timer, Interrupts,
+   Controller, CD-ROM, SPU and Stimmen tabs. The tab strip uses a 7-column grid
+   (13 tabs = two balanced rows 7+6) on desktop and landscape, and 5 columns
+   (3 rows 5+5+3) below 420 px so no label is clipped and the strip never
+   widens the dock or toolbar; the VRAM picture and the voices table scroll
+   inside their own boxes and must never widen the panel or toolbar. */
 .dbg-psx-tabs {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 4px;
+}
+
+@media (max-width: 420px) {
+  .dbg-psx-tabs {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
 }
 
 .dbg-psx-tabs .dbg-tab {
@@ -910,6 +916,60 @@
 .dbg-psx-cmd .dbg-lcd-desc {
   white-space: nowrap;
   overflow-wrap: normal;
+}
+
+/* Round 36: SPU voices table (24 rows, scrolls inside its own box). */
+.dbg-psx-voices-wrap {
+  max-width: 100%;
+  margin-top: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--dbg-line);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--dbg-line-strong) transparent;
+}
+
+.dbg-psx-voices {
+  width: 100%;
+  min-width: 420px;
+  border-collapse: collapse;
+  font-family: var(--dbg-mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.dbg-psx-voices th,
+.dbg-psx-voices td {
+  padding: 2px 5px;
+  border-bottom: 1px solid var(--dbg-line);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.dbg-psx-voices th {
+  position: sticky;
+  top: 0;
+  background: var(--dbg-surface);
+  color: var(--dbg-text-3);
+  font-weight: 600;
+}
+
+.dbg-psx-voices td {
+  color: var(--dbg-text-2);
+}
+
+.dbg-psx-voices td.dbg-psx-voice-index {
+  color: var(--dbg-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.dbg-psx-voices tr.is-active td {
+  color: var(--dbg-text);
+}
+
+.dbg-psx-voices tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .dbg-psx-vram-bar {

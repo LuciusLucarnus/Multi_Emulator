@@ -36,9 +36,19 @@
 // (`@Origin` plus 8-digit hex words, `#`/`;` comments) as produced by
 // `systems/psx/tools/psx-test-bins.js` into `tests/psx/bins/*.hex` and
 // `tests/psx/programs/*.hex`. BIOS dumps, CD images, PS-X EXE and ELF binaries
-// are rejected with a clear error. SPU, GTE, MMU/TLB, cache and BIOS/HLE still
-// do not exist in the core: audio is empty and no save states are implemented.
-// Those limits and the CD-ROM model values are shown as notes in the UI.
+// are rejected with a clear error.
+//
+// Round 36 uses the Round 42 SPU inside `PsxSystem` (`machine.spu`): the
+// debugger reads control/status, transfer address/FIFO, main volume, the 32
+// reverb registers with preset, IRQ address/flags, KON/KOFF/PMON/NON/EON/ENDX,
+// the noise LFSR and all 24 voices (phase, ENVX level, current volume, pitch,
+// start/repeat address, loop flags, ENDX) straight from the core. The core's
+// stereo sample callback (`spu.setSamplesCallback`) feeds `drainAudioStereo()`,
+// so the app audio mixer plays the PSX output with the shared volume and mute
+// controls; silent frames are reported as silent, not as success. GTE,
+// MMU/TLB, cache and BIOS/HLE still do not exist in the core and no save
+// states are implemented. Those limits plus the SPU and CD-ROM model values
+// are shown as info notes in the UI.
 
 import {
   PsxBus,
@@ -60,6 +70,14 @@ import { PsxSystem } from '../../systems/psx/System.js';
 import { cdromIrqName } from '../../systems/psx/Cdrom.js';
 import { PAD_BUTTON } from '../../systems/psx/Pads.js';
 import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE } from '../../systems/psx/Sio.js';
+import {
+  SPU_ADSR_PHASE_NAMES,
+  SPU_CPU_CYCLES_PER_SAMPLE,
+  SPU_FIFO_HALFWORDS,
+  SPU_REVERB_REGISTER_COUNT,
+  SPU_SAMPLE_RATE,
+  SPU_VOICE_COUNT,
+} from '../../systems/psx/Spu.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 import { disassembleMips, disassembleAroundMips, MIPS_GPR_NAMES } from './psx-disasm.js';
@@ -325,6 +343,10 @@ function emptyAudio() {
   return new Float32Array(0);
 }
 
+function emptyStereoAudio() {
+  return { left: new Float32Array(0), right: new Float32Array(0), mono: false };
+}
+
 export class PsxAdapter {
   static coreInfo = Object.freeze({
     id: 'psx',
@@ -333,7 +355,7 @@ export class PsxAdapter {
     capabilities: Object.freeze({
       debugger: true,
       graphics: true,
-      audio: false,
+      audio: true,
       saveStates: false,
       breakpoints: true,
       disassembleAround: true,
@@ -365,6 +387,10 @@ export class PsxAdapter {
     this.gpuCommandLog = { gp0: [], gp1: [] };
     this.cdrom = null;
     this.cdromCommandLog = [];
+    this.spu = null;
+    this.spuChunks = [];
+    this.spuQueuedFrames = 0;
+    this.spuAudioStats = { drainedFrames: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 };
     this.program = null;
     this.romBytes = new Uint8Array(0);
     this.romHash = '';
@@ -425,6 +451,13 @@ export class PsxAdapter {
     this._attachGpuCommandLog(gpu);
     this.cdromCommandLog = [];
     this._attachCdromCommandLog(machine.cdrom);
+    this.spu = machine.spu;
+    this.spuChunks = [];
+    this.spuQueuedFrames = 0;
+    this.spuAudioStats = { drainedFrames: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 };
+    if (this.spu && typeof this.spu.setSamplesCallback === 'function') {
+      this.spu.setSamplesCallback((samples) => this._onSpuSamples(samples));
+    }
     const cpu = machine.cpu;
     cpu.reset();
     cpu.pc = this.program.entry >>> 0;
@@ -455,6 +488,9 @@ export class PsxAdapter {
     this.machine = null;
     this.cdrom = null;
     this.cdromCommandLog = [];
+    this.spu = null;
+    this.spuChunks = [];
+    this.spuQueuedFrames = 0;
     this.timers = null;
     this.intc = null;
     this.pads = null;
@@ -551,12 +587,79 @@ export class PsxAdapter {
     return this.framebuffer;
   }
 
+  /** Collect one stereo block (interleaved Int16 L,R) from the core SPU callback. */
+  _onSpuSamples(samples) {
+    if (!this.audio || !samples || samples.length < 2) return;
+    this.spuChunks.push(samples);
+    this.spuQueuedFrames += samples.length >> 1;
+    const limit = SPU_SAMPLE_RATE * 2; // keep at most two seconds if nobody drains
+    while (this.spuQueuedFrames > limit && this.spuChunks.length > 1) {
+      const dropped = this.spuChunks.shift();
+      const frames = dropped.length >> 1;
+      this.spuQueuedFrames -= frames;
+      this.spuAudioStats.droppedFrames += frames;
+    }
+  }
+
+  /** Flush the core SPU, take the callback chunks and clear the core export queue. */
+  _takeSpuChunks() {
+    const spu = this.spu;
+    if (spu && typeof spu.flushSamples === 'function') spu.flushSamples();
+    if (spu && typeof spu.drainSamples === 'function') spu.drainSamples();
+    const chunks = this.spuChunks;
+    const frames = this.spuQueuedFrames;
+    this.spuChunks = [];
+    this.spuQueuedFrames = 0;
+    return { chunks, frames };
+  }
+
+  /** Raw PSX stereo samples as interleaved Float32 L,R pairs (-1..1). */
   drainAudio() {
-    return emptyAudio();
+    const stereo = this.drainAudioStereo();
+    const out = new Float32Array(stereo.left.length * 2);
+    for (let i = 0; i < stereo.left.length; i++) {
+      out[i * 2] = stereo.left[i];
+      out[i * 2 + 1] = stereo.right[i];
+    }
+    return out;
+  }
+
+  /** PSX SPU output split into separate left/right Float32 channels for the mixer. */
+  drainAudioStereo() {
+    const { chunks, frames } = this._takeSpuChunks();
+    if (!this.audio || frames === 0) {
+      this.spuAudioStats.lastPeak = 0;
+      this.spuAudioStats.lastRms = 0;
+      return emptyStereoAudio();
+    }
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    let offset = 0;
+    let peak = 0;
+    let sumSq = 0;
+    for (const chunk of chunks) {
+      for (let i = 0; i + 1 < chunk.length; i += 2) {
+        const l = chunk[i] / 32768;
+        const r = chunk[i + 1] / 32768;
+        left[offset] = l;
+        right[offset] = r;
+        offset += 1;
+        const al = Math.abs(l);
+        const ar = Math.abs(r);
+        if (al > peak) peak = al;
+        if (ar > peak) peak = ar;
+        sumSq += l * l + r * r;
+      }
+    }
+    const count = offset * 2;
+    this.spuAudioStats.drainedFrames += offset;
+    this.spuAudioStats.lastPeak = Math.min(1, peak);
+    this.spuAudioStats.lastRms = count > 0 ? Math.min(1, Math.sqrt(sumSq / count)) : 0;
+    return { left, right, mono: false };
   }
 
   getAudioSampleRate() {
-    return this.sampleRate;
+    return SPU_SAMPLE_RATE;
   }
 
   // --- execution -----------------------------------------------------------
@@ -1095,6 +1198,133 @@ export class PsxAdapter {
     };
   }
 
+  /** SPU state straight from the core: registers, reverb, IRQ, noise LFSR, 24 voices and audio output. */
+  _spuSnapshot() {
+    const spu = this.spu;
+    if (!spu) return null;
+    const u16 = (value) => (typeof value === 'number' && Number.isFinite(value) ? (value & 0xffff) : null);
+    const u32 = (value) => (typeof value === 'number' && Number.isFinite(value) ? (value >>> 0) : null);
+    const control = u16(spu.spuCnt);
+    const stat = typeof spu._computeSpuStat === 'function' ? (spu._computeSpuStat() & 0xffff) : null;
+    const mode = control === null ? null : (control >> 4) & 3;
+    const reverbRegisters = Array.isArray(spu.reverbRegisters)
+      ? spu.reverbRegisters.map((value) => value & 0xffff)
+      : null;
+    const sweepLevel = (sweep) => (sweep && typeof sweep === 'object' && Number.isFinite(sweep.currentLevel)
+      ? (sweep.currentLevel & 0xffff) : null);
+    const voiceList = Array.isArray(spu.voices) ? spu.voices : null;
+    const endxRegister = u32(spu.endxRegister);
+    const voices = voiceList ? voiceList.map((voice, index) => {
+      const v = voice && typeof voice === 'object' ? voice : {};
+      const regs = Array.isArray(v.regs) ? v.regs.map((value) => value & 0xffff) : null;
+      const reg = (slot) => (regs ? regs[slot] : null);
+      const phase = Number.isInteger(v.adsrPhase) ? v.adsrPhase : null;
+      const ssa = reg(3);
+      const lsax = reg(7);
+      return {
+        index,
+        phase,
+        phaseName: phase !== null ? (SPU_ADSR_PHASE_NAMES[phase] ?? null) : null,
+        active: phase !== null ? phase !== 0 : null,
+        adsrLevel: reg(6),
+        adsr1: reg(4),
+        adsr2: reg(5),
+        volumeLeft: reg(0),
+        volumeRight: reg(1),
+        currentLeft: sweepLevel(v.leftVolume),
+        currentRight: sweepLevel(v.rightVolume),
+        pitch: reg(2),
+        startSlot: ssa,
+        repeatSlot: lsax,
+        startAddress: ssa === null ? null : ((ssa * 8) & 0x7ffff),
+        repeatAddress: lsax === null ? null : ((lsax * 8) & 0x7ffff),
+        currentAddress: Number.isFinite(v.currentAddress) ? ((v.currentAddress * 8) & 0x7ffff) : null,
+        blockFlags: Number.isFinite(v.blockFlags) ? (v.blockFlags & 0xff) : null,
+        ignoreLoopAddress: typeof v.ignoreLoopAddress === 'boolean' ? v.ignoreLoopAddress : null,
+        endx: endxRegister === null ? null : ((endxRegister >>> index) & 1) !== 0,
+        keyOnDelay: Number.isFinite(v.keyOnDelay) ? v.keyOnDelay : null,
+        hasSamples: typeof v.hasSamples === 'boolean' ? v.hasSamples : null,
+      };
+    }) : null;
+    const fifo = Array.isArray(spu.fifo) ? spu.fifo.map((value) => value & 0xffff) : null;
+    const preset = typeof spu.getReverbPresetName === 'function' ? spu.getReverbPresetName() : null;
+    const audio = {
+      enabled: !!this.audio,
+      sampleRate: SPU_SAMPLE_RATE,
+      channels: 2,
+      stereo: true,
+      generatedFrames: Number.isFinite(spu.generatedFrames) ? spu.generatedFrames : null,
+      pendingFrames: Array.isArray(spu._pendingOutput) ? Math.floor(spu._pendingOutput.length / 2) : null,
+      queuedFrames: this.spuQueuedFrames,
+      droppedOutputSamples: Number.isFinite(spu.droppedOutputSamples) ? spu.droppedOutputSamples : null,
+      droppedFrames: this.spuAudioStats.droppedFrames,
+      drainedFrames: this.spuAudioStats.drainedFrames,
+      lastPeak: this.spuAudioStats.lastPeak,
+      lastRms: this.spuAudioStats.lastRms,
+    };
+    return {
+      voiceCount: SPU_VOICE_COUNT,
+      sampleRate: SPU_SAMPLE_RATE,
+      cyclesPerSample: SPU_CPU_CYCLES_PER_SAMPLE,
+      control,
+      status: stat,
+      enabled: control === null ? null : (control & 0x8000) !== 0,
+      unmuted: control === null ? null : (control & 0x4000) !== 0,
+      reverbMasterEnable: control === null ? null : (control & 0x0080) !== 0,
+      irq9Enable: control === null ? null : (control & 0x0040) !== 0,
+      transferMode: mode,
+      transferModeName: mode === null ? null : ['Stopped', 'ManualWrite', 'DMAwrite', 'DMAread'][mode],
+      transferAddressReg: u16(spu.transferAddressReg),
+      transferAddress: Number.isFinite(spu.transferAddress) ? (spu.transferAddress & 0x7ffff) : null,
+      transferControl: u16(spu.transferControl),
+      transferFifo: fifo,
+      transferFifoCapacity: SPU_FIFO_HALFWORDS,
+      transferBusy: stat === null ? null : (stat & 0x0400) !== 0,
+      dmaRequest: stat === null ? null : (stat & 0x0080) !== 0,
+      dmaReadRequest: stat === null ? null : (stat & 0x0100) !== 0,
+      dmaWriteRequest: stat === null ? null : (stat & 0x0200) !== 0,
+      secondHalfCapture: stat === null ? null : (stat & 0x0800) !== 0,
+      fifoOverflowCount: Number.isFinite(spu.fifoOverflowCount) ? spu.fifoOverflowCount : null,
+      ignoredDataWrites: Number.isFinite(spu.ignoredDataWrites) ? spu.ignoredDataWrites : null,
+      ignoredRegisterWrites: Number.isFinite(spu.ignoredRegisterWrites) ? spu.ignoredRegisterWrites : null,
+      ignored8BitWrites: Number.isFinite(spu.ignored8BitWrites) ? spu.ignored8BitWrites : null,
+      mainVolumeRegisters: Array.isArray(spu.mainVolumeRegisters)
+        ? spu.mainVolumeRegisters.map((value) => value & 0xffff) : null,
+      mainVolumes: Array.isArray(spu.mainVolumes) ? spu.mainVolumes.map(sweepLevel) : null,
+      reverbOutVolumes: Array.isArray(spu.reverbOutVolumes)
+        ? spu.reverbOutVolumes.map((value) => value & 0xffff) : null,
+      cdAudioVolumes: Array.isArray(spu.cdAudioVolumes)
+        ? spu.cdAudioVolumes.map((value) => value & 0xffff) : null,
+      externalVolumes: Array.isArray(spu.externalVolumes)
+        ? spu.externalVolumes.map((value) => value & 0xffff) : null,
+      reverbPreset: preset,
+      reverbMBase: u16(spu.reverbMBase),
+      reverbBaseByteAddress: Number.isFinite(spu.reverbBaseByteAddress) ? (spu.reverbBaseByteAddress & 0x7ffff) : null,
+      reverbWorkAreaSize: Number.isFinite(spu.reverbWorkAreaSize) ? spu.reverbWorkAreaSize : null,
+      reverbRegisters,
+      reverbRegisterCount: SPU_REVERB_REGISTER_COUNT,
+      irqAddress: u16(spu.irqAddress),
+      irqByteAddress: Number.isFinite(spu.irqAddress) ? ((spu.irqAddress * 8) & 0x7ffff) : null,
+      irq9Flag: typeof spu.irq9Flag === 'boolean' ? spu.irq9Flag : null,
+      irqLine: typeof spu.irqLine === 'boolean' ? spu.irqLine : null,
+      irqTriggerable: typeof spu._irqTriggerable === 'function' ? !!spu._irqTriggerable() : null,
+      keyOnRegister: u32(spu.keyOnRegister),
+      keyOffRegister: u32(spu.keyOffRegister),
+      keyOnPending: u32(spu.keyOnPending),
+      keyOffPending: u32(spu.keyOffPending),
+      pitchModulationRegister: u32(spu.pitchModulationRegister),
+      noiseModeRegister: u32(spu.noiseModeRegister),
+      reverbOnRegister: u32(spu.reverbOnRegister),
+      endxRegister: endxRegister === null ? null : (endxRegister & 0xffffff),
+      noiseLevel: u16(spu.noiseLevel),
+      noiseTimer: Number.isFinite(spu.noiseTimer) ? spu.noiseTimer : null,
+      noiseStep: control === null ? null : 4 + ((control >> 8) & 3),
+      noiseShift: control === null ? null : (control >> 10) & 0x0f,
+      voices,
+      audio,
+    };
+  }
+
   /** GPU state straight from the core: GPUSTAT, registers, live VRAM, last commands. */
   _gpuSnapshot() {
     const gpu = this.gpu;
@@ -1233,6 +1463,7 @@ export class PsxAdapter {
       gpu: this._gpuSnapshot(),
       dma: this._dmaSnapshot(),
       cdrom: this._cdromSnapshot(),
+      spu: this._spuSnapshot(),
       timers: this._timersSnapshot(),
       interrupts: this._interruptsSnapshot(),
       controller: this._controllerSnapshot(),
@@ -1251,11 +1482,18 @@ export class PsxAdapter {
         size: snap.program.romSize,
         hash: snap.program.romHash,
       },
-      audio: { supported: false, reason: 'SPU is not implemented in the PSX core yet' },
+      audio: {
+        supported: true,
+        sampleRate: SPU_SAMPLE_RATE,
+        channels: 2,
+        stereo: true,
+        source: 'PsxSpu stereo samples callback',
+      },
+      audioOutput: snap.spu ? { ...snap.spu.audio } : null,
       saveState: { supported: false },
       controller: { ...snap.controller, supported: true, interface: 'sio0', padModel: 'DigitalPad 5A41' },
       inputs: { supported: true, keyboard: true, gamepad: true },
-      modelLimits: Object.freeze(['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']),
+      modelLimits: Object.freeze(['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']),
     };
   }
 }

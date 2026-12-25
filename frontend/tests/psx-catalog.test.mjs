@@ -39,14 +39,23 @@ const PSX_PROGRAMS_R41 = [
   'cdrom-read-form2-whole.hex',
   'cdrom-error-paths.hex',
 ];
-const PSX_PROGRAMS = [...PSX_PROGRAMS_R39, ...PSX_PROGRAMS_R40, ...PSX_PROGRAMS_R41];
+const PSX_PROGRAMS_R42 = [
+  'spu-adsr.hex',
+  'spu-loop.hex',
+  'spu-noise.hex',
+  'spu-pitch.hex',
+  'spu-reverb.hex',
+  'spu-transfer.hex',
+  'spu-irq.hex',
+];
+const PSX_PROGRAMS = [...PSX_PROGRAMS_R39, ...PSX_PROGRAMS_R40, ...PSX_PROGRAMS_R41, ...PSX_PROGRAMS_R42];
 
-test('round 32/33/34/35: 22 PSX test programs are catalog entries with DE/EN labels, keywords and summaries', () => {
+test('round 32/33/34/35/36: 29 PSX test programs are catalog entries with DE/EN labels, keywords and summaries', () => {
   assert.deepEqual(ROM_GROUPS, ['nes', 'gb', 'sms', 'psx']);
   assert.equal(GROUP_LABEL_KEYS.psx, 'romPicker.groupPsx');
   assert.equal(FILTER_LABEL_KEYS.psx, 'romPicker.filterPsx');
-  assert.deepEqual(groupCounts(ROM_CATALOG), { all: 241, nes: 113, gb: 83, sms: 23, psx: 22 });
-  assert.deepEqual(accuracyCounts(ROM_CATALOG), { all: 241, exact: 191, partial: 48, undetermined: 2, approximate: 0 });
+  assert.deepEqual(groupCounts(ROM_CATALOG), { all: 248, nes: 113, gb: 83, sms: 23, psx: 29 });
+  assert.deepEqual(accuracyCounts(ROM_CATALOG), { all: 248, exact: 198, partial: 48, undetermined: 2, approximate: 0 });
 
   for (const file of PSX_FILES) {
     const entry = catalogEntry(file);
@@ -99,9 +108,21 @@ test('round 32/33/34/35: 22 PSX test programs are catalog entries with DE/EN lab
     assert.match(entry.summary.de, /keine CD-Images/);
     assert.match(entry.summary.en, /no CD images/);
   }
+  for (const file of PSX_PROGRAMS_R42) {
+    const entry = catalogEntry(file);
+    assert.match(entry.keywords, /round 42/);
+    assert.match(entry.keywords, /r42/);
+    assert.match(entry.keywords, /\bspu\b/);
+    assert.match(entry.keywords, /audio/);
+    assert.equal(entry.topic, 'spu', `${file} is grouped as Audio/SPU`);
+    assert.match(entry.de, /^PSX · Audio\/SPU · /);
+    assert.match(entry.en, /^PSX · Audio\/SPU · /);
+    assert.doesNotMatch(entry.summary.de, /R41-Test-Image|keine CD-Images/);
+    assert.doesNotMatch(entry.summary.en, /R41 test image|no CD images/);
+  }
 
   const psx = filterRomCatalog(ROM_CATALOG, { filter: 'psx' });
-  assert.equal(psx.matches, 22);
+  assert.equal(psx.matches, 29);
   assert.deepEqual(psx.groups.map((g) => g.id), ['psx']);
   assert.deepEqual(psx.groups[0].entries.map((e) => e.file).sort(), [...PSX_FILES, ...PSX_PROGRAMS].sort());
 
@@ -126,7 +147,7 @@ test('round 32/33/34/35: 22 PSX test programs are catalog entries with DE/EN lab
   // Round 33 program search words (GPU/DMA, DE and EN).
   const psxFilesFor = (query) => (filterRomCatalog(ROM_CATALOG, { query }).groups.find((g) => g.id === 'psx')?.entries ?? [])
     .map((e) => e.file).sort();
-  assert.deepEqual(psxFilesFor('dma'), ['dma-block.hex', 'dma-linked-list.hex']);
+  assert.deepEqual(psxFilesFor('dma'), ['dma-block.hex', 'dma-linked-list.hex', 'spu-transfer.hex']);
   assert.equal(psxFilesFor('gpu').length, 9);
   assert.equal(psxFilesFor('round 39').length, 9);
   assert.equal(psxFilesFor('r39').length, 9);
@@ -160,7 +181,7 @@ test('round 32/33/34/35: 22 PSX test programs are catalog entries with DE/EN lab
   check('5a41', 'pad-query.hex');
   check('select-gate', 'pad-query.hex');
   check('select gate', 'pad-query.hex');
-  assert.deepEqual(psxFilesFor('dma'), ['dma-block.hex', 'dma-linked-list.hex']);
+  assert.deepEqual(psxFilesFor('dma'), ['dma-block.hex', 'dma-linked-list.hex', 'spu-transfer.hex']);
   assert.equal(psxFilesFor('gpu').length, 9);
 
   // Round 35 CD-ROM program search words (DE and EN).
@@ -185,9 +206,38 @@ test('round 32/33/34/35: 22 PSX test programs are catalog entries with DE/EN lab
   check('keine CD-Images', 'cdrom-error-paths.hex');
   check('no CD images', 'cdrom-error-paths.hex');
   assert.ok(!psxFilesFor('cdrom').includes('pad-query.hex'));
+
+  // Round 36 SPU program search words (DE and EN).
+  const r42Sorted = [...PSX_PROGRAMS_R42].sort();
+  assert.deepEqual(psxFilesFor('r42'), r42Sorted);
+  assert.deepEqual(psxFilesFor('round 42'), r42Sorted);
+  assert.deepEqual(psxFilesFor('audio/spu'), r42Sorted);
+  assert.deepEqual(psxFilesFor('spu-adsr'), ['spu-adsr.hex']);
+  for (const file of PSX_PROGRAMS_R42) check('spu', file);
+  check('adsr', 'spu-adsr.hex');
+  check('key on', 'spu-adsr.hex');
+  check('spu-loop', 'spu-loop.hex');
+  check('end+mute', 'spu-loop.hex');
+  check('endx', 'spu-loop.hex');
+  check('spu-noise', 'spu-noise.hex');
+  check('lfsr', 'spu-noise.hex');
+  check('non0', 'spu-noise.hex');
+  check('spu-pitch', 'spu-pitch.hex');
+  check('pmon', 'spu-pitch.hex');
+  check('spu-reverb', 'spu-reverb.hex');
+  check('hall-preset', 'spu-reverb.hex');
+  check('work-area', 'spu-reverb.hex');
+  check('spu-transfer', 'spu-transfer.hex');
+  check('manualwrite', 'spu-transfer.hex');
+  check('overflow', 'spu-transfer.hex');
+  check('spu-irq', 'spu-irq.hex');
+  check('irq9', 'spu-irq.hex');
+  check('irqa', 'spu-irq.hex');
+  assert.ok(!psxFilesFor('r42').includes('cdrom-commands.hex'));
+  assert.ok(!psxFilesFor('r41').some((file) => file.startsWith('spu-')));
 });
 
-test('round 32/33/34/35: PSX search terms return no false positives and the checker counts 241 = 241', () => {
+test('round 32/33/34/35/36: PSX search terms return no false positives and the checker counts 248 = 248', () => {
   const exceptions = filterRomCatalog(ROM_CATALOG, { query: 'syscall' });
   assert.deepEqual(exceptions.groups.find((g) => g.id === 'psx')?.entries.map((e) => e.file), ['exceptions.hex']);
   const arith = filterRomCatalog(ROM_CATALOG, { query: 'arithmetic overflow' });
@@ -197,9 +247,9 @@ test('round 32/33/34/35: PSX search terms return no false positives and the chec
 
   const result = checkRomCatalog();
   assert.equal(result.ok, true);
-  assert.equal(result.files.length, 241);
-  assert.equal(result.listed.length, 241);
-  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 22 });
+  assert.equal(result.files.length, 248);
+  assert.equal(result.listed.length, 248);
+  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 29 });
   assert.deepEqual(result.missing, []);
   assert.deepEqual(result.extra, []);
   assert.deepEqual(result.duplicates, []);
@@ -208,7 +258,8 @@ test('round 32/33/34/35: PSX search terms return no false positives and the chec
   const script = readFileSync(new URL('../../scripts/check-rom-catalog.mjs', import.meta.url), 'utf8');
   assert.ok(!script.includes('CORE_ONLY_PSX_PROGRAMS'), 'round-40 exception is removed from the frontend check');
   assert.ok(!script.includes('CORE_ONLY_CDROM_PROGRAMS'), 'round-41 core-only exception is removed from the frontend check');
-  assert.ok(!result.files.includes('x') && result.ok, 'all 17 programs are checked directly');
+  assert.ok(!script.includes('SPU_ONLY_TEST_PROGRAMS'), 'round-42 core-only exception is removed from the frontend check');
+  assert.ok(!result.files.includes('x') && result.ok, 'all 24 programs are checked directly');
 });
 
 test('round 33: catalog paths, picker routing, build copy and notice markup cover the program folder', () => {
@@ -222,14 +273,16 @@ test('round 33: catalog paths, picker routing, build copy and notice markup cove
   assert.ok(build.includes("source !== 'tests/psx/programs'"), 'build filter keeps the programs folder');
 });
 
-test('round 32/33/34/35 i18n: PSX picker, notice, FPS hint and ROM-info keys exist in DE and EN as ℹ notes, never ⚠', () => {
+test('round 32/33/34/35/36 i18n: PSX picker, notice, FPS hint and ROM-info keys exist in DE and EN as ℹ notes, never ⚠', () => {
   const keys = [
     'psx.notice',
     'psx.fpsHint',
     'romPicker.filterPsx',
     'romPicker.groupPsx',
+    'romPicker.topicSpu',
     'romInfo.psxFacts',
     'romInfo.psxGpuNote',
+    'romInfo.psxSpuNote',
     'romInfo.psxCdromNote',
     'romInfo.psxTimerNote',
     'romInfo.psxLimits',
@@ -245,25 +298,35 @@ test('round 32/33/34/35 i18n: PSX picker, notice, FPS hint and ROM-info keys exi
   assert.match(t('de', 'psx.notice'), /^ℹ /);
   assert.match(t('en', 'psx.notice'), /^ℹ /);
   for (const lang of ['de', 'en']) {
-    // GPU, DMA, timers, INTC, controller and CD-ROM now work and appear as present.
+    // GPU, DMA, timers, INTC, controller, CD-ROM and SPU now work and appear as present.
     assert.match(t(lang, 'psx.notice'), /GPU/, `${lang} notice names GPU as present`);
     assert.match(t(lang, 'psx.notice'), /DMA/, `${lang} notice names DMA as present`);
     assert.match(t(lang, 'psx.notice'), /Timer|timer/, `${lang} notice names timers as present`);
     assert.match(t(lang, 'psx.notice'), /INTC/, `${lang} notice names INTC as present`);
     assert.match(t(lang, 'psx.notice'), /Controller|controller/, `${lang} notice names controller as present`);
     assert.match(t(lang, 'psx.notice'), /CD-ROM/, `${lang} notice names CD-ROM as present`);
+    assert.match(t(lang, 'psx.notice'), /SPU/, `${lang} notice names SPU as present`);
     assert.match(t(lang, 'psx.notice'), /keine CD-Images|no CD images/, `${lang} notice says no CD images load`);
-    for (const term of ['SPU', 'GTE', 'MMU/TLB']) {
+    assert.match(t(lang, 'psx.notice'), /SPU- und CD-ROM-Modellwerte sind Hinweise|SPU and CD-ROM model values are info notes/, `${lang} notice calls SPU/CD-ROM values info notes`);
+    assert.match(t(lang, 'romPicker.topicSpu'), /^Audio\/SPU$/);
+    for (const term of ['GTE', 'MMU/TLB']) {
       assert.ok(t(lang, 'romInfo.psxLimits').includes(term), `${lang} romInfo limits name ${term}`);
       assert.ok(t(lang, 'psx.notice').includes(term), `${lang} notice names ${term} as missing`);
     }
+    assert.doesNotMatch(t(lang, 'romInfo.psxLimits'), /SPU/, `${lang} romInfo limits no longer list SPU as missing`);
+    assert.match(t(lang, 'romInfo.psxFacts'), /SPU \(24 ADPCM/, `${lang} facts list SPU`);
+    assert.match(t(lang, 'romInfo.psxSpuNote'), /^(Hinweis zum SPU-Modell|SPU model note)/, `${lang} SPU note is an info note`);
+    for (const term of ['768 CPU', 'Gaussian-Interpolation|Gaussian interpolation', '512er-Tabelle|512-entry', '39-Tap-FIR|39-tap FIR', '20-Tap-Upsampler|20-tap upsampler', '10 Presets|10 presets', '32 CPU-Zyklen|32 CPU cycles', 'kein Fehler|not an error', 'DMA4|DMA4', 'Reverb-IRQs|reverb IRQs']) {
+      assert.match(t(lang, 'romInfo.psxSpuNote'), new RegExp(term), `${lang} SPU note names ${term}`);
+    }
+    assert.doesNotMatch(t(lang, 'romInfo.psxSpuNote'), /⚠/);
     assert.match(t(lang, 'romInfo.psxLimits'), /Cache|cache/);
     assert.match(t(lang, 'psx.notice'), /Cache|cache/);
     assert.match(t(lang, 'romInfo.psxLimits'), /BIOS\/HLE/, `${lang} romInfo limits name BIOS/HLE`);
     assert.match(t(lang, 'psx.notice'), /BIOS\/HLE/);
     assert.match(t(lang, 'romInfo.psxLimits'), /keine CD-Images|no CD images/, `${lang} limits state no CD images`);
     assert.match(t(lang, 'romInfo.psxLimits'), /^(Hinweis|Note) /, `${lang} romInfo limits are an ℹ note`);
-    assert.doesNotMatch(t(lang, 'romInfo.psxLimits'), /CD-ROM|GPU|DMA|\bTimer\b|INTC|\bController\b/, `${lang} limits no longer list CD-ROM/GPU/DMA/timer/INTC/controller as missing`);
+    assert.doesNotMatch(t(lang, 'romInfo.psxLimits'), /CD-ROM|GPU|DMA|\bTimer\b|INTC|\bController\b|SPU/, `${lang} limits no longer list CD-ROM/GPU/DMA/timer/INTC/controller/SPU as missing`);
     assert.match(t(lang, 'romInfo.psxFacts'), /GPU/, `${lang} facts list GPU`);
     assert.match(t(lang, 'romInfo.psxFacts'), /DMA/, `${lang} facts list DMA`);
     assert.match(t(lang, 'romInfo.psxFacts'), /Timer|timer/, `${lang} facts list timers`);
@@ -288,7 +351,7 @@ test('round 32/33/34/35 i18n: PSX picker, notice, FPS hint and ROM-info keys exi
     assert.match(t(lang, 'romInfo.psxTimerNote'), /100/);
     assert.match(t(lang, 'romInfo.psxTimerNote'), /\.$/);
     assert.equal((t(lang, 'romInfo.psxTimerNote').match(/[.!?](\s|$)/g) || []).length, 1, 'timer assumptions are one sentence');
-    for (const key of ['romInfo.psxFacts', 'romInfo.psxGpuNote', 'romInfo.psxCdromNote', 'romInfo.psxTimerNote', 'romInfo.psxLimits', 'romInfo.psxNeedsImage', 'romInfo.psxNotProgram']) {
+    for (const key of ['romInfo.psxFacts', 'romInfo.psxGpuNote', 'romInfo.psxSpuNote', 'romInfo.psxCdromNote', 'romInfo.psxTimerNote', 'romInfo.psxLimits', 'romInfo.psxNeedsImage', 'romInfo.psxNotProgram']) {
       assert.doesNotMatch(t(lang, key), /⚠/);
     }
     assert.match(t(lang, 'romInfo.psxNotProgram'), /BIOS/i);
@@ -304,5 +367,5 @@ test('round 32/33/34/35 i18n: PSX picker, notice, FPS hint and ROM-info keys exi
   assert.ok(html.includes('id="psx-notice"'), 'PSX notice element present');
   assert.match(html, /id="psx-notice-text"[^>]*data-i18n="psx\.notice"/);
   assert.match(html, /id="psx-fps-hint"[^>]*hidden/);
-  assert.ok(html.includes('Alle 241 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 248 Testprogramme'), 'picker fallback count is current');
 });

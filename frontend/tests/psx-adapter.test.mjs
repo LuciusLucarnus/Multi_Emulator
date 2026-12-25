@@ -48,7 +48,7 @@ test('round 32 PSX: core info, screen, audio and unsupported features', () => {
   assert.equal(info.mock, false);
   assert.equal(info.capabilities.debugger, true);
   assert.equal(info.capabilities.graphics, true);
-  assert.equal(info.capabilities.audio, false);
+  assert.equal(info.capabilities.audio, true);
   assert.equal(info.capabilities.saveStates, false);
   assert.equal(info.capabilities.breakpoints, true);
   assert.equal(info.capabilities.disassembleAround, true);
@@ -207,13 +207,13 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(gfx.rom.format, PSX_HEX_FORMAT);
   assert.equal(gfx.rom.size, readBin('alu.hex').length);
   assert.equal(gfx.rom.hash, adapter.romHash);
-  assert.equal(gfx.audio.supported, false);
+  assert.equal(gfx.audio.supported, true);
   assert.equal(gfx.saveState.supported, false);
   assert.equal(gfx.controller.supported, true);
   assert.equal(typeof gfx.controller.mode, 'number', 'graphics snapshot keeps the live controller registers');
   assert.ok(gfx.controller.pad && gfx.controller.pad.present, 'graphics snapshot keeps the DigitalPad state');
   assert.equal(gfx.inputs.supported, true);
-  assert.deepEqual([...gfx.modelLimits], ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
   assert.equal(gfx.program.origin, 0x80010000);
   assert.equal(typeof gfx.cdrom.hsts, 'number', 'graphics snapshot carries the live CD-ROM controller state');
   assert.equal(gfx.cdrom.imageLoaded, false, 'the frontend loads no CD image');
@@ -581,7 +581,7 @@ test('round 33 PSX: GPU and DMA snapshots start clean and the first frame is bla
   const gfx = adapter.getGraphicsSnapshot();
   assert.equal(gfx.kind, 'psx');
   assert.ok(gfx.gpu && gfx.dma && gfx.timers && gfx.interrupts && gfx.controller, 'graphics snapshot carries GPU, DMA, timer, INTC and controller state');
-  assert.deepEqual([...gfx.modelLimits], ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
   assert.equal(gfx.cdrom.imageLoaded, false);
 });
 
@@ -957,7 +957,7 @@ test('round 35 PSX: the adapter builds the core CD-ROM unit, loads no image and 
   assert.equal(cd.counters.commandWrites, 0);
   const gfx = adapter.getGraphicsSnapshot();
   assert.ok(gfx.cdrom, 'graphics snapshot carries the CD-ROM state');
-  assert.deepEqual(gfx.modelLimits, ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual(gfx.modelLimits, ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
   // Reset keeps the snapshot clean and the controller attached.
   adapter.reset();
   assert.equal(adapter.getDebugSnapshot().cdrom.hsts, 0x18);
@@ -1074,4 +1074,188 @@ test('round 35 PSX: the four R41 CD-ROM programs are rejected honestly; no image
   const ok = makeProgram('gpu-fill.hex');
   assert.equal(ok.cdrom.image, null);
   assert.throws(() => ok.loadROM(readProg('cdrom-commands.hex')), /needs a CD-ROM image/);
+});
+
+// ---- Round 36: SPU in the adapter, stereo audio, honest silence ------------
+
+const SPU_PROGRAMS_R42 = [
+  'spu-adsr.hex',
+  'spu-loop.hex',
+  'spu-noise.hex',
+  'spu-pitch.hex',
+  'spu-reverb.hex',
+  'spu-transfer.hex',
+  'spu-irq.hex',
+];
+
+test('round 36 PSX: the adapter builds the core SPU and exposes the live register and voice snapshot', () => {
+  const adapter = makeProgram('gpu-fill.hex');
+  assert.equal(adapter.spu, adapter.machine.spu, 'adapter points at the core SPU');
+  const snap = adapter.getDebugSnapshot();
+  const spu = snap.spu;
+  assert.ok(spu && typeof spu === 'object');
+  assert.equal(spu.voiceCount, 24);
+  assert.equal(spu.sampleRate, 44100);
+  assert.equal(spu.cyclesPerSample, 768);
+  assert.equal(spu.control, 0);
+  assert.equal(spu.status, 0);
+  assert.equal(spu.enabled, false);
+  assert.equal(spu.unmuted, false);
+  assert.equal(spu.transferAddressReg, 0);
+  assert.equal(spu.transferAddress, 0);
+  assert.equal(spu.transferMode, 0);
+  assert.equal(spu.transferModeName, 'Stopped');
+  assert.deepEqual(spu.transferFifo, []);
+  assert.equal(spu.transferFifoCapacity, 32);
+  assert.deepEqual(spu.mainVolumeRegisters, [0, 0]);
+  assert.deepEqual(spu.mainVolumes, [0, 0]);
+  assert.equal(spu.reverbPreset, 'Custom');
+  assert.equal(spu.reverbRegisters.length, 32);
+  assert.equal(spu.reverbRegisterCount, 32);
+  assert.equal(spu.reverbMBase, 0);
+  assert.equal(spu.reverbBaseByteAddress, 0);
+  assert.equal(spu.reverbWorkAreaSize, 0x80000);
+  assert.equal(spu.irqAddress, 0);
+  assert.equal(spu.irqByteAddress, 0);
+  assert.equal(spu.irq9Flag, false);
+  assert.equal(spu.irqLine, false);
+  assert.equal(spu.irq9Enable, false);
+  assert.equal(spu.keyOnRegister, 0);
+  assert.equal(spu.keyOffRegister, 0);
+  assert.equal(spu.pitchModulationRegister, 0);
+  assert.equal(spu.noiseModeRegister, 0);
+  assert.equal(spu.reverbOnRegister, 0);
+  assert.equal(spu.endxRegister, 0);
+  assert.equal(spu.noiseLevel, 1);
+  assert.equal(spu.noiseStep, 4);
+  assert.equal(spu.noiseShift, 0);
+  assert.equal(spu.voices.length, 24);
+  for (const voice of spu.voices) {
+    assert.equal(voice.active, false);
+    assert.equal(voice.phase, 0);
+    assert.equal(voice.phaseName, 'Off');
+    assert.equal(voice.endx, false);
+    assert.equal(voice.adsrLevel, 0);
+  }
+  assert.equal(spu.audio.enabled, false, 'makeProgram builds the adapter with audio: false');
+  assert.equal(spu.audio.sampleRate, 44100);
+  assert.equal(spu.audio.channels, 2);
+  assert.equal(spu.audio.generatedFrames, 0);
+  assert.equal(spu.audio.drainedFrames, 0);
+  assert.equal(spu.audio.lastPeak, 0);
+  const gfx = adapter.getGraphicsSnapshot();
+  assert.equal(gfx.audio.supported, true);
+  assert.equal(gfx.audio.sampleRate, 44100);
+  assert.equal(gfx.audio.channels, 2);
+  assert.equal(gfx.audio.stereo, true);
+  assert.match(gfx.audio.source, /PsxSpu stereo samples callback/);
+  assert.equal(gfx.audioOutput.enabled, false);
+  assert.ok(gfx.spu && gfx.spu.voices.length === 24, 'graphics snapshot carries the SPU state');
+  assert.deepEqual([...gfx.modelLimits], ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  // Reset keeps the SPU attached and the snapshot clean.
+  adapter.reset();
+  assert.equal(adapter.spu, adapter.machine.spu);
+  assert.equal(adapter.getDebugSnapshot().spu.audio.generatedFrames, 0);
+});
+
+test('round 36 PSX: the seven R42 SPU programs run without an image and drive registers, voices and stereo audio', () => {
+  for (const file of SPU_PROGRAMS_R42) {
+    const bytes = readProg(file);
+    const parsed = parsePsxTestProgram(bytes);
+    assert.equal(parsed.ok, true, `${file} is valid PolyCore hex`);
+    assert.equal(parsed.usesCdrom, false, `${file} needs no CD-ROM window`);
+    const info = inspectPsxRom(bytes);
+    assert.equal(info.supported, true, `${file} runs in the frontend`);
+    const adapter = new PsxAdapter({ system: PSX, rom: bytes, audio: true });
+    let result = adapter.runFrame(0);
+    for (let i = 0; i < 8 && !adapter.isHalted(); i++) result = adapter.runFrame(0);
+    assert.equal(adapter.isHalted(), true, `${file} reaches its halt loop`);
+    assert.ok(result.instructions > 0);
+    const snap = adapter.getDebugSnapshot().spu;
+    assert.ok(snap.audio.generatedFrames > 0, `${file} SPU generated stereo frames`);
+    assert.equal(snap.audio.enabled, true);
+    const stereo = adapter.drainAudioStereo();
+    assert.ok(stereo.left.length > 0 && stereo.left.length === stereo.right.length, `${file} drains L/R`);
+    assert.equal(stereo.mono, false);
+    for (let i = 0; i < stereo.left.length; i++) {
+      assert.ok(Math.abs(stereo.left[i]) <= 1 && Math.abs(stereo.right[i]) <= 1, `${file} sample in range`);
+      assert.ok(Number.isFinite(stereo.left[i]) && Number.isFinite(stereo.right[i]));
+    }
+    const after = adapter.getDebugSnapshot().spu;
+    assert.equal(after.audio.drainedFrames, stereo.left.length);
+    assert.equal(after.audio.generatedFrames, stereo.left.length, `${file} all frames drained`);
+    assert.ok(after.audio.lastPeak > 0.001, `${file} output is audible, not silent`);
+    assert.ok(after.audio.lastRms > 0);
+    assert.equal(after.audio.queuedFrames, 0);
+    assert.equal(adapter.drainAudioStereo().left.length, 0, 'second drain is empty');
+    assert.equal(adapter.drainAudio().length, 0);
+  }
+});
+
+test('round 36 PSX: live SPU state shows KON/ENDX, the Hall reverb preset and IRQ9; silent output is reported as silent', () => {
+  const loop = new PsxAdapter({ system: PSX, rom: readProg('spu-loop.hex') });
+  loop.runFrame(0);
+  let spu = loop.getDebugSnapshot().spu;
+  assert.equal(spu.enabled, true);
+  assert.equal(spu.unmuted, true);
+  assert.equal(spu.keyOnRegister, 0x3);
+  assert.equal(spu.endxRegister & 0x3, 0x3);
+  assert.equal(spu.voices[0].active, true);
+  assert.equal(spu.voices[0].endx, true);
+  assert.equal(spu.voices[0].phaseName, 'Sustain');
+  assert.ok(spu.voices[0].adsrLevel > 0);
+  assert.ok(spu.voices[0].currentLeft > 0);
+  assert.equal(spu.voices[1].active, false);
+  assert.equal(spu.voices[2].active, false);
+
+  const reverb = new PsxAdapter({ system: PSX, rom: readProg('spu-reverb.hex') });
+  reverb.runFrame(0);
+  spu = reverb.getDebugSnapshot().spu;
+  assert.equal(spu.reverbPreset, 'Hall');
+  assert.equal(spu.reverbMBase, 0xea44);
+  assert.equal(spu.reverbBaseByteAddress, (0xea44 << 3) & 0x7ffff);
+  assert.equal(spu.reverbRegisters.length, 32);
+  assert.ok(spu.reverbRegisters.some((value) => value !== 0), 'Hall registers are live');
+  assert.equal(spu.reverbMasterEnable, true);
+
+  const irq = new PsxAdapter({ system: PSX, rom: readProg('spu-irq.hex') });
+  irq.runFrame(0);
+  const irqSnap = irq.getDebugSnapshot();
+  spu = irqSnap.spu;
+  assert.equal(spu.irqAddress, 0x0400);
+  assert.equal(spu.irqByteAddress, 0x2000);
+  assert.equal(spu.irq9Enable, false, 'handler cleared SPUCNT bit 6');
+  assert.equal(spu.irq9Flag, false, 'acknowledged at the halt loop');
+  assert.equal(spu.irqLine, false, 'IRQ9 enable cleared, line released');
+  assert.equal(irqSnap.interrupts.sources[9].name, 'SPU');
+  // The program log records the IRQ9 flag and pending I_STAT.9 seen during the run.
+  const logAt = (offset) => {
+    const bytes = irq.readMemory(0x8001f000 + offset, 4);
+    return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+  };
+  assert.equal(logAt(0x08), 1, 'handler ran exactly once');
+  assert.equal(logAt(0x20), 0x0040, 'late masked RAM IRQ saw STATX.IRQ9');
+  assert.equal(logAt(0x24), 0x0200, 'late masked RAM IRQ left I_STAT.9 pending');
+
+  // Silent program with host audio enabled: an enabled SPU renders frames, all samples are zero.
+  const alu = new PsxAdapter({ system: PSX, rom: readBin('alu.hex'), audio: true });
+  alu.spu.write16(0x1aa, 0xc000); // SPUCNT: enable + unmute, no voice keyed on
+  alu.spu.tick(768 * 1200); // 1200 stereo frames with no voice playing
+  alu.spu.flushSamples();
+  const before = alu.getDebugSnapshot().spu.audio;
+  assert.ok(before.generatedFrames > 0, 'the SPU renders frames even when no voice plays');
+  assert.equal(before.enabled, true);
+  const stereo = alu.drainAudioStereo();
+  assert.ok(stereo.left.length > 0);
+  assert.ok(stereo.left.every((value) => value === 0) && stereo.right.every((value) => value === 0));
+  const after = alu.getDebugSnapshot().spu.audio;
+  assert.equal(after.drainedFrames, stereo.left.length);
+  assert.equal(after.lastPeak, 0, 'silence is reported as silence, never as audible output');
+  assert.equal(after.lastRms, 0);
+  // Raw drain keeps the stereo L,R order as normalized floats.
+  const tone = new PsxAdapter({ system: PSX, rom: readProg('spu-adsr.hex'), audio: true });
+  tone.runFrame(0);
+  const raw = tone.drainAudio();
+  assert.ok(raw.length > 0 && raw.length % 2 === 0);
+  assert.ok(raw.some((value) => value !== 0));
 });

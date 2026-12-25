@@ -226,9 +226,9 @@ export function psxSystemRows(gfx) {
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
   return [
-    ['Core', 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline). One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
+    ['Core', 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
-    ['Model limits', 'ℹ SPU, GTE, MMU/TLB, cache, BIOS/HLE missing', 'ℹ Model limits, not errors: SPU, GTE, MMU/TLB, cache and BIOS/HLE are not built yet. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Audio is silent; display output is a fixed 320×240 RGB888 frame.'],
+    ['Model limits', 'ℹ GTE, MMU/TLB, cache, BIOS/HLE missing', 'ℹ Model limits, not errors: GTE, MMU/TLB, cache and BIOS/HLE are not built yet. ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
     ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run CD-ROM test programs that need the core-owned R41 image), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
     ['Save state', NA, 'Save states and rewind are not implemented in the PSX core yet (not available, not an error).'],
     ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
@@ -857,4 +857,266 @@ export function psxControllerRows(controller, lang = 'en') {
     ['Unavailable hardware', na, `The core models the digital pad (ID 5A41) on SIO0 only: analog pad pressure, memory card, multitap, rumble, exact SCK/bit timing, TX/RX FIFO interrupts and SIO1 are ${na}.`],
   ];
   return rows;
+}
+
+// ---- SPU (Round 36) --------------------------------------------------------
+
+const SPU_TRANSFER_MODE_NAMES = Object.freeze(['Stopped', 'ManualWrite', 'DMAwrite', 'DMAread']);
+const SPU_ADSR_PHASE_LABELS = Object.freeze(['Off', 'Attack', 'Decay', 'Sustain', 'Release']);
+const hex5 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(5, '0');
+const hex6 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(6, '0');
+
+function spuBit(value, mask, na) {
+  return value === null ? na : (value & mask) !== 0 ? 'set' : 'clear';
+}
+
+/** SPU rows: control, status, transfer address/FIFO, main volume, reverb registers, IRQ address/flags, noise LFSR, audio output. */
+export function psxSpuRows(spu, lang = 'en') {
+  const na = naFor(lang);
+  const s = spu && typeof spu === 'object' ? spu : null;
+  const control = s && isNum(s.control) ? (s.control & 0xffff) : null;
+  const status = s && isNum(s.status) ? (s.status & 0xffff) : null;
+  const mode = control === null ? null : (control >> 4) & 3;
+  const transferFifo = s && Array.isArray(s.transferFifo) ? s.transferFifo.map((v) => v & 0xffff) : null;
+  const fifoCapacity = s && isNum(s.transferFifoCapacity) ? s.transferFifoCapacity : 32;
+  const mainRegs = s && Array.isArray(s.mainVolumeRegisters) ? s.mainVolumeRegisters : null;
+  const mainVols = s && Array.isArray(s.mainVolumes) ? s.mainVolumes : null;
+  const reverbRegs = s && Array.isArray(s.reverbRegisters) ? s.reverbRegisters.map((v) => v & 0xffff) : null;
+  const reverbCount = s && isNum(s.reverbRegisterCount) ? s.reverbRegisterCount : 32;
+  const outVols = s && Array.isArray(s.reverbOutVolumes) ? s.reverbOutVolumes : null;
+
+  let controlText = na;
+  let controlDesc = `SPUCNT (0x1F801DAA) ${na}: the snapshot does not provide the SPU control register.`;
+  if (control !== null) {
+    controlText = `0x${hex4(control)} · ${(control & 0x8000) !== 0 ? 'enabled' : 'disabled'} · ${(control & 0x4000) !== 0 ? 'unmuted' : 'muted'} · transfer ${SPU_TRANSFER_MODE_NAMES[mode]}`;
+    controlDesc = `SPUCNT (0x1F801DAA): SPU enable bit 15 ${spuBit(control, 0x8000, na)} · unmute bit 14 (MUTE_N) ${spuBit(control, 0x4000, na)}`
+      + ` · noise shift bits 10-13 ${(control >> 10) & 0x0f} · noise step bits 8-9 ${(control >> 8) & 3} (step ${4 + ((control >> 8) & 3)})`
+      + ` · reverb master enable bit 7 ${spuBit(control, 0x0080, na)} · IRQ9 enable bit 6 ${spuBit(control, 0x0040, na)}`
+      + ` · transfer mode bits 4-5 ${SPU_TRANSFER_MODE_NAMES[mode]} (${mode}) · external audio reverb bit 3 ${spuBit(control, 0x0008, na)}`
+      + ` · CD audio reverb bit 2 ${spuBit(control, 0x0004, na)} · external audio enable bit 1 ${spuBit(control, 0x0002, na)}`
+      + ` · CD audio enable bit 0 ${spuBit(control, 0x0001, na)}. The unmute bit 14 must be set for voices to reach the output.`;
+  }
+
+  let statusText = na;
+  let statusDesc = `SPUSTAT/STATX (0x1F801DAE) ${na}: the snapshot does not provide the SPU status register.`;
+  if (status !== null) {
+    const flags = [];
+    if (status & 0x0040) flags.push('IRQ9 flag');
+    if (status & 0x0080) flags.push('DMA request');
+    if (status & 0x0100) flags.push('DMA read request');
+    if (status & 0x0200) flags.push('DMA write request');
+    if (status & 0x0400) flags.push('transfer busy');
+    if (status & 0x0800) flags.push('second half capture');
+    statusText = `0x${hex4(status)} · ${flags.length ? flags.join(', ') : 'no flags set'}`;
+    statusDesc = `SPUSTAT/STATX (0x1F801DAE): mode bits 0-5 (0x${hex2(status & 0x3f)}) mirror SPUCNT bits 0-5 immediately (model: no up-to-one-sample delay)`
+      + ` · IRQ9 flag bit 6 ${spuBit(status, 0x0040, na)} · DMA request bit 7 ${spuBit(status, 0x0080, na)}`
+      + ` · DMA read request bit 8 ${spuBit(status, 0x0100, na)} · DMA write request bit 9 ${spuBit(status, 0x0200, na)}`
+      + ` · transfer busy bit 10 ${spuBit(status, 0x0400, na)} · second half capture bit 11 ${spuBit(status, 0x0800, na)}.`;
+  }
+
+  let transferText = na;
+  let transferDesc = `TSA (0x1F801DA6) ${na}: the snapshot does not provide the SPU transfer address.`;
+  if (s && isNum(s.transferAddressReg) && isNum(s.transferAddress)) {
+    transferText = `TSA 0x${hex4(s.transferAddressReg)} → byte 0x${hex5(s.transferAddress & 0x7ffff)} · ${s.transferModeName || (mode === null ? na : SPU_TRANSFER_MODE_NAMES[mode])}`;
+    transferDesc = `Transfer address: TSA register 0x${hex4(s.transferAddressReg)} (16-bit halfword slot, ×8 = byte address) · current transfer byte address 0x${hex5(s.transferAddress & 0x7ffff)}`
+      + ` · transfer mode ${s.transferModeName || (mode === null ? na : SPU_TRANSFER_MODE_NAMES[mode])} · RAM_CTRL ${isNum(s.transferControl) ? `0x${hex4(s.transferControl & 0xffff)}` : na}`
+      + ` · busy ${yn(s.transferBusy, na)} · DMA request ${yn(s.dmaRequest, na)} (read ${yn(s.dmaReadRequest, na)} / write ${yn(s.dmaWriteRequest, na)}). TSA is updated as halfwords move; no DMA channel 4 is connected.`;
+  }
+
+  let fifoText = na;
+  let fifoDesc = `Transfer FIFO ${na}: the snapshot does not provide the SPU transfer FIFO.`;
+  if (transferFifo !== null) {
+    const shown = transferFifo.slice(0, 8).map((v) => `0x${hex4(v)}`).join(' ');
+    fifoText = `${transferFifo.length}/${fifoCapacity} halfword${transferFifo.length === 1 ? '' : 's'}${transferFifo.length ? ` · ${shown}${transferFifo.length > 8 ? ' …' : ''}` : ''}`;
+    fifoDesc = `DATA FIFO (0x1F801DA8): ${transferFifo.length} of ${fifoCapacity} halfwords stored (33rd write is dropped and counted). Overflow writes ${intOrNa(s.fifoOverflowCount)} · ignored data writes ${intOrNa(s.ignoredDataWrites)} · ignored register writes ${intOrNa(s.ignoredRegisterWrites)} · ignored 8-bit writes ${intOrNa(s.ignored8BitWrites)}.`;
+  }
+
+  let mainText = na;
+  let mainDesc = `Main volume ${na}: the snapshot does not provide MVOLL/MVOLR.`;
+  if (mainRegs && mainRegs.length >= 2) {
+    const curL = mainVols && isNum(mainVols[0]) ? `0x${hex4(mainVols[0] & 0xffff)}` : na;
+    const curR = mainVols && isNum(mainVols[1]) ? `0x${hex4(mainVols[1] & 0xffff)}` : na;
+    mainText = `MVOLL 0x${hex4(mainRegs[0] & 0xffff)} / MVOLR 0x${hex4(mainRegs[1] & 0xffff)} · current ${curL} / ${curR}`;
+    mainDesc = `Main volume registers 0x1F801D80/0x1F801D82 (signed 16-bit linear volume) and the live sweep levels read back at 0x1F801DB8/0x1F801DBA; the core applies them after mixing.`;
+  }
+
+  let reverbText = na;
+  let reverbDesc = `Reverb ${na}: the snapshot does not provide the SPU reverb state.`;
+  if (s && typeof s.reverbPreset === 'string' && isNum(s.reverbMBase)) {
+    reverbText = `preset ${s.reverbPreset} · ESA 0x${hex4(s.reverbMBase & 0xffff)} → byte 0x${hex5((s.reverbBaseByteAddress ?? 0) & 0x7ffff)}`
+      + `${isNum(s.reverbWorkAreaSize) ? ` · work area ${s.reverbWorkAreaSize} B` : ''}`;
+    reverbDesc = `Reverb: master enable bit 7 ${yn(s.reverbMasterEnable, na)} · preset ${s.reverbPreset} (matched against the 10 PSX-SPX presets; Custom when no preset matches)`
+      + ` · ESA/MBASE 0x${hex4(s.reverbMBase & 0xffff)} → base byte 0x${hex5((s.reverbBaseByteAddress ?? 0) & 0x7ffff)}`
+      + `${isNum(s.reverbWorkAreaSize) ? ` · work area ${s.reverbWorkAreaSize} B to 7FFFFh` : ''}`
+      + ` · reverb out volume L/R ${outVols ? `0x${hex4(outVols[0] & 0xffff)} / 0x${hex4(outVols[1] & 0xffff)}` : na} · ${reverbRegs ? `${reverbRegs.length}/32 registers present` : `reverb registers ${na}`}.`;
+  }
+
+  let reverbRegText = na;
+  let reverbRegDesc = `Reverb registers 1DC0h–1DFEh ${na}: the snapshot does not provide the 32 reverb registers.`;
+  if (reverbRegs !== null) {
+    reverbRegText = reverbRegs.map((v) => `0x${hex4(v & 0xffff)}`).join(' ');
+    reverbRegDesc = `Reverb registers 1DC0h–1DFEh in register order (${reverbRegs.length}/${reverbCount} halfwords): ${s && typeof s.reverbPreset === 'string' ? s.reverbPreset : na} preset. Values are the documented PSX-SPX model coefficients (dAPF, vIIR, vLOOP, vWALL, vIIR, etc.), not a silicon capture.`;
+  }
+
+  let irqAddrText = na;
+  let irqAddrDesc = `IRQA (0x1F801DA4) ${na}: the snapshot does not provide the SPU IRQ address.`;
+  if (s && isNum(s.irqAddress)) {
+    const byte = isNum(s.irqByteAddress) ? s.irqByteAddress : ((s.irqAddress * 8) & 0x7ffff);
+    irqAddrText = `IRQA 0x${hex4(s.irqAddress & 0xffff)} → byte 0x${hex5(byte & 0x7ffff)}`;
+    irqAddrDesc = `IRQ address register 0x1F801DA4: 16-bit address slot ×8 = byte address 0x${hex5(byte & 0x7ffff)}. A voice block start, +8 byte fetch, TSA or capture write at this byte address triggers IRQ9 when enabled and not yet pending.`;
+  }
+
+  let irqText = na;
+  let irqDesc = `IRQ9 flags ${na}: the snapshot does not provide the SPU IRQ flags.`;
+  if (s && typeof s.irq9Flag === 'boolean' && typeof s.irqLine === 'boolean') {
+    irqText = `IRQ9 flag ${s.irq9Flag ? 'set' : 'clear'} · enable ${yn(s.irq9Enable, na)} · line ${s.irqLine ? 'asserted' : 'clear'}`;
+    irqDesc = `SPUSTAT.IRQ9 bit 6 ${s.irq9Flag ? 'set' : 'clear'} · SPUCNT.IRQ9 enable bit 6 ${yn(s.irq9Enable, na)} · IRQ line to INTC source 9 ${s.irqLine ? 'asserted' : 'clear'}`
+      + ` · triggerable now ${yn(s.irqTriggerable, na)}. Acknowledge by clearing SPUCNT bit 6; reverb IRQs and arbitrary RAM accesses are not modelled.`;
+  }
+
+  let keyText = na;
+  let keyDesc = `KON/KOFF ${na}: the snapshot does not provide the key registers.`;
+  if (s && (isNum(s.keyOnRegister) || isNum(s.keyOffRegister))) {
+    keyText = `KON 0x${hex6(s.keyOnRegister ?? 0)} · KOFF 0x${hex6(s.keyOffRegister ?? 0)}`;
+    keyDesc = `KON/KOFF (0x1F801D88–0x1F801D8E) are write-only on hardware; the core keeps the last written values (24 voice bits): KON 0x${hex6(s.keyOnRegister ?? 0)} · KOFF 0x${hex6(s.keyOffRegister ?? 0)}`
+      + ` · pending KON 0x${hex6(s.keyOnPending ?? 0)} / KOFF 0x${hex6(s.keyOffPending ?? 0)}. KON/KOFF are latched and applied every second output sample; a Key On clears the voice ENDX bit and starts a 4-sample key-on delay.`;
+  }
+
+  const voiceBits = (value) => {
+    if (!isNum(value)) return na;
+    const voices = [];
+    for (let i = 0; i < 24; i++) if (((value >>> i) & 1) !== 0) voices.push(i);
+    return voices.length ? `voices ${voices.join(', ')}` : 'no voice';
+  };
+  const pmonText = s && isNum(s.pitchModulationRegister) ? `0x${hex6(s.pitchModulationRegister)} · ${voiceBits(s.pitchModulationRegister)}` : na;
+  const nonText = s && isNum(s.noiseModeRegister) ? `0x${hex6(s.noiseModeRegister)} · ${voiceBits(s.noiseModeRegister)}` : na;
+  const eonText = s && isNum(s.reverbOnRegister) ? `0x${hex6(s.reverbOnRegister)} · ${voiceBits(s.reverbOnRegister)}` : na;
+  const endx = s && isNum(s.endxRegister) ? (s.endxRegister & 0xffffff) : null;
+
+  let noiseText = na;
+  let noiseDesc = `Noise LFSR ${na}: the snapshot does not provide the noise state.`;
+  if (s && isNum(s.noiseLevel)) {
+    noiseText = `LFSR 0x${hex4(s.noiseLevel & 0xffff)} · timer ${intOrNa(s.noiseTimer)}`;
+    noiseDesc = `Noise LFSR (16-bit, reset seed 0001h): current value 0x${hex4(s.noiseLevel & 0xffff)} · step counter ${intOrNa(s.noiseTimer)} (PSX-SPX timer formula, model timing)`
+      + ` · shift ${intOrNa(s.noiseShift)} (reload 0x20000 >> shift) · step ${intOrNa(s.noiseStep)} (4 + SPUCNT bits 8-9) · NON 0x${hex6(s.noiseModeRegister ?? 0)} selects the voices.`;
+  }
+
+  let voicesText = na;
+  let voicesDesc = `Voices ${na}: the snapshot does not provide the 24 SPU voices.`;
+  if (s && Array.isArray(s.voices)) {
+    const active = s.voices.filter((v) => v && v.active === true).length;
+    voicesText = `${s.voices.length}/${isNum(s.voiceCount) ? s.voiceCount : 24} · ${active} active`;
+    voicesDesc = `${active} of ${s.voices.length} voices are active (ADSR phase Attack/Decay/Sustain/Release). The Stimmen tab lists every voice with key state, phase, level, current volume, pitch, start/repeat address, loop flags, ENDX and active/off.`;
+  }
+
+  let audioText = na;
+  let audioDesc = `Audio output ${na}: the snapshot does not provide SPU audio counters.`;
+  const a = s && s.audio && typeof s.audio === 'object' ? s.audio : null;
+  if (a) {
+    const peak = Math.max(0, Math.min(1, Number(a.lastPeak) || 0));
+    const rms = Math.max(0, Math.min(1, Number(a.lastRms) || 0));
+    const peakPct = Math.round(peak * 100);
+    const rmsPct = Math.round(rms * 100);
+    const generated = isNum(a.generatedFrames) ? a.generatedFrames : null;
+    if (!a.enabled) {
+      audioText = `host audio disabled · core frames ${intOrNa(generated)}`;
+    } else if (generated === null) {
+      audioText = na;
+    } else if (generated === 0) {
+      audioText = 'no samples yet · 0 frames';
+    } else {
+      audioText = `Peak ${peakPct}% · RMS ${rmsPct}% · ${peak > 0.001 ? 'audible signal' : 'silent'}`;
+    }
+    audioDesc = `SPU stereo samples callback → app audio mixer (volume slider and mute button in the transport bar): ${intOrNa(generated)} 44.1 kHz stereo frame(s) generated by the core`
+      + ` · ${intOrNa(a.pendingFrames)} pending in the core · ${intOrNa(a.queuedFrames)} queued in the adapter · ${intOrNa(a.drainedFrames)} drained to the mixer`
+      + ` · dropped output samples ${intOrNa(a.droppedOutputSamples)} (core queue) / ${intOrNa(a.droppedFrames)} frame(s) (adapter backlog)`
+      + ` · last drained block Peak ${peakPct}% RMS ${rmsPct}% (${peak > 0.001 ? 'audible signal' : 'silent'}).`
+      + (generated === 0 ? ' The core has not generated any samples yet; silence is not reported as audible output.' : '')
+      + (generated > 0 && peak <= 0.001 ? ' Samples are generated, but the output is currently silent (SPU muted/disabled or no active voice).' : '')
+      + ' CD-DA/XA/external audio remain register-only and are mixed as silence.';
+  }
+
+  return [
+    ['Control', controlText, controlDesc],
+    ['Status', statusText, statusDesc],
+    ['Transfer address', transferText, transferDesc],
+    ['Transfer FIFO', fifoText, fifoDesc],
+    ['Main volume L/R', mainText, mainDesc],
+    ['Reverb', reverbText, reverbDesc],
+    ['Reverb registers', reverbRegText, reverbRegDesc],
+    ['IRQ address', irqAddrText, irqAddrDesc],
+    ['IRQ flags', irqText, irqDesc],
+    ['Key On / Off', keyText, keyDesc],
+    ['Pitch modulation (PMON)', pmonText, 'PMON0/PMON1 (0x1F801D90/0x1F801D92): bit n enables pitch modulation of voice n by voice n-1 (voice 0 cannot be modulated; bit 0 is cleared by the core).'],
+    ['Noise mode (NON)', nonText, 'NON0/NON1 (0x1F801D94/0x1F801D96): bit n makes voice n read the shared noise LFSR instead of ADPCM samples; ENDX and End+Mute behave differently in noise mode.'],
+    ['Reverb on (EON)', eonText, 'EON0/EON1 (0x1F801D98/0x1F801D9A): bit n routes voice n into the reverb input.'],
+    ['ENDX', endx === null ? na : `0x${hex6(endx)} · ${endx === 0 ? 'no voice ended' : voiceBits(endx)}`, 'ENDX0/ENDX1 (0x1F801D9C/0x1F801D9E): bit n is set when voice n reaches Loop End and cleared by the next Key On of that voice; writes are ignored.'],
+    ['Noise LFSR', noiseText, noiseDesc],
+    ['Voices', voicesText, voicesDesc],
+    ['Audio output', audioText, audioDesc],
+    ['Model note', 'ℹ info', 'ℹ SPU model values (info, not errors, not a silicon measurement): 768 CPU cycles per 44.1 kHz stereo sample; Gaussian interpolation with the exact 512-entry PSX-SPX/DuckStation table (4-tap, sum >> 15, start window counter 3<<12); reverb uses the 39-tap FIR / 20-tap upsampler coefficients and the 10 PSX-SPX presets (Room, Studio Small/Medium/Large, Hall, Half Echo, Space Echo, Chaos Echo, Delay, Off); transfer FIFO drains at 32 CPU cycles per halfword (DuckStation model); KON/KOFF are applied every second output sample with a 4-sample key-on delay; SPUSTAT mode bits update immediately (no up-to-one-sample ATTR delay).'],
+    ['Unavailable', na, `Not modelled in this SPU: DMA channel 4 (transfer modes use the DATA FIFO directly), CD-DA/XA/external audio are register-only and mixed as silence, capture buffers receive zero for CD L/R and only voice 1/3 are captured, reverb IRQs are not triggered, RAM_CTRL addressing units beyond one 512 KiB bank and the hardware RAM_CTRL initialization requirement are not modelled, and exact silicon timing/rounding of the reverb filter and transfer FIFO is not cycle-verified. Fields the core does not provide read "${na}".`],
+  ];
+}
+
+/**
+ * Voice table for the PSX debugger Stimmen tab: one entry per voice with key
+ * state (derived from the ADSR phase), phase, ENVX level, current volume L/R,
+ * pitch, start/repeat byte addresses, loop flags, ENDX and active/off.
+ */
+export function psxSpuVoiceRows(spu, lang = 'en') {
+  const na = naFor(lang);
+  const s = spu && typeof spu === 'object' ? spu : null;
+  const list = s && Array.isArray(s.voices) ? s.voices : null;
+  const count = s && isNum(s.voiceCount) ? s.voiceCount : 24;
+  const columns = ['#', 'Key', 'ADSR phase', 'ADSR level', 'Vol L/R', 'Pitch', 'Start', 'Repeat', 'Loop', 'ENDX', 'Active'];
+  const endx = s && isNum(s.endxRegister) ? (s.endxRegister & 0xffffff) : null;
+  const endxVoices = endx === null ? null : Array.from({ length: count }, (_, i) => i).filter((i) => ((endx >>> i) & 1) !== 0);
+  const keyBits = (value) => (isNum(value) ? `0x${hex6(value >>> 0)}` : na);
+  const summary = [
+    ['Voices', list ? `${list.length}/${count} listed` : na, list ? 'All SPU voices straight from the core.' : `The snapshot does not provide the SPU voice list (${na}).`],
+    ['ENDX', endx === null ? na : `0x${hex6(endx)} · ${endxVoices.length ? `voices ${endxVoices.join(', ')}` : 'no voice ended'}`, endx === null ? `The snapshot does not provide the ENDX register (${na}).` : 'ENDX (0x1F801D9C): bit n is set when voice n reaches Loop End and cleared by the next Key On of that voice.'],
+    ['Key registers', s && (isNum(s.keyOnRegister) || isNum(s.keyOffRegister)) ? `KON ${keyBits(s.keyOnRegister)} · KOFF ${keyBits(s.keyOffRegister)} · pending KON ${keyBits(s.keyOnPending)} / KOFF ${keyBits(s.keyOffPending)}` : na, s && (isNum(s.keyOnRegister) || isNum(s.keyOffRegister)) ? 'KON/KOFF are write-only on hardware; the core keeps the last written values and the pending latch until the next apply cycle. Per-voice key state is derived from the ADSR phase.' : `The snapshot does not provide the KON/KOFF registers (${na}).`],
+  ];
+  if (!list) return { columns, rows: null, summary, missing: na, activeCount: null };
+  const keyLabel = (phase) => {
+    if (!isNum(phase)) return na;
+    if (phase === 1 || phase === 2 || phase === 3) return 'on';
+    if (phase === 4) return 'release';
+    return 'off';
+  };
+  const phaseLabel = (phase) => (isNum(phase) ? (SPU_ADSR_PHASE_LABELS[phase] ?? `Phase ${phase}`) : na);
+  const loopLabel = (v) => {
+    if (!v || !isNum(v.blockFlags)) return na;
+    const flags = v.blockFlags & 0xff;
+    const parts = [];
+    if (flags & 0x04) parts.push('start');
+    if (flags & 0x01) parts.push('end');
+    if (flags & 0x02) parts.push('repeat');
+    let text = `0x${hex2(flags)}${parts.length ? ` · ${parts.join('+')}` : ''}`;
+    if (v.ignoreLoopAddress === true) text += ' · LSAX ignored';
+    return text;
+  };
+  const rows = [];
+  for (let index = 0; index < count; index++) {
+    const v = list[index] && typeof list[index] === 'object' ? list[index] : null;
+    const active = v && typeof v.active === 'boolean' ? v.active : null;
+    const cells = [
+      String(index),
+      v ? keyLabel(v.phase) : na,
+      v && isNum(v.phase) ? (typeof v.phaseName === 'string' && v.phaseName ? v.phaseName : phaseLabel(v.phase)) : na,
+      v && isNum(v.adsrLevel) ? `0x${hex4(v.adsrLevel & 0xffff)}` : na,
+      v && isNum(v.currentLeft) && isNum(v.currentRight)
+        ? `0x${hex4(v.currentLeft & 0xffff)} / 0x${hex4(v.currentRight & 0xffff)}` : na,
+      v && isNum(v.pitch) ? `0x${hex4(v.pitch & 0xffff)}` : na,
+      v && isNum(v.startAddress) ? `0x${hex5(v.startAddress & 0x7ffff)}` : na,
+      v && isNum(v.repeatAddress) ? `0x${hex5(v.repeatAddress & 0x7ffff)}` : na,
+      loopLabel(v),
+      v && typeof v.endx === 'boolean' ? (v.endx ? 'yes' : 'no') : na,
+      active === null ? na : active ? 'on' : 'off',
+    ];
+    rows.push({ index, cells, active: active === true });
+  }
+  const activeCount = rows.filter((row) => row.active).length;
+  return { columns, rows, summary, missing: null, activeCount };
 }

@@ -1168,6 +1168,20 @@ so Space/arrows do not scroll the page, and `app._frameInputMask()` feeds
 The adapter applies the generic 12-bit mask to the DigitalPad register
 (active-low `PAD_BUTTON` bits); the core transfers SIO0 bytes only while
 `JOY_CTRL.1` Select and TXEN are active and ignores DR writes without Select.
+Round 36 wires the Round 42 SPU: `PsxSystem` creates `machine.spu`, the
+adapter keeps `this.spu = machine.spu` and `capabilities.audio = true`.
+The adapter registers a stereo sample callback with `spu.setSamplesCallback`
+and collects the core's interleaved `Int16Array` L/R blocks (44.1 kHz, 768
+CPU cycles per sample) into chunks with Peak/RMS statistics; `drainAudioStereo()`
+returns `{ left, right, mono: false }` Float32Arrays in −1..1 for the app
+mixer (`app._pumpAudio` feeds `audio.pushStereo` with the existing volume
+slider and mute button), and `drainAudio()` returns interleaved L,R floats.
+With `audio: false` the adapter generates and counts frames but does not
+collect samples; `spu.drainSamples()` empties the core queue so memory stays
+bounded, and dropped samples/frames are counted. Silent output (no voice or
+main volume zero) is reported as Peak 0/RMS 0; a core that delivers no
+samples yet shows `generatedFrames: 0` (`no samples yet`), never audible
+output.
 
 - **Accepted programs**: only plain-text PolyCore hex test programs: an
 explicit `@origin`/`@Origin` address line followed by hex words (one or more
@@ -1198,12 +1212,15 @@ the instruction at the new PC (same convention as NES/SMS). `reset()` and
 `loadROM()` restart the core. Graphics are the real GPU core output: each
 `runFrame`, `stepInstruction` and `reset` copies `Gpu.getFramebuffer()`
 (320×240 RGB888, 15-bit RGB decoded to 24-bit, black while display is off)
-into the RGBA adapter framebuffer (no placeholder pixels). Audio is silent
-(empty sample list). Input is supported through the `runFrame(inputMask)`
-mask (keyboard/Gamepad API plan → DigitalPad on SIO0; `capabilities.inputs`,
-`capabilities.controller.supported` and `inputs.supported` are `true`). There
-is no `saveState`/`loadState`, no rewind and no recording; the shelf stays
-empty and rejects the actions with the normal "not supported" path.
+into the RGBA adapter framebuffer (no placeholder pixels). Audio is the real
+SPU stereo output through the sample callback into the app mixer (44.1 kHz,
+768 CPU cycles per sample; CD-DA/XA/external audio remain register-only and
+are mixed as silence, DMA4 and reverb IRQs are not modelled). Input is
+supported through the `runFrame(inputMask)` mask (keyboard/Gamepad API plan →
+DigitalPad on SIO0; `capabilities.inputs`, `capabilities.controller.supported`
+and `inputs.supported` are `true`). There is no `saveState`/`loadState`, no
+rewind and no recording; the shelf stays empty and rejects the actions with
+the normal "not supported" path.
 - **Snapshot**: `getDebugSnapshot()` returns `arch: 'mips'`, `registers` with
 the 32 GPR names (`zero`, `at`, `v0`, `v1`, `a0`–`a3`, `t0`–`t9`, `s0`–`s7`,
 `k0`, `k1`, `gp`, `sp`, `fp`, `ra`) plus `PC`, `HI`, `LO`; `cop0: { sr, cause,
@@ -1241,10 +1258,32 @@ addressed, sessions}, inputMask }`; all three are read live from the core.
 `getGraphicsSnapshot()` adds `kind: 'psx'`, `rom`, `audio.saveState`,
 `controller: { ...snap.controller, supported: true, interface: 'sio0',
 padModel: 'DigitalPad 5A41' }`, `inputs: { supported: true, keyboard: true,
-gamepad: true }`, `gpu`, `dma`, `timers`, `interrupts`, `cdrom` and
-`modelLimits: ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']`. Fields
+gamepad: true }`, `gpu`, `dma`, `timers`, `interrupts`, `cdrom`, `spu`,
+`audio: { supported: true, sampleRate: 44100, channels: 2, stereo: true,
+source: 'PsxSpu stereo samples callback' }`, `audioOutput` and
+`modelLimits: ['GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']`. Fields
 the core does not provide stay absent/null and are shown as `not available` /
-`nicht verfügbar`; nothing is invented. Round 35 adds `cdrom: { imageLoaded,
+`nicht verfügbar`; nothing is invented. Round 36 adds `spu: { voiceCount: 24,
+sampleRate: 44100, cyclesPerSample: 768, control, status, enabled, unmuted,
+transferMode, transferModeName, transferAddressReg, transferAddress,
+transferControl, transferFifoCapacity: 32, transferFifo, transferBusy,
+dmaRequest, dmaReadRequest, dmaWriteRequest, fifoOverflowCount,
+ignoredDataWrites, ignoredRegisterWrites, ignored8BitWrites,
+mainVolumeRegisters[2], mainVolumes[2], reverbOutVolumes[2], cdAudioVolumes[2],
+externalVolumes[2], reverbMasterEnable, reverbPreset (10 PSX-SPX presets or
+`Custom`), reverbMBase, reverbBaseByteAddress, reverbWorkAreaSize,
+reverbRegisters[32], reverbRegisterCount: 32, irqAddress, irqByteAddress,
+irq9Flag, irqLine, irq9Enable, irqTriggerable, keyOnRegister, keyOffRegister,
+keyOnPending, keyOffPending, pitchModulationRegister, noiseModeRegister,
+reverbOnRegister, endxRegister, noiseLevel, noiseTimer, noiseStep, noiseShift,
+voices[24] ({ index, phase, phaseName, active, adsrLevel, currentLeft,
+currentRight, pitch, startAddress, repeatAddress, currentAddress,
+blockFlags, ignoreLoopAddress, endx, keyOnDelay, hasSamples }),
+audio: { enabled, sampleRate, channels, stereo, generatedFrames,
+pendingFrames, queuedFrames, droppedOutputSamples, droppedFrames,
+drainedFrames, lastPeak, lastRms } }` (all read live from the core; `active`
+is derived from ADSR phase 1–3, key on/release/off from phase, loop flags
+from `blockFlags` bits 0–2 and `ignoreLoopAddress`). Round 35 adds `cdrom: { imageLoaded,
 index, hsts, irqMask, irqType, irqName, irqLine, delayedResponses[{ at, type,
 name, kind }], lastEvent, responseHistory (last 8 responses), paramFifo,
 paramFifoCapacity: 16, resultFifo, resultReadPos, dataFifo ({ size, position,
@@ -1285,9 +1324,20 @@ sector header, subheader and sector rows when the core holds a decoded
 sector, Mode/filter/audio flags, Position, Disc image, counters, last message
 and an explicit `nicht verfügbar`/`not available` row for disc-image loading,
 audio output, DMA channel 3, EDC/ECC, subchannel Q, the 8-sector buffer ring
-and HC05 quirks) and System (core, program, program format, model limits,
-BIOS/HLE / CD / EXE, save state/input). The PSX tab strip has 11 tabs in a
-six-column grid (two balanced rows) so it never widens the dock or toolbar. Counters show
+and HC05 quirks), SPU (Control with SPUCNT bits, Status/SPUSTAT, Transfer
+address/TSA and FIFO, Main volume L/R plus current sweep volumes, Reverb
+preset plus all 32 reverb registers, IRQ address and IRQ9 flags, KON/KOFF,
+PMON/NON/EON, ENDX, Noise LFSR with timer/shift/step, voice count, Audio
+output with generated/pending/queued/drained frames, Peak/RMS and honest
+`no samples yet` / `silent` / `audible signal` states, an info-only `Model
+note` for the SPU model values and an `Unavailable` row for what the core
+does not model), Stimmen (a scrollable table of all 24 voices: `#`, Key
+on/release/off, ADSR phase, ADSR level, Vol L/R, Pitch, Start, Repeat, Loop
+flags, ENDX, Active) and System (core, program, program format, model limits,
+BIOS/HLE / CD / EXE, save state/input). The PSX tab strip has 13 tabs in a
+seven-column grid (two rows: 7+6); below 420 px it uses five columns (5+5+3),
+so no label is clipped and the strip never widens the dock. The Stimmen table
+scrolls horizontally inside its own `.dbg-psx-voices-wrap` box. Counters show
 `Ticks` (`cycles`), `Instr` (`instructions`) and `Absolute` (`not available`).
 The register mask and disassembly mask use 32-bit addresses. The memory
 header reads `3 GiB · KUSEG/KSEG0/KSEG1`. Frame, Memory, Debugger and GPU
@@ -1296,23 +1346,38 @@ notices are `ℹ` notes (model limits, not errors). While the PSX core is
 running below 60 fps (threshold 57 fps), `#psx-fps-hint` inside the notice
 shows a DE/EN hint (`psx.fpsHint`).
 - **Catalog programs**: the picker lists the five `tests/psx/bins/*.hex`
-foundation programs as `psx/<name>.hex` and the 17 `tests/psx/programs/*.hex`
+foundation programs as `psx/<name>.hex` and the 24 `tests/psx/programs/*.hex`
 programs (nine round-39 GPU/DMA, the four round-40 `timer-compare-irq`,
-`timer-repeat-off`, `intc-ack` and `pad-query` plus the four round-41
+`timer-repeat-off`, `intc-ack` and `pad-query`, the four round-41
 `cdrom-commands`, `cdrom-read-mode1`, `cdrom-read-form2-whole` and
-`cdrom-error-paths`) as `psx/programs/<name>.hex`; they all stay in the
-catalog and picker with DE/EN labels, summaries and search keywords, but the
-four CD-ROM programs carry the honest image-needed note and are rejected on
-load because the frontend loads no disc image. `_startTestRom` routes
+`cdrom-error-paths`, plus the seven round-42 SPU programs `spu-adsr`,
+`spu-loop`, `spu-noise`, `spu-pitch`, `spu-reverb`, `spu-transfer` and
+`spu-irq`) as `psx/programs/<name>.hex`; they all stay in the catalog and
+picker with DE/EN labels, summaries and search keywords. The seven SPU
+programs use topic `spu` (`Audio/SPU`), labels `PSX · Audio/SPU · …` and
+keywords `round 42`/`r42`, and run without a disc image; the four CD-ROM
+programs carry the honest image-needed note and are rejected on load because
+the frontend loads no disc image. `_startTestRom` routes
 `psx/programs/` entries to `../tests/psx/programs/` and all others to
 `../tests/psx/bins/`. `scripts/build.js` copies both folders and
 `scripts/check-rom-catalog.mjs` checks both directly with no exception
-(241 = 241: 113 NES, 83 GB, 23 SMS/GG, 22 PSX).
-- **Known gaps**: SPU, GTE, MMU/TLB, cache and BIOS/HLE are not modelled; no
-BIOS, no CD images, no save states, no rewind and no audio output. The Round
-41 CD-ROM controller is present with its model limits (timings, the Test 20h
-response, XA/CDDA are silent stubs without audio, no DMA channel 3, no
-EDC/ECC, no subchannel Q and no 8-sector buffer ring); these are `ℹ` info
+(248 = 248: 113 NES, 83 GB, 23 SMS/GG, 29 PSX).
+- **Known gaps**: the SPU is present (24 ADPCM voices, ADSR, key on/off,
+loop/repeat/ENDX, noise LFSR, pitch modulation, reverb with 10 presets,
+transfer FIFO, IRQ9, 44.1 kHz stereo output); GTE, MMU/TLB, cache and
+BIOS/HLE are still not modelled; no BIOS, no CD images, no save states and no
+rewind. SPU model values (768 CPU cycles per 44.1 kHz sample, exact
+512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb
+coefficients with 10 PSX-SPX presets, transfer FIFO at 32 CPU cycles per
+halfword, KON/KOFF every second sample with 4-sample delay, immediate
+SPUSTAT mode bits) are a `ℹ` info note (`romInfo.psxSpuNote`,
+`psxSpuRows` model note), not an error. Not modelled in the SPU: DMA channel
+4, CD-DA/XA/external audio (register-only, mixed as silence), reverb IRQs,
+capture beyond voices 1/3 and RAM_CTRL units beyond one 512 KiB bank; the
+10 presets are the PSX-SPX/DuckStation model, not a silicon measurement. The
+Round 41 CD-ROM controller is present with its model limits (timings, the
+Test 20h response, XA/CDDA are silent stubs without audio, no DMA channel 3,
+no EDC/ECC, no subchannel Q and no 8-sector buffer ring); these are `ℹ` info
 notes, not errors. GPU/DMA model limits (fixed 320×240 RGB888 output, no
 480-line/24-bit display, parser-state ready bits, synchronous DMA without
 cycle timing/FIFO back-pressure), timer/controller assumptions (dot clock is
@@ -1320,8 +1385,9 @@ the video clock divided by N: 10/8/7/5/4 for 256/320/368/512/640 px, default
 320 px; HBlank every 2154 CPU cycles, pulse width 2 timer ticks, ACK delay
 and /ACK pulse 100 CPU cycles each) and the remaining gaps are stated as `ℹ`
 hints in the ROM info line (`romInfo.psxGpuNote`, `romInfo.psxTimerNote`,
-`romInfo.psxCdromNote`), the `.psx-notice` overlay and the System tab.
-`romInfo.psxNeedsImage` is shown when a program needs a disc image.
+`romInfo.psxSpuNote`, `romInfo.psxCdromNote`), the `.psx-notice` overlay and
+the System tab. `romInfo.psxNeedsImage` is shown when a program needs a disc
+image.
 
 ## 11. Adding a real core (checklist)
 

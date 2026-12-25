@@ -9,19 +9,15 @@
  *
  * Round 32: the catalog counts the five PSX plain-text foundation programs in
  * tests/psx/bins/ too. Round 33 adds the nine round-39 GPU/DMA programs,
- * round 34 adds the four round-40 timer/INTC/pad programs and round 35 adds
- * the four round-41 CD-ROM programs from tests/psx/programs/, so the check
- * compares 241 files with 241 catalog entries (113 NES, 83 GB, 23 SMS/GG,
- * 22 PSX) with no exception. The R41 CD-ROM programs need the core-owned test
- * image and are listed in the catalog, but the frontend does not run them.
- *
- * Round 42 adds seven core-only SPU programs (spu-adsr.hex, spu-loop.hex,
- * spu-noise.hex, spu-pitch.hex, spu-reverb.hex, spu-transfer.hex,
- * spu-irq.hex) in tests/psx/programs/. They are verified by
- * tests/psx/round42-programs.test.js, are not part of the frontend picker
- * (the frontend is not changed this round) and are filtered from the file
- * scan via SPU_ONLY_TEST_PROGRAMS, so the catalog check stays at 241 = 241
- * (22 PSX, 17 programs).
+ * round 34 adds the four round-40 timer/INTC/pad programs, round 35 adds the
+ * four round-41 CD-ROM programs and frontend round 36 adds the seven round-42
+ * SPU programs (spu-adsr.hex, spu-loop.hex, spu-noise.hex, spu-pitch.hex,
+ * spu-reverb.hex, spu-transfer.hex, spu-irq.hex) from tests/psx/programs/, so
+ * the check compares 248 files with 248 catalog entries (113 NES, 83 GB,
+ * 23 SMS/GG, 29 PSX) with no exception. The R41 CD-ROM programs need the
+ * core-owned test image and are listed in the catalog, but the frontend does
+ * not run them; the R42 SPU programs run without an image (SPU audio goes to
+ * the app mixer).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -42,8 +38,9 @@ const PSX_PATTERN = /\.hex$/i;
  * check and the CLI compare the full catalog directly. Frontend round 32 adds
  * the five PSX test programs from tests/psx/bins/, frontend round 33 adds the
  * nine round-39 GPU/DMA programs, frontend round 34 the four round-40
- * timer/INTC/pad programs and frontend round 35 the four round-41 CD-ROM
- * programs from tests/psx/programs/ (241 = 241, 22 PSX).
+ * timer/INTC/pad programs, frontend round 35 the four round-41 CD-ROM
+ * programs and frontend round 36 the seven round-42 SPU programs from
+ * tests/psx/programs/ (248 = 248, 29 PSX).
  */
 
 export const CATALOG_SUPPLEMENT = Object.freeze([
@@ -70,17 +67,6 @@ export const SCRIPT_ROM_SUPPLEMENT = Object.freeze([
   'polycore-cpu-interrupts.nes',
   'polycore-apu-4015.nes',
 ].map((file) => Object.freeze({ path: file, group: 'nes' })));
-
-/** Round-42 core-only SPU test programs, checked by tests/psx/round42-programs.test.js. */
-export const SPU_ONLY_TEST_PROGRAMS = Object.freeze([
-  'spu-adsr.hex',
-  'spu-loop.hex',
-  'spu-noise.hex',
-  'spu-pitch.hex',
-  'spu-reverb.hex',
-  'spu-transfer.hex',
-  'spu-irq.hex',
-]);
 
 function scanRomFiles(dir, pattern = ROM_PATTERN) {
   const out = [];
@@ -109,16 +95,13 @@ export function checkRomCatalog({
   // Round-35 SMS/GG and the three Round-36 NES ROMs), so the check compares
   // files and catalog entries directly. Round 32: the PSX test programs in
   // tests/psx/bins/ are catalog entries too (path psx/<name>.hex). Round 33:
-  // the round-39 GPU/DMA, round-40 timer/INTC/pad and round-41 CD-ROM programs
-  // in tests/psx/programs/ are listed as psx/programs/<name>.hex, so the check
-  // counts 241 files = 241 entries (113 NES, 83 GB, 23 SMS/GG, 22 PSX).
-  // Round 42 SPU programs are core-only and filtered above.
-  const spuOnly = new Set(SPU_ONLY_TEST_PROGRAMS);
+  // the round-39 GPU/DMA, round-40 timer/INTC/pad, round-41 CD-ROM and
+  // round-42 SPU programs in tests/psx/programs/ are listed as
+  // psx/programs/<name>.hex, so the check counts 248 files = 248 entries
+  // (113 NES, 83 GB, 23 SMS/GG, 29 PSX).
   const allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
-    ...scanRomFiles(psxProgramsDir, PSX_PATTERN)
-      .filter((file) => !spuOnly.has(file))
-      .map((file) => `psx/programs/${file}`),
+    ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
   ];
   const allFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
   const entries = catalog;

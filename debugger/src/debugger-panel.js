@@ -91,6 +91,8 @@ import {
   psxGpuCommandRows,
   psxDmaRows,
   psxCdromRows,
+  psxSpuRows,
+  psxSpuVoiceRows,
   psxTimerRows,
   psxInterruptRows,
   psxControllerRows,
@@ -415,6 +417,8 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="interrupts" aria-selected="false">Interrupts</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="controller" aria-selected="false">Controller</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="cdrom" aria-selected="false">CD-ROM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="spu" aria-selected="false">SPU</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="voices" aria-selected="false">Stimmen</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memory" aria-selected="false">Memory</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="system" aria-selected="false">System</button>
       </div>
@@ -475,13 +479,24 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-psx-cdrom role="table" aria-label="PSX CD-ROM controller: index/HSTS, IRQ flags, FIFOs, commands, sector header/subheader"></div>
         <p class="dbg-hint">CD-ROM controller 0x1F801800-0x1F801803 straight from the core: index/HSTS, HINTSTS/HINTMSK IRQ flags and line to INTC source 2, parameter/result/data FIFOs with bytes, last accepted commands with names, and the current sector header/subheader when the core holds one. ℹ CD-ROM model values (info, not errors): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q; the frontend loads no CD image. Missing fields read "not available" / "nicht verfügbar".</p>
       </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="spu" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-spu role="table" aria-label="PSX SPU registers: control, status, transfer address and FIFO, main volume, reverb registers and preset, IRQ address and flags, key and modulation registers, noise LFSR and audio output"></div>
+        <p class="dbg-hint">SPU registers 0x1F801C00-0x1F801FFF straight from the core: control (SPUCNT), status (SPUSTAT), transfer address (TSA) and FIFO, main volume L/R, reverb preset plus all 32 reverb registers, IRQ address (IRQA) and IRQ9 flags, KON/KOFF, PMON, NON, EON, ENDX and the noise LFSR. ℹ SPU model values (info, not errors): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword. ℹ Not modelled: DMA channel 4, CD-DA/XA/external audio (register-only, mixed as silence), reverb IRQs and RAM_CTRL units beyond one bank. Audio output is the stereo samples callback into the app audio mixer (volume/mute in the transport bar); Peak 0% or 0 frames is shown as silent or no samples yet, never as audible output. Missing fields read "not available" / "nicht verfügbar".</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="voices" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-voice-summary role="table" aria-label="PSX SPU voice summary: voice count, ENDX and KON/KOFF registers"></div>
+        <div class="dbg-psx-voices-wrap">
+          <table class="dbg-psx-voices" data-dbg-psx-voices aria-label="PSX SPU voices: key state, ADSR phase and level, current volume, pitch, start and repeat address, loop flags, ENDX and active state"></table>
+        </div>
+        <p class="dbg-hint">All 24 SPU voices straight from the core: key state is derived from the ADSR phase (Attack/Decay/Sustain = keyed on, Release = key off, Off = silent; the core keeps only the global KON/KOFF write registers), ADSR phase and level (ENVX), current voice volume L/R, pitch, start address (SSA × 8) and repeat address (LSAX × 8) in bytes, loop flags from the current ADPCM block header (bit 2 Loop Start, bit 0 Loop End, bit 1 Loop Repeat), ENDX bit and active/off. Fields the core does not provide read "not available" / "nicht verfügbar". The table scrolls inside its own box on narrow screens.</p>
+      </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="memory" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-memory role="table" aria-label="PSX memory map KUSEG, KSEG0, KSEG1 and KSEG2"></div>
         <p class="dbg-hint">Virtual address map: KUSEG, KSEG0 and KSEG1 alias the 2 MiB main RAM through the 29-bit physical mask; KSEG2 is unmapped because this core has no TLB. The hex viewer above reads the same regions without side effects.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): SPU, GTE, MMU/TLB, cache and BIOS/HLE are not built yet; no save states or audio. GPU, DMA, timers, INTC, DigitalPad, SIO0 and the CD-ROM controller work; the frontend loads no CD images, only plain-text test programs that work without an image. CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): GTE, MMU/TLB, cache and BIOS/HLE are not built yet; no save states. GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
       </div>
     </section>
 
@@ -687,6 +702,9 @@ export class DebuggerPanel {
       psxTimers: q('[data-dbg-psx-timers]'),
       psxInterrupts: q('[data-dbg-psx-interrupts]'),
       psxCdrom: q('[data-dbg-psx-cdrom]'),
+      psxSpu: q('[data-dbg-psx-spu]'),
+      psxVoiceSummary: q('[data-dbg-psx-voice-summary]'),
+      psxVoices: q('[data-dbg-psx-voices]'),
       psxController: q('[data-dbg-psx-controller]'),
       psxControllerPlan: q('[data-dbg-psx-controller-plan]'),
       psxVramCanvas: q('[data-dbg-psx-vram-canvas]'),
@@ -1039,6 +1057,22 @@ export class DebuggerPanel {
 
   // --- PSX GPU commands / VRAM (Round 33) ----------------------------------
 
+  _renderPsxVoices(spu, lang) {
+    const el = this.els.psxVoices;
+    if (!el) return;
+    const data = psxSpuVoiceRows(spu, lang);
+    const head = `<thead><tr>${data.columns.map((col) => `<th scope="col">${esc(col)}</th>`).join('')}</tr></thead>`;
+    if (!data.rows) {
+      el.innerHTML = `${head}<tbody><tr><td colspan="${data.columns.length}">${esc(data.missing || '')}</td></tr></tbody>`;
+      return;
+    }
+    const body = data.rows.map((row) => {
+      const cells = row.cells.map((cell, index) => `<td${index === 0 ? ' class="dbg-psx-voice-index"' : ''}>${esc(cell)}</td>`).join('');
+      return `<tr class="${row.active ? 'is-active' : ''}">${cells}</tr>`;
+    }).join('');
+    el.innerHTML = `${head}<tbody>${body}</tbody>`;
+  }
+
   _renderPsxCommands(gpu) {
     const render = (el, port) => {
       if (!el) return;
@@ -1200,7 +1234,7 @@ export class DebuggerPanel {
       : isSms
         ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
         : isPsx
-          ? 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM'
+          ? 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU'
           : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
     const gfxTitle = isPsx ? 'PSX System' : 'PPU Graphics';
@@ -1264,6 +1298,9 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.psxControllerPlan, psxControllerPlanRows(lang));
       this._renderSmsRows(this.els.psxController, psxControllerRows(gfx.controller, lang));
       this._renderSmsRows(this.els.psxCdrom, psxCdromRows(gfx.cdrom, lang));
+      this._renderSmsRows(this.els.psxSpu, psxSpuRows(gfx.spu, lang));
+      this._renderSmsRows(this.els.psxVoiceSummary, psxSpuVoiceRows(gfx.spu, lang).summary);
+      this._renderPsxVoices(gfx.spu, lang);
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));
       this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx));
       if (this.psxTab === 'vram') this._renderPsxVram(gfx);
