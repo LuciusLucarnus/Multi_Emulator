@@ -1054,6 +1054,68 @@
   margin-top: 10px;
 }
 
+/* Round 40: live frame hash, hash compare inputs and OT tracker rows. */
+.dbg-psx-frame-hash {
+  display: block;
+  max-width: 100%;
+  margin: 6px 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+  color: var(--dbg-accent);
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.dbg-psx-hash-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 100%;
+  margin: 8px 0 4px;
+}
+
+.dbg-psx-hash-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dbg-psx-hash-input {
+  flex: 1 1 150px;
+  min-width: 0;
+  width: 100%;
+  height: 26px;
+  padding: 3px 7px;
+  border: 1px solid var(--dbg-line-strong);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+  color: var(--dbg-text);
+  font-family: var(--dbg-mono);
+  font-size: 9.5px;
+}
+
+.dbg-psx-hash-input:focus-visible {
+  outline: 2px solid var(--dbg-accent);
+  outline-offset: 1px;
+}
+
+.dbg-psx-hash-result {
+  min-height: 14px;
+  font-family: var(--dbg-mono);
+  font-size: 9.5px;
+  color: var(--dbg-text-3);
+  overflow-wrap: anywhere;
+}
+
+.dbg-psx-hash-result.is-equal { color: var(--dbg-ok); }
+.dbg-psx-hash-result.is-different { color: var(--dbg-break); }
+.dbg-psx-hash-result.is-invalid { color: var(--dbg-warn); }
+
 .dbg-psx-cmd .dbg-lcd-name {
   white-space: nowrap;
 }

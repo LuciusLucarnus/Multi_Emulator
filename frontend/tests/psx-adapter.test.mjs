@@ -25,6 +25,8 @@ import { coreIdForSystem, hasRealCore } from '../src/core-registry.js';
 const PSX = findSystem('ps1');
 const BIN_DIR = new URL('../../tests/psx/bins/', import.meta.url);
 const readBin = (name) => new Uint8Array(readFileSync(new URL(name, BIN_DIR)));
+const PROGRAM_DIR = new URL('../../tests/psx/programs/', import.meta.url);
+const readProgram = (name) => new Uint8Array(readFileSync(new URL(name, PROGRAM_DIR)));
 const encoder = new TextEncoder();
 const encode = (text) => encoder.encode(text);
 
@@ -55,7 +57,7 @@ test('round 32 PSX: core info, screen, audio and unsupported features', () => {
   assert.equal(info.capabilities.debugger, true);
   assert.equal(info.capabilities.graphics, true);
   assert.equal(info.capabilities.audio, true);
-  assert.equal(info.capabilities.saveStates, false);
+  assert.equal(info.capabilities.saveStates, true);
   assert.equal(info.capabilities.breakpoints, true);
   assert.equal(info.capabilities.disassembleAround, true);
   assert.equal(info.capabilities.stepInstruction, true);
@@ -75,9 +77,9 @@ test('round 32 PSX: core info, screen, audio and unsupported features', () => {
   // Round 33: the GPU core starts with display off, so the first frame is black
   // (no placeholder pixels).
   assert.deepEqual([...adapter.getFramebuffer().slice(0, 4)], [0, 0, 0, 255]);
-  // No save states or rewind exist; PSX input is a plain runFrame mask.
-  assert.equal(typeof adapter.saveState, 'undefined');
-  assert.equal(typeof adapter.loadState, 'undefined');
+  // Round 40: core save-state v4; no rewind and no PPU mask. PSX input is a plain runFrame mask.
+  assert.equal(typeof adapter.saveState, 'function');
+  assert.equal(typeof adapter.loadState, 'function');
   assert.equal(typeof adapter.captureRewind, 'undefined');
   assert.equal(typeof adapter.setPpuMask, 'undefined');
   assert.throws(() => new PsxAdapter({ rom: readBin('alu.hex') }), /needs a system descriptor/);
@@ -215,7 +217,12 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(gfx.rom.size, readBin('alu.hex').length);
   assert.equal(gfx.rom.hash, adapter.romHash);
   assert.equal(gfx.audio.supported, true);
-  assert.equal(gfx.saveState.supported, false);
+  assert.equal(gfx.saveState.supported, true);
+  assert.equal(gfx.saveState.version, 4);
+  assert.deepEqual(gfx.saveState.blocks, ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug']);
+  assert.equal(gfx.saveState.migrated, false);
+  assert.equal(gfx.gpu3d.coreDebug.available, true);
+  assert.equal(gfx.gpu3d.coreDebug.frameHashInfo.bytes, 230400);
   assert.equal(gfx.controller.supported, true);
   assert.equal(typeof gfx.controller.mode, 'number', 'graphics snapshot keeps the live controller registers');
   assert.ok(gfx.controller.pad && gfx.controller.pad.present, 'graphics snapshot keeps the DigitalPad state');
@@ -462,8 +469,8 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /supported/);
   assert.match(de, /Modellgrenzen, kein Fehler/);
   assert.match(en, /model limits, not errors/);
-  assert.match(de, /keine Spielstände/);
-  assert.match(en, /no save states/);
+  assert.match(de, /Spielstände v4/);
+  assert.match(en, /save states v4/);
   for (const term of ['GTE', 'TLB', 'Cache', 'cache', 'BIOS/HLE']) {
     assert.ok(de.includes(term) || en.includes(term), `info names ${term}`);
   }
@@ -1663,4 +1670,126 @@ test('round 39 PSX: 3D chain snapshot observes GP0 polygons, NCLIP results and S
   assert.deepEqual(reset3d.frames, []);
   assert.equal(reset3d.sz3.live, null);
   assert.equal(reset3d.sz3.liveSlot, null);
+});
+
+test('round 40 PSX: core debug values for dbg-pixels, dbg-clip and dbg-ot (hash, counters, OT tracker, history)', () => {
+  const makeCore = (name) => new PsxAdapter({ system: PSX, rom: readProgram(name), audio: false });
+
+  const pixels = makeCore('dbg-pixels.hex');
+  const beforeRun = pixels.getDebugSnapshot().gpu3d.coreDebug;
+  assert.equal(beforeRun.available, true);
+  assert.equal(beforeRun.frame, 0);
+  assert.equal(beforeRun.open, false);
+  assert.equal(beforeRun.lastFrame, null);
+  assert.deepEqual(beforeRun.frames, []);
+  assert.equal(beforeRun.historyLimit, PSX_3D_FRAME_HISTORY_LIMIT);
+  assert.equal(pixels.runFrame(0).stopped, 'halt');
+  const pixelsGfx = pixels.getGraphicsSnapshot().gpu3d.coreDebug;
+  assert.equal(pixelsGfx.frame, 1);
+  assert.equal(pixelsGfx.open, false);
+  assert.equal(pixelsGfx.frameHash, '1a6f7cd46bc5dc802082be3fa426590e0a682572222b8330dfc2711c2c1199b5');
+  assert.deepEqual(pixelsGfx.frameHashInfo, { algorithm: 'sha256', width: 320, height: 240, bytes: 230400 });
+  assert.deepEqual(pixelsGfx.counters, { polygonsDrawn: 0, trianglesDrawn: 0, backfacesRejected: 0, clippedPrimitives: 0, pixelsDrawn: 0, dmaBlocks: 0 });
+  assert.equal(pixelsGfx.lastFrame.frame, 1);
+  assert.equal(pixelsGfx.lastFrame.frameHash, pixelsGfx.frameHash);
+  assert.deepEqual(pixelsGfx.lastFrame.counters, { polygonsDrawn: 2, trianglesDrawn: 3, backfacesRejected: 0, clippedPrimitives: 0, pixelsDrawn: 106, dmaBlocks: 0 });
+  assert.deepEqual(pixelsGfx.total, { polygonsDrawn: 2, trianglesDrawn: 3, backfacesRejected: 0, clippedPrimitives: 0, pixelsDrawn: 106, dmaBlocks: 0 });
+  assert.equal(pixelsGfx.frames.length, 1);
+  assert.equal(pixelsGfx.frames[0].frameHash, pixelsGfx.frameHash);
+  assert.deepEqual(pixelsGfx.orderingTable, { base: null, slotCount: 0, usedSlots: [], source: null });
+
+  const clip = makeCore('dbg-clip.hex');
+  clip.runFrame(0);
+  const clipGfx = clip.getDebugSnapshot().gpu3d.coreDebug;
+  assert.equal(clipGfx.frameHash, '00c256686926d995e7ef259e5ff4cb653cbbfbdeef1907164efecaea688d76fd');
+  assert.deepEqual(clipGfx.lastFrame.counters, { polygonsDrawn: 1, trianglesDrawn: 1, backfacesRejected: 1, clippedPrimitives: 2, pixelsDrawn: 155, dmaBlocks: 0 });
+  assert.deepEqual(clipGfx.total, clipGfx.lastFrame.counters);
+
+  const ot = makeCore('dbg-ot.hex');
+  ot.runFrame(0);
+  const otGfx = ot.getDebugSnapshot().gpu3d.coreDebug;
+  assert.equal(otGfx.frameHash, '518e2e05f2704ddd140bb2b9b01fe8544da5e5a8d6988b0c33e4bc938d942aaf');
+  assert.deepEqual(otGfx.lastFrame.counters, { polygonsDrawn: 0, trianglesDrawn: 0, backfacesRejected: 0, clippedPrimitives: 0, pixelsDrawn: 500, dmaBlocks: 2 });
+  assert.deepEqual(otGfx.orderingTable, { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'dma6' });
+  assert.deepEqual(otGfx.lastFrame.orderingTable, otGfx.orderingTable);
+  assert.deepEqual(otGfx.liveOrderingTable, otGfx.orderingTable);
+
+  const cube = makeCore('3d-cube.hex');
+  cube.runFrame(0);
+  const cubeGfx = cube.getDebugSnapshot().gpu3d.coreDebug;
+  assert.equal(cubeGfx.frameHash, '002373d54a67a8904457296f8a605be6c879e89b0c0b649d655940bdbd7c4c71');
+  assert.deepEqual(cubeGfx.lastFrame.counters, { polygonsDrawn: 28, trianglesDrawn: 28, backfacesRejected: 32, clippedPrimitives: 0, pixelsDrawn: 42557, dmaBlocks: 0 });
+
+  // Reset clears the completed-frame history and returns to frame 0.
+  pixels.reset();
+  const resetGfx = pixels.getDebugSnapshot().gpu3d.coreDebug;
+  assert.equal(resetGfx.frame, 0);
+  assert.equal(resetGfx.lastFrame, null);
+  assert.deepEqual(resetGfx.frames, []);
+  assert.equal(resetGfx.frameHash, beforeRun.frameHash);
+  assert.match(resetGfx.frameHash, /^[0-9a-f]{64}$/);
+});
+
+test('round 40 PSX: save-state v4 round trip restores GPU/VRAM, DMA, OT, RAM and debug values; v3 states migrate', () => {
+  const source = new PsxAdapter({ system: PSX, rom: readProgram('dbg-ot.hex'), audio: false });
+  source.runFrame(0);
+  const sourceGfx = source.getDebugSnapshot();
+  assert.equal(sourceGfx.saveState.supported, true);
+  assert.equal(sourceGfx.saveState.version, 4);
+  assert.equal(sourceGfx.saveState.migrated, false);
+  assert.equal(sourceGfx.saveState.migratedFrom, null);
+  assert.deepEqual(sourceGfx.saveState.blocks, ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug']);
+
+  const saved = source.saveState();
+  assert.equal(saved.system, 'PSX');
+  assert.equal(saved.version, 4);
+  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'memory', 'ot', 'spu', 'tlb']);
+
+  const restored = new PsxAdapter({ system: PSX, rom: readProgram('dbg-ot.hex'), audio: false });
+  assert.equal(restored.loadState(JSON.parse(JSON.stringify(saved))), true);
+  const restoredSnap = restored.getDebugSnapshot();
+  assert.equal(restoredSnap.halted, true);
+  assert.equal(restoredSnap.saveState.version, 4);
+  assert.equal(restoredSnap.saveState.migrated, false);
+  assert.equal(restoredSnap.gpu3d.coreDebug.frameHash, sourceGfx.gpu3d.coreDebug.frameHash);
+  assert.equal(restoredSnap.gpu3d.coreDebug.lastFrame.frame, 1);
+  assert.deepEqual(restoredSnap.gpu3d.coreDebug.lastFrame.counters, sourceGfx.gpu3d.coreDebug.lastFrame.counters);
+  assert.deepEqual(restoredSnap.gpu3d.coreDebug.orderingTable, { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'dma6' });
+  assert.equal(restoredSnap.gpu3d.coreDebug.frames.length, 1);
+
+  // A version-3 state has no GPU/VRAM, DMA, OT, RAM or debug blocks: it loads
+  // and is migrated; the snapshot reports the hint and the next save is v4.
+  const v3 = JSON.parse(JSON.stringify(saved));
+  v3.version = 3;
+  for (const key of ['gpu', 'dma', 'ot', 'memory', 'debug']) delete v3.blocks[key];
+  const migrated = new PsxAdapter({ system: PSX, rom: readProgram('dbg-pixels.hex'), audio: false });
+  assert.equal(migrated.loadState(v3), true);
+  const migratedSnap = migrated.getDebugSnapshot();
+  assert.equal(migratedSnap.saveState.version, 4);
+  assert.equal(migratedSnap.saveState.migrated, true);
+  assert.equal(migratedSnap.saveState.migratedFrom, 3);
+  assert.equal(migratedSnap.saveState.legacy, false);
+  assert.equal(migratedSnap.saveState.blocks.length, 10);
+  assert.equal(migratedSnap.gpu3d.coreDebug.available, true);
+  assert.equal(migratedSnap.gpu3d.coreDebug.lastFrame, null);
+  assert.deepEqual(migratedSnap.gpu3d.coreDebug.frames, []);
+  assert.match(migratedSnap.gpu3d.coreDebug.frameHash, /^[0-9a-f]{64}$/);
+  const resaved = migrated.saveState();
+  assert.equal(resaved.version, 4);
+  const resavedSnap = migrated.getDebugSnapshot().saveState;
+  assert.equal(resavedSnap.version, 4);
+  assert.equal(resavedSnap.migrated, true, 'the migration hint stays for the loaded state until the next load');
+  assert.equal(resavedSnap.migratedFrom, 3);
+
+  // Legacy CPU-only states (no version, no blocks) are also migrated.
+  const legacy = makeAdapter('alu.hex');
+  legacy.loadState({ pc: 0x80010000 });
+  const legacySnap = legacy.getDebugSnapshot();
+  assert.equal(legacySnap.saveState.migrated, true);
+  assert.equal(legacySnap.saveState.migratedFrom, null);
+  assert.equal(legacySnap.saveState.legacy, true);
+
+  // Foreign states and bad input are rejected without touching the machine.
+  assert.throws(() => legacy.loadState({ system: 'NES', version: 1 }), /Not a PlayStation save state/);
+  assert.throws(() => legacy.loadState(null), /Not a PlayStation save state/);
 });

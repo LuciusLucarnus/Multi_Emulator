@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { ROM_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
+import { ROM_CATALOG, FRONTEND_ROM_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
 import {
   ROM_GROUPS,
   ROM_FILTERS,
@@ -160,6 +160,43 @@ test('round 31: the five round-31 ROMs are in the picker and searchable', () => 
   assert.equal(romAccuracy(catalogEntry('polycore-savestate-dmc.nes')), 'exact');
 });
 
+test('round 40: frontend catalog adds the three R46 debug programs (318 = 315 + 3, 99 PSX)', () => {
+  assert.equal(ROM_CATALOG.length, 315);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 318);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 318, nes: 113, gb: 83, sms: 23, psx: 99 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 318, exact: 268, partial: 48, undetermined: 2, approximate: 0 });
+  for (const file of ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex']) {
+    const entry = catalogEntry(file);
+    assert.ok(entry, `${file} is in the frontend catalog`);
+    assert.equal(entry.group, 'psx');
+    assert.equal(entry.path, `psx/programs/${file}`);
+    assert.equal(entry.topic, 'debug');
+    assert.equal(romAccuracy(entry), 'exact');
+    assert.match(entry.de, /^PSX · Debug · /);
+    assert.match(entry.en, /^PSX · Debug · /);
+    assert.ok(catalogSummary(file, 'de').length > 20 && catalogSummary(file, 'en').length > 20);
+  }
+  assert.match(catalogSummary('dbg-pixels.hex', 'en'), /106 counted pixels/);
+  assert.match(catalogSummary('dbg-clip.hex', 'en'), /2 clipped primitives, 1 backface, 155 pixels/);
+  assert.match(catalogSummary('dbg-ot.hex', 'en'), /500 written pixels, 400 visible pixels, 2 DMA blocks, slots \[7, 11\]/);
+  const filesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.flatMap((g) => g.entries.map((e) => e.file));
+  for (const query of ['3D-Kette', 'dbg', 'r46', 'round 46', 'debug']) {
+    const hits = filesFor(query);
+    for (const file of ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex']) {
+      assert.ok(hits.includes(file), `${query} finds ${file}`);
+    }
+  }
+  for (const [query, file] of [['dbg-pixels', 'dbg-pixels.hex'], ['dbg-clip', 'dbg-clip.hex'], ['dbg-ot', 'dbg-ot.hex']]) {
+    assert.deepEqual(filesFor(query), [file]);
+  }
+  assert.deepEqual(filesFor('dbg').sort(), ['dbg-clip.hex', 'dbg-ot.hex', 'dbg-pixels.hex']);
+  assert.deepEqual(filesFor('r46').sort(), ['dbg-clip.hex', 'dbg-ot.hex', 'dbg-pixels.hex']);
+  const chain = filesFor('3D-Kette');
+  assert.equal(chain.length, 20, '17 3d-* programs plus the 3 debug programs');
+  assert.equal(chain.filter((file) => file.startsWith('3d-')).length, 17);
+  assert.equal(chain.filter((file) => file.startsWith('dbg-')).length, 3);
+});
+
 test('round 25: round-31 ROMs carry topic groups and short summaries for the ROM info line', () => {
   const expected = [
     ['polycore-savestate-midframe.nes', 'savestate'],
@@ -168,13 +205,14 @@ test('round 25: round-31 ROMs carry topic groups and short summaries for the ROM
     ['polycore-vrc7-fm.nes', 'audio'],
     ['polycore-mapper247-banking.nes', 'mapper'],
   ];
-  assert.deepEqual([...ROM_TOPICS], ['savestate', 'audio', 'spu', 'gte', '3d', 'tlb', 'cache', 'mapper', 'mmc3', 'timing', 'mmc5']);
+  assert.deepEqual([...ROM_TOPICS], ['savestate', 'audio', 'spu', 'gte', '3d', 'debug', 'tlb', 'cache', 'mapper', 'mmc3', 'timing', 'mmc5']);
   assert.deepEqual(TOPIC_LABEL_KEYS, {
     savestate: 'romPicker.topicSaveState',
     audio: 'romPicker.topicAudio',
     spu: 'romPicker.topicSpu',
     gte: 'romPicker.topicGte',
     '3d': 'romPicker.topic3d',
+    debug: 'romPicker.topicDebug',
     tlb: 'romPicker.topicTlb',
     cache: 'romPicker.topicCache',
     mapper: 'romPicker.topicMapper',

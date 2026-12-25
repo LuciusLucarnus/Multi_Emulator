@@ -17,6 +17,11 @@ import {
   psx3dFrameTable,
   psx3dPolygonTable,
   psx3dHint,
+  psxFrameHashRows,
+  psx3dCounterTable,
+  psx3dHashHistoryTable,
+  psx3dOtRows,
+  psxHashCompare,
   psxDmaRows,
   psxCdromRows,
   psxGteRows,
@@ -284,11 +289,11 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   const gteRow = byName('GTE');
   assert.ok(gteRow, 'GTE info row present');
   assert.match(gteRow[1], /present · GTE→GPU 3D chain \(3d-\*\.hex\)/);
-  for (const term of ['GTE (COP2)', '32 data and 32 control registers', 'all 22 official commands', 'UNR/Newton-Raphson divide', 'FLAG/saturation', 'cycle count per command', 'GTE→GPU 3D chain since round 45', '3d-*.hex programs project with RTPT/RTPS', 'filter with NCLIP', 'draw GP0 polygons', '3D model values', 'test camera H=128, TRZ=128', 'H/SZ3 overflow rule', 'SZ3→OT slot convention 15 - min(15, SZ3>>5)', 'own 8×8 texture/CLUT pattern', 'Frame hashes are not exported by the core', 'note, not an error', 'synchronous execution in one CPU step', 'registers 15/28/29 read 0', 'register 31 reads the last command cycles', 'LZCR via readLzcr()']) {
+  for (const term of ['GTE (COP2)', '32 data and 32 control registers', 'all 22 official commands', 'UNR/Newton-Raphson divide', 'FLAG/saturation', 'cycle count per command', 'GTE→GPU 3D chain since round 45', '3d-*.hex programs project with RTPT/RTPS', 'filter with NCLIP', 'draw GP0 polygons', '3D model values', 'test camera H=128, TRZ=128', 'H/SZ3 overflow rule', 'SZ3→OT slot convention 15 - min(15, SZ3>>5)', 'own 8×8 texture/CLUT pattern', 'The core supplies the frame hash, GPU counters and OT tracker since round 46', 'note, not an error', 'synchronous execution in one CPU step', 'registers 15/28/29 read 0', 'register 31 reads the last command cycles', 'LZCR via readLzcr()']) {
     assert.ok(gteRow[2].includes(term), `GTE row names ${term}`);
   }
   assert.doesNotMatch(gteRow[1] + gteRow[2], /⚠/);
-  assert.ok(byName('Model limits')[2].includes('GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results (note, not an error).'));
+  assert.ok(byName('Model limits')[2].includes('GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error).'));
   for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA/external audio are register-only (silence)', 'DMA channel 4 and reverb IRQs are not modelled']) {
     assert.ok(byName('Model limits')[2].includes(term), `SPU model info names ${term}`);
   }
@@ -1467,28 +1472,28 @@ test('round 39 PSX graphics: 3D chain rows show observed GP0 polygons, NCLIP res
   assert.equal(byName('Current frame')[1], '#1 · 28 polygon(s) · 28 triangle(s)');
   assert.equal(byName('Triangles sent to GPU (GP0)')[1], '28');
   assert.match(byName('Triangles sent to GPU (GP0)')[2], /observed at the GP0 port/);
-  assert.match(byName('Triangles sent to GPU (GP0)')[2], /reports no pixel or clip counters/);
+  assert.match(byName('Triangles sent to GPU (GP0)')[2], /Without core counters this is what went into the GPU/);
   assert.equal(byName('Polygons sent to GPU (GP0)')[1], '28');
   assert.equal(byName('Discarded by NCLIP')[1], '32');
   assert.match(byName('Discarded by NCLIP')[2], /negative MAC0 = backface\/area discarded/);
   assert.equal(byName('NCLIP results (kept / zero / discarded)')[1], 'kept 28 · zero 0 · discarded 32 · calls 60 · last MAC0 0x000015CC');
   assert.equal(byName('Discarded by GPU clip')[1], NA);
-  assert.match(byName('Discarded by GPU clip')[2], /GPU core exports no clip or pixel counters/);
+  assert.match(byName('Discarded by GPU clip')[2], /The snapshot has no core counters/);
   assert.equal(byName('Depth slot (live SZ3 → OT slot)')[1], 'SZ3 256 → slot 7');
   assert.match(byName('Depth slot (live SZ3 → OT slot)')[2], /15 - min\(15, SZ3>>5\)/);
   assert.match(byName('Depth slot (live SZ3 → OT slot)')[2], /Round 45 model convention/);
   assert.equal(byName('Last projected SZ3 → slot')[1], 'SZ3 182 → slot 10');
   assert.equal(byName('Ordering Table')[1], NA);
-  assert.match(byName('Ordering Table')[2], /no ordering-table pointer or list/);
+  assert.match(byName('Ordering Table')[2], /The snapshot has no OT tracker/);
   assert.equal(byName('Frame hash')[1], NA);
-  assert.match(byName('Frame hash')[2], /core exports no frame hashes/);
+  assert.match(byName('Frame hash')[2], /The snapshot has no frame hash/);
   assert.match(byName('Frame hash')[2], /SHA-256 over the 320×240 framebuffer/);
   assert.equal(byName('Model values')[1], 'ℹ info');
-  for (const term of ['H=128', 'TRZ=128', 'H/SZ3 rule', 'SZ3→OT slot convention slot = 15 - min(15, SZ3>>5)', 'own 8×8 texture/CLUT pattern', 'core exports none']) {
+  for (const term of ['H=128', 'TRZ=128', 'H/SZ3 rule', 'SZ3→OT slot convention slot = 15 - min(15, SZ3>>5)', 'own 8×8 texture/CLUT pattern', 'computed by the core since Round 46']) {
     assert.ok(byName('Model values')[2].includes(term), `model note names ${term}`);
   }
   assert.equal(byName('Unavailable')[1], NA);
-  assert.match(byName('Unavailable')[2], /GPU clip\/pixel counters, the ordering-table pointer\/list and frame hashes/);
+  assert.match(byName('Unavailable')[2], /no Round 46 core debug values/);
   assert.doesNotMatch(rows.flat().join(' '), /⚠/);
 
   // No snapshot: all rows stay "not available"/"nicht verfügbar", no fake numbers.
@@ -1504,7 +1509,7 @@ test('round 39 PSX graphics: 3D chain rows show observed GP0 polygons, NCLIP res
   assert.equal(de.find((row) => row[0] === 'Discarded by NCLIP')[1], '32');
   assert.equal(de.find((row) => row[0] === 'Discarded by GPU clip')[1], 'nicht verfügbar');
   assert.equal(de.find((row) => row[0] === 'Depth slot (live SZ3 → OT slot)')[1], 'SZ3 256 → slot 7');
-  assert.match(de.find((row) => row[0] === 'Unavailable')[2], /Nicht vom Kern geliefert/);
+  assert.match(de.find((row) => row[0] === 'Unavailable')[2], /keine R46-Kern-Debugwerte/);
 
   // A non-GTE program has no live SZ3 and no last projection.
   const empty = psx3dRows(make3dSample({
@@ -1559,14 +1564,187 @@ test('round 39 PSX graphics: 3D hint names 3d-*.hex in the zero state and shows 
     sz3: { live: null, liveSlot: null, lastProjected: null, lastProjectedSlot: null },
   });
   assert.match(psx3dHint(idle), /without a 3D program the counters stay 0/);
-  assert.match(psx3dHint(idle), /GPU clip counters, the ordering-table pointer and frame hashes are not exported by the core/);
+  assert.match(psx3dHint(idle), /the frame hash, GPU counters and OT tracker come from the core once a frame runs/);
   assert.match(psx3dHint(idle, 'de'), /ohne 3D-Programm bleiben die Zähler 0/);
   const gteIdle = make3dSample({ current: { polygonsSent: 0, trianglesSent: 0, nclipCalls: 0, lastProjectedSz3: null }, sz3: { live: null, liveSlot: null } });
   assert.match(psx3dHint(gteIdle), /GTE program loaded, but no projection, NCLIP or GP0 polygon has been observed yet/);
   assert.match(psx3dHint(gteIdle, 'de'), /GTE-Programm geladen, aber noch keine Projektion/);
   const live = make3dSample();
   assert.match(psx3dHint(live), /^3D chain active in frame #1: 28 GP0 polygon\(s\) \(28 triangle\(s\)\) sent to the GPU, NCLIP 60 call\(s\) with 32 discarded backface\(s\)/);
-  assert.match(psx3dHint(live), /GPU clip counters and frame hashes are not available/);
+  assert.match(psx3dHint(live), /Core debug values \(frame hash, GPU counters, OT tracker\) are not available in this snapshot/);
   assert.match(psx3dHint(live, 'de'), /^3D-Kette aktiv in Frame #1: 28 GP0-Polygon\(e\) \(28 Dreieck\(e\)\) an die GPU, NCLIP 60 Aufruf\(e\) mit 32 verworfenem Backface/);
   assert.doesNotMatch(psx3dHint(live) + psx3dHint(live, 'de'), /⚠/);
+});
+
+const R40_HASH_A = '1a6f7cd46bc5dc802082be3fa426590e0a682572222b8330dfc2711c2c1199b5';
+const R40_HASH_B = '518e2e05f2704ddd140bb2b9b01fe8544da5e5a8d6988b0c33e4bc938d942aaf';
+const R40_COUNTERS = { polygonsDrawn: 1, trianglesDrawn: 1, backfacesRejected: 1, clippedPrimitives: 2, pixelsDrawn: 155, dmaBlocks: 0 };
+const R40_OT = { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'dma6' };
+
+function makeCore3dSample(overrides = {}) {
+  const counters = { ...R40_COUNTERS, ...(overrides.counters || {}) };
+  const lastCounters = { ...R40_COUNTERS, ...(overrides.lastCounters || {}) };
+  const orderingTable = overrides.orderingTable === undefined ? R40_OT : overrides.orderingTable;
+  const lastFrame = overrides.lastFrame === undefined
+    ? { frame: 1, frameHash: R40_HASH_A, counters: lastCounters, orderingTable }
+    : overrides.lastFrame;
+  const history = overrides.frames ?? [lastFrame];
+  const coreDebug = {
+    available: true,
+    frame: 1,
+    open: false,
+    frameHash: R40_HASH_A,
+    frameHashInfo: { algorithm: 'sha256', width: 320, height: 240, bytes: 230400 },
+    counters,
+    total: { ...counters },
+    lastFrame,
+    orderingTable,
+    liveOrderingTable: orderingTable,
+    frames: history,
+    historyLimit: 8,
+    ...(overrides.coreDebug || {}),
+  };
+  return make3dSample({
+    current: {
+      frame: 1, polygonsSent: 2, trianglesSent: 3, texturedPolygons: 0, gouraudPolygons: 0, semiTransparentPolygons: 0,
+      nclipCalls: 3, nclipKept: 3, nclipDegenerate: 0, nclipDiscarded: 0, lastNclipMac0: 0x100,
+      lastProjectedSz3: null, lastProjectedSlot: null, ...(overrides.current || {}),
+    },
+    sz3: overrides.sz3 ?? { live: null, liveSlot: null, lastProjected: null, lastProjectedSlot: null },
+    coreDebug,
+  });
+}
+
+test('round 40 PSX graphics: 3D rows, counter table, frame hash rows and history show real core values (DE/EN)', () => {
+  const sample = makeCore3dSample();
+  const rows = psx3dRows(sample);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Discarded by GPU clip')[1], '2');
+  assert.match(byName('Discarded by GPU clip')[2], /counted by the GPU core/);
+  assert.equal(byName('Ordering Table')[1], 'base 0x00014000 · 16 slot(s) · used [7, 11] · source dma6');
+  assert.match(byName('Ordering Table')[2], /Core OT tracker/);
+  assert.equal(byName('Frame hash')[1], R40_HASH_A);
+  assert.match(byName('Frame hash')[2], /SHA-256 of the current 320×240 framebuffer/);
+  assert.match(byName('Frame hash')[2], /it changes with every drawn pixel/);
+  assert.equal(byName('Unavailable')[1], NA);
+  assert.match(byName('Unavailable')[2], /All Round 46 values come from the core/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  const de = psx3dRows(sample, 'de');
+  assert.equal(de.find((row) => row[0] === 'Discarded by GPU clip')[1], '2');
+  assert.match(de.find((row) => row[0] === 'Ordering Table')[1], /0x00014000.*16 slot.*\[7, 11\].*dma6/);
+  assert.equal(de.find((row) => row[0] === 'Frame hash')[1], R40_HASH_A);
+  assert.match(de.find((row) => row[0] === 'Unavailable')[2], /Alle R46-Werte kommen aus dem Kern/);
+  assert.doesNotMatch(de.flat().join(' '), /⚠/);
+
+  const hint = psx3dHint(sample);
+  assert.match(hint, /Core \(R46\): SHA-256 1a6f7cd46bc5… · 155 pixels, 2 clipped, 0 DMA blocks · OT dma6 \[7, 11\]/);
+  assert.match(psx3dHint(sample, 'de'), /Kern \(R46\): SHA-256 1a6f7cd46bc5… · 155 Pixel, 2 geclippt, 0 DMA-Blöcke · OT dma6 \[7, 11\]/);
+  // Core-only activity (dbg-ot.hex: no GP0 polygon, no NCLIP, no GTE, but DMA blocks and an OT) is active too.
+  const coreOnly = makeCore3dSample({
+    current: { frame: 1, polygonsSent: 0, trianglesSent: 0, nclipCalls: 0, lastProjectedSz3: null },
+    counters: { polygonsDrawn: 0, trianglesDrawn: 0, backfacesRejected: 0, clippedPrimitives: 0, pixelsDrawn: 500, dmaBlocks: 2 },
+    lastCounters: { polygonsDrawn: 0, trianglesDrawn: 0, backfacesRejected: 0, clippedPrimitives: 0, pixelsDrawn: 500, dmaBlocks: 2 },
+  });
+  assert.match(psx3dHint(coreOnly), /^3D chain active in frame #1: 0 GP0 polygon\(s\) \(0 triangle\(s\)\) sent to the GPU/);
+  assert.match(psx3dHint(coreOnly), /500 pixels, 0 clipped, 2 DMA blocks · OT dma6 \[7, 11\]/);
+
+  const counters = psx3dCounterTable(sample);
+  assert.deepEqual(counters.columns, ['Counter', 'Current frame', 'Last completed', 'Total']);
+  assert.deepEqual(counters.rows.map((row) => row.cells[0]), ['Polygons', 'Triangles', 'Backfaces rejected', 'Clipped primitives', 'Pixels', 'DMA blocks']);
+  assert.deepEqual(counters.rows[0].cells, ['Polygons', '1', '1', '1']);
+  assert.deepEqual(counters.rows[3].cells, ['Clipped primitives', '2', '2', '2']);
+  assert.equal(counters.missing, null);
+  const noCounters = psx3dCounterTable(makeCore3dSample({ lastFrame: null }));
+  assert.ok(noCounters.rows.slice(1).every((row) => row.cells[2] === NA), 'missing last-completed counters stay not available');
+  const missingCounters = psx3dCounterTable(make3dSample());
+  assert.equal(missingCounters.rows, null);
+  assert.match(missingCounters.missing, /not available/);
+  assert.match(psx3dCounterTable(make3dSample(), 'de').missing, /nicht verfügbar/);
+
+  const hashRows = psxFrameHashRows(sample);
+  assert.deepEqual(hashRows.map((row) => row[0]), ['Frame', 'Algorithm', 'Last completed', 'History']);
+  assert.equal(hashRows[0][1], '#1');
+  assert.equal(hashRows[1][1], 'sha256 · 320×240 · 230400 bytes');
+  assert.equal(hashRows[2][1], `#1 · ${R40_HASH_A}`);
+  assert.equal(hashRows[3][1], '1 / 8');
+  assert.equal(psxFrameHashRows(makeCore3dSample({ coreDebug: { open: true, frame: 2 } }))[0][1], '#2 (open)');
+  assert.ok(psxFrameHashRows(null).every((row) => row[1] === NA));
+  assert.ok(psxFrameHashRows(null, 'de').every((row) => row[1] === 'nicht verfügbar'));
+
+  const history = psx3dHashHistoryTable(sample);
+  assert.deepEqual(history.columns, ['Frame', 'Hash', 'Poly', 'Tri', 'Backface', 'Clip', 'Pixels', 'DMA']);
+  assert.equal(history.rows.length, 1);
+  assert.deepEqual(history.rows[0].cells, ['#1', `${R40_HASH_A.slice(0, 12)}…`, '1', '1', '1', '2', '155', '0']);
+  const emptyHistory = psx3dHashHistoryTable(makeCore3dSample({ frames: [] }));
+  assert.equal(emptyHistory.rows, null);
+  assert.match(emptyHistory.missing, /No completed core frame yet/);
+  assert.match(psx3dHashHistoryTable(makeCore3dSample({ frames: [] }), 'de').missing, /Noch kein abgeschlossener Core-Frame/);
+  const missingHistory = psx3dHashHistoryTable(null);
+  assert.equal(missingHistory.rows, null);
+  assert.match(missingHistory.missing, /not available/);
+});
+
+test('round 40 PSX graphics: OT tracker rows, hash compare and save-state v4 row (migration hint, DE/EN)', () => {
+  const sample = makeCore3dSample();
+  const otRows = psx3dOtRows(sample);
+  assert.deepEqual(otRows.map((row) => row[0]), ['Base', 'Slot count', 'Used slots', 'Source']);
+  assert.equal(otRows[0][1], '0x00014000');
+  assert.equal(otRows[1][1], '16');
+  assert.equal(otRows[2][1], '[7, 11] · 2 / 16');
+  assert.equal(otRows[3][1], 'dma6');
+  assert.doesNotMatch(otRows.flat().join(' '), /⚠/);
+
+  const noOt = psx3dOtRows(makeCore3dSample({ orderingTable: null, coreDebug: { orderingTable: null, liveOrderingTable: null }, lastFrame: null }));
+  assert.equal(noOt[0][1], 'no OT observed');
+  assert.equal(noOt[1][1], NA);
+  assert.equal(noOt[2][1], 'no used slots');
+  assert.equal(noOt[3][1], 'no source');
+  assert.equal(psx3dOtRows(makeCore3dSample({ orderingTable: null, coreDebug: { orderingTable: null, liveOrderingTable: null }, lastFrame: null }), 'de')[0][1], 'keine OT beobachtet');
+  const missingOt = psx3dOtRows(null);
+  assert.ok(missingOt.every((row) => row[1] === NA));
+  assert.match(missingOt[0][2], /no OT tracker/);
+  assert.ok(psx3dOtRows(null, 'de').every((row) => row[1] === 'nicht verfügbar'));
+  const dma2 = psx3dOtRows(makeCore3dSample({ orderingTable: { base: 0x20000, slotCount: 8, usedSlots: [0, 3], source: 'dma2' }, coreDebug: { orderingTable: { base: 0x20000, slotCount: 8, usedSlots: [0, 3], source: 'dma2' } } }));
+  assert.equal(dma2[0][1], '0x00020000');
+  assert.equal(dma2[2][1], '[0, 3] · 2 / 8');
+  assert.equal(dma2[3][1], 'dma2');
+
+  assert.deepEqual(psxHashCompare('', ''), { state: 'empty', text: 'Enter two hashes (SHA-256, 64 hex characters) to check one run against another.' });
+  assert.equal(psxHashCompare(R40_HASH_A, '').state, 'empty');
+  assert.match(psxHashCompare('', '', 'de').text, /Zwei Hashes eingeben/);
+  assert.equal(psxHashCompare('abc', R40_HASH_A).state, 'invalid');
+  assert.match(psxHashCompare('abc', R40_HASH_A).text, /64 hex characters/);
+  assert.match(psxHashCompare('abc', R40_HASH_A, 'de').text, /Ungültiger Hash/);
+  assert.deepEqual(psxHashCompare(` ${R40_HASH_A.toUpperCase()} `, R40_HASH_A), { state: 'equal', text: 'Equal: both hashes match.' });
+  assert.equal(psxHashCompare(R40_HASH_A, R40_HASH_B).state, 'different');
+  assert.equal(psxHashCompare(R40_HASH_A, R40_HASH_B, 'de').state, 'different');
+  assert.match(psxHashCompare(R40_HASH_A, R40_HASH_B, 'de').text, /Unterschiedlich/);
+  assert.doesNotMatch(psxHashCompare(R40_HASH_A, R40_HASH_B).text + psxHashCompare('', '').text, /⚠/);
+
+  const v4Gfx = makeGfx({ saveState: { supported: true, version: 4, format: 'PSX save state', blocks: ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug'], migrated: false, migratedFrom: null, legacy: false } });
+  const v4Row = psxSystemRows(v4Gfx).find((row) => row[0] === 'Save state');
+  assert.equal(v4Row[1], 'v4 · 10 blocks');
+  assert.match(v4Row[2], /Core save state, version v4 with 10 blocks/);
+  assert.match(v4Row[2], /1 MiB VRAM\/GPU, DMA, OT, 2 MiB RAM and debug values/);
+  assert.match(v4Row[2], /v1–v3 states still load and are migrated to v4/);
+  assert.match(v4Row[2], /Timers, INTC, pad, SIO and CD-ROM are not part of the save state/);
+
+  const migratedGfx = makeGfx({ saveState: { supported: true, version: 4, blocks: ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug'], migrated: true, migratedFrom: 3, legacy: false } });
+  const migratedRow = psxSystemRows(migratedGfx).find((row) => row[0] === 'Save state');
+  assert.match(migratedRow[1], /^v4 · 10 blocks · migrated from v3$/);
+  assert.match(migratedRow[2], /the last loaded state was v3 and was migrated to v4/);
+  const migratedDe = psxSystemRows(migratedGfx, 'de').find((row) => row[0] === 'Save state');
+  assert.match(migratedDe[1], /^v4 · 10 blocks · migriert von v3$/);
+  assert.match(migratedDe[2], /Hinweis: Der zuletzt geladene Stand war v3 und wurde auf v4 migriert/);
+
+  const legacyGfx = makeGfx({ saveState: { supported: true, version: 4, blocks: [], migrated: true, migratedFrom: null, legacy: true } });
+  const legacyRow = psxSystemRows(legacyGfx).find((row) => row[0] === 'Save state');
+  assert.match(legacyRow[1], /migrated from legacy CPU state/);
+  assert.match(legacyRow[2], /a legacy CPU state without a version field/);
+
+  const unsupportedRow = psxSystemRows(makeGfx({ saveState: { supported: false } })).find((row) => row[0] === 'Save state');
+  assert.equal(unsupportedRow[1], NA);
+  assert.match(unsupportedRow[2], /does not support save states/);
+  assert.doesNotMatch(psxSystemRows(v4Gfx).flat().join(' '), /⚠/);
 });

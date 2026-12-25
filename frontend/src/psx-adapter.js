@@ -82,11 +82,22 @@
 // to log the last 10 GP0 polygon commands with vertex count and texture flag
 // (observed at the GP0 port, including DMA2 writes). Counters are kept per
 // emulator frame (history of the last 8 frames) and reset on reset(). The
-// depth slot uses the Round 45 model convention 15 - min(15, SZ3 >> 5); the OT
-// pointer/list itself, GPU clip/draw counts and frame hashes are NOT exported
-// by the core and stay null ("not available" in the UI), so nothing is
-// invented. Frame hashes from the Round 45 cube are therefore not shown (they
-// are only computed by the tests from Gpu.getFramebuffer()).
+// depth slot uses the Round 45 model convention 15 - min(15, SZ3 >> 5); the
+// observed GP0 counters stay separate from the core counters.
+//
+// Round 40 uses the Round 46 core debug values (no core changes): runFrame()
+// opens and closes core frames with PsxSystem.beginFrame()/endFrame() and
+// getDebugSnapshot() adds `gpu3d.coreDebug` with the live SHA-256 frame hash
+// (320x240 RGB888, 230400 bytes), the per-frame GPU/GTE/DMA counters
+// (polygonsDrawn, trianglesDrawn, backfacesRejected, clippedPrimitives,
+// pixelsDrawn, dmaBlocks), cumulative totals, the last completed frame, the
+// OT tracker (base, slotCount, usedSlots, source) and an adapter-collected
+// history of the last 8 completed frames. Fields the core does not provide
+// stay null ("not available" in the UI), nothing is invented. The adapter
+// also implements saveState()/loadState() with the core's save-state v4
+// (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug); loading a
+// v1-v3 state migrates it and the snapshot reports `saveState.migrated` plus
+// `migratedFrom` so the UI can show the hint.
 
 import {
   PsxBus,
@@ -111,7 +122,7 @@ import {
   GPU_FRAMEBUFFER_HEIGHT,
 } from '../../systems/psx/Gpu.js';
 import { PsxDma, DMA_CHANNEL_COUNT, DMA_CHANNEL_NAMES } from '../../systems/psx/Dma.js';
-import { PsxSystem } from '../../systems/psx/System.js';
+import { PsxSystem, PSX_SAVE_STATE_VERSION, PSX_SAVE_STATE_BLOCKS } from '../../systems/psx/System.js';
 import { cdromIrqName } from '../../systems/psx/Cdrom.js';
 import { PAD_BUTTON } from '../../systems/psx/Pads.js';
 import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE } from '../../systems/psx/Sio.js';
@@ -186,9 +197,55 @@ function emptyGpu3dFrame(frame = 1) {
 function createGpu3dState() {
   return {
     frames: [],
+    coreFrames: [],
     polygons: [],
     sequence: 0,
     current: emptyGpu3dFrame(1),
+  };
+}
+
+/** Round 40: finite non-negative integer or null (null = core exports no value). */
+function debugCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, Math.trunc(number)) : null;
+}
+
+/** Round 40: six core debug counters or null per missing value. */
+function normalizeDebugCounters(source) {
+  if (!source || typeof source !== 'object') return null;
+  return {
+    polygonsDrawn: debugCount(source.polygonsDrawn),
+    trianglesDrawn: debugCount(source.trianglesDrawn),
+    backfacesRejected: debugCount(source.backfacesRejected),
+    clippedPrimitives: debugCount(source.clippedPrimitives),
+    pixelsDrawn: debugCount(source.pixelsDrawn),
+    dmaBlocks: debugCount(source.dmaBlocks),
+  };
+}
+
+/** Round 40: OT tracker copy ({ base, slotCount, usedSlots, source }) or null when absent. */
+function normalizeOrderingTable(ot) {
+  if (!ot || typeof ot !== 'object') return null;
+  const baseNumber = Number(ot.base);
+  const base = ot.base === null || ot.base === undefined || !Number.isFinite(baseNumber)
+    ? null
+    : (Math.trunc(baseNumber) & 0xffffff);
+  const slotCount = debugCount(ot.slotCount);
+  const usedSlots = Array.isArray(ot.usedSlots)
+    ? ot.usedSlots.map((slot) => Number(slot)).filter((slot) => Number.isInteger(slot) && slot >= 0).sort((a, b) => a - b)
+    : [];
+  const source = typeof ot.source === 'string' && ot.source ? ot.source : null;
+  return { base, slotCount, usedSlots, source };
+}
+
+/** Round 40: one completed frame record ({ frame, frameHash, counters, orderingTable }) or null. */
+function normalizeFrameRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  return {
+    frame: debugCount(record.frame),
+    frameHash: typeof record.frameHash === 'string' && record.frameHash ? record.frameHash : null,
+    counters: normalizeDebugCounters(record.counters),
+    orderingTable: normalizeOrderingTable(record.orderingTable),
   };
 }
 
@@ -498,7 +555,7 @@ export class PsxAdapter {
       debugger: true,
       graphics: true,
       audio: true,
-      saveStates: false,
+      saveStates: true,
       breakpoints: true,
       disassembleAround: true,
       stepInstruction: true,
@@ -534,6 +591,16 @@ export class PsxAdapter {
     this.tlb = null;
     this.cache = null;
     this.gpu3d = createGpu3dState();
+    this.coreFrameOpen = false;
+    this.saveStateInfo = {
+      supported: true,
+      version: PSX_SAVE_STATE_VERSION,
+      format: 'PSX save state',
+      blocks: [...PSX_SAVE_STATE_BLOCKS],
+      migrated: false,
+      migratedFrom: null,
+      legacy: false,
+    };
     this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
@@ -599,6 +666,16 @@ export class PsxAdapter {
     const machine = new PsxSystem({ bus, gpu, dma });
     this.gpuCommandLog = { gp0: [], gp1: [] };
     this.gpu3d = createGpu3dState();
+    this.coreFrameOpen = false;
+    this.saveStateInfo = {
+      supported: typeof machine.saveState === 'function',
+      version: PSX_SAVE_STATE_VERSION,
+      format: 'PSX save state',
+      blocks: [...PSX_SAVE_STATE_BLOCKS],
+      migrated: false,
+      migratedFrom: null,
+      legacy: false,
+    };
     this._attachGpuCommandLog(gpu);
     this.cdromCommandLog = [];
     this._attachCdromCommandLog(machine.cdrom);
@@ -650,6 +727,7 @@ export class PsxAdapter {
     this.tlb = null;
     this.cache = null;
     this.gpu3d = null;
+    this.coreFrameOpen = false;
     this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
@@ -990,6 +1068,7 @@ export class PsxAdapter {
       return { stopped: 'halt', frames: this.frames, cycles: 0, instructions: 0, ticks: this.cpu.cycles };
     }
     this._beginGpu3dFrame();
+    this._coreBeginFrame();
     let cycles = 0;
     let instructions = 0;
     for (let i = 0; i < PSX_CYCLES_PER_FRAME; i++) {
@@ -1001,6 +1080,7 @@ export class PsxAdapter {
       }
       if (this._isHaltLoop(pc)) {
         this.halted = true;
+        this._coreEndFrame();
         this.frames += 1;
         this._syncFramebuffer();
         return { stopped: 'halt', frames: this.frames, cycles, instructions, ticks: this.cpu.cycles };
@@ -1010,9 +1090,114 @@ export class PsxAdapter {
       instructions += 1;
     }
     this.ignoreBreakpoint = -1;
+    this._coreEndFrame();
     this.frames += 1;
     this._syncFramebuffer();
     return { stopped: 'frame', frames: this.frames, cycles, instructions, ticks: this.cpu.cycles };
+  }
+
+  /** Round 40: open a core frame boundary once (breakpoint pauses keep the frame open). */
+  _coreBeginFrame() {
+    if (this.coreFrameOpen) return;
+    const machine = this.machine;
+    if (!machine || typeof machine.beginFrame !== 'function') return;
+    try {
+      machine.beginFrame();
+      this.coreFrameOpen = true;
+    } catch {
+      this.coreFrameOpen = false;
+    }
+  }
+
+  /** Round 40: close the core frame, keep the completed record in the history. */
+  _coreEndFrame() {
+    const machine = this.machine;
+    if (!machine || typeof machine.endFrame !== 'function') return null;
+    let record = null;
+    try {
+      record = machine.endFrame();
+    } catch {
+      record = null;
+    }
+    this.coreFrameOpen = false;
+    if (record && typeof record === 'object' && this.gpu3d) {
+      this.gpu3d.coreFrames.push(record);
+      if (this.gpu3d.coreFrames.length > PSX_3D_FRAME_HISTORY_LIMIT) this.gpu3d.coreFrames.shift();
+    }
+    return record;
+  }
+
+  // --- save states (Round 40) -------------------------------------------------
+
+  /** Core save-state v4: CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, RAM and debug values. */
+  saveState() {
+    const machine = this.machine;
+    if (!machine || typeof machine.saveState !== 'function') {
+      throw new Error('PSX core does not provide save states');
+    }
+    const state = machine.saveState();
+    if (state && typeof state === 'object') {
+      const blocks = state.blocks && typeof state.blocks === 'object' ? Object.keys(state.blocks) : [...PSX_SAVE_STATE_BLOCKS];
+      this.saveStateInfo = {
+        supported: true,
+        version: Number.isInteger(state.version) ? state.version : PSX_SAVE_STATE_VERSION,
+        format: 'PSX save state',
+        blocks,
+        migrated: this.saveStateInfo ? this.saveStateInfo.migrated === true : false,
+        migratedFrom: this.saveStateInfo ? this.saveStateInfo.migratedFrom ?? null : null,
+        legacy: this.saveStateInfo ? this.saveStateInfo.legacy === true : false,
+      };
+    }
+    return state;
+  }
+
+  /**
+   * Load a PSX save state. Version 4 restores every block; v1/v2/v3 states and
+   * raw legacy CPU snapshots load and are migrated (missing GPU/VRAM, DMA, OT,
+   * RAM and debug blocks use power-on defaults). The next save writes v4.
+   */
+  loadState(state) {
+    const machine = this.machine;
+    if (!machine || typeof machine.loadState !== 'function') {
+      throw new Error('PSX core does not provide save states');
+    }
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      throw new Error('Not a PlayStation save state');
+    }
+    if (state.system !== undefined && String(state.system).toUpperCase() !== 'PSX') {
+      throw new Error('Not a PlayStation save state');
+    }
+    const rawVersion = Number(state.version);
+    const version = Number.isFinite(rawVersion) ? Math.trunc(rawVersion) : null;
+    const blocks = state.blocks && typeof state.blocks === 'object' ? state.blocks : null;
+    const hasR46Blocks = !!(blocks && ['gpu', 'dma', 'ot', 'memory', 'debug']
+      .every((key) => blocks[key] && typeof blocks[key] === 'object'));
+    if (machine.loadState(state) === false) throw new Error('Invalid PlayStation save state');
+    const migrated = version !== PSX_SAVE_STATE_VERSION || !hasR46Blocks;
+    this.saveStateInfo = {
+      supported: true,
+      version: PSX_SAVE_STATE_VERSION,
+      format: 'PSX save state',
+      blocks: [...PSX_SAVE_STATE_BLOCKS],
+      migrated,
+      migratedFrom: migrated ? version : null,
+      legacy: migrated && version === null,
+    };
+    // The core restored GPU/DMA/debug values; drop stale adapter observations and
+    // seed the completed-frame history from the restored core last frame.
+    this.gpu3d = createGpu3dState();
+    this.coreFrameOpen = false;
+    this.ignoreBreakpoint = -1;
+    this.inputMask = 0;
+    this._applyPadInput(0);
+    this.halted = this._isHaltLoop(this.cpu.pc >>> 0);
+    const core = this._coreDebugSnapshot();
+    if (core) {
+      if (core.lastFrame) this.gpu3d.coreFrames.push(core.lastFrame);
+      if (core.frame !== null) this.frames = core.frame;
+    }
+    this._syncFramebuffer();
+    return true;
   }
 
   stepInstruction() {
@@ -1956,6 +2141,76 @@ export class PsxAdapter {
         lastProjected: current.lastProjectedSz3,
         lastProjectedSlot: current.lastProjectedSlot,
       },
+      coreDebug: this._coreDebugSnapshot(),
+    };
+  }
+
+  /**
+   * Round 40: real Round 46 core values (frame hash, per-frame GPU/GTE/DMA
+   * counters, totals, last frame, OT tracker, history of completed frames).
+   * Returns null when the core provides no getDebugSnapshot(); individual
+   * missing values stay null ("not available" in the UI).
+   */
+  _coreDebugSnapshot() {
+    const machine = this.machine;
+    if (!machine || typeof machine.getDebugSnapshot !== 'function') return null;
+    let snap;
+    try {
+      snap = machine.getDebugSnapshot();
+    } catch {
+      return null;
+    }
+    if (!snap || typeof snap !== 'object') return null;
+    const hashInfo = snap.frameHashInfo && typeof snap.frameHashInfo === 'object'
+      ? {
+        algorithm: typeof snap.frameHashInfo.algorithm === 'string' ? snap.frameHashInfo.algorithm : null,
+        width: debugCount(snap.frameHashInfo.width),
+        height: debugCount(snap.frameHashInfo.height),
+        bytes: debugCount(snap.frameHashInfo.bytes),
+      }
+      : null;
+    const history = this.gpu3d && Array.isArray(this.gpu3d.coreFrames)
+      ? this.gpu3d.coreFrames.map(normalizeFrameRecord).filter(Boolean)
+      : [];
+    return {
+      available: true,
+      frame: debugCount(snap.frame),
+      open: this.coreFrameOpen === true,
+      frameHash: typeof snap.frameHash === 'string' && snap.frameHash ? snap.frameHash : null,
+      frameHashInfo: hashInfo,
+      counters: normalizeDebugCounters(snap.counters),
+      total: normalizeDebugCounters(snap.total),
+      lastFrame: normalizeFrameRecord(snap.lastFrame),
+      orderingTable: normalizeOrderingTable(snap.orderingTable),
+      liveOrderingTable: normalizeOrderingTable(snap.liveOrderingTable),
+      frames: history,
+      historyLimit: PSX_3D_FRAME_HISTORY_LIMIT,
+    };
+  }
+
+  /** Round 40: save-state metadata for the UI (version v4, blocks, migration hint). */
+  _saveStateSnapshot() {
+    const info = this.saveStateInfo;
+    const supported = !!(this.machine && typeof this.machine.saveState === 'function' && info && info.supported !== false);
+    if (!supported) {
+      return {
+        supported: false,
+        version: null,
+        format: null,
+        blocks: [],
+        migrated: false,
+        migratedFrom: null,
+        legacy: false,
+      };
+    }
+    return {
+      supported: true,
+      version: Number.isInteger(info.version) ? info.version : PSX_SAVE_STATE_VERSION,
+      format: info.format || 'PSX save state',
+      blocks: Array.isArray(info.blocks) ? info.blocks.slice() : [...PSX_SAVE_STATE_BLOCKS],
+      migrated: info.migrated === true,
+      migratedFrom: info.migratedFrom === null || info.migratedFrom === undefined ? null : info.migratedFrom,
+      legacy: info.legacy === true,
     };
   }
 
@@ -2059,6 +2314,7 @@ export class PsxAdapter {
       timers: this._timersSnapshot(),
       interrupts: this._interruptsSnapshot(),
       controller: this._controllerSnapshot(),
+      saveState: this._saveStateSnapshot(),
     };
   }
 
@@ -2082,7 +2338,7 @@ export class PsxAdapter {
         source: 'PsxSpu stereo samples callback',
       },
       audioOutput: snap.spu ? { ...snap.spu.audio } : null,
-      saveState: { supported: false },
+      saveState: this._saveStateSnapshot(),
       controller: { ...snap.controller, supported: true, interface: 'sio0', padModel: 'DigitalPad 5A41' },
       inputs: { supported: true, keyboard: true, gamepad: true },
       modelLimits: Object.freeze(['BIOS/HLE']),

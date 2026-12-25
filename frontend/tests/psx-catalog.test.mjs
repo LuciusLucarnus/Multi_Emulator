@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { ROM_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
+import { ROM_CATALOG, FRONTEND_ROM_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
 import {
   ROM_GROUPS,
   FILTER_LABEL_KEYS,
@@ -401,6 +401,8 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
     'romPicker.topicSpu',
     'romPicker.topicGte',
     'romPicker.topic3d',
+    'romPicker.topicDebug',
+    'save.loadedPsxMigrated',
     'romPicker.topicTlb',
     'romPicker.topicCache',
     'romInfo.psxFacts',
@@ -440,6 +442,10 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
     assert.equal(t('en', 'romPicker.topicGte'), 'Graphics/Vector math');
     assert.equal(t('de', 'romPicker.topic3d'), '3D-Kette');
     assert.equal(t('en', 'romPicker.topic3d'), '3D pipeline');
+    assert.equal(t('de', 'romPicker.topicDebug'), 'Debug-Zähler');
+    assert.equal(t('en', 'romPicker.topicDebug'), 'Debug counters');
+    assert.match(t('de', 'save.loadedPsxMigrated', { slot: 1, from: 3, system: 'PSX' }), /v3.*v4/);
+    assert.match(t('en', 'save.loadedPsxMigrated', { slot: 1, from: 3, system: 'PSX' }), /v3.*v4/);
     assert.equal(t('de', 'romPicker.topicTlb'), 'TLB/MMU');
     assert.equal(t('en', 'romPicker.topicTlb'), 'TLB/MMU');
     assert.equal(t('de', 'romPicker.topicCache'), 'Cache');
@@ -473,7 +479,11 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
       assert.match(t(lang, 'romInfo.psx3dNote'), new RegExp(term), `${lang} 3D note names ${term}`);
     }
     assert.doesNotMatch(t(lang, 'romInfo.psx3dNote'), /⚠/);
-    assert.match(t(lang, 'romInfo.psxLimits'), /VRAM\/OT/, `${lang} limits name the missing VRAM/OT save state`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Spielstände v4|save states v4/, `${lang} limits name save-state v4`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /GPU\/VRAM/, `${lang} limits name GPU/VRAM in the save state`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /OT-Inhalt|OT content/, `${lang} limits name the OT block`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Debug-Werte|debug values/, `${lang} limits name debug values`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Timer, INTC, Pad, SIO und CD-ROM sind nicht im Save-State|timers, INTC, pad, SIO and CD-ROM are not in the save state/, `${lang} limits name save-state limits`);
     assert.match(t(lang, 'romInfo.psxFacts'), /SPU \(24 ADPCM/, `${lang} facts list SPU`);
     assert.match(t(lang, 'romInfo.psxFacts'), /GTE \(COP2: 32/, `${lang} facts list GTE`);
     assert.match(t(lang, 'romInfo.psxSpuNote'), /^(Hinweis zum SPU-Modell|SPU model note)/, `${lang} SPU note is an info note`);
@@ -488,7 +498,7 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
     assert.match(t(lang, 'psx.notice'), /BIOS\/HLE/);
     assert.match(t(lang, 'romInfo.psxLimits'), /keine CD-Images|no CD images/, `${lang} limits state no CD images`);
     assert.match(t(lang, 'romInfo.psxLimits'), /^(Hinweis|Note) /, `${lang} romInfo limits are an ℹ note`);
-    assert.doesNotMatch(t(lang, 'romInfo.psxLimits'), /CD-ROM|GPU|DMA|\bTimer\b|INTC|\bController\b|SPU/, `${lang} limits no longer list CD-ROM/GPU/DMA/timer/INTC/controller/SPU as missing`);
+    assert.doesNotMatch(t(lang, 'romInfo.psxLimits'), /keine Spielstände|no save states/, `${lang} limits no longer say there are no save states`);
     assert.match(t(lang, 'romInfo.psxFacts'), /GPU/, `${lang} facts list GPU`);
     assert.match(t(lang, 'romInfo.psxFacts'), /DMA/, `${lang} facts list DMA`);
     assert.match(t(lang, 'romInfo.psxFacts'), /Timer|timer/, `${lang} facts list timers`);
@@ -529,5 +539,42 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
   assert.ok(html.includes('id="psx-notice"'), 'PSX notice element present');
   assert.match(html, /id="psx-notice-text"[^>]*data-i18n="psx\.notice"/);
   assert.match(html, /id="psx-fps-hint"[^>]*hidden/);
-  assert.ok(html.includes('Alle 315 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 318 Testprogramme'), 'picker fallback count is current');
+});
+
+test('round 40: frontend catalog lists 318 programs (99 PSX) with the three R46 dbg-* programs, searches 3D-Kette/dbg/r46 and the checker passes 318/318', () => {
+  assert.equal(ROM_CATALOG.length, 315);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 318);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 318, nes: 113, gb: 83, sms: 23, psx: 99 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 318, exact: 268, partial: 48, undetermined: 2, approximate: 0 });
+  const result = checkRomCatalog({ includeDebug: true });
+  assert.equal(result.ok, true, `missing=${result.missing} extra=${result.extra} duplicates=${result.duplicates}`);
+  assert.equal(result.files.length, 318);
+  assert.equal(result.listed.length, 318);
+  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 99 });
+  assert.deepEqual(result.missing, []);
+  assert.equal(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 3);
+  assert.deepEqual(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).sort(), [
+    'psx/programs/dbg-clip.hex', 'psx/programs/dbg-ot.hex', 'psx/programs/dbg-pixels.hex',
+  ]);
+  const psxFilesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.find((g) => g.id === 'psx')?.entries.map((e) => e.file) ?? [];
+  const dbgFiles = ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex'];
+  for (const query of ['3D-Kette', 'dbg', 'r46']) {
+    const hits = psxFilesFor(query);
+    for (const file of dbgFiles) assert.ok(hits.includes(file), `${query} finds ${file}`);
+  }
+  assert.deepEqual(psxFilesFor('dbg').sort(), dbgFiles.slice().sort());
+  assert.deepEqual(psxFilesFor('r46').sort(), dbgFiles.slice().sort());
+  assert.equal(psxFilesFor('3D-Kette').length, 20);
+  for (const file of dbgFiles) {
+    const entry = catalogEntry(file);
+    assert.equal(entry.topic, 'debug');
+    assert.match(entry.de, /^PSX · Debug · /);
+    assert.match(entry.en, /^PSX · Debug · /);
+    assert.ok(catalogSummary(file, 'de').length > 20 && catalogSummary(file, 'en').length > 20);
+  }
+  assert.equal(STRINGS.de['romPicker.topicDebug'], 'Debug-Zähler');
+  assert.equal(STRINGS.en['romPicker.topicDebug'], 'Debug counters');
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 318-entry frontend catalog');
 });

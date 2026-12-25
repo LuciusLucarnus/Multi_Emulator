@@ -235,21 +235,52 @@ export function psxMemoryRows(gfx) {
 }
 
 /** System rows: program, model limits and unsupported features as ℹ notes (never errors). */
-export function psxSystemRows(gfx) {
+export function psxSystemRows(gfx, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
   const program = gfx && gfx.program && typeof gfx.program === 'object' ? gfx.program : null;
   const programText = program
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
+  const saveState = gfx && gfx.saveState && typeof gfx.saveState === 'object' ? gfx.saveState : null;
+  let saveStateText = na;
+  let saveStateDesc;
+  if (saveState && saveState.supported === true) {
+    const version = Number.isInteger(saveState.version) ? saveState.version : null;
+    const blocks = Array.isArray(saveState.blocks) ? saveState.blocks.filter((block) => typeof block === 'string' && block) : [];
+    const migrated = saveState.migrated === true;
+    const fromVersion = Number.isInteger(saveState.migratedFrom) ? saveState.migratedFrom : null;
+    const migratedLabel = migrated
+      ? (saveState.legacy === true
+        ? (de ? 'migriert aus altem CPU-Stand' : 'migrated from legacy CPU state')
+        : (de ? `migriert von v${fromVersion ?? '?'}` : `migrated from v${fromVersion ?? '?'}`))
+      : null;
+    saveStateText = version === null
+      ? na
+      : `v${version}${blocks.length ? ` · ${blocks.length} blocks` : ''}${migratedLabel ? ` · ${migratedLabel}` : ''}`;
+    const blockList = blocks.length ? blocks.join(', ') : na;
+    saveStateDesc = de
+      ? `Kern-Save-State, Version ${version === null ? na : `v${version}`} mit ${blocks.length} Blöcken (${blockList}): inklusive 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM und Debug-Werten (Frame, Hash, Zähler, OT). Kein Rewind. v1–v3-Stände laden weiter und werden auf v4 migriert: fehlende GPU/VRAM-, DMA-, OT-, RAM- und Debug-Blöcke starten im Einschaltzustand, und der nächste saveState schreibt v4. Timer, INTC, Pad, SIO und CD-ROM sind nicht Teil des Save-States.${migrated ? ` ℹ Hinweis: Der zuletzt geladene Stand war ${saveState.legacy === true ? 'ein alter CPU-Stand ohne Versionsfeld' : `v${fromVersion ?? '?'}`} und wurde auf v${version ?? 4} migriert.` : ''}`
+      : `Core save state, version ${version === null ? na : `v${version}`} with ${blocks.length} blocks (${blockList}): includes 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM and debug values (frame, hash, counters, OT). No rewind. v1–v3 states still load and are migrated to v4: missing GPU/VRAM, DMA, OT, RAM and debug blocks use power-on defaults, and the next saveState writes v4. Timers, INTC, pad, SIO and CD-ROM are not part of the save state.${migrated ? ` ℹ Note: the last loaded state was ${saveState.legacy === true ? 'a legacy CPU state without a version field' : `v${fromVersion ?? '?'}`} and was migrated to v${version ?? 4}.` : ''}`;
+  } else if (saveState && saveState.supported === false) {
+    saveStateDesc = de
+      ? `Dieser Kern unterstützt keine Save-States (${na}, kein Fehler).`
+      : `This core does not support save states (${na}, not an error).`;
+  } else {
+    saveStateDesc = de
+      ? `Der Snapshot enthält keine Save-State-Angaben (${na}).`
+      : `The snapshot does not provide save-state data (${na}).`;
+  }
   return [
     ['Core', 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, TLB model (64 entries, 4 KiB–16 MiB, dual flags V/D/G, Random 8–63, KUSEG/KSEG2 translated; the real PS1 has no TLB), cache model (256 I-cache tags, BCC, IsC isolation, D-cache via scratchpad, 1 KiB scratchpad), GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus with RAM mirror and physical regions (scratchpad, I/O, BIOS, expansion 1-3), GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no write queue or pipeline stalls.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
-    ['GTE', 'present · GTE→GPU 3D chain (3d-*.hex)', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE→GPU 3D chain since round 45 (frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the R39 GPU rasteriser; the GPU tab shows observed GP0 polygon commands and NCLIP results per frame (note, not an error). ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8). Frame hashes are not exported by the core (tests compute them from the framebuffer). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
-    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results (note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
+    ['GTE', 'present · GTE→GPU 3D chain (3d-*.hex)', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE→GPU 3D chain since round 45 (frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the R39 GPU rasteriser; the GPU tab shows observed GP0 polygon commands and NCLIP results per frame (note, not an error). ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8). The core supplies the frame hash, GPU counters and OT tracker since round 46 (live SHA-256 over the 320×240 framebuffer, shown in the GPU tab). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
+    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
     ['TLB (model)', 'present · 64 entries · real PS1 has no TLB', 'ℹ TLB model note (not an error): the real PlayStation 1 has no TLB; KUSEG/KSEG0/KSEG1 are direct-mapped and TLB COP0 instructions are reserved. This project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need, so KUSEG can translate and TLB exceptions can be tested. ℹ Model values: first match wins, no duplicate detection/TS shutdown, TLBP probes invalid entries too, Random counts down once per CPU step. The TLB tab shows all 64 entries and the COP0 register row live; the core does not track a last-used entry.'],
     ['Cache (model)', 'present · 256 I-cache tags · BCC · IsC', 'ℹ Cache model note (not an error): the real PS1 has a 4 KiB I-cache and a 1 KiB scratchpad. This project models 256 I-cache tag lines with tag address and 4 valid bits, BCC (reset 0001E988h, write mask FFFFFBBFh), IsC isolation (tag/I-cache data/D-cache) and D-cache via the scratchpad; the R3000A has no CACHE instruction, SwC is a no-op, and normal D-cache mode (BCC.RAM=0, DS=1) is a test-only model value. The Cache tab shows tags, BCC, IsC/CM and the last CPU address mapping live.'],
     ['Address mapping', 'virtual → physical → region (RAM, Scratchpad, I/O, BIOS, Expansion)', 'ℹ The cache snapshot maps the last CPU address using the same segment/TLB/cache rules as the CPU: KSEG0/KSEG1 direct, KUSEG/KSEG2 through the TLB model, FFFE0000h–FFFE01FFh Cache-Control internal, IsC accesses isolated to the cache, and physical addresses classified into RAM, Scratchpad, I/O, BIOS, Expansion 1-3 or unmapped.'],
     ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run CD-ROM test programs that need the core-owned R41 image), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
-    ['Save state', NA, 'Save states and rewind are not implemented in the PSX core yet (not available, not an error).'],
+    ['Save state', saveStateText, saveStateDesc],
     ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
   ];
 }
@@ -1289,8 +1320,8 @@ export function psxGteHint(gte, lang = 'en') {
 export function psxGteRows(gte, lang = 'en') {
   const na = naFor(lang);
   const g = gte && typeof gte === 'object' ? gte : null;
-  const modelNote = 'ℹ GTE model values (info, not errors, not a silicon measurement): UNR Newton-Raphson divide with the 257-byte table (no real division), 44-bit MAC1-3/32-bit MAC0 fixed-point arithmetic, FLAG cleared at the start of every command with bit 31 as the OR of error bits 30-23/18-13, synchronous execution in one CPU step without pipeline stalls or CU2 gate, unknown opcode 1 cycle no-op, registers 15/28/29 read 0 (writes push SXY, expand IRGB or are ignored), register 31 reads the last command cycle count instead of LZCR, LZCR via readLzcr(). ℹ GTE→GPU 3D chain (round 45 / frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the R39 GPU rasteriser; the GPU tab shows observed polygon and NCLIP counts per frame, and fields the core does not export (GPU clip/draw counters, OT pointer, frame hashes) read not available. ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern.';
-  const unavailableDesc = `Not modelled in this GTE: pipeline stalls/CU2 gate, GTE interrupt/timing coupling, LZCR through data register 31 (readLzcr() only), DCPL alias 1Ah, hardware measurement of flag/rounding details. Not exported by the core for the 3D chain: GPU clip/draw counters, the ordering-table pointer/list and frame hashes (the GTE→GPU chain itself works via 3d-*.hex and is shown in the GPU tab). Fields the core does not provide read "${na}".`;
+  const modelNote = 'ℹ GTE model values (info, not errors, not a silicon measurement): UNR Newton-Raphson divide with the 257-byte table (no real division), 44-bit MAC1-3/32-bit MAC0 fixed-point arithmetic, FLAG cleared at the start of every command with bit 31 as the OR of error bits 30-23/18-13, synchronous execution in one CPU step without pipeline stalls or CU2 gate, unknown opcode 1 cycle no-op, registers 15/28/29 read 0 (writes push SXY, expand IRGB or are ignored), register 31 reads the last command cycle count instead of LZCR, LZCR via readLzcr(). ℹ GTE→GPU 3D chain (round 45 / frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the GPU rasteriser; the GPU tab shows observed polygon and NCLIP counts plus the Round 46 core values (SHA-256 frame hashes live and in history, per-frame GPU/GTE/DMA counters, OT tracker); fields the core does not provide read not available. ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern.';
+  const unavailableDesc = `Not modelled in this GTE: pipeline stalls/CU2 gate, GTE interrupt/timing coupling, LZCR through data register 31 (readLzcr() only), DCPL alias 1Ah, hardware measurement of flag/rounding details. Not exported by the core for the 3D chain: VBlank/GPU-IRQ frame timing, CPU writes to the ordering table (the tracker only sees DMA6/DMA2) and more than the last 8 completed frames (history kept by the adapter). Round 46 supplies frame hashes, GPU counters and the OT tracker; fields the core does not provide read "${na}".`;
   const flagBits31 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 31);
   const flagBit30 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 30);
   const macOverflowBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.group === 'overflow' && entry.bit >= 25 && entry.bit <= 30);
@@ -1793,10 +1824,52 @@ export function psxCacheHint(cache, lang = 'en') {
     ? `Hinweis: Lade ein Cache-Testprogramm (cache-*.hex) und starte es – ohne Cache-Programm (oder mit einem Programm, das BCC/IsC nicht nutzt) bleiben BCC und die Isolations-Zähler auf dem Resetwert (0); die I-Cache-Tags füllen sich nur mit den Befehlen des geladenen Programms.`
     : `Note: load and run a cache test program (cache-*.hex) – without a cache program (or with a program that does not use BCC/IsC) BCC and the isolation counters stay at their reset/zero values; the I-cache tags only fill with the loaded program's instructions.`;
 }
-// ---- 3D chain GTE -> GPU (Round 39) ----------------------------------------
+// ---- 3D chain GTE -> GPU (Round 39, core values Round 40) ------------------
 
-const PSX_3D_MODEL_NOTE = 'ℹ 3D model values (info, not errors, not hardware values): test camera of the Round 45 programs H=128, TRZ=128, OFX=160<<16, OFY=120<<16, DQA=0, DQB=2000h; H/SZ3 rule: overflow (FLAG.17, quotient 1FFFFh) only for SZ3<=0 or H>=2*SZ3, H=SZ3 and H<SZ3 give no overflow; SZ3→OT slot convention slot = 15 - min(15, SZ3>>5) (larger SZ3 draws later – a round convention, not game behaviour); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8, entry 0 transparent), no foreign textures; frame hashes exist only in the tests as SHA-256 over the 320×240 framebuffer, the core exports none.';
+const PSX_3D_MODEL_NOTE = 'ℹ 3D model values (info, not errors, not hardware values): test camera of the Round 45 programs H=128, TRZ=128, OFX=160<<16, OFY=120<<16, DQA=0, DQB=2000h; H/SZ3 rule: overflow (FLAG.17, quotient 1FFFFh) only for SZ3<=0 or H>=2*SZ3, H=SZ3 and H<SZ3 give no overflow; SZ3→OT slot convention slot = 15 - min(15, SZ3>>5) (larger SZ3 draws later – a round convention, not game behaviour); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8, entry 0 transparent), no foreign textures; frame hashes are computed by the core since Round 46 (SHA-256 over the 320×240 RGB888 framebuffer, 230400 bytes) and shown live in the GPU tab.';
 
+/** Round 40: Round 46 core debug values from the adapter snapshot, or null. */
+function coreDebugOf(gpu3d) {
+  const g = gpu3d && typeof gpu3d === 'object' ? gpu3d : null;
+  const core = g && g.coreDebug && typeof g.coreDebug === 'object' ? g.coreDebug : null;
+  return core && core.available === true ? core : null;
+}
+
+/** Round 40: value of one core counter field, or null when missing. */
+function counterOf(source, key) {
+  if (!source || typeof source !== 'object') return null;
+  const value = source[key];
+  return isNum(value) ? Math.max(0, Math.trunc(value)) : null;
+}
+
+/** Round 40: counters of the latest core frame (live when open, else last completed). */
+function latestCoreCounters(core) {
+  if (!core) return null;
+  const cur = core.counters && typeof core.counters === 'object' ? core.counters : null;
+  const last = core.lastFrame && core.lastFrame.counters ? core.lastFrame.counters : null;
+  if (core.open === true) return cur || last;
+  const curHasValue = cur && Object.values(cur).some((value) => isNum(value) && value > 0);
+  return curHasValue ? cur : (last || cur);
+}
+
+/** Round 40: compact OT summary for the 3D block and hint. */
+function formatPsxOt(ot, na, de) {
+  if (!ot || typeof ot !== 'object') return na;
+  const base = isNum(ot.base) ? `0x${hex8(ot.base)}` : (de ? 'keine Basis beobachtet' : 'no base observed');
+  const slotCount = isNum(ot.slotCount) ? ot.slotCount : null;
+  const used = Array.isArray(ot.usedSlots) ? ot.usedSlots : [];
+  const usedText = used.length ? `[${used.join(', ')}]` : (de ? 'keine belegten Slots' : 'no used slots');
+  const source = typeof ot.source === 'string' && ot.source ? ot.source : (de ? 'keine Quelle' : 'no source');
+  return `base ${base} · ${slotCount === null ? na : slotCount} slot(s) · used ${usedText} · source ${source}`;
+}
+
+/**
+ * Summary rows for the 3D chain block in the GPU tab: per-frame polygons and
+ * triangles observed at the GP0 port, NCLIP results observed from the GTE,
+ * live SZ3 -> model OT slot, last projected SZ3 and the Round 46 core values
+ * (GPU clip counter, OT tracker, live frame hash). Missing values stay
+ * "not available"/"nicht verfügbar".
+ */
 /**
  * Summary rows for the 3D chain block in the GPU tab: per-frame polygons and
  * triangles observed at the GP0 port, NCLIP results observed from the GTE,
@@ -1819,8 +1892,8 @@ export function psx3dRows(gpu3d, lang = 'en') {
       if (name === 'Model values') return [name, 'ℹ info', PSX_3D_MODEL_NOTE];
       if (name === 'Unavailable') {
         return [name, na, de
-          ? `Die 3D-Ketten-Daten sind ${na}. Lade ein 3D-Testprogramm (3d-*.hex) und starte es; GPU-Clip-Zähler, Ordering-Table-Zeiger und Frame-Hashes exportiert der Kern nicht.`
-          : `The 3D chain data is ${na}. Load and run a 3D test program (3d-*.hex); GPU clip counters, the ordering-table pointer and frame hashes are not exported by the core.`];
+          ? `Die 3D-Ketten-Daten sind ${na}. Lade ein 3D-Testprogramm (3d-*.hex oder dbg-*.hex) und starte es; Frame-Hash, GPU-Zähler und OT-Tracker liefert der Kern ab Runde 46, sobald ein Snapshot vorliegt.`
+          : `The 3D chain data is ${na}. Load and run a 3D test program (3d-*.hex or dbg-*.hex); since Round 46 the core supplies the frame hash, GPU counters and OT tracker once a snapshot exists.`];
       }
       return [name, na, de
         ? `Der Snapshot liefert die 3D-Kette nicht (${na}). Lade ein 3D-Testprogramm (3d-*.hex) und starte es.`
@@ -1852,9 +1925,14 @@ export function psx3dRows(gpu3d, lang = 'en') {
     ? 'Zähler je Emulator-Frame aus dem GP0-Port (auch DMA2-Schreibzugriffe); ein Quad zählt als zwei Dreiecke.'
     : 'Counters per emulator frame observed at the GP0 port (including DMA2 writes); a quad counts as two triangles.';
   const trianglesText = triangles === null ? na : String(triangles);
-  const trianglesDesc = de
-    ? 'In die GPU gesendete Dreiecke (GP0 20h–3Fh, Quads = 2 Dreiecke), beobachtet am GP0-Port. Der Kern meldet keine Pixel- oder Clip-Zähler; das ist, was an die GPU ging, keine Zahl sichtbarer Pixel.'
-    : 'Triangles sent to the GPU (GP0 20h–3Fh, quads = 2 triangles), observed at the GP0 port. The core reports no pixel or clip counters; this is what went into the GPU, not a count of visible pixels.';
+  const hasCore = coreDebugOf(g) !== null;
+  const trianglesDesc = hasCore
+    ? de
+      ? 'In die GPU gesendete Dreiecke (GP0 20h–3Fh, Quads = 2 Dreiecke), beobachtet am GP0-Port; die Zähler-Tabelle unten zeigt zusätzlich die Kern-Zähler je Frame (Polygone, Dreiecke, Pixel, Clip).'
+      : 'Triangles sent to the GPU (GP0 20h–3Fh, quads = 2 triangles), observed at the GP0 port; the counter table below also shows the core counters per frame (polygons, triangles, pixels, clip).'
+    : de
+      ? 'In die GPU gesendete Dreiecke (GP0 20h–3Fh, Quads = 2 Dreiecke), beobachtet am GP0-Port. Ohne Kern-Zähler ist das, was an die GPU ging, keine Zahl sichtbarer Pixel.'
+      : 'Triangles sent to the GPU (GP0 20h–3Fh, quads = 2 triangles), observed at the GP0 port. Without core counters this is what went into the GPU, not a count of visible pixels.';
   const polygonsText = polygons === null ? na : String(polygons);
   const polygonsDesc = polygons === null
     ? `No GP0 polygon command has been observed yet (${na}).`
@@ -1872,10 +1950,17 @@ export function psx3dRows(gpu3d, lang = 'en') {
   const nclipResultsDesc = de
     ? 'Summen seit Beginn des aktuellen Frames: positive, null und negative NCLIP-Ergebnisse (MAC0, GTE-Datenregister 24) und der letzte MAC0-Wert.'
     : 'Totals since the start of the current frame: positive, zero and negative NCLIP results (MAC0, GTE data register 24) and the last MAC0 value.';
-  const clipText = isNum(cur.gpuClippedTriangles) ? String(Math.trunc(cur.gpuClippedTriangles)) : na;
-  const clipDesc = de
-    ? `Der GPU-Kern exportiert keine Clip- oder Pixel-Zähler (${na}); Offscreen-/Clip-Programme senden GP0-Polygone, die der Rasterizer verwirft, aber der Debugger nennt keine erfundene Zahl.`
-    : `The GPU core exports no clip or pixel counters (${na}); offscreen/clip programs send GP0 polygons that the rasteriser rejects, but the debugger does not invent a count.`;
+  const core = coreDebugOf(g);
+  const coreCounters = latestCoreCounters(core);
+  const clipCount = coreCounters ? counterOf(coreCounters, 'clippedPrimitives') : null;
+  const clipText = clipCount === null ? na : String(clipCount);
+  const clipDesc = core
+    ? de
+      ? 'Vom GPU-Kern gezählte Primitive, die beim Clipping verworfen oder beschnitten wurden (eine pro Dreieck bzw. Quad-Hälfte; degenerierte und Grenzfälle zählen nicht).'
+      : 'Primitives discarded or trimmed by GPU clipping, counted by the GPU core (one per triangle / quad half; degenerate and edge-limit cases do not count).'
+    : de
+      ? `Der Snapshot enthält keine Kern-Zähler (${na}); Programme wie dbg-clip.hex senden GP0-Polygone, die der Rasterizer clippt.`
+      : `The snapshot has no core counters (${na}); programs such as dbg-clip.hex send GP0 polygons that the rasteriser clips.`;
   const slotText = liveSz3 === null || liveSlot === null ? na : `SZ3 ${liveSz3} → slot ${liveSlot}`;
   const slotDesc = de
     ? 'SZ3 aus dem GTE-Datenregister 19; Slot = 15 - min(15, SZ3>>5). Das ist die R45-Modellkonvention aus der PSX-README (grösseres SZ3 wird später gezeichnet), kein Hardware-Ordering-Table-Verhalten.'
@@ -1884,15 +1969,31 @@ export function psx3dRows(gpu3d, lang = 'en') {
   const projDesc = de
     ? `Letzte nach RTPS/RTPT beobachtete Projektion (SZ3-FIFO-Ende) und ihr Modell-Slot.${g.programUsesGte === false ? ' Dieses Programm nutzt die GTE nicht.' : ''}`
     : `Last projection observed after RTPS/RTPT (end of the SZ3 FIFO) and its model slot.${g.programUsesGte === false ? ' This program does not use the GTE.' : ''}`;
-  const otDesc = de
-    ? `Der Kern hält keinen Ordering-Table-Zeiger und keine Liste (${na}); OTC/DMA6 baut die Liste im RAM, DMA2/DMA6-Register stehen im DMA-Tab. Der Slot oben ist aus SZ3 gerechnet, nicht aus dem RAM gelesen.`
-    : `The core keeps no ordering-table pointer or list (${na}); OTC/DMA6 builds the list in RAM and the DMA2/DMA6 registers are shown in the DMA tab. The slot above is computed from SZ3, not read from RAM.`;
-  const hashDesc = de
-    ? `Der Kern exportiert keine Frame-Hashes (${na}), deshalb zeigt der Debugger keine. Die R45-Tests berechnen SHA-256 über den 320×240-Framebuffer (Gpu.getFramebuffer()) für die Cube-Frames.`
-    : `The core exports no frame hashes (${na}), so the debugger shows none. The Round 45 tests compute SHA-256 over the 320×240 framebuffer (Gpu.getFramebuffer()) for the cube frames.`;
-  const unavailableDesc = de
-    ? `Nicht vom Kern geliefert (${na}): GPU-Clip-/Pixel-Zähler, Ordering-Table-Zeiger/-Liste und Frame-Hashes. Beobachtet werden GP0-Polygone und NCLIP-Ergebnisse; nichts davon ist erfunden.`
-    : `Not provided by the core (${na}): GPU clip/pixel counters, the ordering-table pointer/list and frame hashes. Observed are GP0 polygons and NCLIP results; none of it is invented.`;
+  const ot = core ? (core.orderingTable || core.liveOrderingTable || null) : null;
+  const otText = ot ? formatPsxOt(ot, na, de) : na;
+  const otDesc = core
+    ? de
+      ? 'OT-Tracker des Kerns: Basis, Slot-Anzahl, belegte Slots und Quelle (dma6 = OTC/DMA6, dma2 = verlinkte Liste über DMA2). CPU-Schreibzugriffe auf die OT werden nicht erkannt; ohne OT-Schreibzugriff bleibt der Tracker leer. Der Slot oben ist aus SZ3 gerechnet.'
+      : 'Core OT tracker: base, slot count, used slots and source (dma6 = OTC/DMA6, dma2 = linked list via DMA2). CPU writes to the OT are not detected; without an OT write the tracker stays empty. The slot above is computed from SZ3.'
+    : de
+      ? `Der Snapshot enthält keinen OT-Tracker (${na}); OTC/DMA6 baut die Liste im RAM, DMA2/DMA6-Register stehen im DMA-Tab. Der Slot oben ist aus SZ3 gerechnet, nicht aus dem RAM gelesen.`
+      : `The snapshot has no OT tracker (${na}); OTC/DMA6 builds the list in RAM and the DMA2/DMA6 registers are shown in the DMA tab. The slot above is computed from SZ3, not read from RAM.`;
+  const liveHash = core && typeof core.frameHash === 'string' && core.frameHash ? core.frameHash : null;
+  const hashText = liveHash || na;
+  const hashDesc = core
+    ? de
+      ? `SHA-256 des aktuellen 320×240-Framebuffers (RGB888, 230400 Bytes) aus dem Kern; ändert sich mit jedem gezeichneten Pixel.${core.open ? ' Der Core-Frame ist offen, der Hash wird live aktualisiert.' : ' Kein Core-Frame offen: das ist der zuletzt berechnete Stand.'}`
+      : `SHA-256 of the current 320×240 framebuffer (RGB888, 230400 bytes) from the core; it changes with every drawn pixel.${core.open ? ' The core frame is open, the hash updates live.' : ' No core frame is open: this is the last computed state.'}`
+    : de
+      ? `Der Snapshot enthält keinen Frame-Hash (${na}). Der Kern berechnet SHA-256 über den 320×240-Framebuffer.`
+      : `The snapshot has no frame hash (${na}). The core computes SHA-256 over the 320×240 framebuffer.`;
+  const unavailableDesc = core
+    ? de
+      ? 'Alle R46-Werte kommen aus dem Kern (Frame-Hash, Zähler, OT-Tracker); nichts davon ist erfunden. Nicht erfasst werden OT-Schreibzugriffe der CPU, VBlank/GPU-IRQ-Zeitpunkte und mehr als die letzten 8 abgeschlossenen Frames (Historie im Adapter).'
+      : 'All Round 46 values come from the core (frame hash, counters, OT tracker); none of it is invented. Not tracked: CPU writes to the OT, VBlank/GPU-IRQ timing, and more than the last 8 completed frames (history in the adapter).'
+    : de
+      ? `Der Snapshot enthält keine R46-Kern-Debugwerte (${na}). Beobachtet werden GP0-Polygone und NCLIP-Ergebnisse; nichts davon ist erfunden.`
+      : `The snapshot has no Round 46 core debug values (${na}). Observed are GP0 polygons and NCLIP results; none of it is invented.`;
   return [
     ['Current frame', frameText, frameDesc],
     ['Triangles sent to GPU (GP0)', trianglesText, trianglesDesc],
@@ -1902,8 +2003,8 @@ export function psx3dRows(gpu3d, lang = 'en') {
     ['Discarded by GPU clip', clipText, clipDesc],
     ['Depth slot (live SZ3 → OT slot)', slotText, slotDesc],
     ['Last projected SZ3 → slot', projText, projDesc],
-    ['Ordering Table', na, otDesc],
-    ['Frame hash', na, hashDesc],
+    ['Ordering Table', otText, otDesc],
+    ['Frame hash', hashText, hashDesc],
     ['Model values', 'ℹ info', PSX_3D_MODEL_NOTE],
     ['Unavailable', na, unavailableDesc],
   ];
@@ -1993,9 +2094,20 @@ export function psx3dHint(gpu3d, lang = 'en') {
       : `3D chain ${na}: load and run a 3D test program (3d-*.hex) to see GP0 polygons, NCLIP results and SZ3→slot live.`;
   }
   const cur = g.current && typeof g.current === 'object' ? g.current : {};
+  const core = coreDebugOf(g);
+  const counters = latestCoreCounters(core);
+  const coreCounters = core && counters ? Object.values(counters).some((value) => isNum(value) && value > 0) : false;
+  const coreOt = core && (core.orderingTable || core.liveOrderingTable)
+    ? (() => {
+      const ot = core.orderingTable || core.liveOrderingTable;
+      return isNum(ot.base) || (Array.isArray(ot.usedSlots) && ot.usedSlots.length > 0) || (typeof ot.source === 'string' && ot.source);
+    })()
+    : false;
   const active = (isNum(cur.polygonsSent) && cur.polygonsSent > 0)
     || (isNum(cur.nclipCalls) && cur.nclipCalls > 0)
-    || isNum(cur.lastProjectedSz3);
+    || isNum(cur.lastProjectedSz3)
+    || coreCounters
+    || coreOt;
   if (!active) {
     if (g.programUsesGte === true) {
       return de
@@ -2003,15 +2115,250 @@ export function psx3dHint(gpu3d, lang = 'en') {
         : 'Note: GTE program loaded, but no projection, NCLIP or GP0 polygon has been observed yet – the counters are 0. Run the program to see live values.';
     }
     return de
-      ? `Hinweis: Lade ein 3D-Testprogramm (3d-*.hex) und starte es – ohne 3D-Programm bleiben die Zähler 0. GPU-Clip-Zähler, Ordering-Table-Zeiger und Frame-Hashes exportiert der Kern nicht (${na}).`
-      : `Note: load and run a 3D test program (3d-*.hex) – without a 3D program the counters stay 0. GPU clip counters, the ordering-table pointer and frame hashes are not exported by the core (${na}).`;
+      ? `Hinweis: Lade ein 3D-Testprogramm (3d-*.hex oder dbg-*.hex) und starte es – ohne 3D-Programm bleiben die Zähler 0; Frame-Hash, GPU-Zähler und OT-Tracker kommen aus dem Kern, sobald ein Frame läuft.`
+      : `Note: load and run a 3D test program (3d-*.hex or dbg-*.hex) – without a 3D program the counters stay 0; the frame hash, GPU counters and OT tracker come from the core once a frame runs.`;
   }
   const polys = isNum(cur.polygonsSent) ? cur.polygonsSent : 0;
   const tris = isNum(cur.trianglesSent) ? cur.trianglesSent : 0;
   const disc = isNum(cur.nclipDiscarded) ? cur.nclipDiscarded : 0;
   const calls = isNum(cur.nclipCalls) ? cur.nclipCalls : 0;
   const frame = isNum(cur.frame) ? cur.frame : na;
+  if (!core) {
+    return de
+      ? `3D-Kette aktiv in Frame #${frame}: ${polys} GP0-Polygon(e) (${tris} Dreieck(e)) an die GPU, NCLIP ${calls} Aufruf(e) mit ${disc} verworfenem Backface; beobachtet an GP0-Schreibzugriffen und GTE-NCLIP-Aufrufen. Kern-Debugwerte (Frame-Hash, GPU-Zähler, OT-Tracker) sind in diesem Snapshot ${na}.`
+      : `3D chain active in frame #${frame}: ${polys} GP0 polygon(s) (${tris} triangle(s)) sent to the GPU, NCLIP ${calls} call(s) with ${disc} discarded backface(s); observed at GP0 writes and GTE NCLIP calls. Core debug values (frame hash, GPU counters, OT tracker) are ${na} in this snapshot.`;
+  }
+  const hash = typeof core.frameHash === 'string' && core.frameHash ? core.frameHash : null;
+  const hashShort = hash ? `${hash.slice(0, 12)}…` : na;
+  const coreFrame = isNum(core.frame) ? core.frame : frame;
+  const px = counters ? counterOf(counters, 'pixelsDrawn') : null;
+  const clip = counters ? counterOf(counters, 'clippedPrimitives') : null;
+  const dma = counters ? counterOf(counters, 'dmaBlocks') : null;
+  const ot = core.orderingTable || core.liveOrderingTable || null;
+  const otText = ot && ot.source ? ` · OT ${ot.source}${Array.isArray(ot.usedSlots) && ot.usedSlots.length ? ` [${ot.usedSlots.join(', ')}]` : ''}` : '';
   return de
-    ? `3D-Kette aktiv in Frame #${frame}: ${polys} GP0-Polygon(e) (${tris} Dreieck(e)) an die GPU, NCLIP ${calls} Aufruf(e) mit ${disc} verworfenem Backface; beobachtet an GP0-Schreibzugriffen und GTE-NCLIP-Aufrufen. GPU-Clip-Zähler und Frame-Hashes sind ${na} (Kern exportiert sie nicht).`
-    : `3D chain active in frame #${frame}: ${polys} GP0 polygon(s) (${tris} triangle(s)) sent to the GPU, NCLIP ${calls} call(s) with ${disc} discarded backface(s); observed at GP0 writes and GTE NCLIP calls. GPU clip counters and frame hashes are ${na} (not exported by the core).`;
+    ? `3D-Kette aktiv in Frame #${coreFrame}: ${polys} GP0-Polygon(e) (${tris} Dreieck(e)) an die GPU, NCLIP ${calls} Aufruf(e) mit ${disc} verworfenem Backface. Kern (R46): SHA-256 ${hashShort} · ${px === null ? na : px} Pixel, ${clip === null ? na : clip} geclippt, ${dma === null ? na : dma} DMA-Blöcke${otText}.`
+    : `3D chain active in frame #${coreFrame}: ${polys} GP0 polygon(s) (${tris} triangle(s)) sent to the GPU, NCLIP ${calls} call(s) with ${disc} discarded backface(s). Core (R46): SHA-256 ${hashShort} · ${px === null ? na : px} pixels, ${clip === null ? na : clip} clipped, ${dma === null ? na : dma} DMA blocks${otText}.`;
+}
+
+/** Round 40: live frame-hash info rows (frame number, algorithm, last completed frame, history size). */
+export function psxFrameHashRows(gpu3d, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const core = coreDebugOf(gpu3d);
+  const rowNames = ['Frame', 'Algorithm', 'Last completed', 'History'];
+  if (!core) {
+    return rowNames.map((name) => [name, na, de
+      ? `Der Snapshot enthält keine Frame-Hash-Daten (${na}). Lade ein 3D- oder Debug-Programm (3d-*.hex, dbg-*.hex) und starte es.`
+      : `The snapshot has no frame-hash data (${na}). Load and run a 3D or debug program (3d-*.hex, dbg-*.hex).`]);
+  }
+  const frame = isNum(core.frame) ? core.frame : null;
+  const frameText = frame === null ? na : `#${frame}${core.open === true ? (de ? ' (offen)' : ' (open)') : ''}`;
+  const frameDesc = de
+    ? 'Core-Frame-Nummer; beginFrame/endFrame rahmen jeden Emulator-Frame. Ein offener Frame wird beim Halt oder Frame-Ende geschlossen.'
+    : 'Core frame number; beginFrame/endFrame bracket each emulator frame. An open frame is closed on halt or frame end.';
+  const info = core.frameHashInfo && typeof core.frameHashInfo === 'object' ? core.frameHashInfo : null;
+  const algo = info && typeof info.algorithm === 'string' ? info.algorithm : null;
+  const width = info && isNum(info.width) ? Math.trunc(info.width) : null;
+  const height = info && isNum(info.height) ? Math.trunc(info.height) : null;
+  const bytes = info && isNum(info.bytes) ? Math.trunc(info.bytes) : null;
+  const algoText = algo === null || width === null || height === null || bytes === null
+    ? na
+    : `${algo} · ${width}×${height} · ${bytes} bytes`;
+  const algoDesc = de
+    ? 'SHA-256 über den RGB888-Framebuffer des Kerns (320×240 Pixel, 230400 Bytes); der Live-Hash oben ändert sich mit jedem gezeichneten Pixel.'
+    : 'SHA-256 over the core RGB888 framebuffer (320×240 pixels, 230400 bytes); the live hash above changes with every drawn pixel.';
+  const last = core.lastFrame && typeof core.lastFrame === 'object' ? core.lastFrame : null;
+  const lastHash = last && typeof last.frameHash === 'string' && last.frameHash ? last.frameHash : null;
+  const lastText = lastHash ? `#${isNum(last.frame) ? last.frame : na} · ${lastHash}` : (de ? 'noch keiner' : 'none yet');
+  const lastDesc = de
+    ? 'Letzter durch endFrame abgeschlossener Frame; steht auch in der Historie und im Save-State (debug-Block).'
+    : 'Last frame closed by endFrame; also kept in the history and in the save state (debug block).';
+  const frames = Array.isArray(core.frames) ? core.frames.length : 0;
+  const limit = isNum(core.historyLimit) && core.historyLimit > 0 ? Math.trunc(core.historyLimit) : 8;
+  const histText = `${frames} / ${limit}`;
+  const histDesc = de
+    ? `Vom Adapter gesammelte Historie der letzten ${limit} abgeschlossenen Core-Frames; jeder Eintrag hält Frame, Hash, Zähler und OT-Tracker.`
+    : `Adapter-collected history of the last ${limit} completed core frames; each entry keeps frame, hash, counters and OT tracker.`;
+  return [
+    ['Frame', frameText, frameDesc],
+    ['Algorithm', algoText, algoDesc],
+    ['Last completed', lastText, lastDesc],
+    ['History', histText, histDesc],
+  ];
+}
+
+/** Round 40: per-frame core counter table (current frame, last completed frame, totals). */
+export function psx3dCounterTable(gpu3d, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const columns = ['Counter', 'Current frame', 'Last completed', 'Total'];
+  const fields = [
+    ['polygonsDrawn', 'Polygons'],
+    ['trianglesDrawn', 'Triangles'],
+    ['backfacesRejected', 'Backfaces rejected'],
+    ['clippedPrimitives', 'Clipped primitives'],
+    ['pixelsDrawn', 'Pixels'],
+    ['dmaBlocks', 'DMA blocks'],
+  ];
+  const core = coreDebugOf(gpu3d);
+  if (!core) {
+    return {
+      columns,
+      rows: null,
+      missing: de
+        ? `Die GPU-Zähler sind ${na}. Lade ein PSX-Programm und starte es; der Kern liefert die Zähler ab Runde 46 mit dem Debug-Snapshot.`
+        : `The GPU counters are ${na}. Load and run a PSX program; since Round 46 the core supplies the counters in the debug snapshot.`,
+    };
+  }
+  const cur = core.counters && typeof core.counters === 'object' ? core.counters : null;
+  const last = core.lastFrame && core.lastFrame.counters ? core.lastFrame.counters : null;
+  const total = core.total && typeof core.total === 'object' ? core.total : null;
+  const cell = (source, key) => {
+    const value = source ? counterOf(source, key) : null;
+    return value === null ? na : String(value);
+  };
+  const rows = fields.map(([key, label]) => ({
+    cells: [label, cell(cur, key), cell(last, key), cell(total, key)],
+  }));
+  return { columns, rows, missing: null };
+}
+
+/** Round 40: frame history table with hash and core counters of each completed frame. */
+export function psx3dHashHistoryTable(gpu3d, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const columns = ['Frame', 'Hash', 'Poly', 'Tri', 'Backface', 'Clip', 'Pixels', 'DMA'];
+  const core = coreDebugOf(gpu3d);
+  if (!core) {
+    return {
+      columns,
+      rows: null,
+      missing: de
+        ? `Die Frame-Historie ist ${na}. Lade ein 3D- oder Debug-Programm (3d-*.hex, dbg-*.hex) und starte es.`
+        : `The frame history is ${na}. Load and run a 3D or debug program (3d-*.hex, dbg-*.hex).`,
+    };
+  }
+  const frames = Array.isArray(core.frames) ? core.frames.filter((entry) => entry && typeof entry === 'object') : [];
+  if (!frames.length) {
+    return {
+      columns,
+      rows: null,
+      missing: de
+        ? 'Noch kein abgeschlossener Core-Frame: der erste Eintrag entsteht, sobald endFrame den Frame schliesst (Halt oder Frame-Ende).'
+        : 'No completed core frame yet: the first entry is recorded when endFrame closes the frame (halt or frame end).',
+    };
+  }
+  const cell = (counters, key) => {
+    const value = counters ? counterOf(counters, key) : null;
+    return value === null ? na : String(value);
+  };
+  const rows = frames.map((entry) => {
+    const hash = typeof entry.frameHash === 'string' && entry.frameHash ? entry.frameHash : null;
+    const counters = entry.counters && typeof entry.counters === 'object' ? entry.counters : null;
+    return {
+      cells: [
+        isNum(entry.frame) ? `#${Math.trunc(entry.frame)}` : na,
+        hash ? `${hash.slice(0, 12)}…` : na,
+        cell(counters, 'polygonsDrawn'),
+        cell(counters, 'trianglesDrawn'),
+        cell(counters, 'backfacesRejected'),
+        cell(counters, 'clippedPrimitives'),
+        cell(counters, 'pixelsDrawn'),
+        cell(counters, 'dmaBlocks'),
+      ],
+    };
+  });
+  return { columns, rows, missing: null };
+}
+
+/** Round 40: OT tracker rows (base, slot count, used slots, source) from the core. */
+export function psx3dOtRows(gpu3d, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const core = coreDebugOf(gpu3d);
+  const rowNames = ['Base', 'Slot count', 'Used slots', 'Source'];
+  if (!core) {
+    return rowNames.map((name) => [name, na, de
+      ? `Der Snapshot enthält keinen OT-Tracker (${na}). Lade ein Programm wie dbg-ot.hex (OTC/DMA6) und starte es.`
+      : `The snapshot has no OT tracker (${na}). Load and run a program such as dbg-ot.hex (OTC/DMA6).`]);
+  }
+  const ot = core.orderingTable && typeof core.orderingTable === 'object'
+    ? core.orderingTable
+    : (core.liveOrderingTable && typeof core.liveOrderingTable === 'object' ? core.liveOrderingTable : null);
+  const seen = ot !== null && (isNum(ot.base) || (Array.isArray(ot.usedSlots) && ot.usedSlots.length > 0) || (typeof ot.source === 'string' && ot.source));
+  if (!seen) {
+    const none = de ? 'keine OT beobachtet' : 'no OT observed';
+    return [
+      ['Base', none, de
+        ? 'Der Kern hat noch keinen DMA6-/DMA2-Schreibzugriff auf eine Ordering Table gesehen. CPU-Schreibzugriffe auf die OT werden nicht erkannt.'
+        : 'The core has not seen a DMA6/DMA2 write to an ordering table yet. CPU writes to the OT are not detected.'],
+      ['Slot count', na, de
+        ? `Ohne beobachtete OT ist die Slot-Anzahl ${na}.`
+        : `Without an observed OT the slot count is ${na}.`],
+      ['Used slots', de ? 'keine belegten Slots' : 'no used slots', de
+        ? 'Belegte OT-Slots aus den Header-Adressen der DMA6-/DMA2-Einträge; ohne OT-Schreibzugriff leer.'
+        : 'Used OT slots from the header addresses of the DMA6/DMA2 entries; empty without an OT write.'],
+      ['Source', de ? 'keine Quelle' : 'no source', de
+        ? 'Quelle der OT: dma6 = OTC/DMA6-Kanal, dma2 = verlinkte Liste über DMA2.'
+        : 'Source of the OT: dma6 = OTC/DMA6 channel, dma2 = linked list via DMA2.'],
+    ];
+  }
+  const base = isNum(ot.base) ? `0x${hex8(ot.base)}` : na;
+  const slotCount = isNum(ot.slotCount) ? String(Math.max(0, Math.trunc(ot.slotCount))) : na;
+  const used = Array.isArray(ot.usedSlots) ? ot.usedSlots.filter((slot) => Number.isInteger(slot) && slot >= 0) : [];
+  const usedText = used.length ? `[${used.join(', ')}] · ${used.length}${isNum(ot.slotCount) ? ` / ${Math.trunc(ot.slotCount)}` : ''}` : (de ? 'keine belegten Slots' : 'no used slots');
+  const source = typeof ot.source === 'string' && ot.source ? ot.source : (de ? 'keine Quelle' : 'no source');
+  return [
+    ['Base', base, de
+      ? 'OT-Basisadresse des Kerns: bei DMA6/OTC die erste Kopier-Quelladresse ((MADR−(Wörter−1)×4) & FFFFFFh), bei DMA2 die kleinste Header-Adresse der verlinkten Liste.'
+      : 'OT base address from the core: for DMA6/OTC the first copy source address ((MADR−(words−1)×4) & FFFFFFh), for DMA2 the lowest header address of the linked list.'],
+    ['Slot count', slotCount, de
+      ? 'Anzahl der Slots in der beobachteten OT (DMA6: Kopierlänge, DMA2: Link-Bereich).'
+      : 'Number of slots in the observed OT (DMA6: copy length, DMA2: link span).'],
+    ['Used slots', usedText, de
+      ? 'Belegte Slots aus den OT-Headern; pro Slot bleibt der zuletzt geschriebene Eintrag sichtbar.'
+      : 'Used slots from the OT headers; per slot the last written entry stays visible.'],
+    ['Source', source, de
+      ? 'Quelle der OT: dma6 = OTC/DMA6-Kanal (z. B. dbg-ot.hex), dma2 = verlinkte Liste über DMA2. CPU-Schreibzugriffe auf die OT werden nicht erkannt.'
+      : 'Source of the OT: dma6 = OTC/DMA6 channel (e.g. dbg-ot.hex), dma2 = linked list via DMA2. CPU writes to the OT are not detected.'],
+  ];
+}
+
+/**
+ * Round 40: compare two frame hashes. Returns { state, text } with state =
+ * 'empty' | 'invalid' | 'equal' | 'different'. Input is trimmed and compared
+ * case-insensitively; a frame hash is 64 hex characters (SHA-256).
+ */
+export function psxHashCompare(hashA, hashB, lang = 'en') {
+  const de = naFor(lang) !== NA;
+  const a = typeof hashA === 'string' ? hashA.trim().toLowerCase() : '';
+  const b = typeof hashB === 'string' ? hashB.trim().toLowerCase() : '';
+  if (!a || !b) {
+    return {
+      state: 'empty',
+      text: de
+        ? `Zwei Hashes eingeben (SHA-256, 64 Hex-Zeichen), um einen Lauf gegen einen anderen zu prüfen.`
+        : `Enter two hashes (SHA-256, 64 hex characters) to check one run against another.`,
+    };
+  }
+  const valid = /^[0-9a-f]{64}$/;
+  if (!valid.test(a) || !valid.test(b)) {
+    return {
+      state: 'invalid',
+      text: de
+        ? `Ungültiger Hash: ein Frame-Hash besteht aus 64 Hex-Zeichen (0–9, a–f).`
+        : `Invalid hash: a frame hash is 64 hex characters (0–9, a–f).`,
+    };
+  }
+  if (a === b) {
+    return {
+      state: 'equal',
+      text: de ? 'Gleich: beide Hashes stimmen überein.' : 'Equal: both hashes match.',
+    };
+  }
+  return {
+    state: 'different',
+    text: de ? 'Unterschiedlich: die Hashes weichen ab.' : 'Different: the hashes do not match.',
+  };
 }

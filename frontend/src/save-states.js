@@ -6,8 +6,8 @@
 export const SLOT_COUNT = 4;
 export const SAVE_PREFIX = 'polycore.v1.state';
 
-/** Core save-state versions shown in the UI for each real-core system (NES v2 = NES2 block). */
-export const SAVE_STATE_VERSIONS = Object.freeze({ nes: 2, gb: 5, gbc: 5, sms: 3, gg: 3 });
+/** Core save-state versions shown in the UI for each real-core system (NES v2 = NES2 block, PS1 v4 = ten blocks). */
+export const SAVE_STATE_VERSIONS = Object.freeze({ nes: 2, gb: 5, gbc: 5, sms: 3, gg: 3, ps1: 4 });
 
 /** "Save states vN" for systems with a versioned blob, otherwise an empty string. */
 export function saveStateVersionLabel(systemId) {

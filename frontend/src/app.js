@@ -22,7 +22,7 @@ import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
-import { ROM_CATALOG, catalogSummary, catalogEntry } from './rom-catalog.js';
+import { FRONTEND_ROM_CATALOG, catalogSummary, catalogEntry } from './rom-catalog.js';
 import {
   ROM_FILTERS,
   ROM_ACCURACY,
@@ -941,8 +941,8 @@ class App {
     if (!e || !e.romPickerList || !state) return;
     const lang = this._lang();
     const favorites = Array.isArray(this.settings?.favorites) ? this.settings.favorites : [];
-    const counts = groupCounts(ROM_CATALOG);
-    const result = filterRomCatalog(ROM_CATALOG, {
+    const counts = groupCounts(FRONTEND_ROM_CATALOG);
+    const result = filterRomCatalog(FRONTEND_ROM_CATALOG, {
       query: state.query,
       filter: state.filter,
       accuracy: state.accuracy,
@@ -2981,6 +2981,15 @@ class App {
     });
   }
 
+  /** Round 40: PSX core states use system 'PSX', the frontend system id is 'ps1'. */
+  _slotStateMatchesSystem(systemId, stateSystem) {
+    const id = String(systemId || '').toLowerCase();
+    const state = String(stateSystem || '').toLowerCase();
+    if (id === 'ps1') return state === 'ps1' || state === 'psx';
+    if (id === 'sms' || id === 'gg') return state === id || state === 'sms' || state === 'gg';
+    return state === id;
+  }
+
   _renderShelf() {
     const sys = this.state.system || findSystem(this.settings.system);
     if (!sys) return;
@@ -3043,7 +3052,7 @@ class App {
             ? unsupportedText
             : bad
               ? t(lang, 'shelf.incompatible')
-              : entry.state && entry.state.system && entry.state.system !== sys.id ? t(lang, 'shelf.otherSystem') : '';
+              : entry.state && entry.state.system && !this._slotStateMatchesSystem(sys.id, entry.state.system) ? t(lang, 'shelf.otherSystem') : '';
         const deleteTitle = escapeHtml(t(lang, 'shelf.deleteTitle', { slot: num }));
         const slotVersion = saveStateSlotVersion(sys.id, entry.state);
         const versionText = slotVersion
@@ -3213,8 +3222,14 @@ class App {
     this._cancelInputSession();
     this.audio.flush();
     this._updateAudioMeter();
+    let psxMigrated = null;
     try {
       core.loadState(entry.state);
+      if (sys.id === 'ps1' && typeof core.getDebugSnapshot === 'function') {
+        const loaded = core.getDebugSnapshot();
+        const saveState = loaded && loaded.saveState;
+        if (saveState && saveState.migrated) psxMigrated = { from: saveState.migratedFrom };
+      }
       if (legacyNes) {
         // Rewrite a legacy v1 NES slot as v2 right away; the core has all
         // v2 fields restored, so the new snapshot is a complete current state.
@@ -3267,6 +3282,13 @@ class App {
     } else if (cpuBlock && cpuBlock.legacy) {
       // Round 31: old CPU blocks (v1 or unversioned) load with cycleBase 0.
       this._toast(this._t('save.loadedCpuDefaults', { slot: slot + 1, n: cpuBlock.version ?? 1, system: sys.shortName }), mismatch ? 'warn' : 'info', 5600);
+    } else if (psxMigrated) {
+      // Round 40: PSX v1-v3 states load and are migrated to v4 by the core.
+      this._toast(this._t(mismatch ? 'save.loadedDifferentRom' : 'save.loadedPsxMigrated', {
+        slot: slot + 1,
+        from: psxMigrated.from === null || psxMigrated.from === undefined ? '?' : psxMigrated.from,
+        system: sys.shortName,
+      }), mismatch ? 'warn' : 'info', 6000);
     } else {
       this._toast(this._t(mismatch ? 'save.loadedDifferentRom' : 'save.loaded', { slot: slot + 1, system: sys.shortName }), mismatch ? 'warn' : 'ok');
     }

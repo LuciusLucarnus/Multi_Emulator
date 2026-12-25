@@ -93,6 +93,11 @@ import {
   psx3dFrameTable,
   psx3dPolygonTable,
   psx3dHint,
+  psxFrameHashRows,
+  psx3dCounterTable,
+  psx3dHashHistoryTable,
+  psx3dOtRows,
+  psxHashCompare,
   psxDmaRows,
   psxCdromRows,
   psxGteRows,
@@ -450,7 +455,7 @@ const TEMPLATE = `
       <div class="dbg-gfx-pane" data-dbg-psx-pane="gpu" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-gpu role="table" aria-label="PSX GPU status: GPUSTAT ready bits, DMA request/direction, field, interlace and display area"></div>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>3D chain · per frame</span><span class="dbg-meta">GP0 polygons · NCLIP · SZ3 → OT slot</span></div>
-        <div class="dbg-lcd" data-dbg-psx-3d role="table" aria-label="PSX 3D chain: per-frame GP0 polygons and triangles, NCLIP kept and discarded, GPU clip not available, live SZ3 to ordering-table slot"></div>
+        <div class="dbg-lcd" data-dbg-psx-3d role="table" aria-label="PSX 3D chain: per-frame GP0 polygons and triangles, NCLIP kept and discarded, GPU clip counter, live SZ3 to ordering-table slot, OT tracker and live frame hash"></div>
         <div class="dbg-psx-3d-wrap">
           <table class="dbg-psx-3d-table" data-dbg-psx-3d-frames aria-label="3D chain per frame: frame, polygons, triangles, textured, NCLIP kept, NCLIP discarded and GPU clip discarded"></table>
         </div>
@@ -458,12 +463,32 @@ const TEMPLATE = `
         <div class="dbg-psx-3d-wrap">
           <table class="dbg-psx-3d-table" data-dbg-psx-3d-polys aria-label="Last GP0 polygon commands: frame, GP0 word, command name, vertex count, texture flag and semi-transparency flag"></table>
         </div>
-        <p class="dbg-hint dbg-psx-3d-hint" data-dbg-psx-3d-hint role="status" aria-live="off">Load and run a 3D test program (3d-*.hex) to see the GP0 polygon and NCLIP counters, SZ3 → OT slot and the last 10 GP0 polygon commands live.</p>
+        <p class="dbg-hint dbg-psx-3d-hint" data-dbg-psx-3d-hint role="status" aria-live="off">Load and run a 3D or debug test program (3d-*.hex, dbg-*.hex) to see the GP0 polygon and NCLIP counters, SZ3 → OT slot, core counters, frame hash and OT tracker live.</p>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>GPU counters · per frame</span><span class="dbg-meta">current frame · last completed · total</span></div>
+        <div class="dbg-psx-3d-wrap">
+          <table class="dbg-psx-3d-table" data-dbg-psx-counters aria-label="PSX GPU counters per frame: polygons, triangles, backfaces rejected, clipped primitives, pixels, DMA blocks"></table>
+        </div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Frame hash · live</span><span class="dbg-meta">SHA-256 · 320×240 RGB888 · 230400 B</span></div>
+        <code class="dbg-psx-frame-hash" data-dbg-psx-frame-hash>not available</code>
+        <div class="dbg-lcd" data-dbg-psx-frame-hash-info role="table" aria-label="PSX frame hash info: frame, algorithm, last completed frame and history"></div>
+        <div class="dbg-psx-hash-compare">
+          <div class="dbg-psx-hash-inputs">
+            <input type="text" class="dbg-psx-hash-input" data-dbg-psx-hash-a maxlength="64" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="SHA-256 frame hash A" placeholder="Hash A (SHA-256)">
+            <input type="text" class="dbg-psx-hash-input" data-dbg-psx-hash-b maxlength="64" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="SHA-256 frame hash B" placeholder="Hash B (SHA-256)">
+          </div>
+          <span class="dbg-psx-hash-result" data-dbg-psx-hash-result role="status" aria-live="polite"></span>
+        </div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Frame history · last 8 completed</span><span class="dbg-meta">frame · hash · counters</span></div>
+        <div class="dbg-psx-3d-wrap">
+          <table class="dbg-psx-3d-table" data-dbg-psx-hash-history aria-label="PSX frame history: frame, hash, polygons, triangles, backfaces rejected, clipped primitives, pixels, DMA blocks"></table>
+        </div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Ordering table tracker</span><span class="dbg-meta">base · slots · source</span></div>
+        <div class="dbg-lcd" data-dbg-psx-ot role="table" aria-label="PSX ordering table tracker: base, slot count, used slots, source"></div>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP0 commands</span><span class="dbg-meta">0x1F801810 · newest last</span></div>
         <div class="dbg-lcd" data-dbg-psx-gp0-cmds role="table" aria-label="Last GP0 commands with address and name"></div>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP1 commands</span><span class="dbg-meta">0x1F801814 · newest last</span></div>
         <div class="dbg-lcd" data-dbg-psx-gp1-cmds role="table" aria-label="Last GP1 commands with address and name"></div>
-        <p class="dbg-hint">GPUSTAT and display registers straight from the PSX GPU core (1 MiB VRAM, hardware-style rasteriser, 320×240 RGB888 output). The command lists show the last GP0/GP1 writes with port address, decoded name and raw word; only command starts are logged, not parameter words or upload data. The 3D chain block shows what actually went to the GPU: GP0 polygons and triangles per emulator frame, NCLIP results observed from the GTE, live SZ3 → model OT slot (15 - min(15, SZ3>>5), Round 45 convention) and the last 10 GP0 polygon commands with vertex and texture flag. The core exports no GPU clip/pixel counters, no ordering-table pointer and no frame hashes – those fields read “not available” / “nicht verfügbar”. ℹ Model limits: ready bits are parser state, there is no FIFO backlog or timed GPU busy period.</p>
+        <p class="dbg-hint">GPUSTAT and display registers straight from the PSX GPU core (1 MiB VRAM, hardware-style rasteriser, 320×240 RGB888 output). The command lists show the last GP0/GP1 writes with port address, decoded name and raw word; only command starts are logged, not parameter words or upload data. The 3D chain block shows what actually went to the GPU: GP0 polygons and triangles per emulator frame, NCLIP results observed from the GTE, live SZ3 → model OT slot (15 - min(15, SZ3>>5), Round 45 convention) and the last 10 GP0 polygon commands with vertex and texture flag. Since Round 46 the core supplies the real values: SHA-256 frame hash live and in a history of the last 8 completed frames, GPU/GTE/DMA counters per frame (polygons, triangles, backfaces rejected, clipped primitives, pixels, DMA blocks), cumulative totals and the OT tracker (base, slot count, used slots, source DMA6/DMA2). Missing values still read “not available” / “nicht verfügbar”; the core does not track VBlank/GPU-IRQ timing or CPU writes to the OT. ℹ Model limits: ready bits are parser state, there is no FIFO backlog or timed GPU busy period.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="vram" role="tabpanel" hidden>
         <div class="dbg-psx-vram-bar">
@@ -523,7 +548,7 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; no save states. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): the GTE→GPU 3D chain (3d-*.hex) draws GP0 polygons via the GPU since round 45; the GPU tab shows observed polygons, NCLIP results and SZ3 → OT slot per frame. 3D model values (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot 15-min(15,SZ3>>5), own texture/CLUT pattern) are info notes, not hardware values; GPU clip counters, the OT pointer and frame hashes are not exported by the core (not available). ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; save states are core version 4 (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug values) and v1–v3 states load migrated; no rewind. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): the GTE→GPU 3D chain (3d-*.hex, dbg-*.hex) draws GP0 polygons via the GPU since round 45; the GPU tab shows observed polygons, NCLIP results and SZ3 → OT slot per frame plus the Round 46 core values (live SHA-256 frame hash and history, GPU/GTE/DMA counters, OT tracker; missing values read not available). 3D model values (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot 15-min(15,SZ3>>5), own texture/CLUT pattern) are info notes, not hardware values. ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="gte" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-gte role="table" aria-label="PSX GTE summary: last command and cycles, decoded FLAG bits 31-12, overflow and saturation flags, LZCR and command counters"></div>
@@ -762,6 +787,14 @@ export class DebuggerPanel {
       psx3dFrames: q('[data-dbg-psx-3d-frames]'),
       psx3dPolys: q('[data-dbg-psx-3d-polys]'),
       psx3dHint: q('[data-dbg-psx-3d-hint]'),
+      psxCounters: q('[data-dbg-psx-counters]'),
+      psxFrameHash: q('[data-dbg-psx-frame-hash]'),
+      psxFrameHashInfo: q('[data-dbg-psx-frame-hash-info]'),
+      psxHashA: q('[data-dbg-psx-hash-a]'),
+      psxHashB: q('[data-dbg-psx-hash-b]'),
+      psxHashResult: q('[data-dbg-psx-hash-result]'),
+      psxHashHistory: q('[data-dbg-psx-hash-history]'),
+      psxOt: q('[data-dbg-psx-ot]'),
       psxGp0Commands: q('[data-dbg-psx-gp0-cmds]'),
       psxGp1Commands: q('[data-dbg-psx-gp1-cmds]'),
       psxDma: q('[data-dbg-psx-dma]'),
@@ -866,6 +899,9 @@ export class DebuggerPanel {
         this._applyPsxTab();
         if (this.psxTab === 'vram' && this.lastGfx && this.lastGfx.kind === 'psx') this._renderPsxVram(this.lastGfx);
       });
+    }
+    for (const input of [this.els.psxHashA, this.els.psxHashB]) {
+      if (input) input.addEventListener('input', () => this._updatePsxHashCompare());
     }
     for (const btn of this.els.psxVramModeButtons) {
       btn.addEventListener('click', () => {
@@ -1183,6 +1219,29 @@ export class DebuggerPanel {
     }
     this._renderPsxTable(this.els.psx3dFrames, psx3dFrameTable(gpu3d, langCode));
     this._renderPsxTable(this.els.psx3dPolys, psx3dPolygonTable(gpu3d, langCode));
+    const na = langCode === 'de' ? 'nicht verfügbar' : 'not available';
+    if (this.els.psxFrameHash) {
+      const core = gpu3d && gpu3d.coreDebug && gpu3d.coreDebug.available === true ? gpu3d.coreDebug : null;
+      const hash = core && typeof core.frameHash === 'string' && core.frameHash ? core.frameHash : '';
+      const text = hash || na;
+      if (this.els.psxFrameHash.textContent !== text) this.els.psxFrameHash.textContent = text;
+    }
+    this._renderSmsRows(this.els.psxFrameHashInfo, psxFrameHashRows(gpu3d, langCode));
+    this._renderPsxTable(this.els.psxCounters, psx3dCounterTable(gpu3d, langCode));
+    this._renderPsxTable(this.els.psxHashHistory, psx3dHashHistoryTable(gpu3d, langCode));
+    this._renderSmsRows(this.els.psxOt, psx3dOtRows(gpu3d, langCode));
+    this._updatePsxHashCompare(langCode);
+  }
+
+  _updatePsxHashCompare(lang) {
+    if (!this.els.psxHashResult) return;
+    const langCode = typeof lang === 'string' ? lang : (typeof this.getLang === 'function' ? this.getLang() : 'en');
+    const result = psxHashCompare(this.els.psxHashA ? this.els.psxHashA.value : '', this.els.psxHashB ? this.els.psxHashB.value : '', langCode);
+    this.els.psxHashResult.textContent = result.text;
+    this.els.psxHashResult.dataset.state = result.state;
+    this.els.psxHashResult.classList.toggle('is-equal', result.state === 'equal');
+    this.els.psxHashResult.classList.toggle('is-different', result.state === 'different');
+    this.els.psxHashResult.classList.toggle('is-invalid', result.state === 'invalid');
   }
 
   _renderPsxTlb(tlb, lang) {
@@ -1460,7 +1519,7 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.psxVoiceSummary, psxSpuVoiceRows(gfx.spu, lang).summary);
       this._renderPsxVoices(gfx.spu, lang);
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));
-      this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx));
+      this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx, lang));
       if (this.psxTab === 'vram') this._renderPsxVram(gfx);
       this._applyPsxTab();
       return;
