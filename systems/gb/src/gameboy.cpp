@@ -121,6 +121,7 @@ void GameBoy::reset() {
     else cpu_.reset(cgb_, dmg_compat_);
     instruction_count_ = 0;
     fs_prev_ = uint8_t((timer_.system_counter() >> 12) & 1);
+    rewind_reset_to_current();
 }
 
 bool GameBoy::load_rom(std::vector<uint8_t> rom, std::string* error) {
@@ -309,6 +310,8 @@ int GameBoy::step_instruction() {
 }
 
 int GameBoy::run_frame() {
+    if (rewind_entries_.empty() && cart_.loaded()) rewind_capture(0, 0);
+    const size_t sample_start = apu_.samples().size();
     ppu_.clear_frame_complete();
     int total = 0;
     while (!ppu_.frame_complete()) {
@@ -324,6 +327,17 @@ int GameBoy::run_frame() {
     }
     if (ppu_.frame_complete() && sgb_hardware_ && sgb_.active()) apply_sgb_frame();
     ppu_.clear_frame_complete();
+
+    // Round 42: stable per-frame hashes and one complete snapshot per frame.
+    // frame_hash covers the 160x144 ARGB framebuffer, pcm_hash the stereo
+    // int16 samples produced during this frame (samples already pending from
+    // earlier frames stay untouched and are not hashed again).
+    frame_hash_ = hash_bytes(ppu_.framebuffer(), size_t(160 * 144) * sizeof(uint32_t));
+    const auto& samples = apu_.samples();
+    const size_t from = sample_start <= samples.size() ? sample_start : samples.size();
+    const size_t count = samples.size() - from;
+    pcm_hash_ = hash_bytes(count ? samples.data() + from : nullptr, count * sizeof(int16_t));
+    rewind_capture(frame_hash_, pcm_hash_);
     return total;
 }
 
@@ -1613,6 +1627,10 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         // Round 34: timer hardware model follows the restored hardware_cgb_
         // (stored in the v5 body and all legacy layouts); no new state field.
         timer_.set_cgb(hardware_cgb_);
+        // Round 42: a public load replaces the machine state, so the rewind
+        // history is cleared and seeded with the loaded state. An internal
+        // load inside rewind_back/forward keeps the ring and its cursor.
+        if (!rewind_restoring_) rewind_reset_to_current();
         // Round 35: the OPRI unlock condition is derived from boot_enabled_
         // (body) and KEY0 (v7 tail, 0 for legacy states).
         refresh_opri_priority_unlocked();
@@ -1724,6 +1742,127 @@ std::vector<uint8_t> GameBoy::save_ram() { return cart_.export_save_ram(); }
 
 bool GameBoy::load_save_ram(const std::vector<uint8_t>& data) {
     return cart_.import_save_ram(data);
+}
+
+// ---------------------------------------------------------------------------
+// Round 42 rewind ring buffer
+// ---------------------------------------------------------------------------
+
+uint64_t GameBoy::hash_bytes(const void* data, size_t len) {
+    // FNV-1a 64-bit (offset basis 14695981039346656037, prime 1099511628211).
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+void GameBoy::rewind_reset_to_current() {
+    rewind_entries_.clear();
+    rewind_cursor_ = -1;
+    frame_hash_ = 0;
+    pcm_hash_ = 0;
+    // No cartridge loaded (constructor / power-on without ROM): nothing to
+    // snapshot yet; run_frame()/load_rom() seed the ring once a ROM exists.
+    if (!cart_.loaded()) return;
+    rewind_capture(0, 0);
+}
+
+void GameBoy::rewind_capture(uint64_t frame_hash, uint64_t pcm_hash) {
+    // Running a new frame after a rewind abandons the old future branch.
+    if (rewind_cursor_ >= 0) {
+        while (int(rewind_entries_.size()) > rewind_cursor_ + 1) {
+            rewind_entries_.pop_back();
+        }
+    }
+    RewindEntry entry;
+    entry.state = save_state();
+    entry.state_hash = hash_bytes(entry.state.data(), entry.state.size());
+    entry.frame_hash = frame_hash;
+    entry.pcm_hash = pcm_hash;
+    rewind_entries_.push_back(std::move(entry));
+    rewind_cursor_ = int(rewind_entries_.size()) - 1;
+    const int max_entries = rewind_capacity_ + 1;
+    while (int(rewind_entries_.size()) > max_entries) {
+        rewind_entries_.pop_front();
+        --rewind_cursor_;
+    }
+}
+
+bool GameBoy::rewind_restore_entry(int index) {
+    if (index < 0 || index >= int(rewind_entries_.size())) return false;
+    const std::vector<uint8_t>& blob = rewind_entries_[size_t(index)].state;
+    rewind_restoring_ = true;
+    std::string error;
+    const bool ok = load_state(blob, &error);
+    rewind_restoring_ = false;
+    if (!ok) return false;
+    rewind_cursor_ = index;
+    frame_hash_ = rewind_entries_[size_t(index)].frame_hash;
+    pcm_hash_ = rewind_entries_[size_t(index)].pcm_hash;
+    return true;
+}
+
+int GameBoy::set_rewind_length(int frames) {
+    if (frames < kRewindMinFrames) frames = kRewindMinFrames;
+    if (frames > kRewindMaxFrames) frames = kRewindMaxFrames;
+    rewind_capacity_ = frames;
+    const int max_entries = rewind_capacity_ + 1;
+    // Trim oldest entries first, but never drop the current state.
+    while (int(rewind_entries_.size()) > max_entries && rewind_cursor_ > 0) {
+        rewind_entries_.pop_front();
+        --rewind_cursor_;
+    }
+    // If the current state is the oldest entry, drop newest future entries.
+    while (int(rewind_entries_.size()) > max_entries) {
+        rewind_entries_.pop_back();
+    }
+    return rewind_capacity_;
+}
+
+int GameBoy::rewind_back(int frames) {
+    if (frames <= 0 || rewind_cursor_ <= 0) return 0;
+    int target = rewind_cursor_ - frames;
+    if (target < 0) target = 0;
+    const int actual = rewind_cursor_ - target;
+    if (actual <= 0 || !rewind_restore_entry(target)) return 0;
+    return actual;
+}
+
+int GameBoy::rewind_forward(int frames) {
+    if (frames <= 0 || rewind_cursor_ < 0) return 0;
+    const int last = int(rewind_entries_.size()) - 1;
+    if (rewind_cursor_ >= last) return 0;
+    int target = rewind_cursor_ + frames;
+    if (target > last) target = last;
+    const int actual = target - rewind_cursor_;
+    if (actual <= 0 || !rewind_restore_entry(target)) return 0;
+    return actual;
+}
+
+size_t GameBoy::rewind_memory_bytes() const {
+    size_t total = 0;
+    for (const RewindEntry& entry : rewind_entries_) {
+        total += entry.state.size() + sizeof(RewindEntry);
+    }
+    return total;
+}
+
+uint64_t GameBoy::rewind_hash() const {
+    if (rewind_cursor_ < 0 || rewind_cursor_ >= int(rewind_entries_.size())) return 0;
+    return rewind_entries_[size_t(rewind_cursor_)].state_hash;
+}
+
+uint64_t GameBoy::rewind_frame_hash() const {
+    if (rewind_cursor_ < 0 || rewind_cursor_ >= int(rewind_entries_.size())) return 0;
+    return rewind_entries_[size_t(rewind_cursor_)].frame_hash;
+}
+
+uint64_t GameBoy::rewind_pcm_hash() const {
+    if (rewind_cursor_ < 0 || rewind_cursor_ >= int(rewind_entries_.size())) return 0;
+    return rewind_entries_[size_t(rewind_cursor_)].pcm_hash;
 }
 
 }  // namespace polycore::gb

@@ -318,6 +318,41 @@ size_t gb_save_state(GbCore* core, uint8_t* out, size_t capacity);
 /* Returns 1 on success. */
 int gb_load_state(GbCore* core, const uint8_t* data, size_t size);
 
+/* ---- round 42 rewind ring buffer ---- */
+/* Rewind length: default 300 frames, clamped to 1..1800. The ring stores
+ * length+1 complete GB27 v8 save-state snapshots (current state included).
+ * gb_rewind_set_length returns the effective length (0 for a NULL core). */
+int gb_rewind_set_length(GbCore* core, int frames);
+int gb_rewind_length(const GbCore* core);
+/* Step back/forward through stored snapshots; returns frames moved. Running
+ * a new frame after a rewind discards the abandoned future history. */
+int gb_rewind_back(GbCore* core, int frames);
+int gb_rewind_forward(GbCore* core, int frames);
+/* Current ring position (0 = oldest, frames-1 = newest, -1 = empty). */
+int gb_rewind_position(const GbCore* core);
+/* Stored snapshot count, rewindable frames behind and forward frames ahead. */
+int gb_rewind_frames(const GbCore* core);
+int gb_rewind_back_frames(const GbCore* core);
+int gb_rewind_forward_frames(const GbCore* core);
+/* Bytes held by the ring (snapshot bytes + per-entry overhead). */
+size_t gb_rewind_memory(const GbCore* core);
+/* FNV-1a 64-bit hashes as low/high 32-bit halves (WASM-safe).
+ * gb_frame_hash: last frame's 160x144 ARGB framebuffer.
+ * gb_pcm_hash: last frame's new stereo int16 audio samples.
+ * gb_rewind_hash: complete snapshot hash of the current ring entry.
+ * gb_rewind_frame_hash/gb_rewind_pcm_hash: stored video/PCM hashes of the
+ * current ring entry (0 for the initial seed). */
+uint32_t gb_frame_hash_lo(const GbCore* core);
+uint32_t gb_frame_hash_hi(const GbCore* core);
+uint32_t gb_pcm_hash_lo(const GbCore* core);
+uint32_t gb_pcm_hash_hi(const GbCore* core);
+uint32_t gb_rewind_hash_lo(const GbCore* core);
+uint32_t gb_rewind_hash_hi(const GbCore* core);
+uint32_t gb_rewind_frame_hash_lo(const GbCore* core);
+uint32_t gb_rewind_frame_hash_hi(const GbCore* core);
+uint32_t gb_rewind_pcm_hash_lo(const GbCore* core);
+uint32_t gb_rewind_pcm_hash_hi(const GbCore* core);
+
 /* ---- battery-backed cartridge save RAM (.sav, incl. MBC3 RTC trailer) ---- */
 size_t gb_get_save_ram_size(const GbCore* core);
 /* Non-const: exporting syncs the MBC3 RTC into the trailer. */

@@ -843,6 +843,86 @@ int gb_load_state(GbCore* core, const uint8_t* data, size_t size) {
     return 1;
 }
 
+// ---------------------------------------------------------------------------
+// Round 42 rewind ring buffer
+// ---------------------------------------------------------------------------
+
+int gb_rewind_set_length(GbCore* core, int frames) {
+    return core ? core->gb.set_rewind_length(frames) : 0;
+}
+
+int gb_rewind_length(const GbCore* core) {
+    return core ? core->gb.rewind_length() : 0;
+}
+
+int gb_rewind_back(GbCore* core, int frames) {
+    return core ? core->gb.rewind_back(frames) : 0;
+}
+
+int gb_rewind_forward(GbCore* core, int frames) {
+    return core ? core->gb.rewind_forward(frames) : 0;
+}
+
+int gb_rewind_position(const GbCore* core) {
+    return core ? core->gb.rewind_position() : -1;
+}
+
+int gb_rewind_frames(const GbCore* core) {
+    return core ? core->gb.rewind_frames() : 0;
+}
+
+int gb_rewind_back_frames(const GbCore* core) {
+    return core ? core->gb.rewind_back_frames() : 0;
+}
+
+int gb_rewind_forward_frames(const GbCore* core) {
+    return core ? core->gb.rewind_forward_frames() : 0;
+}
+
+size_t gb_rewind_memory(const GbCore* core) {
+    return core ? core->gb.rewind_memory_bytes() : 0;
+}
+
+uint32_t gb_frame_hash_lo(const GbCore* core) {
+    return core ? uint32_t(core->gb.frame_hash() & 0xffffffffull) : 0;
+}
+
+uint32_t gb_frame_hash_hi(const GbCore* core) {
+    return core ? uint32_t(core->gb.frame_hash() >> 32) : 0;
+}
+
+uint32_t gb_pcm_hash_lo(const GbCore* core) {
+    return core ? uint32_t(core->gb.pcm_hash() & 0xffffffffull) : 0;
+}
+
+uint32_t gb_pcm_hash_hi(const GbCore* core) {
+    return core ? uint32_t(core->gb.pcm_hash() >> 32) : 0;
+}
+
+uint32_t gb_rewind_hash_lo(const GbCore* core) {
+    return core ? uint32_t(core->gb.rewind_hash() & 0xffffffffull) : 0;
+}
+
+uint32_t gb_rewind_hash_hi(const GbCore* core) {
+    return core ? uint32_t(core->gb.rewind_hash() >> 32) : 0;
+}
+
+uint32_t gb_rewind_frame_hash_lo(const GbCore* core) {
+    return core ? uint32_t(core->gb.rewind_frame_hash() & 0xffffffffull) : 0;
+}
+
+uint32_t gb_rewind_frame_hash_hi(const GbCore* core) {
+    return core ? uint32_t(core->gb.rewind_frame_hash() >> 32) : 0;
+}
+
+uint32_t gb_rewind_pcm_hash_lo(const GbCore* core) {
+    return core ? uint32_t(core->gb.rewind_pcm_hash() & 0xffffffffull) : 0;
+}
+
+uint32_t gb_rewind_pcm_hash_hi(const GbCore* core) {
+    return core ? uint32_t(core->gb.rewind_pcm_hash() >> 32) : 0;
+}
+
 size_t gb_get_save_ram_size(const GbCore* core) {
     return core ? core->gb.cartridge().save_ram_size() : 0;
 }

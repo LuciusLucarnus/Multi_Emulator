@@ -2446,7 +2446,9 @@ ILLEGAL_MODEL_SOURCE = (
     "acceptance. Unlike SameBoy ill() (clears IE and halts) and Mesen InvalidOp "
     "(writes IE=0 to $FFFF and halts), IE/IF, IME/EI and all registers stay "
     "unchanged. The 4 T per wedged step is a model value (the cycle count of "
-    "the wedge is not measurable on silicon; README round 40)."
+    "the wedge is not measurable on silicon; README round 40, rechecked round "
+    "42: no source measures the wedge cycle count, so the 4 T step stays an "
+    "own model value)."
 )
 
 
@@ -2485,9 +2487,13 @@ CGB_HALT_MODEL_SOURCE = (
     "1 wake M-cycle + M1 read + 4 dispatch M-cycles) vs 20 T-cycles on DMG. No "
     "primary source gives a CGB-specific +4 T delay: Mooneye "
     "halt_ime1_timing2-GS only reports pass/fail (DMG/MGB/SGB/SGB2 pass, "
-    "CGB/AGB/AGS fail); TCAGBD documents the 20 T DMG timing; SameBoy/Mesen "
-    "check the IRQ during HALT on CGB rather than adding a documented delay. "
-    "The +1 M-cycle stays a PolyCore model value (README round 40)."
+    "CGB/AGB/AGS fail); TCAGBD 3.4 documents 20 T dispatch + 4 T extra in "
+    "HALT mode (same rule on all models); SameBoy GB_cpu_run uses a 4 T "
+    "halted step on CGB vs a 2+2 T centered sample on DMG; Mesen "
+    "GbCpu::ProcessNextCycleStart checks IRQ before ExecCpuCycle on CGB and "
+    "after 1 master cycle on DMG. Round 42 recheck found no source with a "
+    "measured exact CGB T-cycle count; the +1 M-cycle (24 T) stays a "
+    "PolyCore model value (README round 42)."
 )
 
 
@@ -2535,7 +2541,12 @@ CGB_STOP_MODEL_SOURCE = (
     "fetched, later executed as the next opcode), DIV reset, speed flips, KEY1 "
     "clears, no pause, pending IRQ not dispatched. Pan Docs STOP chart calls "
     "this combination non-deterministic ('glitches'); the deterministic "
-    "no-speed-switch pending path (KEY1.0=0) is pinned in C++ (round 40)."
+    "no-speed-switch pending path (KEY1.0=0) is pinned in C++ (round 40). "
+    "Round 42 recheck confirmed SameBoy sm83_cpu.c stop()/gb.c STOP path "
+    "(1-byte STOP, DIV reset, speed flip, KEY1 clear, no pause, padding as "
+    "next opcode) and Pan Docs 'glitches non-deterministically'; no "
+    "deterministic hardware target exists, so it stays an own model value "
+    "(README round 42)."
 )
 
 

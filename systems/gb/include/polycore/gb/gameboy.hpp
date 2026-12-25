@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,11 @@ public:
     static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
+    // Round 42 rewind ring: default 300 rewindable frames (301 complete
+    // save_state() snapshots including the current one), configurable 1..1800.
+    static constexpr int kRewindDefaultFrames = 300;
+    static constexpr int kRewindMinFrames = 1;
+    static constexpr int kRewindMaxFrames = 1800;
     // CGB speed-switch pause: 32770 M-cycles counted at the NEW speed
     // (= 65540 base dots normal->double, 131080 base dots double->normal).
     //
@@ -251,6 +257,40 @@ public:
     std::vector<uint8_t> save_ram();
     bool load_save_ram(const std::vector<uint8_t>& data);
 
+    // Round 42 rewind ring buffer. Keeps up to length+1 complete GB27 v8
+    // save_state() snapshots (the stored length is the number of frames that
+    // can be rewound). reset()/load_rom() and an external load_state() clear
+    // the history and seed it with the current state; rewind_back/forward
+    // restore stored snapshots without clearing the ring. Running a new frame
+    // after a rewind discards the abandoned future. Each snapshot is a full
+    // save_state() blob (framebuffer, SGB display, VRAM/OAM, cartridge RAM,
+    // APU sample queue, ...), hashed with FNV-1a 64. The ring is core/host
+    // state and is not part of the save-state; the save-state layout stays
+    // GB27 v8 / 14316-byte extension payload.
+    int set_rewind_length(int frames);  // clamps to 1..1800, returns effective length
+    int rewind_length() const { return rewind_capacity_; }
+    int rewind_back(int frames = 1);     // returns frames actually rewound
+    int rewind_forward(int frames = 1);  // returns frames actually moved forward
+    int rewind_position() const { return rewind_cursor_; }  // 0 oldest .. frames-1 newest, -1 empty
+    int rewind_frames() const { return int(rewind_entries_.size()); }
+    int rewind_back_frames() const { return rewind_cursor_ > 0 ? rewind_cursor_ : 0; }
+    int rewind_forward_frames() const {
+        return rewind_cursor_ >= 0 ? int(rewind_entries_.size()) - 1 - rewind_cursor_ : 0;
+    }
+    // Bytes held by the ring: snapshot bytes plus sizeof(RewindEntry) per
+    // entry (deque block overhead not included; see README round 42).
+    size_t rewind_memory_bytes() const;
+    // FNV-1a 64 hashes. frame_hash: last completed frame's 160x144 ARGB
+    // framebuffer; pcm_hash: last completed frame's new stereo int16 samples;
+    // rewind_hash: complete snapshot of the current ring entry;
+    // rewind_frame_hash/rewind_pcm_hash: stored per-frame hashes of the
+    // current ring entry (0 for the initial seed).
+    uint64_t frame_hash() const { return frame_hash_; }
+    uint64_t pcm_hash() const { return pcm_hash_; }
+    uint64_t rewind_hash() const;
+    uint64_t rewind_frame_hash() const;
+    uint64_t rewind_pcm_hash() const;
+
     // GBBus
     uint8_t read(uint16_t addr) override;
     void write(uint16_t addr, uint8_t value) override;
@@ -368,6 +408,24 @@ private:
 
     // APU frame-sequencer edge detector
     uint8_t fs_prev_ = 0;
+
+    // Round 42 rewind ring state (not serialized).
+    struct RewindEntry {
+        std::vector<uint8_t> state;
+        uint64_t state_hash = 0;
+        uint64_t frame_hash = 0;
+        uint64_t pcm_hash = 0;
+    };
+    std::deque<RewindEntry> rewind_entries_;
+    int rewind_capacity_ = kRewindDefaultFrames;
+    int rewind_cursor_ = -1;
+    bool rewind_restoring_ = false;
+    uint64_t frame_hash_ = 0;
+    uint64_t pcm_hash_ = 0;
+    static uint64_t hash_bytes(const void* data, size_t len);
+    void rewind_reset_to_current();
+    void rewind_capture(uint64_t frame_hash, uint64_t pcm_hash);
+    bool rewind_restore_entry(int index);
 
     void init_io();
     const std::vector<uint8_t>& active_boot_rom() const {
