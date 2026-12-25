@@ -76,7 +76,7 @@ test('Round 37 frontend catalog: the 26 GTE programs are in ROM_CATALOG with top
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'psx' }).matches, 79);
 });
 
-test('Round 44 catalog check: frontend catalog and CLI both count 298 = 298 (79 PSX) with the MMU/cache programs included', () => {
+test('Round 45 catalog check: default frontend comparison stays 298 = 298 (79 PSX); CLI includes the 17 GTE->GPU programs and reports 315 = 315 (96 PSX)', () => {
   const base = checkRomCatalog();
   assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
   assert.equal(base.files.length, 298);
@@ -88,13 +88,21 @@ test('Round 44 catalog check: frontend catalog and CLI both count 298 = 298 (79 
   assert.equal(base.files.filter((file) => file.startsWith('psx/programs/gte-')).length, 26);
   for (const entry of PSX_GTE_CATALOG) assert.ok(base.files.includes(entry.path), `${entry.path} checked`);
 
+  const cli = checkRomCatalog({ includeGteGpu: true });
+  assert.equal(cli.ok, true, JSON.stringify({ missing: cli.missing, extra: cli.extra, duplicates: cli.duplicates }));
+  assert.equal(cli.files.length, 315);
+  assert.equal(cli.listed.length, 315);
+  assert.deepEqual(cli.counts, { nes: 113, gb: 83, sms: 23, psx: 96 });
+  assert.equal(cli.files.filter((file) => file.startsWith('psx/programs/3d-')).length, 17);
+
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 298 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 298 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 79 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 315 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 315 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 96 PSX\), 0 missing, 0 extra\./);
   assert.doesNotMatch(output, /core GTE programs/);
 
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');
   assert.ok(!script.includes('includeCoreGte'));
   assert.ok(!script.includes('PSX_GTE_PATHS'));
-  assert.ok(!script.includes('PSX_GTE_CATALOG'));
-  assert.ok(!script.includes('gte-catalog.js'));
+  assert.ok(script.includes('PSX_GTE_GPU_CATALOG'));
+  assert.ok(script.includes('includeGteGpu'));
+  assert.ok(!script.includes('includeCoreGte'));
 });

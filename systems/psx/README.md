@@ -18,10 +18,14 @@ ergänzt die Speicherverwaltung (`Tlb.js`: 64-Eintrags-TLB-Modell,
 Segment-/TLB-Übersetzung, TLB-Exceptions) und den Cache (`Cache.js`:
 I-/D-Cache, Cache-Control/BCC, IsC-Isolation) sowie die physikalischen
 Regionen in `Memory.js`, versionierte Save-State-Blöcke (System-Version 3)
-und 24 MMU-/Cache-Hex-Programmen. Es gibt **kein BIOS, keine fremden
-CD-Images, keine fremden Dateien** und keine fremden Texturen; das einzige
-CD-Image ist ein selbst erzeugtes synthetisches Test-Image aus eigenen
-Bytes.
+und 24 MMU-/Cache-Hex-Programmen. Runde 45 baut die 3D-Kette GTE -> GPU
+zusammen: 17 `3d-*.hex`-Programme lesen GTE-Ergebnisse (SXY, SZ, MAC, IR)
+über MFC2/CFC2 und schicken GP0-Polygone direkt oder als RAM-Paket über
+DMA2/Ordering-Table an die GPU; die Kernklassen `Gpu.js`, `Gte.js`, `Dma.js`
+und `System.js` bleiben unverändert, der Save-State bleibt Version 3.
+Es gibt **kein BIOS, keine fremden CD-Images, keine fremden Dateien** und
+keine fremden Texturen; das einzige CD-Image ist ein selbst erzeugtes
+synthetisches Test-Image aus eigenen Bytes.
 
 ## Was bereits gebaut und getestet ist
 
@@ -68,6 +72,13 @@ Bytes.
   `PsxGte` ist über `attachGte()`/`cpu.gte` erreichbar. GTE-Befehle laufen
   synchron in einem CPU-Step; ihre Länge steht in GTE-Register 31, nicht als
   CPU-Stall.
+- **3D-Kette GTE -> GPU (Runde 45):** Kein Sonderweg im Emulator: MIPS-Programme
+  projizieren Vertices per COP2/RTPS/RTPT, lesen SXY/SZ/MAC/IR per MFC2/CFC2
+  und schreiben GP0-Polygone (flach 20h/28h, Gouraud 30h/38h, texturiert
+  24h/2Ch/2Eh/34h/36h/3Ch/3Eh) direkt oder als RAM-Paket über DMA2. Dazu
+  kommen NCLIP-Backface-Filter, SX2/SY2-Sättigung und Bildschirm-Clipping,
+  degenerierte Dreiecke, H/SZ3-Grenzfälle, Ordering Table mit OTC/DMA6 und
+  DMA2-Liste sowie ein rotierender Würfel über 5 Frames mit Frame-Hashes.
 - `saveState()`/`loadState()` als leichter Snapshot-Helfer für spätere
   Save-States (noch nicht an das versionierte Save-State-System angeschlossen).
 
@@ -330,37 +341,41 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   (`8001E044h`).
 - `tools/gte-catalog.js` hält die 26 Katalog-Einträge der GTE-Programme
   (`topic:'gte'`); `tools/mmu-cache-catalog.js` die 24 R44-Einträge
-  (`topic:'mmu'`/`'cache'`). `scripts/check-rom-catalog.mjs` nimmt die
-  R44-Einträge über `includeMmuCache` in die Kern-CLI-Prüfung auf
-  (298 = 298, 79 PSX), während der Default-Check für die unveränderte
-  Frontend-Prüfung bei 274 = 274 (55 PSX) bleibt.
+  (`topic:'mmu'`/`'cache'`); `tools/gte-gpu-catalog.js` die 17 R45-Einträge
+  (`topic:'3d'`). `scripts/check-rom-catalog.mjs` nimmt die R45-Einträge über
+  `includeGteGpu` in die Kern-CLI-Prüfung auf (315 = 315, 96 PSX), während
+  der Default-Check für die unveränderte Frontend-Prüfung bei 298 = 298
+  (79 PSX) bleibt.
 - `tools/psx-cd-images.js` erzeugt das eigene synthetische CD-Rohimage
   `tests/psx/images/polycore-r41-cd.img` (siehe Runde 41).
 - Tests unter `tests/psx/` prüfen CPU-Befehle, Delay-Slots, Exceptions,
   Speicherkarte/Bus, die Binaries selbst sowie GPU, DMA, Timer, INTC,
   Controller/SIO, CD-ROM, SPU, GTE/COP2, TLB/MMU, Cache/Cache-Control,
   Systemverdrahtung, die neun Runde-39-, die vier Runde-40-, die vier
-  Runde-41-, die sieben Runde-42-, die 26 Runde-43- und die 24
-  Runde-44-Programme.
+  Runde-41-, die sieben Runde-42-, die 26 Runde-43-, die 24 Runde-44- und
+  die 17 Runde-45-Programme.
 
 ## Noch nicht gebaut
 
-Nach Runde 44 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
+Nach Runde 45 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
 CD-ROM-Einheit mit synthetischem Test-Image, die SPU mit 24 ADPCM-Stimmen,
 ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9, die GTE mit allen
-22 Befehlen, Festkomma-Arithmetik, UNR-Division und Zyklenzählung sowie das
-R44-TLB-Modell und der R44-Cache vorhanden; TLB, Cache, GTE und SPU haben
+22 Befehlen, Festkomma-Arithmetik, UNR-Division und Zyklenzählung, das
+R44-TLB-Modell, der R44-Cache sowie die R45-3D-Kette GTE -> GPU über GP0,
+DMA2 und Ordering-Table vorhanden; TLB, Cache, GTE und SPU haben
 versionierte Save-State-Blöcke (System-State-Version 3). Der verbleibende
 Rest sind **BIOS/HLE** sowie ein tragfähiges Spiele-CD-Image
 (ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte Zyklusgenauigkeit
-und die offenen GPU-/SPU-/GTE-/MMU-/Cache-Grenzen (GTE-Pipeline-Stalls und
-CU2-Gate, DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
-Hardware-Transfer-Timing, TLB-/Cache-Modellwerte). GPU/DMA/GTE/SPU sind
-Grundstein (Runde 39/42/43), TLB/Cache sind ein Modell (Runde 44),
-Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert (Runde 40/41/42/43), aber
-nicht zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
+und die offenen GPU-/SPU-/GTE-/MMU-/Cache-/3D-Grenzen (GTE-Pipeline-Stalls
+und CU2-Gate, DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
+Hardware-Transfer-Timing, TLB-/Cache-Modellwerte, 3D-Modellkonventionen der
+R45-Tabelle). GPU/DMA/GTE/SPU sind Grundstein (Runde 39/42/43), TLB/Cache
+sind ein Modell (Runde 44), die 3D-Kette nutzt den vorhandenen GP0-Pfad
+(Runde 45), Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert (Runde
+40/41/42/43), aber nicht zyklusgenau. Nichts darüber hinaus ist
+implementiert oder zugesagt.
 
-## Verbleibender Rest (Plan nach Runde 44)
+## Verbleibender Rest (Plan nach Runde 45)
 
 - **CD-ROM (Runde 41 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
   Sektor-Pipeline aus rohen 2352-Byte-Images und eigenes Test-Image sind da.
@@ -401,6 +416,168 @@ nicht zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
 - **Weitere Ausbaupunkte:** GPU-IRQ1/VBlank-Quelle, FIFO-/Bus-Timing,
   exakte CPU-Zykluskosten, VBlank-Timer-Sync für T0/T1, Speicherkarten- und
   Analog-Pad-Protokolle, SIO1-Linkkabel, vollständiger Save-State.
+
+## Runde 45: 3D-Kette GTE -> GPU
+
+Basis auf `main`: `a32fcf4` (Game-Boy-Runde 39, GB-Konformitätssuite).
+Geändert wurden ausschliesslich `systems/psx/` (neu
+`tools/psx-gte-gpu-test-bins.js`, `tools/gte-gpu-catalog.js`, README; keine
+Änderung an `Gpu.js`, `Gte.js`, `Dma.js`, `System.js`, `index.js`),
+`tests/psx/` (neu 17 `programs/3d-*.hex`, `round45-programs.test.js`,
+`gte-gpu-catalog.test.js`; angepasst `round42-programs.test.js`,
+`gte-catalog.test.js`, `mmu-cache-catalog.test.js`) und
+`scripts/check-rom-catalog.mjs`. `frontend/`, `debugger/`, `systems/gb/`,
+`systems/sms/` und `tests/roms/` blieben unberührt. Kein BIOS, keine
+fremden Spiele, keine fremden Texturen, keine neuen Abhängigkeiten.
+
+### Quellen
+
+- PSX-SPX (Nocash): GPU-Polygonbefehle und Attribute
+  (<https://psx-spx.consoledev.net/gpu/rendering-attributes/>,
+  <https://psx-spx.consoledev.net/gpu/render-polygon-commands/>),
+  GTE-Register/Projektion/Division/NCLIP
+  (<https://psx-spx.consoledev.net/geometrytransformationenginegte/>),
+  DMA-Kanäle 2/6 und Verkettung
+  (<https://psx-spx.consoledev.net/dmachannels/>).
+- psx.wiki-Gegenproben aus Runde 39: `gpu-rasterization` (Top-Left-Regel,
+  Quad-Split) und `dmatime` (Linked-List-/OTC-Verhalten).
+- Die GTE-Arithmetik, UNR-Division und SX2/SY2-Sättigung sind der R43-Stand
+  (`Gte.js`, R43-Abschnitt); die GPU-Rasterung, Alpha-/Semi-Regeln und das
+  DMA/OTC-Verhalten sind der R39-Stand (`Gpu.js`, `Dma.js`, R39-Abschnitt).
+  Runde 45 fügt keinen Emulator-Sonderpfad und keine neuen Kernfelder hinzu.
+
+### Belegt umgesetzt (normaler GP0-/DMA-Pfad)
+
+- **Kopplung:** Die 17 selbstprüfenden MIPS-Programme laufen auf dem
+  unveränderten `PsxSystem`. Sie konfigurieren die GTE per CTC2/MTC2,
+  projizieren mit RTPS/RTPT, lesen SXY0–SXY3/SZ0–SZ3/MAC0–MAC3/IR0–IR3 mit
+  MFC2 und schreiben die GP0-Wörter in den GPU-Port `BF801810h` oder in ein
+  RAM-Paket, das DMA2-Kanal 2 als GP0-Befehle abarbeitet. Farbwörter werden
+  aus MAC1–MAC3 bzw. IR1–IR3 gebaut (Byte 0/8/16), UV-/CLUT-/Tpage-Attribute
+  aus eigenen Konstanten.
+- **Polygonbefehle:** flache Dreiecke/Quads (20h/28h), Gouraud
+  (30h/38h), texturiert opak/halbtransparent (24h/2Ch/2Eh) und texturiert
+  mit Gouraud (34h/36h/3Ch/3Eh) werden mit GTE-SXY als Eckpunkten gezeichnet.
+  Die Textur ist ein eigenes 8×8-4-Bit-Muster mit eigener 16-Farben-CLUT
+  (CLUT bei (16,8), Attribut `0201h`, Tpage 0) und wird per GP0-A0h geladen.
+- **NCLIP-Backface:** Das Programm berechnet NCLIP (MAC0 = −12000,
+  `FFFFD120h`) und verzweigt bei negativem MAC0 vor den GP0-Schreibzugriffen;
+  der Framebuffer bleibt reines Hintergrundbild, und die GPU hat keinen
+  Dreiecksbefehl gesehen (Befehlszähler bleibt bei den 4 Setup-/Füllbefehlen).
+- **Clipping und Sättigung:** SX2/SY2 sättigen auf 11 Bit (positiv
+  `03FF03FFh`, negativ `FC00FC00h`, FLAG `80006000h`); ein Dreieck mit
+  SXY2 jenseits des Bildschirms wird von der GPU am Draw-Bereich beschnitten
+  (Pixel innen blau, oberhalb der Kante Hintergrund).
+- **Degenerierte Dreiecke:** kollineares Dreieck und Dreieck mit doppelten
+  Ecken erreichen GP0 (Befehlszähler 6 = 4 Setup/Füll + 2 Dreiecke), NCLIP
+  liefert 0, der Rasterizer zeichnet keine Pixel.
+- **Division H/SZ3:** fünf Fälle werden geprüft: `H=SZ3` und `H<SZ3`
+  (jeweils ohne Overflow-Flag), `H>=2*SZ3` (Quotient `1FFFFh` → SXY
+  `009F00EFh`, FLAG `80020000h`), `SZ3=0` (gleicher Quotient, FLAG
+  `80020000h`) und negatives `SZ3` (zusätzlich SZ3-Sättigung, FLAG
+  `80060000h`). Danach zeichnet ein normales Dreieck.
+- **Ordering Table + DMA2:** Ein Programm baut per OTC/DMA6 eine
+  Rückwärtsliste mit 16 Slots ab `8001403Ch` (Slot 15→14→…→0), hängt zwei
+  Dreieckspakete ein (A: SZ3 128 → Slot 11, Paket `80014100h`; B: SZ3 256 →
+  Slot 7, Paket `80014120h`) und startet DMA2-Linked-List. Die Liste läuft
+  von Slot 15 abwärts, zeichnet A zuerst und B später; im Überlappungsbereich
+  gewinnt B (grün). DMA-Readback: CHCR `401h`, MADR `FFFFFFh`.
+- **Rotierender Würfel:** 8 Vertices, 12 Dreiecke konsistenter Windung,
+  5 Frames mit 0°/18°/36°/54°/72° um Y und 20° X-Tilt; pro Frame RTPS/RTPT,
+  NCLIP-Filter (behaltene Dreiecke 4/6/6/6/6 = 28 von 60 Kandidaten),
+  GP0-Zeichnung und ein eigener SHA-256-Frame-Hash. Die Frame-Marker
+  `1..5` stehen auf `8001F100h`, die behaltenen Zähler für Frame-Index 0..4
+  auf `8001F040h+4·Index`.
+- **Save-State:** Keine neuen Felder nötig; `PsxSystem.saveState()` bleibt
+  Version 3 mit `blocks.{cpu,tlb,cache,gte,spu}`. Der Test prüft
+  Round-Trip-Gleichheit und dass ein alter v1-State ohne TLB/Cache-Blöcke
+  weiter lädt; GTE-Block bleibt Version 1. GPU/DMA-Zustand (VRAM, Register,
+  OT) war bereits in R39–R44 nicht Teil des Save-States und wurde nicht
+  erweitert.
+- **Katalog:** `tools/gte-gpu-catalog.js` hält 17 Einträge (`topic:'3d'`, DE
+  `PSX · 3D-Kette ·`, EN `PSX · 3D pipeline ·`, Keywords mit `round 45`/`r45`).
+  `scripts/check-rom-catalog.mjs` nimmt sie nur mit `includeGteGpu:true`
+  (CLI) auf; `checkRomCatalog()` default bleibt für die unveränderte
+  Frontend-Prüfung bei 298 = 298 (79 PSX), die CLI zählt 315 = 315 (96 PSX).
+
+### Modellwerte und offene Grenzen
+
+| Thema | Modellwert | Quelle / Begründung |
+|---|---|---|
+| Testkamera der Fixtures | Identitätsrotation, `H=128`, `TRZ=128`, `OFX=160<<16`, `OFY=120<<16`, `DQA=0`, `DQB=2000h`, `sf=1`; SXY = `(160+vx, 120+vy)`, SZ=128, MAC0=`2000h`, IR0=2 | Runden-Fixture, keine Hardware-Messung; GTE-Formeln aus PSX-SPX/R43, nur für exakte, leicht prüfbare Bildkoordinaten gewählt |
+| Divisionsbedingung „H <= SZ3“ | Der Rundenauftrag nennt „H <= SZ3 (Division durch 0/negativ)“; tatsächlich setzt die R43/PSX-SPX-Regel Overflow (`FLAG.17`, Quotient `1FFFFh`) nur bei `SZ3 <= 0` oder `H >= 2*SZ3`. `H = SZ3` und `H < SZ3` (mit `H < 2*SZ3`) liefern keinen Overflow; negatives SZ3 setzt zusätzlich `FLAG.18`. Alle fünf Fälle sind getestet. | PSX-SPX GTE-Division, R43-Implementierung; Abweichung zur Auftragsformulierung hier dokumentiert |
+| SZ3-Reihenfolge in der Anzeigeliste | `Slot = 15 - min(15, SZ3 >> 5)`; OTC/DMA6 baut die Rückwärtsliste, DMA2 läuft von Slot 15 nach 0, damit wird das grössere SZ3 (kleinerer Slot) später gezeichnet und gewinnt die Überlappung (A SZ3=128→Slot 11, B SZ3=256→Slot 7) | Rundenauftrag R45 („grösseres SZ3 wird später gezeichnet“), PSX-SPX Ordering Table/DMA; echte Spiele bilden oft grosses Z nach oben ab (zuerst zeichnen) -> bewusste Rundenkonvention, kein Spielverhalten |
+| Textur-/CLUT-Fixture | Eigenes 8×8-4-Bit-Muster, 16 CLUT-Einträge bei (16,8), CLUT-Attribut `0201h`, Tpage 0; Eintrag 0 transparent, Einträge 1–15 mit STP; falsche Tpage 5 bleibt leer und liefert transparente Pixel | PSX-SPX Textur-/CLUT-Format; eigene Bytes, keine fremden Texturen |
+| Rasterung/Clipping/Semi | Genutzt wird der R39-GPU-Pfad: 320×240-RGB888-Ausgabe, Top-Left-Regel, Quad-Split, lineare (abgeschnittene) Gouraud-/UV-Interpolation, Semi-Modus `B+F/4`; Farben werden auf 15 Bit quantisiert | R39-Modell (siehe R39-Abschnitt), keine neue Hardware-Behauptung in R45; Abweichungen von echter DDA/Dither dort dokumentiert |
+| Framebuffer-Hash | SHA-256 über den 320×240-RGB888-Framebuffer (230400 Byte) nach Halt; Cube-Hash je Frame beim Schreiben des Markers `1..5` | Rundenmodell R39/R42/R44; reproduzierbar mit `getFramebuffer()` |
+| Timing | CPU, GTE, GPU und DMA laufen synchron in einem Step; keine Pipeline-Stalls, keine Busy-/Ready-Zeiten, keine DMA-Zyklen | R38–R44-Modell, in R45 unverändert |
+| Save-State | System-Version 3 unverändert; GPU/DMA/VRAM/OT nicht im State (bestehende Grenze), alte States laden weiter | Rundenauftrag R45 (nur neue Felder versionieren); keine neuen Felder -> keine Versionserhöhung |
+
+### Testprogramme und Golden-Hashes
+
+Die 17 R45-Programme liegen in `tests/psx/programs/3d-*.hex` und werden von
+`node systems/psx/tools/psx-gte-gpu-test-bins.js` erzeugt. Jedes schreibt
+Pass-Maske nach `8001F000h`, Marker `600Dh` nach `8001F004h`, Logs ab
+`8001F010h` und endet in einer Halt-Schleife. `round45-programs.test.js`
+prüft Generatorgleichheit, selbstprüfende Pass-Bits, unabhängige
+Log-Snapshots, Framebuffer-Hashes, Pixel-Negativchecks, OT-/DMA-Pakete,
+Cube-Frame-Hashes und Save-State-Kompatibilität.
+
+| Programm | Prüfungen / Pass-Maske | Schwerpunkt / Negativcheck | SHA-256 Framebuffer 320×240 RGB888 |
+|---|---:|---|---|
+| `3d-flat.hex` | 6 / `3Fh` | flaches Dreieck GP0 20h aus RTPT, MFC2-SXY/MAC/IR, Pixel rot | `083350dbb9f71d25f95ab93434e7f3debfc57e9e2857f5d12c2677aac0b74484` |
+| `3d-flat-quad.hex` | 6 / `3Fh` | flaches Quad GP0 28h, SXY3/SZ0–3, Pixel grün | `4547c6b5e0c667e5aee4dd9456177735f1fe6e6cea46cb8d095b5a96f2bf2e1c` |
+| `3d-gouraud.hex` | 7 / `7Fh` | Gouraud GP0 30h, Farben aus MAC1–3, Interpolation | `01a77b541b52ee15763aeddb630f5c6e578fea0c635f204e4e6deeba2794a0a7` |
+| `3d-gouraud-quad.hex` | 9 / `1FFh` | Gouraud-Quad GP0 38h, vier MAC-Farben | `41ad239a983f137e5b8875a2c806cd009647321b98ef65edf86b59cfd76b78c1` |
+| `3d-textured.hex` | 7 / `7Fh` | Textur-Upload, CLUT, texturiertes Dreieck GP0 24h | `28135c4c793e7ed948cb8c53aa739f3d83903d1db9a8563ea858275f3fca21ae` |
+| `3d-textured-quad.hex` | 9 / `1FFh` | texturiertes Quad opak 2Ch und halbtransparent 2Eh | `eda7062316f06435cd242dd05e863d7b2fd0a6be5fcab48e5646bb2b3b79323f` |
+| `3d-textured-gouraud.hex` | 7 / `7Fh` | texturiertes Gouraud-Dreieck 34h und halbtransparent 36h | `97e0648f1dbb3f5a045f25f0af1324e6e803ce0f9c6a8a2ae4491f3a8ae1c7fb` |
+| `3d-textured-gouraud-quad.hex` | 9 / `1FFh` | texturiertes Gouraud-Quad 3Ch und halbtransparent 3Eh | `d6dcf039dff3e50f8599b334d06263a0e927c666afb4f057009d3134075fbbe9` |
+| `3d-mac-ir.hex` | 13 / `1FFFh` | MAC0–3/IR0–3, TRZ-Skalierung, GP0-Paket in RAM, DMA2 Block-Modus (CHCR `201h`, MADR `14010h`) | `fbcf34f4ad9f6cb7933d2afaeafb62c026c9dd73cbd3dd7aef69798a90825b53` |
+| `3d-clip.hex` | 8 / `FFh` | SX2/SY2-Sättigung 11 Bit, FLAG `80006000h`, Bildschirm-Clipping | `78d7406787c0916a1d964b230f17923e347766ed3893977e50f8ec5b6a4f4497` |
+| `3d-offscreen.hex` | 4 / `Fh` | **Negativcheck Offscreen:** SXY 340/440/390, GPU erhält GP0 und clippt alles, Hintergrund-Hash | `414001c65ead740502caa558cc7fff700b5d68f0423e0a8db41e5cb27207ebc9` |
+| `3d-backface.hex` | 6 / `3Fh` | **Negativcheck Backface:** NCLIP `FFFFD120h`, kein GP0-Dreieck (Befehlszähler 4), Hintergrund-Hash | `414001c65ead740502caa558cc7fff700b5d68f0423e0a8db41e5cb27207ebc9` |
+| `3d-degenerate.hex` | 9 / `1FFh` | **Negativcheck degeneriert:** kollinear + doppelte Ecken, NCLIP 0, 2 GP0-Befehle, keine Pixel | `414001c65ead740502caa558cc7fff700b5d68f0423e0a8db41e5cb27207ebc9` |
+| `3d-divide.hex` | 19 / `7FFFFh` | **Divisions-Grenzfälle:** H=SZ3, H<SZ3, H>=2*SZ3, SZ3=0, negatives SZ3, danach normales Dreieck | `c9af60037c8d58473faf5297de20b82696fcafa20b6a89d49091180eb9207c3d` |
+| `3d-wrong-tpage.hex` | 6 / `3Fh` | **Negativcheck falsche Texturseite:** Tpage 0 texturiert, Tpage 5 leer/transparent | `e20f0ed5f04c7330df4821ba792708f0cfd133395a607ece3a39dbf35b8954b9` |
+| `3d-order-ot.hex` | 12 / `FFFh` | Ordering Table + OTC/DMA6 + DMA2-Liste; SZ3 128/256 → Slot 11/7; Überlappung grün | `eaff208fc11bd379d28469706dc7b14047934c20cfbf13cda294bb657c1d21f8` |
+| `3d-cube.hex` | 7 / `7Fh` | rotierender Würfel, 5 Frames, NCLIP-Behalten 4/6/6/6/6, Frame-Hashes; End-Hash | `002373d54a67a8904457296f8a605be6c879e89b0c0b649d655940bdbd7c4c71` |
+
+Cube-Frame-Hashes (Marker 1..5, jeweils nach dem Frame):
+
+| Frame | Winkel | Behaltene Dreiecke | Pixel ≠ Hintergrund | SHA-256 Frame-Framebuffer |
+|---:|---:|---:|---:|---|
+| 1 | 0° | 4 | 8160 | `78bb02953cfea6666bdee5f70f0ecf9cd0ec05500b9f2f68fadfbacdc3215eae` |
+| 2 | 18° | 6 | 8326 | `02f94ef80052f4b4bdd677d1b161f7a41db1a26a5ad676cbca9ed5138d65e242` |
+| 3 | 36° | 6 | 8874 | `aa26d9ad0fe07e129b65ee6bc095bd22f50b164c1ebe08682404260255a4382a` |
+| 4 | 54° | 6 | 8879 | `490f5d6b3d10e4986ab64149b974dfce1d77f3285093952b535078677f29107e` |
+| 5 | 72° | 6 | 8318 | `002373d54a67a8904457296f8a605be6c879e89b0c0b649d655940bdbd7c4c71` |
+
+Alle 9 Zeichen-Programme (8 Einzelpolygone + Cube-Finalframe) haben
+verschiedene Framebuffer-Hashes; die drei Negativprogramme teilen sich den
+reinen Hintergrund-Hash `414001c6…c9`. Die Frame-Hashes des Würfels sind
+alle fünf verschieden.
+
+### Tests und Prüfungen
+
+Neu: 25 Tests in `tests/psx/round45-programs.test.js` (Generatorgleichheit,
+17 Programme mit Log-Snapshots, Golden-Framebuffers, Pixel-/Negativchecks,
+OT-/DMA-Pakete, Cube-Frames, Save-State) und 2 Tests in
+`tests/psx/gte-gpu-catalog.test.js`; angepasst wurden
+`round42-programs.test.js` (Filter um `3d-`), `gte-catalog.test.js` und
+`mmu-cache-catalog.test.js` (Default 298/79, CLI 315/96). Insgesamt
+**279/279 PSX-Tests grün**.
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | 279/279 grün (3,6 s) |
+| `node systems/psx/tools/psx-gte-gpu-test-bins.js` | 17 `3d-*.hex`-Programme erzeugt; `round45-programs.test.js` bestätigt alle 17 als byte-genau aktuell |
+| `npm run roms:check` | 315 Dateien = 315 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 96 PSX), 0 fehlend, 0 überzählig; Default-`checkRomCatalog()` ohne `includeGteGpu` bleibt für die unveränderte Frontend-Prüfung 298 = 298 (79 PSX) |
+| `npm run build` | 529 Dateien, 58810.7 KiB in `dist/` |
+| `node scripts/statecheck.js` | 136/136 OK, 0 FAIL (113 NES + 23 SMS/GG; PSX-Programme haben keinen Statecheck-Eintrag) |
+| Root `npm test` | 1529 Tests, 1529 grün, 0 Fehler (505,8 s, Alleinlauf) |
+| `npm run compat -- tests/roms` | 136/136 OK, 0 FAIL, 0 UNSUPPORTED (113 NES 870,0 s, langsamste `polycore-mmc3-rev-c.nes` 15775,4 ms; 23 SMS/GG 49,2 s, langsamste `sms/polycore-sms-sound.sms` 3461,2 ms) |
+| `npm run bench` | Zwei Läufe auf geteilter VM: Lauf 1 Exit 1 (113 ROMs / 33.900 Frames, 485815,5 ms, 69,8 FPS, P95 29,7 ms, 87/89 Referenzen innerhalb 35 %, 2 langsamer: `polycore-fme7-512k.nes` 62,2 < 71,7 FPS, `polycore-mapper115.nes` 66,8 < 69,7 FPS). Lauf 2 Exit 0 (Alleinlauf): 113 ROMs / 33.900 Frames, 458916,5 ms, 73,9 FPS, P95 27,0 ms, 89/89 innerhalb 35 %, 0 langsamer, 24 ohne Referenz; NES-Code in R45 unverändert |
 
 ## Runde 44: MMU/TLB und Cache
 

@@ -30,11 +30,21 @@
  * (topics 'tlb' and 'cache'), so the check again filters and supplements
  * nothing: default check and CLI both compare 298 files with 298 catalog
  * entries (113 NES, 83 GB, 23 SMS/GG, 79 PSX).
+ *
+ * Round 45 adds 17 PSX GTE->GPU programs (tests/psx/programs/3d-*.hex) in the
+ * core catalog systems/psx/tools/gte-gpu-catalog.js (topic '3d'). frontend/ is
+ * untouched in Round 45, so the default checkRomCatalog() keeps comparing the
+ * 298 frontend entries (3d-* files are filtered out), while the CLI uses
+ * includeGteGpu:true and compares 315 files with 298 frontend entries + 17
+ * Round-45 core entries = 315 (113 NES, 83 GB, 23 SMS/GG, 96 PSX).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROM_CATALOG } from '../frontend/src/rom-catalog.js';
+import { PSX_GTE_GPU_CATALOG } from '../systems/psx/tools/gte-gpu-catalog.js';
+
+const GTE_GPU_FILE_PATTERN = /^psx\/programs\/3d-.*\.hex$/;
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
@@ -103,6 +113,7 @@ export function checkRomCatalog({
   romDir = DEFAULT_ROM_DIR,
   psxDir = DEFAULT_PSX_DIR,
   psxProgramsDir = DEFAULT_PSX_PROGRAMS_DIR,
+  includeGteGpu = false,
 } = {}) {
   // Round 30: ROM_CATALOG now contains every test ROM (including the 16
   // Round-35 SMS/GG and the three Round-36 NES ROMs), so the check compares
@@ -113,12 +124,16 @@ export function checkRomCatalog({
   // psx/programs/<name>.hex, so the default check counts 274 files = 274
   // entries (113 NES, 83 GB, 23 SMS/GG, 55 PSX) with no exception. Frontend
   // round 38 adds the 24 round-44 TLB/Cache programs: 298 = 298 (79 PSX).
-  const allPsxFiles = [
+  // Round 45: the 17 3d-* GTE->GPU programs are in PSX_GTE_GPU_CATALOG and
+  // only attached with includeGteGpu:true (CLI); the default stays 298/79
+  // because frontend/ is unchanged in Round 45.
+  let allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
   ];
+  if (!includeGteGpu) allPsxFiles = allPsxFiles.filter((file) => !GTE_GPU_FILE_PATTERN.test(file));
   const allFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
-  const entries = catalog;
+  const entries = includeGteGpu ? [...catalog, ...PSX_GTE_GPU_CATALOG] : catalog;
   const listed = entries.map((entry) => entry.path);
   const allFileSet = new Set(allFiles);
   const listedSet = new Set(listed);
@@ -144,7 +159,7 @@ const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const result = checkRomCatalog();
+  const result = checkRomCatalog({ includeGteGpu: true });
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
     if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);
