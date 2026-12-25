@@ -226,11 +226,12 @@ export function psxSystemRows(gfx) {
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
   return [
-    ['Core', 'R3000A · GPU · DMA', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output) and DMA controller (channels 2 GPU and 6 OTC). One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
+    ['Core', 'R3000A · GPU · DMA · timers · INTC · SIO', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0. One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image.`],
-    ['Model limits', 'ℹ CD, SPU, timer, INTC, controller, BIOS missing', 'ℹ Model limits, not errors: CD-ROM, SPU, timers, interrupt controller (INTC), controllers and BIOS are not built yet. Audio is silent; display output is a fixed 320×240 RGB888 frame.'],
+    ['Model limits', 'ℹ CD, SPU, GTE, MMU/TLB, cache, BIOS missing', 'ℹ Model limits, not errors: CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are not built yet. Timer assumptions: dot clock 11/7 per CPU cycle, HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Audio is silent; display output is a fixed 320×240 RGB888 frame.'],
     ['BIOS / CD / EXE', 'ℹ not supported', 'ℹ No BIOS, no CD images, no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) load.'],
-    ['Save state / input', NA, 'Save states, controllers/pads, memory cards and audio output are not implemented in the PSX core yet (not available, not an error).'],
+    ['Save state', NA, 'Save states and rewind are not implemented in the PSX core yet (not available, not an error).'],
+    ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
   ];
 }
 
@@ -381,7 +382,7 @@ export function psxDmaRows(dma) {
     flagsDesc = 'The snapshot does not provide DICR masks and flags.';
   }
   const irq = boolOrNa(d.irqLine);
-  const irqDesc = 'DICR.31 master flag level (IRQ3 source; the interrupt controller INTC is not built yet).';
+  const irqDesc = 'DICR.31 master flag level; drives INTC source bit 3 (DMA) while set.';
   const rows = [
     ['DPCR', dpcr === null ? NA : hexOrNa(dpcr), dpcrDesc],
     ['DICR', dicr === null ? NA : hexOrNa(dicr), dicrDesc],
@@ -421,5 +422,242 @@ export function psxDmaRows(dma) {
     const desc = `MADR ${hexOrNa(ch.madr)} · BCR ${hexOrNa(ch.bcr)} · CHCR ${hexOrNa(ch.chcr)} · ${yesNo(dpcrState)} in DPCR · start ${yesNo(start)} · DICR mask ${yesNo(mask)}`;
     rows.push([`DMA${index} · ${name}`, value, desc]);
   }
+  return rows;
+}
+
+// ---- Timers / INTC / Controller (Round 34) ---------------------------------
+
+const PSX_INTC_SOURCES = Object.freeze([
+  'VBLANK', 'GPU', 'CDROM', 'DMA', 'TIMER0', 'TIMER1', 'TIMER2', 'PAD', 'SIO', 'SPU', 'PIO',
+]);
+const PSX_PAD_BUTTON_NAMES = Object.freeze([
+  ['Select', 0x0001], ['L3', 0x0002], ['R3', 0x0004], ['Start', 0x0008],
+  ['Up', 0x0010], ['Right', 0x0020], ['Down', 0x0040], ['Left', 0x0080],
+  ['L2', 0x0100], ['R2', 0x0200], ['L1', 0x0400], ['R1', 0x0800],
+  ['Triangle', 0x1000], ['Circle', 0x2000], ['Cross', 0x4000], ['Square', 0x8000],
+]);
+const hex4 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(4, '0');
+const hex2 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(2, '0');
+
+function naFor(lang) {
+  return String(lang || 'en').toLowerCase().startsWith('de') ? 'nicht verfügbar' : NA;
+}
+
+function yn(value, na = NA) {
+  return typeof value === 'boolean' ? (value ? 'yes' : 'no') : na;
+}
+
+function timerClockFromBits(index, modeBits) {
+  if (index === 2) {
+    const syncEnable = (modeBits & 0x0001) !== 0;
+    const syncMode = (modeBits >>> 1) & 7;
+    if (syncEnable && (syncMode === 0 || syncMode === 3)) return 'stopped';
+    return (modeBits & 0x0200) !== 0 ? 'system/8' : 'system';
+  }
+  if (index === 0 && (modeBits & 0x0100) !== 0) return 'dotclock';
+  if (index === 1 && (modeBits & 0x0100) !== 0) return 'hblank';
+  return 'system';
+}
+
+const TIMER_CLOCK_TEXT = Object.freeze({
+  system: 'system clock',
+  dotclock: 'dotclock (11/7 per CPU cycle)',
+  hblank: 'HBlank (every 2154 CPU cycles)',
+  'system/8': 'system clock / 8',
+  stopped: 'stopped (sync gate)',
+});
+
+/** Timer rows: three root counters with counter, target, mode bits, flags and IRQ state. */
+export function psxTimerRows(timers, lang = 'en') {
+  const na = naFor(lang);
+  const channels = timers && Array.isArray(timers.channels) ? timers.channels : null;
+  const rows = [];
+  for (let index = 0; index < 3; index++) {
+    const t = channels ? channels[index] : null;
+    if (!t || typeof t !== 'object' || !isNum(t.counter) || !isNum(t.target)) {
+      rows.push([
+        `Timer ${index}`,
+        na,
+        channels ? 'The snapshot does not provide this timer.' : 'The snapshot does not provide PSX timer state.',
+      ]);
+      continue;
+    }
+    const modeBits = isNum(t.modeBits) ? (t.modeBits & 0x3ff) : (isNum(t.mode) ? (t.mode & 0x3ff) : null);
+    const mode = isNum(t.mode) ? (t.mode >>> 0) : null;
+    const syncEnable = modeBits === null ? null : (modeBits & 0x0001) !== 0;
+    const syncMode = modeBits === null ? null : ((modeBits >>> 1) & 7);
+    const reset = modeBits === null ? null : (modeBits & 0x0008) !== 0;
+    const compare = modeBits === null ? null : (modeBits & 0x0010) !== 0;
+    const overflow = modeBits === null ? null : (modeBits & 0x0020) !== 0;
+    const repeat = modeBits === null ? null : (modeBits & 0x0040) !== 0;
+    const toggle = modeBits === null ? null : (modeBits & 0x0080) !== 0;
+    const clock = typeof t.clock === 'string' && t.clock
+      ? t.clock
+      : (modeBits === null ? null : timerClockFromBits(index, modeBits));
+    const intf = boolOrNa(t.intf);
+    const equf = boolOrNa(t.equf);
+    const ovff = boolOrNa(t.ovff);
+    const irqActive = typeof t.irqActive === 'boolean'
+      ? t.irqActive
+      : (typeof t.irqPending === 'boolean' ? t.irqPending : null);
+    const irqRequest = boolOrNa(t.irqRequest);
+    const irqEnabled = boolOrNa(t.irqEnabled);
+    const syncText = syncEnable === null
+      ? na
+      : syncEnable ? `on (GATM mode ${syncMode})` : 'off';
+    const clockText = clock === null ? na : (TIMER_CLOCK_TEXT[clock] || clock);
+    const value = `counter 0x${hex4(t.counter)} · target 0x${hex4(t.target)} · IRQ active ${yn(irqActive, na)}`;
+    const desc = [
+      `MODE ${mode === null ? na : `0x${hex4(mode)}`}`,
+      `Sync ${syncText}`,
+      `Reset ${yn(reset, na)}`,
+      `Compare ${yn(compare, na)}`,
+      `Overflow ${yn(overflow, na)}`,
+      `Repeat ${yn(repeat, na)}`,
+      `Toggle ${yn(toggle, na)}`,
+      `Clock source ${clockText}`,
+      `INTF ${intf === null ? na : intf ? '1 (no IRQ)' : '0 (IRQ)'}`,
+      `EQUF ${yn(equf, na)}`,
+      `OVFF ${yn(ovff, na)}`,
+      `IRQ request ${yn(irqRequest, na)}`,
+      `I_STAT source ${yn(irqActive, na)}`,
+      `I_MASK ${yn(irqEnabled, na)}`,
+    ].join(' · ');
+    rows.push([`Timer ${index}`, value, desc]);
+  }
+  return rows;
+}
+
+/** INTC rows: I_STAT/I_MASK bit list, IRQ line to the CPU and last accepted exception. */
+export function psxInterruptRows(interrupts, lang = 'en') {
+  const na = naFor(lang);
+  const src = interrupts && typeof interrupts === 'object' ? interrupts : null;
+  const iStat = src && isRegValue(src.iStat) ? (src.iStat >>> 0) : null;
+  const iMask = src && isRegValue(src.iMask) ? (src.iMask >>> 0) : null;
+  const irqLine = src ? boolOrNa(src.irqLine) : null;
+  const causeIp2 = src ? boolOrNa(src.causeIp2) : null;
+  const cpuIec = src ? boolOrNa(src.cpuIec) : null;
+  const cpuIm2 = src ? boolOrNa(src.cpuIm2) : null;
+  const sources = src && Array.isArray(src.sources) ? src.sources : null;
+
+  let exceptionText = na;
+  let exceptionDesc = 'The snapshot does not provide the last exception.';
+  if (src && Object.prototype.hasOwnProperty.call(src, 'lastException')) {
+    const ex = src.lastException;
+    if (ex === null) {
+      exceptionText = 'none';
+      exceptionDesc = 'No exception taken since reset.';
+    } else if (ex && typeof ex === 'object') {
+      exceptionText = `${exceptionLabel(ex.code)} · EPC ${hexOrNa(ex.epc)}`;
+      exceptionDesc = `BD ${yn(boolOrNa(ex.bd), na)} · BT ${yn(boolOrNa(ex.bt), na)} · vector ${hexOrNa(ex.vector)}`
+        + ` · BadVAddr ${ex.badVaddr === null || ex.badVaddr === undefined ? na : hexOrNa(ex.badVaddr)}`
+        + ` · instruction ${ex.instruction === null || ex.instruction === undefined ? na : hexOrNa(ex.instruction)}`;
+    }
+  }
+
+  const lineDesc = `(I_STAT & I_MASK) != 0 drives COP0 Cause.IP2 (${causeIp2 === null ? `IP2 ${na}` : `IP2 ${causeIp2 ? 'set' : 'clear'}`})`
+    + `; the CPU takes the Interrupt exception when Status.IEc (${yn(cpuIec, na)}) and Status.IM2 (${yn(cpuIm2, na)}) are set.`;
+  const rows = [
+    ['I_STAT', iStat === null ? na : `0x${hex8(iStat)}`, 'Interrupt status 0x1F801070: an IRQ source sets its bit on a 0→1 edge; writing 0 clears the bit, writing 1 leaves it unchanged.'],
+    ['I_MASK', iMask === null ? na : `0x${hex8(iMask)}`, 'Interrupt mask 0x1F801074: 1 enables a source, 0 disables it; bits 11-15 are always 0.'],
+    ['IRQ line to CPU', irqLine === null ? na : irqLine ? 'asserted' : 'clear', lineDesc],
+    ['Last exception', exceptionText, exceptionDesc],
+  ];
+  for (let bit = 0; bit < PSX_INTC_SOURCES.length; bit++) {
+    const name = PSX_INTC_SOURCES[bit];
+    const entry = sources ? (sources.find((s) => s && s.bit === bit) || sources[bit] || null) : null;
+    const status = entry && typeof entry.status === 'boolean'
+      ? entry.status
+      : (iStat === null ? null : (iStat & (1 << bit)) !== 0);
+    const mask = entry && typeof entry.mask === 'boolean'
+      ? entry.mask
+      : (iMask === null ? null : (iMask & (1 << bit)) !== 0);
+    const active = status !== null && mask !== null ? (status && mask) : null;
+    const value = `I_STAT ${status === null ? na : status ? 'set' : 'not set'}`
+      + ` · I_MASK ${mask === null ? na : mask ? 'set' : 'not set'}`
+      + ` · line ${active === null ? na : active ? 'active' : 'inactive'}`;
+    const desc = `Bit ${bit} · ${name}: edge-triggered I_STAT source, ${mask === null ? `mask ${na}` : mask ? 'enabled in I_MASK' : 'masked in I_MASK'}`
+      + `${status === null ? '' : `, I_STAT bit ${status ? 'set' : 'not set'}`}.`;
+    rows.push([`Bit ${bit} · ${name}`, value, desc]);
+  }
+  return rows;
+}
+
+/** Localized keyboard/Gamepad binding plan for the debugger Controller tab. */
+export function psxControllerPlanRows(lang = 'en') {
+  const de = String(lang || 'en').toLowerCase().startsWith('de');
+  if (de) {
+    return [
+      ['Steuerkreuz', 'Pfeiltasten oder WASD', 'Pfeiltasten (↑ ↓ ← →) oder W A S D bewegen das PSX-Steuerkreuz.'],
+      ['Start / Select', 'Enter / Leertaste', 'Enter (oder Num Enter) = Start, Leertaste = Select.'],
+      ['Gesichtstasten', 'X = Kreuz · O = Kreis · V = Viereck · T = Dreieck', 'Tastatur: X = Kreuz (Cross), O = Kreis (Circle), V = Viereck (Square), T = Dreieck (Triangle).'],
+      ['Gamepad', 'D-Pad/linker Stick · A/B/X/Y = Kreuz/Kreis/Viereck/Dreieck · Back/Start = Select/Start', 'Standard-Gamepad-API (navigator.getGamepads): Buttons 0–3 = A/B/X/Y, 8 = Back/Select, 9 = Start, 12–15 = D-Pad, linker Stick mit Totzone.'],
+      ['Select-Gate', 'Bytes nur bei aktivem Select (JOY_CTRL.1)', 'Der PSX-Kern überträgt SIO0-Bytes nur, während Select (JOY_CTRL.1) und TXEN (JOY_CTRL.0) gesetzt sind; DR-Writes ohne Select werden verworfen.'],
+    ];
+  }
+  return [
+    ['D-pad', 'Arrow keys or WASD', 'Arrow keys (↑ ↓ ← →) or W A S D move the PSX D-pad.'],
+    ['Start / Select', 'Enter / Space', 'Enter (or Num Enter) = Start, Space = Select.'],
+    ['Face buttons', 'X = Cross · O = Circle · V = Square · T = Triangle', 'Keyboard face buttons: X (Cross), O (Circle), V (Square), T (Triangle).'],
+    ['Gamepad', 'D-pad/left stick · A/B/X/Y = Cross/Circle/Square/Triangle · Back/Start = Select/Start', 'Standard Gamepad API (navigator.getGamepads): buttons 0–3 = A/B/X/Y, 8 = Back/Select, 9 = Start, 12–15 = D-pad, left stick with deadzone.'],
+    ['Select gate', 'Bytes only while JOY_CTRL.1 Select is active', 'The PSX core transfers SIO0 bytes only while Select (JOY_CTRL.1) and TXEN (JOY_CTRL.0) are set; DR writes without Select are ignored.'],
+  ];
+}
+
+/** Controller rows: JOY_MODE/BAUD/CTRL/STAT, RX FIFO, Select, pressed buttons and SIO counters. */
+export function psxControllerRows(controller, lang = 'en') {
+  const na = naFor(lang);
+  const c = controller && typeof controller === 'object' ? controller : null;
+  const mode = c && isNum(c.mode) ? (c.mode >>> 0) : null;
+  const baud = c && isNum(c.baud) ? (c.baud & 0xffff) : null;
+  const ctrl = c && isNum(c.ctrl) ? (c.ctrl & 0xffff) : null;
+  const stat = c && isNum(c.stat) ? (c.stat & 0xffff) : null;
+  const select = c ? boolOrNa(c.select) : null;
+  const port = c && isNum(c.port) ? c.port : null;
+  const txEnable = c ? boolOrNa(c.txEnable) : null;
+  const rxEnable = c ? boolOrNa(c.rxEnable) : null;
+  const ackIrqEnable = c ? boolOrNa(c.ackIrqEnable) : null;
+  const rxFifo = c && Array.isArray(c.rxFifo) ? c.rxFifo.map((b) => b & 0xff) : null;
+  const pad = c && c.pad && typeof c.pad === 'object' ? c.pad : null;
+  const buttons = pad && isNum(pad.buttons) ? (pad.buttons & 0xffff) : null;
+  const pressedMask = pad && isNum(pad.pressedMask)
+    ? (pad.pressedMask & 0xffff)
+    : (buttons === null ? null : (~buttons) & 0xffff);
+  const pressedNames = pressedMask === null
+    ? null
+    : PSX_PAD_BUTTON_NAMES.filter(([, bit]) => (pressedMask & bit) !== 0).map(([name]) => name);
+  const buttonStates = pressedMask === null
+    ? null
+    : PSX_PAD_BUTTON_NAMES.map(([name, bit]) => `${name} ${(pressedMask & bit) !== 0 ? 'yes' : 'no'}`).join(' · ');
+  const exchange = c && c.lastExchange && typeof c.lastExchange === 'object' ? c.lastExchange : null;
+
+  let statDesc;
+  if (stat === null) {
+    statDesc = `JOY_STAT ${na}.`;
+  } else {
+    const bits = [
+      stat & 0x0001 ? 'TX ready' : null,
+      stat & 0x0002 ? 'RX FIFO not empty' : null,
+      stat & 0x0004 ? 'TX empty' : null,
+      stat & 0x0008 ? 'parity error' : null,
+      stat & 0x0080 ? '/ACK low (DSR)' : null,
+      stat & 0x0200 ? 'IRQ request (JOY_STAT.9)' : null,
+    ].filter(Boolean);
+    statDesc = `JOY_STAT (0x1F801044): ${bits.length ? bits.join(', ') : 'no flags set'} · IRQ flag ${yn(boolOrNa(c && c.irqFlag), na)} · bits 11-31 baud timer ${na} (core returns 0).`;
+  }
+
+  const rows = [
+    ['JOY_MODE', mode === null ? na : `0x${hex4(mode)}`, `JOY_MODE (0x1F801048): CPOL ${mode === null ? na : (mode & 0x0100) ? 'set' : 'clear'} · stored mask 013Fh (bits 0-5 baud factor, bit 8 CPOL; bits 6-7 read 0).`],
+    ['BAUD', baud === null ? na : `0x${hex4(baud)}`, 'JOY_BAUD (0x1F80104E): 16-bit reload value; the core stores it but does not model the SCK/BAUD timer.'],
+    ['CTRL', ctrl === null ? na : `0x${hex4(ctrl)}`, `JOY_CTRL (0x1F80104A): TXEN ${yn(txEnable, na)} · Select ${yn(select, na)} · RXEN ${yn(rxEnable, na)} · ACK IRQ enable ${yn(ackIrqEnable, na)} · port ${port === null ? na : port + 1}; stored bits 0-2 and 8-13 (3F07h).`],
+    ['STAT', stat === null ? na : `0x${hex4(stat)}`, statDesc],
+    ['Select', select === null ? na : select ? 'active (low)' : 'inactive (high)', `JOY_CTRL.1 Select: ${select === null ? na : select ? 'active' : 'inactive'}. Input bytes are exchanged only while Select is active; DR writes without Select are ignored by the core.`],
+    ['RX FIFO', rxFifo === null ? na : rxFifo.length === 0 ? 'empty · 0/8' : `${rxFifo.length} byte${rxFifo.length === 1 ? '' : 's'} · ${rxFifo.map((b) => `0x${hex2(b)}`).join(' ')} · ${rxFifo.length}/8`, '8-entry RX FIFO (oldest first). DR reads pop entries: 8-bit one entry, 16-bit one entry plus next preview, 32-bit four entries; empty reads return FFFFh.'],
+    ['Pressed buttons', pressedMask === null ? na : pressedNames.length ? pressedNames.join(', ') : 'none', buttons === null ? `DigitalPad state ${na}.` : `Active-low pad mask 0x${hex4(buttons)} · pressed mask 0x${hex4(pressedMask)} · ${buttonStates}`],
+    ['Digital pad', !pad ? na : !pad.present ? 'not present' : `present · ID 5A41 · ${pad.sessions ?? na} session(s)`, !pad ? `Port ${port === null ? '?' : port + 1} pad ${na}.` : `DigitalPad on port ${port === null ? '?' : port + 1} (optional port 2 ${na} when detached): state ${pad.state ?? na} · addressed ${yn(boolOrNa(pad.addressed), na)} · selected ${yn(boolOrNa(pad.selected), na)}.`],
+    ['Last exchange', !exchange ? (c ? 'none' : na) : `sent 0x${hex2(exchange.sent)} → 0x${hex2(exchange.response)} · ACK ${yn(boolOrNa(exchange.ack), na)} · ${exchange.addressed ? 'addressed' : 'not addressed'}`, exchange ? `Last SIO0 byte: port ${isNum(exchange.port) ? exchange.port + 1 : na}; response pushed into the RX FIFO.` : 'No byte exchange yet.'],
+    ['Counters', !c ? na : `transfers ${intOrNa(c.transfers)} · ignored ${intOrNa(c.ignoredTransfers)} · ACKs ${intOrNa(c.acks)}`, `Bytes written ${intOrNa(c && c.bytesWritten)} · pending ${c && c.pending ? `0x${hex2(c.pending.byte)} (${intOrNa(c.pending.remaining)} cycles left)` : 'none'} · RX FIFO ${rxFifo === null ? na : `${rxFifo.length}/8`}.`],
+    ['Unavailable hardware', na, `The core models the digital pad (ID 5A41) on SIO0 only: analog pad pressure, memory card, multitap, rumble, exact SCK/bit timing, TX/RX FIFO interrupts and SIO1 are ${na}.`],
+  ];
   return rows;
 }

@@ -211,7 +211,7 @@ export const STRINGS = {
 
     'stage.areaAria': 'Emulationsbereich',
     'stage.canvasAria': '{system}-Bildschirm, {width} × {height} Pixel',
-    'psx.notice': 'ℹ PSX (R3000A, 2 MiB RAM, GPU, DMA): CD, SPU, Timer, INTC, Controller und BIOS fehlen noch. Nur Klartext-Testprogramme (.psx/.bin im PolyCore-Hex-Format).',
+    'psx.notice': 'ℹ PSX (R3000A, 2 MiB RAM, GPU, DMA, Timer, INTC, Controller): CD, SPU, GTE, MMU/TLB, Cache und BIOS fehlen noch. Nur Klartext-Testprogramme (.psx/.bin im PolyCore-Hex-Format).',
     'psx.fpsHint': 'Hinweis: Der PSX-Kern läuft mit {fps} fps – langsamer als 60 fps.',
     'drop.title': 'ROM zum Laden hier ablegen',
     'drop.body': '.nes-, .gb-, .gbc-, .sms- und .gg-ROMs laufen auf den echten Kernen (NES, Game Boy / Color, Master System / Game Gear); andere Dateien laufen auf dem eingebauten Mock-8-Demokern. Nichts verlässt dieses Gerät.',
@@ -332,9 +332,10 @@ export const STRINGS = {
     'romInfo.nesNotes': 'Hinweis (Modellnotizen, kein Fehler): ANE-Magic $EE, DMC-Schatten max. 64 Events bei der $4015-Projektion, CPU-Reset synchron mit 7 Zyklen (cycleBase 7, kein asynchrones /RESET-Pin-Timing)',
     'romInfo.smsFacts': 'SMS/GG-Kern: VDP-Zeilen-IRQ mit Zähler/Reload und 316-Dot-Verzögerung, Sprite-Overflow/-Collision-Latch, Scroll-Locks R0.6/R0.7, VRAM-Read-Latch, PSG-Tonteiler mit Volume und GG-Stereo',
     'romInfo.smsLimits': 'Hinweis: drei Modellgrenzen – 316-Dot-Zeilen-IRQ ist ein Modellwert, Post-BIOS-/GG-Power-On-Register sind nachgebildet, PSG-DAC und Tiefpass bleiben offen',
-    'romInfo.psxFacts': 'PSX-Kern: R3000A (MIPS-I), 2 MiB Haupt-RAM, GPU (1 MiB VRAM, Software-Rasterizer, 320×240-Ausgabe), DMA (Kanäle 2 GPU und 6 OTC), KUSEG/KSEG0/KSEG1 über 29-Bit-Maske auf RAM, KSEG2 ohne TLB nicht gemappt, 1 Instruktion = 1 Zyklus',
-    'romInfo.psxLimits': 'Hinweis (Modellgrenzen, kein Fehler): CD, SPU, Timer, INTC, Controller und BIOS fehlen noch; keine Audio-Ausgabe, keine Spielstände',
+    'romInfo.psxFacts': 'PSX-Kern: R3000A (MIPS-I), 2 MiB Haupt-RAM, GPU (1 MiB VRAM, Software-Rasterizer, 320×240-Ausgabe), DMA (Kanäle 2 GPU und 6 OTC), 3 Root-Counter/Timer, INTC (I_STAT/I_MASK), digitales Pad und SIO0, KUSEG/KSEG0/KSEG1 über 29-Bit-Maske auf RAM, KSEG2 ohne TLB nicht gemappt, 1 Instruktion = 1 Zyklus',
+    'romInfo.psxLimits': 'Hinweis (Modellgrenzen, kein Fehler): CD, SPU, GTE, MMU/TLB, Cache und BIOS fehlen noch; keine Audio-Ausgabe, keine Spielstände',
     'romInfo.psxGpuNote': 'Hinweis zur GPU: 1 MiB VRAM, 320×240-RGB888-Ausgabe (15-Bit-Farbe), Software-Rasterizer mit Modell-Rundung, synchrone DMA-Transfers ohne Zyklus-Timing und FIFO-Rückstau.',
+    'romInfo.psxTimerNote': 'Hinweis zu Timer und Controller: Dotclock 11/7 pro CPU-Zyklus, HBlank alle 2154 CPU-Zyklen, IRQ-Pulsweite 2 Timer-Takte sowie ACK-Verzögerung 100 und /ACK-Puls 100 CPU-Zyklen sind Modellannahmen.',
     'romInfo.psxNotProgram': 'PSX: keine ausführbare Datei – nur Klartext-Testprogramme im PolyCore-Hex-Format (@Origin + Hex-Wörter) werden geladen; kein BIOS, keine CD-Images, kein PS-X EXE oder ELF',
 
     'mapperTable.title': 'NES-Mapper-Tabelle',
@@ -829,7 +830,7 @@ export const STRINGS = {
 
     'stage.areaAria': 'Emulation area',
     'stage.canvasAria': '{system} screen, {width} by {height} pixels',
-    'psx.notice': 'ℹ PSX (R3000A, 2 MiB RAM, GPU, DMA): CD, SPU, timer, INTC, controller and BIOS are still missing. Plain-text test programs only (.psx/.bin in PolyCore hex format).',
+    'psx.notice': 'ℹ PSX (R3000A, 2 MiB RAM, GPU, DMA, timers, INTC, controller): CD, SPU, GTE, MMU/TLB, cache and BIOS are still missing. Plain-text test programs only (.psx/.bin in PolyCore hex format).',
     'psx.fpsHint': 'Note: the PSX core runs at {fps} fps – slower than 60 fps.',
     'drop.title': 'Drop ROM to load',
     'drop.body': '.nes, .gb, .gbc, .sms and .gg ROMs run on the real cores (NES, Game Boy / Color, Master System / Game Gear); other files run on the built-in Mock-8 demo core. Nothing leaves this device.',
@@ -950,9 +951,10 @@ export const STRINGS = {
     'romInfo.nesNotes': 'Note (model notes, not errors): ANE magic $EE, DMC shadow max. 64 events for the $4015 projection, synchronous CPU reset with 7 cycles (cycleBase 7, no asynchronous /RESET pin timing)',
     'romInfo.smsFacts': 'SMS/GG core: VDP line IRQ with counter/reload and 316-dot delay, sprite overflow/collision latches, scroll locks R0.6/R0.7, VRAM read latch, PSG tone divider with volume and GG stereo',
     'romInfo.smsLimits': 'Note: three model limits – the 316-dot line IRQ is a model value, post-BIOS/GG power-on registers are modelled, PSG DAC and low-pass remain open',
-    'romInfo.psxFacts': 'PSX core: R3000A (MIPS-I), 2 MiB main RAM, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA (channels 2 GPU and 6 OTC), KUSEG/KSEG0/KSEG1 map to RAM via the 29-bit mask, KSEG2 unmapped without TLB, 1 instruction = 1 cycle',
-    'romInfo.psxLimits': 'Note (model limits, not errors): CD, SPU, timer, INTC, controller and BIOS are still missing; no audio output, no save states',
+    'romInfo.psxFacts': 'PSX core: R3000A (MIPS-I), 2 MiB main RAM, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA (channels 2 GPU and 6 OTC), 3 root counters/timers, INTC (I_STAT/I_MASK), digital pad and SIO0, KUSEG/KSEG0/KSEG1 map to RAM via the 29-bit mask, KSEG2 unmapped without TLB, 1 instruction = 1 cycle',
+    'romInfo.psxLimits': 'Note (model limits, not errors): CD, SPU, GTE, MMU/TLB, cache and BIOS are still missing; no audio output, no save states',
     'romInfo.psxGpuNote': 'GPU note: 1 MiB VRAM, 320×240 RGB888 output (15-bit colour), software rasteriser with model rounding, synchronous DMA transfers without cycle timing or FIFO back-pressure.',
+    'romInfo.psxTimerNote': 'Timer and controller note: dot clock 11/7 per CPU cycle, HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks, and ACK delay 100 and /ACK pulse 100 CPU cycles are model assumptions.',
     'romInfo.psxNotProgram': 'PSX: not an executable – only plain-text test programs in PolyCore hex format (@origin + hex words) load; no BIOS, no CD images, no PS-X EXE or ELF',
 
     'mapperTable.title': 'NES mapper table',

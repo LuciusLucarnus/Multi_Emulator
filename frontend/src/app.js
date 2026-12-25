@@ -46,6 +46,7 @@ import {
   gamepadListLines,
   gamepadMonitor,
 } from './gamepad.js';
+import { psxMaskFromInput, isPsxInputCode } from './psx-input.js';
 import { perfSummary, percentile } from './perf.js';
 import { RumbleController } from './haptics.js';
 import {
@@ -502,6 +503,27 @@ class App {
       padMap: this._activePadMap(),
       deadzone: this.settings.padDeadzone,
       onChange: () => this._persistInputMaps(),
+      extraKeyCheck: (code) => this._activeSystemId() === 'ps1' && isPsxInputCode(code),
+    });
+  }
+
+  /**
+   * Round 34: PSX uses its own fixed keyboard/Gamepad API plan (arrows/WASD,
+   * Enter/Space, X/O/V/T; standard Gamepad buttons/left stick) while the other
+   * cores keep the configurable NES/GB/SMS maps. Inputs are only pad register
+   * state; the PSX SIO0 only transfers bytes while Select (JOY_CTRL.1) is on.
+   */
+  _frameInputMask() {
+    if (!this.input) return 0;
+    const core = this.state.core;
+    const isPsx = !!(core && core.coreInfo && core.coreInfo.id === 'psx');
+    if (!isPsx) return this.input.getMask();
+    if (this.input.capturing) return 0;
+    return psxMaskFromInput({
+      codes: this.input.codesDown,
+      touchMask: this.input.touchMask,
+      gamepad: typeof this.input.pollGamepads === 'function' ? this.input.pollGamepads() : null,
+      deadzone: this.input.deadzone,
     });
   }
 
@@ -1288,6 +1310,7 @@ class App {
     this.panel = new DebuggerPanel({
       root: this.els.dock,
       getBackend: () => this._debugBackend(),
+      getLang: () => this._lang(),
       actions: {
         onStep: () => this._stepInstruction(),
         onRunToggle: () => this._togglePause(),
@@ -2261,7 +2284,7 @@ class App {
       return;
     }
     this._setRunState('paused');
-    const result = this._runFrameWithLink(this.input.getMask());
+    const result = this._runFrameWithLink(this._frameInputMask());
     this._canvasDirty = true;
     this._renderCanvas();
     this._drawPartnerScreen();
@@ -4330,7 +4353,7 @@ class App {
             this.state.accumulator -= frameMs;
             steps += 1;
             const frameStart = performance.now();
-            const result = this._runFrameWithLink(this.input.getMask());
+            const result = this._runFrameWithLink(this._frameInputMask());
             const workMs = performance.now() - frameStart;
             this._frameWorkSum += workMs;
             this._frameWorkCount += 1;

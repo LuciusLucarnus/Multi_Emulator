@@ -11,6 +11,7 @@ import {
   PSX_HEX_FORMAT,
 } from '../src/psx-adapter.js';
 import { disassembleMips, disassembleAroundMips, MIPS_GPR_NAMES, MIPS_REGISTER_LABELS } from '../src/psx-disasm.js';
+import { INPUT_BITS } from '../src/input.js';
 import { inspectPsxRom, inspectRom, formatPsxRomInfo, formatRomInfo } from '../src/rom-info.js';
 import { findSystem, detectSystemByFilename } from '../src/systems.js';
 import { coreIdForSystem, hasRealCore } from '../src/core-registry.js';
@@ -68,7 +69,7 @@ test('round 32 PSX: core info, screen, audio and unsupported features', () => {
   // Round 33: the GPU core starts with display off, so the first frame is black
   // (no placeholder pixels).
   assert.deepEqual([...adapter.getFramebuffer().slice(0, 4)], [0, 0, 0, 255]);
-  // No save states, rewind or inputs exist for the PSX foundation.
+  // No save states or rewind exist; PSX input is a plain runFrame mask.
   assert.equal(typeof adapter.saveState, 'undefined');
   assert.equal(typeof adapter.loadState, 'undefined');
   assert.equal(typeof adapter.captureRewind, 'undefined');
@@ -208,8 +209,11 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(gfx.rom.hash, adapter.romHash);
   assert.equal(gfx.audio.supported, false);
   assert.equal(gfx.saveState.supported, false);
-  assert.equal(gfx.controller.supported, false);
-  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'timer', 'INTC', 'controller', 'BIOS']);
+  assert.equal(gfx.controller.supported, true);
+  assert.equal(typeof gfx.controller.mode, 'number', 'graphics snapshot keeps the live controller registers');
+  assert.ok(gfx.controller.pad && gfx.controller.pad.present, 'graphics snapshot keeps the DigitalPad state');
+  assert.equal(gfx.inputs.supported, true);
+  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']);
   assert.equal(gfx.program.origin, 0x80010000);
   assert.equal(gfx.memory.ramSize, 2 * 1024 * 1024);
 });
@@ -451,6 +455,13 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /model limits, not errors/);
   assert.match(de, /keine Spielstände/);
   assert.match(en, /no save states/);
+  for (const term of ['GTE', 'MMU/TLB', 'Cache', 'cache']) {
+    assert.ok(de.includes(term) || en.includes(term), `limits name ${term}`);
+  }
+  assert.match(de, /Hinweis zu Timer und Controller: Dotclock 11\/7 pro CPU-Zyklus, HBlank alle 2154 CPU-Zyklen/);
+  assert.match(en, /Timer and controller note: dot clock 11\/7 per CPU cycle, HBlank every 2154 CPU cycles/);
+  assert.match(de, /ACK-Verzögerung 100 und \/ACK-Puls 100 CPU-Zyklen/);
+  assert.match(en, /ACK delay 100 and \/ACK pulse 100 CPU cycles/);
   assert.equal(formatRomInfo(null), '');
   assert.equal(formatPsxRomInfo(null), '');
   assert.equal(inspectRom('mock', readBin('alu.hex')), null);
@@ -561,8 +572,8 @@ test('round 33 PSX: GPU and DMA snapshots start clean and the first frame is bla
   }
   const gfx = adapter.getGraphicsSnapshot();
   assert.equal(gfx.kind, 'psx');
-  assert.ok(gfx.gpu && gfx.dma, 'graphics snapshot carries GPU and DMA state');
-  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'timer', 'INTC', 'controller', 'BIOS']);
+  assert.ok(gfx.gpu && gfx.dma && gfx.timers && gfx.interrupts && gfx.controller, 'graphics snapshot carries GPU, DMA, timer, INTC and controller state');
+  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']);
 });
 
 test('round 33 PSX: gpu-fill.hex and gpu-rect.hex render the real 320x240 frame and log only command starts', () => {
@@ -700,4 +711,204 @@ test('round 33 PSX: dma-block.hex and dma-linked-list.hex drive the GPU through 
   assert.equal(otc.dicrFlag, true);
   assert.equal((lsnap.dma.dpcr >>> (6 * 4 + 3)) & 1, 1);
   assert.equal(lsnap.gpu.commandLog.gp0.filter((c) => c.name === 'Fill Rectangle').length, 1);
+});
+
+// ---- Round 34: timers, INTC, controller and input -------------------------
+
+const LOG = 0x8001f000;
+const logWord = (adapter, offset) => readLe32(adapter, LOG + offset);
+
+test('round 34 PSX: the four round-40 programs run through PsxSystem and match the core golden frames and logs', () => {
+  const compare = makeProgram('timer-compare-irq.hex');
+  assert.equal(compare.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(compare, 0, 0), [49, 90, 90, 255]);
+  assert.deepEqual(rgbPixel(compare, 319, 239), [49, 90, 90, 255]);
+  assert.equal(logWord(compare, 0x00), 3, 'three Timer2 IRQs handled');
+  assert.equal(logWord(compare, 0x04), 0x0c58, 'MODE read shows ZRET|CMP|REPT + INTF + EQUF');
+  assert.equal(logWord(compare, 0x08), 0x0458, 'second MODE read cleared EQUF');
+  assert.equal(logWord(compare, 0x10), 0x600d, 'marker');
+
+  const repeat = makeProgram('timer-repeat-off.hex');
+  assert.equal(repeat.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(repeat, 0, 0), [16, 33, 33, 255]);
+  assert.equal(logWord(repeat, 0x00), 2, 'one-shot plus re-arm');
+  assert.equal(logWord(repeat, 0x04), 1, 'count unchanged after wait');
+  assert.equal(logWord(repeat, 0x08), 2, 'MODE re-arm fires once more');
+  assert.equal(logWord(repeat, 0x0c), 2, 'then silent again');
+  assert.equal(logWord(repeat, 0x10), 0x600d, 'marker');
+
+  const intc = makeProgram('intc-ack.hex');
+  assert.equal(intc.runFrame(0).stopped, 'halt');
+  assert.deepEqual(rgbPixel(intc, 0, 0), [66, 33, 255, 255]);
+  assert.equal(logWord(intc, 0x00), 0x40, 'I_STAT Timer2 bit set');
+  assert.equal(logWord(intc, 0x04), 0x40, 'write 1 leaves I_STAT unchanged');
+  assert.equal(logWord(intc, 0x08), 0, 'write 0 clears I_STAT bit');
+  assert.equal(logWord(intc, 0x0c), 0, 'write 1 does not set I_STAT');
+  assert.equal(logWord(intc, 0x10), 0x7ff, 'I_MASK enables bits 0-10');
+  assert.equal(logWord(intc, 0x14), 0x40, 'I_MASK reduced to Timer2');
+  assert.equal(logWord(intc, 0x18), 2, 'two handler acknowledgements');
+  assert.equal(logWord(intc, 0x1c), 0x600d, 'marker');
+
+  const pad = makeProgram('pad-query.hex');
+  assert.equal(pad.runFrame(INPUT_BITS.SELECT).stopped, 'halt');
+  assert.deepEqual(rgbPixel(pad, 0, 0), [66, 255, 66, 255]);
+  for (const [offset, value] of [[0x00, 4], [0x04, 0xff], [0x08, 0x41], [0x0c, 0x5a], [0x10, 0xfe], [0x14, 0xff], [0x18, 0], [0x1c, 0x0088], [0x20, 0x000d], [0x24, 0x1001], [0x28, 0x600d]]) {
+    assert.equal(logWord(pad, offset), value, `pad-query log +0x${offset.toString(16)}`);
+  }
+});
+
+test('round 34 PSX: timer snapshot follows the live counters/flags and INTC snapshot shows I_STAT/I_MASK, IRQ line and last exception', () => {
+  const adapter = makeProgram('timer-compare-irq.hex');
+  let sawCounterChange = false;
+  let sawIrqActive = false;
+  let lastCounter = null;
+  let guard = 0;
+  while (guard < 4000) {
+    const step = adapter.stepInstruction();
+    guard += 1;
+    const snap = adapter.getDebugSnapshot();
+    assert.equal(snap.timers.channels.length, 3);
+    const t2 = snap.timers.channels[2];
+    if (lastCounter !== null && t2.counter !== lastCounter) sawCounterChange = true;
+    lastCounter = t2.counter;
+    if (t2.irqActive) sawIrqActive = true;
+    if (step.halted) break;
+  }
+  assert.ok(sawCounterChange, 'timer counter changes while stepping');
+  assert.ok(sawIrqActive, 'I_STAT Timer2 source is active while the IRQ is pending');
+  const snap = adapter.getDebugSnapshot();
+  assert.deepEqual(snap.timers.channels.map((t) => t.index), [0, 1, 2]);
+  const t0 = snap.timers.channels[0];
+  assert.equal(t0.target, 0);
+  assert.equal(t0.modeBits, 0, 'untouched timer has no mode bits set');
+  assert.equal(t0.mode, 0x400, 'untouched timer MODE readback has INTF=1');
+  assert.equal(t0.clock, 'system');
+  assert.equal(t0.intf, true);
+  assert.equal(t0.equf, false);
+  assert.equal(t0.ovff, false);
+  assert.equal(t0.irqActive, false);
+  const t2 = snap.timers.channels[2];
+  assert.equal(t2.target, 60);
+  assert.equal(t2.modeBits, 0x58, 'ZRET|CMP|REPT stored');
+  assert.equal(t2.mode, 0x0c58, 'MODE readback includes INTF(1) and EQUF');
+  assert.equal(t2.intf, true);
+  assert.equal(t2.equf, true);
+  assert.equal(t2.clock, 'system');
+  assert.equal(t2.irqActive, true, 'I_STAT bit6 still set after the last Timer2 edge');
+  assert.equal(t2.irqEnabled, false, 'I_MASK is 0 after the program');
+  // Taking a snapshot must not clear EQUF/OVFF (unlike a real MODE read).
+  assert.equal(adapter.getDebugSnapshot().timers.channels[2].equf, true);
+  assert.equal(adapter.pads.get(0).buttons, 0xffff);
+
+  const irq = snap.interrupts;
+  assert.equal(irq.iStat, 0x40);
+  assert.equal(irq.iMask, 0);
+  assert.equal(irq.irqLine, false, 'masked source does not assert the CPU line');
+  assert.equal(irq.irqEdges, 3);
+  assert.equal(irq.causeIp2, false);
+  assert.equal(irq.sources.length, 11);
+  assert.deepEqual(irq.sources.map((s) => s.name), ['VBLANK', 'GPU', 'CDROM', 'DMA', 'TIMER0', 'TIMER1', 'TIMER2', 'PAD', 'SIO', 'SPU', 'PIO']);
+  assert.equal(irq.sources[6].status, true);
+  assert.equal(irq.sources[6].mask, false);
+  assert.equal(irq.sources[6].active, false);
+  assert.equal(irq.sources[0].status, false);
+  assert.equal(irq.lastException.code, 0);
+  assert.equal(irq.lastException.vector, 0x80000080);
+  assert.ok(irq.lastException.epc >= 0x80000200 && irq.lastException.epc < 0x8001f000);
+
+  const intc = makeProgram('intc-ack.hex');
+  intc.runFrame(0);
+  const isnap = intc.getDebugSnapshot().interrupts;
+  assert.equal(isnap.iStat, 0x40);
+  assert.equal(isnap.iMask, 0);
+  assert.equal(isnap.irqLine, false);
+  assert.equal(isnap.irqEdges, 3);
+  assert.equal(isnap.lastException.code, 0);
+
+  const repeat = makeProgram('timer-repeat-off.hex');
+  repeat.runFrame(0);
+  const rsnap = repeat.getDebugSnapshot();
+  assert.equal(rsnap.timers.channels[2].target, 30);
+  assert.equal(rsnap.timers.channels[2].modeBits, 0x18, 'ZRET|CMP without REPT');
+  assert.equal(rsnap.timers.channels[2].equf, true);
+  assert.equal(rsnap.interrupts.iStat, 0);
+  assert.equal(rsnap.interrupts.iMask, 0x40);
+  assert.equal(rsnap.interrupts.irqLine, false);
+  assert.equal(rsnap.interrupts.irqEdges, 2);
+});
+
+test('round 34 PSX: controller snapshot shows SIO0 registers, Select, RX FIFO, pressed buttons and respects the Select gate', () => {
+  const adapter = makeProgram('pad-query.hex');
+  const before = adapter.getDebugSnapshot().controller;
+  assert.equal(before.select, false);
+  assert.equal(before.port, 0);
+  assert.equal(before.pad.present, true);
+  assert.equal(before.pad.id, 0x5a41);
+  assert.deepEqual(before.pad.pressedButtons, []);
+  assert.equal(before.pad.buttons, 0xffff);
+  assert.equal(before.transfers, 0);
+  assert.equal(before.ignoredTransfers, 0);
+  assert.equal(before.baud, 0);
+
+  assert.equal(adapter.runFrame(INPUT_BITS.SELECT | INPUT_BITS.START).stopped, 'halt');
+  assert.deepEqual(rgbPixel(adapter, 0, 0), [66, 247, 66, 255]);
+  assert.equal(logWord(adapter, 0x10), 0xf6, 'Select + Start -> active-low 0xFFF6');
+  assert.equal(logWord(adapter, 0x14), 0xff);
+  const snap = adapter.getDebugSnapshot().controller;
+  assert.equal(snap.mode, 0x000d);
+  assert.equal(snap.baud, 0x0088);
+  assert.equal(snap.ctrl, 0x1001);
+  assert.equal(snap.stat, 0x0005);
+  assert.equal(snap.select, false, 'program cleared Select before halting');
+  assert.equal(snap.txEnable, true);
+  assert.equal(snap.ackIrqEnable, true);
+  assert.equal(snap.dsr, false);
+  assert.equal(snap.irqFlag, false);
+  assert.deepEqual(snap.rxFifo, []);
+  assert.equal(snap.rxFifoCapacity, 8);
+  assert.equal(snap.pending, null);
+  assert.equal(snap.transfers, 5);
+  assert.equal(snap.acks, 4);
+  assert.equal(snap.ignoredTransfers, 1, 'DR write without Select was ignored by the core');
+  assert.equal(snap.bytesWritten, 6);
+  assert.match(snap.lastMessage, /ignored: Select \(CTRL\.1\) is not active/);
+  assert.deepEqual(snap.lastExchange, { sent: 0, port: 0, response: 0xff, ack: false, addressed: true });
+  assert.equal(snap.pad.present, true);
+  assert.equal(snap.pad.buttons, 0xfff6);
+  assert.equal(snap.pad.pressedMask, 0x0009);
+  assert.deepEqual(snap.pad.pressedButtons, ['Select', 'Start']);
+  assert.equal(snap.pad.state, 5);
+  assert.equal(snap.pad.selected, false);
+  assert.equal(snap.pad.addressed, true);
+  assert.equal(snap.pad.sessions, 1);
+  assert.equal(snap.inputMask, INPUT_BITS.SELECT | INPUT_BITS.START);
+  const irq = adapter.getDebugSnapshot().interrupts;
+  assert.equal(irq.iStat & 0x80, 0, 'handler acknowledged I_STAT.7');
+  assert.equal(irq.irqEdges, 4);
+  assert.equal(irq.lastException.code, 0);
+});
+
+test('round 34 PSX: runFrame maps generic input bits to the PSX DigitalPad buttons and reset clears input', () => {
+  const adapter = makeProgram('gpu-fill.hex');
+  adapter.runFrame(0);
+  assert.equal(adapter.getDebugSnapshot().controller.pad.buttons, 0xffff);
+  const cases = [
+    [INPUT_BITS.UP, 0xffef, 'Up'], [INPUT_BITS.DOWN, 0xffbf, 'Down'], [INPUT_BITS.LEFT, 0xff7f, 'Left'], [INPUT_BITS.RIGHT, 0xffdf, 'Right'],
+    [INPUT_BITS.A, 0xbfff, 'Cross'], [INPUT_BITS.B, 0xdfff, 'Circle'], [INPUT_BITS.X, 0x7fff, 'Square'], [INPUT_BITS.Y, 0xefff, 'Triangle'],
+    [INPUT_BITS.START, 0xfff7, 'Start'], [INPUT_BITS.SELECT, 0xfffe, 'Select'],
+  ];
+  for (const [mask, buttons, name] of cases) {
+    adapter.runFrame(mask);
+    const pad = adapter.getDebugSnapshot().controller.pad;
+    assert.equal(pad.buttons, buttons, `mask 0x${mask.toString(16)} -> ${name}`);
+    assert.deepEqual(pad.pressedButtons, [name]);
+  }
+  adapter.runFrame(INPUT_BITS.UP | INPUT_BITS.A | INPUT_BITS.START);
+  const combo = adapter.getDebugSnapshot().controller.pad;
+  assert.deepEqual(combo.pressedButtons, ['Start', 'Up', 'Cross']);
+  assert.equal(combo.buttons, 0xffff & ~(0x0010 | 0x0008 | 0x4000));
+  adapter.reset();
+  assert.equal(adapter.getDebugSnapshot().controller.pad.buttons, 0xffff);
+  assert.equal(adapter.getDebugSnapshot().inputMask, 0);
+  assert.equal(PsxAdapter.coreInfo.capabilities.inputs, true);
 });

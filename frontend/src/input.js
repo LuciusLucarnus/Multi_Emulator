@@ -250,8 +250,9 @@ function isTypingTarget(target) {
  * and handles remap capture. Pure mapping logic lives in the functions above.
  */
 export class InputManager {
-  constructor({ keyMap = DEFAULT_KEYMAP, padMap = DEFAULT_GAMEPAD_MAP, deadzone = GAMEPAD_AXIS_DEADZONE, onChange = null, target = null, getGamepads = null } = {}) {
+  constructor({ keyMap = DEFAULT_KEYMAP, padMap = DEFAULT_GAMEPAD_MAP, deadzone = GAMEPAD_AXIS_DEADZONE, onChange = null, target = null, getGamepads = null, extraKeyCheck = null } = {}) {
     this.keyMap = sanitizeKeyMap(keyMap);
+    this.extraKeyCheck = typeof extraKeyCheck === 'function' ? extraKeyCheck : null;
     this.padMap = sanitizePadMap(padMap);
     this.deadzone = sanitizePadDeadzone(deadzone);
     this.onChange = onChange;
@@ -316,6 +317,11 @@ export class InputManager {
     return BUTTON_IDS.some((id) => this.keyMap[id] === code);
   }
 
+  /** Optional extra key filter (e.g. PSX keys) so those keys stop page scrolling. */
+  setExtraKeyCheck(check) {
+    this.extraKeyCheck = typeof check === 'function' ? check : null;
+  }
+
   releaseAll() {
     this.codesDown.clear();
     this.touchMask = 0;
@@ -347,7 +353,8 @@ export class InputManager {
     }
     if (isTypingTarget(event.target)) return;
     this.codesDown.add(event.code);
-    if (this.isMappedCode(event.code)) {
+    const extraMapped = typeof this.extraKeyCheck === 'function' && !!this.extraKeyCheck(event.code);
+    if (this.isMappedCode(event.code) || extraMapped) {
       // Stop arrow keys from scrolling the page while playing.
       if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
     }

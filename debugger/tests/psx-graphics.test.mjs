@@ -14,6 +14,10 @@ import {
   psxGpuStatusRows,
   psxGpuCommandRows,
   psxDmaRows,
+  psxTimerRows,
+  psxInterruptRows,
+  psxControllerRows,
+  psxControllerPlanRows,
   psxVramReadout,
   isPsxVram,
 } from '../src/psx-graphics.js';
@@ -225,31 +229,39 @@ test('round 32 PSX graphics: memory rows show KUSEG, KSEG0, KSEG1 and the unmapp
   assert.equal(psxMemoryRows({ memory: {} }).find((row) => row[0] === 'KUSEG')[2], 'The snapshot does not provide the KUSEG region.');
 });
 
-test('round 33 PSX graphics: system rows show GPU/DMA as present and only CD, SPU, timer, INTC, controller, BIOS as ℹ missing', () => {
+test('round 34 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO as present and only CD, SPU, GTE, MMU/TLB, cache, BIOS as ℹ missing', () => {
   const rows = psxSystemRows(makeGfx());
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA');
+  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA · timers · INTC · SIO');
   assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
   assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU and 6 OTC\)/);
+  assert.match(byName('Core')[2], /three root counters\/timers/);
+  assert.match(byName('Core')[2], /INTC \(I_STAT\/I_MASK/);
+  assert.match(byName('Core')[2], /DigitalPad and SIO0/);
   assert.match(byName('Program')[1], /^@0x80010000 · 47 words · 188 B · ROM 469 B · #ABCD1234$/);
   assert.match(byName('Program')[2], /PolyCore PSX hex/);
-  assert.equal(byName('Model limits')[1], 'ℹ CD, SPU, timer, INTC, controller, BIOS missing');
-  for (const term of ['CD-ROM', 'SPU', 'timers', 'interrupt controller (INTC)', 'controllers', 'BIOS']) {
+  assert.equal(byName('Model limits')[1], 'ℹ CD, SPU, GTE, MMU/TLB, cache, BIOS missing');
+  for (const term of ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']) {
     assert.ok(byName('Model limits')[2].includes(term), `desc names ${term}`);
   }
-  assert.doesNotMatch(byName('Model limits')[1], /GPU|DMA/, 'GPU and DMA no longer listed as missing');
+  for (const term of ['dot clock 11/7', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
+    assert.ok(byName('Model limits')[2].includes(term), `timer assumptions name ${term}`);
+  }
+  assert.doesNotMatch(byName('Model limits')[1], /GPU|DMA|timer|INTC|controller|SIO/i, 'GPU, DMA, timer, INTC and controller are no longer listed as missing');
   assert.match(byName('Model limits')[1], /^ℹ /);
   assert.match(byName('BIOS / CD / EXE')[1], /^ℹ /);
   assert.match(byName('BIOS / CD / EXE')[2], /^ℹ /);
   assert.match(byName('BIOS / CD / EXE')[2], /PS-X EXE or ELF/);
-  assert.equal(byName('Save state / input')[1], NA);
+  assert.equal(byName('Save state')[1], NA);
+  assert.match(byName('Input')[1], /keyboard · Gamepad API · DigitalPad 5A41/);
+  assert.match(byName('Input')[2], /Select/);
   const joined = rows.flat().join(' ');
   assert.doesNotMatch(joined, /⚠/);
 
   const missing = psxSystemRows(null);
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
-  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /CD, SPU, timer, INTC, controller, BIOS missing/);
+  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /CD, SPU, GTE, MMU\/TLB, cache, BIOS missing/);
 });
 
 test('round 33 PSX graphics: GPU status rows decode GPUSTAT ready bits, DMA request, field, interlace, direction and display area', () => {
@@ -393,4 +405,178 @@ test('round 33 PSX graphics: VRAM readout gives halfword address, raw value, RGB
   assert.ok(isPsxVram(new Uint16Array(1024 * 512)));
   assert.equal(isPsxVram(new Uint16Array(1024 * 512 - 1)), false);
   assert.equal(isPsxVram(null), false);
+});
+
+test('round 34 PSX graphics: timer rows show counter, target, mode bits, flags, clock source and IRQ state for all three timers', () => {
+  const timers = {
+    channels: [
+      { index: 0, counter: 0x1234, target: 0x2000, mode: 0x0c58, modeBits: 0x0058, intf: true, equf: true, ovff: false, clock: 'system', irqRequest: false, irqActive: true, irqEnabled: true },
+      { index: 1, counter: 0x0001, target: 0x0010, mode: 0x0918, modeBits: 0x0118, intf: false, equf: false, ovff: true, irqRequest: true, irqActive: false, irqEnabled: false },
+      { index: 2, counter: 0x0015, target: 0x003c, mode: 0x0c58, modeBits: 0x0240, intf: true, equf: true, ovff: false, irqRequest: false, irqActive: false, irqEnabled: false },
+    ],
+    irqLine: false,
+    ignored8BitWrites: 0,
+  };
+  const rows = psxTimerRows(timers);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.deepEqual(rows.map((row) => row[0]), ['Timer 0', 'Timer 1', 'Timer 2']);
+  assert.equal(byName('Timer 0')[1], 'counter 0x1234 · target 0x2000 · IRQ active yes');
+  for (const part of ['MODE 0x0C58', 'Sync off', 'Reset yes', 'Compare yes', 'Overflow no', 'Repeat yes', 'Toggle no', 'Clock source system clock', 'INTF 1 (no IRQ)', 'EQUF yes', 'OVFF no', 'IRQ request no', 'I_STAT source yes', 'I_MASK yes']) {
+    assert.ok(byName('Timer 0')[2].includes(part), `Timer 0 desc has ${part}`);
+  }
+  // Timer 1 derives HBlank from EXTC bit 8; Timer 2 derives system/8 from PSCL bit 9.
+  assert.match(byName('Timer 1')[2], /Clock source HBlank \(every 2154 CPU cycles\)/);
+  assert.match(byName('Timer 1')[2], /INTF 0 \(IRQ\)/);
+  assert.match(byName('Timer 1')[2], /OVFF yes/);
+  assert.match(byName('Timer 2')[2], /Clock source system clock \/ 8/);
+  assert.equal(byName('Timer 2')[1], 'counter 0x0015 · target 0x003C · IRQ active no');
+
+  // Sync on, dotclock, stopped and toggle/overflow bits are decoded from modeBits.
+  const derived = psxTimerRows({ channels: [
+    { index: 0, counter: 0, target: 0xffff, modeBits: 0x01a1, intf: false, equf: false, ovff: false, irqActive: false, irqRequest: true, irqEnabled: false },
+    { index: 1, counter: 0, target: 0, modeBits: 0x0000, intf: true, equf: false, ovff: false },
+    { index: 2, counter: 0, target: 0, modeBits: 0x02c7, intf: true, equf: false, ovff: false },
+  ] });
+  assert.match(derived[0][2], /Sync on \(GATM mode 0\)/);
+  assert.match(derived[0][2], /Toggle yes/);
+  assert.match(derived[0][2], /Overflow yes/);
+  assert.match(derived[0][2], /Clock source dotclock \(11\/7 per CPU cycle\)/);
+  assert.match(derived[2][2], /Sync on \(GATM mode 3\)/);
+  assert.match(derived[2][2], /Clock source stopped \(sync gate\)/);
+
+  const missing = psxTimerRows(null);
+  assert.equal(missing.length, 3);
+  assert.ok(missing.every((row) => row[1] === NA));
+  assert.match(missing[0][2], /does not provide PSX timer state/);
+  const missingDe = psxTimerRows({ channels: [] }, 'de');
+  assert.ok(missingDe.every((row) => row[1] === 'nicht verfügbar'));
+  assert.equal(psxTimerRows({ channels: [{ index: 0, counter: 1, target: 2 }] })[1][1], NA);
+});
+
+test('round 34 PSX graphics: interrupt rows list I_STAT/I_MASK bits, IRQ line and last accepted exception', () => {
+  const interrupts = {
+    iStat: 0x000000c8,
+    iMask: 0x000000c0,
+    irqLine: true,
+    irqEdges: 3,
+    causeIp2: true,
+    cpuIec: true,
+    cpuIm2: true,
+    lastException: { code: 0, epc: 0x80000200, bd: false, bt: false, vector: 0x80000080, badVaddr: null, instruction: null },
+  };
+  const rows = psxInterruptRows(interrupts);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(rows.length, 4 + 11);
+  assert.equal(byName('I_STAT')[1], '0x000000C8');
+  assert.equal(byName('I_MASK')[1], '0x000000C0');
+  assert.equal(byName('IRQ line to CPU')[1], 'asserted');
+  assert.match(byName('IRQ line to CPU')[2], /Cause\.IP2 \(IP2 set\)/);
+  assert.match(byName('IRQ line to CPU')[2], /Status\.IEc \(yes\) and Status\.IM2 \(yes\)/);
+  assert.equal(byName('Last exception')[1], 'Interrupt (0) · EPC 0x80000200');
+  assert.match(byName('Last exception')[2], /BD no · BT no · vector 0x80000080 · BadVAddr not available/);
+  assert.deepEqual(rows.slice(4).map((row) => row[0]), [
+    'Bit 0 · VBLANK', 'Bit 1 · GPU', 'Bit 2 · CDROM', 'Bit 3 · DMA', 'Bit 4 · TIMER0', 'Bit 5 · TIMER1',
+    'Bit 6 · TIMER2', 'Bit 7 · PAD', 'Bit 8 · SIO', 'Bit 9 · SPU', 'Bit 10 · PIO',
+  ]);
+  assert.equal(byName('Bit 6 · TIMER2')[1], 'I_STAT set · I_MASK set · line active');
+  assert.equal(byName('Bit 7 · PAD')[1], 'I_STAT set · I_MASK set · line active');
+  assert.equal(byName('Bit 3 · DMA')[1], 'I_STAT set · I_MASK not set · line inactive');
+  assert.equal(byName('Bit 0 · VBLANK')[1], 'I_STAT not set · I_MASK not set · line inactive');
+  assert.match(byName('Bit 3 · DMA')[2], /masked in I_MASK/);
+  assert.equal(byName('Bit 10 · PIO')[1], 'I_STAT not set · I_MASK not set · line inactive');
+
+  // Explicit source entries win; a null lastException means none since reset.
+  const explicit = psxInterruptRows({
+    iStat: 0, iMask: 0, irqLine: false, causeIp2: false, cpuIec: false, cpuIm2: false,
+    sources: [{ bit: 4, name: 'TIMER0', status: true, mask: true, active: true }],
+    lastException: null,
+  });
+  assert.equal(explicit.find((row) => row[0] === 'IRQ line to CPU')[1], 'clear');
+  assert.equal(explicit.find((row) => row[0] === 'Bit 4 · TIMER0')[1], 'I_STAT set · I_MASK set · line active');
+  assert.equal(explicit.find((row) => row[0] === 'Last exception')[1], 'none');
+  assert.match(explicit.find((row) => row[0] === 'Last exception')[2], /No exception taken since reset/);
+
+  const missing = psxInterruptRows(null);
+  assert.equal(missing.length, 15);
+  assert.ok(missing.slice(0, 4).every((row) => row[1] === NA));
+  assert.ok(missing.slice(4).every((row) => row[1] === 'I_STAT not available · I_MASK not available · line not available'));
+  assert.equal(psxInterruptRows(null, 'de')[0][1], 'nicht verfügbar');
+  assert.equal(psxInterruptRows(null, 'de')[4][1], 'I_STAT nicht verfügbar · I_MASK nicht verfügbar · line nicht verfügbar');
+});
+
+test('round 34 PSX graphics: controller rows show JOY_MODE/BAUD/CTRL/STAT, RX FIFO, Select, pressed buttons and not available fields', () => {
+  const controller = {
+    mode: 0x000d, baud: 0x0088, ctrl: 0x1001, stat: 0x0005, select: false, port: 0,
+    txEnable: true, rxEnable: false, ackIrqEnable: true, dsr: false, irqFlag: false,
+    rxFifo: [0x41, 0x5a], rxFifoCapacity: 8, pending: null,
+    transfers: 5, ignoredTransfers: 1, acks: 4, bytesWritten: 5,
+    lastExchange: { sent: 0x42, port: 0, response: 0x41, ack: true, addressed: true },
+    pad: { present: true, id: 0x5a41, buttons: 0xfff6, pressedMask: 0x0009, pressedButtons: ['Select', 'Start'], state: 0, selected: false, addressed: true, sessions: 1 },
+  };
+  const rows = psxControllerRows(controller);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'JOY_MODE', 'BAUD', 'CTRL', 'STAT', 'Select', 'RX FIFO', 'Pressed buttons', 'Digital pad',
+    'Last exchange', 'Counters', 'Unavailable hardware',
+  ]);
+  assert.equal(byName('JOY_MODE')[1], '0x000D');
+  assert.match(byName('JOY_MODE')[2], /CPOL clear/);
+  assert.equal(byName('BAUD')[1], '0x0088');
+  assert.equal(byName('CTRL')[1], '0x1001');
+  assert.match(byName('CTRL')[2], /TXEN yes · Select no · RXEN no · ACK IRQ enable yes · port 1/);
+  assert.equal(byName('STAT')[1], '0x0005');
+  assert.match(byName('STAT')[2], /TX ready, TX empty/);
+  assert.match(byName('STAT')[2], /bits 11-31 baud timer not available/);
+  assert.equal(byName('Select')[1], 'inactive (high)');
+  assert.equal(byName('RX FIFO')[1], '2 bytes · 0x41 0x5A · 2/8');
+  assert.equal(byName('Pressed buttons')[1], 'Select, Start');
+  assert.match(byName('Pressed buttons')[2], /Active-low pad mask 0xFFF6 · pressed mask 0x0009 · Select yes · L3 no/);
+  assert.match(byName('Pressed buttons')[2], /Start yes/);
+  assert.match(byName('Digital pad')[1], /present · ID 5A41/);
+  assert.match(byName('Last exchange')[1], /^sent 0x42 → 0x41 · ACK yes · addressed$/);
+  assert.equal(byName('Counters')[1], 'transfers 5 · ignored 1 · ACKs 4');
+  assert.equal(byName('Unavailable hardware')[1], NA);
+  assert.match(byName('Unavailable hardware')[2], /analog pad pressure, memory card, multitap, rumble/);
+  assert.match(byName('Unavailable hardware')[2], /SIO1 are not available/);
+
+  const active = psxControllerRows({
+    ...controller,
+    select: true,
+    ctrl: 0x0003,
+    rxFifo: [],
+    pad: { ...controller.pad, buttons: 0xffff, pressedMask: 0, pressedButtons: [] },
+    lastExchange: null,
+  });
+  assert.equal(active.find((row) => row[0] === 'Select')[1], 'active (low)');
+  assert.equal(active.find((row) => row[0] === 'RX FIFO')[1], 'empty · 0/8');
+  assert.equal(active.find((row) => row[0] === 'Pressed buttons')[1], 'none');
+  assert.equal(active.find((row) => row[0] === 'Last exchange')[1], 'none');
+
+  const missing = psxControllerRows(null);
+  assert.equal(missing.length, 11);
+  assert.ok(missing.every((row) => row[1] === NA));
+  const missingDe = psxControllerRows(null, 'de');
+  assert.ok(missingDe.every((row) => row[1] === 'nicht verfügbar'));
+  assert.match(missingDe.find((row) => row[0] === 'Unavailable hardware')[2], /nicht verfügbar/);
+  assert.equal(psxControllerRows({ mode: 0x000d }, 'de').find((row) => row[0] === 'BAUD')[1], 'nicht verfügbar');
+});
+
+test('round 34 PSX graphics: controller binding plan exists in DE and EN and names keys, gamepad API and Select gate', () => {
+  const de = psxControllerPlanRows('de');
+  const en = psxControllerPlanRows('en');
+  assert.equal(de.length, 5);
+  assert.equal(en.length, 5);
+  assert.deepEqual(de.map((row) => row[0]), ['Steuerkreuz', 'Start / Select', 'Gesichtstasten', 'Gamepad', 'Select-Gate']);
+  assert.deepEqual(en.map((row) => row[0]), ['D-pad', 'Start / Select', 'Face buttons', 'Gamepad', 'Select gate']);
+  const deText = de.flat().join(' ');
+  for (const term of ['Pfeiltasten oder WASD', 'Enter / Leertaste', 'X = Kreuz', 'O = Kreis', 'V = Viereck', 'T = Dreieck', 'Gamepad', 'Gamepad-API', 'Select (JOY_CTRL.1)']) {
+    assert.ok(deText.includes(term), `DE plan names ${term}`);
+  }
+  const enText = en.flat().join(' ');
+  for (const term of ['Arrow keys or WASD', 'Enter / Space', 'Cross', 'Circle', 'Square', 'Triangle', 'Gamepad API', 'JOY_CTRL.1', 'Select gate']) {
+    assert.ok(enText.includes(term), `EN plan names ${term}`);
+  }
+  assert.match(en.find((row) => row[0] === 'Gamepad')[1], /A\/B\/X\/Y = Cross\/Circle\/Square\/Triangle/);
+  assert.match(en.find((row) => row[0] === 'Gamepad')[2], /buttons 0–3 = A\/B\/X\/Y, 8 = Back\/Select, 9 = Start, 12–15 = D-pad/);
+  assert.equal(psxControllerPlanRows().map((row) => row[0])[0], 'D-pad');
 });

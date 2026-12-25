@@ -1146,7 +1146,22 @@ browser. The system entry `ps1` (`systems.js`, `.psx`/`.bin`, 320×240) maps to
 `0x1F801810–0x1F801817` and the DMA controller at
 `0x1F801080–0x1F8010FF` on the `PsxBus` and constructs `PsxDma({ bus, gpu })`,
 so GP0/GP1 writes, DMA channel 2 GPU transfers and channel 6 OTC work in the
-browser.
+browser. Round 34 builds the core as `PsxSystem({ bus, gpu, dma })` (kept in
+`adapter.machine`, while `adapter.system` stays the system descriptor) and
+`runFrame`/`stepInstruction` call `machine.step()`, so the three root
+counters/timers (`0x1F801100–0x1F80112F`), the INTC (`I_STAT`/`I_MASK` at
+`0x1F801070/74` with the IRQ line to the CPU) and the SIO0 controller port
+(`0x1F801040–0x1F80104F`, DigitalPad ID `5A41` on port 1) run in the browser.
+`frontend/src/psx-input.js` maps the fixed PSX input plan: keyboard arrows or
+WASD → D-pad, Enter/NumpadEnter → Start, Space → Select, X/O/V/T → Cross,
+Circle, Square, Triangle; standard Gamepad API buttons 0–3 → face buttons,
+8/9 → Select/Start, 12–15 → D-pad and the left stick with the pad deadzone.
+`InputManager` receives `extraKeyCheck: (code) => psx && isPsxInputCode(code)`
+so Space/arrows do not scroll the page, and `app._frameInputMask()` feeds
+`psxMaskFromInput({ codes, touchMask, gamepad, deadzone })` into `runFrame`.
+The adapter applies the generic 12-bit mask to the DigitalPad register
+(active-low `PAD_BUTTON` bits); the core transfers SIO0 bytes only while
+`JOY_CTRL.1` Select and TXEN are active and ignores DR writes without Select.
 
 - **Accepted programs**: only plain-text PolyCore hex test programs: an
 explicit `@origin`/`@Origin` address line followed by hex words (one or more
@@ -1168,9 +1183,11 @@ the instruction at the new PC (same convention as NES/SMS). `reset()` and
 `runFrame`, `stepInstruction` and `reset` copies `Gpu.getFramebuffer()`
 (320×240 RGB888, 15-bit RGB decoded to 24-bit, black while display is off)
 into the RGBA adapter framebuffer (no placeholder pixels). Audio is silent
-(empty sample list), input and controller state are not supported. There is
-no `saveState`/`loadState`, no rewind and no recording; the shelf stays empty
-and rejects the actions with the normal "not supported" path.
+(empty sample list). Input is supported through the `runFrame(inputMask)`
+mask (keyboard/Gamepad API plan → DigitalPad on SIO0; `capabilities.inputs`,
+`capabilities.controller.supported` and `inputs.supported` are `true`). There
+is no `saveState`/`loadState`, no rewind and no recording; the shelf stays
+empty and rejects the actions with the normal "not supported" path.
 - **Snapshot**: `getDebugSnapshot()` returns `arch: 'mips'`, `registers` with
 the 32 GPR names (`zero`, `at`, `v0`, `v1`, `a0`–`a3`, `t0`–`t9`, `s0`–`s7`,
 `k0`, `k1`, `gp`, `sp`, `fp`, `ra`) plus `PC`, `HI`, `LO`; `cop0: { sr, cause,
@@ -1194,11 +1211,24 @@ lastMessage, channels[7] }` with per channel `{ index, name, madr, bcr, chcr,
 dpcrEnabled, start, trigger, directionBit, direction, sync, syncName,
 remainingWords, remainingBytes, dicrMask, dicrFlag }`. `remainingWords`
 comes from BCR (`BS × BA`, 0 after completion, `null` for SyncMode 2 linked
-lists, which carry no word count in CHCR/BCR). `getGraphicsSnapshot()` adds
-`kind: 'psx'`, `rom`, `audio.saveState.controller.supported: false`,
-`gpu`, `dma` and `modelLimits: ['CD-ROM', 'SPU', 'timer', 'INTC',
-'controller', 'BIOS']`. Fields the core does not provide stay absent/null
-and are shown as `not available` / `nicht verfügbar`; nothing is invented.
+lists, which carry no word count in CHCR/BCR). Round 34 adds `timers: { channels[3], irqLine, ignored8BitWrites, lastMessage }`
+(each channel `{ index, counter, target, mode, modeBits, intf, equf, ovff,
+clock, irqRequest, irqActive, irqEnabled, irqEvents, targetEvents,
+ovverflowEvents }`; the snapshot reads the flags without clearing EQUF/OVFF),
+`interrupts: { iStat, iMask, irqLine, irqEdges, causeIp2, cpuIec, cpuIm2,
+sources[11] (bit, name, status, mask, active) and lastException }` and
+`controller: { mode, baud, ctrl, stat, select, port, txEnable, rxEnable,
+ackIrqEnable, dsr, irqFlag, rxFifo, rxFifoCapacity, pending, transfers,
+ignoredTransfers, acks, bytesWritten, lastExchange, lastMessage, pad
+{present, id, buttons, pressedMask, pressedButtons, state, selected,
+addressed, sessions}, inputMask }`; all three are read live from the core.
+`getGraphicsSnapshot()` adds `kind: 'psx'`, `rom`, `audio.saveState`,
+`controller: { ...snap.controller, supported: true, interface: 'sio0',
+padModel: 'DigitalPad 5A41' }`, `inputs: { supported: true, keyboard: true,
+gamepad: true }`, `gpu`, `dma`, `timers`, `interrupts` and
+`modelLimits: ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']`. Fields
+the core does not provide stay absent/null and are shown as `not available` /
+`nicht verfügbar`; nothing is invented.
 - **Debugger**: `psx-graphics.js` formats the PSX panes: State (halted/end
 loop or running with a short reason, delay slot, load delay, last exception,
 cycles, instructions, frames), COP0 (SR with IEc/KUc/IM/BEV/CU0 bits, Cause
@@ -1210,8 +1240,17 @@ commands with address/name/raw word), VRAM (1024×512 halfword canvas in
 colour RGB555 or mask-bit-15 view, zoom 1×/2× scrolling inside its box,
 hover readout with halfword address, raw value, RGB555 value and mask bit),
 DMA (DPCR, DICR masks/flags, IRQ line and seven channels with direction,
-sync mode, remaining words/bytes and DICR flag) and System (core, program,
-program format, model limits, BIOS/CD/EXE, save state/input). Counters show
+sync mode, remaining words/bytes and DICR flag), Timer (three timers with
+counter, target, MODE sync/GATM, reset, compare, overflow, repeat, toggle,
+clock source, INTF/EQUF/OVFF, IRQ request and I_STAT/I_MASK state), Interrupts
+(I_STAT/I_MASK hex, IRQ line to the CPU with Cause.IP2/Status.IEc/IM2, last
+accepted exception and the 11 named bits VBLANK, GPU, CDROM, DMA, TIMER0–2,
+PAD, SIO, SPU, PIO as set/not set/active list), Controller (DE/EN binding plan
+plus live JOY_MODE, BAUD, CTRL, STAT, Select, RX FIFO, pressed DigitalPad
+buttons, last exchange, counters and explicit `nicht verfügbar`/`not
+available` for analog pressure, memory card, multitap, rumble, exact SCK
+timing and SIO1) and System (core, program, program format, model limits,
+BIOS/CD/EXE, save state/input). Counters show
 `Ticks` (`cycles`), `Instr` (`instructions`) and `Absolute` (`not available`).
 The register mask and disassembly mask use 32-bit addresses. The memory
 header reads `3 GiB · KUSEG/KSEG0/KSEG1`. Frame, Memory, Debugger and GPU
@@ -1220,17 +1259,23 @@ notices are `ℹ` notes (model limits, not errors). While the PSX core is
 running below 60 fps (threshold 57 fps), `#psx-fps-hint` inside the notice
 shows a DE/EN hint (`psx.fpsHint`).
 - **Catalog programs**: the picker lists the five `tests/psx/bins/*.hex`
-foundation programs as `psx/<name>.hex` and the nine round-39 `tests/psx/programs/*.hex`
-GPU/DMA programs as `psx/programs/<name>.hex`; `_startTestRom` routes
-`psx/programs/` entries to `../tests/psx/programs/` and all others to
-`../tests/psx/bins/`. `scripts/build.js` copies both folders and
-`scripts/check-rom-catalog.mjs` checks both (233 = 233).
-- **Known gaps**: CD-ROM, SPU, timers, INTC, controllers and BIOS are not
-modelled; no BIOS, no CD images, no save states, no rewind, no audio output,
-no controller input. GPU/DMA model limits (fixed 320×240 RGB888 output, no
-480-line/24-bit display, parser-state ready bits, synchronous DMA without
-cycle timing/FIFO back-pressure) are stated as an `ℹ` hint in the ROM info
-line (`romInfo.psxGpuNote`), the `.psx-notice` overlay and the System tab.
+foundation programs as `psx/<name>.hex` and the 13 `tests/psx/programs/*.hex`
+programs (nine round-39 GPU/DMA plus the four round-40 `timer-compare-irq`,
+`timer-repeat-off`, `intc-ack` and `pad-query`) as
+`psx/programs/<name>.hex`; `_startTestRom` routes `psx/programs/` entries to
+`../tests/psx/programs/` and all others to `../tests/psx/bins/`.
+`scripts/build.js` copies both folders and `scripts/check-rom-catalog.mjs`
+checks both directly with no exception (237 = 237: 113 NES, 83 GB, 23 SMS/GG,
+18 PSX).
+- **Known gaps**: CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are not modelled;
+no BIOS, no CD images, no save states, no rewind and no audio output. GPU/DMA
+model limits (fixed 320×240 RGB888 output, no 480-line/24-bit display,
+parser-state ready bits, synchronous DMA without cycle timing/FIFO
+back-pressure), timer assumptions (dot clock 11/7 per CPU cycle, HBlank every
+2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU
+cycles each) and the remaining gaps are stated as `ℹ` hints in the ROM info
+line (`romInfo.psxGpuNote`, `romInfo.psxTimerNote`), the `.psx-notice`
+overlay and the System tab.
 
 ## 11. Adding a real core (checklist)
 

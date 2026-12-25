@@ -90,6 +90,10 @@ import {
   psxGpuStatusRows,
   psxGpuCommandRows,
   psxDmaRows,
+  psxTimerRows,
+  psxInterruptRows,
+  psxControllerRows,
+  psxControllerPlanRows,
   psxVramReadout,
   isPsxVram,
 } from './psx-graphics.js';
@@ -406,6 +410,9 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="gpu" aria-selected="false">GPU</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="vram" aria-selected="false">VRAM</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="dma" aria-selected="false">DMA</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="timer" aria-selected="false">Timer</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="interrupts" aria-selected="false">Interrupts</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="controller" aria-selected="false">Controller</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memory" aria-selected="false">Memory</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="system" aria-selected="false">System</button>
       </div>
@@ -447,13 +454,28 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-psx-dma role="table" aria-label="PSX DMA: DPCR, DICR flags, IRQ line and seven channels with direction and remaining size"></div>
         <p class="dbg-hint">DMA controller state from the core: channels 0-6 (MADR/BCR/CHCR), DPCR enables and DICR masks/flags. Channel 2 (GPU) and channel 6 (OTC) transfer; channels 0/1/3/4/5 are register stubs. Remaining size comes from BCR (burst/block); linked lists carry no word count. Transfers run synchronously without cycle timing or FIFO back-pressure.</p>
       </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="timer" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-timers role="table" aria-label="PSX timers 0-2: counter, target, mode bits, flags and IRQ state"></div>
+        <p class="dbg-hint">Live root counters Timer 0-2 (CURRENT/TARGET/MODE) from the core: Sync (GATF/GATM), Reset (ZRET), Compare, Overflow, Repeat (REPT), Toggle (LEVL), clock source, INTF/EQUF/OVFF and whether the timer's IRQ source is set in I_STAT. Timing assumptions: dot clock 11/7 per CPU cycle, HBlank every 2154 CPU cycles, pulse width 2 timer ticks.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="interrupts" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-interrupts role="table" aria-label="PSX INTC: I_STAT and I_MASK bit list, IRQ line to CPU and last accepted exception"></div>
+        <p class="dbg-hint">INTC registers I_STAT (write 0 clears, write 1 leaves unchanged) and I_MASK (write 1 enables) with all 11 sources. The IRQ line to the CPU is (I_STAT &amp; I_MASK) != 0 and drives Cause.IP2; the CPU takes the Interrupt exception when Status.IEc and Status.IM2 are also set. Last exception is the most recent exception taken by the R3000A core.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="controller" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Binding plan</span><span class="dbg-meta">keyboard · Gamepad API</span></div>
+        <div class="dbg-lcd" data-dbg-psx-controller-plan role="table" aria-label="PSX controller keyboard and gamepad binding plan"></div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Live controller state</span><span class="dbg-meta">SIO0 0x1F801040–0x1F80104F</span></div>
+        <div class="dbg-lcd" data-dbg-psx-controller role="table" aria-label="PSX controller: JOY_MODE, BAUD, CTRL, STAT, RX FIFO, Select and pressed buttons"></div>
+        <p class="dbg-hint">SIO0 controller port registers and the DigitalPad (ID 5A41) on port 1. Pressed buttons are active-low; the host input mask updates the pad register, but the core transfers bytes only while JOY_CTRL.1 (Select) and TXEN are active and ignores DR writes without Select. Fields the core does not provide (analog pressure, memory card, multitap, rumble, exact SCK timing, SIO1) read "not available"; the current language uses "nicht verfügbar" on German.</p>
+      </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="memory" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-memory role="table" aria-label="PSX memory map KUSEG, KSEG0, KSEG1 and KSEG2"></div>
         <p class="dbg-hint">Virtual address map: KUSEG, KSEG0 and KSEG1 alias the 2 MiB main RAM through the 29-bit physical mask; KSEG2 is unmapped because this core has no TLB. The hex viewer above reads the same regions without side effects.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): CD-ROM, SPU, timers, INTC, controllers and BIOS are not built yet; no save states or audio. GPU (1 MiB VRAM, 320×240 output) and DMA work; only plain-text test programs load.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are not built yet; no save states or audio. GPU, DMA, timers, INTC, DigitalPad and SIO0 work; only plain-text test programs load. Timer/controller assumptions: dot clock 11/7, HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
       </div>
     </section>
 
@@ -504,11 +526,13 @@ export class DebuggerPanel {
    *   actions?: { onStep?: Function, onRunToggle?: Function, onReset?: Function },
    *   onBreakpointsChange?: (breakpoints: Set<number>) => void,
    *   onClose?: () => void,
+   *   getLang?: () => 'de' | 'en',
    * }} options
    */
-  constructor({ root, getBackend, actions = {}, onBreakpointsChange = null, onClose = null }) {
+  constructor({ root, getBackend, actions = {}, onBreakpointsChange = null, onClose = null, getLang = null }) {
     this.root = root;
     this.getBackend = getBackend;
+    this.getLang = typeof getLang === 'function' ? getLang : null;
     this.actions = actions;
     this.onBreakpointsChange = onBreakpointsChange;
     this.onClose = onClose;
@@ -654,6 +678,10 @@ export class DebuggerPanel {
       psxGp0Commands: q('[data-dbg-psx-gp0-cmds]'),
       psxGp1Commands: q('[data-dbg-psx-gp1-cmds]'),
       psxDma: q('[data-dbg-psx-dma]'),
+      psxTimers: q('[data-dbg-psx-timers]'),
+      psxInterrupts: q('[data-dbg-psx-interrupts]'),
+      psxController: q('[data-dbg-psx-controller]'),
+      psxControllerPlan: q('[data-dbg-psx-controller-plan]'),
       psxVramCanvas: q('[data-dbg-psx-vram-canvas]'),
       psxVramMeta: q('[data-dbg-psx-vram-meta]'),
       psxVramReadout: q('[data-dbg-psx-vram-readout]'),
@@ -1165,7 +1193,7 @@ export class DebuggerPanel {
       : isSms
         ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
         : isPsx
-          ? 'R3000A · GPU · DMA'
+          ? 'R3000A · GPU · DMA · timers · INTC · SIO'
           : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
     const gfxTitle = isPsx ? 'PSX System' : 'PPU Graphics';
@@ -1223,6 +1251,11 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.psxGpu, psxGpuStatusRows(gfx.gpu));
       this._renderPsxCommands(gfx.gpu);
       this._renderSmsRows(this.els.psxDma, psxDmaRows(gfx.dma));
+      const lang = typeof this.getLang === 'function' ? this.getLang() : 'en';
+      this._renderSmsRows(this.els.psxTimers, psxTimerRows(gfx.timers, lang));
+      this._renderSmsRows(this.els.psxInterrupts, psxInterruptRows(gfx.interrupts, lang));
+      this._renderSmsRows(this.els.psxControllerPlan, psxControllerPlanRows(lang));
+      this._renderSmsRows(this.els.psxController, psxControllerRows(gfx.controller, lang));
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));
       this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx));
       if (this.psxTab === 'vram') this._renderPsxVram(gfx);

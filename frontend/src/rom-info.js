@@ -376,6 +376,7 @@ export function formatPsxRomInfo(info, lang = 'en') {
     formatNesRomSize(info.size),
     `ℹ ${t(l, 'romInfo.psxFacts')}`,
     `ℹ ${t(l, 'romInfo.psxGpuNote')}`,
+    `ℹ ${t(l, 'romInfo.psxTimerNote')}`,
     `ℹ ${t(l, 'romInfo.psxLimits')}`,
   ];
   return parts.join(' · ');

@@ -14,15 +14,21 @@
 // channels/DICR. The adapter wraps `gpu.writeGp0`/`gpu.writeGp1` only to keep
 // that small command history (port address, raw word, decoded name).
 //
+// Round 34 uses `PsxSystem` so every CPU step also ticks the three root
+// counters/timers and SIO0, delivers timer/INTC/DMA/pad IRQs and drives the
+// CPU Cause.IP2 line. The DigitalPad on port 1 receives the frame input mask
+// (arrow keys/WASD, Enter/Space, X/O/V/T and the Gamepad API via psx-input.js).
+// The pad button register is always readable; SIO0 transfers bytes only while
+// the program keeps JOY_CTRL.1 (Select) active and ignores DR writes otherwise.
+//
 // Loaded files are plain-text test programs only: PolyCore hex format
 // (`@Origin` plus 8-digit hex words, `#`/`;` comments) as produced by
 // `systems/psx/tools/psx-test-bins.js` into `tests/psx/bins/*.hex` and
 // `tests/psx/programs/*.hex`. BIOS dumps, CD images, PS-X EXE and ELF binaries
-// are rejected with a clear error. CD-ROM, SPU, timers, INTC, controllers and
-// BIOS still do not exist in the core: audio is empty and no save states or
-// inputs are implemented. Those limits are shown as notes in the UI.
+// are rejected with a clear error. CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS
+// still do not exist in the core: audio is empty and no save states are
+// implemented. Those limits are shown as notes in the UI.
 
-import { R3000A } from '../../systems/psx/R3000A.js';
 import {
   PsxBus,
   PSX_RAM_SIZE,
@@ -39,6 +45,10 @@ import {
   GPU_FRAMEBUFFER_HEIGHT,
 } from '../../systems/psx/Gpu.js';
 import { PsxDma, DMA_CHANNEL_COUNT, DMA_CHANNEL_NAMES } from '../../systems/psx/Dma.js';
+import { PsxSystem } from '../../systems/psx/System.js';
+import { PAD_BUTTON } from '../../systems/psx/Pads.js';
+import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE } from '../../systems/psx/Sio.js';
+import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 import { disassembleMips, disassembleAroundMips, MIPS_GPR_NAMES } from './psx-disasm.js';
 import { PSX_GP0_PORT, PSX_GP1_PORT, psxGp0CommandName, psxGp1CommandName } from './psx-gpu-log.js';
@@ -62,6 +72,28 @@ export const PSX_GPU_COMMAND_LOG_LIMIT = 10;
 
 const MAX_PROGRAM_BYTES = PSX_RAM_SIZE;
 const BINARY_SCAN = 64 * 1024;
+/** Generic frame input bits -> PSX DigitalPad active-low button bits. */
+const PSX_PAD_INPUT_MAP = Object.freeze([
+  [INPUT_BITS.UP, PAD_BUTTON.UP],
+  [INPUT_BITS.DOWN, PAD_BUTTON.DOWN],
+  [INPUT_BITS.LEFT, PAD_BUTTON.LEFT],
+  [INPUT_BITS.RIGHT, PAD_BUTTON.RIGHT],
+  [INPUT_BITS.A, PAD_BUTTON.CROSS],
+  [INPUT_BITS.B, PAD_BUTTON.CIRCLE],
+  [INPUT_BITS.X, PAD_BUTTON.SQUARE],
+  [INPUT_BITS.Y, PAD_BUTTON.TRIANGLE],
+  [INPUT_BITS.START, PAD_BUTTON.START],
+  [INPUT_BITS.SELECT, PAD_BUTTON.SELECT],
+]);
+const PSX_PAD_BUTTON_NAMES = Object.freeze([
+  ['Select', PAD_BUTTON.SELECT], ['L3', PAD_BUTTON.L3], ['R3', PAD_BUTTON.R3], ['Start', PAD_BUTTON.START],
+  ['Up', PAD_BUTTON.UP], ['Right', PAD_BUTTON.RIGHT], ['Down', PAD_BUTTON.DOWN], ['Left', PAD_BUTTON.LEFT],
+  ['L2', PAD_BUTTON.L2], ['R2', PAD_BUTTON.R2], ['L1', PAD_BUTTON.L1], ['R1', PAD_BUTTON.R1],
+  ['Triangle', PAD_BUTTON.TRIANGLE], ['Circle', PAD_BUTTON.CIRCLE], ['Cross', PAD_BUTTON.CROSS], ['Square', PAD_BUTTON.SQUARE],
+]);
+const PSX_INTC_SOURCE_NAMES = Object.freeze([
+  'VBLANK', 'GPU', 'CDROM', 'DMA', 'TIMER0', 'TIMER1', 'TIMER2', 'PAD', 'SIO', 'SPU', 'PIO',
+]);
 
 const hex8 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0');
 
@@ -259,7 +291,7 @@ export class PsxAdapter {
       breakpoints: true,
       disassembleAround: true,
       stepInstruction: true,
-      inputs: false,
+      inputs: true,
     }),
   });
 
@@ -278,6 +310,11 @@ export class PsxAdapter {
     this.cpu = null;
     this.gpu = null;
     this.dma = null;
+    this.machine = null;
+    this.timers = null;
+    this.intc = null;
+    this.pads = null;
+    this.sio = null;
     this.gpuCommandLog = { gp0: [], gp1: [] };
     this.program = null;
     this.romBytes = new Uint8Array(0);
@@ -331,17 +368,23 @@ export class PsxAdapter {
     bus.loadWords(this.program.origin, this.program.words);
     const gpu = new Gpu();
     const dma = new PsxDma({ bus, gpu });
-    bus.mapRegion(PSX_GPU_PORT, PSX_GPU_PORT + 7, gpu, 'gpu');
-    bus.mapRegion(PSX_DMA_BASE_ADDRESS, PSX_DMA_END_ADDRESS, dma, 'dma');
+    const machine = new PsxSystem({ bus, gpu, dma });
     this.gpuCommandLog = { gp0: [], gp1: [] };
     this._attachGpuCommandLog(gpu);
-    const cpu = new R3000A(bus);
+    const cpu = machine.cpu;
     cpu.reset();
     cpu.pc = this.program.entry >>> 0;
+    const pad = typeof machine.pads.get === 'function' ? machine.pads.get(0) : null;
+    if (pad && typeof pad.setButtons === 'function') pad.setButtons(0xffff);
+    this.machine = machine;
     this.bus = bus;
     this.gpu = gpu;
     this.dma = dma;
     this.cpu = cpu;
+    this.timers = machine.timers;
+    this.intc = machine.intc;
+    this.pads = machine.pads;
+    this.sio = machine.sio;
     this.frames = 0;
     this.halted = false;
     this.ignoreBreakpoint = -1;
@@ -354,6 +397,11 @@ export class PsxAdapter {
     this.cpu = null;
     this.gpu = null;
     this.dma = null;
+    this.machine = null;
+    this.timers = null;
+    this.intc = null;
+    this.pads = null;
+    this.sio = null;
   }
 
   // --- GPU / DMA wiring ----------------------------------------------------
@@ -467,9 +515,21 @@ export class PsxAdapter {
     return false;
   }
 
+  /** Apply the host input mask to the DigitalPad on port 1 (active-low buttons). */
+  _applyPadInput(inputMask) {
+    this.inputMask = Number.isFinite(inputMask) ? (inputMask >>> 0) : 0;
+    const pad = this.pads && typeof this.pads.get === 'function' ? this.pads.get(0) : null;
+    if (!pad || typeof pad.setButtons !== 'function') return;
+    let pressed = 0;
+    for (const [inputBit, padBit] of PSX_PAD_INPUT_MAP) {
+      if ((this.inputMask & inputBit) !== 0) pressed |= padBit;
+    }
+    pad.setButtons((~pressed) & 0xffff);
+  }
+
   runFrame(inputMask = 0) {
     if (!this.cpu) throw new Error('PSX core is not initialized');
-    this.inputMask = Number.isFinite(inputMask) ? (inputMask >>> 0) : 0;
+    this._applyPadInput(inputMask);
     if (this.halted || this._isHaltLoop(this.cpu.pc >>> 0)) {
       this.halted = true;
       this.frames += 1;
@@ -491,7 +551,7 @@ export class PsxAdapter {
         this._syncFramebuffer();
         return { stopped: 'halt', frames: this.frames, cycles, instructions, ticks: this.cpu.cycles };
       }
-      const elapsed = this.cpu.step();
+      const elapsed = this.machine.step();
       cycles += elapsed;
       instructions += 1;
     }
@@ -518,7 +578,7 @@ export class PsxAdapter {
         text: line.text,
       };
     }
-    const cycles = this.cpu.step();
+    const cycles = this.machine.step();
     this.ignoreBreakpoint = -1;
     this._syncFramebuffer();
     const pc = this.cpu.pc >>> 0;
@@ -686,6 +746,157 @@ export class PsxAdapter {
     };
   }
 
+  /** Three root counters/timers straight from the core (flags read without clearing). */
+  _timersSnapshot() {
+    const timers = this.timers;
+    if (!timers) return null;
+    const intc = this.intc;
+    const channels = timers.timers.map((t, index) => {
+      const modeBits = t.modeBits & 0x3ff;
+      const mode = (modeBits
+        | (t.intfN ? 0x400 : 0)
+        | (t.equf ? 0x800 : 0)
+        | (t.ovff ? 0x1000 : 0)) >>> 0;
+      const irqBit = 1 << (4 + index);
+      return {
+        index,
+        counter: t.counter & 0xffff,
+        target: t.target & 0xffff,
+        mode,
+        modeBits,
+        intf: !!t.intfN,
+        equf: !!t.equf,
+        ovff: !!t.ovff,
+        clock: typeof timers._clockKind === 'function' ? timers._clockKind(index) : null,
+        irqRequest: !t.intfN,
+        irqActive: intc ? (intc.iStat & irqBit) !== 0 : false,
+        irqEnabled: intc ? (intc.iMask & irqBit) !== 0 : false,
+        irqEvents: t.irqEvents,
+        targetEvents: t.targetEvents,
+        overflowEvents: t.overflowEvents,
+      };
+    });
+    return {
+      channels,
+      irqLine: intc ? !!intc.irqLine : false,
+      ignored8BitWrites: timers.ignored8BitWrites,
+      lastMessage: timers.lastMessage || '',
+    };
+  }
+
+  /** INTC I_STAT/I_MASK, CPU IRQ line and the last accepted exception. */
+  _interruptsSnapshot() {
+    const intc = this.intc;
+    if (!intc) return null;
+    const iStat = intc.iStat >>> 0;
+    const iMask = intc.iMask >>> 0;
+    const sources = PSX_INTC_SOURCE_NAMES.map((name, bit) => ({
+      bit,
+      name,
+      status: (iStat & (1 << bit)) !== 0,
+      mask: (iMask & (1 << bit)) !== 0,
+      active: ((iStat & iMask) & (1 << bit)) !== 0,
+    }));
+    const ex = this.cpu && this.cpu.lastException ? this.cpu.lastException : null;
+    return {
+      iStat,
+      iMask,
+      irqLine: !!intc.irqLine,
+      irqEdges: intc.irqEdges,
+      causeIp2: this.cpu ? (this.cpu.cop0[13] & 0x400) !== 0 : null,
+      cpuIec: this.cpu ? (this.cpu.cop0[12] & 1) !== 0 : null,
+      cpuIm2: this.cpu ? (this.cpu.cop0[12] & 0x400) !== 0 : null,
+      sources,
+      lastException: ex
+        ? {
+          code: ex.code,
+          epc: ex.epc >>> 0,
+          bd: !!ex.bd,
+          bt: !!ex.bt,
+          vector: ex.vector >>> 0,
+          badVaddr: ex.badVaddr === null || ex.badVaddr === undefined ? null : (ex.badVaddr >>> 0),
+          instruction: ex.instruction === null || ex.instruction === undefined ? null : (ex.instruction >>> 0),
+        }
+        : null,
+    };
+  }
+
+  /** SIO0 controller registers, RX FIFO, Select state and the DigitalPad buttons. */
+  _controllerSnapshot() {
+    const sio = this.sio;
+    if (!sio) return null;
+    const ctrl = sio.ctrl & 0xffff;
+    const select = (ctrl & SIO_CTRL.SELECT) !== 0;
+    const port = (ctrl & SIO_CTRL.PORT_SELECT) !== 0 ? 1 : 0;
+    const pad = this.pads && typeof this.pads.get === 'function' ? this.pads.get(port) : null;
+    const stat = typeof sio.read16 === 'function' ? (sio.read16(SIO_REGISTER.SR) & 0xffff) : null;
+    const buttons = pad ? pad.buttons & 0xffff : null;
+    const pressedMask = buttons === null ? null : (~buttons) & 0xffff;
+    const pressedButtons = [];
+    if (pressedMask !== null) {
+      for (const [name, bit] of PSX_PAD_BUTTON_NAMES) {
+        if ((pressedMask & bit) !== 0) pressedButtons.push(name);
+      }
+    }
+    const rxFifo = Array.isArray(sio.rxFifo) ? sio.rxFifo.map((byte) => byte & 0xff) : [];
+    const exchange = sio.lastExchange;
+    return {
+      mode: sio.mode & 0x013f,
+      baud: sio.baud & 0xffff,
+      ctrl,
+      stat,
+      select,
+      port,
+      txEnable: (ctrl & SIO_CTRL.TX_ENABLE) !== 0,
+      rxEnable: (ctrl & SIO_CTRL.RX_ENABLE) !== 0,
+      ackIrqEnable: (ctrl & SIO_CTRL.ACK_IRQ_ENABLE) !== 0,
+      dsr: stat === null ? null : (stat & 0x80) !== 0,
+      irqFlag: !!sio.irqFlag,
+      rxFifo,
+      rxFifoCapacity: SIO_RX_FIFO_SIZE,
+      pending: sio.pending ? {
+        byte: sio.pending.byte & 0xff,
+        remaining: sio.pending.remaining,
+        port: sio.pending.port,
+      } : null,
+      transfers: sio.transfers,
+      ignoredTransfers: sio.ignoredTransfers,
+      acks: sio.acks,
+      bytesWritten: sio.bytesWritten,
+      lastExchange: exchange ? {
+        sent: exchange.sent & 0xff,
+        port: exchange.port,
+        response: exchange.response & 0xff,
+        ack: !!exchange.ack,
+        addressed: !!exchange.addressed,
+      } : null,
+      lastMessage: sio.lastMessage || '',
+      pad: pad ? {
+        present: true,
+        id: 0x5a41,
+        buttons,
+        pressedMask,
+        pressedButtons,
+        state: pad.state,
+        selected: !!pad.selected,
+        addressed: !!pad.addressed,
+        sessions: pad.sessions,
+      } : {
+        present: false,
+        id: null,
+        buttons: null,
+        pressedMask: null,
+        pressedButtons: [],
+        state: null,
+        selected: false,
+        addressed: false,
+        sessions: 0,
+      },
+      inputMask: this.inputMask >>> 0,
+      stubAccesses: sio.stubAccesses ?? null,
+    };
+  }
+
   /** GPU state straight from the core: GPUSTAT, registers, live VRAM, last commands. */
   _gpuSnapshot() {
     const gpu = this.gpu;
@@ -823,6 +1034,9 @@ export class PsxAdapter {
       memory,
       gpu: this._gpuSnapshot(),
       dma: this._dmaSnapshot(),
+      timers: this._timersSnapshot(),
+      interrupts: this._interruptsSnapshot(),
+      controller: this._controllerSnapshot(),
     };
   }
 
@@ -840,9 +1054,9 @@ export class PsxAdapter {
       },
       audio: { supported: false, reason: 'SPU is not implemented in the PSX core yet' },
       saveState: { supported: false },
-      controller: { supported: false },
-      inputs: { supported: false },
-      modelLimits: Object.freeze(['CD-ROM', 'SPU', 'timer', 'INTC', 'controller', 'BIOS']),
+      controller: { ...snap.controller, supported: true, interface: 'sio0', padModel: 'DigitalPad 5A41' },
+      inputs: { supported: true, keyboard: true, gamepad: true },
+      modelLimits: Object.freeze(['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']),
     };
   }
 }

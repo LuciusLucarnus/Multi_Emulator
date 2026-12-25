@@ -1,8 +1,9 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
-// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 14 PSX plain-text
+// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 18 PSX plain-text
 // test programs (group 'psx'): five foundation programs in tests/psx/bins/
-// (path psx/<name>.hex) and nine round-39 GPU/DMA programs in
-// tests/psx/programs/ (path psx/programs/<name>.hex). Every entry has a
+// (path psx/<name>.hex), nine round-39 GPU/DMA programs and four round-40
+// timer/INTC/pad programs in tests/psx/programs/ (path
+// psx/programs/<name>.hex). Every entry has a
 // German and an English label; the quick picker searches both, the file name
 // and the system words. scripts/check-rom-catalog.mjs and the tests fail if a
 // file in tests/roms/, tests/psx/bins/ or tests/psx/programs/ is missing from
@@ -581,7 +582,7 @@ export const ROM_CATALOG = Object.freeze([
         'Game Gear: Save-State-Roundtrip mit SMS35-Block v1, 300 Frames inklusive Eingaben, identischer Framebuffer, Audio und State-Hash.',
         'Game Gear: save-state round trip with SMS35 block v1, 300 frames including input, identical framebuffer, audio and state hash.') }),
 
-  // ----------------------------------------------------------------- PSX (14)
+  // ----------------------------------------------------------------- PSX (18)
   // Round 38 PSX foundation binaries (tests/psx/bins/*.hex), loaded as
   // plain-text test programs by frontend/src/psx-adapter.js.
   psx('alu.hex',
@@ -684,6 +685,36 @@ export const ROM_CATALOG = Object.freeze([
       summary: summaryText(
         'DMA-Kanal 6 (OTC) baut eine 4-Einträge-Rückwärtsliste, Kanal 2 (GPU) sendet zwei Pakete (Fill + Rechteck) im Linked-List-Modus mit DC/NPTR.',
         'DMA channel 6 (OTC) builds a 4-entry reverse list, channel 2 (GPU) sends two packets (fill + rectangle) in linked-list mode with DC/NPTR.') }),
+
+  // Round 40 timer/INTC/pad programs (tests/psx/programs/*.hex, PlayStation round 40).
+  psxProgram('timer-compare-irq.hex',
+    'PSX · Timer · Compare-IRQ (T2), Repeat, ZRET, EQUF',
+    'PSX · timer compare IRQ (T2), repeat, ZRET, EQUF',
+    { keywords: 'psx ps1 playstation timer root counter t2 timer2 compare irq interrupt equf zret rept repeat pulse mode current target handler 3 irqs round 40 r40',
+      summary: summaryText(
+        'Timer2-Compare-IRQ (IRQ6): drei Compare-Ereignisse mit Repeat-Puls und ZRET; ein MODE-Read zeigt EQUF und löscht es, alle drei IRQs laufen über den Handler.',
+        'Timer2 compare IRQ (IRQ6): three compare events with repeat pulse and ZRET; a MODE read shows EQUF and clears it, and all three IRQs pass through the handler.') }),
+  psxProgram('timer-repeat-off.hex',
+    'PSX · Timer · One-Shot (REPT=0), Re-Arm, MODE',
+    'PSX · timer one-shot (REPT=0), re-arm, MODE',
+    { keywords: 'psx ps1 playstation timer root counter t2 timer2 one-shot oneshot repeat rept rearm re-arm mode write irq quiet handler round 40 r40',
+      summary: summaryText(
+        'Timer2-One-Shot (REPT=0): nur 1 IRQ, nach der Wartezeit weiter 1; ein MODE-Write re-armt auf 2, danach bleibt der Timer still.',
+        'Timer2 one-shot (REPT=0): only 1 IRQ and still 1 after the wait; a MODE write re-arms it to 2, then the timer stays silent.') }),
+  psxProgram('intc-ack.hex',
+    'PSX · INTC · I_STAT/I_MASK, Ack, Handler',
+    'PSX · INTC · I_STAT/I_MASK, ack, handler',
+    { keywords: 'psx ps1 playstation intc interrupt controller i_stat istat i_mask imask ack acknowledge write-1 write-0 clear enable timer2 handler irq round 40 r40',
+      summary: summaryText(
+        'INTC: I_STAT Write-1-No-Change/Write-0-Clear, I_MASK Write-1-Enable und Bits 11–15 = 0; zwei Timer2-IRQs werden im Handler bestätigt.',
+        'INTC: I_STAT write-1-no-change/write-0-clear, I_MASK write-1-enable and bits 11–15 = 0; two Timer2 IRQs are acknowledged in the handler.') }),
+  psxProgram('pad-query.hex',
+    'PSX · Controller · Digital-Pad-Abfrage, ACK-IRQs, Select-Gate',
+    'PSX · controller · digital pad query, ACK IRQs, Select gate',
+    { keywords: 'psx ps1 playstation controller pad digital pad gamepad sio joy select gate 5a41 ff 41 5a fe buttons ack irq7 byte round 40 r40',
+      summary: summaryText(
+        'Digital-Pad-Abfrage: Antwort FF 41 5A FE FF (Select gedrückt), 4 ACK-IRQs; ein DR-Write ohne Select wird verworfen.',
+        'Digital pad query: answer FF 41 5A FE FF (Select pressed) and 4 ACK IRQs; a DR write without Select is ignored.') }),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */
