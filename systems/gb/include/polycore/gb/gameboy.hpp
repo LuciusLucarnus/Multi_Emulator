@@ -24,10 +24,10 @@ class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
     // PGB1 body version stays 5 (the frontend parses the v5 body with fixed
-    // offsets, including the 7-byte v5 Timer block). Round 35 adds the
-    // effective OPRI priority latch and KEY0 to the GB27 extension, so the
-    // extension version is v7 (payload 14313 + 2 bytes); v1-v6, GB23, GB22
-    // and pre-extension v5 remain loadable.
+    // offsets, including the 7-byte v5 Timer block). Round 36 adds the CGB
+    // STOP video-memory lock byte to the GB27 extension, so the extension
+    // version is v8 (payload 14315 + 1 byte); v1-v7, GB23, GB22 and
+    // pre-extension v5 remain loadable.
     static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
@@ -416,6 +416,8 @@ private:
     void reset_round33_state();
     void serialize_round35(StateIO& s);
     void reset_round35_state();
+    void serialize_round36(StateIO& s);
+    void reset_round36_state();
     void refresh_opri_priority_unlocked() {
         ppu_.set_opri_priority_unlocked(boot_enabled_ || (cgb_ && (key0_ & 0x08) != 0));
     }

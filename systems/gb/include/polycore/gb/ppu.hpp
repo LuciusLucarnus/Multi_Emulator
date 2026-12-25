@@ -69,6 +69,26 @@ public:
     static constexpr uint8_t kCgbRevision0ToC = 0;
     static constexpr uint8_t kCgbRevisionD = 1;
     static constexpr uint8_t kCgbRevisionE = 2;
+    // Round 36 MODEL VALUE: extra fetcher steps run during the fixed window
+    // penalty for a left-shifted window start (WX 1..6 or WX=0 with
+    // SCX%8 > 0). Pan Docs documents only the 6-dot (5-dot at WX=0 with
+    // fine SCX) penalty; SameBoy just lets the fetcher run. The 12 extra
+    // steps (two window tiles) keep the documented penalty from growing
+    // through a FIFO-underrun stall; no source describes this prefill.
+    static constexpr int kWindowPrefillSteps = 12;
+    // Round 36 CGB STOP frozen video-memory locks (Pan Docs "GBC
+    // Enhancements" STOP pause): the lock state is captured when STOP is
+    // entered and stays fixed while the CPU is stopped. Values:
+    // 0 = none (normal, LCD off or DMG), 1 = all PPU video-memory access
+    // blocked (STOP in mode 0/1: black pixels), 2 = PPU OAM access blocked
+    // only (STOP in mode 2: BG/window but no sprites), 3 = unaffected
+    // (STOP in mode 3). Serialized in GB27 v8.
+    enum StopLocks : uint8_t {
+        kStopLockNone = 0,
+        kStopLockAllBlocked = 1,
+        kStopLockOamBlocked = 2,
+        kStopLockUnaffected = 3,
+    };
 
     explicit PPU(IrqSink* irq = nullptr);
 
@@ -215,6 +235,22 @@ public:
     // Round 35 extension tail: effective OPRI priority latch (1 byte).
     void serialize_round35(StateIO& s);
     void reset_round35_state();
+    // Round 36 extension tail: captured CGB STOP video-memory lock byte.
+    void serialize_round36(StateIO& s);
+    void reset_round36_state();
+    // Round 36 CGB STOP state: capture the frozen video-memory locks from
+    // the PPU mode at STOP entry and clear them when STOP ends. On DMG the
+    // whole PPU is frozen by GameBoy instead. An LCD off/on during STOP
+    // clears the frozen locks (model value; hardware cannot write LCDC
+    // while the CPU is stopped).
+    void enter_cpu_stop(bool cgb_hardware);
+    void leave_cpu_stop();
+    uint8_t stop_locks() const { return stop_locks_; }
+    bool ppu_oam_blocked_by_stop() const {
+        return stop_locks_ == kStopLockAllBlocked || stop_locks_ == kStopLockOamBlocked;
+    }
+    bool ppu_vram_blocked_by_stop() const { return stop_locks_ == kStopLockAllBlocked; }
+    bool ppu_palette_blocked_by_stop() const { return stop_locks_ == kStopLockAllBlocked; }
     // Loads PPU state from old layouts 1/2/31-33/4 (round 1-8 formats).
     void deserialize_legacy(StateIO& s, int layout);
 
@@ -248,6 +284,7 @@ private:
     // GB27 v7. Old states restore it from opri_.
     uint8_t opri_priority_ = 0;
     bool opri_priority_unlocked_ = false;  // derived, not serialized
+    uint8_t stop_locks_ = kStopLockNone;  // CGB STOP frozen locks (round 36)
     uint8_t cgb_revision_ = kCgbRevisionE;
     uint8_t extra_oam_[0x60] = {};
 
@@ -392,6 +429,7 @@ private:
         return (dmg_silicon() && lcd_first_frame_ != 0 && line_ == 0)
                    ? kFirstLineLength : kCyclesPerLine;
     }
+    uint8_t ppu_read_vram(uint8_t bank, uint16_t addr) const;
     uint32_t cram_color(const uint8_t* cram, uint8_t palette, uint8_t index) const;
     uint32_t dmg_color(uint8_t index) const;
     uint32_t correct_color(uint32_t argb) const;

@@ -107,7 +107,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 7u : 1u;
+            const uint32_t max_ver = is27 ? 8u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -569,9 +569,9 @@ GB_TEST(round29_save_state_v3_phase_and_300_frame_roundtrip) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, ver, tag));
     CHECK((std::memcmp(tag, "GB27", 4) == 0));
-    CHECK_EQ(ver, 7u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u);
-    CHECK_EQ(int(blob[size_t(start + 12 + len - 102)]), 2);  // clock_phase_ (before R30/R31/R33/R35 tail)
+    CHECK_EQ(ver, 8u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u);
+    CHECK_EQ(int(blob[size_t(start + 12 + len - 103)]), 2);  // clock_phase_ (before R30/R31/R33/R35 tail)
 
     GameBoy copy;
     CHECK_MSG(copy.load_rom(cgb_rom, &error), error);

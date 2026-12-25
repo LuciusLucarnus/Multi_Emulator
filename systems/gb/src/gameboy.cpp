@@ -47,6 +47,7 @@ void GameBoy::reset() {
     reset_round30_state();
     reset_round33_state();
     reset_round35_state();
+    reset_round36_state();
     rp_ = 0;
     ir_in_light_ = (ir_peer_ && (ir_peer_->rp_ & 1) != 0);
 
@@ -703,8 +704,17 @@ void GameBoy::tick_dma() {
     if (dma_remaining_ == 0) return;
     const uint16_t src = uint16_t((uint16_t(dma_source_) << 8) | dma_index_);
     uint8_t byte;
-    if (src < 0xE000) {
+    if (src < 0x8000) {
         byte = read_raw(src);  // DMA reads bypass the bus conflict
+    } else if (src < 0xA000) {
+        // Round 36 MODEL VALUE: an OAM DMA whose source is VRAM is its own
+        // bus master and is not blocked by the PPU's mode-3 CPU VRAM lock
+        // (Pan Docs only says OAM DMA out-prioritizes the PPU; SameBoy's
+        // vram_read skips the block for VRAM-source DMA). Use the raw PPU
+        // bank read so the byte comes from the selected VRAM bank.
+        byte = ppu_.read_vram_bank(ppu_.vram_bank(), uint16_t(src - 0x8000));
+    } else if (src < 0xE000) {
+        byte = read_raw(src);
     } else if (hardware_cgb_) {
         // CGB: sources in E000-FFFF are not usable and read $FF.
         byte = 0xFF;
@@ -866,9 +876,15 @@ void GameBoy::cpu_stop() {
         stop_switching_ = false;
         cpu_.begin_stop_halt();
     }
+    // Round 36: capture the frozen CGB video-memory locks at STOP entry
+    // (Pan Docs CGB "STOP pause": mode 0/1 black, mode 2 BG without sprites,
+    // mode 3 unaffected). DMG freezes the whole PPU in tick() instead.
+    if (cpu_.stopped()) ppu_.enter_cpu_stop(hardware_cgb_);
+    else ppu_.leave_cpu_stop();
 }
 
 void GameBoy::cpu_stop_wait_done() {
+    ppu_.leave_cpu_stop();
     if (!stop_switching_) return;
     stop_switching_ = false;
     if (cgb_) {
@@ -882,16 +898,21 @@ void GameBoy::cpu_stop_wait_done() {
 bool GameBoy::stop_wake_requested() {
     if (joypad_.take_wake_edge()) {
         stop_wake_irq_mask_ = 0;
+        ppu_.leave_cpu_stop();
         return true;
     }
     if ((stop_wake_irq_mask_ & pending_interrupts()) != 0) {
         stop_wake_irq_mask_ = 0;
+        ppu_.leave_cpu_stop();
         return true;
     }
     return false;
 }
 
 void GameBoy::tick() {
+    // Round 36: if STOP was left without going through the wake path (host
+    // clearing the CPU stop flag), release the frozen CGB STOP locks too.
+    if (!cpu_.stopped()) ppu_.leave_cpu_stop();
     // One CPU M-cycle. In normal speed this is 4 base clocks (4.194304 MHz);
     // in CGB double speed the CPU runs twice as fast while PPU and APU keep
     // running at base clock speed.
@@ -962,11 +983,14 @@ void GameBoy::tick() {
         if (ir_active) tick_infrared_dot();
         if (oam_dma_active()) hdma_oam_phase_ = uint8_t((hdma_oam_phase_ + 1) & 3);
         else hdma_oam_phase_ = 0;
-        // HBlank HDMA pauses while the CPU is halted (Pan Docs).
-        if (!skip_hdma && !(cpu_.halted && !hdma_gdma_)) tick_hdma_dot();
+        // HBlank HDMA pauses while the CPU is halted or in low-power STOP
+        // (Pan Docs; SameBoy GB_hdma_run runs only in CPU run mode).
+        if (!skip_hdma && !((cpu_.halted || cpu_.stop_halt) && !hdma_gdma_)) {
+            tick_hdma_dot();
+        }
     }
     const bool mode0 = dmg_stop_freeze ? false : ppu_.take_mode0_event();
-    if (mode0 && hdma_active_ && !hdma_gdma_ && !cpu_.halted) {
+    if (mode0 && hdma_active_ && !hdma_gdma_ && !cpu_.halted && !cpu_.stop_halt) {
         start_hdma_block();
         // The HBlank edge was seen at the end of this M-cycle; the startup
         // M-cycle is already over, so transfer starts with the next tick.
@@ -1098,6 +1122,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         // older extension blocks and pre-GB22 v5 states keep it at 0.
         timer_.reset_round33_state();
         reset_round35_state();
+        reset_round36_state();
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
@@ -1112,10 +1137,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(tag);
             s.value(ver);
             s.value(len);
-            // Round 35 bumps GB27 to v7: v6 payload (14313 bytes) plus the
-            // effective OPRI priority latch (1 byte) and KEY0 (1 byte).
-            // v1-v6, GB23 v1, GB22 v1 and pre-extension v5 remain loadable.
-            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 7) : (ver == 1);
+            // Round 36 bumps GB27 to v8: v7 payload (14315 bytes) plus the
+            // CGB STOP video-memory lock byte (1 byte). v1-v7, GB23 v1,
+            // GB22 v1 and pre-extension v5 remain loadable.
+            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 8) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
@@ -1125,7 +1150,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                if (ver >= 7) {
+                if (ver >= 8) {
+                    // GB27 v8 = v7 payload + CGB STOP lock byte.
+                    serialize_round36(ext);
+                } else if (ver == 7) {
                     // GB27 v7 = v6 payload + OPRI priority latch + KEY0.
                     serialize_round35(ext);
                 } else if (ver == 6) {
@@ -1203,10 +1231,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         }
     } else {
         StateIO ext;
-        serialize_round35(ext);
+        serialize_round36(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 7;  // Round 35: OPRI priority latch + KEY0
+        uint32_t ver = 8;  // Round 36: CGB STOP lock byte
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1328,6 +1356,15 @@ void GameBoy::reset_round35_state() {
     key0_ = 0;
 }
 
+void GameBoy::serialize_round36(StateIO& s) {
+    serialize_round35(s);
+    ppu_.serialize_round36(s);
+}
+
+void GameBoy::reset_round36_state() {
+    ppu_.reset_round36_state();
+}
+
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     cart_.deserialize_legacy(s, layout);
     cpu_.deserialize_legacy(s, layout);
@@ -1420,6 +1457,7 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     reset_round31_state();
     reset_round33_state();
     reset_round35_state();
+    reset_round36_state();
 }
 
 std::vector<uint8_t> GameBoy::save_state() {

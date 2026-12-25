@@ -106,7 +106,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 7u : 1u;
+            const uint32_t max_ver = is27 ? 8u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -133,6 +133,7 @@ std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t 
     }
     if (target < 1 || target > ver) return {};
     uint32_t drop = 0;
+    if (ver >= 8 && target <= 7) drop += 1;   // round-36 CGB STOP lock byte
     if (ver >= 7 && target <= 6) drop += 2;   // round-35 OPRI priority latch + KEY0
     if (ver >= 6 && target <= 5) drop += 1;   // round-33 Timer cycle-B byte
     if (ver >= 5 && target <= 4) drop += 97;  // CGB revision + extra-OAM RAM
@@ -946,15 +947,16 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, &ver, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(ver, 7u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u);
-    CHECK_EQ(len, uint32_t(14315));
+    CHECK_EQ(ver, 8u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u);
+    CHECK_EQ(len, uint32_t(14316));
     const size_t payload = start + 12;
-    CHECK_EQ(int(blob[payload + len - 102]), int(gb.apu().clock_phase()));  // R29 phase
-    CHECK_EQ(int(blob[payload + len - 101]), 0x08);  // R30 STOP wake mask
-    CHECK_EQ(int(blob[payload + len - 100]), 2);     // R31 CGB revision E
-    for (int i = 0; i < 96; ++i) CHECK_EQ(int(blob[payload + len - 99 + i]), 0);  // extra OAM
-    CHECK_EQ(int(blob[payload + len - 3]), 0);      // R33 Timer cycle-B byte
+    CHECK_EQ(int(blob[payload + len - 103]), int(gb.apu().clock_phase()));  // R29 phase
+    CHECK_EQ(int(blob[payload + len - 102]), 0x08);  // R30 STOP wake mask
+    CHECK_EQ(int(blob[payload + len - 101]), 2);     // R31 CGB revision E
+    for (int i = 0; i < 96; ++i) CHECK_EQ(int(blob[payload + len - 100 + i]), 0);  // extra OAM
+    CHECK_EQ(int(blob[payload + len - 4]), 0);      // R33 Timer cycle-B byte
+    CHECK_EQ(int(blob[payload + len - 1]), 0);      // R36 CGB STOP lock byte
 
     // Full round-trip: reload restores the halted state and the mask byte.
     GameBoy copy;
@@ -989,15 +991,15 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     CHECK_EQ(int(legacy3.apu().clock_phase()), int(gb.apu().clock_phase()));
     const std::vector<uint8_t> resaved3 = legacy3.save_state();
     CHECK(find_extension(resaved3, start, len, &ver, tag));
-    CHECK_EQ(ver, 7u);
-    CHECK_EQ(len, 14315u);
-    CHECK_EQ(int(resaved3[start + 12 + len - 101]), 0);  // STOP mask reset
-    CHECK_EQ(int(resaved3[start + 12 + len - 100]), 2);  // revision defaults to E
-    CHECK_EQ(int(resaved3[start + 12 + len - 102]), int(gb.apu().clock_phase()));
+    CHECK_EQ(ver, 8u);
+    CHECK_EQ(len, 14316u);
+    CHECK_EQ(int(resaved3[start + 12 + len - 102]), 0);  // STOP mask reset
+    CHECK_EQ(int(resaved3[start + 12 + len - 101]), 2);  // revision defaults to E
+    CHECK_EQ(int(resaved3[start + 12 + len - 103]), int(gb.apu().clock_phase()));
     // Same state except the mask byte.
     CHECK_EQ(resaved3.size(), blob.size());
     for (size_t i = 0; i < blob.size(); ++i) {
-        if (i == payload + len - 101) continue;
+        if (i == payload + len - 102) continue;
         if (i >= blob.size() - 4) continue;  // checksum differs
         if (resaved3[i] != blob[i]) {
             CHECK_EQ(int(resaved3[i]), int(blob[i]));

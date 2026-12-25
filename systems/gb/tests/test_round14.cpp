@@ -198,8 +198,8 @@ GB_TEST(round14_save_state_round12_v5_fixture) {
     // byte);
     // the result reloads to the identical state.
     const std::vector<uint8_t> resaved = gb.save_state();
-    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14315);
-    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14315, "GB27", 4) == 0);
+    CHECK_EQ(resaved.size(), fixture.size() + 40 + 3 + 28795 + 8 + 4 + 12 + 14316);
+    CHECK(std::memcmp(resaved.data() + resaved.size() - 12 - 12 - 14316, "GB27", 4) == 0);
     CHECK_EQ(int(resaved[4]), 5);
     GameBoy copy;
     CHECK_MSG(copy.load_rom(rom, &error), error);

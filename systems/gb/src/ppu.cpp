@@ -63,6 +63,7 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     opri_ = 0;
     opri_priority_ = 0;
     opri_priority_unlocked_ = !post_boot;
+    stop_locks_ = kStopLockNone;
 
     line_ = 0;
     dot_ = 0;
@@ -234,6 +235,19 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
                 // WY==LY scanline match in the same frame.
                 wy_triggered_ = 0;
             }
+            if (old_window && (lcdc_ & 0x20) == 0 && lcd_enabled() &&
+                mode_ == 3) {
+                // Round 36: clearing LCDC.5 during mode 3 returns the
+                // remaining fetches to BG. The pixel pipeline keeps its
+                // remaining window FIFO pixels; a later WX rewrite can
+                // restart the window on the same scanline (on DMG where
+                // the Y condition stays latched), advancing the window row
+                // again and paying the 6-dot penalty at the exact dot.
+                window_started_ = 0;
+                window_wx_pending_ = 0;
+                bg_glitch_pixel_pending_ = 0;
+                window_line_counted_ = 0;
+            }
             const bool now_on = lcd_enabled();
             if (!was_on && now_on) {
                 start_lcd();
@@ -389,6 +403,14 @@ void PPU::write_opri(uint8_t value, bool priority_unlocked) {
 
 uint8_t PPU::read_vram_bank(uint8_t bank, uint16_t offset) const {
     return vram_[bank & 1][offset & 0x1FFF];
+}
+
+uint8_t PPU::ppu_read_vram(uint8_t bank, uint16_t addr) const {
+    // Round 36 CGB STOP model: Pan Docs says the frozen video-memory lock
+    // prevents PPU reads (mode 0/1 STOP: black output). Return $FF to the
+    // fetcher; mix_pixel forces black while the palette lock is active.
+    if (ppu_vram_blocked_by_stop()) return 0xFF;
+    return vram_[bank & 1][addr & 0x1FFF];
 }
 
 void PPU::write_vram_bank(uint8_t bank, uint16_t offset, uint8_t value) {
@@ -596,6 +618,44 @@ void PPU::serialize_round35(StateIO& s) {
     s.value(opri_priority_);
 }
 
+void PPU::serialize_round36(StateIO& s) {
+    s.value(stop_locks_);
+}
+
+void PPU::reset_round36_state() {
+    stop_locks_ = kStopLockNone;
+}
+
+void PPU::enter_cpu_stop(bool cgb_hardware) {
+    stop_locks_ = kStopLockNone;
+    if (!cgb_hardware || !lcd_enabled()) return;
+    if (mode_ <= 1) {
+        // Pan Docs CGB STOP pause in HBlank/VBlank: the PPU cannot access
+        // any video memory and produces black pixels. Clear the partial
+        // mode-2 scan/fetch selection so no stale sprites survive.
+        stop_locks_ = kStopLockAllBlocked;
+        scan_count_ = 0;
+        scan_index_ = 40;
+        line_count_ = 0;
+        fetch_count_ = 0;
+    } else if (mode_ == 2) {
+        // Pan Docs: mode 2 STOP keeps VRAM usable but blocks OAM, so the
+        // background/window draws and no sprites are selected.
+        stop_locks_ = kStopLockOamBlocked;
+        scan_count_ = 0;
+        scan_index_ = 40;
+        line_count_ = 0;
+        fetch_count_ = 0;
+    } else {
+        // Pan Docs: STOP entered in mode 3 leaves rendering unaffected.
+        stop_locks_ = kStopLockUnaffected;
+    }
+}
+
+void PPU::leave_cpu_stop() {
+    stop_locks_ = kStopLockNone;
+}
+
 void PPU::reset_round35_state() {
     // Old states (v1-v6, GB23/GB22/v5) predate the separate effective OPRI
     // latch: they used the register value immediately, so restore it from
@@ -645,6 +705,7 @@ void PPU::latch_wy_condition() {
 }
 
 void PPU::start_lcd() {
+    stop_locks_ = kStopLockNone;
     line_ = 0;
     dot_ = 0;
     window_line_ = 0;
@@ -671,6 +732,10 @@ void PPU::start_lcd() {
 }
 
 void PPU::stop_lcd() {
+    // Round 36 model value: an LCD off during STOP releases the frozen
+    // video-memory locks; an LCD on during STOP starts without re-capturing
+    // them (the CPU cannot write LCDC while it is stopped).
+    stop_locks_ = kStopLockNone;
     line_ = 0;
     dot_ = 0;
     window_line_ = 0;
@@ -816,7 +881,7 @@ void PPU::scan_oam_to(int target_dot) {
         // $FF, so mode 2 sees every object as off-screen and hides all sprites
         // on the line. CPU OAM writes during this scan are blocked instead
         // (PPU::write_oam), so they cannot change the selection.
-        if (oam_dma_active_) continue;
+        if (oam_dma_active_ || ppu_oam_blocked_by_stop()) continue;
         const int top = int(oam_[i * 4]) - 16;
         if (line_ >= top && line_ < top + h) {
             const int slot = scan_count_++;
@@ -896,8 +961,9 @@ void PPU::begin_mode3() {
     if (dmg_silicon() && wx_ == 166 && wy_triggered_ && (lcdc_ & 0x20) != 0 &&
         line_ > int(wy_) && window_line_ < 255) {
         window_started_ = 1;
-        window_line_counted_ = 0;
+        window_line_counted_ = 1;
         render_win_line_ = window_line_;
+        window_line_ = uint8_t(window_line_ + 1);
         bg_discard_ = 0;
         bg_fifo_head_ = 0;
         bg_fifo_count_ = 0;
@@ -913,7 +979,18 @@ void PPU::fetch_bg_tile_start() {
     uint16_t map_base;
     int map_x;
     int map_y;
-    if (bg_fetch_window_) {
+    const bool window_fetch =
+        bg_fetch_window_ && window_started_ && (lcdc_ & 0x20) != 0;
+    if (bg_fetch_window_ && !window_fetch) {
+        // Round 36: LCDC.5 was cleared during an in-flight window tile.
+        // The next tile fetched after that tile returns to BG at the pixel
+        // the FIFO will deliver next (tile-aligned map offset).
+        bg_fetch_window_ = 0;
+        const int next_pixel = int(pixel_x_) + int(bg_fifo_count_);
+        const int tile_pixel = (int(scx_) + next_pixel) & ~7;
+        bg_fetch_offset_ = uint16_t((tile_pixel - (int(scx_) & 0xF8)) & 0xFF);
+    }
+    if (window_fetch) {
         map_x = int(win_fetch_offset_ & 0xFF);
         map_y = int(render_win_line_);
         map_base = (lcdc_ & 0x40) ? 0x1C00 : 0x1800;
@@ -924,8 +1001,8 @@ void PPU::fetch_bg_tile_start() {
     }
     const uint16_t map_addr =
         uint16_t(map_base + ((map_y >> 3) & 31) * 32 + ((map_x >> 3) & 31));
-    bg_fetch_tile_ = vram_[0][map_addr & 0x1FFF];
-    bg_fetch_attr_ = cgb_ ? vram_[1][map_addr & 0x1FFF] : 0;
+    bg_fetch_tile_ = ppu_read_vram(0, map_addr);
+    bg_fetch_attr_ = cgb_ ? ppu_read_vram(1, map_addr) : 0;
     bg_fetch_bank_ = cgb_ ? uint8_t((bg_fetch_attr_ >> 3) & 1) : 0;
     const bool vflip = cgb_ && (bg_fetch_attr_ & 0x40);
     int row = map_y & 7;
@@ -964,9 +1041,10 @@ void PPU::advance_bg_fetcher() {
         if (bg_fetcher_timer_ == 0) {
             if (bg_fetcher_step_ == 0) fetch_bg_tile_start();
             else if (bg_fetcher_step_ == 1) {
-                bg_fetch_lo_ = vram_[bg_fetch_bank_][bg_fetch_row_addr_];
+                bg_fetch_lo_ = ppu_read_vram(bg_fetch_bank_, bg_fetch_row_addr_);
             } else if (bg_fetcher_step_ == 2) {
-                bg_fetch_hi_ = vram_[bg_fetch_bank_][uint16_t((bg_fetch_row_addr_ + 1) & 0x1FFF)];
+                bg_fetch_hi_ = ppu_read_vram(
+                    bg_fetch_bank_, uint16_t((bg_fetch_row_addr_ + 1) & 0x1FFF));
             }
             ++bg_fetcher_step_;
             bg_fetcher_timer_ = 2;
@@ -1000,17 +1078,18 @@ void PPU::start_sprite_fetch(int slot) {
     int row = line_ - sy;
     // OAM DMA makes the mode-3 OAM reads return $FF: sprites already found
     // in mode 2 keep their position, but tile index and attributes corrupt.
-    const uint8_t attr = oam_dma_active_ ? 0xFF : o[3];
+    const bool oam_blocked = oam_dma_active_ || ppu_oam_blocked_by_stop();
+    const uint8_t attr = oam_blocked ? 0xFF : o[3];
     if (attr & 0x40) row = sprite_height - 1 - row;
-    uint8_t tile_index = oam_dma_active_ ? 0xFF : o[2];
+    uint8_t tile_index = oam_blocked ? 0xFF : o[2];
     if (sprite_height == 16) {
         tile_index = uint8_t((tile_index & 0xFE) | (row >= 8 ? 1 : 0));
     }
     row &= 7;
     const uint8_t bank = cgb_ ? uint8_t((attr >> 3) & 1) : 0;
     const uint16_t row_addr = uint16_t((uint16_t(tile_index) * 16 + row * 2) & 0x1FFF);
-    const uint8_t lo = vram_[bank][row_addr];
-    const uint8_t hi = vram_[bank][uint16_t((row_addr + 1) & 0x1FFF)];
+    const uint8_t lo = ppu_read_vram(bank, row_addr);
+    const uint8_t hi = ppu_read_vram(bank, uint16_t((row_addr + 1) & 0x1FFF));
     const bool hflip = (attr & 0x20) != 0;
     // Screen x = OAM X - 8, range -8..159 for fetched sprites (X=0..167).
     // Keep the one-byte serialized representation for PGB1/GB27
@@ -1126,6 +1205,12 @@ uint32_t PPU::correct_color(uint32_t argb) const {
 }
 
 uint32_t PPU::mix_pixel(const BgPixel& bg, const ObjPixel& obj, uint8_t* shade_out) const {
+    if (ppu_palette_blocked_by_stop()) {
+        // CGB STOP in mode 0/1: frozen video-memory locks make the PPU
+        // unable to fetch palette/VRAM data; Pan Docs describes black output.
+        if (shade_out) *shade_out = 0;
+        return 0xFF000000u;
+    }
     const bool lcdc0 = (lcdc_ & 0x01) != 0;
     const bool bg_draw = cgb_ ? true : lcdc0;
     const uint8_t bg_index = bg_draw ? bg.color : 0;
@@ -1222,9 +1307,14 @@ void PPU::step_mode3_dot() {
         ((wx_ > 0 && wx_ <= 166 && int(pixel_x_) + 7 == int(wx_)) ||
          (pixel_x_ == 0 && wx_ <= 6));
     if (!window_started_ && (lcdc_ & 0x20) != 0 && wy_triggered_ && wx_at_trigger) {
+        // Round 36: window activation advances the window line counter at
+        // the trigger dot (not at the first emitted pixel), so a second
+        // activation on the same line (LCDC.5 cleared and set again before
+        // a new WX) consumes the next window map row.
         window_started_ = 1;
-        window_line_counted_ = 0;
+        window_line_counted_ = 1;
         render_win_line_ = window_line_;
+        window_line_ = uint8_t(window_line_ + 1);
         bg_fifo_head_ = 0;
         bg_fifo_count_ = 0;
         bg_fetch_offset_ = 0;
@@ -1248,7 +1338,7 @@ void PPU::step_mode3_dot() {
             // prefetch two window tiles into the FIFO during the fixed
             // window penalty so discarding the off-screen columns does not
             // add an extra FIFO-underrun stall (Pan Docs: 6-dot penalty).
-            for (int i = 0; i < 12; ++i) advance_bg_fetcher();
+            for (int i = 0; i < kWindowPrefillSteps; ++i) advance_bg_fetcher();
         }
         return;
     }
@@ -1279,11 +1369,9 @@ void PPU::step_mode3_dot() {
 
     if (bg_fifo_count_ == 0) return;
     BgPixel bg;
-    bool glitch_pixel = false;
     if (bg_glitch_pixel_pending_) {
         bg_glitch_pixel_pending_ = 0;
         bg = BgPixel{0, 0, 0};
-        glitch_pixel = true;
     } else {
         bg = bg_fifo_[bg_fifo_head_];
         pop_bg();
@@ -1294,11 +1382,6 @@ void PPU::step_mode3_dot() {
         pop_obj();
     } else {
         obj = ObjPixel{};
-    }
-    if (!glitch_pixel && window_started_ && !window_line_counted_ &&
-        bg_fetch_window_) {
-        window_line_counted_ = 1;
-        window_line_ = uint8_t(window_line_ + 1);
     }
     uint8_t shade = 0;
     uint32_t out = mix_pixel(bg, obj, &shade);

@@ -9146,6 +9146,14 @@ def _win35_setup(a, *, cgb=False, scx=0, scy=0, wy=0, wx=7, lcdc=0xF1,
         _win35_fill(a, 0x9C20, 992, 2, "win1")
     elif map_kind == "stripe":
         _win35_fill(a, 0x9C00, 1024, 3, "wins")
+    elif map_kind == "altrows":
+        # tile4 alternates per scanline row: even row colour2, odd row colour3
+        for row in range(8):
+            lo, hi = (0x00, 0xFF) if (row & 1) == 0 else (0xFF, 0xFF)
+            a.ld_hl_nn(0x8040 + row * 2)
+            a.ld_a_n(lo); a.ld_hl_inc_a()
+            a.ld_a_n(hi); a.ld_hl_inc_a()
+        _win35_fill(a, 0x9C00, 1024, 4, "wina")
     else:
         raise ValueError(map_kind)
     a.ld_a_n(0xE4)
@@ -9373,6 +9381,317 @@ def make_win_double_speed_round35_test():
                      code=code, code_limit=0x1800)
 
 
+# ---------------------------------------------------------------------------
+# Round 36: window retrigger/rewrite/WX0-SCX, HALT/STOP PPU, DMA in window
+# ---------------------------------------------------------------------------
+
+def _win36_lyc_toggle_header(a, line8=8, line9=9):
+    """Installs LYC=line8 and enables the STAT LYC interrupt (IE bit 1)."""
+    a.ld_a_n(line8); a.ldh_to(0x45)
+    a.ld_a_n(0x40); a.ldh_to(0x41)
+    a.ld_a_n(0x02); a.ldh_to(0xFF)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ei()
+
+
+def _win36_vector(a):
+    emit_serial_putc(a)
+    code = a.link()
+    isr = a.labels["isr"]
+    vector = bytes([0xC3, isr & 0xFF, (isr >> 8) & 0xFF])
+    return code, vector
+
+
+def make_win_retrigger_round36_test():
+    """DMG: WY=0, WX=7, alternating window map rows (even=colour2,
+    odd=colour3). On line 8 the ISR waits for mode 3 (window starts at x=0
+    with row 8), clears LCDC.5, sets WX=140 and enables LCDC.5 again; at
+    x=133 the window restarts with row 9 (colour3). A line-9 ISR restores
+    WX=7 for the next frame. Prints WIN36RTOK."""
+    a = Asm()
+    _win35_setup(a, scx=0, wy=0, wx=7, lcdc=0xF1, map_kind="altrows")
+    _win36_lyc_toggle_header(a)
+    for _ in range(3):
+        a.call("wait_frame")
+    _win35_finish(a, "WIN36RT")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    a.label("isr")
+    a.db(0xF5)  # push AF
+    a.ldh_from(0x44)
+    a.cp_n(9)
+    a.jr_z("isr9")
+    a.ld_a_n(9); a.ldh_to(0x45)  # next STAT line is 9
+    a.label("isr_wait3")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x03)
+    a.jr_nz("isr_wait3")
+    a.ld_a_n(0xD1); a.ldh_to(0x40)   # clear LCDC.5 during mode 3
+    a.ld_a_n(140); a.ldh_to(0x4B)    # new WX=140 -> trigger x=133
+    a.ld_a_n(0xF1); a.ldh_to(0x40)   # window on again
+    a.db(0xF1); a.reti()  # pop AF
+    a.label("isr9")
+    a.ld_a_n(7); a.ldh_to(0x4B)      # restore WX=7 for the next frame
+    a.ld_a_n(8); a.ldh_to(0x45)
+    a.db(0xF1); a.reti()
+    code, vector = _win36_vector(a)
+    return build_rom(32768, title="WIN36RT", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800, extra={0x48: vector})
+
+
+def make_win_wx_rewrite_round36_test():
+    """DMG: striped window map, WX=7. On line 8 the ISR waits for mode 3
+    (window already started at x=0) and rewrites WX=140. At x=133 one
+    colour-0 glitch pixel is inserted without FIFO pop, shifting the rest
+    of the striped window one pixel right. Line 9 restores WX=7.
+    Prints WIN36GWOK."""
+    a = Asm()
+    _win35_setup(a, scx=0, wy=0, wx=7, lcdc=0xF1, map_kind="stripe")
+    _win36_lyc_toggle_header(a)
+    for _ in range(3):
+        a.call("wait_frame")
+    _win35_finish(a, "WIN36GW")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    a.label("isr")
+    a.db(0xF5)
+    a.ldh_from(0x44)
+    a.cp_n(9)
+    a.jr_z("isr9")
+    a.ld_a_n(9); a.ldh_to(0x45)
+    a.label("isr_wait3")
+    a.ldh_from(0x41)
+    a.and_n(0x03)
+    a.cp_n(0x03)
+    a.jr_nz("isr_wait3")
+    a.ld_a_n(140); a.ldh_to(0x4B)  # WX rewrite after window start
+    a.db(0xF1); a.reti()
+    a.label("isr9")
+    a.ld_a_n(7); a.ldh_to(0x4B)
+    a.ld_a_n(8); a.ldh_to(0x45)
+    a.db(0xF1); a.reti()
+    code, vector = _win36_vector(a)
+    return build_rom(32768, title="WIN36GW", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800, extra={0x48: vector})
+
+
+def make_win_wx0_scx_round36_test():
+    """DMG: WX=0, SCX=5, striped window map. Window is visible from x=0
+    shifted left by 5 columns (window column 5 colour3, next tile column 0
+    at x=3); mode 3 length 172 + 5 + 6 - 1 = 182. Prints WIN36WX0OK."""
+    return _win35_static("WIN36WX0", "WIN36WX0", scx=5, wy=0, wx=0,
+                         lcdc=0xF1, map_kind="stripe")
+
+
+def make_halt_ppu_round36_test():
+    """DMG: LCD on, LYC=8, STAT LYC interrupt enabled, IE=STAT, IF=0,
+    IME=0. HALT sleeps until LY=8 sets IF bit 1 while the PPU keeps running;
+    after wake the ROM checks IF bit 1 and LY>=8 (PPU ran without CPU).
+    Prints HLT36OK."""
+    a = Asm()
+    _win35_setup(a, scx=0, wy=0, wx=7, lcdc=0x91, map_kind="rows01")
+    a.call("wait_frame")  # finish the hidden first frame after LCD on
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ld_a_n(8); a.ldh_to(0x45)
+    a.ld_a_n(0x40); a.ldh_to(0x41)
+    a.ld_a_n(0x02); a.ldh_to(0xFF)
+    # Wait for line 0 mode 3 so the DMG STAT-write quirk has elapsed, then
+    # clear any IF bit it raised before entering HALT.
+    a.label("wait_halting_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_halting_m3")
+    a.xor_a(); a.ldh_to(0x0F)
+    a.halt()
+    a.nop()
+    a.ldh_from(0x0F); a.and_n(0x02); a.cp_n(0x02); a.jp_nz("fail")
+    a.ldh_from(0x44); a.cp_n(8); a.jr_c("fail")
+    _win35_finish(a, "HLT36")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "HLT36NO")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="HLT36PPU", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_stop_cgb_vblank_round36_test():
+    """CGB: window scene, stops in VBlank (mode 1). PPU stays running
+    (locked black while stopped), joypad A wakes; after wake waits a frame
+    and prints STP36M1OK."""
+    a = Asm()
+    _win35_setup(a, cgb=True, scx=0, wy=0, wx=7, lcdc=0xF1,
+                 map_kind="rows01")
+    a.call("wait_frame")
+    a.call("wait_frame")
+    a.label("wait_vblank")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_c("wait_vblank")
+    a.xor_a(); a.ldh_to(0xFF); a.ldh_to(0x0F); a.ldh_to(0x00)
+    a.db(0x10, 0x00)  # STOP in VBlank
+    a.call("wait_frame")
+    _win35_finish(a, "STP36M1")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="STP36M1", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1800)
+
+
+def make_stop_cgb_mode3_round36_test():
+    """CGB: window scene, waits for line 4 mode 3 and executes STOP there.
+    Rendering stays unaffected (lock 3), PPU keeps drawing while stopped;
+    joypad A wakes; after wake waits a frame and prints STP36M3OK."""
+    a = Asm()
+    _win35_setup(a, cgb=True, scx=0, wy=0, wx=7, lcdc=0xF1,
+                 map_kind="rows01")
+    a.call("wait_frame")
+    a.call("wait_frame")
+    a.label("wait_ly4")
+    a.ldh_from(0x44); a.cp_n(4); a.jr_nz("wait_ly4")
+    a.label("wait_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_m3")
+    a.xor_a(); a.ldh_to(0xFF); a.ldh_to(0x0F); a.ldh_to(0x00)
+    a.db(0x10, 0x00)  # STOP in mode 3
+    a.call("wait_frame")
+    _win35_finish(a, "STP36M3")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="STP36M3", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1800)
+
+
+def make_stop_dmg_freeze_round36_test():
+    """DMG: window scene, waits for line 4 mode 3 and executes STOP with the
+    LCD on. The PPU freezes completely while stopped; joypad A wakes, after
+    wake waits a frame and prints STP36DMGOK."""
+    a = Asm()
+    _win35_setup(a, scx=0, wy=0, wx=7, lcdc=0xF1, map_kind="rows01")
+    a.call("wait_frame")
+    a.call("wait_frame")
+    a.label("wait_ly4")
+    a.ldh_from(0x44); a.cp_n(4); a.jr_nz("wait_ly4")
+    a.label("wait_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_m3")
+    a.xor_a(); a.ldh_to(0xFF); a.ldh_to(0x0F); a.ldh_to(0x00)
+    a.db(0x10, 0x00)  # STOP with LCD on
+    a.call("wait_frame")
+    _win35_finish(a, "STP36DMG")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="STP36DMG", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_win_dma_round36_test():
+    """CGB: striped window. On line 4 mode 3 a CPU VRAM write to 0x8050 is
+    issued (must be ignored), then a 16-byte GDMA copies alternating
+    FF,00 to 0x8038 (tile3 row4..7): HDMA succeeds during mode 3, the CPU
+    value is absent and 0x8050 keeps 0xAA. The window line turns from
+    cyan to yellow after the HDMA row lands. Prints WIN36DMAOK."""
+    a = Asm()
+    _win35_setup(a, cgb=True, scx=0, wy=0, wx=7, lcdc=0x00,
+                 map_kind="stripe")
+    a.ld_a_n(0xAA); a.ld_nn_a(0x8050)  # tile5 lo initial value
+    a.ld_a_n(0xF1); a.ldh_to(0x40)     # LCD on
+    # WRAM source 0xC200..0xC20F: FF,00 alternating (tile row colour1).
+    a.ld_hl_nn(0xC200)
+    a.ld_b_n(8)
+    a.label("src_loop")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.xor_a(); a.ld_hl_inc_a()
+    a.dec_b()
+    a.jr_nz("src_loop")
+    a.call("wait_frame")
+    a.call("wait_frame")
+    # Prepare the GDMA registers before mode 3; only HDMA5 is written while
+    # the window fetcher is active, so the transfer lands early in line 4.
+    a.ld_a_n(0xC2); a.ldh_to(0x51)
+    a.xor_a(); a.ldh_to(0x52)
+    a.ld_a_n(0x80); a.ldh_to(0x53)
+    a.ld_a_n(0x38); a.ldh_to(0x54)
+    a.label("wait_ly4")
+    a.ldh_from(0x44); a.cp_n(4); a.jr_nz("wait_ly4")
+    a.label("wait_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_m3")
+    a.xor_a(); a.ldh_to(0x55)          # GDMA 1 block to 0x8038 in mode 3
+    a.ld_a_n(0x55); a.ld_nn_a(0x8050)  # CPU write blocked in mode 3
+    a.label("wait_hblank4")
+    a.ldh_from(0x41); a.and_n(0x03); a.jr_nz("wait_hblank4")
+    a.ldh_from(0x55); a.and_n(0x80); a.cp_n(0x80); a.jp_nz("fail")
+    a.ld_a_nn(0x8038); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0x8039); a.cp_n(0x00); a.jp_nz("fail")
+    a.ld_a_nn(0x8050); a.cp_n(0xAA); a.jp_nz("fail")
+    _win35_finish(a, "WIN36DMA")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "WIN36DMANO")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="WIN36DMA", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1800)
+
+
+def make_win_oam_dma_round36_test():
+    """CGB: window scene. VRAM 0x8800..0x889F is filled with 0x5A. On line
+    4 mode 3 an OAM DMA from 0x8800 starts; VRAM-source reads succeed
+    despite the mode-3 CPU VRAM lock, OAM ends up all 0x5A and the window
+    keeps rendering cyan. Checks OAM[0]/OAM[159] in line 6 HBlank and
+    prints WIN36OAMOK."""
+    a = Asm()
+    _win35_setup(a, cgb=True, scx=0, wy=0, wx=7, lcdc=0x00,
+                 map_kind="rows01")
+    _win35_fill(a, 0x8800, 160, 0x5A, "oamsrc")
+    a.ld_a_n(0xF1); a.ldh_to(0x40)
+    a.call("wait_frame")
+    a.call("wait_frame")
+    a.label("wait_ly4")
+    a.ldh_from(0x44); a.cp_n(4); a.jr_nz("wait_ly4")
+    a.label("wait_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_m3")
+    a.ld_a_n(0x88); a.ldh_to(0x46)     # OAM DMA from VRAM 0x8800
+    a.label("wait_ly6")
+    a.ldh_from(0x44); a.cp_n(6); a.jr_nz("wait_ly6")
+    a.label("wait_hblank6")
+    a.ldh_from(0x41); a.and_n(0x03); a.jr_nz("wait_hblank6")
+    a.ld_a_nn(0xFE00); a.cp_n(0x5A); a.jp_nz("fail")
+    a.ld_a_nn(0xFE9F); a.cp_n(0x5A); a.jp_nz("fail")
+    _win35_finish(a, "WIN36OAM")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "WIN36OAMNO")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="WIN36OAM", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1800)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -9501,6 +9820,15 @@ def main():
         "win_scx_penalty_round35_test.gb": make_win_scx_penalty_round35_test(),
         "win_lcd_toggle_round35_test.gb": make_win_lcd_toggle_round35_test(),
         "win_double_speed_round35_test.gb": make_win_double_speed_round35_test(),
+        "win_retrigger_round36_test.gb": make_win_retrigger_round36_test(),
+        "win_wx_rewrite_round36_test.gb": make_win_wx_rewrite_round36_test(),
+        "win_wx0_scx_round36_test.gb": make_win_wx0_scx_round36_test(),
+        "halt_ppu_round36_test.gb": make_halt_ppu_round36_test(),
+        "stop_cgb_vblank_round36_test.gb": make_stop_cgb_vblank_round36_test(),
+        "stop_cgb_mode3_round36_test.gb": make_stop_cgb_mode3_round36_test(),
+        "stop_dmg_freeze_round36_test.gb": make_stop_dmg_freeze_round36_test(),
+        "win_dma_round36_test.gb": make_win_dma_round36_test(),
+        "win_oam_dma_round36_test.gb": make_win_oam_dma_round36_test(),
     }
     for name, data in roms.items():
         if name in skip:
