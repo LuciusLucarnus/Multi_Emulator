@@ -904,8 +904,9 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     std::string error;
 
     // Build a mid-STOP CGB state with a real pending interrupt while halted:
-    // serial completes during STOP -> IF serial set, CPU stays in STOP until
-    // a joypad edge (the legacy wake-mask byte stays 0).
+    // the armed external-clock serial port is completed by a host byte during
+    // STOP (SIO external clock keeps working in STOP, round 40) -> IF serial
+    // set, CPU stays in STOP until a joypad edge (legacy wake-mask byte 0).
     // Double speed makes the APU clock phase non-zero as well.
     GameBoy gb;
     CHECK_MSG(gb.load_rom(cgb_rom, &error), error);
@@ -930,14 +931,13 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     gb.write(0xFF00, 0x00);
     gb.write(0xFFFF, 0x08);  // IE serial
     gb.write(0xFF01, 0x55);
-    gb.write(0xFF02, 0x81);  // internal-clock serial transfer
+    gb.write(0xFF02, 0x80);  // external-clock serial armed before STOP
     gb.cpu_stop();           // low-power STOP, double speed, CGB
     CHECK(gb.stop_halted());
     CHECK(!gb.stop_waiting());
     CHECK_EQ(gb.stop_wake_irq_mask(), 0);
-    int ticks = 0;
-    while ((gb.pending_interrupts() & 0x08) == 0 && ticks++ < 5000) gb.tick();
-    CHECK(ticks < 5000);
+    CHECK(gb.serial_send_byte(0xAA));  // SIO external clock shifts in STOP
+    CHECK_EQ(int(gb.pending_interrupts()), 0x08);
     CHECK_EQ(int(gb.stop_wake_irq_mask()), 0);  // R37: mask is never set
     CHECK_EQ(int(gb.pending_interrupts()), 0x08);
     CHECK(gb.stop_halted());  // serial IF does not wake STOP, CPU still halted

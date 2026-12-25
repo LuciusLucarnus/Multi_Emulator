@@ -99,6 +99,14 @@ public:
     void reset();
 
     void tick(int t_cycles);
+    // Advances only the cable side (delayed clock edges and buffered
+    // pulses), not the internal clock timer. Used during low-power STOP: the
+    // system clock and oscillator halt, so an internal-clock transfer freezes,
+    // but the SIO external-clock path still shifts incoming clocks (Nintendo
+    // Game Boy Programming Manual p.23: "all operation is halted except that
+    // of the SIO external clock"; SameBoy timers_run returns while stopped,
+    // GB_serial_set_data_bit still shifts).
+    void tick_stopped(int t_cycles);
 
     uint8_t read_sb() const { return sb_; }
     uint8_t read_sc() const;
@@ -109,6 +117,13 @@ public:
     bool transferring() const { return (sc_ & 0x80) != 0 && bits_left_ > 0; }
     bool internal_clock() const { return transferring() && (sc_ & 0x01) != 0; }
     bool external_clock_pending() const { return transferring() && (sc_ & 0x01) == 0; }
+    // True when the port selects the external clock (SC.0 = 0). A port with
+    // the internal clock selected ignores external clock pulses (Nintendo
+    // Game Boy Programming Manual: select the clock before setting SC.7;
+    // SameBoy GB_serial_set_data_bit returns while SC.0 is set). Round 40:
+    // two simultaneous internal-clock masters therefore do not buffer each
+    // other's clocks; both complete with 0xFF input (SameBoy/libretro model).
+    bool accepts_external_clock() const { return (sc_ & 0x01) == 0; }
     // True while a transfer or a delayed/buffered clock edge is pending.
     bool has_pending_activity() const {
         return transferring() || !inflight_.empty() || !buffered_.empty();

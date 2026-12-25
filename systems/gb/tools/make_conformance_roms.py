@@ -2439,9 +2439,14 @@ def build_stop_rom():
 # ---------------------------------------------------------------------------
 ILLEGAL_MODEL_SOURCE = (
     "MODEL: Pan Docs calls $D3/$DB/$DD/$E3/$E4/$EB/$EC/$ED/$F4/$FC/$FD undefined "
-    "opcodes; the fatal CPU lock (fetch step reads the opcode in 1 M-cycle/4 T, "
-    "every later step is 1 M internal/4 T without bus access or IRQ acceptance) "
-    "is the SameBoy/PolyCore round-37 model (same as illegal_lock_round37_test)."
+    "opcodes and says they hard-lock the CPU until power-off; the decode ROM "
+    "never fetches again (sonoSooS, linked from Pan Docs). gbdev's opcode table "
+    "gives 1 byte / 4 T (the fetch). The model keeps that fetch and parks the "
+    "CPU: every later step is 1 internal M-cycle (4 T), no bus access, no IRQ "
+    "acceptance. Unlike SameBoy ill() (clears IE and halts) and Mesen InvalidOp "
+    "(writes IE=0 to $FFFF and halts), IE/IF, IME/EI and all registers stay "
+    "unchanged. The 4 T per wedged step is a model value (the cycle count of "
+    "the wedge is not measurable on silicon; README round 40)."
 )
 
 
@@ -2476,10 +2481,13 @@ def build_illegal_rom():
 # CGB model-value ROMs (not green: reported as MODEL)
 # ---------------------------------------------------------------------------
 CGB_HALT_MODEL_SOURCE = (
-    "MODEL: CGB HALT interrupt wake adds +1 M-cycle (24 T-cycles total: 1 wake "
-    "M-cycle + M1 read + 4 dispatch M-cycles) vs 20 T-cycles on DMG. Source: "
-    "Mooneye/TCAGBD halt_ime1_timing2-GS and SameBoy timing (also documented in "
-    "systems/gb/README.md round 37)."
+    "MODEL: CGB HALT interrupt wake with IME=1 adds +1 M-cycle (24 T-cycles total: "
+    "1 wake M-cycle + M1 read + 4 dispatch M-cycles) vs 20 T-cycles on DMG. No "
+    "primary source gives a CGB-specific +4 T delay: Mooneye "
+    "halt_ime1_timing2-GS only reports pass/fail (DMG/MGB/SGB/SGB2 pass, "
+    "CGB/AGB/AGS fail); TCAGBD documents the 20 T DMG timing; SameBoy/Mesen "
+    "check the IRQ during HALT on CGB rather than adding a documented delay. "
+    "The +1 M-cycle stays a PolyCore model value (README round 40)."
 )
 
 
@@ -2522,10 +2530,12 @@ def build_cgb_halt_rom():
 
 
 CGB_STOP_MODEL_SOURCE = (
-    "MODEL: CGB STOP with pending IF&IE and IME=0 (KEY1.0 set) follows the "
-    "SameBoy path: 1-byte STOP (padding not fetched, later executed as the "
-    "next opcode), DIV reset, speed flips, no pause, pending IRQ not "
-    "dispatched. Pan Docs STOP chart calls this combination non-deterministic."
+    "MODEL: CGB STOP with pending IF&IE, IME=0 and KEY1.0=1 (speed switch "
+    "requested) follows the SameBoy stop() path: 1-byte STOP (padding not "
+    "fetched, later executed as the next opcode), DIV reset, speed flips, KEY1 "
+    "clears, no pause, pending IRQ not dispatched. Pan Docs STOP chart calls "
+    "this combination non-deterministic ('glitches'); the deterministic "
+    "no-speed-switch pending path (KEY1.0=0) is pinned in C++ (round 40)."
 )
 
 

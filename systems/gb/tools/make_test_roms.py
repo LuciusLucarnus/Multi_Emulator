@@ -9892,10 +9892,14 @@ def make_ei_halt_round37_test():
 
 
 def make_stop_wake_round37_test():
-    """DMG: low-power STOP with an internal-clock serial transfer running.
-    The serial completion sets IF while STOP is active but must not wake it;
-    only a joypad falling edge wakes the CPU. After the wake IF bit 3 is set.
-    Prints STOPW37OK only after the joypad wake (negative check in the test)."""
+    """DMG: low-power STOP with an armed external-clock serial transfer.
+    Round 40 model: low-power STOP halts the system clock, so the internal
+    serial clock freezes, but the SIO external-clock path keeps shifting
+    (Nintendo manual p.23; SameBoy). The test sends one byte with
+    serial_send_byte(0xA5) during STOP: it completes the transfer, sets IF
+    bit 3 and replaces SB, but must not wake the CPU; only a joypad falling
+    edge wakes it. After the wake SB=0xA5 and IF bit 3 is set. Prints
+    STOPW37OK only after the joypad wake (negative check in the test)."""
     a = Asm()
     a.di()
     a.ld_sp_nn(0xFFFE)
@@ -9905,12 +9909,15 @@ def make_stop_wake_round37_test():
     a.ldh_to(0x07)
     a.ldh_to(0x00)  # select both button groups
     a.ld_a_n(0x08); a.ldh_to(0xFF)  # IE serial
-    a.ld_a_n(0xA5); a.ldh_to(0x01)
-    a.ld_a_n(0x81); a.ldh_to(0x02)  # internal clock, 8192 Hz
+    a.ld_a_n(0x3C); a.ldh_to(0x01)
+    a.ld_a_n(0x80); a.ldh_to(0x02)  # external clock armed
     a.db(0x10, 0x00)  # STOP 0: 2-byte low-power STOP
     a.ldh_from(0x0F)
     a.and_n(0x08)
     a.cp_n(0x08)
+    a.jp_nz("fail")
+    a.ldh_from(0x01)
+    a.cp_n(0xA5)
     a.jp_nz("fail")
     _r37_finish(a, "STOPW37")
     code = a.link()
@@ -11029,6 +11036,289 @@ def make_apu_round38_length_test():
                      code=code, code_limit=0x1000)
 
 
+# ---------------------------------------------------------------------------
+# Round 40: link-cable edge cases (double-speed fast stream, SC register
+# masks/abort, STOP partner with external-clock serial)
+# ---------------------------------------------------------------------------
+
+
+def _r40_enter_double(a):
+    """CGB: verify normal speed, switch to double speed via KEY1 + STOP and
+    verify KEY1 bit 7 afterwards (same sequence as link_echo_cgb)."""
+    a.ldh_from(0x4D)
+    a.and_n(0x81)
+    a.cp_n(0x00)
+    a.jp_nz("fail")
+    a.ld_a_n(0x01)
+    a.ldh_to(0x4D)
+    a.ld_a_n(0x42)
+    a.ldh_to(0x04)
+    a.db(0x10, 0x00)  # STOP 0: speed switch
+    a.ldh_from(0x4D)
+    a.and_n(0x81)
+    a.cp_n(0x80)
+    a.jp_nz("fail")
+
+
+def make_link_double_round40(master):
+    """CGB double-speed fast-clock link stream (round 40). Both CGB cores
+    switch to double speed; the master clocks with SC=0x83 (524288 Hz) and
+    the slave listens with SC=0x80. 512 bytes are exchanged full duplex in
+    an interrupt-driven stream across several frames: transfer k sends
+    0x40+0x1D*k (master) / 0x9E+0x3B*k (slave) and checks the received byte
+    against the partner's sequence. State: C000/C001 = 16-bit count, C002 =
+    error count, C003 = last RX, C004 = re-arm, C005 = next TX, C006 = next
+    expected RX, C010 = 0x5A done / 0xEE fail. Prints DSPD40OK / DSPD40NO."""
+    if master:
+        tx_start, tx_step = 0x40, 0x1D
+        rx_start, rx_step = 0x9E, 0x3B
+        sc = 0x83
+    else:
+        tx_start, tx_step = 0x9E, 0x3B
+        rx_start, rx_step = 0x40, 0x1D
+        sc = 0x80
+
+    h = Asm(org=0x300)
+    h.ldh_from(0x01)
+    h.ld_nn_a(0xC003)
+    h.ld_b_a()
+    h.ld_a_nn(0xC006)
+    h.cp_b()
+    h.jr_z("rx_ok")
+    h.ld_a_nn(0xC002)
+    h.inc_a()
+    h.ld_nn_a(0xC002)
+    h.label("rx_ok")
+    h.ld_a_nn(0xC000)
+    h.inc_a()
+    h.ld_nn_a(0xC000)
+    h.jr_nz("hi_done")
+    h.ld_a_nn(0xC001)
+    h.inc_a()
+    h.ld_nn_a(0xC001)
+    h.label("hi_done")
+    h.ld_a_nn(0xC005)
+    h.add_a_n(tx_step)
+    h.ld_nn_a(0xC005)
+    h.ld_a_nn(0xC006)
+    h.add_a_n(rx_step)
+    h.ld_nn_a(0xC006)
+    h.ld_a_n(1)
+    h.ld_nn_a(0xC004)
+    h.reti()
+
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off
+    a.ld_nn_a(0xC000)
+    a.ld_nn_a(0xC001)
+    a.ld_nn_a(0xC002)
+    a.ld_nn_a(0xC003)
+    a.ld_nn_a(0xC004)
+    a.ld_nn_a(0xC010)
+    a.ld_a_n(tx_start)
+    a.ld_nn_a(0xC005)
+    a.ld_a_n(rx_start)
+    a.ld_nn_a(0xC006)
+    _r40_enter_double(a)
+    a.xor_a()
+    a.ldh_to(0x0F)
+    a.ld_a_n(0x08)
+    a.ldh_to(0xFF)  # IE serial
+    if master:
+        a.ld_b_n(128)  # let the slave arm its external transfer
+        a.label("start_delay")
+        a.dec_b()
+        a.jr_nz("start_delay")
+    a.ld_a_nn(0xC005)
+    a.ldh_to(0x01)
+    a.ld_a_n(sc)
+    a.ldh_to(0x02)
+    a.ei()
+    a.label("main_loop")
+    a.halt()
+    a.nop()
+    a.ld_a_nn(0xC000)
+    a.or_a()
+    a.jr_nz("check_rearm")
+    a.ld_a_nn(0xC001)
+    a.cp_n(0x02)  # 512 bytes done
+    a.jp_z("finish")
+    a.label("check_rearm")
+    a.ld_a_nn(0xC004)
+    a.or_a()
+    a.jr_z("main_loop")
+    a.xor_a()
+    a.ld_nn_a(0xC004)
+    if master:
+        # Short turnaround gap so the slave ISR can re-arm at 524288 Hz.
+        a.ld_b_n(64)
+        a.label("gap")
+        a.dec_b()
+        a.jr_nz("gap")
+    a.ld_a_nn(0xC005)
+    a.ldh_to(0x01)
+    a.ld_a_n(sc)
+    a.ldh_to(0x02)
+    a.jp("main_loop")
+    a.label("finish")
+    a.di()
+    a.ld_a_nn(0xC002)
+    a.or_a()
+    a.jp_nz("fail")
+    a.ld_a_nn(0xC000)
+    a.cp_n(0x00)
+    a.jp_nz("fail")
+    a.ld_a_nn(0xC001)
+    a.cp_n(0x02)
+    a.jp_nz("fail")
+    _r37_finish(a, "DSPD40")
+    code = a.link()
+    assert len(code) <= 0x300 - 0x150, "round40 stream code overlaps ISR"
+    title = "DSPD40M" if master else "DSPD40S"
+    return build_rom(32768, title=title, cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code,
+                     extra={0x58: bytes([0xC3, 0x00, 0x03])},
+                     blobs={0x300: h.link()})
+
+
+def make_link_sc_round40_test():
+    """CGB ROM: SC register read/write masks (bits 6-2 read 1, bit 1 CGB
+    writable, bit 0 clock select, bit 7 enable), active bit, abort, and fast
+    vs slow completion with no partner (0xFF). Prints SC40OK / SC40NO."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off
+    a.ldh_to(0x0F)
+    a.ldh_from(0x4D)
+    a.and_n(0x80)
+    a.cp_n(0x00)
+    a.jp_nz("fail")
+
+    # Write masks and readback on CGB.
+    a.ld_a_n(0xFF); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0xFF); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0x7C); a.jp_nz("fail")
+    a.ld_a_n(0x02); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0x7E); a.jp_nz("fail")
+    a.ld_a_n(0x01); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0x7D); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x02)
+
+    # External-clock arm and abort: SB kept, no completion flag.
+    a.ld_a_n(0x5A); a.ldh_to(0x01)
+    a.ld_a_n(0x80); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0xFC); a.jp_nz("fail")
+    a.ldh_from(0x01); a.cp_n(0x5A); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0x7C); a.jp_nz("fail")
+    a.ldh_from(0x01); a.cp_n(0x5A); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x00); a.jp_nz("fail")
+
+    # Internal slow transfer, abort mid-byte after a few bits.
+    a.ld_a_n(0xA5); a.ldh_to(0x01)
+    a.ld_a_n(0x81); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0xFD); a.jp_nz("fail")
+    a.ld_b_n(64)
+    a.label("abort_delay")
+    a.dec_b()
+    a.jr_nz("abort_delay")
+    a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x00); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0x7C); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x00); a.jp_nz("fail")
+    a.ldh_from(0x01); a.cp_n(0xA5); a.jp_z("fail")  # at least one bit shifted
+
+    # Fast internal completion: no partner -> 0xFF, SC=0x7F, IF serial.
+    a.ld_a_n(0x3C); a.ldh_to(0x01)
+    a.ld_a_n(0x83); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0xFF); a.jp_nz("fail")
+    a.label("fast_wait")
+    a.ldh_from(0x02); a.and_n(0x80); a.jr_nz("fast_wait")
+    a.ldh_from(0x01); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ldh_from(0x02); a.cp_n(0x7F); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x08); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x0F)
+
+    # Slow internal completion: no partner -> 0xFF, SC=0x7D, IF serial.
+    a.ld_a_n(0x00); a.ldh_to(0x01)
+    a.ld_a_n(0x81); a.ldh_to(0x02)
+    a.ldh_from(0x02); a.cp_n(0xFD); a.jp_nz("fail")
+    a.label("slow_wait")
+    a.ldh_from(0x02); a.and_n(0x80); a.jr_nz("slow_wait")
+    a.ldh_from(0x01); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ldh_from(0x02); a.cp_n(0x7D); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x08); a.jp_nz("fail")
+    _r37_finish(a, "SC40")
+    code = a.link()
+    return build_rom(32768, title="SC40", cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80, code=code,
+                     code_limit=0x1800)
+
+
+def make_link_stop_round40(master):
+    """DMG STOP-partner link pair (round 40). The slave arms its serial port
+    on the external clock (SC=0x80), preloads SB=0x3C and enters low-power
+    STOP. The master waits for the slave to arm, sends 0xA5 on the internal
+    clock and verifies SB=0x3C + IF bit 3. While the slave is stopped, the
+    SIO external clock keeps shifting (Nintendo manual p.23), so it receives
+    0xA5, clears SC.7 and raises IF bit 3 without leaving STOP. After a
+    joypad wake the slave verifies IF+SB+SC and prints STOPL40OK; nothing is
+    printed before the wake. Master prints MSTOP40OK. Both set C010=0x5A."""
+    if master:
+        a = Asm()
+        a.di()
+        a.ld_sp_nn(0xFFFE)
+        a.xor_a()
+        a.ldh_to(0x40)  # LCD off
+        a.ldh_to(0x0F)
+        a.ldh_to(0x07)
+        a.ldh_to(0x00)  # select both button groups
+        a.ld_a_n(0x08); a.ldh_to(0xFF)  # IE serial
+        a.ld_b_n(96)  # let the slave arm and enter STOP first
+        a.label("start_delay")
+        a.dec_b()
+        a.jr_nz("start_delay")
+        a.ld_a_n(0xA5); a.ldh_to(0x01)
+        a.ld_a_n(0x81); a.ldh_to(0x02)  # internal clock
+        a.label("tx_wait")
+        a.ldh_from(0x02); a.and_n(0x80); a.jr_nz("tx_wait")
+        a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x08); a.jp_nz("fail")
+        a.ldh_from(0x01); a.cp_n(0x3C); a.jp_nz("fail")
+        a.ldh_from(0x02); a.and_n(0x80); a.cp_n(0x00); a.jp_nz("fail")
+        _r37_finish(a, "MSTOP40")
+        code = a.link()
+        return build_rom(32768, title="MSTOP40", cart_type=0x00,
+                         rom_size_code=0x00, ram_size_code=0x00,
+                         cgb_flag=0x00, code=code, code_limit=0x1800)
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off
+    a.ldh_to(0x0F)
+    a.ldh_to(0x07)
+    a.ldh_to(0x00)  # select both button groups
+    a.ld_a_n(0x08); a.ldh_to(0xFF)  # IE serial
+    a.ld_a_n(0x3C); a.ldh_to(0x01)
+    a.ld_a_n(0x80); a.ldh_to(0x02)  # external clock armed
+    a.db(0x10, 0x00)  # STOP 0: low-power STOP
+    a.ldh_from(0x0F); a.and_n(0x08); a.cp_n(0x08); a.jp_nz("fail")
+    a.ldh_from(0x01); a.cp_n(0xA5); a.jp_nz("fail")
+    a.ldh_from(0x02); a.and_n(0x80); a.cp_n(0x00); a.jp_nz("fail")
+    a.ldh_from(0x02); a.and_n(0x01); a.cp_n(0x00); a.jp_nz("fail")
+    _r37_finish(a, "STOPL40")
+    code = a.link()
+    return build_rom(32768, title="STOPL40", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00,
+                     cgb_flag=0x00, code=code, code_limit=0x1800)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -11184,6 +11474,11 @@ def main():
         "illegal_lock_round37_test.gb": make_illegal_lock_round37_test(),
         "boot_round37_test.gb": make_boot_round37_test(),
         "boot_rom_round37.bin": make_boot_rom_round37(),
+        "link_double_round40_master.gb": make_link_double_round40(True),
+        "link_double_round40_slave.gb": make_link_double_round40(False),
+        "link_sc_round40_test.gb": make_link_sc_round40_test(),
+        "link_stop_round40_master.gb": make_link_stop_round40(True),
+        "link_stop_round40_slave.gb": make_link_stop_round40(False),
     }
     for name, data in roms.items():
         if name in skip:

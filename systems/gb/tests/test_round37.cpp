@@ -9,8 +9,8 @@
 //    IME=0 wake without extra M-cycle, HALT during OAM DMA).
 //  - STOP decision tree (joypad held, speed switch, pending interrupts),
 //    joypad-only wake, STOP mid-scanline, register values after wake.
-//  - Undefined opcodes: 11 opcodes lock the CPU (4T internal cycles, no bus
-//    traffic, no interrupt dispatch afterwards).
+//  - Undefined opcodes: 11 opcodes lock the CPU (4T fetch, then 4T internal
+//    cycles, no bus traffic, no IE/IME/register changes, no dispatch).
 //  - Boot ROM end state: generated 256-byte boot_rom_round37.bin is executed
 //    for real; CPU registers and IO values are checked at the FF50 unmap.
 //  - Save-state compatibility: GB27 stays v8 / 14316 bytes; the legacy STOP
@@ -611,19 +611,24 @@ GB_TEST(round37_halt_variants_and_undefined_lock) {
     }
 
     // Eleven undefined opcodes: 1 M-cycle opcode fetch, then lock. Locked
-    // steps are 1 M-cycle internal only, never touch the bus, clear IME and
-    // never dispatch even if an interrupt becomes pending.
+    // steps are 1 M-cycle internal only, never touch the bus and never
+    // dispatch even if an interrupt becomes pending. Round 40 corrected the
+    // model to the hardware source: Pan Docs/sonoSooS say the wedged CPU only
+    // stops fetching; IE/IF and the CPU registers stay unchanged (old model
+    // cleared IME; SameBoy clears IE and halts, Mesen writes IE=0 to $FFFF).
     const uint8_t illegal[11] = {0xD3, 0xDB, 0xDD, 0xE3, 0xE4,
                                  0xEB, 0xEC, 0xED, 0xF4, 0xFC, 0xFD};
     for (uint8_t op : illegal) {
         TraceCpu t;
         t.bus.mem[0x0200] = op;
-        t.cpu.ime = false;  // IME=1 would dispatch before the fetch
+        t.bus.mem[0xFFFF] = 0x1F;  // IE
+        t.cpu.ime = false;  // IME=1 with pending IF would dispatch before fetch
         t.bus.pending = 0x1F;
         CHECK_EQ(t.cpu.step(), 4);
         CHECK(t.cpu.locked);
-        CHECK(!t.cpu.ime);
+        CHECK(!t.cpu.ime);  // unchanged (was false)
         CHECK_EQ(int(t.cpu.pc), 0x0201);
+        CHECK_EQ(int(t.bus.mem[0xFFFF]), 0x1F);  // IE not cleared
         CHECK_EQ(int(t.bus.acked), 0);
         check_trace(t.bus, kOpcodeCycles[op].ops, 1);
         t.bus.clear_events();
@@ -631,12 +636,37 @@ GB_TEST(round37_halt_variants_and_undefined_lock) {
         for (int i = 0; i < 3; ++i) {
             CHECK_EQ(t.cpu.step(), 4);
             CHECK(t.cpu.locked);
+            CHECK(t.cpu.ime);
             CHECK_EQ(int(t.cpu.pc), 0x0201);
             CHECK_EQ(int(t.bus.acked), 0);
             CHECK_EQ(t.bus.events.size(), 1u);
             CHECK(t.bus.events[0].op == BusOp::Internal);
             t.bus.clear_events();
         }
+    }
+    // IME=1 with no pending interrupt at the fetch: the opcode executes and
+    // locks; IME stays 1 (old round-37 model cleared it to 0) and a later
+    // pending interrupt is still never accepted, IE is untouched.
+    {
+        TraceCpu t;
+        t.bus.mem[0x0200] = 0xD3;
+        t.bus.mem[0x0203] = 0x00;
+        t.cpu.ime = true;
+        t.bus.pending = 0;
+        CHECK_EQ(t.cpu.step(), 4);
+        CHECK(t.cpu.locked);
+        CHECK(t.cpu.ime);
+        CHECK_EQ(int(t.cpu.pc), 0x0201);
+        CHECK_EQ(t.bus.acked, 0);
+        t.bus.clear_events();
+        t.bus.pending = 0x01;
+        CHECK_EQ(t.cpu.step(), 4);
+        CHECK(t.cpu.locked);
+        CHECK(t.cpu.ime);
+        CHECK_EQ(int(t.cpu.pc), 0x0201);
+        CHECK_EQ(t.bus.acked, 0);
+        CHECK_EQ(t.bus.events.size(), 1u);
+        CHECK(t.bus.events[0].op == BusOp::Internal);
     }
 }
 
@@ -969,6 +999,55 @@ GB_TEST(round37_stop_decision_tree_joyp_speedswitch_and_wake) {
         CHECK(gb.double_speed());
         CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0);
     }
+
+    // 10. CGB pending IF&IE, IME=0 and NO speed switch (KEY1.0=0): Pan Docs
+    // STOP chart / SameBoy stop() deterministic path: 1-byte STOP (padding not
+    // fetched), DIV reset, low-power STOP (no speed flip, KEY1 unchanged),
+    // pending interrupt not dispatched; padding runs after the joypad wake.
+    // Refines the model distinction against the KEY1.0=1 model path above.
+    {
+        GameBoy gb;
+        load_gameboy_code(gb, cgb_rom, {0x10, 0x00, 0x3C}, error);
+        gb.write(0xFF07, 0x05);
+        for (int i = 0; i < 64; ++i) gb.tick();
+        CHECK(gb.timer().system_counter() > 0);
+        gb.write(0xFFFF, 0x04);
+        gb.write(0xFF0F, 0x04);
+        gb.write(0xFF4D, 0x00);  // no speed switch request (KEY1.0=0)
+        gb.cpu().ime = false;
+        CHECK_EQ(int(gb.read(0xFF4D) & 0x01), 0);
+        CHECK_EQ(gb.step_instruction(), 4);  // 1-byte STOP (padding skipped)
+        CHECK_EQ(int(gb.cpu().pc), 0xC001);
+        CHECK(gb.stop_halted());
+        CHECK(!gb.stop_waiting());
+        CHECK(!gb.double_speed());
+        CHECK_EQ(int(gb.read(0xFF4D) & 0x81), 0x00);
+        CHECK_EQ(int(gb.timer().system_counter()), 0);
+        CHECK_EQ(int(gb.read(0xFF0F) & 0x04), 0x04);  // pending, not serviced
+        // Stopped steps stay in STOP at the padding address; padding (NOP)
+        // is not executed while halted.
+        for (int i = 0; i < 20; ++i) {
+            CHECK_EQ(gb.step_instruction(), 4);
+            CHECK(gb.stop_halted());
+            CHECK_EQ(int(gb.cpu().pc), 0xC001);
+        }
+        // Only the joypad edge wakes; IF stays pending (IME=0), then the
+        // padding byte executes as the next opcode.
+        gb.write(0xFF00, 0x00);
+        gb.set_buttons(buttons::kA);
+        CHECK_EQ(gb.step_instruction(), 4);
+        CHECK(!gb.stop_halted());
+        CHECK_EQ(int(gb.cpu().pc), 0xC001);
+        CHECK_EQ(int(gb.read(0xFF0F) & 0x04), 0x04);
+        CHECK(!gb.double_speed());
+        CHECK_EQ(gb.step_instruction(), 4);  // padding NOP
+        CHECK_EQ(int(gb.cpu().pc), 0xC002);
+        CHECK_EQ(int(gb.cpu().a), 0);
+        CHECK_EQ(gb.step_instruction(), 4);  // INC A
+        CHECK_EQ(int(gb.cpu().a), 1);
+        CHECK_EQ(int(gb.cpu().pc), 0xC003);
+        CHECK_EQ(int(gb.read(0xFF0F) & 0x04), 0x04);
+    }
 }
 
 GB_TEST(round37_stop_midline_ppu_and_freeze) {
@@ -1184,8 +1263,10 @@ GB_TEST(round37_test_roms_markers_and_negatives) {
     // CGB KEY1 speed switch normal -> double -> normal.
     run_rom("speed_switch_round37_test.gb", {}, true, "SPEED37OK", 120, &ok);
 
-    // STOP wake ROM: serial completion sets IF during low-power STOP but
-    // must not wake the CPU; no marker before a joypad edge, marker after it.
+    // STOP wake ROM: armed external-clock SIO completes via a host byte
+    // during low-power STOP and sets IF but must not wake the CPU; no marker
+    // before a joypad edge, marker after it (round 40 model: internal clock
+    // freezes in STOP, external clock keeps shifting).
     {
         const std::vector<uint8_t> rom = read_file(rom_dir() + "/stop_wake_round37_test.gb");
         CHECK_MSG(!rom.empty(), "missing stop_wake_round37_test.gb");
@@ -1196,7 +1277,19 @@ GB_TEST(round37_test_roms_markers_and_negatives) {
             for (int i = 0; i < 30; ++i) gb.run_frame();
             std::string serial(gb.serial_log().begin(), gb.serial_log().end());
             CHECK(gb.stop_halted());
+            CHECK(gb.serial().external_clock_pending());
+            CHECK_EQ(int(gb.read(0xFF0F) & 0x08), 0x00);
             CHECK(serial.find("STOPW37") == std::string::npos);
+            CHECK(gb.serial_send_byte(0xA5));  // external clock during STOP
+            CHECK_EQ(int(gb.read(0xFF01)), 0xA5);
+            CHECK_EQ(int(gb.read(0xFF02) & 0x80), 0x00);
+            CHECK_EQ(int(gb.read(0xFF0F) & 0x08), 0x08);
+            CHECK(gb.stop_halted());
+            CHECK(gb.serial_log().size() == 1 && gb.serial_log()[0] == 0x3C);
+            for (int i = 0; i < 10; ++i) {
+                CHECK_EQ(gb.step_instruction(), 4);
+                CHECK(gb.stop_halted());
+            }
             gb.set_buttons(buttons::kA);
             bool reached = false;
             for (int i = 0; i < 60 && !reached; ++i) {

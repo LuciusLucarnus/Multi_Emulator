@@ -100,6 +100,12 @@ void Serial::start_transfer() {
     shift_out_ = 0;
     timer_ = (sc_ & 0x01) ? int16_t(bit_period()) : 0;
     device_pending_ = false;
+    if ((sc_ & 0x01) != 0) {
+        // Round 40: a new internal-clock transfer does not consume external
+        // clock pulses that arrived while the port was unarmed; drop them so
+        // they cannot leak into a later external-clock transfer.
+        buffered_.clear();
+    }
     if ((sc_ & 0x01) && device_ && device_->device_connected() &&
         !peer_ && ring_.empty()) {
         device_in_ = device_->start_byte(sb_);
@@ -201,12 +207,19 @@ void Serial::schedule_clock_edge(uint8_t in_bit, int delay) {
 }
 
 void Serial::deliver_clock_edge(uint8_t in_bit) {
+    if (!accepts_external_clock()) {
+        // Internal clock selected: external clock pulses are ignored and not
+        // buffered (round 40; avoids stale edges from a second internal-clock
+        // master corrupting a later external-clock transfer).
+        return;
+    }
     if (external_clock_pending()) {
         const uint8_t out_bit = uint8_t((sb_ >> 7) & 1);
         shift_bit(in_bit, out_bit);
         if (bits_left_ == 0) complete_transfer();
     } else if (buffered_.size() < kMaxBufferedEdges) {
-        // The port is not armed yet: keep the clock edge for later.
+        // The port is not armed yet: keep the clock edge for later (round 13
+        // model; hardware ignores pulses while SC.7 = 0, see README round 40).
         buffered_.push_back(in_bit);
     }
 }
@@ -252,12 +265,12 @@ void Serial::skip_bit_internal() {
             for (size_t i = 0; i < n; ++i) {
                 if (i == self_index) continue;
                 Serial* target = ring_[i];
-                if (!link_clock_allowed(target)) continue;
+                if (!target->accepts_external_clock() || !link_clock_allowed(target)) continue;
                 target->schedule_clock_edge(out_bits[(i + n - 1) % n], cable_delay_);
             }
         }
     } else if (peer_) {
-        if (link_clock_allowed(peer_)) {
+        if (peer_->accepts_external_clock() && link_clock_allowed(peer_)) {
             in_bit = peer_->line_out_bit();
             peer_->schedule_clock_edge(out_bit, cable_delay_);
         }
@@ -285,6 +298,16 @@ void Serial::tick(int t_cycles) {
         timer_ = int16_t(timer_ + bit_period());
         skip_bit_internal();
     }
+}
+
+void Serial::tick_stopped(int t_cycles) {
+    if (t_cycles <= 0) return;
+    // Round 40: in low-power STOP only the external-clock cable path runs.
+    // Delayed clock edges from a running partner are still delivered (and can
+    // complete an armed slave, raising IF without waking STOP); the internal
+    // clock timer stays frozen with the system clock.
+    if (!inflight_.empty()) advance_edges(t_cycles);
+    if (external_clock_pending() && !buffered_.empty()) drain_buffered_edges();
 }
 
 bool Serial::send_byte(uint8_t value) {

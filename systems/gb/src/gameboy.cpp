@@ -955,18 +955,27 @@ void GameBoy::tick() {
     // running at base clock speed.
     const int base_cycles = double_speed_ ? 2 : 4;
     ++tick_count_;
-    // Low-power STOP (stop_halt) freezes timer, DIV and frame sequencer in
-    // both modes. The CGB speed-switch pause is a HALT-style countdown after
-    // leaving STOP: timer, DIV, frame sequencer and serial keep running
-    // (SameBoy 0x20008 countdown, TCAGBD timer measurement); the PPU/APU
-    // keep their base-clock cadence on CGB.
+    // Low-power STOP (stop_halt) freezes timer, DIV, frame sequencer and the
+    // internal serial clock in both modes. The CGB speed-switch pause is a
+    // HALT-style countdown after leaving STOP: timer, DIV, frame sequencer and
+    // serial keep running there (SameBoy 0x20008 countdown, TCAGBD timer
+    // measurement); the PPU/APU keep their base-clock cadence on CGB.
     const bool low_power_stop = cpu_.stop_halt;
     // DMG STOP low-power halt freezes the PPU and APU; on CGB the LCD keeps
     // running (with or without a speed switch) and only the CPU pauses.
     const bool dmg_stop_freeze = !hardware_cgb_ && cpu_.stop_halt;
     ppu_.set_oam_dma_active(oam_dma_active());
 
-    if (serial_.has_pending_activity()) serial_.tick(4);
+    if (serial_.has_pending_activity()) {
+        // Round 40: low-power STOP halts the system clock and oscillator, so
+        // an internal-clock serial transfer freezes; only the SIO external
+        // clock keeps shifting (Nintendo GB Programming Manual p.23; SameBoy
+        // timers_run returns while stopped, GB_serial_set_data_bit still
+        // shifts). HALT and the speed-switch pause (stop_wait) run serial
+        // normally.
+        if (low_power_stop) serial_.tick_stopped(4);
+        else serial_.tick(4);
+    }
 
     // Base-clock cycle within this M-cycle at which a DIV-APU falling edge
     // occurs (0 = none). The frame sequencer edge is applied at that exact

@@ -1,8 +1,9 @@
 // Round 20: link cable over a 2-port ring (60+ frames of full-duplex bytes,
 // bit accuracy, cable-delay offset, clock polarity/role swap, partner off
-// mid-transfer), CPU STOP/HALT wake-up by timer and serial port (including
-// STOP low-power serial wake), and CGB normal/double speed switching at the
-// exact boundary points.
+// mid-transfer), CPU STOP/HALT wake-up by timer and serial port (low-power
+// STOP freezes the internal serial clock; only external-clock SIO keeps
+// shifting, round 40), and CGB normal/double speed switching at the exact
+// boundary points.
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -612,8 +613,11 @@ GB_TEST(round20_cpu_stop_low_power_serial_wake_and_frozen_timer) {
     CHECK(!rom.empty());
     if (rom.empty()) return;
 
-    // IME=0: STOP resets and freezes the timer, keeps the serial port running;
-    // the serial completion raises its interrupt flag and wakes the halted CPU.
+    // IME=0: STOP resets and freezes the timer and the internal serial clock
+    // (Nintendo Game Boy Programming Manual p.23: all operation halts except
+    // the SIO external clock; SameBoy timers_run stops while stopped). The
+    // internal-clock transfer pauses mid-byte during STOP; after the joypad
+    // wake it resumes and completes with the regular bit timing.
     {
         GbCpuFixture f;
         CHECK(f.load(rom, {0x10, 0x00, 0x3C, 0x3C}));  // STOP 0; INC A; INC A
@@ -631,41 +635,46 @@ GB_TEST(round20_cpu_stop_low_power_serial_wake_and_frozen_timer) {
         CHECK(f.gb.serial().transferring());
         const int tima_after_stop = f.gb.read(0xFF05);
         CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x00);
-        int guard = 0;
-        while ((f.gb.read(0xFF0F) & 0x08) == 0 && guard++ < 2000) {
+        // 2000 stopped steps: internal serial stays frozen (old model ran it
+        // to completion and raised IF during STOP).
+        for (int i = 0; i < 2000; ++i) {
             CHECK_EQ(f.gb.step_instruction(), 4);
             CHECK(f.gb.stop_halted());
             CHECK_EQ(int(f.gb.timer().system_counter()), 0);
             CHECK_EQ(int(f.gb.read(0xFF05)), int(tima_after_stop));
             CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         }
-        CHECK(guard < 2000);
-        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);
-        CHECK(f.gb.stop_halted());  // serial IF does NOT end low-power STOP
-        CHECK_EQ(int(f.gb.read(0xFF01)), 0xFF);
-        CHECK_EQ(f.gb.serial_log().size(), size_t(1));
-        CHECK_EQ(int(f.gb.serial_log()[0]), 0xA5);
-        for (int i = 0; i < 20; ++i) {
-            CHECK_EQ(f.gb.step_instruction(), 4);
-            CHECK(f.gb.stop_halted());
-            CHECK_EQ(int(f.gb.timer().system_counter()), 0);
-        }
-        // Only a joypad edge ends STOP; the serial IF bit stays pending.
+        CHECK(f.gb.serial().transferring());
+        CHECK_EQ(int(f.gb.read(0xFF01)), 0xA5);
+        CHECK_EQ(int(f.gb.read(0xFF02) & 0x80), 0x80);
+        CHECK(f.gb.serial_log().empty());
+        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x00);
+        // Only a joypad edge ends STOP; serial resumes from its frozen timer
+        // and needs the remaining 4088 T = 1022 M-cycles (8 T already ran in
+        // the two STOP fetch/padding M-cycles).
         f.gb.set_buttons(buttons::kA);
-        CHECK_EQ(f.gb.step_instruction(), 4);  // STOP wake cycle
+        CHECK_EQ(f.gb.step_instruction(), 4);  // STOP wake cycle (no serial tick)
         CHECK(!f.gb.stop_halted());
-        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);
         CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
-        CHECK_EQ(f.gb.step_instruction(), 4);  // INC A executes once; timer resumes
+        CHECK(f.gb.serial().transferring());
+        int resumed = 0;
+        while (f.gb.serial().transferring() && resumed++ < 1100) {
+            f.gb.step_instruction();
+        }
+        CHECK_EQ(resumed, 1022);
+        CHECK(f.gb.serial_log().size() == 1 && f.gb.serial_log()[0] == 0xA5);
+        CHECK_EQ(int(f.gb.read(0xFF01)), 0xFF);
+        CHECK_EQ(int(f.gb.read(0xFF02) & 0x80), 0x00);
+        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);
         CHECK(f.gb.timer().system_counter() > 0);
-        CHECK_EQ(int(f.gb.cpu().a), 1);
-        CHECK_EQ(f.gb.cpu().pc, 0xC003);
-        CHECK_EQ(f.gb.step_instruction(), 4);
-        CHECK_EQ(int(f.gb.cpu().a), 2);
+        CHECK_EQ(int(f.gb.cpu().a), 2);  // both INC A executed while resuming
+        CHECK_EQ(int(f.gb.cpu().pc), 0xC400);  // 1022 instructions = 1022 M-cycles
     }
 
-    // IME=1: after the joypad wake, the pending serial interrupt is dispatched
-    // with the return address after STOP (C002).
+    // IME=1: the SIO external-clock path keeps shifting during low-power STOP
+    // (Nintendo manual exception). A host byte completes the armed slave and
+    // sets IF while the CPU stays halted; after the joypad wake the pending
+    // serial interrupt is dispatched with return address C002.
     {
         GbCpuFixture f;
         CHECK(f.load(rom, {0x10, 0x00, 0x3C}));  // STOP 0; INC A
@@ -673,17 +682,22 @@ GB_TEST(round20_cpu_stop_low_power_serial_wake_and_frozen_timer) {
         f.gb.write(0xFF0F, 0x00);
         f.gb.cpu().ime = true;
         f.gb.write(0xFF01, 0x5A);
-        f.gb.write(0xFF02, 0x81);
+        f.gb.write(0xFF02, 0x80);  // external clock armed before STOP
         CHECK_EQ(f.gb.step_instruction(), 8);  // STOP opcode + padding
         CHECK(f.gb.stop_halted());
-        int guard = 0;
-        while ((f.gb.read(0xFF0F) & 0x08) == 0 && guard++ < 2000) {
-            CHECK_EQ(f.gb.step_instruction(), 4);
-            CHECK(f.gb.stop_halted());
-        }
-        CHECK(guard < 2000);
+        CHECK(f.gb.serial().external_clock_pending());
+        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x00);
+        CHECK(f.gb.serial_send_byte(0xA5));  // external clocks during STOP
+        CHECK_EQ(int(f.gb.read(0xFF01)), 0xA5);
+        CHECK_EQ(int(f.gb.read(0xFF02) & 0x80), 0x00);
+        CHECK(f.gb.serial_log().size() == 1 && f.gb.serial_log()[0] == 0x5A);
         CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);
         CHECK(f.gb.stop_halted());  // serial IF does NOT end low-power STOP
+        for (int i = 0; i < 20; ++i) {
+            CHECK_EQ(f.gb.step_instruction(), 4);
+            CHECK(f.gb.stop_halted());
+            CHECK_EQ(int(f.gb.timer().system_counter()), 0);
+        }
         CHECK_EQ(f.gb.cpu().pc, 0xC002);
         f.gb.set_buttons(buttons::kA);
         CHECK_EQ(f.gb.step_instruction(), 4);  // joypad wake cycle

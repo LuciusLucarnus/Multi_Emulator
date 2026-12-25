@@ -442,10 +442,18 @@ void CPU::dispatch_interrupt_after_m1() {
 
 void CPU::lock(uint8_t opcode) {
     (void)opcode;
+    // Undefined opcode (round 40 sources): Pan Docs lists $D3/$DB/$DD/$E3/
+    // $E4/$EB/$EC/$ED/$F4/$FC/$FD as invalid and says they hard-lock the CPU
+    // until power-off; the decode ROM never fetches again (SonoSooS, linked
+    // from Pan Docs) and the gbdev table gives 1 byte / 4 T (the fetch).
+    // SameBoy's ill() forces IE=0 and halts; Mesen writes IE=0 to $FFFF and
+    // halts. Neither is a bus-visible hardware effect: the wedged CPU does
+    // no further accesses. The model therefore leaves IE/IF, IME/EI state
+    // and all registers unchanged and only parks the CPU: every later step
+    // is one internal M-cycle (4 T), no bus access, no IRQ acceptance. The
+    // 4 T per wedged step is a model value (the cycle count of the wedge is
+    // not measurable on silicon; see README round 40).
     locked = true;
-    ime = false;
-    ei_pending = false;
-    halt_bug = false;
 }
 
 int CPU::step() {
