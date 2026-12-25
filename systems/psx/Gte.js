@@ -221,6 +221,28 @@ export class PsxGte extends CpuBase {
     this.lastCommand = 0;
     this.lastCommandOpcode = 0;
     this.cpu = null;
+    this.nclipCommands = 0;
+    this.backfacesRejected = 0;
+    this.nclipZero = 0;
+    this.nclipKept = 0;
+  }
+
+  /** Runtime NCLIP statistics (Round 46 debug values; stored in the System debug block). */
+  getNclipCounters() {
+    return {
+      nclipCommands: this.nclipCommands,
+      backfacesRejected: this.backfacesRejected,
+      nclipZero: this.nclipZero,
+      nclipKept: this.nclipKept,
+    };
+  }
+
+  setNclipCounters(counters = {}) {
+    const value = (raw) => Math.max(0, Math.trunc(Number(raw) || 0));
+    this.nclipCommands = value(counters.nclipCommands);
+    this.backfacesRejected = value(counters.backfacesRejected);
+    this.nclipZero = value(counters.nclipZero);
+    this.nclipKept = value(counters.nclipKept);
   }
 
   attachCpu(cpu) {
@@ -698,6 +720,11 @@ export class PsxGte extends CpuBase {
       p0[0] * p1[1] + p1[0] * p2[1] + p2[0] * p0[1] -
       p0[0] * p2[1] - p1[0] * p0[1] - p2[0] * p1[1];
     this.setMac(0, this.checkMac0(area));
+    const mac0 = this.data[24] | 0;
+    this.nclipCommands += 1;
+    if (mac0 < 0) this.backfacesRejected += 1;
+    else if (mac0 === 0) this.nclipZero += 1;
+    else this.nclipKept += 1;
   }
 
   avsz3() {

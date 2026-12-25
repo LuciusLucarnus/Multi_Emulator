@@ -50,6 +50,9 @@
  *   reported in GPUSTAT.10 only). GPUSTAT ready bits reflect the command
  *   parser state (awaiting parameters / upload data / GPUREAD).
  */
+import { sha256Hex } from './Sha256.js';
+import { bytesToBase64, base64ToBytes, normalizeBase64 } from './Base64.js';
+
 export const GPU_VRAM_WIDTH = 1024;
 export const GPU_VRAM_HEIGHT = 512;
 export const GPU_VRAM_HALFWORDS = GPU_VRAM_WIDTH * GPU_VRAM_HEIGHT;
@@ -57,6 +60,20 @@ export const GPU_VRAM_BYTES = GPU_VRAM_HALFWORDS * 2;
 export const GPU_FRAMEBUFFER_WIDTH = 320;
 export const GPU_FRAMEBUFFER_HEIGHT = 240;
 export const GPU_FRAMEBUFFER_BYTES = GPU_FRAMEBUFFER_WIDTH * GPU_FRAMEBUFFER_HEIGHT * 3;
+
+/** Frame-hash and debug-counter contract (Round 46). */
+export const GPU_FRAME_HASH_ALGORITHM = 'sha256';
+export const GPU_DEBUG_COUNTERS = Object.freeze([
+  'polygonsDrawn',
+  'trianglesDrawn',
+  'clippedPrimitives',
+  'pixelsDrawn',
+]);
+
+/** Versioned GPU save-state block (Round 46). */
+export const GPU_SAVE_STATE_SYSTEM = 'PSX';
+export const GPU_SAVE_STATE_BLOCK = 'gpu';
+export const GPU_SAVE_STATE_VERSION = 1;
 
 /** GPUSTAT value after GP1(00h) reset (PSX-SPX: 14802000h on v2). */
 export const GPU_RESET_STATUS = 0x14802000;
@@ -126,6 +143,63 @@ export const GPU_SEMI_MODES = Object.freeze({
   SUBTRACT: 2, // B - F
   ADD_QUARTER: 3, // B + F/4
 });
+
+function emptyGpuCounters() {
+  return { polygonsDrawn: 0, trianglesDrawn: 0, clippedPrimitives: 0, pixelsDrawn: 0 };
+}
+
+function toNumber(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function vramToBytes(vram) {
+  const bytes = new Uint8Array(GPU_VRAM_BYTES);
+  for (let i = 0; i < GPU_VRAM_HALFWORDS; i++) {
+    const value = vram[i];
+    bytes[i * 2] = value & 0xff;
+    bytes[i * 2 + 1] = (value >>> 8) & 0xff;
+  }
+  return bytes;
+}
+
+function bytesToVram(bytes) {
+  const vram = new Uint16Array(GPU_VRAM_HALFWORDS);
+  const count = Math.min(GPU_VRAM_HALFWORDS, bytes.length >> 1);
+  for (let i = 0; i < count; i++) vram[i] = bytes[i * 2] | (bytes[i * 2 + 1] << 8);
+  return vram;
+}
+
+function savePlainObject(value) {
+  if (!value || typeof value !== 'object') return null;
+  return JSON.parse(JSON.stringify(value));
+}
+
+function restorePlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return JSON.parse(JSON.stringify(value));
+}
+
+function savePending(pending) {
+  if (!pending || typeof pending !== 'object') return null;
+  return {
+    type: pending.type,
+    words: pending.words.map((word) => word >>> 0),
+    needed: Number.isFinite(pending.needed) ? pending.needed : 'Infinity',
+    config: pending.config ? { ...pending.config } : null,
+  };
+}
+
+function restorePending(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.type !== 'string' || !Array.isArray(raw.words)) return null;
+  const needed = raw.needed === 'Infinity' ? Infinity : toNumber(raw.needed, 0);
+  return {
+    type: raw.type,
+    words: raw.words.map((word) => toNumber(word) >>> 0),
+    needed: Number.isFinite(needed) ? needed : Infinity,
+    config: raw.config && typeof raw.config === 'object' ? { ...raw.config } : {},
+  };
+}
 
 const clamp8 = (v) => (v < 0 ? 0 : (v > 255 ? 255 : v));
 const clamp5 = (v) => (v < 0 ? 0 : (v > 31 ? 31 : v));
@@ -259,6 +333,7 @@ export class Gpu {
     this.onDmaDirectionChange = null;
     this.unsupportedCommands = new Map();
     this.commandsExecuted = 0;
+    this.counters = emptyGpuCounters();
     this.reset();
   }
 
@@ -293,6 +368,30 @@ export class Gpu {
     return this;
   }
 
+  /** Full power-on reset for missing v1-v3 save-state blocks: clears VRAM and counters. */
+  resetPowerOn() {
+    this.vram.fill(0);
+    this.framebuffer.fill(0);
+    this.commandsExecuted = 0;
+    this.resetCounters();
+    this.reset();
+    return this;
+  }
+
+  resetCounters() {
+    this.counters = emptyGpuCounters();
+    return this;
+  }
+
+  getCounters() {
+    return { ...this.counters };
+  }
+
+  /** Deterministic SHA-256 over the current 320x240 RGB888 framebuffer. */
+  getFrameHash() {
+    return sha256Hex(this.getFramebuffer());
+  }
+
   noteUnsupported(name) {
     this.unsupportedCommands.set(name, (this.unsupportedCommands.get(name) ?? 0) + 1);
   }
@@ -325,6 +424,7 @@ export class Gpu {
     let out = rgb555 & 0x7fff;
     if (config.pbw || sourceBit15) out |= 0x8000;
     this.vram[index] = out;
+    this.counters.pixelsDrawn += 1;
     return true;
   }
 
@@ -972,8 +1072,18 @@ export class Gpu {
       ...this._maskConfig(),
     };
     // Quads are two triangles: vertices 1,2,3 then 2,3,4, staged in that order.
+    // counters: polygonsDrawn counts GP0 polygon commands that wrote >=1 pixel;
+    // trianglesDrawn counts triangles (quad = 2) that wrote >=1 pixel.
+    const startPixels = this.counters.pixelsDrawn;
+    let pixelsBefore = startPixels;
     this._drawTriangle(vertices[0], vertices[1], vertices[2], context);
-    if (config.vtx) this._drawTriangle(vertices[1], vertices[2], vertices[3], context);
+    if (this.counters.pixelsDrawn > pixelsBefore) this.counters.trianglesDrawn += 1;
+    if (config.vtx) {
+      pixelsBefore = this.counters.pixelsDrawn;
+      this._drawTriangle(vertices[1], vertices[2], vertices[3], context);
+      if (this.counters.pixelsDrawn > pixelsBefore) this.counters.trianglesDrawn += 1;
+    }
+    if (this.counters.pixelsDrawn > startPixels) this.counters.polygonsDrawn += 1;
   }
 
   _drawTriangle(a, b, c, context) {
@@ -983,6 +1093,16 @@ export class Gpu {
     let v2 = c;
     let area = edgeFunction(v0, v1, v2.x, v2.y);
     if (area === 0) return;
+    // clippedPrimitives: triangle bbox extends beyond draw area / VRAM bounds
+    // (fully outside counts too; oversized edges and degenerate triangles do not).
+    const clipX1 = Math.max(this.drawAreaX1, 0);
+    const clipX2 = Math.min(this.drawAreaX2, 1023);
+    const clipY1 = Math.max(this.drawAreaY1, 0);
+    const clipY2 = Math.min(this.drawAreaY2, 511);
+    if (Math.min(v0.x, v1.x, v2.x) < clipX1 || Math.max(v0.x, v1.x, v2.x) > clipX2
+      || Math.min(v0.y, v1.y, v2.y) < clipY1 || Math.max(v0.y, v1.y, v2.y) > clipY2) {
+      this.counters.clippedPrimitives += 1;
+    }
     if (area < 0) {
       v1 = c;
       v2 = b;
@@ -1114,6 +1234,15 @@ export class Gpu {
     const dx = Math.abs(p1.x - p0.x);
     const dy = Math.abs(p1.y - p0.y);
     if (dx >= 1024 || dy >= 512) return;
+    // clippedPrimitives: line segment bbox extends beyond draw area / VRAM.
+    const clipX1 = Math.max(this.drawAreaX1, 0);
+    const clipX2 = Math.min(this.drawAreaX2, 1023);
+    const clipY1 = Math.max(this.drawAreaY1, 0);
+    const clipY2 = Math.min(this.drawAreaY2, 511);
+    if (Math.min(p0.x, p1.x) < clipX1 || Math.max(p0.x, p1.x) > clipX2
+      || Math.min(p0.y, p1.y) < clipY1 || Math.max(p0.y, p1.y) > clipY2) {
+      this.counters.clippedPrimitives += 1;
+    }
     // Normalise endpoint order (x, then y) so the Bresenham tie-breaks draw the
     // same pixel set in either direction (psx.wiki line test), swapping the
     // per-endpoint Gouraud colours with their vertices.
@@ -1161,6 +1290,7 @@ export class Gpu {
           if (context.pbw) out = (out & 0x7fff) | 0x8000;
           else out &= 0x7fff;
           this.vram[index] = out & 0xffff;
+          this.counters.pixelsDrawn += 1;
         }
       }
       if (x === p1.x && y === p1.y) break;
@@ -1205,6 +1335,15 @@ export class Gpu {
       width = 16;
       height = 16;
     }
+    // clippedPrimitives: rectangle bbox extends beyond draw area / VRAM.
+    const clipX1 = Math.max(this.drawAreaX1, 0);
+    const clipX2 = Math.min(this.drawAreaX2, 1023);
+    const clipY1 = Math.max(this.drawAreaY1, 0);
+    const clipY2 = Math.min(this.drawAreaY2, 511);
+    if (vertex.x < clipX1 || vertex.x + width - 1 > clipX2
+      || vertex.y < clipY1 || vertex.y + height - 1 > clipY2) {
+      this.counters.clippedPrimitives += 1;
+    }
     const r8 = color & 0xff;
     const g8 = (color >>> 8) & 0xff;
     const b8 = (color >>> 16) & 0xff;
@@ -1247,8 +1386,120 @@ export class Gpu {
         let out = front555 & 0x7fff;
         if (mask.pbw || (config.tme && stp)) out |= 0x8000;
         this.vram[index] = out;
+        this.counters.pixelsDrawn += 1;
       }
     }
+  }
+
+  // ---- save state ----------------------------------------------------------
+
+  /** Versioned GPU block: full 1024x512x16 VRAM, registers, pending parser and counters. */
+  saveState() {
+    return {
+      system: GPU_SAVE_STATE_SYSTEM,
+      block: GPU_SAVE_STATE_BLOCK,
+      version: GPU_SAVE_STATE_VERSION,
+      state: {
+        vram: bytesToBase64(vramToBytes(this.vram)),
+        drawMode: this.drawMode >>> 0,
+        textureWindow: this.textureWindow >>> 0,
+        drawAreaX1: this.drawAreaX1 >>> 0,
+        drawAreaY1: this.drawAreaY1 >>> 0,
+        drawAreaX2: this.drawAreaX2 >>> 0,
+        drawAreaY2: this.drawAreaY2 >>> 0,
+        drawOffsetX: this.drawOffsetX,
+        drawOffsetY: this.drawOffsetY,
+        maskSettings: this.maskSettings >>> 0,
+        displayDisabled: this.displayDisabled,
+        displayStartX: this.displayStartX >>> 0,
+        displayStartY: this.displayStartY >>> 0,
+        displayX1: this.displayX1 >>> 0,
+        displayX2: this.displayX2 >>> 0,
+        displayY1: this.displayY1 >>> 0,
+        displayY2: this.displayY2 >>> 0,
+        displayMode: this.displayMode >>> 0,
+        dmaDirection: this.dmaDirection & 3,
+        irq: this.irq,
+        interlaceField: this.interlaceField,
+        gp0ReadLatch: this.gp0ReadLatch >>> 0,
+        pending: savePending(this.pending),
+        cpuWrite: savePlainObject(this.cpuWrite),
+        vramRead: savePlainObject(this.vramRead),
+        commandsExecuted: this.commandsExecuted,
+        noOpCommands: this.noOpCommands,
+        unsupportedCommands: [...this.unsupportedCommands.entries()].map(([name, count]) => [name, count]),
+        counters: { ...this.counters },
+      },
+    };
+  }
+
+  loadState(block) {
+    if (!block || typeof block !== 'object') return false;
+    const blockName = typeof block.block === 'string' ? block.block.toLowerCase() : '';
+    if (blockName && blockName !== GPU_SAVE_STATE_BLOCK && blockName !== 'psx_gpu' && blockName !== 'gpu') {
+      throw new RangeError(`Unsupported PSX save-state block '${block.block}' for GPU`);
+    }
+    const version = Number(block.version ?? 0);
+    if (version > GPU_SAVE_STATE_VERSION) {
+      throw new RangeError(`Unsupported GPU save-state version ${version} (max ${GPU_SAVE_STATE_VERSION})`);
+    }
+    const state = block.state && typeof block.state === 'object' ? block.state : block;
+    if (!state || typeof state !== 'object') return false;
+
+    this.reset();
+    this.vram.fill(0);
+    const rawVram = state.vram;
+    if (typeof rawVram === 'string') {
+      const bytes = new Uint8Array(GPU_VRAM_BYTES);
+      base64ToBytes(normalizeBase64(rawVram), bytes);
+      this.vram.set(bytesToVram(bytes));
+    } else if (Array.isArray(rawVram) || rawVram instanceof Uint16Array) {
+      for (let i = 0; i < GPU_VRAM_HALFWORDS && i < rawVram.length; i++) {
+        this.vram[i] = toNumber(rawVram[i]) & 0xffff;
+      }
+    }
+    this.drawMode = toNumber(state.drawMode) & 0xffffff;
+    this.textureWindow = toNumber(state.textureWindow) & 0xfffff;
+    this.drawAreaX1 = toNumber(state.drawAreaX1) & 0x3ff;
+    this.drawAreaY1 = toNumber(state.drawAreaY1) & 0x1ff;
+    this.drawAreaX2 = toNumber(state.drawAreaX2) & 0x3ff;
+    this.drawAreaY2 = toNumber(state.drawAreaY2) & 0x1ff;
+    this.drawOffsetX = signExtend11(toNumber(state.drawOffsetX) & 0x7ff);
+    this.drawOffsetY = signExtend11(toNumber(state.drawOffsetY) & 0x7ff);
+    this.maskSettings = toNumber(state.maskSettings) & 3;
+    this.displayDisabled = state.displayDisabled === undefined ? true : !!state.displayDisabled;
+    this.displayStartX = toNumber(state.displayStartX) & 0x3ff;
+    this.displayStartY = toNumber(state.displayStartY) & 0x1ff;
+    this.displayX1 = toNumber(state.displayX1, 0x200) & 0xfff;
+    this.displayX2 = toNumber(state.displayX2, 0x200 + 256 * 10) & 0xfff;
+    this.displayY1 = toNumber(state.displayY1, 0x010) & 0x3ff;
+    this.displayY2 = toNumber(state.displayY2, 0x010 + 240) & 0x3ff;
+    this.displayMode = toNumber(state.displayMode) & 0xff;
+    this.dmaDirection = toNumber(state.dmaDirection) & 3;
+    this.irq = !!state.irq;
+    this.interlaceField = state.interlaceField === undefined ? true : !!state.interlaceField;
+    this.gp0ReadLatch = toNumber(state.gp0ReadLatch) >>> 0;
+    this.pending = restorePending(state.pending);
+    this.cpuWrite = restorePlainObject(state.cpuWrite);
+    this.vramRead = restorePlainObject(state.vramRead);
+    this.commandsExecuted = Math.max(0, Math.trunc(toNumber(state.commandsExecuted)));
+    this.noOpCommands = Math.max(0, Math.trunc(toNumber(state.noOpCommands)));
+    this.unsupportedCommands.clear();
+    if (Array.isArray(state.unsupportedCommands)) {
+      for (const entry of state.unsupportedCommands) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
+        const count = Math.max(0, Math.trunc(toNumber(entry[1])));
+        if (count > 0) this.unsupportedCommands.set(entry[0], count);
+      }
+    }
+    const counters = state.counters && typeof state.counters === 'object' ? state.counters : {};
+    this.counters = {
+      polygonsDrawn: Math.max(0, Math.trunc(toNumber(counters.polygonsDrawn))),
+      trianglesDrawn: Math.max(0, Math.trunc(toNumber(counters.trianglesDrawn))),
+      clippedPrimitives: Math.max(0, Math.trunc(toNumber(counters.clippedPrimitives))),
+      pixelsDrawn: Math.max(0, Math.trunc(toNumber(counters.pixelsDrawn))),
+    };
+    return true;
   }
 
   // ---- display output ------------------------------------------------------

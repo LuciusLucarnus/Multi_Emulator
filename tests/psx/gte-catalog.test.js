@@ -76,7 +76,7 @@ test('Round 37 frontend catalog: the 26 GTE programs are in ROM_CATALOG with top
   assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'psx' }).matches, 96);
 });
 
-test('Round 45/39 catalog check: frontend catalog and CLI count 315 = 315 (96 PSX) with the GTE and 3D programs included directly', () => {
+test('Round 45/39 catalog check: frontend catalog counts 315 = 315 (96 PSX), R46 CLI 318 = 318 (99 PSX)', () => {
   const base = checkRomCatalog();
   assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
   assert.equal(base.files.length, 315);
@@ -92,7 +92,7 @@ test('Round 45/39 catalog check: frontend catalog and CLI count 315 = 315 (96 PS
   assert.equal(base.files.filter((file) => file.startsWith('psx/programs/')).length, 91);
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 315 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 315 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 96 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 318 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 318 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 99 PSX\), 0 missing, 0 extra\./);
   assert.doesNotMatch(output, /core GTE programs/);
 
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');

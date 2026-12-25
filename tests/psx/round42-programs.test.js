@@ -138,12 +138,13 @@ test('Round 42 PSX SPU programs: seven checked-in hex files match the generator;
     'spu-adsr.hex', 'spu-irq.hex', 'spu-loop.hex', 'spu-noise.hex',
     'spu-pitch.hex', 'spu-reverb.hex', 'spu-transfer.hex',
   ]);
-  // Round 43 adds 26 gte-*.hex programs, Round 44 adds 24 MMU/cache programs
-  // and Round 45 adds 17 3d-*.hex GTE->GPU programs; they are checked by
-  // round43-programs.test.js, round44-programs.test.js and round45-programs.test.js.
+  // Round 43 adds 26 gte-*.hex programs, Round 44 adds 24 MMU/cache programs,
+  // Round 45 adds 17 3d-*.hex GTE->GPU programs and Round 46 adds 3 dbg-*.hex
+  // debug-counter programs; they are checked by the matching round tests.
   const present = readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')
     && !name.startsWith('gte-')
     && !name.startsWith('3d-')
+    && !name.startsWith('dbg-')
     && !/^(tlb|kseg|memory|cache)-/.test(name)).sort();
   for (const name of expected) assert.ok(present.includes(name), `${name} exists in tests/psx/programs`);
   for (const old of [
@@ -154,7 +155,7 @@ test('Round 42 PSX SPU programs: seven checked-in hex files match the generator;
   ]) {
     assert.ok(present.includes(old), `${old} from earlier rounds remains`);
   }
-  assert.equal(present.length, 24, '17 earlier programs + 7 Round 42 SPU programs (excluding 26 Round 43 GTE, 24 Round 44 MMU/cache and 17 Round 45 GTE->GPU programs)');
+  assert.equal(present.length, 24, '17 earlier programs + 7 Round 42 SPU programs (excluding 26 Round 43 GTE, 24 Round 44 MMU/cache, 17 Round 45 GTE->GPU and 3 Round 46 debug programs)');
   const built = buildRound42TestBinaries();
   assert.deepEqual(Object.keys(built).sort(), expected);
   for (const name of expected) {

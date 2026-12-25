@@ -36,11 +36,19 @@
  * frontend round 39 adds them to ROM_CATALOG too, so the check filters and
  * supplements nothing again: default check and CLI both compare 315 files
  * with 315 catalog entries (113 NES, 83 GB, 23 SMS/GG, 96 PSX).
+ *
+ * Round 46 adds 3 PSX debug-counter programs (tests/psx/programs/dbg-*.hex)
+ * in the core catalog systems/psx/tools/debug-catalog.js (topic 'debug').
+ * The frontend is unchanged in this round, so the default check (called by
+ * the frontend tests) hides dbg-*.hex and keeps 315 = 315 (96 PSX), while
+ * the CLI (includeDebug: true) attaches PSX_DEBUG_CATALOG and compares
+ * 318 = 318 (113 NES, 83 GB, 23 SMS/GG, 99 PSX).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROM_CATALOG } from '../frontend/src/rom-catalog.js';
+import { PSX_DEBUG_CATALOG } from '../systems/psx/tools/debug-catalog.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
@@ -48,6 +56,7 @@ const DEFAULT_PSX_DIR = join(ROOT, 'tests', 'psx', 'bins');
 const DEFAULT_PSX_PROGRAMS_DIR = join(ROOT, 'tests', 'psx', 'programs');
 const ROM_PATTERN = /\.(nes|unf|unif|gb|gbc|sms|gg)$/i;
 const PSX_PATTERN = /\.hex$/i;
+const DEBUG_PROGRAM_PATTERN = /^psx\/programs\/dbg-.*\.hex$/i;
 
 /**
  * The 16 Round-35 SMS/GG test ROMs. They are part of ROM_CATALOG since
@@ -108,19 +117,25 @@ export function checkRomCatalog({
   romDir = DEFAULT_ROM_DIR,
   psxDir = DEFAULT_PSX_DIR,
   psxProgramsDir = DEFAULT_PSX_PROGRAMS_DIR,
+  includeDebug = false,
 } = {}) {
   // ROM_CATALOG contains every test ROM (including the 16 Round-35 SMS/GG,
   // the three Round-36 NES, the five PSX foundation programs in tests/psx/bins
-  // and all rounds 39-45 programs in tests/psx/programs), so the check
-  // compares files and catalog entries directly with no exception: frontend
-  // round 39 adds the 17 round-45 GTE->GPU programs (3d-*.hex), so the check
-  // compares 315 files with 315 entries (113 NES, 83 GB, 23 SMS/GG, 96 PSX).
+  // and all rounds 39-45 programs in tests/psx/programs). Round 46 adds the
+  // three dbg-*.hex core debug programs: the default check hides them so the
+  // unchanged frontend test still sees 315 = 315 (96 PSX); the CLI passes
+  // includeDebug: true and attaches PSX_DEBUG_CATALOG (318 = 318, 99 PSX).
+  const entries = includeDebug && catalog === ROM_CATALOG
+    ? [...ROM_CATALOG, ...PSX_DEBUG_CATALOG]
+    : catalog;
+  let programFiles = scanRomFiles(psxProgramsDir, PSX_PATTERN)
+    .map((file) => `psx/programs/${file}`);
+  if (!includeDebug) programFiles = programFiles.filter((file) => !DEBUG_PROGRAM_PATTERN.test(file));
   const allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
-    ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
+    ...programFiles,
   ];
   const allFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
-  const entries = catalog;
   const listed = entries.map((entry) => entry.path);
   const allFileSet = new Set(allFiles);
   const listedSet = new Set(listed);
@@ -146,7 +161,7 @@ const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const result = checkRomCatalog();
+  const result = checkRomCatalog({ includeDebug: true });
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
     if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);

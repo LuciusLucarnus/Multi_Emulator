@@ -43,7 +43,7 @@ test('Round 44 MMU/cache core catalog: 24 unique entries with DE/EN labels, keyw
   assert.equal(PSX_MMU_CACHE_CATALOG.filter((entry) => entry.topic === 'mmu').length, 18);
 });
 
-test('Round 44/39 catalog check: frontend catalog and CLI count all 315 = 315 (96 PSX)', () => {
+test('Round 44/39 catalog check: frontend catalog counts 315 = 315 (96 PSX), R46 CLI 318 = 318 (99 PSX)', () => {
   const base = checkRomCatalog();
   assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
   assert.equal(base.files.length, 315);
@@ -66,7 +66,7 @@ test('Round 44/39 catalog check: frontend catalog and CLI count all 315 = 315 (9
   }
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 315 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 315 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 96 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 318 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 318 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 99 PSX\), 0 missing, 0 extra\./);
 
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');
   assert.ok(!script.includes('CORE_ONLY_PSX_PROGRAMS'));

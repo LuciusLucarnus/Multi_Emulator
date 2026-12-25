@@ -17,7 +17,11 @@
  * segment/TLB address translation, TLB exceptions and the I/D-cache plus
  * Cache-Control/IsC isolated mode (Tlb.js, Cache.js, extended Memory.js).
  * DMA channel 4 and a boot BIOS are still not implemented; see README.md.
+ * Round 46 adds the deterministic SHA-256 frame hash, per-frame GPU/GTE/DMA
+ * debug counters, OT base/used-slot tracking and save-state version 4 with
+ * VRAM, OT content, DMA, GPU, RAM and debug blocks (v3 migrates on load).
  */
+export { sha256Hex } from './Sha256.js';
 export {
   R3000A,
   R3000A_RESET_VECTOR,
@@ -126,6 +130,11 @@ export {
   GPU_FRAMEBUFFER_BYTES,
   GPU_RESET_STATUS,
   GPU_VERSION,
+  GPU_FRAME_HASH_ALGORITHM,
+  GPU_DEBUG_COUNTERS,
+  GPU_SAVE_STATE_SYSTEM,
+  GPU_SAVE_STATE_BLOCK,
+  GPU_SAVE_STATE_VERSION,
   GPU_STATUS,
   GPU_NOT_MODELLED,
   GPU_DITHER_TABLE,
@@ -158,6 +167,9 @@ export {
   DMA_END_MARKER,
   DMA_CHCR,
   DMA_DICR,
+  DMA_SAVE_STATE_SYSTEM,
+  DMA_SAVE_STATE_BLOCK,
+  DMA_SAVE_STATE_VERSION,
 } from './Dma.js';
 
 export {
@@ -339,6 +351,16 @@ export {
   System,
   PSX_GPU_BASE,
   PSX_GPU_END,
+  PSX_SAVE_STATE_VERSION,
+  PSX_SAVE_STATE_BLOCKS,
+  PSX_RAM_STATE_PAGE_SIZE,
+  PSX_MEMORY_SAVE_STATE_BLOCK,
+  PSX_MEMORY_SAVE_STATE_VERSION,
+  PSX_OT_SAVE_STATE_BLOCK,
+  PSX_OT_SAVE_STATE_VERSION,
+  PSX_DEBUG_SAVE_STATE_BLOCK,
+  PSX_DEBUG_SAVE_STATE_VERSION,
+  PSX_DEBUG_COUNTER_KEYS,
   PSX_SPU_BASE as PSX_SYSTEM_SPU_BASE,
   PSX_SPU_END as PSX_SYSTEM_SPU_END,
 } from './System.js';

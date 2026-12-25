@@ -72,6 +72,11 @@ export const DMA_DPCR_RESET = 0x07654321;
 export const DMA_RAM_WINDOW = 0x800000; // default 8 MiB main-RAM window
 export const DMA_END_MARKER = 0xffffff;
 
+/** Versioned DMA save-state block (Round 46). */
+export const DMA_SAVE_STATE_SYSTEM = 'PSX';
+export const DMA_SAVE_STATE_BLOCK = 'dma';
+export const DMA_SAVE_STATE_VERSION = 1;
+
 export const DMA_CHCR = Object.freeze({
   DIRECTION_TO_RAM: 0x00000001,
   STEP_BACKWARD: 0x00000002,
@@ -130,7 +135,96 @@ export class PsxDma {
     this.lastMessage = '';
     this.stubMessages = [];
     this.waitingForGpu = false;
+    this.counters = { gpuBlocks: 0 };
+    this.orderingTable = { base: null, slotCount: 0, usedSlots: [], source: null };
     return this;
+  }
+
+  // ---- debug counters and ordering-table tracking (Round 46) ---------------
+
+  getCounters() {
+    return { dmaBlocks: this.counters.gpuBlocks };
+  }
+
+  getOrderingTable() {
+    return {
+      base: this.orderingTable.base,
+      slotCount: this.orderingTable.slotCount,
+      usedSlots: [...this.orderingTable.usedSlots],
+      source: this.orderingTable.source,
+    };
+  }
+
+  resetFrameOt() {
+    this.orderingTable = { base: null, slotCount: 0, usedSlots: [], source: null };
+    return this;
+  }
+
+  setOrderingTable(ot = {}) {
+    const baseValue = ot.base === null || ot.base === undefined ? null : Number(ot.base);
+    const base = baseValue !== null && Number.isFinite(baseValue) ? (baseValue & 0xffffff) : null;
+    const rawSlotCount = Number(ot.slotCount);
+    const slotCount = Number.isFinite(rawSlotCount) ? Math.max(0, Math.min(65536, Math.trunc(rawSlotCount))) : 0;
+    const slots = new Set();
+    if (Array.isArray(ot.usedSlots)) {
+      for (const slot of ot.usedSlots) {
+        const value = Number(slot);
+        if (Number.isInteger(value) && value >= 0 && value < slotCount) slots.add(value);
+      }
+    }
+    const source = typeof ot.source === 'string' && ot.source.length > 0 ? ot.source : null;
+    this.orderingTable = {
+      base: base === null ? null : base,
+      slotCount: base === null ? 0 : slotCount,
+      usedSlots: base === null ? [] : [...slots].sort((a, b) => a - b),
+      source: base === null ? null : source,
+    };
+    return this;
+  }
+
+  _mergeLinkedListOt(visited) {
+    if (visited.length === 0) return;
+    let { base } = this.orderingTable;
+    let { slotCount } = this.orderingTable;
+    let { source } = this.orderingTable;
+    if (base === null) {
+      let min = Infinity;
+      let max = -Infinity;
+      for (const node of visited) {
+        if (node.address < min) min = node.address;
+        if (node.address > max) max = node.address;
+      }
+      base = min & 0xffffff;
+      slotCount = Math.floor((max - min) / 4) + 1;
+      source = 'dma2';
+    }
+    const used = new Set(this.orderingTable.usedSlots);
+    const counts = new Map();
+    for (const node of visited) counts.set(node.address, Math.max(counts.get(node.address) ?? 0, node.count));
+    const slotFor = (address) => {
+      const offset = address - base;
+      if (offset < 0 || offset % 4 !== 0) return null;
+      const slot = offset / 4;
+      return slot < slotCount ? slot : null;
+    };
+    for (const node of visited) {
+      const slot = slotFor(node.address);
+      if (slot === null) continue;
+      if (node.count > 0) {
+        // Packet header stored directly in the slot word.
+        used.add(slot);
+      } else if (typeof node.next === 'number' && (counts.get(node.next) ?? 0) > 0) {
+        // Empty slot node whose next pointer leads to an external packet
+        // header with DC > 0 (standard OTC slot -> packet pointer layout).
+        used.add(slot);
+      }
+    }
+    this.orderingTable = {
+      base,
+      slotCount,
+      usedSlots: [...used].sort((a, b) => a - b),
+      source,
+    };
   }
 
   // ---- register read/write -------------------------------------------------
@@ -328,6 +422,8 @@ export class PsxDma {
     }
     // MADR and BCR keep their start values for OTC (psx.wiki dmatime).
     this.chcr[DMA_CHANNEL.OTC] = (this.chcr[DMA_CHANNEL.OTC] & ~DMA_CHCR.START) >>> 0;
+    const base = (this.madr[DMA_CHANNEL.OTC] - (count - 1) * 4) & 0xffffff;
+    this.orderingTable = { base, slotCount: count, usedSlots: [], source: 'dma6' };
     this._setChannelFlag(DMA_CHANNEL.OTC);
   }
 
@@ -394,6 +490,7 @@ export class PsxDma {
         address = (address + step) & 0xffffff;
       }
       this.madr[channel] = address;
+      this.counters.gpuBlocks += 1;
       const blocksLeft = blockCount - block - 1;
       // Hardware keeps BS in the low half and decrements BA to zero.
       this.bcr[channel] = (((blocksLeft & 0xffff) << 16) | blockSize) >>> 0;
@@ -411,46 +508,123 @@ export class PsxDma {
     const step = (chcr & DMA_CHCR.STEP_BACKWARD) !== 0 ? -4 : 4;
     const perNode = (this.dicr & (1 << channel)) !== 0;
     let address = this.madr[channel] & 0xffffff;
-    for (let guard = 0; guard < 1000000; guard++) {
-      const headerAddress = address & 0xffffff;
-      if (headerAddress >= DMA_RAM_WINDOW) {
-        this.madr[channel] = headerAddress;
-        this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
-        this._raiseBusError(channel, headerAddress);
-        return;
-      }
-      const header = this._ramRead32(headerAddress & ~3);
-      const next = header & 0xffffff;
-      const count = (header >>> 24) & 0xff;
-      let dataAddress = (headerAddress + 4) & 0xffffff;
-      for (let i = 0; i < count; i++) {
-        if (dataAddress >= DMA_RAM_WINDOW) {
-          this.madr[channel] = dataAddress;
+    const visited = [];
+    try {
+      for (let guard = 0; guard < 1000000; guard++) {
+        const headerAddress = address & 0xffffff;
+        if (headerAddress >= DMA_RAM_WINDOW) {
+          this.madr[channel] = headerAddress;
           this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
-          this._raiseBusError(channel, dataAddress);
+          this._raiseBusError(channel, headerAddress);
           return;
         }
-        this.gpu.writeGp0(this._ramRead32(dataAddress & ~3));
-        dataAddress = (dataAddress + step) & 0xffffff;
+        const header = this._ramRead32(headerAddress & ~3);
+        const next = header & 0xffffff;
+        const count = (header >>> 24) & 0xff;
+        let dataAddress = (headerAddress + 4) & 0xffffff;
+        for (let i = 0; i < count; i++) {
+          if (dataAddress >= DMA_RAM_WINDOW) {
+            this.madr[channel] = dataAddress;
+            this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+            this._raiseBusError(channel, dataAddress);
+            return;
+          }
+          this.gpu.writeGp0(this._ramRead32(dataAddress & ~3));
+          dataAddress = (dataAddress + step) & 0xffffff;
+        }
+        visited.push({ address: headerAddress, count, next });
+        if (count > 0) this.counters.gpuBlocks += 1;
+        this.madr[channel] = next;
+        if (perNode) this._setChannelFlag(channel);
+        if (next === DMA_END_MARKER) {
+          this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+          this._setChannelFlag(channel);
+          return;
+        }
+        if (next >= DMA_RAM_WINDOW) {
+          // 0x800000h..0xFFFFFEh: invalid address ends the list with a bus error
+          // (psx.wiki dmatime: FFFFFEh and 800000h -> DICR 80008000h, MADR=next).
+          this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+          this._raiseBusError(channel, next);
+          return;
+        }
+        address = next;
       }
-      this.madr[channel] = next;
-      if (perNode) this._setChannelFlag(channel);
-      if (next === DMA_END_MARKER) {
-        this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
-        this._setChannelFlag(channel);
-        return;
-      }
-      if (next >= DMA_RAM_WINDOW) {
-        // 0x800000h..0xFFFFFEh: invalid address ends the list with a bus error
-        // (psx.wiki dmatime: FFFFFEh and 800000h -> DICR 80008000h, MADR=next).
-        this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
-        this._raiseBusError(channel, next);
-        return;
-      }
-      address = next;
+      this._stub(channel, 'linked list exceeded 1000000 nodes (loop guard)');
+      this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+    } finally {
+      this._mergeLinkedListOt(visited);
     }
-    this._stub(channel, 'linked list exceeded 1000000 nodes (loop guard)');
-    this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+  }
+
+  /** Versioned DMA block: channel registers, DICR/IRQ state, counters and OT tracker. */
+  saveState() {
+    return {
+      system: DMA_SAVE_STATE_SYSTEM,
+      block: DMA_SAVE_STATE_BLOCK,
+      version: DMA_SAVE_STATE_VERSION,
+      state: {
+        madr: Array.from(this.madr, (value) => value >>> 0),
+        bcr: Array.from(this.bcr, (value) => value >>> 0),
+        chcr: Array.from(this.chcr, (value) => value >>> 0),
+        dpcr: this.dpcr >>> 0,
+        dicr: this.dicr >>> 0,
+        irqLine: this.irqLine,
+        irq3Pulses: this.irq3Pulses,
+        busErrors: this.busErrors,
+        stubTransfers: this.stubTransfers,
+        lastMessage: this.lastMessage,
+        stubMessages: [...this.stubMessages],
+        waitingForGpu: this.waitingForGpu,
+        counters: { ...this.counters },
+        orderingTable: this.getOrderingTable(),
+      },
+    };
+  }
+
+  loadState(block) {
+    if (!block || typeof block !== 'object') return false;
+    const blockName = typeof block.block === 'string' ? block.block.toLowerCase() : '';
+    if (blockName && blockName !== DMA_SAVE_STATE_BLOCK && blockName !== 'psx_dma' && blockName !== 'dma') {
+      throw new RangeError(`Unsupported PSX save-state block '${block.block}' for DMA`);
+    }
+    const version = Number(block.version ?? 0);
+    if (version > DMA_SAVE_STATE_VERSION) {
+      throw new RangeError(`Unsupported DMA save-state version ${version} (max ${DMA_SAVE_STATE_VERSION})`);
+    }
+    const state = block.state && typeof block.state === 'object' ? block.state : block;
+    if (!state || typeof state !== 'object') return false;
+    const num = (value, fallback = 0) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : fallback;
+    };
+    this.reset();
+    const restoreArray = (target, source) => {
+      if (!Array.isArray(source)) return;
+      for (let i = 0; i < DMA_CHANNEL_COUNT && i < source.length; i++) target[i] = num(source[i]) >>> 0;
+    };
+    restoreArray(this.madr, state.madr);
+    restoreArray(this.bcr, state.bcr);
+    restoreArray(this.chcr, state.chcr);
+    // Channel 6 keeps its forced bit 1 read-back like a register write would.
+    this.chcr[DMA_CHANNEL.OTC] = (this.chcr[DMA_CHANNEL.OTC] & ~0x00000002) | CHCR6_FORCED_BITS;
+    this.dpcr = num(state.dpcr, DMA_DPCR_RESET) >>> 0;
+    this.dicr = num(state.dicr) >>> 0;
+    this.irqLine = !!state.irqLine;
+    this.irq3Pulses = Math.max(0, Math.trunc(num(state.irq3Pulses)));
+    this.busErrors = Math.max(0, Math.trunc(num(state.busErrors)));
+    this.stubTransfers = Math.max(0, Math.trunc(num(state.stubTransfers)));
+    this.lastMessage = typeof state.lastMessage === 'string' ? state.lastMessage : '';
+    this.stubMessages = Array.isArray(state.stubMessages)
+      ? state.stubMessages.filter((message) => typeof message === 'string').slice(-64)
+      : [];
+    this.waitingForGpu = !!state.waitingForGpu;
+    const counters = state.counters && typeof state.counters === 'object' ? state.counters : {};
+    this.counters = { gpuBlocks: Math.max(0, Math.trunc(num(counters.gpuBlocks))) };
+    if (state.orderingTable && typeof state.orderingTable === 'object') {
+      this.setOrderingTable(state.orderingTable);
+    }
+    return true;
   }
 }
 

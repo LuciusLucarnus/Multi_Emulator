@@ -1,0 +1,48 @@
+// Round 46: catalog entries for the 3 PSX debug-counter reference programs in
+// tests/psx/programs/dbg-*.hex. Same shape as the other core catalogs
+// ({ file, path, group, de, en, keywords, summary, topic }); the frontend
+// catalog stays unchanged in this round (frontend/ is out of scope) and
+// scripts/check-rom-catalog.mjs attaches these entries only for the core CLI
+// check (`includeDebug: true`) while the default check keeps 315 files/96 PSX.
+
+const summaryText = (de, en) => Object.freeze({ de, en });
+
+const debugProgram = (file, de, en, keywords, summaryDe, summaryEn) => Object.freeze({
+  file,
+  path: `psx/programs/${file}`,
+  group: 'psx',
+  de: `PSX · Debug · ${de}`,
+  en: `PSX · Debug · ${en}`,
+  keywords: `psx ps1 playstation debug counters zähler frame hash sha256 gpu ot dma gte nclip pixels pixel round 46 r46 ${keywords}`,
+  summary: summaryText(summaryDe, summaryEn),
+  topic: 'debug',
+});
+
+export const PSX_DEBUG_CATALOG = Object.freeze([
+  debugProgram(
+    'dbg-pixels.hex',
+    'Pixel-Zähler: Dreieck, Quad, Linie, Rechteck',
+    'pixel counters: triangle, quad, line, rectangle',
+    'triangle dreieck quad line linie rect rechteck 55 16 20 15 106 polygons triangles',
+    'Referenzszene mit bekannten Pixelzahlen: flaches Dreieck 55 px, Quad 16 px, Linie 20 px und Rechteck 15 px ergeben 2 Polygone, 3 Dreiecke und 106 gezählte Pixel.',
+    'Reference scene with known pixel counts: flat triangle 55 px, quad 16 px, line 20 px and rectangle 15 px give 2 polygons, 3 triangles and 106 counted pixels.',
+  ),
+  debugProgram(
+    'dbg-clip.hex',
+    'Clipping-Zähler und NCLIP-Backface',
+    'clipping counters and NCLIP backface',
+    'clip clipping backface nclip offscreen degenerate rectangle 155 2 1',
+    'NCLIP-Backface (MAC0 negativ), Dreieck innen (55 px), Offscreen-Dreieck, degeneriertes Dreieck und beschnittenes Rechteck (100 px): 2 geclippte Primitive, 1 Backface, 155 Pixel.',
+    'NCLIP backface (negative MAC0), inside triangle (55 px), offscreen triangle, degenerate triangle and clipped rectangle (100 px): 2 clipped primitives, 1 backface, 155 pixels.',
+  ),
+  debugProgram(
+    'dbg-ot.hex',
+    'Ordering Table, OTC/DMA6 und DMA2-Blöcke',
+    'ordering table, OTC/DMA6 and DMA2 blocks',
+    'ot ordering table otc dma2 dma6 linked list slots 11 7 base 14000 500 400 2',
+    'OTC/DMA6 baut eine 16-Slot-OT ab 80014000h; DMA2 zeichnet Rechtecke aus Slot 11 (400 px) und Slot 7 (100 px) überlappend: 500 geschriebene Pixel, 400 sichtbare Pixel, 2 DMA-Blöcke, Slots [7, 11].',
+    'OTC/DMA6 builds a 16-slot OT at 80014000h; DMA2 draws overlapping rectangles from slot 11 (400 px) and slot 7 (100 px): 500 written pixels, 400 visible pixels, 2 DMA blocks, slots [7, 11].',
+  ),
+]);
+
+export default PSX_DEBUG_CATALOG;

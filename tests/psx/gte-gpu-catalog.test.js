@@ -40,7 +40,7 @@ test('Round 45 GTE->GPU core catalog: 17 unique entries with DE/EN labels, keywo
   }
 });
 
-test('Round 45/39 GTE->GPU catalog check: frontend catalog and CLI count 315 = 315 (96 PSX) with the 17 3D programs included directly', () => {
+test('Round 45/39 GTE->GPU catalog check: frontend catalog counts 315 = 315 (96 PSX), R46 CLI 318 = 318 (99 PSX)', () => {
   // Round 39 adds the 17 Round-45 programs to ROM_CATALOG and the checker compares all 315 directly.
   assert.equal(ROM_CATALOG.length, 315);
   assert.equal(ROM_CATALOG.filter((entry) => entry.path.startsWith('psx/programs/3d-')).length, 17);
@@ -66,7 +66,7 @@ test('Round 45/39 GTE->GPU catalog check: frontend catalog and CLI count 315 = 3
   }
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 315 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 315 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 96 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 318 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 318 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 99 PSX\), 0 missing, 0 extra\./);
 
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');
   assert.ok(!script.includes('PSX_GTE_GPU_CATALOG'), 'round-45 core catalog is no longer imported by the checker');
