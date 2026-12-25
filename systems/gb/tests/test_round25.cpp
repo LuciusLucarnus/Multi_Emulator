@@ -343,13 +343,13 @@ GB_TEST(round25_apu_sweep_envelope_length_rules) {
     sw.write(0x13, 0x00);
     sw.write(0x14, 0x80 | 0x07);  // freq 0x700
     CHECK(sw.channel_enabled(0));
-    CHECK_EQ(int(sw.read(0x14) & 0x07), 0x07);  // trigger skips shift-0 calc
+    CHECK_EQ(int(((sw.channel_frequency(0) >> 8) & 0x07)), 0x07);  // trigger skips shift-0 calc
     sw.clock_frame_sequencer();  // step 0
     sw.clock_frame_sequencer();  // step 1
     CHECK(sw.channel_enabled(0));
     sw.clock_frame_sequencer();  // step 2: 0x700 + 0x700 > 0x7FF -> off
     CHECK(!sw.channel_enabled(0));
-    CHECK_EQ(int(sw.read(0x14) & 0x07), 0x07);
+    CHECK_EQ(int(((sw.channel_frequency(0) >> 8) & 0x07)), 0x07);
     CHECK_EQ(int(sw.read(0x26) & 0x01), 0x00);
     // Register writes do not re-enable it; a fresh low-freq trigger does.
     sw.write(0x10, 0x00);
@@ -369,7 +369,7 @@ GB_TEST(round25_apu_sweep_envelope_length_rules) {
     neg.write(0x13, 0x00);
     neg.write(0x14, 0x80 | 0x01);  // freq 0x100 -> 0x100 - 0x80 = 0x80
     CHECK(neg.channel_enabled(0));
-    CHECK_EQ(int(neg.read(0x14) & 0x07), 0x00);  // 0x080 high bits 0
+    CHECK_EQ(int(((neg.channel_frequency(0) >> 8) & 0x07)), 0x00);  // 0x080 high bits 0
 
     APU neg0;
     power_ap(neg0, false);
@@ -380,7 +380,7 @@ GB_TEST(round25_apu_sweep_envelope_length_rules) {
     neg0.write(0x14, 0x80 | 0x01);  // freq 0x100
     for (int i = 0; i < 3; ++i) neg0.clock_frame_sequencer();  // step 2 calc
     CHECK(neg0.channel_enabled(0));
-    CHECK_EQ(int(neg0.read(0x14) & 0x07), 0x01);  // 0x100 unchanged
+    CHECK_EQ(int(((neg0.channel_frequency(0) >> 8) & 0x07)), 0x01);  // 0x100 unchanged
 
     // Envelope: period 0 never changes the volume; decreasing stops at 0 and
     // increasing stops at 15; the channel remains enabled in both cases.

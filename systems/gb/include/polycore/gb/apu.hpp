@@ -120,6 +120,15 @@ public:
     bool channel_enabled(int index) const;
     // Current digital output (0..15) of a channel after duty/envelope/NR32.
     uint8_t channel_digital(int index) const;
+    // Internal period register (11 bit, 0..2047) of a channel. NRx3/NRx4
+    // frequency bits are write-only on hardware (NRx4 always reads $BF), so
+    // tests use this accessor to observe sweep results.
+    uint16_t channel_frequency(int index) const {
+        if (index == 0) return uint16_t(ch1_.freq & 0x7FF);
+        if (index == 1) return uint16_t(ch2_.freq & 0x7FF);
+        if (index == 2) return uint16_t(ch3_.freq & 0x7FF);
+        return 0;
+    }
     uint8_t wave_position() const { return ch3_.pos; }
     uint8_t wave_sample() const { return ch3_.sample; }
     uint16_t noise_lfsr() const { return ch4_.lfsr; }

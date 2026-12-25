@@ -885,20 +885,20 @@ GB_TEST(round28_apu_trigger_suppression_sweep_envelope) {
         a.write(0x13, 0x00);
         a.write(0x14, 0x82);  // freq 0x200, trigger: calc 0x300, next 0x380 ok
         CHECK(a.channel_enabled(0));
-        CHECK_EQ(int(a.read(0x14) & 0x07), 0x03);
+        CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x03);
         // Sweep clocks run at sequencer steps 2 and 6: three 512 Hz clocks
         // reach step 2 and perform the first sweep (0x300 -> 0x480).
         for (int i = 0; i < 3; ++i) a.clock_frame_sequencer();
         CHECK_EQ(int(a.frame_step()), 3);
         CHECK(a.channel_enabled(0));
-        CHECK_EQ(int(a.read(0x14) & 0x07), 0x04);
+        CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x04);
         // Four more clocks reach step 6: 0x480 -> 0x6C0, next 0xA20
         // overflows -> channel disabled.
         for (int i = 0; i < 4; ++i) a.clock_frame_sequencer();
         CHECK_EQ(int(a.frame_step()), 7);
         CHECK(!a.channel_enabled(0));
         CHECK_EQ(int(a.read(0x26) & 0x01), 0x00);
-        CHECK_EQ(int(a.read(0x14) & 0x07), 0x06);
+        CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x06);
 
         // Trigger-time overflow with freq 0x7FF and sweep shift 1.
         a.write(0x10, 0x11);
@@ -911,7 +911,7 @@ GB_TEST(round28_apu_trigger_suppression_sweep_envelope) {
         a.write(0x13, 0x00);
         a.write(0x14, 0x82);  // freq 0x200
         CHECK(a.channel_enabled(0));
-        CHECK_EQ(int(a.read(0x14) & 0x07), 0x02);
+        CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x02);
         // Enable negate sweep: step once, then clear negate while on and
         // negate was used -> channel is disabled.
         a.write(0x10, 0x19);  // pace 1, negate, shift 1
@@ -919,7 +919,7 @@ GB_TEST(round28_apu_trigger_suppression_sweep_envelope) {
         while (a.frame_step() != 3 && clocks++ < 9) a.clock_frame_sequencer();
         // The last clock was sequencer step 2: sweep calc 0x200 -> 0x100.
         CHECK(a.channel_enabled(0));
-        CHECK_EQ(int(a.read(0x14) & 0x07), 0x01);
+        CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x01);
         a.write(0x10, 0x11);  // clear negate with negate_used set
         CHECK(!a.channel_enabled(0));
         // Retrigger resets negate_used and plays again.

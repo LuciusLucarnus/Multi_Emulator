@@ -132,22 +132,22 @@ GB_TEST(round18_apu_sweep_pace_zero_and_retrigger) {
     a.write(0x12, 0xF0);
     a.write(0x13, 0x00);
     a.write(0x14, 0x80 | 0x02);  // freq 0x200 -> trigger calc 0x300
-    CHECK_EQ(int(a.read(0x14) & 0x07), 0x03);
+    CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x03);
     a.write(0x10, 0x01);  // pace 0: iterations instantly disabled
     for (int i = 0; i < 40; ++i) {
         a.clock_frame_sequencer();
-        CHECK_EQ(int(a.read(0x14) & 0x07), 0x03);
+        CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x03);
         CHECK_EQ(int(a.read(0x26) & 0x01), 0x01);
     }
     a.write(0x10, 0x11);  // pace 1 again: timer reloaded to 1
     int sweep_clocks = 0;
-    while ((a.read(0x14) & 0x07) == 0x03 && sweep_clocks < 20) {
+    while ((((a.channel_frequency(0) >> 8) & 0x07)) == 0x03 && sweep_clocks < 20) {
         const int step = a.frame_step();
         a.clock_frame_sequencer();
         if (step == 2 || step == 6) ++sweep_clocks;
     }
     CHECK_EQ(sweep_clocks, 1);
-    CHECK_EQ(int(a.read(0x14) & 0x07), 0x04);  // 0x300 -> 0x480
+    CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x04);  // 0x300 -> 0x480
 
     // Trigger with pace 0 and a non-zero shift still performs the immediate
     // overflow check and disables CH1.
@@ -170,15 +170,15 @@ GB_TEST(round18_apu_sweep_pace_zero_and_retrigger) {
     c.write(0x12, 0xF0);
     c.write(0x13, 0x00);
     c.write(0x14, 0x80 | 0x02);  // freq 0x200 -> immediate 0x300
-    CHECK_EQ(int(c.read(0x14) & 0x07), 0x03);
+    CHECK_EQ(int(((c.channel_frequency(0) >> 8) & 0x07)), 0x03);
     for (int i = 0; i < 3; ++i) c.clock_frame_sequencer();  // steps 0,1,2; sweep 2->1
-    CHECK_EQ(int(c.read(0x14) & 0x07), 0x03);
+    CHECK_EQ(int(((c.channel_frequency(0) >> 8) & 0x07)), 0x03);
     c.write(0x14, 0x80 | 0x02);  // retrigger: shadow/timer reset, calc 0x300
-    CHECK_EQ(int(c.read(0x14) & 0x07), 0x03);
+    CHECK_EQ(int(((c.channel_frequency(0) >> 8) & 0x07)), 0x03);
     for (int i = 0; i < 4; ++i) c.clock_frame_sequencer();  // steps 3..6; sweep 2->1
-    CHECK_EQ(int(c.read(0x14) & 0x07), 0x03);
+    CHECK_EQ(int(((c.channel_frequency(0) >> 8) & 0x07)), 0x03);
     for (int i = 0; i < 4; ++i) c.clock_frame_sequencer();  // step 7,0,1,2; sweep -> 0x480
-    CHECK_EQ(int(c.read(0x14) & 0x07), 0x04);
+    CHECK_EQ(int(((c.channel_frequency(0) >> 8) & 0x07)), 0x04);
 
     // Clearing negate after a subtraction-mode calculation still disables
     // CH1; a fresh trigger resets the negate-used flag.
@@ -189,7 +189,7 @@ GB_TEST(round18_apu_sweep_pace_zero_and_retrigger) {
     d.write(0x12, 0xF0);
     d.write(0x13, 0x00);
     d.write(0x14, 0x80 | 0x01);  // freq 0x100 -> calc 0x80
-    CHECK_EQ(int(d.read(0x14) & 0x07), 0x00);
+    CHECK_EQ(int(((d.channel_frequency(0) >> 8) & 0x07)), 0x00);
     d.write(0x10, 0x11);  // clear negate -> obsolete negate quirk off
     CHECK_EQ(int(d.read(0x26) & 0x01), 0x00);
     d.write(0x13, 0x00);

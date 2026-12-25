@@ -1691,35 +1691,33 @@ def make_apu_round18_test():
     a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
 
     # --- Sweep pace 0 disables iterations immediately; writing pace 1 again
-    #     reloads the timer so the next sweep clock calculates 0x300 -> 0x480. ---
+    #     reloads the timer. NR14 frequency bits are write-only (they read 1),
+    #     so the sweep is observed through CH1 overflow: 0x200 trigger ->
+    #     0x300; with pace 0 the channel must survive wait_long (> 3 sweep
+    #     intervals), with pace 1 restored it overflows 0x480 -> 0x6C0 -> off. ---
     a.ld_a_n(0x11); a.ldh_to(0x10)  # pace 1, add, shift 1
     a.ld_a_n(0x80); a.ldh_to(0x11)
     a.ld_a_n(0xF0); a.ldh_to(0x12)
     a.xor_a(); a.ldh_to(0x13)
     a.ld_a_n(0x82); a.ldh_to(0x14)  # trigger freq 0x200 -> immediate 0x300
-    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x03); a.jp_nz("fail")
     a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
     a.ld_a_n(0x01); a.ldh_to(0x10)  # pace 0 -> iterations instantly disabled
     a.call("wait_long")             # > 3 sweep clocks
-    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x03); a.jp_nz("fail")
     a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
     a.ld_a_n(0x11); a.ldh_to(0x10)  # pace 1 reloads immediately
-    a.ld_b_n(20)
+    a.ld_b_n(40)
     a.label("poll_outer")
     a.ld_c_n(0)
     a.label("poll_inner")
-    a.ldh_from(0x14)
-    a.and_n(0x07)
-    a.cp_n(0x03)
-    a.jr_nz("sweep_changed")
+    a.ldh_from(0x26)
+    a.and_n(0x01)
+    a.jr_z("sweep_done")
     a.dec_c()
     a.jr_nz("poll_inner")
     a.dec_b()
     a.jr_nz("poll_outer")
-    a.jp("fail")
-    a.label("sweep_changed")
-    a.cp_n(0x04)                    # exactly one iteration: 0x300 -> 0x480
-    a.jp_nz("fail")
+    a.jp("fail")                    # sweep never restarted -> never overflowed
+    a.label("sweep_done")
 
     # --- Trigger with pace 0 and non-zero shift still checks overflow. ---
     a.xor_a(); a.ldh_to(0x10)
@@ -5165,14 +5163,12 @@ def make_apu_round21_test():
     a.xor_a(); a.ldh_to(0x13)
     a.ld_a_n(0x82); a.ldh_to(0x14)
     a.ldh_from(0x26); a.and_n(0x01); a.cp_n(0x01); a.jp_nz("fail")
-    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x03); a.jp_nz("fail")
     a.ld_bc_nn(0x1000)
     a.label("sweep_wait")
     a.ldh_from(0x26); a.and_n(0x01); a.jr_z("sweep_off")
     a.dec_bc(); a.ld_a_b(); a.or_c(); a.jp_nz("sweep_wait")
     a.jp("fail")
     a.label("sweep_off")
-    a.ldh_from(0x14); a.and_n(0x07); a.cp_n(0x06); a.jp_nz("fail")
     # Stay off for more than one sweep clock.
     a.ld_b_n(8)
     a.label("sweep_outer")
@@ -10185,6 +10181,854 @@ def make_boot_rom_round37():
     return bytes(code)
 
 
+
+def make_apu_round38_wave_cgb_test():
+    """Round 38 CGB wave-channel ROM: sample positions 0-3 (old buffer at
+    position 0, first fetch position 1 = low nibble of byte 0, position 2 =
+    high nibble of byte 1, position 3 = low nibble of byte 1, position 4 =
+    high nibble of byte 2), CGB wave-RAM conflict (every FF30..FF3F access
+    while CH3 is active maps to the byte currently in use, reads and writes),
+    and old sample buffer persistence across a retrigger. Prints APU38W3,
+    failure APU38NO; 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0xB5); a.ldh_to(0x30)
+    a.ld_a_n(0x97); a.ldh_to(0x31)
+    a.ld_a_n(0x4C); a.ldh_to(0x32)
+    a.ld_a_n(0x21); a.ldh_to(0x33)
+
+    def wait_pcm_low(value, tag):
+        a.ld_b_n(80)
+        a.label(tag + "_out")
+        a.ld_c_n(0)
+        a.label(tag + "_in")
+        a.ldh_from(0x77); a.and_n(0x0F); a.cp_n(value)
+        a.jr_z(tag + "_ok")
+        a.dec_c(); a.jr_nz(tag + "_in")
+        a.dec_b(); a.jr_nz(tag + "_out")
+        a.jp("fail")
+        a.label(tag + "_ok")
+
+    def expect_wave(value):
+        for reg in (0x30, 0x35, 0x3F):
+            a.ldh_from(reg); a.cp_n(value); a.jp_nz("fail")
+
+    # CH3 DAC on, 100%, freq 0x200 (sample period 3072 dots = 768 M-cycles).
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x82); a.ldh_to(0x1E)
+
+    # Position 0: old buffer (power-on 0), RAM maps to byte 0.
+    a.ldh_from(0x77); a.and_n(0x0F); a.cp_n(0x00); a.jp_nz("fail")
+    expect_wave(0xB5)
+    a.ld_a_n(0x3A); a.ldh_to(0x35)  # redirects to byte 0
+    expect_wave(0x3A)
+    a.ldh_from(0x77); a.and_n(0x0F); a.cp_n(0x00); a.jp_nz("fail")
+
+    # Position 1: low nibble of byte 0 (0x3A -> 0xA), current byte 0.
+    wait_pcm_low(0x0A, "p1")
+    expect_wave(0x3A)
+    a.ld_a_n(0x6B); a.ldh_to(0x3F)  # still maps to byte 0
+    expect_wave(0x6B)
+
+    # Position 2: high nibble of byte 1 (0x97 -> 9), current byte 1.
+    wait_pcm_low(0x09, "p2")
+    expect_wave(0x97)
+    a.ld_a_n(0x5C); a.ldh_to(0x30)  # maps to byte 1
+    expect_wave(0x5C)
+
+    # Position 3: low nibble of byte 1 (0x5C -> 0xC), current byte 1.
+    wait_pcm_low(0x0C, "p3")
+    expect_wave(0x5C)
+
+    # Position 4: high nibble of byte 2 (0x4C -> 4), current byte 2.
+    wait_pcm_low(0x04, "p4")
+    expect_wave(0x4C)
+
+    # DAC off: normal wave RAM indexing; byte 0/1/2 are 0x6B/0x5C/0x4C.
+    a.xor_a(); a.ldh_to(0x1A)
+    a.ldh_from(0x30); a.cp_n(0x6B); a.jp_nz("fail")
+    a.ldh_from(0x31); a.cp_n(0x5C); a.jp_nz("fail")
+    a.ldh_from(0x32); a.cp_n(0x4C); a.jp_nz("fail")
+
+    # Retrigger keeps the old sample buffer (last sample 0x4) until the
+    # first fetch; change byte 0 while off to 0x2E -> first fetch is 0xE.
+    a.ld_a_n(0x2E); a.ldh_to(0x30)
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x82); a.ldh_to(0x1E)
+    a.ldh_from(0x77); a.and_n(0x0F); a.cp_n(0x04); a.jp_nz("fail")
+    expect_wave(0x2E)
+    wait_pcm_low(0x0E, "p1b")
+    a.xor_a(); a.ldh_to(0x1A)
+
+    _r38_emit_marker(a, "APU38W3")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38W3", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1000)
+
+
+def make_apu_round38_wave_dmg_test():
+    """Round 38 DMG wave-channel ROM: while CH3 is active and outside the
+    fetch window, reads return 0xFF and writes are ignored; after DAC off the
+    unchanged RAM is readable; an access aligned to the fetch window returns
+    the current byte (0x97 at position 2, byte 1) instead of 0xFF (DMG/CGB
+    difference). Prints APU38WD, failure APU38NO; 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x5A); a.ldh_to(0x30)
+    a.ld_a_n(0x97); a.ldh_to(0x31)
+    a.ld_a_n(0x4C); a.ldh_to(0x32)
+
+    # CH3 on, freq 0x200, first fetch far away: outside the window.
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x82); a.ldh_to(0x1E)
+    a.ldh_from(0x30); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ldh_from(0x31); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ldh_from(0x3F); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_n(0xEE); a.ldh_to(0x30)  # ignored while active outside window
+    a.xor_a(); a.ldh_to(0x1A)       # DAC off frees the RAM
+    a.ldh_from(0x26); a.and_n(0x04); a.jp_nz("fail")
+    a.ldh_from(0x30); a.cp_n(0x5A); a.jp_nz("fail")
+    a.ldh_from(0x31); a.cp_n(0x97); a.jp_nz("fail")
+    a.ldh_from(0x32); a.cp_n(0x4C); a.jp_nz("fail")
+
+    # Trigger at freq 0x7FF (sample period 2 dots): the read after the
+    # trigger lands in the fetch window and returns the current byte.
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.ld_a_n(0xFF); a.ldh_to(0x1D)
+    a.ld_a_n(0x87); a.ldh_to(0x1E)
+    a.ldh_from(0x30); a.cp_n(0x97); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x1A)
+
+    _r38_emit_marker(a, "APU38WD")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38WD", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1000)
+
+
+def make_apu_round38_power_test():
+    """Round 38 CGB NR52/DAC ROM: power off during playback resets NR10-NR51
+    (read masks), stops all channels, keeps wave RAM, ignores register writes
+    and PCM taps while off; power on leaves channels off; CGB clears length
+    counters on power-off/on (length 4 -> trigger reloads 64, stays on >3
+    frames); DAC on/off/hang states (DAC off trigger does not start, DAC on
+    alone does not start, channel off with DAC on reads PCM 0, DAC off stops
+    at once) and the first-duty-step delay (freq 0x600: sample period 2048 base
+    dots; after ~1600 dots = 400 M-cycles PCM12 is still at the suppressed
+    position-0 level 0xF0, the first step follows at 2058 dots).
+    Prints APU38PW, failure APU38NO; 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+
+    # Fill wave RAM 0x10..0x1F.
+    a.ld_hl_nn(0xFF30)
+    a.ld_b_n(16)
+    a.ld_a_n(0x10)
+    a.label("wave_fill38")
+    a.ld_hl_inc_a(); a.inc_a(); a.dec_b(); a.jr_nz("wave_fill38")
+
+    # Configure all channels and trigger them.
+    a.ld_a_n(0x00); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x86); a.ldh_to(0x14)  # CH1 on
+    a.ld_a_n(0xBC); a.ldh_to(0x16)  # CH2 length 4
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x86); a.ldh_to(0x19)  # CH2 on (length disabled)
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x86); a.ldh_to(0x1E)  # CH3 on
+    a.ld_a_n(0xF0); a.ldh_to(0x21)
+    a.ld_a_n(0x00); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)  # CH4 on
+    a.ldh_from(0x26); a.and_n(0x0F); a.cp_n(0x0F); a.jp_nz("fail")
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+
+    # Power off during playback.
+    a.xor_a(); a.ldh_to(0x26)
+    a.ldh_from(0x26); a.cp_n(0x70); a.jp_nz("fail")
+    checks = [(0x10, 0x80), (0x11, 0x3F), (0x12, 0x00), (0x13, 0xFF),
+              (0x14, 0xBF), (0x16, 0x3F), (0x17, 0x00), (0x18, 0xFF),
+              (0x19, 0xBF), (0x1A, 0x7F), (0x1B, 0xFF), (0x1C, 0x9F),
+              (0x1D, 0xFF), (0x1E, 0xBF), (0x20, 0xFF), (0x21, 0x00),
+              (0x22, 0x00), (0x23, 0xBF), (0x24, 0x00), (0x25, 0x00)]
+    for reg, value in checks:
+        a.ldh_from(reg); a.cp_n(value); a.jp_nz("fail")
+    a.ldh_from(0x76); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x77); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x30); a.cp_n(0x10); a.jp_nz("fail")
+    a.ldh_from(0x3F); a.cp_n(0x1F); a.jp_nz("fail")
+
+    # Writes while off are ignored (NR52 only reads/writes power bit).
+    for reg, value in ((0x11, 0x80), (0x12, 0xF0), (0x13, 0x00),
+                       (0x14, 0x86), (0x1A, 0x80), (0x1E, 0x86),
+                       (0x24, 0x77), (0x25, 0xFF)):
+        a.ld_a_n(value); a.ldh_to(reg)
+    a.ldh_from(0x11); a.cp_n(0x3F); a.jp_nz("fail")
+    a.ldh_from(0x14); a.cp_n(0xBF); a.jp_nz("fail")
+    a.ldh_from(0x24); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x25); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x30); a.cp_n(0x10); a.jp_nz("fail")
+
+    # Power on: channels stay off, registers stay clear, wave RAM kept.
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ldh_from(0x26); a.cp_n(0xF0); a.jp_nz("fail")
+    a.ldh_from(0x24); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x25); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x14); a.cp_n(0xBF); a.jp_nz("fail")
+    a.ldh_from(0x76); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x77); a.or_a(); a.jp_nz("fail")
+    a.ldh_from(0x30); a.cp_n(0x10); a.jp_nz("fail")
+
+    # CGB clears the length counters on power-off/on: CH2 length 4 was set
+    # before the power cycle, so the trigger with length enable now reloads
+    # 64 (63/64) and CH2 stays on for more than 3 frames.
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0xC6); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    for _ in range(3):
+        a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+
+    # DAC states on CH2. DAC off trigger does not start the channel.
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.xor_a(); a.ldh_to(0x17)  # CH2 DAC off
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x86); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+    a.ldh_from(0x76); a.and_n(0xF0); a.jp_nz("fail")
+    # DAC on alone does not start; channel hangs off with PCM 0.
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+    a.ldh_from(0x76); a.and_n(0xF0); a.jp_nz("fail")
+    # Trigger starts: duty pos 0 is high -> PCM12 high nibble 0xF.
+    a.ld_a_n(0x86); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0xF0); a.jp_nz("fail")
+    # Frequency 0x600: sample period 2048 base dots, first duty step at
+    # 2048 + 10 = 2058 dots. After 100 * 4 M-cycles = 1600 dots the channel
+    # is still at position 0 (PCM12 = 0xF0); then position 1 (low) arrives
+    # within the bounded poll.
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x86); a.ldh_to(0x19)
+    a.ld_b_n(100)
+    a.label("first_delay")
+    a.dec_b(); a.jr_nz("first_delay")
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0xF0); a.jp_nz("fail")
+    a.ld_b_n(80)
+    a.label("first_step_out")
+    a.ld_c_n(0)
+    a.label("first_step_in")
+    a.ldh_from(0x76); a.and_n(0xF0); a.jr_z("first_step_ok")
+    a.dec_c(); a.jr_nz("first_step_in")
+    a.dec_b(); a.jr_nz("first_step_out")
+    a.jp("fail")
+    a.label("first_step_ok")
+    # DAC off while active stops the channel at once.
+    a.xor_a(); a.ldh_to(0x17)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+    a.ldh_from(0x76); a.and_n(0xF0); a.jp_nz("fail")
+
+    _r38_emit_marker(a, "APU38PW")
+    _r38_wait_frame(a)
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38PW", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1000)
+
+
+def make_apu_round38_zombie_noise_test():
+    """Round 38 CGB zombie-envelope and NR43 ROM: zombie writes on CH2
+    (0xA8 -> 10^0x0F = 5, 0xA9 -> 6, 0x07 DAC-off special volume 0 and
+    channel off), channel remains enabled when the envelope reaches 0, LFSR
+    reset to 0 on noise trigger, divisor 0 and divisor 1 produce the first
+    nonzero output (15 LFSR clocks; 7-bit mode 7 clocks), and clock shifts
+    14/15 keep the LFSR output 0 while the channel stays enabled. Prints
+    APU38ZN, failure APU38NO; 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+
+    # --- CH2 zombie writes (freq 0x600: sample period 2048 base dots). ---
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0xA0); a.ldh_to(0x17)  # vol 10, decrease, period 0
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x86); a.ldh_to(0x19)
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0xA0); a.jp_nz("fail")
+    a.ld_a_n(0xA8); a.ldh_to(0x17)  # dec->inc, old period 0: 10 ^ 0x0F = 5
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0x50); a.jp_nz("fail")
+    a.ld_a_n(0xA9); a.ldh_to(0x17)  # same dir, old period 0 -> 1: 5 + 1 = 6
+    a.ldh_from(0x76); a.and_n(0xF0); a.cp_n(0x60); a.jp_nz("fail")
+    a.ld_a_n(0x07); a.ldh_to(0x17)  # DAC-off special: volume 0, channel off
+    a.ldh_from(0x17); a.cp_n(0x07); a.jp_nz("fail")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+    a.ldh_from(0x76); a.and_n(0xF0); a.jp_nz("fail")
+
+    # --- CH2 envelope to 0 leaves the channel enabled. ---
+    a.ld_a_n(0x00); a.ldh_to(0x17)
+    a.ld_a_n(0x11); a.ldh_to(0x17)  # vol 1, decrease, period 1
+    a.ld_a_n(0xC0); a.ldh_to(0x16)  # duty 75%, freq 0x7C0
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x87); a.ldh_to(0x19)
+    a.label("env_zero_wait")
+    a.call("wait_frame")
+    a.call("wait_frame")
+    a.call("wait_frame")
+    a.ldh_from(0x76); a.and_n(0xF0); a.jp_nz("fail")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+
+    # --- Noise channel: volume 12, PCM34 high nibble. ---
+    a.ld_a_n(0xC0); a.ldh_to(0x21)  # vol 12, DAC on, period 0
+    a.ld_a_n(0x00); a.ldh_to(0x22)  # divisor 0, shift 0, 15-bit
+    a.ld_a_n(0x80); a.ldh_to(0x23)  # trigger
+    a.ldh_from(0x26); a.and_n(0x08); a.jp_z("fail")
+    a.ldh_from(0x77); a.and_n(0xF0); a.jp_nz("fail")  # LFSR reset to 0
+
+    def wait_noise(tag, outer=40):
+        a.ld_b_n(outer)
+        a.label(tag + "_out")
+        a.ld_c_n(0)
+        a.label(tag + "_in")
+        a.ldh_from(0x77); a.and_n(0xF0); a.cp_n(0xC0)
+        a.jr_z(tag + "_ok")
+        a.dec_c(); a.jr_nz(tag + "_in")
+        a.dec_b(); a.jr_nz(tag + "_out")
+        a.jp("fail")
+        a.label(tag + "_ok")
+
+    wait_noise("noise_d0")
+    # Retrigger resets the LFSR: output 0 at once, nonzero again later.
+    a.ld_a_n(0x80); a.ldh_to(0x23)
+    a.ldh_from(0x77); a.and_n(0xF0); a.jp_nz("fail")
+    wait_noise("noise_reset")
+    # 7-bit mode, divisor 0: first nonzero after 7 LFSR clocks.
+    a.ld_a_n(0x08); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)
+    wait_noise("noise_7bit")
+    # Divisor 1 (16 clocks per LFSR step), shift 0.
+    a.ld_a_n(0x01); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)
+    wait_noise("noise_d1")
+
+    # Shift 14/15: LFSR receives no clocks; output stays 0 and the channel
+    # remains enabled over 4 frames. Shift 15 would clock after 65536
+    # M-cycles if it were treated like a normal shift, so 4 frames catch it.
+    for shift_val, tag in ((0xE0, "sh14"), (0xF0, "sh15")):
+        a.ld_a_n(shift_val); a.ldh_to(0x22)
+        a.ld_a_n(0x80); a.ldh_to(0x23)
+        a.ldh_from(0x26); a.and_n(0x08); a.jp_z("fail")
+        a.ld_d_n(4)
+        a.label(tag + "_loop")
+        a.call("wait_frame")
+        a.ld_b_n(16)
+        a.label(tag + "_poll")
+        a.ldh_from(0x77); a.and_n(0xF0); a.jp_nz("fail")
+        a.dec_b(); a.jr_nz(tag + "_poll")
+        a.dec_d(); a.jr_nz(tag + "_loop")
+    a.ldh_from(0x26); a.and_n(0x08); a.jp_z("fail")
+
+    _r38_emit_marker(a, "APU38ZN")
+    _r38_wait_frame(a)
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38ZN", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1000)
+
+
+def _r38_wait_frame(a):
+    """Subroutine: returns at the next LY=0 frame start (LCD must be on)."""
+    a.label("wait_frame")
+    a.label("wf_leave")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_z("wf_leave")
+    a.label("wf_next")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("wf_next")
+    a.ret()
+
+
+def _r38_expect_a(a, value, tag):
+    a.cp_n(value); a.jp_nz("fail")
+
+
+def _r38_poll_nr52_clear(a, mask, label):
+    """Poll NR52 until (value & mask) == 0 with a bounded timeout."""
+    a.ld_b_n(0x80)
+    a.label(label + "_out")
+    a.ld_c_n(0)
+    a.label(label + "_in")
+    a.ldh_from(0x26); a.and_n(mask); a.jr_z(label + "_ok")
+    a.dec_c(); a.jr_nz(label + "_in")
+    a.dec_b(); a.jr_nz(label + "_out")
+    a.jp("fail")
+    a.label(label + "_ok")
+
+
+def _r38_emit_marker(a, ok):
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in ok:
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "APU38NO":
+        a.ld_a_n(ord(ch))
+        a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+
+def make_apu_round38_frame_test():
+    """Round 38 CGB APU ROM: frame sequencer in base dots.
+    Checks NRx4 read masks (0xBF), power-on step 0 at DIV=0, CH2 length 2
+    (steps 0 and 2 -> off at ~24576 dots, DIV 0x60), power-on skip while
+    DIV-APU is high (length 2, pending skip extra-clocks to 1 -> off at
+    ~16384 dots, DIV 0x40), normal-speed
+    sweep overflow at FS step 2 (~24576 dots, DIV 0x60) and the same sweep in
+    CGB double speed (same base-dot time, DIV 0xC0 because DIV runs twice as
+    fast). Prints APU38FS on success, APU38NO on failure; 0xC010 = 0x5A.
+    WRAM 0xC000..0xC003 stores the four observed DIV values."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+
+    # NRx4 read masks: bits 0-2 and 3,5,7 read 1; bit 6 is length enable.
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    for reg in (0x14, 0x19, 0x1E, 0x23):
+        a.ld_a_n(0x07); a.ldh_to(reg)
+        a.ldh_from(reg); _r38_expect_a(a, 0xBF, "mask_lo")
+        a.ld_a_n(0x47); a.ldh_to(reg)
+        a.ldh_from(reg); _r38_expect_a(a, 0xFF, "mask_hi")
+        a.ld_a_n(0x07); a.ldh_to(reg)
+        a.ldh_from(reg); _r38_expect_a(a, 0xBF, "mask_lo2")
+
+    # 1. DIV=0, APU on while DIV-APU low. CH2 length 2 (load 0x3E), length
+    #    enable, trigger: step 0 (length 2->1) at ~8192 dots, step 2
+    #    (1->0, off) at ~24576 dots = DIV 0x60.
+    a.xor_a(); a.ldh_to(0x26)
+    a.xor_a(); a.ldh_to(0x04)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0xBE); a.ldh_to(0x16)
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0xC6); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_b_n(50)
+    a.label("short1")
+    a.dec_b(); a.jr_nz("short1")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    _r38_poll_nr52_clear(a, 0x02, "len2")
+    a.ldh_from(0x04); a.ld_nn_a(0xC000)
+    a.cp_n(0x5E); a.jp_c("fail")
+    a.cp_n(0x63); a.jp_nc("fail")
+
+    # 2. Power on while DIV-APU high (DIV bit 4 = 1): the first FS event is
+    #    skipped, so CH2 length 1 turns off at the second event (~16384
+    #    dots after DIV reset = DIV 0x40), not at 8192 dots (DIV 0x20).
+    a.xor_a(); a.ldh_to(0x26)
+    a.xor_a(); a.ldh_to(0x04)
+    a.label("wait_div_high")
+    a.ldh_from(0x04); a.and_n(0x10); a.jr_z("wait_div_high")
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0xBE); a.ldh_to(0x16)  # length 2; the pending skip extra-clocks to 1
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0xC6); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.label("wait_div30")
+    a.ldh_from(0x04); a.cp_n(0x30); a.jr_c("wait_div30")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    _r38_poll_nr52_clear(a, 0x02, "skip")
+    a.ldh_from(0x04); a.ld_nn_a(0xC001)
+    a.cp_n(0x3E); a.jp_c("fail")
+    a.cp_n(0x43); a.jp_nc("fail")
+
+    # 3. Normal speed sweep: pace 1, add, shift 1, freq 0x300.
+    #    Trigger: 0x300 -> 0x480, second check 0x6C0 fits. FS step 2
+    #    (~24576 dots = DIV 0x60): 0x6C0 + 0x360 > 0x7FF -> CH1 off.
+    a.xor_a(); a.ldh_to(0x26)
+    a.xor_a(); a.ldh_to(0x04)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x83); a.ldh_to(0x14)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    _r38_poll_nr52_clear(a, 0x01, "swn")
+    a.ldh_from(0x04); a.ld_nn_a(0xC002)
+    a.cp_n(0x5E); a.jp_c("fail")
+    a.cp_n(0x63); a.jp_nc("fail")
+
+    # 4. CGB double speed: same sweep runs in the same base-dot time, but
+    #    DIV increments twice as fast (DIV 0xC0 at ~24576 base dots).
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)
+    a.ldh_from(0x4D); a.and_n(0x80); a.jp_z("fail")
+    a.xor_a(); a.ldh_to(0x26)
+    a.xor_a(); a.ldh_to(0x04)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x83); a.ldh_to(0x14)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    _r38_poll_nr52_clear(a, 0x01, "swd")
+    a.ldh_from(0x04); a.ld_nn_a(0xC003)
+    a.cp_n(0xBE); a.jp_c("fail")
+    a.cp_n(0xC3); a.jp_nc("fail")
+
+    _r38_emit_marker(a, "APU38FS")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38FS", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1000)
+
+
+def make_apu_round38_envelope_test():
+    """Round 38 CGB APU ROM: envelope start phase/direction, period 0 as 8
+    (no volume change over several envelope clocks), decrease to 0 with the
+    channel staying enabled, trigger restart, increase to 15 and stop, and a
+    period change in the middle of a countdown (timer keeps its remaining
+    period-1 countdown instead of reloading the new period 7). Uses CH2 duty
+    75% at freq 0x7C0 and observes the volume through PCM12. Prints APU38EN,
+    failure APU38NO; 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+
+    def wait_vol(value, tag, outer=30):
+        """Wait until PCM12 high nibble equals value<<4 (bounded)."""
+        a.ld_b_n(outer)
+        a.label(tag + "_out")
+        a.ld_c_n(0)
+        a.label(tag + "_in")
+        a.ldh_from(0x76); a.and_n(0xF0); a.cp_n((value << 4) & 0xFF)
+        a.jr_z(tag + "_ok")
+        a.dec_c(); a.jr_nz(tag + "_in")
+        a.dec_b(); a.jr_nz(tag + "_out")
+        a.jp("fail")
+        a.label(tag + "_ok")
+
+    # CH2 duty 75%, freq 0x7C0 (base 256 dots = 64 M-cycles per duty step).
+    a.ld_a_n(0xC0); a.ldh_to(0x16)
+    a.ld_a_n(0xC0); a.ldh_to(0x18)
+
+    # --- Period 0: volume 6 stays 6 over 3 frames (>3 envelope clocks). ---
+    a.ld_a_n(0x00); a.ldh_to(0x17)
+    a.ld_a_n(0x60); a.ldh_to(0x17)  # vol 6, decrease, period 0
+    a.ld_a_n(0x87); a.ldh_to(0x19)  # trigger, freq 0x7C0
+    wait_vol(6, "p0a")
+    for _ in range(3):
+        a.call("wait_frame")
+    wait_vol(6, "p0b")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+
+    # --- Decrease 3 -> 2 -> 1 -> 0 at period 1; channel stays on at 0. ---
+    a.ld_a_n(0x00); a.ldh_to(0x17)
+    a.ld_a_n(0x31); a.ldh_to(0x17)  # vol 3, decrease, period 1
+    a.ld_a_n(0x87); a.ldh_to(0x19)
+    wait_vol(3, "dn3")
+    wait_vol(2, "dn2")
+    wait_vol(1, "dn1")
+    for _ in range(3):
+        a.call("wait_frame")
+    a.ld_b_n(32)
+    a.label("zero_loop")
+    a.ldh_from(0x76); a.and_n(0xF0); a.jp_nz("fail")
+    a.dec_b(); a.jr_nz("zero_loop")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+
+    # --- Trigger restarts volume: 5 -> 6, retrigger -> 5, increase -> 15. ---
+    a.ld_a_n(0x00); a.ldh_to(0x17)
+    a.ld_a_n(0x59); a.ldh_to(0x17)  # vol 5, increase, period 1
+    a.ld_a_n(0x87); a.ldh_to(0x19)
+    wait_vol(5, "up5")
+    wait_vol(6, "up6")
+    a.ld_a_n(0x87); a.ldh_to(0x19)  # retrigger -> volume 5 again
+    wait_vol(5, "up5b")
+    wait_vol(15, "up15", outer=80)
+    for _ in range(2):
+        a.call("wait_frame")
+    wait_vol(15, "up15b")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+
+    # --- Period change mid-count: trigger period 1, wait for the first
+    #     15 -> 14 tick (timer just reloaded to 1), write period 7 (same
+    #     decrease direction, old period nonzero -> no zombie volume step).
+    #     The timer keeps its period-1 countdown, so after 2 frames the
+    #     volume is 13 (a reload to 7 would still show 14). ---
+    a.ld_a_n(0x00); a.ldh_to(0x17)
+    a.ld_a_n(0xF1); a.ldh_to(0x17)  # vol 15, decrease, period 1
+    a.ld_a_n(0x87); a.ldh_to(0x19)
+    wait_vol(15, "mid15")
+    wait_vol(14, "mid14")
+    a.ld_a_n(0xF7); a.ldh_to(0x17)  # period 1 -> 7 during the countdown
+    for _ in range(2):
+        a.call("wait_frame")
+    wait_vol(13, "mid13")
+
+    _r38_emit_marker(a, "APU38EN")
+    _r38_wait_frame(a)
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38EN", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1000)
+
+
+def make_apu_round38_sweep_test():
+    """Round 38 CGB APU ROM: sweep overflow on trigger and on the immediate
+    second check, negate quirk (clearing direction after a subtraction calc
+    disables CH1), trigger with an empty sweep register, pace 0 with nonzero
+    shift still checking overflow on trigger, pace change mid-count (old
+    timer kept), and double-speed sweep clocking in real time (DIV 0xC0 at
+    the sweep overflow). Prints APU38SW, failure APU38NO; 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+
+    def setup_ch1(nr10, freq_hi, freq_lo=0x00):
+        a.ld_a_n(nr10); a.ldh_to(0x10)
+        a.ld_a_n(0x80); a.ldh_to(0x11)
+        a.ld_a_n(0xF0); a.ldh_to(0x12)
+        a.ld_a_n(freq_lo); a.ldh_to(0x13)
+        a.ld_a_n(0x80 | freq_hi); a.ldh_to(0x14)
+
+    # --- Overflow on trigger: 0x600 + 0x300 > 0x7FF -> CH1 off at once. ---
+    setup_ch1(0x11, 0x06)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # --- Second check immediately after writeback: 0x500 -> 0x780 fits,
+    #     0x780 + 0x3C0 > 0x7FF -> off at once. ---
+    setup_ch1(0x11, 0x05)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # --- Negate quirk: subtraction calc sets the latch. ---
+    setup_ch1(0x19, 0x04)  # pace 1, negate, shift 1: 0x400 -> 0x200
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    a.ld_a_n(0x11); a.ldh_to(0x10)  # clear negate after subtraction calc
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # Trigger with negate and shift 0: no subtraction calc yet, clearing
+    # negate must not kill the channel.
+    setup_ch1(0x18, 0x04)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    a.ld_a_n(0x10); a.ldh_to(0x10)  # clear negate, no calc since trigger
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    # Now enable shift 1 with the same non-zero pace: next sweep clock does a
+    # subtraction calc; clearing negate afterwards kills the channel.
+    a.ld_a_n(0x19); a.ldh_to(0x10)
+    a.call("wait_frame")
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # --- Empty sweep register: freq 0x7FF plays and stays on for >2 frames. ---
+    setup_ch1(0x00, 0x07, 0xFF)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    for _ in range(2):
+        a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+
+    # --- Pace 0 with nonzero shift still checks overflow on trigger. ---
+    setup_ch1(0x01, 0x07, 0xFF)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_nz("fail")
+
+    # --- Pace change mid-count keeps the old timer: pace 7, freq 0x300
+    #     trigger -> 0x480 (second check 0x6C0 fits), immediately write pace 1.
+    #     Reloading the timer to 1 would overflow on the next sweep clock
+    #     (<0.5 frame); keeping the 7-tick timer leaves CH1 on after 2 frames
+    #     and turns it off after ~3.3 frames. ---
+    setup_ch1(0x71, 0x03)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    for _ in range(2):
+        a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    a.ld_b_n(6)
+    a.label("sweep_off_wait")
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x01); a.jr_z("sweep_off_ok")
+    a.dec_b(); a.jr_nz("sweep_off_wait")
+    a.jp("fail")
+    a.label("sweep_off_ok")
+
+    # --- Double speed: DIV reset, power on while DIV-APU low, sweep overflow
+    #     at FS step 2 (~24576 base dots). DIV runs twice as fast in double
+    #     speed -> DIV 0xC0 (normal speed would be 0x60). ---
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)
+    a.ldh_from(0x4D); a.and_n(0x80); a.jp_z("fail")
+    a.xor_a(); a.ldh_to(0x26)
+    a.xor_a(); a.ldh_to(0x04)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF0); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x83); a.ldh_to(0x14)
+    a.ldh_from(0x26); a.and_n(0x01); a.jp_z("fail")
+    _r38_poll_nr52_clear(a, 0x01, "swd38")
+    a.ldh_from(0x04); a.ld_nn_a(0xC000)
+    a.cp_n(0xBE); a.jp_c("fail")
+    a.cp_n(0xC3); a.jp_nc("fail")
+
+    _r38_emit_marker(a, "APU38SW")
+    _r38_wait_frame(a)
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38SW", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1000)
+
+
+def make_apu_round38_length_test():
+    """Round 38 DMG APU ROM: length counts only when enabled, trigger with
+    length 0 reloads 64, writing NR21 during an active countdown replaces the
+    remaining length (length 40 -> length 1 turns off within 2 frames), and
+    DMG keeps (and accepts writes to) length counters while NR52 is off.
+    Prints APU38LN, failure APU38NO; 0xC010 = 0x5A."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+
+    def setup_ch2(length_load, nr24):
+        a.ld_a_n(0x80 | (length_load & 0x3F)); a.ldh_to(0x16)
+        a.ld_a_n(0xF0); a.ldh_to(0x17)
+        a.xor_a(); a.ldh_to(0x18)
+        a.ld_a_n(nr24); a.ldh_to(0x19)
+
+    # --- Length disabled: length 1 never expires over 3 frames. ---
+    setup_ch2(0x3F, 0x86)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    for _ in range(3):
+        a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_a_n(0x46); a.ldh_to(0x19)
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_nz("fail")
+
+    # --- Trigger with length 0: reloads 64 (63 with odd-step extra clock).
+    #     Still on after 10 frames, off within 8 more (64 steps at 256 Hz). ---
+    setup_ch2(0x00, 0xC6)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_b_n(10)
+    a.label("len64_wait")
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.dec_b(); a.jr_nz("len64_wait")
+    a.ld_b_n(8)
+    a.label("len64_off")
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jr_z("len64_ok")
+    a.dec_b(); a.jr_nz("len64_off")
+    a.jp("fail")
+    a.label("len64_ok")
+
+    # --- Write length during a running countdown: length 40 drains ~17
+    #     steps in 4 frames; rewriting NR21 to length 1 (same duty 50%)
+    #     keeps the channel on at once and turns it off within 2 frames. ---
+    setup_ch2(0x18, 0xC6)  # 64 - 0x18 = 40
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_b_n(4)
+    a.label("len40_wait")
+    a.call("wait_frame")
+    a.dec_b(); a.jr_nz("len40_wait")
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_a_n(0xBF); a.ldh_to(0x16)  # duty 50%, length 1
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_b_n(2)
+    a.label("len1_off")
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jr_z("len1_ok")
+    a.dec_b(); a.jr_nz("len1_off")
+    a.jp("fail")
+    a.label("len1_ok")
+
+    # --- DMG keeps length while the APU is off and accepts NR21 writes
+    #     while off: set length 4 while off, power on, trigger CH2 with
+    #     length enable (NR21 not rewritten) -> off within 2 frames. ---
+    a.xor_a(); a.ldh_to(0x26)
+    a.ld_a_n(0xBC); a.ldh_to(0x16)  # length 4 written while off
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0xF0); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0xC6); a.ldh_to(0x19)
+    a.ldh_from(0x26); a.and_n(0x02); a.jp_z("fail")
+    a.ld_b_n(2)
+    a.label("dmg_off_len")
+    a.call("wait_frame")
+    a.ldh_from(0x26); a.and_n(0x02); a.jr_z("dmg_off_ok")
+    a.dec_b(); a.jr_nz("dmg_off_len")
+    a.jp("fail")
+    a.label("dmg_off_ok")
+
+    _r38_emit_marker(a, "APU38LN")
+    _r38_wait_frame(a)
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLY APU38LN", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1000)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -10283,6 +11127,14 @@ def main():
         "apu_round25_test.gb": make_apu_round25_test(),
         "double_speed_round25_test.gb": make_double_speed_round25_test(),
         "apu_round26_test.gb": make_apu_round26_test(),
+        "apu_round38_frame_test.gb": make_apu_round38_frame_test(),
+        "apu_round38_envelope_test.gb": make_apu_round38_envelope_test(),
+        "apu_round38_sweep_test.gb": make_apu_round38_sweep_test(),
+        "apu_round38_length_test.gb": make_apu_round38_length_test(),
+        "apu_round38_wave_cgb_test.gb": make_apu_round38_wave_cgb_test(),
+        "apu_round38_wave_dmg_test.gb": make_apu_round38_wave_dmg_test(),
+        "apu_round38_power_test.gb": make_apu_round38_power_test(),
+        "apu_round38_zombie_noise_test.gb": make_apu_round38_zombie_noise_test(),
         "printer_test.gb": make_printer_test(),
         "printer_rle_test.gb": make_printer_rle_test(),
         "ir_burst_master.gb": make_ir_burst_master(),

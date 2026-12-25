@@ -17,7 +17,7 @@ GB_TEST(apu_power_and_register_masks) {
     CHECK_EQ(apu.read(0x11), 0x3F);
     CHECK_EQ(apu.read(0x12), 0x00);
     CHECK_EQ(apu.read(0x13), 0xFF);
-    CHECK_EQ(apu.read(0x14), 0xB8);
+    CHECK_EQ(apu.read(0x14), 0xBF);
     CHECK_EQ(apu.read(0x24), 0x00);
     CHECK_EQ(apu.read(0x25), 0x00);
     CHECK_EQ(apu.read(0x15), 0xFF);
@@ -44,9 +44,9 @@ GB_TEST(apu_power_and_register_masks) {
     apu.write(0x14, 0xFF);
     CHECK_EQ(apu.read(0x14), 0xFF);
     apu.write(0x14, 0x40);  // length enable + freq high bits 0
-    CHECK_EQ(apu.read(0x14), 0xF8);  // bits 7 and 5-3 read 1, bit 6 readable
+    CHECK_EQ(apu.read(0x14), 0xFF);  // all bits read 1, bit 6 readable
     apu.write(0x14, 0x00);
-    CHECK_EQ(apu.read(0x14), 0xB8);
+    CHECK_EQ(apu.read(0x14), 0xBF);
     apu.write(0x1A, 0x80);  // NR30
     CHECK_EQ(apu.read(0x1A), 0xFF);
     apu.write(0x1C, 0x60);  // NR32
@@ -135,7 +135,7 @@ GB_TEST(apu_sweep) {
     apu.write(0x13, 0x00);
     apu.write(0x14, 0x80 | 0x02);  // freq 0x200
     CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
-    CHECK_EQ(apu.read(0x14) & 0x07, 0x03);  // 0x300 high bits
+    CHECK_EQ(((apu.channel_frequency(0) >> 8) & 0x07), 0x03);  // 0x300 high bits
 
     // Frame sequencer steps 0/2/4/6 clock length and sweep; the sweep timer
     // (reloaded with pace 1) expires on step 2: 0x300 + 0x180 = 0x480.
@@ -143,7 +143,7 @@ GB_TEST(apu_sweep) {
     apu.clock_frame_sequencer();  // step 1
     apu.clock_frame_sequencer();  // step 2: sweep -> 0x480
     CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
-    CHECK_EQ(apu.read(0x14) & 0x07, 0x04);
+    CHECK_EQ(((apu.channel_frequency(0) >> 8) & 0x07), 0x04);
     apu.clock_frame_sequencer();  // step 3
     apu.clock_frame_sequencer();  // step 4
     apu.clock_frame_sequencer();  // step 5
@@ -156,7 +156,7 @@ GB_TEST(apu_sweep) {
     apu.write(0x13, 0x00);
     apu.write(0x14, 0x80 | 0x06);  // freq 0x600
     CHECK_EQ(apu.read(0x26) & 0x01, 0x01);
-    CHECK_EQ(apu.read(0x14) & 0x07, 0x03);
+    CHECK_EQ(((apu.channel_frequency(0) >> 8) & 0x07), 0x03);
     apu.write(0x10, 0x11);  // negate cleared
     CHECK_EQ(apu.read(0x26) & 0x01, 0x00);
 }
@@ -1318,16 +1318,16 @@ GB_TEST(apu_quirks_sweep_envelope_frame) {
     sw2.write(0x10, 0x11);  // pace 1, add, shift 1
     sw2.write(0x13, 0x00);
     sw2.write(0x14, 0x80 | 0x02);  // freq 0x200 -> trigger calc 0x300
-    CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x03);
+    CHECK_EQ(int(((sw2.channel_frequency(0) >> 8) & 0x07)), 0x03);
     sw2.write(0x10, 0x01);  // pace 0, shift 1: iterations instantly disabled
     for (int i = 0; i < 40; ++i) {
         sw2.clock_frame_sequencer();  // many sweep clocks must not calculate
-        CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x03);
+        CHECK_EQ(int(((sw2.channel_frequency(0) >> 8) & 0x07)), 0x03);
         CHECK_EQ(sw2.read(0x26) & 0x01, 0x01);
     }
     sw2.write(0x10, 0x11);  // period non-zero again: timer reloaded to 1
     int sweep_clocks = 0;
-    while ((sw2.read(0x14) & 0x07) == 0x03 && sweep_clocks < 20) {
+    while ((((sw2.channel_frequency(0) >> 8) & 0x07)) == 0x03 && sweep_clocks < 20) {
         const int step = sw2.frame_step();
         sw2.clock_frame_sequencer();
         if (step == 2 || step == 6) ++sweep_clocks;
@@ -1335,7 +1335,7 @@ GB_TEST(apu_quirks_sweep_envelope_frame) {
     // Pace 0 writes disable sweep iterations immediately; setting a non-zero
     // pace reloads the timer, so the next sweep clock calculates: 0x300 -> 0x480.
     CHECK_EQ(sweep_clocks, 1);
-    CHECK_EQ(int(sw2.read(0x14) & 0x07), 0x04);
+    CHECK_EQ(int(((sw2.channel_frequency(0) >> 8) & 0x07)), 0x04);
     CHECK_EQ(sw2.read(0x26) & 0x01, 0x01);
 
     // --- Envelope period 0 counts as 8 for the envelope timer ---

@@ -187,7 +187,7 @@ GB_TEST(round21_apu_sweep_overflow_and_envelope_rate) {
     a.write(0x13, 0x00);
     a.write(0x14, 0x82);
     CHECK(a.channel_enabled(0));
-    CHECK_EQ(int(a.read(0x14) & 0x07), 0x03);
+    CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x03);
     int sweep_clocks = 0;
     int steps = 0;
     while (a.channel_enabled(0) && steps < 64) {
@@ -200,7 +200,7 @@ GB_TEST(round21_apu_sweep_overflow_and_envelope_rate) {
     CHECK(!a.channel_enabled(0));
     CHECK_EQ(int(a.read(0x26) & 0x01), 0x00);
     // The second sweep clock commits 0x480 + 0x240 = 0x6C0 (NR14 low bits 6).
-    CHECK_EQ(int(a.read(0x14) & 0x07), 0x06);
+    CHECK_EQ(int(((a.channel_frequency(0) >> 8) & 0x07)), 0x06);
     // Once off the channel stays off through further sweep clocks.
     for (int i = 0; i < 32; ++i) {
         a.clock_frame_sequencer();
@@ -254,7 +254,7 @@ GB_TEST(round21_apu_sweep_overflow_and_envelope_rate) {
     CHECK_EQ(int(d.channel_volume(1)), 15);
     CHECK(d.channel_enabled(1));
     // The frame sequencer clocking does not lose the CH2 frequency (0x600).
-    CHECK_EQ(int(d.read(0x19) & 0x07), 0x06);
+    CHECK_EQ(int(((d.channel_frequency(1) >> 8) & 0x07)), 0x06);
 }
 
 // ---------------------------------------------------------------------------

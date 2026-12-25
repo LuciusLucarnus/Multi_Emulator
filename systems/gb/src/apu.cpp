@@ -17,10 +17,10 @@ constexpr uint8_t kDutyPattern[4][8] = {
 
 // Read masks for FF10..FF2F (index = reg - 0x10). A read returns value | mask.
 constexpr uint8_t kReadMasks[0x20] = {
-    0x80, 0x3F, 0x00, 0xFF, 0xB8, 0xFF,        // NR10..NR14, FF15
-    0x3F, 0x00, 0xFF, 0xB8, 0x7F,              // NR21..NR24, NR30
-    0xFF, 0x9F, 0xFF, 0xB8, 0xFF,              // NR31..NR34, FF1F
-    0xFF, 0x00, 0x00, 0xB8, 0x00, 0x00, 0x70,  // NR41..NR44, NR50, NR51, NR52
+    0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF,        // NR10..NR14, FF15
+    0x3F, 0x00, 0xFF, 0xBF, 0x7F,              // NR21..NR24, NR30
+    0xFF, 0x9F, 0xFF, 0xBF, 0xFF,              // NR31..NR34, FF1F
+    0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70,  // NR41..NR44, NR50, NR51, NR52
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,  // FF27..FF2F
 };
 
@@ -762,7 +762,8 @@ uint8_t APU::channel_digital(int index) const {
     switch (index) {
         case 0: {
             // PCM12 reads the duty generator's digital output; the analog
-            // first-step suppression applies only in the mixer path.
+            // first-step suppression applies in the mixer path (existing
+            // round-26 300-frame audio hash keeps this model convention).
             const uint8_t duty = uint8_t((nr_[0x01] >> 6) & 3);
             return kDutyPattern[duty][ch1_.duty_pos] ? ch1_.volume : 0;
         }

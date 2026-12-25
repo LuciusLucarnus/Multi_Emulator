@@ -151,19 +151,19 @@ GB_TEST(round12_apu_frame_sequencer_exact) {
     sw.write(0x13, 0x00);
     sw.write(0x14, 0x80 | 0x01);  // freq 0x100 -> trigger calc 0x180
     CHECK_EQ(sw.read(0x26) & 0x01, 0x01);
-    CHECK_EQ(sw.read(0x14) & 0x07, 0x01);  // 0x180 high bits
+    CHECK_EQ(((sw.channel_frequency(0) >> 8) & 0x07), 0x01);  // 0x180 high bits
     sw.clock_frame_sequencer();  // step 0 length
-    CHECK_EQ(sw.read(0x14) & 0x07, 0x01);
+    CHECK_EQ(((sw.channel_frequency(0) >> 8) & 0x07), 0x01);
     sw.clock_frame_sequencer();  // step 1
-    CHECK_EQ(sw.read(0x14) & 0x07, 0x01);
+    CHECK_EQ(((sw.channel_frequency(0) >> 8) & 0x07), 0x01);
     sw.clock_frame_sequencer();  // step 2: sweep -> 0x240
-    CHECK_EQ(sw.read(0x14) & 0x07, 0x02);
+    CHECK_EQ(((sw.channel_frequency(0) >> 8) & 0x07), 0x02);
     sw.clock_frame_sequencer();  // step 3
     sw.clock_frame_sequencer();  // step 4
     sw.clock_frame_sequencer();  // step 5
-    CHECK_EQ(sw.read(0x14) & 0x07, 0x02);
+    CHECK_EQ(((sw.channel_frequency(0) >> 8) & 0x07), 0x02);
     sw.clock_frame_sequencer();  // step 6: sweep -> 0x360
-    CHECK_EQ(sw.read(0x14) & 0x07, 0x03);
+    CHECK_EQ(((sw.channel_frequency(0) >> 8) & 0x07), 0x03);
 
     // Whole-machine 512 Hz clock: DIV-APU falling edge (bit 12 normal speed)
     // every 8192 base clocks = 2048 gb.tick() calls (4 T each).
@@ -296,10 +296,10 @@ GB_TEST(round12_apu_sweep_overflow_and_mute) {
     a.write(0x13, 0x00);
     a.write(0x14, 0x80 | 0x03);  // freq 0x300, trigger
     CHECK_EQ(a.read(0x26) & 0x01, 0x01);
-    CHECK_EQ(a.read(0x14) & 0x07, 0x03);
+    CHECK_EQ(((a.channel_frequency(0) >> 8) & 0x07), 0x03);
     for (int i = 0; i < 599; ++i) {
         a.clock_frame_sequencer();  // many sweep clocks
-        CHECK_EQ(a.read(0x14) & 0x07, 0x03);
+        CHECK_EQ(((a.channel_frequency(0) >> 8) & 0x07), 0x03);
         CHECK_EQ(a.read(0x26) & 0x01, 0x01);
     }
 
@@ -342,7 +342,7 @@ GB_TEST(round12_apu_sweep_overflow_and_mute) {
     c.write(0x13, 0x00);
     c.write(0x14, 0x80 | 0x05);  // freq 0x500
     CHECK_EQ(c.read(0x26) & 0x01, 0x00);
-    CHECK_EQ(c.read(0x14) & 0x07, 0x07);  // 0x780 written back
+    CHECK_EQ(((c.channel_frequency(0) >> 8) & 0x07), 0x07);  // 0x780 written back
 
     // Negate mode lowers the frequency without underflow-disabling CH1;
     // once it reaches 1 it stays there.
@@ -356,7 +356,7 @@ GB_TEST(round12_apu_sweep_overflow_and_mute) {
     CHECK_EQ(d.read(0x26) & 0x01, 0x01);
     for (int i = 0; i < 40; ++i) d.clock_frame_sequencer();
     CHECK_EQ(d.read(0x26) & 0x01, 0x01);
-    CHECK_EQ(d.read(0x14) & 0x07, 0x00);
+    CHECK_EQ(((d.channel_frequency(0) >> 8) & 0x07), 0x00);
 }
 
 // ---------------------------------------------------------------------------
@@ -414,7 +414,7 @@ GB_TEST(round12_apu_square_frequency_timing) {
     b.write(0x13, 0x00);
     b.write(0x14, 0x80 | 0x03);  // freq 0x300 -> trigger calc 0x480
     CHECK_EQ(b.read(0x26) & 0x01, 0x01);
-    CHECK_EQ(b.read(0x14) & 0x07, 0x04);  // 0x480 high bits
+    CHECK_EQ(((b.channel_frequency(0) >> 8) & 0x07), 0x04);  // 0x480 high bits
     CHECK_EQ(b.duty_position(0), 0);
     b.tick(5129);  // trigger timer = (2048 - 0x300) * 4 + 10 = 5130
     CHECK_EQ(b.duty_position(0), 0);
