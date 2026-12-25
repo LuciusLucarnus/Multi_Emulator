@@ -241,6 +241,9 @@ public:
     void write(uint16_t addr, uint8_t value) override;
     void tick() override;
     uint8_t pending_interrupts() const override { return uint8_t(ie_ & if_ & 0x1F); }
+    uint8_t interrupt_enable() const override { return ie_; }
+    uint8_t interrupt_flag() const override { return uint8_t(if_ & 0x1F); }
+    uint8_t halt_wake_delay_mcycles() const override { return hardware_cgb_ ? 1 : 0; }
     void acknowledge_interrupt(uint8_t bit) override { if_ = uint8_t(if_ & ~(1u << bit)); }
     void cpu_stop() override;
     void cpu_stop_wait_done() override;
@@ -252,10 +255,10 @@ public:
         const uint8_t mask = uint8_t(1u << (bit & 7));
         const bool was_set = (if_ & mask) != 0;
         if_ = uint8_t(if_ | mask);
-        // A new enabled interrupt request from a peripheral that keeps running
-        // (serial, PPU) terminates a STOP low-power halt like an interrupt
-        // event; pending IF bits written by hand do not (see stop_wake_irq_mask_).
-        if (!was_set && cpu_.stop_halt) stop_wake_irq_mask_ = uint8_t(stop_wake_irq_mask_ | mask);
+        // Low-power STOP is ended only by a joypad edge (Pan Docs STOP chart,
+        // SameBoy stop mode). Serial/PPU/timer requests set IF and are
+        // serviced after wake, but never terminate STOP themselves.
+        (void)was_set;
     }
 
 private:
@@ -286,9 +289,10 @@ private:
     // effective after the boot ROM is unmapped (SameBoy memory.c condition).
     uint8_t key0_ = 0;
     bool stop_switching_ = false;
-    // Interrupt bits requested while the CPU is in STOP low-power halt since
-    // STOP was entered. Serialized in GB27 v4 so a state saved inside STOP
-    // keeps its pending wake sources; legacy blocks reset it to 0.
+    // Legacy GB27 v4 byte kept in the serialized layout (no version bump in
+    // round 37). It is always 0 now: low-power STOP wakes only on joypad, so
+    // no interrupt request is recorded here. Old states still load the byte
+    // but it has no effect.
     uint8_t stop_wake_irq_mask_ = 0;
     bool sgb_hardware_ = false;
     uint32_t rom_checksum_ = 0;  // FNV-1a of the loaded cartridge ROM

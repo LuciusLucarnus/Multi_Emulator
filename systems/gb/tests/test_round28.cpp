@@ -280,6 +280,8 @@ struct IePushBus : public GBBus {
     }
     void tick() override { ++ticks; }
     uint8_t pending_interrupts() const override { return uint8_t(ie & if_ & 0x1F); }
+    uint8_t interrupt_enable() const override { return ie; }
+    uint8_t interrupt_flag() const override { return uint8_t(if_ & 0x1F); }
     void acknowledge_interrupt(uint8_t bit) override {
         acked = uint8_t(acked | (1u << bit));
         if_ = uint8_t(if_ & ~(1u << bit));
@@ -1069,12 +1071,13 @@ GB_TEST(round28_cpu_halt_bug_ei_and_interrupt_abort) {
         CHECK_EQ(t.cpu.step(), 4);
         CHECK(t.cpu.halted);
         t.bus.pending = 0x04;
-        CHECK_EQ(t.cpu.step(), 4);  // wake-up step
+        CHECK_EQ(t.cpu.step(), 4);  // wake and execute INC A in one step
         CHECK(!t.cpu.halted);
-        CHECK_EQ(int(t.cpu.pc), 0x0101);
-        CHECK_EQ(t.cpu.step(), 4);
         CHECK_EQ(int(t.cpu.a), 1);
         CHECK_EQ(int(t.cpu.pc), 0x0102);
+        CHECK_EQ(t.cpu.step(), 4);  // next NOP executes once
+        CHECK_EQ(int(t.cpu.a), 1);
+        CHECK_EQ(int(t.cpu.pc), 0x0103);
     }
 
     // EI;EI: IME enables after the second EI (the delay is not extended).

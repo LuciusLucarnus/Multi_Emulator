@@ -600,13 +600,10 @@ GB_TEST(round15_cpu_halt_bug_with_open_ie_system) {
         CHECK_EQ(f.gb.cpu().pc, 0xC001);
         CHECK_EQ(f.gb.step_instruction(), 4);  // remains halted
         f.gb.write(0xFF0F, 0x04);              // timer flag rises
-        CHECK_EQ(f.gb.step_instruction(), 4);  // wake-up internal cycle
+        CHECK_EQ(f.gb.step_instruction(), 4);  // wake and execute INC A in one step
         CHECK(!f.gb.cpu().halted);
-        CHECK_EQ(f.gb.cpu().pc, 0xC001);
-        CHECK_EQ(int(f.gb.cpu().a), 0x01);
-        CHECK_EQ(f.gb.step_instruction(), 4);  // INC A executes once
-        CHECK_EQ(int(f.gb.cpu().a), 0x02);
         CHECK_EQ(f.gb.cpu().pc, 0xC002);
+        CHECK_EQ(int(f.gb.cpu().a), 0x02);
         CHECK_EQ(int(f.gb.read(0xFF0F) & 0x04), 0x04);
     }
 }

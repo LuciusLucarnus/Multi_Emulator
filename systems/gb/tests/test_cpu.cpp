@@ -1187,12 +1187,13 @@ GB_TEST(cpu_halt_wake) {
     t.step();
     CHECK(t.cpu.halted);
     t.bus.pending = 0x02;
-    CHECK_EQ(t.step(), 4);  // wake-up step
+    CHECK_EQ(t.step(), 4);  // wake and execute INC A in one step (no extra M)
     CHECK(!t.cpu.halted);
-    CHECK_EQ(t.cpu.pc, 0x0101);
-    CHECK_EQ(t.step(), 4);  // INC A executes normally
     CHECK_EQ(t.cpu.a, 0x02);
     CHECK_EQ(t.cpu.pc, 0x0102);
+    CHECK_EQ(t.step(), 4);  // next NOP executes once
+    CHECK_EQ(t.cpu.a, 0x02);
+    CHECK_EQ(t.cpu.pc, 0x0103);
 }
 
 GB_TEST(cpu_halt_bug) {

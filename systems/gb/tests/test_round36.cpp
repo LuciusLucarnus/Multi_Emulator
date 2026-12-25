@@ -817,12 +817,13 @@ GB_TEST(round36_halt_ppu_modes_stat_and_host_lcdc) {
         CHECK(saw_mode0);
         CHECK(gb.cpu().halted);
         CHECK_EQ(int(gb.cpu().pc), 0xC001);
-        CHECK_EQ(gb.step_instruction(), 4);  // wake-up step
+        CHECK_EQ(gb.step_instruction(), 4);  // wake and execute INC A in one step
         CHECK(!gb.cpu().halted);
-        CHECK_EQ(int(gb.cpu().pc), 0xC001);
-        CHECK_EQ(int(gb.cpu().a), 0);
-        gb.step_instruction();  // INC A
+        CHECK_EQ(int(gb.cpu().pc), 0xC002);
         CHECK_EQ(int(gb.cpu().a), 1);
+        gb.step_instruction();  // second INC A at 0xC002
+        CHECK_EQ(int(gb.cpu().a), 2);
+        CHECK_EQ(int(gb.cpu().pc), 0xC003);
     }
 }
 

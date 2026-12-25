@@ -91,7 +91,7 @@ EXPORTS+=',_malloc,_free'
 
 em++ -std=c++17 -O2 -flto \
   -Iinclude \
-  src/cpu.cpp src/timer.cpp src/serial.cpp src/joypad.cpp src/cartridge.cpp \
+  src/cpu.cpp src/cpu_cycles.cpp src/timer.cpp src/serial.cpp src/joypad.cpp src/cartridge.cpp \
   src/ppu.cpp src/apu.cpp src/sgb.cpp src/gameboy.cpp src/gb_adapter.cpp src/printer.cpp \
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createGbCore \
   -sENVIRONMENT=web,node \

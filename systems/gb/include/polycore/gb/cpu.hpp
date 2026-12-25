@@ -114,6 +114,7 @@ private:
     void execute(uint8_t opcode);
     void cb_instruction();
     void handle_interrupt(uint8_t bit);
+    void dispatch_interrupt_after_m1();
     void lock(uint8_t opcode);
     bool condition(int index) const;
     void set_flag(uint8_t flag, bool on);

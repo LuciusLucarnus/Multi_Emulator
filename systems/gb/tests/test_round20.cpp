@@ -496,13 +496,11 @@ GB_TEST(round20_cpu_halt_wake_by_timer) {
         CHECK(uint16_t(f.gb.timer().system_counter() - counter_at_halt) > 0);
         CHECK_EQ(int(f.gb.read(0xFF0F) & 0x04), 0x04);
         CHECK(f.gb.cpu().halted);  // flag rose during the cycle, wake comes next
-        CHECK_EQ(f.gb.step_instruction(), 4);  // wake-up internal cycle
+        CHECK_EQ(f.gb.step_instruction(), 4);  // wake and execute INC A in one step
         CHECK(!f.gb.cpu().halted);
-        CHECK_EQ(f.gb.cpu().pc, 0xC001);
-        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x04), 0x04);  // IME=0: still pending
-        CHECK_EQ(f.gb.step_instruction(), 4);  // INC A executes once
-        CHECK_EQ(int(f.gb.cpu().a), 1);
         CHECK_EQ(f.gb.cpu().pc, 0xC002);
+        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x04), 0x04);  // IME=0: still pending
+        CHECK_EQ(int(f.gb.cpu().a), 1);
         CHECK_EQ(int(f.gb.read(0xFF05)), 0x80);  // TIMA reloaded from TMA
         CHECK_EQ(f.gb.step_instruction(), 4);
         CHECK_EQ(int(f.gb.cpu().a), 2);
@@ -571,13 +569,11 @@ GB_TEST(round20_cpu_halt_wake_by_serial) {
         CHECK_EQ(int(f.gb.serial_log()[0]), 0xA5);
         CHECK_EQ(f.gb.read(0xFF0F) & 0x08, 0x08);
         CHECK(f.gb.cpu().halted);  // IF rose during the cycle, wake comes next
-        CHECK_EQ(f.gb.step_instruction(), 4);  // wake-up internal cycle
+        CHECK_EQ(f.gb.step_instruction(), 4);  // wake and execute INC A in one step
         CHECK(!f.gb.cpu().halted);
-        CHECK_EQ(f.gb.cpu().pc, 0xC001);
-        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);  // IME=0: still pending
-        CHECK_EQ(f.gb.step_instruction(), 4);  // INC A executes once
-        CHECK_EQ(int(f.gb.cpu().a), 1);
         CHECK_EQ(f.gb.cpu().pc, 0xC002);
+        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);  // IME=0: still pending
+        CHECK_EQ(int(f.gb.cpu().a), 1);
     }
 
     // IME=1: a partner byte completing an external-clock transfer wakes HALT
@@ -638,22 +634,28 @@ GB_TEST(round20_cpu_stop_low_power_serial_wake_and_frozen_timer) {
         int guard = 0;
         while ((f.gb.read(0xFF0F) & 0x08) == 0 && guard++ < 2000) {
             CHECK_EQ(f.gb.step_instruction(), 4);
-            // The step that completes the serial transfer also consumes the
-            // wake request; every earlier cycle stays halted and frozen.
-            if ((f.gb.read(0xFF0F) & 0x08) == 0) {
-                CHECK(f.gb.stop_halted());
-                CHECK_EQ(int(f.gb.timer().system_counter()), 0);
-                CHECK_EQ(int(f.gb.read(0xFF05)), int(tima_after_stop));
-                CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
-            }
+            CHECK(f.gb.stop_halted());
+            CHECK_EQ(int(f.gb.timer().system_counter()), 0);
+            CHECK_EQ(int(f.gb.read(0xFF05)), int(tima_after_stop));
+            CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         }
         CHECK(guard < 2000);
-        CHECK(!f.gb.stop_halted());  // serial wake request ended STOP
         CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);
+        CHECK(f.gb.stop_halted());  // serial IF does NOT end low-power STOP
         CHECK_EQ(int(f.gb.read(0xFF01)), 0xFF);
         CHECK_EQ(f.gb.serial_log().size(), size_t(1));
         CHECK_EQ(int(f.gb.serial_log()[0]), 0xA5);
-        CHECK_EQ(f.gb.cpu().pc, 0xC002);
+        for (int i = 0; i < 20; ++i) {
+            CHECK_EQ(f.gb.step_instruction(), 4);
+            CHECK(f.gb.stop_halted());
+            CHECK_EQ(int(f.gb.timer().system_counter()), 0);
+        }
+        // Only a joypad edge ends STOP; the serial IF bit stays pending.
+        f.gb.set_buttons(buttons::kA);
+        CHECK_EQ(f.gb.step_instruction(), 4);  // STOP wake cycle
+        CHECK(!f.gb.stop_halted());
+        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);
+        CHECK_EQ(int(f.gb.cpu().pc), 0xC002);
         CHECK_EQ(f.gb.step_instruction(), 4);  // INC A executes once; timer resumes
         CHECK(f.gb.timer().system_counter() > 0);
         CHECK_EQ(int(f.gb.cpu().a), 1);
@@ -662,7 +664,7 @@ GB_TEST(round20_cpu_stop_low_power_serial_wake_and_frozen_timer) {
         CHECK_EQ(int(f.gb.cpu().a), 2);
     }
 
-    // IME=1: after the serial wake, the pending serial interrupt is dispatched
+    // IME=1: after the joypad wake, the pending serial interrupt is dispatched
     // with the return address after STOP (C002).
     {
         GbCpuFixture f;
@@ -677,10 +679,15 @@ GB_TEST(round20_cpu_stop_low_power_serial_wake_and_frozen_timer) {
         int guard = 0;
         while ((f.gb.read(0xFF0F) & 0x08) == 0 && guard++ < 2000) {
             CHECK_EQ(f.gb.step_instruction(), 4);
-            if ((f.gb.read(0xFF0F) & 0x08) == 0) CHECK(f.gb.stop_halted());
+            CHECK(f.gb.stop_halted());
         }
         CHECK(guard < 2000);
-        CHECK(!f.gb.stop_halted());  // serial wake request ended STOP
+        CHECK_EQ(int(f.gb.read(0xFF0F) & 0x08), 0x08);
+        CHECK(f.gb.stop_halted());  // serial IF does NOT end low-power STOP
+        CHECK_EQ(f.gb.cpu().pc, 0xC002);
+        f.gb.set_buttons(buttons::kA);
+        CHECK_EQ(f.gb.step_instruction(), 4);  // joypad wake cycle
+        CHECK(!f.gb.stop_halted());
         CHECK_EQ(f.gb.cpu().pc, 0xC002);
         CHECK_EQ(f.gb.step_instruction(), 20);  // serial interrupt dispatch
         CHECK_EQ(int(f.gb.cpu().pc), 0x0058);
@@ -691,9 +698,9 @@ GB_TEST(round20_cpu_stop_low_power_serial_wake_and_frozen_timer) {
         CHECK_EQ(int(f.gb.cpu().a), 0);
     }
 
-    // A hand-written pending interrupt flag does not wake STOP (only a fresh
-    // peripheral request or a joypad edge does); the timer stays frozen and
-    // cannot raise a request while the CPU is stopped.
+    // A hand-written pending interrupt flag and the frozen timer do not wake
+    // STOP (only a joypad edge does); the timer stays frozen and cannot raise
+    // a request while the CPU is stopped.
     {
         GbCpuFixture f;
         CHECK(f.load(rom, {0x10, 0x00, 0x3C}));  // STOP 0; INC A

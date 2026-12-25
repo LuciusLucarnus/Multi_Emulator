@@ -903,8 +903,9 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     if (cgb_rom.empty() || dmg_rom.empty()) return;
     std::string error;
 
-    // Build a mid-STOP CGB state with a real pending interrupt edge while
-    // halted: serial completes during STOP -> IF serial set, wake mask 0x08.
+    // Build a mid-STOP CGB state with a real pending interrupt while halted:
+    // serial completes during STOP -> IF serial set, CPU stays in STOP until
+    // a joypad edge (the legacy wake-mask byte stays 0).
     // Double speed makes the APU clock phase non-zero as well.
     GameBoy gb;
     CHECK_MSG(gb.load_rom(cgb_rom, &error), error);
@@ -935,11 +936,11 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     CHECK(!gb.stop_waiting());
     CHECK_EQ(gb.stop_wake_irq_mask(), 0);
     int ticks = 0;
-    while (gb.stop_wake_irq_mask() == 0 && ticks++ < 5000) gb.tick();
+    while ((gb.pending_interrupts() & 0x08) == 0 && ticks++ < 5000) gb.tick();
     CHECK(ticks < 5000);
-    CHECK_EQ(int(gb.stop_wake_irq_mask()), 0x08);
+    CHECK_EQ(int(gb.stop_wake_irq_mask()), 0);  // R37: mask is never set
     CHECK_EQ(int(gb.pending_interrupts()), 0x08);
-    CHECK(gb.stop_halted());  // peripheral event recorded, CPU still halted
+    CHECK(gb.stop_halted());  // serial IF does not wake STOP, CPU still halted
     const std::vector<uint8_t> blob = gb.save_state();
     CHECK_EQ(blob.size() > 0, true);
     size_t start = 0;
@@ -952,7 +953,7 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     CHECK_EQ(len, uint32_t(14316));
     const size_t payload = start + 12;
     CHECK_EQ(int(blob[payload + len - 103]), int(gb.apu().clock_phase()));  // R29 phase
-    CHECK_EQ(int(blob[payload + len - 102]), 0x08);  // R30 STOP wake mask
+    CHECK_EQ(int(blob[payload + len - 102]), 0);  // R30 STOP wake mask (legacy, always 0)
     CHECK_EQ(int(blob[payload + len - 101]), 2);     // R31 CGB revision E
     for (int i = 0; i < 96; ++i) CHECK_EQ(int(blob[payload + len - 100 + i]), 0);  // extra OAM
     CHECK_EQ(int(blob[payload + len - 4]), 0);      // R33 Timer cycle-B byte
@@ -965,7 +966,7 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     CHECK(copy.save_state() == blob);
     CHECK(copy.stop_halted());
     CHECK(copy.double_speed());
-    CHECK_EQ(int(copy.stop_wake_irq_mask()), 0x08);
+    CHECK_EQ(int(copy.stop_wake_irq_mask()), 0);
     CHECK_EQ(int(copy.pending_interrupts()), 0x08);
     CHECK_EQ(int(copy.apu().clock_phase()), int(gb.apu().clock_phase()));
 
@@ -981,10 +982,20 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
         CHECK_EQ(v, 3u);
         CHECK_EQ(l, 8352u + 5855u + 6u + 1u);
     }
+    // Old states could have a non-zero mask byte (e.g. 0x08). It still loads
+    // and round-trips as a field, but no longer wakes STOP.
+    std::vector<uint8_t> old_mask_blob = blob;
+    old_mask_blob[payload + len - 102] = 0x08;
+    reseal(old_mask_blob);
     GameBoy legacy3;
     CHECK_MSG(legacy3.load_rom(cgb_rom, &error), error);
-    CHECK_MSG(legacy3.load_state(blob, &error), error);  // dirty mask 0x08
+    CHECK_MSG(legacy3.load_state(old_mask_blob, &error), error);
     CHECK_EQ(int(legacy3.stop_wake_irq_mask()), 0x08);
+    CHECK(legacy3.stop_halted());
+    for (int i = 0; i < 20; ++i) {
+        CHECK_EQ(legacy3.step_instruction(), 4);
+        CHECK(legacy3.stop_halted());  // old mask bit 0x08 does not wake STOP
+    }
     CHECK_MSG(legacy3.load_state(v3, &error), error);
     CHECK_EQ(int(legacy3.stop_wake_irq_mask()), 0);
     CHECK(legacy3.stop_halted());
@@ -1075,13 +1086,20 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
         CHECK_EQ(int(old12.stop_wake_irq_mask()), 0);
     }
 
-    // 300-frame exact round-trip from the mid-STOP state: both machines wake
-    // on the recorded interrupt edge and stay byte-identical afterwards.
+    // 300-frame exact round-trip from the mid-STOP state: both stay halted on
+    // the pending serial IF until a joypad edge wakes them, then stay
+    // byte-identical.
     GameBoy a, b;
     CHECK_MSG(a.load_rom(cgb_rom, &error), error);
     CHECK_MSG(a.load_state(blob, &error), error);
     CHECK_MSG(b.load_rom(cgb_rom, &error), error);
     CHECK_MSG(b.load_state(blob, &error), error);
+    a.step_instruction();
+    b.step_instruction();
+    CHECK(a.stop_halted());  // pending serial IF does not wake STOP
+    CHECK(b.stop_halted());
+    a.set_buttons(buttons::kA);
+    b.set_buttons(buttons::kA);
     a.step_instruction();
     b.step_instruction();
     CHECK(!a.stop_halted());

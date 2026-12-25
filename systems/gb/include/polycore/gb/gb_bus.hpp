@@ -31,6 +31,14 @@ public:
     virtual void tick() = 0;
     // IE & IF & 0x1F.
     virtual uint8_t pending_interrupts() const = 0;
+    // Separate IE and IF views used by the exact dispatch sampling: IE is
+    // read after the high PC push (M3), IF after the low PC push (M4).
+    virtual uint8_t interrupt_enable() const { return pending_interrupts(); }
+    virtual uint8_t interrupt_flag() const { return pending_interrupts(); }
+    // Extra M-cycles before an IME=1 interrupt dispatch from HALT. DMG/SGB
+    // have none (Mooneye halt_ime1_timing2-GS passes); CGB adds 1 M-cycle
+    // (TCAGBD: +4 clocks; Mooneye test fails on CGB). MODEL VALUE for CGB.
+    virtual uint8_t halt_wake_delay_mcycles() const { return 0; }
     // Clear the serviced bit in IF.
     virtual void acknowledge_interrupt(uint8_t bit) = 0;
     // Called after the STOP opcode (and its padding byte) was fetched.

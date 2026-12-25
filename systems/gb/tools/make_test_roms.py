@@ -9692,6 +9692,499 @@ def make_win_oam_dma_round36_test():
                      code=code, code_limit=0x1800)
 
 
+# ---------------------------------------------------------------------------
+# Round 37: exact SM83 CPU ROMs (interrupts, HALT/EI, STOP, speed switch,
+# cycle timing, undefined lock, boot-ROM end state) and the 256-byte DMG boot
+# ROM used by test_round37.cpp.
+# ---------------------------------------------------------------------------
+
+
+def _r37_finish(a, marker):
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    _emit_serial_text(a, marker + "OK")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE)
+    a.ld_nn_a(0xC010)
+    _emit_serial_text(a, marker + "NO")
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+
+
+def make_cpu_cycles_round37_test():
+    """DMG: instruction M-cycle timing via TIMA (TAC=0x05, 16 T per tick).
+    Each target instruction is executed 8 times and compared against the same
+    number of 1-M NOPs (8 * M). The reset/read overhead is identical in both
+    runs, so any wrong M count changes at least two TIMA ticks. Covers 1M/2M/
+    3M/4M/5M base instructions and 2M/3M/4M CB instructions. Prints CYCL37OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off
+    a.ldh_to(0x0F)
+    a.ldh_to(0x07)
+    a.ldh_to(0x00)  # select both groups, no buttons
+    a.ld_hl_nn(0xC200)
+
+    def measure_start():
+        a.xor_a(); a.ldh_to(0x07)   # TAC off
+        a.xor_a(); a.ldh_to(0x04)   # DIV = 0
+        a.xor_a(); a.ldh_to(0x05)   # TIMA = 0
+        a.ld_a_n(0x05); a.ldh_to(0x07)  # TAC = 0x05 (falling bit 3, 16 T)
+
+    def measure_end(addr):
+        a.ldh_from(0x05)
+        a.ld_nn_a(addr)
+        a.xor_a(); a.ldh_to(0x07)
+
+    def pair(target, nops):
+        measure_start()
+        target()
+        measure_end(0xC020)
+        measure_start()
+        for _ in range(nops):
+            a.nop()
+        measure_end(0xC021)
+        a.ld_a_nn(0xC020)
+        a.ld_b_a()
+        a.ld_a_nn(0xC021)
+        a.cp_b()
+        a.jp_nz("fail")
+
+    # 1 M: INC A vs 1 M NOP (8 each)
+    pair(lambda: [a.inc_a() for _ in range(8)], 8)
+    # 2 M: LD A,n vs 2 M NOPs
+    pair(lambda: [a.ld_a_n(0x11) for _ in range(8)], 16)
+    # 3 M: LD HL,nn vs 3 M NOPs
+    pair(lambda: [a.ld_hl_nn(0xC200) for _ in range(8)], 24)
+    a.ld_hl_nn(0xC200)
+    # 4 M: LD (a16),A vs 4 M NOPs
+    pair(lambda: [a.ld_nn_a(0xC200) for _ in range(8)], 32)
+    a.ld_hl_nn(0xC200)
+    # 5 M: LD (a16),SP vs 5 M NOPs
+    pair(lambda: [a.ld_nn_sp(0xC200) for _ in range(8)], 40)
+    a.ld_hl_nn(0xC200)
+    # CB 2 M: RLC B (CB 00) vs 2 M NOPs
+    pair(lambda: [a.db(0xCB, 0x00) for _ in range(8)], 16)
+    a.ld_hl_nn(0xC200)
+    # CB 3 M: BIT 0,(HL) (CB 46) vs 3 M NOPs
+    pair(lambda: [a.db(0xCB, 0x46) for _ in range(8)], 24)
+    a.ld_hl_nn(0xC200)
+    # CB 4 M: SET 0,(HL) (CB C6) vs 4 M NOPs
+    pair(lambda: [a.db(0xCB, 0xC6) for _ in range(8)], 32)
+
+    _r37_finish(a, "CYCL37")
+    code = a.link()
+    return build_rom(32768, title="CYCL37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_cpu_irq_round37_test():
+    """DMG: EI delay and EI;DI cancellation. EI;DI;NOP;NOP must not service
+    the pending timer interrupt (IF stays set); EI;NOP must dispatch after the
+    NOP and the ISR returns to the instruction after the NOP. Prints CPUIRQ37OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off
+    a.ldh_to(0x0F)
+    a.ldh_to(0x07)
+    a.ldh_to(0x00)
+    a.ld_nn_a(0xC000)  # ISR counter = 0
+    a.ld_a_n(0x04)
+    a.ldh_to(0xFF)  # IE timer
+    a.ld_a_n(0x04)
+    a.ldh_to(0x0F)  # IF timer pending
+    a.ei()
+    a.di()
+    a.nop()
+    a.nop()
+    # EI;DI cancelled: no ISR, pending flag still set.
+    a.ld_a_nn(0xC000); a.cp_n(0); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x04); a.cp_n(0x04); a.jp_nz("fail")
+    # EI;NOP: interrupt is dispatched after the NOP, ISR returns to after_nop.
+    a.ei()
+    a.nop()
+    a.label("after_nop")
+    a.ld_a_nn(0xC000); a.cp_n(1); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x04); a.cp_n(0); a.jp_nz("fail")
+    _r37_finish(a, "CPUIRQ37")
+    a.label("isr")
+    a.ld_a_nn(0xC000)
+    a.inc_a()
+    a.ld_nn_a(0xC000)
+    a.reti()
+    code = a.link()
+    isr = a.labels["isr"]
+    vector = bytes([0xC3, isr & 0xFF, (isr >> 8) & 0xFF])
+    return build_rom(32768, title="CPUIRQ37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800, extra={0x50: vector})
+
+
+def make_halt_bug_round37_test():
+    """DMG: IME=0, IE timer and IF timer set, HALT, INC A. The halt bug makes
+    INC A execute twice (A=2) without acknowledging IF. Prints HALT37OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x07)
+    a.ldh_to(0x00)
+    a.ld_a_n(0x04); a.ldh_to(0xFF)  # IE timer
+    a.ld_a_n(0x04); a.ldh_to(0x0F)  # IF timer
+    a.xor_a()
+    a.halt()
+    a.inc_a()  # executed twice because of the halt bug
+    a.cp_n(2)
+    a.jp_nz("fail")
+    a.ldh_from(0x0F)
+    a.and_n(0x04)
+    a.cp_n(0x04)
+    a.jp_nz("fail")
+    _r37_finish(a, "HALT37")
+    code = a.link()
+    return build_rom(32768, title="HALT37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_ei_halt_round37_test():
+    """DMG: EI;HALT with a pending timer interrupt. HALT sits at 0x0161; the
+    ISR pops the stacked return address and checks it is 0x0161 (the HALT
+    address), then skips the HALT (return 0x0162) so execution continues.
+    Prints EIHALT37OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x07)
+    a.ldh_to(0x00)
+    a.ld_a_n(0x04); a.ldh_to(0xFF)  # IE timer
+    a.ld_a_n(0x04); a.ldh_to(0x0F)  # IF timer
+    while a.pc() < 0x0170:
+        a.nop()
+    assert a.pc() == 0x0170
+    a.ei()
+    assert a.pc() == 0x0171
+    a.halt()
+    assert a.pc() == 0x0172
+    a.ld_a_nn(0xC000); a.cp_n(1); a.jp_nz("fail")
+    a.ldh_from(0x0F); a.and_n(0x04); a.cp_n(0); a.jp_nz("fail")
+    _r37_finish(a, "EIHALT37")
+    a.label("isr")
+    a.db(0xC1)  # POP BC: C = low return byte, B = high return byte
+    a.ld_a_b(); a.cp_n(0x01); a.jp_nz("fail")
+    a.ld_a_c(); a.cp_n(0x71); a.jp_nz("fail")
+    a.ld_a_nn(0xC000); a.inc_a(); a.ld_nn_a(0xC000)
+    a.ld_c_n(0x72)  # skip the HALT: return to 0x0172
+    a.db(0xC5)  # PUSH BC
+    a.reti()
+    code = a.link()
+    isr = a.labels["isr"]
+    vector = bytes([0xC3, isr & 0xFF, (isr >> 8) & 0xFF])
+    return build_rom(32768, title="EIHALT37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800, extra={0x50: vector})
+
+
+def make_stop_wake_round37_test():
+    """DMG: low-power STOP with an internal-clock serial transfer running.
+    The serial completion sets IF while STOP is active but must not wake it;
+    only a joypad falling edge wakes the CPU. After the wake IF bit 3 is set.
+    Prints STOPW37OK only after the joypad wake (negative check in the test)."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x0F)
+    a.ldh_to(0x07)
+    a.ldh_to(0x00)  # select both button groups
+    a.ld_a_n(0x08); a.ldh_to(0xFF)  # IE serial
+    a.ld_a_n(0xA5); a.ldh_to(0x01)
+    a.ld_a_n(0x81); a.ldh_to(0x02)  # internal clock, 8192 Hz
+    a.db(0x10, 0x00)  # STOP 0: 2-byte low-power STOP
+    a.ldh_from(0x0F)
+    a.and_n(0x08)
+    a.cp_n(0x08)
+    a.jp_nz("fail")
+    _r37_finish(a, "STOPW37")
+    code = a.link()
+    return build_rom(32768, title="STOPW37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_stop_joyp_round37_test():
+    """DMG: STOP with only the action-button group selected (JOYP=0x10).
+    A falling joypad edge on button A wakes STOP; after wake JOYP low nibble
+    reads 0x0E (A pressed). Prints STOPJ37OK only after the joypad wake."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x0F)
+    a.ldh_to(0x07)
+    a.ld_a_n(0x10); a.ldh_to(0x00)  # select action buttons only
+    a.db(0x10, 0x00)  # STOP 0
+    a.ldh_from(0x00)
+    a.and_n(0x0F)
+    a.cp_n(0x0E)
+    a.jp_nz("fail")
+    _r37_finish(a, "STOPJ37")
+    code = a.link()
+    return build_rom(32768, title="STOPJ37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_speed_switch_round37_test():
+    """CGB: KEY1 prepare + STOP without buttons switches to double speed and
+    back to normal speed. After each switch KEY1 bit 7 shows the new speed
+    and bit 0 (prepare) is cleared. Prints SPEED37OK."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off
+    a.ldh_to(0x0F)
+    a.ldh_to(0x07)
+    a.ldh_to(0x00)  # select both groups, no buttons held
+    a.ld_a_n(0x01); a.ldh_to(0x4D)  # KEY1 prepare = 1
+    a.db(0x10, 0x00)  # STOP 0 -> pause, speed flips at STOP
+    a.ldh_from(0x4D)
+    a.and_n(0x81)
+    a.cp_n(0x80)
+    a.jp_nz("fail")
+    a.ld_a_n(0x01); a.ldh_to(0x4D)  # prepare = 1 again
+    a.db(0x10, 0x00)  # STOP 0 -> speed flips back
+    a.ldh_from(0x4D)
+    a.and_n(0x81)
+    a.cp_n(0x00)
+    a.jp_nz("fail")
+    _r37_finish(a, "SPEED37")
+    code = a.link()
+    return build_rom(32768, title="SPEED37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1800)
+
+
+def make_illegal_lock_round37_test():
+    """DMG: with Start held, prints ILL37RUN and executes the undefined opcode
+    0xD3. The CPU must lock (no bus activity, no further instructions), so
+    ILL37OK and C010=0x5A are never reached; test_round37 holds Start and
+    checks that absence. Without Start (compat smoke run) the ROM prints
+    ILL37SKIP and idles, so the 300-frame compat run is not a CPU-lock FAIL."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)
+    a.ldh_to(0x0F)
+    a.ldh_to(0x07)
+    a.ld_a_n(0x10); a.ldh_to(0x00)  # select action buttons
+    a.ldh_from(0x00)
+    a.and_n(0x08)  # Start low (0x08 bit clear) -> lock path
+    a.jp_z("lock")
+    _emit_serial_text(a, "ILL37SKIP")
+    a.label("done")
+    a.jp("done")
+    a.label("lock")
+    _emit_serial_text(a, "ILL37RUN")
+    a.db(0xD3)  # undefined opcode: lock()
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "ILL37OK")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="ILL37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_boot_round37_test():
+    """Cartridge for the generated 256-byte boot ROM: captures STAT, LY, DIV,
+    SP and AF/BC/DE/HL at PC=0x100, checks CPU registers and IO/apu register
+    values, prints BOOT37OK and writes 0xC010=0x5A. Prints BOOT37NO otherwise."""
+    a = Asm(org=0x150)
+    # Capture SP first, then push AF/BC/DE/HL before anything clobbers A or
+    # flags. STAT is read before dot 80 (first-line mode 0 reads 0x84), LY
+    # and DIV are read early (line 0, DIV stays 0xAB: boot counter low byte
+    # is <= 0x50 and the reads happen within the first 160 T-cycles).
+    a.ld_nn_sp(0xC000)  # SP low/high at handoff
+    a.db(0xF5)  # PUSH AF
+    a.ldh_from(0x41); a.ld_nn_a(0xC004)  # STAT early
+    a.db(0xC5)  # PUSH BC
+    a.db(0xD5)  # PUSH DE
+    a.db(0xE5)  # PUSH HL
+    a.ldh_from(0x44); a.ld_nn_a(0xC005)  # LY early
+    a.ldh_from(0x04); a.ld_nn_a(0xC006)  # DIV early
+
+    def check_mem(addr, val):
+        a.ld_a_nn(addr); a.cp_n(val); a.jp_nz("fail")
+
+    def check_ldh(reg, val):
+        a.ldh_from(reg); a.cp_n(val); a.jp_nz("fail")
+
+    # STAT is timing-dependent (mode changes after handoff); test_round37
+    # checks the exact handoff model value 0x84, here only LY/DIV are checked.
+    check_mem(0xC005, 0x00)
+    check_mem(0xC006, 0xAB)
+    check_mem(0xC000, 0xFE)
+    check_mem(0xC001, 0xFF)
+    # Pushed registers: stack FFFD..FFF6 = A,F,B,C,D,E,H,L.
+    check_mem(0xFFFD, 0x01)
+    check_mem(0xFFFC, 0xB0)
+    check_mem(0xFFFB, 0x00)
+    check_mem(0xFFFA, 0x13)
+    check_mem(0xFFF9, 0x00)
+    check_mem(0xFFF8, 0xD8)
+    check_mem(0xFFF7, 0x01)
+    check_mem(0xFFF6, 0x4D)
+    # IO registers (Pan Docs / Mooneye boot_hwio-dmgABCmgb).
+    check_ldh(0x00, 0xCF)  # JOYP
+    check_ldh(0x01, 0x00)  # SB
+    check_ldh(0x02, 0x7E)  # SC
+    check_ldh(0x05, 0x00)  # TIMA
+    check_ldh(0x06, 0x00)  # TMA
+    check_ldh(0x07, 0xF8)  # TAC
+    check_ldh(0x0F, 0xE1)  # IF
+    check_ldh(0x40, 0x91)  # LCDC
+    check_ldh(0x42, 0x00)  # SCY
+    check_ldh(0x43, 0x00)  # SCX
+    check_ldh(0x45, 0x00)  # LYC
+    check_ldh(0x46, 0xFF)  # DMA
+    check_ldh(0x47, 0xFC)  # BGP
+    check_ldh(0x48, 0xFF)  # OBP0
+    check_ldh(0x49, 0xFF)  # OBP1
+    check_ldh(0x4A, 0x00)  # WY
+    check_ldh(0x4B, 0x00)  # WX
+    a.ld_a_nn(0xFFFF); a.cp_n(0x00); a.jp_nz("fail")  # IE
+    apu_expected = [0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF,
+                    0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0x00, 0x00, 0xBF,
+                    0x77, 0xF3, 0xF1]
+    for i, val in enumerate(apu_expected):
+        check_ldh(0x10 + i, val)
+    _r37_finish(a, "BOOT37")
+    code = a.link()
+    return build_rom(32768, title="BOOT37", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_boot_rom_round37():
+    """Original 256-byte DMG boot ROM for round 37 (not a Nintendo ROM).
+    Sets the post-boot CPU registers (A=01,F=B0,B=00,C=13,D=00,E=D8,H=01,
+    L=4D,SP=FFFE), APU/IO register values from Pan Docs/Mooneye boot_hwio,
+    waits in a delay loop so DIV=0xAB at the FF50 unmap, enables the LCD with
+    LCDC=0x91 right before unmap and unmaps with LDH (50),A. Code is padded
+    to exactly 256 bytes."""
+    class BootAsm(Asm):
+        def __init__(self):
+            super().__init__(org=0)
+            self.t = 0
+
+        def ld_sp_nn(self, nn):
+            super().ld_sp_nn(nn); self.t += 12
+
+        def ld_bc_nn(self, nn):
+            super().ld_bc_nn(nn); self.t += 12
+
+        def ld_de_nn(self, nn):
+            super().ld_de_nn(nn); self.t += 12
+
+        def ld_hl_nn(self, nn):
+            super().ld_hl_nn(nn); self.t += 12
+
+        def ld_a_n(self, n):
+            super().ld_a_n(n); self.t += 8
+
+        def ldh_to(self, n):
+            super().ldh_to(n); self.t += 12
+
+        def push_bc(self):
+            self.db(0xC5); self.t += 16
+
+        def pop_af(self):
+            self.db(0xF1); self.t += 12
+
+    a = BootAsm()
+    # APU post-boot register values (power on first, then registers).
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    apu_writes = [
+        (0x10, 0x00), (0x11, 0x80), (0x12, 0xF3), (0x13, 0xFF),
+        (0x14, 0x87),  # trigger CH1 so NR52 reads F1
+        (0x16, 0x00), (0x17, 0x00), (0x18, 0xFF), (0x19, 0x07),
+        (0x1A, 0x00), (0x1B, 0xFF), (0x1C, 0x00), (0x1D, 0xFF),
+        (0x1E, 0x07), (0x20, 0xFF), (0x21, 0x00), (0x22, 0x00),
+        (0x23, 0x07), (0x24, 0x77), (0x25, 0xF3),
+    ]
+    for reg, val in apu_writes:
+        a.ld_a_n(val); a.ldh_to(reg)
+    # Other IO registers. DMA (FF46) already reads FF from power-on.
+    for reg, val in [(0x02, 0x7E), (0x07, 0xF8), (0x0F, 0xE1),
+                     (0x47, 0xFC), (0x48, 0xFF), (0x49, 0xFF)]:
+        a.ld_a_n(val); a.ldh_to(reg)
+    pre_t = a.t
+    # Delay loop (DEC BC; LD A,B; OR C; JR NZ): 12 T LD BC + 28 T per taken
+    # iteration + 24 T final iteration = 28*N + 8 T for N >= 1. After the loop
+    # the CPU registers are restored (the loop clobbers BC/A/flags), then the
+    # LCD is enabled and the unmap write sits at 0x00FE so PC becomes 0x0100
+    # right when FF50 unmaps the boot ROM (like the real boot ROM).
+    # Layout: setup 17 bytes ending at 0x00F8, final 8 bytes 0x00F8..0x00FF.
+    loop_len = 8  # LD BC,nn (3) + DEC BC (1) + LD A,B (1) + OR C (1) + JR NZ (2)
+    setup_len = 17  # LD SP(3), LD BC(3), PUSH BC(1), POP AF(1), LD BC/DE/HL(9)
+    final_len = 8   # LD A,91(2), LDH (40),A(2), LD A,01(2), LDH (50),A(2)
+    setup_start = 0x100 - final_len - setup_len  # 0x00E7
+    pad_nops = setup_start - (a.pc() + loop_len)
+    if pad_nops < 0:
+        raise ValueError("boot ROM code before padding is too large")
+    target_total = 0xAB40
+    setup_cycles = 12 + 12 + 16 + 12 + 12 + 12 + 12  # 88 T
+    final_cycles = 8 + 12 + 8 + 12  # 40 T
+    n = max(1, (target_total - pre_t - 8 - 4 * pad_nops - setup_cycles - final_cycles) // 28)
+    total_t = pre_t + 28 * n + 8 + 4 * pad_nops + setup_cycles + final_cycles
+    while (total_t >> 8) != 0xAB or (total_t & 0xFF) > 0x50:
+        n += 1
+        total_t = pre_t + 28 * n + 8 + 4 * pad_nops + setup_cycles + final_cycles
+        if total_t > 0xABFF:
+            raise ValueError("boot ROM delay loop overshot DIV=AB")
+    a.ld_bc_nn(n)
+    a.label("delay")
+    Asm.dec_bc(a); a.t += 8
+    Asm.ld_a_b(a); a.t += 4
+    Asm.or_c(a); a.t += 4
+    Asm.jr_nz(a, "delay"); a.t += 12  # taken; exact loop cost above
+    for _ in range(pad_nops):
+        a.nop()
+    assert a.pc() == setup_start
+    # CPU registers (loop-proof, set last): SP=FFFE, A=01, F=B0 via PUSH BC/
+    # POP AF, BC=0013, DE=00D8, HL=014D.
+    a.ld_sp_nn(0xFFFE)
+    a.ld_bc_nn(0x01B0)
+    a.push_bc()   # PUSH BC: FFFD=B(01), FFFC=C(B0)
+    a.pop_af()    # POP AF: F=B0, A=01
+    a.ld_bc_nn(0x0013)
+    a.ld_de_nn(0x00D8)
+    a.ld_hl_nn(0x014D)
+    assert a.pc() == 0xF8
+    # Enable LCD with LCDC=0x91, restore A=01, unmap with LDH (50),A at 0xFE.
+    a.ld_a_n(0x91); a.ldh_to(0x40); a.ld_a_n(0x01); a.ldh_to(0x50)
+    code = a.link()
+    if len(code) != 256:
+        raise ValueError(f"boot ROM must be exactly 256 bytes: {len(code)}")
+    return bytes(code)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -9829,6 +10322,16 @@ def main():
         "stop_dmg_freeze_round36_test.gb": make_stop_dmg_freeze_round36_test(),
         "win_dma_round36_test.gb": make_win_dma_round36_test(),
         "win_oam_dma_round36_test.gb": make_win_oam_dma_round36_test(),
+        "cpu_cycles_round37_test.gb": make_cpu_cycles_round37_test(),
+        "cpu_irq_round37_test.gb": make_cpu_irq_round37_test(),
+        "halt_bug_round37_test.gb": make_halt_bug_round37_test(),
+        "ei_halt_round37_test.gb": make_ei_halt_round37_test(),
+        "stop_wake_round37_test.gb": make_stop_wake_round37_test(),
+        "stop_joyp_round37_test.gb": make_stop_joyp_round37_test(),
+        "speed_switch_round37_test.gb": make_speed_switch_round37_test(),
+        "illegal_lock_round37_test.gb": make_illegal_lock_round37_test(),
+        "boot_round37_test.gb": make_boot_round37_test(),
+        "boot_rom_round37.bin": make_boot_rom_round37(),
     }
     for name, data in roms.items():
         if name in skip:

@@ -73,7 +73,11 @@ void GameBoy::reset() {
     if_ = boot_enabled_ ? 0x00 : 0x01;
     ie_ = 0x00;
 
-    dma_source_ = 0;
+    // Post-boot DMA register reads $FF on DMG (Pan Docs / Mooneye boot_hwio).
+    // Power-on also starts at $FF (the register is uninitialized on hardware;
+    // FF is the documented handoff value and avoids an OAM DMA in the boot
+    // ROM just to leave $FF in the register).
+    dma_source_ = 0xFF;
     dma_index_ = 0;
     dma_remaining_ = 0;
     dma_delay_ = 0;
@@ -823,42 +827,57 @@ void GameBoy::tick_hdma(int base_cycles) {
 }
 
 void GameBoy::cpu_stop() {
-    // A stale joypad edge or interrupt request from before STOP must not end
-    // the halt immediately.
+    // A stale joypad edge from before STOP must not end the halt immediately.
     joypad_.take_wake_edge();
     stop_wake_irq_mask_ = 0;
-    // Order at STOP (SameBoy sm83_cpu.c stop(), Pan Docs STOP chart):
-    // 1. KEY1 bit 0 (prepare) is evaluated.
-    // 2. The enabled pending-interrupt check (IE & IF) is evaluated.
-    // 3. DIV is reset (may raise a timer/APU edge) and the speed switches.
-    // 4. Only if no enabled interrupt is pending does the 32770 M-cycle
-    //    speed-switch pause start. With a pending interrupt the speed change
-    //    still happens and KEY1 bit 0 clears, but the pause is skipped and the
-    //    interrupt is handled by the next CPU check (the CPU also treated STOP
-    //    as a 1-byte opcode when IE & IF was pending).
-    // 32770 is a MODEL VALUE (see kSpeedSwitchPauseMCycles): SameBoy's
-    // 0x20008 T-cycles; Pan Docs' STOP chart says about 0x20000 T-cycles and
-    // its KEY1 text says 2050 M-cycles (contradictory, rejected). No source
-    // measured the exact pause in M-cycles.
-    const bool speed_switch = cgb_ && (key1_prepare_ & 1);
+    // Pan Docs STOP chart (stop_diagram.svg, Lior Halphon) / SameBoy
+    // sm83_cpu.c stop():
+    // 1. Button held and selected in JOYP? (low nibble != 0xF)
+    //    - interrupt pending: 1-byte STOP, mode unchanged, DIV not reset,
+    //      no speed switch; the next CPU check handles the pending request.
+    //    - else: 2-byte STOP, HALT mode, DIV not reset, no speed switch;
+    //      the CPU sleeps like HALT and wakes on an enabled interrupt.
+    // 2. Otherwise a speed switch was requested via KEY1 bit 0?
+    //    - no switch, no pending: 2-byte STOP mode, DIV reset, low-power halt
+    //      that only a joypad line going low ends.
+    //    - no switch, pending: 1-byte STOP mode (padding not fetched), DIV
+    //      reset, still low-power halt until joypad ("zombie mode").
+    //    - switch, no pending: 2-byte, DIV reset, speed flips, KEY1.0 clears
+    //      and the HALT-like pause (32770 M-cycles MODEL VALUE, see
+    //      kSpeedSwitchPauseMCycles) starts; an enabled interrupt ends it.
+    //    - switch, pending, IME=1: 1-byte, no pause, DIV reset, speed flips,
+    //      KEY1.0 clears; the interrupt is dispatched next.
+    //    - switch, pending, IME=0: the chart says the CPU glitches
+    //      non-deterministically; MODEL VALUE: SameBoy path (1-byte, no pause,
+    //      DIV reset, speed flips, KEY1.0 clears, next opcode is the padding).
+    const bool exit_by_joyp = (joypad_.read() & 0x0F) != 0x0F;
+    const bool speed_switch = cgb_ && (key1_prepare_ & 1) && !exit_by_joyp;
     const bool interrupt_pending = pending_interrupts() != 0;
-    // STOP resets DIV and freezes timer/divider until STOP ends. The reset can
-    // trigger the TIMA falling-edge increment if the selected bit was high,
-    // and the DIV-APU edge clocks the frame sequencer in the same way.
+    if (exit_by_joyp) {
+        stop_switching_ = false;
+        if (interrupt_pending) {
+            cpu_.stop_halt = false;
+            cpu_.stop_wait = 0;
+            cpu_.halted = false;
+        } else {
+            // HALT mode: peripherals keep running and the next enabled
+            // interrupt wakes the CPU normally (HALT semantics).
+            cpu_.stop_halt = false;
+            cpu_.stop_wait = 0;
+            cpu_.halted = true;
+        }
+        ppu_.leave_cpu_stop();
+        return;
+    }
+    // STOP mode and speed-switch branches reset DIV. The reset can trigger
+    // the TIMA falling-edge increment if the selected bit was high and clocks
+    // the frame sequencer through the DIV-APU edge.
     const int fs_bit = double_speed_ ? 13 : 12;
     const bool old_fs = ((timer_.system_counter() >> fs_bit) & 1) != 0;
     timer_.write(0, 0);
     if (old_fs) apu_.clock_frame_sequencer();
     fs_prev_ = 0;
     if (speed_switch) {
-        // CGB speed switch: the speed changes at STOP; without a pending
-        // interrupt the CPU pauses for 32770 M-cycles of the NEW speed
-        // (normal->double: 65540 base dots, double->normal: 131080 base dots).
-        // MODEL VALUE: SameBoy 0x20008 CPU T-cycles = 32770 M-cycles;
-        // Nintendo manual ~16 ms / ~32 ms; Pan Docs STOP chart ~0x20000 T,
-        // KEY1 page 2050 M-cycles (contradictory, rejected). Timer and
-        // divider stay frozen during the low-power halt, not during the
-        // speed-switch pause.
         stop_switching_ = !interrupt_pending;
         double_speed_ = !double_speed_;
         serial_.set_double_speed(double_speed_);
@@ -868,11 +887,11 @@ void GameBoy::cpu_stop() {
         if (interrupt_pending) {
             cpu_.stop_wait = 0;
             cpu_.stop_halt = false;
+            cpu_.halted = false;
         } else {
             cpu_.begin_stop_wait(kSpeedSwitchPauseMCycles);
         }
     } else {
-        // DMG/protected STOP: low-power halt until a joypad falling edge.
         stop_switching_ = false;
         cpu_.begin_stop_halt();
     }
@@ -896,12 +915,11 @@ void GameBoy::cpu_stop_wait_done() {
 }
 
 bool GameBoy::stop_wake_requested() {
+    // Low-power STOP is terminated only by one of P10-P13 going low, i.e. a
+    // joypad falling edge / selected button line. Interrupts (serial, timer,
+    // PPU, joypad IF) do not wake STOP on their own; they stay pending in IF
+    // and are handled after the joypad wake (SameBoy stop mode, Pan Docs).
     if (joypad_.take_wake_edge()) {
-        stop_wake_irq_mask_ = 0;
-        ppu_.leave_cpu_stop();
-        return true;
-    }
-    if ((stop_wake_irq_mask_ & pending_interrupts()) != 0) {
         stop_wake_irq_mask_ = 0;
         ppu_.leave_cpu_stop();
         return true;

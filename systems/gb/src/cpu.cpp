@@ -409,28 +409,33 @@ void CPU::cb_instruction() {
 
 void CPU::handle_interrupt(uint8_t bit) {
     (void)bit;
+    // M1 is a dummy opcode read at PC (PC is not incremented and the read
+    // byte is not executed; DI after a HALT wake does not suppress the IRQ).
+    read8(pc);
+    dispatch_interrupt_after_m1();
+}
+
+void CPU::dispatch_interrupt_after_m1() {
+    // M1 (read PC) has already been performed. M2 internal, M3 push high,
+    // M4 push low, M5 internal: 5 M-cycles in total.
     internal();
-    internal();
-    // Mooneye interrupts/ie_push: IE & IF are re-sampled after the upper PC
-    // byte push. If that push wrote IE/IF and cleared the last pending source,
-    // the dispatch is cancelled (PC = $0000, IF unchanged, IME = 0). If it
-    // changed the pending set, the new highest-priority source is selected.
-    // A write during the lower-byte push is too late to cancel or retarget.
     --sp;
     write8(sp, uint8_t(pc >> 8));
-    uint8_t pending = bus_.pending_interrupts();
-    uint8_t chosen = 0;
-    const bool cancelled = pending == 0;
-    if (!cancelled) {
-        while (chosen < 5 && (pending & (1u << chosen)) == 0) ++chosen;
-    }
+    // Mooneye interrupts/ie_push: IE is sampled after the high push. If the
+    // push wrote IE and cleared the last enabled source, the dispatch is
+    // cancelled (PC = $0000, IF unchanged, IME = 0). IF is sampled after the
+    // low push; a change during the low push only affects the final check.
+    const uint8_t ie_after_high = uint8_t(bus_.interrupt_enable() & 0x1F);
     --sp;
     write8(sp, uint8_t(pc & 0xFF));
+    const uint8_t pending = uint8_t(ie_after_high & bus_.interrupt_flag() & 0x1F);
     internal();
-    if (cancelled) {
+    if (pending == 0) {
         pc = 0x0000;
         return;
     }
+    uint8_t chosen = 0;
+    while (chosen < 5 && (pending & (1u << chosen)) == 0) ++chosen;
     bus_.acknowledge_interrupt(chosen);
     pc = uint16_t(0x0040 + chosen * 8);
 }
@@ -438,6 +443,9 @@ void CPU::handle_interrupt(uint8_t bit) {
 void CPU::lock(uint8_t opcode) {
     (void)opcode;
     locked = true;
+    ime = false;
+    ei_pending = false;
+    halt_bug = false;
 }
 
 int CPU::step() {
@@ -474,26 +482,43 @@ int CPU::step() {
     }
 
     const uint8_t pending = bus_.pending_interrupts();
-    if (pending != 0) {
-        if (ime) {
-            ime = false;
-            ei_pending = false;
-            halted = false;
-            uint8_t bit = 0;
-            while (bit < 5 && (pending & (1u << bit)) == 0) ++bit;
-            handle_interrupt(bit);
+    if (halted) {
+        if (pending == 0) {
+            internal();
             return cycles_;
         }
-        if (halted) {
-            // Wake-up step: the CPU resumes with the instruction after HALT.
+        if (!ime) {
+            // IME=0 wake: no extra wake M-cycle (Mooneye halt_ime0_nointr_timing
+            // passes on all models); execute the next instruction immediately.
             halted = false;
-            internal();
+        } else {
+            // IME=1 wake: dispatch goes through M1 read + 4 more M-cycles.
+            // DMG/SGB add no wake cycle; CGB adds 1 M-cycle (bus model value).
+            const uint8_t wake_delay = bus_.halt_wake_delay_mcycles();
+            for (uint8_t i = 0; i < wake_delay; ++i) internal();
+            halted = false;
+            ime = false;
+            ei_pending = false;
+            handle_interrupt(0);
             return cycles_;
         }
     }
 
-    if (halted) {
-        internal();
+    if (pending != 0 && ime) {
+        // M1 of the interrupt sequence is the opcode read at PC without
+        // incrementing PC. If that byte is DI, DI executes instead of the
+        // interrupt (Mooneye di_timing-GS, DMG/MGB/SGB).
+        const uint8_t opcode = read8(pc);
+        if (opcode == 0xF3) {
+            ++pc;
+            ime = false;
+            ei_pending = false;
+            return cycles_;
+        }
+        ime = false;
+        ei_pending = false;
+        halted = false;
+        dispatch_interrupt_after_m1();
         return cycles_;
     }
 
@@ -686,15 +711,19 @@ void CPU::execute(uint8_t op) {
 
         case 1:
             if (op == 0x76) {  // HALT
-                if (ime) {
-                    halted = true;
-                } else if (bus_.pending_interrupts() != 0) {
-                    if (ei_pending) {
-                        // EI ; HALT with a pending interrupt: the interrupt is
-                        // serviced, but its handler returns to the HALT.
+                if (bus_.pending_interrupts() != 0) {
+                    if (ime || ei_pending) {
+                        // IME=1 pending (or EI;HALT with pending): do not
+                        // sleep; rewind PC to the HALT so the pending interrupt
+                        // is serviced with the HALT address on the stack and
+                        // the handler returns to the HALT (SameBoy halt()).
                         pc = uint16_t(pc - 1);
+                        halted = false;
                     } else {
+                        // IME=0 and pending: HALT bug, the next opcode byte is
+                        // fetched twice (PC not incremented on the first fetch).
                         halt_bug = true;
+                        halted = false;
                     }
                 } else {
                     halted = true;
