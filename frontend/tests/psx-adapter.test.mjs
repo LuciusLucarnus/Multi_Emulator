@@ -6,6 +6,8 @@ import {
   PsxAdapter,
   parsePsxTestProgram,
   psxProgramUsesGte,
+  psxProgramUsesTlb,
+  psxProgramUsesCache,
   PSX_ADAPTER_MEMORY_SIZE,
   PSX_CYCLES_PER_FRAME,
   PSX_CPU_CLOCK,
@@ -182,10 +184,11 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(before.absoluteCycles, null);
   assert.equal(before.memorySize, PSX_ADAPTER_MEMORY_SIZE);
   assert.equal(before.memory.ramSize, 2 * 1024 * 1024);
-  assert.equal(before.memory.tlb, false);
+  assert.equal(before.memory.tlb, true);
   assert.deepEqual(before.memory.regions.map((r) => r.name), ['KUSEG', 'KSEG0', 'KSEG1', 'KSEG2']);
   for (const region of before.memory.regions.slice(0, 3)) assert.equal(region.mapped, true);
-  assert.equal(before.memory.regions[3].mapped, false);
+  assert.equal(before.memory.regions[3].mapped, true);
+  assert.equal(before.memory.regions[3].tlb, true);
   assert.equal(before.memory.regions[0].start, 0x00000000);
   assert.equal(before.memory.regions[1].start, 0x80000000);
   assert.equal(before.memory.regions[2].start, 0xa0000000);
@@ -214,7 +217,7 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(typeof gfx.controller.mode, 'number', 'graphics snapshot keeps the live controller registers');
   assert.ok(gfx.controller.pad && gfx.controller.pad.present, 'graphics snapshot keeps the DigitalPad state');
   assert.equal(gfx.inputs.supported, true);
-  assert.deepEqual([...gfx.modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['BIOS/HLE']);
   assert.equal(gfx.program.origin, 0x80010000);
   assert.equal(typeof gfx.cdrom.hsts, 'number', 'graphics snapshot carries the live CD-ROM controller state');
   assert.equal(gfx.cdrom.imageLoaded, false, 'the frontend loads no CD image');
@@ -458,9 +461,13 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /model limits, not errors/);
   assert.match(de, /keine Spielstände/);
   assert.match(en, /no save states/);
-  for (const term of ['GTE', 'MMU/TLB', 'Cache', 'cache', 'BIOS/HLE']) {
-    assert.ok(de.includes(term) || en.includes(term), `limits name ${term}`);
+  for (const term of ['GTE', 'TLB', 'Cache', 'cache', 'BIOS/HLE']) {
+    assert.ok(de.includes(term) || en.includes(term), `info names ${term}`);
   }
+  assert.match(de, /Hinweis zum TLB-Modell \(kein Fehler\): Die echte PlayStation 1 hat keinen TLB/);
+  assert.match(en, /TLB model note \(not an error\): the real PlayStation 1 has no TLB/);
+  assert.match(de, /Hinweis zum Cache-Modell \(kein Fehler\): 256 I-Cache-Tags/);
+  assert.match(en, /Cache model note \(not an error\): 256 I-cache tags/);
   assert.match(de, /Hinweis zum GTE \(kein Fehler\): Die GTE rechnet/);
   assert.match(en, /GTE note \(not an error\): the GTE computes/);
   for (const term of ['GPU-Darstellung', 'keine Polygone', 'GTE→GPU', 'readLzcr', 'Runde 39']) {
@@ -592,7 +599,7 @@ test('round 33 PSX: GPU and DMA snapshots start clean and the first frame is bla
   const gfx = adapter.getGraphicsSnapshot();
   assert.equal(gfx.kind, 'psx');
   assert.ok(gfx.gpu && gfx.dma && gfx.timers && gfx.interrupts && gfx.controller, 'graphics snapshot carries GPU, DMA, timer, INTC and controller state');
-  assert.deepEqual([...gfx.modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['BIOS/HLE']);
   assert.equal(gfx.cdrom.imageLoaded, false);
 });
 
@@ -968,7 +975,7 @@ test('round 35 PSX: the adapter builds the core CD-ROM unit, loads no image and 
   assert.equal(cd.counters.commandWrites, 0);
   const gfx = adapter.getGraphicsSnapshot();
   assert.ok(gfx.cdrom, 'graphics snapshot carries the CD-ROM state');
-  assert.deepEqual(gfx.modelLimits, ['MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual(gfx.modelLimits, ['BIOS/HLE']);
   // Reset keeps the snapshot clean and the controller attached.
   adapter.reset();
   assert.equal(adapter.getDebugSnapshot().cdrom.hsts, 0x18);
@@ -1162,7 +1169,7 @@ test('round 36 PSX: the adapter builds the core SPU and exposes the live registe
   assert.match(gfx.audio.source, /PsxSpu stereo samples callback/);
   assert.equal(gfx.audioOutput.enabled, false);
   assert.ok(gfx.spu && gfx.spu.voices.length === 24, 'graphics snapshot carries the SPU state');
-  assert.deepEqual([...gfx.modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.deepEqual([...gfx.modelLimits], ['BIOS/HLE']);
   // Reset keeps the SPU attached and the snapshot clean.
   adapter.reset();
   assert.equal(adapter.spu, adapter.machine.spu);
@@ -1316,7 +1323,7 @@ test('round 37 PSX: all 26 GTE programs run without CD image and expose the live
     assert.ok(g.lastCommandOpcode === null || (g.lastCommandOpcode >= 0 && g.lastCommandOpcode <= 0x3f));
     assert.equal(g.dataRegisters[31], g.lastCycles >>> 0, `${name}: data register 31 reads the last command cycles in this core`);
     assert.ok(g.commands > 0 || g.flag !== 0 || g.dataRegisters.some((value) => value !== 0) || g.controlRegisters.some((value) => value !== 0), `${name}: registers change when the program runs`);
-    assert.deepEqual([...adapter.getGraphicsSnapshot().modelLimits], ['MMU/TLB', 'cache', 'BIOS/HLE']);
+    assert.deepEqual([...adapter.getGraphicsSnapshot().modelLimits], ['BIOS/HLE']);
   }
 
   // Spot checks from the core round 43: register test writes FLAG/LZCR without a command,
@@ -1356,4 +1363,114 @@ test('round 37 PSX: all 26 GTE programs run without CD image and expose the live
   assert.equal(ga.lzcr, 32, 'LZCR of LZCS=0 is 32 leading bits straight from readLzcr()');
   assert.equal(alu.program.usesGte, false);
   assert.equal(parsePsxTestProgram(readBin('alu.hex')).usesGte, false);
+});
+
+
+test('round 38 PSX: TLB and cache snapshots stay clean without TLB/cache programs and change live with tlb-*.hex and cache-*.hex', () => {
+  const readProg = (file) => new Uint8Array(readFileSync(new URL(`../../tests/psx/programs/${file}`, import.meta.url)));
+  const progAdapter = (file) => new PsxAdapter({ system: PSX, rom: readProg(file), audio: false });
+  const alu = makeAdapter('alu.hex');
+  const before = alu.getDebugSnapshot();
+  assert.equal(before.tlb.present, true);
+  assert.equal(before.tlb.entryCount, 64);
+  assert.equal(before.tlb.entries.length, 64);
+  assert.ok(before.tlb.entries.every((entry) => !entry.valid && entry.vpn === 0 && entry.pageSize === 4096));
+  assert.deepEqual(before.tlb.registers, {
+    index: 0, random: 0x3f00, entryHi: 0, entryLo0: 0, entryLo1: 0, context: 0, badVAddr: 0, epc: 0, pageMask: 0,
+  });
+  assert.equal(before.tlb.random, 63, 'Random starts at 63');
+  assert.deepEqual(before.tlb.counters, { translations: 0, faults: 0, probes: 0 });
+  assert.equal(before.tlb.lastUsedIndex, null, 'the core offers no last-used TLB entry, so the adapter invents none');
+  assert.equal(before.tlb.programUsesTlb, false);
+  assert.equal(before.cache.present, true);
+  assert.equal(before.cache.bcc, 0x0001e988, 'BCC reset value from the core');
+  assert.equal(before.cache.statusIsC, false);
+  assert.equal(before.cache.statusCM, false);
+  assert.equal(before.cache.iCacheTags.length, 256);
+  assert.equal(before.cache.programUsesCache, false);
+  assert.equal(before.cache.lastCpuMapping, null, 'no CPU access recorded yet');
+  assert.equal(alu.program.usesTlb, false);
+  assert.equal(alu.program.usesCache, false);
+  assert.equal(before.modelFlags, undefined);
+  assert.equal(parsePsxTestProgram(readBin('alu.hex')).usesTlb, false);
+  assert.equal(parsePsxTestProgram(readBin('alu.hex')).usesCache, false);
+
+  // TLB program: 64-entry table, registers and counters change live.
+  const tlbFile = 'tlb-registers.hex';
+  const tlbParsed = parsePsxTestProgram(readProg(tlbFile));
+  assert.equal(tlbParsed.ok, true);
+  assert.equal(tlbParsed.usesTlb, true);
+  assert.equal(psxProgramUsesTlb(tlbParsed.words), true);
+  assert.equal(tlbParsed.usesCache, false);
+  assert.equal(psxProgramUsesCache(tlbParsed.words), false);
+  const tlbAdapter = progAdapter(tlbFile);
+  assert.equal(tlbAdapter.program.usesTlb, true);
+  tlbAdapter.runFrame(0);
+  const tlbAfter = tlbAdapter.getDebugSnapshot().tlb;
+  assert.equal(tlbAfter.programUsesTlb, true);
+  assert.ok(tlbAfter.entries.filter((entry) => entry.valid).length >= 1, 'valid TLB entries are live');
+  assert.notEqual(tlbAfter.registers.index, 0);
+  assert.notEqual(tlbAfter.registers.entryHi, 0);
+  assert.notEqual(tlbAfter.registers.entryLo0, 0);
+  assert.equal(tlbAfter.registers.pageMask, 0);
+  assert.equal(tlbAfter.lastUsedIndex, null);
+  assert.ok(tlbAfter.counters.translations + tlbAfter.counters.faults + tlbAfter.counters.probes > 0 || tlbAfter.entries.some((entry) => entry.valid));
+  assert.equal(tlbAfter.entries[63].pageSize, 4096);
+  assert.equal(tlbAfter.entries[63].singlePage, false);
+  assert.equal(tlbAfter.entries[5].pageSize, 16 * 1024 * 1024, 'large PageMask entry decoded');
+  assert.equal(tlbAfter.entries[5].singlePage, false, 'PageMask entry is a paired mapping');
+  assert.equal(tlbAfter.entries[5].totalSize, 32 * 1024 * 1024);
+
+  // KUSEG accesses map through the TLB model to RAM.
+  const mapAdapter = progAdapter('tlb-map-ram.hex');
+  assert.equal(mapAdapter.program.usesTlb, true);
+  let kusegMapping = null;
+  for (let i = 0; i < 4000 && !mapAdapter.halted; i++) {
+    mapAdapter.stepInstruction();
+    const mapping = mapAdapter.getDebugSnapshot().cache.lastCpuMapping;
+    if (mapping && mapping.translatedBy === 'tlb' && mapping.mapped) {
+      kusegMapping = mapping;
+      break;
+    }
+  }
+  assert.ok(kusegMapping, 'KUSEG access through the TLB is recorded');
+  assert.equal(kusegMapping.region, 'KUSEG');
+  assert.equal(kusegMapping.regionKey, 'ram');
+  assert.equal(kusegMapping.tlbEntryIndex, 0);
+  assert.equal(kusegMapping.pageSize, 4096);
+  assert.equal(kusegMapping.physical, (0x100000 | (kusegMapping.address & 0xfff)) >>> 0);
+
+  // Cache program: tags, isolated counters, IsC/CM and BCC follow the core.
+  const cacheFile = 'cache-icache.hex';
+  const cacheParsed = parsePsxTestProgram(readProg(cacheFile));
+  assert.equal(cacheParsed.ok, true);
+  assert.equal(cacheParsed.usesCache, true);
+  assert.equal(psxProgramUsesCache(cacheParsed.words), true);
+  assert.equal(cacheParsed.usesTlb, false);
+  const cacheAdapter = progAdapter(cacheFile);
+  assert.equal(cacheAdapter.program.usesCache, true);
+  cacheAdapter.runFrame(0);
+  const cacheAfter = cacheAdapter.getDebugSnapshot().cache;
+  assert.equal(cacheAfter.programUsesCache, true);
+  assert.ok(cacheAfter.iCacheValidLines > 0, 'I-cache lines fill when the program runs');
+  assert.ok(cacheAfter.iCacheTags.some((tag) => tag.validBits !== 0 && tag.address !== 0), 'valid tags carry an address');
+  assert.ok(cacheAfter.stats.tagWrites > 0 && cacheAfter.stats.isolatedWrites > 0, 'tag/isolation counters are live');
+  assert.ok(cacheAfter.lastCpuMapping, 'last CPU address mapping is present after execution');
+  assert.ok(['direct', 'tlb', 'internal', 'isolated'].includes(cacheAfter.lastCpuMapping.translatedBy));
+
+  const isolateAdapter = progAdapter('cache-isolate.hex');
+  isolateAdapter.runFrame(0);
+  const isolate = isolateAdapter.getDebugSnapshot().cache;
+  assert.equal(isolate.statusCM, true, 'isolated D-cache miss sets Status.CM');
+  assert.ok(isolate.stats.isolatedReads > 0 && isolate.stats.isolatedWrites > 0);
+  assert.equal(isolate.iCacheTags.length, 256);
+  assert.equal(isolate.stats.tagReads + isolate.stats.iFlushes >= 0, true);
+
+  // Reset restores the power-on state; the TLB/cache stay attached to the machine.
+  tlbAdapter.reset();
+  const tlbReset = tlbAdapter.getDebugSnapshot().tlb;
+  assert.equal(tlbReset.entries.filter((entry) => entry.valid).length, 0);
+  assert.equal(tlbAdapter.tlb, tlbAdapter.machine.tlb);
+  assert.equal(tlbAdapter.cache, tlbAdapter.machine.cache);
+  assert.equal(tlbAdapter.getDebugSnapshot().cache.bcc, 0x0001e988);
 });

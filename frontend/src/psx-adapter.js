@@ -59,8 +59,20 @@
 // instructions. GTE test programs (gte-*.hex) use only COP2 and run without a
 // CD image or BIOS. GTE results do not yet flow into the GPU display (the GTE
 // test programs draw no polygons and the frontend has no GTE→GPU draw-command
-// link); that limit is an info note, not an error. Model limits are now
-// `MMU/TLB, cache, BIOS/HLE`.
+// link); that limit is an info note, not an error.
+//
+// Round 38 uses the Round 44 TLB and cache inside `PsxSystem` (`machine.tlb`,
+// `machine.cache`): the debugger reads all 64 TLB entries (EntryHi/Lo0/Lo1/
+// PageMask, VPN, ASID, PFN, V/D/G flags, page size), the COP0 registers Index,
+// Random, EntryHi, EntryLo0, EntryLo1, Context, BadVAddr and EPC, the I-cache
+// tags (256 lines with address and valid bits), BCC, IsC/CM and the cache
+// counters straight from the core. The CPU access methods are wrapped (without
+// touching the core) to remember the last CPU address, access kind and width;
+// the snapshot maps it virtual -> physical -> region (RAM, scratchpad, I/O,
+// BIOS, expansion, unmapped) through the same TLB/segment rules. The core does
+// not track a last-used TLB entry, so `tlb.lastUsedIndex` stays null (the UI
+// says "not available" instead of inventing one). Model limits are now
+// `BIOS/HLE`; the TLB is an honest model because the real PS1 has no TLB.
 
 import {
   PsxBus,
@@ -70,6 +82,13 @@ import {
   PSX_REGION_RANGES,
   psxAddressRegion,
 } from '../../systems/psx/Memory.js';
+import {
+  tlbEntryLoValid,
+  tlbEntryLoDirty,
+  tlbEntryLoGlobal,
+  tlbEntryLoNonCacheable,
+  tlbPageSizeForMask,
+} from '../../systems/psx/Tlb.js';
 import {
   Gpu,
   GPU_VRAM_WIDTH,
@@ -213,6 +232,40 @@ export function psxProgramUsesGte(words) {
   return false;
 }
 
+/**
+ * True when program words contain a COP0 TLB instruction: TLBR (rs=10h,
+ * funct 1), TLBWI (2), TLBWR (6) or TLBP (8). Plain programs leave all 64 TLB
+ * entries at zero; the R44 TLB/MMU programs exercise these instructions.
+ */
+export function psxProgramUsesTlb(words) {
+  if (!words || typeof words.length !== 'number') return false;
+  for (let i = 0; i < words.length; i++) {
+    const word = Number(words[i]) >>> 0;
+    if ((word >>> 26) !== 0x10) continue;
+    if (((word >>> 21) & 0x1f) !== 0x10) continue;
+    const funct = word & 0x3f;
+    if (funct === 1 || funct === 2 || funct === 6 || funct === 8) return true;
+  }
+  return false;
+}
+
+/**
+ * True when program words touch the CPU-internal Cache-Control window
+ * (FFFE0000h-FFFE01FFh, BCC at FFFE0130h): a LUI with immediate FFFEh or a
+ * SwC instruction (primary opcode 1Fh, accepted as a no-op by the core).
+ * The R44 cache programs (cache-*.hex) use these to isolate/tag/flush.
+ */
+export function psxProgramUsesCache(words) {
+  if (!words || typeof words.length !== 'number') return false;
+  for (let i = 0; i < words.length; i++) {
+    const word = Number(words[i]) >>> 0;
+    const op = (word >>> 26) & 0x3f;
+    if (op === 0x0f && (word & 0xffff) === 0xfffe) return true;
+    if (op === 0x1f) return true;
+  }
+  return false;
+}
+
 /** Same token rules as systems/psx/tools/asm-mips.js parseHex, but without Node imports. */
 function parseHexText(text) {
   let origin = null;
@@ -335,7 +388,7 @@ export function parsePsxTestProgram(input) {
     return {
       ok: false,
       code: 'origin',
-      error: `Invalid PSX test program: origin 0x${hex8(origin)} lies in KSEG2, which is unmapped (this core has no TLB)`,
+      error: `Invalid PSX test program: origin 0x${hex8(origin)} lies in KSEG2; the CPU reaches KSEG2 only through the TLB model (the program origin must be in KUSEG, KSEG0 or KSEG1)`,
     };
   }
   const words = parsed.words;
@@ -364,6 +417,8 @@ export function parsePsxTestProgram(input) {
     physical,
     usesCdrom: psxProgramUsesCdrom(words),
     usesGte: psxProgramUsesGte(words),
+    usesTlb: psxProgramUsesTlb(words),
+    usesCache: psxProgramUsesCache(words),
   };
 }
 
@@ -417,6 +472,9 @@ export class PsxAdapter {
     this.cdromCommandLog = [];
     this.spu = null;
     this.gte = null;
+    this.tlb = null;
+    this.cache = null;
+    this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
     this.spuAudioStats = { drainedFrames: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 };
@@ -460,6 +518,8 @@ export class PsxAdapter {
       romHash: this.romHash,
       words: Object.freeze(parsed.words.slice()),
       usesGte: parsed.usesGte === true,
+      usesTlb: parsed.usesTlb === true,
+      usesCache: parsed.usesCache === true,
     });
     this.breakpoints = new Set();
     this._buildMachine();
@@ -483,6 +543,9 @@ export class PsxAdapter {
     this._attachCdromCommandLog(machine.cdrom);
     this.spu = machine.spu;
     this.gte = machine.gte;
+    this.tlb = machine.tlb;
+    this.cache = machine.cache;
+    this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
     this.spuAudioStats = { drainedFrames: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 };
@@ -492,6 +555,7 @@ export class PsxAdapter {
     const cpu = machine.cpu;
     cpu.reset();
     cpu.pc = this.program.entry >>> 0;
+    this._instrumentCpu(cpu);
     const pad = typeof machine.pads.get === 'function' ? machine.pads.get(0) : null;
     if (pad && typeof pad.setButtons === 'function') pad.setButtons(0xffff);
     this.machine = machine;
@@ -521,12 +585,39 @@ export class PsxAdapter {
     this.cdromCommandLog = [];
     this.spu = null;
     this.gte = null;
+    this.tlb = null;
+    this.cache = null;
+    this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
     this.timers = null;
     this.intc = null;
     this.pads = null;
     this.sio = null;
+  }
+
+  /**
+   * Remember the last CPU memory address, access kind and width without
+   * changing the core: the adapter wraps the CPU's own fetch/read/write
+   * methods on the instance (the core has no last-address field).
+   */
+  _instrumentCpu(cpu) {
+    if (!cpu) return;
+    const wrap = (name, access, width) => {
+      if (typeof cpu[name] !== 'function') return;
+      const original = cpu[name].bind(cpu);
+      cpu[name] = (address, ...rest) => {
+        this.lastCpuAccess = { address: Number(address) >>> 0, access, width };
+        return original(address, ...rest);
+      };
+    };
+    wrap('fetchInstructionWord', 'fetch', 4);
+    wrap('readMem8', 'load', 1);
+    wrap('readMem16', 'load', 2);
+    wrap('readMem32', 'load', 4);
+    wrap('writeMem8', 'store', 1);
+    wrap('writeMem16', 'store', 2);
+    wrap('writeMem32', 'store', 4);
   }
 
   // --- GPU / DMA wiring ----------------------------------------------------
@@ -930,7 +1021,8 @@ export class PsxAdapter {
       start: PSX_REGION_RANGES.KSEG2.start,
       end: PSX_REGION_RANGES.KSEG2.end,
       cached: true,
-      mapped: false,
+      mapped: true,
+      tlb: true,
       physicalBase: null,
       mirrorSize: 0,
       physicalMask: PSX_PHYSICAL_MASK,
@@ -938,8 +1030,247 @@ export class PsxAdapter {
     return {
       ramSize: PSX_RAM_SIZE,
       physicalMask: PSX_PHYSICAL_MASK,
-      tlb: false,
+      tlb: true,
       regions,
+    };
+  }
+
+  /**
+   * TLB state straight from the core: 64 entries with decoded VPN, ASID, PFN,
+   * V/D/G flags and page size, plus the COP0 register row and counters. The
+   * core offers no last-used entry, so lastUsedIndex stays null unless the
+   * core exposes such a field.
+   */
+  _tlbSnapshot() {
+    const tlb = this.tlb;
+    if (!tlb) return null;
+    const cpu = this.cpu;
+    const readReg = (index) => {
+      if (cpu && typeof cpu.readCop0 === 'function') return cpu.readCop0(index) >>> 0;
+      if (cpu && cpu.cop0) return cpu.cop0[index] >>> 0;
+      return 0;
+    };
+    const entries = Array.from({ length: 64 }, (_, index) => {
+      const raw = typeof tlb.readEntry === 'function' ? tlb.readEntry(index) : (tlb.entries?.[index] ?? {});
+      const entryHi = raw.entryHi >>> 0;
+      const entryLo0 = raw.entryLo0 >>> 0;
+      const entryLo1 = raw.entryLo1 >>> 0;
+      const pageMask = raw.pageMask >>> 0;
+      const pageSize = tlbPageSizeForMask(pageMask);
+      const singlePage = pageMask === 0 && (entryHi & 0x1000) !== 0;
+      const vpnMask = singlePage ? 0xfffff000 : (~((pageSize * 2) - 1)) >>> 0;
+      const pfnMask = (~(pageSize - 1)) >>> 0;
+      const pfn0 = (entryLo0 & 0xfffff000 & pfnMask) >>> 0;
+      const pfn1 = (entryLo1 & 0xfffff000 & pfnMask) >>> 0;
+      const v0 = tlbEntryLoValid(entryLo0);
+      const d0 = tlbEntryLoDirty(entryLo0);
+      const g0 = tlbEntryLoGlobal(entryLo0);
+      const v1 = tlbEntryLoValid(entryLo1);
+      const d1 = tlbEntryLoDirty(entryLo1);
+      const g1 = tlbEntryLoGlobal(entryLo1);
+      return {
+        index,
+        entryHi,
+        entryLo0,
+        entryLo1,
+        pageMask,
+        vpn: (entryHi & vpnMask) >>> 0,
+        asid: entryHi & 0xff,
+        pfn0,
+        pfn1,
+        pfn: singlePage ? pfn0 : (pfn0 === pfn1 ? pfn0 : null),
+        valid: singlePage ? v0 : (v0 || v1),
+        dirty: singlePage ? d0 : (d0 || d1),
+        global: singlePage ? g0 : (g0 || g1),
+        v0, d0, g0, v1, d1, g1,
+        nonCacheable0: tlbEntryLoNonCacheable(entryLo0),
+        nonCacheable1: tlbEntryLoNonCacheable(entryLo1),
+        pageSize,
+        totalSize: singlePage ? pageSize : pageSize * 2,
+        singlePage,
+      };
+    });
+    const lastUsedIndex = Number.isInteger(tlb.lastUsedIndex)
+      && tlb.lastUsedIndex >= 0 && tlb.lastUsedIndex < 64
+      ? tlb.lastUsedIndex
+      : null;
+    return {
+      present: true,
+      entryCount: 64,
+      entries,
+      registers: {
+        index: readReg(0),
+        random: readReg(1),
+        entryHi: readReg(10),
+        entryLo0: readReg(2),
+        entryLo1: readReg(3),
+        context: readReg(4),
+        badVAddr: readReg(8),
+        epc: readReg(14),
+        pageMask: readReg(5),
+      },
+      random: Number.isInteger(tlb.random) ? tlb.random : ((readReg(1) >>> 8) & 0x3f),
+      randomRaw: readReg(1),
+      counters: {
+        translations: Number.isFinite(tlb.translations) ? tlb.translations : 0,
+        faults: Number.isFinite(tlb.faults) ? tlb.faults : 0,
+        probes: Number.isFinite(tlb.probes) ? tlb.probes : 0,
+      },
+      lastUsedIndex,
+      programUsesTlb: this.program ? this.program.usesTlb === true : null,
+    };
+  }
+
+  /**
+   * Decode the remembered CPU address through the same segment/TLB/cache and
+   * bus classification rules as the CPU, without changing any core counters.
+   */
+  _lastCpuMapping() {
+    const access = this.lastCpuAccess;
+    if (!access) return null;
+    const address = access.address >>> 0;
+    const region = psxAddressRegion(address);
+    const cpu = this.cpu;
+    const cache = this.cache;
+    const tlb = this.tlb;
+    const status = cpu && cpu.cop0 ? (cpu.cop0[12] >>> 0) : 0;
+    const isCacheControl = address >= 0xfffe0000 && address <= 0xfffe01ff;
+    const base = {
+      address,
+      access: access.access,
+      width: access.width,
+      region: region.name,
+      cached: true,
+      mapped: false,
+      physical: null,
+      translatedBy: null,
+      tlbEntryIndex: null,
+      pageSize: null,
+      nonCacheable: false,
+      regionKey: 'unmapped',
+      device: null,
+      fault: null,
+    };
+    if (isCacheControl) {
+      return { ...base, regionKey: 'cache-control', translatedBy: 'internal' };
+    }
+    if (cache && ((status & 0x00010000) !== 0)) {
+      return { ...base, translatedBy: 'isolated', regionKey: 'isolated' };
+    }
+    let physical = null;
+    if (region.name === PSX_REGION.KSEG0 || region.name === PSX_REGION.KSEG1
+      || (region.name === PSX_REGION.KUSEG && cpu && cpu.legacyKusegDirect)) {
+      physical = address & PSX_PHYSICAL_MASK;
+    } else if (tlb && typeof tlb.translate === 'function') {
+      const asid = cpu && cpu.cop0 ? (cpu.cop0[10] & 0xff) : 0;
+      const result = tlb.translate(address, access.access, asid, false);
+      if (!result || !result.ok) {
+        return {
+          ...base,
+          translatedBy: 'tlb',
+          fault: result && result.fault ? result.fault : 'refill',
+        };
+      }
+      physical = result.physical >>> 0;
+      const allowScratchpad = !!(cache && cache.scratchpadEnabled);
+      const classified = this._classifyPhysical(physical, access.width, allowScratchpad);
+      return {
+        ...base,
+        cached: true,
+        mapped: true,
+        physical,
+        translatedBy: 'tlb',
+        tlbEntryIndex: result.entryIndex,
+        pageSize: result.pageSize,
+        nonCacheable: !!result.nonCacheable,
+        ...classified,
+      };
+    } else {
+      return { ...base, translatedBy: 'tlb', fault: 'refill' };
+    }
+    const allowScratchpad = region.name !== PSX_REGION.KSEG1 && !!(cache && cache.scratchpadEnabled);
+    const classified = this._classifyPhysical(physical, access.width, allowScratchpad);
+    return {
+      ...base,
+      cached: region.name !== PSX_REGION.KSEG1,
+      mapped: true,
+      physical,
+      translatedBy: 'direct',
+      ...classified,
+    };
+  }
+
+  /** Classify a physical address into the required region keys without side effects. */
+  _classifyPhysical(physical, width, allowScratchpad) {
+    const bus = this.bus;
+    const value = bus && typeof bus._classifyPhysical === 'function'
+      ? bus._classifyPhysical(physical >>> 0, width, allowScratchpad)
+      : { type: 'unmapped' };
+    const result = { regionKey: 'unmapped', device: null };
+    if (value.type === 'ram') result.regionKey = 'ram';
+    else if (value.type === 'scratchpad') result.regionKey = 'scratchpad';
+    else if (value.type === 'device') {
+      result.regionKey = 'io';
+      result.device = value.region && value.region.name ? value.region.name : null;
+    } else if (value.type === 'bios') result.regionKey = 'bios';
+    else if (value.type === 'expansion') result.regionKey = value.regionName || 'expansion1';
+    return result;
+  }
+
+  /**
+   * Cache state straight from the core: BCC decode, IsC/CM, 256 I-cache tags
+   * with address and valid bits, counters and the last CPU address mapping.
+   */
+  _cacheSnapshot() {
+    const cache = this.cache;
+    if (!cache) return null;
+    const control = typeof cache.readControl === 'function' ? cache.readControl() >>> 0 : (cache.control >>> 0);
+    const status = this.cpu && this.cpu.cop0 ? (this.cpu.cop0[12] >>> 0) : 0;
+    const tags = Array.from({ length: 256 }, (_, index) => {
+      const raw = cache.iTags && cache.iTags[index] !== undefined ? cache.iTags[index] >>> 0 : 0;
+      const validBits = raw & 0x0f;
+      return {
+        index,
+        raw,
+        address: raw & 0xfffff000,
+        validBits,
+        validWords: [0, 1, 2, 3].map((word) => (validBits & (1 << word)) !== 0),
+      };
+    });
+    const iCacheValidLines = tags.filter((tag) => tag.validBits !== 0).length;
+    return {
+      present: true,
+      programUsesCache: this.program ? this.program.usesCache === true : null,
+      control,
+      bcc: control,
+      bits: {
+        lock: (control & 0x00000001) !== 0,
+        inv: (control & 0x00000002) !== 0,
+        tag: (control & 0x00000004) !== 0,
+        ram: (control & 0x00000008) !== 0,
+        dblksz: (control >>> 4) & 3,
+        ds: (control & 0x00000080) !== 0,
+        iblksz: (control >>> 8) & 3,
+        is0: (control & 0x00000400) !== 0,
+        is1: (control & 0x00000800) !== 0,
+        rdpri: (control & 0x00002000) !== 0,
+        nopad: (control & 0x00004000) !== 0,
+        bgnt: (control & 0x00008000) !== 0,
+        ldsch: (control & 0x00010000) !== 0,
+      },
+      instructionCacheEnabled: !!cache.instructionCacheEnabled,
+      scratchpadEnabled: !!cache.scratchpadEnabled,
+      dcacheModeEnabled: !!cache.dcacheModeEnabled,
+      tagMode: !!cache.tagMode,
+      isolatedInstructionDataMode: !!cache.isolatedInstructionDataMode,
+      status,
+      statusIsC: (status & 0x00010000) !== 0,
+      statusCM: (status & 0x00080000) !== 0,
+      isolatedMode: typeof cache.isolatedMode === 'function' ? cache.isolatedMode() : 'd-cache',
+      iCacheTags: tags,
+      iCacheValidLines,
+      stats: cache.stats && typeof cache.stats === 'object' ? { ...cache.stats } : null,
+      lastCpuMapping: this._lastCpuMapping(),
     };
   }
 
@@ -1531,6 +1862,8 @@ export class PsxAdapter {
       dma: this._dmaSnapshot(),
       cdrom: this._cdromSnapshot(),
       gte: this._gteSnapshot(),
+      tlb: this._tlbSnapshot(),
+      cache: this._cacheSnapshot(),
       spu: this._spuSnapshot(),
       timers: this._timersSnapshot(),
       interrupts: this._interruptsSnapshot(),
@@ -1561,7 +1894,7 @@ export class PsxAdapter {
       saveState: { supported: false },
       controller: { ...snap.controller, supported: true, interface: 'sio0', padModel: 'DigitalPad 5A41' },
       inputs: { supported: true, keyboard: true, gamepad: true },
-      modelLimits: Object.freeze(['MMU/TLB', 'cache', 'BIOS/HLE']),
+      modelLimits: Object.freeze(['BIOS/HLE']),
     };
   }
 }

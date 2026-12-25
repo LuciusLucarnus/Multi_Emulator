@@ -18,6 +18,13 @@ import {
   psxGteRows,
   psxGteRegisterTable,
   psxGteHint,
+  psxTlbRows,
+  psxTlbEntryTable,
+  psxTlbRegisterRow,
+  psxTlbHint,
+  psxCacheRows,
+  psxCacheTagTable,
+  psxCacheHint,
   PSX_GTE_COMMAND_NAMES,
   PSX_GTE_FLAG_BITS,
   psxSpuRows,
@@ -76,12 +83,12 @@ function makeGfx(overrides = {}) {
     memory: {
       ramSize: 2 * 1024 * 1024,
       physicalMask: 0x1fffffff,
-      tlb: false,
+      tlb: true,
       regions: [
         { name: 'KUSEG', start: 0x00000000, end: 0x7fffffff, cached: true, mapped: true, physicalBase: 0, mirrorSize: 2 * 1024 * 1024, physicalMask: 0x1fffffff },
         { name: 'KSEG0', start: 0x80000000, end: 0x9fffffff, cached: true, mapped: true, physicalBase: 0, mirrorSize: 2 * 1024 * 1024, physicalMask: 0x1fffffff },
         { name: 'KSEG1', start: 0xa0000000, end: 0xbfffffff, cached: false, mapped: true, physicalBase: 0, mirrorSize: 2 * 1024 * 1024, physicalMask: 0x1fffffff },
-        { name: 'KSEG2', start: 0xc0000000, end: 0xffffffff, cached: true, mapped: false, physicalBase: null, mirrorSize: 0, physicalMask: 0x1fffffff },
+        { name: 'KSEG2', start: 0xc0000000, end: 0xffffffff, cached: true, mapped: true, tlb: true, physicalBase: null, mirrorSize: 0, physicalMask: 0x1fffffff },
       ],
     },
     ...overrides,
@@ -212,18 +219,21 @@ test('round 32 PSX graphics: COP0 rows decode Status, Cause, EPC and BadVAddr', 
   assert.equal(missing[0][0], 'SR (Status)');
 });
 
-test('round 32 PSX graphics: memory rows show KUSEG, KSEG0, KSEG1 and the unmapped KSEG2 note', () => {
+test('round 32/38 PSX graphics: memory rows show KUSEG via TLB model, KSEG0/KSEG1 direct and KSEG2 via TLB', () => {
   const rows = psxMemoryRows(makeGfx());
   assert.deepEqual(rows.map((row) => row[0]), ['KUSEG', 'KSEG0', 'KSEG1', 'KSEG2']);
   assert.equal(rows[0][1], '0x00000000–0x7FFFFFFF');
-  assert.match(rows[0][2], /^cached · direct-mapped/);
-  assert.match(rows[0][2], /2 MiB main RAM/);
+  assert.match(rows[0][2], /^cached · translated through the TLB model/);
+  assert.match(rows[0][2], /real PS1 has no TLB/);
   assert.equal(rows[1][1], '0x80000000–0x9FFFFFFF');
   assert.match(rows[1][2], /^cached · cached kernel window/);
   assert.equal(rows[2][1], '0xA0000000–0xBFFFFFFF');
   assert.match(rows[2][2], /^uncached · uncached kernel window/);
-  assert.equal(rows[3][1], 'not mapped');
-  assert.match(rows[3][2], /no MMU\/TLB/);
+  assert.equal(rows[3][1], '0xC0000000–0xFFFFFFFF');
+  assert.match(rows[3][2], /^cached · KSEG2 translates through the TLB/);
+  assert.match(rows[3][2], /Cache-Control window/);
+  assert.match(rows[3][2], /real PlayStation 1 has no TLB/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
 
   const missing = psxMemoryRows(null);
   assert.deepEqual(missing.map((row) => row[0]), ['KUSEG', 'KSEG0', 'KSEG1', 'KSEG2']);
@@ -237,10 +247,12 @@ test('round 32 PSX graphics: memory rows show KUSEG, KSEG0, KSEG1 and the unmapp
   assert.equal(psxMemoryRows({ memory: {} }).find((row) => row[0] === 'KUSEG')[2], 'The snapshot does not provide the KUSEG region.');
 });
 
-test('round 35/36/37 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM/SPU/GTE as present and only MMU/TLB, cache, BIOS/HLE as ℹ missing', () => {
+test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/DMA/timers/INTC/SIO/CD-ROM/SPU/GTE as present and only BIOS/HLE as ℹ missing', () => {
   const rows = psxSystemRows(makeGfx());
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(byName('Core')[1], 'R3000A · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU');
+  assert.equal(byName('Core')[1], 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU');
+  assert.match(byName('Core')[2], /TLB model \(64 entries, 4 KiB–16 MiB/);
+  assert.match(byName('Core')[2], /cache model \(256 I-cache tags/);
   assert.match(byName('Core')[2], /GTE\/COP2 \(32 data and 32 control registers, all 22 commands, UNR divide, FLAG\/saturation, cycle count per command\)/);
   assert.match(byName('Core')[2], /SPU \(24 ADPCM voices, ADSR, key on\/off, loop\/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44\.1 kHz stereo output\)/);
   assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
@@ -252,10 +264,19 @@ test('round 35/36/37 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-R
   assert.match(byName('Program')[1], /^@0x80010000 · 47 words · 188 B · ROM 469 B · #ABCD1234$/);
   assert.match(byName('Program')[2], /PolyCore PSX hex/);
   assert.match(byName('Program')[2], /no CD image loaded/);
-  assert.equal(byName('Model limits')[1], 'ℹ MMU/TLB, cache, BIOS/HLE missing');
-  for (const term of ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']) {
+  assert.equal(byName('Model limits')[1], 'ℹ BIOS/HLE missing');
+  for (const term of ['SPU', 'GTE', 'TLB model', 'Cache model', 'BIOS/HLE']) {
     assert.ok(byName('Model limits')[2].includes(term), `desc names ${term}`);
   }
+  for (const rowName of ['TLB (model)', 'Cache (model)', 'Address mapping']) {
+    const row = byName(rowName);
+    assert.ok(row, `${rowName} row present`);
+    assert.doesNotMatch(row[1] + row[2], /⚠/);
+  }
+  assert.match(byName('TLB (model)')[1], /real PS1 has no TLB/);
+  assert.match(byName('TLB (model)')[2], /real PlayStation 1 has no TLB/);
+  assert.match(byName('Cache (model)')[1], /256 I-cache tags · BCC · IsC/);
+  assert.match(byName('Address mapping')[1], /virtual → physical → region \(RAM, Scratchpad, I\/O, BIOS, Expansion\)/);
   const gteRow = byName('GTE');
   assert.ok(gteRow, 'GTE info row present');
   assert.match(gteRow[1], /present · results not yet in GPU display/);
@@ -273,7 +294,7 @@ test('round 35/36/37 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-R
   for (const term of ['video clock divided by N', '10/8/7/5/4 for 256/320/368/512/640 px', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
     assert.ok(byName('Model limits')[2].includes(term), `timer assumptions name ${term}`);
   }
-  assert.doesNotMatch(byName('Model limits')[1], /GTE|SPU|CD-ROM|GPU|DMA|timer|INTC|controller|SIO/i, 'GTE, SPU, CD-ROM, GPU, DMA, timer, INTC, controller and SIO are no longer listed as missing');
+  assert.doesNotMatch(byName('Model limits')[1], /GTE|SPU|CD-ROM|GPU|DMA|timer|INTC|controller|SIO|TLB|cache/i, 'GTE, SPU, CD-ROM, GPU, DMA, timer, INTC, controller, SIO, TLB and cache are no longer listed as missing');
   assert.match(byName('Model limits')[1], /^ℹ /);
   assert.match(byName('Model limits')[2], /not errors/);
   assert.match(byName('Model limits')[2], /info, not an error/);
@@ -290,7 +311,7 @@ test('round 35/36/37 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-R
   const missing = psxSystemRows(null);
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
-  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /^ℹ MMU\/TLB, cache, BIOS\/HLE missing$/);
+  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /^ℹ BIOS\/HLE missing$/);
   assert.equal(missing.find((row) => row[0] === 'GTE')[1], 'present · results not yet in GPU display');
 });
 
@@ -1153,4 +1174,239 @@ test('round 36 PSX graphics: the Stimmen table lists all 24 voices and reads "ni
   const dePartial = psxSpuVoiceRows({ voiceCount: 24, voices: [{}] }, 'de');
   assert.ok(dePartial.rows[0].cells.slice(1).every((cell) => cell === 'nicht verfügbar'));
   assert.equal(dePartial.rows[0].cells[0], '0');
+});
+// ---- Round 38: TLB / Cache tabs -------------------------------------------------
+
+function makeTlbSample(overrides = {}) {
+  const entries = Array.from({ length: 64 }, (_, index) => ({
+    index,
+    entryHi: 0,
+    entryLo0: 0,
+    entryLo1: 0,
+    pageMask: 0,
+    vpn: 0,
+    asid: 0,
+    pfn0: 0,
+    pfn1: 0,
+    valid: false,
+    dirty: false,
+    global: false,
+    v0: false, d0: false, g0: false, v1: false, d1: false, g1: false,
+    nonCacheable0: false,
+    nonCacheable1: false,
+    pageSize: 4096,
+    totalSize: 8192,
+    singlePage: false,
+  }));
+  entries[0] = {
+    ...entries[0],
+    entryHi: 0x00010000, entryLo0: 0x10200700, entryLo1: 0x10201700,
+    vpn: 0x00010000, asid: 0, pfn0: 0x10200000, pfn1: 0x10201000,
+    valid: true, dirty: true, global: true, v0: true, d0: true, g0: true, v1: true, d1: true, g1: true,
+    pageSize: 4096, totalSize: 8192, singlePage: false,
+  };
+  entries[5] = {
+    ...entries[5],
+    entryHi: 0xe0000005, entryLo0: 0x00200000, entryLo1: 0,
+    vpn: 0xfe000000, asid: 5, pfn0: 0x00200000, pfn1: 0,
+    valid: false, dirty: false, global: false, pageSize: 16777216, totalSize: 16777216, singlePage: true, pageMask: 0x01ffe000,
+  };
+  return {
+    present: true,
+    entryCount: 64,
+    entries,
+    registers: {
+      index: 0x00000300, random: 0x00001300, entryHi: 0x00000000, entryLo0: 0x10200700,
+      entryLo1: 0, context: 0x80000000, badVAddr: 0, epc: 0, pageMask: 0,
+    },
+    counters: { translations: 11, faults: 2, probes: 4 },
+    random: 19,
+    randomRaw: 0x1300,
+    lastUsedIndex: null,
+    programUsesTlb: true,
+    ...overrides,
+  };
+}
+
+test('round 38 PSX graphics: TLB register row shows Index, Random, EntryHi, EntryLo0, EntryLo1, Context, BadVAddr and EPC', () => {
+  const row = psxTlbRegisterRow(makeTlbSample());
+  assert.deepEqual(row.columns, ['Index', 'Random', 'EntryHi', 'EntryLo0', 'EntryLo1', 'Context', 'BadVAddr', 'EPC']);
+  assert.deepEqual(row.values, ['0x00000300', '0x00001300', '0x00000000', '0x10200700', '0x00000000', '0x80000000', '0x00000000', '0x00000000']);
+  assert.equal(row.missing, null);
+  const missing = psxTlbRegisterRow(null);
+  assert.ok(missing.values.every((value) => value === NA));
+  assert.match(missing.missing, /does not provide the registers \(not available\)/);
+  assert.match(missing.missing, /tlb-\*\.hex/);
+  const missingDe = psxTlbRegisterRow(null, 'de');
+  assert.ok(missingDe.values.every((value) => value === 'nicht verfügbar'));
+  assert.match(missingDe.missing, /Lade ein TLB-Testprogramm \(tlb-\*\.hex\)/);
+});
+
+test('round 38 PSX graphics: TLB entry table lists 64 entries with index, VPN, ASID, PFN, V/D/G, PageMask and size', () => {
+  const table = psxTlbEntryTable(makeTlbSample());
+  assert.deepEqual(table.columns, ['#', 'VPN', 'ASID', 'PFN', 'V', 'D', 'G', 'PageMask', 'Size']);
+  assert.equal(table.rows.length, 64);
+  assert.deepEqual(table.rows[0].cells, ['0', '0x00010000', '0x00', '0x10200000 / 0x10201000', 'yes', 'yes', 'yes', '0x00000000', '2 × 4 KiB (8 KiB)']);
+  assert.equal(table.rows[1].cells[0], '1');
+  assert.equal(table.rows[1].cells[1], '0x00000000');
+  assert.equal(table.rows[1].cells[4], 'no');
+  assert.deepEqual(table.rows[5].cells, ['5', '0xFE000000', '0x05', '0x00200000', 'no', 'no', 'no', '0x01FFE000', '16 MiB (single)']);
+  assert.equal(table.rows.every((row) => row.active === false), true, 'no last-used mark when the core reports none');
+  assert.equal(table.rows.filter((row) => row.valid).length, 1);
+
+  // Marking only uses a lastUsedIndex the core actually provides.
+  const marked = psxTlbEntryTable(makeTlbSample({ lastUsedIndex: 5 }));
+  assert.equal(marked.rows[5].active, true);
+  assert.equal(marked.rows.filter((row) => row.active).length, 1);
+
+  const missing = psxTlbEntryTable(null);
+  assert.equal(missing.rows, null);
+  assert.match(missing.missing, /tlb-\*\.hex/);
+  assert.match(psxTlbEntryTable(null, 'de').missing, /nicht verfügbar/);
+});
+
+test('round 38 PSX graphics: TLB summary and hint are honest about last-used NA and the TLB model (real PS1 has no TLB)', () => {
+  const rows = psxTlbRows(makeTlbSample());
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Entries')[1], '64/64 listed · 1 valid (V)');
+  assert.equal(byName('Translations')[1], '11 translations');
+  assert.equal(byName('TLB faults')[1], '2 faults');
+  assert.equal(byName('Probes (TLBP)')[1], '4');
+  assert.equal(byName('Random index')[1], '19 (8..63)');
+  assert.equal(byName('Last used entry')[1], NA);
+  assert.match(byName('Last used entry')[2], /does not track a last-used TLB entry/);
+  assert.equal(byName('Model note')[1], 'ℹ info');
+  assert.match(byName('Model note')[2], /real PlayStation 1 has no TLB/);
+  assert.match(byName('Model note')[2], /model that old programs need/);
+  assert.match(byName('Model note')[2], /not an error/);
+  assert.match(byName('Unavailable')[2], /last-used entry tracking/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+  assert.equal(psxTlbRows(makeTlbSample({ lastUsedIndex: 5 })).find((row) => row[0] === 'Last used entry')[1], '#5');
+
+  const de = psxTlbRows(makeTlbSample(), 'de');
+  assert.match(de.find((row) => row[0] === 'Model note')[2], /echte PlayStation 1 hat keinen TLB/);
+  assert.match(de.find((row) => row[0] === 'Model note')[2], /Modell, das alte Programme brauchen/);
+  assert.doesNotMatch(de.flat().join(' '), /⚠/);
+
+  const empty = psxTlbRows(null);
+  assert.ok(empty.find((row) => row[0] === 'Entries')[1] === NA);
+  assert.match(empty.find((row) => row[0] === 'Entries')[2], /tlb-\*\.hex/);
+  assert.match(psxTlbRows(null, 'de').find((row) => row[0] === 'Entries')[2], /TLB-Testprogramm/);
+
+  assert.match(psxTlbHint(null), /load and run a TLB test program \(tlb-\*\.hex/);
+  assert.match(psxTlbHint(null, 'de'), /Lade ein TLB-Testprogramm \(tlb-\*\.hex/);
+  const zero = makeTlbSample({ programUsesTlb: false, entries: Array.from({ length: 64 }, () => ({})), counters: { translations: 0, faults: 0, probes: 0 } });
+  assert.match(psxTlbHint(zero), /without a TLB program \(or with a program that does not use the TLB\) entries and registers stay 0/);
+  assert.match(psxTlbHint(zero, 'de'), /ohne TLB-Programm \(oder mit einem Programm, das den TLB nicht nutzt\)/);
+  assert.match(psxTlbHint(makeTlbSample()), /^TLB active: 1 valid entry, 11 translations, 2 faults, 4 probes; last used entry: not available\.$/);
+  assert.match(psxTlbHint(makeTlbSample(), 'de'), /zuletzt benutzter Eintrag: nicht verfügbar/);
+});
+
+function makeCacheSample(overrides = {}) {
+  const iCacheTags = Array.from({ length: 256 }, (_, index) => ({ index, raw: 0, address: 0, validBits: 0, validWords: [false, false, false, false] }));
+  iCacheTags[1] = { index: 1, raw: 0x00001003, address: 0x00001000, validBits: 3, validWords: [true, true, false, false] };
+  return {
+    present: true,
+    programUsesCache: true,
+    control: 0x0000188c,
+    bcc: 0x0000188c,
+    bits: { lock: false, inv: false, tag: true, ram: true, dblksz: 0, ds: true, iblksz: 0, is0: false, is1: true, rdpri: false, nopad: false, bgnt: false, ldsch: false },
+    instructionCacheEnabled: true,
+    scratchpadEnabled: true,
+    dcacheModeEnabled: false,
+    tagMode: true,
+    isolatedInstructionDataMode: false,
+    status: 0x00090000,
+    statusIsC: true,
+    statusCM: true,
+    isolatedMode: 'icache-tag',
+    iCacheTags,
+    iCacheValidLines: 1,
+    stats: { iHits: 12, iMisses: 3, iFills: 3, iFlushes: 0, dHits: 0, dMisses: 1, dFills: 0, isolatedReads: 2, isolatedWrites: 4, tagReads: 2, tagWrites: 4 },
+    lastCpuMapping: {
+      address: 0x00010004, access: 'load', width: 4, region: 'KUSEG', cached: true, mapped: true,
+      physical: 0x00010404, translatedBy: 'tlb', tlbEntryIndex: 2, pageSize: 4096, nonCacheable: false,
+      regionKey: 'scratchpad', device: null, fault: null,
+    },
+    ...overrides,
+  };
+}
+
+test('round 38 PSX graphics: Cache rows show BCC, IsC/CM, tags and the last CPU address virtual → physical → region', () => {
+  const rows = psxCacheRows(makeCacheSample());
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('BCC (FFFE0130h)')[1], '0x0000188C');
+  assert.match(byName('BCC (FFFE0130h)')[2], /TAG, RAM, DS, IS1/);
+  assert.equal(byName('IsC (Status bit 16)')[1], 'yes');
+  assert.equal(byName('CM (Status bit 19)')[1], 'yes');
+  assert.equal(byName('Isolated mode')[1], 'icache-tag');
+  assert.equal(byName('I-cache')[1], 'yes');
+  assert.equal(byName('Scratchpad')[1], 'yes');
+  assert.equal(byName('D-cache mode')[1], 'no');
+  assert.equal(byName('I-cache tags')[1], '1 / 256 lines valid');
+  assert.equal(byName('I-cache counters')[1], 'hits 12 · misses 3 · fills 3 · flushes 0');
+  assert.match(byName('Isolated / D-cache counters')[1], /2 reads · 4 writes · tags 2 R \/ 4 W/);
+  assert.equal(byName('Last CPU address')[1], '0x00010004 · load · 4 B · KUSEG');
+  assert.match(byName('Virtual → physical')[1], /^0x00010004 → 0x00010404 · via TLB #2 · page 4 KiB$/);
+  assert.equal(byName('Region')[1], 'Scratchpad');
+  assert.equal(byName('Mapping source')[1], 'TLB entry #2');
+  assert.equal(byName('Model note')[1], 'ℹ info');
+  assert.match(byName('Model note')[2], /4 KiB I-cache and a 1 KiB scratchpad/);
+  assert.match(byName('Model note')[2], /no CACHE instruction/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // Region names required by the task and the fault/isolated/direct cases.
+  const mapOf = (mapping) => {
+    const r = psxCacheRows(makeCacheSample({ lastCpuMapping: mapping }));
+    const get = (name) => r.find((row) => row[0] === name)[1];
+    return { vp: get('Virtual → physical'), region: get('Region'), source: get('Mapping source'), addr: get('Last CPU address') };
+  };
+  const io = mapOf({ address: 0x1f801810, access: 'store', width: 4, region: 'KSEG1', mapped: true, physical: 0x1f801810, translatedBy: 'direct', tlbEntryIndex: null, pageSize: null, nonCacheable: false, regionKey: 'io', device: 'gpu', fault: null });
+  assert.equal(io.region, 'I/O · gpu');
+  assert.match(io.vp, /direct \(29-bit physical mask\)/);
+  assert.equal(io.source, 'direct map');
+  assert.equal(mapOf({ address: 0x1fc00000, access: 'fetch', width: 4, region: 'KSEG1', mapped: true, physical: 0x1fc00000, translatedBy: 'direct', fault: null, regionKey: 'bios' }).region, 'BIOS');
+  assert.equal(mapOf({ address: 0x1f000000, access: 'load', width: 4, region: 'KSEG0', mapped: true, physical: 0x1f000000, translatedBy: 'direct', fault: null, regionKey: 'expansion1' }).region, 'Expansion 1');
+  assert.equal(mapOf({ address: 0x00010000, access: 'store', width: 4, region: 'KSEG0', mapped: true, physical: 0x00010000, translatedBy: 'direct', fault: null, regionKey: 'ram' }).region, 'RAM');
+  const fault = mapOf({ address: 0xc0000040, access: 'load', width: 4, region: 'KSEG2', mapped: false, physical: null, translatedBy: 'tlb', fault: 'refill', regionKey: 'unmapped' });
+  assert.match(fault.vp, /TLB fault: refill/);
+  assert.equal(fault.region, 'Unmapped');
+  assert.equal(fault.source, 'TLB fault (refill)');
+  const isolated = mapOf({ address: 0x00000100, access: 'store', width: 4, region: 'KUSEG', mapped: false, physical: null, translatedBy: 'isolated', fault: null, regionKey: 'isolated' });
+  assert.match(isolated.vp, /IsC set/);
+  assert.equal(isolated.region, 'Cache (IsC isolated)');
+  assert.match(mapOf({ address: 0xfffe0130, access: 'store', width: 4, region: 'KSEG2', mapped: false, physical: null, translatedBy: 'internal', fault: null, regionKey: 'cache-control' }).region, /Cache-Control/);
+
+  // German region labels and missing snapshot.
+  const de = psxCacheRows(makeCacheSample({ lastCpuMapping: { address: 0xc1000000, access: 'load', width: 4, region: 'KSEG2', mapped: false, physical: null, translatedBy: 'tlb', fault: 'refill', regionKey: 'unmapped' } }), 'de');
+  assert.equal(de.find((row) => row[0] === 'Region')[1], 'nicht abgebildet');
+  assert.match(de.find((row) => row[0] === 'Model note')[2], /kein Fehler/);
+  const missing = psxCacheRows(null);
+  assert.ok(missing.find((row) => row[0] === 'BCC (FFFE0130h)')[1] === NA);
+  assert.match(missing.find((row) => row[0] === 'BCC (FFFE0130h)')[2], /cache-\*\.hex/);
+  assert.match(missing.find((row) => row[0] === 'Last CPU address')[2], /cache-\*\.hex/);
+  assert.match(psxCacheRows(null, 'de').find((row) => row[0] === 'Region')[1], /nicht verfügbar/);
+});
+
+test('round 38 PSX graphics: I-cache tag table lists 256 lines with address and valid bits and the hint names cache-*.hex', () => {
+  const table = psxCacheTagTable(makeCacheSample());
+  assert.deepEqual(table.columns, ['#', 'Tag address', 'Valid bits', 'Valid words', 'Raw']);
+  assert.equal(table.rows.length, 256);
+  assert.deepEqual(table.rows[0].cells, ['0', '—', '0x0', 'none', '0x00000000']);
+  assert.equal(table.rows[0].active, false);
+  assert.deepEqual(table.rows[1].cells, ['1', '0x00001000', '0x3', '0,1', '0x00001003']);
+  assert.equal(table.rows[1].active, true);
+  assert.equal(table.rows.filter((row) => row.active).length, 1);
+  const missing = psxCacheTagTable(null);
+  assert.equal(missing.rows, null);
+  assert.match(missing.missing, /cache-\*\.hex/);
+  assert.match(psxCacheTagTable(null, 'de').missing, /nicht verfügbar/);
+
+  assert.match(psxCacheHint(null), /load and run a cache test program \(cache-\*\.hex\)/);
+  assert.match(psxCacheHint(null, 'de'), /Lade ein Cache-Testprogramm \(cache-\*\.hex\)/);
+  const noCacheProgram = makeCacheSample({ programUsesCache: false, statusIsC: false, statusCM: false, tagMode: false, isolatedMode: 'd-cache', stats: { iHits: 4, iMisses: 1, iFills: 1, iFlushes: 0, isolatedReads: 0, isolatedWrites: 0, tagReads: 0, tagWrites: 0 } });
+  assert.match(psxCacheHint(noCacheProgram), /without a cache program \(or with a program that does not use BCC\/IsC\) BCC and the isolation counters stay at their reset\/zero values/);
+  assert.match(psxCacheHint(noCacheProgram, 'de'), /bleiben BCC und die Isolations-Zähler auf dem Resetwert \(0\)/);
+  assert.match(psxCacheHint(makeCacheSample()), /^Cache active: BCC 0x0000188C, IsC set, mode icache-tag, 1 valid I-cache line\(s\), 12 isolated access\(es\)/);
+  assert.match(psxCacheHint(makeCacheSample(), 'de'), /^Cache aktiv: BCC 0x0000188C, IsC gesetzt, Modus icache-tag/);
 });

@@ -94,6 +94,13 @@ import {
   psxGteRows,
   psxGteRegisterTable,
   psxGteHint,
+  psxTlbRows,
+  psxTlbEntryTable,
+  psxTlbRegisterRow,
+  psxTlbHint,
+  psxCacheRows,
+  psxCacheTagTable,
+  psxCacheHint,
   psxSpuRows,
   psxSpuVoiceRows,
   psxTimerRows,
@@ -425,6 +432,8 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memory" aria-selected="false">Memory</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="system" aria-selected="false">System</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="gte" aria-selected="false">GTE</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="tlb" aria-selected="false">TLB</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="cache" aria-selected="false">Cache</button>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="state" role="tabpanel">
         <div class="dbg-lcd" data-dbg-psx-state role="table" aria-label="R3000A execution state: halt, delay slot, pending branch, load delay and last exception"></div>
@@ -496,11 +505,11 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="memory" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-memory role="table" aria-label="PSX memory map KUSEG, KSEG0, KSEG1 and KSEG2"></div>
-        <p class="dbg-hint">Virtual address map: KUSEG, KSEG0 and KSEG1 alias the 2 MiB main RAM through the 29-bit physical mask; KSEG2 is unmapped because this core has no TLB. The hex viewer above reads the same regions without side effects.</p>
+        <p class="dbg-hint">Virtual address map: KSEG0 and KSEG1 alias the 2 MiB main RAM through the 29-bit physical mask; KUSEG and KSEG2 translate through the TLB model (the real PlayStation 1 has no TLB; KUSEG is direct-mapped on hardware), and FFFE0000h–FFFE01FFh is the CPU-internal Cache-Control window. The hex viewer above reads the same regions without side effects.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): MMU/TLB, cache and BIOS/HLE are not built yet; no save states. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): GTE results do not yet flow into the GPU display (no drawn polygons); the GTE test programs log results to RAM and there is no GTE→GPU draw-command link yet (the GPU rasteriser can draw triangles, but GTE output is not wired to it). ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; no save states. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): GTE results do not yet flow into the GPU display (no drawn polygons); the GTE test programs log results to RAM and there is no GTE→GPU draw-command link yet (the GPU rasteriser can draw triangles, but GTE output is not wired to it). ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="gte" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-gte role="table" aria-label="PSX GTE summary: last command and cycles, decoded FLAG bits 31-12, overflow and saturation flags, LZCR and command counters"></div>
@@ -514,6 +523,28 @@ const TEMPLATE = `
           <table class="dbg-psx-gte-table" data-dbg-psx-gte-control aria-label="GTE control registers 0-31: index, name, width, read/write access and value"></table>
         </div>
         <p class="dbg-hint">GTE (COP2) straight from the core: all 32 data registers and all 32 control registers with name, width, access and live value, the last COP2 command with name and cycle count, FLAG decoded (bit 31 Error, bit 30 MAC1 positive overflow, error bits 23–30 and lower bits 12–22 individually named, each set/clear), overflow and saturation flags, LZCR via readLzcr() and the command counters. Values are 0 before a GTE program runs; the hint above says when a GTE test program (gte-*.hex) must be loaded. ℹ GTE model values (info, not errors): UNR/Newton-Raphson divide, 44-bit MAC1–3/32-bit MAC0 arithmetic, synchronous execution in one CPU step without pipeline stalls/CU2 gate, unknown opcode 1 cycle, registers 15/28/29 read 0, register 31 reads the last command cycle count, LZCR via readLzcr(). ℹ GTE results do not yet flow into the GPU display (no drawn polygons; note, not an error). Missing fields read "not available" / "nicht verfügbar".</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="tlb" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-tlb role="table" aria-label="TLB summary: entries, translations, faults, probes, Random and last-used availability"></div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>COP0 registers</span><span class="dbg-meta">readCop0 · Index · Random · EntryHi · EntryLo0 · EntryLo1 · Context · BadVAddr · EPC</span></div>
+        <div class="dbg-psx-tlb-regs-wrap">
+          <table class="dbg-psx-tlb-regs-table" data-dbg-psx-tlb-regs aria-label="TLB register row: Index, Random, EntryHi, EntryLo0, EntryLo1, Context, BadVAddr and EPC"></table>
+        </div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>TLB entries 0–63</span><span class="dbg-meta">64 entries · V/D/G flags · PageMask · size</span></div>
+        <div class="dbg-psx-tlb-wrap">
+          <table class="dbg-psx-tlb-table" data-dbg-psx-tlb-table aria-label="TLB entries 0-63: index, VPN, ASID, PFN, V/D/G flags, PageMask and page size"></table>
+        </div>
+        <p class="dbg-hint dbg-psx-tlb-hint" data-dbg-psx-tlb-hint role="status" aria-live="off">Load and run a TLB test program (tlb-*.hex) to see entries and registers live; without one the entries and registers stay 0.</p>
+        <p class="dbg-hint">ℹ The real PlayStation 1 has no TLB. The TLB in this project is a 64-entry model (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need, so KUSEG can translate and TLB exceptions can be tested – a model note, not an error. The core does not track a last-used entry, so none is marked and “not available” is shown instead. Entries the snapshot does not provide read “not available” / “nicht verfügbar”.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="cache" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-cache role="table" aria-label="Cache summary: BCC, IsC/CM, isolated mode, I-cache and D-cache state, counters and last CPU address mapping"></div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>I-cache tags 0–255</span><span class="dbg-meta">256 lines · tag address · valid bits · raw word</span></div>
+        <div class="dbg-psx-cache-wrap">
+          <table class="dbg-psx-cache-table" data-dbg-psx-cache-tags aria-label="I-cache tags 0-255: index, tag address, valid bits, valid words and raw word"></table>
+        </div>
+        <p class="dbg-hint dbg-psx-cache-hint" data-dbg-psx-cache-hint role="status" aria-live="off">Load and run a cache test program (cache-*.hex) to see BCC, IsC, tags and the address mapping live; without one BCC stays at its reset value and the counters stay 0.</p>
+        <p class="dbg-hint">ℹ The real PlayStation 1 has a 4 KiB I-cache and a 1 KiB scratchpad. This project models 256 I-cache tag lines (address + 4 valid bits), BCC (reset 0001E988h, mask FFFFFBBFh), IsC isolation and D-cache via the scratchpad; the R3000A has no CACHE instruction and there is no bus timing – model notes, not errors. The mapping row shows the last CPU address virtual → physical → region (RAM, Scratchpad, I/O, BIOS, Expansion 1–3, unmapped). Missing fields read “not available” / “nicht verfügbar”.</p>
       </div>
     </section>
 
@@ -724,6 +755,13 @@ export class DebuggerPanel {
       psxGteHint: q('[data-dbg-psx-gte-hint]'),
       psxGteData: q('[data-dbg-psx-gte-data]'),
       psxGteControl: q('[data-dbg-psx-gte-control]'),
+      psxTlb: q('[data-dbg-psx-tlb]'),
+      psxTlbRegs: q('[data-dbg-psx-tlb-regs]'),
+      psxTlbTable: q('[data-dbg-psx-tlb-table]'),
+      psxTlbHint: q('[data-dbg-psx-tlb-hint]'),
+      psxCache: q('[data-dbg-psx-cache]'),
+      psxCacheTags: q('[data-dbg-psx-cache-tags]'),
+      psxCacheHint: q('[data-dbg-psx-cache-hint]'),
       psxVoiceSummary: q('[data-dbg-psx-voice-summary]'),
       psxVoices: q('[data-dbg-psx-voices]'),
       psxController: q('[data-dbg-psx-controller]'),
@@ -1103,6 +1141,47 @@ export class DebuggerPanel {
     renderTable(this.els.psxGteControl, 'control');
   }
 
+  _renderPsxTable(el, data) {
+    if (!el) return;
+    const columns = Array.isArray(data && data.columns) ? data.columns : [];
+    const head = `<thead><tr>${columns.map((col) => `<th scope="col">${esc(col)}</th>`).join('')}</tr></thead>`;
+    if (!data || !data.rows) {
+      el.innerHTML = `${head}<tbody><tr><td colspan="${Math.max(1, columns.length)}">${esc((data && data.missing) || '')}</td></tr></tbody>`;
+      return;
+    }
+    const body = data.rows.map((row) => {
+      const cells = (row.cells || []).map((cell, index) => `<td${index === 0 ? ' class="dbg-psx-num"' : ''}>${esc(cell)}</td>`).join('');
+      return `<tr${row.active ? ' class="is-active"' : ''}>${cells}</tr>`;
+    }).join('');
+    el.innerHTML = `${head}<tbody>${body}</tbody>`;
+  }
+
+  _renderPsxTlb(tlb, lang) {
+    const langCode = typeof lang === 'string' ? lang : 'en';
+    this._renderSmsRows(this.els.psxTlb, psxTlbRows(tlb, langCode));
+    if (this.els.psxTlbHint) {
+      const text = psxTlbHint(tlb, langCode);
+      if (this.els.psxTlbHint.textContent !== text) this.els.psxTlbHint.textContent = text;
+    }
+    const regs = psxTlbRegisterRow(tlb, langCode);
+    this._renderPsxTable(this.els.psxTlbRegs, {
+      columns: regs.columns,
+      rows: regs.missing ? null : [{ active: false, cells: regs.values }],
+      missing: regs.missing,
+    });
+    this._renderPsxTable(this.els.psxTlbTable, psxTlbEntryTable(tlb, langCode));
+  }
+
+  _renderPsxCache(cache, lang) {
+    const langCode = typeof lang === 'string' ? lang : 'en';
+    this._renderSmsRows(this.els.psxCache, psxCacheRows(cache, langCode));
+    if (this.els.psxCacheHint) {
+      const text = psxCacheHint(cache, langCode);
+      if (this.els.psxCacheHint.textContent !== text) this.els.psxCacheHint.textContent = text;
+    }
+    this._renderPsxTable(this.els.psxCacheTags, psxCacheTagTable(cache, langCode));
+  }
+
   _renderPsxVoices(spu, lang) {
     const el = this.els.psxVoices;
     if (!el) return;
@@ -1280,7 +1359,7 @@ export class DebuggerPanel {
       : isSms
         ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
         : isPsx
-          ? 'R3000A · GTE · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU'
+          ? 'R3000A · TLB · cache · GTE · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU'
           : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
     const gfxTitle = isPsx ? 'PSX System' : 'PPU Graphics';
@@ -1346,6 +1425,8 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.psxCdrom, psxCdromRows(gfx.cdrom, lang));
       this._renderSmsRows(this.els.psxSpu, psxSpuRows(gfx.spu, lang));
       this._renderPsxGte(gfx.gte, lang);
+      this._renderPsxTlb(gfx.tlb, lang);
+      this._renderPsxCache(gfx.cache, lang);
       this._renderSmsRows(this.els.psxVoiceSummary, psxSpuVoiceRows(gfx.spu, lang).summary);
       this._renderPsxVoices(gfx.spu, lang);
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));

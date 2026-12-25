@@ -190,7 +190,7 @@ export function psxCop0Rows(gfx) {
   ];
 }
 
-/** Memory map rows for KUSEG, KSEG0, KSEG1 (plus the unmapped KSEG2 note). */
+/** Memory map rows for KUSEG, KSEG0, KSEG1 and KSEG2 (TLB model in R44). */
 export function psxMemoryRows(gfx) {
   const memory = gfx && gfx.memory && typeof gfx.memory === 'object' ? gfx.memory : null;
   const ramSize = memory && isNum(memory.ramSize) ? memory.ramSize : null;
@@ -202,17 +202,32 @@ export function psxMemoryRows(gfx) {
   const row = (name, note) => {
     const region = byName(name);
     if (!region) return [name, NA, `The snapshot does not provide the ${name} region.`];
-    if (region.mapped === false) return [name, `${hexOrNa(region.start)}–${hexOrNa(region.end)}`, 'not mapped · no TLB in this core'];
+    if (region.mapped === false) {
+      return [name, `${hexOrNa(region.start)}–${hexOrNa(region.end)}`, region.tlb
+        ? 'translated through the TLB model · no valid TLB entry (mapped: no)'
+        : 'not mapped'];
+    }
     const range = `${hexOrNa(region.start)}–${hexOrNa(region.end)}`;
     const cached = boolOrNa(region.cached);
     return [name, range, `${cached === null ? NA : cached ? 'cached' : 'uncached'} · ${note || baseDesc}`];
   };
 
-  const kseg2 = !regions || !byName('KSEG2')
-    ? ['KSEG2', NA, `The snapshot does not provide the KSEG2 region.`]
-    : ['KSEG2', 'not mapped', 'KSEG2 (0xC0000000–0xFFFFFFFF) needs the TLB; this core has no MMU/TLB, so reads return 0.'];
+  const tlbModel = !!(memory && memory.tlb === true) || !!(byName('KSEG2') && byName('KSEG2').tlb === true);
+  let kseg2;
+  if (tlbModel) {
+    kseg2 = byName('KSEG2')
+      ? ['KSEG2', `${hexOrNa(byName('KSEG2').start)}–${hexOrNa(byName('KSEG2').end)}`, 'cached · KSEG2 translates through the TLB; FFFE0000h–FFFE01FFh is the CPU-internal Cache-Control window (BCC at FFFE0130h). ℹ The TLB is a model: the real PlayStation 1 has no TLB, so KSEG2 is not used by PS1 software. Reads through the legacy bus still return 0.']
+      : ['KSEG2', NA, 'The snapshot does not provide the KSEG2 region.'];
+  } else {
+    kseg2 = !regions || !byName('KSEG2')
+      ? ['KSEG2', NA, 'The snapshot does not provide the KSEG2 region.']
+      : ['KSEG2', 'not mapped', 'KSEG2 (0xC0000000–0xFFFFFFFF) needs the TLB; this snapshot reports no TLB.'];
+  }
+  const kusegNote = tlbModel
+    ? 'translated through the TLB model (KUSEG is not direct-mapped); valid TLB entries map 4 KiB–16 MiB pages to RAM or devices. ℹ The TLB is a model for old programs; the real PS1 has no TLB.'
+    : 'direct-mapped via 29-bit mask to 2 MiB main RAM';
   return [
-    row('KUSEG', 'direct-mapped via 29-bit mask to 2 MiB main RAM (no TLB yet)'),
+    row('KUSEG', kusegNote),
     row('KSEG0', 'cached kernel window, direct-mapped via 29-bit mask to 2 MiB main RAM'),
     row('KSEG1', 'uncached kernel window, direct-mapped via 29-bit mask to 2 MiB main RAM'),
     kseg2,
@@ -226,10 +241,13 @@ export function psxSystemRows(gfx) {
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
   return [
-    ['Core', 'R3000A · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no cache, write queue or TLB.'],
+    ['Core', 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, TLB model (64 entries, 4 KiB–16 MiB, dual flags V/D/G, Random 8–63, KUSEG/KSEG2 translated; the real PS1 has no TLB), cache model (256 I-cache tags, BCC, IsC isolation, D-cache via scratchpad, 1 KiB scratchpad), GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus with RAM mirror and physical regions (scratchpad, I/O, BIOS, expansion 1-3), GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no write queue or pipeline stalls.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
     ['GTE', 'present · results not yet in GPU display', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE results do not yet flow into the GPU display (no drawn polygons): the GTE test programs log results to RAM only and the frontend does not turn GTE output into GPU draw commands; the GPU rasteriser can draw triangles (round 39), but there is no GTE→GPU link yet (note, not an error). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
-    ['Model limits', 'ℹ MMU/TLB, cache, BIOS/HLE missing', 'ℹ Model limits, not errors: MMU/TLB, cache and BIOS/HLE are not built yet. ℹ GTE: see the GTE row; GTE results are not yet fed into the GPU display (note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
+    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; GTE results are not yet fed into the GPU display (note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
+    ['TLB (model)', 'present · 64 entries · real PS1 has no TLB', 'ℹ TLB model note (not an error): the real PlayStation 1 has no TLB; KUSEG/KSEG0/KSEG1 are direct-mapped and TLB COP0 instructions are reserved. This project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need, so KUSEG can translate and TLB exceptions can be tested. ℹ Model values: first match wins, no duplicate detection/TS shutdown, TLBP probes invalid entries too, Random counts down once per CPU step. The TLB tab shows all 64 entries and the COP0 register row live; the core does not track a last-used entry.'],
+    ['Cache (model)', 'present · 256 I-cache tags · BCC · IsC', 'ℹ Cache model note (not an error): the real PS1 has a 4 KiB I-cache and a 1 KiB scratchpad. This project models 256 I-cache tag lines with tag address and 4 valid bits, BCC (reset 0001E988h, write mask FFFFFBBFh), IsC isolation (tag/I-cache data/D-cache) and D-cache via the scratchpad; the R3000A has no CACHE instruction, SwC is a no-op, and normal D-cache mode (BCC.RAM=0, DS=1) is a test-only model value. The Cache tab shows tags, BCC, IsC/CM and the last CPU address mapping live.'],
+    ['Address mapping', 'virtual → physical → region (RAM, Scratchpad, I/O, BIOS, Expansion)', 'ℹ The cache snapshot maps the last CPU address using the same segment/TLB/cache rules as the CPU: KSEG0/KSEG1 direct, KUSEG/KSEG2 through the TLB model, FFFE0000h–FFFE01FFh Cache-Control internal, IsC accesses isolated to the cache, and physical addresses classified into RAM, Scratchpad, I/O, BIOS, Expansion 1-3 or unmapped.'],
     ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run CD-ROM test programs that need the core-owned R41 image), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
     ['Save state', NA, 'Save states and rewind are not implemented in the PSX core yet (not available, not an error).'],
     ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
@@ -1378,4 +1396,400 @@ export function psxGteRows(gte, lang = 'en') {
     ['Model note', 'ℹ info', modelNote],
     ['Unavailable', na, unavailableDesc],
   ];
+}
+// ---- TLB / Cache (Round 38) ------------------------------------------------
+
+const TLB_REGISTER_KEYS = Object.freeze([
+  ['Index', 'index'],
+  ['Random', 'random'],
+  ['EntryHi', 'entryHi'],
+  ['EntryLo0', 'entryLo0'],
+  ['EntryLo1', 'entryLo1'],
+  ['Context', 'context'],
+  ['BadVAddr', 'badVAddr'],
+  ['EPC', 'epc'],
+]);
+
+function sizeText(bytes) {
+  if (!isNum(bytes) || bytes <= 0) return NA;
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+  if (bytes >= 1024 && bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+  return `${bytes} B`;
+}
+
+const PSX_PHYSICAL_REGION_LABELS = Object.freeze({
+  ram: ['RAM', 'RAM'],
+  scratchpad: ['Scratchpad', 'Scratchpad'],
+  io: ['I/O', 'I/O'],
+  bios: ['BIOS', 'BIOS'],
+  expansion1: ['Expansion 1', 'Expansion 1'],
+  expansion2: ['Expansion 2', 'Expansion 2'],
+  expansion3: ['Expansion 3', 'Expansion 3'],
+  unmapped: ['Unmapped', 'nicht abgebildet'],
+  'cache-control': ['Cache-Control (internal)', 'Cache-Control (intern)'],
+  isolated: ['Cache (IsC isolated)', 'Cache (IsC-isoliert)'],
+});
+
+function regionLabel(key, lang) {
+  const entry = PSX_PHYSICAL_REGION_LABELS[key];
+  if (!entry) return NA;
+  return (naFor(lang) !== NA ? entry[1] : entry[0]);
+}
+
+/**
+ * One compact register row for the TLB tab: Index, Random, EntryHi, EntryLo0,
+ * EntryLo1, Context, BadVAddr and EPC. Missing fields read "not available" /
+ * "nicht verfügbar"; a live core with a reset TLB shows 0x00000000.
+ */
+export function psxTlbRegisterRow(tlb, lang = 'en') {
+  const na = naFor(lang);
+  const g = tlb && typeof tlb === 'object' ? tlb : null;
+  const regs = g && g.registers && typeof g.registers === 'object' ? g.registers : null;
+  const columns = TLB_REGISTER_KEYS.map(([name]) => name);
+  const values = TLB_REGISTER_KEYS.map(([, key]) => {
+    if (!regs) return na;
+    const value = regs[key];
+    return isNum(value) ? `0x${hex8(value)}` : na;
+  });
+  return {
+    columns,
+    values,
+    keys: TLB_REGISTER_KEYS.map(([, key]) => key),
+    missing: regs ? null : (naFor(lang) !== NA
+      ? `Der TLB-Snapshot liefert die Register nicht (${na}). Lade ein TLB-Testprogramm (tlb-*.hex) und starte es.`
+      : `The TLB snapshot does not provide the registers (${na}). Load and run a TLB test program (tlb-*.hex).`),
+  };
+}
+
+/**
+ * Table of all 64 TLB entries: index, VPN, ASID, PFN, V/D/G flags, PageMask
+ * and page size. `active` marks the last-used entry when the core reports it
+ * (it does not, so no row is marked and the summary says "not available").
+ */
+export function psxTlbEntryTable(tlb, lang = 'en') {
+  const na = naFor(lang);
+  const columns = ['#', 'VPN', 'ASID', 'PFN', 'V', 'D', 'G', 'PageMask', 'Size'];
+  const g = tlb && typeof tlb === 'object' ? tlb : null;
+  if (!g) {
+    return {
+      columns,
+      rows: null,
+      missing: naFor(lang) !== NA
+        ? `Die TLB-Einträge sind ${na}. Lade ein TLB-Testprogramm (tlb-*.hex) und starte es.`
+        : `The TLB entries are ${na}. Load and run a TLB test program (tlb-*.hex).`,
+    };
+  }
+  const raw = Array.isArray(g.entries) ? g.entries : [];
+  const lastUsed = Number.isInteger(g.lastUsedIndex) ? g.lastUsedIndex : null;
+  const rows = Array.from({ length: 64 }, (_, index) => {
+    const e = raw[index] && typeof raw[index] === 'object' ? raw[index] : null;
+    const num = (key) => (e && isNum(e[key]) ? e[key] >>> 0 : null);
+    const flag = (key) => (e ? boolOrNa(e[key]) : null);
+    const single = e ? boolOrNa(e.singlePage) : null;
+    const pageSize = e && isNum(e.pageSize) ? e.pageSize : null;
+    const totalSize = e && isNum(e.totalSize) ? e.totalSize : null;
+    let pfnText = na;
+    if (e) {
+      const pfn0 = num('pfn0');
+      const pfn1 = num('pfn1');
+      if (single === true) pfnText = pfn0 === null ? na : `0x${hex8(pfn0)}`;
+      else if (pfn0 !== null || pfn1 !== null) {
+        pfnText = `${pfn0 === null ? na : `0x${hex8(pfn0)}`} / ${pfn1 === null ? na : `0x${hex8(pfn1)}`}`;
+      }
+    }
+    let sizeLabel = na;
+    if (pageSize !== null) {
+      sizeLabel = single === true
+        ? `${sizeText(pageSize)} (single)`
+        : `2 × ${sizeText(pageSize)} (${sizeText(totalSize)})`;
+    }
+    return {
+      index,
+      active: lastUsed === index,
+      valid: flag('valid') === true,
+      cells: [
+        String(index),
+        e ? `0x${hex8(num('vpn') ?? 0)}` : na,
+        e ? `0x${hex2(num('asid') ?? 0)}` : na,
+        pfnText,
+        yn(flag('valid'), na),
+        yn(flag('dirty'), na),
+        yn(flag('global'), na),
+        e ? `0x${hex8(num('pageMask') ?? 0)}` : na,
+        sizeLabel,
+      ],
+    };
+  });
+  return { columns, rows, missing: null };
+}
+
+/** Summary rows for the TLB tab: counters, last-used availability and the honest model note. */
+export function psxTlbRows(tlb, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const g = tlb && typeof tlb === 'object' ? tlb : null;
+  const note = de
+    ? 'ℹ Die echte PlayStation 1 hat keinen TLB; der TLB im Projekt (64 Einträge, 4 KiB bis 16 MiB, Dual-Flags V/D/G, Random 8–63) ist ein Modell, das alte Programme brauchen – kein Fehler.'
+    : 'ℹ The real PlayStation 1 has no TLB; the TLB in this project (64 entries, 4 KiB to 16 MiB, dual flags V/D/G, Random 8–63) is a model that old programs need – not an error.';
+  const unavailableDesc = de
+    ? `Nicht im Kern: zuletzt benutzter Eintrag (lastUsedIndex), Duplikat-Erkennung/TS-Shutdown, hardware-nahes Timing und die echte PS1 ohne TLB. Felder, die der Kern nicht liefert, lesen „${na}“.`
+    : `Not in the core: last-used entry tracking (lastUsedIndex), duplicate detection/TS shutdown, silicon timing and the real PS1 without a TLB. Fields the core does not provide read "${na}".`;
+  if (!g) {
+    const missing = de
+      ? `TLB ${na}. Lade ein TLB-Testprogramm (tlb-*.hex, kseg-*.hex oder memory-*.hex) und starte es, um Einträge und Register zu füllen.`
+      : `TLB ${na}. Load and run a TLB test program (tlb-*.hex, kseg-*.hex or memory-*.hex) to fill entries and registers.`;
+    return [
+      ['Entries', na, missing],
+      ['Registers', na, missing],
+      ['Translations', na, missing],
+      ['TLB faults', na, missing],
+      ['Probes (TLBP)', na, missing],
+      ['Random index', na, missing],
+      ['Last used entry', na, de
+        ? `Der Kern führt keinen zuletzt benutzten TLB-Eintrag; daher ist keiner markiert („${na}“).`
+        : `The core does not track a last-used TLB entry, so no entry is marked ("${na}").`],
+      ['Model note', 'ℹ info', note],
+      ['Unavailable', na, unavailableDesc],
+    ];
+  }
+  const entries = Array.isArray(g.entries) ? g.entries : [];
+  const validCount = entries.filter((entry) => entry && entry.valid === true).length;
+  const counters = g.counters && typeof g.counters === 'object' ? g.counters : null;
+  const c = (key) => (counters && isNum(counters[key]) ? counters[key] : null);
+  const lastUsed = Number.isInteger(g.lastUsedIndex) ? g.lastUsedIndex : null;
+  const soFar = de
+    ? 'Noch keine Werte: Lade ein TLB-Testprogramm (tlb-*.hex) und starte es.'
+    : 'No values yet: load and run a TLB test program (tlb-*.hex).';
+  return [
+    ['Entries', `${entries.length}/64 listed · ${validCount} valid (V)`, entries.length ? 'All 64 TLB entries straight from the core (readEntry 0-63). VPN, ASID, PFN, V/D/G flags, PageMask and page size are decoded per entry.' : soFar],
+    ['Registers', `${TLB_REGISTER_KEYS.length}/8 registers live`, 'COP0 registers read live with readCop0(); the table below shows Index, Random, EntryHi, EntryLo0, EntryLo1, Context, BadVAddr and EPC.'],
+    ['Translations', c('translations') === null ? na : `${c('translations')} translation${c('translations') === 1 ? '' : 's'}`, 'TLB translations counted by the core (KUSEG/KSEG2 accesses through the TLB).'],
+    ['TLB faults', c('faults') === null ? na : `${c('faults')} fault${c('faults') === 1 ? '' : 's'}`, 'TLB refill/invalid/modified faults counted by the core.'],
+    ['Probes (TLBP)', c('probes') === null ? na : String(c('probes')), 'TLBP probes counted by the core.'],
+    ['Random index', isNum(g.random) ? `${g.random} (8..63)` : na, 'Random register index (8..63, counts down once per CPU step; the raw COP0 value is Random << 8).'],
+    ['Last used entry', lastUsed === null ? na : `#${lastUsed}`, lastUsed === null ? (de
+      ? `Der Kern führt keinen zuletzt benutzten TLB-Eintrag; daher ist keiner markiert („${na}“), kein Fehler.`
+      : `The core does not track a last-used TLB entry, so no entry is marked ("${na}"), not an error.`) : 'Last-used TLB entry reported by the core.'],
+    ['Model note', 'ℹ info', note],
+    ['Unavailable', na, unavailableDesc],
+  ];
+}
+
+/** Hint line for the TLB tab: names the program that fills the tab and explains the zero state. */
+export function psxTlbHint(tlb, lang = 'en') {
+  const de = naFor(lang) !== NA;
+  const na = naFor(lang);
+  const g = tlb && typeof tlb === 'object' ? tlb : null;
+  if (!g) {
+    return de
+      ? `TLB ${na}: Lade ein TLB-Testprogramm (tlb-*.hex, kseg-*.hex oder memory-*.hex) und starte es, um Einträge und Register live zu sehen.`
+      : `TLB ${na}: load and run a TLB test program (tlb-*.hex, kseg-*.hex or memory-*.hex) to see entries and registers live.`;
+  }
+  const entries = Array.isArray(g.entries) ? g.entries : [];
+  const validCount = entries.filter((entry) => entry && entry.valid === true).length;
+  const counters = g.counters && typeof g.counters === 'object' ? g.counters : {};
+  const activeCount = (isNum(counters.translations) ? counters.translations : 0)
+    + (isNum(counters.faults) ? counters.faults : 0) + (isNum(counters.probes) ? counters.probes : 0);
+  if (activeCount === 0 && validCount === 0) {
+    if (g.programUsesTlb === true) {
+      return de
+        ? 'Hinweis: TLB-Programm geladen, aber noch keine TLB-Operation ausgeführt – Einträge und Register sind 0. Starte das Programm, um Live-Werte zu sehen.'
+        : 'Note: TLB program loaded, but no TLB operation has executed yet – entries and registers are 0. Run the program to see live values.';
+    }
+    return de
+      ? 'Hinweis: Lade ein TLB-Testprogramm (tlb-*.hex) und starte es – ohne TLB-Programm (oder mit einem Programm, das den TLB nicht nutzt) bleiben Einträge und Register 0.'
+      : 'Note: load and run a TLB test program (tlb-*.hex) – without a TLB program (or with a program that does not use the TLB) entries and registers stay 0.';
+  }
+  const lastUsed = Number.isInteger(g.lastUsedIndex) ? `#${g.lastUsedIndex}` : na;
+  return de
+    ? `TLB aktiv: ${validCount} gültige(r) Eintrag/Einträge, ${isNum(counters.translations) ? counters.translations : 0} Übersetzungen, ${isNum(counters.faults) ? counters.faults : 0} Faults, ${isNum(counters.probes) ? counters.probes : 0} Probes; zuletzt benutzter Eintrag: ${lastUsed}.`
+    : `TLB active: ${validCount} valid entr${validCount === 1 ? 'y' : 'ies'}, ${isNum(counters.translations) ? counters.translations : 0} translations, ${isNum(counters.faults) ? counters.faults : 0} faults, ${isNum(counters.probes) ? counters.probes : 0} probes; last used entry: ${lastUsed}.`;
+}
+
+function decodeBccBits(bcc) {
+  if (!isNum(bcc)) return [];
+  const bits = [
+    ['LOCK', 0x00000001], ['INV', 0x00000002], ['TAG', 0x00000004], ['RAM', 0x00000008],
+    ['DS', 0x00000080], ['IS0', 0x00000400], ['IS1', 0x00000800], ['RDPRI', 0x00002000],
+    ['NOPAD', 0x00004000], ['BGNT', 0x00008000], ['LDSCH', 0x00010000],
+  ];
+  const set = bits.filter(([, mask]) => (bcc & mask) !== 0).map(([name]) => name);
+  const out = [`set: ${set.length ? set.join(', ') : 'none'}`];
+  out.push(`IBLKSZ ${(bcc >>> 8) & 3}`, `DBLKSZ ${(bcc >>> 4) & 3}`);
+  return out;
+}
+
+/**
+ * Summary rows for the Cache tab: BCC value and decoded bits, IsC and CM
+ * status, isolated mode, I-cache and scratchpad/D-cache state, counters, the
+ * last CPU address mapping (virtual -> physical -> region) and model notes.
+ */
+export function psxCacheRows(cache, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const c = cache && typeof cache === 'object' ? cache : null;
+  const note = de
+    ? 'ℹ Die echte PlayStation 1 hat einen 4-KiB-I-Cache und ein 1-KiB-Scratchpad; das Projekt modelliert 256 I-Cache-Tags, BCC (Reset 0001E988h), IsC-Isolation und D-Cache über das Scratchpad, aber keinen CACHE-Befehl (den hat der R3000A nicht) und kein Bus-Timing – kein Fehler.'
+    : 'ℹ The real PlayStation 1 has a 4 KiB I-cache and a 1 KiB scratchpad; the project models 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, but no CACHE instruction (the R3000A has none) and no bus timing – not an error.';
+  const unavailableDesc = de
+    ? `Nicht im Modell: CACHE-Befehl (existiert auf dem R3000A nicht), Bus-Timing, echte Cache-Kohärenz und Hardware-Messwerte; der normale D-Cache-Modus (BCC.RAM=0, DS=1) ist nur ein Modell für Tests. Felder, die der Snapshot nicht liefert, lesen „${na}“.`
+    : `Not modelled: CACHE instruction (does not exist on the R3000A), bus timing, real cache coherence and silicon measurements; normal D-cache mode (BCC.RAM=0, DS=1) is only a test model. Fields the snapshot does not provide read "${na}".`;
+  if (!c) {
+    const missing = de
+      ? `Cache ${na}. Lade ein Cache-Testprogramm (cache-*.hex) und starte es, um BCC, IsC, Tags und die Adressabbildung zu füllen.`
+      : `Cache ${na}. Load and run a cache test program (cache-*.hex) to fill BCC, IsC, tags and the address mapping.`;
+    const rowNames = [
+      'BCC (FFFE0130h)', 'IsC (Status bit 16)', 'CM (Status bit 19)', 'Isolated mode',
+      'I-cache', 'Scratchpad', 'D-cache mode', 'I-cache tags', 'I-cache counters',
+      'Isolated / D-cache counters', 'Last CPU address', 'Virtual → physical', 'Region', 'Mapping source',
+    ];
+    const rows = rowNames.map((name) => [name, na, missing]);
+    rows.push(['Model note', 'ℹ info', note]);
+    rows.push(['Unavailable', na, unavailableDesc]);
+    return rows;
+  }
+  const bcc = isNum(c.bcc) ? c.bcc >>> 0 : (isNum(c.control) ? c.control >>> 0 : null);
+  const bitState = (value) => (typeof value === 'boolean' ? (value ? 'yes' : 'no') : na);
+  const isolated = typeof c.isolatedMode === 'string' ? c.isolatedMode : na;
+  const tags = Array.isArray(c.iCacheTags) ? c.iCacheTags : [];
+  const validLines = isNum(c.iCacheValidLines) ? c.iCacheValidLines : tags.filter((t) => t && isNum(t.validBits) && t.validBits !== 0).length;
+  const stats = c.stats && typeof c.stats === 'object' ? c.stats : {};
+  const stat = (key) => (isNum(stats[key]) ? stats[key] : na);
+  const isoReads = stat('isolatedReads');
+  const isoWrites = stat('isolatedWrites');
+  const isoText = isoReads === na && isoWrites === na ? na : `${isoReads} reads · ${isoWrites} writes · tags ${stat('tagReads')} R / ${stat('tagWrites')} W · D ${stat('dHits')} hits / ${stat('dMisses')} misses / ${stat('dFills')} fills`;
+
+  const m = c.lastCpuMapping && typeof c.lastCpuMapping === 'object' ? c.lastCpuMapping : null;
+  let lastText = na;
+  let vpText = na;
+  let regionText = na;
+  let sourceText = na;
+  let lastDesc = de
+    ? 'Der Adapter merkt sich die letzte CPU-Adresse (Fetch/Load/Store) über die CPU-Zugriffsmethoden, ohne den Kern zu ändern.'
+    : 'The adapter remembers the last CPU address (fetch/load/store) through the CPU access methods without changing the core.';
+  let vpDesc = de
+    ? 'Aktuelle Abbildung der letzten CPU-Adresse: virtuell → physikalisch → Region, mit denselben Segment-/TLB-/Cache-Regeln wie die CPU.'
+    : 'Current mapping of the last CPU address: virtual → physical → region, using the same segment/TLB/cache rules as the CPU.';
+  if (m) {
+    const addr = isNum(m.address) ? `0x${hex8(m.address)}` : na;
+    const kind = typeof m.access === 'string' ? m.access : na;
+    const width = isNum(m.width) ? `${m.width} B` : na;
+    lastText = `${addr} · ${kind} · ${width} · ${m.region || na}`;
+    if (m.translatedBy === 'isolated') {
+      vpText = `${addr} → cache only (IsC set; no TLB/main-memory access)`;
+      vpDesc = de
+        ? 'Status.IsC ist gesetzt: Die letzte CPU-Adresse ging in den isolierten Cache-Modus (kein TLB, kein Hauptspeicher).'
+        : 'Status.IsC is set: the last CPU address went to isolated cache mode (no TLB, no main memory).';
+    } else if (m.translatedBy === 'internal') {
+      vpText = `${addr} → CPU-internal Cache-Control window (FFFE0000h–FFFE01FFh)`;
+    } else if (m.mapped === true && isNum(m.physical)) {
+      const via = m.translatedBy === 'tlb' && isNum(m.tlbEntryIndex)
+        ? `via TLB #${m.tlbEntryIndex}${isNum(m.pageSize) ? ` · page ${sizeText(m.pageSize)}` : ''}`
+        : 'direct (29-bit physical mask)';
+      vpText = `${addr} → 0x${hex8(m.physical)} · ${via}${m.nonCacheable ? ' · non-cacheable (N)' : ''}`;
+    } else if (m.fault) {
+      vpText = `${addr} → TLB fault: ${m.fault} (no physical address)`;
+    } else {
+      vpText = `${addr} → ${na}`;
+    }
+    regionText = regionLabel(m.regionKey, lang);
+    if (m.device) regionText += ` · ${m.device}`;
+    if (m.translatedBy === 'direct') sourceText = 'direct map';
+    else if (m.translatedBy === 'tlb' && m.fault) sourceText = `TLB fault (${m.fault})`;
+    else if (m.translatedBy === 'tlb' && isNum(m.tlbEntryIndex)) sourceText = `TLB entry #${m.tlbEntryIndex}`;
+    else if (m.translatedBy === 'internal') sourceText = 'Cache-Control internal';
+    else if (m.translatedBy === 'isolated') sourceText = `Isolated cache (${isolated})`;
+  } else if (c.programUsesCache === false) {
+    lastDesc = de
+      ? 'Noch keine CPU-Adresse aufgezeichnet. Lade ein Cache-Testprogramm (cache-*.hex) und starte es; dann füllt sich die Abbildung.'
+      : 'No CPU address recorded yet. Load and run a cache test program (cache-*.hex); the mapping then fills in.';
+  }
+
+  return [
+    ['BCC (FFFE0130h)', bcc === null ? na : `0x${hex8(bcc)}`, bcc === null ? 'BCC value not provided.' : `BIU/BCC control register (mask FFFFFBBFh): ${decodeBccBits(bcc).join(' · ')}. Reset value 0001E988h.`],
+    ['IsC (Status bit 16)', bitState(c.statusIsC), 'IsC set: loads/stores go to the cache instead of the TLB/main memory (Status bit 16).'],
+    ['CM (Status bit 19)', bitState(c.statusCM), 'CM is set by an isolated D-cache load miss (Status bit 19).'],
+    ['Isolated mode', isolated, 'Selected by BCC.TAG + BCC.IS1 (I-cache tag memory), BCC.IS1 only (I-cache code words) or neither (D-cache/scratchpad).'],
+    ['I-cache', bitState(c.instructionCacheEnabled), 'I-cache enable from BCC.IS1 (bit 11). Cached KSEG0/KUSEG fetches fill the 256-line, 4 KiB I-cache from side-effect-free physical peeks.'],
+    ['Scratchpad', bitState(c.scratchpadEnabled), 'Scratchpad enable from BCC.RAM and BCC.DS; the 1 KiB scratchpad is also the D-cache data store in this model.'],
+    ['D-cache mode', bitState(c.dcacheModeEnabled), 'Generic R3000A D-cache mode (BCC.RAM=0, BCC.DS=1, write-through/read-allocate): a test model, the PS1 does not use it.'],
+    ['I-cache tags', isNum(c.iCacheValidLines) || tags.length ? `${validLines} / ${tags.length || 256} lines valid` : na, 'I-cache tag lines with tag address (physical & FFFFF000h) and four valid bits; the table below lists all 256 lines.'],
+    ['I-cache counters', stats && (isNum(stats.iHits) || isNum(stats.iMisses)) ? `hits ${stat('iHits')} · misses ${stat('iMisses')} · fills ${stat('iFills')} · flushes ${stat('iFlushes')}` : na, 'I-cache hits, misses, line fills and debug flushes counted by the core.'],
+    ['Isolated / D-cache counters', isoText, 'Isolated reads/writes, tag reads/writes and D-cache hits/misses/fills counted by the core.'],
+    ['Last CPU address', lastText, lastDesc],
+    ['Virtual → physical', vpText, vpDesc],
+    ['Region', regionText, 'Physical region decoded with the bus classifier: RAM, Scratchpad, I/O, BIOS, Expansion 1-3 or unmapped.'],
+    ['Mapping source', sourceText, 'How the last CPU address reached the region: direct segment mask, TLB entry, CPU-internal Cache-Control window or IsC isolated cache.'],
+    ['Model note', 'ℹ info', note],
+    ['Unavailable', na, unavailableDesc],
+  ];
+}
+
+/** Table of the 256 I-cache tag lines: index, tag address, valid bits, valid words and raw word. */
+export function psxCacheTagTable(cache, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const columns = ['#', 'Tag address', 'Valid bits', 'Valid words', 'Raw'];
+  const c = cache && typeof cache === 'object' ? cache : null;
+  if (!c) {
+    return {
+      columns,
+      rows: null,
+      missing: de
+        ? `Die I-Cache-Tags sind ${na}. Lade ein Cache-Testprogramm (cache-*.hex) und starte es.`
+        : `The I-cache tags are ${na}. Load and run a cache test program (cache-*.hex).`,
+    };
+  }
+  const rawTags = Array.isArray(c.iCacheTags) ? c.iCacheTags : [];
+  const rows = Array.from({ length: 256 }, (_, index) => {
+    const tag = rawTags[index] && typeof rawTags[index] === 'object' ? rawTags[index] : null;
+    const raw = tag && isNum(tag.raw) ? tag.raw >>> 0 : null;
+    const validBits = tag && isNum(tag.validBits) ? tag.validBits & 0x0f : null;
+    const address = tag && isNum(tag.address) ? tag.address >>> 0 : null;
+    const valid = validBits !== null && validBits !== 0;
+    const words = validBits === null ? na : [0, 1, 2, 3].filter((w) => (validBits & (1 << w)) !== 0).join(',') || 'none';
+    return {
+      index,
+      active: valid,
+      cells: [
+        String(index),
+        valid && address !== null ? `0x${hex8(address)}` : '—',
+        validBits === null ? na : `0x${(validBits & 0x0f).toString(16).toUpperCase()}`,
+        words,
+        raw === null ? na : `0x${hex8(raw)}`,
+      ],
+    };
+  });
+  return { columns, rows, missing: null };
+}
+
+/** Hint line for the Cache tab: names cache-*.hex and explains the reset/zero state. */
+export function psxCacheHint(cache, lang = 'en') {
+  const de = naFor(lang) !== NA;
+  const na = naFor(lang);
+  const c = cache && typeof cache === 'object' ? cache : null;
+  if (!c) {
+    return de
+      ? `Cache ${na}: Lade ein Cache-Testprogramm (cache-*.hex) und starte es, um BCC, IsC, Tags und die Adressabbildung live zu sehen.`
+      : `Cache ${na}: load and run a cache test program (cache-*.hex) to see BCC, IsC, tags and the address mapping live.`;
+  }
+  const stats = c.stats && typeof c.stats === 'object' ? c.stats : {};
+  const isoCount = (isNum(stats.isolatedReads) ? stats.isolatedReads : 0)
+    + (isNum(stats.isolatedWrites) ? stats.isolatedWrites : 0)
+    + (isNum(stats.tagReads) ? stats.tagReads : 0) + (isNum(stats.tagWrites) ? stats.tagWrites : 0);
+  const validLines = isNum(c.iCacheValidLines) ? c.iCacheValidLines : 0;
+  if (c.statusIsC === true || isoCount > 0 || c.tagMode === true) {
+    const bcc = isNum(c.bcc) ? `0x${hex8(c.bcc)}` : na;
+    return de
+      ? `Cache aktiv: BCC ${bcc}, IsC ${c.statusIsC === true ? 'gesetzt' : 'frei'}, Modus ${c.isolatedMode || na}, ${validLines} gültige I-Cache-Zeile(n), ${isoCount} isolierte Zugriffe; die Werte folgen dem laufenden Programm.`
+      : `Cache active: BCC ${bcc}, IsC ${c.statusIsC === true ? 'set' : 'clear'}, mode ${c.isolatedMode || na}, ${validLines} valid I-cache line(s), ${isoCount} isolated access(es); the values follow the running program.`;
+  }
+  if (c.programUsesCache === true) {
+    return de
+      ? `Hinweis: Cache-Programm geladen, aber noch keine IsC-/Tag-Operation ausgeführt – BCC steht auf dem Resetwert, IsC ist frei; ${validLines} I-Cache-Zeile(n) sind bereits mit Befehlen gefüllt. Starte das Programm für Live-Werte.`
+      : `Note: cache program loaded, but no IsC/tag operation has executed yet – BCC is at its reset value, IsC is clear; ${validLines} I-cache line(s) already hold instructions. Run the program for live values.`;
+  }
+  return de
+    ? `Hinweis: Lade ein Cache-Testprogramm (cache-*.hex) und starte es – ohne Cache-Programm (oder mit einem Programm, das BCC/IsC nicht nutzt) bleiben BCC und die Isolations-Zähler auf dem Resetwert (0); die I-Cache-Tags füllen sich nur mit den Befehlen des geladenen Programms.`
+    : `Note: load and run a cache test program (cache-*.hex) – without a cache program (or with a program that does not use BCC/IsC) BCC and the isolation counters stay at their reset/zero values; the I-cache tags only fill with the loaded program's instructions.`;
 }

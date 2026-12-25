@@ -889,32 +889,114 @@
   margin-top: 8px;
 }
 
-/* PSX Round 33/34/35/36/37: GPU command lists, VRAM view, Timer, Interrupts,
-   Controller, CD-ROM, SPU, Stimmen and GTE tabs. The tab strip uses a 7-column
-   grid (14 tabs = two balanced rows 7+7) on desktop and landscape, and 5
-   columns (3 rows 5+5+4) below 420 px so no label is clipped and the strip
-   never widens the dock or toolbar; the VRAM picture, the voices table and the
-   GTE register tables scroll inside their own boxes and must never widen the
-   panel or toolbar. The GTE tab is appended last so the existing tab positions
-   stay unchanged. */
+/* PSX Round 33/34/35/36/37/38: GPU command lists, VRAM view, Timer, Interrupts,
+   Controller, CD-ROM, SPU, Stimmen, GTE, TLB and Cache tabs. The tab strip
+   uses an 8-column grid (16 tabs = two balanced rows 8+8) on desktop and
+   landscape, and 4 columns (4 rows 4+4+4+4) below 420 px so every label (the
+   longest are Interrupts and Controller) fits without truncation. At 8
+   columns the font and padding shrink slightly for the same reason; the grid
+   never widens the dock or toolbar. */
 .dbg-psx-tabs {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 4px;
 }
 
 @media (max-width: 420px) {
   .dbg-psx-tabs {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
 .dbg-psx-tabs .dbg-tab {
   flex: none;
   min-width: 0;
+  padding-left: 2px;
+  padding-right: 2px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  text-overflow: clip;
   white-space: nowrap;
+  font-size: 9px;
+  letter-spacing: 0.01em;
+}
+
+/* Round 38: TLB/cache tables scroll inside their own boxes (64 entries and
+   256 tag lines) and the TLB register row scrolls horizontally when narrow. */
+.dbg-psx-tlb-wrap,
+.dbg-psx-cache-wrap,
+.dbg-psx-tlb-regs-wrap {
+  max-width: 100%;
+  margin-top: 4px;
+  overflow: auto;
+  border: 1px solid var(--dbg-line);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--dbg-line-strong) transparent;
+}
+
+.dbg-psx-tlb-wrap,
+.dbg-psx-cache-wrap {
+  max-height: 320px;
+}
+
+.dbg-psx-tlb-table,
+.dbg-psx-cache-table,
+.dbg-psx-tlb-regs-table {
+  width: 100%;
+  min-width: 420px;
+  border-collapse: collapse;
+  font-family: var(--dbg-mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.dbg-psx-tlb-regs-table {
+  min-width: 760px;
+}
+
+.dbg-psx-tlb-table th,
+.dbg-psx-tlb-table td,
+.dbg-psx-cache-table th,
+.dbg-psx-cache-table td,
+.dbg-psx-tlb-regs-table th,
+.dbg-psx-tlb-regs-table td {
+  padding: 2px 5px;
+  border-bottom: 1px solid var(--dbg-line);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.dbg-psx-tlb-table th,
+.dbg-psx-cache-table th,
+.dbg-psx-tlb-regs-table th {
+  position: sticky;
+  top: 0;
+  background: var(--dbg-surface);
+  color: var(--dbg-text-3);
+  font-weight: 600;
+}
+
+.dbg-psx-tlb-table td,
+.dbg-psx-cache-table td,
+.dbg-psx-tlb-regs-table td {
+  color: var(--dbg-text-2);
+}
+
+.dbg-psx-tlb-table td.dbg-psx-num,
+.dbg-psx-cache-table td.dbg-psx-num {
+  color: var(--dbg-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.dbg-psx-tlb-table tr.is-active td,
+.dbg-psx-cache-table tr.is-active td {
+  color: var(--dbg-text);
+}
+
+.dbg-psx-tlb-table tbody tr:last-child td,
+.dbg-psx-cache-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .dbg-psx-sub {

@@ -43,9 +43,9 @@ test('Round 37 frontend catalog: the 26 GTE programs are in ROM_CATALOG with top
   const gte = ROM_CATALOG.filter((entry) => entry.topic === 'gte');
   assert.equal(gte.length, 26);
   assert.deepEqual(gte.map((entry) => entry.file).sort(), PSX_GTE_CATALOG.map((entry) => entry.file).sort());
-  assert.equal(ROM_CATALOG.length, 274);
-  assert.deepEqual(groupCounts(ROM_CATALOG), { all: 274, nes: 113, gb: 83, sms: 23, psx: 55 });
-  assert.deepEqual(accuracyCounts(ROM_CATALOG), { all: 274, exact: 224, partial: 48, undetermined: 2, approximate: 0 });
+  assert.equal(ROM_CATALOG.length, 298);
+  assert.deepEqual(groupCounts(ROM_CATALOG), { all: 298, nes: 113, gb: 83, sms: 23, psx: 79 });
+  assert.deepEqual(accuracyCounts(ROM_CATALOG), { all: 298, exact: 248, partial: 48, undetermined: 2, approximate: 0 });
   assert.ok(ROM_TOPICS.includes('gte'));
   assert.equal(TOPIC_LABEL_KEYS.gte, 'romPicker.topicGte');
   assert.equal(STRINGS.de['romPicker.topicGte'], 'Grafik/Vektorrechnung');
@@ -73,15 +73,15 @@ test('Round 37 frontend catalog: the 26 GTE programs are in ROM_CATALOG with top
   assert.deepEqual(psxFilesFor('grafik/vektorrechnung'), sorted);
   assert.deepEqual(psxFilesFor('vector math'), sorted);
   assert.deepEqual(psxFilesFor('cop2'), sorted);
-  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'psx' }).matches, 55);
+  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'psx' }).matches, 79);
 });
 
-test('Round 44 catalog check: frontend filter stays 274 = 274 (55 PSX), CLI counts 298 = 298 (79 PSX) with the MMU/cache supplement', () => {
+test('Round 44 catalog check: frontend catalog and CLI both count 298 = 298 (79 PSX) with the MMU/cache programs included', () => {
   const base = checkRomCatalog();
   assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
-  assert.equal(base.files.length, 274);
-  assert.equal(base.listed.length, 274);
-  assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 55 });
+  assert.equal(base.files.length, 298);
+  assert.equal(base.listed.length, 298);
+  assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 79 });
   assert.deepEqual(base.missing, []);
   assert.deepEqual(base.extra, []);
   assert.deepEqual(base.duplicates, []);

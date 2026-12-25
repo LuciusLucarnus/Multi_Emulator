@@ -1427,6 +1427,22 @@ hints in the ROM info line (`romInfo.psxGpuNote`, `romInfo.psxTimerNote`,
 `.psx-notice` overlay and the System/GTE tabs. `romInfo.psxNeedsImage` is shown when a program needs a disc
 image.
 
+### Round 38: TLB and cache snapshots
+
+`PsxAdapter.getDebugSnapshot()` (and `getGraphicsSnapshot()`) now includes:
+
+- `tlb`: `{ present, entryCount, entries[64], registers, counters, random, randomRaw, lastUsedIndex, programUsesTlb }`.
+  Each entry carries `index, entryHi, entryLo0, entryLo1, pageMask, vpn, asid, pfn0, pfn1, valid, dirty, global, v0/d0/g0/v1/d1/g1, nonCacheable0/1, pageSize, totalSize, singlePage`.
+  `registers` is `{ index, random, entryHi, entryLo0, entryLo1, context, badVAddr, epc, pageMask }` read live with `readCop0()`; `counters` is `{ translations, faults, probes }`.
+  The core has no last-used tracking, so the adapter returns `lastUsedIndex: null` and the debugger prints not available instead of inventing one.
+- `cache`: `{ present, programUsesCache, control, bcc, bits, instructionCacheEnabled, scratchpadEnabled, dcacheModeEnabled, tagMode, isolatedInstructionDataMode, status, statusIsC, statusCM, isolatedMode, iCacheTags[256], iCacheValidLines, stats, lastCpuMapping }`.
+  Each tag carries `index, raw, address, validBits, validWords[4]`. `stats` carries `iHits, iMisses, iFills, iFlushes, dHits, dMisses, dFills, isolatedReads, isolatedWrites, tagReads, tagWrites`.
+  `lastCpuMapping` is `null` before the first CPU access, else `{ address, access, width, region, cached, mapped, physical, translatedBy, tlbEntryIndex, pageSize, nonCacheable, regionKey, device, fault }`.
+  `translatedBy` is `direct` (KSEG0/KSEG1 or legacy KUSEG), `tlb`, `internal` (FFFE0000–FFFE01FF cache-control window) or `isolated` (Status.IsC); `regionKey` is `ram`, `scratchpad`, `io`, `bios`, `expansion1/2/3`, `unmapped`, `cache-control` or `isolated`.
+
+The adapter reads `cpu.fetchInstructionWord`, `cpu.readMem8/16/32` and `cpu.writeMem8/16/32` only to record `lastCpuAccess`; translation itself reuses `tlb.translate`, COP0 Status and the bus classifier, without modifying the core. `modelLimits` is `['BIOS/HLE']`; memory rows mark KSEG2 as mapped through the TLB model and the TLB flag `tlb: true`.
+Debugger helpers in `debugger/src/psx-graphics.js`: `psxTlbRegisterRow`, `psxTlbEntryTable`, `psxTlbRows`, `psxTlbHint`, `psxCacheRows`, `psxCacheTagTable`, `psxCacheHint`; German and English notes/not-available text come from the `lang` argument, and no note uses ⚠. The TLB tab is the 15th PSX tab, Cache the 16th; the strip is an 8+8 grid above 420 px and 4×4 at or below 420 px.
+
 ## 11. Adding a real core (checklist)
 
 1. Create `systems/<id>/` with a class implementing §3 (constructor takes

@@ -1,16 +1,18 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
 // root, Game Boy in gb/, SMS/Game Gear in sms/) and the 55 PSX plain-text
 // test programs (group 'psx'): five foundation programs in tests/psx/bins/
-// (path psx/<name>.hex) plus 50 programs in tests/psx/programs/ (path
+// (path psx/<name>.hex) plus 74 programs in tests/psx/programs/ (path
 // psx/programs/<name>.hex): nine round-39 GPU/DMA, four round-40
-// timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU and 26 round-43
-// GTE programs (frontend round 37). Every entry has a German and an English
+// timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU, 26 round-43
+// GTE and 24 round-44 TLB/Cache programs (frontend round 38). Every entry
+// has a German and an English
 // label; the quick picker searches both, the file name and the system words.
 // scripts/check-rom-catalog.mjs and the tests fail if a file in tests/roms/,
 // tests/psx/bins/ or tests/psx/programs/ is missing from this list or listed
 // twice.
 
 import { PSX_GTE_CATALOG } from '../../systems/psx/tools/gte-catalog.js';
+import { PSX_MMU_CACHE_CATALOG } from '../../systems/psx/tools/mmu-cache-catalog.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -821,6 +823,18 @@ export const ROM_CATALOG = Object.freeze([
     ...entry,
     de: entry.de.replace('PSX · GTE · ', 'PSX · Grafik/Vektorrechnung · '),
     en: entry.en.replace('PSX · GTE · ', 'PSX · Graphics/Vector math · '),
+  })),
+
+  // Round 44 TLB/Cache programs (tests/psx/programs/tlb-*, cache-*, kseg-*,
+  // memory-*.hex, frontend round 38). The 24 entries come straight from the
+  // core catalog (systems/psx/tools/mmu-cache-catalog.js): 18 TLB/MMU programs
+  // with topic 'tlb' and 6 cache programs with topic 'cache'. Labels follow
+  // the other PSX programs (`PSX · TLB/MMU · …` / `PSX · Cache · …`).
+  ...PSX_MMU_CACHE_CATALOG.map((entry) => Object.freeze({
+    ...entry,
+    topic: entry.topic === 'mmu' ? 'tlb' : entry.topic,
+    de: entry.de.replace('PSX · MMU · ', 'PSX · TLB/MMU · '),
+    en: entry.en.replace('PSX · MMU · ', 'PSX · TLB/MMU · '),
   })),
 ]);
 
