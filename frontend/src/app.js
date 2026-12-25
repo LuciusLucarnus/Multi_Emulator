@@ -2056,7 +2056,7 @@ class App {
     const el = this.els.romInfo;
     if (!el) return;
     const lang = this._lang();
-    const base = formatRomInfo(info, lang);
+    const base = formatRomInfo(info, lang, name);
     const summary = catalogSummary(name, lang);
     const text = summary ? `${base} · ${summary}` : base;
     el.textContent = text;

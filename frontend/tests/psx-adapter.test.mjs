@@ -8,6 +8,9 @@ import {
   psxProgramUsesGte,
   psxProgramUsesTlb,
   psxProgramUsesCache,
+  psxOtSlot,
+  PSX_3D_POLYGON_LOG_LIMIT,
+  PSX_3D_FRAME_HISTORY_LIMIT,
   PSX_ADAPTER_MEMORY_SIZE,
   PSX_CYCLES_PER_FRAME,
   PSX_CPU_CLOCK,
@@ -470,14 +473,29 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /Cache model note \(not an error\): 256 I-cache tags/);
   assert.match(de, /Hinweis zum GTE \(kein Fehler\): Die GTE rechnet/);
   assert.match(en, /GTE note \(not an error\): the GTE computes/);
-  for (const term of ['GPU-Darstellung', 'keine Polygone', 'GTE→GPU', 'readLzcr', 'Runde 39']) {
+  for (const term of ['GTE→GPU', 'Runde 45', '3d-*.hex', 'RTPT/RTPS', 'NCLIP', 'GP0', 'R39', 'readLzcr']) {
     assert.ok(de.includes(term), `GTE note DE names ${term}`);
   }
-  for (const term of ['GPU display', 'no polygons', 'GTE→GPU', 'readLzcr', 'round 39']) {
+  for (const term of ['GTE→GPU', 'round 45', '3d-*.hex', 'RTPT/RTPS', 'NCLIP', 'GP0', 'R39', 'readLzcr']) {
     assert.ok(en.includes(term), `GTE note EN names ${term}`);
   }
   assert.doesNotMatch(de, /⚠/);
   assert.doesNotMatch(en, /⚠/);
+  // Round 39: the R45 model values are an info note in the ROM info of 3d-* programs.
+  const threeDRom = new Uint8Array(readFileSync(new URL('../../tests/psx/programs/3d-flat.hex', import.meta.url)));
+  const threeDInfo = inspectPsxRom(threeDRom);
+  const threeDDe = formatRomInfo(threeDInfo, 'de', '3d-flat.hex');
+  const threeDEn = formatRomInfo(threeDInfo, 'en', '3d-flat.hex');
+  for (const term of ['H=128', 'TRZ=128', 'H/SZ3', 'FLAG.17', '15 - min(15, SZ3>>5)', 'Textur-/CLUT-Muster', 'SHA-256', 'kein Fehler', 'keine Hardware-Werte']) {
+    assert.ok(threeDDe.includes(term), `3D note DE names ${term}`);
+  }
+  for (const term of ['H=128', 'TRZ=128', 'H/SZ3', 'FLAG.17', '15 - min(15, SZ3>>5)', 'texture/CLUT pattern', 'SHA-256', 'not an error', 'not hardware values']) {
+    assert.ok(threeDEn.includes(term), `3D note EN names ${term}`);
+  }
+  assert.doesNotMatch(threeDDe, /⚠/);
+  assert.doesNotMatch(threeDEn, /⚠/);
+  assert.doesNotMatch(de, /Hinweis zu 3D-Modellwerten/, '3D model value note only for 3d-* programs');
+  assert.match(threeDDe, /^PSX · R3000A \(MIPS-I\)/);
   assert.match(de, /Hinweis zum CD-ROM-Modell \(kein Fehler\): Timings 120\/240\/300\/600 CPU-Zyklen/);
   assert.match(en, /CD-ROM model note \(not an error\): timings 120\/240\/300\/600 CPU cycles/);
   assert.match(de, /Test-20h-Antwort fest 99h,02h,01h,C3h/);
@@ -1473,4 +1491,176 @@ test('round 38 PSX: TLB and cache snapshots stay clean without TLB/cache program
   assert.equal(tlbAdapter.tlb, tlbAdapter.machine.tlb);
   assert.equal(tlbAdapter.cache, tlbAdapter.machine.cache);
   assert.equal(tlbAdapter.getDebugSnapshot().cache.bcc, 0x0001e988);
+});
+
+
+test('round 39 PSX: 3D chain snapshot observes GP0 polygons, NCLIP results and SZ3 -> OT slot per frame; missing core fields stay null', () => {
+  const readProg = (file) => new Uint8Array(readFileSync(new URL(`../../tests/psx/programs/${file}`, import.meta.url)));
+  const progAdapter = (file) => new PsxAdapter({ system: PSX, rom: readProg(file), audio: false });
+
+  assert.equal(PSX_3D_POLYGON_LOG_LIMIT, 10);
+  assert.equal(PSX_3D_FRAME_HISTORY_LIMIT, 8);
+  assert.equal(psxOtSlot(128), 11, 'SZ3 128 -> slot 11 (Round 45 model convention)');
+  assert.equal(psxOtSlot(256), 7, 'SZ3 256 -> slot 7');
+  assert.equal(psxOtSlot(0), 15);
+  assert.equal(psxOtSlot(32), 14);
+  assert.equal(psxOtSlot(480), 0);
+  assert.equal(psxOtSlot(0xffff), 0);
+  assert.equal(psxOtSlot(-5), 15, 'clamped to the 16-bit register range');
+  assert.equal(psxOtSlot(null), null);
+  assert.equal(psxOtSlot('128'), null);
+
+  // No 3D program: counters stay 0, no polygons, live SZ3 not available, no invented hash/clip count.
+  const alu = makeAdapter('alu.hex');
+  const before = alu.getDebugSnapshot().gpu3d;
+  assert.equal(before.present, true);
+  assert.equal(before.programUsesGte, false);
+  assert.equal(before.current.polygonsSent, 0);
+  assert.equal(before.current.trianglesSent, 0);
+  assert.equal(before.current.nclipCalls, 0);
+  assert.equal(before.current.gpuClippedTriangles, null);
+  assert.equal(before.current.frameHash, null);
+  assert.deepEqual(before.polygons, []);
+  assert.equal(before.sz3.live, null);
+  assert.equal(before.sz3.liveSlot, null);
+  assert.equal(before.sz3.lastProjected, null);
+  assert.equal(alu.getGraphicsSnapshot().gpu3d.current.polygonsSent, 0);
+  alu.runFrame(0);
+  const afterAlu = alu.getDebugSnapshot().gpu3d;
+  assert.equal(afterAlu.current.polygonsSent, 0);
+  assert.equal(afterAlu.current.nclipCalls, 0);
+
+  // Flat triangle: one GP0 20h polygon, one triangle, SZ3 128 -> slot 11.
+  const flat = progAdapter('3d-flat.hex');
+  assert.equal(flat.program.usesGte, true);
+  flat.runFrame(0);
+  const flat3d = flat.getDebugSnapshot().gpu3d;
+  assert.equal(flat3d.programUsesGte, true);
+  assert.equal(flat3d.current.polygonsSent, 1);
+  assert.equal(flat3d.current.trianglesSent, 1);
+  assert.equal(flat3d.current.texturedPolygons, 0);
+  assert.equal(flat3d.current.nclipCalls, 0);
+  assert.equal(flat3d.current.lastProjectedSz3, 128);
+  assert.equal(flat3d.current.lastProjectedSlot, 11);
+  assert.equal(flat3d.sz3.live, 128);
+  assert.equal(flat3d.sz3.liveSlot, 11);
+  assert.equal(flat3d.polygons.length, 1);
+  assert.equal(flat3d.polygons[0].opcode, 0x20);
+  assert.equal(flat3d.polygons[0].vertices, 3);
+  assert.equal(flat3d.polygons[0].textured, false);
+  assert.equal(flat3d.polygons[0].gouraud, false);
+  assert.equal(flat3d.polygons[0].triangles, 1);
+  assert.match(flat3d.polygons[0].name, /^Polygon \(triangle, flat\)/);
+  assert.equal(flat3d.current.gpuClippedTriangles, null, 'the core exports no GPU clip counters');
+  assert.equal(flat3d.current.frameHash, null, 'the core exports no frame hashes');
+
+  // Flat quad: one GP0 28h polygon, counted as two triangles.
+  const quad = progAdapter('3d-flat-quad.hex');
+  quad.runFrame(0);
+  const quad3d = quad.getDebugSnapshot().gpu3d;
+  assert.equal(quad3d.current.polygonsSent, 1);
+  assert.equal(quad3d.current.trianglesSent, 2);
+  assert.equal(quad3d.polygons[0].vertices, 4);
+  assert.equal(quad3d.polygons[0].triangles, 2);
+
+  // Textured and semi-transparent flags come from the GP0 opcode bits.
+  const textured = progAdapter('3d-textured.hex');
+  textured.runFrame(0);
+  const tex3d = textured.getDebugSnapshot().gpu3d;
+  assert.equal(tex3d.current.polygonsSent, 1);
+  assert.equal(tex3d.current.texturedPolygons, 1);
+  assert.equal(tex3d.polygons[0].vertices, 3);
+  assert.equal(tex3d.polygons[0].textured, true);
+  assert.equal(tex3d.polygons[0].semiTransparent, false);
+
+  const texturedQuad = progAdapter('3d-textured-quad.hex');
+  texturedQuad.runFrame(0);
+  const tq3d = texturedQuad.getDebugSnapshot().gpu3d;
+  assert.equal(tq3d.current.polygonsSent, 2);
+  assert.equal(tq3d.current.trianglesSent, 4);
+  assert.equal(tq3d.current.texturedPolygons, 2);
+  assert.equal(tq3d.current.semiTransparentPolygons, 1);
+  assert.deepEqual(tq3d.polygons.map((p) => [p.opcode, p.vertices, p.textured, p.semiTransparent]), [
+    [0x2c, 4, true, false],
+    [0x2e, 4, true, true],
+  ]);
+
+  const texturedGouraud = progAdapter('3d-textured-gouraud.hex');
+  texturedGouraud.runFrame(0);
+  const tg3d = texturedGouraud.getDebugSnapshot().gpu3d;
+  assert.equal(tg3d.current.gouraudPolygons, 2);
+  assert.equal(tg3d.current.texturedPolygons, 2);
+  assert.equal(tg3d.current.semiTransparentPolygons, 1);
+
+  // Backface: NCLIP returns -12000 (0xFFFFD120), no GP0 polygon is sent.
+  const backface = progAdapter('3d-backface.hex');
+  backface.runFrame(0);
+  const bf3d = backface.getDebugSnapshot().gpu3d;
+  assert.equal(bf3d.current.nclipCalls, 1);
+  assert.equal(bf3d.current.nclipDiscarded, 1);
+  assert.equal(bf3d.current.nclipKept, 0);
+  assert.equal(bf3d.current.lastNclipMac0, 0xffffd120);
+  assert.equal(bf3d.current.polygonsSent, 0);
+  assert.equal(bf3d.current.trianglesSent, 0);
+  assert.deepEqual(bf3d.polygons, []);
+
+  // Degenerate triangles: NCLIP returns 0 twice, two GP0 triangles are still sent.
+  const degenerate = progAdapter('3d-degenerate.hex');
+  degenerate.runFrame(0);
+  const dg3d = degenerate.getDebugSnapshot().gpu3d;
+  assert.equal(dg3d.current.nclipCalls, 2);
+  assert.equal(dg3d.current.nclipDegenerate, 2);
+  assert.equal(dg3d.current.nclipKept, 0);
+  assert.equal(dg3d.current.nclipDiscarded, 0);
+  assert.equal(dg3d.current.lastNclipMac0, 0);
+  assert.equal(dg3d.current.polygonsSent, 2);
+  assert.equal(dg3d.current.trianglesSent, 2);
+
+  // Ordering table: second projection SZ3 256 -> slot 7 (live and last projected).
+  const order = progAdapter('3d-order-ot.hex');
+  order.runFrame(0);
+  const ot3d = order.getDebugSnapshot().gpu3d;
+  assert.equal(ot3d.current.polygonsSent, 2);
+  assert.equal(ot3d.current.lastProjectedSz3, 256);
+  assert.equal(ot3d.current.lastProjectedSlot, 7);
+  assert.equal(ot3d.sz3.live, 256);
+  assert.equal(ot3d.sz3.liveSlot, 7);
+
+  // Clip and offscreen programs send one polygon each; clip/draw counts stay not available.
+  for (const file of ['3d-clip.hex', '3d-offscreen.hex']) {
+    const a = progAdapter(file);
+    a.runFrame(0);
+    const g = a.getDebugSnapshot().gpu3d;
+    assert.equal(g.current.polygonsSent, 1, `${file} sends one polygon to the GPU`);
+    assert.equal(g.current.trianglesSent, 1, `${file} sends one triangle to the GPU`);
+    assert.equal(g.current.gpuClippedTriangles, null, `${file}: no invented GPU clip count`);
+  }
+
+  // Cube: 12 candidate triangles over 5 frames -> 60 NCLIP calls, 28 kept, 32 discarded by NCLIP;
+  // 28 GP0 triangles sent; the polygon log keeps only the last 10.
+  const cube = progAdapter('3d-cube.hex');
+  cube.runFrame(0);
+  const cube3d = cube.getDebugSnapshot().gpu3d;
+  assert.equal(cube3d.current.nclipCalls, 60);
+  assert.equal(cube3d.current.nclipKept, 28);
+  assert.equal(cube3d.current.nclipDiscarded, 32);
+  assert.equal(cube3d.current.nclipDegenerate, 0);
+  assert.equal(cube3d.current.polygonsSent, 28);
+  assert.equal(cube3d.current.trianglesSent, 28);
+  assert.equal(cube3d.polygons.length, PSX_3D_POLYGON_LOG_LIMIT);
+  assert.ok(cube3d.polygons.every((p) => p.vertices === 3 && p.textured === false && p.gouraud === false));
+  assert.equal(cube3d.current.gpuClippedTriangles, null);
+  assert.equal(cube3d.current.frameHash, null);
+  assert.ok(cube3d.current.lastProjectedSz3 > 0);
+  assert.ok(cube3d.current.lastProjectedSlot >= 0 && cube3d.current.lastProjectedSlot <= 15);
+
+  // Reset clears the observed chain and the live SZ3 state.
+  cube.reset();
+  const reset3d = cube.getDebugSnapshot().gpu3d;
+  assert.equal(reset3d.current.polygonsSent, 0);
+  assert.equal(reset3d.current.nclipCalls, 0);
+  assert.deepEqual(reset3d.polygons, []);
+  assert.deepEqual(reset3d.frames, []);
+  assert.equal(reset3d.sz3.live, null);
+  assert.equal(reset3d.sz3.liveSlot, null);
 });

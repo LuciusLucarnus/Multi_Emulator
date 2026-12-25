@@ -62,7 +62,7 @@
           <div class="stage-inner" id="stage-inner">
             <canvas id="screen" width="256" height="240" aria-label="Emulator screen"></canvas>
           </div>
-          <div class="psx-notice" id="psx-notice" role="note" hidden><span id="psx-notice-text" data-i18n="psx.notice">ℹ PSX (R3000A, GTE, 2 MiB RAM, GPU, DMA, Timer, INTC, Controller, CD-ROM, SPU): MMU/TLB, Cache und BIOS/HLE fehlen noch; GTE-, SPU- und CD-ROM-Modellwerte sind Hinweise, kein Fehler. ℹ GTE-Ergebnisse fließen noch nicht in die GPU-Darstellung (keine gezeichneten Polygone; die GPU kann Dreiecke rastern, aber die GTE→GPU-Kopplung fehlt). Nur Klartext-Testprogramme (.psx/.bin im PolyCore-Hex-Format); das Frontend lädt keine CD-Images.</span><span class="psx-fps-hint" id="psx-fps-hint" role="status" aria-live="polite" hidden></span></div>
+          <div class="psx-notice" id="psx-notice" role="note" hidden><span id="psx-notice-text" data-i18n="psx.notice">ℹ PSX (R3000A, TLB-Modell, Cache-Modell, GTE, 2 MiB RAM, GPU, DMA, Timer, INTC, Controller, CD-ROM, SPU): Nur BIOS/HLE fehlt noch; GTE-, SPU- und CD-ROM-Modellwerte sind Hinweise, kein Fehler. ℹ Die echte PlayStation 1 hat keinen TLB; der TLB im Projekt ist ein Modell, das alte Programme brauchen. ℹ GTE→GPU: Die 3D-Kette läuft seit Runde 45 über echte 3d-*.hex-Programme (GTE-Projektion, NCLIP, GP0-Polygone, DMA2/Ordering Table); Modellwerte wie Testkamera H=128/TRZ=128 und die SZ3→OT-Slot-Konvention 15-min(15,SZ3>>5) sind Hinweise, keine Hardware-Werte. Nur Klartext-Testprogramme (.psx/.bin im PolyCore-Hex-Format); das Frontend lädt keine CD-Images.</span><span class="psx-fps-hint" id="psx-fps-hint" role="status" aria-live="polite" hidden></span></div>
           <div class="perf-overlay" id="perf-overlay" role="status" aria-live="off" hidden>
             <div class="perf-title" data-i18n="perf.title">Leistung</div>
             <div class="perf-row perf-row-fps"><span class="perf-label" data-i18n="perf.fps">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
@@ -304,7 +304,7 @@
       <header class="modal-head">
         <div>
           <h2 id="rom-picker-title" data-i18n="romPicker.title">Test-ROM wählen</h2>
-          <p class="modal-sub" id="rom-picker-sub">Alle 298 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.</p>
+          <p class="modal-sub" id="rom-picker-sub">Alle 315 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.</p>
         </div>
         <button type="button" class="btn btn-icon" id="rom-picker-close" aria-label="Schließen" title="Schließen" data-i18n-aria-label="romPicker.close" data-i18n-title="romPicker.close"><span class="icon" data-icon="close"></span></button>
       </header>

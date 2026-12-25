@@ -377,7 +377,7 @@ export function inspectPsxRom(input) {
 }
 
 /** One-line summary for PSX test programs plus the ℹ model limits (never warnings). */
-export function formatPsxRomInfo(info, lang = 'en') {
+export function formatPsxRomInfo(info, lang = 'en', name = '') {
   if (!info) return '';
   const l = normalizeLanguage(lang);
   if (!info.supported) {
@@ -394,6 +394,7 @@ export function formatPsxRomInfo(info, lang = 'en') {
     formatNesRomSize(info.size),
     `ℹ ${t(l, 'romInfo.psxFacts')}`,
     `ℹ ${t(l, 'romInfo.psxGteNote')}`,
+    ...(/^3d-.*\.hex$/i.test(String(name || '')) ? [`ℹ ${t(l, 'romInfo.psx3dNote')}`] : []),
     `ℹ ${t(l, 'romInfo.psxTlbNote')}`,
     `ℹ ${t(l, 'romInfo.psxCacheNote')}`,
     `ℹ ${t(l, 'romInfo.psxGpuNote')}`,
@@ -415,10 +416,10 @@ export function inspectRom(systemId, input) {
 }
 
 /** Format any ROM info object for the #rom-info status line. */
-export function formatRomInfo(info, lang = 'en') {
+export function formatRomInfo(info, lang = 'en', name = '') {
   if (!info) return '';
   if (info.system === 'gb') return formatGbRomInfo(info, lang);
   if (info.system === 'sms') return formatSmsRomInfo(info, lang);
-  if (info.system === 'psx') return formatPsxRomInfo(info, lang);
+  if (info.system === 'psx') return formatPsxRomInfo(info, lang, name);
   return formatNesRomInfo(info, lang);
 }

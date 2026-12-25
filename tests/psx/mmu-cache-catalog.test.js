@@ -43,18 +43,18 @@ test('Round 44 MMU/cache core catalog: 24 unique entries with DE/EN labels, keyw
   assert.equal(PSX_MMU_CACHE_CATALOG.filter((entry) => entry.topic === 'mmu').length, 18);
 });
 
-test('Round 44 catalog check: frontend catalog counts all 298 = 298 and CLI reports 79 PSX', () => {
+test('Round 44/39 catalog check: frontend catalog and CLI count all 315 = 315 (96 PSX)', () => {
   const base = checkRomCatalog();
   assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
-  assert.equal(base.files.length, 298);
-  assert.equal(base.listed.length, 298);
-  assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 79 });
+  assert.equal(base.files.length, 315);
+  assert.equal(base.listed.length, 315);
+  assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 96 });
   assert.deepEqual(base.missing, []);
   assert.deepEqual(base.extra, []);
   assert.deepEqual(base.duplicates, []);
-  assert.equal(base.files.filter((file) => file.startsWith('psx/programs/')).length, 74);
+  assert.equal(base.files.filter((file) => file.startsWith('psx/programs/')).length, 91);
   for (const entry of PSX_MMU_CACHE_CATALOG) assert.ok(base.files.includes(entry.path), `${entry.path} checked`);
-  assert.equal(ROM_CATALOG.length, 298);
+  assert.equal(ROM_CATALOG.length, 315);
   for (const entry of PSX_MMU_CACHE_CATALOG) {
     const listed = ROM_CATALOG.find((item) => item.path === entry.path);
     assert.ok(listed, `${entry.path} in ROM_CATALOG`);
@@ -74,6 +74,8 @@ test('Round 44 catalog check: frontend catalog counts all 298 = 298 and CLI repo
   assert.ok(!script.includes('SPU_ONLY_TEST_PROGRAMS'));
   assert.ok(!script.includes('PSX_GTE_PATHS'));
   assert.ok(!script.includes('includeCoreGte'));
+  assert.ok(!script.includes('PSX_GTE_GPU_CATALOG'));
+  assert.ok(!script.includes('includeGteGpu'));
   assert.ok(!script.includes('PSX_GTE_CATALOG'));
   assert.ok(!script.includes('gte-catalog.js'));
   assert.ok(!script.includes('PSX_MMU_CACHE_CATALOG'));

@@ -1350,11 +1350,13 @@ command counters; an info-only model note and an `Unavailable` row; two
 horizontally scrollable tables of all 32 data registers and all 32 control
 registers with `#`, name, width, access and live value; a `programUsesGte`
 hint explaining that registers are 0 until a `gte-*.hex` program runs and
-that they update live while it runs) and System (core with GTE, program,
-program format, model limits, a GTE info row with the honest GPU limit,
-BIOS/HLE / CD / EXE, save state/input). The PSX tab strip has 14 tabs in a
-seven-column grid (two rows: 7+7; GTE is appended last so the existing tabs
-keep their slots); below 420 px it uses five columns (5+5+4), so no label is
+that they update live while it runs), the GPU tab with the Round 39 3D chain
+block (observed GP0 polygons, NCLIP results, SZ3 → slot, per-frame and last-10
+polygon tables) and System (core with GTE, program, program format, model
+limits, a GTE info row with the honest GTE→GPU status, BIOS/HLE / CD / EXE,
+save state/input). The PSX tab strip has 16 tabs in an eight-column grid
+(two rows: 8+8; TLB and Cache are appended last so the existing tabs keep
+their slots); at or below 420 px it uses four columns (4×4), so no label is
 clipped and the strip never widens the dock. The Stimmen table scrolls
 horizontally inside its own `.dbg-psx-voices-wrap` box and the GTE register
 tables inside `.dbg-psx-gte-wrap`; the longer PSX graphics meta line wraps in
@@ -1367,14 +1369,16 @@ notices are `ℹ` notes (model limits, not errors). While the PSX core is
 running below 60 fps (threshold 57 fps), `#psx-fps-hint` inside the notice
 shows a DE/EN hint (`psx.fpsHint`).
 - **Catalog programs**: the picker lists the five `tests/psx/bins/*.hex`
-foundation programs as `psx/<name>.hex` and the 50 `tests/psx/programs/*.hex`
+foundation programs as `psx/<name>.hex` and the 91 `tests/psx/programs/*.hex`
 programs (nine round-39 GPU/DMA, the four round-40 `timer-compare-irq`,
 `timer-repeat-off`, `intc-ack` and `pad-query`, the four round-41
 `cdrom-commands`, `cdrom-read-mode1`, `cdrom-read-form2-whole` and
 `cdrom-error-paths`, the seven round-42 SPU programs `spu-adsr`,
 `spu-loop`, `spu-noise`, `spu-pitch`, `spu-reverb`, `spu-transfer` and
-`spu-irq`, and the 26 round-43 GTE programs `gte-*.hex` from
-`systems/psx/tools/gte-catalog.js`) as `psx/programs/<name>.hex`; they all
+`spu-irq`, the 26 round-43 GTE programs `gte-*.hex` from
+`systems/psx/tools/gte-catalog.js`, the 24 round-44 TLB/cache programs
+`tlb-*.hex`/`cache-*.hex` and the 17 round-45 3D programs `3d-*.hex` from
+`systems/psx/tools/gte-gpu-catalog.js`) as `psx/programs/<name>.hex`; they all
 stay in the catalog and picker with DE/EN labels, summaries and search
 keywords. The seven SPU programs use topic `spu` (`Audio/SPU`), labels
 `PSX · Audio/SPU · …` and keywords `round 42`/`r42`, and run without a disc
@@ -1387,8 +1391,8 @@ keywords `round 43`/`r43`/`gte`/`cop2` and run without a disc image or BIOS;
 left in the checker. `_startTestRom` routes `psx/programs/` entries to
 `../tests/psx/programs/` and all others to `../tests/psx/bins/`.
 `scripts/build.js` copies both folders and `scripts/check-rom-catalog.mjs`
-checks both directly with no exception (274 = 274: 113 NES, 83 GB, 23 SMS/GG,
-55 PSX).
+checks both directly with no exception (315 = 315: 113 NES, 83 GB, 23 SMS/GG,
+96 PSX).
 - **Known gaps**: GTE/COP2 is present (32 data and 32 control registers, all
 22 commands, UNR divide, FLAG/saturation, cycle count per command) and the SPU
 is present (24 ADPCM voices, ADSR, key on/off, loop/repeat/ENDX, noise LFSR,
@@ -1399,12 +1403,15 @@ divide with the 257-byte table, 44-bit MAC1–3/32-bit MAC0 arithmetic,
 synchronous execution in one CPU step without pipeline stalls/CU2 gate,
 unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the
 last command cycles, LZCR via `readLzcr()`) are a `ℹ` info note
-(`romInfo.psxGteNote`, GTE tab model note), not an error. GTE results do not
-yet flow into the GPU display (no drawn polygons): the GTE test programs log
-results to RAM only, the frontend has no GTE→GPU draw-command link, and the
-GPU can rasterise triangles (round 39) but is not wired to GTE output; this is
-stated in `psx.notice`, `romInfo.psxGteNote`, the System tab GTE row and the
-GTE tab, as a note and not an error. SPU model values (768 CPU cycles per 44.1 kHz sample, exact
+(`romInfo.psxGteNote`, GTE tab model note), not an error. Since round 45 the
+GTE→GPU chain runs via real `3d-*.hex` programs (projection with RTPT/RTPS,
+NCLIP filtering, GP0 polygons also via DMA2/ordering table, rasterised by the
+R39 GPU path); the GPU tab shows the observed polygons, NCLIP results and
+SZ3 → slot per frame. The 3D model values (test camera H=128/TRZ=128, H/SZ3
+rule, SZ3→OT slot convention `15 - min(15, SZ3>>5)`, own texture/CLUT pattern)
+are an info note (`romInfo.psx3dNote`) for `3d-*.hex`, not hardware values;
+fields the core does not export (GPU clip/pixel counters, ordering-table
+pointer/list, frame hashes) read not available and are not invented. SPU model values (768 CPU cycles per 44.1 kHz sample, exact
 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb
 coefficients with 10 PSX-SPX presets, transfer FIFO at 32 CPU cycles per
 halfword, KON/KOFF every second sample with 4-sample delay, immediate
@@ -1442,6 +1449,21 @@ image.
 
 The adapter reads `cpu.fetchInstructionWord`, `cpu.readMem8/16/32` and `cpu.writeMem8/16/32` only to record `lastCpuAccess`; translation itself reuses `tlb.translate`, COP0 Status and the bus classifier, without modifying the core. `modelLimits` is `['BIOS/HLE']`; memory rows mark KSEG2 as mapped through the TLB model and the TLB flag `tlb: true`.
 Debugger helpers in `debugger/src/psx-graphics.js`: `psxTlbRegisterRow`, `psxTlbEntryTable`, `psxTlbRows`, `psxTlbHint`, `psxCacheRows`, `psxCacheTagTable`, `psxCacheHint`; German and English notes/not-available text come from the `lang` argument, and no note uses ⚠. The TLB tab is the 15th PSX tab, Cache the 16th; the strip is an 8+8 grid above 420 px and 4×4 at or below 420 px.
+
+### Round 39: 3D chain snapshot (GTE → GPU)
+
+`PsxAdapter.getDebugSnapshot()` (and `getGraphicsSnapshot()`) now includes:
+
+- `gpu3d`: `{ present, frame, programUsesGte, current, frames, polygons, polygonLogLimit, frameHistoryLimit, sz3 }`.
+  - `current`: observed counters for the current emulator frame: `{ frame, polygonsSent, trianglesSent, texturedPolygons, gouraudPolygons, semiTransparentPolygons, nclipCalls, nclipKept, nclipDegenerate, nclipDiscarded, lastNclipMac0, lastProjectedSz3, lastProjectedSlot, gpuClippedTriangles, frameHash }`.
+  - `frames`: up to 8 completed per-frame snapshots (`PSX_3D_FRAME_HISTORY_LIMIT`); `_beginGpu3dFrame()` in `runFrame()` closes the previous frame and starts the next one.
+  - `polygons`: the last 10 GP0 polygon commands (`PSX_3D_POLYGON_LOG_LIMIT`, opcode group 1 / `20h–3Fh`), each `{ sequence, frame, word, opcode, name, vertices, triangles, textured, gouraud, semiTransparent, rawTexture }`. Quads count as two triangles.
+  - `sz3`: `{ live, liveSlot, lastProjected, lastProjectedSlot }` read from GTE data register 19; `psxOtSlot(sz3) = 15 - min(15, sz3 >> 5)` is exported from `psx-adapter.js` (rounds and clamps to the 16-bit range, non-numbers return `null`).
+  - `gpuClippedTriangles` and `frameHash` stay `null`: the core exports no GPU clip/pixel counters and no frame hashes (the Round 45 tests compute SHA-256 over the 320×240 framebuffer; the UI says so and invents nothing). The core also exports no ordering-table pointer/list; the slot is computed from SZ3 by the Round 45 model convention, not read from RAM.
+
+Observation without core changes: the adapter wraps `gte.executeCommand` on the instance to read MAC0 (data register 24) after NCLIP (negative = discarded, 0 = degenerate, positive = kept) and SZ3 (register 19) after RTPS/RTPT; the existing GP0 write wrapper additionally counts polygon opcodes per emulator frame and records the last 10 commands. This is observation at the GP0 port and GTE calls, not a GPU pixel/clip counter, and `modelLimits` stays `['BIOS/HLE']`.
+
+Debugger helpers in `debugger/src/psx-graphics.js`: `psx3dRows`, `psx3dFrameTable`, `psx3dPolygonTable`, `psx3dHint`; German and English notes/not-available text come from the `lang` argument, and no note uses ⚠. The 3D block is part of the existing GPU tab (no new tab; 16-tab layout unchanged). The ROM info of `3d-*.hex` programs adds `romInfo.psx3dNote` (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot convention, own 8×8 texture/CLUT pattern, frame hashes tests-only); `ROM_CATALOG` includes the 17 Round 45 entries (topic `3d`, labels `3D-Kette`/`3D pipeline`, keywords `round 45`/`r45`), and `check-rom-catalog.mjs` checks 315 = 315 (96 PSX) directly without a supplement/filter.
 
 ## 11. Adding a real core (checklist)
 

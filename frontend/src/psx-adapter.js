@@ -57,9 +57,9 @@
 // core), the last command word/opcode and its cycle count, the command and
 // unknown-command counters and whether the loaded program contains COP2
 // instructions. GTE test programs (gte-*.hex) use only COP2 and run without a
-// CD image or BIOS. GTE results do not yet flow into the GPU display (the GTE
-// test programs draw no polygons and the frontend has no GTE→GPU draw-command
-// link); that limit is an info note, not an error.
+// CD image or BIOS. Round 39 adds the GTE→GPU 3D chain (3d-*.hex, Round 45
+// core programs): the adapter observes NCLIP results and GP0 polygon writes
+// to show the chain per frame; see the Round 39 note below.
 //
 // Round 38 uses the Round 44 TLB and cache inside `PsxSystem` (`machine.tlb`,
 // `machine.cache`): the debugger reads all 64 TLB entries (EntryHi/Lo0/Lo1/
@@ -73,6 +73,20 @@
 // not track a last-used TLB entry, so `tlb.lastUsedIndex` stays null (the UI
 // says "not available" instead of inventing one). Model limits are now
 // `BIOS/HLE`; the TLB is an honest model because the real PS1 has no TLB.
+//
+// Round 39 uses the Round 45 GTE->GPU programs (3d-*.hex) with the existing
+// core and adds NO core fields: the adapter wraps the GTE instance's
+// executeCommand method (same pattern as the CPU/GPU wrappers) to count NCLIP
+// results (MAC0 positive, zero, negative = discarded backface) and to record
+// the last projected SZ3 after RTPS/RTPT, and it extends the GP0 write wrapper
+// to log the last 10 GP0 polygon commands with vertex count and texture flag
+// (observed at the GP0 port, including DMA2 writes). Counters are kept per
+// emulator frame (history of the last 8 frames) and reset on reset(). The
+// depth slot uses the Round 45 model convention 15 - min(15, SZ3 >> 5); the OT
+// pointer/list itself, GPU clip/draw counts and frame hashes are NOT exported
+// by the core and stay null ("not available" in the UI), so nothing is
+// invented. Frame hashes from the Round 45 cube are therefore not shown (they
+// are only computed by the tests from Gpu.getFramebuffer()).
 
 import {
   PsxBus,
@@ -132,6 +146,51 @@ export const PSX_DMA_END_ADDRESS = 0x1f8010ff;
 export const PSX_GPU_COMMAND_LOG_LIMIT = 10;
 /** Number of remembered accepted CD-ROM commands for the debugger list. */
 export const PSX_CDROM_COMMAND_LOG_LIMIT = 10;
+/** Round 39: number of remembered GP0 polygon commands for the 3D chain view. */
+export const PSX_3D_POLYGON_LOG_LIMIT = 10;
+/** Round 39: number of kept per-frame 3D chain histories. */
+export const PSX_3D_FRAME_HISTORY_LIMIT = 8;
+
+/**
+ * Round 45 model convention: SZ3 -> ordering-table slot, Slot = 15 - min(15,
+ * SZ3 >> 5). It is a model value from systems/psx/README.md (larger SZ3 draws
+ * later), not hardware behaviour. Returns null for non-numeric input.
+ */
+export function psxOtSlot(sz3) {
+  if (typeof sz3 !== 'number' || !Number.isFinite(sz3)) return null;
+  const value = Math.max(0, Math.min(0xffff, Math.trunc(sz3)));
+  return 15 - Math.min(15, value >> 5);
+}
+
+/** Empty per-frame 3D chain counters (Round 39). Null = core exports no value. */
+function emptyGpu3dFrame(frame = 1) {
+  return {
+    frame,
+    polygonsSent: 0,
+    trianglesSent: 0,
+    texturedPolygons: 0,
+    gouraudPolygons: 0,
+    semiTransparentPolygons: 0,
+    nclipCalls: 0,
+    nclipKept: 0,
+    nclipDegenerate: 0,
+    nclipDiscarded: 0,
+    lastNclipMac0: null,
+    lastProjectedSz3: null,
+    lastProjectedSlot: null,
+    gpuClippedTriangles: null,
+    frameHash: null,
+  };
+}
+
+function createGpu3dState() {
+  return {
+    frames: [],
+    polygons: [],
+    sequence: 0,
+    current: emptyGpu3dFrame(1),
+  };
+}
 
 const MAX_PROGRAM_BYTES = PSX_RAM_SIZE;
 const BINARY_SCAN = 64 * 1024;
@@ -474,6 +533,7 @@ export class PsxAdapter {
     this.gte = null;
     this.tlb = null;
     this.cache = null;
+    this.gpu3d = createGpu3dState();
     this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
@@ -538,9 +598,11 @@ export class PsxAdapter {
     const dma = new PsxDma({ bus, gpu });
     const machine = new PsxSystem({ bus, gpu, dma });
     this.gpuCommandLog = { gp0: [], gp1: [] };
+    this.gpu3d = createGpu3dState();
     this._attachGpuCommandLog(gpu);
     this.cdromCommandLog = [];
     this._attachCdromCommandLog(machine.cdrom);
+    this._attachGte3dLog(machine.gte);
     this.spu = machine.spu;
     this.gte = machine.gte;
     this.tlb = machine.tlb;
@@ -587,6 +649,7 @@ export class PsxAdapter {
     this.gte = null;
     this.tlb = null;
     this.cache = null;
+    this.gpu3d = null;
     this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
@@ -634,7 +697,11 @@ export class PsxAdapter {
       const word = value >>> 0;
       const isCommand = !gpu.pending && !gpu.cpuWrite;
       const result = writeGp0(word);
-      if (isCommand) this._logGpuCommand('gp0', word);
+      if (isCommand) {
+        this._logGpuCommand('gp0', word);
+        // Round 39: opcode group 1 is the polygon range 20h-3Fh.
+        if ((word >>> 29) === 1) this._recordGpuPolygon(word);
+      }
       return result;
     };
     const writeGp1 = gpu.writeGp1.bind(gpu);
@@ -656,6 +723,90 @@ export class PsxAdapter {
       name: isGp1 ? psxGp1CommandName(word) : psxGp0CommandName(word),
     });
     if (list.length > PSX_GPU_COMMAND_LOG_LIMIT) list.shift();
+  }
+
+  /**
+   * Round 39: observe GTE commands on the instance without changing the core.
+   * NCLIP (opcode 0x06) results go into the per-frame counters (MAC0 negative
+   * = backface discarded, zero = degenerate, positive = kept); RTPS/RTPT
+   * (0x01/0x30) record the last projected SZ3 and its model OT slot.
+   */
+  _attachGte3dLog(gte) {
+    if (!gte || typeof gte.executeCommand !== 'function') return;
+    const original = gte.executeCommand.bind(gte);
+    gte.executeCommand = (command) => {
+      const word = Number(command) & 0x01ffffff;
+      const opcode = word & 0x3f;
+      const result = original(word);
+      const state = this.gpu3d;
+      if (!state) return result;
+      if (opcode === 0x06 && typeof gte.readDataRegister === 'function') {
+        const mac0 = gte.readDataRegister(24) >>> 0; // data register 24 = MAC0
+        const signed = mac0 | 0;
+        const cur = state.current;
+        cur.nclipCalls += 1;
+        cur.lastNclipMac0 = mac0;
+        if (signed < 0) cur.nclipDiscarded += 1;
+        else if (signed === 0) cur.nclipDegenerate += 1;
+        else cur.nclipKept += 1;
+      } else if ((opcode === 0x01 || opcode === 0x30) && typeof gte.readDataRegister === 'function') {
+        const sz3 = gte.readDataRegister(19) & 0xffff;
+        const cur = state.current;
+        cur.lastProjectedSz3 = sz3;
+        cur.lastProjectedSlot = psxOtSlot(sz3);
+      }
+      return result;
+    };
+  }
+
+  /** Round 39: log one GP0 polygon command (20h-3Fh) with vertex and texture flags. */
+  _recordGpuPolygon(word) {
+    const state = this.gpu3d;
+    if (!state) return;
+    const w = word >>> 0;
+    const opcode = (w >>> 24) & 0xff;
+    const gouraud = (opcode & 0x10) !== 0;
+    const quad = (opcode & 0x08) !== 0;
+    const textured = (opcode & 0x04) !== 0;
+    const semiTransparent = (opcode & 0x02) !== 0;
+    const rawTexture = (opcode & 0x01) !== 0;
+    const vertices = quad ? 4 : 3;
+    const triangles = quad ? 2 : 1;
+    const cur = state.current;
+    state.sequence += 1;
+    state.polygons.push({
+      sequence: state.sequence,
+      frame: cur.frame,
+      word: w,
+      opcode,
+      name: psxGp0CommandName(w),
+      vertices,
+      triangles,
+      textured,
+      gouraud,
+      semiTransparent,
+      rawTexture,
+    });
+    if (state.polygons.length > PSX_3D_POLYGON_LOG_LIMIT) state.polygons.shift();
+    cur.polygonsSent += 1;
+    cur.trianglesSent += triangles;
+    if (textured) cur.texturedPolygons += 1;
+    if (gouraud) cur.gouraudPolygons += 1;
+    if (semiTransparent) cur.semiTransparentPolygons += 1;
+  }
+
+  /** Round 39: start a new emulator frame in the 3D history (only frames with activity are kept). */
+  _beginGpu3dFrame() {
+    const state = this.gpu3d;
+    if (!state) return;
+    const cur = state.current;
+    const active = cur.polygonsSent > 0 || cur.nclipCalls > 0
+      || cur.lastProjectedSz3 !== null;
+    if (active) {
+      state.frames.push(cur);
+      if (state.frames.length > PSX_3D_FRAME_HISTORY_LIMIT) state.frames.shift();
+    }
+    state.current = emptyGpu3dFrame(this.frames + 1);
   }
 
   /** Record accepted CD-ROM command writes (name and params from the core). */
@@ -838,6 +989,7 @@ export class PsxAdapter {
       this._syncFramebuffer();
       return { stopped: 'halt', frames: this.frames, cycles: 0, instructions: 0, ticks: this.cpu.cycles };
     }
+    this._beginGpu3dFrame();
     let cycles = 0;
     let instructions = 0;
     for (let i = 0; i < PSX_CYCLES_PER_FRAME; i++) {
@@ -1769,6 +1921,44 @@ export class PsxAdapter {
     };
   }
 
+  /**
+   * Round 39: 3D chain snapshot. Per-frame counters observed by the adapter
+   * (GP0 polygons/triangles sent, NCLIP kept/degenerate/discarded, last
+   * projected SZ3 and model OT slot), the last 10 GP0 polygon commands and
+   * the live SZ3 register with its slot. The core exports no clip/draw
+   * counters, OT pointer or frame hash, so those fields stay null.
+   */
+  _gpu3dSnapshot() {
+    const state = this.gpu3d;
+    if (!state) return null;
+    const gte = this.gte;
+    let live = null;
+    let liveSlot = null;
+    if (gte && Number.isFinite(gte.commands) && gte.commands > 0
+      && typeof gte.readDataRegister === 'function') {
+      live = gte.readDataRegister(19) & 0xffff;
+      liveSlot = psxOtSlot(live);
+    }
+    const clone = (frame) => ({ ...frame });
+    const current = clone(state.current);
+    return {
+      present: true,
+      frame: this.frames,
+      programUsesGte: this.program ? this.program.usesGte === true : null,
+      current,
+      frames: state.frames.map(clone),
+      polygons: state.polygons.map((entry) => ({ ...entry })),
+      polygonLogLimit: PSX_3D_POLYGON_LOG_LIMIT,
+      frameHistoryLimit: PSX_3D_FRAME_HISTORY_LIMIT,
+      sz3: {
+        live,
+        liveSlot,
+        lastProjected: current.lastProjectedSz3,
+        lastProjectedSlot: current.lastProjectedSlot,
+      },
+    };
+  }
+
   /** DMA controller state straight from the core: registers, channels, DICR. */
   _dmaSnapshot() {
     const dma = this.dma;
@@ -1859,6 +2049,7 @@ export class PsxAdapter {
       program,
       memory,
       gpu: this._gpuSnapshot(),
+      gpu3d: this._gpu3dSnapshot(),
       dma: this._dmaSnapshot(),
       cdrom: this._cdromSnapshot(),
       gte: this._gteSnapshot(),

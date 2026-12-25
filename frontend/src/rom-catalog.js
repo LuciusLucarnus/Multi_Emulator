@@ -1,10 +1,11 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
-// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 55 PSX plain-text
+// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 96 PSX plain-text
 // test programs (group 'psx'): five foundation programs in tests/psx/bins/
-// (path psx/<name>.hex) plus 74 programs in tests/psx/programs/ (path
+// (path psx/<name>.hex) plus 91 programs in tests/psx/programs/ (path
 // psx/programs/<name>.hex): nine round-39 GPU/DMA, four round-40
 // timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU, 26 round-43
-// GTE and 24 round-44 TLB/Cache programs (frontend round 38). Every entry
+// GTE, 24 round-44 TLB/Cache and 17 round-45 GTE->GPU 3D programs
+// (frontend round 39). Every entry
 // has a German and an English
 // label; the quick picker searches both, the file name and the system words.
 // scripts/check-rom-catalog.mjs and the tests fail if a file in tests/roms/,
@@ -13,6 +14,7 @@
 
 import { PSX_GTE_CATALOG } from '../../systems/psx/tools/gte-catalog.js';
 import { PSX_MMU_CACHE_CATALOG } from '../../systems/psx/tools/mmu-cache-catalog.js';
+import { PSX_GTE_GPU_CATALOG } from '../../systems/psx/tools/gte-gpu-catalog.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -836,6 +838,13 @@ export const ROM_CATALOG = Object.freeze([
     de: entry.de.replace('PSX · MMU · ', 'PSX · TLB/MMU · '),
     en: entry.en.replace('PSX · MMU · ', 'PSX · TLB/MMU · '),
   })),
+
+  // Round 45 GTE->GPU 3D programs (tests/psx/programs/3d-*.hex, frontend
+  // round 39). The 17 entries come straight from the core catalog
+  // (systems/psx/tools/gte-gpu-catalog.js): topic '3d', DE labels
+  // `PSX · 3D-Kette · …`, EN labels `PSX · 3D pipeline · …`, summaries and
+  // keywords (round 45 / r45). They run without a CD image or BIOS.
+  ...PSX_GTE_GPU_CATALOG.map((entry) => Object.freeze({ ...entry })),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

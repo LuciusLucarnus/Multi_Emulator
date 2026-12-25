@@ -43,9 +43,9 @@ test('Round 37 frontend catalog: the 26 GTE programs are in ROM_CATALOG with top
   const gte = ROM_CATALOG.filter((entry) => entry.topic === 'gte');
   assert.equal(gte.length, 26);
   assert.deepEqual(gte.map((entry) => entry.file).sort(), PSX_GTE_CATALOG.map((entry) => entry.file).sort());
-  assert.equal(ROM_CATALOG.length, 298);
-  assert.deepEqual(groupCounts(ROM_CATALOG), { all: 298, nes: 113, gb: 83, sms: 23, psx: 79 });
-  assert.deepEqual(accuracyCounts(ROM_CATALOG), { all: 298, exact: 248, partial: 48, undetermined: 2, approximate: 0 });
+  assert.equal(ROM_CATALOG.length, 315);
+  assert.deepEqual(groupCounts(ROM_CATALOG), { all: 315, nes: 113, gb: 83, sms: 23, psx: 96 });
+  assert.deepEqual(accuracyCounts(ROM_CATALOG), { all: 315, exact: 265, partial: 48, undetermined: 2, approximate: 0 });
   assert.ok(ROM_TOPICS.includes('gte'));
   assert.equal(TOPIC_LABEL_KEYS.gte, 'romPicker.topicGte');
   assert.equal(STRINGS.de['romPicker.topicGte'], 'Grafik/Vektorrechnung');
@@ -72,28 +72,24 @@ test('Round 37 frontend catalog: the 26 GTE programs are in ROM_CATALOG with top
   assert.deepEqual(psxFilesFor('round 43'), sorted);
   assert.deepEqual(psxFilesFor('grafik/vektorrechnung'), sorted);
   assert.deepEqual(psxFilesFor('vector math'), sorted);
-  assert.deepEqual(psxFilesFor('cop2'), sorted);
-  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'psx' }).matches, 79);
+  assert.deepEqual(psxFilesFor('cop2'), [...sorted, ...ROM_CATALOG.filter((entry) => entry.topic === '3d').map((entry) => entry.file)].sort());
+  assert.equal(filterRomCatalog(ROM_CATALOG, { filter: 'psx' }).matches, 96);
 });
 
-test('Round 45 catalog check: default frontend comparison stays 298 = 298 (79 PSX); CLI includes the 17 GTE->GPU programs and reports 315 = 315 (96 PSX)', () => {
+test('Round 45/39 catalog check: frontend catalog and CLI count 315 = 315 (96 PSX) with the GTE and 3D programs included directly', () => {
   const base = checkRomCatalog();
   assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
-  assert.equal(base.files.length, 298);
-  assert.equal(base.listed.length, 298);
-  assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 79 });
+  assert.equal(base.files.length, 315);
+  assert.equal(base.listed.length, 315);
+  assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 96 });
   assert.deepEqual(base.missing, []);
   assert.deepEqual(base.extra, []);
   assert.deepEqual(base.duplicates, []);
   assert.equal(base.files.filter((file) => file.startsWith('psx/programs/gte-')).length, 26);
+  assert.equal(base.files.filter((file) => file.startsWith('psx/programs/3d-')).length, 17);
   for (const entry of PSX_GTE_CATALOG) assert.ok(base.files.includes(entry.path), `${entry.path} checked`);
-
-  const cli = checkRomCatalog({ includeGteGpu: true });
-  assert.equal(cli.ok, true, JSON.stringify({ missing: cli.missing, extra: cli.extra, duplicates: cli.duplicates }));
-  assert.equal(cli.files.length, 315);
-  assert.equal(cli.listed.length, 315);
-  assert.deepEqual(cli.counts, { nes: 113, gb: 83, sms: 23, psx: 96 });
-  assert.equal(cli.files.filter((file) => file.startsWith('psx/programs/3d-')).length, 17);
+  assert.equal(ROM_CATALOG.filter((entry) => entry.topic === '3d').length, 17);
+  assert.equal(base.files.filter((file) => file.startsWith('psx/programs/')).length, 91);
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
   assert.match(output, /ROM catalog OK: 315 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 315 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 96 PSX\), 0 missing, 0 extra\./);
@@ -102,7 +98,7 @@ test('Round 45 catalog check: default frontend comparison stays 298 = 298 (79 PS
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');
   assert.ok(!script.includes('includeCoreGte'));
   assert.ok(!script.includes('PSX_GTE_PATHS'));
-  assert.ok(script.includes('PSX_GTE_GPU_CATALOG'));
-  assert.ok(script.includes('includeGteGpu'));
-  assert.ok(!script.includes('includeCoreGte'));
+  assert.ok(!script.includes('PSX_GTE_GPU_CATALOG'));
+  assert.ok(!script.includes('includeGteGpu'));
+  assert.ok(!script.includes('GTE_GPU_FILE_PATTERN'));
 });

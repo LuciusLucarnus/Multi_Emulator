@@ -89,6 +89,10 @@ import {
   psxSystemRows,
   psxGpuStatusRows,
   psxGpuCommandRows,
+  psx3dRows,
+  psx3dFrameTable,
+  psx3dPolygonTable,
+  psx3dHint,
   psxDmaRows,
   psxCdromRows,
   psxGteRows,
@@ -445,11 +449,21 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="gpu" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-gpu role="table" aria-label="PSX GPU status: GPUSTAT ready bits, DMA request/direction, field, interlace and display area"></div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>3D chain · per frame</span><span class="dbg-meta">GP0 polygons · NCLIP · SZ3 → OT slot</span></div>
+        <div class="dbg-lcd" data-dbg-psx-3d role="table" aria-label="PSX 3D chain: per-frame GP0 polygons and triangles, NCLIP kept and discarded, GPU clip not available, live SZ3 to ordering-table slot"></div>
+        <div class="dbg-psx-3d-wrap">
+          <table class="dbg-psx-3d-table" data-dbg-psx-3d-frames aria-label="3D chain per frame: frame, polygons, triangles, textured, NCLIP kept, NCLIP discarded and GPU clip discarded"></table>
+        </div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP0 polygon commands (10)</span><span class="dbg-meta">vertices · texture flag · semi flag</span></div>
+        <div class="dbg-psx-3d-wrap">
+          <table class="dbg-psx-3d-table" data-dbg-psx-3d-polys aria-label="Last GP0 polygon commands: frame, GP0 word, command name, vertex count, texture flag and semi-transparency flag"></table>
+        </div>
+        <p class="dbg-hint dbg-psx-3d-hint" data-dbg-psx-3d-hint role="status" aria-live="off">Load and run a 3D test program (3d-*.hex) to see the GP0 polygon and NCLIP counters, SZ3 → OT slot and the last 10 GP0 polygon commands live.</p>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP0 commands</span><span class="dbg-meta">0x1F801810 · newest last</span></div>
         <div class="dbg-lcd" data-dbg-psx-gp0-cmds role="table" aria-label="Last GP0 commands with address and name"></div>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP1 commands</span><span class="dbg-meta">0x1F801814 · newest last</span></div>
         <div class="dbg-lcd" data-dbg-psx-gp1-cmds role="table" aria-label="Last GP1 commands with address and name"></div>
-        <p class="dbg-hint">GPUSTAT and display registers straight from the PSX GPU core (1 MiB VRAM, hardware-style rasteriser, 320×240 RGB888 output). The lists show the last GP0/GP1 writes with port address, decoded name and raw word; only command starts are logged, not parameter words or upload data. ℹ Model limits: ready bits are parser state, there is no FIFO backlog or timed GPU busy period.</p>
+        <p class="dbg-hint">GPUSTAT and display registers straight from the PSX GPU core (1 MiB VRAM, hardware-style rasteriser, 320×240 RGB888 output). The command lists show the last GP0/GP1 writes with port address, decoded name and raw word; only command starts are logged, not parameter words or upload data. The 3D chain block shows what actually went to the GPU: GP0 polygons and triangles per emulator frame, NCLIP results observed from the GTE, live SZ3 → model OT slot (15 - min(15, SZ3>>5), Round 45 convention) and the last 10 GP0 polygon commands with vertex and texture flag. The core exports no GPU clip/pixel counters, no ordering-table pointer and no frame hashes – those fields read “not available” / “nicht verfügbar”. ℹ Model limits: ready bits are parser state, there is no FIFO backlog or timed GPU busy period.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="vram" role="tabpanel" hidden>
         <div class="dbg-psx-vram-bar">
@@ -509,7 +523,7 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; no save states. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): GTE results do not yet flow into the GPU display (no drawn polygons); the GTE test programs log results to RAM and there is no GTE→GPU draw-command link yet (the GPU rasteriser can draw triangles, but GTE output is not wired to it). ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; no save states. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): the GTE→GPU 3D chain (3d-*.hex) draws GP0 polygons via the GPU since round 45; the GPU tab shows observed polygons, NCLIP results and SZ3 → OT slot per frame. 3D model values (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot 15-min(15,SZ3>>5), own texture/CLUT pattern) are info notes, not hardware values; GPU clip counters, the OT pointer and frame hashes are not exported by the core (not available). ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="gte" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-gte role="table" aria-label="PSX GTE summary: last command and cycles, decoded FLAG bits 31-12, overflow and saturation flags, LZCR and command counters"></div>
@@ -522,7 +536,7 @@ const TEMPLATE = `
         <div class="dbg-psx-gte-wrap">
           <table class="dbg-psx-gte-table" data-dbg-psx-gte-control aria-label="GTE control registers 0-31: index, name, width, read/write access and value"></table>
         </div>
-        <p class="dbg-hint">GTE (COP2) straight from the core: all 32 data registers and all 32 control registers with name, width, access and live value, the last COP2 command with name and cycle count, FLAG decoded (bit 31 Error, bit 30 MAC1 positive overflow, error bits 23–30 and lower bits 12–22 individually named, each set/clear), overflow and saturation flags, LZCR via readLzcr() and the command counters. Values are 0 before a GTE program runs; the hint above says when a GTE test program (gte-*.hex) must be loaded. ℹ GTE model values (info, not errors): UNR/Newton-Raphson divide, 44-bit MAC1–3/32-bit MAC0 arithmetic, synchronous execution in one CPU step without pipeline stalls/CU2 gate, unknown opcode 1 cycle, registers 15/28/29 read 0, register 31 reads the last command cycle count, LZCR via readLzcr(). ℹ GTE results do not yet flow into the GPU display (no drawn polygons; note, not an error). Missing fields read "not available" / "nicht verfügbar".</p>
+        <p class="dbg-hint">GTE (COP2) straight from the core: all 32 data registers and all 32 control registers with name, width, access and live value, the last COP2 command with name and cycle count, FLAG decoded (bit 31 Error, bit 30 MAC1 positive overflow, error bits 23–30 and lower bits 12–22 individually named, each set/clear), overflow and saturation flags, LZCR via readLzcr() and the command counters. Values are 0 before a GTE program runs; the hint above says when a GTE test program (gte-*.hex) must be loaded. ℹ GTE model values (info, not errors): UNR/Newton-Raphson divide, 44-bit MAC1–3/32-bit MAC0 arithmetic, synchronous execution in one CPU step without pipeline stalls/CU2 gate, unknown opcode 1 cycle, registers 15/28/29 read 0, register 31 reads the last command cycle count, LZCR via readLzcr(). ℹ GTE→GPU: the 3d-*.hex programs draw GP0 polygons through the GPU; the GPU tab shows the 3D chain per frame (GP0 polygons/triangles, NCLIP kept/discarded, SZ3 → OT slot, last 10 GP0 polygon commands); 3D model values are info notes, not hardware values. GPU clip counters, the OT pointer and frame hashes are not exported by the core and read "not available" / "nicht verfügbar" (note, not an error).</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="tlb" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-tlb role="table" aria-label="TLB summary: entries, translations, faults, probes, Random and last-used availability"></div>
@@ -744,6 +758,10 @@ export class DebuggerPanel {
       psxState: q('[data-dbg-psx-state]'),
       psxCop0: q('[data-dbg-psx-cop0]'),
       psxGpu: q('[data-dbg-psx-gpu]'),
+      psx3d: q('[data-dbg-psx-3d]'),
+      psx3dFrames: q('[data-dbg-psx-3d-frames]'),
+      psx3dPolys: q('[data-dbg-psx-3d-polys]'),
+      psx3dHint: q('[data-dbg-psx-3d-hint]'),
       psxGp0Commands: q('[data-dbg-psx-gp0-cmds]'),
       psxGp1Commands: q('[data-dbg-psx-gp1-cmds]'),
       psxDma: q('[data-dbg-psx-dma]'),
@@ -1156,6 +1174,17 @@ export class DebuggerPanel {
     el.innerHTML = `${head}<tbody>${body}</tbody>`;
   }
 
+  _renderPsx3d(gpu3d, lang) {
+    const langCode = typeof lang === 'string' ? lang : 'en';
+    this._renderSmsRows(this.els.psx3d, psx3dRows(gpu3d, langCode));
+    if (this.els.psx3dHint) {
+      const text = psx3dHint(gpu3d, langCode);
+      if (this.els.psx3dHint.textContent !== text) this.els.psx3dHint.textContent = text;
+    }
+    this._renderPsxTable(this.els.psx3dFrames, psx3dFrameTable(gpu3d, langCode));
+    this._renderPsxTable(this.els.psx3dPolys, psx3dPolygonTable(gpu3d, langCode));
+  }
+
   _renderPsxTlb(tlb, lang) {
     const langCode = typeof lang === 'string' ? lang : 'en';
     this._renderSmsRows(this.els.psxTlb, psxTlbRows(tlb, langCode));
@@ -1414,10 +1443,11 @@ export class DebuggerPanel {
       for (const pane of this.els.smsPanes) pane.hidden = true;
       this._renderSmsRows(this.els.psxState, psxStateRows(gfx));
       this._renderSmsRows(this.els.psxCop0, psxCop0Rows(gfx));
+      const lang = typeof this.getLang === 'function' ? this.getLang() : 'en';
       this._renderSmsRows(this.els.psxGpu, psxGpuStatusRows(gfx.gpu));
       this._renderPsxCommands(gfx.gpu);
+      this._renderPsx3d(gfx.gpu3d, lang);
       this._renderSmsRows(this.els.psxDma, psxDmaRows(gfx.dma));
-      const lang = typeof this.getLang === 'function' ? this.getLang() : 'en';
       this._renderSmsRows(this.els.psxTimers, psxTimerRows(gfx.timers, lang));
       this._renderSmsRows(this.els.psxInterrupts, psxInterruptRows(gfx.interrupts, lang));
       this._renderSmsRows(this.els.psxControllerPlan, psxControllerPlanRows(lang));

@@ -13,6 +13,10 @@ import {
   psxSystemRows,
   psxGpuStatusRows,
   psxGpuCommandRows,
+  psx3dRows,
+  psx3dFrameTable,
+  psx3dPolygonTable,
+  psx3dHint,
   psxDmaRows,
   psxCdromRows,
   psxGteRows,
@@ -279,12 +283,12 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   assert.match(byName('Address mapping')[1], /virtual → physical → region \(RAM, Scratchpad, I\/O, BIOS, Expansion\)/);
   const gteRow = byName('GTE');
   assert.ok(gteRow, 'GTE info row present');
-  assert.match(gteRow[1], /present · results not yet in GPU display/);
-  for (const term of ['GTE (COP2)', '32 data and 32 control registers', 'all 22 official commands', 'UNR/Newton-Raphson divide', 'FLAG/saturation', 'cycle count per command', 'do not yet flow into the GPU display', 'no drawn polygons', 'GPU rasteriser can draw triangles (round 39)', 'no GTE→GPU link', 'note, not an error', 'synchronous execution in one CPU step', 'registers 15/28/29 read 0', 'register 31 reads the last command cycles', 'LZCR via readLzcr()']) {
+  assert.match(gteRow[1], /present · GTE→GPU 3D chain \(3d-\*\.hex\)/);
+  for (const term of ['GTE (COP2)', '32 data and 32 control registers', 'all 22 official commands', 'UNR/Newton-Raphson divide', 'FLAG/saturation', 'cycle count per command', 'GTE→GPU 3D chain since round 45', '3d-*.hex programs project with RTPT/RTPS', 'filter with NCLIP', 'draw GP0 polygons', '3D model values', 'test camera H=128, TRZ=128', 'H/SZ3 overflow rule', 'SZ3→OT slot convention 15 - min(15, SZ3>>5)', 'own 8×8 texture/CLUT pattern', 'Frame hashes are not exported by the core', 'note, not an error', 'synchronous execution in one CPU step', 'registers 15/28/29 read 0', 'register 31 reads the last command cycles', 'LZCR via readLzcr()']) {
     assert.ok(gteRow[2].includes(term), `GTE row names ${term}`);
   }
   assert.doesNotMatch(gteRow[1] + gteRow[2], /⚠/);
-  assert.ok(byName('Model limits')[2].includes('GTE: see the GTE row; GTE results are not yet fed into the GPU display (note, not an error).'));
+  assert.ok(byName('Model limits')[2].includes('GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results (note, not an error).'));
   for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA/external audio are register-only (silence)', 'DMA channel 4 and reverb IRQs are not modelled']) {
     assert.ok(byName('Model limits')[2].includes(term), `SPU model info names ${term}`);
   }
@@ -312,7 +316,7 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
   assert.match(missing.find((row) => row[0] === 'Model limits')[1], /^ℹ BIOS\/HLE missing$/);
-  assert.equal(missing.find((row) => row[0] === 'GTE')[1], 'present · results not yet in GPU display');
+  assert.equal(missing.find((row) => row[0] === 'GTE')[1], 'present · GTE→GPU 3D chain (3d-*.hex)');
 });
 
 test('round 33 PSX graphics: GPU status rows decode GPUSTAT ready bits, DMA request, field, interlace, direction and display area', () => {
@@ -1009,11 +1013,14 @@ test('round 37 PSX graphics: GTE summary rows decode last command, FLAG bits, ov
   assert.match(byName('LZCR')[2], /register 31 reads the last command cycle count/);
   assert.equal(byName('Commands executed')[1], '6 commands · 1 unknown');
   assert.equal(byName('Model note')[1], 'ℹ info');
-  assert.match(byName('Model note')[2], /GTE results do not yet flow into the GPU display \(no drawn polygons\)/);
-  assert.match(byName('Model note')[2], /GPU can rasterise triangles \(R39\)/);
-  assert.match(byName('Model note')[2], /no GTE→GPU draw-command link/);
+  assert.match(byName('Model note')[2], /GTE→GPU 3D chain \(round 45 \/ frontend round 39\)/);
+  assert.match(byName('Model note')[2], /3d-\*\.hex programs project with RTPT\/RTPS, filter with NCLIP and draw GP0 polygons/);
+  assert.match(byName('Model note')[2], /test camera H=128, TRZ=128/);
+  assert.match(byName('Model note')[2], /SZ3→OT slot convention 15 - min\(15, SZ3>>5\)/);
+  assert.match(byName('Model note')[2], /frame hashes/);
   assert.equal(byName('Unavailable')[1], NA);
-  assert.match(byName('Unavailable')[2], /GTE→GPU draw pipeline/);
+  assert.match(byName('Unavailable')[2], /Not exported by the core for the 3D chain/);
+  assert.match(byName('Unavailable')[2], /frame hashes/);
   assert.doesNotMatch(rows.flat().join(' '), /⚠/);
 
   const de = psxGteRows(makeGteSample(), 'de');
@@ -1409,4 +1416,157 @@ test('round 38 PSX graphics: I-cache tag table lists 256 lines with address and 
   assert.match(psxCacheHint(noCacheProgram, 'de'), /bleiben BCC und die Isolations-Zähler auf dem Resetwert \(0\)/);
   assert.match(psxCacheHint(makeCacheSample()), /^Cache active: BCC 0x0000188C, IsC set, mode icache-tag, 1 valid I-cache line\(s\), 12 isolated access\(es\)/);
   assert.match(psxCacheHint(makeCacheSample(), 'de'), /^Cache aktiv: BCC 0x0000188C, IsC gesetzt, Modus icache-tag/);
+});
+
+
+// ---- Round 39: 3D chain (GTE -> GPU) ---------------------------------------
+
+function make3dSample(overrides = {}) {
+  const current = {
+    frame: 1,
+    polygonsSent: 28,
+    trianglesSent: 28,
+    texturedPolygons: 0,
+    gouraudPolygons: 0,
+    semiTransparentPolygons: 0,
+    nclipCalls: 60,
+    nclipKept: 28,
+    nclipDegenerate: 0,
+    nclipDiscarded: 32,
+    lastNclipMac0: 0x15cc,
+    lastProjectedSz3: 182,
+    lastProjectedSlot: 10,
+    gpuClippedTriangles: null,
+    frameHash: null,
+    ...overrides.current,
+  };
+  return {
+    present: true,
+    frame: 1,
+    programUsesGte: true,
+    current,
+    frames: overrides.frames ?? [],
+    polygons: overrides.polygons ?? [],
+    polygonLogLimit: 10,
+    frameHistoryLimit: 8,
+    sz3: overrides.sz3 ?? { live: 256, liveSlot: 7, lastProjected: 182, lastProjectedSlot: 10 },
+    ...overrides,
+  };
+}
+
+test('round 39 PSX graphics: 3D chain rows show observed GP0 polygons, NCLIP results, SZ3 -> slot and honest not-available fields', () => {
+  const sample = make3dSample();
+  const rows = psx3dRows(sample);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'Current frame', 'Triangles sent to GPU (GP0)', 'Polygons sent to GPU (GP0)',
+    'Discarded by NCLIP', 'NCLIP results (kept / zero / discarded)',
+    'Discarded by GPU clip', 'Depth slot (live SZ3 → OT slot)', 'Last projected SZ3 → slot',
+    'Ordering Table', 'Frame hash', 'Model values', 'Unavailable',
+  ]);
+  assert.equal(byName('Current frame')[1], '#1 · 28 polygon(s) · 28 triangle(s)');
+  assert.equal(byName('Triangles sent to GPU (GP0)')[1], '28');
+  assert.match(byName('Triangles sent to GPU (GP0)')[2], /observed at the GP0 port/);
+  assert.match(byName('Triangles sent to GPU (GP0)')[2], /reports no pixel or clip counters/);
+  assert.equal(byName('Polygons sent to GPU (GP0)')[1], '28');
+  assert.equal(byName('Discarded by NCLIP')[1], '32');
+  assert.match(byName('Discarded by NCLIP')[2], /negative MAC0 = backface\/area discarded/);
+  assert.equal(byName('NCLIP results (kept / zero / discarded)')[1], 'kept 28 · zero 0 · discarded 32 · calls 60 · last MAC0 0x000015CC');
+  assert.equal(byName('Discarded by GPU clip')[1], NA);
+  assert.match(byName('Discarded by GPU clip')[2], /GPU core exports no clip or pixel counters/);
+  assert.equal(byName('Depth slot (live SZ3 → OT slot)')[1], 'SZ3 256 → slot 7');
+  assert.match(byName('Depth slot (live SZ3 → OT slot)')[2], /15 - min\(15, SZ3>>5\)/);
+  assert.match(byName('Depth slot (live SZ3 → OT slot)')[2], /Round 45 model convention/);
+  assert.equal(byName('Last projected SZ3 → slot')[1], 'SZ3 182 → slot 10');
+  assert.equal(byName('Ordering Table')[1], NA);
+  assert.match(byName('Ordering Table')[2], /no ordering-table pointer or list/);
+  assert.equal(byName('Frame hash')[1], NA);
+  assert.match(byName('Frame hash')[2], /core exports no frame hashes/);
+  assert.match(byName('Frame hash')[2], /SHA-256 over the 320×240 framebuffer/);
+  assert.equal(byName('Model values')[1], 'ℹ info');
+  for (const term of ['H=128', 'TRZ=128', 'H/SZ3 rule', 'SZ3→OT slot convention slot = 15 - min(15, SZ3>>5)', 'own 8×8 texture/CLUT pattern', 'core exports none']) {
+    assert.ok(byName('Model values')[2].includes(term), `model note names ${term}`);
+  }
+  assert.equal(byName('Unavailable')[1], NA);
+  assert.match(byName('Unavailable')[2], /GPU clip\/pixel counters, the ordering-table pointer\/list and frame hashes/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // No snapshot: all rows stay "not available"/"nicht verfügbar", no fake numbers.
+  const missing = psx3dRows(null);
+  assert.ok(missing.filter((row) => row[0] !== 'Model values').every((row) => row[1] === NA));
+  assert.match(missing[0][2], /does not provide the 3D chain/);
+  assert.match(missing[0][2], /3d-\*\.hex/);
+  const missingDe = psx3dRows(null, 'de');
+  assert.ok(missingDe.filter((row) => row[0] !== 'Model values').every((row) => row[1] === 'nicht verfügbar'));
+  assert.match(missingDe[0][2], /Lade ein 3D-Testprogramm \(3d-\*\.hex\)/);
+
+  const de = psx3dRows(sample, 'de');
+  assert.equal(de.find((row) => row[0] === 'Discarded by NCLIP')[1], '32');
+  assert.equal(de.find((row) => row[0] === 'Discarded by GPU clip')[1], 'nicht verfügbar');
+  assert.equal(de.find((row) => row[0] === 'Depth slot (live SZ3 → OT slot)')[1], 'SZ3 256 → slot 7');
+  assert.match(de.find((row) => row[0] === 'Unavailable')[2], /Nicht vom Kern geliefert/);
+
+  // A non-GTE program has no live SZ3 and no last projection.
+  const empty = psx3dRows(make3dSample({
+    programUsesGte: false,
+    current: { polygonsSent: 0, trianglesSent: 0, texturedPolygons: 0, gouraudPolygons: 0, semiTransparentPolygons: 0, nclipCalls: 0, nclipKept: 0, nclipDiscarded: 0, nclipDegenerate: 0, lastNclipMac0: null, lastProjectedSz3: null, lastProjectedSlot: null },
+    sz3: { live: null, liveSlot: null, lastProjected: null, lastProjectedSlot: null },
+  }));
+  const byNameEmpty = (name) => empty.find((row) => row[0] === name);
+  assert.equal(byNameEmpty('Triangles sent to GPU (GP0)')[1], '0');
+  assert.equal(byNameEmpty('Depth slot (live SZ3 → OT slot)')[1], NA);
+  assert.equal(byNameEmpty('Last projected SZ3 → slot')[1], NA);
+  assert.match(byNameEmpty('Last projected SZ3 → slot')[2], /This program does not use the GTE/);
+});
+
+test('round 39 PSX graphics: 3D frame table and GP0 polygon table keep per-frame rows and vertex/texture flags', () => {
+  const polygons = [
+    { sequence: 1, frame: 1, word: 0x200000ff, opcode: 0x20, name: 'Polygon (triangle, flat)', vertices: 3, triangles: 1, textured: false, gouraud: false, semiTransparent: false, rawTexture: false },
+    { sequence: 2, frame: 2, word: 0x2e801f00, opcode: 0x2e, name: 'Polygon (quad, flat, textured, semi-transparent)', vertices: 4, triangles: 2, textured: true, gouraud: false, semiTransparent: true, rawTexture: false },
+  ];
+  const historyFrame = { frame: 1, polygonsSent: 1, trianglesSent: 1, texturedPolygons: 0, nclipKept: 1, nclipDiscarded: 2, gpuClippedTriangles: null };
+  const current = { frame: 2, polygonsSent: 1, trianglesSent: 2, texturedPolygons: 1, nclipKept: 0, nclipDiscarded: 0, gpuClippedTriangles: null };
+  const sample = make3dSample({ frames: [historyFrame], current, polygons });
+
+  const frames = psx3dFrameTable(sample);
+  assert.deepEqual(frames.columns, ['Frame', 'Polygons', 'Triangles', 'Textured', 'NCLIP kept', 'NCLIP discarded', 'Clip discarded']);
+  assert.equal(frames.rows.length, 2);
+  assert.deepEqual(frames.rows[0].cells, ['#1', '1', '1', '0', '1', '2', NA]);
+  assert.deepEqual(frames.rows[1].cells, ['#2', '1', '2', '1', '0', '0', NA]);
+  assert.equal(psx3dFrameTable(null).rows, null);
+  assert.match(psx3dFrameTable(null).missing, /does not provide|not available|3D frame table/);
+  assert.equal(psx3dFrameTable(null, 'de').missing.includes('nicht verfügbar'), true);
+
+  const polys = psx3dPolygonTable(sample);
+  assert.deepEqual(polys.columns, ['Frame', 'GP0 word', 'Command', 'Vertices', 'Textured', 'Semi']);
+  assert.equal(polys.rows.length, 2);
+  assert.deepEqual(polys.rows[0].cells, ['#1', '0x200000FF', 'Polygon (triangle, flat)', '3', 'no', 'no']);
+  assert.deepEqual(polys.rows[1].cells, ['#2', '0x2E801F00', 'Polygon (quad, flat, textured, semi-transparent)', '4', 'yes', 'yes']);
+  const empty = psx3dPolygonTable(make3dSample({ polygons: [] }));
+  assert.equal(empty.rows, null);
+  assert.match(empty.missing, /No GP0 polygon command observed yet/);
+  assert.match(empty.missing, /3d-backface\.hex/);
+  assert.match(psx3dPolygonTable(null, 'de').missing, /nicht verfügbar/);
+  assert.equal(psx3dPolygonTable(null, 'de').rows, null);
+});
+
+test('round 39 PSX graphics: 3D hint names 3d-*.hex in the zero state and shows live counts, never inventing hashes', () => {
+  assert.match(psx3dHint(null), /3D chain not available: load and run a 3D test program \(3d-\*\.hex\)/);
+  assert.match(psx3dHint(null, 'de'), /3D-Kette nicht verfügbar: Lade ein 3D-Testprogramm \(3d-\*\.hex\)/);
+  const idle = make3dSample({
+    programUsesGte: false,
+    current: { polygonsSent: 0, trianglesSent: 0, nclipCalls: 0, lastProjectedSz3: null },
+    sz3: { live: null, liveSlot: null, lastProjected: null, lastProjectedSlot: null },
+  });
+  assert.match(psx3dHint(idle), /without a 3D program the counters stay 0/);
+  assert.match(psx3dHint(idle), /GPU clip counters, the ordering-table pointer and frame hashes are not exported by the core/);
+  assert.match(psx3dHint(idle, 'de'), /ohne 3D-Programm bleiben die Zähler 0/);
+  const gteIdle = make3dSample({ current: { polygonsSent: 0, trianglesSent: 0, nclipCalls: 0, lastProjectedSz3: null }, sz3: { live: null, liveSlot: null } });
+  assert.match(psx3dHint(gteIdle), /GTE program loaded, but no projection, NCLIP or GP0 polygon has been observed yet/);
+  assert.match(psx3dHint(gteIdle, 'de'), /GTE-Programm geladen, aber noch keine Projektion/);
+  const live = make3dSample();
+  assert.match(psx3dHint(live), /^3D chain active in frame #1: 28 GP0 polygon\(s\) \(28 triangle\(s\)\) sent to the GPU, NCLIP 60 call\(s\) with 32 discarded backface\(s\)/);
+  assert.match(psx3dHint(live), /GPU clip counters and frame hashes are not available/);
+  assert.match(psx3dHint(live, 'de'), /^3D-Kette aktiv in Frame #1: 28 GP0-Polygon\(e\) \(28 Dreieck\(e\)\) an die GPU, NCLIP 60 Aufruf\(e\) mit 32 verworfenem Backface/);
+  assert.doesNotMatch(psx3dHint(live) + psx3dHint(live, 'de'), /⚠/);
 });

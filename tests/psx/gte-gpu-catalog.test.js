@@ -40,20 +40,21 @@ test('Round 45 GTE->GPU core catalog: 17 unique entries with DE/EN labels, keywo
   }
 });
 
-test('Round 45 GTE->GPU catalog check: default stays 298 = 298 (79 PSX); includeGteGpu and CLI count 315 = 315 (96 PSX)', () => {
-  // frontend/ is untouched in Round 45, so its catalog still has 298 entries
-  // and none of the 17 Round-45 programs.
-  assert.equal(ROM_CATALOG.length, 298);
-  assert.equal(ROM_CATALOG.filter((entry) => entry.path.startsWith('psx/programs/3d-')).length, 0);
+test('Round 45/39 GTE->GPU catalog check: frontend catalog and CLI count 315 = 315 (96 PSX) with the 17 3D programs included directly', () => {
+  // Round 39 adds the 17 Round-45 programs to ROM_CATALOG and the checker compares all 315 directly.
+  assert.equal(ROM_CATALOG.length, 315);
+  assert.equal(ROM_CATALOG.filter((entry) => entry.path.startsWith('psx/programs/3d-')).length, 17);
+  for (const entry of PSX_GTE_GPU_CATALOG) {
+    const listed = ROM_CATALOG.find((item) => item.path === entry.path);
+    assert.ok(listed, `${entry.path} in ROM_CATALOG`);
+    assert.equal(listed.topic, '3d');
+    assert.equal(listed.de, entry.de);
+    assert.equal(listed.en, entry.en);
+    assert.deepEqual(listed.summary, entry.summary);
+    assert.equal(listed.keywords, entry.keywords);
+  }
 
-  const base = checkRomCatalog();
-  assert.equal(base.ok, true, JSON.stringify({ missing: base.missing, extra: base.extra, duplicates: base.duplicates }));
-  assert.equal(base.files.length, 298);
-  assert.equal(base.listed.length, 298);
-  assert.deepEqual(base.counts, { nes: 113, gb: 83, sms: 23, psx: 79 });
-  assert.equal(base.files.filter((file) => file.startsWith('psx/programs/3d-')).length, 0);
-
-  const full = checkRomCatalog({ includeGteGpu: true });
+  const full = checkRomCatalog();
   assert.equal(full.ok, true, JSON.stringify({ missing: full.missing, extra: full.extra, duplicates: full.duplicates }));
   assert.equal(full.files.length, 315);
   assert.equal(full.listed.length, 315);
@@ -68,7 +69,7 @@ test('Round 45 GTE->GPU catalog check: default stays 298 = 298 (79 PSX); include
   assert.match(output, /ROM catalog OK: 315 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 315 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 96 PSX\), 0 missing, 0 extra\./);
 
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');
-  assert.ok(script.includes('PSX_GTE_GPU_CATALOG'));
-  assert.ok(script.includes('includeGteGpu'));
-  assert.ok(script.includes('GTE_GPU_FILE_PATTERN'));
+  assert.ok(!script.includes('PSX_GTE_GPU_CATALOG'), 'round-45 core catalog is no longer imported by the checker');
+  assert.ok(!script.includes('includeGteGpu'), 'round-45 supplement flag is gone');
+  assert.ok(!script.includes('GTE_GPU_FILE_PATTERN'), 'round-45 core-only filter is gone');
 });

@@ -999,6 +999,57 @@
   border-bottom: 0;
 }
 
+/* Round 39: 3D chain tables and GP0 polygon list in the GPU tab (scroll
+   inside their boxes so the dock never widens). */
+.dbg-psx-3d-wrap {
+  max-width: 100%;
+  margin-top: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--dbg-line);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--dbg-line-strong) transparent;
+}
+
+.dbg-psx-3d-table {
+  width: 100%;
+  min-width: 420px;
+  border-collapse: collapse;
+  font-family: var(--dbg-mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.dbg-psx-3d-table th,
+.dbg-psx-3d-table td {
+  padding: 2px 5px;
+  border-bottom: 1px solid var(--dbg-line);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.dbg-psx-3d-table th {
+  position: sticky;
+  top: 0;
+  background: var(--dbg-surface);
+  color: var(--dbg-text-3);
+  font-weight: 600;
+}
+
+.dbg-psx-3d-table td {
+  color: var(--dbg-text-2);
+}
+
+.dbg-psx-3d-table td.dbg-psx-num {
+  color: var(--dbg-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.dbg-psx-3d-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
 .dbg-psx-sub {
   margin-top: 10px;
 }

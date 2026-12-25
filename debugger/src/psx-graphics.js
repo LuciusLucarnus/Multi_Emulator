@@ -243,8 +243,8 @@ export function psxSystemRows(gfx) {
   return [
     ['Core', 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, TLB model (64 entries, 4 KiB–16 MiB, dual flags V/D/G, Random 8–63, KUSEG/KSEG2 translated; the real PS1 has no TLB), cache model (256 I-cache tags, BCC, IsC isolation, D-cache via scratchpad, 1 KiB scratchpad), GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus with RAM mirror and physical regions (scratchpad, I/O, BIOS, expansion 1-3), GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no write queue or pipeline stalls.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
-    ['GTE', 'present · results not yet in GPU display', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE results do not yet flow into the GPU display (no drawn polygons): the GTE test programs log results to RAM only and the frontend does not turn GTE output into GPU draw commands; the GPU rasteriser can draw triangles (round 39), but there is no GTE→GPU link yet (note, not an error). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
-    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; GTE results are not yet fed into the GPU display (note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
+    ['GTE', 'present · GTE→GPU 3D chain (3d-*.hex)', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE→GPU 3D chain since round 45 (frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the R39 GPU rasteriser; the GPU tab shows observed GP0 polygon commands and NCLIP results per frame (note, not an error). ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8). Frame hashes are not exported by the core (tests compute them from the framebuffer). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
+    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results (note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
     ['TLB (model)', 'present · 64 entries · real PS1 has no TLB', 'ℹ TLB model note (not an error): the real PlayStation 1 has no TLB; KUSEG/KSEG0/KSEG1 are direct-mapped and TLB COP0 instructions are reserved. This project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need, so KUSEG can translate and TLB exceptions can be tested. ℹ Model values: first match wins, no duplicate detection/TS shutdown, TLBP probes invalid entries too, Random counts down once per CPU step. The TLB tab shows all 64 entries and the COP0 register row live; the core does not track a last-used entry.'],
     ['Cache (model)', 'present · 256 I-cache tags · BCC · IsC', 'ℹ Cache model note (not an error): the real PS1 has a 4 KiB I-cache and a 1 KiB scratchpad. This project models 256 I-cache tag lines with tag address and 4 valid bits, BCC (reset 0001E988h, write mask FFFFFBBFh), IsC isolation (tag/I-cache data/D-cache) and D-cache via the scratchpad; the R3000A has no CACHE instruction, SwC is a no-op, and normal D-cache mode (BCC.RAM=0, DS=1) is a test-only model value. The Cache tab shows tags, BCC, IsC/CM and the last CPU address mapping live.'],
     ['Address mapping', 'virtual → physical → region (RAM, Scratchpad, I/O, BIOS, Expansion)', 'ℹ The cache snapshot maps the last CPU address using the same segment/TLB/cache rules as the CPU: KSEG0/KSEG1 direct, KUSEG/KSEG2 through the TLB model, FFFE0000h–FFFE01FFh Cache-Control internal, IsC accesses isolated to the cache, and physical addresses classified into RAM, Scratchpad, I/O, BIOS, Expansion 1-3 or unmapped.'],
@@ -1289,8 +1289,8 @@ export function psxGteHint(gte, lang = 'en') {
 export function psxGteRows(gte, lang = 'en') {
   const na = naFor(lang);
   const g = gte && typeof gte === 'object' ? gte : null;
-  const modelNote = 'ℹ GTE model values (info, not errors, not a silicon measurement): UNR Newton-Raphson divide with the 257-byte table (no real division), 44-bit MAC1-3/32-bit MAC0 fixed-point arithmetic, FLAG cleared at the start of every command with bit 31 as the OR of error bits 30-23/18-13, synchronous execution in one CPU step without pipeline stalls or CU2 gate, unknown opcode 1 cycle no-op, registers 15/28/29 read 0 (writes push SXY, expand IRGB or are ignored), register 31 reads the last command cycle count instead of LZCR, LZCR via readLzcr(). ℹ GTE results do not yet flow into the GPU display (no drawn polygons): the GTE test programs log results to RAM and the frontend has no GTE→GPU draw-command link; the GPU can rasterise triangles (R39), but GTE output is not wired to it (note, not an error).';
-  const unavailableDesc = `Not modelled in this GTE: pipeline stalls/CU2 gate, GTE interrupt/timing coupling, LZCR through data register 31 (readLzcr() only), DCPL alias 1Ah, hardware measurement of flag/rounding details and the GTE→GPU draw pipeline. Fields the core does not provide read "${na}".`;
+  const modelNote = 'ℹ GTE model values (info, not errors, not a silicon measurement): UNR Newton-Raphson divide with the 257-byte table (no real division), 44-bit MAC1-3/32-bit MAC0 fixed-point arithmetic, FLAG cleared at the start of every command with bit 31 as the OR of error bits 30-23/18-13, synchronous execution in one CPU step without pipeline stalls or CU2 gate, unknown opcode 1 cycle no-op, registers 15/28/29 read 0 (writes push SXY, expand IRGB or are ignored), register 31 reads the last command cycle count instead of LZCR, LZCR via readLzcr(). ℹ GTE→GPU 3D chain (round 45 / frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the R39 GPU rasteriser; the GPU tab shows observed polygon and NCLIP counts per frame, and fields the core does not export (GPU clip/draw counters, OT pointer, frame hashes) read not available. ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern.';
+  const unavailableDesc = `Not modelled in this GTE: pipeline stalls/CU2 gate, GTE interrupt/timing coupling, LZCR through data register 31 (readLzcr() only), DCPL alias 1Ah, hardware measurement of flag/rounding details. Not exported by the core for the 3D chain: GPU clip/draw counters, the ordering-table pointer/list and frame hashes (the GTE→GPU chain itself works via 3d-*.hex and is shown in the GPU tab). Fields the core does not provide read "${na}".`;
   const flagBits31 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 31);
   const flagBit30 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 30);
   const macOverflowBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.group === 'overflow' && entry.bit >= 25 && entry.bit <= 30);
@@ -1792,4 +1792,226 @@ export function psxCacheHint(cache, lang = 'en') {
   return de
     ? `Hinweis: Lade ein Cache-Testprogramm (cache-*.hex) und starte es – ohne Cache-Programm (oder mit einem Programm, das BCC/IsC nicht nutzt) bleiben BCC und die Isolations-Zähler auf dem Resetwert (0); die I-Cache-Tags füllen sich nur mit den Befehlen des geladenen Programms.`
     : `Note: load and run a cache test program (cache-*.hex) – without a cache program (or with a program that does not use BCC/IsC) BCC and the isolation counters stay at their reset/zero values; the I-cache tags only fill with the loaded program's instructions.`;
+}
+// ---- 3D chain GTE -> GPU (Round 39) ----------------------------------------
+
+const PSX_3D_MODEL_NOTE = 'ℹ 3D model values (info, not errors, not hardware values): test camera of the Round 45 programs H=128, TRZ=128, OFX=160<<16, OFY=120<<16, DQA=0, DQB=2000h; H/SZ3 rule: overflow (FLAG.17, quotient 1FFFFh) only for SZ3<=0 or H>=2*SZ3, H=SZ3 and H<SZ3 give no overflow; SZ3→OT slot convention slot = 15 - min(15, SZ3>>5) (larger SZ3 draws later – a round convention, not game behaviour); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8, entry 0 transparent), no foreign textures; frame hashes exist only in the tests as SHA-256 over the 320×240 framebuffer, the core exports none.';
+
+/**
+ * Summary rows for the 3D chain block in the GPU tab: per-frame polygons and
+ * triangles observed at the GP0 port, NCLIP results observed from the GTE,
+ * live SZ3 -> model OT slot, last projected SZ3 and the fields the core does
+ * not export (GPU clip/draw counts, OT pointer/list, frame hash), which stay
+ * "not available"/"nicht verfügbar".
+ */
+export function psx3dRows(gpu3d, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const g = gpu3d && typeof gpu3d === 'object' ? gpu3d : null;
+  const rowNames = [
+    'Current frame', 'Triangles sent to GPU (GP0)', 'Polygons sent to GPU (GP0)',
+    'Discarded by NCLIP', 'NCLIP results (kept / zero / discarded)',
+    'Discarded by GPU clip', 'Depth slot (live SZ3 → OT slot)', 'Last projected SZ3 → slot',
+    'Ordering Table', 'Frame hash', 'Model values', 'Unavailable',
+  ];
+  if (!g) {
+    return rowNames.map((name) => {
+      if (name === 'Model values') return [name, 'ℹ info', PSX_3D_MODEL_NOTE];
+      if (name === 'Unavailable') {
+        return [name, na, de
+          ? `Die 3D-Ketten-Daten sind ${na}. Lade ein 3D-Testprogramm (3d-*.hex) und starte es; GPU-Clip-Zähler, Ordering-Table-Zeiger und Frame-Hashes exportiert der Kern nicht.`
+          : `The 3D chain data is ${na}. Load and run a 3D test program (3d-*.hex); GPU clip counters, the ordering-table pointer and frame hashes are not exported by the core.`];
+      }
+      return [name, na, de
+        ? `Der Snapshot liefert die 3D-Kette nicht (${na}). Lade ein 3D-Testprogramm (3d-*.hex) und starte es.`
+        : `The snapshot does not provide the 3D chain (${na}). Load and run a 3D test program (3d-*.hex).`];
+    });
+  }
+  const cur = g.current && typeof g.current === 'object' ? g.current : {};
+  const count = (value) => (isNum(value) ? Math.max(0, Math.trunc(value)) : null);
+  const polygons = count(cur.polygonsSent);
+  const triangles = count(cur.trianglesSent);
+  const textured = count(cur.texturedPolygons);
+  const gouraud = count(cur.gouraudPolygons);
+  const semi = count(cur.semiTransparentPolygons);
+  const nclipCalls = count(cur.nclipCalls);
+  const nclipKept = count(cur.nclipKept);
+  const nclipZero = count(cur.nclipDegenerate);
+  const nclipDiscarded = count(cur.nclipDiscarded);
+  const frameNo = isNum(cur.frame) ? Math.trunc(cur.frame) : null;
+  const live = g.sz3 && typeof g.sz3 === 'object' ? g.sz3 : {};
+  const liveSz3 = isNum(live.live) ? Math.max(0, Math.min(0xffff, Math.trunc(live.live))) : null;
+  const liveSlot = isNum(live.liveSlot) ? Math.trunc(live.liveSlot) : null;
+  const projSz3 = isNum(live.lastProjected) ? Math.max(0, Math.min(0xffff, Math.trunc(live.lastProjected))) : null;
+  const projSlot = isNum(live.lastProjectedSlot) ? Math.trunc(live.lastProjectedSlot) : null;
+
+  const frameText = polygons === null && triangles === null
+    ? na
+    : `#${frameNo === null ? na : frameNo} · ${polygons === null ? na : polygons} polygon(s) · ${triangles === null ? na : triangles} triangle(s)`;
+  const frameDesc = de
+    ? 'Zähler je Emulator-Frame aus dem GP0-Port (auch DMA2-Schreibzugriffe); ein Quad zählt als zwei Dreiecke.'
+    : 'Counters per emulator frame observed at the GP0 port (including DMA2 writes); a quad counts as two triangles.';
+  const trianglesText = triangles === null ? na : String(triangles);
+  const trianglesDesc = de
+    ? 'In die GPU gesendete Dreiecke (GP0 20h–3Fh, Quads = 2 Dreiecke), beobachtet am GP0-Port. Der Kern meldet keine Pixel- oder Clip-Zähler; das ist, was an die GPU ging, keine Zahl sichtbarer Pixel.'
+    : 'Triangles sent to the GPU (GP0 20h–3Fh, quads = 2 triangles), observed at the GP0 port. The core reports no pixel or clip counters; this is what went into the GPU, not a count of visible pixels.';
+  const polygonsText = polygons === null ? na : String(polygons);
+  const polygonsDesc = polygons === null
+    ? `No GP0 polygon command has been observed yet (${na}).`
+    : de
+      ? `GP0-Polygonbefehle im aktuellen Frame: ${textured ?? na} texturiert, ${gouraud ?? na} Gouraud, ${semi ?? na} halbtransparent.`
+      : `GP0 polygon commands in the current frame: ${textured ?? na} textured, ${gouraud ?? na} Gouraud, ${semi ?? na} semi-transparent.`;
+  const nclipText = nclipDiscarded === null ? na : String(nclipDiscarded);
+  const nclipDesc = de
+    ? 'NCLIP-Ergebnisse aus der GTE (am Instanz-Aufruf beobachtet): negatives MAC0 = Backface/Fläche verworfen, 0 = degeneriert, positiv = behalten. Das Programm entscheidet selbst über den GP0-Schreibzugriff; das ist kein GPU-Zähler.'
+    : 'NCLIP results from the GTE (observed on the instance call): negative MAC0 = backface/area discarded, 0 = degenerate, positive = kept. The program decides whether to write GP0; this is not a GPU counter.';
+  const lastMac = isNum(cur.lastNclipMac0) ? `0x${hex8(cur.lastNclipMac0)}` : na;
+  const nclipResultsText = nclipCalls === null
+    ? na
+    : `kept ${nclipKept ?? na} · zero ${nclipZero ?? na} · discarded ${nclipDiscarded ?? na} · calls ${nclipCalls} · last MAC0 ${lastMac}`;
+  const nclipResultsDesc = de
+    ? 'Summen seit Beginn des aktuellen Frames: positive, null und negative NCLIP-Ergebnisse (MAC0, GTE-Datenregister 24) und der letzte MAC0-Wert.'
+    : 'Totals since the start of the current frame: positive, zero and negative NCLIP results (MAC0, GTE data register 24) and the last MAC0 value.';
+  const clipText = isNum(cur.gpuClippedTriangles) ? String(Math.trunc(cur.gpuClippedTriangles)) : na;
+  const clipDesc = de
+    ? `Der GPU-Kern exportiert keine Clip- oder Pixel-Zähler (${na}); Offscreen-/Clip-Programme senden GP0-Polygone, die der Rasterizer verwirft, aber der Debugger nennt keine erfundene Zahl.`
+    : `The GPU core exports no clip or pixel counters (${na}); offscreen/clip programs send GP0 polygons that the rasteriser rejects, but the debugger does not invent a count.`;
+  const slotText = liveSz3 === null || liveSlot === null ? na : `SZ3 ${liveSz3} → slot ${liveSlot}`;
+  const slotDesc = de
+    ? 'SZ3 aus dem GTE-Datenregister 19; Slot = 15 - min(15, SZ3>>5). Das ist die R45-Modellkonvention aus der PSX-README (grösseres SZ3 wird später gezeichnet), kein Hardware-Ordering-Table-Verhalten.'
+    : 'SZ3 from GTE data register 19; slot = 15 - min(15, SZ3>>5). This is the Round 45 model convention from the PSX README (larger SZ3 draws later), not hardware ordering-table behaviour.';
+  const projText = projSz3 === null || projSlot === null ? na : `SZ3 ${projSz3} → slot ${projSlot}`;
+  const projDesc = de
+    ? `Letzte nach RTPS/RTPT beobachtete Projektion (SZ3-FIFO-Ende) und ihr Modell-Slot.${g.programUsesGte === false ? ' Dieses Programm nutzt die GTE nicht.' : ''}`
+    : `Last projection observed after RTPS/RTPT (end of the SZ3 FIFO) and its model slot.${g.programUsesGte === false ? ' This program does not use the GTE.' : ''}`;
+  const otDesc = de
+    ? `Der Kern hält keinen Ordering-Table-Zeiger und keine Liste (${na}); OTC/DMA6 baut die Liste im RAM, DMA2/DMA6-Register stehen im DMA-Tab. Der Slot oben ist aus SZ3 gerechnet, nicht aus dem RAM gelesen.`
+    : `The core keeps no ordering-table pointer or list (${na}); OTC/DMA6 builds the list in RAM and the DMA2/DMA6 registers are shown in the DMA tab. The slot above is computed from SZ3, not read from RAM.`;
+  const hashDesc = de
+    ? `Der Kern exportiert keine Frame-Hashes (${na}), deshalb zeigt der Debugger keine. Die R45-Tests berechnen SHA-256 über den 320×240-Framebuffer (Gpu.getFramebuffer()) für die Cube-Frames.`
+    : `The core exports no frame hashes (${na}), so the debugger shows none. The Round 45 tests compute SHA-256 over the 320×240 framebuffer (Gpu.getFramebuffer()) for the cube frames.`;
+  const unavailableDesc = de
+    ? `Nicht vom Kern geliefert (${na}): GPU-Clip-/Pixel-Zähler, Ordering-Table-Zeiger/-Liste und Frame-Hashes. Beobachtet werden GP0-Polygone und NCLIP-Ergebnisse; nichts davon ist erfunden.`
+    : `Not provided by the core (${na}): GPU clip/pixel counters, the ordering-table pointer/list and frame hashes. Observed are GP0 polygons and NCLIP results; none of it is invented.`;
+  return [
+    ['Current frame', frameText, frameDesc],
+    ['Triangles sent to GPU (GP0)', trianglesText, trianglesDesc],
+    ['Polygons sent to GPU (GP0)', polygonsText, polygonsDesc],
+    ['Discarded by NCLIP', nclipText, nclipDesc],
+    ['NCLIP results (kept / zero / discarded)', nclipResultsText, nclipResultsDesc],
+    ['Discarded by GPU clip', clipText, clipDesc],
+    ['Depth slot (live SZ3 → OT slot)', slotText, slotDesc],
+    ['Last projected SZ3 → slot', projText, projDesc],
+    ['Ordering Table', na, otDesc],
+    ['Frame hash', na, hashDesc],
+    ['Model values', 'ℹ info', PSX_3D_MODEL_NOTE],
+    ['Unavailable', na, unavailableDesc],
+  ];
+}
+
+/** Per-frame table of the 3D chain: frame, polygons, triangles, textured, NCLIP kept/discarded, clip discarded. */
+export function psx3dFrameTable(gpu3d, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const columns = ['Frame', 'Polygons', 'Triangles', 'Textured', 'NCLIP kept', 'NCLIP discarded', 'Clip discarded'];
+  const g = gpu3d && typeof gpu3d === 'object' ? gpu3d : null;
+  if (!g) {
+    return {
+      columns,
+      rows: null,
+      missing: de
+        ? `Die 3D-Frame-Tabelle ist ${na}. Lade ein 3D-Testprogramm (3d-*.hex) und starte es.`
+        : `The 3D frame table is ${na}. Load and run a 3D test program (3d-*.hex).`,
+    };
+  }
+  const history = Array.isArray(g.frames) ? g.frames.filter((f) => f && typeof f === 'object') : [];
+  const all = [...history];
+  if (g.current && typeof g.current === 'object') all.push(g.current);
+  const limit = isNum(g.frameHistoryLimit) && g.frameHistoryLimit > 0 ? Math.trunc(g.frameHistoryLimit) : 8;
+  const shown = all.slice(-limit);
+  const cell = (value) => (isNum(value) ? String(Math.max(0, Math.trunc(value))) : na);
+  const rows = shown.map((f) => ({
+    cells: [
+      isNum(f.frame) ? `#${Math.trunc(f.frame)}` : na,
+      cell(f.polygonsSent),
+      cell(f.trianglesSent),
+      cell(f.texturedPolygons),
+      cell(f.nclipKept),
+      cell(f.nclipDiscarded),
+      isNum(f.gpuClippedTriangles) ? cell(f.gpuClippedTriangles) : na,
+    ],
+  }));
+  return { columns, rows, missing: null };
+}
+
+/** Table of the last 10 GP0 polygon commands with frame, word, name, vertex count, texture flag and semi flag. */
+export function psx3dPolygonTable(gpu3d, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const columns = ['Frame', 'GP0 word', 'Command', 'Vertices', 'Textured', 'Semi'];
+  const g = gpu3d && typeof gpu3d === 'object' ? gpu3d : null;
+  if (!g) {
+    return {
+      columns,
+      rows: null,
+      missing: de
+        ? `Die GP0-Polygonliste ist ${na}. Lade ein 3D-Testprogramm (3d-*.hex) und starte es.`
+        : `The GP0 polygon list is ${na}. Load and run a 3D test program (3d-*.hex).`,
+    };
+  }
+  const polygons = Array.isArray(g.polygons) ? g.polygons.filter((p) => p && typeof p === 'object') : [];
+  if (!polygons.length) {
+    return {
+      columns,
+      rows: null,
+      missing: de
+        ? `Noch kein GP0-Polygonbefehl beobachtet. Lade ein 3D-Testprogramm (3d-*.hex) und starte es; ein Programm ohne GP0-Polygone (z. B. 3d-backface.hex) lässt die Liste leer.`
+        : `No GP0 polygon command observed yet. Load and run a 3D test program (3d-*.hex); a program without GP0 polygons (e.g. 3d-backface.hex) leaves the list empty.`,
+    };
+  }
+  const rows = polygons.map((p) => ({
+    cells: [
+      isNum(p.frame) ? `#${Math.trunc(p.frame)}` : na,
+      isNum(p.word) ? `0x${hex8(p.word)}` : na,
+      typeof p.name === 'string' && p.name ? p.name : na,
+      isNum(p.vertices) ? String(Math.trunc(p.vertices)) : na,
+      typeof p.textured === 'boolean' ? (p.textured ? 'yes' : 'no') : na,
+      typeof p.semiTransparent === 'boolean' ? (p.semiTransparent ? 'yes' : 'no') : na,
+    ],
+  }));
+  return { columns, rows, missing: null };
+}
+
+/** Dynamic hint line for the 3D chain block: zero state without a 3d-*.hex program, live state while running. */
+export function psx3dHint(gpu3d, lang = 'en') {
+  const de = naFor(lang) !== NA;
+  const na = naFor(lang);
+  const g = gpu3d && typeof gpu3d === 'object' ? gpu3d : null;
+  if (!g) {
+    return de
+      ? `3D-Kette ${na}: Lade ein 3D-Testprogramm (3d-*.hex) und starte es, um GP0-Polygone, NCLIP-Ergebnisse und SZ3→Slot live zu sehen.`
+      : `3D chain ${na}: load and run a 3D test program (3d-*.hex) to see GP0 polygons, NCLIP results and SZ3→slot live.`;
+  }
+  const cur = g.current && typeof g.current === 'object' ? g.current : {};
+  const active = (isNum(cur.polygonsSent) && cur.polygonsSent > 0)
+    || (isNum(cur.nclipCalls) && cur.nclipCalls > 0)
+    || isNum(cur.lastProjectedSz3);
+  if (!active) {
+    if (g.programUsesGte === true) {
+      return de
+        ? 'Hinweis: GTE-Programm geladen, aber noch keine Projektion, kein NCLIP und kein GP0-Polygon beobachtet – die Zähler sind 0. Starte das Programm, um Live-Werte zu sehen.'
+        : 'Note: GTE program loaded, but no projection, NCLIP or GP0 polygon has been observed yet – the counters are 0. Run the program to see live values.';
+    }
+    return de
+      ? `Hinweis: Lade ein 3D-Testprogramm (3d-*.hex) und starte es – ohne 3D-Programm bleiben die Zähler 0. GPU-Clip-Zähler, Ordering-Table-Zeiger und Frame-Hashes exportiert der Kern nicht (${na}).`
+      : `Note: load and run a 3D test program (3d-*.hex) – without a 3D program the counters stay 0. GPU clip counters, the ordering-table pointer and frame hashes are not exported by the core (${na}).`;
+  }
+  const polys = isNum(cur.polygonsSent) ? cur.polygonsSent : 0;
+  const tris = isNum(cur.trianglesSent) ? cur.trianglesSent : 0;
+  const disc = isNum(cur.nclipDiscarded) ? cur.nclipDiscarded : 0;
+  const calls = isNum(cur.nclipCalls) ? cur.nclipCalls : 0;
+  const frame = isNum(cur.frame) ? cur.frame : na;
+  return de
+    ? `3D-Kette aktiv in Frame #${frame}: ${polys} GP0-Polygon(e) (${tris} Dreieck(e)) an die GPU, NCLIP ${calls} Aufruf(e) mit ${disc} verworfenem Backface; beobachtet an GP0-Schreibzugriffen und GTE-NCLIP-Aufrufen. GPU-Clip-Zähler und Frame-Hashes sind ${na} (Kern exportiert sie nicht).`
+    : `3D chain active in frame #${frame}: ${polys} GP0 polygon(s) (${tris} triangle(s)) sent to the GPU, NCLIP ${calls} call(s) with ${disc} discarded backface(s); observed at GP0 writes and GTE NCLIP calls. GPU clip counters and frame hashes are ${na} (not exported by the core).`;
 }
