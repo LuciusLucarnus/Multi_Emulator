@@ -87,6 +87,7 @@ EXPORTS+=',_gb_run_frame,_gb_run_frame_raw,_gb_step_instruction,_gb_set_buttons,
 EXPORTS+=',_gb_save_state,_gb_load_state,_gb_get_save_ram_size,_gb_read_save_ram,_gb_write_save_ram'
 EXPORTS+=',_gb_framebuffer,_gb_audio_data,_gb_audio_frames,_gb_clear_audio'
 EXPORTS+=',_gb_frame_complete,_gb_clear_frame_complete,_gb_frame_budget,_gb_instruction_count,_gb_debug_u32'
+EXPORTS+=',_gb_trace_enable,_gb_trace_count,_gb_trace_event'
 EXPORTS+=',_malloc,_free'
 
 em++ -std=c++17 -O2 -flto \

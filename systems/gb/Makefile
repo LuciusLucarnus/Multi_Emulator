@@ -20,6 +20,7 @@ RUNNER_BIN := $(BUILD_DIR)/gb_runner
 ROM_DIR := $(BUILD_DIR)/roms
 ROM_STAMP := $(ROM_DIR)/.stamp
 ROM_SCRIPT := tools/make_test_roms.py
+CONFORMANCE_SCRIPT := tools/make_conformance_roms.py
 
 .PHONY: all test roms runner wasm test-roms-repo clean
 
@@ -47,9 +48,10 @@ $(RUNNER_BIN): $(BUILD_DIR)/obj/tools/gb_runner.o $(CORE_OBJ)
 
 roms: $(ROM_STAMP)
 
-$(ROM_STAMP): $(ROM_SCRIPT)
+$(ROM_STAMP): $(ROM_SCRIPT) $(CONFORMANCE_SCRIPT)
 	@mkdir -p $(ROM_DIR)
 	python3 $(ROM_SCRIPT) $(ROM_DIR)
+	python3 $(CONFORMANCE_SCRIPT) $(ROM_DIR)
 	@touch $@
 
 test: $(TEST_BIN) roms

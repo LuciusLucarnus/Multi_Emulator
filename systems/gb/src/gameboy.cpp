@@ -298,6 +298,10 @@ int GameBoy::step_instruction() {
     // (see stall_cpu_bus()); internal cycles can pass while DMA owns VRAM.
     if (!cpu_.halted && !cpu_.locked && !cpu_.stopped()) ++instruction_count_;
     const uint64_t before = tick_count_;
+    if (trace_enabled_) {
+        trace_.clear();
+        trace_after_access_ = false;
+    }
     cpu_step_active_ = true;
     cpu_.step();
     cpu_step_active_ = false;
@@ -617,6 +621,10 @@ uint8_t GameBoy::read(uint16_t addr) {
     // The CPU is blocked only at actual bus accesses while HDMA/GDMA owns
     // VRAM; debugger/test bus reads outside a CPU step never stall.
     if (cpu_step_active_ && !stalling_cpu_) stall_cpu_bus();
+    if (trace_enabled_ && cpu_step_active_ && !stalling_cpu_) {
+        trace_.push_back(uint32_t(addr));
+        trace_after_access_ = true;
+    }
     // During OAM DMA the DMA-owned bus returns 0xFF to the CPU. On DMG a
     // non-VRAM source blocks all memory except HRAM and FF46; on CGB only
     // the source bus (cartridge, VRAM or WRAM) conflicts. OAM is always
@@ -627,6 +635,10 @@ uint8_t GameBoy::read(uint16_t addr) {
 
 void GameBoy::write(uint16_t addr, uint8_t value) {
     if (cpu_step_active_ && !stalling_cpu_) stall_cpu_bus();
+    if (trace_enabled_ && cpu_step_active_ && !stalling_cpu_) {
+        trace_.push_back((1u << 30) | (uint32_t(value) << 16) | uint32_t(addr));
+        trace_after_access_ = true;
+    }
     // Writes to a DMA-conflicting region are ignored.
     if (dma_bus_conflict(addr)) return;
     write_raw(addr, value);
@@ -928,6 +940,13 @@ bool GameBoy::stop_wake_requested() {
 }
 
 void GameBoy::tick() {
+    if (trace_enabled_ && cpu_step_active_ && !stalling_cpu_) {
+        if (trace_after_access_) {
+            trace_after_access_ = false;
+        } else {
+            trace_.push_back(2u << 30);
+        }
+    }
     // Round 36: if STOP was left without going through the wake path (host
     // clearing the CPU stop flag), release the frozen CGB STOP locks too.
     if (!cpu_.stopped()) ppu_.leave_cpu_stop();

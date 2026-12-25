@@ -152,6 +152,21 @@ public:
     // Instructions executed since reset (idle HALT cycles are not counted).
     uint32_t instruction_count() const { return instruction_count_; }
 
+    // Round 39 conformance bus trace: records the CPU bus events of the last
+    // step_instruction() call while enabled (one uint32 per M-cycle:
+    // bits 30-31 kind 0=read,1=write,2=internal; bits 16-23 data byte;
+    // bits 0-15 address). Used by tools/conformance.mjs for bus-order ROMs.
+    void set_trace_enabled(bool enabled) {
+        trace_enabled_ = enabled;
+        trace_.clear();
+        trace_after_access_ = false;
+    }
+    bool trace_enabled() const { return trace_enabled_; }
+    size_t trace_size() const { return trace_.size(); }
+    uint32_t trace_event(size_t index) const {
+        return index < trace_.size() ? trace_[index] : 0u;
+    }
+
     // Joypad input (masks in joypad.hpp).
     void set_buttons(uint8_t mask) { joypad_.set_buttons(mask); }
     void set_button(uint8_t mask, bool pressed);
@@ -347,6 +362,9 @@ private:
     uint64_t tick_count_ = 0;
     bool cpu_step_active_ = false;
     bool stalling_cpu_ = false;
+    bool trace_enabled_ = false;
+    bool trace_after_access_ = false;
+    std::vector<uint32_t> trace_;
 
     // APU frame-sequencer edge detector
     uint8_t fs_prev_ = 0;

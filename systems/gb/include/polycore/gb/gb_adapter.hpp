@@ -369,6 +369,14 @@ uint32_t gb_instruction_count(GbCore* core);
  * The buffer lives inside GbCore and is valid until the core is destroyed. */
 const uint32_t* gb_debug_u32(GbCore* core);
 
+/* ---- round 39 conformance bus trace ---- */
+/* Records the CPU bus events of the last gb_step_instruction() call:
+ * bits 30-31 kind (0 read, 1 write, 2 internal), bits 16-23 data byte
+ * (writes), bits 0-15 address. Enabling clears the buffer. */
+void gb_trace_enable(GbCore* core, int enabled);
+uint32_t gb_trace_count(const GbCore* core);
+uint32_t gb_trace_event(const GbCore* core, uint32_t index);
+
 #ifdef __cplusplus
 }
 #endif

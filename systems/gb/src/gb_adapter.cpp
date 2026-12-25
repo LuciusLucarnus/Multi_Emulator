@@ -907,6 +907,18 @@ uint32_t gb_instruction_count(GbCore* core) {
     return core ? core->gb.instruction_count() : 0;
 }
 
+void gb_trace_enable(GbCore* core, int enabled) {
+    if (core) core->gb.set_trace_enabled(enabled != 0);
+}
+
+uint32_t gb_trace_count(const GbCore* core) {
+    return core ? uint32_t(core->gb.trace_size()) : 0;
+}
+
+uint32_t gb_trace_event(const GbCore* core, uint32_t index) {
+    return core ? core->gb.trace_event(size_t(index)) : 0;
+}
+
 const uint32_t* gb_debug_u32(GbCore* core) {
     if (!core) return nullptr;
     namespace gb = polycore::gb;
