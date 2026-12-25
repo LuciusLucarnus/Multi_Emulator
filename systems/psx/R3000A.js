@@ -14,13 +14,18 @@
  *   LWL/LWR/SWL/SWR loads/stores, signed/unsigned multiply and divide;
  * - exceptions with COP0 Status/Cause/EPC/BadVAddr, general exception vector
  *   $80000080 (BEV=0) or $BFC00180 (BEV=1), reset vector $BFC00000, and
- *   COP0 basics: MFC0 (with load delay), MTC0, RFE.
+ *   COP0 basics: MFC0 (with load delay), MTC0, RFE;
+ * - COP2/GTE attachment (Round 43): MFC2/CFC2 with load delay, MTC2/CTC2,
+ *   LWC2/SWC2 (aligned word transfers to/from GTE data registers) and COP2
+ *   command execution (rs=10h, 25-bit command word). GTE commands execute
+ *   synchronously within the CPU step; the GTE records its own cycle count
+ *   and exposes it through data register 31 (no CPU stall pipeline).
  *
  * Model boundaries for this foundation (not implemented yet, documented in
- * systems/psx/README.md): no GTE/COP2, no instruction/data cache, no write
- * queue, no TLB/MMU (KSEG2 unmapped), no cycle-accurate pipeline or HI/LO
- * busy stalls, no COP0 register write masks beyond storing the value, and no
- * bus-error exception. Every instruction advances `cycles` by one.
+ * systems/psx/README.md): no instruction/data cache, no write queue, no
+ * TLB/MMU (KSEG2 unmapped), no cycle-accurate pipeline or HI/LO busy stalls,
+ * no COP0 register write masks beyond storing the value, and no bus-error
+ * exception. Every instruction advances `cycles` by one.
  */
 import { CpuBase } from '../../core/CpuBase.js';
 
@@ -116,7 +121,16 @@ export class R3000A extends CpuBase {
     this.loadDelayNext = { ...R0 };
     /** Last raised exception (debug/tests); not part of the save format. */
     this.lastException = null;
+    this.gte = null;
+    if (options.gte) this.attachGte(options.gte);
     this.reset();
+  }
+
+  /** Attach a GTE (PSX COP2) implementation to this CPU. */
+  attachGte(gte) {
+    this.gte = gte ?? null;
+    if (this.gte && typeof this.gte.attachCpu === 'function') this.gte.attachCpu(this);
+    return this;
   }
 
   reset() {
@@ -487,6 +501,30 @@ export class R3000A extends CpuBase {
         }
         throw new PsxCpuException(R3000A_EXCEPTION.RESERVED_INSTRUCTION);
       }
+      case 0x12: { // COP2 / GTE
+        if (!this.gte) throw new PsxCpuException(R3000A_EXCEPTION.RESERVED_INSTRUCTION);
+        if (rs === 0x00) { // MFC2 (load delay applies)
+          this.writeRegDelayed(rt, this.gte.readDataRegister(rd) >>> 0);
+          return;
+        }
+        if (rs === 0x02) { // CFC2 (load delay applies)
+          this.writeRegDelayed(rt, this.gte.readControlRegister(rd) >>> 0);
+          return;
+        }
+        if (rs === 0x04) { // MTC2
+          this.gte.writeDataRegister(rd, this.readReg(rt));
+          return;
+        }
+        if (rs === 0x06) { // CTC2
+          this.gte.writeControlRegister(rd, this.readReg(rt));
+          return;
+        }
+        if (rs === 0x10) { // COP2 imm25: GTE command (bits 24..0)
+          this.gte.executeCommand(instruction & 0x01ffffff);
+          return;
+        }
+        throw new PsxCpuException(R3000A_EXCEPTION.RESERVED_INSTRUCTION);
+      }
       case 0x20: { // LB
         const address = (this.readReg(rs) + sImm) >>> 0;
         const value = this.readMem8(address);
@@ -591,6 +629,24 @@ export class R3000A extends CpuBase {
         const shift = k * 8;
         const lowMask = k === 0 ? 0 : (((1 << shift) - 1) >>> 0);
         this.writeMem32(base, ((word & lowMask) | ((value << shift) >>> 0)) >>> 0);
+        return;
+      }
+      case 0x32: { // LWC2: load word into GTE data register rt
+        if (!this.gte) throw new PsxCpuException(R3000A_EXCEPTION.RESERVED_INSTRUCTION);
+        const address = (this.readReg(rs) + sImm) >>> 0;
+        if ((address & 3) !== 0) {
+          throw new PsxCpuException(R3000A_EXCEPTION.ADEL, { badVaddr: address });
+        }
+        this.gte.writeDataRegister(rt, this.readMem32(address) >>> 0);
+        return;
+      }
+      case 0x3a: { // SWC2: store GTE data register rt as word
+        if (!this.gte) throw new PsxCpuException(R3000A_EXCEPTION.RESERVED_INSTRUCTION);
+        const address = (this.readReg(rs) + sImm) >>> 0;
+        if ((address & 3) !== 0) {
+          throw new PsxCpuException(R3000A_EXCEPTION.ADES, { badVaddr: address });
+        }
+        this.writeMem32(address, this.gte.readDataRegister(rt) >>> 0);
         return;
       }
       default:

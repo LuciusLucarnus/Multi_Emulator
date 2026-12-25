@@ -18,11 +18,19 @@
  * core-owned test image and are listed in the catalog, but the frontend does
  * not run them; the R42 SPU programs run without an image (SPU audio goes to
  * the app mixer).
+ *
+ * Round 43 adds 26 PSX GTE programs (tests/psx/programs/gte-*.hex). The
+ * frontend catalog is out of scope for this round, so the GTE entries live in
+ * systems/psx/tools/gte-catalog.js. The default check (used by frontend and SMS
+ * tests) filters these files and still counts 248 = 248; the CLI
+ * (npm run roms:check) passes the supplement and counts 274 = 274
+ * (113 NES, 83 GB, 23 SMS/GG, 55 PSX).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROM_CATALOG } from '../frontend/src/rom-catalog.js';
+import { PSX_GTE_CATALOG } from '../systems/psx/tools/gte-catalog.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
@@ -30,6 +38,7 @@ const DEFAULT_PSX_DIR = join(ROOT, 'tests', 'psx', 'bins');
 const DEFAULT_PSX_PROGRAMS_DIR = join(ROOT, 'tests', 'psx', 'programs');
 const ROM_PATTERN = /\.(nes|unf|unif|gb|gbc|sms|gg)$/i;
 const PSX_PATTERN = /\.hex$/i;
+const PSX_GTE_PATHS = new Set(PSX_GTE_CATALOG.map((entry) => entry.path));
 
 /**
  * The 16 Round-35 SMS/GG test ROMs. They are part of ROM_CATALOG since
@@ -90,6 +99,7 @@ export function checkRomCatalog({
   romDir = DEFAULT_ROM_DIR,
   psxDir = DEFAULT_PSX_DIR,
   psxProgramsDir = DEFAULT_PSX_PROGRAMS_DIR,
+  includeCoreGte = false,
 } = {}) {
   // Round 30: ROM_CATALOG now contains every test ROM (including the 16
   // Round-35 SMS/GG and the three Round-36 NES ROMs), so the check compares
@@ -103,7 +113,10 @@ export function checkRomCatalog({
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...scanRomFiles(psxProgramsDir, PSX_PATTERN).map((file) => `psx/programs/${file}`),
   ];
-  const allFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
+  const scannedFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
+  const allFiles = includeCoreGte
+    ? scannedFiles
+    : scannedFiles.filter((file) => !PSX_GTE_PATHS.has(file));
   const entries = catalog;
   const listed = entries.map((entry) => entry.path);
   const allFileSet = new Set(allFiles);
@@ -130,7 +143,10 @@ const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const result = checkRomCatalog();
+  const result = checkRomCatalog({
+    catalog: [...ROM_CATALOG, ...PSX_GTE_CATALOG],
+    includeCoreGte: true,
+  });
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
     if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);
@@ -138,7 +154,7 @@ if (invokedDirectly) {
     process.exit(1);
   }
   console.log(
-    `ROM catalog OK: ${result.files.length} files in tests/roms/ + tests/psx/bins/ + tests/psx/programs/ = ${result.listed.length} catalog entries `
+    `ROM catalog OK: ${result.files.length} files in tests/roms/ + tests/psx/bins/ + tests/psx/programs/ (incl. ${PSX_GTE_CATALOG.length} core GTE programs) = ${result.listed.length} catalog entries `
     + `(${result.counts.nes} NES, ${result.counts.gb} GB, ${result.counts.sms} SMS/GG, ${result.counts.psx} PSX), 0 missing, 0 extra.`,
   );
 }

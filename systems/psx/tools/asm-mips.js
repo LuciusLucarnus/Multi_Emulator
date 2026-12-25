@@ -255,8 +255,8 @@ const R_SHIFT = { sll: 0x00, srl: 0x02, sra: 0x03 };
 const R_SHIFTV = { sllv: 0x04, srlv: 0x06, srav: 0x07 };
 const R_MULDIV = { mult: 0x18, multu: 0x19, div: 0x1a, divu: 0x1b };
 const I_ALU = { addi: 0x08, addiu: 0x09, slti: 0x0a, sltiu: 0x0b, andi: 0x0c, ori: 0x0d, xori: 0x0e };
-const I_LOAD = { lb: 0x20, lh: 0x21, lwl: 0x22, lw: 0x23, lbu: 0x24, lhu: 0x25, lwr: 0x26 };
-const I_STORE = { sb: 0x28, sh: 0x29, swl: 0x2a, sw: 0x2b, swr: 0x2e };
+const I_LOAD = { lb: 0x20, lh: 0x21, lwl: 0x22, lw: 0x23, lbu: 0x24, lhu: 0x25, lwr: 0x26, lwc2: 0x32 };
+const I_STORE = { sb: 0x28, sh: 0x29, swl: 0x2a, sw: 0x2b, swr: 0x2e, swc2: 0x3a };
 const I_BRANCH = { beq: 0x04, bne: 0x05, blez: 0x06, bgtz: 0x07 };
 const I_REGIMM = { bltz: 0x00, bgez: 0x01, bltzal: 0x10, bgezal: 0x11 };
 
@@ -402,6 +402,18 @@ function encodeInstruction(mnemonic, operands, address, symbols, lineNo) {
     requireOps(1);
     const target = evaluateExpression(operands[0], symbols, true) >>> 0;
     return [encodeJ(name === 'j' ? 0x02 : 0x03, target)];
+  }
+  if (name === 'mfc2' || name === 'cfc2' || name === 'mtc2' || name === 'ctc2') {
+    requireOps(2);
+    const rt = reg(0);
+    const rd = reg(1);
+    const rs = name === 'mfc2' ? 0x00 : name === 'cfc2' ? 0x02 : name === 'mtc2' ? 0x04 : 0x06;
+    return [(((0x12 << 26) | (rs << 21) | (rt << 16) | (rd << 11)) >>> 0)];
+  }
+  if (name === 'cop2' || name === 'gte') {
+    requireOps(1);
+    const command = value(operands[0], 0, 0x01ffffff, name);
+    return [((0x4a000000 | command) >>> 0)];
   }
   if (name === 'mfc0' || name === 'mtc0') {
     requireOps(2);

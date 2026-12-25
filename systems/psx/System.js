@@ -1,5 +1,5 @@
 /**
- * PolyCore – PlayStation 1 system wiring for rounds 40-42.
+ * PolyCore – PlayStation 1 system wiring for rounds 40-43.
  *
  * Connects the R3000A CPU, RAM/bus, GPU and DMA to timers (Timers.js),
  * interrupt controller (Interrupt.js), controller ports (Pads.js), SIO0/SIO1
@@ -21,9 +21,11 @@
  *   dotclock divider to the GPU horizontal width, then synchronises the DMA
  *   IRQ line and INTC output. The SPU renders 44.1 kHz stereo frames every
  *   768 CPU cycles (StereoOutput callback/queue, see Spu.js).
- * - saveState()/loadState() wrap the CPU snapshot and the versioned SPU block
- *   under blocks.cpu/blocks.spu; old PSX states without an SPU block load and
- *   reset the SPU.
+ * - The GTE (Gte.js) is CPU-internal COP2, not a bus device. System creates
+ *   it, attaches it to the CPU and saves it as blocks.gte.
+ * - saveState()/loadState() wrap the CPU snapshot and the versioned GTE/SPU
+ *   blocks under blocks.cpu/blocks.gte/blocks.spu (state version 2); old PSX
+ *   states without a GTE or SPU block load and reset the missing engine.
  *
  * Model boundaries: no scratchpad, no GPU IRQ1, no VBlank source, no
  * cycle-accurate CPU, and DMA transfers complete synchronously inside a
@@ -31,6 +33,7 @@
  */
 import { PsxBus } from './Memory.js';
 import { R3000A } from './R3000A.js';
+import { PsxGte } from './Gte.js';
 import { Gpu } from './Gpu.js';
 import { PsxDma } from './Dma.js';
 import { PsxTimers } from './Timers.js';
@@ -51,7 +54,10 @@ export { PSX_CDROM_BASE, PSX_CDROM_END, PSX_SPU_BASE, PSX_SPU_END };
 export class PsxSystem {
   constructor(options = {}) {
     this.bus = options.bus ?? new PsxBus();
+    this.gte = options.gte ?? new PsxGte();
     this.cpu = options.cpu ?? new R3000A(this.bus);
+    if (typeof this.cpu.attachGte === 'function') this.cpu.attachGte(this.gte);
+    else this.cpu.gte = this.gte;
     this.intc = options.intc ?? new PsxIntc();
     this.timers = options.timers ?? new PsxTimers();
     this.pads = options.pads ?? new Pads();
@@ -154,30 +160,36 @@ export class PsxSystem {
     return target === address;
   }
 
-  /** Save the CPU snapshot and the versioned SPU block as one PSX state. */
+  /** Save the CPU snapshot and the versioned GTE/SPU blocks as one PSX state. */
   saveState() {
     return {
       system: 'PSX',
-      version: 1,
+      version: 2,
       blocks: {
         cpu: this.cpu.saveState(),
+        gte: this.gte.saveState(),
         spu: this.spu.saveState(),
       },
     };
   }
 
   /**
-   * Load a PSX state. Old states without blocks.spu (or a raw legacy CPU
-   * snapshot) still load and reset the SPU to its power-on state.
+   * Load a PSX state. Old version-1 states without blocks.gte or blocks.spu
+   * (and raw legacy CPU snapshots) still load and reset the missing engines
+   * to their power-on state.
    */
   loadState(state) {
     if (!state || typeof state !== 'object') return false;
     const blocks = state.blocks && typeof state.blocks === 'object' ? state.blocks : null;
     if (blocks) {
       if (blocks.cpu) this.cpu.loadState(blocks.cpu);
+      if (blocks.gte) this.gte.loadState(blocks.gte);
+      else this.gte.reset();
       if (blocks.spu) this.spu.loadState(blocks.spu);
       else this.spu.reset();
     } else {
+      if (state.gte) this.gte.loadState(state.gte);
+      else this.gte.reset();
       if (state.spu) this.spu.loadState(state.spu);
       else this.spu.reset();
       const cpuState = state.cpu ?? state;

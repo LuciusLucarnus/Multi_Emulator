@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assembleMips } from './asm-mips.js';
 import { SPU_REVERB_PRESETS } from '../Spu.js';
+import { writeRound43TestBinaries } from './psx-gte-test-bins.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../..');
@@ -2614,4 +2615,9 @@ if (invokedDirectly) {
     console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
   }
   console.log(`Wrote ${round42.written.length} PSX Round 42 programs to ${round42.outputDir}`);
+  const round43 = writeRound43TestBinaries();
+  for (const item of round43.written) {
+    console.log(`${item.filename}: ${item.bytes} bytes -> ${item.path}`);
+  }
+  console.log(`Wrote ${round43.written.length} PSX Round 43 GTE programs to ${round43.outputDir}`);
 }

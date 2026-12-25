@@ -10,9 +10,11 @@
  * commands/FIFOs/IRQ2, sector pipeline from raw images) and the raw-image
  * reader with its synthetic test-image generator. Round 42 adds the SPU
  * (24 ADSR voices, Gaussian interpolation, ADPCM, noise, pitch modulation,
- * reverb presets, transfer FIFO, IRQ9 and stereo sample output). GTE,
- * MMU/TLB, cache, DMA channel 4 and BIOS are still not implemented; see
- * systems/psx/README.md.
+ * reverb presets, transfer FIFO, IRQ9 and stereo sample output). Round 43
+ * adds the GTE/COP2 geometry engine (register file, all 22 commands, UNR
+ * divide, FLAG/MAC/IR saturation, command cycle counts, versioned save state)
+ * and attaches it to the R3000A CPU. MMU/TLB, cache, DMA channel 4 and BIOS
+ * are still not implemented; see systems/psx/README.md.
  */
 export {
   R3000A,
@@ -239,6 +241,23 @@ export {
   SPU_SAVE_STATE_BLOCK,
   SPU_SAVE_STATE_VERSION,
 } from './Spu.js';
+
+export {
+  PsxGte,
+  Gte,
+  GTE_DATA_REGISTER_COUNT,
+  GTE_CONTROL_REGISTER_COUNT,
+  GTE_SAVE_STATE_SYSTEM,
+  GTE_SAVE_STATE_BLOCK,
+  GTE_SAVE_STATE_VERSION,
+  GTE_FLAG,
+  GTE_FLAG_ERROR_MASK,
+  GTE_FLAG_WRITE_MASK,
+  GTE_COMMAND,
+  GTE_COMMAND_CYCLES,
+  GTE_UNR_TABLE,
+  GTE_MODEL_VALUES,
+} from './Gte.js';
 
 export {
   PsxSystem,

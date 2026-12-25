@@ -1032,7 +1032,7 @@ test('Round 42 SPU save-state: versioned PSX block, full round-trip, legacy stat
   assert.throws(() => partial.loadState({ block: 'cpu', version: 1, state: {} }), /Unsupported PSX save-state block/);
 });
 
-test('Round 42 SPU System save-state: cpu+spu blocks round-trip, old states without SPU block reset SPU', () => {
+test('Round 42 SPU System save-state: cpu+gte+spu blocks round-trip, old states without SPU block reset SPU', () => {
   const sys = new PsxSystem();
   sys.bus.loadWords(0x80000000, [0x24010007, 0x00000000, 0x00000000, 0x00000000]); // addiu $at,$zero,7
   sys.cpu.pc = 0x80000000;
@@ -1051,8 +1051,10 @@ test('Round 42 SPU System save-state: cpu+spu blocks round-trip, old states with
   spu.tick(12 * 768);
   const saved = sys.saveState();
   assert.equal(saved.system, 'PSX');
-  assert.equal(saved.version, 1);
+  assert.equal(saved.version, 2);
   assert.equal(saved.blocks.cpu.pc, sys.cpu.pc);
+  assert.equal(saved.blocks.gte.block, 'gte');
+  assert.equal(saved.blocks.gte.version, 1);
   assert.equal(saved.blocks.spu.block, 'spu');
   assert.equal(saved.blocks.spu.version, 1);
   spu.drainSamples();

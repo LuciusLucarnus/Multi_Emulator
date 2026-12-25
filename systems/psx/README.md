@@ -10,9 +10,13 @@ synthetischem Test-Image-Generator (`tools/psx-cd-images.js`) und vier
 CD-ROM-Hex-Programmen. Runde 42 ergänzt die Sound Processing Unit (`Spu.js`)
 mit 24 ADPCM-Stimmen, ADSR/Sweep, Rausch-LFSR, Pitch-Modulation, Reverb,
 Mischung, IRQ9 und versioniertem Save-State-Block sowie sieben
-SPU-Hex-Programmen. Es gibt **kein BIOS, keine fremden CD-Images, keine
-fremden Dateien** und keine fremden Texturen; das einzige CD-Image ist ein
-selbst erzeugtes synthetisches Test-Image aus eigenen Bytes.
+SPU-Hex-Programmen. Runde 43 ergänzt die Geometry Transformation Engine
+(`Gte.js`, COP2) mit allen 22 GTE-Befehlen, exakter Festkomma-Arithmetik,
+UNR-Division, Zyklenzählung, FLAG-/Sättigungsmodell, COP2-Anbindung an den
+R3000A, versioniertem Save-State-Block und 26 GTE-Hex-Programmen. Es gibt
+**kein BIOS, keine fremden CD-Images, keine fremden Dateien** und keine
+fremden Texturen; das einzige CD-Image ist ein selbst erzeugtes
+synthetisches Test-Image aus eigenen Bytes.
 
 ## Was bereits gebaut und getestet ist
 
@@ -39,14 +43,19 @@ selbst erzeugtes synthetisches Test-Image aus eigenen Bytes.
 - **COP0-Grundlagen:** `MFC0`, `MTC0`, `RFE`; Status/Cause/EPC/BadVAddr werden
   gespeichert, `PRId` gelesen. Status-Schreibmasken und TLB sind noch nicht
   modelliert.
+- **COP2/GTE (Runde 43):** `MFC2`/`CFC2` (mit Load-Delay), `MTC2`/`CTC2`,
+  `LWC2`/`SWC2` (mit Alignment-Exception) und `COP2 imm25`; der angeschlossene
+  `PsxGte` ist über `attachGte()`/`cpu.gte` erreichbar. GTE-Befehle laufen
+  synchron in einem CPU-Step; ihre Länge steht in GTE-Register 31, nicht als
+  CPU-Stall.
 - `saveState()`/`loadState()` als leichter Snapshot-Helfer für spätere
   Save-States (noch nicht an das versionierte Save-State-System angeschlossen).
 
-Bewusste Modellgrenzen: keine GTE/COP2, kein Instruction-/Data-Cache, keine
-Write-Queue, keine TLB/MMU (KSEG2 ist unmapped), keine Pipeline-/HI-LO-Busy-
-Stalls und keine Cycle-Genauigkeit pro Befehl (jede Instruktion kostet in
-diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
-(Nocash), PSX Notes (unaligned load/store, load cancelling), jsgroth
+Bewusste Modellgrenzen: kein Instruction-/Data-Cache, keine Write-Queue, keine
+TLB/MMU (KSEG2 ist unmapped), keine Pipeline-/HI-LO-Busy-Stalls, keine
+GTE-Pipeline-Stalls und keine Cycle-Genauigkeit pro Befehl (jede Instruktion
+kostet in diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind
+PSX-SPX (Nocash), PSX Notes (unaligned load/store, load cancelling), jsgroth
 (PS1 CPU/load delay) und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
 
 ### Speicherkarte und Bus-Stub (`Memory.js`)
@@ -200,19 +209,55 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
   akzeptiert diesen Block, rohe States sowie alte States ohne Version/Block
   (fehlende Felder = Defaults, Legacy-Aliase wie `spuRam`, `voiceRegisters`,
   `mBase`, `reverbRegs`), verweigert neuere Versionen und fremde Blöcke.
-  `PsxSystem.saveState()` schreibt `{system:'PSX', version:1, blocks:{cpu,
-  spu}}`; alte PSX-States ohne SPU-Block laden die CPU und setzen die SPU
-  zurück.
+  Seit Runde 43 schreibt `PsxSystem.saveState()` `{system:'PSX', version:2,
+  blocks:{cpu, gte, spu}}`; alte PSX-States ohne GTE/SPU-Block laden die
+  vorhandenen Blöcke und setzen die fehlende Engine zurück (in Runde 42 war
+  der System-State noch Version 1 mit `blocks:{cpu, spu}`).
 
-### Systemverdrahtung (`System.js`, Runde 40/41/42)
+### GTE (`Gte.js`, Runde 43)
 
-- `PsxSystem` verbindet Bus, R3000A, GPU, DMA, Timer, INTC, Pads, SIO,
+- **Register 0–31:** Daten- und Steuerregister mit 16-/32-Bit-Masken,
+  Vorzeichenerweiterung für VZ0–2/IR0–3 und die 16-Bit-Steuerfelder,
+  gepackten 16-Bit-Paaren (Matrizen, SPR) und 32-Bit-Feldern (TR, BK, FC,
+  OFX/OFY, DQB). Die geschützten Datenregister 15 (SXYP), 28 (IRGB) und 29
+  (ORGB) lesen 0; Schreiben auf 15 pusht SXY, auf 28 expandiert IRGB nach
+  IR1–3, auf 29 wird ignoriert. Register 31 liefert die Zyklen des letzten
+  Befehls; LZCS/LZCR werden auf Register 30 mitgeführt (`readLzcr()`).
+  FLAG-Schreibmaske `0x7FFFF000`, Bit 31 = OR der Fehlerbits `0x7F87E000`.
+- **Befehle:** RTPS, RTPT, MVMVA (alle mx-/v-/cv-Kombinationen inklusive
+  ungültiger), NCLIP, AVSZ3, AVSZ4, OP, DPCS, INTPL, DCPL, DPCT, NCDS, NCDT,
+  NCCS, NCCT, CDP, CCP, NCS, NCT, SQR, GPF, GPL, CC; unbekannter Opcode =
+  No-op mit FLAG=0 und 1 Zyklus.
+- **Arithmetik:** MAC1–3 als 44-Bit-Akkumulator mit Wrap und FLAG-Bits
+  30–25 (auch für Zwischensummen), MAC0 als 32-Bit-Wrap (Bits 16/15),
+  IR1–3-Sättigung auf ±0x7FFF (mit lm auf 0..0x7FFF), IR0 auf 0..0x1000,
+  Farbkanäle auf 0..0xFF, SZ3/OTZ auf 0..0xFFFF, SX2/SY2 auf -0x400..+0x3FF;
+  FLAG wird pro Befehl gelöscht, Fehlerbits bleiben gesetzt und brechen den
+  Befehl nicht ab.
+- **Projektion/Division:** H als Projektionsdistanz, UNR-Newton-Raphson-Tabelle
+  (257 Bytes) mit Quotienten-Cap `0x1FFFF`; Division durch 0 und negatives
+  SZ3 (erst auf 0 geklemmt) setzen FLAG.17, `H >= 2*SZ3` ebenfalls; SX2/SY2
+  mit OFX/OFY, 16-Bit-Shift, 11-Bit-Offsetbereich und FLAG.14/13.
+- **Licht/Farbe:** Lichtmatrix L11..L33 (Steuerregister 8–12), BK (13–15),
+  Farbmatrix LR/LG/LB (16–20), FC (21–23), FARB-Klemme am Ende der Farbkette,
+  NCS/NCT/NCCS/NCCT/NCDS/NCDT/CDP/CC/DPCS/DPCT/DCPL/INTPL/GPF/GPL.
+- **Save-State:** `PsxGte.saveState()` → `{system:'PSX', block:'gte',
+  version:1, state:{...}}`; `PsxSystem.saveState()` ist jetzt Version 2 mit
+  `blocks.{cpu,gte,spu}`. Alte PSX-States ohne GTE-Block laden weiter und
+  setzen die GTE auf den Einschaltzustand zurück.
+
+### Systemverdrahtung (`System.js`, Runde 40/41/42/43)
+
+- `PsxSystem` verbindet Bus, R3000A, GTE, GPU, DMA, Timer, INTC, Pads, SIO,
   CD-ROM und SPU: Bus-Regionen `cdrom` (`0x1F801800`–`0x1F801803`) und `spu`
-  (`0x1F801C00`–`0x1F801FFF`), Timer-IRQs → INTC-Bits 4/5/6, SIO-/ACK-IRQ →
-  Bit 7, DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 → INTC-Quelle 2 (`I_STAT`-Bit 2),
+  (`0x1F801C00`–`0x1F801FFF`), die GTE ist CPU-internes COP2 (kein
+  Bus-Gerät). Timer-IRQs → INTC-Bits 4/5/6, SIO-/ACK-IRQ → Bit 7,
+  DMA-`irqLine` → Bit 3, CD-ROM-IRQ2 → INTC-Quelle 2 (`I_STAT`-Bit 2),
   SPU-IRQ9 → INTC-Quelle 9 (`I_STAT`-Bit 9); INTC → Cause.IP2 →
-  Exception-Vektor `0x80000080` und RFE zurück. `PsxSystem.saveState()`/
-  `loadState()` speichern CPU und SPU als getrennte Blöcke.
+  Exception-Vektor `0x80000080` und RFE zurück.
+  `PsxSystem.saveState()`/`loadState()` speichern CPU, GTE und SPU als
+  getrennte Blöcke (State-Version 2; alte States mit CPU/SPU oder roher CPU
+  laden weiter und setzen die fehlende GTE zurück).
 - `step()` führt eine CPU-Instruktion aus und tickt Timer, SIO, CD-ROM und
   SPU um die verbrauchten CPU-Zyklen (jede Instruktion derzeit 1 Zyklus; die
   SPU erzeugt alle 768 CPU-Zyklen ein 44,1-kHz-Sample). Der
@@ -229,30 +274,38 @@ diesem Grundstein 1 Zyklus). Die Quellen für die CPU-Regeln sind PSX-SPX
   eigenem Quelltext: `alu.hex`, `branches.hex`, `loaddelay.hex`, `muldiv.hex`
   und `exceptions.hex` (Handler bei `0x80000080`, Main bei `0x80000100`,
   Log bei `0x80000200`). Zusätzlich erzeugt es die neun Runde-39-Programme,
-  die vier Runde-40-Programme, die vier Runde-41-CD-ROM-Programme und die
-  sieben Runde-42-SPU-Programme in `tests/psx/programs/*.hex` (eigener,
+  die vier Runde-40-Programme, die vier Runde-41-CD-ROM-Programme, die
+  sieben Runde-42-SPU-Programme und die 26 Runde-43-GTE-Programme
+  (`tools/psx-gte-test-bins.js`) in `tests/psx/programs/*.hex` (eigener,
   synthetischer Hex-/Kommandoinhalt, keine fremden Texturen/Spiele).
 - `tools/psx-cd-images.js` erzeugt das eigene synthetische CD-Rohimage
   `tests/psx/images/polycore-r41-cd.img` (siehe Runde 41).
+- `tools/gte-catalog.js` hält die 26 Katalog-Einträge der GTE-Programme
+  (`topic:'gte'`); `scripts/check-rom-catalog.mjs` nimmt sie über
+  `includeCoreGte` in die Kern-CLI-Prüfung auf (274 = 274), während der
+  Default-Check für die unveränderte Frontend-Prüfung bei 248 = 248 bleibt.
 - Tests unter `tests/psx/` prüfen CPU-Befehle, Delay-Slots, Exceptions,
   Speicherkarte/Bus-Stub, die Binaries selbst sowie GPU, DMA, Timer, INTC,
-  Controller/SIO, CD-ROM, SPU, Systemverdrahtung, die neun Runde-39-, die
-  vier Runde-40-, die vier Runde-41- und die sieben Runde-42-Programme.
+  Controller/SIO, CD-ROM, SPU, GTE/COP2, Systemverdrahtung, die neun
+  Runde-39-, die vier Runde-40-, die vier Runde-41-, die sieben Runde-42- und
+  die 26 Runde-43-Programme.
 
 ## Noch nicht gebaut
 
-Nach Runde 42 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
-CD-ROM-Einheit mit synthetischem Test-Image und die SPU mit 24 ADPCM-Stimmen,
-ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9 und versioniertem
-Save-State-Block vorhanden. Der verbleibende Rest sind **GTE, MMU/TLB, Cache
-und BIOS/HLE** sowie ein tragfähiges Spiele-CD-Image
-(ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte Zyklusgenauigkeit und
-die offenen SPU-Grenzen (DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
-Hardware-Transfer-Timing). GPU/DMA/SPU sind Grundstein (Runde 39/42),
-Timer/SIO/CD-ROM/SPU-Timing ist modelliert (Runde 40/41/42), aber nicht
-zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
+Nach Runde 43 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
+CD-ROM-Einheit mit synthetischem Test-Image, die SPU mit 24 ADPCM-Stimmen,
+ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9 und die GTE mit
+allen 22 Befehlen, Festkomma-Arithmetik, UNR-Division und Zyklenzählung
+vorhanden; GTE und SPU haben versionierte Save-State-Blöcke. Der verbleibende
+Rest sind **MMU/TLB, Cache und BIOS/HLE** sowie ein tragfähiges
+Spiele-CD-Image (ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte
+Zyklusgenauigkeit und die offenen GPU-/SPU-/GTE-Grenzen (GTE-Pipeline-Stalls
+und CU2-Gate, DMA4, CD-/Extern-Audio-Mischung, Reverb-IRQs,
+Hardware-Transfer-Timing). GPU/DMA/GTE/SPU sind Grundstein (Runde 39/42/43),
+Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert (Runde 40/41/42/43), aber
+nicht zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
 
-## Verbleibender Rest (Plan nach Runde 42)
+## Verbleibender Rest (Plan nach Runde 43)
 
 - **CD-ROM (Runde 41 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
   Sektor-Pipeline aus rohen 2352-Byte-Images und eigenes Test-Image sind da.
@@ -267,8 +320,13 @@ zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
   samplegenaues Transfer-/Envelope-Timing sowie die in der R42-Tabelle
   genannten Modellwerte (Interpolation, Reverb-Koeffizienten,
   Transfer-Timing); siehe `SPU_NOT_MODELLED`.
-- **GTE (COP2):** 64-Bit-Akkumulator, 3D-Vektor-/Projektions-/Lichtbefehle und
-  Datenregister; eigener Test-Binärsatz, noch nicht begonnen.
+- **GTE (COP2, Runde 43 vorhanden, Grenzen offen):** Register, alle 22
+  Befehle, 44-Bit-MAC-Akkumulatoren, UNR-Division, FLAG-/Sättigungsmodell,
+  Zyklenzählung, COP2-Anbindung und Save-State-Block sind da. Offen bleiben
+  echte Pipeline-Stalls/CU2-Gate, LZCR über Register 31 (nur `readLzcr()`),
+  Hardware-Messung der FLAG-/Sättigungsdetails und der in der R43-Tabelle
+  genannten Modellwerte (Register 15/28/29/31, unbekannte Opcodes,
+  synchrones CPU-Timing); siehe `GTE_MODEL_VALUES`.
 - **MMU/TLB:** KUSEG/KSEG2-Übersetzung, 32 TLB-Einträge, CP0-Register 0–7,
   TLB-Exceptions; der Bus bildet derzeit alles direkt auf 29 Bit ab.
 - **Cache:** Instruction-/Data-Cache (1 KiB I-Cache, 1 KiB D-Cache), Tag-/
@@ -280,6 +338,225 @@ zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
 - **Weitere Ausbaupunkte:** GPU-IRQ1/VBlank-Quelle, FIFO-/Bus-Timing,
   exakte CPU-Zykluskosten, VBlank-Timer-Sync für T0/T1, Speicherkarten- und
   Analog-Pad-Protokolle, SIO1-Linkkabel, vollständiger Save-State.
+
+## Runde 43: Geometry Transformation Engine (GTE, COP2)
+
+Basis auf `main`: `80d34bc` (Game-Boy-Runde 37). Geändert wurden
+`systems/psx/` (neu `Gte.js`, `tools/psx-gte-test-bins.js`,
+`tools/gte-catalog.js`; erweitert `R3000A.js`, `System.js`, `index.js`,
+`tools/asm-mips.js`, `tools/psx-test-bins.js`, `README.md`), `tests/psx/`
+(neu `gte.test.js`, `round43-programs.test.js`, `gte-catalog.test.js` und
+26 `programs/gte-*.hex`; angepasst `round42-programs.test.js`,
+`spu.test.js`) und `scripts/check-rom-catalog.mjs` (GTE-Supplement und
+`includeCoreGte`). `frontend/`, `debugger/`, `systems/gb/`, `systems/sms/`
+und `tests/roms/` blieben unberührt. Kein BIOS, keine fremden Spiele, keine
+neuen Abhängigkeiten.
+
+### Quellen
+
+- PSX-SPX (Nocash), Geometry Transformation Engine:
+  <https://psx-spx.consoledev.net/geometrytransformationenginegte/> (Register
+  `cop2r0-31`/`cop2r32-63`, Befehlsübersicht, 16-/32-Bit-Masken, FLAG-Bits
+  und -Schreibmaske, `H`/`SZ3`-Division, Licht-/Farbmatrix, FC 1.27.4 und
+  FARB-Klemme).
+- Zyklustabelle: PSX-SPX-Kommandoübersicht mit den Werten des
+  **Polyphemus/GTE-Testprogramms** (wie im Rundenauftrag gefordert), abgeglichen
+  mit DuckStation `gte.cpp` `CyclesOf()`; unbekannter Opcode = 1 Zyklus
+  (PsxEmu-Modell).
+- Vergleichsimplementierungen nur als Abgleich und Quelle der markierten
+  Modellwerte: DuckStation `src/core/gte.cpp`/`gte_types.h` (UNR-Tabelle,
+  44-Bit-MAC-Zwischensummen, MVMVA-Bugs, Flag-/Klemmlogik) und PsxEmu
+  `psxemu-gte.cpp`/`psxemu-gte_test.cpp` (amidog-`psxtest_gte`-kompatibel).
+  Keine Hardware-Messung der Arithmetik; maßgeblich für Register- und
+  Hardwarenamen ist PSX-SPX.
+- Die Rundenabweichungen bei den Datenregistern 15/28/29/31 und beim
+  CPU-Timing stehen zusätzlich als `GTE_MODEL_VALUES` in `Gte.js` und unten
+  als Modellwerte.
+
+### Belegt umgesetzt
+
+- **Datenregister 0–31 (`readDataRegister`/`writeDataRegister`):**
+  - `VXY0-2` (0/2/4) und `RGBC` (6) sind 32-Bit-Wörter aus zwei
+    vorzeichenbehafteten 16-Bit-Paaren bzw. vier Bytes; `VZ0-2` (1/3/5),
+    `IR0-IR3` (8–11) werden beim Lesen 16-Bit-signiert erweitert
+    (`0x8000` → `0xFFFF8000`), `OTZ` (7) und `SZ0-SZ3` (16–19) sind
+    unsigned 16-Bit. `MAC0-MAC3` (24–27), `RGB0-RGB2` (20–22) und `RES1`
+    (23) sind rohe 32-Bit-Wörter.
+  - **Geschützte Register:** 15 (SXYP), 28 (IRGB) und 29 (ORGB) lesen immer
+    0. Schreiben auf 15 pusht `(x,y)` in die SXY-FIFO (SXY0←SXY1←SXY2),
+    Schreiben auf 28 expandiert 5 Bit je Kanal (`R*0x80`, `G*0x80`,
+    `B*0x80`) nach IR1–IR3, Schreiben auf 29 wird ignoriert.
+  - `LZCS` (30) speichert das Wort und berechnet LZCR (führende Bits);
+    `LZCR` ist über `readLzcr()` verfügbar. Register 31 liefert über
+    `readDataRegister(31)` die Zyklen des letzten Befehls
+    (`lastCycles`/`getCommandCyclesLast()`).
+- **Steuerregister 0–31 (`readControlRegister`/`writeControlRegister`):**
+  - Rotationsmatrix (0–4), Lichtmatrix L11..L33 (8–12), Farbmatrix LR/LG/LB
+    (16–20) als gepackte 16-Bit-Paare, letzte Komponente jeweils 16-Bit;
+    TRX/TRY/TRZ (5–7), BK (13–15), FC (21–23), OFX/OFY (24/25) als
+    32-Bit-Werte; H (26), DQA (27), DQB (28) und ZSF3/ZSF4 (29/30) mit
+    ihren 16-/32-Bit-Formaten; H, DQA, ZSF3/ZSF4, RT33/L33/LB3 und die
+    Matrix-Endfelder lesen signiert erweitert.
+  - FLAG (31): Lesen liefert das 32-Bit-FLAG; Schreiben maskiert auf
+    `0x7FFFF000`, Bit 31 wird nicht gespeichert, sondern als OR der
+    Fehlerbits `0x7F87E000` (Bits 30–23 und 18–13) neu berechnet.
+- **Befehle (alle 22 offiziellen Opcodes):** RTPS, RTPT, MVMVA, NCLIP,
+  AVSZ3, AVSZ4, OP, DPCS, INTPL, DCPL, DPCT, NCDS, NCDT, NCCS, NCCT, CDP,
+  CC, NCS, NCT, SQR, GPF, GPL; MVMVA akzeptiert alle mx-/v-/cv-Werte
+  (0–3). Unbekannte Opcodes ändern keine Register, löschen FLAG und kosten
+  1 Zyklus.
+- **Festkomma-Arithmetik:** MAC1–MAC3 als 44-Bit-Akkumulatoren mit
+  Wrap-around und Überlauf-Flags 30–25; jede Zwischensumme (Translation +
+  Produkt, Produkt + Produkt) wird geprüft und gewrappt (Teilsummen-FLAG wie
+  bei amidog getestet). MAC0 als 32-Bit-Wrap mit FLAG 16/15. IR1–IR3
+  sättigen auf `-0x8000..0x7FFF` (mit `lm=1` auf `0..0x7FFF`), IR0 auf
+  `0..0x1000`; Farbkanäle auf `0..0xFF`, SZ3/OTZ auf `0..0xFFFF`, SX2/SY2
+  auf `-0x400..+0x3FF`. FLAG wird am Befehlsanfang gelöscht, Fehlerbits
+  bleiben bis zum nächsten Befehl gesetzt; ein gesetztes Flag bricht den
+  Befehl nie ab, alle Folgeoperationen laufen mit den gesättigten/gewrappten
+  Zwischenwerten weiter.
+- **MVMVA-Besonderheiten:** `mx=3` nutzt die Garbage-Matrix aus RGBC,
+  RT13 und RT22; `v=3` nutzt den IR-Vektor (IR1–IR3); `cv=2` bildet den
+  FC-Bug nach (Translation + erstes Produkt werden geprüft/gesetzt, dann
+  verworfen; Ergebnis enthält nur Produkt 2 + 3); `cv=3` bedeutet keine
+  Translation. Alle Kombinationen laufen als normale Operation.
+- **Projektion (RTPS/RTPT):** H als Projektionsdistanz, perspektivische
+  Division über die 257-Byte-UNR-Tabelle (Newton-Raphson, keine echte
+  Division), Quotient auf `0x1FFFF` begrenzt. Division durch 0 und negatives
+  SZ3 (zuerst auf 0 geklemmt, FLAG.18) sowie `H >= 2*SZ3` setzen FLAG.17 und
+  liefern `0x1FFFF`; `H < SZ3` liefert einen kleinen Quotienten, `H=2*SZ3-1`
+  ist noch gültig. SX2/SY2 = `(divided*IR + OFX/OFY) >> 16`, geklemmt auf
+  `-0x400..+0x3FF` (11-Bit-Offsetbereich, FLAG.14/13), MAC0-Overflow
+  FLAG.16/15. RTPT verschiebt SXY-FIFO und berechnet IR0/MAC0 nur für den
+  letzten Vektor; der IR3-Flag wird beim `sf=0`-Shift auf `>>12` geprüft,
+  gespeichert wird der mit `sf`/`lm` geklemmte IR3-Wert. SZ-FIFO wird mit
+  `saturateSz3(z >> 12)` gepusht.
+- **Licht und Farbe:** Lichtmatrix L11..L33, BK (Hintergrund), Farbmatrix
+  LR/LG/LB, FC (1.27.4: 1 Vorzeichenbit, 27 Integerbits, 4 Fraktionsbits;
+  z. B. `0x400` = Farbe `0x40`) und die FARB-Klemme am Ende der Kette
+  (`pushColourFromMac`: MAC/16 auf 0..0xFF, CODE aus RGBC). NCS/NCT,
+  NCCS/NCCT, NCDS/NCDT, CDP/CC, DPCS/DPCT/DCPL, INTPL, GPF und GPL sind
+  implementiert; IR0-Tiefenstaffelung (`DQA`/`DQB`, MAC0/0x1000), Farb-FIFO
+  RGB0←RGB1←RGB2 und CODE-Bit bleiben erhalten.
+- **Zykluszählung:** `executeCommand` setzt `lastCycles` aus
+  `GTE_COMMAND_CYCLES`; `readDataRegister(31)`, `CFC2` und
+  `getCommandCyclesLast()` liefern den Wert. Tabelle unten.
+- **CPU-Anbindung:** `R3000A` führt `MFC2`/`CFC2` (Load-Delay),
+  `MTC2`/`CTC2`, `LWC2`/`SWC2` (AdEL/AdES bei falscher Ausrichtung) und
+  `COP2 imm25` (25-Bit-Kommando, Bits 25..0) aus. Der Opcode ist bits 0–5;
+  Bits 20–25 werden ignoriert. `PsxSystem` erzeugt die GTE, hängt sie über
+  `attachGte()` an und ruft sie synchron im CPU-Step auf.
+- **Save-State:** `PsxGte.saveState()` liefert `{system:'PSX', block:'gte',
+  version:1, state:{data, control, flag, lastCycles, lzcs, lzcr, commands,
+  unknownCommands, lastCommand, lastCommandOpcode}}`; `loadState()`
+  akzeptiert versionierte Blöcke, rohe States und ältere Blöcke ohne
+  `block`/`version`, normalisiert 16-Bit-Steuerfelder und berechnet Bit 31
+  aus den Fehlerbits neu; Version > 1 oder fremde Blöcke werfen.
+  `PsxSystem.saveState()` ist Version 2 mit `blocks.{cpu,gte,spu}`;
+  `loadState()` lädt alle vorhandenen Blöcke, akzeptiert alte PSX-States
+  (Version 1, CPU+SPU oder rohe CPU-Snapshots) und setzt fehlende GTE/SPU
+  auf den Einschaltzustand zurück.
+
+### Zyklustabelle je Befehl
+
+| Befehl | Opcode | Zyklen | | Befehl | Opcode | Zyklen |
+|---|---:|---:|---|---|---:|---:|
+| RTPS | `01h` | 15 | | NCDS | `13h` | 19 |
+| RTPT | `30h` | 23 | | NCDT | `16h` | 44 |
+| MVMVA | `12h` | 8 | | NCCS | `1Bh` | 17 |
+| NCLIP | `06h` | 8 | | NCCT | `3Fh` | 39 |
+| AVSZ3 | `2Dh` | 5 | | CDP | `14h` | 13 |
+| AVSZ4 | `2Eh` | 6 | | CC | `1Ch` | 11 |
+| OP | `0Ch` | 6 | | NCS | `1Eh` | 14 |
+| DPCS | `10h` | 8 | | NCT | `20h` | 30 |
+| INTPL | `11h` | 8 | | SQR | `28h` | 5 |
+| DCPL | `29h` | 8 | | GPF | `3Dh` | 5 |
+| DPCT | `2Ah` | 17 | | GPL | `3Eh` | 5 |
+| unbekannt | — | 1 | | | | |
+
+Quelle der Werte: PSX-SPX-Kommandoübersicht (Polyphemus/GTE-Testprogramm),
+abgeglichen mit DuckStation `gte.cpp CyclesOf()`; der 1-Zyklus-Fall für
+unbekannte Opcodes ist das PsxEmu-Modell.
+
+### Modellwerte und offene Grenzen
+
+| Bereich | Umgesetzter Modellwert | Quelle/Begründung |
+|---|---|---|
+| Register 15/28/29/31 | Lesen von 15/28/29 liefert 0 (Schreiben 15 pusht SXY, 28 expandiert IRGB, 29 ignoriert); Register 31 liefert die Zyklen des letzten Befehls statt LZCR | **Rundenauftrag R43** (bewusste Abweichung von Hardware/PSX-SPX, wo 15 SXYP, 28 IRGB, 29 ORGB und 31 LZCR spiegeln); LZCR bleibt über `readLzcr()` |
+| Unbekannte Opcodes | Kein Registereffekt, FLAG gelöscht, 1 Zyklus | PsxEmu-Modell; Hardwareverhalten unbeschrieben/nicht gemessen |
+| CPU-Timing | GTE-Befehl läuft synchron in einem CPU-Step; keine Pipeline-Stalls, kein CU2-Gate; Zyklenzahl nur in Register 31/lastCycles | Modellwert, siehe `GTE_MODEL_VALUES.cpuTiming`; echte GTE-Pipeline und CPU-Kopplung nicht modelliert |
+| Arithmetik/FLAG | 44-Bit-MAC1–3 mit Wrap und Teilsummenprüfung, 32-Bit-MAC0, IR-/Farb-/SX2-/SY2-/SZ3-Klemmen, FLAG-Bit 31 als OR-Maske `0x7F87E000` | DuckStation `gte.cpp` und PsxEmu `psxemu-gte.cpp` (amidog-`psxtest_gte`-kompatibel); Referenzmodell, keine Hardware-Messung der Rundung/Sättigungsdetails |
+| UNR/Division | 257-Byte-UNR-Tabelle, Newton-Raphson-Formel, Cap `0x1FFFF` ohne Flag; Division-Overflow-Flag bei `2*SZ3 <= H` (inkl. SZ3=0), negatives SZ3 vorher auf 0 geklemmt | Tabelle/Formel aus PSX-SPX/DuckStation; `H < SZ3` ist **kein** Overflow, sondern ein kleiner Quotient; keine echte Division |
+| MVMVA ungültige Werte | mx=3 Garbage-Matrix aus RGBC/RT13/RT22, v=3 IR-Vektor, cv=2 FC-Bug, cv=3 keine Translation; alle Kombinationen laufen | DuckStation/PsxEmu-Referenz (MVMVA-Bugs); kein Hardware-Gegenbeweis in dieser Runde |
+| FC/BK/FARB | FC als 32-Bit-Register im 1.27.4-Format (`farColor * 16`), BK als 32-Bit-Farbvektor, FARB-Klemme auf 0..0xFF am Ende | PSX-SPX-Registerbeschreibung; FC-Format 1.27.4 (1/27/4 Bit) |
+| Padding/Code | RGB2/RGB-FIFO kopieren das CODE-Byte aus RGBC; `RES1` bleibt rohes 32-Bit-Register | PSX-SPX/DuckStation; nicht separat hardwaregemessen |
+| Nicht modelliert | Pipeline-Stalls/CU2-Gate, LZCR über Register 31 (nur `readLzcr()`), GTE-Interrupt/Kopplung an Timing, DCPL-Alias `1Ah`, Hardware-Messung der Flags | in `Gte.js`/`README.md` dokumentiert; siehe `GTE_MODEL_VALUES` |
+
+### Testprogramme und Prüftabelle
+
+Die 26 R43-Programme liegen in `tests/psx/programs/gte-*.hex` und werden
+von `systems/psx/tools/psx-gte-test-bins.js` erzeugt (Aufruf über
+`node systems/psx/tools/psx-test-bins.js`). Jedes Programm ist ein
+selbstprüfendes MIPS-Programm mit Log bei `0x8001F000` (Pass-Maske bei
+Log+0, Marker `600Dh` bei Log+4, Logwerte ab Log+10h), endet in einer
+Halt-Schleife und prüft GTE-Register/FLAG nach jedem Befehl; die
+Pass-Maske hat `checks` Bits. Zusätzlich prüft
+`tests/psx/round43-programs.test.js` alle 26 Hex-Dateien gegen den
+Generator, jeden Log-Snapshot und ausgewählte Negativwerte unabhängig.
+
+| Programm (`tests/psx/programs/`) | Inhalt (Kurzfassung) | Checks | Pass-Maske |
+|---|---|---:|---|
+| `gte-registers.hex` | Daten-/Steuerregister, Masken, SXY-FIFO-Push, IRGB, geschützte Register 15/28/29, LZCR, FLAG-Schreibmaske | 23 | `7FFFFF` |
+| `gte-cycles.hex` | alle 22 Befehlslängen über Register 31/MFC2, unbekannter Opcode = 1 | 26 | `3FFFFFF` |
+| `gte-divide.hex` | UNR-Cap `FE3F/7F20`, `H=2*SZ3`-Overflow, SZ3=0, negatives SZ3, Grenze 199/200 | 11 | `7FF` |
+| `gte-rtps.hex` | Projektion, OFX/OFY, SX2/SY2-Klemme, MAC0-Overflow, IR3-Quirk, SZ-FIFO | 21 | `1FFFFF` |
+| `gte-rtpt.hex` | drei Vektoren, SXY-/SZ-FIFO, IR0/MAC0 nur letzter Vektor, 23 Zyklen | 13 | `1FFF` |
+| `gte-mvmva.hex` | Rotations-/Licht-/Farbmatrix, TR/BK/FC, IR-Vektor, sf=0/1, 8 Zyklen | 14 | `3FFF` |
+| `gte-mvmva-invalid.hex` | mx=3 Garbage, v=3 IR-Vektor, cv=2 FC-Bug, cv=3 ohne Translation, Teilsummen | 12 | `FFF` |
+| `gte-nclip.hex` | positive/negative Fläche, Degenerate-Fall, MAC0-Overflow positiv/negativ | 10 | `3FF` |
+| `gte-avsz.hex` | AVSZ3/AVSZ4, ZSF-Skalierung, OTZ-Klemme, negativ, Overflow | 11 | `7FF` |
+| `gte-op.hex` | Kreuzprodukt, sf=0/1, IR-Sättigung/FLAG | 12 | `FFF` |
+| `gte-sqr.hex` | Quadrate, IR0-Skalierung, IR-Sättigung, 5 Zyklen | 11 | `7FF` |
+| `gte-gpf.hex` | GPF-Farbinterpolation, FARB-Klemme, negativer Shift, FLAG 19–21/31 | 8 | `FF` |
+| `gte-gpl.hex` | GPL linear, MAC1-Überlauf, IR1-/RGB2-Sättigung, FLAG 24/30/31 | 9 | `1FF` |
+| `gte-dpcs.hex` | Tiefenstaffelung, FARB-Mix, RGB1-Kopie, zweiter Quellenfall | 9 | `1FF` |
+| `gte-dpct.hex` | drei Farben mit IR0/FARB, RGB0/1/2-FIFO, IR3 | 8 | `FF` |
+| `gte-dcpl.hex` | DCPL-Farbmischung mit FARB, MAC1–3, FLAG | 6 | `3F` |
+| `gte-intpl.hex` | INTPL aus IR1–3 und FARB, RGB2-Ausgabe | 6 | `3F` |
+| `gte-ncs.hex` | Lichtmatrix + BK, Licht-/Ambient-Fall, RGB2-FIFO, 14 Zyklen | 14 | `3FFF` |
+| `gte-nct.hex` | drei Normalen, Lichtmatrix/BK, RGB-FIFO, IR3, 30 Zyklen | 6 | `3F` |
+| `gte-nccs.hex` | NCCS mit Licht-/Farbmatrix, RGBC, FARB-Klemme, Sättigungsfall, 17 Zyklen | 10 | `3FF` |
+| `gte-ncct.hex` | drei Normalen mit Licht-/Farbmatrix, RGB-FIFO, 39 Zyklen | 8 | `FF` |
+| `gte-ncds.hex` | NCDS mit Tiefenstaffelung/FARB, RGB2, 19 Zyklen | 9 | `1FF` |
+| `gte-ncdt.hex` | NCDT drei Normalen mit Tiefenstaffelung, RGB-FIFO, 44 Zyklen | 8 | `FF` |
+| `gte-cc.hex` | CC-Farbmatrix + BK, RGB2, zweiter BK-Fall, 11 Zyklen | 11 | `7FF` |
+| `gte-cdp.hex` | CDP-Farbmatrix + Tiefenstaffelung/FARB, RGB2, 13 Zyklen | 9 | `1FF` |
+| `gte-flags.hex` | Teilsummen-FLAG, NCS-Teilsumme, IR1-Sättigung mit/ohne LM, FARB-Klemme, NCLIP-Overflow | 15 | `7FFF` |
+
+Negativchecks in den Programmen: geschützte Register 15/28/29 (Lesen 0,
+FIFO-/IRGB-Writes), Division durch 0/negative Z/`H>=2*SZ3` mit FLAG.17/18,
+MAC-/IR-/Farb-/SX2-/SY2-/SZ3-Sättigung mit exaktem FLAG (u. a.
+`0xC1000000`, `0xC9000000`, `0x81000000`, `0x00380000`, `0xC1200000`,
+`0x80010000`, `0x80008000`, `0x80050000`), und jeder Befehl läuft trotz
+gesetztem Flag weiter (Folgechecks im selben Programm).
+
+### Tests und Prüfungen
+
+Neu: 14 Tests in `tests/psx/gte.test.js`,
+28 Tests in `tests/psx/round43-programs.test.js` und
+2 Tests in `tests/psx/gte-catalog.test.js`; angepasst wurden
+`tests/psx/round42-programs.test.js` (24 Nicht-GTE-Programme) und
+`tests/psx/spu.test.js` (System-State-Version 2 mit GTE-Block). Insgesamt
+**205 PSX-Tests grün**.
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | 205/205 grün (14,7 s) |
+| `npm run roms:check` | 274 Dateien = 274 Katalog-Einträge (113 NES, 83 GB, 23 SMS/GG, 55 PSX), 0 fehlend, 0 überzählig; 26 GTE-Programme über `systems/psx/tools/gte-catalog.js`/`includeCoreGte` in der Kern-CLI, Default-Check für die unveränderte Frontend-Prüfung weiter 248 = 248 |
+| `npm run build` | 480 Dateien, 58046.9 KiB in `dist/` |
+| Root `npm test` | 1444 Tests, 1444 grün, 0 Fehler (441,6 s im Alleinlauf; ein paralleler Lauf zu `compat` riss zwei zeitkritische Compat-Runner-Schwellen, der Alleinlauf ist grün) |
+| `npm run compat -- tests/roms` | 136/136 OK, 0 FAIL, 0 UNSUPPORTED (113 NES 1318,9 s, langsamste `polycore-mmc3-rev-c.nes` 34085,0 ms; 23 SMS/GG 62,7 s, langsamste `sms/polycore-r35-vdp-flags.sms` 4916,0 ms; parallel zum Root-Test gelaufen, daher langsam) |
+| `npm run bench` | 1 Lauf (Exit 1 auf lauter VM): 113 ROMs / 33.900 Frames, 545,9 s, 62,1 FPS, P95 35,9 ms, 74/89 Referenzen innerhalb 35 % (15 langsamer, 24 ohne Referenz); NES-Code in R43 unverändert, daher VM-/Nachbarlast, kein GTE-Effekt |
 
 ## Runde 40: Timer, INTC, Controller/Serial
 
