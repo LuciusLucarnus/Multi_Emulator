@@ -332,6 +332,23 @@ const hex8 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0'
  */
 export function inspectPsxRom(input) {
   const parsed = parsePsxTestProgram(input);
+  if (parsed.ok && parsed.usesCdrom) {
+    // Round 35: CD-ROM test programs need a disc image; the frontend loads no
+    // images and runs only programs that work without one.
+    return {
+      system: 'psx',
+      supported: false,
+      format: null,
+      origin: null,
+      entry: null,
+      physical: null,
+      wordCount: null,
+      size: null,
+      code: 'cd-image-needed',
+      needsImage: true,
+      warning: null,
+    };
+  }
   if (parsed.ok) {
     return {
       system: 'psx',
@@ -365,7 +382,8 @@ export function formatPsxRomInfo(info, lang = 'en') {
   const l = normalizeLanguage(lang);
   if (!info.supported) {
     const parts = ['PSX', t(l, 'romInfo.notSupported'), `ℹ ${t(l, 'romInfo.psxNotProgram')}`];
-    if (info.warning) parts.push(`⚠ ${info.warning}`);
+    if (info.code === 'cd-image-needed') parts.push(`ℹ ${t(l, 'romInfo.psxNeedsImage')}`);
+    else if (info.warning) parts.push(`⚠ ${info.warning}`);
     return parts.join(' · ');
   }
   const parts = [
@@ -376,6 +394,7 @@ export function formatPsxRomInfo(info, lang = 'en') {
     formatNesRomSize(info.size),
     `ℹ ${t(l, 'romInfo.psxFacts')}`,
     `ℹ ${t(l, 'romInfo.psxGpuNote')}`,
+    `ℹ ${t(l, 'romInfo.psxCdromNote')}`,
     `ℹ ${t(l, 'romInfo.psxTimerNote')}`,
     `ℹ ${t(l, 'romInfo.psxLimits')}`,
   ];

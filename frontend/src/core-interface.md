@@ -1152,6 +1152,12 @@ browser. Round 34 builds the core as `PsxSystem({ bus, gpu, dma })` (kept in
 counters/timers (`0x1F801100–0x1F80112F`), the INTC (`I_STAT`/`I_MASK` at
 `0x1F801070/74` with the IRQ line to the CPU) and the SIO0 controller port
 (`0x1F801040–0x1F80104F`, DigitalPad ID `5A41` on port 1) run in the browser.
+Round 35 adds the Round 41 CD-ROM controller: `PsxSystem` creates
+`machine.cdrom` and the adapter keeps `this.cdrom = machine.cdrom`. It loads
+no disc image and no BIOS data (`imageLoaded` is always `false`). The adapter
+wraps `cdrom._writeCommand` only to keep the last 10 accepted command writes
+(command byte, name from the core command table, parameter bytes); writes
+ignored while busy are not logged, and the log resets with the machine.
 `frontend/src/psx-input.js` maps the fixed PSX input plan: keyboard arrows or
 WASD → D-pad, Enter/NumpadEnter → Start, Space → Select, X/O/V/T → Cross,
 Circle, Square, Triangle; standard Gamepad API buttons 0–3 → face buttons,
@@ -1170,7 +1176,17 @@ per line), `#` and `;` comments allowed, word-aligned, origin not in KSEG2
 file names only when the content is such text. Empty/binary data, BIOS dumps
 (`Sony Computer Entertainment`), CD images (`CD001` at `0x8001`), `PS-X EXE`,
 ELF, bad words, missing `@origin`, KSEG2 origins and oversized programs throw
-readable errors; no BIOS, no CD images, no foreign files.
+readable errors; no BIOS, no CD images, no foreign files. Round 35 marks
+programs that build the CD-ROM register window (`LUI 1F80h` followed within
+four instructions by `ORI`/`ADDIU 1800h–1803h` on the same register;
+`parsePsxTestProgram` returns `usesCdrom`) as needing a disc image. `loadROM`
+rejects them with `Unsupported PSX test program: it accesses the CD-ROM
+controller (0x1F801800-0x1F801803) and needs a CD-ROM image…` and
+`inspectPsxRom` returns `supported: false, code: 'cd-image-needed',
+needsImage: true`; the UI shows the DE/EN info note `romInfo.psxNeedsImage`
+(the frontend loads no CD images and runs only test programs that work
+without one) and no warning. The four R41 programs need the core-owned
+`tests/psx/images/polycore-r41-cd.img`, which the frontend never loads.
 - **Model and runtime**: 2 MiB main RAM (`0xC0000000` wrap), 29-bit physical
 mask, so KUSEG/KSEG0/KSEG1 alias the same RAM and KSEG2 reads 0 (no TLB, no
 MMU). `runFrame` executes up to `565045` CPU cycles (1 instruction = 1 cycle,
@@ -1225,10 +1241,22 @@ addressed, sessions}, inputMask }`; all three are read live from the core.
 `getGraphicsSnapshot()` adds `kind: 'psx'`, `rom`, `audio.saveState`,
 `controller: { ...snap.controller, supported: true, interface: 'sio0',
 padModel: 'DigitalPad 5A41' }`, `inputs: { supported: true, keyboard: true,
-gamepad: true }`, `gpu`, `dma`, `timers`, `interrupts` and
-`modelLimits: ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']`. Fields
+gamepad: true }`, `gpu`, `dma`, `timers`, `interrupts`, `cdrom` and
+`modelLimits: ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']`. Fields
 the core does not provide stay absent/null and are shown as `not available` /
-`nicht verfügbar`; nothing is invented.
+`nicht verfügbar`; nothing is invented. Round 35 adds `cdrom: { imageLoaded,
+index, hsts, irqMask, irqType, irqName, irqLine, delayedResponses[{ at, type,
+name, kind }], lastEvent, responseHistory (last 8 responses), paramFifo,
+paramFifoCapacity: 16, resultFifo, resultReadPos, dataFifo ({ size, position,
+viewName, sectorLba, nextBytes (up to 16 unread bytes) } or null), pendingData,
+commands (last 10 accepted writes { command, name, params }), lastCommand,
+sector ({ kind, lba, trackNumber, mode, form, file, channel, submode,
+codingInfo, header, headerBcd, headerMsf, subheader, viewName, size, idError }
+or null), status, motorOn, shellOpen, reading, readingAudio, cddaPlayback,
+paused, seeking, mode, audioMuted, filterFile, filterChannel, setlocLba,
+positionLba, lastDeliveredLba, lastMessage, counters }`. `hsts`, the FIFOs and
+the flags are read live from the core without clearing them; `imageLoaded` is
+always `false`.
 - **Debugger**: `psx-graphics.js` formats the PSX panes: State (halted/end
 loop or running with a short reason, delay slot, load delay, last exception,
 cycles, instructions, frames), COP0 (SR with IEc/KUc/IM/BEV/CU0 bits, Cause
@@ -1249,8 +1277,17 @@ PAD, SIO, SPU, PIO as set/not set/active list), Controller (DE/EN binding plan
 plus live JOY_MODE, BAUD, CTRL, STAT, Select, RX FIFO, pressed DigitalPad
 buttons, last exchange, counters and explicit `nicht verfügbar`/`not
 available` for analog pressure, memory card, multitap, rumble, exact SCK
-timing and SIO1) and System (core, program, program format, model limits,
-BIOS/CD/EXE, save state/input). Counters show
+timing and SIO1), CD-ROM (Index/HSTS with the six status bits, HINTSTS/HINTMSK
+plus the IRQ line, pending and last responses, Parameter FIFO, Response FIFO
+with read position and unread count, Data FIFO with the next unread bytes or
+pending sector, the last 10 accepted commands with name/bytes/parameters,
+sector header, subheader and sector rows when the core holds a decoded
+sector, Mode/filter/audio flags, Position, Disc image, counters, last message
+and an explicit `nicht verfügbar`/`not available` row for disc-image loading,
+audio output, DMA channel 3, EDC/ECC, subchannel Q, the 8-sector buffer ring
+and HC05 quirks) and System (core, program, program format, model limits,
+BIOS/HLE / CD / EXE, save state/input). The PSX tab strip has 11 tabs in a
+six-column grid (two balanced rows) so it never widens the dock or toolbar. Counters show
 `Ticks` (`cycles`), `Instr` (`instructions`) and `Absolute` (`not available`).
 The register mask and disassembly mask use 32-bit addresses. The memory
 header reads `3 GiB · KUSEG/KSEG0/KSEG1`. Frame, Memory, Debugger and GPU
@@ -1259,23 +1296,32 @@ notices are `ℹ` notes (model limits, not errors). While the PSX core is
 running below 60 fps (threshold 57 fps), `#psx-fps-hint` inside the notice
 shows a DE/EN hint (`psx.fpsHint`).
 - **Catalog programs**: the picker lists the five `tests/psx/bins/*.hex`
-foundation programs as `psx/<name>.hex` and the 13 `tests/psx/programs/*.hex`
-programs (nine round-39 GPU/DMA plus the four round-40 `timer-compare-irq`,
-`timer-repeat-off`, `intc-ack` and `pad-query`) as
-`psx/programs/<name>.hex`; `_startTestRom` routes `psx/programs/` entries to
-`../tests/psx/programs/` and all others to `../tests/psx/bins/`.
-`scripts/build.js` copies both folders and `scripts/check-rom-catalog.mjs`
-checks both directly with no exception (237 = 237: 113 NES, 83 GB, 23 SMS/GG,
-18 PSX).
-- **Known gaps**: CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are not modelled;
-no BIOS, no CD images, no save states, no rewind and no audio output. GPU/DMA
-model limits (fixed 320×240 RGB888 output, no 480-line/24-bit display,
-parser-state ready bits, synchronous DMA without cycle timing/FIFO
-back-pressure), timer assumptions (dot clock 11/7 per CPU cycle, HBlank every
-2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU
-cycles each) and the remaining gaps are stated as `ℹ` hints in the ROM info
-line (`romInfo.psxGpuNote`, `romInfo.psxTimerNote`), the `.psx-notice`
-overlay and the System tab.
+foundation programs as `psx/<name>.hex` and the 17 `tests/psx/programs/*.hex`
+programs (nine round-39 GPU/DMA, the four round-40 `timer-compare-irq`,
+`timer-repeat-off`, `intc-ack` and `pad-query` plus the four round-41
+`cdrom-commands`, `cdrom-read-mode1`, `cdrom-read-form2-whole` and
+`cdrom-error-paths`) as `psx/programs/<name>.hex`; they all stay in the
+catalog and picker with DE/EN labels, summaries and search keywords, but the
+four CD-ROM programs carry the honest image-needed note and are rejected on
+load because the frontend loads no disc image. `_startTestRom` routes
+`psx/programs/` entries to `../tests/psx/programs/` and all others to
+`../tests/psx/bins/`. `scripts/build.js` copies both folders and
+`scripts/check-rom-catalog.mjs` checks both directly with no exception
+(241 = 241: 113 NES, 83 GB, 23 SMS/GG, 22 PSX).
+- **Known gaps**: SPU, GTE, MMU/TLB, cache and BIOS/HLE are not modelled; no
+BIOS, no CD images, no save states, no rewind and no audio output. The Round
+41 CD-ROM controller is present with its model limits (timings, the Test 20h
+response, XA/CDDA are silent stubs without audio, no DMA channel 3, no
+EDC/ECC, no subchannel Q and no 8-sector buffer ring); these are `ℹ` info
+notes, not errors. GPU/DMA model limits (fixed 320×240 RGB888 output, no
+480-line/24-bit display, parser-state ready bits, synchronous DMA without
+cycle timing/FIFO back-pressure), timer/controller assumptions (dot clock is
+the video clock divided by N: 10/8/7/5/4 for 256/320/368/512/640 px, default
+320 px; HBlank every 2154 CPU cycles, pulse width 2 timer ticks, ACK delay
+and /ACK pulse 100 CPU cycles each) and the remaining gaps are stated as `ℹ`
+hints in the ROM info line (`romInfo.psxGpuNote`, `romInfo.psxTimerNote`,
+`romInfo.psxCdromNote`), the `.psx-notice` overlay and the System tab.
+`romInfo.psxNeedsImage` is shown when a program needs a disc image.
 
 ## 11. Adding a real core (checklist)
 

@@ -90,6 +90,7 @@ import {
   psxGpuStatusRows,
   psxGpuCommandRows,
   psxDmaRows,
+  psxCdromRows,
   psxTimerRows,
   psxInterruptRows,
   psxControllerRows,
@@ -413,6 +414,7 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="timer" aria-selected="false">Timer</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="interrupts" aria-selected="false">Interrupts</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="controller" aria-selected="false">Controller</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="cdrom" aria-selected="false">CD-ROM</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memory" aria-selected="false">Memory</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="system" aria-selected="false">System</button>
       </div>
@@ -456,7 +458,7 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="timer" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-timers role="table" aria-label="PSX timers 0-2: counter, target, mode bits, flags and IRQ state"></div>
-        <p class="dbg-hint">Live root counters Timer 0-2 (CURRENT/TARGET/MODE) from the core: Sync (GATF/GATM), Reset (ZRET), Compare, Overflow, Repeat (REPT), Toggle (LEVL), clock source, INTF/EQUF/OVFF and whether the timer's IRQ source is set in I_STAT. Timing assumptions: dot clock 11/7 per CPU cycle, HBlank every 2154 CPU cycles, pulse width 2 timer ticks.</p>
+        <p class="dbg-hint">Live root counters Timer 0-2 (CURRENT/TARGET/MODE) from the core: Sync (GATF/GATM), Reset (ZRET), Compare, Overflow, Repeat (REPT), Toggle (LEVL), clock source, INTF/EQUF/OVFF and whether the timer's IRQ source is set in I_STAT. Timing assumptions: dot clock from the video clock divided by N (10/8/7/5/4 by width), HBlank every 2154 CPU cycles, pulse width 2 timer ticks.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="interrupts" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-interrupts role="table" aria-label="PSX INTC: I_STAT and I_MASK bit list, IRQ line to CPU and last accepted exception"></div>
@@ -469,13 +471,17 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-psx-controller role="table" aria-label="PSX controller: JOY_MODE, BAUD, CTRL, STAT, RX FIFO, Select and pressed buttons"></div>
         <p class="dbg-hint">SIO0 controller port registers and the DigitalPad (ID 5A41) on port 1. Pressed buttons are active-low; the host input mask updates the pad register, but the core transfers bytes only while JOY_CTRL.1 (Select) and TXEN are active and ignores DR writes without Select. Fields the core does not provide (analog pressure, memory card, multitap, rumble, exact SCK timing, SIO1) read "not available"; the current language uses "nicht verfügbar" on German.</p>
       </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="cdrom" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-cdrom role="table" aria-label="PSX CD-ROM controller: index/HSTS, IRQ flags, FIFOs, commands, sector header/subheader"></div>
+        <p class="dbg-hint">CD-ROM controller 0x1F801800-0x1F801803 straight from the core: index/HSTS, HINTSTS/HINTMSK IRQ flags and line to INTC source 2, parameter/result/data FIFOs with bytes, last accepted commands with names, and the current sector header/subheader when the core holds one. ℹ CD-ROM model values (info, not errors): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q; the frontend loads no CD image. Missing fields read "not available" / "nicht verfügbar".</p>
+      </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="memory" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-memory role="table" aria-label="PSX memory map KUSEG, KSEG0, KSEG1 and KSEG2"></div>
         <p class="dbg-hint">Virtual address map: KUSEG, KSEG0 and KSEG1 alias the 2 MiB main RAM through the 29-bit physical mask; KSEG2 is unmapped because this core has no TLB. The hex viewer above reads the same regions without side effects.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are not built yet; no save states or audio. GPU, DMA, timers, INTC, DigitalPad and SIO0 work; only plain-text test programs load. Timer/controller assumptions: dot clock 11/7, HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): SPU, GTE, MMU/TLB, cache and BIOS/HLE are not built yet; no save states or audio. GPU, DMA, timers, INTC, DigitalPad, SIO0 and the CD-ROM controller work; the frontend loads no CD images, only plain-text test programs that work without an image. CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
       </div>
     </section>
 
@@ -680,6 +686,7 @@ export class DebuggerPanel {
       psxDma: q('[data-dbg-psx-dma]'),
       psxTimers: q('[data-dbg-psx-timers]'),
       psxInterrupts: q('[data-dbg-psx-interrupts]'),
+      psxCdrom: q('[data-dbg-psx-cdrom]'),
       psxController: q('[data-dbg-psx-controller]'),
       psxControllerPlan: q('[data-dbg-psx-controller-plan]'),
       psxVramCanvas: q('[data-dbg-psx-vram-canvas]'),
@@ -1193,7 +1200,7 @@ export class DebuggerPanel {
       : isSms
         ? `${gfx.model === 'gg' ? 'Game Gear' : 'Master System'} · MODE ${gfx.mode} · LIVE VDP`
         : isPsx
-          ? 'R3000A · GPU · DMA · timers · INTC · SIO'
+          ? 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM'
           : `${mirroringLabel(gfx.mirroring)} mirroring · CHR ${gfx.chrRam ? 'RAM' : 'ROM'}`;
     if (this.els.gfxMeta.textContent !== gfxMeta) this.els.gfxMeta.textContent = gfxMeta;
     const gfxTitle = isPsx ? 'PSX System' : 'PPU Graphics';
@@ -1256,6 +1263,7 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.psxInterrupts, psxInterruptRows(gfx.interrupts, lang));
       this._renderSmsRows(this.els.psxControllerPlan, psxControllerPlanRows(lang));
       this._renderSmsRows(this.els.psxController, psxControllerRows(gfx.controller, lang));
+      this._renderSmsRows(this.els.psxCdrom, psxCdromRows(gfx.cdrom, lang));
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));
       this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx));
       if (this.psxTab === 'vram') this._renderPsxVram(gfx);

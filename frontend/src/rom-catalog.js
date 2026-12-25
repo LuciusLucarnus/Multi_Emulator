@@ -582,7 +582,7 @@ export const ROM_CATALOG = Object.freeze([
         'Game Gear: Save-State-Roundtrip mit SMS35-Block v1, 300 Frames inklusive Eingaben, identischer Framebuffer, Audio und State-Hash.',
         'Game Gear: save-state round trip with SMS35 block v1, 300 frames including input, identical framebuffer, audio and state hash.') }),
 
-  // ----------------------------------------------------------------- PSX (18)
+  // ----------------------------------------------------------------- PSX (22)
   // Round 38 PSX foundation binaries (tests/psx/bins/*.hex), loaded as
   // plain-text test programs by frontend/src/psx-adapter.js.
   psx('alu.hex',
@@ -715,6 +715,38 @@ export const ROM_CATALOG = Object.freeze([
       summary: summaryText(
         'Digital-Pad-Abfrage: Antwort FF 41 5A FE FF (Select gedrückt), 4 ACK-IRQs; ein DR-Write ohne Select wird verworfen.',
         'Digital pad query: answer FF 41 5A FE FF (Select pressed) and 4 ACK IRQs; a DR write without Select is ignored.') }),
+
+  // Round 41 CD-ROM programs (tests/psx/programs/*.hex, PlayStation round 41).
+  // They need the core-owned R41 test image (tests/psx/images/polycore-r41-cd.img);
+  // the frontend loads no CD images and does not run them.
+  psxProgram('cdrom-commands.hex',
+    'PSX · CD-ROM · Kommandos, Antworten, GetID/Getparam',
+    'PSX · CD-ROM · commands, responses, GetID/Getparam',
+    { keywords: 'psx ps1 playstation cdrom cd-rom cd command commands getstat nop setloc test 20h getparam gettn gettd getlocl getlocp seekl getid stop status fifo irq int3 int2 int5 image image-needed r41 round 41',
+      summary: summaryText(
+        'CD-ROM-Kommandos (Init, Getstat, Test 20h, Getparam, TOC, Seek, GetID, Stop) mit Antwort-FIFO und IRQ-Typen; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
+        'CD-ROM commands (Init, Getstat, Test 20h, Getparam, TOC, Seek, GetID, Stop) with response FIFO and IRQ types; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+  psxProgram('cdrom-read-mode1.hex',
+    'PSX · CD-ROM · ReadN Mode 1, 2048-Byte-Sektoren, Pause',
+    'PSX · CD-ROM · ReadN mode 1, 2048-byte sectors, pause',
+    { keywords: 'psx ps1 playstation cdrom cd-rom readn read seekl setloc pause mode1 mode 1 2048 800h edc ecc sector lba data fifo dataready irq image image-needed r41 round 41',
+      summary: summaryText(
+        'ReadN auf Mode-1-Sektoren: 2048 Byte pro Sektor ab LBA 0 (800h-Ansicht), zwei DataReady-IRQs und Pause; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
+        'ReadN on mode 1 sectors: 2048 bytes per sector from LBA 0 (800h view), two DataReady IRQs and pause; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+  psxProgram('cdrom-read-form2-whole.hex',
+    'PSX · CD-ROM · ReadN Form2 2328 (918h), ganzer Sektor 2340 (924h), XA-Filter',
+    'PSX · CD-ROM · ReadN Form2 2328 (918h), whole sector 2340 (924h), XA filter',
+    { keywords: 'psx ps1 playstation cdrom cd-rom readn read form2 918h 924h 2328 2340 whole sector setmode setloc getlocl header subheader xa filter setfilter realtime adpcm image image-needed r41 round 41',
+      summary: summaryText(
+        'ReadN mit Form2 2328 Byte (918h) und ganzem Sektor 2340 Byte (924h) inklusive Header/Subheader sowie XA-Realtime-Filter; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
+        'ReadN with Form2 2328 bytes (918h) and whole sector 2340 bytes (924h) including header/subheader plus the XA realtime filter; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+  psxProgram('cdrom-error-paths.hex',
+    'PSX · CD-ROM · Fehlerpfade (INT5, 10h/20h/40h/80h)',
+    'PSX · CD-ROM · error paths (INT5, 10h/20h/40h/80h)',
+    { keywords: 'psx ps1 playstation cdrom cd-rom error errors int5 10h 20h 40h 80h 04h 11h 06h unknown command parameter gettd gettn getlocl seekl readn cdda audio no disc image image-needed r41 round 41',
+      summary: summaryText(
+        'CD-ROM-Fehlerpfade: unbekanntes Kommando, falsche Parameterzahl/-subfunktion, Seek hinter das Disc-Ende, Audio ohne CDDA, GetlocL ohne Sektor, GetID ohne Disc; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
+        'CD-ROM error paths: unknown command, wrong parameter count/subfunction, seek past the disc end, audio without CDDA, GetlocL without a sector, GetID without a disc; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

@@ -226,10 +226,10 @@ export function psxSystemRows(gfx) {
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
   return [
-    ['Core', 'R3000A · GPU · DMA · timers · INTC · SIO', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0. One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
-    ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image.`],
-    ['Model limits', 'ℹ CD, SPU, GTE, MMU/TLB, cache, BIOS missing', 'ℹ Model limits, not errors: CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS are not built yet. Timer assumptions: dot clock 11/7 per CPU cycle, HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Audio is silent; display output is a fixed 320×240 RGB888 frame.'],
-    ['BIOS / CD / EXE', 'ℹ not supported', 'ℹ No BIOS, no CD images, no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) load.'],
+    ['Core', 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM', 'systems/psx: MIPS-I interpreter, 2 MiB RAM bus, GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline). One instruction = one cycle; no cache, write queue, GTE/COP2 or TLB.'],
+    ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
+    ['Model limits', 'ℹ SPU, GTE, MMU/TLB, cache, BIOS/HLE missing', 'ℹ Model limits, not errors: SPU, GTE, MMU/TLB, cache and BIOS/HLE are not built yet. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Audio is silent; display output is a fixed 320×240 RGB888 frame.'],
+    ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run CD-ROM test programs that need the core-owned R41 image), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
     ['Save state', NA, 'Save states and rewind are not implemented in the PSX core yet (not available, not an error).'],
     ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
   ];
@@ -461,7 +461,7 @@ function timerClockFromBits(index, modeBits) {
 
 const TIMER_CLOCK_TEXT = Object.freeze({
   system: 'system clock',
-  dotclock: 'dotclock (11/7 per CPU cycle)',
+  dotclock: 'dotclock (video clock / N: N = 10/8/7/5/4 for 256/320/368/512/640 px)',
   hblank: 'HBlank (every 2154 CPU cycles)',
   'system/8': 'system clock / 8',
   stopped: 'stopped (sync gate)',
@@ -581,6 +581,203 @@ export function psxInterruptRows(interrupts, lang = 'en') {
     rows.push([`Bit ${bit} · ${name}`, value, desc]);
   }
   return rows;
+}
+
+// ---- CD-ROM (Round 35) ------------------------------------------------------
+
+const CDROM_SUBMODE_BITS = Object.freeze([
+  ['EOR', 0x01], ['Video', 0x02], ['Audio', 0x04], ['Data', 0x08],
+  ['Trigger', 0x10], ['Form2', 0x20], ['Realtime', 0x40], ['EOF', 0x80],
+]);
+const CDROM_IRQ_TYPE_TEXT = '0 None, 1 DataReady, 2 Complete, 3 Acknowledge, 4 DataEnd, 5 Error';
+
+/** CD-ROM controller rows: HSTS/index, IRQ flags, FIFOs, commands, sector header/subheader. */
+export function psxCdromRows(cdrom, lang = 'en') {
+  const na = naFor(lang);
+  const c = cdrom && typeof cdrom === 'object' ? cdrom : null;
+  const byteList = (bytes) => (Array.isArray(bytes) ? bytes.map((b) => `0x${hex2(b)}`).join(' ') : null);
+  const hsts = c && isNum(c.hsts) ? (c.hsts & 0xff) : null;
+  const index = c && isNum(c.index) ? (c.index & 0x03) : null;
+  const irqType = c && isNum(c.irqType) ? (c.irqType & 0x07) : null;
+  const irqMask = c && isNum(c.irqMask) ? (c.irqMask & 0x1f) : null;
+  const irqLine = c ? boolOrNa(c.irqLine) : null;
+  const irqName = c && typeof c.irqName === 'string' && c.irqName ? c.irqName : null;
+  const resultFifo = c && Array.isArray(c.resultFifo) ? c.resultFifo.map((b) => b & 0xff) : null;
+  const resultReadPos = c && isNum(c.resultReadPos) ? c.resultReadPos : null;
+  const paramFifo = c && Array.isArray(c.paramFifo) ? c.paramFifo.map((b) => b & 0xff) : null;
+  const commands = c && Array.isArray(c.commands) ? c.commands : null;
+  const lastEvent = c && c.lastEvent && typeof c.lastEvent === 'object' ? c.lastEvent : null;
+  const delayed = c && Array.isArray(c.delayedResponses) ? c.delayedResponses : null;
+  const dataFifo = c && c.dataFifo && typeof c.dataFifo === 'object' ? c.dataFifo : null;
+  const pendingData = c && c.pendingData && typeof c.pendingData === 'object' ? c.pendingData : null;
+  const sector = c && c.sector && typeof c.sector === 'object' ? c.sector : null;
+  const counters = c && c.counters && typeof c.counters === 'object' ? c.counters : null;
+  const imageLoaded = c ? boolOrNa(c.imageLoaded) : null;
+
+  let hstsText = na;
+  let hstsDesc = 'The snapshot does not provide the CD-ROM index/status register (1F801800h).';
+  if (hsts !== null && index !== null) {
+    const bit = (mask) => (hsts & mask) !== 0;
+    hstsText = `bank ${index} · HSTS 0x${hex2(hsts)}`;
+    hstsDesc = `HSTS bits: ADPBUSY ${bit(0x04) ? 'set' : 'clear'} · PRMEMPT ${bit(0x08) ? 'set' : 'clear'}`
+      + ` · PRMWRDY ${bit(0x10) ? 'set' : 'clear'} · RSLRRDY ${bit(0x20) ? 'set' : 'clear'}`
+      + ` · DRQSTS ${bit(0x40) ? 'set' : 'clear'} · BUSYSTS ${bit(0x80) ? 'set' : 'clear'} (BUSYSTS is never set by the core).`
+      + ' 1F801800h reads HSTS; writes only store bits 0-1 (bank), upper bits are ignored and counted.';
+  }
+
+  let irqText = na;
+  let irqDesc = 'The snapshot does not provide the CD-ROM interrupt flags (HINTSTS/HINTMSK).';
+  if (irqType !== null && irqMask !== null && irqLine !== null) {
+    irqText = `HINTSTS ${irqType} · ${irqName || NA} · HINTMSK 0x${hex2(irqMask)} · IRQ line ${irqLine ? 'asserted' : 'clear'}`;
+    irqDesc = `HINTSTS bits 0-2 interrupt type (${CDROM_IRQ_TYPE_TEXT}); HINTMSK bits 0-4 enable types 1-5; bits 5-7 read 1.`
+      + ' The CD-ROM IRQ line (HINTMSK & HINTSTS != 0) drives INTC source 2 (CDROM).';
+  }
+
+  let pendingText = na;
+  let pendingDesc = 'The snapshot does not provide queued CD-ROM responses.';
+  if (delayed !== null) {
+    pendingText = delayed.length === 0
+      ? 'none'
+      : delayed.map((event) => { const type = isNum(event.type) ? event.type & 0x07 : null; return `${type === null ? NA : cdromIrqTypeName(type)}${event.kind ? ` (${event.kind})` : ''}`; }).join(' · ');
+    pendingDesc = `${delayed.length} queued response(s); second responses and delayed events are posted only while HINTSTS is 0.`;
+  }
+
+  let lastEventText = c ? 'none' : na;
+  let lastEventDesc = 'No CD-ROM response has been posted yet.';
+  if (lastEvent) {
+    const type = isNum(lastEvent.type) ? (lastEvent.type & 0x07) : null;
+    const bytes = byteList(lastEvent.bytes);
+    lastEventText = `${lastEvent.name || (type === null ? NA : cdromIrqTypeName(type))} · ${bytes === null ? NA : bytes || 'no bytes'}`
+      + `${lastEvent.command ? ` · ${lastEvent.command}` : ''}`;
+    lastEventDesc = `Stage ${lastEvent.stage || NA} · command ${lastEvent.command || NA} · sector LBA ${isNum(lastEvent.sectorLba) ? lastEvent.sectorLba : NA}; last response recorded by the core.`;
+  }
+
+  const paramText = paramFifo === null
+    ? na
+    : (paramFifo.length === 0 ? 'empty · 0/16' : `${paramFifo.length} byte${paramFifo.length === 1 ? '' : 's'} · ${byteList(paramFifo)} · ${paramFifo.length}/16`);
+  const resultText = resultFifo === null
+    ? na
+    : (resultFifo.length === 0
+      ? 'empty · 0/16'
+      : `${resultFifo.length} byte${resultFifo.length === 1 ? '' : 's'} · ${byteList(resultFifo)} · ${resultFifo.length}/16`);
+  const readPos = resultReadPos === null ? null : resultReadPos;
+  const resultUnread = resultFifo === null || readPos === null ? null : Math.max(0, resultFifo.length - readPos);
+
+  const dataText = dataFifo
+    ? `active · ${intOrNa(dataFifo.position)}/${intOrNa(dataFifo.size)} B · ${Array.isArray(dataFifo.nextBytes) && dataFifo.nextBytes.length ? `next ${byteList(dataFifo.nextBytes)}` : 'no bytes left (overread)'}`
+    : pendingData
+      ? `not started · ${intOrNa(pendingData.size)} B pending`
+      : (c ? 'empty' : na);
+  const dataDesc = dataFifo
+    ? `RDDATA 1F801802h: sector LBA ${isNum(dataFifo.sectorLba) ? dataFifo.sectorLba : NA} · view ${dataFifo.viewName || NA}; BFRD (HCHPCTL.7) loads the sector, DRQSTS is set while bytes remain. Preview: up to 16 next unread bytes.`
+    : pendingData
+      ? `Sector data delivered but not loaded into the FIFO: LBA ${isNum(pendingData.sectorLba) ? pendingData.sectorLba : NA} · view ${pendingData.viewName || NA} · ${intOrNa(pendingData.size)} B; writing BFRD=1 starts the data FIFO.`
+      : 'No sector data in the data FIFO; write BFRD=1 after a DataReady response to load a sector.';
+
+  const rows = [
+    ['Index / HSTS', hstsText, hstsDesc],
+    ['IRQ flags', irqText, irqDesc],
+    ['Pending responses', pendingText, pendingDesc],
+    ['Last response', lastEventText, lastEventDesc],
+    ['Parameter FIFO', paramText, '16-byte PARAMETER FIFO written at 1F801802h bank 0; the next COMMAND takes and clears it.'],
+    ['Response FIFO', resultText, resultFifo === null
+      ? 'The snapshot does not provide the CD-ROM result FIFO.'
+      : `RESULT FIFO at 1F801801h (all banks), 16-byte slot. Read position ${readPos === null ? NA : readPos} · unread ${resultUnread === null ? NA : resultUnread}; RSLRRDY is set while bytes are unread; CLRINT drains the FIFO.`],
+    ['Data FIFO', dataText, dataDesc],
+  ];
+
+  if (commands === null) {
+    rows.push(['Commands', na, 'The snapshot does not provide the CD-ROM command log.']);
+  } else if (commands.length === 0) {
+    rows.push(['Commands', 'none', 'No accepted CD-ROM COMMAND write since reset (writes while HSTS.BUSYSTS is set are ignored and counted separately).']);
+  } else {
+    rows.push(['Commands', `${commands.length} sent · last ${commands[commands.length - 1]?.name || NA}`, 'Last accepted COMMAND writes (1F801801h bank 0); newest last. Names come from the core command table.']);
+    commands.forEach((entry, i) => {
+      const name = entry && typeof entry.name === 'string' && entry.name ? entry.name : NA;
+      const code = entry && isNum(entry.command) ? `0x${hex2(entry.command & 0xff)}` : NA;
+      const params = entry && Array.isArray(entry.params) ? entry.params : null;
+      rows.push([
+        `Command ${i + 1} · ${name}`,
+        code,
+        `Parameters: ${params === null ? NA : params.length ? byteList(params) : 'none'}`,
+      ]);
+    });
+  }
+
+  if (!sector) {
+    rows.push(['Sector header', na, 'No data sector header available: no sector has been read or delivered.']);
+    rows.push(['Sector subheader', na, 'No sector subheader available: no sector has been read or delivered.']);
+    rows.push(['Sector', c ? 'none' : na, c ? 'No current sector: the core holds no decoded sector (no disc image is loaded, or no read/seek succeeded).' : 'The snapshot does not provide CD-ROM sector data.']);
+  } else if (sector.kind === 'audio') {
+    rows.push(['Sector header', na, 'Audio track sector: raw CD-DA audio has no header.']);
+    rows.push(['Sector subheader', na, 'Audio track sector: raw CD-DA audio has no subheader.']);
+    rows.push(['Sector', `LBA ${isNum(sector.lba) ? sector.lba : NA} · audio track ${isNum(sector.trackNumber) ? sector.trackNumber : NA}`, 'Current sector is an audio track (CDDA playback is a silent stub; no data FIFO).']);
+  } else {
+    const header = Array.isArray(sector.header) ? sector.header : null;
+    const subheader = Array.isArray(sector.subheader) ? sector.subheader : null;
+    const msf = sector.headerMsf && typeof sector.headerMsf === 'object'
+      ? sector.headerMsf
+      : (sector.headerBcd && typeof sector.headerBcd === 'object'
+        ? {
+          minute: bcdOrNa(sector.headerBcd.minute, na),
+          second: bcdOrNa(sector.headerBcd.second, na),
+          frame: bcdOrNa(sector.headerBcd.frame, na),
+        }
+        : null);
+    const msfText = msf ? `${fmt2(msf.minute)}:${fmt2(msf.second)}:${fmt2(msf.frame)}` : NA;
+    rows.push(['Sector header', header
+      ? `${byteList(header)} · mode ${isNum(sector.mode) ? sector.mode : NA} · MSF ${msfText}`
+      : na, 'Sector header bytes 12-15 (minutes, seconds, frames in BCD, mode) from the image pipeline; shown only when the core holds a decoded data sector.']);
+    rows.push(['Sector subheader', subheader
+      ? `${byteList(subheader)} · file ${isNum(sector.file) ? sector.file : NA} · channel ${isNum(sector.channel) ? sector.channel : NA} · submode 0x${isNum(sector.submode) ? hex2(sector.submode) : NA} · coding 0x${isNum(sector.codingInfo) ? hex2(sector.codingInfo) : NA}`
+      : na, subheader
+      ? `Submode bits: ${CDROM_SUBMODE_BITS.filter(([, mask]) => (sector.submode & mask) !== 0).map(([name]) => name).join(', ') || 'none'} · Form ${isNum(sector.form) ? sector.form : NA}.`
+      : 'No subheader bytes in the core sector state (Mode 1 sectors carry header bytes only).']);
+    rows.push(['Sector', `LBA ${isNum(sector.lba) ? sector.lba : NA} · track ${isNum(sector.trackNumber) ? sector.trackNumber : NA} · Mode ${isNum(sector.mode) ? sector.mode : NA} · Form ${isNum(sector.form) ? sector.form : NA}${sector.viewName ? ` · view ${sector.viewName}` : ''}${isNum(sector.size) ? ` · ${sector.size} B` : ''}`, `Decoded sector held by the core; IdError ${sector.idError === true ? 'set' : sector.idError === false ? 'clear' : NA}.`]);
+  }
+
+  const status = c && isNum(c.status) ? (c.status & 0xff) : null;
+  let statusText = na;
+  if (status !== null) {
+    const bits = [
+      status & 0x02 ? 'motor on' : 'motor off',
+      status & 0x10 ? 'shell open' : 'shell closed',
+      status & 0x20 ? 'reading' : 'not reading',
+      status & 0x40 ? 'seeking' : 'not seeking',
+    ];
+    statusText = bits.join(' · ');
+  }
+  const mode = c && isNum(c.mode) ? (c.mode & 0xff) : null;
+  rows.push(['Status', statusText, `Computed from the core controller flags (Motor, ShellOpen, Read, Seek); Error/IdError are only carried in response status bytes. Mode 0x${mode === null ? NA : hex2(mode)} · filter file ${c && isNum(c.filterFile) ? c.filterFile : NA} / channel ${c && isNum(c.filterChannel) ? c.filterChannel : NA} · audio muted ${yn(c && boolOrNa(c.audioMuted), na)} · paused ${yn(c && boolOrNa(c.paused), na)} · CDDA stub ${yn(c && boolOrNa(c.cddaPlayback), na)}.`]);
+  rows.push(['Position', c && (isNum(c.setlocLba) || isNum(c.positionLba) || isNum(c.lastDeliveredLba))
+    ? `SETLOC LBA ${isNum(c.setlocLba) ? c.setlocLba : NA} · position LBA ${isNum(c.positionLba) ? c.positionLba : NA} · last delivered LBA ${isNum(c.lastDeliveredLba) ? c.lastDeliveredLba : NA}`
+    : na, c && c.seeking
+    ? `Seeking: ${c.seeking.logical ? 'SeekL' : 'SeekP'} to LBA ${isNum(c.seeking.targetLba) ? c.seeking.targetLba : NA}${isNum(c.seeking.errorCode) ? ` · error code 0x${hex2(c.seeking.errorCode)}` : ''}.`
+    : 'Logical LBA from Setloc, the current seek/read position and the last delivered sector LBA.']);
+  rows.push(['Disc image', imageLoaded === null ? na : imageLoaded ? 'loaded' : 'none loaded', 'The frontend loads no CD images or BIOS data. The core-owned R41 test image (tests/psx/images/polycore-r41-cd.img) is not loaded, so CD-ROM test programs that need it are not run; commands that need a disc answer with errors (80h/40h).']);
+  rows.push(['Counters', counters
+    ? `commands ${intOrNa(counters.commands)} · command writes ${intOrNa(counters.commandWrites)} · responses ${intOrNa(counters.responses)} · sectors ${intOrNa(counters.sectorsDelivered)}`
+    : na, counters
+    ? `Filtered ${intOrNa(counters.sectorsFiltered)} · XA-ADPCM stub ${intOrNa(counters.xaAdpcmStubSectors)} · CDDA stub starts ${intOrNa(counters.audioStubStarts)} · data bytes read ${intOrNa(counters.dataBytesRead)} · ignored busy writes ${intOrNa(counters.ignoredBusyWrites)} · unknown commands ${intOrNa(counters.unknownCommands)}.`
+    : 'The snapshot does not provide CD-ROM counters.']);
+  rows.push(['Last message', c ? (typeof c.lastMessage === 'string' && c.lastMessage ? c.lastMessage : 'none') : na, 'Last note or model warning recorded by the CD-ROM core.']);
+  rows.push(['Unavailable', na, `Not available in this model or frontend: ${na} for disc image loading, audio output (Mute/Demute only set a flag; CDDA playback is a silent stub, XA-ADPCM goes to a stub counter), DMA channel 3 (stays a DMA stub), EDC/ECC verification, subchannel Q, the 8-sector buffer ring and HC05 firmware quirks.`]);
+  return rows;
+}
+
+function cdromIrqTypeName(type) {
+  return ['None', 'DataReady', 'Complete', 'Acknowledge', 'DataEnd', 'Error'][type & 0x07] || `Unknown(${type})`;
+}
+
+function bcdOrNa(value, na) {
+  if (!isNum(value)) return na;
+  const byte = value & 0xff;
+  if ((byte & 0x0f) > 9 || ((byte >>> 4) & 0x0f) > 9) return na;
+  return ((byte >>> 4) * 10) + (byte & 0x0f);
+}
+
+function fmt2(value) {
+  return isNum(value) ? String(Math.trunc(value)).padStart(2, '0') : NA;
 }
 
 /** Localized keyboard/Gamepad binding plan for the debugger Controller tab. */

@@ -21,13 +21,24 @@
 // The pad button register is always readable; SIO0 transfers bytes only while
 // the program keeps JOY_CTRL.1 (Select) active and ignores DR writes otherwise.
 //
+// Round 35 uses the Round 41 CD-ROM controller inside `PsxSystem`
+// (`machine.cdrom`): the debugger reads the index/HSTS register, HINTMSK and
+// HINTSTS IRQ flags, the parameter, result and data FIFOs, the last accepted
+// commands (small adapter log of COMMAND writes, names from the core), the
+// current sector header/subheader and the controller counters straight from
+// the core. The adapter loads NO CD image and no BIOS data: only plain-text
+// test programs that work without an image run. Programs that build the
+// CD-ROM register window (1F801800h-1F801803h) need a disc image (the four
+// core-owned R41 programs need `tests/psx/images/polycore-r41-cd.img`) and are
+// rejected with a clear error that names this limit in the UI.
+//
 // Loaded files are plain-text test programs only: PolyCore hex format
 // (`@Origin` plus 8-digit hex words, `#`/`;` comments) as produced by
 // `systems/psx/tools/psx-test-bins.js` into `tests/psx/bins/*.hex` and
 // `tests/psx/programs/*.hex`. BIOS dumps, CD images, PS-X EXE and ELF binaries
-// are rejected with a clear error. CD-ROM, SPU, GTE, MMU/TLB, cache and BIOS
-// still do not exist in the core: audio is empty and no save states are
-// implemented. Those limits are shown as notes in the UI.
+// are rejected with a clear error. SPU, GTE, MMU/TLB, cache and BIOS/HLE still
+// do not exist in the core: audio is empty and no save states are implemented.
+// Those limits and the CD-ROM model values are shown as notes in the UI.
 
 import {
   PsxBus,
@@ -46,6 +57,7 @@ import {
 } from '../../systems/psx/Gpu.js';
 import { PsxDma, DMA_CHANNEL_COUNT, DMA_CHANNEL_NAMES } from '../../systems/psx/Dma.js';
 import { PsxSystem } from '../../systems/psx/System.js';
+import { cdromIrqName } from '../../systems/psx/Cdrom.js';
 import { PAD_BUTTON } from '../../systems/psx/Pads.js';
 import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE } from '../../systems/psx/Sio.js';
 import { INPUT_BITS } from './input.js';
@@ -69,6 +81,8 @@ export const PSX_DMA_BASE_ADDRESS = 0x1f801080;
 export const PSX_DMA_END_ADDRESS = 0x1f8010ff;
 /** Number of remembered GP0 and GP1 commands for the debugger list. */
 export const PSX_GPU_COMMAND_LOG_LIMIT = 10;
+/** Number of remembered accepted CD-ROM commands for the debugger list. */
+export const PSX_CDROM_COMMAND_LOG_LIMIT = 10;
 
 const MAX_PROGRAM_BYTES = PSX_RAM_SIZE;
 const BINARY_SCAN = 64 * 1024;
@@ -125,6 +139,31 @@ function containsAscii(bytes, needle, limit = bytes.length) {
       }
     }
     if (match) return true;
+  }
+  return false;
+}
+
+/**
+ * True when program words build the CD-ROM register window 1F801800h-1F801803h
+ * (`LUI 1F80h` followed within four instructions by `ORI`/`ADDIU 1800h-1803h`
+ * on the same register). The frontend loads no CD images, so such programs
+ * (all four R41 CD-ROM test programs) cannot run here; the check is
+ * conservative and only looks at the instruction words.
+ */
+export function psxProgramUsesCdrom(words) {
+  if (!words || typeof words.length !== 'number') return false;
+  for (let i = 0; i < words.length; i++) {
+    const word = Number(words[i]) >>> 0;
+    if ((word >>> 26) !== 0x0f || (word & 0xffff) !== 0x1f80) continue;
+    const rt = (word >>> 16) & 0x1f;
+    for (let j = 1; j <= 4 && i + j < words.length; j++) {
+      const next = Number(words[i + j]) >>> 0;
+      const op = next >>> 26;
+      if ((op === 0x0d || op === 0x09) && ((next >>> 21) & 0x1f) === rt
+        && (next & 0xffff) >= 0x1800 && (next & 0xffff) <= 0x1803) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -191,7 +230,7 @@ export function parsePsxTestProgram(input) {
     return {
       ok: false,
       code: 'cd',
-      error: 'Unsupported PSX file: CD-ROM images are not supported; the core has no CD-ROM and loads plain-text test programs only',
+      error: 'Unsupported PSX file: CD-ROM images are not supported (the frontend loads no CD images or BIOS data); load a plain-text test program in PolyCore hex format',
     };
   }
 
@@ -271,7 +310,15 @@ export function parsePsxTestProgram(input) {
       error: `Invalid PSX test program: ${size} bytes at 0x${hex8(origin)} exceed the 2 MiB main RAM (physical 0x${hex8(physical)} + ${size})`,
     };
   }
-  return { ok: true, origin, words: words.slice(), wordCount: words.length, size, physical };
+  return {
+    ok: true,
+    origin,
+    words: words.slice(),
+    wordCount: words.length,
+    size,
+    physical,
+    usesCdrom: psxProgramUsesCdrom(words),
+  };
 }
 
 function emptyAudio() {
@@ -316,6 +363,8 @@ export class PsxAdapter {
     this.pads = null;
     this.sio = null;
     this.gpuCommandLog = { gp0: [], gp1: [] };
+    this.cdrom = null;
+    this.cdromCommandLog = [];
     this.program = null;
     this.romBytes = new Uint8Array(0);
     this.romHash = '';
@@ -339,6 +388,9 @@ export class PsxAdapter {
   loadROM(rom) {
     const parsed = parsePsxTestProgram(rom);
     if (!parsed.ok) throw new Error(parsed.error);
+    if (parsed.usesCdrom) {
+      throw new Error('Unsupported PSX test program: it accesses the CD-ROM controller (0x1F801800-0x1F801803) and needs a CD-ROM image. The frontend loads no CD images or BIOS data and runs only plain-text test programs that work without an image; the core-owned R41 test image stays at tests/psx/images/polycore-r41-cd.img.');
+    }
     const bytes = toBytes(rom);
     this.romBytes = bytes.slice();
     this.romHash = hashHex(fnv1a32(this.romBytes));
@@ -371,6 +423,8 @@ export class PsxAdapter {
     const machine = new PsxSystem({ bus, gpu, dma });
     this.gpuCommandLog = { gp0: [], gp1: [] };
     this._attachGpuCommandLog(gpu);
+    this.cdromCommandLog = [];
+    this._attachCdromCommandLog(machine.cdrom);
     const cpu = machine.cpu;
     cpu.reset();
     cpu.pc = this.program.entry >>> 0;
@@ -381,6 +435,7 @@ export class PsxAdapter {
     this.gpu = gpu;
     this.dma = dma;
     this.cpu = cpu;
+    this.cdrom = machine.cdrom;
     this.timers = machine.timers;
     this.intc = machine.intc;
     this.pads = machine.pads;
@@ -398,6 +453,8 @@ export class PsxAdapter {
     this.gpu = null;
     this.dma = null;
     this.machine = null;
+    this.cdrom = null;
+    this.cdromCommandLog = [];
     this.timers = null;
     this.intc = null;
     this.pads = null;
@@ -440,6 +497,25 @@ export class PsxAdapter {
       name: isGp1 ? psxGp1CommandName(word) : psxGp0CommandName(word),
     });
     if (list.length > PSX_GPU_COMMAND_LOG_LIMIT) list.shift();
+  }
+
+  /** Record accepted CD-ROM command writes (name and params from the core). */
+  _attachCdromCommandLog(cdrom) {
+    if (!cdrom || typeof cdrom._writeCommand !== 'function') return;
+    const writeCommand = cdrom._writeCommand.bind(cdrom);
+    cdrom._writeCommand = (value) => {
+      const result = writeCommand(value);
+      const last = cdrom.lastCommand;
+      if (last && typeof last === 'object') {
+        this.cdromCommandLog.push({
+          command: last.command & 0xff,
+          name: last.name || 'Unknown',
+          params: Array.isArray(last.params) ? last.params.map((byte) => byte & 0xff) : [],
+        });
+        if (this.cdromCommandLog.length > PSX_CDROM_COMMAND_LOG_LIMIT) this.cdromCommandLog.shift();
+      }
+      return result;
+    };
   }
 
   /** Copy the GPU core's current 320x240 RGB888 frame into the RGBA framebuffer. */
@@ -897,6 +973,128 @@ export class PsxAdapter {
     };
   }
 
+  /** CD-ROM controller state straight from the core; no disc image is loaded. */
+  _cdromSnapshot() {
+    const cdrom = this.cdrom;
+    if (!cdrom) return null;
+    const bytesOf = (value) => {
+      if (!value || typeof value.length !== 'number') return null;
+      return Array.from(value, (byte) => Number(byte) & 0xff);
+    };
+    const hsts = typeof cdrom._hsts === 'function' ? (cdrom._hsts() & 0xff) : null;
+    const resultFifo = bytesOf(cdrom.resultFifo) ?? [];
+    const paramFifo = bytesOf(cdrom.paramFifo) ?? [];
+    const data = cdrom.dataActive && cdrom.dataActive.bytes ? cdrom.dataActive : null;
+    let dataFifo = null;
+    if (data) {
+      const size = data.bytes.length;
+      const position = Math.max(0, Math.min(size, Number(data.pos) | 0));
+      dataFifo = {
+        size,
+        position,
+        viewName: data.meta?.viewName ?? null,
+        sectorLba: Number.isFinite(data.meta?.lba) ? data.meta.lba : null,
+        nextBytes: Array.from(data.bytes.subarray(position, position + 16), (byte) => byte & 0xff),
+      };
+    }
+    const pending = cdrom.pendingDataSector && cdrom.pendingDataSector.bytes ? {
+      size: cdrom.pendingDataSector.bytes.length,
+      sectorLba: Number.isFinite(cdrom.pendingDataSector.meta?.lba) ? cdrom.pendingDataSector.meta.lba : null,
+      viewName: cdrom.pendingDataSector.meta?.viewName ?? null,
+    } : null;
+    const rawSector = cdrom.lastSectorInfo && typeof cdrom.lastSectorInfo === 'object'
+      ? cdrom.lastSectorInfo
+      : (cdrom.lastSectorData && cdrom.lastSectorData.meta ? cdrom.lastSectorData.meta : null);
+    let sector = null;
+    if (rawSector) {
+      sector = {
+        kind: rawSector.kind || 'data',
+        lba: Number.isFinite(rawSector.lba) ? rawSector.lba : null,
+        trackNumber: Number.isFinite(rawSector.trackNumber) ? rawSector.trackNumber : null,
+        mode: Number.isFinite(rawSector.mode) ? rawSector.mode : null,
+        form: Number.isFinite(rawSector.form) ? rawSector.form : null,
+        file: Number.isFinite(rawSector.file) ? rawSector.file : null,
+        channel: Number.isFinite(rawSector.channel) ? rawSector.channel : null,
+        submode: Number.isFinite(rawSector.submode) ? rawSector.submode : null,
+        codingInfo: Number.isFinite(rawSector.codingInfo) ? rawSector.codingInfo : null,
+        header: bytesOf(rawSector.header),
+        headerBcd: rawSector.headerBcd ? { ...rawSector.headerBcd } : null,
+        headerMsf: rawSector.headerMsf ? { ...rawSector.headerMsf } : null,
+        subheader: bytesOf(rawSector.subheader),
+        viewName: typeof rawSector.viewName === 'string' ? rawSector.viewName : null,
+        size: Number.isFinite(rawSector.size) ? rawSector.size : null,
+        idError: typeof rawSector.idError === 'boolean' ? rawSector.idError : null,
+      };
+    }
+    const mapEvent = (event) => ({
+      type: event.type & 0x07,
+      name: event.name || cdromIrqName(event.type),
+      bytes: Array.isArray(event.bytes) ? event.bytes.map((byte) => byte & 0xff) : [],
+      stage: event.stage ?? null,
+      command: event.command ?? null,
+      sectorLba: Number.isFinite(event.sectorLba) ? event.sectorLba : null,
+    });
+    const delayed = Array.isArray(cdrom.delayedResponses)
+      ? cdrom.delayedResponses.map((event) => ({
+        at: Math.trunc(event.at),
+        type: event.type & 0x07,
+        name: cdromIrqName(event.type),
+        kind: event.meta?.kind ?? null,
+      }))
+      : [];
+    const status = (cdrom.motorOn ? 0x02 : 0) | (cdrom.shellOpen ? 0x10 : 0)
+      | (cdrom.reading ? 0x20 : 0) | (cdrom.seeking ? 0x40 : 0);
+    return {
+      imageLoaded: !!cdrom.image,
+      index: cdrom.index & 0x03,
+      hsts,
+      irqMask: cdrom.irqMask & 0x1f,
+      irqType: cdrom.irqType & 0x07,
+      irqName: cdromIrqName(cdrom.irqType),
+      irqLine: !!cdrom.irqLine,
+      delayedResponses: delayed,
+      lastEvent: cdrom.lastEvent && typeof cdrom.lastEvent === 'object' ? mapEvent(cdrom.lastEvent) : null,
+      responseHistory: Array.isArray(cdrom.responseHistory)
+        ? cdrom.responseHistory.slice(-8).map(mapEvent)
+        : [],
+      paramFifo,
+      paramFifoCapacity: 16,
+      resultFifo,
+      resultReadPos: Number.isFinite(cdrom.resultReadPos) ? cdrom.resultReadPos : null,
+      dataFifo,
+      pendingData: pending,
+      commands: this.cdromCommandLog.map((entry) => ({ ...entry, params: [...entry.params] })),
+      lastCommand: cdrom.lastCommand && typeof cdrom.lastCommand === 'object' ? {
+        command: cdrom.lastCommand.command & 0xff,
+        name: cdrom.lastCommand.name || 'Unknown',
+        params: Array.isArray(cdrom.lastCommand.params)
+          ? cdrom.lastCommand.params.map((byte) => byte & 0xff) : [],
+      } : null,
+      sector,
+      status,
+      motorOn: !!cdrom.motorOn,
+      shellOpen: !!cdrom.shellOpen,
+      reading: !!cdrom.reading,
+      readingAudio: !!cdrom.readingAudio,
+      cddaPlayback: !!cdrom.cddaPlayback,
+      paused: !!cdrom.paused,
+      seeking: cdrom.seeking && typeof cdrom.seeking === 'object' ? {
+        logical: !!cdrom.seeking.logical,
+        targetLba: Number.isFinite(cdrom.seeking.targetLba) ? cdrom.seeking.targetLba : null,
+        errorCode: Number.isFinite(cdrom.seeking.errorCode) ? cdrom.seeking.errorCode : null,
+      } : null,
+      mode: cdrom.mode & 0xff,
+      audioMuted: !!cdrom.audioMuted,
+      filterFile: cdrom.filterFile & 0xff,
+      filterChannel: cdrom.filterChannel & 0xff,
+      setlocLba: Number.isFinite(cdrom.setlocLba) ? cdrom.setlocLba : null,
+      positionLba: Number.isFinite(cdrom.positionLba) ? cdrom.positionLba : null,
+      lastDeliveredLba: Number.isFinite(cdrom.lastDeliveredLba) ? cdrom.lastDeliveredLba : null,
+      lastMessage: typeof cdrom.lastMessage === 'string' ? cdrom.lastMessage : '',
+      counters: cdrom.counters && typeof cdrom.counters === 'object' ? { ...cdrom.counters } : null,
+    };
+  }
+
   /** GPU state straight from the core: GPUSTAT, registers, live VRAM, last commands. */
   _gpuSnapshot() {
     const gpu = this.gpu;
@@ -1034,6 +1232,7 @@ export class PsxAdapter {
       memory,
       gpu: this._gpuSnapshot(),
       dma: this._dmaSnapshot(),
+      cdrom: this._cdromSnapshot(),
       timers: this._timersSnapshot(),
       interrupts: this._interruptsSnapshot(),
       controller: this._controllerSnapshot(),
@@ -1056,7 +1255,7 @@ export class PsxAdapter {
       saveState: { supported: false },
       controller: { ...snap.controller, supported: true, interface: 'sio0', padModel: 'DigitalPad 5A41' },
       inputs: { supported: true, keyboard: true, gamepad: true },
-      modelLimits: Object.freeze(['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']),
+      modelLimits: Object.freeze(['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']),
     };
   }
 }

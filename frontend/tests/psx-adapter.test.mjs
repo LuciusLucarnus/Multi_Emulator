@@ -213,8 +213,10 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(typeof gfx.controller.mode, 'number', 'graphics snapshot keeps the live controller registers');
   assert.ok(gfx.controller.pad && gfx.controller.pad.present, 'graphics snapshot keeps the DigitalPad state');
   assert.equal(gfx.inputs.supported, true);
-  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']);
+  assert.deepEqual([...gfx.modelLimits], ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
   assert.equal(gfx.program.origin, 0x80010000);
+  assert.equal(typeof gfx.cdrom.hsts, 'number', 'graphics snapshot carries the live CD-ROM controller state');
+  assert.equal(gfx.cdrom.imageLoaded, false, 'the frontend loads no CD image');
   assert.equal(gfx.memory.ramSize, 2 * 1024 * 1024);
 });
 
@@ -455,11 +457,17 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /model limits, not errors/);
   assert.match(de, /keine Spielstände/);
   assert.match(en, /no save states/);
-  for (const term of ['GTE', 'MMU/TLB', 'Cache', 'cache']) {
+  for (const term of ['GTE', 'MMU/TLB', 'Cache', 'cache', 'BIOS/HLE']) {
     assert.ok(de.includes(term) || en.includes(term), `limits name ${term}`);
   }
-  assert.match(de, /Hinweis zu Timer und Controller: Dotclock 11\/7 pro CPU-Zyklus, HBlank alle 2154 CPU-Zyklen/);
-  assert.match(en, /Timer and controller note: dot clock 11\/7 per CPU cycle, HBlank every 2154 CPU cycles/);
+  assert.match(de, /Hinweis zum CD-ROM-Modell \(kein Fehler\): Timings 120\/240\/300\/600 CPU-Zyklen/);
+  assert.match(en, /CD-ROM model note \(not an error\): timings 120\/240\/300\/600 CPU cycles/);
+  assert.match(de, /Test-20h-Antwort fest 99h,02h,01h,C3h/);
+  assert.match(en, /fixed Test-20h answer 99h,02h,01h,C3h/);
+  assert.match(de, /XA-ADPCM und CDDA nur als Stubs ohne Ton, kein DMA3, keine EDC\/ECC-Prüfung, kein Subchannel-Q/);
+  assert.match(en, /XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC\/ECC check, no subchannel Q/);
+  assert.match(de, /Hinweis zu Timer und Controller: Dotclock als Videotakt geteilt durch N \(10\/8\/7\/5\/4 für 256\/320\/368\/512\/640 px\), HBlank alle 2154 CPU-Zyklen/);
+  assert.match(en, /Timer and controller note: dot clock is the video clock divided by N \(10\/8\/7\/5\/4 for 256\/320\/368\/512\/640 px\), HBlank every 2154 CPU cycles/);
   assert.match(de, /ACK-Verzögerung 100 und \/ACK-Puls 100 CPU-Zyklen/);
   assert.match(en, /ACK delay 100 and \/ACK pulse 100 CPU cycles/);
   assert.equal(formatRomInfo(null), '');
@@ -573,7 +581,8 @@ test('round 33 PSX: GPU and DMA snapshots start clean and the first frame is bla
   const gfx = adapter.getGraphicsSnapshot();
   assert.equal(gfx.kind, 'psx');
   assert.ok(gfx.gpu && gfx.dma && gfx.timers && gfx.interrupts && gfx.controller, 'graphics snapshot carries GPU, DMA, timer, INTC and controller state');
-  assert.deepEqual([...gfx.modelLimits], ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']);
+  assert.deepEqual([...gfx.modelLimits], ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  assert.equal(gfx.cdrom.imageLoaded, false);
 });
 
 test('round 33 PSX: gpu-fill.hex and gpu-rect.hex render the real 320x240 frame and log only command starts', () => {
@@ -911,4 +920,158 @@ test('round 34 PSX: runFrame maps generic input bits to the PSX DigitalPad butto
   assert.equal(adapter.getDebugSnapshot().controller.pad.buttons, 0xffff);
   assert.equal(adapter.getDebugSnapshot().inputMask, 0);
   assert.equal(PsxAdapter.coreInfo.capabilities.inputs, true);
+});
+
+// ---- Round 35: CD-ROM controller, no CD images, honest image notice ---------
+
+test('round 35 PSX: the adapter builds the core CD-ROM unit, loads no image and exposes the live controller snapshot', () => {
+  const adapter = makeProgram('gpu-fill.hex');
+  assert.equal(adapter.cdrom, adapter.machine.cdrom, 'adapter points at the core CD-ROM controller');
+  assert.equal(adapter.cdrom.image, null, 'no CD image is loaded');
+  const snap = adapter.getDebugSnapshot();
+  const cd = snap.cdrom;
+  assert.equal(cd.imageLoaded, false);
+  assert.equal(cd.image, undefined, 'no image object is exposed');
+  assert.equal(cd.index, 0);
+  assert.equal(cd.hsts, 0x18, 'reset HSTS: PRMEMPT + PRMWRDY, not busy');
+  assert.deepEqual(cd.paramFifo, []);
+  assert.deepEqual(cd.resultFifo, []);
+  assert.equal(cd.resultReadPos, 0);
+  assert.equal(cd.dataFifo, null);
+  assert.equal(cd.pendingData, null);
+  assert.equal(cd.irqMask, 0);
+  assert.equal(cd.irqType, 0);
+  assert.equal(cd.irqName, 'None');
+  assert.equal(cd.irqLine, false);
+  assert.deepEqual(cd.delayedResponses, []);
+  assert.equal(cd.lastEvent, null);
+  assert.deepEqual(cd.commands, []);
+  assert.equal(cd.lastCommand, null);
+  assert.equal(cd.sector, null);
+  assert.equal(cd.status, 0);
+  assert.equal(cd.motorOn, false);
+  assert.equal(cd.reading, false);
+  assert.equal(cd.mode, 0);
+  assert.equal(cd.lastMessage, '');
+  assert.equal(cd.counters.commands, 0);
+  assert.equal(cd.counters.commandWrites, 0);
+  const gfx = adapter.getGraphicsSnapshot();
+  assert.ok(gfx.cdrom, 'graphics snapshot carries the CD-ROM state');
+  assert.deepEqual(gfx.modelLimits, ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']);
+  // Reset keeps the snapshot clean and the controller attached.
+  adapter.reset();
+  assert.equal(adapter.getDebugSnapshot().cdrom.hsts, 0x18);
+});
+
+test('round 35 PSX: CD-ROM snapshot shows command log, result FIFO, IRQ flags and data FIFO live from the core', () => {
+  const adapter = makeProgram('gpu-fill.hex');
+  const cdrom = adapter.cdrom;
+  // Getparam (0Fh) without image: ACK with [status, mode, 00h, filterFile, filterChannel].
+  cdrom.write8(0, 0);
+  cdrom.write8(1, 0x0f);
+  let snap = adapter.getDebugSnapshot().cdrom;
+  assert.equal(snap.lastCommand.name, 'Getparam');
+  assert.equal(snap.lastCommand.command, 0x0f);
+  assert.deepEqual(snap.commands, [{ command: 0x0f, name: 'Getparam', params: [] }]);
+  assert.equal(snap.hsts & 0x80, 0x80, 'BUSYSTS set while the command is pending');
+  // A COMMAND write while busy is ignored by the core and not logged as accepted.
+  cdrom.write8(1, 0x01);
+  snap = adapter.getDebugSnapshot().cdrom;
+  assert.equal(snap.commands.length, 1, 'ignored busy write is not logged as a command');
+  assert.equal(snap.counters.ignoredBusyWrites, 1);
+  assert.match(snap.lastMessage, /ignored while BUSYSTS/);
+  cdrom.tick(200);
+  snap = adapter.getDebugSnapshot().cdrom;
+  assert.equal(snap.lastCommand.name, 'Getparam');
+  assert.equal(snap.hsts & 0x80, 0, 'BUSYSTS cleared after the model command delay');
+  assert.equal(snap.irqType, 3);
+  assert.equal(snap.irqName, 'Acknowledge');
+  assert.equal(snap.irqMask, 0);
+  assert.equal(snap.irqLine, false, 'masked HINTSTS does not assert the line');
+  assert.deepEqual(snap.resultFifo, [0x00, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal(snap.lastEvent.name, 'Acknowledge');
+  assert.equal(snap.lastEvent.command, 'Getparam');
+  assert.deepEqual(snap.lastEvent.bytes, [0x00, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal(snap.counters.commands, 1);
+  assert.equal(snap.counters.responses, 1);
+  // Unmask HINTSTS type bits (bank 1, 1F801802h): HINTMSK & HINTSTS != 0 asserts the line (INTC source 2).
+  cdrom.write8(0, 1);
+  cdrom.write8(2, 0x07);
+  snap = adapter.getDebugSnapshot().cdrom;
+  assert.equal(snap.irqMask, 0x07);
+  assert.equal(snap.irqLine, true, 'HINTMSK & HINTSTS asserts the CD-ROM IRQ line');
+  assert.equal(adapter.getDebugSnapshot().interrupts.sources[2].name, 'CDROM');
+  // Acknowledge (CLRINT, bank 1) drains the result FIFO and clears the IRQ flags.
+  cdrom.write8(3, 0x07);
+  snap = adapter.getDebugSnapshot().cdrom;
+  assert.equal(snap.irqType, 0);
+  assert.equal(snap.irqLine, false);
+  assert.deepEqual(snap.resultFifo, []);
+  assert.equal(snap.resultReadPos, 0);
+
+  // Data FIFO live: synthetic sector bytes in the core's data buffer (no image/file).
+  cdrom.dataActive = {
+    bytes: Uint8Array.from({ length: 2048 }, (_, i) => i & 0xff),
+    pos: 16,
+    meta: { viewName: 'data-2048', lba: 0 },
+  };
+  snap = adapter.getDebugSnapshot().cdrom;
+  assert.deepEqual(snap.dataFifo, {
+    size: 2048,
+    position: 16,
+    viewName: 'data-2048',
+    sectorLba: 0,
+    nextBytes: Array.from({ length: 16 }, (_, i) => (16 + i) & 0xff),
+  });
+  assert.equal(snap.hsts & 0x40, 0x40, 'DRQSTS set while data bytes remain');
+  // Reading bytes advances the snapshot position without inventing data.
+  for (let i = 0; i < 4; i++) cdrom.read8(2);
+  snap = adapter.getDebugSnapshot().cdrom;
+  assert.equal(snap.dataFifo.position, 20);
+  assert.equal(snap.dataFifo.nextBytes[0], 20);
+  assert.equal(snap.counters.dataBytesRead, 4);
+});
+
+test('round 35 PSX: the four R41 CD-ROM programs are rejected honestly; no image or BIOS is needed', () => {
+  const names = ['cdrom-commands.hex', 'cdrom-read-mode1.hex', 'cdrom-read-form2-whole.hex', 'cdrom-error-paths.hex'];
+  const image = readFileSync(new URL('../../tests/psx/images/polycore-r41-cd.img', import.meta.url));
+  assert.equal(image.length, 90 * 2352, 'core-owned R41 test image exists but is not loaded by the adapter');
+  for (const file of names) {
+    const bytes = readProg(file);
+    const parsed = parsePsxTestProgram(bytes);
+    assert.equal(parsed.ok, true, `${file} is valid PolyCore hex`);
+    assert.equal(parsed.usesCdrom, true, `${file} builds the CD-ROM register window`);
+    assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), /needs a CD-ROM image/);
+    assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), /loads no CD images or BIOS data/);
+    assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), /polycore-r41-cd\.img/);
+    const info = inspectPsxRom(bytes);
+    assert.equal(info.supported, false, `${file} is not supported without an image`);
+    assert.equal(info.code, 'cd-image-needed');
+    assert.equal(info.needsImage, true);
+    assert.equal(info.warning, null);
+    const de = formatPsxRomInfo(info, 'de');
+    const en = formatPsxRomInfo(info, 'en');
+    assert.match(de, /nicht unterstützt/);
+    assert.match(de, /R41-Test-Image/);
+    assert.match(de, /keine CD-Images/);
+    assert.match(en, /not supported/);
+    assert.match(en, /R41 test image/);
+    assert.match(en, /no CD images/);
+    assert.doesNotMatch(de, /⚠/);
+    assert.doesNotMatch(en, /⚠/);
+  }
+  // The older 18 programs and bins do not touch the CD-ROM window.
+  for (const file of ['alu.hex', 'timer-compare-irq.hex', 'pad-query.hex', 'gpu-fill.hex']) {
+    const bytes = file.startsWith('alu') ? readBin(file) : readProg(file);
+    const parsed = parsePsxTestProgram(bytes);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.usesCdrom, false, `${file} does not build the CD-ROM register window`);
+    const adapter = new PsxAdapter({ system: PSX, rom: bytes, audio: false });
+    assert.equal(adapter.cdrom.image, null);
+    assert.equal(adapter.getDebugSnapshot().cdrom.imageLoaded, false);
+  }
+  // A rejected CD-ROM program never loads a foreign image or BIOS into a core.
+  const ok = makeProgram('gpu-fill.hex');
+  assert.equal(ok.cdrom.image, null);
+  assert.throws(() => ok.loadROM(readProg('cdrom-commands.hex')), /needs a CD-ROM image/);
 });

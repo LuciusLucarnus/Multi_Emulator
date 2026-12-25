@@ -14,6 +14,7 @@ import {
   psxGpuStatusRows,
   psxGpuCommandRows,
   psxDmaRows,
+  psxCdromRows,
   psxTimerRows,
   psxInterruptRows,
   psxControllerRows,
@@ -229,29 +230,37 @@ test('round 32 PSX graphics: memory rows show KUSEG, KSEG0, KSEG1 and the unmapp
   assert.equal(psxMemoryRows({ memory: {} }).find((row) => row[0] === 'KUSEG')[2], 'The snapshot does not provide the KUSEG region.');
 });
 
-test('round 34 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO as present and only CD, SPU, GTE, MMU/TLB, cache, BIOS as ℹ missing', () => {
+test('round 35 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO/CD-ROM as present and only SPU, GTE, MMU/TLB, cache, BIOS/HLE as ℹ missing', () => {
   const rows = psxSystemRows(makeGfx());
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA · timers · INTC · SIO');
+  assert.equal(byName('Core')[1], 'R3000A · GPU · DMA · timers · INTC · SIO · CD-ROM');
   assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
   assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU and 6 OTC\)/);
   assert.match(byName('Core')[2], /three root counters\/timers/);
   assert.match(byName('Core')[2], /INTC \(I_STAT\/I_MASK/);
   assert.match(byName('Core')[2], /DigitalPad and SIO0/);
+  assert.match(byName('Core')[2], /CD-ROM controller \(HSTS\/index/);
   assert.match(byName('Program')[1], /^@0x80010000 · 47 words · 188 B · ROM 469 B · #ABCD1234$/);
   assert.match(byName('Program')[2], /PolyCore PSX hex/);
-  assert.equal(byName('Model limits')[1], 'ℹ CD, SPU, GTE, MMU/TLB, cache, BIOS missing');
-  for (const term of ['CD-ROM', 'SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS']) {
+  assert.match(byName('Program')[2], /no CD image loaded/);
+  assert.equal(byName('Model limits')[1], 'ℹ SPU, GTE, MMU/TLB, cache, BIOS/HLE missing');
+  for (const term of ['SPU', 'GTE', 'MMU/TLB', 'cache', 'BIOS/HLE']) {
     assert.ok(byName('Model limits')[2].includes(term), `desc names ${term}`);
   }
-  for (const term of ['dot clock 11/7', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
+  for (const term of ['CD-ROM model values', 'timings 120/240/300/600 CPU cycles', 'fixed Test-20h answer 99h,02h,01h,C3h', 'XA-ADPCM and CDDA are stubs without sound', 'no DMA3', 'no EDC/ECC check', 'no subchannel Q', 'the frontend loads no CD image']) {
+    assert.ok(byName('Model limits')[2].includes(term), `CD-ROM model info names ${term}`);
+  }
+  for (const term of ['video clock divided by N', '10/8/7/5/4 for 256/320/368/512/640 px', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
     assert.ok(byName('Model limits')[2].includes(term), `timer assumptions name ${term}`);
   }
-  assert.doesNotMatch(byName('Model limits')[1], /GPU|DMA|timer|INTC|controller|SIO/i, 'GPU, DMA, timer, INTC and controller are no longer listed as missing');
+  assert.doesNotMatch(byName('Model limits')[1], /CD-ROM|GPU|DMA|timer|INTC|controller|SIO/i, 'CD-ROM, GPU, DMA, timer, INTC, controller and SIO are no longer listed as missing');
   assert.match(byName('Model limits')[1], /^ℹ /);
-  assert.match(byName('BIOS / CD / EXE')[1], /^ℹ /);
-  assert.match(byName('BIOS / CD / EXE')[2], /^ℹ /);
-  assert.match(byName('BIOS / CD / EXE')[2], /PS-X EXE or ELF/);
+  assert.match(byName('Model limits')[2], /not errors/);
+  assert.match(byName('Model limits')[2], /info, not an error/);
+  assert.match(byName('BIOS/HLE / CD / EXE')[1], /^ℹ /);
+  assert.match(byName('BIOS/HLE / CD / EXE')[2], /^ℹ /);
+  assert.match(byName('BIOS/HLE / CD / EXE')[2], /No BIOS\/HLE, no CD images/);
+  assert.match(byName('BIOS/HLE / CD / EXE')[2], /PS-X EXE or ELF/);
   assert.equal(byName('Save state')[1], NA);
   assert.match(byName('Input')[1], /keyboard · Gamepad API · DigitalPad 5A41/);
   assert.match(byName('Input')[2], /Select/);
@@ -261,7 +270,7 @@ test('round 34 PSX graphics: system rows show GPU/DMA/timers/INTC/SIO as present
   const missing = psxSystemRows(null);
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
-  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /CD, SPU, GTE, MMU\/TLB, cache, BIOS missing/);
+  assert.match(missing.find((row) => row[0] === 'Model limits')[1], /SPU, GTE, MMU\/TLB, cache, BIOS\/HLE missing/);
 });
 
 test('round 33 PSX graphics: GPU status rows decode GPUSTAT ready bits, DMA request, field, interlace, direction and display area', () => {
@@ -440,7 +449,7 @@ test('round 34 PSX graphics: timer rows show counter, target, mode bits, flags, 
   assert.match(derived[0][2], /Sync on \(GATM mode 0\)/);
   assert.match(derived[0][2], /Toggle yes/);
   assert.match(derived[0][2], /Overflow yes/);
-  assert.match(derived[0][2], /Clock source dotclock \(11\/7 per CPU cycle\)/);
+  assert.match(derived[0][2], /Clock source dotclock \(video clock \/ N: N = 10\/8\/7\/5\/4 for 256\/320\/368\/512\/640 px\)/);
   assert.match(derived[2][2], /Sync on \(GATM mode 3\)/);
   assert.match(derived[2][2], /Clock source stopped \(sync gate\)/);
 
@@ -579,4 +588,185 @@ test('round 34 PSX graphics: controller binding plan exists in DE and EN and nam
   assert.match(en.find((row) => row[0] === 'Gamepad')[1], /A\/B\/X\/Y = Cross\/Circle\/Square\/Triangle/);
   assert.match(en.find((row) => row[0] === 'Gamepad')[2], /buttons 0–3 = A\/B\/X\/Y, 8 = Back\/Select, 9 = Start, 12–15 = D-pad/);
   assert.equal(psxControllerPlanRows().map((row) => row[0])[0], 'D-pad');
+});
+
+// ---- Round 35: CD-ROM tab -----------------------------------------------------
+
+function makeCdrom(overrides = {}) {
+  return {
+    imageLoaded: false,
+    index: 0,
+    hsts: 0x18,
+    irqMask: 0,
+    irqType: 0,
+    irqName: 'None',
+    irqLine: false,
+    delayedResponses: [],
+    lastEvent: null,
+    responseHistory: [],
+    paramFifo: [],
+    paramFifoCapacity: 16,
+    resultFifo: [],
+    resultReadPos: 0,
+    dataFifo: null,
+    pendingData: null,
+    commands: [],
+    lastCommand: null,
+    sector: null,
+    status: 0,
+    motorOn: false,
+    shellOpen: false,
+    reading: false,
+    readingAudio: false,
+    cddaPlayback: false,
+    paused: false,
+    seeking: null,
+    mode: 0,
+    audioMuted: false,
+    filterFile: 0,
+    filterChannel: 0,
+    setlocLba: 0,
+    positionLba: 0,
+    lastDeliveredLba: null,
+    lastMessage: '',
+    counters: {
+      commands: 0, commandWrites: 0, responses: 0, sectorsDelivered: 0, sectorsFiltered: 0,
+      xaAdpcmStubSectors: 0, audioStubStarts: 0, dataBytesRead: 0, ignoredBusyWrites: 0, unknownCommands: 0,
+    },
+    ...overrides,
+  };
+}
+
+test('round 35 PSX graphics: CD-ROM rows show index/HSTS, IRQ flags, FIFOs, commands and not available fields', () => {
+  const rows = psxCdromRows(makeCdrom());
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Index / HSTS')[1], 'bank 0 · HSTS 0x18');
+  assert.match(byName('Index / HSTS')[2], /ADPBUSY clear · PRMEMPT set · PRMWRDY set · RSLRRDY clear · DRQSTS clear · BUSYSTS clear/);
+  assert.match(byName('Index / HSTS')[2], /writes only store bits 0-1/);
+  assert.equal(byName('IRQ flags')[1], 'HINTSTS 0 · None · HINTMSK 0x00 · IRQ line clear');
+  assert.match(byName('IRQ flags')[2], /0 None, 1 DataReady, 2 Complete, 3 Acknowledge, 4 DataEnd, 5 Error/);
+  assert.match(byName('IRQ flags')[2], /INTC source 2 \(CDROM\)/);
+  assert.equal(byName('Pending responses')[1], 'none');
+  assert.equal(byName('Last response')[1], 'none');
+  assert.equal(byName('Parameter FIFO')[1], 'empty · 0/16');
+  assert.equal(byName('Response FIFO')[1], 'empty · 0/16');
+  assert.match(byName('Response FIFO')[2], /Read position 0 · unread 0/);
+  assert.equal(byName('Data FIFO')[1], 'empty');
+  assert.equal(byName('Commands')[1], 'none');
+  assert.equal(byName('Sector header')[1], NA);
+  assert.equal(byName('Sector subheader')[1], NA);
+  assert.equal(byName('Sector')[1], 'none');
+  assert.equal(byName('Disc image')[1], 'none loaded');
+  assert.match(byName('Disc image')[2], /loads no CD images or BIOS data/);
+  assert.match(byName('Disc image')[2], /polycore-r41-cd\.img/);
+  assert.equal(byName('Status')[1], 'motor off · shell closed · not reading · not seeking');
+  assert.equal(byName('Counters')[1], 'commands 0 · command writes 0 · responses 0 · sectors 0');
+  assert.equal(byName('Last message')[1], 'none');
+  assert.equal(byName('Unavailable')[1], NA);
+  const joined = rows.flat().join(' ');
+  assert.match(joined, /Not available in this model or frontend/);
+  assert.doesNotMatch(joined, /⚠/);
+
+  // Live-like state: non-empty FIFOs, commands, IRQ flags and a data sector.
+  const live = makeCdrom({
+    hsts: 0x50,
+    irqType: 3,
+    irqName: 'Acknowledge',
+    irqMask: 0x08,
+    irqLine: true,
+    delayedResponses: [{ at: 1000, type: 2, name: 'Complete', kind: 'initComplete' }],
+    lastEvent: { type: 3, name: 'Acknowledge', bytes: [0x02], stage: 'ack', command: 'Init', sectorLba: null },
+    paramFifo: [0x00, 0x02],
+    resultFifo: [0x02, 0x00, 0x20, 0x00, 0x53],
+    resultReadPos: 2,
+    commands: [
+      { command: 0x0a, name: 'Init', params: [] },
+      { command: 0x0f, name: 'Getparam', params: [] },
+      { command: 0x0e, name: 'Setmode', params: [0x20] },
+    ],
+    status: 0x22,
+    motorOn: true,
+    reading: true,
+    mode: 0x20,
+    filterFile: 3,
+    filterChannel: 2,
+    lastMessage: 'model note',
+    sector: {
+      kind: 'data', lba: 2, trackNumber: 1, mode: 2, form: 1, file: 1, channel: 1, submode: 0x08,
+      codingInfo: 0x00, header: [0x00, 0x02, 0x02, 0x02], headerBcd: { minute: 0, second: 2, frame: 2 },
+      headerMsf: { minute: 0, second: 2, frame: 2 }, subheader: [0x01, 0x01, 0x08, 0x00],
+      viewName: 'whole-2340', size: 2340, idError: false,
+    },
+    counters: {
+      commands: 3, commandWrites: 3, responses: 4, sectorsDelivered: 1, sectorsFiltered: 0,
+      xaAdpcmStubSectors: 0, audioStubStarts: 0, dataBytesRead: 64, ignoredBusyWrites: 1, unknownCommands: 0,
+    },
+  });
+  const liveRows = psxCdromRows(live);
+  const l = (name) => liveRows.find((row) => row[0] === name);
+  assert.equal(l('Index / HSTS')[1], 'bank 0 · HSTS 0x50');
+  assert.match(l('Index / HSTS')[2], /PRMEMPT clear · PRMWRDY set · RSLRRDY clear · DRQSTS set · BUSYSTS clear/);
+  assert.equal(l('IRQ flags')[1], 'HINTSTS 3 · Acknowledge · HINTMSK 0x08 · IRQ line asserted');
+  assert.equal(l('Pending responses')[1], 'Complete (initComplete)');
+  assert.equal(l('Last response')[1], 'Acknowledge · 0x02 · Init');
+  assert.equal(l('Parameter FIFO')[1], '2 bytes · 0x00 0x02 · 2/16');
+  assert.equal(l('Response FIFO')[1], '5 bytes · 0x02 0x00 0x20 0x00 0x53 · 5/16');
+  assert.match(l('Response FIFO')[2], /Read position 2 · unread 3/);
+  assert.equal(l('Commands')[1], '3 sent · last Setmode');
+  assert.equal(l('Command 1 · Init')[1], '0x0A');
+  assert.equal(l('Command 3 · Setmode')[2], 'Parameters: 0x20');
+  assert.equal(l('Sector header')[1], '0x00 0x02 0x02 0x02 · mode 2 · MSF 00:02:02');
+  assert.equal(l('Sector subheader')[1], '0x01 0x01 0x08 0x00 · file 1 · channel 1 · submode 0x08 · coding 0x00');
+  assert.match(l('Sector subheader')[2], /Submode bits: Data · Form 1/);
+  assert.equal(l('Sector')[1], 'LBA 2 · track 1 · Mode 2 · Form 1 · view whole-2340 · 2340 B');
+  assert.match(l('Sector')[2], /IdError clear/);
+  assert.equal(l('Status')[1], 'motor on · shell closed · reading · not seeking');
+  assert.match(l('Status')[2], /Mode 0x20 · filter file 3 \/ channel 2/);
+  assert.equal(l('Position')[1], 'SETLOC LBA 0 · position LBA 0 · last delivered LBA not available');
+  assert.equal(l('Counters')[1], 'commands 3 · command writes 3 · responses 4 · sectors 1');
+  assert.match(l('Counters')[2], /data bytes read 64 · ignored busy writes 1/);
+  assert.equal(l('Last message')[1], 'model note');
+
+  // Data FIFO preview with unread bytes, overread and pending data.
+  const dataRows = psxCdromRows(makeCdrom({
+    dataFifo: { size: 2048, position: 2046, viewName: 'data-2048', sectorLba: 0, nextBytes: [0xfe, 0xff] },
+  }));
+  assert.equal(dataRows.find((row) => row[0] === 'Data FIFO')[1], 'active · 2046/2048 B · next 0xFE 0xFF');
+  const overread = psxCdromRows(makeCdrom({ dataFifo: { size: 2048, position: 2048, viewName: 'data-2048', sectorLba: 0, nextBytes: [] } }));
+  assert.equal(overread.find((row) => row[0] === 'Data FIFO')[1], 'active · 2048/2048 B · no bytes left (overread)');
+  const pending = psxCdromRows(makeCdrom({ pendingData: { size: 2340, sectorLba: 2, viewName: 'whole-2340' } }));
+  assert.equal(pending.find((row) => row[0] === 'Data FIFO')[1], 'not started · 2340 B pending');
+  // Audio sector: no header/subheader invented.
+  const audio = psxCdromRows(makeCdrom({ sector: { kind: 'audio', lba: 80, trackNumber: 2 } }));
+  assert.equal(audio.find((row) => row[0] === 'Sector header')[1], NA);
+  assert.equal(audio.find((row) => row[0] === 'Sector subheader')[1], NA);
+  assert.match(audio.find((row) => row[0] === 'Sector')[1], /audio track 2/);
+});
+
+test('round 35 PSX graphics: CD-ROM rows read "nicht verfügbar" on German when the core provides nothing', () => {
+  const missing = psxCdromRows(null);
+  assert.equal(missing.find((row) => row[0] === 'Index / HSTS')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'IRQ flags')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Parameter FIFO')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Response FIFO')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Data FIFO')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Commands')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Sector header')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Sector subheader')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Sector')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Status')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Position')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Disc image')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Counters')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Last message')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Unavailable')[1], NA);
+  const de = psxCdromRows(null, 'de');
+  assert.ok(de.every((row) => row[1] === 'nicht verfügbar'));
+  const dePartial = psxCdromRows({}, 'de');
+  assert.equal(dePartial.find((row) => row[0] === 'Index / HSTS')[1], 'nicht verfügbar');
+  assert.equal(dePartial.find((row) => row[0] === 'Disc image')[1], 'nicht verfügbar');
+  assert.match(dePartial.find((row) => row[0] === 'Unavailable')[2], /nicht verfügbar/);
+  const deLive = psxCdromRows(makeCdrom({ commands: [{ command: 0x01, name: 'Getstat/Nop', params: [] }] }), 'de');
+  assert.equal(deLive.find((row) => row[0] === 'Sector header')[1], 'nicht verfügbar');
+  assert.equal(deLive.find((row) => row[0] === 'Index / HSTS')[1], 'bank 0 · HSTS 0x18');
 });

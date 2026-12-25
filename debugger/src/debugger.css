@@ -879,18 +879,24 @@
   margin-top: 8px;
 }
 
-/* PSX Round 33/34: GPU command lists, VRAM view and the Round 34 Timer,
-   Interrupts and Controller tabs. The tab strip wraps (10 tabs) so the
-   toolbar never widens the dock; the VRAM picture scrolls inside its own box
-   at 2x zoom and must never widen the panel or toolbar. */
+/* PSX Round 33/34/35: GPU command lists, VRAM view, the Round 34 Timer,
+   Interrupts and Controller tabs and the Round 35 CD-ROM tab. The tab strip
+   uses a 6-column grid (11 tabs = two balanced rows) so it never widens the
+   dock or toolbar on desktop, phone or landscape widths; the VRAM picture
+   scrolls inside its own box at 2x zoom and must never widen the panel or
+   toolbar. */
 .dbg-psx-tabs {
-  flex-wrap: wrap;
-  row-gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
 }
 
 .dbg-psx-tabs .dbg-tab {
-  flex: 1 1 auto;
-  min-width: 40px;
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dbg-psx-sub {
