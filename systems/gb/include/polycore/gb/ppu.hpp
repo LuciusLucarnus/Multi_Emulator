@@ -26,11 +26,27 @@ namespace polycore::gb {
 // SameBoy Core/memory.c + Core/display.c). In CGB mode OPRI bit 0 selects
 // the mode: 0 = CGB OAM-index priority (default), 1 = DMG X-then-OAM
 // priority; Non-CGB (DMG and DMG compatibility mode) always uses X then OAM
-// and OPRI reads $FF with writes ignored. Sprite selection scans OAM in
+// and OPRI reads $FF with writes ignored. Round 35 OPRI write timing:
+// writing OPRI changes only the readable register after the boot ROM has
+// been unmapped (unless KEY0 selects PGB mode, bit 3); the effective
+// priority latch changes immediately only while the boot ROM is mapped or
+// PGB mode is selected (SameBoy memory.c GB_IO_OPRI; Pan Docs notes late
+// writes have no instant effect). Sprite selection scans OAM in
 // order and takes the first 10 Y matches (Y only: X=0/X>=168 are hidden but
 // count, Y=0 is not selected); an active OAM DMA makes the PPU read $FF
 // and hides all sprites on that line. Mid-scanline writes
 // to LCDC/SCX/SCY/WY/WX/palettes affect the not-yet-emitted pixels.
+// Round 35 window rules: the Y condition is latched at the start of each
+// scanline while the window line counter is 0 (WY==LY, including while the
+// window is disabled); the line counter advances only on scanlines where a
+// window pixel is actually emitted and resets at VBlank/LCD off/on. WX
+// 1..6 starts the window before x=0 (left-shifted by 7-WX columns), WX=0
+// switches before the SCX fine-scroll adjustment (shifted by SCX%8, visible),
+// WX 7..166 starts at x=WX-7 and WX>=167 is invisible. On DMG silicon WX=166
+// reproduces the full-screen window shifted down by one scanline; on CGB it
+// shows the single right-edge pixel. Enabling LCDC.5 mid-line starts the
+// window at the WX trigger only if that point has not passed. CGB clearing
+// LCDC.5 resets the Y condition (Pan Docs "Window").
 // In DMG compatibility mode on CGB hardware (compat = true), BGP/OBP0/OBP1
 // index into the CGB palette RAM (BG palette 0, OBJ palettes 0/1).
 class PPU {
@@ -86,6 +102,15 @@ public:
     bool owns_register(uint8_t reg) const;
     uint8_t read_reg(uint8_t reg);
     void write_reg(uint8_t reg, uint8_t value);
+    // FF6C OPRI write. `priority_unlocked` is true while the boot ROM is
+    // mapped or PGB mode is selected (KEY0 bit 3): only then does the write
+    // update the effective priority latch; otherwise only the register
+    // changes (SameBoy memory.c; Pan Docs TO BE VERIFIED note). Direct PPU
+    // users can call write_opri(value, true) for the boot/PGB path.
+    void write_opri(uint8_t value, bool priority_unlocked);
+    void set_opri_priority_unlocked(bool unlocked) { opri_priority_unlocked_ = unlocked; }
+    bool opri_priority_unlocked() const { return opri_priority_unlocked_; }
+    bool opri_priority_dmg() const { return (opri_priority_ & 1) != 0; }
 
     uint8_t read_vram(uint16_t addr);
     void write_vram(uint16_t addr, uint8_t value);
@@ -187,6 +212,9 @@ public:
     // RAM of revisions 0/A/B/C and D (96 canonical bytes; zero on E).
     void serialize_round31(StateIO& s);
     void reset_round31_state();
+    // Round 35 extension tail: effective OPRI priority latch (1 byte).
+    void serialize_round35(StateIO& s);
+    void reset_round35_state();
     // Loads PPU state from old layouts 1/2/31-33/4 (round 1-8 formats).
     void deserialize_legacy(StateIO& s, int layout);
 
@@ -215,6 +243,11 @@ private:
     // mode the register reads $FF and writes are ignored (Pan Docs "GBC
     // Enhancements"; SameBoy memory.c GB_IO_OPRI + display.c overlay).
     uint8_t opri_ = 0;
+    // Effective object priority latch (bit 0: 0=CGB OAM index, 1=DMG X).
+    // Separate from the readable OPRI register; round 35, persisted in
+    // GB27 v7. Old states restore it from opri_.
+    uint8_t opri_priority_ = 0;
+    bool opri_priority_unlocked_ = false;  // derived, not serialized
     uint8_t cgb_revision_ = kCgbRevisionE;
     uint8_t extra_oam_[0x60] = {};
 

@@ -23,9 +23,11 @@ namespace polycore::gb {
 class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
-    // PGB1 body version stays 5 in round 33 (the frontend parses the v5 body
-    // with fixed offsets, including the 7-byte v5 Timer block). The new Timer
-    // cycle-B byte is appended only in the GB27 extension, bumped to v6.
+    // PGB1 body version stays 5 (the frontend parses the v5 body with fixed
+    // offsets, including the 7-byte v5 Timer block). Round 35 adds the
+    // effective OPRI priority latch and KEY0 to the GB27 extension, so the
+    // extension version is v7 (payload 14313 + 2 bytes); v1-v6, GB23, GB22
+    // and pre-extension v5 remain loadable.
     static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
@@ -280,6 +282,9 @@ private:
     uint8_t requested_hardware_ = 0;  // 0 auto, 1 DMG, 2 CGB
     bool double_speed_ = false;
     uint8_t key1_prepare_ = 0;
+    // FF4C KEY0 (CGB only): bit 3 selects PGB mode, which keeps OPRI writes
+    // effective after the boot ROM is unmapped (SameBoy memory.c condition).
+    uint8_t key0_ = 0;
     bool stop_switching_ = false;
     // Interrupt bits requested while the CPU is in STOP low-power halt since
     // STOP was entered. Serialized in GB27 v4 so a state saved inside STOP
@@ -409,6 +414,11 @@ private:
     void reset_round31_state();
     void serialize_round33(StateIO& s);
     void reset_round33_state();
+    void serialize_round35(StateIO& s);
+    void reset_round35_state();
+    void refresh_opri_priority_unlocked() {
+        ppu_.set_opri_priority_unlocked(boot_enabled_ || (cgb_ && (key0_ & 0x08) != 0));
+    }
     void tick_infrared_dot();
     void queue_infrared_edge(GameBoy& receiver, uint8_t level);
     void serialize(StateIO& s, bool round12_v5 = false, bool legacy_mbc5_rumble = false,

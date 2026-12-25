@@ -24,11 +24,12 @@
 //    priority), Core/timing.c GB_emulate_timer_glitch (old TAC disabled ->
 //    no enable tick; DMG disable tick; clock 1->0 tick).
 //
-// Round 34 decisions: OPRI takes effect immediately in CGB mode (SameBoy
-// model; Pan Docs marks late writes after boot as "TO BE VERIFIED"),
-// Non-CGB always uses DMG priority. The CGB enable-with-clock-change case is
-// a MODEL VALUE (no tick, following SameBoy), tested against the rejected
-// tick-on-enable variant.
+// Round 35 correction: OPRI changes the effective priority immediately only
+// while the boot ROM is mapped or PGB mode is selected (KEY0 bit 3); after
+// boot unmapping a write changes only the readable register (SameBoy
+// Core/memory.c; Pan Docs "TO BE VERIFIED: does not have an effect, at least
+// not an instant effect"). Non-CGB always uses DMG priority. CGB TAC enable
+// with clock change remains the no-tick model value (SameBoy guard).
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -204,7 +205,7 @@ uint32_t find_gb27_version(const std::vector<uint8_t>& blob, uint32_t& len) {
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 6 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 7 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -337,7 +338,7 @@ GB_TEST(round34_golden_cgb_opri1_scene) {
     f.set_cram(true, 0, 1, 0x001F);   // OBJ pal 0: red
     f.set_cram(true, 0, 2, 0x7C1F);   // magenta
     f.set_cram(true, 0, 3, 0x7FFF);   // white
-    f.ppu.write_reg(0x6C, 0x01);      // OPRI=1: DMG X-then-OAM priority in CGB
+    f.ppu.write_opri(0x01, true);     // boot/PGB OPRI write: DMG X priority
     // Same OAM layout as the OPRI=0 scene: smaller X now wins.
     f.set_obj(0, 24, 36, 1, 0x00);  // screen x=28..35, red
     f.set_obj(1, 24, 32, 2, 0x00);  // screen x=24..31, magenta
@@ -438,8 +439,20 @@ GB_TEST(round34_opri_and_overlap_both_modes) {
         CHECK_EQ(f.ppu.pixel(24, 0), kRgbGreen);
         CHECK_EQ(f.ppu.pixel(32, 0), kRgbBlue);
 
+        // Round 35: after boot the write only updates the readable register;
+        // the active priority latch stays CGB OAM-index order.
         f.ppu.write_reg(0x6C, 0x01);
         CHECK_EQ(f.ppu.read_reg(0x6C), 0x01);
+        CHECK(!f.ppu.opri_priority_dmg());
+        f.ppu.write_reg(0x40, 0x00);
+        f.render_line(0, 0x93);
+        CHECK_EQ(f.ppu.pixel(28, 0), kRgbBlue);  // negative: no instant switch
+        CHECK(f.ppu.pixel(28, 0) != kRgbGreen);
+
+        // Boot/PGB path (priority unlocked): the same write takes effect
+        // instantly (SameBoy boot_rom_finished / KEY0 bit 3 condition).
+        f.ppu.write_opri(0x01, true);
+        CHECK(f.ppu.opri_priority_dmg());
         f.ppu.write_reg(0x40, 0x00);
         f.render_line(0, 0x93);
         CHECK_EQ(f.ppu.pixel(28, 0), kRgbGreen);  // OPRI=1: smaller X wins
@@ -451,21 +464,26 @@ GB_TEST(round34_opri_and_overlap_both_modes) {
         f.ppu.write_reg(0x40, 0x00);
         f.set_obj(0, 16, 16, 1, 0x00);
         f.set_obj(1, 16, 16, 2, 0x00);
-        f.ppu.write_reg(0x6C, 0x00);
+        f.ppu.write_opri(0x00, true);
         f.render_line(0, 0x93);
         CHECK_EQ(f.ppu.pixel(8, 0), kRgbBlue);
         CHECK(f.ppu.pixel(8, 0) != kRgbGreen);
         f.ppu.write_reg(0x40, 0x00);
-        f.ppu.write_reg(0x6C, 0x01);
+        f.ppu.write_opri(0x01, true);
         f.render_line(0, 0x93);
         CHECK_EQ(f.ppu.pixel(8, 0), kRgbBlue);
         CHECK(f.ppu.pixel(8, 0) != kRgbGreen);
 
-        // Only bit 0 selects the mode.
-        f.ppu.write_reg(0x6C, 0xFF);
+        // Only bit 0 selects the mode; locked normal writes still change the
+        // register but not the latched priority.
+        f.ppu.write_opri(0xFF, true);
         CHECK_EQ(f.ppu.read_reg(0x6C), 0x01);
-        f.ppu.write_reg(0x6C, 0xFE);
+        f.ppu.write_opri(0xFE, true);
         CHECK_EQ(f.ppu.read_reg(0x6C), 0x00);
+        f.ppu.write_opri(0x01, true);
+        f.ppu.write_reg(0x6C, 0x00);
+        CHECK_EQ(f.ppu.read_reg(0x6C), 0x00);
+        CHECK(f.ppu.opri_priority_dmg());
     }
 
     // CGB hardware in DMG compatibility mode: OPRI is $FF/ignored and DMG
@@ -1024,7 +1042,7 @@ GB_TEST(round34_machine_timer_model_and_save_state_v6) {
         CHECK(gb.read(0xFF05) != 0x11);  // negative: DMG rule in compat mode
     }
 
-    // Save-state: no new fields in round 34 -> GB27 remains v6 (14313 bytes)
+    // Save-state: no new fields in round 34 -> GB27 remains v6 (14315 bytes)
     // and OPRI is already in the PGB1 body; the timer model is derived from
     // hardware_cgb_ on restore. Round-trip CGB state with OPRI=1.
     uint32_t len = 0;
@@ -1039,9 +1057,9 @@ GB_TEST(round34_machine_timer_model_and_save_state_v6) {
         prep_machine(gb);
         const std::vector<uint8_t> blob = gb.save_state();
         const uint32_t ver = find_gb27_version(blob, len);
-        CHECK_EQ(ver, 6u);
-        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u);
-        CHECK_EQ(len, 14313u);
+        CHECK_EQ(ver, 7u);
+        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u);
+        CHECK_EQ(len, 14315u);
 
         // Load into a machine that started as DMG hardware (same ROM, so the
         // ROM checksum trailer matches): restore must switch hardware_cgb_
@@ -1057,6 +1075,7 @@ GB_TEST(round34_machine_timer_model_and_save_state_v6) {
         CHECK(copy.timer().cgb_mode());
         CHECK_EQ(int(copy.read(0xFF6C)), 0x01);  // OPRI restored from body
         CHECK_EQ(int(copy.read(0xFF05)), 0x10);
+        CHECK(!copy.ppu().opri_priority_dmg());  // locked post-boot write kept 0
         CHECK(copy.save_state() == blob);
         copy.write(0xFF07, 0x00);  // selected bit3 high at saved counter 8
         CHECK_EQ(int(copy.read(0xFF05)), 0x10);
@@ -1073,8 +1092,8 @@ GB_TEST(round34_machine_timer_model_and_save_state_v6) {
         prep_machine(gb);
         const std::vector<uint8_t> blob = gb.save_state();
         uint32_t dlen = 0;
-        CHECK_EQ(find_gb27_version(blob, dlen), 6u);
-        CHECK_EQ(dlen, 14313u);
+        CHECK_EQ(find_gb27_version(blob, dlen), 7u);
+        CHECK_EQ(dlen, 14315u);
         GameBoy copy;
         CHECK_MSG(copy.set_hardware_mode(2, &error), error);
         CHECK_MSG(copy.load_rom(dmg_rom, &error), error);
@@ -1086,6 +1105,7 @@ GB_TEST(round34_machine_timer_model_and_save_state_v6) {
         CHECK(!copy.is_cgb());
         CHECK(!copy.timer().cgb_mode());
         CHECK_EQ(int(copy.read(0xFF05)), 0x10);
+        CHECK(!copy.ppu().opri_priority_dmg());  // locked post-boot write kept 0
         CHECK(copy.save_state() == blob);
         copy.write(0xFF07, 0x00);
         CHECK_EQ(int(copy.read(0xFF05)), 0x11);

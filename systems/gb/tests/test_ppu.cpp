@@ -1496,24 +1496,30 @@ GB_TEST(ppu_fifo_data_latch_and_window_edge) {
     CHECK(!off.ppu.window_started());
     CHECK_EQ(off.ppu.window_line(), 0);
 
-    // WX=166 becomes visible only at x=159: the line counter stays 0 until
-    // that pixel is actually emitted, then increments once.
+    // DMG WX=166 bug (round 35): line 0 stays BG, line 1 starts the
+    // full-width window shifted down by one scanline (window row 0). CGB
+    // normal single right-edge pixel is covered in test_round35.
     PpuFixture edge;
     edge.lcd_off();
-    edge.fill_tile(0, 0x0000, 0xFF, 0x00);
+    edge.fill_tile(0, 0x0000, 0xFF, 0x00);  // BG tile 0: index 1
+    edge.fill_tile(0, 0x0010, 0x00, 0xFF);  // window tile 1: index 2
     for (int i = 0; i < 0x400; ++i) edge.ppu.write_vram_bank(0, uint16_t(0x1800 + i), 0);
+    for (int i = 0; i < 0x400; ++i) edge.ppu.write_vram_bank(0, uint16_t(0x1C00 + i), 1);
     edge.ppu.write_reg(0x47, 0xE4);
     edge.ppu.write_reg(0x4A, 0x00);
     edge.ppu.write_reg(0x4B, 166);
     edge.ppu.write_reg(0x40, 0x00);
-    edge.ppu.write_reg(0x40, 0xB1);
-    edge.ppu.tick(80);
-    for (int guard = 0; guard < 400 && edge.ppu.pixel_cursor() < 159; ++guard) edge.ppu.tick(1);
-    CHECK_EQ(edge.ppu.pixel_cursor(), 159);
+    edge.ppu.write_reg(0x40, 0xF1);  // LCD on, window on, window map 0x9C00
+    edge.ppu.tick(80 + 300);
+    CHECK_EQ(edge.ppu.line(), 0);
+    CHECK(!edge.ppu.window_started());
     CHECK_EQ(edge.ppu.window_line(), 0);
+    CHECK_EQ(edge.ppu.pixel(0, 0), kCol1);
     int guard = 0;
-    while (edge.ppu.pixel_cursor() < 160 && guard++ < 100) edge.ppu.tick(1);
-    CHECK_EQ(edge.ppu.pixel_cursor(), 160);
+    while (!(edge.ppu.line() == 1 && edge.ppu.mode() == 0) && guard++ < 1000) edge.ppu.tick(1);
+    CHECK_EQ(edge.ppu.line(), 1);
+    CHECK_EQ(edge.ppu.pixel(0, 1), kCol2);
+    CHECK_EQ(edge.ppu.pixel(159, 1), kCol2);
     CHECK_EQ(edge.ppu.window_line(), 1);
     CHECK_EQ(edge.ppu.mode3_length(), 178);  // 172 + 6-dot window penalty
 }

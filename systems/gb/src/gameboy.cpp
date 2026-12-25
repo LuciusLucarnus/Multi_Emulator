@@ -36,6 +36,7 @@ void GameBoy::reset() {
     cgb_ = hardware_cgb_ && !dmg_compat_;
     double_speed_ = false;
     key1_prepare_ = 0;
+    key0_ = 0;
     stop_switching_ = false;
     stop_wake_irq_mask_ = 0;
     sgb_.reset();
@@ -45,6 +46,7 @@ void GameBoy::reset() {
     reset_round29_state();
     reset_round30_state();
     reset_round33_state();
+    reset_round35_state();
     rp_ = 0;
     ir_in_light_ = (ir_peer_ && (ir_peer_->rp_ & 1) != 0);
 
@@ -91,6 +93,7 @@ void GameBoy::reset() {
     tick_count_ = 0;
 
     ppu_.reset(cgb_, dmg_compat_, !boot_enabled_);
+    refresh_opri_priority_unlocked();
     apu_.set_cgb(cgb_);
     apu_.set_div_apu_level(false);
     apu_.reset();
@@ -497,7 +500,13 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             hdma_oam_phase_ = 0;
             ppu_.set_oam_dma_active(false);
             break;
-        case 0x4C:  // KEY0 (CGB only): DMG compatibility is chosen at reset
+        case 0x4C:  // KEY0 (CGB only): bit 3 selects PGB mode
+            if (hardware_cgb_) {
+                key0_ = value;
+                // SameBoy memory.c GB_IO_OPRI: (KEY0 & 8) keeps OPRI writes
+                // effective in PGB mode even after the boot ROM is unmapped.
+                refresh_opri_priority_unlocked();
+            }
             break;
         case 0x4D:  // KEY1
             if (cgb_) key1_prepare_ = uint8_t(value & 1);
@@ -639,7 +648,12 @@ uint8_t GameBoy::read_raw(uint16_t addr) {
 void GameBoy::write_raw(uint16_t addr, uint8_t value) {
     if (addr == 0xFF50) {
         // Any non-zero write unmaps the boot ROM permanently until reset.
-        if (boot_enabled_ && value != 0) boot_enabled_ = false;
+        if (boot_enabled_ && value != 0) {
+            boot_enabled_ = false;
+            // Round 35: after the boot ROM is unmapped OPRI writes no longer
+            // change the active object priority (unless PGB/KEY0 bit 3).
+            refresh_opri_priority_unlocked();
+        }
         return;
     }
     if (addr < 0x8000) {
@@ -1083,6 +1097,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         // extension payload is read; serialize_round33 overwrites it for v6,
         // older extension blocks and pre-GB22 v5 states keep it at 0.
         timer_.reset_round33_state();
+        reset_round35_state();
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
@@ -1097,10 +1112,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(tag);
             s.value(ver);
             s.value(len);
-            // Round 34 adds no new persistent timer/PPU fields: OPRI is in
-            // the PGB1 body and the timer hardware model is derived from
-            // hardware_cgb_, so GB27 stays v6 (14313 bytes) and loads v1-v6.
-            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 6) : (ver == 1);
+            // Round 35 bumps GB27 to v7: v6 payload (14313 bytes) plus the
+            // effective OPRI priority latch (1 byte) and KEY0 (1 byte).
+            // v1-v6, GB23 v1, GB22 v1 and pre-extension v5 remain loadable.
+            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 7) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
@@ -1110,10 +1125,16 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                if (ver >= 6) {
-                    // GB27 v6 = v5 payload + Timer cycle-B byte; includes the
-                    // round-27/28/29/30/31 payloads.
+                if (ver >= 7) {
+                    // GB27 v7 = v6 payload + OPRI priority latch + KEY0.
+                    serialize_round35(ext);
+                } else if (ver == 6) {
+                    // GB27 v6 = v5 payload + Timer cycle-B byte; its OPRI
+                    // register was applied immediately, so reset_round35_state
+                    // restored the effective latch from opri_ above.
                     serialize_round33(ext);
+                    ppu_.reset_round35_state();
+                    key0_ = 0;
                 } else if (ver == 5) {
                     // GB27 v5 has no Timer cycle-B byte (reset above).
                     serialize_round31(ext);
@@ -1147,6 +1168,8 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
                 reset_round29_state();
                 reset_round30_state();
                 reset_round31_state();
+                ppu_.reset_round35_state();
+                key0_ = 0;
             } else {
                 serialize_round22(ext);
                 // Old GB22 states have no round-23/27/28/29/30/31 fields; do not
@@ -1157,6 +1180,8 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
                 reset_round29_state();
                 reset_round30_state();
                 reset_round31_state();
+                ppu_.reset_round35_state();
+                key0_ = 0;
             }
             if (!ext.ok() || ext.remaining() != 0) {
                 s.fail();
@@ -1173,13 +1198,15 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             reset_round29_state();
             reset_round30_state();
             reset_round31_state();
+            ppu_.reset_round35_state();
+            key0_ = 0;
         }
     } else {
         StateIO ext;
-        serialize_round33(ext);
+        serialize_round35(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 6;  // Round 34: unchanged v6 (no new fields)
+        uint32_t ver = 7;  // Round 35: OPRI priority latch + KEY0
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1290,6 +1317,17 @@ void GameBoy::reset_round33_state() {
     timer_.reset_round33_state();
 }
 
+void GameBoy::serialize_round35(StateIO& s) {
+    serialize_round33(s);
+    ppu_.serialize_round35(s);
+    s.value(key0_);
+}
+
+void GameBoy::reset_round35_state() {
+    ppu_.reset_round35_state();
+    key0_ = 0;
+}
+
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     cart_.deserialize_legacy(s, layout);
     cpu_.deserialize_legacy(s, layout);
@@ -1381,6 +1419,7 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     reset_round30_state();
     reset_round31_state();
     reset_round33_state();
+    reset_round35_state();
 }
 
 std::vector<uint8_t> GameBoy::save_state() {
@@ -1490,6 +1529,9 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         // Round 34: timer hardware model follows the restored hardware_cgb_
         // (stored in the v5 body and all legacy layouts); no new state field.
         timer_.set_cgb(hardware_cgb_);
+        // Round 35: the OPRI unlock condition is derived from boot_enabled_
+        // (body) and KEY0 (v7 tail, 0 for legacy states).
+        refresh_opri_priority_unlocked();
         // stop_wake_irq_mask_ is restored by the GB27 v4 tail; legacy paths
         // reset it through reset_round30_state().
         cart_.restore_rumble_state(rumble_before);

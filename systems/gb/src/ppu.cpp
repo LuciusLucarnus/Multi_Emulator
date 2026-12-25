@@ -61,6 +61,8 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     bcps_ = post_boot ? 0x80 : 0;
     ocps_ = post_boot ? 0x80 : 0;
     opri_ = 0;
+    opri_priority_ = 0;
+    opri_priority_unlocked_ = !post_boot;
 
     line_ = 0;
     dot_ = 0;
@@ -224,7 +226,14 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
     switch (reg) {
         case 0x40: {
             const bool was_on = lcd_enabled();
+            const bool old_window = (lcdc_ & 0x20) != 0;
             lcdc_ = value;
+            if (cgb_ && old_window && (lcdc_ & 0x20) == 0) {
+                // Pan Docs "Window": on GBC, clearing the Window enable bit
+                // resets the Y condition; it can be set again by a later
+                // WY==LY scanline match in the same frame.
+                wy_triggered_ = 0;
+            }
             const bool now_on = lcd_enabled();
             if (!was_on && now_on) {
                 start_lcd();
@@ -293,7 +302,8 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
                 window_line_ = 0;
                 render_win_line_ = 0;
                 reset_oam_scan();
-                wy_triggered_ = (wy_ == 0) ? 1 : 0;
+                wy_triggered_ = 0;
+                latch_wy_condition();
                 mode_ = 2;
                 refresh_lyc_match();
                 update_stat_irq();
@@ -358,10 +368,22 @@ void PPU::write_reg(uint8_t reg, uint8_t value) {
             break;
         }
         case 0x6C:
-            if (cgb_) opri_ = uint8_t(value & 1);
+            write_opri(value, opri_priority_unlocked_);
             break;
         default:
             break;
+    }
+}
+
+void PPU::write_opri(uint8_t value, bool priority_unlocked) {
+    if (!cgb_) return;  // Non-CGB mode: OPRI reads $FF and ignores writes
+    opri_ = uint8_t(value & 1);
+    if (priority_unlocked) {
+        // SameBoy memory.c GB_IO_OPRI: the object priority mode changes only
+        // while the boot ROM is mapped or PGB mode is selected; after boot
+        // unmapping (normal cartridges) the write changes only the readable
+        // register, not the active priority latch.
+        opri_priority_ = opri_;
     }
 }
 
@@ -570,6 +592,17 @@ void PPU::reset_round31_state() {
     std::memset(extra_oam_, 0, sizeof(extra_oam_));
 }
 
+void PPU::serialize_round35(StateIO& s) {
+    s.value(opri_priority_);
+}
+
+void PPU::reset_round35_state() {
+    // Old states (v1-v6, GB23/GB22/v5) predate the separate effective OPRI
+    // latch: they used the register value immediately, so restore it from
+    // the OPRI register in the PGB1 body.
+    opri_priority_ = opri_;
+}
+
 void PPU::reset_oam_scan() {
     scan_count_ = 0;
     scan_index_ = 0;
@@ -602,7 +635,13 @@ void PPU::reset_oam_scan() {
 }
 
 void PPU::latch_wy_condition() {
-    if (line_ < kHeight && wy_ == uint8_t(line_)) wy_triggered_ = 1;
+    // Round 35: WY is compared with LY only while the window line counter is
+    // still 0 (the window has not rendered a row in this frame yet). Once
+    // the Y condition is latched it stays true until VBlank/LCD off (Pan
+    // Docs "Window": remains true for subsequent scanlines).
+    if (window_line_ == 0 && line_ < kHeight && wy_ == uint8_t(line_)) {
+        wy_triggered_ = 1;
+    }
 }
 
 void PPU::start_lcd() {
@@ -848,6 +887,25 @@ void PPU::begin_mode3() {
     sprite_pending_valid_ = 0;
     first_pixel_dot_ = int16_t(kMode2End + 12 + (scx_ & 7));
     mode3_length_ = int16_t(160 + 12 + (scx_ & 7));
+    // Pan Docs "Window": on monochrome systems WX=166 does not show one
+    // right-edge pixel; the window spans the entire screen but is offset
+    // vertically by one scanline. Line WY stays BG; from LY=WY+1 the full
+    // width window begins at the current window row 0, and subsequent lines
+    // continue down the window map. (Model for the documented bug; CGB keeps
+    // the normal single-pixel WX=166 behaviour below.)
+    if (dmg_silicon() && wx_ == 166 && wy_triggered_ && (lcdc_ & 0x20) != 0 &&
+        line_ > int(wy_) && window_line_ < 255) {
+        window_started_ = 1;
+        window_line_counted_ = 0;
+        render_win_line_ = window_line_;
+        bg_discard_ = 0;
+        bg_fifo_head_ = 0;
+        bg_fifo_count_ = 0;
+        bg_fetch_offset_ = 0;
+        init_bg_fetcher(true);
+        stall_dots_ = 6;
+        first_pixel_dot_ = int16_t(kMode2End + 12 + (scx_ & 7) + 6);
+    }
     set_mode(3);
 }
 
@@ -1015,7 +1073,7 @@ void PPU::push_sprite_pending() {
             // merge into the OBJ FIFO, so it also affects sprites selected
             // earlier in mode 2; BG priority is applied later in mix_pixel
             // using the winning object's attribute (masking rule, Pan Docs).
-            const bool dmg_priority = !cgb_ || (opri_ & 1) != 0;
+            const bool dmg_priority = !cgb_ || (opri_priority_ & 1) != 0;
             if (dmg_priority) {
                 const int p_sx = decode_sx(p.sx);
                 const int cur_sx = decode_sx(cur.sx);
@@ -1150,16 +1208,23 @@ void PPU::step_mode3_dot() {
     const int target = int(first_pixel_dot_) + int(pixel_x_);
     if (int(dot_) <= target) return;
 
-    // Window start: once per scanline after the WY==LY condition latched at
-    // the start of a line, at X = WX-7 (WX 0..7 all start at X=0). A WX
-    // changed backwards past its trigger point misses the window until the
-    // next line; it does not start late. Sprite fetches already in flight are
-    // kept (OBJ FIFO untouched) and happen before the next pixel is emitted.
-    const bool wx_at_trigger = (int(pixel_x_) + 7 == int(wx_)) ||
-                               (pixel_x_ == 0 && wx_ <= 7);
+    // Window start at X = WX-7 for WX 7..166 (WX=167+ never reaches the
+    // counter). WX 0..6 starts before the left edge; WX 1..6 is shifted left
+    // by 7-WX columns (discarded from the first window tile). WX=0 is
+    // switched in before the initial SCX fine-scroll adjustment (Pan Docs
+    // "Window"): with SCX%8==0 it covers the line at x=0, otherwise the
+    // first SCX%8 window columns are discarded (shifted left by SCX%8).
+    // On DMG silicon WX=166 is handled as the full-screen one-line-offset
+    // bug in begin_mode3 and must not also trigger a single pixel here.
+    const bool dmg_wx166 = dmg_silicon() && wx_ == 166;
+    const bool wx_at_trigger =
+        !dmg_wx166 &&
+        ((wx_ > 0 && wx_ <= 166 && int(pixel_x_) + 7 == int(wx_)) ||
+         (pixel_x_ == 0 && wx_ <= 6));
     if (!window_started_ && (lcdc_ & 0x20) != 0 && wy_triggered_ && wx_at_trigger) {
         window_started_ = 1;
         window_line_counted_ = 0;
+        render_win_line_ = window_line_;
         bg_fifo_head_ = 0;
         bg_fifo_count_ = 0;
         bg_fetch_offset_ = 0;
@@ -1168,9 +1233,22 @@ void PPU::step_mode3_dot() {
         // where the first tile's discard overlaps one dot (-1 dot). The
         // overlap advances the window fetcher once at window start.
         stall_dots_ = 6;
-        if (wx_ == 0 && (scx_ & 7) != 0) {
-            stall_dots_ = 5;
-            advance_bg_fetcher();
+        bg_discard_ = 0;
+        if (wx_ == 0) {
+            const uint8_t fine = uint8_t(scx_ & 7);
+            if (fine != 0) {
+                bg_discard_ = fine;
+                stall_dots_ = 5;
+            }
+        } else if (wx_ < 7) {
+            bg_discard_ = uint8_t(7 - wx_);
+        }
+        if (bg_discard_ > 0) {
+            // Left-shifted window start (WX 1..6, or WX=0 with fine SCX):
+            // prefetch two window tiles into the FIFO during the fixed
+            // window penalty so discarding the off-screen columns does not
+            // add an extra FIFO-underrun stall (Pan Docs: 6-dot penalty).
+            for (int i = 0; i < 12; ++i) advance_bg_fetcher();
         }
         return;
     }

@@ -107,7 +107,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 6u : 1u;
+            const uint32_t max_ver = is27 ? 7u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -375,8 +375,11 @@ GB_TEST(round29_apu_trigger_phase_rom) {
 GB_TEST(round29_ppu_mode3_30plus_cases) {
     // Direct cross-product: 8 SCX x 4 SCY x 7 WX x 3 WY x 2 LCDC = 1344
     // cases. Model formula: 172 + (SCX & 7) + window penalty, where the
-    // window triggers on line 1 for WY <= 1 and WX <= 166, and the penalty
-    // is 6 dots, or 5 dots for WX=0 with SCX%8 != 0 (one discard dot shared).
+    // window normally triggers on line 1 for WY <= 1 and WX <= 166, and the
+    // penalty is 6 dots, or 5 dots for WX=0 with SCX%8 != 0 (one discard dot
+    // shared). DMG WX=166 bug (round 35): line 1 shows the full window only
+    // when WY=0 (the line is shifted down by one scanline; WY=1 starts at
+    // line 2), and still costs the 6-dot window penalty plus SCX%8.
     const uint8_t scys[4] = {0, 1, 7, 255};
     const uint8_t wxs[7] = {0, 1, 7, 8, 15, 40, 166};
     int checked = 0;
@@ -386,7 +389,8 @@ GB_TEST(round29_ppu_mode3_30plus_cases) {
             for (uint8_t scy : scys) {
                 for (uint8_t wx : wxs) {
                     for (int wy = 0; wy <= 2; ++wy) {
-                        const bool win = lcdc_win && wy <= 1;
+                        const bool win = lcdc_win &&
+                            (wx == 166 ? wy == 0 : wy <= 1);
                         int expected = 172 + (scx & 7);
                         if (win) expected += (wx == 0 && (scx & 7) != 0) ? 5 : 6;
                         const int got = mode3_len_case(lcdc, uint8_t(scx), scy, wx,
@@ -406,6 +410,12 @@ GB_TEST(round29_ppu_mode3_30plus_cases) {
         CHECK_EQ(mode3_len_case(0xB1, 5, 0, wx, 0), 172 + 5);
         CHECK_EQ(mode3_len_case(0xB1, 0, 0, wx, 0), 172);
     }
+
+    // DMG WX=166: WY=0 starts the full window on line 1 (with SCX fine
+    // penalty); WY=1 does not start on line 1.
+    CHECK_EQ(mode3_len_case(0xB1, 0, 0, 166, 0), 178);
+    CHECK_EQ(mode3_len_case(0xB1, 7, 0, 166, 0), 185);
+    CHECK_EQ(mode3_len_case(0xB1, 7, 0, 166, 1), 179);
 
     // Spot checks matching the extended test ROM's 36 fixed values (A..Z,a..j).
     CHECK_EQ(mode3_len_case(0x91, 0, 0, 0, 0), 172);
@@ -559,9 +569,9 @@ GB_TEST(round29_save_state_v3_phase_and_300_frame_roundtrip) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, ver, tag));
     CHECK((std::memcmp(tag, "GB27", 4) == 0));
-    CHECK_EQ(ver, 6u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u);
-    CHECK_EQ(int(blob[size_t(start + 12 + len - 100)]), 2);  // clock_phase_ (before R30/R31/R33 tail)
+    CHECK_EQ(ver, 7u);
+    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u);
+    CHECK_EQ(int(blob[size_t(start + 12 + len - 102)]), 2);  // clock_phase_ (before R30/R31/R33/R35 tail)
 
     GameBoy copy;
     CHECK_MSG(copy.load_rom(cgb_rom, &error), error);

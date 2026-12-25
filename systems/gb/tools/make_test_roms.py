@@ -9100,6 +9100,279 @@ def make_speed_switch_pause_round31_test():
                      code_limit=0x600)
 
 
+
+# ---------------------------------------------------------------------------
+# Round 35: PPU window ROMs (one dedicated ROM + serial marker per case)
+# ---------------------------------------------------------------------------
+
+def _win35_emit_tile(a, addr, lo, hi):
+    a.ld_hl_nn(addr)
+    for _ in range(8):
+        a.ld_a_n(lo); a.ld_hl_inc_a()
+        a.ld_a_n(hi); a.ld_hl_inc_a()
+
+
+def _win35_fill(a, addr, count, tile, tag):
+    a.ld_hl_nn(addr)
+    a.ld_bc_nn(count)
+    a.label("fill_" + tag)
+    a.ld_a_n(tile)
+    a.ld_hl_inc_a()
+    a.dec_bc()
+    a.ld_a_b()
+    a.or_c()
+    a.jr_nz("fill_" + tag)
+
+
+def _win35_setup(a, *, cgb=False, scx=0, scy=0, wy=0, wx=7, lcdc=0xF1,
+                 map_kind="rows01"):
+    """Tiles: 0=colour1, 1=colour2, 2=colour3, 3=striped (2/3).
+    BG map all tile 0 (colour1). Window map rows01: row0 tile1 (colour2),
+    rows1..31 tile2 (colour3); stripe map all tile3."""
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off for VRAM setup
+    a.ldh_to(0x41)
+    a.ldh_to(0xFF)
+    a.ldh_to(0x0F)
+    _win35_emit_tile(a, 0x8000, 0xFF, 0x00)
+    _win35_emit_tile(a, 0x8010, 0x00, 0xFF)
+    _win35_emit_tile(a, 0x8020, 0xFF, 0xFF)
+    _win35_emit_tile(a, 0x8030, 0x0F, 0xFF)
+    _win35_fill(a, 0x9800, 1024, 0, "bg")
+    if map_kind == "rows01":
+        _win35_fill(a, 0x9C00, 1024, 1, "win0")
+        _win35_fill(a, 0x9C20, 992, 2, "win1")
+    elif map_kind == "stripe":
+        _win35_fill(a, 0x9C00, 1024, 3, "wins")
+    else:
+        raise ValueError(map_kind)
+    a.ld_a_n(0xE4)
+    a.ldh_to(0x47)  # BGP: colour index maps to shade 0..3
+    if cgb:
+        a.ld_a_n(0x80); a.ldh_to(0x68)
+        for color in (0x7FFF, 0x03FF, 0x7FE0, 0x7C00):
+            a.ld_a_n(color & 0xFF); a.ldh_to(0x69)
+            a.ld_a_n((color >> 8) & 0xFF); a.ldh_to(0x69)
+    a.ld_a_n(scx); a.ldh_to(0x43)
+    a.ld_a_n(scy); a.ldh_to(0x42)
+    a.ld_a_n(wy); a.ldh_to(0x4A)
+    a.ld_a_n(wx); a.ldh_to(0x4B)
+    a.ld_a_n(lcdc); a.ldh_to(0x40)
+
+
+def _win35_wait_frame(a):
+    a.label("wait_frame")
+    a.label("wf_vblank")
+    a.ldh_from(0x44)
+    a.cp_n(144)
+    a.jr_c("wf_vblank")
+    a.label("wf_zero")
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jr_nz("wf_zero")
+    a.ret()
+
+
+def _win35_finish(a, marker):
+    a.ld_a_n(0x5A)
+    a.ld_nn_a(0xC010)
+    _emit_serial_text(a, marker + "OK")
+    a.jp("done")
+
+
+def _win35_static(title, marker, **kw):
+    a = Asm()
+    _win35_setup(a, **kw)
+    a.call("wait_frame")
+    a.call("wait_frame")
+    _win35_finish(a, marker)
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title=title, cart_type=0x00, rom_size_code=0x00,
+                     ram_size_code=0x00, cgb_flag=0x80 if kw.get("cgb") else 0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_win_line_counter_round35_test():
+    """DMG: WY=8, WX=7. Hidden lines 0..7 stay BG and do not advance the
+    window line counter; line 8 shows window row 0 (colour2), line 9 row 1
+    (colour3). Prints WIN35CNTOK."""
+    return _win35_static("WIN35CNT", "WIN35CNT", scx=0, wy=8, wx=7,
+                         lcdc=0xF1, map_kind="rows01")
+
+
+def make_win_wy_check_round35_test():
+    """CGB: window lines 0..3, LCDC.5 cleared on line 4 (resets Y condition,
+    counter remains 4), WY written 8 on line 4, LYC=8 re-enables the window
+    on line 8. Because the line counter is not 0, WY==LY is not checked and
+    lines 8..143 stay BG. Prints WIN35WYOK."""
+    a = Asm()
+    _win35_setup(a, cgb=True, scx=0, wy=0, wx=7, lcdc=0xF1,
+                 map_kind="rows01")
+    a.ld_a_n(4); a.ldh_to(0x45)     # LYC=4
+    a.ld_a_n(0x40); a.ldh_to(0x41)  # STAT LYC
+    a.ld_a_n(0x02); a.ldh_to(0xFF)  # IE STAT
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ei()
+    for _ in range(3):
+        a.call("wait_frame")
+    _win35_finish(a, "WIN35WY")
+    a.label("isr")
+    a.db(0xF5)  # push AF: main only uses A across interrupts
+    a.ldh_from(0x44)
+    a.cp_n(4)
+    a.jr_z("isr_h4")
+    # Line 8: re-enable window; WY back to 0 for the next frame.
+    a.ld_a_n(0xF1); a.ldh_to(0x40)
+    a.xor_a(); a.ldh_to(0x4A)
+    a.ld_a_n(4); a.ldh_to(0x45)
+    a.db(0xF1); a.reti()  # pop AF
+    a.label("isr_h4")
+    # Line 4: WY=8 while counter is already 4; clear LCDC.5 (CGB resets Y).
+    a.ld_a_n(8); a.ldh_to(0x4A)
+    a.ld_a_n(0xD1); a.ldh_to(0x40)
+    a.ld_a_n(8); a.ldh_to(0x45)
+    a.db(0xF1); a.reti()  # pop AF
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    isr = a.labels["isr"]
+    vector = bytes([0xC3, isr & 0xFF, (isr >> 8) & 0xFF])
+    return build_rom(32768, title="WIN35WY", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1800, extra={0x48: vector})
+
+
+def make_win_wx_range_round35_test():
+    """DMG: WY=0, WX=1 (window shifted left by 6 columns). Window map uses
+    striped tile3: columns 0..3 colour2, columns 4..7 colour3. Screen x=0
+    must show window column 6 (colour3), x=2 window column 0 (colour2).
+    Prints WIN35WXOK."""
+    return _win35_static("WIN35WX", "WIN35WX", scx=0, wy=0, wx=1,
+                         lcdc=0xF1, map_kind="stripe")
+
+
+def make_win_mode3_enable_round35_test():
+    """DMG: WX=80 (window starts at x=73), WY=0. LYC=0 disables LCDC.5;
+    LYC=20 enables LCDC.5 about 128 dots into the line (mode 3, before the
+    WX=80 trigger). Line 20 shows BG until x=72 and window from x=73; line
+    21 continues with window row 1. Prints WIN35M3OK."""
+    a = Asm()
+    _win35_setup(a, scx=0, wy=0, wx=80, lcdc=0xD1, map_kind="rows01")
+    a.xor_a(); a.ldh_to(0x45)       # LYC=0
+    a.ld_a_n(0x40); a.ldh_to(0x41)
+    a.ld_a_n(0x02); a.ldh_to(0xFF)
+    a.xor_a(); a.ldh_to(0x0F)
+    a.ei()
+    for _ in range(3):
+        a.call("wait_frame")
+    _win35_finish(a, "WIN35M3")
+    a.label("isr")
+    a.db(0xF5)  # push AF: main only uses A across interrupts
+    a.ldh_from(0x44)
+    a.cp_n(0)
+    a.jr_z("isr_l0")
+    for _ in range(12):
+        a.nop()
+    a.ld_a_n(0xF1); a.ldh_to(0x40)  # enable LCDC.5 in mode 3
+    a.xor_a(); a.ldh_to(0x45)       # LYC=0 next frame
+    a.db(0xF1); a.reti()  # pop AF
+    a.label("isr_l0")
+    a.ld_a_n(0xD1); a.ldh_to(0x40)  # window off before line 0 render
+    a.ld_a_n(20); a.ldh_to(0x45)    # LYC=20
+    a.db(0xF1); a.reti()  # pop AF
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    isr = a.labels["isr"]
+    vector = bytes([0xC3, isr & 0xFF, (isr >> 8) & 0xFF])
+    return build_rom(32768, title="WIN35M3", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800, extra={0x48: vector})
+
+
+def make_win_midline_start_round35_test():
+    """DMG: static WY=0, WX=80. Window starts mid-line at x=73 on every
+    line; x=0..72 stay BG. Prints WIN35MIDOK."""
+    return _win35_static("WIN35MID", "WIN35MID", scx=0, wy=0, wx=80,
+                         lcdc=0xF1, map_kind="rows01")
+
+
+def make_win_edge_round35_test():
+    """DMG WX=166 bug: WY=0. Line 0 is BG; from line 1 the full-width window
+    is shifted down one scanline (line 1 = window row 0, line 2 = row 1).
+    Prints WIN35EDGEOK."""
+    return _win35_static("WIN35EDGE", "WIN35EDGE", scx=0, wy=0, wx=166,
+                         lcdc=0xF1, map_kind="rows01")
+
+
+def make_win_scx_penalty_round35_test():
+    """DMG: SCX=5, WX=10. BG is fine-scrolled 5 dots; window starts at x=3.
+    Mode 3 length is 172 + 5 + 6 = 183 dots. Prints WIN35SCXOK."""
+    return _win35_static("WIN35SCX", "WIN35SCX", scx=5, wy=0, wx=10,
+                         lcdc=0xF1, map_kind="rows01")
+
+
+def make_win_lcd_toggle_round35_test():
+    """DMG: renders a window frame, switches the LCD off and on again, then
+    renders two more frames. LCD off/on resets the window line counter and Y
+    condition, so line 0 is window row 0 (colour2), line 8 row 1 (colour3).
+    Prints WIN35LCDOK."""
+    a = Asm()
+    _win35_setup(a, scx=0, wy=0, wx=7, lcdc=0xF1, map_kind="rows01")
+    a.call("wait_frame")
+    a.call("wait_frame")
+    a.xor_a(); a.ldh_to(0x40)  # LCD off
+    a.ld_bc_nn(0x0400)
+    a.label("delay")
+    a.dec_bc()
+    a.ld_a_b()
+    a.or_c()
+    a.jr_nz("delay")
+    a.ld_a_n(0xF1); a.ldh_to(0x40)  # LCD on again
+    a.call("wait_frame")
+    a.call("wait_frame")
+    _win35_finish(a, "WIN35LCD")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="WIN35LCD", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800)
+
+
+def make_win_double_speed_round35_test():
+    """CGB double speed: switches to double speed, then WY=0, WX=15 window
+    (x=8..159) with the same colours as normal speed. Prints WIN35DSOK."""
+    a = Asm()
+    _win35_setup(a, cgb=True, scx=0, wy=0, wx=15, lcdc=0xF1,
+                 map_kind="rows01")
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)  # STOP: switch to double speed
+    a.call("wait_frame")
+    a.call("wait_frame")
+    _win35_finish(a, "WIN35DS")
+    _win35_wait_frame(a)
+    a.label("done")
+    a.jp("done")
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="WIN35DS", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1800)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -9219,6 +9492,15 @@ def main():
         "extra_oam_cgb_round31_test.gb": make_extra_oam_cgb_round31_test(),
         "extra_oam_dmg_round31_test.gb": make_extra_oam_dmg_round31_test(),
         "speed_switch_pause_round31_test.gb": make_speed_switch_pause_round31_test(),
+        "win_line_counter_round35_test.gb": make_win_line_counter_round35_test(),
+        "win_wy_check_round35_test.gb": make_win_wy_check_round35_test(),
+        "win_wx_range_round35_test.gb": make_win_wx_range_round35_test(),
+        "win_mode3_enable_round35_test.gb": make_win_mode3_enable_round35_test(),
+        "win_midline_start_round35_test.gb": make_win_midline_start_round35_test(),
+        "win_edge_round35_test.gb": make_win_edge_round35_test(),
+        "win_scx_penalty_round35_test.gb": make_win_scx_penalty_round35_test(),
+        "win_lcd_toggle_round35_test.gb": make_win_lcd_toggle_round35_test(),
+        "win_double_speed_round35_test.gb": make_win_double_speed_round35_test(),
     }
     for name, data in roms.items():
         if name in skip:
