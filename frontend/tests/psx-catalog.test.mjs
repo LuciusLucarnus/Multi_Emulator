@@ -444,8 +444,8 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
     assert.equal(t('en', 'romPicker.topic3d'), '3D pipeline');
     assert.equal(t('de', 'romPicker.topicDebug'), 'Debug-Zähler');
     assert.equal(t('en', 'romPicker.topicDebug'), 'Debug counters');
-    assert.match(t('de', 'save.loadedPsxMigrated', { slot: 1, from: 3, system: 'PSX' }), /v3.*v4/);
-    assert.match(t('en', 'save.loadedPsxMigrated', { slot: 1, from: 3, system: 'PSX' }), /v3.*v4/);
+    assert.match(t('de', 'save.loadedPsxMigrated', { slot: 1, from: 3, system: 'PSX' }), /v3.*v5/);
+    assert.match(t('en', 'save.loadedPsxMigrated', { slot: 1, from: 3, system: 'PSX' }), /v3.*v5/);
     assert.equal(t('de', 'romPicker.topicTlb'), 'TLB/MMU');
     assert.equal(t('en', 'romPicker.topicTlb'), 'TLB/MMU');
     assert.equal(t('de', 'romPicker.topicCache'), 'Cache');
@@ -479,11 +479,19 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
       assert.match(t(lang, 'romInfo.psx3dNote'), new RegExp(term), `${lang} 3D note names ${term}`);
     }
     assert.doesNotMatch(t(lang, 'romInfo.psx3dNote'), /⚠/);
-    assert.match(t(lang, 'romInfo.psxLimits'), /Spielstände v4|save states v4/, `${lang} limits name save-state v4`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Spielstände v5|save states v5/, `${lang} limits name save-state v5`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /alle 15 Blöcke|all 15 blocks/, `${lang} limits name all 15 save-state blocks`);
     assert.match(t(lang, 'romInfo.psxLimits'), /GPU\/VRAM/, `${lang} limits name GPU/VRAM in the save state`);
     assert.match(t(lang, 'romInfo.psxLimits'), /OT-Inhalt|OT content/, `${lang} limits name the OT block`);
     assert.match(t(lang, 'romInfo.psxLimits'), /Debug-Werte|debug values/, `${lang} limits name debug values`);
-    assert.match(t(lang, 'romInfo.psxLimits'), /Timer, INTC, Pad, SIO und CD-ROM sind nicht im Save-State|timers, INTC, pad, SIO and CD-ROM are not in the save state/, `${lang} limits name save-state limits`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Timer, INTC, Pads, SIO, CD-ROM|timers, INTC, pads, SIO, CD-ROM/, `${lang} limits list the R47 save-state blocks`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /v1–v4 werden migriert|v1–v4 are migrated/, `${lang} limits say v1-v4 states migrate`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Rewind[- ]Ring|Rewind ring/i, `${lang} limits name the rewind ring`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Standard 300 Frames|default 300 frames/, `${lang} limits name the default rewind length`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /bis 1800|up to 1800/, `${lang} limits name the maximum rewind length`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Quelle cpu|source cpu/, `${lang} limits name the CPU OT source`);
+    assert.match(t(lang, 'romInfo.psxLimits'), /Interrupt-Reihenfolge|interrupt order/);
+    assert.match(t(lang, 'romInfo.psx3dNote'), /Quelle cpu|source cpu/, `${lang} 3D note names the CPU OT source`);
     assert.match(t(lang, 'romInfo.psxFacts'), /SPU \(24 ADPCM/, `${lang} facts list SPU`);
     assert.match(t(lang, 'romInfo.psxFacts'), /GTE \(COP2: 32/, `${lang} facts list GTE`);
     assert.match(t(lang, 'romInfo.psxSpuNote'), /^(Hinweis zum SPU-Modell|SPU model note)/, `${lang} SPU note is an info note`);
@@ -539,23 +547,24 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
   assert.ok(html.includes('id="psx-notice"'), 'PSX notice element present');
   assert.match(html, /id="psx-notice-text"[^>]*data-i18n="psx\.notice"/);
   assert.match(html, /id="psx-fps-hint"[^>]*hidden/);
-  assert.ok(html.includes('Alle 318 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 320 Testprogramme'), 'picker fallback count is current');
 });
 
-test('round 40: frontend catalog lists 318 programs (99 PSX) with the three R46 dbg-* programs, searches 3D-Kette/dbg/r46 and the checker passes 318/318', () => {
+test('round 41: frontend catalog lists 320 programs (101 PSX) with the five R46/R47 dbg-* programs, searches dbg/irq/cpuot/r47 and the checker passes 320/320', () => {
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 318);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 318, nes: 113, gb: 83, sms: 23, psx: 99 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 318, exact: 268, partial: 48, undetermined: 2, approximate: 0 });
-  const result = checkRomCatalog({ includeDebug: true });
+  assert.equal(FRONTEND_ROM_CATALOG.length, 320);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 320, nes: 113, gb: 83, sms: 23, psx: 101 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 320, exact: 270, partial: 48, undetermined: 2, approximate: 0 });
+  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true });
   assert.equal(result.ok, true, `missing=${result.missing} extra=${result.extra} duplicates=${result.duplicates}`);
-  assert.equal(result.files.length, 318);
-  assert.equal(result.listed.length, 318);
-  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 99 });
+  assert.equal(result.files.length, 320);
+  assert.equal(result.listed.length, 320);
+  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 101 });
   assert.deepEqual(result.missing, []);
-  assert.equal(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 3);
+  assert.equal(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 5);
   assert.deepEqual(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).sort(), [
-    'psx/programs/dbg-clip.hex', 'psx/programs/dbg-ot.hex', 'psx/programs/dbg-pixels.hex',
+    'psx/programs/dbg-clip.hex', 'psx/programs/dbg-cpuot.hex', 'psx/programs/dbg-irq.hex',
+    'psx/programs/dbg-ot.hex', 'psx/programs/dbg-pixels.hex',
   ]);
   const psxFilesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.find((g) => g.id === 'psx')?.entries.map((e) => e.file) ?? [];
   const dbgFiles = ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex'];
@@ -563,18 +572,25 @@ test('round 40: frontend catalog lists 318 programs (99 PSX) with the three R46 
     const hits = psxFilesFor(query);
     for (const file of dbgFiles) assert.ok(hits.includes(file), `${query} finds ${file}`);
   }
-  assert.deepEqual(psxFilesFor('dbg').sort(), dbgFiles.slice().sort());
+  assert.deepEqual(psxFilesFor('dbg').sort(), [...dbgFiles, 'dbg-irq.hex', 'dbg-cpuot.hex'].sort());
   assert.deepEqual(psxFilesFor('r46').sort(), dbgFiles.slice().sort());
+  assert.deepEqual(psxFilesFor('r47').sort(), ['dbg-cpuot.hex', 'dbg-irq.hex']);
+  assert.ok(psxFilesFor('irq').includes('dbg-irq.hex'));
+  assert.deepEqual(psxFilesFor('cpuot'), ['dbg-cpuot.hex']);
   assert.equal(psxFilesFor('3D-Kette').length, 20);
-  for (const file of dbgFiles) {
+  for (const file of [...dbgFiles, 'dbg-irq.hex', 'dbg-cpuot.hex']) {
     const entry = catalogEntry(file);
     assert.equal(entry.topic, 'debug');
     assert.match(entry.de, /^PSX · Debug · /);
     assert.match(entry.en, /^PSX · Debug · /);
     assert.ok(catalogSummary(file, 'de').length > 20 && catalogSummary(file, 'en').length > 20);
   }
+  assert.match(catalogSummary('dbg-irq.hex', 'de'), /\[0, 1, 4, 5, 6\].*\[73h, 72h, 70h, 60h, 40h\].*2a589ae1/);
+  assert.match(catalogSummary('dbg-irq.hex', 'en'), /order \[0, 1, 4, 5, 6\].*\[73h, 72h, 70h, 60h, 40h\].*2a589ae1/);
+  assert.match(catalogSummary('dbg-cpuot.hex', 'de'), /14000h.*\[7, 11\].*500.*400.*0 DMA.*Quelle cpu.*518e2e05/);
+  assert.match(catalogSummary('dbg-cpuot.hex', 'en'), /14000h.*\[7, 11\].*500.*400.*0 DMA.*source cpu.*518e2e05/);
   assert.equal(STRINGS.de['romPicker.topicDebug'], 'Debug-Zähler');
   assert.equal(STRINGS.en['romPicker.topicDebug'], 'Debug counters');
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 318-entry frontend catalog');
+  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 320-entry frontend catalog');
 });

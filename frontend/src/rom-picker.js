@@ -69,7 +69,7 @@ const TOPIC_TERMS = Object.freeze({
   spu: 'spu audio adpcm adsr reverb sample sound ton psx playstation',
   gte: 'gte cop2 geometry transformation engine grafik grafik/vektorrechnung vektorrechnung vektor vector math matrix projection projektion flag saturation sättigung overflow',
   '3d': '3d 3d-kette 3d pipeline gte gpu polygon dreieck triangle quad viereck nclip backface tiefe depth ordering table ot slot sz3 clip clipping offscreen textur texture gouraud flat cube würfel rotierend dma',
-  debug: 'debug zähler zaehler counters counter frame hash sha256 gpu ot ordering table dma gte nclip pixels pixel clip clipping backface 3d-kette 3d pipeline 3d 3d-kette gte gpu polygon dreieck triangle dbg round 46 r46',
+  debug: 'debug zähler zaehler counters counter dbg',
   tlb: 'tlb mmu memory management unit translation lookaside buffer address translation pagetable page table entryhi entrylo0 entrylo1 pagemask context badvaddr kseg kuseg asid vpn pfn',
   cache: 'cache icache d-cache i-cache bcc biu isc isolated isolation scratchpad tag tags cache fill',
   mapper: 'mapper banking board',

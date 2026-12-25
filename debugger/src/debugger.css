@@ -1657,3 +1657,55 @@
   color: var(--dbg-text-2);
   white-space: nowrap;
 }
+
+/* Round 41: rewind controls and rows in the PSX System tab. */
+.dbg-psx-rewind {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+  margin: 4px 0 6px;
+  padding: 7px 8px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+}
+
+.dbg-psx-rewind-row,
+.dbg-psx-rewind-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dbg-psx-rewind-input {
+  flex: 0 1 96px;
+  min-width: 0;
+  width: 96px;
+  height: 26px;
+  padding: 3px 7px;
+  border: 1px solid var(--dbg-line-strong);
+  border-radius: 6px;
+  background: var(--dbg-bg);
+  color: var(--dbg-text);
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+}
+
+.dbg-psx-rewind-input:focus-visible {
+  outline: 2px solid var(--dbg-accent);
+  outline-offset: 1px;
+}
+
+.dbg-psx-rewind-input:disabled,
+.dbg-psx-rewind .dbg-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dbg-psx-rewind-info {
+  margin: 2px 0 6px;
+  overflow-wrap: anywhere;
+}

@@ -83,16 +83,17 @@ test('constants match the UI contract', () => {
   assert.equal(SAVE_PREFIX, 'polycore.v1.state');
 });
 
-test('save-state version labels distinguish NES v2, GB v5, SMS/GG v3 and PS1 v4', () => {
-  assert.deepEqual(SAVE_STATE_VERSIONS, { nes: 2, gb: 5, gbc: 5, sms: 3, gg: 3, ps1: 4 });
+test('save-state version labels distinguish NES v2, GB v5, SMS/GG v3 and PS1 v5', () => {
+  assert.deepEqual(SAVE_STATE_VERSIONS, { nes: 2, gb: 5, gbc: 5, sms: 3, gg: 3, ps1: 5 });
   assert.equal(saveStateVersionLabel('nes'), 'Save states v2');
   assert.equal(saveStateVersionLabel('gb'), 'Save states v5');
   assert.equal(saveStateVersionLabel('gbc'), 'Save states v5');
   assert.equal(saveStateVersionLabel('sms'), 'Save states v3');
   assert.equal(saveStateVersionLabel('gg'), 'Save states v3');
-  assert.equal(saveStateVersionLabel('ps1'), 'Save states v4');
-  assert.deepEqual(saveStateSlotVersion('ps1', { system: 'PSX', version: 4 }), { version: 4, latest: 4, legacy: false });
-  assert.deepEqual(saveStateSlotVersion('ps1', { system: 'PSX', version: 3 }), { version: 3, latest: 4, legacy: true });
+  assert.equal(saveStateVersionLabel('ps1'), 'Save states v5');
+  assert.deepEqual(saveStateSlotVersion('ps1', { system: 'PSX', version: 5 }), { version: 5, latest: 5, legacy: false });
+  assert.deepEqual(saveStateSlotVersion('ps1', { system: 'PSX', version: 4 }), { version: 4, latest: 5, legacy: true });
+  assert.deepEqual(saveStateSlotVersion('ps1', { system: 'PSX', version: 3 }), { version: 3, latest: 5, legacy: true });
   assert.equal(saveStateVersionLabel(null), '');
   assert.equal(saveStateVersionLabel('mock'), '');
 });

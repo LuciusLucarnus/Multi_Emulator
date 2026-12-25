@@ -40,6 +40,8 @@ import {
   psxSpuVoiceRows,
   psxTimerRows,
   psxInterruptRows,
+  psxRewindRows,
+  psxRewindSummary,
   psxControllerRows,
   psxControllerPlanRows,
   psxVramReadout,
@@ -526,7 +528,7 @@ test('round 34 PSX graphics: interrupt rows list I_STAT/I_MASK bits, IRQ line an
   };
   const rows = psxInterruptRows(interrupts);
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(rows.length, 4 + 11);
+  assert.equal(rows.length, 4 + 4 + 11);
   assert.equal(byName('I_STAT')[1], '0x000000C8');
   assert.equal(byName('I_MASK')[1], '0x000000C0');
   assert.equal(byName('IRQ line to CPU')[1], 'asserted');
@@ -534,7 +536,11 @@ test('round 34 PSX graphics: interrupt rows list I_STAT/I_MASK bits, IRQ line an
   assert.match(byName('IRQ line to CPU')[2], /Status\.IEc \(yes\) and Status\.IM2 \(yes\)/);
   assert.equal(byName('Last exception')[1], 'Interrupt (0) · EPC 0x80000200');
   assert.match(byName('Last exception')[2], /BD no · BT no · vector 0x80000080 · BadVAddr not available/);
-  assert.deepEqual(rows.slice(4).map((row) => row[0]), [
+  assert.equal(byName('Service order')[1], NA);
+  assert.equal(byName('Pending masks (I_STAT / I_MASK)')[1], 'I_STAT c8h · I_MASK c0h');
+  assert.equal(byName('Pending sources')[1], NA);
+  assert.equal(byName('Next IRQ')[1], 'none pending');
+  assert.deepEqual(rows.slice(8).map((row) => row[0]), [
     'Bit 0 · VBLANK', 'Bit 1 · GPU', 'Bit 2 · CDROM', 'Bit 3 · DMA', 'Bit 4 · TIMER0', 'Bit 5 · TIMER1',
     'Bit 6 · TIMER2', 'Bit 7 · PAD', 'Bit 8 · SIO', 'Bit 9 · SPU', 'Bit 10 · PIO',
   ]);
@@ -547,21 +553,37 @@ test('round 34 PSX graphics: interrupt rows list I_STAT/I_MASK bits, IRQ line an
 
   // Explicit source entries win; a null lastException means none since reset.
   const explicit = psxInterruptRows({
-    iStat: 0, iMask: 0, irqLine: false, causeIp2: false, cpuIec: false, cpuIm2: false,
+    iStat: 0x73, iMask: 0x73, irqLine: true, causeIp2: true, cpuIec: true, cpuIm2: true,
+    priorityOrder: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    pendingMasked: [0, 1, 4, 5, 6], pendingUnmasked: [0, 1, 4, 5, 6],
+    nextSource: 0, nextSourceName: 'VBLANK',
+    programLog: { order: [0, 1, 4, 5, 6], pendingMasks: [0x73, 0x72, 0x70, 0x60, 0x40] },
     sources: [{ bit: 4, name: 'TIMER0', status: true, mask: true, active: true }],
     lastException: null,
   });
-  assert.equal(explicit.find((row) => row[0] === 'IRQ line to CPU')[1], 'clear');
+  assert.equal(explicit.find((row) => row[0] === 'IRQ line to CPU')[1], 'asserted');
+  assert.equal(explicit.find((row) => row[0] === 'Service order')[1], '[0, 1, 4, 5, 6]');
+  assert.equal(explicit.find((row) => row[0] === 'Pending masks (I_STAT / I_MASK)')[1], '[73h, 72h, 70h, 60h, 40h]');
+  assert.match(explicit.find((row) => row[0] === 'Pending masks (I_STAT / I_MASK)')[2], /dbg-irq\.hex program log/);
+  assert.equal(explicit.find((row) => row[0] === 'Pending sources')[1], 'masked [0, 1, 4, 5, 6] · unmasked [0, 1, 4, 5, 6]');
+  assert.equal(explicit.find((row) => row[0] === 'Next IRQ')[1], 'Bit 0 · VBLANK');
   assert.equal(explicit.find((row) => row[0] === 'Bit 4 · TIMER0')[1], 'I_STAT set · I_MASK set · line active');
   assert.equal(explicit.find((row) => row[0] === 'Last exception')[1], 'none');
   assert.match(explicit.find((row) => row[0] === 'Last exception')[2], /No exception taken since reset/);
 
   const missing = psxInterruptRows(null);
-  assert.equal(missing.length, 15);
-  assert.ok(missing.slice(0, 4).every((row) => row[1] === NA));
-  assert.ok(missing.slice(4).every((row) => row[1] === 'I_STAT not available · I_MASK not available · line not available'));
+  assert.equal(missing.length, 19);
+  assert.ok(missing.slice(0, 8).every((row) => row[1] === NA));
+  assert.ok(missing.slice(8).every((row) => row[1] === 'I_STAT not available · I_MASK not available · line not available'));
   assert.equal(psxInterruptRows(null, 'de')[0][1], 'nicht verfügbar');
-  assert.equal(psxInterruptRows(null, 'de')[4][1], 'I_STAT nicht verfügbar · I_MASK nicht verfügbar · line nicht verfügbar');
+  assert.equal(psxInterruptRows(null, 'de')[8][1], 'I_STAT nicht verfügbar · I_MASK nicht verfügbar · line nicht verfügbar');
+  // Live R41 values without a program log: current I_STAT/I_MASK and next IRQ.
+  const live = psxInterruptRows({ iStat: 0x48, iMask: 0x40, irqLine: true, causeIp2: true, cpuIec: true, cpuIm2: true, priorityOrder: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], pendingMasked: [6], pendingUnmasked: [3, 6], nextSource: 6, nextSourceName: 'TIMER2', sources: [], lastException: null }, 'de');
+  assert.equal(live.find((row) => row[0] === 'Service order')[1], '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]');
+  assert.equal(live.find((row) => row[0] === 'Pending masks (I_STAT / I_MASK)')[1], 'I_STAT 48h · I_MASK 40h');
+  assert.match(live.find((row) => row[0] === 'Pending masks (I_STAT / I_MASK)')[2], /Pending masked \[6\]/);
+  assert.equal(live.find((row) => row[0] === 'Pending sources')[1], 'masked [6] · unmasked [3, 6]');
+  assert.equal(live.find((row) => row[0] === 'Next IRQ')[1], 'Bit 6 · TIMER2');
 });
 
 test('round 34 PSX graphics: controller rows show JOY_MODE/BAUD/CTRL/STAT, RX FIFO, Select, pressed buttons and not available fields', () => {
@@ -1638,8 +1660,8 @@ test('round 40 PSX graphics: 3D rows, counter table, frame hash rows and history
   assert.doesNotMatch(de.flat().join(' '), /⚠/);
 
   const hint = psx3dHint(sample);
-  assert.match(hint, /Core \(R46\): SHA-256 1a6f7cd46bc5… · 155 pixels, 2 clipped, 0 DMA blocks · OT dma6 \[7, 11\]/);
-  assert.match(psx3dHint(sample, 'de'), /Kern \(R46\): SHA-256 1a6f7cd46bc5… · 155 Pixel, 2 geclippt, 0 DMA-Blöcke · OT dma6 \[7, 11\]/);
+  assert.match(hint, /Core \(R46\/R47\): SHA-256 1a6f7cd46bc5… · 155 pixels, 2 clipped, 0 DMA blocks · OT dma6 \[7, 11\]/);
+  assert.match(psx3dHint(sample, 'de'), /Kern \(R46\/R47\): SHA-256 1a6f7cd46bc5… · 155 Pixel, 2 geclippt, 0 DMA-Blöcke · OT dma6 \[7, 11\]/);
   // Core-only activity (dbg-ot.hex: no GP0 polygon, no NCLIP, no GTE, but DMA blocks and an OT) is active too.
   const coreOnly = makeCore3dSample({
     current: { frame: 1, polygonsSent: 0, trianglesSent: 0, nclipCalls: 0, lastProjectedSz3: null },
@@ -1685,7 +1707,7 @@ test('round 40 PSX graphics: 3D rows, counter table, frame hash rows and history
   assert.match(missingHistory.missing, /not available/);
 });
 
-test('round 40 PSX graphics: OT tracker rows, hash compare and save-state v4 row (migration hint, DE/EN)', () => {
+test('round 40/41 PSX graphics: OT tracker rows, hash compare and save-state v5 row (migration hint, DE/EN)', () => {
   const sample = makeCore3dSample();
   const otRows = psx3dOtRows(sample);
   assert.deepEqual(otRows.map((row) => row[0]), ['Base', 'Slot count', 'Used slots', 'Source']);
@@ -1709,6 +1731,18 @@ test('round 40 PSX graphics: OT tracker rows, hash compare and save-state v4 row
   assert.equal(dma2[0][1], '0x00020000');
   assert.equal(dma2[2][1], '[0, 3] · 2 / 8');
   assert.equal(dma2[3][1], 'dma2');
+  const cpuOt = psx3dOtRows(makeCore3dSample({ orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' }, coreDebug: { orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' } } }));
+  assert.equal(cpuOt[0][1], '0x00014000');
+  assert.equal(cpuOt[2][1], '[7, 11] · 2 / 16');
+  assert.equal(cpuOt[3][1], 'cpu (CPU stores)');
+  assert.match(cpuOt[3][2], /cpu = CPU stores/);
+  assert.match(cpuOt[3][2], /distinguished from dma6\/dma2/);
+  assert.equal(psx3dOtRows(makeCore3dSample({ orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' }, coreDebug: { orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' } } }), 'de')[3][1], 'cpu (CPU-Stores)');
+  const cpuRows = psx3dRows(makeCore3dSample({ orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' }, coreDebug: { orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' } } }));
+  assert.equal(cpuRows.find((row) => row[0] === 'Ordering Table')[1], 'base 0x00014000 · 16 slot(s) · used [7, 11] · source cpu (CPU stores)');
+  assert.match(cpuRows.find((row) => row[0] === 'Ordering Table')[2], /cpu = CPU stores/);
+  const cpuHint = psx3dHint(makeCore3dSample({ orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' }, coreDebug: { orderingTable: { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' } } }));
+  assert.match(cpuHint, /OT cpu \(CPU stores\) \[7, 11\]/);
 
   assert.deepEqual(psxHashCompare('', ''), { state: 'empty', text: 'Enter two hashes (SHA-256, 64 hex characters) to check one run against another.' });
   assert.equal(psxHashCompare(R40_HASH_A, '').state, 'empty');
@@ -1722,23 +1756,34 @@ test('round 40 PSX graphics: OT tracker rows, hash compare and save-state v4 row
   assert.match(psxHashCompare(R40_HASH_A, R40_HASH_B, 'de').text, /Unterschiedlich/);
   assert.doesNotMatch(psxHashCompare(R40_HASH_A, R40_HASH_B).text + psxHashCompare('', '').text, /⚠/);
 
-  const v4Gfx = makeGfx({ saveState: { supported: true, version: 4, format: 'PSX save state', blocks: ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug'], migrated: false, migratedFrom: null, legacy: false } });
-  const v4Row = psxSystemRows(v4Gfx).find((row) => row[0] === 'Save state');
-  assert.equal(v4Row[1], 'v4 · 10 blocks');
-  assert.match(v4Row[2], /Core save state, version v4 with 10 blocks/);
-  assert.match(v4Row[2], /1 MiB VRAM\/GPU, DMA, OT, 2 MiB RAM and debug values/);
-  assert.match(v4Row[2], /v1–v3 states still load and are migrated to v4/);
-  assert.match(v4Row[2], /Timers, INTC, pad, SIO and CD-ROM are not part of the save state/);
+  const blocks15 = ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug', 'timers', 'intc', 'pads', 'sio', 'cdrom'];
+  const v5Gfx = makeGfx({ saveState: { supported: true, version: 5, format: 'PSX save state', blocks: blocks15, migrated: false, migratedFrom: null, legacy: false } });
+  const v5Row = psxSystemRows(v5Gfx).find((row) => row[0] === 'Save state');
+  assert.equal(v5Row[1], 'v5 · 15 blocks');
+  assert.match(v5Row[2], /Core save state, version v5 with 15 blocks/);
+  assert.match(v5Row[2], /1 MiB VRAM\/GPU, DMA, OT, 2 MiB RAM, debug values/);
+  assert.match(v5Row[2], /timers, INTC, pad, SIO and CD-ROM/);
+  assert.match(v5Row[2], /v1–v4 states still load and are migrated to v5/);
+  assert.match(v5Row[2], /Rewind ring with adjustable length \(default 300 frames, up to 1800/);
+  assert.doesNotMatch(v5Row[2], /No rewind|not part of the save state/);
+  const v5De = psxSystemRows(v5Gfx, 'de').find((row) => row[0] === 'Save state');
+  assert.equal(v5De[1], 'v5 · 15 blocks');
+  assert.match(v5De[2], /Kern-Save-State, Version v5 mit 15 Blöcken/);
+  assert.match(v5De[2], /Timer, INTC, Pad, SIO und CD-ROM/);
+  assert.match(v5De[2], /v1–v4-Stände laden weiter und werden auf v5 migriert/);
+  assert.match(v5De[2], /Rewind-Ring mit einstellbarer Länge \(Standard 300 Frames, bis 1800/);
 
-  const migratedGfx = makeGfx({ saveState: { supported: true, version: 4, blocks: ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug'], migrated: true, migratedFrom: 3, legacy: false } });
+  const migratedGfx = makeGfx({ saveState: { supported: true, version: 5, blocks: blocks15, migrated: true, migratedFrom: 4, legacy: false } });
   const migratedRow = psxSystemRows(migratedGfx).find((row) => row[0] === 'Save state');
-  assert.match(migratedRow[1], /^v4 · 10 blocks · migrated from v3$/);
-  assert.match(migratedRow[2], /the last loaded state was v3 and was migrated to v4/);
+  assert.match(migratedRow[1], /^v5 · 15 blocks · migrated from v4$/);
+  assert.match(migratedRow[2], /the last loaded state was v4 and was migrated to v5/);
   const migratedDe = psxSystemRows(migratedGfx, 'de').find((row) => row[0] === 'Save state');
-  assert.match(migratedDe[1], /^v4 · 10 blocks · migriert von v3$/);
-  assert.match(migratedDe[2], /Hinweis: Der zuletzt geladene Stand war v3 und wurde auf v4 migriert/);
+  assert.match(migratedDe[1], /^v5 · 15 blocks · migriert von v4$/);
+  assert.match(migratedDe[2], /Hinweis: Der zuletzt geladene Stand war v4 und wurde auf v5 migriert/);
+  const migratedV3 = psxSystemRows(makeGfx({ saveState: { supported: true, version: 5, blocks: blocks15, migrated: true, migratedFrom: 3, legacy: false } })).find((row) => row[0] === 'Save state');
+  assert.match(migratedV3[2], /the last loaded state was v3 and was migrated to v5/);
 
-  const legacyGfx = makeGfx({ saveState: { supported: true, version: 4, blocks: [], migrated: true, migratedFrom: null, legacy: true } });
+  const legacyGfx = makeGfx({ saveState: { supported: true, version: 5, blocks: [], migrated: true, migratedFrom: null, legacy: true } });
   const legacyRow = psxSystemRows(legacyGfx).find((row) => row[0] === 'Save state');
   assert.match(legacyRow[1], /migrated from legacy CPU state/);
   assert.match(legacyRow[2], /a legacy CPU state without a version field/);
@@ -1746,5 +1791,75 @@ test('round 40 PSX graphics: OT tracker rows, hash compare and save-state v4 row
   const unsupportedRow = psxSystemRows(makeGfx({ saveState: { supported: false } })).find((row) => row[0] === 'Save state');
   assert.equal(unsupportedRow[1], NA);
   assert.match(unsupportedRow[2], /does not support save states/);
-  assert.doesNotMatch(psxSystemRows(v4Gfx).flat().join(' '), /⚠/);
+  assert.doesNotMatch(psxSystemRows(v5Gfx).flat().join(' '), /⚠/);
+});
+
+test('round 41 PSX graphics: rewind rows and summary show ring state, position, length, memory and single-frame step', () => {
+  const rewind = {
+    available: true,
+    enabled: true,
+    capacity: 300,
+    frames: 4,
+    entries: 4,
+    cursor: 2,
+    position: 3,
+    rewindable: 2,
+    forwardable: 1,
+    canRewind: true,
+    canForward: true,
+    seconds: 0.05,
+    fixedFrames: 300,
+    memoryBytes: 3 * 1024 * 1024,
+    fps: 60,
+    defaultFrames: 300,
+    maxFrames: 1800,
+    minFrames: 1,
+    supportsSingleStep: true,
+  };
+  const rows = psxRewindRows(rewind);
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'Rewind ring', 'Ring length', 'Ring position', 'Back / forward',
+    'Memory', 'Single-frame step', 'Frame rate', 'Default / maximum',
+  ]);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Rewind ring')[1], 'active');
+  assert.equal(byName('Ring length')[1], '300 frames · 5.0 s · fixed');
+  assert.equal(byName('Ring position')[1], '3 / 4');
+  assert.equal(byName('Back / forward')[1], '2 back · 1 forward');
+  assert.equal(byName('Memory')[1], '3.00 MB');
+  assert.equal(byName('Single-frame step')[1], 'available');
+  assert.equal(byName('Frame rate')[1], '60 fps');
+  assert.equal(byName('Default / maximum')[1], '300 / 1800');
+  assert.match(byName('Rewind ring')[2], /current state \+ 2 rewindable frames/);
+  assert.match(byName('Ring position')[2], /After a rewind, later entries stay available for stepping forward/);
+  assert.match(byName('Back / forward')[2], /1 s = 60 frames/);
+  assert.match(byName('Memory')[2], /shared VRAM\/SPU RAM strings counted once/);
+  assert.match(byName('Single-frame step')[2], /rewindFrames\(1\)/);
+  const de = psxRewindRows(rewind, 'de');
+  assert.equal(de.find((row) => row[0] === 'Rewind ring')[1], 'aktiv');
+  assert.equal(de.find((row) => row[0] === 'Ring length')[1], '300 frames · 5,0 s · fest');
+  assert.equal(de.find((row) => row[0] === 'Ring position')[1], '3 / 4');
+  assert.equal(de.find((row) => row[0] === 'Memory')[1], '3,00 MB');
+  assert.equal(de.find((row) => row[0] === 'Single-frame step')[1], 'verfügbar');
+  assert.doesNotMatch(rows.flat().join(' ') + de.flat().join(' '), /⚠/);
+
+  const summary = psxRewindSummary(rewind);
+  assert.match(summary, /^Rewind active · position 3\/4 in ring \(2 frames back, 1 forward\) · length 300 frames \(5\.0 s\) · memory 3\.00 MB · single-frame step available$/);
+  const summaryDe = psxRewindSummary(rewind, 'de');
+  assert.match(summaryDe, /^Rewind aktiv · Position 3\/4 im Ring \(2 Frames zurück, 1 vor\) · Länge 300 Frames \(5,0 s\) · Speicher 3,00 MB · Einzel-Frame-Schritt verfügbar$/);
+  assert.doesNotMatch(summary + summaryDe, /⚠/);
+
+  // Single-frame step unavailable is honest, not invented.
+  const noStep = { ...rewind, supportsSingleStep: false };
+  assert.equal(psxRewindRows(noStep).find((row) => row[0] === 'Single-frame step')[1], NA);
+  assert.match(psxRewindSummary(noStep), /single-frame step not available/);
+
+  // Missing/disabled rewind reads not available (never throws, never warns).
+  assert.match(psxRewindSummary(null), /^Rewind not available\.$/);
+  assert.match(psxRewindSummary(null, 'de'), /^Rewind nicht verfügbar\.$/);
+  assert.ok(psxRewindRows(null).slice(0, 7).every((row) => row[1] === NA));
+  assert.equal(psxRewindRows(null).find((row) => row[0] === 'Default / maximum')[1], '300 / 1800');
+  const off = psxRewindRows({ available: false, enabled: false, defaultFrames: 300, maxFrames: 1800 }, 'de');
+  assert.equal(off.find((row) => row[0] === 'Rewind ring')[1], 'aus');
+  assert.ok(psxRewindRows(null, 'de').slice(0, 7).every((row) => row[1] === 'nicht verfügbar'));
 });

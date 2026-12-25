@@ -77,9 +77,12 @@ test('round 32 PSX: core info, screen, audio and unsupported features', () => {
   // Round 33: the GPU core starts with display off, so the first frame is black
   // (no placeholder pixels).
   assert.deepEqual([...adapter.getFramebuffer().slice(0, 4)], [0, 0, 0, 255]);
-  // Round 40: core save-state v4; no rewind and no PPU mask. PSX input is a plain runFrame mask.
+  // Round 41: core save-state v5 and the core rewind ring; no PPU mask. PSX input is a plain runFrame mask.
   assert.equal(typeof adapter.saveState, 'function');
   assert.equal(typeof adapter.loadState, 'function');
+  assert.equal(typeof adapter.getRewindInfo, 'function');
+  assert.equal(typeof adapter.rewindFrames, 'function');
+  assert.equal(typeof adapter.forwardFrames, 'function');
   assert.equal(typeof adapter.captureRewind, 'undefined');
   assert.equal(typeof adapter.setPpuMask, 'undefined');
   assert.throws(() => new PsxAdapter({ rom: readBin('alu.hex') }), /needs a system descriptor/);
@@ -218,8 +221,8 @@ test('round 32 PSX: debug and graphics snapshots expose R3000A/COP0 state and no
   assert.equal(gfx.rom.hash, adapter.romHash);
   assert.equal(gfx.audio.supported, true);
   assert.equal(gfx.saveState.supported, true);
-  assert.equal(gfx.saveState.version, 4);
-  assert.deepEqual(gfx.saveState.blocks, ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug']);
+  assert.equal(gfx.saveState.version, 5);
+  assert.deepEqual(gfx.saveState.blocks, ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug', 'timers', 'intc', 'pads', 'sio', 'cdrom']);
   assert.equal(gfx.saveState.migrated, false);
   assert.equal(gfx.gpu3d.coreDebug.available, true);
   assert.equal(gfx.gpu3d.coreDebug.frameHashInfo.bytes, 230400);
@@ -469,8 +472,10 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /supported/);
   assert.match(de, /Modellgrenzen, kein Fehler/);
   assert.match(en, /model limits, not errors/);
-  assert.match(de, /Spielstände v4/);
-  assert.match(en, /save states v4/);
+  assert.match(de, /Spielstände v5/);
+  assert.match(en, /save states v5/);
+  assert.match(de, /alle 15 Blöcke/);
+  assert.match(en, /all 15 blocks/);
   for (const term of ['GTE', 'TLB', 'Cache', 'cache', 'BIOS/HLE']) {
     assert.ok(de.includes(term) || en.includes(term), `info names ${term}`);
   }
@@ -1730,26 +1735,27 @@ test('round 40 PSX: core debug values for dbg-pixels, dbg-clip and dbg-ot (hash,
   assert.match(resetGfx.frameHash, /^[0-9a-f]{64}$/);
 });
 
-test('round 40 PSX: save-state v4 round trip restores GPU/VRAM, DMA, OT, RAM and debug values; v3 states migrate', () => {
+test('round 41 PSX: save-state v5 round trip restores all 15 blocks; v4 and v3 states migrate', () => {
   const source = new PsxAdapter({ system: PSX, rom: readProgram('dbg-ot.hex'), audio: false });
   source.runFrame(0);
   const sourceGfx = source.getDebugSnapshot();
   assert.equal(sourceGfx.saveState.supported, true);
-  assert.equal(sourceGfx.saveState.version, 4);
+  assert.equal(sourceGfx.saveState.version, 5);
   assert.equal(sourceGfx.saveState.migrated, false);
   assert.equal(sourceGfx.saveState.migratedFrom, null);
-  assert.deepEqual(sourceGfx.saveState.blocks, ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug']);
+  assert.deepEqual(sourceGfx.saveState.blocks, ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug', 'timers', 'intc', 'pads', 'sio', 'cdrom']);
 
   const saved = source.saveState();
   assert.equal(saved.system, 'PSX');
-  assert.equal(saved.version, 4);
-  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'memory', 'ot', 'spu', 'tlb']);
+  assert.equal(saved.version, 5);
+  assert.equal(Object.keys(saved.blocks).length, 15);
+  assert.deepEqual(Object.keys(saved.blocks).sort(), ['cache', 'cdrom', 'cpu', 'debug', 'dma', 'gpu', 'gte', 'intc', 'memory', 'ot', 'pads', 'sio', 'spu', 'timers', 'tlb']);
 
   const restored = new PsxAdapter({ system: PSX, rom: readProgram('dbg-ot.hex'), audio: false });
   assert.equal(restored.loadState(JSON.parse(JSON.stringify(saved))), true);
   const restoredSnap = restored.getDebugSnapshot();
   assert.equal(restoredSnap.halted, true);
-  assert.equal(restoredSnap.saveState.version, 4);
+  assert.equal(restoredSnap.saveState.version, 5);
   assert.equal(restoredSnap.saveState.migrated, false);
   assert.equal(restoredSnap.gpu3d.coreDebug.frameHash, sourceGfx.gpu3d.coreDebug.frameHash);
   assert.equal(restoredSnap.gpu3d.coreDebug.lastFrame.frame, 1);
@@ -1757,29 +1763,49 @@ test('round 40 PSX: save-state v4 round trip restores GPU/VRAM, DMA, OT, RAM and
   assert.deepEqual(restoredSnap.gpu3d.coreDebug.orderingTable, { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'dma6' });
   assert.equal(restoredSnap.gpu3d.coreDebug.frames.length, 1);
 
-  // A version-3 state has no GPU/VRAM, DMA, OT, RAM or debug blocks: it loads
-  // and is migrated; the snapshot reports the hint and the next save is v4.
+  // A version-3 state has no GPU/VRAM, DMA, OT, RAM, debug or R47 blocks: it
+  // loads and is migrated; the snapshot reports the hint and the next save is v5.
   const v3 = JSON.parse(JSON.stringify(saved));
   v3.version = 3;
-  for (const key of ['gpu', 'dma', 'ot', 'memory', 'debug']) delete v3.blocks[key];
+  for (const key of ['gpu', 'dma', 'ot', 'memory', 'debug', 'timers', 'intc', 'pads', 'sio', 'cdrom']) delete v3.blocks[key];
   const migrated = new PsxAdapter({ system: PSX, rom: readProgram('dbg-pixels.hex'), audio: false });
   assert.equal(migrated.loadState(v3), true);
   const migratedSnap = migrated.getDebugSnapshot();
-  assert.equal(migratedSnap.saveState.version, 4);
+  assert.equal(migratedSnap.saveState.version, 5);
   assert.equal(migratedSnap.saveState.migrated, true);
   assert.equal(migratedSnap.saveState.migratedFrom, 3);
   assert.equal(migratedSnap.saveState.legacy, false);
-  assert.equal(migratedSnap.saveState.blocks.length, 10);
+  assert.equal(migratedSnap.saveState.blocks.length, 15);
   assert.equal(migratedSnap.gpu3d.coreDebug.available, true);
   assert.equal(migratedSnap.gpu3d.coreDebug.lastFrame, null);
   assert.deepEqual(migratedSnap.gpu3d.coreDebug.frames, []);
   assert.match(migratedSnap.gpu3d.coreDebug.frameHash, /^[0-9a-f]{64}$/);
   const resaved = migrated.saveState();
-  assert.equal(resaved.version, 4);
+  assert.equal(resaved.version, 5);
+  assert.equal(Object.keys(resaved.blocks).length, 15);
   const resavedSnap = migrated.getDebugSnapshot().saveState;
-  assert.equal(resavedSnap.version, 4);
+  assert.equal(resavedSnap.version, 5);
   assert.equal(resavedSnap.migrated, true, 'the migration hint stays for the loaded state until the next load');
   assert.equal(resavedSnap.migratedFrom, 3);
+
+  // A version-4 state (10 blocks, no timers/intc/pads/sio/cdrom) also loads
+  // migrated with v4 as source; the restored state keeps its data and the next
+  // save writes v5 with all 15 blocks.
+  const v4 = JSON.parse(JSON.stringify(saved));
+  v4.version = 4;
+  for (const key of ['timers', 'intc', 'pads', 'sio', 'cdrom']) delete v4.blocks[key];
+  const migratedV4 = new PsxAdapter({ system: PSX, rom: readProgram('dbg-ot.hex'), audio: false });
+  assert.equal(migratedV4.loadState(v4), true);
+  const migratedV4Snap = migratedV4.getDebugSnapshot();
+  assert.equal(migratedV4Snap.saveState.version, 5);
+  assert.equal(migratedV4Snap.saveState.migrated, true);
+  assert.equal(migratedV4Snap.saveState.migratedFrom, 4);
+  assert.equal(migratedV4Snap.saveState.blocks.length, 15);
+  assert.equal(migratedV4Snap.gpu3d.coreDebug.frameHash, sourceGfx.gpu3d.coreDebug.frameHash);
+  assert.deepEqual(migratedV4Snap.gpu3d.coreDebug.orderingTable, { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'dma6' });
+  const resavedV4 = migratedV4.saveState();
+  assert.equal(resavedV4.version, 5);
+  assert.equal(Object.keys(resavedV4.blocks).length, 15);
 
   // Legacy CPU-only states (no version, no blocks) are also migrated.
   const legacy = makeAdapter('alu.hex');
@@ -1788,8 +1814,113 @@ test('round 40 PSX: save-state v4 round trip restores GPU/VRAM, DMA, OT, RAM and
   assert.equal(legacySnap.saveState.migrated, true);
   assert.equal(legacySnap.saveState.migratedFrom, null);
   assert.equal(legacySnap.saveState.legacy, true);
+  assert.equal(legacySnap.saveState.version, 5);
+  assert.equal(legacySnap.saveState.blocks.length, 15);
 
   // Foreign states and bad input are rejected without touching the machine.
   assert.throws(() => legacy.loadState({ system: 'NES', version: 1 }), /Not a PlayStation save state/);
   assert.throws(() => legacy.loadState(null), /Not a PlayStation save state/);
+});
+
+test('round 41 PSX: INTC order, pending masks, next IRQ and the dbg-irq program log come from the core', () => {
+  const adapter = new PsxAdapter({ system: PSX, rom: readProgram('dbg-irq.hex'), audio: false });
+  adapter.runFrame(0);
+  const gfx = adapter.getGraphicsSnapshot();
+  const intc = gfx.interrupts;
+  assert.deepEqual(intc.priorityOrder, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(intc.programLog, { order: [0, 1, 4, 5, 6], pendingMasks: [0x73, 0x72, 0x70, 0x60, 0x40] });
+  assert.equal(intc.iMask, 0x73);
+  assert.equal(intc.iStat, 0);
+  assert.deepEqual(intc.pendingMasked, []);
+  assert.deepEqual(intc.pendingUnmasked, []);
+  assert.equal(intc.nextSource, null);
+  assert.equal(intc.nextSourceName, null);
+  assert.equal(adapter.getDebugSnapshot().interrupts.programLog.order.length, 5);
+
+  // Live pending sources: DMA (bit 3, masked) and TIMER2 (bit 6, enabled);
+  // the next serviceable IRQ is TIMER2 in core priority order.
+  adapter.intc.raiseIrq(3);
+  adapter.intc.raiseIrq(6);
+  const live = adapter.getGraphicsSnapshot().interrupts;
+  assert.deepEqual(live.pendingMasked, [6]);
+  assert.deepEqual(live.pendingUnmasked, [3, 6]);
+  assert.equal(live.nextSource, 6);
+  assert.equal(live.nextSourceName, 'TIMER2');
+  assert.equal(live.programLog.order.length, 5, 'the program log survives live INTC changes');
+
+  const plain = makeAdapter('alu.hex');
+  assert.equal(plain.getGraphicsSnapshot().interrupts.programLog, null);
+});
+
+test('round 41 PSX: dbg-cpuot shows the CPU-written OT with source cpu next to dma6', () => {
+  const adapter = new PsxAdapter({ system: PSX, rom: readProgram('dbg-cpuot.hex'), audio: false });
+  adapter.runFrame(0);
+  const snap = adapter.getDebugSnapshot();
+  const core = snap.gpu3d.coreDebug;
+  assert.equal(core.frameHash, '518e2e05f2704ddd140bb2b9b01fe8544da5e5a8d6988b0c33e4bc938d942aaf');
+  assert.deepEqual(core.orderingTable, { base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'cpu' });
+  assert.deepEqual(core.lastFrame.counters, { polygonsDrawn: 0, trianglesDrawn: 0, backfacesRejected: 0, clippedPrimitives: 0, pixelsDrawn: 500, dmaBlocks: 0 });
+  assert.equal(snap.saveState.version, 5);
+
+  const dma = new PsxAdapter({ system: PSX, rom: readProgram('dbg-ot.hex'), audio: false });
+  dma.runFrame(0);
+  assert.equal(dma.getDebugSnapshot().gpu3d.coreDebug.orderingTable.source, 'dma6');
+  assert.equal(dma.getDebugSnapshot().gpu3d.coreDebug.frameHash, core.frameHash, 'same image as the DMA6 OT program');
+});
+
+test('round 41 PSX: rewind ring defaults to 300, steps back/forward and restores exact frames', () => {
+  // Two-instruction loop (addiu t0,t0,1; j loop) is not a halt self-loop.
+  const looping = encode('@80010000\n25080001\n08004000\n00000000\n');
+  const adapter = new PsxAdapter({ system: PSX, rom: looping, audio: false });
+  const initial = adapter.getGraphicsSnapshot().rewind;
+  assert.equal(initial.enabled, true);
+  assert.equal(initial.capacity, 300);
+  assert.equal(initial.defaultFrames, 300);
+  assert.equal(initial.maxFrames, 1800);
+  assert.equal(initial.minFrames, 1);
+  assert.equal(initial.fps, 60);
+  assert.equal(initial.supportsSingleStep, true);
+  assert.equal(initial.entries, 0, 'the core seeds the ring lazily on the first frame');
+  assert.equal(initial.position, 0);
+  assert.equal(initial.canRewind, false);
+  assert.equal(initial.canForward, false);
+
+  for (let i = 0; i < 3; i++) {
+    assert.equal(adapter.runFrame(0).stopped, 'frame');
+  }
+  const filled = adapter.getRewindInfo();
+  assert.equal(filled.entries, 4);
+  assert.equal(filled.position, 4);
+  assert.equal(filled.rewindable, 3);
+  assert.equal(filled.canRewind, true);
+  assert.equal(filled.canForward, false);
+  assert.ok(filled.memoryBytes > 0);
+  assert.equal(adapter.getRewindMemoryBytes(), filled.memoryBytes);
+  assert.equal(adapter.getGraphicsSnapshot().rewind.memoryBytes, filled.memoryBytes);
+
+  // Single-frame step back and forward through the stored ring (redo).
+  assert.equal(adapter.rewindFrames(1), 1);
+  assert.equal(adapter.getDebugSnapshot().frames, 2);
+  assert.equal(adapter.getRewindInfo().position, 3);
+  assert.equal(adapter.getRewindInfo().canForward, true);
+  assert.equal(adapter.forwardFrames(1), 1);
+  assert.equal(adapter.getDebugSnapshot().frames, 3);
+  assert.equal(adapter.getRewindInfo().position, 4);
+  assert.equal(adapter.getRewindInfo().canForward, false);
+
+  // Several frames back/forward at once.
+  assert.equal(adapter.rewindFrames(2), 2);
+  assert.equal(adapter.getDebugSnapshot().frames, 1);
+  assert.equal(adapter.forwardFrames(2), 2);
+  assert.equal(adapter.getDebugSnapshot().frames, 3);
+
+  // Length is adjustable live and clamped to 1..1800; shrinking keeps newest entries.
+  assert.equal(adapter.setRewindOptions({ frames: 2 }), true);
+  assert.equal(adapter.getRewindInfo().capacity, 2);
+  assert.equal(adapter.getRewindInfo().entries, 3);
+  assert.equal(adapter.setRewindOptions({ frames: 5000 }), true);
+  assert.equal(adapter.getRewindInfo().capacity, 1800);
+  assert.equal(adapter.setRewindOptions({ frames: 0 }), true);
+  assert.equal(adapter.getRewindInfo().capacity, 1);
+  assert.equal(PsxAdapter.coreInfo.capabilities.rewind, true);
 });

@@ -260,8 +260,8 @@ export function psxSystemRows(gfx, lang = 'en') {
       : `v${version}${blocks.length ? ` · ${blocks.length} blocks` : ''}${migratedLabel ? ` · ${migratedLabel}` : ''}`;
     const blockList = blocks.length ? blocks.join(', ') : na;
     saveStateDesc = de
-      ? `Kern-Save-State, Version ${version === null ? na : `v${version}`} mit ${blocks.length} Blöcken (${blockList}): inklusive 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM und Debug-Werten (Frame, Hash, Zähler, OT). Kein Rewind. v1–v3-Stände laden weiter und werden auf v4 migriert: fehlende GPU/VRAM-, DMA-, OT-, RAM- und Debug-Blöcke starten im Einschaltzustand, und der nächste saveState schreibt v4. Timer, INTC, Pad, SIO und CD-ROM sind nicht Teil des Save-States.${migrated ? ` ℹ Hinweis: Der zuletzt geladene Stand war ${saveState.legacy === true ? 'ein alter CPU-Stand ohne Versionsfeld' : `v${fromVersion ?? '?'}`} und wurde auf v${version ?? 4} migriert.` : ''}`
-      : `Core save state, version ${version === null ? na : `v${version}`} with ${blocks.length} blocks (${blockList}): includes 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM and debug values (frame, hash, counters, OT). No rewind. v1–v3 states still load and are migrated to v4: missing GPU/VRAM, DMA, OT, RAM and debug blocks use power-on defaults, and the next saveState writes v4. Timers, INTC, pad, SIO and CD-ROM are not part of the save state.${migrated ? ` ℹ Note: the last loaded state was ${saveState.legacy === true ? 'a legacy CPU state without a version field' : `v${fromVersion ?? '?'}`} and was migrated to v${version ?? 4}.` : ''}`;
+      ? `Kern-Save-State, Version ${version === null ? na : `v${version}`} mit ${blocks.length} Blöcken (${blockList}): inklusive 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM, Debug-Werten (Frame, Hash, Zähler, OT) sowie Timer, INTC, Pad, SIO und CD-ROM. Rewind-Ring mit einstellbarer Länge (Standard 300 Frames, bis 1800; Steuerung im System-Tab). v1–v4-Stände laden weiter und werden auf v5 migriert: fehlende Blöcke starten im Einschaltzustand, und der nächste saveState schreibt v5.${migrated ? ` ℹ Hinweis: Der zuletzt geladene Stand war ${saveState.legacy === true ? 'ein alter CPU-Stand ohne Versionsfeld' : `v${fromVersion ?? '?'}`} und wurde auf v${version ?? 5} migriert.` : ''}`
+      : `Core save state, version ${version === null ? na : `v${version}`} with ${blocks.length} blocks (${blockList}): includes 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM, debug values (frame, hash, counters, OT) plus timers, INTC, pad, SIO and CD-ROM. Rewind ring with adjustable length (default 300 frames, up to 1800; controls in the System tab). v1–v4 states still load and are migrated to v5: missing blocks use power-on defaults, and the next saveState writes v5.${migrated ? ` ℹ Note: the last loaded state was ${saveState.legacy === true ? 'a legacy CPU state without a version field' : `v${fromVersion ?? '?'}`} and was migrated to v${version ?? 5}.` : ''}`;
   } else if (saveState && saveState.supported === false) {
     saveStateDesc = de
       ? `Dieser Kern unterstützt keine Save-States (${na}, kein Fehler).`
@@ -581,6 +581,7 @@ export function psxTimerRows(timers, lang = 'en') {
 /** INTC rows: I_STAT/I_MASK bit list, IRQ line to the CPU and last accepted exception. */
 export function psxInterruptRows(interrupts, lang = 'en') {
   const na = naFor(lang);
+  const de = naFor(lang) !== NA;
   const src = interrupts && typeof interrupts === 'object' ? interrupts : null;
   const iStat = src && isRegValue(src.iStat) ? (src.iStat >>> 0) : null;
   const iMask = src && isRegValue(src.iMask) ? (src.iMask >>> 0) : null;
@@ -589,6 +590,32 @@ export function psxInterruptRows(interrupts, lang = 'en') {
   const cpuIec = src ? boolOrNa(src.cpuIec) : null;
   const cpuIm2 = src ? boolOrNa(src.cpuIm2) : null;
   const sources = src && Array.isArray(src.sources) ? src.sources : null;
+  const priorityOrder = src && Array.isArray(src.priorityOrder)
+    ? src.priorityOrder.filter((bit) => Number.isInteger(bit) && bit >= 0 && bit <= 10)
+    : null;
+  const pendingMasked = src && Array.isArray(src.pendingMasked)
+    ? src.pendingMasked.filter((bit) => Number.isInteger(bit) && bit >= 0 && bit <= 10)
+    : null;
+  const pendingUnmasked = src && Array.isArray(src.pendingUnmasked)
+    ? src.pendingUnmasked.filter((bit) => Number.isInteger(bit) && bit >= 0 && bit <= 10)
+    : null;
+  const nextSource = src && Number.isInteger(src.nextSource) && src.nextSource >= 0 && src.nextSource <= 10
+    ? src.nextSource
+    : null;
+  const nextName = nextSource === null
+    ? null
+    : (src && typeof src.nextSourceName === 'string' && src.nextSourceName
+      ? src.nextSourceName
+      : (PSX_INTC_SOURCES[nextSource] || null));
+  const programLog = src && src.programLog && typeof src.programLog === 'object' ? src.programLog : null;
+  const logOrder = programLog && Array.isArray(programLog.order)
+    ? programLog.order.filter((bit) => Number.isInteger(bit) && bit >= 0 && bit <= 10)
+    : null;
+  const logMasks = programLog && Array.isArray(programLog.pendingMasks)
+    ? programLog.pendingMasks.filter((mask) => Number.isInteger(mask) && mask >= 0)
+    : null;
+  const listText = (list) => (list === null ? na : `[${list.join(', ')}]`);
+  const maskHex = (mask) => `${(mask >>> 0).toString(16).toLowerCase().padStart(2, '0')}h`;
 
   let exceptionText = na;
   let exceptionDesc = 'The snapshot does not provide the last exception.';
@@ -612,6 +639,18 @@ export function psxInterruptRows(interrupts, lang = 'en') {
     ['I_MASK', iMask === null ? na : `0x${hex8(iMask)}`, 'Interrupt mask 0x1F801074: 1 enables a source, 0 disables it; bits 11-15 are always 0.'],
     ['IRQ line to CPU', irqLine === null ? na : irqLine ? 'asserted' : 'clear', lineDesc],
     ['Last exception', exceptionText, exceptionDesc],
+    ['Service order', listText(logOrder && logOrder.length ? logOrder : priorityOrder), de
+      ? `Reihenfolge der IRQ-Bedienung: ${logOrder && logOrder.length ? 'aus dem Programm-Log von dbg-irq.hex (0x8001F000)' : 'Kern-Reihenfolge INTC_PRIORITY_ORDER'}; der Kern bedient Quellen nach Priorität (${listText(priorityOrder)}), niedrigere Nummer zuerst.`
+      : `IRQ service order: ${logOrder && logOrder.length ? 'from the dbg-irq.hex program log (0x8001F000)' : 'core order INTC_PRIORITY_ORDER'}; the core serves sources by priority (${listText(priorityOrder)}), lower number first.`],
+    ['Pending masks (I_STAT / I_MASK)', logMasks && logMasks.length ? `[${logMasks.map(maskHex).join(', ')}]` : (iStat === null || iMask === null ? na : `I_STAT ${maskHex(iStat)} · I_MASK ${maskHex(iMask)}`), de
+      ? `${logMasks && logMasks.length ? 'I_STAT-Maske beim Eintritt in den Handler (Programm-Log dbg-irq.hex)' : 'Aktueller I_STAT-/I_MASK-Stand'}; live: I_STAT 0x${iStat === null ? na : hex8(iStat)} · I_MASK 0x${iMask === null ? na : hex8(iMask)}. Pending masked ${listText(pendingMasked)} · pending unmasked ${listText(pendingUnmasked)}.`
+      : `${logMasks && logMasks.length ? 'I_STAT mask when the handler was entered (dbg-irq.hex program log)' : 'Current I_STAT/I_MASK value'}; live: I_STAT 0x${iStat === null ? na : hex8(iStat)} · I_MASK 0x${iMask === null ? na : hex8(iMask)}. Pending masked ${listText(pendingMasked)} · pending unmasked ${listText(pendingUnmasked)}.`],
+    ['Pending sources', pendingMasked === null && pendingUnmasked === null ? na : `masked ${listText(pendingMasked)} · unmasked ${listText(pendingUnmasked)}`, de
+      ? 'Quellen mit gesetztem I_STAT-Bit und gesetztem I_MASK-Bit (masked = bedienbar, Kern getPendingSources(true)) und alle Quellen mit gesetztem I_STAT-Bit (unmasked, getPendingSources(false)).'
+      : 'Sources with I_STAT set and I_MASK set (masked = serviceable, core getPendingSources(true)) and all sources with I_STAT set (unmasked, getPendingSources(false)).'],
+    ['Next IRQ', nextSource === null ? (iStat === null ? na : de ? 'keiner pending' : 'none pending') : `Bit ${nextSource} · ${nextName || na}`, de
+      ? 'Nächste bedienbare Quelle laut Kern (getHighestPriorityPending, höchste Priorität zuerst); fällt auf die erste pending-maskierte Quelle zurück, wenn der Kern die Methode nicht hat.'
+      : 'Next serviceable source from the core (getHighestPriorityPending, highest priority first); falls back to the first pending-masked source when the core lacks the method.'],
   ];
   for (let bit = 0; bit < PSX_INTC_SOURCES.length; bit++) {
     const name = PSX_INTC_SOURCES[bit];
@@ -1321,7 +1360,7 @@ export function psxGteRows(gte, lang = 'en') {
   const na = naFor(lang);
   const g = gte && typeof gte === 'object' ? gte : null;
   const modelNote = 'ℹ GTE model values (info, not errors, not a silicon measurement): UNR Newton-Raphson divide with the 257-byte table (no real division), 44-bit MAC1-3/32-bit MAC0 fixed-point arithmetic, FLAG cleared at the start of every command with bit 31 as the OR of error bits 30-23/18-13, synchronous execution in one CPU step without pipeline stalls or CU2 gate, unknown opcode 1 cycle no-op, registers 15/28/29 read 0 (writes push SXY, expand IRGB or are ignored), register 31 reads the last command cycle count instead of LZCR, LZCR via readLzcr(). ℹ GTE→GPU 3D chain (round 45 / frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the GPU rasteriser; the GPU tab shows observed polygon and NCLIP counts plus the Round 46 core values (SHA-256 frame hashes live and in history, per-frame GPU/GTE/DMA counters, OT tracker); fields the core does not provide read not available. ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern.';
-  const unavailableDesc = `Not modelled in this GTE: pipeline stalls/CU2 gate, GTE interrupt/timing coupling, LZCR through data register 31 (readLzcr() only), DCPL alias 1Ah, hardware measurement of flag/rounding details. Not exported by the core for the 3D chain: VBlank/GPU-IRQ frame timing, CPU writes to the ordering table (the tracker only sees DMA6/DMA2) and more than the last 8 completed frames (history kept by the adapter). Round 46 supplies frame hashes, GPU counters and the OT tracker; fields the core does not provide read "${na}".`;
+  const unavailableDesc = `Not modelled in this GTE: pipeline stalls/CU2 gate, GTE interrupt/timing coupling, LZCR through data register 31 (readLzcr() only), DCPL alias 1Ah, hardware measurement of flag/rounding details. Not exported by the core for the 3D chain: VBlank/GPU-IRQ frame timing and more than the last 8 completed frames (history kept by the adapter). Round 46 supplies frame hashes, GPU counters and the OT tracker; round 47 adds CPU-written OT tracking (source cpu) and the rewind ring (default 300 frames, up to 1800). Fields the core does not provide read "${na}".`;
   const flagBits31 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 31);
   const flagBit30 = PSX_GTE_FLAG_BITS.find((entry) => entry.bit === 30);
   const macOverflowBits = PSX_GTE_FLAG_BITS.filter((entry) => entry.group === 'overflow' && entry.bit >= 25 && entry.bit <= 30);
@@ -1859,7 +1898,10 @@ function formatPsxOt(ot, na, de) {
   const slotCount = isNum(ot.slotCount) ? ot.slotCount : null;
   const used = Array.isArray(ot.usedSlots) ? ot.usedSlots : [];
   const usedText = used.length ? `[${used.join(', ')}]` : (de ? 'keine belegten Slots' : 'no used slots');
-  const source = typeof ot.source === 'string' && ot.source ? ot.source : (de ? 'keine Quelle' : 'no source');
+  const rawSource = typeof ot.source === 'string' && ot.source ? ot.source : null;
+  const source = rawSource
+    ? (rawSource === 'cpu' ? `cpu (${de ? 'CPU-Stores' : 'CPU stores'})` : rawSource)
+    : (de ? 'keine Quelle' : 'no source');
   return `base ${base} · ${slotCount === null ? na : slotCount} slot(s) · used ${usedText} · source ${source}`;
 }
 
@@ -1973,8 +2015,8 @@ export function psx3dRows(gpu3d, lang = 'en') {
   const otText = ot ? formatPsxOt(ot, na, de) : na;
   const otDesc = core
     ? de
-      ? 'OT-Tracker des Kerns: Basis, Slot-Anzahl, belegte Slots und Quelle (dma6 = OTC/DMA6, dma2 = verlinkte Liste über DMA2). CPU-Schreibzugriffe auf die OT werden nicht erkannt; ohne OT-Schreibzugriff bleibt der Tracker leer. Der Slot oben ist aus SZ3 gerechnet.'
-      : 'Core OT tracker: base, slot count, used slots and source (dma6 = OTC/DMA6, dma2 = linked list via DMA2). CPU writes to the OT are not detected; without an OT write the tracker stays empty. The slot above is computed from SZ3.'
+      ? 'OT-Tracker des Kerns: Basis, Slot-Anzahl, belegte Slots und Quelle (cpu = CPU-Stores, dma6 = OTC/DMA6, dma2 = verlinkte Liste über DMA2). Seit Runde 47 werden auch CPU-Stores erkannt und mit Quelle cpu von dma6/dma2 unterschieden; ohne OT-Schreibzugriff bleibt der Tracker leer. Der Slot oben ist aus SZ3 gerechnet.'
+      : 'Core OT tracker: base, slot count, used slots and source (cpu = CPU stores, dma6 = OTC/DMA6, dma2 = linked list via DMA2). Since round 47 CPU stores are tracked too and distinguished as source cpu from dma6/dma2; without an OT write the tracker stays empty. The slot above is computed from SZ3.'
     : de
       ? `Der Snapshot enthält keinen OT-Tracker (${na}); OTC/DMA6 baut die Liste im RAM, DMA2/DMA6-Register stehen im DMA-Tab. Der Slot oben ist aus SZ3 gerechnet, nicht aus dem RAM gelesen.`
       : `The snapshot has no OT tracker (${na}); OTC/DMA6 builds the list in RAM and the DMA2/DMA6 registers are shown in the DMA tab. The slot above is computed from SZ3, not read from RAM.`;
@@ -2135,10 +2177,12 @@ export function psx3dHint(gpu3d, lang = 'en') {
   const clip = counters ? counterOf(counters, 'clippedPrimitives') : null;
   const dma = counters ? counterOf(counters, 'dmaBlocks') : null;
   const ot = core.orderingTable || core.liveOrderingTable || null;
-  const otText = ot && ot.source ? ` · OT ${ot.source}${Array.isArray(ot.usedSlots) && ot.usedSlots.length ? ` [${ot.usedSlots.join(', ')}]` : ''}` : '';
+  const otText = ot && ot.source
+    ? ` · OT ${ot.source === 'cpu' ? (de ? 'cpu (CPU-Stores)' : 'cpu (CPU stores)') : ot.source}${Array.isArray(ot.usedSlots) && ot.usedSlots.length ? ` [${ot.usedSlots.join(', ')}]` : ''}`
+    : '';
   return de
-    ? `3D-Kette aktiv in Frame #${coreFrame}: ${polys} GP0-Polygon(e) (${tris} Dreieck(e)) an die GPU, NCLIP ${calls} Aufruf(e) mit ${disc} verworfenem Backface. Kern (R46): SHA-256 ${hashShort} · ${px === null ? na : px} Pixel, ${clip === null ? na : clip} geclippt, ${dma === null ? na : dma} DMA-Blöcke${otText}.`
-    : `3D chain active in frame #${coreFrame}: ${polys} GP0 polygon(s) (${tris} triangle(s)) sent to the GPU, NCLIP ${calls} call(s) with ${disc} discarded backface(s). Core (R46): SHA-256 ${hashShort} · ${px === null ? na : px} pixels, ${clip === null ? na : clip} clipped, ${dma === null ? na : dma} DMA blocks${otText}.`;
+    ? `3D-Kette aktiv in Frame #${coreFrame}: ${polys} GP0-Polygon(e) (${tris} Dreieck(e)) an die GPU, NCLIP ${calls} Aufruf(e) mit ${disc} verworfenem Backface. Kern (R46/R47): SHA-256 ${hashShort} · ${px === null ? na : px} Pixel, ${clip === null ? na : clip} geclippt, ${dma === null ? na : dma} DMA-Blöcke${otText}.`
+    : `3D chain active in frame #${coreFrame}: ${polys} GP0 polygon(s) (${tris} triangle(s)) sent to the GPU, NCLIP ${calls} call(s) with ${disc} discarded backface(s). Core (R46/R47): SHA-256 ${hashShort} · ${px === null ? na : px} pixels, ${clip === null ? na : clip} clipped, ${dma === null ? na : dma} DMA blocks${otText}.`;
 }
 
 /** Round 40: live frame-hash info rows (frame number, algorithm, last completed frame, history size). */
@@ -2291,37 +2335,145 @@ export function psx3dOtRows(gpu3d, lang = 'en') {
     const none = de ? 'keine OT beobachtet' : 'no OT observed';
     return [
       ['Base', none, de
-        ? 'Der Kern hat noch keinen DMA6-/DMA2-Schreibzugriff auf eine Ordering Table gesehen. CPU-Schreibzugriffe auf die OT werden nicht erkannt.'
-        : 'The core has not seen a DMA6/DMA2 write to an ordering table yet. CPU writes to the OT are not detected.'],
+        ? 'Der Kern hat noch keinen DMA6-/DMA2- oder CPU-Store auf eine Ordering Table gesehen. Seit Runde 47 werden auch CPU-Stores erkannt (Quelle cpu).'
+        : 'The core has not seen a DMA6/DMA2 write or CPU store to an ordering table yet. Since round 47 CPU stores are tracked too (source cpu).'],
       ['Slot count', na, de
         ? `Ohne beobachtete OT ist die Slot-Anzahl ${na}.`
         : `Without an observed OT the slot count is ${na}.`],
       ['Used slots', de ? 'keine belegten Slots' : 'no used slots', de
-        ? 'Belegte OT-Slots aus den Header-Adressen der DMA6-/DMA2-Einträge; ohne OT-Schreibzugriff leer.'
-        : 'Used OT slots from the header addresses of the DMA6/DMA2 entries; empty without an OT write.'],
+        ? 'Belegte OT-Slots aus den Header-Adressen der DMA6-/DMA2-Einträge und CPU-Stores; ohne OT-Schreibzugriff leer.'
+        : 'Used OT slots from the header addresses of the DMA6/DMA2 entries and CPU stores; empty without an OT write.'],
       ['Source', de ? 'keine Quelle' : 'no source', de
-        ? 'Quelle der OT: dma6 = OTC/DMA6-Kanal, dma2 = verlinkte Liste über DMA2.'
-        : 'Source of the OT: dma6 = OTC/DMA6 channel, dma2 = linked list via DMA2.'],
+        ? 'Quelle der OT: cpu = CPU-Stores, dma6 = OTC/DMA6-Kanal, dma2 = verlinkte Liste über DMA2.'
+        : 'Source of the OT: cpu = CPU stores, dma6 = OTC/DMA6 channel, dma2 = linked list via DMA2.'],
     ];
   }
   const base = isNum(ot.base) ? `0x${hex8(ot.base)}` : na;
   const slotCount = isNum(ot.slotCount) ? String(Math.max(0, Math.trunc(ot.slotCount))) : na;
   const used = Array.isArray(ot.usedSlots) ? ot.usedSlots.filter((slot) => Number.isInteger(slot) && slot >= 0) : [];
   const usedText = used.length ? `[${used.join(', ')}] · ${used.length}${isNum(ot.slotCount) ? ` / ${Math.trunc(ot.slotCount)}` : ''}` : (de ? 'keine belegten Slots' : 'no used slots');
-  const source = typeof ot.source === 'string' && ot.source ? ot.source : (de ? 'keine Quelle' : 'no source');
+  const rawSource = typeof ot.source === 'string' && ot.source ? ot.source : null;
+  const source = rawSource === 'cpu'
+    ? (de ? 'cpu (CPU-Stores)' : 'cpu (CPU stores)')
+    : (rawSource || (de ? 'keine Quelle' : 'no source'));
   return [
     ['Base', base, de
-      ? 'OT-Basisadresse des Kerns: bei DMA6/OTC die erste Kopier-Quelladresse ((MADR−(Wörter−1)×4) & FFFFFFh), bei DMA2 die kleinste Header-Adresse der verlinkten Liste.'
-      : 'OT base address from the core: for DMA6/OTC the first copy source address ((MADR−(words−1)×4) & FFFFFFh), for DMA2 the lowest header address of the linked list.'],
+      ? 'OT-Basisadresse des Kerns: bei DMA6/OTC die erste Kopier-Quelladresse ((MADR−(Wörter−1)×4) & FFFFFFh), bei DMA2 die kleinste Header-Adresse der verlinkten Liste, bei CPU-Stores die Basis der erkannten Slot-Adressen.'
+      : 'OT base address from the core: for DMA6/OTC the first copy source address ((MADR−(words−1)×4) & FFFFFFh), for DMA2 the lowest header address of the linked list, for CPU stores the base of the detected slot addresses.'],
     ['Slot count', slotCount, de
-      ? 'Anzahl der Slots in der beobachteten OT (DMA6: Kopierlänge, DMA2: Link-Bereich).'
-      : 'Number of slots in the observed OT (DMA6: copy length, DMA2: link span).'],
+      ? 'Anzahl der Slots in der beobachteten OT (DMA6: Kopierlänge, DMA2: Link-Bereich, CPU-Stores: erkannter Slot-Bereich).'
+      : 'Number of slots in the observed OT (DMA6: copy length, DMA2: link span, CPU stores: detected slot range).'],
     ['Used slots', usedText, de
       ? 'Belegte Slots aus den OT-Headern; pro Slot bleibt der zuletzt geschriebene Eintrag sichtbar.'
       : 'Used slots from the OT headers; per slot the last written entry stays visible.'],
     ['Source', source, de
-      ? 'Quelle der OT: dma6 = OTC/DMA6-Kanal (z. B. dbg-ot.hex), dma2 = verlinkte Liste über DMA2. CPU-Schreibzugriffe auf die OT werden nicht erkannt.'
-      : 'Source of the OT: dma6 = OTC/DMA6 channel (e.g. dbg-ot.hex), dma2 = linked list via DMA2. CPU writes to the OT are not detected.'],
+      ? 'Quelle der OT: cpu = CPU-Stores (z. B. dbg-cpuot.hex, sichtbar unterschieden von dma6/dma2), dma6 = OTC/DMA6-Kanal (z. B. dbg-ot.hex), dma2 = verlinkte Liste über DMA2.'
+      : 'Source of the OT: cpu = CPU stores (e.g. dbg-cpuot.hex, visibly distinguished from dma6/dma2), dma6 = OTC/DMA6 channel (e.g. dbg-ot.hex), dma2 = linked list via DMA2.'],
+  ];
+}
+
+/** Format a byte count with KiB/MB units (dot or German comma decimal). */
+function formatPsxBytes(bytes, de) {
+  if (!isNum(bytes) || bytes < 0) return NA;
+  const sep = de ? ',' : '.';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace('.', sep)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2).replace('.', sep)} MB`;
+}
+
+/**
+ * Round 41: one-line rewind summary for the System tab (ring state, position,
+ * back/forward frames, configured length, memory footprint, single-frame step).
+ */
+export function psxRewindSummary(rewind, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const r = rewind && typeof rewind === 'object' ? rewind : null;
+  if (!r || r.available === false || (r.enabled === false && !(isNum(r.capacity) && r.capacity > 0))) {
+    return de ? `Rewind ${na}.` : `Rewind ${na}.`;
+  }
+  const fps = isNum(r.fps) && r.fps > 0 ? r.fps : 60;
+  const capacity = isNum(r.capacity) ? Math.max(0, Math.trunc(r.capacity)) : 0;
+  const frames = isNum(r.frames) ? Math.max(0, Math.trunc(r.frames)) : 0;
+  const position = isNum(r.position) ? Math.max(0, Math.trunc(r.position)) : 0;
+  const entries = isNum(r.entries) ? Math.max(0, Math.trunc(r.entries)) : frames;
+  const back = isNum(r.rewindable) ? Math.max(0, Math.trunc(r.rewindable)) : Math.max(0, position - 1);
+  const forward = isNum(r.forwardable) ? Math.max(0, Math.trunc(r.forwardable)) : 0;
+  const seconds = (capacity / fps).toFixed(1).replace('.', de ? ',' : '.');
+  const memory = isNum(r.memoryBytes) ? formatPsxBytes(r.memoryBytes, de) : na;
+  const active = r.enabled === true ? (de ? 'aktiv' : 'active') : (de ? 'aus' : 'off');
+  if (de) {
+    return `Rewind ${active} · Position ${position}/${entries} im Ring (${back} Frames zurück, ${forward} vor) · Länge ${capacity} Frames (${seconds} s) · Speicher ${memory} · Einzel-Frame-Schritt ${r.supportsSingleStep === true ? 'verfügbar' : na}`;
+  }
+  return `Rewind ${active} · position ${position}/${entries} in ring (${back} frames back, ${forward} forward) · length ${capacity} frames (${seconds} s) · memory ${memory} · single-frame step ${r.supportsSingleStep === true ? 'available' : na}`;
+}
+
+/** Round 41: rewind rows for the System tab (state, length, position, memory, single-frame step). */
+export function psxRewindRows(rewind, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const r = rewind && typeof rewind === 'object' ? rewind : null;
+  const unavailable = !r || r.available === false || (r.enabled === false && !(isNum(r.capacity) && r.capacity > 0));
+  const rowNames = [
+    'Rewind ring', 'Ring length', 'Ring position', 'Back / forward',
+    'Memory', 'Single-frame step', 'Frame rate', 'Default / maximum',
+  ];
+  if (unavailable) {
+    const off = r && r.enabled === false ? (de ? 'aus' : 'off') : na;
+    return rowNames.map((name) => {
+      if (name === 'Default / maximum') {
+        return [name, `${isNum(r?.defaultFrames) ? r.defaultFrames : 300} / ${isNum(r?.maxFrames) ? r.maxFrames : 1800}`, de
+          ? 'Standardlänge 300 Frames, einstellbar bis 1800 Frames.'
+          : 'Default length 300 frames, adjustable up to 1800 frames.'];
+      }
+      if (name === 'Rewind ring') {
+        return [name, off, de
+          ? 'Der Snapshot enthält keinen Rewind-Ring (nicht verfügbar oder aus).'
+          : 'The snapshot does not provide a rewind ring (not available or off).'];
+      }
+      return [name, na, de
+        ? `Rewind-Daten sind ${na}.`
+        : `Rewind data is ${na}.`];
+    });
+  }
+  const fps = isNum(r.fps) && r.fps > 0 ? r.fps : 60;
+  const capacity = isNum(r.capacity) ? Math.max(0, Math.trunc(r.capacity)) : 0;
+  const frames = isNum(r.frames) ? Math.max(0, Math.trunc(r.frames)) : 0;
+  const entries = isNum(r.entries) ? Math.max(0, Math.trunc(r.entries)) : frames;
+  const position = isNum(r.position) ? Math.max(0, Math.trunc(r.position)) : 0;
+  const back = isNum(r.rewindable) ? Math.max(0, Math.trunc(r.rewindable)) : Math.max(0, position - 1);
+  const forward = isNum(r.forwardable) ? Math.max(0, Math.trunc(r.forwardable)) : 0;
+  const seconds = (capacity / fps).toFixed(1).replace('.', de ? ',' : '.');
+  const fixed = isNum(r.fixedFrames) ? Math.trunc(r.fixedFrames) : null;
+  const memory = isNum(r.memoryBytes) ? formatPsxBytes(r.memoryBytes, de) : na;
+  const status = r.enabled === true
+    ? (de ? 'aktiv' : 'active')
+    : (de ? 'aus' : 'off');
+  return [
+    ['Rewind ring', status, de
+      ? `Rewind-Puffer des Kerns: ${entries} Einträge im Ring (aktueller Zustand + ${back} zurückspulbare Frames) bei ${fps} fps.`
+      : `Core rewind buffer: ${entries} entries in the ring (current state + ${back} rewindable frames) at ${fps} fps.`],
+    ['Ring length', `${capacity} frames · ${seconds} s${fixed !== null ? (de ? ' · fest' : ' · fixed') : ''}`, de
+      ? `Eingestellte Ringlänge: ${capacity} Frames (Standard 300, Maximum 1800). Der Ring hält bis zu Länge + 1 Einträge (aktueller Zustand plus ${capacity} Frames zum Zurückspulen).`
+      : `Configured ring length: ${capacity} frames (default 300, maximum 1800). The ring holds up to length + 1 entries (current state plus ${capacity} frames to rewind).`],
+    ['Ring position', `${position} / ${entries}`, de
+      ? `Position im Ring (Cursor ${isNum(r.cursor) ? r.cursor : na}): Eintrag ${position} von ${entries}, neuester Eintrag ist ${entries}. Nach einem Rewind bleiben spätere Einträge bis zum nächsten neuen Frame als Vorlauf erhalten.`
+      : `Position in the ring (cursor ${isNum(r.cursor) ? r.cursor : na}): entry ${position} of ${entries}, newest entry is ${entries}. After a rewind, later entries stay available for stepping forward until a new frame is captured.`],
+    ['Back / forward', `${back} back · ${forward} forward`, de
+      ? `Von der aktuellen Position: ${back} Frames zurückspulen (Knopf 1 s = 60 Frames, Einzel-Frame-Schritt 1 Frame), ${forward} Frames im gespeicherten Ring vorlaufen (Redo).`
+      : `From the current position: ${back} frames rewindable (button 1 s = 60 frames, single-frame step 1 frame), ${forward} frames forward through the stored ring (redo).`],
+    ['Memory', memory, de
+      ? `Geschätzter Speicherbedarf der gespeicherten Snapshots (geteilte VRAM-/SPU-RAM-Strings nur einmal gezählt); der Kern liefert den Wert in getRewindMemoryBytes().`
+      : `Estimated memory footprint of the stored snapshots (shared VRAM/SPU RAM strings counted once); the core reports it in getRewindMemoryBytes().`],
+    ['Single-frame step', r.supportsSingleStep === true ? (de ? 'verfügbar' : 'available') : na, de
+      ? 'Der Kern bietet rewindFrames(1) an: ein Schritt zurück um genau ein Frame; die Tasten „1 Frame zurück“ nutzen das.'
+      : 'The core provides rewindFrames(1): one step back of exactly one frame; the "1 frame back" button uses it.'],
+    ['Frame rate', `${fps} fps`, de
+      ? 'Modell-Bildrate des PSX-Rewind-Puffers (PSX_REWIND_FPS = 60).'
+      : 'Model frame rate of the PSX rewind buffer (PSX_REWIND_FPS = 60).'],
+    ['Default / maximum', `${isNum(r.defaultFrames) ? r.defaultFrames : 300} / ${isNum(r.maxFrames) ? r.maxFrames : 1800}`, de
+      ? 'Standardlänge 300 Frames; die Eingabe klemmt Werte auf 1 bis 1800 Frames.'
+      : 'Default length 300 frames; the input clamps values to 1 to 1800 frames.'],
   ];
 }
 

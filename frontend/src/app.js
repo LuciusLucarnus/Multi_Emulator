@@ -1315,6 +1315,7 @@ class App {
         onStep: () => this._stepInstruction(),
         onRunToggle: () => this._togglePause(),
         onReset: () => this._resetConsole(),
+        onRewind: (request) => this._handleDebugRewind(request),
       },
       onBreakpointsChange: (set) => {
         if (this.state.core && typeof this.state.core.setBreakpoints === 'function') {
@@ -3609,6 +3610,55 @@ class App {
     const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
     if (!info || !info.enabled || !info.canRewind) this._finishRewind();
     return 0;
+  }
+
+  /** Round 41: rewind controls in the PSX System tab (apply length, back, single frame, forward). */
+  _handleDebugRewind(request) {
+    const core = this.state.core;
+    if (!core || !request || typeof request !== 'object') return;
+    const action = request.action;
+    if (action === 'apply') {
+      if (typeof core.setRewindOptions !== 'function') return;
+      const frames = Number(request.frames);
+      if (!Number.isFinite(frames)) return;
+      if (this.state.status === 'rewinding') this._stopAllRewind();
+      try {
+        core.setRewindOptions({ frames });
+      } catch {
+        return;
+      }
+      const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
+      const shown = info && Number.isFinite(Number(info.capacity))
+        ? Math.trunc(Number(info.capacity))
+        : Math.max(1, Math.min(1800, Math.floor(frames)));
+      const lang = this._lang();
+      this._updateRewindUi();
+      this._refreshDebugger();
+      this._toast(lang === 'de' ? `Rewind-Länge: ${shown} Frames` : `Rewind length: ${shown} frames`, 'info', 1600);
+      return;
+    }
+    if (action !== 'back' && action !== 'step' && action !== 'forward') return;
+    if (this.state.status === 'rewinding') this._stopAllRewind();
+    let moved = 0;
+    try {
+      if (action === 'forward') {
+        moved = typeof core.forwardFrames === 'function' ? core.forwardFrames(60) : 0;
+      } else {
+        moved = typeof core.rewindFrames === 'function' ? core.rewindFrames(action === 'back' ? 60 : 1) : 0;
+      }
+    } catch {
+      moved = 0;
+    }
+    if (moved > 0) {
+      if (this.state.status !== 'paused') this._setRunState('paused');
+      this._canvasDirty = true;
+      this._updateRewindUi();
+      this._refreshDebugger();
+      return;
+    }
+    if (action === 'forward' || action === 'back' || action === 'step') {
+      this._toast(this._t(action === 'forward' ? 'rewind.nothingForward' : 'rewind.nothing'), 'info', 1600);
+    }
   }
 
   _updateRewindUi() {

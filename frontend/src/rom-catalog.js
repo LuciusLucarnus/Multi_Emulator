@@ -1,27 +1,29 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
-// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 99 PSX plain-text
+// root, Game Boy in gb/, SMS/Game Gear in sms/) and the 101 PSX plain-text
 // test programs (group 'psx'): five foundation programs in tests/psx/bins/
-// (path psx/<name>.hex) plus 94 programs in tests/psx/programs/ (path
+// (path psx/<name>.hex) plus 96 programs in tests/psx/programs/ (path
 // psx/programs/<name>.hex): nine round-39 GPU/DMA, four round-40
 // timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU, 26 round-43
-// GTE, 24 round-44 TLB/Cache, 17 round-45 GTE->GPU 3D and three round-46
-// debug-counter programs (dbg-*.hex, frontend round 40). Every entry
+// GTE, 24 round-44 TLB/Cache, 17 round-45 GTE->GPU 3D, three round-46
+// debug-counter programs and two round-47 debug programs (dbg-*.hex,
+// frontend rounds 40 and 41). Every entry
 // has a German and an English
 // label; the quick picker searches both, the file name and the system words.
 // scripts/check-rom-catalog.mjs and the tests fail if a file in tests/roms/,
 // tests/psx/bins/ or tests/psx/programs/ is missing from this list or listed
 // twice.
 //
-// Round 40: the three Round 46 dbg-*.hex programs are part of the frontend
-// catalog (FRONTEND_ROM_CATALOG, 318 entries). ROM_CATALOG stays the 315
-// entry base list because the unchanged scripts/check-rom-catalog.mjs attaches
-// PSX_DEBUG_CATALOG itself for its CLI check (318 = 318, 99 PSX); the app,
-// picker and ROM info use FRONTEND_ROM_CATALOG.
+// Round 40/41: the three Round 46 and two Round 47 dbg-*.hex programs are
+// part of the frontend catalog (FRONTEND_ROM_CATALOG, 320 entries, 101 PSX).
+// ROM_CATALOG stays the 315 entry base list because the unchanged
+// scripts/check-rom-catalog.mjs attaches PSX_DEBUG_CATALOG and
+// PSX_DEBUG_R47_CATALOG itself for its CLI check (320 = 320, 101 PSX); the
+// app, picker and ROM info use FRONTEND_ROM_CATALOG.
 
 import { PSX_GTE_CATALOG } from '../../systems/psx/tools/gte-catalog.js';
 import { PSX_MMU_CACHE_CATALOG } from '../../systems/psx/tools/mmu-cache-catalog.js';
 import { PSX_GTE_GPU_CATALOG } from '../../systems/psx/tools/gte-gpu-catalog.js';
-import { PSX_DEBUG_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
+import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -854,16 +856,50 @@ export const ROM_CATALOG = Object.freeze([
   ...PSX_GTE_GPU_CATALOG.map((entry) => Object.freeze({ ...entry })),
 ]);
 
+// Round 40/41: the three Round 46 debug programs stay 3D-chain searchable
+// (17 3d-* programs + 3 dbg-* programs = 20 hits for 3D-Kette/3D pipeline),
+// while the two Round 47 debug programs are about IRQ order, CPU-only OT and
+// have their own keywords (r47/round 47). The core catalog prefixes every
+// dbg-* entry with "round 46 r46", so the R47 copies drop that prefix and add
+// the golden values (order/masks/hashes) to their DE/EN summaries.
+const PSX_DEBUG_R46_FRONTEND = PSX_DEBUG_CATALOG.map((entry) => Object.freeze({
+  ...entry,
+  keywords: `${entry.keywords} 3d-kette 3d pipeline gte gpu polygon dreieck triangle quad viereck nclip backface depth tiefe ordering table ot slot sz3 clip clipping offscreen textur texture`,
+}));
+
+const PSX_DEBUG_R47_SUMMARY = Object.freeze({
+  'dbg-irq.hex': Object.freeze({
+    de: ' Golden: Reihenfolge [0, 1, 4, 5, 6], Pending-Masken [73h, 72h, 70h, 60h, 40h], Frame-Hash 2a589ae1… (leerer Framebuffer).',
+    en: ' Golden: order [0, 1, 4, 5, 6], pending masks [73h, 72h, 70h, 60h, 40h], frame hash 2a589ae1… (empty framebuffer).',
+  }),
+  'dbg-cpuot.hex': Object.freeze({
+    de: ' Golden: Basis 14000h, 16 Slots, [7, 11], 500 geschriebene / 400 sichtbare Pixel, 0 DMA-Blöcke, Quelle cpu, Frame-Hash 518e2e05… (gleiches Bild wie dbg-ot.hex).',
+    en: ' Golden: base 14000h, 16 slots, [7, 11], 500 written / 400 visible pixels, 0 DMA blocks, source cpu, frame hash 518e2e05… (same image as dbg-ot.hex).',
+  }),
+});
+
+const PSX_DEBUG_R47_FRONTEND = PSX_DEBUG_R47_CATALOG.map((entry) => {
+  const extra = PSX_DEBUG_R47_SUMMARY[entry.file];
+  const keywords = String(entry.keywords ?? '').replace(/\bround 46 r46\b/, '').replace(/\s+/g, ' ').trim();
+  if (!extra) return Object.freeze({ ...entry, keywords });
+  return Object.freeze({
+    ...entry,
+    keywords: `${keywords} golden 2a589ae1 518e2e05 73h 72h 70h 60h 40h 14000h`,
+    summary: Object.freeze({ de: `${entry.summary.de}${extra.de}`, en: `${entry.summary.en}${extra.en}` }),
+  });
+});
+
 /**
  * Full frontend catalog used by the picker, ROM info and tests: the 315
- * base entries plus the three Round 46 debug programs (318 entries, 99 PSX).
- * The three dbg-*.hex entries come straight from the core catalog
- * (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN labels
- * `PSX · Debug · …`, summaries and keywords (round 46 / r46).
+ * base entries plus the three Round 46 and two Round 47 debug programs
+ * (320 entries, 101 PSX). The five dbg-*.hex entries come from the core
+ * catalog (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN labels
+ * `PSX · Debug · …`, summaries and keywords (round 46 / r46, round 47 / r47).
  */
 export const FRONTEND_ROM_CATALOG = Object.freeze([
   ...ROM_CATALOG,
-  ...PSX_DEBUG_CATALOG.map((entry) => Object.freeze({ ...entry })),
+  ...PSX_DEBUG_R46_FRONTEND,
+  ...PSX_DEBUG_R47_FRONTEND,
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

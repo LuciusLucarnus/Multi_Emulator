@@ -114,6 +114,8 @@ import {
   psxSpuVoiceRows,
   psxTimerRows,
   psxInterruptRows,
+  psxRewindRows,
+  psxRewindSummary,
   psxControllerRows,
   psxControllerPlanRows,
   psxVramReadout,
@@ -488,7 +490,7 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-psx-gp0-cmds role="table" aria-label="Last GP0 commands with address and name"></div>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>Last GP1 commands</span><span class="dbg-meta">0x1F801814 · newest last</span></div>
         <div class="dbg-lcd" data-dbg-psx-gp1-cmds role="table" aria-label="Last GP1 commands with address and name"></div>
-        <p class="dbg-hint">GPUSTAT and display registers straight from the PSX GPU core (1 MiB VRAM, hardware-style rasteriser, 320×240 RGB888 output). The command lists show the last GP0/GP1 writes with port address, decoded name and raw word; only command starts are logged, not parameter words or upload data. The 3D chain block shows what actually went to the GPU: GP0 polygons and triangles per emulator frame, NCLIP results observed from the GTE, live SZ3 → model OT slot (15 - min(15, SZ3>>5), Round 45 convention) and the last 10 GP0 polygon commands with vertex and texture flag. Since Round 46 the core supplies the real values: SHA-256 frame hash live and in a history of the last 8 completed frames, GPU/GTE/DMA counters per frame (polygons, triangles, backfaces rejected, clipped primitives, pixels, DMA blocks), cumulative totals and the OT tracker (base, slot count, used slots, source DMA6/DMA2). Missing values still read “not available” / “nicht verfügbar”; the core does not track VBlank/GPU-IRQ timing or CPU writes to the OT. ℹ Model limits: ready bits are parser state, there is no FIFO backlog or timed GPU busy period.</p>
+        <p class="dbg-hint">GPUSTAT and display registers straight from the PSX GPU core (1 MiB VRAM, hardware-style rasteriser, 320×240 RGB888 output). The command lists show the last GP0/GP1 writes with port address, decoded name and raw word; only command starts are logged, not parameter words or upload data. The 3D chain block shows what actually went to the GPU: GP0 polygons and triangles per emulator frame, NCLIP results observed from the GTE, live SZ3 → model OT slot (15 - min(15, SZ3>>5), Round 45 convention) and the last 10 GP0 polygon commands with vertex and texture flag. Since Round 46 the core supplies the real values: SHA-256 frame hash live and in a history of the last 8 completed frames, GPU/GTE/DMA counters per frame (polygons, triangles, backfaces rejected, clipped primitives, pixels, DMA blocks), cumulative totals and the OT tracker (base, slot count, used slots, source). Round 47 adds CPU-written OT entries shown as source cpu (visibly distinguished from dma6/dma2). Missing values still read “not available” / “nicht verfügbar”; the core does not track VBlank/GPU-IRQ timing. ℹ Model limits: ready bits are parser state, there is no FIFO backlog or timed GPU busy period.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="vram" role="tabpanel" hidden>
         <div class="dbg-psx-vram-bar">
@@ -548,7 +550,21 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; save states are core version 4 (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug values) and v1–v3 states load migrated; no rewind. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): the GTE→GPU 3D chain (3d-*.hex, dbg-*.hex) draws GP0 polygons via the GPU since round 45; the GPU tab shows observed polygons, NCLIP results and SZ3 → OT slot per frame plus the Round 46 core values (live SHA-256 frame hash and history, GPU/GTE/DMA counters, OT tracker; missing values read not available). 3D model values (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot 15-min(15,SZ3>>5), own texture/CLUT pattern) are info notes, not hardware values. ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; save states are core version 5 with all 15 blocks (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug values, timers, INTC, pads, SIO, CD-ROM) and v1–v4 states load migrated; the rewind ring is on by default (300 frames, up to 1800) and controlled below. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA, timers, INTC, DigitalPad, SIO0, the CD-ROM controller and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo audio output) work; the frontend loads no CD images, only plain-text test programs that work without an image. ℹ GTE note (not an error): the GTE→GPU 3D chain (3d-*.hex, dbg-*.hex) draws GP0 polygons via the GPU since round 45; the GPU tab shows observed polygons, NCLIP results and SZ3 → OT slot per frame plus the Round 46 core values (live SHA-256 frame hash and history, GPU/GTE/DMA counters, OT tracker; round 47 adds CPU-written OT with source cpu; missing values read not available). 3D model values (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot 15-min(15,SZ3>>5), own texture/CLUT pattern) are info notes, not hardware values. ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/external audio are register-only, DMA4 and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM/CDDA stubs without sound, no DMA3, no EDC/ECC, no subchannel Q. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span data-dbg-psx-rewind-length>Rewind length (frames)</span><span class="dbg-meta" data-dbg-psx-rewind-meta>default 300 · max 1800 · 60 fps</span></div>
+        <div class="dbg-psx-rewind" data-dbg-psx-rewind role="group" aria-label="PSX rewind controls">
+          <div class="dbg-psx-rewind-row">
+            <input type="number" class="dbg-psx-rewind-input" data-dbg-psx-rewind-frames min="1" max="1800" step="1" value="300" inputmode="numeric" aria-label="Rewind length in frames">
+            <button type="button" class="dbg-btn dbg-btn-small" data-dbg-psx-rewind-apply>Set length</button>
+          </div>
+          <div class="dbg-psx-rewind-buttons">
+            <button type="button" class="dbg-btn dbg-btn-small" data-dbg-psx-rewind-back>Rewind 1 s</button>
+            <button type="button" class="dbg-btn dbg-btn-small" data-dbg-psx-rewind-step>1 frame back</button>
+            <button type="button" class="dbg-btn dbg-btn-small" data-dbg-psx-rewind-forward>Forward 1 s</button>
+          </div>
+        </div>
+        <p class="dbg-hint dbg-psx-rewind-info" data-dbg-psx-rewind-info role="status" aria-live="off">Rewind not available.</p>
+        <div class="dbg-lcd" data-dbg-psx-rewind-rows role="table" aria-label="PSX rewind ring: state, length, position, memory, single-frame step"></div>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="gte" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-gte role="table" aria-label="PSX GTE summary: last command and cycles, decoded FLAG bits 31-12, overflow and saturation flags, LZCR and command counters"></div>
@@ -824,12 +840,31 @@ export class DebuggerPanel {
       psxVramZoomButtons: [...this.root.querySelectorAll('[data-dbg-psx-vram-zoom]')],
       psxMemory: q('[data-dbg-psx-memory]'),
       psxSystem: q('[data-dbg-psx-system]'),
+      psxRewindLength: q('[data-dbg-psx-rewind-length]'),
+      psxRewindMeta: q('[data-dbg-psx-rewind-meta]'),
+      psxRewindFrames: q('[data-dbg-psx-rewind-frames]'),
+      psxRewindApply: q('[data-dbg-psx-rewind-apply]'),
+      psxRewindBack: q('[data-dbg-psx-rewind-back]'),
+      psxRewindStep: q('[data-dbg-psx-rewind-step]'),
+      psxRewindForward: q('[data-dbg-psx-rewind-forward]'),
+      psxRewindInfo: q('[data-dbg-psx-rewind-info]'),
+      psxRewindRows: q('[data-dbg-psx-rewind-rows]'),
+      psxRewind: q('[data-dbg-psx-rewind]'),
     };
 
     this.els.close.addEventListener('click', () => this.onClose?.());
     this.els.step.addEventListener('click', () => this.actions.onStep?.());
     this.els.run.addEventListener('click', () => this.actions.onRunToggle?.());
     this.els.reset.addEventListener('click', () => this.actions.onReset?.());
+    this.els.psxRewindApply?.addEventListener('click', () => this._emitPsxRewind('apply'));
+    this.els.psxRewindBack?.addEventListener('click', () => this._emitPsxRewind('back'));
+    this.els.psxRewindStep?.addEventListener('click', () => this._emitPsxRewind('step'));
+    this.els.psxRewindForward?.addEventListener('click', () => this._emitPsxRewind('forward'));
+    this.els.psxRewindFrames?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      this._emitPsxRewind('apply');
+    });
 
     // Disassembly: toggle breakpoint via gutter dot
     this.els.disasm.addEventListener('click', (event) => {
@@ -1210,6 +1245,67 @@ export class DebuggerPanel {
     el.innerHTML = `${head}<tbody>${body}</tbody>`;
   }
 
+  _emitPsxRewind(action) {
+    const raw = this.els.psxRewindFrames ? Number(this.els.psxRewindFrames.value) : NaN;
+    const frames = Number.isFinite(raw) ? Math.max(1, Math.min(1800, Math.floor(raw))) : 300;
+    this.actions.onRewind?.({ action, frames });
+  }
+
+  _renderPsxRewind(rewind, lang) {
+    const langCode = typeof lang === 'string' ? lang : 'en';
+    const de = langCode === 'de';
+    const info = rewind && typeof rewind === 'object' ? rewind : null;
+    if (this.els.psxRewindRows) this._renderSmsRows(this.els.psxRewindRows, psxRewindRows(info, langCode));
+    if (this.els.psxRewindInfo) {
+      const text = psxRewindSummary(info, langCode);
+      if (this.els.psxRewindInfo.textContent !== text) this.els.psxRewindInfo.textContent = text;
+    }
+    const labels = de ? {
+      length: 'Rewind-Länge (Frames)',
+      meta: 'Standard 300 · Maximum 1800 · 60 fps',
+      apply: 'Länge setzen',
+      back: '1 s zurückspulen',
+      step: '1 Frame zurück',
+      forward: '1 s vorlaufen',
+      input: 'Rewind-Länge in Frames',
+      group: 'PSX-Rewind-Steuerung',
+    } : {
+      length: 'Rewind length (frames)',
+      meta: 'default 300 · max 1800 · 60 fps',
+      apply: 'Set length',
+      back: 'Rewind 1 s',
+      step: '1 frame back',
+      forward: 'Forward 1 s',
+      input: 'Rewind length in frames',
+      group: 'PSX rewind controls',
+    };
+    const setText = (el, text) => { if (el && el.textContent !== text) el.textContent = text; };
+    setText(this.els.psxRewindLength, labels.length);
+    setText(this.els.psxRewindMeta, labels.meta);
+    setText(this.els.psxRewindApply, labels.apply);
+    setText(this.els.psxRewindBack, labels.back);
+    setText(this.els.psxRewindStep, labels.step);
+    setText(this.els.psxRewindForward, labels.forward);
+    if (this.els.psxRewindFrames) this.els.psxRewindFrames.setAttribute('aria-label', labels.input);
+    if (this.els.psxRewind) this.els.psxRewind.setAttribute('aria-label', labels.group);
+    const supported = !!info && info.available !== false && info.enabled !== false && Number(info.maxFrames || 0) > 0;
+    const max = info && Number.isFinite(Number(info.maxFrames)) ? Math.max(1, Math.trunc(Number(info.maxFrames))) : 1800;
+    if (this.els.psxRewindFrames) {
+      this.els.psxRewindFrames.max = String(max);
+      this.els.psxRewindFrames.disabled = !supported;
+      if (supported && document.activeElement !== this.els.psxRewindFrames) {
+        const fixed = Number(info.fixedFrames);
+        const length = Number.isFinite(fixed) && fixed > 0 ? Math.trunc(fixed) : Math.trunc(Number(info.capacity) || 300);
+        const text = String(length);
+        if (this.els.psxRewindFrames.value !== text) this.els.psxRewindFrames.value = text;
+      }
+    }
+    if (this.els.psxRewindApply) this.els.psxRewindApply.disabled = !supported;
+    if (this.els.psxRewindBack) this.els.psxRewindBack.disabled = !(info && info.canRewind === true);
+    if (this.els.psxRewindStep) this.els.psxRewindStep.disabled = !(info && info.supportsSingleStep === true && info.canRewind === true);
+    if (this.els.psxRewindForward) this.els.psxRewindForward.disabled = !(info && info.canForward === true);
+  }
+
   _renderPsx3d(gpu3d, lang) {
     const langCode = typeof lang === 'string' ? lang : 'en';
     this._renderSmsRows(this.els.psx3d, psx3dRows(gpu3d, langCode));
@@ -1520,6 +1616,7 @@ export class DebuggerPanel {
       this._renderPsxVoices(gfx.spu, lang);
       this._renderSmsRows(this.els.psxMemory, psxMemoryRows(gfx));
       this._renderSmsRows(this.els.psxSystem, psxSystemRows(gfx, lang));
+      this._renderPsxRewind(gfx.rewind, lang);
       if (this.psxTab === 'vram') this._renderPsxVram(gfx);
       this._applyPsxTab();
       return;

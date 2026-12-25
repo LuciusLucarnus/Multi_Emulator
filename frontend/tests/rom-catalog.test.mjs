@@ -160,12 +160,12 @@ test('round 31: the five round-31 ROMs are in the picker and searchable', () => 
   assert.equal(romAccuracy(catalogEntry('polycore-savestate-dmc.nes')), 'exact');
 });
 
-test('round 40: frontend catalog adds the three R46 debug programs (318 = 315 + 3, 99 PSX)', () => {
+test('round 41: frontend catalog adds the five R46/R47 debug programs (320 = 315 + 5, 101 PSX)', () => {
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 318);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 318, nes: 113, gb: 83, sms: 23, psx: 99 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 318, exact: 268, partial: 48, undetermined: 2, approximate: 0 });
-  for (const file of ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex']) {
+  assert.equal(FRONTEND_ROM_CATALOG.length, 320);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 320, nes: 113, gb: 83, sms: 23, psx: 101 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 320, exact: 270, partial: 48, undetermined: 2, approximate: 0 });
+  for (const file of ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex', 'dbg-irq.hex', 'dbg-cpuot.hex']) {
     const entry = catalogEntry(file);
     assert.ok(entry, `${file} is in the frontend catalog`);
     assert.equal(entry.group, 'psx');
@@ -179,6 +179,27 @@ test('round 40: frontend catalog adds the three R46 debug programs (318 = 315 + 
   assert.match(catalogSummary('dbg-pixels.hex', 'en'), /106 counted pixels/);
   assert.match(catalogSummary('dbg-clip.hex', 'en'), /2 clipped primitives, 1 backface, 155 pixels/);
   assert.match(catalogSummary('dbg-ot.hex', 'en'), /500 written pixels, 400 visible pixels, 2 DMA blocks, slots \[7, 11\]/);
+  // Round 41: the two R47 programs carry golden values in DE/EN summaries and keywords.
+  const irqDe = catalogSummary('dbg-irq.hex', 'de');
+  const irqEn = catalogSummary('dbg-irq.hex', 'en');
+  for (const text of [irqDe, irqEn]) {
+    assert.match(text, /\[0, 1, 4, 5, 6\]/);
+    assert.match(text, /\[73h, 72h, 70h, 60h, 40h\]/);
+    assert.match(text, /2a589ae1/);
+  }
+  assert.match(irqDe, /Reihenfolge/);
+  assert.match(irqEn, /order/);
+  const cpuotDe = catalogSummary('dbg-cpuot.hex', 'de');
+  const cpuotEn = catalogSummary('dbg-cpuot.hex', 'en');
+  for (const text of [cpuotDe, cpuotEn]) {
+    assert.match(text, /14000h/);
+    assert.match(text, /\[7, 11\]/);
+    assert.match(text, /500 (geschriebene \/|written \/)/);
+    assert.match(text, /400 (sichtbare|visible)/);
+    assert.match(text, /0 DMA/);
+    assert.match(text, /(Quelle|source) cpu/);
+    assert.match(text, /518e2e05/);
+  }
   const filesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.flatMap((g) => g.entries.map((e) => e.file));
   for (const query of ['3D-Kette', 'dbg', 'r46', 'round 46', 'debug']) {
     const hits = filesFor(query);
@@ -186,13 +207,22 @@ test('round 40: frontend catalog adds the three R46 debug programs (318 = 315 + 
       assert.ok(hits.includes(file), `${query} finds ${file}`);
     }
   }
-  for (const [query, file] of [['dbg-pixels', 'dbg-pixels.hex'], ['dbg-clip', 'dbg-clip.hex'], ['dbg-ot', 'dbg-ot.hex']]) {
+  for (const [query, file] of [
+    ['dbg-pixels', 'dbg-pixels.hex'], ['dbg-clip', 'dbg-clip.hex'],
+    ['dbg-irq', 'dbg-irq.hex'], ['dbg-cpuot', 'dbg-cpuot.hex'], ['cpuot', 'dbg-cpuot.hex'],
+  ]) {
     assert.deepEqual(filesFor(query), [file]);
   }
-  assert.deepEqual(filesFor('dbg').sort(), ['dbg-clip.hex', 'dbg-ot.hex', 'dbg-pixels.hex']);
+  assert.ok(filesFor('dbg-ot').includes('dbg-ot.hex'), 'dbg-ot finds dbg-ot.hex (together with dbg-cpuot.hex via dbg + ot tokens)');
+  assert.deepEqual(filesFor('dbg').sort(), ['dbg-clip.hex', 'dbg-cpuot.hex', 'dbg-irq.hex', 'dbg-ot.hex', 'dbg-pixels.hex']);
   assert.deepEqual(filesFor('r46').sort(), ['dbg-clip.hex', 'dbg-ot.hex', 'dbg-pixels.hex']);
+  assert.deepEqual(filesFor('r47').filter((file) => file.startsWith('dbg-')).sort(), ['dbg-cpuot.hex', 'dbg-irq.hex']);
+  assert.deepEqual(filesFor('round 47').filter((file) => file.startsWith('dbg-')).sort(), ['dbg-cpuot.hex', 'dbg-irq.hex']);
+  assert.ok(filesFor('irq').includes('dbg-irq.hex'));
+  assert.ok(!filesFor('r47').includes('dbg-ot.hex'), 'R47 programs do not match r46/r47 by keyword prefix errors');
+  assert.ok(filesFor('r47').every((file) => !file.startsWith('dbg-ot')));
   const chain = filesFor('3D-Kette');
-  assert.equal(chain.length, 20, '17 3d-* programs plus the 3 debug programs');
+  assert.equal(chain.length, 20, '17 3d-* programs plus the 3 R46 debug programs');
   assert.equal(chain.filter((file) => file.startsWith('3d-')).length, 17);
   assert.equal(chain.filter((file) => file.startsWith('dbg-')).length, 3);
 });

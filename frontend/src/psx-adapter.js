@@ -94,10 +94,18 @@
 // OT tracker (base, slotCount, usedSlots, source) and an adapter-collected
 // history of the last 8 completed frames. Fields the core does not provide
 // stay null ("not available" in the UI), nothing is invented. The adapter
-// also implements saveState()/loadState() with the core's save-state v4
-// (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug); loading a
-// v1-v3 state migrates it and the snapshot reports `saveState.migrated` plus
-// `migratedFrom` so the UI can show the hint.
+// added saveState()/loadState() with the core's save-state v4 (CPU, TLB,
+// cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug); Round 41 extends this
+// to v5 with 15 blocks. Loading a v1-v4 state migrates it and the snapshot
+// reports `saveState.migrated` plus `migratedFrom` so the UI can show the hint.
+//
+// Round 41 uses the Round 47 core values: save-state v5 with 15 blocks
+// (timers, intc, pads, sio, cdrom added; v1-v4 states load migrated), the INTC
+// service order/pending sources/next IRQ plus the optional dbg-irq program log,
+// the CPU-written OT tracker (source 'cpu') and the rewind ring buffer
+// (default 300 frames, up to 1800; rewind, single-frame step and forward
+// through the stored ring entries). Messages/patches missing in a snapshot
+// stay null ("not available" in the UI), nothing is invented.
 
 import {
   PsxBus,
@@ -123,6 +131,13 @@ import {
 } from '../../systems/psx/Gpu.js';
 import { PsxDma, DMA_CHANNEL_COUNT, DMA_CHANNEL_NAMES } from '../../systems/psx/Dma.js';
 import { PsxSystem, PSX_SAVE_STATE_VERSION, PSX_SAVE_STATE_BLOCKS } from '../../systems/psx/System.js';
+import { INTC_PRIORITY_ORDER } from '../../systems/psx/Interrupt.js';
+import {
+  PSX_REWIND_DEFAULT_FRAMES,
+  PSX_REWIND_MAX_FRAMES,
+  PSX_REWIND_MIN_FRAMES,
+  PSX_REWIND_FPS,
+} from '../../systems/psx/Rewind.js';
 import { cdromIrqName } from '../../systems/psx/Cdrom.js';
 import { PAD_BUTTON } from '../../systems/psx/Pads.js';
 import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE } from '../../systems/psx/Sio.js';
@@ -560,6 +575,7 @@ export class PsxAdapter {
       disassembleAround: true,
       stepInstruction: true,
       inputs: true,
+      rewind: true,
     }),
   });
 
@@ -1127,9 +1143,9 @@ export class PsxAdapter {
     return record;
   }
 
-  // --- save states (Round 40) -------------------------------------------------
+  // --- save states (Round 40, v5 in Round 41) ----------------------------------
 
-  /** Core save-state v4: CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, RAM and debug values. */
+  /** Core save-state v5: 15 blocks (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, RAM, debug, timers, INTC, pads, SIO, CD-ROM). */
   saveState() {
     const machine = this.machine;
     if (!machine || typeof machine.saveState !== 'function') {
@@ -1152,9 +1168,10 @@ export class PsxAdapter {
   }
 
   /**
-   * Load a PSX save state. Version 4 restores every block; v1/v2/v3 states and
+   * Load a PSX save state. Version 5 restores all 15 blocks; v1-v4 states and
    * raw legacy CPU snapshots load and are migrated (missing GPU/VRAM, DMA, OT,
-   * RAM and debug blocks use power-on defaults). The next save writes v4.
+   * RAM, debug, timer, INTC, pad, SIO and CD-ROM blocks use power-on defaults).
+   * The next save writes v5.
    */
   loadState(state) {
     const machine = this.machine;
@@ -1172,8 +1189,10 @@ export class PsxAdapter {
     const blocks = state.blocks && typeof state.blocks === 'object' ? state.blocks : null;
     const hasR46Blocks = !!(blocks && ['gpu', 'dma', 'ot', 'memory', 'debug']
       .every((key) => blocks[key] && typeof blocks[key] === 'object'));
+    const hasR47Blocks = !!(blocks && ['timers', 'intc', 'pads', 'sio', 'cdrom']
+      .every((key) => blocks[key] && typeof blocks[key] === 'object'));
     if (machine.loadState(state) === false) throw new Error('Invalid PlayStation save state');
-    const migrated = version !== PSX_SAVE_STATE_VERSION || !hasR46Blocks;
+    const migrated = version !== PSX_SAVE_STATE_VERSION || !hasR46Blocks || !hasR47Blocks;
     this.saveStateInfo = {
       supported: true,
       version: PSX_SAVE_STATE_VERSION,
@@ -1198,6 +1217,161 @@ export class PsxAdapter {
     }
     this._syncFramebuffer();
     return true;
+  }
+
+  // --- rewind ring buffer (Round 41) ---------------------------------------
+
+  /** Re-sync adapter state after a rewind/forward ring restore. */
+  _afterRewindRestore() {
+    const core = this._coreDebugSnapshot();
+    if (this.gpu3d) {
+      this.gpu3d.coreFrames = [];
+      if (core && core.lastFrame) this.gpu3d.coreFrames.push(core.lastFrame);
+    }
+    this.coreFrameOpen = false;
+    this.ignoreBreakpoint = -1;
+    this.inputMask = 0;
+    this._applyPadInput(0);
+    if (this.cpu) this.halted = this._isHaltLoop(this.cpu.pc >>> 0);
+    if (core && core.frame !== null) this.frames = core.frame;
+    this.spuChunks = [];
+    this.spuQueuedFrames = 0;
+    this._syncFramebuffer();
+  }
+
+  /**
+   * Rewind ring state: core getRewindInfo() plus ring cursor/position,
+   * forward availability and memory estimate. Supports single-frame steps
+   * when the core offers rewindFrames(n) (Round 47 core: yes).
+   */
+  getRewindInfo() {
+    const machine = this.machine;
+    const base = {
+      enabled: false,
+      capacity: 0,
+      frames: 0,
+      canRewind: false,
+      canForward: false,
+      seconds: 0,
+      fixedFrames: null,
+      cursor: -1,
+      position: 0,
+      entries: 0,
+      rewindable: 0,
+      forwardable: 0,
+      memoryBytes: 0,
+      fps: PSX_REWIND_FPS,
+      defaultFrames: PSX_REWIND_DEFAULT_FRAMES,
+      maxFrames: PSX_REWIND_MAX_FRAMES,
+      minFrames: PSX_REWIND_MIN_FRAMES,
+      supportsSingleStep: false,
+    };
+    if (!machine || typeof machine.getRewindInfo !== 'function') return base;
+    let info;
+    try {
+      info = machine.getRewindInfo();
+    } catch {
+      return base;
+    }
+    const ring = machine.rewind;
+    const entries = ring && Array.isArray(ring.entries)
+      ? ring.entries.length
+      : Math.max(0, Math.trunc(Number(info && info.frames) || 0));
+    let cursor = -1;
+    if (ring && Number.isInteger(ring.cursor)) cursor = ring.cursor;
+    else if (entries > 0) cursor = entries - 1;
+    const enabled = !!info && info.enabled !== false;
+    const canRewind = enabled && !!info.canRewind && cursor > 0;
+    const canForward = enabled && cursor >= 0 && cursor < entries - 1;
+    const fixed = Number(info && info.fixedFrames);
+    const seconds = Number(info && info.seconds);
+    return {
+      ...base,
+      enabled,
+      capacity: Math.max(0, Math.trunc(Number(info && info.capacity) || 0)),
+      frames: entries,
+      canRewind,
+      canForward,
+      seconds: Number.isFinite(seconds) ? seconds : 0,
+      fixedFrames: Number.isFinite(fixed) ? Math.trunc(fixed) : null,
+      cursor,
+      position: cursor >= 0 ? cursor + 1 : 0,
+      entries,
+      rewindable: Math.max(0, cursor),
+      forwardable: Math.max(0, entries - 1 - cursor),
+      memoryBytes: this.getRewindMemoryBytes(),
+      supportsSingleStep: enabled && typeof machine.rewindFrames === 'function',
+    };
+  }
+
+  /** Estimated bytes of all stored rewind snapshots (shared strings counted once). */
+  getRewindMemoryBytes() {
+    const machine = this.machine;
+    if (!machine || typeof machine.getRewindMemoryBytes !== 'function') return 0;
+    try {
+      return Math.max(0, Math.trunc(Number(machine.getRewindMemoryBytes()) || 0));
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Set the rewind ring length live (1..1800 frames, default 300). Accepts a
+   * number, { frames } or { capacity }. Returns true when the ring changed.
+   */
+  setRewindOptions(value) {
+    const machine = this.machine;
+    if (!machine || typeof machine.setRewindOptions !== 'function') return false;
+    const raw = value && typeof value === 'object' ? value.frames ?? value.capacity : value;
+    const frames = Number(raw);
+    if (!Number.isFinite(frames)) return false;
+    const clamped = Math.max(PSX_REWIND_MIN_FRAMES, Math.min(PSX_REWIND_MAX_FRAMES, Math.floor(frames)));
+    const changed = machine.setRewindOptions({ frames: clamped });
+    this._syncFramebuffer();
+    return changed === true;
+  }
+
+  /** Step back up to `frames` captured ring frames; returns frames rewound. */
+  rewindFrames(frames = 1) {
+    const machine = this.machine;
+    if (!machine || typeof machine.rewindFrames !== 'function') return 0;
+    const moved = machine.rewindFrames(frames);
+    if (moved > 0) this._afterRewindRestore();
+    return moved;
+  }
+
+  /**
+   * Step forward through stored ring entries (the future kept after a rewind)
+   * by restoring them through the core's rewind load path. Returns frames moved.
+   */
+  forwardFrames(frames = 1) {
+    const machine = this.machine;
+    const ring = machine ? machine.rewind : null;
+    if (!machine || !ring || !Array.isArray(ring.entries)) return 0;
+    const requested = Math.max(0, Math.floor(Number(frames) || 0));
+    const entries = ring.entries.length;
+    const cursor = Number.isInteger(ring.cursor) ? ring.cursor : -1;
+    if (requested === 0 || cursor < 0 || !ring.entries[cursor] || cursor >= entries - 1) return 0;
+    const target = Math.min(entries - 1, cursor + requested);
+    const actual = target - cursor;
+    ring.restoring = true;
+    let loaded;
+    try {
+      const state = ring.entries[target].state;
+      loaded = typeof machine._loadRewindState === 'function'
+        ? machine._loadRewindState(state)
+        : machine.loadState(state);
+    } catch {
+      loaded = false;
+    } finally {
+      ring.restoring = false;
+    }
+    if (loaded === false) return 0;
+    ring.cursor = target;
+    if (machine.gpu) ring.entries[target].vramVersion = machine.gpu.vramVersion >>> 0;
+    if (machine.spu) ring.entries[target].spuRamVersion = machine.spu.ramVersion >>> 0;
+    this._afterRewindRestore();
+    return actual;
   }
 
   stepInstruction() {
@@ -1663,7 +1837,38 @@ export class PsxAdapter {
     };
   }
 
-  /** INTC I_STAT/I_MASK, CPU IRQ line and the last accepted exception. */
+  /**
+   * Round 47 dbg-irq program log at 0x8001F000 (pass word 1, marker 600Dh):
+   * handler entry count, source order and pending I_STAT masks. Returns null
+   * when the RAM does not hold this log (all other programs).
+   */
+  _irqProgramLog() {
+    if (!this.cpu || !this.bus) return null;
+    try {
+      const base = 0x8001f000;
+      if ((this._readWord(base) >>> 0) !== 1) return null;
+      if ((this._readWord(base + 4) >>> 0) !== 0x600d) return null;
+      const count = this._readWord(base + 0x1c) >>> 0;
+      if (count < 1 || count > 9) return null;
+      const order = [];
+      const pendingMasks = [];
+      for (let index = 0; index < count; index++) {
+        const source = this._readWord(base + 0x20 + index * 4) >>> 0;
+        const mask = this._readWord(base + 0x40 + index * 4) >>> 0;
+        if (source > 10 || mask > 0x7ff) return null;
+        order.push(source);
+        pendingMasks.push(mask);
+      }
+      return { order, pendingMasks };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * INTC I_STAT/I_MASK, CPU IRQ line, last accepted exception and the Round 47
+   * service order, pending sources and next IRQ (dbg-irq log when present).
+   */
   _interruptsSnapshot() {
     const intc = this.intc;
     if (!intc) return null;
@@ -1676,10 +1881,32 @@ export class PsxAdapter {
       mask: (iMask & (1 << bit)) !== 0,
       active: ((iStat & iMask) & (1 << bit)) !== 0,
     }));
+    const priorityOrder = Array.isArray(INTC_PRIORITY_ORDER)
+      ? INTC_PRIORITY_ORDER.filter((bit) => Number.isInteger(bit) && bit >= 0 && bit <= 10)
+      : null;
+    const pendingMasked = typeof intc.getPendingSources === 'function'
+      ? intc.getPendingSources(true).filter((bit) => Number.isInteger(bit) && bit >= 0 && bit <= 10)
+      : (priorityOrder ? priorityOrder.filter((bit) => ((iStat & iMask) & (1 << bit)) !== 0) : null);
+    const pendingUnmasked = typeof intc.getPendingSources === 'function'
+      ? intc.getPendingSources(false).filter((bit) => Number.isInteger(bit) && bit >= 0 && bit <= 10)
+      : (priorityOrder ? priorityOrder.filter((bit) => (iStat & (1 << bit)) !== 0) : null);
+    let nextSource = null;
+    if (typeof intc.getHighestPriorityPending === 'function') {
+      const highest = intc.getHighestPriorityPending(true);
+      if (Number.isInteger(highest)) nextSource = highest;
+    } else if (pendingMasked && pendingMasked.length > 0) {
+      nextSource = pendingMasked[0];
+    }
     const ex = this.cpu && this.cpu.lastException ? this.cpu.lastException : null;
     return {
       iStat,
       iMask,
+      priorityOrder,
+      pendingMasked,
+      pendingUnmasked,
+      nextSource,
+      nextSourceName: nextSource === null ? null : (PSX_INTC_SOURCE_NAMES[nextSource] ?? null),
+      programLog: this._irqProgramLog(),
       irqLine: !!intc.irqLine,
       irqEdges: intc.irqEdges,
       causeIp2: this.cpu ? (this.cpu.cop0[13] & 0x400) !== 0 : null,
@@ -2188,7 +2415,14 @@ export class PsxAdapter {
     };
   }
 
-  /** Round 40: save-state metadata for the UI (version v4, blocks, migration hint). */
+  /** Round 41: rewind ring snapshot for the UI (null when no machine exists). */
+  _rewindSnapshot() {
+    if (!this.machine) return null;
+    const info = this.getRewindInfo();
+    return { available: info.enabled || info.capacity > 0 || info.frames > 0, ...info };
+  }
+
+  /** Round 41: save-state metadata for the UI (version v5, 15 blocks, migration hint). */
   _saveStateSnapshot() {
     const info = this.saveStateInfo;
     const supported = !!(this.machine && typeof this.machine.saveState === 'function' && info && info.supported !== false);
@@ -2315,6 +2549,7 @@ export class PsxAdapter {
       interrupts: this._interruptsSnapshot(),
       controller: this._controllerSnapshot(),
       saveState: this._saveStateSnapshot(),
+      rewind: this._rewindSnapshot(),
     };
   }
 

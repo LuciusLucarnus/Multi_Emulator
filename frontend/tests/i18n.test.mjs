@@ -133,7 +133,7 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 318 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 320 Testprogramme'), 'picker fallback count is current');
   for (const key of ['romPicker.topicDebug', 'save.loadedPsxMigrated', 'romInfo.psxLimits', 'romInfo.psx3dNote']) {
     assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} exists in DE and EN`);
     assert.doesNotMatch(STRINGS.de[key] + STRINGS.en[key], /⚠/);
