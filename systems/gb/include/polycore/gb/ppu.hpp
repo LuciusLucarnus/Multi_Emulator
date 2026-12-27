@@ -169,6 +169,9 @@ public:
     // byte for sprites that were already selected during mode 2.
     void set_oam_dma_active(bool active) { oam_dma_active_ = active; }
     bool oam_dma_active() const { return oam_dma_active_; }
+    // Round 44: automatic STAT mode-edge delay is one CPU M-cycle, i.e.
+    // 4 base dots at normal speed and 2 base dots in CGB double speed.
+    void set_double_speed(bool enabled) { double_speed_ = enabled; }
 
     bool lcd_enabled() const { return (lcdc_ & 0x80) != 0; }
     uint8_t mode() const { return mode_; }
@@ -377,8 +380,9 @@ private:
     // effect until the LCD is re-enabled.
     uint8_t lyc_match_ = 0;
     // STAT mode-interrupt delay: an automatic mode 0/1/2 rising edge is
-    // requested one M-cycle (4 dots) later. LYC matches and STAT writes stay
-    // immediate.
+    // requested one CPU M-cycle later (4 base dots normal, 2 dots in CGB
+    // double speed). LYC matches and STAT writes stay immediate.
+    bool double_speed_ = false;
     uint8_t stat_irq_delay_ = 0;
     uint8_t stat_irq_delay_active_ = 0;
 

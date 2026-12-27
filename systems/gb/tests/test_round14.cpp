@@ -586,27 +586,25 @@ GB_TEST(round14_ppu_oam_stat_edges_double_speed) {
         CHECK_EQ(gb.ppu().dot(), 0);
         CHECK_EQ(gb.ppu().mode(), 2);
         CHECK_EQ(if_stat(gb), 0x00);
-        gb.tick();  // dot 2
-        CHECK_EQ(if_stat(gb), 0x00);
-        gb.tick();  // dot 4: delayed mode 2 interrupt
+        // R44: the mode-edge delay is one CPU M-cycle = 2 base dots in CGB
+        // double speed (previously wrongly fixed at 4 dots = 2 M-cycles).
+        gb.tick();  // dot 2: delayed mode 2 interrupt
         CHECK_EQ(if_stat(gb), 0x02);
         // Acking IF does not retrigger while the STAT line stays high.
         gb.write(0xFF0F, 0x00);
         for (int i = 0; i < 10; ++i) gb.tick();
         CHECK_EQ(gb.ppu().line(), 1);
         CHECK_EQ(if_stat(gb), 0x00);
-        for (int i = 0; i < 215; ++i) gb.tick();  // dot 24 -> dot 454
+        for (int i = 0; i < 216; ++i) gb.tick();  // dot 22 -> dot 454
         CHECK_EQ(gb.ppu().line(), 1);
         CHECK_EQ(gb.ppu().dot(), 454);
         CHECK_EQ(if_stat(gb), 0x00);
-        gb.tick();  // line 2 mode 2: edge scheduled, +4 dots
+        gb.tick();  // line 2 mode 2: edge scheduled, +2 dots
         CHECK_EQ(gb.ppu().line(), 2);
         CHECK_EQ(gb.ppu().dot(), 0);
         CHECK_EQ(gb.ppu().mode(), 2);
         CHECK_EQ(if_stat(gb), 0x00);
-        gb.tick();  // dot 2
-        CHECK_EQ(if_stat(gb), 0x00);
-        gb.tick();  // dot 4
+        gb.tick();  // dot 2: delayed mode 2 interrupt
         CHECK_EQ(if_stat(gb), 0x02);
     }
 

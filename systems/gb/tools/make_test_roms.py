@@ -11037,6 +11037,246 @@ def make_apu_round38_length_test():
 
 
 # ---------------------------------------------------------------------------
+# Round 44: mid-scanline STAT program, APU golden programs, MBC5 8 MiB rumble
+# ---------------------------------------------------------------------------
+
+
+def make_stat_midline_round44_test():
+    """Round 44 DMG ROM: a STAT LYC interrupt fires in the middle of a visible
+    scanline. Main waits for LY=2 in mode 3, writes LYC=LY while drawing and
+    the ISR records STAT&3 (must be 3) and switches the BG palette from
+    0xE4 to 0x1B, producing a visible colour split on line 2. Prints
+    MSTAT44OK and sets 0xC010=0x5A; WRAM 0xC000=IRQ count, 0xC001=mode seen."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a()
+    a.ldh_to(0x40)  # LCD off
+    # Tile 0: colour index 1 on every row (lo=FF, hi=00).
+    a.ld_hl_nn(0x8000)
+    a.ld_b_n(8)
+    a.label("tile0")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.xor_a(); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("tile0")
+    # BG map 0x9800..0x9BFF = tile 0.
+    a.ld_hl_nn(0x9800)
+    a.ld_bc_nn(1024)
+    a.label("clear_map")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("clear_map")
+    a.ld_a_n(0xE4); a.ldh_to(0x47)  # BGP: colour 1 -> shade 1
+    a.xor_a()
+    a.ld_nn_a(0xC000)  # IRQ counter
+    a.ld_nn_a(0xC001)  # STAT mode observed in the ISR
+    a.ld_nn_a(0xC010)
+    a.ldh_to(0x0F)
+    a.ld_a_n(0xFF); a.ldh_to(0x45)  # LYC = 0xFF: no match yet
+    a.ld_a_n(0x40); a.ldh_to(0x41)  # STAT LYC interrupt
+    a.ld_a_n(0x02); a.ldh_to(0xFF)  # IE = STAT
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on, BG on
+    a.ei()
+    # Skip the hidden first frame after LCD on.
+    a.label("vbl1")
+    a.ldh_from(0x44); a.cp_n(144); a.jr_c("vbl1")
+    a.label("frame0")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("frame0")
+    # Line 2: wait until mode 3 has started, then set LYC = LY mid-line.
+    a.label("wait_ly2")
+    a.ldh_from(0x44); a.cp_n(2); a.jr_nz("wait_ly2")
+    a.label("wait_m3")
+    a.ldh_from(0x41); a.and_n(0x03); a.cp_n(0x03); a.jr_nz("wait_m3")
+    a.ldh_from(0x44); a.ldh_to(0x45)  # LYC = 2 while drawing line 2
+    a.nop()
+    a.nop()
+    a.di()
+    a.ld_a_nn(0xC000); a.cp_n(1); a.jp_nz("fail")
+    a.ld_a_nn(0xC001); a.cp_n(3); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "MSTAT44OK")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "MSTAT44NO")
+    a.label("done")
+    a.jr("done")
+    emit_serial_putc(a)
+    code = a.link()
+    h = Asm(org=0x48)
+    # Change BGP first so the palette write lands before the 160-pixel line
+    # finishes; then record the mode/LY seen by the handler.
+    h.ld_a_n(0x1B); h.ldh_to(0x47)  # colour 1 -> shade 2 from here on
+    h.ldh_from(0x44); h.ld_nn_a(0xC002)  # LY observed in the ISR
+    h.ldh_from(0x41); h.and_n(0x03); h.ld_nn_a(0xC001)
+    h.ld_a_nn(0xC000); h.inc_a(); h.ld_nn_a(0xC000)
+    h.reti()
+    return build_rom(32768, title="MSTAT44", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1800, extra={0x48: h.link()})
+
+
+def make_apu_round44_frame_test():
+    """Round 44 APU ROM A (DMG, LCD off): CH1 sweep + envelope, CH2
+    length-limited at 256 Hz, CH3 wave and CH4 noise, four DACs mixed with
+    NR50=0x77/NR51=0xFF. Sets 0xC010=0x5A and loops; the C++ test renders a
+    fixed sample window and pins its golden WAV hash."""
+    a = Asm()
+    a.di(); a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)  # LCD off: fixed 70224-base-dot frames
+    a.ldh_to(0x26); a.ldh_to(0x04)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+    # CH1: sweep pace 1 add shift 1, duty 50%, envelope 15-> down period 1.
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF1); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x86); a.ldh_to(0x14)
+    # CH2: length 2 (expires at the 256-Hz length clocks), volume 15 down 2.
+    a.ld_a_n(0x3E); a.ldh_to(0x16)
+    a.ld_a_n(0xF2); a.ldh_to(0x17)
+    a.ld_a_n(0x40); a.ldh_to(0x18)
+    a.ld_a_n(0xC7); a.ldh_to(0x19)
+    # Wave RAM ramp 0x01, 0x23, 0x45, ... then CH3 100% at 0x600.
+    a.ld_hl_nn(0xFF30); a.ld_b_n(16); a.ld_a_n(0x01)
+    a.label("wave_fill")
+    a.ld_hl_inc_a()
+    a.add_a_n(0x22)
+    a.dec_b(); a.jr_nz("wave_fill")
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0xFF); a.ldh_to(0x1B)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x86); a.ldh_to(0x1E)
+    # CH4 noise volume 15, divisor 0 shift 3.
+    a.ld_a_n(0x00); a.ldh_to(0x20)
+    a.ld_a_n(0xF0); a.ldh_to(0x21)
+    a.ld_a_n(0x30); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.label("done"); a.jr("done")
+    code = a.link()
+    return build_rom(32768, title="APU44FR", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, code_limit=0x1000)
+
+
+def make_apu_round44_wave_dc_test():
+    """Round 44 APU ROM B (CGB, LCD off): switches to double speed, then
+    plays CH3 with a DC-heavy F0/0F wave and CH2 tone plus an inactive CH1
+    DAC (digital 0 = +15 DC in the mixer), NR50=0x77, NR51=0xFF. Sets
+    0xC010=0x5A and loops; the C++ test renders a fixed sample window and
+    pins its golden WAV hash."""
+    a = Asm()
+    a.di(); a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x01); a.ldh_to(0x4D)  # KEY1: request speed switch
+    a.db(0x10, 0x00)                 # STOP 0: switch to double speed
+    a.ldh_from(0x4D); a.and_n(0x80); a.cp_n(0x80); a.jp_nz("fail")
+    a.xor_a(); a.ldh_to(0x26); a.ldh_to(0x04)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+    # Wave RAM alternating 0xF0 / 0x0F around mid-supply (DC + tone).
+    a.ld_hl_nn(0xFF30); a.ld_b_n(16); a.ld_a_n(0xF0)
+    a.label("wave_fill")
+    a.ld_hl_inc_a()
+    a.cpl()
+    a.dec_b(); a.jr_nz("wave_fill")
+    # CH1: DAC on, volume 0, channel inactive -> constant +15 analog DC.
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0x08); a.ldh_to(0x12)
+    # CH2: active tone at 0x500, volume 9 (nonzero but below CH3 swing).
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0x90); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x85); a.ldh_to(0x19)
+    # CH3: DAC on, 100% level, tone at 0x600.
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0xFF); a.ldh_to(0x1B)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x86); a.ldh_to(0x1E)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.label("done"); a.jr("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    a.jr("done")
+    code = a.link()
+    return build_rom(32768, title="APU44WDC", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x1000)
+
+
+def make_mbc5_rumble_large_round44_test():
+    """Round 44 MBC5+RAM+BATTERY+RUMBLE (type 0x1E) at the full 8 MiB
+    (512 ROM banks, 9-bit banking) with 64 KiB RAM (8 banks). Checks 0x4000,
+    0x4FFF, 0x5000 and 0x5FFF rumble writes, RAM bank bits 0-2 with bit 3
+    masked as motor, ROM-bank independence, 0x6000 ignored and RAM disable.
+    Prints MBC544OK; leaves the motor off."""
+    a = Asm()
+    a.di(); a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    # 9-bit ROM bank 0x105 (low 5, high 1): marker B5 at 0x4300.
+    a.ld_a_n(0x05); a.ld_nn_a(0x2000)
+    a.ld_a_n(0x01); a.ld_nn_a(0x3000)
+    a.ld_a_nn(0x4300); a.cp_n(0xB5); a.jp_nz("fail")
+    # Low write keeps bit 8.
+    a.xor_a(); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x4300); a.cp_n(0xB0); a.jp_nz("fail")
+    # Highest bank 0x1FF -> BF; bank 0 -> A0.
+    a.ld_a_n(0xFF); a.ld_nn_a(0x2000)
+    a.ld_a_nn(0x4300); a.cp_n(0xBF); a.jp_nz("fail")
+    a.xor_a(); a.ld_nn_a(0x2000); a.ld_nn_a(0x3000)
+    a.ld_a_nn(0x4300); a.cp_n(0xA0); a.jp_nz("fail")
+    # Back to bank 0x105 for the rest of the test.
+    a.ld_a_n(0x05); a.ld_nn_a(0x2000)
+    a.ld_a_n(0x01); a.ld_nn_a(0x3000)
+    # RAM enable and rumble/RAM-bank writes through all four aliases.
+    a.ld_a_n(0x0A); a.ld_nn_a(0x0000)
+    a.xor_a(); a.ld_nn_a(0x4000)  # RAM bank 0, motor off
+    a.ld_a_n(0x11); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x08); a.ld_nn_a(0x4000)  # motor on, RAM bank 0
+    a.ld_a_nn(0xA000); a.cp_n(0x11); a.jp_nz("fail")
+    a.ld_a_n(0x22); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0F); a.ld_nn_a(0x4000)  # motor on, RAM bank 7
+    a.ld_a_n(0x77); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x07); a.ld_nn_a(0x4000)  # motor off, bank 7
+    a.ld_a_nn(0xA000); a.cp_n(0x77); a.jp_nz("fail")
+    a.ld_a_n(0x0E); a.ld_nn_a(0x5000)  # alias 0x5000: motor on, bank 6
+    a.ld_a_n(0x66); a.ld_nn_a(0xA000)
+    a.ld_a_n(0x0F); a.ld_nn_a(0x4FFF)  # alias 0x4FFF: bank 7, motor on
+    a.ld_a_nn(0xA000); a.cp_n(0x77); a.jp_nz("fail")
+    a.ld_a_n(0x08); a.ld_nn_a(0x5FFF)  # alias 0x5FFF: bank 0, motor on
+    a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    a.ld_a_n(0x00); a.ld_nn_a(0x4000)  # motor off, bank 0
+    a.ld_a_nn(0xA000); a.cp_n(0x22); a.jp_nz("fail")
+    # Rumble/RAM writes must not disturb the ROM bank; 0x6000 is ignored.
+    a.ld_a_n(0x03); a.ld_nn_a(0x6000)
+    a.ld_a_nn(0x4300); a.cp_n(0xB5); a.jp_nz("fail")
+    # RAM disable gate.
+    a.xor_a(); a.ld_nn_a(0x0000)
+    a.ld_a_nn(0xA000); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "MBC544OK")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    _emit_serial_text(a, "MBC544NO")
+    a.label("done"); a.jr("done")
+    emit_serial_putc(a)
+    code = a.link()
+    markers = {}
+    for bank in range(512):
+        sig = (0xB0 if bank >= 0x100 else 0xA0) | (bank & 0x0F)
+        markers[bank] = (0x300, sig)
+    return build_rom(8 * 1024 * 1024, title="MBC544R8", cart_type=0x1E,
+                     rom_size_code=0x08, ram_size_code=0x05, cgb_flag=0x00,
+                     code=code, code_limit=0x800, markers=markers)
+
+
+# ---------------------------------------------------------------------------
 # Round 40: link-cable edge cases (double-speed fast stream, SC register
 # masks/abort, STOP partner with external-clock serial)
 # ---------------------------------------------------------------------------
@@ -11479,6 +11719,10 @@ def main():
         "link_sc_round40_test.gb": make_link_sc_round40_test(),
         "link_stop_round40_master.gb": make_link_stop_round40(True),
         "link_stop_round40_slave.gb": make_link_stop_round40(False),
+        "stat_midline_round44_test.gb": make_stat_midline_round44_test(),
+        "apu_round44_frame_test.gb": make_apu_round44_frame_test(),
+        "apu_round44_wave_dc_test.gb": make_apu_round44_wave_dc_test(),
+        "mbc5_rumble_large_round44_test.gb": make_mbc5_rumble_large_round44_test(),
     }
     for name, data in roms.items():
         if name in skip:

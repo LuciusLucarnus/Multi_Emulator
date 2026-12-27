@@ -1,6 +1,6 @@
-# PolyCore GB – Handoff (Runde 43)
+# PolyCore GB – Handoff (Runde 44)
 
-Stand: Branch `main`, Basis `f9cb06a` + Runde 43. Geltungsbereich: nur
+Stand: Branch `main`, Basis `9071176` + Runde 44. Geltungsbereich: nur
 `systems/gb/` (Kern, Tests, WASM, Doku); kein Frontend, kein NES/PSX.
 
 ## Wie die MBC3-Uhr gespeist wird
@@ -62,14 +62,46 @@ Stand: Branch `main`, Basis `f9cb06a` + Runde 43. Geltungsbereich: nur
   Änderungsmustern älteste Frames evictten; Hosts müssen Audiosamples pro
   Frame leeren.
 
+## Runde 44 (Abhakliste)
+
+- [x] **CGB-Doppeltakt:** PPU-STAT-Mode-Edge-Delay ist 1 CPU-M-Cycle = 4
+  Base-Dots normal, 2 Base-Dots im Doppeltempo (`PPU::set_double_speed` an
+  Reset/STOP/Restore); `cart_.tick()` läuft auf Base-Clock (jeder zweite
+  M-Cycle im Doppeltempo über `tick_count_ & 1`). Round14-Erwartung +2 Dots
+  (1 M-Cycle statt alter 4 Dots) nachgezogen. Tests: `test_round44.cpp`
+  (`round44_double_speed_clock_matrix_and_oam_dma`,
+  `round44_speed_switch_interrupt_delay`), `test_round14.cpp`.
+- [x] **PPU-Mid-Scanline:** LYC/STAT mitten in der Zeile (ROM
+  `stat_midline_round44_test.gb` mit sichtbarem Paletten-Split auf Zeile 2),
+  WX/WY-Window mitten in der Zeile, Mode-0-HALT-Weckzeit. Test:
+  `round44_ppu_midline_stat_window_and_halt_wake`, `round44_rom_stat_midline`.
+- [x] **APU:** Frame-Sequencer 512/8192 Hz, 256-Hz-Längenabtastung,
+  Längen-Sperren, Wave-RAM-Zugriff während Wiedergabe, Envelope-/Sweep-
+  Grenzen, DC-Offset; zwei Golden-WAV-Programme
+  (`apu_round44_frame_test.gb` normal, `apu_round44_wave_dc_test.gb` CGB
+  Doppeltempo, FNV-1a-64 `0xA09E3C739BE57F25` /
+  `0x627ACF954F26F929`; WAVs `tests/golden/round44_*.wav`, je 88.244 Byte).
+  Tests: `round44_apu_length_wave_envelope_dc`,
+  `round44_apu_golden_wav_excerpts`.
+- [x] **MBC5-Rumble:** Typen 0x1C–0x1E, Bit 3 an 0x4000–0x5FFF waren bereits
+  vorhanden; 8-MiB-Rumble-ROM (`mbc5_rumble_large_round44_test.gb`, 512 Bänke,
+  64 KiB RAM) und Test `round44_mbc5_rumble_8mib` ergänzt.
+- [ ] **Offene Modellgrenzen:** STAT-Delay 1 M-Cycle und Base-Clock-Tickphase
+  der Kartuschenperipherien (Phase nicht im Save-State, nach Restore bis 1
+  M-Cycle versetzt); CGB-HALT-Wake 24 T, CGB-STOP-Pending+KEY1.0=1, illegaler
+  Lock 4 T/Schritt bleiben Modellwerte; OAM-DMA-Pause in HALT, 8-T-Kabeldelay,
+  ungearmte externe Serial-Takte, 524-kHz-Randfall; APU-DAC-Fade 1024
+  Basistakte, LPF 33/24 kHz, Fixpunkt-HPF; Speed-Switch-Pause 32770
+  M-Cycles; keine Sub-Dot-Kollisionsquelle.
+
 ## Save-State / Prüfläufe
 
-- Save-State: **GB27 v9 / 14317 Byte** (neues Byte `dma_restarting_` am Ende;
-  v1–v8, GB23, GB22 und v5 laden weiter, v8 setzt das Flag auf false).
-- GB-Tests: **445 Tests / 1.111.779 Checks, 0 Fehler** (`make -C systems/gb -j4 test`).
+- Save-State: **GB27 v9 / 14317 Byte** (unverändert; v1–v8, GB23, GB22 und
+  v5 laden weiter, v8 setzt `dma_restarting_` auf false).
+- GB-Tests: **452 Tests / 1.112.574 Checks, 0 Fehler** (`make -C systems/gb -j4 test`).
 - Konformität: **13 ROMs / 4289 Fälle / 10 OK / 3 MODEL / 0 FAIL**.
 - `statecheck.mjs tests/roms/gb`: **83 OK, 0 FAIL**; `compat.mjs tests/roms/gb`:
   **83 OK, 0 FAIL, 0 UNSUPPORTED**.
-- `npm run roms:check`: **323 Dateien = 323 Einträge (113 NES, 83 GB, 23 SMS/GG, 104 PSX)**.
-- WASM neu gebaut: `gb_core.wasm` 253.857 Byte, `gb_core.mjs` 21.171 Byte.
-- Root-`npm test`: **1593 Tests / 1593 bestanden / 0 Fehler** (295 s).
+- `npm run roms:check`: **328 Dateien = 328 Einträge (113 NES, 83 GB, 23 SMS/GG, 109 PSX)**.
+- WASM neu gebaut: `gb_core.wasm` 253.932 Byte, `gb_core.mjs` 21.171 Byte.
+- Root-`npm test`: **1604 Tests / 1604 bestanden / 0 Fehler** (293 s).

@@ -118,6 +118,13 @@ public:
         return 0;  // CH3 has no envelope/volume register (use channel_digital)
     }
     bool channel_enabled(int index) const;
+    int channel_length(int index) const {
+        if (index == 0) return ch1_.length;
+        if (index == 1) return ch2_.length;
+        if (index == 2) return ch3_.length;
+        if (index == 3) return ch4_.length;
+        return 0;
+    }
     // Current digital output (0..15) of a channel after duty/envelope/NR32.
     uint8_t channel_digital(int index) const;
     // Internal period register (11 bit, 0..2047) of a channel. NRx3/NRx4

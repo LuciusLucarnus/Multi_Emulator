@@ -99,6 +99,7 @@ void GameBoy::reset() {
     tick_count_ = 0;
 
     ppu_.reset(cgb_, dmg_compat_, !boot_enabled_);
+    ppu_.set_double_speed(false);
     refresh_opri_priority_unlocked();
     apu_.set_cgb(cgb_);
     apu_.set_div_apu_level(false);
@@ -918,6 +919,7 @@ void GameBoy::cpu_stop() {
         stop_switching_ = !interrupt_pending;
         double_speed_ = !double_speed_;
         serial_.set_double_speed(double_speed_);
+        ppu_.set_double_speed(double_speed_);
         key1_prepare_ = 0;
         const int new_fs_bit = double_speed_ ? 13 : 12;
         fs_prev_ = uint8_t((timer_.system_counter() >> new_fs_bit) & 1);
@@ -1042,7 +1044,10 @@ void GameBoy::tick() {
     // their exact dot boundary and are visible to the pixel fetcher at once.
     // Time-based cartridge peripherals (camera capture, tilt, HuC3 IR) advance
     // every M-cycle. The printer's 30 Hz print cadence runs in base clocks.
-    cart_.tick();
+    // Cartridge time-based peripherals run in base clocks: in double speed
+    // one M-cycle is only 2 base clocks, so tick them every second M-cycle
+    // (tick_count_ is incremented above; deterministic and phase-stable).
+    if (!double_speed_ || (tick_count_ & 1u) == 0) cart_.tick();
     if (printer_.printing()) printer_.tick(base_cycles);
     const bool ir_active = cgb_ && (ir_peer_ != nullptr || ir_inflight_count_ > 0 ||
                                     ir_enable_wait_ != 0 || ir_in_light_ || ir_faded_ ||
@@ -1656,6 +1661,9 @@ bool GameBoy::load_state(const std::vector<uint8_t>& data, std::string* error) {
         // Round 34: timer hardware model follows the restored hardware_cgb_
         // (stored in the v5 body and all legacy layouts); no new state field.
         timer_.set_cgb(hardware_cgb_);
+        // Round 44: STAT delay length follows the restored speed mode.
+        ppu_.set_double_speed(double_speed_);
+        serial_.set_double_speed(double_speed_);
         // Round 42: a public load replaces the machine state, so the rewind
         // history is cleared and seeded with the loaded state. An internal
         // load inside rewind_back/forward keeps the ring and its cursor.

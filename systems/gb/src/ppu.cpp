@@ -114,6 +114,7 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     sprite_pending_sx_ = 0;
     stat_write_value_ = 0;
     stat_write_ticks_ = 0;
+    double_speed_ = false;
     stat_irq_delay_ = 0;
     stat_irq_delay_active_ = 0;
     lyc_match_ = (lcd_enabled() && effective_ly() == lyc_) ? 1 : 0;
@@ -777,11 +778,12 @@ void PPU::update_stat_irq(bool delay_mode_edge) {
     if (now && !stat_line_) {
         const bool lyc_active = (stat_ & 0x40) && lyc_match_;
         if (delay_mode_edge && !lyc_active) {
-            // Automatic mode edges reach IF one M-cycle (4 dots) late. The
+            // Automatic mode edges reach IF one CPU M-cycle late (4 base
+            // dots at normal speed, 2 base dots in CGB double speed). The
             // STAT line level itself changes immediately, so STAT blocking
             // between consecutive modes still works.
             stat_irq_delay_active_ = 1;
-            stat_irq_delay_ = 4;
+            stat_irq_delay_ = double_speed_ ? 2 : 4;
         } else {
             stat_irq_delay_active_ = 0;
             stat_irq_delay_ = 0;
