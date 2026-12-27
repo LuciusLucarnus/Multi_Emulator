@@ -9,5 +9,5 @@ export {
 export { SegaMapper, CodemastersMapper } from './Mapper.js';
 export {
   Sms, parseSmsRom, createSmsSystem, detectCodemasters, detectBattery, hashSmsState,
-  SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL
+  SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL, GG_CPU_CLOCK
 } from './Sms.js';

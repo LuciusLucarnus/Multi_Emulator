@@ -193,3 +193,47 @@ Root `npm test`: **1657/1657** im Alleinlauf. `statecheck.js tests/roms`:
 **147/147 OK** (116 NES + 31 SMS/GG); GB-Statecheck `tests/roms/gb` bleibt
 **83/83 OK**. `npm run roms:check`: **342 Dateien = 342 Einträge** (116 NES,
 83 GB, 31 SMS/GG, 112 PSX), 0 fehlend, 0 überzählig.
+
+
+## 6. Runde 54: Display-off-Flags, VINT-Auszeit und GG-PAL-Takt
+
+**Test-ROMs + Golden-Hashes (nur `build/roms/`, Generator
+`scripts/round54-roms.js`, FNV-1a-32 über den Framebuffer, Frame 5):**
+
+| ROM | Kernaussage | Golden-Hash |
+| --- | --- | --- |
+| `polycore-r54-sms-overflow-off.sms` | Anzeige aus (R1 Bit 6 = 0), 9 Sprites auf einer Zeile → Overflow-Bit 6 gesetzt; Status `$C0` im IRQ | `74a9ee45` |
+| `polycore-r54-sms-nocollision-off.sms` | Anzeige aus, 2 überlappende undurchsichtige Sprites → Kollisions-Bit 5 bleibt aus; Status `$80` | `74a9ee45` |
+| `polycore-r54-sms-vint-off.sms` | Anzeige aus, R1 = `$20` (Frame-IRQ an): VINT-Flag `$80` wird gesetzt und der IRQ-Handler läuft („VDP-Interrupt-Auszeit“) | `74a9ee45` |
+| `polycore-r54-gg-pal-clock.gg` | GG PAL: Port `$00` Bit 5 = 1, sichtbare PAL-Markierung (Tile 2 grün), 160×144-Crop | `f3303e45` |
+
+Jedes ROM zeigt das Ergebnis als sichtbare Kachel (Tile 2 = grün bei
+gesetztem/erwartetem Flag, Tile 3 = blau/weiß bei Abweichung); der Hash pinnt
+das Ergebnisbild. GG NTSC mit demselben ROM zeigt Tile 3 (`5c03cbc5`).
+
+**Quellen und Verhalten:** MesenCE `SmsVdp.cpp`, MAME `315_5124.cpp` und
+SmsVdpTest/FluBBaOfWard: Sprite-Overflow wird auch bei Anzeige aus ausgewertet
+(R1 Bit 6 maskiert nur die Pixelausgabe, nicht die Zeilenauswertung);
+Kollision wird bei Anzeige aus nicht gesetzt (Sprite-/Pixelauswertung liefert
+Backdrop, keine Kollision); das Frame-Interrupt-Flag wird weiterhin auf Zeile
+`activeLines` (192/224/240) gesetzt und die IRQ-Leitung nur durch R1 Bit 5
+freigegeben, unabhängig von der Anzeige. Die Runde-54-Tests pinnen zusätzlich
+direkt am `Vdp`: Overflow bei Anzeige aus, keine Kollision bei Anzeige aus,
+Kollision bei Anzeige an mit denselben Sprites, `framePending`/`irqPending`
+auf Zeile 192 bei Anzeige aus.
+
+**GG-PAL-Takt (korrigiert):** Das Sega *Game Gear Hardware Reference Manual*
+nennt als CPU-Takt fest **3.579545 MHz** (32.215905-MHz-Kristall in allen
+Regionen); nur der VDP schaltet im PAL-Modus auf 313 Zeilen. `Sms.cpuClock`
+ist jetzt `GG_CPU_CLOCK = CPU_CLOCK_NTSC = 3579545` für `model: 'gg'` in
+beiden Regionen; SMS PAL bleibt bei `CPU_CLOCK_PAL = 3546893`. Daraus folgt
+bei 342 Dots/Zeile: GG PAL ≈ 50,16 Hz (71364 CPU-Zyklen/Frame), SMS PAL
+≈ 49,70 Hz; GG NTSC ≈ 59,92 Hz. Die frühere modellübergreifende
+PAL-Zuweisung an GG war falsch.
+
+**Bewusst Modellwert:** Die GG-PAL-Bildrate 50,16 Hz ist aus festem
+3.579545-MHz-Takt und 313 Zeilen abgeleitet (kein eigener PAL-Kristall wie
+beim SMS); die genaue LCD-Bildwiederholrate im PAL-Modus ist nicht vermessen.
+Linien-IRQ-Dot 316, die Sprite-Auswertung einmal pro Zeile und das Setzen des
+VINT-Flags am Zeilenbeginn von Zeile `activeLines` bleiben die aus Runde 52
+dokumentierten Kernmodellwerte (kein Dot-316-VINT im Kern).

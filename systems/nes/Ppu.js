@@ -424,6 +424,11 @@ export class Ppu {
     this.pendingRenderBits = 0;
     this.renderToggleDelay = 0;
     this.status = 0;
+    // First sprite-0 hit of the frame as (scanline, x/dot), or null when the
+    // hit flag is clear. Both fields are cleared with the flag at pre-render
+    // dot 1 and saved/restored with the PPU state.
+    this.sprite0HitLine = null;
+    this.sprite0HitDot = null;
     this.oamAddr = 0;
     // OAM DRAM decay timers per 8-byte row (PPU dots since last refresh).
     this.oamDecayTimers = new Uint32Array(32);
@@ -1335,6 +1340,8 @@ export class Ppu {
     }
     if (pre && this.dot === 1) {
       this.status &= ~0xe0; // clear vblank, sprite 0 hit, sprite overflow
+      this.sprite0HitLine = null;
+      this.sprite0HitDot = null;
       this.vblankSuppressed = false;
       this.nmiSuppressed = false;
       this.vblEdgeConsumed = false;
@@ -1787,6 +1794,15 @@ export class Ppu {
     }
   }
 
+  /** Latch the sprite-0 hit flag and the first hit position of the frame. */
+  recordSprite0Hit(line, dot) {
+    if (this.sprite0HitLine === null) {
+      this.sprite0HitLine = line;
+      this.sprite0HitDot = dot;
+    }
+    this.status |= 0x40; // sprite 0 hit
+  }
+
   /**
    * Evaluate one visible pixel (x = 0..255) from the current pipeline state.
    * Returns the palette index and applies the sprite-0 hit side effect, but
@@ -1860,7 +1876,7 @@ export class Ppu {
           bgEnabled &&
           (x >= 8 || (showBgLeft && showSpLeft))
         ) {
-          this.status |= 0x40; // sprite 0 hit
+          this.recordSprite0Hit(this.scanline, x);
         }
     }
 
@@ -1904,7 +1920,7 @@ export class Ppu {
     const bit = 15 - (fineX & 7);
     const bgPixel =
       ((this.bgShiftLow >> bit) & 1) | (((this.bgShiftHigh >> bit) & 1) << 1);
-    if (bgPixel !== 0) this.status |= 0x40;
+    if (bgPixel !== 0) this.recordSprite0Hit(this.scanline, x);
   }
 
   /** Emit one visible pixel (x = 0..255) from the current pipeline state. */
@@ -2080,7 +2096,7 @@ export class Ppu {
           bgEnabled &&
           (x >= 8 || (showBgLeft && showSpLeft))
         ) {
-          this.status |= 0x40; // sprite 0 hit
+          this.recordSprite0Hit(y, x);
         }
       }
 
@@ -2101,6 +2117,8 @@ export class Ppu {
       pendingRenderBits: this.pendingRenderBits,
       renderToggleDelay: this.renderToggleDelay,
       status: this.status,
+      sprite0HitLine: this.sprite0HitLine,
+      sprite0HitDot: this.sprite0HitDot,
       oamAddr: this.oamAddr,
       v: this.v,
       t: this.t,
@@ -2160,6 +2178,8 @@ export class Ppu {
     this.pendingRenderBits = state.pendingRenderBits ?? this.renderBits;
     this.renderToggleDelay = state.renderToggleDelay ?? 0;
     this.status = state.status;
+    this.sprite0HitLine = state.sprite0HitLine ?? null;
+    this.sprite0HitDot = state.sprite0HitDot ?? null;
     this.oamAddr = state.oamAddr;
     this.v = state.v;
     this.t = state.t;

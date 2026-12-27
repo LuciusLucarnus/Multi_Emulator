@@ -23,6 +23,11 @@ export const SMS_BUTTONS = {
 
 export const CPU_CLOCK_NTSC = 3579545;
 export const CPU_CLOCK_PAL = 3546893;
+// Sega's Game Gear Hardware Reference Manual fixes the GG CPU clock at
+// 3.579545 MHz in every region (32.215905 MHz crystal); only the VDP frame
+// line count changes to 313 lines in PAL mode. The SMS PAL machine uses the
+// separate 3.546893 MHz PAL clock.
+export const GG_CPU_CLOCK = CPU_CLOCK_NTSC;
 
 const HEADER_SIG = 'TMR SEGA';
 
@@ -145,7 +150,9 @@ export class Sms {
     this.options = options;
     this.model = (options.model === 'gg' || options.model === 'sms') ? options.model : (cartridge.model || 'sms');
     this.region = options.region === 'pal' || (options.region == null && cartridge.region === 'pal') ? 'pal' : 'ntsc';
-    this.cpuClock = this.region === 'pal' ? CPU_CLOCK_PAL : CPU_CLOCK_NTSC;
+    this.cpuClock = this.model === 'gg'
+      ? GG_CPU_CLOCK
+      : (this.region === 'pal' ? CPU_CLOCK_PAL : CPU_CLOCK_NTSC);
     this.sampleRate = options.sampleRate || 44100;
     this.mapperKind = options.mapper === 'codemasters' || options.mapper === 'sega'
       ? options.mapper : (cartridge.mapper || 'sega');

@@ -100,3 +100,43 @@ Die NES-Suite umfasst jetzt **673** Tests (vorher 665), die SMS-Suite bleibt
 **147** Statecheck-ROMs (116 NES + 31 SMS/GG), `npm run roms:check` bleibt
 **342** Dateien/Einträge (116 NES, 83 GB, 31 SMS/GG, 112 PSX), GB-Statecheck
 bleibt **83/83 OK**. Details zum Lauf stehen im README-Abschnitt „Runde 53“.
+
+
+## 6. Runde 54: PPU-Sprite-0-Position, APU-Randfälle, Mapper-Härtung
+
+**Neue Kernelfelder (`systems/nes/Ppu.js`):** `sprite0HitLine` und
+`sprite0HitDot` halten die **erste** Sprite-0-Trefferposition des Frames
+(Scanline und sichtbarer Dot/Pixel x, 0..254) oder `null`. Sie werden gesetzt
+in `evaluatePixel()` (Normalpfad), `checkSprite0Hit()` (Headless ohne
+Framebuffer) und `renderScanline()` (Sofort-Helfer), gemeinsam mit dem Flag
+beim Pre-Render-Dot 1 (`scanline 261, dot 1`) und in `reset()` gelöscht und
+in `saveState()`/`loadState()` mitgeschrieben (Altstates ohne Felder laden
+als `null`). Das ist eine Debug-/Frontend-Konvention: die Hardware kennt nur
+das Flag; „erster Treffer im Frame“ ist eine Modellentscheidung, kein
+Hardware-Register. Die Trefferregeln selbst sind Quellenverhalten (NESdev):
+transparentes Sprite-0-Pixel zählt nicht, x=255 nie, linke 8 Pixel brauchen
+beide Maskenbits, PPUMASK wirkt mit 4-Dot-Delay auch mitten in der Zeile.
+
+**APU-Randfälle (Quelle: NESdev „APU Frame Counter“, „APU Sweep“, „APU DMC“):**
+Die 4-Step-Zeiten 7457/14913/22371/29829 (Periode 29830, IRQ nur im 4-Step),
+die 5-Step-Zeiten 7457/14913/22371/37281 (Periode 37282, kein IRQ), Inhibit
+(0x40 / 0xC0), Sweep-Ziel/Pulse-1-Einerkomplement/Pulse-2-Zweierkomplement
+und Mute bei Ziel > `$7FF` bzw. Periode < 8 sind Quellenwerte und mit
+`tests/nes/round54.test.js` gepinnt. Beim DMC ist die Rate 54 Zyklen (Index
+15) und „Puffer bis zum nächsten Timer-Takt, 8 Bit über 8 Timer-Perioden“
+Quellenwert. **Modellwerte/Annahme bleiben:** die Power-on-/Reset-Phasenlage
+des Frame-Sequencers (3/4-Zyklus-Parität, `APU_FRAME_COUNTER_RESET_DELAY_*`),
+der DMA-Busphasenzuschnitt (Halt/Dummy/Get/Put, `DMC_DMA_*`) und das
+3-Zyklus-Fenster um den Frame-IRQ (`APU_FRAME_IRQ_PRE/POST_OFFSET_CYCLES`);
+sie sind nicht auf einer Konsole vermessen, sondern aus NESdev/Mesen-
+Verhalten abgeleitet.
+
+**Mapper-Härtung:** `scripts/round54-mapper-roms.js` liefert je einen
+Kurztest-ROM für alle 72 als `implemented` gemeldeten Mapper nach
+`build/roms/` (nicht in den Katalog). `Mapper` 28/93/111 brauchen CHR-RAM
+(CHR-Größe 0), Mapper 232 braucht 64 KiB PRG; alle anderen 32 KiB PRG +
+8 KiB CHR. Der Fuzz-Test prüft iNES- und NES-2.0-Header (Mapper-Bits 8–11,
+Submapper 5), Trainer-Offset/`$7000`-Laden, fehlende/abgeschnittene Größen und
+CHR-Größe 0. `mapperSupportInfo()` bleibt die einzige Wahrheit (72
+`implemented`, Mapper 247 `fallback`, Rest `unsupported`); ungültige IDs
+werfen.
