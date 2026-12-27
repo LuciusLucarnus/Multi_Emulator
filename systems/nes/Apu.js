@@ -76,14 +76,72 @@ export const NOISE_PERIOD_TABLE = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380
 export const DMC_RATE_TABLE = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
 
 // Frame sequencer nominal event times (CPU cycles from the start of a
-// sequencer run, as listed by Nesdev). Writes to $4017 shift the first step
-// by the 3/4-cycle reset delay plus the APU phase alignment below.
+// sequencer run, as listed by NESdev "APU Frame Counter"). Writes to $4017
+// shift the first step by the reset delay plus the APU phase alignment below.
+// Source: https://www.nesdev.org/wiki/APU_Frame_Counter (4-step: 7457/14913/
+// 22371/29829; 5-step: 7457/14913/22371/37281, no frame IRQ in 5-step mode).
 export const FRAME_SEQUENCER_4_STEP = Object.freeze([7457, 14913, 22371, 29829]);
 export const FRAME_SEQUENCER_4_STEP_PERIOD = 29830;
 export const FRAME_SEQUENCER_5_STEP = Object.freeze([7457, 14913, 22371, 37281]);
 export const FRAME_SEQUENCER_5_STEP_PERIOD = 37282;
 export const PAL_FRAME_SEQUENCER_4_STEP_PERIOD = 33254;
 export const PAL_FRAME_SEQUENCER_5_STEP_PERIOD = 41566;
+
+// $4017 bit definitions (NESdev "APU Frame Counter"): bit 7 selects the
+// 5-step sequence (no frame IRQ), bit 6 inhibits the frame interrupt and
+// clears a pending frame-IRQ flag immediately.
+export const APU_FRAME_COUNTER_MODE5_BIT = 0x80;
+export const APU_FRAME_COUNTER_IRQ_INHIBIT_BIT = 0x40;
+
+// NESdev "APU Frame Counter": a $4017 write resets the sequencer 3 CPU cycles
+// later when the write lands on an even APU/CPU cycle, 4 cycles later when it
+// lands on an odd cycle (the reset point is aligned to the APU phase; this
+// parity is the standard emulator approximation used by the CPU-write anchor).
+export const APU_FRAME_COUNTER_RESET_DELAY_EVEN_CYCLES = 3;
+export const APU_FRAME_COUNTER_RESET_DELAY_ODD_CYCLES = 4;
+
+// Frame IRQ readable window relative to the step-4 event (NESdev/NES APU
+// Frame Counter): the flag becomes readable at step4-1 and stays set through
+// the post cycle at step4+1; with interrupt inhibit it is set on the first
+// two cycles and cleared again on the post cycle (Mesen/AccuracyCoin model).
+export const APU_FRAME_IRQ_PRE_OFFSET_CYCLES = -1;
+export const APU_FRAME_IRQ_POST_OFFSET_CYCLES = 1;
+
+// Bit 5 of $4000/$4004/$400C halts the length counter of pulse 1/2 and noise
+// (NESdev "APU Pulse"/"APU Noise"). On the triangle, $4008 bit 7 is the
+// linear-counter control flag and also halts the length counter (NESdev
+// "APU Triangle"); both bits are named here instead of using bare literals.
+export const APU_LENGTH_HALT_BIT = 0x20;
+export const APU_TRIANGLE_LENGTH_CONTROL_BIT = 0x80;
+
+// $4015 read bits (NESdev "APU Status"): bits 0-3 length counters, bit 4 DMC
+// active, bit 5 open bus, bit 6 frame IRQ, bit 7 DMC IRQ. Reading $4015 clears
+// only the frame IRQ flag; it returns the latched status bits and does not
+// clear length counters or the DMC IRQ flag (a $4015 write clears DMC IRQ).
+export const APU_STATUS_PULSE1_BIT = 0x01;
+export const APU_STATUS_PULSE2_BIT = 0x02;
+export const APU_STATUS_TRIANGLE_BIT = 0x04;
+export const APU_STATUS_NOISE_BIT = 0x08;
+export const APU_STATUS_DMC_ACTIVE_BIT = 0x10;
+export const APU_STATUS_FRAME_IRQ_BIT = 0x40;
+export const APU_STATUS_DMC_IRQ_BIT = 0x80;
+
+// DMC DMA timing (NESdev "DMC DMA"): a halt on a get cycle needs halt + dummy
+// + get = 3 CPU cycles; a halt on a put cycle needs one extra alignment cycle
+// = 4 cycles. A load DMA after a $4015 write tries to halt on the get cycle of
+// the second APU cycle, which lands 3 or 4 CPU cycles after the write depending
+// on the write-cycle phase (4 on a get/even anchor, 3 on a put/odd anchor).
+export const DMC_DMA_HALT_GET_CYCLES = 3;
+export const DMC_DMA_HALT_PUT_CYCLES = 4;
+export const DMC_DMA_LOAD_DELAY_ON_GET_CYCLES = 4;
+export const DMC_DMA_LOAD_DELAY_ON_PUT_CYCLES = 3;
+
+// Pulse sweep rules (NESdev "APU Sweep"): periods below 8 always mute, a
+// target period above $7FF mutes, and pulse 1 negate uses one's complement
+// (subtracts change + 1) while pulse 2 uses two's complement (change only).
+export const SWEEP_MIN_PERIOD = 8;
+export const SWEEP_MAX_TARGET = 0x7ff;
+export const SWEEP_PULSE1_NEGATE_ONES_COMPLEMENT_BIAS = 1;
 
 /**
  * Hardware-measured NES APU mixer lookup tables (NESdev APU_Mixer, derived
@@ -518,16 +576,21 @@ export class SweepUnit {
     this.reload = true;
   }
 
-  /** Target period for the current shift/negate settings (clamped at 0). */
+  /**
+   * Target period for the current shift/negate settings (clamped at 0).
+   * Pulse 1 subtracts change + 1 in negate mode (one's complement); pulse 2
+   * subtracts change only (two's complement). Source: NESdev "APU Sweep".
+   */
   target(period) {
     const change = period >> this.shift;
-    const target = this.negate ? period - change - (this.isChannel1 ? 1 : 0) : period + change;
+    const bias = this.isChannel1 ? SWEEP_PULSE1_NEGATE_ONES_COMPLEMENT_BIAS : 0;
+    const target = this.negate ? period - change - bias : period + change;
     return Math.max(0, target);
   }
 
   /** True when the sweep unit silences the channel for this period. */
   isMuting(period) {
-    return period < 8 || this.target(period) > 0x7ff;
+    return period < SWEEP_MIN_PERIOD || this.target(period) > SWEEP_MAX_TARGET;
   }
 
   /**
@@ -603,7 +666,7 @@ export class PulseChannel {
     switch (reg) {
       case 0:
         this.duty = (value >> 6) & 3;
-        this.length.halt = (value & 0x20) !== 0;
+        this.length.halt = (value & APU_LENGTH_HALT_BIT) !== 0;
         this.envelope.write(value);
         break;
       case 1:
@@ -724,8 +787,8 @@ export class TriangleChannel {
   write(reg, value) {
     switch (reg) {
       case 0:
-        this.control = (value & 0x80) !== 0;
-        this.length.halt = this.control;
+        this.control = (value & APU_TRIANGLE_LENGTH_CONTROL_BIT) !== 0;
+        this.length.halt = this.control; // control flag also halts the length counter
         this.linearReloadValue = value & 0x7f;
         this.linearReloadFlag = true;
         break;
@@ -813,7 +876,7 @@ export class NoiseChannel {
   write(reg, value) {
     switch (reg) {
       case 0:
-        this.length.halt = (value & 0x20) !== 0;
+        this.length.halt = (value & APU_LENGTH_HALT_BIT) !== 0;
         this.envelope.write(value);
         break;
       case 2:
@@ -1216,9 +1279,11 @@ export class DmcChannel {
     const now = type === 'load' ? this.apu.currentCpuCycle() : this.apu.clock.cycles;
     let readyAt;
     if (type === 'load') {
-      // The load DMA tries to halt on a get cycle during the 2nd APU cycle
-      // after the write: 3 or 4 CPU cycles later, landing on get.
-      readyAt = now + (this.apu.isGetCycle(now) ? 4 : 3);
+      // NESdev "DMC DMA": the load DMA tries to halt on a get cycle during the
+      // 2nd APU cycle after the write, landing 3 or 4 CPU cycles later.
+      readyAt = now + (this.apu.isGetCycle(now)
+        ? DMC_DMA_LOAD_DELAY_ON_GET_CYCLES
+        : DMC_DMA_LOAD_DELAY_ON_PUT_CYCLES);
     } else {
       // Reload DMAs are scheduled on the next put cycle.
       let candidate = Math.floor(now) + 1;
@@ -1263,10 +1328,10 @@ export class DmcChannel {
     this.dmaReadyAt = null;
     this.dmaActive = true;
     this.dmaHaltAt = haltAt;
-    // A halt on a get cycle needs halt + dummy + get (3 cycles); a halt on a
-    // put cycle needs an extra alignment cycle before the get (4 cycles).
+    // NESdev "DMC DMA": a halt on a get cycle needs halt + dummy + get (3
+    // cycles); a halt on a put cycle needs an extra alignment cycle (4 cycles).
     const getCycle = this.apu.isGetCycle(haltAt);
-    const cycles = getCycle ? 3 : 4;
+    const cycles = getCycle ? DMC_DMA_HALT_GET_CYCLES : DMC_DMA_HALT_PUT_CYCLES;
     this.dmaFetchAt = haltAt + cycles - 1;
     this.lastDmaCycles = cycles;
     this.oamOverlap = overlapOam;
@@ -1746,7 +1811,7 @@ export class Apu {
         const value = this.framePendingValue;
         this.framePendingValue = null;
         this.framePendingFireAt = null;
-        this.resetFrameSequencer(t, (value & 0x80) !== 0, { enablePreIrq: true });
+        this.resetFrameSequencer(t, (value & APU_FRAME_COUNTER_MODE5_BIT) !== 0, { enablePreIrq: true });
       }
 
       if (dmc.abortPendingAt !== null && dmc.abortPendingAt <= t) {
@@ -1822,19 +1887,21 @@ export class Apu {
   /** Value of $4015 without the read side effect (frame IRQ flag stays set). */
   peekStatus() {
     let result = 0;
-    if (this.pulse1.length.value > 0) result |= 0x01;
-    if (this.pulse2.length.value > 0) result |= 0x02;
-    if (this.triangle.length.value > 0) result |= 0x04;
-    if (this.noise.length.value > 0) result |= 0x08;
-    if (this.dmc.bytesRemaining > 0) result |= 0x10;
-    if (this.dmc.irqFlag) result |= 0x80;
-    if (this.frameIrq) result |= 0x40;
+    if (this.pulse1.length.value > 0) result |= APU_STATUS_PULSE1_BIT;
+    if (this.pulse2.length.value > 0) result |= APU_STATUS_PULSE2_BIT;
+    if (this.triangle.length.value > 0) result |= APU_STATUS_TRIANGLE_BIT;
+    if (this.noise.length.value > 0) result |= APU_STATUS_NOISE_BIT;
+    if (this.dmc.bytesRemaining > 0) result |= APU_STATUS_DMC_ACTIVE_BIT;
+    if (this.dmc.irqFlag) result |= APU_STATUS_DMC_IRQ_BIT;
+    if (this.frameIrq) result |= APU_STATUS_FRAME_IRQ_BIT;
     return result;
   }
 
   readStatus() {
     const result = this.peekStatus();
-    this.frameIrq = false; // reading $4015 only clears the frame IRQ flag
+    // NESdev "APU Status": reading $4015 clears only the frame IRQ flag; the
+    // DMC IRQ flag is cleared by a $4015 write, and length status stays live.
+    this.frameIrq = false;
     return result;
   }
 
@@ -1883,7 +1950,7 @@ export class Apu {
         const value = pendingValue;
         pendingValue = null;
         pendingFireAt = null;
-        mode5 = (value & 0x80) !== 0;
+        mode5 = (value & APU_FRAME_COUNTER_MODE5_BIT) !== 0;
         step = 0;
         const schedule = this.frameSchedule(mode5);
         eventAt = t + schedule.firstOffset;
@@ -1941,10 +2008,10 @@ export class Apu {
       const value = Math.max(0, length.value - (length.halt ? 0 : halfClocks));
       return value > 0;
     };
-    if (lengthAtTarget(this.pulse1.length)) status |= 0x01;
-    if (lengthAtTarget(this.pulse2.length)) status |= 0x02;
-    if (lengthAtTarget(this.triangle.length)) status |= 0x04;
-    if (lengthAtTarget(this.noise.length)) status |= 0x08;
+    if (lengthAtTarget(this.pulse1.length)) status |= APU_STATUS_PULSE1_BIT;
+    if (lengthAtTarget(this.pulse2.length)) status |= APU_STATUS_PULSE2_BIT;
+    if (lengthAtTarget(this.triangle.length)) status |= APU_STATUS_TRIANGLE_BIT;
+    if (lengthAtTarget(this.noise.length)) status |= APU_STATUS_NOISE_BIT;
     let dmcBytesRemaining = this.dmc.bytesRemaining;
     let dmcIrqFlag = this.dmc.irqFlag;
     const dmc = this.dmc;
@@ -1956,9 +2023,9 @@ export class Apu {
         dmcIrqFlag = shadow.irqFlag;
       }
     }
-    if (dmcBytesRemaining > 0) status |= 0x10;
-    if (dmcIrqFlag) status |= 0x80;
-    if (simulated.flag) status |= 0x40;
+    if (dmcBytesRemaining > 0) status |= APU_STATUS_DMC_ACTIVE_BIT;
+    if (dmcIrqFlag) status |= APU_STATUS_DMC_IRQ_BIT;
+    if (simulated.flag) status |= APU_STATUS_FRAME_IRQ_BIT;
     this.frameStatusReads.push({ cycle: target, setAtRead: simulated.setAtTarget });
     if (this.frameStatusReads.length > 1) {
       for (let i = 1; i < this.frameStatusReads.length; i++) {
@@ -1975,13 +2042,16 @@ export class Apu {
   writeFrameCounter(value) {
     // Interrupt inhibit takes effect immediately; mode and sequencer reset
     // are applied 3 or 4 CPU cycles later (APU phase alignment).
-    this.frameIrqInhibit = (value & 0x40) !== 0;
+    this.frameIrqInhibit = (value & APU_FRAME_COUNTER_IRQ_INHIBIT_BIT) !== 0;
     if (this.frameIrqInhibit) this.frameIrq = false;
     // Anchor the reset delay at the actual CPU write cycle when Nes wires
     // cpuCycleProvider; otherwise use the APU clock (standalone tests).
     const now = this.currentCpuCycle();
     this.framePendingValue = value & 0xff;
-    this.framePendingFireAt = now + ((now & 1) === 0 ? 3 : 4);
+    this.framePendingFireAt = now +
+      ((now & 1) === 0
+        ? APU_FRAME_COUNTER_RESET_DELAY_EVEN_CYCLES
+        : APU_FRAME_COUNTER_RESET_DELAY_ODD_CYCLES);
   }
 
   resetFrameSequencer(resetTime, mode5, { enablePreIrq = true, clockImmediate = true } = {}) {
@@ -2032,8 +2102,8 @@ export class Apu {
       // The readable flag is set even while inhibited; the post cycle clears
       // it again when inhibit is active (see step() post handling).
       this.frameIrq = true;
-      this.frameIrqPostAt = at + 1;
-      this.frameIrqPreAt = at + schedule.period - 1;
+      this.frameIrqPostAt = at + APU_FRAME_IRQ_POST_OFFSET_CYCLES;
+      this.frameIrqPreAt = at + schedule.period + APU_FRAME_IRQ_PRE_OFFSET_CYCLES;
     }
     const intervals = schedule.intervals;
     this.frameEventAt = at + intervals[step];

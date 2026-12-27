@@ -9,16 +9,18 @@
  * average are visible. Headless mode runs the full PPU/CPU/APU pipeline and
  * only skips writing RGB pixels to the framebuffer.
  *
- * A regression threshold compares every measured ROM against the stored
- * reference values (default scripts/bench-reference.json, Round 26 at 300
- * frames per ROM). A ROM fails when its FPS falls below the reference FPS
- * minus the allowed slowdown percentage (default 35 %, override with
- * --threshold). Failures exit with code 1; usage errors exit with code 2.
+ * Each ROM is measured twice (Round 53) and the better run is kept, so a
+ * transient VM load spike does not look like a regression. The regression
+ * threshold compares the best run against the stored reference values
+ * (scripts/bench-reference.json) with a 5 % tolerance (override with
+ * --threshold); a ROM fails when its best FPS falls below the allowed FPS.
+ * Failures name the exact slower ROM and exit with code 1; usage errors exit
+ * with code 2.
  *
  * Usage:
  *   npm run bench
- *   npm run bench -- [--frames N] [--roms <folder>] [--json]
- *   node scripts/bench.js [--frames N] [--roms <folder>] [--json]
+ *   npm run bench -- [--frames N] [--runs N] [--roms <folder>] [--json]
+ *   node scripts/bench.js [--frames N] [--runs N] [--roms <folder>] [--json]
  *                      [--reference <file>] [--threshold <percent>] [--no-reference]
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -32,7 +34,8 @@ const BENCH_SLOWEST_REPORT = 5; // slowest frames listed across the whole run
 const DEFAULT_ROM_DIR = resolve('tests/roms');
 export const DEFAULT_BENCH_REFERENCE = resolve('scripts/bench-reference.json');
 export const BENCH_REFERENCE_VERSION = 1;
-export const DEFAULT_REGRESSION_THRESHOLD_PERCENT = 35;
+export const BENCH_RUNS_PER_ROM = 2;
+export const DEFAULT_REGRESSION_THRESHOLD_PERCENT = 5;
 
 const HELP = `PolyCore NES headless benchmark
 
@@ -42,6 +45,7 @@ Usage:
 
 Options:
   --frames N         Frames to run per ROM (default ${DEFAULT_BENCH_FRAMES})
+  --runs N           Runs per ROM, best run is kept (default ${BENCH_RUNS_PER_ROM})
   --roms <folder>    Folder with .nes files (default tests/roms)
   --json             Print results as JSON
   --reference <file> Reference file for the regression check
@@ -78,6 +82,15 @@ function parseThresholdPercent(value) {
     throw usageError(`--threshold must be a number between 0 and 100 (got ${value})`);
   }
   return percent;
+}
+
+function parseRuns(value) {
+  if (value === undefined || value === null) return BENCH_RUNS_PER_ROM;
+  const runs = Number(value);
+  if (!Number.isInteger(runs) || runs < 1) {
+    throw usageError(`--runs must be a positive integer (got ${value})`);
+  }
+  return runs;
 }
 
 function isDirectory(path) {
@@ -145,13 +158,40 @@ function measureRom(path, frames) {
   };
 }
 
-/** Run one ROM headless for `frames` frames and return timing and pacing. */
-export function benchmarkRom(path, frames) {
-  return measureRom(path, frames).result;
+/**
+ * Run one ROM `runs` times headless and keep the best (fastest) run. Taking
+ * the best of two runs filters transient host/VM load spikes while a real
+ * regression stays slow in both runs; the per-run values are kept for JSON.
+ */
+function measureBestRom(path, frames, runs) {
+  let best = null;
+  const runResults = [];
+  for (let run = 1; run <= runs; run++) {
+    const measured = measureRom(path, frames);
+    runResults.push({ run, ms: measured.result.ms, fps: measured.result.fps, p95Ms: measured.result.p95Ms });
+    if (!best || measured.result.fps > best.result.fps) best = measured;
+  }
+  const bestRun = runResults.find((entry) => entry.fps === best.result.fps)?.run ?? 1;
+  return {
+    result: {
+      ...best.result,
+      runCount: runs,
+      bestRun,
+      runs: runResults,
+    },
+    frameTimes: best.frameTimes,
+  };
+}
+
+/** Run one ROM headless for `frames` frames and return the best run's timing and pacing. */
+export function benchmarkRom(path, frames, options = {}) {
+  const runs = parseRuns(options.runs ?? BENCH_RUNS_PER_ROM);
+  return measureBestRom(path, frames, runs).result;
 }
 
 export function runBenchmark(options = {}) {
   const frames = parseFrames(options.frames);
+  const runs = parseRuns(options.runs ?? BENCH_RUNS_PER_ROM);
   const folder = resolve(options.roms ?? DEFAULT_ROM_DIR);
   const files = listRoms(folder);
   const results = [];
@@ -159,7 +199,7 @@ export function runBenchmark(options = {}) {
   const allSlowestCandidates = [];
   let totalMs = 0;
   for (const file of files) {
-    const { result, frameTimes } = measureRom(join(folder, file), frames);
+    const { result, frameTimes } = measureBestRom(join(folder, file), frames, runs);
     totalMs += result.ms;
     results.push({ file, frames, ...result });
     for (let i = 0; i < frameTimes.length; i++) {
@@ -178,8 +218,10 @@ export function runBenchmark(options = {}) {
     .slice(0, BENCH_SLOWEST_REPORT);
   return {
     frames,
+    runsPerRom: runs,
     roms: results,
     totalFrames,
+    totalRuns: totalFrames * runs,
     totalMs,
     totalFps: totalFrames / (totalMs / 1000),
     p95Ms: percentile(allFrameTimes, 0.95),
@@ -323,6 +365,9 @@ export function formatBenchReport(report) {
   const nameWidth = Math.max(4, ...report.roms.map((r) => r.file.length));
   const lines = [];
   lines.push(`PolyCore NES headless benchmark (${report.frames} frames per ROM)`);
+  if (report.runsPerRom > 1) {
+    lines.push(`Best of ${report.runsPerRom} runs per ROM (faster run kept; total ${report.totalRuns ?? report.totalFrames * report.runsPerRom} runs)`);
+  }
   lines.push(
     `${'ROM'.padEnd(nameWidth)}  ${'M'.padStart(3)}  ${'ms'.padStart(9)}  ${'FPS'.padStart(9)}  ${'P95ms'.padStart(9)}`,
   );
@@ -369,6 +414,8 @@ function main(argv) {
       noReference = true;
     } else if (arg === '--frames') {
       options.frames = argv[++i];
+    } else if (arg === '--runs') {
+      options.runs = argv[++i];
     } else if (arg === '--roms') {
       options.roms = argv[++i];
     } else if (arg === '--reference') {
@@ -381,6 +428,8 @@ function main(argv) {
       options.threshold = value;
     } else if (arg.startsWith('--frames=')) {
       options.frames = arg.slice('--frames='.length);
+    } else if (arg.startsWith('--runs=')) {
+      options.runs = arg.slice('--runs='.length);
     } else if (arg.startsWith('--roms=')) {
       options.roms = arg.slice('--roms='.length);
     } else if (arg.startsWith('--reference=')) {

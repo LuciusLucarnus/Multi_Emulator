@@ -734,7 +734,13 @@ export class Ppu {
     }
   }
 
-  /** Palette RAM index with $3F10/$14/$18/$1C mirroring. */
+  /**
+   * Palette RAM index with $3F10/$14/$18/$1C mirroring (NESdev "PPU palettes").
+   * Sprite palette entry 0 ($3F10/$3F14/$3F18/$3F1C) is the same byte as the
+   * background entry $3F00/$3F04/$3F08/$3F0C; CPU palette reads for sprites
+   * therefore see the $3F00 backdrop value through this mirror. Sprite pixels
+   * with colour 0 remain transparent and never select this entry.
+   */
   paletteIndex(address) {
     let index = address & 0x1f;
     if ((index & 0x10) !== 0 && (index & 0x03) === 0) index &= 0x0f;
@@ -1843,15 +1849,19 @@ export class Ppu {
           colorFound = true;
         }
       }
-      if (
-        sprite0Opaque &&
-        bgPixel !== 0 &&
-        x < 255 &&
-        bgEnabled &&
-        (x >= 8 || (showBgLeft && showSpLeft))
-      ) {
-        this.status |= 0x40; // sprite 0 hit
-      }
+              // Sprite-0 hit rules (NESdev "PPU_OAM" / "PPU rendering"): only
+        // opaque sprite pixel 0 over an opaque background pixel counts, the
+        // left 8 pixels obey both mask bits, and x=255 never sets the flag.
+        // The flag stays latched until $2002 is read or pre-render dot 1.
+        if (
+          sprite0Opaque &&
+          bgPixel !== 0 &&
+          x < 255 &&
+          bgEnabled &&
+          (x >= 8 || (showBgLeft && showSpLeft))
+        ) {
+          this.status |= 0x40; // sprite 0 hit
+        }
     }
 
     return colorIndex;
