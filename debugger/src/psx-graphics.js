@@ -272,14 +272,14 @@ export function psxSystemRows(gfx, lang = 'en') {
       : `The snapshot does not provide save-state data (${na}).`;
   }
   return [
-    ['Core', 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, TLB model (64 entries, 4 KiB–16 MiB, dual flags V/D/G, Random 8–63, KUSEG/KSEG2 translated; the real PS1 has no TLB), cache model (256 I-cache tags, BCC, IsC isolation, D-cache via scratchpad, 1 KiB scratchpad), GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus with RAM mirror and physical regions (scratchpad, I/O, BIOS, expansion 1-3), GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output). One instruction = one cycle; no write queue or pipeline stalls.'],
+    ['Core', 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, TLB model (64 entries, 4 KiB–16 MiB, dual flags V/D/G, Random 8–63, KUSEG/KSEG2 translated; the real PS1 has no TLB), cache model (256 I-cache tags, BCC, IsC isolation, D-cache via scratchpad, 1 KiB scratchpad), GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus with RAM mirror and physical regions (scratchpad, I/O, BIOS, expansion 1-3), GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU, 4 SPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline, XA-ADPCM/CD-DA decoder, audio queue, Mute/Demute, ATV matrix), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output, CD input with AVOL/AVOLR 0x0080 = 100 %). One instruction = one cycle; no write queue or pipeline stalls.'],
     ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
     ['GTE', 'present · GTE→GPU 3D chain (3d-*.hex)', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE→GPU 3D chain since round 45 (frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the R39 GPU rasteriser; the GPU tab shows observed GP0 polygon commands and NCLIP results per frame (note, not an error). ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8). The core supplies the frame hash, GPU counters and OT tracker since round 46 (live SHA-256 over the 320×240 framebuffer, shown in the GPU tab). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
-    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA/external audio are register-only (silence), DMA channel 4 and reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
+    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA from the CD-ROM decoder are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %, capture buffers get the CD input before AVOL), external audio (BVOLL/BVOLR) stays silent, DMA channel 4 (SPU) moves RAM <-> SPU RAM in burst/block mode, reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit and linear resampling are model values, emphasis is detected but not filtered) and CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed, Mute/Demute and the ATV matrix (80h = 100 %) work, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image and runs no R41/R48 CD programs. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
     ['TLB (model)', 'present · 64 entries · real PS1 has no TLB', 'ℹ TLB model note (not an error): the real PlayStation 1 has no TLB; KUSEG/KSEG0/KSEG1 are direct-mapped and TLB COP0 instructions are reserved. This project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need, so KUSEG can translate and TLB exceptions can be tested. ℹ Model values: first match wins, no duplicate detection/TS shutdown, TLBP probes invalid entries too, Random counts down once per CPU step. The TLB tab shows all 64 entries and the COP0 register row live; the core does not track a last-used entry.'],
     ['Cache (model)', 'present · 256 I-cache tags · BCC · IsC', 'ℹ Cache model note (not an error): the real PS1 has a 4 KiB I-cache and a 1 KiB scratchpad. This project models 256 I-cache tag lines with tag address and 4 valid bits, BCC (reset 0001E988h, write mask FFFFFBBFh), IsC isolation (tag/I-cache data/D-cache) and D-cache via the scratchpad; the R3000A has no CACHE instruction, SwC is a no-op, and normal D-cache mode (BCC.RAM=0, DS=1) is a test-only model value. The Cache tab shows tags, BCC, IsC/CM and the last CPU address mapping live.'],
     ['Address mapping', 'virtual → physical → region (RAM, Scratchpad, I/O, BIOS, Expansion)', 'ℹ The cache snapshot maps the last CPU address using the same segment/TLB/cache rules as the CPU: KSEG0/KSEG1 direct, KUSEG/KSEG2 through the TLB model, FFFE0000h–FFFE01FFh Cache-Control internal, IsC accesses isolated to the cache, and physical addresses classified into RAM, Scratchpad, I/O, BIOS, Expansion 1-3 or unmapped.'],
-    ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run CD-ROM test programs that need the core-owned R41 image), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
+    ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run the R41 CD-ROM or R48 CD-audio/DMA4 programs that need the core-owned R41/R48 images), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
     ['Save state', saveStateText, saveStateDesc],
     ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
   ];
@@ -800,7 +800,7 @@ export function psxCdromRows(cdrom, lang = 'en') {
   } else if (sector.kind === 'audio') {
     rows.push(['Sector header', na, 'Audio track sector: raw CD-DA audio has no header.']);
     rows.push(['Sector subheader', na, 'Audio track sector: raw CD-DA audio has no subheader.']);
-    rows.push(['Sector', `LBA ${isNum(sector.lba) ? sector.lba : NA} · audio track ${isNum(sector.trackNumber) ? sector.trackNumber : NA}`, 'Current sector is an audio track (CDDA playback is a silent stub; no data FIFO).']);
+    rows.push(['Sector', `LBA ${isNum(sector.lba) ? sector.lba : NA} · audio track ${isNum(sector.trackNumber) ? sector.trackNumber : NA}`, 'Current sector is an audio track: CD-DA playback is decoded to 44.1 kHz stereo frames and mixed through the SPU CD input (Round 48); no data FIFO.']);
   } else {
     const header = Array.isArray(sector.header) ? sector.header : null;
     const subheader = Array.isArray(sector.subheader) ? sector.subheader : null;
@@ -837,21 +837,259 @@ export function psxCdromRows(cdrom, lang = 'en') {
     statusText = bits.join(' · ');
   }
   const mode = c && isNum(c.mode) ? (c.mode & 0xff) : null;
-  rows.push(['Status', statusText, `Computed from the core controller flags (Motor, ShellOpen, Read, Seek); Error/IdError are only carried in response status bytes. Mode 0x${mode === null ? NA : hex2(mode)} · filter file ${c && isNum(c.filterFile) ? c.filterFile : NA} / channel ${c && isNum(c.filterChannel) ? c.filterChannel : NA} · audio muted ${yn(c && boolOrNa(c.audioMuted), na)} · paused ${yn(c && boolOrNa(c.paused), na)} · CDDA stub ${yn(c && boolOrNa(c.cddaPlayback), na)}.`]);
+  rows.push(['Status', statusText, `Computed from the core controller flags (Motor, ShellOpen, Read, Seek); Error/IdError are only carried in response status bytes. Mode 0x${mode === null ? NA : hex2(mode)} · filter file ${c && isNum(c.filterFile) ? c.filterFile : NA} / channel ${c && isNum(c.filterChannel) ? c.filterChannel : NA} · audio muted ${yn(c && boolOrNa(c.audioMuted), na)} · paused ${yn(c && boolOrNa(c.paused), na)} · CD-DA playback ${yn(c && boolOrNa(c.cddaPlayback), na)}.`]);
   rows.push(['Position', c && (isNum(c.setlocLba) || isNum(c.positionLba) || isNum(c.lastDeliveredLba))
     ? `SETLOC LBA ${isNum(c.setlocLba) ? c.setlocLba : NA} · position LBA ${isNum(c.positionLba) ? c.positionLba : NA} · last delivered LBA ${isNum(c.lastDeliveredLba) ? c.lastDeliveredLba : NA}`
     : na, c && c.seeking
     ? `Seeking: ${c.seeking.logical ? 'SeekL' : 'SeekP'} to LBA ${isNum(c.seeking.targetLba) ? c.seeking.targetLba : NA}${isNum(c.seeking.errorCode) ? ` · error code 0x${hex2(c.seeking.errorCode)}` : ''}.`
     : 'Logical LBA from Setloc, the current seek/read position and the last delivered sector LBA.']);
-  rows.push(['Disc image', imageLoaded === null ? na : imageLoaded ? 'loaded' : 'none loaded', 'The frontend loads no CD images or BIOS data. The core-owned R41 test image (tests/psx/images/polycore-r41-cd.img) is not loaded, so CD-ROM test programs that need it are not run; commands that need a disc answer with errors (80h/40h).']);
+  rows.push(['Disc image', imageLoaded === null ? na : imageLoaded ? 'loaded' : 'none loaded', 'The frontend loads no CD images or BIOS data. The core-owned R41 and R48 test images (tests/psx/images/polycore-r41-cd.img, tests/psx/images/polycore-r48-cd.img) are not loaded, so the R41 CD-ROM programs and the three R48 CD-audio/DMA4 programs (cd-xa.hex, cd-cdda.hex, dma4.hex) are not run; commands that need a disc answer with errors (80h/40h).']);
   rows.push(['Counters', counters
     ? `commands ${intOrNa(counters.commands)} · command writes ${intOrNa(counters.commandWrites)} · responses ${intOrNa(counters.responses)} · sectors ${intOrNa(counters.sectorsDelivered)}`
     : na, counters
     ? `Filtered ${intOrNa(counters.sectorsFiltered)} · XA-ADPCM stub ${intOrNa(counters.xaAdpcmStubSectors)} · CDDA stub starts ${intOrNa(counters.audioStubStarts)} · data bytes read ${intOrNa(counters.dataBytesRead)} · ignored busy writes ${intOrNa(counters.ignoredBusyWrites)} · unknown commands ${intOrNa(counters.unknownCommands)}.`
     : 'The snapshot does not provide CD-ROM counters.']);
   rows.push(['Last message', c ? (typeof c.lastMessage === 'string' && c.lastMessage ? c.lastMessage : 'none') : na, 'Last note or model warning recorded by the CD-ROM core.']);
-  rows.push(['Unavailable', na, `Not available in this model or frontend: ${na} for disc image loading, audio output (Mute/Demute only set a flag; CDDA playback is a silent stub, XA-ADPCM goes to a stub counter), DMA channel 3 (stays a DMA stub), EDC/ECC verification, subchannel Q, the 8-sector buffer ring and HC05 firmware quirks.`]);
+  rows.push(['Unavailable', na, `Not available in this model or frontend: ${na} for disc image loading (the frontend runs no R41/R48 CD programs), DMA channel 3 (stays a DMA stub), EDC/ECC verification, subchannel Q, the 8-sector buffer ring and HC05 firmware quirks. CD audio (XA-ADPCM, CD-DA, Mute/Demute, ATV, CD volume) and DMA channel 4 work in the core since Round 48 and are shown in the CD audio table below. XA emphasis is detected but not filtered, 8-bit XA and linear resampling are model values, the hardware 25-point zigzag resampler / audio FIFO overrun model are not modelled, and external audio (BVOLL/BVOLR) stays silent.`]);
   return rows;
+}
+
+// ---- CD audio (Round 42: Round 48 core values) ------------------------------
+
+const CD_AUDIO_FILTER_NOTE = 'pos [0, 60, 115, 98] / neg [0, 0, -52, -55]';
+
+/**
+ * CD audio rows (Round 48 core values) for the existing CD-ROM tab: audio
+ * stream/queue, XA channel/coefficient set/format, CD-DA, CD volume
+ * (1F801DB0/DB2 in percent), ATV matrix, Mute/Demute and DMA4 status
+ * (MADR/BCR/counters/IRQ). Takes the graphics snapshot object with `cdrom`,
+ * `spu`, `dma` and `interrupts`; everything the core does not provide reads
+ * "not available" / "nicht verfügbar".
+ */
+export function psxCdAudioRows(gfx, lang = 'en') {
+  const na = naFor(lang);
+  const de = naFor(lang) !== NA;
+  const source = gfx && typeof gfx === 'object' ? gfx : null;
+  const c = source && source.cdrom && typeof source.cdrom === 'object' ? source.cdrom : null;
+  const s = source && source.spu && typeof source.spu === 'object' ? source.spu : null;
+  const d = source && source.dma && typeof source.dma === 'object' ? source.dma : null;
+  const ints = source && source.interrupts && typeof source.interrupts === 'object' ? source.interrupts : null;
+  const counters = c && c.counters && typeof c.counters === 'object' ? c.counters : null;
+  const s16 = (value) => (value & 0xffff) > 0x7fff ? (value & 0xffff) - 0x10000 : (value & 0xffff);
+  const pct = (value) => `${Math.round((s16(value) / 128) * 100)} %`;
+  const hex2Of = (value) => hex2(value & 0xff);
+  const yesNo = (value) => value === null ? na : value ? (de ? 'ja' : 'yes') : (de ? 'nein' : 'no');
+
+  // ---- Audio stream and queue.
+  const audioActive = c ? boolOrNa(c.audioActive) : null;
+  const audioKind = c && (c.audioKind === 'cdda' || c.audioKind === 'xa') ? c.audioKind : null;
+  let streamText = na;
+  let streamDesc = de
+    ? `Der Snapshot enthält keine CD-Audio-Angaben (${na}).`
+    : `The snapshot does not provide CD audio data (${na}).`;
+  if (c) {
+    const kindLabel = audioKind === 'cdda' ? 'CD-DA' : audioKind === 'xa' ? 'XA-ADPCM' : null;
+    const stateLabel = audioActive === null ? na : audioActive ? (de ? 'aktiv' : 'active') : (de ? 'inaktiv' : 'inactive');
+    const kindText = kindLabel || (de ? 'kein Stream' : 'no stream');
+    streamText = `${stateLabel} · ${kindText}`;
+    streamDesc = de
+      ? `CD-Audio-Stream des CD-ROM-Dekoders (Runde 48): CD-DA- und XA-ADPCM-Sektoren werden dekodiert und über nextAudioFrame() als 44,1-kHz-Stereo-Frames an den SPU-CDEingang gegeben. Aktiv ${yesNo(audioActive)} · Art ${kindText} · CDDA-Playback ${yesNo(c ? boolOrNa(c.cddaPlayback) : null)} · XA-Stream ${c.xaFile === null || c.xaFile === undefined ? 'noch keiner' : `Datei ${intOrNa(c.xaFile)} / Kanal ${intOrNa(c.xaChannel)}`}.`
+      : `CD audio stream of the CD-ROM decoder (Round 48): CD-DA and XA-ADPCM sectors are decoded and passed to the SPU CD input as 44.1 kHz stereo frames via nextAudioFrame(). Active ${yesNo(audioActive)} · kind ${kindText} · CD-DA playback ${yesNo(c ? boolOrNa(c.cddaPlayback) : null)} · XA stream ${c.xaFile === null || c.xaFile === undefined ? 'none yet' : `file ${intOrNa(c.xaFile)} / channel ${intOrNa(c.xaChannel)}`}.`;
+  }
+
+  let queueText = na;
+  let queueDesc = de
+    ? `Audio-Queue ${na}: der Snapshot enthält keine Queue-Angaben.`
+    : `Audio queue ${na}: the snapshot does not provide queue data.`;
+  if (c) {
+    const frames = isNum(c.audioQueueFrames) ? Math.max(0, Math.trunc(c.audioQueueFrames)) : null;
+    const capacity = isNum(c.audioQueueCapacityFrames) ? Math.trunc(c.audioQueueCapacityFrames) : null;
+    queueText = frames === null ? na : `${frames} / ${capacity === null ? na : capacity} frames`;
+    queueDesc = de
+      ? `${queueText} in der Kern-Audio-Queue (interleaved Int16, 1 Frame = 2 Werte = 4 Byte${frames === null ? '' : `, ca. ${frames * 4} Byte`}); Kapazität ${capacity === null ? na : `${capacity} Frames (4×2352)`} bei 44,1 kHz. Überlauf verwirft die ältesten Frames und zählt sie (audioFramesDropped). Erzeugt ${intOrNa(c.audioFramesProduced)} · verbraucht ${intOrNa(c.audioFramesConsumed)} · verworfen ${intOrNa(c.audioFramesDropped)} (Zähler, kumulativ).`
+      : `${queueText} in the core audio queue (interleaved Int16, 1 frame = 2 values = 4 bytes${frames === null ? '' : `, about ${frames * 4} bytes`}); capacity ${capacity === null ? na : `${capacity} frames (4×2352)`} at 44.1 kHz. Overflow drops the oldest frames and counts them (audioFramesDropped). Produced ${intOrNa(c.audioFramesProduced)} · consumed ${intOrNa(c.audioFramesConsumed)} · dropped ${intOrNa(c.audioFramesDropped)} (cumulative counters).`;
+  }
+
+  // ---- XA channel, coefficient set and format.
+  let xaChannelText = na;
+  let xaChannelDesc = de
+    ? `XA-Kanal ${na}: der Snapshot enthält keine XA-Angaben.`
+    : `XA channel ${na}: the snapshot does not provide XA data.`;
+  if (c) {
+    const hasXa = isNum(c.xaFile) || isNum(c.xaChannel);
+    xaChannelText = hasXa ? `file ${intOrNa(c.xaFile)} · channel ${intOrNa(c.xaChannel)}` : (de ? 'noch kein XA-Stream' : 'no XA stream yet');
+    xaChannelDesc = de
+      ? `XA-Stream aus dem Subheader des zuletzt dekodierten XA-Sektors: Datei ${isNum(c.xaFile) ? Math.trunc(c.xaFile) : na} · Kanal ${isNum(c.xaChannel) ? Math.trunc(c.xaChannel) : na} (Setfilter 1F801802h Bank 1: Datei/Kanal, 8 Bit). Zähler: XA-Sektoren ${intOrNa(counters?.xaAdpcmSectors)} · Kanalwechsel ${intOrNa(counters?.xaChannelSwitches)} · Formatwechsel ${intOrNa(counters?.xaFormatSwitches)} · Emphasis-Sektoren ${intOrNa(counters?.xaEmphasisSectors)} · reservierte Codings ${intOrNa(counters?.xaReservedCodingSectors)} · Copy-Header-Mismatches ${intOrNa(counters?.subheaderCopyMismatches)}.`
+      : `XA stream from the subheader of the last decoded XA sector: file ${intOrNa(c.xaFile)} · channel ${intOrNa(c.xaChannel)} (Setfilter 1F801802h bank 1: file/channel, 8 bit). Counters: XA sectors ${intOrNa(counters?.xaAdpcmSectors)} · channel switches ${intOrNa(counters?.xaChannelSwitches)} · format switches ${intOrNa(counters?.xaFormatSwitches)} · emphasis sectors ${intOrNa(counters?.xaEmphasisSectors)} · reserved coding sectors ${intOrNa(counters?.xaReservedCodingSectors)} · subheader copy mismatches ${intOrNa(counters?.subheaderCopyMismatches)}.`;
+  }
+
+  let xaCoeffText = na;
+  let xaCoeffDesc = de
+    ? `XA-Koeffizientensatz ${na}: der Snapshot enthält keine CD-ROM-Angaben.`
+    : `XA coefficient set ${na}: the snapshot does not provide CD-ROM data.`;
+  if (c) {
+    xaCoeffText = `4 sets (${CD_AUDIO_FILTER_NOTE}) · active filter index ${na}`;
+    xaCoeffDesc = de
+      ? `XA-ADPCM nutzt die ersten vier SPU-Filterpaare laut PSX-SPX: f0 (pos) [0, 60, 115, 98], f1 (neg) [0, 0, -52, -55]; Set 0..3 wird pro Sound-Gruppe in den Header-Bits 4–5 des Sektors gewählt (18 Gruppen × 128 Byte, 4 Blöcke × 28 Samples). Der Kern speichert nur den Decoder-Zustand (old/older), nicht den zuletzt benutzten Filterindex einer Gruppe; der aktive Koeffizientensatz je Gruppe ist deshalb ${na}.`
+      : `XA-ADPCM uses the first four SPU filter pairs from PSX-SPX: f0 (pos) [0, 60, 115, 98], f1 (neg) [0, 0, -52, -55]; set 0..3 is chosen per sound group in header bits 4–5 of the sector (18 groups × 128 bytes, 4 blocks × 28 samples). The core stores only the decoder state (old/older), not the last used filter index of a group, so the active coefficient set per group is ${na}.`;
+  }
+
+  let xaFormatText = na;
+  let xaFormatDesc = de
+    ? `XA-Format ${na}: der Snapshot enthält keine XA-Angaben.`
+    : `XA format ${na}: the snapshot does not provide XA data.`;
+  if (c) {
+    const coding = c.xaCoding && typeof c.xaCoding === 'object' ? c.xaCoding : null;
+    if (!coding) {
+      xaFormatText = de ? 'noch kein XA-Stream' : 'no XA stream yet';
+      xaFormatDesc = de
+        ? 'Noch kein XA-Sektor dekodiert; Mono/Stereo, Rate und Bittiefe erscheinen, sobald der Kern xaCodingInfo aus dem Subheader liest.'
+        : 'No XA sector decoded yet; mono/stereo, rate and bit depth appear once the core reads xaCodingInfo from the subheader.';
+    } else {
+      const modeText = coding.stereo ? 'stereo' : coding.mono ? 'mono' : 'reserved';
+      const rateText = `${intOrNa(coding.sampleRate)} Hz`;
+      const depthText = `${intOrNa(coding.bitDepth)} bit${coding.bitDepth === 8 ? ' (model)' : ''}`;
+      const emphText = coding.emphasis ? 'emphasis detected (not filtered)' : 'no emphasis';
+      xaFormatText = `${modeText} · ${rateText} · ${depthText} · ${emphText}`;
+      xaFormatDesc = de
+        ? `Coding-Info-Byte 3 des Subheaders (0x${coding.codingInfo === undefined ? NA : hex2Of(coding.codingInfo)}): Bits 0–1 Mono/Stereo ${modeText} · Bit 2 Rate ${rateText} (37,8 kHz = 0, 18,9 kHz = 1) · Bits 4–5 Bittiefe ${depthText}${coding.reservedMode || coding.reservedBitDepth || coding.reservedBit7 ? ' · reservierte Coding-Bits gesetzt' : ''} · Bit 6 ${emphText}. Der Kern resampelt linear auf 44,1 kHz (7/6 bzw. 7/3) – Modellwert, kein Hardware-25-Punkt-Zigzag; 8-Bit-XA ist ein Modellpfad.`
+        : `Subheader coding-info byte 3 (0x${coding.codingInfo === undefined ? NA : hex2Of(coding.codingInfo)}): bits 0–1 mono/stereo ${modeText} · bit 2 rate ${rateText} (37.8 kHz = 0, 18.9 kHz = 1) · bits 4–5 bit depth ${depthText}${coding.reservedMode || coding.reservedBitDepth || coding.reservedBit7 ? ' · reserved coding bits set' : ''} · bit 6 ${emphText}. The core resamples linearly to 44.1 kHz (7/6 and 7/3) – a model value, not the hardware 25-point zigzag; 8-bit XA is a model path.`;
+    }
+  }
+
+  // ---- CD-DA.
+  let cddaText = na;
+  let cddaDesc = de
+    ? `CD-DA ${na}: der Snapshot enthält keine CD-ROM-Angaben.`
+    : `CD-DA ${na}: the snapshot does not provide CD-ROM data.`;
+  if (c) {
+    const playing = boolOrNa(c.cddaPlayback);
+    const loaded = isNum(c.cddaLoadedLba) ? c.cddaLoadedLba : null;
+    const next = isNum(c.cddaNextLba) ? c.cddaNextLba : null;
+    const framePos = isNum(c.cddaFramePos) ? c.cddaFramePos : null;
+    const sectorFrames = isNum(c.cddaSectorFrames) ? c.cddaSectorFrames : null;
+    cddaText = playing === null ? na : playing
+      ? `${de ? 'aktiv' : 'active'} · LBA ${loaded === null ? na : loaded} → ${de ? 'nächster' : 'next'} ${next === null ? na : next} · ${de ? 'Frame' : 'frame'} ${framePos === null ? na : framePos}/${sectorFrames === null ? na : sectorFrames}`
+      : (de ? 'inaktiv' : 'inactive');
+    const playingNow = c.audioKind === 'cdda' && c.audioActive === true;
+    cddaDesc = de
+      ? `CD-DA-Wiedergabe (ReadN/ReadS auf einem Audio-Track mit Setmode-Bit 0): 2352-Byte-Sektoren werden als 588 Stereo-Frames (16 Bit LE, 44,1 kHz) dekodiert. ${playingNow || playing ? `Aktiv · geladener Sektor LBA ${loaded === null ? na : loaded} · nächster LBA ${next === null ? na : next} · Position ${framePos === null ? na : framePos}/${sectorFrames === null ? na : sectorFrames} Frames.` : 'Zurzeit kein CD-DA-Stream.'} Zähler: CDDA-Starts ${intOrNa(counters?.cddaStarts)} · dekodierte Sektoren ${intOrNa(counters?.cddaSectorsDecoded)} · Disc-Ende ${intOrNa(counters?.audioEndOfDisc)} · Streams insgesamt aktiv ${yesNo(audioActive)} (Art ${audioKind === 'cdda' ? 'CDDA' : audioKind === 'xa' ? 'XA' : 'keine'}).`
+      : `CD-DA playback (ReadN/ReadS on an audio track with Setmode bit 0): 2352-byte sectors are decoded as 588 stereo frames (16-bit LE, 44.1 kHz). ${playingNow || playing ? `Active · loaded sector LBA ${loaded === null ? na : loaded} · next LBA ${next === null ? na : next} · position ${framePos === null ? na : framePos}/${sectorFrames === null ? na : sectorFrames} frames.` : 'No CD-DA stream right now.'} Counters: CDDA starts ${intOrNa(counters?.cddaStarts)} · decoded sectors ${intOrNa(counters?.cddaSectorsDecoded)} · end of disc ${intOrNa(counters?.audioEndOfDisc)} · stream active ${yesNo(audioActive)} (kind ${audioKind === 'cdda' ? 'CDDA' : audioKind === 'xa' ? 'XA' : 'none'}).`;
+  }
+
+  // ---- CD volume (SPU AVOLL/AVOLR 1F801DB0/DB2).
+  let volumeText = na;
+  let volumeDesc = de
+    ? `CD-Volumen ${na}: der Snapshot enthält keine SPU-Angaben.`
+    : `CD volume ${na}: the snapshot does not provide SPU data.`;
+  if (s && Array.isArray(s.cdAudioVolumes) && s.cdAudioVolumes.length >= 2) {
+    const avoll = s.cdAudioVolumes[0] & 0xffff;
+    const avolr = s.cdAudioVolumes[1] & 0xffff;
+    volumeText = `AVOLL 0x${hex4(avoll)} (${s16(avoll)}) = ${pct(avoll)} · AVOLR 0x${hex4(avolr)} (${s16(avolr)}) = ${pct(avolr)}`;
+    volumeDesc = de
+      ? `CD-Lautstärke 1F801DB0h (AVOLL) / 1F801DB2h (AVOLR): vorzeichenbehaftete 16-Bit-Register; Modellwert 0x0080 = 128 = 100 % (Gain value/128, 16-Bit-Clamp), 0x0040 = 50 %, 0x0000 = stumm, negative Werte invertieren. SPUCNT: CD-Audio-Enable Bit 0 ${yesNo(s ? boolOrNa(s.cdAudioEnable) : null)} · CD-Reverb-Send Bit 2 ${yesNo(s ? boolOrNa(s.cdAudioReverb) : null)} · externes Audio Enable Bit 1 ${yesNo(s ? boolOrNa(s.externalAudioEnable) : null)}. Der Kern mischt den CD-Eingang nach der Hauptlautstärke; gelieferte CD-Frames ${intOrNa(s.cdAudioFramesSupplied)} · gemischte CD-Frames ${intOrNa(s.cdAudioFramesMixed)}. Externe Lautstärke BVOLL/BVOLR (1F801DB4/DB6) wird gespeichert, bleibt aber ohne Quelle stumm.`
+      : `CD volume 1F801DB0h (AVOLL) / 1F801DB2h (AVOLR): signed 16-bit registers; model value 0x0080 = 128 = 100 % (gain value/128, 16-bit clamp), 0x0040 = 50 %, 0x0000 = silent, negative values invert. SPUCNT: CD audio enable bit 0 ${yesNo(s ? boolOrNa(s.cdAudioEnable) : null)} · CD reverb send bit 2 ${yesNo(s ? boolOrNa(s.cdAudioReverb) : null)} · external audio enable bit 1 ${yesNo(s ? boolOrNa(s.externalAudioEnable) : null)}. The core mixes the CD input after the main volume; CD frames supplied ${intOrNa(s.cdAudioFramesSupplied)} · CD frames mixed ${intOrNa(s.cdAudioFramesMixed)}. External volume BVOLL/BVOLR (1F801DB4/DB6) is stored but stays silent because no source exists.`;
+  }
+
+  // ---- CD-ROM ATV matrix.
+  let atvText = na;
+  let atvDesc = de
+    ? `ATV-Matrix ${na}: der Snapshot enthält keine CD-ROM-Angaben.`
+    : `ATV matrix ${na}: the snapshot does not provide CD-ROM data.`;
+  if (c && Array.isArray(c.atv) && c.atv.length >= 4) {
+    const labels = ['ATV0 L→L', 'ATV1 L→R', 'ATV2 R→R', 'ATV3 R→L'];
+    atvText = c.atv.slice(0, 4).map((byte, i) => `${labels[i]} 0x${hex2Of(byte)} (${pct(byte & 0xff)})`).join(' · ');
+    atvDesc = de
+      ? 'CD-ROM-ATV-Matrix (ATV0..3, Schreibzugriffe 1F801802h/1F801803h Bank 2/3): 0..FFh je Pfad mit 80h = 100 %; der Kern wendet die Matrix auf jeden CD-DA- und XA-Frame vor dem SPU-CDEingang an. Modellwert: 80h = 100 % auch hier (PSX-SPX: 80h = 0 dB).'
+      : 'CD-ROM ATV matrix (ATV0..3, writes at 1F801802h/1F801803h bank 2/3): 0..FFh per path with 80h = 100 %; the core applies the matrix to every CD-DA and XA frame before the SPU CD input. Model value: 80h = 100 % here as well (PSX-SPX: 80h = 0 dB).';
+  }
+
+  // ---- Mute / Demute.
+  let muteText = na;
+  let muteDesc = de
+    ? `Mute/Demute ${na}: der Snapshot enthält keine CD-ROM-Angaben.`
+    : `Mute/Demute ${na}: the snapshot does not provide CD-ROM data.`;
+  if (c) {
+    const muted = boolOrNa(c.audioMuted);
+    const xaMuted = boolOrNa(c.xaAdpcmMuted);
+    const adpctl = isNum(c.adpctl) ? (c.adpctl & 0xff) : null;
+    muteText = `audio muted ${muted === null ? na : muted ? (de ? 'ja' : 'yes') : (de ? 'nein' : 'no')} · XA ADPCM muted ${xaMuted === null ? na : xaMuted ? (de ? 'ja' : 'yes') : (de ? 'nein' : 'no')} · ADPCTL 0x${adpctl === null ? NA : hex2Of(adpctl)}`;
+    muteDesc = de
+      ? `Mute-/Demute-Kommandos (0Bh/0Ch) schalten audioMuted für CD-DA und XA; ADPCTL Bit 0 (1F801803h Bank 3) stummt nur XA-ADPCM. Zähler: Mute ${intOrNa(counters?.muteCommands)} · Demute ${intOrNa(counters?.demuteCommands)}. Aktuell: audioMuted ${yesNo(muted)} · xaAdpcmMuted ${yesNo(xaMuted)}. Die ATV-Matrix bleibt wirksam; Mute setzt die abgegebenen Frames auf 0.`
+      : `Mute/Demute commands (0Bh/0Ch) toggle audioMuted for CD-DA and XA; ADPCTL bit 0 (1F801803h bank 3) mutes XA-ADPCM only. Counters: mute ${intOrNa(counters?.muteCommands)} · demute ${intOrNa(counters?.demuteCommands)}. Current: audioMuted ${yesNo(muted)} · xaAdpcmMuted ${yesNo(xaMuted)}. The ATV matrix stays active; Mute zeroes the emitted frames.`;
+  }
+
+  // ---- DMA4 status, counters and IRQ.
+  const channels = d && Array.isArray(d.channels) ? d.channels : null;
+  const ch4 = channels ? (channels[4] || channels.find((entry) => entry && entry.index === 4) || null) : null;
+  let dmaText = na;
+  let dmaDesc = de
+    ? `DMA4-Transfer ${na}: der Snapshot enthält keine DMA-Angaben.`
+    : `DMA4 transfer ${na}: the snapshot does not provide DMA data.`;
+  if (d) {
+    if (!ch4) {
+      dmaText = `not available`;
+      dmaDesc = de ? `Kanal 4 ist im DMA-Snapshot nicht enthalten (${na}).` : `Channel 4 is missing from the DMA snapshot (${na}).`;
+    } else {
+      const dir = ch4.direction === 'from-ram' ? 'RAM→SPU' : ch4.direction === 'to-ram' ? 'SPU→RAM' : null;
+      const syncText = typeof ch4.syncName === 'string' && ch4.syncName ? ch4.syncName : NA;
+      const remaining = isNum(ch4.remainingWords) ? `${Math.trunc(ch4.remainingWords)} words` : NA;
+      dmaText = `ch4 (SPU) · MADR 0x${isNum(ch4.madr) ? hex8(ch4.madr) : NA} · BCR 0x${isNum(ch4.bcr) ? hex8(ch4.bcr) : NA} · CHCR 0x${isNum(ch4.chcr) ? hex8(ch4.chcr) : NA} · ${syncText} · ${dir || NA} · start ${yesNo(boolOrNa(ch4.start))} · remaining ${remaining}`;
+      dmaDesc = de
+        ? `DMA-Kanal 4 (SPU) Register 1F8010C0h (MADR4) / C4h (BCR4) / C8h (CHCR4): CHCR Bit 0 = Richtung (1 = RAM→SPU, 0 = SPU→RAM), Bits 9–10 SyncMode (0 Burst mit BC Wörtern, 1 Block/Request mit BS×BA Wörtern), Bit 24 Start, Bit 28 Trigger; 32-Bit-Wörter gehen als zwei Halfwords über TSA (transferAddress += 2). Der Kanal wartet mit gesetztem Start, wenn SPUCNT-Transfermodus (Bits 4–5) nicht 2 (Write) bzw. 3 (Read) ist: waitingForSpu ${yesNo(d ? boolOrNa(d.waitingForSpu) : null)} · letzte Meldung ${d.lastMessage ? `„${d.lastMessage}“` : 'keine'}. DPCR 0x${hex8(d.dpcr ?? 0)} · Kanal in DPCR ${yesNo(ch4.dpcrEnabled)}.`
+        : `DMA channel 4 (SPU) registers 1F8010C0h (MADR4) / C4h (BCR4) / C8h (CHCR4): CHCR bit 0 = direction (1 = RAM→SPU, 0 = SPU→RAM), bits 9–10 SyncMode (0 burst with BC words, 1 block/request with BS×BA words), bit 24 start, bit 28 trigger; 32-bit words go through TSA as two halfwords (transferAddress += 2). The channel waits with start set while SPUCNT transfer mode (bits 4–5) is not 2 (write) or 3 (read): waitingForSpu ${yesNo(d ? boolOrNa(d.waitingForSpu) : null)} · last message ${d.lastMessage ? `"${d.lastMessage}"` : 'none'}. DPCR 0x${hex8(d.dpcr ?? 0)} · channel enabled in DPCR ${yesNo(ch4.dpcrEnabled)}.`;
+    }
+  }
+
+  let dmaCountersText = na;
+  let dmaCountersDesc = de
+    ? `DMA4-Zähler ${na}: der Snapshot enthält keine DMA-Zähler.`
+    : `DMA4 counters ${na}: the snapshot does not provide DMA counters.`;
+  if (d && d.counters && typeof d.counters === 'object') {
+    const dc = d.counters;
+    dmaCountersText = `words ${intOrNa(dc.spuWords)} · blocks ${intOrNa(dc.spuBlocks)} · transfers ${intOrNa(dc.spuTransfers)}`;
+    dmaCountersDesc = de
+      ? `Kumulative DMA4-Zähler des Kerns seit Reset: übertragene Wörter ${intOrNa(dc.spuWords)} · Blöcke ${intOrNa(dc.spuBlocks)} · Transfers ${intOrNa(dc.spuTransfers)}. Im Blockmodus zählt jeder Block (BS Wörter), im Burstmodus ein Block je Transfer; Wörter werden als 32-Bit-Wörter gezählt (2 Halfwords je Wort).`
+      : `Cumulative DMA4 counters of the core since reset: words transferred ${intOrNa(dc.spuWords)} · blocks ${intOrNa(dc.spuBlocks)} · transfers ${intOrNa(dc.spuTransfers)}. Block mode counts each block (BS words), burst mode one block per transfer; words are counted as 32-bit words (2 halfwords per word).`;
+  }
+
+  let dmaIrqText = na;
+  let dmaIrqDesc = de
+    ? `DMA4-IRQ ${na}: der Snapshot enthält keine DMA-Angaben.`
+    : `DMA4 IRQ ${na}: the snapshot does not provide DMA data.`;
+  if (d) {
+    const dicr = isNum(d.dicr) ? (d.dicr >>> 0) : null;
+    const ch4Mask = dicr === null ? null : (dicr & (1 << 20)) !== 0;
+    const ch4Flag = dicr === null ? null : (dicr & (1 << 28)) !== 0;
+    const masterEnable = dicr === null ? null : (dicr & (1 << 23)) !== 0;
+    const masterFlag = dicr === null ? null : (dicr & 0x80000000) !== 0;
+    const irqLine = boolOrNa(d.irqLine);
+    let intc3 = null;
+    if (ints) {
+      const src3 = Array.isArray(ints.sources) ? ints.sources.find((entry) => entry && entry.bit === 3) : null;
+      if (src3 && typeof src3.status === 'boolean') intc3 = src3.status;
+      else if (isNum(ints.iStat)) intc3 = ((ints.iStat >>> 3) & 1) !== 0;
+    }
+    dmaIrqText = `DICR ch4 mask ${yesNo(ch4Mask)} · flag ${yesNo(ch4Flag)} · master enable ${yesNo(masterEnable)} · master flag ${yesNo(masterFlag)} · IRQ line ${irqLine === null ? na : irqLine ? 'asserted' : 'clear'} · INTC source 3 (DMA) ${yesNo(intc3)}`;
+    dmaIrqDesc = de
+      ? `DICR (1F8010F4h): Kanal-4-Maske Bit 20 ${yesNo(ch4Mask)} · Kanal-4-Flag Bit 28 ${yesNo(ch4Flag)} (Write-1-Clear) · Master-Enable Bit 23 ${yesNo(masterEnable)} · Master-Flag Bit 31 ${yesNo(masterFlag)}. Der Master-Flag (Busfehler ODER Master-Enable UND ein Kanal-Flag) treibt die IRQ-Leitung und INTC-Quelle 3 (DMA): IRQ-Leitung ${irqLine === null ? na : irqLine ? 'asserted' : 'clear'} · INTC I_STAT Bit 3 ${yesNo(intc3)}${ints && isNum(ints.iStat) ? ` (I_STAT 0x${hex8(ints.iStat)} · I_MASK 0x${hex8(ints.iMask ?? 0)})` : ''}. DICR gesamt 0x${dicr === null ? NA : hex8(dicr)} · IRQ3-Pulse ${intOrNa(d.irq3Pulses)}.`
+      : `DICR (1F8010F4h): channel 4 mask bit 20 ${yesNo(ch4Mask)} · channel 4 flag bit 28 ${yesNo(ch4Flag)} (write 1 to clear) · master enable bit 23 ${yesNo(masterEnable)} · master flag bit 31 ${yesNo(masterFlag)}. The master flag (bus error OR master enable AND any channel flag) drives the IRQ line and INTC source 3 (DMA): IRQ line ${irqLine === null ? na : irqLine ? 'asserted' : 'clear'} · INTC I_STAT bit 3 ${yesNo(intc3)}${ints && isNum(ints.iStat) ? ` (I_STAT 0x${hex8(ints.iStat)} · I_MASK 0x${hex8(ints.iMask ?? 0)})` : ''}. DICR total 0x${dicr === null ? NA : hex8(dicr)} · IRQ3 pulses ${intOrNa(d.irq3Pulses)}.`;
+  }
+
+  return [
+    ['Audio stream', streamText, streamDesc],
+    ['Audio queue', queueText, queueDesc],
+    ['XA channel', xaChannelText, xaChannelDesc],
+    ['XA coefficient set', xaCoeffText, xaCoeffDesc],
+    ['XA format', xaFormatText, xaFormatDesc],
+    ['CD-DA', cddaText, cddaDesc],
+    ['CD volume (1F801DB0/DB2)', volumeText, volumeDesc],
+    ['CD-ROM ATV (volume matrix)', atvText, atvDesc],
+    ['Mute / Demute', muteText, muteDesc],
+    ['DMA4 transfer', dmaText, dmaDesc],
+    ['DMA4 counters', dmaCountersText, dmaCountersDesc],
+    ['DMA4 IRQ', dmaIrqText, dmaIrqDesc],
+  ];
 }
 
 function cdromIrqTypeName(type) {
@@ -1009,7 +1247,7 @@ export function psxSpuRows(spu, lang = 'en') {
     transferText = `TSA 0x${hex4(s.transferAddressReg)} → byte 0x${hex5(s.transferAddress & 0x7ffff)} · ${s.transferModeName || (mode === null ? na : SPU_TRANSFER_MODE_NAMES[mode])}`;
     transferDesc = `Transfer address: TSA register 0x${hex4(s.transferAddressReg)} (16-bit halfword slot, ×8 = byte address) · current transfer byte address 0x${hex5(s.transferAddress & 0x7ffff)}`
       + ` · transfer mode ${s.transferModeName || (mode === null ? na : SPU_TRANSFER_MODE_NAMES[mode])} · RAM_CTRL ${isNum(s.transferControl) ? `0x${hex4(s.transferControl & 0xffff)}` : na}`
-      + ` · busy ${yn(s.transferBusy, na)} · DMA request ${yn(s.dmaRequest, na)} (read ${yn(s.dmaReadRequest, na)} / write ${yn(s.dmaWriteRequest, na)}). TSA is updated as halfwords move; no DMA channel 4 is connected.`;
+      + ` · busy ${yn(s.transferBusy, na)} · DMA request ${yn(s.dmaRequest, na)} (read ${yn(s.dmaReadRequest, na)} / write ${yn(s.dmaWriteRequest, na)}). TSA is updated as halfwords move; DMA channel 4 (SPU) connects main RAM and SPU RAM through TSA and needs SPUCNT transfer mode 2 (write) or 3 (read); DMA4 state is in the CD-ROM tab (CD audio table).`;
   }
 
   let fifoText = na;
@@ -1122,7 +1360,7 @@ export function psxSpuRows(spu, lang = 'en') {
       + ` · last drained block Peak ${peakPct}% RMS ${rmsPct}% (${peak > 0.001 ? 'audible signal' : 'silent'}).`
       + (generated === 0 ? ' The core has not generated any samples yet; silence is not reported as audible output.' : '')
       + (generated > 0 && peak <= 0.001 ? ' Samples are generated, but the output is currently silent (SPU muted/disabled or no active voice).' : '')
-      + ' CD-DA/XA/external audio remain register-only and are mixed as silence.';
+      + ' CD-DA/XA from the CD-ROM decoder are mixed into the SPU output when SPUCNT bit 0 (CD audio enable) is set, scaled by AVOL/AVOLR (0x0080 = 100 %); supplied CD frames ' + intOrNa(s.cdAudioFramesSupplied) + ' · mixed CD frames ' + intOrNa(s.cdAudioFramesMixed) + '. External audio (BVOLL/BVOLR) stays silent because no expansion-port source exists. The CD-ROM tab (CD audio table) shows the live CD volume, mute and DMA4 state.';
   }
 
   return [
@@ -1143,8 +1381,8 @@ export function psxSpuRows(spu, lang = 'en') {
     ['Noise LFSR', noiseText, noiseDesc],
     ['Voices', voicesText, voicesDesc],
     ['Audio output', audioText, audioDesc],
-    ['Model note', 'ℹ info', 'ℹ SPU model values (info, not errors, not a silicon measurement): 768 CPU cycles per 44.1 kHz stereo sample; Gaussian interpolation with the exact 512-entry PSX-SPX/DuckStation table (4-tap, sum >> 15, start window counter 3<<12); reverb uses the 39-tap FIR / 20-tap upsampler coefficients and the 10 PSX-SPX presets (Room, Studio Small/Medium/Large, Hall, Half Echo, Space Echo, Chaos Echo, Delay, Off); transfer FIFO drains at 32 CPU cycles per halfword (DuckStation model); KON/KOFF are applied every second output sample with a 4-sample key-on delay; SPUSTAT mode bits update immediately (no up-to-one-sample ATTR delay).'],
-    ['Unavailable', na, `Not modelled in this SPU: DMA channel 4 (transfer modes use the DATA FIFO directly), CD-DA/XA/external audio are register-only and mixed as silence, capture buffers receive zero for CD L/R and only voice 1/3 are captured, reverb IRQs are not triggered, RAM_CTRL addressing units beyond one 512 KiB bank and the hardware RAM_CTRL initialization requirement are not modelled, and exact silicon timing/rounding of the reverb filter and transfer FIFO is not cycle-verified. Fields the core does not provide read "${na}".`],
+    ['Model note', 'ℹ info', 'ℹ SPU model values (info, not errors, not a silicon measurement): 768 CPU cycles per 44.1 kHz stereo sample; Gaussian interpolation with the exact 512-entry PSX-SPX/DuckStation table (4-tap, sum >> 15, start window counter 3<<12); reverb uses the 39-tap FIR / 20-tap upsampler coefficients and the 10 PSX-SPX presets (Room, Studio Small/Medium/Large, Hall, Half Echo, Space Echo, Chaos Echo, Delay, Off); transfer FIFO drains at 32 CPU cycles per halfword (DuckStation model); KON/KOFF are applied every second output sample with a 4-sample key-on delay; SPUSTAT mode bits update immediately (no up-to-one-sample ATTR delay). Round 48: the CD input (CD-DA/XA from the CD-ROM decoder) is mixed after the main volume when SPUCNT bit 0 is set; AVOL/AVOLR (1F801DB0/DB2) scale by value/128 with 0x0080 = 100 % (model value), capture buffers receive the CD input before AVOL and voices 1/3; DMA4 moves RAM <-> SPU RAM in burst/block mode (no bus timing/FIFO back-pressure).'],
+    ['Unavailable', na, `Not modelled in this SPU: external audio input (BVOLL/BVOLR) has no expansion-port source and stays silent, capture buffers capture only the CD input plus voices 1/3, reverb IRQs are not triggered, RAM_CTRL addressing units beyond one 512 KiB bank and the hardware RAM_CTRL initialization requirement are not modelled, DMA4 has no bus timing/FIFO back-pressure, and exact silicon timing/rounding of the reverb filter and transfer FIFO is not cycle-verified. CD-DA/XA are decoded in the CD-ROM core (Round 48) and mixed when SPUCNT bit 0 is set; the CD-ROM tab (CD audio table) shows queue, XA/CD-DA state, CD volume, mute and DMA4. Fields the core does not provide read "${na}".`],
   ];
 }
 

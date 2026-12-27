@@ -24,6 +24,7 @@ import {
   psxHashCompare,
   psxDmaRows,
   psxCdromRows,
+  psxCdAudioRows,
   psxGteRows,
   psxGteRegisterTable,
   psxGteHint,
@@ -265,9 +266,10 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   assert.match(byName('Core')[2], /TLB model \(64 entries, 4 KiB–16 MiB/);
   assert.match(byName('Core')[2], /cache model \(256 I-cache tags/);
   assert.match(byName('Core')[2], /GTE\/COP2 \(32 data and 32 control registers, all 22 commands, UNR divide, FLAG\/saturation, cycle count per command\)/);
-  assert.match(byName('Core')[2], /SPU \(24 ADPCM voices, ADSR, key on\/off, loop\/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44\.1 kHz stereo output\)/);
+  assert.match(byName('Core')[2], /SPU \(24 ADPCM voices, ADSR, key on\/off, loop\/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44\.1 kHz stereo output, CD input with AVOL\/AVOLR 0x0080 = 100 %\)/);
   assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
-  assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU and 6 OTC\)/);
+  assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU, 4 SPU and 6 OTC\)/);
+  assert.match(byName('Core')[2], /CD-ROM controller \(HSTS\/index, result\/parameter\/data FIFOs, HINTMSK\/HINTSTS, command set with sector pipeline, XA-ADPCM\/CD-DA decoder, audio queue, Mute\/Demute, ATV matrix\)/);
   assert.match(byName('Core')[2], /three root counters\/timers/);
   assert.match(byName('Core')[2], /INTC \(I_STAT\/I_MASK/);
   assert.match(byName('Core')[2], /DigitalPad and SIO0/);
@@ -296,10 +298,10 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   }
   assert.doesNotMatch(gteRow[1] + gteRow[2], /⚠/);
   assert.ok(byName('Model limits')[2].includes('GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error).'));
-  for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA/external audio are register-only (silence)', 'DMA channel 4 and reverb IRQs are not modelled']) {
+  for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA from the CD-ROM decoder are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %, capture buffers get the CD input before AVOL)', 'external audio (BVOLL/BVOLR) stays silent', 'DMA channel 4 (SPU) moves RAM <-> SPU RAM in burst/block mode, reverb IRQs are not modelled']) {
     assert.ok(byName('Model limits')[2].includes(term), `SPU model info names ${term}`);
   }
-  for (const term of ['CD-ROM model values', 'timings 120/240/300/600 CPU cycles', 'fixed Test-20h answer 99h,02h,01h,C3h', 'XA-ADPCM and CDDA are stubs without sound', 'no DMA3', 'no EDC/ECC check', 'no subchannel Q', 'the frontend loads no CD image']) {
+  for (const term of ['CD-ROM model values', 'timings 120/240/300/600 CPU cycles', 'fixed Test-20h answer 99h,02h,01h,C3h', 'XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit and linear resampling are model values, emphasis is detected but not filtered)', 'CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed', 'Mute/Demute and the ATV matrix (80h = 100 %) work', 'no DMA3', 'no EDC/ECC check', 'no subchannel Q', 'the frontend loads no CD image and runs no R41/R48 CD programs']) {
     assert.ok(byName('Model limits')[2].includes(term), `CD-ROM model info names ${term}`);
   }
   for (const term of ['video clock divided by N', '10/8/7/5/4 for 256/320/368/512/640 px', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
@@ -312,6 +314,7 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   assert.match(byName('BIOS/HLE / CD / EXE')[1], /^ℹ /);
   assert.match(byName('BIOS/HLE / CD / EXE')[2], /^ℹ /);
   assert.match(byName('BIOS/HLE / CD / EXE')[2], /No BIOS\/HLE, no CD images/);
+  assert.match(byName('BIOS/HLE / CD / EXE')[2], /R41\/R48 images/);
   assert.match(byName('BIOS/HLE / CD / EXE')[2], /PS-X EXE or ELF/);
   assert.equal(byName('Save state')[1], NA);
   assert.match(byName('Input')[1], /keyboard · Gamepad API · DigitalPad 5A41/);
@@ -732,6 +735,8 @@ test('round 35 PSX graphics: CD-ROM rows show index/HSTS, IRQ flags, FIFOs, comm
   assert.equal(byName('Disc image')[1], 'none loaded');
   assert.match(byName('Disc image')[2], /loads no CD images or BIOS data/);
   assert.match(byName('Disc image')[2], /polycore-r41-cd\.img/);
+  assert.match(byName('Disc image')[2], /polycore-r48-cd\.img/);
+  assert.match(byName('Disc image')[2], /cd-xa\.hex, cd-cdda\.hex, dma4\.hex/);
   assert.equal(byName('Status')[1], 'motor off · shell closed · not reading · not seeking');
   assert.equal(byName('Counters')[1], 'commands 0 · command writes 0 · responses 0 · sectors 0');
   assert.equal(byName('Last message')[1], 'none');
@@ -951,8 +956,9 @@ test('round 36 PSX graphics: SPU rows decode control, status, transfer, main vol
     assert.ok(byName('Model note')[2].includes(term), `model note names ${term}`);
   }
   assert.equal(byName('Unavailable')[1], NA);
-  assert.match(byName('Unavailable')[2], /DMA channel 4/);
-  assert.match(byName('Unavailable')[2], /CD-DA\/XA\/external audio/);
+  assert.match(byName('Unavailable')[2], /DMA4 has no bus timing\/FIFO back-pressure/);
+  assert.match(byName('Unavailable')[2], /external audio input \(BVOLL\/BVOLR\) has no expansion-port source and stays silent/);
+  assert.match(byName('Unavailable')[2], /CD-DA\/XA are decoded in the CD-ROM core \(Round 48\) and mixed when SPUCNT bit 0 is set/);
   assert.match(byName('Unavailable')[2], /reverb IRQs are not triggered/);
   assert.doesNotMatch(rows.flat().join(' '), /⚠/);
 
@@ -1862,4 +1868,111 @@ test('round 41 PSX graphics: rewind rows and summary show ring state, position, 
   const off = psxRewindRows({ available: false, enabled: false, defaultFrames: 300, maxFrames: 1800 }, 'de');
   assert.equal(off.find((row) => row[0] === 'Rewind ring')[1], 'aus');
   assert.ok(psxRewindRows(null, 'de').slice(0, 7).every((row) => row[1] === 'nicht verfügbar'));
+});
+
+test('round 42 PSX graphics: CD audio rows show queue, XA, CD-DA, CD volume, ATV, Mute/Demute and DMA4 live — or not available', () => {
+  const ch4 = {
+    index: 4, name: 'SPU', madr: 0x00020800, bcr: 0x00000200, chcr: 0x00000200,
+    dpcrEnabled: true, start: false, trigger: false, directionBit: 1, direction: 'from-ram',
+    sync: 1, syncName: 'block', remainingWords: 0, remainingBytes: 0, dicrMask: true, dicrFlag: false,
+  };
+  const gfx = {
+    cdrom: {
+      audioActive: true, audioKind: 'xa', audioQueueFrames: 8852, audioQueueCapacityFrames: 9408,
+      audioFramesProduced: 18816, audioFramesConsumed: 9964, audioFramesDropped: 0,
+      xaFile: 1, xaChannel: 2,
+      xaCoding: { codingInfo: 0x00, stereo: false, mono: true, sampleRate: 37800, bitDepth: 4, emphasis: false, reservedMode: false, reservedBitDepth: false, reservedBit7: false },
+      cddaPlayback: false, cddaLoadedLba: null, cddaNextLba: null, cddaFramePos: null, cddaSectorFrames: 588,
+      audioMuted: true, xaAdpcmMuted: false, adpctl: 0x01, atv: [0x80, 0x00, 0x80, 0x40],
+      counters: {
+        xaAdpcmSectors: 6, xaChannelSwitches: 1, xaFormatSwitches: 0, xaEmphasisSectors: 0,
+        xaReservedCodingSectors: 0, subheaderCopyMismatches: 0, cddaStarts: 0, cddaSectorsDecoded: 0,
+        audioEndOfDisc: 0, muteCommands: 2, demuteCommands: 1, audioStubStarts: 0,
+      },
+    },
+    spu: {
+      cdAudioVolumes: [0x0080, 0x0040], cdAudioEnable: true, externalAudioEnable: false, cdAudioReverb: false,
+      cdAudioFramesSupplied: 1200, cdAudioFramesMixed: 1000,
+    },
+    dma: {
+      dpcr: 0x0e0c0e0c, dicr: 0x90900000, irqLine: true, irq3Pulses: 2, waitingForSpu: false, lastMessage: '',
+      counters: { gpuBlocks: 0, spuWords: 40, spuBlocks: 6, spuTransfers: 4 }, channels: [null, null, null, null, ch4],
+    },
+    interrupts: { iStat: 0x88, iMask: 0x001, sources: [{ bit: 3, status: true }] },
+  };
+  const rows = psxCdAudioRows(gfx, 'en');
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'Audio stream', 'Audio queue', 'XA channel', 'XA coefficient set', 'XA format', 'CD-DA',
+    'CD volume (1F801DB0/DB2)', 'CD-ROM ATV (volume matrix)', 'Mute / Demute',
+    'DMA4 transfer', 'DMA4 counters', 'DMA4 IRQ',
+  ]);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Audio stream')[1], 'active · XA-ADPCM');
+  assert.match(byName('Audio stream')[2], /nextAudioFrame\(\)/);
+  assert.equal(byName('Audio queue')[1], '8852 / 9408 frames');
+  assert.match(byName('Audio queue')[2], /9408 frames \(4×2352\)/);
+  assert.match(byName('Audio queue')[2], /Produced 18816 · consumed 9964 · dropped 0/);
+  assert.equal(byName('XA channel')[1], 'file 1 · channel 2');
+  assert.match(byName('XA channel')[2], /Setfilter 1F801802h/);
+  assert.match(byName('XA channel')[2], /XA sectors 6 · channel switches 1/);
+  assert.equal(byName('XA coefficient set')[1], '4 sets (pos [0, 60, 115, 98] / neg [0, 0, -52, -55]) · active filter index not available');
+  assert.match(byName('XA coefficient set')[2], /old\/older/);
+  assert.equal(byName('XA format')[1], 'mono · 37800 Hz · 4 bit · no emphasis');
+  assert.match(byName('XA format')[2], /Subheader coding-info byte 3 \(0x00\)/);
+  assert.match(byName('XA format')[2], /linear resampling|resamples linearly/);
+  assert.equal(byName('CD-DA')[1], 'inactive');
+  assert.match(byName('CD-DA')[2], /588 stereo frames/);
+  assert.equal(byName('CD volume (1F801DB0/DB2)')[1], 'AVOLL 0x0080 (128) = 100 % · AVOLR 0x0040 (64) = 50 %');
+  assert.match(byName('CD volume (1F801DB0/DB2)')[2], /0x0080 = 128 = 100 %/);
+  assert.match(byName('CD volume (1F801DB0/DB2)')[2], /CD audio enable bit 0 yes/);
+  assert.match(byName('CD volume (1F801DB0/DB2)')[2], /CD frames supplied 1200 · CD frames mixed 1000/);
+  assert.equal(byName('CD-ROM ATV (volume matrix)')[1], 'ATV0 L→L 0x80 (100 %) · ATV1 L→R 0x00 (0 %) · ATV2 R→R 0x80 (100 %) · ATV3 R→L 0x40 (50 %)');
+  assert.equal(byName('Mute / Demute')[1], 'audio muted yes · XA ADPCM muted no · ADPCTL 0x01');
+  assert.match(byName('Mute / Demute')[2], /mute 2 · demute 1/);
+  assert.equal(byName('DMA4 transfer')[1], 'ch4 (SPU) · MADR 0x00020800 · BCR 0x00000200 · CHCR 0x00000200 · block · RAM→SPU · start no · remaining 0 words');
+  assert.match(byName('DMA4 transfer')[2], /waitingForSpu no/);
+  assert.equal(byName('DMA4 counters')[1], 'words 40 · blocks 6 · transfers 4');
+  assert.equal(byName('DMA4 IRQ')[1], 'DICR ch4 mask yes · flag yes · master enable yes · master flag yes · IRQ line asserted · INTC source 3 (DMA) yes');
+  assert.match(byName('DMA4 IRQ')[2], /I_STAT 0x00000088 · I_MASK 0x00000001/);
+  assert.match(byName('DMA4 IRQ')[2], /IRQ3 pulses 2/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // CD-DA state and a missing DMA4 channel are shown honestly.
+  const cdda = psxCdAudioRows({
+    ...gfx,
+    cdrom: {
+      ...gfx.cdrom, audioKind: 'cdda', audioQueueFrames: 0, audioFramesProduced: 0, audioFramesConsumed: 1666,
+      xaFile: null, xaChannel: null, xaCoding: null, cddaPlayback: true, cddaLoadedLba: 18, cddaNextLba: 19,
+      cddaFramePos: 490, cddaSectorFrames: 588, audioMuted: false, adpctl: 0,
+    },
+    dma: { ...gfx.dma, channels: [] },
+  }, 'en');
+  const cddaByName = (name) => cdda.find((row) => row[0] === name);
+  assert.equal(cddaByName('Audio stream')[1], 'active · CD-DA');
+  assert.equal(cddaByName('XA channel')[1], 'no XA stream yet');
+  assert.equal(cddaByName('XA format')[1], 'no XA stream yet');
+  assert.equal(cddaByName('CD-DA')[1], 'active · LBA 18 → next 19 · frame 490/588');
+  assert.equal(cddaByName('DMA4 transfer')[1], 'not available');
+
+  // German descriptions, never a warning symbol.
+  const de = psxCdAudioRows(gfx, 'de');
+  const deByName = (name) => de.find((row) => row[0] === name);
+  assert.match(deByName('Audio queue')[2], /Kern-Audio-Queue/);
+  assert.match(deByName('XA format')[2], /Der Kern resampelt linear auf 44,1 kHz/);
+  assert.match(deByName('CD volume (1F801DB0/DB2)')[2], /CD-Lautstärke 1F801DB0h \(AVOLL\) \/ 1F801DB2h \(AVOLR\)/);
+  assert.match(deByName('DMA4 IRQ')[2], /Kanal-4-Maske Bit 20 ja/);
+  assert.equal(deByName('Mute / Demute')[1], 'audio muted ja · XA ADPCM muted nein · ADPCTL 0x01');
+  assert.equal(deByName('Audio stream')[1], 'aktiv · XA-ADPCM');
+  assert.equal(deByName('CD-DA')[1], 'inaktiv');
+  assert.doesNotMatch(de.flat().join(' '), /⚠/);
+
+  // Missing snapshot: every value is "not available" / "nicht verfügbar", never invented.
+  const missing = psxCdAudioRows(null);
+  assert.equal(missing.length, 12);
+  for (const row of missing) assert.equal(row[1], NA, `${row[0]} not available`);
+  assert.match(missing.find((row) => row[0] === 'Audio queue')[2], /not available/);
+  const missingDe = psxCdAudioRows(null, 'de');
+  for (const row of missingDe) assert.equal(row[1], 'nicht verfügbar', `${row[0]} nicht verfügbar`);
+  assert.match(missingDe.find((row) => row[0] === 'CD volume (1F801DB0/DB2)')[2], /nicht verfügbar/);
+  assert.doesNotMatch(missing.flat().join(' ') + missingDe.flat().join(' '), /⚠/);
 });

@@ -332,9 +332,10 @@ const hex8 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0'
  */
 export function inspectPsxRom(input) {
   const parsed = parsePsxTestProgram(input);
-  if (parsed.ok && parsed.usesCdrom) {
-    // Round 35: CD-ROM test programs need a disc image; the frontend loads no
-    // images and runs only programs that work without one.
+  if (parsed.ok && (parsed.usesCdrom || parsed.usesDma4)) {
+    // Round 35/42: CD-ROM and CD-audio/DMA4 test programs (R41/R48) need a disc
+    // image; the frontend loads no images and runs only programs that work
+    // without one.
     return {
       system: 'psx',
       supported: false,

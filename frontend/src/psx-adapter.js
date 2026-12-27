@@ -106,6 +106,17 @@
 // (default 300 frames, up to 1800; rewind, single-frame step and forward
 // through the stored ring entries). Messages/patches missing in a snapshot
 // stay null ("not available" in the UI), nothing is invented.
+//
+// Round 42 uses the Round 48 core values: CD audio (XA-ADPCM/CD-DA decode,
+// audio queue, XA channel/coding, Mute/Demute, CD volume AVOL/AVOLR with
+// 0x0080 = 100 %, ATV matrix) and DMA channel 4 (RAM <-> SPU RAM). The cdrom
+// snapshot gains the live audio/queue/XA/CD-DA/mute/ATV fields, the spu
+// snapshot the CD volume/mixing fields and the dma snapshot the DMA4 counters
+// and waiting state; the debugger shows them in the existing CD-ROM tab (no
+// new tab). The three Round 48 programs (cd-xa.hex, cd-cdda.hex, dma4.hex)
+// need the core-owned R48 test image and are rejected like the R41 CD-ROM
+// programs (the detector also covers the KSEG1 alias 0xBF801800 and DMA
+// channel 4 registers); the frontend still loads no CD image.
 
 import {
   PsxBus,
@@ -139,6 +150,11 @@ import {
   PSX_REWIND_FPS,
 } from '../../systems/psx/Rewind.js';
 import { cdromIrqName } from '../../systems/psx/Cdrom.js';
+import {
+  CD_AUDIO_QUEUE_MAX_FRAMES,
+  CDDA_SECTOR_FRAMES,
+  decodeXaCodingInfo,
+} from '../../systems/psx/CdAudio.js';
 import { PAD_BUTTON } from '../../systems/psx/Pads.js';
 import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE } from '../../systems/psx/Sio.js';
 import {
@@ -325,16 +341,18 @@ function containsAscii(bytes, needle, limit = bytes.length) {
 
 /**
  * True when program words build the CD-ROM register window 1F801800h-1F801803h
- * (`LUI 1F80h` followed within four instructions by `ORI`/`ADDIU 1800h-1803h`
- * on the same register). The frontend loads no CD images, so such programs
- * (all four R41 CD-ROM test programs) cannot run here; the check is
- * conservative and only looks at the instruction words.
+ * (`LUI 1F80h`, or its KSEG1 alias `BF80h`, followed within four instructions
+ * by `ORI`/`ADDIU 1800h-1803h` on the same register). The KSEG1 alias is used
+ * by the R48 programs (cd-xa.hex, cd-cdda.hex). The frontend loads no CD
+ * images, so such programs cannot run here; the check is conservative and only
+ * looks at the instruction words.
  */
 export function psxProgramUsesCdrom(words) {
   if (!words || typeof words.length !== 'number') return false;
   for (let i = 0; i < words.length; i++) {
     const word = Number(words[i]) >>> 0;
-    if ((word >>> 26) !== 0x0f || (word & 0xffff) !== 0x1f80) continue;
+    const imm = word & 0xffff;
+    if ((word >>> 26) !== 0x0f || (imm !== 0x1f80 && imm !== 0xbf80)) continue;
     const rt = (word >>> 16) & 0x1f;
     for (let j = 1; j <= 4 && i + j < words.length; j++) {
       const next = Number(words[i + j]) >>> 0;
@@ -343,6 +361,47 @@ export function psxProgramUsesCdrom(words) {
         && (next & 0xffff) >= 0x1800 && (next & 0xffff) <= 0x1803) {
         return true;
       }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when program words access DMA channel 4 registers (MADR4/BCR4/CHCR4
+ * at 1F8010C0h-1F8010CFh or DICR at 1F8010F4h) through the DMA register
+ * window 1F801080h (or KSEG1 alias BF801080h). The R48 program dma4.hex
+ * builds the DMA base once and then writes 0x40/0x44/0x48(reg), so the check
+ * remembers registers loaded with the DMA window and looks for channel 4
+ * offsets in later loads/stores. Conservative: only instruction words.
+ */
+export function psxProgramUsesDma4(words) {
+  if (!words || typeof words.length !== 'number') return false;
+  const LOAD_STORE = new Set([0x20, 0x21, 0x23, 0x24, 0x25, 0x28, 0x29, 0x2b]);
+  const dmaBases = new Set();
+  for (let i = 0; i < words.length; i++) {
+    const word = Number(words[i]) >>> 0;
+    const op = word >>> 26;
+    if (op === 0x0f) {
+      const imm = word & 0xffff;
+      const rt = (word >>> 16) & 0x1f;
+      if (imm === 0x1f80 || imm === 0xbf80) {
+        const next = i + 1 < words.length ? (Number(words[i + 1]) >>> 0) : 0;
+        const nextOp = next >>> 26;
+        const nextRs = (next >>> 21) & 0x1f;
+        const nextRt = (next >>> 16) & 0x1f;
+        const nextImm = next & 0xffff;
+        if ((nextOp === 0x0d || nextOp === 0x09) && nextRs === rt && nextRt === rt) {
+          if (nextImm >= 0x1080 && nextImm <= 0x10ff) dmaBases.add(rt);
+          else if (nextImm >= 0x10c0 && nextImm <= 0x10cf) return true;
+        } else if (LOAD_STORE.has(nextOp) && nextRs === rt && nextImm >= 0x10c0 && nextImm <= 0x10cf) {
+          return true;
+        }
+      }
+    }
+    if (LOAD_STORE.has(op)) {
+      const rs = (word >>> 21) & 0x1f;
+      const imm = word & 0xffff;
+      if (dmaBases.has(rs) && imm >= 0x40 && imm <= 0x4f) return true;
     }
   }
   return false;
@@ -547,6 +606,7 @@ export function parsePsxTestProgram(input) {
     size,
     physical,
     usesCdrom: psxProgramUsesCdrom(words),
+    usesDma4: psxProgramUsesDma4(words),
     usesGte: psxProgramUsesGte(words),
     usesTlb: psxProgramUsesTlb(words),
     usesCache: psxProgramUsesCache(words),
@@ -644,8 +704,8 @@ export class PsxAdapter {
   loadROM(rom) {
     const parsed = parsePsxTestProgram(rom);
     if (!parsed.ok) throw new Error(parsed.error);
-    if (parsed.usesCdrom) {
-      throw new Error('Unsupported PSX test program: it accesses the CD-ROM controller (0x1F801800-0x1F801803) and needs a CD-ROM image. The frontend loads no CD images or BIOS data and runs only plain-text test programs that work without an image; the core-owned R41 test image stays at tests/psx/images/polycore-r41-cd.img.');
+    if (parsed.usesCdrom || parsed.usesDma4) {
+      throw new Error('Unsupported PSX test program: it accesses the CD-ROM controller (0x1F801800-0x1F801803) or DMA channel 4 and needs a CD-ROM image (the core-owned R41 test image tests/psx/images/polycore-r41-cd.img or R48 test image tests/psx/images/polycore-r48-cd.img). The frontend loads no CD images or BIOS data and runs only plain-text test programs that work without an image.');
     }
     const bytes = toBytes(rom);
     this.romBytes = bytes.slice();
@@ -663,6 +723,7 @@ export class PsxAdapter {
       usesGte: parsed.usesGte === true,
       usesTlb: parsed.usesTlb === true,
       usesCache: parsed.usesCache === true,
+      usesDma4: parsed.usesDma4 === true,
     });
     this.breakpoints = new Set();
     this._buildMachine();
@@ -2074,6 +2135,28 @@ export class PsxAdapter {
       : [];
     const status = (cdrom.motorOn ? 0x02 : 0) | (cdrom.shellOpen ? 0x10 : 0)
       | (cdrom.reading ? 0x20 : 0) | (cdrom.seeking ? 0x40 : 0);
+    // Round 42: Round 48 CD audio fields straight from the core (XA/CD-DA).
+    const audioQueue = Array.isArray(cdrom.audioQueue) ? cdrom.audioQueue : null;
+    const audioHead = Number.isFinite(cdrom.audioQueueHead) ? Math.max(0, Math.trunc(cdrom.audioQueueHead)) : 0;
+    const audioQueueFrames = audioQueue ? Math.max(0, Math.floor((audioQueue.length - audioHead) / 2)) : null;
+    const audioKind = cdrom.audioKind === 'cdda' || cdrom.audioKind === 'xa' ? cdrom.audioKind : null;
+    const xaCodingInfo = Number.isFinite(cdrom.xaCodingInfo) ? (cdrom.xaCodingInfo & 0xff) : null;
+    let xaCoding = null;
+    if (xaCodingInfo !== null) {
+      const decoded = decodeXaCodingInfo(xaCodingInfo);
+      xaCoding = {
+        codingInfo: decoded.codingInfo,
+        stereo: decoded.stereo,
+        mono: decoded.mono,
+        sampleRate: decoded.sampleRate,
+        bitDepth: decoded.bitDepth,
+        emphasis: decoded.emphasis,
+        reservedMode: decoded.reservedMode,
+        reservedBitDepth: decoded.reservedBitDepth,
+        reservedBit7: decoded.reservedBit7,
+      };
+    }
+    const xaState = cdrom.xaDecodeState && typeof cdrom.xaDecodeState === 'object' ? cdrom.xaDecodeState : null;
     return {
       imageLoaded: !!cdrom.image,
       index: cdrom.index & 0x03,
@@ -2115,6 +2198,30 @@ export class PsxAdapter {
       } : null,
       mode: cdrom.mode & 0xff,
       audioMuted: !!cdrom.audioMuted,
+      xaAdpcmMuted: !!cdrom.xaAdpcmMuted,
+      adpctl: (cdrom.adpctl ?? 0) & 0xff,
+      atv: Array.isArray(cdrom.atv) && cdrom.atv.length >= 4
+        ? cdrom.atv.slice(0, 4).map((byte) => byte & 0xff) : null,
+      audioVolumeApplied: !!cdrom.audioVolumeApplied,
+      audioActive: !!cdrom.audioActive,
+      audioKind,
+      audioQueueFrames,
+      audioQueueCapacityFrames: CD_AUDIO_QUEUE_MAX_FRAMES,
+      audioFramesProduced: Number.isFinite(cdrom.audioFramesProduced) ? cdrom.audioFramesProduced : null,
+      audioFramesConsumed: Number.isFinite(cdrom.audioFramesConsumed) ? cdrom.audioFramesConsumed : null,
+      audioFramesDropped: Number.isFinite(cdrom.audioFramesDropped) ? cdrom.audioFramesDropped : null,
+      cddaLoadedLba: Number.isFinite(cdrom.cddaLoadedLba) ? cdrom.cddaLoadedLba : null,
+      cddaNextLba: Number.isFinite(cdrom.cddaNextLba) ? cdrom.cddaNextLba : null,
+      cddaFramePos: Number.isFinite(cdrom.cddaFramePos) ? cdrom.cddaFramePos : null,
+      cddaSectorFrames: CDDA_SECTOR_FRAMES,
+      xaFile: Number.isFinite(cdrom.xaFile) ? (cdrom.xaFile & 0xff) : null,
+      xaChannel: Number.isFinite(cdrom.xaChannel) ? (cdrom.xaChannel & 0xff) : null,
+      xaCodingInfo,
+      xaCoding,
+      xaDecodeState: xaState ? {
+        old: Array.isArray(xaState.old) ? xaState.old.slice(0, 2).map((value) => Number(value) | 0) : null,
+        older: Array.isArray(xaState.older) ? xaState.older.slice(0, 2).map((value) => Number(value) | 0) : null,
+      } : null,
       filterFile: cdrom.filterFile & 0xff,
       filterChannel: cdrom.filterChannel & 0xff,
       setlocLba: Number.isFinite(cdrom.setlocLba) ? cdrom.setlocLba : null,
@@ -2232,6 +2339,9 @@ export class PsxAdapter {
       status: stat,
       enabled: control === null ? null : (control & 0x8000) !== 0,
       unmuted: control === null ? null : (control & 0x4000) !== 0,
+      cdAudioEnable: control === null ? null : (control & 0x0001) !== 0,
+      externalAudioEnable: control === null ? null : (control & 0x0002) !== 0,
+      cdAudioReverb: control === null ? null : (control & 0x0004) !== 0,
       reverbMasterEnable: control === null ? null : (control & 0x0080) !== 0,
       irq9Enable: control === null ? null : (control & 0x0040) !== 0,
       transferMode: mode,
@@ -2259,6 +2369,9 @@ export class PsxAdapter {
         ? spu.cdAudioVolumes.map((value) => value & 0xffff) : null,
       externalVolumes: Array.isArray(spu.externalVolumes)
         ? spu.externalVolumes.map((value) => value & 0xffff) : null,
+      cdAudioFramesSupplied: Number.isFinite(spu.cdAudioFramesSupplied) ? spu.cdAudioFramesSupplied : null,
+      cdAudioFramesMixed: Number.isFinite(spu.cdAudioFramesMixed) ? spu.cdAudioFramesMixed : null,
+      captureBufferPosition: Number.isFinite(spu.captureBufferPosition) ? (spu.captureBufferPosition & 0x3ff) : null,
       reverbPreset: preset,
       reverbMBase: u16(spu.reverbMBase),
       reverbBaseByteAddress: Number.isFinite(spu.reverbBaseByteAddress) ? (spu.reverbBaseByteAddress & 0x7ffff) : null,
@@ -2491,7 +2604,10 @@ export class PsxAdapter {
       dpcr: dma.dpcr >>> 0,
       dicr: dma.dicr >>> 0,
       irqLine: !!dma.irqLine,
+      irq3Pulses: Number.isFinite(dma.irq3Pulses) ? dma.irq3Pulses : null,
       waitingForGpu: !!dma.waitingForGpu,
+      waitingForSpu: !!dma.waitingForSpu,
+      counters: dma.counters && typeof dma.counters === 'object' ? { ...dma.counters } : null,
       busErrors: dma.busErrors,
       stubTransfers: dma.stubTransfers,
       lastMessage: dma.lastMessage || '',

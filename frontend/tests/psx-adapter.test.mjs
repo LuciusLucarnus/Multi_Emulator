@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 import {
   PsxAdapter,
@@ -20,6 +20,8 @@ import { disassembleMips, disassembleAroundMips, MIPS_GPR_NAMES, MIPS_REGISTER_L
 import { INPUT_BITS } from '../src/input.js';
 import { inspectPsxRom, inspectRom, formatPsxRomInfo, formatRomInfo } from '../src/rom-info.js';
 import { findSystem, detectSystemByFilename } from '../src/systems.js';
+import { parseHex } from '../../systems/psx/tools/asm-mips.js';
+import { ROUND48_IMAGE_PATH, ROUND48_IMAGE_TRACKS } from '../../systems/psx/tools/psx-r48-cd-images.js';
 import { coreIdForSystem, hasRealCore } from '../src/core-registry.js';
 
 const PSX = findSystem('ps1');
@@ -512,8 +514,12 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /CD-ROM model note \(not an error\): timings 120\/240\/300\/600 CPU cycles/);
   assert.match(de, /Test-20h-Antwort fest 99h,02h,01h,C3h/);
   assert.match(en, /fixed Test-20h answer 99h,02h,01h,C3h/);
-  assert.match(de, /XA-ADPCM und CDDA nur als Stubs ohne Ton, kein DMA3, keine EDC\/ECC-Prüfung, kein Subchannel-Q/);
-  assert.match(en, /XA-ADPCM and CDDA are stubs without sound, no DMA3, no EDC\/ECC check, no subchannel Q/);
+  assert.match(de, /XA-ADPCM \(18 Sound-Gruppen, 4 Filterpaare, Mono\/Stereo, 37,8\/18,9 kHz, 4-Bit; 8-Bit als Modell\) und CDDA \(2352-Byte-Sektoren, 588 Stereo-Frames, 44,1 kHz\) werden dekodiert und in den SPU-CDGang gemischt, Mute\/Demute und die ATV-Matrix \(80h = 100 %\) wirken auf die Ausgabe/);
+  assert.match(en, /XA-ADPCM \(18 sound groups, 4 filter pairs, mono\/stereo, 37\.8\/18\.9 kHz, 4 bit; 8 bit as model\) and CDDA \(2352-byte sectors, 588 stereo frames, 44\.1 kHz\) are decoded and mixed into the SPU CD path, Mute\/Demute and the ATV matrix \(80h = 100 %\) act on the output/);
+  assert.match(de, /kein DMA3, keine EDC\/ECC-Prüfung, kein Subchannel-Q; das Frontend lädt kein CD-Image\./);
+  assert.match(en, /no DMA3, no EDC\/ECC check, no subchannel Q; the frontend loads no CD image\./);
+  assert.match(de, /Hinweis zum SPU-Modell \(kein Fehler\):.* CD-Eingang \(CD-DA\/XA aus dem CD-ROM-Dekoder\) wird bei SPUCNT-Bit 0 gemischt/);
+  assert.match(en, /SPU model note \(not an error\):.* the CD input \(CD-DA\/XA from the CD-ROM decoder\) is mixed when SPUCNT bit 0 is set/);
   assert.match(de, /Hinweis zu Timer und Controller: Dotclock als Videotakt geteilt durch N \(10\/8\/7\/5\/4 für 256\/320\/368\/512\/640 px\), HBlank alle 2154 CPU-Zyklen/);
   assert.match(en, /Timer and controller note: dot clock is the video clock divided by N \(10\/8\/7\/5\/4 for 256\/320\/368\/512\/640 px\), HBlank every 2154 CPU cycles/);
   assert.match(de, /ACK-Verzögerung 100 und \/ACK-Puls 100 CPU-Zyklen/);
@@ -1923,4 +1929,141 @@ test('round 41 PSX: rewind ring defaults to 300, steps back/forward and restores
   assert.equal(adapter.setRewindOptions({ frames: 0 }), true);
   assert.equal(adapter.getRewindInfo().capacity, 1);
   assert.equal(PsxAdapter.coreInfo.capabilities.rewind, true);
+});
+
+// ---- Round 42: R48 CD-audio/DMA4 programs are rejected; snapshots carry live CD audio and DMA4 ----
+
+test('round 42 PSX: the three R48 CD-audio/DMA4 programs are rejected honestly with the R48 image note', () => {
+  const image = readFileSync(new URL('../../tests/psx/images/polycore-r48-cd.img', import.meta.url));
+  assert.equal(image.length, 24 * 2352, 'core-owned R48 test image exists but is not loaded by the adapter');
+  const expected = {
+    'cd-xa.hex': { usesCdrom: true, usesDma4: true },
+    'cd-cdda.hex': { usesCdrom: true, usesDma4: true },
+    'dma4.hex': { usesCdrom: false, usesDma4: true },
+  };
+  for (const [file, flags] of Object.entries(expected)) {
+    const bytes = readProg(file);
+    const parsed = parsePsxTestProgram(bytes);
+    assert.equal(parsed.ok, true, `${file} is valid PolyCore hex`);
+    assert.equal(parsed.usesCdrom, flags.usesCdrom, `${file} usesCdrom`);
+    assert.equal(parsed.usesDma4, flags.usesDma4, `${file} usesDma4`);
+    for (const pattern of [/needs a CD-ROM image/, /loads no CD images or BIOS data/, /polycore-r41-cd\.img/, /polycore-r48-cd\.img/, /DMA channel 4/]) {
+      assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), pattern, `${file} rejected (${pattern})`);
+    }
+    const info = inspectPsxRom(bytes);
+    assert.equal(info.supported, false, `${file} is not supported without an image`);
+    assert.equal(info.code, 'cd-image-needed');
+    assert.equal(info.needsImage, true);
+    assert.equal(info.warning, null);
+    const de = formatPsxRomInfo(info, 'de');
+    const en = formatPsxRomInfo(info, 'en');
+    assert.match(de, /nicht unterstützt/);
+    assert.match(de, /R41-Test-Image \(tests\/psx\/images\/polycore-r41-cd\.img\) oder das R48-Test-Image \(tests\/psx\/images\/polycore-r48-cd\.img\)/);
+    assert.match(de, /keine CD-Images/);
+    assert.match(de, /ohne Image/);
+    assert.match(en, /not supported/);
+    assert.match(en, /R41 test image \(tests\/psx\/images\/polycore-r41-cd\.img\) or R48 test image \(tests\/psx\/images\/polycore-r48-cd\.img\)/);
+    assert.match(en, /no CD images/);
+    assert.match(en, /without an image/);
+    assert.doesNotMatch(de, /⚠/);
+    assert.doesNotMatch(en, /⚠/);
+  }
+  // A rejected R48 program never replaces the running core or loads an image.
+  const ok = makeProgram('gpu-fill.hex');
+  assert.equal(ok.cdrom.image, null);
+  assert.throws(() => ok.loadROM(readProg('cd-xa.hex')), /polycore-r48-cd\.img/);
+  assert.throws(() => ok.loadROM(readProg('cd-cdda.hex')), /polycore-r48-cd\.img/);
+  assert.throws(() => ok.loadROM(readProg('dma4.hex')), /DMA channel 4/);
+  assert.equal(ok.cdrom.image, null);
+  // Every other program in tests/psx/programs keeps loading (no false positives).
+  const flagged = readdirSync(new URL('../../tests/psx/programs/', import.meta.url))
+    .filter((name) => name.endsWith('.hex'))
+    .filter((name) => {
+      const parsed = parsePsxTestProgram(readProg(name));
+      assert.equal(parsed.ok, true, `${name} parses`);
+      return parsed.usesCdrom || parsed.usesDma4;
+    })
+    .sort();
+  assert.deepEqual(flagged, ['cd-cdda.hex', 'cd-xa.hex', 'cdrom-commands.hex', 'cdrom-error-paths.hex', 'cdrom-read-form2-whole.hex', 'cdrom-read-mode1.hex', 'dma4.hex'].sort());
+});
+
+test('round 42 PSX: live snapshots of the three R48 programs expose CD audio, CD volume, Mute/Demute and DMA4 (manual run with the core image, not a frontend load)', () => {
+  const runR48 = (file) => {
+    const adapter = makeProgram('gpu-fill.hex');
+    const bin = parseHex(readFileSync(new URL(`../../tests/psx/programs/${file}`, import.meta.url), 'utf8'));
+    adapter.cdrom.loadImage(readFileSync(ROUND48_IMAGE_PATH), { tracks: ROUND48_IMAGE_TRACKS, region: 'SCEE', discType: 'mode2' });
+    adapter.bus.loadWords(bin.origin, bin.words);
+    adapter.cpu.pc = bin.origin;
+    let steps = 0;
+    while (steps < 2500000 && !adapter.machine.isSelfJump()) { adapter.machine.step(); steps++; }
+    assert.ok(adapter.machine.isSelfJump(), `${file} reaches halt loop (steps=${steps})`);
+    return adapter.getGraphicsSnapshot();
+  };
+
+  const xa = runR48('cd-xa.hex');
+  assert.equal(xa.cdrom.audioActive, true);
+  assert.equal(xa.cdrom.audioKind, 'xa');
+  assert.equal(xa.cdrom.audioQueueCapacityFrames, 9408);
+  assert.ok(xa.cdrom.audioQueueFrames > 0 && xa.cdrom.audioQueueFrames <= 9408, 'audio queue length in frames');
+  assert.ok(xa.cdrom.audioFramesProduced > 0, 'audio frames produced');
+  assert.equal(xa.cdrom.xaFile, 1);
+  assert.equal(xa.cdrom.xaChannel, 2, 'last decoded XA stream after the channel switch');
+  assert.equal(xa.cdrom.xaCoding.mono, true);
+  assert.equal(xa.cdrom.xaCoding.stereo, false);
+  assert.equal(xa.cdrom.xaCoding.sampleRate, 37800);
+  assert.equal(xa.cdrom.xaCoding.bitDepth, 4);
+  assert.equal(xa.cdrom.xaCoding.emphasis, false);
+  assert.equal(xa.cdrom.counters.xaAdpcmSectors, 6);
+  assert.equal(xa.cdrom.counters.xaChannelSwitches, 1);
+  assert.equal(xa.cdrom.counters.audioFramesDropped, 0);
+  assert.deepEqual(xa.cdrom.atv, [0x80, 0, 0x80, 0]);
+  assert.deepEqual(xa.spu.cdAudioVolumes, [0x80, 0x80]);
+  assert.equal(xa.spu.cdAudioEnable, true);
+  assert.equal(xa.spu.externalAudioEnable, false);
+  assert.equal(xa.spu.cdAudioReverb, false);
+  assert.equal(xa.spu.cdAudioFramesSupplied, xa.cdrom.audioFramesConsumed);
+  assert.equal(xa.spu.cdAudioFramesMixed > 0, true);
+  assert.equal(xa.dma.counters.spuWords, 1024);
+  assert.equal(xa.dma.counters.spuTransfers, 2);
+  assert.equal(xa.dma.waitingForSpu, false);
+
+  const cdda = runR48('cd-cdda.hex');
+  assert.equal(cdda.cdrom.audioActive, true);
+  assert.equal(cdda.cdrom.audioKind, 'cdda');
+  assert.equal(cdda.cdrom.cddaPlayback, true);
+  assert.equal(cdda.cdrom.cddaSectorFrames, 588);
+  assert.equal(cdda.cdrom.counters.cddaStarts, 1);
+  assert.equal(cdda.cdrom.counters.cddaSectorsDecoded, 3);
+  assert.equal(cdda.cdrom.counters.muteCommands, 1);
+  assert.equal(cdda.cdrom.counters.demuteCommands, 1);
+  assert.equal(cdda.cdrom.audioMuted, false, 'Demute at the end of the program');
+  assert.equal(cdda.cdrom.xaCoding, null, 'no XA stream in the CD-DA program');
+  assert.deepEqual(cdda.spu.cdAudioVolumes, [0x80, 0x80]);
+  assert.equal(cdda.spu.cdAudioFramesMixed > 0, true);
+  assert.equal(cdda.dma.counters.spuWords, 1536);
+  assert.equal(cdda.dma.counters.spuTransfers, 3);
+
+  const dma4 = runR48('dma4.hex');
+  assert.equal(dma4.cdrom.audioActive, false);
+  assert.equal(dma4.cdrom.audioKind, null);
+  assert.equal(dma4.cdrom.audioQueueFrames, 0);
+  assert.equal(dma4.cdrom.xaFile, null);
+  assert.equal(dma4.cdrom.xaChannel, null);
+  assert.equal(dma4.cdrom.xaCoding, null);
+  assert.equal(dma4.cdrom.cddaPlayback, false);
+  assert.equal(dma4.spu.cdAudioVolumes[0], 0x0000);
+  assert.equal(dma4.spu.cdAudioFramesMixed, 0);
+  assert.equal(dma4.dma.counters.spuWords, 40);
+  assert.equal(dma4.dma.counters.spuBlocks, 6);
+  assert.equal(dma4.dma.counters.spuTransfers, 4);
+  assert.equal(dma4.dma.waitingForSpu, false);
+  assert.equal(dma4.dma.channels[4].name, 'SPU');
+  assert.equal(dma4.dma.channels[4].start, false);
+  assert.equal((dma4.dma.dicr & (1 << 20)) !== 0, true, 'DICR channel 4 mask set');
+  assert.equal((dma4.dma.dicr & (1 << 23)) !== 0, true, 'DICR master enable set');
+  assert.equal(dma4.dma.channels[4].dicrMask, true);
+  assert.equal(dma4.dma.irq3Pulses >= 1, true, 'DMA IRQ pulses counted');
+  const intc = dma4.interrupts.sources.find((entry) => entry.bit === 3);
+  assert.ok(intc, 'INTC snapshot lists source 3 (DMA)');
+  assert.equal(intc.status, ((dma4.interrupts.iStat >>> 3) & 1) !== 0);
 });

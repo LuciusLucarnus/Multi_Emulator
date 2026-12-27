@@ -1,29 +1,32 @@
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
 // root, Game Boy in gb/, SMS/Game Gear in sms/) and the 101 PSX plain-text
-// test programs (group 'psx'): five foundation programs in tests/psx/bins/
-// (path psx/<name>.hex) plus 96 programs in tests/psx/programs/ (path
-// psx/programs/<name>.hex): nine round-39 GPU/DMA, four round-40
-// timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU, 26 round-43
-// GTE, 24 round-44 TLB/Cache, 17 round-45 GTE->GPU 3D, three round-46
-// debug-counter programs and two round-47 debug programs (dbg-*.hex,
-// frontend rounds 40 and 41). Every entry
+// test programs in ROM_CATALOG (group 'psx'): five foundation programs in
+// tests/psx/bins/ (path psx/<name>.hex) plus 91 programs in
+// tests/psx/programs/ (path psx/programs/<name>.hex): nine round-39 GPU/DMA,
+// four round-40 timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU,
+// 26 round-43 GTE, 24 round-44 TLB/Cache, 17 round-45 GTE->GPU 3D. The full
+// frontend catalog adds three round-46 and two round-47 debug programs
+// (dbg-*.hex) and the three round-48 CD-audio/DMA4 programs (cd-xa.hex,
+// cd-cdda.hex, dma4.hex): 323 entries, 104 PSX. Every entry
 // has a German and an English
 // label; the quick picker searches both, the file name and the system words.
 // scripts/check-rom-catalog.mjs and the tests fail if a file in tests/roms/,
 // tests/psx/bins/ or tests/psx/programs/ is missing from this list or listed
 // twice.
 //
-// Round 40/41: the three Round 46 and two Round 47 dbg-*.hex programs are
-// part of the frontend catalog (FRONTEND_ROM_CATALOG, 320 entries, 101 PSX).
-// ROM_CATALOG stays the 315 entry base list because the unchanged
-// scripts/check-rom-catalog.mjs attaches PSX_DEBUG_CATALOG and
-// PSX_DEBUG_R47_CATALOG itself for its CLI check (320 = 320, 101 PSX); the
-// app, picker and ROM info use FRONTEND_ROM_CATALOG.
+// Round 40/41/42: the three Round 46 and two Round 47 dbg-*.hex programs and
+// the three Round 48 CD-audio/DMA4 programs are part of the frontend catalog
+// (FRONTEND_ROM_CATALOG, 323 entries, 104 PSX). ROM_CATALOG stays the 315
+// entry base list; scripts/check-rom-catalog.mjs attaches PSX_DEBUG_CATALOG,
+// PSX_DEBUG_R47_CATALOG and PSX_CD_AUDIO_CATALOG itself for its CLI check
+// (323 = 323, 104 PSX); the app, picker and ROM info use
+// FRONTEND_ROM_CATALOG.
 
 import { PSX_GTE_CATALOG } from '../../systems/psx/tools/gte-catalog.js';
 import { PSX_MMU_CACHE_CATALOG } from '../../systems/psx/tools/mmu-cache-catalog.js';
 import { PSX_GTE_GPU_CATALOG } from '../../systems/psx/tools/gte-gpu-catalog.js';
 import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
+import { PSX_CD_AUDIO_CATALOG } from '../../systems/psx/tools/cd-audio-catalog.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -889,17 +892,42 @@ const PSX_DEBUG_R47_FRONTEND = PSX_DEBUG_R47_CATALOG.map((entry) => {
   });
 });
 
+// Round 42: the three Round 48 CD-audio/DMA4 programs (cd-xa.hex,
+// cd-cdda.hex, dma4.hex) come from the core catalog
+// systems/psx/tools/cd-audio-catalog.js with DE/EN labels, summaries and
+// keywords (cd, xa, cdda, dma4, round 48, r48). They need the core-owned R48
+// test image (tests/psx/images/polycore-r48-cd.img); the frontend loads no CD
+// images and does not run them, so both summaries end with the clear note.
+const PSX_CD_AUDIO_NOTE = Object.freeze({
+  de: ' Braucht das kern-eigene R48-Test-Image (tests/psx/images/polycore-r48-cd.img) – das Frontend lädt keine CD-Images und führt es nicht aus.',
+  en: ' Needs the core-owned R48 test image (tests/psx/images/polycore-r48-cd.img) – the frontend loads no CD images and does not run it.',
+});
+
+const PSX_CD_AUDIO_FRONTEND = PSX_CD_AUDIO_CATALOG.map((entry) => Object.freeze({
+  ...entry,
+  keywords: `${entry.keywords} cd-audio cdaudio image image-needed`,
+  summary: Object.freeze({
+    de: `${entry.summary.de}${PSX_CD_AUDIO_NOTE.de}`,
+    en: `${entry.summary.en}${PSX_CD_AUDIO_NOTE.en}`,
+  }),
+}));
+
 /**
  * Full frontend catalog used by the picker, ROM info and tests: the 315
- * base entries plus the three Round 46 and two Round 47 debug programs
- * (320 entries, 101 PSX). The five dbg-*.hex entries come from the core
- * catalog (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN labels
+ * base entries, the three Round 46 and two Round 47 debug programs and the
+ * three Round 48 CD-audio/DMA4 programs (323 entries, 104 PSX). The five
+ * dbg-*.hex entries come from the core catalog
+ * (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN labels
  * `PSX · Debug · …`, summaries and keywords (round 46 / r46, round 47 / r47).
+ * The three R48 entries come from systems/psx/tools/cd-audio-catalog.js with
+ * DE/EN labels `PSX · CD-Audio · …` / `PSX · CD audio · …`, topic 'audio'
+ * / 'dma' and keywords cd, xa, cdda, dma4, round 48, r48.
  */
 export const FRONTEND_ROM_CATALOG = Object.freeze([
   ...ROM_CATALOG,
   ...PSX_DEBUG_R46_FRONTEND,
   ...PSX_DEBUG_R47_FRONTEND,
+  ...PSX_CD_AUDIO_FRONTEND,
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

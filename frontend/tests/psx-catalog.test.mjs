@@ -547,19 +547,19 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
   assert.ok(html.includes('id="psx-notice"'), 'PSX notice element present');
   assert.match(html, /id="psx-notice-text"[^>]*data-i18n="psx\.notice"/);
   assert.match(html, /id="psx-fps-hint"[^>]*hidden/);
-  assert.ok(html.includes('Alle 320 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 323 Testprogramme'), 'picker fallback count is current');
 });
 
-test('round 41: frontend catalog lists 320 programs (101 PSX) with the five R46/R47 dbg-* programs, searches dbg/irq/cpuot/r47 and the checker passes 320/320', () => {
+test('round 41/42: frontend catalog lists 323 programs (104 PSX) with the five R46/R47 dbg-* and three R48 CD-audio programs, searches dbg/irq/cpuot/r47/cd/xa/cdda/dma4/r48 and the checker passes 323/323', () => {
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 320);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 320, nes: 113, gb: 83, sms: 23, psx: 101 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 320, exact: 270, partial: 48, undetermined: 2, approximate: 0 });
-  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true });
+  assert.equal(FRONTEND_ROM_CATALOG.length, 323);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 323, nes: 113, gb: 83, sms: 23, psx: 104 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 323, exact: 273, partial: 48, undetermined: 2, approximate: 0 });
+  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true });
   assert.equal(result.ok, true, `missing=${result.missing} extra=${result.extra} duplicates=${result.duplicates}`);
-  assert.equal(result.files.length, 320);
-  assert.equal(result.listed.length, 320);
-  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 101 });
+  assert.equal(result.files.length, 323);
+  assert.equal(result.listed.length, 323);
+  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 104 });
   assert.deepEqual(result.missing, []);
   assert.equal(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 5);
   assert.deepEqual(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).sort(), [
@@ -592,5 +592,55 @@ test('round 41: frontend catalog lists 320 programs (101 PSX) with the five R46/
   assert.equal(STRINGS.de['romPicker.topicDebug'], 'Debug-Zähler');
   assert.equal(STRINGS.en['romPicker.topicDebug'], 'Debug counters');
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 320-entry frontend catalog');
+  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 323-entry frontend catalog');
+});
+
+test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs (323 = 315 + 5 + 3, 104 PSX) with DE/EN labels, summaries, keywords and image note', () => {
+  const r48 = ['cd-xa.hex', 'cd-cdda.hex', 'dma4.hex'];
+  const topics = { 'cd-xa.hex': 'audio', 'cd-cdda.hex': 'audio', 'dma4.hex': 'dma' };
+  for (const file of r48) {
+    assert.ok(ROM_CATALOG.every((entry) => entry.file !== file), `${file} is not part of the 315 entry base list`);
+    const entry = catalogEntry(file);
+    assert.ok(entry, `${file} is in the frontend catalog`);
+    assert.equal(entry.group, 'psx');
+    assert.equal(entry.path, `psx/programs/${file}`);
+    assert.equal(entry.topic, topics[file]);
+    assert.equal(romAccuracy(entry), 'exact');
+    assert.match(entry.de, /^PSX · CD-Audio · /);
+    assert.match(entry.en, /^PSX · CD audio · /);
+    for (const keyword of ['cd', 'xa', 'cdda', 'dma4', 'r48', 'image', 'image-needed']) {
+      assert.ok(entry.keywords.split(' ').includes(keyword), `${file} keywords include ${keyword}`);
+    }
+    assert.ok(entry.keywords.includes('round 48'), `${file} keywords include round 48`);
+    for (const lang of ['de', 'en']) {
+      const summary = catalogSummary(file, lang);
+      assert.ok(summary.length > 40, `${file} ${lang} summary present`);
+      if (lang === 'de') {
+        assert.match(summary, /Braucht das kern-eigene R48-Test-Image \(tests\/psx\/images\/polycore-r48-cd\.img\) – das Frontend lädt keine CD-Images und führt es nicht aus\./);
+      } else {
+        assert.match(summary, /Needs the core-owned R48 test image \(tests\/psx\/images\/polycore-r48-cd\.img\) – the frontend loads no CD images and does not run it\./);
+      }
+      assert.doesNotMatch(summary, /⚠/);
+    }
+    assert.match(entry.summary.de, /XA-ADPCM|CD-DA|DMA4/);
+  }
+  assert.match(catalogSummary('cd-xa.hex', 'de'), /XA-ADPCM.*Datei 1\/Kanal 1.*Setfilter.*Datei 1\/Kanal 2/);
+  assert.match(catalogSummary('cd-cdda.hex', 'en'), /track-2 CD-DA from LBA16.*AVOL\/AVOLR 0080h/);
+  assert.match(catalogSummary('dma4.hex', 'en'), /12 words in block mode.*8 words in burst mode.*INTC source 3/);
+  const psxFilesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.find((g) => g.id === 'psx')?.entries.map((e) => e.file) ?? [];
+  for (const query of ['r48', 'round 48']) {
+    assert.deepEqual(psxFilesFor(query).filter((file) => r48.includes(file)).sort(), r48.slice().sort());
+  }
+  for (const query of ['cd', 'xa', 'cdda', 'dma4']) {
+    const hits = psxFilesFor(query);
+    for (const file of r48) assert.ok(hits.includes(file), `${query} finds ${file}`);
+  }
+  assert.deepEqual(psxFilesFor('r48').sort(), r48.slice().sort());
+  assert.deepEqual(psxFilesFor('dma4').sort(), r48.slice().sort());
+  assert.ok(psxFilesFor('cd-audio').includes('cd-cdda.hex'));
+  assert.ok(psxFilesFor('cdaudio').length === 0 || psxFilesFor('cd-audio').length >= 3);
+  assert.ok(STRINGS.de['romPicker.topicAudio'] && STRINGS.en['romPicker.topicAudio'], 'audio topic label exists in DE and EN');
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('Alle 323 Testprogramme'), 'picker fallback count is 323');
+  assert.ok(html.includes('Alle 323 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.'), 'fallback text names 323 programs');
 });
