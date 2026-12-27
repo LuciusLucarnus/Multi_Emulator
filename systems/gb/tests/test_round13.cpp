@@ -423,14 +423,16 @@ GB_TEST(round13_link_cable_delay) {
     CHECK(!slave.transferring());
 }
 
-GB_TEST(round13_link_buffered_edges_before_arm) {
+GB_TEST(round13_link_unarmed_edges_ignored) {
     TestIrqSink irq_m, irq_s;
     Serial master(&irq_m), slave(&irq_s);
     master.connect(&slave);
     slave.write_sb(0x3A);  // SB loaded, but SC.7 not set yet
 
-    // Master shifts a whole byte while the slave is not armed. The slave must
-    // not shift yet, but the 8 clock edges are buffered.
+    // Round 45: Master shifts a whole byte while the slave is not armed.
+    // Pan Docs says SC.7 enables the serial port; SameBoy's
+    // GB_serial_set_data_bit returns while SC.7 is 0. The edges are ignored
+    // and are not buffered for a later arm.
     master.write_sb(0x96);
     master.write_sc(0x81);
     master.tick(8 * 512);
@@ -438,35 +440,33 @@ GB_TEST(round13_link_buffered_edges_before_arm) {
     CHECK_EQ(int(master.read_sb()), 0xFF);  // line floats high while unarmed
     CHECK_EQ(int(slave.read_sb()), 0x3A);
     CHECK(!slave.transferring());
-    CHECK_EQ(slave.has_pending_activity(), true);
+    CHECK_EQ(slave.has_pending_activity(), false);
     CHECK_EQ(int(slave.log().size()), 0);
     CHECK_EQ(irq_s.count, 0);
 
-    // Arming the slave drains the buffered edges and completes immediately.
+    // Arming the slave after the master finished does not replay anything.
     slave.write_sc(0x80);
-    CHECK(!slave.transferring());
-    CHECK_EQ(int(slave.read_sb()), 0x96);
-    CHECK_EQ(int(slave.read_sc() & 0x80), 0);
-    CHECK_EQ(int(slave.log().size()), 1);
-    CHECK_EQ(int(slave.log()[0]), 0x3A);
-    CHECK_EQ(irq_s.count, 1);
-    CHECK(!slave.has_pending_activity());
+    CHECK(slave.transferring());
+    CHECK(slave.external_clock_pending());
+    CHECK_EQ(int(slave.read_sb()), 0x3A);
+    CHECK_EQ(int(slave.read_sc() & 0x80), 0x80);
+    slave.tick(8 * 512);
+    CHECK(slave.transferring());
+    CHECK_EQ(int(slave.log().size()), 0);
+    CHECK_EQ(irq_s.count, 0);
+    slave.write_sc(0x00);
 
-    // Aborting/clearing SC before arming does not lose the buffer; a later
-    // external transfer drains the same edges exactly once.
-    Serial slave2(&irq_s);
-    master.disconnect();
-    master.connect(&slave2);
-    slave2.write_sb(0x55);
+    // A fresh master byte with the slave armed first exchanges normally.
     master.write_sb(0xA1);
     master.write_sc(0x81);
+    slave.write_sb(0x55);
+    slave.write_sc(0x80);
     master.tick(8 * 512);
-    slave2.write_sc(0x00);  // not armed
-    CHECK_EQ(int(slave2.read_sb()), 0x55);
-    slave2.write_sc(0x80);
-    CHECK_EQ(int(slave2.read_sb()), 0xA1);
-    CHECK_EQ(int(slave2.log().size()), 1);
-    CHECK_EQ(int(slave2.log()[0]), 0x55);
+    CHECK(!master.transferring());
+    CHECK(!slave.transferring());
+    CHECK_EQ(int(slave.read_sb()), 0xA1);
+    CHECK(slave.log().size() == 1 && slave.log()[0] == 0x55);
+    CHECK_EQ(irq_s.count, 1);
 }
 
 GB_TEST(round13_link_multiplayer_ring) {
@@ -570,9 +570,12 @@ GB_TEST(round13_link_cgb_fast_with_dmg_partner) {
     CHECK_EQ(int(dmg.serial_log()[0]), 0x2B);
     cgb.disconnect_serial();
 
-    // CGB fast clock in double speed = 524288 Hz, above the DMG's documented
-    // 500 kHz external-clock limit. The DMG partner cannot follow: it is not
-    // clocked and stays pending, while the master completes with 0xFF input.
+    // CGB fast clock in double speed = 524288 Hz. Pan Docs reports the DMG
+    // external-clock limit as 500 kHz; the Game Boy Programming Manual
+    // recommends 500 kHz max for non-CGB and 256 kHz for CGB-DMG. The manual
+    // only says data may be corrupted above that rate, so the deterministic
+    // PolyCore model does not clock the DMG partner: it stays pending while
+    // the master completes with 0xFF input (open hardware failure mode).
     GameBoy fast;
     CHECK_MSG(fast.load_rom(cgb_rom, &error), error);
     enter_double_speed(fast);

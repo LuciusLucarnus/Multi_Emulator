@@ -20,6 +20,8 @@
 // quaternary read variants, 0xA0 sentinel and display_state == 22 VRAM paths
 // are explicitly rejected. HDMA/OAM alias and the 32770 pause stay SameBoy
 // model values. Link delay 8 T stays an explicit Schätzung/estimate.
+// Round 45: unarmed external clock edges (SC.7 = 0) are ignored per Pan Docs
+// and SameBoy GB_serial_set_data_bit, not buffered.
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -231,7 +233,7 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 9 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 10 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -248,8 +250,10 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
 std::vector<uint8_t> to_gb27_v5(const std::vector<uint8_t>& blob) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
-    if (!find_gb27(blob, start, len, ver) || (ver != 6 && ver != 7 && ver != 8 && ver != 9)) return {};
-    const uint32_t drop = ver >= 9 ? 5u : (ver >= 8 ? 4u : (ver >= 7 ? 3u : 1u));  // v9/v8/v7 tail + Timer byte
+    if (!find_gb27(blob, start, len, ver) || ver < 6 || ver > 10) return {};
+    const uint32_t drop = (ver >= 10 ? 8u : 0u) + (ver >= 9 ? 1u : 0u) +
+                          (ver >= 8 ? 1u : 0u) + (ver >= 7 ? 2u : 0u) +
+                          1u;  // v10 tick field + v9/v8/v7 tail + Timer byte
     if (len < drop) return {};
     const uint32_t new_len = len - drop;
     const size_t end = blob.size() - 12;
@@ -960,10 +964,10 @@ GB_TEST(round33_save_state_gb27_v6_timer_reload_cycle) {
         size_t start = 0;
         uint32_t len = 0, ver = 0;
         CHECK(find_gb27(blob_a, start, len, ver));
-        CHECK_EQ(ver, 9u);
-        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u);
-        CHECK_EQ(len, 14317u);
-        CHECK_EQ(int(blob_a[start + 12 + len - 5]), 0);
+        CHECK_EQ(ver, 10u);
+        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u + 8u);
+        CHECK_EQ(len, 14325u);
+        CHECK_EQ(int(blob_a[start + 12 + len - 13]), 0);
         GameBoy copy;
         CHECK_MSG(copy.load_rom(rom, &error), error);
         CHECK_MSG(copy.load_state(blob_a, &error), error);
@@ -985,9 +989,9 @@ GB_TEST(round33_save_state_gb27_v6_timer_reload_cycle) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
     CHECK(find_gb27(blob, start, len, ver));
-    CHECK_EQ(ver, 9u);
-    CHECK_EQ(len, 14317u);
-    CHECK_EQ(int(blob[start + 12 + len - 5]), 4);
+    CHECK_EQ(ver, 10u);
+    CHECK_EQ(len, 14325u);
+    CHECK_EQ(int(blob[start + 12 + len - 13]), 4);
     {
         GameBoy copy;
         CHECK_MSG(copy.load_rom(rom, &error), error);
@@ -1029,8 +1033,8 @@ GB_TEST(round33_save_state_gb27_v6_timer_reload_cycle) {
         CHECK_EQ(int(legacy.read(0xFF05)), 0x99);
         const std::vector<uint8_t> resaved = legacy.save_state();
         CHECK(find_gb27(resaved, start, len, ver));
-        CHECK_EQ(ver, 9u);
-        CHECK_EQ(len, 14317u);
-        CHECK_EQ(int(resaved[start + 12 + len - 5]), 0);
+        CHECK_EQ(ver, 10u);
+        CHECK_EQ(len, 14325u);
+        CHECK_EQ(int(resaved[start + 12 + len - 13]), 0);
     }
 }

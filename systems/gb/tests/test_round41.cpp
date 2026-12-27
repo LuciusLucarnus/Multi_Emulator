@@ -1383,8 +1383,8 @@ GB_TEST(round41_save_state_gb27_v8_audio) {
     const std::vector<uint8_t> blob = gb.save_state();
     uint32_t version = 0, length = 0;
     CHECK(find_gb27(blob, version, length));
-    CHECK_EQ(int(version), 9);
-    CHECK_EQ(int(length), 14317);
+    CHECK_EQ(int(version), 10);
+    CHECK_EQ(int(length), 14325);
 
     GameBoy restored;
     CHECK_MSG(restored.load_rom(rom, &error), error);

@@ -26,9 +26,10 @@ public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
     // PGB1 body version stays 5 (the frontend parses the v5 body with fixed
     // offsets, including the 7-byte v5 Timer block). Round 36 added the CGB
-    // STOP video-memory lock byte (v8, payload 14316); round 43 adds the OAM
-    // DMA restart flag as GB27 v9 (payload 14317 bytes). v1-v8, GB23, GB22
-    // and pre-extension v5 remain loadable.
+    // STOP video-memory lock byte (v8, payload 14316); round 43 added the OAM
+    // DMA restart flag as GB27 v9 (payload 14317 bytes); round 45 appends the
+    // 64-bit tick_count_ base-clock tick phase as GB27 v10 (payload 14325
+    // bytes). v1-v9, GB23, GB22 and pre-extension v5 remain loadable.
     static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
@@ -261,6 +262,8 @@ public:
     std::vector<uint8_t> save_state();
     bool load_state(const std::vector<uint8_t>& data, std::string* error = nullptr);
     uint32_t rom_checksum() const { return rom_checksum_; }
+    // Round 45: absolute base-clock M-cycle counter (also serialized in v10).
+    uint64_t tick_count() const { return tick_count_; }
 
     // Battery save file (.sav): cartridge RAM plus a 16-byte RTC trailer for
     // MBC3 RTC cartridges. The frontend persists the returned bytes.
@@ -268,7 +271,7 @@ public:
     bool load_save_ram(const std::vector<uint8_t>& data);
 
     // Round 42/43 rewind ring buffer. Keeps up to length+1 states (the stored
-    // length is the number of frames that can be rewound), stored as GB27 v9
+    // length is the number of frames that can be rewound), stored as GB27 v10
     // delta snapshots: 256-byte memory pages that changed relative to the
     // previous entry, with a full keyframe every 64 entries. The front entry
     // is always a keyframe. The ring is capped at kRewindMaxMemoryBytes
@@ -281,7 +284,7 @@ public:
     // save_state() blob (framebuffer, SGB display, VRAM/OAM, cartridge RAM,
     // APU sample queue, ...), hashed with FNV-1a 64. The ring is core/host
     // state and is not part of the save-state; the save-state layout is
-    // GB27 v9 / 14317-byte extension payload.
+    // GB27 v10 / 14325-byte extension payload.
     int set_rewind_length(int frames);  // clamps to 1..1800, returns effective length
     int rewind_length() const { return rewind_capacity_; }
     int rewind_back(int frames = 1);     // returns frames actually rewound
@@ -419,6 +422,9 @@ private:
     uint8_t hdma_oam_phase_ = 0;
 
     uint32_t instruction_count_ = 0;
+    // Round 45: absolute base-clock M-cycle counter; also drives the
+    // base-clock phase of cartridge time peripherals in double speed and is
+    // serialized in GB27 v10 (old v1-v9 states restore it as 0).
     uint64_t tick_count_ = 0;
     bool cpu_step_active_ = false;
     bool stalling_cpu_ = false;
@@ -527,6 +533,7 @@ private:
     void reset_round36_state();
     void serialize_round43(StateIO& s);
     void reset_round43_state();
+    void serialize_round44(StateIO& s);
     void refresh_opri_priority_unlocked() {
         ppu_.set_opri_priority_unlocked(boot_enabled_ || (cgb_ && (key0_ & 0x08) != 0));
     }

@@ -3,7 +3,7 @@
 //    cable skew 0/8 T), bit-by-bit SB evolution and completion ticks.
 //  - Clock polarity/role swap in the middle of a byte at double speed.
 //  - SC register masks, active/abort behavior, no overflow/error bits, the
-//    8-edge buffer cap and the discarded 9th clock edge.
+//   8-edge buffer cap replaced in round 45 by ignored unarmed edges (SameBoy).
 //  - Disconnect/reconnect mid-byte (aligned, one lost in-flight edge, fresh
 //    partner) with exact partial shift registers.
 //  - Simultaneous start of two internal-clock masters (both read 0xFF, no
@@ -380,9 +380,9 @@ GB_TEST(round40_link_sc_bits_abort_and_no_overflow_flags) {
     CHECK_EQ(irq_cgb.count, 0);
 
     // Overflow / error bits: none documented (bits 6..2 always read 1).
-    // While idle/unarmed, clock edges are buffered up to 8 (round-13 model);
-    // a 9th edge is discarded and there is no overflow flag or extra
-    // completion when the port is later armed.
+    // Round 45: clock edges that arrive while SC.7 = 0 are ignored, not
+    // buffered (Pan Docs: SC.7 enables the serial port; SameBoy
+    // GB_serial_set_data_bit returns while SC.7 is 0 or SC.0 is 1).
     Serial master(&irq_m), slave(&irq_s);
     master.connect(&slave);
     slave.write_sb(0x5A);
@@ -392,53 +392,51 @@ GB_TEST(round40_link_sc_bits_abort_and_no_overflow_flags) {
     master.tick(4096);
     CHECK(!master.transferring());
     CHECK(!slave.transferring());
-    CHECK(slave.has_pending_activity());  // 8 buffered edges
+    CHECK(!slave.has_pending_activity());  // unarmed edges dropped
     CHECK_EQ(int(slave.read_sc()), 0x7E);  // no flags in bits 6..2
     CHECK(slave.log().empty());
     CHECK_EQ(irq_s.count, 0);
 
-    // 9th clock edge from the start of the next master byte: discarded.
+    // Arming after the master finished does not replay the ignored edges.
+    slave.write_sc(0x80);
+    CHECK(slave.transferring());
+    CHECK(slave.external_clock_pending());
+    CHECK_EQ(int(slave.read_sb()), 0x5A);
+    slave.tick(4096);
+    CHECK(slave.transferring());
+    CHECK(slave.log().empty());
+    CHECK_EQ(irq_s.count, 0);
+    slave.write_sc(0x00);
+    CHECK(!slave.transferring());
+
+    // With both ports armed a later byte exchanges normally.
     master.write_sb(0x80);
     master.write_sc(0x81);
-    master.tick(512);
-    CHECK(master.transferring());  // 7 bits left on the master
-    CHECK(!slave.transferring());
-    // Arm the slave: exactly the first 8 buffered edges (0xA5) complete one
-    // byte; the 9th edge was not stored, so a re-armed transfer stays pending.
+    slave.write_sb(0x11);
     slave.write_sc(0x80);
+    master.tick(4096);
+    CHECK(!master.transferring());
     CHECK(!slave.transferring());
-    CHECK_EQ(int(slave.read_sb()), 0xA5);
-    CHECK_EQ(int(slave.read_sc()), 0x7E);  // DMG: bit 1 reads 1, no flags
-    CHECK(slave.log().size() == 1 && slave.log()[0] == 0x5A);
+    CHECK_EQ(int(slave.read_sb()), 0x80);
+    CHECK(slave.log().size() == 1 && slave.log()[0] == 0x11);
     CHECK_EQ(irq_s.count, 1);
     CHECK_EQ(int(irq_s.bits), 0x08);
     slave.clear_log();
     irq_s.clear();
-    slave.write_sb(0x11);
-    slave.write_sc(0x80);
-    CHECK(slave.transferring());
-    CHECK(slave.external_clock_pending());
-    CHECK_EQ(int(slave.read_sb()), 0x11);
-    slave.tick(4096);
-    CHECK(slave.transferring());  // no stale 9th edge completed anything
-    CHECK(slave.log().empty());
-    CHECK_EQ(irq_s.count, 0);
 
-    // Starting an internal-clock transfer drops clock edges that were
-    // buffered while the port was unarmed (round 40; the old model kept them
-    // and completed the next external arm immediately with stale data).
+    // Internal-clock selection ignores external clock edges as well.
     {
         TestIrqSink irq_m2, irq_s2;
         Serial m2(&irq_m2), s2(&irq_s2);
         m2.connect(&s2);
         m2.write_sb(0x5A);
         m2.write_sc(0x81);
-        m2.tick(4096);  // 8 clock edges buffered in unarmed s2
+        m2.tick(4096);  // edges reach unarmed s2: ignored
         CHECK(!m2.transferring());
-        CHECK(s2.has_pending_activity());
+        CHECK(!s2.has_pending_activity());
         CHECK(!s2.transferring());
         s2.write_sb(0xC3);
-        s2.write_sc(0x81);  // internal start clears the stale buffer
+        s2.write_sc(0x81);
         CHECK(s2.internal_clock());
         CHECK_EQ(int(s2.read_sb()), 0xC3);
         s2.tick(4096);  // completes with 0xFF

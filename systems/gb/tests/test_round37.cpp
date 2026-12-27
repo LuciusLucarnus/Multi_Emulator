@@ -1369,7 +1369,7 @@ GB_TEST(round37_save_state_v8_unchanged) {
     std::string error;
     CHECK_MSG(gb.load_rom(rom, &error), error);
     const std::vector<uint8_t> blob = gb.save_state();
-    // Find GB27 extension header and verify version 9 and 14317-byte payload.
+    // Find GB27 extension header and verify version 10 and 14325-byte payload.
     const size_t end = blob.size() - 12;
     bool found = false;
     for (size_t i = end - 12;; --i) {
@@ -1377,8 +1377,8 @@ GB_TEST(round37_save_state_v8_unchanged) {
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
-            if (ver == 9 && i + 12 + size_t(len) == end) {
-                CHECK_EQ(len, 14317u);
+            if (ver == 10 && i + 12 + size_t(len) == end) {
+                CHECK_EQ(len, 14325u);
                 found = true;
                 break;
             }

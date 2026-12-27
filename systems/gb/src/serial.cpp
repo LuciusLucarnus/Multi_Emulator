@@ -5,7 +5,6 @@
 namespace polycore::gb {
 
 namespace {
-constexpr size_t kMaxBufferedEdges = 8;  // one byte of clock edges
 constexpr size_t kMaxInflightEdges = 64;
 }  // namespace
 
@@ -30,7 +29,6 @@ void Serial::reset() {
 
 void Serial::clear_link_buffers() {
     inflight_.clear();
-    buffered_.clear();
 }
 
 void Serial::clear_ring() {
@@ -100,12 +98,6 @@ void Serial::start_transfer() {
     shift_out_ = 0;
     timer_ = (sc_ & 0x01) ? int16_t(bit_period()) : 0;
     device_pending_ = false;
-    if ((sc_ & 0x01) != 0) {
-        // Round 40: a new internal-clock transfer does not consume external
-        // clock pulses that arrived while the port was unarmed; drop them so
-        // they cannot leak into a later external-clock transfer.
-        buffered_.clear();
-    }
     if ((sc_ & 0x01) && device_ && device_->device_connected() &&
         !peer_ && ring_.empty()) {
         device_in_ = device_->start_byte(sb_);
@@ -131,8 +123,6 @@ void Serial::write_sc(uint8_t value) {
     sc_ = next;
     if (!was_active) {
         start_transfer();
-        // Clock edges that arrived before the slave was armed are applied now.
-        if ((sc_ & 0x01) == 0) drain_buffered_edges();
         return;
     }
     // Writing SC during an active transfer keeps the remaining bits but
@@ -142,7 +132,6 @@ void Serial::write_sc(uint8_t value) {
         timer_ = int16_t(bit_period());
     } else if (!now_internal && was_internal) {
         timer_ = 0;
-        drain_buffered_edges();
     }
 }
 
@@ -207,21 +196,14 @@ void Serial::schedule_clock_edge(uint8_t in_bit, int delay) {
 }
 
 void Serial::deliver_clock_edge(uint8_t in_bit) {
-    if (!accepts_external_clock()) {
-        // Internal clock selected: external clock pulses are ignored and not
-        // buffered (round 40; avoids stale edges from a second internal-clock
-        // master corrupting a later external-clock transfer).
-        return;
-    }
-    if (external_clock_pending()) {
-        const uint8_t out_bit = uint8_t((sb_ >> 7) & 1);
-        shift_bit(in_bit, out_bit);
-        if (bits_left_ == 0) complete_transfer();
-    } else if (buffered_.size() < kMaxBufferedEdges) {
-        // The port is not armed yet: keep the clock edge for later (round 13
-        // model; hardware ignores pulses while SC.7 = 0, see README round 40).
-        buffered_.push_back(in_bit);
-    }
+    // Round 45: SameBoy GB_serial_set_data_bit returns while the serial port
+    // is disabled (SC.7 = 0) or selects the internal clock (SC.0 = 1); Pan
+    // Docs says the slave has to set SC.7 to enable the serial port. External
+    // clock pulses during those states are ignored and not buffered.
+    if (!external_clock_pending()) return;
+    const uint8_t out_bit = uint8_t((sb_ >> 7) & 1);
+    shift_bit(in_bit, out_bit);
+    if (bits_left_ == 0) complete_transfer();
 }
 
 void Serial::advance_edges(int t_cycles) {
@@ -235,14 +217,6 @@ void Serial::advance_edges(int t_cycles) {
         } else {
             ++i;
         }
-    }
-}
-
-void Serial::drain_buffered_edges() {
-    while (!buffered_.empty() && external_clock_pending()) {
-        const uint8_t bit = buffered_.front();
-        buffered_.erase(buffered_.begin());
-        deliver_clock_edge(bit);
     }
 }
 
@@ -291,7 +265,6 @@ void Serial::skip_bit_internal() {
 void Serial::tick(int t_cycles) {
     if (t_cycles <= 0) return;
     if (!inflight_.empty()) advance_edges(t_cycles);
-    if (external_clock_pending() && !buffered_.empty()) drain_buffered_edges();
     if (bits_left_ == 0 || (sc_ & 0x01) == 0) return;  // idle or external clock
     timer_ = int16_t(timer_ - t_cycles);
     while (bits_left_ > 0 && timer_ <= 0) {
@@ -307,7 +280,6 @@ void Serial::tick_stopped(int t_cycles) {
     // complete an armed slave, raising IF without waking STOP); the internal
     // clock timer stays frozen with the system clock.
     if (!inflight_.empty()) advance_edges(t_cycles);
-    if (external_clock_pending() && !buffered_.empty()) drain_buffered_edges();
 }
 
 bool Serial::send_byte(uint8_t value) {

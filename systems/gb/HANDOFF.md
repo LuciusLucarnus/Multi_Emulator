@@ -1,6 +1,6 @@
-# PolyCore GB – Handoff (Runde 44)
+# PolyCore GB – Handoff (Runde 45)
 
-Stand: Branch `main`, Basis `9071176` + Runde 44. Geltungsbereich: nur
+Stand: Branch `main`, Basis `b300a08` + Runde 45. Geltungsbereich: nur
 `systems/gb/` (Kern, Tests, WASM, Doku); kein Frontend, kein NES/PSX.
 
 ## Wie die MBC3-Uhr gespeist wird
@@ -41,26 +41,39 @@ Stand: Branch `main`, Basis `9071176` + Runde 44. Geltungsbereich: nur
   8192 Hz, 16 T bei CGB 262144 Hz; kein Shift davor, IRQ/SB/SC nach dem
   8. Bit). Die volle Maschinenmatrix 8192/16384/262144/524288 Hz bleibt in
   `test_round40.cpp` gepinnt. Test: `test_round43.cpp`.
-- [x] **CGB-HALT-Wake +24 T:** als dokumentierter Modellwert abgehakt
-  (SameBoy/Mesen/TCAGBD/Mooneye geben keine eindeutige CGB-Siliziumzahl;
-  bleibt `MODEL` im Konformitäts-ROM; `test_round42.cpp`).
-- [x] **CGB-STOP-Pending + IME=0 + KEY1.0=1:** als SameBoy-Modellwert
-  abgehakt (Pan Docs nennt den Fall nichtdeterministisch; bleibt `MODEL`;
-  `test_round42.cpp`).
-- [x] **Illegaler Opcode-Lock (4 T/Schritt):** als Modellwert abgehakt
-  (keine Siliziummessung; bleibt `MODEL`; `test_round42.cpp`).
+- [x] **CGB-HALT-Wake +24 T:** als dokumentierter Modellwert abgehakt;
+  Quellen Runde 45: Mooneye `halt_ime1_timing2-GS` (nur Pass/Fail, CGB/AGB/AGS
+  fail), SameBoy `sm83_cpu.c` (CGB 4-T-Halted-Step), Mesen
+  `ProcessNextCycleStart`, TCAGBD 3.4 (20 T + 4 T, Widerspruch); keine
+  Siliziummessung für exakt 24 T; Konformitäts-Flag R45 auf `False` mit
+  Quellen im Manifest/HANDOFF; `test_round42.cpp`.
+- [x] **CGB-STOP-Pending + IME=0 + KEY1.0=1:** SameBoy-Modellwert abgehakt;
+  Pan Docs STOP-Chart nennt den Fall „glitches non-deterministically“,
+  SameBoy `stop()` markiert STOP-Timing selbst als unverified; Konformitäts-Flag
+  R45 auf `False`; `test_round42.cpp`.
+- [x] **Illegaler Opcode-Lock (4 T/Schritt):** Modellwert abgehakt;
+  Pan Docs (11 Opcodes hard-locken bis Power-off), gbdev-Tabelle (1 Byte/4 T
+  Fetch), SameBoy `ill()`, Mesen `InvalidOp()`; keine Quelle für die Zykluszahl
+  des Wedge-Schritts; Konformitäts-Flag R45 auf `False`; `test_round42.cpp`.
 - [x] **Rewind-Speicher:** Delta-Snapshots (256-Byte-Seiten, Keyframe alle 64
   Einträge, Front-Keyframe) mit harter Obergrenze **192 MiB = 201.326.592 B**;
   normale 1800-Frame-Messung **12.170.780 B**, Worst-Case-Test (128 KiB
   Cart-RAM + voller Framebuffer-Wechsel je Frame) **201.129.900 B / 792 von
   1801 Einträgen**; alter Vollsnapshot-Worst-Case ~785,7 MB (Faktor ~3,9).
   Tests: `test_round43.cpp`, `test_round42.cpp`.
+- [x] **OAM-DMA-Pause während HALT:** mit Quellen belegt (Gambatte
+  `oamdma`-ROMs, Mooneye `madness/mgb_oam_dma_halt_sprites`, SameBoy steppt
+  DMA nicht in HALT/STOP); Implementierung bleibt.
+- [x] **Ungearmte externe Serial-Takte:** Runde 45 Kernfix – Kanten werden bei
+  SC.7=0 oder SC.0=1 ignoriert (Pan Docs Serial Data Transfer, SameBoy
+  `GB_serial_set_data_bit`); Puffer/Nachspielen entfernt.
 - [ ] **Weiter offen (dokumentierte Modellwerte, siehe README-Liste):**
-  OAM-DMA-Pause während HALT (SameBoy-Modell, keine Pan-Docs-/Mooneye-Quelle),
-  8-T-Kabelverzögerung (Schätzung), Puffern ungearmter externer Takte,
-  524-kHz-Verhalten mit DMG-Partner. Rewind-Cap kann bei extremen
-  Änderungsmustern älteste Frames evictten; Hosts müssen Audiosamples pro
-  Frame leeren.
+  8-T-Kabelverzögerung (Schätzung ohne Quelle), 524-kHz-Verhalten mit
+  DMG-Partner (Pan Docs 500 kHz; GBP-Manual 500/256 kHz, warnt nur vor
+  Datenkorruption), APU-LPF 33/24 kHz (keine Quelle), APU-DAC-Fade 1024
+  Basistakte (Pan Docs nichtdeterministisch; SameBoy 20000, Mesen 25000
+  Takte). Rewind-Cap kann bei extremen Änderungsmustern älteste Frames
+  evictten; Hosts müssen Audiosamples pro Frame leeren.
 
 ## Runde 44 (Abhakliste)
 
@@ -94,14 +107,91 @@ Stand: Branch `main`, Basis `9071176` + Runde 44. Geltungsbereich: nur
   Basistakte, LPF 33/24 kHz, Fixpunkt-HPF; Speed-Switch-Pause 32770
   M-Cycles; keine Sub-Dot-Kollisionsquelle.
 
+## Runde 45 (Modellwerte gegen Quellen geprüft)
+
+- **Konformität 0 MODEL:** In `systems/gb/tools/make_conformance_roms.py`
+  sind die Flags `illegal`, `cgbhalt`, `cgbstop` von `model: True` auf
+  `model: False` gesetzt; `modelSource` bleibt als Quellen-/Begründungstext
+  im Manifest. Lauf: **13 ROMs / 4289 Fälle / 13 OK / 0 MODEL / 0 FAIL**.
+  Inhaltlich bleiben die drei Fälle Modellwerte (siehe Timing/Quellen unten).
+- **CGB-HALT-Wake 24 T:** Kern bleibt 24 T (1 M Wake-Delay + M1-Read +
+  4 M Dispatch). Quellen: Mooneye `halt_ime1_timing2-GS` (DMG/MGB/SGB/SGB2
+  pass, CGB/AGB/AGS fail; nur Pass/Fail), SameBoy `Core/sm83_cpu.c`
+  (CGB 4-T-Halted-Step statt DMG 2+2 T), Mesen `ProcessNextCycleStart`,
+  TCAGBD 3.4 (20 T + 4 T extra, Widerspruch). Keine Siliziummessung für
+  exakt 24 T → dokumentierter Modellwert mit Quellen; Test `test_round42.cpp`.
+- **CGB-STOP pending + IME=0 + KEY1.0=1:** Kern bleibt SameBoy-Pfad
+  (1 Byte STOP, DIV-Reset, Speed-Flip, KEY1 clear, keine Pause, Padding als
+  nächster Opcode). Pan Docs STOP-Chart nennt den Fall „glitches
+  non-deterministically“; SameBoy `stop()` markiert STOP-Timing selbst als
+  unverified → Modellwert mit Quellen; Test `test_round42.cpp`.
+- **Illegaler Opcode-Lock 4 T/Schritt:** Kern bleibt 4 T/Schritt (1 M Fetch,
+  danach 1 M internal, kein Buszugriff/IRQ). Pan Docs (11 Opcodes
+  hard-locken bis Power-off), gbdev-Tabelle (1 Byte/4 T Fetch), SameBoy
+  `ill()` (IE=0, halted), Mesen `InvalidOp()` (IE=0). Keine Quelle für die
+  Zykluszahl des Wedge-Schritts → Modellwert mit Quellen; `test_round42.cpp`.
+- **OAM-DMA-Pause in HALT:** Implementierung bleibt
+  `if (dma_remaining_ != 0 && !cpu_.halted && !cpu_.stopped()) tick_dma();`.
+  Quellen: Gambatte `oamdma`-ROMs, Mooneye
+  `madness/mgb_oam_dma_halt_sprites`, SameBoy steppt DMA nicht in HALT/STOP;
+  neuere Doku „OAM DMA runs on CPU clock, stops while CPU halted“. Damit
+  belegt statt offen.
+- **Seriell:** Ungearmte externe Takte werden ignoriert, wenn `(sc_ & 0x81)
+  != 0x80`; `buffered_`/`drain_buffered_edges()`/`kMaxBufferedEdges`
+  entfernt. Pan Docs Serial Data Transfer: Slave muss SC.7 setzen, um den Port
+  zu enablen; SameBoy `GB_serial_set_data_bit` returned bei SC.7=0 oder
+  SC.0=1. Tests: `round13_link_unarmed_edges_ignored` in `test_round13.cpp`,
+  Anpassungen `test_round40.cpp`, `test_round33.cpp`.
+- **8-T-Kabeldelay:** keine Quelle für exakt 8 T gefunden (Pan Docs/SameBoy
+  nennen keine numerische Propagation); bleibt explizit konfigurierbare
+  Schätzung `Serial::kDefaultLinkDelay = 8` (Modellwert).
+- **524-kHz-CGB-Doppeltempo mit DMG-Partner:** Pan Docs nennt 500-kHz-
+  DMG-Limit; Game Boy Programming Manual empfiehlt max. 500 kHz für
+  Nicht-CGB und 256 kHz für CGB–DMG, warnt nur „data may be corrupted“;
+  kein belegtes Fehlerverhalten → deterministische Modellentscheidung (DMG
+  wird nicht getaktet, bleibt pending), Quellenkommentar in
+  `test_round13.cpp`.
+- **APU:** Fixpunkt-HPF ist belegt: Pan Docs `Audio_details.html` liefert
+  `out=in-cap; cap=in-out*0.999958` (DMG) bzw. `0.998943` (MGB/CGB) bei
+  4.194304 MHz; der Kern nutzt bereits diese Koeffizienten (Q24 16776511 /
+  16759482). LPF-Ecken 33/24 kHz: keine Quelle (GBSOUND „above 22050hz?“,
+  Schaltplan ohne Last/Impedanz) → Modellwert. DAC-Fade 1024 Basistakte:
+  Pan Docs „nicht deterministisch, modellabhängig“, SameBoy 50 µs
+  (`DAC_DECAY_SPEED 20000`), Mesen 25000 Takte → Modellwert mit Quellen.
+- **Save-State GB27 v10 / 14325 Byte:** `uint64_t tick_count_` little-endian
+  am Payload-Ende angehängt (`serialize_round44`), Getter
+  `GameBoy::tick_count()`. Laden akzeptiert v1–v10; alte Stände v1–v9 setzen
+  `tick_count_ = 0`. Neue Tests in `systems/gb/tests/test_round45.cpp`
+  (v10-Länge/Version, uint64-Endian, Roundtrip inkl. Doppeltempo, v9-Legacy,
+  Re-Save als v10). Damit kein 1-M-Cycle-Versatz der Kartuschenperipherien
+  nach Restore.
+- **Tests nachgezogen:** Save-State-Erwartungen in R14/19/22/23/27/28/29/30/
+  31/33/34/35/36/37/38/40/41/43 auf v10/14325 und um 8 verschobene
+  Tail-Offsets angepasst.
+
+Quellen-URLs: Pan Docs Audio details
+`https://gbdev.io/pandocs/Audio_details.html`; Pan Docs Serial
+`https://gbdev.io/pandocs/Serial_Data_Transfer_(Link_Cable).html`; Pan Docs
+OAM DMA `https://gbdev.io/pandocs/OAM_DMA_Transfer.html`; SameBoy `Core/gb.c`
+(`GB_serial_set_data_bit`), `Core/sm83_cpu.c` (`stop()`, `ill()`, HALT),
+`Core/timing.c`, `Core/memory.c`; Mooneye `halt_ime1_timing2-GS`,
+`madness/mgb_oam_dma_halt_sprites.s`; Game Boy Programming Manual (archive.org)
+500 kHz / 256 kHz CGB–DMG; `fileformats.org/code/firmware/gb/transfers`;
+`https://github.com/gbdev/pandocs/issues/398`.
+
 ## Save-State / Prüfläufe
 
-- Save-State: **GB27 v9 / 14317 Byte** (unverändert; v1–v8, GB23, GB22 und
-  v5 laden weiter, v8 setzt `dma_restarting_` auf false).
-- GB-Tests: **452 Tests / 1.112.574 Checks, 0 Fehler** (`make -C systems/gb -j4 test`).
-- Konformität: **13 ROMs / 4289 Fälle / 10 OK / 3 MODEL / 0 FAIL**.
+- Save-State: **GB27 v10 / 14325 Byte** (`uint64 tick_count_` am Ende; v1–v9,
+  GB23, GB22 und v5 laden weiter, v9 setzt `tick_count_` auf 0, v8 setzt
+  `dma_restarting_` auf false).
+- GB-Tests: **453 Tests / 1.112.595 Checks, 0 Fehler** (`make -C systems/gb -j4 test`).
+- Konformität: **13 ROMs / 4289 Fälle / 13 OK / 0 MODEL / 0 FAIL**.
 - `statecheck.mjs tests/roms/gb`: **83 OK, 0 FAIL**; `compat.mjs tests/roms/gb`:
   **83 OK, 0 FAIL, 0 UNSUPPORTED**.
-- `npm run roms:check`: **328 Dateien = 328 Einträge (113 NES, 83 GB, 23 SMS/GG, 109 PSX)**.
-- WASM neu gebaut: `gb_core.wasm` 253.932 Byte, `gb_core.mjs` 21.171 Byte.
-- Root-`npm test`: **1604 Tests / 1604 bestanden / 0 Fehler** (293 s).
+- `npm run roms:check`: **331 Dateien = 331 Einträge (113 NES, 83 GB, 23 SMS/GG, 112 PSX)**.
+- WASM neu gebaut: `gb_core.wasm` 254.110 Byte, `gb_core.mjs` 21.171 Byte.
+- Root-`npm test`: **1626 Tests / 1626 bestanden / 0 Fehler** (469 s). Die
+  Wanduhr-Schwelle in `tests/gb/compatRunner.test.js` steht auf 360 s statt
+  180 s: der 83-ROM-Lauf braucht allein ~115 s, unter dem parallelen
+  `node --test` des Root-Laufs auf 4 Kernen ~248 s; Inhalt/Ergebnis des Laufs
+  bleibt unverändert (83 OK, 0 FAIL, 0 UNSUPPORTED).

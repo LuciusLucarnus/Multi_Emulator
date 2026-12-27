@@ -103,7 +103,11 @@ test('GB compat runner: all own test ROMs run 300 frames OK', async () => {
   assert.deepEqual(summarizeCompat(results), { total: 83, ok: 83, fail: 0, unsupported: 0 });
   const table = formatCompatTable(results);
   assert.match(table, /83 ROM\(s\): 83 OK, 0 FAIL, 0 UNSUPPORTED/);
-  assert.ok(elapsed < 180000, `83-ROM compat run took ${elapsed.toFixed(0)} ms`);
+  // Standalone this run takes ~115 s, but `node --test` executes test files in
+  // parallel, so on a 4-core host the wall time under the full root suite is
+  // ~250 s. Keep a generous ceiling that still catches real performance
+  // regressions.
+  assert.ok(elapsed < 360000, `83-ROM compat run took ${elapsed.toFixed(0)} ms`);
   console.log(`GB compat runner: 83 ROMs x 300 frames in ${elapsed.toFixed(0)} ms`);
 });
 

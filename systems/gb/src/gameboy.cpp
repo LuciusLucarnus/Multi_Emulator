@@ -1200,6 +1200,8 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         reset_round35_state();
         reset_round36_state();
         reset_round43_state();
+        // Round 45: v10 restores tick_count_; old states start from 0.
+        tick_count_ = 0;
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
@@ -1215,9 +1217,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(ver);
             s.value(len);
             // Round 36 bumped GB27 to v8 (v7 payload + CGB STOP lock byte);
-            // round 43 bumps it to v9 (v8 payload + OAM DMA restart flag).
-            // v1-v8, GB23 v1, GB22 v1 and pre-extension v5 remain loadable.
-            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 9) : (ver == 1);
+            // round 43 bumped it to v9 (v8 payload + OAM DMA restart flag);
+            // round 45 bumps it to v10 (v9 payload + uint64 tick_count_).
+            // v1-v9, GB23 v1, GB22 v1 and pre-extension v5 remain loadable.
+            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 10) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
@@ -1227,7 +1230,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                if (ver >= 9) {
+                if (ver >= 10) {
+                    // GB27 v10 = v9 payload + uint64 tick_count_.
+                    serialize_round44(ext);
+                } else if (ver == 9) {
                     // GB27 v9 = v8 payload + OAM DMA restart flag.
                     serialize_round43(ext);
                 } else if (ver == 8) {
@@ -1315,10 +1321,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         }
     } else {
         StateIO ext;
-        serialize_round43(ext);
+        serialize_round44(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 9;  // Round 43: OAM DMA restart flag
+        uint32_t ver = 10;  // Round 45: tick_count_ base-clock phase
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1456,6 +1462,13 @@ void GameBoy::serialize_round43(StateIO& s) {
 
 void GameBoy::reset_round43_state() {
     dma_restarting_ = false;
+}
+
+void GameBoy::serialize_round44(StateIO& s) {
+    serialize_round43(s);
+    // Round 45: cartridge base-clock tick phase survives save/load so a
+    // restored double-speed state has no 1-M-cycle tick offset.
+    s.value(tick_count_);
 }
 
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {

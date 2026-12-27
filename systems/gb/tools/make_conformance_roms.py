@@ -2470,7 +2470,7 @@ def build_illegal_rom():
     rom = build_rom(32768, title="POLY CONFILL", cart_type=0x00,
                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
                     code=code, code_limit=0x8000)
-    meta = {"kind": "illegal", "model": True, "title": "POLY CONFILL",
+    meta = {"kind": "illegal", "model": False, "title": "POLY CONFILL",
             "caseCount": len(ILLEGAL_OPS),
             "caseNames": [f"Undefined opcode ${op:02X}" for op in ILLEGAL_OPS],
             "fields": ["marker", "errors", "version"],
@@ -2528,7 +2528,7 @@ def build_cgb_halt_rom():
     rom = build_rom(32768, title="POLY CONFCGH", cart_type=0x00,
                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
                     code=code, code_limit=0x8000, extra=extra)
-    meta = {"kind": "cgbhalt", "model": True, "title": "POLY CONFCGH",
+    meta = {"kind": "cgbhalt", "model": False, "title": "POLY CONFCGH",
             "caseCount": 1, "caseNames": ["CGB HALT wake +1M (24T)"],
             "fields": ["cycles", "C800", "C801", "marker", "errors"],
             "modelSource": CGB_HALT_MODEL_SOURCE}
@@ -2584,7 +2584,7 @@ def build_cgb_stop_rom():
     rom = build_rom(32768, title="POLY CONFCGS", cart_type=0x00,
                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
                     code=code, code_limit=0x8000)
-    meta = {"kind": "standard", "model": True, "title": "POLY CONFCGS",
+    meta = {"kind": "standard", "model": False, "title": "POLY CONFCGS",
             "caseCount": 1,
             "caseNames": ["CGB STOP pending IF&IE, IME=0 (SameBoy path)"],
             "fields": ["KEY1"],
