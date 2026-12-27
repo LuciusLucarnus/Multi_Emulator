@@ -25,18 +25,23 @@ class GameBoy : public GBBus, public IrqSink {
 public:
     static constexpr uint32_t kStateMagic = 0x31424750;  // "PGB1"
     // PGB1 body version stays 5 (the frontend parses the v5 body with fixed
-    // offsets, including the 7-byte v5 Timer block). Round 36 adds the CGB
-    // STOP video-memory lock byte to the GB27 extension, so the extension
-    // version is v8 (payload 14315 + 1 byte); v1-v7, GB23, GB22 and
-    // pre-extension v5 remain loadable.
+    // offsets, including the 7-byte v5 Timer block). Round 36 added the CGB
+    // STOP video-memory lock byte (v8, payload 14316); round 43 adds the OAM
+    // DMA restart flag as GB27 v9 (payload 14317 bytes). v1-v8, GB23, GB22
+    // and pre-extension v5 remain loadable.
     static constexpr uint32_t kStateVersion = 5;
     static constexpr int kCyclesPerFrame = 70224;
     static constexpr int kBaseClockHz = 4194304;
-    // Round 42 rewind ring: default 300 rewindable frames (301 complete
-    // save_state() snapshots including the current one), configurable 1..1800.
+    // Round 42/43 rewind ring: default 300 rewindable frames, configurable
+    // 1..1800. The ring is core/host state and is not part of the save-state.
     static constexpr int kRewindDefaultFrames = 300;
     static constexpr int kRewindMinFrames = 1;
     static constexpr int kRewindMaxFrames = 1800;
+    // Round 43 delta snapshots: changed 256-byte pages relative to the
+    // previous entry, full keyframe every 64 entries, hard memory cap.
+    static constexpr size_t kRewindPageSize = 256;
+    static constexpr int kRewindKeyframeInterval = 64;
+    static constexpr size_t kRewindMaxMemoryBytes = size_t(192) * 1024 * 1024;
     // CGB speed-switch pause: 32770 M-cycles counted at the NEW speed
     // (= 65540 base dots normal->double, 131080 base dots double->normal).
     //
@@ -79,8 +84,13 @@ public:
     // after completion/cancel; HDMA1-4 themselves are write-only).
     uint16_t hdma_source() const { return hdma_source_; }
     uint16_t hdma_dest() const { return hdma_dest_; }
-    // True while an OAM DMA byte transfer owns the bus (startup delay over).
-    bool oam_dma_active() const { return dma_remaining_ != 0 && dma_delay_ == 0; }
+    // True while an OAM DMA byte transfer owns the bus. During a fresh
+    // startup delay the bus is still free (Mooneye oam_dma_start: M1 OAM is
+    // readable); a restart during an active transfer keeps the bus blocked
+    // through its delay (Mooneye oam_dma_restart: M0/M1 stay locked).
+    bool oam_dma_active() const {
+        return dma_remaining_ != 0 && (dma_delay_ == 0 || dma_restarting_);
+    }
 
     // Hardware mode: 0 = auto (CGB if the cartridge supports CGB, else DMG),
     // 1 = DMG, 2 = CGB. A DMG cartridge on CGB hardware runs in DMG
@@ -257,16 +267,21 @@ public:
     std::vector<uint8_t> save_ram();
     bool load_save_ram(const std::vector<uint8_t>& data);
 
-    // Round 42 rewind ring buffer. Keeps up to length+1 complete GB27 v8
-    // save_state() snapshots (the stored length is the number of frames that
-    // can be rewound). reset()/load_rom() and an external load_state() clear
-    // the history and seed it with the current state; rewind_back/forward
-    // restore stored snapshots without clearing the ring. Running a new frame
-    // after a rewind discards the abandoned future. Each snapshot is a full
+    // Round 42/43 rewind ring buffer. Keeps up to length+1 states (the stored
+    // length is the number of frames that can be rewound), stored as GB27 v9
+    // delta snapshots: 256-byte memory pages that changed relative to the
+    // previous entry, with a full keyframe every 64 entries. The front entry
+    // is always a keyframe. The ring is capped at kRewindMaxMemoryBytes
+    // (192 MiB); when the cap would be exceeded, the oldest frames are
+    // evicted (rewind_frames() then reports the entries actually kept).
+    // reset()/load_rom() and an external load_state() clear the history and
+    // seed it with the current state; rewind_back/forward restore stored
+    // snapshots without clearing the ring. Running a new frame after a rewind
+    // discards the abandoned future. Each reconstructed snapshot is a full
     // save_state() blob (framebuffer, SGB display, VRAM/OAM, cartridge RAM,
     // APU sample queue, ...), hashed with FNV-1a 64. The ring is core/host
-    // state and is not part of the save-state; the save-state layout stays
-    // GB27 v8 / 14316-byte extension payload.
+    // state and is not part of the save-state; the save-state layout is
+    // GB27 v9 / 14317-byte extension payload.
     int set_rewind_length(int frames);  // clamps to 1..1800, returns effective length
     int rewind_length() const { return rewind_capacity_; }
     int rewind_back(int frames = 1);     // returns frames actually rewound
@@ -277,8 +292,9 @@ public:
     int rewind_forward_frames() const {
         return rewind_cursor_ >= 0 ? int(rewind_entries_.size()) - 1 - rewind_cursor_ : 0;
     }
-    // Bytes held by the ring: snapshot bytes plus sizeof(RewindEntry) per
-    // entry (deque block overhead not included; see README round 42).
+    // Bytes held by the ring: keyframe + delta payload bytes, sizeof(RewindEntry)
+    // per entry and the full snapshot used as the next delta base. Deque block
+    // overhead is not included; see README round 43.
     size_t rewind_memory_bytes() const;
     // FNV-1a 64 hashes. frame_hash: last completed frame's 160x144 ARGB
     // framebuffer; pcm_hash: last completed frame's new stereo int16 samples;
@@ -379,6 +395,10 @@ private:
     uint8_t dma_index_ = 0;
     uint8_t dma_remaining_ = 0;
     uint8_t dma_delay_ = 0;
+    // Round 43: true when the pending startup delay belongs to a restart
+    // during an active transfer, so the OAM/bus lock stays asserted through
+    // the delay (serialized in GB27 v9).
+    bool dma_restarting_ = false;
 
     // VRAM DMA (CGB)
     uint16_t hdma_source_ = 0;
@@ -409,14 +429,18 @@ private:
     // APU frame-sequencer edge detector
     uint8_t fs_prev_ = 0;
 
-    // Round 42 rewind ring state (not serialized).
+    // Round 42/43 rewind ring state (not serialized).
     struct RewindEntry {
-        std::vector<uint8_t> state;
+        std::vector<uint8_t> keyframe;  // full snapshot for keyframe entries
+        std::vector<uint8_t> delta;     // page runs relative to previous entry
+        size_t state_size = 0;          // reconstructed full snapshot size
         uint64_t state_hash = 0;
         uint64_t frame_hash = 0;
         uint64_t pcm_hash = 0;
+        bool is_keyframe = false;
     };
     std::deque<RewindEntry> rewind_entries_;
+    std::vector<uint8_t> rewind_last_state_;  // full state at the cursor (delta base)
     int rewind_capacity_ = kRewindDefaultFrames;
     int rewind_cursor_ = -1;
     bool rewind_restoring_ = false;
@@ -426,6 +450,9 @@ private:
     void rewind_reset_to_current();
     void rewind_capture(uint64_t frame_hash, uint64_t pcm_hash);
     bool rewind_restore_entry(int index);
+    bool rewind_materialize_entry(int index, std::vector<uint8_t>& out) const;
+    void rewind_pop_front_promote();
+    void rewind_enforce_budget();
 
     void init_io();
     const std::vector<uint8_t>& active_boot_rom() const {
@@ -498,6 +525,8 @@ private:
     void reset_round35_state();
     void serialize_round36(StateIO& s);
     void reset_round36_state();
+    void serialize_round43(StateIO& s);
+    void reset_round43_state();
     void refresh_opri_priority_unlocked() {
         ppu_.set_opri_priority_unlocked(boot_enabled_ || (cgb_ && (key0_ & 0x08) != 0));
     }

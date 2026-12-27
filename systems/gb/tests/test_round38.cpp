@@ -12,7 +12,8 @@
 //    outside the fetch window, current byte inside), sample buffer rules.
 //  - NR52 power off/on, DAC on/off/fade/hang states, first-duty-step delay.
 //  - Zombie NRx2 writes, NR43 divisor 0 and shifts 14/15.
-//  - 44.1 kHz stereo output formula and GB27 v8 / 14316-byte save state.
+//  - 44.1 kHz stereo output formula and GB27 save state (v8 in round 38;
+//    round 43 extends it to v9 / 14317 bytes).
 //  - New round-38 test ROMs with markers and 0xC010 = 0x5A.
 #include <cmath>
 #include <cstdint>
@@ -1242,7 +1243,7 @@ GB_TEST(round38_apu_output_rate_and_save_state) {
     CHECK(p.samples()[0] > 0);
     CHECK_EQ(int(p.samples()[1]), 0);
 
-    // No new save-state fields: GB27 stays version 8 with a 14316-byte blob;
+    // Current save-state layout (round 43: GB27 v9 with a 14317-byte blob);
     // APU state (including sweep frequency and fade state) round-trips.
     const std::vector<uint8_t> rom = make_cgb_rom();
     std::string error;
@@ -1269,8 +1270,8 @@ GB_TEST(round38_apu_output_rate_and_save_state) {
     const std::vector<uint8_t> blob = gb.save_state();
     uint32_t version = 0, length = 0;
     CHECK(find_gb27(blob, version, length));
-    CHECK_EQ(int(version), 8);
-    CHECK_EQ(int(length), 14316);
+    CHECK_EQ(int(version), 9);
+    CHECK_EQ(int(length), 14317);
 
     GameBoy restored;
     CHECK_MSG(restored.load_rom(rom, &error), error);

@@ -764,14 +764,24 @@ GB_TEST(cart_mbc3_rtc) {
     latch();
     CHECK_EQ(int(read_rtc(0x0C)), 0x00);
 
-    // Direct register write: set seconds to 30 and minutes to 2
+    // Direct register write: set seconds to 30 and minutes to 2. Writes
+    // change the live clock only; the latched shadow updates on latch().
+    select(0x08);
+    const int before_sec = cart.read_ram(0xA000);
+    select(0x09);
+    const int before_min = cart.read_ram(0xA000);
     select(0x08);
     cart.write_ram(0xA000, 30);
-    CHECK_EQ(int(read_rtc(0x08)), 30);
+    CHECK_EQ(int(read_rtc(0x08)), before_sec);  // still the old latched value
     select(0x09);
     cart.write_ram(0xA000, 2);
+    CHECK_EQ(int(read_rtc(0x09)), before_min);
+    CHECK_EQ(int(read_rtc(0x08)), before_sec);
+    latch();
+    CHECK_EQ(int(read_rtc(0x08)), 30);
     CHECK_EQ(int(read_rtc(0x09)), 2);
     fake_now += 5;
+    CHECK_EQ(int(read_rtc(0x08)), 30);  // latched until the next latch
     latch();
     CHECK_EQ(int(read_rtc(0x08)), 35);
     CHECK_EQ(int(read_rtc(0x09)), 2);

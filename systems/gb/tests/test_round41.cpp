@@ -18,7 +18,8 @@
 //  - CGB double speed: APU base-clock audio, 512 Hz frame sequencer and all
 //    channel counters keep real time; 1s tone = 44100 stereo frames and same
 //    samples; speed-switch pause does not freeze APU; envelope seconds equal.
-//  - GB27 v8 / 14316-byte save-state roundtrip unchanged; legacy loading is
+//  - GB27 save-state roundtrip (v8 in round 41; round 43 extends it to
+//    v9 / 14317 bytes); legacy loading is
 //    covered by the earlier round save-state tests.
 //  - 3-second golden PCM file tests/golden/round41_tone_3s.pcm: 44100 Hz
 //    stereo interleaved int16 little-endian, 132300 frames, sample-exact.
@@ -1347,7 +1348,7 @@ GB_TEST(round41_double_speed_audio_counters_seconds) {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Save-state: no new fields, GB27 v8 / 14316 bytes still round-trips
+// 8. Save-state: GB27 save-state still round-trips (round 43: v9 / 14317)
 // ---------------------------------------------------------------------------
 GB_TEST(round41_save_state_gb27_v8_audio) {
     const std::vector<uint8_t> rom = make_cgb_rom();
@@ -1382,8 +1383,8 @@ GB_TEST(round41_save_state_gb27_v8_audio) {
     const std::vector<uint8_t> blob = gb.save_state();
     uint32_t version = 0, length = 0;
     CHECK(find_gb27(blob, version, length));
-    CHECK_EQ(int(version), 8);
-    CHECK_EQ(int(length), 14316);
+    CHECK_EQ(int(version), 9);
+    CHECK_EQ(int(length), 14317);
 
     GameBoy restored;
     CHECK_MSG(restored.load_rom(rom, &error), error);

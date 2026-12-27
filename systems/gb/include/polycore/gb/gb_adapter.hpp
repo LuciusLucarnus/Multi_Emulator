@@ -318,9 +318,11 @@ size_t gb_save_state(GbCore* core, uint8_t* out, size_t capacity);
 /* Returns 1 on success. */
 int gb_load_state(GbCore* core, const uint8_t* data, size_t size);
 
-/* ---- round 42 rewind ring buffer ---- */
+/* ---- round 42/43 rewind ring buffer ---- */
 /* Rewind length: default 300 frames, clamped to 1..1800. The ring stores
- * length+1 complete GB27 v8 save-state snapshots (current state included).
+ * up to length+1 states (current state included) as GB27 v9 delta snapshots
+ * (256-byte pages, keyframe every 64 entries, hard cap 192 MiB; oldest
+ * entries are evicted when the cap would be exceeded).
  * gb_rewind_set_length returns the effective length (0 for a NULL core). */
 int gb_rewind_set_length(GbCore* core, int frames);
 int gb_rewind_length(const GbCore* core);

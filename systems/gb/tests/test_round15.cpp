@@ -284,15 +284,18 @@ GB_TEST(round15_oam_dma_restart_cancel) {
     CHECK_EQ(int(gb.ppu().read_oam(10)), 0x00);
 
     // Writing FF46 during the active transfer is allowed on DMG and cancels
-    // the old source, starting a fresh 1 + 160 M-cycle transfer.
+    // the old source, starting a new 1 setup + 160 M-cycle transfer. Mooneye
+    // oam_dma_restart: the OAM/bus lock stays asserted during the setup cycle
+    // after a restart (only a fresh start leaves M1 accessible).
     gb.write(0xFF46, 0xC3);
-    CHECK(!gb.oam_dma_active());
-    CHECK(!gb.ppu().oam_dma_active());
-    CHECK_EQ(int(gb.read(0xFF46)), 0xC3);
-    gb.write(0x8000, 0x5A);
-    CHECK_EQ(int(gb.read(0x8000)), 0x5A);  // bus free again during setup
-    gb.tick();  // new startup cycle
     CHECK(gb.oam_dma_active());
+    CHECK(gb.ppu().oam_dma_active());
+    CHECK_EQ(int(gb.read(0xFF46)), 0xC3);
+    CHECK_EQ(int(gb.read(0x8000)), 0xFF);  // bus still blocked during restart setup
+    gb.tick();  // new startup cycle: still restarting, still locked
+    CHECK(gb.oam_dma_active());
+    CHECK(gb.ppu().oam_dma_active());
+    CHECK_EQ(int(gb.read(0xFE00)), 0xFF);  // OAM locked through the warmup
     CHECK_EQ(int(gb.ppu().read_oam(0)), 0x10);  // old partial data still there
     gb.tick();  // new source byte 0
     CHECK_EQ(int(gb.ppu().read_oam(0)), 0x80);

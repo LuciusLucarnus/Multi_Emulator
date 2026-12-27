@@ -13,7 +13,8 @@
 //    cycles, no bus traffic, no IE/IME/register changes, no dispatch).
 //  - Boot ROM end state: generated 256-byte boot_rom_round37.bin is executed
 //    for real; CPU registers and IO values are checked at the FF50 unmap.
-//  - Save-state compatibility: GB27 stays v8 / 14316 bytes; the legacy STOP
+//  - Save-state compatibility: GB27 v8 / 14316 bytes (round 43 adds the
+//    v9 restart-flag byte, 14317 bytes); the legacy STOP
 //    wake-mask byte still loads but no longer wakes STOP.
 #include <cstdint>
 #include <cstdlib>
@@ -1356,7 +1357,8 @@ GB_TEST(round37_test_roms_markers_and_negatives) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Save-state layout stays GB27 v8 / 14316 bytes; legacy mask byte ignored
+// 7. Save-state layout: GB27 v9 / 14317 bytes (round 43; v8 in round 37),
+//    legacy mask byte ignored.
 // ---------------------------------------------------------------------------
 
 GB_TEST(round37_save_state_v8_unchanged) {
@@ -1367,7 +1369,7 @@ GB_TEST(round37_save_state_v8_unchanged) {
     std::string error;
     CHECK_MSG(gb.load_rom(rom, &error), error);
     const std::vector<uint8_t> blob = gb.save_state();
-    // Find GB27 extension header and verify version 8 and 14316-byte payload.
+    // Find GB27 extension header and verify version 9 and 14317-byte payload.
     const size_t end = blob.size() - 12;
     bool found = false;
     for (size_t i = end - 12;; --i) {
@@ -1375,8 +1377,8 @@ GB_TEST(round37_save_state_v8_unchanged) {
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
-            if (ver == 8 && i + 12 + size_t(len) == end) {
-                CHECK_EQ(len, 14316u);
+            if (ver == 9 && i + 12 + size_t(len) == end) {
+                CHECK_EQ(len, 14317u);
                 found = true;
                 break;
             }

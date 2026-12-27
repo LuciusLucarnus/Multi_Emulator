@@ -109,7 +109,10 @@ void Rtc::write_register(uint8_t index, uint8_t value) {
     const uint64_t total = ((static_cast<uint64_t>(days) * 24 + hours) * 60 + minutes) * 60 + secs;
     seconds_ = static_cast<uint32_t>(total % kCycleSeconds);
     base_host_ = host_now();
-    latch();
+    // Pan Docs / MAME / ares / BizHawk: writes update the live clock only.
+    // The register file seen by read_register() is a latched shadow that
+    // changes only on a new 0x6000 bit-0 0->1 latch edge; writes must not
+    // immediately refresh it.
 }
 
 void Rtc::persist_export(uint32_t& seconds, uint8_t& flags, uint32_t& saved_host) {

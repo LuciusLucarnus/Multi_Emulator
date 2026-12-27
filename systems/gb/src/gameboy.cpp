@@ -81,6 +81,7 @@ void GameBoy::reset() {
     dma_index_ = 0;
     dma_remaining_ = 0;
     dma_delay_ = 0;
+    dma_restarting_ = false;
 
     hdma_source_ = 0x0000;
     hdma_dest_ = 0x8000;
@@ -511,7 +512,12 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
     }
 
     switch (reg) {
-        case 0x46:  // OAM DMA: cancels an active transfer and starts a new one
+        case 0x46: {  // OAM DMA: cancels an active transfer and starts a new one
+            // Mooneye oam_dma_restart: a write during an active transfer does
+            // not release the OAM/bus lock. M0 (the write cycle) and M1 stay
+            // blocked; the new transfer starts at M2. A fresh start leaves
+            // M1 accessible (oam_dma_start). Both take 160 transfer M-cycles.
+            const bool was_active = oam_dma_active();
             dma_source_ = value;
             dma_index_ = 0;
             dma_remaining_ = 160;
@@ -520,9 +526,11 @@ void GameBoy::write_io(uint8_t reg, uint8_t value) {
             // so a CPU-initiated transfer lasts 1 + 160 M-cycles after the
             // write instruction (same contract as the host write path).
             dma_delay_ = uint8_t(cpu_step_active_ ? 2 : 1);
+            dma_restarting_ = was_active;
             hdma_oam_phase_ = 0;
-            ppu_.set_oam_dma_active(false);
+            ppu_.set_oam_dma_active(oam_dma_active());
             break;
+        }
         case 0x4C:  // KEY0 (CGB only): bit 3 selects PGB mode
             if (hardware_cgb_) {
                 key0_ = value;
@@ -729,6 +737,9 @@ void GameBoy::write_raw(uint16_t addr, uint8_t value) {
 void GameBoy::tick_dma() {
     if (dma_delay_ != 0) {
         --dma_delay_;
+        // The restart lock lasts only through the startup delay; once the
+        // delay reaches zero the normal active state keeps the bus blocked.
+        if (dma_delay_ == 0) dma_restarting_ = false;
         return;
     }
     if (dma_remaining_ == 0) return;
@@ -1183,6 +1194,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         timer_.reset_round33_state();
         reset_round35_state();
         reset_round36_state();
+        reset_round43_state();
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
@@ -1197,10 +1209,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             s.value(tag);
             s.value(ver);
             s.value(len);
-            // Round 36 bumps GB27 to v8: v7 payload (14315 bytes) plus the
-            // CGB STOP video-memory lock byte (1 byte). v1-v7, GB23 v1,
-            // GB22 v1 and pre-extension v5 remain loadable.
-            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 8) : (ver == 1);
+            // Round 36 bumped GB27 to v8 (v7 payload + CGB STOP lock byte);
+            // round 43 bumps it to v9 (v8 payload + OAM DMA restart flag).
+            // v1-v8, GB23 v1, GB22 v1 and pre-extension v5 remain loadable.
+            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 9) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
@@ -1210,9 +1222,13 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                if (ver >= 8) {
+                if (ver >= 9) {
+                    // GB27 v9 = v8 payload + OAM DMA restart flag.
+                    serialize_round43(ext);
+                } else if (ver == 8) {
                     // GB27 v8 = v7 payload + CGB STOP lock byte.
                     serialize_round36(ext);
+                    reset_round43_state();
                 } else if (ver == 7) {
                     // GB27 v7 = v6 payload + OPRI priority latch + KEY0.
                     serialize_round35(ext);
@@ -1258,6 +1274,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
                 reset_round31_state();
                 ppu_.reset_round35_state();
                 key0_ = 0;
+                reset_round43_state();
             } else {
                 serialize_round22(ext);
                 // Old GB22 states have no round-23/27/28/29/30/31 fields; do not
@@ -1270,6 +1287,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
                 reset_round31_state();
                 ppu_.reset_round35_state();
                 key0_ = 0;
+                reset_round43_state();
             }
             if (!ext.ok() || ext.remaining() != 0) {
                 s.fail();
@@ -1288,13 +1306,14 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             reset_round31_state();
             ppu_.reset_round35_state();
             key0_ = 0;
+            reset_round43_state();
         }
     } else {
         StateIO ext;
-        serialize_round36(ext);
+        serialize_round43(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 8;  // Round 36: CGB STOP lock byte
+        uint32_t ver = 9;  // Round 43: OAM DMA restart flag
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1425,6 +1444,15 @@ void GameBoy::reset_round36_state() {
     ppu_.reset_round36_state();
 }
 
+void GameBoy::serialize_round43(StateIO& s) {
+    serialize_round36(s);
+    s.boolean(dma_restarting_);
+}
+
+void GameBoy::reset_round43_state() {
+    dma_restarting_ = false;
+}
+
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     cart_.deserialize_legacy(s, layout);
     cpu_.deserialize_legacy(s, layout);
@@ -1518,6 +1546,7 @@ void GameBoy::deserialize_legacy(StateIO& s, int layout) {
     reset_round33_state();
     reset_round35_state();
     reset_round36_state();
+    reset_round43_state();
 }
 
 std::vector<uint8_t> GameBoy::save_state() {
@@ -1745,8 +1774,65 @@ bool GameBoy::load_save_ram(const std::vector<uint8_t>& data) {
 }
 
 // ---------------------------------------------------------------------------
-// Round 42 rewind ring buffer
+// Round 42/43 rewind ring buffer (delta snapshots)
 // ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr size_t kRewindPage = GameBoy::kRewindPageSize;
+
+void append_u32(std::vector<uint8_t>& out, uint32_t value) {
+    const uint8_t bytes[4] = {uint8_t(value & 0xFF), uint8_t((value >> 8) & 0xFF),
+                              uint8_t((value >> 16) & 0xFF), uint8_t((value >> 24) & 0xFF)};
+    out.insert(out.end(), bytes, bytes + 4);
+}
+
+// Encodes the changed 256-byte pages of `next` relative to `prev` as runs:
+// u32 first_page, u32 page_count, then page_count full 256-byte pages.
+// The full snapshot size may change between entries (APU sample queue);
+// pages beyond the shorter snapshot are compared against zero padding.
+void encode_rewind_delta(const std::vector<uint8_t>& prev,
+                         const std::vector<uint8_t>& next,
+                         std::vector<uint8_t>& out) {
+    out.clear();
+    const size_t next_size = next.size();
+    const size_t prev_size = prev.size();
+    const size_t pages = (next_size + kRewindPage - 1) / kRewindPage;
+    auto page_differs = [&](size_t page) {
+        const size_t start = page * kRewindPage;
+        if (start + kRewindPage <= next_size && start + kRewindPage <= prev_size) {
+            return std::memcmp(next.data() + start, prev.data() + start, kRewindPage) != 0;
+        }
+        for (size_t i = 0; i < kRewindPage; ++i) {
+            const size_t idx = start + i;
+            const uint8_t a = idx < next_size ? next[idx] : 0;
+            const uint8_t b = idx < prev_size ? prev[idx] : 0;
+            if (a != b) return true;
+        }
+        return false;
+    };
+    size_t page = 0;
+    while (page < pages) {
+        if (!page_differs(page)) {
+            ++page;
+            continue;
+        }
+        size_t run = 1;
+        while (page + run < pages && page_differs(page + run)) ++run;
+        append_u32(out, uint32_t(page));
+        append_u32(out, uint32_t(run));
+        for (size_t p = page; p < page + run; ++p) {
+            const size_t start = p * kRewindPage;
+            const size_t available = start < next_size ? std::min(kRewindPage, next_size - start) : 0;
+            if (available > 0) out.insert(out.end(), next.begin() + std::ptrdiff_t(start),
+                                          next.begin() + std::ptrdiff_t(start + available));
+            out.insert(out.end(), kRewindPage - available, uint8_t(0));
+        }
+        page += run;
+    }
+}
+
+}  // namespace
 
 uint64_t GameBoy::hash_bytes(const void* data, size_t len) {
     // FNV-1a 64-bit (offset basis 14695981039346656037, prime 1099511628211).
@@ -1759,8 +1845,86 @@ uint64_t GameBoy::hash_bytes(const void* data, size_t len) {
     return h;
 }
 
+bool GameBoy::rewind_materialize_entry(int index, std::vector<uint8_t>& out) const {
+    if (index < 0 || index >= int(rewind_entries_.size())) return false;
+    int key = index;
+    while (key >= 0 && !rewind_entries_[size_t(key)].is_keyframe) --key;
+    if (key < 0) return false;
+    out = rewind_entries_[size_t(key)].keyframe;
+    for (int i = key + 1; i <= index; ++i) {
+        const RewindEntry& entry = rewind_entries_[size_t(i)];
+        if (entry.is_keyframe) {
+            out = entry.keyframe;
+            continue;
+        }
+        // Resize first: shrinking keeps the prefix and drops the tail; growing
+        // zero-fills the bytes beyond the previous snapshot (page padding).
+        out.resize(entry.state_size);
+        const std::vector<uint8_t>& delta = entry.delta;
+        size_t pos = 0;
+        while (pos + 8 <= delta.size()) {
+            uint32_t page = 0, run = 0;
+            std::memcpy(&page, delta.data() + pos, 4);
+            std::memcpy(&run, delta.data() + pos + 4, 4);
+            pos += 8;
+            const size_t payload = size_t(run) * kRewindPage;
+            if (payload > delta.size() - pos) return false;
+            for (uint32_t r = 0; r < run; ++r) {
+                const size_t dst = (size_t(page) + r) * kRewindPage;
+                if (dst >= out.size()) continue;
+                const size_t count = std::min(kRewindPage, out.size() - dst);
+                std::memcpy(out.data() + dst, delta.data() + pos + size_t(r) * kRewindPage, count);
+            }
+            pos += payload;
+        }
+        if (pos != delta.size()) return false;
+    }
+    return out.size() == rewind_entries_[size_t(index)].state_size;
+}
+
+void GameBoy::rewind_pop_front_promote() {
+    if (rewind_entries_.empty()) return;
+    if (rewind_entries_.size() >= 2) {
+        // The new front must be a keyframe: materialize it from the old front
+        // keyframe plus its own delta. The following entries stay valid
+        // because their deltas are relative to this (unchanged) state.
+        std::vector<uint8_t> full;
+        if (rewind_materialize_entry(1, full)) {
+            RewindEntry& next = rewind_entries_[1];
+            next.keyframe = std::move(full);
+            next.delta.clear();
+            next.is_keyframe = true;
+        }
+    }
+    rewind_entries_.pop_front();
+}
+
+void GameBoy::rewind_enforce_budget() {
+    const int max_entries = rewind_capacity_ + 1;
+    // Trim oldest entries first, but never drop the current state.
+    while (int(rewind_entries_.size()) > max_entries && rewind_cursor_ > 0) {
+        rewind_pop_front_promote();
+        --rewind_cursor_;
+    }
+    // If the current state is the oldest entry, drop newest future entries.
+    while (int(rewind_entries_.size()) > max_entries) {
+        rewind_entries_.pop_back();
+    }
+    // Hard memory cap: evict the oldest entries (or future entries when the
+    // cursor is at the oldest entry) until the ring fits the budget.
+    while (rewind_entries_.size() > 1 && rewind_memory_bytes() > kRewindMaxMemoryBytes) {
+        if (rewind_cursor_ > 0) {
+            rewind_pop_front_promote();
+            --rewind_cursor_;
+        } else {
+            rewind_entries_.pop_back();
+        }
+    }
+}
+
 void GameBoy::rewind_reset_to_current() {
     rewind_entries_.clear();
+    rewind_last_state_ = std::vector<uint8_t>();
     rewind_cursor_ = -1;
     frame_hash_ = 0;
     pcm_hash_ = 0;
@@ -1777,31 +1941,44 @@ void GameBoy::rewind_capture(uint64_t frame_hash, uint64_t pcm_hash) {
             rewind_entries_.pop_back();
         }
     }
+    std::vector<uint8_t> full = save_state();
     RewindEntry entry;
-    entry.state = save_state();
-    entry.state_hash = hash_bytes(entry.state.data(), entry.state.size());
+    entry.state_size = full.size();
+    entry.state_hash = hash_bytes(full.data(), full.size());
     entry.frame_hash = frame_hash;
     entry.pcm_hash = pcm_hash;
+    int delta_count = 0;
+    for (auto it = rewind_entries_.rbegin(); it != rewind_entries_.rend(); ++it) {
+        if (it->is_keyframe) break;
+        ++delta_count;
+    }
+    const bool keyframe = rewind_entries_.empty() ||
+                          delta_count + 1 >= kRewindKeyframeInterval;
+    if (keyframe) {
+        entry.is_keyframe = true;
+        entry.keyframe = full;
+    } else {
+        encode_rewind_delta(rewind_last_state_, full, entry.delta);
+    }
+    rewind_last_state_.assign(full.begin(), full.end());
     rewind_entries_.push_back(std::move(entry));
     rewind_cursor_ = int(rewind_entries_.size()) - 1;
-    const int max_entries = rewind_capacity_ + 1;
-    while (int(rewind_entries_.size()) > max_entries) {
-        rewind_entries_.pop_front();
-        --rewind_cursor_;
-    }
+    rewind_enforce_budget();
 }
 
 bool GameBoy::rewind_restore_entry(int index) {
-    if (index < 0 || index >= int(rewind_entries_.size())) return false;
-    const std::vector<uint8_t>& blob = rewind_entries_[size_t(index)].state;
+    std::vector<uint8_t> full;
+    if (!rewind_materialize_entry(index, full)) return false;
     rewind_restoring_ = true;
     std::string error;
-    const bool ok = load_state(blob, &error);
+    const bool ok = load_state(full, &error);
     rewind_restoring_ = false;
     if (!ok) return false;
     rewind_cursor_ = index;
-    frame_hash_ = rewind_entries_[size_t(index)].frame_hash;
-    pcm_hash_ = rewind_entries_[size_t(index)].pcm_hash;
+    rewind_last_state_.assign(full.begin(), full.end());
+    frame_hash_ = rewind_entries_[size_t(rewind_cursor_)].frame_hash;
+    pcm_hash_ = rewind_entries_[size_t(rewind_cursor_)].pcm_hash;
+    rewind_enforce_budget();
     return true;
 }
 
@@ -1809,16 +1986,7 @@ int GameBoy::set_rewind_length(int frames) {
     if (frames < kRewindMinFrames) frames = kRewindMinFrames;
     if (frames > kRewindMaxFrames) frames = kRewindMaxFrames;
     rewind_capacity_ = frames;
-    const int max_entries = rewind_capacity_ + 1;
-    // Trim oldest entries first, but never drop the current state.
-    while (int(rewind_entries_.size()) > max_entries && rewind_cursor_ > 0) {
-        rewind_entries_.pop_front();
-        --rewind_cursor_;
-    }
-    // If the current state is the oldest entry, drop newest future entries.
-    while (int(rewind_entries_.size()) > max_entries) {
-        rewind_entries_.pop_back();
-    }
+    rewind_enforce_budget();
     return rewind_capacity_;
 }
 
@@ -1843,9 +2011,12 @@ int GameBoy::rewind_forward(int frames) {
 }
 
 size_t GameBoy::rewind_memory_bytes() const {
-    size_t total = 0;
+    if (rewind_entries_.empty()) return 0;
+    // Payload bytes of keyframes and deltas, entry metadata and the full
+    // snapshot kept as the delta base for the next capture.
+    size_t total = rewind_last_state_.capacity();
     for (const RewindEntry& entry : rewind_entries_) {
-        total += entry.state.size() + sizeof(RewindEntry);
+        total += entry.keyframe.size() + entry.delta.size() + sizeof(RewindEntry);
     }
     return total;
 }

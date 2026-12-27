@@ -205,7 +205,7 @@ uint32_t find_gb27_version(const std::vector<uint8_t>& blob, uint32_t& len) {
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 8 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 9 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -1057,9 +1057,9 @@ GB_TEST(round34_machine_timer_model_and_save_state_v6) {
         prep_machine(gb);
         const std::vector<uint8_t> blob = gb.save_state();
         const uint32_t ver = find_gb27_version(blob, len);
-        CHECK_EQ(ver, 8u);
-        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u);
-        CHECK_EQ(len, 14316u);
+        CHECK_EQ(ver, 9u);
+        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u);
+        CHECK_EQ(len, 14317u);
 
         // Load into a machine that started as DMG hardware (same ROM, so the
         // ROM checksum trailer matches): restore must switch hardware_cgb_
@@ -1092,8 +1092,8 @@ GB_TEST(round34_machine_timer_model_and_save_state_v6) {
         prep_machine(gb);
         const std::vector<uint8_t> blob = gb.save_state();
         uint32_t dlen = 0;
-        CHECK_EQ(find_gb27_version(blob, dlen), 8u);
-        CHECK_EQ(dlen, 14316u);
+        CHECK_EQ(find_gb27_version(blob, dlen), 9u);
+        CHECK_EQ(dlen, 14317u);
         GameBoy copy;
         CHECK_MSG(copy.set_hardware_mode(2, &error), error);
         CHECK_MSG(copy.load_rom(dmg_rom, &error), error);

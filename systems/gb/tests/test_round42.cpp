@@ -213,8 +213,10 @@ GB_TEST(round42_rewind_options_and_memory) {
     const std::vector<uint8_t> seed = gb.save_state();
     CHECK(seed.size() > 200000);
     CHECK_EQ(gb.rewind_hash(), fnv1a64(seed.data(), seed.size()));
-    CHECK(gb.rewind_memory_bytes() >= seed.size());
-    CHECK(gb.rewind_memory_bytes() <= seed.size() + 128);
+    // Round 43 delta ring: one keyframe, the delta base snapshot and the
+    // entry metadata are held after the seed.
+    CHECK(gb.rewind_memory_bytes() >= 2 * seed.size());
+    CHECK(gb.rewind_memory_bytes() <= 2 * seed.size() + 256);
 
     // Length clamping: 0/negative -> 1, 5000 -> 1800, default 300.
     CHECK_EQ(gb.set_rewind_length(0), 1);
@@ -239,9 +241,11 @@ GB_TEST(round42_rewind_options_and_memory) {
     CHECK_EQ(gb.rewind_forward_frames(), 0);
     const size_t mem6 = gb.rewind_memory_bytes();
     const std::vector<uint8_t> one = gb.save_state();
-    CHECK(mem6 >= seed.size() + 5 * one.size());
-    CHECK(mem6 <= 6 * (one.size() + 128));
-    CHECK(mem6 > 6 * seed.size());  // audio samples are part of each frame snapshot
+    // Delta snapshots stay clearly below six full snapshots even when the
+    // per-frame palette change alters the whole framebuffer.
+    CHECK(mem6 >= seed.size() + one.size());
+    CHECK(mem6 < 6 * one.size());
+    CHECK(mem6 <= GameBoy::kRewindMaxMemoryBytes);
 
     // Shrink while at the newest: keeps the current entry, drops the oldest.
     CHECK_EQ(gb.set_rewind_length(2), 2);
@@ -468,8 +472,8 @@ GB_TEST(round42_rewind_branch_external_load_reset_and_error) {
     CHECK_EQ(gb.frame_hash(), uint64_t(0));
     CHECK_EQ(gb.pcm_hash(), uint64_t(0));
     CHECK(gb.save_state() == at8);
-    CHECK_EQ(gb.rewind_memory_bytes() >= at8.size(), true);
-    CHECK(gb.rewind_memory_bytes() <= at8.size() + 128);
+    CHECK(gb.rewind_memory_bytes() >= 2 * at8.size());
+    CHECK(gb.rewind_memory_bytes() <= 2 * at8.size() + 256);
 
     // A failed load_state must leave the ring untouched.
     std::vector<uint8_t> bad = at8;
@@ -579,8 +583,9 @@ GB_TEST(round42_c_adapter_rewind_and_hashes) {
     CHECK_EQ(gb_rewind_position(core), 7);
     CHECK_EQ(gb_rewind_back_frames(core), 7);
     CHECK_EQ(gb_rewind_forward_frames(core), 0);
-    CHECK(gb_rewind_memory(core) >= 8 * min_with_audio);
-    CHECK(gb_rewind_memory(core) <= 8 * (max_with_audio + 128));
+    CHECK(gb_rewind_memory(core) >= min_with_audio);
+    CHECK(gb_rewind_memory(core) < 8 * min_with_audio);
+    CHECK(gb_rewind_memory(core) <= GameBoy::kRewindMaxMemoryBytes);
 
     // Rewind 7 frames to frame 3 (oldest stored entry).
     CHECK_EQ(gb_rewind_back(core, 7), 7);
@@ -645,10 +650,11 @@ GB_TEST(round42_rewind_1800_max_capacity) {
     CHECK(newest_frame != 0);
     CHECK(newest_pcm != 0);
     const uint64_t newest_state = gb.rewind_hash();
-    // Measured ring size at the maximum: 1801 snapshots of about 305 KB
-    // each (including one frame of pending audio samples); see README.
-    CHECK(gb.rewind_memory_bytes() > size_t(540000000));
-    CHECK(gb.rewind_memory_bytes() < size_t(560000000));
+    // Round 43: the 1801-entry ring is stored as delta pages and stays
+    // below the hard 192 MiB cap (measured value pinned in test_round43 and
+    // the README).
+    CHECK(gb.rewind_memory_bytes() <= GameBoy::kRewindMaxMemoryBytes);
+    CHECK(gb.rewind_memory_bytes() < size_t(540000000));
     CHECK_EQ(gb.rewind_back(1800), 1800);
     CHECK_EQ(gb.rewind_position(), 0);
     CHECK_EQ(gb.rewind_back_frames(), 0);
