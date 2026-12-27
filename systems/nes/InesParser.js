@@ -101,6 +101,7 @@ export function parseInes(input) {
   let region = (bytes[9] & 0x01) ? 'pal' : 'ntsc';
   let format = 'iNES';
   let consoleType = flags7 & 0x03;
+  const warnings = [];
 
   if (nes2) {
     format = 'NES 2.0';
@@ -115,9 +116,33 @@ export function parseInes(input) {
     // falls back to NTSC. Code 2 ("multiple region") keeps its parsed name
     // and is mapped to NTSC by the console, like an unknown value.
     region = (bytes[12] & 0xfc) !== 0 ? 'ntsc' : (TV_SYSTEMS[bytes[12] & 0x03] ?? 'ntsc');
+    if ((bytes[12] & 0xfc) !== 0) {
+      warnings.push(`NES 2.0 byte 12 has reserved bits set (0x${bytes[12].toString(16)}); TV system falls back to NTSC`);
+    } else if ((bytes[12] & 0x03) === 2) {
+      warnings.push('NES 2.0 TV system is "multiple region"; loaded with NTSC timing');
+    }
+    if (consoleType === 3) {
+      warnings.push(`NES 2.0 console type 3 (extended) is not modelled; loaded as a standard NES`);
+    } else if (consoleType !== 0) {
+      warnings.push(`NES 2.0 console type ${consoleType} (Vs. System/PlayChoice) is not modelled; loaded as a standard NES`);
+    }
+    if (prgRamSize > 0x10000) {
+      warnings.push(`NES 2.0 PRG-RAM size ${prgRamSize} bytes exceeds the 65536-byte core cap; cartridge clamps it`);
+    }
+    if (chrRamSize > 0x20000) {
+      warnings.push(`NES 2.0 CHR-RAM size ${chrRamSize} bytes exceeds the 131072-byte core cap; cartridge clamps it`);
+    }
   } else {
     prgRomSize = flags4 * 16384;
     chrRomSize = flags5 * 8192;
+    // Byte 7 bits 2-3 should be 00 for iNES 1.0. 01 and 11 are archaic
+    // encodings that some old headers used; load them as plain iNES with a note.
+    if ((flags7 & 0x0c) !== 0) {
+      warnings.push(`iNES header uses archaic byte 7 bits 2-3 (0x${(flags7 & 0x0c).toString(16)}); loaded as iNES 1.0`);
+    }
+  }
+  if (trainer) {
+    warnings.push('Trainer present: 512 bytes are loaded into PRG-RAM at $7000-$71FF');
   }
 
   if (prgRomSize === 0) throw new Error(`${format} ROM has no PRG ROM`);
@@ -160,6 +185,7 @@ export function parseInes(input) {
     region,
     consoleType,
     hasChrRam: chrRomSize === 0,
+    warnings,
     rawHeader: Array.from(bytes.subarray(0, INES_HEADER_SIZE)),
   };
 }

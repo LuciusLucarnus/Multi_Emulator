@@ -70,6 +70,27 @@ export class NesCartridge extends Cartridge {
       ? new Uint8Array(ramSize(parsed.chrRamSize, 8192, 0x20000))
       : null;
     this.chrRamSize = this.chrRam ? this.chrRam.length : 0;
+
+    // Diagnostics: header notes plus trainer load result. Consoles expose
+    // these so a ROM with a trainer or unusual header loads with a notice.
+    this.loadWarnings = Array.isArray(parsed.warnings) ? parsed.warnings.slice() : [];
+    this.trainerLoaded = false;
+    this.trainerAddress = 0x7000;
+    if (this.trainer) {
+      const data = parsed.trainerData;
+      if (data && (Array.isArray(data) || ArrayBuffer.isView(data)) && data.length === 512) {
+        if (this.prgRam.length >= 0x1000 + 512) {
+          this.prgRam.set(data, 0x1000); // CPU $7000-$71FF
+          this.trainerLoaded = true;
+        } else {
+          this.loadWarnings.push(
+            `Trainer present but PRG-RAM is only ${this.prgRam.length} bytes; trainer was not loaded (needs at least 4608 bytes)`,
+          );
+        }
+      } else {
+        this.loadWarnings.push('Trainer flag set but the 512-byte trainer payload is missing; trainer was not loaded');
+      }
+    }
   }
 
   /** Cartridge-level RAM is handled by the mapper; direct reads use mapper 0 layout. */

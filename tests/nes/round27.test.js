@@ -103,10 +103,10 @@ function assertSameStateBytes(a, b, message) {
 
 test('Round 27 statecheck: rewind plus input-movie replay is byte-identical for every ROM', () => {
   assert.equal(DEFAULT_REWIND_MOVIE_FRAMES, 4);
-  assert.equal(listStateRomEntries(ROM_DIR, { extensions: ['.nes'] }).length, 113, 'all 113 checked-in NES test ROMs');
+  assert.equal(listStateRomEntries(ROM_DIR, { extensions: ['.nes'] }).length, 116, 'all 116 checked-in NES test ROMs');
   const results = runStateCheckFolder(ROM_DIR, { frames: 2, movieFrames: 2, extensions: ['.nes'] });
-  assert.equal(results.length, 113);
-  assert.deepEqual(summarizeStateCheck(results), { total: 113, ok: 113, fail: 0 });
+  assert.equal(results.length, 116);
+  assert.deepEqual(summarizeStateCheck(results), { total: 116, ok: 116, fail: 0 });
   for (const result of results) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
     assert.match(result.rewindChecksum, /^[0-9a-f]{16}$/);

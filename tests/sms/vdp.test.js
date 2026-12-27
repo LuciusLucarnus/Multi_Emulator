@@ -510,10 +510,12 @@ test('VDP Modes 0-3 (TMS9918 modes) rendering', () => {
   vdp.regs[7] = 0x30; // text colour 3 (yellow), backdrop 0
   vdp.cram[3] = 0x0f; vdp.cram[16] = 0x30;
   vdp.vram[0x3800] = 1; // char 1 at col 0 row 0
-  vdp.vram[1 * 8] = 0x20; // bit5 set -> first of 6 pixels
+  vdp.vram[1 * 8] = 0xa0; // bits 7 and 5 -> pixels 0 and 2 of the 6x8 glyph
   vdp.renderLine(0);
   assert.equal(rgb(vdp, 0, 0), BLUE); // left border
-  assert.equal(rgb(vdp, 8, 0), YELLOW);
+  assert.equal(rgb(vdp, 8, 0), YELLOW); // bit 7
+  assert.equal(rgb(vdp, 9, 0), BLUE);
+  assert.equal(rgb(vdp, 10, 0), YELLOW); // bit 5
   assert.equal(rgb(vdp, 13, 0), BLUE);
   assert.equal(rgb(vdp, 248, 0), BLUE); // right border
 

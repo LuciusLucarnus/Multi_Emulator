@@ -68,6 +68,8 @@ import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../systems/psx/tools/d
 import { PSX_CD_AUDIO_CATALOG } from '../systems/psx/tools/cd-audio-catalog.js';
 import { PSX_ROUND49_CATALOG } from '../systems/psx/tools/round49-catalog.js';
 import { PSX_ROUND50_CATALOG } from '../systems/psx/tools/round50-catalog.js';
+import { SMS_ROUND51_CATALOG } from '../systems/sms/tools/round51-catalog.js';
+import { NES_ROUND51_CATALOG } from '../systems/nes/tools/round51-catalog.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
@@ -80,6 +82,8 @@ const DEBUG_R47_PROGRAM_PATTERN = /^psx\/programs\/dbg-(irq|cpuot)\.hex$/i;
 const ROUND48_AUDIO_PROGRAM_PATTERN = /^psx\/programs\/(cd-xa|cd-cdda|dma4)\.hex$/i;
 const ROUND49_PROGRAM_PATTERN = /^psx\/programs\/(edcecc-error|subchannel-q|ring-overflow|dma3|dma4-timing)\.hex$/i;
 const ROUND50_PROGRAM_PATTERN = /^psx\/programs\/(mdec-decode|cd-shell-door|memcard-roundtrip)\.hex$/i;
+const ROUND51_ROM_PATTERN = /(^|\/)polycore-r51-.*\.(nes|sms|gg)$/i;
+const ROUND51_CATALOG = Object.freeze([...SMS_ROUND51_CATALOG, ...NES_ROUND51_CATALOG]);
 
 /**
  * The 16 Round-35 SMS/GG test ROMs. They are part of ROM_CATALOG since
@@ -145,6 +149,7 @@ export function checkRomCatalog({
   includeRound48Audio = false,
   includeRound49 = false,
   includeRound50 = false,
+  includeRound51 = false,
 } = {}) {
   // ROM_CATALOG contains every test ROM (including the 16 Round-35 SMS/GG,
   // the three Round-36 NES, the five PSX foundation programs in tests/psx/bins
@@ -158,7 +163,8 @@ export function checkRomCatalog({
   const attachAudio = includeRound48Audio && catalog === ROM_CATALOG;
   const attachRound49 = includeRound49 && catalog === ROM_CATALOG;
   const attachRound50 = includeRound50 && catalog === ROM_CATALOG;
-  const entries = attachDebug || attachAudio || attachRound49 || attachRound50
+  const attachRound51 = includeRound51 && catalog === ROM_CATALOG;
+  const entries = attachDebug || attachAudio || attachRound49 || attachRound50 || attachRound51
     ? [
       ...ROM_CATALOG,
       ...(attachDebug ? PSX_DEBUG_CATALOG : []),
@@ -166,6 +172,7 @@ export function checkRomCatalog({
       ...(attachAudio ? PSX_CD_AUDIO_CATALOG : []),
       ...(attachRound49 ? PSX_ROUND49_CATALOG : []),
       ...(attachRound50 ? PSX_ROUND50_CATALOG : []),
+      ...(attachRound51 ? ROUND51_CATALOG : []),
     ]
     : catalog;
   let programFiles = scanRomFiles(psxProgramsDir, PSX_PATTERN)
@@ -179,7 +186,12 @@ export function checkRomCatalog({
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...programFiles,
   ];
-  const allFiles = [...scanRomFiles(romDir), ...allPsxFiles].sort();
+  let romFiles = scanRomFiles(romDir);
+  // Round 51 test ROMs are core-owned (frontend catalog is unchanged): hide
+  // them from the default and frontend-compatible checks, attach them with
+  // includeRound51: true (CLI and the Round-51 core tests).
+  if (!attachRound51) romFiles = romFiles.filter((file) => !ROUND51_ROM_PATTERN.test(file));
+  const allFiles = [...romFiles, ...allPsxFiles].sort();
   const listed = entries.map((entry) => entry.path);
   const allFileSet = new Set(allFiles);
   const listedSet = new Set(listed);
@@ -205,7 +217,11 @@ const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true, includeRound49: true, includeRound50: true });
+  // Keep the historic no-argument CLI at the frontend-compatible 331 entries so
+  // the existing PSX catalog tests stay valid; `npm run roms:check` passes
+  // --include-round51 and shows the 10 new Round-51 ROMs (341 entries).
+  const includeRound51 = process.argv.slice(2).includes('--include-round51');
+  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true, includeRound49: true, includeRound50: true, includeRound51 });
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
     if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);

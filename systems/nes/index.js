@@ -38,8 +38,10 @@ import {
   MIXER_DMC_FULL,
   MIXER_PCM_FULL_SWING,
   MIXER_MAX_TND_INDEX,
+  MIXER_DMC_TABLE,
+  NES_APU_MIXER_MODEL,
 } from './Apu.js';
-import { Mapper, createMapper, registerMapper, supportedMappers, isMapperSupported } from './Mapper.js';
+import { Mapper, createMapper, registerMapper, supportedMappers, isMapperSupported, mapperSupportInfo, mapperSupportTable } from './Mapper.js';
 import { Mapper0 } from './Mapper0.js';
 import { Mapper1 } from './Mapper1.js';
 import { Mapper2 } from './Mapper2.js';
@@ -261,6 +263,8 @@ export {
   MIXER_DMC_FULL,
   MIXER_PCM_FULL_SWING,
   MIXER_MAX_TND_INDEX,
+  MIXER_DMC_TABLE,
+  NES_APU_MIXER_MODEL,
   RewindBuffer,
   DEFAULT_REWIND_SECONDS,
   InputRecording,
@@ -522,6 +526,8 @@ export {
   registerMapper,
   supportedMappers,
   isMapperSupported,
+  mapperSupportInfo,
+  mapperSupportTable,
   NTSC_TIMING,
   PAL_TIMING,
   DENDY_TIMING,

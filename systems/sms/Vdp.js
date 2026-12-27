@@ -477,8 +477,10 @@ export class Vdp {
       this.evalMode4Sprites(y);
     } else {
       const mode = lm.m3 ? 3 : lm.m2 ? 2 : lm.m1 ? 1 : 0;
-      if (mode === 0 || mode === 2) {
-        this.lineSprites = this.evalTmsSprites(y, lm.tall);
+      // Text mode (M1 only) has no sprites; Graphics I/II and Multicolor use
+      // the same 32-entry SAT with 4 sprites per line (SMS Power Modes).
+      if (mode !== 1) {
+        this.lineSprites = this.evalTmsSprites(y, lm.tall, lm.zoom ? 2 : 1);
       }
     }
     if (this.lineOverflow) {
@@ -607,12 +609,14 @@ export class Vdp {
     };
   }
 
-  // TMS sprites: 32 sprites, 4 per line limit, 8x8 or 16x16, early clock.
-  evalTmsSprites(y, size16) {
+  // TMS sprites: 32 sprites, 4 per line limit, 8x8 or 16x16, early clock and
+  // the shared R1 zoom bit (SMS Power Modes / MesenCE SG sprite path).
+  evalTmsSprites(y, size16, zoom = 1) {
     const vram = this.vram;
     const satBase = this.tmsBases().satBase;
     const sprites = [];
-    const h = size16 ? 16 : 8;
+    const h = (size16 ? 16 : 8) * zoom;
+    const yRow = zoom === 2 ? (row) => row >> 1 : (row) => row;
     for (let i = 0; i < 32; i++) {
       const base = (satBase + i * 4) & 0x3fff;
       const sy = vram[base];
@@ -627,29 +631,34 @@ export class Vdp {
         const attr = vram[(base + 3) & 0x3fff];
         sprites.push({
           startX: xAttr - ((attr & 0x80) ? 32 : 0),
-          pattern, colour: attr & 0x0f, row, size16
+          pattern, colour: attr & 0x0f, row: yRow(row), size16, zoom
         });
       }
     }
     return sprites;
   }
 
-  tmsSpritePixel(sprites, x, size16) {
+  tmsSpritePixel(sprites, x, size16, zoom = 1) {
     const vram = this.vram;
     const spb = this.tmsBases().spritePatternBase;
     let result = 0, found = false;
     for (let s = 0; s < sprites.length; s++) {
       const sp = sprites[s];
+      const hZoom = sp.zoom || zoom;
+      const vZoom = sp.zoom || zoom;
       const dx = x - sp.startX;
-      if (dx < 0 || dx >= (size16 ? 16 : 8)) continue;
+      const width = (size16 ? 16 : 8) * hZoom;
+      if (dx < 0 || dx >= width) continue;
+      const srcX = hZoom === 2 ? dx >> 1 : dx;
       let pat = sp.pattern, row = sp.row;
       if (size16) {
         const basePat = sp.pattern & 0xfc;
-        pat = basePat + (row >= 8 ? 2 : 0) + (dx >= 8 ? 1 : 0);
+        pat = basePat + (row >= 8 ? 2 : 0) + (srcX >= 8 ? 1 : 0);
         row &= 7;
       }
+      row = vZoom === 2 ? row : row;
       const byte = vram[(spb + pat * 8 + row) & 0x3fff];
-      const bit = (byte >> (7 - (dx & 7))) & 1;
+      const bit = (byte >> (7 - (srcX & 7))) & 1;
       if (bit && sp.colour !== 0) {
         if (found) this.collisionFlag = true;
         else { found = true; result = sp.colour; }
@@ -668,7 +677,9 @@ export class Vdp {
       const ct = vram[(colorBase + (name >> 3)) & 0x3fff];
       const nib = ((p >> (7 - (x & 7))) & 1) ? (ct >> 4) & 0x0f : ct & 0x0f;
       let spr = 0;
-      if (this.lineSprites.length) spr = this.tmsSpritePixel(this.lineSprites, x, (this.regs[1] & 0x02) !== 0);
+      if (this.lineSprites.length) {
+        spr = this.tmsSpritePixel(this.lineSprites, x, (this.regs[1] & 0x02) !== 0, (this.regs[1] & 0x01) ? 2 : 1);
+      }
       if (spr !== 0) return 16 + spr;
       return nib === 0 ? backdrop : nib;
     }
@@ -681,7 +692,9 @@ export class Vdp {
       const col = (rel / 6) | 0, px = rel % 6;
       const ch = vram[(nameBase + row * 40 + col) & 0x3fff];
       const p = vram[(patternBase + ch * 8 + fineY) & 0x3fff];
-      const bit = (p >> (5 - px)) & 1;
+      // Text characters are 6x8: the two least significant pattern bits are
+      // ignored (TMS9918A data manual; MesenCE LoadBgTilesSgTextMode).
+      const bit = (p >> (7 - px)) & 1;
       return (bit && fg !== 0) ? fg : backdrop;
     }
     if (mode === 2) {
@@ -694,17 +707,25 @@ export class Vdp {
       const ct = vram[(colorBaseMode2(regs) + group * 0x800 + name * 8 + fineY) & 0x3fff];
       const nib = ((p >> (7 - (x & 7))) & 1) ? (ct >> 4) & 0x0f : ct & 0x0f;
       let spr = 0;
-      if (this.lineSprites.length) spr = this.tmsSpritePixel(this.lineSprites, x, (regs[1] & 0x02) !== 0);
+      if (this.lineSprites.length) {
+        spr = this.tmsSpritePixel(this.lineSprites, x, (regs[1] & 0x02) !== 0, (regs[1] & 0x01) ? 2 : 1);
+      }
       if (spr !== 0) return 16 + spr;
       return nib === 0 ? backdrop : nib;
     }
     // mode 3: multicolor, 4x4 colour blocks (high nibble left, low nibble right)
+    // plus sprites (4 per line, same SAT as the other TMS modes).
     const { nameBase, patternBase } = this.tmsBases();
     const row = y >> 3, blockRow = (y >> 2) & 7;
     const col = x >> 3;
     const name = vram[(nameBase + row * 32 + col) & 0x3fff];
     const p = vram[(patternBase + name * 8 + blockRow) & 0x3fff];
     const nib = (x & 4) ? (p & 0x0f) : ((p >> 4) & 0x0f);
+    let spr = 0;
+    if (this.lineSprites.length) {
+      spr = this.tmsSpritePixel(this.lineSprites, x, (this.regs[1] & 0x02) !== 0, (this.regs[1] & 0x01) ? 2 : 1);
+    }
+    if (spr !== 0) return 16 + spr;
     return nib === 0 ? backdrop : nib;
   }
 

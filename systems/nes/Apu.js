@@ -105,6 +105,53 @@ for (let n = 1; n < MIXER_TND_TABLE.length; n++) {
 }
 /** Output level of a full-scale APU DMC channel (7-bit level 127). */
 export const MIXER_DMC_FULL = MIXER_TND_TABLE[127];
+
+// DMC level table: every DMC output step 0..127 seen through the TND mixer
+// index n = dmc. Values match the NESdev lookup approximation
+// 163.67 / (24329 / n + 100) (NESdev APU_Mixer "Lookup table"). The exact
+// NESdev DAC formula (159.79 / (1 / (tri/8227 + noise/12241 + dmc/22638) + 100))
+// differs by at most a few percent; the lookup table is the digital pin used by
+// the core. Frozen copy so callers cannot mutate the active table.
+export const MIXER_DMC_TABLE = Object.freeze(Array.from({ length: 128 }, (_, n) => (
+  n === 0 ? 0 : 163.67 / (24329 / n + 100)
+)));
+
+// Round 51 analog audit summary for the NES APU/MMC5 mixer. Digital pins are
+// exact NESdev formulas/tables; analog parts are marked as model values.
+export const NES_APU_MIXER_MODEL = Object.freeze({
+  source: 'NESdev APU_Mixer (blargg DAC measurements) and MMC5_audio',
+  digital: Object.freeze({
+    pulseTable: Object.freeze({
+      kind: 'pinned',
+      formula: '95.52 / (8128 / n + 100), n = pulse1 + pulse2, 0..30',
+      source: 'NESdev APU_Mixer (lookup table)',
+    }),
+    tndTable: Object.freeze({
+      kind: 'pinned',
+      formula: '163.67 / (24329 / n + 100), n = 3*triangle + 2*noise + dmc, 0..202',
+      source: 'NESdev APU_Mixer (lookup table)',
+    }),
+    dmcLevelTable: Object.freeze({
+      kind: 'pinned',
+      formula: 'MIXER_DMC_TABLE[dmc] = 163.67 / (24329 / dmc + 100), dmc 0..127',
+      source: 'NESdev APU_Mixer (lookup table, DMC coefficient 22638)',
+    }),
+    mmc5PulsePolarity: Object.freeze({
+      kind: 'pinned',
+      formula: 'both MMC5 pulses share the APU pulse curve; sum is subtracted from APU output',
+      source: 'NESdev MMC5_audio / MAME mmc5.cpp',
+    }),
+    mmc5PcmWeight: Object.freeze({
+      kind: 'pinned',
+      formula: '-(pcm/255) * 2 * MIXER_DMC_FULL; high PCM bit is an extra bit',
+      source: 'NESdev MMC5_audio',
+    }),
+  }),
+  analog: Object.freeze({
+    kind: 'model',
+    note: 'NES RCA filter chain (90 Hz HP, 440 Hz HP, 14 kHz LP, 243 kHz LP) and MMC5 summing network are modelled from NESdev descriptions, not measured on a board',
+  }),
+});
 /**
  * Full-scale MMC5 PCM swing. NESdev MMC5_audio: the 8-bit PCM DAC is
  * equivalent to the APU at equivalent input and can become twice as loud

@@ -94,6 +94,7 @@ export class Nes {
     }
     this.system = 'nes';
     this.cartridge = cartridge;
+    this.loadWarnings = cartridge.loadWarnings ?? [];
     this.romChecksum = computeRomChecksum(cartridge);
     this.region = cartridge.region === 'pal' || cartridge.region === 'dendy' ? cartridge.region : 'ntsc';
     this.timing = timingForRegion(this.region);

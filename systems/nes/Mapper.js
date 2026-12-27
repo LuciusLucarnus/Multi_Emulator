@@ -100,7 +100,7 @@ export function createMapper(cartridge) {
   if (!MapperClass) {
     const supported = [...registry.keys()].sort((a, b) => a - b).join(', ');
     throw new Error(
-      `NES mapper ${mapperId} is not supported yet (supported mappers: ${supported || 'none'})`,
+      `NES mapper ${mapperId} is not supported yet (${mapperSupportInfo(mapperId).reason}; supported mappers: ${supported || 'none'})`,
     );
   }
   return new MapperClass(cartridge);
@@ -112,4 +112,51 @@ export function supportedMappers() {
 
 export function isMapperSupported(id) {
   return registry.has(id);
+}
+
+/** Documented fallback mapper IDs (still reported as fallback, not exact). */
+const FALLBACK_MAPPER_IDS = new Set([247]);
+
+/**
+ * Clear answer for any mapper ID 0-4095: implemented, documented fallback, or
+ * unsupported with a reason. Covers the whole 0-255 iNES range (and NES 2.0
+ * extended IDs up to 0xFFF).
+ */
+export function mapperSupportInfo(id) {
+  if (!Number.isInteger(id) || id < 0 || id > 0xfff) {
+    throw new Error(`Invalid NES mapper ID: ${String(id)}`);
+  }
+  const MapperClass = registry.get(id);
+  if (!MapperClass) {
+    return Object.freeze({
+      id,
+      supported: false,
+      kind: 'unsupported',
+      name: null,
+      reason: `no implementation is registered for mapper ${id}; createMapper rejects this id`,
+    });
+  }
+  if (FALLBACK_MAPPER_IDS.has(id)) {
+    return Object.freeze({
+      id,
+      supported: true,
+      kind: 'fallback',
+      name: MapperClass.name,
+      reason: 'documented fallback: no public mapper 247 definition, uses the documented multicart fallback behaviour (not an exact implementation)',
+    });
+  }
+  return Object.freeze({
+    id,
+    supported: true,
+    kind: 'implemented',
+    name: MapperClass.name,
+    reason: 'implemented and registered mapper',
+  });
+}
+
+/** Complete 0-255 answer table for tests, docs and tooling. */
+export function mapperSupportTable() {
+  const table = [];
+  for (let id = 0; id <= 0xff; id++) table.push(mapperSupportInfo(id));
+  return table;
 }

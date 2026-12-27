@@ -13,6 +13,38 @@
 // Round 5 adds an optional nonlinear DAC curve per channel and a one-pole low-pass
 // filter on the mixed output used by Sms.accumulateSamples().
 
+// Round 51 analog audit summary. The attenuation table and Game Gear stereo
+// routing are taken verbatim from the hardware documentation (SMS Power
+// SN76489 page); the remaining output-path choices have no public hardware
+// measurement for the SMS/GG board and are documented model values.
+export const PSG_ANALOG_MODEL = Object.freeze({
+  source: 'SMS Power Development/SN76489 (attenuation table, GG stereo mask)',
+  attenuation: Object.freeze({
+    kind: 'source',
+    note: '16 steps, 2 dB/step, exact SMS Power/SN76489 table',
+  }),
+  stereo: Object.freeze({
+    kind: 'source',
+    note: 'GG stereo register: bits 0-3 right, bits 4-7 left, 1 = audible; SMS mono uses 0xFF',
+  }),
+  mixing: Object.freeze({
+    kind: 'model',
+    note: 'sum of four channel outputs divided by 4 for headroom; no measured SMS/GG mixer network',
+  }),
+  nonlinearDac: Object.freeze({
+    kind: 'model',
+    note: 'synthetic odd soft-compression curve v*(1.5-0.5*v^3); SN76489 is non-linear per channel but no SMS/GG measurement exists',
+  }),
+  lowPass: Object.freeze({
+    kind: 'model',
+    note: 'one-pole low-pass, default 8000 Hz; SMS/GG output filter is external and not specified in the Sega docs',
+  }),
+  ggVolume: Object.freeze({
+    kind: 'model',
+    note: 'extra host 0..15 attenuation added to each channel for the GG speaker/headphone path',
+  }),
+});
+
 export const ATTENUATION_TABLE = [
   32767, 26028, 20675, 16422, 13045, 10362, 8231, 6568,
   5193, 4125, 3277, 2603, 2067, 1642, 1304, 0
@@ -30,6 +62,7 @@ export function lfsrShift(lfsr, white) {
 // Deterministic LFSR test pattern (starting from reset state $8000).
 // Odd, monotonic soft-compression curve approximating the nonlinear per-channel
 // DAC: 0 -> 0, +/-1 -> +/-1, intermediate levels are pulled upward.
+// MODEL VALUE (see PSG_ANALOG_MODEL.nonlinearDac): not a hardware measurement.
 export function dacCurve(v) {
   if (v >= 1) return 1;
   if (v <= -1) return -1;
@@ -209,6 +242,7 @@ export class Psg {
       if (route.left) left += v;
       if (route.right) right += v;
     }
+    // MODEL VALUE (see PSG_ANALOG_MODEL.mixing): linear sum with /4 headroom.
     return { left: (left / 4) + 0, right: (right / 4) + 0 };
   }
 
