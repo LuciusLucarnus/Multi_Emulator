@@ -281,6 +281,25 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(sanitizeSettings({ linkCableDelay: 'fast' }).linkCableDelay, 0);
   assert.equal(sanitizeSettings({ linkCableDelay: Number.NaN }).linkCableDelay, 0);
   assert.equal(sanitizeSettings({ linkCableDelay: 12.7 }).linkCableDelay, 13);
+  // Round 47: picker filter choices (system/accuracy/topic/R50) persist in settings.
+  const pickerDefaults = defaultSettings();
+  assert.equal(pickerDefaults.pickerFilter, 'all');
+  assert.equal(pickerDefaults.pickerAccuracy, 'all');
+  assert.equal(pickerDefaults.pickerTopic, 'all');
+  assert.equal(pickerDefaults.pickerIncludeRound50, true);
+  const savedPicker = sanitizeSettings({
+    pickerFilter: 'sms', pickerAccuracy: 'partial', pickerTopic: 'mmc5', pickerIncludeRound50: false,
+  });
+  assert.equal(savedPicker.pickerFilter, 'sms');
+  assert.equal(savedPicker.pickerAccuracy, 'partial');
+  assert.equal(savedPicker.pickerTopic, 'mmc5');
+  assert.equal(savedPicker.pickerIncludeRound50, false);
+  const badPicker = sanitizeSettings({ pickerFilter: 'nope', pickerAccuracy: 'x', pickerTopic: 'nope', pickerIncludeRound50: 'yes' });
+  assert.equal(badPicker.pickerFilter, 'all');
+  assert.equal(badPicker.pickerAccuracy, 'all');
+  assert.equal(badPicker.pickerTopic, 'all');
+  assert.equal(badPicker.pickerIncludeRound50, true);
+  assert.equal(sanitizeSettings({ pickerTopic: 'gte' }).pickerTopic, 'gte');
 });
 
 test('round 23: last ROM entry is validated and survives a store round trip', () => {

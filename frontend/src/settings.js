@@ -10,6 +10,7 @@ import {
 } from './input.js';
 import { DEFAULT_SYSTEM_ID, findSystem } from './systems.js';
 import { SLOT_COUNT } from './save-states.js';
+import { ROM_FILTERS, ROM_ACCURACY, ROM_TOPICS } from './rom-picker.js';
 
 export const SETTINGS_KEY = 'polycore.v1.settings';
 export const GAMEPAD_MAP_SYSTEM_IDS = Object.freeze(['nes', 'gb', 'sms']);
@@ -59,6 +60,11 @@ export function defaultSettings() {
     rumbleEnabled: true, // Game Boy rumble -> controller / phone vibration
     lastRom: null, // last loaded user/test ROM for the start hint (no auto-start)
     favorites: [], // favourite test ROM paths from the picker (localStorage only)
+    // Round 47: picker filter choices survive a reload (chosen systems/topics).
+    pickerFilter: 'all',
+    pickerAccuracy: 'all',
+    pickerTopic: 'all',
+    pickerIncludeRound50: true,
   };
 }
 
@@ -135,6 +141,10 @@ export function sanitizeSettings(raw) {
   if (typeof raw.rumbleEnabled === 'boolean') out.rumbleEnabled = raw.rumbleEnabled;
   out.lastRom = sanitizeLastRom(raw.lastRom);
   out.favorites = sanitizeFavorites(raw.favorites);
+  if (ROM_FILTERS.includes(raw.pickerFilter)) out.pickerFilter = raw.pickerFilter;
+  if (ROM_ACCURACY.includes(raw.pickerAccuracy)) out.pickerAccuracy = raw.pickerAccuracy;
+  if (raw.pickerTopic === 'all' || ROM_TOPICS.includes(raw.pickerTopic)) out.pickerTopic = raw.pickerTopic;
+  if (typeof raw.pickerIncludeRound50 === 'boolean') out.pickerIncludeRound50 = raw.pickerIncludeRound50;
   return out;
 }
 

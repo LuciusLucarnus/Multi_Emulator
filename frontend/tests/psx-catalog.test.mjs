@@ -871,7 +871,9 @@ test('round 44: frontend catalog adds the three R50 programs with r50 markers, t
   for (const term of ['romPickerR50', 'includeRound50', 'e.romPickerR50', 'result.counts']) {
     assert.ok(app.includes(term), `app.js wires ${term}`);
   }
-  assert.match(app, /includeRound50: true/, 'R50 switch state starts on');
+  assert.match(app, /includeRound50: s\.pickerIncludeRound50 !== false/, 'R50 switch state is read from the saved settings (default on)');
+  const settings = readFileSync(new URL('../src/settings.js', import.meta.url), 'utf8');
+  assert.match(settings, /pickerIncludeRound50: true/, 'R50 switch default is on');
   for (const lang of ['de', 'en']) {
     for (const key of ['romPicker.r50Toggle', 'romPicker.r50Hint', 'romPicker.r50ToggleAria']) {
       assert.ok(STRINGS[lang][key] && STRINGS[lang][key].length > 5, `${lang} has ${key}`);

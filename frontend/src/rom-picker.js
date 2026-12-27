@@ -3,6 +3,7 @@
 // so node:test covers filtering, counts and the empty-result case.
 
 import { NES_MAPPER_BY_ID, mapperStatus } from './nes-mappers.js';
+import { STRINGS } from './i18n.js';
 
 export const ROM_GROUPS = Object.freeze(['nes', 'gb', 'sms', 'psx']);
 export const ROM_FILTERS = Object.freeze(['all', 'favorites', ...ROM_GROUPS]);
@@ -38,7 +39,7 @@ export const ACCURACY_LABEL_KEYS = Object.freeze({
 // round 37: PSX GTE programs, Grafik/Vektorrechnung; round 38: PSX TLB/MMU
 // and cache programs; round 39: PSX GTE->GPU 3D programs, topic 3d; round 40:
 // PSX debug-counter programs (dbg-*.hex), topic debug).
-export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'spu', 'gte', '3d', 'debug', 'tlb', 'cache', 'mapper', 'mmc3', 'timing', 'mmc5']);
+export const ROM_TOPICS = Object.freeze(['savestate', 'audio', 'spu', 'gte', '3d', 'debug', 'tlb', 'cache', 'mapper', 'mmc3', 'timing', 'mmc5', 'dma', 'cd', 'video', 'io', 'accuracy']);
 export const TOPIC_LABEL_KEYS = Object.freeze({
   savestate: 'romPicker.topicSaveState',
   audio: 'romPicker.topicAudio',
@@ -52,6 +53,11 @@ export const TOPIC_LABEL_KEYS = Object.freeze({
   mmc3: 'romPicker.topicMmc3',
   timing: 'romPicker.topicTiming',
   mmc5: 'romPicker.topicMmc5',
+  dma: 'romPicker.topicDma',
+  cd: 'romPicker.topicCd',
+  video: 'romPicker.topicVideo',
+  io: 'romPicker.topicIo',
+  accuracy: 'romPicker.topicAccuracy',
 });
 
 // Extra search words per group, so "gameboy", "gg", "sega" or "mapper" work.
@@ -76,6 +82,11 @@ const TOPIC_TERMS = Object.freeze({
   mmc3: 'mmc3 irq revision rev a b c mc-acc prescaler a12 reload lockout scanline',
   timing: 'timing ntsc pal dendy byte 12 tv system region vblank nmi',
   mmc5: 'mmc5 exram extended attributes extended attribute fill nametable vertical split split-fetch fetch scroll fine-x prefetch multiplier pcm pulse snoop bank arbitration gleichtakt conflict same-dot',
+  dma: 'dma transfer channel dma3 dma4 dma6',
+  cd: 'cd cd-rom cdda xa disc disk laufwerk',
+  video: 'video vdp mdec vram display bild',
+  io: 'io input output ein ausgabe memory card memcard speicherkarte',
+  accuracy: 'accuracy genauigkeit timing model modell',
 });
 
 /** Lowercase, strip diacritics and collapse whitespace for tolerant search. */
@@ -91,17 +102,21 @@ export function searchTokens(query) {
   return normalizeSearch(query).split(/\s+/).filter(Boolean);
 }
 
-/** Search haystack of one catalog entry (file, both texts, group, topic, summary). */
+/** Search haystack of one catalog entry (name, both texts, system, topic, topic labels, summary). */
 export function romHaystack(entry) {
+  const topicKey = TOPIC_LABEL_KEYS[entry.topic];
+  const topicLabels = topicKey ? `${STRINGS.de[topicKey] || ''} ${STRINGS.en[topicKey] || ''}` : '';
   return normalizeSearch([
     entry.path,
     entry.file,
+    entry.name || '',
     entry.de,
     entry.en,
     entry.group,
     GROUP_TERMS[entry.group] || '',
     entry.topic || '',
     TOPIC_TERMS[entry.topic] || '',
+    topicLabels,
     entry.summary?.de || '',
     entry.summary?.en || '',
     entry.keywords || '',
@@ -117,14 +132,17 @@ export function matchesRom(entry, tokens) {
 /**
  * Round 43: filter the selectable CD test images (tests/psx/images/) by the
  * picker query. They belong to the PSX group and count as exact; the
- * favourites filter, other systems and non-exact accuracy chips show none.
+ * favourites filter, other systems, non-exact accuracy chips and topic chips
+ * show none.
  */
-export function filterCdImages(images, { query = '', filter = 'all', accuracy = 'all' } = {}) {
+export function filterCdImages(images, { query = '', filter = 'all', accuracy = 'all', topic = 'all' } = {}) {
   const tokens = searchTokens(query);
   const activeFilter = ROM_FILTERS.includes(filter) ? filter : 'all';
   const activeAccuracy = ROM_ACCURACY.includes(accuracy) ? accuracy : 'all';
+  const activeTopic = topic === 'all' || ROM_TOPICS.includes(topic) ? topic : 'all';
   if (activeFilter === 'favorites' || (activeFilter !== 'all' && activeFilter !== 'psx')) return [];
   if (activeAccuracy !== 'all' && activeAccuracy !== 'exact') return [];
+  if (activeTopic !== 'all') return [];
   return (Array.isArray(images) ? images : []).filter((entry) => matchesRom(entry, tokens));
 }
 
@@ -165,12 +183,14 @@ export function filterRomCatalog(catalog, {
   query = '',
   filter = 'all',
   accuracy = 'all',
+  topic = 'all',
   favorites = [],
   includeRound50 = true,
 } = {}) {
   const tokens = searchTokens(query);
   const activeFilter = ROM_FILTERS.includes(filter) ? filter : 'all';
   const activeAccuracy = ROM_ACCURACY.includes(accuracy) ? accuracy : 'all';
+  const activeTopic = topic === 'all' || ROM_TOPICS.includes(topic) ? topic : 'all';
   const includeR50 = includeRound50 !== false;
   // Round 44: the Round 50 core catalog is off by default; the frontend
   // switch "R50 programs" (default on) controls whether the `r50` entries are
@@ -179,6 +199,14 @@ export function filterRomCatalog(catalog, {
   const favoriteSet = favorites instanceof Set ? favorites : new Set(Array.isArray(favorites) ? favorites : []);
   const counts = groupCounts(source);
   const accCounts = accuracyCounts(source);
+  const topicCounts = { all: source.length };
+  for (const id of ROM_TOPICS) topicCounts[id] = 0;
+  for (const entry of source) {
+    if (typeof entry.topic === 'string' && Object.prototype.hasOwnProperty.call(topicCounts, entry.topic)) {
+      topicCounts[entry.topic] += 1;
+    }
+  }
+  const topics = ROM_TOPICS.filter((id) => topicCounts[id] > 0);
   const favoriteCount = source.filter((entry) => favoriteSet.has(entry.path)).length;
   const groups = [];
   let matches = 0;
@@ -188,6 +216,7 @@ export function filterRomCatalog(catalog, {
       if (entry.group !== id) return false;
       if (activeFilter === 'favorites' && !favoriteSet.has(entry.path)) return false;
       if (activeAccuracy !== 'all' && romAccuracy(entry) !== activeAccuracy) return false;
+      if (activeTopic !== 'all' && entry.topic !== activeTopic) return false;
       return matchesRom(entry, tokens);
     });
     matches += entries.length;
@@ -198,11 +227,14 @@ export function filterRomCatalog(catalog, {
     tokens,
     filter: activeFilter,
     accuracy: activeAccuracy,
+    topic: activeTopic,
     includeRound50: includeR50,
     total: source.length,
     matches,
     counts,
     accuracyCounts: accCounts,
+    topicCounts,
+    topics,
     favoriteCount,
     groups,
   };

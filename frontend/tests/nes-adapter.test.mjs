@@ -1265,6 +1265,96 @@ test('round 30: live MMC5A pins/strobes/timer and APU frameStatusReads/irqPollDe
   assert.equal(apuCore.nes.apu.frameStatusReads[0].cycle, 1234);
 });
 
+test('round 47: NES adapter exposes PPU sprite-0/left-8 and APU frame counter, sweep and DMC fields', async () => {
+  const core = await bootDemo({ options: { audio: false } });
+  const ppu = core.nes.ppu;
+  ppu.status = 0x40;
+  ppu.mask = 0x18; // BG + sprites on, left-8 background and sprites hidden
+  const debugPpu = core.getDebugSnapshot().ppu;
+  const gfx = core.getGraphicsSnapshot();
+  assert.equal(debugPpu.sprite0Hit, true);
+  assert.equal(debugPpu.sprite0HitLine, null, 'core does not record the hit line');
+  assert.equal(debugPpu.sprite0HitDot, null, 'core does not record the hit dot');
+  assert.equal(debugPpu.left8Background, false);
+  assert.equal(debugPpu.left8Sprites, false);
+  assert.equal(gfx.sprite0Hit, true);
+  assert.equal(gfx.sprite0HitLine, null);
+  assert.equal(gfx.sprite0HitDot, null);
+  assert.equal(gfx.left8Background, false);
+  assert.equal(gfx.left8Sprites, false);
+  ppu.mask = 0x1e;
+  assert.equal(core.getGraphicsSnapshot().left8Background, true);
+  assert.equal(core.getGraphicsSnapshot().left8Sprites, true);
+  ppu.mask = 0x1a;
+  assert.equal(core.getGraphicsSnapshot().left8Background, true);
+  assert.equal(core.getGraphicsSnapshot().left8Sprites, false);
+  ppu.status = 0;
+  assert.equal(core.getGraphicsSnapshot().sprite0Hit, false);
+  // If a core ever provides the hit position, copy it unchanged.
+  ppu.sprite0HitLine = 123;
+  ppu.sprite0HitDot = 45;
+  assert.equal(core.getGraphicsSnapshot().sprite0HitLine, 123);
+  assert.equal(core.getGraphicsSnapshot().sprite0HitDot, 45);
+  delete ppu.sprite0HitLine;
+  delete ppu.sprite0HitDot;
+
+  const apu = core.nes.apu;
+  apu.writeReg(0x4017, 0x80); // 5-step mode (applied after the 3/4-cycle reset delay)
+  for (let i = 0; i < 6; i++) apu.step(1);
+  apu.writeReg(0x4000, 0xbf);
+  apu.writeReg(0x4001, 0x81); // enable sweep, shift 1
+  apu.writeReg(0x4002, 0x78);
+  apu.writeReg(0x4003, 0x0c); // period $478
+  apu.writeReg(0x4005, 0x81);
+  apu.writeReg(0x4006, 0x00);
+  apu.writeReg(0x4007, 0x08); // period $000 -> sweep unit mutes the channel
+  apu.dmc.bytesRemaining = 17;
+  apu.dmc.currentAddress = 0xc040;
+  apu.dmc.dmaActive = true;
+  apu.dmc.dmaPending = false;
+  apu.dmc.lastDmaCycles = 3;
+  const mixer = core.getGraphicsSnapshot().apuMixer;
+  assert.equal(mixer.frameMode5, true);
+  assert.equal(mixer.frameIrq, apu.frameIrq);
+  assert.equal(mixer.pulse1.sweepTarget, apu.pulse1.sweepTarget());
+  assert.equal(mixer.pulse1.sweepTarget, 0x478 + (0x478 >> 1), 'period $478 plus shift-1 change');
+  assert.equal(mixer.pulse1.muted, false);
+  assert.equal(mixer.pulse1.period, 0x478);
+  assert.equal(mixer.pulse2.sweepTarget, apu.pulse2.sweepTarget());
+  assert.equal(mixer.pulse2.sweepTarget, 0);
+  assert.equal(mixer.pulse2.muted, true, 'period < 8 mutes pulse 2');
+  assert.equal(mixer.dmc.length, 17);
+  assert.equal(mixer.dmc.address, 0xc040);
+  assert.equal(mixer.dmc.dmaActive, true);
+  assert.equal(mixer.dmc.dmaHaltCyclesRunning, true);
+  assert.equal(mixer.dmc.dmaPending, false);
+  assert.equal(mixer.dmc.lastDmaCycles, 3);
+  // Overflow sweep target > $7FF mutes the channel in the live core.
+  apu.writeReg(0x4002, 0xff);
+  apu.writeReg(0x4003, 0x0f); // period $7FF
+  apu.writeReg(0x4001, 0x87); // add shift 7 on $7FF -> $80E
+  const overflow = core.getGraphicsSnapshot().apuMixer.pulse1;
+  assert.equal(overflow.sweepTarget, apu.pulse1.sweepTarget());
+  assert.equal(overflow.sweepTarget, 0x80e);
+  assert.equal(overflow.muted, true);
+  apu.dmc.dmaActive = false;
+  apu.dmc.dmaPending = true;
+  const idle = core.getGraphicsSnapshot().apuMixer.dmc;
+  assert.equal(idle.dmaHaltCyclesRunning, false);
+  assert.equal(idle.dmaPending, true);
+  // A partial APU object without the new fields keeps them missing (no invented zeros).
+  const original = core.nes.apu;
+  core.nes.apu = { ...original, pulse1: null, pulse2: null, dmc: null };
+  try {
+    const partial = core.getGraphicsSnapshot().apuMixer;
+    assert.equal('pulse1' in partial, false);
+    assert.equal('pulse2' in partial, false);
+    assert.equal('dmc' in partial, false);
+  } finally {
+    core.nes.apu = original;
+  }
+});
+
 test('round 31: NES debug snapshot separates the tick counter and the absolute cycle timeline', async () => {
   const { rom } = makeProgram();
   const core = await createCore({ system: NES, rom, options: { audio: false } });
