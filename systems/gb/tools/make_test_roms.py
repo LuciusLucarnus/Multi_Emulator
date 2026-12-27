@@ -11209,6 +11209,54 @@ def make_apu_round44_wave_dc_test():
                      code=code, code_limit=0x1000)
 
 
+def make_apu_round47_test(cgb):
+    """Round 47 golden-WAV ROMs (one DMG, one CGB): all four channels mixed
+    (CH1 sweep/envelope, CH2 pulse, CH3 wave, CH4 noise), NR50=0x77/NR51=0xFF,
+    LCD off, sets 0xC010=0x5A and loops. The C++ test renders 0.25 s from the
+    core, decimates to mono 22.05 kHz 8-bit and pins the golden WAV hash."""
+    a = Asm()
+    a.di(); a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)  # LCD off
+    a.ldh_to(0x26); a.ldh_to(0x04)
+    a.ld_a_n(0x80); a.ldh_to(0x26)
+    a.ld_a_n(0x77); a.ldh_to(0x24)
+    a.ld_a_n(0xFF); a.ldh_to(0x25)
+    # CH1: sweep pace 1 add shift 1, duty 50%, volume 15 down period 1.
+    a.ld_a_n(0x11); a.ldh_to(0x10)
+    a.ld_a_n(0x80); a.ldh_to(0x11)
+    a.ld_a_n(0xF1); a.ldh_to(0x12)
+    a.xor_a(); a.ldh_to(0x13)
+    a.ld_a_n(0x86); a.ldh_to(0x14)
+    # CH2: continuous 50% pulse at 0x500, volume 15 down period 2.
+    a.ld_a_n(0x80); a.ldh_to(0x16)
+    a.ld_a_n(0xF2); a.ldh_to(0x17)
+    a.xor_a(); a.ldh_to(0x18)
+    a.ld_a_n(0x85); a.ldh_to(0x19)
+    # Wave RAM ramp 0x01, 0x23, 0x45, ...; CH3 100% at 0x600.
+    a.ld_hl_nn(0xFF30); a.ld_b_n(16); a.ld_a_n(0x01)
+    a.label("wave_fill")
+    a.ld_hl_inc_a()
+    a.add_a_n(0x22)
+    a.dec_b(); a.jr_nz("wave_fill")
+    a.ld_a_n(0x80); a.ldh_to(0x1A)
+    a.ld_a_n(0xFF); a.ldh_to(0x1B)
+    a.ld_a_n(0x20); a.ldh_to(0x1C)
+    a.xor_a(); a.ldh_to(0x1D)
+    a.ld_a_n(0x86); a.ldh_to(0x1E)
+    # CH4 noise volume 15, divisor 0 shift 3, no length.
+    a.ld_a_n(0x00); a.ldh_to(0x20)
+    a.ld_a_n(0xF0); a.ldh_to(0x21)
+    a.ld_a_n(0x30); a.ldh_to(0x22)
+    a.ld_a_n(0x80); a.ldh_to(0x23)
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    a.label("done"); a.jr("done")
+    code = a.link()
+    return build_rom(32768, title="APU47CGB" if cgb else "APU47DMG",
+                     cart_type=0x00, rom_size_code=0x00, ram_size_code=0x00,
+                     cgb_flag=0x80 if cgb else 0x00,
+                     code=code, code_limit=0x1000)
+
+
 def make_mbc5_rumble_large_round44_test():
     """Round 44 MBC5+RAM+BATTERY+RUMBLE (type 0x1E) at the full 8 MiB
     (512 ROM banks, 9-bit banking) with 64 KiB RAM (8 banks). Checks 0x4000,
@@ -11723,6 +11771,8 @@ def main():
         "apu_round44_frame_test.gb": make_apu_round44_frame_test(),
         "apu_round44_wave_dc_test.gb": make_apu_round44_wave_dc_test(),
         "mbc5_rumble_large_round44_test.gb": make_mbc5_rumble_large_round44_test(),
+        "apu_round47_dmg_test.gb": make_apu_round47_test(False),
+        "apu_round47_cgb_test.gb": make_apu_round47_test(True),
     }
     for name, data in roms.items():
         if name in skip:

@@ -97,9 +97,9 @@ void PPU::reset(bool cgb, bool compat, bool post_boot) {
     window_wx_pending_ = 0;
     bg_glitch_pixel_pending_ = 0;
     pixel_x_ = 0;
-    first_pixel_dot_ = int16_t(kMode2End + 12);
+    first_pixel_dot_ = int16_t(kMode2End + kMode3StartupDots);
     stall_dots_ = 0;
-    mode3_length_ = 172;
+    mode3_length_ = kMode3BaseDots;
     lcd_first_frame_ = 0;
     lcd_off_glitch_ = 0;
     lcd_off_held_ = 0;
@@ -437,6 +437,7 @@ void PPU::write_vram(uint16_t addr, uint8_t value) {
 }
 
 void PPU::corrupt_oam_row(bool read) {
+    if (!oam_bug_enabled_) return;
     if (cgb_ || compat_ || !lcd_enabled() || mode_ != 2) return;
     // Round 33 decision: Pan Docs "OAM Corruption Bug" governs this model.
     // During mode 2 OAM is 20 rows of 8 bytes and the PPU reads one row per
@@ -682,9 +683,9 @@ void PPU::reset_oam_scan() {
     window_wx_pending_ = 0;
     bg_glitch_pixel_pending_ = 0;
     pixel_x_ = 0;
-    first_pixel_dot_ = int16_t(kMode2End + 12);
+    first_pixel_dot_ = int16_t(kMode2End + kMode3StartupDots);
     stall_dots_ = 0;
-    mode3_length_ = 172;
+    mode3_length_ = kMode3BaseDots;
     bg_fifo_head_ = 0;
     bg_fifo_count_ = 0;
     bg_discard_ = 0;
@@ -952,8 +953,9 @@ void PPU::begin_mode3() {
     bg_fifo_count_ = 0;
     obj_fifo_count_ = 0;
     sprite_pending_valid_ = 0;
-    first_pixel_dot_ = int16_t(kMode2End + 12 + (scx_ & 7));
-    mode3_length_ = int16_t(160 + 12 + (scx_ & 7));
+    first_pixel_dot_ = int16_t(kMode2End + kMode3StartupDots +
+                                 int(scx_ & 7) * kScxFinePenaltyDots);
+    mode3_length_ = int16_t(kMode3BaseDots + int(scx_ & 7) * kScxFinePenaltyDots);
     // Pan Docs "Window": on monochrome systems WX=166 does not show one
     // right-edge pixel; the window spans the entire screen but is offset
     // vertically by one scanline. Line WY stays BG; from LY=WY+1 the full
@@ -972,7 +974,8 @@ void PPU::begin_mode3() {
         bg_fetch_offset_ = 0;
         init_bg_fetcher(true);
         stall_dots_ = 6;
-        first_pixel_dot_ = int16_t(kMode2End + 12 + (scx_ & 7) + 6);
+        first_pixel_dot_ = int16_t(kMode2End + kMode3StartupDots +
+                                  int(scx_ & 7) * kScxFinePenaltyDots + 6);
     }
     set_mode(3);
 }
@@ -1663,9 +1666,9 @@ void PPU::deserialize_legacy(StateIO& s, int layout) {
         window_started_ = 0;
         window_line_counted_ = 0;
         pixel_x_ = 0;
-        first_pixel_dot_ = int16_t(kMode2End + 12);
+        first_pixel_dot_ = int16_t(kMode2End + kMode3StartupDots);
         stall_dots_ = 0;
-        mode3_length_ = 172;
+        mode3_length_ = kMode3BaseDots;
         stat_write_value_ = 0;
         stat_write_ticks_ = 0;
     }

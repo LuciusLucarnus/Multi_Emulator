@@ -1,7 +1,46 @@
-# PolyCore GB – Handoff (Runde 46)
+# PolyCore GB – Handoff (Runde 47)
 
-Stand: Branch `main`, Basis `24e4593` + Runde 46. Geltungsbereich: nur
-`systems/gb/` (Kern, Tests, WASM, Doku); kein Frontend, kein NES/PSX.
+Stand: Branch `main`, Basis `c5dfa5d` + Runde 47. Geltungsbereich: nur
+`systems/gb/` (Kern, Tests, WASM, Doku); kein Frontend, kein NES/SMS/PSX.
+
+## Runde 47 (PPU-Zeiten, OAM-Bug-Schalter, Doppeltempo, Ton-Golden)
+
+- **PPU-Zeilenphasen als benannte Konstanten:** `PPU::kMode2Dots`/`kMode2End`
+  (80), `kMode3PixelDots` (160), `kMode3StartupDots` (12), `kMode3BaseDots`
+  (172), `kScxFinePenaltyDots` (1 pro `SCX & 7`), `kMode3End` (252),
+  `kHBlankBaseDots` (204), `kCyclesPerLine` (456), mit `static_assert`s;
+  `begin_mode3`/`reset` nutzen die Konstanten (Mode 3 = 172 + SCX-Fine,
+  HBlank = 456 − 80 − Mode 3). Quellen Pan Docs, gbdev, Mooneye; Status in
+  `systems/gb/MODEL.md` als Modellwert/Annahme.
+- **OAM-Scan-Bug als eigener Schalter:** `PPU::set_oam_bug_enabled(bool)` /
+  `oam_bug_enabled()`, Standard an; `corrupt_oam_row` prüft den Schalter.
+  Blockiertes Lesen in Mode 2 liefert weiter $FF, korrumpiert bei „an“ die
+  gescannte Zeile (Pan-Docs-Formel) und bei „aus“ nicht. Host-/Modellschalter
+  wie Color Correction: nicht im Save-State, GB27 v10 / 14325 Byte bleibt.
+- **CGB-Doppeltempo-Bildpfad:** Test pinnt 1 normaler M-Cycle = 4 PPU-Dots,
+  1 Doppeltempo-M-Cycle = 2 PPU-Dots (halbierte Dots je Tick), 2 schnelle
+  Ticks = 1 normaler Tick, SCX-Fine 5 ergibt in beiden Modi Mode 3 = 177 Dots,
+  eine volle Frame-Strecke sind 17556 normale M-Cycles (70224 Dots) bzw.
+  35112 schnelle M-Cycles, und der komplette Framebuffer ist byteidentisch.
+- **Ton-Referenzen:** Zwei neue ROMs `apu_round47_dmg_test.gb` und
+  `apu_round47_cgb_test.gb` (erzeugt von `make_test_roms.py`, nur in
+  `build/roms`; Mischung aller vier Kanäle CH1-Sweep, CH2-Puls, CH3-Welle,
+  CH4-Rauschen, NR50=0x77, NR51=0xFF, LCD aus). Der Test rendert 0,25 s aus
+  dem Kern, mittelt je zwei 44,1-kHz-Stereo-Frames zu einem Sample und baut
+  daraus ein Mono-WAV mit 22,05 kHz, 8 Bit, 5512 PCM-Bytes (Datei je 5556 B):
+  `systems/gb/tests/golden/round47_dmg.wav` (FNV-1a-64 `0xe146a338855e5de0`)
+  und `round47_cgb.wav` (`0x41e3e0d3d308a22c`). Der Test vergleicht Hash und
+  Bytes der Golden-Datei mit dem Neurender (Generator: `GB_TEST_WRITE_GOLDEN=1`).
+- **Tests:** neuer `systems/gb/tests/test_round47.cpp` (4 Tests): Konstanten
+  und Mode-/HBlank-Längen für SCX-Fine 0..7, OAM-Bug-Schalter an/aus/wieder an,
+  Doppeltempo-Bildpfad, Golden-WAV-Hashes. Alte 457 Tests bleiben grün:
+  **461 Tests / 1.114.778 Checks / 0 Fehler** (vorher 457 / 1.114.556).
+- **Prüfläufe:** Konformität **16 ROMs / 4292 Fälle / 13 OK / 3 MODEL /
+  0 FAIL**; `statecheck.mjs tests/roms/gb` **83 OK, 0 FAIL**; `npm run
+  roms:check` **342 Dateien = 342 Einträge (116 NES, 83 GB, 31 SMS/GG,
+  112 PSX), 0 fehlend, 0 überzählig**; WASM neu gebaut `gb_core.wasm`
+  **255.804 Byte**, `gb_core.mjs` 21.171 Byte (Vergleich vorher 255.726 B);
+  Root-`npm test` **1661 Tests / 1661 bestanden / 0 Fehler** (698 s).
 
 ## Runde 46 (Modellwerte absichern, Rewind komprimieren)
 

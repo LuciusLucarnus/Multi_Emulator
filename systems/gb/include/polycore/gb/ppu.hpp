@@ -53,15 +53,28 @@ class PPU {
 public:
     static constexpr int kWidth = 160;
     static constexpr int kHeight = 144;
-    static constexpr int kCyclesPerLine = 456;
+    // Round 47 named line-phase constants. Pan Docs "Rendering" and "PPU
+    // modes" (mode 2 = 80 dots, mode 3 = 172 + SCX%8 dots, mode 0 fills the
+    // rest of the 456-dot line), gbdev "Scanline" and Mooneye timing tests.
+    // The dot grid is documented; exact sub-dot and per-pixel pipeline
+    // alignment remain model values (see systems/gb/MODEL.md).
+    static constexpr int kCyclesPerLine = 456;   // 70224 dots per frame
+    static constexpr int kMode2Dots = 80;        // OAM scan: 20 M-cycles, 2 dots per entry
+    static constexpr int kMode2End = kMode2Dots; // OAM scan -> pixel transfer
+    static constexpr int kMode3PixelDots = 160;  // one dot per visible pixel
+    static constexpr int kMode3StartupDots = 12; // first BG tile fetch before x=0
+    static constexpr int kMode3BaseDots = kMode3PixelDots + kMode3StartupDots;  // 172
+    static constexpr int kScxFinePenaltyDots = 1;  // extra dot per SCX & 7 (0..7)
+    static constexpr int kMode3End = kMode2End + kMode3BaseDots;  // 252 at fine SCX 0
+    static constexpr int kHBlankBaseDots = kCyclesPerLine - kMode3End;  // 204 at fine SCX 0
+    static_assert(kMode2End == 80 && kMode3BaseDots == 172, "Pan Docs line phases");
+    static_assert(kHBlankBaseDots == 204, "HBlank fills the 456-dot line");
     // First line after LCD on (DMG silicon, Mooneye lcdon_timing-GS): the
     // internal OAM scan still lasts 80 dots, but STAT reads mode 0 and OAM is
     // not blocked; the DMG scanline is 454 dots (2-dot shorter HBlank). On CGB
     // hardware (CGB mode and DMG compatibility mode) the first line is a full
     // 456-dot line like every following line; only the hidden scan differs.
     static constexpr int kFirstLineLength = 454;
-    static constexpr int kMode2End = 80;   // OAM scan -> drawing
-    static constexpr int kMode3End = 252;  // drawing -> HBlank
     // CGB extra-OAM ($FEA0-$FEFF) hardware revisions. SameBoy memory.c and
     // which.gb: 0/A/B/C fold the address with ~0x18 (24 distinct bytes), D
     // folds 0xC0-0xFF onto 0xF0-0xFF (48 distinct bytes), E/AGB/GBP return
@@ -172,6 +185,14 @@ public:
     // Round 44: automatic STAT mode-edge delay is one CPU M-cycle, i.e.
     // 4 base dots at normal speed and 2 base dots in CGB double speed.
     void set_double_speed(bool enabled) { double_speed_ = enabled; }
+    // Round 47: own model switch for the DMG OAM scan corruption bug
+    // (Pan Docs "OAM Corruption Bug"): blocked CPU reads/writes of OAM or
+    // $FEA0-$FEFF during mode 2 corrupt the row scanned in that M-cycle.
+    // Default on (DMG silicon behaviour); CGB and CGB-DMG-compat never
+    // corrupt. Host/model setting like color correction: not serialized, so
+    // the GB27 v10 save-state layout stays unchanged.
+    void set_oam_bug_enabled(bool enabled) { oam_bug_enabled_ = enabled; }
+    bool oam_bug_enabled() const { return oam_bug_enabled_; }
 
     bool lcd_enabled() const { return (lcdc_ & 0x80) != 0; }
     uint8_t mode() const { return mode_; }
@@ -262,6 +283,7 @@ private:
     bool cgb_ = false;
     bool compat_ = false;
     bool color_correction_ = false;
+    bool oam_bug_enabled_ = true;
 
     // Registers
     uint8_t lcdc_ = 0;
@@ -358,9 +380,9 @@ private:
     uint8_t window_wx_pending_ = 0;      // WX changed after window start
     uint8_t bg_glitch_pixel_pending_ = 0;  // insert colour-0 pixel
     int16_t pixel_x_ = 0;               // next pixel to emit
-    int16_t first_pixel_dot_ = kMode2End + 12;
+    int16_t first_pixel_dot_ = kMode2End + kMode3StartupDots;
     int16_t stall_dots_ = 0;            // remaining window/sprite fetch stall dots
-    int16_t mode3_length_ = 172;        // duration of the current/last mode 3
+    int16_t mode3_length_ = kMode3BaseDots;  // duration of the current/last mode 3
 
     // LCD enable/disable quirks: first frame blank after enable, DMG glitch
     // frame after a mid-frame disable, CGB last-frame hold while off.

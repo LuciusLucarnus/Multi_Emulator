@@ -1,4 +1,4 @@
-# PolyCore GB – Modellwerte (Runde 46)
+# PolyCore GB – Modellwerte (Runde 47)
 
 Diese Liste sammelt die Werte im GB-Kern, die **keine** direkt belegte
 Silizium-Messung haben. Jeder Wert steht als benannte Konstante mit
@@ -47,6 +47,21 @@ tatsächlichen Kernwerte DMG 33 kHz / CGB 24 kHz.
   6..18).
 - Die drei neuen APU-ROMs sind ehrlich `MODEL` (Modellwerte ohne Primärquelle);
   der Lauf zeigt **16 ROMs / 4292 Fälle / 13 OK / 3 MODEL / 0 FAIL**.
+
+## PPU-Zeilenphasen (Runde 47)
+
+Die Zeile hat 456 Dots (70224 Dots pro Frame). Der Kern nutzt benannte
+Konstanten in `ppu.hpp`; die Dots sind durch Pan Docs, gbdev und Mooneye
+belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
+
+| Wert | Konstante | Wert | Quellen | Status |
+| --- | --- | ---: | --- | --- |
+| OAM-Scan (Modus 2) | `PPU::kMode2Dots` / `kMode2End` | **80 Dots** (20 M-Cycles, 2 Dots pro OAM-Eintrag) | Pan Docs „Rendering“/„PPU modes: Mode 2 (OAM Scan)“; gbdev „Scanline“; Mooneye `lcdon_timing`/`stat_irq_blocking` | **Modellwert/Annahme** (Raster belegt, Sub-Dot nicht vermessen) |
+| Pixel-Transfer Basis (Modus 3) | `PPU::kMode3PixelDots` + `kMode3StartupDots` = `kMode3BaseDots` | **172 Dots** = 160 Pixel + 12 Dots Start-Fetch (ohne Fenster/Sprite) | Pan Docs „Rendering“: Mode 3 = 172 + (SCX & 7); gbdev „Scanline“; Mooneye `ppu_mode3` | **Modellwert/Annahme** (Startaufschlag als 12-Dot-Block) |
+| SCX-Feinwert-Aufschlag („SCX-Penalty“) | `PPU::kScxFinePenaltyDots` | **+1 Dot je `SCX & 7`** (0..7 Dots; Mode 3 = 172 + fine) | Pan Docs „Rendering“/„Background Scrolling“; gbdev; Mooneye `ppu_mode3` (SCX-Fine-Messungen) | **Modellwert/Annahme** (Raster belegt) |
+| HBlank (Modus 0) | `PPU::kHBlankBaseDots` | **204 Dots** bei SCX-Fine 0 ohne Fenster/Sprites (= 456 − 80 − 172); mit Fine/Strafen entsprechend kürzer | Pan Docs „Rendering“ (Mode 0 füllt die Zeile auf 456 Dots); Mooneye `hblank_ly_scx_timing` | **Modellwert/Annahme** |
+| Fenster-/Sprite-Strafen | Literale 6 Dots in `ppu.cpp` | Fenster **+6 Dots** (+5 bei WX=0 mit SCX%8≠0), je Sprite **+6 Dots** (Modell) | Pan Docs „Window“/„Rendering“; gbdev; Mooneye `window_*`/`sprite_*` | **Modellwert/Annahme** (Sprite-Detail-Strafen 6..11 nicht einzeln modelliert) |
+| OAM-Scan-Bug-Schalter | `PPU::oam_bug_enabled_` (`set_oam_bug_enabled()`) | Standard **an**; DMG-Modus-2-Fehlzugriffe (OAM/$FEA0-$FEFF) korrumpieren die gescannte Zeile; aus: keine Korruption, blockiertes Lesen bleibt $FF | Pan Docs „OAM Corruption Bug“; Mooneye `oam_bug-*`; SameBoy `GB_trigger_oam_bug_read` | **Modellwert/Annahme** (Host-/Modellschalter, nicht im Save-State; CGB/Kompatibilität korrumpieren nie) |
 
 ## Rewind-Format (Runde 46)
 
