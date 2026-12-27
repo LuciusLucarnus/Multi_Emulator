@@ -5,6 +5,10 @@ import {
   smsColorRGB,
   smsRgbHex,
   smsVdpMode,
+  SMS_VIDEO_MODE_NAMES,
+  smsVideoModeName,
+  smsSpriteLineLimit,
+  smsPsgAnalogSummary,
   decodeSmsSprites,
   smsSpriteFlags,
   smsRegisterRows,
@@ -67,11 +71,12 @@ test('smsColorRGB decodes SMS 6-bit and GG 12-bit CRAM colours', () => {
 
 test('smsVdpMode decodes Mode 4 and the TMS modes from R0/R1', () => {
   assert.equal(smsVdpMode([0x04, 0x40]), 4);
-  assert.equal(smsVdpMode([0x02, 0x00]), 3); // M3
-  assert.equal(smsVdpMode([0x00, 0x08]), 2); // M2
-  assert.equal(smsVdpMode([0x00, 0x10]), 1); // M1
+  assert.equal(smsVdpMode([0x00, 0x08]), 3); // M3 = R1.3
+  assert.equal(smsVdpMode([0x02, 0x00]), 2); // M2 = R0.1
+  assert.equal(smsVdpMode([0x00, 0x10]), 1); // M1 = R1.4
   assert.equal(smsVdpMode([0x00, 0x00]), 0);
   assert.equal(smsVdpMode([0x04, 0x10]), 4, 'Mode 4 wins over M1');
+  assert.equal(smsVdpMode([0x02, 0x08]), 3, 'M3 wins over M2 like systems/sms/Vdp.js');
 });
 
 test('decodeSmsSprites lists Mode 4 sprites with tile flags, zoom and early clock', () => {
@@ -196,6 +201,15 @@ function rowsFixture() {
       latchedChannel: 1,
       latchedType: 0,
       clockAcc: 7,
+      lowPassHz: 8000,
+      nonlinearDac: true,
+      ggVolume: 0,
+      analog: {
+        mixing: { divisor: 4 },
+        nonlinearDac: { enabled: true, curve: 'v*(1.5-0.5*v^3)' },
+        lowPass: { hz: 8000, alpha: 0.6796 },
+        ggVolume: { value: 0 },
+      },
     },
     z80: {
       registers: {
@@ -217,7 +231,7 @@ function rowsFixture() {
 
 test('smsRegisterRows decodes R0-R10 table bases, scroll, sprites and backdrop', () => {
   const rows = smsRegisterRows(rowsFixture());
-  assert.deepEqual(rows.map((r) => r[0]), ['Mode', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'VRAM read latch', 'GG CRAM latch']);
+  assert.deepEqual(rows.map((r) => r[0]), ['Mode', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'VRAM read latch', 'GG CRAM latch', 'Video mode', 'R1.6 blanking', 'Sprite line limit', 'PSG analog (info)']);
   assert.equal(rows[0][1], 'Mode 4');
   assert.match(rows[0][2], /display on · M4=1 M3=0 M2=0 M1=0 · 8px sprites/);
   assert.match(rows[1][2], /line IRQ enabled · hide left 8 on · H-lock on · V-lock off/);
@@ -289,7 +303,7 @@ test('smsLineIrqRows and smsScrollRows describe IRQ sources, status and scroll l
 
 test('smsPsgRows lists all four SN76489 channels, attenuation and GG stereo', () => {
   const rows = smsPsgRows(rowsFixture());
-  assert.deepEqual(rows.map((r) => r[0]), ['CH1 Tone', 'CH2 Tone', 'CH3 Tone', 'CH4 Noise', 'Stereo', 'Latch']);
+  assert.deepEqual(rows.map((r) => r[0]), ['CH1 Tone', 'CH2 Tone', 'CH3 Tone', 'CH4 Noise', 'Stereo', 'Latch', 'Analog model']);
   assert.equal(rows[0][1], '$1F0');
   assert.match(rows[0][2], /period 496 · volume 0 \(0 dB\) · output \+1\.00 · on/);
   assert.equal(rows[1][1], '$1A3');
@@ -608,4 +622,82 @@ test('smsPaletteGroups splits BG and sprite palettes with RGB hex and raw codes'
   assert.equal(smsColorRaw(cram, 'sms', 1), '$21');
   assert.equal(smsColorRaw(cram, 'sms', 33), '$21');
   assert.deepEqual(smsPaletteGroups(null).map((group) => group.entries.length), [16, 16]);
+});
+
+test('round 51: VDP rows show video modes, R1.6 blanking, sprite line limits and PSG analog info', () => {
+  assert.deepEqual(Object.keys(SMS_VIDEO_MODE_NAMES), ['0', '1', '2', '3', '4']);
+  assert.equal(smsVideoModeName(0), 'Graphics I');
+  assert.equal(smsVideoModeName(1), 'Text');
+  assert.equal(smsVideoModeName(2), 'Graphics II');
+  assert.equal(smsVideoModeName(3), 'Multicolor');
+  assert.equal(smsVideoModeName(4), 'Mode 4');
+  assert.equal(smsVideoModeName(9), 'not available');
+  assert.equal(smsSpriteLineLimit(4).limit, 8);
+  assert.equal(smsSpriteLineLimit(1).limit, 0);
+  assert.equal(smsSpriteLineLimit(0).limit, 4);
+  assert.equal(smsSpriteLineLimit(2).limit, 4);
+  assert.equal(smsSpriteLineLimit(3).limit, 4);
+
+  const rows = smsRegisterRows(rowsFixture());
+  assert.equal(rows[14][1], 'Mode 4 (SMS/GG)');
+  assert.match(rows[14][2], /M4=1 \(R0\.2\) · M3=0 \(R1\.3\) · M2=0 \(R0\.1\) · M1=0 \(R1\.4\) · SMS\/GG native/);
+  assert.equal(rows[15][1], 'display on');
+  assert.match(rows[15][2], /R1 bit 6 = 1 · display on: active pixels are drawn/);
+  assert.equal(rows[16][1], '8 sprites per line');
+  assert.match(rows[16][2], /up to 8 sprites per scanline drawn; the 9th and later set the sprite overflow flag · sprite overflow flag set/);
+  assert.equal(rows[17][1], 'ℹ model values');
+  assert.match(rows[17][2], /mixing = sum of four channels \/ 4/);
+  assert.match(rows[17][2], /nonlinear DAC curve v\*\(1\.5-0\.5\*v\^3\) \(\|v\| ≤ 1\)/);
+  assert.match(rows[17][2], /one-pole low-pass 8000 Hz \(alpha 0\.6796\)/);
+  assert.match(rows[17][2], /GG extra volume 0 \(0–15\)/);
+  const psgRows = smsPsgRows(rowsFixture());
+  assert.equal(psgRows[6][0], 'Analog model');
+  assert.equal(psgRows[6][1], 'ℹ model values');
+  assert.match(psgRows[6][2], /mixing = sum of four channels \/ 4/);
+
+  const makeRegs = (mode) => {
+    const r = new Uint8Array(16);
+    r[7] = 0x05;
+    if (mode === 0) r[1] = 0x40;
+    if (mode === 1) r[1] = 0x10;
+    if (mode === 2) { r[0] = 0x02; r[1] = 0x40; }
+    if (mode === 3) r[1] = 0x48;
+    return r;
+  };
+  const modeRows = (mode) => smsRegisterRows({ registers: makeRegs(mode), vdpState: { overflowFlag: false } });
+  const graphics1 = modeRows(0);
+  assert.equal(graphics1[14][1], 'Graphics I (mode 0)');
+  assert.match(graphics1[14][2], /TMS Graphics I: 32x24 name table/);
+  assert.equal(graphics1[16][1], '4 sprites per line');
+  assert.match(graphics1[16][2], /the 5th is dropped and sets the sprite overflow flag/);
+  const text = modeRows(1);
+  assert.equal(text[14][1], 'Text (mode 1)');
+  assert.match(text[14][2], /TMS Text: 40x24 characters/);
+  assert.equal(text[15][1], 'blanking');
+  assert.match(text[15][2], /R1 bit 6 = 0 · blanking: every line outputs the backdrop colour \(index 21\)/);
+  assert.equal(text[16][1], 'none (Text mode)');
+  assert.match(text[16][2], /no sprites are drawn/);
+  const graphics2 = modeRows(2);
+  assert.equal(graphics2[14][1], 'Graphics II (mode 2)');
+  assert.match(graphics2[14][2], /three pattern\/colour banks/);
+  assert.match(graphics2[14][2], /M2=1 \(R0\.1\)/);
+  assert.equal(graphics2[15][1], 'display on');
+  assert.equal(graphics2[16][1], '4 sprites per line');
+  const multicolor = modeRows(3);
+  assert.equal(multicolor[14][1], 'Multicolor (mode 3)');
+  assert.match(multicolor[14][2], /M3=1 \(R1\.3\)/);
+  assert.match(multicolor[14][2], /4x4 colour blocks/);
+  assert.equal(multicolor[16][1], '4 sprites per line');
+  // Missing snapshot fields stay "not available" and never invent values.
+  const bare = smsRegisterRows({ registers: makeRegs(0) });
+  assert.match(bare[16][2], /sprite overflow flag not available/);
+  assert.equal(bare[17][1], 'not available');
+  assert.match(bare[17][2], /PSG analog model values not available/);
+  const barePsg = smsPsgRows({ model: 'sms', psg: { tone: [0, 0, 0], volume: [0, 0, 0, 0] } });
+  assert.equal(barePsg[6][1], 'not available');
+  assert.match(barePsg[6][2], /PSG analog model values not available/);
+  assert.equal(smsPsgAnalogSummary(null), null);
+  assert.equal(smsPsgAnalogSummary({}), null);
+  assert.match(smsPsgAnalogSummary({ lowPassHz: 4000, nonlinearDac: false }), /mixing = sum of four channels \/ 4 · linear DAC \(nonlinear curve off\) · one-pole low-pass 4000 Hz · GG extra volume not available/);
+  assert.match(smsPsgAnalogSummary({ lowPassHz: 0, ggVolume: 4 }), /low-pass off \(0 Hz\) · GG extra volume 4 \(0–15\)/);
 });

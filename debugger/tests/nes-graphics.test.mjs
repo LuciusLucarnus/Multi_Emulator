@@ -22,6 +22,11 @@ import {
   mmc5ExramPage,
   mmc5SummaryRows,
   nesSystemRows,
+  nesMapperKindLabel,
+  nesMapperSupportCounts,
+  nesMapperSupportSummary,
+  nesMapperLookup,
+  nesMapperLookupRows,
   PATTERN_SIZE,
   SCREEN_WIDTH,
   SCREEN_HEIGHT,
@@ -905,4 +910,93 @@ test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and 
   const disabledRows = Object.fromEntries(disabled.map((row) => [row[0], row]));
   assert.equal(disabledRows.Split[1], 'off');
   assert.match(disabledRows['IRQ $5203/$5204'][2], /IRQ clear/);
+});
+
+test('round 45: mapper support rows and chosen-ID lookup cover implemented, fallback and unsupported', () => {
+  const table = Array.from({ length: 256 }, (_, id) => ({
+    id, supported: false, kind: 'unsupported', name: null,
+    reason: `no implementation is registered for mapper ${id}; createMapper rejects this id`,
+  }));
+  table[0] = { id: 0, supported: true, kind: 'implemented', name: 'NROM', reason: 'implemented and registered mapper' };
+  table[247] = {
+    id: 247, supported: true, kind: 'fallback', name: 'Mapper247',
+    reason: 'documented fallback: no public mapper 247 definition, uses the documented multicart fallback behaviour (not an exact implementation)',
+  };
+  const lookup = Array.from({ length: 0x1000 }, (_, id) => table[id] || {
+    id, supported: false, kind: 'unsupported', name: null,
+    reason: `no implementation is registered for mapper ${id}; createMapper rejects this id`,
+  });
+  const counts = { total: 256, implemented: 1, fallback: 1, unsupported: 254 };
+  const gfx = {
+    mirroring: 'horizontal',
+    mapper: { id: 0, name: 'NROM', support: table[0], supportTable: table, supportLookup: lookup, supportCounts: counts },
+    cartridge: { format: 'iNES', mapperId: 0, mapperName: 'NROM', prgRomSize: 32768, chrRomSize: 8192 },
+  };
+  assert.equal(nesMapperKindLabel('implemented'), 'implemented');
+  assert.equal(nesMapperKindLabel('fallback'), 'documented fallback');
+  assert.equal(nesMapperKindLabel('unsupported'), 'not supported');
+  assert.equal(nesMapperKindLabel('other'), 'not available');
+  assert.deepEqual(nesMapperSupportCounts(gfx.mapper), counts);
+  assert.deepEqual(nesMapperSupportCounts({ supportTable: table }), counts);
+  assert.equal(nesMapperSupportCounts({}), null);
+  assert.equal(nesMapperSupportSummary(counts), '1 implemented · 1 documented fallback · 254 unsupported (0–255)');
+  assert.equal(nesMapperSupportSummary(null), 'not available');
+
+  const system = Object.fromEntries(nesSystemRows(gfx).map(([name, value, desc]) => [name, [name, value, desc]]));
+  assert.equal(system['Mapper support'][1], 'implemented');
+  assert.match(system['Mapper support'][2], /implemented and registered mapper · table 0–255: 1 implemented · 1 documented fallback · 254 unsupported/);
+  const missingSupport = Object.fromEntries(nesSystemRows({ mapper: { id: 10, name: 'MMC4' } }).map(([name, value, desc]) => [name, [name, value, desc]]));
+  assert.equal(missingSupport['Mapper support'][1], 'not available');
+  assert.match(missingSupport['Mapper support'][2], /mapperSupportInfo is not available/);
+
+  const implemented = nesMapperLookup(gfx, '0');
+  assert.equal(implemented.kind, 'implemented');
+  assert.equal(implemented.label, 'implemented');
+  assert.equal(implemented.name, 'NROM');
+  assert.equal(implemented.reason, 'implemented and registered mapper');
+  const fallback = nesMapperLookup(gfx, 247);
+  assert.equal(fallback.kind, 'fallback');
+  assert.equal(fallback.label, 'documented fallback');
+  assert.equal(fallback.name, 'Mapper247');
+  assert.match(fallback.reason, /documented fallback: no public mapper 247 definition/);
+  const unsupported = nesMapperLookup(gfx, '999');
+  assert.equal(unsupported.kind, 'unsupported');
+  assert.equal(unsupported.id, 999);
+  assert.equal(unsupported.supported, false);
+  assert.match(unsupported.reason, /no implementation is registered for mapper 999; createMapper rejects this id/);
+  assert.equal(nesMapperLookup(gfx, '4095').kind, 'unsupported');
+  assert.match(nesMapperLookup(gfx, '4095').reason, /mapper 4095/);
+  const notInteger = nesMapperLookup(gfx, 'abc');
+  assert.equal(notInteger.kind, 'invalid');
+  assert.match(notInteger.reason, /is not an integer mapper ID/);
+  assert.equal(nesMapperLookup(gfx, '').kind, 'invalid');
+  assert.equal(nesMapperLookup(gfx, '4096').kind, 'invalid');
+  assert.match(nesMapperLookup(gfx, '4096').reason, /out of range/);
+  assert.equal(nesMapperLookup(null, '0').kind, 'unavailable');
+  assert.match(nesMapperLookup(null, '0').reason, /mapperSupportTable is not available/);
+
+  const implementedRows = nesMapperLookupRows(gfx, '0');
+  assert.deepEqual(implementedRows.map((row) => row[0]), ['Selected mapper', 'Support status', 'Reason']);
+  assert.equal(implementedRows[0][1], '#0 · NROM');
+  assert.match(implementedRows[0][2], /chosen mapper ID 0 · loaded ROM mapper #0 NROM/);
+  assert.equal(implementedRows[1][1], 'implemented');
+  assert.match(implementedRows[1][2], /implemented: an exact mapper is registered/);
+  assert.match(implementedRows[1][2], /table 0–255: 1 implemented · 1 documented fallback · 254 unsupported/);
+  const fallbackRows = nesMapperLookupRows(gfx, 247);
+  assert.equal(fallbackRows[1][1], 'documented fallback');
+  assert.match(fallbackRows[1][2], /not an exact mapper/);
+  const unsupportedRows = nesMapperLookupRows(gfx, 999);
+  assert.equal(unsupportedRows[0][1], '#999');
+  assert.equal(unsupportedRows[1][1], 'not supported');
+  assert.match(unsupportedRows[1][2], /not supported: createMapper rejects this ID with the reason below/);
+  assert.match(unsupportedRows[2][1], /no implementation is registered for mapper 999/);
+  assert.match(unsupportedRows[2][2], /core mapperSupportInfo\(999\)/);
+  const invalidRows = nesMapperLookupRows(gfx, 'x');
+  assert.equal(invalidRows[1][1], 'invalid ID');
+  // Table-only snapshot (no extended lookup): 0-255 works, larger IDs are unavailable.
+  const tableOnly = { mapper: { id: 0, name: 'NROM', support: table[0], supportTable: table, supportCounts: counts } };
+  assert.equal(nesMapperLookup(tableOnly, 247).kind, 'fallback');
+  assert.equal(nesMapperLookup(tableOnly, 300).kind, 'unavailable');
+  assert.match(nesMapperLookup(tableOnly, 300).reason, /no support entry for mapper 300/);
+  assert.equal(nesMapperLookupRows(null, '0')[1][1], 'not available');
 });

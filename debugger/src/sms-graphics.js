@@ -41,16 +41,91 @@ export function smsRgbHex(rgb) {
   return `#${hex2(rgb[0])}${hex2(rgb[1])}${hex2(rgb[2])}`;
 }
 
-/** VDP mode from R0/R1: 4 when M4 (R0.2) is set, else TMS mode 0-3. */
+/**
+ * VDP mode from R0/R1: 4 when M4 (R0.2) is set, else TMS mode 0-3.
+ * Same bit layout as systems/sms/Vdp.js: M3 = R1.3, M2 = R0.1, M1 = R1.4.
+ */
 export function smsVdpMode(registers) {
   const r = registers || [];
   const r0 = r[0] ?? 0;
   const r1 = r[1] ?? 0;
   if (r0 & 0x04) return 4;
-  if (r0 & 0x02) return 3;
-  if (r1 & 0x08) return 2;
+  if (r1 & 0x08) return 3;
+  if (r0 & 0x02) return 2;
   if (r1 & 0x10) return 1;
   return 0;
+}
+
+// Round 51: names of the active VDP video mode (TMS9918 modes 0-3 and Mode 4).
+export const SMS_VIDEO_MODE_NAMES = Object.freeze({
+  0: 'Graphics I',
+  1: 'Text',
+  2: 'Graphics II',
+  3: 'Multicolor',
+  4: 'Mode 4',
+});
+
+/** Human label for a VDP mode number (0-4), or "not available". */
+export function smsVideoModeName(mode) {
+  return SMS_VIDEO_MODE_NAMES[mode] ?? SMS_NA;
+}
+
+/**
+ * Sprite rows drawn per scanline in each VDP mode (from systems/sms/Vdp.js):
+ * Mode 4 = 8 per line, TMS modes 0/2/3 = 4 per line, Text mode = no sprites.
+ */
+export function smsSpriteLineLimit(mode) {
+  if (mode === 4) {
+    return {
+      limit: 8,
+      value: '8 sprites per line',
+      desc: 'Mode 4 SAT: up to 8 sprites per scanline drawn; the 9th and later set the sprite overflow flag',
+    };
+  }
+  if (mode === 1) {
+    return {
+      limit: 0,
+      value: 'none (Text mode)',
+      desc: 'Text mode (TMS M1): no sprites are drawn, the sprite attribute table is ignored',
+    };
+  }
+  return {
+    limit: 4,
+    value: '4 sprites per line',
+    desc: 'TMS modes 0/2/3: up to 4 sprites per scanline drawn; the 5th is dropped and sets the sprite overflow flag',
+  };
+}
+
+/**
+ * Round 51: info note with the model values of the PSG analog output path
+ * (mixing /4, DAC curve, one-pole low-pass, GG extra volume). Only values
+ * present in the snapshot are shown; missing fields read "not available".
+ * Returns null when the snapshot has no analog data at all.
+ */
+export function smsPsgAnalogSummary(psg) {
+  if (!psg || typeof psg !== 'object') return null;
+  const analog = psg.analog && typeof psg.analog === 'object' ? psg.analog : null;
+  const lowPassHz = analog && isNum(analog.lowPass?.hz) ? analog.lowPass.hz
+    : isNum(psg.lowPassHz) ? psg.lowPassHz : null;
+  const dacEnabled = analog && isBool(analog.nonlinearDac?.enabled) ? analog.nonlinearDac.enabled
+    : isBool(psg.nonlinearDac) ? psg.nonlinearDac : null;
+  const ggVolume = analog && isNum(analog.ggVolume?.value) ? analog.ggVolume.value
+    : isNum(psg.ggVolume) ? psg.ggVolume & 0x0f : null;
+  const hasAnalog = (analog && Object.keys(analog).length > 0)
+    || lowPassHz !== null || dacEnabled !== null || ggVolume !== null;
+  if (!hasAnalog) return null;
+  const alpha = analog && isNum(analog.lowPass?.alpha) ? analog.lowPass.alpha : null;
+  const divisor = analog && isNum(analog.mixing?.divisor) ? analog.mixing.divisor : 4;
+  const curve = analog && typeof analog.nonlinearDac?.curve === 'string' && analog.nonlinearDac.curve
+    ? analog.nonlinearDac.curve
+    : 'v*(1.5-0.5*v^3)';
+  const dac = dacEnabled === null ? `DAC curve ${SMS_NA}`
+    : dacEnabled ? `nonlinear DAC curve ${curve} (|v| ≤ 1)` : 'linear DAC (nonlinear curve off)';
+  const filter = lowPassHz === null ? `low-pass ${SMS_NA}`
+    : lowPassHz > 0 ? `one-pole low-pass ${lowPassHz} Hz${alpha === null ? '' : ` (alpha ${alpha.toFixed(4)})`}` : 'low-pass off (0 Hz)';
+  const gg = ggVolume === null ? `GG extra volume ${SMS_NA}` : `GG extra volume ${ggVolume} (0–15)`;
+  return `ℹ PSG analog model values (info, not hardware measurements): mixing = sum of four channels / ${divisor}`
+    + ` · ${dac} · ${filter} · ${gg}`;
 }
 
 /**
@@ -146,6 +221,41 @@ export function smsRegisterRows(gfx) {
     ['R9', `$${hex2(r[9])}`, `vertical scroll (${r[9]} px)`],
     ['R10', `$${hex2(r[10])}`, `line IRQ reload (${r[10]} scanlines)`],
     ...smsLatchRows(gfx),
+    ...smsModeInfoRows(gfx),
+  ];
+}
+
+/** Round 51 VDP info rows: active video mode, R1.6 blanking, sprite line limit, PSG analog note. */
+function smsModeInfoRows(gfx) {
+  const r = gfx.registers;
+  const mode = smsVdpMode(r);
+  const name = smsVideoModeName(mode);
+  const modeValue = mode === 4 ? 'Mode 4 (SMS/GG)' : `${name} (mode ${mode})`;
+  const modeNotes = {
+    0: 'TMS Graphics I: 32x24 name table, pattern table, 64-byte colour table, 32 sprites',
+    1: 'TMS Text: 40x24 characters of 6x8 pixels, no sprites',
+    2: 'TMS Graphics II: name table, three pattern/colour banks ($800 each), per-row colour',
+    3: 'TMS Multicolor: 4x4 colour blocks from the pattern nibbles, name table',
+    4: 'SMS/GG native: sprite attribute table, R8/R9 scroll, line IRQ',
+  };
+  const modeDesc = `M4=${(r[0] & 0x04) ? 1 : 0} (R0.2) · M3=${(r[1] & 0x08) ? 1 : 0} (R1.3) · M2=${(r[0] & 0x02) ? 1 : 0} (R0.1) · M1=${(r[1] & 0x10) ? 1 : 0} (R1.4) · ${modeNotes[mode] ?? `mode ${mode} ${SMS_NA}`}`;
+  const displayOn = isBool(gfx.displayOn) ? gfx.displayOn : (r[1] & 0x40) !== 0;
+  const r16 = (r[1] & 0x40) !== 0;
+  const blankDesc = `R1 bit 6 = ${r16 ? 1 : 0} · ${displayOn ? 'display on: active pixels are drawn' : `blanking: every line outputs the backdrop colour (index ${16 + (r[7] & 0x0f)})`}${r16 !== displayOn ? ` · snapshot displayOn ${displayOn}` : ''}`;
+  const limit = smsSpriteLineLimit(mode);
+  const v = gfx.vdpState && typeof gfx.vdpState === 'object' ? gfx.vdpState : {};
+  const overflow = isBool(v.overflowFlag) ? v.overflowFlag : null;
+  const lastLine = isNum(v.lastOverflowLine) && v.lastOverflowLine >= 0 ? v.lastOverflowLine : null;
+  const overflowText = overflow === null
+    ? 'sprite overflow flag not available'
+    : `sprite overflow flag ${overflow ? 'set' : 'clear'}${lastLine !== null ? ` · last overflow line ${lastLine}` : ''}`;
+  const analog = smsPsgAnalogSummary(gfx.psg);
+  return [
+    ['Video mode', modeValue, modeDesc],
+    ['R1.6 blanking', displayOn ? 'display on' : 'blanking', blankDesc],
+    ['Sprite line limit', limit.value, `${limit.desc} · ${overflowText}`],
+    ['PSG analog (info)', analog ? 'ℹ model values' : SMS_NA, analog
+      || `PSG analog model values ${SMS_NA}: the snapshot has no psg.analog or live lowPassHz/nonlinearDac/ggVolume fields`],
   ];
 }
 
@@ -316,6 +426,9 @@ export function smsPsgRows(gfx) {
   const latchCh = isNum(p.latchedChannel) ? p.latchedChannel & 3 : null;
   const latchType = isNum(p.latchedType) ? (p.latchedType & 1) !== 0 : null;
   rows.push(['Latch', latchCh === null ? NA : `ch ${latchCh + 1}`, `${latchType === null ? `register ${NA}` : latchType ? 'volume/data register selected' : 'tone/noise register selected'} · clock accumulator ${isNum(p.clockAcc) ? p.clockAcc : NA} · noise phase ${noisePhase === null ? NA : noisePhase}`]);
+  const analogText = smsPsgAnalogSummary(p);
+  rows.push(['Analog model', analogText ? 'ℹ model values' : NA, analogText
+    || `PSG analog model values ${NA} from the core snapshot (no psg.analog / lowPassHz / nonlinearDac / ggVolume fields)`]);
   return rows;
 }
 

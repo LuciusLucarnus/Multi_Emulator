@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { NesAdapter, toNesButtons, disassemble6502, APU_HISTORY_FRAMES } from '../src/nes-adapter.js';
-import { renderNesScreen } from '../../debugger/src/nes-graphics.js';
+import { renderNesScreen, nesMapperLookup, nesMapperLookupRows } from '../../debugger/src/nes-graphics.js';
 import { createCore } from '../src/core-registry.js';
 import { findSystem } from '../src/systems.js';
 import { INPUT_BITS } from '../src/input.js';
-import { NES_PALETTE_RGB } from '../../systems/nes/index.js';
+import { NES_PALETTE_RGB, mapperSupportTable } from '../../systems/nes/index.js';
 import { makeInesRom, assembleNesRom, bytesEqual } from '../../tests/helpers/fixtures.js';
 import { ROM_CATALOG } from '../src/rom-catalog.js';
 
@@ -1853,4 +1853,46 @@ test('getRewindMemoryBytes estimates the rewind buffer memory and follows buffer
   const small = core.getRewindMemoryBytes();
   assert.ok(small > 0 && small < grown, 'shrinking the ring buffer lowers the estimate');
   assert.equal(core.getRewindInfo().capacity, 5);
+});
+
+test('round 45: NES snapshots expose mapperSupportInfo and mapperSupportTable for the loaded ROM and chosen IDs', async () => {
+  const table = mapperSupportTable();
+  const expectedCounts = { total: table.length, implemented: 0, fallback: 0, unsupported: 0 };
+  for (const entry of table) expectedCounts[entry.kind] += 1;
+  assert.equal(table.length, 256);
+  assert.equal(expectedCounts.implemented + expectedCounts.fallback + expectedCounts.unsupported, 256);
+  assert.equal(table[247].kind, 'fallback');
+
+  const core = await bootDemo();
+  const gfx = core.getGraphicsSnapshot();
+  assert.equal(gfx.mapper.id, 0);
+  assert.equal(gfx.mapper.support.id, 0);
+  assert.equal(gfx.mapper.support.kind, 'implemented');
+  assert.equal(gfx.mapper.support.supported, true);
+  assert.equal(gfx.mapper.support.reason, 'implemented and registered mapper');
+  assert.equal(typeof gfx.mapper.support.name, 'string');
+  assert.equal(gfx.mapper.supportTable.length, 256);
+  assert.equal(gfx.mapper.supportLookup.length, 0x1000);
+  assert.deepEqual(gfx.mapper.supportCounts, expectedCounts);
+
+  assert.equal(nesMapperLookup(gfx, '10').kind, 'implemented');
+  assert.equal(nesMapperLookup(gfx, '247').kind, 'fallback');
+  assert.match(nesMapperLookup(gfx, '247').reason, /documented fallback/);
+  const unsupported = nesMapperLookup(gfx, '999');
+  assert.equal(unsupported.kind, 'unsupported');
+  assert.match(unsupported.reason, /no implementation is registered for mapper 999; createMapper rejects this id/);
+  assert.equal(nesMapperLookup(gfx, '4095').kind, 'unsupported');
+  assert.equal(nesMapperLookup(gfx, '4096').kind, 'invalid');
+  assert.equal(nesMapperLookupRows(gfx, '0')[1][1], 'implemented');
+  assert.equal(nesMapperLookupRows(gfx, '247')[1][1], 'documented fallback');
+  assert.equal(nesMapperLookupRows(gfx, '999')[1][1], 'not supported');
+
+  const m247Rom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mapper247-banking.nes', import.meta.url)));
+  const m247 = new NesAdapter({ system: NES, rom: m247Rom, audio: false, options: { audio: false } });
+  const g247 = m247.getGraphicsSnapshot();
+  assert.equal(g247.mapper.id, 247);
+  assert.equal(g247.mapper.support.id, 247);
+  assert.equal(g247.mapper.support.kind, 'fallback');
+  assert.equal(g247.mapper.support.supported, true);
+  assert.match(g247.mapper.support.reason, /documented fallback: no public mapper 247 definition/);
 });

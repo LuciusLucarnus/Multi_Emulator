@@ -84,7 +84,7 @@
 //     cartridge region (ntsc/pal/dendy) for the PAL red/green swap.
 
 import { RomLoader, toUint8Array } from '../../core/Cartridge.js';
-import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB, InputRecording, hashNesState } from '../../systems/nes/index.js';
+import { Nes, registerNesRomFormat, OPCODES, FLAG, NES_PALETTE_RGB, InputRecording, hashNesState, mapperSupportInfo, mapperSupportTable } from '../../systems/nes/index.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 import { estimateRewindBytes } from './perf.js';
@@ -94,6 +94,37 @@ export const APU_HISTORY_FRAMES = 60;
 const APU_CHANNELS = ['pulse1', 'pulse2', 'triangle', 'noise', 'dmc', 'pcm', 'mix'];
 const SCREEN_WIDTH = 256;
 const SCREEN_HEIGHT = 240;
+
+// Round 45: mapper support answers straight from systems/nes/Mapper.js
+// (mapperSupportInfo / mapperSupportTable): implemented, documented fallback
+// or unsupported with the core's reason. The 0-255 table is cached once.
+const NES_MAPPER_SUPPORT_TABLE = Object.freeze(mapperSupportTable().map((entry) => Object.freeze({ ...entry })));
+const NES_MAPPER_SUPPORT_COUNTS = Object.freeze(NES_MAPPER_SUPPORT_TABLE.reduce((counts, entry) => {
+  if (entry && entry.kind === 'implemented') counts.implemented += 1;
+  else if (entry && entry.kind === 'fallback') counts.fallback += 1;
+  else counts.unsupported += 1;
+  return counts;
+}, { total: NES_MAPPER_SUPPORT_TABLE.length, implemented: 0, fallback: 0, unsupported: 0 }));
+
+function nesMapperSupport(id) {
+  if (!Number.isInteger(id) || id < 0 || id > 0xfff) return null;
+  if (id < NES_MAPPER_SUPPORT_TABLE.length) return NES_MAPPER_SUPPORT_TABLE[id];
+  return mapperSupportInfo(id);
+}
+
+// Cached mapperSupportInfo answers for the chosen-ID lookup in the debugger
+// (0-255 from mapperSupportTable, 256-4095 via mapperSupportInfo).
+let mapperSupportLookup = null;
+function nesMapperSupportLookupTable() {
+  if (!mapperSupportLookup) {
+    mapperSupportLookup = Object.freeze(Array.from({ length: 0x1000 }, (_, id) => (
+      id < NES_MAPPER_SUPPORT_TABLE.length
+        ? NES_MAPPER_SUPPORT_TABLE[id]
+        : Object.freeze({ ...mapperSupportInfo(id) })
+    )));
+  }
+  return mapperSupportLookup;
+}
 
 function emptyApuLevels() {
   return { pulse1: 0, pulse2: 0, triangle: 0, noise: 0, dmc: 0, pcm: 0, mix: 0 };
@@ -1098,6 +1129,10 @@ export class NesAdapter {
         id: mapperId,
         name: mapperName,
         irqRevision: typeof mapper.irqRevision === 'string' ? mapper.irqRevision : null,
+        support: nesMapperSupport(mapperId),
+        supportTable: NES_MAPPER_SUPPORT_TABLE,
+        supportLookup: nesMapperSupportLookupTable(),
+        supportCounts: NES_MAPPER_SUPPORT_COUNTS,
       },
       cartridge: cart ? {
         format: cart.format || 'iNES',

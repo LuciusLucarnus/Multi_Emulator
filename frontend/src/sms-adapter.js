@@ -27,7 +27,7 @@
 //     psgLowPassHz/psgNonlinearDac (dacCurve) and vramStall/stallCycles.
 
 import { Sms, parseSmsRom, SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL, LINE_IRQ_DELAY_DOTS } from '../../systems/sms/index.js';
-import { dacCurve } from '../../systems/sms/Psg.js';
+import { dacCurve, PSG_ANALOG_MODEL } from '../../systems/sms/Psg.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
 import { disassembleZ80, disassembleAroundZ80 } from './sms-disasm.js';
@@ -37,6 +37,40 @@ export { dacCurve };
 export const SMS_ADAPTER_MEMORY_SIZE = 0x10000;
 
 const MODEL_NAMES = { sms: 'Master System', gg: 'Game Gear' };
+
+// Round 45: model values of the PSG analog output path (PSG_ANALOG_MODEL from
+// systems/sms/Psg.js) together with the live filter alpha and GG volume.
+// These are documented model values, not hardware measurements.
+function psgAnalogSnapshot(psg, sampleRate) {
+  const model = PSG_ANALOG_MODEL;
+  const lowPassHz = Number.isFinite(psg.lowPassHz) ? psg.lowPassHz : null;
+  const alpha = lowPassHz !== null && lowPassHz > 0 && typeof psg.filterAlpha === 'function'
+    ? psg.filterAlpha(sampleRate)
+    : null;
+  return {
+    source: model.source,
+    mixing: { kind: model.mixing.kind, note: model.mixing.note, divisor: 4 },
+    nonlinearDac: {
+      kind: model.nonlinearDac.kind,
+      note: model.nonlinearDac.note,
+      enabled: psg.nonlinearDac !== false,
+      curve: 'v*(1.5-0.5*v^3)',
+    },
+    lowPass: {
+      kind: model.lowPass.kind,
+      note: model.lowPass.note,
+      hz: lowPassHz,
+      alpha,
+    },
+    ggVolume: {
+      kind: model.ggVolume.kind,
+      note: model.ggVolume.note,
+      value: Number.isFinite(psg.ggVolume) ? psg.ggVolume & 0x0f : null,
+    },
+    stereo: { kind: model.stereo.kind, note: model.stereo.note },
+    attenuation: { kind: model.attenuation.kind, note: model.attenuation.note },
+  };
+}
 
 // Frontend input bit -> Sega joystick mask (SMS_BUTTONS).
 const SMS_BUTTON_BITS = [
@@ -792,6 +826,7 @@ export class SmsAdapter {
         lfsr: psg.lfsr,
         lowPassHz: psg.lowPassHz,
         nonlinearDac: psg.nonlinearDac !== false,
+        analog: psgAnalogSnapshot(psg, this.sampleRate),
         channelLevels: [0, 1, 2, 3].map((ch) => psg.channelOutput(ch)),
         channelStereo: [0, 1, 2, 3].map((ch) => psg.channelStereo(ch)),
         mix: psg.mixStereo(),
@@ -809,7 +844,8 @@ export class SmsAdapter {
     const psg = sys.psg;
     const regs = Array.from(vdp.regs);
     const mode4 = (regs[0] & 0x04) !== 0;
-    const mode = mode4 ? 4 : ((regs[0] & 0x02) ? 3 : (regs[1] & 0x08) ? 2 : (regs[1] & 0x10) ? 1 : 0);
+    // Same mode-bit layout as systems/sms/Vdp.js: M3 = R1.3, M2 = R0.1, M1 = R1.4.
+    const mode = mode4 ? 4 : ((regs[1] & 0x08) ? 3 : (regs[0] & 0x02) ? 2 : (regs[1] & 0x10) ? 1 : 0);
     const satBase = mode4 ? ((regs[5] & 0x7e) << 7) : ((regs[5] & 0x7f) << 7);
     const z = this._z80State();
     const lineEnabled = (regs[0] & 0x10) !== 0;
@@ -874,6 +910,7 @@ export class SmsAdapter {
         ggVolume: psg.ggVolume,
         lowPassHz: psg.lowPassHz,
         nonlinearDac: psg.nonlinearDac !== false,
+        analog: psgAnalogSnapshot(psg, this.sampleRate),
         channelLevels: [0, 1, 2, 3].map((ch) => psg.channelOutput(ch)),
         channelStereo: [0, 1, 2, 3].map((ch) => psg.channelStereo(ch)),
         mix: psg.mixStereo(),

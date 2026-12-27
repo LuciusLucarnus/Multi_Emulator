@@ -39,6 +39,7 @@ import {
   nesCycleCounters,
   mmc5SummaryRows,
   mmc5ExramPage as mmc5ExramPageData,
+  nesMapperLookupRows,
   nesSystemRows,
   PATTERN_SIZE,
   TILEMAP_WIDTH,
@@ -286,8 +287,17 @@ const TEMPLATE = `
         <p class="dbg-hint">MMC5: ExRAM ($5C00-$5FFF, 1 KiB), PRG/CHR/ExRAM modes ($5100/$5101/$5104), PRG bank registers $5114-$5117 and mapped $8000-$FFFF slots, CHR bank registers $5120-$512B/$5130, nametable mapping $5105 with fill tile/palette ($5106/$5107), vertical split (boundary x = 8*T - (SCX & 7)), scanline IRQ ($5203 target, $5204 pending/in-frame), 8×8 multiplier ($5205/$5206), PCM and the ExRAM same-dot arbitration (CPU/PPU wins, pending writes, last conflict). MMC5A shows live pins ($5207/$5208), CL3/SL3 strobe counters with the last strobe, the 16-bit timer ($5209/$520A), the last reset detection and the live timer state after reset. Audio is digital (both pulses inverted on the shared APU pulse LUT, PCM negative linear with 255 = -2× DMC full scale). The model limits are notes, not errors: analog audio network, ExRAM sub-dot/same-dot model, external MMC5A board wiring and !(M2) as a strobe event (not a waveform), MMC5A reset detection only via detectReset()/reset, and PRG RAM as a 64 KiB superset. Rows say "not available" when the core does not provide a value. ExRAM is shown in 256-byte pages; Prev/Next step one page.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="system" role="tabpanel" hidden>
-        <div class="dbg-lcd" data-dbg-nes-system role="table" aria-label="NES system: mapper, cartridge, PRG/CHR memory, mirroring and scroll"></div>
-        <p class="dbg-hint">Mapper name and number, cartridge format, PRG/CHR memory sizes, mirroring and PPU scroll from the live core, read without side effects.</p>
+        <div class="dbg-lcd" data-dbg-nes-system role="table" aria-label="NES system: mapper, mapper support, cartridge, PRG/CHR memory, mirroring and scroll"></div>
+        <div class="dbg-gfx-sub"><span>Mapper lookup (ID 0–4095)</span><span class="dbg-meta">implemented · documented fallback · not supported</span></div>
+        <form class="dbg-jump" data-dbg-nes-mapper-form novalidate>
+          <label class="dbg-input-wrap">
+            <span class="dbg-prefix">#</span>
+            <input class="dbg-input" data-dbg-nes-mapper-input type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="5" placeholder="247" aria-label="NES mapper ID (0-4095)">
+          </label>
+          <button type="submit" class="dbg-btn dbg-btn-small">Check</button>
+        </form>
+        <div class="dbg-lcd" data-dbg-nes-mapper-lookup role="table" aria-label="NES mapper support lookup for the chosen mapper ID"></div>
+        <p class="dbg-hint">Mapper name and number, cartridge format, PRG/CHR memory sizes, mirroring and PPU scroll from the live core, read without side effects. ℹ Mapper support comes from the core's mapperSupportInfo / mapperSupportTable: implemented = exact registered mapper, documented fallback = accepted but not exact (mapper 247), not supported = createMapper rejects the ID with the stated reason. The lookup defaults to the loaded ROM's mapper ID and accepts 0–4095 (iNES 0–255, NES 2.0 up to 4095). Missing fields read "not available".</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="apumixer" role="tabpanel" hidden>
         <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
@@ -412,7 +422,7 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="registers" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-registers role="table" aria-label="VDP registers"></div>
-        <p class="dbg-hint">VDP registers R0–R10 with decoded mode, table bases, display, IRQ and scroll bits, plus the VRAM read latch (buffer, address, code, toggle) and the Game Gear CRAM latch. Values the core does not provide read "not available".</p>
+        <p class="dbg-hint">VDP registers R0–R10 with decoded mode, table bases, display, IRQ and scroll bits, plus the VRAM read latch (buffer, address, code, toggle) and the Game Gear CRAM latch. Values the core does not provide read "not available". ℹ Round 51: the active video mode (Graphics I, Text, Graphics II, Multicolor, Mode 4), R1 bit 6 blanking and the sprite line limit (8 per line in Mode 4, 4 per line in TMS modes 0/2/3, none in Text mode) are shown as info rows. ℹ PSG analog values (mixing = sum of four channels / 4, DAC curve v*(1.5-0.5*v^3), 8 kHz one-pole low-pass, GG extra volume 0–15) are model values, not hardware measurements.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="lineirq" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-lineirq role="table" aria-label="VDP line interrupt status"></div>
@@ -424,7 +434,7 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="psg" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-psg role="table" aria-label="SN76489 PSG channels"></div>
-        <p class="dbg-hint">SN76489: three square channels plus noise with 10-bit tone divider, 16-step volume/attenuation, noise phase and Game Gear stereo routing (port $06) with extra GG volume.</p>
+        <p class="dbg-hint">SN76489: three square channels plus noise with 10-bit tone divider, 16-step volume/attenuation, noise phase and Game Gear stereo routing (port $06) with extra GG volume. ℹ Round 51 analog model values (info, not errors): mixing = sum of four channels / 4, nonlinear DAC curve v*(1.5-0.5*v^3) for |v| ≤ 1, one-pole low-pass (default 8000 Hz) and GG extra volume 0–15; missing fields read "not available".</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="z80" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-z80 role="table" aria-label="Z80 registers, flags and interrupt status"></div>
@@ -713,6 +723,9 @@ export class DebuggerPanel {
     this.ntSprites = true;
     this.ntClick = null;
     this.mmc5ExramPage = 0;
+    this.nesMapperAuto = true;
+    this.nesMapperLoadedId = null;
+    this.nesMapperId = '';
     this.lastGfx = null;
     this._status = { state: 'paused', detail: '' };
     this._build();
@@ -777,6 +790,9 @@ export class DebuggerPanel {
       palSp: q('[data-dbg-pal-sp]'),
       mmc5Rows: q('[data-dbg-mmc5-rows]'),
       nesSystem: q('[data-dbg-nes-system]'),
+      nesMapperForm: q('[data-dbg-nes-mapper-form]'),
+      nesMapperInput: q('[data-dbg-nes-mapper-input]'),
+      nesMapperLookup: q('[data-dbg-nes-mapper-lookup]'),
       mmc5Exram: q('[data-dbg-mmc5-exram]'),
       mmc5ExramMeta: q('[data-dbg-mmc5-exram-meta]'),
       mmc5ExramPrev: q('[data-dbg-mmc5-exram-prev]'),
@@ -928,6 +944,23 @@ export class DebuggerPanel {
       this.jumpToMemoryInput();
     });
     this.els.memInput.addEventListener('input', () => this.els.memInput.removeAttribute('aria-invalid'));
+    // Round 45: NES mapper lookup follows the loaded ROM until the user types
+    // or submits a chosen ID (0-4095); a ROM change re-enables the auto-follow.
+    if (this.els.nesMapperForm) {
+      this.els.nesMapperForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        this.nesMapperAuto = false;
+        this.nesMapperId = this.els.nesMapperInput ? this.els.nesMapperInput.value : '';
+        if (this._isNesGfx(this.lastGfx)) this._renderNesSystem(this.lastGfx);
+      });
+    }
+    if (this.els.nesMapperInput) {
+      this.els.nesMapperInput.addEventListener('input', () => {
+        this.nesMapperAuto = false;
+        this.nesMapperId = this.els.nesMapperInput.value;
+        if (this._isNesGfx(this.lastGfx)) this._renderNesSystem(this.lastGfx);
+      });
+    }
     this.els.memPc.addEventListener('click', () => {
       const pc = this.lastSnapshot?.registers?.PC ?? 0;
       this._setMemoryBase(recenterBase(pc, MEM_PAGE, this._memorySize()), { force: true });
@@ -1611,6 +1644,10 @@ export class DebuggerPanel {
     const validSms = isSms && gfx.vram && gfx.cram && gfx.registers && gfx.z80 && gfx.psg;
     const validPsx = isPsx && gfx.memory && gfx.execution && gfx.cop0 && gfx.program;
     const validNes = this._isNesGfx(gfx) && gfx.nametables && gfx.pattern && gfx.oam && gfx.palette && gfx.paletteRgb;
+    if (!validNes) {
+      this.nesMapperLoadedId = null;
+      this.nesMapperAuto = true;
+    }
     if (!validGb && !validSms && !validPsx && !validNes) {
       this.lastGfx = null;
       this.els.graphics.hidden = true;
@@ -2155,6 +2192,23 @@ export class DebuggerPanel {
     if (!this.els.nesSystem) return;
     this.els.nesSystem.innerHTML = nesSystemRows(gfx).map(([name, value, desc]) =>
       `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
+    const mapper = gfx && gfx.mapper && typeof gfx.mapper === 'object' ? gfx.mapper : null;
+    const loadedId = mapper && Number.isInteger(mapper.id) ? mapper.id : null;
+    if (this.nesMapperLoadedId !== loadedId) {
+      this.nesMapperLoadedId = loadedId;
+      this.nesMapperAuto = true;
+    }
+    const input = this.els.nesMapperInput;
+    if (this.nesMapperAuto && input && loadedId !== null) {
+      const text = String(loadedId);
+      if (input.value !== text) input.value = text;
+      this.nesMapperId = text;
+    }
+    if (this.els.nesMapperLookup) {
+      const requested = input ? input.value : this.nesMapperId;
+      this.els.nesMapperLookup.innerHTML = nesMapperLookupRows(gfx, requested).map(([name, value, desc]) =>
+        `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
+    }
   }
 
   _renderApuMixer(gfx) {

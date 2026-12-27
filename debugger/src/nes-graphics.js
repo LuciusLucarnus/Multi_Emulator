@@ -538,6 +538,137 @@ function hex4(value) {
   return (value & 0xffff).toString(16).toUpperCase().padStart(4, '0');
 }
 
+// Round 45: mapper support labels and lookup helpers (mapperSupportInfo /
+// mapperSupportTable answers come from the snapshot; no core import here).
+const NES_MAPPER_KIND_LABELS = Object.freeze({
+  implemented: 'implemented',
+  fallback: 'documented fallback',
+  unsupported: 'not supported',
+});
+
+/** Human label for mapperSupportInfo().kind, or "not available". */
+export function nesMapperKindLabel(kind) {
+  return NES_MAPPER_KIND_LABELS[kind] ?? 'not available';
+}
+
+/** Counts of implemented / fallback / unsupported entries, from snapshot fields or the 0-255 table. */
+export function nesMapperSupportCounts(mapper) {
+  const counts = mapper && mapper.supportCounts;
+  if (counts && Number.isFinite(counts.total) && Number.isFinite(counts.implemented)
+    && Number.isFinite(counts.fallback) && Number.isFinite(counts.unsupported)) {
+    return { total: counts.total, implemented: counts.implemented, fallback: counts.fallback, unsupported: counts.unsupported };
+  }
+  const table = mapper && Array.isArray(mapper.supportTable) ? mapper.supportTable : null;
+  if (!table) return null;
+  const out = { total: table.length, implemented: 0, fallback: 0, unsupported: 0 };
+  for (const entry of table) {
+    if (entry && entry.kind === 'implemented') out.implemented += 1;
+    else if (entry && entry.kind === 'fallback') out.fallback += 1;
+    else out.unsupported += 1;
+  }
+  return out;
+}
+
+/** One-line summary of the 0-255 mapper support counts. */
+export function nesMapperSupportSummary(counts) {
+  if (!counts) return 'not available';
+  return `${counts.implemented} implemented · ${counts.fallback} documented fallback · ${counts.unsupported} unsupported (0–255)`;
+}
+
+/**
+ * Answer for a chosen mapper ID (0-4095): implemented, documented fallback,
+ * not supported or invalid, with the core reason. Uses supportLookup (0-4095),
+ * supportTable (0-255) or the loaded ROM's own support info.
+ */
+export function nesMapperLookup(gfx, requestedId) {
+  const mapper = gfx && gfx.mapper && typeof gfx.mapper === 'object' ? gfx.mapper : null;
+  const counts = nesMapperSupportCounts(mapper);
+  const loadedId = mapper && Number.isInteger(mapper.id) ? mapper.id : null;
+  const loadedName = mapper && typeof mapper.name === 'string' && mapper.name ? mapper.name : null;
+  const lookup = mapper && Array.isArray(mapper.supportLookup) ? mapper.supportLookup : null;
+  const table = mapper && Array.isArray(mapper.supportTable) ? mapper.supportTable : null;
+  const support = mapper && mapper.support && typeof mapper.support === 'object' ? mapper.support : null;
+  const available = !!(lookup || table || support);
+  const base = {
+    counts,
+    countsText: nesMapperSupportSummary(counts),
+    loadedId,
+    loadedName,
+    lookupAvailable: available,
+  };
+  const raw = requestedId === null || requestedId === undefined ? '' : String(requestedId).trim();
+  if (raw === '') {
+    return { ...base, id: null, kind: 'invalid', label: 'invalid ID', supported: null, name: null, reason: 'enter an integer mapper ID from 0 to 4095' };
+  }
+  const id = Number(raw);
+  if (!Number.isInteger(id)) {
+    return { ...base, id: null, kind: 'invalid', label: 'invalid ID', supported: null, name: null, reason: `"${raw}" is not an integer mapper ID; enter a number from 0 to 4095` };
+  }
+  if (id < 0 || id > 0xfff) {
+    return { ...base, id, kind: 'invalid', label: 'invalid ID', supported: null, name: null, reason: `mapper ID ${id} is out of range; valid IDs are 0–255 (iNES) and up to 4095 (NES 2.0)` };
+  }
+  let entry = null;
+  if (lookup && id < lookup.length) entry = lookup[id];
+  if (!entry && table && id < table.length) entry = table[id];
+  if (!entry && support && support.id === id) entry = support;
+  if (!entry) {
+    return {
+      ...base,
+      id,
+      kind: 'unavailable',
+      label: 'not available',
+      supported: null,
+      name: null,
+      reason: available
+        ? `the snapshot has no support entry for mapper ${id} (loaded ROM mapper ${loadedId ?? '?'})`
+        : 'mapperSupportTable is not available from the snapshot',
+    };
+  }
+  return {
+    ...base,
+    id,
+    kind: entry.kind,
+    label: nesMapperKindLabel(entry.kind),
+    supported: !!entry.supported,
+    name: typeof entry.name === 'string' && entry.name ? entry.name : null,
+    reason: typeof entry.reason === 'string' && entry.reason ? entry.reason : 'no reason recorded',
+  };
+}
+
+/** Rows for the chosen-ID lookup: [name, value, description]. */
+export function nesMapperLookupRows(gfx, requestedId) {
+  const result = nesMapperLookup(gfx, requestedId);
+  const loaded = result.loadedId === null
+    ? 'none'
+    : `#${result.loadedId}${result.loadedName ? ` ${result.loadedName}` : ''}`;
+  const tableText = result.counts ? result.countsText : 'not available';
+  if (result.kind === 'invalid') {
+    const shown = String(requestedId ?? '').trim() || '—';
+    return [
+      ['Selected mapper', result.id === null ? shown : `#${result.id}`, `invalid input · ${result.reason}`],
+      ['Support status', 'invalid ID', `loaded ROM mapper ${loaded} · table 0–255: ${tableText}`],
+    ];
+  }
+  if (result.kind === 'unavailable') {
+    return [
+      ['Selected mapper', `#${result.id}`, `chosen mapper ID ${result.id} · loaded ROM mapper ${loaded}`],
+      ['Support status', 'not available', `${result.reason} · table 0–255: ${tableText}`],
+    ];
+  }
+  const statusDesc = result.kind === 'implemented'
+    ? 'implemented: an exact mapper is registered for this ID and createMapper returns it'
+    : result.kind === 'fallback'
+      ? 'documented fallback: createMapper accepts this ID, but the implementation is a documented fallback, not an exact mapper'
+      : 'not supported: createMapper rejects this ID with the reason below';
+  return [
+    ['Selected mapper', `#${result.id}${result.name ? ` · ${result.name}` : ''}`, `chosen mapper ID ${result.id} · loaded ROM mapper ${loaded}`],
+    ['Support status', result.label, `${statusDesc} · table 0–255: ${tableText}`],
+    ['Reason', result.reason, result.kind === 'unsupported'
+      ? `core mapperSupportInfo(${result.id}) · createMapper rejects mapper ${result.id}`
+      : `core mapperSupportInfo(${result.id})`],
+  ];
+}
+
 /** Rows for the debugger's NES System tab: [name, value, description]. */
 export function nesSystemRows(gfx) {
   if (!gfx) return [['System', '—', 'No NES graphics snapshot available.']];
@@ -565,8 +696,18 @@ export function nesSystemRows(gfx) {
   const chrText = hasChrRam ? `CHR RAM ${kib(chrRamSize)}` : `CHR ROM ${kib(chrSize)}`;
   const mapperDesc = `iNES mapper ${idText}${submapper ? ` · submapper ${submapper}` : ''} · ${format}${cart.fourScreen ? ' · four-screen header' : ''}`;
   const irqRevision = typeof mapper.irqRevision === 'string' && mapper.irqRevision ? mapper.irqRevision : null;
+  const support = mapper.support && typeof mapper.support === 'object' ? mapper.support : null;
+  const supportCounts = nesMapperSupportCounts(mapper);
+  const supportRow = support
+    ? [
+      'Mapper support',
+      nesMapperKindLabel(support.kind),
+      `${typeof support.reason === 'string' && support.reason ? support.reason : 'no reason recorded'} · table 0–255: ${nesMapperSupportSummary(supportCounts)}`,
+    ]
+    : ['Mapper support', 'not available', 'mapperSupportInfo is not available from the snapshot'];
   return [
     ['Mapper', `${name} · #${idText}`, mapperDesc],
+    supportRow,
     ...(irqRevision ? [[
       'IRQ revision',
       irqRevision,

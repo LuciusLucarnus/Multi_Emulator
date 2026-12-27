@@ -865,3 +865,69 @@ test('core registry exposes SMS and GG as real cores with the demo ROMs', async 
   assert.deepEqual(mock.getScreenSize(), { width: 160, height: 144 });
   assert.equal(mock.system.id, 'gg');
 });
+
+test('round 45: R51 SMS/GG ROMs run on the real adapter and expose mode, R1.6 blanking and PSG analog model values', () => {
+  const roms = [
+    ['polycore-r51-sms-graphics1.sms', 'sms', 0],
+    ['polycore-r51-sms-text.sms', 'sms', 1],
+    ['polycore-r51-sms-graphics2.sms', 'sms', 2],
+    ['polycore-r51-sms-multicolor.sms', 'sms', 3],
+    ['polycore-r51-sms-tms-sprites.sms', 'sms', 0],
+    ['polycore-r51-sms-scroll-blank.sms', 'sms', 4],
+    ['polycore-r51-gg-graphics2.gg', 'gg', 2],
+  ];
+  for (const [file, systemId, expectedMode] of roms) {
+    const rom = new Uint8Array(readFileSync(new URL(`../../tests/roms/sms/${file}`, import.meta.url)));
+    const adapter = new SmsAdapter({ system: findSystem(systemId), rom, audio: false });
+    for (let i = 0; i < 5; i++) assert.equal(adapter.runFrame(0).stopped, 'frame', `${file} frame ${i + 1}`);
+    const gfx = adapter.getGraphicsSnapshot();
+    assert.equal(gfx.mode, expectedMode, `${file} active video mode`);
+    assert.equal(gfx.model, systemId, `${file} model`);
+    assert.equal(gfx.registers.length, 16);
+    assert.equal(typeof gfx.displayOn, 'boolean');
+    assert.equal(typeof gfx.vdpState.overflowFlag, 'boolean');
+    assert.equal(gfx.psg.analog.mixing.kind, 'model');
+    assert.equal(gfx.psg.analog.mixing.divisor, 4);
+    assert.equal(gfx.psg.analog.nonlinearDac.enabled, true);
+    assert.equal(gfx.psg.analog.nonlinearDac.curve, 'v*(1.5-0.5*v^3)');
+    assert.equal(gfx.psg.analog.lowPass.kind, 'model');
+    assert.equal(gfx.psg.analog.lowPass.hz, 8000);
+    assert.ok(gfx.psg.analog.lowPass.alpha > 0 && gfx.psg.analog.lowPass.alpha < 1, `${file} filter alpha`);
+    assert.equal(gfx.psg.analog.ggVolume.value, 0);
+    assert.match(gfx.psg.analog.source, /SMS Power/);
+  }
+});
+
+test('round 45: debug and graphics snapshots carry the PSG analog note with live filter alpha and options', () => {
+  const sms = makeAdapter('sms');
+  runFrames(sms, 1);
+  for (const snap of [sms.getDebugSnapshot(), sms.getGraphicsSnapshot()]) {
+    assert.equal(snap.psg.lowPassHz, 8000);
+    assert.equal(snap.psg.nonlinearDac, true);
+    assert.equal(snap.psg.ggVolume, 0);
+    assert.equal(snap.psg.analog.mixing.divisor, 4);
+    assert.match(snap.psg.analog.mixing.note, /sum of four channel outputs divided by 4/);
+    assert.equal(snap.psg.analog.nonlinearDac.enabled, true);
+    assert.match(snap.psg.analog.nonlinearDac.note, /v\*\(1\.5-0\.5\*v\^3\)/);
+    assert.equal(snap.psg.analog.lowPass.hz, 8000);
+    assert.ok(Math.abs(snap.psg.analog.lowPass.alpha - (1 - Math.exp(-2 * Math.PI * 8000 / 44100))) < 1e-12);
+    assert.match(snap.psg.analog.lowPass.note, /default 8000 Hz/);
+    assert.equal(snap.psg.analog.ggVolume.value, 0);
+    assert.match(snap.psg.analog.ggVolume.note, /0\.\.15/);
+    assert.equal(snap.psg.analog.attenuation.kind, 'source');
+    assert.equal(snap.psg.analog.stereo.kind, 'source');
+    assert.equal(snap.psg.analog.stereo.note.length > 10, true);
+  }
+  const gg = new SmsAdapter({
+    system: findSystem('gg'), rom: GG_ROM, audio: false, sampleRate: 22050,
+    psgLowPassHz: 4000, psgNonlinearDac: false,
+  });
+  const gfx = gg.getGraphicsSnapshot();
+  assert.equal(gfx.psg.analog.lowPass.hz, 4000);
+  assert.ok(Math.abs(gfx.psg.analog.lowPass.alpha - (1 - Math.exp(-2 * Math.PI * 4000 / 22050))) < 1e-12);
+  assert.equal(gfx.psg.analog.nonlinearDac.enabled, false);
+  const off = new SmsAdapter({ system: findSystem('sms'), rom: SMS_ROM, audio: false, psgLowPassHz: 0 });
+  const offAnalog = off.getDebugSnapshot().psg.analog;
+  assert.equal(offAnalog.lowPass.hz, 0);
+  assert.equal(offAnalog.lowPass.alpha, null);
+});
