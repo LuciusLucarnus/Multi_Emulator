@@ -37,6 +37,8 @@ import {
   lbaToMsf,
   binaryToBcd,
 } from '../CdImage.js';
+import { generateSectorEdcEcc } from '../CdErrorCorrection.js';
+import { SPU_GAUSSIAN_TABLE } from '../Spu.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../..');
@@ -157,8 +159,8 @@ export function buildRound48XaSector(spec, lba = spec.lba) {
       }
     }
   }
-  // Last 4 bytes at 2348..2351: dummy EDC.
-  for (let i = 2348; i < 2352; i++) sector[i] = (i + lba) & 0xff;
+  // Round 49: real Form2 EDC at 2348..2351 (valid EDC/ECC in data sectors too).
+  generateSectorEdcEcc(sector);
   return sector;
 }
 
@@ -181,6 +183,7 @@ function buildDataSector(lba, tag) {
   sector[22] = submode;
   sector[23] = 0;
   fillDataPayload(sector, 24, PSX_CD_DATA_SIZE, tag, lba);
+  generateSectorEdcEcc(sector);
   return sector;
 }
 
@@ -301,19 +304,27 @@ export function decodeXaReferenceSector(sector, codingInfo, state = { old: [0, 0
   return { left: l, right: r, stereo, sampleRate: rate18900 ? 18900 : 37800, emphasis };
 }
 
-/** Linear resampling reference 37.8/18.9 kHz -> 44.1 kHz (same model as CdAudio.js). */
+/**
+ * Round 49 Gaussian resampling reference 37.8/18.9/18.9 kHz -> 44.1 kHz:
+ * same 4-tap SPU table/formula as CdAudio.js, implemented independently here.
+ */
 export function resampleReference(samples, sampleRate) {
   const input = samples instanceof Int16Array ? samples : Int16Array.from(samples);
   const n = input.length;
   const outCount = Math.round((n * 44100) / sampleRate);
   const out = new Int16Array(outCount);
+  const g = SPU_GAUSSIAN_TABLE;
+  const tap = (index) => input[index < 0 ? 0 : index >= n ? n - 1 : index];
   for (let k = 0; k < outCount; k++) {
     const numerator = k * sampleRate;
-    const pos = Math.floor(numerator / 44100);
-    const frac = numerator - pos * 44100;
-    const a = input[Math.min(pos, n - 1)];
-    const b = input[Math.min(pos + 1, n - 1)];
-    out[k] = clamp16Reference(Math.trunc((a * (44100 - frac) + b * frac) / 44100));
+    const base = Math.floor(numerator / 44100);
+    const frac = numerator - base * 44100;
+    const i = Math.min(255, Math.floor((frac * 256) / 44100));
+    const sum = tap(base - 1) * g[0xff - i]
+      + tap(base) * g[0x1ff - i]
+      + tap(base + 1) * g[0x100 + i]
+      + tap(base + 2) * g[i];
+    out[k] = clamp16Reference(sum >> 15);
   }
   return out;
 }

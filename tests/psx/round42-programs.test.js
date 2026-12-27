@@ -155,7 +155,7 @@ test('Round 42 PSX SPU programs: seven checked-in hex files match the generator;
   ]) {
     assert.ok(present.includes(old), `${old} from earlier rounds remains`);
   }
-  assert.equal(present.length, 27, '17 earlier programs + 7 Round 42 SPU programs + 3 Round 48 CD-audio/DMA4 programs (excluding 26 Round 43 GTE, 24 Round 44 MMU/cache, 17 Round 45 GTE->GPU and 5 Round 46/47 debug programs)');
+  assert.equal(present.length, 32, '17 earlier programs + 7 Round 42 SPU programs + 3 Round 48 CD-audio/DMA4 programs + 5 Round 49 data-path programs (excluding 26 Round 43 GTE, 24 Round 44 MMU/cache, 17 Round 45 GTE->GPU and 5 Round 46/47 debug programs)');
   const built = buildRound42TestBinaries();
   assert.deepEqual(Object.keys(built).sort(), expected);
   for (const name of expected) {

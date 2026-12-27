@@ -34,14 +34,14 @@ const GOLDEN = {
   'cd-xa.hex': {
     fbHash: '96810777f151c11ff7170ac6ea5176c10a100738a26d13a6ff18469ecc846ac2',
     color: '423121',
-    audioHash: 'dbbfb7f806d77e01834593d484591d58a52837b95a99a6d94a1682d13709c492',
-    frames: 1116,
+    audioHash: '7eb28eada8e08ae330542fadb2e51d9f8e9b19cfa3479035c577714112cf7a65',
+    frames: 1106,
   },
   'cd-cdda.hex': {
     fbHash: 'd1d3033330730a629dfba3e3893e7e183a9ee049dab15a7e874df0806ac64b44',
     color: '214231',
-    audioHash: '41e6ab4f20cd9df53b1826795ff0483c7473d29825917b1dc9ae73cbc48c9eda',
-    frames: 1668,
+    audioHash: 'c542c462fe771336fd34f9a9734d0de51f6614fd134ab7e7866a203d80e1a5a0',
+    frames: 1654,
   },
   'dma4.hex': {
     fbHash: '39477be2cc0c29cc366df9ed200d2752bcf0423653c3b0e5fce01450a4720ff4',
@@ -136,8 +136,8 @@ test('Round 48 hex self-tests: pass words, markers, XA/CDDA sums vs reference, c
   assert.equal(xa.sys.cdrom.counters.xaChannelSwitches, 1, 'Setfilter file1/ch2 counts one channel switch');
   assert.equal(xa.sys.cdrom.counters.audioFramesDropped, 0);
   assert.equal(xa.sys.spu.cdAudioFramesMixed > 0, true);
-  assert.equal(xa.sys.dma.counters.spuTransfers, 2, 'two DMA4 capture reads in the XA program');
-  assert.equal(xa.sys.dma.counters.spuWords, 1024);
+  assert.equal(xa.sys.dma.counters.spuTransfers, 4, 'four timed DMA4 half-window reads in the XA program');
+  assert.equal(xa.sys.dma.counters.spuWords, 256);
 
   const cddaSums = round48CddaExpectedSums();
   const cdda = runProgram('cd-cdda.hex');
@@ -158,7 +158,7 @@ test('Round 48 hex self-tests: pass words, markers, XA/CDDA sums vs reference, c
   assert.equal(cdda.sys.cdrom.counters.demuteCommands, 1);
   assert.equal(cdda.sys.cdrom.counters.cddaSectorsDecoded, 3);
   assert.equal(cdda.sys.cdrom.audioMuted, false);
-  assert.equal(cdda.sys.dma.counters.spuTransfers, 3);
+  assert.equal(cdda.sys.dma.counters.spuTransfers, 6);
   const cddaRef = round48CddaReference(16);
   assert.equal(cddaRef.length, 588 * 2);
   const cddaFull = round48CddaReferenceStream([16, 17, 18, 19, 20, 21, 22, 23]);

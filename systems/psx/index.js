@@ -30,6 +30,15 @@
  * Demute and CD-ROM ATV matrix) and DMA channel 4 (RAM<->SPU-RAM, block and
  * burst mode, DICR bit 4/IRQ3); save-state v5 blocks gain the new fields
  * with defaults for old v4/v5 states.
+ * Round 49 makes the CD data path real: CdErrorCorrection.js computes and
+ * verifies EDC/ECC (Mode 1, Mode 2 Form 1/2) and subchannel-Q CRC, Cdrom.js
+ * gets an 8-sector read-ahead ring with overrun/BFRD counting, GetlocP Q
+ * bytes, an error flag on EDC/ECC failure and clean mode switches; CdAudio.js
+ * resamples XA/CD-DA with the SPU 4-tap Gaussian table; Dma.js adds channel 3
+ * (CD FIFO -> RAM) and cycle-timed DMA4 (4 cycles/word, 16-cycle block
+ * overhead, 2-cycle CPU bus conflict, request-mode per-slice flags); five new
+ * self-checking programs, a 24-sector image and a separate R49 catalog cover
+ * EDC/ECC errors, subchannel Q, ring overrun, DMA3 and DMA4 timing.
  */
 export { sha256Hex } from './Sha256.js';
 export {
@@ -184,6 +193,9 @@ export {
   DMA_SAVE_STATE_SYSTEM,
   DMA_SAVE_STATE_BLOCK,
   DMA_SAVE_STATE_VERSION,
+  DMA_SPU_WORD_CYCLES,
+  DMA_SPU_BLOCK_OVERHEAD_CYCLES,
+  DMA_SPU_CONFLICT_CYCLES,
 } from './Dma.js';
 
 export {
@@ -267,6 +279,20 @@ export {
 } from './CdAudio.js';
 
 export {
+  CD_RAW_SECTOR_SIZE,
+  CD_EDC_POLY,
+  CD_Q_CRC_POLY,
+  CD_SUBCHANNEL_Q_SIZE,
+  computeEdc,
+  generateSectorEdcEcc,
+  verifySectorEdcEcc,
+  subchannelQCrc,
+  buildSubchannelQ,
+  verifySubchannelQ,
+  subchannelLocPBytes,
+} from './CdErrorCorrection.js';
+
+export {
   PsxCdrom,
   Cdrom,
   PSX_CDROM_BASE,
@@ -288,6 +314,7 @@ export {
   CDROM_SECTOR_PERIOD_CYCLES,
   CDROM_TEST20_RESPONSE,
   CDROM_NOT_MODELLED,
+  CDROM_RING_SECTORS,
   CDROM_SAVE_STATE_SYSTEM,
   CDROM_SAVE_STATE_BLOCK,
   CDROM_SAVE_STATE_VERSION,

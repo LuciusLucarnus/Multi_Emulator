@@ -25,9 +25,11 @@
  *   80h = 0 dB / 100 %, 40h = -6 dB; 00h cuts the path.
  *
  * Model values (not silicon-exact, also listed in README):
- * - Resampling 37800/18900 Hz -> 44100 Hz uses linear interpolation with an
- *   exact integer ratio (7/6 and 7/3) per sector; hardware uses a 25-point
- *   zigzag interpolator whose exact rounding is undocumented in PSX-SPX.
+ * - Round 49: resampling 37800/18900 Hz -> 44100 Hz uses the same 4-tap
+ *   Gaussian interpolation and 512-entry table as SPU voices (SPU_GAUSSIAN_TABLE
+ *   from Spu.js): taps at floor-1..floor+2, phase i = floor(frac*256), sum >> 15.
+ *   The sample phase is exact integer arithmetic per sector; the table is the
+ *   documented SPU reference table, not a silicon measurement of XA.
  * - XA emphasis is detected and counted but not filtered: PSX-SPX notes that
  *   the exact XA emphasis formula is unknown and unused by known games.
  * - 8-bit XA-ADPCM is decoded as a model (4 streams per group using headers
@@ -38,6 +40,8 @@
  *   and when playback starts (PSX-SPX says hardware keeps "garbage" or the
  *   previous values depending on seek/errors; reset is a deterministic model).
  */
+
+import { SPU_GAUSSIAN_TABLE } from './Spu.js';
 
 export const XA_SOUND_GROUPS_PER_SECTOR = 18;
 export const XA_SOUND_GROUP_BYTES = 128;
@@ -90,7 +94,7 @@ export const XA_MODEL_VALUES = Object.freeze({
   predictFormula: '(old*f0 + older*f1 + 32) >> 6 (arithmetic shift)',
   sampleRates: [XA_SAMPLE_RATE_37800, XA_SAMPLE_RATE_18900],
   outputSampleRate: CD_AUDIO_SAMPLE_RATE,
-  resampler: 'linear interpolation, exact integer ratio 7/6 (37800 Hz) and 7/3 (18900 Hz); own model value',
+  resampler: 'Round 49: SPU 4-tap Gaussian interpolation with the 512-entry SPU_GAUSSIAN_TABLE, phase floor(frac*256), sum >> 15; exact integer ratio 7/6 (37800 Hz) and 7/3 (18900 Hz) per sector',
   emphasis: 'bit detected and counted; filter not applied (formula unknown in PSX-SPX)',
   eightBit: 'model decode (4 streams per group, headers 4..7); 4-bit is the tested format',
   queueMaxFrames: CD_AUDIO_QUEUE_MAX_FRAMES,
@@ -272,10 +276,12 @@ export function decodeXaAdpcmSector(sector, codingInfo, state = createXaDecodeSt
 }
 
 /**
- * Resample one native-rate XA channel to 44.1 kHz with linear interpolation.
- * The ratios 44100/37800 = 7/6 and 44100/18900 = 7/3 are exact, so a sector
- * always yields an integer number of output frames and no phase state carries
- * across sector boundaries (model value; see file header).
+ * Resample one native-rate XA channel to 44.1 kHz with the SPU's 4-tap
+ * Gaussian interpolation (exact same table and formula as SPU voices:
+ * SPU_GAUSSIAN_TABLE, sum >> 15). The ratios 44100/37800 = 7/6 and
+ * 44100/18900 = 7/3 are exact, so a sector always yields an integer number of
+ * output frames and no phase state carries across sector boundaries. Out-of-
+ * range taps at the sector edges clamp to the nearest input sample (model value).
  */
 export function resampleXaTo44100(samples, sampleRate = XA_SAMPLE_RATE_37800) {
   const input = samples instanceof Int16Array ? samples : Int16Array.from(samples ?? []);
@@ -286,14 +292,22 @@ export function resampleXaTo44100(samples, sampleRate = XA_SAMPLE_RATE_37800) {
   }
   const outCount = Math.round((n * CD_AUDIO_SAMPLE_RATE) / sampleRate);
   const out = new Int16Array(outCount);
-  const last = n - 1;
+  const g = SPU_GAUSSIAN_TABLE;
+  const tap = (index) => input[index < 0 ? 0 : index >= n ? n - 1 : index];
   for (let k = 0; k < outCount; k++) {
     const numerator = k * sampleRate;
-    const pos = Math.floor(numerator / CD_AUDIO_SAMPLE_RATE);
-    const frac = numerator - pos * CD_AUDIO_SAMPLE_RATE;
-    const a = input[pos > last ? last : pos];
-    const b = input[pos + 1 > last ? last : pos + 1];
-    out[k] = clamp16(Math.trunc((a * (CD_AUDIO_SAMPLE_RATE - frac) + b * frac) / CD_AUDIO_SAMPLE_RATE));
+    const base = Math.floor(numerator / CD_AUDIO_SAMPLE_RATE);
+    const frac = numerator - base * CD_AUDIO_SAMPLE_RATE;
+    const i = Math.min(255, Math.floor((frac * 256) / CD_AUDIO_SAMPLE_RATE));
+    const oldest = tap(base - 1);
+    const older = tap(base);
+    const old = tap(base + 1);
+    const newest = tap(base + 2);
+    const sum = oldest * g[0xff - i]
+      + older * g[0x1ff - i]
+      + old * g[0x100 + i]
+      + newest * g[i];
+    out[k] = clamp16(sum >> 15);
   }
   return out;
 }

@@ -170,7 +170,7 @@ test('Round 46 debug programs: three dbg-*.hex fixtures exist and match the gene
     assert.equal(readFileSync(target, 'utf8'), binary.hex, `${file} is up to date (run node systems/psx/tools/psx-debug-test-bins.js)`);
   }
   assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.startsWith('dbg-') && name.endsWith('.hex')).length, 5);
-  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).length, 99, '91 earlier programs + 3 R46 + 2 R47 debug + 3 R48 audio/DMA4 programs');
+  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).length, 104, '91 earlier programs + 3 R46 + 2 R47 debug + 3 R48 audio/DMA4 + 5 R49 data-path programs');
 });
 
 test('Round 46 frame hash and pixel counters: dbg-pixels gives exact counts, stable over runs, changes with the image', () => {
@@ -457,7 +457,7 @@ test('Round 46/V5 save state: dbg-ot round-trips VRAM, OT content, DMA, GPU, RAM
   assert.equal(dmaBlock.state.bcr[DMA_CHANNEL.OTC], 16);
   assert.equal(dmaBlock.state.dpcr, 0x0f654b21);
   assert.equal(dmaBlock.state.dicr, sys.dma.dicr >>> 0);
-  assert.deepEqual(dmaBlock.state.counters, { gpuBlocks: 2, spuWords: 0, spuBlocks: 0, spuTransfers: 0 });
+  assert.deepEqual(dmaBlock.state.counters, { gpuBlocks: 2, spuWords: 0, spuBlocks: 0, spuTransfers: 0, spuBusConflicts: 0, spuCycles: 0, cdromWords: 0, cdromBlocks: 0, cdromTransfers: 0 });
   assert.deepEqual(dmaBlock.state.orderingTable, {
     base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'dma6',
   });
@@ -822,5 +822,5 @@ test('Round 46/47/48 debug+audio catalog and checker: frontend-compatible 318/99
   }
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 323 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 323 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 104 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 328 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 328 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 109 PSX\), 0 missing, 0 extra\./);
 });

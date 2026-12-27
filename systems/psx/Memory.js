@@ -229,6 +229,8 @@ export class PsxBus {
      * DMA or debug/legacy bus writes. Arguments: (offset, width, value).
      */
     this.onCpuRamWrite = null;
+    /** Round 49: CPU data-bus access hook (DMA4 bus conflicts). */
+    this.onCpuBusAccess = null;
   }
 
   loadBios(bytes) {
@@ -393,6 +395,10 @@ export class PsxBus {
 
   _readPhysical(physical, width, allowScratchpad) {
     const access = this._classifyPhysical(physical, width, allowScratchpad);
+    if (typeof this.onCpuBusAccess === 'function'
+      && (access.type === 'ram' || (access.type === 'device' && access.region.name === 'spu'))) {
+      this.onCpuBusAccess({ type: access.type, region: access.region?.name ?? null, offset: access.offset, width, write: false });
+    }
     switch (access.type) {
       case 'ram':
         this.lastMappedRegion = 'main-ram';
@@ -461,6 +467,10 @@ export class PsxBus {
 
   _writePhysical(physical, width, value, allowScratchpad, fromCpu = false) {
     const access = this._classifyPhysical(physical, width, allowScratchpad);
+    if (typeof this.onCpuBusAccess === 'function'
+      && (access.type === 'ram' || (access.type === 'device' && access.region.name === 'spu'))) {
+      this.onCpuBusAccess({ type: access.type, region: access.region?.name ?? null, offset: access.offset, width, write: true });
+    }
     switch (access.type) {
       case 'ram':
         this.lastMappedRegion = 'main-ram';

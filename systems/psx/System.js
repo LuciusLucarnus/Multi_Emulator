@@ -201,6 +201,11 @@ export class PsxSystem {
     this.spu.onTransferModeChange = () => {
       if (this.dma) this.dma._serviceChannel(4);
     };
+    // Round 49: DMA channel 3 (CD data -> RAM) and DMA4 bus-conflict hook.
+    if (this.dma && typeof this.dma.setCdrom === 'function') this.dma.setCdrom(this.cdrom);
+    this.cdrom.onDataRequest = () => {
+      if (this.dma) this.dma._serviceChannel(3);
+    };
 
     this.timers.onIrq = (timerIndex, source) => this.intc.pulse(source ?? (4 + timerIndex));
     this.sio.onIrqLine = (active) => this.intc.setLine(7, active);
@@ -214,6 +219,9 @@ export class PsxSystem {
     if (this.gpu.irq) this.intc.setLine(1, true);
     if (this.bus && typeof this.bus === 'object') {
       this.bus.onCpuRamWrite = (offset, width, value) => this.dma.noteCpuRamWrite(offset, width, value);
+      this.bus.onCpuBusAccess = (access) => {
+        if (this.dma && typeof this.dma.noteCpuBusAccess === 'function') this.dma.noteCpuBusAccess(access);
+      };
     }
     this.rewind = null;
     this._rewindRestoring = false;
@@ -308,6 +316,7 @@ export class PsxSystem {
         for (let i = 0; i < gpuEvents.vblankPulses; i++) this.intc.pulse(0);
       }
       this.timers.tick(cycles, gpuEvents);
+      if (this.dma && typeof this.dma.tick === 'function') this.dma.tick(cycles);
       this.sio.tick(cycles);
       this.cdrom.tick(cycles);
       this.spu.tick(cycles);

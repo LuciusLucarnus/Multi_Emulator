@@ -1984,7 +1984,7 @@ test('round 42 PSX: the three R48 CD-audio/DMA4 programs are rejected honestly w
       return parsed.usesCdrom || parsed.usesDma4;
     })
     .sort();
-  assert.deepEqual(flagged, ['cd-cdda.hex', 'cd-xa.hex', 'cdrom-commands.hex', 'cdrom-error-paths.hex', 'cdrom-read-form2-whole.hex', 'cdrom-read-mode1.hex', 'dma4.hex'].sort());
+  assert.deepEqual(flagged, ['cd-cdda.hex', 'cd-xa.hex', 'cdrom-commands.hex', 'cdrom-error-paths.hex', 'cdrom-read-form2-whole.hex', 'cdrom-read-mode1.hex', 'dma3.hex', 'dma4-timing.hex', 'dma4.hex', 'edcecc-error.hex', 'ring-overflow.hex', 'subchannel-q.hex'].sort());
 });
 
 test('round 42 PSX: live snapshots of the three R48 programs expose CD audio, CD volume, Mute/Demute and DMA4 (manual run with the core image, not a frontend load)', () => {
@@ -2023,8 +2023,8 @@ test('round 42 PSX: live snapshots of the three R48 programs expose CD audio, CD
   assert.equal(xa.spu.cdAudioReverb, false);
   assert.equal(xa.spu.cdAudioFramesSupplied, xa.cdrom.audioFramesConsumed);
   assert.equal(xa.spu.cdAudioFramesMixed > 0, true);
-  assert.equal(xa.dma.counters.spuWords, 1024);
-  assert.equal(xa.dma.counters.spuTransfers, 2);
+  assert.equal(xa.dma.counters.spuWords, 256);
+  assert.equal(xa.dma.counters.spuTransfers, 4);
   assert.equal(xa.dma.waitingForSpu, false);
 
   const cdda = runR48('cd-cdda.hex');
@@ -2040,8 +2040,8 @@ test('round 42 PSX: live snapshots of the three R48 programs expose CD audio, CD
   assert.equal(cdda.cdrom.xaCoding, null, 'no XA stream in the CD-DA program');
   assert.deepEqual(cdda.spu.cdAudioVolumes, [0x80, 0x80]);
   assert.equal(cdda.spu.cdAudioFramesMixed > 0, true);
-  assert.equal(cdda.dma.counters.spuWords, 1536);
-  assert.equal(cdda.dma.counters.spuTransfers, 3);
+  assert.equal(cdda.dma.counters.spuWords, 384);
+  assert.equal(cdda.dma.counters.spuTransfers, 6);
 
   const dma4 = runR48('dma4.hex');
   assert.equal(dma4.cdrom.audioActive, false);

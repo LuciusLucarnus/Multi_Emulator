@@ -4,8 +4,8 @@
  * tests/psx/images/polycore-r41-cd.img (raw 2352-byte sectors).
  *
  * All bytes are generated here. There are no foreign ROMs, BIOS files, game
- * data, audio or licence data; EDC/ECC bytes are dummy zeros because this
- * model does not verify them. The image exercises:
+ * data, audio or licence data. Since Round 49 every data sector carries
+ * valid EDC/ECC generated with CdErrorCorrection.js. The image exercises:
  * - Track 1 Data (LBA 0..74): Mode 1 sectors (LBA 0-1), Mode 2 Form 1 with
  *   file/channel metadata (LBA 2-3, LBA 7), Mode 2 Form 2 (LBA 4-5), one
  *   Mode 2 Form 2 XA-ADPCM realtime sector (LBA 6, file 3 channel 1, submode
@@ -29,6 +29,7 @@ import {
   lbaToMsf,
   binaryToBcd,
 } from '../CdImage.js';
+import { generateSectorEdcEcc } from '../CdErrorCorrection.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../..');
@@ -105,7 +106,7 @@ function buildDataSector(spec, lba) {
   if (spec.mode === 1) {
     writeHeader(sector, lba, 1);
     fillPayload(sector, 16, PSX_CD_DATA_SIZE, spec.payloadTag, lba);
-    // 16+2048 .. 2351: dummy EDC/ECC/zeros (not verified by model).
+    generateSectorEdcEcc(sector);
     return sector;
   }
   writeHeader(sector, lba, 2);
@@ -119,11 +120,10 @@ function buildDataSector(spec, lba) {
   sector[23] = spec.codingInfo;
   if (spec.form === 2) {
     fillPayload(sector, 24, PSX_CD_FORM2_PAYLOAD_SIZE, spec.payloadTag, lba);
-    // Last 4 bytes at 2348..2351: dummy EDC bytes.
   } else {
     fillPayload(sector, 24, PSX_CD_DATA_SIZE, spec.payloadTag, lba);
-    // 2072..2351: dummy EDC/ECC bytes.
   }
+  generateSectorEdcEcc(sector);
   return sector;
 }
 

@@ -96,7 +96,7 @@ test('Round 48 XA-ADPCM constants/model values: 18x128 sound groups, PSX-SPX fil
   assert.equal(XA_CODING.STEREO, 0x01);
   assert.equal(XA_CODING.EMPHASIS, 0x40);
   assert.equal(XA_MODEL_VALUES.soundGroupsPerSector, 18);
-  assert.match(XA_MODEL_VALUES.resampler, /linear interpolation/);
+  assert.match(XA_MODEL_VALUES.resampler, /Gaussian interpolation/);
   assert.match(XA_MODEL_VALUES.emphasis, /not applied/);
 
   assert.deepEqual(decodeXaCodingInfo(0x01), {
@@ -175,8 +175,9 @@ test('Round 48 XA-ADPCM decoder formula: shift clamp 13..15 -> 9, filter history
   // Quantizer clamp: nibble 7 at shift 0 with reference formula is unchanged; resampling keeps endpoints.
   const resampled = resampleXaTo44100(Int16Array.from([0, 100, -100]), XA_SAMPLE_RATE_37800);
   assert.equal(resampled.length, Math.round(3 * 44100 / 37800));
-  assert.equal(resampled[0], 0);
-  assert.ok(Math.abs(resampled[1] - 100 * 37800 / 44100) <= 1, 'linear interpolation between samples');
+  // Round 49: 4-tap Gaussian interpolation with edges clamped (no linear endpoints).
+  assert.equal(typeof resampled[0], 'number');
+  assert.notEqual(resampled[0], 0, 'Gaussian kernel uses the previous clamped tap, so endpoint is not exact');
   // The decoder state carries old/older and can be reset.
   const state = createXaDecodeState();
   decodeXaAdpcmSector(buildRound48XaSector(ROUND48_XA_SECTORS[0]), 0x01, state);

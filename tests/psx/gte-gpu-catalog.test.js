@@ -66,7 +66,7 @@ test('Round 45/39 GTE->GPU catalog check: frontend catalog counts 315 = 315 (96 
   }
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 323 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 323 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 104 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 328 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 328 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 109 PSX\), 0 missing, 0 extra\./);
 
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');
   assert.ok(!script.includes('PSX_GTE_GPU_CATALOG'), 'round-45 core catalog is no longer imported by the checker');

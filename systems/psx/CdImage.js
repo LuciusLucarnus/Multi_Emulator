@@ -15,11 +15,24 @@
  * - PSX-SPX "CDROM Drive" GetTD/GetlocP: absolute MSF begins at 00:02:00
  *   (150 lead-in frames); all on-disc positions are packed BCD.
  *
+ * Round 49 adds EDC/ECC checks (CdErrorCorrection.js) to sectorInfo() and
+ * synthesised subchannel Q (12 bytes incl. CRC-16) for every sector position;
+ * GetlocP returns Q bytes 1..8 (TNO, index, relative/absolute MSF) and
+ * subchannelQ(lba) exposes the full Q with CRC.
+ *
  * This reader handles only raw sector images supplied by the caller/tests.
- * It does not verify EDC/ECC, does not parse ISO9660 filesystems, does not
- * enforce licensing/region checks and holds no BIOS or foreign data. The
- * synthetic test image is built by tools/psx-cd-images.js from own data.
+ * It does not parse ISO9660 filesystems, does not enforce licensing/region
+ * checks and holds no BIOS or foreign data. The synthetic test images are
+ * built by tools/psx-cd-images.js / psx-r48-cd-images.js /
+ * psx-r49-cd-images.js from own data.
  */
+import {
+  verifySectorEdcEcc,
+  buildSubchannelQ,
+  verifySubchannelQ,
+  subchannelLocPBytes,
+} from './CdErrorCorrection.js';
+
 export const PSX_CD_RAW_SECTOR_SIZE = 2352;
 export const PSX_CD_DATA_SIZE = 2048;
 export const PSX_CD_FORM2_DATA_SIZE = 2328; // 918h: Form2 data after subheader incl. EDC
@@ -251,6 +264,7 @@ export class PsxCdImage {
       },
       mode,
     };
+    const check = verifySectorEdcEcc(raw);
     if (mode === 1) {
       return {
         ...base,
@@ -262,6 +276,9 @@ export class PsxCdImage {
         subheader: new Uint8Array(4),
         dataOffset: 16,
         dataLength: PSX_CD_DATA_SIZE,
+        edcOk: check.edcOk,
+        eccOk: check.eccOk,
+        edc: check,
       };
     }
     const subheader = raw.subarray(16, 20);
@@ -281,7 +298,39 @@ export class PsxCdImage {
         && copy[2] === subheader[2] && copy[3] === subheader[3],
       dataOffset: 24,
       dataLength: form2 ? PSX_CD_FORM2_PAYLOAD_SIZE : PSX_CD_DATA_SIZE,
+      edcOk: check.edcOk,
+      eccOk: check.eccOk,
+      edc: check,
     };
+  }
+
+  /** Verify EDC/ECC of a data sector (null outside image or audio). */
+  verifySector(lba) {
+    const index = Number(lba) | 0;
+    if (index < 0 || index >= this.sectorCount) return null;
+    const track = this.trackForLba(index);
+    if (track && track.type === 'audio') return null;
+    return verifySectorEdcEcc(this.rawSector(index));
+  }
+
+  /** Synthesised 12-byte subchannel Q (control/ADR, TNO, index, rel/abs MSF, CRC). */
+  subchannelQ(lba) {
+    const index = Number(lba) | 0;
+    if (index < 0 || index >= this.sectorCount) return null;
+    const track = this.trackForLba(index);
+    if (!track) return null;
+    const abs = this.lbaMsf(index);
+    const relativeFrames = index - track.startLba;
+    const rel = lbaToMsf(relativeFrames, 0);
+    const relBcd = msfToBcd(rel.minute, rel.second, rel.frame);
+    const q = buildSubchannelQ({
+      controlAdr: track.type === 'audio' ? 0x01 : 0x41,
+      trackNumberBcd: binaryToBcd(track.number),
+      indexBcd: 0x01,
+      relativeBcd: relBcd,
+      absoluteBcd: abs.bcd,
+    });
+    return { bytes: q, crcOk: verifySubchannelQ(q), track: track.number, index: 1 };
   }
 
   /** Absolute MSF (binary and BCD) for an LBA; null outside the image. */
@@ -292,21 +341,28 @@ export class PsxCdImage {
     return { ...msf, bcd: msfToBcd(msf.minute, msf.second, msf.frame) };
   }
 
-  /** Track-relative MSF bytes for GetlocP plus absolute bytes. */
+  /**
+   * Track-relative MSF bytes for GetlocP plus absolute bytes. Derived from
+   * the synthesised subchannel Q (Q bytes 1..8); the CRC in Q bytes 9..10
+   * is verified and reported as subchannelCrcOk.
+   */
   locPBytes(lba) {
     const index = Number(lba) | 0;
     if (index < 0 || index >= this.sectorCount) return null;
+    const q = this.subchannelQ(index);
+    if (!q) return null;
     const track = this.trackForLba(index);
     const abs = this.lbaMsf(index);
-    const relativeFrames = index - track.startLba;
-    const rel = lbaToMsf(relativeFrames, 0);
-    const relBcd = msfToBcd(rel.minute, rel.second, rel.frame);
+    const rel = lbaToMsf(index - track.startLba, 0);
+    const payload = subchannelLocPBytes(q.bytes);
     return {
-      track: binaryToBcd(track.number),
-      index: 0x01,
-      relativeBcd: relBcd,
-      absoluteBcd: abs.bcd,
-      bytes: [binaryToBcd(track.number), 0x01, ...relBcd, ...abs.bcd],
+      track: payload[0],
+      index: payload[1],
+      relativeBcd: [payload[2], payload[3], payload[4]],
+      absoluteBcd: [payload[5], payload[6], payload[7]],
+      bytes: Array.from(payload),
+      qBytes: Array.from(q.bytes),
+      subchannelCrcOk: q.crcOk,
     };
   }
 

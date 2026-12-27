@@ -47,7 +47,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const IMAGE_PATH = join(HERE, 'images', 'polycore-r41-cd.img');
-const IMAGE_SHA256 = '02fe742133a097efdd7e489c4a7715cfee293de8dd1b5292b5b8ee735e0d6413';
+const IMAGE_SHA256 = '7aad4bd0e0e7e09370ec4dbca7586110f625e3389114010e77f8270bca53ac9a';
 const IMAGE_OPTIONS = {
   tracks: ROUND41_IMAGE_TRACKS,
   region: 'SCEE',
@@ -55,8 +55,8 @@ const IMAGE_OPTIONS = {
 };
 const DATA_HASHES = {
   mode1Data2048Lba0: '5f46085c110c39d1812c86f74cf77c15c131ac5e0afade5d9fbe74b0764e7dad',
-  whole2340Lba2: '3493de6e38b090ece27c4feced56ef4cd1cee3ab21ab1837fb9ea44bde171f29',
-  form2Data2328Lba4: 'cf332008039eb4dc83f51e3c610b4f4142376d19b7e2fa26a3bdf7ec202260cc',
+  whole2340Lba2: 'd2044c556991cf2f693946aa5279bb0b6c6e0ae0d441c6fef5d3bd03dd7188c3',
+  form2Data2328Lba4: '14a095307f0392d1e41d636fc95ebdef5089cd36a9822619b4a10d8ecd2c5a03',
   mode2Form1Data2048Lba7: '28db4f55d5e3ffc06f7858f40796e14b336eb0ec035b93cb6f64d69bb53bf1d6',
 };
 
@@ -1070,7 +1070,7 @@ test('Round 41 CD-ROM audio track/CDDA stub: no CDDA error 06h,04h; CDDA silent 
   assert.equal(cdda.readingAudio, false);
   assert.equal(cdda.cddaPlayback, false);
   ack(cdda);
-  assert.ok(CDROM_NOT_MODELLED.some((text) => /Round 48 audio model.*XA-ADPCM.*mixed into the SPU/i.test(text)));
+  assert.ok(CDROM_NOT_MODELLED.some((text) => /Round 48\/49 audio model.*XA-ADPCM.*mixed into the SPU/i.test(text)));
 });
 
 test('Round 41 CD-ROM end of disc: INT4 DataEnd after the last data sector; stops read; no extra sectors', () => {
@@ -1252,11 +1252,11 @@ test('Round 41 CD-ROM named interrupt types and honest model boundaries are expo
   assert.equal(CDROM_COMMAND.READS, 0x1b);
   const limits = CDROM_NOT_MODELLED.join('\n');
   assert.match(limits, /timings are model values/);
-  assert.match(limits, /EDC\/ECC are not verified/);
-  assert.match(limits, /Round 48 audio model.*XA-ADPCM.*mixed into the SPU/);
+  assert.match(limits, /EDC \(poly 0xD8018001\) and ECC P\/Q.*computed and verified/);
+  assert.match(limits, /Round 48\/49 audio model.*XA-ADPCM.*mixed into the SPU/);
   assert.match(limits, /no copy protection, SCEx\/licence checks/);
   assert.match(limits, /Test 19h,20h returns fixed model bytes/);
-  assert.match(limits, /DMA channel 3 .*remains a DMA stub/);
+  assert.match(limits, /DMA channel 3 \(CD-ROM -> RAM\) is implemented/);
   assert.match(limits, /“bit 7 write protect” of 1F801800h does not exist/);
   // Negative: birth of a claimed bit-7 lock is not in the model or sources.
   assert.ok(!limits.includes('write lock via bit7'));

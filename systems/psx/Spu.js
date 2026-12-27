@@ -772,7 +772,7 @@ export class PsxSpu {
     }
 
     let guard = 0;
-    while (this._transferHasWork() && this.transferAccumulator >= SPU_TRANSFER_CYCLES_PER_HALFWORD) {
+    while (!this.pauseTransferMachine && this._transferHasWork() && this.transferAccumulator >= SPU_TRANSFER_CYCLES_PER_HALFWORD) {
       this.transferAccumulator -= SPU_TRANSFER_CYCLES_PER_HALFWORD;
       this._transferStep();
       if (++guard > 100000) break;

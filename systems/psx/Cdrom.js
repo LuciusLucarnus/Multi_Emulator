@@ -208,6 +208,8 @@ export const CDROM_DEFAULT_MODE = 0x20; // Init sets mode=20h (PSX-SPX Init)
 export const CDROM_RESET_STATUS = 0x18; // PRMEMPT + PRMWRDY, index 0, not busy
 export const CDROM_FIFO_SIZE = 16;
 export const CDROM_RX_FIFO_SIZE = 16;
+/** Round 49: hardware-style sector read buffer (8 sectors) with read-ahead. */
+export const CDROM_RING_SECTORS = 8;
 
 /** Model timing values (CPU cycles at 33.8688 MHz); not cycle-accurate. */
 export const CDROM_COMMAND_DELAY_CYCLES = 120;
@@ -221,11 +223,11 @@ export const CDROM_TEST20_RESPONSE = Object.freeze([0x99, 0x02, 0x01, 0xc3]);
 export const CDROM_NOT_MODELLED = Object.freeze([
   'timings are model values: command delay 120, second response 240, seek 300, sector period 600 (2x: 300) CPU cycles; PSX-SPX measured values are much larger (a 1x sector is 1/75 s = 451584 CPU cycles)',
   'CD-ROM IRQ timing and BUSYSTS clearing are simplified; the HC05 mainloop, firmware revisions and unstable IRQ flag reads are not modelled',
-  'EDC/ECC are not verified; EDC/ECC bytes in synthetic images are zero/dummy data',
-  'Round 48 audio model: XA-ADPCM (4-bit, 4 PSX-SPX filter sets, 18 sound groups) and CD-DA (raw 16-bit stereo 44.1 kHz) are decoded and mixed into the SPU; XA emphasis bit is detected but not filtered (formula unknown), 8-bit XA and the 25-point zigzag resampler are own model values (linear resampling), and the audio queue drops the oldest frames above 4*2352 frames',
+  'Round 49 data path: EDC/ECC; EDC (poly 0xD8018001) and ECC P/Q (GF 0x11D) are computed and verified for Mode 1 and Mode 2 Form 1; a mismatch sets DataReady status bit0 (CDROM_STATUS.ERROR) and counters instead of crashing. Form 2 data checks only the 4-byte EDC at 2348h (no ECC), matching the PSX-SPX layout',
+  'Round 48/49 audio model: XA-ADPCM (4-bit, 4 PSX-SPX filter sets, 18 sound groups) and CD-DA (raw 16-bit stereo 44.1 kHz) are decoded and mixed into the SPU; XA/CD-DA resampling uses the SPU 4-tap Gaussian table (phase floor(frac*256), sum >> 15); XA emphasis bit is detected but not filtered (formula unknown), 8-bit XA is an own model value, and the audio queue drops the oldest frames above 4*2352 frames',
   'no copy protection, SCEx/licence checks or region lock; GetID returns a synthetic completion response for the supplied image metadata',
-  'no raw subchannel Q, no multi-session, no shell/door/focus/spin-up/detect delays, no 8-sector buffer ring or buffer-overrun skipping',
-  'DMA channel 3 (CD-ROM) remains a DMA stub; sector data is read through RDDATA with CPU accesses',
+  'Round 49 read buffer: an 8-sector read-ahead ring prefetches data sectors in the background; an overrun drops the oldest unread sector (ringOverruns/ringSectorsSkipped), BFRD reload/mid-sector double-read is counted and mode/filter switches flush the ring. Subchannel Q is synthesised from track/LBA (control/ADR, track, index, relative+absolute MSF, CRC-16) and exposed via subchannelQ() and GetlocP; no raw P-W subchannel data, multi-session, shell/door/focus/spin-up/detect delays are modelled',
+  'Round 49 DMA channel 3 (CD-ROM -> RAM) is implemented in burst/block mode and waits for the CD FIFO (BFRD/DRQSTS); DMA channel 4 is cycle-timed (4 cycles/word, 16-cycle block overhead, 2-cycle CPU bus-conflict penalty, request/block mode per-slice DICR flags), other DMA timing/priority arbitration/chopping is not modelled',
   'Test 19h,20h returns fixed model bytes 99h,02h,01h,C3h; other Test subfunctions are unsupported errors',
   'partial 16/32-bit MMIO accesses are modelled as little-endian byte splits; 32-bit reads of 1F801800h repeat HSTS four times and reads of RDDATA consume bytes',
   'CLRINT clears type bits per PSX-SPX write-1-to-clear example; double CLRCTL write loss and CHPRST HC05 reboot/delay are not modelled',
@@ -333,6 +335,7 @@ export class PsxCdrom {
    */
   constructor(options = {}) {
     this.onIrqLine = typeof options.onIrqLine === 'function' ? options.onIrqLine : () => {};
+    this.onDataRequest = typeof options.onDataRequest === 'function' ? options.onDataRequest : null;
     this.test20Response = Uint8Array.from(options.test20Response ?? CDROM_TEST20_RESPONSE);
     if (this.test20Response.length !== 4) {
       throw new RangeError('CD-ROM Test 20h response must contain four bytes');
@@ -397,6 +400,12 @@ export class PsxCdrom {
     this.readSectorLba = 0;
     this.nextSectorAt = 0;
     this.paused = false;
+    // Round 49: 8-sector read-ahead ring and presentation pacing.
+    this.sectorRing = [];
+    this.ringReadLba = 0;
+    this.ringFetchAt = Number.POSITIVE_INFINITY;
+    this.nextPresentAt = Number.POSITIVE_INFINITY;
+    this.ringExhausted = false;
 
     this.lastCommand = null;
     this.lastEvent = null;
@@ -454,6 +463,17 @@ export class PsxCdrom {
       audioFramesConsumed: 0,
       audioFramesDropped: 0,
       audioEndOfDisc: 0,
+      // Round 49: EDC/ECC, subchannel Q, ring buffer, BFRD reload
+      edcErrors: 0,
+      eccErrors: 0,
+      sectorDataErrors: 0,
+      subchannelQCrcErrors: 0,
+      ringOverruns: 0,
+      ringSectorsSkipped: 0,
+      ringFlushes: 0,
+      ringSectorsBuffered: 0,
+      bfrdReloads: 0,
+      bfrdMidSectorWrites: 0,
     };
     this._updateIrqLine();
     return this;
@@ -615,11 +635,11 @@ export class PsxCdrom {
           return;
         }
       }
-      if (this.irqType === 0 && this.reading && !this.readingAudio
-        && this.image && this.cycles >= this.nextSectorAt) {
-        this._pumpReadSector();
-        progressed = true;
-        if (this.irqType !== 0) return;
+      if (this.reading && !this.readingAudio && this.image) {
+        if (this._pumpSectorRing()) {
+          progressed = true;
+          if (this.irqType !== 0) return;
+        }
       }
       if (!progressed) break;
     }
@@ -640,7 +660,17 @@ export class PsxCdrom {
 
   // ---- Round 48 CD audio: CD-DA and XA-ADPCM -> SPU input ------------------
 
+  _clearSectorRing() {
+    this.sectorRing = [];
+    this.ringReadLba = 0;
+    this.ringFetchAt = Number.POSITIVE_INFINITY;
+    this.nextPresentAt = Number.POSITIVE_INFINITY;
+    this.ringExhausted = false;
+    this.nextSectorAt = Number.POSITIVE_INFINITY;
+  }
+
   _stopAudioStream() {
+    this._clearSectorRing();
     this.audioActive = false;
     this.audioKind = null;
     this.audioQueue = [];
@@ -887,6 +917,204 @@ export class PsxCdrom {
     };
   }
 
+  // ---- Round 49: 8-sector read-ahead ring --------------------------------
+
+  _finishDataRead(kind = 'dataEnd') {
+    if (!this.reading && !this.readingAudio) return;
+    this.reading = false;
+    this.readingAudio = false;
+    this.cddaPlayback = false;
+    this.readCommand = null;
+    this.paused = false;
+    this.ringFetchAt = Number.POSITIVE_INFINITY;
+    this.nextPresentAt = Number.POSITIVE_INFINITY;
+    this.nextSectorAt = Number.POSITIVE_INFINITY;
+    this.counters.endOfDisc++;
+    if (this.irqType === 0) {
+      this._postResponse(CDROM_IRQ.DATA_END, [this._status()], {
+        stage: 'end',
+        kind,
+        command: this.lastCommand?.name ?? null,
+        sectorLba: this.ringReadLba,
+      });
+    }
+  }
+
+  _flushRingForModeSwitch() {
+    if (this.reading && !this.readingAudio && this.sectorRing.length > 0) {
+      // Keep the earliest buffered LBA so no sector is lost; dropped entries
+      // are re-read with the new view on the next fetch ticks (model).
+      this.ringReadLba = this.sectorRing[0].lba;
+      this.sectorRing = [];
+      this.counters.ringFlushes++;
+      this.ringExhausted = false;
+      this.ringFetchAt = this.cycles + this._sectorPeriod();
+    }
+    if (this.audioActive && this.audioKind === 'cdda' && (this.mode & CDROM_MODE.CDDA) === 0) {
+      this._stopAudioStream();
+      this.reading = false;
+      this.readingAudio = false;
+      this.cddaPlayback = false;
+      this.readCommand = null;
+    }
+  }
+
+  _presentRingSector() {
+    const entry = this.sectorRing.shift();
+    if (!entry) return false;
+    const delivered = entry.delivered;
+    const meta = delivered.meta;
+    this.pendingDataSector = delivered;
+    this.lastSectorData = delivered;
+    this.lastSectorInfo = this.image && this.image.sectorInfo ? this.image.sectorInfo(meta.lba) : null;
+    this.lastSectorLba = meta.lba;
+    this.lastDeliveredLba = meta.lba;
+    this.positionLba = meta.lba;
+    this.readSectorLba = meta.lba + 1;
+    this.nextPresentAt = this.cycles + this._sectorPeriod();
+    this.nextSectorAt = this.nextPresentAt;
+    this.counters.sectorsDelivered++;
+    let status = this._status() | CDROM_STATUS.READING;
+    if (meta.idError) status |= CDROM_STATUS.ID_ERROR;
+    if (meta.dataError) status |= CDROM_STATUS.ERROR;
+    this._postResponse(CDROM_IRQ.DATA_READY, [status & 0xff], {
+      stage: 'data',
+      kind: 'sector',
+      command: this.lastCommand?.name ?? null,
+      sectorLba: meta.lba,
+      sector: meta,
+    });
+    return true;
+  }
+
+  _pumpSectorRing() {
+    let progressed = false;
+    while (this.reading && !this.readingAudio && this.image && this.cycles >= this.ringFetchAt) {
+      const lba = this.ringReadLba;
+      if (lba >= this.image.sectorCount) {
+        this.ringExhausted = true;
+        this.ringFetchAt = Number.POSITIVE_INFINITY;
+        break;
+      }
+      let info;
+      try {
+        info = this.image.sectorInfo(lba);
+      } catch (error) {
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = null;
+        this._note(String(error.message ?? error));
+        this._postResponse(CDROM_IRQ.ERROR, [this._status() | CDROM_STATUS.ERROR, 0x40], {
+          stage: 'data',
+          kind: 'imageError',
+          sectorLba: lba,
+        });
+        return true;
+      }
+      if (!info) {
+        this.ringExhausted = true;
+        this.ringFetchAt = Number.POSITIVE_INFINITY;
+        break;
+      }
+      if (info.kind === 'audio') {
+        if ((this.mode & CDROM_MODE.CDDA) !== 0) {
+          this.reading = true;
+          this.readingAudio = true;
+          this._startCddaPlayback(lba);
+          return true;
+        }
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = null;
+        this.ringFetchAt = Number.POSITIVE_INFINITY;
+        this._queueSecond(
+          CDROM_IRQ.ERROR,
+          [0x06, 0x04],
+          { command: this.lastCommand?.name ?? null, kind: 'readError' },
+          this.cycles + CDROM_SEEK_DELAY_CYCLES,
+        );
+        return true;
+      }
+      const action = this._filterAction(info);
+      if (action === 'xaAdpcm') {
+        this.counters.xaAdpcmStubSectors++;
+        this._decodeXaSector(info);
+        this.lastSectorInfo = info;
+        this.lastSectorLba = lba;
+        this.positionLba = lba;
+        this.readSectorLba = lba + 1;
+        this.ringReadLba = lba + 1;
+        this.ringFetchAt = this.cycles + this._sectorPeriod();
+        this.nextSectorAt = this.ringFetchAt;
+        progressed = true;
+        continue;
+      }
+      if (action === 'reject') {
+        this.counters.sectorsFiltered++;
+        this.ringReadLba = lba + 1;
+        this.ringFetchAt = this.cycles + this._sectorPeriod();
+        progressed = true;
+        continue;
+      }
+      const view = this._buildDataView(info);
+      if (info.edcOk === false) this.counters.edcErrors++;
+      if (info.eccOk === false) this.counters.eccErrors++;
+      const dataError = info.edcOk === false || info.eccOk === false;
+      if (dataError) this.counters.sectorDataErrors++;
+      const q = this.image.subchannelQ(lba);
+      if (q && !q.crcOk) this.counters.subchannelQCrcErrors++;
+      const meta = {
+        lba,
+        kind: 'data',
+        mode: info.mode,
+        form: info.form,
+        file: info.file,
+        channel: info.channel,
+        submode: info.submode,
+        codingInfo: info.codingInfo,
+        header: Uint8Array.from(info.header),
+        subheader: Uint8Array.from(info.subheader),
+        headerBcd: { ...info.headerBcd },
+        viewName: view.viewName,
+        offset: view.offset,
+        size: view.length,
+        idError: view.idError,
+        edcOk: info.edcOk !== false,
+        eccOk: info.eccOk !== false,
+        dataError,
+        subchannelCrcOk: q ? q.crcOk : true,
+      };
+      const delivered = { bytes: view.bytes, meta };
+      if (this.sectorRing.length >= CDROM_RING_SECTORS) {
+        // Buffer overrun: drop the oldest unread sector and count the skip.
+        this.sectorRing.shift();
+        this.counters.ringOverruns++;
+        this.counters.ringSectorsSkipped++;
+      }
+      this.sectorRing.push({ lba, delivered });
+      this.counters.ringSectorsBuffered++;
+      this.ringReadLba = lba + 1;
+      this.ringFetchAt = this.cycles + this._sectorPeriod();
+      this.nextSectorAt = this.ringFetchAt;
+      progressed = true;
+    }
+    if (this.irqType === 0 && this.sectorRing.length > 0
+      && this.cycles >= this.nextPresentAt) {
+      // Acknowledging DataReady without reading replaces the unread pending
+      // sector with the next buffered one (model: host-side skip, not overrun).
+      this._presentRingSector();
+      progressed = true;
+    }
+    if (this.reading && !this.readingAudio && this.ringExhausted
+      && this.sectorRing.length === 0 && this.irqType === 0) {
+      this._finishDataRead('dataEnd');
+      progressed = true;
+    }
+    return progressed;
+  }
+
   _pumpReadSector() {
     if (!this.image) {
       this.reading = false;
@@ -1013,7 +1241,9 @@ export class PsxCdrom {
 
   _wantData() {
     if (this.dataActive && this.dataActive.pos < this.dataActive.bytes.length) {
-      // Setting BFRD again in the middle of a sector has no effect (PSX-SPX).
+      // Setting BFRD again in the middle of a sector has no effect (PSX-SPX);
+      // double-read only works after the last byte (reload same sector).
+      this.counters.bfrdMidSectorWrites++;
       return;
     }
     const source = this.pendingDataSector ?? this.currentDataSector;
@@ -1023,7 +1253,9 @@ export class PsxCdrom {
     }
     this.currentDataSector = source;
     this.dataActive = { bytes: source.bytes, pos: 0, meta: source.meta };
+    this.counters.bfrdReloads++;
     if (this.pendingDataSector === source) this.pendingDataSector = null;
+    if (typeof this.onDataRequest === 'function') this.onDataRequest();
   }
 
   _resetDataFifo() {
@@ -1080,10 +1312,11 @@ export class PsxCdrom {
       this.resultFifo = [];
       this.resultReadPos = 0;
       if (oldType === CDROM_IRQ.DATA_READY && (clearMask & 0x01) !== 0
-        && this.reading && !this.readingAudio && this.nextSectorAt <= this.cycles) {
-        // Model: late data-ready ack spaces the next sector by one period
-        // from the ack (no buffer-overrun/skipping model).
-        this.nextSectorAt = this.cycles + this._sectorPeriod();
+        && this.reading && !this.readingAudio) {
+        // Host ack paces presentation of the next buffered sector by one
+        // sector period; the 8-sector ring keeps prefetching in the background.
+        this.nextPresentAt = this.cycles + this._sectorPeriod();
+        this.nextSectorAt = this.nextPresentAt;
       }
     }
     if ((value & 0x40) !== 0) this.paramFifo.length = 0; // CLRPRM
@@ -1292,7 +1525,11 @@ export class PsxCdrom {
         }
         this.reading = true;
         this.readSectorLba = startLba;
-        this.nextSectorAt = this.cycles + CDROM_SEEK_DELAY_CYCLES;
+        this.ringReadLba = startLba;
+        this.ringExhausted = false;
+        this.ringFetchAt = this.cycles + CDROM_SEEK_DELAY_CYCLES;
+        this.nextPresentAt = this.ringFetchAt;
+        this.nextSectorAt = this.ringFetchAt;
         return event;
       }
       case CDROM_COMMAND.PAUSE: {
@@ -1396,6 +1633,7 @@ export class PsxCdrom {
         if (params.length !== 2) return this._firstError(0x20, { command: name });
         this.filterFile = params[0];
         this.filterChannel = params[1];
+        if (this.reading && !this.readingAudio && this.sectorRing.length > 0) this._flushRingForModeSwitch();
         return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
           stage: 'ack', command: name, kind: 'status',
         });
@@ -1403,6 +1641,7 @@ export class PsxCdrom {
       case CDROM_COMMAND.SETMODE: {
         if (params.length !== 1) return this._firstError(0x20, { command: name });
         this.mode = params[0] & 0xff;
+        this._flushRingForModeSwitch();
         return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
           stage: 'ack', command: name, kind: 'status',
         });
@@ -1433,6 +1672,7 @@ export class PsxCdrom {
         const lba = this.seeking ? this.seeking.targetLba : this.positionLba;
         const loc = this.image.locPBytes(lba);
         if (!loc) return this._firstError(0x80, { command: name });
+        if (loc.subchannelCrcOk === false) this.counters.subchannelQCrcErrors++;
         return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, loc.bytes, {
           stage: 'ack', command: name, kind: 'getlocp', sectorLba: lba,
         });
@@ -1600,6 +1840,12 @@ export class PsxCdrom {
         readSectorLba: this.readSectorLba,
         nextSectorAt: encodeCdNumber(this.nextSectorAt),
         paused: !!this.paused,
+        // Round 49: 8-sector ring, presentation timer, error flags per entry.
+        sectorRing: this.sectorRing.map((entry) => ({ lba: entry.lba, delivered: encodeCdValue(entry.delivered) })),
+        ringReadLba: this.ringReadLba,
+        ringFetchAt: encodeCdNumber(this.ringFetchAt),
+        nextPresentAt: encodeCdNumber(this.nextPresentAt),
+        ringExhausted: !!this.ringExhausted,
         // Round 48: CD audio state (CD-DA/XA stream, queue, XA decoder state).
         audioActive: !!this.audioActive,
         audioKind: typeof this.audioKind === 'string' ? this.audioKind : null,
@@ -1712,6 +1958,16 @@ export class PsxCdrom {
     this.readSectorLba = num(state.readSectorLba);
     this.nextSectorAt = decodeCdNumber(state.nextSectorAt);
     this.paused = !!state.paused;
+    this.sectorRing = Array.isArray(state.sectorRing)
+      ? state.sectorRing.map((entry) => ({
+        lba: num(entry?.lba),
+        delivered: decodeCdValue(entry?.delivered),
+      })).filter((entry) => entry.delivered && entry.delivered.bytes)
+      : [];
+    this.ringReadLba = 'ringReadLba' in state ? num(state.ringReadLba) : num(state.readSectorLba);
+    this.ringFetchAt = 'ringFetchAt' in state ? decodeCdNumber(state.ringFetchAt) : decodeCdNumber(state.nextSectorAt);
+    this.nextPresentAt = 'nextPresentAt' in state ? decodeCdNumber(state.nextPresentAt) : decodeCdNumber(state.nextSectorAt);
+    this.ringExhausted = !!state.ringExhausted;
     // Round 48 audio fields; old v4/v5 states without them default to silence.
     this.audioActive = !!state.audioActive;
     this.audioKind = state.audioKind === 'cdda' || state.audioKind === 'xa' ? state.audioKind : null;

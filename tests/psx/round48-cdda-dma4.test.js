@@ -267,6 +267,8 @@ test('Round 48 DMA4: burst and block transfers RAM<->SPU-RAM, word/block counter
   dma.write32(0x40, 0x2000);
   dma.write32(0x44, 8);
   dma.write32(0x48, 0x01000001); // start, burst, RAM->SPU
+  assert.equal(dma.read32(0x48) & DMA_CHCR.START, DMA_CHCR.START, 'timed DMA4 is not finished immediately');
+  dma.tick(1000);
   assert.equal(dma.counters.spuWords, 8);
   assert.equal(dma.counters.spuBlocks, 1);
   assert.equal(dma.counters.spuTransfers, 1);
@@ -294,6 +296,7 @@ test('Round 48 DMA4: burst and block transfers RAM<->SPU-RAM, word/block counter
   dma.write32(0x40, 0x3000);
   dma.write32(0x44, 0x00020004);
   dma.write32(0x48, 0x01000200); // start, block mode, SPU->RAM
+  dma.tick(1000);
   assert.equal(dma.counters.spuWords, 16);
   assert.equal(dma.counters.spuBlocks, 3, 'burst block + 2 request blocks');
   assert.equal(dma.counters.spuTransfers, 2);
@@ -311,11 +314,12 @@ test('Round 48 DMA4: burst and block transfers RAM<->SPU-RAM, word/block counter
   sys.bus.writeRam32(0x4000, 0xdeadbeef);
   dma.write32(0x40, 0x4000);
   dma.write32(0x44, 1);
-  dma.write32(0x48, 0x01000201);
+  dma.write32(0x48, 0x01000001);
   assert.equal(dma.waitingForSpu, true);
   assert.equal(dma.read32(0x48) & DMA_CHCR.START, 0x01000000, 'CHCR.24 stays set while waiting');
   assert.equal(spu.readRam16(0x2800), 0);
   spu.write16(S.SPUCNT, 0xc021); // DMA write mode resumes the pending channel
+  dma.tick(1000);
   assert.equal(dma.waitingForSpu, false);
   assert.equal(dma.read32(0x48) & DMA_CHCR.START, 0);
   assert.equal(spu.readRam16(0x2800), 0xbeef);
@@ -332,6 +336,7 @@ test('Round 48 DMA4 errors/stubs: bus error, reserved modes, no SPU, step backwa
   dma.write32(0x40, 0x7ffffc);
   dma.write32(0x44, 2);
   dma.write32(0x48, 0x01000201);
+  dma.tick(1000);
   assert.equal(dma.busErrors, 1);
   assert.equal(dma.dicr & DMA_DICR.BUS_ERROR, DMA_DICR.BUS_ERROR);
   assert.equal(dma.read32(0x48) & DMA_CHCR.START, 0);
@@ -361,6 +366,7 @@ test('Round 48 DMA4 errors/stubs: bus error, reserved modes, no SPU, step backwa
   dma.write32(0x40, 0x5000);
   dma.write32(0x44, 0x00020002);
   dma.write32(0x48, 0x01000203); // start, block, step backward, RAM->SPU
+  dma.tick(1000);
   assert.equal(spu.readRam16(0x3800), 0x0304);
   assert.equal(spu.readRam16(0x3804), 0x0708);
   assert.equal(dma.read32(0x40), 0x4ff0, 'MADR decrements by 4 per word (BS=2 x BA=2 = 4 words)');
@@ -382,7 +388,7 @@ test('Round 48 DMA4 errors/stubs: bus error, reserved modes, no SPU, step backwa
   const oldDma = new PsxDma({ bus: sys.bus, spu });
   assert.equal(oldDma.loadState(legacy), true);
   assert.equal(oldDma.waitingForSpu, false);
-  assert.deepEqual(oldDma.counters, { gpuBlocks: 3, spuWords: 0, spuBlocks: 0, spuTransfers: 0 });
+  assert.deepEqual(oldDma.counters, { gpuBlocks: 3, spuWords: 0, spuBlocks: 0, spuTransfers: 0, spuBusConflicts: 0, spuCycles: 0, cdromWords: 0, cdromBlocks: 0, cdromTransfers: 0 });
 
   // System save-state stays version 5 with 15 blocks (new fields inside existing blocks).
   assert.equal(PSX_SAVE_STATE_VERSION, 5);

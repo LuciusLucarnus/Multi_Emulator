@@ -47,7 +47,7 @@ export const ROUND48_LOG_BASE = 0x8001f000;
 export const ROUND48_MARKER_VALUE = 0x600d;
 export const ROUND48_CAPTURE_RAM = 0x80020000;
 export const ROUND48_CAPTURE_L_RAM = 0x80020000;
-export const ROUND48_CAPTURE_R_RAM = 0x80020400;
+export const ROUND48_CAPTURE_R_RAM = 0x80020100;
 
 // Delay-loop iterations (3 CPU cycles per iteration). Calibrated so the SPU
 // capture ring (512 frames) holds a complete 512-frame reference window.
@@ -57,10 +57,10 @@ export const ROUND48_MUTE_DELAY_ITERS = 140000;
 
 // Capture window offsets inside the reference streams (frame index of the
 // first frame in the 512-frame capture ring at the calibrated read time).
-export const ROUND48_XA1_WINDOW = 36;
-export const ROUND48_XA2_WINDOW = 36;
-export const ROUND48_CDDA1_WINDOW = 37;
-export const ROUND48_CDDA2_WINDOW = 1146;
+export const ROUND48_XA1_WINDOW = 253;
+export const ROUND48_XA2_WINDOW = 212;
+export const ROUND48_CDDA1_WINDOW = 254;
+export const ROUND48_CDDA2_WINDOW = 1278;
 
 function h32(value) {
   return (value >>> 0).toString(16).padStart(8, '0');
@@ -82,8 +82,8 @@ export function round48XaExpectedSums() {
   const stereo = round48XaReferenceStream(ROUND48_XA_STREAMS.stereo37800File1Ch1).frames;
   const mono = round48XaReferenceStream(ROUND48_XA_STREAMS.mono37800File1Ch2).frames;
   return {
-    xa1: windowSums(stereo, ROUND48_XA1_WINDOW),
-    xa2: windowSums(mono, ROUND48_XA2_WINDOW),
+    xa1: windowSums(stereo, ROUND48_XA1_WINDOW, 128),
+    xa2: windowSums(mono, ROUND48_XA2_WINDOW, 128),
   };
 }
 
@@ -93,8 +93,8 @@ export function round48CddaExpectedSums() {
       (_, i) => ROUND48_LBA.CDDA_START + i),
   );
   return {
-    cdda1: windowSums(cdda, ROUND48_CDDA1_WINDOW),
-    cdda2: windowSums(cdda, ROUND48_CDDA2_WINDOW),
+    cdda1: windowSums(cdda, ROUND48_CDDA1_WINDOW, 128),
+    cdda2: windowSums(cdda, ROUND48_CDDA2_WINDOW, 128),
   };
 }
 
@@ -165,10 +165,13 @@ _delay:                       ; $a0 = iterations (3 cycles each)
   nop
   jr $ra
   nop
-_dma_capture:                 ; capture L+R (800h bytes) -> 80020000h via DMA4
+_dma_capture:                 ; capture 128-frame window -> 80020000h/80020100h
+  ; Round 49: DMA4 is timed; capture ring keeps running. Read the safe
+  ; sub-window frames 256..383 (bytes 200h..2FFh / 600h..6FFh, 64 words per
+  ; side = 512 cycles < one 768-cycle sample period, away from write pos).
   li $t0, 0xbf801c00
-  li $t1, 0
-  sh $t1, 0x1a6($t0)          ; TSA = 0 (capture left at 000h)
+  li $t1, 0x40
+  sh $t1, 0x1a6($t0)          ; TSA = 40h (byte 200h, left frames 256..383)
   li $t1, 0xc031
   sh $t1, 0x1aa($t0)          ; enable+unmute+CD enable, DMA read mode
   li $t2, 0xbf8010f0
@@ -176,17 +179,46 @@ _dma_capture:                 ; capture L+R (800h bytes) -> 80020000h via DMA4
   sw $t3, 0($t2)              ; DPCR: channel 4 enable (nibble4 = Dh)
   li $t2, 0xbf801080
   li $t3, 0x80020000
-  sw $t3, 0x40($t2)           ; MADR4
-  li $t3, 0x00010200
-  sw $t3, 0x44($t2)           ; BCR4: BS=512 words, BA=1
+  sw $t3, 0x40($t2)           ; MADR4 left destination
+  li $t3, 0x00010040
+  sw $t3, 0x44($t2)           ; BCR4: BS=64 words, BA=1
   li $t3, 0x01000200
   sw $t3, 0x48($t2)           ; CHCR4: start, block mode, SPU->RAM
+  move $t9, $ra               ; keep _dma_capture return address
+  jal _dma4_wait              ; Round 49: DMA4 is timed, wait for CHCR.24=0
+  nop
+  li $t0, 0xbf801c00
+  li $t1, 0xc0
+  sh $t1, 0x1a6($t0)          ; TSA = C0h (byte 600h, right frames 256..383)
+  li $t1, 0xc031
+  sh $t1, 0x1aa($t0)
+  li $t2, 0xbf801080
+  li $t3, 0x80020100
+  sw $t3, 0x40($t2)           ; MADR4 right destination
+  li $t3, 0x00010040
+  sw $t3, 0x44($t2)
+  li $t3, 0x01000200
+  sw $t3, 0x48($t2)
+  jal _dma4_wait
+  nop
+  move $ra, $t9
   jr $ra
   nop
-_sum512:                      ; $a0 = buffer (256 words = 512 int16), sum -> $v0
+_dma4_wait:                   ; poll CHCR4 start bit (bit24) until clear
+  li $t0, 0xbf801080
+_dma4_wait_loop:
+  lw $t1, 0x48($t0)
+  nop
+  srl $t1, $t1, 24
+  andi $t1, $t1, 1
+  bne $t1, $zero, _dma4_wait_loop
+  nop
+  jr $ra
+  nop
+_sum128:                      ; $a0 = buffer (64 words = 128 int16), sum -> $v0
   li $v0, 0
-  li $t0, 256
-_sum512_loop:
+  li $t0, 64
+_sum128_loop:
   lw $t1, 0($a0)
   nop
   sll $t2, $t1, 16
@@ -196,7 +228,7 @@ _sum512_loop:
   addu $v0, $v0, $t2
   addiu $a0, $a0, 4
   addiu $t0, $t0, -1
-  bne $t0, $zero, _sum512_loop
+  bne $t0, $zero, _sum128_loop
   nop
   jr $ra
   nop
@@ -250,11 +282,11 @@ ${cdDo(0x0a, 100)}${cdParam(0x48)}${cdDo(0x0e, 40)}${cdParam(1)}${cdParam(1)}${c
   jal _dma_capture
   nop
   li $a0, 0x80020000
-  jal _sum512
+  jal _sum128
   nop
   sw $v0, 0x08($s7)           ; XA1 captured L
-  li $a0, 0x80020400
-  jal _sum512
+  li $a0, 0x80020100
+  jal _sum128
   nop
   sw $v0, 0x0c($s7)           ; XA1 captured R
   li $t0, 0x${h32(sums.xa1.l)}
@@ -269,11 +301,11 @@ ${cdParam(1)}${cdParam(2)}${cdDo(0x0d, 40)}${cdParam(0)}${cdParam(2)}${cdParam(4
   jal _dma_capture
   nop
   li $a0, 0x80020000
-  jal _sum512
+  jal _sum128
   nop
   sw $v0, 0x18($s7)           ; XA2 captured L (mono)
-  li $a0, 0x80020400
-  jal _sum512
+  li $a0, 0x80020100
+  jal _sum128
   nop
   sw $v0, 0x1c($s7)           ; XA2 captured R (mono = L)
   li $t0, 0x${h32(sums.xa2.l)}
@@ -342,11 +374,11 @@ ${cdDo(0x0a, 100)}${cdParam(0x01)}${cdDo(0x0e, 40)}${cdParam(0)}${cdParam(2)}${c
   jal _dma_capture
   nop
   li $a0, 0x80020000
-  jal _sum512
+  jal _sum128
   nop
   sw $v0, 0x08($s7)
-  li $a0, 0x80020400
-  jal _sum512
+  li $a0, 0x80020100
+  jal _sum128
   nop
   sw $v0, 0x0c($s7)
   li $t0, 0x${h32(sums.cdda1.l)}
@@ -361,11 +393,11 @@ ${cdDo(0x0b, 40)}
   jal _dma_capture
   nop
   li $a0, 0x80020000
-  jal _sum512
+  jal _sum128
   nop
   sw $v0, 0x18($s7)
-  li $a0, 0x80020400
-  jal _sum512
+  li $a0, 0x80020100
+  jal _sum128
   nop
   sw $v0, 0x1c($s7)
   ; --- Demute: wait again, captured sums match the reference window ---
@@ -376,11 +408,11 @@ ${cdDo(0x0c, 40)}
   jal _dma_capture
   nop
   li $a0, 0x80020000
-  jal _sum512
+  jal _sum128
   nop
   sw $v0, 0x20($s7)
-  li $a0, 0x80020400
-  jal _sum512
+  li $a0, 0x80020100
+  jal _sum128
   nop
   sw $v0, 0x24($s7)
   li $t0, 0x${h32(sums.cdda2.l)}
@@ -477,6 +509,8 @@ ${patternLines('$s6', burst)}
   sw $t0, 0x44($s2)           ; BCR4: BS=4, BA=3
   li $t0, 0x01000201
   sw $t0, 0x48($s2)           ; CHCR4: start, block mode, RAM->SPU
+  jal _dma4_wait
+  nop
   lw $t0, 0x40($s2)
   nop
   sw $t0, 0x0c($s7)           ; MADR after transfer (advanced 48)
@@ -506,6 +540,8 @@ ${patternLines('$s6', burst)}
   sw $t0, 0x44($s2)           ; BS=12, BA=1
   li $t0, 0x01000200
   sw $t0, 0x48($s2)
+  jal _dma4_wait
+  nop
   ; ---- compare 12 words against pattern at 80021000h ----
   li $a0, 0x80021000
   li $a1, 0x80021200
@@ -524,6 +560,8 @@ ${patternLines('$s6', burst)}
   sw $t0, 0x44($s2)           ; BC=8
   li $t0, 0x01000001
   sw $t0, 0x48($s2)           ; burst mode, RAM->SPU
+  jal _dma4_wait
+  nop
   ; ---- burst read back 8 words: SPU 1900h -> RAM 80021300h ----
   li $t0, 0x320
   sh $t0, 0x1a6($s1)
@@ -535,6 +573,8 @@ ${patternLines('$s6', burst)}
   sw $t0, 0x44($s2)
   li $t0, 0x01000000
   sw $t0, 0x48($s2)           ; burst mode, SPU->RAM
+  jal _dma4_wait
+  nop
   li $a0, 0x80021100
   li $a1, 0x80021300
   li $a2, 8
@@ -592,6 +632,17 @@ _dma_finish:
   sw $t0, 0x04($s7)
 _halt:
   j _halt
+  nop
+_dma4_wait:                   ; poll CHCR4 start bit (bit24) until clear
+  li $t0, 0xbf801080
+_dma4_wait_loop:
+  lw $t1, 0x48($t0)
+  nop
+  srl $t1, $t1, 24
+  andi $t1, $t1, 1
+  bne $t1, $zero, _dma4_wait_loop
+  nop
+  jr $ra
   nop
 _compare12:
   li $a2, 12

@@ -42,6 +42,17 @@ polycore-r48-cd.img`). Save-State bleibt Version 5 mit 15 Blöcken; alle
 Blockversionen bleiben 1, neue Felder sind optional und alte v4/v5-States
 laden mit Stille-Defaults. `frontend/`, `debugger/` und `systems/gb/` blieben
 auch in Runde 48 unverändert.
+Runde 49 macht den CD-Datenpfad echt: `CdErrorCorrection.js` berechnet und
+prüft EDC/ECC (Mode 1, Mode 2 Form 1/2) und die 12-Byte-Subchannel-Q mit
+CRC-16; `Cdrom.js` bekommt einen 8-Sektor-Ring mit Read-Ahead, Überlauf,
+BFRD-Zählern, Fehlerflag und Q-Bytes über GetlocP/GetlocL; `CdAudio.js`
+resampelt XA/CD-DA mit der SPU-Gauss-Tabelle statt linear; `Dma.js` ergänzt
+Kanal 3 (CD-FIFO -> RAM) und getimten Kanal 4 (4 Zyklen/Wort, 16 Zyklen
+Block-Overhead, 2 Zyklen Buskonflikt, Request-Modus mit Per-Slice-Flags).
+Fünf neue selbstprüfende Hex-Programme, ein 24-Sektor-Test-Image
+(`polycore-r49-cd.img`), `tools/round49-catalog.js` und `tests/psx/round49-datapath.test.js`
+gehören dazu. Save-State bleibt Version 5 mit 15 Blöcken und Blockversion 1
+(neue Felder sind optional mit Defaults).
 Es gibt **kein BIOS, keine fremden CD-Images, keine fremden Dateien** und
 keine fremden Texturen; das einzige CD-Image ist ein selbst erzeugtes
 synthetisches Test-Image aus eigenen Bytes.
@@ -547,6 +558,123 @@ nicht zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
   Analog-Pad-Protokolle, SIO1-Linkkabel, Frontend-Anbindung der R46/R47-Werte
   (folgt in einer eigenen Frontend-Runde), Rewind-Speichergrenze bei 1800
   Frames mit stark wechselnden VRAM-/SPU-Daten (siehe Runde 47).
+
+
+## Runde 49: Echter CD-Datenpfad, 8-Sektor-Ring, DMA3 und getimter DMA4
+
+Basis auf `main`: `ce21f7b` (PSX-R48, GB-R43). Geändert bzw. neu
+ausschliesslich in `systems/psx/`, den nötigen Tests/Fixtures unter
+`tests/psx/` und `scripts/check-rom-catalog.mjs`; `frontend/`, `debugger/`
+und `systems/gb/` blieben unverändert. Keine fremden BIOS-/CD-/ROM-Dateien,
+keine neuen npm-Abhängigkeiten.
+
+### Quellen und Modellwerte
+
+- **EDC/ECC (CdErrorCorrection.js):** ECMA-130 Annex A / PSX-SPX „CDROM Disk
+  Format“. EDC ist CRC-32 mit reflektiertem Polynom `0xD8018001`; ECC P/Q
+  ist Reed-Solomon über GF(2^8) mit Polynom `0x11D` (86x24 P, 52x43 Q), wie
+  im kanonischen eccedc-Algorithmus. Mode 1: EDC über Bytes 0..2063, Zero-
+  8 Bytes, ECC mit Header; Mode 2 Form 1: EDC über 16..2071, ECC mit
+  Null-Header; Mode 2 Form 2: nur 4-Byte-EDC bei 2348..2351, kein ECC. Ein
+  EDC-/ECC-Fehler setzt DataReady-Statusbit0 (`CDROM_STATUS.ERROR = 0x01`),
+  Meta `dataError` und Zähler `edcErrors`/`eccErrors`/`sectorDataErrors`;
+  der CPU-lieferbare Sektor bleibt lesbar (kein Absturz).
+- **Subchannel Q:** 12 Bytes (control/ADR, TNO, Index, relative MSF BCD,
+  absolute MSF BCD, CRC-16) mit CRC-16/CCITT `0x1021`, Startwert 0, finales
+  Einerkomplement, big-endian in Byte 9/10, Byte11=0. `CdImage.subchannelQ(lba)`
+  liefert das komplette Q samt `crcOk`; `GetlocP` liefert Q-Bytes 1..8
+  (Track, Index, relative/absolute Zeit), `GetlocL` Header+Subheader.
+  Q wird aus Track/LBA synthetisiert (kein rohes P-W-Subchannel).
+- **8-Sektor-Ring (Cdrom.js):** `CDROM_RING_SECTORS = 8`; Read-Ahead füllt
+  den Ring im Hintergrund im Sektortakt (600 Zyklen, 2x 300). Überlauf wirft
+  den ältesten ungelesenen Eintrag (`ringOverruns`, `ringSectorsSkipped`);
+  der zuerst präsentierte Sektor bleibt `pendingDataSector`. Präsentation
+  weiterhin eine Sektorperiode nach Ack (`nextPresentAt`). Mode-/Filterwechsel
+  leeren den Ring (`ringFlushes`) und lesen ab dem frühesten gepufferten LBA
+  neu. BFRD-Zähler: `bfrdReloads`, `bfrdMidSectorWrites` (BFRD mitten im
+  Sektor wirkungslos, nach dem letzten Byte lädt BFRD denselben Sektor neu).
+  GetlocL setzt den präsentierten Sektor als `lastSectorInfo` (Ring-Pfad).
+- **XA/CDDA-Resampling (CdAudio.js):** 4-Tap-Gauss mit der 512-Einträge-
+  `SPU_GAUSSIAN_TABLE` aus `Spu.js`, Taps `base-1..base+2`, Phase
+  `floor(frac*256)`, Summe `>> 15`, Clamp am Rand; exakte Raten 7/6 (37.8 kHz)
+  und 7/3 (18.9 kHz) je Sektor. Die unabhängige Referenz in
+  `psx-r48-cd-images.js` verwendet dieselbe Formel. Golden-Audio-Hashes der
+  R48-Programme: `cd-xa.hex`
+  `7eb28eada8e08ae330542fadb2e51d9f8e9b19cfa3479035c577714112cf7a65`
+  (1106 Frames), `cd-cdda.hex`
+  `c542c462fe771336fd34f9a9734d0de51f6614fd134ab7e7866a203d80e1a5a0`
+  (1654 Frames); Begründung: Gauss ändert die Samplewerte (und damit die
+  Ausgabeframes leicht), die Goldens wurden mit dem neuen Resampler und der
+  sicheren 128-Frame-Capture-Teilfenster-Lesung (DMA4 getimt) neu erzeugt.
+- **DMA3 (Dma.js):** Kanal 3 liest die CD-Daten-FIFO (RDDATA) nach RAM,
+  Burst (BC Wörter) und Block (BS x BA); Direction 1 und SyncMode 2/3 sind
+  Stubs. Bei leerer FIFO wartet der Kanal (`waitingForCdrom`, CHCR.24 bleibt),
+  BFRD lädt über `cdrom.onDataRequest` und weckt ihn; läuft die FIFO mitten im
+  Transfer leer, bleibt START gesetzt und der nächste BFRD setzt fort. Zähler:
+  `cdromWords`, `cdromBlocks`, `cdromTransfers`.
+- **DMA4-Zyklen (Dma.js/System.js/Memory.js):** statt sofortigem Abschluss
+  `DMA_SPU_WORD_CYCLES = 4` je Wort, `DMA_SPU_BLOCK_OVERHEAD_CYCLES = 16` je
+  Block/Slice-Start, `DMA_SPU_CONFLICT_CYCLES = 2` je CPU-Datenzugriff auf
+  RAM oder SPU während aktivem DMA4 (Bus-Hook `onCpuBusAccess`). `System.step()`
+  ruft `dma.tick(cycles)`; Zähler `spuCycles`, `spuBusConflicts`, `spuWords`,
+  `spuBlocks`, `spuTransfers`. Request-/Block-Modus setzt bei gesetztem
+  Kanal-Maskenbit das DICR-Flag pro Block (`perSlice`), SyncMode 0 einmal am
+  Ende. Die SPU-FIFO-Maschine pausiert während eines getimten DMA4-Lesens
+  (`pauseTransferMachine`), damit TSA nicht doppelt fortgeschrieben wird.
+  Kein Chopping, keine CPU-Stalls, keine Kanalpriorität; DMA2/6 und DMA3
+  bleiben ohne Einzelzyklus-Timing.
+
+### Test-Image und Hex-Programme (Golden-Hashes)
+
+`tools/psx-r49-cd-images.js` erzeugt `tests/psx/images/polycore-r49-cd.img`
+(24 Sektoren, alle Bytes selbst generiert): Track 1 LBA 0..4 Mode 1 gültig,
+LBA 5 Mode 1 mit einem gekippten Nutzbyte (EDC und ECC ungültig), LBA 6..9
+Mode 2 Form 1, LBA 10..11 Mode 2 Form 2, LBA 12..15 Mode 1 Filler; Track 2
+LBA 16..23 CD-DA (bestimmtes 16-Bit-Stereo-PCM). SHA-256 des Images:
+`93b7a8d9dcd531237e694792d81fe2e7c3fac5ef6348432fdc43ed2e910129c5`.
+
+`tools/psx-round49-test-bins.js` erzeugt fünf selbstprüfende Programme
+(Pass-Wort 1, Marker `600Dh`, eigene Framebuffer-Farbe, Log `8001F000h`):
+
+| Programm | Prüft | Framebuffer-SHA-256 | Farbe |
+|---|---|---|---|
+| `edcecc-error.hex` | LBA0 gültig (Status `22h`), LBA5 defekt (Status `23h`, Bit0), GetlocL-Header | `88e695d32a3092d31fdf998b1e360069484b8ba2a69cf0775b7f215b0f0dc9d9` | `524231` |
+| `subchannel-q.hex` | GetlocP-Bytes 1..8 (`01 01 00 00 06 00 02 06`) und GetlocL LBA6 | `c4e54ccfc092fb00bc898829a3428476bd64f4beebb9c7f071b79785a0d08072` | `635242` |
+| `ring-overflow.hex` | 8-Sektor-Überlauf, LBA1 übersprungen, GetlocL LBA7 | `ee3857d61ad7db88aa7480a0551662c9fb75783ba529fb8a9be66b9f7d83ffe9` | `736352` |
+| `dma3.hex` | Warten auf BFRD, Block BS=256 x BA=2, MADR/BCR/DICR, 512-Wort-Summe | `f5e36c7a2c40fe803e2e55355f4fb345d305c8a73a61b81e92192f56c64b44e5` | `847363` |
+| `dma4-timing.hex` | CHCR.24 direkt nach Start gesetzt, Buskonflikt, Request-Modus, Readback | `58bd9ed3bca6daaf011837a6695fd2858cf24677381bafbd7478c38f012856f2` | `948473` |
+
+`tests/psx/round49-datapath.test.js` prüft Generator/Image, EDC/ECC,
+Subchannel-Q/CRC, Ring-Überlauf/BFRD/Mode-Flush, DMA3 und DMA4-Timing
+(6 Tests). Katalog: `tools/round49-catalog.js` (`PSX_ROUND49_CATALOG`) wird
+nur mit `includeRound49: true` angehängt; Default `checkRomCatalog()` bleibt
+315/315 (96 PSX), `includeDebug: true` 318/318 (99 PSX), die CLI
+(`npm run roms:check`) vergleicht 328 Dateien = 328 Einträge (113 NES, 83 GB,
+23 SMS/GG, 109 PSX).
+
+### Prüfungen
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | **330/330 grün** (6 neue R49-Tests) |
+| Root `npm test` | **1599 Tests, 1599 grün, 0 Fehler** (417,0 s, Alleinlauf). Ein paralleler Lauf zu `compat` hatte 1598/1599 mit reinem GB-Zeitbudget-Fehler (`tests/gb/compatRunner.test.js`, 83 ROMs 293,9 s > 180 s); der fokussierte Alleinlauf bestand 4/4, GB-Code unverändert |
+| `node scripts/statecheck.js` | **136/136 OK, 0 FAIL** |
+| `npm run compat -- tests/roms` | **136/136 OK, 0 FAIL, 0 UNSUPPORTED** (113 NES 1158,6 s, langsamste `polycore-mmc5-nametables.nes` 15539,4 ms; 23 SMS/GG 75,4 s, langsamste `sms/polycore-r35-bios-start.sms` 4384,4 ms) |
+| `npm run roms:check` | **328 Dateien = 328 Einträge** (113 NES, 83 GB, 23 SMS/GG, 109 PSX), 0 fehlend, 0 überzählig; Default 315/315 (96 PSX), `includeDebug` 318/318 (99 PSX) |
+| `npm run build` | **558 Dateien, 59504,6 KiB** in `dist/` |
+
+### Grenzen und offene Punkte
+
+- Kein rohes P-W-Subchannel, keine echten Track-/Pregap-Rohdaten; Q wird aus
+  Track und LBA synthetisiert.
+- Kein BIOS/HLE, keine echten Spiele-CDs/ISO9660-Dateisysteme; nur eigene
+  Test-Images. Form 2 prüft nur die 4-Byte-EDC (kein ECC, wie PSX-SPX-Layout).
+- DMA3 hat kein Einzelzyklus-Timing; DMA4-Timing ist ein Zyklenmodell
+  (4/16/2) ohne Chopping, CPU-Stall, Prioritätsarbitration oder SPU-FIFO-
+  Backpressure. XA-Emphasis, 8-Bit-XA und der 25-Punkt-Zigzag-Resampler
+  bleiben dokumentierte Modellwerte.
+- Save-State bleibt System-Version 5/15 Blöcke, Blockversionen 1; neue
+  Ring-/DMA-Felder sind optional und alte States laden mit Defaults.
 
 ## Runde 48: CD-Audio (XA-ADPCM, CD-DA, DMA4 und SPU-Mischung)
 

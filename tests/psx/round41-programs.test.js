@@ -43,8 +43,8 @@ const GOLDEN_COLORS = {
 // SHA-256 over sector data copied to RAM by the read programs (see CdImage tests).
 const DATA_HASHES = {
   mode1Data2048Lba0: '5f46085c110c39d1812c86f74cf77c15c131ac5e0afade5d9fbe74b0764e7dad',
-  whole2340Lba2: '3493de6e38b090ece27c4feced56ef4cd1cee3ab21ab1837fb9ea44bde171f29',
-  form2Data2328Lba4: 'cf332008039eb4dc83f51e3c610b4f4142376d19b7e2fa26a3bdf7ec202260cc',
+  whole2340Lba2: 'd2044c556991cf2f693946aa5279bb0b6c6e0ae0d441c6fef5d3bd03dd7188c3',
+  form2Data2328Lba4: '14a095307f0392d1e41d636fc95ebdef5089cd36a9822619b4a10d8ecd2c5a03',
   mode2Form1Data2048Lba7: '28db4f55d5e3ffc06f7858f40796e14b336eb0ec035b93cb6f64d69bb53bf1d6',
 };
 
