@@ -160,11 +160,11 @@ test('round 31: the five round-31 ROMs are in the picker and searchable', () => 
   assert.equal(romAccuracy(catalogEntry('polycore-savestate-dmc.nes')), 'exact');
 });
 
-test('round 41/43: frontend catalog adds the five R46/R47 debug programs and the five R49 CD data path programs (328 = 315 + 5 + 3 + 5, 109 PSX)', () => {
+test('round 41/43/44: frontend catalog adds the five R46/R47 debug programs, the five R49 CD data path programs and the three R50 programs (331 = 315 + 5 + 3 + 5 + 3, 112 PSX)', () => {
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 328, nes: 113, gb: 83, sms: 23, psx: 109 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 328, exact: 278, partial: 48, undetermined: 2, approximate: 0 });
+  assert.equal(FRONTEND_ROM_CATALOG.length, 331);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 331, nes: 113, gb: 83, sms: 23, psx: 112 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 331, exact: 281, partial: 48, undetermined: 2, approximate: 0 });
   for (const file of ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex', 'dbg-irq.hex', 'dbg-cpuot.hex']) {
     const entry = catalogEntry(file);
     assert.ok(entry, `${file} is in the frontend catalog`);
@@ -746,7 +746,7 @@ test('round 29: mapper names cover all 73 IDs and ROM info shows mirroring and a
 
 test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs with DE/EN labels, summaries, keywords and image note', () => {
   const r48 = ['cd-xa.hex', 'cd-cdda.hex', 'dma4.hex'];
-  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 331);
   const r48Entries = FRONTEND_ROM_CATALOG.filter((entry) => r48.includes(entry.file));
   assert.equal(r48Entries.length, 3);
   for (const entry of r48Entries) {
@@ -781,7 +781,7 @@ test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs with 
 test('round 43: frontend catalog adds the five R49 CD data path programs and lists the three CD test images separately', () => {
   const r49 = ['edcecc-error.hex', 'subchannel-q.hex', 'ring-overflow.hex', 'dma3.hex', 'dma4-timing.hex'];
   const topics = { 'edcecc-error.hex': 'cd', 'subchannel-q.hex': 'cd', 'ring-overflow.hex': 'cd', 'dma3.hex': 'dma', 'dma4-timing.hex': 'dma' };
-  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 331);
   const r49Entries = FRONTEND_ROM_CATALOG.filter((entry) => r49.includes(entry.file));
   assert.equal(r49Entries.length, 5);
   for (const file of r49) {
@@ -803,7 +803,8 @@ test('round 43: frontend catalog adds the five R49 CD data path programs and lis
     assert.doesNotMatch(entry.de + entry.en + entry.keywords + catalogSummary(file, 'de') + catalogSummary(file, 'en'), /⚠/);
   }
   const filesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.flatMap((g) => g.entries.map((e) => e.file));
-  assert.deepEqual(filesFor('r49').sort(), r49.slice().sort());
+  assert.deepEqual(filesFor('r49').filter((file) => file !== 'cd-shell-door.hex').sort(), r49.slice().sort(), 'r49 finds the five R49 programs');
+  assert.ok(filesFor('r49').includes('cd-shell-door.hex'), 'r49 also finds cd-shell-door.hex because its summary names the R49 test image');
   for (const query of ['round 49']) {
     const hits = filesFor(query);
     for (const file of r49) assert.ok(hits.includes(file), `${query} finds ${file}`);
@@ -839,5 +840,59 @@ test('round 43: frontend catalog adds the five R49 CD data path programs and lis
     assert.equal(bytes.length, entry.byteLength, `${entry.file} exists in tests/psx/images/ with the catalog size`);
   }
   assert.equal(FRONTEND_CD_IMAGE_CATALOG[2].sectors, 24);
-  assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[2].programs, r49);
+  assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[2].programs, [...r49, 'cd-shell-door.hex']);
+});
+
+test('round 44: frontend catalog adds the three R50 programs (331 = 328 + 3, 112 PSX) and the picker switch hides them when off', () => {
+  const r50 = ['mdec-decode.hex', 'cd-shell-door.hex', 'memcard-roundtrip.hex'];
+  assert.equal(ROM_CATALOG.length, 315);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 331);
+  assert.deepEqual(FRONTEND_ROM_CATALOG.filter((entry) => entry.r50).map((entry) => entry.file), r50);
+  assert.deepEqual(ROM_CATALOG.filter((entry) => entry.r50), [], 'the base catalog has no R50 marker');
+  const topics = { 'mdec-decode.hex': 'video', 'cd-shell-door.hex': 'cd', 'memcard-roundtrip.hex': 'io' };
+  for (const file of r50) {
+    assert.ok(ROM_CATALOG.every((entry) => entry.file !== file), `${file} is not in the 315 entry base list`);
+    const entry = catalogEntry(file);
+    assert.ok(entry, `${file} is in the frontend catalog`);
+    assert.equal(entry.r50, true);
+    assert.equal(entry.group, 'psx');
+    assert.equal(entry.path, `psx/programs/${file}`);
+    assert.equal(entry.topic, topics[file]);
+    assert.equal(romAccuracy(entry), 'exact');
+    assert.match(entry.de, /^PSX · /);
+    assert.match(entry.en, /^PSX · /);
+    assert.ok(entry.keywords.split(' ').includes('r50'), `${file} keywords include r50`);
+    assert.ok(entry.keywords.includes('round 50'), `${file} keywords include round 50`);
+    assert.ok(catalogSummary(file, 'de').length > 40 && catalogSummary(file, 'en').length > 40);
+    assert.doesNotMatch(entry.de + entry.en + entry.keywords + catalogSummary(file, 'de') + catalogSummary(file, 'en'), /⚠/);
+  }
+  assert.match(catalogSummary('cd-shell-door.hex', 'de'), /R49-Test-Image \(tests\/psx\/images\/polycore-r49-cd\.img\)/);
+  assert.match(catalogSummary('cd-shell-door.hex', 'en'), /R49 test image \(tests\/psx\/images\/polycore-r49-cd\.img\)/);
+  assert.ok(catalogEntry('cd-shell-door.hex').keywords.split(' ').includes('image-needed'));
+  assert.equal(catalogEntry('mdec-decode.hex').keywords.split(' ').includes('image-needed'), false);
+  assert.equal(catalogEntry('memcard-roundtrip.hex').keywords.split(' ').includes('image-needed'), false);
+
+  const filesFor = (query, options = {}) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query, ...options }).groups.flatMap((g) => g.entries.map((e) => e.file));
+  assert.deepEqual(filesFor('r50').sort(), r50.slice().sort());
+  assert.ok(filesFor('mdec').includes('mdec-decode.hex'));
+  assert.ok(filesFor('memcard').includes('memcard-roundtrip.hex'));
+  for (const query of ['shell', 'door', 'seek', 'standby', 'latch']) {
+    assert.ok(filesFor(query).includes('cd-shell-door.hex'), `${query} finds cd-shell-door.hex`);
+  }
+  const on = filterRomCatalog(FRONTEND_ROM_CATALOG);
+  assert.equal(on.includeRound50, true);
+  assert.equal(on.total, 331);
+  assert.deepEqual(on.counts, { all: 331, nes: 113, gb: 83, sms: 23, psx: 112 });
+  const off = filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false });
+  assert.equal(off.includeRound50, false);
+  assert.equal(off.total, 328);
+  assert.equal(off.matches, 328);
+  assert.deepEqual(off.counts, { all: 328, nes: 113, gb: 83, sms: 23, psx: 109 });
+  assert.deepEqual(off.accuracyCounts, { all: 328, exact: 278, partial: 48, undetermined: 2, approximate: 0 });
+  const offFiles = off.groups.flatMap((g) => g.entries.map((e) => e.file));
+  for (const file of r50) assert.equal(offFiles.includes(file), false, `switch off hides ${file}`);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false, query: 'r50' }).matches, 0);
+  assert.equal(filesFor('r50', { includeRound50: false }).length, 0);
+  assert.equal(filesFor('r50', { filter: 'psx' }).length, 3);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false, filter: 'psx' }).matches, 109);
 });

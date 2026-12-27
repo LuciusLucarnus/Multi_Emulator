@@ -24,6 +24,11 @@ import {
   psxHashCompare,
   psxDmaRows,
   psxCdromRows,
+  psxMdecRows,
+  psxMdecImage,
+  psxMdecHint,
+  psxMemCardRows,
+  psxMemCardSectorTable,
   psxCdDataPathRows,
   psxCdAudioRows,
   psxGteRows,
@@ -263,7 +268,7 @@ test('round 32/38 PSX graphics: memory rows show KUSEG via TLB model, KSEG0/KSEG
 test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/DMA/timers/INTC/SIO/CD-ROM/SPU/GTE as present and only BIOS/HLE as ℹ missing', () => {
   const rows = psxSystemRows(makeGfx());
   const byName = (name) => rows.find((row) => row[0] === name);
-  assert.equal(byName('Core')[1], 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU');
+  assert.equal(byName('Core')[1], 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU · MDEC · Memory Card');
   assert.match(byName('Core')[2], /TLB model \(64 entries, 4 KiB–16 MiB/);
   assert.match(byName('Core')[2], /cache model \(256 I-cache tags/);
   assert.match(byName('Core')[2], /GTE\/COP2 \(32 data and 32 control registers, all 22 commands, UNR divide, FLAG\/saturation, cycle count per command\)/);
@@ -627,7 +632,8 @@ test('round 34 PSX graphics: controller rows show JOY_MODE/BAUD/CTRL/STAT, RX FI
   assert.match(byName('Last exchange')[1], /^sent 0x42 → 0x41 · ACK yes · addressed$/);
   assert.equal(byName('Counters')[1], 'transfers 5 · ignored 1 · ACKs 4');
   assert.equal(byName('Unavailable hardware')[1], NA);
-  assert.match(byName('Unavailable hardware')[2], /analog pad pressure, memory card, multitap, rumble/);
+  assert.match(byName('Unavailable hardware')[2], /analog pad pressure, multitap, rumble/);
+  assert.match(byName('Unavailable hardware')[2], /128 KiB memory card on port 1 \(port 2 empty, FFh without \/ACK; see the Memory Card tab\)/);
   assert.match(byName('Unavailable hardware')[2], /SIO1 are not available/);
 
   const active = psxControllerRows({
@@ -2045,7 +2051,7 @@ test('round 43 PSX graphics: CD data path rows show ring, BFRD/DRQSTS, EDC/ECC c
   assert.match(byName('Ring state')[2], /8-sector read-ahead ring of the CD-ROM controller \(Round 49\): fill 5 \/ 8 sectors \(free 3\)/);
   assert.match(byName('Ring state')[2], /buffered total 7 · overruns 0 · skipped sectors 0 · flushes 0/);
   assert.match(byName('Ring state')[2], /Read-ahead fills the ring in the background at the sector period \(600 cycles\)/);
-  assert.match(byName('Ring state')[2], /Model: no HC05 buffer, no shell\/door delays/);
+  assert.match(byName('Ring state')[2], /Model: no HC05 buffer, no focus\/detect delays \(shell\/door and spin-up are model values, see the rows above\)/);
   assert.equal(byName('Ring contents')[1], 'LBAs [2, 3, 4, 5, 6] · next read LBA 7 · pending LBA 1 · exhausted no');
   assert.match(byName('Ring contents')[2], /Buffered sector LBAs in the ring \(oldest first\): \[2, 3, 4, 5, 6\]/);
   assert.match(byName('Ring contents')[2], /waiting presented sector \(pendingDataSector\) LBA 1/);
@@ -2195,7 +2201,7 @@ test('round 43 PSX graphics: system rows show the loaded CD image and save-state
   assert.equal(byName('Save state')[1], 'v5 · 15 blocks · block version 1');
   assert.match(byName('Save state')[2], /Core save state, version v5 with 15 blocks/);
   assert.match(byName('Save state')[2], /block version 1 \(cpu no version field, tlb v1, cache v1, gte v1, spu v1, gpu v1, dma v1, ot v1, memory v1, debug v1, timers v1, intc v1, pads v1, sio v1, cdrom v1\)/);
-  assert.match(byName('Save state')[2], /The new Round 49 fields \(8-sector ring, error counters, subchannel Q, DMA3\/DMA4 counters and timing\) are optional; old v4\/v5 states load with defaults \(empty ring, counters 0, DMA3 not waiting, Q from the image\)/);
+  assert.match(byName('Save state')[2], /The new Round 49 fields \(8-sector ring, error counters, subchannel Q, DMA3\/DMA4 counters and timing\) are optional and the Round 50 fields \(MDEC block, memory card sectors in SIO, shell\/seek\/speed counters in CD-ROM\) are optional too; old v4\/v5 states load with defaults \(empty ring, counters 0, DMA3 not waiting, Q from the image, MDEC idle, cards as created, shell closed\)/);
   assert.match(byName('Save state')[2], /v1–v4 states still load and are migrated to v5/);
   assert.doesNotMatch(rows.flat().join(' '), /⚠/);
 
@@ -2227,4 +2233,391 @@ test('round 43 PSX graphics: system rows show the loaded CD image and save-state
   const oldRow = oldShape.find((row) => row[0] === 'Save state');
   assert.equal(oldRow[1], 'v5 · 2 blocks');
   assert.match(oldRow[2], /block version not available/);
+});
+
+// ---- Round 44: MDEC status/image/hint, memory-card rows/table and CD R50 rows ----
+
+function makeMdec(overrides = {}) {
+  const counters = {
+    commands: 6, decodeCommands: 4, quantCommands: 1, scaleCommands: 1, nopCommands: 0,
+    decodeErrors: 1, truncatedStreams: 1, runPast63Errors: 0, wordsIn: 82, wordsOut: 216,
+    blocksDecoded: 9, macroblocksDecoded: 4, resets: 1,
+    ...(overrides.counters || {}),
+  };
+  return {
+    present: true,
+    status: 0x0a44ffff,
+    busy: false, dreqIn: false, dreqOut: true, inFull: false, outEmpty: false,
+    depthBits: 1, depth: '8bpp', signed: false, bit15: false, errorFlag: true,
+    currentBlock: 4, remainingWords: 65535, coreBusy: false, coreErrorFlag: true,
+    lastError: 'MDEC stream truncated: missing block data', command: null,
+    outputWords: 16, paramWords: 0, enableIn: true, enableOut: true,
+    qtY: Array.from({ length: 64 }, () => 0), qtUV: Array.from({ length: 64 }, () => 0),
+    scale: Array.from({ length: 64 }, () => 0), counters,
+    decodeCommands: 4, quantCommands: 1, scaleCommands: 1, resets: 1,
+    decodeErrors: 1, truncatedStreams: 1, runPast63Errors: 0, wordsIn: 82, wordsOut: 216,
+    blocksDecoded: 9, macroblocksDecoded: 4,
+    vramRegion: { x: 0, y: 0, width: 24, height: 16, halfwords: 384 },
+    ...overrides,
+  };
+}
+
+test('round 44 PSX graphics: MDEC rows show live status bits (busy, DREQ0/1, depth, error flag), tables, counters and the VRAM excerpt', () => {
+  const mdec = makeMdec();
+  const rows = psxMdecRows(mdec, 'en');
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'Status', 'Busy', 'DREQ0 (data-in)', 'DREQ1 (data-out)', 'Output depth', 'Input FIFO', 'Output FIFO',
+    'Error flag', 'Last error', 'Block / remaining', 'Commands / tables', 'Counters', 'Decode errors',
+    'VRAM excerpt', 'Model note',
+  ]);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Status')[1], '0x0A44FFFF');
+  for (const term of [
+    'MDEC status register (1F801824h)', 'bit 31 OUT_EMPTY clear', 'bit 30 IN_FULL clear', 'bit 29 BUSY clear',
+    'bit 28 DREQ0 (data-in) clear', 'bit 27 DREQ1 (data-out) set', 'bits 26-25 depth 1', 'bit 24 signed clear',
+    'bit 23 bit15 clear', 'bit 22 ERROR set', 'bits 18-16 block 4', 'bits 15-0 remaining words 65535',
+  ]) {
+    assert.ok(byName('Status')[2].includes(term), `Status desc names ${term}`);
+  }
+  assert.equal(byName('Busy')[1], 'no');
+  assert.match(byName('Busy')[2], /Status bit 29 BUSY: clear; the core marks running decode commands busy \(busy=no\)/);
+  assert.equal(byName('DREQ0 (data-in)')[1], 'no');
+  assert.match(byName('DREQ0 (data-in)')[2], /DMA channel 0 \(MDECin\) may write input words while DREQ0 is clear/);
+  assert.equal(byName('DREQ1 (data-out)')[1], 'yes');
+  assert.match(byName('DREQ1 (data-out)')[2], /DMA channel 1 \(MDECout\) may read output words while DREQ1 is set/);
+  assert.equal(byName('Output depth')[1], '8bpp (bits 26-25 = 01) · signed no · bit15 no');
+  assert.match(byName('Output depth')[2], /0 = 4bpp, 1 = 8bpp, 2 = 24bpp, 3 = 15bpp/);
+  assert.equal(byName('Input FIFO')[1], 'not full');
+  assert.match(byName('Input FIFO')[2], /Status bit 30 IN_FULL: clear · parameter words 0 · input enable yes · last pending command none/);
+  assert.equal(byName('Output FIFO')[1], '16 words waiting');
+  assert.match(byName('Output FIFO')[2], /Status bit 31 OUT_EMPTY: clear · output words waiting 16 · output enable yes/);
+  assert.equal(byName('Error flag')[1], 'set');
+  assert.match(byName('Error flag')[2], /Status bit 22 ERROR: set – a corrupt\/truncated stream sets the model error bit; the note above names the cause/);
+  assert.equal(byName('Last error')[1], 'MDEC stream truncated: missing block data');
+  assert.equal(byName('Block / remaining')[1], 'block 4 · remaining 65535');
+  assert.equal(byName('Commands / tables')[1], 'decode 4 · quant 1 · scale 1 · resets 1 · QT Y 64 entries · QT UV 64 entries · scale table 64 entries');
+  assert.equal(byName('Counters')[1], 'decode errors 1 · truncated streams 1 · run-past-63 0 · words in 82 · words out 216 · blocks 9 · macroblocks 4');
+  assert.equal(byName('Decode errors')[1], '1 · truncated 1');
+  assert.match(byName('Decode errors')[2], /truncatedStreams counts streams that ended before the required block data/);
+  assert.equal(byName('VRAM excerpt')[1], '24×16 halfwords at (0,0) · 384 halfwords');
+  assert.match(byName('VRAM excerpt')[2], /RGB555 \(bit 15 ignored\), the golden picture of mdec-decode\.hex/);
+  assert.equal(byName('Model note')[1], 'ℹ info');
+  assert.match(byName('Model note')[2], /MDEC model \(info, not errors\): RLE\/IDCT\/YUV decode in software, 4\/8\/24\/15-bit output, DMA0\/DMA1/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // Live 15bpp state with command pending and a busy core.
+  const live = makeMdec({
+    status: 0x3b800001, busy: true, coreBusy: true, dreqIn: true, dreqOut: false, inFull: true, outEmpty: true,
+    depthBits: 3, depth: '15bpp', signed: true, bit15: true, errorFlag: false, coreErrorFlag: false, lastError: null,
+    command: 2, outputWords: 0, paramWords: 3, currentBlock: 1, remainingWords: 1,
+    decodeCommands: 2, quantCommands: 2, resets: 2, decodeErrors: 0, truncatedStreams: 0,
+    counters: { decodeCommands: 2, quantCommands: 2, decodeErrors: 0, truncatedStreams: 0, resets: 2 },
+    qtY: Array.from({ length: 64 }, () => 0), qtUV: [], scale: [],
+  });
+  const liveRows = psxMdecRows(live, 'en');
+  const l = (name) => liveRows.find((row) => row[0] === name);
+  assert.equal(l('Busy')[1], 'yes');
+  assert.equal(l('DREQ0 (data-in)')[1], 'yes');
+  assert.equal(l('DREQ1 (data-out)')[1], 'no');
+  assert.equal(l('Output depth')[1], '15bpp (bits 26-25 = 11) · signed yes · bit15 yes');
+  assert.equal(l('Input FIFO')[1], 'full');
+  assert.match(l('Input FIFO')[2], /last pending command set quant/);
+  assert.equal(l('Output FIFO')[1], 'empty');
+  assert.equal(l('Error flag')[1], 'clear');
+  assert.match(l('Error flag')[2], /the last stream decoded without an error/);
+  assert.equal(l('Last error')[1], 'none');
+  assert.equal(l('Commands / tables')[1], 'decode 2 · quant 2 · scale 1 · resets 2 · QT Y 64 entries · QT UV 0 entries · scale table 0 entries');
+  assert.equal(l('Counters')[1], 'decode errors 0 · truncated streams 0 · run-past-63 0 · words in 82 · words out 216 · blocks 9 · macroblocks 4');
+
+  // German rows: translated values, descriptions and not available.
+  const de = psxMdecRows(mdec, 'de');
+  const d = (name) => de.find((row) => row[0] === name);
+  assert.equal(d('Status')[1], '0x0A44FFFF');
+  assert.match(d('Status')[2], /MDEC-Statusregister \(1F801824h\).*Bit 27 DREQ1 \(Data-Out\) gesetzt.*Bit 22 ERROR gesetzt.*Bits 18-16 Block 4.*Bits 15-0 Restwörter 65535/);
+  assert.equal(d('Busy')[1], 'nein');
+  assert.match(d('Busy')[2], /Statusbit 29 BUSY: gelöscht; der Kern markiert laufende Dekodierbefehle als beschäftigt \(busy=nein\)/);
+  assert.equal(d('DREQ0 (data-in)')[1], 'nein');
+  assert.equal(d('DREQ1 (data-out)')[1], 'ja');
+  assert.equal(d('Output depth')[1], '8bpp (bits 26-25 = 01) · signed nein · bit15 nein');
+  assert.equal(d('Input FIFO')[1], 'nicht voll');
+  assert.equal(d('Output FIFO')[1], '16 Wörter warten');
+  assert.equal(d('Error flag')[1], 'gesetzt');
+  assert.match(d('Error flag')[2], /Statusbit 22 ERROR: gesetzt – ein kaputter\/abgeschnittener Stream setzt das Modell-Fehlerbit/);
+  assert.equal(d('Last error')[1], 'MDEC stream truncated: missing block data');
+  assert.equal(d('Block / remaining')[1], 'block 4 · remaining 65535');
+  assert.match(d('VRAM excerpt')[2], /RGB555 \(bit 15 ignored\), the golden picture of mdec-decode\.hex/);
+  assert.doesNotMatch(de.flat().join(' '), /⚠/);
+
+  // Missing MDEC data: every value is not available (EN) or nicht verfügbar (DE).
+  const none = psxMdecRows(null, 'en');
+  assert.equal(none.length, 14);
+  assert.ok(none.every((row) => row[1] === NA), 'all MDEC rows read not available without data');
+  assert.match(none[0][2], /MDEC not available: status bits, error flag and tables become available with an MDEC program \(mdec-decode\.hex\)/);
+  const noneDe = psxMdecRows(null, 'de');
+  assert.ok(noneDe.every((row) => row[1] === 'nicht verfügbar'), 'all MDEC rows read nicht verfügbar in German');
+  assert.match(noneDe[0][2], /MDEC nicht verfügbar: Statusbits, Fehlerflag und Tabellen sind erst mit einem MDEC-Programm \(mdec-decode\.hex\) verfügbar/);
+});
+
+test('round 44 PSX graphics: MDEC hint names a corrupt stream, an ok stream, a missing command and missing data in DE and EN', () => {
+  const broken = makeMdec();
+  const brokenEn = psxMdecHint(broken, 'en');
+  assert.match(brokenEn, /^Stream corrupt: MDEC stream truncated: missing block data – status bit 22 \(error flag\) is set, decode errors 1, truncated streams 1\./);
+  assert.match(brokenEn, /The picture in the VRAM excerpt shows the last block decoded before the error; fix the stream or use a complete test block\./);
+  const brokenDe = psxMdecHint(broken, 'de');
+  assert.match(brokenDe, /^Stream beschädigt: MDEC stream truncated: missing block data – Statusbit 22 \(Fehlerflag\) ist gesetzt, Dekodierfehler 1, abgeschnittene Streams 1\./);
+  assert.match(brokenDe, /Das Bild im VRAM-Ausschnitt zeigt den zuletzt erfolgreich dekodierten Block/);
+  // Error flag alone or last error alone both trigger the corrupt-stream hint.
+  assert.match(psxMdecHint(makeMdec({ errorFlag: true, lastError: null }), 'en'), /^Stream corrupt: stream truncated – status bit 22/);
+  assert.match(psxMdecHint(makeMdec({ errorFlag: false, lastError: 'RLE run past 63' }), 'en'), /^Stream corrupt: RLE run past 63 – status bit 22/);
+  assert.match(psxMdecHint(makeMdec({ errorFlag: true, lastError: null, decodeErrors: null, truncatedStreams: null }), 'en'), /^Stream corrupt: stream truncated – status bit 22 \(error flag\) is set, decode errors not available, truncated streams not available\./);
+
+  const ok = makeMdec({ errorFlag: false, coreErrorFlag: false, lastError: null, decodeErrors: 0, truncatedStreams: 0 });
+  assert.equal(psxMdecHint(ok, 'en'), 'Stream ok: error bit 22 clear · decode commands 4 · blocks 9 · output 8bpp; no corrupt stream detected.');
+  assert.equal(psxMdecHint(ok, 'de'), 'Stream ok: Fehlerbit 22 gelöscht · Dekodierbefehle 4 · Blöcke 9 · Ausgabe 8bpp; kein beschädigter Stream erkannt.');
+  assert.match(psxMdecHint(makeMdec({ errorFlag: false, lastError: null, decodeCommands: 0, blocksDecoded: 0 }), 'en'), /^No MDEC command yet: load and run mdec-decode\.hex to see the golden picture and status bits\.$/);
+  assert.match(psxMdecHint(makeMdec({ errorFlag: false, lastError: null, decodeCommands: 0, blocksDecoded: 0 }), 'de'), /^Noch kein MDEC-Befehl: Lade mdec-decode\.hex und starte das Programm/);
+  assert.equal(psxMdecHint(null, 'en'), `MDEC ${NA}: load and run mdec-decode.hex to see the picture and status bits live.`);
+  assert.equal(psxMdecHint(null, 'de'), 'MDEC nicht verfügbar: Lade mdec-decode.hex und starte das Programm, um das Bild und die Statusbits live zu sehen.');
+  for (const text of [brokenEn, brokenDe, psxMdecHint(ok, 'en'), psxMdecHint(ok, 'de'), psxMdecHint(null, 'de')]) {
+    assert.doesNotMatch(text, /⚠/);
+  }
+});
+
+test('round 44 PSX graphics: MDEC image converts the VRAM excerpt to RGB555 pixels (bit 15 ignored, no row wrap, null without VRAM)', () => {
+  const vram = new Uint16Array(1024 * 512);
+  vram[0] = 0x001f; // red at (0,0)
+  vram[1] = 0x03e0; // green at (1,0)
+  vram[2] = 0x8010; // red 16 with bit 15 set -> expanded 132
+  vram[23] = 0x7c00; // blue at (23,0)
+  vram[24] = 0x03e0; // next row, must not show up at (0,0) or (23,0)
+  vram[1024] = 0x7c00; // blue at (0,1)
+  vram[15 * 1024 + 23] = 0x7fff; // white at (23,15)
+  const picture = psxMdecImage(vram);
+  assert.ok(picture, 'image generated from VRAM');
+  assert.equal(picture.width, 24);
+  assert.equal(picture.height, 16);
+  assert.equal(picture.x, 0);
+  assert.equal(picture.y, 0);
+  assert.equal(picture.halfwords, 384);
+  assert.ok(picture.pixels instanceof Uint8ClampedArray);
+  assert.equal(picture.pixels.length, 24 * 16 * 4);
+  const px = (col, row) => Array.from(picture.pixels.slice((row * picture.width + col) * 4, (row * picture.width + col) * 4 + 4));
+  assert.deepEqual(px(0, 0), [255, 0, 0, 255]);
+  assert.deepEqual(px(1, 0), [0, 255, 0, 255]);
+  assert.deepEqual(px(2, 0), [132, 0, 0, 255], '5-bit red 16 expands to 132 and bit 15 is ignored');
+  assert.deepEqual(px(23, 0), [0, 0, 255, 255]);
+  assert.deepEqual(px(0, 1), [0, 0, 255, 255]);
+  assert.deepEqual(px(23, 15), [255, 255, 255, 255]);
+  assert.deepEqual(px(22, 15), [0, 0, 0, 255]);
+  assert.deepEqual(px(3, 0), [0, 0, 0, 255]);
+
+  // Explicit region: offset x/y, compact width/height.
+  const small = new Uint16Array(1024 * 512);
+  small[7 * 1024 + 5] = 0x03e0;
+  small[8 * 1024 + 6] = 0x7fff;
+  const crop = psxMdecImage(small, { x: 5, y: 7, width: 2, height: 2 });
+  assert.deepEqual({ width: crop.width, height: crop.height, x: crop.x, y: crop.y, halfwords: crop.halfwords }, { width: 2, height: 2, x: 5, y: 7, halfwords: 4 });
+  assert.equal(crop.pixels.length, 16);
+  assert.deepEqual(Array.from(crop.pixels.slice(0, 4)), [0, 255, 0, 255]);
+  assert.deepEqual(Array.from(crop.pixels.slice(4, 8)), [0, 0, 0, 255]);
+  assert.deepEqual(Array.from(crop.pixels.slice(12, 16)), [255, 255, 255, 255]);
+  assert.equal(psxMdecImage(null), null);
+  assert.equal(psxMdecImage(undefined), null);
+  assert.equal(psxMdecImage([]), null);
+  assert.equal(psxMdecImage({}), null);
+});
+
+function makeMemCardSnapshot(overrides = {}) {
+  const bytes = Array.from({ length: 128 }, (_, i) => (i < 127 ? (0x40 + 3 * i) & 0xff : 0xbd));
+  const port1 = {
+    present: true, port: 1, size: 131072, sectorSize: 128, sectorCount: 1024,
+    flag: 0, newCard: false, command: null, state: 0, address: 0,
+    counters: { bytes: 290, reads: 1, writes: 1, getIds: 2, checksumErrors: 0, badSectors: 0, invalidCommands: 0, sessions: 15 },
+    usedSectors: [{ index: 16, hex: '0010', nonZeroBytes: 127, checksum: 0x90, bytes }],
+    usedSectorCount: 1, usedBytes: 128, nonZeroBytes: 127, freeBytes: 130944, totalSectorBytes: 131072,
+  };
+  return {
+    supported: true, size: 131072, sectorSize: 128, sectorCount: 1024,
+    ports: [port1, null], port1, port2: null, port2Present: false,
+    cardMissing: 2, cardResponses: 290, sessionDevice: null,
+    lastExchange: { sent: 0x52, port: 1, response: 0xff, ack: false, addressed: false, device: 'card-missing' },
+    lastCommand: { port: 2, name: 'read', byte: 0x52 },
+    ...overrides,
+  };
+}
+
+test('round 44 PSX graphics: memory-card rows show card content, checksums, flag, last command, missing card and counters', () => {
+  const mc = makeMemCardSnapshot();
+  const rows = psxMemCardRows(mc, 'en');
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'Card port 1', 'Card port 2', 'Card content', 'Sector checksums', 'Flag',
+    'Last command', 'Last exchange', 'Missing card', 'Counters', 'Model note', 'Unavailable',
+  ]);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Card port 1')[1], 'present · 131072 B (128 KiB) · 1024 sectors × 128 B');
+  assert.match(byName('Card port 1')[2], /Memory card on SIO0 port 1 \(128 KiB, 1024 × 128-byte sectors, JOY byte protocol\)/);
+  assert.equal(byName('Card port 2')[1], 'missing');
+  assert.match(byName('Card port 2')[2], /Port 2 has no card by default: 81h is not addressed, every response is FFh without \/ACK/);
+  assert.equal(byName('Card content')[1], '1 used sector · 128 used · 127 non-zero bytes · 130944 free');
+  assert.equal(byName('Sector checksums')[1], 'sector 0010: checksum 0x90');
+  assert.match(byName('Sector checksums')[2], /XOR of address MSB, address LSB and the 128 data bytes \(PSX-SPX\)\. Error counters: checksumErrors 0 · badSectors 0/);
+  assert.equal(byName('Flag')[1], '0x00 (bit 3 clear (written))');
+  assert.match(byName('Flag')[2], /power-up 08h \(new card\); the first successful write clears bit 3 to 00h/);
+  assert.equal(byName('Last command')[1], 'read (0x52) on port 2 – card missing');
+  assert.match(byName('Last command')[2], /Last memory-card command observed on the SIO0 bus \(52h Read, 57h Write, 53h Get ID\)/);
+  assert.equal(byName('Last exchange')[1], 'port 2: sent 0x52 → 0xFF · ACK no · card-missing');
+  assert.equal(byName('Missing card')[1], 'port 2 missing · cardMissing 2 · cardResponses 290');
+  assert.match(byName('Missing card')[2], /cardMissing counts bytes without \/ACK, cardResponses counts card answers on port 1/);
+  assert.equal(byName('Counters')[1], 'bytes 290 · reads 1 · writes 1 · GetIDs 2 · sessions 15 · checksum errors 0 · bad sectors 0 · invalid commands 0');
+  assert.equal(byName('Model note')[1], 'ℹ info');
+  assert.match(byName('Model note')[2], /Memory Card model \(info, not errors\): 128 KiB RAM card, 1024 × 128-byte sectors/);
+  assert.equal(byName('Unavailable')[1], NA);
+  assert.match(byName('Unavailable')[2], /Not available in this model: not available for the Sony read extra delay/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // German: translated values, not available in DE; card payload row values stay numeric.
+  const de = psxMemCardRows(mc, 'de');
+  const d = (name) => de.find((row) => row[0] === name);
+  assert.equal(d('Card port 1')[1], 'present · 131072 B (128 KiB) · 1024 sectors × 128 B');
+  assert.match(d('Card port 1')[2], /Memory Card auf SIO0-Port 1 \(128 KiB, 1024 × 128-Byte-Sektoren, JOY-Byte-Protokoll\)/);
+  assert.equal(d('Card port 2')[1], 'Karte fehlt');
+  assert.equal(d('Flag')[1], '0x00 (Bit 3 gelöscht (beschrieben))');
+  assert.equal(d('Last command')[1], 'read (0x52) on port 2 – Karte fehlt');
+  assert.equal(d('Last exchange')[1], 'port 2: sent 0x52 → 0xFF · ACK nein · card-missing');
+  assert.equal(d('Missing card')[1], 'Port 2 fehlt · cardMissing 2 · cardResponses 290');
+  assert.equal(d('Unavailable')[1], 'nicht verfügbar');
+  assert.match(d('Unavailable')[2], /nicht verfügbar/);
+  assert.doesNotMatch(de.flat().join(' '), /⚠/);
+
+  // Second card present on port 2 flips the missing-card and port rows.
+  const both = makeMemCardSnapshot({
+    ports: [makeMemCardSnapshot().port1, { ...makeMemCardSnapshot().port1, port: 2, flag: 8, newCard: true, usedSectors: [], usedSectorCount: 0, usedBytes: 0, nonZeroBytes: 0, freeBytes: 131072 }],
+    port2: { ...makeMemCardSnapshot().port1, port: 2, flag: 8, newCard: true, usedSectors: [], usedSectorCount: 0, usedBytes: 0, nonZeroBytes: 0, freeBytes: 131072 },
+    port2Present: true,
+  });
+  const bothRows = psxMemCardRows(both, 'en');
+  assert.equal(bothRows.find((row) => row[0] === 'Card port 2')[1], 'present · 131072 B (128 KiB) · 1024 sectors × 128 B');
+  assert.equal(bothRows.find((row) => row[0] === 'Missing card')[1], 'none (port 2 has a card)');
+
+  // Empty card without traffic: no used sectors, new-card flag, no command, no exchange.
+  const emptyPort = {
+    present: true, port: 1, size: 131072, sectorSize: 128, sectorCount: 1024, flag: 8, newCard: true, command: null,
+    counters: { bytes: 0, reads: 0, writes: 0, getIds: 0, checksumErrors: 0, badSectors: 0, invalidCommands: 0, sessions: 1 },
+    usedSectors: [], usedSectorCount: 0, usedBytes: 0, nonZeroBytes: 0, freeBytes: 131072, totalSectorBytes: 131072,
+  };
+  const empty = makeMemCardSnapshot({ ports: [emptyPort, null], port1: emptyPort, cardMissing: 0, cardResponses: 0, lastCommand: null, lastExchange: null });
+  const emptyRows = psxMemCardRows(empty, 'en');
+  const e = (name) => emptyRows.find((row) => row[0] === name);
+  assert.equal(e('Card content')[1], '0 used sectors · 0 used · 0 non-zero bytes · 131072 free');
+  assert.equal(e('Sector checksums')[1], 'no used sectors');
+  assert.equal(e('Flag')[1], '0x08 (new card, bit 3 set)');
+  assert.equal(e('Last command')[1], 'none yet');
+  assert.equal(e('Last exchange')[1], 'no exchange');
+  assert.equal(e('Missing card')[1], 'port 2 missing · cardMissing 0 · cardResponses 0');
+  assert.equal(psxMemCardRows(empty, 'de').find((row) => row[0] === 'Sector checksums')[1], 'keine benutzten Sektoren');
+  assert.equal(psxMemCardRows(empty, 'de').find((row) => row[0] === 'Last command')[1], 'noch keiner');
+  assert.equal(psxMemCardRows(empty, 'de').find((row) => row[0] === 'Last exchange')[1], 'kein Austausch');
+
+  // Missing memory-card data: all values not available / nicht verfügbar.
+  const none = psxMemCardRows(null, 'en');
+  assert.equal(none.length, 11);
+  assert.ok(none.every((row) => row[1] === NA));
+  assert.match(none[0][2], /Memory card not available: the snapshot provides no card data \(card missing or core without memory-card support\)/);
+  const noneDe = psxMemCardRows(null, 'de');
+  assert.ok(noneDe.every((row) => row[1] === 'nicht verfügbar'));
+  assert.match(noneDe[0][2], /Memory Card nicht verfügbar: der Snapshot liefert keine Kartenangaben/);
+});
+
+test('round 44 PSX graphics: memory-card sector table lists the 128-byte content of every used sector, a missing port 2 and unavailable data in DE and EN', () => {
+  const mc = makeMemCardSnapshot();
+  const table = psxMemCardSectorTable(mc, 'en');
+  assert.deepEqual(table.columns, ['Port', 'Sector', 'Checksum', 'Non-zero bytes', 'Content (128 bytes, hex)']);
+  assert.equal(table.missing, null);
+  assert.equal(table.rows.length, 2);
+  assert.deepEqual(table.rows[0].cells.slice(0, 4), ['Port 1', '0x0010', '0x90', '127/128']);
+  const content = table.rows[0].cells[4];
+  assert.ok(content.startsWith('40 43 46 49 4C 4F 52 55'), 'content hex starts with the written pattern');
+  assert.equal(content.split(' ').length, 128, 'content lists all 128 bytes');
+  assert.ok(content.endsWith('BD'), 'last content byte is BDh');
+  assert.ok(content.split(' ').includes('00'), 'index 64 is the zero byte');
+  assert.deepEqual(table.rows[1].cells, ['Port 2', 'missing', NA, NA, 'no card on this port']);
+  assert.doesNotMatch(JSON.stringify(table), /⚠/);
+  const tableDe = psxMemCardSectorTable(mc, 'de');
+  assert.equal(tableDe.columns[4], 'Content (128 bytes, hex)');
+  assert.deepEqual(tableDe.rows[1].cells, ['Port 2', 'Karte fehlt', 'nicht verfügbar', 'nicht verfügbar', 'keine Karte auf diesem Port']);
+  assert.equal(tableDe.rows[0].cells[1], '0x0010');
+  assert.equal(tableDe.rows[0].cells[2], '0x90');
+  const emptyPort = { present: true, port: 1, usedSectors: [], usedSectorCount: 0, flag: 8, counters: {} };
+  const emptyTable = psxMemCardSectorTable({ ports: [emptyPort, null], port1: emptyPort, port2: null }, 'en');
+  assert.deepEqual(emptyTable.rows[0].cells, ['Port 1', 'none', NA, '0/128', 'card empty (0 used sectors)']);
+  assert.deepEqual(psxMemCardSectorTable({ ports: [emptyPort, null], port1: emptyPort, port2: null }, 'de').rows[0].cells, ['Port 1', 'keine', 'nicht verfügbar', '0/128', 'Karte leer (0 benutzte Sektoren)']);
+  const none = psxMemCardSectorTable(null, 'en');
+  assert.equal(none.rows, null);
+  assert.equal(none.missing, `Memory-card sectors ${NA}: no card content in the snapshot.`);
+  const noneDe = psxMemCardSectorTable(null, 'de');
+  assert.equal(noneDe.rows, null);
+  assert.equal(noneDe.missing, 'Memory-Card-Sektoren nicht verfügbar: kein Karteninhalt im Snapshot.');
+});
+
+test('round 44 PSX graphics: CD rows add Door / shell, Spin-up, Seek distance and Speed 1x/2x live, with not available fallbacks', () => {
+  // Old snapshot shape (makeCdrom has no Round 50 fields): the four new rows read not available.
+  const oldRows = psxCdromRows(makeCdrom(), 'en');
+  const old = (name) => oldRows.find((row) => row[0] === name);
+  for (const name of ['Door / shell', 'Spin-up', 'Seek distance', 'Speed 1x/2x']) {
+    assert.ok(old(name), `${name} row present`);
+    assert.equal(old(name)[1], NA, `${name} not available without Round 50 fields`);
+  }
+  assert.equal(old('Door / shell')[2], 'The snapshot does not provide the CD shell/door state.');
+  assert.equal(old('Spin-up')[2], 'The snapshot does not provide CD spin-up state.');
+  assert.equal(old('Seek distance')[2], 'The snapshot does not provide CD seek-distance data.');
+  assert.equal(old('Speed 1x/2x')[2], 'The snapshot does not provide the CD 1x/2x speed state.');
+  const oldDe = psxCdromRows(makeCdrom(), 'de');
+  for (const name of ['Door / shell', 'Spin-up', 'Seek distance', 'Speed 1x/2x']) {
+    assert.equal(oldDe.find((row) => row[0] === name)[1], 'nicht verfügbar', `${name} nicht verfügbar in German`);
+  }
+  assert.ok(psxCdromRows(null, 'de').filter((row) => ['Door / shell', 'Spin-up', 'Seek distance', 'Speed 1x/2x'].includes(row[0])).every((row) => row[1] === 'nicht verfügbar'));
+
+  // Live values from the core snapshot of cd-shell-door.hex.
+  const live = makeCdrom({
+    shellOpen: false, shellLatch: false, shellStatus: 4, shellOpens: 1, shellCloses: 1,
+    motorOn: true, spinUpPending: false, spinUpRemaining: null, standbyCommands: 1, pauseCommands: 1,
+    lastSeekDistance: 10, seekCommands: 1, seekDistanceTotal: 10, seekingActive: false, seeking: null,
+    doubleSpeed: false, sectorPeriod: 600, doubleSpeedSwitches: 0,
+  });
+  const rows = psxCdromRows(live, 'en');
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Door / shell')[1], 'shell closed · latch clear · hook bits 0x04 (closed, no latch, motor on) · opens 1 · closes 1');
+  assert.match(byName('Door / shell')[2], /Round 50 shell\/door model: model hook register 1F801060h, write 1 opens the shell and write 2 closes it/);
+  assert.match(byName('Door / shell')[2], /Status bit 10h \(ShellOpen\) stays set while open or latched/);
+  assert.equal(byName('Spin-up')[1], 'motor on · spin-up idle · standby commands 1 · pause commands 1');
+  assert.match(byName('Spin-up')[2], /Round 50 model spin-up: closing the shell \(latch\) and Standby\/MotorOn from motor off start a 1200-cycle spin-up/);
+  assert.equal(byName('Seek distance')[1], 'last distance 10 sectors · total 10 · seek commands 1 · active no');
+  assert.match(byName('Seek distance')[2], /Round 50 seek timing: an explicit SeekL takes 300 \+ min\(4800, 32 × distance\) CPU cycles/);
+  assert.equal(byName('Speed 1x/2x')[1], '1x (mode bit 7 clear) · sector period 600 cycles · speed switches 0');
+  assert.match(byName('Speed 1x/2x')[2], /Round 50 1x\/2x mode: Setmode bit 7 switches the sector period between 600 cycles \(1x\) and 300 cycles \(2x\)/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // Shell open with latch, pending spin-up with remaining cycles, active seek to LBA 20, 2x mode.
+  const busy = makeCdrom({
+    shellOpen: true, shellLatch: true, shellStatus: 7, shellOpens: 2, shellCloses: 1,
+    motorOn: true, spinUpPending: true, spinUpRemaining: 450, standbyCommands: 2, pauseCommands: 2,
+    lastSeekDistance: 1, seekCommands: 2, seekDistanceTotal: 11, seekingActive: true, seeking: { logical: false, targetLba: 20 },
+    doubleSpeed: true, sectorPeriod: 300, doubleSpeedSwitches: 1,
+  });
+  const busyRows = psxCdromRows(busy, 'en');
+  assert.equal(busyRows.find((row) => row[0] === 'Door / shell')[1], 'shell open · latch set · hook bits 0x07 (open, latch set, motor on) · opens 2 · closes 1');
+  assert.equal(busyRows.find((row) => row[0] === 'Spin-up')[1], 'motor on · spin-up pending · 450 cycles left · standby commands 2 · pause commands 2');
+  assert.equal(busyRows.find((row) => row[0] === 'Seek distance')[1], 'last distance 1 sector · total 11 · seek commands 2 · active yes to LBA 20');
+  assert.equal(busyRows.find((row) => row[0] === 'Speed 1x/2x')[1], '2x (mode bit 7 set) · sector period 300 cycles · speed switches 1');
+  // Motor off with pending spin-up shows motor off; seeking object alone counts as active.
+  const offRows = psxCdromRows(makeCdrom({
+    shellOpen: false, shellLatch: false, shellStatus: 0, shellOpens: 1, shellCloses: 2,
+    motorOn: false, spinUpPending: true, spinUpRemaining: 1200, standbyCommands: 3, pauseCommands: 1,
+    lastSeekDistance: 0, seekCommands: 1, seekDistanceTotal: 0, seekingActive: false, seeking: { logical: true, targetLba: 7 },
+    doubleSpeed: false, sectorPeriod: 600, doubleSpeedSwitches: 1,
+  }), 'de');
+  assert.equal(offRows.find((row) => row[0] === 'Door / shell')[1], 'shell closed · latch clear · hook bits 0x00 (closed, no latch, motor off) · opens 1 · closes 2');
+  assert.equal(offRows.find((row) => row[0] === 'Spin-up')[1], 'motor off · spin-up pending · 1200 cycles left · standby commands 3 · pause commands 1');
+  assert.equal(offRows.find((row) => row[0] === 'Seek distance')[1], 'last distance 0 sectors · total 0 · seek commands 1 · active yes to LBA 7');
+  assert.equal(offRows.find((row) => row[0] === 'Speed 1x/2x')[1], '1x (mode bit 7 clear) · sector period 600 cycles · speed switches 1');
 });

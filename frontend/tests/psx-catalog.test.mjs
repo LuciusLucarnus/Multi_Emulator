@@ -557,19 +557,19 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
   assert.ok(html.includes('id="psx-notice"'), 'PSX notice element present');
   assert.match(html, /id="psx-notice-text"[^>]*data-i18n="psx\.notice"/);
   assert.match(html, /id="psx-fps-hint"[^>]*hidden/);
-  assert.ok(html.includes('Alle 328 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 331 Testprogramme'), 'picker fallback count is current');
 });
 
-test('round 41/42/43: frontend catalog lists 328 programs (109 PSX) with the five R46/R47 dbg-*, three R48 CD-audio and five R49 CD data path programs, searches dbg/irq/cpuot/r47/cd/xa/cdda/dma4/r48/r49 and the checker passes 328/328', () => {
+test('round 41/42/43/44: frontend catalog lists 331 programs (112 PSX) with the five R46/R47 dbg-*, three R48 CD-audio, five R49 CD data path and three R50 programs, searches dbg/irq/cpuot/r47/cd/xa/cdda/dma4/r48/r49/r50 and the checker passes 331/331', () => {
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 328, nes: 113, gb: 83, sms: 23, psx: 109 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 328, exact: 278, partial: 48, undetermined: 2, approximate: 0 });
-  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true, includeRound49: true });
+  assert.equal(FRONTEND_ROM_CATALOG.length, 331);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 331, nes: 113, gb: 83, sms: 23, psx: 112 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 331, exact: 281, partial: 48, undetermined: 2, approximate: 0 });
+  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true, includeRound49: true, includeRound50: true });
   assert.equal(result.ok, true, `missing=${result.missing} extra=${result.extra} duplicates=${result.duplicates}`);
-  assert.equal(result.files.length, 328);
-  assert.equal(result.listed.length, 328);
-  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 109 });
+  assert.equal(result.files.length, 331);
+  assert.equal(result.listed.length, 331);
+  assert.deepEqual(result.counts, { nes: 113, gb: 83, sms: 23, psx: 112 });
   assert.deepEqual(result.missing, []);
   assert.equal(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).length, 5);
   assert.deepEqual(result.files.filter((file) => file.startsWith('psx/programs/dbg-')).sort(), [
@@ -602,7 +602,7 @@ test('round 41/42/43: frontend catalog lists 328 programs (109 PSX) with the fiv
   assert.equal(STRINGS.de['romPicker.topicDebug'], 'Debug-Zähler');
   assert.equal(STRINGS.en['romPicker.topicDebug'], 'Debug counters');
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 328-entry frontend catalog');
+  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 331-entry frontend catalog');
 });
 
 test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs (323 = 315 + 5 + 3, 104 PSX) with DE/EN labels, summaries, keywords and image note', () => {
@@ -652,11 +652,11 @@ test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs (323 
   assert.ok(psxFilesFor('cdaudio').length === 0 || psxFilesFor('cd-audio').length >= 3);
   assert.ok(STRINGS.de['romPicker.topicAudio'] && STRINGS.en['romPicker.topicAudio'], 'audio topic label exists in DE and EN');
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.ok(html.includes('Alle 328 Testprogramme'), 'picker fallback count is 328');
-  assert.ok(html.includes('Alle 328 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.'), 'fallback text names 328 programs');
+  assert.ok(html.includes('Alle 331 Testprogramme'), 'picker fallback count is 331');
+  assert.ok(html.includes('Alle 331 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.'), 'fallback text names 331 programs');
 });
 
-test('round 43: frontend catalog adds the five R49 CD data path programs and the three CD test images (328 = 315 + 5 + 3 + 5, 109 PSX)', () => {
+test('round 43/44: frontend catalog adds the five R49 CD data path programs, the three R50 programs and the three CD test images (331 = 315 + 5 + 3 + 5 + 3, 112 PSX)', () => {
   const r49 = {
     'edcecc-error.hex': 'cd',
     'subchannel-q.hex': 'cd',
@@ -665,9 +665,9 @@ test('round 43: frontend catalog adds the five R49 CD data path programs and the
     'dma4-timing.hex': 'dma',
   };
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 328, nes: 113, gb: 83, sms: 23, psx: 109 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 328, exact: 278, partial: 48, undetermined: 2, approximate: 0 });
+  assert.equal(FRONTEND_ROM_CATALOG.length, 331);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 331, nes: 113, gb: 83, sms: 23, psx: 112 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 331, exact: 281, partial: 48, undetermined: 2, approximate: 0 });
 
   // CD images are a separate section, not part of the ROM program count.
   assert.equal(FRONTEND_CD_IMAGE_CATALOG.length, 3);
@@ -692,7 +692,7 @@ test('round 43: frontend catalog adds the five R49 CD data path programs and the
   }
   assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[0].programs, ['cdrom-commands.hex', 'cdrom-read-mode1.hex', 'cdrom-read-form2-whole.hex', 'cdrom-error-paths.hex']);
   assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[1].programs, ['cd-xa.hex', 'cd-cdda.hex', 'dma4.hex']);
-  assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[2].programs, Object.keys(r49));
+  assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[2].programs, [...Object.keys(r49), 'cd-shell-door.hex']);
   assert.match(FRONTEND_CD_IMAGE_CATALOG[0].summary.de, /90 Sektoren/);
   assert.match(FRONTEND_CD_IMAGE_CATALOG[1].summary.de, /24 Sektoren/);
   assert.match(FRONTEND_CD_IMAGE_CATALOG[2].summary.de, /EDC\/ECC-Fehler/);
@@ -724,8 +724,9 @@ test('round 43: frontend catalog adds the five R49 CD data path programs and the
 
   const psxFilesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.find((g) => g.id === 'psx')?.entries.map((e) => e.file) ?? [];
   for (const query of ['r49', 'round 49']) {
-    assert.deepEqual(psxFilesFor(query).sort(), Object.keys(r49).sort());
+    assert.deepEqual(psxFilesFor(query).filter((file) => file !== 'cd-shell-door.hex').sort(), Object.keys(r49).sort(), `R49 search "${query}" finds the R49 programs`);
   }
+  assert.ok(psxFilesFor('r49').includes('cd-shell-door.hex'), 'R49 image search also finds cd-shell-door.hex (its summary names the R49 test image)');
   for (const query of ['edc', 'ecc', 'error']) {
     assert.ok(psxFilesFor(query).includes('edcecc-error.hex'), `${query} finds edcecc-error.hex`);
   }
@@ -755,4 +756,117 @@ test('round 43: frontend catalog adds the five R49 CD data path programs and the
   for (const term of ['FRONTEND_CD_IMAGE_CATALOG', 'catalogImageEntry', 'psxCdImageForProgram', 'filterCdImages', '_ensureCdImage', '_onCdImagePick', '_syncCdImageUi', 'dataset.image']) {
     assert.ok(app.includes(term), `app.js wires ${term}`);
   }
+});
+
+test('round 44: frontend catalog adds the three R50 programs with r50 markers, the R50 picker switch defaults on and cd-shell-door.hex names the R49 image', () => {
+  const r50 = {
+    'mdec-decode.hex': { topic: 'video', labelDe: /^PSX · MDEC · RLE\/IDCT\/YUV/, labelEn: /^PSX · MDEC · RLE\/IDCT\/YUV/, keyword: 'mdec' },
+    'cd-shell-door.hex': { topic: 'cd', labelDe: /^PSX · CD · Shell\/Door/, labelEn: /^PSX · CD · shell\/door/, keyword: 'shell' },
+    'memcard-roundtrip.hex': { topic: 'io', labelDe: /^PSX · Memory Card · JOY-Protokoll/, labelEn: /^PSX · Memory Card · JOY protocol/, keyword: 'memcard' },
+  };
+  assert.equal(ROM_CATALOG.length, 315);
+  assert.equal(ROM_CATALOG.some((entry) => entry.r50 || entry.file in r50), false, 'the R50 programs are not in the 315 entry base catalog');
+  assert.deepEqual(FRONTEND_ROM_CATALOG.filter((entry) => entry.r50).map((entry) => entry.file), Object.keys(r50));
+  for (const [file, meta] of Object.entries(r50)) {
+    const entry = catalogEntry(file);
+    assert.ok(entry, `${file} is in the frontend catalog`);
+    assert.equal(entry.r50, true, `${file} carries the r50 marker`);
+    assert.equal(entry.group, 'psx');
+    assert.equal(entry.path, `psx/programs/${file}`);
+    assert.equal(entry.topic, meta.topic);
+    assert.equal(romAccuracy(entry), 'exact');
+    assert.match(entry.de, meta.labelDe);
+    assert.match(entry.en, meta.labelEn);
+    for (const keyword of ['psx', 'playstation', 'r50', meta.keyword]) {
+      assert.ok(entry.keywords.split(' ').includes(keyword), `${file} keywords include ${keyword}`);
+    }
+    assert.equal(entry.keywords.split(' ').includes('image'), file === 'cd-shell-door.hex', `${file} image keyword only with an image note`);
+    assert.ok(entry.keywords.includes('round 50'), `${file} keywords include round 50`);
+    assert.ok(catalogSummary(file, 'de').length > 40 && catalogSummary(file, 'en').length > 40, `${file} has DE and EN summaries`);
+    assert.doesNotMatch(JSON.stringify(entry), /⚠/);
+    const needsImage = file === 'cd-shell-door.hex';
+    assert.equal(entry.keywords.split(' ').includes('image-needed'), needsImage, `${file} image-needed keyword only where the CD path needs an image`);
+    if (needsImage) {
+      assert.match(catalogSummary(file, 'de'), /Braucht das kern-eigene R49-Test-Image \(tests\/psx\/images\/polycore-r49-cd\.img\), das das Frontend beim Start aus dem Picker lädt/);
+      assert.match(catalogSummary(file, 'en'), /Needs the core-owned R49 test image \(tests\/psx\/images\/polycore-r49-cd\.img\), which the frontend loads at start from the picker/);
+    } else {
+      assert.doesNotMatch(catalogSummary(file, 'de') + catalogSummary(file, 'en'), /R49-Test-Image|R49 test image/);
+    }
+  }
+  assert.match(catalogSummary('mdec-decode.hex', 'de'), /24-Bit-Farbmakroblock.*DMA0.*DMA1.*Fehlerbit 22/);
+  assert.match(catalogSummary('memcard-roundtrip.hex', 'en'), /sector write at 0010h.*XOR checksum.*port 2 with no card/);
+
+  // Search: r50 finds the three new programs; per-program keywords find their program.
+  const psxFilesFor = (query, options = {}) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query, ...options }).groups.find((g) => g.id === 'psx')?.entries.map((e) => e.file) ?? [];
+  assert.deepEqual(psxFilesFor('r50').sort(), Object.keys(r50).sort());
+  assert.deepEqual(psxFilesFor('round 50').filter((file) => catalogEntry(file).r50).sort(), Object.keys(r50).sort(), 'round 50 also matches older entries with round/50 text, the R50 entries are included');
+  for (const [file, meta] of Object.entries(r50)) {
+    assert.ok(psxFilesFor(meta.keyword).includes(file), `search "${meta.keyword}" finds ${file}`);
+  }
+  for (const query of ['door', 'shell', 'latch', 'seek', 'standby']) {
+    assert.ok(psxFilesFor(query).includes('cd-shell-door.hex'), `${query} finds cd-shell-door.hex`);
+  }
+  for (const query of ['mdec', 'idct', 'rle', 'macroblock']) {
+    assert.ok(psxFilesFor(query).includes('mdec-decode.hex'), `${query} finds mdec-decode.hex`);
+  }
+  for (const query of ['memcard', 'memory', 'joy', 'memcard-roundtrip']) {
+    assert.ok(psxFilesFor(query).includes('memcard-roundtrip.hex'), `${query} finds memcard-roundtrip.hex`);
+  }
+  assert.ok(psxFilesFor('image-needed').includes('cd-shell-door.hex'));
+  assert.equal(psxFilesFor('image-needed').includes('mdec-decode.hex'), false);
+  assert.equal(psxFilesFor('image-needed').includes('memcard-roundtrip.hex'), false);
+
+  // Picker switch "R50 programs": default on, off hides the three entries and adjusts all counts.
+  const on = filterRomCatalog(FRONTEND_ROM_CATALOG);
+  assert.equal(on.includeRound50, true, 'R50 programs are on by default');
+  assert.equal(on.total, 331);
+  assert.equal(on.matches, 331);
+  assert.deepEqual(on.counts, { all: 331, nes: 113, gb: 83, sms: 23, psx: 112 });
+  assert.deepEqual(on.accuracyCounts, { all: 331, exact: 281, partial: 48, undetermined: 2, approximate: 0 });
+  const onFiles = on.groups.flatMap((g) => g.entries.map((e) => e.file));
+  for (const file of Object.keys(r50)) assert.ok(onFiles.includes(file), `switch on lists ${file}`);
+  const onR50 = filterRomCatalog(FRONTEND_ROM_CATALOG, { query: 'r50' });
+  assert.equal(onR50.matches, 3, 'search r50 returns the three R50 programs');
+  assert.equal(onR50.groups.find((g) => g.id === 'psx').total, 112);
+
+  const off = filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false });
+  assert.equal(off.includeRound50, false);
+  assert.equal(off.total, 328);
+  assert.equal(off.matches, 328);
+  assert.deepEqual(off.counts, { all: 328, nes: 113, gb: 83, sms: 23, psx: 109 });
+  assert.deepEqual(off.accuracyCounts, { all: 328, exact: 278, partial: 48, undetermined: 2, approximate: 0 });
+  const offFiles = off.groups.flatMap((g) => g.entries.map((e) => e.file));
+  for (const file of Object.keys(r50)) assert.equal(offFiles.includes(file), false, `switch off hides ${file}`);
+  assert.equal(offFiles.length, 328);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false, query: 'r50' }).matches, 0, 'switch off hides R50 search hits');
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false, filter: 'psx' }).groups.find((g) => g.id === 'psx').total, 109);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false, filter: 'psx' }).matches, 109);
+
+  // The R49 CD test image also lists cd-shell-door.hex as a consumer.
+  assert.ok(FRONTEND_CD_IMAGE_CATALOG[2].programs.includes('cd-shell-door.hex'));
+  assert.ok(filterCdImages(FRONTEND_CD_IMAGE_CATALOG, { query: 'shell' }).some((entry) => entry.file === 'polycore-r49-cd.img'), 'CD image search shell finds the R49 image');
+
+  // UI wiring: visible switch (default on), DE/EN strings, app state and change listener.
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<input[^>]*type="checkbox"[^>]*id="rom-picker-r50"[^>]*checked/);
+  assert.ok(html.includes('class="rom-picker-r50-row"'), 'R50 switch row present in the picker');
+  assert.ok(html.includes('data-i18n="romPicker.r50Toggle"'));
+  assert.ok(html.includes('data-i18n="romPicker.r50Hint"'));
+  assert.ok(html.includes('data-i18n-title="romPicker.r50ToggleAria"'));
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  for (const term of ['romPickerR50', 'includeRound50', 'e.romPickerR50', 'result.counts']) {
+    assert.ok(app.includes(term), `app.js wires ${term}`);
+  }
+  assert.match(app, /includeRound50: true/, 'R50 switch state starts on');
+  for (const lang of ['de', 'en']) {
+    for (const key of ['romPicker.r50Toggle', 'romPicker.r50Hint', 'romPicker.r50ToggleAria']) {
+      assert.ok(STRINGS[lang][key] && STRINGS[lang][key].length > 5, `${lang} has ${key}`);
+      assert.doesNotMatch(STRINGS[lang][key], /⚠/);
+    }
+  }
+  assert.match(STRINGS.de['romPicker.r50Toggle'], /R50/);
+  assert.match(STRINGS.en['romPicker.r50Toggle'], /R50/);
+  assert.match(STRINGS.de['romInfo.psxFacts'], /DMA \(Kanäle 2 GPU, 3 CD-ROM, 4 SPU und 6 OTC\).*Runde 50.*MDEC/);
+  assert.match(STRINGS.en['romInfo.psxFacts'], /DMA \(channels 2 GPU, 3 CD-ROM, 4 SPU and 6 OTC\).*MDEC since round 50/);
+  assert.doesNotMatch(JSON.stringify([STRINGS.de, STRINGS.en]), /⚠/);
 });

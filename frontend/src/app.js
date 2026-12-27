@@ -312,6 +312,7 @@ class App {
       romPickerEmptyBody: $('rom-picker-empty-body'),
       romPickerReset: $('rom-picker-reset'),
       romPickerMapperBtn: $('rom-picker-mapper-btn'),
+      romPickerR50: $('rom-picker-r50'),
       resumeHint: $('resume-hint'),
       resumeHintMain: $('resume-hint-main'),
       resumeHintText: $('resume-hint-text'),
@@ -670,7 +671,7 @@ class App {
 
   _initRomPicker() {
     const e = this.els;
-    this._romPickerState = { query: '', filter: 'all', accuracy: 'all' };
+    this._romPickerState = { query: '', filter: 'all', accuracy: 'all', includeRound50: true };
     this._mapperState = { query: '', filter: 'all' };
     if (e.romPickerBtn && e.romPickerDialog) {
       e.romPickerBtn.setAttribute('aria-expanded', 'false');
@@ -723,6 +724,10 @@ class App {
         e.romPickerAccuracy.querySelector(`[data-accuracy="${this._romPickerState.accuracy}"]`)?.focus();
       });
       e.romPickerAccuracy?.addEventListener('keydown', (event) => this._handleChipKeys(event));
+      e.romPickerR50?.addEventListener('change', () => {
+        this._romPickerState.includeRound50 = !!e.romPickerR50.checked;
+        this._renderRomPicker();
+      });
       e.romPickerList?.addEventListener('click', (event) => {
         const fav = event.target.closest('.rom-fav');
         if (fav) {
@@ -761,6 +766,7 @@ class App {
         this._romPickerState.query = '';
         this._romPickerState.filter = 'all';
         this._romPickerState.accuracy = 'all';
+        this._romPickerState.includeRound50 = true;
         this._renderRomPicker();
         e.romPickerSearch?.focus();
       });
@@ -903,7 +909,7 @@ class App {
     if (!dlg || dlg.open) return;
     this.input?.cancelCapture?.();
     if (e.statesPopover && !e.statesPopover.hidden) this._toggleShelf(false);
-    this._romPickerState = { query: '', filter: 'all', accuracy: 'all' };
+    this._romPickerState = { query: '', filter: 'all', accuracy: 'all', includeRound50: true };
     this._renderRomPicker();
     dlg.showModal();
     if (e.romPickerBtn) e.romPickerBtn.setAttribute('aria-expanded', 'true');
@@ -947,18 +953,21 @@ class App {
     if (!e || !e.romPickerList || !state) return;
     const lang = this._lang();
     const favorites = Array.isArray(this.settings?.favorites) ? this.settings.favorites : [];
-    const counts = groupCounts(FRONTEND_ROM_CATALOG);
+    const includeRound50 = state.includeRound50 !== false;
     const result = filterRomCatalog(FRONTEND_ROM_CATALOG, {
       query: state.query,
       filter: state.filter,
       accuracy: state.accuracy,
       favorites,
+      includeRound50,
     });
+    const counts = result.counts;
     const cdImages = filterCdImages(FRONTEND_CD_IMAGE_CATALOG, {
       query: state.query,
       filter: state.filter,
       accuracy: state.accuracy,
     });
+    if (e.romPickerR50) e.romPickerR50.checked = includeRound50;
     if (e.romPickerSearch && e.romPickerSearch.value !== state.query) e.romPickerSearch.value = state.query;
     if (e.romPickerSub) e.romPickerSub.textContent = t(lang, 'romPicker.subtitle', { count: result.total });
     if (e.romPickerMapperBtn) e.romPickerMapperBtn.textContent = t(lang, 'romPicker.mapperButton', { count: pickMappers().total });

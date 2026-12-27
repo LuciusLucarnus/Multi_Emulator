@@ -7,22 +7,26 @@
 // 26 round-43 GTE, 24 round-44 TLB/Cache, 17 round-45 GTE->GPU 3D. The full
 // frontend catalog adds three round-46 and two round-47 debug programs
 // (dbg-*.hex), the three round-48 CD-audio/DMA4 programs (cd-xa.hex,
-// cd-cdda.hex, dma4.hex) and the five round-49 CD data-path/DMA programs
+// cd-cdda.hex, dma4.hex), the five round-49 CD data-path/DMA programs
 // (edcecc-error.hex, subchannel-q.hex, ring-overflow.hex, dma3.hex,
-// dma4-timing.hex): 328 entries, 109 PSX. Every entry has a German and an
-// English label; the quick picker searches both, the file name and the
-// system words. scripts/check-rom-catalog.mjs and the tests fail if a file
-// in tests/roms/, tests/psx/bins/ or tests/psx/programs/ is missing from this
-// list or listed twice.
+// dma4-timing.hex) and the three round-50 programs (mdec-decode.hex,
+// cd-shell-door.hex, memcard-roundtrip.hex): 331 entries, 112 PSX. Every
+// entry has a German and an English label; the quick picker searches both,
+// the file name and the system words. scripts/check-rom-catalog.mjs and the
+// tests fail if a file in tests/roms/, tests/psx/bins/ or
+// tests/psx/programs/ is missing from this list or listed twice.
 //
-// Round 40/41/42/43: the three Round 46 and two Round 47 dbg-*.hex programs,
-// the three Round 48 CD-audio/DMA4 programs and the five Round 49 data-path
-// programs are part of the frontend catalog (FRONTEND_ROM_CATALOG, 328
-// entries, 109 PSX). ROM_CATALOG stays the 315 entry base list;
+// Round 40/41/42/43/44: the three Round 46 and two Round 47 dbg-*.hex
+// programs, the three Round 48 CD-audio/DMA4 programs, the five Round 49
+// data-path programs and the three Round 50 programs are part of the
+// frontend catalog (FRONTEND_ROM_CATALOG, 331 entries, 112 PSX, with an
+// `r50: true` marker on the Round 50 entries so the picker switch "R50
+// programs" can hide them). ROM_CATALOG stays the 315 entry base list;
 // scripts/check-rom-catalog.mjs attaches PSX_DEBUG_CATALOG,
-// PSX_DEBUG_R47_CATALOG, PSX_CD_AUDIO_CATALOG and PSX_ROUND49_CATALOG itself
-// for its CLI check (328 = 328, 109 PSX); the app, picker and ROM info use
-// FRONTEND_ROM_CATALOG. The three raw CD test images from tests/psx/images/
+// PSX_DEBUG_R47_CATALOG, PSX_CD_AUDIO_CATALOG, PSX_ROUND49_CATALOG and
+// PSX_ROUND50_CATALOG itself for its CLI check (331 = 331, 112 PSX); the
+// app, picker and ROM info use FRONTEND_ROM_CATALOG. The three raw CD test
+// images from tests/psx/images/
 // for the R41/R48/R49 programs are listed separately in
 // FRONTEND_CD_IMAGE_CATALOG (not counted as ROMs; the picker shows them in a
 // CD-image section and loads the right image automatically on program start).
@@ -33,6 +37,7 @@ import { PSX_GTE_GPU_CATALOG } from '../../systems/psx/tools/gte-gpu-catalog.js'
 import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
 import { PSX_CD_AUDIO_CATALOG } from '../../systems/psx/tools/cd-audio-catalog.js';
 import { PSX_ROUND49_CATALOG } from '../../systems/psx/tools/round49-catalog.js';
+import { PSX_ROUND50_CATALOG } from '../../systems/psx/tools/round50-catalog.js';
 import { PSX_CD_IMAGE_CATALOG } from './psx-adapter.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
@@ -939,6 +944,30 @@ const PSX_ROUND49_FRONTEND = PSX_ROUND49_CATALOG.map((entry) => Object.freeze({
   }),
 }));
 
+// Round 44: the three Round 50 programs come from the core catalog
+// systems/psx/tools/round50-catalog.js (mdec-decode.hex topic 'video',
+// cd-shell-door.hex topic 'cd', memcard-roundtrip.hex topic 'io'). All carry
+// the `r50: true` marker (the picker switch "R50 programs" is on by default);
+// cd-shell-door.hex needs the core-owned R49 test image, which the frontend
+// loads at start from the picker. MDEC and memory card need no image.
+const PSX_ROUND50_NOTE = Object.freeze({
+  de: ' Braucht das kern-eigene R49-Test-Image (tests/psx/images/polycore-r49-cd.img), das das Frontend beim Start aus dem Picker lädt.',
+  en: ' Needs the core-owned R49 test image (tests/psx/images/polycore-r49-cd.img), which the frontend loads at start from the picker.',
+});
+
+const PSX_ROUND50_FRONTEND = PSX_ROUND50_CATALOG.map((entry) => {
+  const needsImage = entry.file === 'cd-shell-door.hex';
+  return Object.freeze({
+    ...entry,
+    r50: true,
+    keywords: needsImage ? `${entry.keywords} image image-needed` : entry.keywords,
+    summary: Object.freeze({
+      de: `${entry.summary.de}${needsImage ? PSX_ROUND50_NOTE.de : ''}`,
+      en: `${entry.summary.en}${needsImage ? PSX_ROUND50_NOTE.en : ''}`,
+    }),
+  });
+});
+
 // Round 43: selectable raw CD test images from tests/psx/images/ (not counted
 // as ROMs; shown in the picker's CD-image section, loaded on click or
 // automatically when a CD program starts).
@@ -960,9 +989,9 @@ const CD_IMAGE_LABELS = Object.freeze({
   'polycore-r49-cd.img': Object.freeze({
     de: 'PSX · CD-Image · R49 Test-Image (24 Sektoren)',
     en: 'PSX · CD image · R49 test image (24 sectors)',
-    keywords: 'psx ps1 playstation cd cdrom image img raw sectors 24 r49 round 49 edc ecc subchannel q ring dma3 dma4 timing mode1 form1 form2 cdda audio track 16',
-    summaryDe: 'Roh-CD-Image (24 Sektoren) für die fünf R49-Programme: Mode 1 LBA 0–4 gültig, LBA 5 mit gekipptem Nutzbyte (EDC/ECC-Fehler), Mode 2 Form 1 LBA 6–9, Form 2 LBA 10–11, Filler LBA 12–15, CD-DA LBA 16–23; 56.448 Byte. Im Picker laden oder beim Start eines R49-Programms automatisch.',
-    summaryEn: 'Raw CD image (24 sectors) for the five R49 programs: Mode 1 LBA 0–4 valid, LBA 5 with one flipped payload byte (EDC/ECC error), Mode 2 Form 1 LBA 6–9, Form 2 LBA 10–11, filler LBA 12–15, CD-DA LBA 16–23; 56,448 bytes. Load in the picker or automatically when an R49 program starts.',
+    keywords: 'psx ps1 playstation cd cdrom image img raw sectors 24 r49 round 49 r50 edc ecc subchannel q ring dma3 dma4 timing mode1 form1 form2 cdda audio track 16 shell door',
+    summaryDe: 'Roh-CD-Image (24 Sektoren) für die fünf R49-Programme und cd-shell-door.hex (R50): Mode 1 LBA 0–4 gültig, LBA 5 mit gekipptem Nutzbyte (EDC/ECC-Fehler), Mode 2 Form 1 LBA 6–9, Form 2 LBA 10–11, Filler LBA 12–15, CD-DA LBA 16–23; 56.448 Byte. Im Picker laden oder beim Start eines R49-/R50-CD-Programms automatisch.',
+    summaryEn: 'Raw CD image (24 sectors) for the five R49 programs and cd-shell-door.hex (R50): Mode 1 LBA 0–4 valid, LBA 5 with one flipped payload byte (EDC/ECC error), Mode 2 Form 1 LBA 6–9, Form 2 LBA 10–11, filler LBA 12–15, CD-DA LBA 16–23; 56,448 bytes. Load in the picker or automatically when an R49/R50 CD program starts.',
   }),
 });
 
@@ -990,8 +1019,9 @@ export function catalogImageEntry(file) {
 /**
  * Full frontend catalog used by the picker, ROM info and tests: the 315
  * base entries, the three Round 46 and two Round 47 debug programs, the
- * three Round 48 CD-audio/DMA4 programs and the five Round 49 data-path
- * programs (328 entries, 109 PSX). The five dbg-*.hex entries come from the
+ * three Round 48 CD-audio/DMA4 programs, the five Round 49 data-path
+ * programs and the three Round 50 programs (331 entries, 112 PSX). The
+ * Round 50 entries carry `r50: true`. The five dbg-*.hex entries come from the
  * core catalog (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN
  * labels `PSX · Debug · …`, summaries and keywords (round 46 / r46, round 47
  * / r47). The three R48 entries come from
@@ -1001,6 +1031,9 @@ export function catalogImageEntry(file) {
  * systems/psx/tools/round49-catalog.js with DE/EN labels
  * `PSX · CD-Datenpfad · …` / `PSX · CD data path · …`, topic 'cd' / 'dma'
  * and keywords edc, ecc, subchannel, ring, dma3, dma4, timing, round 49, r49.
+ * The three R50 entries come from systems/psx/tools/round50-catalog.js
+ * (mdec-decode.hex, cd-shell-door.hex, memcard-roundtrip.hex) with keywords
+ * mdec, rle, idct, yuv, dma0, dma1, shell, door, memory card, joy, r50.
  */
 export const FRONTEND_ROM_CATALOG = Object.freeze([
   ...ROM_CATALOG,
@@ -1008,6 +1041,7 @@ export const FRONTEND_ROM_CATALOG = Object.freeze([
   ...PSX_DEBUG_R47_FRONTEND,
   ...PSX_CD_AUDIO_FRONTEND,
   ...PSX_ROUND49_FRONTEND,
+  ...PSX_ROUND50_FRONTEND,
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

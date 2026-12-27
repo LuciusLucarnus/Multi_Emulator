@@ -333,8 +333,9 @@ const hex8 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0'
 export function inspectPsxRom(input) {
   const parsed = parsePsxTestProgram(input);
   if (parsed.ok) {
-    // Round 35/42/43: CD-ROM and CD-audio/DMA4 test programs (R41/R48/R49)
-    // need a CD test image; the frontend loads the matching image from
+    // Round 35/42/43/44: CD-ROM and CD-audio/DMA4 test programs (R41/R48/R49
+    // and R50 cd-shell-door.hex) need a CD test image; R50 MDEC and memory
+    // card programs need none. The frontend loads the matching image from
     // tests/psx/images/ when the program starts from the picker (or uses the
     // image selected there).
     return {

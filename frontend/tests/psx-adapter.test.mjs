@@ -2123,7 +2123,7 @@ test('round 42/43 PSX: the three R48 CD-audio/DMA4 programs need the R48 image, 
       return parsed.usesCdrom || parsed.usesDma4;
     })
     .sort();
-  assert.deepEqual(flagged, ['cd-cdda.hex', 'cd-xa.hex', 'cdrom-commands.hex', 'cdrom-error-paths.hex', 'cdrom-read-form2-whole.hex', 'cdrom-read-mode1.hex', 'dma3.hex', 'dma4-timing.hex', 'dma4.hex', 'edcecc-error.hex', 'ring-overflow.hex', 'subchannel-q.hex'].sort());
+  assert.deepEqual(flagged, ['cd-cdda.hex', 'cd-shell-door.hex', 'cd-xa.hex', 'cdrom-commands.hex', 'cdrom-error-paths.hex', 'cdrom-read-form2-whole.hex', 'cdrom-read-mode1.hex', 'dma3.hex', 'dma4-timing.hex', 'dma4.hex', 'edcecc-error.hex', 'ring-overflow.hex', 'subchannel-q.hex'].sort());
 });
 
 test('round 42 PSX: live snapshots of the three R48 programs expose CD audio, CD volume, Mute/Demute and DMA4 (manual run with the core image, not a frontend load)', () => {
@@ -2242,6 +2242,7 @@ test('round 43 PSX: five R49 CD data path programs run through the adapter with 
     'ring-overflow.hex': 'polycore-r49-cd.img',
     'dma3.hex': 'polycore-r49-cd.img',
     'dma4-timing.hex': 'polycore-r49-cd.img',
+    'cd-shell-door.hex': 'polycore-r49-cd.img',
   };
   for (const [file, imageFile] of Object.entries(autoImages)) {
     const meta = psxCdImageForProgram(file);
@@ -2255,7 +2256,7 @@ test('round 43 PSX: five R49 CD data path programs run through the adapter with 
     const bytes = readFileSync(new URL(`../../tests/psx/images/${entry.file}`, import.meta.url));
     assert.equal(bytes.length, entry.sectors * 2352, `${entry.file} file size matches the catalog`);
     assert.equal(bytes.length, entry.byteLength, `${entry.file} byteLength matches the catalog`);
-    assert.equal(entry.programs.length, entry.round === 41 ? 4 : entry.round === 48 ? 3 : 5);
+    assert.equal(entry.programs.length, entry.round === 41 ? 4 : entry.round === 48 ? 3 : 6);
   }
 
   const imageBytesCache = {};
@@ -2405,4 +2406,262 @@ test('round 43 PSX: five R49 CD data path programs run through the adapter with 
       assert.equal(snap.dma.counters.cdromWords, 0);
     }
   }
+});
+
+// ---- Round 44: R50 MDEC, CD shell/door and memory card programs ----
+
+const R50_GOLDENS = {
+  'mdec-decode.hex': 'bc1e41fcf4e39893d166dfc3a4da0be43a86a292dd10cdd769a3fcd227c57725',
+  'cd-shell-door.hex': 'c4e54ccfc092fb00bc898829a3428476bd64f4beebb9c7f071b79785a0d08072',
+  'memcard-roundtrip.hex': 'ee3857d61ad7db88aa7480a0551662c9fb75783ba529fb8a9be66b9f7d83ffe9',
+};
+
+test('round 44 PSX: the three R50 programs need an image only where the CD path is used, run through the adapter and match the core goldens', () => {
+  const r49Image = readFileSync(new URL('../../tests/psx/images/polycore-r49-cd.img', import.meta.url));
+  const expected = {
+    'mdec-decode.hex': { usesCdrom: false, usesDma4: false, needsImage: false, image: null },
+    'cd-shell-door.hex': { usesCdrom: true, usesDma4: false, needsImage: true, image: 'polycore-r49-cd.img' },
+    'memcard-roundtrip.hex': { usesCdrom: false, usesDma4: false, needsImage: false, image: null },
+  };
+  for (const [file, flags] of Object.entries(expected)) {
+    const bytes = readProg(file);
+    const parsed = parsePsxTestProgram(bytes);
+    assert.equal(parsed.ok, true, `${file} is valid PolyCore hex`);
+    assert.equal(parsed.usesCdrom, flags.usesCdrom, `${file} usesCdrom`);
+    assert.equal(parsed.usesDma4, flags.usesDma4, `${file} usesDma4`);
+    const info = inspectPsxRom(bytes);
+    assert.equal(info.supported, true, `${file} is supported`);
+    assert.equal(info.needsImage, flags.needsImage, `${file} needsImage`);
+    assert.equal(info.warning, null);
+    if (flags.image) {
+      assert.deepEqual(psxCdImageForProgram(file), psxCdImageInfo(flags.image));
+      let missing = null;
+      try { new PsxAdapter({ system: PSX, rom: bytes, audio: false }); } catch (error) { missing = error; }
+      assert.ok(missing, `${file} needs an image`);
+      assert.match(missing.message, /needs a CD-ROM image/);
+      assert.match(missing.message, /polycore-r49-cd\.img/);
+      assert.doesNotMatch(missing.message, /loads no CD images/);
+      assert.match(formatPsxRomInfo(info, 'de', file), /R49: tests\/psx\/images\/polycore-r49-cd\.img/);
+      assert.match(formatPsxRomInfo(info, 'de', file), /lädt das passende Image beim Start aus dem Picker/);
+      assert.match(formatPsxRomInfo(info, 'en', file), /R49: tests\/psx\/images\/polycore-r49-cd\.img/);
+      assert.match(formatPsxRomInfo(info, 'en', file), /loads the matching image at start from the picker/);
+      assert.doesNotMatch(formatPsxRomInfo(info, 'de') + formatPsxRomInfo(info, 'en'), /nicht unterstützt|not supported|⚠/);
+    } else {
+      assert.equal(psxCdImageForProgram(file), null, `${file} has no catalog image`);
+    }
+    const adapter = new PsxAdapter({
+      system: PSX, rom: bytes, audio: false,
+      ...(flags.image ? { image: { file: flags.image, bytes: r49Image } } : {}),
+    });
+    let frames = 0;
+    while (frames < 8 && !adapter.machine.isSelfJump()) { adapter.runFrame(); frames += 1; }
+    assert.equal(adapter.machine.isSelfJump(), true, `${file} reaches the halt loop`);
+    assert.equal(frames, 1, `${file} halts in one frame`);
+    assert.equal(logWord(adapter, 0x00), 1, `${file} self-test passes`);
+    assert.equal(logWord(adapter, 0x04), 0x600d, `${file} log marker 600Dh`);
+    assert.equal(sha256Frame(adapter), R50_GOLDENS[file], `${file} framebuffer matches the core golden`);
+    const snap = adapter.getDebugSnapshot();
+    assert.equal(snap.saveState.version, 5);
+    assert.equal(snap.saveState.blocks.length, 15);
+    assert.equal(snap.saveState.blockVersion, 1);
+    if (flags.image) {
+      assert.equal(snap.cdrom.imageLoaded, true);
+      assert.equal(snap.cdImage.loaded, true);
+      assert.equal(snap.cdImage.file, 'polycore-r49-cd.img');
+      assert.equal(snap.cdImage.round, 49);
+      assert.equal(adapter.cdImageInfo().loaded, true);
+      assert.equal(adapter.cdImageInfo().file, 'polycore-r49-cd.img');
+    } else {
+      assert.equal(snap.cdrom.imageLoaded, false);
+      assert.equal(snap.cdImage.loaded, false);
+    }
+  }
+
+  // Live loadROM with and without the matching image keeps the Run-state rule.
+  const ok = makeProgram('gpu-fill.hex');
+  const beforeHash = ok.program.romHash;
+  assert.equal(ok.program.usesCdrom, false);
+  assert.throws(() => ok.loadROM(readProg('cd-shell-door.hex')), /polycore-r49-cd\.img/);
+  assert.equal(ok.program.romHash, beforeHash, 'a rejected loadROM keeps the running program');
+  assert.equal(ok.cdImageInfo().loaded, false);
+  ok.loadROM(readProg('cd-shell-door.hex'), { image: { file: 'polycore-r49-cd.img', bytes: r49Image } });
+  assert.equal(ok.cdImageInfo().file, 'polycore-r49-cd.img');
+  assert.equal(ok.program.usesCdrom, true);
+  assert.notEqual(ok.program.romHash, beforeHash);
+});
+
+test('round 44 PSX: mdec-decode.hex exposes live MDEC status bits, the corrupt-stream flag and the 24x16 VRAM golden picture', () => {
+  const adapter = makeProgram('mdec-decode.hex');
+  adapter.runFrame();
+  assert.equal(adapter.machine.isSelfJump(), true);
+  const snap = adapter.getDebugSnapshot();
+  const gfx = adapter.getGraphicsSnapshot();
+  const mdec = snap.mdec;
+  assert.deepEqual(gfx.mdec, mdec, 'debug and graphics snapshots carry the same live MDEC block');
+  assert.equal(mdec.present, true);
+  assert.equal(mdec.status, 0x0a44ffff, 'status register bits: DREQ1, 8bpp, error bit 22, block 4, remaining FFFFh');
+  assert.equal(mdec.busy, false);
+  assert.equal(mdec.coreBusy, false);
+  assert.equal(mdec.dreqIn, false);
+  assert.equal(mdec.dreqOut, true);
+  assert.equal(mdec.inFull, false);
+  assert.equal(mdec.outEmpty, false);
+  assert.equal(mdec.depthBits, 1);
+  assert.equal(mdec.depth, '8bpp');
+  assert.equal(mdec.errorFlag, true, 'error flag set by the truncated stream');
+  assert.equal(mdec.coreErrorFlag, true);
+  assert.equal(mdec.lastError, 'MDEC stream truncated: missing block data');
+  assert.equal(mdec.currentBlock, 4);
+  assert.equal(mdec.remainingWords, 0xffff);
+  assert.equal(mdec.outputWords, 16);
+  assert.equal(mdec.command, null);
+  assert.deepEqual(mdec.vramRegion, { x: 0, y: 0, width: 24, height: 16, halfwords: 384 });
+  assert.equal(mdec.qtY.length, 64);
+  assert.equal(mdec.qtUV.length, 64);
+  assert.equal(mdec.scale.length, 64);
+  assert.deepEqual(mdec.counters, {
+    commands: 6, decodeCommands: 4, quantCommands: 1, scaleCommands: 1, nopCommands: 0,
+    decodeErrors: 1, truncatedStreams: 1, runPast63Errors: 0, wordsIn: 82, wordsOut: 216,
+    blocksDecoded: 9, macroblocksDecoded: 4, resets: 1,
+  });
+  assert.equal(mdec.decodeCommands, 4);
+  assert.equal(mdec.quantCommands, 1);
+  assert.equal(mdec.scaleCommands, 1);
+  assert.equal(mdec.resets, 1);
+  assert.equal(mdec.decodeErrors, 1);
+  assert.equal(mdec.truncatedStreams, 1);
+  assert.equal(mdec.wordsIn, 82);
+  assert.equal(mdec.wordsOut, 216);
+  assert.equal(mdec.blocksDecoded, 9);
+  assert.equal(mdec.macroblocksDecoded, 4);
+  // Golden hash over the 24x16 halfword VRAM excerpt (same rule as the core test).
+  const region = mdec.vramRegion;
+  const raw = [];
+  for (let y = region.y; y < region.y + region.height; y++) {
+    for (let x = region.x; x < region.x + region.width; x++) {
+      const halfword = gfx.gpu.vram[y * 1024 + x];
+      raw.push(halfword & 0xff, (halfword >>> 8) & 0xff);
+    }
+  }
+  assert.equal(createHash('sha256').update(Buffer.from(raw)).digest('hex'), 'e2da3273db58d049af08f51582359d948979b93f7aa3c60872d0116e84c54fbe', 'VRAM excerpt matches the core golden');
+  assert.equal(adapter.cdImageInfo().loaded, false, 'MDEC program runs without a CD image');
+
+  // A running core without MDEC traffic reports a neutral block, not an error.
+  const idle = makeProgram('gpu-fill.hex').getDebugSnapshot();
+  assert.equal(idle.mdec.present, true);
+  assert.equal(idle.mdec.busy, false);
+  assert.equal(idle.mdec.errorFlag, false);
+  assert.equal(idle.mdec.lastError, null);
+  assert.equal(idle.mdec.decodeCommands, 0);
+  assert.deepEqual(idle.mdec.vramRegion, { x: 0, y: 0, width: 24, height: 16, halfwords: 384 });
+});
+
+test('round 44 PSX: cd-shell-door.hex exposes live CD shell/door, spin-up, seek distance and 1x/2x mode', () => {
+  const image = readFileSync(new URL('../../tests/psx/images/polycore-r49-cd.img', import.meta.url));
+  const adapter = new PsxAdapter({
+    system: PSX, rom: readProg('cd-shell-door.hex'), audio: false,
+    image: { file: 'polycore-r49-cd.img', bytes: image },
+  });
+  adapter.runFrame();
+  assert.equal(adapter.machine.isSelfJump(), true);
+  const snap = adapter.getDebugSnapshot();
+  const gfx = adapter.getGraphicsSnapshot();
+  const c = snap.cdrom;
+  assert.deepEqual(gfx.cdrom, c, 'debug and graphics snapshots carry the same live CD block');
+  assert.equal(c.imageLoaded, true);
+  assert.equal(snap.cdImage.file, 'polycore-r49-cd.img');
+  assert.equal(snap.cdImage.round, 49);
+  assert.equal(c.shellOpen, false, 'shell closed after the program finishes');
+  assert.equal(c.shellLatch, false);
+  assert.equal(c.shellStatus, 4, 'hook bits: closed, no latch, motor on');
+  assert.equal(c.status, 2, 'final Getstat status: motor on, shell closed');
+  assert.equal(c.motorOn, true);
+  assert.equal(c.spinUpPending, false);
+  assert.equal(c.spinUpAt, null);
+  assert.equal(c.spinUpRemaining, null);
+  assert.equal(c.lastSeekDistance, 10);
+  assert.equal(c.seekingActive, false);
+  assert.equal(c.seeking, null);
+  assert.equal(c.doubleSpeed, false);
+  assert.equal(c.sectorPeriod, 600);
+  assert.equal(c.shellOpens, 1);
+  assert.equal(c.shellCloses, 1);
+  assert.equal(c.seekCommands, 1);
+  assert.equal(c.seekDistanceTotal, 10);
+  assert.equal(c.pauseCommands, 1);
+  assert.equal(c.standbyCommands, 1);
+  assert.equal(c.doubleSpeedSwitches, 0);
+  assert.deepEqual(c.modelTimings, {
+    spinUpCycles: 1200, shellCloseCycles: 1200, seekDelayCycles: 300,
+    seekDistanceCycles: 32, seekMaxDistanceCycles: 4800, sectorPeriodCycles: 600,
+  });
+});
+
+test('round 44 PSX: memcard-roundtrip.hex exposes the memory card content, checksums, last command and missing port 2', () => {
+  const adapter = makeProgram('memcard-roundtrip.hex');
+  adapter.runFrame();
+  assert.equal(adapter.machine.isSelfJump(), true);
+  const snap = adapter.getDebugSnapshot();
+  const gfx = adapter.getGraphicsSnapshot();
+  const mc = snap.memoryCard;
+  assert.deepEqual(gfx.memoryCard, mc, 'debug and graphics snapshots carry the same live memory-card block');
+  assert.equal(mc.supported, true);
+  assert.equal(mc.size, 131072);
+  assert.equal(mc.sectorSize, 128);
+  assert.equal(mc.sectorCount, 1024);
+  assert.equal(mc.ports.length, 2);
+  assert.equal(mc.port2, null, 'port 2 has no card');
+  assert.equal(mc.port2Present, false);
+  const p1 = mc.port1;
+  assert.ok(p1, 'port 1 holds a card');
+  assert.equal(p1.present, true);
+  assert.equal(p1.port, 1);
+  assert.equal(p1.size, 131072);
+  assert.equal(p1.sectorSize, 128);
+  assert.equal(p1.sectorCount, 1024);
+  assert.equal(p1.flag, 0, 'first write clears FLAG bit 3');
+  assert.equal(p1.newCard, false);
+  assert.equal(p1.command, null, 'the core clears card.command at session end');
+  assert.equal(p1.usedSectorCount, 1);
+  assert.equal(p1.usedBytes, 128);
+  assert.equal(p1.nonZeroBytes, 127);
+  assert.equal(p1.freeBytes, 130944);
+  assert.equal(p1.totalSectorBytes, 131072);
+  assert.equal(p1.usedSectors.length, 1);
+  const sector = p1.usedSectors[0];
+  assert.equal(sector.index, 16);
+  assert.equal(sector.hex, '0010');
+  assert.equal(sector.nonZeroBytes, 127);
+  assert.equal(sector.checksum, 0x90, 'XOR checksum of sector 0010h');
+  assert.equal(sector.bytes.length, 128);
+  assert.deepEqual(sector.bytes.slice(0, 4), [0x40, 0x43, 0x46, 0x49]);
+  assert.equal(sector.bytes[64], 0);
+  assert.equal(sector.bytes[127], 0xbd);
+  assert.deepEqual(p1.counters, { bytes: 290, reads: 1, writes: 1, getIds: 2, checksumErrors: 0, badSectors: 0, invalidCommands: 0, sessions: 15 });
+  assert.equal(mc.cardMissing, 2, 'two bytes without /ACK on the empty port 2');
+  assert.equal(mc.cardResponses, 290, 'card answers on port 1');
+  assert.equal(mc.sessionDevice, null);
+  assert.deepEqual(mc.lastCommand, { port: 2, name: 'read', byte: 0x52 });
+  assert.deepEqual(mc.lastExchange, { sent: 0x52, port: 1, response: 0xff, ack: false, addressed: false, device: 'card-missing' });
+  assert.equal(mc.traffic.lastPort, 2);
+  assert.equal(mc.traffic.ports.length, 2);
+  assert.equal(mc.traffic.ports[0].port, 1);
+  assert.equal(mc.traffic.ports[0].lastCommand, 'read');
+  assert.equal(mc.traffic.ports[0].lastCommandByte, 0x52);
+  assert.equal(mc.traffic.ports[0].exchanges, 290);
+  assert.equal(mc.traffic.ports[1].port, 2);
+  assert.equal(mc.traffic.ports[1].lastCommand, 'read');
+  assert.equal(mc.traffic.ports[1].lastDevice, 'card-missing');
+  assert.equal(mc.traffic.ports[1].exchanges, 2);
+  assert.equal(adapter.cdImageInfo().loaded, false, 'memory-card program runs without a CD image');
+
+  // A running core without card traffic shows the default card as empty.
+  const idle = makeProgram('gpu-fill.hex').getDebugSnapshot().memoryCard;
+  assert.equal(idle.port1.present, true);
+  assert.equal(idle.port1.usedSectorCount, 0);
+  assert.deepEqual(idle.port1.usedSectors, []);
+  assert.equal(idle.lastCommand, null);
+  assert.equal(idle.lastExchange, null);
+  assert.equal(idle.cardMissing, 0);
+  assert.equal(idle.cardResponses, 0);
 });

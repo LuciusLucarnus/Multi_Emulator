@@ -100,6 +100,11 @@ import {
   psxHashCompare,
   psxDmaRows,
   psxCdromRows,
+  psxMdecRows,
+  psxMdecImage,
+  psxMdecHint,
+  psxMemCardRows,
+  psxMemCardSectorTable,
   psxCdDataPathRows,
   psxCdAudioRows,
   psxGteRows,
@@ -435,10 +440,12 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="cop0" aria-selected="false">COP0</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="gpu" aria-selected="false">GPU</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="vram" aria-selected="false">VRAM</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="mdec" aria-selected="false">MDEC</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="dma" aria-selected="false">DMA</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="timer" aria-selected="false">Timer</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="interrupts" aria-selected="false">Interrupts</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="controller" aria-selected="false">Controller</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="memcard" aria-selected="false">Memory Card</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="cdrom" aria-selected="false">CD-ROM</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="spu" aria-selected="false">SPU</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-psx-tab="voices" aria-selected="false">Stimmen</button>
@@ -512,9 +519,20 @@ const TEMPLATE = `
         </div>
         <p class="dbg-hint">Live 1024×512 halfword VRAM (1 MiB) from the GPU core. Colour mode decodes RGB555 like the GPU output (bit 15 ignored); mask mode shows bit 15 (STP/mask bit) bright on dark. Hover the picture to read the halfword address, raw value and RGB555 value; 2× zoom scrolls inside the box without widening the panel.</p>
       </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="mdec" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Decoded MDEC picture (VRAM excerpt)</span><span class="dbg-meta" data-dbg-psx-mdec-image-meta>VRAM excerpt not available</span></div>
+        <div class="dbg-psx-mdec-layout">
+          <div class="dbg-psx-mdec-wrap">
+            <canvas class="dbg-psx-mdec-canvas" data-dbg-psx-mdec-image width="24" height="16" aria-label="Decoded MDEC picture: 24 by 16 pixel VRAM excerpt at x=0, y=0"></canvas>
+          </div>
+          <p class="dbg-hint dbg-psx-mdec-hint" data-dbg-psx-mdec-hint role="status" aria-live="off">Load and run mdec-decode.hex to see the decoded picture and the live MDEC status.</p>
+        </div>
+        <div class="dbg-lcd" data-dbg-psx-mdec role="table" aria-label="PSX MDEC status: status register bits, Busy, DREQ0, DREQ1, output depth, error flag, last error, command counters and tables"></div>
+        <p class="dbg-hint">MDEC (1F801820h-1F801827h) straight from the core: status register with Busy (bit 29), DREQ0 data-in (bit 28), DREQ1 data-out (bit 27), output depth (bits 26-25: 4/8/24/15 bpp), signed/bit15, error flag (bit 22), block and remaining words, the last error message, command counters and the loaded quant/scale tables. The picture is the 24×16 halfword VRAM excerpt at (0,0) in RGB555 (the golden picture of mdec-decode.hex) and updates live; when a stream is corrupt or truncated the note above names the cause and error bit 22 stays set. ℹ MDEC model values (info, not errors): software RLE/IDCT/YUV decode, 4/8/24/15-bit output, DMA0/DMA1 with 16×16 raster reorder inside the DMA controller, error bit 22 and message on truncated streams, no cycle timing or FIFO back-pressure. Missing fields read "not available" / "nicht verfügbar".</p>
+      </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="dma" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-dma role="table" aria-label="PSX DMA: DPCR, DICR flags, IRQ line and seven channels with direction and remaining size"></div>
-        <p class="dbg-hint">DMA controller state from the core: channels 0-6 (MADR/BCR/CHCR), DPCR enables and DICR masks/flags. Channel 2 (GPU), channel 3 (CDROM FIFO to RAM), channel 4 (SPU, timed since Round 49) and channel 6 (OTC) transfer; channels 0/1/5 are register stubs. Remaining size comes from BCR (burst/block); linked lists carry no word count. DMA2/3/6 run synchronously without cycle timing or FIFO back-pressure; DMA4 is timed (4 cycles/word, 16 cycles block overhead, 2 cycles per CPU bus conflict, model values) and waits with START set for the SPU/CD FIFO.</p>
+        <p class="dbg-hint">DMA controller state from the core: channels 0-6 (MADR/BCR/CHCR), DPCR enables and DICR masks/flags. Channel 2 (GPU), channel 3 (CDROM FIFO to RAM), channel 4 (SPU, timed since Round 49) and channel 6 (OTC) transfer; channels 0/1/5 are register stubs. Channel 0/1 (MDEC in/out, Round 50) move MDEC words with 16×16 raster reorder; channel 5 is a register stub. Remaining size comes from BCR (burst/block); linked lists carry no word count. DMA2/3/6 run synchronously without cycle timing or FIFO back-pressure; DMA4 is timed (4 cycles/word, 16 cycles block overhead, 2 cycles per CPU bus conflict, model values) and waits with START set for the SPU/CD FIFO.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="timer" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-timers role="table" aria-label="PSX timers 0-2: counter, target, mode bits, flags and IRQ state"></div>
@@ -529,11 +547,19 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-psx-controller-plan role="table" aria-label="PSX controller keyboard and gamepad binding plan"></div>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>Live controller state</span><span class="dbg-meta">SIO0 0x1F801040–0x1F80104F</span></div>
         <div class="dbg-lcd" data-dbg-psx-controller role="table" aria-label="PSX controller: JOY_MODE, BAUD, CTRL, STAT, RX FIFO, Select and pressed buttons"></div>
-        <p class="dbg-hint">SIO0 controller port registers and the DigitalPad (ID 5A41) on port 1. Pressed buttons are active-low; the host input mask updates the pad register, but the core transfers bytes only while JOY_CTRL.1 (Select) and TXEN are active and ignores DR writes without Select. Fields the core does not provide (analog pressure, memory card, multitap, rumble, exact SCK timing, SIO1) read "not available"; the current language uses "nicht verfügbar" on German.</p>
+        <p class="dbg-hint">SIO0 controller port registers and the DigitalPad (ID 5A41) on port 1. Pressed buttons are active-low; the host input mask updates the pad register, but the core transfers bytes only while JOY_CTRL.1 (Select) and TXEN are active and ignores DR writes without Select. Since Round 50 SIO0 also carries the 128 KiB memory card on port 1 (port 2 empty, FFh without /ACK; see the Memory Card tab). Fields the core does not provide (analog pressure, multitap, rumble, exact SCK timing, SIO1) read "not available"; the current language uses "nicht verfügbar" on German.</p>
+      </div>
+      <div class="dbg-gfx-pane" data-dbg-psx-pane="memcard" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-psx-memcard role="table" aria-label="PSX memory card: present cards, content, checksums, flag, last command, missing card and counters"></div>
+        <div class="dbg-gfx-sub dbg-psx-sub"><span>Card content · used sectors</span><span class="dbg-meta">port · sector · checksum · non-zero bytes · 128-byte content (hex)</span></div>
+        <div class="dbg-psx-memcard-wrap">
+          <table class="dbg-psx-memcard-table" data-dbg-psx-memcard-sectors aria-label="PSX memory card sectors: port, sector number, checksum, non-zero bytes and the 128-byte sector content in hex"></table>
+        </div>
+        <p class="dbg-hint">Memory Card on SIO0 (JOY byte protocol) straight from the core: 128 KiB (1024 × 128-byte sectors) on port 1, no card on port 2 by default (FFh without /ACK, counted in cardMissing). The table shows the card content live: every used sector with its XOR checksum (address MSB/LSB plus the 128 data bytes) and the full 128-byte sector in hex; the summary shows flag (08h new, 00h after the first write), last memory-card command, last SIO0 exchange, missing card and counters. ℹ Memory Card model values (info, not errors): 128 KiB RAM card, JOY byte protocol with FLAG/Read/Write/Get ID and XOR checksums, 100-cycle SIO model byte delay. Data and checksums come live from the core; the card is part of save state v5 (sio block). Missing fields read "not available" / "nicht verfügbar".</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="cdrom" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-cdrom role="table" aria-label="PSX CD-ROM controller: index/HSTS, IRQ flags, FIFOs, commands, sector header/subheader, EDC/ECC state"></div>
-        <p class="dbg-hint">CD-ROM controller 0x1F801800-0x1F801803 straight from the core: index/HSTS, HINTSTS/HINTMSK IRQ flags and line to INTC source 2, parameter/result/data FIFOs with bytes, last accepted commands with names, and the current sector header/subheader with EDC/ECC/Q-CRC state when the core holds one. ℹ CD-ROM model values (info, not errors): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit is a model path, 4-tap Gaussian resampling with the SPU table instead of the 25-point zigzag) and CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed into the SPU CD input since Round 48, Mute/Demute and the ATV matrix (80h = 100 %) work. Round 49/43 adds the real data path: EDC/ECC, subchannel Q, 8-sector ring, DMA3 and timed DMA4; the frontend loads the R41/R48/R49 test images from tests/psx/images/ (picker or automatic on program start) and runs the twelve CD programs. Missing fields read "not available" / "nicht verfügbar".</p>
+        <p class="dbg-hint">CD-ROM controller 0x1F801800-0x1F801803 straight from the core: index/HSTS, HINTSTS/HINTMSK IRQ flags and line to INTC source 2, parameter/result/data FIFOs with bytes, last accepted commands with names, and the current sector header/subheader with EDC/ECC/Q-CRC state when the core holds one. ℹ CD-ROM model values (info, not errors): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit is a model path, 4-tap Gaussian resampling with the SPU table instead of the 25-point zigzag) and CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed into the SPU CD input since Round 48, Mute/Demute and the ATV matrix (80h = 100 %) work. Round 49/43 adds the real data path: EDC/ECC, subchannel Q, 8-sector ring, DMA3 and timed DMA4; the frontend loads the R41/R48/R49 test images from tests/psx/images/ (picker or automatic on program start) and runs the twelve CD programs. Round 50/44 adds the shell/door hook (1F801060h), pause/standby spin-up, seek distance timing and 1x/2x mode; the rows Door / shell, Spin-up, Seek distance and Speed 1x/2x show the live core values. Missing fields read "not available" / "nicht verfügbar".</p>
         <div class="dbg-gfx-sub dbg-psx-sub"><span>CD data path (Round 49 core values)</span><span class="dbg-meta">8-sector ring · BFRD/DRQSTS · EDC/ECC · subchannel Q · DMA3</span></div>
         <div class="dbg-lcd" data-dbg-psx-cdpath role="table" aria-label="PSX CD data path: 8-sector ring, BFRD/DRQSTS, EDC/ECC error counters, subchannel Q and DMA3 transfer/counters"></div>
         <p class="dbg-hint">ℹ CD data path live from the core (Round 49): 8-sector read-ahead ring (fill level and LBAs of buffered sectors, overruns, skipped sectors, flushes), BFRD/DRQSTS (data FIFO position and remaining bytes, BFRD reloads and mid-sector writes), cumulative EDC/ECC/sector-data/Q-CRC error counters with the last presented sector check, synthesised subchannel Q (LBA, track, index, relative/absolute MSF, 12 bytes, CRC-16 status; GetlocP = Q bytes 1..8) and DMA3 (CD FIFO to RAM: MADR/BCR/CHCR, waitingForCdrom, resume state, words/blocks/transfers). DMA4 counters with timed cycles and CPU bus conflicts are in the CD audio table. Model values are marked as such; raw P-W subchannel, ISO9660, HC05 quirks, DMA3 per-cycle timing, DMA4 chopping/stalls/priority/FIFO back-pressure and the hardware 25-point zigzag are "not available"; XA emphasis is detected but not filtered and external audio (BVOLL/BVOLR) stays silent. Missing fields read "not available" / "nicht verfügbar".</p>
@@ -558,7 +584,7 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-psx-pane="system" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-psx-system role="table" aria-label="PSX system: program, model limits and unsupported features"></div>
-        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; save states are core version 5 with all 15 blocks and block version 1 (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug values, timers, INTC, pads, SIO, CD-ROM; every versioned block is v1, the CPU block has no version field), old v4/v5 states load with defaults for the optional Round 49 fields (empty ring, counters 0, Q from the image) and v1–v4 states load migrated; the rewind ring is on by default (300 frames, up to 1800) and controlled below. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA (including channel 4 for the SPU), timers, INTC, DigitalPad, SIO0, the CD-ROM controller (with XA-ADPCM/CD-DA decoder, audio queue, Mute/Demute and ATV matrix) and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output with CD input and AVOL/AVOLR 0x0080 = 100 %) work; the frontend loads the R41/R48/R49 raw CD test images from tests/psx/images/ through the picker (or automatically when a CD program starts) and runs the twelve CD programs (R41/R48/R49) plus all plain-text test programs. ℹ GTE note (not an error): the GTE→GPU 3D chain (3d-*.hex, dbg-*.hex) draws GP0 polygons via the GPU since round 45; the GPU tab shows observed polygons, NCLIP results and SZ3 → OT slot per frame plus the Round 46 core values (live SHA-256 frame hash and history, GPU/GTE/DMA counters, OT tracker; round 47 adds CPU-written OT with source cpu; missing values read not available). 3D model values (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot 15-min(15,SZ3>>5), own texture/CLUT pattern) are info notes, not hardware values. ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/XA are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %) and resampled with the SPU 4-tap Gaussian table (model value), external audio (BVOLL/BVOLR) stays silent, DMA4 is timed (4/16/2 cycles, model values) and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit and 4-tap Gaussian resampling with the SPU table are model values, emphasis detected but not filtered) and CDDA (588 stereo frames, 44.1 kHz) are decoded and mixed, Mute/Demute and the ATV matrix (80h = 100 %) work; EDC/ECC (Mode 1 and Form 1; Form 2 4-byte EDC), synthesised subchannel Q, the 8-sector ring, BFRD/DRQSTS, DMA3 and timed DMA4 (4/16/2 cycles, model values) are modelled since Round 49. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
+        <p class="dbg-hint">ℹ Model limits (not errors): BIOS/HLE is not built yet; save states are core version 5 with all 15 blocks and block version 1 (CPU, TLB, cache, GTE, SPU, GPU/VRAM, DMA, OT, 2 MiB RAM, debug values, timers, INTC, pads, SIO, CD-ROM; every versioned block is v1, the CPU block has no version field), old v4/v5 states load with defaults for the optional Round 49 fields (empty ring, counters 0, Q from the image) and Round 50 fields (MDEC idle, cards as created, shell closed), and v1–v4 states load migrated; the rewind ring is on by default (300 frames, up to 1800) and controlled below. TLB (model: 64 entries, 4 KiB–16 MiB, V/D/G, Random 8–63; the real PlayStation 1 has no TLB) and cache (model: 256 I-cache tags, BCC, IsC, D-cache via scratchpad; no CACHE instruction, no bus timing) work and are shown live in the TLB and Cache tabs. GTE (COP2: 32 data and 32 control registers, all 22 commands, FLAG/saturation, cycle count per command), GPU, DMA (including channel 4 for the SPU), timers, INTC, DigitalPad, SIO0, the CD-ROM controller (with XA-ADPCM/CD-DA decoder, audio queue, Mute/Demute and ATV matrix) and the SPU (24 ADPCM voices, ADSR, noise, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output with CD input and AVOL/AVOLR 0x0080 = 100 %) work; the frontend loads the R41/R48/R49 raw CD test images from tests/psx/images/ through the picker (or automatically when a CD program starts) and runs the twelve CD programs (R41/R48/R49) plus the R50 CD program cd-shell-door.hex (R49 image) and all plain-text test programs. Round 50 adds MDEC (RLE/IDCT/YUV, 4/8/15/24-bit, DMA0/DMA1, error bit 22) and the 128 KiB memory card (JOY protocol, port 1 card, port 2 empty); both have their own tabs. ℹ GTE note (not an error): the GTE→GPU 3D chain (3d-*.hex, dbg-*.hex) draws GP0 polygons via the GPU since round 45; the GPU tab shows observed polygons, NCLIP results and SZ3 → OT slot per frame plus the Round 46 core values (live SHA-256 frame hash and history, GPU/GTE/DMA counters, OT tracker; round 47 adds CPU-written OT with source cpu; missing values read not available). 3D model values (test camera H=128/TRZ=128, H/SZ3 rule, SZ3→OT slot 15-min(15,SZ3>>5), own texture/CLUT pattern) are info notes, not hardware values. ℹ SPU model values (info, not errors): 768 CPU cycles/sample, Gaussian interpolation (512-entry table), reverb FIR coefficients/presets, transfer FIFO 32 CPU cycles/halfword; CD-DA/XA are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %) and resampled with the SPU 4-tap Gaussian table (model value), external audio (BVOLL/BVOLR) stays silent, DMA4 is timed (4/16/2 cycles, model values) and reverb IRQs are not modelled. ℹ CD-ROM model values (info): timings 120/240/300/600 CPU cycles, fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit and 4-tap Gaussian resampling with the SPU table are model values, emphasis detected but not filtered) and CDDA (588 stereo frames, 44.1 kHz) are decoded and mixed, Mute/Demute and the ATV matrix (80h = 100 %) work; EDC/ECC (Mode 1 and Form 1; Form 2 4-byte EDC), synthesised subchannel Q, the 8-sector ring, BFRD/DRQSTS, DMA3 and timed DMA4 (4/16/2 cycles, model values) are modelled since Round 49. Timer/controller assumptions: video-clock dot divider N (10/8/7/5/4), HBlank 2154 CPU cycles, pulse width 2 timer ticks, ACK delay and /ACK pulse 100 CPU cycles each.</p>
         <div class="dbg-gfx-sub dbg-psx-sub"><span data-dbg-psx-rewind-length>Rewind length (frames)</span><span class="dbg-meta" data-dbg-psx-rewind-meta>default 300 · max 1800 · 60 fps</span></div>
         <div class="dbg-psx-rewind" data-dbg-psx-rewind role="group" aria-label="PSX rewind controls">
           <div class="dbg-psx-rewind-row">
@@ -824,6 +850,12 @@ export class DebuggerPanel {
       psxDma: q('[data-dbg-psx-dma]'),
       psxTimers: q('[data-dbg-psx-timers]'),
       psxInterrupts: q('[data-dbg-psx-interrupts]'),
+      psxMdec: q('[data-dbg-psx-mdec]'),
+      psxMdecCanvas: q('[data-dbg-psx-mdec-image]'),
+      psxMdecMeta: q('[data-dbg-psx-mdec-image-meta]'),
+      psxMdecHint: q('[data-dbg-psx-mdec-hint]'),
+      psxMemcard: q('[data-dbg-psx-memcard]'),
+      psxMemcardSectors: q('[data-dbg-psx-memcard-sectors]'),
       psxCdrom: q('[data-dbg-psx-cdrom]'),
       psxCdPath: q('[data-dbg-psx-cdpath]'),
       psxCdAudio: q('[data-dbg-psx-cdaudio]'),
@@ -1410,6 +1442,45 @@ export class DebuggerPanel {
     render(this.els.psxGp1Commands, 'gp1');
   }
 
+  _renderPsxMdec(gfx, lang = 'en') {
+    const langCode = typeof lang === 'string' ? lang : 'en';
+    const mdec = gfx && gfx.mdec && typeof gfx.mdec === 'object' ? gfx.mdec : null;
+    this._renderSmsRows(this.els.psxMdec, psxMdecRows(mdec, langCode));
+    if (this.els.psxMdecHint) {
+      const hint = psxMdecHint(mdec, langCode);
+      if (this.els.psxMdecHint.textContent !== hint) this.els.psxMdecHint.textContent = hint;
+    }
+    const gpu = gfx && gfx.gpu && typeof gfx.gpu === 'object' ? gfx.gpu : null;
+    const vram = gpu ? gpu.vram : null;
+    const region = mdec && mdec.vramRegion && typeof mdec.vramRegion === 'object' ? mdec.vramRegion : null;
+    const picture = region ? psxMdecImage(vram, region) : null;
+    if (this.els.psxMdecMeta) {
+      const meta = picture
+        ? `${picture.width}×${picture.height} halfwords at (${picture.x},${picture.y}) · RGB555 · ${picture.halfwords} halfwords`
+        : langCode.toLowerCase().startsWith('de') ? 'VRAM-Ausschnitt nicht verfügbar' : 'VRAM excerpt not available';
+      if (this.els.psxMdecMeta.textContent !== meta) this.els.psxMdecMeta.textContent = meta;
+    }
+    const canvas = this.els.psxMdecCanvas;
+    if (!canvas) return;
+    const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!picture || !ctx || typeof ctx.createImageData !== 'function' || typeof ctx.putImageData !== 'function') {
+      if (ctx && typeof ctx.clearRect === 'function') ctx.clearRect(0, 0, canvas.width || 24, canvas.height || 16);
+      return;
+    }
+    if (canvas.width !== picture.width) canvas.width = picture.width;
+    if (canvas.height !== picture.height) canvas.height = picture.height;
+    const image = ctx.createImageData(picture.width, picture.height);
+    image.data.set(picture.pixels);
+    ctx.putImageData(image, 0, 0);
+  }
+
+  _renderPsxMemCard(gfx, lang = 'en') {
+    const langCode = typeof lang === 'string' ? lang : 'en';
+    const mc = gfx && gfx.memoryCard && typeof gfx.memoryCard === 'object' ? gfx.memoryCard : null;
+    this._renderSmsRows(this.els.psxMemcard, psxMemCardRows(mc, langCode));
+    this._renderPsxTable(this.els.psxMemcardSectors, psxMemCardSectorTable(mc, langCode));
+  }
+
   _renderPsxVram(gfx) {
     const gpu = gfx && gfx.gpu && typeof gfx.gpu === 'object' ? gfx.gpu : null;
     const vram = gpu ? gpu.vram : null;
@@ -1617,6 +1688,8 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.psxInterrupts, psxInterruptRows(gfx.interrupts, lang));
       this._renderSmsRows(this.els.psxControllerPlan, psxControllerPlanRows(lang));
       this._renderSmsRows(this.els.psxController, psxControllerRows(gfx.controller, lang));
+      this._renderPsxMdec(gfx, lang);
+      this._renderPsxMemCard(gfx, lang);
       this._renderSmsRows(this.els.psxCdrom, psxCdromRows(gfx.cdrom, lang));
       this._renderSmsRows(this.els.psxCdPath, psxCdDataPathRows(gfx, lang));
       this._renderSmsRows(this.els.psxCdAudio, psxCdAudioRows(gfx, lang));

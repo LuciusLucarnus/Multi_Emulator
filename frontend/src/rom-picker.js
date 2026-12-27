@@ -166,19 +166,25 @@ export function filterRomCatalog(catalog, {
   filter = 'all',
   accuracy = 'all',
   favorites = [],
+  includeRound50 = true,
 } = {}) {
   const tokens = searchTokens(query);
   const activeFilter = ROM_FILTERS.includes(filter) ? filter : 'all';
   const activeAccuracy = ROM_ACCURACY.includes(accuracy) ? accuracy : 'all';
+  const includeR50 = includeRound50 !== false;
+  // Round 44: the Round 50 core catalog is off by default; the frontend
+  // switch "R50 programs" (default on) controls whether the `r50` entries are
+  // part of the selectable list, counts and search.
+  const source = includeR50 ? catalog : catalog.filter((entry) => !entry.r50);
   const favoriteSet = favorites instanceof Set ? favorites : new Set(Array.isArray(favorites) ? favorites : []);
-  const counts = groupCounts(catalog);
-  const accCounts = accuracyCounts(catalog);
-  const favoriteCount = catalog.filter((entry) => favoriteSet.has(entry.path)).length;
+  const counts = groupCounts(source);
+  const accCounts = accuracyCounts(source);
+  const favoriteCount = source.filter((entry) => favoriteSet.has(entry.path)).length;
   const groups = [];
   let matches = 0;
   for (const id of ROM_GROUPS) {
     if (activeFilter !== 'all' && activeFilter !== 'favorites' && activeFilter !== id) continue;
-    const entries = catalog.filter((entry) => {
+    const entries = source.filter((entry) => {
       if (entry.group !== id) return false;
       if (activeFilter === 'favorites' && !favoriteSet.has(entry.path)) return false;
       if (activeAccuracy !== 'all' && romAccuracy(entry) !== activeAccuracy) return false;
@@ -192,7 +198,8 @@ export function filterRomCatalog(catalog, {
     tokens,
     filter: activeFilter,
     accuracy: activeAccuracy,
-    total: catalog.length,
+    includeRound50: includeR50,
+    total: source.length,
     matches,
     counts,
     accuracyCounts: accCounts,

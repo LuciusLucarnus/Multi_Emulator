@@ -133,6 +133,18 @@
 // counters (cdromWords/Blocks/Transfers, spuWords/Blocks/Transfers/Cycles/
 // BusConflicts). Save-state info reports block version 1 for the 14 versioned
 // blocks (CPU block has no version field).
+//
+// Round 44 uses the Round 50 core values: the three Round 50 programs
+// (mdec-decode.hex, cd-shell-door.hex, memcard-roundtrip.hex) run through the
+// frontend adapter; the R49 image now also serves cd-shell-door.hex, while
+// mdec-decode.hex and memcard-roundtrip.hex need no image. The snapshots add
+// `mdec` (status bits Busy/DREQ0/DREQ1/depth/sign/bit15/error, remaining
+// words, last error, command counters, quant/scale tables, 24x16 VRAM
+// excerpt at (0,0)), `memoryCard` (128 KiB card, used sectors with checksums
+// and bytes, flag, last command, missing card on port 2, counters) and the
+// CD shell/door, spin-up, seek distance and 1x/2x fields straight from the
+// core. The debugger adds MDEC and Memory Card tabs and extends the CD-ROM
+// tab; nothing is invented.
 
 import {
   PsxBus,
@@ -177,7 +189,27 @@ import {
   PSX_REWIND_MIN_FRAMES,
   PSX_REWIND_FPS,
 } from '../../systems/psx/Rewind.js';
-import { CDROM_RING_SECTORS, CDROM_SAVE_STATE_VERSION, cdromIrqName } from '../../systems/psx/Cdrom.js';
+import {
+  CDROM_RING_SECTORS,
+  CDROM_SAVE_STATE_VERSION,
+  cdromIrqName,
+  CDROM_SPINUP_CYCLES,
+  CDROM_SHELL_CLOSE_CYCLES,
+  CDROM_SEEK_DELAY_CYCLES,
+  CDROM_SEEK_DISTANCE_CYCLES,
+  CDROM_SEEK_MAX_DISTANCE_CYCLES,
+  CDROM_SECTOR_PERIOD_CYCLES,
+} from '../../systems/psx/Cdrom.js';
+import { MDEC_STATUS } from '../../systems/psx/Mdec.js';
+import {
+  MEMORY_CARD_SIZE,
+  MEMORY_CARD_SECTOR_SIZE,
+  MEMORY_CARD_SECTOR_COUNT,
+  MEMORY_CARD_FLAG_NEW,
+  MEMORY_CARD_READ,
+  MEMORY_CARD_WRITE,
+  MEMORY_CARD_GET_ID,
+} from '../../systems/psx/MemoryCard.js';
 import {
   CD_AUDIO_QUEUE_MAX_FRAMES,
   CDDA_SECTOR_FRAMES,
@@ -221,6 +253,36 @@ export const PSX_CDROM_COMMAND_LOG_LIMIT = 10;
 export const PSX_3D_POLYGON_LOG_LIMIT = 10;
 /** Round 39: number of kept per-frame 3D chain histories. */
 export const PSX_3D_FRAME_HISTORY_LIMIT = 8;
+/** Round 44: VRAM excerpt with the debuggable MDEC picture (24x16 at 0,0). */
+export const PSX_MDEC_VRAM_REGION = Object.freeze({ x: 0, y: 0, width: 24, height: 16, halfwords: 384 });
+/** Round 44: memory-card JOY command byte names (PSX-SPX). */
+export const PSX_CARD_COMMAND_NAMES = Object.freeze({
+  [MEMORY_CARD_READ]: 'read',
+  [MEMORY_CARD_WRITE]: 'write',
+  [MEMORY_CARD_GET_ID]: 'get-id',
+});
+
+function createCardTrafficPort() {
+  return {
+    sessionBytes: 0,
+    lastCommand: null,
+    lastCommandByte: null,
+    lastSent: null,
+    lastResponse: null,
+    lastAck: null,
+    lastDevice: null,
+    exchanges: 0,
+  };
+}
+
+function createMemoryCardTraffic() {
+  return {
+    lastPort: null,
+    lastCommand: null,
+    lastCommandByte: null,
+    ports: [createCardTrafficPort(), createCardTrafficPort()],
+  };
+}
 
 /** Versioned save-state blocks and their core versions (Round 43; block version 1). */
 export const PSX_SAVE_STATE_BLOCK_VERSIONS = Object.freeze({
@@ -295,7 +357,7 @@ export const PSX_CD_IMAGE_CATALOG = Object.freeze([
     discType: 'mode2',
     programs: Object.freeze([
       'edcecc-error.hex', 'subchannel-q.hex', 'ring-overflow.hex',
-      'dma3.hex', 'dma4-timing.hex',
+      'dma3.hex', 'dma4-timing.hex', 'cd-shell-door.hex',
     ]),
   }),
 ]);
@@ -494,25 +556,70 @@ function containsAscii(bytes, needle, limit = bytes.length) {
 /**
  * True when program words build the CD-ROM register window 1F801800h-1F801803h
  * (`LUI 1F80h`, or its KSEG1 alias `BF80h`, followed within four instructions
- * by `ORI`/`ADDIU 1800h-1803h` on the same register). The KSEG1 alias is used
- * by the R48 programs (cd-xa.hex, cd-cdda.hex). The frontend loads no CD
- * images, so such programs cannot run here; the check is conservative and only
- * looks at the instruction words.
+ * by `ORI`/`ADDIU 1800h-1803h` on the same register) or compute a base that
+ * reaches the window through tracked LUI/ADDIU/ORI values and a load/store
+ * (Round 44: the R50 program cd-shell-door.hex builds `BF801000h + 800h` and
+ * then uses offsets 0..3). The KSEG1 alias is used by the R48/R50 programs.
+ * The frontend loads the core-owned test images, so such programs need one;
+ * the check is conservative and only looks at the instruction words.
  */
 export function psxProgramUsesCdrom(words) {
   if (!words || typeof words.length !== 'number') return false;
+  const LOAD_OPS = new Set([0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26]);
+  const STORE_OPS = new Set([0x28, 0x29, 0x2a, 0x2b, 0x2e]);
+  const regs = new Array(32).fill(-1);
+  const inWindow = (address) => {
+    const value = address >>> 0;
+    const high = value >>> 16;
+    if (high !== 0x1f80 && high !== 0xbf80) return false;
+    const low = value & 0xffff;
+    return low >= 0x1800 && low <= 0x1803;
+  };
+  const signExtend = (imm) => ((imm & 0x8000) !== 0 ? imm - 0x10000 : imm);
   for (let i = 0; i < words.length; i++) {
     const word = Number(words[i]) >>> 0;
-    const imm = word & 0xffff;
-    if ((word >>> 26) !== 0x0f || (imm !== 0x1f80 && imm !== 0xbf80)) continue;
+    const op = word >>> 26;
+    const rs = (word >>> 21) & 0x1f;
     const rt = (word >>> 16) & 0x1f;
-    for (let j = 1; j <= 4 && i + j < words.length; j++) {
-      const next = Number(words[i + j]) >>> 0;
-      const op = next >>> 26;
-      if ((op === 0x0d || op === 0x09) && ((next >>> 21) & 0x1f) === rt
-        && (next & 0xffff) >= 0x1800 && (next & 0xffff) <= 0x1803) {
-        return true;
+    const imm = word & 0xffff;
+    if (op === 0x0f) {
+      regs[rt] = (imm << 16) >>> 0;
+      if (imm === 0x1f80 || imm === 0xbf80) {
+        for (let j = 1; j <= 4 && i + j < words.length; j++) {
+          const next = Number(words[i + j]) >>> 0;
+          const nextOp = next >>> 26;
+          if ((nextOp === 0x0d || nextOp === 0x09) && ((next >>> 21) & 0x1f) === rt
+            && (next & 0xffff) >= 0x1800 && (next & 0xffff) <= 0x1803) {
+            return true;
+          }
+        }
       }
+      continue;
+    }
+    if (op === 0x09 || op === 0x0d) {
+      const base = rs === 0 ? 0 : regs[rs];
+      if (base >= 0) {
+        const value = op === 0x09 ? base + signExtend(imm) : base + imm;
+        regs[rt] = value >>> 0;
+        if (inWindow(value)) return true;
+      } else {
+        regs[rt] = -1;
+      }
+      continue;
+    }
+    if (LOAD_OPS.has(op) || STORE_OPS.has(op)) {
+      const base = rs === 0 ? 0 : regs[rs];
+      if (base >= 0 && inWindow(base + signExtend(imm))) return true;
+      if (LOAD_OPS.has(op)) regs[rt] = -1;
+      continue;
+    }
+    if (op === 0x00) {
+      const rd = (word >>> 11) & 0x1f;
+      if (rd !== 0) regs[rd] = -1;
+      continue;
+    }
+    if (op === 0x08 || op === 0x0a || op === 0x0b || op === 0x0c || op === 0x0e) {
+      regs[rt] = -1;
     }
   }
   return false;
@@ -828,6 +935,7 @@ export class PsxAdapter {
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
     this.spuAudioStats = { drainedFrames: 0, droppedFrames: 0, lastPeak: 0, lastRms: 0 };
+    this.memoryCardTraffic = createMemoryCardTraffic();
     this.program = null;
     this.romBytes = new Uint8Array(0);
     this.romHash = '';
@@ -966,6 +1074,7 @@ export class PsxAdapter {
     this._attachGpuCommandLog(gpu);
     this.cdromCommandLog = [];
     this._attachCdromCommandLog(machine.cdrom);
+    this._attachMemoryCardTraffic(machine.sio);
     this._attachGte3dLog(machine.gte);
     this.spu = machine.spu;
     this.gte = machine.gte;
@@ -2278,6 +2387,204 @@ export class PsxAdapter {
     };
   }
 
+  /**
+   * Round 44: watch the SIO0 byte stream (same instance wrapper pattern as the
+   * CPU/GPU logs) to remember the last memory-card command per port, because
+   * the core clears `card.command` when a session ends.
+   */
+  _attachMemoryCardTraffic(sio) {
+    this.memoryCardTraffic = createMemoryCardTraffic();
+    if (!sio || typeof sio._completeTransfer !== 'function') return;
+    const traffic = this.memoryCardTraffic;
+    const original = sio._completeTransfer.bind(sio);
+    sio._completeTransfer = () => {
+      const pending = sio.pending ? {
+        byte: sio.pending.byte & 0xff,
+        port: sio.pending.port === 1 ? 1 : 0,
+      } : null;
+      const beforeSession = sio.sessionDevice ?? null;
+      const result = original();
+      if (!pending) return result;
+      const state = traffic.ports[pending.port];
+      if (sio.sessionDevice === 'card') {
+        if (beforeSession !== 'card') {
+          state.sessionBytes = 1;
+        } else {
+          state.sessionBytes += 1;
+          if (state.sessionBytes === 2) {
+            const byte = pending.byte & 0xff;
+            state.lastCommand = PSX_CARD_COMMAND_NAMES[byte] ?? 'unknown';
+            state.lastCommandByte = byte;
+            traffic.lastPort = pending.port;
+            traffic.lastCommand = state.lastCommand;
+            traffic.lastCommandByte = byte;
+          }
+        }
+      }
+      const exchange = sio.lastExchange;
+      if (exchange && (exchange.device === 'card' || exchange.device === 'card-missing')) {
+        state.lastSent = exchange.sent & 0xff;
+        state.lastResponse = exchange.response & 0xff;
+        state.lastAck = !!exchange.ack;
+        state.lastDevice = exchange.device;
+        state.exchanges += 1;
+      }
+      return result;
+    };
+  }
+
+  /** Round 44: MDEC status bits, error, counters, tables and VRAM excerpt metadata. */
+  _mdecSnapshot() {
+    const mdec = this.machine?.mdec ?? null;
+    if (!mdec) return null;
+    const status = typeof mdec.read32 === 'function'
+      ? (mdec.read32(4) >>> 0)
+      : (typeof mdec._readStatus === 'function' ? (mdec._readStatus() >>> 0) : null);
+    const bit = (mask) => (status === null ? null : (status & mask) !== 0);
+    const depthBits = status === null ? null : (status & MDEC_STATUS.DEPTH_MASK) >>> MDEC_STATUS.DEPTH_SHIFT;
+    const counters = mdec.counters && typeof mdec.counters === 'object' ? { ...mdec.counters } : null;
+    const counter = (name) => (counters && Number.isFinite(counters[name]) ? counters[name] : null);
+    const listOf = (value) => (value && typeof value.length === 'number'
+      ? Array.from(value, (entry) => Number(entry) | 0) : null);
+    return {
+      present: true,
+      status,
+      busy: bit(MDEC_STATUS.BUSY),
+      dreqIn: bit(MDEC_STATUS.DREQ_IN),
+      dreqOut: bit(MDEC_STATUS.DREQ_OUT),
+      inFull: bit(MDEC_STATUS.IN_FULL),
+      outEmpty: bit(MDEC_STATUS.OUT_EMPTY),
+      depthBits,
+      depth: depthBits === null ? null : (['4bpp', '8bpp', '24bpp', '15bpp'][depthBits] ?? null),
+      signed: bit(MDEC_STATUS.SIGNED),
+      bit15: bit(MDEC_STATUS.BIT15),
+      errorFlag: bit(MDEC_STATUS.ERROR),
+      currentBlock: status === null ? null : (status & MDEC_STATUS.BLOCK_MASK) >>> MDEC_STATUS.BLOCK_SHIFT,
+      remainingWords: status === null ? null : status & MDEC_STATUS.REMAINING_MASK,
+      coreBusy: !!mdec.busy,
+      coreErrorFlag: !!mdec.errorFlag,
+      lastError: typeof mdec.lastError === 'string' && mdec.lastError ? mdec.lastError : null,
+      command: Number.isFinite(mdec.command) ? mdec.command : null,
+      outputWords: listOf(mdec.outputWords)?.length ?? null,
+      paramWords: listOf(mdec.paramWords)?.length ?? null,
+      enableIn: mdec.enableIn === undefined ? null : !!mdec.enableIn,
+      enableOut: mdec.enableOut === undefined ? null : !!mdec.enableOut,
+      qtY: listOf(mdec.qtY),
+      qtUV: listOf(mdec.qtUV),
+      scale: listOf(mdec.scale),
+      counters,
+      decodeCommands: counter('decodeCommands'),
+      quantCommands: counter('quantCommands'),
+      scaleCommands: counter('scaleCommands'),
+      resets: counter('resets'),
+      decodeErrors: counter('decodeErrors'),
+      truncatedStreams: counter('truncatedStreams'),
+      runPast63Errors: counter('runPast63Errors'),
+      wordsIn: counter('wordsIn'),
+      wordsOut: counter('wordsOut'),
+      blocksDecoded: counter('blocksDecoded'),
+      macroblocksDecoded: counter('macroblocksDecoded'),
+      vramRegion: { ...PSX_MDEC_VRAM_REGION },
+    };
+  }
+
+  /** Round 44: memory-card content, checksums, last command and missing card. */
+  _memoryCardSnapshot() {
+    const sio = this.sio;
+    if (!sio) return null;
+    const cards = Array.isArray(sio.cards) ? sio.cards : [];
+    const ports = [0, 1].map((index) => {
+      const card = cards[index] ?? null;
+      if (!card) return null;
+      const data = card.data && typeof card.data.length === 'number' ? card.data : null;
+      const usedSectors = [];
+      let usedBytes = 0;
+      let nonZeroBytes = 0;
+      if (data && data.length > 0) {
+        const sectorCount = Math.min(MEMORY_CARD_SECTOR_COUNT, Math.floor(data.length / MEMORY_CARD_SECTOR_SIZE));
+        for (let sector = 0; sector < sectorCount; sector++) {
+          const offset = sector * MEMORY_CARD_SECTOR_SIZE;
+          let nonZero = 0;
+          for (let i = 0; i < MEMORY_CARD_SECTOR_SIZE; i++) {
+            if ((data[offset + i] & 0xff) !== 0) nonZero++;
+          }
+          if (nonZero === 0) continue;
+          usedSectors.push({
+            index: sector,
+            hex: sector.toString(16).padStart(4, '0'),
+            nonZeroBytes: nonZero,
+            checksum: typeof card.sectorChecksum === 'function' ? (card.sectorChecksum(sector) & 0xff) : null,
+            bytes: Array.from(data.subarray(offset, offset + MEMORY_CARD_SECTOR_SIZE), (byte) => byte & 0xff),
+          });
+          usedBytes += MEMORY_CARD_SECTOR_SIZE;
+          nonZeroBytes += nonZero;
+        }
+      }
+      const size = data ? data.length : null;
+      return {
+        present: true,
+        port: index + 1,
+        size,
+        sectorSize: MEMORY_CARD_SECTOR_SIZE,
+        sectorCount: MEMORY_CARD_SECTOR_COUNT,
+        flag: card.flag === undefined ? null : (card.flag & 0xff),
+        newCard: card.flag === undefined ? null : (card.flag & MEMORY_CARD_FLAG_NEW) !== 0,
+        command: card.command ?? null,
+        state: Number.isFinite(card.state) ? card.state : null,
+        address: Number.isFinite(card.address) ? card.address : null,
+        counters: card.counters && typeof card.counters === 'object' ? { ...card.counters } : null,
+        usedSectors,
+        usedSectorCount: usedSectors.length,
+        usedBytes,
+        nonZeroBytes,
+        freeBytes: size === null ? null : Math.max(0, size - usedBytes),
+        totalSectorBytes: MEMORY_CARD_SECTOR_COUNT * MEMORY_CARD_SECTOR_SIZE,
+      };
+    });
+    const traffic = this.memoryCardTraffic ?? createMemoryCardTraffic();
+    const exchange = sio.lastExchange;
+    return {
+      supported: true,
+      size: MEMORY_CARD_SIZE,
+      sectorSize: MEMORY_CARD_SECTOR_SIZE,
+      sectorCount: MEMORY_CARD_SECTOR_COUNT,
+      ports,
+      port1: ports[0],
+      port2: ports[1],
+      port2Present: !!ports[1],
+      cardMissing: Number.isFinite(sio.cardMissing) ? sio.cardMissing : null,
+      cardResponses: Number.isFinite(sio.cardResponses) ? sio.cardResponses : null,
+      sessionDevice: sio.sessionDevice ?? null,
+      lastExchange: exchange ? {
+        sent: exchange.sent & 0xff,
+        port: exchange.port,
+        response: exchange.response & 0xff,
+        ack: !!exchange.ack,
+        addressed: !!exchange.addressed,
+        device: exchange.device ?? null,
+      } : null,
+      lastCommand: traffic.lastCommand === null ? null : {
+        port: (traffic.lastPort ?? 0) + 1,
+        name: traffic.lastCommand,
+        byte: traffic.lastCommandByte & 0xff,
+      },
+      traffic: {
+        lastPort: traffic.lastPort === null ? null : traffic.lastPort + 1,
+        ports: traffic.ports.map((state, index) => ({
+          port: index + 1,
+          sessionBytes: state.sessionBytes,
+          lastCommand: state.lastCommand,
+          lastCommandByte: state.lastCommandByte,
+          lastSent: state.lastSent,
+          lastResponse: state.lastResponse,
+          lastAck: state.lastAck,
+          lastDevice: state.lastDevice,
+          exchanges: state.exchanges,
+        })),
+      },
+    };
+  }
+
   /** CD-ROM controller state straight from the core; no disc image is loaded. */
   _cdromSnapshot() {
     const cdrom = this.cdrom;
@@ -2446,6 +2753,16 @@ export class PsxAdapter {
       };
     }
     const xaState = cdrom.xaDecodeState && typeof cdrom.xaDecodeState === 'object' ? cdrom.xaDecodeState : null;
+    // Round 44: Round 50 CD shell/door, spin-up, seek distance and 1x/2x mode.
+    const cdCycles = Number.isFinite(cdrom.cycles) ? cdrom.cycles : null;
+    const spinUpPending = !!cdrom.spinUpPending;
+    const spinUpAt = Number.isFinite(cdrom.spinUpAt) ? cdrom.spinUpAt : null;
+    const spinUpRemaining = spinUpPending && cdCycles !== null && spinUpAt !== null
+      ? Math.max(0, spinUpAt - cdCycles) : null;
+    const shellStatus = typeof cdrom.shellStatus === 'function' ? (cdrom.shellStatus() & 0x07) : null;
+    const sectorPeriod = typeof cdrom._sectorPeriod === 'function' ? cdrom._sectorPeriod() : null;
+    const cdCounters = cdrom.counters && typeof cdrom.counters === 'object' ? { ...cdrom.counters } : null;
+    const cdCounter = (name) => (cdCounters && Number.isFinite(cdCounters[name]) ? cdCounters[name] : null);
     return {
       imageLoaded: !!cdrom.image,
       index: cdrom.index & 0x03,
@@ -2482,6 +2799,31 @@ export class PsxAdapter {
       status,
       motorOn: !!cdrom.motorOn,
       shellOpen: !!cdrom.shellOpen,
+      shellLatch: !!cdrom.shellLatch,
+      shellStatus,
+      spinUpPending,
+      spinUpAt: spinUpPending ? spinUpAt : null,
+      spinUpRemaining,
+      lastSeekDistance: Number.isFinite(cdrom.lastSeekDistance) ? cdrom.lastSeekDistance : null,
+      seekingActive: !!(cdrom.seeking && typeof cdrom.seeking === 'object'),
+      doubleSpeed: (cdrom.mode & 0x80) !== 0,
+      sectorPeriod,
+      cycles: cdCycles,
+      shellOpens: cdCounter('shellOpens'),
+      shellCloses: cdCounter('shellCloses'),
+      seekCommands: cdCounter('seekCommands'),
+      seekDistanceTotal: cdCounter('seekDistanceTotal'),
+      pauseCommands: cdCounter('pauseCommands'),
+      standbyCommands: cdCounter('standbyCommands'),
+      doubleSpeedSwitches: cdCounter('doubleSpeedSwitches'),
+      modelTimings: {
+        spinUpCycles: CDROM_SPINUP_CYCLES,
+        shellCloseCycles: CDROM_SHELL_CLOSE_CYCLES,
+        seekDelayCycles: CDROM_SEEK_DELAY_CYCLES,
+        seekDistanceCycles: CDROM_SEEK_DISTANCE_CYCLES,
+        seekMaxDistanceCycles: CDROM_SEEK_MAX_DISTANCE_CYCLES,
+        sectorPeriodCycles: CDROM_SECTOR_PERIOD_CYCLES,
+      },
       reading: !!cdrom.reading,
       readingAudio: !!cdrom.readingAudio,
       cddaPlayback: !!cdrom.cddaPlayback,
@@ -2974,6 +3316,8 @@ export class PsxAdapter {
       timers: this._timersSnapshot(),
       interrupts: this._interruptsSnapshot(),
       controller: this._controllerSnapshot(),
+      mdec: this._mdecSnapshot(),
+      memoryCard: this._memoryCardSnapshot(),
       saveState: this._saveStateSnapshot(),
       cdImage: this.cdImageInfo(),
       rewind: this._rewindSnapshot(),
