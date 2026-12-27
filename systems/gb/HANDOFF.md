@@ -45,7 +45,7 @@ Stand: Branch `main`, Basis `fcbd638` (Runde 47) + Runde 48. Geltungsbereich: nu
   **342 Dateien = 342 Einträge (116 NES, 83 GB, 31 SMS/GG, 112 PSX), 0
   fehlend, 0 überzählig**; WASM neu gebaut `gb_core.wasm` **260.975 Byte**,
   `gb_core.mjs` **21.853 Byte**; GB-Build grün. Root-`npm test`:
-  **1661 Tests / 1661 bestanden / 0 Fehler** (326 s).
+  **1677 Tests / 1677 bestanden / 0 Fehler** (304 s).
 
 ## Runde 47 (PPU-Zeiten, OAM-Bug-Schalter, Doppeltempo, Ton-Golden)
 

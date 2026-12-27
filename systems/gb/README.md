@@ -4553,7 +4553,7 @@ P95 4,9 ms**, langsamstes `mbc6_test.gb` 194,4 FPS, schnellstes
 (116 NES, 83 GB, 31 SMS/GG, 112 PSX), 0 fehlend, 0 überzählig**; WASM neu
 gebaut (`gb_core.wasm` **260.975 Byte**, `gb_core.mjs` **21.853 Byte**;
 Vergleich vorher 255.804 / 21.171 B); GB-Build `make -C systems/gb -j4`
-grün. Root-`npm test`: **1661 Tests / 1661 bestanden / 0 Fehler** (326 s).
+grün. Root-`npm test`: **1677 Tests / 1677 bestanden / 0 Fehler** (304 s).
 
 ## Rechtliches
 
