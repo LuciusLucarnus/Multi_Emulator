@@ -4,7 +4,7 @@
 import { toUint8Array } from '../../core/Cartridge.js';
 import { parseInes, isMapperSupported } from '../../systems/nes/index.js';
 import { parseSmsRom } from '../../systems/sms/index.js';
-import { parsePsxTestProgram } from './psx-adapter.js';
+import { parsePsxTestProgram, psxCdImageForProgram } from './psx-adapter.js';
 import { normalizeLanguage, t } from './i18n.js';
 import { NES_MAPPER_BY_ID, NES_MAPPER_TABLE } from './nes-mappers.js';
 
@@ -332,25 +332,11 @@ const hex8 = (value) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0'
  */
 export function inspectPsxRom(input) {
   const parsed = parsePsxTestProgram(input);
-  if (parsed.ok && (parsed.usesCdrom || parsed.usesDma4)) {
-    // Round 35/42: CD-ROM and CD-audio/DMA4 test programs (R41/R48) need a disc
-    // image; the frontend loads no images and runs only programs that work
-    // without one.
-    return {
-      system: 'psx',
-      supported: false,
-      format: null,
-      origin: null,
-      entry: null,
-      physical: null,
-      wordCount: null,
-      size: null,
-      code: 'cd-image-needed',
-      needsImage: true,
-      warning: null,
-    };
-  }
   if (parsed.ok) {
+    // Round 35/42/43: CD-ROM and CD-audio/DMA4 test programs (R41/R48/R49)
+    // need a CD test image; the frontend loads the matching image from
+    // tests/psx/images/ when the program starts from the picker (or uses the
+    // image selected there).
     return {
       system: 'psx',
       supported: true,
@@ -360,6 +346,9 @@ export function inspectPsxRom(input) {
       physical: parsed.physical,
       wordCount: parsed.wordCount,
       size: parsed.size,
+      needsImage: parsed.usesCdrom === true || parsed.usesDma4 === true,
+      usesCdrom: parsed.usesCdrom === true,
+      usesDma4: parsed.usesDma4 === true,
       warning: null,
     };
   }
@@ -383,8 +372,7 @@ export function formatPsxRomInfo(info, lang = 'en', name = '') {
   const l = normalizeLanguage(lang);
   if (!info.supported) {
     const parts = ['PSX', t(l, 'romInfo.notSupported'), `ℹ ${t(l, 'romInfo.psxNotProgram')}`];
-    if (info.code === 'cd-image-needed') parts.push(`ℹ ${t(l, 'romInfo.psxNeedsImage')}`);
-    else if (info.warning) parts.push(`⚠ ${info.warning}`);
+    if (info.warning) parts.push(`⚠ ${info.warning}`);
     return parts.join(' · ');
   }
   const parts = [
@@ -393,6 +381,12 @@ export function formatPsxRomInfo(info, lang = 'en', name = '') {
     `@${hex8(info.origin)}`,
     `${info.wordCount} words`,
     formatNesRomSize(info.size),
+  ];
+  if (info.needsImage) {
+    const image = psxCdImageForProgram(name);
+    parts.push(`ℹ ${t(l, 'romInfo.psxNeedsImage')}${image ? ` (${image.file})` : ''}`);
+  }
+  parts.push(
     `ℹ ${t(l, 'romInfo.psxFacts')}`,
     `ℹ ${t(l, 'romInfo.psxGteNote')}`,
     ...(/^3d-.*\.hex$/i.test(String(name || '')) ? [`ℹ ${t(l, 'romInfo.psx3dNote')}`] : []),
@@ -403,7 +397,7 @@ export function formatPsxRomInfo(info, lang = 'en', name = '') {
     `ℹ ${t(l, 'romInfo.psxCdromNote')}`,
     `ℹ ${t(l, 'romInfo.psxTimerNote')}`,
     `ℹ ${t(l, 'romInfo.psxLimits')}`,
-  ];
+  );
   return parts.join(' · ');
 }
 

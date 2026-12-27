@@ -114,6 +114,20 @@ export function matchesRom(entry, tokens) {
   return tokens.every((token) => hay.includes(token));
 }
 
+/**
+ * Round 43: filter the selectable CD test images (tests/psx/images/) by the
+ * picker query. They belong to the PSX group and count as exact; the
+ * favourites filter, other systems and non-exact accuracy chips show none.
+ */
+export function filterCdImages(images, { query = '', filter = 'all', accuracy = 'all' } = {}) {
+  const tokens = searchTokens(query);
+  const activeFilter = ROM_FILTERS.includes(filter) ? filter : 'all';
+  const activeAccuracy = ROM_ACCURACY.includes(accuracy) ? accuracy : 'all';
+  if (activeFilter === 'favorites' || (activeFilter !== 'all' && activeFilter !== 'psx')) return [];
+  if (activeAccuracy !== 'all' && activeAccuracy !== 'exact') return [];
+  return (Array.isArray(images) ? images : []).filter((entry) => matchesRom(entry, tokens));
+}
+
 /** Exact / partial / undetermined / approximate accuracy of one catalog entry. */
 export function romAccuracy(entry) {
   if (entry && entry.group === 'nes' && Number.isInteger(entry.mapper)) {

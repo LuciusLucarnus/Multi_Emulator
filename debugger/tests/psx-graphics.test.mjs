@@ -24,6 +24,7 @@ import {
   psxHashCompare,
   psxDmaRows,
   psxCdromRows,
+  psxCdDataPathRows,
   psxCdAudioRows,
   psxGteRows,
   psxGteRegisterTable,
@@ -268,15 +269,18 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   assert.match(byName('Core')[2], /GTE\/COP2 \(32 data and 32 control registers, all 22 commands, UNR divide, FLAG\/saturation, cycle count per command\)/);
   assert.match(byName('Core')[2], /SPU \(24 ADPCM voices, ADSR, key on\/off, loop\/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44\.1 kHz stereo output, CD input with AVOL\/AVOLR 0x0080 = 100 %\)/);
   assert.match(byName('Core')[2], /GPU \(1 MiB VRAM/);
-  assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU, 4 SPU and 6 OTC\)/);
-  assert.match(byName('Core')[2], /CD-ROM controller \(HSTS\/index, result\/parameter\/data FIFOs, HINTMSK\/HINTSTS, command set with sector pipeline, XA-ADPCM\/CD-DA decoder, audio queue, Mute\/Demute, ATV matrix\)/);
+  assert.match(byName('Core')[2], /DMA controller \(channels 2 GPU, 3 CD-ROM, 4 SPU and 6 OTC\)/);
+  assert.match(byName('Core')[2], /CD-ROM controller \(HSTS\/index, result\/parameter\/data FIFOs, HINTMSK\/HINTSTS, command set with sector pipeline, 8-sector read-ahead ring, EDC\/ECC and subchannel-Q verification, XA-ADPCM\/CD-DA decoder with 4-tap Gaussian resampling, audio queue, Mute\/Demute, ATV matrix\)/);
   assert.match(byName('Core')[2], /three root counters\/timers/);
   assert.match(byName('Core')[2], /INTC \(I_STAT\/I_MASK/);
   assert.match(byName('Core')[2], /DigitalPad and SIO0/);
   assert.match(byName('Core')[2], /CD-ROM controller \(HSTS\/index/);
   assert.match(byName('Program')[1], /^@0x80010000 · 47 words · 188 B · ROM 469 B · #ABCD1234$/);
   assert.match(byName('Program')[2], /PolyCore PSX hex/);
-  assert.match(byName('Program')[2], /no CD image loaded/);
+  assert.match(byName('Program')[2], /no BIOS loaded/);
+  assert.equal(byName('CD image')[1], NA);
+  assert.match(byName('CD image')[2], /No CD test image is loaded in the core right now/);
+  assert.match(byName('CD image')[2], /R41 90 sectors, R48\/R49 24 sectors each/);
   assert.equal(byName('Model limits')[1], 'ℹ BIOS/HLE missing');
   for (const term of ['SPU', 'GTE', 'TLB model', 'Cache model', 'BIOS/HLE']) {
     assert.ok(byName('Model limits')[2].includes(term), `desc names ${term}`);
@@ -298,10 +302,10 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   }
   assert.doesNotMatch(gteRow[1] + gteRow[2], /⚠/);
   assert.ok(byName('Model limits')[2].includes('GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error).'));
-  for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA from the CD-ROM decoder are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %, capture buffers get the CD input before AVOL)', 'external audio (BVOLL/BVOLR) stays silent', 'DMA channel 4 (SPU) moves RAM <-> SPU RAM in burst/block mode, reverb IRQs are not modelled']) {
+  for (const term of ['SPU model values (info, not an error)', '768 CPU cycles per 44.1 kHz stereo sample', '512-entry Gaussian interpolation table', '39-tap FIR/20-tap upsampler reverb coefficients with 10 presets', 'transfer FIFO 32 CPU cycles/halfword', 'CD-DA/XA from the CD-ROM decoder are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %, capture buffers get the CD input before AVOL)', 'external audio (BVOLL/BVOLR) stays silent', 'DMA channel 4 (SPU) is timed (4 cycles/word, 16 cycles block overhead, 2 cycles per CPU bus conflict; model values)', 'DMA channel 3 (CD-ROM) copies the CD FIFO to RAM', 'reverb IRQs are not modelled']) {
     assert.ok(byName('Model limits')[2].includes(term), `SPU model info names ${term}`);
   }
-  for (const term of ['CD-ROM model values', 'timings 120/240/300/600 CPU cycles', 'fixed Test-20h answer 99h,02h,01h,C3h', 'XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit and linear resampling are model values, emphasis is detected but not filtered)', 'CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed', 'Mute/Demute and the ATV matrix (80h = 100 %) work', 'no DMA3', 'no EDC/ECC check', 'no subchannel Q', 'the frontend loads no CD image and runs no R41/R48 CD programs']) {
+  for (const term of ['CD-ROM model values', 'timings 120/240/300/600 CPU cycles', 'fixed Test-20h answer 99h,02h,01h,C3h', 'XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit is a model path, 4-tap Gaussian resampling with the SPU 512-entry table instead of the 25-point zigzag, emphasis is detected but not filtered)', 'CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed', 'Mute/Demute and the ATV matrix (80h = 100 %) work', 'EDC (CRC-32 0xD8018001) and ECC (Reed-Solomon GF 0x11D, P/Q) are checked for Mode 1 and Form 1 (Form 2 only 4-byte EDC)', 'subchannel Q is synthesised from track/LBA (no raw P-W subchannel)', '8-sector ring prefetches with overrun/flush counters and BFRD reloads the data view', 'DMA channel 3 (CD-ROM) copies the CD FIFO to RAM', 'the frontend loads the R41/R48/R49 test images from tests/psx/images/ and runs the twelve CD programs']) {
     assert.ok(byName('Model limits')[2].includes(term), `CD-ROM model info names ${term}`);
   }
   for (const term of ['video clock divided by N', '10/8/7/5/4 for 256/320/368/512/640 px', '2154 CPU cycles', 'pulse width 2 timer ticks', '100 CPU cycles']) {
@@ -311,11 +315,11 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   assert.match(byName('Model limits')[1], /^ℹ /);
   assert.match(byName('Model limits')[2], /not errors/);
   assert.match(byName('Model limits')[2], /info, not an error/);
-  assert.match(byName('BIOS/HLE / CD / EXE')[1], /^ℹ /);
-  assert.match(byName('BIOS/HLE / CD / EXE')[2], /^ℹ /);
-  assert.match(byName('BIOS/HLE / CD / EXE')[2], /No BIOS\/HLE, no CD images/);
-  assert.match(byName('BIOS/HLE / CD / EXE')[2], /R41\/R48 images/);
-  assert.match(byName('BIOS/HLE / CD / EXE')[2], /PS-X EXE or ELF/);
+  assert.equal(byName('BIOS/HLE / EXE')[1], 'ℹ BIOS/HLE and EXE not supported');
+  assert.match(byName('BIOS/HLE / EXE')[2], /^ℹ No BIOS\/HLE, no PS-X EXE or ELF/);
+  assert.match(byName('BIOS/HLE / EXE')[2], /raw 2352-byte CD test images from tests\/psx\/images\/ \(R41 90 sectors, R48\/R49 24 sectors\)/);
+  assert.match(byName('BIOS/HLE / EXE')[2], /R41, R48 and R49 CD programs run in the frontend with these images/);
+  assert.match(byName('BIOS/HLE / EXE')[2], /image stays external to the save state/);
   assert.equal(byName('Save state')[1], NA);
   assert.match(byName('Input')[1], /keyboard · Gamepad API · DigitalPad 5A41/);
   assert.match(byName('Input')[2], /Select/);
@@ -325,6 +329,8 @@ test('round 35/36/37/38 PSX graphics: system rows show TLB/cache models and GPU/
   const missing = psxSystemRows(null);
   assert.equal(missing.find((row) => row[0] === 'Program')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Program')[2], /Plain-text test program \(not available\)/);
+  assert.equal(missing.find((row) => row[0] === 'CD image')[1], NA);
+  assert.equal(missing.find((row) => row[0] === 'Save state')[1], NA);
   assert.match(missing.find((row) => row[0] === 'Model limits')[1], /^ℹ BIOS\/HLE missing$/);
   assert.equal(missing.find((row) => row[0] === 'GTE')[1], 'present · GTE→GPU 3D chain (3d-*.hex)');
 });
@@ -733,16 +739,17 @@ test('round 35 PSX graphics: CD-ROM rows show index/HSTS, IRQ flags, FIFOs, comm
   assert.equal(byName('Sector subheader')[1], NA);
   assert.equal(byName('Sector')[1], 'none');
   assert.equal(byName('Disc image')[1], 'none loaded');
-  assert.match(byName('Disc image')[2], /loads no CD images or BIOS data/);
+  assert.match(byName('Disc image')[2], /No CD image is loaded right now/);
   assert.match(byName('Disc image')[2], /polycore-r41-cd\.img/);
   assert.match(byName('Disc image')[2], /polycore-r48-cd\.img/);
-  assert.match(byName('Disc image')[2], /cd-xa\.hex, cd-cdda\.hex, dma4\.hex/);
+  assert.match(byName('Disc image')[2], /polycore-r49-cd\.img/);
+  assert.match(byName('Disc image')[2], /automatically when an R41\/R48\/R49 program starts/);
   assert.equal(byName('Status')[1], 'motor off · shell closed · not reading · not seeking');
   assert.equal(byName('Counters')[1], 'commands 0 · command writes 0 · responses 0 · sectors 0');
   assert.equal(byName('Last message')[1], 'none');
   assert.equal(byName('Unavailable')[1], NA);
   const joined = rows.flat().join(' ');
-  assert.match(joined, /Not available in this model or frontend/);
+  assert.match(joined, /Not available in this model:/);
   assert.doesNotMatch(joined, /⚠/);
 
   // Live-like state: non-empty FIFOs, commands, IRQ flags and a data sector.
@@ -1896,7 +1903,7 @@ test('round 42 PSX graphics: CD audio rows show queue, XA, CD-DA, CD volume, ATV
     },
     dma: {
       dpcr: 0x0e0c0e0c, dicr: 0x90900000, irqLine: true, irq3Pulses: 2, waitingForSpu: false, lastMessage: '',
-      counters: { gpuBlocks: 0, spuWords: 40, spuBlocks: 6, spuTransfers: 4 }, channels: [null, null, null, null, ch4],
+      counters: { gpuBlocks: 0, spuWords: 40, spuBlocks: 6, spuTransfers: 4, spuCycles: 224, spuBusConflicts: 2 }, channels: [null, null, null, null, ch4],
     },
     interrupts: { iStat: 0x88, iMask: 0x001, sources: [{ bit: 3, status: true }] },
   };
@@ -1919,7 +1926,9 @@ test('round 42 PSX graphics: CD audio rows show queue, XA, CD-DA, CD volume, ATV
   assert.match(byName('XA coefficient set')[2], /old\/older/);
   assert.equal(byName('XA format')[1], 'mono · 37800 Hz · 4 bit · no emphasis');
   assert.match(byName('XA format')[2], /Subheader coding-info byte 3 \(0x00\)/);
-  assert.match(byName('XA format')[2], /linear resampling|resamples linearly/);
+  assert.match(byName('XA format')[2], /4-tap Gaussian resampler \(SPU 512-entry table/);
+  assert.match(byName('XA format')[2], /not the hardware 25-point zigzag/);
+  assert.match(byName('XA format')[2], /8-bit XA is a model path/);
   assert.equal(byName('CD-DA')[1], 'inactive');
   assert.match(byName('CD-DA')[2], /588 stereo frames/);
   assert.equal(byName('CD volume (1F801DB0/DB2)')[1], 'AVOLL 0x0080 (128) = 100 % · AVOLR 0x0040 (64) = 50 %');
@@ -1931,7 +1940,10 @@ test('round 42 PSX graphics: CD audio rows show queue, XA, CD-DA, CD volume, ATV
   assert.match(byName('Mute / Demute')[2], /mute 2 · demute 1/);
   assert.equal(byName('DMA4 transfer')[1], 'ch4 (SPU) · MADR 0x00020800 · BCR 0x00000200 · CHCR 0x00000200 · block · RAM→SPU · start no · remaining 0 words');
   assert.match(byName('DMA4 transfer')[2], /waitingForSpu no/);
-  assert.equal(byName('DMA4 counters')[1], 'words 40 · blocks 6 · transfers 4');
+  assert.equal(byName('DMA4 counters')[1], 'words 40 · blocks 6 · transfers 4 · cycles 224 · bus conflicts 2');
+  assert.match(byName('DMA4 counters')[2], /timed cycles 224 · CPU bus conflicts 2/);
+  assert.match(byName('DMA4 counters')[2], /Timing model values: 4 cycles per word, 16 per block\/slice, 2 per CPU access/);
+  assert.match(byName('DMA4 transfer')[2], /Timed since Round 49: 4 cycles per word, 16 cycles block overhead, 2 cycles per CPU bus conflict/);
   assert.equal(byName('DMA4 IRQ')[1], 'DICR ch4 mask yes · flag yes · master enable yes · master flag yes · IRQ line asserted · INTC source 3 (DMA) yes');
   assert.match(byName('DMA4 IRQ')[2], /I_STAT 0x00000088 · I_MASK 0x00000001/);
   assert.match(byName('DMA4 IRQ')[2], /IRQ3 pulses 2/);
@@ -1958,7 +1970,9 @@ test('round 42 PSX graphics: CD audio rows show queue, XA, CD-DA, CD volume, ATV
   const de = psxCdAudioRows(gfx, 'de');
   const deByName = (name) => de.find((row) => row[0] === name);
   assert.match(deByName('Audio queue')[2], /Kern-Audio-Queue/);
-  assert.match(deByName('XA format')[2], /Der Kern resampelt linear auf 44,1 kHz/);
+  assert.match(deByName('XA format')[2], /Der Kern resampelt mit dem 4-Tap-Gauss-Resampler \(512er-Tabelle des SPU/);
+  assert.equal(deByName('DMA4 counters')[1], 'words 40 · blocks 6 · transfers 4 · cycles 224 · bus conflicts 2');
+  assert.match(deByName('DMA4 counters')[2], /getimte Zyklen 224 · CPU-Buskonflikte 2/);
   assert.match(deByName('CD volume (1F801DB0/DB2)')[2], /CD-Lautstärke 1F801DB0h \(AVOLL\) \/ 1F801DB2h \(AVOLR\)/);
   assert.match(deByName('DMA4 IRQ')[2], /Kanal-4-Maske Bit 20 ja/);
   assert.equal(deByName('Mute / Demute')[1], 'audio muted ja · XA ADPCM muted nein · ADPCTL 0x01');
@@ -1975,4 +1989,242 @@ test('round 42 PSX graphics: CD audio rows show queue, XA, CD-DA, CD volume, ATV
   for (const row of missingDe) assert.equal(row[1], 'nicht verfügbar', `${row[0]} nicht verfügbar`);
   assert.match(missingDe.find((row) => row[0] === 'CD volume (1F801DB0/DB2)')[2], /nicht verfügbar/);
   assert.doesNotMatch(missing.flat().join(' ') + missingDe.flat().join(' '), /⚠/);
+});
+// ---- Round 43: CD data path rows, CD image and save-state block version 1 ----
+
+function makeCdPathGfx(overrides = {}) {
+  const ch3 = {
+    index: 3, name: 'CDROM', madr: 0x00030800, bcr: 0x00000100, chcr: 0x00000200,
+    dpcrEnabled: true, start: false, trigger: false, directionBit: 0, direction: 'to-ram',
+    sync: 1, syncName: 'block', remainingWords: 0, remainingBytes: 0, dicrMask: true, dicrFlag: true,
+  };
+  const base = {
+    cdrom: {
+      ring: {
+        capacity: 8, length: 5, free: 3, lbas: [2, 3, 4, 5, 6], nextReadLba: 7, pendingLba: 1,
+        exhausted: false, overruns: 0, sectorsSkipped: 0, flushes: 0, sectorsBuffered: 7, overrun: false,
+      },
+      dataRequest: {
+        drqsts: false, dataActive: true, pos: 2048, size: 2048, remainingBytes: 0, lba: 0,
+        bfrdReloads: 1, bfrdMidSectorWrites: 0, pendingData: true,
+      },
+      lastSectorCheck: { lba: 1, edcOk: true, eccOk: true, dataError: false, subchannelCrcOk: true },
+      subchannelQ: {
+        lba: 1, track: 1, index: 1, controlAdr: 0x41,
+        bytes: [0x41, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x02, 0x01, 0xb4, 0x40, 0x00],
+        crcOk: true, relativeBcd: [0, 0, 1], absoluteBcd: [0, 2, 1],
+        locP: [1, 1, 0, 0, 1, 0, 2, 1],
+      },
+      counters: {
+        edcErrors: 0, eccErrors: 0, sectorDataErrors: 0, subchannelQCrcErrors: 0,
+        ringOverruns: 0, ringSectorsSkipped: 0, ringFlushes: 0, ringSectorsBuffered: 7,
+        bfrdReloads: 1, bfrdMidSectorWrites: 0,
+      },
+    },
+    dma: {
+      dpcr: 0x10000000, waitingForCdrom: false, cdromResume: null, lastMessage: '',
+      channels: [null, null, null, ch3],
+      counters: { cdromWords: 512, cdromBlocks: 2, cdromTransfers: 1 },
+    },
+  };
+  return {
+    ...base,
+    ...overrides,
+    cdrom: { ...base.cdrom, ...(overrides.cdrom || {}) },
+    dma: { ...base.dma, ...(overrides.dma || {}) },
+  };
+}
+
+test('round 43 PSX graphics: CD data path rows show ring, BFRD/DRQSTS, EDC/ECC counters, subchannel Q and DMA3 live — or not available', () => {
+  const rows = psxCdDataPathRows(makeCdPathGfx(), 'en');
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'Ring state', 'Ring contents', 'BFRD / DRQSTS', 'EDC/ECC errors', 'Subchannel Q', 'DMA3 transfer', 'DMA3 counters',
+  ]);
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.equal(byName('Ring state')[1], '5 / 8 sectors · overruns 0 · skipped 0 · flushes 0');
+  assert.match(byName('Ring state')[2], /8-sector read-ahead ring of the CD-ROM controller \(Round 49\): fill 5 \/ 8 sectors \(free 3\)/);
+  assert.match(byName('Ring state')[2], /buffered total 7 · overruns 0 · skipped sectors 0 · flushes 0/);
+  assert.match(byName('Ring state')[2], /Read-ahead fills the ring in the background at the sector period \(600 cycles\)/);
+  assert.match(byName('Ring state')[2], /Model: no HC05 buffer, no shell\/door delays/);
+  assert.equal(byName('Ring contents')[1], 'LBAs [2, 3, 4, 5, 6] · next read LBA 7 · pending LBA 1 · exhausted no');
+  assert.match(byName('Ring contents')[2], /Buffered sector LBAs in the ring \(oldest first\): \[2, 3, 4, 5, 6\]/);
+  assert.match(byName('Ring contents')[2], /waiting presented sector \(pendingDataSector\) LBA 1/);
+  assert.match(byName('Ring contents')[2], /GetlocL uses the presented sector/);
+  assert.equal(byName('BFRD / DRQSTS')[1], 'DRQSTS no · FIFO 2048/2048 B · remaining 0 B · BFRD reloads 1 · mid-sector writes 0');
+  assert.match(byName('BFRD / DRQSTS')[2], /BFRD \(HCHPCTL 1F801803h bit 7, bank 0\) and DRQSTS \(HSTS bit 6\): DRQSTS no/);
+  assert.match(byName('BFRD / DRQSTS')[2], /data FIFO active, position 2048\/2048 B, 0 B left, sector LBA 0/);
+  assert.match(byName('BFRD / DRQSTS')[2], /BFRD \(re\)loads the data view \(800h\/918h\/924h\): reloads 1 · BFRD mid-sector ignored and counted: 0/);
+  assert.match(byName('BFRD / DRQSTS')[2], /DMA3 waits for DRQSTS\/BFRD/);
+  assert.equal(byName('EDC/ECC errors')[1], 'EDC 0 · ECC 0 · sector data 0 · Q CRC 0 · last sector LBA 1: EDC ok · ECC ok · data error no · Q CRC ok');
+  assert.match(byName('EDC/ECC errors')[2], /EDC errors 0 · ECC errors 0 · sector data errors 0 \(EDC or ECC invalid, DataReady status bit 0 ERROR\) · subchannel Q CRC errors 0/);
+  assert.match(byName('EDC/ECC errors')[2], /Mode 1 and Mode 2 Form 1 with EDC \(CRC-32 0xD8018001\) and ECC \(Reed-Solomon GF 0x11D, P 86×24 \/ Q 52×43\)/);
+  assert.match(byName('EDC/ECC errors')[2], /Form 2 4-byte EDC only, no ECC; audio sectors have no EDC\/ECC/);
+  assert.match(byName('EDC/ECC errors')[2], /The sector stays readable despite an error/);
+  assert.equal(byName('Subchannel Q')[1], 'LBA 1 · track 1 · index 1 · Q CRC ok · 0x41 0x01 0x01 0x00 0x00 0x01 0x00 0x02 0x01 0xB4 0x40 0x00');
+  assert.match(byName('Subchannel Q')[2], /Subchannel Q of the presented sector \(LBA 1, track 1, index 1\): 12 bytes = control\/ADR 0x41/);
+  assert.match(byName('Subchannel Q')[2], /relative MSF 00:00:01 · absolute MSF 00:02:01/);
+  assert.match(byName('Subchannel Q')[2], /CRC-16 \(0x1021, big-endian bytes 9\/10\) · byte 11 = 0 · CRC status ok/);
+  assert.match(byName('Subchannel Q')[2], /Q is synthesised from track\/LBA \(no raw P-W subchannel\)/);
+  assert.match(byName('Subchannel Q')[2], /GetlocP returns Q bytes 1\.\.8 \[01 01 00 00 01 00 02 01\] · Q CRC error counter 0/);
+  assert.equal(byName('DMA3 transfer')[1], 'ch3 (CDROM) · MADR 0x00030800 · BCR 0x00000100 · CHCR 0x00000200 · block · CDROM→RAM · start no · remaining 0 words · waiting for CD FIFO no');
+  assert.match(byName('DMA3 transfer')[2], /DMA channel 3 \(CDROM\) registers 1F8010B0h \(MADR3\) \/ B4h \(BCR3\) \/ B8h \(CHCR3\)/);
+  assert.match(byName('DMA3 transfer')[2], /With an empty FIFO the channel waits with START set \(waitingForCdrom no\)/);
+  assert.match(byName('DMA3 transfer')[2], /Model without per-cycle timing/);
+  assert.equal(byName('DMA3 counters')[1], 'words 512 · blocks 2 · transfers 1');
+  assert.match(byName('DMA3 counters')[2], /words transferred 512 · blocks 2 · transfers 1/);
+  assert.match(byName('DMA3 counters')[2], /DMA3 has no per-cycle timing/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // Overrun, BFRD reloads/mid-sector writes, Q CRC error, error counters and a waiting DMA3 transfer with resume state.
+  const stress = psxCdDataPathRows(makeCdPathGfx({
+    cdrom: {
+      ring: {
+        capacity: 8, length: 7, free: 1, lbas: [8, 9, 10, 11, 12, 13, 14], nextReadLba: 15, pendingLba: 7,
+        exhausted: false, overruns: 5, sectorsSkipped: 5, flushes: 2, sectorsBuffered: 15, overrun: true,
+      },
+      dataRequest: {
+        drqsts: true, dataActive: true, pos: 512, size: 2048, remainingBytes: 1536, lba: 3,
+        bfrdReloads: 4, bfrdMidSectorWrites: 2, pendingData: false,
+      },
+      lastSectorCheck: { lba: 5, edcOk: false, eccOk: false, dataError: true, subchannelCrcOk: false },
+      subchannelQ: {
+        lba: 5, track: 1, index: 1, controlAdr: 0x41,
+        bytes: [0x41, 0x01, 0x01, 0x00, 0x00, 0x05, 0x00, 0x02, 0x05, 0x3e, 0x35, 0x00],
+        crcOk: false, relativeBcd: [0, 0, 5], absoluteBcd: [0, 2, 5],
+        locP: [1, 1, 0, 0, 5, 0, 2, 5],
+      },
+      counters: {
+        edcErrors: 1, eccErrors: 1, sectorDataErrors: 1, subchannelQCrcErrors: 1,
+        ringOverruns: 5, ringSectorsSkipped: 5, ringFlushes: 2, ringSectorsBuffered: 15,
+        bfrdReloads: 4, bfrdMidSectorWrites: 2,
+      },
+    },
+    dma: {
+      waitingForCdrom: true,
+      cdromResume: { sync: 1, wordsDone: 128, wordCount: 512, block: 1, blockCount: 2, wordsDoneInBlock: 0, blockSize: 256, address: 0x00040000 },
+      lastMessage: 'DMA3 waits for CD FIFO',
+      channels: [null, null, null, { ...makeCdPathGfx().dma.channels[3], madr: 0x00040000, bcr: 0x00000201, chcr: 0x11000201, start: true, remainingWords: 384, remainingBytes: 1536 }],
+    },
+  }), 'en');
+  const s = (name) => stress.find((row) => row[0] === name);
+  assert.equal(s('Ring state')[1], '7 / 8 sectors · overruns 5 · skipped 5 · flushes 2');
+  assert.match(s('Ring state')[2], /overrun occurred/);
+  assert.equal(s('Ring contents')[1], 'LBAs [8, 9, 10, 11, 12, 13, 14] · next read LBA 15 · pending LBA 7 · exhausted no');
+  assert.equal(s('BFRD / DRQSTS')[1], 'DRQSTS yes · FIFO 512/2048 B · remaining 1536 B · BFRD reloads 4 · mid-sector writes 2');
+  assert.match(s('BFRD / DRQSTS')[2], /data FIFO active, position 512\/2048 B, 1536 B left, sector LBA 3/);
+  assert.match(s('BFRD / DRQSTS')[2], /BFRD mid-sector ignored and counted: 2/);
+  assert.equal(s('EDC/ECC errors')[1], 'EDC 1 · ECC 1 · sector data 1 · Q CRC 1 · last sector LBA 5: EDC failed · ECC failed · data error yes · Q CRC failed');
+  assert.equal(s('Subchannel Q')[1], 'LBA 5 · track 1 · index 1 · Q CRC failed · 0x41 0x01 0x01 0x00 0x00 0x05 0x00 0x02 0x05 0x3E 0x35 0x00');
+  assert.match(s('Subchannel Q')[2], /CRC status failed/);
+  assert.match(s('Subchannel Q')[2], /Q CRC error counter 1/);
+  assert.match(s('DMA3 transfer')[1], /ch3 \(CDROM\) · MADR 0x00040000 · BCR 0x00000201 · CHCR 0x11000201 · block · CDROM→RAM · start yes · remaining 384 words · waiting for CD FIFO yes/);
+  assert.match(s('DMA3 transfer')[2], /waitingForCdrom yes/);
+  assert.match(s('DMA3 transfer')[2], /Active transfer: SyncMode 1 · 128\/512 words · block 1\/2 \(0\/256 words\) · address 0x00040000/);
+  assert.match(s('DMA3 transfer')[2], /Last message "DMA3 waits for CD FIFO"/);
+  assert.doesNotMatch(stress.flat().join(' '), /⚠/);
+
+  // German values and descriptions, never a warning symbol.
+  const de = psxCdDataPathRows(makeCdPathGfx(), 'de');
+  const d = (name) => de.find((row) => row[0] === name);
+  assert.equal(d('Ring state')[1], '5 / 8 Sektoren · Überläufe 0 · übersprungen 0 · Flushes 0');
+  assert.equal(d('Ring contents')[1], 'LBAs [2, 3, 4, 5, 6] · nächster Read-LBA 7 · Pending-LBA 1 · erschöpft nein');
+  assert.equal(d('BFRD / DRQSTS')[1], 'DRQSTS nein · FIFO 2048/2048 B · Rest 0 B · BFRD-Reloads 1 · Mid-Sector-Writes 0');
+  assert.equal(d('EDC/ECC errors')[1], 'EDC 0 · ECC 0 · Sektordaten 0 · Q-CRC 0 · letzter Sektor LBA 1: EDC ok · ECC ok · Datenfehler nein · Q-CRC ok');
+  assert.match(d('EDC/ECC errors')[2], /EDC-Fehler 0 · ECC-Fehler 0 · Sektor-Datenfehler 0/);
+  assert.match(d('Subchannel Q')[2], /relative MSF 00:00:01 · absolute MSF 00:02:01/);
+  assert.equal(d('DMA3 transfer')[1], 'ch3 (CDROM) · MADR 0x00030800 · BCR 0x00000100 · CHCR 0x00000200 · block · CDROM→RAM · Start nein · Rest 0 Wörter · wartet auf CD-FIFO nein');
+  assert.match(d('Subchannel Q')[2], /Control\/ADR 0x41/);
+  assert.equal(d('DMA3 counters')[1], 'Wörter 512 · Blöcke 2 · Transfers 1');
+  assert.doesNotMatch(de.flat().join(' '), /⚠/);
+  const deStress = psxCdDataPathRows({ ...makeCdPathGfx(), cdrom: { ...makeCdPathGfx().cdrom, lastSectorCheck: { lba: 5, edcOk: false, eccOk: false, dataError: true, subchannelCrcOk: false }, subchannelQ: { ...makeCdPathGfx().cdrom.subchannelQ, crcOk: false }, counters: { ...makeCdPathGfx().cdrom.counters, edcErrors: 1, eccErrors: 1, sectorDataErrors: 1, subchannelQCrcErrors: 1 } } }, 'de');
+  assert.match(deStress.find((row) => row[0] === 'EDC/ECC errors')[1], /letzter Sektor LBA 5: EDC fehlgeschlagen · ECC fehlgeschlagen · Datenfehler ja · Q-CRC fehlgeschlagen/);
+  assert.match(deStress.find((row) => row[0] === 'Subchannel Q')[1], /Q-CRC fehlgeschlagen/);
+
+  // Missing snapshot: every value is "not available" / "nicht verfügbar", never invented.
+  const missing = psxCdDataPathRows(null);
+  assert.equal(missing.length, 7);
+  for (const row of missing) assert.equal(row[1], NA, `${row[0]} not available`);
+  assert.match(missing.find((row) => row[0] === 'Ring state')[2], /not available/);
+  assert.match(missing.find((row) => row[0] === 'DMA3 transfer')[2], /not available/);
+  const missingDe = psxCdDataPathRows(null, 'de');
+  for (const row of missingDe) assert.equal(row[1], 'nicht verfügbar', `${row[0]} nicht verfügbar`);
+  assert.match(missingDe.find((row) => row[0] === 'EDC/ECC errors')[2], /nicht verfügbar/);
+  assert.doesNotMatch(missing.flat().join(' ') + missingDe.flat().join(' '), /⚠/);
+  // Partial snapshots keep missing pieces as "not available" instead of inventing values.
+  const partial = psxCdDataPathRows({ cdrom: {}, dma: {} }, 'en');
+  assert.equal(partial.find((row) => row[0] === 'Ring state')[1], NA);
+  assert.equal(partial.find((row) => row[0] === 'Subchannel Q')[1], NA);
+  assert.equal(partial.find((row) => row[0] === 'DMA3 transfer')[1], NA);
+  assert.match(partial.find((row) => row[0] === 'DMA3 transfer')[2], /Channel 3 is missing from the DMA snapshot/);
+  // German partial values stay German, including nested missing fields.
+  const partialDe = psxCdDataPathRows({ cdrom: { dataRequest: { drqsts: null, dataActive: true, pos: null, size: null, remainingBytes: null, lba: null, bfrdReloads: 0, bfrdMidSectorWrites: 0, pendingData: false } }, dma: { channels: [{ index: 3, madr: null, bcr: null, chcr: null, syncName: null, direction: null, start: null, remainingWords: null }] } }, 'de');
+  const bfrdDe = partialDe.find((row) => row[0] === 'BFRD / DRQSTS')[1];
+  assert.match(bfrdDe, /FIFO nicht verfügbar\/nicht verfügbar B · Rest nicht verfügbar B/);
+  assert.doesNotMatch(bfrdDe, /not available/);
+  const dma3De = partialDe.find((row) => row[0] === 'DMA3 transfer')[1];
+  assert.match(dma3De, /MADR nicht verfügbar · BCR nicht verfügbar · CHCR nicht verfügbar/);
+  assert.doesNotMatch(dma3De, /not available|\bwords\b/);
+  assert.equal(partial.find((row) => row[0] === 'DMA3 counters')[1], NA);
+  // BFRD/DRQSTS alone works without ring or DMA data.
+  const bfrdOnly = psxCdDataPathRows({ cdrom: { dataRequest: { drqsts: true, dataActive: false, pos: null, size: null, remainingBytes: null, lba: null, bfrdReloads: 0, bfrdMidSectorWrites: 0, pendingData: false }, drqsts: true } }, 'en');
+  assert.equal(bfrdOnly.find((row) => row[0] === 'BFRD / DRQSTS')[1], 'DRQSTS yes · FIFO not available/not available B · remaining not available B · BFRD reloads 0 · mid-sector writes 0');
+  assert.match(bfrdOnly.find((row) => row[0] === 'BFRD / DRQSTS')[2], /data FIFO inactive/);
+});
+test('round 43 PSX graphics: system rows show the loaded CD image and save-state block version 1 (old v4/v5 states load with defaults)', () => {
+  const blocks = ['cpu', 'tlb', 'cache', 'gte', 'spu', 'gpu', 'dma', 'ot', 'memory', 'debug', 'timers', 'intc', 'pads', 'sio', 'cdrom'];
+  const blockVersions = {
+    cpu: null, tlb: 1, cache: 1, gte: 1, spu: 1, gpu: 1, dma: 1,
+    ot: 1, memory: 1, debug: 1, timers: 1, intc: 1, pads: 1, sio: 1, cdrom: 1,
+  };
+  const gfx = makeGfx({
+    program: { format: 'PolyCore PSX hex', origin: 0x80000000, wordCount: 607, size: 2428, romSize: 4000, romHash: 'ABCD1234' },
+    cdImage: {
+      loaded: true, file: 'polycore-r49-cd.img', name: 'polycore-r49-cd.img', round: 49,
+      sectorCount: 24, byteLength: 56448, region: 'SCEE', discType: 'mode2',
+      tracks: [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 16 }],
+    },
+    saveState: { supported: true, version: 5, blocks, blockVersion: 1, blockVersions, migrated: false },
+  });
+  const rows = psxSystemRows(gfx, 'en');
+  const byName = (name) => rows.find((row) => row[0] === name);
+  assert.match(byName('Program')[2], /no BIOS loaded/);
+  assert.equal(byName('CD image')[1], 'polycore-r49-cd.img · 24 sectors · 56448 B');
+  assert.match(byName('CD image')[2], /file polycore-r49-cd\.img · 24 sectors · 56448 bytes · tracks #1 data @ LBA 0 · #2 audio @ LBA 16/);
+  assert.match(byName('CD image')[2], /region SCEE · disc type mode2/);
+  assert.match(byName('CD image')[2], /The image stays external \(not part of the save state\)/);
+  assert.equal(byName('Save state')[1], 'v5 · 15 blocks · block version 1');
+  assert.match(byName('Save state')[2], /Core save state, version v5 with 15 blocks/);
+  assert.match(byName('Save state')[2], /block version 1 \(cpu no version field, tlb v1, cache v1, gte v1, spu v1, gpu v1, dma v1, ot v1, memory v1, debug v1, timers v1, intc v1, pads v1, sio v1, cdrom v1\)/);
+  assert.match(byName('Save state')[2], /The new Round 49 fields \(8-sector ring, error counters, subchannel Q, DMA3\/DMA4 counters and timing\) are optional; old v4\/v5 states load with defaults \(empty ring, counters 0, DMA3 not waiting, Q from the image\)/);
+  assert.match(byName('Save state')[2], /v1–v4 states still load and are migrated to v5/);
+  assert.doesNotMatch(rows.flat().join(' '), /⚠/);
+
+  // German labels: Blockversion 1.
+  const de = psxSystemRows(gfx, 'de');
+  const byNameDe = (name) => de.find((row) => row[0] === name);
+  assert.equal(byNameDe('CD image')[1], 'polycore-r49-cd.img · 24 sectors · 56448 B');
+  assert.match(byNameDe('CD image')[2], /Tracks #1 data @ LBA 0 · #2 audio @ LBA 16 · Region SCEE · Disc-Typ mode2/);
+  assert.equal(byNameDe('Save state')[1], 'v5 · 15 blocks · Blockversion 1');
+  assert.match(byNameDe('Save state')[2], /Blockversion 1 \(cpu ohne Versionsfeld, tlb v1/);
+  assert.match(byNameDe('Save state')[2], /alte v4\/v5-Stände laden mit Defaults \(leerer Ring, Zähler 0, DMA3 wartet nicht, Q aus dem Image\)/);
+  assert.doesNotMatch(de.flat().join(' '), /⚠/);
+
+  // Legacy migration label and optional block version list with missing field.
+  const migrated = psxSystemRows({ ...gfx, saveState: { supported: true, version: 5, blocks: ['cpu', 'dma', 'cdrom'], blockVersion: 1, blockVersions: { cpu: null, dma: 1, cdrom: 1 }, migrated: true, migratedFrom: 4 } }, 'en');
+  const migratedRow = migrated.find((row) => row[0] === 'Save state');
+  assert.equal(migratedRow[1], 'v5 · 3 blocks · block version 1 · migrated from v4');
+  assert.match(migratedRow[2], /the last loaded state was v4 and was migrated to v5/);
+  const legacy = psxSystemRows({ ...gfx, saveState: { supported: true, version: 5, blocks: ['cpu', 'dma'], blockVersion: 1, blockVersions: { cpu: null, dma: 1 }, migrated: true, legacy: true } }, 'en');
+  assert.match(legacy.find((row) => row[0] === 'Save state')[1], /migrated from legacy CPU state/);
+
+  // No image loaded in the snapshot (adapter object with loaded false) and missing snapshot data.
+  const none = psxSystemRows({ ...gfx, cdImage: { loaded: false } }, 'en');
+  assert.equal(none.find((row) => row[0] === 'CD image')[1], 'none loaded');
+  const noneDe = psxSystemRows({ ...gfx, cdImage: { loaded: false } }, 'de');
+  assert.equal(noneDe.find((row) => row[0] === 'CD image')[1], 'keins geladen');
+  // Save state without block version fields (old snapshot shape): version/blocks only, block version "not available" in the description.
+  const oldShape = psxSystemRows({ ...gfx, saveState: { supported: true, version: 5, blocks: ['cpu', 'dma'], migrated: false } }, 'en');
+  const oldRow = oldShape.find((row) => row[0] === 'Save state');
+  assert.equal(oldRow[1], 'v5 · 2 blocks');
+  assert.match(oldRow[2], /block version not available/);
 });

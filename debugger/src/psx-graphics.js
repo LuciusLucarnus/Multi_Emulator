@@ -239,6 +239,24 @@ export function psxSystemRows(gfx, lang = 'en') {
   const na = naFor(lang);
   const de = naFor(lang) !== NA;
   const program = gfx && gfx.program && typeof gfx.program === 'object' ? gfx.program : null;
+  const cdImage = gfx && gfx.cdImage && typeof gfx.cdImage === 'object' ? gfx.cdImage : null;
+  let cdImageText = na;
+  let cdImageDesc;
+  if (cdImage && cdImage.loaded === true) {
+    const tracks = Array.isArray(cdImage.tracks) ? cdImage.tracks.filter((track) => track && isNum(track.number)) : [];
+    const trackText = tracks.length
+      ? tracks.map((track) => `#${track.number} ${track.type || na}${isNum(track.startLba) ? ` @ LBA ${track.startLba}` : ''}`).join(' · ')
+      : na;
+    cdImageText = `${cdImage.file || na} · ${intOrNa(cdImage.sectorCount)} sectors · ${intOrNa(cdImage.byteLength)} B`;
+    cdImageDesc = de
+      ? `Roh-CD-Test-Image im Kern (2352-Byte-Sektoren aus tests/psx/images/): Datei ${cdImage.file || na} · ${intOrNa(cdImage.sectorCount)} Sektoren · ${intOrNa(cdImage.byteLength)} Byte · Tracks ${trackText} · Region ${cdImage.region || na} · Disc-Typ ${cdImage.discType || na}. Das Image bleibt extern (nicht Teil des Save-States); der Picker lädt das passende Image beim Start eines R41/R48/R49-Programms automatisch oder per Klick auf einen CD-Image-Eintrag.`
+      : `Raw CD test image in the core (2352-byte sectors from tests/psx/images/): file ${cdImage.file || na} · ${intOrNa(cdImage.sectorCount)} sectors · ${intOrNa(cdImage.byteLength)} bytes · tracks ${trackText} · region ${cdImage.region || na} · disc type ${cdImage.discType || na}. The image stays external (not part of the save state); the picker loads the matching image automatically when an R41/R48/R49 program starts or when a CD-image entry is clicked.`;
+  } else {
+    cdImageText = cdImage ? (de ? 'keins geladen' : 'none loaded') : na;
+    cdImageDesc = de
+      ? 'Derzeit ist kein CD-Test-Image im Kern geladen. Der Picker lädt die Roh-Images aus tests/psx/images/ (R41 90 Sektoren, R48/R49 je 24 Sektoren) per Klick oder automatisch beim Start eines CD-Programms.'
+      : 'No CD test image is loaded in the core right now. The picker loads the raw images from tests/psx/images/ (R41 90 sectors, R48/R49 24 sectors each) on click or automatically when a CD program starts.';
+  }
   const programText = program
     ? `@${hexOrNa(program.origin)} · ${intOrNa(program.wordCount)} words · ${intOrNa(program.size)} B · ROM ${intOrNa(program.romSize)} B · #${typeof program.romHash === 'string' && program.romHash ? program.romHash : NA}`
     : NA;
@@ -250,6 +268,11 @@ export function psxSystemRows(gfx, lang = 'en') {
     const blocks = Array.isArray(saveState.blocks) ? saveState.blocks.filter((block) => typeof block === 'string' && block) : [];
     const migrated = saveState.migrated === true;
     const fromVersion = Number.isInteger(saveState.migratedFrom) ? saveState.migratedFrom : null;
+    const blockVersion = Number.isInteger(saveState.blockVersion) ? saveState.blockVersion : null;
+    const blockVersions = saveState.blockVersions && typeof saveState.blockVersions === 'object' ? saveState.blockVersions : null;
+    const blockVersionList = blockVersions
+      ? Object.entries(blockVersions).map(([name, ver]) => `${name} ${ver === null ? (de ? 'ohne Versionsfeld' : 'no version field') : `v${ver}`}`).join(', ')
+      : na;
     const migratedLabel = migrated
       ? (saveState.legacy === true
         ? (de ? 'migriert aus altem CPU-Stand' : 'migrated from legacy CPU state')
@@ -257,11 +280,11 @@ export function psxSystemRows(gfx, lang = 'en') {
       : null;
     saveStateText = version === null
       ? na
-      : `v${version}${blocks.length ? ` · ${blocks.length} blocks` : ''}${migratedLabel ? ` · ${migratedLabel}` : ''}`;
+      : `v${version}${blocks.length ? ` · ${blocks.length} blocks` : ''}${blockVersion === null ? '' : ` · ${de ? 'Blockversion' : 'block version'} ${blockVersion}`}${migratedLabel ? ` · ${migratedLabel}` : ''}`;
     const blockList = blocks.length ? blocks.join(', ') : na;
     saveStateDesc = de
-      ? `Kern-Save-State, Version ${version === null ? na : `v${version}`} mit ${blocks.length} Blöcken (${blockList}): inklusive 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM, Debug-Werten (Frame, Hash, Zähler, OT) sowie Timer, INTC, Pad, SIO und CD-ROM. Rewind-Ring mit einstellbarer Länge (Standard 300 Frames, bis 1800; Steuerung im System-Tab). v1–v4-Stände laden weiter und werden auf v5 migriert: fehlende Blöcke starten im Einschaltzustand, und der nächste saveState schreibt v5.${migrated ? ` ℹ Hinweis: Der zuletzt geladene Stand war ${saveState.legacy === true ? 'ein alter CPU-Stand ohne Versionsfeld' : `v${fromVersion ?? '?'}`} und wurde auf v${version ?? 5} migriert.` : ''}`
-      : `Core save state, version ${version === null ? na : `v${version}`} with ${blocks.length} blocks (${blockList}): includes 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM, debug values (frame, hash, counters, OT) plus timers, INTC, pad, SIO and CD-ROM. Rewind ring with adjustable length (default 300 frames, up to 1800; controls in the System tab). v1–v4 states still load and are migrated to v5: missing blocks use power-on defaults, and the next saveState writes v5.${migrated ? ` ℹ Note: the last loaded state was ${saveState.legacy === true ? 'a legacy CPU state without a version field' : `v${fromVersion ?? '?'}`} and was migrated to v${version ?? 5}.` : ''}`;
+      ? `Kern-Save-State, Version ${version === null ? na : `v${version}`} mit ${blocks.length} Blöcken (${blockList}) und Blockversion ${blockVersion === null ? na : blockVersion} (${blockVersionList}): inklusive 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM, Debug-Werten (Frame, Hash, Zähler, OT) sowie Timer, INTC, Pad, SIO und CD-ROM. Die neuen R49-Felder (8-Sektor-Ring, Fehlerzähler, Subchannel-Q, DMA3/DMA4-Zähler/Timing) sind optional; alte v4/v5-Stände laden mit Defaults (leerer Ring, Zähler 0, DMA3 wartet nicht, Q aus dem Image). v1–v4-Stände laden weiter und werden auf v5 migriert: fehlende Blöcke starten im Einschaltzustand, und der nächste saveState schreibt v5. Rewind-Ring mit einstellbarer Länge (Standard 300 Frames, bis 1800; Steuerung im System-Tab).${migrated ? ` ℹ Hinweis: Der zuletzt geladene Stand war ${saveState.legacy === true ? 'ein alter CPU-Stand ohne Versionsfeld' : `v${fromVersion ?? '?'}`} und wurde auf v${version ?? 5} migriert.` : ''}`
+      : `Core save state, version ${version === null ? na : `v${version}`} with ${blocks.length} blocks (${blockList}) and block version ${blockVersion === null ? na : blockVersion} (${blockVersionList}): includes 1 MiB VRAM/GPU, DMA, OT, 2 MiB RAM, debug values (frame, hash, counters, OT) plus timers, INTC, pad, SIO and CD-ROM. The new Round 49 fields (8-sector ring, error counters, subchannel Q, DMA3/DMA4 counters and timing) are optional; old v4/v5 states load with defaults (empty ring, counters 0, DMA3 not waiting, Q from the image). v1–v4 states still load and are migrated to v5: missing blocks use power-on defaults, and the next saveState writes v5. Rewind ring with adjustable length (default 300 frames, up to 1800; controls in the System tab).${migrated ? ` ℹ Note: the last loaded state was ${saveState.legacy === true ? 'a legacy CPU state without a version field' : `v${fromVersion ?? '?'}`} and was migrated to v${version ?? 5}.` : ''}`;
   } else if (saveState && saveState.supported === false) {
     saveStateDesc = de
       ? `Dieser Kern unterstützt keine Save-States (${na}, kein Fehler).`
@@ -272,14 +295,15 @@ export function psxSystemRows(gfx, lang = 'en') {
       : `The snapshot does not provide save-state data (${na}).`;
   }
   return [
-    ['Core', 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, TLB model (64 entries, 4 KiB–16 MiB, dual flags V/D/G, Random 8–63, KUSEG/KSEG2 translated; the real PS1 has no TLB), cache model (256 I-cache tags, BCC, IsC isolation, D-cache via scratchpad, 1 KiB scratchpad), GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus with RAM mirror and physical regions (scratchpad, I/O, BIOS, expansion 1-3), GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU, 4 SPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline, XA-ADPCM/CD-DA decoder, audio queue, Mute/Demute, ATV matrix), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output, CD input with AVOL/AVOLR 0x0080 = 100 %). One instruction = one cycle; no write queue or pipeline stalls.'],
-    ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS, no CD image loaded.`],
+    ['Core', 'R3000A · TLB (model) · cache · GTE (COP2) · GPU · DMA · timers · INTC · SIO · CD-ROM · SPU', 'systems/psx: MIPS-I interpreter, TLB model (64 entries, 4 KiB–16 MiB, dual flags V/D/G, Random 8–63, KUSEG/KSEG2 translated; the real PS1 has no TLB), cache model (256 I-cache tags, BCC, IsC isolation, D-cache via scratchpad, 1 KiB scratchpad), GTE/COP2 (32 data and 32 control registers, all 22 commands, UNR divide, FLAG/saturation, cycle count per command), 2 MiB RAM bus with RAM mirror and physical regions (scratchpad, I/O, BIOS, expansion 1-3), GPU (1 MiB VRAM, software rasteriser, 320×240 output), DMA controller (channels 2 GPU, 3 CD-ROM, 4 SPU and 6 OTC), three root counters/timers, INTC (I_STAT/I_MASK → Cause.IP2), DigitalPad and SIO0, CD-ROM controller (HSTS/index, result/parameter/data FIFOs, HINTMSK/HINTSTS, command set with sector pipeline, 8-sector read-ahead ring, EDC/ECC and subchannel-Q verification, XA-ADPCM/CD-DA decoder with 4-tap Gaussian resampling, audio queue, Mute/Demute, ATV matrix), SPU (24 ADPCM voices, ADSR, key on/off, loop/ENDX, noise LFSR, pitch modulation, reverb with 10 presets, transfer FIFO, IRQ9, 44.1 kHz stereo output, CD input with AVOL/AVOLR 0x0080 = 100 %). One instruction = one cycle; no write queue or pipeline stalls.'],
+    ['Program', programText, `Plain-text test program (${program && program.format ? program.format : NA}); no BIOS loaded.`],
+    ['CD image', cdImageText, cdImageDesc],
     ['GTE', 'present · GTE→GPU 3D chain (3d-*.hex)', 'ℹ GTE (COP2) computes with 32 data and 32 control registers, all 22 official commands, UNR/Newton-Raphson divide, FLAG/saturation and cycle count per command. ℹ GTE→GPU 3D chain since round 45 (frontend round 39): the 3d-*.hex programs project with RTPT/RTPS, filter with NCLIP and draw GP0 polygons (also via DMA2/ordering table) through the R39 GPU rasteriser; the GPU tab shows observed GP0 polygon commands and NCLIP results per frame (note, not an error). ℹ 3D model values (info, not hardware values): test camera H=128, TRZ=128, OFX=160<<16, OFY=120<<16; H/SZ3 overflow rule (only SZ3<=0 or H>=2*SZ3); SZ3→OT slot convention 15 - min(15, SZ3>>5); own 8×8 texture/CLUT pattern (tpage 0, CLUT at 16,8). The core supplies the frame hash, GPU counters and OT tracker since round 46 (live SHA-256 over the 320×240 framebuffer, shown in the GPU tab). ℹ GTE model values (info, not an error): synchronous execution in one CPU step (no pipeline stalls/CU2 gate), unknown opcode 1 cycle no-op, registers 15/28/29 read 0, register 31 reads the last command cycles, LZCR via readLzcr().'],
-    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA from the CD-ROM decoder are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %, capture buffers get the CD input before AVOL), external audio (BVOLL/BVOLR) stays silent, DMA channel 4 (SPU) moves RAM <-> SPU RAM in burst/block mode, reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit and linear resampling are model values, emphasis is detected but not filtered) and CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed, Mute/Demute and the ATV matrix (80h = 100 %) work, no DMA3, no EDC/ECC check, no subchannel Q; the frontend loads no CD image and runs no R41/R48 CD programs. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
+    ['Model limits', 'ℹ BIOS/HLE missing', 'ℹ Model limits, not errors: BIOS/HLE is not built yet. ℹ TLB model (info, not an error): the real PlayStation 1 has no TLB; this project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need; KUSEG/KSEG0/KSEG1 are direct-mapped on real hardware, KSEG2 is unused. ℹ Cache model (info, not an error): real PS1 has a 4 KiB I-cache and 1 KiB scratchpad; the model has 256 I-cache tags, BCC (reset 0001E988h), IsC isolation and D-cache via the scratchpad, no CACHE instruction (the R3000A has none) and no bus timing. ℹ GTE: see the GTE row; the GTE→GPU 3D chain (3d-*.hex) draws through GP0 and the GPU tab shows the observed polygons and NCLIP results plus the Round 46 core values (frame hash, counters, OT tracker; note, not an error). ℹ SPU model values (info, not an error): 768 CPU cycles per 44.1 kHz stereo sample, exact 512-entry Gaussian interpolation table, 39-tap FIR/20-tap upsampler reverb coefficients with 10 presets (PSX-SPX/DuckStation model, not a silicon measurement), transfer FIFO 32 CPU cycles/halfword, KON/KOFF applied every second sample; CD-DA/XA from the CD-ROM decoder are mixed when SPUCNT bit 0 is set (AVOL/AVOLR 0x0080 = 100 %, capture buffers get the CD input before AVOL), external audio (BVOLL/BVOLR) stays silent, DMA channel 4 (SPU) is timed (4 cycles/word, 16 cycles block overhead, 2 cycles per CPU bus conflict; model values) and DMA channel 3 (CD-ROM) copies the CD FIFO to RAM, reverb IRQs are not modelled. CD-ROM model values (info, not an error): timings 120/240/300/600 CPU cycles (2x sector 300), fixed Test-20h answer 99h,02h,01h,C3h, XA-ADPCM (18 sound groups, 4 filter pairs, mono/stereo, 37.8/18.9 kHz, 4 bit; 8 bit is a model path, 4-tap Gaussian resampling with the SPU 512-entry table instead of the 25-point zigzag, emphasis is detected but not filtered) and CDDA (588 stereo frames per sector, 44.1 kHz) are decoded and mixed, Mute/Demute and the ATV matrix (80h = 100 %) work; EDC (CRC-32 0xD8018001) and ECC (Reed-Solomon GF 0x11D, P/Q) are checked for Mode 1 and Form 1 (Form 2 only 4-byte EDC), subchannel Q is synthesised from track/LBA (no raw P-W subchannel), the 8-sector ring prefetches with overrun/flush counters and BFRD reloads the data view; the frontend loads the R41/R48/R49 test images from tests/psx/images/ and runs the twelve CD programs. Timer assumptions: dot clock is the video clock divided by N (10/8/7/5/4 for 256/320/368/512/640 px), HBlank every 2154 CPU cycles, IRQ pulse width 2 timer ticks; SIO0 ACK delay and /ACK pulse are 100 CPU cycles each. Display output is a fixed 320×240 RGB888 frame.'],
     ['TLB (model)', 'present · 64 entries · real PS1 has no TLB', 'ℹ TLB model note (not an error): the real PlayStation 1 has no TLB; KUSEG/KSEG0/KSEG1 are direct-mapped and TLB COP0 instructions are reserved. This project models a 64-entry TLB (4 KiB–16 MiB, dual flags V/D/G, Random 8–63) that old programs need, so KUSEG can translate and TLB exceptions can be tested. ℹ Model values: first match wins, no duplicate detection/TS shutdown, TLBP probes invalid entries too, Random counts down once per CPU step. The TLB tab shows all 64 entries and the COP0 register row live; the core does not track a last-used entry.'],
     ['Cache (model)', 'present · 256 I-cache tags · BCC · IsC', 'ℹ Cache model note (not an error): the real PS1 has a 4 KiB I-cache and a 1 KiB scratchpad. This project models 256 I-cache tag lines with tag address and 4 valid bits, BCC (reset 0001E988h, write mask FFFFFBBFh), IsC isolation (tag/I-cache data/D-cache) and D-cache via the scratchpad; the R3000A has no CACHE instruction, SwC is a no-op, and normal D-cache mode (BCC.RAM=0, DS=1) is a test-only model value. The Cache tab shows tags, BCC, IsC/CM and the last CPU address mapping live.'],
     ['Address mapping', 'virtual → physical → region (RAM, Scratchpad, I/O, BIOS, Expansion)', 'ℹ The cache snapshot maps the last CPU address using the same segment/TLB/cache rules as the CPU: KSEG0/KSEG1 direct, KUSEG/KSEG2 through the TLB model, FFFE0000h–FFFE01FFh Cache-Control internal, IsC accesses isolated to the cache, and physical addresses classified into RAM, Scratchpad, I/O, BIOS, Expansion 1-3 or unmapped.'],
-    ['BIOS/HLE / CD / EXE', 'ℹ not supported', 'ℹ No BIOS/HLE, no CD images (the frontend loads no images and does not run the R41 CD-ROM or R48 CD-audio/DMA4 programs that need the core-owned R41/R48 images), no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) that work without an image load.'],
+    ['BIOS/HLE / EXE', 'ℹ BIOS/HLE and EXE not supported', 'ℹ No BIOS/HLE, no PS-X EXE or ELF: only plain-text test programs (@origin + hex words) load, plus raw 2352-byte CD test images from tests/psx/images/ (R41 90 sectors, R48/R49 24 sectors) through the picker. The R41, R48 and R49 CD programs run in the frontend with these images; the image stays external to the save state.'],
     ['Save state', saveStateText, saveStateDesc],
     ['Input', 'keyboard · Gamepad API · DigitalPad 5A41', 'Keyboard arrows/WASD, Enter/Space, X/O/V/T and the standard Gamepad API drive the PSX DigitalPad on SIO0 port 1. Bytes move only while JOY_CTRL.1 (Select) and TXEN are active.'],
   ];
@@ -711,7 +735,7 @@ export function psxCdromRows(cdrom, lang = 'en') {
     hstsDesc = `HSTS bits: ADPBUSY ${bit(0x04) ? 'set' : 'clear'} · PRMEMPT ${bit(0x08) ? 'set' : 'clear'}`
       + ` · PRMWRDY ${bit(0x10) ? 'set' : 'clear'} · RSLRRDY ${bit(0x20) ? 'set' : 'clear'}`
       + ` · DRQSTS ${bit(0x40) ? 'set' : 'clear'} · BUSYSTS ${bit(0x80) ? 'set' : 'clear'} (BUSYSTS is never set by the core).`
-      + ' 1F801800h reads HSTS; writes only store bits 0-1 (bank), upper bits are ignored and counted.';
+      + ' 1F801800h reads HSTS; writes only store bits 0-1 (bank), upper bits are ignored and counted. DRQSTS (bit 6) is set while the data FIFO holds unread bytes (BFRD loaded, see CD data path table).';
   }
 
   let irqText = na;
@@ -822,7 +846,11 @@ export function psxCdromRows(cdrom, lang = 'en') {
       : na, subheader
       ? `Submode bits: ${CDROM_SUBMODE_BITS.filter(([, mask]) => (sector.submode & mask) !== 0).map(([name]) => name).join(', ') || 'none'} · Form ${isNum(sector.form) ? sector.form : NA}.`
       : 'No subheader bytes in the core sector state (Mode 1 sectors carry header bytes only).']);
-    rows.push(['Sector', `LBA ${isNum(sector.lba) ? sector.lba : NA} · track ${isNum(sector.trackNumber) ? sector.trackNumber : NA} · Mode ${isNum(sector.mode) ? sector.mode : NA} · Form ${isNum(sector.form) ? sector.form : NA}${sector.viewName ? ` · view ${sector.viewName}` : ''}${isNum(sector.size) ? ` · ${sector.size} B` : ''}`, `Decoded sector held by the core; IdError ${sector.idError === true ? 'set' : sector.idError === false ? 'clear' : NA}.`]);
+    const checkFlag = (value) => value === true ? 'ok' : value === false ? 'failed' : NA;
+    const lastEdc = sector.edcOk === undefined || sector.edcOk === null ? NA : checkFlag(sector.edcOk);
+    const lastEcc = sector.eccOk === undefined || sector.eccOk === null ? NA : checkFlag(sector.eccOk);
+    const lastQ = sector.subchannelCrcOk === undefined || sector.subchannelCrcOk === null ? NA : checkFlag(sector.subchannelCrcOk);
+    rows.push(['Sector', `LBA ${isNum(sector.lba) ? sector.lba : NA} · track ${isNum(sector.trackNumber) ? sector.trackNumber : NA} · Mode ${isNum(sector.mode) ? sector.mode : NA} · Form ${isNum(sector.form) ? sector.form : NA}${sector.viewName ? ` · view ${sector.viewName}` : ''}${isNum(sector.size) ? ` · ${sector.size} B` : ''}`, `Decoded sector held by the core; IdError ${sector.idError === true ? 'set' : sector.idError === false ? 'clear' : NA}. Round 49 checks: EDC ${lastEdc} · ECC ${lastEcc} · data error ${sector.dataError === true ? 'yes' : sector.dataError === false ? 'no' : NA} · subchannel Q CRC ${lastQ}.`]);
   }
 
   const status = c && isNum(c.status) ? (c.status & 0xff) : null;
@@ -843,14 +871,16 @@ export function psxCdromRows(cdrom, lang = 'en') {
     : na, c && c.seeking
     ? `Seeking: ${c.seeking.logical ? 'SeekL' : 'SeekP'} to LBA ${isNum(c.seeking.targetLba) ? c.seeking.targetLba : NA}${isNum(c.seeking.errorCode) ? ` · error code 0x${hex2(c.seeking.errorCode)}` : ''}.`
     : 'Logical LBA from Setloc, the current seek/read position and the last delivered sector LBA.']);
-  rows.push(['Disc image', imageLoaded === null ? na : imageLoaded ? 'loaded' : 'none loaded', 'The frontend loads no CD images or BIOS data. The core-owned R41 and R48 test images (tests/psx/images/polycore-r41-cd.img, tests/psx/images/polycore-r48-cd.img) are not loaded, so the R41 CD-ROM programs and the three R48 CD-audio/DMA4 programs (cd-xa.hex, cd-cdda.hex, dma4.hex) are not run; commands that need a disc answer with errors (80h/40h).']);
+  rows.push(['Disc image', imageLoaded === null ? na : imageLoaded ? 'loaded' : 'none loaded', imageLoaded
+    ? 'Raw 2352-byte CD test image loaded in the core from tests/psx/images/ (R41 90 sectors, R48/R49 24 sectors); the picker loads the matching image automatically when an R41/R48/R49 program starts or when a CD-image entry is clicked (Round 43). No BIOS is loaded. The image stays external to the save state; the System tab shows file, sectors and tracks.'
+    : 'No CD image is loaded right now. The picker loads the core-owned test images from tests/psx/images/ (R41: polycore-r41-cd.img, R48: polycore-r48-cd.img, R49: polycore-r49-cd.img) on click or automatically when an R41/R48/R49 program starts; commands that need a disc answer with errors (80h/40h).']);
   rows.push(['Counters', counters
     ? `commands ${intOrNa(counters.commands)} · command writes ${intOrNa(counters.commandWrites)} · responses ${intOrNa(counters.responses)} · sectors ${intOrNa(counters.sectorsDelivered)}`
     : na, counters
     ? `Filtered ${intOrNa(counters.sectorsFiltered)} · XA-ADPCM stub ${intOrNa(counters.xaAdpcmStubSectors)} · CDDA stub starts ${intOrNa(counters.audioStubStarts)} · data bytes read ${intOrNa(counters.dataBytesRead)} · ignored busy writes ${intOrNa(counters.ignoredBusyWrites)} · unknown commands ${intOrNa(counters.unknownCommands)}.`
     : 'The snapshot does not provide CD-ROM counters.']);
   rows.push(['Last message', c ? (typeof c.lastMessage === 'string' && c.lastMessage ? c.lastMessage : 'none') : na, 'Last note or model warning recorded by the CD-ROM core.']);
-  rows.push(['Unavailable', na, `Not available in this model or frontend: ${na} for disc image loading (the frontend runs no R41/R48 CD programs), DMA channel 3 (stays a DMA stub), EDC/ECC verification, subchannel Q, the 8-sector buffer ring and HC05 firmware quirks. CD audio (XA-ADPCM, CD-DA, Mute/Demute, ATV, CD volume) and DMA channel 4 work in the core since Round 48 and are shown in the CD audio table below. XA emphasis is detected but not filtered, 8-bit XA and linear resampling are model values, the hardware 25-point zigzag resampler / audio FIFO overrun model are not modelled, and external audio (BVOLL/BVOLR) stays silent.`]);
+  rows.push(['Unavailable', na, `Not available in this model: ${na} for raw P-W subchannel data (subchannel Q is synthesised from track/LBA), ISO9660/multi-session and shell/door/focus/spin-up/detect delays, HC05 firmware quirks, DMA3 per-cycle timing, DMA4 chopping/CPU stall/priority/FIFO back-pressure, the hardware 25-point zigzag resampler and audio FIFO overrun model, the XA emphasis filter (emphasis is detected only), and external audio (BVOLL/BVOLR stays silent). Round 49 works and is shown below: EDC (CRC-32 0xD8018001) and ECC (Reed-Solomon GF 0x11D, P/Q) for Mode 1 and Mode 2 Form 1 (Form 2 only 4-byte EDC), subchannel Q with CRC-16 0x1021, the 8-sector read-ahead ring with overrun/flush counters, BFRD/DRQSTS, DMA3 (CD FIFO to RAM) and timed DMA4 (4 cycles/word, 16 cycles block overhead, 2 cycles per CPU bus conflict: model values). CD audio and DMA4 are in the CD audio table; ring, BFRD/DRQSTS, error counters, subchannel Q and DMA3 are in the CD data path table below.`]);
   return rows;
 }
 
@@ -952,8 +982,8 @@ export function psxCdAudioRows(gfx, lang = 'en') {
       const emphText = coding.emphasis ? 'emphasis detected (not filtered)' : 'no emphasis';
       xaFormatText = `${modeText} · ${rateText} · ${depthText} · ${emphText}`;
       xaFormatDesc = de
-        ? `Coding-Info-Byte 3 des Subheaders (0x${coding.codingInfo === undefined ? NA : hex2Of(coding.codingInfo)}): Bits 0–1 Mono/Stereo ${modeText} · Bit 2 Rate ${rateText} (37,8 kHz = 0, 18,9 kHz = 1) · Bits 4–5 Bittiefe ${depthText}${coding.reservedMode || coding.reservedBitDepth || coding.reservedBit7 ? ' · reservierte Coding-Bits gesetzt' : ''} · Bit 6 ${emphText}. Der Kern resampelt linear auf 44,1 kHz (7/6 bzw. 7/3) – Modellwert, kein Hardware-25-Punkt-Zigzag; 8-Bit-XA ist ein Modellpfad.`
-        : `Subheader coding-info byte 3 (0x${coding.codingInfo === undefined ? NA : hex2Of(coding.codingInfo)}): bits 0–1 mono/stereo ${modeText} · bit 2 rate ${rateText} (37.8 kHz = 0, 18.9 kHz = 1) · bits 4–5 bit depth ${depthText}${coding.reservedMode || coding.reservedBitDepth || coding.reservedBit7 ? ' · reserved coding bits set' : ''} · bit 6 ${emphText}. The core resamples linearly to 44.1 kHz (7/6 and 7/3) – a model value, not the hardware 25-point zigzag; 8-bit XA is a model path.`;
+        ? `Coding-Info-Byte 3 des Subheaders (0x${coding.codingInfo === undefined ? NA : hex2Of(coding.codingInfo)}): Bits 0–1 Mono/Stereo ${modeText} · Bit 2 Rate ${rateText} (37,8 kHz = 0, 18,9 kHz = 1) · Bits 4–5 Bittiefe ${depthText}${coding.reservedMode || coding.reservedBitDepth || coding.reservedBit7 ? ' · reservierte Coding-Bits gesetzt' : ''} · Bit 6 ${emphText}. Der Kern resampelt mit dem 4-Tap-Gauss-Resampler (512er-Tabelle des SPU, Phase floor(frac*256), >>15, Clamp; Raten 7/6 bzw. 7/3) auf 44,1 kHz – Modellwert, kein Hardware-25-Punkt-Zigzag; 8-Bit-XA ist ein Modellpfad.`
+        : `Subheader coding-info byte 3 (0x${coding.codingInfo === undefined ? NA : hex2Of(coding.codingInfo)}): bits 0–1 mono/stereo ${modeText} · bit 2 rate ${rateText} (37.8 kHz = 0, 18.9 kHz = 1) · bits 4–5 bit depth ${depthText}${coding.reservedMode || coding.reservedBitDepth || coding.reservedBit7 ? ' · reserved coding bits set' : ''} · bit 6 ${emphText}. The core resamples with the 4-tap Gaussian resampler (SPU 512-entry table, phase floor(frac*256), >>15, clamp; rates 7/6 and 7/3) to 44.1 kHz – a model value, not the hardware 25-point zigzag; 8-bit XA is a model path.`;
     }
   }
 
@@ -1036,8 +1066,8 @@ export function psxCdAudioRows(gfx, lang = 'en') {
       const remaining = isNum(ch4.remainingWords) ? `${Math.trunc(ch4.remainingWords)} words` : NA;
       dmaText = `ch4 (SPU) · MADR 0x${isNum(ch4.madr) ? hex8(ch4.madr) : NA} · BCR 0x${isNum(ch4.bcr) ? hex8(ch4.bcr) : NA} · CHCR 0x${isNum(ch4.chcr) ? hex8(ch4.chcr) : NA} · ${syncText} · ${dir || NA} · start ${yesNo(boolOrNa(ch4.start))} · remaining ${remaining}`;
       dmaDesc = de
-        ? `DMA-Kanal 4 (SPU) Register 1F8010C0h (MADR4) / C4h (BCR4) / C8h (CHCR4): CHCR Bit 0 = Richtung (1 = RAM→SPU, 0 = SPU→RAM), Bits 9–10 SyncMode (0 Burst mit BC Wörtern, 1 Block/Request mit BS×BA Wörtern), Bit 24 Start, Bit 28 Trigger; 32-Bit-Wörter gehen als zwei Halfwords über TSA (transferAddress += 2). Der Kanal wartet mit gesetztem Start, wenn SPUCNT-Transfermodus (Bits 4–5) nicht 2 (Write) bzw. 3 (Read) ist: waitingForSpu ${yesNo(d ? boolOrNa(d.waitingForSpu) : null)} · letzte Meldung ${d.lastMessage ? `„${d.lastMessage}“` : 'keine'}. DPCR 0x${hex8(d.dpcr ?? 0)} · Kanal in DPCR ${yesNo(ch4.dpcrEnabled)}.`
-        : `DMA channel 4 (SPU) registers 1F8010C0h (MADR4) / C4h (BCR4) / C8h (CHCR4): CHCR bit 0 = direction (1 = RAM→SPU, 0 = SPU→RAM), bits 9–10 SyncMode (0 burst with BC words, 1 block/request with BS×BA words), bit 24 start, bit 28 trigger; 32-bit words go through TSA as two halfwords (transferAddress += 2). The channel waits with start set while SPUCNT transfer mode (bits 4–5) is not 2 (write) or 3 (read): waitingForSpu ${yesNo(d ? boolOrNa(d.waitingForSpu) : null)} · last message ${d.lastMessage ? `"${d.lastMessage}"` : 'none'}. DPCR 0x${hex8(d.dpcr ?? 0)} · channel enabled in DPCR ${yesNo(ch4.dpcrEnabled)}.`;
+        ? `DMA-Kanal 4 (SPU) Register 1F8010C0h (MADR4) / C4h (BCR4) / C8h (CHCR4): CHCR Bit 0 = Richtung (1 = RAM→SPU, 0 = SPU→RAM), Bits 9–10 SyncMode (0 Burst mit BC Wörtern, 1 Block/Request mit BS×BA Wörtern), Bit 24 Start, Bit 28 Trigger; 32-Bit-Wörter gehen als zwei Halfwords über TSA (transferAddress += 2). Seit Runde 49 getimt: 4 Zyklen je Wort, 16 Zyklen Block-Overhead, 2 Zyklen je CPU-Buskonflikt auf RAM/SPU (Modellwerte), DICR-Flag pro Slice im Request-Modus. Der Kanal wartet mit gesetztem Start, wenn SPUCNT-Transfermodus (Bits 4–5) nicht 2 (Write) bzw. 3 (Read) ist: waitingForSpu ${yesNo(d ? boolOrNa(d.waitingForSpu) : null)} · letzte Meldung ${d.lastMessage ? `„${d.lastMessage}“` : 'keine'}. DPCR 0x${hex8(d.dpcr ?? 0)} · Kanal in DPCR ${yesNo(ch4.dpcrEnabled)}.`
+        : `DMA channel 4 (SPU) registers 1F8010C0h (MADR4) / C4h (BCR4) / C8h (CHCR4): CHCR bit 0 = direction (1 = RAM→SPU, 0 = SPU→RAM), bits 9–10 SyncMode (0 burst with BC words, 1 block/request with BS×BA words), bit 24 start, bit 28 trigger; 32-bit words go through TSA as two halfwords (transferAddress += 2). Timed since Round 49: 4 cycles per word, 16 cycles block overhead, 2 cycles per CPU bus conflict on RAM/SPU (model values), DICR flag per slice in request mode. The channel waits with start set while SPUCNT transfer mode (bits 4–5) is not 2 (write) or 3 (read): waitingForSpu ${yesNo(d ? boolOrNa(d.waitingForSpu) : null)} · last message ${d.lastMessage ? `"${d.lastMessage}"` : 'none'}. DPCR 0x${hex8(d.dpcr ?? 0)} · channel enabled in DPCR ${yesNo(ch4.dpcrEnabled)}.`;
     }
   }
 
@@ -1047,10 +1077,10 @@ export function psxCdAudioRows(gfx, lang = 'en') {
     : `DMA4 counters ${na}: the snapshot does not provide DMA counters.`;
   if (d && d.counters && typeof d.counters === 'object') {
     const dc = d.counters;
-    dmaCountersText = `words ${intOrNa(dc.spuWords)} · blocks ${intOrNa(dc.spuBlocks)} · transfers ${intOrNa(dc.spuTransfers)}`;
+    dmaCountersText = `words ${intOrNa(dc.spuWords)} · blocks ${intOrNa(dc.spuBlocks)} · transfers ${intOrNa(dc.spuTransfers)} · cycles ${intOrNa(dc.spuCycles)} · bus conflicts ${intOrNa(dc.spuBusConflicts)}`;
     dmaCountersDesc = de
-      ? `Kumulative DMA4-Zähler des Kerns seit Reset: übertragene Wörter ${intOrNa(dc.spuWords)} · Blöcke ${intOrNa(dc.spuBlocks)} · Transfers ${intOrNa(dc.spuTransfers)}. Im Blockmodus zählt jeder Block (BS Wörter), im Burstmodus ein Block je Transfer; Wörter werden als 32-Bit-Wörter gezählt (2 Halfwords je Wort).`
-      : `Cumulative DMA4 counters of the core since reset: words transferred ${intOrNa(dc.spuWords)} · blocks ${intOrNa(dc.spuBlocks)} · transfers ${intOrNa(dc.spuTransfers)}. Block mode counts each block (BS words), burst mode one block per transfer; words are counted as 32-bit words (2 halfwords per word).`;
+      ? `Kumulative DMA4-Zähler des Kerns seit Reset: übertragene Wörter ${intOrNa(dc.spuWords)} · Blöcke ${intOrNa(dc.spuBlocks)} · Transfers ${intOrNa(dc.spuTransfers)} · getimte Zyklen ${intOrNa(dc.spuCycles)} · CPU-Buskonflikte ${intOrNa(dc.spuBusConflicts)}. Im Blockmodus zählt jeder Block (BS Wörter), im Burstmodus ein Block je Transfer; Wörter werden als 32-Bit-Wörter gezählt (2 Halfwords je Wort). Timing-Modellwerte: 4 Zyklen je Wort, 16 je Block/Slice, 2 je CPU-Zugriff auf RAM oder SPU während aktivem DMA4.`
+      : `Cumulative DMA4 counters of the core since reset: words transferred ${intOrNa(dc.spuWords)} · blocks ${intOrNa(dc.spuBlocks)} · transfers ${intOrNa(dc.spuTransfers)} · timed cycles ${intOrNa(dc.spuCycles)} · CPU bus conflicts ${intOrNa(dc.spuBusConflicts)}. Block mode counts each block (BS words), burst mode one block per transfer; words are counted as 32-bit words (2 halfwords per word). Timing model values: 4 cycles per word, 16 per block/slice, 2 per CPU access to RAM or SPU while DMA4 is active.`;
   }
 
   let dmaIrqText = na;
@@ -1089,6 +1119,168 @@ export function psxCdAudioRows(gfx, lang = 'en') {
     ['DMA4 transfer', dmaText, dmaDesc],
     ['DMA4 counters', dmaCountersText, dmaCountersDesc],
     ['DMA4 IRQ', dmaIrqText, dmaIrqDesc],
+  ];
+}
+
+/**
+ * CD data path rows (Round 43 / core Round 49) for the existing CD-ROM tab:
+ * 8-sector read-ahead ring (fill level, LBAs, overruns/skips/flushes), BFRD /
+ * DRQSTS, EDC/ECC/sector/Q-CRC error counters with the last sector check,
+ * synthesised subchannel Q (track, index, LBAs, relative/absolute MSF, CRC
+ * status) and DMA3 (CD FIFO to RAM) transfer/counters. DMA4 counters live in
+ * the CD audio table. Everything comes live from the core snapshot; missing
+ * data reads "not available" / "nicht verfügbar".
+ */
+export function psxCdDataPathRows(gfx, lang = 'en') {
+  const na = naFor(lang);
+  const intOrNa = (value) => (isNum(value) ? String(Math.trunc(value)) : na);
+  const hexOrNa = (value, digits = 8) => (isNum(value) ? `0x${(value >>> 0).toString(16).padStart(digits, '0').slice(-digits)}` : na);
+  const de = naFor(lang) !== NA;
+  const source = gfx && typeof gfx === 'object' ? gfx : null;
+  const c = source && source.cdrom && typeof source.cdrom === 'object' ? source.cdrom : null;
+  const d = source && source.dma && typeof source.dma === 'object' ? source.dma : null;
+  const counters = c && c.counters && typeof c.counters === 'object' ? c.counters : null;
+  const yesNo = (value) => value === null || value === undefined ? na : value ? (de ? 'ja' : 'yes') : (de ? 'nein' : 'no');
+  const status = (value, okWord, failWord) => value === true ? okWord : value === false ? failWord : na;
+  const byteList = (bytes) => (Array.isArray(bytes) ? bytes.map((b) => `0x${hex2(b & 0xff)}`).join(' ') : null);
+  const bcdMsf = (bytes) => {
+    if (!Array.isArray(bytes) || bytes.length < 3) return na;
+    const bcd = (v) => { const b = v & 0xff; return ((b >>> 4) * 10) + (b & 0x0f); };
+    const m = bytes.map((v) => String(bcd(v)).padStart(2, '0'));
+    return `${m[0]}:${m[1]}:${m[2]}`;
+  };
+
+  // ---- 8-sector read-ahead ring.
+  const ring = c && c.ring && typeof c.ring === 'object' ? c.ring : null;
+  let ringText = na;
+  let ringDesc = de
+    ? `Ringzustand ${na}: der Snapshot enthält keine Ring-Angaben.`
+    : `Ring state ${na}: the snapshot does not provide ring data.`;
+  if (ring) {
+    ringText = de
+      ? `${intOrNa(ring.length)} / ${intOrNa(ring.capacity)} Sektoren · Überläufe ${intOrNa(ring.overruns)} · übersprungen ${intOrNa(ring.sectorsSkipped)} · Flushes ${intOrNa(ring.flushes)}`
+      : `${intOrNa(ring.length)} / ${intOrNa(ring.capacity)} sectors · overruns ${intOrNa(ring.overruns)} · skipped ${intOrNa(ring.sectorsSkipped)} · flushes ${intOrNa(ring.flushes)}`;
+    ringDesc = de
+      ? `8-Sektor-Read-Ahead-Ring des CD-ROM-Controllers (Runde 49): Füllstand ${intOrNa(ring.length)} / ${intOrNa(ring.capacity)} Sektoren (frei ${intOrNa(ring.free)}) · insgesamt gepuffert ${intOrNa(ring.sectorsBuffered)} · Überläufe ${intOrNa(ring.overruns)} · übersprungene Sektoren ${intOrNa(ring.sectorsSkipped)} · Flushes ${intOrNa(ring.flushes)}${ring.overrun ? ' · Überlauf aufgetreten' : ''}. Read-Ahead füllt den Ring im Hintergrund im Sektortakt (600 Zyklen); ein Überlauf verwirft den ältesten ungelesenen Sektor und zählt ihn; Mode-/Filterwechsel leeren den Ring und lesen ab dem frühesten gepufferten LBA neu. Modell: kein HC05-Puffer, keine Shell-/Door-Delays.`
+      : `8-sector read-ahead ring of the CD-ROM controller (Round 49): fill ${intOrNa(ring.length)} / ${intOrNa(ring.capacity)} sectors (free ${intOrNa(ring.free)}) · buffered total ${intOrNa(ring.sectorsBuffered)} · overruns ${intOrNa(ring.overruns)} · skipped sectors ${intOrNa(ring.sectorsSkipped)} · flushes ${intOrNa(ring.flushes)}${ring.overrun ? ' · overrun occurred' : ''}. Read-ahead fills the ring in the background at the sector period (600 cycles); an overrun drops and counts the oldest unread sector; mode/filter switches flush the ring and re-read from the earliest buffered LBA. Model: no HC05 buffer, no shell/door delays.`;
+  }
+  let ringContentsText = na;
+  let ringContentsDesc = de
+    ? `Ringinhalt ${na}: der Snapshot enthält keine Ring-Angaben.`
+    : `Ring contents ${na}: the snapshot does not provide ring data.`;
+  if (ring) {
+    const lbas = Array.isArray(ring.lbas) ? ring.lbas : [];
+    const lbaText = lbas.length ? lbas.map((lba) => (isNum(lba) ? String(lba) : na)).join(', ') : (de ? 'leer' : 'empty');
+    ringContentsText = de
+      ? `LBAs [${lbaText}] · nächster Read-LBA ${intOrNa(ring.nextReadLba)} · Pending-LBA ${intOrNa(ring.pendingLba)} · erschöpft ${yesNo(ring.exhausted === true)}`
+      : `LBAs [${lbaText}] · next read LBA ${intOrNa(ring.nextReadLba)} · pending LBA ${intOrNa(ring.pendingLba)} · exhausted ${yesNo(ring.exhausted === true)}`;
+    ringContentsDesc = de
+      ? `Gepufferte Sektor-LBAs im Ring (ältester zuerst): [${lbaText}] · nächster Read-Ahead-LBA ${intOrNa(ring.nextReadLba)} · wartender präsentierter Sektor (pendingDataSector) LBA ${intOrNa(ring.pendingLba)} · Ring erschöpft ${yesNo(ring.exhausted === true)}. Der zuerst präsentierte Sektor bleibt außerhalb des Rings als pendingDataSector erhalten; GetlocL nutzt den präsentierten Sektor (lastSectorInfo).`
+      : `Buffered sector LBAs in the ring (oldest first): [${lbaText}] · next read-ahead LBA ${intOrNa(ring.nextReadLba)} · waiting presented sector (pendingDataSector) LBA ${intOrNa(ring.pendingLba)} · ring exhausted ${yesNo(ring.exhausted === true)}. The first presented sector stays outside the ring as pendingDataSector; GetlocL uses the presented sector (lastSectorInfo).`;
+  }
+
+  // ---- BFRD / DRQSTS.
+  const req = c && c.dataRequest && typeof c.dataRequest === 'object' ? c.dataRequest : null;
+  let bfrdText = na;
+  let bfrdDesc = de
+    ? `BFRD/DRQSTS ${na}: der Snapshot enthält keine CD-ROM-Daten-FIFO-Angaben.`
+    : `BFRD/DRQSTS ${na}: the snapshot does not provide CD-ROM data FIFO data.`;
+  if (req) {
+    const drqsts = typeof req.drqsts === 'boolean' ? req.drqsts : (c && typeof c.drqsts === 'boolean' ? c.drqsts : null);
+    bfrdText = de
+      ? `DRQSTS ${yesNo(drqsts)} · FIFO ${intOrNa(req.pos)}/${intOrNa(req.size)} B · Rest ${intOrNa(req.remainingBytes)} B · BFRD-Reloads ${intOrNa(req.bfrdReloads)} · Mid-Sector-Writes ${intOrNa(req.bfrdMidSectorWrites)}`
+      : `DRQSTS ${yesNo(drqsts)} · FIFO ${intOrNa(req.pos)}/${intOrNa(req.size)} B · remaining ${intOrNa(req.remainingBytes)} B · BFRD reloads ${intOrNa(req.bfrdReloads)} · mid-sector writes ${intOrNa(req.bfrdMidSectorWrites)}`;
+    bfrdDesc = de
+      ? `BFRD (HCHPCTL 1F801803h Bit 7, Bank 0) und DRQSTS (HSTS Bit 6): DRQSTS ${yesNo(drqsts)} · Daten-FIFO ${req.dataActive ? `aktiv, Position ${intOrNa(req.pos)}/${intOrNa(req.size)} B, noch ${intOrNa(req.remainingBytes)} B, Sektor-LBA ${isNum(req.lba) ? req.lba : na}` : 'inaktiv'} · wartender Sektor (pendingData) ${yesNo(req.pendingData === true)}. BFRD lädt die Datensicht (800h/918h/924h) neu: Reloads ${intOrNa(req.bfrdReloads)} · BFRD mitten im Sektor wirkungslos und gezählt: ${intOrNa(req.bfrdMidSectorWrites)}. Nach dem letzten Byte lädt BFRD denselben Sektor erneut; DMA3 wartet auf DRQSTS/BFRD.`
+      : `BFRD (HCHPCTL 1F801803h bit 7, bank 0) and DRQSTS (HSTS bit 6): DRQSTS ${yesNo(drqsts)} · data FIFO ${req.dataActive ? `active, position ${intOrNa(req.pos)}/${intOrNa(req.size)} B, ${intOrNa(req.remainingBytes)} B left, sector LBA ${isNum(req.lba) ? req.lba : na}` : 'inactive'} · pending sector (pendingData) ${yesNo(req.pendingData === true)}. BFRD (re)loads the data view (800h/918h/924h): reloads ${intOrNa(req.bfrdReloads)} · BFRD mid-sector ignored and counted: ${intOrNa(req.bfrdMidSectorWrites)}. After the last byte BFRD reloads the same sector; DMA3 waits for DRQSTS/BFRD.`;
+  }
+
+  // ---- EDC/ECC/Q-CRC error counters and last sector check.
+  let errorsText = na;
+  let errorsDesc = de
+    ? `Fehlerzähler ${na}: der Snapshot enthält keine CD-ROM-Zähler.`
+    : `Error counters ${na}: the snapshot does not provide CD-ROM counters.`;
+  if (counters) {
+    const check = c && c.lastSectorCheck && typeof c.lastSectorCheck === 'object' ? c.lastSectorCheck : null;
+    const ok = de ? 'ok' : 'ok';
+    const fail = de ? 'fehlgeschlagen' : 'failed';
+    const checkText = check
+      ? (de
+        ? ` · letzter Sektor LBA ${isNum(check.lba) ? check.lba : na}: EDC ${status(check.edcOk, ok, fail)} · ECC ${status(check.eccOk, ok, fail)} · Datenfehler ${yesNo(check.dataError === true)} · Q-CRC ${status(check.subchannelCrcOk, ok, fail)}`
+        : ` · last sector LBA ${isNum(check.lba) ? check.lba : na}: EDC ${status(check.edcOk, ok, fail)} · ECC ${status(check.eccOk, ok, fail)} · data error ${yesNo(check.dataError === true)} · Q CRC ${status(check.subchannelCrcOk, ok, fail)}`)
+      : '';
+    errorsText = de
+      ? `EDC ${intOrNa(counters.edcErrors)} · ECC ${intOrNa(counters.eccErrors)} · Sektordaten ${intOrNa(counters.sectorDataErrors)} · Q-CRC ${intOrNa(counters.subchannelQCrcErrors)}${checkText}`
+      : `EDC ${intOrNa(counters.edcErrors)} · ECC ${intOrNa(counters.eccErrors)} · sector data ${intOrNa(counters.sectorDataErrors)} · Q CRC ${intOrNa(counters.subchannelQCrcErrors)}${checkText}`;
+    errorsDesc = de
+      ? `Kumulative Fehlerzähler des CD-Datenpfads (Runde 49): EDC-Fehler ${intOrNa(counters.edcErrors)} · ECC-Fehler ${intOrNa(counters.eccErrors)} · Sektor-Datenfehler ${intOrNa(counters.sectorDataErrors)} (EDC oder ECC ungültig, DataReady-Statusbit0 ERROR) · Subchannel-Q-CRC-Fehler ${intOrNa(counters.subchannelQCrcErrors)}. Letzter präsentierter Sektor: LBA ${isNum(c?.lastSectorCheck?.lba) ? c.lastSectorCheck.lba : na} · EDC ${status(c?.lastSectorCheck?.edcOk, ok, fail)} · ECC ${status(c?.lastSectorCheck?.eccOk, ok, fail)} · Datenfehler ${yesNo(c?.lastSectorCheck?.dataError === true)}. Geprüft: Mode 1 und Mode 2 Form 1 mit EDC (CRC-32 0xD8018001) und ECC (Reed-Solomon GF 0x11D, P 86×24 / Q 52×43); Form 2 nur 4-Byte-EDC, kein ECC; Audio-Sektoren ohne EDC/ECC. Der Sektor bleibt trotz Fehler lesbar.`
+      : `Cumulative error counters of the CD data path (Round 49): EDC errors ${intOrNa(counters.edcErrors)} · ECC errors ${intOrNa(counters.eccErrors)} · sector data errors ${intOrNa(counters.sectorDataErrors)} (EDC or ECC invalid, DataReady status bit 0 ERROR) · subchannel Q CRC errors ${intOrNa(counters.subchannelQCrcErrors)}. Last presented sector: LBA ${isNum(c?.lastSectorCheck?.lba) ? c.lastSectorCheck.lba : na} · EDC ${status(c?.lastSectorCheck?.edcOk, ok, fail)} · ECC ${status(c?.lastSectorCheck?.eccOk, ok, fail)} · data error ${yesNo(c?.lastSectorCheck?.dataError === true)}. Checked: Mode 1 and Mode 2 Form 1 with EDC (CRC-32 0xD8018001) and ECC (Reed-Solomon GF 0x11D, P 86×24 / Q 52×43); Form 2 4-byte EDC only, no ECC; audio sectors have no EDC/ECC. The sector stays readable despite an error.`;
+  }
+
+  // ---- Subchannel Q (synthesised from track/LBA).
+  const q = c && c.subchannelQ && typeof c.subchannelQ === 'object' ? c.subchannelQ : null;
+  let qText = na;
+  let qDesc = de
+    ? `Subchannel-Q ${na}: kein Sektor präsentiert oder kein Image geladen.`
+    : `Subchannel Q ${na}: no presented sector or no image loaded.`;
+  if (q) {
+    const crc = status(q.crcOk, de ? 'ok' : 'ok', de ? 'fehlgeschlagen' : 'failed');
+    qText = de
+      ? `LBA ${isNum(q.lba) ? q.lba : na} · Track ${isNum(q.track) ? q.track : na} · Index ${isNum(q.index) ? q.index : na} · Q-CRC ${crc} · ${byteList(q.bytes) || na}`
+      : `LBA ${isNum(q.lba) ? q.lba : na} · track ${isNum(q.track) ? q.track : na} · index ${isNum(q.index) ? q.index : na} · Q CRC ${crc} · ${byteList(q.bytes) || na}`;
+    qDesc = de
+      ? `Subchannel-Q des präsentierten Sektors (LBA ${isNum(q.lba) ? q.lba : na}, Track ${isNum(q.track) ? q.track : na}, Index ${isNum(q.index) ? q.index : na}): 12 Byte = Control/ADR ${hexOrNa(q.controlAdr, 2)} · TNO/Index (BCD) · relative MSF ${bcdMsf(q.relativeBcd)} · absolute MSF ${bcdMsf(q.absoluteBcd)} · CRC-16 (0x1021, big-endian Byte 9/10) · Byte 11 = 0 · CRC-Status ${crc}. Q wird aus Track/LBA synthetisiert (kein rohes P-W-Subchannel); GetlocP liefert Q-Bytes 1..8 [${Array.isArray(q.locP) ? q.locP.map((b) => hex2(b & 0xff)).join(' ') : na}] · Q-CRC-Fehlerzähler ${intOrNa(counters?.subchannelQCrcErrors)}.`
+      : `Subchannel Q of the presented sector (LBA ${isNum(q.lba) ? q.lba : na}, track ${isNum(q.track) ? q.track : na}, index ${isNum(q.index) ? q.index : na}): 12 bytes = control/ADR ${hexOrNa(q.controlAdr, 2)} · TNO/index (BCD) · relative MSF ${bcdMsf(q.relativeBcd)} · absolute MSF ${bcdMsf(q.absoluteBcd)} · CRC-16 (0x1021, big-endian bytes 9/10) · byte 11 = 0 · CRC status ${crc}. Q is synthesised from track/LBA (no raw P-W subchannel); GetlocP returns Q bytes 1..8 [${Array.isArray(q.locP) ? q.locP.map((b) => hex2(b & 0xff)).join(' ') : na}] · Q CRC error counter ${intOrNa(counters?.subchannelQCrcErrors)}.`;
+  }
+
+  // ---- DMA3 (CD FIFO -> RAM).
+  const channels = d && Array.isArray(d.channels) ? d.channels : null;
+  const ch3 = channels ? (channels[3] || channels.find((entry) => entry && entry.index === 3) || null) : null;
+  let dma3Text = na;
+  let dma3Desc = de
+    ? `DMA3-Transfer ${na}: der Snapshot enthält keine DMA-Angaben.`
+    : `DMA3 transfer ${na}: the snapshot does not provide DMA data.`;
+  if (d) {
+    if (!ch3) {
+      dma3Text = na;
+      dma3Desc = de ? `Kanal 3 ist im DMA-Snapshot nicht enthalten (${na}).` : `Channel 3 is missing from the DMA snapshot (${na}).`;
+    } else {
+      const syncText = typeof ch3.syncName === 'string' && ch3.syncName ? ch3.syncName : na;
+      const dir = ch3.direction === 'from-ram' ? 'RAM→CDROM' : ch3.direction === 'to-ram' ? 'CDROM→RAM' : na;
+      const remainingDe = isNum(ch3.remainingWords) ? `${Math.trunc(ch3.remainingWords)} Wörter` : na;
+      const remainingEn = isNum(ch3.remainingWords) ? `${Math.trunc(ch3.remainingWords)} words` : na;
+      const waiting = typeof d.waitingForCdrom === 'boolean' ? d.waitingForCdrom : null;
+      const resume = d.cdromResume && typeof d.cdromResume === 'object' ? d.cdromResume : null;
+      dma3Text = de
+        ? `ch3 (CDROM) · MADR ${hexOrNa(ch3.madr)} · BCR ${hexOrNa(ch3.bcr)} · CHCR ${hexOrNa(ch3.chcr)} · ${syncText} · ${dir} · Start ${yesNo(boolOrNa(ch3.start))} · Rest ${remainingDe} · wartet auf CD-FIFO ${yesNo(waiting)}`
+        : `ch3 (CDROM) · MADR ${hexOrNa(ch3.madr)} · BCR ${hexOrNa(ch3.bcr)} · CHCR ${hexOrNa(ch3.chcr)} · ${syncText} · ${dir} · start ${yesNo(boolOrNa(ch3.start))} · remaining ${remainingEn} · waiting for CD FIFO ${yesNo(waiting)}`;
+      dma3Desc = de
+        ? `DMA-Kanal 3 (CDROM) Register 1F8010B0h (MADR3) / B4h (BCR3) / B8h (CHCR3): liest die CD-Daten-FIFO (RDDATA 1F801802h) nach RAM, Direction 0 = CD→RAM, SynMode 0 Burst (BC Wörter) oder 1 Block (BS×BA Wörter); Direction 1 (RAM→CDROM) und SyncMode 2/3 sind Stubs mit Meldung. Bei leerer FIFO wartet der Kanal mit gesetztem START (waitingForCdrom ${yesNo(waiting)}); BFRD lädt die FIFO und weckt ihn.${resume ? ` Laufender Transfer: SyncMode ${intOrNa(resume.sync)} · ${intOrNa(resume.wordsDone)}/${intOrNa(resume.wordCount)} Wörter · Block ${intOrNa(resume.block)}/${intOrNa(resume.blockCount)} (${intOrNa(resume.wordsDoneInBlock)}/${intOrNa(resume.blockSize)} Wörter) · Adresse ${hexOrNa(resume.address)}.` : ''} Letzte Meldung ${d.lastMessage ? `„${d.lastMessage}“` : 'keine'} · DPCR 0x${hex8(d.dpcr ?? 0)} · Kanal in DPCR ${yesNo(ch3.dpcrEnabled)}. Modell ohne Einzelzyklus-Timing.`
+        : `DMA channel 3 (CDROM) registers 1F8010B0h (MADR3) / B4h (BCR3) / B8h (CHCR3): reads the CD data FIFO (RDDATA 1F801802h) to RAM, direction 0 = CD→RAM, SyncMode 0 burst (BC words) or 1 block (BS×BA words); direction 1 (RAM→CDROM) and SyncMode 2/3 are stubs with a message. With an empty FIFO the channel waits with START set (waitingForCdrom ${yesNo(waiting)}); BFRD loads the FIFO and wakes it.${resume ? ` Active transfer: SyncMode ${intOrNa(resume.sync)} · ${intOrNa(resume.wordsDone)}/${intOrNa(resume.wordCount)} words · block ${intOrNa(resume.block)}/${intOrNa(resume.blockCount)} (${intOrNa(resume.wordsDoneInBlock)}/${intOrNa(resume.blockSize)} words) · address ${hexOrNa(resume.address)}.` : ''} Last message ${d.lastMessage ? `"${d.lastMessage}"` : 'none'} · DPCR 0x${hex8(d.dpcr ?? 0)} · channel enabled in DPCR ${yesNo(ch3.dpcrEnabled)}. Model without per-cycle timing.`;
+    }
+  }
+  let dma3CountersText = na;
+  let dma3CountersDesc = de
+    ? `DMA3-Zähler ${na}: der Snapshot enthält keine DMA-Zähler.`
+    : `DMA3 counters ${na}: the snapshot does not provide DMA counters.`;
+  if (d && d.counters && typeof d.counters === 'object') {
+    const dc = d.counters;
+    dma3CountersText = de
+      ? `Wörter ${intOrNa(dc.cdromWords)} · Blöcke ${intOrNa(dc.cdromBlocks)} · Transfers ${intOrNa(dc.cdromTransfers)}`
+      : `words ${intOrNa(dc.cdromWords)} · blocks ${intOrNa(dc.cdromBlocks)} · transfers ${intOrNa(dc.cdromTransfers)}`;
+    dma3CountersDesc = de
+      ? `Kumulative DMA3-Zähler des Kerns seit Reset: übertragene Wörter ${intOrNa(dc.cdromWords)} · Blöcke ${intOrNa(dc.cdromBlocks)} · Transfers ${intOrNa(dc.cdromTransfers)}. Im Blockmodus (SyncMode 1) zählt jeder Block (BS Wörter), im Burstmodus (SyncMode 0) ein Block je Transfer; Wörter sind 32-Bit-Wörter aus 4 FIFO-Bytes (RDDATA). DMA3 hat kein Einzelzyklus-Timing.`
+      : `Cumulative DMA3 counters of the core since reset: words transferred ${intOrNa(dc.cdromWords)} · blocks ${intOrNa(dc.cdromBlocks)} · transfers ${intOrNa(dc.cdromTransfers)}. Block mode (SyncMode 1) counts each block (BS words), burst mode (SyncMode 0) one block per transfer; words are 32-bit words from 4 FIFO bytes (RDDATA). DMA3 has no per-cycle timing.`;
+  }
+
+  return [
+    ['Ring state', ringText, ringDesc],
+    ['Ring contents', ringContentsText, ringContentsDesc],
+    ['BFRD / DRQSTS', bfrdText, bfrdDesc],
+    ['EDC/ECC errors', errorsText, errorsDesc],
+    ['Subchannel Q', qText, qDesc],
+    ['DMA3 transfer', dma3Text, dma3Desc],
+    ['DMA3 counters', dma3CountersText, dma3CountersDesc],
   ];
 }
 

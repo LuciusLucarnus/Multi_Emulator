@@ -6,27 +6,34 @@
 // four round-40 timer/INTC/pad, four round-41 CD-ROM, seven round-42 SPU,
 // 26 round-43 GTE, 24 round-44 TLB/Cache, 17 round-45 GTE->GPU 3D. The full
 // frontend catalog adds three round-46 and two round-47 debug programs
-// (dbg-*.hex) and the three round-48 CD-audio/DMA4 programs (cd-xa.hex,
-// cd-cdda.hex, dma4.hex): 323 entries, 104 PSX. Every entry
-// has a German and an English
-// label; the quick picker searches both, the file name and the system words.
-// scripts/check-rom-catalog.mjs and the tests fail if a file in tests/roms/,
-// tests/psx/bins/ or tests/psx/programs/ is missing from this list or listed
-// twice.
+// (dbg-*.hex), the three round-48 CD-audio/DMA4 programs (cd-xa.hex,
+// cd-cdda.hex, dma4.hex) and the five round-49 CD data-path/DMA programs
+// (edcecc-error.hex, subchannel-q.hex, ring-overflow.hex, dma3.hex,
+// dma4-timing.hex): 328 entries, 109 PSX. Every entry has a German and an
+// English label; the quick picker searches both, the file name and the
+// system words. scripts/check-rom-catalog.mjs and the tests fail if a file
+// in tests/roms/, tests/psx/bins/ or tests/psx/programs/ is missing from this
+// list or listed twice.
 //
-// Round 40/41/42: the three Round 46 and two Round 47 dbg-*.hex programs and
-// the three Round 48 CD-audio/DMA4 programs are part of the frontend catalog
-// (FRONTEND_ROM_CATALOG, 323 entries, 104 PSX). ROM_CATALOG stays the 315
-// entry base list; scripts/check-rom-catalog.mjs attaches PSX_DEBUG_CATALOG,
-// PSX_DEBUG_R47_CATALOG and PSX_CD_AUDIO_CATALOG itself for its CLI check
-// (323 = 323, 104 PSX); the app, picker and ROM info use
-// FRONTEND_ROM_CATALOG.
+// Round 40/41/42/43: the three Round 46 and two Round 47 dbg-*.hex programs,
+// the three Round 48 CD-audio/DMA4 programs and the five Round 49 data-path
+// programs are part of the frontend catalog (FRONTEND_ROM_CATALOG, 328
+// entries, 109 PSX). ROM_CATALOG stays the 315 entry base list;
+// scripts/check-rom-catalog.mjs attaches PSX_DEBUG_CATALOG,
+// PSX_DEBUG_R47_CATALOG, PSX_CD_AUDIO_CATALOG and PSX_ROUND49_CATALOG itself
+// for its CLI check (328 = 328, 109 PSX); the app, picker and ROM info use
+// FRONTEND_ROM_CATALOG. The three raw CD test images from tests/psx/images/
+// for the R41/R48/R49 programs are listed separately in
+// FRONTEND_CD_IMAGE_CATALOG (not counted as ROMs; the picker shows them in a
+// CD-image section and loads the right image automatically on program start).
 
 import { PSX_GTE_CATALOG } from '../../systems/psx/tools/gte-catalog.js';
 import { PSX_MMU_CACHE_CATALOG } from '../../systems/psx/tools/mmu-cache-catalog.js';
 import { PSX_GTE_GPU_CATALOG } from '../../systems/psx/tools/gte-gpu-catalog.js';
 import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
 import { PSX_CD_AUDIO_CATALOG } from '../../systems/psx/tools/cd-audio-catalog.js';
+import { PSX_ROUND49_CATALOG } from '../../systems/psx/tools/round49-catalog.js';
+import { PSX_CD_IMAGE_CATALOG } from './psx-adapter.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -737,35 +744,36 @@ export const ROM_CATALOG = Object.freeze([
 
   // Round 41 CD-ROM programs (tests/psx/programs/*.hex, PlayStation round 41).
   // They need the core-owned R41 test image (tests/psx/images/polycore-r41-cd.img);
-  // the frontend loads no CD images and does not run them.
+  // the frontend loads it at program start from the picker (or the image
+  // selected in the CD-image section).
   psxProgram('cdrom-commands.hex',
     'PSX · CD-ROM · Kommandos, Antworten, GetID/Getparam',
     'PSX · CD-ROM · commands, responses, GetID/Getparam',
     { keywords: 'psx ps1 playstation cdrom cd-rom cd command commands getstat nop setloc test 20h getparam gettn gettd getlocl getlocp seekl getid stop status fifo irq int3 int2 int5 image image-needed r41 round 41',
       summary: summaryText(
-        'CD-ROM-Kommandos (Init, Getstat, Test 20h, Getparam, TOC, Seek, GetID, Stop) mit Antwort-FIFO und IRQ-Typen; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
-        'CD-ROM commands (Init, Getstat, Test 20h, Getparam, TOC, Seek, GetID, Stop) with response FIFO and IRQ types; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+        'CD-ROM-Kommandos (Init, Getstat, Test 20h, Getparam, TOC, Seek, GetID, Stop) mit Antwort-FIFO und IRQ-Typen; braucht das kern-eigene R41-Test-Image (tests/psx/images/polycore-r41-cd.img), das das Frontend beim Start aus dem Picker lädt.',
+        'CD-ROM commands (Init, Getstat, Test 20h, Getparam, TOC, Seek, GetID, Stop) with response FIFO and IRQ types; needs the core-owned R41 test image (tests/psx/images/polycore-r41-cd.img), which the frontend loads at start from the picker.') }),
   psxProgram('cdrom-read-mode1.hex',
     'PSX · CD-ROM · ReadN Mode 1, 2048-Byte-Sektoren, Pause',
     'PSX · CD-ROM · ReadN mode 1, 2048-byte sectors, pause',
     { keywords: 'psx ps1 playstation cdrom cd-rom readn read seekl setloc pause mode1 mode 1 2048 800h edc ecc sector lba data fifo dataready irq image image-needed r41 round 41',
       summary: summaryText(
-        'ReadN auf Mode-1-Sektoren: 2048 Byte pro Sektor ab LBA 0 (800h-Ansicht), zwei DataReady-IRQs und Pause; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
-        'ReadN on mode 1 sectors: 2048 bytes per sector from LBA 0 (800h view), two DataReady IRQs and pause; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+        'ReadN auf Mode-1-Sektoren: 2048 Byte pro Sektor ab LBA 0 (800h-Ansicht), zwei DataReady-IRQs und Pause; braucht das kern-eigene R41-Test-Image (tests/psx/images/polycore-r41-cd.img), das das Frontend beim Start aus dem Picker lädt.',
+        'ReadN on mode 1 sectors: 2048 bytes per sector from LBA 0 (800h view), two DataReady IRQs and pause; needs the core-owned R41 test image (tests/psx/images/polycore-r41-cd.img), which the frontend loads at start from the picker.') }),
   psxProgram('cdrom-read-form2-whole.hex',
     'PSX · CD-ROM · ReadN Form2 2328 (918h), ganzer Sektor 2340 (924h), XA-Filter',
     'PSX · CD-ROM · ReadN Form2 2328 (918h), whole sector 2340 (924h), XA filter',
     { keywords: 'psx ps1 playstation cdrom cd-rom readn read form2 918h 924h 2328 2340 whole sector setmode setloc getlocl header subheader xa filter setfilter realtime adpcm image image-needed r41 round 41',
       summary: summaryText(
-        'ReadN mit Form2 2328 Byte (918h) und ganzem Sektor 2340 Byte (924h) inklusive Header/Subheader sowie XA-Realtime-Filter; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
-        'ReadN with Form2 2328 bytes (918h) and whole sector 2340 bytes (924h) including header/subheader plus the XA realtime filter; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+        'ReadN mit Form2 2328 Byte (918h) und ganzem Sektor 2340 Byte (924h) inklusive Header/Subheader sowie XA-Realtime-Filter; braucht das kern-eigene R41-Test-Image (tests/psx/images/polycore-r41-cd.img), das das Frontend beim Start aus dem Picker lädt.',
+        'ReadN with Form2 2328 bytes (918h) and whole sector 2340 bytes (924h) including header/subheader plus the XA realtime filter; needs the core-owned R41 test image (tests/psx/images/polycore-r41-cd.img), which the frontend loads at start from the picker.') }),
   psxProgram('cdrom-error-paths.hex',
     'PSX · CD-ROM · Fehlerpfade (INT5, 10h/20h/40h/80h)',
     'PSX · CD-ROM · error paths (INT5, 10h/20h/40h/80h)',
     { keywords: 'psx ps1 playstation cdrom cd-rom error errors int5 10h 20h 40h 80h 04h 11h 06h unknown command parameter gettd gettn getlocl seekl readn cdda audio no disc image image-needed r41 round 41',
       summary: summaryText(
-        'CD-ROM-Fehlerpfade: unbekanntes Kommando, falsche Parameterzahl/-subfunktion, Seek hinter das Disc-Ende, Audio ohne CDDA, GetlocL ohne Sektor, GetID ohne Disc; braucht das kern-eigene R41-Test-Image – das Frontend lädt keine CD-Images und führt es nicht aus.',
-        'CD-ROM error paths: unknown command, wrong parameter count/subfunction, seek past the disc end, audio without CDDA, GetlocL without a sector, GetID without a disc; needs the core-owned R41 test image – the frontend loads no CD images and does not run it.') }),
+        'CD-ROM-Fehlerpfade: unbekanntes Kommando, falsche Parameterzahl/-subfunktion, Seek hinter das Disc-Ende, Audio ohne CDDA, GetlocL ohne Sektor, GetID ohne Disc; braucht das kern-eigene R41-Test-Image (tests/psx/images/polycore-r41-cd.img), das das Frontend beim Start aus dem Picker lädt.',
+        'CD-ROM error paths: unknown command, wrong parameter count/subfunction, seek past the disc end, audio without CDDA, GetlocL without a sector, GetID without a disc; needs the core-owned R41 test image (tests/psx/images/polycore-r41-cd.img), which the frontend loads at start from the picker.') }),
 
   // Round 42 SPU programs (tests/psx/programs/*.hex, PlayStation round 42).
   // They use only the SPU registers 1F801C00h-1F801FFFh and run in the frontend
@@ -896,11 +904,11 @@ const PSX_DEBUG_R47_FRONTEND = PSX_DEBUG_R47_CATALOG.map((entry) => {
 // cd-cdda.hex, dma4.hex) come from the core catalog
 // systems/psx/tools/cd-audio-catalog.js with DE/EN labels, summaries and
 // keywords (cd, xa, cdda, dma4, round 48, r48). They need the core-owned R48
-// test image (tests/psx/images/polycore-r48-cd.img); the frontend loads no CD
-// images and does not run them, so both summaries end with the clear note.
+// test image (tests/psx/images/polycore-r48-cd.img), which the frontend
+// loads at start from the picker; both summaries end with that note.
 const PSX_CD_AUDIO_NOTE = Object.freeze({
-  de: ' Braucht das kern-eigene R48-Test-Image (tests/psx/images/polycore-r48-cd.img) – das Frontend lädt keine CD-Images und führt es nicht aus.',
-  en: ' Needs the core-owned R48 test image (tests/psx/images/polycore-r48-cd.img) – the frontend loads no CD images and does not run it.',
+  de: ' Braucht das kern-eigene R48-Test-Image (tests/psx/images/polycore-r48-cd.img), das das Frontend beim Start aus dem Picker lädt.',
+  en: ' Needs the core-owned R48 test image (tests/psx/images/polycore-r48-cd.img), which the frontend loads at start from the picker.',
 });
 
 const PSX_CD_AUDIO_FRONTEND = PSX_CD_AUDIO_CATALOG.map((entry) => Object.freeze({
@@ -912,22 +920,94 @@ const PSX_CD_AUDIO_FRONTEND = PSX_CD_AUDIO_CATALOG.map((entry) => Object.freeze(
   }),
 }));
 
+// Round 43: the five Round 49 CD data-path/DMA programs come from the core
+// catalog systems/psx/tools/round49-catalog.js (topic 'cd' / 'dma', labels
+// `PSX · CD-Datenpfad · …` / `PSX · CD data path · …`). They need the
+// core-owned R49 test image (tests/psx/images/polycore-r49-cd.img), which the
+// frontend loads at start from the picker.
+const PSX_ROUND49_NOTE = Object.freeze({
+  de: ' Braucht das kern-eigene R49-Test-Image (tests/psx/images/polycore-r49-cd.img), das das Frontend beim Start aus dem Picker lädt.',
+  en: ' Needs the core-owned R49 test image (tests/psx/images/polycore-r49-cd.img), which the frontend loads at start from the picker.',
+});
+
+const PSX_ROUND49_FRONTEND = PSX_ROUND49_CATALOG.map((entry) => Object.freeze({
+  ...entry,
+  keywords: `${entry.keywords} cd-audio cdaudio image image-needed`,
+  summary: Object.freeze({
+    de: `${entry.summary.de}${PSX_ROUND49_NOTE.de}`,
+    en: `${entry.summary.en}${PSX_ROUND49_NOTE.en}`,
+  }),
+}));
+
+// Round 43: selectable raw CD test images from tests/psx/images/ (not counted
+// as ROMs; shown in the picker's CD-image section, loaded on click or
+// automatically when a CD program starts).
+const CD_IMAGE_LABELS = Object.freeze({
+  'polycore-r41-cd.img': Object.freeze({
+    de: 'PSX · CD-Image · R41 Test-Image (90 Sektoren)',
+    en: 'PSX · CD image · R41 test image (90 sectors)',
+    keywords: 'psx ps1 playstation cd cdrom image img raw sectors 90 r41 round 41 commands read mode1 form2 form1 xa audio track 75',
+    summaryDe: 'Roh-CD-Image für die vier R41-CD-ROM-Programme (90 Sektoren: Mode 1, Mode 2 Form 1/Form 2, XA-Realtime, Audio-Track ab LBA 75; 211.680 Byte). Im Picker laden oder beim Start eines R41-Programms automatisch.',
+    summaryEn: 'Raw CD image for the four R41 CD-ROM programs (90 sectors: Mode 1, Mode 2 Form 1/Form 2, XA realtime, audio track from LBA 75; 211,680 bytes). Load in the picker or automatically when an R41 program starts.',
+  }),
+  'polycore-r48-cd.img': Object.freeze({
+    de: 'PSX · CD-Image · R48 Test-Image (24 Sektoren)',
+    en: 'PSX · CD image · R48 test image (24 sectors)',
+    keywords: 'psx ps1 playstation cd cdrom image img raw sectors 24 r48 round 48 cdda xa adpcm dma4 audio track 16',
+    summaryDe: 'Roh-CD-Image für die drei R48-Programme cd-xa.hex, cd-cdda.hex und dma4.hex (24 Sektoren: XA-ADPCM-Streams, Mode-2-Daten, CD-DA-Track ab LBA 16; 56.448 Byte). Im Picker laden oder beim Start eines R48-Programms automatisch.',
+    summaryEn: 'Raw CD image for the three R48 programs cd-xa.hex, cd-cdda.hex and dma4.hex (24 sectors: XA-ADPCM streams, Mode 2 data, CD-DA track from LBA 16; 56,448 bytes). Load in the picker or automatically when an R48 program starts.',
+  }),
+  'polycore-r49-cd.img': Object.freeze({
+    de: 'PSX · CD-Image · R49 Test-Image (24 Sektoren)',
+    en: 'PSX · CD image · R49 test image (24 sectors)',
+    keywords: 'psx ps1 playstation cd cdrom image img raw sectors 24 r49 round 49 edc ecc subchannel q ring dma3 dma4 timing mode1 form1 form2 cdda audio track 16',
+    summaryDe: 'Roh-CD-Image (24 Sektoren) für die fünf R49-Programme: Mode 1 LBA 0–4 gültig, LBA 5 mit gekipptem Nutzbyte (EDC/ECC-Fehler), Mode 2 Form 1 LBA 6–9, Form 2 LBA 10–11, Filler LBA 12–15, CD-DA LBA 16–23; 56.448 Byte. Im Picker laden oder beim Start eines R49-Programms automatisch.',
+    summaryEn: 'Raw CD image (24 sectors) for the five R49 programs: Mode 1 LBA 0–4 valid, LBA 5 with one flipped payload byte (EDC/ECC error), Mode 2 Form 1 LBA 6–9, Form 2 LBA 10–11, filler LBA 12–15, CD-DA LBA 16–23; 56,448 bytes. Load in the picker or automatically when an R49 program starts.',
+  }),
+});
+
+export const FRONTEND_CD_IMAGE_CATALOG = Object.freeze(PSX_CD_IMAGE_CATALOG.map((image) => {
+  const labels = CD_IMAGE_LABELS[image.file];
+  return Object.freeze({
+    ...image,
+    kind: 'cd-image',
+    topic: 'cdimage',
+    de: labels ? labels.de : `PSX · CD-Image · ${image.file}`,
+    en: labels ? labels.en : `PSX · CD image · ${image.file}`,
+    keywords: labels ? labels.keywords : 'psx ps1 playstation cd cdrom image',
+    summary: summaryText(
+      labels ? labels.summaryDe : '',
+      labels ? labels.summaryEn : '',
+    ),
+  });
+}));
+
+/** Look up one CD image catalog entry by file name (null for other files). */
+export function catalogImageEntry(file) {
+  return FRONTEND_CD_IMAGE_CATALOG.find((entry) => entry.file === file) ?? null;
+}
+
 /**
  * Full frontend catalog used by the picker, ROM info and tests: the 315
- * base entries, the three Round 46 and two Round 47 debug programs and the
- * three Round 48 CD-audio/DMA4 programs (323 entries, 104 PSX). The five
- * dbg-*.hex entries come from the core catalog
- * (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN labels
- * `PSX · Debug · …`, summaries and keywords (round 46 / r46, round 47 / r47).
- * The three R48 entries come from systems/psx/tools/cd-audio-catalog.js with
- * DE/EN labels `PSX · CD-Audio · …` / `PSX · CD audio · …`, topic 'audio'
- * / 'dma' and keywords cd, xa, cdda, dma4, round 48, r48.
+ * base entries, the three Round 46 and two Round 47 debug programs, the
+ * three Round 48 CD-audio/DMA4 programs and the five Round 49 data-path
+ * programs (328 entries, 109 PSX). The five dbg-*.hex entries come from the
+ * core catalog (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN
+ * labels `PSX · Debug · …`, summaries and keywords (round 46 / r46, round 47
+ * / r47). The three R48 entries come from
+ * systems/psx/tools/cd-audio-catalog.js with DE/EN labels
+ * `PSX · CD-Audio · …` / `PSX · CD audio · …`, topic 'audio' / 'dma' and
+ * keywords cd, xa, cdda, dma4, round 48, r48. The five R49 entries come from
+ * systems/psx/tools/round49-catalog.js with DE/EN labels
+ * `PSX · CD-Datenpfad · …` / `PSX · CD data path · …`, topic 'cd' / 'dma'
+ * and keywords edc, ecc, subchannel, ring, dma3, dma4, timing, round 49, r49.
  */
 export const FRONTEND_ROM_CATALOG = Object.freeze([
   ...ROM_CATALOG,
   ...PSX_DEBUG_R46_FRONTEND,
   ...PSX_DEBUG_R47_FRONTEND,
   ...PSX_CD_AUDIO_FRONTEND,
+  ...PSX_ROUND49_FRONTEND,
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

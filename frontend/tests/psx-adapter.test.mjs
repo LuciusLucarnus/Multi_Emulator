@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 import {
   PsxAdapter,
   parsePsxTestProgram,
+  psxCdImageForProgram,
+  psxCdImageInfo,
+  normalizePsxCdImage,
+  PSX_CD_IMAGE_CATALOG,
   psxProgramUsesGte,
   psxProgramUsesTlb,
   psxProgramUsesCache,
@@ -514,10 +519,18 @@ test('round 32 PSX: ROM info rounds trip DE/EN with facts and ℹ model limits, 
   assert.match(en, /CD-ROM model note \(not an error\): timings 120\/240\/300\/600 CPU cycles/);
   assert.match(de, /Test-20h-Antwort fest 99h,02h,01h,C3h/);
   assert.match(en, /fixed Test-20h answer 99h,02h,01h,C3h/);
-  assert.match(de, /XA-ADPCM \(18 Sound-Gruppen, 4 Filterpaare, Mono\/Stereo, 37,8\/18,9 kHz, 4-Bit; 8-Bit als Modell\) und CDDA \(2352-Byte-Sektoren, 588 Stereo-Frames, 44,1 kHz\) werden dekodiert und in den SPU-CDGang gemischt, Mute\/Demute und die ATV-Matrix \(80h = 100 %\) wirken auf die Ausgabe/);
+  assert.match(de, /XA-ADPCM \(18 Sound-Gruppen, 4 Filterpaare, Mono\/Stereo, 37,8\/18,9 kHz, 4-Bit; 8-Bit als Modell\) und CDDA \(2352-Byte-Sektoren, 588 Stereo-Frames, 44,1 kHz\) werden dekodiert und in den SPU-CD-Eingang gemischt, Mute\/Demute und die ATV-Matrix \(80h = 100 %\) wirken auf die Ausgabe/);
   assert.match(en, /XA-ADPCM \(18 sound groups, 4 filter pairs, mono\/stereo, 37\.8\/18\.9 kHz, 4 bit; 8 bit as model\) and CDDA \(2352-byte sectors, 588 stereo frames, 44\.1 kHz\) are decoded and mixed into the SPU CD path, Mute\/Demute and the ATV matrix \(80h = 100 %\) act on the output/);
-  assert.match(de, /kein DMA3, keine EDC\/ECC-Prüfung, kein Subchannel-Q; das Frontend lädt kein CD-Image\./);
-  assert.match(en, /no DMA3, no EDC\/ECC check, no subchannel Q; the frontend loads no CD image\./);
+  for (const term of ['4-Tap-Gauss-Resampler', 'EDC (CRC-32 0xD8018001)', 'ECC (Reed-Solomon GF 0x11D, P/Q)', 'Mode 1 und Mode 2 Form 1', 'Form 2 nur 4-Byte-EDC', 'Subchannel-Q (12 Byte, CRC-16 0x1021)', '8-Sektor-Ring', 'BFRD lädt die Datensicht', 'DMA3 liest die CD-FIFO nach RAM, DMA4 ist getimt', 'Fehlerzähler EDC/ECC/Sektor/Q-CRC und GetlocP sind live']) {
+    assert.ok(de.includes(term), `CD-ROM note DE names ${term}`);
+  }
+  for (const term of ['4-tap Gaussian resampler', 'EDC (CRC-32 0xD8018001)', 'ECC (Reed-Solomon GF 0x11D, P/Q)', 'Mode 1 and Mode 2 Form 1', 'Form 2 4-byte EDC only', 'subchannel Q (12 bytes, CRC-16 0x1021)', '8-sector ring', 'BFRD loads the data view', 'DMA3 copies the CD FIFO to RAM, DMA4 is timed', 'error counters EDC/ECC/sector/Q CRC and GetlocP are live']) {
+    assert.ok(en.includes(term), `CD-ROM note EN names ${term}`);
+  }
+  assert.match(de, /DMA \(Kanäle 2 GPU, 3 CD-ROM, 4 SPU und 6 OTC\)/);
+  assert.match(en, /DMA \(channels 2 GPU, 3 CD-ROM, 4 SPU and 6 OTC\)/);
+  assert.match(de, /Blockversion 1/);
+  assert.match(en, /block version 1/);
   assert.match(de, /Hinweis zum SPU-Modell \(kein Fehler\):.* CD-Eingang \(CD-DA\/XA aus dem CD-ROM-Dekoder\) wird bei SPUCNT-Bit 0 gemischt/);
   assert.match(en, /SPU model note \(not an error\):.* the CD input \(CD-DA\/XA from the CD-ROM decoder\) is mixed when SPUCNT bit 0 is set/);
   assert.match(de, /Hinweis zu Timer und Controller: Dotclock als Videotakt geteilt durch N \(10\/8\/7\/5\/4 für 256\/320\/368\/512\/640 px\), HBlank alle 2154 CPU-Zyklen/);
@@ -604,6 +617,16 @@ function rgbPixel(adapter, x, y) {
   const fb = adapter.getFramebuffer();
   const i = (y * 320 + x) * 4;
   return [fb[i], fb[i + 1], fb[i + 2], fb[i + 3]];
+}
+function sha256Frame(adapter) {
+  const fb = adapter.getFramebuffer();
+  const rgb = Buffer.alloc((fb.length / 4) * 3);
+  for (let i = 0, j = 0; i < fb.length; i += 4, j += 3) {
+    rgb[j] = fb[i];
+    rgb[j + 1] = fb[i + 1];
+    rgb[j + 2] = fb[i + 2];
+  }
+  return createHash('sha256').update(rgb).digest('hex');
 }
 
 test('round 33 PSX: GPU and DMA snapshots start clean and the first frame is black (display off)', () => {
@@ -1086,35 +1109,112 @@ test('round 35 PSX: CD-ROM snapshot shows command log, result FIFO, IRQ flags an
   assert.equal(snap.counters.dataBytesRead, 4);
 });
 
-test('round 35 PSX: the four R41 CD-ROM programs are rejected honestly; no image or BIOS is needed', () => {
-  const names = ['cdrom-commands.hex', 'cdrom-read-mode1.hex', 'cdrom-read-form2-whole.hex', 'cdrom-error-paths.hex'];
+const R41_GOLDENS = {
+  'cdrom-commands.hex': '737799a98c853ecb30d3c006c99a61f27e320ddf4264eb3a6f753e53f087159a',
+  'cdrom-read-mode1.hex': '1b81416b803310f75db557bd9999a7a0421d75ab997d8690cfbd4a512113db7b',
+  'cdrom-read-form2-whole.hex': '85c6f9e0518a8a8f30064aec9403770ecf60bf0c151bdb1ee9bedbe1fd105f96',
+  'cdrom-error-paths.hex': 'e9f60ffd764f3eb80589b569471a927bb4480076c12d48078703dcc4ebde73f8',
+};
+
+test('round 35/43 PSX: the four R41 CD-ROM programs need the R41 image, run with it and match the core goldens (Mode 1/Form 2/EDC/ECC)', () => {
+  const passCounts = { 'cdrom-commands.hex': 25, 'cdrom-read-mode1.hex': 9, 'cdrom-read-form2-whole.hex': 24, 'cdrom-error-paths.hex': 23 };
   const image = readFileSync(new URL('../../tests/psx/images/polycore-r41-cd.img', import.meta.url));
-  assert.equal(image.length, 90 * 2352, 'core-owned R41 test image exists but is not loaded by the adapter');
-  for (const file of names) {
+  assert.equal(image.length, 90 * 2352, 'core-owned R41 test image: 90 raw 2352-byte sectors');
+  const meta = psxCdImageInfo('polycore-r41-cd.img');
+  assert.equal(meta.round, 41);
+  assert.equal(meta.sectors, 90);
+  assert.deepEqual(meta.tracks, [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 75 }]);
+  for (const file of Object.keys(R41_GOLDENS)) {
     const bytes = readProg(file);
     const parsed = parsePsxTestProgram(bytes);
     assert.equal(parsed.ok, true, `${file} is valid PolyCore hex`);
     assert.equal(parsed.usesCdrom, true, `${file} builds the CD-ROM register window`);
-    assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), /needs a CD-ROM image/);
-    assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), /loads no CD images or BIOS data/);
-    assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), /polycore-r41-cd\.img/);
+    let missing = null;
+    try { new PsxAdapter({ system: PSX, rom: bytes, audio: false }); } catch (error) { missing = error; }
+    assert.ok(missing, `${file} needs an image`);
+    for (const pattern of [/needs a CD-ROM image/, /polycore-r41-cd\.img/, /polycore-r48-cd\.img/, /polycore-r49-cd\.img/, /DMA channel 4/, /raw test images from tests\/psx\/images/]) {
+      assert.match(missing.message, pattern, `${file} error names ${pattern}`);
+    }
+    assert.doesNotMatch(missing.message, /loads no CD images/);
     const info = inspectPsxRom(bytes);
-    assert.equal(info.supported, false, `${file} is not supported without an image`);
-    assert.equal(info.code, 'cd-image-needed');
+    assert.equal(info.supported, true, `${file} is supported with an image`);
+    assert.equal(info.code, undefined);
     assert.equal(info.needsImage, true);
     assert.equal(info.warning, null);
-    const de = formatPsxRomInfo(info, 'de');
-    const en = formatPsxRomInfo(info, 'en');
-    assert.match(de, /nicht unterstützt/);
-    assert.match(de, /R41-Test-Image/);
-    assert.match(de, /keine CD-Images/);
-    assert.match(en, /not supported/);
-    assert.match(en, /R41 test image/);
-    assert.match(en, /no CD images/);
-    assert.doesNotMatch(de, /⚠/);
-    assert.doesNotMatch(en, /⚠/);
+    const de = formatPsxRomInfo(info, 'de', file);
+    const en = formatPsxRomInfo(info, 'en', file);
+    assert.match(de, /unterstützt/);
+    assert.match(de, /R41: tests\/psx\/images\/polycore-r41-cd\.img/);
+    assert.match(de, /lädt das passende Image beim Start aus dem Picker/);
+    assert.match(de, /\(polycore-r41-cd\.img\)/);
+    assert.match(en, /supported/);
+    assert.match(en, /R41: tests\/psx\/images\/polycore-r41-cd\.img/);
+    assert.match(en, /loads the matching image at start from the picker/);
+    assert.doesNotMatch(de, /nicht unterstützt|⚠/);
+    assert.doesNotMatch(en, /not supported|⚠/);
+
+    const adapter = new PsxAdapter({ system: PSX, rom: bytes, audio: false, image: { file: 'polycore-r41-cd.img', bytes: image } });
+    assert.ok(adapter.cdrom.image, `${file} image loaded in the core`);
+    let frames = 0;
+    while (frames < 8 && !adapter.machine.isSelfJump()) { adapter.runFrame(); frames += 1; }
+    assert.equal(adapter.machine.isSelfJump(), true, `${file} reaches the halt loop`);
+    assert.equal(frames, 1, `${file} halts in one frame`);
+    assert.equal(logWord(adapter, 0x00), passCounts[file], `${file} self-test passes`);
+    assert.equal(logWord(adapter, 0x04), 0x600d, `${file} log marker 600Dh`);
+    assert.equal(sha256Frame(adapter), R41_GOLDENS[file], `${file} framebuffer matches the core golden`);
+    const snap = adapter.getDebugSnapshot();
+    assert.equal(snap.cdrom.imageLoaded, true);
+    assert.deepEqual(snap.cdImage, {
+      loaded: true, file: 'polycore-r41-cd.img', name: 'polycore-r41-cd.img', round: 41,
+      sectorCount: 90, byteLength: 211680, region: 'SCEE', discType: 'mode2',
+      tracks: [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 75 }],
+    });
+    assert.equal(snap.saveState.version, 5);
+    assert.equal(snap.saveState.blocks.length, 15);
+    assert.equal(snap.saveState.blockVersion, 1);
+    assert.equal(snap.saveState.blockVersions.cdrom, 1);
+    assert.equal(snap.saveState.blockVersions.cpu, null);
+
+    if (file === 'cdrom-read-mode1.hex') {
+      // Mode 1 sector read: 2048-byte view, EDC/ECC valid, Q from track/LBA.
+      assert.deepEqual(snap.cdrom.lastSectorCheck, { lba: 1, edcOk: true, eccOk: true, dataError: false, subchannelCrcOk: true });
+      assert.equal(snap.cdrom.subchannelQ.lba, 1);
+      assert.equal(snap.cdrom.subchannelQ.track, 1);
+      assert.equal(snap.cdrom.subchannelQ.index, 1);
+      assert.equal(snap.cdrom.subchannelQ.crcOk, true);
+      assert.deepEqual(snap.cdrom.subchannelQ.locP, [1, 1, 0, 0, 1, 0, 2, 1]);
+      assert.deepEqual(snap.cdrom.subchannelQ.relativeBcd, [0, 0, 1]);
+      assert.deepEqual(snap.cdrom.subchannelQ.absoluteBcd, [0, 2, 1]);
+      assert.equal(snap.cdrom.ring.capacity, 8);
+      assert.equal(snap.cdrom.ring.length, 0);
+      assert.equal(snap.cdrom.ring.overruns, 15);
+      assert.equal(snap.cdrom.ring.sectorsSkipped, 15);
+      assert.equal(snap.cdrom.ring.sectorsBuffered, 25);
+      assert.equal(snap.cdrom.ring.pendingLba, 1);
+      assert.equal(snap.cdrom.counters.edcErrors + snap.cdrom.counters.eccErrors + snap.cdrom.counters.sectorDataErrors, 0);
+      assert.equal(snap.cdrom.dataRequest.dataActive, true);
+      assert.equal(snap.cdrom.dataRequest.pos, 2048);
+      assert.equal(snap.cdrom.dataRequest.size, 2048);
+      assert.equal(snap.cdrom.dataRequest.lba, 0);
+      assert.equal(snap.cdrom.dataRequest.bfrdReloads, 1);
+    }
+    if (file === 'cdrom-read-form2-whole.hex') {
+      // Mode 2 Form 1/Form 2 whole-sector views (918h/924h) and several BFRD reloads.
+      assert.deepEqual(snap.cdrom.lastSectorCheck, { lba: 8, edcOk: true, eccOk: true, dataError: false, subchannelCrcOk: true });
+      assert.equal(snap.cdrom.subchannelQ.lba, 8);
+      assert.equal(snap.cdrom.subchannelQ.crcOk, true);
+      assert.equal(snap.cdrom.ring.overruns, 51);
+      assert.equal(snap.cdrom.ring.sectorsBuffered, 81);
+      assert.equal(snap.cdrom.dataRequest.bfrdReloads, 3);
+      assert.equal(snap.cdrom.dataRequest.lba, 7);
+    }
+    if (file === 'cdrom-commands.hex' || file === 'cdrom-error-paths.hex') {
+      assert.equal(snap.cdrom.lastSectorCheck, null, `${file} reads no sector`);
+      assert.equal(snap.cdrom.subchannelQ, null);
+      assert.equal(snap.cdrom.ring.sectorsBuffered, 0);
+    }
   }
-  // The older 18 programs and bins do not touch the CD-ROM window.
+  // The older programs and bins do not touch the CD-ROM window and load no image.
   for (const file of ['alu.hex', 'timer-compare-irq.hex', 'pad-query.hex', 'gpu-fill.hex']) {
     const bytes = file.startsWith('alu') ? readBin(file) : readProg(file);
     const parsed = parsePsxTestProgram(bytes);
@@ -1124,10 +1224,6 @@ test('round 35 PSX: the four R41 CD-ROM programs are rejected honestly; no image
     assert.equal(adapter.cdrom.image, null);
     assert.equal(adapter.getDebugSnapshot().cdrom.imageLoaded, false);
   }
-  // A rejected CD-ROM program never loads a foreign image or BIOS into a core.
-  const ok = makeProgram('gpu-fill.hex');
-  assert.equal(ok.cdrom.image, null);
-  assert.throws(() => ok.loadROM(readProg('cdrom-commands.hex')), /needs a CD-ROM image/);
 });
 
 // ---- Round 36: SPU in the adapter, stereo audio, honest silence ------------
@@ -1933,13 +2029,19 @@ test('round 41 PSX: rewind ring defaults to 300, steps back/forward and restores
 
 // ---- Round 42: R48 CD-audio/DMA4 programs are rejected; snapshots carry live CD audio and DMA4 ----
 
-test('round 42 PSX: the three R48 CD-audio/DMA4 programs are rejected honestly with the R48 image note', () => {
+const R48_GOLDENS = {
+  'cd-xa.hex': '96810777f151c11ff7170ac6ea5176c10a100738a26d13a6ff18469ecc846ac2',
+  'cd-cdda.hex': 'd1d3033330730a629dfba3e3893e7e183a9ee049dab15a7e874df0806ac64b44',
+  'dma4.hex': '39477be2cc0c29cc366df9ed200d2752bcf0423653c3b0e5fce01450a4720ff4',
+};
+
+test('round 42/43 PSX: the three R48 CD-audio/DMA4 programs need the R48 image, run with it and match the core goldens', () => {
   const image = readFileSync(new URL('../../tests/psx/images/polycore-r48-cd.img', import.meta.url));
-  assert.equal(image.length, 24 * 2352, 'core-owned R48 test image exists but is not loaded by the adapter');
+  assert.equal(image.length, 24 * 2352, 'core-owned R48 test image: 24 raw 2352-byte sectors');
   const expected = {
-    'cd-xa.hex': { usesCdrom: true, usesDma4: true },
-    'cd-cdda.hex': { usesCdrom: true, usesDma4: true },
-    'dma4.hex': { usesCdrom: false, usesDma4: true },
+    'cd-xa.hex': { usesCdrom: true, usesDma4: true, frames: 2 },
+    'cd-cdda.hex': { usesCdrom: true, usesDma4: true, frames: 3 },
+    'dma4.hex': { usesCdrom: false, usesDma4: true, frames: 1 },
   };
   for (const [file, flags] of Object.entries(expected)) {
     const bytes = readProg(file);
@@ -1947,34 +2049,71 @@ test('round 42 PSX: the three R48 CD-audio/DMA4 programs are rejected honestly w
     assert.equal(parsed.ok, true, `${file} is valid PolyCore hex`);
     assert.equal(parsed.usesCdrom, flags.usesCdrom, `${file} usesCdrom`);
     assert.equal(parsed.usesDma4, flags.usesDma4, `${file} usesDma4`);
-    for (const pattern of [/needs a CD-ROM image/, /loads no CD images or BIOS data/, /polycore-r41-cd\.img/, /polycore-r48-cd\.img/, /DMA channel 4/]) {
-      assert.throws(() => new PsxAdapter({ system: PSX, rom: bytes, audio: false }), pattern, `${file} rejected (${pattern})`);
+    let missing = null;
+    try { new PsxAdapter({ system: PSX, rom: bytes, audio: false }); } catch (error) { missing = error; }
+    assert.ok(missing, `${file} needs an image`);
+    for (const pattern of [/needs a CD-ROM image/, /polycore-r41-cd\.img/, /polycore-r48-cd\.img/, /polycore-r49-cd\.img/, /DMA channel 4/, /raw test images from tests\/psx\/images/]) {
+      assert.match(missing.message, pattern, `${file} error names ${pattern}`);
     }
+    assert.doesNotMatch(missing.message, /loads no CD images/);
     const info = inspectPsxRom(bytes);
-    assert.equal(info.supported, false, `${file} is not supported without an image`);
-    assert.equal(info.code, 'cd-image-needed');
+    assert.equal(info.supported, true, `${file} is supported with an image`);
+    assert.equal(info.code, undefined);
     assert.equal(info.needsImage, true);
     assert.equal(info.warning, null);
-    const de = formatPsxRomInfo(info, 'de');
-    const en = formatPsxRomInfo(info, 'en');
-    assert.match(de, /nicht unterstützt/);
-    assert.match(de, /R41-Test-Image \(tests\/psx\/images\/polycore-r41-cd\.img\) oder das R48-Test-Image \(tests\/psx\/images\/polycore-r48-cd\.img\)/);
-    assert.match(de, /keine CD-Images/);
-    assert.match(de, /ohne Image/);
-    assert.match(en, /not supported/);
-    assert.match(en, /R41 test image \(tests\/psx\/images\/polycore-r41-cd\.img\) or R48 test image \(tests\/psx\/images\/polycore-r48-cd\.img\)/);
-    assert.match(en, /no CD images/);
-    assert.match(en, /without an image/);
-    assert.doesNotMatch(de, /⚠/);
-    assert.doesNotMatch(en, /⚠/);
+    const de = formatPsxRomInfo(info, 'de', file);
+    const en = formatPsxRomInfo(info, 'en', file);
+    assert.match(de, /unterstützt/);
+    assert.match(de, /R48: tests\/psx\/images\/polycore-r48-cd\.img/);
+    assert.match(de, /lädt das passende Image beim Start aus dem Picker/);
+    assert.match(de, /\(polycore-r48-cd\.img\)/);
+    assert.match(en, /supported/);
+    assert.match(en, /R48: tests\/psx\/images\/polycore-r48-cd\.img/);
+    assert.match(en, /loads the matching image at start from the picker/);
+    assert.doesNotMatch(de, /nicht unterstützt|⚠/);
+    assert.doesNotMatch(en, /not supported|⚠/);
+
+    const adapter = new PsxAdapter({ system: PSX, rom: bytes, audio: false, image: { file: 'polycore-r48-cd.img', bytes: image } });
+    let frames = 0;
+    while (frames < 8 && !adapter.machine.isSelfJump()) { adapter.runFrame(); frames += 1; }
+    assert.equal(adapter.machine.isSelfJump(), true, `${file} reaches the halt loop`);
+    assert.equal(frames, flags.frames, `${file} halts after ${flags.frames} frames`);
+    assert.equal(logWord(adapter, 0x00), 1, `${file} self-test passes`);
+    assert.equal(logWord(adapter, 0x04), 0x600d, `${file} log marker 600Dh`);
+    assert.equal(sha256Frame(adapter), R48_GOLDENS[file], `${file} framebuffer matches the core golden`);
+    const snap = adapter.getDebugSnapshot();
+    assert.equal(snap.cdrom.imageLoaded, true);
+    assert.equal(snap.cdImage.file, 'polycore-r48-cd.img');
+    assert.equal(snap.cdImage.round, 48);
+    assert.equal(snap.cdImage.sectorCount, 24);
+    assert.deepEqual(snap.cdImage.tracks, [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 16 }]);
   }
-  // A rejected R48 program never replaces the running core or loads an image.
+  // Without an image the running core stays untouched; loadROM(image), setCdImage and clearCdImage work live.
   const ok = makeProgram('gpu-fill.hex');
   assert.equal(ok.cdrom.image, null);
   assert.throws(() => ok.loadROM(readProg('cd-xa.hex')), /polycore-r48-cd\.img/);
   assert.throws(() => ok.loadROM(readProg('cd-cdda.hex')), /polycore-r48-cd\.img/);
   assert.throws(() => ok.loadROM(readProg('dma4.hex')), /DMA channel 4/);
   assert.equal(ok.cdrom.image, null);
+  ok.loadROM(readProg('cd-xa.hex'), { image: { file: 'polycore-r48-cd.img', bytes: image } });
+  assert.equal(ok.cdImageInfo().loaded, true);
+  assert.equal(ok.cdImageInfo().file, 'polycore-r48-cd.img');
+  assert.equal(ok.cdImageInfo().round, 48);
+  let frames = 0;
+  while (frames < 8 && !ok.machine.isSelfJump()) { ok.runFrame(); frames += 1; }
+  assert.equal(ok.machine.isSelfJump(), true);
+  assert.equal(sha256Frame(ok), R48_GOLDENS['cd-xa.hex']);
+  assert.equal(ok.clearCdImage(), null);
+  assert.equal(ok.cdrom.image, null);
+  assert.equal(ok.cdImageInfo().loaded, false);
+  const r49Image = readFileSync(new URL('../../tests/psx/images/polycore-r49-cd.img', import.meta.url));
+  const setInfo = ok.setCdImage({ file: 'polycore-r49-cd.img', bytes: r49Image });
+  assert.equal(setInfo.loaded, true);
+  assert.equal(setInfo.file, 'polycore-r49-cd.img');
+  assert.equal(setInfo.round, 49);
+  assert.equal(setInfo.sectorCount, 24);
+  assert.throws(() => normalizePsxCdImage({ file: 'bad.img', bytes: new Uint8Array(2351) }), /not a multiple of 2352/);
+  assert.throws(() => normalizePsxCdImage({ file: 'bad.img', bytes: 'nope' }), /raw 2352-byte sectors/);
   // Every other program in tests/psx/programs keeps loading (no false positives).
   const flagged = readdirSync(new URL('../../tests/psx/programs/', import.meta.url))
     .filter((name) => name.endsWith('.hex'))
@@ -2066,4 +2205,204 @@ test('round 42 PSX: live snapshots of the three R48 programs expose CD audio, CD
   const intc = dma4.interrupts.sources.find((entry) => entry.bit === 3);
   assert.ok(intc, 'INTC snapshot lists source 3 (DMA)');
   assert.equal(intc.status, ((dma4.interrupts.iStat >>> 3) & 1) !== 0);
+});
+
+// ---- Round 43: R49 CD data path programs, image catalog and save-state block version 1 ----
+
+const R49_GOLDENS = {
+  'edcecc-error.hex': '88e695d32a3092d31fdf998b1e360069484b8ba2a69cf0775b7f215b0f0dc9d9',
+  'subchannel-q.hex': 'c4e54ccfc092fb00bc898829a3428476bd64f4beebb9c7f071b79785a0d08072',
+  'ring-overflow.hex': 'ee3857d61ad7db88aa7480a0551662c9fb75783ba529fb8a9be66b9f7d83ffe9',
+  'dma3.hex': 'f5e36c7a2c40fe803e2e55355f4fb345d305c8a73a61b81e92192f56c64b44e5',
+  'dma4-timing.hex': '58bd9ed3bca6daaf011837a6695fd2858cf24677381bafbd7478c38f012856f2',
+};
+
+const SAVE_STATE_BLOCK_VERSIONS = {
+  cpu: null, tlb: 1, cache: 1, gte: 1, spu: 1, gpu: 1, dma: 1,
+  ot: 1, memory: 1, debug: 1, timers: 1, intc: 1, pads: 1, sio: 1, cdrom: 1,
+};
+
+test('round 43 PSX: five R49 CD data path programs run through the adapter with the R49 image and match the core goldens', () => {
+  assert.equal(PSX_CD_IMAGE_CATALOG.length, 3, 'three core-owned test images (R41, R48, R49)');
+  assert.deepEqual(PSX_CD_IMAGE_CATALOG.map((entry) => [entry.file, entry.round, entry.sectors, entry.tracks]), [
+    ['polycore-r41-cd.img', 41, 90, [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 75 }]],
+    ['polycore-r48-cd.img', 48, 24, [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 16 }]],
+    ['polycore-r49-cd.img', 49, 24, [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 16 }]],
+  ]);
+  const autoImages = {
+    'cdrom-commands.hex': 'polycore-r41-cd.img',
+    'cdrom-read-mode1.hex': 'polycore-r41-cd.img',
+    'cdrom-read-form2-whole.hex': 'polycore-r41-cd.img',
+    'cdrom-error-paths.hex': 'polycore-r41-cd.img',
+    'cd-xa.hex': 'polycore-r48-cd.img',
+    'cd-cdda.hex': 'polycore-r48-cd.img',
+    'dma4.hex': 'polycore-r48-cd.img',
+    'edcecc-error.hex': 'polycore-r49-cd.img',
+    'subchannel-q.hex': 'polycore-r49-cd.img',
+    'ring-overflow.hex': 'polycore-r49-cd.img',
+    'dma3.hex': 'polycore-r49-cd.img',
+    'dma4-timing.hex': 'polycore-r49-cd.img',
+  };
+  for (const [file, imageFile] of Object.entries(autoImages)) {
+    const meta = psxCdImageForProgram(file);
+    assert.ok(meta, `${file} has a catalog image`);
+    assert.equal(meta.file, imageFile, `${file} maps to ${imageFile}`);
+    assert.equal(psxCdImageInfo(meta.file), meta);
+  }
+  assert.equal(psxCdImageForProgram('alu.hex'), null);
+  assert.equal(psxCdImageForProgram('gpu-fill.hex'), null);
+  for (const entry of PSX_CD_IMAGE_CATALOG) {
+    const bytes = readFileSync(new URL(`../../tests/psx/images/${entry.file}`, import.meta.url));
+    assert.equal(bytes.length, entry.sectors * 2352, `${entry.file} file size matches the catalog`);
+    assert.equal(bytes.length, entry.byteLength, `${entry.file} byteLength matches the catalog`);
+    assert.equal(entry.programs.length, entry.round === 41 ? 4 : entry.round === 48 ? 3 : 5);
+  }
+
+  const imageBytesCache = {};
+  for (const [file, golden] of Object.entries(R49_GOLDENS)) {
+    const bytes = readProg(file);
+    const parsed = parsePsxTestProgram(bytes);
+    assert.equal(parsed.ok, true, `${file} is valid PolyCore hex`);
+    assert.equal(parsed.usesCdrom || parsed.usesDma4, true, `${file} touches the CD-ROM path`);
+    let missing = null;
+    try { new PsxAdapter({ system: PSX, rom: bytes, audio: false }); } catch (error) { missing = error; }
+    assert.ok(missing, `${file} needs an image`);
+    assert.match(missing.message, /needs a CD-ROM image/);
+    assert.match(missing.message, /polycore-r49-cd\.img/);
+    assert.doesNotMatch(missing.message, /loads no CD images/);
+    const info = inspectPsxRom(bytes);
+    assert.equal(info.supported, true);
+    assert.equal(info.needsImage, true);
+    assert.equal(info.warning, null);
+    assert.match(formatPsxRomInfo(info, 'de'), /R49: tests\/psx\/images\/polycore-r49-cd\.img/);
+    assert.match(formatPsxRomInfo(info, 'en'), /loads the matching image at start from the picker/);
+
+    const meta = psxCdImageForProgram(file);
+    const imgBytes = imageBytesCache[meta.file] ??= readFileSync(new URL(`../../tests/psx/images/${meta.file}`, import.meta.url));
+    const adapter = new PsxAdapter({ system: PSX, rom: bytes, audio: false, image: { file: meta.file, bytes: imgBytes } });
+    let frames = 0;
+    while (frames < 8 && !adapter.machine.isSelfJump()) { adapter.runFrame(); frames += 1; }
+    assert.equal(adapter.machine.isSelfJump(), true, `${file} reaches the halt loop`);
+    assert.equal(frames, 1, `${file} halts in one frame`);
+    assert.equal(logWord(adapter, 0x00), 1, `${file} self-test passes`);
+    assert.equal(logWord(adapter, 0x04), 0x600d, `${file} log marker 600Dh`);
+    assert.equal(sha256Frame(adapter), golden, `${file} framebuffer matches the core golden`);
+
+    const snap = adapter.getDebugSnapshot();
+    const gfx = adapter.getGraphicsSnapshot();
+    assert.deepEqual(snap.cdImage, {
+      loaded: true, file: 'polycore-r49-cd.img', name: 'polycore-r49-cd.img', round: 49,
+      sectorCount: 24, byteLength: 56448, region: 'SCEE', discType: 'mode2',
+      tracks: [{ number: 1, type: 'data', startLba: 0 }, { number: 2, type: 'audio', startLba: 16 }],
+    });
+    assert.equal(snap.cdrom.imageLoaded, true);
+    for (const state of [snap.saveState, gfx.saveState]) {
+      assert.equal(state.version, 5);
+      assert.equal(state.blocks.length, 15);
+      assert.equal(state.blockVersion, 1);
+      assert.deepEqual(state.blockVersions, SAVE_STATE_BLOCK_VERSIONS);
+      assert.equal(state.blockVersions.cpu, null, 'the CPU block has no version field');
+      assert.deepEqual(Object.keys(state.blockVersions), state.blocks);
+    }
+    assert.equal(snap.cdrom.ring.capacity, 8, `${file} snapshot reports the 8-sector ring`);
+
+    if (file === 'edcecc-error.hex') {
+      // LBA0 valid, LBA5 has one flipped payload byte: EDC and ECC fail, the sector stays readable.
+      assert.deepEqual(snap.cdrom.lastSectorCheck, { lba: 5, edcOk: false, eccOk: false, dataError: true, subchannelCrcOk: true });
+      assert.equal(snap.cdrom.counters.edcErrors, 1);
+      assert.equal(snap.cdrom.counters.eccErrors, 1);
+      assert.equal(snap.cdrom.counters.sectorDataErrors, 1);
+      assert.equal(snap.cdrom.counters.subchannelQCrcErrors, 0);
+      assert.deepEqual(snap.cdrom.subchannelQ, {
+        lba: 5, track: 1, index: 1, controlAdr: 0x41,
+        bytes: [0x41, 0x01, 0x01, 0x00, 0x00, 0x05, 0x00, 0x02, 0x05, 0x3e, 0x35, 0x00],
+        crcOk: true, relativeBcd: [0, 0, 5], absoluteBcd: [0, 2, 5],
+        locP: [1, 1, 0, 0, 5, 0, 2, 5],
+      });
+      assert.equal(snap.cdrom.ring.length, 0);
+      assert.equal(snap.cdrom.ring.pendingLba, 5);
+      assert.equal(snap.cdrom.ring.sectorsBuffered, 2);
+    }
+    if (file === 'subchannel-q.hex') {
+      assert.deepEqual(snap.cdrom.subchannelQ, {
+        lba: 6, track: 1, index: 1, controlAdr: 0x41,
+        bytes: [0x41, 0x01, 0x01, 0x00, 0x00, 0x06, 0x00, 0x02, 0x06, 0x95, 0x8a, 0x00],
+        crcOk: true, relativeBcd: [0, 0, 6], absoluteBcd: [0, 2, 6],
+        locP: [1, 1, 0, 0, 6, 0, 2, 6],
+      });
+      assert.deepEqual(snap.cdrom.lastSectorCheck, { lba: 6, edcOk: true, eccOk: true, dataError: false, subchannelCrcOk: true });
+      assert.equal(snap.cdrom.counters.edcErrors, 0);
+      assert.equal(snap.cdrom.counters.subchannelQCrcErrors, 0);
+      assert.equal(snap.cdrom.ring.pendingLba, 6);
+      assert.equal(snap.cdrom.ring.sectorsBuffered, 1);
+    }
+    if (file === 'ring-overflow.hex') {
+      assert.equal(snap.cdrom.ring.length, 7);
+      assert.equal(snap.cdrom.ring.free, 1);
+      assert.deepEqual(snap.cdrom.ring.lbas, [8, 9, 10, 11, 12, 13, 14]);
+      assert.equal(snap.cdrom.ring.overruns, 5);
+      assert.equal(snap.cdrom.ring.sectorsSkipped, 5);
+      assert.equal(snap.cdrom.ring.sectorsBuffered, 15);
+      assert.equal(snap.cdrom.ring.overrun, true);
+      assert.equal(snap.cdrom.ring.pendingLba, 7);
+      assert.equal(snap.cdrom.ring.nextReadLba, 15);
+      assert.equal(snap.cdrom.counters.ringOverruns, 5);
+      assert.equal(snap.cdrom.counters.ringSectorsSkipped, 5);
+      assert.equal(snap.cdrom.counters.ringSectorsBuffered, 15);
+      assert.equal(snap.cdrom.subchannelQ.lba, 7);
+      assert.equal(snap.cdrom.subchannelQ.track, 1);
+      assert.equal(snap.cdrom.subchannelQ.index, 1);
+      assert.equal(snap.cdrom.subchannelQ.crcOk, true);
+      assert.deepEqual(snap.cdrom.lastSectorCheck, { lba: 7, edcOk: true, eccOk: true, dataError: false, subchannelCrcOk: true });
+    }
+    if (file === 'dma3.hex') {
+      assert.equal(snap.cdrom.dataRequest.dataActive, true);
+      assert.equal(snap.cdrom.dataRequest.pos, 2048);
+      assert.equal(snap.cdrom.dataRequest.size, 2048);
+      assert.equal(snap.cdrom.dataRequest.remainingBytes, 0);
+      assert.equal(snap.cdrom.dataRequest.lba, 0);
+      assert.equal(snap.cdrom.dataRequest.bfrdReloads, 1);
+      assert.equal(snap.cdrom.dataRequest.bfrdMidSectorWrites, 0);
+      assert.equal(snap.cdrom.dataRequest.drqsts, false);
+      assert.equal(snap.cdrom.counters.bfrdReloads, 1);
+      assert.deepEqual({ length: snap.cdrom.ring.length, free: snap.cdrom.ring.free, lbas: snap.cdrom.ring.lbas, pending: snap.cdrom.ring.pendingLba, next: snap.cdrom.ring.nextReadLba, buffered: snap.cdrom.ring.sectorsBuffered }, {
+        length: 5, free: 3, lbas: [2, 3, 4, 5, 6], pending: 1, next: 7, buffered: 7,
+      });
+      assert.equal(snap.dma.waitingForCdrom, false);
+      assert.equal(snap.dma.cdromResume, null);
+      assert.equal(snap.dma.channels[3].name, 'CDROM');
+      assert.equal(snap.dma.channels[3].madr, 0x30800);
+      assert.equal(snap.dma.channels[3].bcr, 256);
+      assert.equal(snap.dma.channels[3].chcr, 512);
+      assert.equal(snap.dma.channels[3].syncName, 'block');
+      assert.equal(snap.dma.channels[3].direction, 'to-ram');
+      assert.equal(snap.dma.channels[3].start, false);
+      assert.equal(snap.dma.channels[3].remainingWords, 0);
+      assert.equal(snap.dma.channels[3].dpcrEnabled, true);
+      assert.equal(snap.dma.channels[3].dicrMask, true);
+      assert.equal(snap.dma.channels[3].dicrFlag, true);
+      assert.equal(snap.dma.counters.cdromWords, 512);
+      assert.equal(snap.dma.counters.cdromBlocks, 2);
+      assert.equal(snap.dma.counters.cdromTransfers, 1);
+      assert.equal(snap.dma.counters.spuWords, 0);
+    }
+    if (file === 'dma4-timing.hex') {
+      assert.equal(snap.cdrom.ring.length, 0);
+      assert.deepEqual(snap.cdrom.ring.lbas, []);
+      assert.equal(snap.cdrom.subchannelQ, null);
+      assert.equal(snap.cdrom.lastSectorCheck, null);
+      assert.equal(snap.dma.waitingForSpu, false);
+      assert.equal(snap.dma.waitingForCdrom, false);
+      assert.equal(snap.dma.channels[4].name, 'SPU');
+      assert.equal(snap.dma.channels[4].madr, 0x21300);
+      assert.equal(snap.dma.channels[4].start, false);
+      assert.equal(snap.dma.channels[4].dpcrEnabled, true);
+      assert.equal(snap.dma.counters.spuWords, 16);
+      assert.equal(snap.dma.counters.spuBlocks, 3);
+      assert.equal(snap.dma.counters.spuTransfers, 2);
+      assert.equal(snap.dma.counters.spuCycles, 102);
+      assert.equal(snap.dma.counters.spuBusConflicts, 3);
+      assert.equal(snap.dma.counters.cdromWords, 0);
+    }
+  }
 });

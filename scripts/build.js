@@ -20,6 +20,7 @@ const COPY_ENTRIES = [
   ['tests/roms', 'tests/roms'],
   ['tests/psx/bins', 'tests/psx/bins'],
   ['tests/psx/programs', 'tests/psx/programs'],
+  ['tests/psx/images', 'tests/psx/images'],
 ];
 
 function countFiles(dir) {
@@ -62,7 +63,7 @@ function main() {
         // Keep hidden files, build output, VCS data and dependencies out of dist.
         if (parts.some((part) => part.startsWith('.') || part === 'node_modules' || part === 'build')) return false;
         // Test suites are not part of the static site (and `node --test` would pick them up in dist/).
-        if (parts.includes('tests') && source !== 'tests/roms' && source !== 'tests/psx/bins' && source !== 'tests/psx/programs') return false;
+        if (parts.includes('tests') && source !== 'tests/roms' && source !== 'tests/psx/bins' && source !== 'tests/psx/programs' && source !== 'tests/psx/images') return false;
         return true;
       },
     });

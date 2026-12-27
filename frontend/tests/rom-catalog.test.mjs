@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { ROM_CATALOG, FRONTEND_ROM_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
+import { ROM_CATALOG, FRONTEND_ROM_CATALOG, FRONTEND_CD_IMAGE_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
 import {
   ROM_GROUPS,
   ROM_FILTERS,
@@ -160,11 +160,11 @@ test('round 31: the five round-31 ROMs are in the picker and searchable', () => 
   assert.equal(romAccuracy(catalogEntry('polycore-savestate-dmc.nes')), 'exact');
 });
 
-test('round 41: frontend catalog adds the five R46/R47 debug programs (323 = 315 + 5 + 3, 104 PSX)', () => {
+test('round 41/43: frontend catalog adds the five R46/R47 debug programs and the five R49 CD data path programs (328 = 315 + 5 + 3 + 5, 109 PSX)', () => {
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 323);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 323, nes: 113, gb: 83, sms: 23, psx: 104 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 323, exact: 273, partial: 48, undetermined: 2, approximate: 0 });
+  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 328, nes: 113, gb: 83, sms: 23, psx: 109 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 328, exact: 278, partial: 48, undetermined: 2, approximate: 0 });
   for (const file of ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex', 'dbg-irq.hex', 'dbg-cpuot.hex']) {
     const entry = catalogEntry(file);
     assert.ok(entry, `${file} is in the frontend catalog`);
@@ -746,7 +746,7 @@ test('round 29: mapper names cover all 73 IDs and ROM info shows mirroring and a
 
 test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs with DE/EN labels, summaries, keywords and image note', () => {
   const r48 = ['cd-xa.hex', 'cd-cdda.hex', 'dma4.hex'];
-  assert.equal(FRONTEND_ROM_CATALOG.length, 323);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
   const r48Entries = FRONTEND_ROM_CATALOG.filter((entry) => r48.includes(entry.file));
   assert.equal(r48Entries.length, 3);
   for (const entry of r48Entries) {
@@ -760,8 +760,8 @@ test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs with 
     assert.ok(entry.keywords.includes('round 48'), `${entry.file} keywords include round 48`);
     assert.match(catalogSummary(entry.file, 'de'), /R48-Test-Image \(tests\/psx\/images\/polycore-r48-cd\.img\)/);
     assert.match(catalogSummary(entry.file, 'en'), /R48 test image \(tests\/psx\/images\/polycore-r48-cd\.img\)/);
-    assert.match(catalogSummary(entry.file, 'de'), /das Frontend lädt keine CD-Images und führt es nicht aus/);
-    assert.match(catalogSummary(entry.file, 'en'), /the frontend loads no CD images and does not run it/);
+    assert.match(catalogSummary(entry.file, 'de'), /das das Frontend beim Start aus dem Picker lädt/);
+    assert.match(catalogSummary(entry.file, 'en'), /which the frontend loads at start from the picker/);
     assert.doesNotMatch(entry.de + entry.en + entry.keywords + catalogSummary(entry.file, 'de') + catalogSummary(entry.file, 'en'), /⚠/);
   }
   const filesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.flatMap((g) => g.entries.map((e) => e.file));
@@ -770,8 +770,74 @@ test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs with 
     for (const file of r48) assert.ok(hits.includes(file), `${query} finds ${file}`);
   }
   assert.deepEqual(filesFor('r48').sort(), r48.slice().sort());
-  assert.equal(filesFor('dma4').length, 3);
+  assert.equal(filesFor('dma4').length, 8, '3 R48 programs plus all 5 R49 data path programs share the dma4 keyword');
+  assert.ok(filesFor('dma4').includes('dma4-timing.hex'), 'R49 dma4-timing matches dma4');
+  assert.ok(filesFor('dma4').includes('dma3.hex'), 'R49 dma3 also carries the shared dma4 keyword');
   assert.equal(catalogEntry('cd-xa.hex').topic, 'audio');
   assert.equal(catalogEntry('cd-cdda.hex').topic, 'audio');
   assert.equal(catalogEntry('dma4.hex').topic, 'dma');
+});
+
+test('round 43: frontend catalog adds the five R49 CD data path programs and lists the three CD test images separately', () => {
+  const r49 = ['edcecc-error.hex', 'subchannel-q.hex', 'ring-overflow.hex', 'dma3.hex', 'dma4-timing.hex'];
+  const topics = { 'edcecc-error.hex': 'cd', 'subchannel-q.hex': 'cd', 'ring-overflow.hex': 'cd', 'dma3.hex': 'dma', 'dma4-timing.hex': 'dma' };
+  assert.equal(FRONTEND_ROM_CATALOG.length, 328);
+  const r49Entries = FRONTEND_ROM_CATALOG.filter((entry) => r49.includes(entry.file));
+  assert.equal(r49Entries.length, 5);
+  for (const file of r49) {
+    assert.ok(ROM_CATALOG.every((entry) => entry.file !== file), `${file} is not in the 315 entry base list`);
+    const entry = catalogEntry(file);
+    assert.ok(entry, `${file} is in the frontend catalog`);
+    assert.equal(entry.group, 'psx');
+    assert.equal(entry.path, `psx/programs/${file}`);
+    assert.equal(entry.topic, topics[file]);
+    assert.equal(romAccuracy(entry), 'exact');
+    assert.match(entry.de, /^PSX · CD-Datenpfad · /);
+    assert.match(entry.en, /^PSX · CD data path · /);
+    for (const keyword of ['cd', 'cdrom', 'r49', 'image', 'image-needed']) {
+      assert.ok(entry.keywords.split(' ').includes(keyword), `${file} keywords include ${keyword}`);
+    }
+    assert.ok(entry.keywords.includes('round 49'), `${file} keywords include round 49`);
+    assert.match(catalogSummary(file, 'de'), /R49-Test-Image \(tests\/psx\/images\/polycore-r49-cd\.img\), das das Frontend beim Start aus dem Picker lädt/);
+    assert.match(catalogSummary(file, 'en'), /R49 test image \(tests\/psx\/images\/polycore-r49-cd\.img\), which the frontend loads at start from the picker/);
+    assert.doesNotMatch(entry.de + entry.en + entry.keywords + catalogSummary(file, 'de') + catalogSummary(file, 'en'), /⚠/);
+  }
+  const filesFor = (query) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query }).groups.flatMap((g) => g.entries.map((e) => e.file));
+  assert.deepEqual(filesFor('r49').sort(), r49.slice().sort());
+  for (const query of ['round 49']) {
+    const hits = filesFor(query);
+    for (const file of r49) assert.ok(hits.includes(file), `${query} finds ${file}`);
+  }
+  for (const [query, file] of [
+    ['edcecc-error', 'edcecc-error.hex'], ['subchannel-q', 'subchannel-q.hex'],
+    ['ring-overflow', 'ring-overflow.hex'], ['dma3', 'dma3.hex'], ['dma4-timing', 'dma4-timing.hex'],
+  ]) {
+    assert.ok(filesFor(query).includes(file), `${query} finds ${file}`);
+  }
+  assert.ok(filesFor('edc').includes('edcecc-error.hex'));
+  assert.ok(filesFor('ecc').includes('edcecc-error.hex'));
+  assert.ok(filesFor('subchannel').includes('subchannel-q.hex'));
+  assert.ok(filesFor('ring').includes('ring-overflow.hex'));
+  assert.ok(filesFor('dma4').includes('dma4-timing.hex'));
+  assert.ok(catalogSummary('ring-overflow.hex', 'en').includes('ring overrun'));
+
+  // CD images are a separate catalog section: three raw test images, not ROM programs.
+  assert.equal(FRONTEND_CD_IMAGE_CATALOG.length, 3);
+  assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG.map((entry) => entry.file), ['polycore-r41-cd.img', 'polycore-r48-cd.img', 'polycore-r49-cd.img']);
+  for (const entry of FRONTEND_CD_IMAGE_CATALOG) {
+    assert.equal(entry.kind, 'cd-image');
+    assert.equal(entry.path, `psx/images/${entry.file}`);
+    assert.match(entry.de, /^PSX · CD-Image · R(41|48|49) Test-Image/);
+    assert.match(entry.en, /^PSX · CD image · R(41|48|49) test image/);
+    assert.ok(entry.summary.de.length > 40 && entry.summary.en.length > 40);
+    assert.notEqual(entry.summary.de, entry.summary.en);
+    assert.ok(entry.keywords.includes('psx') && entry.keywords.includes('cd') && entry.keywords.includes('image'));
+    assert.doesNotMatch(JSON.stringify(entry), /⚠/);
+    assert.equal(FRONTEND_ROM_CATALOG.some((e) => e.file === entry.file), false);
+    assert.equal(entry.byteLength, entry.sectors * 2352);
+    const bytes = readFileSync(new URL(`../../tests/${entry.path}`, import.meta.url));
+    assert.equal(bytes.length, entry.byteLength, `${entry.file} exists in tests/psx/images/ with the catalog size`);
+  }
+  assert.equal(FRONTEND_CD_IMAGE_CATALOG[2].sectors, 24);
+  assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[2].programs, r49);
 });

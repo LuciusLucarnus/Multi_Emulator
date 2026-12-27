@@ -26,17 +26,17 @@
 // HINTSTS IRQ flags, the parameter, result and data FIFOs, the last accepted
 // commands (small adapter log of COMMAND writes, names from the core), the
 // current sector header/subheader and the controller counters straight from
-// the core. The adapter loads NO CD image and no BIOS data: only plain-text
-// test programs that work without an image run. Programs that build the
-// CD-ROM register window (1F801800h-1F801803h) need a disc image (the four
-// core-owned R41 programs need `tests/psx/images/polycore-r41-cd.img`) and are
-// rejected with a clear error that names this limit in the UI.
+// the core. No BIOS data is loaded. Programs that build the CD-ROM register
+// window (1F801800h-1F801803h) or use DMA channel 4 need a raw CD test image
+// from `tests/psx/images/` (R41: 90 sectors, R48/R49: 24 sectors) and are
+// rejected with a clear error naming the images when none is supplied.
 //
-// Loaded files are plain-text test programs only: PolyCore hex format
+// Loaded programs are plain-text test programs only: PolyCore hex format
 // (`@Origin` plus 8-digit hex words, `#`/`;` comments) as produced by
 // `systems/psx/tools/psx-test-bins.js` into `tests/psx/bins/*.hex` and
-// `tests/psx/programs/*.hex`. BIOS dumps, CD images, PS-X EXE and ELF binaries
-// are rejected with a clear error.
+// `tests/psx/programs/*.hex`. BIOS dumps, PS-X EXE and ELF binaries are
+// rejected with a clear error; raw 2352-byte CD test images load separately via
+// `image`, `loadROM(rom, { image })` or `setCdImage(image)`.
 //
 // Round 36 uses the Round 42 SPU inside `PsxSystem` (`machine.spu`): the
 // debugger reads control/status, transfer address/FIFO, main volume, the 32
@@ -115,8 +115,24 @@
 // and waiting state; the debugger shows them in the existing CD-ROM tab (no
 // new tab). The three Round 48 programs (cd-xa.hex, cd-cdda.hex, dma4.hex)
 // need the core-owned R48 test image and are rejected like the R41 CD-ROM
-// programs (the detector also covers the KSEG1 alias 0xBF801800 and DMA
-// channel 4 registers); the frontend still loads no CD image.
+// programs at round 42 (the detector also covers the KSEG1 alias 0xBF801800
+// and DMA channel 4 registers); since round 43 the frontend loads the images
+// and runs those programs.
+//
+// Round 43 uses the Round 49 CD data path: the frontend loads raw 2352-byte
+// test images from tests/psx/images/ (R41 90 sectors, R48/R49 24 sectors) via
+// the ROM picker or automatically for a CD program; `loadROM(rom, { image })`
+// and `setCdImage(image)` pass them to `machine.cdrom.loadImage`. The R41,
+// R48 and R49 programs (12 hex files) now run through the frontend adapter
+// and their self-check log (pass word 1, marker 600Dh in RAM at 8001F000h)
+// plus framebuffer color match the core golden values. The cdrom snapshot
+// adds the 8-sector ring state (fill, LBAs, overruns/skips/flushes), BFRD /
+// DRQSTS, EDC/ECC/Q-CRC error counters and the synthesised subchannel Q
+// (track, index, relative/absolute MSF, CRC status) of the presented sector;
+// the dma snapshot adds waitingForCdrom, cdromResume and the DMA3/DMA4
+// counters (cdromWords/Blocks/Transfers, spuWords/Blocks/Transfers/Cycles/
+// BusConflicts). Save-state info reports block version 1 for the 14 versioned
+// blocks (CPU block has no version field).
 
 import {
   PsxBus,
@@ -132,31 +148,43 @@ import {
   tlbEntryLoGlobal,
   tlbEntryLoNonCacheable,
   tlbPageSizeForMask,
+  PSX_TLB_SAVE_STATE_VERSION,
 } from '../../systems/psx/Tlb.js';
+import { PSX_CACHE_SAVE_STATE_VERSION } from '../../systems/psx/Cache.js';
 import {
   Gpu,
   GPU_VRAM_WIDTH,
   GPU_VRAM_HEIGHT,
   GPU_FRAMEBUFFER_WIDTH,
   GPU_FRAMEBUFFER_HEIGHT,
+  GPU_SAVE_STATE_VERSION,
 } from '../../systems/psx/Gpu.js';
-import { PsxDma, DMA_CHANNEL_COUNT, DMA_CHANNEL_NAMES } from '../../systems/psx/Dma.js';
-import { PsxSystem, PSX_SAVE_STATE_VERSION, PSX_SAVE_STATE_BLOCKS } from '../../systems/psx/System.js';
-import { INTC_PRIORITY_ORDER } from '../../systems/psx/Interrupt.js';
+import { PsxDma, DMA_CHANNEL_COUNT, DMA_CHANNEL_NAMES, DMA_SAVE_STATE_VERSION } from '../../systems/psx/Dma.js';
+import {
+  PsxSystem,
+  PSX_SAVE_STATE_VERSION,
+  PSX_SAVE_STATE_BLOCKS,
+  PSX_MEMORY_SAVE_STATE_VERSION,
+  PSX_OT_SAVE_STATE_VERSION,
+  PSX_DEBUG_SAVE_STATE_VERSION,
+} from '../../systems/psx/System.js';
+import { INTC_PRIORITY_ORDER, INTC_SAVE_STATE_VERSION } from '../../systems/psx/Interrupt.js';
+import { TIMER_SAVE_STATE_VERSION } from '../../systems/psx/Timers.js';
+import { GTE_SAVE_STATE_VERSION } from '../../systems/psx/Gte.js';
 import {
   PSX_REWIND_DEFAULT_FRAMES,
   PSX_REWIND_MAX_FRAMES,
   PSX_REWIND_MIN_FRAMES,
   PSX_REWIND_FPS,
 } from '../../systems/psx/Rewind.js';
-import { cdromIrqName } from '../../systems/psx/Cdrom.js';
+import { CDROM_RING_SECTORS, CDROM_SAVE_STATE_VERSION, cdromIrqName } from '../../systems/psx/Cdrom.js';
 import {
   CD_AUDIO_QUEUE_MAX_FRAMES,
   CDDA_SECTOR_FRAMES,
   decodeXaCodingInfo,
 } from '../../systems/psx/CdAudio.js';
-import { PAD_BUTTON } from '../../systems/psx/Pads.js';
-import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE } from '../../systems/psx/Sio.js';
+import { PAD_BUTTON, PAD_SAVE_STATE_VERSION } from '../../systems/psx/Pads.js';
+import { SIO_CTRL, SIO_REGISTER, SIO_RX_FIFO_SIZE, SIO_SAVE_STATE_VERSION } from '../../systems/psx/Sio.js';
 import {
   SPU_ADSR_PHASE_NAMES,
   SPU_CPU_CYCLES_PER_SAMPLE,
@@ -164,6 +192,7 @@ import {
   SPU_REVERB_REGISTER_COUNT,
   SPU_SAMPLE_RATE,
   SPU_VOICE_COUNT,
+  SPU_SAVE_STATE_VERSION,
 } from '../../systems/psx/Spu.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
@@ -192,6 +221,129 @@ export const PSX_CDROM_COMMAND_LOG_LIMIT = 10;
 export const PSX_3D_POLYGON_LOG_LIMIT = 10;
 /** Round 39: number of kept per-frame 3D chain histories. */
 export const PSX_3D_FRAME_HISTORY_LIMIT = 8;
+
+/** Versioned save-state blocks and their core versions (Round 43; block version 1). */
+export const PSX_SAVE_STATE_BLOCK_VERSIONS = Object.freeze({
+  cpu: null, // raw R3000A register block without a version field
+  tlb: PSX_TLB_SAVE_STATE_VERSION,
+  cache: PSX_CACHE_SAVE_STATE_VERSION,
+  gte: GTE_SAVE_STATE_VERSION,
+  spu: SPU_SAVE_STATE_VERSION,
+  gpu: GPU_SAVE_STATE_VERSION,
+  dma: DMA_SAVE_STATE_VERSION,
+  ot: PSX_OT_SAVE_STATE_VERSION,
+  memory: PSX_MEMORY_SAVE_STATE_VERSION,
+  debug: PSX_DEBUG_SAVE_STATE_VERSION,
+  timers: TIMER_SAVE_STATE_VERSION,
+  intc: INTC_SAVE_STATE_VERSION,
+  pads: PAD_SAVE_STATE_VERSION,
+  sio: SIO_SAVE_STATE_VERSION,
+  cdrom: CDROM_SAVE_STATE_VERSION,
+});
+
+/** Current save-state block version: 1 for every versioned block. */
+export const PSX_SAVE_STATE_BLOCK_VERSION = 1;
+
+/**
+ * Core-owned CD test images (Round 43). Raw 2352-byte sectors from
+ * tests/psx/images/; tracks/region/discType match the core tools, kept here
+ * because the core tool modules import node:fs and cannot load in a browser.
+ */
+export const PSX_CD_IMAGE_CATALOG = Object.freeze([
+  Object.freeze({
+    file: 'polycore-r41-cd.img',
+    path: 'psx/images/polycore-r41-cd.img',
+    round: 41,
+    sectors: 90,
+    byteLength: 90 * 2352,
+    tracks: Object.freeze([
+      Object.freeze({ number: 1, type: 'data', startLba: 0 }),
+      Object.freeze({ number: 2, type: 'audio', startLba: 75 }),
+    ]),
+    region: 'SCEE',
+    discType: 'mode2',
+    programs: Object.freeze([
+      'cdrom-commands.hex', 'cdrom-read-mode1.hex',
+      'cdrom-read-form2-whole.hex', 'cdrom-error-paths.hex',
+    ]),
+  }),
+  Object.freeze({
+    file: 'polycore-r48-cd.img',
+    path: 'psx/images/polycore-r48-cd.img',
+    round: 48,
+    sectors: 24,
+    byteLength: 24 * 2352,
+    tracks: Object.freeze([
+      Object.freeze({ number: 1, type: 'data', startLba: 0 }),
+      Object.freeze({ number: 2, type: 'audio', startLba: 16 }),
+    ]),
+    region: 'SCEE',
+    discType: 'mode2',
+    programs: Object.freeze(['cd-xa.hex', 'cd-cdda.hex', 'dma4.hex']),
+  }),
+  Object.freeze({
+    file: 'polycore-r49-cd.img',
+    path: 'psx/images/polycore-r49-cd.img',
+    round: 49,
+    sectors: 24,
+    byteLength: 24 * 2352,
+    tracks: Object.freeze([
+      Object.freeze({ number: 1, type: 'data', startLba: 0 }),
+      Object.freeze({ number: 2, type: 'audio', startLba: 16 }),
+    ]),
+    region: 'SCEE',
+    discType: 'mode2',
+    programs: Object.freeze([
+      'edcecc-error.hex', 'subchannel-q.hex', 'ring-overflow.hex',
+      'dma3.hex', 'dma4-timing.hex',
+    ]),
+  }),
+]);
+
+/** Catalog entry for a test image file name (or null). */
+export function psxCdImageInfo(file) {
+  const name = String(file ?? '');
+  return PSX_CD_IMAGE_CATALOG.find((entry) => entry.file === name) ?? null;
+}
+
+/** Test image a CD program needs (by file name), or null for plain programs. */
+export function psxCdImageForProgram(file) {
+  const name = String(file ?? '');
+  for (const image of PSX_CD_IMAGE_CATALOG) {
+    if (image.programs.includes(name)) return image;
+  }
+  return null;
+}
+
+/** Normalise `{ file, bytes, tracks?, region?, discType? }` (or raw bytes + catalog file). */
+export function normalizePsxCdImage(input) {
+  if (!input) return null;
+  const file = typeof input.file === 'string' && input.file ? input.file : (typeof input.name === 'string' ? input.name : '');
+  const meta = psxCdImageInfo(file) ?? psxCdImageInfo(input.name ?? '') ?? null;
+  const raw = input.bytes ?? input.data ?? input;
+  let bytes;
+  try {
+    bytes = toBytes(raw).slice();
+  } catch {
+    throw new Error('CD image must be raw 2352-byte sectors (Uint8Array, Buffer or ArrayBuffer)');
+  }
+  if (!bytes.length || bytes.length % 2352 !== 0) {
+    throw new Error(`CD image size ${bytes.length} B is not a multiple of 2352-byte sectors`);
+  }
+  const tracks = Array.isArray(input.tracks) ? input.tracks : (meta ? meta.tracks : null);
+  return Object.freeze({
+    file: meta ? meta.file : (file || 'image.img'),
+    name: typeof input.name === 'string' && input.name ? input.name : (meta ? meta.file : (file || 'image.img')),
+    bytes,
+    sectors: bytes.length / 2352,
+    options: Object.freeze({
+      tracks: tracks ? tracks.map((track) => ({ ...track })) : undefined,
+      region: input.region ?? meta?.region ?? 'SCEE',
+      discType: input.discType ?? meta?.discType ?? 'mode2',
+    }),
+    meta,
+  });
+}
 
 /**
  * Round 45 model convention: SZ3 -> ordering-table slot, Slot = 15 - min(15,
@@ -518,7 +670,7 @@ export function parsePsxTestProgram(input) {
     return {
       ok: false,
       code: 'cd',
-      error: 'Unsupported PSX file: CD-ROM images are not supported (the frontend loads no CD images or BIOS data); load a plain-text test program in PolyCore hex format',
+      error: 'Unsupported PSX file: CD-ROM images are not supported as programs (select raw test images from tests/psx/images/ in the ROM picker); load a plain-text test program in PolyCore hex format',
     };
   }
 
@@ -639,10 +791,13 @@ export class PsxAdapter {
     }),
   });
 
-  constructor({ system, rom = null, sampleRate = 44100, audio = true } = {}) {
+  constructor({ system, rom = null, sampleRate = 44100, audio = true, image = null } = {}) {
     if (!system || typeof system !== 'object') throw new Error('PsxAdapter needs a system descriptor');
     this.coreInfo = PsxAdapter.coreInfo;
     this.system = system;
+    /** Selected raw CD test image ({ file, bytes, options, sectors, meta }); survives reset(). */
+    this.cdImage = image ? normalizePsxCdImage(image) : null;
+    this.cdImageError = null;
     this.audio = audio !== false;
     this.sampleRate = Number.isFinite(sampleRate) ? sampleRate : 44100;
     this.breakpoints = new Set();
@@ -668,15 +823,7 @@ export class PsxAdapter {
     this.cache = null;
     this.gpu3d = createGpu3dState();
     this.coreFrameOpen = false;
-    this.saveStateInfo = {
-      supported: true,
-      version: PSX_SAVE_STATE_VERSION,
-      format: 'PSX save state',
-      blocks: [...PSX_SAVE_STATE_BLOCKS],
-      migrated: false,
-      migratedFrom: null,
-      legacy: false,
-    };
+    this.saveStateInfo = this._initialSaveStateInfo();
     this.lastCpuAccess = null;
     this.spuChunks = [];
     this.spuQueuedFrames = 0;
@@ -701,11 +848,68 @@ export class PsxAdapter {
 
   // --- ROM / reset ---------------------------------------------------------
 
-  loadROM(rom) {
+  _initialSaveStateInfo() {
+    return {
+      supported: true,
+      version: PSX_SAVE_STATE_VERSION,
+      format: 'PSX save state',
+      blocks: [...PSX_SAVE_STATE_BLOCKS],
+      blockVersion: PSX_SAVE_STATE_BLOCK_VERSION,
+      blockVersions: { ...PSX_SAVE_STATE_BLOCK_VERSIONS },
+      migrated: false,
+      migratedFrom: null,
+      legacy: false,
+    };
+  }
+
+  /** Select a raw CD test image (e.g. from tests/psx/images/) and load it into a running core. */
+  setCdImage(image) {
+    const normalized = normalizePsxCdImage(image);
+    if (!normalized) {
+      this.clearCdImage();
+      return null;
+    }
+    this.cdImage = normalized;
+    this.cdImageError = null;
+    if (this.cdrom && typeof this.cdrom.loadImage === 'function') {
+      this.cdrom.loadImage(normalized.bytes, normalized.options);
+    }
+    return this.cdImageInfo();
+  }
+
+  /** Remove the selected CD image (eject from the running core, if any). */
+  clearCdImage() {
+    this.cdImage = null;
+    if (this.cdrom && typeof this.cdrom.ejectImage === 'function') this.cdrom.ejectImage();
+    return null;
+  }
+
+  /** Live CD image info straight from the core (and the selected image descriptor). */
+  cdImageInfo() {
+    const image = this.cdrom && this.cdrom.image ? this.cdrom.image : null;
+    const selected = this.cdImage;
+    const tracks = image && Array.isArray(image.tracks)
+      ? image.tracks.map((track) => ({ number: track.number, type: track.type, startLba: track.startLba }))
+      : (selected?.options?.tracks ? selected.options.tracks.map((track) => ({ ...track })) : null);
+    return {
+      loaded: !!image,
+      file: selected ? selected.file : null,
+      name: selected ? selected.name : null,
+      round: selected?.meta?.round ?? null,
+      sectorCount: image && Number.isFinite(image.sectorCount) ? image.sectorCount : (selected ? selected.sectors : null),
+      byteLength: image && image.bytes && Number.isFinite(image.bytes.length) ? image.bytes.length : (selected ? selected.bytes.length : null),
+      tracks,
+      region: image?.region ? String(image.region).trim() : (selected?.options?.region ?? null),
+      discType: image?.discType ?? selected?.options?.discType ?? null,
+    };
+  }
+
+  loadROM(rom, { image = null } = {}) {
+    if (image) this.cdImage = normalizePsxCdImage(image);
     const parsed = parsePsxTestProgram(rom);
     if (!parsed.ok) throw new Error(parsed.error);
-    if (parsed.usesCdrom || parsed.usesDma4) {
-      throw new Error('Unsupported PSX test program: it accesses the CD-ROM controller (0x1F801800-0x1F801803) or DMA channel 4 and needs a CD-ROM image (the core-owned R41 test image tests/psx/images/polycore-r41-cd.img or R48 test image tests/psx/images/polycore-r48-cd.img). The frontend loads no CD images or BIOS data and runs only plain-text test programs that work without an image.');
+    if ((parsed.usesCdrom || parsed.usesDma4) && !this.cdImage) {
+      throw new Error('Unsupported PSX test program without a CD-ROM image: it reads the CD-ROM controller (0x1F801800-0x1F801803) or DMA channel 4 and needs a CD-ROM image (the core-owned test images tests/psx/images/polycore-r41-cd.img, polycore-r48-cd.img and polycore-r49-cd.img). Select the CD image in the ROM picker or start the program from the picker; the frontend loads only raw test images from tests/psx/images/ (no BIOS data).');
     }
     const bytes = toBytes(rom);
     this.romBytes = bytes.slice();
@@ -723,7 +927,9 @@ export class PsxAdapter {
       usesGte: parsed.usesGte === true,
       usesTlb: parsed.usesTlb === true,
       usesCache: parsed.usesCache === true,
+      usesCdrom: parsed.usesCdrom === true,
       usesDma4: parsed.usesDma4 === true,
+      needsCdImage: parsed.usesCdrom === true || parsed.usesDma4 === true,
     });
     this.breakpoints = new Set();
     this._buildMachine();
@@ -741,17 +947,21 @@ export class PsxAdapter {
     const gpu = new Gpu();
     const dma = new PsxDma({ bus, gpu });
     const machine = new PsxSystem({ bus, gpu, dma });
+    if (this.cdImage) {
+      try {
+        machine.cdrom.loadImage(this.cdImage.bytes, this.cdImage.options);
+        this.cdImageError = null;
+      } catch (error) {
+        this.cdImageError = String(error?.message ?? error);
+        throw error;
+      }
+    }
     this.gpuCommandLog = { gp0: [], gp1: [] };
     this.gpu3d = createGpu3dState();
     this.coreFrameOpen = false;
     this.saveStateInfo = {
+      ...this._initialSaveStateInfo(),
       supported: typeof machine.saveState === 'function',
-      version: PSX_SAVE_STATE_VERSION,
-      format: 'PSX save state',
-      blocks: [...PSX_SAVE_STATE_BLOCKS],
-      migrated: false,
-      migratedFrom: null,
-      legacy: false,
     };
     this._attachGpuCommandLog(gpu);
     this.cdromCommandLog = [];
@@ -1220,6 +1430,8 @@ export class PsxAdapter {
         version: Number.isInteger(state.version) ? state.version : PSX_SAVE_STATE_VERSION,
         format: 'PSX save state',
         blocks,
+        blockVersion: PSX_SAVE_STATE_BLOCK_VERSION,
+        blockVersions: { ...PSX_SAVE_STATE_BLOCK_VERSIONS },
         migrated: this.saveStateInfo ? this.saveStateInfo.migrated === true : false,
         migratedFrom: this.saveStateInfo ? this.saveStateInfo.migratedFrom ?? null : null,
         legacy: this.saveStateInfo ? this.saveStateInfo.legacy === true : false,
@@ -1259,6 +1471,8 @@ export class PsxAdapter {
       version: PSX_SAVE_STATE_VERSION,
       format: 'PSX save state',
       blocks: [...PSX_SAVE_STATE_BLOCKS],
+      blockVersion: PSX_SAVE_STATE_BLOCK_VERSION,
+      blockVersions: { ...PSX_SAVE_STATE_BLOCK_VERSIONS },
       migrated,
       migratedFrom: migrated ? version : null,
       legacy: migrated && version === null,
@@ -2115,8 +2329,83 @@ export class PsxAdapter {
         viewName: typeof rawSector.viewName === 'string' ? rawSector.viewName : null,
         size: Number.isFinite(rawSector.size) ? rawSector.size : null,
         idError: typeof rawSector.idError === 'boolean' ? rawSector.idError : null,
+        edcOk: typeof rawSector.edcOk === 'boolean' ? rawSector.edcOk : null,
+        eccOk: typeof rawSector.eccOk === 'boolean' ? rawSector.eccOk : null,
+        dataError: typeof rawSector.dataError === 'boolean'
+          ? rawSector.dataError
+          : (rawSector.edcOk === false || rawSector.eccOk === false ? true : (rawSector.edcOk === true && rawSector.eccOk === true ? false : null)),
+        subchannelCrcOk: typeof rawSector.subchannelCrcOk === 'boolean' ? rawSector.subchannelCrcOk : null,
       };
     }
+    // Round 43: Round 49 data path straight from the core: 8-sector ring,
+    // BFRD/DRQSTS, EDC/ECC/Q-CRC errors and the synthesised subchannel Q of
+    // the presented sector (track, index, relative/absolute MSF, CRC status).
+    const ringEntries = Array.isArray(cdrom.sectorRing) ? cdrom.sectorRing : null;
+    const ringCounters = cdrom.counters && typeof cdrom.counters === 'object' ? cdrom.counters : null;
+    const ring = ringEntries ? {
+      capacity: CDROM_RING_SECTORS,
+      length: ringEntries.length,
+      free: Math.max(0, CDROM_RING_SECTORS - ringEntries.length),
+      lbas: ringEntries.map((entry) => (Number.isFinite(entry?.lba) ? entry.lba : null)),
+      nextReadLba: Number.isFinite(cdrom.ringReadLba) ? cdrom.ringReadLba : null,
+      pendingLba: Number.isFinite(cdrom.pendingDataSector?.meta?.lba) ? cdrom.pendingDataSector.meta.lba : null,
+      exhausted: !!cdrom.ringExhausted,
+      overruns: Number.isFinite(ringCounters?.ringOverruns) ? ringCounters.ringOverruns : null,
+      sectorsSkipped: Number.isFinite(ringCounters?.ringSectorsSkipped) ? ringCounters.ringSectorsSkipped : null,
+      flushes: Number.isFinite(ringCounters?.ringFlushes) ? ringCounters.ringFlushes : null,
+      sectorsBuffered: Number.isFinite(ringCounters?.ringSectorsBuffered) ? ringCounters.ringSectorsBuffered : null,
+      overrun: (ringCounters?.ringOverruns ?? 0) > 0,
+    } : null;
+    const drqsts = hsts !== null ? (hsts & 0x40) !== 0 : null;
+    const dataFifoPosition = data ? Math.max(0, Math.min(data.bytes.length, Number(data.pos) | 0)) : null;
+    const dataRequest = {
+      drqsts,
+      dataActive: !!data,
+      pos: dataFifoPosition,
+      size: data ? data.bytes.length : null,
+      remainingBytes: data && dataFifoPosition !== null ? Math.max(0, data.bytes.length - dataFifoPosition) : null,
+      lba: data && Number.isFinite(data.meta?.lba) ? data.meta.lba : null,
+      bfrdReloads: Number.isFinite(ringCounters?.bfrdReloads) ? ringCounters.bfrdReloads : null,
+      bfrdMidSectorWrites: Number.isFinite(ringCounters?.bfrdMidSectorWrites) ? ringCounters.bfrdMidSectorWrites : null,
+      pendingData: !!cdrom.pendingDataSector,
+    };
+    let subchannelQ = null;
+    const qLba = rawSector && Number.isFinite(rawSector.lba) ? rawSector.lba : null;
+    if (qLba !== null && cdrom.image && typeof cdrom.image.subchannelQ === 'function') {
+      try {
+        const q = cdrom.image.subchannelQ(qLba);
+        if (q) {
+          const loc = typeof cdrom.image.locPBytes === 'function' ? cdrom.image.locPBytes(qLba) : null;
+          subchannelQ = {
+            lba: qLba,
+            track: Number.isFinite(q.track) ? q.track : null,
+            index: Number.isFinite(q.index) ? q.index : null,
+            controlAdr: q.bytes && q.bytes.length ? q.bytes[0] & 0xff : null,
+            bytes: q.bytes ? Array.from(q.bytes, (byte) => byte & 0xff) : null,
+            crcOk: !!q.crcOk,
+            relativeBcd: loc && Array.isArray(loc.relativeBcd) ? loc.relativeBcd.slice(0, 3) : null,
+            absoluteBcd: loc && Array.isArray(loc.absoluteBcd) ? loc.absoluteBcd.slice(0, 3) : null,
+            locP: loc && Array.isArray(loc.bytes) ? loc.bytes.slice(0, 8) : null,
+          };
+        }
+      } catch {
+        subchannelQ = null;
+      }
+    }
+    const lastEdcOk = rawSector && typeof rawSector.edcOk === 'boolean' ? rawSector.edcOk : null;
+    const lastEccOk = rawSector && typeof rawSector.eccOk === 'boolean' ? rawSector.eccOk : null;
+    const lastDataError = rawSector
+      ? (typeof rawSector.dataError === 'boolean'
+        ? rawSector.dataError
+        : (lastEdcOk === false || lastEccOk === false ? true : (lastEdcOk === true && lastEccOk === true ? false : null)))
+      : null;
+    const lastSectorCheck = rawSector ? {
+      lba: qLba,
+      edcOk: lastEdcOk,
+      eccOk: lastEccOk,
+      dataError: lastDataError,
+      subchannelCrcOk: typeof rawSector.subchannelCrcOk === 'boolean' ? rawSector.subchannelCrcOk : (subchannelQ ? subchannelQ.crcOk : null),
+    } : null;
     const mapEvent = (event) => ({
       type: event.type & 0x07,
       name: event.name || cdromIrqName(event.type),
@@ -2176,6 +2465,12 @@ export class PsxAdapter {
       resultReadPos: Number.isFinite(cdrom.resultReadPos) ? cdrom.resultReadPos : null,
       dataFifo,
       pendingData: pending,
+      ring,
+      dataRequest,
+      drqsts,
+      subchannelQ,
+      lastSectorCheck,
+      ringSectors: CDROM_RING_SECTORS,
       commands: this.cdromCommandLog.map((entry) => ({ ...entry, params: [...entry.params] })),
       lastCommand: cdrom.lastCommand && typeof cdrom.lastCommand === 'object' ? {
         command: cdrom.lastCommand.command & 0xff,
@@ -2535,7 +2830,7 @@ export class PsxAdapter {
     return { available: info.enabled || info.capacity > 0 || info.frames > 0, ...info };
   }
 
-  /** Round 41: save-state metadata for the UI (version v5, 15 blocks, migration hint). */
+  /** Round 41/43: save-state metadata for the UI (version v5, 15 blocks, block version 1, migration hint). */
   _saveStateSnapshot() {
     const info = this.saveStateInfo;
     const supported = !!(this.machine && typeof this.machine.saveState === 'function' && info && info.supported !== false);
@@ -2545,6 +2840,8 @@ export class PsxAdapter {
         version: null,
         format: null,
         blocks: [],
+        blockVersion: null,
+        blockVersions: null,
         migrated: false,
         migratedFrom: null,
         legacy: false,
@@ -2555,6 +2852,8 @@ export class PsxAdapter {
       version: Number.isInteger(info.version) ? info.version : PSX_SAVE_STATE_VERSION,
       format: info.format || 'PSX save state',
       blocks: Array.isArray(info.blocks) ? info.blocks.slice() : [...PSX_SAVE_STATE_BLOCKS],
+      blockVersion: PSX_SAVE_STATE_BLOCK_VERSION,
+      blockVersions: { ...PSX_SAVE_STATE_BLOCK_VERSIONS },
       migrated: info.migrated === true,
       migratedFrom: info.migratedFrom === null || info.migratedFrom === undefined ? null : info.migratedFrom,
       legacy: info.legacy === true,
@@ -2607,6 +2906,17 @@ export class PsxAdapter {
       irq3Pulses: Number.isFinite(dma.irq3Pulses) ? dma.irq3Pulses : null,
       waitingForGpu: !!dma.waitingForGpu,
       waitingForSpu: !!dma.waitingForSpu,
+      waitingForCdrom: !!dma.waitingForCdrom,
+      cdromResume: dma.cdromResume && typeof dma.cdromResume === 'object' ? {
+        sync: Number.isFinite(dma.cdromResume.sync) ? dma.cdromResume.sync : null,
+        address: Number.isFinite(dma.cdromResume.address) ? dma.cdromResume.address >>> 0 : null,
+        wordsDone: Number.isFinite(dma.cdromResume.wordsDone) ? dma.cdromResume.wordsDone : null,
+        wordCount: Number.isFinite(dma.cdromResume.wordCount) ? dma.cdromResume.wordCount : null,
+        blockSize: Number.isFinite(dma.cdromResume.blockSize) ? dma.cdromResume.blockSize : null,
+        blockCount: Number.isFinite(dma.cdromResume.blockCount) ? dma.cdromResume.blockCount : null,
+        block: Number.isFinite(dma.cdromResume.block) ? dma.cdromResume.block : null,
+        wordsDoneInBlock: Number.isFinite(dma.cdromResume.wordInBlock) ? dma.cdromResume.wordInBlock : null,
+      } : null,
       counters: dma.counters && typeof dma.counters === 'object' ? { ...dma.counters } : null,
       busErrors: dma.busErrors,
       stubTransfers: dma.stubTransfers,
@@ -2665,6 +2975,7 @@ export class PsxAdapter {
       interrupts: this._interruptsSnapshot(),
       controller: this._controllerSnapshot(),
       saveState: this._saveStateSnapshot(),
+      cdImage: this.cdImageInfo(),
       rewind: this._rewindSnapshot(),
     };
   }

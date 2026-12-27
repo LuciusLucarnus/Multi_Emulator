@@ -22,7 +22,8 @@ import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
-import { FRONTEND_ROM_CATALOG, catalogSummary, catalogEntry } from './rom-catalog.js';
+import { FRONTEND_ROM_CATALOG, FRONTEND_CD_IMAGE_CATALOG, catalogSummary, catalogEntry, catalogImageEntry } from './rom-catalog.js';
+import { psxCdImageForProgram, psxCdImageInfo } from './psx-adapter.js';
 import {
   ROM_FILTERS,
   ROM_ACCURACY,
@@ -30,6 +31,7 @@ import {
   ACCURACY_LABEL_KEYS,
   GROUP_LABEL_KEYS,
   filterRomCatalog,
+  filterCdImages,
   groupCounts,
   romAccuracy,
 } from './rom-picker.js';
@@ -145,6 +147,7 @@ class App {
       displaySize: null,
       failedRomInfo: null,
       failedRomName: '',
+      cdImage: null,
     };
     this._loadSeq = 0;
     this._fpsCount = 0;
@@ -293,6 +296,7 @@ class App {
       volumeValue: $('volume-value'),
       psxNotice: $('psx-notice'),
       psxNoticeText: $('psx-notice-text'),
+      psxCdImage: $('psx-cd-image'),
       psxFpsHint: $('psx-fps-hint'),
       romPickerBtn: $('rom-picker-btn'),
       romPickerDialog: $('rom-picker-dialog'),
@@ -727,9 +731,11 @@ class App {
         }
         const option = event.target.closest('.rom-option');
         if (!option) return;
+        const imageFile = option.dataset.image;
         const file = option.dataset.rom;
         this._closeDialog(e.romPickerDialog);
-        if (file) this._startTestRom(file, 'main');
+        if (imageFile) this._onCdImagePick(imageFile);
+        else if (file) this._startTestRom(file, 'main');
       });
       e.romPickerList?.addEventListener('keydown', (event) => {
         const option = event.target.closest?.('.rom-option');
@@ -948,6 +954,11 @@ class App {
       accuracy: state.accuracy,
       favorites,
     });
+    const cdImages = filterCdImages(FRONTEND_CD_IMAGE_CATALOG, {
+      query: state.query,
+      filter: state.filter,
+      accuracy: state.accuracy,
+    });
     if (e.romPickerSearch && e.romPickerSearch.value !== state.query) e.romPickerSearch.value = state.query;
     if (e.romPickerSub) e.romPickerSub.textContent = t(lang, 'romPicker.subtitle', { count: result.total });
     if (e.romPickerMapperBtn) e.romPickerMapperBtn.textContent = t(lang, 'romPicker.mapperButton', { count: pickMappers().total });
@@ -1044,8 +1055,52 @@ class App {
       section.append(head, items);
       grouped.appendChild(section);
     }
+    // Round 43: selectable raw CD test images from tests/psx/images/ (PSX
+    // group only; not counted as ROMs, loaded on click or automatically when
+    // a CD program starts).
+    if (cdImages.length) {
+      const section = document.createElement('section');
+      section.className = 'rom-group rom-group-images';
+      section.dataset.group = 'cdimage';
+      const head = document.createElement('h3');
+      head.className = 'rom-group-head';
+      const title = document.createElement('span');
+      title.textContent = t(lang, 'romPicker.cdImagesTitle');
+      const countEl = document.createElement('span');
+      countEl.className = 'rom-group-count';
+      countEl.textContent = t(lang, 'romPicker.cdImagesCount', { count: cdImages.length });
+      head.append(title, countEl);
+      const items = document.createElement('div');
+      items.className = 'rom-group-items';
+      for (const image of cdImages) {
+        const displayName = lang === 'en' ? image.en : image.de;
+        const shortSummary = image.summary ? (lang === 'en' ? image.summary.en : image.summary.de) : '';
+        const row = document.createElement('div');
+        row.className = 'rom-option-row rom-option-row-image';
+        row.dataset.accuracy = 'exact';
+        row.dataset.topic = 'cdimage';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rom-option rom-option-image';
+        btn.dataset.image = image.file;
+        const loaded = !!(this.state.cdImage && this.state.cdImage.file === image.file);
+        btn.title = shortSummary ? `${image.path} · ${shortSummary}` : image.path;
+        btn.setAttribute('aria-label', t(lang, 'romPicker.cdImageAria', { name: displayName }));
+        const name = document.createElement('span');
+        name.className = 'rom-option-name';
+        name.textContent = loaded ? `${displayName} · ${t(lang, 'romPicker.cdImageLoaded')}` : displayName;
+        const file = document.createElement('span');
+        file.className = 'rom-option-file';
+        file.textContent = image.file;
+        btn.append(name, file);
+        row.append(btn);
+        items.appendChild(row);
+      }
+      section.append(head, items);
+      grouped.appendChild(section);
+    }
     e.romPickerList.appendChild(grouped);
-    const empty = result.matches === 0;
+    const empty = result.matches === 0 && cdImages.length === 0;
     e.romPickerList.hidden = empty;
     if (e.romPickerEmpty) e.romPickerEmpty.hidden = !empty;
     if (e.romPickerEmptyBody) e.romPickerEmptyBody.textContent = t(lang, 'romPicker.emptyBody', { total: result.total });
@@ -1864,6 +1919,29 @@ class App {
     );
     const token = ++this._loadSeq;
     const romInfo = inspectRom(target.id, bytes);
+    // Round 43: PSX CD programs (R41/R48/R49) get their core-owned raw test
+    // image from tests/psx/images/ automatically; a selected image is also
+    // passed to plain PSX programs (the core holds it until the next start).
+    let cdImageOption = null;
+    if (target.id === 'ps1' && coreId !== 'mock') {
+      const required = psxCdImageForProgram(name);
+      try {
+        if (required && (!this.state.cdImage || this.state.cdImage.file !== required.file)) {
+          await this._ensureCdImage(required.file, { apply: false });
+        }
+        if (this.state.cdImage) {
+          cdImageOption = { file: this.state.cdImage.file, bytes: this.state.cdImage.bytes };
+        }
+      } catch (error) {
+        if (romInfo) {
+          this.state.failedRomInfo = romInfo;
+          this.state.failedRomName = name;
+          this._renderRomInfo(romInfo, name);
+        }
+        this._toast(this._t('psxImage.loadError', { message: error.message }), 'error');
+        return false;
+      }
+    }
     let core;
     const onSerialByte = (sent, received) => {
       if (this.link) this.link.notifyMain(sent, received);
@@ -1875,7 +1953,7 @@ class App {
         coreId,
         // Console options from the controls dialog are applied when a core is
         // created; toggling them later updates the running core live.
-        options: { ...this._coreOptionsFor(target.id), audio: true, onSerialByte },
+        options: { ...this._coreOptionsFor(target.id), audio: true, onSerialByte, image: cdImageOption },
       });
     } catch (error) {
       if (romInfo) {
@@ -2018,6 +2096,7 @@ class App {
     } else if (el.textContent !== text) {
       el.textContent = text;
     }
+    this._syncCdImageUi();
     const hint = this.els.psxFpsHint;
     if (!hint) return;
     const measured = fps === undefined
@@ -2030,6 +2109,86 @@ class App {
       if (hint.textContent !== label) hint.textContent = label;
     } else if (hint.textContent) {
       hint.textContent = '';
+    }
+  }
+
+  /** Round 43: local size text (KiB) for a loaded CD test image. */
+  _cdImageSizeText(image) {
+    const bytes = image && image.bytes ? image.bytes.length : 0;
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+
+  /** Round 43: show the loaded CD test image inside the PSX notice. */
+  _syncCdImageUi() {
+    const el = this.els.psxCdImage;
+    if (!el) return;
+    const image = this.state.cdImage;
+    if (!image) {
+      el.hidden = true;
+      el.textContent = '';
+      delete el.dataset.image;
+      el.removeAttribute('title');
+      return;
+    }
+    const meta = image.meta || catalogImageEntry(image.file) || psxCdImageInfo(image.file);
+    const sectors = image.bytes.length / 2352;
+    const tracks = meta && Array.isArray(meta.tracks) ? meta.tracks.length : null;
+    el.textContent = this._t('psx.cdImageStatus', {
+      name: image.file,
+      sectors: String(sectors),
+      size: this._cdImageSizeText(image),
+      tracks: tracks === null ? '—' : String(tracks),
+    });
+    el.dataset.image = image.file;
+    el.hidden = false;
+    const lang = this._lang();
+    el.title = meta && meta.summary ? (lang === 'en' ? meta.summary.en : meta.summary.de) : image.file;
+  }
+
+  /**
+   * Round 43: fetch one raw CD test image from tests/psx/images/ and remember
+   * it; with `apply` the running PSX core gets it through setCdImage().
+   */
+  async _ensureCdImage(file, { apply = true } = {}) {
+    const meta = catalogImageEntry(file) || psxCdImageInfo(file);
+    if (!meta) throw new Error(`Unknown CD image ${file}`);
+    const applyToCore = (bytes) => {
+      if (!apply) return;
+      const core = this.state.core;
+      if (core && core.coreInfo && core.coreInfo.id === 'psx' && typeof core.setCdImage === 'function') {
+        core.setCdImage({ file: meta.file, bytes });
+      }
+    };
+    if (this.state.cdImage && this.state.cdImage.file === meta.file) {
+      applyToCore(this.state.cdImage.bytes);
+      this._syncCdImageUi();
+      return this.state.cdImage;
+    }
+    const response = await fetch(`../tests/psx/images/${encodeURIComponent(meta.file)}`, { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length % 2352 !== 0) {
+      throw new Error(`${meta.file}: ${bytes.length} B is not a multiple of 2352-byte sectors`);
+    }
+    this.state.cdImage = { file: meta.file, bytes, meta };
+    applyToCore(bytes);
+    this._syncCdImageUi();
+    if (this.els.romPickerDialog && this.els.romPickerDialog.open) this._renderRomPicker();
+    return this.state.cdImage;
+  }
+
+  /** Round 43: picker click on a CD image entry: load the raw image and confirm it. */
+  async _onCdImagePick(file) {
+    try {
+      const image = await this._ensureCdImage(file);
+      this._toast(this._t('psxImage.loaded', {
+        name: image.file,
+        sectors: String(image.bytes.length / 2352),
+        size: this._cdImageSizeText(image),
+      }), 'ok');
+      this._refreshDebugger();
+    } catch (error) {
+      this._toast(this._t('psxImage.loadError', { message: error.message }), 'error');
     }
   }
 
