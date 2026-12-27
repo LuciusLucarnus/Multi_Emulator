@@ -20,6 +20,40 @@ public:
     static constexpr uint8_t kFlagH = 0x20;
     static constexpr uint8_t kFlagC = 0x10;
 
+    // ---- Model timing constants (round 46; sources in systems/gb/MODEL.md) ----
+    // IME=1 HALT wake: one M-cycle is 4 T-cycles. The dispatch itself takes
+    // 5 M-cycles (M1 dummy read at PC + 4 dispatch M-cycles = 20 T). DMG/SGB
+    // add no wake M-cycle; CGB adds one internal M-cycle (24 T total).
+    //   Source: Mooneye halt_ime1_timing2-GS (DMG/MGB/SGB/SGB2 pass, CGB/AGB/
+    //   AGS fail; pass/fail only), SameBoy Core/sm83_cpu.c (CGB 4-T halted
+    //   step vs DMG 2+2 T), Mesen GbCpu::ProcessNextCycleStart, TCAGBD 3.4
+    //   (20 T dispatch + 4 T extra). No silicon measurement of the exact CGB
+    //   count exists -> documented MODEL VALUE / assumption.
+    static constexpr int kHaltWakeDispatchMCycles = 5;
+    static constexpr int kHaltWakeExtraMCyclesDmg = 0;
+    static constexpr int kHaltWakeExtraMCyclesCgb = 1;
+    static constexpr int kTPerMCycle = 4;
+    static constexpr int kHaltWakeTotalTCyclesDmg =
+        (kHaltWakeDispatchMCycles + kHaltWakeExtraMCyclesDmg) * kTPerMCycle;  // 20
+    static constexpr int kHaltWakeTotalTCyclesCgb =
+        (kHaltWakeDispatchMCycles + kHaltWakeExtraMCyclesCgb) * kTPerMCycle;  // 24
+    // Undefined-opcode lock (Pan Docs: $D3/$DB/$DD/$E3/$E4/$EB/$EC/$ED/$F4/
+    // $FC/$FD hard-lock until power-off; gbdev opcode table: 1 byte / 4 T
+    // fetch; SameBoy ill() and Mesen InvalidOp() park the CPU). The wedged
+    // step is one internal M-cycle (4 T) with no bus access and no IRQ. The
+    // cycle count of the wedge is not measurable on silicon -> MODEL VALUE.
+    static constexpr int kIllegalLockStepMCycles = 1;
+    static constexpr int kIllegalLockStepTCycles = kIllegalLockStepMCycles * kTPerMCycle;  // 4
+    // CGB STOP with a pending enabled interrupt (IF & IE), IME=0 and KEY1.0=1
+    // (speed switch requested): SameBoy sm83_cpu.c stop() path, Pan Docs STOP
+    // chart says this combination "glitches non-deterministically". MODEL
+    // VALUE: STOP consumes 1 byte (padding stays as the next opcode), no
+    // pause, DIV reset, speed flips, KEY1.0 clears, pending IRQ is not
+    // dispatched. Without a speed switch STOP consumes 2 bytes.
+    static constexpr int kStopPendingSpeedSwitchOpcodeBytes = 1;
+    static constexpr int kStopPendingSpeedSwitchPauseMCycles = 0;
+    static constexpr int kStopNormalOpcodeBytes = 2;
+
     explicit CPU(GBBus& bus);
 
     // Sets the post-boot register values (Game Boy without boot ROM).

@@ -2592,6 +2592,159 @@ def build_cgb_stop_rom():
     return rom, meta
 
 
+# ---------------------------------------------------------------------------
+# APU model-value threshold ROMs (round 46)
+# ---------------------------------------------------------------------------
+# These ROMs do not compare single register values; they drive the APU and
+# the conformance runner checks the generated 44.1 kHz PCM against threshold
+# bands. The bands are derived from the documented model values in apu.hpp:
+#   LPF: one RC pole, first-order response gain 1/sqrt(1+(f/fc)^2) with
+#        fc = 33 kHz (DMG, kLpfCutoffDmgHz) and fc = 24 kHz (CGB,
+#        kLpfCutoffCgbHz). No primary source gives these corners (GBSOUND
+#        only says "above 22050 Hz?", schematics lack the load), so they are
+#        MODEL VALUES. A 16384 Hz square wave (freq 0x7F8) is measured: the
+#        expected RMS with full volume is ~6889 (DMG) and ~6202 (CGB), and
+#        the CGB output is clearly quieter than DMG at the same tone.
+#   DAC fade: kDacFadeCycles = 1024 base clocks (Pan Docs says the fade is
+#        non-deterministic/model-dependent, SameBoy 20000, Mesen 25000). A
+#        constant CH3 level is switched off; the HPF output pulse peaks about
+#        1024 / (4194304/44100) = 10.77 samples after DAC-off. MODEL VALUE.
+APU_READY = 0xC0FF  # ROM writes 0xC0 after APU setup; runner clears audio
+
+APU_LPF_MODEL_SOURCE = (
+    "MODEL: APU low-pass corner values kLpfCutoffDmgHz = 33 kHz and "
+    "kLpfCutoffCgbHz = 24 kHz are PolyCore model values (apu.hpp). Sources: "
+    "GBSOUND.txt says only 'a lowpass filter with a cutoff somewhere above "
+    "22050hz?'; DMG-CPU-06/MGB-CPU schematics show 47 nF output capacitors "
+    "with 510 ohm series resistors but no documented amplifier output "
+    "impedance/load, so the pole cannot be computed; holycater's 96 kHz "
+    "capture still measures DMG pulse tones up to 32.765 kHz. Threshold check: "
+    "a 16384 Hz square wave must have the first-order RC RMS (~6889 DMG, "
+    "~6202 CGB at full volume) inside the manifest band, and DMG must be "
+    "louder than CGB at that frequency."
+)
+
+APU_DAC_FADE_MODEL_SOURCE = (
+    "MODEL: APU DAC-off fade kDacFadeCycles = 1024 base clocks is a PolyCore "
+    "model value (apu.hpp). Pan Docs says the fade time is non-deterministic "
+    "and model-dependent without a number; SameBoy uses a 50 us exponential "
+    "discharge (DAC_DECAY_SPEED 20000) and Mesen 100 x 250 = 25000 clocks. "
+    "Threshold check: after switching off a settled constant CH3 DAC level "
+    "the HPF output pulse peaks about 1024 / 95.1 = 10.8 PCM samples after "
+    "DAC-off (manifest band) and not at once (hard cut)."
+)
+
+
+def build_apu_lpf_rom(cgb):
+    a = CAsm()
+    emit_init(a)
+    a.xor_a()
+    a.ld_nn_a(APU_READY)
+    emit_begin_case(a, 0, "apl")
+    a.ld_a_n(0x80)
+    a.ldh_to(0x26)  # NR52: APU power on
+    a.ld_a_n(0x77)
+    a.ldh_to(0x24)  # NR50: max volume both sides
+    a.ld_a_n(0x22)
+    a.ldh_to(0x25)  # NR51: CH2 left + right
+    a.ld_a_n(0x80)
+    a.ldh_to(0x16)  # NR21: duty 50%
+    a.ld_a_n(0xF0)
+    a.ldh_to(0x17)  # NR22: volume 15, DAC on
+    a.ld_a_n(0xF8)
+    a.ldh_to(0x18)  # NR23: freq low 0xF8
+    a.ld_a_n(0x87)
+    a.ldh_to(0x19)  # NR24: trigger, freq high 7 -> freq 0x7F8 = 16384 Hz
+    a.ld_a_n(0xC0)
+    a.ld_nn_a(APU_READY)
+    # 24000 iterations x 28 T = 672000 T (~0.16 s, ~7056 stereo samples).
+    a.ld_bc_nn(24000)
+    a.label("apl_loop")
+    a.dec_bc()
+    a.ld_a_b()
+    a.or_c()
+    a.jr_nz("apl_loop")
+    emit_finish(a)
+    code = a.link()
+    rom = build_rom(32768, title="POLY CONFAPL", cart_type=0x00,
+                    rom_size_code=0x00, ram_size_code=0x00,
+                    cgb_flag=0x80 if cgb else 0x00,
+                    code=code, code_limit=0x8000)
+    meta = {"kind": "apu", "model": True, "title": "POLY CONFAPL",
+            "probe": "lpf", "caseCount": 1,
+            "caseNames": ["APU LPF 33 kHz DMG / 24 kHz CGB model threshold"],
+            "fields": ["rms"],
+            "thresholds": {"rmsMin": 6400, "rmsMax": 7400} if not cgb else
+                          {"rmsMin": 5750, "rmsMax": 6650},
+            "modelSource": APU_LPF_MODEL_SOURCE}
+    return rom, meta
+
+
+def build_apu_dac_fade_rom():
+    a = CAsm()
+    emit_init(a)
+    a.xor_a()
+    a.ld_nn_a(APU_READY)
+    emit_begin_case(a, 0, "adf")
+    a.ld_a_n(0x80)
+    a.ldh_to(0x26)  # NR52: APU power on
+    a.ld_a_n(0x77)
+    a.ldh_to(0x24)  # NR50: max volume
+    a.ld_a_n(0x44)
+    a.ldh_to(0x25)  # NR51: CH3 left + right
+    # Wave RAM: every sample 0xFF -> constant digital 15 output.
+    a.ld_hl_nn(0xFF30)
+    a.ld_b_n(16)
+    a.ld_a_n(0xFF)
+    a.label("adf_wave")
+    a.ld_hl_inc_a()
+    a.dec_b()
+    a.jr_nz("adf_wave")
+    a.ld_a_n(0x80)
+    a.ldh_to(0x1A)  # NR30: DAC on
+    a.xor_a()
+    a.ldh_to(0x1B)  # NR31: length 0
+    a.ldh_to(0x1D)  # NR33: freq low
+    a.ld_a_n(0x20)
+    a.ldh_to(0x1C)  # NR32: 100%
+    a.ld_a_n(0x87)
+    a.ldh_to(0x1E)  # NR34: trigger, freq high 7
+    # 15000 x 28 T = 420000 T (~0.1 s) lets the HPF settle near silence.
+    a.ld_bc_nn(15000)
+    a.label("adf_settle")
+    a.dec_bc()
+    a.ld_a_b()
+    a.or_c()
+    a.jr_nz("adf_settle")
+    a.ld_a_n(0xC0)
+    a.ld_nn_a(APU_READY)
+    a.nop()
+    a.nop()
+    a.xor_a()
+    a.ldh_to(0x1A)  # NR30 = 0: DAC off starts the 1024-clock fade
+    # 300 x 28 T = 8400 T (~88 PCM samples) so the runner sees the whole
+    # 1024-clock fade pulse before the finish marker is written.
+    a.ld_bc_nn(300)
+    a.label("adf_tail")
+    a.dec_bc()
+    a.ld_a_b()
+    a.or_c()
+    a.jr_nz("adf_tail")
+    emit_finish(a)
+    code = a.link()
+    rom = build_rom(32768, title="POLY CONFADF", cart_type=0x00,
+                    rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                    code=code, code_limit=0x8000)
+    meta = {"kind": "apu", "model": True, "title": "POLY CONFADF",
+            "probe": "fade", "caseCount": 1,
+            "caseNames": ["APU DAC fade 1024 base clocks model threshold"],
+            "fields": ["peakIndex", "peak"],
+            "thresholds": {"peakMin": 6000, "peakMax": 9000,
+                            "indexMin": 6, "indexMax": 18},
+            "modelSource": APU_DAC_FADE_MODEL_SOURCE}
+    return rom, meta
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "systems", "gb", "build", "roms")
@@ -2628,6 +2781,9 @@ def main():
     add_rom("conformance_illegal.gb", build_illegal_rom())
     add_rom("conformance_model_cgb_halt.gb", build_cgb_halt_rom())
     add_rom("conformance_model_cgb_stop.gb", build_cgb_stop_rom())
+    add_rom("conformance_apu_lpf_dmg.gb", build_apu_lpf_rom(False))
+    add_rom("conformance_apu_lpf_cgb.gb", build_apu_lpf_rom(True))
+    add_rom("conformance_apu_dac_fade.gb", build_apu_dac_fade_rom())
 
     with open(os.path.join(out_dir, "conformance_manifest.json"), "w") as handle:
         json.dump({"version": 1, "roms": manifest}, handle, indent=1)

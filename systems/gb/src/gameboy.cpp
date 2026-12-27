@@ -924,7 +924,10 @@ void GameBoy::cpu_stop() {
         const int new_fs_bit = double_speed_ ? 13 : 12;
         fs_prev_ = uint8_t((timer_.system_counter() >> new_fs_bit) & 1);
         if (interrupt_pending) {
-            cpu_.stop_wait = 0;
+            // CGB STOP pending + IME=0 + KEY1.0=1 (MODEL VALUE, SameBoy
+            // path): kStopPendingSpeedSwitchPauseMCycles = 0, no pause, the
+            // padding byte stays as the next opcode (round 46, MODEL.md).
+            cpu_.stop_wait = uint16_t(CPU::kStopPendingSpeedSwitchPauseMCycles);
             cpu_.stop_halt = false;
             cpu_.halted = false;
         } else {
@@ -1802,6 +1805,138 @@ namespace {
 
 constexpr size_t kRewindPage = GameBoy::kRewindPageSize;
 
+// Round 46 LZ4-style block compression for keyframes and delta payloads
+// (rewind delta format v2). The ring is host/core state and is not part of
+// the save-state, so the GB27 v10 save-state layout is unchanged.
+// Token byte: high nibble = literal length (0..15, 15 extends with 0xFF
+// bytes), low nibble = match length - 4 (0..15, 15 extends the same way).
+// A sequence is: token, literals, then (unless the block ends) 2-byte
+// little-endian match offset (1..65535) followed by the match bytes copied
+// with overlap. The last sequence has no offset. A match is at least 4
+// bytes; worst-case expansion is ~1.5% on incompressible data.
+inline uint32_t lz_hash4(const uint8_t* p) {
+    uint32_t v = uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
+                 (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+    return (v * 2654435761u) >> 18;  // 14-bit table index
+}
+
+void rle_compress(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+    out.clear();
+    const size_t n = in.size();
+    out.reserve(n / 2 + 16);
+    constexpr size_t kHashSize = 1u << 14;
+    std::vector<int32_t> table(kHashSize, -1);
+    auto put_length = [&](size_t extra) {
+        while (extra >= 255) {
+            out.push_back(255);
+            extra -= 255;
+        }
+        out.push_back(uint8_t(extra));
+    };
+    auto emit_sequence = [&](size_t lit_start, size_t lit_len, size_t offset,
+                             size_t match_len) {
+        const size_t lit_nibble = lit_len < 15 ? lit_len : 15;
+        const size_t match_code = match_len >= 4 ? match_len - 4 : 0;
+        const size_t match_nibble = match_code < 15 ? match_code : 15;
+        out.push_back(uint8_t((lit_nibble << 4) | match_nibble));
+        if (lit_len >= 15) put_length(lit_len - 15);
+        if (lit_len) {
+            out.insert(out.end(), in.begin() + std::ptrdiff_t(lit_start),
+                       in.begin() + std::ptrdiff_t(lit_start + lit_len));
+        }
+        out.push_back(uint8_t(offset & 0xFF));
+        out.push_back(uint8_t((offset >> 8) & 0xFF));
+        if (match_code >= 15) put_length(match_code - 15);
+    };
+    size_t anchor = 0;
+    size_t pos = 0;
+    while (pos + 4 <= n) {
+        const uint32_t h = lz_hash4(in.data() + pos);
+        const int32_t prev = table[h];
+        table[h] = int32_t(pos);
+        if (prev >= 0 && size_t(prev) < pos && pos - size_t(prev) <= 65535 &&
+            std::memcmp(in.data() + size_t(prev), in.data() + pos, 4) == 0) {
+            size_t match_len = 4;
+            while (pos + match_len < n &&
+                   in[size_t(prev) + match_len] == in[pos + match_len]) {
+                ++match_len;
+            }
+            emit_sequence(anchor, pos - anchor, pos - size_t(prev), match_len);
+            const size_t end = pos + match_len;
+            for (size_t k = pos + 1; k + 4 <= end; ++k) {
+                table[lz_hash4(in.data() + k)] = int32_t(k);
+            }
+            pos = end;
+            anchor = end;
+        } else {
+            ++pos;
+        }
+    }
+    // Final literal-only sequence (no offset).
+    const size_t lit_len = n - anchor;
+    const size_t lit_nibble = lit_len < 15 ? lit_len : 15;
+    out.push_back(uint8_t(lit_nibble << 4));
+    if (lit_len >= 15) put_length(lit_len - 15);
+    if (lit_len) {
+        out.insert(out.end(), in.begin() + std::ptrdiff_t(anchor), in.end());
+    }
+}
+
+// Decodes an LZ block. Returns false on any truncated/invalid sequence, an
+// offset outside the decoded output or when the output would exceed max_out.
+bool rle_decompress(const uint8_t* data, size_t len, size_t max_out,
+                    std::vector<uint8_t>& out) {
+    out.clear();
+    size_t i = 0;
+    while (i < len) {
+        const uint8_t token = data[i++];
+        size_t lit_len = token >> 4;
+        if (lit_len == 15) {
+            size_t extra = 0;
+            while (true) {
+                if (i >= len) return false;
+                const uint8_t b = data[i++];
+                extra += b;
+                if (b != 255) break;
+                if (extra > max_out) return false;
+            }
+            lit_len += extra;
+        }
+        if (lit_len > len - i || lit_len > max_out - out.size()) return false;
+        out.insert(out.end(), data + i, data + i + lit_len);
+        i += lit_len;
+        if (i >= len) break;  // final literal sequence
+        if (len - i < 2) return false;
+        const size_t offset = size_t(data[i]) | (size_t(data[i + 1]) << 8);
+        i += 2;
+        if (offset == 0 || offset > out.size()) return false;
+        size_t match_len = size_t(token & 0x0F) + 4;
+        if ((token & 0x0F) == 15) {
+            size_t extra = 0;
+            while (true) {
+                if (i >= len) return false;
+                const uint8_t b = data[i++];
+                extra += b;
+                if (b != 255) break;
+                if (extra > max_out) return false;
+            }
+            match_len += extra;
+        }
+        if (match_len > max_out - out.size()) return false;
+        size_t src = out.size() - offset;
+        out.resize(out.size() + match_len);
+        for (size_t k = 0; k < match_len; ++k) {
+            out[out.size() - match_len + k] = out[src + k];
+        }
+    }
+    return true;
+}
+
+size_t rewind_delta_raw_limit(size_t state_size) {
+    const size_t pages = (state_size + kRewindPage - 1) / kRewindPage;
+    return pages * (kRewindPage + 8);
+}
+
 void append_u32(std::vector<uint8_t>& out, uint32_t value) {
     const uint8_t bytes[4] = {uint8_t(value & 0xFF), uint8_t((value >> 8) & 0xFF),
                               uint8_t((value >> 16) & 0xFF), uint8_t((value >> 24) & 0xFF)};
@@ -1871,17 +2006,33 @@ bool GameBoy::rewind_materialize_entry(int index, std::vector<uint8_t>& out) con
     int key = index;
     while (key >= 0 && !rewind_entries_[size_t(key)].is_keyframe) --key;
     if (key < 0) return false;
-    out = rewind_entries_[size_t(key)].keyframe;
+    const RewindEntry& first = rewind_entries_[size_t(key)];
+    if (!rle_decompress(first.keyframe.data(), first.keyframe.size(), first.state_size, out) ||
+        out.size() != first.state_size) {
+        return false;
+    }
+    std::vector<uint8_t> raw;
     for (int i = key + 1; i <= index; ++i) {
         const RewindEntry& entry = rewind_entries_[size_t(i)];
         if (entry.is_keyframe) {
-            out = entry.keyframe;
+            if (!rle_decompress(entry.keyframe.data(), entry.keyframe.size(),
+                                entry.state_size, out) ||
+                out.size() != entry.state_size) {
+                return false;
+            }
             continue;
+        }
+        // Delta format v2: byte-RLE compressed page runs (u32 first_page,
+        // u32 page_count, page_count 256-byte pages). A truncated or corrupt
+        // delta stream fails cleanly here.
+        if (!rle_decompress(entry.delta.data(), entry.delta.size(),
+                            rewind_delta_raw_limit(entry.state_size), raw)) {
+            return false;
         }
         // Resize first: shrinking keeps the prefix and drops the tail; growing
         // zero-fills the bytes beyond the previous snapshot (page padding).
         out.resize(entry.state_size);
-        const std::vector<uint8_t>& delta = entry.delta;
+        const std::vector<uint8_t>& delta = raw;
         size_t pos = 0;
         while (pos + 8 <= delta.size()) {
             uint32_t page = 0, run = 0;
@@ -1912,9 +2063,10 @@ void GameBoy::rewind_pop_front_promote() {
         std::vector<uint8_t> full;
         if (rewind_materialize_entry(1, full)) {
             RewindEntry& next = rewind_entries_[1];
-            next.keyframe = std::move(full);
+            rle_compress(full, next.keyframe);
             next.delta.clear();
             next.is_keyframe = true;
+            next.state_size = full.size();
         }
     }
     rewind_entries_.pop_front();
@@ -1977,9 +2129,11 @@ void GameBoy::rewind_capture(uint64_t frame_hash, uint64_t pcm_hash) {
                           delta_count + 1 >= kRewindKeyframeInterval;
     if (keyframe) {
         entry.is_keyframe = true;
-        entry.keyframe = full;
+        rle_compress(full, entry.keyframe);
     } else {
-        encode_rewind_delta(rewind_last_state_, full, entry.delta);
+        std::vector<uint8_t> raw_delta;
+        encode_rewind_delta(rewind_last_state_, full, raw_delta);
+        rle_compress(raw_delta, entry.delta);
     }
     rewind_last_state_.assign(full.begin(), full.end());
     rewind_entries_.push_back(std::move(entry));
@@ -2029,6 +2183,21 @@ int GameBoy::rewind_forward(int frames) {
     const int actual = target - rewind_cursor_;
     if (actual <= 0 || !rewind_restore_entry(target)) return 0;
     return actual;
+}
+
+size_t GameBoy::rewind_entry_delta_size(int index) const {
+    if (index < 0 || index >= int(rewind_entries_.size())) return 0;
+    const RewindEntry& entry = rewind_entries_[size_t(index)];
+    return entry.is_keyframe ? 0 : entry.delta.size();
+}
+
+bool GameBoy::rewind_truncate_delta(int index, size_t keep_bytes) {
+    if (index < 0 || index >= int(rewind_entries_.size())) return false;
+    RewindEntry& entry = rewind_entries_[size_t(index)];
+    if (entry.is_keyframe) return false;
+    if (keep_bytes > entry.delta.size()) return false;
+    entry.delta.resize(keep_bytes);
+    return true;
 }
 
 size_t GameBoy::rewind_memory_bytes() const {

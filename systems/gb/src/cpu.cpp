@@ -456,9 +456,15 @@ void CPU::lock(uint8_t opcode) {
     locked = true;
 }
 
+static_assert(CPU::kIllegalLockStepTCycles == 4, "illegal lock step model value");
+static_assert(CPU::kHaltWakeTotalTCyclesDmg == 20, "DMG HALT wake");
+static_assert(CPU::kHaltWakeTotalTCyclesCgb == 24, "CGB HALT wake model value");
+
 int CPU::step() {
     cycles_ = 0;
     if (locked) {
+        // Undefined-opcode wedge: kIllegalLockStepMCycles = 1 internal
+        // M-cycle = kIllegalLockStepTCycles (4 T), no bus access, no IRQ.
         internal();
         return cycles_;
     }
@@ -500,8 +506,9 @@ int CPU::step() {
             // passes on all models); execute the next instruction immediately.
             halted = false;
         } else {
-            // IME=1 wake: dispatch goes through M1 read + 4 more M-cycles.
-            // DMG/SGB add no wake cycle; CGB adds 1 M-cycle (bus model value).
+            // IME=1 wake: dispatch goes through M1 read + 4 more M-cycles
+            // (kHaltWakeDispatchMCycles). DMG/SGB add no wake cycle; CGB adds
+            // kHaltWakeExtraMCyclesCgb = 1 M-cycle -> 24 T (MODEL VALUE).
             const uint8_t wake_delay = bus_.halt_wake_delay_mcycles();
             for (uint8_t i = 0; i < wake_delay; ++i) internal();
             halted = false;
@@ -568,9 +575,11 @@ void CPU::execute(uint8_t op) {
                             // SameBoy sm83_cpu.c stop(): the padding byte is
                             // consumed only when no enabled interrupt is
                             // pending (IE & IF). With a pending interrupt STOP
-                            // is a 1-byte opcode and the next CPU check
-                            // handles the interrupt (return address points at
-                            // the padding byte).
+                            // is a 1-byte opcode
+                            // (kStopPendingSpeedSwitchOpcodeBytes) and the
+                            // next CPU check handles the interrupt (return
+                            // address points at the padding byte). Normal STOP
+                            // consumes kStopNormalOpcodeBytes = 2 bytes.
                             if (bus_.pending_interrupts() == 0) fetch_byte();
                             bus_.cpu_stop();
                             break;

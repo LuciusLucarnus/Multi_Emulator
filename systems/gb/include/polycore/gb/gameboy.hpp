@@ -40,8 +40,12 @@ public:
     static constexpr int kRewindMaxFrames = 1800;
     // Round 43 delta snapshots: changed 256-byte pages relative to the
     // previous entry, full keyframe every 64 entries, hard memory cap.
+    // Round 46 adds PackBits-style byte RLE to keyframes and delta payloads
+    // (delta format version 2; the ring is host/core state, not serialized in
+    // the save-state, so the GB27 v10 layout stays unchanged).
     static constexpr size_t kRewindPageSize = 256;
     static constexpr int kRewindKeyframeInterval = 64;
+    static constexpr int kRewindDeltaFormat = 2;
     static constexpr size_t kRewindMaxMemoryBytes = size_t(192) * 1024 * 1024;
     // CGB speed-switch pause: 32770 M-cycles counted at the NEW speed
     // (= 65540 base dots normal->double, 131080 base dots double->normal).
@@ -292,6 +296,13 @@ public:
     int rewind_position() const { return rewind_cursor_; }  // 0 oldest .. frames-1 newest, -1 empty
     int rewind_frames() const { return int(rewind_entries_.size()); }
     int rewind_back_frames() const { return rewind_cursor_ > 0 ? rewind_cursor_ : 0; }
+    // Round 46: fault-injection helpers for the delta ring (tests/diagnostics).
+    // rewind_entry_delta_size returns the stored delta payload size (0 for a
+    // keyframe or invalid index); rewind_truncate_delta cuts a non-keyframe
+    // delta to keep_bytes so the misuse test can prove a truncated delta is
+    // rejected safely without changing the current machine state.
+    size_t rewind_entry_delta_size(int index) const;
+    bool rewind_truncate_delta(int index, size_t keep_bytes);
     int rewind_forward_frames() const {
         return rewind_cursor_ >= 0 ? int(rewind_entries_.size()) - 1 - rewind_cursor_ : 0;
     }
@@ -317,7 +328,10 @@ public:
     uint8_t pending_interrupts() const override { return uint8_t(ie_ & if_ & 0x1F); }
     uint8_t interrupt_enable() const override { return ie_; }
     uint8_t interrupt_flag() const override { return uint8_t(if_ & 0x1F); }
-    uint8_t halt_wake_delay_mcycles() const override { return hardware_cgb_ ? 1 : 0; }
+    uint8_t halt_wake_delay_mcycles() const override {
+        return uint8_t(hardware_cgb_ ? CPU::kHaltWakeExtraMCyclesCgb
+                                     : CPU::kHaltWakeExtraMCyclesDmg);
+    }
     void acknowledge_interrupt(uint8_t bit) override { if_ = uint8_t(if_ & ~(1u << bit)); }
     void cpu_stop() override;
     void cpu_stop_wait_done() override;

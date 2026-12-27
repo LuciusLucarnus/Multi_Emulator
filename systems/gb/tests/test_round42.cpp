@@ -213,10 +213,10 @@ GB_TEST(round42_rewind_options_and_memory) {
     const std::vector<uint8_t> seed = gb.save_state();
     CHECK(seed.size() > 200000);
     CHECK_EQ(gb.rewind_hash(), fnv1a64(seed.data(), seed.size()));
-    // Round 43 delta ring: one keyframe, the delta base snapshot and the
-    // entry metadata are held after the seed.
-    CHECK(gb.rewind_memory_bytes() >= 2 * seed.size());
-    CHECK(gb.rewind_memory_bytes() <= 2 * seed.size() + 256);
+    // Round 43/46 compressed delta ring: the full delta-base snapshot plus a
+    // compressed keyframe and entry metadata are held after the seed.
+    CHECK(gb.rewind_memory_bytes() >= seed.size());
+    CHECK(gb.rewind_memory_bytes() < 2 * seed.size());
 
     // Length clamping: 0/negative -> 1, 5000 -> 1800, default 300.
     CHECK_EQ(gb.set_rewind_length(0), 1);
@@ -241,9 +241,9 @@ GB_TEST(round42_rewind_options_and_memory) {
     CHECK_EQ(gb.rewind_forward_frames(), 0);
     const size_t mem6 = gb.rewind_memory_bytes();
     const std::vector<uint8_t> one = gb.save_state();
-    // Delta snapshots stay clearly below six full snapshots even when the
-    // per-frame palette change alters the whole framebuffer.
-    CHECK(mem6 >= seed.size() + one.size());
+    // Delta + LZ snapshots stay clearly below six full snapshots even when
+    // the per-frame palette change alters the whole framebuffer.
+    CHECK(mem6 >= one.size());  // full delta-base snapshot is included
     CHECK(mem6 < 6 * one.size());
     CHECK(mem6 <= GameBoy::kRewindMaxMemoryBytes);
 
@@ -472,8 +472,8 @@ GB_TEST(round42_rewind_branch_external_load_reset_and_error) {
     CHECK_EQ(gb.frame_hash(), uint64_t(0));
     CHECK_EQ(gb.pcm_hash(), uint64_t(0));
     CHECK(gb.save_state() == at8);
-    CHECK(gb.rewind_memory_bytes() >= 2 * at8.size());
-    CHECK(gb.rewind_memory_bytes() <= 2 * at8.size() + 256);
+    CHECK(gb.rewind_memory_bytes() >= at8.size());
+    CHECK(gb.rewind_memory_bytes() < 2 * at8.size());
 
     // A failed load_state must leave the ring untouched.
     std::vector<uint8_t> bad = at8;

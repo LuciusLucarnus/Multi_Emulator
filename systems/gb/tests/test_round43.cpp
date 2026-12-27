@@ -497,9 +497,10 @@ GB_TEST(round43_rewind_delta_1800_measured_and_cap) {
         CHECK_EQ(gb.rewind_back_frames(), 1800);
         CHECK(normal_bytes < GameBoy::kRewindMaxMemoryBytes);
         CHECK(normal_bytes < size_t(785695255));  // old full-snapshot worst case
-        // Measured on this code: pin the normal delta ring (see README/HANDOFF).
-        CHECK(normal_bytes > size_t(12000000));
-        CHECK(normal_bytes < size_t(12500000));
+        // Measured on this code (round 46 LZ block format v2): pin the normal
+        // compressed delta ring (see README/HANDOFF).
+        CHECK(normal_bytes > size_t(1600000));
+        CHECK(normal_bytes < size_t(1800000));
         const uint64_t newest_state = gb.rewind_hash();
         CHECK_EQ(newest_state, fnv1a64(gb.save_state().data(), gb.save_state().size()));
         CHECK_EQ(gb.rewind_back(1800), 1800);
@@ -528,9 +529,14 @@ GB_TEST(round43_rewind_delta_1800_measured_and_cap) {
         hashes[0] = gb.rewind_hash();
         for (int i = 0; i < 1800; ++i) {
             std::vector<uint8_t>& ram = gb.cartridge().ram();
-            const uint8_t mask = uint8_t(0x5A ^ (i * 37 + 11));
+            // Incompressible PRNG fill: every frame rewrites all 128 KiB with
+            // new high-entropy bytes, so LZ cannot shrink the delta.
+            uint32_t x = uint32_t(i) * 0x9E3779B9u + 0x1234567u;
             for (size_t j = 0; j < ram.size(); ++j) {
-                ram[j] = uint8_t(ram[j] ^ uint8_t(mask + j * 13));
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                ram[j] = uint8_t(x >> 24);
             }
             // Non-uniform palette whose shade-0 colour changes each frame, so
             // the rendered framebuffer differs in every byte.
@@ -544,8 +550,8 @@ GB_TEST(round43_rewind_delta_1800_measured_and_cap) {
         const size_t cap_bytes = gb.rewind_memory_bytes();
         const int kept = gb.rewind_frames();
         CHECK(kept < 1801);  // oldest frames were evicted by the cap
-        CHECK(kept >= 780);  // still a long history at ~250 KiB per delta
-        CHECK(kept <= 800);  // measured: 792 entries
+        CHECK(kept >= 1400);  // still a long history at ~129 KiB per delta
+        CHECK(kept <= 1650);  // measured round 46 (see README/HANDOFF)
         CHECK_EQ(gb.rewind_position(), kept - 1);
         CHECK_EQ(gb.rewind_back_frames(), kept - 1);
         CHECK(cap_bytes <= GameBoy::kRewindMaxMemoryBytes);

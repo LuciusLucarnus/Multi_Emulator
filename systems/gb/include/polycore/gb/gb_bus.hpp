@@ -36,9 +36,11 @@ public:
     virtual uint8_t interrupt_enable() const { return pending_interrupts(); }
     virtual uint8_t interrupt_flag() const { return pending_interrupts(); }
     // Extra M-cycles before an IME=1 interrupt dispatch from HALT. DMG/SGB
-    // have none (Mooneye halt_ime1_timing2-GS passes); CGB adds 1 M-cycle
-    // (TCAGBD: +4 clocks; Mooneye test fails on CGB). MODEL VALUE for CGB.
-    virtual uint8_t halt_wake_delay_mcycles() const { return 0; }
+    // have none (CPU::kHaltWakeExtraMCyclesDmg = 0, 20 T total; Mooneye
+    // halt_ime1_timing2-GS passes); CGB adds CPU::kHaltWakeExtraMCyclesCgb =
+    // 1 M-cycle (24 T total; TCAGBD +4 clocks, Mooneye fails on CGB). MODEL
+    // VALUE for CGB (see systems/gb/MODEL.md).
+    virtual uint8_t halt_wake_delay_mcycles() const { return 0; }  // CPU::kHaltWakeExtraMCyclesDmg
     // Clear the serviced bit in IF.
     virtual void acknowledge_interrupt(uint8_t bit) = 0;
     // Called after the STOP opcode (and its padding byte) was fetched.

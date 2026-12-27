@@ -34,6 +34,7 @@ export const ERRORS = 0xc014;
 export const STORED = 0xc016;
 export const ERR_LIST = 0xc900;
 export const ILLEGAL_SELECTOR = 0xc0f0;
+export const APU_READY = 0xc0ff;
 
 const HELP = `PolyCore Game Boy conformance runner
 
@@ -465,6 +466,120 @@ function runCgbHalt(wasm, core, entry) {
   };
 }
 
+// Round 46: APU model-value threshold ROMs. The ROM sets up the APU, writes
+// 0xC0 to APU_READY (the runner clears the sample buffer there), runs a fixed
+// workload and writes the finish marker. The runner reads the generated
+// 44.1 kHz PCM through gb_audio_data()/gb_audio_frames() and checks the
+// manifest threshold band (LPF RMS or DAC-fade peak sample index/amplitude).
+function runApu(wasm, core, entry) {
+  const reader = makeReader(wasm, core);
+  const failures = [];
+  const maxSteps = 20_000_000;
+  let steps = -1;
+  let cleared = false;
+  let sawReady = false;
+  for (let i = 0; i < maxSteps; i++) {
+    if (reader.byte(MARKER) === 0x5a) {
+      steps = i;
+      break;
+    }
+    if (!sawReady && reader.byte(APU_READY) === 0xc0) {
+      sawReady = true;
+      cleared = true;
+      wasm._gb_clear_audio(core);
+    }
+    wasm._gb_step_instruction(core);
+  }
+  if (!sawReady) failures.push({ type: 'protocol', message: 'APU_READY flag was never set' });
+  if (!cleared) failures.push({ type: 'protocol', message: 'audio buffer was never cleared' });
+  const frames = wasm._gb_audio_frames(core) >>> 0;
+  const ptr = wasm._gb_audio_data(core) >>> 0;
+  const left = new Array(frames);
+  for (let i = 0; i < frames; i++) {
+    const raw = wasm.HEAPU16[(ptr >>> 1) + i * 2];
+    left[i] = raw >= 0x8000 ? raw - 0x10000 : raw;
+  }
+  const thresholds = entry.thresholds ?? {};
+  const measured = { samples: frames };
+  if (frames === 0) {
+    failures.push({ type: 'protocol', message: 'no audio samples were produced' });
+  } else if (entry.probe === 'lpf') {
+    // Skip the HPF/filter settling window (1000 stereo frames = 23 ms).
+    const start = Math.min(1000, Math.max(0, frames - 100));
+    let sum = 0;
+    let count = 0;
+    for (let i = start; i < frames; i++) {
+      sum += left[i] * left[i];
+      count++;
+    }
+    const rms = Math.sqrt(sum / Math.max(1, count));
+    measured.rms = Math.round(rms);
+    const min = Number(thresholds.rmsMin);
+    const max = Number(thresholds.rmsMax);
+    if (!(rms >= min && rms <= max)) {
+      failures.push({
+        type: 'threshold',
+        caseIndex: 0,
+        caseName: entry.caseNames?.[0],
+        fieldName: 'lpf rms',
+        actual: measured.rms,
+        expected: `${min}..${max}`,
+      });
+    }
+  } else if (entry.probe === 'fade') {
+    // The DAC-off pulse rises during the fade: its peak must appear about
+    // 1024 base clocks / (4194304/44100) = 10.77 PCM samples after DAC-off.
+    let peak = 0;
+    let peakIndex = -1;
+    const window = Math.min(frames, Number(thresholds.searchSamples ?? 48));
+    for (let i = 0; i < window; i++) {
+      const mag = Math.abs(left[i]);
+      if (mag > Math.abs(peak)) {
+        peak = left[i];
+        peakIndex = i;
+      }
+    }
+    measured.peak = peak;
+    measured.peakIndex = peakIndex;
+    const peakMin = Number(thresholds.peakMin);
+    const peakMax = Number(thresholds.peakMax);
+    const indexMin = Number(thresholds.indexMin);
+    const indexMax = Number(thresholds.indexMax);
+    if (!(Math.abs(peak) >= peakMin && Math.abs(peak) <= peakMax)) {
+      failures.push({
+        type: 'threshold',
+        caseIndex: 0,
+        caseName: entry.caseNames?.[0],
+        fieldName: 'fade peak',
+        actual: peak,
+        expected: `${peakMin}..${peakMax}`,
+      });
+    }
+    if (!(peakIndex >= indexMin && peakIndex <= indexMax)) {
+      failures.push({
+        type: 'threshold',
+        caseIndex: 0,
+        caseName: entry.caseNames?.[0],
+        fieldName: 'fade peak sample',
+        actual: peakIndex,
+        expected: `${indexMin}..${indexMax}`,
+      });
+    }
+  } else {
+    failures.push({ type: 'protocol', message: `unknown APU probe: ${entry.probe}` });
+  }
+  const { state, failures: errorList } = readErrorList(reader, entry);
+  failures.push(...errorList);
+  checkMarkerState(state, entry, failures);
+  return {
+    status: failures.length ? 'FAIL' : entry.model ? 'MODEL' : 'OK',
+    steps,
+    errorCount: state.errorCount,
+    apu: measured,
+    failures,
+  };
+}
+
 function analyzeEntry(wasm, romDir, entry) {
   const romPath = join(romDir, entry.file);
   if (!existsSync(romPath)) {
@@ -489,6 +604,7 @@ function analyzeEntry(wasm, romDir, entry) {
     if (entry.kind === 'trace') result = runTrace(wasm, core, entry);
     else if (entry.kind === 'stop') result = runStandard(wasm, core, entry, { stopMode: true });
     else if (entry.kind === 'cgbhalt') result = runCgbHalt(wasm, core, entry);
+    else if (entry.kind === 'apu') result = runApu(wasm, core, entry);
     else result = runStandard(wasm, core, entry);
     return {
       file: entry.file,
@@ -523,9 +639,15 @@ function printResults(results, summary) {
     parts.push(`errors=${result.errorCount ?? 0}`);
     if (result.kind === 'trace' && Number.isFinite(result.traceCount)) parts.push(`traces=${result.traceCount}`);
     if (result.kind === 'cgbhalt' && Number.isFinite(result.wakeCycles)) parts.push(`wake=${result.wakeCycles}T`);
+    if (result.kind === 'apu' && result.apu) {
+      if (Number.isFinite(result.apu.rms)) parts.push(`rms=${result.apu.rms}`);
+      if (Number.isFinite(result.apu.peakIndex)) {
+        parts.push(`peak=${result.apu.peak}@${result.apu.peakIndex}`);
+      }
+    }
     lines.push(`${result.status.padEnd(5)} ${parts.join('  ')}`);
     if (result.model && result.status === 'MODEL') {
-      lines.push('      model assumption (see systems/gb/README.md round 42 model list)');
+      lines.push('      model assumption (see systems/gb/MODEL.md)');
     }
     for (const failure of result.failures) {
       lines.push(`      ${describeFailure(failure)}`);

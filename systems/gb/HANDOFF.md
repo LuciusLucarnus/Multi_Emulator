@@ -1,7 +1,50 @@
-# PolyCore GB – Handoff (Runde 45)
+# PolyCore GB – Handoff (Runde 46)
 
-Stand: Branch `main`, Basis `b300a08` + Runde 45. Geltungsbereich: nur
+Stand: Branch `main`, Basis `24e4593` + Runde 46. Geltungsbereich: nur
 `systems/gb/` (Kern, Tests, WASM, Doku); kein Frontend, kein NES/PSX.
+
+## Runde 46 (Modellwerte absichern, Rewind komprimieren)
+
+- **Benannte Timing-Konstanten mit Quellen** in `cpu.hpp` / `serial.hpp`:
+  `CPU::kHaltWakeExtraMCyclesCgb/Dmg` (24 T / 20 T), `kHaltWakeDispatchMCycles`,
+  `kIllegalLockStepMCycles/TCycles` (4 T), `kStopPendingSpeedSwitchOpcodeBytes`
+  (1) / `kStopPendingSpeedSwitchPauseMCycles` (0), `Serial::kDefaultLinkDelay`
+  (8 T, Schätzung), `GameBoy::kSpeedSwitchPauseMCycles` (32770). Neue Doku
+  `systems/gb/MODEL.md` mit Wert, Konstante, Quelle und Status (Modellwert/
+  Annahme).
+- **APU-Schwellenprüfungen in der Conformance-Suite:** 3 neue ROMs (kind
+  `apu`): `conformance_apu_lpf_dmg.gb` (RMS 6781 im Band 6400..7400),
+  `conformance_apu_lpf_cgb.gb` (RMS 6205 im Band 5750..6650) und
+  `conformance_apu_dac_fade.gb` (Peak 7963 bei Sample 11 im Band 6..18,
+  erwartet 1024 Basistakte / 95,1 = 10,8 Samples). Ehrlich `MODEL` markiert.
+  Kernwerte sind DMG 33 kHz / CGB 24 kHz; die Anfrage nannte die Zuordnung
+  vertauscht (in MODEL.md notiert). Lauf: **16 ROMs / 4292 Fälle / 13 OK /
+  3 MODEL / 0 FAIL**.
+- **524-kHz-Link mit DMG-Partner:** Test `round46_link_524k_cgb_double_speed_with_dmg_partner`
+  pinnt 262144 Hz (DMG wird getaktet, 8-T-Delay: DMG ein M-Cycle später) und
+  524288 Hz (DMG bleibt pending, CGB-Master beendet mit 0xFF, danach ist der
+  DMG-Port wieder nutzbar); CGB–CGB mit 524 kHz läuft weiter.
+- **Rewind-Speicher:** Delta-Format v2 mit LZ4-artiger Blockkompression
+  (Keyframes + Delta-Payloads, `GameBoy::kRewindDeltaFormat = 2`); Ring ist
+  nicht im Save-State, GB27 bleibt **v10 / 14325 Byte** (alte v1–v9 laden
+  weiter). Messungen: 1800-Frame-Ring mit vollem Paletten-/Bildwechsel + Audio
+  **33.666.949 B** (1800 Vollkopien = 543.938.400 B; Ziel <150 MB), normaler
+  R43-Ring **1.700.607 B**; inkompressibler PRNG-RAM-Worst-Case sättigt an der
+  192-MiB-Grenze mit **1514 von 1801** Einträgen (201.278.959 B).
+- **Tests:** neuer `test_round46.cpp` (4 Tests): Konstanten + Verhalten,
+  524-kHz-DMG-Partner, 1800-Frame-Rewind-Rundlauf (vor/zurück, Frame-/PCM-Hash
+  und Save-State byteidentisch, Speicher <150 MB) und Missbrauchstest mit
+  abgeschnittenem Delta (`rewind_truncate_delta`/`rewind_entry_delta_size`)
+  und abgeschnittenem Save-State. Angepasste Erwartungen in `test_round42.cpp`
+  (komprimierter Keyframe) und `test_round43.cpp` (gemessene Bytes, PRNG-RAM
+  für den Hard-Cap-Test).
+- **Prüfläufe:** GB-Suite **457 Tests / 1.114.556 Checks / 0 Fehler**;
+  Konformität **16 ROMs / 4292 Fälle / 13 OK / 3 MODEL / 0 FAIL**; WASM
+  `gb_core.wasm` **255.726 Byte**, `gb_core.mjs` 21.171 Byte;
+  `statecheck.mjs tests/roms/gb` **83 OK, 0 FAIL**; `npm run roms:check`
+  **341 Dateien = 341 Einträge (116 NES, 83 GB, 30 SMS/GG, 112 PSX), 0 fehlend,
+  0 überzählig**; Root-`npm test` **1648 Tests / 1648 bestanden / 0 Fehler**
+  (426 s). Save-State bleibt GB27 **v10 / 14325 Byte**.
 
 ## Wie die MBC3-Uhr gespeist wird
 
