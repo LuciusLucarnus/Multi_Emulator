@@ -26,11 +26,16 @@
  * - Reverb uses the 39-tap FIR coefficients and register/preset table from
  *   PSX-SPX/Mednafen (this is the documented model, not a silicon capture);
  *   reverb IRQs are not modelled.
- * - DMA channel 4 is not connected; DMA read/write modes are exercised through
- *   the same DATA FIFO (read pops the FIFO, write pushes it) so software and
- *   tests can use the block-transfer modes without DMA4.
- * - CD audio / external audio inputs (AVOL/BVOL, CD-DA/XA) are only stored as
- *   registers; CD input is mixed as silence and capture buffers receive zero.
+ * - DMA channel 4 connects main RAM and SPU RAM through TSA (Round 48):
+ *   dmaWriteWord()/dmaReadWord() push/pop two halfwords per 32-bit word via
+ *   the DATA FIFO. The DATA FIFO register still works for manual transfers.
+ * - Round 48: CD audio input (CD-DA/XA from Cdrom via cdAudioSource) is mixed
+ *   into the stereo output when SPUCNT.CD_AUDIO_ENABLE (bit0) is set, scaled by
+ *   AVOLL/AVOLR (1F801DB0h/DB2h). External input (BVOLL/BVOLR 1F801DB4h/DB6h)
+ *   stays silent because no expansion-port audio source exists. Capture
+ *   buffers receive the CD input samples (PSX-SPX: capture is always active).
+ *   Model value: AVOL/BVOL 0x0080 = 100 % (task specification); PSX-SPX lists
+ *   signed 16-bit -8000h..+7FFFh, this model scales by value/128 and clamps.
  * - RAM_CTRL is stored but other RAM-size addressing units are not modelled;
  *   all accesses use the 512 KiB layout.
  * - 8-bit writes: odd addresses are ignored; even addresses perform a 16-bit
@@ -38,6 +43,8 @@
  *   which the bus does not provide to devices).
  * - 32-bit writes are split into two 16-bit writes (hardware can lose them).
  */
+import { applyCdAudioVolume } from './CdAudio.js';
+
 export const PSX_SPU_BASE = 0x1f801c00;
 export const PSX_SPU_END = 0x1f801fff;
 export const SPU_RAM_SIZE = 0x80000;
@@ -316,9 +323,9 @@ export const SPU_MODEL_VALUES = Object.freeze({
 
 /** Deliberately not modelled / known limits. */
 export const SPU_NOT_MODELLED = Object.freeze([
-  'DMA channel 4 (SPU) is not connected; DMA read/write modes use the SPU DATA FIFO directly.',
-  'CD-DA / XA / external audio inputs are stored as registers but mixed as silence.',
-  'Capture buffers receive zeros for CD left/right and voice 1/3 ADSR output; only voice 1/3 are captured.',
+  'DMA channel 4 (SPU) moves main RAM <-> SPU RAM through TSA (Round 48); CD audio is not moved by DMA4, and DMA timing/chopping/FIFO back-pressure remain model values.',
+  'CD-DA / XA are decoded in Cdrom.js/CdAudio.js and mixed when SPUCNT.CD_AUDIO_ENABLE is set; external audio input (BVOLL/BVOLR) is stored but silent because no expansion-port source exists.',
+  'Capture buffers receive the CD input before AVOL and voice 1/3 ADSR output; other voices are not captured.',
   'Reverb IRQs (reads/writes at IRQA) are not triggered; voice/capture/transfer IRQs are.',
   'SPUSTAT mode bits update immediately (no up-to-one-sample ATTR delay).',
   'ATTR/RAM_CTRL addressing units other than single 512 KiB banks are not modelled.',
@@ -604,6 +611,8 @@ export class PsxSpu {
   constructor(options = {}) {
     this.onIrqLine = typeof options.onIrqLine === 'function' ? options.onIrqLine : null;
     this.onSamples = typeof options.onSamples === 'function' ? options.onSamples : null;
+    this.cdAudioSource = typeof options.cdAudioSource === 'function' ? options.cdAudioSource : null;
+    this.onTransferModeChange = null;
     this.outputQueueLimit = options.outputQueueLimit ?? 262144; // numbers (L,R pairs -> frames*2)
     this.irqLine = false;
     this.ram = new Uint8Array(SPU_RAM_SIZE);
@@ -691,6 +700,8 @@ export class PsxSpu {
     this._pendingOutput = [];
     this._outputQueue = [];
     this.droppedOutputSamples = 0;
+    this.cdAudioFramesSupplied = 0;
+    this.cdAudioFramesMixed = 0;
     this._voiceOutLeft = 0;
     this._voiceOutRight = 0;
     this._voiceOutVolume = 0;
@@ -713,6 +724,12 @@ export class PsxSpu {
   /** Install/replace the INTC IRQ line callback. */
   setIrqLineCallback(callback) {
     this.onIrqLine = typeof callback === 'function' ? callback : null;
+    return this;
+  }
+
+  /** Install/replace the CD audio input source: () => [left, right] | null. */
+  setCdAudioSource(source) {
+    this.cdAudioSource = typeof source === 'function' ? source : null;
     return this;
   }
 
@@ -833,6 +850,34 @@ export class PsxSpu {
     this.ram[i0] = b0;
     this.ram[i1] = b1;
     this._bumpRam();
+  }
+
+  /**
+   * Round 48 DMA4 helpers: transfer one 32-bit word through the SPU transfer
+   * address (TSA), two halfwords in little-endian order, IRQ9 check on each
+   * halfword, transferAddress advancing by 2 bytes per halfword. The TSA
+   * register itself keeps its value (same model as manual/DMA FIFO transfers).
+   */
+  dmaWriteWord(word) {
+    const value = Number(word) >>> 0;
+    const lo = value & 0xffff;
+    const hi = (value >>> 16) & 0xffff;
+    this._writeRam16At(this.transferAddress, lo);
+    this.transferAddress = (this.transferAddress + 2) & SPU_RAM_MASK;
+    if (this._irqTriggerable() && (this.irqAddress * 8) === this.transferAddress) this._triggerIrq();
+    this._writeRam16At(this.transferAddress, hi);
+    this.transferAddress = (this.transferAddress + 2) & SPU_RAM_MASK;
+    if (this._irqTriggerable() && (this.irqAddress * 8) === this.transferAddress) this._triggerIrq();
+  }
+
+  dmaReadWord() {
+    const lo = this._readRam16At(this.transferAddress);
+    this.transferAddress = (this.transferAddress + 2) & SPU_RAM_MASK;
+    if (this._irqTriggerable() && (this.irqAddress * 8) === this.transferAddress) this._triggerIrq();
+    const hi = this._readRam16At(this.transferAddress);
+    this.transferAddress = (this.transferAddress + 2) & SPU_RAM_MASK;
+    if (this._irqTriggerable() && (this.irqAddress * 8) === this.transferAddress) this._triggerIrq();
+    return ((lo | (hi << 16)) >>> 0);
   }
 
   // -------------------------------------------------------------------------
@@ -1173,6 +1218,7 @@ export class PsxSpu {
       // write instead of immediately on the enable write.
       this._checkForLateRamIrqs();
     }
+    if (typeof this.onTransferModeChange === 'function') this.onTransferModeChange(newMode, oldMode);
   }
 
   // -------------------------------------------------------------------------
@@ -1709,6 +1755,19 @@ export class PsxSpu {
   }
 
   _generateSample() {
+    // Round 48: pull one CD audio input frame (CD-DA or XA) per 44.1 kHz cycle.
+    let cdLeft = 0;
+    let cdRight = 0;
+    let cdSupplied = false;
+    if (this.cdAudioSource) {
+      const frame = this.cdAudioSource();
+      if (frame) {
+        cdLeft = s16(Number(frame[0]) || 0);
+        cdRight = s16(Number(frame[1]) || 0);
+        cdSupplied = true;
+        this.cdAudioFramesSupplied++;
+      }
+    }
     // Direct volume writes take effect at the next 44.1 kHz cycle.
     for (let side = 0; side < 2; side++) {
       const sweep = this.mainVolumes[side];
@@ -1771,6 +1830,17 @@ export class PsxSpu {
       revInR = 0;
     }
 
+    // Round 48 CD audio mixing: SPUCNT.CD_AUDIO_ENABLE gates the mix; the
+    // CD input is not affected by SPU enable/mute (PSX-SPX ATTR note).
+    const cdEnabled = (this.spuCnt & SPU_CNT.CD_AUDIO_ENABLE) !== 0;
+    const cdOutL = cdEnabled ? applyCdAudioVolume(cdLeft, this.cdAudioVolumes[0]) : 0;
+    const cdOutR = cdEnabled ? applyCdAudioVolume(cdRight, this.cdAudioVolumes[1]) : 0;
+    if (cdEnabled && cdSupplied) this.cdAudioFramesMixed++;
+    if (cdEnabled && (this.spuCnt & SPU_CNT.CD_AUDIO_REVERB) !== 0) {
+      revInL += cdOutL;
+      revInR += cdOutR;
+    }
+
     this._updateNoise();
 
     const reverbInL = clamp16(revInL);
@@ -1779,8 +1849,10 @@ export class PsxSpu {
 
     const mixedL = clamp16(sumL + this._reverbOutLeft);
     const mixedR = clamp16(sumR + this._reverbOutRight);
-    const outL = s16(applyVolume(mixedL, s16(this.mainVolumes[0].currentLevel)));
-    const outR = s16(applyVolume(mixedR, s16(this.mainVolumes[1].currentLevel)));
+    const voiceOutL = s16(applyVolume(mixedL, s16(this.mainVolumes[0].currentLevel)));
+    const voiceOutR = s16(applyVolume(mixedR, s16(this.mainVolumes[1].currentLevel)));
+    const outL = clamp16(voiceOutL + cdOutL);
+    const outR = clamp16(voiceOutR + cdOutR);
 
     this._pendingOutput.push(outL, outR);
     this.generatedFrames++;
@@ -1789,7 +1861,9 @@ export class PsxSpu {
     tickSweep(this.mainVolumes[0]);
     tickSweep(this.mainVolumes[1]);
 
-    this._writeCaptureBuffers(0, 0, captureVoice1, captureVoice3);
+    // PSX-SPX: capture buffers hold CD audio before SPU volume processing and
+    // stay active even when CD output is disabled in SPUCNT.
+    this._writeCaptureBuffers(cdLeft, cdRight, captureVoice1, captureVoice3);
 
     // KON/KOFF are latched and applied on every second output sample.
     if ((this.captureBufferPosition & 2) === 0 && (this.keyOffPending !== 0 || this.keyOnPending !== 0)) {
@@ -1879,6 +1953,8 @@ export class PsxSpu {
         reverbUpsample: this.reverbUpsample.map((buffer) => Array.from(buffer, (value) => s16(value))),
         reverbResamplePosition: this.reverbResamplePosition & 0x3f,
         captureBufferPosition: this.captureBufferPosition & 0x3ff,
+        cdAudioFramesSupplied: this.cdAudioFramesSupplied,
+        cdAudioFramesMixed: this.cdAudioFramesMixed,
         voices,
       },
     };
@@ -2026,6 +2102,8 @@ export class PsxSpu {
     }
     this.reverbResamplePosition = num(state.reverbResamplePosition, 0) & 0x3f;
     this.captureBufferPosition = num(state.captureBufferPosition, 0) & 0x3ff;
+    this.cdAudioFramesSupplied = Math.max(0, Math.trunc(num(state.cdAudioFramesSupplied, 0)));
+    this.cdAudioFramesMixed = Math.max(0, Math.trunc(num(state.cdAudioFramesMixed, 0)));
 
     const legacyVoiceRegs = Array.isArray(state.voiceRegisters)
       ? state.voiceRegisters
@@ -2162,6 +2240,8 @@ export class PsxSpu {
     this._pendingOutput = [];
     this._outputQueue = [];
     this.droppedOutputSamples = 0;
+    this.cdAudioFramesSupplied = 0;
+    this.cdAudioFramesMixed = 0;
   }
 }
 

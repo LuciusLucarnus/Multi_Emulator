@@ -25,6 +25,11 @@
  * timer IRQs driven by the GPU clock, INTC priority order, CPU-written OT
  * tracking (source 'cpu') and the rewind ring buffer (default 300 frames,
  * configurable up to 1800).
+ * Round 48 adds CD audio (CdAudio.js XA-ADPCM decoder + CD-DA sector decoder,
+ * SPU CD input mixing via AVOL/AVOLR 0x0080 = 100 %, capture input, Mute/
+ * Demute and CD-ROM ATV matrix) and DMA channel 4 (RAM<->SPU-RAM, block and
+ * burst mode, DICR bit 4/IRQ3); save-state v5 blocks gain the new fields
+ * with defaults for old v4/v5 states.
  */
 export { sha256Hex } from './Sha256.js';
 export {
@@ -231,6 +236,35 @@ export {
   msfToBcd,
   msfSecondsBcd,
 } from './CdImage.js';
+
+export {
+  XA_SOUND_GROUPS_PER_SECTOR,
+  XA_SOUND_GROUP_BYTES,
+  XA_SECTOR_DATA_OFFSET,
+  XA_SECTOR_DATA_BYTES,
+  XA_BLOCKS_PER_GROUP,
+  XA_SAMPLES_PER_BLOCK,
+  XA_CHANNEL_COUNT,
+  XA_SAMPLE_RATE_37800,
+  XA_SAMPLE_RATE_18900,
+  CD_AUDIO_SAMPLE_RATE,
+  CDDA_SECTOR_FRAMES,
+  CD_AUDIO_QUEUE_MAX_FRAMES,
+  XA_ADPCM_FILTER_COEFFICIENTS,
+  XA_ADPCM_FILTER_POS,
+  XA_ADPCM_FILTER_NEG,
+  XA_CODING,
+  XA_MODEL_VALUES,
+  decodeXaCodingInfo,
+  createXaDecodeState,
+  resetXaDecodeState,
+  decodeXaAdpcmSector,
+  resampleXaTo44100,
+  decodeXaSectorTo44100,
+  decodeCddaSector,
+  mixCdAudioAtv,
+  applyCdAudioVolume,
+} from './CdAudio.js';
 
 export {
   PsxCdrom,

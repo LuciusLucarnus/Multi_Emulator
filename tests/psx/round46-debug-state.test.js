@@ -40,6 +40,7 @@ import {
   buildRound46TestBinaries,
 } from '../../systems/psx/tools/psx-debug-test-bins.js';
 import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../../systems/psx/tools/debug-catalog.js';
+import { PSX_CD_AUDIO_CATALOG } from '../../systems/psx/tools/cd-audio-catalog.js';
 import { checkRomCatalog } from '../../scripts/check-rom-catalog.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -169,7 +170,7 @@ test('Round 46 debug programs: three dbg-*.hex fixtures exist and match the gene
     assert.equal(readFileSync(target, 'utf8'), binary.hex, `${file} is up to date (run node systems/psx/tools/psx-debug-test-bins.js)`);
   }
   assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.startsWith('dbg-') && name.endsWith('.hex')).length, 5);
-  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).length, 96, '91 earlier programs + 3 R46 + 2 R47 debug programs');
+  assert.equal(readdirSync(PROGRAMS_DIR).filter((name) => name.endsWith('.hex')).length, 99, '91 earlier programs + 3 R46 + 2 R47 debug + 3 R48 audio/DMA4 programs');
 });
 
 test('Round 46 frame hash and pixel counters: dbg-pixels gives exact counts, stable over runs, changes with the image', () => {
@@ -456,7 +457,7 @@ test('Round 46/V5 save state: dbg-ot round-trips VRAM, OT content, DMA, GPU, RAM
   assert.equal(dmaBlock.state.bcr[DMA_CHANNEL.OTC], 16);
   assert.equal(dmaBlock.state.dpcr, 0x0f654b21);
   assert.equal(dmaBlock.state.dicr, sys.dma.dicr >>> 0);
-  assert.deepEqual(dmaBlock.state.counters, { gpuBlocks: 2 });
+  assert.deepEqual(dmaBlock.state.counters, { gpuBlocks: 2, spuWords: 0, spuBlocks: 0, spuTransfers: 0 });
   assert.deepEqual(dmaBlock.state.orderingTable, {
     base: 0x14000, slotCount: 16, usedSlots: [7, 11], source: 'dma6',
   });
@@ -734,7 +735,7 @@ test('Round 46 mid-scene snapshot: load during a 3D frame with pending GP0 comma
   assert.deepEqual(restored.getDebugSnapshot(), original.getDebugSnapshot());
 });
 
-test('Round 46/47 debug catalog and checker: frontend-compatible 318/99, CLI attaches R47 (320/101), default hides dbg-*.hex (315/96)', () => {
+test('Round 46/47/48 debug+audio catalog and checker: frontend-compatible 318/99, CLI attaches R47+R48 (323/104), default hides dbg-*.hex and R48 (315/96)', () => {
   assert.equal(PSX_DEBUG_CATALOG.length, 3, 'R46 catalog stays unchanged for the frontend import');
   assert.equal(PSX_DEBUG_R47_CATALOG.length, 2, 'R47 catalog is attached only by the CLI check');
   const allDebug = [...PSX_DEBUG_CATALOG, ...PSX_DEBUG_R47_CATALOG];
@@ -758,6 +759,21 @@ test('Round 46/47 debug catalog and checker: frontend-compatible 318/99, CLI att
   for (const entry of PSX_DEBUG_R47_CATALOG) {
     assert.match(entry.keywords, /round 47/);
     assert.match(entry.keywords, /r47/);
+  }
+  assert.equal(PSX_CD_AUDIO_CATALOG.length, 3, 'R48 CD-audio catalog is attached only by the CLI check');
+  assert.deepEqual(PSX_CD_AUDIO_CATALOG.map((entry) => entry.file).sort(), ['cd-cdda.hex', 'cd-xa.hex', 'dma4.hex']);
+  for (const entry of PSX_CD_AUDIO_CATALOG) {
+    assert.equal(entry.group, 'psx');
+    assert.equal(entry.path, `psx/programs/${entry.file}`);
+    assert.ok(existsSync(join(ROOT, 'tests', entry.path)));
+    assert.match(entry.de, /^PSX · /);
+    assert.match(entry.en, /^PSX · /);
+    assert.match(entry.keywords, /round 48/);
+    assert.match(entry.keywords, /r48/);
+    assert.equal(typeof entry.summary?.de, 'string');
+    assert.equal(typeof entry.summary?.en, 'string');
+    assert.notEqual(entry.summary.de, entry.summary.en);
+    assert.ok(entry.topic === 'audio' || entry.topic === 'dma');
   }
 
   const base = checkRomCatalog();
@@ -791,7 +807,20 @@ test('Round 46/47 debug catalog and checker: frontend-compatible 318/99, CLI att
     assert.ok(withDebug.files.includes(entry.path), `${entry.path} checked by CLI includeDebug`);
     assert.ok(withDebug.listed.includes(entry.path), `${entry.path} listed by CLI includeDebug`);
   }
+  for (const entry of PSX_CD_AUDIO_CATALOG) {
+    assert.equal(withDebug.files.includes(entry.path), false, `${entry.path} stays hidden without includeRound48Audio`);
+  }
+
+  const withAudio = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true });
+  assert.equal(withAudio.ok, true, JSON.stringify({ missing: withAudio.missing, extra: withAudio.extra, duplicates: withAudio.duplicates }));
+  assert.equal(withAudio.files.length, 323);
+  assert.equal(withAudio.listed.length, 323);
+  assert.deepEqual(withAudio.counts, { nes: 113, gb: 83, sms: 23, psx: 104 });
+  for (const entry of PSX_CD_AUDIO_CATALOG) {
+    assert.ok(withAudio.files.includes(entry.path), `${entry.path} checked by CLI includeRound48Audio`);
+    assert.ok(withAudio.listed.includes(entry.path), `${entry.path} listed by CLI includeRound48Audio`);
+  }
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 320 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 320 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 101 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 323 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 323 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 104 PSX\), 0 missing, 0 extra\./);
 });

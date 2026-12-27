@@ -63,25 +63,52 @@
  *   PSX-SPX: only audio+realtime ADPCM sectors are filtered; non-realtime
  *   data sectors are always delivered to the host even when file/channel do
  *   not match. Realtime ADPCM sectors are never delivered as data while
- *   bit3 or bit6 is set; matching+bit6 sectors go to the XA-ADPCM stub
- *   counter (no sound), mismatches are rejected. With both bits clear they
- *   are delivered as ordinary data.
- * - CDDA bit0: ReadN/ReadS on an audio track with bit0=1 enters a silent
- *   playback stub (Read status bit set, no data-ready interrupts, no sound,
- *   Mute/Demute only flags); with bit0=0 the second response is INT5(06h,04h).
+ *   bit3 or bit6 is set; matching+bit6 sectors are decoded by CdAudio.js
+ *   and queued for the SPU CD input (Round 48), mismatches are rejected.
+ *   With both bits clear they are delivered as ordinary data.
+ * - Round 48 CD audio:
+ *   - CDDA bit0: ReadN/ReadS on an audio track with bit0=1 starts real
+ *     CD-DA playback: raw 2352-byte sectors are decoded as 588 stereo 16-bit
+ *     44.1 kHz frames and streamed sector by sector from the image into the
+ *     SPU CD input (nextAudioFrame()). With bit0=0 the second response is
+ *     INT5(06h,04h) as before.
+ *   - XA-ADPCM: realtime audio sectors routed by the Setmode filter
+ *     (bit3 XA filter + Setfilter file/channel; bit6 XA-ADPCM) are decoded
+ *     with CdAudio.js (18 sound groups x 128 bytes, 4 filter sets, mono/
+ *     stereo, 37.8/18.9 kHz, 4-bit; 8-bit as model), resampled to 44.1 kHz
+ *     and queued for the SPU CD input. A file/channel or format switch resets
+ *     the decoder state and clears the old queue (model).
+ *   - Mute/Demute control audioMuted (CD-DA and XA); ADPCTL bit0
+ *     (xaAdpcmMuted) mutes XA only. The CD-ROM ATV0..3 matrix (default
+ *     80h/00h/80h/00h, 80h = 100 %) is applied to every emitted audio frame.
+ *   - Audio timing: data/command timings below are unchanged model values
+ *     (sector period 600 cycles); audio playback itself advances through the
+ *     SPU's 44.1 kHz sample clock via nextAudioFrame() (one stereo frame per
+ *     768 CPU cycles in System.step), not by the fast data sector period.
  * - Timings are MODEL VALUES, not hardware accuracy (PSX-SPX measured values
  *   are much larger): COMMAND_DELAY=120 CPU cycles from COMMAND write to
  *   BUSYSTS clear + first response; SECOND_RESPONSE_DELAY=240 cycles after
  *   command execution; SEEK_DELAY=300; SECTOR_PERIOD=600 cycles at 1x (300 at
  *   2x). Next sector waits for the data-ready acknowledge and is then spaced
  *   by one model sector period (no 8-sector ring/buffer overrun model).
- * - Not modelled: EDC/ECC checking, audio synthesis/mixing, XA-ADPCM decode,
- *   copy protection/SCEx/licence checks, raw subchannel Q, multi-session,
- *   door/open/timerous spin-up, 8-sector buffer ring, DMA channel 3 (stays a
- *   DMA stub), exact partial-word MMIO behavior, HC05 firmware quirks.
+ * - Not modelled: EDC/ECC checking, copy protection/SCEx/licence checks, raw
+ *   subchannel Q, multi-session, door/open/timerous spin-up, 8-sector buffer
+ *   ring, DMA channel 3 (stays a DMA stub), exact partial-word MMIO behavior,
+ *   HC05 firmware quirks, XA emphasis filter (bit detected, formula unknown),
+ *   hardware 25-point XA zigzag resampler (linear model instead).
  */
 import { PsxCdImage, isPackedBcd, bcdToBinary, binaryToBcd, bcdMsfToLba, PSX_CD_SUBMODE } from './CdImage.js';
 import { bytesToBase64, base64ToBytes, normalizeBase64 } from './Base64.js';
+import {
+  CD_AUDIO_QUEUE_MAX_FRAMES,
+  CDDA_SECTOR_FRAMES,
+  createXaDecodeState,
+  resetXaDecodeState,
+  decodeXaCodingInfo,
+  decodeXaSectorTo44100,
+  decodeCddaSector,
+  mixCdAudioAtv,
+} from './CdAudio.js';
 
 /** Versioned CD-ROM save-state block (Round 47, save-state v5). */
 export const CDROM_SAVE_STATE_SYSTEM = 'PSX';
@@ -195,7 +222,7 @@ export const CDROM_NOT_MODELLED = Object.freeze([
   'timings are model values: command delay 120, second response 240, seek 300, sector period 600 (2x: 300) CPU cycles; PSX-SPX measured values are much larger (a 1x sector is 1/75 s = 451584 CPU cycles)',
   'CD-ROM IRQ timing and BUSYSTS clearing are simplified; the HC05 mainloop, firmware revisions and unstable IRQ flag reads are not modelled',
   'EDC/ECC are not verified; EDC/ECC bytes in synthetic images are zero/dummy data',
-  'no audio synthesis or mixing: Mute/Demute only change a flag; CDDA playback is a silent stub with no data-ready; XA-ADPCM is only filtered/routed to a stub counter and never decoded',
+  'Round 48 audio model: XA-ADPCM (4-bit, 4 PSX-SPX filter sets, 18 sound groups) and CD-DA (raw 16-bit stereo 44.1 kHz) are decoded and mixed into the SPU; XA emphasis bit is detected but not filtered (formula unknown), 8-bit XA and the 25-point zigzag resampler are own model values (linear resampling), and the audio queue drops the oldest frames above 4*2352 frames',
   'no copy protection, SCEx/licence checks or region lock; GetID returns a synthetic completion response for the supplied image metadata',
   'no raw subchannel Q, no multi-session, no shell/door/focus/spin-up/detect delays, no 8-sector buffer ring or buffer-overrun skipping',
   'DMA channel 3 (CD-ROM) remains a DMA stub; sector data is read through RDDATA with CPU accesses',
@@ -256,6 +283,34 @@ function decodeCdValue(value) {
 function encodeCdNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number : { $num: String(number) };
+}
+
+/** Encode the remaining interleaved Int16 audio queue as base64 (little-endian). */
+function encodeAudioQueue(queue, head) {
+  const start = Math.max(0, Number(head) | 0);
+  const count = Math.max(0, queue.length - start);
+  const bytes = new Uint8Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    const value = Number(queue[start + i]) & 0xffff;
+    bytes[i * 2] = value & 0xff;
+    bytes[i * 2 + 1] = (value >>> 8) & 0xff;
+  }
+  return bytesToBase64(bytes);
+}
+
+function decodeAudioQueue(text) {
+  if (typeof text !== 'string' || text.length === 0) return [];
+  const clean = normalizeBase64(text);
+  const byteLength = Math.floor((clean.replace(/=+$/, '').length * 3) / 4);
+  const raw = new Uint8Array(byteLength);
+  base64ToBytes(clean, raw);
+  const count = Math.floor(raw.length / 2);
+  const queue = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const value = raw[i * 2] | (raw[i * 2 + 1] << 8);
+    queue[i] = (value << 16) >> 16;
+  }
+  return queue;
 }
 
 function decodeCdNumber(value) {
@@ -348,6 +403,24 @@ export class PsxCdrom {
     this.lastResponse = null;
     this.responseHistory = [];
     this.lastMessage = '';
+
+    // Round 48: CD audio stream state (CD-DA and XA-ADPCM -> SPU input).
+    this.audioActive = false;
+    this.audioKind = null; // null | 'cdda' | 'xa'
+    this.audioQueue = []; // interleaved Int16 values in 44.1 kHz frames
+    this.audioQueueHead = 0;
+    this.audioFramesProduced = 0;
+    this.audioFramesConsumed = 0;
+    this.audioFramesDropped = 0;
+    this.cddaLoadedLba = null;
+    this.cddaNextLba = null;
+    this.cddaFramePos = 0;
+    this.cddaPcm = null;
+    this.xaFile = null;
+    this.xaChannel = null;
+    this.xaCodingInfo = null;
+    this.xaDecodeState = createXaDecodeState();
+
     this.counters = {
       commands: 0,
       commandWrites: 0,
@@ -368,6 +441,19 @@ export class PsxCdrom {
       demuteCommands: 0,
       resultOverreadReads: 0,
       audioOutputBytes: 0,
+      // Round 48 audio counters
+      cddaStarts: 0,
+      cddaSectorsDecoded: 0,
+      xaAdpcmSectors: 0,
+      xaChannelSwitches: 0,
+      xaFormatSwitches: 0,
+      xaEmphasisSectors: 0,
+      xaReservedCodingSectors: 0,
+      subheaderCopyMismatches: 0,
+      audioFramesProduced: 0,
+      audioFramesConsumed: 0,
+      audioFramesDropped: 0,
+      audioEndOfDisc: 0,
     };
     this._updateIrqLine();
     return this;
@@ -405,7 +491,7 @@ export class PsxCdrom {
     if (this.shellOpen) status |= CDROM_STATUS.SHELL_OPEN;
     if (this.reading) status |= CDROM_STATUS.READING;
     if (this.seeking) status |= CDROM_STATUS.SEEKING;
-    // CDDA playback stub is exposed through counters/cddaPlayback, not as a
+    // CDDA playback is exposed through counters/cddaPlayback, not as a
     // separate Play bit: PSX-SPX says ReadN/ReadS on audio keeps stat bit5.
     return status & 0xff;
   }
@@ -552,6 +638,192 @@ export class PsxCdrom {
     return (this.mode & CDROM_MODE.DOUBLE_SPEED) !== 0 ? Math.max(1, Math.floor(base / 2)) : base;
   }
 
+  // ---- Round 48 CD audio: CD-DA and XA-ADPCM -> SPU input ------------------
+
+  _stopAudioStream() {
+    this.audioActive = false;
+    this.audioKind = null;
+    this.audioQueue = [];
+    this.audioQueueHead = 0;
+    this.cddaLoadedLba = null;
+    this.cddaNextLba = null;
+    this.cddaFramePos = 0;
+    this.cddaPcm = null;
+    this.xaDecodeState = resetXaDecodeState(this.xaDecodeState ?? createXaDecodeState());
+  }
+
+  _startCddaPlayback(lba) {
+    this._stopAudioStream();
+    this.audioActive = true;
+    this.audioKind = 'cdda';
+    this.cddaPlayback = true;
+    this.readingAudio = true;
+    this.cddaLoadedLba = null;
+    this.cddaNextLba = lba;
+    this.cddaFramePos = 0;
+    this.cddaPcm = null;
+    this.readSectorLba = lba + 1;
+    this.nextSectorAt = Number.POSITIVE_INFINITY;
+    this.lastSectorLba = lba;
+    this.positionLba = lba;
+    this.counters.cddaStarts++;
+    this.counters.audioStubStarts++;
+  }
+
+  _decodeXaSector(info) {
+    const ci = info.codingInfo & 0xff;
+    const file = info.file & 0xff;
+    const channel = info.channel & 0xff;
+    const isXaStream = this.audioActive && this.audioKind === 'xa';
+    const hasPrevious = this.xaFile !== null && this.xaChannel !== null;
+    const channelChanged = hasPrevious && (this.xaFile !== file || this.xaChannel !== channel);
+    const formatChanged = hasPrevious && this.xaCodingInfo !== null && this.xaCodingInfo !== ci;
+    if (channelChanged) this.counters.xaChannelSwitches++;
+    else if (formatChanged) this.counters.xaFormatSwitches++;
+    if (!isXaStream || channelChanged || formatChanged) {
+      // Stream start, file/channel change or coding-format change: drop the
+      // old queue and restart the ADPCM predictor (model value, see header).
+      this.audioQueue = [];
+      this.audioQueueHead = 0;
+      this.xaDecodeState = resetXaDecodeState(this.xaDecodeState);
+    }
+    this.audioActive = true;
+    this.audioKind = 'xa';
+    this.xaFile = file;
+    this.xaChannel = channel;
+    this.xaCodingInfo = ci;
+
+    const coding = decodeXaCodingInfo(ci);
+    if (info.subheaderCopyMatches === false) this.counters.subheaderCopyMismatches++;
+    if (coding.emphasis) this.counters.xaEmphasisSectors++;
+    if (coding.reservedMode || coding.reservedBitDepth || coding.reservedBit7) {
+      this.counters.xaReservedCodingSectors++;
+    }
+    const decoded = decodeXaSectorTo44100(info.raw, ci, this.xaDecodeState);
+    this.xaDecodeState = decoded.state;
+    this.counters.xaAdpcmSectors++;
+    this._enqueueAudioFrames(decoded.interleaved);
+  }
+
+  _enqueueAudioFrames(interleaved) {
+    const frames = Math.floor(interleaved.length / 2);
+    for (let i = 0; i < frames; i++) {
+      this.audioQueue.push(interleaved[i * 2], interleaved[i * 2 + 1]);
+    }
+    this.audioFramesProduced += frames;
+    this.counters.audioFramesProduced += frames;
+    const maxValues = CD_AUDIO_QUEUE_MAX_FRAMES * 2;
+    const length = this.audioQueue.length - this.audioQueueHead;
+    if (length > maxValues) {
+      const dropValues = length - maxValues;
+      const dropFrames = Math.ceil(dropValues / 2);
+      this.audioQueueHead += dropFrames * 2;
+      this.audioFramesDropped += dropFrames;
+      this.counters.audioFramesDropped += dropFrames;
+    }
+    if (this.audioQueueHead > 8192) {
+      this.audioQueue = this.audioQueue.slice(this.audioQueueHead);
+      this.audioQueueHead = 0;
+    }
+  }
+
+  _audioFrameAvailable() {
+    return this.audioQueue.length - this.audioQueueHead >= 2;
+  }
+
+  /**
+   * Pull one 44.1 kHz stereo frame for the SPU CD input (called once per
+   * generated SPU sample). Returns [left, right] or null for silence.
+   */
+  nextAudioFrame() {
+    if (!this.audioActive) return null;
+    let frame;
+    if (this.audioKind === 'cdda') frame = this._nextCddaFrame();
+    else if (this.audioKind === 'xa') frame = this._nextXaFrame();
+    else return null;
+    if (!frame) return null;
+    this.audioFramesConsumed++;
+    this.counters.audioFramesConsumed++;
+    this.counters.audioOutputBytes += 4;
+    return frame;
+  }
+
+  _nextCddaFrame() {
+    if (!this.image) return null;
+    if (this.cddaLoadedLba === null || this.cddaFramePos >= CDDA_SECTOR_FRAMES) {
+      const lba = this.cddaNextLba;
+      if (lba === null || lba < 0 || lba >= this.image.sectorCount) {
+        this._finishAudioStream();
+        return null;
+      }
+      const track = this.image.trackForLba(lba);
+      if (!track || track.type !== 'audio') {
+        this._finishAudioStream();
+        return null;
+      }
+      const raw = this.image.rawSector(lba);
+      this.cddaPcm = decodeCddaSector(raw);
+      this.cddaLoadedLba = lba;
+      this.cddaNextLba = lba + 1;
+      this.cddaFramePos = 0;
+      this.lastSectorLba = lba;
+      this.positionLba = lba;
+      this.readSectorLba = lba + 1;
+      this.counters.cddaSectorsDecoded++;
+    }
+    const pos = this.cddaFramePos++;
+    let left = this.cddaPcm.left[pos];
+    let right = this.cddaPcm.right[pos];
+    if (this.audioMuted) {
+      left = 0;
+      right = 0;
+    }
+    const mixed = mixCdAudioAtv(left, right, this.atv);
+    return mixed;
+  }
+
+  _nextXaFrame() {
+    if (!this._audioFrameAvailable()) return null;
+    const head = this.audioQueueHead;
+    this.audioQueueHead = head + 2;
+    let left = this.audioQueue[head];
+    let right = this.audioQueue[head + 1];
+    if (this.audioMuted || this.xaAdpcmMuted) {
+      left = 0;
+      right = 0;
+    }
+    const mixed = mixCdAudioAtv(left, right, this.atv);
+    if (this.audioQueueHead >= this.audioQueue.length) {
+      this.audioQueue = [];
+      this.audioQueueHead = 0;
+    } else if (this.audioQueueHead > 8192) {
+      this.audioQueue = this.audioQueue.slice(this.audioQueueHead);
+      this.audioQueueHead = 0;
+    }
+    return mixed;
+  }
+
+  _finishAudioStream() {
+    this.audioActive = false;
+    this.audioKind = null;
+    this.cddaPlayback = false;
+    this.readingAudio = false;
+    this.reading = false;
+    this.cddaLoadedLba = null;
+    this.cddaNextLba = null;
+    this.cddaPcm = null;
+    this.counters.audioEndOfDisc++;
+    this.counters.endOfDisc++;
+    if (this.irqType === 0) {
+      this._postResponse(CDROM_IRQ.DATA_END, [this._status()], {
+        stage: 'end',
+        kind: 'audioEnd',
+        command: this.readCommand,
+        sectorLba: this.readSectorLba,
+      });
+    }
+  }
+
   // ---- sector data / views ------------------------------------------------
 
   _filterAction(info) {
@@ -662,13 +934,11 @@ export class PsxCdrom {
 
     if (info.kind === 'audio') {
       if ((this.mode & CDROM_MODE.CDDA) !== 0) {
-        // CDDA playback stub: no data-ready, no sound; Read status stays set.
+        // Round 48: real CD-DA playback: raw sectors stream into the SPU CD
+        // input at 44.1 kHz via nextAudioFrame(); no data-ready interrupts.
         this.reading = true;
         this.readingAudio = true;
-        this.cddaPlayback = true;
-        this.readSectorLba = lba + 1;
-        this.nextSectorAt = Number.POSITIVE_INFINITY;
-        this.counters.audioStubStarts++;
+        this._startCddaPlayback(lba);
         this.counters.audioOutputBytes += 0;
         return;
       }
@@ -688,6 +958,10 @@ export class PsxCdrom {
     const action = this._filterAction(info);
     if (action === 'xaAdpcm') {
       this.counters.xaAdpcmStubSectors++;
+      this._decodeXaSector(info);
+      this.lastSectorInfo = info;
+      this.lastSectorLba = lba;
+      this.positionLba = lba;
       this.readSectorLba = lba + 1;
       this.nextSectorAt = this.cycles + this._sectorPeriod();
       return;
@@ -927,6 +1201,7 @@ export class PsxCdrom {
         if (!this.image) return this._firstError(0x80, { command: name });
         if (params.length !== 0) return this._firstError(0x20, { command: name });
         this._cancelDelayedKinds(CDROM_FILTER_KINDS);
+        this._stopAudioStream();
         this.reading = false;
         this.readingAudio = false;
         this.cddaPlayback = false;
@@ -982,6 +1257,7 @@ export class PsxCdrom {
         const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [firstStatus], {
           stage: 'ack', command: name, kind: 'status',
         });
+        this._stopAudioStream();
         this.reading = false;
         this.readingAudio = false;
         this.cddaPlayback = false;
@@ -1003,10 +1279,7 @@ export class PsxCdrom {
           if ((this.mode & CDROM_MODE.CDDA) !== 0) {
             this.reading = true;
             this.readingAudio = true;
-            this.cddaPlayback = true;
-            this.readSectorLba = startLba;
-            this.nextSectorAt = Number.POSITIVE_INFINITY;
-            this.counters.audioStubStarts++;
+            this._startCddaPlayback(startLba);
             return event;
           }
           this._queueSecond(
@@ -1027,6 +1300,7 @@ export class PsxCdrom {
         if (params.length !== 0) return this._firstError(0x20, { command: name });
         if (this.seeking) return this._firstError(0x80, { command: name });
         const oldStatus = this._status();
+        this._stopAudioStream();
         this.reading = false;
         this.readingAudio = false;
         this.cddaPlayback = false;
@@ -1047,6 +1321,7 @@ export class PsxCdrom {
         if (!this.image) return this._firstError(0x80, { command: name });
         if (params.length !== 0) return this._firstError(0x20, { command: name });
         const firstStatus = this._status() & ~(CDROM_STATUS.READING | CDROM_STATUS.PLAYING) & 0xff;
+        this._stopAudioStream();
         this.reading = false;
         this.readingAudio = false;
         this.cddaPlayback = false;
@@ -1078,6 +1353,7 @@ export class PsxCdrom {
         this.motorOn = true;
         this.mode = CDROM_DEFAULT_MODE;
         this.shellOpen = false;
+        this._stopAudioStream();
         this.reading = false;
         this.readingAudio = false;
         this.cddaPlayback = false;
@@ -1324,6 +1600,20 @@ export class PsxCdrom {
         readSectorLba: this.readSectorLba,
         nextSectorAt: encodeCdNumber(this.nextSectorAt),
         paused: !!this.paused,
+        // Round 48: CD audio state (CD-DA/XA stream, queue, XA decoder state).
+        audioActive: !!this.audioActive,
+        audioKind: typeof this.audioKind === 'string' ? this.audioKind : null,
+        audioQueue: encodeAudioQueue(this.audioQueue, this.audioQueueHead),
+        audioFramesProduced: this.audioFramesProduced,
+        audioFramesConsumed: this.audioFramesConsumed,
+        audioFramesDropped: this.audioFramesDropped,
+        cddaLoadedLba: this.cddaLoadedLba,
+        cddaNextLba: this.cddaNextLba,
+        cddaFramePos: this.cddaFramePos,
+        xaFile: this.xaFile,
+        xaChannel: this.xaChannel,
+        xaCodingInfo: this.xaCodingInfo,
+        xaDecodeState: encodeCdValue(this.xaDecodeState),
         lastCommand: encodeCdValue(this.lastCommand),
         lastEvent: this._saveEvent(this.lastEvent),
         lastResponse: this._saveEvent(this.lastResponse),
@@ -1422,6 +1712,39 @@ export class PsxCdrom {
     this.readSectorLba = num(state.readSectorLba);
     this.nextSectorAt = decodeCdNumber(state.nextSectorAt);
     this.paused = !!state.paused;
+    // Round 48 audio fields; old v4/v5 states without them default to silence.
+    this.audioActive = !!state.audioActive;
+    this.audioKind = state.audioKind === 'cdda' || state.audioKind === 'xa' ? state.audioKind : null;
+    this.audioQueue = decodeAudioQueue(state.audioQueue);
+    this.audioQueueHead = 0;
+    this.audioFramesProduced = count(state.audioFramesProduced);
+    this.audioFramesConsumed = count(state.audioFramesConsumed);
+    this.audioFramesDropped = count(state.audioFramesDropped);
+    this.cddaLoadedLba = state.cddaLoadedLba === null || state.cddaLoadedLba === undefined ? null : num(state.cddaLoadedLba);
+    this.cddaNextLba = state.cddaNextLba === null || state.cddaNextLba === undefined ? null : num(state.cddaNextLba);
+    this.cddaFramePos = Math.max(0, Math.trunc(num(state.cddaFramePos)));
+    this.cddaPcm = null;
+    this.xaFile = state.xaFile === null || state.xaFile === undefined ? null : num(state.xaFile) & 0xff;
+    this.xaChannel = state.xaChannel === null || state.xaChannel === undefined ? null : num(state.xaChannel) & 0xff;
+    this.xaCodingInfo = state.xaCodingInfo === null || state.xaCodingInfo === undefined ? null : num(state.xaCodingInfo) & 0xff;
+    const decodedXaState = decodeCdValue(state.xaDecodeState);
+    this.xaDecodeState = createXaDecodeState();
+    if (decodedXaState && typeof decodedXaState === 'object') {
+      if (Array.isArray(decodedXaState.old)) {
+        this.xaDecodeState.old[0] = num(decodedXaState.old[0]) << 16 >> 16;
+        this.xaDecodeState.old[1] = num(decodedXaState.old[1]) << 16 >> 16;
+      }
+      if (Array.isArray(decodedXaState.older)) {
+        this.xaDecodeState.older[0] = num(decodedXaState.older[0]) << 16 >> 16;
+        this.xaDecodeState.older[1] = num(decodedXaState.older[1]) << 16 >> 16;
+      }
+    }
+    // If CD-DA was mid-sector, re-decode that sector from the external image
+    // on the next pull (raw audio sectors are not duplicated in the state).
+    if (this.audioActive && this.audioKind === 'cdda' && this.cddaLoadedLba !== null && this.image) {
+      const raw = this.image.rawSector(this.cddaLoadedLba);
+      if (raw) this.cddaPcm = decodeCddaSector(raw);
+    }
     this.lastCommand = decodeCdValue(state.lastCommand);
     this.lastEvent = decodeCdValue(state.lastEvent);
     this.lastResponse = decodeCdValue(state.lastResponse);

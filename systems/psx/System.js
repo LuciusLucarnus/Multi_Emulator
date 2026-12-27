@@ -187,13 +187,20 @@ export class PsxSystem {
       onIrqLine: (active) => this.intc.setLine(7, active),
     });
     this.gpu = options.gpu ?? new Gpu();
-    this.dma = options.dma ?? new PsxDma({ bus: this.bus, gpu: this.gpu });
-    this.cdrom = options.cdrom ?? new PsxCdrom({
-      onIrqLine: (active) => this.intc.setLine(2, active),
-    });
     this.spu = options.spu ?? new PsxSpu({
       onIrqLine: (active) => this.intc.setLine(9, active),
     });
+    this.dma = options.dma ?? new PsxDma({ bus: this.bus, gpu: this.gpu, spu: this.spu });
+    if (this.dma && typeof this.dma.setSpu === 'function' && !this.dma.spu) this.dma.setSpu(this.spu);
+    this.cdrom = options.cdrom ?? new PsxCdrom({
+      onIrqLine: (active) => this.intc.setLine(2, active),
+    });
+    // Round 48: CD audio (CD-DA/XA-ADPCM) is pulled once per 44.1 kHz SPU
+    // sample; DMA4 (channel 4) is serviced when SPUCNT changes transfer mode.
+    this.spu.setCdAudioSource(() => this.cdrom.nextAudioFrame());
+    this.spu.onTransferModeChange = () => {
+      if (this.dma) this.dma._serviceChannel(4);
+    };
 
     this.timers.onIrq = (timerIndex, source) => this.intc.pulse(source ?? (4 + timerIndex));
     this.sio.onIrqLine = (active) => this.intc.setLine(7, active);

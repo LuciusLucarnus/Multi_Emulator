@@ -1070,7 +1070,7 @@ test('Round 41 CD-ROM audio track/CDDA stub: no CDDA error 06h,04h; CDDA silent 
   assert.equal(cdda.readingAudio, false);
   assert.equal(cdda.cddaPlayback, false);
   ack(cdda);
-  assert.ok(CDROM_NOT_MODELLED.some((text) => /audio synthesis or mixing.*silent stub/i.test(text)));
+  assert.ok(CDROM_NOT_MODELLED.some((text) => /Round 48 audio model.*XA-ADPCM.*mixed into the SPU/i.test(text)));
 });
 
 test('Round 41 CD-ROM end of disc: INT4 DataEnd after the last data sector; stops read; no extra sectors', () => {
@@ -1253,7 +1253,7 @@ test('Round 41 CD-ROM named interrupt types and honest model boundaries are expo
   const limits = CDROM_NOT_MODELLED.join('\n');
   assert.match(limits, /timings are model values/);
   assert.match(limits, /EDC\/ECC are not verified/);
-  assert.match(limits, /no audio synthesis or mixing/);
+  assert.match(limits, /Round 48 audio model.*XA-ADPCM.*mixed into the SPU/);
   assert.match(limits, /no copy protection, SCEx\/licence checks/);
   assert.match(limits, /Test 19h,20h returns fixed model bytes/);
   assert.match(limits, /DMA channel 3 .*remains a DMA stub/);

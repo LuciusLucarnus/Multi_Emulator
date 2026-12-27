@@ -33,7 +33,15 @@ Interrupt-Reihenfolge, OT-Tracker für reine CPU-Schreibzugriffe
 (`source:'cpu'`) und einen Rewind-Ringpuffer (Standard 300 Frames, maximal
 1800). Zwei weitere eigene Debug-Programme (`dbg-irq.hex`, `dbg-cpuot.hex`)
 liefern die Golden-Werte. v1–v4-States laden weiter und werden migriert.
-`frontend/`, `debugger/` und `systems/gb/` blieben in Runde 47 unverändert.
+Runde 48 macht PSX-CD-Audio hörbar: XA-ADPCM- und CD-DA-Dekodierung in
+`CdAudio.js`, CD-Audio-Streaming in `Cdrom.js`, DMA-Kanal 4 (RAM <-> SPU-RAM)
+in `Dma.js`, CD-Eingang mit AVOL/AVOLR (`0x0080` = 100 %) in `Spu.js`, drei
+eigene Hex-Programme (`cd-xa.hex`, `cd-cdda.hex`, `dma4.hex`) mit
+Golden-Audio-Hashes und ein 24-Sektor-Test-Image (`tests/psx/images/
+polycore-r48-cd.img`). Save-State bleibt Version 5 mit 15 Blöcken; alle
+Blockversionen bleiben 1, neue Felder sind optional und alte v4/v5-States
+laden mit Stille-Defaults. `frontend/`, `debugger/` und `systems/gb/` blieben
+auch in Runde 48 unverändert.
 Es gibt **kein BIOS, keine fremden CD-Images, keine fremden Dateien** und
 keine fremden Texturen; das einzige CD-Image ist ein selbst erzeugtes
 synthetisches Test-Image aus eigenen Bytes.
@@ -455,51 +463,55 @@ und DuckStation/MAME/PCSX-Redux als Vergleichsimplementierungen.
   Controller/SIO, CD-ROM, SPU, GTE/COP2, TLB/MMU, Cache/Cache-Control,
   Systemverdrahtung, die neun Runde-39-, die vier Runde-40-, die vier
   Runde-41-, die sieben Runde-42-, die 26 Runde-43-, die 24 Runde-44-,
-  die 17 Runde-45-, die drei Runde-46- und die zwei Runde-47-Debug-Programme
-  (zusammen 96 `.hex`-Programme in `tests/psx/programs/`).
+  die 17 Runde-45-, die drei Runde-46-, die zwei Runde-47-Debug- und die drei
+  Runde-48-Audio-/DMA4-Programme (zusammen 99 `.hex`-Programme in
+  `tests/psx/programs/`).
 
 ## Noch nicht gebaut
 
-Nach Runde 47 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
-CD-ROM-Einheit mit synthetischem Test-Image, die SPU mit 24 ADPCM-Stimmen,
-ADSR, Rauschen, Pitch-Modulation, Reverb, Mischung, IRQ9, die GTE mit allen
-22 Befehlen, Festkomma-Arithmetik, UNR-Division und Zyklenzählung, das
-R44-TLB-Modell, der R44-Cache, die R45-3D-Kette GTE -> GPU über GP0, DMA2
-und Ordering-Table, die R46-Debug-Werte (Frame-Hash, Zähler, OT-Tracker) sowie
-die R47-Funktionen (VBlank/GPU-IRQ1, Timer-Takt aus GPU-Ereignissen,
-Interrupt-Reihenfolge, CPU-OT-Quelle `cpu`, Rewind-Ring) vorhanden. Alle
-15 Zustandsblöcke (CPU, TLB, Cache, GTE, SPU, GPU, DMA, OT, RAM, Debug,
-Timer, INTC, Pads, SIO, CD-ROM) liegen in Save-State Version 5. Der
-verbleibende Rest sind **BIOS/HLE** sowie ein tragfähiges Spiele-CD-Image
-(ISO9660/Subchannel/echte Audio-/XA-Dekodierung), echte Zyklusgenauigkeit,
-die offenen GPU-/SPU-/GTE-/MMU-/Cache-/3D-/Debug-/Timing-Grenzen
-(GTE-Pipeline-Stalls und CU2-Gate, DMA4, CD-/Extern-Audio-Mischung,
-Reverb-IRQs, Hardware-Transfer-Timing, TLB als Projektmodell,
+Nach Runde 48 sind Timer, INTC, Controller-Ports (digitales Pad), SIO0, die
+CD-ROM-Einheit mit synthetischem Test-Image und CD-Audio (XA-ADPCM, CD-DA),
+DMA4, die SPU mit 24 ADPCM-Stimmen, ADSR, Rauschen, Pitch-Modulation, Reverb,
+CD-Mischung, IRQ9, die GTE mit allen 22 Befehlen, Festkomma-Arithmetik,
+UNR-Division und Zyklenzählung, das R44-TLB-Modell, der R44-Cache, die
+R45-3D-Kette GTE -> GPU über GP0, DMA2 und Ordering-Table, die R46-Debug-Werte
+(Frame-Hash, Zähler, OT-Tracker) sowie die R47-Funktionen (VBlank/GPU-IRQ1,
+Timer-Takt aus GPU-Ereignissen, Interrupt-Reihenfolge, CPU-OT-Quelle `cpu`,
+Rewind-Ring) vorhanden. Alle 15 Zustandsblöcke (CPU, TLB, Cache, GTE, SPU,
+GPU, DMA, OT, RAM, Debug, Timer, INTC, Pads, SIO, CD-ROM) liegen in
+Save-State Version 5. Der verbleibende Rest sind **BIOS/HLE** sowie ein
+tragfähiges Spiele-CD-Image (ISO9660/Subchannel/EDC/ECC, echte Track-/Pregap-
+Verwaltung, DMA-Kanal 3), echte Zyklusgenauigkeit, die offenen
+GPU-/SPU-/GTE-/MMU-/Cache-/3D-/Debug-/CD-Audio-/Timing-Grenzen
+(GTE-Pipeline-Stalls und CU2-Gate, DMA4-Timing/Chopping, externer Audio-
+Eingang, Reverb-IRQs, Hardware-Transfer-Timing, TLB als Projektmodell,
 Cache-Modellwerte, 3D-Modellkonventionen der R45-Tabelle,
-Zählerdefinitionen der R46-Tabelle, synthetisches Scanline-/VBlank-Modell
-statt echter Pixeluhr) und die Frontend-Anbindung der R47-Werte. GPU/DMA/GTE/
-SPU sind Grundstein (Runde 39/42/43), TLB/Cache sind ein Modell (Runde 44),
-die 3D-Kette nutzt den vorhandenen GP0-Pfad (Runde 45), Frame-Hash und
-Zähler sind ein Debug-Modell (Runde 46), VBlank/IRQ/Timer-Takt und Rewind
-sind ein Modell (Runde 47), Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert
-(Runde 40/41/42/43/47), aber nicht zyklusgenau. Nichts darüber hinaus ist
-implementiert oder zugesagt.
+Zählerdefinitionen der R46-Tabelle, XA-Resampler/Emphasis/8-Bit-Modell,
+synthetisches Scanline-/VBlank-Modell statt echter Pixeluhr) und die
+Frontend-Anbindung der R47/R48-Werte. GPU/DMA/GTE/SPU sind Grundstein
+(Runde 39/42/43), TLB/Cache sind ein Modell (Runde 44), die 3D-Kette nutzt
+den vorhandenen GP0-Pfad (Runde 45), Frame-Hash und Zähler sind ein
+Debug-Modell (Runde 46), VBlank/IRQ/Timer-Takt und Rewind sind ein Modell
+(Runde 47), XA-/CD-DA-Wiedergabe und DMA4 sind ein Modell (Runde 48),
+Timer/SIO/CD-ROM/SPU/GTE-Timing ist modelliert (Runde 40/41/42/43/47), aber
+nicht zyklusgenau. Nichts darüber hinaus ist implementiert oder zugesagt.
 
-## Verbleibender Rest (Plan nach Runde 47)
+## Verbleibender Rest (Plan nach Runde 48)
 
-- **CD-ROM (Runde 41 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
-  Sektor-Pipeline aus rohen 2352-Byte-Images und eigenes Test-Image sind da.
-  Offen bleiben DMA-Kanal 3, echtes Audio/XA-ADPCM, EDC/ECC-Prüfung,
-  Subchannel-Q, Multisession, 8-Sektor-Ring/Buffer-Overrun, HC05-Timing und
-  echte Kommando-/Sektor-Zykluszeiten; siehe `CDROM_NOT_MODELLED`.
-- **SPU (Runde 42 vorhanden, Grenzen offen):** Register/Transfer, 24 Stimmen,
+- **CD-ROM (Runde 41/48 vorhanden, Grenzen offen):** Register/FIFOs, Kommandos,
+  Sektor-Pipeline aus rohen 2352-Byte-Images, eigenes Test-Image, CD-DA und
+  XA-ADPCM sind da. Offen bleiben DMA-Kanal 3, EDC/ECC-Prüfung, Subchannel-Q,
+  Multisession, 8-Sektor-Ring/Buffer-Overrun, HC05-Timing, echte Kommando-/
+  Sektor-Zykluszeiten sowie der XA-Resampler-/Emphasis-/8-Bit-Modellwert; siehe
+  `CDROM_NOT_MODELLED`.
+- **SPU (Runde 42/48 vorhanden, Grenzen offen):** Register/Transfer, 24 Stimmen,
   ADPCM/Gaussian, ADSR/Sweep, Noise, PMON, Reverb-Presets, Mischung, IRQ9,
-  Callback/Export und Save-State-Block sind da. Offen bleiben DMA-Kanal 4
-  (nur DATA-FIFO-Modell), echte CD-/Extern-Audio-Mischung (AVOL/BVOL nur
-  Register), Reverb-IRQs, RAM_CTRL-Funktion (nur gespeichert), zyklen- und
-  samplegenaues Transfer-/Envelope-Timing sowie die in der R42-Tabelle
-  genannten Modellwerte (Interpolation, Reverb-Koeffizienten,
-  Transfer-Timing); siehe `SPU_NOT_MODELLED`.
+  Callback/Export, Save-State-Block, DMA-Kanal 4 (RAM <-> SPU-RAM) und
+  CD-Eingang (AVOL/AVOLR, Capture) sind da. Offen bleiben externer Audio-
+  Eingang (BVOLL/BVOLR nur gespeichert), Reverb-IRQs, RAM_CTRL-Funktion (nur
+  gespeichert), zyklen- und samplegenaues Transfer-/Envelope-Timing sowie die
+  in der R42-Tabelle genannten Modellwerte (Interpolation,
+  Reverb-Koeffizienten, Transfer-Timing); siehe `SPU_NOT_MODELLED`.
 - **GTE (COP2, Runde 43 vorhanden, Grenzen offen):** Register, alle 22
   Befehle, 44-Bit-MAC-Akkumulatoren, UNR-Division, FLAG-/Sättigungsmodell,
   Zyklenzählung, COP2-Anbindung und Save-State-Block sind da. Offen bleiben
@@ -523,9 +535,9 @@ implementiert oder zugesagt.
 - **BIOS/HLE:** Boot-ROM-Ersatz nur aus freier, eigener HLE-Quelle oder einer
   lizenzierten BIOS-Datei; kein BIOS im Repository. Dazu Kernel-/A0-/B0-/
   C0-HLE-Tabellen und Boot-Ablauf.
-- **Spiele-CD-Images:** Das R41-Image ist ein eigenes synthetisches
-  Rohimage; offen bleiben ISO9660-Dateisystem, Subchannel-Q, echte
-  Audio-/XA-Dekodierung, EDC/ECC, Multisession und DMA-Kanal 3 (siehe
+- **Spiele-CD-Images:** Die R41- und R48-Images sind eigene synthetische
+  Rohimages; offen bleiben ISO9660-Dateisystem, Subchannel-Q, EDC/ECC,
+  Multisession, Track-/Pregap-Verwaltung und DMA-Kanal 3 (siehe
   CD-ROM-Abschnitt).
 - **Save-State-Grenze:** Version 5 deckt CPU, TLB, Cache, GTE, SPU, GPU/VRAM,
   DMA, OT-Inhalt, RAM, Debug-Werte, Timer, INTC, Pads, SIO und CD-ROM ab; das
@@ -535,6 +547,146 @@ implementiert oder zugesagt.
   Analog-Pad-Protokolle, SIO1-Linkkabel, Frontend-Anbindung der R46/R47-Werte
   (folgt in einer eigenen Frontend-Runde), Rewind-Speichergrenze bei 1800
   Frames mit stark wechselnden VRAM-/SPU-Daten (siehe Runde 47).
+
+## Runde 48: CD-Audio (XA-ADPCM, CD-DA, DMA4 und SPU-Mischung)
+
+Basis auf `main`: `ed60582` (Game-Boy-Runde 42). Zuerst wurde `main` geholt und
+die halbe Arbeit im Chat-Zweig geprüft; brauchbar waren `CdAudio.js`, die
+DMA4-/SPU-Anbindung und die Generatoren. Fertiggestellt wurden die Testläufe
+(Tests/Erwartungswerte korrigiert, `round48-programs.test.js` neu), die
+README-Modellwerte und die Prüfungen. Geändert bzw. neu ausschliesslich in
+`systems/psx/`, `tests/psx/` und `scripts/check-rom-catalog.mjs`; `frontend/`,
+`debugger/` und `systems/gb/` blieben unverändert. Keine fremden ROMs, BIOS-,
+Firmware- oder CD-Dateien: Image und Hex-Programme sind eigene synthetische
+Daten (Generator `tools/psx-r48-cd-images.js` bzw.
+`tools/psx-round48-test-bins.js`).
+
+### Umgesetzt
+
+- **`CdAudio.js` (neu):** XA-ADPCM-Dekoder (18 Sound-Gruppen × 128 Byte, 4
+  Filterpaare, 4 Blöcke × 28 Samples, Mono/Stereo, 37,8/18,9 kHz, 4-Bit und
+  8-Bit-Modell, Emphasis-/Reserved-Erkennung), Linear-Resampling auf 44,1 kHz,
+  CD-DA-Sektor-Dekoder (2352 Byte -> 588 Stereo-Frames, Int16 LE), CD-ROM-
+  ATV-Matrix (`ATV0..3`) und AVOL-/BVOL-Helfer. Konstanten und Modellwerte
+  sind exportiert (`XA_MODEL_VALUES`, `XA_ADPCM_FILTER_COEFFICIENTS`,
+  `CD_AUDIO_QUEUE_MAX_FRAMES`, `XA_CODING` u. a.).
+- **`Cdrom.js`:** ReadN/ReadS auf einem Audio-Track mit `Setmode`-Bit 0
+  startet echte CD-DA-Wiedergabe; XA-Sektoren mit passendem File/Channel und
+  `Setmode`-Bit 6 werden dekodiert und in die Audio-Queue gelegt. Mute/Demute
+  steuern `audioMuted` (CD-DA und XA), ADPCTL-Bit 0 (`xaAdpcmMuted`) stummt
+  nur XA. Jeder Frame durchläuft die ATV-Matrix; die Queue liefert über
+  `nextAudioFrame()` einen 44,1-kHz-Stereo-Frame oder `null`. Stop/Init/Seek/
+  Pause/ReadN-Ende stoppen den Stream; am Track-/Disc-Ende wird `DataEnd`
+  gemeldet. Neue Zähler (u. a. `cddaStarts`, `cddaSectorsDecoded`,
+  `xaAdpcmSectors`, `xaChannelSwitches`, `xaFormatSwitches`,
+  `xaEmphasisSectors`, `xaReservedCodingSectors`, `subheaderCopyMismatches`,
+  `audioFramesProduced/Consumed/Dropped`, `audioEndOfDisc`, `muteCommands`,
+  `demuteCommands`); `audioStubStarts` bleibt als Kompatibilitätsname erhalten.
+- **`Spu.js`:** `setCdAudioSource(fn)` zieht pro 44,1-kHz-Sample genau einen
+  CD-Frame und mischt ihn, wenn `SPUCNT.CD_AUDIO_ENABLE` (Bit 0) gesetzt ist,
+  nach der Hauptlautstärke: `clamp16(voiceOut + cdOut)`. AVOL/AVOLR
+  (`1F801DB0`/`DB2`) skalieren mit `(sample * s16(value)) >> 7`; `0x0080` ist
+  **100 %** (Modellwert). `SPUCNT.CD_AUDIO_REVERB` (Bit 2) gibt den CD-Pegel
+  auf den Reverb-Send. Die Capture-Puffer bekommen den CD-Eingang **vor**
+  AVOL (PSX-SPX: Capture ist immer aktiv), unabhängig von CD-Enable und Mute.
+  BVOLL/BVOLR (`1F801DB4`/`DB6`, Extern-/PIO-Eingang) werden gespeichert und
+  gelesen, bleiben aber ohne Quelle stumm. `dmaWriteWord()`/`dmaReadWord()`
+  übertragen je zwei Halfwords über die bestehende DATA-FIFO.
+- **`Dma.js`:** DMA-Kanal 4 ist implementiert. **Wichtig:** DMA4 bewegt laut
+  PSX-SPX Haupt-RAM <-> SPU-RAM über `TSA`, **nicht** CD-ROM-FIFO -> SPU-RAM.
+  CD-Audio wird im CD-ROM-Dekoder erzeugt und direkt in den SPU-Mixer
+  gespeist; DMA4 ist der allgemeine SPU-RAM-Transferkanal (z. B. ADPCM-Samples
+  oder Capture-Puffer). Pro 32-Bit-Wort gehen zwei Halfwords über `TSA`
+  (`transferAddress += 2` je Halfword, `TSA`-Register bleibt unverändert).
+  SyncMode 0 (Burst) überträgt `BC` Wörter und lässt MADR/BCR auf den
+  Startwerten; SyncMode 1 (Block/Request) überträgt `BS × BA` Wörter
+  (`0` = `10000h`), MADR läuft mit Step ±4, BCR führt die Restblöcke im hohen
+  Halfword und endet mit `BS`/`0`; Zähler `spuWords`/`spuBlocks`/
+  `spuTransfers`; DICR-Kanalbit 4 (Bit 28), Maske 20, Master 23/31 und IRQ3
+  wie bei den anderen Kanälen. DMA4 wartet mit gesetztem CHCR.24, wenn SPUCNT
+  nicht im passenden Transfermodus 2 (Write, CHCR Bit 0 = 1) bzw. 3 (Read,
+  Bit 0 = 0) ist; ein SPUCNT-Write weckt den Kanal (`onTransferModeChange`).
+  SyncMode 2/3 und Kanal 3 (CD-ROM) bleiben klare Stubs.
+- **`System.js`/`index.js`:** SPU wird vor DMA angelegt, DMA4 bekommt die SPU,
+  `spu.setCdAudioSource(() => cdrom.nextAudioFrame())` und
+  `spu.onTransferModeChange` verdrahten CD-Eingang und DMA4-Wiederaufnahme.
+  Save-State bleibt Systemversion 5 mit 15 Blöcken; alle Blockversionen
+  bleiben 1, die neuen Audio-/DMA4-Felder sind optional und alte v4/v5-States
+  laden mit Stille-/Reset-Defaults. Das CD-Bild bleibt extern.
+- **Eigenes Test-Image (`tests/psx/images/polycore-r48-cd.img`):** 24 rohe
+  Sektoren (56448 Byte), SHA-256
+  `abdc4955974250d95e0a0940c138849cb981a704375b7eef67b992b9049c2aa8`:
+  LBA 0–3 XA Stereo 37,8 kHz (File 1/Kanal 1), LBA 4–5 XA Mono 37,8 kHz
+  (File 1/Kanal 2), LBA 6–7 XA Stereo 18,9 kHz (File 2/Kanal 1), LBA 8 XA
+  Mono 18,9 kHz (File 2/Kanal 2), LBA 9 XA Emphasis (File 3/Kanal 1,
+  Coding `0x41`), LBA 10–15 Daten, LBA 16–23 CD-DA (Track 2). Der Generator
+  enthält einen unabhängigen Referenzdekoder für die Erwartungswerte.
+- **Drei selbstprüfende Hex-Programme** (Generator
+  `tools/psx-round48-test-bins.js`, Log bei `0x8001F000`, Pass-Wort 1,
+  Marker `600Dh`): `cd-xa.hex` (XA1 Stereo + XA2 Mono nach Kanalkanal-Wechsel,
+  Capture-Summen gegen Generator-Referenz), `cd-cdda.hex` (CD-DA, Mute,
+  Demute, Capture-Summen gegen PCM-Referenz), `dma4.hex` (Burst-/Block-
+  Transfers, DICR/IRQ3, Readback in RAM und SPU-RAM).
+
+### Modellwerte und offene Punkte
+
+| Thema | Modellwert / offener Punkt |
+|---|---|
+| XA-Format | 18 Sound-Gruppen × 128 Byte (16 Header + 112 Daten), 4 Blöcke × 28 Samples; Header-Shift Bits 0–3 (`13..15` wie `9`), Filter Bits 4–5 (`0..3`), Copy-Header `00h..03h`/`0Ch..0Fh`; Quellen: PSX-SPX „CDROM XA Audio ADPCM Compression“ / psx.wiki „XA Audio“ |
+| XA-Filter | Koeffizienten PSX-SPX: Pos `[0, 60, 115, 98]`, Neg `[0, 0, -52, -55]`; Formel `(signedNibble << (12 - shift)) + ((old * f0 + older * f1 + 32) >> 6)`, 16-Bit-Clamp; 4-Bit-Nibbles (Stereo: Low=L/High=R; Mono: beide Nibbles nacheinander) |
+| XA-Raten/Auflösung | 37,8 kHz: 2016 native Stereo-Samples -> 2352 Frames, Mono 4032 -> 4704; 18,9 kHz: 4704 bzw. 9408 Frames; 8 Kanäle (`0..7`) über File/Channel-Filter, Mono/Stereo und 37,8/18,9 kHz; Coding-Info-Bits: 0–1 Modus (2/3 reserviert), Bit 2 Rate, Bits 4–5 Tiefe (0=4 Bit, 1=8 Bit Modell, 2/3 reserviert), Bit 6 Emphasis, Bit 7 reserviert |
+| XA-Resampling | Lineare Interpolation mit exaktem Verhältnis 7/6 (37,8 kHz) bzw. 7/3 (18,9 kHz), Ganzzahl-Trunkierung, kein Phasenübertrag über Sektorgrenzen; **eigener Modellwert** – die Hardware nutzt einen 25-Punkt-Zickzack-Interpolator mit unbekannter Rundung |
+| XA-Emphasis/8-Bit/Fehler | Emphasis-Bit wird erkannt und gezählt, aber **nicht gefiltert** (PSX-SPX: Formel unbekannt); 8-Bit-XA ist ein Modellpfad (4 Streams pro Gruppe, Header 4–7), 4-Bit ist der getestete Pflichtpfad; Copy-Header-Abweichungen werden gezählt, keine Fehlerkorrektur; reservierte Coding-Info wird gezählt und als Modellpfad (nicht-stereo = Mono) dekodiert |
+| XA-Queue/Zustand | Queue max. `4 × 2352 = 9408` Frames; Überlauf verwirft die ältesten Frames und zählt sie; Dekoderzustand `old`/`older` wird bei Start, File-/Kanal-/Formatwechsel sowie Stop/Seek/Pause zurückgesetzt (Hardware kann „Garbage“/vorherige Werte behalten – deterministischer Modellwert) |
+| CD-DA | Rohe 2352 Byte = 588 Stereo-Int16-LE-Frames bei 44,1 kHz; Wiedergabe streamingweise aus dem externen Bild (Sektor bei Bedarf); Track-Ende/Disc-Ende bei nicht-audiofolgendem LBA -> `DataEnd` |
+| CD-ROM-ATV | `ATV0..3` (L->L, L->R, R->R, R->L), Default `[80h, 00h, 80h, 00h]`, `(l * atv + r * atv) >> 7` mit 16-Bit-Clamp; `80h` = 100 % |
+| Mute/Demute/ADPCTL | `Mute`/`Demute` (Kommando `0Bh`/`0Ch`) stummen CD-DA und XA; ADPCTL-Bit 0 (`1F801803h` Bank 3) stummt nur XA; Capture erhält den bereits stummgeschalteten Pegel |
+| SPU-CD-Mix/Volume | CD-Eingang wird pro 44,1-kHz-Sample gepullt, AVOL/AVOLR (`1F801DB0`/`DB2`) als 16-Bit-signed mit `(sample * s16(v)) >> 7`, Clamp16, **`0x0080` = 100 %** (Runden-/Aufgabenmodell); PSX-SPX beschreibt die Register nur als signed `-8000h..+7FFFh` ohne `80h=100%`-Skala. `SPUCNT` Bit 0 schaltet den CD-Mix, Bit 2 den Reverb-Send; CD wird nach der Hauptlautstärke addiert und mit den 24 Stimmen geclippt. BVOLL/BVOLR (`1F801DB4`/`DB6`, externer/PIO-Eingang) nur gespeichert/gelesen, ohne Quelle stumm |
+| Capture | Capture-Puffer (SPU-RAM `000h`/`400h`) erhalten CD-L/R **vor** AVOL und unabhängig von CD-Enable/Mute sowie Stimme-1-/Stimme-3-Hüllkurvenwert (PSX-SPX: Capture immer aktiv); andere Stimmen werden nicht gecaptured |
+| DMA4 | Haupt-RAM <-> SPU-RAM über `TSA` (Byteadresse `TSA × 8`), zwei Halfwords pro 32-Bit-Wort, `transferAddress += 2` je Halfword, `TSA` unverändert; SyncMode 0 Burst (`BC` Wörter, MADR/BCR bleiben), SyncMode 1 Block (`BS × BA`, `0` = `10000h`, MADR ±4, BCR hoch = Restblöcke, final `BS`/`0`); Zähler `spuWords`/`spuBlocks`/`spuTransfers`; DICR Bit 28/Maske 20/Master 23/31/IRQ3; wartet auf SPUCNT-Transfermodus 2/3, sonst `waitingForSpu` mit CHCR.24 |
+| DMA4-Grenzen | Kein Timing, Chopping, CPU-Stall, Kanalpriorität oder FIFO-Backpressure (synchron wie DMA2/6); SyncMode 2/3 und DMA3 (CD-ROM) bleiben Stubs; **DMA4 ist kein CD-Audio-Pfad** (Hardware moved nur RAM <-> SPU-RAM) |
+| Save-State | Systemversion 5, 15 Blöcke, Blockversionen 1; neue Felder in `cdrom` (Audio-Queue base64, Decoderzustand, CDDA-LBA/Frameposition, Zähler), `spu` (CD-Volumes, CD-Zähler) und `dma` (DMA4-Zähler/waitingForSpu) sind optional; alte v4/v5-States laden mit Stille-/Reset-Defaults; CD-DA-PCM wird beim Laden aus dem externen Bild rekonstruiert; Bild bleibt extern |
+| Offene Punkte | Kein Hardware-geprüfter XA-Resampler/Emphasis/8-Bit-Pfad, keine Copy-Header-Reparatur; keine Track-/Pregap-/Subchannel-Q-Verwaltung, kein EDC/ECC, kein DMA3, kein 8-Sektor-Ring; kein Extern-Audio-Eingang (BVOLL/BVOLR), keine Reverb-IRQs; DMA4 ohne Zyklus-/Bus-Timing; Frontend unverändert (R48-Katalog nur CLI/Flag) |
+
+### Testprogramme und Golden-Hashes
+
+Die drei R48-Programme liegen in `tests/psx/programs/` und werden von
+`tools/psx-round48-test-bins.js` byte-genau erzeugt
+(`round48-programs.test.js` prüft Generator, Image und alle Goldens):
+
+| Programm | Inhalt | Pass/Marker | Farbe | SHA-256 Framebuffer 320×240 RGB888 | SHA-256 Audio (800 Stereo-Frames, Int16 LE) |
+|---|---|---|---|---|---|
+| `cd-xa.hex` | XA Stereo 37,8 kHz (File 1/Kanal 1) + XA Mono 37,8 kHz nach Kanalkanal-Wechsel, Capture-Vergleich mit Generator-Referenz | 1 / `600Dh` | `423121` | `96810777f151c11ff7170ac6ea5176c10a100738a26d13a6ff18469ecc846ac2` | `dbbfb7f806d77e01834593d484591d58a52837b95a99a6d94a1682d13709c492` (1116 Frames gesamt) |
+| `cd-cdda.hex` | CD-DA ab LBA16, AVOL/AVOLR `0080h`, Capture-Summen gegen PCM-Referenz; Mute -> Summen 0, Demute -> Referenz | 1 / `600Dh` | `214231` | `d1d3033330730a629dfba3e3893e7e183a9ee049dab15a7e874df0806ac64b44` | `41e6ab4f20cd9df53b1826795ff0483c7473d29825917b1dc9ae73cbc48c9eda` (1668 Frames gesamt) |
+| `dma4.hex` | DMA4 Block- und Burst-Transfers RAM <-> SPU-RAM, MADR/BCR, DICR/IRQ3, Readback in RAM und SPU-RAM | 1 / `600Dh` | `312142` | `39477be2cc0c29cc366df9ed200d2752bcf0423653c3b0e5fce01450a4720ff4` | – (0 Frames) |
+
+Der Audio-Hash ist SHA-256 über die ersten 800 Stereo-Frames (1600 Int16-Werte,
+little-endian) nach `spu.drainSamples()`; `round48-programs.test.js` prüft
+zusätzlich, dass die gemischte CD-Ausgabe nicht stumm ist, die drei
+Framebuffer-Hashes/Farben verschieden sind und Logwerte, Zähler sowie
+SPU-RAM-Inhalte stimmen. Die Programme prüfen ihre Erwartungen selbst
+(Pass-Wort 1, Marker `600Dh`, keine nicht unterstützten GPU-Kommandos).
+
+### Tests und Prüfungen
+
+Neu sind 15 Tests: 7 in `tests/psx/round48-xa.test.js` (XA-Konstanten,
+Dekoder gegen Generator-Referenz, Formel/Shift-Clamp, Queue/ATV/Mute,
+Emphasis/Reserved/Copy-Mismatch, Save-State, CD-DA-Dekoder/AVOL/Clipping), 5 in
+`round48-cdda-dma4.test.js` (CD-DA-Wiedergabe, CD-DA-Save-State, SPU-CD-Mix/
+Capture/Clipping, DMA4-Transfer, DMA4-Fehler/Stubs/Rückwärts-Step/Save-State)
+und 3 in `round48-programs.test.js` (Generator/Image, selbstprüfende
+Hex-Programme, Golden-Hashes).
+
+| Prüfung | Ergebnis |
+|---|---|
+| PSX-Tests (`node --test tests/psx/*.test.js`) | **324/324 grün** (18,0 s; 309 R47-Tests + 15 neue R48-Tests) |
+| Root `npm test` | **1588 Tests, 1588 grün, 0 Fehler** (339,1 s, Alleinlauf). Ein erster Lauf parallel zu `compat` hatte 1587/1588 mit einem reinen Zeit-Budget-Fehler in `tests/gb/compatRunner.test.js` (83-ROM-Lauf 237923 ms > 180000 ms); der fokussierte Alleinlauf bestand 4/4 in 103,6 s (83 ROMs in 103587 ms), GB-Code unverändert |
+| `node scripts/statecheck.js` | **136/136 OK, 0 FAIL** (113 NES + 23 SMS/GG; PSX-Programme haben keinen Statecheck-Eintrag) |
+| `npm run compat -- tests/roms` | **136/136 OK, 0 FAIL, 0 UNSUPPORTED** (113 NES 922,1 s, langsamste `polycore-mmc5-exram-subdot.nes` 13545,1 ms; 23 SMS/GG 46,0 s, langsamste `sms/polycore-r35-sms-savestate.sms` 3033,4 ms; Lauf parallel zu Root-`npm test`, daher lange NES-Zeit) |
+| `npm run roms:check` | **323 Dateien = 323 Katalog-Einträge** (113 NES, 83 GB, 23 SMS/GG, 104 PSX), 0 fehlend, 0 überzählig; Default-`checkRomCatalog()` bleibt 315/315 (96 PSX), `includeDebug: true` 318/318 (99 PSX), CLI 323/323 (104 PSX) |
+| `npm run build` | **547 Dateien, 59315,6 KiB** in `dist/` |
+| `npm run bench` Lauf 1 | **Exit 0**: 113 ROMs / 33.900 Frames, 373921,1 ms, **90,7 FPS**, P95 18,1 ms, 89/89 Referenzen innerhalb 35 %, 0 langsamer, 24 ohne Referenz |
+| `npm run bench` Lauf 2 | **Exit 1** (VM-Streuung): 412055,4 ms, 82,3 FPS, P95 20,4 ms, 88/89 innerhalb 35 %, 1 langsamer: `polycore-mapper90b.nes` 71,6 < 72,6 FPS erlaubt (Referenz 111,7 FPS, 35,9 % langsamer), 24 ohne Referenz; NES-Code in R48 unverändert |
 
 ## Runde 47: Save-State v5, VBlank-/GPU-IRQ-Timing, CPU-OT und Rewind
 

@@ -1,5 +1,5 @@
 /**
- * PolyCore – PlayStation 1 DMA controller (channels 2 GPU and 6 OTC).
+ * PolyCore – PlayStation 1 DMA controller (channels 2 GPU, 4 SPU and 6 OTC).
  *
  * Sources (PSX-SPX, https://psx-spx.consoledev.net/dmachannels/):
  * - register layout D#_MADR/BCR/CHCR at 1F801080h+N*10h, DPCR at 1F8010F0h,
@@ -18,6 +18,21 @@
  * - Channel 6 OTC: burst transfer writing a reverse linked list. Starting at
  *   D6_MADR, each word is (address-4) and the last word is 00FFFFFFh; MADR
  *   and BCR keep their start values (psx.wiki dmatime).
+ * - Channel 4 SPU (Round 48): transfers 32-bit words between main RAM and
+ *   SPU RAM through the SPU transfer address (TSA), two halfwords per word.
+ *   CHCR bit0=1 is RAM->SPU (DMA write, SPUCNT transfer mode 2), bit0=0 is
+ *   SPU->RAM (DMA read, SPUCNT transfer mode 3). SyncMode 0 = burst (BC words,
+ *   MADR/BCR keep start values like OTC); SyncMode 1 = request/block mode
+ *   (BS words per block x BA blocks, BS/BA = 0 means 10000h, BA decrements to
+ *   zero). Word counters: MADR advances +/-4 per word, BCR high half follows
+ *   the remaining blocks, SPU transferAddress advances 2 bytes per halfword,
+ *   and `counters.spuWords`/`spuBlocks`/`spuTransfers` count the work. DICR
+ *   channel bit 4 and timing bit 4 work like the other channels; the master
+ *   flag drives IRQ3 through the existing DICR line. If SPUCNT is not in the
+ *   matching DMA transfer mode, the channel waits (CHCR.24 stays set) until
+ *   SPUCNT changes. Note: DMA4 connects main RAM and SPU RAM (PSX-SPX); CD
+ *   audio is decoded in Cdrom.js and mixed directly into the SPU, not moved by
+ *   DMA4.
  * - DICR: bits 0-5 timing (0 = completion only, 1 = every slice/list node;
  *   bit 6 reads 0), bit 15 bus-error flag (R/W), bits 16-22 channel masks,
  *   bit 23 master enable, bits 24-30 channel flags (write 1 to clear),
@@ -36,9 +51,11 @@
  *   2 MiB main RAM is mirrored inside that window. Addresses >= 800000h raise
  *   the bus-error flag (bit 15).
  * - channel 2 GPU->RAM direction, burst mode (SyncMode 0) and reserved mode 3
- *   are stubs with a clear message; channels 0,1,3,4,5 (MDECin/MDECout/
- *   CDROM/SPU/PIO) have working registers but their transfers are stubs with a
- *   clear message in `lastMessage` / `stubMessages`.
+ *   are stubs with a clear message; channel 4 SPU SyncMode 2 (linked list) /
+ *   SyncMode 3 and channels 0,1,3,5 (MDECin/MDECout/CDROM/PIO) have working
+ *   registers but their transfers are stubs with a clear message in
+ *   `lastMessage` / `stubMessages`. DMA4 has no bus timing/CPU stall/FIFO
+ *   back-pressure (all transfers are synchronous, like channels 2/6).
  * - CHCR writable-bit masks and the exact read-back of unused bits are the
  *   model choice; CHCR bit 24 auto-clears on completion and bit 28 on start.
  */
@@ -65,8 +82,8 @@ export const DMA_CHANNEL_NAMES = Object.freeze([
 ]);
 
 /** Channels whose transfers are implemented; all others are clear stubs. */
-export const DMA_IMPLEMENTED_CHANNELS = Object.freeze([2, 6]);
-export const DMA_STUB_CHANNELS = Object.freeze([0, 1, 3, 4, 5]);
+export const DMA_IMPLEMENTED_CHANNELS = Object.freeze([2, 4, 6]);
+export const DMA_STUB_CHANNELS = Object.freeze([0, 1, 3, 5]);
 
 export const DMA_DPCR_RESET = 0x07654321;
 export const DMA_RAM_WINDOW = 0x800000; // default 8 MiB main-RAM window
@@ -114,11 +131,18 @@ export class PsxDma {
   constructor(options = {}) {
     this.bus = options.bus ?? null;
     this.gpu = options.gpu ?? null;
+    this.spu = options.spu ?? null;
     this.reset();
     if (this.gpu) {
       // GP1(04h) controls whether DMA2 may send words to GP0.
       this.gpu.onDmaDirectionChange = () => this._serviceChannel(DMA_CHANNEL.GPU);
     }
+  }
+
+  /** Attach the SPU after construction (psx.wiki/PSX-SPX DMA4). */
+  setSpu(spu) {
+    this.spu = spu ?? null;
+    return this;
   }
 
   reset() {
@@ -135,7 +159,8 @@ export class PsxDma {
     this.lastMessage = '';
     this.stubMessages = [];
     this.waitingForGpu = false;
-    this.counters = { gpuBlocks: 0 };
+    this.waitingForSpu = false;
+    this.counters = { gpuBlocks: 0, spuWords: 0, spuBlocks: 0, spuTransfers: 0 };
     this.orderingTable = { base: null, slotCount: 0, usedSlots: [], source: null };
     /** CPU RAM write history for the current frame (Round 47 CPU OT tracking). */
     this.cpuRamWrites = new Map();
@@ -502,6 +527,9 @@ export class PsxDma {
       case DMA_CHANNEL.GPU:
         this._runGpu();
         break;
+      case DMA_CHANNEL.SPU:
+        this._runSpu();
+        break;
       default:
         // Registers are readable/writable; the transfer itself is a stub.
         this.chcr[channel] = (this.chcr[channel] & ~(DMA_CHCR.START | DMA_CHCR.TRIGGER)) >>> 0;
@@ -665,6 +693,92 @@ export class PsxDma {
     }
   }
 
+  // ---- channel 4: SPU ------------------------------------------------------
+
+  _runSpu() {
+    const channel = DMA_CHANNEL.SPU;
+    let chcr = this.chcr[channel] >>> 0;
+    const sync = (chcr >>> 9) & 3;
+    const direction = chcr & 1; // 1=RAM->SPU (DMA write), 0=SPU->RAM (DMA read)
+    const spu = this.spu;
+    if (!spu) {
+      this._stub(channel, 'no SPU is connected');
+      this.chcr[channel] = (chcr & ~(DMA_CHCR.START | DMA_CHCR.TRIGGER)) >>> 0;
+      return;
+    }
+    if (sync === 2 || sync === 3) {
+      this._stub(channel, sync === 2 ? 'linked list mode (SyncMode 2) is not implemented' : 'reserved SyncMode 3 is not implemented');
+      this.chcr[channel] = (chcr & ~(DMA_CHCR.START | DMA_CHCR.TRIGGER)) >>> 0;
+      return;
+    }
+    // PSX-SPX SPU RAM DMA-Write/Read: SPUCNT transfer mode must be DMA write
+    // (2) or DMA read (3); otherwise the hardware waits for DREQ.
+    const requiredMode = direction === 1 ? 2 : 3;
+    const spuMode = (spu.spuCnt >> 4) & 3;
+    if (spuMode !== requiredMode) {
+      this.waitingForSpu = true;
+      this.lastMessage = `DMA channel 4 (SPU) waits for SPUCNT transfer mode ${requiredMode} (DMA ${direction === 1 ? 'write' : 'read'}); current mode ${spuMode}`;
+      return;
+    }
+    this.waitingForSpu = false;
+    chcr &= ~DMA_CHCR.TRIGGER; // cleared on begin
+    this.chcr[channel] = chcr >>> 0;
+    const step = (chcr & DMA_CHCR.STEP_BACKWARD) !== 0 ? -4 : 4;
+    const bcr = this.bcr[channel] >>> 0;
+    const perSlice = (this.dicr & (1 << channel)) !== 0;
+    let address = this.madr[channel] & 0xffffff;
+
+    const transferWord = () => {
+      if (address >= DMA_RAM_WINDOW) {
+        this.madr[channel] = address;
+        this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+        this._raiseBusError(channel, address);
+        return false;
+      }
+      if (direction === 1) {
+        spu.dmaWriteWord(this._ramRead32(address & ~3));
+      } else {
+        this._ramWrite32(address & ~3, spu.dmaReadWord());
+      }
+      address = (address + step) & 0xffffff;
+      this.counters.spuWords += 1;
+      return true;
+    };
+
+    if (sync === 0) {
+      // Burst mode: BC words, MADR and BCR keep their start values (model,
+      // matching the OTC burst register behaviour in PSX-SPX).
+      const wordCount = (bcr & 0xffff) || 0x10000;
+      for (let i = 0; i < wordCount; i++) {
+        if (!transferWord()) return;
+      }
+      this.counters.spuBlocks += 1;
+      this.counters.spuTransfers += 1;
+      this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+      this._setChannelFlag(channel);
+      return;
+    }
+
+    // SyncMode 1 request/block mode: BS words per block x BA blocks.
+    const blockSize = (bcr & 0xffff) || 0x10000;
+    const blockCount = ((bcr >>> 16) & 0xffff) || 0x10000;
+    for (let block = 0; block < blockCount; block++) {
+      for (let i = 0; i < blockSize; i++) {
+        if (!transferWord()) return;
+      }
+      this.madr[channel] = address;
+      this.counters.spuBlocks += 1;
+      const blocksLeft = blockCount - block - 1;
+      this.bcr[channel] = (((blocksLeft & 0xffff) << 16) | blockSize) >>> 0;
+      if (perSlice) this._setChannelFlag(channel);
+    }
+    this.madr[channel] = address;
+    this.bcr[channel] = blockSize & 0xffff;
+    this.counters.spuTransfers += 1;
+    this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+    this._setChannelFlag(channel);
+  }
+
   /** Versioned DMA block: channel registers, DICR/IRQ state, counters and OT tracker. */
   saveState() {
     return {
@@ -684,6 +798,7 @@ export class PsxDma {
         lastMessage: this.lastMessage,
         stubMessages: [...this.stubMessages],
         waitingForGpu: this.waitingForGpu,
+        waitingForSpu: this.waitingForSpu,
         counters: { ...this.counters },
         orderingTable: this.getOrderingTable(),
       },
@@ -727,8 +842,14 @@ export class PsxDma {
       ? state.stubMessages.filter((message) => typeof message === 'string').slice(-64)
       : [];
     this.waitingForGpu = !!state.waitingForGpu;
+    this.waitingForSpu = !!state.waitingForSpu;
     const counters = state.counters && typeof state.counters === 'object' ? state.counters : {};
-    this.counters = { gpuBlocks: Math.max(0, Math.trunc(num(counters.gpuBlocks))) };
+    this.counters = {
+      gpuBlocks: Math.max(0, Math.trunc(num(counters.gpuBlocks))),
+      spuWords: Math.max(0, Math.trunc(num(counters.spuWords))),
+      spuBlocks: Math.max(0, Math.trunc(num(counters.spuBlocks))),
+      spuTransfers: Math.max(0, Math.trunc(num(counters.spuTransfers))),
+    };
     if (state.orderingTable && typeof state.orderingTable === 'object') {
       this.setOrderingTable(state.orderingTable);
     }

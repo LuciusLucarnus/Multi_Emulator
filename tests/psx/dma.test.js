@@ -38,8 +38,8 @@ test('Round 39 PSX DMA: constants, reset state and register map', () => {
   assert.equal(DMA_END_MARKER, 0xffffff);
   assert.equal(DMA_CHANNEL.GPU, 2);
   assert.equal(DMA_CHANNEL.OTC, 6);
-  assert.deepEqual([...DMA_IMPLEMENTED_CHANNELS], [2, 6]);
-  assert.deepEqual([...DMA_STUB_CHANNELS], [0, 1, 3, 4, 5]);
+  assert.deepEqual([...DMA_IMPLEMENTED_CHANNELS], [2, 4, 6]);
+  assert.deepEqual([...DMA_STUB_CHANNELS], [0, 1, 3, 5]);
   assert.equal(DMA_CHANNEL_NAMES[2], 'GPU');
   assert.equal(DMA_CHANNEL_NAMES[6], 'OTC');
   assert.equal(Dma, PsxDma);
@@ -313,17 +313,17 @@ test('Round 39 PSX DMA channel 2 waits for GP1(04h) direction and DPCR master en
   assert.equal(gpu.readVram(0, 0), 0x001f);
 });
 
-test('Round 39 PSX DMA stubs: channels 0,1,3,4,5 and GPU burst/GPU->RAM report clearly', () => {
+test('Round 39 PSX DMA stubs: channels 0,1,3,5 and GPU burst/GPU->RAM report clearly', () => {
   const { bus, gpu, dma } = setup();
   dma.write32(0x70, 0x0fffffff); // enable masters for every channel
-  for (const ch of [0, 1, 3, 4, 5]) {
+  for (const ch of [0, 1, 3, 5]) {
     dma.write32(ch * 0x10 + 8, 0x01000001);
   }
-  assert.equal(dma.stubTransfers, 5);
-  for (const name of ['MDECin', 'MDECout', 'CDROM', 'SPU', 'PIO']) {
+  assert.equal(dma.stubTransfers, 4);
+  for (const name of ['MDECin', 'MDECout', 'CDROM', 'PIO']) {
     assert.ok(dma.stubMessages.some((m) => m.includes(name) && /stub/.test(m)), name);
   }
-  for (const ch of [0, 1, 3, 4, 5]) {
+  for (const ch of [0, 1, 3, 5]) {
     assert.equal(dma.read32(ch * 0x10 + 8) & DMA_CHCR.START, 0, `stub clears start bit on channel ${ch}`);
   }
   // Channel 2 GPU->RAM direction is a stub with a clear message.
