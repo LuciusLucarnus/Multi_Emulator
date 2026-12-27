@@ -37,6 +37,10 @@ void Sgb::reset() {
     last_command_ = 0;
     accepted_commands_ = 0;
     ignored_commands_ = 0;
+    rejected_commands_ = 0;
+    last_error_ = Error::None;
+    last_sound_event_ = SoundEvent{};
+    sound_event_count_ = 0;
     reset_extended_state();
 }
 
@@ -69,6 +73,14 @@ void Sgb::reset_extended_state() {
     border_valid_ = 0;
     for (SoundUnit& u : sound_units_) u = SoundUnit{};
     sound_sample_acc_ = 0;
+    reset_round48_state();
+}
+
+void Sgb::reset_round48_state() {
+    rejected_commands_ = 0;
+    last_error_ = Error::None;
+    last_sound_event_ = SoundEvent{};
+    sound_event_count_ = 0;
 }
 
 void Sgb::enable_without_boot() {
@@ -158,6 +170,8 @@ void Sgb::command_ready(bool boot_phase) {
         if (sum != command_[1]) {
             disabled_ = true;
             ++ignored_commands_;
+            ++rejected_commands_;
+            last_error_ = Error::HeaderChecksum;
             return;
         }
         const unsigned index = (header >> 1) & 7;
@@ -168,6 +182,8 @@ void Sgb::command_ready(bool boot_phase) {
             if (received_header_[0x42] != 3 || received_header_[0x47] != 0x33) {
                 disabled_ = true;
                 ++ignored_commands_;
+                ++rejected_commands_;
+                last_error_ = Error::HeaderField;
                 return;
             }
             active_ = true;
@@ -190,11 +206,112 @@ void Sgb::command_ready(bool boot_phase) {
     execute_command(header, length * kPacketBytes);
 }
 
+bool Sgb::validate_command(uint8_t cmd, int length, int payload_len,
+                           uint8_t& error_out) const {
+    auto fail = [&](Error e) {
+        error_out = uint8_t(e);
+        return false;
+    };
+    switch (cmd) {
+        case 0x00: case 0x01: case 0x02: case 0x03:  // PAL01/23/03/12
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 12) return fail(Error::InvalidPayload);
+            return true;
+        case 0x04: {  // ATTR_BLK
+            if (length < 1 || length > 7) return fail(Error::WrongLength);
+            if (payload_len < 1) return fail(Error::InvalidPayload);
+            const int count = command_[1];
+            if (count < 1 || count > 0x12) return fail(Error::InvalidPayload);
+            if (payload_len < 1 + count * 6) return fail(Error::InvalidPayload);
+            return true;
+        }
+        case 0x05: {  // ATTR_LIN
+            if (length < 1 || length > 7) return fail(Error::WrongLength);
+            if (payload_len < 1) return fail(Error::InvalidPayload);
+            const int count = command_[1];
+            if (count < 1 || count > 0x6E) return fail(Error::InvalidPayload);
+            if (payload_len < 1 + count) return fail(Error::InvalidPayload);
+            return true;
+        }
+        case 0x06:  // ATTR_DIV
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 2) return fail(Error::InvalidPayload);
+            return true;
+        case 0x07: {  // ATTR_CHR
+            if (length < 1 || length > 6) return fail(Error::WrongLength);
+            if (payload_len < 5) return fail(Error::InvalidPayload);
+            const int count = int(read_le16(command_ + 3));
+            if (count < 1 || count > 360) return fail(Error::InvalidPayload);
+            if (payload_len < 5 + (count + 3) / 4) return fail(Error::InvalidPayload);
+            return true;
+        }
+        case 0x08:  // SOUND
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 4) return fail(Error::InvalidPayload);
+            return true;
+        case 0x09:  // SOU_TRN
+            if (length != 1) return fail(Error::WrongLength);
+            return true;
+        case 0x0A:  // PAL_SET
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 9) return fail(Error::InvalidPayload);
+            return true;
+        case 0x0B:  // PAL_TRN
+        case 0x15:  // ATTR_TRN
+        case 0x14:  // PCT_TRN
+            if (length != 1) return fail(Error::WrongLength);
+            return true;
+        case 0x0C: case 0x0D: case 0x0E:  // ATRC_EN/TEST_EN/ICON_EN
+        case 0x16: case 0x17: case 0x19:  // ATTR_SET/MASK_EN/PAL_PRI
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 1) return fail(Error::InvalidPayload);
+            return true;
+        case 0x0F:  // DATA_SND
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 4) return fail(Error::InvalidPayload);
+            return true;
+        case 0x10:  // DATA_TRN
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 3) return fail(Error::InvalidPayload);
+            return true;
+        case 0x11:  // MLT_REQ
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 1) return fail(Error::InvalidPayload);
+            return true;
+        case 0x12:  // JUMP
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 6) return fail(Error::InvalidPayload);
+            return true;
+        case 0x13:  // CHR_TRN
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 1) return fail(Error::InvalidPayload);
+            return true;
+        case 0x18:  // OBJ_TRN
+            if (length != 1) return fail(Error::WrongLength);
+            if (payload_len < 1) return fail(Error::InvalidPayload);
+            return true;
+        default:
+            return fail(Error::UnknownCommand);
+    }
+}
+
+void Sgb::reject(Error error) {
+    ++ignored_commands_;
+    ++rejected_commands_;
+    last_error_ = error;
+}
+
 void Sgb::execute_command(uint8_t header, int total_bytes) {
     const uint8_t cmd = uint8_t(header >> 3);
     const int payload_len = total_bytes - 1;
     const uint8_t* data = command_ + 1;
     last_command_ = cmd;
+    uint8_t error_code = 0;
+    if (!validate_command(cmd, header & 7, payload_len, error_code)) {
+        reject(static_cast<Error>(error_code));
+        return;
+    }
+    last_error_ = Error::None;
 
     switch (cmd) {
         case 0x00:  // PAL01
@@ -229,14 +346,15 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             attr_chr(data, payload_len);
             ++accepted_commands_;
             break;
-        case 0x08:  // SOUND
-            if (payload_len >= 4) {
-                sound_a_ = data[0];
-                sound_b_ = data[1];
-                sound_attr_ = data[2];
-                sound_music_ = data[3];
-                update_sound_state();
-            }
+        case 0x08:  // SOUND: capture packet and emit an event
+            sound_a_ = data[0];
+            sound_b_ = data[1];
+            sound_attr_ = data[2];
+            sound_music_ = data[3];
+            last_sound_event_ = SoundEvent{sound_a_, sound_b_, sound_attr_,
+                                           sound_music_, ++sound_event_count_};
+            if (sound_callback_) sound_callback_(last_sound_event_);
+            update_sound_state();
             ++accepted_commands_;
             break;
         case 0x09:  // SOU_TRN (4 KiB VRAM transfer to the SNES sound CPU)
@@ -245,19 +363,19 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             ++accepted_commands_;
             break;
         case 0x0A: {  // PAL_SET
-            if (payload_len >= 10) {
-                for (int p = 0; p < 4; ++p) {
-                    const uint16_t id = uint16_t(read_le16(data + p * 2) & 0x1FF);
-                    for (int c = 0; c < 4; ++c) {
-                        palettes_[p][c] = system_palettes_[id][c];
-                    }
+            for (int p = 0; p < 4; ++p) {
+                const uint16_t id = uint16_t(read_le16(data + p * 2) & 0x1FF);
+                for (int c = 0; c < 4; ++c) {
+                    palettes_[p][c] = system_palettes_[id][c];
                 }
-                const uint16_t flags = read_le16(data + 8);
-                if (flags & 0x0040) mask_mode_ = 0;
-                if (flags & 0x0080) {
-                    const int atf = flags & 0x003F;
-                    if (atf < kAttrFiles) apply_atf(atf);
-                }
+            }
+            // Pan Docs: the flags are one byte at data[8] (bit 7 cancel mask,
+            // bit 6 apply attribute file, bits 5-0 file number).
+            const uint8_t flags = data[8];
+            if (flags & 0x40) mask_mode_ = 0;
+            if (flags & 0x80) {
+                const int atf = flags & 0x3F;
+                if (atf < kAttrFiles) apply_atf(atf);
             }
             ++accepted_commands_;
             break;
@@ -310,17 +428,22 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             }
             ++accepted_commands_;
             break;
-        case 0x11:  // MLT_REQ
-            if (payload_len >= 1) {
-                const uint8_t control = data[0];
-                uint8_t players = 1;
-                if (control & 1) players = (control & 2) ? 4 : 2;
-                if (players != multiplayer_players_) active_player_ = 0;
-                multiplayer_players_ = players;
-                if (active_player_ >= multiplayer_players_) active_player_ = 0;
+        case 0x11: {  // MLT_REQ
+            const uint8_t control = data[0];
+            uint8_t players = 1;
+            if (control & 1) players = (control & 2) ? 4 : 2;
+            if (players > 1 && players == multiplayer_players_) {
+                // A second request for the same player count is a protocol
+                // error; the existing multiplayer state stays unchanged.
+                reject(Error::DuplicateMultiRequest);
+                return;
             }
+            if (players != multiplayer_players_) active_player_ = 0;
+            multiplayer_players_ = players;
+            if (active_player_ >= multiplayer_players_) active_player_ = 0;
             ++accepted_commands_;
             break;
+        }
         case 0x12:  // JUMP
             if (payload_len >= 6) {
                 jump_pc_ = uint32_t(data[0]) | (uint32_t(data[1]) << 8) |
@@ -389,7 +512,7 @@ void Sgb::execute_command(uint8_t header, int total_bytes) {
             ++accepted_commands_;
             break;
         default:
-            ++ignored_commands_;
+            reject(Error::UnknownCommand);
             break;
     }
 }
@@ -726,6 +849,50 @@ uint32_t Sgb::border_pixel(int x, int y) const {
     return sgb_color_to_argb(border_palette_color(pal_idx, color));
 }
 
+void Sgb::compose_full_frame(const uint32_t* gb_pixels_160x144,
+                            uint32_t* out_256x224) const {
+    if (!out_256x224) return;
+    const uint32_t border_base = border_valid_
+        ? sgb_color_to_argb(border_palette_color(0, 0)) : 0xFF000000u;
+    for (int y = 0; y < kFullHeight; ++y) {
+        const int ty = y / 8;
+        const int py = y & 7;
+        for (int x = 0; x < kFullWidth; ++x) {
+            const int tx = x / 8;
+            const int px = x & 7;
+            const bool inside = x >= kGameBoyX && x < kGameBoyX + 160 &&
+                                y >= kGameBoyY && y < kGameBoyY + 144;
+            uint32_t pixel = inside
+                ? (gb_pixels_160x144
+                    ? gb_pixels_160x144[(y - kGameBoyY) * 160 + (x - kGameBoyX)]
+                    : 0xFF000000u)
+                : border_base;
+            if (border_valid_) {
+                const uint16_t entry = border_entry_at(tx, ty);
+                if ((entry & 0x0300) == 0) {
+                    const int palette = int((entry >> 10) & 7);
+                    const int pal_idx = (palette >= 4 && palette <= 6) ? palette - 4 : 0;
+                    int sx = (entry & 0x4000) ? 7 - px : px;
+                    int sy = (entry & 0x8000) ? 7 - py : py;
+                    const int tile = int(entry & 0xFF);
+                    const uint8_t* t = chr_data_[tile >= 128 ? 1 : 0] +
+                                       size_t(tile & 0x7F) * 32;
+                    const int bit = 7 - sx;
+                    const int low2 = ((t[sy * 2] >> bit) & 1) |
+                                     (((t[sy * 2 + 1] >> bit) & 1) << 1);
+                    const int high2 = ((t[16 + sy * 2] >> bit) & 1) |
+                                      (((t[16 + sy * 2 + 1] >> bit) & 1) << 1);
+                    const int color = low2 | (high2 << 2);
+                    if (color != 0 || !inside) {
+                        pixel = sgb_color_to_argb(border_palette_color(pal_idx, color));
+                    }
+                }
+            }
+            out_256x224[y * kFullWidth + x] = pixel;
+        }
+    }
+}
+
 uint32_t Sgb::sgb_color_to_argb(uint16_t bgr555) {
     const uint32_t r = bgr555 & 0x1F;
     const uint32_t g = (bgr555 >> 5) & 0x1F;
@@ -828,6 +995,31 @@ void Sgb::serialize_round23(StateIO& s) {
     s.raw(obj_oam_, sizeof(obj_oam_));
     s.raw(obj_oam_msb_, sizeof(obj_oam_msb_));
     s.boolean(obj_oam_valid_);
+}
+
+void Sgb::serialize_round48(StateIO& s) {
+    s.raw(palettes_, sizeof(palettes_));
+    s.raw(attributes_, sizeof(attributes_));
+    s.value(mask_mode_);
+    s.raw(chr_data_, sizeof(chr_data_));
+    s.raw(pct_data_, sizeof(pct_data_));
+    s.value(border_valid_);
+    s.value(chr_transfer_mask_);
+    s.boolean(ready_for_write_);
+    s.boolean(ready_for_stop_);
+    s.value(write_index_);
+    s.raw(command_, sizeof(command_));
+    s.value(multiplayer_players_);
+    s.value(active_player_);
+    s.raw(player_buttons_, sizeof(player_buttons_));
+    s.value(sound_event_count_);
+    if (s.reading()) {
+        if (multiplayer_players_ < 1 || multiplayer_players_ > 4) multiplayer_players_ = 1;
+        if (active_player_ >= multiplayer_players_) active_player_ = 0;
+        if (write_index_ > sizeof(command_) * 8) write_index_ = 0;
+        last_sound_event_ = SoundEvent{};
+        last_error_ = Error::None;
+    }
 }
 
 void Sgb::reset_round22_extensions() {

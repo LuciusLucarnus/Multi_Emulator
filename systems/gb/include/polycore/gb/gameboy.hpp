@@ -127,6 +127,9 @@ public:
     bool sgb_active() const { return sgb_hardware_ && sgb_.active(); }
     Sgb& sgb() { return sgb_; }
     const Sgb& sgb() const { return sgb_; }
+    const uint32_t* sgb_full_framebuffer() const { return sgb_frame_; }
+    static constexpr int kSgbFrameWidth = 256;
+    static constexpr int kSgbFrameHeight = 224;
     // Multiplayer input: player 0..3 button masks (MLT_REQ).
     void set_sgb_player_buttons(int player, uint8_t mask);
 
@@ -385,6 +388,8 @@ private:
     bool sgb_hardware_ = false;
     uint32_t rom_checksum_ = 0;  // FNV-1a of the loaded cartridge ROM
     uint32_t sgb_display_[160 * 144] = {};
+    // Round 48: full 256x224 SGB composition (GB window + border).
+    uint32_t sgb_frame_[256 * 224] = {};
     uint8_t rp_ = 0;          // FF56 bits 0 and 6-7
     bool ir_in_light_ = false;  // latched peer LED level at the receiver
     uint16_t ir_delay_ = 0;      // host wiring propagation delay (base clocks)
@@ -548,6 +553,8 @@ private:
     void serialize_round43(StateIO& s);
     void reset_round43_state();
     void serialize_round44(StateIO& s);
+    void serialize_round48(StateIO& s);
+    void reset_round48_state();
     void refresh_opri_priority_unlocked() {
         ppu_.set_opri_priority_unlocked(boot_enabled_ || (cgb_ && (key0_ & 0x08) != 0));
     }

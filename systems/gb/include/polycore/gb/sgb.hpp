@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "polycore/gb/state.hpp"
@@ -28,6 +29,31 @@ public:
     static constexpr int kAttrFiles = 45;
     static constexpr int kAttrFileBytes = 90;  // 18 lines x 5 bytes
     static constexpr int kSoundUnits = 4;
+    // Round 48: full 256x224 Super Game Boy composition. The Game Boy picture
+    // sits at (48, 40) (32x28 tile border, tiles 6..25 x 5..22).
+    static constexpr int kFullWidth = 256;
+    static constexpr int kFullHeight = 224;
+    static constexpr int kGameBoyX = 48;
+    static constexpr int kGameBoyY = 40;
+    // SOUND packet as an event for the host (no SNES SPC700/DSP emulation).
+    struct SoundEvent {
+        uint8_t sound_a = 0;
+        uint8_t sound_b = 0;
+        uint8_t sound_attr = 0;
+        uint8_t sound_music = 0;
+        uint32_t sequence = 0;
+    };
+    using SoundEventCallback = std::function<void(const SoundEvent&)>;
+    // Defined rejection reasons for malformed SGB packets (round 48).
+    enum class Error : uint8_t {
+        None = 0,
+        UnknownCommand = 1,
+        WrongLength = 2,
+        InvalidPayload = 3,
+        DuplicateMultiRequest = 4,
+        HeaderChecksum = 5,
+        HeaderField = 6,
+    };
 
     Sgb();
     void reset();
@@ -51,6 +77,11 @@ public:
     uint32_t accepted_commands() const { return accepted_commands_; }
     uint32_t ignored_commands() const { return ignored_commands_; }
     uint8_t last_command() const { return last_command_; }
+    uint32_t rejected_commands() const { return rejected_commands_; }
+    Error last_error() const { return last_error_; }
+    uint32_t sound_event_count() const { return sound_event_count_; }
+    const SoundEvent& last_sound_event() const { return last_sound_event_; }
+    void set_sound_event_callback(SoundEventCallback cb) { sound_callback_ = std::move(cb); }
 
     // Palettes: 4 active palettes x 4 colours, raw SNES BGR555 values.
     uint16_t palette_color(int palette, int color) const;
@@ -127,6 +158,11 @@ public:
     uint16_t border_map_entry(int tx, int ty) const;
     uint16_t border_palette_color(int palette, int color) const;
     uint32_t border_pixel(int x, int y) const;
+    // Round 48: full 256x224 frame from the 160x144 GB ARGB picture and the
+    // CHR_TRN/PCT_TRN border. Non-zero border tile pixels overwrite the GB
+    // window; colour 0 inside the GB window is transparent. Without a border
+    // the area outside the GB window is opaque black.
+    void compose_full_frame(const uint32_t* gb_pixels_160x144, uint32_t* out_256x224) const;
 
     // SGB sound: four square-wave units (A: units 0/1, B: units 2/3) mixed
     // into the APU sample stream as an additional source.
@@ -151,6 +187,10 @@ public:
     void serialize_round22(StateIO& s);
     // Round 23 extension: latched OBJ OAM snapshot and valid flag.
     void serialize_round23(StateIO& s);
+    // Round 48 extension (GB27 v11): SGB packet receiver, palettes,
+    // attributes, mask, border cache and multiplayer state (12809 bytes).
+    void serialize_round48(StateIO& s);
+    void reset_round48_state();
     void reset_round22_extensions();
     void reset_round23_state();
 
@@ -196,6 +236,11 @@ private:
     uint8_t last_command_ = 0;
     uint32_t accepted_commands_ = 0;
     uint32_t ignored_commands_ = 0;
+    uint32_t rejected_commands_ = 0;
+    Error last_error_ = Error::None;
+    SoundEventCallback sound_callback_;
+    SoundEvent last_sound_event_;
+    uint32_t sound_event_count_ = 0;
 
     // Extended (round 16) host state.
     const uint8_t* vram_source_ = nullptr;
@@ -240,6 +285,9 @@ private:
     void reset_extended_state();
     void command_ready(bool boot_phase);
     void execute_command(uint8_t header, int total_bytes);
+    bool validate_command(uint8_t cmd, int length, int payload_len,
+                          uint8_t& error_out) const;
+    void reject(Error error);
     void palette_command(int first, int second);
     void attr_blk(const uint8_t* data, int len);
     void attr_lin(const uint8_t* data, int len);

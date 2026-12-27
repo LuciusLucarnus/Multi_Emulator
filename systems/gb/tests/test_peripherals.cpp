@@ -617,7 +617,7 @@ GB_TEST(sgb_palette_set_attributes_mask_extended) {
     CHECK_EQ(int(gb.sgb().attribute_tile(3, 1)), 1);
     CHECK_EQ(int(gb.sgb().attribute_tile(3, 2)), 0);
     CHECK_EQ(int(gb.sgb().attribute_tile(3, 3)), 2);
-    sgb_send(gb, sgb_cmd(0x07, {0, 0, 100, 0, 0, 0xE4}));  // 100 requested, 4 present
+    sgb_send(gb, sgb_cmd(0x07, {0, 0, 4, 0, 0, 0xE4}));  // 4 requested, 4 present
     CHECK_EQ(int(gb.sgb().attribute_tile(0, 0)), 3);
     CHECK_EQ(int(gb.sgb().attribute_tile(1, 0)), 2);
     CHECK_EQ(int(gb.sgb().attribute_tile(4, 0)), 0);

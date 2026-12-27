@@ -33,6 +33,8 @@ struct GbCore {
     GbTimeCallback time_callback = nullptr;
     void* printer_user = nullptr;
     GbPrinterCallback printer_callback = nullptr;
+    void* sgb_sound_user = nullptr;
+    GbSgbSoundCallback sgb_sound_callback = nullptr;
 };
 
 namespace {
@@ -314,6 +316,58 @@ uint32_t gb_sgb_command_count(const GbCore* core) {
 
 int gb_sgb_last_command(const GbCore* core) {
     return core ? int(core->gb.sgb().last_command()) : 0;
+}
+
+void gb_set_sgb_sound_callback(GbCore* core, void* user, GbSgbSoundCallback callback) {
+    if (!core) return;
+    core->sgb_sound_user = user;
+    core->sgb_sound_callback = callback;
+    if (callback) {
+        core->gb.sgb().set_sound_event_callback([core](const polycore::gb::Sgb::SoundEvent& e) {
+            if (!core->sgb_sound_callback) return;
+            const uint32_t packed = uint32_t(e.sound_a) | (uint32_t(e.sound_b) << 8) |
+                                    (uint32_t(e.sound_attr) << 16) |
+                                    (uint32_t(e.sound_music) << 24);
+            core->sgb_sound_callback(core->sgb_sound_user, packed, e.sequence);
+        });
+    } else {
+        core->gb.sgb().set_sound_event_callback(nullptr);
+    }
+}
+
+uint32_t gb_sgb_sound_event_count(const GbCore* core) {
+    return core ? core->gb.sgb().sound_event_count() : 0;
+}
+
+uint32_t gb_sgb_last_sound_event(const GbCore* core) {
+    if (!core) return 0;
+    const auto& e = core->gb.sgb().last_sound_event();
+    return uint32_t(e.sound_a) | (uint32_t(e.sound_b) << 8) |
+           (uint32_t(e.sound_attr) << 16) | (uint32_t(e.sound_music) << 24);
+}
+
+uint32_t gb_sgb_last_sound_event_sequence(const GbCore* core) {
+    return core ? core->gb.sgb().last_sound_event().sequence : 0;
+}
+
+uint32_t gb_sgb_rejected_commands(const GbCore* core) {
+    return core ? core->gb.sgb().rejected_commands() : 0;
+}
+
+int gb_sgb_last_error(const GbCore* core) {
+    return core ? int(core->gb.sgb().last_error()) : 0;
+}
+
+const uint32_t* gb_sgb_full_framebuffer(const GbCore* core) {
+    return core ? core->gb.sgb_full_framebuffer() : nullptr;
+}
+
+int gb_sgb_full_frame_width(const GbCore* core) {
+    return core ? polycore::gb::GameBoy::kSgbFrameWidth : 0;
+}
+
+int gb_sgb_full_frame_height(const GbCore* core) {
+    return core ? polycore::gb::GameBoy::kSgbFrameHeight : 0;
 }
 
 int gb_mbc1_multicart(const GbCore* core) {

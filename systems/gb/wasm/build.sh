@@ -70,6 +70,7 @@ EXPORTS+=',_gb_printer_status,_gb_printer_busy,_gb_printer_pending_bands,_gb_pri
 EXPORTS+=',_gb_printer_width,_gb_printer_height,_gb_printer_image_size,_gb_printer_image_byte,_gb_printer_pixel,_gb_set_printer_faults'
 EXPORTS+=',_gb_set_sgb,_gb_sgb_hardware,_gb_sgb_active,_gb_sgb_palette,_gb_sgb_attribute'
 EXPORTS+=',_gb_sgb_mask_mode,_gb_sgb_sound,_gb_sgb_command_count,_gb_sgb_last_command,_gb_mbc1_multicart,_gb_mbc1_multicart_variant'
+EXPORTS+=',_gb_set_sgb_sound_callback,_gb_sgb_sound_event_count,_gb_sgb_last_sound_event,_gb_sgb_last_sound_event_sequence,_gb_sgb_rejected_commands,_gb_sgb_last_error,_gb_sgb_full_framebuffer,_gb_sgb_full_frame_width,_gb_sgb_full_frame_height'
 EXPORTS+=',_gb_sgb_obj_oam_valid,_gb_sgb_obj_oam_x,_gb_sgb_obj_oam_y,_gb_sgb_obj_oam_tile,_gb_sgb_obj_oam_attr,_gb_sgb_obj_oam_large,_gb_sgb_obj_palette,_gb_sgb_obj_pixel'
 EXPORTS+=',_gb_ir_connect,_gb_ir_disconnect'
 EXPORTS+=',_gb_set_time_source'

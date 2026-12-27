@@ -207,15 +207,28 @@ public:
     void set_tilt_callback(std::function<void(uint16_t, uint16_t)> callback) {
         tilt_callback_ = std::move(callback);
     }
+    // Camera sensor model constants (round 48; documented in README).
+    // Noise: Raphael-Boichot sensor guide section 19.12 (2 mV RMS, inferred
+    // from the M64282FP noise specification). Threshold scale: 3.0 V over the
+    // 8-bit matrix byte (Pan Docs camera exposure/threshold model, inferred).
+    // Vignetting: model value, cos^4 optical falloff approximated by a radial
+    // factor that reaches -1.94 dB at the corner (~-2.1 dB corner measurement).
+    static constexpr double kCameraNoiseRmsVolts = 0.002;
+    static constexpr double kCameraThresholdScaleVolts = 3.0;
+    static constexpr double kCameraDarkCurrentVoltsPerSec = 0.011;
+    static constexpr double kCameraVignetteStrength = 0.20;
     size_t eeprom_size() const { return kMbc7EepromSize; }
     uint8_t eeprom_byte(size_t index) const;
     bool mbc7_eeprom_ewen() const { return mbc7_ee_ewen_; }
-    // 93LC56 self-timed write/erase busy cycle model (1 M-cycle per tick).
-    // WRITE/ERASE 4 ms typ, ERAL 8 ms typ, WRAL 16 ms typ.
-    static constexpr uint32_t kMbc7EeWriteBusyMCycles = 4194;
-    static constexpr uint32_t kMbc7EeEraseBusyMCycles = 4194;
-    static constexpr uint32_t kMbc7EeEralBusyMCycles = 8389;
-    static constexpr uint32_t kMbc7EeWralBusyMCycles = 16777;
+    // 93LC56 self-timed write/erase busy cycle model (1 M-cycle per tick,
+    // 1 M-cycle = 4 T = 4/4.194304 MHz = 0.9537 us).
+    // Microchip 93LC56 (DS21794G) maximum timings: TWC 6 ms (AA/LC),
+    // TEC 6 ms, TWL 15 ms (4.5-5.5 V) -> ceil(ms / 0.9537 us):
+    // 6291 / 6291 / 15729 M-cycles.
+    static constexpr uint32_t kMbc7EeWriteBusyMCycles = 6291;
+    static constexpr uint32_t kMbc7EeEraseBusyMCycles = 6291;
+    static constexpr uint32_t kMbc7EeEralBusyMCycles = 6291;
+    static constexpr uint32_t kMbc7EeWralBusyMCycles = 15729;
     bool mbc7_eeprom_busy() const { return mbc7_ee_busy_ != 0; }
     uint32_t mbc7_eeprom_busy_mcycles() const { return mbc7_ee_busy_; }
 
@@ -295,11 +308,15 @@ public:
     // program/erase time (Nintendo Power notes / iceboy); chip erase uses a
     // conservative 50 ms estimate. Status bit7 is 0 while busy, bit4 reports
     // a write attempted during busy (model timeout flag).
-    static constexpr uint32_t kMbc6PageProgramBusyMCycles = 6291;  // ~6 ms
-    static constexpr uint32_t kMbc6SectorEraseBusyMCycles = 6291;  // ~6 ms
-    static constexpr uint32_t kMbc6ChipEraseBusyMCycles = 52429;   // ~50 ms
-    static constexpr uint32_t kMbc6HiddenProgramBusyMCycles = 6291;  // ~6 ms
-    static constexpr uint32_t kMbc6HiddenEraseBusyMCycles = 6291;    // ~6 ms
+    // MBC6 flash busy model values (no public datasheet for the Toshiba
+    // TC58F585/587 mask-ROM controller timings; the Macronix MX29F008TC-14
+    // command set is documented by Pan Docs/MAME but its timing table is not
+    // public). Values are approximate 5 V NOR-flash class delays, see README.
+    static constexpr uint32_t kMbc6PageProgramBusyMCycles = 6291;    // ~6 ms (128-byte page, model)
+    static constexpr uint32_t kMbc6SectorEraseBusyMCycles = 52429;   // ~50 ms (model)
+    static constexpr uint32_t kMbc6ChipEraseBusyMCycles = 524288;    // ~500 ms (model)
+    static constexpr uint32_t kMbc6HiddenProgramBusyMCycles = 6291;  // ~6 ms (model)
+    static constexpr uint32_t kMbc6HiddenEraseBusyMCycles = 6291;    // ~6 ms (model)
     bool mbc6_flash_busy() const { return mbc6_busy_ != 0; }
     uint32_t mbc6_flash_busy_mcycles() const { return mbc6_busy_; }
     bool mbc6_flash_timeout() const { return mbc6_timeout_; }

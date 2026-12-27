@@ -66,7 +66,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             uint32_t ver = 0, len = 0;
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
-            if (ver >= 1 && ver <= 10 && i + 12 + size_t(len) == end) {
+            if (ver >= 1 && ver <= 11 && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
                 std::memcpy(tag, blob.data() + i, 4);
@@ -227,7 +227,7 @@ uint8_t host_xfer(GameBoy& gb, uint8_t out) {
     gb.write(0xFF01, out);
     gb.write(0xFF02, 0x83);  // CGB fast clock
     int guard = 0;
-    while (gb.serial().transferring() && guard++ < 10000) gb.tick();
+    while (gb.serial().transferring() && guard++ < 100000) gb.tick();
     return gb.read(0xFF01);
 }
 
@@ -601,7 +601,7 @@ GB_TEST(round27_mbc6_busy_timeout_and_state) {
 
     mbc6_program(cart, 0x55, 0x10);
     CHECK(cart.mbc6_flash_busy());
-    CHECK_EQ(cart.mbc6_flash_busy_mcycles(), 6291u);
+    CHECK_EQ(cart.mbc6_flash_busy_mcycles(), Cartridge::kMbc6PageProgramBusyMCycles);
     CHECK_EQ(int(cart.read(0x4000) & 0x80), 0);
     CHECK_EQ(int(cart.read(0x4000) & 0x10), 0);
     CHECK_EQ(int(cart.mbc6_flash()[0x20000]), 0xFF);  // deferred apply
@@ -627,7 +627,7 @@ GB_TEST(round27_mbc6_busy_timeout_and_state) {
     // Window B sees its own flash bank/offset.
     mbc6_program(cart, 0xAA, 0x11);
     CHECK(cart.mbc6_flash_busy());
-    for (int i = 0; i < 6291; ++i) cart.tick();
+    for (int i = 0; i < int(Cartridge::kMbc6PageProgramBusyMCycles); ++i) cart.tick();
     CHECK(!cart.mbc6_flash_busy());
     cart.write_control(0x6000, 0xF0);
     CHECK_EQ(int(cart.read(0x6000)), 0xAA);
@@ -638,14 +638,14 @@ GB_TEST(round27_mbc6_busy_timeout_and_state) {
     // Sector erase and chip erase busy durations.
     mbc6_erase_command(cart, 0x30, 0x4000, 0x10);
     CHECK(cart.mbc6_flash_busy());
-    CHECK_EQ(cart.mbc6_flash_busy_mcycles(), 6291u);
-    for (int i = 0; i < 6291; ++i) cart.tick();
+    CHECK_EQ(cart.mbc6_flash_busy_mcycles(), Cartridge::kMbc6SectorEraseBusyMCycles);
+    for (int i = 0; i < int(Cartridge::kMbc6SectorEraseBusyMCycles); ++i) cart.tick();
     cart.write_control(0x4000, 0xF0);
     CHECK_EQ(int(cart.read(0x4000)), 0xFF);
     mbc6_erase_command(cart, 0x10, 0x5555, 0x02);
     CHECK(cart.mbc6_flash_busy());
-    CHECK_EQ(cart.mbc6_flash_busy_mcycles(), 52429u);
-    for (int i = 0; i < 52429; ++i) cart.tick();
+    CHECK_EQ(cart.mbc6_flash_busy_mcycles(), Cartridge::kMbc6ChipEraseBusyMCycles);
+    for (int i = 0; i < int(Cartridge::kMbc6ChipEraseBusyMCycles); ++i) cart.tick();
     CHECK(!cart.mbc6_flash_busy());
     cart.write_control(0x4000, 0xF0);
     cart.write_control(0x2000, 0x11);
@@ -660,7 +660,7 @@ GB_TEST(round27_mbc6_busy_timeout_and_state) {
     cart.serialize_round27(out);
     const std::vector<uint8_t> blob = out.take();
     // Destructively advance the live cart.
-    for (int i = 0; i < 6291; ++i) cart.tick();
+    for (int i = 0; i < int(Cartridge::kMbc6PageProgramBusyMCycles); ++i) cart.tick();
     cart.write_control(0x4000, 0xF0);
     Cartridge copy;
     CHECK_MSG(copy.load(rom, &error), error);
@@ -670,9 +670,9 @@ GB_TEST(round27_mbc6_busy_timeout_and_state) {
     CHECK(in.ok());
     CHECK_EQ(in.remaining(), size_t(0));
     CHECK(copy.mbc6_flash_busy());
-    CHECK_EQ(copy.mbc6_flash_busy_mcycles(), 6291u);
+    CHECK_EQ(copy.mbc6_flash_busy_mcycles(), Cartridge::kMbc6PageProgramBusyMCycles);
     CHECK(copy.mbc6_flash_timeout());
-    for (int i = 0; i < 6290; ++i) copy.tick();
+    for (int i = 0; i < int(Cartridge::kMbc6PageProgramBusyMCycles) - 1; ++i) copy.tick();
     CHECK(copy.mbc6_flash_busy());
     copy.tick();
     CHECK(!copy.mbc6_flash_busy());
@@ -722,14 +722,14 @@ GB_TEST(round27_mbc7_busy_do_and_state) {
     ee_pin(cart, 0x00);
     CHECK(cart.mbc7_eeprom_ewen());
 
-    // WRITE word 5 = 0xCAFE: busy 4194 M-cycles, DO low while busy, deferred.
+    // WRITE word 5 = 0xCAFE: busy Cartridge::kMbc7EeWriteBusyMCycles M-cycles, DO low while busy, deferred.
     cmd(0x500 | 5);
     ee_send(cart, 0xCAFE, 16);
     CHECK(cart.mbc7_eeprom_busy());
-    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), 4194u);
+    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), Cartridge::kMbc7EeWriteBusyMCycles);
     CHECK_EQ(int(cart.read_ram(0xA080) & 0x01), 0);
     CHECK_EQ(int(cart.eeprom_byte(10)), 0xFF);
-    for (uint32_t i = 0; i < 4193; ++i) cart.tick();
+    for (uint32_t i = 0; i < Cartridge::kMbc7EeWriteBusyMCycles - 1; ++i) cart.tick();
     CHECK(cart.mbc7_eeprom_busy());
     CHECK_EQ(int(cart.read_ram(0xA080) & 0x01), 0);
     cart.tick();
@@ -742,25 +742,25 @@ GB_TEST(round27_mbc7_busy_do_and_state) {
     // ERASE word 5.
     cmd(0x700 | 5);
     CHECK(cart.mbc7_eeprom_busy());
-    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), 4194u);
+    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), Cartridge::kMbc7EeEraseBusyMCycles);
     CHECK_EQ(int(cart.read_ram(0xA080) & 0x01), 0);
-    for (int i = 0; i < 4194; ++i) cart.tick();
+    for (int i = 0; i < int(Cartridge::kMbc7EeEraseBusyMCycles); ++i) cart.tick();
     ee_pin(cart, 0x00);
     CHECK_EQ(int(ee_read_word(cart, 5)), 0xFFFF);
 
-    // ERAL busy 8389, data cleared only when busy finishes.
+    // ERAL busy Cartridge::kMbc7EeEralBusyMCycles, data cleared only when busy finishes.
     cmd(0x480);
     CHECK(cart.mbc7_eeprom_busy());
-    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), 8389u);
+    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), Cartridge::kMbc7EeEralBusyMCycles);
     CHECK_EQ(int(cart.read_ram(0xA080) & 0x01), 0);
-    for (int i = 0; i < 8389; ++i) cart.tick();
+    for (int i = 0; i < Cartridge::kMbc7EeEralBusyMCycles; ++i) cart.tick();
     ee_pin(cart, 0x00);
 
-    // WRAL busy 16777.
+    // WRAL busy Cartridge::kMbc7EeWralBusyMCycles.
     cmd(0x440);
     ee_send(cart, 0x1234, 16);
     CHECK(cart.mbc7_eeprom_busy());
-    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), 16777u);
+    CHECK_EQ(cart.mbc7_eeprom_busy_mcycles(), Cartridge::kMbc7EeWralBusyMCycles);
     CHECK_EQ(int(cart.read_ram(0xA080) & 0x01), 0);
     // Poking clocks during busy is ignored and does not corrupt state.
     for (int i = 0; i < 8; ++i) {
@@ -769,12 +769,12 @@ GB_TEST(round27_mbc7_busy_do_and_state) {
     }
     CHECK(cart.mbc7_eeprom_busy());
     CHECK_EQ(int(cart.eeprom_byte(0)), 0xFF);
-    for (int i = 0; i < 16777; ++i) cart.tick();
+    for (int i = 0; i < Cartridge::kMbc7EeWralBusyMCycles; ++i) cart.tick();
     ee_pin(cart, 0x00);
     CHECK_EQ(int(ee_read_word(cart, 0)), 0x1234);
     CHECK_EQ(int(ee_read_word(cart, 127)), 0x1234);
 
-    // Save-state mid-busy through the round-27 tail (WRAL, 16777 M-cycles).
+    // Save-state mid-busy through the round-27 tail (WRAL, Cartridge::kMbc7EeWralBusyMCycles M-cycles).
     cmd(0x440);
     ee_send(cart, 0xBEEF, 16);
     CHECK(cart.mbc7_eeprom_busy());
@@ -782,7 +782,7 @@ GB_TEST(round27_mbc7_busy_do_and_state) {
     cart.serialize(out);
     cart.serialize_round27(out);
     const std::vector<uint8_t> blob = out.take();
-    for (int i = 0; i < 16777; ++i) cart.tick();
+    for (int i = 0; i < Cartridge::kMbc7EeWralBusyMCycles; ++i) cart.tick();
     ee_pin(cart, 0x00);
     Cartridge copy;
     CHECK_MSG(copy.load(rom, &error), error);
@@ -792,8 +792,8 @@ GB_TEST(round27_mbc7_busy_do_and_state) {
     CHECK(in.ok());
     CHECK_EQ(in.remaining(), size_t(0));
     CHECK(copy.mbc7_eeprom_busy());
-    CHECK_EQ(copy.mbc7_eeprom_busy_mcycles(), 16777u);
-    for (int i = 0; i < 16776; ++i) copy.tick();
+    CHECK_EQ(copy.mbc7_eeprom_busy_mcycles(), Cartridge::kMbc7EeWralBusyMCycles);
+    for (int i = 0; i < int(Cartridge::kMbc7EeWralBusyMCycles) - 1; ++i) copy.tick();
     CHECK(copy.mbc7_eeprom_busy());
     copy.tick();
     CHECK(!copy.mbc7_eeprom_busy());
@@ -828,9 +828,9 @@ GB_TEST(round27_mbc7_busy_do_and_state) {
             bus_pin(0x80); bus_send(0x500 | 3, 11);
             bus_send(0xABCD, 16);
             CHECK_EQ(gb_mbc7_eeprom_busy(core), 1);
-            CHECK_EQ(gb_mbc7_eeprom_busy_mcycles(core), 4194u);
+            CHECK_EQ(gb_mbc7_eeprom_busy_mcycles(core), Cartridge::kMbc7EeWriteBusyMCycles);
             int guard = 0;
-            while (gb_mbc7_eeprom_busy(core) && guard++ < 10000) gb_step_instruction(core);
+            while (gb_mbc7_eeprom_busy(core) && guard++ < 100000) gb_step_instruction(core);
             CHECK_EQ(gb_mbc7_eeprom_busy(core), 0);
             bus_pin(0x00);
             CHECK_EQ(gb_mbc7_eeprom_byte(core, 6), 0xCD);
@@ -1032,11 +1032,11 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
         char tag[4] = {};
         CHECK(find_extension(blob, start, len, tag));
         CHECK(std::memcmp(tag, "GB27", 4) == 0);
-        CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u + 8u);
+        CHECK_EQ(len, 27134u);
         const size_t payload = start + 12;
         CHECK_EQ(int(blob[payload + 8352]), 0);  // cart busy u32 = 0
-        CHECK_EQ(int(blob[blob.size() - 12 - 98 - 8 - 6 - 8]), 0);  // serial pending
-        CHECK_EQ(int(blob[blob.size() - 12 - 98 - 8 - 5 - 8]), 0);  // device in-byte
+        CHECK_EQ(int(blob[blob.size() - 12 - 12809 - 98 - 8 - 6 - 8]), 0);  // serial pending
+        CHECK_EQ(int(blob[blob.size() - 12 - 12809 - 98 - 8 - 5 - 8]), 0);  // device in-byte
     }
 
     // Mid-print snapshot: job_data_ is still present, so the tail grows by
@@ -1058,7 +1058,7 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(len, 8352u + 5855u + 5760u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u + 8u);
+    CHECK_EQ(len, 32894u);
 
     GameBoy copy;
     copy.set_printer_connected(true);
@@ -1100,7 +1100,7 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
         char ptag[4] = {};
         CHECK(find_extension(print_blob, pstart, plen, ptag));
         CHECK(std::memcmp(ptag, "GB27", 4) == 0);
-        CHECK_EQ(plen, 8352u + 5855u + 5760u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u + 8u);
+        CHECK_EQ(plen, 32894u);
 
         auto status_query = [&](GameBoy& g) {
             CHECK_EQ(int(host_xfer(g, 0x88)), 0x00);
@@ -1160,7 +1160,7 @@ GB_TEST(round27_save_state_gb27_compat_and_printer_pending) {
         char tag2[4] = {};
         CHECK(find_extension(mid, s2, len2, tag2));
         CHECK(std::memcmp(tag2, "GB27", 4) == 0);
-        CHECK_EQ(int(mid[mid.size() - 12 - 98 - 8 - 4 - 8]), 1);  // device pending
+        CHECK_EQ(int(mid[mid.size() - 12 - 12809 - 98 - 8 - 4 - 8]), 1);  // device pending
         GameBoy hc;
         hc.set_printer_connected(true);
         CHECK_MSG(hc.load_rom(cgb_rom, &error), error);

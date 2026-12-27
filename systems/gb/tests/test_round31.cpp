@@ -84,7 +84,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 10u : 1u;
+            const uint32_t max_ver = is27 ? 11u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -110,6 +110,7 @@ std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t 
     }
     if (target < 1 || target > ver) return {};
     uint32_t drop = 0;
+    if (ver >= 11 && target <= 10) drop += 12809;  // round-48 SGB state block
     if (ver >= 10 && target <= 9) drop += 8;  // round-45 tick_count_ field
     if (ver >= 9 && target <= 8) drop += 1;   // round-43 OAM DMA restart flag byte
     if (ver >= 8 && target <= 7) drop += 1;   // round-36 CGB STOP lock byte
@@ -1078,19 +1079,19 @@ GB_TEST(round31_save_state_v5_and_legacy) {
     char tag[4] = {};
     CHECK(find_extension(off_blob, start, len, &ver, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(ver, 10u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u + 8u);
-    CHECK_EQ(len, uint32_t(14325));
+    CHECK_EQ(ver, 11u);
+    CHECK_EQ(len, 27134u);
+    CHECK_EQ(len, uint32_t(27134));
     const size_t payload = start + 12;
-    CHECK_EQ(int(off_blob[payload + len - 110]), 1);  // CGB revision D
-    CHECK_EQ(int(off_blob[payload + len - 109 + 0x00]), 0x11);
-    CHECK_EQ(int(off_blob[payload + len - 109 + 0x1F]), 0x22);
-    CHECK_EQ(int(off_blob[payload + len - 109 + 0x50]), 0x33);
-    CHECK_EQ(int(off_blob[payload + len - 109 + 0x55]), 0x44);
-    CHECK_EQ(int(off_blob[payload + len - 109 + 0x01]), 0);
-    CHECK_EQ(int(off_blob[payload + len - 13]), 0);  // R33 Timer cycle-B byte
-    CHECK_EQ(int(off_blob[payload + len - 10]), 0);  // R36 STOP lock byte
-    CHECK_EQ(int(off_blob[payload + len - 9]), 0);  // R43 restart flag
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 110]), 1);  // CGB revision D
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 109 + 0x00]), 0x11);
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 109 + 0x1F]), 0x22);
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 109 + 0x50]), 0x33);
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 109 + 0x55]), 0x44);
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 109 + 0x01]), 0);
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 13]), 0);  // R33 Timer cycle-B byte
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 10]), 0);  // R36 STOP lock byte
+    CHECK_EQ(int(off_blob[payload + len - 12809 - 9]), 0);  // R43 restart flag
 
     // Full v5 roundtrip restores revision D and all four extra-OAM values.
     {
@@ -1137,15 +1138,15 @@ GB_TEST(round31_save_state_v5_and_legacy) {
         uint32_t l2 = 0, v2 = 0;
         char t2[4] = {};
         CHECK(find_extension(resaved, s2, l2, &v2, t2));
-        CHECK_EQ(v2, 10u);
-        CHECK_EQ(l2, 14325u);
-        CHECK_EQ(int(resaved[s2 + 12 + l2 - 110]), 2);
+        CHECK_EQ(v2, 11u);
+        CHECK_EQ(l2, 27134u);
+        CHECK_EQ(int(resaved[s2 + 12 + l2 - 12809 - 110]), 2);
         for (int i = 0; i < 96; ++i) {
-            CHECK_EQ(int(resaved[s2 + 12 + l2 - 109 + i]), 0);
+            CHECK_EQ(int(resaved[s2 + 12 + l2 - 12809 - 109 + i]), 0);
         }
-        CHECK_EQ(int(resaved[s2 + 12 + l2 - 13]), 0);
-        CHECK_EQ(int(resaved[s2 + 12 + l2 - 10]), 0);
-        CHECK_EQ(int(resaved[s2 + 12 + l2 - 9]), 0);
+        CHECK_EQ(int(resaved[s2 + 12 + l2 - 12809 - 13]), 0);
+        CHECK_EQ(int(resaved[s2 + 12 + l2 - 12809 - 10]), 0);
+        CHECK_EQ(int(resaved[s2 + 12 + l2 - 12809 - 9]), 0);
     }
 
     for (int which = 0; which < 3; ++which) {
@@ -1195,9 +1196,9 @@ GB_TEST(round31_save_state_v5_and_legacy) {
     live.run_frame();
     const std::vector<uint8_t> live_blob = live.save_state();
     CHECK(find_extension(live_blob, start, len, &ver, tag));
-    CHECK_EQ(ver, 10u);
-    CHECK_EQ(len, 14325u);
-    CHECK_EQ(int(live_blob[start + 12 + len - 110]), 1);
+    CHECK_EQ(ver, 11u);
+    CHECK_EQ(len, 27134u);
+    CHECK_EQ(int(live_blob[start + 12 + len - 12809 - 110]), 1);
 
     GameBoy a, b;
     CHECK_MSG(a.load_rom(cgb_rom, &error), error);
@@ -1218,13 +1219,13 @@ GB_TEST(round31_save_state_v5_and_legacy) {
     CHECK_EQ(a.audio_samples().size(), b.audio_samples().size());
     const std::vector<uint8_t> live_after = a.save_state();
     CHECK(find_extension(live_after, start, len, &ver, tag));
-    CHECK_EQ(ver, 10u);
-    CHECK_EQ(len, 14325u);
-    CHECK_EQ(int(live_after[start + 12 + len - 110]), 1);  // revision D survives
-    CHECK_EQ(int(live_after[start + 12 + len - 109 + 0x00]), 0x5A);
-    CHECK_EQ(int(live_after[start + 12 + len - 109 + 0x1F]), 0x3C);
-    CHECK_EQ(int(live_after[start + 12 + len - 109 + 0x50]), 0x77);
-    CHECK_EQ(int(live_after[start + 12 + len - 109 + 0x55]), 0x88);
+    CHECK_EQ(ver, 11u);
+    CHECK_EQ(len, 27134u);
+    CHECK_EQ(int(live_after[start + 12 + len - 12809 - 110]), 1);  // revision D survives
+    CHECK_EQ(int(live_after[start + 12 + len - 12809 - 109 + 0x00]), 0x5A);
+    CHECK_EQ(int(live_after[start + 12 + len - 12809 - 109 + 0x1F]), 0x3C);
+    CHECK_EQ(int(live_after[start + 12 + len - 12809 - 109 + 0x50]), 0x77);
+    CHECK_EQ(int(live_after[start + 12 + len - 12809 - 109 + 0x55]), 0x88);
 
     // A fresh load of the live state can read the restored extra OAM after
     // switching the LCD off.

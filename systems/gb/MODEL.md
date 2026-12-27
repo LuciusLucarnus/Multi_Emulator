@@ -1,4 +1,4 @@
-# PolyCore GB – Modellwerte (Runde 47)
+# PolyCore GB – Modellwerte (Runde 48)
 
 Diese Liste sammelt die Werte im GB-Kern, die **keine** direkt belegte
 Silizium-Messung haben. Jeder Wert steht als benannte Konstante mit
@@ -63,6 +63,27 @@ belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
 | Fenster-/Sprite-Strafen | Literale 6 Dots in `ppu.cpp` | Fenster **+6 Dots** (+5 bei WX=0 mit SCX%8≠0), je Sprite **+6 Dots** (Modell) | Pan Docs „Window“/„Rendering“; gbdev; Mooneye `window_*`/`sprite_*` | **Modellwert/Annahme** (Sprite-Detail-Strafen 6..11 nicht einzeln modelliert) |
 | OAM-Scan-Bug-Schalter | `PPU::oam_bug_enabled_` (`set_oam_bug_enabled()`) | Standard **an**; DMG-Modus-2-Fehlzugriffe (OAM/$FEA0-$FEFF) korrumpieren die gescannte Zeile; aus: keine Korruption, blockiertes Lesen bleibt $FF | Pan Docs „OAM Corruption Bug“; Mooneye `oam_bug-*`; SameBoy `GB_trigger_oam_bug_read` | **Modellwert/Annahme** (Host-/Modellschalter, nicht im Save-State; CGB/Kompatibilität korrumpieren nie) |
 
+
+## SGB-Vollbild und -Zustand (Runde 48)
+
+| Wert | Konstante / Ort | Wert | Quellen | Status |
+| --- | --- | ---: | --- | --- |
+| Game-Boy-Fenster im SGB-Bild | `Sgb::kGameBoyX/Y` | **(48,40)**, 160×144 in 256×224 | SGB-Bildaufbau (SNES setzt 256×224 zusammen); Test `sgb_round48_test.gb` | belegt/dokumentiert |
+| Rahmen-Tiles/-Map | `border_map_entry`, `compose_full_frame` | CHR_TRN 2×128 Tiles, PCT_TRN 32×28 Einträge, Bits 8–9 ≠ 0 transparent, Farbe 0 im GB-Fenster transparent, außen Palette-0-Farbe 0, ohne Rahmen schwarz | SGB-Hardwarebeschreibung; Golden `sgb_round48_frame.hash` = `a3b501bba1cc5dc7` | Modellwert für die genaue Transparenz-/Randkonvention (dokumentiert) |
+| SGB-Sound | `Sgb::SoundEvent`, Callback/C-API | Ereignis mit `sound_a/b/attr/music` + Sequenznummer, **kein** SNES-Soundchip | SGB-SOUND-Paket; bewusst als Ereignis nach außen | Grenze/Modellwert (keine SPC700/DSP-Emulation) |
+| SGB-Save-State | `serialize_round48` | **12809 Byte** Tail, GB27 **v11 / 27134 Byte**; v1–v10 laden weiter, SGB-Defaults | eigenes Format (Runde 48) | umgesetzt |
+
+## Kamera, MBC6 und MBC7 (Runde 48)
+
+| Wert | Konstante | Wert | Quellen | Status |
+| --- | --- | ---: | --- | --- |
+| Kamera-Rauschen | `Cartridge::kCameraNoiseRmsVolts` | **2 mV RMS** (`0.002` V) | Raphael-Boichot-Sensor-Guide §19.12 (aus M64282FP-Noise-Spezifikation abgeleitet) | **Modellwert mit Quelle** (deterministisches FPN, kein zeitliches Rauschen) |
+| Kamera-Schwellwert | `Cartridge::kCameraThresholdScaleVolts` | **3,0 V** über das 8-Bit-Matrixbyte (`byte*3.0/255`) | Pan Docs Camera / Raphael-Boichot-Guide (Threshold-Skala, abgeleitet) | **Modellwert mit Quelle** |
+| Kamera-Dunkelstrom | `Cartridge::kCameraDarkCurrentVoltsPerSec` | **0,011 V/s** | Fit an Kamera-1-Messung (`kd`, Guide/Modell) | **Modellwert/Fit** |
+| Kamera-Vignettierung | `Cartridge::kCameraVignetteStrength` | **0,20**, Faktor `1 − 0,20·r²` mit `r²=(dx²+dy²)/2`; Ecke 0,80 ≈ **−1,94 dB** | cos⁴-Optiknäherung, angelehnt an ~−2,1 dB Eckmessung; keine Primärquelle für die exakte Kurve | **Modellwert/Annahme** (nur auf Lichtsignal) |
+| MBC6 Flash-Busy | `Cartridge::kMbc6*BusyMCycles` | Page **6291**, Sector **52429**, Chip **524288**, Hidden Program **6291**, Hidden Erase **6291** M-Cycles (≈6/50/500/6/6 ms) | Pan Docs/MAME (Befehlsfluss), MX29F008TC-14-Klasse; kein öffentliches Timing-Datenblatt für den Toshiba-Controller | **Modellwerte** |
+| MBC7 EEPROM-Busy | `Cartridge::kMbc7Ee*BusyMCycles` | WRITE **6291**, ERASE **6291**, ERAL **6291**, WRAL **15729** M-Cycles; 1 M-Cycle = 4 T = 0,9537 µs | DS21794G (93LC56): TWC 6 ms (AA/LC), TEC 6 ms, TWL 15 ms (4,5–5,5 V), auf ganze M-Cycles gerundet | **belegt/gerundet**; ERAL = TEC, keine eigenen Datenblattwerte je Zelle |
+
 ## Rewind-Format (Runde 46)
 
 - Delta-Snapshots (256-Byte-Seiten, Keyframe alle 64 Einträge, Front-Keyframe)
@@ -70,7 +91,8 @@ belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
 - `rewind_memory_bytes()` zählt komprimierte Keyframe-/Delta-Bytes,
   `sizeof(RewindEntry)` je Eintrag und den vollen Delta-Basis-Snapshot.
 - Der Ring ist Kern-/Hostzustand und **nicht** im Save-State; der Save-State
-  bleibt GB27 **v10 / 14325 Byte** (kein Layoutwechsel, v1–v9 laden weiter).
+  ist seit Runde 48 GB27 **v11 / 27134 Byte** (12809-Byte-SGB-Tail; v1–v10
+  laden weiter).
 - Gemessen: 1800-Frame-Ring mit vollem Paletten-/Bildwechsel und Audio je
   Frame 33.666.949 B (1800 Vollkopien wären 543.938.400 B); normaler
   1800-Frame-Ring 1.700.607 B; inkompressibler 128-KiB-RAM-Worst-Case sättigt

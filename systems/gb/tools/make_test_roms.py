@@ -11607,6 +11607,176 @@ def make_link_stop_round40(master):
                      cgb_flag=0x00, code=code, code_limit=0x1800)
 
 
+
+def make_sgb_round48_test():
+    """SGB round 48: sends CHR_TRN half 0/1 and PCT_TRN with a deterministic
+    256x224 border, then palette, attribute, SOUND and MASK_EN packets.
+    Host tests verify the complete composed frame (golden hash) and marker
+    SGB48OK."""
+    chr0 = bytearray(4096)
+    # Tile 1 (offset 0x20): deterministic 4bpp pattern with transparent pixels.
+    for y in range(8):
+        chr0[0x20 + y * 2] = 0xAA
+        chr0[0x20 + y * 2 + 1] = 0x00
+        chr0[0x20 + 16 + y * 2] = 0xF0 if y >= 4 else 0x0F
+        chr0[0x20 + 16 + y * 2 + 1] = 0x00
+    # Tile 2: solid colour 5 (bits 0 and 2 set).
+    for y in range(8):
+        chr0[0x40 + y * 2] = 0xFF
+        chr0[0x40 + y * 2 + 1] = 0x00
+        chr0[0x40 + 16 + y * 2] = 0xFF
+        chr0[0x40 + 16 + y * 2 + 1] = 0x00
+    # Tile 3: solid colour 2 (bit 1 set).
+    for y in range(8):
+        chr0[0x60 + y * 2 + 1] = 0xFF
+
+    chr1 = bytearray(4096)
+    # Tile 128 (tile index 0 of the second half): solid colour 9.
+    for y in range(8):
+        chr1[y * 2] = 0xFF
+        chr1[16 + y * 2 + 1] = 0xFF
+
+    pct = bytearray(4096)
+    for ty in range(28):
+        for tx in range(32):
+            inside = 6 <= tx <= 25 and 5 <= ty <= 22
+            entry = 0
+            if not inside:
+                if (tx + ty) & 1:
+                    entry = 2 | (5 << 10)          # tile 2, palette 5 -> 1
+                else:
+                    entry = 1 | (4 << 10)          # tile 1, palette 4 -> 0
+                if tx == 0 and ty == 0:
+                    entry = 0x0100                 # upper bits set: transparent
+                if ty == 27:
+                    entry = 1 | (6 << 10) | 0x4000  # palette 6 -> 2, hflip
+                if tx == 31 and ty < 27:
+                    entry = 0x0080 | (4 << 10)      # tile 128, palette 4
+            elif (tx, ty) in ((6, 5), (25, 22), (6, 22)):
+                entry = 1 | (4 << 10)              # overlap the GB window
+            pct[(ty * 32 + tx) * 2] = entry & 0xFF
+            pct[(ty * 32 + tx) * 2 + 1] = (entry >> 8) & 0xFF
+    pal0 = [0x0000, 0x001F, 0x03E0, 0x7C00, 0x7FFF, 0x03FF, 0x7FE0, 0x7C1F,
+            0x0010, 0x0200, 0x4000, 0x4210, 0x2104, 0x1084, 0x0421, 0x7BDE]
+    pal1 = [(0x2000 + i * 0x0111) & 0x7FFF for i in range(16)]
+    pal2 = [(0x4000 + i * 0x0123) & 0x7FFF for i in range(16)]
+    for pi, pal in enumerate((pal0, pal1, pal2)):
+        for ci, val in enumerate(pal):
+            off = 0x800 + pi * 32 + ci * 2
+            pct[off] = val & 0xFF
+            pct[off + 1] = val >> 8
+
+    def pal_payload(color0, a, b):
+        p = bytearray()
+        p += bytes([color0 & 0xFF, color0 >> 8])
+        for c in list(a) + list(b):
+            p += bytes([c & 0xFF, c >> 8])
+        p += bytes([0])
+        assert len(p) == 15
+        return bytes(p)
+
+    RED, GREEN, BLUE, WHITE = 0x001F, 0x03E0, 0x7C00, 0x7FFF
+    YELLOW, CYAN, MAGENTA = 0x03FF, 0x7FE0, 0x7C1F
+    commands = [
+        sgb_packet_bytes(0x00, pal_payload(RED, [GREEN, BLUE, WHITE], [YELLOW, CYAN, MAGENTA])),
+        sgb_packet_bytes(0x01, pal_payload(RED, [WHITE, GREEN, BLUE], [MAGENTA, YELLOW, CYAN])),
+        sgb_packet_bytes(0x02, pal_payload(RED, [BLUE, WHITE, GREEN], [CYAN, MAGENTA, YELLOW])),
+        sgb_packet_bytes(0x03, pal_payload(RED, [GREEN, WHITE, BLUE], [YELLOW, MAGENTA, CYAN])),
+        sgb_packet_bytes(0x06, bytes([0x64, 8] + [0] * 13)),
+        sgb_packet_bytes(0x05, bytes([2, 0xC3, 0x64] + [0] * 12)),
+        sgb_packet_bytes(0x07, bytes([0, 0, 8, 0, 0, 0xE4, 0x1B] + [0] * 8)),
+        sgb_packet_bytes(0x04, bytes([1, 0x07, 0x06, 2, 2, 5, 4] + [0] * 8)),
+        sgb_packet_bytes(0x08, bytes([0x11, 0x22, 0x33, 0x44] + [0] * 11)),
+        sgb_packet_bytes(0x17, bytes([0x00] + [0] * 14)),
+    ]
+    table = sgb_table(commands)
+    table_addr = 0x7100
+    cmd_chr0 = bytes([16]) + sgb_packet_bytes(0x13, bytes([0] + [0] * 14))
+    cmd_chr1 = bytes([16]) + sgb_packet_bytes(0x13, bytes([1] + [0] * 14))
+    cmd_pct = bytes([16]) + sgb_packet_bytes(0x14, bytes([0] * 15))
+
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    # BG tile 0 colour 1, tile 1 colour 2, tile 2 colour 3.
+    a.ld_hl_nn(0x8000); a.ld_b_n(8); a.label("bt0")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a(); a.xor_a(); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("bt0")
+    a.ld_hl_nn(0x8010); a.ld_b_n(8); a.label("bt1")
+    a.xor_a(); a.ld_hl_inc_a(); a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("bt1")
+    a.ld_hl_nn(0x8020); a.ld_b_n(16); a.label("bt2")
+    a.ld_a_n(0xFF); a.ld_hl_inc_a()
+    a.dec_b(); a.jr_nz("bt2")
+    a.ld_hl_nn(0x9800); a.ld_bc_nn(1024); a.label("bmap")
+    a.xor_a(); a.ld_hl_inc_a(); a.dec_bc()
+    a.ld_a_b(); a.or_c(); a.jr_nz("bmap")
+    a.ld_a_n(1); a.ld_nn_a(0x9801)
+    a.ld_a_n(2); a.ld_nn_a(0x9820)
+    a.ld_a_n(1); a.ld_nn_a(0x9821)
+    a.ld_a_n(0xE4); a.ldh_to(0x47)
+
+    # Copy CHR_TRN half 0, send it; half 1; PCT_TRN (LCD stays off so every
+    # VRAM write lands).
+    for src, label in ((0x1000, "c0"), (0x6000, "c1"), (0x3000, "cp")):
+        a.ld_hl_nn(0x8000); a.ld_de_nn(src); a.ld_bc_nn(0x1000)
+        a.label(label)
+        a.ld_a_de(); a.ld_hl_inc_a(); a.inc_de(); a.dec_bc()
+        a.ld_a_b(); a.or_c(); a.jr_nz(label)
+        a.ld_hl_nn({0x1000: 0x7000, 0x6000: 0x7020, 0x3000: 0x7040}[src])
+        a.call("sgb_send")
+    a.ld_a_n(0x91); a.ldh_to(0x40)  # LCD on, BG on
+    # Remaining palette/attribute/SOUND/MASK commands from the table.
+    a.ld_hl_nn(table_addr)
+    a.label("cmd_next")
+    a.ld_a_hl(); a.or_a(); a.jr_z("cmds_done")
+    a.call("sgb_send")
+    a.jr("cmd_next")
+    a.label("cmds_done")
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "SGB48OK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    # Sends all packets of one command; HL points at [total_bytes][data...].
+    a.label("sgb_send")
+    a.ld_a_hl(); a.inc_hl(); a.ld_nn_a(0xC0FE)
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.label("sgb_packet")
+    a.ld_d_n(16)
+    a.label("sgb_byte")
+    a.ld_a_hl(); a.inc_hl(); a.ld_e_a()
+    a.ld_b_n(8)
+    a.label("sgb_bit")
+    a.ld_a_e(); a.and_n(1); a.jr_z("sgb_zero")
+    a.ld_a_n(0x10); a.jr("sgb_sel")
+    a.label("sgb_zero")
+    a.ld_a_n(0x20)
+    a.label("sgb_sel")
+    a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.srl_e(); a.dec_b(); a.jr_nz("sgb_bit")
+    a.dec_d(); a.jr_nz("sgb_byte")
+    a.ld_a_n(0x20); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.ld_a_nn(0xC0FE); a.sub_n(16); a.ld_nn_a(0xC0FE); a.ret_z()
+    a.xor_a(); a.ldh_to(0x00)
+    a.ld_a_n(0x30); a.ldh_to(0x00)
+    a.jr("sgb_packet")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE SGB48", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x00,
+                     code=code, sgb_flag=0x03, code_limit=0x1000,
+                     blobs={0x1000: bytes(chr0), 0x3000: bytes(pct),
+                            0x6000: bytes(chr1), 0x7000: cmd_chr0,
+                            0x7020: cmd_chr1, 0x7040: cmd_pct,
+                            0x7100: table})
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -11773,6 +11943,7 @@ def main():
         "mbc5_rumble_large_round44_test.gb": make_mbc5_rumble_large_round44_test(),
         "apu_round47_dmg_test.gb": make_apu_round47_test(False),
         "apu_round47_cgb_test.gb": make_apu_round47_test(True),
+        "sgb_round48_test.gb": make_sgb_round48_test(),
     }
     for name, data in roms.items():
         if name in skip:

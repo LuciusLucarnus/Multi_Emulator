@@ -49,6 +49,10 @@ typedef struct GbHostCallbacks {
  * with the byte shifted out (sent) and the byte shifted in (received). */
 typedef void (*GbSerialCallback)(void* user, uint8_t sent, uint8_t received);
 
+/* SGB SOUND packet event callback (round 48): packed = A | B<<8 | attr<<16 |
+ * music<<24, sequence starts at 1 and increments per valid SOUND packet. */
+typedef void (*GbSgbSoundCallback)(void* user, uint32_t packed, uint32_t sequence);
+
 /* Rumble motor callback: called when the haptic output changes (MBC5/MBC7). */
 typedef void (*GbRumbleCallback)(void* user, int active);
 
@@ -164,6 +168,18 @@ int gb_sgb_icon_flags(const GbCore* core);
 uint32_t gb_sgb_sound(const GbCore* core);
 uint32_t gb_sgb_command_count(const GbCore* core);
 int gb_sgb_last_command(const GbCore* core);
+/* Round 48: SOUND packet events (host-facing event, no SNES sound chip). */
+void gb_set_sgb_sound_callback(GbCore* core, void* user, GbSgbSoundCallback callback);
+uint32_t gb_sgb_sound_event_count(const GbCore* core);
+uint32_t gb_sgb_last_sound_event(const GbCore* core);
+uint32_t gb_sgb_last_sound_event_sequence(const GbCore* core);
+/* Malformed packet accounting (0 = none, see Sgb::Error enum). */
+uint32_t gb_sgb_rejected_commands(const GbCore* core);
+int gb_sgb_last_error(const GbCore* core);
+/* Full 256x224 SGB framebuffer (0xAARRGGBB), owned by the core. */
+const uint32_t* gb_sgb_full_framebuffer(const GbCore* core);
+int gb_sgb_full_frame_width(const GbCore* core);
+int gb_sgb_full_frame_height(const GbCore* core);
 
 /* ---- cartridge helpers ---- */
 /* True when the loaded 1 MiB MBC1 image passed the multicart checks. */

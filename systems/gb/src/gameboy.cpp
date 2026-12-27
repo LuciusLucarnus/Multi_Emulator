@@ -42,6 +42,7 @@ void GameBoy::reset() {
     sgb_.reset();
     sgb_.set_vram_source(ppu_.vram_data());
     std::memset(sgb_display_, 0, sizeof(sgb_display_));
+    std::memset(sgb_frame_, 0, sizeof(sgb_frame_));
     reset_round22_state();
     reset_round29_state();
     reset_round30_state();
@@ -365,6 +366,8 @@ void GameBoy::apply_sgb_frame() {
             std::memcpy(fb, sgb_display_, sizeof(sgb_display_));
             break;
     }
+    // Round 48: full 256x224 composition (GB window at 48,40 plus border).
+    sgb_.compose_full_frame(sgb_display_, sgb_frame_);
 }
 
 void GameBoy::set_button(uint8_t mask, bool pressed) {
@@ -1205,6 +1208,8 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         reset_round43_state();
         // Round 45: v10 restores tick_count_; old states start from 0.
         tick_count_ = 0;
+        sgb_.reset_round48_state();
+        std::memset(sgb_frame_, 0, sizeof(sgb_frame_));
         const size_t rem = s.remaining();
         const size_t pos = s.position();
         const std::vector<uint8_t>& buf = s.data();
@@ -1223,7 +1228,7 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             // round 43 bumped it to v9 (v8 payload + OAM DMA restart flag);
             // round 45 bumps it to v10 (v9 payload + uint64 tick_count_).
             // v1-v9, GB23 v1, GB22 v1 and pre-extension v5 remain loadable.
-            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 10) : (ver == 1);
+            const bool ver_ok = tag27 ? (ver >= 1 && ver <= 11) : (ver == 1);
             if (!s.ok() || !ver_ok || len > s.remaining()) {
                 s.fail();
                 return;
@@ -1233,7 +1238,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
             if (!s.ok()) return;
             StateIO ext = StateIO::reader(std::move(payload));
             if (tag27) {
-                if (ver >= 10) {
+                if (ver >= 11) {
+                    // GB27 v11 = v10 payload + SGB receiver/palette/border state.
+                    serialize_round48(ext);
+                } else if (ver >= 10) {
                     // GB27 v10 = v9 payload + uint64 tick_count_.
                     serialize_round44(ext);
                 } else if (ver == 9) {
@@ -1324,10 +1332,10 @@ void GameBoy::serialize(StateIO& s, bool round12_v5, bool legacy_mbc5_rumble,
         }
     } else {
         StateIO ext;
-        serialize_round44(ext);
+        serialize_round48(ext);
         std::vector<uint8_t> payload = ext.take();
         uint32_t tag = 0x37324247u;  // "GB27"
-        uint32_t ver = 10;  // Round 45: tick_count_ base-clock phase
+        uint32_t ver = 11;  // Round 48: SGB state in the extension block
         uint32_t len = uint32_t(payload.size());
         s.value(tag);
         s.value(ver);
@@ -1472,6 +1480,16 @@ void GameBoy::serialize_round44(StateIO& s) {
     // Round 45: cartridge base-clock tick phase survives save/load so a
     // restored double-speed state has no 1-M-cycle tick offset.
     s.value(tick_count_);
+}
+
+void GameBoy::serialize_round48(StateIO& s) {
+    serialize_round44(s);
+    sgb_.serialize_round48(s);
+}
+
+void GameBoy::reset_round48_state() {
+    sgb_.reset_round48_state();
+    std::memset(sgb_frame_, 0, sizeof(sgb_frame_));
 }
 
 void GameBoy::deserialize_legacy(StateIO& s, int layout) {

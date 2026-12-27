@@ -2477,10 +2477,20 @@ void Cartridge::render_camera_scene(const float* scene) {
                                                  : 0.012 + 0.004 * alpha);
     const size_t count = kCameraWidth * kCameraHeight;
     std::vector<double> s(count, 0.0);
-    for (size_t i = 0; i < count; ++i) {
+    for (int y = 0; y < int(kCameraHeight); ++y) {
+        for (int x = 0; x < int(kCameraWidth); ++x) {
+        const size_t i = size_t(y) * kCameraWidth + size_t(x);
         const double lux = scene ? double(scene[i]) : 0.0;
         // Curve is at 20 dB: /10 input-referred; kd = 0.011 V/s (fit).
-        s[i] = (t > 0.0 ? cam_signal_mv(lux, t) * 0.0001 : 0.0) + 0.011 * t;
+        const double dx = (double(x) - (double(kCameraWidth) - 1.0) * 0.5) /
+                          ((double(kCameraWidth) - 1.0) * 0.5);
+        const double dy = (double(y) - (double(kCameraHeight) - 1.0) * 0.5) /
+                          ((double(kCameraHeight) - 1.0) * 0.5);
+        const double r2 = (dx * dx + dy * dy) * 0.5;
+        const double vignette = 1.0 - kCameraVignetteStrength * r2;
+        s[i] = (t > 0.0 ? cam_signal_mv(lux, t) * 0.0001 * vignette : 0.0) +
+               kCameraDarkCurrentVoltsPerSec * t;
+        }
     }
     cam_last_volts_.assign(count, 0.0f);
     const bool matrix = camera_matrix_configured();
@@ -2512,14 +2522,14 @@ void Cartridge::render_camera_scene(const float* scene) {
                 q = (er & 8) ? alpha * k : p + alpha * k;
             }
             double v = vref + offset + (inv ? -gain * q : gain * q) - 0.028 - gain * w +
-                       (z == 0 ? -0.25 * gain : 0.0) + 0.002 * cam_gauss(rng);
+                       (z == 0 ? -0.25 * gain : 0.0) + kCameraNoiseRmsVolts * cam_gauss(rng);
             if (v < 0.0) v = 0.0;
             if (v > 4.0) v = 4.0;
             cam_last_volts_[i] = float(v);
             const size_t base = 6 + size_t(camera_matrix_cell(x, y)) * 3;
-            const double th0 = (matrix ? cam_latched_[base] : 0x80) * (3.0 / 255.0);
-            const double th1 = (matrix ? cam_latched_[base + 1] : 0x80) * (3.0 / 255.0);
-            const double th2 = (matrix ? cam_latched_[base + 2] : 0x80) * (3.0 / 255.0);
+            const double th0 = (matrix ? cam_latched_[base] : 0x80) * (kCameraThresholdScaleVolts / 255.0);
+            const double th1 = (matrix ? cam_latched_[base + 1] : 0x80) * (kCameraThresholdScaleVolts / 255.0);
+            const double th2 = (matrix ? cam_latched_[base + 2] : 0x80) * (kCameraThresholdScaleVolts / 255.0);
             const uint8_t val = uint8_t(v < th0 ? 3 : (v < th1 ? 2 : (v < th2 ? 1 : 0)));
             const size_t ty = size_t(y / 8), tx = size_t(x / 8);
             const size_t tile = kCameraOffset + (ty * 16 + tx) * 16 + size_t(y % 8) * 2;

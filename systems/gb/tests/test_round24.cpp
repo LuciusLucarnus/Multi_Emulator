@@ -219,8 +219,9 @@ GB_TEST(round24_camera_sensor_model) {
     CHECK(vmax - vmin > 0.001f);
     // The Bayer matrix dithers this mid-grey into at least two levels.
     int distinct[4] = {0, 0, 0, 0};
-    for (int y = 0; y < 4; ++y) {
-        for (int x = 0; x < 4; ++x) {
+    // Centre 4x4 block: vignetting (round 48) leaves the centre at full gain.
+    for (int y = 54; y < 58; ++y) {
+        for (int x = 62; x < 66; ++x) {
             const int cell = Cartridge::camera_matrix_cell(x, y);
             const float v = gb.cartridge().camera_last_voltage(x, y);
             const double th0 = matrix[cell * 3] * (3.0 / 255.0);

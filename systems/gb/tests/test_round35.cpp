@@ -76,7 +76,7 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 10 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 11 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -92,8 +92,9 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
 std::vector<uint8_t> to_legacy_gb27(const std::vector<uint8_t>& blob, uint32_t target) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
-    if (!find_gb27(blob, start, len, ver) || ver < 7 || ver > 10) return {};
+    if (!find_gb27(blob, start, len, ver) || ver < 7 || ver > 11) return {};
     uint32_t drop = 0;
+    if (ver >= 11 && target <= 10) drop += 12809;  // round-48 SGB state block
     if (ver >= 10 && target <= 9) drop += 8;  // round-45 tick_count_ field
     if (ver >= 9 && target <= 8) drop += 1;  // round-43 OAM DMA restart flag
     if (ver >= 8 && target <= 7) drop += 1;  // round-36 STOP lock byte
@@ -863,15 +864,15 @@ GB_TEST(round35_save_state_v7_and_legacy) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
     CHECK(find_gb27(blob, start, len, ver));
-    CHECK_EQ(ver, 10u);
-    CHECK_EQ(len, 8352u + 5855u + 6u + 1u + 1u + 1u + 96u + 1u + 1u + 1u + 1u + 1u + 8u);
-    CHECK_EQ(len, 14325u);
+    CHECK_EQ(ver, 11u);
+    CHECK_EQ(len, 27134u);
+    CHECK_EQ(len, 27134u);
     const size_t payload = start + 12;
-    CHECK_EQ(int(blob[payload + len - 12]), 1);    // OPRI priority latch
-    CHECK_EQ(int(blob[payload + len - 11]), 0x08); // KEY0
-    CHECK_EQ(int(blob[payload + len - 13]), 0);    // R33 Timer cycle-B unchanged
-    CHECK_EQ(int(blob[payload + len - 10]), 0);    // R36 STOP lock byte
-    CHECK_EQ(int(blob[payload + len - 9]), 0);    // R43 restart flag
+    CHECK_EQ(int(blob[payload + len - 12809 - 12]), 1);    // OPRI priority latch
+    CHECK_EQ(int(blob[payload + len - 12809 - 11]), 0x08); // KEY0
+    CHECK_EQ(int(blob[payload + len - 12809 - 13]), 0);    // R33 Timer cycle-B unchanged
+    CHECK_EQ(int(blob[payload + len - 12809 - 10]), 0);    // R36 STOP lock byte
+    CHECK_EQ(int(blob[payload + len - 12809 - 9]), 0);    // R43 restart flag
 
     GameBoy copy;
     CHECK_MSG(copy.load_rom(cgb_rom, &error), error);
@@ -889,8 +890,8 @@ GB_TEST(round35_save_state_v7_and_legacy) {
     CHECK(gb.ppu().opri_priority_dmg());
     const std::vector<uint8_t> blob2 = gb.save_state();
     CHECK(find_gb27(blob2, start, len, ver));
-    CHECK_EQ(int(blob2[payload + len - 12]), 1);
-    CHECK_EQ(int(blob2[payload + len - 11]), 0);
+    CHECK_EQ(int(blob2[payload + len - 12809 - 12]), 1);
+    CHECK_EQ(int(blob2[payload + len - 12809 - 11]), 0);
     GameBoy copy2;
     CHECK_MSG(copy2.load_rom(cgb_rom, &error), error);
     CHECK_MSG(copy2.load_state(blob2, &error), error);

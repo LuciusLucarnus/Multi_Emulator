@@ -1,7 +1,51 @@
-# PolyCore GB – Handoff (Runde 47)
+# PolyCore GB – Handoff (Runde 48)
 
-Stand: Branch `main`, Basis `c5dfa5d` + Runde 47. Geltungsbereich: nur
+Stand: Branch `main`, Basis `fcbd638` (Runde 47) + Runde 48. Geltungsbereich: nur
 `systems/gb/` (Kern, Tests, WASM, Doku); kein Frontend, kein NES/SMS/PSX.
+
+## Runde 48 (SGB vollständig, Kamera-/MBC-Zeiten)
+
+- **SGB-Vollbild 256×224:** `Sgb::compose_full_frame` / `GameBoy::sgb_full_framebuffer()`
+  (Getter `sgb_full_framebuffer`, Konstanten `kSgbFrameWidth/Height` = 256/224,
+  C-API `gb_sgb_full_framebuffer`/`gb_sgb_full_frame_width/height`) komponiert
+  das 160×144-GB-Bild bei (48,40) in den Rahmen: CHR_TRN-Tiles (2 Bänke),
+  PCT_TRN-Map (32×28, Flips/H-Parity/Palette), Rahmenpaletten; Einträge mit
+  Bits 8–9 ≠ 0 transparent, Rahmenfarbe 0 im GB-Fenster transparent, außerhalb
+  Rahmenpalette-0-Farbe 0, ohne gültigen Rahmen außen opak schwarz.
+- **Test-ROM + Golden:** `sgb_round48_test.gb` (Marker `SGB48OK`, nur
+  `build/roms`) lädt Rahmen/Paletten/Attribute und pinnt den ganzen
+  256×224×4-Byte-Frame; Golden `systems/gb/tests/golden/sgb_round48_frame.hash`
+  = FNV-1a-64 `a3b501bba1cc5dc7`.
+- **SGB-Befehle und Fehler:** ATTR_BLK/LIN/DIV/CHR über alle Attribut-Bytes,
+  PAL01/23/03/12, PAL_SET mit Flags-Byte `data[8]` (ATF/Cancel), MASK_EN
+  Freeze/Blank/Cancel, SOUND als `Sgb::SoundEvent` per Callback und C-API;
+  `Sgb::Error` (None/UnknownCommand/WrongLength/InvalidPayload/
+  DuplicateMultiRequest/HeaderChecksum/HeaderField), `rejected_commands()`,
+  `last_error()`; Validierung vor Ausführung, Zustand bleibt bei Ablehnung
+  unverändert, doppelte MLT_REQ (gleiche Spielerzahl > 1) abgelehnt.
+- **Save-State GB27 v11 / 27134 Byte:** 12809-Byte-SGB-Tail nach v10
+  (Paletten/Attribute/Maske/Rahmen-Cache/Transferpuffer/Multi-Request);
+  v1–v10 laden weiter (SGB-Defaults), Teil-Multi-Request wird erhalten.
+- **Kamera/MBC:** Konstanten `kCameraNoiseRmsVolts` 0,002,
+  `kCameraThresholdScaleVolts` 3,0, `kCameraDarkCurrentVoltsPerSec` 0,011,
+  `kCameraVignetteStrength` 0,20 (Faktor `1 − 0,20·r²`, Ecke 0,80 ≈ −1,94 dB);
+  MBC7-Busy gegen DS21794G korrigiert auf 6291/6291/6291/15729 M-Cycles
+  (6/6/6/15 ms Maximum, 1 M-Cycle = 0,9537 µs; vorher 4/4/8/16 ms typ.);
+  MBC6-Modellwerte 6291/52429/524288/6291/6291. Quellen in `MODEL.md` und
+  README-Modellwertliste.
+- **Tests:** neuer `test_round48.cpp` (5 Tests, 929.199 Checks); bestehende
+  Save-State-/MBC7-/Kamera-Erwartungen angepasst (v11, Tail-Offsets, MBC7-
+  Zeiten, Dither-Test im Zentrum, ATTR_CHR-Test mit gültiger Zählung).
+  GB-Suite **466 Tests / 2.043.977 Checks / 0 Fehler** (vorher 461 / 1.114.778).
+- **Prüfläufe:** Konformität **16 ROMs / 4292 Fälle / 13 OK / 3 MODEL /
+  0 FAIL**; `statecheck.mjs tests/roms/gb` **83 OK, 0 FAIL**; `compat.mjs
+  tests/roms/gb` **83 OK, 0 FAIL, 0 UNSUPPORTED**; `bench.mjs` **83 ROMs ×
+  300 Frames, 75.055,3 ms, 331,8 FPS, P95 4,9 ms** (langsamst `mbc6_test.gb`
+  194,4 FPS, schnellst `stop_test.gb` 625,8 FPS); `npm run roms:check`
+  **342 Dateien = 342 Einträge (116 NES, 83 GB, 31 SMS/GG, 112 PSX), 0
+  fehlend, 0 überzählig**; WASM neu gebaut `gb_core.wasm` **260.975 Byte**,
+  `gb_core.mjs` **21.853 Byte**; GB-Build grün. Root-`npm test`:
+  **1661 Tests / 1661 bestanden / 0 Fehler** (326 s).
 
 ## Runde 47 (PPU-Zeiten, OAM-Bug-Schalter, Doppeltempo, Ton-Golden)
 
