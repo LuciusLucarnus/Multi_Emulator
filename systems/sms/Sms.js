@@ -4,7 +4,8 @@
 // Options: region 'ntsc'|'pal', mapper 'sega'|'codemasters', flash, cartRam,
 // battery, sms1Quirks, lcdGhosting, ghostStrength, vramStall, stallCycles,
 // tvTuner, threeDGlasses, psgLowPassHz, psgNonlinearDac, consoleRegion
-// ('jp'|'export'), bios/biosRom (Uint8Array/Array), ggVolume.
+// ('jp'|'export'), bios/biosRom (Uint8Array/Array), ggVolume, fmEnabled (optional
+// YM2413 FM add-on, default false; ports $F0/$F1/$F2 and audio control).
 // Without a BIOS the SMS starts in the post-BIOS state (as left by the real
 // Master System BIOS); the Game Gear starts with its power-on register state.
 // With a BIOS the SMS/GG starts at $0000 with the BIOS mapped at reset.
@@ -12,6 +13,7 @@
 import { Z80 } from './Z80.js';
 import { Vdp } from './Vdp.js';
 import { Psg } from './Psg.js';
+import { Ym2413 } from './Fm.js';
 import { SegaMapper, CodemastersMapper } from './Mapper.js';
 
 export const SMS_BUTTONS = {
@@ -169,6 +171,9 @@ export class Sms {
       nonlinearDac: options.psgNonlinearDac,
       ggVolume: options.ggVolume
     });
+    this.fmEnabled = options.fmEnabled === true || options.fm === true;
+    this.fm = this.fmEnabled ? new Ym2413() : null;
+    this.fmAudioControl = 0;
     this.cpu = new Z80({
       read8: (addr) => this.read8(addr),
       write8: (addr, val) => this.write8(addr, val),
@@ -205,6 +210,8 @@ export class Sms {
     this.mapper.reset();
     this.vdp.reset();
     this.psg.reset();
+    if (this.fm) this.fm.reset();
+    this.fmAudioControl = 0;
     this.cpu.reset();
     this.sampleBuffer = [];
     this.sampleAcc = 0;
@@ -458,6 +465,7 @@ export class Sms {
       if (p === 6) return this.psg.stereo;
       return this.ggRegs[p];
     }
+    if (this.fm && p === 0xf2) return this.fmAudioControl & 0x03;
     if (p >= 0x80 && p <= 0xbf) {
       return (p & 1) ? this.vdp.readStatus() : this.vdp.readData(true);
     }
@@ -483,6 +491,11 @@ export class Sms {
         this.startSerialTx(val);
       }
       return;
+    }
+    if (this.fm) {
+      if (p === 0xf0) { this.fm.writeAddress(val); return; }
+      if (p === 0xf1) { this.fm.writeData(val); return; }
+      if (p === 0xf2) { this.fmAudioControl = val & 0x03; return; }
     }
     if (p === 0x3e) {
       this.memoryControl = val;
@@ -655,6 +668,7 @@ export class Sms {
       const cyc = 228;
       this.vdp.stepCpuCycles(cyc);
       this.psg.step(cyc);
+      if (this.fm) this.fm.step(cyc);
       this.cpu.setIrq(this.vdp.irqPending());
       this.accumulateSamples(cyc);
       return cyc;
@@ -665,6 +679,7 @@ export class Sms {
     if (stall) this.cpu.cycles += stall;
     this.vdp.stepCpuCycles(total);
     this.psg.step(total);
+    if (this.fm) this.fm.step(total);
     this.cpu.setIrq(this.vdp.irqPending());
     this.accumulateSamples(total);
     this.advanceSerial(this.cpu.cycles);
@@ -674,13 +689,17 @@ export class Sms {
   accumulateSamples(cycles) {
     if (this.sampleRate <= 0) return;
     this.sampleAcc += cycles * this.sampleRate;
+    const fmOut = this.fm && (this.fmAudioControl & 1) ? this.fm.sampleOutput() : 0;
+    const psgMuted = !!this.fm && this.model === 'sms' && this.consoleRegion === 'jp' &&
+      (this.fmAudioControl & 2) !== 0;
     while (this.sampleAcc >= this.cpuClock) {
       this.sampleAcc -= this.cpuClock;
       if (this.model === 'gg') {
-        const s = this.psg.sampleStereo(this.sampleRate);
-        this.sampleBuffer.push(s.left, s.right);
+        const s = psgMuted ? { left: 0, right: 0 } : this.psg.sampleStereo(this.sampleRate);
+        this.sampleBuffer.push(s.left + fmOut, s.right + fmOut);
       } else {
-        this.sampleBuffer.push(this.psg.sampleMono(this.sampleRate));
+        const mono = psgMuted ? 0 : this.psg.sampleMono(this.sampleRate);
+        this.sampleBuffer.push(mono + fmOut);
       }
       if (this.sampleBuffer.length > 131072) this.sampleBuffer.splice(0, 4096);
     }
@@ -705,7 +724,7 @@ export class Sms {
   // ---- save state ----
   saveState() {
     const c = this.cpu;
-    return {
+    const state = {
       version: 3,
       model: this.model,
       region: this.region,
@@ -761,6 +780,8 @@ export class Sms {
       glasses3dState: this.glasses3dState,
       frames: this.frames
     };
+    if (this.fm) state.fm = { audioControl: this.fmAudioControl, chip: this.fm.saveState() };
+    return state;
   }
 
   loadState(state) {
@@ -771,6 +792,17 @@ export class Sms {
       && state.stateBlocks.version === 1 ? state.stateBlocks : null;
     this.vdp.loadState(state.vdp);
     this.psg.loadState(state.psg);
+    if (this.fm) {
+      if (state.fm) {
+        this.fmAudioControl = (state.fm.audioControl ?? 0) & 0x03;
+        this.fm.loadState(state.fm.chip);
+      } else {
+        this.fm.reset();
+        this.fmAudioControl = 0;
+      }
+    } else {
+      this.fmAudioControl = 0;
+    }
     if (block?.vdp) {
       if (block.vdp.lineIrqCountdown !== undefined) this.vdp.lineIrqCountdown = block.vdp.lineIrqCountdown;
       if (block.vdp.ggCramLatch !== undefined) this.vdp.ggCramLatch = block.vdp.ggCramLatch;

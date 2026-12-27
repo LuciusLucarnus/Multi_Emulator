@@ -9,8 +9,16 @@
 // Status flags are latched until readStatus(): VBlank, sprite overflow and
 // collision stay set until readStatus() clears them. The HBlank flag is
 // internal. Mode bits: M1=R1.4, M2=R0.1, M3=R1.3, M4=R0.2.
-// The line interrupt counter underflows at start of line, then the IRQ line is
-// asserted LINE_IRQ_DELAY_DOTS later (near the end of that scanline).
+// Line interrupt timing (documented in systems/sms/MODEL.md): the R10 counter
+// reloads from R10 during every VBlank line, decrements at the start of each
+// visible line, and on the line where it is 0 at start it underflows, reloads
+// R10 and asserts the pending flag LINE_IRQ_DELAY_DOTS = 316 dots after dot 0
+// (dot 316 of that line, near the end of the scanline). The flag latches until
+// readStatus() clears it; the IRQ output is gated by R0 bit 4 (IE1).
+// Status bits 6 (overflow) and 5 (collision) latch until readStatus() clears
+// them. Overflow is set once the ninth sprite matching the current line is
+// found; collision is set at the first visible dot where two opaque sprite
+// pixels overlap (the lower-priority opaque sprite wins the colour).
 // Mid-frame mode-bit changes corrupt/blank the rest of that line and take
 // effect cleanly on the next line; name-table changes apply at the next tile.
 

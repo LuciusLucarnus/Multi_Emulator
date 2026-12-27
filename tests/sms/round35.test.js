@@ -962,19 +962,19 @@ test('Round 35/36/37 catalog: 16 SMS/GG ROMs are in the full 315-entry frontend 
   }
 });
 
-test('Round 35 compat and statecheck count all 30 SMS/GG ROMs (Round 51 adds 7)', async () => {
+test('Round 35 compat and statecheck count all 31 SMS/GG ROMs (Round 51 adds 7, Round 52 adds 1)', async () => {
   const allCompat = listRomFiles(ROM_ROOT);
-  assert.equal(allCompat.length, 146, '116 NES + 30 SMS/GG files');
-  assert.equal(allCompat.filter((path) => /\.(sms|gg)$/i.test(path)).length, 30);
+  assert.equal(allCompat.length, 147, '116 NES + 31 SMS/GG files');
+  assert.equal(allCompat.filter((path) => /\.(sms|gg)$/i.test(path)).length, 31);
   const allState = listStateRomEntries(ROM_ROOT);
-  assert.equal(allState.length, 146, 'statecheck sees NES + SMS/GG by default');
-  assert.equal(allState.filter((entry) => /\.(sms|gg)$/i.test(entry.relativePath)).length, 30);
+  assert.equal(allState.length, 147, 'statecheck sees NES + SMS/GG by default');
+  assert.equal(allState.filter((entry) => /\.(sms|gg)$/i.test(entry.relativePath)).length, 31);
 
   const smsFiles = readdirSync(ROM_DIR).filter((name) => /\.(sms|gg)$/i.test(name));
-  assert.equal(smsFiles.length, 30);
+  assert.equal(smsFiles.length, 31);
   const compat = await runCompatFolder(ROM_DIR, { frames: 1, concurrency: 4 });
-  assert.equal(compat.length, 30);
-  assert.deepEqual(summarizeCompat(compat), { total: 30, ok: 30, fail: 0, unsupported: 0 });
+  assert.equal(compat.length, 31);
+  assert.deepEqual(summarizeCompat(compat), { total: 31, ok: 31, fail: 0, unsupported: 0 });
   for (const result of compat) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
     assert.equal(result.framesRun, 1);
@@ -983,8 +983,8 @@ test('Round 35 compat and statecheck count all 30 SMS/GG ROMs (Round 51 adds 7)'
   }
 
   const states = runStateCheckFolder(ROM_DIR, { frames: 1, movieFrames: 1 });
-  assert.equal(states.length, 30);
-  assert.deepEqual(summarizeStateCheck(states), { total: 30, ok: 30, fail: 0 });
+  assert.equal(states.length, 31);
+  assert.deepEqual(summarizeStateCheck(states), { total: 31, ok: 31, fail: 0 });
   for (const result of states) {
     assert.equal(result.result, 'OK', `${result.file}: ${result.errors.join('; ')}`);
     assert.match(result.stateChecksum, /^[0-9a-f]{16}$/);

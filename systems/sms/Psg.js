@@ -25,7 +25,7 @@ export const PSG_ANALOG_MODEL = Object.freeze({
   }),
   stereo: Object.freeze({
     kind: 'source',
-    note: 'GG stereo register: bits 0-3 right, bits 4-7 left, 1 = audible; SMS mono uses 0xFF',
+    note: 'GG stereo register $06: bits 0-3 right, bits 4-7 left, 1 = side audible (on/off switch, not a per-side volume); per-channel loudness comes from the PSG attenuation register. SMS mono uses 0xFF and keeps both sides equal',
   }),
   mixing: Object.freeze({
     kind: 'model',
@@ -232,15 +232,42 @@ export class Psg {
     };
   }
 
+  // Per-channel stereo pair of output levels before the /4 mix.
+  // SMS uses stereo=0xFF, so every channel pair is {left: level, right: level}.
+  channelStereoLevels(ch) {
+    const value = this.channelOutput(ch);
+    const route = this.channelStereo(ch);
+    return {
+      left: route.left ? value : 0,
+      right: route.right ? value : 0
+    };
+  }
+
+  // Per-channel stereo pair of gains (0..1) before the nonlinear DAC; this is
+  // the explicit left/right loudness pair for each PSG channel. The GG stereo
+  // register only gates each side on/off; the attenuation register sets the
+  // amplitude of both sides.
+  channelStereoGains(ch) {
+    const level = this.channelLevel(ch);
+    const route = this.channelStereo(ch);
+    return {
+      left: route.left ? level : 0,
+      right: route.right ? level : 0
+    };
+  }
+
+  stereoGains() {
+    return [0, 1, 2, 3].map((ch) => this.channelStereoGains(ch));
+  }
+
   // Channels are mixed independently into left and right; a channel routed to
   // only one side contributes zero to the other side.
   mixStereo() {
     let left = 0, right = 0;
     for (let ch = 0; ch < 4; ch++) {
-      const v = this.channelOutput(ch);
-      const route = this.channelStereo(ch);
-      if (route.left) left += v;
-      if (route.right) right += v;
+      const pair = this.channelStereoLevels(ch);
+      left += pair.left;
+      right += pair.right;
     }
     // MODEL VALUE (see PSG_ANALOG_MODEL.mixing): linear sum with /4 headroom.
     return { left: (left / 4) + 0, right: (right / 4) + 0 };

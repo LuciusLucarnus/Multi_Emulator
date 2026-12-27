@@ -19,6 +19,6 @@
     "compat": "node scripts/compat.js",
     "statecheck": "node scripts/statecheck.js",
     "bench": "node scripts/bench.js",
-    "roms:check": "node scripts/check-rom-catalog.mjs --include-round51"
+    "roms:check": "node scripts/check-rom-catalog.mjs --include-round51 --include-round52"
   }
 }
