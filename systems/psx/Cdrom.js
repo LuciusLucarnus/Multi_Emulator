@@ -122,6 +122,7 @@ export const CDROM_COMMAND = Object.freeze({
   NOP: 0x01,
   GETSTAT: 0x01,
   SETLOC: 0x02,
+  STANDBY: 0x07,
   READN: 0x06,
   STOP: 0x08,
   PAUSE: 0x09,
@@ -145,6 +146,7 @@ export const CDROM_COMMAND = Object.freeze({
 export const CDROM_COMMAND_NAMES = Object.freeze({
   0x01: 'Getstat/Nop',
   0x02: 'Setloc',
+  0x07: 'MotorOn/Standby',
   0x06: 'ReadN',
   0x08: 'Stop',
   0x09: 'Pause',
@@ -216,17 +218,22 @@ export const CDROM_COMMAND_DELAY_CYCLES = 120;
 export const CDROM_SECOND_RESPONSE_DELAY_CYCLES = 240;
 export const CDROM_SEEK_DELAY_CYCLES = 300;
 export const CDROM_SECTOR_PERIOD_CYCLES = 600;
+/** Round 50 model values: distance-dependent explicit seek, shell/door and spin-up. */
+export const CDROM_SEEK_DISTANCE_CYCLES = 32;
+export const CDROM_SEEK_MAX_DISTANCE_CYCLES = 4800;
+export const CDROM_SPINUP_CYCLES = 1200;
+export const CDROM_SHELL_CLOSE_CYCLES = CDROM_SPINUP_CYCLES;
 
 /** Fixed Test(19h),20h response: PSone/late vC3 (99h,02h,01h,C3h). Model value. */
 export const CDROM_TEST20_RESPONSE = Object.freeze([0x99, 0x02, 0x01, 0xc3]);
 
 export const CDROM_NOT_MODELLED = Object.freeze([
-  'timings are model values: command delay 120, second response 240, seek 300, sector period 600 (2x: 300) CPU cycles; PSX-SPX measured values are much larger (a 1x sector is 1/75 s = 451584 CPU cycles)',
+  'timings are model values: command delay 120, second response 240, seek base 300 plus 32 cycles per sector distance (max 4800 extra), sector period 600 (2x: 300) when Mode bit7 is set, shell close and MotorOn spin-up 1200 CPU cycles; PSX-SPX measured values are much larger (a 1x sector is 1/75 s = 451584 CPU cycles, pause ~5 sectors, stop ~0xD38ACA cycles). Shell open/close are host operations via the model hook register 1F801060h (write 1 = open, 2 = close); there is no tray motor/door sensor timing beyond the model spin-up and latch bits',
   'CD-ROM IRQ timing and BUSYSTS clearing are simplified; the HC05 mainloop, firmware revisions and unstable IRQ flag reads are not modelled',
   'Round 49 data path: EDC/ECC; EDC (poly 0xD8018001) and ECC P/Q (GF 0x11D) are computed and verified for Mode 1 and Mode 2 Form 1; a mismatch sets DataReady status bit0 (CDROM_STATUS.ERROR) and counters instead of crashing. Form 2 data checks only the 4-byte EDC at 2348h (no ECC), matching the PSX-SPX layout',
   'Round 48/49 audio model: XA-ADPCM (4-bit, 4 PSX-SPX filter sets, 18 sound groups) and CD-DA (raw 16-bit stereo 44.1 kHz) are decoded and mixed into the SPU; XA/CD-DA resampling uses the SPU 4-tap Gaussian table (phase floor(frac*256), sum >> 15); XA emphasis bit is detected but not filtered (formula unknown), 8-bit XA is an own model value, and the audio queue drops the oldest frames above 4*2352 frames',
   'no copy protection, SCEx/licence checks or region lock; GetID returns a synthetic completion response for the supplied image metadata',
-  'Round 49 read buffer: an 8-sector read-ahead ring prefetches data sectors in the background; an overrun drops the oldest unread sector (ringOverruns/ringSectorsSkipped), BFRD reload/mid-sector double-read is counted and mode/filter switches flush the ring. Subchannel Q is synthesised from track/LBA (control/ADR, track, index, relative+absolute MSF, CRC-16) and exposed via subchannelQ() and GetlocP; no raw P-W subchannel data, multi-session, shell/door/focus/spin-up/detect delays are modelled',
+  'Round 49 read buffer: an 8-sector read-ahead ring prefetches data sectors in the background; an overrun drops the oldest unread sector (ringOverruns/ringSectorsSkipped), BFRD reload/mid-sector double-read is counted and mode/filter switches flush the ring. Subchannel Q is synthesised from track/LBA (control/ADR, track, index, relative+absolute MSF, CRC-16) and exposed via subchannelQ() and GetlocP; no raw P-W subchannel data, multi-session, focus/detect delays beyond the model spin-up are modelled',
   'Round 49 DMA channel 3 (CD-ROM -> RAM) is implemented in burst/block mode and waits for the CD FIFO (BFRD/DRQSTS); DMA channel 4 is cycle-timed (4 cycles/word, 16-cycle block overhead, 2-cycle CPU bus-conflict penalty, request/block mode per-slice DICR flags), other DMA timing/priority arbitration/chopping is not modelled',
   'Test 19h,20h returns fixed model bytes 99h,02h,01h,C3h; other Test subfunctions are unsupported errors',
   'partial 16/32-bit MMIO accesses are modelled as little-endian byte splits; 32-bit reads of 1F801800h repeat HSTS four times and reads of RDDATA consume bytes',
@@ -379,6 +386,10 @@ export class PsxCdrom {
 
     this.motorOn = false;
     this.shellOpen = false;
+    this.shellLatch = false;
+    this.spinUpPending = false;
+    this.spinUpAt = Number.POSITIVE_INFINITY;
+    this.lastSeekDistance = 0;
     this.mode = 0;
     this.audioMuted = false;
     this.xaAdpcmMuted = false;
@@ -474,6 +485,14 @@ export class PsxCdrom {
       ringSectorsBuffered: 0,
       bfrdReloads: 0,
       bfrdMidSectorWrites: 0,
+      // Round 50: shell/door, seek distance, pause/standby, speed switches
+      shellOpens: 0,
+      shellCloses: 0,
+      seekCommands: 0,
+      seekDistanceTotal: 0,
+      pauseCommands: 0,
+      standbyCommands: 0,
+      doubleSpeedSwitches: 0,
     };
     this._updateIrqLine();
     return this;
@@ -508,7 +527,7 @@ export class PsxCdrom {
   _status() {
     let status = 0;
     if (this.motorOn) status |= CDROM_STATUS.MOTOR_ON;
-    if (this.shellOpen) status |= CDROM_STATUS.SHELL_OPEN;
+    if (this.shellOpen || this.shellLatch) status |= CDROM_STATUS.SHELL_OPEN;
     if (this.reading) status |= CDROM_STATUS.READING;
     if (this.seeking) status |= CDROM_STATUS.SEEKING;
     // CDDA playback is exposed through counters/cddaPlayback, not as a
@@ -614,9 +633,64 @@ export class PsxCdrom {
     );
   }
 
+    /** Host door helpers (model hook 1F801F00h and direct API). */
+  openShell() {
+    if (this.shellOpen) return false;
+    this.shellOpen = true;
+    this.shellLatch = true;
+    this.motorOn = false;
+    this.spinUpPending = false;
+    this.spinUpAt = Number.POSITIVE_INFINITY;
+    this._stopAudioStream();
+    this.reading = false;
+    this.readingAudio = false;
+    this.cddaPlayback = false;
+    this.readCommand = null;
+    this.paused = false;
+    this.seeking = null;
+    this.pendingDataSector = null;
+    this.dataActive = null;
+    this._cancelDelayedKinds([
+      ...CDROM_FILTER_KINDS, 'pauseComplete', 'stopComplete', 'initComplete', 'standbyComplete',
+      'audioEnd', 'dataEnd', 'sector',
+    ]);
+    this.counters.shellOpens++;
+    if (this.irqType === 0) {
+      this._postResponse(CDROM_IRQ.ERROR, [this._status() | CDROM_STATUS.ERROR, 0x80], {
+        stage: 'door', command: 'ShellOpen', kind: 'shellOpen',
+      });
+    }
+    return true;
+  }
+
+  closeShell() {
+    if (!this.shellOpen) return false;
+    this.shellOpen = false;
+    this.shellLatch = true;
+    this.motorOn = false;
+    this.counters.shellCloses++;
+    if (this.image) {
+      this.spinUpPending = true;
+      this.spinUpAt = this.cycles + CDROM_SHELL_CLOSE_CYCLES;
+    }
+    return true;
+  }
+
+  /** Current model door/motor hook bits: bit0 shell open, bit1 latch, bit2 motor on. */
+  shellStatus() {
+    return (this.shellOpen ? 1 : 0) | (this.shellLatch ? 2 : 0) | (this.motorOn ? 4 : 0);
+  }
+
   _pump() {
     for (let guard = 0; guard < 16; guard++) {
       let progressed = false;
+      if (this.spinUpPending && this.cycles >= this.spinUpAt) {
+        this.spinUpPending = false;
+        this.spinUpAt = Number.POSITIVE_INFINITY;
+        if (this.image) this.motorOn = true;
+        progressed = true;
+      }
+
       if (this.busy && this.cycles >= this.commandExecAt && this.irqType === 0) {
         const slot = this.commandSlot;
         this.busy = false;
@@ -1403,6 +1477,11 @@ export class PsxCdrom {
     const name = CDROM_COMMAND_NAMES[command] ?? 'Unknown';
     this.counters.commands++;
     this.lastCommand = { command, name, params };
+    // Round 50: while the shell is open only Getstat/Nop responds; all other
+    // commands return INT5(status|01h,80h) (PSX-SPX "door open").
+    if (this.shellOpen && command !== CDROM_COMMAND.GETSTAT) {
+      return this._firstError(0x80, { command: name, kind: 'shellOpen' });
+    }
     switch (command) {
       case CDROM_COMMAND.GETSTAT: {
         if (params.length !== 0) return this._firstError(0x20, { command: name });
@@ -1410,8 +1489,46 @@ export class PsxCdrom {
         const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [status], {
           stage: 'ack', command: name, kind: 'status',
         });
-        // Nop/Getstat clears the shell-open flag after returning stat.
-        this.shellOpen = false;
+        // Nop/Getstat returns the closed-door latch once after closing; while
+        // the shell is still open the bit stays set (Round 50 door model).
+        if (!this.shellOpen) this.shellLatch = false;
+        return event;
+      }
+      case CDROM_COMMAND.STANDBY: {
+        if (!this.image) return this._firstError(0x80, { command: name });
+        if (params.length !== 0) return this._firstError(0x20, { command: name });
+        if (this.motorOn || this.spinUpPending) return this._firstError(0x20, { command: name });
+        this._cancelDelayedKinds([
+          ...CDROM_FILTER_KINDS, 'pauseComplete', 'stopComplete', 'initComplete',
+          'audioEnd', 'dataEnd',
+        ]);
+        this._stopAudioStream();
+        this.reading = false;
+        this.readingAudio = false;
+        this.cddaPlayback = false;
+        this.readCommand = null;
+        this.paused = false;
+        this.seeking = null;
+        this.positionLba = 0;
+        this.setlocLba = 0;
+        this.setlocPending = false;
+        this.lastSectorInfo = null;
+        this.lastSectorLba = null;
+        this.pendingDataSector = null;
+        this.dataActive = null;
+        this.counters.standbyCommands++;
+        const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
+          stage: 'ack', command: name, kind: 'status',
+        });
+        this.motorOn = false;
+        this.spinUpPending = true;
+        this.spinUpAt = this.cycles + CDROM_SPINUP_CYCLES;
+        this._queueSecond(
+          CDROM_IRQ.COMPLETE,
+          () => [this._status()],
+          { command: name, kind: 'standbyComplete' },
+          this.spinUpAt,
+        );
         return event;
       }
       case CDROM_COMMAND.SETLOC: {
@@ -1443,6 +1560,12 @@ export class PsxCdrom {
         this.lastSectorInfo = null;
         this.lastSectorLba = null;
         const target = this.setlocLba;
+        const distance = Math.abs(target - this.positionLba);
+        const seekDelay = CDROM_SEEK_DELAY_CYCLES
+          + Math.min(CDROM_SEEK_MAX_DISTANCE_CYCLES, distance * CDROM_SEEK_DISTANCE_CYCLES);
+        this.lastSeekDistance = distance;
+        this.counters.seekCommands++;
+        this.counters.seekDistanceTotal += distance;
         const track = target >= 0 && target < this.image.sectorCount
           ? this.image.trackForLba(target)
           : null;
@@ -1453,13 +1576,16 @@ export class PsxCdrom {
         const event = this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [firstStatus], {
           stage: 'ack', command: name, kind: 'status',
         });
-        const seekMeta = { command: name, kind: 'seekResult', targetLba: target, errorCode };
+        const seekMeta = {
+          command: name, kind: 'seekResult', targetLba: target, errorCode,
+          distance, delayCycles: seekDelay,
+        };
         this.seeking = { logical, targetLba: target, errorCode };
         this._queueSecond(
           errorCode === null ? CDROM_IRQ.COMPLETE : CDROM_IRQ.ERROR,
           () => (errorCode === null ? [this._status()] : [0x06, errorCode]),
           seekMeta,
-          this.cycles + CDROM_SEEK_DELAY_CYCLES,
+          this.cycles + seekDelay,
           () => this._seekOnPost(seekMeta),
         );
         return event;
@@ -1536,6 +1662,7 @@ export class PsxCdrom {
         if (!this.image) return this._firstError(0x80, { command: name });
         if (params.length !== 0) return this._firstError(0x20, { command: name });
         if (this.seeking) return this._firstError(0x80, { command: name });
+        this.counters.pauseCommands++;
         const oldStatus = this._status();
         this._stopAudioStream();
         this.reading = false;
@@ -1566,6 +1693,8 @@ export class PsxCdrom {
         this.paused = false;
         this.seeking = null;
         this.motorOn = false;
+        this.spinUpPending = false;
+        this.spinUpAt = Number.POSITIVE_INFINITY;
         this.positionLba = 0;
         this.setlocLba = 0;
         this.setlocPending = false;
@@ -1588,6 +1717,8 @@ export class PsxCdrom {
         if (params.length !== 0) return this._firstError(0x20, { command: name });
         this._cancelDelayedKinds(CDROM_FILTER_KINDS);
         this.motorOn = true;
+        this.spinUpPending = false;
+        this.spinUpAt = Number.POSITIVE_INFINITY;
         this.mode = CDROM_DEFAULT_MODE;
         this.shellOpen = false;
         this._stopAudioStream();
@@ -1640,6 +1771,9 @@ export class PsxCdrom {
       }
       case CDROM_COMMAND.SETMODE: {
         if (params.length !== 1) return this._firstError(0x20, { command: name });
+        const oldDouble = (this.mode & CDROM_MODE.DOUBLE_SPEED) !== 0;
+        const newDouble = (params[0] & CDROM_MODE.DOUBLE_SPEED) !== 0;
+        if (oldDouble !== newDouble) this.counters.doubleSpeedSwitches++;
         this.mode = params[0] & 0xff;
         this._flushRingForModeSwitch();
         return this._postResponse(CDROM_IRQ.ACKNOWLEDGE, [this._status()], {
@@ -1820,6 +1954,10 @@ export class PsxCdrom {
         cycles: Number(this.cycles) || 0,
         motorOn: !!this.motorOn,
         shellOpen: !!this.shellOpen,
+        shellLatch: !!this.shellLatch,
+        spinUpPending: !!this.spinUpPending,
+        spinUpAt: encodeCdNumber(this.spinUpAt),
+        lastSeekDistance: this.lastSeekDistance,
         mode: this.mode & 0xff,
         audioMuted: !!this.audioMuted,
         xaAdpcmMuted: !!this.xaAdpcmMuted,
@@ -1938,6 +2076,10 @@ export class PsxCdrom {
     this.cycles = num(state.cycles);
     this.motorOn = !!state.motorOn;
     this.shellOpen = !!state.shellOpen;
+    this.shellLatch = !!state.shellLatch;
+    this.spinUpPending = !!state.spinUpPending;
+    this.spinUpAt = state.spinUpAt === undefined ? Number.POSITIVE_INFINITY : decodeCdNumber(state.spinUpAt);
+    this.lastSeekDistance = count(state.lastSeekDistance);
     this.mode = num(state.mode) & 0xff;
     this.audioMuted = !!state.audioMuted;
     this.xaAdpcmMuted = !!state.xaAdpcmMuted;

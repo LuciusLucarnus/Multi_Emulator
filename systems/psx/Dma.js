@@ -70,6 +70,7 @@
  *   model choice; CHCR bit 24 auto-clears on completion and bit 28 on start.
  */
 import { PSX_RAM_SIZE } from './Memory.js';
+import { mdecMacroblockWords, mdecRasterWordIndex, MDEC_OUTPUT_DEPTH } from './Mdec.js';
 
 export const PSX_DMA_BASE = 0x1f801080;
 export const PSX_DMA_DPCR = 0x1f8010f0;
@@ -92,8 +93,8 @@ export const DMA_CHANNEL_NAMES = Object.freeze([
 ]);
 
 /** Channels whose transfers are implemented; all others are clear stubs. */
-export const DMA_IMPLEMENTED_CHANNELS = Object.freeze([2, 3, 4, 6]);
-export const DMA_STUB_CHANNELS = Object.freeze([0, 1, 5]);
+export const DMA_IMPLEMENTED_CHANNELS = Object.freeze([0, 1, 2, 3, 4, 6]);
+export const DMA_STUB_CHANNELS = Object.freeze([5]);
 
 /**
  * Round 49 DMA4 cycle model (CPU cycles at 33.8688 MHz):
@@ -155,6 +156,7 @@ export class PsxDma {
     this.gpu = options.gpu ?? null;
     this.spu = options.spu ?? null;
     this.cdrom = options.cdrom ?? null;
+    this.mdec = options.mdec ?? null;
     this.reset();
     if (this.gpu) {
       // GP1(04h) controls whether DMA2 may send words to GP0.
@@ -174,6 +176,12 @@ export class PsxDma {
     return this;
   }
 
+  /** Attach the MDEC after construction (DMA0 MDECin / DMA1 MDECout). */
+  setMdec(mdec) {
+    this.mdec = mdec ?? null;
+    return this;
+  }
+
   reset() {
     this.madr = new Uint32Array(DMA_CHANNEL_COUNT);
     this.bcr = new Uint32Array(DMA_CHANNEL_COUNT);
@@ -190,12 +198,16 @@ export class PsxDma {
     this.waitingForGpu = false;
     this.waitingForSpu = false;
     this.waitingForCdrom = false;
+    this.waitingForMdec = [false, false];
     this.spuActive = null;
     this.cdromResume = null;
+    this.mdecResume = [null, null];
     if (this.spu) this.spu.pauseTransferMachine = false;
     this.counters = {
       gpuBlocks: 0, spuWords: 0, spuBlocks: 0, spuTransfers: 0,
       spuBusConflicts: 0, spuCycles: 0, cdromWords: 0, cdromBlocks: 0, cdromTransfers: 0,
+      mdecInWords: 0, mdecInBlocks: 0, mdecInTransfers: 0,
+      mdecOutWords: 0, mdecOutBlocks: 0, mdecOutTransfers: 0,
     };
     this.orderingTable = { base: null, slotCount: 0, usedSlots: [], source: null };
     /** CPU RAM write history for the current frame (Round 47 CPU OT tracking). */
@@ -425,6 +437,8 @@ export class PsxDma {
       this._serviceChannel(DMA_CHANNEL.GPU);
       this._serviceChannel(DMA_CHANNEL.CDROM);
       this._serviceChannel(DMA_CHANNEL.SPU);
+      this._serviceChannel(DMA_CHANNEL.MDEC_IN);
+      this._serviceChannel(DMA_CHANNEL.MDEC_OUT);
       return;
     }
     if (off === 0x74) {
@@ -559,6 +573,10 @@ export class PsxDma {
     if ((this.chcr[channel] & DMA_CHCR.START) === 0) return;
     if (!this._channelEnabled(channel)) return; // waits for DPCR master enable
     switch (channel) {
+      case DMA_CHANNEL.MDEC_IN:
+      case DMA_CHANNEL.MDEC_OUT:
+        this._runMdec(channel);
+        break;
       case DMA_CHANNEL.OTC:
         this._runOtc();
         break;
@@ -1044,6 +1062,182 @@ export class PsxDma {
     }
   }
 
+  // ---- channels 0/1: MDECin / MDECout (Round 50) ---------------------------
+
+  _syncMdecResumeRegisters(channel, resume) {
+    this.madr[channel] = resume.address >>> 0;
+    if (resume.sync === 1) {
+      const blocksLeft = resume.blockCount - resume.block;
+      this.bcr[channel] = (((blocksLeft & 0xffff) << 16) | resume.blockSize) >>> 0;
+    } else {
+      this.bcr[channel] = (this.bcr[channel] & 0xffff0000) | (resume.blockSize & 0xffff);
+    }
+  }
+
+  _runMdec(channel) {
+    const isOut = channel === DMA_CHANNEL.MDEC_OUT;
+    let chcr = this.chcr[channel] >>> 0;
+    const sync = (chcr >>> 9) & 3;
+    const direction = chcr & 1;
+    if (!this.mdec) {
+      this._stub(channel, 'no MDEC is connected');
+      this.chcr[channel] = (chcr & ~(DMA_CHCR.START | DMA_CHCR.TRIGGER)) >>> 0;
+      return;
+    }
+    // PSX-SPX: MDECin direction must be 1 (RAM->MDEC), MDECout direction 0.
+    if (isOut ? direction !== 0 : direction !== 1) {
+      this._stub(channel, isOut
+        ? 'MDECout direction must be 0 (MDEC->RAM)'
+        : 'MDECin direction must be 1 (RAM->MDEC)');
+      this.chcr[channel] = (chcr & ~(DMA_CHCR.START | DMA_CHCR.TRIGGER)) >>> 0;
+      return;
+    }
+    if (sync === 2 || sync === 3) {
+      this._stub(channel, sync === 2 ? 'linked list mode (SyncMode 2) is not implemented' : 'reserved SyncMode 3 is not implemented');
+      this.chcr[channel] = (chcr & ~(DMA_CHCR.START | DMA_CHCR.TRIGGER)) >>> 0;
+      return;
+    }
+    const request = isOut ? this.mdec.hasOutputRequest() : this.mdec.hasInputRequest();
+    if (!request) {
+      // Wait for DREQ0/DREQ1 (parameters complete or decoded output ready).
+      this.waitingForMdec[channel] = true;
+      this.lastMessage = isOut
+        ? 'DMA channel 1 (MDECout) waits for MDEC output (DREQ1/MDEC1.29)'
+        : 'DMA channel 0 (MDECin) waits for MDEC parameter request (DREQ0/MDEC1.30)';
+      return;
+    }
+    this.waitingForMdec[channel] = false;
+    if (!this.mdecResume[channel]) {
+      const step = (chcr & DMA_CHCR.STEP_BACKWARD) !== 0 ? -4 : 4;
+      const bcr = this.bcr[channel] >>> 0;
+      let resume;
+      if (sync === 0) {
+        const wordCount = (bcr & 0xffff) || 0x10000;
+        resume = {
+          sync: 0,
+          step,
+          startAddress: this.madr[channel] & 0xffffff,
+          address: this.madr[channel] & 0xffffff,
+          wordCount,
+          wordsDone: 0,
+          blockSize: wordCount,
+          blockCount: 1,
+          block: 0,
+          wordInBlock: 0,
+          perSlice: (this.dicr & (1 << (DMA_DICR.MASK_SHIFT + channel))) !== 0,
+        };
+      } else {
+        const blockSize = (bcr & 0xffff) || 0x10000;
+        const blockCount = ((bcr >>> 16) & 0xffff) || 0x10000;
+        resume = {
+          sync: 1,
+          step,
+          startAddress: this.madr[channel] & 0xffffff,
+          address: this.madr[channel] & 0xffffff,
+          wordCount: blockSize * blockCount,
+          wordsDone: 0,
+          blockSize,
+          blockCount,
+          block: 0,
+          wordInBlock: 0,
+          perSlice: (this.dicr & (1 << (DMA_DICR.MASK_SHIFT + channel))) !== 0,
+        };
+      }
+      this.mdecResume[channel] = resume;
+      chcr &= ~DMA_CHCR.TRIGGER;
+      this.chcr[channel] = chcr >>> 0;
+    }
+    const resume = this.mdecResume[channel];
+    const depth = this.mdec.depth & 3;
+    const color = depth === MDEC_OUTPUT_DEPTH.BPP24 || depth === MDEC_OUTPUT_DEPTH.BPP15;
+    const macroWords = mdecMacroblockWords(depth);
+    for (;;) {
+      if (isOut && !this.mdec.hasOutputRequest()) {
+        this._syncMdecResumeRegisters(channel, resume);
+        this.waitingForMdec[channel] = true;
+        this.lastMessage = 'DMA channel 1 (MDECout) waits for more MDEC output (DREQ1)';
+        return;
+      }
+      if (!isOut && !this.mdec.hasInputRequest()) {
+        this._syncMdecResumeRegisters(channel, resume);
+        this.waitingForMdec[channel] = true;
+        this.lastMessage = 'DMA channel 0 (MDECin) waits for MDEC parameters (DREQ0)';
+        return;
+      }
+      if (resume.address >= DMA_RAM_WINDOW) {
+        this.madr[channel] = resume.address >>> 0;
+        this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+        this.mdecResume[channel] = null;
+        this._raiseBusError(channel, resume.address);
+        return;
+      }
+      let destAddress = resume.address & ~3;
+      if (isOut && resume.step > 0 && color) {
+        const wordInMacro = resume.wordsDone % macroWords;
+        const macroStart = ((resume.startAddress + Math.floor(resume.wordsDone / macroWords) * macroWords * 4) & 0xffffff);
+        const rasterOffset = mdecRasterWordIndex(wordInMacro, depth);
+        destAddress = (macroStart + rasterOffset * 4) & 0xffffff;
+        if (destAddress >= DMA_RAM_WINDOW) {
+          this.madr[channel] = destAddress;
+          this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+          this.mdecResume[channel] = null;
+          this._raiseBusError(channel, destAddress);
+          return;
+        }
+      }
+      if (isOut) {
+        const word = this.mdec.read32(0) >>> 0;
+        this._ramWrite32(destAddress, word);
+        this.counters.mdecOutWords++;
+      } else {
+        const word = this._ramRead32(resume.address & ~3);
+        this.mdec.write32(0, word);
+        this.counters.mdecInWords++;
+      }
+      resume.address = (resume.address + resume.step) & 0xffffff;
+      resume.wordsDone++;
+      resume.wordInBlock++;
+      if (resume.sync === 0) {
+        if (resume.wordInBlock >= resume.wordCount) {
+          this.madr[channel] = resume.address >>> 0;
+          this.bcr[channel] = (this.bcr[channel] & 0xffff0000) | (resume.blockSize & 0xffff);
+          if (isOut) {
+            this.counters.mdecOutBlocks += 1;
+            this.counters.mdecOutTransfers += 1;
+          } else {
+            this.counters.mdecInBlocks += 1;
+            this.counters.mdecInTransfers += 1;
+          }
+          this.mdecResume[channel] = null;
+          this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+          this._setChannelFlag(channel);
+          return;
+        }
+        continue;
+      }
+      if (resume.wordInBlock >= resume.blockSize) {
+        this.madr[channel] = resume.address >>> 0;
+        if (isOut) this.counters.mdecOutBlocks += 1;
+        else this.counters.mdecInBlocks += 1;
+        const blocksLeft = resume.blockCount - resume.block - 1;
+        this.bcr[channel] = (((blocksLeft & 0xffff) << 16) | resume.blockSize) >>> 0;
+        if (resume.perSlice) this._setChannelFlag(channel);
+        resume.block++;
+        resume.wordInBlock = 0;
+        if (resume.block >= resume.blockCount) {
+          this.madr[channel] = resume.address >>> 0;
+          this.bcr[channel] = resume.blockSize & 0xffff;
+          if (isOut) this.counters.mdecOutTransfers += 1;
+          else this.counters.mdecInTransfers += 1;
+          this.mdecResume[channel] = null;
+          this.chcr[channel] = (this.chcr[channel] & ~DMA_CHCR.START) >>> 0;
+          this._setChannelFlag(channel);
+          return;
+        }
+      }
+    }
+  }
+
   /** Versioned DMA block: channel registers, DICR/IRQ state, counters and OT tracker. */
   saveState() {
     return {
@@ -1065,8 +1259,11 @@ export class PsxDma {
         waitingForGpu: this.waitingForGpu,
         waitingForSpu: this.waitingForSpu,
         waitingForCdrom: this.waitingForCdrom,
+        waitingForMdec: this.waitingForMdec.map(Boolean),
+        mdec: this.mdec ? this.mdec.saveState() : null,
         spuActive: this.spuActive ? { ...this.spuActive } : null,
         cdromResume: this.cdromResume ? { ...this.cdromResume } : null,
+        mdecResume: this.mdecResume.map((entry) => (entry ? { ...entry } : null)),
         counters: { ...this.counters },
         orderingTable: this.getOrderingTable(),
       },
@@ -1112,8 +1309,16 @@ export class PsxDma {
     this.waitingForGpu = !!state.waitingForGpu;
     this.waitingForSpu = !!state.waitingForSpu;
     this.waitingForCdrom = !!state.waitingForCdrom;
+    this.waitingForMdec = [0, 1].map((index) => !!state.waitingForMdec?.[index]);
+    if (this.mdec) {
+      if (state.mdec && typeof state.mdec === 'object') this.mdec.loadState(state.mdec);
+      else this.mdec.reset();
+    }
     this.spuActive = state.spuActive && typeof state.spuActive === 'object' ? { ...state.spuActive } : null;
     this.cdromResume = state.cdromResume && typeof state.cdromResume === 'object' ? { ...state.cdromResume } : null;
+    this.mdecResume = [0, 1].map((index) => (state.mdecResume?.[index] && typeof state.mdecResume[index] === 'object'
+      ? { ...state.mdecResume[index] }
+      : null));
     this._setSpuReadPause(!!(this.spuActive && this.spuActive.direction === 0));
     const counters = state.counters && typeof state.counters === 'object' ? state.counters : {};
     this.counters = {
@@ -1126,6 +1331,12 @@ export class PsxDma {
       cdromWords: Math.max(0, Math.trunc(num(counters.cdromWords))),
       cdromBlocks: Math.max(0, Math.trunc(num(counters.cdromBlocks))),
       cdromTransfers: Math.max(0, Math.trunc(num(counters.cdromTransfers))),
+      mdecInWords: Math.max(0, Math.trunc(num(counters.mdecInWords))),
+      mdecInBlocks: Math.max(0, Math.trunc(num(counters.mdecInBlocks))),
+      mdecInTransfers: Math.max(0, Math.trunc(num(counters.mdecInTransfers))),
+      mdecOutWords: Math.max(0, Math.trunc(num(counters.mdecOutWords))),
+      mdecOutBlocks: Math.max(0, Math.trunc(num(counters.mdecOutBlocks))),
+      mdecOutTransfers: Math.max(0, Math.trunc(num(counters.mdecOutTransfers))),
     };
     if (state.orderingTable && typeof state.orderingTable === 'object') {
       this.setOrderingTable(state.orderingTable);

@@ -54,6 +54,7 @@
  *   in `lastMessage`/`stubMessages` and increment `stubAccesses`.
  */
 import { Pads, PAD_HIZ_BYTE } from './Pads.js';
+import { MemoryCard, MEMORY_CARD_ADDRESS } from './MemoryCard.js';
 
 /** Versioned SIO save-state block (Round 47, save-state v5). */
 export const SIO_SAVE_STATE_SYSTEM = 'PSX';
@@ -127,6 +128,14 @@ export class PsxSio {
    */
   constructor(options = {}) {
     this.pads = options.pads ?? new Pads();
+    // Round 50: one memory card per controller port; port 1 has a card, port 2 is empty.
+    if (Array.isArray(options.cards)) {
+      this.cards = [0, 1].map((index) => (options.cards[index] instanceof MemoryCard
+        ? options.cards[index]
+        : options.cards[index] ? new MemoryCard(options.cards[index]) : null));
+    } else {
+      this.cards = [new MemoryCard(), null];
+    }
     this.onIrqLine = typeof options.onIrqLine === 'function' ? options.onIrqLine : () => {};
     this.lastMessage = '';
     this.stubMessages = [];
@@ -135,6 +144,9 @@ export class PsxSio {
     this.ignoredTransfers = 0;
     this.acks = 0;
     this.bytesWritten = 0;
+    this.cardMissing = 0;
+    this.cardResponses = 0;
+    this.sessionDevice = null;
     this.lastExchange = null;
     this.reset();
   }
@@ -148,8 +160,12 @@ export class PsxSio {
     this.dsrTicks = 0;
     this.parityError = false;
     this.irqFlag = false;
+    this.sessionDevice = null;
     this.ignored8BitWrites = 0;
     this.ignored8BitReads = 0;
+    for (const card of this.cards ?? []) {
+      if (card) card.resetSession();
+    }
     this.onIrqLine(false);
     return this;
   }
@@ -162,6 +178,10 @@ export class PsxSio {
     this.pending = null;
     this.dsrTicks = 0;
     this.parityError = false;
+    this.sessionDevice = null;
+    for (const card of this.cards ?? []) {
+      if (card) card.resetSession();
+    }
     this._setIrqFlag(false);
   }
 
@@ -221,8 +241,33 @@ export class PsxSio {
     if (!pending) return;
     this.transfers++;
     const pad = this.pads.get(pending.port);
-    let result = { response: PAD_HIZ_BYTE, ack: false, addressed: false };
-    if (pad && typeof pad.exchange === 'function') result = pad.exchange(pending.byte);
+    const card = this.cards?.[pending.port] ?? null;
+    // Round 50: session routing. The first byte 81h addresses a memory card;
+    // any other first byte selects the controller pad for the whole session.
+    if (this.sessionDevice === null) {
+      if (pending.byte === MEMORY_CARD_ADDRESS) {
+        this.sessionDevice = 'card';
+        if (card) {
+          card.resetSession();
+          // resetSession clears the protocol state; replay this first byte.
+        }
+      } else {
+        this.sessionDevice = 'pad';
+      }
+    }
+    let result;
+    if (this.sessionDevice === 'card') {
+      if (card) {
+        result = card.exchange(pending.byte);
+        this.cardResponses++;
+      } else {
+        result = { response: 0xff, ack: false, addressed: false, device: 'card-missing' };
+        this.cardMissing++;
+      }
+    } else {
+      result = { response: PAD_HIZ_BYTE, ack: false, addressed: false, device: 'pad' };
+      if (pad && typeof pad.exchange === 'function') result = pad.exchange(pending.byte);
+    }
     this._pushRx(result.response & 0xff);
     this.lastExchange = { sent: pending.byte, port: pending.port, ...result };
     if (result.ack) {
@@ -273,8 +318,14 @@ export class PsxSio {
     if (oldSelect && !newSelect) {
       // Deselect aborts a pending byte (model assumption).
       this.pending = null;
+      const card = this.cards?.[(this.ctrl & SIO_CTRL.PORT_SELECT) !== 0 ? 1 : 0] ?? null;
+      if (card) card.resetSession();
+      this.sessionDevice = null;
     } else if (!oldSelect && newSelect) {
       this.pads.beginSession(port);
+      const card = this.cards?.[port] ?? null;
+      if (card) card.resetSession();
+      this.sessionDevice = null;
     }
   }
 
@@ -439,6 +490,10 @@ export class PsxSio {
         ignoredTransfers: this.ignoredTransfers,
         acks: this.acks,
         bytesWritten: this.bytesWritten,
+        cardMissing: this.cardMissing,
+        cardResponses: this.cardResponses,
+        sessionDevice: this.sessionDevice,
+        cards: (this.cards ?? []).map((card) => (card ? card.saveState() : null)),
         lastExchange: this.lastExchange ? JSON.parse(JSON.stringify(this.lastExchange)) : null,
       },
     };
@@ -489,6 +544,20 @@ export class PsxSio {
     this.ignoredTransfers = count(state.ignoredTransfers);
     this.acks = count(state.acks);
     this.bytesWritten = count(state.bytesWritten);
+    this.cardMissing = count(state.cardMissing);
+    this.cardResponses = count(state.cardResponses);
+    this.sessionDevice = state.sessionDevice === 'card' || state.sessionDevice === 'pad' ? state.sessionDevice : null;
+    if (Array.isArray(state.cards)) {
+      this.cards = [0, 1].map((index) => {
+        const cardState = state.cards[index];
+        if (cardState === undefined && index === 1) return null;
+        if (!cardState) return index === 1 ? null : new MemoryCard();
+        return new MemoryCard().loadState(cardState);
+      });
+    } else {
+      // Old v5 states without cards: power-on default card on port 1, empty port 2.
+      this.cards = [new MemoryCard(), null];
+    }
     this.lastExchange = state.lastExchange && typeof state.lastExchange === 'object'
       ? JSON.parse(JSON.stringify(state.lastExchange))
       : null;

@@ -388,7 +388,7 @@ test('Round 48 DMA4 errors/stubs: bus error, reserved modes, no SPU, step backwa
   const oldDma = new PsxDma({ bus: sys.bus, spu });
   assert.equal(oldDma.loadState(legacy), true);
   assert.equal(oldDma.waitingForSpu, false);
-  assert.deepEqual(oldDma.counters, { gpuBlocks: 3, spuWords: 0, spuBlocks: 0, spuTransfers: 0, spuBusConflicts: 0, spuCycles: 0, cdromWords: 0, cdromBlocks: 0, cdromTransfers: 0 });
+  assert.deepEqual(oldDma.counters, { gpuBlocks: 3, spuWords: 0, spuBlocks: 0, spuTransfers: 0, spuBusConflicts: 0, spuCycles: 0, cdromWords: 0, cdromBlocks: 0, cdromTransfers: 0, mdecInWords: 0, mdecInBlocks: 0, mdecInTransfers: 0, mdecOutWords: 0, mdecOutBlocks: 0, mdecOutTransfers: 0 });
 
   // System save-state stays version 5 with 15 blocks (new fields inside existing blocks).
   assert.equal(PSX_SAVE_STATE_VERSION, 5);

@@ -66,7 +66,7 @@ test('Round 44/39 catalog check: frontend catalog counts 315 = 315 (96 PSX), R48
   }
 
   const output = execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-rom-catalog.mjs')], { encoding: 'utf8' });
-  assert.match(output, /ROM catalog OK: 328 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 328 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 109 PSX\), 0 missing, 0 extra\./);
+  assert.match(output, /ROM catalog OK: 331 files in tests\/roms\/ \+ tests\/psx\/bins\/ \+ tests\/psx\/programs\/ = 331 catalog entries \(113 NES, 83 GB, 23 SMS\/GG, 112 PSX\), 0 missing, 0 extra\./);
 
   const script = readFileSync(join(ROOT, 'scripts', 'check-rom-catalog.mjs'), 'utf8');
   assert.ok(!script.includes('CORE_ONLY_PSX_PROGRAMS'));

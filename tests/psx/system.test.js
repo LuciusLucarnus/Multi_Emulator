@@ -18,7 +18,7 @@ function systemWithNops() {
 test('Round 40/41/42 system: bus maps GPU, DMA, INTC, SIO, timers, SPU and CD-ROM at the documented physical ranges', () => {
   const sys = new PsxSystem();
   const names = sys.bus.regions.map((region) => region.name).sort();
-  assert.deepEqual(names, ['cdrom', 'dma', 'gpu', 'intc', 'sio', 'spu', 'timers']);
+  assert.deepEqual(names, ['cdrom', 'dma', 'gpu', 'intc', 'mdec', 'modelhooks', 'sio', 'spu', 'timers']);
   assert.equal(PSX_CDROM_BASE, 0x1f801800);
   assert.equal(PSX_CDROM_END, 0x1f801803);
   assert.equal(sys.bus.findRegion(0x1f801800, 1)?.name, 'cdrom');

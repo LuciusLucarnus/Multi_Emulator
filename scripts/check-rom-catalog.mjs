@@ -53,6 +53,12 @@
  * the frontend-compatible includeDebug check stays 318 = 318 (99 PSX), and
  * the CLI (includeDebug + includeRound47Debug + includeRound48Audio) compares
  * 323 = 323 (113 NES, 83 GB, 23 SMS/GG, 104 PSX).
+ *
+ * Round 50 adds 3 PSX programs (mdec-decode.hex, cd-shell-door.hex,
+ * memcard-roundtrip.hex) in systems/psx/tools/round50-catalog.js.
+ * PSX_ROUND50_CATALOG is attached only with includeRound50: true; the default
+ * and frontend-compatible checks hide those files, the CLI (all flags)
+ * compares 331 = 331 (113 NES, 83 GB, 23 SMS/GG, 112 PSX).
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -61,6 +67,7 @@ import { ROM_CATALOG } from '../frontend/src/rom-catalog.js';
 import { PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG } from '../systems/psx/tools/debug-catalog.js';
 import { PSX_CD_AUDIO_CATALOG } from '../systems/psx/tools/cd-audio-catalog.js';
 import { PSX_ROUND49_CATALOG } from '../systems/psx/tools/round49-catalog.js';
+import { PSX_ROUND50_CATALOG } from '../systems/psx/tools/round50-catalog.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_ROM_DIR = join(ROOT, 'tests', 'roms');
@@ -72,6 +79,7 @@ const DEBUG_PROGRAM_PATTERN = /^psx\/programs\/dbg-.*\.hex$/i;
 const DEBUG_R47_PROGRAM_PATTERN = /^psx\/programs\/dbg-(irq|cpuot)\.hex$/i;
 const ROUND48_AUDIO_PROGRAM_PATTERN = /^psx\/programs\/(cd-xa|cd-cdda|dma4)\.hex$/i;
 const ROUND49_PROGRAM_PATTERN = /^psx\/programs\/(edcecc-error|subchannel-q|ring-overflow|dma3|dma4-timing)\.hex$/i;
+const ROUND50_PROGRAM_PATTERN = /^psx\/programs\/(mdec-decode|cd-shell-door|memcard-roundtrip)\.hex$/i;
 
 /**
  * The 16 Round-35 SMS/GG test ROMs. They are part of ROM_CATALOG since
@@ -136,6 +144,7 @@ export function checkRomCatalog({
   includeRound47Debug = false,
   includeRound48Audio = false,
   includeRound49 = false,
+  includeRound50 = false,
 } = {}) {
   // ROM_CATALOG contains every test ROM (including the 16 Round-35 SMS/GG,
   // the three Round-36 NES, the five PSX foundation programs in tests/psx/bins
@@ -148,13 +157,15 @@ export function checkRomCatalog({
   const attachDebug = includeDebug && catalog === ROM_CATALOG;
   const attachAudio = includeRound48Audio && catalog === ROM_CATALOG;
   const attachRound49 = includeRound49 && catalog === ROM_CATALOG;
-  const entries = attachDebug || attachAudio || attachRound49
+  const attachRound50 = includeRound50 && catalog === ROM_CATALOG;
+  const entries = attachDebug || attachAudio || attachRound49 || attachRound50
     ? [
       ...ROM_CATALOG,
       ...(attachDebug ? PSX_DEBUG_CATALOG : []),
       ...(attachDebug && includeRound47Debug ? PSX_DEBUG_R47_CATALOG : []),
       ...(attachAudio ? PSX_CD_AUDIO_CATALOG : []),
       ...(attachRound49 ? PSX_ROUND49_CATALOG : []),
+      ...(attachRound50 ? PSX_ROUND50_CATALOG : []),
     ]
     : catalog;
   let programFiles = scanRomFiles(psxProgramsDir, PSX_PATTERN)
@@ -163,6 +174,7 @@ export function checkRomCatalog({
   else if (!includeRound47Debug) programFiles = programFiles.filter((file) => !DEBUG_R47_PROGRAM_PATTERN.test(file));
   if (!includeRound48Audio) programFiles = programFiles.filter((file) => !ROUND48_AUDIO_PROGRAM_PATTERN.test(file));
   if (!includeRound49) programFiles = programFiles.filter((file) => !ROUND49_PROGRAM_PATTERN.test(file));
+  if (!includeRound50) programFiles = programFiles.filter((file) => !ROUND50_PROGRAM_PATTERN.test(file));
   const allPsxFiles = [
     ...scanRomFiles(psxDir, PSX_PATTERN).map((file) => `psx/${file}`),
     ...programFiles,
@@ -193,7 +205,7 @@ const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {
-  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true, includeRound49: true });
+  const result = checkRomCatalog({ includeDebug: true, includeRound47Debug: true, includeRound48Audio: true, includeRound49: true, includeRound50: true });
   if (!result.ok) {
     if (result.missing.length) console.error(`Missing from catalog (${result.missing.length}): ${result.missing.join(', ')}`);
     if (result.extra.length) console.error(`In catalog but not in tests/roms, tests/psx/bins or tests/psx/programs (${result.extra.length}): ${result.extra.join(', ')}`);

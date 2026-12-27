@@ -7,7 +7,8 @@
  * - Bus map: GPU 1F801810h-1F801817h, DMA 1F801080h-1F8010FFh,
  *   INTC 1F801070h-1F801077h, Timers 1F801100h-1F80112Fh,
  *   SIO 1F801040h-1F80105Fh, CD-ROM 1F801800h-1F801803h,
- *   SPU 1F801C00h-1F801FFFh.
+ *   SPU 1F801C00h-1F801FFFh, MDEC 1F801820h-1F801827h, model hook
+ *   1F801060h-1F801063h (door open/close, Round 50).
  * - Timer events call INTC.pulse(4/5/6); DMA's DICR bit 31 level drives
  *   INTC line 3 (DMA); SIO0 JOY_STAT.9/IRQ line drives INTC line 7 (/ACK);
  *   CD-ROM IRQ2 level (HINTMSK & HINTSTS != 0) drives INTC source 2; the
@@ -69,6 +70,7 @@ import {
   GPU_FRAME_HASH_ALGORITHM,
 } from './Gpu.js';
 import { PsxDma } from './Dma.js';
+import { PsxMdec, PSX_MDEC_BASE, PSX_MDEC_END } from './Mdec.js';
 import { PsxTimers } from './Timers.js';
 import { PsxIntc, PSX_INTC_BASE, PSX_INTC_END } from './Interrupt.js';
 import { Pads } from './Pads.js';
@@ -89,7 +91,10 @@ export const PSX_DMA_BASE = 0x1f801080;
 export const PSX_DMA_END = 0x1f8010ff;
 export const PSX_TIMERS_BASE = 0x1f801100;
 export const PSX_TIMERS_END = 0x1f80112f;
-export { PSX_CDROM_BASE, PSX_CDROM_END, PSX_SPU_BASE, PSX_SPU_END };
+/** Round 50 model hook register: bit0/1 door open/close (W), shell/motor status (R). */
+export const PSX_MODEL_HOOK_BASE = 0x1f801060;
+export const PSX_MODEL_HOOK_END = 0x1f801063;
+export { PSX_CDROM_BASE, PSX_CDROM_END, PSX_SPU_BASE, PSX_SPU_END, PSX_MDEC_BASE, PSX_MDEC_END };
 
 /**
  * System save-state version 5 (Round 47): adds timers, intc, pads, sio and
@@ -190,8 +195,12 @@ export class PsxSystem {
     this.spu = options.spu ?? new PsxSpu({
       onIrqLine: (active) => this.intc.setLine(9, active),
     });
-    this.dma = options.dma ?? new PsxDma({ bus: this.bus, gpu: this.gpu, spu: this.spu });
+    this.mdec = options.mdec ?? new PsxMdec();
+    this.dma = options.dma ?? new PsxDma({ bus: this.bus, gpu: this.gpu, spu: this.spu, mdec: this.mdec });
     if (this.dma && typeof this.dma.setSpu === 'function' && !this.dma.spu) this.dma.setSpu(this.spu);
+    if (this.dma && typeof this.dma.setMdec === 'function' && !this.dma.mdec) this.dma.setMdec(this.mdec);
+    this.mdec.onInputRequest = () => { if (this.dma) this.dma._serviceChannel(0); };
+    this.mdec.onOutputReady = () => { if (this.dma) this.dma._serviceChannel(1); };
     this.cdrom = options.cdrom ?? new PsxCdrom({
       onIrqLine: (active) => this.intc.setLine(2, active),
     });
@@ -273,6 +282,32 @@ export class PsxSystem {
       if (existing) return;
       this.bus.mapRegion(start, end, device, name);
     };
+    const cdrom = this.cdrom;
+    this.modelHooks = {
+      read8: (offset) => (((Number(offset) >>> 0) & 3) === 0 ? cdrom.shellStatus() : 0),
+      read16: (offset) => (((Number(offset) >>> 0) & 3) === 0 ? cdrom.shellStatus() : 0),
+      read32: (offset) => (((Number(offset) >>> 0) & 3) === 0 ? cdrom.shellStatus() : 0),
+      write8: (offset, physicalOrValue, maybeValue) => {
+        if (((Number(offset) >>> 0) & 3) !== 0) return;
+        const value = Number(maybeValue === undefined ? physicalOrValue : maybeValue) & 0xff;
+        if ((value & 1) !== 0) cdrom.openShell();
+        if ((value & 2) !== 0) cdrom.closeShell();
+      },
+      write16: (offset, physicalOrValue, maybeValue) => {
+        if (((Number(offset) >>> 0) & 3) !== 0) return;
+        const value = Number(maybeValue === undefined ? physicalOrValue : maybeValue) & 0xff;
+        if ((value & 1) !== 0) cdrom.openShell();
+        if ((value & 2) !== 0) cdrom.closeShell();
+      },
+      write32: (offset, physicalOrValue, maybeValue) => {
+        if (((Number(offset) >>> 0) & 3) !== 0) return;
+        const value = Number(maybeValue === undefined ? physicalOrValue : maybeValue) & 0xff;
+        if ((value & 1) !== 0) cdrom.openShell();
+        if ((value & 2) !== 0) cdrom.closeShell();
+      },
+    };
+    map(PSX_MODEL_HOOK_BASE, PSX_MODEL_HOOK_END, this.modelHooks, 'modelhooks');
+    map(PSX_MDEC_BASE, PSX_MDEC_END, this.mdec, 'mdec');
     map(PSX_GPU_BASE, PSX_GPU_END, this.gpu, 'gpu');
     map(PSX_DMA_BASE, PSX_DMA_END, this.dma, 'dma');
     map(PSX_INTC_BASE, PSX_INTC_END, this.intc, 'intc');

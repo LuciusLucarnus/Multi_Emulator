@@ -1,66 +1,84 @@
-# PolyCore PSX – Handoff (Runde 49)
+# PolyCore PSX – Handoff (Runde 50)
 
-Stand: Branch `main`, Basis `ce21f7b` + Runde 49. Geltungsbereich: nur
+Stand: Branch `main`, Basis `716219b` + Runde 50. Geltungsbereich: nur
 `systems/psx/`, `tests/psx/` (Tests, Programme, Image) und
 `scripts/check-rom-catalog.mjs`; kein Frontend, kein Debugger, kein GB/NES.
 
-## Was Runde 49 gebracht hat
+## Was Runde 50 gebracht hat
 
-- **CD-Datenpfad:** `CdErrorCorrection.js` (EDC Poly `0xD8018001`, ECC P/Q
-  GF `0x11D`, Subchannel-Q 12 Byte mit CRC-16 `0x1021`), `CdImage.subchannelQ()`/
-  `verifySector()`/`locPBytes()`, Fehlerflag `CDROM_STATUS.ERROR` (Bit0) und
-  Zähler `edcErrors`, `eccErrors`, `sectorDataErrors`, `subchannelQCrcErrors`.
-- **8-Sektor-Ring:** `CDROM_RING_SECTORS=8`, Read-Ahead im Hintergrund,
-  Überlauf (`ringOverruns`, `ringSectorsSkipped`), Mode-/Filter-Flush
-  (`ringFlushes`), BFRD-Zähler (`bfrdReloads`, `bfrdMidSectorWrites`),
-  GetlocL nutzt den präsentierten Sektor (`lastSectorInfo` im Ring-Pfad).
-- **XA/CDDA-Resampling:** 4-Tap-Gauss mit `SPU_GAUSSIAN_TABLE`, Phase
-  `floor(frac*256)`, `>>15`, Clamp; Referenz in `psx-r48-cd-images.js`
-  identisch. R48-Golden-Audio-Hashes neu gesetzt (siehe README R49).
-- **DMA3:** CD-FIFO -> RAM, Burst/Block, wartet auf BFRD/DRQSTS
-  (`waitingForCdrom`, `cdromResume`), Zähler `cdromWords/Blocks/Transfers`.
-- **DMA4 getimt:** `DMA_SPU_WORD_CYCLES=4`, `DMA_SPU_BLOCK_OVERHEAD_CYCLES=16`,
-  `DMA_SPU_CONFLICT_CYCLES=2`, `dma.tick()` in `System.step()`,
-  Bus-Hook `Memory.onCpuBusAccess`, `spuCycles`, `spuBusConflicts`,
-  Per-Slice-DICR-Flags über Kanal-Maskenbit; `Spu.pauseTransferMachine`
-  verhindert doppeltes TSA-Fortschreiben bei DMA4-Lesung.
-- **R49-Assets:** `tools/psx-r49-cd-images.js` + `tests/psx/images/
-  polycore-r49-cd.img` (24 Sektoren, SHA-256 `93b7a8d9…129c5`),
-  `tools/psx-round49-test-bins.js` + 5 Programme (`edcecc-error.hex`,
-  `subchannel-q.hex`, `ring-overflow.hex`, `dma3.hex`, `dma4-timing.hex`),
-  `tools/round49-catalog.js`, `tests/psx/round49-datapath.test.js`.
+- **MDEC (`Mdec.js`):** vollständiger Decoder (RLE mit `FE00h`-Restart/EOB,
+  Zweipass-IDCT mit Standard-Scale-Tabelle, YUV->RGB, Ausgabe 4/8/24/15-Bit,
+  mono/colour), Register `1F801820/24` (Befehle 1/2/3, Reset, Enable/DREQ,
+  Status inkl. Tiefe/Busy/DREQ0/DREQ1/Blockzähler), Fehlerflag als Statusbit 22
+  plus `errorFlag`/`lastError`/Zähler bei truncateten/überlaufenden Streams
+  (kein Throw). DMA0/1 in `Dma.js` inkl. DREQ-Warten, DMA1-Raster-Reorder,
+  Zählern `mdecIn*/mdecOut*`; Stub nur noch Kanal 5.
+- **CD-Zugriffszeiten (`Cdrom.js`):** Shell-Öffnen/-Schließen über
+  Modell-Hook `1F801060h` (Write 1=open, 2=close; Read Status Bits offen/Latch/
+  Motor), Door-Bit 10h im Status, INT5 `status|01h,80h` bei offener Klappe
+  (Getstat bleibt erlaubt und hält das Bit), Close-Latch bis zum nächsten
+  Getstat, Spin-up/MotorOn 1200 Zyklen, Pause-ACK alter Status -> Complete
+  240 Zyklen, Stop ACK/Complete, Befehl `07h` Standby/MotorOn mit Fehler 20h
+  wenn Motor schon läuft, expliziter Seek `300 + min(4800, 32*Distanz)`
+  (Setloc/ReadN-Implicit-Seek und Pause-Delay 240 unverändert für R48/R49-
+  Goldens), 1x/2x-Sektorperiode 600/300, Zähler `shellOpens/Closes`,
+  `seekCommands/seekDistanceTotal`, `pauseCommands`, `standbyCommands`,
+  `doubleSpeedSwitches`.
+- **Memory Card (`MemoryCard.js`, `Sio.js`):** 128 KiB (1024 Sektoren × 128
+  Byte), Protokoll über JOY (Flag `81h`, Read `52h`, Write `57h`, GetID `53h`,
+  Dummy-/Adressbytes, Echo beim Schreiben, XOR-Prüfsumme `addrHi^addrLo^Daten`,
+  ACK1/ACK2, Endbytes `47h/4Eh/FFh`, ID-Bytes `5A 5D 5C 5D 04 00 00 80`,
+  Flag-Bit 3 nach erfolgreichem Schreiben gelöscht). Session-Routing im SIO:
+  erstes Byte `81h` -> Karte, sonst Pad; Port 1 Standardkarte, Port 2 leer ->
+  `FFh` ohne `/ACK` und Zähler `cardMissing/cardResponses`.
+- **R50-Assets:** `tools/psx-round50-test-bins.js` + 3 selbstprüfende Hex-
+  Programme (`mdec-decode.hex` mit VRAM-Ausschnitt-Golden-Hash, `cd-shell-door.hex`,
+  `memcard-roundtrip.hex`), `tools/round50-catalog.js`, Katalog-Flag
+  `includeRound50` (Default aus, Frontend-kompatibel 315/318; CLI mit allen
+  Flags 331 Dateien/112 PSX), Tests `tests/psx/round50-mdec.test.js`,
+  `round50-cd-timing.test.js`, `round50-memcard.test.js`. R49-Goldens
+  unverändert.
+- **Save-State:** bleibt System v5 / 15 Blöcke / Blockversion 1. MDEC-Zustand
+  in `dma.state.mdec` (+ `mdecResume`), Karten in `sio.state.cards`
+  (+ `sessionDevice`, `cardMissing`, `cardResponses`); alte Stände ohne diese
+  Felder laden mit Defaults (MDEC reset, leere Karte auf Port 1, Port 2 leer).
 
 ## Modellwerte in einem Blick
 
 | Bereich | Wert |
 |---|---|
-| Sektorperiode | 600 CPU-Zyklen (2x 300) |
-| Seek/Command/Second | 300 / 120 / 240 Zyklen |
-| Ringgröße | 8 Sektoren |
-| DMA4 Wort / Block / Konflikt | 4 / 16 / 2 Zyklen |
-| Q-Größe / CRC | 12 Byte / CRC-16 `0x1021`, big-endian Byte 9/10, Byte11=0 |
-| EDC / ECC | CRC-32 `0xD8018001` / RS GF(2^8) `0x11D` (P 86x24, Q 52x43) |
+| MDEC-Ausgabe | 4bpp 8, 8bpp 16, 24bpp 192, 15bpp 128 Wörter/Makroblock |
+| MDEC-Fehler | Statusbit 22 + `errorFlag`/Zähler, kein Throw |
+| CD-Shell | Öffnen/Schließen via `1F801060h`, Spin-up 1200 Zyklen |
+| CD-Seek | `300 + min(4800, 32*Distanz)` Zyklen |
+| CD-Geschwindigkeit | Sektorperiode 600 (1x) / 300 (2x) Zyklen |
+| Memory Card | 128 KiB, 1024×128 Byte, XOR-Prüfsumme, GetID fest |
 
-## Offen
+## Offen (Modellgrenzen)
 
-- Kein BIOS/HLE, keine fremden/echten Spiele-CDs, kein ISO9660; Form 2 nur
-  4-Byte-EDC-Prüfung (kein ECC).
-- Kein rohes P-W-Subchannel; Q wird aus Track/LBA synthetisiert.
-- DMA3 ohne Einzelzyklus-Timing; DMA4 ohne Chopping/CPU-Stall/Priorität/
-  FIFO-Backpressure; DMA2/6 weiter synchron.
-- XA-Emphasis, 8-Bit-XA und 25-Punkt-Zigzag bleiben Modellwerte.
-- Save-State bleibt System v5/15 Blöcke/Blockversion 1; neue Felder optional.
+- MDEC: keine 512-Zyklen/Block-Decodierzeit, kein 32-Wort-FIFO-Stall/33.-Wort-
+  Verlust, kein Stale-FIFO-Müll (Modell emittiert bei truncated einen Block und
+  setzt Fehlerflag), kein `fast_idct_core`, DMA0/1 synchron ohne Wort-Timing.
+- CD: Shell/Door nur Host-Operation über Hook, keine echte Tray-/Sensorzeit;
+  Timings bleiben Modellwerte (PSX-SPX-Messwerte viel größer); kein XA-
+  Emphasis/8-Bit-XA; 1x/2x wirkt auf die Sektorperiode, nicht auf Audio-Resampling.
+- Memory Card: kein Write-Protect-Tab, keine Schreibverschleiß-/Flash-Zeit,
+  keine Verzeichnis-/Blocksemantik, kein Hot-Plug-Timing; GetID fest.
+- Weiterhin kein BIOS/HLE, kein fremdes CD-Image, kein ISO9660; Save-State v5.
 
 ## Checks
 
-- `node --test tests/psx/*.test.js`
-- `node --test` (Root)
-- `npm run roms:check` (CLI 328/328, 109 PSX; Default bleibt 315/96)
+- `node --test tests/psx/*.test.js` (340/340)
+- `npm test` (Root, Alleinlauf)
+- `npm run roms:check` (CLI 331/331, 112 PSX; Default 315/96, Frontend 318/99)
 - `node scripts/statecheck.js`
-- `npm run compat -- tests/roms`
 - `npm run build`
-- Regenerieren: `node systems/psx/tools/psx-r49-cd-images.js`,
-  `node systems/psx/tools/psx-round49-test-bins.js`,
-  `node systems/psx/tools/psx-cd-images.js`,
-  `node systems/psx/tools/psx-r48-cd-images.js`,
-  `node systems/psx/tools/psx-round48-test-bins.js`
+
+## Regenerieren
+
+- `node systems/psx/tools/psx-round50-test-bins.js`
+- `node systems/psx/tools/psx-round49-test-bins.js`
+- `node systems/psx/tools/psx-r49-cd-images.js`
+- `node systems/psx/tools/psx-cd-images.js`
+- `node systems/psx/tools/psx-r48-cd-images.js`
+- `node systems/psx/tools/psx-round48-test-bins.js`

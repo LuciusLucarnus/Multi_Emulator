@@ -53,6 +53,18 @@ Fünf neue selbstprüfende Hex-Programme, ein 24-Sektor-Test-Image
 (`polycore-r49-cd.img`), `tools/round49-catalog.js` und `tests/psx/round49-datapath.test.js`
 gehören dazu. Save-State bleibt Version 5 mit 15 Blöcken und Blockversion 1
 (neue Felder sind optional mit Defaults).
+Runde 50 ergänzt Video- und Timing-Grundlagen: `Mdec.js` (RLE/IDCT,
+YUV->RGB, 4/8/24/15-Bit, Status/DREQ, Restart-Marker `FE00h`, Fehlerflag
+Statusbit 22, DMA0/DMA1 mit 16x16-Raster-Reorder), realistische
+CD-Zugriffszeiten in `Cdrom.js` (Shell/Door über Modell-Hook `1F801060h`,
+Door-Statusbits, distanzabhängiger Seek `300 + min(4800, 32*d)`, 1x/2x-Periode,
+Pause-/Standby-Übergänge mit IRQ-Bits, MotorOn), `MemoryCard.js` (128 KiB,
+Sektor-R/W, XOR-Prüfsumme, GetID, Fehlerantworten) über JOY in `Sio.js` sowie
+drei selbstprüfende Hex-Programme (`mdec-decode.hex`, `cd-shell-door.hex`,
+`memcard-roundtrip.hex`), `tools/round50-catalog.js` und
+`tests/psx/round50-*.test.js`. R49-Goldens bleiben unverändert; Save-State
+bleibt System v5/15 Blöcke/Blockversion 1, MDEC liegt in `dma.state.mdec`,
+Karten in `sio.state.cards`, alte Stände laden mit Defaults.
 Es gibt **kein BIOS, keine fremden CD-Images, keine fremden Dateien** und
 keine fremden Texturen; das einzige CD-Image ist ein selbst erzeugtes
 synthetisches Test-Image aus eigenen Bytes.
