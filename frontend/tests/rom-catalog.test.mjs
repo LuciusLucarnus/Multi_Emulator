@@ -16,6 +16,7 @@ import {
   accuracyCounts,
   romAccuracy,
   filterRomCatalog,
+  filterCdImages,
 } from '../src/rom-picker.js';
 import {
   NES_MAPPER_TABLE,
@@ -235,7 +236,7 @@ test('round 25: round-31 ROMs carry topic groups and short summaries for the ROM
     ['polycore-vrc7-fm.nes', 'audio'],
     ['polycore-mapper247-banking.nes', 'mapper'],
   ];
-  assert.deepEqual([...ROM_TOPICS], ['savestate', 'audio', 'spu', 'gte', '3d', 'debug', 'tlb', 'cache', 'mapper', 'mmc3', 'timing', 'mmc5']);
+  assert.deepEqual([...ROM_TOPICS], ['savestate', 'audio', 'spu', 'gte', '3d', 'debug', 'tlb', 'cache', 'mapper', 'mmc3', 'timing', 'mmc5', 'dma', 'cd', 'video', 'io', 'accuracy']);
   assert.deepEqual(TOPIC_LABEL_KEYS, {
     savestate: 'romPicker.topicSaveState',
     audio: 'romPicker.topicAudio',
@@ -249,6 +250,11 @@ test('round 25: round-31 ROMs carry topic groups and short summaries for the ROM
     mmc3: 'romPicker.topicMmc3',
     timing: 'romPicker.topicTiming',
     mmc5: 'romPicker.topicMmc5',
+    dma: 'romPicker.topicDma',
+    cd: 'romPicker.topicCd',
+    video: 'romPicker.topicVideo',
+    io: 'romPicker.topicIo',
+    accuracy: 'romPicker.topicAccuracy',
   });
   for (const file of ['spu-adsr.hex', 'spu-loop.hex', 'spu-noise.hex', 'spu-pitch.hex', 'spu-reverb.hex', 'spu-transfer.hex', 'spu-irq.hex']) {
     assert.equal(catalogEntry(file).topic, 'spu', `${file} grouped as Audio/SPU`);
@@ -990,4 +996,68 @@ test('round 46: frontend catalog adds the R52 SMS FM program with audio topic, D
   const smsGroup = filterRomCatalog(FRONTEND_ROM_CATALOG, { filter: 'sms' }).groups.find((g) => g.id === 'sms');
   assert.equal(smsGroup.total, 31);
   assert.ok(smsGroup.entries.some((e) => e.file === file));
+});
+
+test('round 47: picker searches name, topic and system, exposes topic chips data and counts X of 342', () => {
+  const all = filterRomCatalog(FRONTEND_ROM_CATALOG);
+  assert.equal(all.total, 342);
+  assert.equal(all.matches, 342);
+  assert.equal(all.topic, 'all');
+  assert.equal(all.topicCounts.all, 342);
+  assert.equal(all.topics.length, 17);
+  assert.equal(all.topicCounts.mmc5, 11);
+  assert.equal(all.topicCounts.gte, 26);
+  assert.equal(all.topicCounts.audio, 4);
+  assert.equal(all.topicCounts.dma, 3);
+  assert.equal(all.topicCounts.cd, 4);
+  assert.equal(all.topicCounts.video, 8);
+  assert.equal(all.topicCounts.io, 1);
+  assert.equal(all.topicCounts.accuracy, 3);
+
+  // Topic filter alone and combined with system, accuracy, query and R50 switch.
+  const mmc5 = filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'mmc5' });
+  assert.equal(mmc5.matches, 11);
+  assert.ok(mmc5.groups.every((g) => g.entries.every((e) => e.topic === 'mmc5')));
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'gte', filter: 'psx' }).matches, 26);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'gte', filter: 'nes' }).matches, 0);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'audio', filter: 'sms' }).matches, 1, 'only the R52 SMS FM program has topic audio on SMS');
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'audio', accuracy: 'exact' }).matches, 3);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'mmc5', query: 'exram' }).matches, 11);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'mmc5', query: 'multiplier' }).matches >= 1, true);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'mmc5', includeRound50: false }).matches, 11);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'nope' }).topic, 'all', 'unknown topic falls back to all');
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { topic: 'nope' }).matches, 342);
+
+  // A real search by display name, topic label/id and system words.
+  const filesFor = (query, options = {}) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query, ...options }).groups.flatMap((g) => g.entries.map((e) => e.file));
+  assert.ok(filesFor('YM2413-FM-Zusatzmodul').includes('polycore-r52-sms-fm.sms'));
+  assert.ok(filesFor('Save-State').includes('polycore-savestate-midframe.nes'));
+  assert.ok(filesFor('Grafik/Vektorrechnung').includes('gte-flags.hex'));
+  assert.ok(filesFor('MMC5').includes('polycore-mmc5.nes'));
+  assert.ok(filesFor('Sega Master System').includes('polycore-sms-demo.sms'));
+  assert.ok(filesFor('PlayStation').includes('alu.hex'));
+  assert.ok(filesFor('Video/VDP').includes('polycore-r51-sms-graphics1.sms'));
+  assert.ok(filesFor('Genauigkeit').length >= 3);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { query: 'Sega Master System' }).matches, 31);
+  assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { query: 'mmc5', topic: 'mmc5' }).matches >= 11, true);
+
+  // Topic chips switch the CD image section off (images have no topic).
+  assert.equal(filterCdImages(FRONTEND_CD_IMAGE_CATALOG, { topic: 'all' }).length, 3);
+  assert.equal(filterCdImages(FRONTEND_CD_IMAGE_CATALOG, { topic: 'gte' }).length, 0);
+
+  // UI wiring: toggle + popover, 44 px touch targets, status counter.
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const id of ['rom-picker-topic-bar', 'rom-picker-topic-toggle', 'rom-picker-topics']) {
+    assert.ok(html.includes(`id="${id}"`), `picker ${id} present`);
+  }
+  assert.match(html, /id="rom-picker-topic-toggle"[^>]*aria-controls="rom-picker-topics"/);
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.rom-picker-topics \{[^}]*flex-wrap: wrap/);
+  assert.doesNotMatch(css, /\.rom-picker-topics \{[^}]*overflow-x: auto/);
+  assert.match(css, /\.rom-picker-chip,\s*\n\.mapper-filter-chip \{[^}]*min-height: 44px/);
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  for (const term of ['romPickerTopicToggle', 'romPickerTopics', 'data-topic', 'pickerTopic', 'pickerFilter', 'TOPIC_LABEL_KEYS']) {
+    assert.ok(app.includes(term), `app.js wires ${term}`);
+  }
+  assert.match(app, /TOPIC_LABEL_KEYS,[^}]*\} from '\.\/rom-picker\.js'/s, 'app.js imports the topic label keys');
 });

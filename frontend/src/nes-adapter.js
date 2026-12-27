@@ -135,6 +135,25 @@ function clamp01(value) {
   return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
 }
 
+// Round 47: PPU debug fields that come straight from the core (no guesses).
+// The sprite-0 hit flag is $2002 bit 6; the core does not record the hit
+// scanline/dot, so those fields stay null unless a core provides them.
+function nesPpuDebugFields(ppu) {
+  const hitLine = Number.isFinite(ppu.sprite0HitLine)
+    ? ppu.sprite0HitLine
+    : (Number.isFinite(ppu.sprite0Line) ? ppu.sprite0Line : null);
+  const hitDot = Number.isFinite(ppu.sprite0HitDot)
+    ? ppu.sprite0HitDot
+    : (Number.isFinite(ppu.sprite0Dot) ? ppu.sprite0Dot : null);
+  return {
+    sprite0Hit: (ppu.status & 0x40) !== 0,
+    sprite0HitLine: hitLine,
+    sprite0HitDot: hitDot,
+    left8Background: (ppu.mask & 0x02) !== 0,
+    left8Sprites: (ppu.mask & 0x04) !== 0,
+  };
+}
+
 const romLoader = new RomLoader();
 registerNesRomFormat(romLoader);
 
@@ -1078,6 +1097,7 @@ export class NesAdapter {
         x: ppu.x,
         w: ppu.w,
         mirroring: ppu.mirroring,
+        ...nesPpuDebugFields(ppu),
       },
     };
   }
@@ -1116,6 +1136,7 @@ export class NesAdapter {
       ctrl: ppu.ctrl,
       mask: ppu.mask,
       status: ppu.status,
+      ...nesPpuDebugFields(ppu),
       backgroundTable: (ppu.ctrl & 0x10) ? 0x1000 : 0x0000,
       spriteTable: (ppu.ctrl & 0x08) ? 0x1000 : 0x0000,
       spriteHeight: (ppu.ctrl & 0x20) ? 16 : 8,
@@ -1346,6 +1367,44 @@ export class NesAdapter {
       if (typeof apu.frameMode5 === 'boolean') out.frameMode5 = apu.frameMode5;
       if (Number.isFinite(apu.frameStep)) out.frameStep = apu.frameStep;
       if (apu.dmc && typeof apu.dmc.irqFlag === 'boolean') out.dmcIrq = apu.dmc.irqFlag;
+      // Round 47: pulse sweep target/mute and DMC length/address/DMA halt
+      // state, copied only when the live core provides them.
+      const pulseSnapshot = (channel) => {
+        if (!channel || typeof channel !== 'object') return null;
+        const pulse = {};
+        if (typeof channel.muted === 'boolean') pulse.muted = channel.muted;
+        if (typeof channel.sweepTarget === 'function') {
+          try {
+            const target = channel.sweepTarget();
+            if (Number.isFinite(target)) pulse.sweepTarget = Math.max(0, Math.trunc(target));
+          } catch {
+            // leave sweepTarget missing
+          }
+        } else if (Number.isFinite(channel.sweepTarget)) {
+          pulse.sweepTarget = Math.max(0, Math.trunc(channel.sweepTarget));
+        }
+        if (Number.isFinite(channel.period)) pulse.period = Math.trunc(channel.period);
+        return Object.keys(pulse).length ? pulse : null;
+      };
+      const p1 = pulseSnapshot(apu.pulse1);
+      if (p1) out.pulse1 = p1;
+      const p2 = pulseSnapshot(apu.pulse2);
+      if (p2) out.pulse2 = p2;
+      if (apu.dmc && typeof apu.dmc === 'object') {
+        const dmc = apu.dmc;
+        const snap = {};
+        if (Number.isFinite(dmc.bytesRemaining)) snap.length = Math.max(0, Math.trunc(dmc.bytesRemaining));
+        if (Number.isFinite(dmc.sampleLength)) snap.sampleLength = Math.max(0, Math.trunc(dmc.sampleLength));
+        if (Number.isFinite(dmc.currentAddress)) snap.address = Math.trunc(dmc.currentAddress) & 0xffff;
+        if (Number.isFinite(dmc.sampleAddress)) snap.sampleAddress = Math.trunc(dmc.sampleAddress) & 0xff;
+        if (typeof dmc.dmaActive === 'boolean') {
+          snap.dmaActive = dmc.dmaActive;
+          snap.dmaHaltCyclesRunning = dmc.dmaActive === true;
+        }
+        if (typeof dmc.dmaPending === 'boolean') snap.dmaPending = dmc.dmaPending;
+        if (Number.isFinite(dmc.lastDmaCycles)) snap.lastDmaCycles = Math.trunc(dmc.lastDmaCycles);
+        if (Object.keys(snap).length) out.dmc = snap;
+      }
     }
     const cpu = this.nes && this.nes.cpu;
     if (cpu && typeof cpu === 'object') {

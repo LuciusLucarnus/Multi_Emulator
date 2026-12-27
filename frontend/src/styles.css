@@ -3419,6 +3419,55 @@ body.is-play-view .perf-overlay {
   outline-offset: 1px;
 }
 
+/* Round 47: topic chips live in a wrapping popover so the 342-entry list
+   keeps its height on 390×844 and nothing scrolls horizontally. */
+.rom-picker-topic-bar {
+  position: relative;
+  flex: none;
+  padding: 8px 20px 0;
+}
+
+.rom-picker-topic-toggle {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.rom-picker-topic-toggle::after {
+  content: ' ▾';
+  font-size: 10px;
+}
+
+.rom-picker-topic-toggle[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rom-picker-topics {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: calc(100% + 4px);
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: min(300px, calc(100dvh - 260px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #11151b;
+  box-shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.9);
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.rom-picker-topics[hidden] {
+  display: none;
+}
+
 .rom-picker-status {
   margin: 8px 20px 0;
   flex: none;
@@ -3725,6 +3774,16 @@ body.is-play-view .perf-overlay {
     padding: 8px 12px 0;
   }
 
+  .rom-picker-topic-bar {
+    padding: 8px 12px 0;
+  }
+
+  .rom-picker-topics {
+    left: 12px;
+    right: 12px;
+    max-height: min(280px, calc(100dvh - 220px));
+  }
+
   .rom-picker-status {
     margin: 6px 12px 0;
   }
@@ -3791,6 +3850,16 @@ body.is-play-view .perf-overlay {
   .rom-picker-chips {
     padding: 6px 12px 0;
     gap: 4px;
+  }
+
+  .rom-picker-topic-bar {
+    padding: 6px 12px 0;
+  }
+
+  .rom-picker-topics {
+    left: 12px;
+    right: 12px;
+    max-height: min(240px, calc(100dvh - 150px));
   }
 
   .rom-picker-status {

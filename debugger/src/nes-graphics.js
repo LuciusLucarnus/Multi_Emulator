@@ -483,19 +483,26 @@ export function nesCycleCounters(snap) {
   ];
 }
 
-/** Rows for the APU frame-IRQ reads and CPU IRQ-poll delay status (Round 36). */
+/** Rows for the APU status: frame counter mode/IRQ, pulse sweep/mute, DMC,
+ *  frame-IRQ reads and CPU IRQ-poll delay (Round 36 + Round 47). */
 export function apuIrqRows(mixer) {
   const NA = 'not available';
   if (!mixer || typeof mixer !== 'object') {
     return [
+      ['Frame counter mode', NA, 'APU frame counter mode (frameMode5): the core snapshot does not provide this field.'],
+      ['Frame IRQ', NA, 'APU frame sequencer flag, inhibit and mode (frameIrq, frameIrqInhibit, frameMode5).'],
+      ['Pulse 1 sweep', NA, 'Pulse 1 sweep target and mute flag (pulse1.sweepTarget, pulse1.muted): the core snapshot does not provide this field.'],
+      ['Pulse 2 sweep', NA, 'Pulse 2 sweep target and mute flag (pulse2.sweepTarget, pulse2.muted): the core snapshot does not provide this field.'],
+      ['DMC', NA, 'DMC remaining length, current address and DMA halt cycles (dmc.length, dmc.address, dmc.dmaHaltCyclesRunning): the core snapshot does not provide this field.'],
       ['Frame status reads', NA, `Pending $4015 frame-IRQ status reads (frameStatusReads): the core snapshot does not provide this field.`],
       ['IRQ poll delay', NA, `CPU IRQ-poll delay (irqPollDelayed): the core snapshot does not provide this field.`],
-      ['Frame IRQ', NA, 'APU frame sequencer flag, inhibit and mode (frameIrq, frameIrqInhibit, frameMode5).'],
     ];
   }
   const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
   const bool = (value) => (typeof value === 'boolean' ? value : null);
   const yesNo = (value) => (value === null ? NA : value ? 'yes' : 'no');
+  const hex3 = (value) => `$${value.toString(16).toUpperCase().padStart(3, '0')}`;
+  const hex4 = (value) => `$${(value & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`;
   const hasReads = Array.isArray(mixer.frameStatusReads);
   let readsValue = NA;
   if (hasReads) {
@@ -523,10 +530,51 @@ export function apuIrqRows(mixer) {
   const frameValue = frameIrq === null && frameInhibit === null && frameMode5 === null && frameStep === null
     ? NA
     : `flag ${yesNo(frameIrq)} · inhibit ${yesNo(frameInhibit)} · ${frameMode5 === null ? `mode ${NA}` : frameMode5 ? '5-step' : '4-step'} · step ${frameStep ?? NA}`;
+  const frameMode = frameMode5 === null ? NA : frameMode5 ? '5-step' : '4-step';
+  const frameModeDesc = frameMode5 === null
+    ? 'APU frame counter mode (frameMode5) is not available from the core snapshot.'
+    : `APU frame counter from the live core: $4017 bit 7 (frameMode5) selects the ${frameMode} sequencer · step ${frameStep ?? NA} · the 5-step mode raises no frame IRQ; the 4-step mode raises it at tick 29829`;
+  const pulseRow = (channel, label) => {
+    const pulse = mixer[channel];
+    const fallback = `${label} sweep target and mute flag (${channel}.sweepTarget, ${channel}.muted): the core snapshot does not provide this field.`;
+    if (!pulse || typeof pulse !== 'object') return [label, NA, fallback];
+    const target = num(pulse.sweepTarget);
+    const muted = bool(pulse.muted);
+    if (target === null && muted === null) return [label, NA, fallback];
+    const value = `target ${target === null ? NA : hex3(target)} · ${muted === null ? `mute ${NA}` : muted ? 'muted' : 'not muted'}`;
+    return [
+      label,
+      value,
+      `Pulse sweep target from ${channel}.sweepTarget() (current timer period shifted by the sweep shift/negate; pulse 1 uses one's-complement bias) · muted = the sweep unit silences the channel (period < 8 or target > $7FF) · target is a timer period, not a mix level`,
+    ];
+  };
+  const dmc = mixer.dmc && typeof mixer.dmc === 'object' ? mixer.dmc : null;
+  let dmcValue = NA;
+  if (dmc) {
+    const length = num(dmc.length);
+    const address = num(dmc.address);
+    const haltRunning = bool(dmc.dmaHaltCyclesRunning) ?? bool(dmc.dmaActive);
+    const pending = bool(dmc.dmaPending);
+    if (length !== null || address !== null || haltRunning !== null || pending === true) {
+      const parts = [];
+      parts.push(length === null ? `length ${NA}` : `length ${length} B`);
+      parts.push(address === null ? `address ${NA}` : `address ${hex4(address)}`);
+      parts.push(haltRunning === null ? `DMA halt ${NA}` : haltRunning ? 'DMA halt cycles running' : 'DMA halt cycles idle');
+      if (pending === true) parts.push('DMA pending');
+      dmcValue = parts.join(' · ');
+    }
+  }
+  const dmcDesc = dmc
+    ? `DMC channel from the live core: remaining bytes (length), current sample address and whether the CPU halt cycles of a DMC DMA are running (dmaHaltCyclesRunning) · DMC IRQ ${yesNo(dmcIrq)}`
+    : `DMC remaining length, current address and DMA halt cycles (dmc.length, dmc.address, dmc.dmaHaltCyclesRunning): the core snapshot does not provide this field.`;
   return [
+    ['Frame counter mode', frameMode, frameModeDesc],
+    ['Frame IRQ', frameValue, `APU frame sequencer from the live core: frameIrq flag, frameIrqInhibit, 4-step/5-step mode and step index · DMC IRQ ${yesNo(dmcIrq)}`],
+    pulseRow('pulse1', 'Pulse 1 sweep'),
+    pulseRow('pulse2', 'Pulse 2 sweep'),
+    ['DMC', dmcValue, dmcDesc],
     ['Frame status reads', readsValue, `Pending $4015 frame-IRQ status reads (frameStatusReads): each read takes effect at its cycle and clears the frame IRQ only when setAtRead is false. All status bits resolve at the read cycle via length clocks, the read-only DMC shadow (max 64 events) and the frame-IRQ window; this is a projection, not a full register-write replay (model note, not an error).`],
     ['IRQ poll delay', pollValue, `CPU IRQ-poll delay (irqPollDelayed): CLI, SEI and PLP delay the next IRQ poll by one instruction · CPU IRQ line ${yesNo(irqLine)} · APU IRQ output ${frameIrq === null && dmcIrq === null ? NA : (frameIrq && frameInhibit !== true) || dmcIrq ? 'asserted' : 'clear'}`],
-    ['Frame IRQ', frameValue, `APU frame sequencer from the live core: frameIrq flag, frameIrqInhibit, 4-step/5-step mode and step index · DMC IRQ ${yesNo(dmcIrq)}`],
   ];
 }
 
@@ -705,6 +753,26 @@ export function nesSystemRows(gfx) {
       `${typeof support.reason === 'string' && support.reason ? support.reason : 'no reason recorded'} · table 0–255: ${nesMapperSupportSummary(supportCounts)}`,
     ]
     : ['Mapper support', 'not available', 'mapperSupportInfo is not available from the snapshot'];
+  // Round 47: sprite-0 hit flag ($2002 bit 6) and the left-8-pixel PPUMASK
+  // mask (bits 1 and 2). The core does not record the hit scanline/dot, so a
+  // set hit says "not available" there instead of inventing a position.
+  const sprite0Hit = typeof gfx.sprite0Hit === 'boolean' ? gfx.sprite0Hit : null;
+  const sprite0Line = Number.isFinite(gfx.sprite0HitLine) ? gfx.sprite0HitLine : null;
+  const sprite0Dot = Number.isFinite(gfx.sprite0HitDot) ? gfx.sprite0HitDot : null;
+  let sprite0Value = 'not available';
+  if (sprite0Hit === false) sprite0Value = 'not set';
+  else if (sprite0Hit === true) {
+    sprite0Value = `set · line ${sprite0Line === null ? 'not available' : sprite0Line} · dot ${sprite0Dot === null ? 'not available' : sprite0Dot}`;
+  }
+  const leftBg = typeof gfx.left8Background === 'boolean'
+    ? gfx.left8Background
+    : (Number.isFinite(gfx.mask) ? (gfx.mask & 0x02) !== 0 : null);
+  const leftSprites = typeof gfx.left8Sprites === 'boolean'
+    ? gfx.left8Sprites
+    : (Number.isFinite(gfx.mask) ? (gfx.mask & 0x04) !== 0 : null);
+  const leftValue = leftBg === null && leftSprites === null
+    ? 'not available'
+    : `${leftBg === null ? 'BG not available' : leftBg ? 'BG shown' : 'BG hidden'} · ${leftSprites === null ? 'sprites not available' : leftSprites ? 'sprites shown' : 'sprites hidden'}`;
   return [
     ['Mapper', `${name} · #${idText}`, mapperDesc],
     supportRow,
@@ -718,6 +786,8 @@ export function nesSystemRows(gfx) {
     ['Mirroring', mirroring, `Nametable arrangement at $2000-$2FFF · PPU ctrl $${hex2(gfx.ctrl ?? 0)} · mask $${hex2(gfx.mask ?? 0)}`],
     ['Scroll', `X ${gfx.scrollX ?? 0} · Y ${gfx.scrollY ?? 0}`, `Coarse nametable ${gfx.scrollNtX ?? 0},${gfx.scrollNtY ?? 0} · background table $${hex4(gfx.backgroundTable ?? 0)} · sprite table $${hex4(gfx.spriteTable ?? 0)}`],
     ['Sprites', `${gfx.spriteHeight ?? 8} px`, `${gfx.spriteHeight === 16 ? '8×16' : '8×8'} sprites · OAM ${gfx.oam ? gfx.oam.length : 0} bytes`],
+    ['Sprite 0 hit', sprite0Value, `PPU $2002 bit 6 (sprite 0 hit flag) from the live core · latched until $2002 is read or pre-render dot 1 · hit line and dot are copied only when the core provides them, otherwise "not available"`],
+    ['Left 8 pixels', leftValue, `PPUMASK bits 1 and 2 ($02 background, $04 sprites): hidden = the leftmost 8 pixels are masked · mask $${hex2(gfx.mask ?? 0)}`],
   ];
 }
 

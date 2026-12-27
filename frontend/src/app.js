@@ -29,6 +29,7 @@ import {
   ROM_ACCURACY,
   FILTER_LABEL_KEYS,
   ACCURACY_LABEL_KEYS,
+  TOPIC_LABEL_KEYS,
   GROUP_LABEL_KEYS,
   filterRomCatalog,
   filterCdImages,
@@ -313,6 +314,9 @@ class App {
       romPickerReset: $('rom-picker-reset'),
       romPickerMapperBtn: $('rom-picker-mapper-btn'),
       romPickerR50: $('rom-picker-r50'),
+      romPickerTopicBar: $('rom-picker-topic-bar'),
+      romPickerTopicToggle: $('rom-picker-topic-toggle'),
+      romPickerTopics: $('rom-picker-topics'),
       resumeHint: $('resume-hint'),
       resumeHintMain: $('resume-hint-main'),
       resumeHintText: $('resume-hint-text'),
@@ -669,9 +673,27 @@ class App {
     });
   }
 
+  /** Round 47: picker filter choices persisted in settings (reload-safe). */
+  _pickerStateFromSettings() {
+    const s = this.settings || {};
+    return {
+      query: '',
+      filter: s.pickerFilter || 'all',
+      accuracy: s.pickerAccuracy || 'all',
+      topic: s.pickerTopic || 'all',
+      includeRound50: s.pickerIncludeRound50 !== false,
+    };
+  }
+
+  _closeTopicPanel() {
+    const e = this.els;
+    if (e.romPickerTopics) e.romPickerTopics.hidden = true;
+    if (e.romPickerTopicToggle) e.romPickerTopicToggle.setAttribute('aria-expanded', 'false');
+  }
+
   _initRomPicker() {
     const e = this.els;
-    this._romPickerState = { query: '', filter: 'all', accuracy: 'all', includeRound50: true };
+    this._romPickerState = this._pickerStateFromSettings();
     this._mapperState = { query: '', filter: 'all' };
     if (e.romPickerBtn && e.romPickerDialog) {
       e.romPickerBtn.setAttribute('aria-expanded', 'false');
@@ -682,6 +704,7 @@ class App {
       });
       e.romPickerDialog.addEventListener('close', () => {
         e.romPickerBtn.setAttribute('aria-expanded', 'false');
+        this._closeTopicPanel();
         if (!e.mapperDialog || !e.mapperDialog.open) e.romPickerBtn.focus?.();
       });
       e.romPickerSearch?.addEventListener('input', () => {
@@ -712,6 +735,7 @@ class App {
         const chip = event.target.closest('[data-filter]');
         if (!chip) return;
         this._romPickerState.filter = chip.dataset.filter;
+        this._setSetting({ pickerFilter: this._romPickerState.filter });
         this._renderRomPicker();
         e.romPickerChips.querySelector(`[data-filter="${this._romPickerState.filter}"]`)?.focus();
       });
@@ -720,13 +744,50 @@ class App {
         const chip = event.target.closest('[data-accuracy]');
         if (!chip) return;
         this._romPickerState.accuracy = chip.dataset.accuracy;
+        this._setSetting({ pickerAccuracy: this._romPickerState.accuracy });
         this._renderRomPicker();
         e.romPickerAccuracy.querySelector(`[data-accuracy="${this._romPickerState.accuracy}"]`)?.focus();
       });
       e.romPickerAccuracy?.addEventListener('keydown', (event) => this._handleChipKeys(event));
       e.romPickerR50?.addEventListener('change', () => {
         this._romPickerState.includeRound50 = !!e.romPickerR50.checked;
+        this._setSetting({ pickerIncludeRound50: this._romPickerState.includeRound50 });
         this._renderRomPicker();
+      });
+      e.romPickerTopicToggle?.addEventListener('click', () => {
+        const panel = e.romPickerTopics;
+        if (!panel) return;
+        const open = panel.hidden;
+        panel.hidden = !open;
+        e.romPickerTopicToggle.setAttribute('aria-expanded', String(open));
+        if (open) panel.querySelector('.rom-picker-chip')?.focus();
+      });
+      e.romPickerTopics?.addEventListener('click', (event) => {
+        const chip = event.target.closest('[data-topic]');
+        if (!chip) return;
+        this._romPickerState.topic = chip.dataset.topic;
+        this._setSetting({ pickerTopic: this._romPickerState.topic });
+        this._closeTopicPanel();
+        this._renderRomPicker();
+        e.romPickerTopicToggle?.focus();
+      });
+      e.romPickerTopics?.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          this._closeTopicPanel();
+          e.romPickerTopicToggle?.focus();
+        }
+      });
+      e.romPickerTopicBar?.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && e.romPickerTopics && !e.romPickerTopics.hidden) {
+          event.preventDefault();
+          this._closeTopicPanel();
+          e.romPickerTopicToggle?.focus();
+        }
+      });
+      document.addEventListener('pointerdown', (event) => {
+        if (!e.romPickerTopicBar || !e.romPickerTopics || e.romPickerTopics.hidden) return;
+        if (!e.romPickerTopicBar.contains(event.target)) this._closeTopicPanel();
       });
       e.romPickerList?.addEventListener('click', (event) => {
         const fav = event.target.closest('.rom-fav');
@@ -766,7 +827,10 @@ class App {
         this._romPickerState.query = '';
         this._romPickerState.filter = 'all';
         this._romPickerState.accuracy = 'all';
+        this._romPickerState.topic = 'all';
         this._romPickerState.includeRound50 = true;
+        this._setSetting({ pickerFilter: 'all', pickerAccuracy: 'all', pickerTopic: 'all', pickerIncludeRound50: true });
+        this._closeTopicPanel();
         this._renderRomPicker();
         e.romPickerSearch?.focus();
       });
@@ -909,7 +973,8 @@ class App {
     if (!dlg || dlg.open) return;
     this.input?.cancelCapture?.();
     if (e.statesPopover && !e.statesPopover.hidden) this._toggleShelf(false);
-    this._romPickerState = { query: '', filter: 'all', accuracy: 'all', includeRound50: true };
+    this._romPickerState = this._pickerStateFromSettings();
+    this._closeTopicPanel();
     this._renderRomPicker();
     dlg.showModal();
     if (e.romPickerBtn) e.romPickerBtn.setAttribute('aria-expanded', 'true');
@@ -958,6 +1023,7 @@ class App {
       query: state.query,
       filter: state.filter,
       accuracy: state.accuracy,
+      topic: state.topic,
       favorites,
       includeRound50,
     });
@@ -966,6 +1032,7 @@ class App {
       query: state.query,
       filter: state.filter,
       accuracy: state.accuracy,
+      topic: state.topic,
     });
     if (e.romPickerR50) e.romPickerR50.checked = includeRound50;
     if (e.romPickerSearch && e.romPickerSearch.value !== state.query) e.romPickerSearch.value = state.query;
@@ -1004,13 +1071,40 @@ class App {
         e.romPickerChips.appendChild(btn);
       }
     }
+    const activeTopic = result.topic;
+    const activeTopicLabel = activeTopic === 'all'
+      ? t(lang, 'romPicker.topicAll')
+      : t(lang, TOPIC_LABEL_KEYS[activeTopic]);
+    if (e.romPickerTopicToggle) {
+      e.romPickerTopicToggle.textContent = t(lang, 'romPicker.topicButton', { label: activeTopicLabel });
+      e.romPickerTopicToggle.setAttribute('aria-label', t(lang, 'romPicker.topicLabel'));
+      e.romPickerTopicToggle.title = t(lang, 'romPicker.topicLabel');
+    }
+    if (e.romPickerTopics) {
+      e.romPickerTopics.textContent = '';
+      const topicIds = ['all', ...result.topics];
+      for (const topicId of topicIds) {
+        const count = topicId === 'all' ? result.total : result.topicCounts[topicId] ?? 0;
+        const label = topicId === 'all' ? t(lang, 'romPicker.topicAll') : t(lang, TOPIC_LABEL_KEYS[topicId]);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rom-picker-chip rom-picker-topic-chip';
+        btn.dataset.topic = topicId;
+        btn.setAttribute('aria-pressed', String(activeTopic === topicId));
+        btn.textContent = `${label} (${count})`;
+        btn.setAttribute('aria-label', t(lang, 'romPicker.filterAria', { label, count }));
+        btn.title = btn.getAttribute('aria-label');
+        e.romPickerTopics.appendChild(btn);
+      }
+    }
     if (e.romPickerStatus) {
       const noneLabel = state.query
         || (state.accuracy !== 'all' ? t(lang, ACCURACY_LABEL_KEYS[state.accuracy]) : '')
+        || (state.topic && state.topic !== 'all' ? t(lang, TOPIC_LABEL_KEYS[state.topic]) : '')
         || t(lang, FILTER_LABEL_KEYS[state.filter]);
       e.romPickerStatus.textContent = result.matches
         ? t(lang, 'romPicker.status', { matches: result.matches, total: result.total })
-        : t(lang, 'romPicker.statusNone', { query: noneLabel });
+        : t(lang, 'romPicker.statusNone', { query: noneLabel, total: result.total });
     }
     e.romPickerList.textContent = '';
     const grouped = document.createDocumentFragment();
@@ -1381,6 +1475,7 @@ class App {
         onReset: () => this._resetConsole(),
         onRewind: (request) => this._handleDebugRewind(request),
         onSmsFm: (on) => this._handleSmsFmToggle(on),
+        onResetSettings: () => this._handleDebuggerSettingsReset(),
       },
       onBreakpointsChange: (set) => {
         if (this.state.core && typeof this.state.core.setBreakpoints === 'function') {
@@ -3782,6 +3877,36 @@ class App {
     const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
     if (!info || !info.enabled || !info.canRewind) this._finishRewind();
     return 0;
+  }
+
+  /** Round 47: reset debugger tabs, picker system/topic filters and the SMS FM switch. */
+  _handleDebuggerSettingsReset() {
+    const defaults = defaultSettings();
+    this._setSetting({
+      smsFm: false,
+      pickerFilter: defaults.pickerFilter,
+      pickerAccuracy: defaults.pickerAccuracy,
+      pickerTopic: defaults.pickerTopic,
+      pickerIncludeRound50: defaults.pickerIncludeRound50,
+    });
+    const core = this.state.core;
+    if (core && core.system && core.system.id === 'sms' && typeof core.setFmEnabled === 'function') {
+      try {
+        core.setFmEnabled(false);
+      } catch {
+        // keep the setting even if the running core rejects the live toggle
+      }
+    }
+    if (this._romPickerState) {
+      this._romPickerState.filter = defaults.pickerFilter;
+      this._romPickerState.accuracy = defaults.pickerAccuracy;
+      this._romPickerState.topic = defaults.pickerTopic;
+      this._romPickerState.includeRound50 = defaults.pickerIncludeRound50;
+      this._closeTopicPanel();
+      if (this.els.romPickerDialog && this.els.romPickerDialog.open) this._renderRomPicker();
+    }
+    this._toast(this._t('debugger.resetToast'), 'ok', 2000);
+    this._refreshDebugger();
   }
 
   /** Round 46: FM add-on switch in the SMS System tab; persists in settings and acts live. */

@@ -82,6 +82,11 @@ import {
   SMS_VRAM_SIZE,
 } from './sms-graphics.js';
 import {
+  loadDebuggerState,
+  saveDebuggerState,
+  resetDebuggerState,
+} from './debugger-state.js';
+import {
   PSX_NOT_AVAILABLE,
   psxRegisterCells,
   psxCycleCounters,
@@ -184,6 +189,7 @@ const TEMPLATE = `
       <span class="dbg-core" data-dbg-core>Mock-8</span>
     </div>
     <span class="dbg-status" data-dbg-status role="status" aria-live="polite"><span class="dbg-status-dot"></span><span data-dbg-status-text>PAUSED</span></span>
+    <button type="button" class="dbg-iconbtn" data-dbg-reset-settings aria-label="Reset debugger settings" title="Reset debugger settings">${ICON.reset}</button>
     <button type="button" class="dbg-iconbtn" data-dbg-close aria-label="Close debugger" title="Close debugger (\`)">${ICON.close}</button>
   </header>
   <div class="dbg-unsupported" data-dbg-unsupported hidden>This core does not provide debugger data yet.</div>
@@ -298,13 +304,13 @@ const TEMPLATE = `
           <button type="submit" class="dbg-btn dbg-btn-small">Check</button>
         </form>
         <div class="dbg-lcd" data-dbg-nes-mapper-lookup role="table" aria-label="NES mapper support lookup for the chosen mapper ID"></div>
-        <p class="dbg-hint">Mapper name and number, cartridge format, PRG/CHR memory sizes, mirroring and PPU scroll from the live core, read without side effects. ℹ Mapper support comes from the core's mapperSupportInfo / mapperSupportTable: implemented = exact registered mapper, documented fallback = accepted but not exact (mapper 247), not supported = createMapper rejects the ID with the stated reason. The lookup defaults to the loaded ROM's mapper ID and accepts 0–4095 (iNES 0–255, NES 2.0 up to 4095). Missing fields read "not available".</p>
+        <p class="dbg-hint">Mapper name and number, cartridge format, PRG/CHR memory sizes, mirroring, PPU scroll, sprite-0 hit ($2002 bit 6, with hit line/dot when the core provides them) and the left-8-pixel PPUMASK mask from the live core, read without side effects. ℹ Mapper support comes from the core's mapperSupportInfo / mapperSupportTable: implemented = exact registered mapper, documented fallback = accepted but not exact (mapper 247), not supported = createMapper rejects the ID with the stated reason. The lookup defaults to the loaded ROM's mapper ID and accepts 0–4095 (iNES 0–255, NES 2.0 up to 4095). Missing fields read "not available".</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="apumixer" role="tabpanel" hidden>
         <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
         <div class="dbg-apu-mixer" data-dbg-apu-mixer role="table" aria-label="APU channel levels of the last frames"></div>
-        <div class="dbg-lcd dbg-apu-irq" data-dbg-apu-irq role="table" aria-label="APU frame IRQ reads and CPU IRQ poll delay status"></div>
-        <p class="dbg-hint">Channel peaks per frame (Pulse 1/2, Triangle, Noise, DMC, MMC5 PCM and the mixed output, 0-100 %) of the last 60 frames, sampled from the live APU without side effects. The rightmost bar is the newest frame. Below: pending $4015 frame-IRQ reads (frameStatusReads), the CPU IRQ-poll delay (irqPollDelayed) and the frame-IRQ state; the $4015 projection resolves status bits at the read cycle with a read-only DMC shadow (max 64 events, a model note, not an error). Values show "not available" when the core does not provide them.</p>
+        <div class="dbg-lcd dbg-apu-irq" data-dbg-apu-irq role="table" aria-label="APU frame counter, sweep, DMC, frame IRQ reads and CPU IRQ poll delay status"></div>
+        <p class="dbg-hint">Channel peaks per frame (Pulse 1/2, Triangle, Noise, DMC, MMC5 PCM and the mixed output, 0-100 %) of the last 60 frames, sampled from the live APU without side effects. The rightmost bar is the newest frame. Below: $4017 frame-counter mode (4-step/5-step), frame-IRQ state, pulse sweep target and mute flag per pulse, DMC remaining length/address and whether DMA halt cycles run, then pending $4015 frame-IRQ reads (frameStatusReads), the CPU IRQ-poll delay (irqPollDelayed); the $4015 projection resolves status bits at the read cycle with a read-only DMC shadow (max 64 events, a model note, not an error). Values show "not available" when the core does not provide them.</p>
       </div>
 
       <div class="dbg-tabs dbg-gb-tabs" data-dbg-gb-tabs role="tablist" aria-label="Game Boy graphics views" hidden>
@@ -699,28 +705,31 @@ export class DebuggerPanel {
    * @param {{
    *   root: HTMLElement,
    *   getBackend: () => object | null,
-   *   actions?: { onStep?: Function, onRunToggle?: Function, onReset?: Function },
+   *   actions?: { onStep?: Function, onRunToggle?: Function, onReset?: Function, onResetSettings?: Function },
    *   onBreakpointsChange?: (breakpoints: Set<number>) => void,
    *   onClose?: () => void,
    *   getLang?: () => 'de' | 'en',
+   *   storage?: Storage | null,
    * }} options
    */
-  constructor({ root, getBackend, actions = {}, onBreakpointsChange = null, onClose = null, getLang = null }) {
+  constructor({ root, getBackend, actions = {}, onBreakpointsChange = null, onClose = null, getLang = null, storage = null }) {
     this.root = root;
     this.getBackend = getBackend;
     this.getLang = typeof getLang === 'function' ? getLang : null;
     this.actions = actions;
     this.onBreakpointsChange = onBreakpointsChange;
     this.onClose = onClose;
+    this.storage = storage;
     this.breakpoints = new Set();
     this.memoryBase = null;
     this.followPc = true;
     this.lastSnapshot = null;
-    this.gfxTab = 'nametable';
-    this.gbTab = 'tilemap';
+    const saved = loadDebuggerState(storage);
+    this.gfxTab = saved.tabs.nes;
+    this.gbTab = saved.tabs.gb;
     this.gbMap = 'bg';
-    this.smsTab = 'vram';
-    this.psxTab = 'state';
+    this.smsTab = saved.tabs.sms;
+    this.psxTab = saved.tabs.psx;
     this.psxVramMode = 'color';
     this.psxVramZoom = 1;
     this.psxVramHover = null;
@@ -749,6 +758,7 @@ export class DebuggerPanel {
       core: q('[data-dbg-core]'),
       coreMeta: q('[data-dbg-core-meta]'),
       statusText: q('[data-dbg-status-text]'),
+      resetSettings: q('[data-dbg-reset-settings]'),
       close: q('[data-dbg-close]'),
       regs: q('[data-dbg-regs]'),
       flags: q('[data-dbg-flags]'),
@@ -927,6 +937,7 @@ export class DebuggerPanel {
     this.els.step.addEventListener('click', () => this.actions.onStep?.());
     this.els.run.addEventListener('click', () => this.actions.onRunToggle?.());
     this.els.reset.addEventListener('click', () => this.actions.onReset?.());
+    this.els.resetSettings?.addEventListener('click', () => this.resetSettings());
     this.els.smsFmToggle?.addEventListener('change', () => {
       this.actions.onSmsFm?.(!!this.els.smsFmToggle.checked);
     });
@@ -1005,24 +1016,28 @@ export class DebuggerPanel {
       tab.addEventListener('click', () => {
         this.gfxTab = tab.dataset.dbgGfxTab;
         this._applyGfxTab();
+        this._rememberTabs();
       });
     }
     for (const tab of this.els.gbTabsList) {
       tab.addEventListener('click', () => {
         this.gbTab = tab.dataset.dbgGbTab;
         this._applyGbTab();
+        this._rememberTabs();
       });
     }
     for (const tab of this.els.smsTabsList) {
       tab.addEventListener('click', () => {
         this.smsTab = tab.dataset.dbgSmsTab;
         this._applySmsTab();
+        this._rememberTabs();
       });
     }
     for (const tab of this.els.psxTabsList) {
       tab.addEventListener('click', () => {
         this.psxTab = tab.dataset.dbgPsxTab;
         this._applyPsxTab();
+        this._rememberTabs();
         if (this.psxTab === 'vram' && this.lastGfx && this.lastGfx.kind === 'psx') this._renderPsxVram(this.lastGfx);
       });
     }
@@ -1203,6 +1218,7 @@ export class DebuggerPanel {
 
   /** Re-render everything from the backend. */
   refresh() {
+    this._syncSettingsButton();
     const backend = this.getBackend ? this.getBackend() : null;
     if (!backend || typeof backend.snapshot !== 'function') {
       // No core yet (or the core has no debug API): keep the panel DOM intact
@@ -1246,6 +1262,41 @@ export class DebuggerPanel {
     this._renderDisassembly(backend, snap, pc, memSize);
     this._renderMemory(backend, this.memoryBase, memSize, pc);
     this._renderBreakpoints(backend, memSize);
+  }
+
+  // --- persistent debugger settings (Round 47) ------------------------------
+
+  /** Persist the chosen tab per system in localStorage (polycore.v1.debugger). */
+  _rememberTabs() {
+    saveDebuggerState({
+      version: 1,
+      tabs: { nes: this.gfxTab, gb: this.gbTab, sms: this.smsTab, psx: this.psxTab },
+    }, this.storage);
+  }
+
+  _syncSettingsButton() {
+    const btn = this.els.resetSettings;
+    if (!btn) return;
+    const de = typeof this.getLang === 'function' && this.getLang() === 'de';
+    const label = de ? 'Debugger-Einstellungen zurücksetzen (Tabs, Systeme, FM)' : 'Reset debugger settings (tabs, systems, FM)';
+    if (btn.title !== label) btn.title = label;
+    if (btn.getAttribute('aria-label') !== label) btn.setAttribute('aria-label', label);
+  }
+
+  /** Reset tabs + systems to defaults, clear the key and reset FM/picker filters via the app. */
+  resetSettings() {
+    const fresh = resetDebuggerState(this.storage);
+    this.gfxTab = fresh.tabs.nes;
+    this.gbTab = fresh.tabs.gb;
+    this.smsTab = fresh.tabs.sms;
+    this.psxTab = fresh.tabs.psx;
+    this.actions.onResetSettings?.();
+    this._applyGfxTab();
+    this._applyGbTab();
+    this._applySmsTab();
+    this._applyPsxTab();
+    this.refresh();
+    return fresh;
   }
 
   // --- PPU graphics views (real NES core) ----------------------------------

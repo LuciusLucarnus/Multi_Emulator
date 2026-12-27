@@ -630,6 +630,50 @@ test('apuIrqRows shows frameStatusReads, irqPollDelayed and frame IRQ state', ()
   assert.equal(many['IRQ poll delay'][1], 'not available');
 });
 
+test('round 47: apuIrqRows adds frame counter mode, pulse sweep/mute and DMC status', () => {
+  const absent = Object.fromEntries(apuIrqRows(null).map((row) => [row[0], row]));
+  assert.equal(absent['Frame counter mode'][1], 'not available');
+  assert.equal(absent['Pulse 1 sweep'][1], 'not available');
+  assert.equal(absent['Pulse 2 sweep'][1], 'not available');
+  assert.equal(absent['DMC'][1], 'not available');
+  assert.match(absent['DMC'][2], /dmaHaltCyclesRunning/);
+
+  const live = Object.fromEntries(apuIrqRows({
+    frameMode5: true,
+    frameStep: 2,
+    frameIrq: false,
+    frameIrqInhibit: false,
+    pulse1: { sweepTarget: 0x5a3, muted: false },
+    pulse2: { sweepTarget: 0x801, muted: true },
+    dmc: { length: 17, address: 0xc040, dmaHaltCyclesRunning: true, dmaPending: false },
+    dmcIrq: true,
+  }).map((row) => [row[0], row]));
+  assert.equal(live['Frame counter mode'][1], '5-step');
+  assert.match(live['Frame counter mode'][2], /frameMode5/);
+  assert.match(live['Frame counter mode'][2], /step 2/);
+  assert.equal(live['Pulse 1 sweep'][1], 'target $5A3 · not muted');
+  assert.equal(live['Pulse 2 sweep'][1], 'target $801 · muted');
+  assert.match(live['Pulse 1 sweep'][2], /sweepTarget\(\)/);
+  assert.equal(live['DMC'][1], 'length 17 B · address $C040 · DMA halt cycles running');
+  assert.match(live['DMC'][2], /dmaHaltCyclesRunning/);
+
+  const idle = Object.fromEntries(apuIrqRows({
+    frameMode5: false,
+    pulse1: { sweepTarget: 0 },
+    pulse2: { muted: false },
+    dmc: { length: 1, address: 0x8000, dmaHaltCyclesRunning: false, dmaPending: true },
+  }).map((row) => [row[0], row]));
+  assert.equal(idle['Frame counter mode'][1], '4-step');
+  assert.equal(idle['Pulse 1 sweep'][1], 'target $000 · mute not available');
+  assert.equal(idle['Pulse 2 sweep'][1], 'target not available · not muted');
+  assert.equal(idle['DMC'][1], 'length 1 B · address $8000 · DMA halt cycles idle · DMA pending');
+
+  const partial = Object.fromEntries(apuIrqRows({ dmc: {}, pulse1: {} }).map((row) => [row[0], row]));
+  assert.equal(partial['DMC'][1], 'not available');
+  assert.equal(partial['Pulse 1 sweep'][1], 'not available');
+  assert.equal(partial['Frame counter mode'][1], 'not available');
+});
+
 test('nesCycleCounters shows tick and absolute cycles and keeps missing fields null', () => {
   const live = nesCycleCounters({ ticks: 1234, cycleBase: 7, absoluteCycles: 1241 });
   assert.deepEqual(live.map((c) => [c.id, c.label, c.value]), [['ticks', 'Ticks', 1234], ['absolute', 'Absolute', 1241]]);
@@ -711,6 +755,32 @@ test('nesSystemRows formats mapper name/number, cartridge sizes, mirroring and s
   }).map((row) => [row[0], row]));
   assert.equal(mcAccRows['IRQ revision'][1], 'MC-ACC');
   assert.match(mcAccRows['IRQ revision'][2], /prescaler/);
+});
+
+test('round 47: nesSystemRows shows sprite-0 hit and the left-8-pixel mask', () => {
+  const rows = Object.fromEntries(nesSystemRows({
+    mask: 0x18,
+    sprite0Hit: true,
+    sprite0HitLine: 42,
+    sprite0HitDot: 77,
+  }).map((row) => [row[0], row]));
+  assert.equal(rows['Sprite 0 hit'][1], 'set · line 42 · dot 77');
+  assert.match(rows['Sprite 0 hit'][2], /\$2002 bit 6/);
+  assert.equal(rows['Left 8 pixels'][1], 'BG hidden · sprites hidden');
+  assert.match(rows['Left 8 pixels'][2], /PPUMASK bits 1 and 2/);
+  assert.match(rows['Left 8 pixels'][2], /mask \$18/);
+
+  const clear = Object.fromEntries(nesSystemRows({ mask: 0x1e, sprite0Hit: false }).map((row) => [row[0], row]));
+  assert.equal(clear['Sprite 0 hit'][1], 'not set');
+  assert.equal(clear['Left 8 pixels'][1], 'BG shown · sprites shown');
+
+  const hitNoPos = Object.fromEntries(nesSystemRows({ sprite0Hit: true, left8Background: true }).map((row) => [row[0], row]));
+  assert.equal(hitNoPos['Sprite 0 hit'][1], 'set · line not available · dot not available');
+  assert.equal(hitNoPos['Left 8 pixels'][1], 'BG shown · sprites not available');
+
+  const missing = Object.fromEntries(nesSystemRows({}).map((row) => [row[0], row]));
+  assert.equal(missing['Sprite 0 hit'][1], 'not available');
+  assert.equal(missing['Left 8 pixels'][1], 'not available');
 });
 
 test('mmc5ExramPage and mmc5SummaryRows format ExRAM, bank registers, split and IRQ', () => {
