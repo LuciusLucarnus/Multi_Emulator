@@ -173,6 +173,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(base.slot, 0);
   assert.equal(base.pal, false);
   assert.equal(base.sms1Quirks, false);
+  assert.equal(base.smsFm, false, 'SMS FM add-on is off by default');
   assert.equal(base.lcdGhosting, false);
   assert.equal(base.ghostStrength, 0.25);
   assert.equal(base.threeDGlasses, false);
@@ -202,6 +203,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
     slot: 2,
     pal: true,
     sms1Quirks: true,
+    smsFm: true,
     lcdGhosting: true,
     ghostStrength: 0.4,
     threeDGlasses: true,
@@ -221,6 +223,7 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
   assert.equal(clean.slot, 2);
   assert.equal(clean.pal, true);
   assert.equal(clean.sms1Quirks, true);
+  assert.equal(clean.smsFm, true);
   assert.equal(clean.lcdGhosting, true);
   assert.equal(clean.ghostStrength, 0.4);
   assert.equal(clean.threeDGlasses, true);
@@ -253,12 +256,14 @@ test('defaultSettings and sanitizeSettings merge and validate values', () => {
 
   // Console options: wrong types fall back to defaults, numbers clamp/validate.
   const badOpts = sanitizeSettings({
-    pal: 'yes', sms1Quirks: 1, lcdGhosting: 'x', ghostStrength: 2, threeDGlasses: 0,
+    pal: 'yes', sms1Quirks: 1, smsFm: 'yes', lcdGhosting: 'x', ghostStrength: 2, threeDGlasses: 0,
     lightgunEnabled: 'x', lightgunX: 300, lightgunY: -5, gbColorCorrection: 'y',
   });
   assert.equal(badOpts.pal, false);
   assert.equal(badOpts.sms1Quirks, false);
+  assert.equal(badOpts.smsFm, false);
   assert.equal(badOpts.lcdGhosting, false);
+  assert.equal(sanitizeSettings({ smsFm: true }).smsFm, true);
   assert.equal(badOpts.ghostStrength, 1);
   assert.equal(badOpts.threeDGlasses, false);
   assert.equal(badOpts.lightgunEnabled, false);

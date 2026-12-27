@@ -25,8 +25,13 @@
 //     region, 224/240-line VDP modes, lcdGhosting/ghostStrength,
 //     threeDGlasses, setLightgun(x, y), setLinkCable/connectLink link peer,
 //     psgLowPassHz/psgNonlinearDac (dacCurve) and vramStall/stallCycles.
+//   - Round 46: optional SMS FM add-on (YM2413, `fmEnabled: true`, default
+//     off) passed to the core; `setFmEnabled(on)` switches it live, the
+//     snapshots expose `fm` (enabled, audio control, rhythm mode, model
+//     values: 72 CPU T-states per update, no analog network) and the PSG
+//     stereo pairs `channelStereoLevels`/`channelStereoGains` per channel.
 
-import { Sms, parseSmsRom, SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL, LINE_IRQ_DELAY_DOTS } from '../../systems/sms/index.js';
+import { Sms, Ym2413, YM2413_MODEL, YM2413_OUTPUT_DIVIDER, YM2413_CHANNELS, YM2413_MIX_GAIN, parseSmsRom, SMS_BUTTONS, CPU_CLOCK_NTSC, CPU_CLOCK_PAL, LINE_IRQ_DELAY_DOTS } from '../../systems/sms/index.js';
 import { dacCurve, PSG_ANALOG_MODEL } from '../../systems/sms/Psg.js';
 import { INPUT_BITS } from './input.js';
 import { fnv1a32, hashHex } from './bytes.js';
@@ -69,6 +74,36 @@ function psgAnalogSnapshot(psg, sampleRate) {
     },
     stereo: { kind: model.stereo.kind, note: model.stereo.note },
     attenuation: { kind: model.attenuation.kind, note: model.attenuation.note },
+  };
+}
+
+// Round 46: FM add-on state and model values (YM2413_MODEL from
+// systems/sms/Fm.js). Model values are marked as such, never measured facts.
+function smsFmSnapshot(sys) {
+  const model = YM2413_MODEL;
+  const fm = sys && sys.fm ? sys.fm : null;
+  const control = fm ? (sys.fmAudioControl & 0x03) : null;
+  return {
+    enabled: !!(sys && sys.fmEnabled),
+    present: !!fm,
+    audioControl: control,
+    fmOn: fm ? (control & 1) !== 0 : false,
+    psgMuted: fm ? (sys.model === 'sms' && sys.consoleRegion === 'jp' && (control & 2) !== 0) : false,
+    rhythmMode: fm ? !!fm.rhythmMode : false,
+    channels: fm && fm.chOut && typeof fm.chOut.length === 'number' ? Array.from(fm.chOut) : null,
+    model: {
+      kind: model.output.kind,
+      source: model.source,
+      tStatesPerUpdate: 72,
+      outputDivider: YM2413_OUTPUT_DIVIDER,
+      channels: YM2413_CHANNELS,
+      rhythmVoices: 5,
+      mixGain: YM2413_MIX_GAIN,
+      registerInterface: model.registerInterface.note,
+      output: model.output.note,
+      analogKind: model.analog.kind,
+      analog: model.analog.note,
+    },
   };
 }
 
@@ -147,6 +182,7 @@ export class SmsAdapter {
    *           threeDGlasses?: boolean, glasses3d?: boolean|null,
    *           psgLowPassHz?: number|null, psgNonlinearDac?: boolean|null,
    *           dacCurve?: boolean|null, vramStall?: boolean|null,
+   *           fmEnabled?: boolean, fm?: boolean,
    *           stallCycles?: number|null, tvTuner?: boolean,
    *           mapper?: 'sega'|'codemasters'|null, flash?: boolean,
    *           cartRam?: boolean|null, battery?: boolean|null,
@@ -160,6 +196,7 @@ export class SmsAdapter {
     lcdGhosting = false, ghostStrength = null,
     threeDGlasses = false, glasses3d = null,
     psgLowPassHz = null, psgNonlinearDac = null, dacCurve: dacCurveOption = null,
+    fmEnabled = false, fm = null,
     vramStall = null, stallCycles = null, tvTuner = false,
     mapper = null, flash = false, cartRam = null, battery = null,
     lightgun = null,
@@ -193,6 +230,7 @@ export class SmsAdapter {
       threeDGlasses: !!(threeDGlasses || glasses3d),
       psgLowPassHz: psgLowPassHz !== null && psgLowPassHz !== undefined ? Number(psgLowPassHz) : undefined,
       psgNonlinearDac: nonlinear !== null && nonlinear !== undefined ? !!nonlinear : undefined,
+      fmEnabled: fmEnabled === true || fm === true,
       vramStall: vramStall !== null && vramStall !== undefined ? !!vramStall : undefined,
       stallCycles: stallCycles !== null && stallCycles !== undefined ? Number(stallCycles) : undefined,
       tvTuner: !!tvTuner,
@@ -276,6 +314,39 @@ export class SmsAdapter {
   set3DGlasses(connected = true) { this.sms.set3DGlasses(connected); }
   glasses3dInfo() { return this.sms.glasses3dInfo(); }
 
+  /** Round 46: SMS FM (YM2413) switch; same state as `fmEnabled` on load.
+   *  Toggling resets the core so ROMs that configure FM only at boot see the new option. */
+  setFmEnabled(enabled = true) {
+    const on = enabled === true;
+    if (this.sms && (this.sms.model === 'gg' || (this.system && this.system.id === 'gg'))) {
+      if (this.sms) {
+        this.sms.fm = null;
+        this.sms.fmAudioControl = 0;
+        this.sms.fmEnabled = false;
+      }
+      return false;
+    }
+    this.coreOptions.fmEnabled = on;
+    if (!this.sms) return on;
+    if (on) {
+      if (!this.sms.fm) {
+        this.sms.fm = new Ym2413();
+        this.sms.fmAudioControl = 0;
+      }
+      this.sms.fmEnabled = true;
+    } else {
+      this.sms.fm = null;
+      this.sms.fmAudioControl = 0;
+      this.sms.fmEnabled = false;
+    }
+    this.reset();
+    return on;
+  }
+
+  getFmEnabled() {
+    return !!(this.sms && this.sms.fmEnabled);
+  }
+
   /** Live PAL/NTSC switch (no ROM reload; updates CPU clock, VDP timing and fps). */
   setRegion(region) {
     this.region = region === 'pal' || region === true ? 'pal' : 'ntsc';
@@ -351,6 +422,9 @@ export class SmsAdapter {
       const lg = options.lightgun;
       if (lg && lg.enabled !== false) this.setLightgun(lg.x, lg.y, lg.player ?? 1);
       else this.clearLightgun();
+    }
+    if ('fmEnabled' in options || 'fm' in options) {
+      if (!this.system || this.system.id !== 'gg') this.setFmEnabled(!!(options.fmEnabled ?? options.fm));
     }
     return this;
   }
@@ -829,8 +903,11 @@ export class SmsAdapter {
         analog: psgAnalogSnapshot(psg, this.sampleRate),
         channelLevels: [0, 1, 2, 3].map((ch) => psg.channelOutput(ch)),
         channelStereo: [0, 1, 2, 3].map((ch) => psg.channelStereo(ch)),
+        channelStereoLevels: [0, 1, 2, 3].map((ch) => psg.channelStereoLevels(ch)),
+        channelStereoGains: [0, 1, 2, 3].map((ch) => psg.channelStereoGains(ch)),
         mix: psg.mixStereo(),
       },
+      fm: smsFmSnapshot(sys),
     };
   }
 
@@ -913,6 +990,8 @@ export class SmsAdapter {
         analog: psgAnalogSnapshot(psg, this.sampleRate),
         channelLevels: [0, 1, 2, 3].map((ch) => psg.channelOutput(ch)),
         channelStereo: [0, 1, 2, 3].map((ch) => psg.channelStereo(ch)),
+        channelStereoLevels: [0, 1, 2, 3].map((ch) => psg.channelStereoLevels(ch)),
+        channelStereoGains: [0, 1, 2, 3].map((ch) => psg.channelStereoGains(ch)),
         mix: psg.mixStereo(),
         toneOutput: psg.toneOutput.slice(),
         toneCounter: psg.toneCounter.slice(),
@@ -930,6 +1009,7 @@ export class SmsAdapter {
         coreVersion: 3,
       },
       sms35: { format: 'SMS35', version: 1 },
+      fm: smsFmSnapshot(sys),
       mapper: {
         fffc: sys.mapper.fffc, fffd: sys.mapper.fffd, fffe: sys.mapper.fffe, ffff: sys.mapper.ffff,
       },

@@ -12,7 +12,8 @@
 // dma4-timing.hex), the three round-50 programs (mdec-decode.hex,
 // cd-shell-door.hex, memcard-roundtrip.hex), the seven round-51 SMS/GG
 // programs (polycore-r51-*) and the three round-51 NES programs
-// (polycore-r51-nes2-*): 341 entries, 112 PSX. Every
+// (polycore-r51-nes2-*), the one round-52 SMS FM program
+// (polycore-r52-sms-fm.sms): 342 entries, 112 PSX. Every
 // entry has a German and an English label; the quick picker searches both,
 // the file name and the system words. scripts/check-rom-catalog.mjs and the
 // tests fail if a file in tests/roms/, tests/psx/bins/ or
@@ -22,13 +23,14 @@
 // programs, the three Round 48 CD-audio/DMA4 programs, the five Round 49
 // data-path programs, the three Round 50 programs and the ten Round 51
 // SMS/GG/NES programs are part of the frontend catalog
-// (FRONTEND_ROM_CATALOG, 341 entries, 112 PSX, with an `r50: true` marker on
+// (FRONTEND_ROM_CATALOG, 342 entries, 112 PSX, with an `r50: true` marker on
 // the Round 50 entries so the picker switch "R50 programs" can hide them).
 // ROM_CATALOG stays the 315 entry base list; scripts/check-rom-catalog.mjs
 // attaches PSX_DEBUG_CATALOG, PSX_DEBUG_R47_CATALOG, PSX_CD_AUDIO_CATALOG,
-// PSX_ROUND49_CATALOG, PSX_ROUND50_CATALOG, SMS_ROUND51_CATALOG and
-// NES_ROUND51_CATALOG itself when `--include-round51` is passed for its CLI
-// check (341 = 341, 116 NES, 83 GB, 30 SMS/GG, 112 PSX); the app, picker and
+// PSX_ROUND49_CATALOG, PSX_ROUND50_CATALOG, SMS_ROUND51_CATALOG,
+// NES_ROUND51_CATALOG and SMS_ROUND52_CATALOG itself when
+// `--include-round51 --include-round52` is passed for its CLI check
+// (342 = 342, 116 NES, 83 GB, 31 SMS/GG, 112 PSX); the app, picker and
 // ROM info use FRONTEND_ROM_CATALOG. The three raw CD test
 // images from tests/psx/images/
 // for the R41/R48/R49 programs are listed separately in
@@ -43,6 +45,7 @@ import { PSX_CD_AUDIO_CATALOG } from '../../systems/psx/tools/cd-audio-catalog.j
 import { PSX_ROUND49_CATALOG } from '../../systems/psx/tools/round49-catalog.js';
 import { PSX_ROUND50_CATALOG } from '../../systems/psx/tools/round50-catalog.js';
 import { SMS_ROUND51_CATALOG } from '../../systems/sms/tools/round51-catalog.js';
+import { SMS_ROUND52_CATALOG } from '../../systems/sms/tools/round52-catalog.js';
 import { NES_ROUND51_CATALOG } from '../../systems/nes/tools/round51-catalog.js';
 import { PSX_CD_IMAGE_CATALOG } from './psx-adapter.js';
 
@@ -1027,12 +1030,16 @@ export function catalogImageEntry(file) {
  * base entries, the three Round 46 and two Round 47 debug programs, the
  * three Round 48 CD-audio/DMA4 programs, the five Round 49 data-path
  * programs, the three Round 50 programs and the ten Round 51 SMS/GG/NES
- * programs (341 entries, 112 PSX). The Round 50 entries carry `r50: true`.
+ * programs and the one Round 52 SMS FM program (342 entries, 112 PSX). The
+ * Round 50 entries carry `r50: true`.
  * The ten Round 51 entries come from systems/sms/tools/round51-catalog.js
  * (seven SMS/GG programs, topic 'video', labels `SMS · Runde 51 · …` /
  * `SMS · Round 51 · …`) and systems/nes/tools/round51-catalog.js (three NES
  * 2.0 programs, topic 'accuracy', labels `NES · Runde 51 · …` /
- * `NES · Round 51 · …`), both with keywords round 51 / r51.
+ * `NES · Round 51 · …`), both with keywords round 51 / r51. The Round 52
+ * entry comes from systems/sms/tools/round52-catalog.js
+ * (`polycore-r52-sms-fm.sms`, topic 'audio', labels `SMS · Runde 52 · …` /
+ * `SMS · Round 52 · …`, keywords round 52 / r52).
  * The five dbg-*.hex entries come from the
  * core catalog (systems/psx/tools/debug-catalog.js): topic 'debug', DE/EN
  * labels `PSX · Debug · …`, summaries and keywords (round 46 / r46, round 47
@@ -1056,6 +1063,7 @@ export const FRONTEND_ROM_CATALOG = Object.freeze([
   ...PSX_ROUND50_FRONTEND,
   ...SMS_ROUND51_CATALOG,
   ...NES_ROUND51_CATALOG,
+  ...SMS_ROUND52_CATALOG,
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */

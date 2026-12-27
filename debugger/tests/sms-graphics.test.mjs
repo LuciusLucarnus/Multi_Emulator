@@ -15,6 +15,8 @@ import {
   smsLineIrqRows,
   smsScrollRows,
   smsPsgRows,
+  smsPsgStereoMeters,
+  SMS_PSG_STEREO_NOTE,
   smsZ80Rows,
   smsSystemRows,
   smsPaletteGroups,
@@ -363,7 +365,7 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   gfx.lightgun = { x: 120, y: 80, player: 2, enabled: true };
   gfx.glasses3d = { connected: true, state: 1, leftOpen: true, rightOpen: false };
   const rows = smsSystemRows(gfx);
-  assert.deepEqual(rows.map((r) => r[0]), ['VDP mode', 'PAL / NTSC', 'SMS1 quirks', 'GG ghosting', 'Link cable', 'Lightgun', '3D glasses', 'IO / BIOS', 'Save state', 'Model limits']);
+  assert.deepEqual(rows.map((r) => r[0]), ['VDP mode', 'PAL / NTSC', 'SMS1 quirks', 'GG ghosting', 'Link cable', 'Lightgun', '3D glasses', 'IO / BIOS', 'Save state', 'FM (YM2413)', 'Model limits']);
   assert.equal(rows[0][1], '224 lines');
   assert.match(rows[0][2], /Mode 4 · 192\/224\/240-line modes · 313 lines per frame · framebuffer 256×224/);
   assert.equal(rows[1][1], 'PAL');
@@ -381,8 +383,10 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   assert.match(rows[7][2], /BIOS writes not available\/not available\/not available/);
   assert.equal(rows[8][1], 'v3 · SMS/GG');
   assert.match(rows[8][2], /format polycore-sms-state · JSON envelope v1 · core blob version 3 · SMS and GG states are not interchangeable · state block not available/);
-  assert.equal(rows[9][1], 'ℹ 3 notes');
-  assert.match(rows[9][2], /316-dot line IRQ is a model value.*post-BIOS\/GG power-on registers are modelled.*PSG DAC and low-pass remain open/);
+  assert.equal(rows[9][1], 'not available');
+  assert.match(rows[9][2], /YM2413 FM state not available/);
+  assert.equal(rows[10][1], 'ℹ 3 notes');
+  assert.match(rows[10][2], /316-dot line IRQ is a model value.*post-BIOS\/GG power-on registers are modelled.*PSG DAC and low-pass remain open/);
 
   const off = rowsFixture();
   const offRows = smsSystemRows(off);
@@ -395,7 +399,8 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   assert.equal(offRows[6][1], 'off');
   assert.equal(offRows[7][1], 'not available · BIOS not available');
   assert.equal(offRows[8][1], 'v3 · SMS/GG');
-  assert.equal(offRows[9][1], 'ℹ 3 notes');
+  assert.equal(offRows[9][1], 'not available');
+  assert.equal(offRows[10][1], 'ℹ 3 notes');
   assert.deepEqual(smsSystemRows(null), [['System', '—', 'no system state']]);
 });
 
@@ -700,4 +705,97 @@ test('round 51: VDP rows show video modes, R1.6 blanking, sprite line limits and
   assert.equal(smsPsgAnalogSummary({}), null);
   assert.match(smsPsgAnalogSummary({ lowPassHz: 4000, nonlinearDac: false }), /mixing = sum of four channels \/ 4 · linear DAC \(nonlinear curve off\) · one-pole low-pass 4000 Hz · GG extra volume not available/);
   assert.match(smsPsgAnalogSummary({ lowPassHz: 0, ggVolume: 4 }), /low-pass off \(0 Hz\) · GG extra volume 4 \(0–15\)/);
+});
+
+test('round 46: PSG stereo meters show L/R pairs per channel and System rows show the YM2413 FM switch', () => {
+  // SMS: both sides carry the same level, even when the stale stereo byte is non-0xFF.
+  const sms = rowsFixture();
+  const smsInfo = smsPsgStereoMeters(sms);
+  assert.equal(smsInfo.model, 'sms');
+  assert.equal(smsInfo.stereo, 0x21);
+  assert.equal(smsInfo.note, SMS_PSG_STEREO_NOTE);
+  assert.match(smsInfo.note, /attenuation register/);
+  assert.match(smsInfo.note, /\$06 only switches each side on\/off/);
+  assert.equal(smsInfo.channels.length, 4);
+  for (const ch of smsInfo.channels) {
+    assert.equal(ch.left.route, true);
+    assert.equal(ch.right.route, true);
+    assert.equal(ch.left.level, ch.right.level);
+    assert.equal(ch.left.percent, ch.right.percent);
+    assert.equal(ch.left.text, ch.right.text);
+  }
+  assert.equal(smsInfo.channels[0].left.percent, 100);
+  assert.equal(smsInfo.channels[0].left.active, true);
+  assert.equal(smsInfo.channels[1].left.text, '−0.63');
+  assert.equal(smsInfo.channels[2].left.percent, 0);
+  assert.equal(smsInfo.channels[2].left.active, false);
+  assert.equal(smsInfo.channels[3].right.percent, 13);
+
+  // GG: port $06 routes each side independently; loudness still comes from the attenuation register.
+  const gg = rowsFixture();
+  gg.model = 'gg';
+  const ggInfo = smsPsgStereoMeters(gg);
+  assert.equal(ggInfo.model, 'gg');
+  assert.equal(ggInfo.channels[0].left.route, false);
+  assert.equal(ggInfo.channels[0].right.route, true);
+  assert.equal(ggInfo.channels[0].left.percent, 0);
+  assert.equal(ggInfo.channels[0].right.percent, 100);
+  assert.equal(ggInfo.channels[1].left.route, true);
+  assert.equal(ggInfo.channels[1].right.route, false);
+  assert.equal(ggInfo.channels[1].left.percent, 63);
+  assert.equal(ggInfo.channels[1].right.percent, 0);
+  assert.equal(ggInfo.channels[2].left.route, false);
+  assert.equal(ggInfo.channels[2].right.route, false);
+  assert.equal(ggInfo.channels[3].left.percent, 0);
+  assert.equal(ggInfo.channels[3].right.percent, 0);
+
+  // Explicit core pairs win over the fallback (channel 1: left off, right +0.50).
+  const engine = rowsFixture();
+  engine.model = 'gg';
+  engine.psg.channelStereoLevels = [{ left: 0.25, right: 0.25 }, { left: 0, right: 0.5 }, { left: 0, right: 0 }, { left: 0, right: 0 }];
+  engine.psg.channelStereoGains = [{ left: 0.25, right: 0.25 }, { left: 0, right: 0.5 }, { left: 0, right: 0 }, { left: 0, right: 0 }];
+  const engineInfo = smsPsgStereoMeters(engine);
+  assert.equal(engineInfo.channels[0].left.percent, 25);
+  assert.equal(engineInfo.channels[0].right.percent, 25);
+  assert.equal(engineInfo.channels[1].left.percent, 0);
+  assert.equal(engineInfo.channels[1].right.percent, 50);
+  assert.equal(engineInfo.channels[1].right.text, '+0.50');
+
+  // Missing fields stay "not available" and never invent values.
+  const bare = smsPsgStereoMeters({ model: 'gg', psg: {} });
+  assert.equal(bare.channels.length, 4);
+  assert.equal(bare.channels[0].left.route, null);
+  assert.equal(bare.channels[0].left.percent, null);
+  assert.equal(bare.channels[0].left.text, 'not available');
+  assert.deepEqual(smsPsgStereoMeters(null).channels, []);
+
+  // PSG rows mention the attenuation register and port $06 switch.
+  const psgRows = smsPsgRows(rowsFixture());
+  assert.equal(psgRows[4][0], 'Stereo');
+  assert.match(psgRows[4][2], /attenuation register/);
+  assert.match(psgRows[4][2], /\$06 only switches each side on\/off/);
+
+  // System FM row: off by default, model values called out when on, not available without fm state.
+  const offGfx = rowsFixture();
+  offGfx.fm = { enabled: false, present: false, model: { kind: 'model', analogKind: 'model', tStatesPerUpdate: 72, channels: 9, rhythmVoices: 5, mixGain: 1 } };
+  const offRows = smsSystemRows(offGfx);
+  assert.equal(offRows[9][0], 'FM (YM2413)');
+  assert.equal(offRows[9][1], 'off');
+  assert.match(offRows[9][2], /default, fmEnabled=false/);
+  assert.match(offRows[9][2], /72 CPU T-states/);
+  assert.match(offRows[9][2], /no analog DAC/);
+
+  const onGfx = rowsFixture();
+  onGfx.fm = {
+    enabled: true, present: true, audioControl: 3, fmOn: true, psgMuted: false, rhythmMode: true,
+    channels: [1, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 8],
+    model: { kind: 'model', analogKind: 'model', tStatesPerUpdate: 72, channels: 9, rhythmVoices: 5, mixGain: 1 },
+  };
+  const onRows = smsSystemRows(onGfx);
+  assert.equal(onRows[9][1], 'on · FM on · rhythm mode');
+  assert.match(onRows[9][2], /fmEnabled=true · audio control \$03 \(bit 0 FM on\)/);
+  assert.match(onRows[9][2], /ℹ model values, not hardware measurements: 9 FM channels \(18 operators\), 5 rhythm voices/);
+  assert.match(onRows[9][2], /one OPLL update per 72 CPU T-states/);
+  assert.match(onRows[9][2], /output sum \/ 8192 clamped to ±1, FM\+PSG mix gain 1\.0/);
+  assert.match(onRows[9][2], /no analog DAC, reconstruction filter or external FM\/PSG mixer network/);
 });

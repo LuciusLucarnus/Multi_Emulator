@@ -160,11 +160,11 @@ test('round 31: the five round-31 ROMs are in the picker and searchable', () => 
   assert.equal(romAccuracy(catalogEntry('polycore-savestate-dmc.nes')), 'exact');
 });
 
-test('round 41/43/44/45: frontend catalog adds the five R46/R47 debug programs, the five R49 CD data path programs, the three R50 programs and the ten R51 SMS/GG/NES programs (341 = 315 + 5 + 3 + 5 + 3 + 10, 112 PSX)', () => {
+test('round 41/43/44/45/46: frontend catalog adds the five R46/R47 debug programs, the five R49 CD data path programs, the three R50 programs, the ten R51 SMS/GG/NES programs and the R52 SMS FM program (342 = 315 + 5 + 3 + 5 + 3 + 10 + 1, 112 PSX)', () => {
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 341);
-  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 341, nes: 116, gb: 83, sms: 30, psx: 112 });
-  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 341, exact: 291, partial: 48, undetermined: 2, approximate: 0 });
+  assert.equal(FRONTEND_ROM_CATALOG.length, 342);
+  assert.deepEqual(groupCounts(FRONTEND_ROM_CATALOG), { all: 342, nes: 116, gb: 83, sms: 31, psx: 112 });
+  assert.deepEqual(accuracyCounts(FRONTEND_ROM_CATALOG), { all: 342, exact: 292, partial: 48, undetermined: 2, approximate: 0 });
   for (const file of ['dbg-pixels.hex', 'dbg-clip.hex', 'dbg-ot.hex', 'dbg-irq.hex', 'dbg-cpuot.hex']) {
     const entry = catalogEntry(file);
     assert.ok(entry, `${file} is in the frontend catalog`);
@@ -746,7 +746,7 @@ test('round 29: mapper names cover all 73 IDs and ROM info shows mirroring and a
 
 test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs with DE/EN labels, summaries, keywords and image note', () => {
   const r48 = ['cd-xa.hex', 'cd-cdda.hex', 'dma4.hex'];
-  assert.equal(FRONTEND_ROM_CATALOG.length, 341);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 342);
   const r48Entries = FRONTEND_ROM_CATALOG.filter((entry) => r48.includes(entry.file));
   assert.equal(r48Entries.length, 3);
   for (const entry of r48Entries) {
@@ -781,7 +781,7 @@ test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs with 
 test('round 43: frontend catalog adds the five R49 CD data path programs and lists the three CD test images separately', () => {
   const r49 = ['edcecc-error.hex', 'subchannel-q.hex', 'ring-overflow.hex', 'dma3.hex', 'dma4-timing.hex'];
   const topics = { 'edcecc-error.hex': 'cd', 'subchannel-q.hex': 'cd', 'ring-overflow.hex': 'cd', 'dma3.hex': 'dma', 'dma4-timing.hex': 'dma' };
-  assert.equal(FRONTEND_ROM_CATALOG.length, 341);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 342);
   const r49Entries = FRONTEND_ROM_CATALOG.filter((entry) => r49.includes(entry.file));
   assert.equal(r49Entries.length, 5);
   for (const file of r49) {
@@ -843,10 +843,10 @@ test('round 43: frontend catalog adds the five R49 CD data path programs and lis
   assert.deepEqual(FRONTEND_CD_IMAGE_CATALOG[2].programs, [...r49, 'cd-shell-door.hex']);
 });
 
-test('round 44: frontend catalog adds the three R50 programs (341 = 338 + 3 with R51, 112 PSX) and the picker switch hides them when off', () => {
+test('round 44: frontend catalog adds the three R50 programs (342 = 339 + 3 with R51/R52, 112 PSX) and the picker switch hides them when off', () => {
   const r50 = ['mdec-decode.hex', 'cd-shell-door.hex', 'memcard-roundtrip.hex'];
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 341);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 342);
   assert.deepEqual(FRONTEND_ROM_CATALOG.filter((entry) => entry.r50).map((entry) => entry.file), r50);
   assert.deepEqual(ROM_CATALOG.filter((entry) => entry.r50), [], 'the base catalog has no R50 marker');
   const topics = { 'mdec-decode.hex': 'video', 'cd-shell-door.hex': 'cd', 'memcard-roundtrip.hex': 'io' };
@@ -881,14 +881,14 @@ test('round 44: frontend catalog adds the three R50 programs (341 = 338 + 3 with
   }
   const on = filterRomCatalog(FRONTEND_ROM_CATALOG);
   assert.equal(on.includeRound50, true);
-  assert.equal(on.total, 341);
-  assert.deepEqual(on.counts, { all: 341, nes: 116, gb: 83, sms: 30, psx: 112 });
+  assert.equal(on.total, 342);
+  assert.deepEqual(on.counts, { all: 342, nes: 116, gb: 83, sms: 31, psx: 112 });
   const off = filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false });
   assert.equal(off.includeRound50, false);
-  assert.equal(off.total, 338);
-  assert.equal(off.matches, 338);
-  assert.deepEqual(off.counts, { all: 338, nes: 116, gb: 83, sms: 30, psx: 109 });
-  assert.deepEqual(off.accuracyCounts, { all: 338, exact: 288, partial: 48, undetermined: 2, approximate: 0 });
+  assert.equal(off.total, 339);
+  assert.equal(off.matches, 339);
+  assert.deepEqual(off.counts, { all: 339, nes: 116, gb: 83, sms: 31, psx: 109 });
+  assert.deepEqual(off.accuracyCounts, { all: 339, exact: 289, partial: 48, undetermined: 2, approximate: 0 });
   const offFiles = off.groups.flatMap((g) => g.entries.map((e) => e.file));
   for (const file of r50) assert.equal(offFiles.includes(file), false, `switch off hides ${file}`);
   assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false, query: 'r50' }).matches, 0);
@@ -897,7 +897,7 @@ test('round 44: frontend catalog adds the three R50 programs (341 = 338 + 3 with
   assert.equal(filterRomCatalog(FRONTEND_ROM_CATALOG, { includeRound50: false, filter: 'psx' }).matches, 109);
 });
 
-test('round 45: frontend catalog adds the seven R51 SMS/GG and three R51 NES programs (341 = 315 + 26) with topics, DE/EN labels, summaries and searches', () => {
+test('round 45: frontend catalog adds the seven R51 SMS/GG and three R51 NES programs (342 = 315 + 27) with topics, DE/EN labels, summaries and searches', () => {
   const smsFiles = [
     'polycore-r51-sms-graphics1.sms', 'polycore-r51-sms-text.sms', 'polycore-r51-sms-graphics2.sms',
     'polycore-r51-sms-multicolor.sms', 'polycore-r51-sms-tms-sprites.sms', 'polycore-r51-sms-scroll-blank.sms',
@@ -906,7 +906,7 @@ test('round 45: frontend catalog adds the seven R51 SMS/GG and three R51 NES pro
   const nesFiles = ['polycore-r51-nes2-trainer.nes', 'polycore-r51-nes2-ram.nes', 'polycore-r51-nes2-pal.nes'];
   const r51 = [...smsFiles, ...nesFiles];
   assert.equal(ROM_CATALOG.length, 315);
-  assert.equal(FRONTEND_ROM_CATALOG.length, 341);
+  assert.equal(FRONTEND_ROM_CATALOG.length, 342);
   for (const file of r51) {
     assert.ok(ROM_CATALOG.every((entry) => entry.file !== file), `${file} is not in the 315 entry base list`);
     const entry = catalogEntry(file);
@@ -959,4 +959,35 @@ test('round 45: frontend catalog adds the seven R51 SMS/GG and three R51 NES pro
   ]) {
     assert.ok(filesFor(query).includes(file), `search "${query}" finds ${file}`);
   }
+});
+
+
+test('round 46: frontend catalog adds the R52 SMS FM program with audio topic, DE/EN texts and searches', () => {
+  const file = 'polycore-r52-sms-fm.sms';
+  assert.equal(FRONTEND_ROM_CATALOG.length, 342);
+  const entry = catalogEntry(file);
+  assert.ok(entry, `${file} is in the frontend catalog`);
+  assert.ok(ROM_CATALOG.every((e) => e.file !== file), `${file} is not in the 315 entry base list`);
+  assert.equal(entry.group, 'sms');
+  assert.equal(entry.path, `sms/${file}`);
+  assert.equal(entry.topic, 'audio');
+  assert.equal(romAccuracy(entry), 'exact');
+  assert.equal(entry.de, 'SMS · Runde 52 · YM2413-FM-Zusatzmodul');
+  assert.equal(entry.en, 'SMS · Round 52 · YM2413 FM add-on');
+  assert.ok(entry.keywords.includes('round 52') && entry.keywords.split(' ').includes('r52'));
+  for (const word of ['sms', 'ym2413', 'opll', 'fm', 'fmEnabled', 'rhythm', 'sound']) {
+    assert.ok(entry.keywords.split(' ').includes(word), `${file} keywords include ${word}`);
+  }
+  assert.ok(catalogSummary(file, 'de').length > 40 && catalogSummary(file, 'en').length > 40);
+  assert.match(catalogSummary(file, 'de'), /YM2413\/OPLL.*neun FM-Kanäle.*Rhythmus-Modus/);
+  assert.match(catalogSummary(file, 'en'), /FM add-on \(YM2413\/OPLL\): nine FM channels.*five rhythm voices/);
+  assert.doesNotMatch(entry.de + entry.en + entry.keywords + catalogSummary(file, 'de') + catalogSummary(file, 'en'), /⚠/);
+  const filesFor = (query, options = {}) => filterRomCatalog(FRONTEND_ROM_CATALOG, { query, ...options }).groups.flatMap((g) => g.entries.map((e) => e.file));
+  for (const query of ['r52', 'round 52', 'ym2413', 'opll', 'rhythm', 'fmEnabled']) {
+    assert.ok(filesFor(query).includes(file), `${query} finds ${file}`);
+  }
+  assert.ok(filesFor('r52', { filter: 'sms' }).includes(file));
+  const smsGroup = filterRomCatalog(FRONTEND_ROM_CATALOG, { filter: 'sms' }).groups.find((g) => g.id === 'sms');
+  assert.equal(smsGroup.total, 31);
+  assert.ok(smsGroup.entries.some((e) => e.file === file));
 });

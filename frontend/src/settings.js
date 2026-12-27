@@ -34,6 +34,7 @@ export function defaultSettings() {
     // Console options (applied live, stored globally like the key maps).
     pal: false,
     sms1Quirks: false,
+    smsFm: false, // round 46: SMS FM add-on (YM2413, fmEnabled) on ROM load; off by default
     lcdGhosting: false,
     ghostStrength: 0.25,
     threeDGlasses: false,
@@ -105,6 +106,7 @@ export function sanitizeSettings(raw) {
   if (Number.isInteger(raw.slot) && raw.slot >= 0 && raw.slot < SLOT_COUNT) out.slot = raw.slot;
   if (typeof raw.pal === 'boolean') out.pal = raw.pal;
   if (typeof raw.sms1Quirks === 'boolean') out.sms1Quirks = raw.sms1Quirks;
+  if (typeof raw.smsFm === 'boolean') out.smsFm = raw.smsFm;
   if (typeof raw.lcdGhosting === 'boolean') out.lcdGhosting = raw.lcdGhosting;
   if (typeof raw.ghostStrength === 'number' && Number.isFinite(raw.ghostStrength)) {
     out.ghostStrength = Math.min(1, Math.max(0, raw.ghostStrength));

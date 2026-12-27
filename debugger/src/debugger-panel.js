@@ -71,6 +71,7 @@ import {
   smsLineIrqRows,
   smsScrollRows,
   smsPsgRows,
+  smsPsgStereoMeters,
   smsZ80Rows,
   smsSystemRows,
   smsPaletteGroups,
@@ -433,6 +434,8 @@ const TEMPLATE = `
         <p class="dbg-hint">R8/R9 scroll values, the R9 frame latch and the R0 scroll locks: R0 bit 6 locks horizontal scroll in the top 16 lines, R0 bit 7 locks vertical scroll in the right 64 columns.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="psg" role="tabpanel" hidden>
+        <div class="dbg-sms-stereo" data-dbg-sms-stereo role="group" aria-label="PSG channel stereo pairs"></div>
+        <p class="dbg-sms-stereo-note" data-dbg-sms-stereo-note></p>
         <div class="dbg-lcd" data-dbg-sms-psg role="table" aria-label="SN76489 PSG channels"></div>
         <p class="dbg-hint">SN76489: three square channels plus noise with 10-bit tone divider, 16-step volume/attenuation, noise phase and Game Gear stereo routing (port $06) with extra GG volume. ℹ Round 51 analog model values (info, not errors): mixing = sum of four channels / 4, nonlinear DAC curve v*(1.5-0.5*v^3) for |v| ≤ 1, one-pole low-pass (default 8000 Hz) and GG extra volume 0–15; missing fields read "not available".</p>
       </div>
@@ -441,7 +444,12 @@ const TEMPLATE = `
         <p class="dbg-hint">Z80 main/alternate registers, flags, interrupt mode (IM), IFF1/IFF2, HALT and IRQ/NMI lines.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="system" role="tabpanel" hidden>
-        <div class="dbg-lcd" data-dbg-sms-system role="table" aria-label="SMS/GG system: VDP mode, PAL/NTSC, region and BIOS, SMS1 quirks, GG ghosting, link cable, lightgun, 3D glasses and model limits"></div>
+        <div class="dbg-sms-fm">
+          <label class="dbg-sms-fm-toggle"><input type="checkbox" data-dbg-sms-fm-toggle> <span>FM (YM2413) add-on</span></label>
+          <span class="dbg-sms-fm-state" data-dbg-sms-fm-state></span>
+          <p class="dbg-sms-fm-hint" data-dbg-sms-fm-hint></p>
+        </div>
+        <div class="dbg-lcd" data-dbg-sms-system role="table" aria-label="SMS/GG system: VDP mode, PAL/NTSC, region and BIOS, SMS1 quirks, GG ghosting, link cable, lightgun, 3D glasses, FM add-on and model limits"></div>
         <p class="dbg-hint">VDP output mode (192/224/240 lines), PAL/NTSC timing, controller region and BIOS state, SMS1 quirks, Game Gear LCD ghosting, Gear-to-Gear link cable, Lightgun and SegaScope 3-D glasses. ℹ Model limits: 316-dot line IRQ is a model value, post-BIOS/GG power-on registers are modelled, PSG DAC and low-pass remain open (hints, not errors).</p>
       </div>
 
@@ -840,6 +848,11 @@ export class DebuggerPanel {
       smsLineIrq: q('[data-dbg-sms-lineirq]'),
       smsScroll: q('[data-dbg-sms-scroll]'),
       smsPsg: q('[data-dbg-sms-psg]'),
+      smsStereo: q('[data-dbg-sms-stereo]'),
+      smsStereoNote: q('[data-dbg-sms-stereo-note]'),
+      smsFmToggle: q('[data-dbg-sms-fm-toggle]'),
+      smsFmState: q('[data-dbg-sms-fm-state]'),
+      smsFmHint: q('[data-dbg-sms-fm-hint]'),
       smsZ80: q('[data-dbg-sms-z80]'),
       smsSystem: q('[data-dbg-sms-system]'),
       gfxTitle: q('[data-dbg-gfx-title]'),
@@ -914,6 +927,9 @@ export class DebuggerPanel {
     this.els.step.addEventListener('click', () => this.actions.onStep?.());
     this.els.run.addEventListener('click', () => this.actions.onRunToggle?.());
     this.els.reset.addEventListener('click', () => this.actions.onReset?.());
+    this.els.smsFmToggle?.addEventListener('change', () => {
+      this.actions.onSmsFm?.(!!this.els.smsFmToggle.checked);
+    });
     this.els.psxRewindApply?.addEventListener('click', () => this._emitPsxRewind('apply'));
     this.els.psxRewindBack?.addEventListener('click', () => this._emitPsxRewind('back'));
     this.els.psxRewindStep?.addEventListener('click', () => this._emitPsxRewind('step'));
@@ -1701,8 +1717,10 @@ export class DebuggerPanel {
       this._renderSmsRows(this.els.smsLineIrq, smsLineIrqRows(gfx));
       this._renderSmsRows(this.els.smsScroll, smsScrollRows(gfx));
       this._renderSmsRows(this.els.smsPsg, smsPsgRows(gfx));
+      this._renderSmsStereo(gfx);
       this._renderSmsRows(this.els.smsZ80, smsZ80Rows(gfx));
       this._renderSmsRows(this.els.smsSystem, smsSystemRows(gfx));
+      this._syncSmsFm(gfx);
       this._applySmsTab();
       return;
     }
@@ -1867,6 +1885,62 @@ export class DebuggerPanel {
 
   _renderSmsRows(el, rows) {
     el.innerHTML = rows.map(([name, value, desc]) => `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
+  }
+
+  /** Round 46: small left/right bars per PSG channel (GG stereo pairs, SMS both equal). */
+  _renderSmsStereo(gfx) {
+    const el = this.els.smsStereo;
+    const noteEl = this.els.smsStereoNote;
+    if (!el) return;
+    const info = smsPsgStereoMeters(gfx);
+    const sideHtml = (side, label) => {
+      const route = side.route === null ? '?' : side.route ? 'on' : 'off';
+      const hasPct = side.percent !== null && side.percent !== undefined;
+      const fill = hasPct ? Math.max(0, Math.min(100, side.percent)) : 0;
+      const state = side.route === false ? ' is-off' : (side.active ? ' is-active' : '');
+      return `<div class="dbg-sms-stereo-side${state}">`
+        + `<span class="dbg-sms-stereo-side-label">${label}</span>`
+        + `<span class="dbg-sms-stereo-track" role="meter" aria-label="${label} level" aria-valuemin="0" aria-valuemax="100"${hasPct ? ` aria-valuenow="${fill}"` : ''}><span class="dbg-sms-stereo-fill" style="width:${fill}%"></span></span>`
+        + `<span class="dbg-sms-stereo-val">${esc(side.text)}</span>`
+        + `<span class="dbg-sms-stereo-route">${route}</span>`
+        + `</div>`;
+    };
+    const head = `<div class="dbg-sms-stereo-head"><span class="dbg-sms-stereo-name">PSG</span><span class="dbg-sms-stereo-model">${info.model === 'gg' ? 'Game Gear stereo · L/R per channel' : 'Master System mono · L = R'}</span></div>`;
+    const rows = info.channels.map((ch) => `<div class="dbg-sms-stereo-ch" data-channel="${ch.channel}">`
+      + `<span class="dbg-sms-stereo-name">${esc(ch.label)}</span>`
+      + `<div class="dbg-sms-stereo-pairs">${sideHtml(ch.left, 'L')}${sideHtml(ch.right, 'R')}</div>`
+      + `</div>`).join('');
+    el.dataset.model = info.model;
+    el.innerHTML = head + rows;
+    if (noteEl) noteEl.textContent = info.note;
+  }
+
+  /** Round 46: sync the SMS FM switch, state line and model-value hint. */
+  _syncSmsFm(gfx) {
+    const toggle = this.els.smsFmToggle;
+    const stateEl = this.els.smsFmState;
+    const hintEl = this.els.smsFmHint;
+    const fm = gfx && gfx.fm && typeof gfx.fm === 'object' ? gfx.fm : null;
+    const isGg = !!(gfx && gfx.model === 'gg');
+    const enabled = !!(fm && fm.enabled === true);
+    if (toggle) {
+      toggle.disabled = isGg;
+      toggle.checked = enabled && !isGg;
+    }
+    const model = fm && fm.model && typeof fm.model === 'object' ? fm.model : {};
+    const tStates = Number.isFinite(Number(model.tStatesPerUpdate)) ? Number(model.tStatesPerUpdate) : 72;
+    const fmChannels = Number.isFinite(Number(model.channels)) ? Number(model.channels) : 9;
+    const voices = Number.isFinite(Number(model.rhythmVoices)) ? Number(model.rhythmVoices) : 5;
+    const gain = Number.isFinite(Number(model.mixGain)) ? Number(model.mixGain).toFixed(1) : '1.0';
+    if (stateEl) {
+      if (!fm) stateEl.textContent = 'FM state not available';
+      else if (isGg) stateEl.textContent = 'not available on Game Gear · SMS add-on only';
+      else if (!enabled) stateEl.textContent = 'off · default (fmEnabled=false)';
+      else stateEl.textContent = `on · FM ${fm.fmOn ? 'on' : 'silent'}${fm.rhythmMode ? ' · rhythm mode' : ''} · audio control $${String((Number(fm.audioControl) || 0) & 3).padStart(2, '0')}${fm.psgMuted ? ' · PSG muted' : ''}`;
+    }
+    if (hintEl) {
+      hintEl.textContent = `YM2413 add-on, ℹ model values, not hardware measurements: ${fmChannels} FM channels (18 operators) + ${voices} rhythm voices, one OPLL update per ${tStates} CPU T-states, output sum / 8192 clamped, FM+PSG mix gain ${gain}; no analog DAC, reconstruction filter or external FM/PSG mixer network. Default off keeps the standard SMS PSG timing. Ports $F0–$F2.`;
+    }
   }
 
   _syncNtControls(gfx) {

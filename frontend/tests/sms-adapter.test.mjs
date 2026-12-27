@@ -10,6 +10,7 @@ import { INPUT_BITS } from '../src/input.js';
 
 const SMS_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-sms-demo.sms', import.meta.url)));
 const GG_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-gg-demo.gg', import.meta.url)));
+const SMS_FM_ROM = new Uint8Array(readFileSync(new URL('../../tests/roms/sms/polycore-r52-sms-fm.sms', import.meta.url)));
 const NTSC_CYCLES_PER_FRAME = 59736; // 228 cycles/line × 262 lines
 
 function runFrames(adapter, n, mask = 0) {
@@ -930,4 +931,97 @@ test('round 45: debug and graphics snapshots carry the PSG analog note with live
   const offAnalog = off.getDebugSnapshot().psg.analog;
   assert.equal(offAnalog.lowPass.hz, 0);
   assert.equal(offAnalog.lowPass.alpha, null);
+});
+
+
+test('round 46: PSG snapshots carry per-channel stereo pairs (GG routed via $06, SMS both sides equal)', () => {
+  const gg = makeAdapter('gg');
+  runFrames(gg, 3);
+  for (const snap of [gg.getDebugSnapshot(), gg.getGraphicsSnapshot()]) {
+    assert.equal(snap.psg.channelStereoLevels.length, 4);
+    assert.equal(snap.psg.channelStereoGains.length, 4);
+    for (let ch = 0; ch < 4; ch++) {
+      const levels = snap.psg.channelStereoLevels[ch];
+      const gains = snap.psg.channelStereoGains[ch];
+      assert.equal(typeof levels.left, 'number');
+      assert.equal(typeof levels.right, 'number');
+      assert.equal(typeof gains.left, 'number');
+      assert.equal(typeof gains.right, 'number');
+    }
+    // polycore-gg-demo.gg: $06 = $21 -> CH1 right only, CH2 left only, CH3/4 off.
+    assert.deepEqual(snap.psg.channelStereo[0], { left: false, right: true });
+    assert.deepEqual(snap.psg.channelStereo[1], { left: true, right: false });
+    assert.equal(snap.psg.channelStereoLevels[0].left, 0);
+    assert.equal(snap.psg.channelStereoLevels[1].right, 0);
+    assert.ok(snap.psg.channelStereoGains[0].right > 0, 'GG CH1 right side carries gain');
+    assert.ok(snap.psg.channelStereoGains[1].left > 0, 'GG CH2 left side carries gain');
+  }
+  const sms = makeAdapter('sms');
+  runFrames(sms, 3);
+  for (const snap of [sms.getDebugSnapshot(), sms.getGraphicsSnapshot()]) {
+    for (let ch = 0; ch < 4; ch++) {
+      assert.deepEqual(snap.psg.channelStereo[ch], { left: true, right: true });
+      assert.deepEqual(snap.psg.channelStereoLevels[ch].left, snap.psg.channelStereoLevels[ch].right);
+      assert.deepEqual(snap.psg.channelStereoGains[ch].left, snap.psg.channelStereoGains[ch].right);
+    }
+  }
+});
+
+test('round 46: SMS FM add-on is off by default, loads with fmEnabled, toggles live and keeps its save state', () => {
+  const off = new SmsAdapter({ system: findSystem('sms'), rom: SMS_FM_ROM, audio: false });
+  runFrames(off, 3);
+  assert.equal(off.getFmEnabled(), false);
+  for (const snap of [off.getDebugSnapshot(), off.getGraphicsSnapshot()]) {
+    assert.equal(snap.fm.enabled, false);
+    assert.equal(snap.fm.present, false);
+    assert.equal(snap.fm.audioControl, null);
+    assert.equal(snap.fm.fmOn, false);
+    assert.equal(snap.fm.model.tStatesPerUpdate, 72);
+    assert.equal(snap.fm.model.outputDivider, 72);
+    assert.equal(snap.fm.model.channels, 9);
+    assert.equal(snap.fm.model.mixGain, 1);
+    assert.equal(snap.fm.model.analogKind, 'model');
+    assert.match(snap.fm.model.analog, /no analog DAC/);
+    assert.match(snap.fm.model.output, /72 CPU T-states/);
+  }
+
+  const on = new SmsAdapter({ system: findSystem('sms'), rom: SMS_FM_ROM, audio: false, fmEnabled: true });
+  runFrames(on, 20);
+  assert.equal(on.getFmEnabled(), true);
+  const gfx = on.getGraphicsSnapshot();
+  assert.equal(gfx.fm.enabled, true);
+  assert.equal(gfx.fm.present, true);
+  assert.equal(gfx.fm.fmOn, true);
+  assert.equal(gfx.fm.rhythmMode, true);
+  assert.equal(gfx.fm.channels.length, 14);
+  assert.ok(gfx.fm.channels.slice(0, 9).some((v) => v !== 0), 'FM channels produce output');
+  assert.equal(gfx.fm.model.kind, 'model');
+  assert.equal(gfx.fm.model.source.length > 10, true);
+
+  const saved = on.saveState();
+  assert.ok(saved.core.fm && saved.core.fm.chip, 'save state stores the FM chip when enabled');
+  const restored = new SmsAdapter({ system: findSystem('sms'), rom: SMS_FM_ROM, audio: false, fmEnabled: true });
+  restored.loadState(JSON.parse(JSON.stringify(saved)));
+  assert.equal(restored.getFmEnabled(), true);
+  assert.equal(restored.getGraphicsSnapshot().fm.fmOn, true);
+  assert.equal(off.saveState().core.fm, undefined, 'save state omits FM while disabled');
+
+  // Live toggle from off to on and back to off.
+  off.setFmEnabled(true);
+  runFrames(off, 20);
+  const live = off.getDebugSnapshot();
+  assert.equal(live.fm.enabled, true);
+  assert.equal(live.fm.present, true);
+  assert.equal(live.fm.fmOn, true);
+  assert.ok(live.fm.channels.some((v) => v !== 0));
+  off.setFmEnabled(false);
+  const liveOff = off.getGraphicsSnapshot();
+  assert.equal(liveOff.fm.enabled, false);
+  assert.equal(liveOff.fm.present, false);
+
+  // Game Gear ignores the SMS FM add-on switch.
+  const gg = makeAdapter('gg');
+  gg.setFmEnabled(true);
+  assert.equal(gg.getFmEnabled(), false);
+  assert.equal(gg.getGraphicsSnapshot().fm.enabled, false);
 });

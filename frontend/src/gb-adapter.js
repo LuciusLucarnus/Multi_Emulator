@@ -48,6 +48,11 @@
 //     incompatible states are rejected without changing the running machine;
 //     breakpoints are owned by the frontend and stay untouched. After
 //     loadState() the picture and audio queue are immediately restored.
+//     Round 46: the rewind ring stays outside the save state (delta format v2
+//     with LZ4-like block compression, keyframes plus delta payloads; measured
+//     1800-frame ring with full picture/palette change plus audio 33,666,949 B,
+//     normal 1800-frame ring 1,700,607 B, 1800 full copies 543,938,400 B). The
+//     embedded GB27 state stays v10 / 14,325 bytes and loads old v1–v9 states.
 //   - Save RAM: getSaveRam()/loadSaveRam() expose the battery save image:
 //     cartridge RAM plus a 16-byte MBC3 RTC trailer ("RTC1") for RTC carts.
 //   - Serial link: option `onSerialByte(sent, received)` receives every

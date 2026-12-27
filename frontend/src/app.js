@@ -1380,6 +1380,7 @@ class App {
         onRunToggle: () => this._togglePause(),
         onReset: () => this._resetConsole(),
         onRewind: (request) => this._handleDebugRewind(request),
+        onSmsFm: (on) => this._handleSmsFmToggle(on),
       },
       onBreakpointsChange: (set) => {
         if (this.state.core && typeof this.state.core.setBreakpoints === 'function') {
@@ -1831,6 +1832,8 @@ class App {
       opts.lightgun = s.lightgunEnabled
         ? { x: s.lightgunX, y: s.lightgunY, player: 1 }
         : null;
+      // Round 46: SMS FM add-on only (Game Gear has no FM add-on); off by default.
+      if (systemId === 'sms') opts.fmEnabled = !!s.smsFm;
     }
     return opts;
   }
@@ -1847,6 +1850,7 @@ class App {
         ghostStrength: s.lcdGhosting ? s.ghostStrength : 0,
         threeDGlasses: !!s.threeDGlasses,
         lightgun: s.lightgunEnabled ? { x: s.lightgunX, y: s.lightgunY, player: 1 } : null,
+        ...(core.system && core.system.id === 'sms' ? { fmEnabled: !!s.smsFm } : {}),
       });
     } else if (typeof core.setColorCorrection === 'function') {
       core.setColorCorrection(!!s.gbColorCorrection);
@@ -3778,6 +3782,26 @@ class App {
     const info = typeof core.getRewindInfo === 'function' ? core.getRewindInfo() : null;
     if (!info || !info.enabled || !info.canRewind) this._finishRewind();
     return 0;
+  }
+
+  /** Round 46: FM add-on switch in the SMS System tab; persists in settings and acts live. */
+  _handleSmsFmToggle(enabled) {
+    const core = this.state.core;
+    const on = enabled === true;
+    if (!core || !core.system || core.system.id !== 'sms') {
+      this._refreshDebugger();
+      return;
+    }
+    this._setSetting({ smsFm: on });
+    if (typeof core.setFmEnabled === 'function') {
+      try {
+        core.setFmEnabled(on);
+      } catch {
+        // keep the setting even if the running core rejects the live toggle
+      }
+    }
+    this._toast(this._t(on ? 'smsFm.on' : 'smsFm.off'), on ? 'ok' : 'info', 2200);
+    this._refreshDebugger();
   }
 
   /** Round 41: rewind controls in the PSX System tab (apply length, back, single frame, forward). */

@@ -1788,3 +1788,139 @@
   margin: 2px 0 6px;
   overflow-wrap: anywhere;
 }
+
+/* Round 46: GG stereo pairs in the SMS/GG PSG pane and the SMS FM add-on switch. */
+.dbg-sms-stereo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dbg-sms-stereo-head,
+.dbg-sms-stereo-ch {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dbg-sms-stereo-head {
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  color: var(--dbg-text-2);
+}
+
+.dbg-sms-stereo-name {
+  color: var(--dbg-accent);
+  font-weight: 600;
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.dbg-sms-stereo-model {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dbg-sms-stereo-pairs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dbg-sms-stereo-side {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) 40px 22px;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-family: var(--dbg-mono);
+  font-size: 9px;
+  line-height: 1.2;
+  color: var(--dbg-text-2);
+}
+
+.dbg-sms-stereo-side.is-off { opacity: 0.55; }
+
+.dbg-sms-stereo-side-label { color: var(--dbg-text-2); }
+
+.dbg-sms-stereo-track {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--dbg-line);
+}
+
+.dbg-sms-stereo-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--dbg-text-2);
+}
+
+.dbg-sms-stereo-side.is-active .dbg-sms-stereo-fill { background: var(--dbg-accent); }
+.dbg-sms-stereo-side.is-off .dbg-sms-stereo-fill { background: transparent; }
+
+.dbg-sms-stereo-val,
+.dbg-sms-stereo-route {
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.dbg-sms-stereo-note,
+.dbg-sms-fm-hint {
+  margin: 2px 0 6px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--dbg-text-2);
+  overflow-wrap: anywhere;
+}
+
+.dbg-sms-fm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--dbg-line);
+  border-radius: 6px;
+  background: var(--dbg-surface);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dbg-sms-fm-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  color: var(--dbg-text);
+  cursor: pointer;
+}
+
+.dbg-sms-fm-toggle input { margin: 0; flex: none; }
+.dbg-sms-fm-toggle input:disabled { cursor: not-allowed; }
+.dbg-sms-fm-toggle:has(input:disabled) { opacity: 0.6; cursor: not-allowed; }
+
+.dbg-sms-fm-state {
+  font-family: var(--dbg-mono);
+  font-size: 10px;
+  color: var(--dbg-accent);
+  overflow-wrap: anywhere;
+}
+
+.dbg-sms-fm-hint { margin: 0; }

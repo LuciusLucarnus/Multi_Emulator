@@ -102,6 +102,85 @@ export function smsSpriteLineLimit(mode) {
  * present in the snapshot are shown; missing fields read "not available".
  * Returns null when the snapshot has no analog data at all.
  */
+export const SMS_PSG_STEREO_NOTE = 'GG stereo: channel loudness comes from the PSG attenuation register; port $06 only switches each side on/off (not a level control). SMS: both sides carry the same level.';
+
+/**
+ * Round 46: per-channel left/right stereo pairs for the PSG audio view.
+ * Each side carries the route (port $06 on/off; SMS always both on), the
+ * signed level after the DAC (or attenuation-table fallback) and a 0-100 %
+ * bar width. SMS pairs are always equal; GG sides follow port $06. Missing
+ * snapshot fields stay null / "not available" instead of invented values.
+ */
+export function smsPsgStereoMeters(gfx) {
+  const model = gfx && gfx.model === 'gg' ? 'gg' : 'sms';
+  const empty = { model, stereo: null, channels: [], note: SMS_PSG_STEREO_NOTE };
+  if (!gfx || !gfx.psg) return empty;
+  const p = gfx.psg;
+  const isGg = model === 'gg';
+  const stereo = isNum(p.stereo) ? p.stereo & 0xff : null;
+  const stereoLevels = Array.isArray(p.channelStereoLevels) ? p.channelStereoLevels : null;
+  const stereoGains = Array.isArray(p.channelStereoGains) ? p.channelStereoGains : null;
+  const levels = Array.isArray(p.channelLevels) ? p.channelLevels : null;
+  const routes = Array.isArray(p.channelStereo) ? p.channelStereo : null;
+  const channels = [];
+  for (let ch = 0; ch < 4; ch++) {
+    let leftOn = true;
+    let rightOn = true;
+    if (isGg) {
+      const route = routes && routes[ch] && typeof routes[ch] === 'object' ? routes[ch] : null;
+      if (route) {
+        leftOn = !!route.left;
+        rightOn = !!route.right;
+      } else if (stereo !== null) {
+        leftOn = ((stereo >> (ch + 4)) & 1) !== 0;
+        rightOn = ((stereo >> ch) & 1) !== 0;
+      } else {
+        leftOn = null;
+        rightOn = null;
+      }
+    }
+    const volIdx = ch < 3 ? ch : 3;
+    const vol = p.volume && isNum(p.volume[volIdx]) ? p.volume[volIdx] & 0x0f : null;
+    const signRaw = ch < 3
+      ? (p.toneOutput && isNum(p.toneOutput[ch]) ? (p.toneOutput[ch] >= 0 ? 1 : -1) : null)
+      : (isNum(p.noiseOutput) ? (p.noiseOutput >= 0 ? 1 : -1) : null);
+    const gainFallback = vol === null ? null : ATTENUATION_TABLE[vol] / 32767;
+    const levelFallback = signRaw !== null && gainFallback !== null ? signRaw * gainFallback : null;
+    const levelValue = levels && isNum(levels[ch]) ? levels[ch] : levelFallback;
+    const pairLevels = stereoLevels && stereoLevels[ch] && typeof stereoLevels[ch] === 'object' ? stereoLevels[ch] : null;
+    const pairGains = stereoGains && stereoGains[ch] && typeof stereoGains[ch] === 'object' ? stereoGains[ch] : null;
+    const side = (which, on) => {
+      let level;
+      if (pairLevels && isNum(pairLevels[which])) level = pairLevels[which];
+      else if (on === null || levelValue === null) level = null;
+      else level = on ? levelValue : 0;
+      let gain;
+      if (pairGains && isNum(pairGains[which])) gain = pairGains[which];
+      else if (on === null) gain = null;
+      else if (gainFallback !== null) gain = on ? gainFallback : 0;
+      else if (levels && isNum(levels[ch])) gain = on ? Math.min(1, Math.abs(levels[ch])) : 0;
+      else gain = null;
+      const mag = level === null ? gain : Math.abs(level);
+      const percent = mag === null ? null : Math.max(0, Math.min(100, Math.round(mag * 100)));
+      return {
+        route: on,
+        level,
+        gain: gain === null ? null : Math.max(0, Math.min(1, gain)),
+        percent,
+        active: !!(on === true && mag !== null && mag > 0.0005),
+        text: level === null ? SMS_NA : `${level < 0 ? '−' : '+'}${Math.abs(level).toFixed(2)}`,
+      };
+    };
+    channels.push({
+      channel: ch,
+      label: `CH${ch + 1}`,
+      left: side('left', leftOn),
+      right: side('right', rightOn),
+    });
+  }
+  return { model, stereo, channels, note: SMS_PSG_STEREO_NOTE };
+}
+
 export function smsPsgAnalogSummary(psg) {
   if (!psg || typeof psg !== 'object') return null;
   const analog = psg.analog && typeof psg.analog === 'object' ? psg.analog : null;
@@ -419,9 +498,9 @@ export function smsPsgRows(gfx) {
       const left = (stereo >> (ch + 4)) & 1;
       return `CH${ch + 1} ${left && right ? 'L+R' : left ? 'L' : right ? 'R' : 'off'}`;
     }).join(' · ');
-    rows.push(['Stereo', stereo === null ? NA : `$${hex2(stereo)}`, `GG port $06: ${route} · ${mixText} · ${dac} · ${filter} · GG volume ${ggVolumeText}`]);
+    rows.push(['Stereo', stereo === null ? NA : `$${hex2(stereo)}`, `GG port $06: ${route} · ${mixText} · ${dac} · ${filter} · GG volume ${ggVolumeText} · loudness from PSG attenuation register, $06 only switches each side on/off`]);
   } else {
-    rows.push(['Stereo', 'mono', `Master System: all four channels mixed to mono · ${mixText} · ${dac} · ${filter} · GG volume ${ggVolumeText}`]);
+    rows.push(['Stereo', 'mono', `Master System: all four channels mixed to mono · both sides equal · ${mixText} · ${dac} · ${filter} · GG volume ${ggVolumeText} · loudness from PSG attenuation register, $06 only switches each side on/off`]);
   }
   const latchCh = isNum(p.latchedChannel) ? p.latchedChannel & 3 : null;
   const latchType = isNum(p.latchedType) ? (p.latchedType & 1) !== 0 : null;
@@ -484,6 +563,31 @@ export function smsSystemRows(gfx) {
   const biosSlotWrites = isNum(io.biosSlotWrites) ? io.biosSlotWrites : SMS_NA;
   const biosMapperWrites = isNum(io.biosMapperWrites) ? io.biosMapperWrites : SMS_NA;
   const biosDetected = isBool(io.biosWriteDetected) ? (io.biosWriteDetected ? 'yes' : 'no') : SMS_NA;
+  const fm = gfx.fm && typeof gfx.fm === 'object' ? gfx.fm : null;
+  const fmModel = fm && fm.model && typeof fm.model === 'object' ? fm.model : {};
+  const fmEnabled = fm && isBool(fm.enabled) ? fm.enabled : null;
+  let fmValue;
+  let fmDesc;
+  if (!fm || fmEnabled === null) {
+    fmValue = SMS_NA;
+    fmDesc = `YM2413 FM state ${SMS_NA}`;
+  } else {
+    const tStates = isNum(fmModel.tStatesPerUpdate) ? fmModel.tStatesPerUpdate : 72;
+    const fmChannels = isNum(fmModel.channels) ? fmModel.channels : 9;
+    const rhythmVoices = isNum(fmModel.rhythmVoices) ? fmModel.rhythmVoices : 5;
+    const mixGain = isNum(fmModel.mixGain) ? fmModel.mixGain.toFixed(1) : '1.0';
+    const analogKind = typeof fmModel.analogKind === 'string' ? fmModel.analogKind : 'model';
+    if (!fmEnabled) {
+      fmValue = 'off';
+      fmDesc = `YM2413 FM add-on off (default, fmEnabled=false) · no FM object, ports $F0–$F2 behave like an SMS without FM · when on: ℹ ${analogKind} values, not hardware measurements (${fmChannels} FM channels, ${rhythmVoices} rhythm voices, one OPLL update per ${tStates} CPU T-states, no analog DAC, reconstruction filter or external FM/PSG mixer network)`;
+    } else {
+      const fmOn = fm.fmOn === true;
+      const rhythm = fm.rhythmMode === true;
+      const control = isNum(fm.audioControl) ? `$${hex2(fm.audioControl)}` : SMS_NA;
+      fmValue = `${fmOn ? 'on · FM on' : 'on · FM silent'}${rhythm ? ' · rhythm mode' : ''}`;
+      fmDesc = `fmEnabled=true · audio control ${control} (bit 0 FM on${fm.psgMuted === true ? ', PSG muted on Japanese SMS' : ''}) · ℹ ${analogKind} values, not hardware measurements: ${fmChannels} FM channels (18 operators), ${rhythmVoices} rhythm voices (6 melodic in rhythm mode), one OPLL update per ${tStates} CPU T-states, output sum / 8192 clamped to ±1, FM+PSG mix gain ${mixGain}, no analog DAC, reconstruction filter or external FM/PSG mixer network`;
+    }
+  }
   return [
     ['VDP mode', `${activeLines} lines`, `Mode ${gfx.mode ?? 4} · 192/224/240-line modes · ${linesPerFrame} lines per frame · framebuffer ${width}×${height}`],
     ['PAL / NTSC', region, `${region === 'PAL' ? 'PAL: 313 lines/frame, 3.546893 MHz CPU clock' : 'NTSC: 262 lines/frame, 3.579545 MHz CPU clock'} · VDP ${region}`],
@@ -496,6 +600,7 @@ export function smsSystemRows(gfx) {
     ['3D glasses', glasses.connected ? 'on' : 'off', `SegaScope 3-D adapter ${glasses.connected ? 'connected' : 'disconnected'} · shutter state ${glasses.state ?? 0} · ${shutter} · $FFF8–$FFFB`],
     ['IO / BIOS', `${ioRegion} · BIOS ${biosPresent}`, `controller region ${ioRegion} · BIOS present ${biosPresent} · BIOS banks ${biosBanks} · BIOS writes ${biosWrites}/${biosSlotWrites}/${biosMapperWrites} · write detected ${biosDetected}`],
     ['Save state', `v${coreVersion} · SMS/GG`, `format ${state.format || 'polycore-sms-state'} · JSON envelope v${envelopeVersion} · core blob version ${coreVersion} · SMS and GG states are not interchangeable · state block ${sms35}`],
+    ['FM (YM2413)', fmValue, fmDesc],
     ['Model limits', 'ℹ 3 notes', 'ℹ 316-dot line IRQ is a model value · post-BIOS/GG power-on registers are modelled · PSG DAC and low-pass remain open (hints, not errors)'],
   ];
 }
