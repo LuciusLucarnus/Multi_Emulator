@@ -11777,6 +11777,114 @@ def make_sgb_round48_test():
                             0x7020: cmd_chr1, 0x7040: cmd_pct,
                             0x7100: table})
 
+def make_cgb_round49_timing_test():
+    """Round 49 CGB ROM: known hardware timing visible on real hardware.
+    Measures a fixed loop over one frame at normal and double speed, checks
+    the KEY1/STOP speed switch (KEY1 bit 7, DIV reset, 65540 base dots ->
+    LY ~147..151), starts an OAM DMA from WRAM and reads WRAM+HRAM during
+    the DMA (WRAM read $FF, HRAM stays readable), then runs a 2-block HBlank
+    HDMA and verifies both 16-byte blocks in VRAM. Prints CGB49OK and stores
+    0x5A at 0xC010; WRAM 0xC020..0xC023 holds the two loop counts and
+    0xC002 the LY after the switch."""
+    a = Asm()
+    a.di()
+    a.ld_sp_nn(0xFFFE)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+
+    # Normal-speed frame loop count.
+    a.label("n_w0")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("n_w0")
+    a.ld_bc_nn(0)
+    a.label("n_cnt")
+    a.inc_bc(); a.ldh_from(0x44); a.cp_n(144); a.jr_nz("n_cnt")
+    a.ld_a_c(); a.ld_nn_a(0xC020)
+    a.ld_a_b(); a.ld_nn_a(0xC021)
+
+    # Switch N->D in the middle of line 5: KEY1/DIV/LY checks.
+    a.label("nd_w5")
+    a.ldh_from(0x44); a.cp_n(5); a.jr_nz("nd_w5")
+    for _ in range(50):
+        a.nop()
+    a.ld_a_n(0x01); a.ldh_to(0x4D)
+    a.db(0x10, 0x00)
+    a.ldh_from(0x4D); a.and_n(0x81); a.cp_n(0x80); a.jp_nz("fail")
+    a.ldh_from(0x04); a.cp_n(0x10); a.jp_nc("fail")
+    a.ldh_from(0x44); a.ld_nn_a(0xC002)
+    a.cp_n(147); a.jp_c("fail")
+    a.cp_n(151); a.jp_nc("fail")
+
+    # Double-speed frame loop count (clearly faster than normal).
+    a.label("d_w0")
+    a.ldh_from(0x44); a.cp_n(0); a.jr_nz("d_w0")
+    a.ld_bc_nn(0)
+    a.label("d_cnt")
+    a.inc_bc(); a.ldh_from(0x44); a.cp_n(144); a.jr_nz("d_cnt")
+    a.ld_a_c(); a.ld_nn_a(0xC022)
+    a.ld_a_b(); a.ld_nn_a(0xC023)
+    a.ld_a_nn(0xC021); a.add_a_n(2); a.ld_b_a()
+    a.ld_a_nn(0xC023); a.cp_b(); a.jp_c("fail")
+
+    # OAM DMA from WRAM 0xC200: CPU reads return $FF (conflict), HRAM works.
+    a.ld_a_n(0x77); a.ldh_to(0x92)
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_hl_nn(0xC200); a.ld_e_n(0x40); a.ld_b_n(0xA0)
+    a.label("fill")
+    a.ld_a_e(); a.ld_hl_inc_a(); a.inc_e(); a.dec_b(); a.jr_nz("fill")
+    a.ld_a_n(0xC2); a.ldh_to(0x46)
+    a.ld_a_nn(0xC200); a.ldh_to(0x90)
+    a.ldh_from(0x92); a.ldh_to(0x91)
+    a.ld_b_n(200)
+    a.label("dma_wait")
+    a.dec_b(); a.jr_nz("dma_wait")
+    a.ld_a_nn(0xFE00); a.ld_nn_a(0xC004)
+    a.ldh_from(0x90); a.ld_nn_a(0xC005)
+    a.ldh_from(0x91); a.ld_nn_a(0xC006)
+    a.ld_a_nn(0xC004); a.cp_n(0x40); a.jp_nz("fail")
+    a.ld_a_nn(0xC005); a.cp_n(0xFF); a.jp_nz("fail")
+    a.ld_a_nn(0xC006); a.cp_n(0x77); a.jp_nz("fail")
+
+    # HBlank HDMA, 2 blocks from WRAM 0xC300 to VRAM 0x9800.
+    a.ld_hl_nn(0xC300); a.ld_e_n(0x40); a.ld_b_n(0x20)
+    a.label("fill2")
+    a.ld_a_e(); a.ld_hl_inc_a(); a.inc_e(); a.dec_b(); a.jr_nz("fill2")
+    a.ld_a_n(0x91); a.ldh_to(0x40)
+    a.label("h_w2")
+    a.ldh_from(0x44); a.cp_n(2); a.jr_nz("h_w2")
+    a.ld_a_n(0xC3); a.ldh_to(0x51); a.xor_a(); a.ldh_to(0x52)
+    a.ld_a_n(0x98); a.ldh_to(0x53); a.xor_a(); a.ldh_to(0x54)
+    a.ld_a_n(0x81); a.ldh_to(0x55)
+    a.ldh_from(0x55); a.and_n(0x80); a.jp_nz("fail")
+    a.ld_bc_nn(0x4000)
+    a.label("h_wait")
+    a.ldh_from(0x55); a.cp_n(0xFF); a.jr_z("h_done")
+    a.dec_bc(); a.ld_a_b(); a.or_c(); a.jr_nz("h_wait")
+    a.jp("fail")
+    a.label("h_done")
+    a.xor_a(); a.ldh_to(0x40)
+    a.ld_b_n(0x40); a.ld_c_n(0x20); a.ld_hl_nn(0x9800)
+    a.label("h_chk")
+    a.ld_a_hl(); a.cp_b(); a.jp_nz("fail")
+    a.inc_hl(); a.inc_b(); a.dec_c(); a.jr_nz("h_chk")
+
+    a.ld_a_n(0x5A); a.ld_nn_a(0xC010)
+    for ch in "CGB49OK":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.jp("done")
+    a.label("fail")
+    a.ld_a_n(0xEE); a.ld_nn_a(0xC010)
+    for ch in "CGB49NO":
+        a.ld_a_n(ord(ch)); a.call("serial_putc")
+    a.label("done")
+    a.jp("done")
+
+    emit_serial_putc(a)
+    code = a.link()
+    return build_rom(32768, title="POLYCORE CGB49", cart_type=0x00,
+                     rom_size_code=0x00, ram_size_code=0x00, cgb_flag=0x80,
+                     code=code, code_limit=0x900)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = "build/roms"
@@ -11944,6 +12052,7 @@ def main():
         "apu_round47_dmg_test.gb": make_apu_round47_test(False),
         "apu_round47_cgb_test.gb": make_apu_round47_test(True),
         "sgb_round48_test.gb": make_sgb_round48_test(),
+        "cgb_round49_timing_test.gb": make_cgb_round49_timing_test(),
     }
     for name, data in roms.items():
         if name in skip:

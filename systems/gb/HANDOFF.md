@@ -1,7 +1,35 @@
-# PolyCore GB – Handoff (Runde 48)
+# PolyCore GB – Handoff (Runde 49)
 
-Stand: Branch `main`, Basis `fcbd638` (Runde 47) + Runde 48. Geltungsbereich: nur
-`systems/gb/` (Kern, Tests, WASM, Doku); kein Frontend, kein NES/SMS/PSX.
+Stand: Branch `main`, Basis `b57b9d9` + Runde 49. Geltungsbereich: nur
+`systems/gb/` (Tests, Tools, Doku); kein Frontend, kein NES/SMS/PSX.
+
+## Runde 49 (Modellwerte gepinnt, CGB-Timing/DMA, SGB-Bilder, Rewind)
+
+- **Modellwerte:** Quellentabelle in `MODEL.md`; Kamera-Dunkelstrom
+  0,011 V/s (Fit §19.12, Annahme), MBC6-Flash-Busy 6291/52429/524288/6291/
+  6291 M-Cycles (kein öffentliches Timing-Datenblatt, Annahme), SGB-SOUND
+  als Ereignis nach Pan Docs Command $08 (Grenze, kein SNES-Chip). Tests in
+  `test_round49.cpp` pinne Wert, Dunkelstrom-Verhalten und SOUND-Felder.
+- **CGB-Takt/DMA:** `round49_key1_speed_switch_wait_cycles` (32770 M-Cycles
+  neuer Takt = 65540/131080 Base-Dots), `round49_hdma_block_timing_both_speeds`
+  (GDMA/HBlank 16-Byte-Block = 32 Base-Dots normal 8/doppelt 16 Ticks),
+  `round49_oam_dma_cpu_read_conflicts` (CPU-Lesebefehl während DMA: 0xFF,
+  HRAM lesbar, DMG/CGB-Busregeln); neues ROM `cgb_round49_timing_test.gb`
+  (Marker `CGB49OK`, Test `round49_cgb_timing_rom_known_hardware_timing`).
+- **SGB-Rendering:** `round49_sgb_rendered_picture_per_command` rendert je
+  Befehl ein kurzes 160×144-Bild (ATTR_BLK/LIN/DIV, PAL01/PAL23, MASK_EN
+  0/1/2/3).
+- **Rewind:** 200-Frame-Messung v11: 200 Vollkopien 62.999.400 B vs. Ring
+  4.205.897 B = 21.029,5 B/Frame (−93,3 %); nach jedem der 200 Rückschritte
+  byte-gleich, Test `round49_rewind_200_steps_byte_identical_and_compressed`.
+- **Neu:** `tests/test_round49.cpp` (7 Tests, 66.943 Checks), ROM in
+  `make_test_roms.py`, Skip in `Makefile`; GB27/Save-State unverändert v11.
+- **Prüfläufe:** GB-Suite **473 Tests / 2.110.920 Checks / 0 Fehler**;
+  Konformität **16 ROMs / 4292 Fälle / 13 OK / 3 MODEL / 0 FAIL**;
+  `statecheck.mjs tests/roms/gb` **83 OK, 0 FAIL**; Root-`npm test` **1707 /
+  1707, 0 Fehler** (331 s); Golden-Hashes unverändert; GB-Debugger im
+  Frontend mit `sgb_test.gb` geprüft (SGB-Zeilen, KEY1, OAM-DMA, HDMA/GDMA
+  mit echten Werten).
 
 ## Runde 48 (SGB vollständig, Kamera-/MBC-Zeiten)
 

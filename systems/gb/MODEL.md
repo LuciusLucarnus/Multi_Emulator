@@ -84,7 +84,20 @@ belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
 | MBC6 Flash-Busy | `Cartridge::kMbc6*BusyMCycles` | Page **6291**, Sector **52429**, Chip **524288**, Hidden Program **6291**, Hidden Erase **6291** M-Cycles (≈6/50/500/6/6 ms) | Pan Docs/MAME (Befehlsfluss), MX29F008TC-14-Klasse; kein öffentliches Timing-Datenblatt für den Toshiba-Controller | **Modellwerte** |
 | MBC7 EEPROM-Busy | `Cartridge::kMbc7Ee*BusyMCycles` | WRITE **6291**, ERASE **6291**, ERAL **6291**, WRAL **15729** M-Cycles; 1 M-Cycle = 4 T = 0,9537 µs | DS21794G (93LC56): TWC 6 ms (AA/LC), TEC 6 ms, TWL 15 ms (4,5–5,5 V), auf ganze M-Cycles gerundet | **belegt/gerundet**; ERAL = TEC, keine eigenen Datenblattwerte je Zelle |
 
-## Rewind-Format (Runde 46)
+## Offene Modellwerte und Timing (Runde 49)
+
+| Wert | Konstante / Ort | Wert | Quelle | Status |
+| --- | --- | ---: | --- | --- |
+| Kamera-Dunkelstrom | `Cartridge::kCameraDarkCurrentVoltsPerSec` | **0,011 V/s** | Raphael-Boichot, Game-Boy-Camera-disassembly, Sensor-Guide §19.12 (`https://github.com/Raphael-Boichot/Game-Boy-Camera-disassembly/blob/main/docs/19_sensor_guide.md`): Fit an Kamera 1 (`gb_cam_unit(1, 0.011, 0.002)`), keine Datenblatt-Messung | **Annahme/Fit** (Test `round49_open_model_values_pinned` pinnt Wert und Dunkelstrom-Verhalten) |
+| MBC6-Flash-Busy | `Cartridge::kMbc6*BusyMCycles` | Page 6291, Sector 52429, Chip 524288, Hidden Program/Erase 6291 M-Cycles | Pan Docs MBC6 (`https://gbdev.io/pandocs/MBC6.html`): nur Befehlsfluss (MX29F008TC-14, C2 81), keine Zeiten; iceboy Nintendo-Power-Flash-Doku (`https://iceboy.a-singer.de/doc/np_gb_memory.html`) nennt 100 ms Reset-Wartezeit gemessen; kein öffentliches Timing-Datenblatt | **Annahme/Modellwert** (Test `round49_open_model_values_pinned` + Busy-Verhalten `test_round27.cpp`) |
+| SGB-SOUND | `Sgb::SoundEvent` | Bytes A/B/Attributes/Music + Sequenz | Pan Docs SGB Command $08 (`https://eldred.fr/pandocs/SGB_Command_Sound.html`): Byte 1 A (Port 1), 2 B (Port 2), 3 Attribute (Pitch/Volume A/B), 4 Music Score; SGB spielt das über den SNES-SPC700/DSP | **Grenze/Annahme**: Felder belegt, Ton nur als Ereignis nach außen, kein SNES-Soundchip (Test `round49_open_model_values_pinned`) |
+| CGB-Speed-Switch-Wartezeit | `GameBoy::kSpeedSwitchPauseMCycles` | **32770** M-Cycles im neuen Takt: N→D 65540, D→N 131080 Base-Dots | Pan Docs STOP-Chart / SameBoy `sm83_cpu.c`/`timing.c` (0x20008 T); Test `round49_key1_speed_switch_wait_cycles` pinnt beide Richtungen (KEY1, DIV-Reset, exakte Dot-Zahl) | **Modellwert** (SameBoy-basiert) |
+| HDMA/GDMA pro Block | `GameBoy::tick_hdma_dot` | 16-Byte-Block = **8 Base-M-Cycles = 32 Base-Dots** in beiden Tempi (normal 2 Byte/Tick, Doppeltempo 1 Byte/Tick) | Pan Docs HDMA/GDMA (16 Bytes pro Block, 8 M-Cycles; HBlank-DMA ein Block pro HBlank); Test `round49_hdma_block_timing_both_speeds` pinnt GDMA und HBlank in normal und doppelt | **belegt/gerundet** |
+| OAM-DMA-Buskonflikt | `GameBoy::dma_bus_conflict` | CPU liest während DMA in Konfliktregion **0xFF**; DMG blockt alles außer HRAM/FF46, CGB nur die Quell-Bus-Seite (hier WRAM), OAM-Ziel immer | Pan Docs OAM DMA Transfer (`https://gbdev.io/pandocs/OAM_DMA_Transfer.html`), CGB-getrennte Busse; Test `round49_oam_dma_cpu_read_conflicts` (CPU-Befehl liest während DMA) + `test_round15.cpp` | **belegt** |
+| SGB-Rendering | `Sgb::compose_frame` / `GameBoy::apply_sgb_frame` | ATTR_BLK/LIN/DIV und PAL01/23 als 160×144-Testbild; MASK_EN 0 Farbe, 1 Freeze, 2 Schwarz, 3 Farbe 0 | Pan Docs SGB Command Summary/Attribute/MASK_EN; Test `round49_sgb_rendered_picture_per_command` rendert je Befehl ein kurzes Bild | **belegt** |
+| CGB-Timing-ROM | `cgb_round49_timing_test.gb` | Doppeltempo-Loop, KEY1/DIV/LY 147..151, OAM-DMA-Konflikt ($FF/$77), HBlank-HDMA 2 Blöcke | Auf echter Hardware beobachtbares Timing (gleiche Checks wie `round25`/`round15`/`round19`); Test `round49_cgb_timing_rom_known_hardware_timing` (Marker `CGB49OK`, 0xC010=0x5A) | **belegt** |
+
+## Rewind-Format (Runde 46/49)
 
 - Delta-Snapshots (256-Byte-Seiten, Keyframe alle 64 Einträge, Front-Keyframe)
   mit LZ4-artiger Blockkompression (Format v2, `GameBoy::kRewindDeltaFormat`).
@@ -97,3 +110,9 @@ belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
   Frame 33.666.949 B (1800 Vollkopien wären 543.938.400 B); normaler
   1800-Frame-Ring 1.700.607 B; inkompressibler 128-KiB-RAM-Worst-Case sättigt
   an der harten 192-MiB-Grenze mit 1514 von 1801 Einträgen (201.278.959 B).
+- Runde 49, 200-Frame-Messung auf GB27 v11: ein voller Snapshot ist
+  **314.997 B** (200 Vollkopien = **62.999.400 B**), der komprimierte Ring
+  (Delta + RLE/LZ-Block) hält **4.205.897 B** = **21.029,5 B/Frame**
+  (**−93,3 %**, rund 15× kleiner); Test `round49_rewind_200_steps_byte_identical_and_compressed`
+  vergleicht nach jedem der 200 Rückschritte den kompletten Save-State byte-gleich
+  und prüft auch 200 Vorwärtsschritte.
