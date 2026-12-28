@@ -1,3 +1,4 @@
+// @ts-check
 // Thin Web Audio wrapper: queues mono/stereo Float32 samples from the core,
 // applies volume / mute through a GainNode and compensates the device output
 // latency (AudioContext.baseLatency + outputLatency) when scheduling.
@@ -18,7 +19,7 @@ export class AudioEngine {
     this.volume = clamp01(volume);
     this.muted = !!muted;
     this._createContext = createContext || (() => {
-      const Ctor = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+      const Ctor = typeof window !== 'undefined' && (window.AudioContext || /** @type {any} */ (window).webkitAudioContext);
       return Ctor ? new Ctor() : null;
     });
     this.ctx = null;

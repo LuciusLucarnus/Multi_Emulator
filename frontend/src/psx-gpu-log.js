@@ -1,3 +1,4 @@
+// @ts-check
 // Pure GP0/GP1 command decoder for the PSX debugger command list.
 //
 // The PSX GPU core (`systems/psx/Gpu.js`) exposes GP0/GP1 writes but no command

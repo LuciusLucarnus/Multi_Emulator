@@ -1,3 +1,4 @@
+// @ts-check
 // Compact MIPS-I / R3000A disassembler for the PSX debugger views.
 // Pure functions, no DOM and no Node imports. Unknown encodings render as
 // `.word 0xXXXXXXXX` so the disassembly never invents an instruction.

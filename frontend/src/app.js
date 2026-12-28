@@ -1,3 +1,4 @@
+// @ts-check
 // PolyCore frontend controller: wires systems, cores, input, audio, save
 // states, the debugger panel and the UI together.
 
@@ -52,6 +53,8 @@ import {
 } from './gamepad.js';
 import { psxMaskFromInput, isPsxInputCode } from './psx-input.js';
 import { perfSummary, percentile } from './perf.js';
+import { buildStateFile, parseStateFile, stateFileDownloadName, stateFileErrorText } from './state-file.js';
+import { liveStatusFor } from './live-status.js';
 import { RumbleController } from './haptics.js';
 import {
   normalizeLanguage,
@@ -145,6 +148,8 @@ class App {
       accumulator: 0,
       fps: 0,
       frameMs: 0,
+      coreFps: 0,
+      lastFrameMs: 0,
       frameP95Ms: null,
       displaySize: null,
       failedRomInfo: null,
@@ -154,6 +159,8 @@ class App {
     this._loadSeq = 0;
     this._fpsCount = 0;
     this._fpsWindowStart = 0;
+    this._coreFrameBaseline = null;
+    this._coreFrameLatest = null;
     this._lastDebugRefresh = 0;
     this._canvasDirty = false;
     this._brkNotice = null;
@@ -189,6 +196,8 @@ class App {
     this._padNames = null;
     this._lastGamepadPoll = 0;
     this._lastPerfUi = 0;
+    this._lastLiveUi = 0;
+    this._stateFileAlert = null;
     this._resumeDismissed = false;
   }
 
@@ -234,7 +243,8 @@ class App {
 
     // Let a mouse click on a button drop focus so gameplay keys keep working.
     document.addEventListener('click', (event) => {
-      const btn = event.target && event.target.closest ? event.target.closest('button') : null;
+      const target = /** @type {any} */ (event.target);
+      const btn = target && target.closest ? target.closest('button') : null;
       if (btn && event.detail > 0) btn.blur();
     });
 
@@ -246,13 +256,14 @@ class App {
   }
 
   _injectIcons() {
-    for (const node of document.querySelectorAll('[data-icon]')) {
+    for (const node of /** @type {any[]} */ ([...document.querySelectorAll('[data-icon]')])) {
       const name = node.dataset.icon;
       if (ICONS[name]) node.innerHTML = ICONS[name];
     }
   }
 
   _cacheEls() {
+    /** @type {(id: string) => any} */
     const $ = (id) => document.getElementById(id);
     this.els = {
       workspace: $('workspace'),
@@ -406,6 +417,12 @@ class App {
       recordingResultDetail: $('recording-result-detail'),
       recordingError: $('recording-error'),
       shelfAlert: $('shelf-alert'),
+      stateExportBtn: $('state-export-btn'),
+      stateImportBtn: $('state-import-btn'),
+      stateFileInput: $('state-file-input'),
+      stateFileAlert: $('state-file-alert'),
+      statusLive: $('status-live'),
+      statusLiveSep: $('status-live-sep'),
       gamepadStatus: $('gamepad-status'),
       gamepadList: $('gamepad-list'),
       gamepadMonitor: $('gamepad-monitor'),
@@ -419,6 +436,8 @@ class App {
       perfFps: $('perf-fps'),
       perfFrameTime: $('perf-frame-time'),
       perfP95: $('perf-p95'),
+      perfCoreFps: $('perf-core-fps'),
+      perfLastFrame: $('perf-last-frame'),
       perfRewind: $('perf-rewind'),
       perfBudgetHint: $('perf-budget-hint'),
       playPerfBtn: $('play-perf-btn'),
@@ -599,14 +618,14 @@ class App {
     this.input.cancelCapture();
     this.input.setPadMap(this.settings.padMaps[key], { notify: false });
     this._renderControls();
-    this._refreshGamepads?.({ announce: false });
+    this._updateGamepadState({ announce: false });
   }
 
   _syncPadSystemUi() {
     const e = this.els;
     if (!e || !e.padSystemButtons) return;
     const key = this._editPadKey() || 'nes';
-    for (const btn of e.padSystemButtons.querySelectorAll('[data-pad-system]')) {
+    for (const btn of /** @type {any[]} */ ([...e.padSystemButtons.querySelectorAll('[data-pad-system]')])) {
       const active = btn.dataset.padSystem === key;
       btn.setAttribute('aria-pressed', String(active));
       btn.classList.toggle('is-active', active);
@@ -1332,6 +1351,22 @@ class App {
         this._renderShelf();
       });
     }
+    if (this.els.stateExportBtn) this.els.stateExportBtn.addEventListener('click', () => this._exportStateFile());
+    if (this.els.stateImportBtn) this.els.stateImportBtn.addEventListener('click', () => this._pickStateFile());
+    if (this.els.stateFileInput) {
+      this.els.stateFileInput.addEventListener('change', () => {
+        const file = this.els.stateFileInput.files && this.els.stateFileInput.files[0];
+        this.els.stateFileInput.value = '';
+        if (file) this._loadStateFile(file);
+      });
+    }
+    if (this.els.stateFileAlert) {
+      this.els.stateFileAlert.addEventListener('click', (event) => {
+        if (!event.target.closest('[data-state-file-alert-close]')) return;
+        this._stateFileAlert = null;
+        this._renderStateFileAlert();
+      });
+    }
 
     document.addEventListener('pointerdown', (event) => {
       if (this.els.statesPopover.hidden) return;
@@ -1521,7 +1556,7 @@ class App {
       this._padEditSystem = this._activePadSystemKey() || 'nes';
       this.input.setPadMap(this.settings.padMaps[this._padEditSystem], { notify: false });
       this._renderControls();
-      this._refreshGamepads?.({ announce: false });
+      this._updateGamepadState({ announce: false });
       dialog.showModal();
     });
     const close = () => {
@@ -1544,7 +1579,7 @@ class App {
       this._syncInputPadMap();
       this._hideCaptureHint();
       this._renderControls();
-      this._refreshGamepads?.({ announce: false });
+      this._updateGamepadState({ announce: false });
     });
     this.els.controlsReset.addEventListener('click', () => {
       this.input.cancelCapture();
@@ -1585,7 +1620,7 @@ class App {
     this.els.captureCancel.addEventListener('click', () => this.input.cancelCapture());
     if (this.els.padSystemButtons) {
       this.els.padSystemButtons.addEventListener('click', (event) => {
-        const btn = event.target.closest('[data-pad-system]');
+        const btn = /** @type {any} */ (event.target).closest('[data-pad-system]');
         if (btn) this._switchPadSystem(btn.dataset.padSystem);
       });
     }
@@ -1596,7 +1631,7 @@ class App {
         if (this.els.optPadDeadzoneValue) {
           this.els.optPadDeadzoneValue.textContent = Number(this.settings.padDeadzone).toFixed(2).replace('.', ',');
         }
-        this._refreshGamepads?.({ announce: false });
+        this._updateGamepadState({ announce: false });
       };
       this.els.optPadDeadzone.addEventListener('input', onDeadzone);
       this.els.optPadDeadzone.addEventListener('change', onDeadzone);
@@ -1614,7 +1649,7 @@ class App {
 
   _initShortcuts() {
     window.addEventListener('keydown', (event) => {
-      const target = event.target;
+      const target = /** @type {any} */ (event.target);
       const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable === true);
       const mod = event.ctrlKey || event.metaKey;
 
@@ -1689,11 +1724,13 @@ class App {
           break;
         case 'F5':
           event.preventDefault();
-          this._saveSlot(this.settings.slot);
+          if (event.shiftKey) this._exportStateFile();
+          else this._saveSlot(this.settings.slot);
           break;
         case 'F8':
           event.preventDefault();
-          this._loadSlot(this.settings.slot, { quick: true });
+          if (event.shiftKey) this._pickStateFile();
+          else this._loadSlot(this.settings.slot, { quick: true });
           break;
         default:
           break;
@@ -1734,30 +1771,30 @@ class App {
   _applyLanguage() {
     const lang = this._lang();
     if (typeof document !== 'undefined' && document.documentElement) document.documentElement.lang = lang;
-    for (const node of document.querySelectorAll('[data-i18n]')) {
+    for (const node of /** @type {any[]} */ ([...document.querySelectorAll('[data-i18n]')])) {
       const key = node.getAttribute('data-i18n');
       if (key) node.textContent = t(lang, key);
     }
-    for (const node of document.querySelectorAll('[data-i18n-title]')) {
+    for (const node of /** @type {any[]} */ ([...document.querySelectorAll('[data-i18n-title]')])) {
       const key = node.getAttribute('data-i18n-title');
       if (key) node.title = t(lang, key);
     }
-    for (const node of document.querySelectorAll('[data-i18n-aria-label]')) {
+    for (const node of /** @type {any[]} */ ([...document.querySelectorAll('[data-i18n-aria-label]')])) {
       const key = node.getAttribute('data-i18n-aria-label');
       if (key) node.setAttribute('aria-label', t(lang, key));
     }
-    for (const node of document.querySelectorAll('[data-i18n-placeholder]')) {
+    for (const node of /** @type {any[]} */ ([...document.querySelectorAll('[data-i18n-placeholder]')])) {
       const key = node.getAttribute('data-i18n-placeholder');
       if (key) node.placeholder = t(lang, key);
     }
-    for (const node of document.querySelectorAll('[data-i18n-label]')) {
+    for (const node of /** @type {any[]} */ ([...document.querySelectorAll('[data-i18n-label]')])) {
       const key = node.getAttribute('data-i18n-label');
       if (key) node.setAttribute('label', t(lang, key));
     }
-    for (const btn of document.querySelectorAll('[data-link-test]')) {
+    for (const btn of /** @type {any[]} */ ([...document.querySelectorAll('[data-link-test]')])) {
       btn.title = t(lang, 'link.testTitle', { rom: btn.dataset.linkTest });
     }
-    for (const btn of document.querySelectorAll('[data-link-partner-test]')) {
+    for (const btn of /** @type {any[]} */ ([...document.querySelectorAll('[data-link-partner-test]')])) {
       btn.title = t(lang, 'link.partnerTestTitle', { rom: btn.dataset.linkPartnerTest });
     }
     const e = this.els;
@@ -2142,9 +2179,13 @@ class App {
     this.state.accumulator = 0;
     this.state.fps = 0;
     this.state.frameMs = 0;
+    this.state.coreFps = 0;
+    this.state.lastFrameMs = 0;
     this.state.frameP95Ms = null;
     this._fpsCount = 0;
     this._fpsWindowStart = performance.now();
+    this._coreFrameBaseline = null;
+    this._coreFrameLatest = null;
     this._frameWorkSum = 0;
     this._frameWorkCount = 0;
     this._frameTimes = [];
@@ -2485,10 +2526,35 @@ class App {
     const fps = running ? (this.state.fps > 0 ? this.state.fps : core.fps || 60) : 0;
     this.els.statusFps.textContent = `${formatNumber(fps, 1, this._lang())} fps`;
     this.els.statusFps.title = this._t('status.fpsTitle');
+    this._updateLiveStatus();
     const measuredFps = running && this.state.fps > 0 ? this.state.fps : null;
     this._syncPsxNotice(measuredFps);
     this.els.statusCore.textContent = this._coreLabel(core);
     this._updateRewindUi();
+  }
+
+  /** Round 49: compact R56 live values in the in-game status bar (NES/SMS/GG). */
+  _updateLiveStatus() {
+    const el = this.els && this.els.statusLive;
+    if (!el) return;
+    const sep = this.els.statusLiveSep;
+    const core = this.state.core;
+    const sys = this.state.system;
+    let live = null;
+    if (core && sys && typeof core.getGraphicsSnapshot === 'function'
+      && (sys.id === 'nes' || sys.id === 'sms' || sys.id === 'gg')) {
+      try {
+        live = liveStatusFor(sys.id, core.getGraphicsSnapshot(), this._lang());
+      } catch {
+        live = null;
+      }
+    }
+    el.hidden = !live;
+    if (sep) sep.hidden = !live;
+    el.textContent = live ? live.text : '';
+    el.title = live ? live.title : '';
+    if (live) el.dataset.system = sys.id;
+    else delete el.dataset.system;
   }
 
   _togglePause() {
@@ -2620,9 +2686,13 @@ class App {
     this.state.accumulator = 0;
     this.state.fps = 0;
     this.state.frameMs = 0;
+    this.state.coreFps = 0;
+    this.state.lastFrameMs = 0;
     this.state.frameP95Ms = null;
     this._fpsCount = 0;
     this._fpsWindowStart = performance.now();
+    this._coreFrameBaseline = null;
+    this._coreFrameLatest = null;
     this._frameWorkSum = 0;
     this._frameWorkCount = 0;
     this._frameTimes = [];
@@ -3299,6 +3369,7 @@ class App {
     }
     if (e.statesPopover) e.statesPopover.setAttribute('aria-label', t(lang, 'shelf.head'));
     this._renderShelfAlert(sys.id);
+    this._renderStateFileAlert();
 
     let html = '';
     for (const { slot, entry, corrupt } of slots) {
@@ -3596,6 +3667,163 @@ class App {
       this._syncSystemUi();
       this._toast(this._t('save.deleted', { slot: slot + 1, system: sys.shortName }), 'info');
     }
+  }
+
+  // ------------------------------------------------------------------ save-state files (round 49)
+
+  _renderStateFileAlert() {
+    const host = this.els.stateFileAlert;
+    if (!host) return;
+    const alert = this._stateFileAlert;
+    if (!alert) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    const lang = this._lang();
+    const dismiss = escapeHtml(t(lang, 'shelf.alertDismiss'));
+    host.hidden = false;
+    host.innerHTML = `<div class="shelf-alert-head"><strong>${escapeHtml(t(lang, 'stateFile.rejectedTitle'))}</strong><button type="button" class="shelf-alert-close" data-state-file-alert-close aria-label="${dismiss}" title="${dismiss}">\u00d7</button></div>
+      <p class="shelf-alert-reason">${escapeHtml(t(lang, 'stateFile.rejectedFile', { name: alert.name, reason: alert.reason }))}</p>
+      ${alert.coreMessage ? `<code class="shelf-alert-core">${escapeHtml(alert.coreMessage)}</code>` : ''}`;
+  }
+
+  _rejectStateFile(name, reason, coreMessage = '') {
+    this._stateFileAlert = { name: name || '—', reason, coreMessage };
+    if (this.els.statesPopover && !this.els.statesPopover.hidden) this._renderStateFileAlert();
+    this._toast(t(this._lang(), 'stateFile.rejectedToast', { reason }), 'error', 6400);
+  }
+
+  /** Round 49: download the running core's save state as a JSON file. */
+  _exportStateFile() {
+    const core = this.state.core;
+    const sys = this.state.system;
+    if (!core || !sys) return false;
+    if (typeof core.saveState !== 'function') {
+      this._toast(this._t('save.unsupported'), 'warn');
+      return false;
+    }
+    let stateObj;
+    try {
+      stateObj = core.saveState();
+    } catch (error) {
+      this._toast(this._t('stateFile.saveError', { message: error.message || this._t('save.unknownError') }), 'error');
+      return false;
+    }
+    const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+    const createdAt = Date.now();
+    const file = buildStateFile({
+      systemId: sys.id,
+      romName: this.state.romName,
+      romHash: snap && snap.romHash ? snap.romHash : '',
+      state: stateObj,
+      createdAt,
+    });
+    const name = stateFileDownloadName({ systemId: sys.id, romName: this.state.romName, createdAt });
+    try {
+      const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1000);
+    } catch (error) {
+      this._toast(this._t('stateFile.saveError', { message: error.message || String(error) }), 'error');
+      return false;
+    }
+    this._stateFileAlert = null;
+    this._renderStateFileAlert();
+    this._toast(this._t('stateFile.saved', { name, core: file.coreName, rom: file.romName }), 'ok', 4200);
+    return true;
+  }
+
+  _pickStateFile() {
+    const core = this.state.core;
+    const sys = this.state.system;
+    if (!core || !sys) return;
+    if (typeof core.loadState !== 'function') {
+      this._toast(this._t('save.unsupported'), 'warn');
+      return;
+    }
+    if (this.els.stateFileInput) {
+      this.els.stateFileInput.value = '';
+      this.els.stateFileInput.click();
+    }
+  }
+
+  /** Round 49: validate a JSON save-state file and load it into the running core. */
+  async _loadStateFile(file) {
+    const core = this.state.core;
+    const sys = this.state.system;
+    if (!core || !sys || typeof core.loadState !== 'function') {
+      this._toast(this._t('save.unsupported'), 'warn');
+      return false;
+    }
+    const lang = this._lang();
+    const name = file && file.name ? file.name : 'state.json';
+    let text;
+    try {
+      text = await file.text();
+    } catch {
+      this._rejectStateFile(name, t(lang, 'stateFile.error.read'));
+      return false;
+    }
+    // The core or ROM may have changed while the file was read.
+    if (this.state.core !== core || this.state.system !== sys) return false;
+    const parsed = parseStateFile(text, { systemId: sys.id });
+    if (!parsed.ok) {
+      this._rejectStateFile(name, stateFileErrorText(parsed, lang));
+      return false;
+    }
+    const entry = parsed.file;
+    const snap = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+    const romMismatch = !!(entry.romHash && snap && snap.romHash && entry.romHash !== snap.romHash);
+    if (this.state.status === 'rewinding') this._stopAllRewind();
+    const wasRunning = this.state.status === 'running';
+    this._cancelInputSession();
+    this.audio.flush();
+    this._updateAudioMeter();
+    try {
+      core.loadState(entry.state);
+    } catch (error) {
+      const message = error.message || this._t('save.unknownError');
+      const info = describeSaveStateError(message, lang);
+      this._rejectStateFile(name, info.reason, info.coreMessage);
+      this._updateRecordingUi();
+      return false;
+    }
+    this._stateFileAlert = null;
+    this._renderStateFileAlert();
+    this._applyCoreOptionsLive(core);
+    this.state.accumulator = 0;
+    this._canvasDirty = true;
+    this._renderCanvas();
+    const halted = typeof core.isHalted === 'function' && core.isHalted();
+    if (halted) {
+      const fresh = typeof core.getDebugSnapshot === 'function' ? core.getDebugSnapshot() : null;
+      const reason = fresh ? fresh.haltReason : 'halt';
+      this._setRunState('halted', reason === 'brk' ? 'brk' : 'halt');
+    } else {
+      this._setRunState(wasRunning ? 'running' : 'paused');
+    }
+    this._syncSystemUi();
+    this._pollRumble();
+    this._refreshDebugger();
+    this._updateRecordingUi();
+    if (romMismatch) {
+      this._toast(this._t('stateFile.loadedOtherRom', { rom: entry.romName, name }), 'warn', 5600);
+    } else {
+      this._toast(this._t('stateFile.loaded', {
+        rom: entry.romName,
+        core: entry.coreName,
+        version: Number.isInteger(entry.coreVersion) ? entry.coreVersion : '—',
+      }), 'ok', 4200);
+    }
+    return true;
   }
 
   // ------------------------------------------------------------------ controls dialog
@@ -4244,8 +4472,12 @@ class App {
       this.state.accumulator = 0;
       this.state.fps = 0;
       this.state.frameMs = 0;
+      this.state.coreFps = 0;
+      this.state.lastFrameMs = 0;
       this._fpsCount = 0;
       this._fpsWindowStart = performance.now();
+      this._coreFrameBaseline = null;
+      this._coreFrameLatest = null;
       this._frameWorkSum = 0;
       this._frameWorkCount = 0;
       core.replayInputRecording(rec, { startFrame: summary.startFrame, verify: true });
@@ -4548,7 +4780,7 @@ class App {
     }
     this._syncPlayView();
     try {
-      const orientation = typeof screen !== 'undefined' ? screen.orientation : null;
+      const orientation = typeof screen !== 'undefined' ? /** @type {any} */ (screen.orientation) : null;
       if (orientation && typeof orientation.lock === 'function') {
         const pending = orientation.lock('landscape');
         if (pending && typeof pending.catch === 'function') pending.catch(() => {});
@@ -4581,7 +4813,7 @@ class App {
     }
     if (!active) {
       try {
-        const orientation = typeof screen !== 'undefined' ? screen.orientation : null;
+        const orientation = typeof screen !== 'undefined' ? /** @type {any} */ (screen.orientation) : null;
         if (orientation && typeof orientation.unlock === 'function') orientation.unlock();
       } catch {
         // ignore
@@ -4713,7 +4945,12 @@ class App {
     const fps = running ? (this.state.fps > 0 ? this.state.fps : target) : 0;
     const frameMs = running ? this.state.frameMs : null;
     const p95Ms = running ? this.state.frameP95Ms : null;
-    const summary = perfSummary({ fps, frameMs, p95Ms, targetFps: target, running, rewindInfo: info, rewindBytes: bytes, lang });
+    const coreFps = running && this.state.coreFps > 0 ? this.state.coreFps : null;
+    const lastFrameMs = running && Number.isFinite(this.state.lastFrameMs) ? this.state.lastFrameMs : null;
+    const summary = perfSummary({
+      fps, frameMs, p95Ms, coreFps, lastFrameMs, targetFps: target, running,
+      rewindInfo: info, rewindBytes: bytes, lang,
+    });
     if (e.perfFps) {
       e.perfFps.textContent = summary.fpsText;
       e.perfFps.title = summary.fpsTitle;
@@ -4725,6 +4962,14 @@ class App {
     if (e.perfP95) {
       e.perfP95.textContent = summary.p95Text;
       e.perfP95.title = summary.p95Title;
+    }
+    if (e.perfCoreFps) {
+      e.perfCoreFps.textContent = summary.coreFpsText;
+      e.perfCoreFps.title = summary.coreFpsTitle;
+    }
+    if (e.perfLastFrame) {
+      e.perfLastFrame.textContent = summary.lastFrameText;
+      e.perfLastFrame.title = summary.lastFrameTitle;
     }
     if (e.perfRewind) {
       e.perfRewind.textContent = summary.rewindText;
@@ -4766,6 +5011,12 @@ class App {
             const workMs = performance.now() - frameStart;
             this._frameWorkSum += workMs;
             this._frameWorkCount += 1;
+            this.state.lastFrameMs = workMs;
+            const coreFrames = result && Number.isFinite(result.frames) ? result.frames : null;
+            if (coreFrames !== null) {
+              if (this._coreFrameBaseline === null) this._coreFrameBaseline = coreFrames;
+              this._coreFrameLatest = coreFrames;
+            }
             this._frameTimes.push(workMs);
             if (this._frameTimes.length > FRAME_TIME_WINDOW) this._frameTimes.shift();
             this._fpsCount += 1;
@@ -4831,15 +5082,31 @@ class App {
         this._updateGamepadState({ announce: true });
       }
 
-      if (this.settings.perfOverlay && now - this._lastPerfUi >= 250) {
+      if (now - this._lastPerfUi >= 250) {
         this._lastPerfUi = now;
-        this._updatePerfUi();
+        if (this.settings.perfOverlay) this._updatePerfUi();
+      }
+
+      if (now - this._lastLiveUi >= 250) {
+        this._lastLiveUi = now;
+        this._updateLiveStatus();
       }
 
       if (now - this._fpsWindowStart >= 500) {
         const elapsed = now - this._fpsWindowStart;
         const measured = (this._fpsCount * 1000) / elapsed;
         this.state.fps = measured;
+        // Round 49: core FPS from the core's own frame counter (runFrame result.frames).
+        if (this.state.status === 'running' && this._coreFrameLatest !== null && this._coreFrameBaseline !== null) {
+          const delta = Math.max(0, this._coreFrameLatest - this._coreFrameBaseline);
+          this.state.coreFps = (delta * 1000) / elapsed;
+          this._coreFrameBaseline = this._coreFrameLatest;
+        } else {
+          this.state.coreFps = 0;
+          this._coreFrameBaseline = null;
+          this._coreFrameLatest = null;
+          if (this.state.status !== 'running') this.state.lastFrameMs = 0;
+        }
         if (this._frameWorkCount > 0) {
           this.state.frameMs = this._frameWorkSum / this._frameWorkCount;
         } else if (this.state.status === 'running') {
@@ -4865,5 +5132,5 @@ class App {
 }
 
 const app = new App();
-window.__polycore = app; // handy for debugging and headless checks
+/** @type {any} */ (window).__polycore = app; // handy for debugging and headless checks
 app.init();

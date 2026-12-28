@@ -1,3 +1,4 @@
+// @ts-check
 // Pure search/group/accuracy/favourite logic for the test ROM quick picker
 // dialog. The catalog lives in rom-catalog.js; this module has no DOM access
 // so node:test covers filtering, counts and the empty-result case.

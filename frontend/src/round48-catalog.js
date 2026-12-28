@@ -1,3 +1,4 @@
+// @ts-check
 // Round 48: picker entries for the test ROMs that the core generators write
 // into build/roms/ (Round 53 NES PPU edge cases, Round 54 SMS/GG flag and
 // mapper smoke-test ROMs, Round 55 SMS collision/limit ROM). They are NOT part

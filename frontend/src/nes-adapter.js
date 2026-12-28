@@ -1,3 +1,4 @@
+// @ts-check
 // Real NES core adapter: lets the frontend and debugger talk to the shared
 // PolyCore NES core (core/ + systems/nes/) through the frontend's v1 core
 // interface (see core-interface.md). The small core additions from round 3
@@ -169,6 +170,9 @@ function normalizeRewindConfig(value) {
   return out;
 }
 
+/**
+ * @param {{ rewind?: any, rewindSeconds?: number, rewindFrames?: number }} [options]
+ */
 function rewindConfigFromOptions({ rewind, rewindSeconds, rewindFrames } = {}) {
   if (rewind === false) return false;
   if (rewind && typeof rewind === 'object') return normalizeRewindConfig(rewind);
@@ -312,9 +316,10 @@ export class NesAdapter {
 
   /**
    * @param {{ system: object, rom?: Uint8Array|null, sampleRate?: number, audio?: boolean,
-   *   inputDevices?: object|string[], zapper?: object, lightgun?: object|null }} options
+   *   inputDevices?: object|string[], zapper?: object, lightgun?: object|null,
+   *   rewind?: any, rewindSeconds?: number, rewindFrames?: number }} options
    */
-  constructor({ system, rom = null, sampleRate = 44100, rewind, rewindSeconds, rewindFrames, ...options } = {}) {
+  constructor({ system, rom = null, sampleRate = 44100, rewind, rewindSeconds, rewindFrames, ...options } = /** @type {any} */ ({})) {
     if (!system || typeof system !== 'object') throw new TypeError('NesAdapter needs a system descriptor');
     this.coreInfo = NesAdapter.coreInfo;
     this.system = system;
@@ -333,6 +338,8 @@ export class NesAdapter {
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
     this.sprite0History = [];
+    this.dmcIrqEdges = { rises: 0, falls: 0, last: null };
+    this._dmcIrqPrev = false;
     if (!rom) throw new Error('NES core needs an iNES ROM image (load a .nes file or the demo)');
     this.loadROM(rom);
     if (options.inputDevices !== undefined) this.setInputDevices(options.inputDevices);
@@ -349,7 +356,7 @@ export class NesAdapter {
     const nesOptions = { sampleRate: this.sampleRate };
     if (this.rewindConfig === false) nesOptions.rewind = false;
     else if (this.rewindConfig !== undefined) nesOptions.rewind = { ...this.rewindConfig };
-    const nes = new Nes(cartridge, nesOptions);
+    const nes = new Nes(/** @type {any} */ (cartridge), nesOptions);
     this.cartridge = cartridge;
     this.nes = nes;
     this._applyInputConfig();
@@ -360,6 +367,7 @@ export class NesAdapter {
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
     this.sprite0History = [];
+    this._resetDmcIrqEdges();
     this._syncFramebuffer();
   }
 
@@ -371,6 +379,7 @@ export class NesAdapter {
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
     this.sprite0History = [];
+    this._resetDmcIrqEdges();
     this._syncFramebuffer();
   }
 
@@ -539,6 +548,7 @@ export class NesAdapter {
   }
 
   /** Apply live console options; forwards lightgun/zapper settings to the NES input layer. */
+  /** @param {any} options */
   applyOptions(options = {}) {
     if ('inputDevices' in options) this.setInputDevices(options.inputDevices);
     if ('zapper' in options) {
@@ -593,11 +603,15 @@ export class NesAdapter {
   }
 
   _pushApuFrame(peaks, frame) {
+    /** @type {Record<string, number>} */
     const entry = { frame: frame >>> 0 };
     for (const channel of APU_CHANNELS) entry[channel] = Math.round(peaks[channel] * 10000) / 10000;
     this.apuHistory.push(entry);
     while (this.apuHistory.length > APU_HISTORY_FRAMES) this.apuHistory.shift();
-    this.apuCurrent = { ...entry };
+    /** @type {any} */ (this).apuCurrent = {
+      pulse1: entry.pulse1, pulse2: entry.pulse2, triangle: entry.triangle,
+      noise: entry.noise, dmc: entry.dmc, pcm: entry.pcm, mix: entry.mix,
+    };
   }
 
   // Round 48: the core latches only the first sprite-0 hit position of the
@@ -615,6 +629,34 @@ export class NesAdapter {
     if (last && last.frame === frame && last.line === line && last.dot === dot) return;
     this.sprite0History.push({ frame, line, dot });
     while (this.sprite0History.length > 8) this.sprite0History.shift();
+  }
+
+  /**
+   * Round 49: R56 DMC IRQ edges. The flag rises on the last fetch of a
+   * non-looping sample and falls on $4010 bit 7 = 0 or any $4015 write. Sample
+   * the flag after every CPU step so short pulses are counted too.
+   */
+  _resetDmcIrqEdges() {
+    const apu = this.nes && this.nes.apu;
+    this._dmcIrqPrev = !!(apu && apu.dmc && apu.dmc.irqFlag);
+    this.dmcIrqEdges = { rises: 0, falls: 0, last: null };
+  }
+
+  _sampleDmcIrq() {
+    const apu = this.nes && this.nes.apu;
+    if (!apu || !apu.dmc) return;
+    const flag = !!apu.dmc.irqFlag;
+    if (flag === this._dmcIrqPrev) return;
+    this._dmcIrqPrev = flag;
+    const ppu = this.nes.ppu;
+    if (flag) this.dmcIrqEdges.rises += 1;
+    else this.dmcIrqEdges.falls += 1;
+    this.dmcIrqEdges.last = {
+      kind: flag ? 'rise' : 'fall',
+      frame: ppu && Number.isFinite(ppu.frame) ? ppu.frame : null,
+      line: ppu && Number.isFinite(ppu.scanline) ? ppu.scanline : null,
+      dot: ppu && Number.isFinite(ppu.dot) ? ppu.dot : null,
+    };
   }
 
   isHalted() {
@@ -670,6 +712,7 @@ export class NesAdapter {
       this.ignoreBreakpoint = -1;
       cycles += sys.step();
       instructions += 1;
+      this._sampleDmcIrq();
       if ((instructions & 7) === 0) {
         this._trackApuPeak(apuPeaks);
         this._recordSprite0Hit();
@@ -719,6 +762,7 @@ export class NesAdapter {
     }
     const cycles = sys.step();
     sys.apu.drainSamples(); // discard samples produced while paused/stepping
+    this._sampleDmcIrq();
     this._recordSprite0Hit();
     this.ignoreBreakpoint = -1;
     this._syncFramebuffer();
@@ -998,6 +1042,7 @@ export class NesAdapter {
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
     this.sprite0History = [];
+    this._resetDmcIrqEdges();
     // The PPU state includes the rendered framebuffer and the PPU position,
     // so the canvas has the restored picture before the next frame/step.
     this._syncFramebuffer();
@@ -1151,7 +1196,7 @@ export class NesAdapter {
     return {
       mirroring: ppu.mirroring,
       region: sys.region,
-      chrRam: !!this.cartridge.hasChrRam,
+      chrRam: !!/** @type {any} */ (this.cartridge).hasChrRam,
       nametables,
       nametables2,
       pattern,
@@ -1182,15 +1227,15 @@ export class NesAdapter {
         supportCounts: NES_MAPPER_SUPPORT_COUNTS,
       },
       cartridge: cart ? {
-        format: cart.format || 'iNES',
-        submapper: cart.submapper ?? 0,
+        format: /** @type {any} */ (cart).format || 'iNES',
+        submapper: /** @type {any} */ (cart).submapper ?? 0,
         mapperId,
         mapperName,
         prgRomSize: cart.prgRom ? cart.prgRom.length : 0,
         chrRomSize: cart.chrRom ? cart.chrRom.length : 0,
-        prgRamSize: cart.prgRamSize ?? (cart.prgRam ? cart.prgRam.length : 0),
-        chrRamSize: cart.chrRamSize ?? 0,
-        hasChrRam: !!cart.hasChrRam,
+        prgRamSize: /** @type {any} */ (cart).prgRamSize ?? (/** @type {any} */ (cart).prgRam ? /** @type {any} */ (cart).prgRam.length : 0),
+        chrRamSize: /** @type {any} */ (cart).chrRamSize ?? 0,
+        hasChrRam: !!/** @type {any} */ (cart).hasChrRam,
         battery: !!cart.battery,
         fourScreen: !!(cart.header && cart.header.fourScreen),
       } : null,
@@ -1383,6 +1428,11 @@ export class NesAdapter {
     const hitLine = num(ppu.sprite0HitLine);
     const hitDot = num(ppu.sprite0HitDot);
     const history = this.sprite0History.map((hit) => ({ ...hit }));
+    const dmcEdges = {
+      rises: this.dmcIrqEdges.rises,
+      falls: this.dmcIrqEdges.falls,
+      last: this.dmcIrqEdges.last ? { ...this.dmcIrqEdges.last } : null,
+    };
     let hitFrame = null;
     if (hitLine !== null) {
       for (let i = history.length - 1; i >= 0; i--) {
@@ -1449,6 +1499,7 @@ export class NesAdapter {
       overflow: { flag: (status & 0x20) !== 0 },
       spriteEval,
       dmc: dmcSnapshot,
+      dmcEdges,
       mmc3,
     };
   }

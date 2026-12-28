@@ -1,3 +1,4 @@
+// @ts-check
 // System catalogue for PolyCore.
 //
 // Every entry describes the *display* side of a console, which is everything the

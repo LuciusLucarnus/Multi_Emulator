@@ -1,3 +1,4 @@
+// @ts-check
 // Real Game Boy / Game Boy Color core adapter: lets the frontend and debugger
 // talk to the shared C++ PolyCore GB core (systems/gb/) compiled to WebAssembly
 // through the frontend's v1 core interface (see core-interface.md).
@@ -172,7 +173,7 @@ export class GbAdapter {
    *           sgb?: boolean, colorCorrection?: boolean, cableDelay?: number,
    *           onSerialByte?: ((sent: number, received: number) => void)|null }} options
    */
-  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', sgb = false, colorCorrection = false, cableDelay = 0, onSerialByte = null } = {}) {
+  constructor({ system, rom = null, audio = true, bootRom = null, hardware = 'auto', sgb = false, colorCorrection = false, cableDelay = 0, onSerialByte = null } = /** @type {any} */ ({})) {
     if (!system || typeof system !== 'object') throw new TypeError('GbAdapter needs a system descriptor');
     const hardwareMode = GB_HARDWARE_MODES[hardware];
     if (hardwareMode === undefined) {
@@ -1227,7 +1228,7 @@ export class GbAdapter {
 
     gfx.mbc6 = snap.mbc6;
 
-    gfx.camera = {
+    /** @type {any} */ (gfx).camera = {
       present: snap.mapper.id === 'camera',
       regsSelected: snap.camera.regsSelected,
       busy: w._gb_camera_active(core) !== 0,

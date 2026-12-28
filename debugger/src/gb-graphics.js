@@ -1,3 +1,4 @@
+// @ts-check
 // Pure helpers for the Game Boy / Game Boy Color graphics views in the
 // debugger: tilemap with scroll/window overlay, pattern tables ($8000/$8800),
 // OAM decode, palette colours and LCD register decode. No DOM access here so

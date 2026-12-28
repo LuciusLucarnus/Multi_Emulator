@@ -1,3 +1,4 @@
+// @ts-check
 // Round 47: persistent debugger view settings (the chosen tab per system)
 // stored in localStorage under its own key. DOM-free so node:test can cover
 // loading, validation and resetting with an in-memory storage.

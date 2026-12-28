@@ -1,3 +1,4 @@
+// @ts-check
 // User settings persisted in localStorage (system, volume, mappings, ...).
 
 import {
@@ -16,9 +17,15 @@ export const SETTINGS_KEY = 'polycore.v1.settings';
 export const GAMEPAD_MAP_SYSTEM_IDS = Object.freeze(['nes', 'gb', 'sms']);
 
 /** Per-system gamepad maps; missing entries inherit `fallback` (the old global padMap). */
+/**
+ * @param {any} raw
+ * @param {any} [fallback]
+ * @returns {any}
+ */
 export function sanitizePadMaps(raw, fallback = DEFAULT_GAMEPAD_MAP) {
   const base = sanitizePadMap(fallback, DEFAULT_GAMEPAD_MAP);
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  /** @type {any} */
   const out = {};
   for (const id of GAMEPAD_MAP_SYSTEM_IDS) out[id] = sanitizePadMap(src[id], base);
   return out;

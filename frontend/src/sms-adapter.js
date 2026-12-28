@@ -1,3 +1,4 @@
+// @ts-check
 // Real Master System / Game Gear adapter: bridges the pure-JS core in
 // systems/sms/ to the frontend's v1 core interface (see core-interface.md §9).
 //
@@ -201,7 +202,7 @@ export class SmsAdapter {
     mapper = null, flash = false, cartRam = null, battery = null,
     lightgun = null,
     onSerialByte = null,
-  } = {}) {
+  } = /** @type {any} */ ({})) {
     if (!system || typeof system !== 'object') throw new TypeError('SmsAdapter needs a system descriptor');
     if (model !== null && model !== undefined && model !== 'sms' && model !== 'gg') {
       throw new Error(`model must be "sms" or "gg" (got ${String(model)})`);
@@ -249,7 +250,7 @@ export class SmsAdapter {
     this._lightgun = null;
     if (!rom) throw new Error('SMS/GG core needs a Sega Master System or Game Gear ROM image (.sms/.gg)');
     this.loadROM(rom);
-    if (lightgun && lightgun.enabled !== false) {
+    if (lightgun && /** @type {any} */ (lightgun).enabled !== false) {
       this.setLightgun(lightgun.x ?? lightgun[0], lightgun.y ?? lightgun[1], lightgun.player ?? 1);
     }
   }
@@ -267,10 +268,10 @@ export class SmsAdapter {
     if (this._serialPeer) this.disconnectSerial();
     const parsed = parseSmsRom(bytes, this.romOptions);
     let model = this.modelOption;
-    if (!model) model = parsed.header ? parsed.header.model : (this.system && this.system.id === 'gg' ? 'gg' : 'sms');
+    if (!model) model = parsed.header ? /** @type {'sms'|'gg'} */ (parsed.header.model) : (this.system && this.system.id === 'gg' ? 'gg' : 'sms');
     const cartridge = parseSmsRom(bytes, { ...this.romOptions, model });
     const sys = new Sms(cartridge, { ...this.coreOptions, model, region: this.region, sampleRate: this.sampleRate });
-    this.model = model;
+    /** @type {any} */ (this).model = model;
     this.cartridge = cartridge;
     this.header = cartridge.header;
     this.sms = sys;
@@ -365,7 +366,7 @@ export class SmsAdapter {
     return this.region;
   }
 
-  setPal(enabled = true) { return this.setRegion(enabled === true || enabled === 'pal' ? 'pal' : 'ntsc'); }
+  setPal(enabled = true) { return this.setRegion(enabled === true || String(enabled) === 'pal' ? 'pal' : 'ntsc'); }
 
   /** Live SMS1 quirks switch; recomputes the VDP mode geometry. */
   setSms1Quirks(enabled = true) {
@@ -403,6 +404,7 @@ export class SmsAdapter {
   }
 
   /** Apply a bundle of round-4/5 options live to the running core. */
+  /** @param {any} options */
   applyOptions(options = {}) {
     if ('region' in options || 'pal' in options) {
       this.setRegion('region' in options ? options.region : options.pal);
@@ -856,7 +858,7 @@ export class SmsAdapter {
       mapper: {
         id: 'sega',
         name: 'Sega Mapper',
-        registers: { fffc: sys.mapper.fffc, fffd: sys.mapper.fffd, fffe: sys.mapper.fffe, ffff: sys.mapper.ffff },
+        registers: { fffc: /** @type {any} */ (sys.mapper).fffc, fffd: /** @type {any} */ (sys.mapper).fffd, fffe: /** @type {any} */ (sys.mapper).fffe, ffff: /** @type {any} */ (sys.mapper).ffff },
       },
       header: this.header ? { ...this.header } : null,
       vdp: {
@@ -1014,7 +1016,7 @@ export class SmsAdapter {
       sms35: { format: 'SMS35', version: 1 },
       fm: smsFmSnapshot(sys),
       mapper: {
-        fffc: sys.mapper.fffc, fffd: sys.mapper.fffd, fffe: sys.mapper.fffe, ffff: sys.mapper.ffff,
+        fffc: /** @type {any} */ (sys.mapper).fffc, fffd: /** @type {any} */ (sys.mapper).fffd, fffe: /** @type {any} */ (sys.mapper).fffe, ffff: /** @type {any} */ (sys.mapper).ffff,
       },
       rom: {
         model: this.model,

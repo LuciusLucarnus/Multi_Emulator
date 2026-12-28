@@ -1,3 +1,4 @@
+// @ts-check
 // Pure formatting and address helpers for the debugger.
 // Covered by debugger/tests/format.test.mjs (no DOM needed).
 

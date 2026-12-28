@@ -1,3 +1,4 @@
+// @ts-check
 // Compact Z80 disassembler for the SMS/Game Gear debugger.
 // Covers the documented main opcode table plus CB, ED, DD/FD and DDCB/FDCB
 // forms used by common code. Unknown ED/DD/FD bytes decode as DB $xx.

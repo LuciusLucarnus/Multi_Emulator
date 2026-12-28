@@ -1,3 +1,4 @@
+// @ts-check
 // Pure helpers for the NES rewind UI: clamp the configured length and turn
 // core getRewindInfo() data into the seconds shown in the status bar, play
 // toolbar and rewind indicator, in English (default) or German. No DOM

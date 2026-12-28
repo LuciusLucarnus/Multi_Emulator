@@ -1,3 +1,4 @@
+// @ts-check
 // Input handling: buttons, default mappings, pure mapping helpers and the
 // browser InputManager (keyboard + Gamepad API + remap capture).
 //
@@ -82,8 +83,12 @@ export function isButtonId(id) {
   return BUTTON_IDS.includes(id);
 }
 
-/** Normalise a stored key map: every button gets a string code or null. */
+/** Normalise a stored keymap: every button gets a key code string or null.
+ * @param {any} raw
+ * @param {any} [fallback]
+ * @returns {any} */
 export function sanitizeKeyMap(raw, fallback = DEFAULT_KEYMAP) {
+  /** @type {Record<string, any>} */
   const out = {};
   for (const id of BUTTON_IDS) {
     const v = raw && typeof raw === 'object' ? raw[id] : undefined;
@@ -94,8 +99,12 @@ export function sanitizeKeyMap(raw, fallback = DEFAULT_KEYMAP) {
   return out;
 }
 
-/** Normalise a stored gamepad map: every button gets an index 0..31 or null. */
+/** Normalise a stored gamepad map: every button gets an index 0..31 or null.
+ * @param {any} raw
+ * @param {any} [fallback]
+ * @returns {any} */
 export function sanitizePadMap(raw, fallback = DEFAULT_GAMEPAD_MAP) {
+  /** @type {Record<string, any>} */
   const out = {};
   for (const id of BUTTON_IDS) {
     const v = raw && typeof raw === 'object' ? raw[id] : undefined;

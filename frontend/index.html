@@ -68,6 +68,8 @@
             <div class="perf-row perf-row-fps"><span class="perf-label" data-i18n="perf.fps">FPS</span><span class="perf-value" id="perf-fps">—</span></div>
             <div class="perf-row perf-row-frame"><span class="perf-label" data-i18n="perf.frame">Frame-Zeit</span><span class="perf-value" id="perf-frame-time">—</span></div>
             <div class="perf-row perf-row-p95"><span class="perf-label" data-i18n="perf.p95">Frame-Zeit P95</span><span class="perf-value" id="perf-p95">—</span></div>
+            <div class="perf-row perf-row-core"><span class="perf-label" data-i18n="perf.coreFps">Kern-FPS</span><span class="perf-value" id="perf-core-fps">—</span></div>
+            <div class="perf-row perf-row-last"><span class="perf-label" data-i18n="perf.lastFrame">Letzter Frame</span><span class="perf-value" id="perf-last-frame">—</span></div>
             <div class="perf-row perf-row-rewind"><span class="perf-label" data-i18n="perf.rewind">Rewind-Puffer</span><span class="perf-value" id="perf-rewind">—</span></div>
             <div class="perf-budget-hint" id="perf-budget-hint" role="status" hidden></div>
           </div>
@@ -125,9 +127,15 @@
             <button type="button" class="tbtn" id="states-btn" aria-label="Spielstände" aria-haspopup="dialog" aria-expanded="false" aria-controls="shelf-popover" title="Spielstände (F5 speichert in den aktiven Slot, F8 lädt ihn)"><span class="icon" data-icon="layers"></span><span class="tbtn-label" data-i18n="shelf.button">Spielstände</span><span class="count-badge" id="states-count">0/4</span></button>
             <div class="shelf" id="shelf-popover" role="dialog" aria-label="Spielstände" hidden>
               <div class="shelf-head"><span data-i18n="shelf.head">Spielstände</span><span class="shelf-sub" id="shelf-system">NES</span></div>
+              <div class="shelf-file-row" role="group" aria-label="Spielstand-Datei" data-i18n-aria-label="stateFile.groupAria">
+                <button type="button" class="slot-btn primary shelf-file-btn" id="state-export-btn" aria-label="Als Datei speichern" title="Aktuellen Spielstand als JSON-Datei herunterladen (Shift+F5)" data-i18n-aria-label="stateFile.export" data-i18n-title="stateFile.exportTitle"><span data-i18n="stateFile.export">Als Datei speichern</span></button>
+                <button type="button" class="slot-btn shelf-file-btn" id="state-import-btn" aria-label="Aus Datei laden" title="Spielstand aus einer JSON-Datei laden (Shift+F8)" data-i18n-aria-label="stateFile.import" data-i18n-title="stateFile.importTitle"><span data-i18n="stateFile.import">Aus Datei laden</span></button>
+              </div>
+              <div class="shelf-alert" id="state-file-alert" role="alert" hidden></div>
               <div class="shelf-alert" id="shelf-alert" role="alert" hidden></div>
               <div class="shelf-list" id="shelf-list"></div>
               <p class="shelf-hint" id="shelf-hint">In diesem Browser gespeichert.</p>
+              <p class="shelf-hint shelf-file-hint" id="state-file-hint">Dateien: Shift+F5 speichert den aktuellen Stand als JSON, Shift+F8 lädt eine JSON-Datei.</p>
             </div>
           </div>
 
@@ -168,10 +176,12 @@
           <span class="status-state"><span class="status-dot" aria-hidden="true"></span><span id="status-text">Running</span></span>
           <span class="status-sep sep-system status-opt-1" aria-hidden="true"></span>
           <span class="status-item status-opt-1" id="status-system">NES · 256×240 · PAR 8:7</span>
-          <span class="status-sep" aria-hidden="true"></span>
-          <span class="status-item" id="status-scale">— scale</span>
+          <span class="status-sep status-opt-2" aria-hidden="true"></span>
+          <span class="status-item status-opt-2" id="status-scale">— scale</span>
           <span class="status-sep" aria-hidden="true"></span>
           <span class="status-item" id="status-fps">60.0 fps</span>
+          <span class="status-sep status-live-sep" id="status-live-sep" aria-hidden="true" hidden></span>
+          <span class="status-item status-live" id="status-live" hidden></span>
           <span class="status-sep" aria-hidden="true"></span>
           <span class="status-item status-rewind" id="rewind-info" hidden></span>
           <span class="status-item status-recording" id="recording-info" hidden></span>
@@ -298,6 +308,7 @@
   <input type="file" id="file-input" hidden>
   <input type="file" id="link-file-input" accept=".gb,.gbc,.sms,.gg" hidden>
   <input type="file" id="recording-file-input" accept=".json,application/json" hidden>
+  <input type="file" id="state-file-input" accept=".json,application/json" hidden>
 
   <dialog class="modal rom-picker-modal" id="rom-picker-dialog" aria-labelledby="rom-picker-title">
     <div class="modal-card rom-picker-card">

@@ -1,3 +1,4 @@
+// @ts-check
 // Core registry: maps a system to the core implementation that runs it.
 //
 // Systems with a real core live under core/ + systems/<id>/ and are wrapped by
@@ -47,7 +48,7 @@ export function hasRealCore(systemId) {
 
 /**
  * Create a core instance for a system.
- * @param {{ system: object, rom?: Uint8Array|null, coreId?: string|null, options?: object }} args
+ * @param {{ system?: object, rom?: Uint8Array|null, coreId?: string|null, options?: object }} args
  *   coreId (or options.core): force a core id, e.g. 'mock' for the built-in
  *   Mock-8 demo on a system that has a real core.
  */

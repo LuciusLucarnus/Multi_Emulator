@@ -1,3 +1,4 @@
+// @ts-check
 // Storage helpers. Everything falls back to an in-memory store when
 // localStorage is unavailable (private mode, quota, file:// in some browsers).
 

@@ -1,3 +1,4 @@
+// @ts-check
 // Software renderer for the Mock-8 reference core.
 //
 // Draws a pixel-crisp "test card" with a moving three-orbit emblem, a ship
@@ -344,7 +345,7 @@ export class MockRenderer {
   // --- frame ---------------------------------------------------------------
   /**
    * Render one frame.
-   * @param {{ frames: number, halted: boolean, haltReason: string|null, inputMask: number, mem: Uint8Array }} state
+   * @param {{ frames?: number, halted?: boolean, haltReason?: string|null, inputMask?: number, mem?: any }} [state]
    */
   render({ frames = 0, halted = false, haltReason = null, inputMask = 0, mem = null } = {}) {
     const W = this.width;
@@ -432,7 +433,7 @@ export class MockRenderer {
     for (let r = 0; r < hud.rows.length; r++) {
       const y = hud.yStart + r * (hud.chipH + hud.rowGap);
       for (const chip of hud.rows[r]) {
-        const pressed = (inputMask & chip.bit) !== 0;
+        const pressed = (inputMask & Number(chip.bit)) !== 0;
         if (pressed) {
           this.fillRect(chip.x, y, chip.w, hud.chipH, accents[0]);
           this.drawText(chip.label, chip.x + 2 * u, y + 2 * u, u, colors.inkDark);

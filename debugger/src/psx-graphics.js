@@ -1,3 +1,4 @@
+// @ts-check
 // Pure formatting helpers for the PSX debugger views (PlayStation R3000A).
 // Every helper returns `[name, value, description]` rows or cell objects and
 // never invents data: fields the snapshot does not provide read
@@ -844,7 +845,7 @@ export function psxCdromRows(cdrom, lang = 'en') {
     rows.push(['Sector subheader', subheader
       ? `${byteList(subheader)} · file ${isNum(sector.file) ? sector.file : NA} · channel ${isNum(sector.channel) ? sector.channel : NA} · submode 0x${isNum(sector.submode) ? hex2(sector.submode) : NA} · coding 0x${isNum(sector.codingInfo) ? hex2(sector.codingInfo) : NA}`
       : na, subheader
-      ? `Submode bits: ${CDROM_SUBMODE_BITS.filter(([, mask]) => (sector.submode & mask) !== 0).map(([name]) => name).join(', ') || 'none'} · Form ${isNum(sector.form) ? sector.form : NA}.`
+      ? `Submode bits: ${CDROM_SUBMODE_BITS.filter(([, mask]) => (sector.submode & Number(mask)) !== 0).map(([name]) => name).join(', ') || 'none'} · Form ${isNum(sector.form) ? sector.form : NA}.`
       : 'No subheader bytes in the core sector state (Mode 1 sectors carry header bytes only).']);
     const checkFlag = (value) => value === true ? 'ok' : value === false ? 'failed' : NA;
     const lastEdc = sector.edcOk === undefined || sector.edcOk === null ? NA : checkFlag(sector.edcOk);
@@ -1386,10 +1387,10 @@ export function psxControllerRows(controller, lang = 'en') {
     : (buttons === null ? null : (~buttons) & 0xffff);
   const pressedNames = pressedMask === null
     ? null
-    : PSX_PAD_BUTTON_NAMES.filter(([, bit]) => (pressedMask & bit) !== 0).map(([name]) => name);
+    : PSX_PAD_BUTTON_NAMES.filter(([, bit]) => (pressedMask & Number(bit)) !== 0).map(([name]) => name);
   const buttonStates = pressedMask === null
     ? null
-    : PSX_PAD_BUTTON_NAMES.map(([name, bit]) => `${name} ${(pressedMask & bit) !== 0 ? 'yes' : 'no'}`).join(' · ');
+    : PSX_PAD_BUTTON_NAMES.map(([name, bit]) => `${name} ${(pressedMask & Number(bit)) !== 0 ? 'yes' : 'no'}`).join(' · ');
   const exchange = c && c.lastExchange && typeof c.lastExchange === 'object' ? c.lastExchange : null;
 
   let statDesc;
@@ -2158,7 +2159,7 @@ function decodeBccBits(bcc) {
     ['DS', 0x00000080], ['IS0', 0x00000400], ['IS1', 0x00000800], ['RDPRI', 0x00002000],
     ['NOPAD', 0x00004000], ['BGNT', 0x00008000], ['LDSCH', 0x00010000],
   ];
-  const set = bits.filter(([, mask]) => (bcc & mask) !== 0).map(([name]) => name);
+  const set = bits.filter(([, mask]) => (bcc & Number(mask)) !== 0).map(([name]) => name);
   const out = [`set: ${set.length ? set.join(', ') : 'none'}`];
   out.push(`IBLKSZ ${(bcc >>> 8) & 3}`, `DBLKSZ ${(bcc >>> 4) & 3}`);
   return out;

@@ -1,3 +1,4 @@
+// @ts-check
 // Rumble haptics (round 19): turns the Game Boy core's real rumble output
 // transitions (_gb_rumble_events + _gb_rumble_active) into controller
 // vibration (Gamepad API vibrationActuator.playEffect('dual-rumble')) and a

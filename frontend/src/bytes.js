@@ -1,3 +1,4 @@
+// @ts-check
 // Small, dependency-free byte helpers shared by the mock core, save states and tests.
 // They work in browsers and in Node (no Buffer / btoa needed).
 

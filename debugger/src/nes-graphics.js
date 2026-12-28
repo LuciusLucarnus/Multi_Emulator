@@ -1,3 +1,4 @@
+// @ts-check
 // Pure helpers for the NES graphics views in the debugger (OAM table,
 // pattern-table pixel preview, palette swatches, rendered 256x240 screen with
 // scroll, mirroring and optional sprite overlay). No DOM access here so the
@@ -770,6 +771,14 @@ export function nesTimingRows(timing) {
     const rateIndex = num(dmc.rateIndex);
     dmcValue = `loop ${onOff(bool(dmc.loop))} · IRQ ${bool(dmc.irqEnabled) === null ? NA : bool(dmc.irqEnabled) ? 'enabled' : 'disabled'} · IRQ flag ${bool(dmc.irqFlag) === null ? NA : bool(dmc.irqFlag) ? 'set' : 'clear'}`;
     dmcDesc = `DMC $4010 bit 6 loop = ${onOff(bool(dmc.loop))}, bit 7 IRQ enable = ${yesNo(bool(dmc.irqEnabled))}, IRQ flag = ${yesNo(bool(dmc.irqFlag))} · sample start ${sampleAddress === null ? NA : `$C000 + (${sampleAddress} << 6) = ${hex4(0xc000 + ((sampleAddress & 0xff) << 6))}`} · current address ${currentAddress === null ? NA : hex4(currentAddress)} · remaining ${bytesRemaining === null ? NA : `${bytesRemaining} B`} · length ${num(dmc.sampleLength) === null ? NA : `${num(dmc.sampleLength)}`} · rate index ${rateIndex ?? NA} · DMA active ${yesNo(bool(dmc.dmaActive))} · DMA pending ${yesNo(bool(dmc.dmaPending))} · R56 edges: a looping sample reloads its start address at the end without setting the IRQ flag; a non-looping sample raises the IRQ flag on the last fetch when enabled; writing $4010 bit 7=0 or any $4015 write clears the DMC flag, a $4015 read does not; the frame and DMC flags are ORed onto the IRQ line and clear independently.`;
+    const edges = timing.dmcEdges && typeof timing.dmcEdges === 'object' ? timing.dmcEdges : null;
+    if (edges) {
+      const last = edges.last && typeof edges.last === 'object' ? edges.last : null;
+      const lastText = last && typeof last.kind === 'string'
+        ? ` · last edge ${last.kind === 'fall' ? 'fall' : 'rise'} frame ${num(last.frame) ?? NA} scanline ${num(last.line) ?? NA} dot ${num(last.dot) ?? NA}`
+        : '';
+      dmcDesc += ` · R56 IRQ edges: ${num(edges.rises) ?? NA} rise / ${num(edges.falls) ?? NA} fall${lastText}`;
+    }
   }
   const se = timing.spriteEval && typeof timing.spriteEval === 'object' ? timing.spriteEval : null;
   let seValue = NA;

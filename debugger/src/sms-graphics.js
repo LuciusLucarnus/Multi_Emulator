@@ -1,3 +1,4 @@
+// @ts-check
 // Pure helpers for the Master System / Game Gear debugger views: CRAM colour
 // decode, sprite list from the SAT, VDP register/Line-IRQ/scroll rows, PSG
 // channel rows and Z80 register/interrupt rows. No DOM access so the logic
@@ -336,7 +337,7 @@ export function smsVdpNamedRows(gfx) {
   const backdropIndex = 16 + (r[7] & 0x0f);
   let backdropRgb = SMS_NA;
   const cram = gfx.cram;
-  if (cram && (Array.isArray(cram) || ArrayBuffer.isView(cram)) && cram.length > 0) {
+  if (cram && (Array.isArray(cram) || ArrayBuffer.isView(cram)) && /** @type {any} */ (cram).length > 0) {
     backdropRgb = smsRgbHex(smsColorRGB(cram, gfx.model, backdropIndex));
   }
   const displayOn = (r1 & 0x40) !== 0;
@@ -759,7 +760,7 @@ export function renderSmsPatterns(gfx, { palette = 'bg' } = {}) {
   if (!gfx || !mode4) return null;
   const vram = gfx.vram || [];
   const cram = gfx.cram || [];
-  const base = palette === 'sprite' || palette === 'sprites' || palette === 16 ? 16 : 0;
+  const base = palette === 'sprite' || palette === 'sprites' || Number(palette) === 16 ? 16 : 0;
   const colors = [];
   for (let i = 0; i < 32; i++) colors.push(smsColorRGB(cram, gfx.model, i));
   const out = new Uint8ClampedArray(SMS_PATTERN_WIDTH * SMS_PATTERN_HEIGHT * 4);

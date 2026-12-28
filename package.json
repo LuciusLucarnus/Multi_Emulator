@@ -19,6 +19,10 @@
     "compat": "node scripts/compat.js",
     "statecheck": "node scripts/statecheck.js",
     "bench": "node scripts/bench.js",
-    "roms:check": "node scripts/check-rom-catalog.mjs --include-round51 --include-round52"
+    "roms:check": "node scripts/check-rom-catalog.mjs --include-round51 --include-round52",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
   }
 }

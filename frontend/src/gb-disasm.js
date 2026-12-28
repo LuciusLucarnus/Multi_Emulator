@@ -1,3 +1,4 @@
+// @ts-check
 // SM83 (Game Boy / Game Boy Color CPU) disassembler.
 //
 // Pure and dependency-free: every function reads instruction bytes through a

@@ -1,3 +1,4 @@
+// @ts-check
 // Small, side-effect-free iNES/NES 2.0 header summary for the frontend ROM
 // info line. It parses only the header and payload sizes, so it also works
 // for ROMs whose mapper is not supported yet (and therefore cannot start).

@@ -1,3 +1,4 @@
+// @ts-check
 // PlayStation 1 input mapping for the frontend.
 //
 // Keyboard and the browser Gamepad API share the generic 12-bit input mask

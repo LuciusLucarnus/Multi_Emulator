@@ -1,3 +1,4 @@
+// @ts-check
 // Complete catalog of the self-made test ROMs in tests/roms/ (NES in the
 // root, Game Boy in gb/, SMS/Game Gear in sms/) and the 101 PSX plain-text
 // test programs in ROM_CATALOG (group 'psx'): five foundation programs in
@@ -1080,6 +1081,10 @@ export const PICKER_ROM_CATALOG = Object.freeze([
 ]);
 
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */
+/**
+ * @param {string} file
+ * @returns {any}
+ */
 export function catalogEntry(file) {
   return PICKER_ROM_CATALOG.find((entry) => entry.file === file) ?? null;
 }

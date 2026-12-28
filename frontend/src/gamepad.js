@@ -1,3 +1,4 @@
+// @ts-check
 // Pure helpers for the gamepad UI: per-system pad maps, controller status /
 // names, the live button/stick monitor with deadzone and action labels in
 // German (default) or English. No DOM access, so node:test covers it.

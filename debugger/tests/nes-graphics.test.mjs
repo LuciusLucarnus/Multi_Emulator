@@ -1095,6 +1095,7 @@ test('round 48: nesTimingRows and nesSprite0Rows show R55 timing points, VBlank 
       loop: true, irqEnabled: true, irqFlag: false, sampleAddress: 0xa0, currentAddress: 0xe821,
       bytesRemaining: 17, sampleLength: 32, rateIndex: 15, dmaActive: false, dmaPending: false,
     },
+    dmcEdges: { rises: 3, falls: 2, last: { kind: 'rise', frame: 11, line: 49, dot: 129 } },
     mmc3: {
       irqCounter: 5, irqLatch: 7, irqReload: false, irqEnabled: true, irqPending: false,
       irqRevision: 'B', a12LowCycles: 1, lastA12: 1, m2Observed: true,
@@ -1120,6 +1121,8 @@ test('round 48: nesTimingRows and nesSprite0Rows show R55 timing points, VBlank 
   assert.match(rows['DMC loops'][1], /^loop on · IRQ enabled · IRQ flag clear$/);
   assert.match(rows['DMC loops'][2], /\$E800/);
   assert.match(rows['DMC loops'][2], /remaining 17 B/);
+  assert.match(rows['DMC loops'][2], /R56 IRQ edges: 3 rise \/ 2 fall/);
+  assert.match(rows['DMC loops'][2], /last edge rise frame 11 scanline 49 dot 129/);
   assert.match(rows['MMC3 IRQ / A12'][1], /counter 5 · latch 7 · enabled · pending clear/);
   assert.match(rows['MMC3 IRQ / A12'][2], /revision B/);
   assert.match(rows['MMC3 IRQ / A12'][2], /A12 low cycles 1/);

@@ -1,3 +1,4 @@
+// @ts-check
 // Pure helpers for the live performance overlay (round 18, extended in round
 // 19 with the bench-style P95 frame time and a budget hint): FPS / frame-time /
 // P95 / rewind-memory texts in German or English and a cached, budgeted
@@ -136,6 +137,8 @@ export function perfSummary({
   fps = 0,
   frameMs = null,
   p95Ms = null,
+  coreFps = null,
+  lastFrameMs = null,
   targetFps = 60,
   running = false,
   rewindInfo = null,
@@ -147,6 +150,10 @@ export function perfSummary({
   const current = Number.isFinite(Number(fps)) && Number(fps) > 0 ? Number(fps) : 0;
   const work = Number.isFinite(Number(frameMs)) && frameMs !== null && Number(frameMs) >= 0 ? Number(frameMs) : null;
   const p95 = Number.isFinite(Number(p95Ms)) && p95Ms !== null && Number(p95Ms) >= 0 ? Number(p95Ms) : null;
+  // Round 49: FPS from the core frame counter and the duration of the last
+  // core frame (runFrame wall time) shown next to the loop measurements.
+  const cf = Number.isFinite(Number(coreFps)) && coreFps !== null && Number(coreFps) >= 0 ? Number(coreFps) : null;
+  const lf = Number.isFinite(Number(lastFrameMs)) && lastFrameMs !== null && Number(lastFrameMs) >= 0 ? Number(lastFrameMs) : null;
   const budgetMs = 1000 / target;
   const info = rewindInfo && typeof rewindInfo === 'object' && rewindInfo.enabled !== false ? rewindInfo : null;
   const capacity = info ? Math.max(0, Math.floor(Number(info.capacity) || Number(info.fixedFrames) || 0)) : 0;
@@ -170,6 +177,7 @@ export function perfSummary({
   );
   const slow = running && (
     (current > 0 && current < target * 0.9) ||
+    (cf != null && cf > 0 && cf < target * 0.9) ||
     overBudget
   );
   const level = !running ? 'idle' : slow ? 'slow' : 'ok';
@@ -189,10 +197,22 @@ export function perfSummary({
     level,
     slow,
     overBudget,
+    coreFps: cf,
+    lastFrameMs: lf,
     fpsText,
     fpsTitle: en
       ? `Measured frames per second (target: ${formatNumber(target, 1, lang)})`
       : `Gemessene Bilder pro Sekunde (Ziel: ${formatNumber(target, 1, lang)})`,
+    coreFpsText: running && cf != null ? formatNumber(cf, 1, lang) : '—',
+    coreFpsTitle: en
+      ? `Frames the core completed in the last 0.5 s (from the core frame counter; target: ${formatNumber(target, 1, lang)})`
+      : `Frames, die der Kern in den letzten 0,5 s abgeschlossen hat `
+        + `(aus dem Frame-Zähler des Kerns; Ziel: ${formatNumber(target, 1, lang)})`,
+    lastFrameText: running && lf != null ? `${formatNumber(lf, 2, lang)} ms` : '—',
+    lastFrameTitle: en
+      ? `Duration of the last core frame (runFrame) in milliseconds (budget: ${budget} ms)`
+      : `Dauer des letzten Kern-Frames (runFrame) in Millisekunden `
+        + `(Budget: ${budget} ms)`,
     frameMsText: running && work != null ? `${formatNumber(work, 2, lang)} ms` : '—',
     frameMsTitle: en
       ? `Core time per frame, average over 0.5 s (budget at ${formatNumber(target, 1, lang)} Hz: ${budget} ms)`

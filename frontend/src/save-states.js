@@ -1,3 +1,4 @@
+// @ts-check
 // Save states in localStorage: four slots per system, each in its own key.
 // Every slot is a JSON entry:
 //   { version, systemId, slot, romName, romHash, createdAt, thumbnail, state }

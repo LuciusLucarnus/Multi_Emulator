@@ -1,3 +1,4 @@
+// @ts-check
 // Mock-8 reference core for PolyCore.
 //
 // A small, complete fake console that implements the same core interface as
@@ -196,7 +197,7 @@ export class MockCore {
     audio = true,
     sampleRate = MOCK_SAMPLE_RATE,
     cyclesPerFrame = MOCK_CYCLES_PER_FRAME,
-  } = {}) {
+  } = /** @type {any} */ ({})) {
     if (
       !system
       || !system.screen
@@ -539,6 +540,7 @@ export class MockCore {
     const budget = this.cyclesPerFrame;
     let cycles = 0;
     let instructions = 0;
+    /** @type {'frame'|'breakpoint'|'halt'|'brk'} */
     let stopped = 'frame';
     let breakpoint = null;
 
@@ -721,6 +723,7 @@ export class MockCore {
       throw new Error(`Save state is for "${state.system}", not "${this.system.id}"`);
     }
     if (!state.regs || typeof state.regs !== 'object') throw new Error('Save state has no registers');
+    /** @type {any} */
     const nextRegs = {};
     for (const key of ['A', 'B', 'C', 'D', 'E', 'H', 'L', 'F', 'PC', 'SP']) {
       const value = state.regs[key];

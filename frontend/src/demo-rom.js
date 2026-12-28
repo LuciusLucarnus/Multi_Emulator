@@ -1,3 +1,4 @@
+// @ts-check
 // Tiny assembler + built-in demo ROM for the reference mock core (Mock-8).
 //
 // The demo ROM is our own program (no copyrighted code or data). It reacts to

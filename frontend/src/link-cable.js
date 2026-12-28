@@ -1,3 +1,4 @@
+// @ts-check
 // Link cable glue: couples the main GB/GBC core with up to three partner cores
 // (2-4 core ring over the serial port) or couples two SMS/GG adapters through
 // their Gear-to-Gear link (SmsAdapter has the same connectSerial interface).

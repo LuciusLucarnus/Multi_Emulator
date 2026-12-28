@@ -1,3 +1,4 @@
+// @ts-check
 // Toggleable debugger panel: CPU registers, disassembly around PC, memory hex
 // viewer with jump-to-address, breakpoints, step instruction and counters.
 //
@@ -718,7 +719,7 @@ export class DebuggerPanel {
    * @param {{
    *   root: HTMLElement,
    *   getBackend: () => object | null,
-   *   actions?: { onStep?: Function, onRunToggle?: Function, onReset?: Function, onResetSettings?: Function },
+   *   actions?: { onStep?: Function, onRunToggle?: Function, onReset?: Function, onResetSettings?: Function, onRewind?: Function, onSmsFm?: Function },
    *   onBreakpointsChange?: (breakpoints: Set<number>) => void,
    *   onClose?: () => void,
    *   getLang?: () => 'de' | 'en',
@@ -738,11 +739,11 @@ export class DebuggerPanel {
     this.followPc = true;
     this.lastSnapshot = null;
     const saved = loadDebuggerState(storage);
-    this.gfxTab = saved.tabs.nes;
-    this.gbTab = saved.tabs.gb;
+    this.gfxTab = /** @type {string} */ (saved.tabs.nes);
+    this.gbTab = /** @type {string} */ (saved.tabs.gb);
     this.gbMap = 'bg';
-    this.smsTab = saved.tabs.sms;
-    this.psxTab = saved.tabs.psx;
+    this.smsTab = /** @type {string} */ (saved.tabs.sms);
+    this.psxTab = /** @type {string} */ (saved.tabs.psx);
     this.psxVramMode = 'color';
     this.psxVramZoom = 1;
     this.psxVramHover = null;
@@ -763,7 +764,10 @@ export class DebuggerPanel {
 
   _build() {
     this.root.innerHTML = TEMPLATE;
+    /** @type {(sel: string) => any} */
     const q = (sel) => this.root.querySelector(sel);
+    /** @type {(sel: string) => any[]} */
+    const qa = (sel) => /** @type {any[]} */ ([...this.root.querySelectorAll(sel)]);
     this.els = {
       panel: q('.dbg'),
       body: q('.dbg-body'),
@@ -800,12 +804,12 @@ export class DebuggerPanel {
       gfxMeta: q('[data-dbg-gfx-meta]'),
       nesTabs: q('[data-dbg-nes-tabs]'),
       gbTabs: q('[data-dbg-gb-tabs]'),
-      gfxTabs: [...this.root.querySelectorAll('[data-dbg-gfx-tab]')],
-      gfxPanes: [...this.root.querySelectorAll('[data-dbg-gfx-pane]')],
+      gfxTabs: qa('[data-dbg-gfx-tab]'),
+      gfxPanes: qa('[data-dbg-gfx-pane]'),
       nt: q('[data-dbg-nt]'),
       ntMeta: q('[data-dbg-gfx-nt-meta]'),
-      ntViews: [...this.root.querySelectorAll('[data-dbg-nt-view]')],
-      ntBanks: [...this.root.querySelectorAll('[data-dbg-nt-bank]')],
+      ntViews: qa('[data-dbg-nt-view]'),
+      ntBanks: qa('[data-dbg-nt-bank]'),
       ntBankGroup: q('[data-dbg-nt-bank-group]'),
       ntSpritesGroup: q('[data-dbg-nt-sprites-group]'),
       ntSpritesBtn: q('[data-dbg-nt-sprites]'),
@@ -834,10 +838,10 @@ export class DebuggerPanel {
       apuMixerMeta: q('[data-dbg-apu-mixer-meta]'),
       apuIrq: q('[data-dbg-apu-irq]'),
       colorMeta: q('[data-dbg-color-meta]'),
-      colorButtons: [...this.root.querySelectorAll('[data-dbg-color]')],
-      gbTabsList: [...this.root.querySelectorAll('[data-dbg-gb-tab]')],
-      gbPanes: [...this.root.querySelectorAll('[data-dbg-gb-pane]')],
-      gbMapButtons: [...this.root.querySelectorAll('[data-dbg-gb-map]')],
+      colorButtons: qa('[data-dbg-color]'),
+      gbTabsList: qa('[data-dbg-gb-tab]'),
+      gbPanes: qa('[data-dbg-gb-pane]'),
+      gbMapButtons: qa('[data-dbg-gb-map]'),
       gbTilemapCanvas: q('[data-dbg-gb-tilemap-canvas]'),
       gbTilemapMeta: q('[data-dbg-gb-tilemap-meta]'),
       gbTilemapInfo: q('[data-dbg-gb-tilemap-info]'),
@@ -854,8 +858,8 @@ export class DebuggerPanel {
       gbCamera: q('[data-dbg-gb-camera]'),
       gbCameraWrap: q('[data-dbg-gb-camera-wrap]'),
       smsTabs: q('[data-dbg-sms-tabs]'),
-      smsTabsList: [...this.root.querySelectorAll('[data-dbg-sms-tab]')],
-      smsPanes: [...this.root.querySelectorAll('[data-dbg-sms-pane]')],
+      smsTabsList: qa('[data-dbg-sms-tab]'),
+      smsPanes: qa('[data-dbg-sms-pane]'),
       smsVramMeta: q('[data-dbg-sms-vram-meta]'),
       smsVramPrev: q('[data-dbg-sms-vram-prev]'),
       smsVramNext: q('[data-dbg-sms-vram-next]'),
@@ -866,7 +870,7 @@ export class DebuggerPanel {
       smsPatterns: q('[data-dbg-sms-patterns]'),
       smsPatternsMeta: q('[data-dbg-sms-patterns-meta]'),
       smsPatternsHint: q('[data-dbg-sms-patterns-hint]'),
-      smsPatternPaletteButtons: [...this.root.querySelectorAll('[data-dbg-sms-pattern-palette]')],
+      smsPatternPaletteButtons: qa('[data-dbg-sms-pattern-palette]'),
       smsSprites: q('[data-dbg-sms-sprites]'),
       smsSpritesMeta: q('[data-dbg-sms-sprites-meta]'),
       smsRegisters: q('[data-dbg-sms-registers]'),
@@ -883,8 +887,8 @@ export class DebuggerPanel {
       smsSystem: q('[data-dbg-sms-system]'),
       gfxTitle: q('[data-dbg-gfx-title]'),
       psxTabs: q('[data-dbg-psx-tabs]'),
-      psxTabsList: [...this.root.querySelectorAll('[data-dbg-psx-tab]')],
-      psxPanes: [...this.root.querySelectorAll('[data-dbg-psx-pane]')],
+      psxTabsList: qa('[data-dbg-psx-tab]'),
+      psxPanes: qa('[data-dbg-psx-pane]'),
       psxState: q('[data-dbg-psx-state]'),
       psxCop0: q('[data-dbg-psx-cop0]'),
       psxGpu: q('[data-dbg-psx-gpu]'),
@@ -933,8 +937,8 @@ export class DebuggerPanel {
       psxVramCanvas: q('[data-dbg-psx-vram-canvas]'),
       psxVramMeta: q('[data-dbg-psx-vram-meta]'),
       psxVramReadout: q('[data-dbg-psx-vram-readout]'),
-      psxVramModeButtons: [...this.root.querySelectorAll('[data-dbg-psx-vram-mode]')],
-      psxVramZoomButtons: [...this.root.querySelectorAll('[data-dbg-psx-vram-zoom]')],
+      psxVramModeButtons: qa('[data-dbg-psx-vram-mode]'),
+      psxVramZoomButtons: qa('[data-dbg-psx-vram-zoom]'),
       psxMemory: q('[data-dbg-psx-memory]'),
       psxSystem: q('[data-dbg-psx-system]'),
       psxRewindLength: q('[data-dbg-psx-rewind-length]'),
@@ -1167,7 +1171,8 @@ export class DebuggerPanel {
 
   toggleBreakpoint(address) {
     if (!Number.isInteger(address) || address < 0) return;
-    const hadFocus = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.bpToggle === String(address);
+    const active = /** @type {any} */ (document.activeElement);
+    const hadFocus = active && active.dataset && active.dataset.bpToggle === String(address);
     if (this.breakpoints.has(address)) this.breakpoints.delete(address);
     else this.breakpoints.add(address);
     this._notifyBreakpoints();
@@ -1208,7 +1213,7 @@ export class DebuggerPanel {
 
   /**
    * Update the run-state pill and the Run / Step buttons.
-   * @param {'running'|'paused'|'breakpoint'|'halted'} state
+   * @param {'running'|'paused'|'breakpoint'|'halted'|'rewinding'|'brk'} state
    * @param {string} [detail] e.g. "0142" for breakpoints, "brk"/"halt" for halted
    */
   setStatus(state, detail = '') {

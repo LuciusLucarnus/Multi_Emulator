@@ -173,3 +173,30 @@ test('estimateRewindBytes caches entries, dedupes shared buffers and respects th
   const unlimited = estimateRewindBytes([{ n: 5 }, { n: 6 }], new WeakMap(), { budgetMs: 0 });
   assert.ok(unlimited > 0);
 });
+
+test('round 49: perfSummary shows core FPS and last frame duration in both languages', () => {
+  const de = perfSummary({
+    fps: 60, frameMs: 4, p95Ms: 6, coreFps: 59.94, lastFrameMs: 2.345, targetFps: 60, running: true, lang: 'de',
+  });
+  assert.equal(de.coreFps, 59.94);
+  assert.equal(de.coreFpsText, '59,9');
+  assert.equal(de.lastFrameMs, 2.345);
+  assert.equal(de.lastFrameText, '2,35 ms');
+  assert.match(de.coreFpsTitle, /Frame-Zähler des Kerns/);
+  assert.match(de.lastFrameTitle, /runFrame/);
+  assert.equal(de.level, 'ok');
+  const en = perfSummary({
+    fps: 60, frameMs: 4, p95Ms: 6, coreFps: 30, lastFrameMs: 16.7, targetFps: 60, running: true, lang: 'en',
+  });
+  assert.equal(en.coreFpsText, '30.0');
+  assert.equal(en.lastFrameText, '16.70 ms');
+  assert.equal(en.level, 'slow', 'core FPS below 90 % of the target marks the overlay slow');
+  const missing = perfSummary({ fps: 60, frameMs: 4, running: true });
+  assert.equal(missing.coreFps, null);
+  assert.equal(missing.coreFpsText, '—');
+  assert.equal(missing.lastFrameText, '—');
+  const idle = perfSummary({ fps: 0, coreFps: 59, lastFrameMs: 3, targetFps: 60, running: false });
+  assert.equal(idle.coreFpsText, '—');
+  assert.equal(idle.lastFrameText, '—');
+  assert.equal(idle.coreFps, 59);
+});

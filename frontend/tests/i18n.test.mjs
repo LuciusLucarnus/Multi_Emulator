@@ -72,25 +72,30 @@ test('slot dates use the active language date format', () => {
   assert.equal(formatSlotDate(stamp), de);
 });
 
-test('shortcut help rows list save, load, rewind and pause in both languages', () => {
+test('shortcut help rows list save, load, file save/load, rewind and pause in both languages', () => {
   const de = shortcutHelpRows('de');
-  assert.deepEqual(de.map((row) => row.keys.join('+')), ['F5', 'F8', 'Backspace', 'P']);
-  assert.deepEqual(de.map((row) => row.id), ['save', 'load', 'rewind', 'pause']);
+  assert.deepEqual(de.map((row) => row.keys.join('+')), ['F5', 'F8', 'Shift+F5', 'Shift+F8', 'Backspace', 'P']);
+  assert.deepEqual(de.map((row) => row.id), ['save', 'load', 'saveFile', 'loadFile', 'rewind', 'pause']);
   assert.equal(de[0].action, 'Zustand speichern');
   assert.equal(de[0].detail, 'in den aktiven Slot');
   assert.equal(de[1].action, 'Zustand laden');
-  assert.equal(de[2].action, 'Zurückspulen');
-  assert.equal(de[2].detail, 'gedrückt halten');
-  assert.equal(de[3].action, 'Pause / Weiter');
+  assert.equal(de[2].action, 'Zustand als Datei speichern');
+  assert.equal(de[2].detail, 'JSON-Download mit Kern, ROM und Version');
+  assert.equal(de[3].action, 'Zustand aus Datei laden');
+  assert.equal(de[4].action, 'Zurückspulen');
+  assert.equal(de[4].detail, 'gedrückt halten');
+  assert.equal(de[5].action, 'Pause / Weiter');
 
   const en = shortcutHelpRows('en');
-  assert.deepEqual(en.map((row) => row.keys.join('+')), ['F5', 'F8', 'Backspace', 'P']);
+  assert.deepEqual(en.map((row) => row.keys.join('+')), ['F5', 'F8', 'Shift+F5', 'Shift+F8', 'Backspace', 'P']);
   assert.equal(en[0].action, 'Save state');
   assert.equal(en[1].action, 'Load state');
-  assert.equal(en[2].action, 'Rewind');
-  assert.equal(en[2].detail, 'hold');
-  assert.equal(en[3].action, 'Pause / resume');
-  assert.equal(shortcutHelpRows().length, 4); // default German
+  assert.equal(en[2].action, 'Save state to file');
+  assert.equal(en[3].action, 'Load state from file');
+  assert.equal(en[4].action, 'Rewind');
+  assert.equal(en[4].detail, 'hold');
+  assert.equal(en[5].action, 'Pause / resume');
+  assert.equal(shortcutHelpRows().length, 6); // default German
 });
 
 test('every German string has an English counterpart with the same placeholders', () => {

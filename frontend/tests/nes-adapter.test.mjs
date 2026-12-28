@@ -2031,3 +2031,36 @@ test('round 48: NES adapter timing snapshot exposes VBlank start, sprite-0 hit h
   assert.equal(typeof mc.a12LowCycles, 'number');
   assert.ok(typeof mc.irqRevision === 'string' && mc.irqRevision.length > 0);
 });
+
+test('round 49: NES timing snapshot exposes live R56 sprite evaluation and counts DMC IRQ edges', () => {
+  const core = new NesAdapter({
+    system: NES,
+    rom: new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-dmc.nes', import.meta.url))),
+    audio: true,
+  });
+  for (let i = 0; i < 12; i++) core.runFrame(0);
+  const gfx = core.getGraphicsSnapshot();
+  const se = gfx.timing.spriteEval;
+  assert.ok(se && typeof se === 'object');
+  for (const key of ['index', 'slots', 'byte', 'overflowRemaining', 'oamAddr']) {
+    assert.equal(typeof se[key], 'number', `spriteEval.${key}`);
+  }
+  assert.equal(typeof se.done, 'boolean');
+  assert.equal(typeof se.started, 'boolean');
+  assert.equal(typeof se.overflowPending, 'boolean');
+  assert.equal(typeof se.firstIsSprite0, 'boolean');
+  const edges = gfx.timing.dmcEdges;
+  assert.ok(edges && typeof edges === 'object');
+  assert.ok(edges.rises >= 2, `rise edges counted (${edges.rises})`);
+  assert.ok(edges.falls >= 2, `fall edges counted (${edges.falls})`);
+  assert.ok(edges.last && (edges.last.kind === 'rise' || edges.last.kind === 'fall'));
+  assert.equal(typeof edges.last.frame, 'number');
+  assert.equal(typeof edges.last.line, 'number');
+  assert.equal(typeof edges.last.dot, 'number');
+
+  core.reset();
+  assert.deepEqual(core.getGraphicsSnapshot().timing.dmcEdges, { rises: 0, falls: 0, last: null });
+  const state = core.saveState();
+  core.loadState(state);
+  assert.deepEqual(core.getGraphicsSnapshot().timing.dmcEdges, { rises: 0, falls: 0, last: null });
+});

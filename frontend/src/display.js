@@ -1,3 +1,4 @@
+// @ts-check
 // Display helpers: aspect ratio and pixel-crisp canvas sizing.
 // Pure functions, covered by frontend/tests/display.test.mjs.
 

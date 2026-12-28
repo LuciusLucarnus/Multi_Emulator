@@ -1,3 +1,4 @@
+// @ts-check
 // 5x7 pixel font for the mock renderer. Each glyph is 7 rows of 5 bits.
 // Only uppercase A-Z, digits and a few symbols are needed.
 

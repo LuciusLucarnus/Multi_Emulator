@@ -1,3 +1,4 @@
+// @ts-check
 // Real PlayStation 1 adapter for the core in systems/psx/.
 //
 // The PSX core is pure JavaScript (no WASM build exists or is needed), so this
@@ -898,7 +899,7 @@ export class PsxAdapter {
     }),
   });
 
-  constructor({ system, rom = null, sampleRate = 44100, audio = true, image = null } = {}) {
+  constructor({ system, rom = null, sampleRate = 44100, audio = true, image = null } = /** @type {any} */ ({})) {
     if (!system || typeof system !== 'object') throw new Error('PsxAdapter needs a system descriptor');
     this.coreInfo = PsxAdapter.coreInfo;
     this.system = system;
@@ -1901,6 +1902,7 @@ export class PsxAdapter {
   }
 
   _memorySnapshot() {
+    /** @type {any[]} */
     const regions = ['KUSEG', 'KSEG0', 'KSEG1'].map((name) => ({
       name,
       start: PSX_REGION_RANGES[name].start,
@@ -2325,7 +2327,7 @@ export class PsxAdapter {
     const pressedButtons = [];
     if (pressedMask !== null) {
       for (const [name, bit] of PSX_PAD_BUTTON_NAMES) {
-        if ((pressedMask & bit) !== 0) pressedButtons.push(name);
+        if ((pressedMask & Number(bit)) !== 0) pressedButtons.push(name);
       }
     }
     const rxFifo = Array.isArray(sio.rxFifo) ? sio.rxFifo.map((byte) => byte & 0xff) : [];

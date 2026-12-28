@@ -1,3 +1,4 @@
+// @ts-check
 // Pure helpers for the NES input recording UI: length/result texts in German
 // (default) or English, replay summaries from the core's getInputReplayInfo()
 // and clear save-state rejection messages that keep the core's original
