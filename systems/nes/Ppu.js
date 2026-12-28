@@ -17,18 +17,22 @@
  *   registers and two attribute shift registers are shifted every fetch
  *   dot and reloaded at dots 9, 17, ..., 249, 329 and 337. One pixel is
  *   emitted per dot on dots 1-256 using fine X for the sub-tile offset.
- * - Sprite evaluation runs on visible scanlines during dots 65-256: up to
- *   eight sprites for the next scanline are copied into secondary OAM,
- *   and the sprite-overflow flag is set when a ninth sprite is in range.
- *   Secondary OAM is cleared during dots 1-64 (one evaluation step takes
- *   two dots, which is sufficient for all 64 sprites).
+ * - Sprite evaluation runs on visible scanlines during dots 65-256. Each
+ *   primary-OAM byte read takes two dots: an in-range sprite needs four
+ *   ticks (Y, tile, attribute, X; 8 dots) to fill one secondary-OAM slot,
+ *   an out-of-range Y takes one tick (2 dots). Up to eight sprites for the
+ *   next scanline are copied; the ninth in-range Y sets sprite overflow
+ *   mid-line (nine consecutive in-range sprites: dot 129). Secondary OAM is
+ *   cleared during dots 1-64.
  * - Sprite pattern fetches run on dots 257-320 for the next scanline
  *   (8 slots, 8 dots each); pattern reads also happen for empty slots so
  *   MMC3's A12 scanline counter sees the same edges as on hardware.
  * - The sprite-0 hit flag is set at the exact dot where an opaque sprite 0
  *   pixel overlaps an opaque background pixel (x < 255 and both layers
- *   enabled at that x position). Vblank/NMI and flag clears happen at the
- *   hardware dot (scanline 241 dot 1, pre-render dot 1).
+ *   enabled at that x position). Only the first evaluated unit (secondary
+ *   OAM slot 0) can be sprite 0; a sprite 0 found in a later slot never
+ *   hits. Vblank/NMI and flag clears happen at the hardware dot (scanline
+ *   241 dot 1, pre-render dot 1).
  * - Sprite overflow flagging models the 2C02 diagonal OAM scan bug: after
  *   eight in-range sprites, the next sprite's Y is checked correctly, then a
  *   miss advances both the sprite index and the byte-within-sprite index.
@@ -330,6 +334,7 @@ export class Ppu {
     this._lineLowAddr = new Uint16Array(8);
     this._lineHighAddr = new Uint16Array(8);
     this._lineHasSprite0 = false;
+    this.evalByte = 0;
     this._oamDecayDirty = false;
     // Batched OAM decay: stepDots() accumulates non-refreshing dots and
     // applies them once per call instead of walking all 32 rows every dot.
@@ -411,7 +416,7 @@ export class Ppu {
       this._lineHigh[i] = slot ? (slot.high ?? 0) & 0xff : 0;
       this._lineLowAddr[i] = slot ? (slot.lowAddr ?? 0) & 0x1fff : 0;
       this._lineHighAddr[i] = slot ? (slot.highAddr ?? 0) & 0x1fff : 0;
-      if (index === 0) hasSprite0 = true;
+      if (i === 0 && index === 0) hasSprite0 = true;
     }
     this._lineHasSprite0 = hasSprite0;
   }
@@ -475,6 +480,7 @@ export class Ppu {
     this.evalIndex = 0;
     this.evalSlots = 0;
     this.evalM = 0;
+    this.evalByte = 0;
     this.evalDone = true;
     // Post-overflow realignment state: after the overflow flag is set the
     // 2C02 consumes three continuation OAM bytes and realigns m to 0 (the Y
@@ -1373,6 +1379,7 @@ export class Ppu {
             this.evalIndex = 0;
             this.evalSlots = 0;
             this.evalM = 0;
+            this.evalByte = 0;
             this.evalDone = false;
             this.evalOverflow = false;
             this.evalOverflowRemaining = 0;
@@ -1390,6 +1397,7 @@ export class Ppu {
           this._secCount = 0;
           this.evalSlots = 0;
           this.evalM = 0;
+          this.evalByte = 0;
           this.evalIndex = 64;
           this.evalDone = true;
           this.evalOverflow = false;
@@ -1612,16 +1620,40 @@ export class Ppu {
     // to 0, i.e. the Y lane of the following OAM entry (NESdev sprite eval
     // step 3a).
     if (this.evalOverflow) {
-      // Consume the byte at the current pointer, then advance with carry.
       this.advanceEvalPointer();
       this.evalOverflowRemaining--;
       if (this.evalOverflowRemaining <= 0) {
-        this.evalM = 0; // realign to the Y lane of the next sprite
+        this.evalM = 0;
         this.evalOamAddr = this.evalOamAddress(this.evalIndex, 0);
         this.evalOverflow = false;
         this.evalDone = true;
       } else {
         this.evalOamAddr = this.evalOamAddress();
+      }
+      return;
+    }
+
+    // In-range sprite copy: one primary-OAM byte per tick (2 dots each).
+    // Slot 0 is allocated when the Y byte matches, then tile/attr/X follow
+    // on the next three ticks. Hardware writes secondary OAM on the even dot
+    // after each odd-dot read.
+    if (this.evalByte > 0) {
+      const slot = this._secCount - 1;
+      const baseAddr = (this.evalIndex * 4 + this.evalOffset) & 0xff;
+      this.evalOamAddr = (baseAddr + this.evalByte) & 0xff;
+      if (this.evalByte === 1) {
+        this._secTile[slot] = this.oam[(baseAddr + 1) & 0xff];
+        this.evalByte = 2;
+      } else if (this.evalByte === 2) {
+        this._secAttr[slot] = this.oam[(baseAddr + 2) & 0xff];
+        this.evalByte = 3;
+      } else {
+        this._secX[slot] = this.oam[(baseAddr + 3) & 0xff];
+        this.evalByte = 0;
+        this.evalSlots++;
+        this.evalIndex++;
+        if (this.evalSlots === 8) this.evalM = 0;
+        if (this.evalIndex >= 64) this.evalDone = true;
       }
       return;
     }
@@ -1642,14 +1674,16 @@ export class Ppu {
         if (slot < 8) {
           this._secIndex[slot] = reportedIndex;
           this._secY[slot] = y;
-          this._secTile[slot] = this.oam[(baseAddr + 1) & 0xff];
-          this._secAttr[slot] = this.oam[(baseAddr + 2) & 0xff];
-          this._secX[slot] = this.oam[(baseAddr + 3) & 0xff];
+          // Hardware starts copying the second byte on the next tick.
+          this._secTile[slot] = 0;
+          this._secAttr[slot] = 0;
+          this._secX[slot] = 0;
           this._secRow[slot] = row;
           this._secCount = slot + 1;
+          this.evalByte = 1;
+          this.evalM = 0;
+          return;
         }
-        this.evalSlots++;
-        if (this.evalSlots === 8) this.evalM = 0;
       }
       this.evalIndex++;
       if (this.evalIndex >= 64) this.evalDone = true;
@@ -1769,7 +1803,7 @@ export class Ppu {
       lineAttr[slotIndex] = secAttr;
       lineLowAddr[slotIndex] = address & 0x1fff;
       lineHighAddr[slotIndex] = (address + 8) & 0x1fff;
-      if (index === 0) this._lineHasSprite0 = true;
+      if (slotIndex === 0 && index === 0) this._lineHasSprite0 = true;
     } else if (phase === 1 || phase === 3) {
       // Garbage nametable fetches for each sprite slot (MMC5 counts the
       // three consecutive nametable reads on the pre-render line).
@@ -1857,7 +1891,7 @@ export class Ppu {
         const bit = (attr & 0x40) ? dx : 7 - dx;
         const pixel = ((lineLow[s] >> bit) & 1) | (((lineHigh[s] >> bit) & 1) << 1);
         if (pixel === 0) continue;
-        if (index === 0) sprite0Opaque = true;
+        if (s === 0 && index === 0) sprite0Opaque = true;
         if (!colorFound) {
           if (!(attr & 0x20) || bgPixel === 0) {
             colorIndex = 0x10 + (attr & 3) * 4 + pixel;
@@ -1902,7 +1936,7 @@ export class Ppu {
     const lineLow = this._lineLow;
     const lineHigh = this._lineHigh;
     let sprite0Opaque = false;
-    for (let s = 0; s < 8; s++) {
+    for (let s = 0; s < 1; s++) {
       if (lineIndex[s] !== 0) continue;
       const dx = x - lineX[s];
       if (dx < 0 || dx > 7) continue;
@@ -2081,7 +2115,7 @@ export class Ppu {
           const bit = (attr & 0x40) ? dx : 7 - dx;
           const pixel = ((spriteLow[s] >> bit) & 1) | (((spriteHigh[s] >> bit) & 1) << 1);
           if (pixel === 0) continue;
-          if (spriteIndex[s] === 0) sprite0Opaque = true;
+          if (s === 0 && spriteIndex[s] === 0) sprite0Opaque = true;
           if (!colorFound) {
             if (!(attr & 0x20) || !opaqueBg) {
               colorIndex = 0x10 + (attr & 3) * 4 + pixel;
@@ -2149,6 +2183,7 @@ export class Ppu {
       evalIndex: this.evalIndex,
       evalSlots: this.evalSlots,
       evalM: this.evalM,
+      evalByte: this.evalByte,
       evalDone: this.evalDone,
       evalOverflow: this.evalOverflow,
       evalOverflowRemaining: this.evalOverflowRemaining,
@@ -2210,6 +2245,7 @@ export class Ppu {
     this.evalIndex = state.evalIndex ?? 64;
     this.evalSlots = state.evalSlots ?? 0;
     this.evalM = state.evalM ?? 0;
+    this.evalByte = state.evalByte ?? 0;
     this.evalDone = state.evalDone ?? true;
     this.evalOverflow = state.evalOverflow ?? false;
     this.evalOverflowRemaining = state.evalOverflowRemaining ?? 0;
@@ -2266,7 +2302,7 @@ export class Ppu {
       this._oamDecayPending = 0;
       this._oamDecayPendingRow = 0;
       let hasSprite0 = false;
-      for (let i = 0; i < 8; i++) if (this._lineIndex[i] === 0) hasSprite0 = true;
+      hasSprite0 = this._lineIndex[0] === 0;
       this._lineHasSprite0 = hasSprite0;
       return;
     }

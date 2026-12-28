@@ -165,12 +165,15 @@ test('Round 11 PPU: unaligned OAMADDR reinterprets bytes and saved evaluation st
   assert.equal(ppu.evalStartAddr, 0x11);
   assert.equal(ppu.evalFirstSlotZero, true);
   assert.equal(ppu.secondary.length, 1);
+  assert.equal(ppu.secondary[0].y, 9, 'Y copied on the dot-65 tick');
+  assert.equal(ppu.evalByte, 1, 'remaining bytes copy on the next three ticks');
+  ppu.stepDots(6); // dots 66..71: tile, attr and X
   assert.deepEqual(
     { ...ppu.secondary[0] },
     { index: 0, y: 9, tile: 5, attr: 2, x: 40, row: 1 },
     'first sprite at unaligned OAMADDR is treated as sprite 0',
   );
-  assert.equal(ppu.evalOamAddr, 0x11);
+  assert.equal(ppu.evalOamAddr, 0x14, 'last copied byte is X at $14');
 
   const state = ppu.saveState();
   const fresh = new Ppu({ mapper: ppu.mapper, mirroring: ppu.mirroring });

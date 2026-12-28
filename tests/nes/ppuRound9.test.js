@@ -70,12 +70,14 @@ test('PPU Round 9: sprite overflow follows the 2C02 diagonal OAM bug and realign
     ppu.writeReg(0, 0x00);
     ppu.writeReg(1, 0x1e);
     warmUp(ppu);
-    ppu.stepDots(49 * 341 + 80); // dots 65..79 processed: 8 sprites copied
-    assert.equal(ppu.status & 0x20, 0, 'no overflow yet after eight sprites');
+    ppu.stepDots(49 * 341 + 127); // through dot 126: 7 sprites complete
+    assert.equal(ppu.status & 0x20, 0);
+    ppu.stepDots(1); // dot 127: 8th sprite X copied, slot complete
     assert.equal(ppu.secondary.length, 8);
-    ppu.stepDots(2); // dot 81: sprite 8 Y misses
+    ppu.stepDots(1); // dot 128 idle
+    ppu.stepDots(1); // dot 129: sprite 8 Y misses (diagonal pointer n=9,m=1)
     assert.equal(ppu.status & 0x20, 0, 'first overflow check is the correct Y byte');
-    ppu.stepDots(2); // dot 83: diagonal read of sprite 9 tile byte sets the flag
+    ppu.stepDots(2); // dots 130..131: diagonal read of sprite 9 tile byte sets the flag
     assert.ok(ppu.status & 0x20, 'false-positive overflow via tile byte');
     assert.equal(ppu.evalDone, false, 'overflow scan consumes its three continuation bytes');
     assert.equal(ppu.evalOverflow, true, 'post-overflow realignment is active');

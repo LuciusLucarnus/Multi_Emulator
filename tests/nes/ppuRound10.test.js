@@ -228,20 +228,30 @@ test('Round 10 PPU: post-overflow OAM realignment consumes 3 continuation bytes 
   ppu.evalIndex = 0;
   ppu.evalSlots = 0;
   ppu.evalM = 0;
+  ppu.evalByte = 0;
   ppu.evalDone = false;
   ppu.evalOverflow = false;
   ppu.evalOverflowRemaining = 0;
 
-  // Dots 65..79 copy the eight sprites into secondary OAM.
-  ppu.stepDots(14); // process dots 65..78 (seven even ticks) -> 7 sprites
-  assert.equal(ppu.secondary.length, 7);
-  ppu.stepDots(2); // dots 79..80 -> eighth sprite copied at dot 79, evalM reset
+  // Dots 65..127 fill the eight sprites: four 2-dot ticks (Y, tile, attr, X)
+  // per in-range sprite. Dot 65..66 only copies Y into slot 0.
+  ppu.stepDots(2); // dots 65..66
+  assert.equal(ppu.secondary.length, 1, 'slot 0 allocated on the Y tick');
+  assert.equal(ppu.evalByte, 1, 'tile/attr/X follow on later ticks');
+  assert.equal(ppu.secondary[0].tile, 0);
+  ppu.stepDots(6); // dots 67..72: tile, attr and X copied
+  assert.equal(ppu.secondary.length, 1);
+  assert.equal(ppu.secondary[0].tile, 5);
+  assert.equal(ppu.secondary[0].x, 8);
+  assert.equal(ppu.evalSlots, 1);
+  ppu.stepDots(56); // dots 73..128: seven more complete sprites
   assert.equal(ppu.secondary.length, 8);
   assert.equal(ppu.evalIndex, 8);
   assert.equal(ppu.evalM, 0);
-  assert.equal(ppu.status & 0x20, 0);
-  ppu.stepDots(2); // dots 81..82: Y of sprite 8 checked, in range -> overflow set
-  assert.ok(ppu.status & 0x20, 'overflow flag set on the ninth in-range Y');
+  assert.equal(ppu.evalByte, 0);
+  assert.equal(ppu.status & 0x20, 0, 'eight sprites do not overflow');
+  ppu.stepDots(2); // dots 129..130: Y of sprite 8 checked, in range -> overflow
+  assert.ok(ppu.status & 0x20, 'overflow flag set on the ninth in-range Y at dot 129');
   assert.equal(ppu.evalOverflow, true);
   assert.equal(ppu.evalOverflowRemaining, 3);
   assert.equal(ppu.evalM, 1, 'pointer advanced past the triggering Y byte');
@@ -262,13 +272,13 @@ test('Round 10 PPU: post-overflow OAM realignment consumes 3 continuation bytes 
 
   // Three continuation evaluation ticks consume tile/attr/X bytes and advance
   // to the Y lane of sprite 9 (evalIndex 9, evalM 0).
-  ppu.stepDots(2); // dot 83 -> continuation 1
+  ppu.stepDots(2); // dot 131 -> continuation 1
   assert.equal(ppu.evalOverflowRemaining, 2);
   assert.equal(ppu.evalM, 2);
-  ppu.stepDots(2); // dot 85 -> continuation 2
+  ppu.stepDots(2); // dot 133 -> continuation 2
   assert.equal(ppu.evalOverflowRemaining, 1);
   assert.equal(ppu.evalM, 3);
-  ppu.stepDots(2); // dot 87 -> continuation 3, wraps m and advances n
+  ppu.stepDots(2); // dot 135 -> continuation 3, wraps m and advances n
   assert.equal(ppu.evalOverflowRemaining, 0);
   assert.equal(ppu.evalOverflow, false);
   assert.equal(ppu.evalDone, true);
@@ -278,7 +288,7 @@ test('Round 10 PPU: post-overflow OAM realignment consumes 3 continuation bytes 
   assert.equal(ppu.secondary.length, 8);
 
   // The restored copy resumes at dot 83 and reaches the same realigned state.
-  restored.stepDots(6); // dots 83..88: the three continuation ticks
+  restored.stepDots(6); // dots 131..136: the three continuation ticks
   assert.equal(restored.evalDone, true);
   assert.equal(restored.evalOverflow, false);
   assert.equal(restored.evalM, 0);

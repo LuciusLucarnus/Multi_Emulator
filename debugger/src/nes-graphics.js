@@ -758,7 +758,7 @@ export function nesTimingRows(timing) {
     } else {
       s0Value = hitFrame === null ? 'no hit in this frame' : `no hit in frame ${hitFrame}`;
     }
-    s0Desc = 'First sprite-0 hit of the frame from the core ($2002 bit 6; ppu.sprite0HitLine/Dot), with the frame number stored by the adapter when it first saw the hit. R55 rules: a transparent sprite pixel over an opaque background pixel does not hit, sprite pixel x=255 never hits, and only the first hit per frame is latched until pre-render dot 1. Last hits are listed below.';
+    s0Desc = 'First sprite-0 hit of the frame from the core ($2002 bit 6; ppu.sprite0HitLine/Dot), with the frame number stored by the adapter when it first saw the hit. R55/R56 rules: a transparent sprite pixel over an opaque background pixel does not hit, sprite pixel x=255 never hits, only the first evaluated unit (secondary slot 0 with OAM index 0) can hit, and only the first hit per frame is latched until pre-render dot 1. Last hits are listed below.';
   }
   const dmc = timing.dmc && typeof timing.dmc === 'object' ? timing.dmc : null;
   let dmcValue = NA;
@@ -769,7 +769,14 @@ export function nesTimingRows(timing) {
     const bytesRemaining = num(dmc.bytesRemaining);
     const rateIndex = num(dmc.rateIndex);
     dmcValue = `loop ${onOff(bool(dmc.loop))} · IRQ ${bool(dmc.irqEnabled) === null ? NA : bool(dmc.irqEnabled) ? 'enabled' : 'disabled'} · IRQ flag ${bool(dmc.irqFlag) === null ? NA : bool(dmc.irqFlag) ? 'set' : 'clear'}`;
-    dmcDesc = `DMC $4010 bit 6 loop = ${onOff(bool(dmc.loop))}, bit 7 IRQ enable = ${yesNo(bool(dmc.irqEnabled))}, IRQ flag = ${yesNo(bool(dmc.irqFlag))} · sample start ${sampleAddress === null ? NA : `$C000 + (${sampleAddress} << 6) = ${hex4(0xc000 + ((sampleAddress & 0xff) << 6))}`} · current address ${currentAddress === null ? NA : hex4(currentAddress)} · remaining ${bytesRemaining === null ? NA : `${bytesRemaining} B`} · length ${num(dmc.sampleLength) === null ? NA : `${num(dmc.sampleLength)}`} · rate index ${rateIndex ?? NA} · DMA active ${yesNo(bool(dmc.dmaActive))} · DMA pending ${yesNo(bool(dmc.dmaPending))} · R55: a looping sample reloads its start address at the end without setting the IRQ flag; a non-looping sample raises the IRQ flag on the last fetch when enabled.`;
+    dmcDesc = `DMC $4010 bit 6 loop = ${onOff(bool(dmc.loop))}, bit 7 IRQ enable = ${yesNo(bool(dmc.irqEnabled))}, IRQ flag = ${yesNo(bool(dmc.irqFlag))} · sample start ${sampleAddress === null ? NA : `$C000 + (${sampleAddress} << 6) = ${hex4(0xc000 + ((sampleAddress & 0xff) << 6))}`} · current address ${currentAddress === null ? NA : hex4(currentAddress)} · remaining ${bytesRemaining === null ? NA : `${bytesRemaining} B`} · length ${num(dmc.sampleLength) === null ? NA : `${num(dmc.sampleLength)}`} · rate index ${rateIndex ?? NA} · DMA active ${yesNo(bool(dmc.dmaActive))} · DMA pending ${yesNo(bool(dmc.dmaPending))} · R56 edges: a looping sample reloads its start address at the end without setting the IRQ flag; a non-looping sample raises the IRQ flag on the last fetch when enabled; writing $4010 bit 7=0 or any $4015 write clears the DMC flag, a $4015 read does not; the frame and DMC flags are ORed onto the IRQ line and clear independently.`;
+  }
+  const se = timing.spriteEval && typeof timing.spriteEval === 'object' ? timing.spriteEval : null;
+  let seValue = NA;
+  let seDesc = 'Sprite evaluation fields (evalIndex, evalSlots, evalByte, evalDone, evalOverflow, secondary count) are not available from the core snapshot.';
+  if (se) {
+    seValue = `index ${num(se.index) ?? NA} · slots ${num(se.slots) ?? NA} · byte ${num(se.byte) ?? NA}/4 · done ${yesNo(bool(se.done))} · secondary ${num(se.secondaryCount) ?? NA}/8`;
+    seDesc = `R56 dot-exact sprite evaluation from the live PPU: each in-range sprite copies Y, tile, attr and X on four 2-dot ticks (evalByte 0..3) across the visible dots; evalSlots counts completed secondary slots; the 9th in-range Y sets overflow at dot 129 and consumes three continuation bytes · overflow pending ${yesNo(bool(se.overflowPending))} (remaining ${num(se.overflowRemaining) ?? NA}) · eval OAM address ${num(se.oamAddr) ?? NA} · first slot index ${num(se.firstIndex) ?? NA} · first slot is sprite 0 ${yesNo(bool(se.firstIsSprite0))} · started ${yesNo(bool(se.started))}`;
   }
   const mmc3 = timing.mmc3 && typeof timing.mmc3 === 'object' ? timing.mmc3 : null;
   const rows = [
@@ -780,7 +787,8 @@ export function nesTimingRows(timing) {
     ['Sprite overflow', overflowFlag === null ? NA : overflowFlag ? 'set' : 'clear',
       overflowFlag === null
         ? 'PPU $2002 bit 5 (sprite overflow) is not available from the core snapshot.'
-        : `PPU $2002 bit 5 (sprite overflow) ${overflowFlag ? 'set' : 'clear'} · R55: sprites for visible line y are evaluated on line y-1; the 9th in-range sprite sets overflow at dot 81 of that previous line, before any sprite-0 hit on line y · latched until $2002 read or pre-render dot 1`],
+        : `PPU $2002 bit 5 (sprite overflow) ${overflowFlag ? 'set' : 'clear'} · R56: sprites for visible line y are evaluated over the dots of line y-1; each in-range sprite needs four 2-dot ticks (Y, tile, attr, X = 8 dots) and the 9th in-range Y sets overflow at dot 129 of that previous line, before any sprite-0 hit on line y · latched until $2002 read or pre-render dot 1`],
+    ['Sprite eval', seValue, seDesc],
     ['Sprite-0 timing', s0Value, s0Desc],
     ['DMC loops', dmcValue, dmcDesc],
   ];

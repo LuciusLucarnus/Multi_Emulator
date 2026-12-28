@@ -449,21 +449,32 @@ export function smsLineIrqRows(gfx) {
   const collision = isBool(v.collisionFlag) ? v.collisionFlag
     : isBool(irq.collisionFlag) ? irq.collisionFlag : null;
   const lastOverflow = isNum(v.lastOverflowLine) ? v.lastOverflowLine : null;
+  const pairRaw = v.collisionPair || irq.collisionPair;
+  const pair = pairRaw && typeof pairRaw === 'object' ? {
+    first: isNum(pairRaw.first) ? pairRaw.first : null,
+    second: isNum(pairRaw.second) ? pairRaw.second : null,
+    line: isNum(pairRaw.line) ? pairRaw.line : null,
+    dot: isNum(pairRaw.dot) ? pairRaw.dot : null,
+  } : null;
+  const pairText = pair && pair.first !== null && pair.second !== null
+    ? `SAT ${pair.first} → ${pair.second} · line ${pair.line ?? SMS_NA} · dot ${pair.dot ?? SMS_NA}`
+    : null;
   const flagValue = (value) => (value === null ? SMS_NA : value ? 'set' : 'clear');
+  const collisionValue = collision === null ? SMS_NA : collision ? (pairText ? `set · ${pairText}` : 'set') : 'clear';
   const overflowDesc = overflow === null
     ? 'sprite overflow flag not available from the core snapshot'
     : `sprite overflow flag ${overflow ? 'set' : 'clear'} · latched until status read${lastOverflow !== null && lastOverflow >= 0 ? ` · last overflow line ${lastOverflow}` : ''}`;
   const collisionDesc = collision === null
     ? 'sprite collision flag not available from the core snapshot'
-    : `sprite collision flag ${collision ? 'set' : 'clear'} · latched until status read`;
+    : `sprite collision flag ${collision ? 'set' : 'clear'} · latched until status read${pairText ? ` · first colliding pair ${pairText} (first and second opaque sprites in SAT order, sampled on that line/dot)` : ''} · readStatus clears both flag and pair`;
   return [
     ['Line IRQ', irq.enabled ? 'enabled' : 'disabled', `R0.4 = ${irq.enabled ? 1 : 0} · line pending ${irq.pending ? 'set' : 'clear'}${irq.pending && irq.enabled ? ' · IRQ requested' : ''}`],
     ['Line count', String(irq.lineCounter ?? SMS_NA), `down-counter ${irq.lineCounter ?? SMS_NA} · reload R10 = ${irq.reload ?? SMS_NA}${v.line !== undefined ? ` · VDP line ${v.line}, dot ${v.dot ?? SMS_NA}` : ''}`],
     ['VBlank IRQ', irq.vblankEnabled ? 'enabled' : 'disabled', `R1.5 = ${irq.vblankEnabled ? 1 : 0} · frame pending ${irq.framePending ? 'set' : 'clear'}`],
     ['IRQ line', irq.irqLine ? 'asserted' : 'idle', `${irq.irqLine ? 'INT active (Z80 IRQ)' : 'no interrupt request'} · status: frame ${irq.framePending ? 1 : 0} · line ${irq.pending ? 1 : 0} · overflow ${bit(v.overflowFlag)} · collision ${bit(v.collisionFlag)}`],
-    ['IRQ delay', countdown === null ? SMS_NA : `${countdown} dots`, `${countdown === null ? `countdown ${SMS_NA}` : `countdown ${countdown} dots`} · delay ${delayDots === null ? SMS_NA : `${delayDots} dots`}${delayDots === null ? '' : ' (model value, not cycle-exact)'}`],
+    ['IRQ delay', countdown === null ? SMS_NA : `${countdown} dots`, `${countdown === null ? `countdown ${SMS_NA}` : `countdown ${countdown} dots`} · delay ${delayDots === null ? SMS_NA : `${delayDots} dots`}${delayDots === null ? '' : ' · R56: exactly 316 master dots after the line start to linePending/INT (pinned by test)'}`],
     ['Sprite overflow', flagValue(overflow), overflowDesc],
-    ['Sprite collision', flagValue(collision), collisionDesc],
+    ['Sprite collision', collisionValue, collisionDesc],
   ];
 }
 
@@ -677,7 +688,7 @@ export function smsSystemRows(gfx) {
     ['IO / BIOS', `${ioRegion} · BIOS ${biosPresent}`, `controller region ${ioRegion} · BIOS present ${biosPresent} · BIOS banks ${biosBanks} · BIOS writes ${biosWrites}/${biosSlotWrites}/${biosMapperWrites} · write detected ${biosDetected}`],
     ['Save state', `v${coreVersion} · SMS/GG`, `format ${state.format || 'polycore-sms-state'} · JSON envelope v${envelopeVersion} · core blob version ${coreVersion} · SMS and GG states are not interchangeable · state block ${sms35}`],
     ['FM (YM2413)', fmValue, fmDesc],
-    ['Model limits', 'ℹ 3 notes', 'ℹ 316-dot line IRQ is a model value · post-BIOS/GG power-on registers are modelled · PSG DAC and low-pass remain open (hints, not errors)'],
+    ['Model limits', 'ℹ 3 notes', 'ℹ 316-dot line IRQ delay is pinned exact (R56) · post-BIOS/GG power-on registers are modelled · PSG DAC and low-pass remain open (hints, not errors)'],
   ];
 }
 

@@ -246,3 +246,44 @@ dokumentierten Kernmodellwerte (kein Dot-316-VINT im Kern).
 **Golden-Test:** `polycore-r55-sms-collision-limit.sms` (Generator `scripts/round55-roms.js`, nur `build/roms/`) zeigt neun Sprites auf Zeile 33, zwei davon überlappend, Display an. Der VINT-Handler liest Status `$E0` (VBlank, Overflow, Kollision), Tile 2 gruen. Golden-Hash FNV-1a-32 über den Framebuffer bei Frame 5: `74a9ee45` (stabil ab Frame 4). Direkte VDP-Tests pinnen: 8 Sprites setzen kein Overflow, 9. Sprite setzt Overflow beim Zeilenstart (Dot 0), Kollision erst am ersten überlappenden Pixel x=80 (Dot 80). Der bestehende GG-Golden-Hash `1bdd6291` (`polycore-r51-gg-graphics2.gg`) bleibt unverändert.
 
 **GG-Crop:** Fensterursprung bleibt x=48, y=24 bei Größe 160x144 (Quelle 256x192). Grenztests: x=48/y=24 landet auf 0,0, x=207/y=167 auf 159,143, Quelle y=23 und y=168 schreiben nicht in den Framebuffer.
+
+
+## 8. Runde 56: Kollisionspaar, exakter Line-IRQ-Delay, GG-Stereo
+
+**Kollisionspaar (`Vdp.js`):** Beim ersten Kollisionsereignis speichert
+`recordCollision(first, second, y, x)` zusätzlich `collisionPair = {first,
+second, line, dot}` (SAT-Indizes des ersten und zweiten undurchsichtigen
+Sprites in Auswertungsreihenfolge, Zeile und Pixelspalte). Mode-4- und
+TMS-Sprite-Pfade tracken den ersten Index und reichen `y` durch;
+`lineSprites` tragen `index`. `readStatus()` liefert das Flag und löscht Flag
+und Paar; `saveState`/`loadState` speichern das Paar (auch in
+`applySmsPostBiosState`/`applyGgPowerOnState` zurückgesetzt).
+
+**Line-IRQ:** Der Delay von `LINE_IRQ_DELAY_DOTS = 316` Master-Dots ab
+Zeilenbeginn ist jetzt exakt gepinnt: `tests/sms/round56.test.js` prüft, dass
+nach 315 Dots `linePending`/`irqPending` noch aus sind und das 316. Dot
+(Abschluss von Dot 315) den Pending-Flag setzt, inklusive Save/Load bei
+Countdown 1.
+
+**GG-Stereo:** Port `$06` (`$21`: Kanal 0 rechts, Kanal 1 links) wird
+geschrieben, zurückgelesen und im laufenden ROM mit RMS je Seite geprüft
+(rechts lauter als links wegen Volumen 0 vs. 4); `psg.stereo` liegt im
+Save-State.
+
+**Test-ROMs (nur `build/roms/`, Generator `scripts/round56-roms.js`,
+FNV-1a-32 Framebuffer Frame 5):**
+
+| ROM | Aussage | Golden-Hash |
+| --- | --- | --- |
+| `polycore-r56-sms-collision-pair.sms` | Sprites 2 und 5 überlappen auf Zeile 33 bei x=84; Status `$A0` (VBlank + Kollision, Overflow aus), Paar `2/5/33/84`, Tile 2 grün | `74a9ee45` |
+| `polycore-r56-gg-stereo.gg` | GG-Stereo `$21`, Port-`$06`-Readback, Kanal 0 rechts/Kanal 1 links, L/R-RMS, Tile 2 grün | `c8d6e445` |
+
+Der Kollisions-ROM-Hash entspricht `74a9ee45`, weil das sichtbare Bild wie
+beim R55-Kollisions-ROM aus grünem Tile 2 oben links auf rotem Tile-1-Hintergrund
+besteht; das Verhalten (Paar, Status, Overflow aus) ist neu geprüft. Die
+bestehenden GG-Golden-Hashes bleiben unverändert.
+
+**Tests/Statecheck:** `tests/sms/round56.test.js` (6 Tests) deckt
+Kollisions-ROM, Mode-4-/TMS-Paar, `readStatus`-Löschen, Pair-Save/Load,
+316-Dot-Trace, GG-Stereo-ROM+Audio+Save-State und den Statecheck beider neuen
+SMS/GG-ROMs ab.

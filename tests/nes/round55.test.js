@@ -84,19 +84,19 @@ test('Round 55 NES PPU: sprite overflow sets on the previous scanline before the
   const sprites = [];
   for (let i = 0; i < 9; i++) {
     // Sprite 0 at x=0 hits at line 10 dot 1; eight more sprites on line 10
-    // make nine in range and set the overflow flag at line 9 dot 81.
+    // make nine in range and set the overflow flag mid-line at line 9 dot 129.
     sprites.push([i, 3, 0, i === 0 ? 0 : 16 + i * 16]);
   }
   const ppu = makeOrderScene({ sprites });
   assert.equal(ppu.status & 0x60, 0, 'no overflow and no hit before evaluation');
 
-  ppu.stepDots(21); // process line 9 dots 60..80, leave dot 81 pending
+  ppu.stepDots(69); // process line 9 dots 60..128, leave dot 129 pending
   assert.equal(ppu.status & 0x20, 0, 'overflow not set before the 9th sprite check');
-  ppu.stepDots(1); // line 9 dot 81: 9th sprite is in range
-  assert.equal(ppu.status & 0x20, 0x20, 'overflow sets at line 9 dot 81');
+  ppu.stepDots(1); // line 9 dot 129: 9th sprite is in range
+  assert.equal(ppu.status & 0x20, 0x20, 'overflow sets mid-line at line 9 dot 129');
   assert.equal(ppu.status & 0x40, 0, 'no sprite-0 hit yet (line 10 is not rendered)');
 
-  ppu.stepDots(259); // finish line 9 dots 82..340, pointer at line 10 dot 0
+  ppu.stepDots(211); // finish line 9 dots 130..340, pointer at line 10 dot 0
   assert.equal(ppu.scanline, 10);
   assert.equal(ppu.dot, 0);
   assert.equal(ppu.sprite0HitLine, null);

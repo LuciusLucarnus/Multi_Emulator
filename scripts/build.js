@@ -13,6 +13,7 @@ import { writeRound53Roms } from './round53-roms.js';
 import { writeRound54Roms } from './round54-roms.js';
 import { writeRound54MapperRoms } from './round54-mapper-roms.js';
 import { writeRound55Roms } from './round55-roms.js';
+import { writeRound56Roms } from './round56-roms.js';
 
 const PROJECT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DIST_DIR = join(PROJECT_ROOT, 'dist');
@@ -46,12 +47,13 @@ function countFiles(dir) {
 }
 
 function main() {
-  // Round 48: the picker lists the generated R53/R54/R55 test ROMs from
+  // Round 48/56: the picker lists the generated R53/R54/R55 test ROMs from
   // build/roms/; regenerate them so dist/build/roms/ is always complete.
   writeRound53Roms();
   writeRound54Roms();
   writeRound54MapperRoms();
   writeRound55Roms();
+  writeRound56Roms();
 
   for (const [source] of COPY_ENTRIES) {
     if (!existsSync(join(PROJECT_ROOT, source))) {

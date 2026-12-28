@@ -1406,6 +1406,20 @@ export class NesAdapter {
       dmaActive: bool(dmc.dmaActive),
       dmaPending: bool(dmc.dmaPending),
     } : null;
+    const secondary = Array.isArray(ppu.secondary) ? ppu.secondary : [];
+    const spriteEval = {
+      index: num(ppu.evalIndex),
+      slots: num(ppu.evalSlots),
+      byte: num(ppu.evalByte),
+      done: bool(ppu.evalDone),
+      started: bool(ppu.evalStarted),
+      overflowPending: bool(ppu.evalOverflow),
+      overflowRemaining: num(ppu.evalOverflowRemaining),
+      oamAddr: num(ppu.evalOamAddr),
+      secondaryCount: num(ppu._secCount),
+      firstIndex: secondary.length && Number.isFinite(secondary[0].index) ? secondary[0].index : null,
+      firstIsSprite0: bool(ppu._lineHasSprite0),
+    };
     const mmc3 = mapper && num(mapper.irqCounter) !== null && num(mapper.a12LowCycles) !== null ? {
       irqCounter: mapper.irqCounter & 0xff,
       irqLatch: mapper.irqLatch & 0xff,
@@ -1433,6 +1447,7 @@ export class NesAdapter {
         history,
       },
       overflow: { flag: (status & 0x20) !== 0 },
+      spriteEval,
       dmc: dmcSnapshot,
       mmc3,
     };

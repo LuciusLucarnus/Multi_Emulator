@@ -237,8 +237,8 @@ test('sprite evaluation: 8-sprite limit, overflow flag timing and hidden 9th spr
   ppu.stepDots(49 * 341 + 60);
   assert.equal(ppu.scanline, 49);
   assert.equal(ppu.status & 0x20, 0, 'evaluation has not started at dot 60');
-  ppu.stepDots(22); // dot 82: 8 sprites copied (dots 65..79), 9th found at dot 81
-  assert.ok(ppu.status & 0x20, 'overflow flag set during sprite evaluation');
+  ppu.stepDots(70); // dots 60..129: 8 sprites copied (dots 65..127), 9th found at dot 129
+  assert.ok(ppu.status & 0x20, 'overflow flag set mid-line during sprite evaluation');
   assert.equal(ppu.secondary.length, 8);
 
   // Let scanline 50 render, then check the framebuffer row.

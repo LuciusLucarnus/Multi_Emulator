@@ -899,12 +899,14 @@ test('Round 27 video: 2C02 diagonal sprite-overflow bug and sprite-0 plus overfl
     ppu.writeReg(0, 0x00);
     ppu.writeReg(1, 0x1e);
     ppu.stepDots(341 * 262);
-    ppu.stepDots(49 * 341 + 80); // dots 65..79 processed: 8 sprites copied
+    ppu.stepDots(49 * 341 + 127); // through dot 126: 7 sprites complete
+    ppu.stepDots(1); // dot 127: 8th sprite complete
     assert.equal(ppu.secondary.length, 8);
     assert.equal(ppu.status & 0x20, 0, 'no overflow yet after eight sprites');
-    ppu.stepDots(2); // dot 81: sprite 8 Y misses
+    ppu.stepDots(1); // dot 128 idle
+    ppu.stepDots(1); // dot 129: sprite 8 Y misses
     assert.equal(ppu.status & 0x20, 0);
-    ppu.stepDots(2); // dot 83: diagonal read of sprite 9 tile byte 49
+    ppu.stepDots(2); // dots 130..131: diagonal read of sprite 9 tile byte 49
     assert.equal(ppu.status & 0x20, 0x20, 'false-positive overflow via tile byte');
     assert.equal(ppu.evalOverflow, true);
     assert.equal(ppu.evalOverflowRemaining, 3);
@@ -916,7 +918,7 @@ test('Round 27 video: 2C02 diagonal sprite-overflow bug and sprite-0 plus overfl
   }
 
   // Combined frame: nine in-range sprites including sprite 0. The overflow
-  // flag sets at scanline 9 dot 81, the sprite-0 hit at scanline 10 dot 21;
+  // flag sets at scanline 9 dot 129, the sprite-0 hit at scanline 10 dot 21;
   // both stay set in the same frame and both clear at pre-render dot 1.
   // Start from a clean frame with the changed OAM in place.
   const scene = opaqueSpriteScene();
@@ -926,13 +928,14 @@ test('Round 27 video: 2C02 diagonal sprite-overflow bug and sprite-0 plus overfl
   assert.equal(scene.scanline, 9);
   assert.equal(scene.dot, 0);
   assert.equal(scene.status & 0x60, 0);
-  scene.stepDots(81); // processes dots 0..80
-  assert.equal(scene.status & 0x20, 0, 'overflow not yet set before dot 81');
-  scene.stepDots(1); // processes dot 81
-  assert.equal(scene.status & 0x20, 0x20, 'overflow set while dot 81 is processed');
+  scene.stepDots(129); // processes dots 0..128
+  assert.equal(scene.dot, 129);
+  assert.equal(scene.status & 0x20, 0, 'overflow not yet set before dot 129');
+  assert.equal(scene.secondary.length, 8, 'eight sprites complete by dot 127');
+  scene.stepDots(1); // processes dot 129
+  assert.equal(scene.status & 0x20, 0x20, 'overflow set mid-line while dot 129 is processed');
   assert.equal(scene.status & 0x40, 0, 'no sprite-0 hit during line 9');
-  assert.equal(scene.secondary.length, 8, 'only eight sprites are kept');
-  scene.stepDots(341 - 82); // finish scanline 9 -> line 10 dot 0
+  scene.stepDots(341 - 130); // finish scanline 9 -> line 10 dot 0
   assert.equal(scene.scanline, 10);
   assert.equal(scene.dot, 0);
   scene.stepDots(21); // run line 10 up to dot 21
@@ -948,13 +951,13 @@ test('Round 27 video: 2C02 diagonal sprite-overflow bug and sprite-0 plus overfl
   const savedAt = opaqueSpriteScene();
   savedAt.oam.fill(0xff);
   for (let i = 0; i < 9; i++) savedAt.oam.set([9, 2, 0, 20 + i * 16], i * 4);
-  savedAt.stepDots(9 * 341 + 82); // overflow just set while dot 81 was processed
+  savedAt.stepDots(9 * 341 + 130); // overflow just set while dot 129 was processed
   assert.equal(savedAt.status & 0x20, 0x20);
   const snapshot = savedAt.saveState();
   const restored = new Ppu({ mapper: savedAt.mapper, mirroring: 'vertical' });
   restored.loadState(snapshot);
   assert.equal(restored.status & 0x20, 0x20);
-  restored.stepDots(341 - 82);
+  restored.stepDots(341 - 130);
   restored.stepDots(21);
   restored.stepDots(1);
   assert.equal(restored.status & 0x60, 0x60, 'restored frame still reaches the sprite-0 hit');

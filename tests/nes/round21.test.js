@@ -170,8 +170,10 @@ test('Round 21 sprite-0 hit: exact pixel, rendering gate and headless parity', (
     assert.ok(ppu.status & 0x40, 're-enabled rendering permits the hit at x=20');
   }
 
-  // Sprite 0 opacity is independent of an earlier opaque sprite slot: the hit
-  // must still be detected even when another sprite wins the colour priority.
+  // R56: only the first evaluated unit (secondary slot 0 with OAM index 0)
+  // can trigger the hit. If slot 0 is another sprite and sprite 0 sits in
+  // slot 1, the earlier opaque sprite still wins colour priority and no hit
+  // is recorded; slot 0 index 0 does hit even when a later slot overlaps.
   for (const headless of [false, true]) {
     const { ppu } = createPpuFixture({ mirroring: 'vertical' });
     ppu.headless = headless;
@@ -187,11 +189,32 @@ test('Round 21 sprite-0 hit: exact pixel, rendering gate and headless parity', (
     ];
     if (headless) {
       ppu.checkSprite0Hit(20);
-      assert.ok(ppu.status & 0x40, 'headless: sprite 0 hits despite earlier opaque sprite slot');
+      assert.equal(ppu.status & 0x40, 0, 'headless: slot 0 index 1 blocks the sprite-0 hit');
     } else {
       const color = ppu.evaluatePixel(20);
       assert.equal(color, 0x10 + 1, 'earlier sprite still wins colour priority');
-      assert.ok(ppu.status & 0x40, 'rendered: sprite 0 hits despite earlier opaque sprite slot');
+      assert.equal(ppu.status & 0x40, 0, 'rendered: slot 0 index 1 blocks the sprite-0 hit');
+    }
+  }
+  for (const headless of [false, true]) {
+    const { ppu } = createPpuFixture({ mirroring: 'vertical' });
+    ppu.headless = headless;
+    ppu.mask = 0x1e;
+    ppu.bgShiftLow = 0xffff;
+    ppu.bgShiftHigh = 0;
+    ppu.atShiftLow = 0;
+    ppu.atShiftHigh = 0;
+    ppu.x = 0;
+    ppu.lineSprites = [
+      { index: 0, x: 20, attr: 0, low: 0xff, high: 0 },
+      { index: 5, x: 20, attr: 0, low: 0xff, high: 0 },
+    ];
+    if (headless) {
+      ppu.checkSprite0Hit(20);
+      assert.ok(ppu.status & 0x40, 'headless: slot 0 index 0 hits');
+    } else {
+      ppu.evaluatePixel(20);
+      assert.ok(ppu.status & 0x40, 'rendered: slot 0 index 0 hits');
     }
   }
 });

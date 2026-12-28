@@ -1086,6 +1086,11 @@ test('round 48: nesTimingRows and nesSprite0Rows show R55 timing points, VBlank 
       ],
     },
     overflow: { flag: true },
+    spriteEval: {
+      index: 8, slots: 8, byte: 0, done: false, started: true,
+      overflowPending: true, overflowRemaining: 3, oamAddr: 33,
+      secondaryCount: 8, firstIndex: 0, firstIsSprite0: true,
+    },
     dmc: {
       loop: true, irqEnabled: true, irqFlag: false, sampleAddress: 0xa0, currentAddress: 0xe821,
       bytesRemaining: 17, sampleLength: 32, rateIndex: 15, dmaActive: false, dmaPending: false,
@@ -1096,7 +1101,7 @@ test('round 48: nesTimingRows and nesSprite0Rows show R55 timing points, VBlank 
     },
   };
   const rows = Object.fromEntries(nesTimingRows(timing).map((row) => [row[0], row]));
-  assert.deepEqual(Object.keys(rows), ['PPU position', 'VBlank start', 'Sprite overflow', 'Sprite-0 timing', 'DMC loops', 'MMC3 IRQ / A12']);
+  assert.deepEqual(Object.keys(rows), ['PPU position', 'VBlank start', 'Sprite overflow', 'Sprite eval', 'Sprite-0 timing', 'DMC loops', 'MMC3 IRQ / A12']);
   assert.equal(rows['PPU position'][1], 'frame 12 · scanline 80 · dot 103');
   assert.match(rows['PPU position'][2], /status \$60/);
   assert.equal(rows['VBlank start'][1], 'scanline 241 · dot 1 (NTSC)');
@@ -1104,8 +1109,12 @@ test('round 48: nesTimingRows and nesSprite0Rows show R55 timing points, VBlank 
   assert.match(rows['VBlank start'][2], /not an NES VBlank point/);
   assert.match(rows['VBlank start'][2], /316 dots is the SMS\/GG line-IRQ delay model/);
   assert.equal(rows['Sprite overflow'][1], 'set');
-  assert.match(rows['Sprite overflow'][2], /line y-1/);
-  assert.match(rows['Sprite overflow'][2], /dot 81/);
+  assert.match(rows['Sprite overflow'][2], /over the dots of line y-1/);
+  assert.match(rows['Sprite overflow'][2], /dot 129/);
+  assert.match(rows['Sprite eval'][1], /index 8 · slots 8 · byte 0\/4 · done no · secondary 8\/8/);
+  assert.match(rows['Sprite eval'][2], /dot 129/);
+  assert.match(rows['Sprite eval'][2], /first slot index 0/);
+  assert.match(rows['Sprite eval'][2], /first slot is sprite 0 yes/);
   assert.equal(rows['Sprite-0 timing'][1], 'frame 11 · scanline 80 · dot 103');
   assert.match(rows['Sprite-0 timing'][2], /x=255 never hits/);
   assert.match(rows['DMC loops'][1], /^loop on · IRQ enabled · IRQ flag clear$/);

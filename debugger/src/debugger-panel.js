@@ -314,7 +314,7 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-nes-timing role="table" aria-label="NES timing: PPU position, VBlank start, sprite overflow, sprite-0 timing, DMC loops and MMC3 IRQ/A12"></div>
         <div class="dbg-gfx-sub"><span>Sprite-0 hits (last 8)</span><span class="dbg-meta">newest first</span></div>
         <div class="dbg-lcd" data-dbg-nes-sprite0 role="table" aria-label="Last NES sprite-0 hits with frame, scanline and dot"></div>
-        <p class="dbg-hint">Timing from the live NES core, sampled by the adapter: PPU frame/scanline/dot, VBlank start, R55 sprite overflow (set on the previous scanline, dot 81), sprite-0 timing with the last hits, DMC loop/IRQ state and MMC3 IRQ/A12 filter fields. ℹ The NES VBlank flag sets at scanline 241 dot 1 (Dendy: 291 dot 1), not at dot 316; 316 dots is the SMS/GG line-IRQ delay model, shown in the SMS VDP and Line IRQ views. Values the core does not provide read "not available".</p>
+        <p class="dbg-hint">Timing from the live NES core, sampled by the adapter: PPU frame/scanline/dot, VBlank start, R56 sprite evaluation (dot-exact secondary OAM fill, overflow at the 9th in-range Y on dot 129 of the previous line), sprite-0 timing with the last hits, DMC loop/IRQ edge state and MMC3 IRQ/A12 filter fields. ℹ The NES VBlank flag sets at scanline 241 dot 1 (Dendy: 291 dot 1), not at dot 316; 316 dots is the exact SMS/GG line-IRQ delay, shown in the SMS VDP and Line IRQ views. Values the core does not provide read "not available".</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="apumixer" role="tabpanel" hidden>
         <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
@@ -446,7 +446,7 @@ const TEMPLATE = `
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="lineirq" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-lineirq role="table" aria-label="VDP line interrupt status"></div>
-        <p class="dbg-hint">Line IRQ (R0.4, reload R10), IRQ delay countdown, VBlank IRQ (R1.5), pending flags, the Z80 INT line and the sprite overflow/collision flags. ℹ The 316-dot line IRQ delay is a model value, not cycle-exact.</p>
+        <p class="dbg-hint">Line IRQ (R0.4, reload R10), IRQ delay countdown, VBlank IRQ (R1.5), pending flags, the Z80 INT line and the sprite overflow/collision flags. ℹ The 316-dot line IRQ delay is pinned exact, and the collision row names the first colliding SAT pair with line and dot.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="scroll" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-scroll role="table" aria-label="VDP scroll state"></div>
@@ -469,7 +469,7 @@ const TEMPLATE = `
           <p class="dbg-sms-fm-hint" data-dbg-sms-fm-hint></p>
         </div>
         <div class="dbg-lcd" data-dbg-sms-system role="table" aria-label="SMS/GG system: VDP mode, PAL/NTSC, region and BIOS, SMS1 quirks, GG ghosting, link cable, lightgun, 3D glasses, FM add-on and model limits"></div>
-        <p class="dbg-hint">VDP output mode (192/224/240 lines), PAL/NTSC timing, controller region and BIOS state, SMS1 quirks, Game Gear LCD ghosting, Gear-to-Gear link cable, Lightgun and SegaScope 3-D glasses. ℹ Model limits: 316-dot line IRQ is a model value, post-BIOS/GG power-on registers are modelled, PSG DAC and low-pass remain open (hints, not errors).</p>
+        <p class="dbg-hint">VDP output mode (192/224/240 lines), PAL/NTSC timing, controller region and BIOS state, SMS1 quirks, Game Gear LCD ghosting, Gear-to-Gear link cable, Lightgun and SegaScope 3-D glasses. ℹ Model limits: 316-dot line IRQ delay is pinned exact (R56), post-BIOS/GG power-on registers are modelled, PSG DAC and low-pass remain open (hints, not errors).</p>
       </div>
 
       <div class="dbg-tabs dbg-psx-tabs" data-dbg-psx-tabs role="tablist" aria-label="PlayStation views" hidden>

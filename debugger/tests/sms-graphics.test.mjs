@@ -387,7 +387,7 @@ test('smsSystemRows reports VDP mode, PAL/NTSC, quirks, ghosting, link, lightgun
   assert.equal(rows[9][1], 'not available');
   assert.match(rows[9][2], /YM2413 FM state not available/);
   assert.equal(rows[10][1], 'ℹ 3 notes');
-  assert.match(rows[10][2], /316-dot line IRQ is a model value.*post-BIOS\/GG power-on registers are modelled.*PSG DAC and low-pass remain open/);
+  assert.match(rows[10][2], /316-dot line IRQ delay is pinned exact \(R56\).*post-BIOS\/GG power-on registers are modelled.*PSG DAC and low-pass remain open/);
 
   const off = rowsFixture();
   const offRows = smsSystemRows(off);
@@ -444,7 +444,7 @@ test('round 29: SMS/GG rows show core values and say not available for missing f
 
   const irqRows = smsLineIrqRows(gfx);
   assert.equal(irqRows[4][1], '171 dots');
-  assert.match(irqRows[4][2], /countdown 171 dots · delay 316 dots \(model value, not cycle-exact\)/);
+  assert.match(irqRows[4][2], /countdown 171 dots · delay 316 dots · R56: exactly 316 master dots/);
   assert.equal(irqRows[5][1], 'set');
   assert.match(irqRows[5][2], /last overflow line 88/);
   assert.equal(irqRows[6][1], 'clear');

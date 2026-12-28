@@ -149,3 +149,45 @@ werfen.
 **APU DMC:** Quellenwerte bleiben `$C000 + ($4012 << 6)`, Länge `($4013 << 4) + 1`, Rate 54 Zyklen und IRQ im letzten Fetch. Die Tests pinnen zusätzlich einen 33-Byte-Loop ab `$E800`: Fetches im Abstand von 432 Zyklen, Loop-Neustart auf `$E800` alle 33 Bytes, kein IRQ im Loop. Bekannte ROMs (`polycore-dmc.nes`, `polycore-apu-timing.nes`) liefern die erwarteten Adressfolgen und IRQ-Fetches. **Modellwert bleibt** die genaue CPU-Zyklus-Ankerung der DMA-Haltephase (siehe Runde 53/54).
 
 **MMC3:** Der A12-Filter (drei M2-Low-Zyklen nötig, ein Zyklus wird verworfen), das `$C000`-Latch, `$C001`-Reload mit Lockout und der neue Latch beim nächsten Reload sind über einen Golden-Trace (`6136827c`) gepinnt. Das Demo-ROM hat einen Golden-Hash für Frame 30 (Framebuffer `3dde1dc5`, RAM `0df14d54`, 27 IRQs).
+
+
+## 8. Runde 56: Sprite-Auswertung über die Dots, DMC-IRQ-Kanten
+
+**PPU-Sprite-Auswertung (`Ppu.js`):** Die Auswertung für sichtbare Zeile `y`
+läuft während der Dots der vorherigen Zeile `y-1` ab Dot 65. Jedes Byte
+braucht 2 Dots; ein In-Range-Sprite belegt vier Ticks (Y, Tile, Attr, X = 8
+Dots). Slot 0 wird beim passenden Y allokiert und füllt Tile/Attr/X in den
+Folgeticks (`evalByte` 0..3 in `saveState`), Sekundär-OAM wächst also über
+die Zeile. Acht In-Range-Sprites sind bei Dot 127 fertig; das neunte In-Range-Y
+setzt den Overflow bei **Dot 129** (vorher grob Dot 81) und verbraucht drei
+Continuation-Bytes. Die bestehenden Tests mit alter Dot-81-Erwartung
+(`round55`, `ppuRound10`, `ppuRound9`, `ppuRound11`, `ppuTiming`, `round27`,
+`round21`) sind auf das Dot-Timing angepasst; Golden-Hashes der alten ROMs
+blieben unverändert, nur der R55-Testtext nennt jetzt Dot 129.
+
+**Sprite-0-Hit:** Nur die erste ausgewertete Einheit (Sekundär-Slot 0 mit
+OAM-Index 0) darf den Hit setzen (`_lineHasSprite0`, `evaluatePixel`,
+`checkSprite0Hit`, `renderScanline` prüfen `slot === 0 && index === 0`). Der
+Round-21-Test prüft jetzt, dass Slot 0 mit Index 1 den Hit blockiert, während
+Slot 0 mit Index 0 trotz späterem Overlap trifft.
+
+**DMC-IRQ (`Apu.js`, bereits korrekt modelliert, jetzt je Kante gepinnt):**
+Der Flag setzt nur beim Fetch der Endadresse, nicht beim Loop-Neustart; `$4010`
+Bit 7 = 0 und jeder `$4015`-Write löschen ihn, `$4015`-Lesen löscht nur den
+Frame-Flag. Frame- und DMC-Flag werden auf der IRQ-Leitung ODER-verknüpft und
+löschen unabhängig voneinander. `dmc.irqFlag` ist im APU-Save-State.
+
+**Test-ROMs (nur `build/roms/`, Generator `scripts/round56-roms.js`,
+FNV-1a-32 Framebuffer Frame 5):**
+
+| ROM | Aussage | Golden-Hash |
+| --- | --- | --- |
+| `polycore-r56-ppu-overflow.nes` | 9 Sprites auf Zeile 50; Overflow-Flag-Kante bei Zeile 49 Dot 129, NMI-Marker `$A5` | `706945c5` |
+| `polycore-r56-ppu-sprite0-late.nes` | Sprite 0 bei X=100 auf Zeile 10; erster Hit bei Dot 101 (x=100), NMI-Marker `$5A` | `a5cafac5` |
+| `polycore-r56-dmc-double-irq.nes` | 1-Byte-DMC-Sample, IRQ-Handler startet neu; zwei IRQs im Abstand von 50 CPU-Zyklen, Zähler 2, Marker `$A5` | `9c5addc5` |
+
+**Tests/Statecheck:** `tests/nes/round56.test.js` (10 Tests) prüft
+Sekundär-OAM-Füllung, Dot-129-Overflow, Slot-0-Sprite-0-Regel, beide neuen
+PPU-ROMs, DMC-Kanten, Frame/DMC-Wechselwirkung, das Zwei-IRQ-ROM, Save-State
+mitten im Copy (`evalByte`) und DMC-Flag sowie den Statecheck der drei neuen
+NES-ROMs (Reload/Rewind/Replay byte-identisch).

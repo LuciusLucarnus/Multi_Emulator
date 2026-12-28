@@ -72,6 +72,7 @@ export class Vdp {
     this.hblankPending = false;
     this.overflowFlag = false;
     this.collisionFlag = false;
+    this.collisionPair = null;
     this.lastOverflowLine = -1;
     this.lineGlitch = false;
     this.lineMode = null;
@@ -113,6 +114,7 @@ export class Vdp {
     this.framePending = true;
     this.overflowFlag = true;
     this.collisionFlag = false;
+    this.collisionPair = null;
     this.linePending = false;
     this.lineIrqCountdown = 0;
     this.hblankPending = false;
@@ -141,6 +143,7 @@ export class Vdp {
     this.framePending = false;
     this.overflowFlag = false;
     this.collisionFlag = false;
+    this.collisionPair = null;
     this.linePending = false;
     this.lineIrqCountdown = 0;
     this.hblankPending = false;
@@ -327,6 +330,7 @@ export class Vdp {
     this.framePending = false;
     this.overflowFlag = false;
     this.collisionFlag = false;
+    this.collisionPair = null;
     this.linePending = false;
     this.hblankPending = false;
     this.toggle = false;
@@ -525,6 +529,7 @@ export class Vdp {
         }
         const addr = spritePatternBase + tile * 32 + rowInTile * 4;
         sprites.push({
+          index: i,
           startX: xAttr - ec, addr, zoom,
           planes: [vram[addr & 0x3fff], vram[(addr + 1) & 0x3fff],
             vram[(addr + 2) & 0x3fff], vram[(addr + 3) & 0x3fff]]
@@ -534,9 +539,16 @@ export class Vdp {
     this.lineSprites = sprites;
   }
 
-  sampleMode4Sprites(x) {
+  recordCollision(first, second, y, x) {
+    if (!this.collisionFlag) {
+      this.collisionPair = { first: first & 0xff, second: second & 0xff, line: y, dot: x };
+    }
+    this.collisionFlag = true;
+  }
+
+  sampleMode4Sprites(x, y = this.line) {
     const sprites = this.lineSprites;
-    let colour = 0, found = false;
+    let colour = 0, found = false, firstIndex = 0;
     for (let s = 0; s < sprites.length; s++) {
       const sp = sprites[s];
       let hZoom = sp.zoom;
@@ -551,8 +563,8 @@ export class Vdp {
       const col = ((sp.planes[0] >> b) & 1) | (((sp.planes[1] >> b) & 1) << 1) |
         (((sp.planes[2] >> b) & 1) << 2) | (((sp.planes[3] >> b) & 1) << 3);
       if (col !== 0) {
-        if (found) this.collisionFlag = true;
-        else { found = true; colour = col; }
+        if (found) this.recordCollision(firstIndex, sp.index ?? s, y, x);
+        else { found = true; colour = col; firstIndex = sp.index ?? s; }
       }
     }
     return found ? colour : 0;
@@ -594,7 +606,7 @@ export class Vdp {
       (((vram[(pAddr + 3) & 0x3fff] >> bit) & 1) << 3);
 
     let sprColour = 0;
-    if (this.lineSprites.length) sprColour = this.sampleMode4Sprites(x);
+    if (this.lineSprites.length) sprColour = this.sampleMode4Sprites(x, y);
     const sprOpaque = sprColour !== 0;
 
     if (bgColour !== 0) {
@@ -638,6 +650,7 @@ export class Vdp {
         const pattern = vram[(base + 2) & 0x3fff];
         const attr = vram[(base + 3) & 0x3fff];
         sprites.push({
+          index: i,
           startX: xAttr - ((attr & 0x80) ? 32 : 0),
           pattern, colour: attr & 0x0f, row: yRow(row), size16, zoom
         });
@@ -646,10 +659,10 @@ export class Vdp {
     return sprites;
   }
 
-  tmsSpritePixel(sprites, x, size16, zoom = 1) {
+  tmsSpritePixel(sprites, x, size16, zoom = 1, y = this.line) {
     const vram = this.vram;
     const spb = this.tmsBases().spritePatternBase;
-    let result = 0, found = false;
+    let result = 0, found = false, firstIndex = 0;
     for (let s = 0; s < sprites.length; s++) {
       const sp = sprites[s];
       const hZoom = sp.zoom || zoom;
@@ -668,8 +681,8 @@ export class Vdp {
       const byte = vram[(spb + pat * 8 + row) & 0x3fff];
       const bit = (byte >> (7 - (srcX & 7))) & 1;
       if (bit && sp.colour !== 0) {
-        if (found) this.collisionFlag = true;
-        else { found = true; result = sp.colour; }
+        if (found) this.recordCollision(firstIndex, sp.index ?? s, y, x);
+        else { found = true; result = sp.colour; firstIndex = sp.index ?? s; }
       }
     }
     return result;
@@ -686,7 +699,7 @@ export class Vdp {
       const nib = ((p >> (7 - (x & 7))) & 1) ? (ct >> 4) & 0x0f : ct & 0x0f;
       let spr = 0;
       if (this.lineSprites.length) {
-        spr = this.tmsSpritePixel(this.lineSprites, x, (this.regs[1] & 0x02) !== 0, (this.regs[1] & 0x01) ? 2 : 1);
+        spr = this.tmsSpritePixel(this.lineSprites, x, (this.regs[1] & 0x02) !== 0, (this.regs[1] & 0x01) ? 2 : 1, y);
       }
       if (spr !== 0) return 16 + spr;
       return nib === 0 ? backdrop : nib;
@@ -716,7 +729,7 @@ export class Vdp {
       const nib = ((p >> (7 - (x & 7))) & 1) ? (ct >> 4) & 0x0f : ct & 0x0f;
       let spr = 0;
       if (this.lineSprites.length) {
-        spr = this.tmsSpritePixel(this.lineSprites, x, (regs[1] & 0x02) !== 0, (regs[1] & 0x01) ? 2 : 1);
+        spr = this.tmsSpritePixel(this.lineSprites, x, (regs[1] & 0x02) !== 0, (regs[1] & 0x01) ? 2 : 1, y);
       }
       if (spr !== 0) return 16 + spr;
       return nib === 0 ? backdrop : nib;
@@ -731,7 +744,7 @@ export class Vdp {
     const nib = (x & 4) ? (p & 0x0f) : ((p >> 4) & 0x0f);
     let spr = 0;
     if (this.lineSprites.length) {
-      spr = this.tmsSpritePixel(this.lineSprites, x, (this.regs[1] & 0x02) !== 0, (this.regs[1] & 0x01) ? 2 : 1);
+      spr = this.tmsSpritePixel(this.lineSprites, x, (this.regs[1] & 0x02) !== 0, (this.regs[1] & 0x01) ? 2 : 1, y);
     }
     if (spr !== 0) return 16 + spr;
     return nib === 0 ? backdrop : nib;
@@ -788,6 +801,7 @@ export class Vdp {
       framePending: this.framePending, linePending: this.linePending,
       hblankPending: this.hblankPending,
       overflowFlag: this.overflowFlag, collisionFlag: this.collisionFlag,
+      collisionPair: this.collisionPair ? { ...this.collisionPair } : null,
       lastOverflowLine: this.lastOverflowLine,
       lineCounter: this.lineCounter, lineIrqCountdown: this.lineIrqCountdown,
       scrollYLatch: this.scrollYLatch, scrollXLatch: this.scrollXLatch,
@@ -826,6 +840,7 @@ export class Vdp {
     this.framePending = s.framePending; this.linePending = s.linePending;
     this.hblankPending = !!s.hblankPending;
     this.overflowFlag = s.overflowFlag; this.collisionFlag = s.collisionFlag;
+    this.collisionPair = s.collisionPair ? { ...s.collisionPair } : null;
     this.lastOverflowLine = s.lastOverflowLine ?? -1;
     this.lineCounter = s.lineCounter;
     this.lineIrqCountdown = s.lineIrqCountdown ?? 0;
