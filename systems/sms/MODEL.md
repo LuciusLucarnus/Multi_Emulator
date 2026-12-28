@@ -237,3 +237,12 @@ beim SMS); die genaue LCD-Bildwiederholrate im PAL-Modus ist nicht vermessen.
 Linien-IRQ-Dot 316, die Sprite-Auswertung einmal pro Zeile und das Setzen des
 VINT-Flags am Zeilenbeginn von Zeile `activeLines` bleiben die aus Runde 52
 dokumentierten Kernmodellwerte (kein Dot-316-VINT im Kern).
+
+
+## 7. Runde 55: GG-Kollision außerhalb des Crops, Zeilenlimit, Crop-Grenzen
+
+**Korrigiertes Verhalten:** `Vdp.renderDot` wertet das volle 256x192-Feld aus; `plotPixel` beschneidet nur die Ausgabe auf 160x144. Zuvor brach `renderDot` für GG vor `pixelIndex` ab, sodass Kollisionen außerhalb des sichtbaren Fensters (x<48, x>=208, y<24, y>=168) nicht gesetzt wurden, `renderLine` aber schon. Jetzt sind beide Pfade gleich. Das bleibt eine Modellentscheidung zugunsten des VDP-Pfads: die LCD-Ausgabe ist beschnitten, die VDP-Kollision zählt auf dem gesamten aktiven Feld.
+
+**Golden-Test:** `polycore-r55-sms-collision-limit.sms` (Generator `scripts/round55-roms.js`, nur `build/roms/`) zeigt neun Sprites auf Zeile 33, zwei davon überlappend, Display an. Der VINT-Handler liest Status `$E0` (VBlank, Overflow, Kollision), Tile 2 gruen. Golden-Hash FNV-1a-32 über den Framebuffer bei Frame 5: `74a9ee45` (stabil ab Frame 4). Direkte VDP-Tests pinnen: 8 Sprites setzen kein Overflow, 9. Sprite setzt Overflow beim Zeilenstart (Dot 0), Kollision erst am ersten überlappenden Pixel x=80 (Dot 80). Der bestehende GG-Golden-Hash `1bdd6291` (`polycore-r51-gg-graphics2.gg`) bleibt unverändert.
+
+**GG-Crop:** Fensterursprung bleibt x=48, y=24 bei Größe 160x144 (Quelle 256x192). Grenztests: x=48/y=24 landet auf 0,0, x=207/y=167 auf 159,143, Quelle y=23 und y=168 schreiben nicht in den Framebuffer.

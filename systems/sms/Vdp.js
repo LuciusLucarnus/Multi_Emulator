@@ -747,7 +747,9 @@ export class Vdp {
   }
 
   renderDot(y, x) {
-    if (this.gg && (y < 24 || y >= 168 || x < 48 || x >= 208)) return;
+    // The VDP evaluates the full 256x192 active area; the Game Gear LCD crop
+    // only clips the output in plotPixel(). Collision must also be detected
+    // for overlapping sprites outside the visible 160x144 window.
     const backdrop = 16 + (this.regs[7] & 0x0f);
     const idx = this.pixelIndex(y, x, backdrop);
     this.lineColors[x] = this.colorRGB(idx);

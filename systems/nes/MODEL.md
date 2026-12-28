@@ -140,3 +140,12 @@ Submapper 5), Trainer-Offset/`$7000`-Laden, fehlende/abgeschnittene Größen und
 CHR-Größe 0. `mapperSupportInfo()` bleibt die einzige Wahrheit (72
 `implemented`, Mapper 247 `fallback`, Rest `unsupported`); ungültige IDs
 werfen.
+
+
+## 7. Runde 55: Scanline-Reihenfolge, DMC-Loop/IRQ, MMC3-Golden-Trace
+
+**PPU:** Der Sprite-Overflow für Zeile y+1 wird in der Auswertung auf Zeile y gesetzt (9. Sprite in Reichweite, Dot 81 im geradlinigen Fall), der Sprite-0-Hit folgt frühstens auf Zeile y in Dot 1. Tests pinnen diesen Abstand und die gemeinsamen Flags `$60` auf einer Zeile; `renderScanline` setzt Overflow vor der Pixel-Schleife und den Hit im selben Aufruf.
+
+**APU DMC:** Quellenwerte bleiben `$C000 + ($4012 << 6)`, Länge `($4013 << 4) + 1`, Rate 54 Zyklen und IRQ im letzten Fetch. Die Tests pinnen zusätzlich einen 33-Byte-Loop ab `$E800`: Fetches im Abstand von 432 Zyklen, Loop-Neustart auf `$E800` alle 33 Bytes, kein IRQ im Loop. Bekannte ROMs (`polycore-dmc.nes`, `polycore-apu-timing.nes`) liefern die erwarteten Adressfolgen und IRQ-Fetches. **Modellwert bleibt** die genaue CPU-Zyklus-Ankerung der DMA-Haltephase (siehe Runde 53/54).
+
+**MMC3:** Der A12-Filter (drei M2-Low-Zyklen nötig, ein Zyklus wird verworfen), das `$C000`-Latch, `$C001`-Reload mit Lockout und der neue Latch beim nächsten Reload sind über einen Golden-Trace (`6136827c`) gepinnt. Das Demo-ROM hat einen Golden-Hash für Frame 30 (Framebuffer `3dde1dc5`, RAM `0df14d54`, 27 IRQs).
