@@ -100,7 +100,7 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 11 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 12 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -117,8 +117,8 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
 std::vector<uint8_t> to_gb27_v7(const std::vector<uint8_t>& blob) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
-    if (!find_gb27(blob, start, len, ver) || ver < 8 || ver > 11) return {};
-    const uint32_t drop = (ver >= 11 ? 12809u : 0u) + (ver >= 10 ? 8u : 0u) + (ver >= 9 ? 1u : 0u) + 1u;
+    if (!find_gb27(blob, start, len, ver) || ver < 8 || ver > 12) return {};
+    const uint32_t drop = (ver >= 12 ? 5u : 0u) + (ver >= 11 ? 12809u : 0u) + (ver >= 10 ? 8u : 0u) + (ver >= 9 ? 1u : 0u) + 1u;
     if (len < drop) return {};
     const uint32_t new_len = len - drop;
     const size_t payload = start + 12;
@@ -961,13 +961,13 @@ GB_TEST(round36_save_state_v8_stop_lock_and_v7_legacy) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
     CHECK(find_gb27(blob, start, len, ver));
-    CHECK_EQ(ver, 11u);
-    CHECK_EQ(len, 27134u);
-    CHECK_EQ(len, 27134u);
+    CHECK_EQ(ver, 12u);
+    CHECK_EQ(len, 27139u);
+    CHECK_EQ(len, 27139u);
     const size_t payload = start + 12;
-    CHECK_EQ(int(blob[payload + len - 12809 - 10]), 1);  // STOP lock = all blocked
-    CHECK_EQ(int(blob[payload + len - 12809 - 13]), 0);  // R33 Timer byte unchanged
-    CHECK_EQ(int(blob[payload + len - 12809 - 9]), 0);  // R43 restart flag clear
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 10]), 1);  // STOP lock = all blocked
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 13]), 0);  // R33 Timer byte unchanged
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 9]), 0);  // R43 restart flag clear
 
     GameBoy copy;
     CHECK_MSG(copy.load_rom(cgb_rom, &error), error);
@@ -996,9 +996,9 @@ GB_TEST(round36_save_state_v8_stop_lock_and_v7_legacy) {
     CHECK_EQ(int(legacy.ppu().stop_locks()), int(PPU::kStopLockNone));
     const std::vector<uint8_t> resaved = legacy.save_state();
     CHECK(find_gb27(resaved, start, len, ver));
-    CHECK_EQ(ver, 11u);
-    CHECK_EQ(len, 27134u);
-    CHECK_EQ(int(resaved[start + 12 + len - 12809 - 10]), 0);  // legacy resets lock
+    CHECK_EQ(ver, 12u);
+    CHECK_EQ(len, 27139u);
+    CHECK_EQ(int(resaved[start + 12 + len - 5 - 12809 - 10]), 0);  // legacy resets lock
 }
 
 // ---------------------------------------------------------------------------

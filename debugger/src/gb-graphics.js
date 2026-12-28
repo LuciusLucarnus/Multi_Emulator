@@ -173,10 +173,26 @@ export function gbSystemRows(gfx) {
   }
   const mbc6 = gfx.mbc6;
   if (mbc6 && mbc6.present) {
+    const MBC6_MODES = ['array', 'ID', 'status', 'hidden read', 'program', 'hidden program'];
+    const modeText = MBC6_MODES[mbc6.mode & 7] ?? `$${hex2(mbc6.mode ?? 0)}`;
+    rows.push(
+      ['MBC6 flash',
+        `flash ${mbc6.flashEnabled ? 'on' : 'off'} · write ${mbc6.flashWriteEnabled ? 'on' : 'off'} · sector 0 ${mbc6.sector0Protected ? 'protected' : 'unprotected'}`,
+        'MBC6 flash windows (1 MiB, ROM/Flash select) · enable 0x0C00 · write /WP 0x1000 · sector 0 protect (debug word [10] bits 12–14)'],
+      ['MBC6 flash op',
+        `${mbc6.busy ? `busy · ${mbc6.remaining ?? 0} M-cycles left` : 'idle'} · timeout ${mbc6.timeout ? 'set' : 'clear'}`,
+        `mode ${modeText} · pending op ${mbc6.pendingOp ?? 0} (0 none, 1 page, 2 sector, 3 chip, 4 hidden page, 5 hidden erase) · DQ6/DQ2 toggle phase ${mbc6.togglePhase ?? 0}`],
+    );
+  }
+
+  const rtc = gfx.rtc;
+  if (rtc && rtc.present) {
+    const r = rtc.registers || [];
+    const day = (((r[4] ?? 0) & 1) << 8) | (r[3] ?? 0);
     rows.push([
-      'MBC6 flash',
-      `flash ${mbc6.flashEnabled ? 'on' : 'off'} · write ${mbc6.flashWriteEnabled ? 'on' : 'off'} · sector 0 ${mbc6.sector0Protected ? 'protected' : 'unprotected'}`,
-      'MBC6 flash windows (1 MiB, ROM/Flash select) · enable 0x0C00 · write /WP 0x1000 · sector 0 protect (debug word [10] bits 12–14)',
+      'MBC3 RTC',
+      `live ${rtc.liveSeconds ?? 0}s · day ${day}${rtc.halted ? ' · halted' : ''}${rtc.carry ? ' · carry' : ''}`,
+      `latched S/M/H/DL/DH $${hex2(r[0] ?? 0)} $${hex2(r[1] ?? 0)} $${hex2(r[2] ?? 0)} $${hex2(r[3] ?? 0)} $${hex2(r[4] ?? 0)} · halt ${rtc.halted ? 'on' : 'off'} · carry ${rtc.carry ? 'on' : 'off'} · shadow updates on 0x6000 bit-0 rising edge`,
     ]);
   }
 
@@ -236,7 +252,8 @@ export function gbSystemRows(gfx) {
       imageDesc = `last capture mock · 4 levels · histogram 0:${hist[0]} 1:${hist[1]} 2:${hist[2]} 3:${hist[3]}`;
     }
     rows.push(
-      ['Camera', `capture ${cam.busy ? 'busy' : 'idle'} · ${cam.remaining ?? 0}/${cam.total ?? 0}`, `regs ${cam.regsSelected ? 'selected ($A000-$BFFF)' : 'deselected (SRAM)'} · rejections ${cam.rejections ?? 0}${cam.lastRejected ? ` (last $${hex2(cam.lastRejected)})` : ''}`],
+      ['Camera', `capture ${cam.busy ? 'busy' : 'idle'} · ${cam.remaining ?? 0}/${cam.total ?? 0}`, `regs ${cam.regsSelected ? 'selected ($A000-$BFFF)' : 'deselected (SRAM)'} · frame #${cam.frameIndex ?? 0} · rejections ${cam.rejections ?? 0}${cam.lastRejected ? ` (last $${hex2(cam.lastRejected)})` : ''}`],
+      ['Camera frame', `#${cam.frameIndex ?? 0}`, `per-frame noise seed counter · next capture uses frame #${cam.frameIndex ?? 0} · exposure-dependent dark current + read/dark noise`],
       ['Camera regs', `reg0 $${hex2(regs[0] ?? 0)} · exp $${hex4(exposure)}`, `reg1 $${hex2(regs[1] ?? 0)} (invert ${(regs[1] ?? 0) & 0x80 ? 'on' : 'off'}) · exposure $${hex4(exposure)} · capture ${(regs[0] ?? 0) & 1 ? 'start' : 'stop'} · invert ${(regs[0] ?? 0) & 2 ? 'on' : 'off'} · regs ${regs.length ? Array.from(regs.slice(0, 8)).map((v) => hex2(v)).join(' ') : '—'}`],
       ['Camera mock image', cam.image ? `${cam.imageWidth ?? 128}×${cam.imageHeight ?? 112} · 4 levels` : 'none', imageDesc],
     );

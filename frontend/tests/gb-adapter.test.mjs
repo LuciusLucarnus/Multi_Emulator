@@ -2695,7 +2695,17 @@ test('round 10 MBC6 via adapter: mapper name, debug flags bits 12-14, snapshot a
   assert.equal(gfx.format, 'pgb5');
   assert.equal(gfx.version, 5);
   assert.deepEqual(gfx.rom.mapper, { id: 'mbc6', name: 'MBC6' });
-  assert.deepEqual(gfx.mbc6, snap.mbc6);
+  assert.equal(gfx.mbc6.present, true);
+  assert.equal(gfx.mbc6.flashEnabled, snap.mbc6.flashEnabled);
+  assert.equal(gfx.mbc6.flashWriteEnabled, snap.mbc6.flashWriteEnabled);
+  assert.equal(gfx.mbc6.sector0Protected, snap.mbc6.sector0Protected);
+  // Round 50 live flash operation fields from the C API getters.
+  assert.equal(gfx.mbc6.busy, false);
+  assert.equal(gfx.mbc6.remaining, 0);
+  assert.equal(gfx.mbc6.timeout, false);
+  assert.equal(gfx.mbc6.mode, 0);
+  assert.equal(gfx.mbc6.pendingOp, 0);
+  assert.equal(gfx.mbc6.togglePhase, 1);
   // The MBC6 flash tail is skipped: the parsed PPU position matches the debug word.
   assert.equal(gfx.registers.mode, snap.ppu.mode);
   assert.equal(gfx.registers.line, snap.ppu.line);

@@ -75,8 +75,9 @@
 //     plus extras: IME, EI pending, HALT/HALT bug, locked, CGB mode, double
 //     speed, PPU position, mapper (incl. MBC1M, the round-9 mappers and MBC6),
 //     rumble, GBC IR port (FF56), STOP state, MBC7 sensor/EEPROM, Camera,
-//     MBC6 flash flags (word 10 bits 12-14) and HuC1/HuC3/MMM01 flags,
-//     effective hardware (CGB / DMG compatibility),
+//     MBC6 flash flags (word 10 bits 12-14), flash mode/pending op/toggle
+//     phase, camera frame index, MBC3 RTC live/register/halt/carry state and
+//     HuC1/HuC3/MMM01 flags, effective hardware (CGB / DMG compatibility),
 //     boot ROM mapping and cartridge header summary. readMemory() uses the bus
 //     read (same access as the CPU, no write side effects).
 //   - Disassembler: own SM83 decoder in gb-disasm.js (all base + CB opcodes,
@@ -1226,12 +1227,21 @@ export class GbAdapter {
       accelY: snap.mbc7.accelY,
     };
 
-    gfx.mbc6 = snap.mbc6;
+    /** @type {any} */ (gfx).mbc6 = {
+      ...snap.mbc6,
+      busy: w._gb_mbc6_flash_busy(core) !== 0,
+      remaining: w._gb_mbc6_flash_busy_mcycles(core) >>> 0,
+      timeout: w._gb_mbc6_flash_timeout(core) !== 0,
+      mode: w._gb_mbc6_flash_mode(core) & 0xff,
+      pendingOp: w._gb_mbc6_flash_pending_op(core) & 0xff,
+      togglePhase: w._gb_mbc6_flash_toggle_phase(core) & 0xff,
+    };
 
     /** @type {any} */ (gfx).camera = {
       present: snap.mapper.id === 'camera',
       regsSelected: snap.camera.regsSelected,
       busy: w._gb_camera_active(core) !== 0,
+      frameIndex: w._gb_camera_frame_index(core) >>> 0,
       remaining: w._gb_camera_remaining(core) >>> 0,
       total: w._gb_camera_total(core) >>> 0,
       rejections: w._gb_camera_rejections(core) >>> 0,
@@ -1241,6 +1251,16 @@ export class GbAdapter {
       image: this._cameraImage ? this._cameraImage.slice() : null,
       imageWidth: 128,
       imageHeight: 112,
+    };
+    const rtcPresent = w._gb_rtc_present(core) !== 0;
+    /** @type {any} */ (gfx).rtc = {
+      present: rtcPresent,
+      registers: rtcPresent
+        ? [0, 1, 2, 3, 4].map((i) => w._gb_rtc_register(core, i) & 0xff)
+        : [],
+      liveSeconds: rtcPresent ? w._gb_rtc_live_seconds(core) >>> 0 : 0,
+      halted: rtcPresent && w._gb_rtc_halted(core) !== 0,
+      carry: rtcPresent && w._gb_rtc_carry(core) !== 0,
     };
     return gfx;
   }

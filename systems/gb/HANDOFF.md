@@ -1,7 +1,36 @@
-# PolyCore GB – Handoff (Runde 49)
+# PolyCore GB – Handoff (Runde 50)
 
-Stand: Branch `main`, Basis `b57b9d9` + Runde 49. Geltungsbereich: nur
-`systems/gb/` (Tests, Tools, Doku); kein Frontend, kein NES/SMS/PSX.
+Stand: Branch `main`, Basis `b8f92f6` + Runde 50. Geltungsbereich:
+`systems/gb/` plus kleine Frontend-/Debugger-Auslese der neuen Zustände;
+kein PSX.
+
+## Runde 50 (MBC6-Flash-Timing/Status, Kamera-Dunkelrauschen, MBC3-RTC, Save-State v12)
+
+- **MBC6-Flash:** Busy-Dauern bleiben Modellwerte (Page 6291, Sector 52429,
+  Chip 524288, Hidden 6291 M-Cycles); Status-Reads während busy liefern
+  Bit7=0 und toggeln DQ6 (bei Erase zusätzlich DQ2); Schreibbefehle während
+  busy inklusive 0xF0 werden abgelehnt und setzen Bit4 (Timeout). Tests in
+  `test_round50.cpp` prüfen Page-, Sector- und Chip-Erase Schritt für Schritt
+  (Busy-Zähler, deferred Apply, Status-Bits, Toggle-Phasen, abgelehnte Befehle,
+  0xF0-Ausgang). Quellen/Unsicherheit in `MODEL.md`.
+- **Kamera:** Dunkelstrom 0,011 V/s bleibt Fit; neu `kCameraDarkNoiseRmsVoltsPerRootSec`
+  0,006 V/√s (Sigma = sqrt(2 mV² + 0,006²·t)); `cam_frame_` im Seed, Frame 0
+  behält den alten Seed (Golden-Hashes unverändert), `set_camera_frame_index()`
+  für Determinismus. Test misst Mittelwert/Streuung kurz vs. lang, prüft
+  bitgleiche frische Cartridges mit gleichem Seed und verschiedene Folge-Frames.
+- **MBC3-RTC:** Halt-Bit, Überträge 59→60 s, 59:59→1 h, 23:59:59→Tag+1,
+  Tag 511→0 mit Carry, Schreiben/Zurücklesen aller 5 Register inkl.
+  Maske, Latch-Shadow erst nach Flanke, Save-State laufend (Host-Lücke zählt
+  nicht, danach weiter) und haltend (bleibt stehen); Tests in `test_round50.cpp`.
+- **Save-State:** GB27 **v12 / 27139 Byte** = v11 + 1 Byte `mbc6_toggle_` +
+  4 Byte `cam_frame_`; v1–v11 laden weiter mit Defaults 0. Test prüft Tail,
+  MBC6-/Kamera-Round-Trip, Legacy-v11-Defaults und `statecheck.test.js` deckt
+  MBC6-, Camera- und MBC3-RTC-ROMs ab.
+- **Frontend/Debugger:** C-API/WASM-Getter für MBC6-Modus/Pending/Toggle,
+  Kamera-Frame und MBC3-RTC (`liveSeconds`, Register, Halt, Carry);
+  System-Tab zeigt neue Zeilen `MBC6 flash op`, `MBC3 RTC` und `Camera frame`.
+- **Prüfläufe:** siehe Abschluss unten (GB-Suite, Konformität, Statecheck,
+  Debugger-Tests, Typecheck, Browser-Sichtprüfung).
 
 ## Runde 49 (Modellwerte gepinnt, CGB-Timing/DMA, SGB-Bilder, Rewind)
 

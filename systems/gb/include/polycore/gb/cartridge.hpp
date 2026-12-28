@@ -207,13 +207,17 @@ public:
     void set_tilt_callback(std::function<void(uint16_t, uint16_t)> callback) {
         tilt_callback_ = std::move(callback);
     }
-    // Camera sensor model constants (round 48; documented in README).
-    // Noise: Raphael-Boichot sensor guide section 19.12 (2 mV RMS, inferred
-    // from the M64282FP noise specification). Threshold scale: 3.0 V over the
-    // 8-bit matrix byte (Pan Docs camera exposure/threshold model, inferred).
-    // Vignetting: model value, cos^4 optical falloff approximated by a radial
-    // factor that reaches -1.94 dB at the corner (~-2.1 dB corner measurement).
+    // Camera sensor model constants (round 48/50; documented in README and
+    // MODEL.md). Noise: Raphael-Boichot sensor guide section 19.12 (2 mV RMS
+    // read noise, inferred from the M64282FP noise specification); dark noise
+    // adds a shot-noise-like sqrt(exposure) term (round 50 model value).
+    // Threshold scale: 3.0 V over the 8-bit matrix byte (Pan Docs camera
+    // exposure/threshold model, inferred). Dark current: 0.011 V/s * exposure
+    // time (fit on camera 1, Sensor-Guide section 19.12). Vignetting: model
+    // value, cos^4 optical falloff approximated by a radial factor that
+    // reaches -1.94 dB at the corner (~-2.1 dB corner measurement).
     static constexpr double kCameraNoiseRmsVolts = 0.002;
+    static constexpr double kCameraDarkNoiseRmsVoltsPerRootSec = 0.006;
     static constexpr double kCameraThresholdScaleVolts = 3.0;
     static constexpr double kCameraDarkCurrentVoltsPerSec = 0.011;
     static constexpr double kCameraVignetteStrength = 0.20;
@@ -320,6 +324,9 @@ public:
     bool mbc6_flash_busy() const { return mbc6_busy_ != 0; }
     uint32_t mbc6_flash_busy_mcycles() const { return mbc6_busy_; }
     bool mbc6_flash_timeout() const { return mbc6_timeout_; }
+    uint8_t mbc6_flash_pending_op() const { return mbc6_pending_op_; }
+    // Successive status reads during busy toggle DQ6 (and DQ2 for erase).
+    uint8_t mbc6_flash_toggle_phase() const { return mbc6_toggle_; }
 
     // Game Boy Camera state.
     bool camera_regs_selected() const { return (ram_bank_ & 0x10) != 0; }
@@ -373,8 +380,12 @@ public:
     static bool camera_build_dither_matrix(const uint8_t anchors[4], int mode,
                                            uint8_t out[48]);
     // Last scene-capture sensor voltage at pixel (x, y) in volts (debug/tests;
-    // not part of a save-state, cleared on reset/unload).
+    // cleared on reset/unload).
     float camera_last_voltage(int x, int y) const;
+    // Deterministic noise frame index (incremented after every scene capture,
+    // serialized in the save-state; part of the per-frame noise seed).
+    uint32_t camera_frame_index() const { return cam_frame_; }
+    void set_camera_frame_index(uint32_t frame) { cam_frame_ = frame; }
     // Threshold matrix cell for pixel (x, y): rows of four, cell 4*(y%4)+(x%4).
     static constexpr int camera_matrix_cell(int x, int y) {
         return ((y & 3) << 2) | (x & 3);
@@ -418,6 +429,10 @@ public:
     // stored in GameBoy's GB27 block after the unchanged GB23 payload.
     void serialize_round27(StateIO& s);
     void reset_round27_state();
+    // Round 50 extension payload: MBC6 status toggle phase and camera noise
+    // frame index, stored at the end of the GB27 extension (v12).
+    void serialize_round50(StateIO& s);
+    void reset_round50_state();
     // Loads state layouts from save-state versions 1-4 (layout coding, see
     // GameBoy::load_state): 1, 2, 31/32/33 (v3 variants), 4.
     void deserialize_legacy(StateIO& s, int layout);
@@ -563,6 +578,7 @@ private:
     uint8_t mbc6_pending_op_ = 0;        // 0 none, 1 page, 2 sector, 3 chip, 4 hidden page, 5 hidden erase
     uint32_t mbc6_pending_offset_ = 0;
     bool mbc6_timeout_ = false;
+    mutable uint8_t mbc6_toggle_ = 0;    // DQ6/DQ2 toggle phase for status reads
     std::vector<uint8_t> mbc6_flash_;
     uint8_t mbc6_hidden_[kMbc6HiddenSize] = {};
 
@@ -579,6 +595,7 @@ private:
     int cam_shift_bits_ = 0;    // serial sensor bits shifted out (0..88)
     uint8_t cam_shift_clock_ = 0;  // M-cycles into the current sensor clock
     std::vector<float> cam_last_volts_;  // debug/tests, not serialized
+    uint32_t cam_frame_ = 0;             // per-frame noise seed counter
 
     void reset_runtime();
     void update_rumble(bool before);

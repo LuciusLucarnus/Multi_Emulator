@@ -106,7 +106,7 @@ bool find_extension(const std::vector<uint8_t>& blob, size_t& start, uint32_t& l
             std::memcpy(&ver, blob.data() + i + 4, 4);
             std::memcpy(&len, blob.data() + i + 8, 4);
             const bool is27 = std::memcmp(blob.data() + i, "GB27", 4) == 0;
-            const uint32_t max_ver = is27 ? 11u : 1u;
+            const uint32_t max_ver = is27 ? 12u : 1u;
             if (ver >= 1 && ver <= max_ver && i + 12 + size_t(len) == end) {
                 start = i;
                 length = len;
@@ -133,6 +133,7 @@ std::vector<uint8_t> to_gb27_version(const std::vector<uint8_t>& blob, uint32_t 
     }
     if (target < 1 || target > ver) return {};
     uint32_t drop = 0;
+    if (ver >= 12 && target <= 11) drop += 5;     // round-50 MBC6 toggle + camera frame
     if (ver >= 11 && target <= 10) drop += 12809;  // round-48 SGB state block
     if (ver >= 10 && target <= 9) drop += 8;  // round-45 tick_count_ field
     if (ver >= 9 && target <= 8) drop += 1;   // round-43 OAM DMA restart flag byte
@@ -951,17 +952,17 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     char tag[4] = {};
     CHECK(find_extension(blob, start, len, &ver, tag));
     CHECK(std::memcmp(tag, "GB27", 4) == 0);
-    CHECK_EQ(ver, 11u);
-    CHECK_EQ(len, 27134u);
-    CHECK_EQ(len, uint32_t(27134));
+    CHECK_EQ(ver, 12u);
+    CHECK_EQ(len, 27139u);
+    CHECK_EQ(len, uint32_t(27139));
     const size_t payload = start + 12;
-    CHECK_EQ(int(blob[payload + len - 12809 - 112]), int(gb.apu().clock_phase()));  // R29 phase
-    CHECK_EQ(int(blob[payload + len - 12809 - 111]), 0);  // R30 STOP wake mask (legacy, always 0)
-    CHECK_EQ(int(blob[payload + len - 12809 - 110]), 2);     // R31 CGB revision E
-    for (int i = 0; i < 96; ++i) CHECK_EQ(int(blob[payload + len - 12809 - 109 + i]), 0);  // extra OAM
-    CHECK_EQ(int(blob[payload + len - 12809 - 13]), 0);      // R33 Timer cycle-B byte
-    CHECK_EQ(int(blob[payload + len - 12809 - 10]), 0);      // R36 CGB STOP lock byte
-    CHECK_EQ(int(blob[payload + len - 12809 - 9]), 0);      // R43 OAM DMA restart flag
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 112]), int(gb.apu().clock_phase()));  // R29 phase
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 111]), 0);  // R30 STOP wake mask (legacy, always 0)
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 110]), 2);     // R31 CGB revision E
+    for (int i = 0; i < 96; ++i) CHECK_EQ(int(blob[payload + len - 5 - 12809 - 109 + i]), 0);  // extra OAM
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 13]), 0);      // R33 Timer cycle-B byte
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 10]), 0);      // R36 CGB STOP lock byte
+    CHECK_EQ(int(blob[payload + len - 5 - 12809 - 9]), 0);      // R43 OAM DMA restart flag
 
     // Full round-trip: reload restores the halted state and the mask byte.
     GameBoy copy;
@@ -989,7 +990,7 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     // Old states could have a non-zero mask byte (e.g. 0x08). It still loads
     // and round-trips as a field, but no longer wakes STOP.
     std::vector<uint8_t> old_mask_blob = blob;
-    old_mask_blob[payload + len - 12809 - 111] = 0x08;
+    old_mask_blob[payload + len - 5 - 12809 - 111] = 0x08;
     reseal(old_mask_blob);
     GameBoy legacy3;
     CHECK_MSG(legacy3.load_rom(cgb_rom, &error), error);
@@ -1006,18 +1007,18 @@ GB_TEST(round30_save_state_v4_mid_stop_and_legacy) {
     CHECK_EQ(int(legacy3.apu().clock_phase()), int(gb.apu().clock_phase()));
     const std::vector<uint8_t> resaved3 = legacy3.save_state();
     CHECK(find_extension(resaved3, start, len, &ver, tag));
-    CHECK_EQ(ver, 11u);
-    CHECK_EQ(len, 27134u);
-    CHECK_EQ(int(resaved3[start + 12 + len - 12809 - 111]), 0);  // STOP mask reset
-    CHECK_EQ(int(resaved3[start + 12 + len - 12809 - 110]), 2);  // revision defaults to E
-    CHECK_EQ(int(resaved3[start + 12 + len - 12809 - 112]), int(gb.apu().clock_phase()));
+    CHECK_EQ(ver, 12u);
+    CHECK_EQ(len, 27139u);
+    CHECK_EQ(int(resaved3[start + 12 + len - 5 - 12809 - 111]), 0);  // STOP mask reset
+    CHECK_EQ(int(resaved3[start + 12 + len - 5 - 12809 - 110]), 2);  // revision defaults to E
+    CHECK_EQ(int(resaved3[start + 12 + len - 5 - 12809 - 112]), int(gb.apu().clock_phase()));
     // Same state except the mask byte and the round-45 tick_count_ field
     // (legacy v3 load resets tick_count_ to 0, so its re-save writes zeros).
     CHECK_EQ(resaved3.size(), blob.size());
     for (size_t i = 0; i < blob.size(); ++i) {
-        if (i == payload + len - 12809 - 111) continue;
+        if (i == payload + len - 5 - 12809 - 111) continue;
         // tick_count_ field + trailer + checksum differ (legacy resets the tick).
-        if (i >= blob.size() - 12 - 12809 - 8 && i < blob.size() - 12 - 12809) continue;
+        if (i >= blob.size() - 12 - 5 - 12809 - 8 && i < blob.size() - 12 - 5 - 12809) continue;
         if (i >= blob.size() - 12) continue;
         if (resaved3[i] != blob[i]) {
             CHECK_EQ(int(resaved3[i]), int(blob[i]));

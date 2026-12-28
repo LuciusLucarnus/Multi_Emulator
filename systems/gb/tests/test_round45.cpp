@@ -42,7 +42,7 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 11 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 12 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -100,10 +100,10 @@ GB_TEST(round45_save_state_v10_tick_count_and_v9_legacy) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
     CHECK(find_gb27(blob, start, len, ver));
-    CHECK_EQ(ver, 11u);
-    CHECK_EQ(len, 27134u);
+    CHECK_EQ(ver, 12u);
+    CHECK_EQ(len, 27139u);
     uint64_t stored_tick = 0;
-    std::memcpy(&stored_tick, blob.data() + start + 12 + len - 12809 - 8, 8);
+    std::memcpy(&stored_tick, blob.data() + start + 12 + len - 5 - 12809 - 8, 8);
     CHECK_EQ(stored_tick, tick);
 
     // Round trip restores the exact counter and identical future execution.
@@ -123,9 +123,9 @@ GB_TEST(round45_save_state_v10_tick_count_and_v9_legacy) {
     // the legacy path starts tick_count_ at 0.
     std::vector<uint8_t> v9 = blob;
     const size_t payload = start + 12;
-    v9.erase(v9.begin() + std::ptrdiff_t(payload + len - 12809 - 8),
+    v9.erase(v9.begin() + std::ptrdiff_t(payload + len - 5 - 12809 - 8),
              v9.begin() + std::ptrdiff_t(payload + len));
-    const uint32_t new_len = len - 12809 - 8;
+    const uint32_t new_len = len - 5 - 12809 - 8;
     v9[start + 4] = 9;
     for (int i = 5; i < 8; ++i) v9[start + size_t(i)] = 0;
     for (int i = 8; i < 12; ++i) {
@@ -143,6 +143,6 @@ GB_TEST(round45_save_state_v10_tick_count_and_v9_legacy) {
     // Re-saving upgrades the legacy state to the current v11 layout.
     const std::vector<uint8_t> upgraded = legacy.save_state();
     CHECK(find_gb27(upgraded, start, len, ver));
-    CHECK_EQ(ver, 11u);
-    CHECK_EQ(len, 27134u);
+    CHECK_EQ(ver, 12u);
+    CHECK_EQ(len, 27139u);
 }

@@ -1,4 +1,4 @@
-# PolyCore GB – Modellwerte (Runde 48)
+# PolyCore GB – Modellwerte (Runde 50)
 
 Diese Liste sammelt die Werte im GB-Kern, die **keine** direkt belegte
 Silizium-Messung haben. Jeder Wert steht als benannte Konstante mit
@@ -71,7 +71,7 @@ belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
 | Game-Boy-Fenster im SGB-Bild | `Sgb::kGameBoyX/Y` | **(48,40)**, 160×144 in 256×224 | SGB-Bildaufbau (SNES setzt 256×224 zusammen); Test `sgb_round48_test.gb` | belegt/dokumentiert |
 | Rahmen-Tiles/-Map | `border_map_entry`, `compose_full_frame` | CHR_TRN 2×128 Tiles, PCT_TRN 32×28 Einträge, Bits 8–9 ≠ 0 transparent, Farbe 0 im GB-Fenster transparent, außen Palette-0-Farbe 0, ohne Rahmen schwarz | SGB-Hardwarebeschreibung; Golden `sgb_round48_frame.hash` = `a3b501bba1cc5dc7` | Modellwert für die genaue Transparenz-/Randkonvention (dokumentiert) |
 | SGB-Sound | `Sgb::SoundEvent`, Callback/C-API | Ereignis mit `sound_a/b/attr/music` + Sequenznummer, **kein** SNES-Soundchip | SGB-SOUND-Paket; bewusst als Ereignis nach außen | Grenze/Modellwert (keine SPC700/DSP-Emulation) |
-| SGB-Save-State | `serialize_round48` | **12809 Byte** Tail, GB27 **v11 / 27134 Byte**; v1–v10 laden weiter, SGB-Defaults | eigenes Format (Runde 48) | umgesetzt |
+| SGB-Save-State | `serialize_round48` | **12809 Byte** Tail, GB27 **v11 / 27134 Byte**; seit Runde 50 GB27 **v12 / 27139 Byte**; v1–v11 laden weiter, SGB-Defaults | eigenes Format (Runde 48/50) | umgesetzt |
 
 ## Kamera, MBC6 und MBC7 (Runde 48)
 
@@ -83,6 +83,17 @@ belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
 | Kamera-Vignettierung | `Cartridge::kCameraVignetteStrength` | **0,20**, Faktor `1 − 0,20·r²` mit `r²=(dx²+dy²)/2`; Ecke 0,80 ≈ **−1,94 dB** | cos⁴-Optiknäherung, angelehnt an ~−2,1 dB Eckmessung; keine Primärquelle für die exakte Kurve | **Modellwert/Annahme** (nur auf Lichtsignal) |
 | MBC6 Flash-Busy | `Cartridge::kMbc6*BusyMCycles` | Page **6291**, Sector **52429**, Chip **524288**, Hidden Program **6291**, Hidden Erase **6291** M-Cycles (≈6/50/500/6/6 ms) | Pan Docs/MAME (Befehlsfluss), MX29F008TC-14-Klasse; kein öffentliches Timing-Datenblatt für den Toshiba-Controller | **Modellwerte** |
 | MBC7 EEPROM-Busy | `Cartridge::kMbc7Ee*BusyMCycles` | WRITE **6291**, ERASE **6291**, ERAL **6291**, WRAL **15729** M-Cycles; 1 M-Cycle = 4 T = 0,9537 µs | DS21794G (93LC56): TWC 6 ms (AA/LC), TEC 6 ms, TWL 15 ms (4,5–5,5 V), auf ganze M-Cycles gerundet | **belegt/gerundet**; ERAL = TEC, keine eigenen Datenblattwerte je Zelle |
+
+## MBC6-Flash, Kamera-Dunkelstrom und MBC3-RTC (Runde 50)
+
+| Wert | Konstante / Ort | Wert | Quellen und Unsicherheit | Status |
+| --- | --- | ---: | --- | --- |
+| MBC6-Flash-Zeiten | `Cartridge::kMbc6*BusyMCycles` | Page **6291**, Sector **52429**, Chip **524288**, Hidden Program/Erase **6291** M-Cycles (≈6/50/500/6/6 ms) | Pan Docs MBC6 (`https://gbdev.io/pandocs/MBC6.html`) und Dan Docs beschreiben nur Befehlsfluss und ID (`C2 81`, MX29F008TC-14); iceboy NP-Flash-Doku (`https://iceboy.a-singer.de/doc/np_gb_memory.html`) misst ~6 ms längste Program/Erase-Operation auf NP 29F008ATC und 100 ms Reset-Wartezeit, aber **keine öffentliche Timing-Tabelle für MX29F008TC**. Page/Sector/Chip/Hidden sind daher 5-V-NOR-Klasse-Näherungen, nicht am MX29F008TC gemessen. | **Modellwerte** (Quellenlage dünn; Unsicherheit ausdrücklich) |
+| MBC6-Status und Toggle-Bits | `Cartridge::mbc6_read_window` | Status: Bit7 ready (0 während busy), Bit4 Timeout, Bit1 Sector-0-Protect; während busy toggelt **DQ6** (0x40) bei jedem Status-Read, bei Erase zusätzlich **DQ2** (0x04); Schreibversuch während busy (auch `0xF0`) wird abgelehnt und setzt Timeout | Pan Docs/Dan Docs/iceboy: Bit7/4/1 und Befehlsfluss; iceboy nennt DQ6 auf NP 29F008ATC „undefined“; DQ6/DQ2-Toggle ist aus der Macronix MX29F/29LV-Familie übernommen (typisches NOR-Flash-Verhalten). Keine Messung für den MBC6-Flash der Pocket-Camera. | **Toggle-Bits Modellwerte**; Bit7/4/1 dokumentiert |
+| Kamera-Dunkelrauschen | `Cartridge::kCameraDarkNoiseRmsVoltsPerRootSec` | **0,006 V/√s**; Sigma = `sqrt(read_noise² + dark_noise²·t)` mit Read-Noise 2 mV RMS | Dunkelstrom 0,011 V/s bleibt Fit an Kamera 1 (Raphael-Boichot Sensor-Guide §19.12). Das zusätzliche √t-Rauschen ist ein Shot-Noise-artiger **Modellwert** ohne eigene Messung; die 2 mV Read-Noise stammen aus §19.12. | **Modellwert/Annahme** (Dunkelstrom weiter Fit) |
+| Kamera-Seed pro Frame | `Cartridge::cam_frame_`, `serialize_round50` | Seed = FNV-Mix aus gelatchten Registern, `cam_total_` und **Frame-Index**; Frame 0 entspricht dem bisherigen Seed (Golden-Hashes stabil), danach inkrementiert jeder Capture | Deterministisch gewählt, damit zwei Läufe mit gleichem Seed bitgleich sind und aufeinanderfolgende Aufnahmen verschiedenes Rauschen zeigen. Frame-Index liegt im Save-State GB27 v12. | **Modellwert** (Determinismus-Vorgabe) |
+| MBC3-RTC | `Rtc` / `test_round50.cpp` | Halt-Bit friert ein; Überträge S→M→H→T; Tag 511 → 0 setzt Carry; Schreiben ändert nur die Live-Uhr, Latch-Shadow erst bei 0x6000-Bit-0-Flanke; Save-State lädt mit gespeicherten Sekunden (Host-Lücke zählt nicht), danach läuft die Uhr weiter bzw. bleibt bei Halt stehen | Pan Docs MBC3 RTC (Latch-Flanke, Halt, 9-Bit-Tag, Carry); MAME/ares/BizHawk-Konvention für Write/Live vs. Latch-Shadow. Kein neuer Modellwert in Runde 50, nur gehärtete Tests für Grenzen und Save-State-Verhalten. | **belegt/dokumentiert** |
+| Save-State GB27 v12 | `serialize_round50` | **27139 Byte** = v11 (27134) + 5 Byte Tail: 1 Byte `mbc6_toggle_`, 4 Byte `cam_frame_` (LE); v1–v11 laden weiter und setzen beide Felder auf 0 | Eigenes Format (Runde 50); Test `round50_save_state_new_fields_and_legacy` prüft Tail, Round-Trip, Legacy-v11-Defaults und Statecheck-Abdeckung. | umgesetzt |
 
 ## Offene Modellwerte und Timing (Runde 49)
 
@@ -104,8 +115,8 @@ belegt, die exakte Sub-Dot-/Pipeline-Ausrichtung bleibt Modellwert.
 - `rewind_memory_bytes()` zählt komprimierte Keyframe-/Delta-Bytes,
   `sizeof(RewindEntry)` je Eintrag und den vollen Delta-Basis-Snapshot.
 - Der Ring ist Kern-/Hostzustand und **nicht** im Save-State; der Save-State
-  ist seit Runde 48 GB27 **v11 / 27134 Byte** (12809-Byte-SGB-Tail; v1–v10
-  laden weiter).
+  ist seit Runde 50 GB27 **v12 / 27139 Byte** (v11 + 5-Byte-Tail für
+  MBC6-Toggle-Phase und Kamera-Frame; v1–v11 laden weiter).
 - Gemessen: 1800-Frame-Ring mit vollem Paletten-/Bildwechsel und Audio je
   Frame 33.666.949 B (1800 Vollkopien wären 543.938.400 B); normaler
   1800-Frame-Ring 1.700.607 B; inkompressibler 128-KiB-RAM-Worst-Case sättigt

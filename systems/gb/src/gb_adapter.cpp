@@ -676,6 +676,44 @@ int gb_mbc6_flash_timeout(const GbCore* core) {
     return core && core->gb.cartridge().mbc6_flash_timeout() ? 1 : 0;
 }
 
+int gb_mbc6_flash_mode(const GbCore* core) {
+    return core ? int(core->gb.cartridge().mbc6_flash_mode()) : 0;
+}
+
+int gb_mbc6_flash_pending_op(const GbCore* core) {
+    return core ? int(core->gb.cartridge().mbc6_flash_pending_op()) : 0;
+}
+
+int gb_mbc6_flash_toggle_phase(const GbCore* core) {
+    return core ? int(core->gb.cartridge().mbc6_flash_toggle_phase()) : 0;
+}
+
+int gb_rtc_present(const GbCore* core) {
+    if (!core) return 0;
+    const polycore::gb::Cartridge& cart = core->gb.cartridge();
+    const polycore::gb::Mapper mapper = cart.mapper();
+    return cart.has_rtc() && (mapper == polycore::gb::Mapper::MBC3 ||
+                              mapper == polycore::gb::Mapper::MBC30) ? 1 : 0;
+}
+
+uint32_t gb_rtc_live_seconds(GbCore* core) {
+    if (!core || !gb_rtc_present(core)) return 0u;
+    return core->gb.cartridge().rtc().live_seconds();
+}
+
+int gb_rtc_register(const GbCore* core, int index) {
+    if (!core || index < 0 || index > 4) return -1;
+    return int(core->gb.cartridge().rtc().read_register(uint8_t(index)));
+}
+
+int gb_rtc_halted(const GbCore* core) {
+    return core && gb_rtc_present(core) && core->gb.cartridge().rtc().halted() ? 1 : 0;
+}
+
+int gb_rtc_carry(const GbCore* core) {
+    return core && gb_rtc_present(core) && core->gb.cartridge().rtc().carry() ? 1 : 0;
+}
+
 uint32_t gb_tama5_rejections(const GbCore* core) {
     return core ? core->gb.cartridge().tama5_rejections() : 0;
 }
@@ -699,6 +737,10 @@ int gb_tama5_alarm_enabled(const GbCore* core) {
 
 int gb_camera_active(const GbCore* core) {
     return core && core->gb.cartridge().camera_capture_active() ? 1 : 0;
+}
+
+uint32_t gb_camera_frame_index(const GbCore* core) {
+    return core ? core->gb.cartridge().camera_frame_index() : 0u;
 }
 
 uint32_t gb_camera_remaining(const GbCore* core) {

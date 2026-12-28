@@ -747,15 +747,19 @@ when a GB/GBC core is created); the selector shows them separately as
   `getGraphicsSnapshot()` merges `rom` (`mapper` incl. `mbc1m`/`mbc1Multicart`
   and MBC6, header summary, `rumbleActive`), `mbc6` (`present`,
   `flashEnabled`, `flashWriteEnabled`, `sector0Protected` from debug word
-  [10] bits 12–14), `sgb` (`hardware`, `active`, `maskMode`,
+  [10] bits 12–14; round 50 adds `busy`, `remaining`, `timeout`, `mode`,
+  `pendingOp`, `togglePhase` from the C-API getters), `rtc` (round 50:
+  `present` for MBC3/MBC30 RTC carts, latched `registers[5]`, `liveSeconds`,
+  `halted`, `carry`), `sgb` (`hardware`, `active`, `maskMode`,
   `commandCount`, `lastCommand`, `sound`, `palettes[4][4]` BGR555,
   `attributes` 20×18), `rumble` (`active`, `mbc5`, `mbc7`, `header`), `ir`
   (`ledOn`, `receivingLight`, `huc1`/`huc3` each `{mode, led, light}` from the
   getters), `mbc7` (`present`, `latched`, `rumble`, `eepromEwen`,
   `eepromSize`, `eeprom` copy, `accelX`, `accelY`), `camera` (`present`,
-  `regsSelected`, `busy`, `remaining`, `total`, `rejections`, `lastRejected`,
-  `registers`, `latched`, `image` (copy of the last 128×112 level-0..3 mock
-  frame or `null`), `imageWidth`, `imageHeight`) and `format`/`version`. The
+  `regsSelected`, `busy`, round-50 `frameIndex`, `remaining`, `total`,
+  `rejections`, `lastRejected`, `registers`, `latched`, `image` (copy of the
+  last 128×112 level-0..3 mock frame or `null`), `imageWidth`, `imageHeight`)
+  and `format`/`version`. The
   debugger shows Tilemap, Patterns, OAM, Palettes, LCD (incl. PPU FIFO/
   Fetcher/Mode 3/Quirks), Serial, Audio and System: ROM info (mapper incl.
   MBC1M/round-9/MBC6, rumble bit), Save state (`v5 · PGB1`, core blob
@@ -763,8 +767,11 @@ when a GB/GBC core is created); the selector shows them separately as
   Color correction (`on` / `off`, GBC LCD formula, host option, standard off,
   not in save states), Rumble output (MBC5/MBC7), SGB (status, PAL set,
   attributes, MASK_EN), IR port FF56 (sender/receiver plus HuC1/HuC3 IR),
-  MBC6 flash flags, MBC7 sensor X/Y and EEPROM state, Camera (capture status,
-  registers, mock image), KEY1, boot ROM/FF50, OAM DMA, HDMA1–2, HDMA3–4,
+  MBC6 flash flags and `MBC6 flash op` (busy/remaining/timeout/mode/pending/
+  toggle phase), `MBC3 RTC` (live seconds, day, halt/carry, latched
+  registers), MBC7 sensor X/Y and EEPROM state, Camera (capture status,
+  `Camera frame` index, registers, mock image), KEY1, boot ROM/FF50,
+  OAM DMA, HDMA1–2, HDMA3–4,
   HDMA5 and GDMA. Returned arrays and colours are copies; mutating them does
   not affect the core.
 - **Rewind (round 46)**: the GB core's rewind ring is not part of the save

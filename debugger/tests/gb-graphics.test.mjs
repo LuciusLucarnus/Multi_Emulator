@@ -711,6 +711,7 @@ test('gbSystemRows shows round-8/9 fields: MBC1M, rumble output, SGB, IR, MBC7 a
       present: true,
       regsSelected: false,
       busy: false,
+      frameIndex: 3,
       remaining: 0,
       total: 32446,
       rejections: 2,
@@ -732,7 +733,9 @@ test('gbSystemRows shows round-8/9 fields: MBC1M, rumble output, SGB, IR, MBC7 a
   assert.equal(fullByName['MBC7 EEPROM'][1], '256 bytes · EWEN on');
   assert.match(fullByName['MBC7 EEPROM'][2], /93C56 128×16 bit \(256-byte view\) · 1 non-zero word: w5=\$CAFE/);
   assert.equal(fullByName.Camera[1], 'capture idle · 0/32446');
-  assert.match(fullByName.Camera[2], /regs deselected \(SRAM\) · rejections 2 \(last \$40\)/);
+  assert.match(fullByName.Camera[2], /regs deselected \(SRAM\) · frame #3 · rejections 2 \(last \$40\)/);
+  assert.equal(fullByName['Camera frame'][1], '#3');
+  assert.match(fullByName['Camera frame'][2], /per-frame noise seed counter · next capture uses frame #3/);
   assert.equal(fullByName['Camera regs'][1], 'reg0 $03 · exp $0000');
   assert.match(fullByName['Camera regs'][2], /reg1 \$80 \(invert on\)/);
   assert.equal(fullByName['Camera mock image'][1], '128×112 · 4 levels');
@@ -764,7 +767,7 @@ test('gbSystemRows names MBC6, shows flash flags from word 10 bits 12-14 and the
     },
     mbc6,
   }).map((r) => [r[0], r]));
-  const rows = make({ present: true, flashEnabled: true, flashWriteEnabled: true, sector0Protected: false });
+  const rows = make({ present: true, flashEnabled: true, flashWriteEnabled: true, sector0Protected: false, busy: true, remaining: 1234, timeout: true, mode: 2, pendingOp: 2, togglePhase: 1 });
   assert.equal(rows.Mapper[1], 'MBC6');
   assert.match(rows.Mapper[2], /id mbc6 · cart \$20 · CGB flag \$00 · 64 ROM banks · 32 KiB RAM/);
   assert.equal(rows['Save state'][1], 'v5 · PGB1');
@@ -773,10 +776,30 @@ test('gbSystemRows names MBC6, shows flash flags from word 10 bits 12-14 and the
   assert.equal(rows['Color correction'][1], 'off');
   assert.equal(rows['MBC6 flash'][1], 'flash on · write on · sector 0 unprotected');
   assert.match(rows['MBC6 flash'][2], /debug word \[10\] bits 12–14/);
+  assert.equal(rows['MBC6 flash op'][1], 'busy · 1234 M-cycles left · timeout set');
+  assert.match(rows['MBC6 flash op'][2], /mode status · pending op 2 \(0 none, 1 page, 2 sector, 3 chip, 4 hidden page, 5 hidden erase\) · DQ6\/DQ2 toggle phase 1/);
   const protectedRows = make({ present: true, flashEnabled: false, flashWriteEnabled: false, sector0Protected: true });
   assert.equal(protectedRows['MBC6 flash'][1], 'flash off · write off · sector 0 protected');
   const absent = make({ present: false, flashEnabled: false, flashWriteEnabled: false, sector0Protected: false });
   assert.equal(absent['MBC6 flash'], undefined);
+});
+
+test('gbSystemRows shows MBC3 RTC live/latched state and omits the row without an RTC', () => {
+  const make = (rtc) => Object.fromEntries(gbSystemRows({
+    rom: { mapper: { id: 'mbc3', name: 'MBC3' }, cartType: 0x10, battery: true, rtc: true, romBanks: 2, ramSize: 8192 },
+    rtc,
+  }).map((r) => [r[0], r]));
+  const rows = make({
+    present: true,
+    registers: [5, 6, 7, 0x34, 0xc1],
+    liveSeconds: 90061,
+    halted: true,
+    carry: true,
+  });
+  assert.equal(rows['MBC3 RTC'][1], 'live 90061s · day 308 · halted · carry');
+  assert.match(rows['MBC3 RTC'][2], /latched S\/M\/H\/DL\/DH \$05 \$06 \$07 \$34 \$C1 · halt on · carry on/);
+  const absent = make({ present: false, registers: [], liveSeconds: 0, halted: false, carry: false });
+  assert.equal(absent['MBC3 RTC'], undefined);
 });
 
 test('gbSystemRows always reports SGB status: off row without SGB hardware, full rows with hardware', () => {

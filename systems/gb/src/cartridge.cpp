@@ -336,6 +336,7 @@ void Cartridge::reset_runtime() {
     mbc6_pending_op_ = 0;
     mbc6_pending_offset_ = 0;
     mbc6_timeout_ = false;
+    mbc6_toggle_ = 0;
 
     huc1_ir_mode_ = false;
     huc1_ir_led_ = false;
@@ -394,6 +395,7 @@ void Cartridge::reset_runtime() {
     cam_total_ = 0;
     cam_rejections_ = 0;
     cam_last_rejected_ = 0;
+    cam_frame_ = 0;
 
     rtc_.reset();
     reset_round22_state();
@@ -404,6 +406,7 @@ void Cartridge::reset_round27_state() {
     mbc6_pending_op_ = 0;
     mbc6_pending_offset_ = 0;
     mbc6_timeout_ = false;
+    mbc6_toggle_ = 0;
     mbc7_ee_busy_ = 0;
     mbc7_ee_pending_op_ = 0;
     mbc7_ee_pending_addr_ = 0;
@@ -411,6 +414,11 @@ void Cartridge::reset_round27_state() {
     huc3_ir_warmup_ = 0;
     huc3_ir_run_ = 0;
     huc3_ir_faded_ = false;
+}
+
+void Cartridge::reset_round50_state() {
+    mbc6_toggle_ = 0;
+    cam_frame_ = 0;
 }
 
 void Cartridge::reset_round22_state() {
@@ -1537,12 +1545,28 @@ uint8_t Cartridge::mbc6_read_window(uint16_t addr, bool window_b) const {
             return (flash_offset & 1u) ? 0x81 : 0xC2;  // Macronix MX29F008TC ID
         case kMbc6ModeStatus:
         case kMbc6ModeProgram:
-        case kMbc6ModeHiddenProgram:
-            // Bit 7 clear while self-timed program/erase is busy; bit 4 is the
-            // model timeout flag (write attempted during busy).
-            return uint8_t((mbc6_busy_ == 0 ? 0x80 : 0x00) |
-                           (mbc6_timeout_ ? 0x10 : 0x00) |
-                           (mbc6_sector0_protected_ ? 0x02 : 0x00));
+        case kMbc6ModeHiddenProgram: {
+            // Pan Docs/Dan Docs/iceboy: bit 7 = ready (0 while busy, 1 when
+            // done), bit 4 = timeout, bit 1 = sector 0 protected. Round 50
+            // adds the toggle bits documented for the Macronix MX29F/29LV
+            // family: Q6 toggles on each status read while busy and Q2
+            // toggles for erase operations. iceboy reports Q6 as undefined
+            // on the NP 29F008ATC and no MX29F008TC datasheet is public, so
+            // the toggle bits are model values (see MODEL.md).
+            const bool busy = mbc6_busy_ != 0;
+            uint8_t status = uint8_t((busy ? 0x00 : 0x80) |
+                                     (mbc6_timeout_ ? 0x10 : 0x00) |
+                                     (mbc6_sector0_protected_ ? 0x02 : 0x00));
+            if (busy) {
+                mbc6_toggle_ ^= 1;
+                if (mbc6_toggle_) status |= 0x40;  // DQ6 toggle bit
+                const bool erase = mbc6_pending_op_ == 2 ||
+                                   mbc6_pending_op_ == 3 ||
+                                   mbc6_pending_op_ == 5;
+                if (erase && mbc6_toggle_) status |= 0x04;  // DQ2 toggle bit
+            }
+            return status;
+        }
         case kMbc6ModeHiddenRead:
             return mbc6_hidden_[flash_offset & (kMbc6HiddenSize - 1)];
         default:
@@ -1572,6 +1596,7 @@ void Cartridge::mbc6_start_busy(uint8_t op, uint32_t pending_offset, uint32_t cy
     mbc6_pending_op_ = op;
     mbc6_pending_offset_ = pending_offset;
     mbc6_busy_ = cycles;
+    mbc6_toggle_ = 0;
 }
 
 void Cartridge::mbc6_apply_pending() {
@@ -2494,15 +2519,21 @@ void Cartridge::render_camera_scene(const float* scene) {
     }
     cam_last_volts_.assign(count, 0.0f);
     const bool matrix = camera_matrix_configured();
-    // Deterministic noise seed per latched register set: identical captures
-    // give identical noise (fixed pattern, not temporal; documented limit).
+    // Deterministic per-frame noise seed from the latched register set,
+    // exposure total and camera frame index. Two runs with the same frame
+    // index produce identical noise; successive captures differ.
     uint32_t seed = 2166136261u;
     for (size_t i = 0; i < sizeof(cam_latched_); ++i) {
         seed = (seed ^ cam_latched_[i]) * 16777619u;
     }
     seed ^= cam_total_ * 2654435761u;
+    seed ^= cam_frame_ * 2246822519u;
     if (seed == 0) seed = 0xA5A5A5A5u;
     uint32_t rng = seed;
+    const double noise_sigma = std::sqrt(
+        kCameraNoiseRmsVolts * kCameraNoiseRmsVolts +
+        kCameraDarkNoiseRmsVoltsPerRootSec * kCameraDarkNoiseRmsVoltsPerRootSec *
+            std::max(t, 0.0));
     if (kCameraOffset + kCameraBytes <= ram_.size()) {
         std::fill_n(ram_.begin() + kCameraOffset, kCameraBytes, uint8_t(0));
     }
@@ -2522,7 +2553,7 @@ void Cartridge::render_camera_scene(const float* scene) {
                 q = (er & 8) ? alpha * k : p + alpha * k;
             }
             double v = vref + offset + (inv ? -gain * q : gain * q) - 0.028 - gain * w +
-                       (z == 0 ? -0.25 * gain : 0.0) + kCameraNoiseRmsVolts * cam_gauss(rng);
+                       (z == 0 ? -0.25 * gain : 0.0) + noise_sigma * cam_gauss(rng);
             if (v < 0.0) v = 0.0;
             if (v > 4.0) v = 4.0;
             cam_last_volts_[i] = float(v);
@@ -2539,6 +2570,7 @@ void Cartridge::render_camera_scene(const float* scene) {
             if (val & 2) ram_[tile + 1] = uint8_t(ram_[tile + 1] | bit);
         }
     }
+    ++cam_frame_;
 }
 
 void Cartridge::render_camera_image() {
@@ -2985,6 +3017,12 @@ void Cartridge::serialize_round22(StateIO& s) {
     s.value(huc3_ir_events_);
 }
 
+void Cartridge::serialize_round50(StateIO& s) {
+    // Round 50: MBC6 status toggle phase and the camera per-frame noise seed.
+    s.value(mbc6_toggle_);
+    s.value(cam_frame_);
+}
+
 void Cartridge::serialize_round27(StateIO& s) {
     // MBC6 self-timed flash operation state.
     s.value(mbc6_busy_);
@@ -3132,6 +3170,7 @@ void Cartridge::deserialize_legacy(StateIO& s, int layout) {
     }
     reset_round22_state();
     reset_round27_state();
+    reset_round50_state();
 }
 
 }  // namespace polycore::gb

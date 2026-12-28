@@ -154,6 +154,27 @@ test('GB statecheck: folder run covers all 83 ROMs and lists entries recursively
   assert.equal(rumble.reloadedChecksum, rumble.stateChecksum);
 });
 
+test('GB statecheck: covers MBC6 flash, camera sensor and MBC3 RTC save-states', async () => {
+  const roms = [
+    'mbc6_test.gb',
+    'camera_scene_round24_test.gb',
+    'mbc3_rtc_test.gb',
+  ];
+  for (const file of roms) {
+    const result = await checkRomState(join(ROM_DIR, file), {
+      frames: DEFAULT_STATE_FRAMES,
+      relativePath: file,
+    });
+    assert.equal(result.result, 'OK', `${file}: ${result.errors.join('; ')}`);
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.frames, DEFAULT_STATE_FRAMES);
+    assert.ok(result.stateSize > 20000, `${file} state size ${result.stateSize}`);
+    assert.equal(result.reloadedChecksum, result.stateChecksum);
+    assert.match(result.continuedChecksum, /^[0-9A-F]{8}$/);
+    assert.notEqual(result.continuedChecksum, result.stateChecksum);
+  }
+});
+
 test('GB statecheck: CLI report, JSON, failures, usage errors and exit codes', async () => {
   const dir = makeTempDir();
   try {

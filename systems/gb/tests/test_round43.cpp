@@ -55,7 +55,7 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 11 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 12 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -73,8 +73,8 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
 std::vector<uint8_t> to_gb27_v8(const std::vector<uint8_t>& blob) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
-    if (!find_gb27(blob, start, len, ver) || (ver != 11 && ver != 10 && ver != 9)) return {};
-    uint32_t drop = ver == 11 ? 12818u : (ver == 10 ? 9u : 1u);
+    if (!find_gb27(blob, start, len, ver) || (ver != 12 && ver != 11 && ver != 10 && ver != 9)) return {};
+    uint32_t drop = ver == 12 ? 12823u : (ver == 11 ? 12818u : (ver == 10 ? 9u : 1u));
     if (len < drop) return {};
     const uint32_t new_len = len - drop;
     const size_t payload = start + 12;
@@ -724,10 +724,10 @@ GB_TEST(round43_oam_dma_start_restart_and_v9_state) {
         size_t start = 0;
         uint32_t len = 0, ver = 0;
         CHECK(find_gb27(blob, start, len, ver));
-        CHECK_EQ(ver, 11u);
-        CHECK_EQ(len, 27134u);
+        CHECK_EQ(ver, 12u);
+        CHECK_EQ(len, 27139u);
         // v10 appends uint64 tick_count_; the v9 restart flag is byte -9.
-        CHECK_EQ(int(blob[start + 12 + len - 12809 - 9]), 1);  // restart flag byte
+        CHECK_EQ(int(blob[start + 12 + len - 5 - 12809 - 9]), 1);  // restart flag byte
 
         GameBoy copy;
         CHECK_MSG(copy.load_rom(rom, &error), error);

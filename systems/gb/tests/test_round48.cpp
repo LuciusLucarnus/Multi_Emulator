@@ -635,7 +635,7 @@ GB_TEST(round48_sgb_save_state_v11_and_v10_load) {
         if (std::memcmp(blob.data() + i, "GB27", 4) == 0) {
             std::memcpy(&ext_ver, blob.data() + i + 4, 4);
             std::memcpy(&ext_len, blob.data() + i + 8, 4);
-            if (ext_ver == 11 && i + 12 + size_t(ext_len) == blob.size() - 12) {
+            if (ext_ver == 12 && i + 12 + size_t(ext_len) == blob.size() - 12) {
                 ext_start = i;
                 break;
             }
@@ -643,8 +643,8 @@ GB_TEST(round48_sgb_save_state_v11_and_v10_load) {
         if (i <= 16) break;
     }
     CHECK(ext_start != 0);
-    CHECK_EQ(ext_ver, 11u);
-    CHECK_EQ(ext_len, 27134u);
+    CHECK_EQ(ext_ver, 12u);
+    CHECK_EQ(ext_len, 27139u);
 
     GameBoy copy;
     CHECK(copy.set_sgb(true));
@@ -703,7 +703,7 @@ GB_TEST(round48_sgb_save_state_v11_and_v10_load) {
         CHECK_EQ(int(cont.sgb().attribute_tile(0, 0)), 0);
     }
 
-    // Negative: truncated payload and version 12 fail.
+    // Negative: truncated payload and version 13 fail.
     {
         std::vector<uint8_t> bad = blob;
         bad.pop_back();
@@ -713,7 +713,7 @@ GB_TEST(round48_sgb_save_state_v11_and_v10_load) {
         CHECK_MSG(neg.load_rom(rom, &error), error);
         CHECK(!neg.load_state(bad, &error));
         std::vector<uint8_t> v12 = blob;
-        v12[ext_start + 4] = 12;
+        v12[ext_start + 4] = 13;
         v12[ext_start + 5] = 0;
         refresh_checksum(v12);
         CHECK(!neg.load_state(v12, &error));

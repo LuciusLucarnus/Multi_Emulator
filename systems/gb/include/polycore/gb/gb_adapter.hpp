@@ -264,12 +264,28 @@ int gb_huc3_ir_connect(GbCore* core, GbCore* peer);
 int gb_huc3_ir_disconnect(GbCore* core);
 uint32_t gb_huc3_ir_events(const GbCore* core);
 
+/* ---- MBC3 real-time clock (live clock + latched register shadow) ---- */
+/* Present only for MBC3/MBC30 cartridges with the RTC flag. */
+int gb_rtc_present(const GbCore* core);
+/* Synced live RTC seconds since the RTC epoch (0 for non-RTC carts). */
+uint32_t gb_rtc_live_seconds(GbCore* core);
+/* Latched register 0..4 (S, M, H, DL, DH), or -1 for invalid index. */
+int gb_rtc_register(const GbCore* core, int index);
+int gb_rtc_halted(const GbCore* core);
+int gb_rtc_carry(const GbCore* core);
+
 /* ---- MMM01, TAMA5 ---- */
 int gb_mmm01_mapped(const GbCore* core);
 int gb_mmm01_header_offset(const GbCore* core);
 int gb_mbc6_flash_busy(const GbCore* core);
 uint32_t gb_mbc6_flash_busy_mcycles(const GbCore* core);
 int gb_mbc6_flash_timeout(const GbCore* core);
+/* Round 50: flash mode (0 array .. 5 hidden program), pending op (0 none,
+ * 1 page, 2 sector, 3 chip, 4 hidden page, 5 hidden erase) and status-read
+ * toggle phase (0/1; DQ6, plus DQ2 for erase). */
+int gb_mbc6_flash_mode(const GbCore* core);
+int gb_mbc6_flash_pending_op(const GbCore* core);
+int gb_mbc6_flash_toggle_phase(const GbCore* core);
 uint32_t gb_tama5_rejections(const GbCore* core);
 int gb_tama5_last_rejected(const GbCore* core);
 int gb_tama5_rtc_nibble(const GbCore* core, int page, int reg);
@@ -278,6 +294,7 @@ int gb_tama5_alarm_enabled(const GbCore* core);
 
 /* ---- Game Boy Camera ---- */
 int gb_camera_active(const GbCore* core);
+uint32_t gb_camera_frame_index(const GbCore* core);
 uint32_t gb_camera_remaining(const GbCore* core);
 uint32_t gb_camera_total(const GbCore* core);
 uint32_t gb_camera_rejections(const GbCore* core);

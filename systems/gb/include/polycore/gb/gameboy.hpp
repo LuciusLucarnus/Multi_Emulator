@@ -555,6 +555,8 @@ private:
     void serialize_round44(StateIO& s);
     void serialize_round48(StateIO& s);
     void reset_round48_state();
+    void serialize_round50(StateIO& s);
+    void reset_round50_state();
     void refresh_opri_priority_unlocked() {
         ppu_.set_opri_priority_unlocked(boot_enabled_ || (cgb_ && (key0_ & 0x08) != 0));
     }

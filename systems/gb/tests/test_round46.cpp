@@ -106,7 +106,7 @@ bool find_gb27(const std::vector<uint8_t>& blob, uint32_t& len, uint32_t& ver) {
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 11 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 12 && i + 12 + size_t(l) == end) {
                 len = l;
                 ver = v;
                 return true;
@@ -392,16 +392,16 @@ GB_TEST(round46_truncated_delta_and_state_misuse) {
     const std::vector<uint8_t> rom = make_rom(false);
     std::string error;
 
-    // Save-state layout stays GB27 v10 / 27134 payload bytes (no layout
-    // change in round 46; old v1-v9 states keep loading).
+    // Save-state layout stays GB27 v12 / 27139 payload bytes (round 46 did
+    // not change the layout; old v1-v11 states keep loading).
     {
         GameBoy gb;
         CHECK_MSG(gb.load_rom(rom, &error), error);
         const std::vector<uint8_t> blob = gb.save_state();
         uint32_t len = 0, ver = 0;
         CHECK(find_gb27(blob, len, ver));
-        CHECK_EQ(ver, 11u);
-        CHECK_EQ(len, 27134u);
+        CHECK_EQ(ver, 12u);
+        CHECK_EQ(len, 27139u);
 
         // Truncated save-states (including a cut through the v10 tail) are
         // rejected and leave the machine untouched.

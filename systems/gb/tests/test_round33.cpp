@@ -233,7 +233,7 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
             uint32_t v = 0, l = 0;
             std::memcpy(&v, blob.data() + i + 4, 4);
             std::memcpy(&l, blob.data() + i + 8, 4);
-            if (v >= 1 && v <= 11 && i + 12 + size_t(l) == end) {
+            if (v >= 1 && v <= 12 && i + 12 + size_t(l) == end) {
                 start = i;
                 len = l;
                 ver = v;
@@ -250,8 +250,8 @@ bool find_gb27(const std::vector<uint8_t>& blob, size_t& start, uint32_t& len,
 std::vector<uint8_t> to_gb27_v5(const std::vector<uint8_t>& blob) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
-    if (!find_gb27(blob, start, len, ver) || ver < 6 || ver > 11) return {};
-    const uint32_t drop = (ver >= 11 ? 12809u : 0u) + (ver >= 10 ? 8u : 0u) + (ver >= 9 ? 1u : 0u) +
+    if (!find_gb27(blob, start, len, ver) || ver < 6 || ver > 12) return {};
+    const uint32_t drop = (ver >= 12 ? 5u : 0u) + (ver >= 11 ? 12809u : 0u) + (ver >= 10 ? 8u : 0u) + (ver >= 9 ? 1u : 0u) +
                           (ver >= 8 ? 1u : 0u) + (ver >= 7 ? 2u : 0u) +
                           1u;  // v10 tick field + v9/v8/v7 tail + Timer byte
     if (len < drop) return {};
@@ -964,10 +964,10 @@ GB_TEST(round33_save_state_gb27_v6_timer_reload_cycle) {
         size_t start = 0;
         uint32_t len = 0, ver = 0;
         CHECK(find_gb27(blob_a, start, len, ver));
-        CHECK_EQ(ver, 11u);
-        CHECK_EQ(len, 27134u);
-        CHECK_EQ(len, 27134u);
-        CHECK_EQ(int(blob_a[start + 12 + len - 12809 - 13]), 0);
+        CHECK_EQ(ver, 12u);
+        CHECK_EQ(len, 27139u);
+        CHECK_EQ(len, 27139u);
+        CHECK_EQ(int(blob_a[start + 12 + len - 5 - 12809 - 13]), 0);
         GameBoy copy;
         CHECK_MSG(copy.load_rom(rom, &error), error);
         CHECK_MSG(copy.load_state(blob_a, &error), error);
@@ -989,9 +989,9 @@ GB_TEST(round33_save_state_gb27_v6_timer_reload_cycle) {
     size_t start = 0;
     uint32_t len = 0, ver = 0;
     CHECK(find_gb27(blob, start, len, ver));
-    CHECK_EQ(ver, 11u);
-    CHECK_EQ(len, 27134u);
-    CHECK_EQ(int(blob[start + 12 + len - 12809 - 13]), 4);
+    CHECK_EQ(ver, 12u);
+    CHECK_EQ(len, 27139u);
+    CHECK_EQ(int(blob[start + 12 + len - 5 - 12809 - 13]), 4);
     {
         GameBoy copy;
         CHECK_MSG(copy.load_rom(rom, &error), error);
@@ -1033,8 +1033,8 @@ GB_TEST(round33_save_state_gb27_v6_timer_reload_cycle) {
         CHECK_EQ(int(legacy.read(0xFF05)), 0x99);
         const std::vector<uint8_t> resaved = legacy.save_state();
         CHECK(find_gb27(resaved, start, len, ver));
-        CHECK_EQ(ver, 11u);
-        CHECK_EQ(len, 27134u);
-        CHECK_EQ(int(resaved[start + 12 + len - 12809 - 13]), 0);
+        CHECK_EQ(ver, 12u);
+        CHECK_EQ(len, 27139u);
+        CHECK_EQ(int(resaved[start + 12 + len - 5 - 12809 - 13]), 0);
     }
 }
