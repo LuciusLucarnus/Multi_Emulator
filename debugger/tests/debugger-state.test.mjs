@@ -93,3 +93,27 @@ test('round 47: debugger panel wires stored tabs and the reset-settings button',
   assert.match(app, /_handleDebuggerSettingsReset\(\) \{[^}]*smsFm: false/s);
   assert.ok(app.includes("'debugger.resetToast'"), 'reset toast key is shown');
 });
+
+
+test('round 48: debugger state accepts the NES timing tab and the panel wires the VDP/Timing views', () => {
+  assert.ok(DEBUGGER_TAB_OPTIONS.nes.includes('timing'));
+  assert.ok(DEBUGGER_TAB_OPTIONS.nes.includes('system'));
+  const stored = sanitizeDebuggerState({ tabs: { nes: 'timing', sms: 'registers' } });
+  assert.equal(stored.tabs.nes, 'timing');
+  assert.equal(stored.tabs.sms, 'registers');
+  const panel = readFileSync(new URL('../src/debugger-panel.js', import.meta.url), 'utf8');
+  for (const term of [
+    'data-dbg-gfx-tab="timing"', 'data-dbg-gfx-pane="timing"', 'data-dbg-nes-timing', 'data-dbg-nes-sprite0',
+    'data-dbg-sms-vdp-named', 'data-dbg-sms-tab="registers" aria-selected="false">VDP<', 'smsVdpNamedRows', 'nesTimingRows', 'nesSprite0Rows',
+  ]) {
+    assert.ok(panel.includes(term), `panel includes ${term}`);
+  }
+  const css = readFileSync(new URL('../src/debugger.css', import.meta.url), 'utf8');
+  assert.match(css, /\.dbg-tab \{[^}]*min-height: 32px/s);
+  assert.match(css, /\.dbg-seg-btn \{[^}]*min-height: 32px/s);
+  assert.match(css, /\.dbg-btn \{[^}]*height: 32px/s);
+  assert.match(css, /\.dbg-iconbtn \{[^}]*width: 32px;[^}]*height: 32px/s);
+  assert.match(css, /\.dbg-bp-toggle \{[^}]*width: 32px;[^}]*height: 32px/s);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(css, /\.dbg button:focus-visible/);
+});

@@ -9,6 +9,14 @@ export const ROM_GROUPS = Object.freeze(['nes', 'gb', 'sms', 'psx']);
 export const ROM_FILTERS = Object.freeze(['all', 'favorites', ...ROM_GROUPS]);
 export const ROM_ACCURACY = Object.freeze(['all', 'exact', 'partial', 'undetermined', 'approximate']);
 
+// Round 48: short system badge shown on every picker entry.
+export const ROM_GROUP_BADGES = Object.freeze({
+  nes: 'NES',
+  gb: 'GB/GBC',
+  sms: 'SMS/GG',
+  psx: 'PSX',
+});
+
 export const GROUP_LABEL_KEYS = Object.freeze({
   nes: 'romPicker.groupNes',
   gb: 'romPicker.groupGb',

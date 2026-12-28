@@ -5,7 +5,7 @@
 export const DEBUGGER_STATE_KEY = 'polycore.v1.debugger';
 
 export const DEBUGGER_TAB_OPTIONS = Object.freeze({
-  nes: Object.freeze(['nametable', 'patterns', 'oam', 'palette', 'mmc5', 'system', 'apumixer']),
+  nes: Object.freeze(['nametable', 'patterns', 'oam', 'palette', 'mmc5', 'timing', 'system', 'apumixer']),
   gb: Object.freeze(['tilemap', 'patterns', 'oam', 'palettes', 'lcd', 'serial', 'audio', 'system']),
   sms: Object.freeze(['vram', 'cram', 'sprites', 'registers', 'lineirq', 'scroll', 'psg', 'z80', 'system']),
   psx: Object.freeze(['state', 'cop0', 'gpu', 'vram', 'memory', 'system', 'spu', 'voices', 'gte', 'tlb', 'cache', 'dma', 'timer', 'interrupts', 'controller', 'cdrom', 'mdec', 'memcard']),

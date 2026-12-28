@@ -117,8 +117,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -147,8 +147,8 @@
 }
 
 .dbg-iconbtn-small {
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   border-radius: 5px;
 }
 
@@ -348,7 +348,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
+  min-width: 32px;
+  height: 32px;
   padding: 0 9px;
   border: 1px solid var(--dbg-line);
   border-radius: 6px;
@@ -385,7 +386,7 @@
 }
 
 .dbg-btn-small {
-  height: 26px;
+  height: 32px;
   padding: 0 8px;
   font-size: 11px;
 }
@@ -440,8 +441,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 22px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -519,7 +520,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 26px;
+  min-height: 32px;
   padding: 0 6px;
   border: 1px solid var(--dbg-line);
   border-radius: 6px;
@@ -565,6 +566,7 @@
 .dbg-follow {
   display: inline-flex;
   align-items: center;
+  min-height: 32px;
   gap: 5px;
   font-size: 11px;
   color: var(--dbg-text-2);
@@ -682,6 +684,7 @@
 
 .dbg-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 10px;
   padding: 3px;
@@ -691,9 +694,10 @@
 }
 
 .dbg-tab {
-  flex: 1;
-  height: 24px;
-  padding: 0 6px;
+  flex: 1 0 auto;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px 6px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -701,6 +705,9 @@
   font-family: var(--dbg-sans);
   font-size: 10.5px;
   font-weight: 600;
+  line-height: 1.15;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
@@ -722,7 +729,7 @@
 .dbg-gb-tabs .dbg-tab,
 .dbg-sms-tabs .dbg-tab,
 .dbg-psx-tabs .dbg-tab {
-  padding: 0 2px;
+  padding: 4px 3px;
   font-size: 9.5px;
 }
 
@@ -788,8 +795,8 @@
 }
 
 .dbg-seg-btn {
-  height: 20px;
-  padding: 0 6px;
+  min-height: 32px;
+  padding: 0 8px;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -916,8 +923,7 @@
 .dbg-psx-tabs .dbg-tab {
   flex: none;
   min-width: 0;
-  padding-left: 2px;
-  padding-right: 2px;
+  padding: 4px 2px;
   overflow: hidden;
   text-overflow: clip;
   white-space: nowrap;
@@ -1663,6 +1669,38 @@
   .dbg-tab {
     transition: none;
   }
+
+  .dbg,
+  .dbg *,
+  .dbg *::before,
+  .dbg *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Round 48: every interactive debugger control has a visible keyboard focus
+   ring; tabs, segment buttons and rows keep their own outline below. */
+.dbg button:focus-visible,
+.dbg input:focus-visible,
+.dbg select:focus-visible,
+.dbg summary:focus-visible,
+.dbg [tabindex]:focus-visible {
+  outline: 2px solid var(--dbg-accent);
+  outline-offset: 1px;
+}
+
+/* Round 48: graphics panes scroll inside the dock body on short viewports so
+   the emulator stage keeps its place; wide content never widens the dock. */
+.dbg-gfx-pane {
+  min-width: 0;
+  min-height: 0;
+}
+
+.dbg-gfx-pane .dbg-lcd-row {
+  min-width: 0;
 }
 
 /* GB System tab: Game Boy Camera mock image preview */
@@ -1909,6 +1947,7 @@
 .dbg-sms-fm-toggle {
   display: flex;
   align-items: center;
+  min-height: 32px;
   gap: 6px;
   min-width: 0;
   font-family: var(--dbg-mono);

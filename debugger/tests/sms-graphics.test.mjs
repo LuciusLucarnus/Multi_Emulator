@@ -12,6 +12,7 @@ import {
   decodeSmsSprites,
   smsSpriteFlags,
   smsRegisterRows,
+  smsVdpNamedRows,
   smsLineIrqRows,
   smsScrollRows,
   smsPsgRows,
@@ -798,4 +799,53 @@ test('round 46: PSG stereo meters show L/R pairs per channel and System rows sho
   assert.match(onRows[9][2], /one OPLL update per 72 CPU T-states/);
   assert.match(onRows[9][2], /output sum \/ 8192 clamped to ±1, FM\+PSG mix gain 1\.0/);
   assert.match(onRows[9][2], /no analog DAC, reconstruction filter or external FM\/PSG mixer network/);
+});
+
+
+test('round 48: smsVdpNamedRows names TMS9918/SMS VDP registers, backdrop RGB, interrupts and unused bits', () => {
+  const regs = Uint8Array.from([0x14, 0x63, 0x0e, 0xff, 0xfb, 0x7e, 0x07, 0xaf, 0x00, 0x00, 8]);
+  const cram = Uint8Array.from({ length: 64 }, (_, i) => i & 0x3f);
+  const gfx = { registers: regs, cram, model: 'sms', vdpState: { linePending: true, framePending: false } };
+  const rows = Object.fromEntries(smsVdpNamedRows(gfx).map((row) => [row[0], row]));
+  assert.equal(rows['Video mode'][1], 'Mode 4 (SMS/GG)');
+  assert.match(rows['Video mode'][2], /M4=1 \(R0\.2\) · M3=0 \(R1\.3\) · M2=0 \(R0\.1\) · M1=0 \(R1\.4\)/);
+  assert.equal(rows['Display'][1], 'on');
+  assert.equal(rows['Name table base (R2)'][1], '$3800');
+  assert.equal(rows['Color table base (R3)'][1], '$3FC0');
+  assert.match(rows['Color table base (R3)'][2], /R3 is unused in Mode 4/);
+  assert.equal(rows['Pattern generator base (R4)'][1], '$1800');
+  assert.equal(rows['Sprite attribute base (R5)'][1], '$3F00');
+  assert.match(rows['Sprite attribute base (R5)'][2], /64\/256-entry SAT/);
+  assert.equal(rows['Sprite pattern base (R6)'][1], '$2000');
+  assert.match(rows['Backdrop color (R7)'][1], /^index 31 · #[0-9A-F]{6}$/);
+  assert.match(rows['Backdrop color (R7)'][2], /CRAM index 31 · live CRAM #[0-9A-F]{6}/);
+  assert.equal(rows['Sprite size (R1.1)'][1], '16 px');
+  assert.equal(rows['Sprite zoom (R1.0)'][1], '2× (doubled)');
+  assert.match(rows['VBlank interrupt (R1.5)'][1], /^enabled · pending clear$/);
+  assert.match(rows['Line interrupt (R0.4)'][1], /^enabled · pending set · reload 8$/);
+  assert.match(rows['Line interrupt (R0.4)'][2], /line pending set \(latched until status read\)/);
+  assert.match(rows['Unused bits'][1], /R3 \$FF \(bit 0, bit 1, bit 2, bit 3, bit 4, bit 5, bit 6, bit 7\)/);
+  assert.match(rows['Unused bits'][1], /R7 \$AF \(bit 5, bit 7\)/);
+  assert.doesNotMatch(rows['Unused bits'][1], /R5 /);
+
+  const noCram = Object.fromEntries(smsVdpNamedRows({ registers: regs }).map((row) => [row[0], row]));
+  assert.match(noCram['Backdrop color (R7)'][1], /RGB not available/);
+  const tms = Uint8Array.from([0x03, 0x60, 0x0e, 0x80, 0x03, 0x36, 0x07, 0xf5, 0, 0, 0]);
+  const tmsRows = Object.fromEntries(smsVdpNamedRows({
+    registers: tms, vdpState: { framePending: true, linePending: true },
+  }).map((row) => [row[0], row]));
+  assert.equal(tmsRows['Video mode'][1], 'Graphics II (TMS mode 2)');
+  assert.equal(tmsRows['Display'][1], 'on');
+  assert.equal(tmsRows['Name table base (R2)'][1], '$3800');
+  assert.equal(tmsRows['Color table base (R3)'][1], '$2000');
+  assert.equal(tmsRows['Pattern generator base (R4)'][1], '$1800');
+  assert.equal(tmsRows['Sprite attribute base (R5)'][1], '$1B00');
+  assert.equal(tmsRows['Sprite pattern base (R6)'][1], '$3800');
+  assert.equal(tmsRows['Sprite size (R1.1)'][1], '8 px');
+  assert.equal(tmsRows['Sprite zoom (R1.0)'][1], '1× (normal)');
+  assert.match(tmsRows['VBlank interrupt (R1.5)'][1], /^enabled · pending set$/);
+  assert.match(tmsRows['Line interrupt (R0.4)'][1], /^disabled · pending set/);
+  assert.match(tmsRows['Unused bits'][1], /^R0 \$03 \(bit 0\) · /);
+  assert.match(tmsRows['Unused bits'][1], /R7 \$F5 \(bit 4, bit 5, bit 6, bit 7\)/);
+  assert.deepEqual(smsVdpNamedRows(null), [['VDP', '—', 'no VDP state']]);
 });

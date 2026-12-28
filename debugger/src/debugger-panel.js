@@ -41,6 +41,8 @@ import {
   mmc5ExramPage as mmc5ExramPageData,
   nesMapperLookupRows,
   nesSystemRows,
+  nesTimingRows,
+  nesSprite0Rows,
   PATTERN_SIZE,
   TILEMAP_WIDTH,
   TILEMAP_HEIGHT,
@@ -68,6 +70,7 @@ import {
   decodeSmsSprites,
   smsSpriteFlags,
   smsRegisterRows,
+  smsVdpNamedRows,
   smsLineIrqRows,
   smsScrollRows,
   smsPsgRows,
@@ -218,6 +221,7 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="oam" aria-selected="false">OAM</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="palette" aria-selected="false">Palette</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="mmc5" aria-selected="false">MMC5</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="timing" aria-selected="false">Timing</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="system" aria-selected="false">System</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-gfx-tab="apumixer" aria-selected="false">APU Mixer</button>
       </div>
@@ -306,6 +310,12 @@ const TEMPLATE = `
         <div class="dbg-lcd" data-dbg-nes-mapper-lookup role="table" aria-label="NES mapper support lookup for the chosen mapper ID"></div>
         <p class="dbg-hint">Mapper name and number, cartridge format, PRG/CHR memory sizes, mirroring, PPU scroll, sprite-0 hit ($2002 bit 6, with hit line/dot when the core provides them) and the left-8-pixel PPUMASK mask from the live core, read without side effects. ℹ Mapper support comes from the core's mapperSupportInfo / mapperSupportTable: implemented = exact registered mapper, documented fallback = accepted but not exact (mapper 247), not supported = createMapper rejects the ID with the stated reason. The lookup defaults to the loaded ROM's mapper ID and accepts 0–4095 (iNES 0–255, NES 2.0 up to 4095). Missing fields read "not available".</p>
       </div>
+      <div class="dbg-gfx-pane" data-dbg-gfx-pane="timing" role="tabpanel" hidden>
+        <div class="dbg-lcd" data-dbg-nes-timing role="table" aria-label="NES timing: PPU position, VBlank start, sprite overflow, sprite-0 timing, DMC loops and MMC3 IRQ/A12"></div>
+        <div class="dbg-gfx-sub"><span>Sprite-0 hits (last 8)</span><span class="dbg-meta">newest first</span></div>
+        <div class="dbg-lcd" data-dbg-nes-sprite0 role="table" aria-label="Last NES sprite-0 hits with frame, scanline and dot"></div>
+        <p class="dbg-hint">Timing from the live NES core, sampled by the adapter: PPU frame/scanline/dot, VBlank start, R55 sprite overflow (set on the previous scanline, dot 81), sprite-0 timing with the last hits, DMC loop/IRQ state and MMC3 IRQ/A12 filter fields. ℹ The NES VBlank flag sets at scanline 241 dot 1 (Dendy: 291 dot 1), not at dot 316; 316 dots is the SMS/GG line-IRQ delay model, shown in the SMS VDP and Line IRQ views. Values the core does not provide read "not available".</p>
+      </div>
       <div class="dbg-gfx-pane" data-dbg-gfx-pane="apumixer" role="tabpanel" hidden>
         <div class="dbg-gfx-sub"><span data-dbg-apu-mixer-meta>No frame history yet</span><span class="dbg-meta">last frames &#183; oldest &#8594; newest</span></div>
         <div class="dbg-apu-mixer" data-dbg-apu-mixer role="table" aria-label="APU channel levels of the last frames"></div>
@@ -385,7 +395,7 @@ const TEMPLATE = `
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="patterns" aria-selected="false">Patterns</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="cram" aria-selected="false">Palettes</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="sprites" aria-selected="false">Sprites</button>
-        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="registers" aria-selected="false">Registers</button>
+        <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="registers" aria-selected="false">VDP</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="lineirq" aria-selected="false">Line IRQ</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="scroll" aria-selected="false">Scroll</button>
         <button type="button" class="dbg-tab" role="tab" data-dbg-sms-tab="psg" aria-selected="false">PSG</button>
@@ -428,8 +438,11 @@ const TEMPLATE = `
         <div class="dbg-oam dbg-gfx-scroll dbg-oam-sms" data-dbg-sms-sprites role="table" aria-label="VDP sprite list"></div>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="registers" role="tabpanel" hidden>
+        <div class="dbg-gfx-sub"><span>TMS9918 / SMS VDP registers (live)</span><span class="dbg-meta">names · values · unused bits</span></div>
+        <div class="dbg-lcd" data-dbg-sms-vdp-named role="table" aria-label="Named VDP registers: mode, table bases, backdrop colour, sprite size/zoom, display and interrupts"></div>
+        <div class="dbg-gfx-sub"><span>Raw registers R0–R10 &amp; latches</span><span class="dbg-meta">live from the core</span></div>
         <div class="dbg-lcd" data-dbg-sms-registers role="table" aria-label="VDP registers"></div>
-        <p class="dbg-hint">VDP registers R0–R10 with decoded mode, table bases, display, IRQ and scroll bits, plus the VRAM read latch (buffer, address, code, toggle) and the Game Gear CRAM latch. Values the core does not provide read "not available". ℹ Round 51: the active video mode (Graphics I, Text, Graphics II, Multicolor, Mode 4), R1 bit 6 blanking and the sprite line limit (8 per line in Mode 4, 4 per line in TMS modes 0/2/3, none in Text mode) are shown as info rows. ℹ PSG analog values (mixing = sum of four channels / 4, DAC curve v*(1.5-0.5*v^3), 8 kHz one-pole low-pass, GG extra volume 0–15) are model values, not hardware measurements.</p>
+        <p class="dbg-hint">SMS/GG VDP (TMS9918-compatible): video mode (Graphics I/II, Multicolor, Text, Mode 4), display on/off, name-table, colour-table, pattern-generator, sprite-attribute and sprite-pattern bases, backdrop colour index with live CRAM RGB, sprite size and zoom, VBlank and line interrupt enable with live pending flags, and the bits set in unused register positions. Raw R0–R10, the VRAM read latch (buffer, address, code, toggle) and the Game Gear CRAM latch follow below. Values the core does not provide read "not available". ℹ PSG analog values are model values, not hardware measurements.</p>
       </div>
       <div class="dbg-gfx-pane" data-dbg-sms-pane="lineirq" role="tabpanel" hidden>
         <div class="dbg-lcd" data-dbg-sms-lineirq role="table" aria-label="VDP line interrupt status"></div>
@@ -808,6 +821,8 @@ export class DebuggerPanel {
       palSp: q('[data-dbg-pal-sp]'),
       mmc5Rows: q('[data-dbg-mmc5-rows]'),
       nesSystem: q('[data-dbg-nes-system]'),
+      nesTiming: q('[data-dbg-nes-timing]'),
+      nesSprite0: q('[data-dbg-nes-sprite0]'),
       nesMapperForm: q('[data-dbg-nes-mapper-form]'),
       nesMapperInput: q('[data-dbg-nes-mapper-input]'),
       nesMapperLookup: q('[data-dbg-nes-mapper-lookup]'),
@@ -855,6 +870,7 @@ export class DebuggerPanel {
       smsSprites: q('[data-dbg-sms-sprites]'),
       smsSpritesMeta: q('[data-dbg-sms-sprites-meta]'),
       smsRegisters: q('[data-dbg-sms-registers]'),
+      smsVdpNamed: q('[data-dbg-sms-vdp-named]'),
       smsLineIrq: q('[data-dbg-sms-lineirq]'),
       smsScroll: q('[data-dbg-sms-scroll]'),
       smsPsg: q('[data-dbg-sms-psg]'),
@@ -1764,6 +1780,7 @@ export class DebuggerPanel {
       this._renderSmsPatterns(gfx);
       this._renderSmsCram(gfx);
       this._renderSmsSprites(gfx);
+      this._renderSmsRows(this.els.smsVdpNamed, smsVdpNamedRows(gfx));
       this._renderSmsRows(this.els.smsRegisters, smsRegisterRows(gfx));
       this._renderSmsRows(this.els.smsLineIrq, smsLineIrqRows(gfx));
       this._renderSmsRows(this.els.smsScroll, smsScrollRows(gfx));
@@ -1824,6 +1841,7 @@ export class DebuggerPanel {
     this._renderOam(gfx);
     this._renderPalette(gfx);
     this._renderMmc5(gfx);
+    this._renderNesTiming(gfx);
     this._renderNesSystem(gfx);
     this._renderApuMixer(gfx);
     this._applyGfxTab();
@@ -2311,6 +2329,14 @@ export class DebuggerPanel {
       }
       this.els.mmc5Exram.innerHTML = html;
     }
+  }
+
+  _renderNesTiming(gfx) {
+    const rowsHtml = (rows) => rows.map(([name, value, desc]) =>
+      `<div class="dbg-lcd-row" role="row"><span class="dbg-lcd-name">${esc(name)}</span><span class="dbg-lcd-value">${esc(value)}</span><span class="dbg-lcd-desc">${esc(desc)}</span></div>`).join('');
+    const timing = gfx && gfx.timing && typeof gfx.timing === 'object' ? gfx.timing : null;
+    if (this.els.nesTiming) this.els.nesTiming.innerHTML = rowsHtml(nesTimingRows(timing));
+    if (this.els.nesSprite0) this.els.nesSprite0.innerHTML = rowsHtml(nesSprite0Rows(timing && timing.sprite0));
   }
 
   _renderNesSystem(gfx) {

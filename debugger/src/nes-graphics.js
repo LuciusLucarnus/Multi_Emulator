@@ -717,6 +717,109 @@ export function nesMapperLookupRows(gfx, requestedId) {
   ];
 }
 
+/**
+ * Round 48: rows for the NES Timing tab from the adapter timing snapshot:
+ * PPU position, VBlank start, R55 sprite overflow, sprite-0 timing, DMC
+ * loop/IRQ state and MMC3 IRQ/A12 filter state. Values are live core fields
+ * (missing fields read "not available").
+ */
+export function nesTimingRows(timing) {
+  const NA = 'not available';
+  if (!timing || typeof timing !== 'object') {
+    return [['Timing', '—', 'No NES timing snapshot available.']];
+  }
+  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  const bool = (value) => (typeof value === 'boolean' ? value : null);
+  const hex4 = (value) => `$${(value & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`;
+  const yesNo = (value) => (value === null ? NA : value ? 'yes' : 'no');
+  const onOff = (value) => (value === null ? NA : value ? 'on' : 'off');
+  const frame = num(timing.frame);
+  const scanline = num(timing.scanline);
+  const dot = num(timing.dot);
+  const region = typeof timing.region === 'string' && timing.region ? timing.region.toUpperCase() : NA;
+  const vblank = timing.vblank && typeof timing.vblank === 'object' ? timing.vblank : {};
+  const vbScan = num(vblank.scanline);
+  const vblankValue = vbScan === null
+    ? NA
+    : `scanline ${vbScan} · dot ${num(vblank.dot) ?? 1} (${region})`;
+  const overflow = timing.overflow && typeof timing.overflow === 'object' ? timing.overflow : {};
+  const overflowFlag = bool(overflow.flag);
+  const s0 = timing.sprite0 && typeof timing.sprite0 === 'object' ? timing.sprite0 : null;
+  let s0Value = NA;
+  let s0Desc = 'Sprite-0 hit fields (frame, scanline, dot) are not available from the core snapshot.';
+  if (s0) {
+    const line = num(s0.line);
+    const hitDot = num(s0.dot);
+    const hitFrame = num(s0.frame);
+    if (s0.hit && line !== null) {
+      s0Value = `frame ${hitFrame ?? NA} · scanline ${line} · dot ${hitDot ?? NA}`;
+    } else if (s0.hit) {
+      s0Value = `flag set · frame ${hitFrame ?? NA} · scanline ${NA} · dot ${NA}`;
+    } else {
+      s0Value = hitFrame === null ? 'no hit in this frame' : `no hit in frame ${hitFrame}`;
+    }
+    s0Desc = 'First sprite-0 hit of the frame from the core ($2002 bit 6; ppu.sprite0HitLine/Dot), with the frame number stored by the adapter when it first saw the hit. R55 rules: a transparent sprite pixel over an opaque background pixel does not hit, sprite pixel x=255 never hits, and only the first hit per frame is latched until pre-render dot 1. Last hits are listed below.';
+  }
+  const dmc = timing.dmc && typeof timing.dmc === 'object' ? timing.dmc : null;
+  let dmcValue = NA;
+  let dmcDesc = 'DMC loop and IRQ state (dmc.loop, dmc.irqEnabled, dmc.irqFlag) is not available from the core snapshot.';
+  if (dmc) {
+    const sampleAddress = num(dmc.sampleAddress);
+    const currentAddress = num(dmc.currentAddress);
+    const bytesRemaining = num(dmc.bytesRemaining);
+    const rateIndex = num(dmc.rateIndex);
+    dmcValue = `loop ${onOff(bool(dmc.loop))} · IRQ ${bool(dmc.irqEnabled) === null ? NA : bool(dmc.irqEnabled) ? 'enabled' : 'disabled'} · IRQ flag ${bool(dmc.irqFlag) === null ? NA : bool(dmc.irqFlag) ? 'set' : 'clear'}`;
+    dmcDesc = `DMC $4010 bit 6 loop = ${onOff(bool(dmc.loop))}, bit 7 IRQ enable = ${yesNo(bool(dmc.irqEnabled))}, IRQ flag = ${yesNo(bool(dmc.irqFlag))} · sample start ${sampleAddress === null ? NA : `$C000 + (${sampleAddress} << 6) = ${hex4(0xc000 + ((sampleAddress & 0xff) << 6))}`} · current address ${currentAddress === null ? NA : hex4(currentAddress)} · remaining ${bytesRemaining === null ? NA : `${bytesRemaining} B`} · length ${num(dmc.sampleLength) === null ? NA : `${num(dmc.sampleLength)}`} · rate index ${rateIndex ?? NA} · DMA active ${yesNo(bool(dmc.dmaActive))} · DMA pending ${yesNo(bool(dmc.dmaPending))} · R55: a looping sample reloads its start address at the end without setting the IRQ flag; a non-looping sample raises the IRQ flag on the last fetch when enabled.`;
+  }
+  const mmc3 = timing.mmc3 && typeof timing.mmc3 === 'object' ? timing.mmc3 : null;
+  const rows = [
+    ['PPU position', `frame ${frame ?? NA} · scanline ${scanline ?? NA} · dot ${dot ?? NA}`,
+      `Live PPU counters from the core (ppu.frame, ppu.scanline, ppu.dot) · region ${region} · $2002 status $${(Number.isFinite(timing.status) ? timing.status & 0xff : 0).toString(16).toUpperCase().padStart(2, '0')}`],
+    ['VBlank start', vblankValue,
+      'NES $2002 VBlank flag sets at scanline 241 dot 1 (NTSC and PAL; Dendy: scanline 291 dot 1) and the NMI callback commits at dot 2. Note: "dot 316" is not an NES VBlank point — 316 dots is the SMS/GG line-IRQ delay model (LINE_IRQ_DELAY_DOTS = 316), shown in the SMS VDP and Line IRQ views.'],
+    ['Sprite overflow', overflowFlag === null ? NA : overflowFlag ? 'set' : 'clear',
+      overflowFlag === null
+        ? 'PPU $2002 bit 5 (sprite overflow) is not available from the core snapshot.'
+        : `PPU $2002 bit 5 (sprite overflow) ${overflowFlag ? 'set' : 'clear'} · R55: sprites for visible line y are evaluated on line y-1; the 9th in-range sprite sets overflow at dot 81 of that previous line, before any sprite-0 hit on line y · latched until $2002 read or pre-render dot 1`],
+    ['Sprite-0 timing', s0Value, s0Desc],
+    ['DMC loops', dmcValue, dmcDesc],
+  ];
+  if (mmc3) {
+    const rev = typeof mmc3.irqRevision === 'string' && mmc3.irqRevision ? mmc3.irqRevision : NA;
+    rows.push([
+      'MMC3 IRQ / A12',
+      `counter ${num(mmc3.irqCounter) ?? NA} · latch ${num(mmc3.irqLatch) ?? NA} · ${mmc3.irqEnabled ? 'enabled' : 'disabled'} · pending ${mmc3.irqPending ? 'set' : 'clear'}`,
+      `MMC3 (revision ${rev}) scanline counter and A12 filter from the live mapper: reload pending ${yesNo(bool(mmc3.irqReload))} · A12 low cycles ${num(mmc3.a12LowCycles) ?? NA} (a falling→rising edge clocks the counter only after ≥3 low cycles; short pulses are filtered) · last A12 ${mmc3.lastA12 ? 'high' : 'low'} · M2 observed ${yesNo(bool(mmc3.m2Observed))} · R55 pins the A12/latch golden trace`,
+    ]);
+  }
+  return rows;
+}
+
+/** Rows for the last sprite-0 hits (newest first): [label, position, note]. */
+export function nesSprite0Rows(sprite0) {
+  const NA = 'not available';
+  if (!sprite0 || typeof sprite0 !== 'object') {
+    return [['Sprite-0 hits', '—', 'No sprite-0 snapshot available.']];
+  }
+  const history = Array.isArray(sprite0.history) ? sprite0.history.filter((hit) => hit && typeof hit === 'object') : [];
+  if (!history.length) {
+    return [['Sprite-0 hits', 'none', 'No sprite-0 hit recorded since reset or rewind.']];
+  }
+  const total = history.length;
+  return history.slice().reverse().map((hit, index) => {
+    const frame = Number.isFinite(hit.frame) ? hit.frame : null;
+    const line = Number.isFinite(hit.line) ? hit.line : null;
+    const dot = Number.isFinite(hit.dot) ? hit.dot : null;
+    return [
+      index === 0 ? `Hit ${total} (latest)` : `Hit ${total - index}`,
+      `frame ${frame ?? NA} · scanline ${line ?? NA} · dot ${dot ?? NA}`,
+      index === 0
+        ? 'Most recent sprite-0 hit recorded by the adapter (first hit per frame from the core)'
+        : 'Earlier sprite-0 hit (last 8 hits are kept)',
+    ];
+  });
+}
+
 /** Rows for the debugger's NES System tab: [name, value, description]. */
 export function nesSystemRows(gfx) {
   if (!gfx) return [['System', '—', 'No NES graphics snapshot available.']];
@@ -759,10 +862,13 @@ export function nesSystemRows(gfx) {
   const sprite0Hit = typeof gfx.sprite0Hit === 'boolean' ? gfx.sprite0Hit : null;
   const sprite0Line = Number.isFinite(gfx.sprite0HitLine) ? gfx.sprite0HitLine : null;
   const sprite0Dot = Number.isFinite(gfx.sprite0HitDot) ? gfx.sprite0HitDot : null;
+  // Round 48: the adapter timing snapshot adds the frame of the current hit.
+  const timingS0 = gfx.timing && gfx.timing.sprite0 && typeof gfx.timing.sprite0 === 'object' ? gfx.timing.sprite0 : null;
+  const sprite0Frame = timingS0 && Number.isFinite(timingS0.frame) ? timingS0.frame : null;
   let sprite0Value = 'not available';
   if (sprite0Hit === false) sprite0Value = 'not set';
   else if (sprite0Hit === true) {
-    sprite0Value = `set · line ${sprite0Line === null ? 'not available' : sprite0Line} · dot ${sprite0Dot === null ? 'not available' : sprite0Dot}`;
+    sprite0Value = `set · ${sprite0Frame === null ? '' : `frame ${sprite0Frame} · `}line ${sprite0Line === null ? 'not available' : sprite0Line} · dot ${sprite0Dot === null ? 'not available' : sprite0Dot}`;
   }
   const leftBg = typeof gfx.left8Background === 'boolean'
     ? gfx.left8Background
@@ -786,7 +892,7 @@ export function nesSystemRows(gfx) {
     ['Mirroring', mirroring, `Nametable arrangement at $2000-$2FFF · PPU ctrl $${hex2(gfx.ctrl ?? 0)} · mask $${hex2(gfx.mask ?? 0)}`],
     ['Scroll', `X ${gfx.scrollX ?? 0} · Y ${gfx.scrollY ?? 0}`, `Coarse nametable ${gfx.scrollNtX ?? 0},${gfx.scrollNtY ?? 0} · background table $${hex4(gfx.backgroundTable ?? 0)} · sprite table $${hex4(gfx.spriteTable ?? 0)}`],
     ['Sprites', `${gfx.spriteHeight ?? 8} px`, `${gfx.spriteHeight === 16 ? '8×16' : '8×8'} sprites · OAM ${gfx.oam ? gfx.oam.length : 0} bytes`],
-    ['Sprite 0 hit', sprite0Value, `PPU $2002 bit 6 (sprite 0 hit flag) from the live core · latched until $2002 is read or pre-render dot 1 · hit line and dot are copied only when the core provides them, otherwise "not available"`],
+    ['Sprite 0 hit', sprite0Value, `PPU $2002 bit 6 (sprite 0 hit flag) from the live core · latched until $2002 is read or pre-render dot 1 · hit frame/line/dot are copied only when the core provides them, otherwise "not available" · full hit history in the Timing tab`],
     ['Left 8 pixels', leftValue, `PPUMASK bits 1 and 2 ($02 background, $04 sprites): hidden = the leftmost 8 pixels are masked · mask $${hex2(gfx.mask ?? 0)}`],
   ];
 }

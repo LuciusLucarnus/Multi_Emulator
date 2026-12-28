@@ -304,6 +304,82 @@ export function smsRegisterRows(gfx) {
   ];
 }
 
+// Round 48: register bits the SMS/GG VDP model and the TMS9918 modes do not
+// use. Shown as "Unused bits" so reserved/unknown bits stay visible instead of
+// being silently dropped. Mode 4: R0.0, R1.7, R1.2, R2.7-4/0, R3 (unused),
+// R4.7-3, R6.7-3/1/0, R7.7-4. TMS modes: R0.0/3/5/6/7, R1.7/2, R2.7-4/0,
+// R5.7, R6.7-3, R7.7-4.
+const SMS_UNUSED_MASKS_MODE4 = Object.freeze([0x01, 0x84, 0xf1, 0xff, 0xf8, 0x00, 0xfb, 0xf0, 0x00, 0x00, 0x00]);
+const SMS_UNUSED_MASKS_TMS = Object.freeze([0xe9, 0x84, 0xf1, 0x00, 0x00, 0x80, 0xf8, 0xf0, 0x00, 0x00, 0x00]);
+
+/** TMS9918/SMS VDP registers with names: live values from the core snapshot. */
+export function smsVdpNamedRows(gfx) {
+  if (!gfx || !gfx.registers) return [['VDP', '—', 'no VDP state']];
+  const r = gfx.registers;
+  const mode = smsVdpMode(r);
+  const name = smsVideoModeName(mode);
+  const mode4 = mode === 4;
+  const r0 = r[0] ?? 0;
+  const r1 = r[1] ?? 0;
+  const r5 = r[5] ?? 0;
+  const bit = (v, n) => ((v >> n) & 1);
+  const sat = mode4 ? ((r5 & 0x7e) << 7) : ((r5 & 0x7f) << 7);
+  const sprPat = mode4 ? ((r[6] & 0x04) ? 0x2000 : 0) : ((r[6] & 0x07) << 11);
+  const v = gfx.vdpState && typeof gfx.vdpState === 'object' ? gfx.vdpState : {};
+  const irq = gfx.lineIrq && typeof gfx.lineIrq === 'object' ? gfx.lineIrq : {};
+  const framePending = isBool(irq.framePending) ? irq.framePending
+    : isBool(v.framePending) ? v.framePending : null;
+  const linePending = isBool(irq.pending) ? irq.pending
+    : isBool(v.linePending) ? v.linePending : null;
+  const flag = (value) => (value === null ? SMS_NA : value ? 'set' : 'clear');
+  const enabled = (on) => (on ? 'enabled' : 'disabled');
+  const backdropIndex = 16 + (r[7] & 0x0f);
+  let backdropRgb = SMS_NA;
+  const cram = gfx.cram;
+  if (cram && (Array.isArray(cram) || ArrayBuffer.isView(cram)) && cram.length > 0) {
+    backdropRgb = smsRgbHex(smsColorRGB(cram, gfx.model, backdropIndex));
+  }
+  const displayOn = (r1 & 0x40) !== 0;
+  const masks = mode4 ? SMS_UNUSED_MASKS_MODE4 : SMS_UNUSED_MASKS_TMS;
+  const unused = [];
+  for (let i = 0; i < masks.length; i++) {
+    const set = (r[i] ?? 0) & masks[i];
+    if (!set) continue;
+    const bits = [];
+    for (let b = 0; b < 8; b++) if ((set >> b) & 1) bits.push(`bit ${b}`);
+    unused.push(`R${i} $${hex2(r[i] ?? 0)} (${bits.join(', ')})`);
+  }
+  const unusedValue = unused.length ? unused.join(' · ') : 'none';
+  return [
+    ['Video mode', mode4 ? 'Mode 4 (SMS/GG)' : `${name} (TMS mode ${mode})`,
+      `M4=${bit(r0, 2)} (R0.2) · M3=${bit(r1, 3)} (R1.3) · M2=${bit(r0, 1)} (R0.1) · M1=${bit(r1, 4)} (R1.4) · ${mode4 ? 'native SMS/GG mode; TMS9918 modes off' : `TMS9918 ${name}`}`],
+    ['Display', displayOn ? 'on' : 'off (blanking)',
+      `R1 bit 6 = ${bit(r1, 6)} · live R1 $${hex2(r1)}${isBool(gfx.displayOn) && gfx.displayOn !== displayOn ? ` · snapshot displayOn ${gfx.displayOn}` : ''}`],
+    ['Name table base (R2)', `$${hex4((r[2] & 0x0e) << 10)}`,
+      `R2 = $${hex2(r[2])} · bits 3-1 × $400 · 32×24 name table${mode4 ? ' (32×28 in Mode 4)' : ''}`],
+    ['Color table base (R3)', `$${hex4(((r[3] & 0xff) << 6) & 0x3fff)}`,
+      `R3 = $${hex2(r[3])} · 6-bit colour table base (TMS modes 0-3)${mode4 ? ' · R3 is unused in Mode 4' : ''}`],
+    ['Pattern generator base (R4)', `$${hex4((r[4] & 0x07) << 11)}`,
+      `R4 = $${hex2(r[4])} · bits 2-0 × $800 · TMS pattern table${mode4 ? ' · not used for Mode 4 background' : ''}`],
+    ['Sprite attribute base (R5)', `$${hex4(sat)}`,
+      `R5 = $${hex2(r5)} · ${mode4 ? 'bits 6-1 × $80, bit 0 selects 64/256-entry SAT' : 'bits 6-0 × $80, 32 TMS sprites'}`],
+    ['Sprite pattern base (R6)', `$${hex4(sprPat)}`,
+      `R6 = $${hex2(r[6])} · ${mode4 ? 'bit 2 selects $0000/$2000' : 'bits 2-0 × $800'}`],
+    ['Backdrop color (R7)', `index ${backdropIndex} · ${backdropRgb === SMS_NA ? `RGB ${SMS_NA}` : backdropRgb}`,
+      `R7 = $${hex2(r[7])} · bits 3-0 = ${r[7] & 0x0f} → CRAM index ${backdropIndex}${backdropRgb === SMS_NA ? ' · RGB not available (no CRAM in snapshot)' : ` · live CRAM ${backdropRgb}`}`],
+    ['Sprite size (R1.1)', (r1 & 0x02) ? '16 px' : '8 px',
+      `R1 = $${hex2(r1)} · bit 1 = ${bit(r1, 1)} · TMS 8×8/16×16, Mode 4 base height 8/16 px (× zoom)`],
+    ['Sprite zoom (R1.0)', (r1 & 0x01) ? '2× (doubled)' : '1× (normal)',
+      `R1 = $${hex2(r1)} · bit 0 = ${bit(r1, 0)} · doubles sprite pixels`],
+    ['VBlank interrupt (R1.5)', `${enabled((r1 & 0x20) !== 0)} · pending ${flag(framePending)}`,
+      `R1 = $${hex2(r1)} · bit 5 = ${bit(r1, 5)} · frame pending ${flag(framePending)} from the live VDP`],
+    ['Line interrupt (R0.4)', `${enabled((r0 & 0x10) !== 0)} · pending ${flag(linePending)} · reload ${r[10] ?? SMS_NA}`,
+      `R0 = $${hex2(r0)} · bit 4 = ${bit(r0, 4)} · line pending ${flag(linePending)} (latched until status read) · R10 reload ${r[10] ?? SMS_NA} scanlines${mode4 ? '' : ' · TMS mode'}`],
+    ['Unused bits', unusedValue,
+      `Live raw registers R0-R10 masked for ${mode4 ? 'Mode 4' : 'TMS modes'}: bits set in positions the VDP does not use stay visible here (reserved/unknown bits, never hidden)`],
+  ];
+}
+
 /** Round 51 VDP info rows: active video mode, R1.6 blanking, sprite line limit, PSG analog note. */
 function smsModeInfoRows(gfx) {
   const r = gfx.registers;

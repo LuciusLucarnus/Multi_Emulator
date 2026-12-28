@@ -9,6 +9,10 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeRound53Roms } from './round53-roms.js';
+import { writeRound54Roms } from './round54-roms.js';
+import { writeRound54MapperRoms } from './round54-mapper-roms.js';
+import { writeRound55Roms } from './round55-roms.js';
 
 const PROJECT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DIST_DIR = join(PROJECT_ROOT, 'dist');
@@ -21,6 +25,7 @@ const COPY_ENTRIES = [
   ['tests/psx/bins', 'tests/psx/bins'],
   ['tests/psx/programs', 'tests/psx/programs'],
   ['tests/psx/images', 'tests/psx/images'],
+  ['build/roms', 'build/roms'],
 ];
 
 function countFiles(dir) {
@@ -41,6 +46,13 @@ function countFiles(dir) {
 }
 
 function main() {
+  // Round 48: the picker lists the generated R53/R54/R55 test ROMs from
+  // build/roms/; regenerate them so dist/build/roms/ is always complete.
+  writeRound53Roms();
+  writeRound54Roms();
+  writeRound54MapperRoms();
+  writeRound55Roms();
+
   for (const [source] of COPY_ENTRIES) {
     if (!existsSync(join(PROJECT_ROOT, source))) {
       console.error(`Build failed: missing source directory '${source}'`);
@@ -61,7 +73,7 @@ function main() {
         const name = relative(PROJECT_ROOT, src);
         const parts = name.split(/[\\/]/);
         // Keep hidden files, build output, VCS data and dependencies out of dist.
-        if (parts.some((part) => part.startsWith('.') || part === 'node_modules' || part === 'build')) return false;
+        if (parts.some((part) => part.startsWith('.') || part === 'node_modules' || (part === 'build' && source !== 'build/roms'))) return false;
         // Test suites are not part of the static site (and `node --test` would pick them up in dist/).
         if (parts.includes('tests') && source !== 'tests/roms' && source !== 'tests/psx/bins' && source !== 'tests/psx/programs' && source !== 'tests/psx/images') return false;
         return true;

@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { ROM_CATALOG, FRONTEND_ROM_CATALOG, FRONTEND_CD_IMAGE_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
+import { ROM_CATALOG, FRONTEND_ROM_CATALOG, PICKER_ROM_CATALOG, FRONTEND_CD_IMAGE_CATALOG, catalogEntry, catalogSummary } from '../src/rom-catalog.js';
 import {
   ROM_GROUPS,
   ROM_FILTERS,
   ROM_ACCURACY,
   ROM_TOPICS,
+  ROM_GROUP_BADGES,
   ACCURACY_LABEL_KEYS,
   TOPIC_LABEL_KEYS,
   normalizeSearch,
@@ -1060,4 +1061,101 @@ test('round 47: picker searches name, topic and system, exposes topic chips data
     assert.ok(app.includes(term), `app.js wires ${term}`);
   }
   assert.match(app, /TOPIC_LABEL_KEYS,[^}]*\} from '\.\/rom-picker\.js'/s, 'app.js imports the topic label keys');
+});
+
+
+test('round 48: picker catalog adds the 79 generated R53/R54/R55 ROMs with readable names, badges, summaries, groups and search (421 total)', () => {
+  assert.equal(FRONTEND_ROM_CATALOG.length, 342, 'checked-in frontend catalog stays at 342');
+  assert.equal(PICKER_ROM_CATALOG.length, 421);
+  const generated = PICKER_ROM_CATALOG.filter((entry) => entry.generated === true);
+  assert.equal(generated.length, 79);
+  assert.deepEqual(groupCounts(PICKER_ROM_CATALOG), { all: 421, nes: 190, gb: 83, sms: 36, psx: 112 });
+  assert.deepEqual(accuracyCounts(PICKER_ROM_CATALOG), { all: 421, exact: 341, partial: 78, undetermined: 2, approximate: 0 });
+  assert.deepEqual(ROM_GROUP_BADGES, { nes: 'NES', gb: 'GB/GBC', sms: 'SMS/GG', psx: 'PSX' });
+
+  const mapperIds = generated
+    .filter((entry) => entry.file.startsWith('polycore-r54-mapper-'))
+    .map((entry) => entry.mapper)
+    .sort((a, b) => a - b);
+  assert.equal(mapperIds.length, 72);
+  for (const id of mapperIds) {
+    assert.ok(supportedMappers().includes(id), `mapper ${id} is implemented in the core`);
+  }
+  for (const id of [0, 1, 2, 3, 4, 5, 232, 255]) assert.ok(mapperIds.includes(id));
+
+  const named = [
+    'polycore-r53-sprite0.nes', 'polycore-r53-8x16.nes',
+    'polycore-r54-sms-overflow-off.sms', 'polycore-r54-sms-nocollision-off.sms',
+    'polycore-r54-sms-vint-off.sms', 'polycore-r54-gg-pal-clock.gg',
+    'polycore-r55-sms-collision-limit.sms',
+  ];
+  for (const file of named) {
+    assert.ok(FRONTEND_ROM_CATALOG.every((entry) => entry.file !== file), `${file} is not in the checked-in 342 list`);
+    const entry = catalogEntry(file);
+    assert.ok(entry, `${file} is in the picker catalog`);
+    assert.equal(entry.generated, true);
+    assert.equal(entry.path, `build/roms/${file}`);
+    assert.ok(ROM_GROUPS.includes(entry.group));
+    assert.ok(ROM_TOPICS.includes(entry.topic));
+    assert.ok(entry.de.length > 20 && entry.en.length > 20, `${file} has readable DE/EN names`);
+    assert.ok(entry.summary.de.length > 40 && entry.summary.en.length > 40, `${file} has DE/EN summaries`);
+    assert.equal(catalogSummary(file, 'de'), entry.summary.de);
+    assert.equal(catalogSummary(file, 'en'), entry.summary.en);
+    assert.ok(['r53', 'r54', 'r55'].some((tag) => entry.keywords.split(' ').includes(tag)), `${file} keywords name the round`);
+  }
+  const overflow = catalogEntry('polycore-r54-sms-overflow-off.sms');
+  assert.equal(overflow.group, 'sms');
+  assert.equal(overflow.topic, 'video');
+  assert.match(overflow.de, /^SMS · Runde 54 · Sprite-Overflow/);
+  assert.match(overflow.summary.de, /Overflow-Flag \(Bit 6\)/);
+  const ggPal = catalogEntry('polycore-r54-gg-pal-clock.gg');
+  assert.equal(ggPal.group, 'sms');
+  assert.equal(ggPal.topic, 'timing');
+  assert.match(ggPal.de, /^Game Gear · Runde 54/);
+  const collision = catalogEntry('polycore-r55-sms-collision-limit.sms');
+  assert.equal(collision.topic, 'video');
+  assert.match(collision.summary.de, /8-Sprite-Limit.*Kollisions-Bit 5/);
+  const r53 = catalogEntry('polycore-r53-sprite0.nes');
+  assert.equal(r53.group, 'nes');
+  assert.equal(r53.topic, 'video');
+  assert.match(r53.summary.de, /transparenter Sprite-Pixel/);
+  const mmc3Stub = catalogEntry('polycore-r54-mapper-004.nes');
+  assert.equal(mmc3Stub.mapper, 4);
+  assert.match(mmc3Stub.de, /Mapper-Test #004 \(MMC3\)/);
+  assert.match(mmc3Stub.summary.de, /Mapper 4 \(MMC3\)/);
+  assert.match(mmc3Stub.keywords, /mmc3/);
+  assert.match(catalogEntry('polycore-r54-mapper-000.nes').de, /Mapper-Test #000 \(NROM\)/);
+  assert.equal(catalogEntry('polycore-r54-mapper-004.nes').generated, true);
+
+  const filesFor = (query, options = {}) => filterRomCatalog(PICKER_ROM_CATALOG, { query, ...options })
+    .groups.flatMap((group) => group.entries.map((entry) => entry.file));
+  assert.equal(filesFor('r53').length, 2);
+  assert.equal(filesFor('r54').length, 76, 'r54 finds 4 SMS/GG + 72 mapper smoke tests');
+  assert.deepEqual(filesFor('r55'), ['polycore-r55-sms-collision-limit.sms']);
+  for (const query of ['sprite overflow', 'overflow', 'sprite-overflow']) {
+    assert.ok(filesFor(query).includes('polycore-r54-sms-overflow-off.sms'), `${query} finds the overflow ROM`);
+  }
+  for (const query of ['kollision', 'collision']) {
+    assert.ok(filesFor(query).includes('polycore-r54-sms-nocollision-off.sms'), `${query} finds the collision ROM`);
+    assert.ok(filesFor(query).includes('polycore-r55-sms-collision-limit.sms'), `${query} finds the R55 collision/limit ROM`);
+  }
+  assert.ok(filesFor('vint').includes('polycore-r54-sms-vint-off.sms'));
+  assert.ok(filesFor('pal clock').includes('polycore-r54-gg-pal-clock.gg'));
+  assert.ok(filesFor('a12-trace').includes('polycore-mmc3.nes'), 'A12 trace keyword finds the existing MMC3 ROM');
+  assert.ok(filesFor('mmc3').includes('polycore-r54-mapper-004.nes'));
+  assert.equal(filesFor('r54', { filter: 'sms' }).length, 4, 'sms group holds the four R54 SMS/GG ROMs');
+  assert.equal(filesFor('r54', { filter: 'nes' }).length, 72, 'nes group holds the 72 R54 mapper ROMs');
+  const grouped = filterRomCatalog(PICKER_ROM_CATALOG, { query: 'r54' });
+  assert.deepEqual(grouped.groups.filter((group) => group.entries.length).map((group) => group.id), ['nes', 'sms']);
+  assert.ok(grouped.groups.every((group) => ROM_GROUP_BADGES[group.id]));
+  assert.equal(filterRomCatalog(PICKER_ROM_CATALOG, { query: 'r54', filter: 'sms', accuracy: 'exact' }).matches, 4);
+
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  for (const term of ['PICKER_ROM_CATALOG', 'ROM_GROUP_BADGES', 'rom-option-badge', 'rom-option-desc', '../build/roms/']) {
+    assert.ok(app.includes(term), `app.js uses ${term}`);
+  }
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  for (const term of ['.rom-option-badge', '.rom-option-desc', '.rom-option-head']) {
+    assert.ok(css.includes(term), `styles.css styles ${term}`);
+  }
 });

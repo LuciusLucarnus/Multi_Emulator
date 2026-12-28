@@ -22,7 +22,7 @@ import { getBrowserStorage } from './storage.js';
 import { DebuggerPanel } from '../../debugger/src/debugger-panel.js';
 import { hex } from '../../debugger/src/format.js';
 import { inspectRom, formatRomInfo } from './rom-info.js';
-import { FRONTEND_ROM_CATALOG, FRONTEND_CD_IMAGE_CATALOG, catalogSummary, catalogEntry, catalogImageEntry } from './rom-catalog.js';
+import { PICKER_ROM_CATALOG, FRONTEND_CD_IMAGE_CATALOG, catalogSummary, catalogEntry, catalogImageEntry } from './rom-catalog.js';
 import { psxCdImageForProgram, psxCdImageInfo } from './psx-adapter.js';
 import {
   ROM_FILTERS,
@@ -31,6 +31,7 @@ import {
   ACCURACY_LABEL_KEYS,
   TOPIC_LABEL_KEYS,
   GROUP_LABEL_KEYS,
+  ROM_GROUP_BADGES,
   filterRomCatalog,
   filterCdImages,
   groupCounts,
@@ -1019,7 +1020,7 @@ class App {
     const lang = this._lang();
     const favorites = Array.isArray(this.settings?.favorites) ? this.settings.favorites : [];
     const includeRound50 = state.includeRound50 !== false;
-    const result = filterRomCatalog(FRONTEND_ROM_CATALOG, {
+    const result = filterRomCatalog(PICKER_ROM_CATALOG, {
       query: state.query,
       filter: state.filter,
       accuracy: state.accuracy,
@@ -1135,13 +1136,26 @@ class App {
         btn.dataset.rom = entry.file;
         const shortSummary = entry.summary ? (lang === 'en' ? entry.summary.en : entry.summary.de) : '';
         btn.title = shortSummary ? `${entry.path} · ${shortSummary}` : entry.path;
+        const head = document.createElement('span');
+        head.className = 'rom-option-head';
+        const badge = document.createElement('span');
+        badge.className = 'rom-option-badge';
+        badge.dataset.group = group.id;
+        badge.textContent = ROM_GROUP_BADGES[group.id] || group.id.toUpperCase();
         const name = document.createElement('span');
         name.className = 'rom-option-name';
         name.textContent = displayName;
+        head.append(badge, name);
         const file = document.createElement('span');
         file.className = 'rom-option-file';
         file.textContent = entry.file;
-        btn.append(name, file);
+        btn.append(head, file);
+        if (shortSummary) {
+          const desc = document.createElement('span');
+          desc.className = 'rom-option-desc';
+          desc.textContent = shortSummary;
+          btn.append(desc);
+        }
         const favorite = favorites.includes(entry.path);
         const fav = document.createElement('button');
         fav.type = 'button';
@@ -3095,11 +3109,17 @@ class App {
     const folder = isPsx ? '' : (lower.endsWith('.gb') || lower.endsWith('.gbc')
       ? 'gb/'
       : (lower.endsWith('.sms') || lower.endsWith('.gg') ? 'sms/' : ''));
-    const entry = isPsx ? catalogEntry(name) : null;
+    const catalog = catalogEntry(name);
+    const entry = isPsx ? catalog : null;
     const isPsxProgram = !!entry && entry.group === 'psx' && typeof entry.path === 'string' && entry.path.startsWith('psx/programs/');
-    const url = isPsx
-      ? `../tests/psx/${isPsxProgram ? 'programs/' : 'bins/'}${encodeURIComponent(name)}`
-      : `../tests/roms/${folder}${encodeURIComponent(name)}`;
+    // Round 48: generated R53/R54/R55 ROMs live in build/roms/ (copied to
+    // dist/build/roms/ by scripts/build.js) instead of tests/roms/.
+    const isGenerated = !!catalog && catalog.generated === true;
+    const url = isGenerated
+      ? `../build/roms/${encodeURIComponent(name)}`
+      : (isPsx
+        ? `../tests/psx/${isPsxProgram ? 'programs/' : 'bins/'}${encodeURIComponent(name)}`
+        : `../tests/roms/${folder}${encodeURIComponent(name)}`);
     let bytes;
     try {
       const response = await fetch(url, { cache: 'no-cache' });

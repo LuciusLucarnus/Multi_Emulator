@@ -332,6 +332,7 @@ export class NesAdapter {
     this.nes = null;
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
+    this.sprite0History = [];
     if (!rom) throw new Error('NES core needs an iNES ROM image (load a .nes file or the demo)');
     this.loadROM(rom);
     if (options.inputDevices !== undefined) this.setInputDevices(options.inputDevices);
@@ -358,6 +359,7 @@ export class NesAdapter {
     this.inputMask = 0;
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
+    this.sprite0History = [];
     this._syncFramebuffer();
   }
 
@@ -368,6 +370,7 @@ export class NesAdapter {
     this.inputMask = 0;
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
+    this.sprite0History = [];
     this._syncFramebuffer();
   }
 
@@ -597,6 +600,23 @@ export class NesAdapter {
     this.apuCurrent = { ...entry };
   }
 
+  // Round 48: the core latches only the first sprite-0 hit position of the
+  // current frame (ppu.sprite0HitLine/Dot, cleared at pre-render dot 1). Sample
+  // it often enough during runFrame/stepInstruction and keep the last hits.
+  _recordSprite0Hit() {
+    const sys = this.nes;
+    const ppu = sys && sys.ppu;
+    if (!ppu) return;
+    const line = Number.isFinite(ppu.sprite0HitLine) ? ppu.sprite0HitLine : null;
+    if (line === null) return;
+    const dot = Number.isFinite(ppu.sprite0HitDot) ? ppu.sprite0HitDot : null;
+    const frame = Number.isFinite(ppu.frame) ? ppu.frame : null;
+    const last = this.sprite0History[this.sprite0History.length - 1];
+    if (last && last.frame === frame && last.line === line && last.dot === dot) return;
+    this.sprite0History.push({ frame, line, dot });
+    while (this.sprite0History.length > 8) this.sprite0History.shift();
+  }
+
   isHalted() {
     return !!this.nes.cpu.halted;
   }
@@ -650,7 +670,10 @@ export class NesAdapter {
       this.ignoreBreakpoint = -1;
       cycles += sys.step();
       instructions += 1;
-      if ((instructions & 7) === 0) this._trackApuPeak(apuPeaks);
+      if ((instructions & 7) === 0) {
+        this._trackApuPeak(apuPeaks);
+        this._recordSprite0Hit();
+      }
       if (cpu.halted) {
         stopped = 'halt';
         break;
@@ -696,6 +719,7 @@ export class NesAdapter {
     }
     const cycles = sys.step();
     sys.apu.drainSamples(); // discard samples produced while paused/stepping
+    this._recordSprite0Hit();
     this.ignoreBreakpoint = -1;
     this._syncFramebuffer();
     const line = disassemble6502(read, cpu.pc & 0xffff);
@@ -973,6 +997,7 @@ export class NesAdapter {
     this.inputMask = 0;
     this.apuHistory = [];
     this.apuCurrent = emptyApuLevels();
+    this.sprite0History = [];
     // The PPU state includes the rendered framebuffer and the PPU position,
     // so the canvas has the restored picture before the next frame/step.
     this._syncFramebuffer();
@@ -1137,6 +1162,7 @@ export class NesAdapter {
       mask: ppu.mask,
       status: ppu.status,
       ...nesPpuDebugFields(ppu),
+      timing: this._nesTimingSnapshot(),
       backgroundTable: (ppu.ctrl & 0x10) ? 0x1000 : 0x0000,
       spriteTable: (ppu.ctrl & 0x08) ? 0x1000 : 0x0000,
       spriteHeight: (ppu.ctrl & 0x20) ? 16 : 8,
@@ -1331,6 +1357,85 @@ export class NesAdapter {
     put(mmc5a, 'timerIrqFlag', bool(mapper.mmc5aTimerIrqFlag));
     if (Object.keys(mmc5a).length) out.mmc5a = mmc5a;
     return out;
+  }
+
+  /**
+   * Round 48: live NES timing fields for the debugger Timing panel — PPU
+   * frame/scanline/dot, VBlank start, sprite-0 hit (current frame + last
+   * hits), sprite overflow flag, DMC loop/IRQ state and MMC3 A12/IRQ state.
+   * Only values the running core provides are copied; the rest stays null.
+   */
+  _nesTimingSnapshot() {
+    const sys = this.nes;
+    if (!sys) return null;
+    const ppu = sys.ppu;
+    const apu = sys.apu;
+    const mapper = sys.mapper;
+    const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+    const bool = (value) => (typeof value === 'boolean' ? value : null);
+    const status = ppu.status & 0xff;
+    let vblankScanline = null;
+    try {
+      vblankScanline = typeof ppu.vblankScanline === 'function' ? num(ppu.vblankScanline()) : null;
+    } catch {
+      vblankScanline = null;
+    }
+    const hitLine = num(ppu.sprite0HitLine);
+    const hitDot = num(ppu.sprite0HitDot);
+    const history = this.sprite0History.map((hit) => ({ ...hit }));
+    let hitFrame = null;
+    if (hitLine !== null) {
+      for (let i = history.length - 1; i >= 0; i--) {
+        if (history[i].line === hitLine && history[i].dot === hitDot) {
+          hitFrame = history[i].frame;
+          break;
+        }
+      }
+      if (hitFrame === null) hitFrame = num(ppu.frame);
+    }
+    const dmc = apu && apu.dmc && typeof apu.dmc === 'object' ? apu.dmc : null;
+    const dmcSnapshot = dmc ? {
+      loop: bool(dmc.loop),
+      irqEnabled: bool(dmc.irqEnabled),
+      irqFlag: bool(dmc.irqFlag),
+      sampleAddress: num(dmc.sampleAddress),
+      currentAddress: num(dmc.currentAddress),
+      bytesRemaining: num(dmc.bytesRemaining),
+      sampleLength: num(dmc.sampleLength),
+      rateIndex: num(dmc.rateIndex),
+      dmaActive: bool(dmc.dmaActive),
+      dmaPending: bool(dmc.dmaPending),
+    } : null;
+    const mmc3 = mapper && num(mapper.irqCounter) !== null && num(mapper.a12LowCycles) !== null ? {
+      irqCounter: mapper.irqCounter & 0xff,
+      irqLatch: mapper.irqLatch & 0xff,
+      irqReload: !!mapper.irqReload,
+      irqEnabled: !!mapper.irqEnabled,
+      irqPending: !!mapper.irqPending,
+      irqRevision: typeof mapper.irqRevision === 'string' ? mapper.irqRevision : null,
+      a12LowCycles: num(mapper.a12LowCycles),
+      lastA12: mapper.lastA12 ? 1 : 0,
+      m2Observed: !!mapper.m2Observed,
+    } : null;
+    return {
+      region: sys.region,
+      frame: num(ppu.frame),
+      scanline: num(ppu.scanline),
+      dot: num(ppu.dot),
+      status,
+      vblank: { scanline: vblankScanline, dot: 1, nmiDot: 2 },
+      sprite0: {
+        hit: hitLine !== null || (status & 0x40) !== 0,
+        flag: (status & 0x40) !== 0,
+        frame: hitFrame,
+        line: hitLine,
+        dot: hitDot,
+        history,
+      },
+      overflow: { flag: (status & 0x20) !== 0 },
+      dmc: dmcSnapshot,
+      mmc3,
+    };
   }
 
   /** Channel peaks of the last frames plus live levels for the APU mixer panel. */

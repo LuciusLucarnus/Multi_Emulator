@@ -48,6 +48,7 @@ import { SMS_ROUND51_CATALOG } from '../../systems/sms/tools/round51-catalog.js'
 import { SMS_ROUND52_CATALOG } from '../../systems/sms/tools/round52-catalog.js';
 import { NES_ROUND51_CATALOG } from '../../systems/nes/tools/round51-catalog.js';
 import { PSX_CD_IMAGE_CATALOG } from './psx-adapter.js';
+import { ROUND48_ROM_CATALOG } from './round48-catalog.js';
 
 const make = (group, dir, file, de, en = de) => Object.freeze({
   file,
@@ -262,7 +263,7 @@ export const ROM_CATALOG = Object.freeze([
   nes('polycore-mmc1-scroll.nes', 'MMC1 · Scrollen mit Bankwechsel', 'MMC1 · scrolling with bank switching'),
   nes('polycore-mmc2.nes', 'Mapper 9 · MMC2'),
   nes('polycore-mmc3-4screen.nes', 'Mapper 4 · MMC3 4-Screen'),
-  nes('polycore-mmc3.nes', 'MMC3 · Bankwechsel und Scanline-IRQ', 'MMC3 · banking and scanline IRQ'),
+  nes('polycore-mmc3.nes', 'MMC3 · Bankwechsel und Scanline-IRQ', 'MMC3 · banking and scanline IRQ', { keywords: 'mmc3 a12 a12-trace irq counter prescaler latch reload' }),
   nes('polycore-mmc4.nes', 'Mapper 10 · MMC4'),
   nes('polycore-mmc5.nes', 'MMC5 · ExRAM, Split, IRQ, PCM'),
   nes('polycore-mmc5a.nes', 'MMC5A · Submapper 1', 'MMC5A · submapper 1',
@@ -1066,9 +1067,21 @@ export const FRONTEND_ROM_CATALOG = Object.freeze([
   ...SMS_ROUND52_CATALOG,
 ]);
 
+/**
+ * Round 48: full picker catalog = the 342 checked-in frontend entries plus the
+ * 79 generated build/roms/ entries (R53 NES 2, R54 SMS/GG 4 + 72 NES mapper
+ * smoke tests, R55 SMS 1) = 421 entries (NES 190, GB 83, SMS/GG 36, PSX 112).
+ * The generated entries load from ../build/roms/ and are marked
+ * `generated: true`; their paths are `build/roms/<file>`.
+ */
+export const PICKER_ROM_CATALOG = Object.freeze([
+  ...FRONTEND_ROM_CATALOG,
+  ...ROUND48_ROM_CATALOG,
+]);
+
 /** Look up one catalog entry by file name (e.g. for the ROM info line). */
 export function catalogEntry(file) {
-  return FRONTEND_ROM_CATALOG.find((entry) => entry.file === file) ?? null;
+  return PICKER_ROM_CATALOG.find((entry) => entry.file === file) ?? null;
 }
 
 /** Localized short description of a catalog test ROM ('' when none is set). */

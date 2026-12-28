@@ -1986,3 +1986,48 @@ test('round 45: NES snapshots expose mapperSupportInfo and mapperSupportTable fo
   assert.equal(g247.mapper.support.supported, true);
   assert.match(g247.mapper.support.reason, /documented fallback: no public mapper 247 definition/);
 });
+
+
+test('round 48: NES adapter timing snapshot exposes VBlank start, sprite-0 hit history, DMC loops and MMC3 state', async () => {
+  const sprite0Rom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-sprite0.nes', import.meta.url)));
+  const core = await bootDemo({ rom: sprite0Rom, options: { audio: false } });
+  for (let i = 0; i < 6; i++) core.runFrame(0);
+  const gfx = core.getGraphicsSnapshot();
+  const timing = gfx.timing;
+  assert.ok(timing, 'timing snapshot exists');
+  assert.equal(timing.region, 'ntsc');
+  assert.deepEqual(timing.vblank, { scanline: 241, dot: 1, nmiDot: 2 });
+  assert.equal(typeof timing.overflow.flag, 'boolean');
+  assert.ok(timing.sprite0.history.length >= 2, 'sprite-0 hits are collected across frames');
+  const latest = timing.sprite0.history[timing.sprite0.history.length - 1];
+  assert.ok(Number.isInteger(latest.frame) && latest.frame > 0);
+  assert.ok(Number.isInteger(latest.line) && latest.line >= 0 && latest.line < 240);
+  assert.ok(Number.isInteger(latest.dot) && latest.dot >= 0 && latest.dot <= 255);
+  for (let i = 1; i < timing.sprite0.history.length; i++) {
+    assert.ok(timing.sprite0.history[i].frame > timing.sprite0.history[i - 1].frame, 'history is chronological');
+  }
+  assert.ok(timing.sprite0.history.length <= 8);
+  assert.equal(typeof timing.dmc.loop, 'boolean');
+  assert.equal(typeof timing.dmc.irqEnabled, 'boolean');
+  assert.equal(timing.mmc3, null, 'no MMC3 fields for an NROM ROM');
+  core.nes.apu.dmc.loop = true;
+  core.nes.apu.dmc.irqEnabled = true;
+  core.nes.apu.dmc.bytesRemaining = 33;
+  const dmc = core.getGraphicsSnapshot().timing.dmc;
+  assert.equal(dmc.loop, true);
+  assert.equal(dmc.irqEnabled, true);
+  assert.equal(dmc.bytesRemaining, 33);
+  core.reset();
+  assert.deepEqual(core.getGraphicsSnapshot().timing.sprite0.history, []);
+
+  const mmc3Rom = new Uint8Array(readFileSync(new URL('../../tests/roms/polycore-mmc3.nes', import.meta.url)));
+  const mmc3 = await bootDemo({ rom: mmc3Rom, options: { audio: false } });
+  for (let i = 0; i < 2; i++) mmc3.runFrame(0);
+  const mc = mmc3.getGraphicsSnapshot().timing.mmc3;
+  assert.ok(mc, 'MMC3 timing fields exist for an MMC3 ROM');
+  assert.ok(Number.isInteger(mc.irqCounter) && Number.isInteger(mc.irqLatch));
+  assert.equal(typeof mc.irqEnabled, 'boolean');
+  assert.equal(typeof mc.irqPending, 'boolean');
+  assert.equal(typeof mc.a12LowCycles, 'number');
+  assert.ok(typeof mc.irqRevision === 'string' && mc.irqRevision.length > 0);
+});

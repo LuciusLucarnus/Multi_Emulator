@@ -22,6 +22,8 @@ import {
   mmc5ExramPage,
   mmc5SummaryRows,
   nesSystemRows,
+  nesTimingRows,
+  nesSprite0Rows,
   nesMapperKindLabel,
   nesMapperSupportCounts,
   nesMapperSupportSummary,
@@ -1069,4 +1071,79 @@ test('round 45: mapper support rows and chosen-ID lookup cover implemented, fall
   assert.equal(nesMapperLookup(tableOnly, 300).kind, 'unavailable');
   assert.match(nesMapperLookup(tableOnly, 300).reason, /no support entry for mapper 300/);
   assert.equal(nesMapperLookupRows(null, '0')[1][1], 'not available');
+});
+
+
+test('round 48: nesTimingRows and nesSprite0Rows show R55 timing points, VBlank start, DMC loops and MMC3 A12 state', () => {
+  const timing = {
+    region: 'ntsc', frame: 12, scanline: 80, dot: 103, status: 0x60,
+    vblank: { scanline: 241, dot: 1, nmiDot: 2 },
+    sprite0: {
+      hit: true, flag: true, frame: 11, line: 80, dot: 103,
+      history: [
+        { frame: 10, line: 80, dot: 103 },
+        { frame: 11, line: 80, dot: 103 },
+      ],
+    },
+    overflow: { flag: true },
+    dmc: {
+      loop: true, irqEnabled: true, irqFlag: false, sampleAddress: 0xa0, currentAddress: 0xe821,
+      bytesRemaining: 17, sampleLength: 32, rateIndex: 15, dmaActive: false, dmaPending: false,
+    },
+    mmc3: {
+      irqCounter: 5, irqLatch: 7, irqReload: false, irqEnabled: true, irqPending: false,
+      irqRevision: 'B', a12LowCycles: 1, lastA12: 1, m2Observed: true,
+    },
+  };
+  const rows = Object.fromEntries(nesTimingRows(timing).map((row) => [row[0], row]));
+  assert.deepEqual(Object.keys(rows), ['PPU position', 'VBlank start', 'Sprite overflow', 'Sprite-0 timing', 'DMC loops', 'MMC3 IRQ / A12']);
+  assert.equal(rows['PPU position'][1], 'frame 12 · scanline 80 · dot 103');
+  assert.match(rows['PPU position'][2], /status \$60/);
+  assert.equal(rows['VBlank start'][1], 'scanline 241 · dot 1 (NTSC)');
+  assert.match(rows['VBlank start'][2], /scanline 241 dot 1/);
+  assert.match(rows['VBlank start'][2], /not an NES VBlank point/);
+  assert.match(rows['VBlank start'][2], /316 dots is the SMS\/GG line-IRQ delay model/);
+  assert.equal(rows['Sprite overflow'][1], 'set');
+  assert.match(rows['Sprite overflow'][2], /line y-1/);
+  assert.match(rows['Sprite overflow'][2], /dot 81/);
+  assert.equal(rows['Sprite-0 timing'][1], 'frame 11 · scanline 80 · dot 103');
+  assert.match(rows['Sprite-0 timing'][2], /x=255 never hits/);
+  assert.match(rows['DMC loops'][1], /^loop on · IRQ enabled · IRQ flag clear$/);
+  assert.match(rows['DMC loops'][2], /\$E800/);
+  assert.match(rows['DMC loops'][2], /remaining 17 B/);
+  assert.match(rows['MMC3 IRQ / A12'][1], /counter 5 · latch 7 · enabled · pending clear/);
+  assert.match(rows['MMC3 IRQ / A12'][2], /revision B/);
+  assert.match(rows['MMC3 IRQ / A12'][2], /A12 low cycles 1/);
+
+  const noHit = Object.fromEntries(nesTimingRows({
+    frame: 3, scanline: 10, dot: 20, region: 'pal',
+    vblank: { scanline: 241, dot: 1 },
+    sprite0: { hit: false, frame: null, line: null, dot: null, history: [] },
+    overflow: { flag: false },
+    dmc: { loop: false, irqEnabled: false, irqFlag: false },
+  }).map((row) => [row[0], row]));
+  assert.equal(noHit['VBlank start'][1], 'scanline 241 · dot 1 (PAL)');
+  assert.equal(noHit['Sprite-0 timing'][1], 'no hit in this frame');
+  assert.equal(noHit['Sprite overflow'][1], 'clear');
+  assert.equal(noHit['DMC loops'][1], 'loop off · IRQ disabled · IRQ flag clear');
+  assert.equal(noHit['MMC3 IRQ / A12'], undefined, 'no MMC3 rows for non-MMC3 mappers');
+  assert.deepEqual(nesTimingRows(null), [['Timing', '—', 'No NES timing snapshot available.']]);
+  const missing = Object.fromEntries(nesTimingRows({ sprite0: {}, dmc: {} }).map((row) => [row[0], row]));
+  assert.equal(missing['VBlank start'][1], 'not available');
+  assert.equal(missing['Sprite-0 timing'][1], 'no hit in this frame');
+  assert.equal(missing['DMC loops'][1], 'loop not available · IRQ not available · IRQ flag not available');
+
+  const hits = nesSprite0Rows(timing.sprite0);
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0][0], 'Hit 2 (latest)');
+  assert.equal(hits[0][1], 'frame 11 · scanline 80 · dot 103');
+  assert.equal(hits[1][0], 'Hit 1');
+  assert.equal(hits[1][1], 'frame 10 · scanline 80 · dot 103');
+  assert.deepEqual(nesSprite0Rows(null), [['Sprite-0 hits', '—', 'No sprite-0 snapshot available.']]);
+  assert.deepEqual(nesSprite0Rows({ history: [] }), [['Sprite-0 hits', 'none', 'No sprite-0 hit recorded since reset or rewind.']]);
+
+  const system = Object.fromEntries(nesSystemRows({
+    mask: 0x1e, sprite0Hit: true, sprite0HitLine: 42, sprite0HitDot: 77, timing: { sprite0: { frame: 7 } },
+  }).map((row) => [row[0], row]));
+  assert.equal(system['Sprite 0 hit'][1], 'set · frame 7 · line 42 · dot 77');
 });

@@ -557,7 +557,7 @@ test('round 32/33/34/35/36/37/38 i18n: PSX picker, notice, FPS hint and ROM-info
   assert.ok(html.includes('id="psx-notice"'), 'PSX notice element present');
   assert.match(html, /id="psx-notice-text"[^>]*data-i18n="psx\.notice"/);
   assert.match(html, /id="psx-fps-hint"[^>]*hidden/);
-  assert.ok(html.includes('Alle 342 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 421 Testprogramme'), 'picker fallback count is current');
 });
 
 test('round 41/42/43/44/45/46: frontend catalog lists 342 programs (112 PSX) with the five R46/R47 dbg-*, three R48 CD-audio, five R49 CD data path, three R50, ten R51 and one R52 SMS FM program, searches dbg/irq/cpuot/r47/cd/xa/cdda/dma4/r48/r49/r50/r51/r52 and the checker passes 342/342 (default 315/315, frontend without R51 331/331, without R52 341/341)', () => {
@@ -616,7 +616,7 @@ test('round 41/42/43/44/45/46: frontend catalog lists 342 programs (112 PSX) wit
   assert.equal(STRINGS.de['romPicker.topicDebug'], 'Debug-Zähler');
   assert.equal(STRINGS.en['romPicker.topicDebug'], 'Debug counters');
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes('FRONTEND_ROM_CATALOG'), 'the picker uses the full 342-entry frontend catalog');
+  assert.ok(app.includes('PICKER_ROM_CATALOG'), 'the picker uses the full 421-entry picker catalog (342 checked-in + 79 generated R53/R54/R55 ROMs)');
 });
 
 test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs (323 = 315 + 5 + 3, 104 PSX) with DE/EN labels, summaries, keywords and image note', () => {
@@ -666,8 +666,8 @@ test('round 42: frontend catalog adds the three R48 CD-audio/DMA4 programs (323 
   assert.ok(psxFilesFor('cdaudio').length === 0 || psxFilesFor('cd-audio').length >= 3);
   assert.ok(STRINGS.de['romPicker.topicAudio'] && STRINGS.en['romPicker.topicAudio'], 'audio topic label exists in DE and EN');
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.ok(html.includes('Alle 342 Testprogramme'), 'picker fallback count is 342');
-  assert.ok(html.includes('Alle 342 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.'), 'fallback text names 342 programs');
+  assert.ok(html.includes('Alle 421 Testprogramme'), 'picker fallback count is 421');
+  assert.ok(html.includes('Alle 421 Testprogramme (NES, Game Boy, SMS/GG, PSX), nach System gruppiert.'), 'fallback text names 421 programs');
 });
 
 test('round 43/44: frontend catalog adds the five R49 CD data path programs, the three R50 programs and the three CD test images (342 = 315 + 5 + 3 + 5 + 3 + 10 + 1, 112 PSX)', () => {

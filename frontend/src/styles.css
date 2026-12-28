@@ -3374,6 +3374,13 @@ body.is-play-view .perf-overlay {
   outline-offset: 1px;
 }
 
+/* Round 48: the clear button in the search row meets the 44 px touch target. */
+#rom-picker-clear {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .rom-picker-chips {
   display: flex;
   flex-wrap: wrap;
@@ -3575,6 +3582,33 @@ body.is-play-view .perf-overlay {
   color: var(--accent);
 }
 
+.rom-option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.rom-option-badge {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+
+.rom-option-badge[data-group="nes"] { border-color: #b8564a; color: #ffb3a8; }
+.rom-option-badge[data-group="gb"] { border-color: #7b6a2c; color: #f0dc8a; }
+.rom-option-badge[data-group="sms"] { border-color: #356b8c; color: #9bd2f5; }
+.rom-option-badge[data-group="psx"] { border-color: #5b5f78; color: #c4c9ea; }
+
 .rom-option-name {
   font-size: 12px;
   font-weight: 550;
@@ -3583,9 +3617,23 @@ body.is-play-view .perf-overlay {
 }
 
 .rom-option-file {
+  max-width: 100%;
   font-family: var(--mono);
   font-size: 10px;
   color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.rom-option-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .rom-picker-empty {

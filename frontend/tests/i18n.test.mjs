@@ -133,7 +133,7 @@ test('round 23 UI: resume hint markup is present and localised', () => {
     assert.ok(html.includes(`id="${id}"`), `${id} present`);
   }
   assert.ok(html.includes('id="resume-hint" hidden'), 'resume hint starts hidden (no auto-start)');
-  assert.ok(html.includes('Alle 342 Testprogramme'), 'picker fallback count is current');
+  assert.ok(html.includes('Alle 421 Testprogramme'), 'picker fallback count is current');
   for (const key of ['smsFm.on', 'smsFm.off']) {
     assert.ok(STRINGS.de[key] && STRINGS.en[key], `${key} exists in DE and EN`);
     assert.doesNotMatch(STRINGS.de[key] + STRINGS.en[key], /⚠/);
